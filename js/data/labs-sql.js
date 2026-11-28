@@ -9657,5 +9657,190 @@ Thêm {{IS NOT NULL}} loại bỏ NULL khỏi danh sách, NOT IN hoạt động 
   ],
   tags: ['postgresql', 'not-in', 'not-exists', 'null', 'three-valued-logic', 'anti-join', 'data-quality'],
 },
+{
+  id: 'lab-sql-066',
+  category: 'sql',
+  title: 'Báo cáo chậm vì thống kê lỗi thời: planner ước lượng 120 dòng nhưng thực tế 1,8 triệu',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống báo cáo RetailHub chạy service reporting-service (Spring Boot 3.3, PostgreSQL 15.6). Bảng order_item giữ chi tiết từng dòng hàng: sau 18 tháng đã có 9.812.440 dòng. Mỗi sáng 08:00, job báo cáo "Doanh thu theo danh mục tháng trước" chạy EXPLAIN ANALYZE và mất 14 phút thay vì ~40 giây như đầu năm.
+
+**Triệu chứng (14/03/2026).** CPU RDS chạm 95%, thời gian chạy query báo cáo tăng từ 40 giây lên 14 phút. Plan cho thấy planner chọn Nested Loop với outer là bảng nhỏ category (42 dòng) và inner là order_item (9,8 triệu dòng) — inner trả về tới 1,8 triệu dòng. Thống kê cho thấy planner ước lượng kết quả join chỉ 120 dòng nhưng thực tế 1.800.000 dòng.
+
+**Điều đã thử, không ăn.** Thêm index trên (category_id, created_at), tăng work_mem lên 512 MB, rewrite query dùng CTE — plan vẫn Nested Loop. DBA nghi ngờ thiếu index nhưng index đã có sẵn.
+
+**Việc bạn có.** Ba artifact: EXPLAIN ANALYZE lúc 08:05, pg_stat_user_tables cho thấy last_analyze đã 21 ngày trước, và autovacuum settings hiện tại. Hãy chỉ ra vì sao thống kê lỗi thời khiến plan sai, và đề xuất cách sửa.`,
+  artifacts: [
+    {
+      name: 'explain-category-report.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 08:05:11 +07, RDS retailhub-reporting-primary (PostgreSQL 15.6)
+retail=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT c.name, sum(oi.amount) AS revenue
+FROM order_item oi JOIN category c ON c.id = oi.category_id
+WHERE oi.created_at >= '2026-02-01' AND oi.created_at < '2026-03-01'
+GROUP BY c.name;
+                                                              QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=... rows=120 width=48) (actual time=839214.5..839214.7 rows=42 loops=1)
+   Group Key: c.name
+   ->  Nested Loop  (cost=0.43..31.2 rows=120 width=24) (actual time=0.041..835102.3 rows=1800000 loops=1)
+         ->  Seq Scan on category c  (cost=0.00..1.42 rows=42 width=32) (actual time=0.012..0.041 rows=42 loops=1)
+         ->  Index Scan using idx_order_item_category_created on order_item oi  (cost=0.43..0.71 rows=3 width=16) (actual time=0.019..19883.4 rows=42857 loops=42)
+               Index Cond: ((category_id = c.id) AND (created_at >= '2026-02-01') AND (created_at < '2026-03-01'))
+               Buffers: shared hit=1842117 read=12045
+ Planning Time: 0.312 ms
+ Execution Time: 839214.9 ms
+(10 rows)
+
+Time: 839215.2 ms
+`,
+    },
+    {
+      name: 'pg-stat-tables.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 08:12 +07, RDS retailhub-reporting-primary
+retail=# SELECT relname, n_live_tup, n_dead_tup, last_vacuum, last_analyze, last_autoanalyze
+FROM pg_stat_user_tables WHERE relname IN ('order_item','category');
+   relname   | n_live_tup | n_dead_tup | last_vacuum |      last_analyze       | last_autoanalyze
+-------------+------------+------------+-------------+-------------------------+------------------
+ order_item  |    9812440 |     184212 | 2026-02-21 | 2026-02-21 03:14:22+07 | 2026-02-21 03:14:22+07
+ category    |         42 |          0 | 2026-03-14 | 2026-03-14 07:55:01+07 | 2026-03-14 07:55:01+07
+`,
+    },
+    {
+      name: 'autovacuum-settings.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 08:15 +07
+retail=# SHOW autovacuum_analyze_scale_factor;
+ autovacuum_analyze_scale_factor
+---------------------------------
+ 0.1
+retail=# SHOW autovacuum_analyze_threshold;
+ autovacuum_analyze_threshold
+------------------------------
+ 50
+`,
+    },
+  ],
+  questions: [
+    'Vì sao planner chọn Nested Loop và ước lượng kết quả join chỉ 120 dòng trong khi thực tế 1.800.000? Dẫn chứng từ artifact.',
+    'Vì sao thêm index không giải quyết? Nguyên tắc nào quyết định chọn Nested Loop vs Hash Join?',
+    'Bạn sẽ sửa thế nào (ngắn hạn và dài hạn) để plan đúng và không tái diễn?',
+  ],
+  hints: [
+    'So sánh last_analyze của order_item (21 ngày trước) với số dòng thực tế n_live_tup = 9.812.440; planner dùng thống kê cũ nên ước lượng sai.',
+    'Nested Loop hiệu quả khi outer nhỏ và inner trả ít dòng; khi inner trả tới 1,8 triệu dòng thì Hash Join/Seq Scan + aggregate hiệu quả hơn.',
+    'Sửa: chạy ANALYZE order_item; điều chỉnh autovacuum_analyze_scale_factor cho bảng lớn (ví dụ 0.01 hoặc threshold cố định); theo dõi last_analyze.',
+  ],
+  answer: `**Tóm tắt:** Thống kê của bảng order_item đã 21 ngày tuổi (last_analyze 21/02), trong khi bảng tăng từ ~8 triệu lên 9,8 triệu dòng. Planner dựa trên phân phối cũ nên ước lượng kết quả join chỉ 120 dòng (thực tế 1,8 triệu) và chọn Nested Loop — outer là category (42 dòng), mỗi dòng kích hoạt một Index Scan vào order_item trả về ~42.857 dòng → 42 × 42.857 ≈ 1,8 triệu dòng join, đọc ~1,84 triệu buffer (shared hit=1842117) → 14 phút. Sửa ngay bằng ANALYZE; sửa lâu dài bằng điều chỉnh autovacuum_analyze_scale_factor theo bảng và monitoring last_analyze.
+
+### Nguyên nhân gốc
+PostgreSQL chọn kế hoạch dựa trên thống kê (pg_statistic) được cập nhật bởi ANALYZE/autovacuum. Khi thống kê lỗi thời, ước lượng số dòng (rows) sai → planner chọn plan sai. Ở đây kết quả join (Nested Loop output) được ước lượng 120 dòng nhưng thực tế 1,8 triệu → Nested Loop trở thành thảm hoạ: outer là category (42 dòng) × 42.857 dòng inner mỗi loop = 1,8 triệu dòng join (chỉ 42 lần Index Scan nhưng mỗi lần trả 42.857 dòng).
+
+### Dẫn chứng
+- Artifact 1: Nested Loop rows=120 (ước lượng kết quả join) vs actual rows=1800000; Index Scan inner rows=42857 loops=42; Execution Time 839214.9 ms (~14 phút); Buffers shared hit=1842117.
+- Artifact 2: last_analyze = 2026-02-21 (21 ngày trước), n_live_tup = 9.812.440; category last_analyze = hôm nay.
+- Artifact 3: autovacuum_analyze_scale_factor = 0.1 → với 9,8 triệu dòng, autovacuum chỉ analyze khi thay đổi 981k dòng (10%) — quá muộn cho bảng lớn thay đổi nhanh.
+
+### Cách sửa ngắn hạn
+- Chạy ANALYZE order_item (hoặc ANALYZE VERBOSE order_item) để cập nhật thống kê ngay.
+- Kiểm tra plan lại: kỳ vọng Hash Join hoặc Seq Scan + aggregate, thời gian ~40 giây.
+- Nếu cần ngay: đặt enable_nestloop = off tạm cho session báo cáo (chỉ workaround, không phải fix).
+
+### Cách sửa dài hạn
+- Điều chỉnh per-table: ALTER TABLE order_item SET (autovacuum_analyze_scale_factor = 0.01, autovacuum_analyze_threshold = 10000) → analyze khi thay đổi 1% (~98k dòng) thay vì 10%.
+- Với bảng append-only lớn: cân nhắc analyze thủ công trong job nightly hoặc sau bulk load.
+- Theo dõi pg_stat_user_tables.last_analyze và alert khi > N ngày cho bảng lớn.
+- Cân nhắc partitioning theo tháng để analyze từng partition nhỏ hơn.
+
+### Phòng ngừa và monitoring
+- Alert khi now() - last_analyze > 7 ngày cho bảng > 1 triệu dòng.
+- So sánh estimated rows vs actual rows trong EXPLAIN ANALYZE (nếu lệch > 10x → thống kê lỗi thời).
+- Bật auto_explain log_min_duration để bắt plan sai sớm.
+- Quy tắc review: mọi query báo cáo kèm EXPLAIN ANALYZE trên dữ liệu production-size.
+
+> Senior tip: Khi thấy Nested Loop với outer lớn, đừng vội thêm index — hãy kiểm tra thống kê trước. 90% trường hợp "plan sai" là do last_analyze quá cũ. ANALYZE là câu lệnh rẻ nhất để sửa plan sai mà không đổi code.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: thống kê lỗi thời (last_analyze 21 ngày) khiến planner ước lượng sai (120 vs 1.8 triệu) và chọn Nested Loop',
+    'Dẫn chứng đúng: Execution Time 839214.9 ms, Nested Loop rows=120 actual 1800000, last_analyze 2026-02-21, autovacuum_analyze_scale_factor 0.1',
+    'Giải thích đúng cơ chế: planner dựa pg_statistic; Nested Loop hiệu quả khi outer nhỏ',
+    'Đề xuất sửa đúng: ANALYZE ngay; điều chỉnh autovacuum_analyze_scale_factor per-table; monitoring last_analyze',
+    'Có phòng ngừa: alert last_analyze cũ, so sánh estimated vs actual rows, auto_explain',
+  ],
+  tags: ['postgresql', 'analyze', 'autovacuum', 'statistics', 'planner', 'nested-loop'],
+},
+{
+  id: 'lab-sql-067',
+  category: 'sql',
+  title: 'Bảng phình to do transaction mở lâu: session "idle in transaction" 6 giờ',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Service order-service (Spring Boot 3.3, PostgreSQL 15.6) xử lý đơn hàng. Bảng orders bị phình to (bloat): heap tăng từ 1,2 GB lên 8,4 GB dù số dòng chỉ tăng 30%. Query chậm dần, vacuum không thu hồi được không gian. pg_stat_activity cho thấy một session "idle in transaction" đã mở 6 giờ 12 phút từ 02:00 (batch job reconcile). n_dead_tup của bảng orders tăng lên 4,2 triệu; autovacuum chạy nhưng không thể vacuum các dòng bị transaction cũ giữ (xmin horizon). Query p95 tăng từ 80 ms lên 1,4 giây. Điều đã thử, không ăn: VACUUM FULL, tăng autovacuum_vacuum_scale_factor, restart DB — bloat quay lại trong 3 ngày. Hãy chỉ ra nguyên nhân gốc và đề xuất cách sửa.`,
+  artifacts: [
+    { name: 'pg-stat-activity.txt', lang: 'text', content: `-- 2026-03-14 08:12:47 +07, RDS order-service-primary
+orderdb=# SELECT pid, state, now() - xact_start AS xact_age, wait_event_type, wait_event, left(query, 80) AS query
+FROM pg_stat_activity WHERE state = 'idle in transaction' ORDER BY xact_start;
+   pid   |       state        |   xact_age   | wait_event_type | wait_event |                              query
+---------+--------------------+--------------+-----------------+------------+--------------------------------------------------------------
+  88421 | idle in transaction | 06:12:47.891 | Client          | ClientRead | BEGIN; SELECT ... FROM orders WHERE status='PENDING' FOR UPDATE
+  91203 | idle in transaction | 00:04:12.003 | Client          | ClientRead | BEGIN; UPDATE orders SET status='CONFIRMED' WHERE id=$1
+` },
+    { name: 'pg-stat-tables-bloat.txt', lang: 'text', content: `-- 2026-03-14 08:12:40 +07
+orderdb=# SELECT relname, n_live_tup, n_dead_tup, pg_size_pretty(pg_total_relation_size(relid)) AS total_size, last_autovacuum
+FROM pg_stat_user_tables WHERE relname IN ('orders','order_item');
+   relname   | n_live_tup | n_dead_tup | total_size |     last_autovacuum
+-------------+------------+------------+------------+-------------------------
+ orders      |   1204551  |    4218834 | 8412 MB    | 2026-03-14 07:55:01+07
+ order_item  |   3613653  |     884211 | 4102 MB    | 2026-03-14 07:56:14+07
+` },
+    { name: 'app-reconcile-log.txt', lang: 'text', content: `2026-03-14 02:00:00.118 INFO  [reconcile-job-1] c.v.o.ReconcileJob : start reconcile pending orders
+2026-03-14 02:00:00.201 DEBUG [reconcile-job-1] o.h.SQL : BEGIN
+2026-03-14 02:00:00.214 DEBUG [reconcile-job-1] o.h.SQL : SELECT o.id,o.status FROM orders o WHERE o.status='PENDING' FOR UPDATE
+2026-03-14 02:00:00.412 DEBUG [reconcile-job-1] o.h.SQL : (processing 1204 rows, calling external payment gateway per row...)
+2026-03-14 02:00:00.412 WARN  [reconcile-job-1] c.v.o.ReconcileJob : external gateway call slow, retrying...
+2026-03-14 08:12:47.902 ERROR [reconcile-job-1] c.v.o.ReconcileJob : gateway timeout after 6h, aborting
+2026-03-14 08:12:47.903 DEBUG [reconcile-job-1] o.h.SQL : ROLLBACK
+` },
+  ],
+  questions: ['Vì sao transaction mở 6 giờ khiến bảng orders phình to và vacuum không thu hồi được? Dẫn chứng từ artifact.', 'Vì sao VACUUM FULL chỉ giải quyết tạm thời và bloat quay lại trong 3 ngày?', 'Bạn sẽ sửa thế nào (code + DB config) để không còn transaction mở lâu và bloat không tái diễn?'],
+  hints: ['PostgreSQL MVCC: transaction cũ giữ xmin horizon, vacuum không thể thu hồi dòng đã chết có xmin > oldest xact; n_dead_tup tăng.', 'Session "idle in transaction" giữ transaction mở khi client không gửi commit/rollback; nguyên nhân thường là code giữ session (open-in-view, long-running job).', 'Sửa code: không gọi external service trong transaction; tách batch nhỏ, commit từng chunk; đặt idle_in_transaction_session_timeout.'],
+  answer: `**Tóm tắt:** Transaction reconcile mở 6 giờ 12 phút (từ 02:00) vì gọi external payment gateway bên trong transaction và không commit/rollback. PostgreSQL MVCC giữ xmin horizon tại transaction cũ → autovacuum không thể thu hồi 4,2 triệu dòng đã chết → heap phình từ 1,2 GB lên 8,4 GB. Sửa code: không gọi external service trong transaction; xử lý từng chunk nhỏ với commit; đặt idle_in_transaction_session_timeout. Sửa DB: theo dõi idle in transaction và alert.
+
+### Nguyên nhân gốc
+PostgreSQL dùng MVCC: mỗi UPDATE/DELETE tạo dòng mới và đánh dấu dòng cũ "đã chết" (dead tuple), nhưng dead tuple chỉ được thu hồi bởi VACUUM khi không còn transaction nào cần nhìn thấy nó (xmin horizon). Transaction reconcile giữ xmin horizon 6 giờ → 4,2 triệu dead tuple không thể thu hồi → bloat. VACUUM FULL chỉ giải quyết tạm thời vì nguyên nhân (transaction mở lâu) vẫn còn → bloat quay lại.
+
+### Dẫn chứng
+- Artifact 1: session pid 88421 state "idle in transaction", xact_age 06:12:47, query BEGIN; SELECT ... FOR UPDATE; wait_event ClientRead.
+- Artifact 2: orders n_live_tup 1.204.551, n_dead_tup 4.218.834, total_size 8412 MB; last_autovacuum 07:55 (chạy khi horizon còn bị transaction cũ giữ, không thu hồi được).
+- Artifact 3: reconcile job bắt đầu 02:00, gọi external gateway per row, không có SQL từ 02:00 đến 08:12; ROLLBACK lúc 08:12:47.
+
+### Cách sửa ngắn hạn
+- Kill session idle in transaction: SELECT pg_terminate_backend(88421) (cẩn thận: transaction sẽ rollback).
+- Chạy VACUUM (VERBOSE, ANALYZE) orders sau khi kill để thu hồi dead tuple.
+- Nếu bloat nghiêm trọng: VACUUM FULL orders (khóa bảng, ngoài giờ cao điểm) hoặc pg_repack (online).
+
+### Cách sửa dài hạn (code)
+- Không gọi external service trong transaction: tách thành 2 phase — transaction ngắn để lock/mark PENDING, commit, rồi gọi gateway ngoài transaction, sau đó transaction ngắn để update kết quả.
+- Batch nhỏ với commit từng chunk: xử lý 100 đơn/lần, commit sau mỗi chunk, tránh transaction dài.
+- Tắt open-in-view (spring.jpa.open-in-view=false) để connection không bị giữ suốt request.
+- Đặt timeout: idle_in_transaction_session_timeout = '5min' (hoặc 1min) — session idle in transaction bị kill tự động.
+- statement_timeout cho batch job để tránh query treo.
+
+### Cách sửa DB config
+- idle_in_transaction_session_timeout = '5min' (per role/database).
+- log_min_duration_statement và alert khi transaction > 1 phút.
+- Theo dõi pg_stat_activity state='idle in transaction' và alert.
+- autovacuum_vacuum_scale_factor cho bảng lớn: 0.05 hoặc threshold cố định.
+
+### Phòng ngừa và monitoring
+- Alert khi có session "idle in transaction" > 5 phút.
+- Theo dõi n_dead_tup / n_live_tup ratio; alert khi > 20%.
+- Theo dõi bloat: pgstattuple hoặc pgstattuple_approx.
+- Quy tắc review: không gọi external I/O trong @Transactional; batch job phải commit từng chunk; test với dữ liệu lớn.
+
+> Senior tip: "idle in transaction" là kẻ thù thầm lặng của PostgreSQL. Một transaction mở vài phút đã đủ làm vacuum tê liệt; mở 6 giờ thì bloat là điều chắc chắn. Quy tắc của tôi: transaction nên ngắn như một hơi thở — nếu cần gọi external service, hãy commit trước rồi gọi. Và idle_in_transaction_session_timeout là seatbelt: đặt nó 5 phút, DB sẽ tự cứu mình khi code quên commit.`,
+  rubric: ['Chỉ đúng nguyên nhân: transaction mở 6 giờ (gọi external gateway trong transaction) giữ xmin horizon, autovacuum không thu hồi 4,2 triệu dead tuple → bloat', 'Dẫn chứng đúng: pg_stat_activity idle in transaction xact_age 06:12:47, n_dead_tup 4218834, total_size 8412 MB, reconcile log gọi gateway per row không commit 6 giờ', 'Giải thích đúng MVCC: dead tuple chỉ thu hồi khi không còn transaction cần nhìn; VACUUM FULL chỉ tạm thời', 'Đề xuất sửa đúng: code (không gọi external trong transaction, batch commit, tắt OSIV), DB (idle_in_transaction_session_timeout, statement_timeout, alert)', 'Có phòng ngừa: alert idle in transaction, theo dõi bloat ratio, quy tắc review, pg_repack'],
+  tags: ['postgresql', 'bloat', 'idle-in-transaction', 'mvcc', 'vacuum', 'transaction'],
+},
+
 );
 
