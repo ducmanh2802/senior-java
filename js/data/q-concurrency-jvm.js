@@ -14399,5 +14399,197 @@ Service 6.000 req/s, allocation trung bình 80 MB/s, nhưng mỗi ~10 phút p99 
   ],
   tags: ['jfr', 'streaming', 'allocation', 'profiling', 'spike', 'tlab', 'async-profiler', 'production']
 },
+{
+  id: 'jvm-092',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Service chạy heap 1,5 GB, allocation khoảng 30 MB/s, yêu cầu p99 dưới 50 ms: bạn chọn G1 hay ZGC generational (JDK 21), và tại sao không nhất quyết chọn ZGC?',
+  a: `**Tóm tắt:** Với heap nhỏ (1–2 GB) và allocation thấp, G1 thường là lựa chọn ổn hơn: pause có thể tu chỉnh bằng {{MaxGCPauseMillis}}, không mang chi phí đọc object của ZGC. ZGC generational (JDK 21 chia object theo tuổi tác, chạy hầu hết công việc dọn rác khi ứng dụng vẫn chạy) mới đáng đổi khi heap lớn (trên 8–16 GB), allocation cao, và bắt buộc p99/p999 cực nhỏ.
+
+### Các thuật ngữ gặp lần đầu
+- **Heap**: phần RAM của JVM dùng để chứa object (cái đối tượng bạn new trong code).
+- **Allocation**: hành động tạo object mới; allocation rate là số MB object mới tạo mỗi giây.
+- **Pause GC**: thời gian JVM dừng toàn bộ ứng dụng để thu gom rác; người dùng thấy là request bị treo.
+- **p99**: 99% request nhanh hơn con số này; chỉ 1% request chậm nhất được đo ở chỉ số này.
+- **Generational**: chia object ra làm nhóm theo "tuổi tác" (object mới vs object đã sống lâu) để dọn rác chỉ nơi có nhiều rác nhất.
+- **Colored pointer**: con trỏ object mang thêm bit trạng thái (đã đánh dấu, đã di chuyển…) ngay trong chính địa chỉ bộ nhớ.
+- **Load barrier**: đoạn mã kiểm tra mỗi khi ứng dụng đọc object, điều hướng đến vị trí đúng sau khi ZGC di chuyển object.
+- **Region**: G1 chia heap thành nhiều vùng bằng kích thước (thường 1–32 MB).
+
+### Cơ chế bên trong từng bước
+**G1 (Garbage-First)** chia heap thành vùng bằng nhau. Mỗi vùng có vai trò: eden cho object mới, survivor cho object sống qua một lượt dọn, old cho object già, humongous cho object rất lớn. Lúc dọn rác, G1 không quét toàn bộ heap mà chọn những vùng có nhiều rác nhất dọn trước — đó là nghĩa của "garbage-first". Object còn sống trong vùng được copy sang vùng khác, vùng cũ giải phóng. Pause chỉ diễn ra trong khoảng ngắn và G1 cố gắng giữ nó dưới mục tiêu bạn đặt ({{MaxGCPauseMillis}}). Vì heap chỉ 1,5 GB, số vùng ít, G1 quét xong nhanh, pause thường dưới 10–20 ms.
+
+**ZGC generational** dùng colored pointer và load barrier để di chuyển object khi ứng dụng vẫn chạy, nên pause luôn dưới 1 ms kể cả heap 100 GB. Nhưng mỗi lần code Java đọc một object đều phải chạy barrier, và CPU phải dành thêm công việc cho luồng di chuyển nền. Trên heap nhỏ, khoản phí này không đổi được gì về pauses (G1 đã nhanh đủ) nhưng làm giảm throughput và tăng CPU pod.
+
+### Bảng chọn GC
+| Tình huống | G1 | ZGC generational |
+|---|---|---|
+| Heap 1–2 GB, allocation < 100 MB/s | Phù hợp, pause tu chỉnh được | Chi phí barrier không cần thiết |
+| Heap > 16 GB, allocation cao | Pause khó kiểm soát, Full GC nguy hiểm | Pause dưới 1 ms ổn định |
+| Yêu cầu p99 < 10 ms, p999 < 50 ms | Gáp nếu allocation bursts | Được thiết kế cho trường hợp này |
+| Đội nhóm ít kinh nghiệm GC | Document nhiều, case study nhiều | Ít tài liệu vận hành dài hạn |
+
+### Ví dụ flags cho G1
+~~~java
+// Service heap 1,5 GB, mục tiêu p99 < 50 ms
+-Xms1536m
+-Xmx1536m
+-XX:+UseG1GC
+-XX:MaxGCPauseMillis=50
+-XX:G1HeapRegionSize=4m
+-XX:+ExitOnOutOfMemoryError
+~~~
+
+### Lỗi hay gặp
+- **Chọn ZGC vì "mới, pause thấp" trên heap 1,5 GB:** tốn CPU cho barrier mà pauses G1 đã dưới SLO; pod dùng nhiều CPU hơn, escala sớm hơn, tiền đắt hơn.
+- **Đặt {{MaxGCPauseMillis}} quá nhỏ (ví dụ 10 ms):** G1 chạy GC liên tục để cứu pause, throughput tụt, thực tế p99 còn Burst.
+- **Bỏ qua Full GC:** G1 khi vùng old không đủ chỗ cho object promoted sẽ chạy Full GC đơn luồng, dừng vài giây, p99 nosedive.
+- **Không theo dõi allocation rate:** sau khi launch tính năng mới, allocation tăng, pauses tăng theo mà team không biết.
+
+### Ví dụ đời thực
+API nội bộ, heap 1,5 GB, allocation 30 MB/s, 2000 request/giây. Ban đầu team copy config từ service khác dùng ZGC: p99 đạt 20 ms nhưng CPU pod chạy 85%. Đọc GC log và JFR: pauses G1 dự kiến chỉ 5–8 ms. Dời về G1 với {{MaxGCPauseMillis=50}}: CPU pod rơi xuống 60%, p99 35 ms, vẫn dưới SLO 50 ms. Một node có thể chứa 4 thay vì 3 pod, tiết kiệm chi phí. Số đo: CPU pod giảm 85% → 60%, pod/tăng từ 3 lên 4 trên cùng node.
+
+### Trả lời mẫu khi phỏng vấn
+"Với heap 1,5 GB, allocation khoảng 30 MB/s và yêu cầu p99 dưới 50 ms, tôi chọn G1. Lý do: heap nhỏ thì ZGC generational mang chi phí đọc object qua load barrier và colored pointer (khoảng 5–15% CPU thêm) mà pause thu được chẳng đáng so với G1. G1 cho phép tu chỉnh pausa qua {{MaxGCPauseMillis}} (ví dụ 50 ms), chỉ quét vùng rác nhiều nhất, và đã ổn định trên production dài năm. Tôi chỉ cân nhắc đổi ZGC khi heap lớn hơn 8–16 GB, allocation trên hàng trăm MB/s, hoặc p99/p999 bắt buộc dưới 10 ms. Trước khi chọn, tôi đọc GC log, đo allocation rate và pause thực tế, tránh chọn theo tên tuổi. Trong trường hợp này, G1 với {{MaxGCPauseMillis=50}} đã đạt SLO và giảm CPU pod từ 85% xuống 60%."
+
+> Senior tip: ZGC pause thấp không đồng nghĩa throughput cao. Trên heap nhỏ, barrier mỗi lần đọc object làm chậm toàn bộ ứng dụng; tôi chỉ đổi sang ZGC khi GC log cho thấy pauses G1 đã vi phạm SLO sau khi đã tune {{MaxGCPauseMillis}} và {{G1HeapRegionSize}}, và khi đội nhóm sẵn sàng vận hành GC mới (ít tài liệu, ít case study). Khi nghi ngờ, dùng G1.`,
+  follow: [
+    'Tùy chỉnh {{MaxGCPauseMillis}} nhỏ hơn mục tiêu p99 luôn tốt hơn không?',
+    'ZGC generational (JDK 21) khác ZGC cũ (JDK 11) ở điểm nào?'
+  ],
+  tags: ['G1', 'ZGC', 'GC tuning', 'MaxGCPauseMillis', 'heap', 'latency']
+},
+{
+  id: 'jvm-093',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Pod Java limit 4 GB, đặt -Xmx2 GB, heap sau GC ổn định 1,2 GB, nhưng RSS lên 3,8 GB và pod bị OOMKilled. Nguyên nhân nằm ở đâu, và bạn điều tra và sửa thế nào?',
+  a: `**Tóm tắt:** RSS của pod Java không chỉ là heap Java. Ngoài heap (chứa object) ra JVM còn dùng native memory: stack mỗi thread (mặc định khoảng 1 MB), metaspace (metadata lớp), direct buffer (NIO, {{ByteBuffer.allocateDirect}}), code cache (máy mã JIT) và stack của các luồng GC. Tổng heap + native có thể vượt limit container dù heap sau GC chỉ còn 1,2 GB → kernel Linux dùng OOM killer để dừng pod. Điều tra bằng NMT (Native Memory Tracking: JVM theo dõi chính mình đã chi native memory bao nhiêu) và sửa bằng giới hạn từng thành component ({{-Xss}}, {{-XX:MaxDirectMemorySize}}, {{-XX:MaxMetaspaceSize}}, {{-XX:MaxRAMPercentage}}).
+
+### Các thuật ngữ gặp lần đầu
+- **Pod**: đơn vị triển khai nhỏ nhất của Kubernetes, chứa một hoặc nhiều container chia sẻ réseau và lưu trữ.
+- **Container limit**: giới hạn RAM mà kernel Linux cho phép container sử dụng; vượt mức thì pod bị OOMKilled.
+- **RSS (Resident Set Size)**: bộ nhớ thực tế process đang chiếm trong RAM, bao gồm heap, native memory, file đã map vào.
+- **Heap**: phần RAM JVM chứa object bạn new.
+- **Native memory**: bộ nhớ cấp ngoài heap (stack thread, metadata lớp, buffer trực tiếp, mã máy JIT).
+- **Metaspace**: vùng native lưu thông tin định nghĩa lớp (tên lớp, method, constant pool).
+- **Direct buffer**: bộ nhớ ngoài heap dùng bởi NIO để đọc/ghi file hoặc socket mà không copy qua heap.
+- **Code cache**: vùng native chứa mã máy mà JIT compiler dịch từ bytecode khi chạy.
+- **NMT (Native Memory Tracking)**: công cụ JVM báo cáo chi tiêu native memory theo từng mục (summary hoặc detail).
+- **OOMKilled**: trạng thái pod khi Linux dừng nó vì vượt giới hạn RAM container.
+
+### Cơ chế bên trong từng bước
+1. JVM khởi động trong container và (JDK 17+) tự nhận diện limit RAM nhờ {{UseContainerSupport}} (bật mặc định), từ đó tính heap mặc định theo {{MaxRAMPercentage}} (một phần bộ nhớ container, giá trị mặc định tùy phiên bản JDK nên nên đặt rõ ràng).
+2. Mỗi platform thread Java reserva một stack native (mặc định {{-Xss}} 1 MB trên x86_64). 800 thread → khoảng 800 MB native, nằm ngoài heap.
+3. Direct buffer của NIO/Netty cấp ngoài heap; nếu không đặt {{-XX:MaxDirectMemorySize}} thì phần này có thể tăng thoải mái.
+4. Metaspace lưu metadata của mọi lớp được nạp (Spring, CGLIB proxy, thư viện); redeploy hoặc load động nhiều lớp làm metaspace tăng.
+5. Tổng sử dụng = heap dùng + native memory. Ví dụ heap 1,2 GB + native 2,6 GB = 3,8 GB, dưới limit 4 GB nhưng gần ranh giới; burst GC tạo thêm luồng hoặc direct buffer đẩy qua 4 GB → kernel OOMKilled pod ngay lập tức, dù heap sau GC vẫn trống.
+
+### Lệnh điều tra
+- {{jcmd <pid> VM.native_memory baseline}}: chụp điểm mốc native memory.
+- {{jcmd <pid> VM.native_memory detail.diff}}: so sánh với mốc, xem mục nào tăng (thread, metaspace, direct-buffer, code cache…).
+- {{jstack <pid>}}: đếm số thread và xem mỗi thread stack.
+- {{jmap -heap <pid>}}: xem heap dùng sau GC.
+
+### Ví dụ flags an toàn cho container limit 4 GB
+~~~java
+-Xmx1536m                                  // để khoảng 2,5 GB chỗ cho native memory
+-Xss512k                                   // giảm stack mỗi thread từ 1 MB xuống 512 KB
+-XX:MaxMetaspaceSize=256m                  // tránh metaspace kéo native memory
+-XX:MaxDirectMemorySize=256m               // giới hạn buffer ngoài heap
+-XX:NativeMemoryTracking=summary           // bật NMT, xem báo cáo bất cứ lúc, overhead thấp
+-XX:+ExitOnOutOfMemoryError                // thoát sạch khi hết bộ nhớ thay vì lửng
+~~~
+
+### Lỗi hay gặp
+- **Chỉ nhìn heap sau GC (1,2 GB) mà quên native 2,6 GB:** pod vẫn bị OOMKilled vì kernel tính tổng RSS, không chỉ heap.
+- **Đặt {{-Xmx}} gần toàn bộ limit container (ví dụ 3,8 GB/4 GB):** không để lại chỗ native, một spike là kill pod.
+- **Thread pool để mặc định hoặc lớn hơn cần:** hàng nghìn thread × 1 MB stack = hàng GB native.
+- **Dùng direct buffer (Netty, NIO file copy) mà không đặt {{-XX:MaxDirectMemorySize}}:** native memory phình lặng, khó thấy trên heap dump.
+- **Quên {{-XX:MaxMetaspaceSize}}:** metaspace tăng mãi khi load nhiều lớp (Spring beans, proxy), cùng gây OOM native.
+
+### Ví dụ đời thực
+Container limit 4 GB, {{-Xmx2048m}}, service có khoảng 800 platform thread (mỗi thread xử lý một request). Native tính theo: stack 800 × 1 MB = 800 MB, metaspace 300 MB (Spring + CGLIB proxy), direct buffer 400 MB (Netty đọc stream), code cache 240 MB → native khoảng 1,74 GB. Tổng peak = heap 2 GB + native 1,74 GB = 3,74 GB, dưới 4 GB nhưng chạy sát ranh giới; burst GC hoặc upload file lớn đẩy direct buffer lên, tổng vượt 4 GB → pod OOMKilled. Sửa: {{-Xss512k}} (giảm 400 MB stack), {{-XX:MaxDirectMemorySize=256m}}, {{-XX:MaxMetaspaceSize=256m}}, {{-Xmx1536m}}. RSS peak rơi xuống khoảng 2,6 GB, không còn OOM trong ba tháng quan sát.
+
+### Trả lời mẫu khi phỏng vấn
+"RSS của pod Java không chỉ là heap. Ngoài heap chứa object thì JVM còn dùng native memory: stack mỗi thread (mặc định khoảng 1 MB), metaspace lưu metadata lớp, direct buffer của NIO, code cache mã JIT và stack GC threads. Tổng hai phần có thể vượt limit container dù heap sau GC chỉ còn 1,2 GB, lúc đó Linux OOM killer dừng pod. Tôi điều tra bằng NMT ({{jcmd VM.native_memory}} baseline rồi {{detail.diff}}) để xem từng mục native bao nhiêu, đếm thread qua {{jstack}}, và kiểm tra direct buffer. Cách sửa: đặt {{-Xss}} thấp hơn (ví dụ 512 KB), giới hạn {{-XX:MaxDirectMemorySize}} và {{-XX:MaxMetaspaceSize}}, để {{-Xmx}} nhỏ hơn limit container để còn chỗ native, rồi theo dõi RSS và native memory liên tục. Trong một trường hợp thực, giảm stack và giới hạn direct buffer hạ RSS từ 3,8 GB xuống 2,6 GB và pod không còn bị kill."
+
+> Senior tip: Virtual thread (Java 21) không giải quyết hết bài: stack virtual thread rất nhỏ (kilobyte) nhưng chúng vẫn mount trên carrier platform thread, và mỗi carrier vẫn có stack khoảng 1 MB — đó vẫn là native memory. OOMKilled thường do tổng native + heap vượt limit container, chứ không phải do heap đầy.`,
+  follow: [
+    'Tại sao heap dump (MAT) không tìm được nguyên nhân OOMKilled kiểu này?',
+    'Với virtual thread, còn cần giới hạn native memory không?'
+  ],
+  tags: ['OOMKilled', 'native memory', 'container', 'NMT', 'MaxRAMPercentage', '-Xss', 'metaspace', 'direct buffer']
+},
+{
+  id: 'jvm-094',
+  topic: 'jvm',
+  level: 'lead',
+  q: 'Sau deploy, p99 của service nhảy từ 20 ms lên 8 giây; GC log cho thấy Full GC lặp lại và dòng "Evacuation failed". Bạn điều tra ra sao, sửa ngay thế nào, và khi nào chấp nhận rủi ro để đổi G1 sang ZGC?',
+  a: `**Tóm tắt:** G1 dọn rác theo vùng (region). Khi một object lớn hơn 50% kích thước region, G1 gọi đó là humongous object, cấp vùng riêng và bắt đầu ở vùng old ngay. Khi vùng old không còn chỗ để di chuyển (evacuation) object còn sống ra vùng khác, G1 in "Evacuation failed" và bổ sung bằng Full GC đơn luồng — dừng toàn bộ ứng dụng vài giây đến mười giây. p99 nhảy từ 20 ms lên 8 giây là dấu hiệu classic. Xử lý ngay: giảm tạo object lớn, tăng {{-XX:G1HeapRegionSize}} hoặc thu nhỏ vùng eden, dài hạn cân nhắc đổi ZGC nhưng phải có test tải thật và rollback plan (kế hoạch quay lại G1 nhanh nếu điều chỉnh mới làm sao thêm).
+
+### Các thuật ngữ gặp lần đầu
+- **Region**: G1 chia heap thành nhiều vùng bằng kích thước (thường 1–32 MB), mỗi vùng từng vai trò (eden, survivor, old, humongous).
+- **Humongous object**: object lớn hơn nửa kích thước region; G1 cấp cho nó vùng riêng và bắt đầu ở vùng old.
+- **Evacuation failed**: G1 không còn chỗ trong vùng old để copy object còn sống khi dọn một vùng, nên từ chối dọn vùng đó.
+- **Full GC serial**: dừng toàn bộ JVM, duyệt toàn bộ heap bằng một luồng để dọn rác; pause lâu, đây là "thần kinh" của latency.
+- **Evacuation**: việc G1 copy object còn sống từ vùng đang dọn sang vùng mới.
+- **Promoted object**: object sống đủ nhiều lượt dọn được chuyển từ eden/survivor lên vùng old.
+- **Rollback plan**: kế hoạch quay lại cấu hình cũ trong vài phút nếu thay đổi mới gây sự cố.
+- **p99**: 99% request nhanh hơn con số này.
+
+### Cơ chế bên trong từng bước
+1. G1 chia heap thành vùng bằng nhau (mặc định tính theo kích thước heap, ví dụ 2 MB hoặc 4 MB).
+2. Object mới cấp vùng eden; object sống qua một vài lượt dọn được copy sang survivor, rồi lên vùng old (promoted).
+3. Object lớn hơn 50% region (ví dụ file 20 MB đọc vào RAM trên region 2 MB) là humongous: G1 cấp nhiều vùng liên tiếp, bắt đầu ở vùng old.
+4. Lúc dọn rác (mixed GC), G1 chọn vùng có nhiều rác nhất. Nếu humongous object nhiều làm vùng old um lấp, G1 không tìm được vùng đích để copy object còn sống → in "Evacuation failed".
+5. Fallback cuối cùng: Full GC serial dừng toàn bộ JVM, quét toàn bộ heap một luồng. Pause vài giây → p99 từ 20 ms lên 8000 ms.
+
+~~~text
+Eden (tới) -> Survivor -> Old (chứa humongous object, vùng riêng)
+                                         |
+                                         v
+                             Vùng old đầy, không chỗ copy object còn sống
+                                         |
+                                         v
+                            "Evacuation failed" -> Full GC serial (dừng JVM)
+~~~
+
+### Ví dụ flags khắc phục (G1)
+~~~java
+-Xmx8g -Xms8g
+-XX:+UseG1GC
+-XX:G1HeapRegionSize=16m          // vùng lớn hơn -> ít đối tượng vượt 50% region, ít humongous hơn
+-XX:MaxGCPauseMillis=200
+-XX:GCTimeRatio=19                // để JVM dành 95% thời gian chạy ứng dụng, 5% GC
+-XX:+HeapDumpOnOutOfMemoryError
+~~~
+
+### Quy trình điều tra
+- **GC log** (bật {{-Xlog:gc*:file=gc.log}}): tìm chuỗi "Evacuation failed" kèm "Full GC", đo pause mỗi lần.
+- **{{jstat -gcutil <pid> 1s}}**: xem cột FGC (Full GC) có tăng liên tục không.
+- **JFR**: event {{jdk.GCHeapSummary}} sau mỗi GC xem vùng humongous bao nhiêu; {{jdk.ObjectAllocationOutsideTLAB}} xem allocation lớn nào không qua TLAB.
+- **Heap dump + MAT**: dominator tree tìm object lớn nhất là gì (thường là list, file, báo cáo được load toàn bộ vào RAM).
+
+### Lỗi hay gặp
+- **Gọi {{jcmd <pid> GC.run}} hay {{System.gc()}} để "giải phóng bộ nhớ":** buật Full GC thêm, làm sự cố nặng hơn.
+- **Tăng {{-XX:G1HeapRegionSize}} quá lớn (32 MB) trên heap nhỏ:** ít vùng, độ chi tiết kém, pausa mixed GC lớn hơn.
+- **Chỉ restart pod, không sửa code:** root cause (load toàn bộ file lớn vào RAM) vẫn còn, sự cố lặp lại sau vài giờ.
+- **Đổi sang ZGC không thử nghiệm:** colored pointer và load barrier thay đổi hiệu năng ứng dụng; workload nhỏ có thể chạy chậm hơn G1.
+
+### Ví dụ đời thực
+Service xử lý file Excel: mỗi file 20 MB được đọc thành một list object và lưu trong RAM. Heap 8 GB, G1 region mặc định 4 MB → mỗi file là 5 vùng humongous. Giao dịch cao: 5 file/giây → vùng old lấp nhanh → "Evacuation failed" → Full GC serial 8 giây, p99 từ 20 ms lên 8000 ms. Sửa: đọc file theo chunk (streaming) thay vì load toàn bộ, đặt {{-XX:G1HeapRegionSize=16m}}, và hạn chế object tạm. Kết quả: Full GC biến mất trong hai tuần, p99 trở lại 25 ms, thời gian CPU dành cho GC giảm từ 12% xuống 2%.
+
+### Trả lời mẫu khi phỏng vấn
+"p99 nhảy từ 20 ms lên 8 giây với GC log có 'Evacuation failed' và Full GC lặp lại là dấu hiệu classic của G1 bị humongous object: object lớn hơn nửa region được đặt riêng vào vùng old, và khi vùng old không còn chỗ để copy object còn sống, G1 bỏ sang Full GC đơn luồng, dừng toàn bộ JVM vài giây. Tôi đầu tiên đọc GC log xác nhận chuỗi 'Evacuation failed' → Full GC, rồi dùng {{jstat -gcutil}} và heap dump mở bằng MAT để tìm object lớn nào gây ra (thường là danh sách export, file đọc toàn bộ vào RAM). Khắc phục ngay: giảm tạo object lớn bằng đọc stream/chunk, tăng {{-XX:G1HeapRegionSize}} để ít đối tượng bị humongous hơn, và chỉ restart pod khi thực sự cần. Dài hạn, nếu object lớn không thể loại bỏ, tôi cân nhắc đổi ZGC — nhưng phải chạy test tải thật, đo pause và throughput, và có rollback plan (quay lại G1 trong vài phút) vì ZGC thay đổi barrier và có thể chậm hơn workload nhỏ."
+
+> Senior tip: Không nên "chữa" Full GC bằng {{System.gc()}} hay restart lặp đi lặp lại — đó là điều trị triệu chứng. Humongous object thường là lỗi thiết kế (load toàn bộ file lớn vào RAM); fix root cause là đọc stream/chunk. Nếu buộc phải dùng ZGC, hãy chạy song song hai phiên bản (G1 và ZGC) trong cùng cluster trong một tuần, so sánh p99/p999 và CPU GC trước khi chuyển toàn bộ traffic.`,
+  follow: [
+    'Evacuation failed có thể do gì khác ngoài humongous object?',
+    'Tăng {{-XX:G1HeapRegionSize}} luôn giảm Full GC không?',
+    'Rollback plan khi đổi GC trong production làm thế nào?'
+  ],
+  tags: ['G1', 'Full GC', 'humongous object', 'evacuation failed', 'GC log', 'ZGC migration']
+},
 );
 
