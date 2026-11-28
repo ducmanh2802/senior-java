@@ -14192,5 +14192,309 @@ Challenges included eventual consistency (solved with a polling status endpoint 
   ],
   tags: ['system-design', 'event-driven', 'kafka', 'saga', 'async', 'microservices', 'lead'],
   lang: 'en'
+},
+{
+  id: 'english-275',
+  topic: 'english',
+  level: 'senior',
+  q: 'Walk me through a production incident you led where one slow dependency brought down the whole system through a retry storm. What did you do?',
+  a: `**Tóm tắt:** Một service phụ thuộc chậm không chỉ làm chậm chính nó. Khi client tự động thử lại (retry), mỗi request gốc sinh ra nhiều request con, lưu lượng nhân lên nhiều lần (retry amplification), lấp đầy thread pool và connection pool, rồi kéo sập cả những service vốn đang khỏe. Đây là lỗi kiểu một điểm chậm lan ra toàn hệ thống (cascading failure). Xử lý gồm hai pha: giảm thiệt hại ngay (tắt retry, giảm timeout, bật circuit breaker) rồi sửa gốc (backoff + jitter + giới hạn retry budget + bulkhead).
+
+### Cơ chế retry storm hoạt động thế nào (từng bước và VÌ SAO)
+Bước 1: Một dependency (ví dụ service kiểm tra gian lận) chậm từ 50ms lên 8 giây.
+Bước 2: Client gọi tới nó bị timeout, nên tự động thử lại 3 lần. Một request của người dùng biến thành 4 request tới dependency.
+Bước 3: Hàng nghìn người dùng cùng lúc, nên lưu lượng tới dependency tăng gấp nhiều lần đúng lúc nó đang yếu, khiến nó càng chậm.
+Bước 4: Mỗi thread của service gọi nằm chờ (blocked) cho tới khi timeout. Thread pool cạn dần.
+Bước 5: Hết thread, service không nhận được request mới, nên sập, dù phần logic của nó không sai. Đó là lý do một cái đuôi chậm làm sập cả con voi.
+
+### Code: thử lại có backoff + jitter và giới hạn số lần
+~~~java
+import java.util.*;
+import java.util.concurrent.*;
+
+public class RetryDemo {
+  static final int MAX_ATTEMPTS = 3;          // retry budget: chặn thử lại vô hạn
+  static final Random R = new Random();
+
+  static <T> T withRetry(Callable<T> call) throws Exception {
+    Exception last = null;
+    for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      try {
+        return call.call();
+      } catch (Exception e) {
+        last = e;
+        // backoff lũy tiến + jitter: tránh mọi client thử lại cùng một lúc
+        long base = 100L * (1L << (attempt - 1));   // 100, 200, 400 ms
+        long jitter = R.nextInt(100);                // 0..99 ms ngẫu nhiên
+        Thread.sleep(base + jitter);
+      }
+    }
+    throw last;   // hết budget -> fail nhanh, không dồn thêm tải
+  }
+}
+~~~
+
+### Bảng trade-off: các lớp phòng thủ
+| Kỹ thuật | Tác dụng | Khi dùng |
+| Thử lại + backoff + jitter | Giảm lỗi tạm thời, tránh dồn tải | Dependency hay chập chờn nhẹ |
+| Giới hạn retry budget | Chặn thử lại vô hạn làm sập hệ thống | Bắt buộc khi có thử lại |
+| Circuit breaker | Chặn gọi khi dependency đã chết, fail nhanh | Dependency quan trọng, hay lỗi |
+| Bulkhead (pool riêng) | Cô lập lỗi vào một pool nhỏ | Khi một dependency không được phép kéo sập cả service |
+
+### Pitfall trên production
+- Thử lại không có backoff: mọi client thử lại liên tục, tạo đúng đỉnh tải làm dependency sập hẳn.
+- Thử lại không có jitter: các client đồng bộ thử lại cùng lúc, tạo sóng đều đặn.
+- Đặt timeout quá cao (ví dụ 30 giây): thread bị giữ rất lâu trước khi nhả, pool cạn nhanh.
+- Không có circuit breaker: cứ gọi mãi vào một dependency đã chết.
+- Thử lại cả lỗi không thể thử lại (400, lỗi dữ liệu): chỉ nên thử lại lỗi tạm thời (timeout, 5xx).
+
+### Ví dụ đời thực
+Dịch vụ thanh toán: tối thứ Bảy, service kiểm tra gian lận chậm từ 50ms lên 8 giây. Payment service thử lại 3 lần không backoff, nên lưu lượng tới nó tăng khoảng 10 lần. Thread pool của payment cạn, checkout (vốn khỏe) sập theo, tỷ lệ lỗi tăng từ 0,2% lên 35% trong 6 phút. Tôi tắt thử lại và bật circuit breaker qua config, checkout phục hồi trong 4 phút. Sửa gốc: backoff + jitter + retry budget + bulkhead, thêm alert trên tỉ lệ thử lại. Từ đó một dependency chậm chỉ làm chậm một tính năng, không sập cả nền tảng.
+
+### Trả lời mẫu khi phỏng vấn
+One Saturday our checkout started timing out. The root cause was a small fraud-check service that had slowed from fifty milliseconds to eight seconds. That alone would have been bad, but our payment service retried every failed call three times with no backoff, so one slow dependency turned into roughly ten times the traffic. Threads piled up waiting on the fraud service, the payment service ran out of its thread pool, and then checkout, which was otherwise healthy, went down too. That is a retry storm, a cascading failure.
+
+As the incident lead, my first move was to stop the bleeding: I turned off client retries and enabled the circuit breaker through config, so calls to the fraud service failed fast instead of piling up. Checkout recovered within four minutes.
+
+The root-cause fix was exponential backoff with jitter and a retry budget, so retries stay bounded, plus a bulkhead that isolates the fraud call on its own small thread pool. We also alerted on retry rate, not just error rate. Since then, a slow dependency degrades one feature instead of the whole platform.
+
+### Từ vựng nên dùng
+- retry storm: bão thử lại, retry dồn dập làm sập hệ thống
+- cascading failure: lỗi lan truyền từ service này sang service khác
+- retry amplification: khuếch đại lưu lượng do retry
+- backoff: khoảng chờ tăng dần giữa các lần thử lại
+- jitter: độ trễ ngẫu nhiên thêm vào để tránh đồng bộ
+- circuit breaker: cầu dao tự ngắt khi dependency lỗi liên tục
+- bulkhead: vách ngăn cô lập tài nguyên theo từng dependency
+- thread pool exhaustion: cạn kiệt nhóm luồng
+
+### Lỗi người Việt hay mắc
+- Dịch retry storm thành bão thử lại rồi dừng, không giải thích cơ chế khuếch đại.
+- Nói tăng server lên là hết: thêm server chỉ làm dependency yếu nhận nhiều tải hơn.
+- Quên jitter: backoff mà thiếu jitter vẫn tạo sóng đồng bộ.
+- Phát âm circuit breaker: /ˈsɜːrkɪt ˈbreɪkər/, nhấn âm đầu.
+
+> Senior tip: Khi kể sự cố kiểu này, interviewer muốn nghe hai pha rõ rệt: giảm thiệt hại trước (tắt retry, bật circuit breaker) rồi mới sửa gốc (backoff + jitter + budget + bulkhead). Nêu con số khuếch đại (một request thành bốn, lưu lượng gấp mười) để chứng minh bạn hiểu vì sao sập lan. Luôn nhắc retry chỉ cho lỗi tạm thời và alert trên tỉ lệ retry, đó là dấu hiệu senior.`,
+  follow: [
+    'How do you decide the retry budget and timeout for each dependency?',
+    'What is the difference between a circuit breaker and a bulkhead, and when do you use both?',
+    'How would you detect a retry storm earlier next time?'
+  ],
+  tags: ['incident', 'retry', 'resilience', 'cascading-failure', 'star'],
+  lang: 'en'
+},
+{
+  id: 'english-276',
+  topic: 'english',
+  level: 'senior',
+  q: 'Explain eventual consistency to a product manager, using the example of a bank transfer where the recipient sees the money before the two banks finish settling.',
+  a: `**Tóm tắt:** Eventual consistency (nhất quán sau) nghĩa là hai bên tạm thời thấy dữ liệu khác nhau, nhưng nếu không có thay đổi mới, cuối cùng chúng sẽ khớp. Ta chấp nhận một cửa sổ lệch ngắn để đổi lấy tốc độ và khả dụng. Ví dụ dễ hiểu với PM: chuyển tiền liên ngân hàng, người nhận thấy tiền đã về sau vài giây, trong khi hai ngân hàng thực sự đối soát (settle) ở nền, có thể mất tới vài chục phút.
+
+### Cơ chế (từng bước và VÌ SAO)
+Bước 1: Strong consistency, mọi lần đọc thấy bản ghi mới nhất. Muốn vậy phải khóa và chờ tất cả các bên xong, nên chậm và dễ lỗi khi một bên rớt.
+Bước 2: Eventual consistency, bên gửi trả về ngay, dữ liệu lan truyền bất đồng bộ; trong cửa sổ ngắn, bên nhận có thể thấy trạng thái cũ.
+Bước 3: Vì sao chọn: người dùng cần phản hồi tức thì; việc đối soát tiền có thể làm sau mà vẫn đúng, miễn là có cơ chế hội tụ và sửa lỗi biên.
+
+### Luồng chuyển tiền liên ngân hàng
+~~~seq
+actors: Sender Bank | Switch | Receiver Bank
+Sender Bank -> Switch: gui tien (debit tai khoan)
+Switch -> Receiver Bank: chuyen lenh
+Receiver Bank --> Customer: hien da nhan sau 2 giay
+note Sender Bank..Receiver Bank: doi soat settle o nen, toi 30 phut
+Receiver Bank -> Receiver Bank: neu settle that bai, dao nguoc va bao khach
+~~~
+
+### Bảng trade-off
+| Mức nhất quán | Người dùng thấy gì | Đánh đổi |
+| Strong | Luôn đúng ngay | Chậm, dễ lỗi khi một bên rớt |
+| Eventual | Nhanh, nhưng tạm lệch | Cần cửa sổ hội tụ và cơ chế sửa lỗi biên |
+
+### Pitfall trên production
+- Hiển thị thành công như thể đã settle xong, nên khách tiêu số tiền chưa thật, dẫn tới khiếu nại.
+- Không có cơ chế đối soát (reconciliation), nên lệch kéo dài mà không ai phát hiện.
+- Trong cửa sổ lệch, cho phép giao dịch thứ hai dựa trên số dư ảo, gây double-spend; phải chặn bằng trạng thái đang xử lý.
+- Không hiển thị trạng thái trung gian, nên PM và khách hiểu nhầm là lỗi.
+
+### Ví dụ đời thực
+Ứng dụng ví điện tử: trước đây hiển thị đã nhận ngay và coi như settle. Khi một giao dịch liên ngân hàng đối soát thất bại (tài khoản đích đóng), hệ thống không phát hiện trong 2 giờ, 12 khách đã tiêu số tiền ảo, tổng thiệt hại khoảng 180 triệu. Sửa: thêm trạng thái đang xử lý trong cửa sổ settle, job đối soát mỗi 5 phút, và tự đảo giao dịch cộng hoàn tiền nếu settle thất bại. Tỷ lệ khiếu nại giảm từ 40 xuống 3 mỗi tháng; thời gian hiển thị vẫn 2 giây.
+
+### Trả lời mẫu khi phỏng vấn
+Imagine a customer sends money to a friend at another bank. With strong consistency, both banks would lock their records and finish everything before either shows the new balance; that is slow, and if one bank is down, the transfer just fails. With eventual consistency, the receiving bank shows the money as available within a couple of seconds, while the two banks actually settle in the background, which can take up to thirty minutes.
+
+For the product, that means the customer gets instant feedback, but there is a short window where the two banks disagree on the balance. We make that window visible: the app shows received but also settling, and if settlement fails we reverse the entry and notify the customer. The trade-off is simple: we accept a rare, recoverable mismatch in exchange for speed, and for working even when the other bank is briefly down.
+
+The key message for a PM is that eventual consistency is not sometimes wrong. It is temporarily out of sync, with a plan to converge and a way to fix the edge case.
+
+### Từ vựng nên dùng
+- eventual consistency: nhất quán sau, tạm lệch rồi hội tụ
+- settle / settlement: đối soát, quyết toán
+- available balance vs posted balance: số dư khả dụng so với số dư đã ghi
+- reconciliation: đối soát
+- convergence window: cửa sổ hội tụ
+- compensate / reverse the entry: bù / đảo bút toán
+- double-spend: chi tiêu hai lần trên cùng số tiền
+
+### Lỗi người Việt hay mắc
+- Dịch eventual thành cuối cùng chung chung; phải nói rõ tạm lệch rồi khớp.
+- Nói eventual consistency nghĩa là sai một chút rồi đúng; không, nó là đúng sau một khoảng.
+- Quên nêu cơ chế sửa lỗi biên (compensation), PM sẽ lo.
+- Phát âm settle: /ˈsetl/, reconciliation: /ˌrekənsɪliˈeɪʃn/.
+
+> Senior tip: Với PM, đừng nói CAP, partition, replica. Dùng ví dụ chuyển tiền và câu chốt: eventual consistency là tạm lệch, có kế hoạch hội tụ và cách sửa lỗi biên. Luôn nêu con số cửa sổ (2 giây hiển thị, 30 phút settle) và cơ chế đối soát, đó là thứ biến lý thuyết thành thiết kế có kiểm soát.`,
+  follow: [
+    'When is strong consistency a hard requirement rather than a nice-to-have?',
+    'How do you measure the staleness window in production?',
+    'What is a saga, and how does it relate to eventual consistency?'
+  ],
+  tags: ['consistency', 'communication', 'pm', 'payments'],
+  lang: 'en'
+},
+{
+  id: 'english-277',
+  topic: 'english',
+  level: 'senior',
+  q: 'How do you estimate a feature when the requirements are unclear because the business itself has not decided what it wants? Walk me through your approach.',
+  a: `**Tóm tắt:** Khi chính business chưa chốt yêu cầu (không chỉ kỹ thuật mơ hồ), đừng đưa một con số duy nhất, vì nó giả vờ rằng bất định là nhỏ. Quy trình: (1) discovery có giới hạn thời gian để biến câu hỏi mở thành danh sách giả định viết ra, (2) làm một lát dọc mỏng (tracer bullet) để kiểm chứng giả định rủi ro nhất, (3) ước lượng theo khoảng kèm cone of uncertainty (càng mơ hồ khoảng càng rộng), (4) checkpoint ước lượng lại bằng dữ liệu thật. Luôn giao: khoảng cộng giả định cộng điều gì làm khoảng hẹp lại.
+
+### Cơ chế từng bước và VÌ SAO
+Bước 1: Discovery 2 đến 3 ngày với PM, biến chưa biết thành các giả định có thể kiểm chứng. Vì sao: không thể ước lượng cái chưa định nghĩa.
+Bước 2: Tracer bullet, một lát mỏng chạy end-to-end cho giả định rủi ro nhất. Vì sao: học sớm, rẻ hơn làm sai cả tính năng.
+Bước 3: Ước lượng 3 điểm (PERT) cho ra một khoảng có cơ sở, không phải một số cảm tính.
+Bước 4: Checkpoint sau vài ngày, ước lượng lại khi đã có dữ liệu thật. Vì sao: bất định giảm dần theo thời gian (cone of uncertainty).
+
+### Ước lượng 3 điểm (PERT)
+~~~java
+public class EstimateDemo {
+  // Ước lượng 3 điểm: (best + 4*likely + worst) / 6
+  static double estimate(double best, double likely, double worst) {
+    return (best + 4 * likely + worst) / 6;
+  }
+  public static void main(String[] args) {
+    // SSO chưa chốt nhà cung cấp -> worst rất lớn
+    double e = estimate(5, 8, 20);   // khoảng 9.3 ngày
+    System.out.println("Ước lượng: " + e + " ngày (khoảng 5..20)");
+  }
+}
+~~~
+
+### Bảng trade-off: cách trả lời khi yêu cầu mơ hồ
+| Cách | Ưu | Nhược |
+| Một con số duy nhất | Dễ báo cáo | Giả vờ chắc chắn, gần như luôn sai |
+| Khoảng cộng giả định | Trung thực, cho PM chỗ quyết | Cần giải thích |
+| Spike trước rồi mới ước lượng | Giảm bất định thật | Tốn vài ngày đầu |
+
+### Pitfall trên production
+- Cam kết một con số rồi vỡ tiến độ, mất niềm tin.
+- Spike kéo dài vô thời hạn, không ra quyết định; phải time-box.
+- Không checkpoint, nên ước lượng cũ thành lời hứa dù điều kiện đã đổi.
+- Không viết giả định ra, sau này tranh cãi anh đã hứa mà.
+
+### Ví dụ đời thực
+Tính năng đăng nhập một lần (SSO) cho khách doanh nghiệp, nhưng PM chưa chọn nhà cung cấp danh tính (Okta, Azure AD, hay Keycloak tự dựng). Discovery 2 ngày cộng tracer bullet 2 ngày cho Okta. Ước lượng 3 điểm: best 5, likely 8, worst 20 (nếu chọn Keycloak tự dựng, phải làm phần cấu hình phức tạp). Tôi báo khoảng 5 đến 20 ngày, nêu rõ chốt nhà cung cấp sẽ đưa về 8. Checkpoint sau 3 ngày. Khi PM chốt Okta, khoảng hẹp còn 7 đến 9 ngày, giao đúng hẹn, không ai bất ngờ.
+
+### Trả lời mẫu khi phỏng vấn
+When the business has not decided what it wants, I never give a single number, because a single number pretends the uncertainty is small. First I run a short, time-boxed discovery, usually two or three days, with the product manager to turn the open questions into a written list of assumptions. Second, I build a thin vertical slice, a tracer bullet, that goes end to end for the riskiest assumption, so we learn early whether the idea even works.
+
+Then I give a range, not a point. For example, single sign-on where the identity provider is not chosen: best case five days, likely eight, worst case twenty if they pick a provider we have never integrated. I use a simple three-point estimate, and I say what would narrow the range, mainly choosing the provider.
+
+Finally I set a checkpoint after three days to re-estimate with real data. The key is to make the uncertainty visible and give the PM a decision to make, instead of hiding the risk inside a confident number that will be wrong.
+
+### Từ vựng nên dùng
+- time-boxed discovery: giai đoạn tìm hiểu có giới hạn thời gian
+- tracer bullet / vertical slice: lát mỏng chạy end-to-end để kiểm chứng
+- cone of uncertainty: bất định lớn lúc đầu, hẹp dần
+- three-point estimate (PERT): ước lượng 3 điểm
+- checkpoint: mốc xem lại và ước lượng lại
+- assumption: giả định
+- re-estimate: ước lượng lại
+
+### Lỗi người Việt hay mắc
+- Nói I will try my best thay cho khoảng có cơ sở, nghe thiếu chuyên nghiệp.
+- Dùng maybe two weeks mà không nói điều gì làm nó thành hai tuần.
+- Quên checkpoint, nên không có cách cập nhật khi điều kiện đổi.
+- Phát âm assumption: /əˈsʌmpʃn/, uncertainty: /ʌnˈsɜːrtənti/.
+
+> Senior tip: Điểm chốt là khi yêu cầu mơ hồ, giá trị của bạn không phải đoán đúng một con số, mà làm bất định trở nên nhìn thấy được và cho PM một quyết định. Luôn nói best, likely, worst kèm điều gì làm khoảng hẹp lại (thường là một quyết định của business). Time-box spike và luôn có checkpoint, đó là hai thứ phân biệt senior với người chỉ đưa số cho xong.`,
+  follow: [
+    'How do you handle scope creep after you have given the estimate?',
+    'What exactly is a spike, and how long should it be?',
+    'How do you re-estimate without losing the team’s trust?'
+  ],
+  tags: ['estimation', 'planning', 'communication', 'uncertainty'],
+  lang: 'en'
+},
+{
+  id: 'english-278',
+  topic: 'english',
+  level: 'lead',
+  q: 'Describe a time you pushed back on a deadline because meeting it would have shipped a reliability risk. How did you raise it, and what happened?',
+  a: `**Tóm tắt:** Push back (phản biện) không phải nói không kịp, mà kịp, nhưng rủi ro là X; tôi đề xuất Y. Nêu rủi ro bằng dữ liệu (sự cố năm trước, số liệu tải), đưa 2 đến 3 phương án kèm rủi ro, rồi để stakeholder quyết. Ví dụ: deadline ra tính năng flash sale trước Black Friday nhưng không còn thời gian load test; năm trước hệ thống từng sập 40 phút.
+
+### Cơ chế push back hiệu quả (từng bước và VÌ SAO)
+Bước 1: Tách deadline khỏi phạm vi, thường chỉ một cái cố định.
+Bước 2: Nêu rủi ro bằng bằng chứng, không bằng cảm xúc: sự cố năm trước, p99 hiện tại, throughput mục tiêu.
+Bước 3: Đưa phương án có đánh đổi: ship đủ nhưng sau, hoặc ship một phần sau cờ, kèm rủi ro từng phương án.
+Bước 4: Trao quyết định cho business, ghi lại bằng văn bản.
+Bước 5: Nếu chọn ship, thiết kế van an toàn (feature flag, rollout theo phần trăm, load-test gate).
+
+### Các phương án và rủi ro
+~~~seq
+actors: Eng Lead | Product Owner | Checkout
+Eng Lead -> Product Owner: deadline Sat, chua co load test
+Product Owner --> Eng Lead: van can ship truoc Black Friday
+Eng Lead -> Product Owner: 3 phuong an kem rui ro
+Product Owner -> Checkout: chon rollout 5% sau co
+Checkout --> Product Owner: load test pass, ramp 100% Monday
+~~~
+
+### Bảng trade-off
+| Phương án | Ưu | Rủi ro |
+| Ship full ngay | Đúng deadline | Sập dưới tải, lặp lại sự cố năm trước |
+| Ship sau feature flag 5% | Kiểm chứng thật, giảm blast radius | Cần thêm 1 đến 2 ngày, code phức tạp hơn |
+| Trì deadline | An toàn nhất | Trễ cam kết với kinh doanh |
+
+### Pitfall trên production
+- Push back bằng không làm được trần, nghe như cản trở, mất thiện cảm.
+- Không có phương án thay thế, nên business không biết đường đi.
+- Im lặng chịu deadline rồi để hệ thống vỡ, mất niềm tin lớn hơn.
+- Ship full dưới tải mà không load test, lặp lại đúng sự cố cũ.
+- Không ghi quyết định bằng văn bản, sau này đổ lỗi qua lại.
+
+### Ví dụ đời thực
+Deadline ra tính năng flash sale 2 tuần trước Black Friday, không còn thời gian load test. Năm trước một đợt sale tương tự làm checkout sập 40 phút, mất khoảng 6% doanh thu ngày đó. Tôi đưa 3 phương án kèm rủi ro; PO chọn rollout sau feature flag 5% vào thứ Sáu, load test cuối tuần, ramp 100% thứ Hai sau khi đạt mục tiêu p99. Kết quả: Black Friday không downtime, doanh thu không mất, và deadline cảm giác vẫn được giữ vì tính năng đã lên một phần đúng hẹn.
+
+### Trả lời mẫu khi phỏng vấn
+Last year we had a deadline to ship a flash-sale feature two weeks before Black Friday, but that left no time for load testing. The year before, a similar sale had taken the checkout down for about forty minutes, and we lost roughly six percent of that day's revenue.
+
+I did not say we cannot make it. I said: we can ship by Friday, but without a load test we are carrying the same risk that cost us forty minutes of downtime last year. Here is the data. I propose we ship behind a feature flag to five percent of traffic on Friday, run a load test over the weekend, and ramp to a hundred percent on Monday after we hit our latency target.
+
+I brought three options with the risk of each, and I gave the decision to the product owner with numbers, not emotion. They chose the phased rollout. We turned the flag on Friday, the load test passed on Sunday, and we ramped on Monday. Black Friday itself had zero downtime.
+
+The lesson I took is that a senior engineer pushes back with options and evidence, and always leaves the decision with the business while making the trade-off explicit.
+
+### Từ vựng nên dùng
+- push back (politely): phản biện lịch sự
+- blast radius: phạm vi ảnh hưởng khi lỗi
+- feature flag: cờ tính năng bật tắt nhanh
+- phased / gradual rollout: triển khai theo giai đoạn
+- load-test gate: cổng kiểm thử tải trước khi mở rộng
+- latency target: mục tiêu độ trễ
+- zero downtime: không gián đoạn
+
+### Lỗi người Việt hay mắc
+- Dịch push back thành đẩy lại nghe kỳ; dùng push back on the deadline hoặc raise a concern.
+- Nói I said no trần; senior nên nói I raised a concern and proposed an alternative.
+- Quên số liệu (40 phút, 6% doanh thu), nên push back thiếu sức nặng.
+- Phát âm phased: /feɪzd/, latency: /ˈleɪtənsi/.
+
+> Senior tip: Push back ở cấp senior/lead là nêu rủi ro bằng dữ liệu, đưa phương án, rồi trao quyết định cho business, không phải nói không. Luôn có van an toàn (feature flag, rollout theo phần trăm, load-test gate) để vừa kịp hẹn vừa không đánh cược cả hệ thống. Ghi quyết định bằng văn bản. Câu chốt khi phỏng vấn: I gave the decision to the stakeholder with data, not emotion, đó chính là điều interviewer senior tìm kiếm.`,
+  follow: [
+    'What if the stakeholder still insists on the original full-date launch?',
+    'How do you document a decision that goes against your recommendation?',
+    'How do you rebuild trust after a deadline you pushed back on was missed anyway?'
+  ],
+  tags: ['deadline', 'pushback', 'leadership', 'reliability', 'star'],
+  lang: 'en'
 }
 );
