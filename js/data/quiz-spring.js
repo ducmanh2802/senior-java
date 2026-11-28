@@ -8795,6 +8795,214 @@ Self-invocation bypass proxy. Tách sang bean khác hoặc lấy proxy qua AopCo
 - **Class-level annotation**: vẫn bypass khi self-call.
 
 > Senior tip: enable exposeProxy khi cần self-call có transaction.`
+},
+{
+  id: 'qz-testing-041',
+  topic: 'testing',
+  q: 'Test dùng {{@WebMvcTest(OrderController.class)}}. Phát biểu nào đúng về những gì Spring nạp và cách test?',
+  options: [
+    'Nạp toàn bộ context ứng dụng giống hệt @SpringBootTest, kể cả service và repository',
+    'Chỉ nạp lớp web (controller, filter, advice, converter liên quan), không nạp service/repository; các dependency khác phải khai báo mock bằng @MockBean hoặc @MockitoBean, rồi gọi qua MockMvc',
+    'Tự động kết nối tới DB thật để controller đọc/ghi dữ liệu',
+    '@WebMvcTest chỉ test được repository, không test được controller'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: @WebMvcTest chỉ nạp "lát cắt" web, các dependency khác phải mock, test qua MockMvc.**
+### Vì sao đúng
+{{@WebMvcTest}} là một **test slice** (lát cắt kiểm thử): nó chỉ bật những auto-configuration liên quan tới tầng web ({{DispatcherServlet}}, {{MockMvc}}, {{HttpMessageConverter}}, {{@ControllerAdvice}}, filter, Spring Security nếu có) và chỉ nạp **controller** bạn chỉ định. Service, repository, client HTTP... **không** được nạp, nên nếu controller phụ thuộc chúng, bạn phải khai báo bản mock bằng {{@MockBean}} (Spring Boot < 3.4) hoặc {{@MockitoBean}} (3.4+). Sau đó dùng {{MockMvc}} để gửi request giả lập và kiểm tra status, JSON trả về.
+### Vì sao các phương án còn lại sai
+- **Nạp toàn bộ context**: đó là {{@SpringBootTest}}; @WebMvcTest cố tình nạp ít để test nhanh (vài chục ms thay vì vài giây).
+- **Kết nối DB thật**: slice web không cấu hình DataSource; muốn DB thật phải dùng @SpringBootTest + Testcontainers.
+- **Chỉ test repository**: ngược lại, slice này test controller; repository là slice {{@DataJpaTest}}.
+> Senior tip: @WebMvcTest rất hợp để test validation ({{@Valid}}), serialize/deserialize JSON, và mapping lỗi sang HTTP status. Đừng lạm dụng @SpringBootTest cho việc chỉ cần kiểm tra một controller — vừa chậm vừa dễ flaky.`
+},
+{
+  id: 'qz-testing-042',
+  topic: 'testing',
+  q: 'Trong Spring Boot 3.4+, {{@MockBean}} đã bị đánh dấu deprecated. Annotation nào được khuyến nghị thay thế để ghi đè một bean bằng mock trong test?',
+  options: [
+    '{{@MockitoSettings}}',
+    '{{@MockBean}} vẫn là cách duy nhất, không có phương án thay thế',
+    '{{@MockitoBean}} thuộc package {{org.springframework.test.context.bean.override.mockito}}',
+    '{{@SpyBean}}'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: @MockitoBean (Spring Framework 6.2, dùng từ Spring Boot 3.4).**
+### Vì sao đúng
+Từ Spring Framework 6.2 (đi kèm Spring Boot 3.4.0), cơ chế ghi đè bean trong test được làm lại: {{@MockitoBean}} và {{@MockitoSpyBean}} thay cho {{@MockBean}}/{{@SpyBean}} cũ. Chúng nằm trong package {{org.springframework.test.context.bean.override.mockito}}. Lý do đổi: cơ chế cũ tự **reset** mock giữa các test theo cách khó đoán (ai cũng reset sau mỗi method), gây nhầm lẫn; cơ chế mới rõ ràng hơn về vòng đời và reset. @MockitoBean khai báo trên field test, Spring thay bean cùng type trong context bằng mock do Mockito tạo.
+### Vì sao các phương án còn lại sai
+- **@MockitoSettings**: chỉ cấu hình độ strict của Mockito (ví dụ {{Strictness.LENIENT}}), không ghi đè bean Spring.
+- **Vẫn là duy nhất**: sai, 3.4 đã có thay thế và @MockBean bị deprecated (vẫn chạy nhưng nên bỏ).
+- **@SpyBean**: cũng deprecated, và spy (gọi method thật) khác mock (thay hoàn toàn); tên mới là @MockitoSpyBean.
+> Senior tip: khi nâng cấp lên Spring Boot 3.4+, đổi dần @MockBean sang @MockitoBean để tránh cảnh báo deprecation và hành vi reset khác. Với test thuần Mockito (không Spring) thì dùng @Mock/@InjectMocks, không cần annotation Spring.`
+},
+{
+  id: 'qz-testing-043',
+  topic: 'testing',
+  q: `Khi stub: {{when(repo.save(eq(order), 100)).thenReturn(saved);}} — một tham số dùng matcher {{eq()}}, một tham số là giá trị thô {{100}}. Mockito xử lý thế nào?
+~~~java
+when(repo.save(eq(order), 100)).thenReturn(saved);
+~~~`,
+  options: [
+    'Ném InvalidUseOfMatchersException: đã dùng matcher cho một tham số thì mọi tham số phải là matcher',
+    'Hoạt động bình thường, 100 được hiểu là eq(100)',
+    'Trả về null mà không báo lỗi gì',
+    'Chỉ eq(order) được dùng, 100 bị bỏ qua'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: ném InvalidUseOfMatchersException vì trộn matcher và giá trị thô.**
+### Vì sao đúng
+Mockito quy định: nếu **bất kỳ** tham số nào trong một lời gọi dùng matcher ({{eq}}, {{any}}, {{anyInt}}...), thì **tất cả** tham số phải là matcher. Lý do: matcher được ghi vào một stack nội bộ khi compile-time; giá trị thô không đẩy gì vào stack, khiến Mockito không ghép được tham số với matcher và báo lỗi "misplaced argument" / InvalidUseOfMatchersException. Cách sửa: {{when(repo.save(eq(order), eq(100))).thenReturn(saved);}} hoặc dùng {{anyInt()}} cho tham số thứ hai.
+### Vì sao các phương án còn lại sai
+- **Hiểu là eq(100)**: Mockito không tự bọc giá trị thô thành matcher; nó yêu cầu bạn viết rõ.
+- **Trả về null im lặng**: Mockito fail nhanh (fail-fast) để bạn phát hiện lỗi test ngay, không im lặng.
+- **Bỏ qua 100**: không có chuyện bỏ tham số; lỗi ném ra trước khi stub có hiệu lực.
+> Senior tip: quy tắc "tất cả hoặc không" áp dụng cho cả {{when}} lẫn {{verify}}. Khi verify {{verify(repo).save(eq(order), anyInt());}} cũng phải toàn matcher. Lỗi này rất hay gặp khi thêm tham số mới vào method.`
+},
+{
+  id: 'qz-testing-044',
+  topic: 'testing',
+  q: 'Phân biệt {{verifyNoInteractions(mock)}} và {{verifyNoMoreInteractions(mock)}} trong Mockito?',
+  options: [
+    'Hai method là alias, hoàn toàn cùng ý nghĩa',
+    'verifyNoMoreInteractions kiểm tra mock chưa từng được gọi lần nào',
+    'verifyNoInteractions kiểm tra không còn tương tác nào khác ngoài những gì đã verify',
+    'verifyNoInteractions: mock không được gọi bất kỳ lần nào; verifyNoMoreInteractions: sau các verify đã thực hiện, không còn tương tác nào khác'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: verifyNoInteractions = mock chưa từng bị gọi; verifyNoMoreInteractions = sau các verify, không còn tương tác dư.**
+### Vì sao đúng
+- {{verifyNoInteractions(mock)}}: khẳng định mock này **không có bất kỳ tương tác nào** (0 lần gọi mọi method). Dùng để chắc chắn một dependency không bị đụng tới (ví dụ: khi validation fail sớm, service không được gọi tới repository).
+- {{verifyNoMoreInteractions(mock)}}: kiểm tra **sau khi** bạn đã verify các tương tác mong muốn, mock **không còn** tương tác nào khác. Nó "chốt" rằng không có lời gọi thừa.
+### Vì sao các phương án còn lại sai
+- **Alias**: sai, hai mục đích khác nhau (không có gì vs không có gì thừa).
+- **verifyNoMoreInteractions = chưa từng gọi**: nhầm vai trò; đó là verifyNoInteractions.
+- **verifyNoInteractions = không còn tương tác khác**: cũng nhầm vai trò.
+> Senior tip: verifyNoMoreInteractions dễ làm test giòn (brittle) vì mọi thay đổi nhỏ thêm một lời gọi hợp lệ cũng làm fail. Ưu tiên verifyNoInteractions cho "không được gọi", và dùng verifyNoMoreInteractions có chọn lọc.`
+},
+{
+  id: 'qz-testing-045',
+  topic: 'testing',
+  q: '{{@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)}} khác {{WebEnvironment.MOCK}} ở điểm nào?',
+  options: [
+    'RANDOM_PORT không nạp context, chỉ test service thuần',
+    'RANDOM_PORT khởi tạo web server thật (Tomcat) trên cổng ngẫu nhiên, test gọi HTTP thật qua TestRestTemplate/WebTestClient; MOCK chỉ tạo môi trường servlet giả, không mở cổng',
+    'RANDOM_PORT luôn dùng cổng 8080 cố định',
+    'Hai chế độ giống hệt nhau, chỉ khác tên'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: RANDOM_PORT mở server thật trên cổng ngẫu nhiên; MOCK dùng servlet giả, không có cổng.**
+### Vì sao đúng
+{{WebEnvironment}} quyết định môi trường web khi chạy @SpringBootTest:
+- {{MOCK}} (mặc định): nạp context web nhưng dùng {{MockMvc}}/môi trường servlet giả, **không** mở port, không có HTTP thật. Nhanh, hợp test controller qua MockMvc.
+- {{RANDOM_PORT}}: khởi tạo **web server thật** (Tomcat/Jetty/Undertow) lắng nghe một cổng ngẫu nhiên (tránh đụng 8080 khi chạy song song), test gửi HTTP thật bằng {{TestRestTemplate}} hoặc {{WebTestClient}} (với WebFlux). Chậm hơn nhưng test được cả tầng mạng, filter, serialization thật.
+- {{DEFINED_PORT}}: dùng cổng cố định (thường 8080). {{NONE}}: không tạo web environment.
+### Vì sao các phương án còn lại sai
+- **Không nạp context**: sai, RANDOM_PORT nạp full context và chạy server.
+- **Cổng 8080 cố định**: đó là DEFINED_PORT; RANDOM_PORT chọn cổng trống ngẫu nhiên.
+- **Giống hệt nhau**: khác hẳn về có/không server thật.
+> Senior tip: RANDOM_PORT hợp cho test end-to-end qua HTTP thật (kể cả redirect, cookie, security filter). MOCK nhanh hơn cho phần lớn test controller. Đừng dùng DEFINED_PORT trong CI chạy song song — dễ đụng cổng.`
+},
+{
+  id: 'qz-testing-046',
+  topic: 'testing',
+  q: 'Trong JUnit 5 (mặc định), vì sao method {{@BeforeAll}} thường phải khai báo {{static}}?',
+  options: [
+    'Vì JUnit cấm mọi method non-static có annotation',
+    'Vì @BeforeAll chạy sau @AfterAll nên cần static',
+    'Vì mặc định mỗi test method chạy trên một instance test class mới (PER_METHOD), @BeforeAll không có instance để gọi; phải static, hoặc dùng @TestInstance(Lifecycle.PER_CLASS) để chia sẻ một instance',
+    'Vì @BeforeAll bắt buộc truy cập static field'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: mặc định vòng đời PER_METHOD nên @BeforeAll không có instance; cần static hoặc @TestInstance(PER_CLASS).**
+### Vì sao đúng
+JUnit 5 mặc định tạo **một instance mới của class test cho mỗi test method** (lifecycle {{PER_METHOD}}). {{@BeforeAll}} chạy **một lần trước tất cả** test, nên tại thời điểm đó chưa có instance nào gắn với test method — do đó method phải {{static}} để gọi được mà không cần instance. Nếu muốn @BeforeAll/@AfterAll non-static (tiện dùng field instance, khởi tạo context...), đặt {{@TestInstance(TestInstance.Lifecycle.PER_CLASS)}} lên class: khi đó JUnit tạo **một instance dùng chung** cho cả class, @BeforeAll có instance để gọi.
+### Vì sao các phương án còn lại sai
+- **Cấm non-static có annotation**: sai, @BeforeEach/@Test được non-static bình thường.
+- **@BeforeAll chạy sau @AfterAll**: ngược lại, @BeforeAll chạy trước.
+- **Bắt buộc truy cập static field**: không phải lý do; static chỉ là hệ quả của PER_METHOD.
+> Senior tip: @BeforeAll static hay gặp khi khởi tạo container Testcontainers dùng chung. Khi cần chia sẻ state giữa các test, cân nhắc @TestInstance(PER_CLASS) nhưng nhớ state sẽ dính giữa các method — dễ lây nhiễm, phải tự reset.`
+},
+{
+  id: 'qz-testing-047',
+  topic: 'testing',
+  multi: true,
+  q: 'Nhiều test class cùng cần một PostgreSQL qua Testcontainers. Phát biểu nào đúng về cách dùng container hiệu quả? (Chọn 2)',
+  options: [
+    'Dùng singleton container: tạo static, tự start() một lần trong static block, KHÔNG gắn @Container và không tự stop; các test class dùng chung',
+    'Đặt @Container trên field non-static ở mỗi class để container tự start/stop theo từng class',
+    'Container singleton không được stop thủ công; cơ chế dọn dẹp Ryuk của Testcontainers tự xóa khi JVM thoát',
+    'Không thể chia sẻ container giữa các class, mỗi class bắt buộc tạo container riêng'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: singleton container (static, start một lần, không @Container, không stop) + Ryuk tự dọn.**
+### Vì sao đúng
+Đây là **Singleton Container pattern** của Testcontainers: container được tạo và {{start()}} đúng **một lần** cho cả JVM (thường trong static initializer của một class base/abstract), **không** gắn {{@Container}} (vì @Container sẽ dừng container khi class test kết thúc). Container **không** được {{stop()}} thủ công — cơ chế dọn dẹp {{Ryuk}} (một container phụ do Testcontainers dựng) sẽ tự xóa mọi container khi JVM thoát. Nhờ vậy mọi test class dùng lại cùng một DB, tiết kiệm 1–3 giây khởi động mỗi lần. Các test tự tạo schema/dữ liệu riêng (hoặc rollback transaction) để không đụng nhau.
+### Vì sao các phương án còn lại sai
+- **@Container non-static mỗi class**: mỗi class start/stop container riêng, chậm và tốn tài nguyên; đây là điều singleton pattern muốn tránh.
+- **Không thể chia sẻ**: sai, singleton pattern là khuyến nghị chính thức khi nhiều class cùng cần.
+> Senior tip: kết hợp singleton container với {{@ServiceConnection}} (Spring Boot 3.1+) để tự nạp connection string, khỏi lặp @DynamicPropertySource. Vẫn phải cô lập dữ liệu giữa test (truncate/transaction) vì container dùng chung.`
+},
+{
+  id: 'qz-testing-048',
+  topic: 'testing',
+  q: 'Test method có {{@Transactional}} (mặc định JUnit/Spring rollback khi xong). Trong test gọi {{service.method()}} mà method đó khai báo {{@Transactional(propagation = REQUIRES_NEW)}}. Dữ liệu do REQUIRES_NEW ghi có bị rollback sau test không?',
+  options: [
+    'Có, vì @Transactional của test bao trùm mọi transaction con',
+    'Có, REQUIRES_NEW luôn bị rollback theo test',
+    'Không liên quan, REQUIRES_NEW không dùng transaction',
+    'Không, REQUIRES_NEW suspend transaction của test và mở transaction mới độc lập, commit thật; rollback của test chỉ áp dụng cho transaction của chính test'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: REQUIRES_NEW commit thật, không bị rollback theo test → dữ liệu còn lại gây ô nhiễm.**
+### Vì sao đúng
+Khi test method có {{@Transactional}}, Spring mở một transaction bao quanh test và **rollback** khi test kết thúc (giúp test không để lại dữ liệu). Nhưng {{REQUIRES_NEW}} **suspend** transaction đó và mở một transaction **mới, độc lập**; transaction mới này commit ngay khi method service kết thúc. Rollback của test chỉ tác động tới transaction của test, không chạm tới transaction mới đã commit. Hậu quả: dữ liệu REQUIRES_NEW **vẫn nằm trong DB sau test**, làm state rò rỉ sang test khác (test pollution) và có thể khiến test chạy đơn lẻ pass nhưng chạy cả suite fail.
+### Vì sao các phương án còn lại sai
+- **Test bao trùm mọi transaction con**: REQUIRES_NEW cố tình tách ra, không nằm trong transaction test.
+- **REQUIRES_NEW luôn rollback theo test**: ngược lại, nó commit độc lập.
+- **Không dùng transaction**: sai, REQUIRES_NEW mở transaction mới.
+> Senior tip: đây là bẫy kinh điển khi test audit log dùng REQUIRES_NEW. Cách xử lý: dọn dữ liệu thủ công trong @AfterEach, dùng @DirtiesContext, hoặc thiết kế lại để test không phụ thuộc. Đừng tin rollback của test là "thần chú" luôn sạch.`
+},
+{
+  id: 'qz-testing-049',
+  topic: 'testing',
+  q: 'Dùng {{@InjectMocks OrderService service;}} với {{@Mock OrderRepo repo;}} (OrderService inject qua constructor). Khi nào @InjectMocks có thể KHÔNG inject mock như bạn mong đợi?',
+  options: [
+    '@InjectMocks luôn inject đúng mọi constructor, không bao giờ sai',
+    'Khi class có nhiều constructor hoặc constructor cần dependency không có mock tương ứng, Mockito chọn constructor "lớn nhất" và truyền null cho tham số thiếu, service nhận null mà không báo lỗi (chỉ log cảnh báo)',
+    '@InjectMocks không hỗ trợ constructor injection',
+    '@InjectMocks bắt buộc dùng field injection'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Mockito chọn constructor lớn nhất và truyền null cho dependency thiếu, không báo lỗi rõ ràng.**
+### Vì sao đúng
+{{@InjectMocks}} thử inject theo thứ tự: **constructor** trước (chọn constructor có nhiều tham số nhất mà Mockito "thỏa mãn" được), rồi setter, rồi field. Nếu constructor cần 3 dependency nhưng bạn chỉ khai báo 2 @Mock, Mockito vẫn chọn constructor đó và truyền {{null}} cho tham số còn thiếu, **không** ném lỗi (chỉ log cảnh báo mức thấp). Test vẫn chạy, nhưng service nhận null và có thể ném NullPointerException ở nơi khác — rất khó lần. Đây là lý do nhiều team bỏ @InjectMocks, chuyển sang **constructor injection thủ công** trong @BeforeEach để ép compiler bắt lỗi thiếu dependency.
+### Vì sao các phương án còn lại sai
+- **Luôn đúng**: sai, cơ chế "constructor lớn nhất + null" khiến thiếu mock bị im lặng.
+- **Không hỗ trợ constructor**: sai, constructor injection là cách đầu tiên Mockito thử.
+- **Bắt buộc field injection**: sai, field chỉ là phương án cuối.
+> Senior tip: với service nhiều dependency, tự {{new OrderService(repo, paymentClient, ...)}} trong setup rõ ràng hơn @InjectMocks: bạn thấy ngay thiếu mock nào, và không phụ thuộc thứ tự inject của Mockito.`
+},
+{
+  id: 'qz-testing-050',
+  topic: 'testing',
+  multi: true,
+  q: 'Về viết test hiệu quả trong dự án Spring Boot thực tế, phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Không nên mock những class do chính mình viết (DTO, value object, entity đơn giản); chỉ mock ở ranh giới hệ thống (DB, HTTP, message broker)',
+    'Cứ mock mọi dependency, kể cả entity và DTO, để test chạy nhanh nhất có thể',
+    'Test nên kiểm tra hành vi và kết quả (behavior/observable output), tránh over-specification kiểu verify từng lời gọi mock chi tiết',
+    'Coverage càng cao càng tốt, nên viết test cho cả getter/setter và code do framework sinh ra'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: chỉ mock ranh giới hệ thống; test hành vi thay vì verify chi tiết từng lời gọi.**
+### Vì sao đúng
+- **Chỉ mock ranh giới**: mock là công cụ để cách ly phần **chậm, không xác định, ngoài tầm kiểm soát** (DB, API bên thứ ba, broker). Class do mình viết (DTO, value object, logic thuần) nên dùng thật — mock chúng chỉ tạo ra "test cái mock" chứ không kiểm chứng logic thật.
+- **Test hành vi**: khẳng định output/biến đổi trạng thái quan sát được (giá trị trả về, dữ liệu lưu, exception) tốt hơn là verify chính xác thứ tự/số lần gọi mock. Over-specification (verify quá chi tiết) làm test giòn: mỗi lần refactor nội bộ là đỏ, dù hành vi không đổi.
+### Vì sao các phương án còn lại sai
+- **Mock mọi thứ**: dẫn tới test chạy nhanh nhưng vô nghĩa, không bắt được lỗi tích hợp, và phải bảo trì nhiều mock.
+- **Coverage tối đa cho getter/setter/code generated**: coverage không phải mục tiêu tự thân; 100% trên DTO/config là "coverage theatre", tốn công mà không tăng độ tin cậy.
+> Senior tip: nguyên tắc thực dụng: mock ở biên, dùng object thật ở lõi; assert kết quả, không assert chi tiết triển khai. Coverage 70–85% trên logic nghiệp vụ là hợp lý, đừng ép 100%.`
 }
 
 );
