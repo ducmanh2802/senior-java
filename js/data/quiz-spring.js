@@ -6837,7 +6837,344 @@ CORS (Cross-Origin Resource Sharing) là cơ chế **của trình duyệt**: nó
 
 > Senior tip: redirect_uri exact match là yêu cầu bắt buộc của OAuth2 (RFC 6749). Test bằng cách gửi redirect_uri lạ (khác path, khác host, hoặc thêm ký tự @) phải bị từ chối.`
 },
-  {
+{
+  id: 'qz-security-058',
+  topic: 'security',
+  q: `Hệ thống dùng JWT access token stateless (không lưu trạng thái), thời gian sống 15 phút. Giám sát phát hiện một access token bị đánh cắp. Vì sao không thể "xóa" token ngay lập tức, và cách xử lý đúng là gì?`,
+  options: [
+    'Server xóa token đã ký khỏi bộ nhớ, lần sau verify sẽ thất bại',
+    'JWT stateless: server không lưu token, không thu hồi trực tiếp; phải dùng deny-list (danh sách từ chối) lưu jti (mã nhận dạng token duy nhất) trong Redis/DB và kiểm tra mỗi request',
+    'Server đổi public key dùng verify, chỉ token bị đánh cắp mà hết hiệu lực',
+    'Gọi endpoint chuẩn /jwt/revoke của JWT để thu hồi token'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: JWT stateless không thu hồi trực tiếp; cần deny-list lưu jti và kiểm tra mỗi request.**
+
+### Cái gì và vì sao cần
+JWT (JSON Web Token) là chuỗi gồm ba phần: header, payload, signature. access token stateless nghĩa là sau khi server ký và gửi cho client, server **không lưu lại** token đó ở bất kỳ nơi nào. Mỗi lần client gửi request, server chỉ verify chữ ký và xem claim exp (thời gian hết hạn). Vì không có cơ sở dữ liệu danh sách token đã phát hành, server không có cách nào "kéo lại" một token đã cho ra ngoài.
+
+### Hoạt động thế nào
+Khi một access token bị đánh cắp, attacker giữ được token đó đến thời điểm hết hạn (ở đây 15 phút sau khi phát hành). Để thu hồi sớm hơn, mô hình thực tế làm như sau:
+1. Khi phát hành token, gắn claim {{jti}} (JWT ID, mã nhận dạng duy nhất cho từng token).
+2. Lưu {{jti}} vào deny-list (ví dụ Redis hoặc bảng DB) với thời gian hết hạn bằng thời gian còn lại của token.
+3. Mỗi request, sau khi verify chữ ký thành công, server tra deny-list: nếu {{jti}} có trong danh sách → từ chối với 401 Unauthorized.
+
+Ví dụ số liệu: token bị đánh cắp lúc 10:00, hết hạn 10:15. Thêm jti vào deny-list với TTL 15 phút. Lúc 10:05 attacker gửi request kèm token → server thấy jti trong danh sách từ chối → chặn ngay.
+
+### Lỗi hay gặp
+Sai lầm phổ biến: nghĩ "xóa token ở server là xong". Với JWT stateless, server không tra bản lưu khi verify, nên xóa bản lưu (nếu có) không tác dụng gì.
+
+### Trả lời mẫu khi phỏng vấn
+"JWT stateless không thu hồi trực tiếp. Tôi sẽ thiết kế access token TTL ngắn (15 phút), gắn claim jti, lưu deny-list trong Redis và kiểm tra mỗi request; token nghi ngờ bị đánh cắp đưa vào deny-list ngay. Refresh token được lưu trạng thái trong DB để thu hồi và xoay vòng khi cần."
+
+> Senior tip: deny-list chỉ nên lưu token **đã bị thu hồi sớm** (bị đánh cắp, logout), không phải tất cả token đã phát hành; nếu không danh sách sẽ lớn bằng số token ra ngoài, mất ý nghĩa của mô hình stateless.`
+},
+{
+  id: 'qz-security-059',
+  topic: 'security',
+  q: `Spring Security 6 có hai bean {{SecurityFilterChain}}: A ({{@Order(1)}}, securityMatcher chỉ khớp {{/api/**}}) và B ({{@Order(2)}}, **không khai báo securityMatcher**). Request {{GET /api/orders}} đi vào chuỗi nào?`,
+  options: [
+    'B, vì chain không securityMatcher được ưu tiên xử lý mọi request',
+    'Cả hai chain chạy tuần tự cho cùng một request',
+    'A, vì duyệt theo {{@Order}} tăng dần, chọn chain đầu tiên có securityMatcher khớp; chain không matcher chỉ làm mặc định cho request còn lại',
+    'Spring báo lỗi khởi động vì chain B thiếu securityMatcher'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: request {{/api/orders}} vào chain A; chain không khai báo matcher là chain mặc định (catch-all) cho những request không khớp chain nào trước đó.**
+
+### Cái gì và vì sao cần
+Mỗi {{SecurityFilterChain}} là một "bức tường" bộ lọc bảo mật riêng, có thể đi kèm {{securityMatcher}} để lọc request theo URL, header... Khi request đến, Spring Security duyệt các chain theo thứ tự {{@Order}} từ nhỏ đến lớn và **dừng tại chain đầu tiên** mà matcher khớp request. Chain không khai báo matcher khớp **mọi** request, nhưng chỉ được đến khi các chain trước không khớp.
+
+### Hoạt động thế nào
+- {{GET /api/orders}}: khớp matcher {{/api/**}} của chain A (Order 1) → Spring chọn A, dừng ngay. Chain B (Order 2) không bao giờ thấy request này.
+- {{GET /trang-chu}}: không khớp {{/api/**}} của A → sang B, matcher của B khớp mọi request → vào B.
+
+Quy tắc thiết kế: chain **cụ thể** (matcher hẹp) đặt trước (Order nhỏ), chain **chung** (matcher rộng hoặc không matcher) đặt sau. Nếu chain A khai báo matcher {{/**}} (rộng nhất) ở Order 1, nó sẽ "ăn" mọi request và chain B hoàn toàn vô dụng — đây là lỗi cấu hình phổ biến.
+
+### Ví dụ số liệu
+Giả sử có 3 chain: Order 1 matcher {{/api/**}}, Order 2 matcher {{/admin/**}}, Order 3 không matcher. Request {{/api/orders}} vào chain 1; request {{/admin/users}} vào chain 2; request {{/trang-chu}} vào chain 3. Mỗi request chỉ đi qua đúng một chain.
+
+### Lỗi hay gặp
+Nghĩ một request đi qua nhiều chain nối tiếp. Sai — một request chỉ đi qua **một** chain duy nhất, khác với filter servlet truyền thống.
+
+### Trả lời mẫu khi phỏng vấn
+"Spring chọn chain đầu tiên theo thứ tự @Order có matcher khớp request. Chain không matcher khớp mọi request nên dùng làm chain mặc định cuối cùng. Đặt chain cụ thể trước, chain chung sau, và viết test bằng MockMvc xác nhận mỗi endpoint đi đúng chain mong muốn."
+
+> Senior tip: luôn đặt chain matcher hẹp (ví dụ {{/api/**}}, {{/actuator/**}}) lên trước, chain {{/**}} xuống cuối; kiểm tra với MockMvc mỗi endpoint bảo mật đúng chain, tránh lỗ hổng "quên route" do matcher sai.`
+},
+{
+  id: 'qz-security-060',
+  topic: 'security',
+  multi: true,
+  q: 'OAuth2 Authorization Code Flow với PKCE (Proof Key for Code Exchange) cho public client (SPA, ứng dụng di động không giữ client secret), phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Client sinh {{code_verifier}} ngẫu nhiên cao entropy và gửi {{code_challenge = BASE64URL(SHA256(code_verifier))}} trong yêu cầu {{/authorize}}',
+    '{{code_challenge_method=plain}} khuyên dùng như {{S256}}, chỉ khác về tốc độ tính toán',
+    'Authorization server lưu {{code_challenge}}; khi đổi mã code lấy token ở điểm cuối {{/token}}, client gửi {{code_verifier}}, server băm rồi so sánh',
+    'PKCE thay thế hoàn toàn {{client_secret}} cho confidential client'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: client sinh code_verifier, gửi code_challenge (băm SHA-256) ở /authorize; server lưu lại và yêu cầu code_verifier ở /token để so sánh.**
+
+### Cái gì và vì sao cần
+Public client (SPA, ứng dụng di động) không thể giữ {{client_secret}} bí mật: mã ứng dụng dễ dàng bị dịch ngược hoặc xem qua công cụ phát triển trình duyệt. Trong luồng Authorization Code Flow chuẩn, attacker có thể nghe thấy {{authorization_code}} trên URL chuyển hướng (qua log máy chủ, lịch sử trình duyệt, hoặc nghe lén nếu không HTTPS), rồi gọi điểm cuối {{/token}} đổi lấy access token vì public client không cần client_secret. PKCE (RFC 7636) giải quyết bằng cách ràng buộc mã code với một giá trị chỉ client thực sự biết.
+
+### Hoạt động thế nào
+1. Client sinh {{code_verifier}} (chuỗi ngẫu nhiên dài, ví dụ 43–128 ký tự).
+2. Tính {{code_challenge = BASE64URL(SHA256(code_verifier))}} (hoặc plain).
+3. Gửi {{code_challenge}} và {{code_challenge_method}} trong yêu cầu {{/authorize}}.
+4. Server lưu {{code_challenge}} kèm mã code.
+5. Khi đổi mã code lấy token ở điểm cuối {{/token}}, client **bắt buộc** gửi {{code_verifier}}.
+6. Server verify {{SHA256(code_verifier) == code_challenge}}.
+
+Attacker có mã code nhưng không có {{code_verifier}} → không đổi được token.
+
+### Ví dụ số liệu
+code_verifier 128 ký tự → attacker brute-force gần như không thể trong thời gian hợp lý.
+
+### Lỗi hay gặp
+Nghĩ plain bằng đẳng S256. Plain chỉ nên dùng khi client **không thể** tính SHA-256 (hầu như không còn trường hợp nào); S256 mới là giá trị khuyên dùng.
+
+### Trả lời mẫu khi phỏng vấn
+"PKCE bảo vệ mã authorization code bị nghe lén ở public client: client tạo code_verifier, gửi code_challenge = base64url(sha256(code_verifier)) ở bước authorize, server lưu và kiểm tra code_verifier ở bước token. S256 là bắt buộc cho public client hiện đại; PKCE không thay thế client_secret của confidential client."
+
+> Senior tip: luôn bật đồng thời {{state}} (chống CSRF đăng nhập) và PKCE {{code_challenge_method=S256}} cho public client; thiếu state vẫn dính login CSRF dù đã có PKCE.`
+},
+{
+  id: 'qz-security-061',
+  topic: 'security',
+  q: `SPA lưu JWT access token trong cookie {{HttpOnly; Secure; SameSite=Lax}} và gửi cookie khi gọi API cùng origin. Spring Security cấu hình {{oauth2ResourceServer().jwt()}} (stateless). Phát biểu đúng về CSRF (Cross-Site Request Forgery, giả mạo yêu cầu giữa các trang) là gì?`,
+  options: [
+    'Stateless JWT nên tắt CSRF hoàn toàn, cookie không ảnh hưởng',
+    'CSRF chỉ xảy ra khi token nằm {{localStorage}}',
+    '{{SameSite=Lax}} đã chặn đủ CSRF, không cần CSRF token thêm',
+    'Token trong cookie được trình duyệt gửi tự động ở mỗi request cùng origin, nên request thay đổi trạng thái vẫn cần CSRF protection'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: JWT nằm trong cookie vẫn dễ bị CSRF vì trình duyệt tự động kèm cookie; cần CSRF protection cho request thay đổi trạng thái.**
+
+### Cái gì và vì sao cần
+CSRF khai thác việc trình duyệt **tự động gửi cookie của domain** cùng với request cross-origin. Nếu access token nằm trong cookie, mỗi khi trình duyệt gửi request đến API của bạn (dù request được khởi tạo từ trang khác), cookie kèm theo → server xác thực token hợp lệ và thực hiện hành động thay người dùng. CSRF là lỗ hổng **phía trình duyệt + cookie**, không liên quan đến JWT stateless hay stateful.
+
+### Hoạt động thế nào
+Victim đã đăng nhập, cookie JWT của {{app.com}} nằm trong trình duyệt. Victim truy cập {{evil.com}}, trang đó có form ẩn tự submit POST tới {{app.com/api/chuyen-khoan}}. Trình duyệt tự đính kèm cookie JWT của app.com. Nếu API không kiểm tra CSRF token, server verify chữ ký JWT hợp lệ và thực hiện chuyển khoản.
+
+### Phân biệt hai cách lưu JWT
+- JWT trong header {{Authorization: Bearer <token>}} (gửi bằng JavaScript): trình duyệt **không tự động gửi** → CSRF không áp dụng (thường tắt CSRF cho API stateless này).
+- JWT trong cookie: trình duyệt tự động gửi → CSRF áp dụng như session cookie.
+
+### Lỗi hay gặp
+Nghĩ "stateless JWT = không cần CSRF". Đúng chỉ khi token **không** được lưu trong cookie. SameSite=Lax giúp chặn phần lớn yêu cầu POST cross-site nhưng không phải lá chắn tuyệt đối (xem câu về phương thức GET thay đổi trạng thái).
+
+### Trả lời mẫu khi phỏng vấn
+"Nếu JWT để trong cookie HttpOnly, trình duyệt gửi kèm mỗi request cùng origin nên vẫn cần CSRF protection cho POST/PUT/DELETE. Nếu JWT để trong header Authorization và gửi bằng JavaScript, CSRF không liên quan. SameSite=Lax là phòng thủ lớp thêm, không thay thế CSRF token."
+
+> Senior tip: với JWT trong cookie, hãy bật CSRF (hoặc dùng mô hình Double Submit Cookie) và SameSite=Strict/Lax; với JWT trong header Authorization, tắt CSRF và chỉ quan tâm XSS (token có thể bị JavaScript đọc).`
+},
+{
+  id: 'qz-security-062',
+  topic: 'security',
+  q: `Hệ thống dùng {{BCryptPasswordEncoder}} strength 10. Sau hai năm, phần cứng mạnh hơn, team muốn strength 14 cho mật khẩu **mới**. Cách xử lý mật khẩu cũ đã lưu trong DB là gì?`,
+  options: [
+    'Khi user đăng nhập thành công bằng mật khẩu cũ, hash lại với strength mới và lưu (còn gọi {{upgradeEncoding}}) — dần dần di chuyển toàn bộ hệ thống',
+    'Tăng strength rồi hash lại toàn bộ mật khẩu đã lưu trong DB ngay lập tức',
+    'Giữ strength 10 vĩnh viễn để không làm hỏng mật khẩu cũ',
+    'Yêu cầu toàn bộ user reset mật khẩu trước khi tăng strength'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: khi user đăng nhập thành công, kiểm tra encoder cũ; nếu mật khẩu đúng và strength cũ, hash lại với strength mới và lưu (upgradeEncoding). Di chuyển dần dần khi từng user đăng nhập.**
+
+### Cái gì và vì sao cần
+BCrypt strength (cost factor) quyết định số vòng lặp băm: strength 10 khoảng 2^10 vòng, strength 14 khoảng 2^14 vòng (gấp 16 lần chi phí). Tăng strength làm chậm brute-force khi attacker trộm DB, nhưng **không thể hash lại mật khẩu cũ mà không biết mật khẩu gốc** — hàm băm là một chiều, không đảo ngược được.
+
+### Hoạt động thế nào
+Spring Security cung cấp phương thức {{PasswordEncoder.upgradeEncoding}}:
+1. User đăng nhập, hệ thống verify bằng encoder cũ (strength 10) → đúng.
+2. Lúc này hệ thống **biết** rawPassword (mật khẩu người dùng vừa nhập trên form).
+3. Hash rawPassword bằng encoder mới (strength 14), lưu đè hash cũ trong DB.
+4. Lần đăng nhập tiếp theo, user dùng encoder mới.
+User không đăng nhập trong thời gian dài vẫn giữ hash cũ, verify bình thường. Không cần yêu cầu ai reset mật khẩu.
+
+### Lỗi hay gặp
+Nghĩ "tăng strength là xong" — hash cũ strength 10 vẫn được verify bình thường, attacker vẫn brute-force được những hash cũ trong khoảng thời gian dài (cho đến khi user đó đăng nhập và được hash lại). Nên ưu tiên hash lại cho các tài khoản đặc quyền (admin) sớm.
+
+### Trả lời mẫu khi phỏng vấn
+"BCrypt không thể hash lại mà không có password gốc. Tôi sẽ cấu hình DelegatingPasswordEncoder hoặc gọi upgradeEncoding ngay sau khi verify thành công: hash lại với strength mới và lưu. Admin và user đăng nhập thường xuyên được hash lại sớm; phần còn lại chuyển đổi dần dần theo thời gian."
+
+> Senior tip: kết hợp tăng strength với giới hạn độ dài mật khẩu hợp lý và giám sát số lần sai mật khẩu; strength cao quá làm chậm việc login chính chủ (ví dụ strength 16 có thể mất khoảng 1 giây mỗi lần verify).`
+},
+{
+  id: 'qz-security-063',
+  topic: 'security',
+  q: `API cho phép client truyền tên cột để sắp xếp. Dev dùng JPA Criteria: {{root.get(sort)}} với {{sort}} lấy trực tiếp từ request. Phát biểu đúng là gì?`,
+  options: [
+    '{{root.get}} tự bind tham số nên không bị SQL injection, accepts bất kỳ chuỗi sort nào',
+    'Criteria API tạo {{Path}} từ metamodel nên tránh SQL injection, nhưng sort không phải thuộc tính của entity ném {{IllegalArgumentException}}; cần whitelist các cột cho phép trước khi gọi {{root.get}}',
+    'Dùng native query nối chuỗi {{"ORDER BY " + sort}} an toàn hơn vì DB tự validate tên cột',
+    'Parameter binding {{?}} dùng được cho mệnh đề {{ORDER BY}} nên an toàn'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Criteria API tránh SQL injection vì tạo Path từ metamodel, nhưng tên cột không hợp lệ ném lỗi; vẫn cần whitelist các cột cho phép.**
+
+### Cái gì và vì sao cần
+Trong SQL, mệnh đề ORDER BY là **cú pháp câu lệnh**, không phải dữ liệu. Nên parameter binding {{?}} (PreparedStatement) **không dùng được** cho tên cột hoặc hướng sắp xếp — bạn chỉ bind được giá trị (ví dụ WHERE ten = ?). Nếu nối thẳng chuỗi từ client vào ORDER BY, attacker có thể chèn SQL tùy ý (xem câu về SQL injection qua ORDER BY động qua native query).
+
+### Hoạt động thế nào
+JPA Criteria API: {{root.get("gia")}} sinh đường dẫn thuộc tính từ **metamodel** của entity (tương đương cột SQL đã được whitelist bởi chính cấu hình entity). Driver không nhận chuỗi thô từ client làm đoạn SQL, nên **không có SQL injection** qua đường này. Tuy nhiên, nếu client gửi {{sort = "gia; DROP TABLE users"}}, đó không phải tên thuộc tính entity → Criteria ném {{IllegalArgumentException}} ngay khi tạo query, không đưa dữ liệu sai xuống DB.
+
+Vậy vẫn cần whitelist: ánh xạ mã an toàn từ client sang tên cột thực:
+~~~java
+Set<String> choPhep = Set.of("gia", "ten", "ngayTao");
+String anToan = choPhep.contains(sort) ? sort : "ngayTao";
+criteria.orderBy(cb.asc(root.get(anToan)));
+~~~
+
+### Ví dụ số liệu
+Client gửi {{sort=gia}} → được phép. Gửi {{sort=ngay_tao}} (cột không tồn tại trong entity) → ném IllegalArgumentException, bắt được và trả 400 thay vì để lỗi trôi xuống DB.
+
+### Lỗi hay gặp
+Nghĩ "viết Criteria API bằng Java thì tự động an toàn hoàn toàn, không cần kiểm tra input". Criteria tránh injection nhưng không tránh lỗi tên cột không hợp lệ, và không thay thế việc whitelist business (ví dụ không cho client sắp xếp theo cột {{luong}} nhạy cảm).
+
+### Trả lời mẫu khi phỏng vấn
+"Criteria API tạo Path từ metamodel nên không bị SQL injection qua tên cột, nhưng tên cột không hợp lệ ném IllegalArgumentException. Tôi vẫn whitelist các cột cho phép từ client trước khi gọi root.get, và không bao giờ nối chuỗi từ request vào native query ORDER BY."
+
+> Senior tip: quy tắc an toàn — WHERE luôn dùng parameter binding (#{param} trong MyBatis, ? trong JDBC/JPA), ORDER BY hoặc tên bảng chỉ dùng giá trị đã whitelist từ enum hoặc mã cố định ở server. Review code thấy nối chuỗi nhận input trực tiếp từ request vào câu SQL là báo động đỏ.`
+},
+{
+  id: 'qz-security-064',
+  topic: 'security',
+  multi: true,
+  q: `Endpoint GET /api/don-hang nhận query param customerId và trả đơn hàng của customer đó. Code lấy customerId trực tiếp từ param mà không so với user đang đăng nhập. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Dùng UUID cho mã đơn hàng đã khắc phục IDOR vì attacker không đoán được',
+    'Đây là IDOR: attacker đặt customerId=102 xem đơn của user B',
+    'Rate limit đủ để ngăn IDOR vì attacker chỉ thử được vài lần',
+    'Phải lấy principal từ authentication đã xác thực, lọc theo ownerId (ví dụ timKiemTheoMaVaChuSoHuu), trả 403 nếu không khớp'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: đây là IDOR do tin cậy query param; phải lấy user đã xác thực và lọc theo chủ sở hữu, trả 403 khi không khớp.**
+
+### Cái gì và vì sao cần
+IDOR (Insecure Direct Object Reference, tham chiếu đối tượng trực tiếp không an toàn) là lỗ hổng **phân quyền**: API lấy đối tượng dựa trên ID từ client mà không kiểm tra người gọi có quyền truy cập đối tượng đó hay không. Xác thực (authentication) trả lời "bạn là ai"; phân quyền (authorization) trả lời "bạn được làm gì". Endpoint chỉ xác thực nhưng không phân quyền → mọi user đăng nhập đều xem đơn hàng của ai cũng được.
+
+### Hoạt động thế nào
+User A (id=10) đăng nhập, gọi {{GET /api/don-hang?customerId=102}}. Server lấy customerId=102 từ param, query đơn hàng của customer 102, trả về. Attacker xem được toàn bộ đơn hàng của user B — đây là le thang quyền ngang (horizontal privilege escalation).
+
+### Lỗi hay gặp
+- Dùng UUID cho mã đơn hàng: chỉ làm khó đoán (security by obscurity), attacker có thể thu thập ID qua log, email, chia sẻ link — không thay thế kiểm tra phân quyền.
+- Rate limit: chỉ chậm việc thử, không ngăn bản chất.
+
+### Cách xử lý đúng
+Lấy principal (user đã đăng nhập) từ {{Authentication}} (ví dụ từ JWT), rồi lấy đơn hàng với kiểm tra chủ sở hữu:
+~~~java
+DonHang donHang = donHangRepo.timKiemTheoMaVaChuSoHuu(maDonHang, idUserHienTai)
+    .orElseThrow(() -> new AccessDeniedException("Khong co quyen"));
+~~~
+Hoặc lọc danh sách theo {{ownerId}} của user hiện tại thay vì tin cậy customerId từ param.
+
+### Ví dụ số liệu
+Một hệ thống có 10.000 đơn hàng; nếu không kiểm tra chủ sở hữu, một request duy nhất của attacker có thể liệt kê hoặc thay đổi đơn hàng của 9.999 user khác.
+
+### Trả lời mẫu khi phỏng vấn
+"IDOR là lỗi phân quyền, không phải xác thực. Tôi không bao giờ tin cậy ID từ query param hoặc path param làm chủ sở hữu; phải lấy principal từ authentication đã xác thực, so sánh với ownerId của đối tượng, trả 403 khi không khớp. Viết test: user A tạo đơn, user B gọi GET đơn của A → kỳ vọng 403."
+
+> Senior tip: IDOR là lỗi số một trong OWASP API Top 10 (Broken Object Level Authorization). Luôn kiểm tra quyền sở hữu ở tầng service/controller, không dựa vào việc ẩn nút trên UI.`
+},
+{
+  id: 'qz-security-065',
+  topic: 'security',
+  q: `Chức năng hủy đơn hàng dùng phương thức GET /api/don-hang/{id}/huy (thay đổi trạng thái) để "đơn giản". Attacker gửi link lừa tới victim đã đăng nhập; victim bấm link. Tại sao điều này vẫn nguy hiểm nếu ứng dụng dùng SameSite=Lax?`,
+  options: [
+    'GET theo thông số HTTP không thể thay đổi trạng thái',
+    'CSRF token tự động được đính kèm vào request GET cross-site',
+    'SameSite=Lax vẫn gửi cookie khi victim bấm link dẫn tới GET từ site khác (điều hướng trang đầu), nên request hủy đơn kèm session cookie và thành công',
+    'SameSite=Lax chặn mọi request GET từ site khác'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: SameSite=Lax vẫn gửi cookie trong điều hướng GET top-level từ trang khác, nên endpoint GET thay đổi trạng thái vẫn bị CSRF.**
+
+### Cái gì và vì sao cần
+SameSite là thuộc tính cookie điều khiển khi nào trình duyệt gửi cookie cùng với request cross-site. Lax có nghĩa là cookie được gửi khi người dùng **bấm link dẫn tới trang của bạn** (điều hướng top-level bằng GET), nhưng **không** gửi khi trang khác gửi form POST, iframe, AJAX fetch đến API của bạn. Mục đích SameSite là giảm CSRF, chứ không phải loại bỏ hoàn toàn.
+
+### Hoạt động thế nào
+Victim đã đăng nhập vào {{app.com}}, session cookie kèm SameSite=Lax. Attacker gửi email có link https://app.com/api/don-hang/123/huy. Victim bấm link → trình duyệt thực hiện điều hướng GET top-level đến app.com → **kèm theo session cookie** (Lax cho phép) → server xử lý hủy đơn. Nếu API dùng GET để thay đổi trạng thái, tấn công thành công.
+
+### Lỗi hay gặp
+Nghĩ SameSite=Lax đã đủ chống CSRF, nên dùng GET cho các chức năng xóa/hủy. Sai — GET không được dùng cho thao tác thay đổi trạng thái theo thiết kế HTTP (mục đích an toàn, idempotent).
+
+### Cách xử lý đúng
+Không dùng GET cho thao tác thay đổi trạng thái. Dùng POST/DELETE kèm CSRF token, hoặc đặt SameSite=Strict và kết hợp kiểm tra Origin/Referer.
+
+### Trả lời mẫu khi phỏng vấn
+"Không bao giờ dùng GET cho thao tác thay đổi trạng thái. SameSite=Lax vẫn gửi cookie khi người dùng bấm link từ trang khác (điều hướng GET top-level), nên attacker có thể lừa victim bấm link hủy đơn. Phải dùng POST/DELETE + CSRF token, và kiểm tra Origin/Referer làm lớp phòng thêm."
+
+> Senior tip: theo chuẩn HTTP, GET phải là an toàn và idempotent (chỉ đọc, không thay đổi dữ liệu). Endpoint thay đổi trạng thái phải dùng POST/PUT/DELETE và có CSRF protection khi xác thực bằng cookie.`
+},
+{
+  id: 'qz-security-066',
+  topic: 'security',
+  q: `JWT access token chứa claim role là admin và email là nguoidung@example.com, được ký HS256. Attacker đánh cắp token. Điều attacker có thể làm ngay lập tức là gì?`,
+  options: [
+    'Vì có chữ ký HS256, attacker không thể đọc nội dung token',
+    'Attacker biết mật khóa chung nên tạo token mới có role admin',
+    'Thay đổi role thành admin, server chấp nhận vì không verify chữ ký',
+    'Giải mã payload (base64 không mã hóa) và đọc claim; không thể thay đổi được token nếu không có mật khóa'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: payload của JWT chỉ được mã hóa base64 (không mã hóa), nên ai cũng có thể đọc; chữ ký chỉ bảo vệ không bị thay đổi.**
+
+### Cái gì và vì sao cần
+JWT gồm ba phần cách nhau bởi dấu chấm: header, payload, signature. Header và payload chỉ được **mã hóa base64url** (để truyền qua URL an toàn), không phải mã hóa hay bí mật. Ai cũng có thể giải mã và đọc nội dung. Chữ ký (signature) được tính từ header + payload dùng khóa riêng hoặc khóa chung; server verify chữ ký để biết token không bị chỉnh sửa và xuất từ nhà phát hành đáng tin cậy.
+
+### Hoạt động thế nào
+Attacker đánh cắp token (ví dụ qua log trình duyệt hoặc XSS). Attacker lấy phần payload, giải mã base64 → thấy {"role": "user", "email": "..."}. Attacker **đọc được** thông tin này, nhưng nếu sửa payload (ví dụ đổi role thành admin) thì chữ ký không còn khớp → server từ chối, trừ khi attacker biết khóa ký (HS256 dùng khóa chung shared secret).
+
+~~~json
+{"role": "user", "email": "lan@example.com"}
+~~~
+
+### Ví dụ số liệu
+Payload eyJ1c2VybmFtZSI6ImxhbiJ9 giải mã thành {"username":"lan"}. Mọi người có thể dán đoạn base64 này vào trang giải mã trực tuyến và đọc ngay.
+
+### Lỗi hay gặp
+Lưu thông tin nhạy cảm (mật khẩu, số CMND/CCCD, mã thẻ) vào claim JWT. payload không bí mật; attacker đọc được ngay khi đánh cắp hoặc thậm chí nếu token được ghi vào log.
+
+### Trả lời mẫu khi phỏng vấn
+"JWT không mã hóa payload, chỉ ký để bảo toàn vẹn. Tôi không bao giờ lưu dữ liệu nhạy cảm vào JWT; chỉ lưu các claim không nhạy cảm như userId, role, jti. Nếu cần giữ thông tin kín, dùng mã hóa riêng (JWE) hoặc lưu ở phía server và chỉ gửi mã tham chiếu trong token."
+
+> Senior tip: coi payload JWT như bảng thông điệp công khai: bất kỳ ai nắm được token đều đọc được. Chỉ đặt các claim cần cho phân quyền và hết hạn, không đặt PII (tên, email, số điện thoại) trừ khi thực sự cần và chấp nhận rủi ro.`
+},
+{
+  id: 'qz-security-067',
+  topic: 'security',
+  q: `Hệ thống băm mật khẩu bằng {{BCrypt(password + pepper)}}, trong đó pepper (mã bảo mật bổ sung) lưu trong biến môi trường/server, **không lưu trong DB**. Nếu attacker trộm được DB, lợi ích của pepper là gì?`,
+  options: [
+    'Attacker không brute-force được từng hash vì thiếu pepper (mã bảo mật bổ sung) cần để xác thực mỗi lần đoán',
+    'Pepper thay thế salt, lưu trong DB cùng hash',
+    'Pepper giúp BCrypt băm nhanh hơn, giảm tải server',
+    'Pepper mã hóa mật khẩu nên attacker không đọc được'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: attacker trộm DB nhưng thiếu pepper (lưu ở env/server), nên không thể xác thực mỗi lần đoán khi brute-force hash.**
+
+### Cái gì và vì sao cần
+Băm mật khẩu (password hashing) biến mật khẩu người dùng thành chuỗi dài cố định bằng hàm một chiều, ví dụ BCrypt hoặc Argon2id. Salt (muối) là chuỗi ngẫu nhiên gắn vào mỗi mật khẩu trước khi băm, để hai mật khẩu giống nhau có hash khác nhau và attacker không dùng bảng Rainbow Table (mảng bản băm đã tính toán sẵn). Pepper là một chuỗi bí mật **khác**, lưu riêng ngoài DB (biến môi trường, secret manager), và cũng được gắn vào mật khẩu trước khi băm.
+
+### Hoạt động thế nào
+Hash = BCrypt(password + salt + pepper). Salt lưu cùng hash trong DB, pepper **không** lưu trong DB. Khi attacker trộm DB, attacker có hash và salt nhưng **không có pepper**. Mỗi lần attacker đoán một mật khẩu, attacker cần biết pepper để tính hash và so sánh → brute-force gặp tường đá (trừ khi attacker cũng trộm được server/env).
+
+### Ví dụ số liệu
+Với BCrypt strength 12, attacker có thể thử hàng triệu mật khẩu/giây nếu chỉ có DB. Có pepper, mỗi lần thử cần pepper chính xác; nếu pepper 128 bit ngẫu nhiên, brute-force gần như không thể mà không trộm thêm server.
+
+### Lỗi hay gặp
+Nghĩ pepper thay thế salt — sai, hai công cụ cùng dùng: salt chống Rainbow Table, pepper chống trộm DB đơn thuần. Hoặc nghĩ pepper mã hóa mật khẩu — sai, pepper vẫn đi vào hàm băm, không mã hóa.
+
+### Trả lời mẫu khi phỏng vấn
+"Pepper là bí mật bổ sung lưu ngoài DB, kết hợp với salt trước khi băm. Khi DB bị lộ, attacker thiếu pepper nên không brute-force được hash. Pepper không thay thế salt và không mã hóa mật khẩu."
+
+> Senior tip: lưu pepper ở secret manager (AWS Secrets Manager, HashiCorp Vault) hoặc biến môi trường của server, quay vòng pepper định kỳ; lưu ý việc quay vòng pepper làm hết hiệu lực tất cả hash cũ, nên có kế hoạch reset mật khẩu nếu phải quay vòng.`
+},
+{
   id: 'qz-db-931',
   topic: 'db',
   q: `Trong PostgreSQL isolation level Repeatable Read, transaction A đọc X=100. Transaction B commit cập nhật X=200. A đọc lại X. Kết quả?`,
@@ -9003,6 +9340,370 @@ Khi test method có {{@Transactional}}, Spring mở một transaction bao quanh 
 - **Mock mọi thứ**: dẫn tới test chạy nhanh nhưng vô nghĩa, không bắt được lỗi tích hợp, và phải bảo trì nhiều mock.
 - **Coverage tối đa cho getter/setter/code generated**: coverage không phải mục tiêu tự thân; 100% trên DTO/config là "coverage theatre", tốn công mà không tăng độ tin cậy.
 > Senior tip: nguyên tắc thực dụng: mock ở biên, dùng object thật ở lõi; assert kết quả, không assert chi tiết triển khai. Coverage 70–85% trên logic nghiệp vụ là hợp lý, đừng ép 100%.`
+},
+{
+  id: 'qz-security-068',
+  topic: 'security',
+  q: `Resource server cấu hình chỉ verify chữ ký RS256 và dùng validator mặc định (kiểm tra {{exp}}, {{nbf}}), **không** khai báo {{issuer}} hay {{audience}}. Một token do đúng issuer tin cậy ký, còn hạn, nhưng claim {{aud}} lại là của một dịch vụ khác. Khi token này gửi tới resource server, điều gì xảy ra?`,
+  options: [
+    'Server từ chối, vì mặc định Spring Security đã kiểm tra {{aud}} khớp với resource server',
+    'Server từ chối mọi token có claim {{aud}}, vì {{aud}} là claim bắt buộc',
+    'Server chấp nhận token (chữ ký đúng, {{exp}}/{{nbf}} hợp lệ) vì không cấu hình validator {{aud}}/{{iss}}; đây là lỗ hổng "token confusion" — nên thêm validator audience/issuer',
+    'Server tự sửa {{aud}} về giá trị mặc định rồi mới verify chữ ký'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: server chấp nhận token vì chỉ kiểm tra chữ ký và {{exp}}/{{nbf}}; muốn ràng buộc {{aud}}/{{iss}} phải cấu hình validator riêng.**
+
+### Cái gì và vì sao cần
+{{aud}} (audience) là claim cho biết token này **dành cho ai** — ví dụ dịch vụ {{order-service}}. {{iss}} (issuer) cho biết **ai phát hành** token — ví dụ {{https://auth.congty.com}}. Nếu resource server không kiểm tra {{aud}}, nó sẽ nhận bất kỳ token nào **đúng chữ ký của issuer tin cậy**, kể cả token vốn dành cho dịch vụ khác. Đây gọi là **token confusion / cross-service replay**: một token hợp lệ ở dịch vụ A bị dùng lại ở dịch vụ B.
+
+### Hoạt động thế nào
+Khi tạo {{JwtDecoder}} chỉ với public key (hoặc {{NimbusJwtDecoder.withRsaPublicKey}}), Spring Security dùng bộ validator mặc định {{JwtValidators.createDefault()}}: chỉ kiểm tra {{exp}} (hết hạn) và {{nbf}} (chưa tới thời điểm hiệu lực). Nó **không** kiểm tra {{aud}} hay {{iss}} trừ khi bạn chủ động cấu hình:
+~~~java
+JwtDecoder decoder = NimbusJwtDecoder.withIssuerLocation("https://auth.congty.com").build();
+// withIssuerLocation tự thêm validator kiểm tra iss
+// hoặc thêm audience:
+// decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer("https://auth.congty.com"));
+~~~
+Nếu chỉ verify chữ ký, attacker lấy token của dịch vụ A (cùng issuer) gửi sang dịch vụ B → B chấp nhận → leo thang/qua mặt phân vùng quyền giữa các service.
+
+### Vì sao các phương án còn lại sai
+- **Mặc định kiểm tra aud**: sai, mặc định **không**; đây chính là bẫy cấu hình phổ biến nhất.
+- **Từ chối mọi token có aud**: sai, token hợp lệ có aud đúng vẫn phải được nhận; vấn đề là không so khớp.
+- **Tự sửa aud**: không có cơ chế này; server không "sửa" token của client.
+
+### Ví dụ số liệu
+Hệ thống 5 microservice cùng một issuer. Nếu không kiểm tra aud, một access token cấp cho service đọc-thấp có thể gọi được cả service quản trị (nếu chữ ký chung) — bề mặt tấn công tăng gấp 5 lần chỉ vì thiếu một dòng cấu hình.
+
+> Senior tip: luôn đặt {{aud}} (và {{iss}}) tường minh cho từng resource server; kiểm tra bằng test: token có aud sai phải nhận 401. Trong Spring, dùng {{JwtIssuerValidator}} hoặc cấu hình {{spring.security.oauth2.resourceserver.jwt.issuer-uri}} để bật kiểm tra issuer tự động.`
+},
+{
+  id: 'qz-security-069',
+  topic: 'security',
+  multi: true,
+  q: `Resource server dùng {{NimbusJwtDecoder.withJwkSetUri(...)}} để verify JWT RS256 (issuer công bố khóa qua endpoint JWKS). Phát biểu nào đúng về {{kid}} và việc xoay vòng khóa (key rotation)? (Chọn 2)`,
+  options: [
+    'Header {{kid}} (key id) của token cho biết khóa nào trong JWKS đã ký token; decoder dò {{kid}} để chọn đúng khóa verify',
+    'Server phải khởi động lại mỗi khi issuer xoay khóa, vì JWKS chỉ nạp đúng một lần lúc khởi động',
+    'Decoder tải JWKS từ issuer và cache lại; khi gặp {{kid}} lạ (chưa có trong cache) sẽ tải lại JWKS để lấy khóa mới',
+    '{{kid}} chính là khóa bí mật dùng để verify chữ ký'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: {{kid}} định danh khóa trong JWKS; decoder cache JWKS và tải lại khi gặp {{kid}} lạ.**
+
+### Cái gì và vì sao cần
+**JWKS (JSON Web Key Set)** là một endpoint công khai (ví dụ {{https://auth.congty.com/.well-known/jwks.json}}) liệt kê các **khóa công khai** của issuer, mỗi khóa có một {{kid}} (key id) — một chuỗi định danh ngắn, ví dụ {{kid: "2026-01"}}. Khi ký token, issuer đặt {{kid}} vào header để bên verify biết **dùng khóa nào** trong nhiều khóa. Đây là cách **xoay vòng khóa** an toàn: thêm khóa mới (kid mới) song song với khóa cũ, token mới dùng kid mới, token cũ vẫn verify được bằng kid cũ cho tới khi hết hạn.
+
+### Hoạt động thế nào
+1. Client gửi token, header có {{kid}}.
+2. {{NimbusJwtDecoder}} tra cache; nếu đã có khóa khớp {{kid}} thì verify ngay.
+3. Nếu {{kid}} chưa có trong cache, decoder tải lại JWKS từ issuer, tìm khóa khớp {{kid}}, cache lại rồi verify.
+4. Khi issuer **thêm** khóa mới, resource server tự lấy khóa mới ở lần gặp {{kid}} mới — **không cần restart**.
+5. Khi issuer **gỡ** khóa cũ, token ký bằng khóa cũ sẽ verify thất bại sau khi cache được làm mới (hoặc khi token hết hạn).
+
+### Vì sao các phương án còn lại sai
+- **Phải restart**: sai, cơ chế JWKS + cache + tải lại chính là để tránh restart khi xoay khóa.
+- **{{kid}} là khóa bí mật**: sai, {{kid}} chỉ là **nhãn định danh** khóa công khai, không phải bí mật; khóa riêng (private key) nằm ở issuer, không bao giờ gửi cho resource server.
+
+### Ví dụ số liệu
+Issuer xoay khóa mỗi 90 ngày, giữ khóa cũ thêm 30 ngày để token cũ (TTL 15 phút) kịp hết hạn. Resource server chỉ cần tải JWKS lại một lần khi gặp kid mới, chi phí gần như bằng 0.
+
+> Senior tip: đặt timeout và cache hợp lý cho JWKS (mặc định Nimbus cache vài phút); nếu issuer đổi khóa mà resource server không cập nhật, sẽ thấy 401 hàng loạt ngay sau khi deploy issuer — hãy tune cache và thêm metric lỗi verify để phát hiện sớm.`
+},
+{
+  id: 'qz-security-070',
+  topic: 'security',
+  q: `App dùng {{PasswordEncoderFactories.createDelegatingPasswordEncoder()}}. Trong DB có ba loại hash với prefix nằm trong ngoặc nhọn: {bcrypt} (dạng $2a$10$...), {argon2} (dạng $argon2id$...), {sha256} (dạng ...). Prefix cho biết thuật toán. Khi user đăng nhập và khi tạo mật khẩu mới, encoder hoạt động thế nào?`,
+  options: [
+    'Luôn dùng bcrypt cho mọi hash, các prefix khác bị bỏ qua',
+    'Đọc prefix trong ngoặc nhọn để chọn encoder tương ứng (bcrypt, argon2, sha256...); mật khẩu mới dùng encoder mặc định (bcrypt)',
+    'Cần khai báo một {{PasswordEncoder}} riêng cho mỗi cột, không đọc prefix',
+    'Prefix chỉ để hiển thị, không ảnh hưởng việc verify'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: đọc prefix để chọn encoder; mật khẩu mới băm bằng encoder mặc định (bcrypt).**
+
+### Cái gì và vì sao cần
+{{DelegatingPasswordEncoder}} là "bộ chuyển đổi": nó không tự băm mà **ủy quyền** cho encoder khác dựa trên **prefix** ở đầu chuỗi hash. Prefix có dạng {id} — ví dụ {bcrypt}, {argon2}, {pbkdf2}, {sha256}. Nhờ vậy một hệ thống có thể **chứa nhiều thuật toán cùng lúc** và **di trú dần** mà không cần reset mật khẩu của toàn bộ user.
+
+### Hoạt động thế nào
+- **Verify (đăng nhập)**: đọc {{id}} trong ngoặc nhọn, tìm encoder đăng ký tương ứng, ủy quyền verify. Nếu không có encoder cho {{id}} đó → ném {{IllegalArgumentException}} (một tín hiệu cấu hình thiếu, không phải mật khẩu sai).
+- **Tạo mới (encode)**: dùng encoder **mặc định** (mặc định là {{bcrypt}}), và **tự thêm prefix** {bcrypt} vào hash mới.
+- Khi muốn đổi thuật toán mặc định (ví dụ sang argon2), chỉ cần một dòng cấu hình; hash cũ vẫn verify bình thường vì còn prefix cũ.
+
+~~~java
+PasswordEncoder pe = PasswordEncoderFactories.createDelegatingPasswordEncoder();
+pe.matches(raw, "{argon2}$argon2id$v=19$m=65536,t=3,p=4$..."); // chọn theo prefix argon2
+pe.encode("mat-khau"); // -> {bcrypt}$2a$10$... (mặc định bcrypt)
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Luôn bcrypt**: sai, mục đích của delegating là hỗ trợ nhiều thuật toán; bỏ qua prefix sẽ verify sai mọi hash argon2/sha256.
+- **Mỗi cột một encoder**: không cần; prefix trong chuỗi hash đã đủ để chọn.
+- **Prefix chỉ hiển thị**: sai, prefix là **dữ liệu điều khiển** quyết định thuật toán verify.
+
+### Ví dụ số liệu
+Hệ thống 200.000 user đang bcrypt; team đổi mặc định sang argon2. Ngay lập tức user **mới** có hash prefix {argon2}, user cũ vẫn prefix {bcrypt}; không ai phải reset mật khẩu, và tỷ lệ chuyển đổi tăng dần theo số lần đăng nhập.
+
+> Senior tip: đừng dùng {noop} (encoder không băm) ngoài môi trường dev/test; trên production luôn để delegating với bcrypt/argon2 làm mặc định, và giám sát log lỗi "There is no PasswordEncoder mapped for the id" — đó là dấu hiệu dữ liệu hash bị hỏng prefix.`
+},
+{
+  id: 'qz-security-071',
+  topic: 'security',
+  q: `Hai user có **cùng** mật khẩu {{Abc@12345}}. Vì sao hai hash BCrypt lưu trong DB lại khác nhau, và salt (muối) nằm ở đâu?`,
+  options: [
+    'Salt lưu ở một cột riêng tên {{salt}} trong bảng user',
+    'BCrypt không dùng salt, nên hai hash giống hệt nhau',
+    'Salt được sinh ra từ {{user_id}}, nên hai user khác id cho hash khác nhau',
+    'Mỗi lần băm, BCrypt sinh một salt ngẫu nhiên và **nhúng luôn** vào chuỗi hash {{$2a$10$<salt><hash>}}; không cần cột salt riêng'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: BCrypt tự sinh salt ngẫu nhiên và nhúng vào chuỗi hash; không cần cột salt riêng.**
+
+### Cái gì và vì sao cần
+**Salt** là một chuỗi ngẫu nhiên gắn vào mật khẩu trước khi băm, để hai mật khẩu **giống nhau** vẫn cho **hash khác nhau**. Mục đích: chặn **Rainbow Table** (bảng hash tính sẵn) và chặn việc attacker nhận ra "hai user dùng cùng mật khẩu". **BCrypt** khác nhiều thuật toán ở chỗ nó **tự quản lý salt**: salt được sinh ngẫu nhiên mỗi lần băm và **nằm ngay trong chuỗi kết quả**.
+
+### Hoạt động thế nào
+Chuỗi hash BCrypt có dạng:
+~~~text
+$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy
+ \\__/ \\__\\___________________________/
+  |    |    |
+  |    |    +-- hash (31 ký tự)
+  |    +------- salt (22 ký tự, mã hóa base64 của 16 byte ngẫu nhiên)
+  +------------ version + cost factor (strength 10)
+~~~
+Khi verify, BCrypt **đọc lại salt từ chính chuỗi hash**, ghép với mật khẩu người dùng nhập, băm lại và so sánh. Vì mỗi lần băm sinh salt mới, hai user cùng mật khẩu {{Abc@12345}} cho hai chuỗi hash hoàn toàn khác nhau — đúng như mong đợi.
+
+### Vì sao các phương án còn lại sai
+- **Cột salt riêng**: không cần với BCrypt; salt đã nhúng trong hash. (Một số hệ thống tự thêm **pepper** lưu ngoài DB, nhưng đó là bí mật bổ sung, khác salt.)
+- **Không dùng salt**: sai, nếu không salt thì hai mật khẩu giống nhau cho hash giống nhau — dính Rainbow Table.
+- **Salt từ user_id**: không; salt phải **ngẫu nhiên** (không suy ra được), nếu suy ra từ id thì attacker tính lại được.
+
+### Ví dụ số liệu
+Cùng {{Abc@12345}}: user A lưu {{$2a$10$N9qo8uLO...}}, user B lưu {{$2a$10$3xY7...}}. Khi A đăng nhập, server lấy salt {{N9qo8uLO...}} trong hash của A để verify; không liên quan gì tới B.
+
+> Senior tip: vì salt nằm trong hash, bạn **không** cần thêm cột DB cho salt; chỉ cần cột {{password_hash}} đủ rộng (ví dụ VARCHAR(100)). Khi đổi cost factor, chỉ cần băm lại lúc user đăng nhập (upgradeEncoding) — xem câu về nâng strength.`
+},
+{
+  id: 'qz-security-072',
+  topic: 'security',
+  multi: true,
+  q: `SPA (React) gọi API Spring Security 6, xác thực bằng cookie và dùng {{CookieCsrfTokenRepository.withHttpOnlyFalse()}} để chống CSRF. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Cookie {{XSRF-TOKEN}} phải để {{HttpOnly=false}} để JavaScript đọc được, rồi SPA gửi lại giá trị đó ở header {{X-XSRF-TOKEN}}',
+    'Trong Spring Security 6, {{CsrfToken}} được nạp theo kiểu deferred (lười); nếu trang không "chạm" tới token thì cookie có thể chưa được set, gây 403 ở request POST đầu tiên',
+    'Bật {{HttpOnly=true}} giúp SPA đọc token dễ hơn',
+    'Đã xác thực bằng cookie thì không cần CSRF token nữa'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: cookie để HttpOnly=false cho JS đọc và gửi lại ở header; token deferred nên cookie có thể chưa set gây 403 lần đầu.**
+
+### Cái gì và vì sao cần
+Với SPA, server không render sẵn form có token như app server-side. Thay vào đó, {{CookieCsrfTokenRepository.withHttpOnlyFalse()}} đặt token vào cookie {{XSRF-TOKEN}} **không HttpOnly** để JavaScript đọc được, rồi SPA gửi lại token đó trong header (mặc định {{X-XSRF-TOKEN}}) khi gọi API. Đây là mô hình **double submit**: cookie mang token, header lặp lại token, server so khớp.
+
+### Hoạt động thế nào
+1. SPA tải trang, gọi một endpoint để server set cookie {{XSRF-TOKEN}} (HttpOnly=false).
+2. JS đọc {{document.cookie}}, lấy giá trị token.
+3. Khi POST/PUT/DELETE, SPA gắn header {{X-XSRF-TOKEN: <token>}}.
+4. Server so token trong header với token trong session/cookie → khớp thì cho qua.
+
+**Bẫy deferred token (Spring Security 6)**: {{CsrfToken}} giờ được nạp **lười** — cookie chỉ được ghi khi có ai đó thực sự **đọc** token (ví dụ gọi {{csrfToken.getToken()}}). Nếu SPA không kích hoạt việc đọc token, cookie {{XSRF-TOKEN}} không được set, request POST đầu tiên thiếu token → **403**. Cách xử lý: dùng {{CsrfTokenRequestAttributeHandler}} và đảm bảo token được "chạm" (một filter nhỏ gọi {{token.getToken()}}), hoặc render token vào một thẻ meta.
+
+### Vì sao các phương án còn lại sai
+- **HttpOnly=true giúp SPA đọc dễ hơn**: ngược lại, HttpOnly **chặn** JS đọc cookie; SPA không lấy được token.
+- **Cookie thì không cần CSRF token**: sai, cookie tự động gửi kèm request nên vẫn cần CSRF token chống giả mạo cross-site.
+
+### Ví dụ số liệu
+SPA gọi {{GET /api/csrf}} để nhận cookie, sau đó mọi POST kèm {{X-XSRF-TOKEN}}. Nếu bỏ bước "chạm" token, 100% request POST đầu tiên trả 403 — triệu chứng kinh điển khi lên Spring Security 6.
+
+> Senior tip: với SPA thuần, cân nhắc mô hình token trong header {{Authorization: Bearer}} (không cookie) để **tắt CSRF**; nếu buộc dùng cookie thì giữ {{CookieCsrfTokenRepository}} + {{CsrfTokenRequestAttributeHandler}} và nhớ xử lý deferred token.`
+},
+{
+  id: 'qz-security-073',
+  topic: 'security',
+  q: `App dùng OIDC (Keycloak/Auth0). Dev lấy {{id_token}} (một JWT) rồi gửi nó làm {{Authorization: Bearer}} khi gọi REST API backend. Vấn đề cốt lõi là gì?`,
+  options: [
+    '{{id_token}} cấp cho **ứng dụng client** để biết danh tính user ({{aud}} = client), không phải credential để gọi API; API cần {{access_token}} ({{aud}} = API, có {{scope}}). Dùng {{id_token}} là sai mục đích, API có thể từ chối hoặc nhận token thiếu scope',
+    '{{id_token}} và {{access_token}} giống hệt nhau, dùng cái nào cũng được',
+    '{{id_token}} hết hạn nhanh hơn nên chỉ cần refresh là đủ',
+    'API luôn yêu cầu {{id_token}}, không nhận {{access_token}}'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: {{id_token}} để client biết "user là ai"; gọi API phải dùng {{access_token}}.**
+
+### Cái gì và vì sao cần
+Trong luồng OIDC (OpenID Connect) trên nền OAuth2, authorization server trả về **hai** token khác mục đích:
+- **{{id_token}}**: một JWT chứa **danh tính** user (sub, name, email...). Nó dành cho **ứng dụng client** để biết người vừa đăng nhập là ai. {{aud}} của nó là **client id** của ứng dụng.
+- **{{access_token}}**: **credential** (giấy thông hành) để gọi API. {{aud}} là **API/resource server**, và nó mang {{scope}} (quyền) mà API kiểm tra.
+
+### Hoạt động thế nào
+Client đăng nhập → nhận id_token (để hiển thị "Xin chào Lan") + access_token (để gọi API). Khi gọi {{GET /api/orders}}, client gửi access_token. API verify chữ ký, kiểm tra {{aud}} = chính nó, kiểm tra {{scope}}. Nếu client gửi id_token: {{aud}} là client (không phải API) → API từ chối (hoặc nếu API lỏng lẻo không kiểm aud thì token **thiếu scope** cần thiết → từ chối vì không đủ quyền). Ngoài ra id_token thường có {{nonce}} và không được thiết kế để ủy quyền.
+
+### Vì sao các phương án còn lại sai
+- **Giống hệt nhau**: sai, khác aud, khác mục đích, khác claim.
+- **id_token hết hạn nhanh hơn**: không phải vấn đề; vấn đề là sai loại token.
+- **API luôn yêu cầu id_token**: ngược lại, API chuẩn yêu cầu access_token.
+
+### Ví dụ số liệu
+id_token {{aud: "react-app"}}, access_token {{aud: "order-api", scope: "orders:read"}}. Gọi order-api bằng id_token → 401 (aud sai) hoặc 403 (thiếu scope). Đúng phải dùng access_token.
+
+> Senior tip: nguyên tắc vàng: **id_token không bao giờ rời khỏi client** để đi gọi API; chỉ access_token mới đi qua mạng tới resource server. Refactor: kiểm tra {{aud}} phía API để ép đúng loại token.`
+},
+{
+  id: 'qz-security-074',
+  topic: 'security',
+  q: `Khi đăng ký, {{username}} được lưu **an toàn** bằng PreparedStatement (bind {{?}}). Về sau, tính năng xuất báo cáo lại nối thẳng: {{'SELECT ... WHERE owner = "' + username + '"'}}. Lỗi này là gì?`,
+  options: [
+    'Không phải SQL injection, vì lúc nhập đã escape an toàn',
+    'Chỉ là lỗi hiển thị, không ảnh hưởng bảo mật',
+    'Second-order SQL injection: dữ liệu do user kiểm soát được lưu an toàn nhưng **dùng lại không an toàn** ở câu SQL sau; phải coi dữ liệu đã lưu là không tin cậy và luôn bind',
+    'PreparedStatement ở bước lưu đã triệt tiêu mọi rủi ro vĩnh viễn'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: second-order SQL injection — dữ liệu lưu an toàn nhưng bị nối chuỗi ở câu SQL sau.**
+
+### Cái gì và vì sao cần
+**Second-order SQL injection** (SQL injection bậc hai) xảy ra khi input độc hại được **lưu trữ an toàn** (qua bind) ở bước này, nhưng sau đó **được lấy ra và nối thẳng vào câu SQL khác** ở bước sau. Việc bind ở bước lưu chỉ bảo vệ **câu INSERT lúc đó**; nó không "làm sạch" dữ liệu. Khi dữ liệu quay lại dưới dạng chuỗi và bị nối vào SQL động, nó trở thành vũ khí.
+
+### Hoạt động thế nào
+1. Attacker đăng ký {{username}} = {{x" ; DROP TABLE orders; --}} (hoặc payload blind). Câu INSERT dùng bind nên **lưu thành công**, username nằm trong DB như một chuỗi bình thường.
+2. Khi admin chạy báo cáo, code nối: {{SELECT ... WHERE owner = 'x" ; DROP TABLE orders; --'}}. Câu SQL giờ có cú pháp bị chèn → injection xảy ra **ở ngữ cảnh khác**, nơi attacker không trực tiếp nhập.
+3. Đây là lý do "escape lúc nhập" là hiểu lầm: không có khái niệm "chuỗi đã an toàn vĩnh viễn".
+
+### Vì sao các phương án còn lại sai
+- **Không phải injection vì đã escape lúc nhập**: sai, an toàn chỉ đúng cho câu INSERT; câu SELECT nối chuỗi vẫn dính.
+- **Chỉ lỗi hiển thị**: sai, hậu quả là đọc/xóa/sửa dữ liệu.
+- **PreparedStatement triệt tiêu vĩnh viễn**: sai, bind chỉ bảo vệ câu lệnh tại thời điểm bind.
+
+### Cách sửa đúng
+Mọi câu SQL, kể cả ở bước sau, đều phải bind:
+~~~java
+// Đúng: bind ở cả câu SELECT
+String sql = "SELECT ... WHERE owner = ?";
+try (var ps = conn.prepareStatement(sql)) {
+    ps.setString(1, username);
+    // ...
+}
+~~~
+Và với ORDER BY/tên bảng (không bind được) thì whitelist.
+
+### Ví dụ số liệu
+Một hệ thống 50.000 user; nếu báo cáo nối username thô, một attacker chỉ cần một tài khoản có username độc hại để kích hoạt SQLi khi admin mở báo cáo — thiệt hại lan ra toàn bộ dữ liệu.
+
+> Senior tip: nguyên tắc bất di bất dịch: **dữ liệu từ DB cũng là dữ liệu không tin cậy**. Không bao giờ nối chuỗi từ biến (dù biến đến từ DB, config hay hằng số nội bộ) vào SQL; luôn bind hoặc whitelist.`
+},
+{
+  id: 'qz-security-075',
+  topic: 'security',
+  q: `App chuyển sang {{Argon2id}} với {{memory=64MB, iterations=3, parallelism=4}}. Khi kẻ tấn công spam hàng nghìn lần đăng nhập mỗi giây, rủi ro nổi bật nhất là gì và cách giảm thiểu?`,
+  options: [
+    'Không có rủi ro, Argon2 càng tốn tài nguyên càng an toàn',
+    'Mỗi lần verify tốn 64MB RAM + CPU; spam login gây cạn bộ nhớ/CPU (tấn công DoS). Giảm bằng rate limit, giới hạn độ dài input, đặt tham số vừa phải, tách riêng dịch vụ xác thực',
+    'Argon2id khiến DB bị SQL injection',
+    'Cần tắt Argon2id và chuyển về lưu mật khẩu dạng plaintext cho nhanh'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: mỗi lần verify ngốn 64MB RAM + CPU; spam login gây DoS; giảm bằng rate limit và tham số hợp lý.**
+
+### Cái gì và vì sao cần
+{{Argon2id}} là thuật toán băm mật khẩu **memory-hard**: mỗi lần băm/verify cần một lượng RAM lớn (ở đây 64MB) trong suốt quá trình tính. Chính đặc tính "tốn RAM có chủ đích" làm nó **chống GPU/ASIC** — nhưng cũng tạo ra một mặt trái: **mỗi request đăng nhập là một khoản chi tài nguyên lớn**. Nếu không giới hạn, attacker spam login sẽ bắt server cấp phát hàng nghìn × 64MB → cạn RAM/CPU.
+
+### Hoạt động thế nào
+- Mỗi lần verify: cấp phát ~64MB, chạy 3 vòng, dùng 4 luồng → tốn cả RAM lẫn CPU.
+- 1.000 login/giây × 64MB = 64GB RAM tức thời → OOM hoặc GC sập.
+- Đây là **DoS do băm đắt**: không cần đúng mật khẩu, chỉ cần gửi thật nhiều yêu cầu.
+
+### Cách giảm thiểu
+1. **Rate limit** theo IP/tài khoản (ví dụ 5 lần/phút) — chặn spam.
+2. **Giới hạn độ dài mật khẩu** đầu vào (ví dụ tối đa 64–128 ký tự) để attacker không ép băm chuỗi khổng lồ.
+3. **Tham số vừa phải** theo phần cứng (đo bằng benchmark), không đặt quá cao.
+4. **Tách dịch vụ xác thực** (auth service) với auto-scaling và circuit breaker, để login không kéo sập service chính.
+5. Cân nhắc **CAPTCHA** sau vài lần sai.
+
+### Vì sao các phương án còn lại sai
+- **Càng tốn càng an toàn, không rủi ro**: đúng về chống brute-force nhưng bỏ qua rủi ro DoS tài nguyên.
+- **Gây SQL injection**: không liên quan, đây là vấn đề tài nguyên.
+- **Về plaintext**: phản tác dụng hoàn toàn, mất luôn bảo mật.
+
+### Ví dụ số liệu
+Argon2id 64MB, 1.000 login/giây → cần 64GB RAM chỉ cho băm. Thêm rate limit 5 lần/phút/IP → attacker từ 1 IP chỉ tạo được 5 hash/phút, tải giảm hàng nghìn lần.
+
+> Senior tip: đo chi phí verify trên production hardware rồi đặt tham số sao cho một lần login khoảng 50–150ms; kết hợp rate limit ở tầng gateway/WAF. Đừng để tham số "an toàn" biến endpoint login thành điểm chết tài nguyên.`
+},
+{
+  id: 'qz-security-076',
+  topic: 'security',
+  multi: true,
+  q: `Cấu hình HTTP security header trong Spring Security (mặc định đã bật nhiều header). Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    '{{Strict-Transport-Security}} (HSTS) buộc trình duyệt chỉ dùng HTTPS trong tương lai, chống tấn công hạ cấp (downgrade/SSL stripping)',
+    'HSTS tự mã hóa nội dung traffic giữa client và server',
+    '{{Content-Security-Policy}} (CSP) chặn được SQL injection ở tầng cơ sở dữ liệu',
+    '{{X-Content-Type-Options: nosniff}} chặn trình duyệt đoán sai MIME type, giảm rủi ro XSS qua file upload'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: HSTS ép HTTPS chống downgrade; nosniff chặn đoán MIME type.**
+
+### Cái gì và vì sao cần
+Trình duyệt và server trao đổi nhiều **header bảo mật** để giảm rủi ro phía client. Spring Security mặc định bật một loạt (HSTS, X-Content-Type-Options, X-Frame-Options...). Hiểu đúng từng header giúp cấu hình không nhầm.
+
+### Hoạt động thế nào
+- **HSTS (Strict-Transport-Security)**: server trả header {{Strict-Transport-Security: max-age=31536000; includeSubDomains}}. Trình duyệt **ghi nhớ** rằng domain này chỉ được truy cập qua HTTPS trong {{max-age}} giây, tự chuyển mọi request HTTP sang HTTPS. Chống **SSL stripping** (attacker ép victim dùng HTTP). HSTS **không mã hóa** gì — việc mã hóa là của TLS/HTTPS; HSTS chỉ **ép dùng** HTTPS.
+- **X-Content-Type-Options: nosniff**: chặn trình duyệt "đoán" (sniff) kiểu nội dung. Nếu file upload đính nhãn {{image/png}} nhưng thực ra là HTML/JS, nosniff không cho chạy như script → giảm XSS qua upload.
+- **CSP (Content-Security-Policy)**: whitelist nguồn script/style/connect được phép chạy, giảm XSS — nhưng **không liên quan SQL injection** (SQLi là lỗi tầng dữ liệu).
+
+### Vì sao các phương án còn lại sai
+- **HSTS mã hóa traffic**: sai, mã hóa là của TLS; HSTS chỉ ép dùng HTTPS.
+- **CSP chặn SQL injection**: sai hoàn toàn, SQLi xử lý ở tầng DB (bind/whitelist), không phải header.
+
+### Ví dụ số liệu
+Nếu thiếu HSTS, attacker ở Wi-Fi công cộng có thể hạ victim về HTTP rồi đọc/ghi phiên. Bật HSTS {{max-age=1 năm}} → trình duyệt tự chặn HTTP cho domain đó.
+
+> Senior tip: đặt HSTS chỉ sau khi chắc chắn toàn site chạy HTTPS (kèm {{includeSubDomains}} cẩn thận vì nó áp cho cả subdomain); dùng {{report-uri}}/{{report-to}} cho CSP để thu báo cáo vi phạm trước khi siết chặt.`
+},
+{
+  id: 'qz-security-077',
+  topic: 'security',
+  q: `API cập nhật profile nhận JSON và **bind thẳng** vào entity {{User}} (entity có field {{role}}, {{isAdmin}}). User thường gửi thêm {"role":"admin"} trong body. Hậu quả và cách sửa cốt lõi là gì?`,
+  options: [
+    'Không sao, Spring tự bỏ qua field lạ',
+    'Đây là lỗi CSRF, sửa bằng CSRF token',
+    'Chỉ ảnh hưởng khi dùng JPA, không liên quan REST',
+    'Mass assignment (over-posting): attacker tự nâng quyền qua field {{role}}; sửa bằng DTO chỉ chứa field cho phép (hoặc {{@JsonIgnore}}, {{WebDataBinder.setAllowedFields}})'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: mass assignment — attacker lạm dụng field {{role}} để tự nâng quyền; sửa bằng DTO/allowlist.**
+
+### Cái gì và vì sao cần
+**Mass assignment (over-posting)** là lỗi khi server **tin tưởng** dữ liệu client gửi và **gán hàng loạt** vào object (thường là entity) mà không lọc field. Nếu entity có field nhạy cảm ({{role}}, {{isAdmin}}, {{balance}}, {{ownerId}}) và request body chứa chúng, attacker chỉ cần gửi thêm field đó để **tự thay đổi** thuộc tính mình không được phép. Đây là lỗi **phân quyền ở tầng thuộc tính** (Broken Object Property Level Authorization trong OWASP API Top 10 2023).
+
+### Hoạt động thế nào
+1. {{User}} entity có {{role}} (USER/ADMIN) và {{isAdmin}}.
+2. {{PUT /api/profile}} bind JSON thẳng vào {{User}}: {{user.setRole(body.role)}}.
+3. User thường gửi {"name":"Lan","role":"admin"} → server gán {{role=admin}} → user trở thành admin.
+4. Tương tự có thể sửa {{balance}}, {{ownerId}} (IDOR qua body), {{emailVerified}}...
+
+### Cách sửa cốt lõi
+- **DTO riêng** chỉ chứa field được phép sửa ({{name}}, {{avatarUrl}}); map sang entity, **không** bind thẳng entity.
+- Hoặc {{@JsonIgnore}} trên field nhạy cảm (chặn cả đọc lẫn ghi nếu để chung).
+- Hoặc {{WebDataBinder}} với {{setAllowedFields("name","avatarUrl")}} (allowlist).
+- Không bao giờ nhận entity từ client.
+
+~~~java
+public record UpdateProfileDto(String name, String avatarUrl) {} // chỉ field an toàn
+// controller: user.setName(dto.name()); KHÔNG đụng role
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Spring bỏ qua field lạ**: sai, field {{role}} **tồn tại** trong entity nên được bind; "field lạ" chỉ bị bỏ khi không có setter.
+- **CSRF**: đây là user hợp lệ chủ động gửi, không phải giả mạo cross-site.
+- **Chỉ khi dùng JPA**: sai, lỗi xảy ra ở tầng binding web (MVC), độc lập JPA.
+
+### Ví dụ số liệu
+Một API profile bind thẳng entity; 1 request {"role":"admin"} biến user thường thành admin — leo thang đặc quyền (vertical privilege escalation) chỉ với một field.
+
+> Senior tip: quy ước an toàn: **luôn** dùng DTO/record cho request, không bind entity; whitelist field qua allowlist; viết test: user thường gửi {{role=admin}} → role không đổi. Kết hợp kiểm tra phân quyền ở server (xem câu về @PreAuthorize).`
 }
 
 );
