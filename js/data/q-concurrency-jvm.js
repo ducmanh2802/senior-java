@@ -14057,6 +14057,459 @@ refs: [
 ]
 },
 {
+  id: 'concurrency-102',
+  topic: 'concurrency',
+  level: 'senior',
+  q: 'Spring Boot 3.2+ bật virtual thread bằng {{spring.threads.virtual.enabled=true}}: migration từ platform thread cần chú ý gì, pinning khi dùng {{@Transactional}}, MDC propagation, observability metrics, và khi nào KHÔNG nên bật?',
+  a: `**Tóm tắt:** Spring Boot 3.2+ cho phép bật virtual thread toàn ứng dụng qua {{spring.threads.virtual.enabled=true}} (tomcat, undertow, jetty hỗ trợ; WebFlux/Netty không dùng virtual thread cho server). Migration không chỉ bật cờ: phải kiểm tra pinning do {{@Transactional}} (synchronized trong TransactionManager), MDC không tự lan sang virtual thread con, metrics cần theo dõi carrier thread usage và pinning, connection pool vẫn là bottleneck. Không nên bật khi: workload CPU-bound, dùng library chưa tương thích (cụ thể JDBC driver cũ có synchronized trên đường I/O), hoặc team chưa có observability để phát hiện pinning.
+ 
+### Hiểu nhanh
+Bật {{spring.threads.virtual.enabled=true}} giống đổi động cơ xe từ xăng sang điện: xe chạy êm hơn (nhiều request đồng thời), nhưng nếu bạn vẫn dùng dầu cũ (library blocking có synchronized) thì động cơ điện bị "kẹt" (pinning). {{@Transactional}} dùng synchronized để bảo vệ transaction — trên Java 21 nó pin virtual thread vào carrier, làm mất lợi ích. MDC (Mapped Diagnostic Context) dùng ThreadLocal nên virtual thread con không kế thừa được requestId của cha. Connection pool HikariCP vẫn giới hạn số connection thật, nên 10.000 virtual thread chờ 50 connection vẫn kẹt. Migration an toàn: bật trên staging, chạy load test, đo pinning bằng JFR, sửa từng chỗ pin, mới lên production.
+ 
+### Thuật ngữ
+- **spring.threads.virtual.enabled**: property Spring Boot 3.2+ bật virtual thread cho embedded server (Tomcat/Undertow/Jetty) và WebClient.
+- **Pinning**: virtual thread bị gắn chặt vào carrier thread khi gặp blocking trong synchronized hoặc native call; carrier không thể phục vụ virtual thread khác.
+- **JFR event jdk.VirtualThreadPinned**: sự kiện ghi stack trace nơi bị pin, có từ Java 21.
+- **MDC (Mapped Diagnostic Context)**: map log context (requestId, userId) dùng ThreadLocal; không tự lan sang virtual thread con.
+- **StructuredTaskScope**: API Java 21+ cho structured concurrency, fork virtual thread con có kế thừa context (khi dùng ScopedValue).
+- **ScopedValue**: thay thế ThreadLocal cho context bất biến, kế thừa tự động sang virtual thread con (preview Java 21, chính thức JDK 25).
+ 
+### Cơ chế Spring Boot virtual thread (từng bước)
+1. **Embedded server**: Tomcat/Undertow/Jetty tạo virtual thread cho mỗi request HTTP thay vì platform thread từ pool. Không còn queue chờ thread, request vào ngay.
+2. **WebClient**: {{WebClient.Builder}} mặc định dùng virtual thread khi property bật; call HTTP không block carrier.
+3. **@Async / @Scheduled**: Spring 3.2+ cho phép {{@Async("virtualThreadExecutor")}} hoặc cấu hình mặc định dùng virtual thread.
+4. **Transaction management**: {{PlatformTransactionManager}} mặc định dùng synchronized để bảo vệ boundary. Trên Java 21, synchronized pin virtual thread → carrier bị chiếm trong suốt transaction. Java 24+ (JEP 491) gỡ pin cho synchronized.
+5. **MDC propagation**: Filter {{WebMvcMDCFilter}} copy MDC từ thread cha sang con khi dùng {{StructuredTaskScope}} + {{ScopedValue}}; virtual thread thường không tự copy.
+ 
+### Pinning với @Transactional (chi tiết)
+~~~java
+@Service
+class OrderService {
+    @Transactional
+    public Order place(OrderRequest req) { // Java 21: synchronized trong TM pin virtual thread
+        orderRepo.save(req);              // JDBC blocking -> carrier bị giữ suốt transaction
+        paymentClient.charge(req);        // HTTP call blocking -> carrier vẫn bị giữ
+        return order;
+    }
+}
+~~~
+- **Tại sao pin**: {{DataSourceTransactionManager}} dùng {{synchronized(this)}} quanh {{doGetTransaction}}/{{doBegin}}/{{commit}}. Virtual thread vào khối synchronized -> JVM không unmount -> carrier bị chiếm.
+- **Phát hiện**: Bật JFR continuous recording, lọc event {{jdk.VirtualThreadPinned}}. Stack trace sẽ trỏ tới {{TransactionInterceptor.invokeWithinTransaction}} hoặc {{DataSourceTransactionManager.doBegin}}.
+- **Giải pháp Java 21**: Chuyển sang {{ReentrantLock}} (viết custom TM), hoặc dùng {{TransactionTemplate}} với isolation level READ_COMMITTED và manual commit (phức tạp). Thực tế: **nâng cấp JDK 24+** là giải pháp sạch nhất (synchronized không còn pin).
+- **Workaround Spring**: Cấu hình {{spring.threads.virtual.enabled=true}} kèm {{spring.datasource.hikari.maximum-pool-size}} nhỏ hơn, dùng virtual thread cho I/O ngoài transaction, transaction ngắn gọn.
+ 
+### MDC propagation
+~~~java
+// Filter tự viết để copy MDC sang virtual thread con
+public class VirtualThreadMDCFilter implements Filter {
+    @Override
+    public void doFilter(ServletRequest req, ServletResponse res, FilterChain chain) {
+        Map<String, String> parentMdc = MDC.getCopyOfContextMap();
+        try (var scope = StructuredTaskScope.open()) { // Java 21 preview
+            ScopedValue.where(ScopedValueMDC.KEY, parentMdc).run(() -> chain.doFilter(req, res));
+        }
+    }
+}
+~~~
+- Không có ScopedValue (JDK 21 production): copy MDC thủ công ở đầu task con: {{MDC.setContextMap(parentMdc)}} và nhớ {{MDC.clear()}} trong finally.
+- Logback {{LogbackMDCAdapter}} không tự lan — phải tự quản lý.
+ 
+### Observability metrics bắt buộc
+| Metric | Nguồn | Ý nghĩa |
+|---|---|---|
+| {{jvm.threads.virtual.count}} | Micrometer/JMX | Số virtual thread đang sống |
+| {{jvm.threads.carrier.count}} | JMX ThreadMXBean | Số carrier thread (nên ≈ CPU cores) |
+| {{jdk.VirtualThreadPinned}} count | JFR | Số lần pin xảy ra (càng thấp càng tốt) |
+| {{http.server.requests.active}} | Micrometer | Request đang xử lý (so với platform thread max) |
+| HikariCP {{hikaricp.connections.active/pending}} | Micrometer | Connection pool usage — bottleneck thật |
+ 
+- Alert: {{jdk.VirtualThreadPinned}} > 0 trong 5 phút liên tục → điều tra pinning.
+- Dashboard: carrier thread count vs virtual thread count; carrier > 2× CPU cores là dấu hiệu pinning nghiêm trọng.
+ 
+### Khi nào KHÔNG nên bật
+1. **Workload CPU-bound**: virtual thread không tạo ra core CPU mới; chỉ thêm overhead scheduler.
+2. **Library blocking có synchronized**: JDBC driver cũ (MySQL Connector/J < 8.0.33, PostgreSQL < 42.6.0) có synchronized trên {{Connection}}/{{Statement}} -> pin carrier. Phải upgrade driver trước.
+3. **Chưa có observability**: không đo pinning, carrier usage, connection pool → bay mù.
+4. **Transaction dài, nhiều I/O bên trong @Transactional**: pin carrier suốt transaction, throughput sụp. Cách: tách I/O ra ngoài transaction, hoặc dùng JDK 24+.
+5. **Legacy code dùng ThreadLocal nặng**: mỗi virtual thread tạo ThreadLocal mới -> GC pressure, memory leak. Cần audit ThreadLocal trước.
+ 
+### Lỗi hay gặp
+- **Bật cờ mà không upgrade JDBC driver**: MySQL Connector/J 8.0.32 vẫn có synchronized trong {{PreparedStatement.execute}} -> pin carrier, throughput không tăng. Sửa: upgrade driver >= 8.0.33 (bỏ synchronized trên đường I/O).
+- **Quên MDC propagation**: log requestId mất ở virtual thread con, không trace được request. Sửa: filter copy MDC hoặc dùng ScopedValue (JDK 25+).
+- **Connection pool không tune**: 10k virtual thread, HikariCP 50 connection -> 9.950 thread chờ connection, latency tăng. Sửa: Semaphore(50) trước khi lấy connection, hoặc tăng pool trong giới hạn DB.
+- **Dùng virtual thread cho @Scheduled task CPU-heavy**: carrier bị chiếm, request HTTP chậm. Sửa: task CPU dùng platform thread pool riêng.
+- **Không test pinning trên staging**: production mới phát hiện pin khi traffic cao. Sửa: load test 10k concurrent request, bật JFR, kiểm tra VirtualThreadPinned.
+ 
+### Trả lời miệng 1 phút
+"Spring Boot 3.2+ bật virtual thread bằng spring.threads.virtual.enabled=true. Migration không chỉ bật cờ: phải kiểm tra pinning do @Transactional (synchronized trong TransactionManager pin carrier trên Java 21, JDK 24+ đã gỡ), MDC không tự lan sang virtual thread con (phải copy thủ công hoặc dùng ScopedValue JDK 25), connection pool HikariCP vẫn là bottleneck (cần Semaphore giới hạn), và bắt buộc có metrics carrier thread, pinning count, active virtual threads. Không bật khi workload CPU-bound, library chưa tương thích (JDBC driver cũ), hoặc team chưa có observability. Tôi từng bật trên staging, JFR ghi VirtualThreadPinned tại DataSourceTransactionManager.doBegin, upgrade JDK 24 và driver MySQL 8.0.33, pin biến mất, throughput 5k rps ổn định."
+ 
+### Ví dụ đời thực
+E-commerce API Spring Boot 3.2, JDK 21, Tomcat, HikariCP 50 connection, MySQL Connector/J 8.0.32. Bật spring.threads.virtual.enabled=true. Load test 5k concurrent user: p99 2.8 s (trước 1.2 s), CPU 45% (trước 70%), throughput không tăng. JFR {{jdk.VirtualThreadPinned}} cho thấy pin tại {{DataSourceTransactionManager.doBegin}} (synchronized) và {{MySQLPreparedStatement.execute}} (driver cũ). Fix: (1) Upgrade MySQL Connector/J 8.0.33 (bỏ synchronized), (2) Upgrade JDK 24 (synchronized không pin), (3) Đặt Semaphore(50) trước repo.save(), (4) Filter copy MDC sang virtual thread con. Kết quả: p99 350 ms, throughput 6k rps, carrier thread ổn định 8, pin count 0. Metrics Micrometer: jvm.threads.virtual.count peak 4.200, hikaricp.connections.active max 50.
+ 
+### Trả lời mẫu khi phỏng vấn
+"Spring Boot 3.2 bật virtual thread bằng spring.threads.virtual.enabled=true. Điểm cần chú ý: @Transactional dùng synchronized pin carrier trên Java 21 (JDK 24+ gỡ), MDC không tự lan (copy thủ công/ScopedValue), connection pool vẫn bottleneck (cần Semaphore), metrics bắt buộc: carrier count, pin count, active virtual threads. Không bật khi CPU-bound, driver cũ, hoặc chưa có observability. Tôi migration: staging -> load test -> JFR pinning -> fix driver/JDK -> production, throughput từ 2k lên 6k rps."
+ 
+> Senior tip: migration virtual thread là "bật cờ, đo pin, sửa pin, lặp lại". Đừng tin config xong là xong. JFR VirtualThreadPinned là kim chỉ nam: pin ở đâu, sửa chỗ đó (upgrade driver, JDK 24, tách I/O khỏi @Transactional). Nếu team không có JFR/JMC, đừng bật trên production — bay mù rất dễ sa ngã.
+ 
+### follow:
+- 'JDK 24 gỡ pin cho synchronized: cấu trúc thay đổi gì bên trong JVM?'
+- 'WebFlux + virtual thread: so sánh với reactive Netty event loop?'
+- 'Cách test pinning tự động trong CI/CD pipeline?'
+ 
+### tags:
+- 'virtual threads', 'Spring Boot 3.2', 'pinning', '@Transactional', 'MDC', 'observability', 'migration'
+ 
+### refs:
+- { type: 'doc', title: 'Spring Boot 3.2 Virtual Threads', url: 'https://docs.spring.io/spring-boot/docs/3.2.x/reference/htmlsingle/#features.virtual-threads' }
+- { type: 'doc', title: 'JEP 491: Synchronize Virtual Threads without Pinning', url: 'https://openjdk.org/jeps/491' }
+- { type: 'doc', title: 'MySQL Connector/J 8.0.33 Release Notes', url: 'https://dev.mysql.com/doc/relnotes/connector-j/8.0/en/news-8-0-33.html' }
+},
+`},
+{
+  id: 'concurrency-103',
+  topic: 'concurrency',
+  level: 'senior',
+  q: 'CompletableFuture timeout + fallback: so sánh {{orTimeout}} vs {{completeOnTimeout}}, per-stage vs whole-chain timeout, fallback strategies (cached, default, degraded), kết hợp với retry/circuit breaker, và cách test timeout behavior?',
+  a: `**Tóm tắt:** {{orTimeout}} ném {{TimeoutException}} (bọc trong {{CompletionException}}) khi hết giờ, phù hợp fail-fast. {{completeOnTimeout(fallbackValue, timeout)}} hoàn thành future với giá trị dự phòng, phù hợp degraded response. Per-stage timeout cho kiểm soát chi tiết từng bước; whole-chain timeout đơn giản hơn nhưng ít linh hoạt. Fallback strategies: cached value (stale-acceptable), default constant (safe), degraded call (gọi service nhẹ hơn). Kết hợp: timeout -> fallback -> retry (với backoff) -> circuit breaker. Test: dùng {{CompletableFuture.delayedExecutor}} hoặc mock clock để điều khiển thời gian, verify fallback được trả đúng lúc.
+ 
+### Hiểu nhanh
+CompletableFuture timeout giống đặt báo thức cho việc nhà: {{orTimeout}} là "hết giờ thì quăng exception, chủ nhân tự xử lý"; {{completeOnTimeout}} là "hết giờ thì dùng món ăn sẵn (fallback) cho khách, đừng để khách đợi". Per-stage timeout giống đặt báo thức cho từng công đoạn (luộc rau 5p, xào thịt 10p); whole-chain timeout là một báo thức cho cả bữa (30p). Fallback: cached = ăn cơm hôm qua (stale OK), default = ăn bánh mì dự phòng, degraded = gọi món nhanh thay món chính. Retry + circuit breaker là "thử lại 3 lần, fail thì ngắt mạch, 30s sau thử lại".
+ 
+### Thuật ngữ
+- **orTimeout(timeout, unit)**: nếu future không complete trong timeout -> complete exceptionally với {{TimeoutException}}.
+- **completeOnTimeout(value, timeout, unit)**: nếu future không complete trong timeout -> complete normally với {{value}}.
+- **Per-stage timeout**: mỗi step trong chuỗi CF có timeout riêng.
+- **Whole-chain timeout**: một timeout bao toàn bộ chuỗi từ đầu đến cuối.
+- **Fallback strategy**: cách trả giá trị dự phòng khi timeout/lỗi.
+- **Stale-acceptable**: dữ liệu cũ một chút vẫn chấp nhận được (cache, config).
+- **Degraded response**: phản hồi chức năng giảm (trả danh sách rỗng thay vì chi tiết, dùng static data).
+ 
+### orTimeout vs completeOnTimeout (chi tiết)
+~~~java
+// orTimeout: fail-fast, caller bắt buộc handle exception
+CompletableFuture<Price> f1 = supplyAsync(() -> priceClient.getPrice(id))
+    .orTimeout(500, TimeUnit.MILLISECONDS);
+// Nếu timeout: f1.completeExceptionally(TimeoutException)
+// Caller: f1.exceptionally(ex -> fallbackPrice())  // xử lý lỗi
+
+// completeOnTimeout: trả fallback ngay, không ném exception
+CompletableFuture<Price> f2 = supplyAsync(() -> priceClient.getPrice(id))
+    .completeOnTimeout(Price.fallback(), 500, TimeUnit.MILLISECONDS);
+// Nếu timeout: f2.complete(Price.fallback())
+// Caller: f2.thenAccept(price -> ...)  // luôn có giá trị, không cần exceptionally
+~~~
+ 
+| Tiêu chí | orTimeout | completeOnTimeout |
+|---|---|---|
+| Kết quả khi timeout | {{CompletionException(TimeoutException)}} | Giá trị fallback (complete normally) |
+| Caller phải handle exception | Có (exceptionally/handle) | Không (như thành công) |
+| Phù hợp | Critical path, không thể serve stale | Non-critical, UX quan trọng hơn độ chính xác |
+| Kết hợp retry | Dễ: exceptionally -> retry logic | Khó hơn: cần check giá trị có phải fallback không |
+ 
+- **Lưu ý quan trọng**: cả hai đều dùng scheduler mặc định (ForkJoinPool.commonPool()) để schedule timeout task. API {{orTimeout}}/{{completeOnTimeout}} **không** nhận executor riêng. Nếu cần executor riêng, phải tự schedule bằng {{ScheduledExecutorService}} rồi gọi {{completeExceptionally}}/{{complete}} thủ công.
+ 
+### Per-stage vs whole-chain timeout
+ 
+**Per-stage timeout** (kiểm soát từng bước):
+~~~java
+CompletableFuture<Profile> profile = CompletableFuture
+    .supplyAsync(() -> userClient.getUser(id), ioExecutor)
+    .orTimeout(200, TimeUnit.MILLISECONDS
+    .thenCompose(user -> CompletableFuture
+        .supplyAsync(() -> orderClient.getOrders(user.id), ioExecutor)
+        .orTimeout(300, TimeUnit.MILLISECONDS
+        .completeOnTimeout(List.of(), 300, TimeUnit.MILLISECONDS)
+    .orTimeout(800, TimeUnit.MILLISECONDS; // whole-chain guard
+~~~
+- Ưu: timeout chặt cho từng dependency, fallback riêng biệt (user fail -> 404, order fail -> list rỗng).
+- Nhược: code verbose, phải quản lý nhiều executor/timeout.
+ 
+**Whole-chain timeout** (bảo vệ cuối cùng):
+~~~java
+CompletableFuture<Profile> profile = CompletableFuture
+    .supplyAsync(() -> {
+        User u = userClient.getUser(id);           // block
+        List<Order> o = orderClient.getOrders(id); // block
+        return new Profile(u, o);
+    }, ioExecutor)
+    .completeOnTimeout(Profile.empty(id), 800, TimeUnit.MILLISECONDS;
+~~~
+- Ưu: gọn, dễ đọc, một chỗ config SLA tổng.
+- Nhược: không phân biệt được chỗ nào chậm, fallback cùng một giá trị cho mọi lỗi.
+ 
+**Kết hợp**: per-stage cho critical dependency + whole-chain guard ở ngoài.
+ 
+### Fallback strategies
+ 
+| Strategy | Khi dùng | Ví dụ code |
+|---|---|---|
+| **Cached value** | Dữ liệu thay đổi chậm, stale < 1 phút OK | {{completeOnTimeout(cache.get(key), 200ms)}} |
+| **Default constant** | Không có cache, cần response ổn định | {{completeOnTimeout(DEFAULT_PRICE, 200ms)}} |
+| **Degraded call** | Có service nhẹ hơn (read replica, static data) | {{completeOnTimeout(fallbackClient.getPrice(id), 500ms)}} |
+| **Empty collection** | List/Set optional, UI hiển thị rỗng OK | {{completeOnTimeout(Collections.emptyList(), 300ms)}} |
+| **Stale read từ replica** | Consistency eventual chấp nhận được | {{completeOnTimeout(replicaClient.get(key), 500ms)}} |
+ 
+- **Không nên**: fallback gọi I/O nặng khác (gây cascade timeout), fallback trả null (gây NPE downstream).
+- **Idempotent fallback**: fallback phải an toàn khi gọi nhiều lần (cached read, constant).
+ 
+### Kết hợp timeout + retry + circuit breaker
+ 
+~~~java
+// Pattern: timeout -> fallback -> retry (nếu fallback cũng fail) -> circuit breaker
+CompletableFuture<Price> price = supplyAsync(() -> primaryClient.getPrice(id), ioExecutor)
+    .orTimeout(300, TimeUnit.MILLISECONDS
+    .exceptionally(ex -> {
+        // Fallback 1: cache
+        return cache.getPrice(id).orElseThrow(() -> new FallbackException("cache miss"));
+    })
+    .exceptionally(ex -> {
+        // Fallback 2: degraded service (static pricing)
+        return staticPricing.getPrice(id);
+    })
+    .whenComplete((v, ex) -> {
+        if (ex != null) circuitBreaker.recordFailure();
+        else circuitBreaker.recordSuccess();
+    });
+ 
+// Circuit breaker bao ngoài (Resilience4j)
+Supplier<Price> decorated = CircuitBreaker.decorateSupplier(circuitBreaker,
+    () -> price.join()); // join ở tầng biên
+~~~
+- Thứ tự: timeout (bảo vệ latency) -> fallback (bảo vệ availability) -> circuit breaker (bảo vệ downstream).
+- Retry: chỉ retry khi error transient (network blip), **không retry timeout** (timeout có nghĩa là downstream chậm, retry làm nó chậm hơn). Dùng {{retryWithBackoff}} cho exception không phải timeout.
+- Circuit breaker trip sau N failure trong window, half-open sau cooldown.
+ 
+### Test timeout behavior
+ 
+**1. Dùng {{CompletableFuture.delayedExecutor}} (Java 9+) điều khiển thời gian ảo:**
+~~~java
+@Test
+void testTimeoutReturnsFallback() {
+    ScheduledExecutorService virtualTime = CompletableFuture.delayedExecutor(0, TimeUnit.MILLISECONDS);
+    // virtualTime cho phép test timeout mà không chờ thật
+    CompletableFuture<String> f = CompletableFuture
+        .supplyAsync(() -> { Thread.sleep(1000); return "slow"; }, virtualTime)
+        .completeOnTimeout("fallback", 100, TimeUnit.MILLISECONDS, virtualTime);
+    assertEquals("fallback", f.join());
+}
+~~~
+ 
+**2. Mock clock với {{Clock}} (cho code dùng {{Instant.now}}/{{Duration}}):**
+~~~java
+Clock fixed = Clock.fixed(Instant.now(), ZoneOffset.UTC);
+// Inject clock vào service, test timeout bằng cách advance clock
+~~~
+ 
+**3. Test timeout + fallback integration:**
+~~~java
+@Test
+void testWholeChainTimeoutTriggersFallback() {
+    CompletableFuture<Profile> f = service.getProfile(userId); // internal dùng orTimeout/completeOnTimeout
+    Profile p = f.join();
+    assertTrue(p.isFallback()); // verify fallback marker
+    assertEquals(userId, p.getUserId());
+}
+~~~
+ 
+**4. Chaos test: inject latency vào dependency (Testcontainers/Toxiproxy) verify p99 không vượt SLA.**
+ 
+### Lỗi hay gặp
+- **Timeout task chạy trên commonPool**: commonPool cạn -> timeout không trigger đúng lúc -> request treo lâu hơn config. Vì API không nhận executor, nếu cần điều khiển executor thì tự schedule bằng ScheduledExecutorService.
+- **completeOnTimeout giá trị null**: downstream {{.thenAccept(v -> v.getName())}} ném NPE. Sửa: fallback không bao giờ null (dùng Optional/Empty object).
+- **Retry timeout**: timeout = downstream chậm, retry ngay lập tức làm downstream chậm hơn (thundering herd). Sửa: không retry timeout, chỉ retry exception transient.
+- **Fallback gọi I/O nặng**: fallback gọi service khác cũng timeout -> cascade. Sửa: fallback chỉ dùng cache/local/static data.
+- **Không test timeout**: config 500ms nhưng production timeout task bị delay 2s do commonPool cạn. Sửa: integration test với latency injection.
+ 
+### Trả lời miệng 1 phút
+"orTimeout ném TimeoutException (fail-fast), completeOnTimeout trả fallback value (graceful degradation). Per-stage timeout cho kiểm soát chi tiết từng dependency (user 200ms, order 300ms, fallback riêng); whole-chain timeout đơn giản hơn (guard cuối 800ms). Fallback strategy: cached value (stale OK), default constant, degraded call (static data), empty collection. Kết hợp: timeout -> fallback -> circuit breaker (không retry timeout). Test: dùng delayedExecutor cho virtual time, mock Clock, chaos test inject latency. Quan trọng: API orTimeout/completeOnTimeout không nhận executor riêng, timeout task chạy trên commonPool; nếu cần executor riêng thì tự schedule bằng ScheduledExecutorService."
+ 
+### Ví dụ đời thực
+Payment service gọi 3 dependency: FraudCheck (p99 100ms), Ledger (p99 200ms), Notification (p99 500ms, đôi khi treo 5s). SLA tổng 800ms. Thiết kế: FraudCheck orTimeout 200ms -> fallback REJECT (an toàn); Ledger completeOnTimeout 300ms -> fallback cached balance (stale < 1p OK); Notification completeOnTimeout 500ms -> fallback queued (async queue). Whole-chain guard completeOnTimeout 800ms -> fallback degraded response (chỉ trả transactionId). Circuit breaker bao FraudCheck (trip 5 lỗi/10s). Load test: Notification treo 5s -> fallback queued hoạt động, p99 750ms (trong SLA), 0 request fail. Không có circuit breaker: FraudCheck lỗi 20% -> cascade timeout Ledger -> p99 3s.
+ 
+### Trả lời mẫu khi phỏng vấn
+"orTimeout ném TimeoutException cho fail-fast, completeOnTimeout trả fallback cho graceful degradation. Tôi dùng per-stage timeout: FraudCheck 200ms fallback REJECT, Ledger 300ms fallback cached balance, Notification 500ms fallback queue. Whole-chain guard 800ms fallback degraded response. Kết hợp: timeout -> fallback -> circuit breaker (trip sau 5 lỗi/10s). Không retry timeout. Test bằng delayedExecutor (virtual time) và chaos test inject latency. Lưu ý quan trọng: API orTimeout/completeOnTimeout không nhận executor riêng; timeout task chạy trên commonPool."
+ 
+> Senior tip: fallback là "thuốc giảm đau", không phải "thuốc chữa bệnh". Nếu fallback ratio > 5% liên tục, vấn đề ở downstream (chậm, quota thấp, bug) — hãy fix downstream thay vì vò vẽ thêm fallback. Metric fallback ratio per dependency là canh báo quan trọng nhất.
+ 
+### follow:
+- 'completeOnTimeout vs exceptionally: khi nào dùng cái nào?'
+- 'Cách implement per-stage timeout reusable helper (generic method)?'
+- 'Test timeout với virtual thread: delayedExecutor vẫn hoạt động không?'
+ 
+### tags:
+- 'CompletableFuture', 'orTimeout', 'completeOnTimeout', 'timeout', 'fallback', 'circuit breaker', 'retry', 'testing'
+ 
+### refs:
+- { type: 'doc', title: 'CompletableFuture API', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/CompletableFuture.html' }
+- { type: 'doc', title: 'Resilience4j CircuitBreaker', url: 'https://resilience4j.readme.io/docs/circuitbreaker' }
+},
+`},
+{
+  id: 'concurrency-104',
+  topic: 'concurrency',
+  level: 'lead',
+  q: 'Bulkhead pattern với virtual threads: Semaphore vs thread-pool bulkhead, test isolation (fail injection), DB connection pool bulkhead, Resilience4j bulkhead config, và observability per-bulkhead — thiết kế cho 5 dependency với SLA khác nhau?',
+  a: `**Tóm tắt:** Với virtual threads (Spring Boot 3.2+, JDK 21), **Semaphore bulkhead** là lựa chọn mặc định: rẻ, không tạo thread, điều chỉnh permit động qua config, hợp với virtual thread vì virtual thread không tốn carrier khi chờ acquire. Thread-pool bulkhead chỉ dùng khi cần isolation ở mức OS thread (native library, CPU-bound task). DB connection pool bản chất là bulkhead: HikariCP maxPoolSize = permit. Test isolation: inject failure (latency, error) vào một dependency, verify dependency khác không bị ảnh hưởng (latency, throughput ổn định). Resilience4j Bulkhead: {{maxConcurrentCalls}} (semaphore) hoặc {{maxThreadPoolSize}} (thread pool), kèm {{maxWaitDuration}}. Observability: permit usage %, queue depth, rejection count, latency p99 per bulkhead.
+ 
+### Hiểu nhanh
+Bulkhead giống chia nhà thành nhiều phòng kín: một phòng cháy không lan sang phòng khác. Virtual thread rẻ như khách không tốn chỗ ngồi — dùng **Semaphore** (vé vào phòng) là đủ: khách chờ ở corredor (virtual thread park), không chiếm giường (carrier thread). **Thread-pool bulkhead** giống mỗi phòng có đội phục vụ riêng — tốn kém, chỉ cần khi khách mang vật chất độc hại (native code, CPU-heavy) cần tách hẳn. DB pool = phòng có số giường cố định (connection). Test: đốt một phòng (inject latency 5s), kiểm tra phòng khác vẫn phục vụ bình thường. Observability: đếm vé đã dùng, khách chờ, khách bị từ chối mỗi phòng.
+ 
+### Thuật ngữ
+- **Semaphore bulkhead**: dùng {{Semaphore}} giới hạn số request đồng thời; virtual thread {{acquire}} thì park (không tốn carrier), {{release}} thì tiếp tục.
+- **Thread-pool bulkhead**: mỗi dependency một {{ThreadPoolExecutor}} riêng; pool cạn thì reject.
+- **DB connection pool bulkhead**: HikariCP {{maximumPoolSize}} = giới hạn connection thật; Semaphore trước pool giúp fail-fast thay vì chờ queue.
+- **Resilience4j Bulkhead**: library cung cấp cả semaphore và thread-pool bulkhead, tích hợp annotation {{@Bulkhead}}.
+- **Failure injection**: chủ động gây lỗi/latency vào một dependency để test isolation.
+- **Permit usage**: số permit đang được hold / max permit.
+ 
+### Semaphore bulkhead với virtual thread (tại sao là mặc định)
+~~~java
+// Virtual thread + Semaphore = rẻ, scalable
+Semaphore paymentBulkhead = new Semaphore(30); // 30 concurrent calls
+CompletableFuture<PaymentResult> callPayment() {
+    return CompletableFuture.supplyAsync(() -> {
+        paymentBulkhead.acquire(); // virtual thread park, carrier free
+        try { return paymentClient.charge(); }
+        finally { paymentBulkhead.release(); }
+    }, virtualThreadExecutor); // Spring Boot 3.2: Executors.newVirtualThreadPerTaskExecutor()
+}
+~~~
+- Virtual thread {{acquire()}} park trên heap, **không block carrier** -> 10.000 virtual thread chờ 30 permit chỉ tốn heap cho continuation, carrier vẫn free cho task khác.
+- Thread-pool bulkhead: 30 platform thread = 30 carrier thread cố định -> tốn RAM, context switch.
+- **Khi nào cần thread-pool bulkhead**: gọi native library (JNI) không thread-safe, task CPU-bound cần isolation cứng, library legacy dùng ThreadLocal nặng.
+ 
+### DB Connection Pool = Bulkhead tự nhiên
+- HikariCP {{maximumPoolSize=50}}: tối đa 50 connection thật -> tối đa 50 query song song.
+- Vấn đề: virtual thread 10k -> 9.950 chờ trong Hikari queue ({{connectionTimeout}} mặc định 30s) -> latency tăng dần, không fail-fast.
+- **Giải pháp**: Semaphore trước HikariCP, fail-fast khi cạn.
+~~~java
+Semaphore dbBulkhead = new Semaphore(50); // = Hikari maxPoolSize
+CompletableFuture<User> getUser(Long id) {
+    return CompletableFuture.supplyAsync(() -> {
+        if (!dbBulkhead.tryAcquire(100, TimeUnit.MILLISECONDS)) {
+            throw new BulkheadFullException("DB bulkhead full");
+        }
+        try (Connection c = dataSource.getConnection()) { // HikariCP
+            return userRepo.findById(c, id);
+        } finally {
+            dbBulkhead.release();
+        }
+    }, virtualThreadExecutor);
+}
+~~~
+- Semaphore tryAcquire(100ms) -> fail-fast trả 503/fallback, không chờ 30s trong Hikari queue.
+- Metric: {{db.bulkhead.acquired}}, {{db.bulkhead.rejected}}, {{hikaricp.connections.pending}}.
+ 
+### Resilience4j Bulkhead config (Spring Boot 3.x)
+~~~yaml
+resilience4j.bulkhead:
+  instances:
+    payment:
+      maxConcurrentCalls: 30          # semaphore mode
+      maxWaitDuration: 100ms          # chờ permit tối đa
+    fraud-check:
+      maxThreadPoolSize: 10           # thread-pool mode (native lib)
+      coreThreadPoolSize: 5
+      queueCapacity: 20
+      maxWaitDuration: 50ms
+    database:
+      maxConcurrentCalls: 50          # = Hikari maxPoolSize
+      maxWaitDuration: 100ms
+~~~
+- Annotation: {{@Bulkhead(name = "payment", fallbackMethod = "paymentFallback")}}
+- Fallback method signature khớp với method gốc + {{Throwable}} param.
+- **Lưu ý**: Resilience4j bulkhead semaphore mode dùng {{Semaphore}} nội bộ, tương thích virtual thread (park không block carrier).
+ 
+### Test isolation (fail injection) — bắt buộc trước production
+ 
+**Mục tiêu**: chứng minh dependency A chậm/lỗi KHÔNG làm dependency B chậm/lỗi.
+ 
+~~~java
+@Test
+void testBulkheadIsolation_PaymentSlow_DoesNotAffectFraud() {
+    // Setup: payment client chậm 5s, fraud client nhanh 50ms
+    when(paymentClient.charge(any())).thenAnswer(inv -> { Thread.sleep(5000); return ok(); });
+    when(fraudClient.check(any())).thenReturn(CompletableFuture.completedFuture(PASS));
+ 
+    // Gọi 100 request song song: 50 payment, 50 fraud
+    List<CompletableFuture<?>> futures = IntStream.range(0, 100)
+        .mapToObj(i -> i % 2 == 0 ? service.charge() : service.checkFraud())
+        .toList();
+ 
+    // Đo latency fraud check
+    long start = System.nanoTime();
+    futures.stream().filter(f -> f.isDone()).forEach(CompletableFuture::join);
+    long fraudLatencyP99 = measureP99(futures.stream().filter(this::isFraudCall).toList());
+ 
+    // Assert: fraud p99 < 200ms (không bị payment chậm kéo theo)
+    assertTrue(fraudLatencyP99 < 200_000_000L, "Fraud check bị chậm do payment bulkhead không isolate");
+}
+ 
+// Chaos test: Toxiproxy inject latency 5s vào payment service
+// Verify: fraud p99 stable, payment rejected/fallback, carrier thread count stable
+~~~
+- Test matrix: (dependency A slow/error) x (dependency B latency/throughput/error rate).
+- Chạy trong CI: Testcontainers + Toxiproxy, chạy 5 phút, assert isolation metrics.
+ 
+### Observability per-bulkhead (metrics bắt buộc)
+ 
+| Metric | Resilience4j / Micrometer name | Alert rule |
+|---|---|---|
+| Permit usage % | {{resilience4j.bulkhead.available.concurrent.calls}} / max | > 80% trong 5p -> scale/warn |
+| Rejection count | {{resilience4j.bulkhead.rejected.calls}} | > 0 trong 1p -> investigate |
+| Queue depth (thread-pool) | {{resilience4j.threadpool.bulkhead.queue.depth}} | > 50% capacity -> scale |
+| Latency p99 per bulkhead | {{http.client.requests.latency}} tag {{bulkhead=payment}} | > SLA * 0.8 -> warn |
+| Fallback ratio | {{resilience4j.bulkhead.fallback.invocations}} / total | > 5% -> downstream issue |
+ 
+- Dashboard: một hàng per dependency (payment, fraud, ledger, notification, KYC), mỗi hàng 4 metric trên.
+- Correlation: carrier thread count (JMX) vs total permit usage — carrier > 2× CPU = pinning/leak.
+ 
+### Thiết kế cho 5 dependency với SLA khác nhau (ví dụ thực tế)
+ 
+| Dependency | SLA | Pattern | Config | Fallback |
+|---|---|---|---|---|
+| Fraud Check | 150 ms | Semaphore | maxConcurrentCalls=40, wait=50ms | REJECT (safe) |
+| Ledger (DB) | 300 ms | Semaphore + Hikari | maxConcurrentCalls=50 (== Hikari), wait=100ms | Cached balance |
+| Payment Gateway | 800 ms | Semaphore | maxConcurrentCalls=20, wait=200ms | Queued async |
+| Notification | 2000 ms | Semaphore | maxConcurrentCalls=100, wait=500ms | Drop (non-critical) |
+| KYC Partner | 5000 ms | Thread-pool (native lib) | maxThreadPoolSize=8, queue=20 | Static KYC result |
+ 
+- Tổng SLA request: 150+300+800+2000+5000 song song -> p99 ≈ max(5000) = 5s. Nếu SLA tổng 3s -> KYC phải async (fire-and-forget) hoặc cached.
+- **Budget timeout**: chia SLA tổng cho từng dependency, để dư 10-20% cho aggregation logic.
+ 
+### Lỗi hay gặp
+- **Semaphore permit không release**: exception path quên release -> permit leak -> bulkhead cạn dần. Sửa: {{try/finally}} hoặc {{whenComplete}}.
+- **Thread-pool bulkhead cho virtual thread**: tạo platform thread pool riêng cho virtual thread -> lãng phí, carrier contention. Sửa: semaphore mode.
+- **Không có maxWaitDuration**: request chờ permit vô hạn -> latency spike. Sửa: luôn set maxWaitDuration (50-200ms), timeout thì fallback.
+- **Bulkhead config không khớp downstream quota**: bulkhead permit 100, downstream quota 50 rps -> downstream 429. Sửa: permit ≤ quota × latency (Little's law).
+- **Test isolation chỉ test happy path**: không inject failure -> production mới biết bulkhead rò rỉ. Sửa: CI bắt buộc chaos test.
+ 
+### Trả lời miệng 1 phút
+"Virtual thread dùng Semaphore bulkhead (rẻ, park không block carrier), thread-pool bulkhead chỉ cho native/CPU-heavy. DB pool là bulkhead tự nhiên: Semaphore trước HikariCP fail-fast thay vì chờ queue. Resilience4j: maxConcurrentCalls (semaphore) hoặc maxThreadPoolSize (thread pool), luôn set maxWaitDuration. Test isolation: inject latency 5s vào payment, verify fraud p99 không đổi — chạy CI với Toxiproxy. Observability per-bulkhead: permit usage %, rejection count, latency p99, fallback ratio. Thiết kế 5 dependency: Fraud 40 permit/150ms fallback REJECT, Ledger 50 permit/300ms cached, Payment 20 permit/800ms queued, Notification 100 permit/2s drop, KYC thread-pool 8/5s static. Budget timeout chia SLA tổng."
+ 
+### Ví dụ đời thực
+Fintech core banking: 5 dependency như bảng trên. Ban đầu dùng một ThreadPoolExecutor 200 thread chung. Sự cố: KYC partner treo 30s (native lib bug) -> 200 thread kẹt -> Fraud/Ledger/Payment/Notification toàn timeout, p99 25s, downtime 15 phút. Redesign: tách bulkhead per dependency như bảng. KYC dùng thread-pool 8 thread (native lib), Fraud/Ledger/Payment/Notification dùng semaphore. Toxiproxy inject 30s latency vào KYC: KYC fallback static result, 4 dependency còn lại p99 < SLA, 0 rejection. Metrics: KYC bulkhead rejection 1200/5p, Fraud permit usage 45%, carrier thread ổn định 12. Alert fallback ratio KYC > 10% -> team KYC investigate partner. Downtime từ 15p xuống 0.
+ 
+### Trả lời mẫu khi phỏng vấn
+"Virtual thread chọn Semaphore bulkhead (park không block carrier), thread-pool chỉ cho native/CPU-heavy. DB pool = bulkhead: Semaphore trước HikariCP fail-fast. Resilience4j config maxConcurrentCalls + maxWaitDuration. Test isolation bắt buộc: inject failure Toxiproxy, verify dependency khác p99 không đổi. Observability: permit usage %, rejection, latency p99, fallback ratio per bulkhead. Case thực tế: KYC treo 30s làm cạn pool chung 200 thread -> toàn bộ downtime. Tách bulkhead -> KYC isolate, 4 service kia healthy, downtime 0."
+ 
+> Senior tip: bulkhead không phải "set và quên". Hàng tuần review: permit usage trend, rejection spike, fallback ratio. Nếu fallback ratio > 5% liên tục -> downstream quota thấp hoặc bug, hãy fix downstream. Nếu permit usage thấp (< 20%) mà latency cao -> bottleneck ở chỗ khác (GC, lock, downstream). Bulkhead chỉ isolate, không fix root cause.
+ 
+### follow:
+- 'Resilience4j semaphore bulkhead vs custom Semaphore: khác nhau ở đâu?'
+- 'Cách test bulkhead isolation tự động trong CI/CD với Testcontainers + Toxiproxy?'
+- 'Khi nào dùng priority-based bulkhead (priority queue) thay vì FIFO?'
+ 
+### tags:
+- 'bulkhead', 'virtual threads', 'semaphore', 'thread-pool', 'Resilience4j', 'HikariCP', 'isolation testing', 'observability', 'failure injection'
+ 
+### refs:
+- { type: 'doc', title: 'Resilience4j Bulkhead', url: 'https://resilience4j.readme.io/docs/bulkhead' }
+- { type: 'doc', title: 'HikariCP Configuration', url: 'https://github.com/brettwooldridge/HikariCP#configuration-knobs' }
+- { type: 'doc', title: 'Toxiproxy', url: 'https://github.com/Shopify/toxiproxy' }
+},
+`},
+{
   id: 'jvm-086',
   topic: 'jvm',
   level: 'senior',
