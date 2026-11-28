@@ -8227,4 +8227,226 @@ note App..Audit Store: khong con dual-write, khong mat/lech audit
   ],
   tags: ['Audit Log', 'Transactional Outbox', 'Dual-Write', 'Kafka', 'Debezium', 'Idempotency', 'WORM']
 },
+{
+  id: 'security-094',
+  topic: 'security',
+  level: 'senior',
+  q: 'Phân quyền back-office ngân hàng: bạn chọn RBAC hay ABAC cho luồng maker-checker (người lập và người duyệt phải khác nhau)? Thiết kế thế nào?',
+  a: `**Tóm tắt:** RBAC (Role-Based Access Control, quyền dựa trên vai trò) phù hợp khi tập vai trò cố định; ABAC (Attribute-Based Access Control, quyền dựa trên thuộc tính) cần khi rule phụ thuộc dữ liệu động (số tiền, chi nhánh, thời gian). Maker-checker thường kết hợp: RBAC cho vai trò cơ bản + rule ABAC cho ràng buộc "người duyệt ≠ người lập" và ngưỡng tiền.
+
+### RBAC vs ABAC
+
+- **RBAC:** user → role → permission. Đơn giản, dễ audit, dễ hiểu. Spring Security: {{@PreAuthorize("hasRole('MAKER')")}}.
+- **ABAC:** quyết định dựa trên thuộc tính của user, resource, action, environment. Linh hoạt nhưng phức tạp, khó debug.
+
+### Maker-checker trong ngân hàng
+
+- Maker tạo giao dịch, Checker duyệt. Ràng buộc: maker ≠ checker (segregation of duties, SoD).
+- Rule: nếu số tiền > X thì cần checker cấp cao hơn; nếu cùng chi nhánh thì không được duyệt.
+
+### Thiết kế với Spring
+
+~~~java
+// RBAC cơ bản
+@PreAuthorize("hasRole('CHECKER')")
+public void approve(Long txnId) { ... }
+
+// ABAC: rule phức tạp
+@Component
+public class TxnAuthorizationManager implements AuthorizationManager<MethodInvocation> {
+    public AuthorizationDecision check(Supplier<Authentication> auth, MethodInvocation mi) {
+        Long txnId = (Long) mi.getArguments()[0];
+        Transaction t = repo.findById(txnId).orElseThrow();
+        String user = auth.get().getName();
+        // maker != checker
+        if (t.getMaker().equals(user)) return new AuthorizationDecision(false);
+        // ngưỡng tiền
+        if (t.getAmount().compareTo(new BigDecimal("100000000")) > 0
+            && !auth.get().getAuthorities().contains(new SimpleGrantedAuthority("ROLE_SENIOR_CHECKER")))
+            return new AuthorizationDecision(false);
+        return new AuthorizationDecision(true);
+    }
+}
+~~~
+
+### Bảng trade-off
+
+| Tiêu chí | RBAC | ABAC |
+|---|---|---|
+| Độ phức tạp | Thấp | Cao |
+| Linh hoạt | Thấp | Cao |
+| Audit | Dễ | Khó hơn |
+| Performance | Nhanh | Cần query thêm |
+
+### Pitfall production
+
+- Kiểm tra quyền chỉ ở UI → attacker gọi API trực tiếp.
+- Quên kiểm tra maker ≠ checker ở backend → người lập tự duyệt.
+- Cache permission quá lâu → thay đổi role không hiệu lực.
+
+### Ví dụ đời thực
+
+Hệ thống core banking 5000 user, 12 vai trò. Ban đầu RBAC đủ. Khi thêm rule "checker phải khác chi nhánh maker cho giao dịch > 1 tỷ", RBAC sinh ra hàng chục role mới → chuyển sang ABAC cho rule đó, giữ RBAC cho vai trò cơ bản. Audit log ghi cả role và attribute để trace.
+
+### Trả lời mẫu khi phỏng vấn
+
+Tôi bắt đầu bằng RBAC cho các vai trò cố định: MAKER, CHECKER, SENIOR_CHECKER, ADMIN. Spring Security map role vào Authentication. Maker-checker cơ bản kiểm tra maker != checker trong service layer, không chỉ ở UI. Khi rule phụ thuộc dữ liệu (số tiền, chi nhánh), tôi thêm ABAC bằng AuthorizationManager tùy chỉnh, kết hợp với RBAC. Quan trọng: mọi kiểm tra quyền phải ở backend, không tin UI. Audit log ghi đầy đủ subject, action, resource, decision và lý do. Tôi cũng test quyền bằng integration test với user khác nhau để phát hiện regression. Với hệ thống lớn, cân nhắc XACML hoặc OPA (Open Policy Agent) để tách policy khỏi code, dễ thay đổi mà không deploy lại.
+
+> Senior tip: segregation of duties là yêu cầu bắt buộc của PCI-DSS và Basel; auditor sẽ hỏi "ai có thể vừa lập vừa duyệt?" — câu trả lời phải là "không ai".`,
+  follow: [
+    'Làm sao xử lý khi một user vừa là maker vừa là checker trong hệ thống cũ (data migration)?',
+    'OPA (Open Policy Agent) khác gì so với Spring Security AuthorizationManager?',
+    'Bạn kiểm tra SoD (segregation of duties) thế nào trong code review?'
+  ],
+  tags: ['RBAC', 'ABAC', 'Maker-Checker', 'Spring Security', 'Authorization', 'SoD']
+},
+{
+  id: 'security-095',
+  topic: 'security',
+  level: 'senior',
+  q: 'Bảo vệ dữ liệu cá nhân (PII) ở mức kỹ thuật trong backend Java: mã hoá cột, masking log và quyền truy cập theo vai trò — thiết kế thế nào?',
+  a: `**Tóm tắt:** Bảo vệ PII theo defence-in-depth: mã hoá cột nhạy cảm (AES-256, key từ KMS), masking ở layer log, và RBAC/ABAC cho truy cập. Mỗi lớp độc lập: nếu một lớp fail, lớp khác vẫn bảo vệ.
+
+### Các lớp bảo vệ
+
+1. **Truyền tải:** TLS 1.3 bắt buộc.
+2. **Lưu trữ:** mã hoá at-rest (disk) + mã hoá cột cho PII nhạy cảm (CMND, số thẻ, số điện thoại).
+3. **Ứng dụng:** RBAC/ABAC, masking log, audit.
+4. **Giám sát:** phát hiện truy cập bất thường.
+
+### Mã hoá cột với JPA + AES
+
+~~~java
+@Converter(autoApply = false)
+public class AesEncryptConverter implements AttributeConverter<String, String> {
+    @Override
+    public String convertToDatabaseColumn(String plain) {
+        if (plain == null) return null;
+        return aesGcm.encrypt(plain); // AES-256-GCM, IV ngẫu nhiên
+    }
+    @Override
+    public String convertToEntityAttribute(String cipher) {
+        if (cipher == null) return null;
+        return aesGcm.decrypt(cipher);
+    }
+}
+
+@Entity
+public class Customer {
+    @Convert(converter = AesEncryptConverter.class)
+    @Column(name = "phone_enc")
+    private String phone; // lưu ciphertext
+}
+~~~
+
+Key từ AWS KMS hoặc Vault, rotate định kỳ. IV ngẫu nhiên mỗi lần mã hoá → cùng plaintext cho ciphertext khác nhau (IND-CPA).
+
+### Masking log
+
+- Không log raw PII. Dùng masking: {{1234****5678}}, {{n***@example.com}}.
+- Logback/SLF4J với custom converter hoặc filter.
+- Structured logging (JSON) với field mask tự động.
+
+~~~java
+// masking helper
+public static String maskPhone(String p) {
+    if (p == null || p.length() < 6) return "***";
+    return p.substring(0, 3) + "****" + p.substring(p.length()-2);
+}
+~~~
+
+### Quyền truy cập theo vai trò
+
+- Role VIEW_PII_FULL chỉ cho compliance/audit, có approval workflow.
+- Role thông thường chỉ thấy masked.
+- Field-level security: Spring Security @PreAuthorize trên method + projection DTO.
+
+### Pitfall production
+
+- Mã hoá nhưng key cùng DB → attacker có cả key lẫn data.
+- Log exception stack trace chứa PII (toString của entity).
+- Backup DB không mã hoá cột → restore bypass protection.
+- Search/filter trên cột mã hoá không được → cần deterministic encryption hoặc tokenize.
+
+### Ví dụ đời thực
+
+Hệ thống KYC ngân hàng lưu CMND, số điện thoại, email. Trước: plaintext, log đầy đủ → audit phát hiện vi phạm GDPR/PDPA. Sau: mã hoá cột với AES-256-GCM key từ KMS, log masking, role-based view. Incident sau: dev log debug in ra ciphertext → không lộ dữ liệu thật. Chi phí: query theo phone phải dùng blind index (hash) hoặc search service riêng.
+
+### Trả lời mẫu khi phỏng vấn
+
+Tôi áp dụng defence-in-depth cho PII. Layer 1: TLS cho truyền tải. Layer 2: mã hoá at-rest ở disk. Layer 3: mã hoá cột cho PII nhạy cảm bằng AES-256-GCM với key từ KMS/Vault, IV ngẫu nhiên mỗi lần, key rotate định kỳ. Layer 4: RBAC/ABAC ở application, field-level security. Layer 5: masking ở log, không log raw PII, exception toString không chứa entity. Layer 6: audit mọi truy cập PII. Trade-off: mã hoá cột làm mất khả năng search/filter trực tiếp → dùng blind index (HMAC hash) hoặc search service riêng. Tôi cũng đảm bảo backup và replica cùng mã hoá, và test bằng cách cố ý log PII để verify masking hoạt động.
+
+> Senior tip: GDPR/PDPA yêu cầu "data minimization" và "purpose limitation" — mã hoá không đủ nếu bạn vẫn log và lưu thừa. Luôn hỏi "có thật sự cần lưu field này không?"`,
+  follow: [
+    'Blind index (deterministic encryption) là gì và khi nào cần?',
+    'Làm sao rotate key mã hoá cột mà không downtime?',
+    'GDPR right to be forgotten xử lý thế nào với backup và audit log?'
+  ],
+  tags: ['PII', 'Encryption', 'AES-GCM', 'Masking', 'GDPR', 'KMS', 'Defence-in-Depth']
+},
+{
+  id: 'security-096',
+  topic: 'security',
+  level: 'lead',
+  q: 'Bạn phát hiện một API key bị commit lên GitHub public repo. Xử lý khẩn cấp thế nào? Các bước revoke, rotate, audit và phòng ngừa?',
+  a: `**Tóm tắt:** Coi secret bị leak là "đã lộ rồi" — revoke ngay lập tức (không đợi điều tra), rotate key mới, audit log để tìm lạm dụng, rồi rà soát toàn bộ lịch sử git và thêm cơ chế phòng ngừa (pre-commit hook, secret scanning, Vault).
+
+### Nguyên tắc: revoke trước, điều tra sau
+
+Secret trên public repo có thể bị bot quét trong vài phút (GitHub secret scanning, TruffleHog). Không có thời gian "điều tra rồi mới revoke".
+
+### Các bước xử lý
+
+1. **Revoke ngay:** vô hiệu hoá key cũ ở provider (AWS IAM, Stripe, OpenAI...). Không xoá commit trước — revoke mới quan trọng.
+2. **Rotate:** tạo key mới, cập nhật ở nơi dùng (Vault/Secrets Manager + redeploy), verify service hoạt động.
+3. **Audit lạm dụng:** kiểm tra log provider: key cũ được dùng từ IP nào, khi nào, làm gì. Nếu có lạm dụng → escalate incident.
+4. **Dọn dẹp repo:** xoá secret khỏi lịch sử git (git filter-repo hoặc BFG), force push. Lưu ý: fork/clone cũ vẫn có → revoke là biện pháp chính.
+5. **Thông báo:** nếu data bị ảnh hưởng → breach notification theo GDPR/PDPA.
+
+### Phòng ngừa
+
+- **Pre-commit hook:** gitleaks, trufflehog, detect-secrets chạy trước commit.
+- **CI/CD scan:** secret scanning trong pipeline, fail build nếu phát hiện.
+- **GitHub Secret Scanning + Push Protection:** bật ở org level, block push chứa secret đã biết.
+- **Không hard-code secret:** dùng env var + Vault/Secrets Manager. Code review checklist.
+- **Least privilege:** key chỉ có quyền tối thiểu, scoped theo service.
+- **Short-lived credentials:** Vault dynamic secrets, AWS STS temporary credentials thay vì long-lived key.
+
+### Code: cấu hình secret an toàn
+
+~~~yaml
+# application.yml — không hard-code
+spring:
+  datasource:
+    password: \${DB_PASSWORD}  # từ env / Vault
+~~~
+
+~~~java
+// AWS SDK tự động lấy từ env/instance profile
+// Không bao giờ: String key = "sk-abc123...";
+~~~
+
+### Pitfall production
+
+- Chỉ xoá commit mà không revoke → attacker đã copy key.
+- Rotate nhưng quên cập nhật một service → service down.
+- Secret trong history của PR/branch đã merge → phải scan toàn bộ repo, không chỉ main.
+- Log chứa secret (request/response) → attacker đọc log.
+
+### Ví dụ đời thực
+
+Dev commit file {{application-prod.yml}} chứa AWS access key lên GitHub public. Trong 8 phút, bot attacker đã dùng key tạo 50 EC2 instance đào coin, chi phí 12.000 USD. Xử lý: revoke key (5 phút sau phát hiện), rotate, audit CloudTrail → phát hiện EC2 creation từ IP lạ. AWS hoàn tiền sau khi chứng minh leak. Sau đó: bật GitHub Push Protection, gitleaks pre-commit, migrate toàn bộ secret sang AWS Secrets Manager + IAM role cho EC2 (không dùng long-lived key).
+
+### Trả lời mẫu khi phỏng vấn
+
+Khi phát hiện secret leak, tôi revoke ngay lập tức — không đợi điều tra. Sau đó rotate key mới, cập nhật qua Vault/Secrets Manager và redeploy. Audit log provider để tìm lạm dụng; nếu có, escalate incident và thông báo breach nếu cần. Dọn repo bằng git filter-repo nhưng hiểu rằng fork cũ vẫn có secret — revoke là biện pháp chính. Phòng ngừa: pre-commit hook (gitleaks), CI secret scanning, GitHub Push Protection, không hard-code, least privilege, ưu tiên short-lived credentials (Vault dynamic, STS). Tôi cũng chạy secret scan định kỳ trên toàn bộ lịch sử git, không chỉ commit mới. Cuối cùng, blameless postmortem để cải thiện quy trình.
+
+> Senior tip: thời gian từ leak đến bị exploit thường < 10 phút. "Revoke first, investigate later" là nguyên tắc sống còn. Mọi secret long-lived là nợ kỹ thuật — hãy migrate sang short-lived credentials.`,
+  follow: [
+    'git filter-repo và BFG Repo-Cleaner khác nhau thế nào?',
+    'Làm sao scan toàn bộ lịch sử git để tìm secret đã leak trước đó?',
+    'Vault dynamic database credentials hoạt động thế nào?'
+  ],
+  tags: ['Secret Leak', 'Incident Response', 'Rotation', 'Vault', 'Gitleaks', 'GitHub Secret Scanning']
+}
 );
