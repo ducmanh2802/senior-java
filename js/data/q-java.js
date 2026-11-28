@@ -14818,6 +14818,236 @@ Một utility method {{merge(List<T>... lists)}} không @SafeVarargs và lưu va
   refs: [
     { type: 'doc', title: 'Java Generics: Heap Pollution', url: 'https://docs.oracle.com/javase/tutorial/java/generics/nonReifiableVarargsType.html' }
   ]
+},
+{
+  id: 'modern-080',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Record dùng làm DTO nhận request từ client (POST/PUT/PATCH) trong Spring Boot 3: Bean Validation trên component, Jackson cần gì để deserialize, và khi nào phải dùng class DTO thường thay thế?',
+  a: `**Tóm tắt:** Record rất hợp làm DTO trả về (response) và projection chỉ đọc, nhưng làm DTO **nhận input** từ client có hạn chế: không có setter nên PATCH/cập nhật một phần khó, không thể có field trung gian (ví dụ xác nhận mật khẩu), Bean Validation đặt trên component, và Jackson cần tên parameter (compile với -parameters) để ánh xạ JSON đúng field. Chọn record khi input và response đối xứng; chọn class DTO có setter khi cần cập nhật một phần hoặc chuẩn hoá dữ liệu phức tạp.
+
+### Thuật ngữ (giải thích lần đầu)
+- **DTO (Data Transfer Object):** "hộp dữ liệu" chuyển giữa ranh giới, ví dụ từ controller sang service, không chứa business logic nặng.
+- **Bean Validation (Jakarta Validation):** tiêu chuẩn Java kiểm tra dữ liệu đầu vào bằng annotation như {{@NotBlank}}, {{@Size}}, {{@Positive}}, {{@Email}}; Spring Boot 3 dùng jakarta.validation.
+- **Jackson:** thư viện chuyển đổi Java object sang JSON và ngược lại, Spring Boot dùng mặc định.
+- **Canonical constructor:** constructor mà record tự sinh theo thứ tự component trong header.
+- **PATCH:** phương thức HTTP cập nhật một phần tài nguyên, khác PUT thường thay thế toàn bộ.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+1. **Record DTO request:** khai báo component có annotation validation, ví dụ {{record CreateOrder(@NotBlank String sku, @Positive int quantity, @Email String email)}}. Controller dùng {{@Valid}} + {{BindingResult}} để nhận lỗi validation và trả 400 chi tiết cho client.
+2. **Jackson deserialize record:** từ Jackson 2.12+, Jackson gọi canonical constructor theo tên parameter. Nên compile với **-parameters** (Maven: {{<maven.compiler.parameters>true</maven.compiler.parameters>}}, Gradle: {{parameters = true}}) để JVM giữ tên parameter. Nếu quên, Jackson không biết tên field (trừ khi gắn {{@JsonProperty}} trên từng component) và deserialize sẽ thất bại hoặc gán sai.
+3. **Không có setter:** record component là final, không thể set từng field sau khi tạo. PUT thay thế toàn bộ object thì ổn; PATCH chỉ cập nhật một vài field thì rất gượng gạo với record.
+4. **Không có field transient riêng:** mọi component đều là trường dữ liệu. Trường chỉ nhận không gửi lại (ví dụ {{confirmPassword}}) hoặc field computed (ví dụ {{total}} tính từ item) không tự nhiên với record.
+
+~~~java
+public record CreateOrder(
+        @NotBlank(message = "SKU không được để trống") String sku,
+        @Positive(message = "Số lượng phải lớn hơn 0") int quantity,
+        @Email(message = "Email không hợp lệ") String email) {}
+
+// Controller
+@PostMapping("/orders")
+public ResponseEntity<OrderDto> create(@Valid @RequestBody CreateOrder req, BindingResult errors) {
+    if (errors.hasErrors()) {
+        return ResponseEntity.badRequest().build(); // hoặc trả chi tiết lỗi
+    }
+    OrderDto dto = orderService.create(req);
+    return ResponseEntity.ok(dto);
+}
+
+// PATCH: class DTO có setter, chọn khi cần cập nhật một phần
+public class OrderPatchDto {
+    private String address;
+    public String getAddress() { return address; }
+    public void setAddress(String address) { this.address = address; }
+}
+~~~
+
+### Record request DTO vs class request DTO
+| Tiêu chí | Record DTO | Class DTO (có setter) |
+|---|---|---|
+| Boilerplate | Ít, constructor/getter/equals tự sinh | Nhiều hơn (hoặc dùng Lombok) |
+| Validation | Đặt annotation trên component | Đặt annotation trên field/setter |
+| Cập nhật một phần (PATCH) | Khó, phải tạo record mới | Dễ, setter từng field |
+| Field trung gian/transient | Không có tự nhiên | Có thể có field không map JSON |
+| Jackson deserialize | Cần -parameters/@JsonProperty | Dễ dàng hơn với các thư viện cũ |
+
+### Pitfall production
+- **Quên -parameters:** JSON trường {{sku}} không ánh xạ được, deserialize thất bại hoặc tất cả field null; lỗi chỉ lộ lúc chạy, compile vẫn xanh.
+- **JSON có field thừa:** Jackson mặc định bỏ qua field không biết (FAIL_ON_UNKNOWN_PROPERTIES tắt mặc định), client gửi sai tên field không bị báo lỗi -> dữ liệu bị thiếu im lặng. Có thể bật kiểm tra chặt nếu cần.
+- **Null vs không gửi:** với primitive (ví dụ {{int quantity}}) không gửi trong JSON thì Jackson gán 0, không thể phân biệt "không gửi" với "gửi 0"; dùng {{Integer}} wrapper nếu cần phân biệt.
+- **PATCH bằng record:** người dùng gửi chỉ field muốn đổi, record bắt buộc phải đủ mọi component -> phải gửi toàn bộ hoặc chuyển sang class DTO.
+- **Lỗi validation trả về generic:** hãy xử lý {{MethodArgumentNotValidException}} ở {{@ControllerAdvice}} và trả danh sách lỗi theo field, không trả 500.
+
+### Ví dụ đời thực
+Service đặt hàng API POST {{/orders}} nhận JSON 30 trường. Ban đầu dùng record {{CreateOrder}} với validation {{@NotBlank}} SKU, {{@Positive}} số lượng, {{@Email}} email. Validation ngay ở controller chặn phần lớn request sai trước khi xuống service, giảm tải DB và cải thiện độ trễ. Sau khi yêu cầu PATCH /orders/{id} chỉ cập nhật địa chỉ giao hàng, team gặp gượng vì record bắt buộc gửi đủ 30 trường; chuyển sang class {{OrderPatchDto}} với field {{Optional<String> address}} và setter, chỉ cập nhật trường có giá trị. Lỗi "thiếu trường bắt buộc" ở PATCH giảm đáng kể.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng record cho DTO nhận request khi cấu trúc input và output đối xứng, ví dụ tạo đơn hàng: khai báo component với annotation Bean Validation như @NotBlank, @Positive, controller dùng @Valid rồi trả 400 chi tiết khi sai. Quan trọng: compile với -parameters để Jackson biết tên trường và ánh xạ JSON vào canonical constructor; nếu không, deserialize sẽ thất bại. Record không có setter nên PATCH/cập nhật một phần rất gượng gạo, và không thể có field trung gian như xác nhận mật khẩu. Khi cần cập nhật một phần hay chuẩn hoá dữ liệu phức tạp, tôi dùng class DTO có setter (có thể dùng Lombok). Tôi cũng xử lý MethodArgumentNotValidException ở @ControllerAdvice để trả danh sách lỗi theo field, không trả 500. Thực tế với API tạo đơn hàng, validation ngay ở controller chặn phần lớn request sai trước khi xuống service, giúp giảm tải DB."
+
+> Senior tip: record là "hợp đồng dữ liệu" - đổi component là đổi API, hãy grep mọi nơi dùng canonical constructor và mọi JSON mẫu trước khi deploy. Với input phức tạp, đừng sợ dùng class DTO truyền thống cho rõ ràng và linh hoạt hơn.
+
+`,
+  follow: [
+    'Vì sao Jackson cần -parameters để deserialize record, và điều gì xảy ra nếu quên?',
+    'PATCH bằng record DTO khó khăn ở điểm nào, và bạn giải quyết ra sao?',
+    'Bean Validation annotation trên component record được áp dụng khi nào trong Spring Boot 3?'
+  ],
+  tags: ['record', 'DTO', 'Spring Boot 3', 'Bean Validation', 'Jackson', 'PATCH', 'senior']
+},
+{
+  id: 'modern-081',
+  topic: 'modern',
+  level: 'lead',
+  q: 'Sealed interface + switch pattern matching (Java 21) để xử lý kết quả thanh toán: phân loại kết quả và quyết định hành động nghiệp vụ, guard when, exhaustiveness khi thêm trạng thái mới, và ranh giới với JSON từ đối tác bên ngoài.',
+  a: `**Tóm tắt:** {{Sealed interface}} niêm phong tập subtype (kết quả thanh toán có số biến thể cố định), {{switch}} pattern matching deconstruct mỗi biến thể và compiler kiểm tra **exhaustiveness** (đủ mọi nhánh). Dùng guard {{when}} để thêm điều kiện (số tiền, mã lỗi), quyết định hành động (tự đối soát, chỉ retry lỗi tạm thời, chờ polling, cảnh báo). Kết quả thanh toán từ đối tác đến qua JSON nên dùng **DTO trung gian** deserialize rồi map sang sealed domain — không deserialize trực tiếp sealed từ JSON không tin cậy.
+
+### Thuật ngữ (giải thích lần đầu)
+- **Sealed interface:** interface niêm phong, chỉ cho phép danh sách class/record trong {{permits}} implements; compiler biết toàn bộ loại có thể tại compile-time.
+- **Pattern matching switch:** switch vừa kiểm tra kiểu/cấu trúc vừa gán biến component, ví dụ {{case Success(var txnId, var amount) -> ...}}.
+- **Exhaustiveness (đầy đủ):** switch bắt buộc xử lý mọi subtype; nếu thiếu, code không biên dịch được.
+- **Guard {{when}}:** điều kiện bổ sung trong nhánh case, ví dụ {{case Success s when s.amount().compareTo(TEN_MILLION) >= 0 -> ...}}.
+- **DTO trung gian:** object đơn giản chỉ để deserialize JSON từ bên ngoài, sau đó map sang domain object.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+1. **Mô hình kết quả thanh toán:** mỗi kết quả là một record mang dữ liệu khác nhau: {{Success}} có {{txnId}}, {{amount}}, {{paidAt}}; {{Declined}} có {{reason}}, {{code}} (mã từ đối tác, ví dụ {{INSUFFICIENT_FUNDS}}, {{EXPIRED_CARD}}); {{Pending}} có {{txnId}} để poll sau; {{Error}} có {{errorCode}}, {{message}} và {{transientError}} (lỗi tạm thời như timeout đối tác).
+2. **Switch pattern + guard when:**
+   - {{case Success s when s.amount().compareTo(BigDecimal.valueOf(10_000_000)) >= 0 ->}} auto đối soát, ghi nhật ký kiểm tra.
+   - {{case Declined d when "INSUFFICIENT_FUNDS".equals(d.code()) ->}} thông báo khách hàng, **không retry** (lỗi do khách hàng).
+   - {{case Declined d when isTransient(d.code()) ->}} retry sau backoff với idempotency key.
+   - {{case Pending p ->}} lên lịch poll trạng thái sau 30 giây.
+   - {{case Error e ->}} cảnh báo team vận hành, không retry mù quáng.
+3. **Exhaustiveness:** thêm biến thể mới (ví dụ {{Chargeback}} có {{chargebackId}}, {{amount}}) -> mọi switch không cover báo lỗi compile, buộc cập nhật đúng chỗ trước khi deploy.
+4. **Ranh giới JSON:** webhook từ đối tác gửi JSON không tin cậy; dùng record DTO trung gian (ví dụ {{PartnerWebhook}}) deserialize bằng Jackson, validate, rồi map sang sealed {{PaymentResult}}. Không gán trực tiếp JSON vào sealed domain vì kiểu/literal từ bên ngoài có thể không khớp permits.
+
+~~~java
+public sealed interface PaymentResult permits Success, Declined, Pending, Error, Chargeback {}
+
+public record Success(String txnId, BigDecimal amount, Instant paidAt) implements PaymentResult {}
+public record Declined(String txnId, String reason, String code) implements PaymentResult {}
+public record Pending(String txnId) implements PaymentResult {}
+public record Error(String txnId, String errorCode, String message, boolean transientError) implements PaymentResult {}
+public record Chargeback(String txnId, String chargebackId, BigDecimal amount) implements PaymentResult {}
+
+public PaymentAction handle(PaymentResult result) {
+    return switch (result) {
+        case Success s when s.amount().compareTo(BigDecimal.valueOf(10_000_000)) >= 0 ->
+            PaymentAction.AUTO_RECONCILE;
+        case Success s -> PaymentAction.RECORD_ONLY;
+        case Declined d when "INSUFFICIENT_FUNDS".equals(d.code()) ->
+            PaymentAction.NOTIFY_CUSTOMER_NO_RETRY;
+        case Declined d when isTransient(d.code()) -> PaymentAction.RETRY_WITH_IDEMPOTENCY;
+        case Pending p -> PaymentAction.SCHEDULE_POLL;
+        case Chargeback c -> PaymentAction.ALERT_OPS;
+        case Error e -> PaymentAction.ALERT_OPS;
+    };
+}
+~~~
+
+### Khi nào dùng / không dùng
+| Tình huống | Nên dùng | Ghi chú |
+|---|---|---|
+| Kết quả nghiệp vụ có số trạng thái cố định, mỗi trạng thái dữ liệu khác nhau | Sealed + record + switch | Exhaustive, an toàn refactor |
+| Trạng thái thuần tuý, không mang dữ liệu khác nhau | Enum | Đơn giản hơn |
+| Danh sách trạng thái mở, thư viện bên ngoài bổ sung liên tục | Không dùng sealed | Thêm subtype buộc sửa mọi switch |
+
+### Pitfall production
+- **Dùng {{default}} trong switch sealed:** mất kiểm tra exhaustiveness, thêm trạng thái mới không bị compiler nhắc -> nhánh mới bị bỏ ngầm. Tránh default trừ lý do rõ ràng.
+- **Guard when sai hoặc bỏ qua null:** {{case Declined d when d.code().equals(x)}} nếu {{d.code}} null -> NPE; guard phải an toàn với null.
+- **Deserialize sealed trực tiếp từ JSON:** literal từ webhook có thể không khớp tên subtype -> lỗi runtime; dùng DTO trung gian + map rõ ràng.
+- **Thêm subtype mới nhưng quên một số switch:** compiler bắt hết trong cùng module, nhưng nếu logic xử lý rải rác ở nhiều module/service, dễ bỏ sót. Gom xử lý tại một chỗ (một service domain).
+- **Retry lệnh chuyển tiền:** chỉ retry lỗi tạm thời (timeout, đối tác bảo trì) và phải có idempotency key, nếu không có thể trừ tiền hai lần.
+
+### Ví dụ đời thực
+Hệ thống webhook thanh toán xử lý lượng lớn giao dịch/ngày. Ban đầu dùng enum {{Status}} + chuỗi if-else rải rác ở 3 service: khi thêm trạng thái {{CHARGEBACK}}, một service quên cập nhật -> giao dịch chargeback bị xử lý như đơn bình thường, gây sai sót trước khi đối soát phát hiện. Refactor sang {{sealed interface PaymentResult}} với 5 record ở trên; thêm {{Chargeback}} compiler báo thiếu các switch, đội sửa hết trong một PR. Số lỗi xử lý nhầm trạng thái giảm mạnh sau refactor. Dùng DTO trung gian cho webhook đối tác giúp tránh lỗi khi đối tác thay đổi tên trường JSON.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng sealed interface để niêm phong tập kết quả thanh toán (Success, Declined, Pending, Error, Chargeback), mỗi loại là record mang dữ liệu của nó. Xử lý bằng switch pattern matching của Java 21 kèm guard when: đơn trên ngưỡng lớn tự đối soát, thẻ hết hạn thông báo khách hàng không retry, lỗi tạm thời như timeout đối tác retry kèm idempotency key, pending lên lịch poll, chargeback và lỗi hệ thống cảnh báo vận hành. Lợi ích lớn là exhaustiveness: thêm Chargeback khiến mọi switch thiếu nhánh lỗi biên dịch, phải sửa trước khi deploy. Vì webhook từ đối tác là JSON không tin cậy, tôi dùng record DTO trung gian deserialize rồi map sang sealed domain, không deserialize trực tiếp. Kết quả thực tế: lỗi xử lý nhầm trạng thái giảm mạnh sau refactor."
+
+> Senior tip: sealed + switch biến 'quên case' từ lỗi runtime thành lỗi biên dịch - giá trị lớn nhất khi domain tiến hóa. Gom tất cả xử lý kết quả thanh toán tại một service domain, đừng để if-else rải rác ở nhiều chỗ.
+
+`,
+  follow: [
+    'Khi nào bạn chọn enum thay vì sealed interface cho kết quả thanh toán?',
+    'Guard when trong switch pattern nên dùng khi nào, và lưu ý null ra sao?',
+    'Vì sao không nên deserialize trực tiếp sealed domain từ JSON webhook của đối tác?'
+  ],
+  tags: ['sealed', 'pattern matching', 'switch', 'Java 21', 'payment', 'domain model', 'lead']
+},
+{
+  id: 'modern-082',
+  topic: 'modern',
+  level: 'senior',
+  q: 'SequencedCollection và các API mới Java 21 hữu ích trong code nghiệp vụ: lấy phần tử đầu/cuối, duyệt ngược, tập hợp duy trì thứ tự, và các trường hợp không nên dùng.',
+  a: `**Tóm tắt:** {{SequencedCollection}} (Java 21) chuẩn hoá thao tác đầu/cuối cho collection có thứ tự: {{getFirst()}}, {{getLast()}}, {{addFirst()}}, {{addLast()}}, {{removeFirst()}}, {{removeLast()}}, {{reversed()}}. Cùng có {{SequencedSet}} (giữ thứ tự chèn, không trùng), {{SequencedMap}} ({{firstEntry}}/{{lastEntry}}). Hữu ích cho rate limiter cửa sổ trượt, lịch sử sự kiện, audit, nhưng HashSet/HashMap không thứ tự nên không áp dụng, và {{reversed()}} là view không phải bản sao. Các API tạo immutable như {{List.of}}/{{Map.of}} (Java 9) và {{Stream.toList()}} (Java 16+) thường dùng chung.
+
+### Thuật ngữ (giải thích lần đầu)
+- **SequencedCollection:** collection có khái niệm "phần tử đầu và cuối" có thứ tự rõ ràng (List, Deque, LinkedHashSet...).
+- **Sliding window rate limiter:** giới hạn số request trong một cửa sổ thời gian trượt (ví dụ 100 request/giây), xoá bản ghi cũ khi quá hạn.
+- **Immutable (bất biến):** object không thể thay đổi sau khi tạo; {{List.of}} tạo list không cho add/remove/set.
+- **View:** đối tượng nhìn vào dữ liệu của collection gốc, thay đổi gốc sẽ phản ánh ngay trong view, không tốn copia.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+1. **Lấy phần tử đầu/cuối:** trước Java 21, List dùng {{get(0)}}/{{get(size() - 1)}} (dễ sai {{IndexOutOfBoundsException}} nếu rỗng), Deque có {{peekFirst}}/{{peekLast}} nhưng không thống nhất. Java 21: {{getFirst()}}/{{getLast()}} trên mọi {{SequencedCollection}}, ném {{NoSuchElementException}} nếu rỗng.
+2. **Duyệt ngược mà không copia:** {{reversed()}} trả view đảo ngược; duyệt qua stream {{events.reversed().stream().limit(50)}} không tốn bộ nhớ copia. Thay đổi collection gốc phản ánh ngay trong view.
+3. **Tập hợp duy trì thứ tự, không trùng:** {{LinkedHashSet}} là {{SequencedSet}}: thêm phần tử duy trì thứ tự chèn và không trùng; lấy phần tử mới nhất qua {{getLast()}}.
+4. **Map có thứ tự đầu/cuối:** {{LinkedHashMap}} và {{TreeMap}} là {{SequencedMap}}: {{firstEntry()}}/{{lastEntry()}}/{{pollFirstEntry()}} giúp lấy entry cũ nhất/mới nhất, dùng cho rate limiter cửa sổ trượt.
+
+~~~java
+// Rate limiter cửa sổ trượt: tối đa 100 request mỗi giây cho mỗi khách hàng
+// Dùng TreeMap (SequencedMap) với key là giây epoch để gom nhóm request theo giây
+NavigableMap<Long, Integer> window = new TreeMap<>();
+void recordRequest(String customerId, Instant now) {
+    long second = now.getEpochSecond(); // bucket theo giây
+    window.merge(second, 1, Integer::sum);
+    // xoá bucket cũ hơn 1 giây: entry đầu tiên là cũ nhất
+    long cutoff = now.minusSeconds(1).getEpochSecond();
+    window.headMap(cutoff, true).clear(); // hoặc lặp pollFirstEntry
+    long count = window.values().stream().mapToInt(Integer::intValue).sum();
+    if (count > 100) { reject(); }
+}
+
+// Lịch sử sự kiện: lấy sự kiện mới nhất, hiển thị mới nhất đầu tiên (không copia)
+SequencedCollection<String> events = new LinkedHashSet<>();
+events.addLast("ORDER_CREATED");
+events.addLast("ORDER_PAID");
+String latest = events.getLast(); // ORDER_PAID
+List<String> latest50 = events.reversed().stream().limit(50).toList(); // Java 16+ toList() bất biến
+~~~
+
+### Các API liên quan
+| API | Phiên bản | Dùng khi nào |
+|---|---|---|
+| {{getFirst()}}/{{getLast()}} | Java 21 | Lấy đầu/cuối collection có thứ tự, thay {{get(0)}}/{{get(size()-1)}} |
+| {{reversed()}} | Java 21 | Duyệt ngược audit/lịch sử, view không copia |
+| {{LinkedHashSet}} (SequencedSet) | Java 21 | Dedupe và giữ thứ tự chèn, lấy phần tử mới nhất |
+| {{TreeMap}} (SequencedMap) | Java 21 | Rate limiter, lấy entry cũ nhất qua {{firstEntry()}} |
+| {{List.of()}}/{{Map.of()}} | Java 9 | Tạo danh sách/bản đồ hằng số bất biến |
+| {{Stream.toList()}} | Java 16+ | Thu thập stream thành danh sách chỉ đọc |
+
+### Pitfall production
+- **{{HashSet}}/{{HashMap}} không thứ tự:** không implement {{SequencedCollection}}/{{SequencedMap}}, không có {{getFirst}}/{{getLast}}; cần {{LinkedHashSet}}/{{TreeMap}}.
+- **{{reversed()}} là view:** sau khi duyệt xong nếu collection gốc bị sửa, view đã dùng có thể thay đổi; cần {{snapshot}} hãy dùng {{List.copyOf(events.reversed())}}.
+- **{{getFirst()}}/{{getLast()}} trên collection rỗng:** ném {{NoSuchElementException}}; hãy kiểm tra {{isEmpty()}} trước.
+- **{{addFirst}}/{{addLast}}/{{removeFirst}}/{{removeLast}} trên {{ArrayList}}:** ném {{UnsupportedOperationException}} (không hỗ trợ); cần O(1) dùng {{ArrayDeque}}/{{LinkedList}}.
+- **{{List.of()}} không chấp nhận null:** phần tử null ném NPE; dùng {{ArrayList}} nếu cần null.
+- **{{Stream.toList()}} trả về danh sách bất biến:** không add/sort/sau đó; cần sửa thì dùng {{collect(Collectors.toCollection(ArrayList::new))}}.
+
+### Ví dụ đời thực
+API public cho đối tác giới hạn 100 request/giây mỗi khách hàng để tránh dùng lạm dụng. Ban đầu dùng {{ArrayList}} lưu timestamp của mỗi request và xoá hết rồi thêm mới -> dưới tải cao, độ trễ tăng cao và GC nhiều vì copia list liên tục. Đổi sang {{TreeMap<Long, Integer>}} (SequencedMap) với bucket theo giây: mỗi request {{merge}} bucket, xoá bucket cũ hơn 1 giây bằng {{headMap(cutoff).clear()}}, đếm tổng qua stream. Kết quả: độ trễ ổn định ở tải cao, giảm đáng kể đối tượng trung gian tạo ra mỗi giây. Lịch sử sự kiện dùng {{LinkedHashSet}} để hiển thị 50 sự kiện mới nhất đầu tiên qua {{reversed()}} view, không copia, GC pause ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng SequencedCollection của Java 21 để chuẩn hoá lấy phần tử đầu/cuối: getFirst/getLast thay vì get(0)/get(size()-1), tránh lỗi IndexOutOfBounds khi rỗng. reversed() trả view đảo ngược, hữu ích để hiển thị lịch sử sự kiện mới nhất đầu tiên mà không copia bộ nhớ. Khi cần tập hợp không trùng nhưng giữ thứ tự, tôi chọn LinkedHashSet (SequencedSet); cần lấy entry cũ nhất/mới nhất, ví dụ rate limiter cửa sổ trượt, tôi dùng TreeMap (SequencedMap) với firstEntry/headMap. Cùng với đó là List.of/Map.of (Java 9) tạo hằng số bất biến và Stream.toList() (Java 16+) thu kết quả chỉ đọc. Pitfall: HashSet/HashMap không có thứ tự nên không áp dụng được, reversed là view (cần copy nếu muốn snapshot an toàn), getFirst ném nếu rỗng nên kiểm tra isEmpty. Thực tế chuyển rate limiter từ ArrayList sang TreeMap làm độ trễ ổn định ở tải cao."
+
+> Senior tip: reversed() là view, không phải copia - tận dụng cho stream pipeline lớn; nếu truyền cho caller hoặc lưu lâu, hãy bao bọc List.copyOf() để tránh ảnh hưởng khi collection gốc thay đổi.
+
+`,
+  follow: [
+    'HashSet có phải SequencedCollection không, và chọn collection nào để có getFirst/getLast?',
+    'reversed() là view hay bản sao, và hệ quả là gì khi collection gốc thay đổi?',
+    'Stream.toList() trả về danh sách có thể sửa không, và khi nào cần ArrayList thay thế?'
+  ],
+  tags: ['SequencedCollection', 'SequencedSet', 'SequencedMap', 'Java 21', 'rate limiter', 'senior']
 }
 );
 
