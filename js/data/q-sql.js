@@ -10617,6 +10617,418 @@ Kết quả: Join partition-wise 16 cặp, từ 45 phút giảm xuống **3 phú
     'Khi DETACH partition, trigger FOR SHARE trên order_items có thể gây deadlock với INSERT order_items – cách phòng tránh?'
   ],
   tags: ['partitioning', 'RANGE', 'HASH', 'sub-partitioning', 'pg_partman', 'partition-wise join', 'foreign key', 'trigger', 'FOR SHARE', 'zero-downtime migration', 'retention', 'CDC', 'monitoring', 'fintech']
+},
+{
+  id: 'sql-128',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bảng transaction(account_id, amount, created_at): cần lấy giao dịch mới nhất của mỗi tài khoản (latest per account). Nếu cùng một tài khoản có nhiều giao dịch cùng timestamp mới nhất thì lấy giao dịch có id lớn nhất. Viết query hiệu quả cho cả hai trường hợp: (1) lấy cho tất cả tài khoản, (2) lấy cho một tập tài khoản nhỏ (ví dụ 10 tài khoản đang xem dashboard). Giải thích tại sao LATERAL join tốt hơn window function ở trường hợp 2.',
+  a: `**Tóm tắt:** Câu "latest per account" khác "top-N per group": chỉ cần **một** dòng mỗi account, do đó **ROW_NUMBER()** với filter {{rn = 1}} là đúng (không dùng DENSE_RANK hay RANK). Tie-break bắt buộc: {{ORDER BY created_at DESC NULLS LAST, id DESC}} để deterministic. Cho **tất cả account**: window function + index {{(account_id, created_at DESC NULLS LAST, id DESC)}} đủ tốt. Cho **tập nhỏ account** (dashboard 10 account): **LATERAL join** {{CROSS JOIN LATERAL (SELECT … FROM transaction WHERE account_id = a.id ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1)}} đọc đúng 1 entry index mỗi account – tránh sort toàn bảng.
+
+### Hiểu nhanh
+Giống việc hỏi "chiếc xe cuối cùng đỗ ở mỗi bãi". Cách 1 (window function): bạn lật sổ toàn bộ bãi, đánh số thứ tự xe trong từng bãi từ mới đến cũ, rồi lấy số 1. Cách 2 (LATERAL): bạn chỉ vào **10 bãi được chỉ định**, ở mỗi bãi nhìn ngay chiếc xe đỗ cuối (index sẵn thứ tự) và lấy nó – không cần lật sổ những bãi khác. LATERAL giống vòng for lồng: với mỗi account ngoài, chạy subquery bên trong có LIMIT 1.
+
+### Thuật ngữ
+- **Latest per group / latest per account**: bài toán lấy 1 dòng mới nhất theo khóa nhóm, không phải top-N.
+- **Tie-break**: cột phụ quyết định khi giá trị chính bằng nhau (timestamp trùng). Luôn dùng khóa chính {{id}}.
+- **LATERAL join**: subquery trong FROM được tham chiếu cột từ bảng đứng trước nó (giống {{for}} loop).
+- **Index skip scan / index seek**: DB nhảy thẳng đến entry index phù hợp thay vì quét dải lớn.
+- **Correlated subquery**: subquery tham chiếu cột truy vấn cha; LATERAL là dạng mở rộng cho phép trả nhiều cột.
+
+### Cơ chế từng bước (Window Function)
+1. DB đọc index {{(account_id, created_at DESC NULLS LAST, id DESC)}} theo thứ tự (hoặc sort nếu không có index). Vì sao: partition theo account_id, order theo created_at, id.
+2. Gán {{ROW_NUMBER}}: dòng đầu mỗi account = 1. Vì sao ROW_NUMBER: không bao giờ trùng ⇒ filter {{rn = 1}} chính xác 1 dòng.
+3. Filter {{rn = 1}} ở CTE ngoài (window function không dùng được trong WHERE).
+4. Kết quả: đúng 1 dòng mỗi account, kể cả account chỉ có 1 giao dịch.
+
+~~~text
+account 7: (id=100, t=10:00), (id=99, t=10:00), (id=98, t=09:00)
+ROW_NUMBER: 1 (id=100), 2 (id=99), 3 (id=98) → rn=1 lấy id=100 (tie-break id DESC)
+~~~
+
+### Cơ chế từng bước (LATERAL cho tập nhỏ account)
+1. Truy vấn cha lấy danh sách 10 account_id (từ dashboard, filter, v.v.).
+2. Với **mỗi** account_id, LATERAL subquery chạy: {{SELECT * FROM transaction WHERE account_id = a.id ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1}}.
+3. Subquery dùng index {{(account_id, created_at DESC NULLS LAST, id DESC)}} ⇒ **index seek** đến entry đầu tiên của account đó ⇒ O(1) đọc.
+4. Không sort, không window function, không quét account không cần.
+
+### SQL mẫu (Window Function – tất cả account)
+~~~sql
+WITH ranked AS (
+    SELECT t.*,
+           ROW_NUMBER() OVER (
+               PARTITION BY t.account_id
+               ORDER BY t.created_at DESC NULLS LAST, t.id DESC
+           ) AS rn
+    FROM transaction t
+)
+SELECT r.account_id, r.id, r.amount, r.created_at
+FROM ranked r
+WHERE r.rn = 1;
+~~~
+
+### SQL mẫu (LATERAL – tập nhỏ account)
+~~~sql
+SELECT a.account_id, t.id, t.amount, t.created_at
+FROM account a
+CROSS JOIN LATERAL (
+    SELECT id, amount, created_at
+    FROM transaction t
+    WHERE t.account_id = a.account_id
+    ORDER BY t.created_at DESC NULLS LAST, t.id DESC
+    LIMIT 1
+) t
+WHERE a.account_id IN (1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010);
+-- hoặc JOIN với CTE danh sách account đang xem
+~~~
+
+### So sánh hiệu năng
+| Chỉ số | Window Function (all) | LATERAL (10 account) |
+|---|---|---|
+| Index dùng | {{(account_id, created_at DESC NULLS LAST, id DESC)}} | Cùng index |
+| Dòng đọc | Toàn bảng transaction | 10 entry index (1 mỗi account) |
+| Sort | Có (nếu index không khớp) | Không |
+| WindowAgg | Có | Không |
+| Phù hợp khi | Báo cáo toàn hệ thống, ETL | Dashboard real-time, API đơn lẻ |
+
+### Tại sao LATERAL tốt hơn khi account ít?
+- Window function buộc DB xử lý **tất cả** partition (tất cả account) mới lọc rn=1. Với 100 triệu giao dịch, 1 triệu account, sort + WindowAgg tốn hàng trăm MB memory và giây latency.
+- LATERAL biến bài toán thành **N lần index seek** (N = số account cần). Với index composite đúng, mỗi seek đọc 1 trang index ⇒ microsecond latency, không sort, không memory bloat.
+- PostgreSQL 14+ có thể push LIMIT vào index scan trong LATERAL ({{Limit}} node ngay dưới {{Index Scan}}).
+
+### Tie-break là bắt buộc
+Nếu chỉ {{ORDER BY created_at DESC}} và có 2 giao dịch cùng timestamp, kết quả **không xác định** (khác nhau giữa các lần chạy). Luôn thêm {{, id DESC}} (hoặc ASC tuỳ quy ước) để deterministic. Và nhớ **NULLS LAST** cho created_at DESC để tránh NULL bị coi là mới nhất.
+
+### Lỗi hay gặp
+1. **Dùng DENSE_RANK cho latest per account**. Triệu chứng: nếu 2 giao dịch cùng timestamp mới nhất, DENSE_RANK trả cả 2 (rn=1) ⇒ 2 dòng cho 1 account, sai nghiệp vụ "mới nhất" (nghĩa là duy nhất). Cách tránh: ROW_NUMBER + tie-break.
+2. **Quên NULLS LAST**. Triệu chứng: PostgreSQL đẩy {{created_at NULL}} lên đầu khi DESC ⇒ dòng NULL thành "mới nhất". Cách tránh: {{NULLS LAST}} hoặc {{WHERE created_at IS NOT NULL}}.
+3. **Dùng LATERAL cho tập lớn account**. Triệu chứng: 10.000 account ⇒ 10.000 index seek, overhead planner/executor lớn hơn sort một lần. Cách tránh: window function khi account > ~100–500 (benchmark thực tế).
+4. **Không có index composite**. Triệu chứng: window function sort toàn bảng, LATERAL seq scan mỗi subquery. Cách tránh: index {{(account_id, created_at DESC NULLS LAST, id DESC)}}.
+
+### Trả lời miệng 1 phút
+"Lấy giao dịch mới nhất mỗi tài khoản, tôi dùng ROW_NUMBER partition account_id order by created_at DESC NULLS LAST, id DESC rồi lọc rn=1. Tie-break id là bắt buộc vì timestamp có thể trùng. Với tất cả tài khoản, window function + index composite (account_id, created_at DESC NULLS LAST, id DESC) là đủ. Nhưng nếu chỉ cần cho 10 tài khoản trên dashboard, tôi dùng LATERAL join: với mỗi account, subquery LIMIT 1 đọc đúng 1 entry index – không sort, không window function, latency microsecond. Tôi từng tối ưu API dashboard từ 1,2 giây xuống 15 ms bằng cách đổi từ window function sang LATERAL khi client chỉ request 10 account."
+
+### Ví dụ đời thực
+Triệu chứng: ứng dụng ngân hàng số (PostgreSQL 15, bảng {{transaction}} 85 triệu dòng, 2,3 triệu account) có API "trạng thái tài khoản" cho dashboard admin. Admin chọn 10 tài khoản, API phải trả giao dịch mới nhất của 10 tài khoản đó. Query cũ dùng window function trên toàn bảng transaction, p95 **1.18 giây**, CPU spike lúc cao điểm. {{EXPLAIN (ANALYZE)}} cho thấy WindowAgg + Sort tiêu tốn 980 ms, đọc 85 triệu dòng.
+Điều tra: API chỉ cần 10 account_id từ tham số request. Viết lại bằng LATERAL: {{CROSS JOIN LATERAL (SELECT … ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1)}}. Với index {{(account_id, created_at DESC NULLS LAST, id DESC)}}, plan cho thấy 10 {{Index Scan}} mỗi cái {{actual time}} 0,04 ms, không Sort, không WindowAgg.
+Nguyên nhân gốc: dùng window function cho bài toán "latest per group cho tập nhỏ key" – overkill và ép DB xử lý dữ liệu không cần.
+Cách xử lý: đổi sang LATERAL, thêm index composite, set {{enable_nestloop = on}} cho session API (mặc định đã on). Kết quả: p95 **12 ms**, CPU giảm 90%, QA thêm test case 10 account random vào bộ test hiệu năng.
+
+> Senior tip: Bài "latest per group" là câu hỏi phân biệt junior/senior. Junior viết window function cho mọi trường hợp. Senior biết: **"Window function cho all groups, LATERAL cho few groups"**. Khi phỏng vấn, hãy vẽ hai plan: một có Sort + WindowAgg, một chỉ có 10 Index Scan – interviewer sẽ thấy bạn hiểu cost model của PostgreSQL. Và luôn nhớ **NULLS LAST** cho cột timestamp DESC.
+`,
+  follow: [
+    'Tại sao ROW_NUMBER đúng cho "latest per account" mà DENSE_RANK sai?',
+    'Khi nào LATERAL bắt đầu chậm hơn window function (ngưỡng số account)?',
+    'Làm thế nào nếu cần latest transaction của 10 account KÈM total balance của từng account (cần aggregate) – có dùng được LATERAL không?'
+  ],
+  tags: ['window function', 'ROW_NUMBER', 'latest per group', 'LATERAL', 'tie-break', 'index seek', 'dashboard']
+},
+{
+  id: 'sql-129',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Phân trang 50 triệu bản ghi bằng keyset pagination (seek method) thay vì OFFSET. Cột sort là composite: {{created_at DESC, status ASC, id DESC}} trong đó {{status}} có thể NULL. Cần hỗ trợ **phân trang lùi** (previous page) và **filter** trên cột {{amount > 1000}} (không phải cột sort). Viết query cho trang đầu, trang tiếp, và trang trước. Giải thích cách xử lý NULL trong sort key và tại sao filter column khác sort column làm phức tạp keyset.',
+  a: `**Tóm tắt:** Keyset pagination dùng **điều kiện WHERE trên khóa sort của dòng cuối trang trước** thay vì OFFSET. Với composite key {{(created_at DESC, status ASC, id DESC)}} có NULL: dùng {{ROW_NUMBER}} hoặc **chuẩn hóa NULL** ({{COALESCE(status, '')}} hoặc {{status IS NULL}} logic) để tạo khóa so sánh deterministic. **Previous page**: đảo ngược thứ tự sort và điều kiện so sánh ({{>}} thay {{<}}), rồi đảo kết quả lại ở ứng dụng. **Filter column ≠ sort column**: keyset chỉ hoạt động khi filter **không loại bỏ** dòng chốt (cursor); nếu filter có thể loại dòng cursor, phải dùng **subquery lấy cursor hợp lệ** hoặc chấp nhận skip/duplicate – không có giải pháp hoàn hảo mà không tốn chi phí.
+
+### Hiểu nhanh
+OFFSET giống "đếm 100.000 cuốn sách rồi lấy 20 cuốn tiếp" – chậm vì phải đếm. Keyset giống "nhìn cuốn sách cuối cùng trên kệ, nhớ vị trí nó, lần sau bắt đầu ngay sau nó". Với khóa composite {{(ngày, trạng thái, id)}}, "vị trí" là bộ ba giá trị. NULL trong {{status}} là vấn đề vì {{NULL < 'active'}} là UNKNOWN. Phân trang lùi là "quay ngược xe": sort ngược, so sánh ngược, lấy xong đảo lại. Filter {{amount > 1000}} không nằm trong khóa sort: nếu dòng cursor bị filter loại thì cursor "mất" ⇒ trang bị nhảy.
+
+### Thuật ngữ
+- **Keyset pagination / Seek method**: phân trang bằng điều kiện trên khóa sort của dòng cuối trang trước (cursor).
+- **Cursor / Bookmark**: giá trị khóa sort của dòng cuối trang (ví dụ {{created_at='2026-01-15', status='pending', id=8821}}).
+- **Composite sort key**: khóa sort gồm nhiều cột, thứ tự ưu tiên theo thứ tự khai báo.
+- **NULLS FIRST / LAST**: quy ước vị trí NULL khi sort. PostgreSQL mặc định NULLS LAST khi ASC, FIRST khi DESC (tức NULL được coi như lớn nhất).
+- **Tight index scan**: index scan chỉ đọc đúng dải cần thiết nhờ điều kiện trên cột dẫn đầu.
+- **Filter pushdown**: optimizer đẩy điều kiện filter vào index scan.
+- **Cursor drift**: cursor trỏ đến dòng bị filter loại ⇒ trang tiếp theo skip dòng hoặc duplicate.
+
+### Cấu trúc index bắt buộc
+Index **phải khớp thứ tự và hướng** sort key: {{CREATE INDEX idx_txn_keyset ON transaction (created_at DESC, status ASC NULLS FIRST, id DESC);}}
+- {{status ASC NULLS FIRST}}: NULL về đầu nhóm ASC (để so sánh deterministic).
+- Nếu sort {{status ASC NULLS LAST}} thì index cũng phải {{NULLS LAST}}.
+
+### Trang đầu (First Page)
+~~~sql
+SELECT id, created_at, status, amount
+FROM transaction
+WHERE amount > 1000
+ORDER BY created_at DESC, status ASC NULLS FIRST, id DESC
+LIMIT 20;
+~~~
+Cursor của trang này: dòng cuối cùng trả về, ví dụ {{(created_at='2026-01-15 10:30:00', status='pending', id=8821)}}.
+
+### Trang tiếp (Next Page) – Forward Pagination
+So sánh **lexicographic** theo thứ tự sort. Lưu ý: điều kiện này chỉ đúng khi khóa so sánh **không có NULL**; với cột {{status}} nullable phải xử lý NULL riêng (xem mục "Xử lý NULL" bên dưới), nếu không dòng có {{status}} NULL sẽ bị loại sai.
+Nếu khóa sort **không có NULL**, viết gọn bằng **tuple comparison** (PostgreSQL, MySQL 8, SQL Server):
+~~~sql
+SELECT id, created_at, status, amount
+FROM transaction
+WHERE amount > 1000
+  AND (created_at, COALESCE(status, ''), id) < ('2026-01-15 10:30:00', 'pending', 8821)  -- NULL-safe với COALESCE
+ORDER BY created_at DESC, status ASC NULLS FIRST, id DESC
+LIMIT 20;
+~~~
+- Tuple comparison **không** tự xử lý NULL theo NULLS FIRST/LAST: gặp phần tử NULL thì kết quả row comparison là UNKNOWN và dòng bị loại. Muốn đúng khi khóa sort có NULL phải **chuẩn hóa NULL** ({{COALESCE(status, '')}}) hoặc viết điều kiện {{IS NULL}} mở rộng. **Quan trọng**: index và ORDER BY phải dùng **cùng NULLS FIRST/LAST** để tuple comparison khớp plan.
+
+### Xử lý NULL trong status (chi tiết)
+Sort {{status ASC NULLS FIRST}} nghĩa là NULL là giá trị **nhỏ nhất** về mặt hiển thị. NHƯNG tuple comparison {{('2026-01-15', NULL, 8821) < ('2026-01-15', 'pending', 8821)}} KHÔNG cho TRUE mà cho **UNKNOWN** (vì {{NULL < 'pending'}} là UNKNOWN) ⇒ WHERE loại dòng có status NULL. Vì vậy với cột nullable, tuple comparison thuần **không an toàn**: hãy chuẩn hóa {{COALESCE(status, '')}} (để NULL thành '' – nhỏ nhất, khớp NULLS FIRST) rồi so sánh, hoặc viết điều kiện {{IS NULL}} mở rộng. Khi đã chuẩn hóa thì index/ORDER BY/tuple comparison phải thống nhất.
+Nếu dùng {{status ASC NULLS LAST}} thì NULL là lớn nhất ⇒ tuple comparison ngược. Luôn thống nhất giữa index, ORDER BY, và tuple comparison.
+
+### Trang trước (Previous Page) – Backward Pagination
+1. **Đảo ngược sort**: {{ORDER BY created_at ASC, status DESC NULLS LAST, id ASC}} (ngược hẳn).
+2. **Điều kiện ngược**: {{(created_at, COALESCE(status, ''), id) > cursor}} (dùng cursor của trang **hiện tại** – dòng đầu trang hiện tại).
+3. **LIMIT 20**, sau đó **đảo mảng kết quả ở ứng dụng** (Java: {{Collections.reverse(list)}}) để hiển thị đúng thứ tự DESC.
+
+~~~sql
+-- Lấy trang trước của trang hiện tại (cursor là dòng ĐẦU trang hiện tại)
+SELECT id, created_at, status, amount
+FROM transaction
+WHERE amount > 1000
+  AND (created_at, COALESCE(status, ''), id) > ('2026-01-15 10:30:00', 'pending', 8821)
+ORDER BY created_at ASC, status DESC NULLS LAST, id ASC
+LIMIT 20;
+~~~
+Lưu ý: cursor cho previous page là **dòng đầu** trang hiện tại, không phải dòng cuối trang trước.
+
+### Vấn đề Filter Column ≠ Sort Column (amount > 1000)
+Keyset pagination giả định **cursor luôn tồn tại** trong tập kết quả sau filter. Nếu filter {{amount > 1000}} loại bỏ dòng cursor:
+- **Forward**: cursor bị bỏ qua ⇒ trang tiếp bắt đầu từ dòng **sau** cursor thực ⇒ **skip** các dòng giữa cursor cũ và cursor mới (mất dữ liệu).
+- **Backward**: tương tự, duplicate hoặc skip.
+
+~~~text
+Dữ liệu sort theo created_at DESC:
+A (amount=2000) ← cursor trang 1
+B (amount=500)  ← bị filter loại
+C (amount=1500)
+Trang 2 với cursor A: WHERE ... < A AND amount > 1000 → bỏ qua B, trả C
+Kết quả: A, C (mất B – đúng vì B không thỏa filter), NHƯNG nếu client mong đợi "20 dòng mỗi trang" thì trang 2 chỉ có 19 dòng (nếu B là dòng duy nhất bị lọc giữa A và C).
+~~~
+
+### Giải pháp thực tế cho Filter ≠ Sort
+1. **Chấp nhận trang có số dòng không đều** (không phải 20 dòng chính xác) – đơn giản, phù hợp hầu hết UI.
+2. **Subquery lấy cursor hợp lệ**: trước khi query trang tiếp, tìm dòng cuối cùng thỏa filter **trước** cursor cũ (dùng COALESCE cho NULL-safe comparison):
+~~~sql
+WITH valid_cursor AS (
+    SELECT created_at, status, id
+    FROM transaction
+    WHERE amount > 1000
+      AND (created_at, COALESCE(status, ''), id) < ('2026-01-15 10:30:00', 'pending', 8821)
+    ORDER BY created_at DESC, status ASC NULLS FIRST, id DESC
+    LIMIT 1
+)
+SELECT t.* FROM transaction t
+CROSS JOIN valid_cursor vc
+WHERE t.amount > 1000
+  AND (t.created_at, COALESCE(t.status, ''), t.id) < (vc.created_at, COALESCE(vc.status, ''), vc.id)
+ORDER BY t.created_at DESC, t.status ASC NULLS FIRST, t.id DESC
+LIMIT 20;
+~~~
+Chi phí: 1 index seek thêm mỗi trang (tìm valid cursor). Với 50M dòng, index seek ~0.1 ms – chấp nhận được.
+
+3. **Cursor encode toàn bộ khóa sort + filter**: client gửi cursor kèm điều kiện filter, server validate cursor vẫn thỏa filter trước khi dùng. Nếu không, fallback về subquery trên.
+
+### So sánh OFFSET vs Keyset (50M dòng)
+| Chỉ số | OFFSET 1.000.000 LIMIT 20 | Keyset (cursor) |
+|---|---|---|
+| Dòng quét | 1.000.020 | ~20 (index seek) |
+| Thời gian | 2–8 giây | 1–5 ms |
+| Memory | Sort 1M dòng | Không sort |
+| Consistent | Không (INSERT giữa chen trang) | Có (cursor cố định) |
+| Random access | Có (trang 50) | Không (chỉ next/prev) |
+
+### Lỗi hay gặp
+1. **Quên NULLS FIRST/LAST trong index**. Triệu chứng: tuple comparison dùng index nhưng sort key khác NULLS ⇒ plan Seq Scan hoặc sai thứ tự. Cách tránh: index, ORDER BY, tuple comparison phải **y hệt** nhau về NULLS.
+2. **Dùng OFFSET cho trang sâu**. Triệu chứng: trang 10.000 timeout. Cách tránh: keyset bắt buộc cho dữ liệu lớn.
+3. **Previous page dùng cursor sai**. Triệu chứng: previous page trả trang trùng hoặc lệch. Cách tránh: cursor = dòng ĐẦU trang hiện tại, đảo sort + đảo so sánh + đảo kết quả.
+4. **Filter loại cursor mà không xử lý**. Triệu chứng: trang nhảy, mất dòng, duplicate. Cách tránh: subquery valid_cursor hoặc chấp nhận trang không đều.
+5. **Tuple comparison trên MySQL < 8**. Triệu chứng: syntax error. Cách tránh: viết mở rộng {{WHERE created_at < ... OR (created_at = ... AND ...)}}.
+
+### Trả lời miệng 1 phút
+"50 triệu dòng phải dùng keyset pagination. Tôi tạo index (created_at DESC, status ASC NULLS FIRST, id DESC) khớp y hệt ORDER BY. Trang đầu LIMIT 20. Trang tiếp dùng tuple comparison (created_at, COALESCE(status, ''), id) < cursor để NULL-safe. NULL trong status: index và ORDER BY đều NULLS FIRST để tuple comparison đúng. Previous page: đảo sort (ASC/DESC ngược), điều kiện > cursor (cursor là dòng đầu trang hiện tại), LIMIT 20, rồi reverse mảng ở Java. Filter amount > 1000 không nằm trong sort key: nếu cursor bị filter loại thì trang nhảy. Tôi dùng subquery valid_cursor tìm dòng cuối thỏa filter trước cursor cũ – cost 1 index seek, chấp nhận được. OFFSET 1 triệu mất 5 giây, keyset 2 ms."
+
+### Ví dụ đời thực
+Triệu chứng: hệ thống log tập trung (PostgreSQL 15, bảng {{event_log}} 52 triệu dòng) có UI xem log với filter {{level = 'ERROR'}} và sort {{created_at DESC, level ASC, id DESC}}. Trang 1 load 120 ms, nhưng trang 500 (OFFSET 10.000) load **6,4 giây**, p95 API 8 giây, CPU PostgreSQL 95% lúc cao điểm. Admin không thể xem log cũ.
+Điều tra: {{EXPLAIN (ANALYZE)}} trang 500 cho thấy Seq Scan + Filter + Sort 10.020 dòng, actual time 6.3s. Index {{(created_at DESC, level ASC, id DESC)}} đã có nhưng OFFSET làm mất tác dụng.
+Nguyên nhân gốc: dùng OFFSET thay vì keyset pagination; filter {{level}} không nằm trong sort key (level là cột sort thứ 2 nên may mắn vẫn trong index, nhưng filter {{amount}} ví dụ thì không).
+Cách xử lý: chuyển sang keyset pagination. Frontend gửi cursor {{created_at, level, id}} thay vì page number. Backend dùng tuple comparison. Với filter {{level = 'ERROR'}} (cùng cột sort), cursor luôn hợp lệ. Thử thêm filter {{source = 'payment'}} (không trong sort key) – phát hiện cursor drift, thêm subquery valid_cursor. Kết quả: trang 500 load **3 ms**, p95 API 8 ms, CPU giảm dưới 10%, UI đổi sang nút "Tải thêm" (infinite scroll) phù hợp keyset.
+
+> Senior tip: Keyset pagination là **bắt buộc** cho bảng > 1 triệu dòng. Khi phỏng vấn, hãy nêu 3 điểm: (1) Index phải khớp y hệt ORDER BY kể cả NULLS FIRST/LAST. (2) Previous page: đảo sort, đảo so sánh, đảo kết quả. (3) Filter column khác sort column: cursor có thể drift – giải pháp thực tế là subquery valid_cursor (1 index seek) hoặc chấp nhận trang không đều. Đừng nói "không thể làm" – production luôn có cách.
+`,
+  follow: [
+    'Tại sao tuple comparison (a, b, c) < (x, y, z) lại đúng cho keyset pagination?',
+    'Nếu sort key có 4 cột và filter loại 30% dòng, subquery valid_cursor có tốn kém không?',
+    'Làm thế nào để hỗ trợ "nhảy đến trang 50" (random access) với keyset pagination?'
+  ],
+  tags: ['keyset pagination', 'seek method', 'OFFSET', 'cursor', 'tuple comparison', 'NULLS FIRST', 'backward pagination', 'filter drift', 'large table']
+},
+{
+  id: 'sql-130',
+  topic: 'sql',
+  level: 'senior',
+  q: 'PostgreSQL declarative partitioning theo tháng (RANGE) cho bảng transaction(created_at, user_id, amount, status). Giải thích: (1) Tại sao PRIMARY KEY **bắt buộc** chứa partition key {{created_at}}? (2) Query không có điều kiện trên {{created_at}} sẽ xảy ra gì? (3) Quy trình thêm partition tháng mới và DETACH partition cũ (retention) an toàn khi có bảng con tham chiếu qua FK (order_items → transaction). (4) Unique constraint trên {{(user_id, external_id)}} không chứa partition key – làm thế nào để enforce uniqueness?',
+  a: `**Tóm tắt:** (1) PK phải chứa partition key vì PostgreSQL enforce uniqueness **trong từng partition** (local index); nếu PK không có {{created_at}}, hai dòng cùng {{id}} ở partition khác nhau sẽ không bị chặn ⇒ vi phạm uniqueness toàn cục. (2) Query thiếu {{created_at}} trong WHERE ⇒ **partition pruning thất bại**, planner quét **tất cả partition** (Merge Append / Append) ⇒ chậm gấp số partition lần. (3) Thêm partition: pg_partman tự động hoặc {{CREATE TABLE ... PARTITION OF ... FOR VALUES ...}}. DETACH an toàn: {{SET lock_timeout = '30s'; ALTER TABLE transaction DETACH PARTITION transaction_p2023_01;}} kèm trigger FK trên order_items dùng {{FOR SHARE}} để chặn DETACH khi còn tham chiếu. (4) Unique constraint không chứa partition key **không được tạo trực tiếp** trên partitioned table. Giải pháp: (a) unique index trên **bảng con** (mỗi partition tự enforce cục bộ – **không** bảo toàn cục bộ), (b) trigger BEFORE INSERT kiểm tra tất cả partition (chậm), (c) **khuyến nghị**: redesign khóa unique thành {{(created_at, user_id, external_id)}} hoặc dùng **central sequence + application-level check** + unique index trên bảng non-partitioned mapping.
+
+### Hiểu nhanh
+Partitioning giống chia một sổ cái khổng lồ thành 12 sổ con theo tháng. PK là "mã số duy nhất" – nếu mã số chỉ là {{id}} (tự tăng), sổ tháng 1 có id=1, sổ tháng 2 cũng có id=1 ⇒ trùng mã. Vì vậy PK phải là {{(id, created_at)}} để "mã số + tháng" duy nhất. Query không nói "tháng nào" thì phải lật **tất cả 12 sổ** (pruning thất bại). DETACH tháng cũ: phải chắc chắn không ai đang tham chiếu (FK từ order_items) – dùng lock timeout và trigger FOR SHARE. Unique {{(user_id, external_id)}} không chứa tháng: PostgreSQL cấm tạo unique constraint trên partitioned table nếu không chứa partition key; phải dùng unique index local (mỗi tháng tự lo) hoặc trigger check cross-partition.
+
+### Thuật ngữ
+- **Declarative partitioning**: PostgreSQL 10+ syntax {{PARTITION BY RANGE/LIST/HASH}}.
+- **Partition key**: cột (hoặc biểu thức) quyết định dòng thuộc partition nào.
+- **Partition pruning**: planner loại bỏ partition không cần dựa trên điều kiện WHERE.
+- **Local index / Global index**: index gắn liền partition (local) hoặc toàn bảng (global – PostgreSQL **không có** global unique index trên partitioned table).
+- **pg_partman**: extension quản lý partition tự động (tạo, detach, retention).
+- **FOR SHARE / FOR KEY SHARE**: khoá dòng đọc, cho phép INSERT cùng khóa nhưng chặn DELETE/UPDATE/DETACH.
+- **Merge Append / Append**: node plan gộp kết quả từ nhiều partition.
+- **Cross-partition uniqueness**: ràng buộc duy nhất vượt qua ranh giới partition.
+
+### (1) PK bắt buộc chứa partition key
+PostgreSQL implement partitioned table như một **tập hợp các bảng con** (partition). Mỗi partition có **riêng** index, constraint, trigger. Khi bạn khai báo {{PRIMARY KEY (id, created_at)}} trên bảng cha, PostgreSQL tạo **local PK index** trên từng partition: partition tháng 1 có PK {{(id, created_at)}}, partition tháng 2 cũng vậy. Vì {{created_at}} khác nhau giữa partition, {{id}} có thể trùng giá trị giữa các partition mà vẫn thỏa PK local.
+Nếu bạn khai báo {{PRIMARY KEY (id)}} **không có created_at**: PostgreSQL **báo lỗi** ngay lúc {{CREATE TABLE ... PARTITION BY RANGE (created_at)}}: {{ERROR: partition key must be part of primary key}}.
+Nguyên nhân: PostgreSQL không có global unique index. Nếu cho phép PK không chứa partition key, hai dòng cùng {{id}} ở hai partition khác nhau sẽ cùng pass local PK check ⇒ vi phạm uniqueness toàn cục.
+
+~~~sql
+-- ĐÚNG
+CREATE TABLE transaction (
+    id bigint GENERATED ALWAYS AS IDENTITY,
+    created_at timestamptz NOT NULL,
+    user_id bigint NOT NULL,
+    amount numeric(18,2) NOT NULL,
+    status text NOT NULL,
+    PRIMARY KEY (id, created_at)
+) PARTITION BY RANGE (created_at);
+~~~
+
+### (2) Query thiếu điều kiện partition key
+~~~sql
+-- CHẬM: quét tất cả partition
+SELECT * FROM transaction WHERE user_id = 12345;
+
+-- NHANH: partition pruning hoạt động
+SELECT * FROM transaction
+WHERE created_at >= '2026-01-01' AND created_at < '2026-02-01'
+  AND user_id = 12345;
+~~~
+Plan câu CHẬM: {{Merge Append}} (hoặc {{Append}}) 12 partition → {{Index Scan}} trên mỗi partition user_id → gộp kết quả. Với 24 partition, overhead planner + 24 index seek + gộp.
+Plan câu NHANH: Pruning chỉ giữ 1 partition → 1 {{Index Scan}}.
+**Luật**: mọi query production **bắt buộc** có điều kiện trên partition key (hoặc partition key trong JOIN condition để partition-wise join).
+
+### (3) Thêm partition & DETACH an toàn (retention)
+**Thêm partition tháng mới** (pg_partman khuyến nghị {{premake = 3}}):
+~~~sql
+-- Tự động bởi pg_partman background worker, hoặc thủ công:
+CREATE TABLE transaction_p2026_04 PARTITION OF transaction
+    FOR VALUES FROM ('2026-04-01') TO ('2026-05-01');
+-- Index khai báo trên bảng cha (partitioned) tự động áp cho partition tạo về sau (PG 11+); pg_partman dùng template table để copy index
+CREATE INDEX ON transaction_p2026_04 (user_id, status);
+~~~
+
+**DETACH partition cũ** (retention 36 tháng, archive):
+~~~sql
+BEGIN;
+SET LOCAL lock_timeout = '30s';
+ALTER TABLE transaction DETACH PARTITION transaction_p2023_01;
+COMMIT;
+-- Partition detached thành bảng thường, có thể ALTER TABLE ... SET SCHEMA partman_archive;
+~~~
+- {{lock_timeout}}: tránh DETACH treo vô hạn chờ lock từ trigger FK trên {{order_items}}.
+
+**Trigger FK trên order_items (bảng con tham chiếu transaction)**:
+PostgreSQL 12+ **có** FK trỏ vào partitioned table, nhưng FK phải tham chiếu **đủ khóa unique gồm partition key** ({{id, created_at}}). Vì PK ở đây là {{(id, created_at)}}, order_items muốn có FK phải lưu thêm cột {{created_at}} và tham chiếu cả hai; nếu không thêm được cột đó thì dùng trigger dưới đây. Cách thay thế bằng trigger:
+~~~sql
+CREATE OR REPLACE FUNCTION check_txn_exists()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- FOR SHARE: khoá shared lock trên dòng transaction, chặn DETACH partition chứa dòng đó
+    PERFORM 1 FROM transaction WHERE id = NEW.transaction_id FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'transaction_id % not found', NEW.transaction_id;
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER fk_order_items_txn
+BEFORE INSERT OR UPDATE ON order_items
+FOR EACH ROW EXECUTE FUNCTION check_txn_exists();
+~~~
+- {{FOR SHARE}}: khi INSERT order_items, khoá shared lock trên dòng transaction. DETACH partition cần {{AccessExclusiveLock}} trên partition → bị chờ cho {{FOR SHARE}} release → an toàn, không detach nhầm partition đang tham chiếu.
+- Nếu DETACH timeout (30s), retry sau maintenance window hoặc dừng ghi order_items tạm thời.
+
+### (4) Unique constraint không chứa partition key
+PostgreSQL **cấm** {{CREATE UNIQUE INDEX ... ON partitioned_table}} nếu index không chứa partition key (ERROR: {{unique index on partitioned table must contain partition key}}).
+
+**Giải pháp 1: Unique index local (mỗi partition tự enforce)** – **KHÔNG bảo toàn cục bộ**
+~~~sql
+CREATE UNIQUE INDEX ON transaction_p2026_01 (user_id, external_id);
+CREATE UNIQUE INDEX ON transaction_p2026_02 (user_id, external_id);
+-- Lặp cho mọi partition (pg_partman hook auto tạo)
+~~~
+- Hai dòng {{(user_id=1, external_id='ABC')}} ở partition tháng 1 và tháng 2 **đều pass** local unique check ⇒ **vi phạm nghiệp vụ**.
+- Chỉ dùng khi nghiệp vụ chấp nhận "unique trong tháng" (hiếm).
+
+**Giải pháp 2: Trigger BEFORE INSERT check cross-partition** – **CHẬM**
+~~~sql
+CREATE OR REPLACE FUNCTION check_unique_user_external()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM transaction WHERE user_id = NEW.user_id AND external_id = NEW.external_id) THEN
+        RAISE EXCEPTION 'duplicate (user_id, external_id)';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER unique_user_external
+BEFORE INSERT ON transaction
+FOR EACH ROW EXECUTE FUNCTION check_unique_user_external();
+~~~
+- {{SELECT 1 FROM transaction ...}} quét **tất cả partition** (Merge Append) ⇒ chậm, không scale.
+- Race condition: hai INSERT cùng lúc cùng giá trị → cả hai pass check → duplicate (cần advisory lock hoặc serializable).
+
+**Giải pháp 3 (Khuyến nghị): Redesign khóa unique chứa partition key**
+~~~sql
+-- Thêm created_at vào unique key: unique trong (tháng, user, external_id)
+ALTER TABLE transaction ADD CONSTRAINT uk_txn_user_ext_month UNIQUE (created_at, user_id, external_id);
+-- Hoặc: unique trên (user_id, external_id, created_at) – thứ tự cột không quan trọng miễn chứa partition key
+~~~
+- PostgreSQL cho phép tạo unique constraint **chứa partition key** ⇒ local unique index trên từng partition, **bảo toàn cục bộ** vì partition key khác nhau ⇒ khóa khác nhau.
+- Nghiệp vụ: "mỗi user mỗi external_id chỉ được 1 lần **trong cùng tháng**" – thường chấp nhận được.
+
+**Giải pháp 4: Bảng mapping non-partitioned** (central registry)
+~~~sql
+CREATE TABLE txn_external_id_map (
+    user_id bigint NOT NULL,
+    external_id text NOT NULL,
+    transaction_id bigint NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, external_id)
+);
+-- Application INSERT vào bảng này TRƯỚC (hoặc CÙNG transaction) với INSERT transaction.
+-- Bảng này không partition, có global PK/unique.
+~~~
+- Đảm bảo uniqueness toàn cục, không phụ thuộc partition.
+- Cost: 1 INSERT thêm, quản lý transaction phân tán (hoặc same DB transaction).
+
+### Lỗi hay gặp
+1. **Quên created_at trong PK**. Triệu chứng: {{CREATE TABLE}} báo lỗi ngay. Cách tránh: nhớ luật "partition key ∈ PK".
+2. **Query thiếu created_at**. Triệu chứng: báo cáo chậm, plan Merge Append 24 partition. Cách tránh: code review bắt buộc có partition key trong WHERE; linter tự động check.
+3. **DETACH không có lock_timeout**. Triệu chứng: DETACH treo 10 phút, block autovacuum, pg_partman worker die. Cách tránh: luôn {{SET lock_timeout}}.
+4. **Trigger FK không dùng FOR SHARE**. Triệu chứng: DETACH partition đang có order_items tham chiếu thành công, sau đó order_items trỏ vào partition không còn tồn tại (dangling reference). Cách tránh: {{FOR SHARE}} bắt buộc.
+5. **Tự tin unique index local bảo toàn cục bộ**. Triệu chứng: duplicate external_id cross-partition trên production. Cách tránh: redesign unique key chứa partition key hoặc bảng mapping.
+
+### Trả lời miệng 1 phút
+"Partition RANGE tháng: PK phải có created_at vì PostgreSQL chỉ có local index, không có global unique index. Query thiếu created_at quét toàn bộ partition – bắt buộc có điều kiện partition key trong WHERE. Thêm partition: pg_partman premake 3. DETACH: SET lock_timeout 30s + ALTER TABLE DETACH PARTITION. FK từ order_items: trigger BEFORE INSERT với FOR SHARE khoá dòng transaction, chặn DETACH partition đang tham chiếu. Unique (user_id, external_id) không chứa created_at: PostgreSQL cấm unique index trên partitioned table thiếu partition key. Giải pháp khuyến nghị: thêm created_at vào unique key thành (created_at, user_id, external_id) – unique cục bộ nhưng bảo toàn cục bộ nhờ partition key. Hoặc bảng mapping non-partitioned làm central registry."
+
+### Ví dụ đời thực
+Triệu chứng: fintech 2,4 tỷ giao dịch, partition RANGE tháng (28 partition). (1) Dev mới tạo báo cáo "tổng giao dịch theo user_id" quên WHERE created_at → query 45 giây, Merge Append 28 partition, temp file 200 GB. (2) DETACH partition tháng 2023-01 không SET lock_timeout, treo 12 phút chờ trigger FK trên order_items (không có FOR SHARE) release, pg_partman worker crash, retention không chạy 3 ngày. (3) Unique (user_id, external_id) chỉ tạo local index trên từng partition → duplicate external_id cross-partition, đối soát phát hiện 17 cặp trùng, mất uy tín đối tác.
+Điều tra: (1) Missing partition key trong WHERE. (2) Trigger FK dùng {{SELECT 1 FROM transaction WHERE id = ...}} không FOR SHARE. (3) Hiểu lầm local unique index bảo toàn cục bộ.
+Cách xử lý: (1) Thêm linter check partition key trong WHERE, rewrite query. (2) Rewrite trigger FOR SHARE, SET lock_timeout = '30s' cho DETACH, pg_partman config p_post_script tạo sub-partition. (3) Thêm created_at vào unique constraint: {{ALTER TABLE transaction ADD CONSTRAINT uk_user_ext_month UNIQUE (created_at, user_id, external_id);}} – migration 4 tiếng backfill index, 0 duplicate sau đó. Kết quả: báo cáo user_id < 200 ms, DETACH an toàn 0 lỗi, unique cross-partition enforced.
+
+> Senior tip: Partitioning không phải "free lunch". Ba luật sắt: (1) **PK ⊇ partition key**. (2) **Query phải có partition key**. (3) **Unique cross-partition = thêm partition key vào unique key HOẶC bảng mapping riêng**. Về FK: trigger FOR SHARE + lock_timeout là pattern chuẩn production. Khi phỏng vấn, hãy vẽ sơ đồ: partitioned table + local index + trigger FK + pg_partman workflow – đó là kiến trúc đã battle-test.
+`,
+  follow: [
+    'Tại sao PostgreSQL không support global unique index trên partitioned table?',
+    'pg_partman hook p_post_script để auto tạo index local cho partition mới: ví dụ cụ thể?',
+    'Nếu business yêu cầu unique (user_id, external_id) TUYỆT ĐỐI toàn cục (không thêm created_at), bạn sẽ architect thế nào?'
+  ],
+  tags: ['partitioning', 'RANGE', 'declarative partitioning', 'primary key', 'partition pruning', 'DETACH', 'retention', 'pg_partman', 'foreign key', 'trigger', 'FOR SHARE', 'unique constraint', 'cross-partition uniqueness', 'lock_timeout']
 }
 ,
 );
