@@ -4289,6 +4289,743 @@ Lỗi hay gặp:
     ],
     related: ['collections-004', 'collections-017'],
     tags: ['Iterator', 'ConcurrentModificationException', 'modCount', 'removeIf', 'fail-fast', 'fail-safe'],
+  },
+  {
+    id: 'lesson-collections-017',
+    track: 'collections',
+    order: 17,
+    title: 'TreeMap làm chỉ mục thời gian: tra "tại thời điểm T" bằng floorEntry và cửa sổ sự kiện bằng headMap/tailMap',
+    level: 'senior',
+    minutes: 30,
+    goals: [
+      'Giải thích được vì sao TreeMap (cây đỏ-đen) hợp với dữ liệu có mốc thời gian và vì sao floorEntry trả lời "tại thời điểm T thì giá trị nào đang áp dụng" trong O(log n)',
+      'Dùng tailMap/headMap/subMap làm cửa sổ sự kiện, và biết headMap(cutoff).clear() xoá hàng loạt dữ liệu cũ ngay trên view',
+      'Tránh các bẫy: key mutable, comparator không nhất quán với equals, floorEntry trả null, và TreeMap không thread-safe (dùng ConcurrentSkipListMap)',
+    ],
+    body: `**Tóm tắt:** {{TreeMap}} giữ khóa đã sắp xếp nên ngoài tra cứu chính xác, nó trả lời được câu "tại thời điểm T thì giá trị là gì" bằng {{floorEntry}}: lưu mọi lần thay đổi kèm mốc thời gian làm khóa, rồi hỏi phần tử lân cận. Các view {{tailMap}}/{{headMap}}/{{subMap}} là cửa sổ nhìn thẳng vào cây: dùng để lấy "các sự kiện N phút gần đây" và để **xoá hàng loạt** gọn bằng {{headMap(cutoff).clear()}}.
+
+### Từ điển thuật ngữ (đọc lần đầu)
+- **Tra cứu theo mốc thời gian (point-in-time):** hỏi "lúc 14:30 hệ thống đang áp dụng giá nào", dù giá đã đổi nhiều lần trong ngày. Giống xem lại bảng giá dán trên tường theo từng mốc.
+- **Thời điểm có hiệu lực (effective time):** mốc mà một giá trị bắt đầu đúng, ví dụ 09:00 áp dụng giá mới.
+- **View (cửa nhìn):** một "cửa sổ" trỏ vào dữ liệu gốc, không chép dữ liệu. Sửa qua view là sửa gốc.
+- **Eviction (loại bỏ):** dọn bớt dữ liệu cũ khỏi bộ nhớ để không phình to.
+
+### Vì sao TreeMap hợp với dữ liệu có mốc thời gian
+{{HashMap}} chỉ trả lời "key này ra giá trị gì" và không giữ thứ tự. Nhưng rất nhiều bài toán cần hỏi **lân cận**: giá trị gần nhất trước một thời điểm, sự kiện trong một khoảng, phần tử mới nhất. {{TreeMap}} dùng **cây đỏ-đen** (cây nhị phân tìm kiếm tự cân bằng, luôn giữ chiều cao khoảng log n) nên {{get}}/{{put}}/{{remove}}/{{floorEntry}} đều **O(log n)** trong trường hợp xấu nhất, và khóa luôn được duyệt theo thứ tự tăng dần.
+
+### floorEntry trả lời "tại thời điểm T"
+Ý tưởng: khóa là mốc thời gian có hiệu lực, value là giá trị áp dụng từ mốc đó. {{floorEntry(T)}} trả về entry có khóa **lớn nhất mà ≤ T** — chính giá trị đang có hiệu lực tại T. Nếu T nhỏ hơn mọi mốc thì trả về {{null}} (chưa có dữ liệu), phải kiểm tra null.
+
+~~~java
+NavigableMap<Long, Long> rate = new TreeMap<>();
+rate.put(100L, 10L);   // từ mốc 100: giá 10
+rate.put(200L, 20L);   // từ mốc 200: giá 20
+rate.put(300L, 30L);   // từ mốc 300: giá 30
+rate.floorEntry(250L).getValue();   // 20  (mốc 200 đang áp dụng)
+rate.floorEntry(100L).getValue();   // 10  (đúng mốc 100)
+rate.floorEntry(99L);               // null (chưa có mốc nào <= 99)
+~~~
+
+Ghi đè cùng một mốc chỉ là một lệnh {{put}}: {{rate.put(200L, 99L)}} thay giá tại mốc 200, không làm tăng số entry.
+
+### tailMap/headMap: cửa sổ sự kiện và xoá hàng loạt
+- {{tailMap(cutoff, true)}} trả view các entry có khóa **≥ cutoff**: "các sự kiện từ cutoff trở đi". Bọc {{new ArrayList<>(...)}} để chép ra danh sách độc lập (snapshot) trước khi trả cho nơi khác.
+- {{headMap(cutoff, false)}} trả view các entry có khóa **< cutoff**. Gọi {{.clear()}} trên view này **xoá thật** các entry đó khỏi cây gốc — cách gọn để dọn dữ liệu cũ, O(k) với k là số phần tử bị xoá. Đây là điểm khác hẳn {{subList}}: nhiều người tưởng view chỉ để đọc, nhưng {{headMap(...).clear()}} là thao tác ghi hợp lệ.
+
+~~~java
+NavigableMap<Long, String> events = new TreeMap<>();
+events.put(10L, "a"); events.put(20L, "b"); events.put(30L, "c");
+events.tailMap(20L, true).values();              // [b, c]  (>= 20)
+int n = events.headMap(20L, false).size();       // 1 (chỉ "a" < 20)
+events.headMap(20L, false).clear();              // xoá "a" khỏi events
+events.size();                                   // 2
+~~~
+
+### subMap: lát cắt hai đầu
+{{subMap(from, true, to, true)}} trả view các khóa trong **[from, to]** (bao gồm cả hai đầu). Bỏ hai tham số boolean, mặc định là [from, to) (gồm from, không gồm to) — một bẫy off-by-one kinh điển. Luôn chép ra {{ArrayList}} nếu cần một bản không đổi theo thời gian.
+
+### descendingMap và lastEntry: mới nhất trước
+{{descendingMap()}} trả view duyệt theo thứ tự **giảm dần**; {{lastEntry()}}/{{pollLastEntry()}} lấy entry khóa lớn nhất (mới nhất) mà không cần duyệt. Hữu ích khi cần "sự kiện mới nhất" hoặc "mười sự kiện gần nhất".
+
+### Bẫy hay gặp
+- **Key mutable:** nếu khóa là object và bạn đổi field tham gia so sánh sau khi {{put}}, entry nằm sai nhánh, {{floorEntry}} không tìm thấy. Dùng khóa bất biến ({{Long}}, {{Instant}}, record).
+- **Comparator phải nhất quán với {{equals}}:** {{TreeMap}} chỉ dùng {{compare}}, không dùng {{equals}}/{{hashCode}}. Nếu comparator trả 0 cho hai khóa khác nhau, entry thứ hai bị ghi đè **im lặng**. Khi khóa là object, thêm tiêu chí phụ (tie-breaker) duy nhất.
+- **Quên kiểm tra null của {{floorEntry}}:** gây {{NullPointerException}} khi unbox.
+- **Tưởng view chỉ để đọc:** {{headMap(...).clear()}} và {{subMap(...).clear()}} sửa cây gốc.
+- **Đa luồng:** {{TreeMap}} không thread-safe; cần bản đồ có thứ tự và an toàn đồng thời thì dùng {{ConcurrentSkipListMap}} (iterator weakly consistent, không ném {{ConcurrentModificationException}}).
+
+### Ví dụ đời thực
+Một hệ thống giá vé máy bay lưu lịch sử giá theo mốc hiệu lực: khoảng 5.000 lần đổi giá mỗi ngày, mỗi lần một entry {{TreeMap<mốc, giá>}}. Khi khách hỏi "giá lúc 14:30", {{floorEntry(14:30)}} trả về mức đang áp dụng trong O(log n), không phải quét 5.000 dòng. Ban quản trị muốn "xoá dữ liệu trước 00:00 hôm nay" để giảm bộ nhớ: chỉ một lệnh {{headMap(0h, false).clear()}}. Một bug từng gặp: khóa dùng {{Date}} (mutable) và bị đổi sau khi put, khiến {{floorEntry}} trả sai mức giá cho khoảng 300 truy vấn; sửa bằng cách chuyển sang {{Instant}} bất biến.
+
+### Trả lời mẫu khi phỏng vấn
+"TreeMap là Map trên cây đỏ-đen, giữ khóa theo thứ tự nên O(log n) và trả lời được truy vấn lân cận. Với dữ liệu có mốc hiệu lực, tôi lưu khóa là thời điểm, value là giá trị, rồi dùng floorEntry để hỏi 'tại thời điểm T thì giá trị nào đang áp dụng'; nếu T nhỏ hơn mọi mốc thì floorEntry trả null nên tôi kiểm tra null. tailMap cho cửa sổ 'từ cutoff trở đi', còn headMap(cutoff).clear() xoá hàng loạt dữ liệu cũ ngay trên view. View không chép dữ liệu nên phải cẩn thận: clear trên view là sửa gốc. TreeMap không thread-safe, cần đồng thời thì dùng ConcurrentSkipListMap."
+
+> Senior tip: Luôn đóng gói kết quả truy vấn bằng {{new ArrayList<>(view)}} khi trả ra ngoài, nếu không caller sẽ thấy dữ liệu đổi ngay dưới chân. Và viết unit test cho biên: floorEntry nhỏ hơn mốc đầu (null) và headMap.clear() trên cây rỗng.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: khi nào dùng TreeMap thay HashMap (cần thứ tự hoặc truy vấn lân cận), floorEntry/ceilingEntry/lower/higher khác nhau ra sao, vì sao O(log n), và bẫy comparator trả 0 làm mất entry. Câu hỏi đào sâu: "thiết kế API tra giá theo thời gian" (chính là floorEntry) và "xoá dữ liệu cũ hiệu quả" (headMap.clear). Hai bài tập dưới đây bắt bạn cài đúng hai kỹ thuật đó.`,
+    exercises: [
+      {
+        title: 'Lịch sử giá trị theo mốc: setAt, valueAt và lát cắt khoảng',
+        prompt: `Viết {{RateHistory}} lưu lịch sử các giá trị theo mốc thời gian (đơn vị phút, kiểu {{long}}):
+- {{setAt(effectiveAt, value)}}: ghi giá trị có hiệu lực từ {{effectiveAt}}; thêm lại cùng mốc thì ghi đè, không tăng số entry.
+- {{valueAt(at)}}: giá trị đang có hiệu lực tại {{at}} = giá trị ở mốc **lớn nhất mà ≤ at**; nếu chưa có mốc nào như vậy thì trả về {{null}}.
+- {{valuesBetween(from, to)}}: danh sách các giá trị có mốc trong **[from, to]** (bao gồm cả hai đầu), theo thứ tự mốc tăng dần; phải là bản sao độc lập.
+- {{size()}}: số mốc đang lưu.
+Mọi thao tác tra cứu phải là O(log n).`,
+        starter: `class RateHistory {
+    void setAt(long effectiveAt, long value) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Long valueAt(long at) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<Long> valuesBetween(long from, long to) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int size() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("valueAt finds the rate effective at that time", () -> {
+            RateHistory h = new RateHistory();
+            h.setAt(100L, 10L); h.setAt(200L, 20L); h.setAt(300L, 30L);
+            eq(Long.valueOf(20L), h.valueAt(250L));
+            eq(Long.valueOf(10L), h.valueAt(100L));
+            eq(Long.valueOf(30L), h.valueAt(300L));
+            eq(Long.valueOf(30L), h.valueAt(9_999L));
+        });
+        check("before the first effective time returns null", () -> {
+            RateHistory h = new RateHistory();
+            h.setAt(100L, 10L);
+            eq(null, h.valueAt(99L));
+            eq(null, new RateHistory().valueAt(1L));
+        });
+        check("setting the same time overwrites without growing", () -> {
+            RateHistory h = new RateHistory();
+            h.setAt(200L, 20L); h.setAt(200L, 99L);
+            eq(Long.valueOf(99L), h.valueAt(200L));
+            eq(1, h.size());
+        });
+        check("valuesBetween is inclusive on both ends", () -> {
+            RateHistory h = new RateHistory();
+            h.setAt(100L, 10L); h.setAt(200L, 20L); h.setAt(300L, 30L);
+            eq(List.of(20L, 30L), h.valuesBetween(150L, 300L));
+            eq(List.of(10L, 20L), h.valuesBetween(100L, 200L));
+            eq(List.of(), h.valuesBetween(400L, 500L));
+        });
+        check("valuesBetween returns an independent snapshot", () -> {
+            RateHistory h = new RateHistory();
+            h.setAt(100L, 10L); h.setAt(200L, 20L);
+            List<Long> before = h.valuesBetween(0L, 1_000L);
+            h.setAt(300L, 30L);
+            eq(List.of(10L, 20L), before);
+            eq(List.of(10L, 20L, 30L), h.valuesBetween(0L, 1_000L));
+        });
+        check("many entries and size", () -> {
+            RateHistory h = new RateHistory();
+            for (long t = 0; t < 1000; t++) h.setAt(t * 10L, t);
+            eq(1000, h.size());
+            eq(Long.valueOf(123L), h.valueAt(1_239L));
+            eq(Long.valueOf(999L), h.valueAt(100_000L));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class RateHistory {
+    private final NavigableMap<Long, Long> rates = new TreeMap<>();
+
+    void setAt(long effectiveAt, long value) {
+        rates.put(effectiveAt, value);                  // trùng mốc thì ghi đè
+    }
+
+    Long valueAt(long at) {
+        Map.Entry<Long, Long> e = rates.floorEntry(at); // mốc lớn nhất <= at, O(log n)
+        return e == null ? null : e.getValue();
+    }
+
+    List<Long> valuesBetween(long from, long to) {
+        return new ArrayList<>(rates.subMap(from, true, to, true).values()); // chép ra snapshot
+    }
+
+    int size() {
+        return rates.size();
+    }
+}`,
+        hints: [
+          'Dùng {{TreeMap<Long, Long>}}: khóa là mốc hiệu lực, value là giá trị.',
+          '{{floorEntry(at)}} trả mốc lớn nhất ≤ at, hoặc null nếu at nhỏ hơn mọi mốc — nhớ kiểm tra null.',
+          '{{valuesBetween}}: {{subMap(from, true, to, true)}} bao gồm cả hai đầu; bọc {{new ArrayList<>(...)}} để trả bản sao độc lập.',
+        ],
+        explain: `{{floorEntry}} chính là câu hỏi "giá trị nào đang áp dụng tại thời điểm này", trả lời trong O(log n) mà không cần quét danh sách. Thêm một mốc mới chỉ là một lệnh {{put}}; trong thực tế lịch sử giá thường được nạp từ DB vào một TreeMap.
+
+Lỗi hay gặp:
+- Dùng {{ceilingKey}} thay vì {{floorEntry}}: ceiling trả mốc **lớn hơn hoặc bằng**, sai khi hỏi "đang áp dụng".
+- Quên kiểm tra {{floorEntry}} null: gây {{NullPointerException}} khi unbox thay vì một lỗi nghiệp vụ rõ ràng.
+- Trả thẳng view {{subMap(...).values()}} ra ngoài: caller thấy dữ liệu đổi theo thời gian; phải {{new ArrayList<>(...)}}.
+- Dùng {{double}} cho tiền: luôn dùng {{long}} (đơn vị nhỏ nhất) hoặc {{BigDecimal}}.`,
+      },
+      {
+        title: 'Cửa sổ sự kiện gần đây: tailMap để đọc, headMap để dọn',
+        prompt: `Viết {{RecentEvents}} lưu các sự kiện theo mốc thời gian ({{long}}):
+- {{add(time, event)}}: thêm sự kiện; thêm lại cùng {{time}} thì ghi đè.
+- {{eventsSince(cutoff)}}: danh sách sự kiện có {{time ≥ cutoff}}, theo thứ tự thời gian tăng dần; là bản sao độc lập.
+- {{evictOlderThan(cutoff)}}: xoá mọi sự kiện có {{time < cutoff}} và trả về số đã xoá (dùng view {{headMap}}).
+- {{latestTime()}}: mốc lớn nhất hiện có, {{null}} nếu rỗng.
+- {{size()}}: số sự kiện đang giữ.`,
+        starter: `class RecentEvents {
+    void add(long time, String event) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<String> eventsSince(long cutoff) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int evictOlderThan(long cutoff) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Long latestTime() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int size() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("eventsSince returns events at or after cutoff in order", () -> {
+            RecentEvents r = new RecentEvents();
+            r.add(10L, "a"); r.add(20L, "b"); r.add(30L, "c");
+            eq(List.of("b", "c"), r.eventsSince(20L));
+            eq(List.of("a", "b", "c"), r.eventsSince(0L));
+            eq(List.of(), r.eventsSince(40L));
+        });
+        check("evictOlderThan removes strictly older and counts them", () -> {
+            RecentEvents r = new RecentEvents();
+            r.add(10L, "a"); r.add(20L, "b"); r.add(30L, "c");
+            eq(1, r.evictOlderThan(20L));
+            eq(2, r.size());
+            eq(List.of("b", "c"), r.eventsSince(0L));
+        });
+        check("evict on empty or nothing older returns 0", () -> {
+            RecentEvents r = new RecentEvents();
+            eq(0, r.evictOlderThan(100L));
+            r.add(50L, "x");
+            eq(0, r.evictOlderThan(50L));
+            eq(1, r.size());
+        });
+        check("latestTime returns the newest key or null", () -> {
+            RecentEvents r = new RecentEvents();
+            eq(null, r.latestTime());
+            r.add(10L, "a"); r.add(30L, "c"); r.add(20L, "b");
+            eq(Long.valueOf(30L), r.latestTime());
+        });
+        check("eventsSince returns a snapshot copy", () -> {
+            RecentEvents r = new RecentEvents();
+            r.add(10L, "a"); r.add(20L, "b");
+            List<String> before = r.eventsSince(0L);
+            r.add(30L, "c");
+            eq(List.of("a", "b"), before);
+            eq(3, r.size());
+        });
+        check("re-adding the same time overwrites the event", () -> {
+            RecentEvents r = new RecentEvents();
+            r.add(10L, "old"); r.add(10L, "new"); r.add(20L, "b");
+            eq(2, r.size());
+            eq(List.of("new", "b"), r.eventsSince(0L));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class RecentEvents {
+    private final NavigableMap<Long, String> events = new TreeMap<>();
+
+    void add(long time, String event) {
+        events.put(time, event);                          // trùng mốc thì ghi đè
+    }
+
+    List<String> eventsSince(long cutoff) {
+        return new ArrayList<>(events.tailMap(cutoff, true).values()); // >= cutoff, snapshot
+    }
+
+    int evictOlderThan(long cutoff) {
+        NavigableMap<Long, String> old = events.headMap(cutoff, false); // view các khóa < cutoff
+        int n = old.size();
+        old.clear();                                      // clear trên view = xoá thật khỏi events
+        return n;
+    }
+
+    Long latestTime() {
+        Map.Entry<Long, String> e = events.lastEntry();   // khóa lớn nhất, O(log n)
+        return e == null ? null : e.getKey();
+    }
+
+    int size() {
+        return events.size();
+    }
+}`,
+        hints: [
+          'Dùng {{TreeMap<Long, String>}}: khóa là mốc thời gian, value là sự kiện.',
+          '{{eventsSince}}: {{tailMap(cutoff, true)}} cho các khóa ≥ cutoff; bọc {{new ArrayList<>(...)}} để trả snapshot.',
+          '{{evictOlderThan}}: {{headMap(cutoff, false)}} là view các khóa < cutoff; gọi {{.clear()}} để xoá thật, đếm số phần tử trước khi clear.',
+          '{{latestTime}}: {{lastEntry()}} trả entry khóa lớn nhất, null nếu rỗng.',
+        ],
+        explain: `{{headMap(cutoff, false).clear()}} là cách ngắn và nhanh để dọn dữ liệu cũ: view trỏ thẳng vào cây, {{clear()}} trên view xoá các entry đó khỏi cây gốc. Đây là điểm nhiều người bỏ qua — họ tưởng view chỉ để đọc.
+
+Lỗi hay gặp:
+- Dùng {{tailMap(cutoff)}} (mặc định đã gồm cutoff) nhưng nhầm với "lớn hơn hẳn" — bài này cần ≥ cutoff nên {{tailMap(cutoff, true)}} là đúng.
+- Quên rằng {{evictOlderThan}} phải đếm **trước** khi clear (sau clear thì size đã đổi).
+- Trả thẳng view ra ngoài thay vì {{new ArrayList<>(...)}}.
+- Dùng {{TreeMap}} cho nhiều thread: cần {{ConcurrentSkipListMap}} (có headMap/tailMap và an toàn đồng thời).`,
+      },
+    ],
+    check: [
+      {
+        q: '{{TreeMap}} có các mốc 100, 200, 300. {{floorEntry(250)}} và {{ceilingEntry(250)}} lần lượt trả về mốc nào?',
+        options: ['200 và 300', '300 và 200', '200 và 200', '100 và 300'],
+        answer: 0,
+        explain: `floor là "lớn nhất ≤ x" nên lấy 200; ceiling là "nhỏ nhất ≥ x" nên lấy 300. Đây là lý do bài "giá trị đang áp dụng tại thời điểm T" dùng floorEntry, còn "bậc kế tiếp lớn hơn hẳn" dùng higherKey chứ không phải ceiling.`,
+      },
+      {
+        q: 'Gọi {{events.headMap(cutoff, false).clear()}} trên một {{TreeMap}} sự kiện. Điều gì xảy ra?',
+        options: ['Không làm gì vì view chỉ để đọc', 'Xoá thật mọi entry có khóa < cutoff khỏi map gốc', 'Chỉ xoá entry đầu tiên', 'Ném UnsupportedOperationException'],
+        answer: 1,
+        explain: `headMap trả view nhìn thẳng vào cây; {{clear()}} trên view là thao tác ghi hợp lệ, xoá mọi entry có khóa < cutoff khỏi map gốc (O(k)). Đây là cách dọn dữ liệu cũ gọn nhất. Các phương án còn lại hiểu sai bản chất view.`,
+      },
+      {
+        q: 'Vì sao {{floorEntry}} có thể trả về {{null}} và phải xử lý thế nào?',
+        options: ['Vì TreeMap luôn rỗng sau khi put', 'Vì không có khóa nào ≤ thời điểm hỏi (thời điểm nhỏ hơn mọi mốc); phải kiểm tra null trước khi lấy value', 'Vì floorEntry không hỗ trợ khóa Long', 'Vì comparator bị thiếu'],
+        answer: 1,
+        explain: `floorEntry trả null khi không có entry nào có khóa ≤ thời điểm hỏi, ví dụ hỏi mốc 50 khi mốc nhỏ nhất là 100. Unbox null sang long sẽ ném NullPointerException, nên phải kiểm tra null và trả về một giá trị mặc định hoặc báo lỗi nghiệp vụ.`,
+      },
+    ],
+    related: ['collections-006', 'collections-011', 'collections-013'],
+    tags: ['TreeMap', 'NavigableMap', 'floorEntry', 'headMap', 'tailMap', 'point-in-time'],
+  },
+  {
+    id: 'lesson-collections-018',
+    track: 'collections',
+    order: 18,
+    title: 'Tự cài danh sách fail-fast: modCount, expectedModCount và iterator đúng hợp đồng',
+    level: 'senior',
+    minutes: 30,
+    goals: [
+      'Giải thích được {{ConcurrentModificationException}} sinh ra từ {{modCount}}/{{expectedModCount}} và vì sao code sai vẫn có thể KHÔNG ném exception',
+      'Tự cài một {{Iterator}} đúng hợp đồng: {{hasNext}} idempotent, {{next}} ném {{NoSuchElementException}} khi cạn, {{remove}} chỉ sau {{next}} và cập nhật {{expectedModCount}}',
+      'Phân biệt iterator fail-fast, snapshot ({{CopyOnWriteArrayList}}) và weakly consistent ({{ConcurrentHashMap}}), và chọn cách xoá an toàn ({{removeIf}}, {{iterator.remove}})',
+    ],
+    body: `**Tóm tắt:** {{Iterator}} của {{ArrayList}}/{{HashMap}} là **fail-fast**: nếu collection bị sửa cấu trúc (thêm/xoá) trong lúc đang duyệt mà không qua chính iterator, trường {{modCount}} đổi và iterator ném {{ConcurrentModificationException}} (CME) ở lần {{next()}} kế tiếp. Cách xoá đúng là {{iterator.remove()}} hoặc {{removeIf(...)}}; cách sai "chỉ số thuận + remove" không ném gì cả mà **bỏ qua phần tử** một cách im lặng. Bài này đi từ cơ chế {{modCount}} đến hợp đồng iterator, rồi phân biệt fail-fast / fail-safe (snapshot) / weakly consistent.
+
+### Thuật ngữ (đọc lần đầu)
+- **Iterator (bộ lặp):** đối tượng duyệt từng phần tử bằng {{hasNext()}} (còn phần tử không) và {{next()}} (trả phần tử kế).
+- **modCount (bộ đếm sửa đổi):** số nguyên trong collection tăng mỗi lần cấu trúc đổi (add/remove/clear).
+- **expectedModCount:** bản sao {{modCount}} mà iterator ghi nhớ lúc tạo.
+- **Fail-fast:** "báo lỗi sớm" — phát hiện sửa đổi lúc đang duyệt thì ném exception, thay vì cho kết quả sai.
+- **Fail-safe / snapshot:** duyệt trên bản sao tại thời điểm tạo, không bao giờ ném CME.
+- **Weakly consistent:** có thể thấy hoặc không thấy thay đổi đồng thời, không ném CME.
+
+### for-each chính là iterator
+Khi {{orders}} là một {{Collection}}, vòng {{for (Order o : orders)}} được compiler dịch thành: gọi {{orders.iterator()}}, lặp {{while (it.hasNext())}}, rồi {{Order o = it.next()}}. Vì vậy mọi quy tắc của {{Iterator}} áp dụng cho for-each. Ngoại lệ: lặp trên **mảng** dùng chỉ số {{0..length-1}}, không có iterator nên không có CME.
+
+### modCount và expectedModCount: gốc của CME
+Mỗi {{ArrayList}}/{{HashMap}}/{{TreeMap}} có {{int modCount}} tăng mỗi lần thay đổi cấu trúc. Khi gọi {{iterator()}}, iterator chép {{modCount}} vào {{expectedModCount}} của nó, rồi so hai giá trị ở mỗi bước:
+
+~~~java
+public E next() {
+    if (modCount != expectedModCount)
+        throw new ConcurrentModificationException();  // collection đã đổi từ lúc bắt đầu lặp
+    ...
+}
+~~~
+
+Ba hệ quả hay bị trả lời sai:
+- **Một thread cũng ném được CME.** Đây là cơ chế bắt lỗi logic, không phải race: {{list.remove(o)}} trong for-each làm {{modCount}} nhảy, iterator phát hiện ở {{next()}} kế.
+- **Không phải mọi thao tác đều bị cấm.** {{list.set(i, x)}} và {{entry.setValue(v)}} **không** đổi {{modCount}}, nên vẫn an toàn khi đang lặp.
+- **Code sai có thể im lặng.** Kiểm tra nằm trong {{next()}}; nếu phần tử bị xoá là phần tử **cuối cùng** được duyệt thì không còn {{next()}} nào để ném. Vòng lặp dừng, kết quả đúng, test xanh — đến khi dữ liệu thêm một dòng thì sự cố.
+
+### Bốn cách, một cách sai im lặng
+~~~java
+orders.removeIf(o -> o.isExpired());                       // 1. ngắn nhất (JDK 8+), O(n)
+
+Iterator<Order> it = orders.iterator();                    // 2. chuẩn cho mọi Collection
+while (it.hasNext())
+    if (it.next().isExpired()) it.remove();
+
+for (int i = orders.size() - 1; i >= 0; i--)               // 3. chỉ số LÙI, chỉ ArrayList
+    if (orders.get(i).isExpired()) orders.remove(i);
+
+for (int i = 0; i < orders.size(); i++)                    // 4. SAI: chỉ số THUẬN
+    if (orders.get(i).isExpired()) orders.remove(i);       //    bỏ qua phần tử kế, không ném gì
+~~~
+
+Cách 4 sai vì sau {{remove(i)}} phần tử bên phải dịch về ô {{i}}, nhưng {{i++}} đã nhảy qua nó. Nếu phần tử cần xoá ở cuối, vòng lặp kết thúc ngay và **không có exception nào** báo. Xoá nhiều phần tử thì dựng danh sách mới ({{removeIf}}) rẻ hơn nhiều so với {{remove(i)}} lặp lại (mỗi lần phải {{System.arraycopy}} đuôi mảng).
+
+### Fail-fast là best-effort, không phải đồng bộ
+{{modCount}} là {{int}} thường, không {{volatile}}, không cập nhật nguyên tử. Trong hệ thống nhiều thread, CME chỉ là *heuristic*: có khi không phát hiện race, có khi báo oan. Đừng dùng CME để đồng bộ; hãy đổi cấu trúc dữ liệu hoặc đồng bộ **cả khối lặp**.
+
+### Fail-safe (snapshot) và weakly consistent
+| Cấu trúc | Tính chất iterator | Hệ quả |
+|---|---|---|
+| {{ArrayList}}, {{HashMap}}, {{TreeMap}} | fail-fast | đọc/ghi đồng thời là không xác định; CME là triệu chứng |
+| {{CopyOnWriteArrayList}}, {{CopyOnWriteArraySet}} | fail-safe (snapshot) | duyệt bản sao lúc tạo, không CME; mỗi lần ghi copy cả mảng, hợp đọc nhiều ghi ít |
+| {{ConcurrentHashMap}}, {{ConcurrentSkipListMap}} | weakly consistent | thấy hoặc không thấy thay đổi đồng thời, không CME, không hứa thấy hết |
+
+### Hợp đồng Iterator khi tự viết
+- {{hasNext()}} phải **idempotent** (gọi bao lần cũng không đổi trạng thái) và ném CME nếu {{modCount}} đã đổi.
+- {{next()}} ném {{NoSuchElementException}} khi cạn, không trả {{null}}.
+- {{remove()}} chỉ hợp lệ **sau một {{next()}}** và tối đa một lần mỗi {{next()}}; sai thì ném {{IllegalStateException}}. Sau {{remove}}, iterator phải cập nhật {{expectedModCount = modCount}} để không tự ném CME.
+
+### Ví dụ đời thực
+Một job scheduler duyệt danh sách job đang chạy để huỷ job quá hạn. Nếu job tự {{remove}} chính nó khỏi danh sách trong lúc vòng lặp đang chạy, fail-fast ném CME → cả batch lỗi 500. Triệu chứng khó chịu: danh sách 3 job chạy trơn (job bị xoá là job cuối), lên 5.000 job thì nổ. Sửa: dùng {{removeIf}} hoặc {{CopyOnWriteArrayList}} (job ít, huỷ thưa), hoặc snapshot {{new ArrayList<>(jobs)}} trước khi duyệt.
+
+### Trả lời mẫu khi phỏng vấn
+"Iterator của ArrayList/HashMap fail-fast: lưu expectedModCount lúc tạo, so với modCount ở mỗi next(); khác nhau thì ném CME. CME xảy ra cả trong một thread nếu sửa trong for-each, và vì kiểm tra nằm ở next() nên có thể sai mà không nổ nếu phần tử xoá là cuối cùng. Để xoá khi duyệt, tôi dùng removeIf hoặc iterator.remove, không dùng list.remove trong for-each. Với đa luồng, fail-fast không phải đồng bộ; tôi chọn CopyOnWriteArrayList cho đọc nhiều ghi ít, hoặc ConcurrentHashMap weakly consistent, hoặc snapshot trước khi duyệt."
+
+> Senior tip: Thấy for-each kèm collection.remove bên trong là red flag trong code review. Với danh sách lớn, removeIf hiệu quả hơn vì xoá tại chỗ, tránh cấp phát list mới và tránh O(n²) của remove(i) lặp.
+
+### Liên hệ phỏng vấn
+Câu hay hỏi: "Đoạn này có ném CME không?" (so modCount với expectedModCount, nhớ chỉ next() kiểm tra), "Xoá phần tử khi đang lặp thế nào?" (removeIf / iterator.remove), "Fail-fast khác snapshot và weakly consistent ra sao?", "Vì sao iterator.remove bắt buộc sau next()?". Hai bài tập dưới đây bắt bạn **tự cài** một danh sách fail-fast với modCount và một log dùng snapshot, để hiểu tận gốc.`,
+    exercises: [
+      {
+        title: 'Tự cài FailFastList: modCount và iterator đúng hợp đồng',
+        prompt: `Hoàn thiện {{FailFastList<E>}} mô phỏng đúng cơ chế fail-fast của {{ArrayList}}:
+- {{add(e)}}: thêm vào cuối, tăng {{modCount}}.
+- {{set(index, e)}}: thay phần tử, trả về giá trị cũ; **không** đổi {{modCount}}.
+- {{get(index)}}: trả phần tử tại chỉ số; {{size()}}: số phần tử; {{toArray()}}: bản sao mảng tại thời điểm gọi (snapshot).
+- {{iterator()}}: iterator có {{expectedModCount}} chép từ {{modCount}} lúc tạo; {{hasNext}}/{{next}} ném {{ConcurrentModificationException}} nếu {{modCount}} đã đổi; {{next}} ném {{NoSuchElementException}} khi cạn; {{remove}} chỉ hợp lệ sau {{next}}, xoá đúng phần tử vừa trả, cập nhật {{expectedModCount = modCount}}; gọi sai thời điểm ném {{IllegalStateException}}.
+Dùng mảng {{Object[]}} làm kho, tự grow khi đầy.`,
+        starter: `class FailFastList<E> implements Iterable<E> {
+    FailFastList() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void add(E e) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    E set(int index, E e) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    E get(int index) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int size() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Object[] toArray() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public Iterator<E> iterator() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("add during for-each throws CME", () -> {
+            FailFastList<Integer> list = new FailFastList<>();
+            list.add(1); list.add(2);
+            try {
+                for (Integer x : list) { list.add(99); }
+                throw new AssertionError("phải ném ConcurrentModificationException");
+            } catch (ConcurrentModificationException expected) { }
+        });
+        check("set during iteration does not throw", () -> {
+            FailFastList<String> list = new FailFastList<>();
+            list.add("a"); list.add("b"); list.add("c");
+            for (String s : list) { list.set(0, "X"); }
+            eq("X", list.get(0));
+            eq(3, list.size());
+        });
+        check("iterator.remove removes the right element", () -> {
+            FailFastList<String> list = new FailFastList<>();
+            list.add("a"); list.add("b"); list.add("c"); list.add("d");
+            Iterator<String> it = list.iterator();
+            while (it.hasNext()) if (it.next().equals("b")) it.remove();
+            eq(3, list.size());
+            eq("a", list.get(0)); eq("c", list.get(1)); eq("d", list.get(2));
+        });
+        check("remove before next and double remove throw IllegalStateException", () -> {
+            FailFastList<String> list = new FailFastList<>();
+            list.add("a"); list.add("b");
+            Iterator<String> it = list.iterator();
+            try { it.remove(); throw new AssertionError("remove trước next phải ném IllegalStateException"); }
+            catch (IllegalStateException expected) { }
+            it.next(); it.remove();
+            try { it.remove(); throw new AssertionError("remove hai lần phải ném IllegalStateException"); }
+            catch (IllegalStateException expected) { }
+        });
+        check("next past the end throws NoSuchElementException", () -> {
+            FailFastList<String> list = new FailFastList<>();
+            list.add("a");
+            Iterator<String> it = list.iterator();
+            it.next();
+            try { it.next(); throw new AssertionError("next khi cạn phải ném NoSuchElementException"); }
+            catch (NoSuchElementException expected) { }
+        });
+        check("toArray is a snapshot unaffected by later add", () -> {
+            FailFastList<String> list = new FailFastList<>();
+            list.add("a"); list.add("b"); list.add("c");
+            Object[] snap = list.toArray();
+            list.add("d");
+            eq(3, snap.length);
+            eq("a", snap[0]); eq("b", snap[1]); eq("c", snap[2]);
+            eq(4, list.size());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class FailFastList<E> implements Iterable<E> {
+    private Object[] data = new Object[4];
+    private int size;
+    private int modCount;
+
+    FailFastList() {
+    }
+
+    private void grow() {
+        if (size < data.length) return;
+        data = Arrays.copyOf(data, data.length == 0 ? 4 : data.length * 2);
+    }
+
+    void add(E e) {
+        grow();
+        data[size++] = e;
+        modCount++;
+    }
+
+    @SuppressWarnings("unchecked")
+    E get(int index) {
+        if (index < 0 || index >= size) throw new IndexOutOfBoundsException("" + index);
+        return (E) data[index];
+    }
+
+    @SuppressWarnings("unchecked")
+    E set(int index, E e) {
+        if (index < 0 || index >= size) throw new IndexOutOfBoundsException("" + index);
+        E old = (E) data[index];
+        data[index] = e;
+        return old;                                  // set KHÔNG đổi modCount
+    }
+
+    int size() {
+        return size;
+    }
+
+    Object[] toArray() {
+        return Arrays.copyOf(data, size);            // snapshot tại thời điểm gọi
+    }
+
+    public Iterator<E> iterator() {
+        return new Iterator<E>() {
+            private int cursor = 0;
+            private int expectedModCount = modCount;
+            private int last = -1;                   // chỉ số phần tử next() vừa trả
+
+            public boolean hasNext() {
+                if (modCount != expectedModCount) throw new ConcurrentModificationException();
+                return cursor < size;
+            }
+
+            @SuppressWarnings("unchecked")
+            public E next() {
+                if (!hasNext()) throw new NoSuchElementException();
+                last = cursor;
+                return (E) data[cursor++];
+            }
+
+            public void remove() {
+                if (last < 0) throw new IllegalStateException("remove truoc next");
+                if (modCount != expectedModCount) throw new ConcurrentModificationException();
+                int moved = size - last - 1;
+                if (moved > 0) System.arraycopy(data, last + 1, data, last, moved); // dồn trái
+                data[--size] = null;                 // cho GC thu hồi
+                cursor = last;                       // phần tử kế vừa dịch về last
+                last = -1;
+                modCount++;
+                expectedModCount = modCount;         // iterator tự đồng bộ để không tự ném CME
+            }
+        };
+    }
+}`,
+        hints: [
+          'Giữ ba field: {{Object[] data}}, {{int size}}, {{int modCount}}. {{add}} tăng modCount; {{set}} thì không.',
+          'Trong iterator: {{expectedModCount}} chép từ {{modCount}} lúc tạo; {{hasNext}}/{{next}} so sánh và ném {{ConcurrentModificationException}} nếu lệch.',
+          '{{remove}}: kiểm tra {{last < 0}} (chưa next hoặc đã remove) thì ném {{IllegalStateException}}; dồn mảng bằng {{System.arraycopy}}, rồi {{modCount++; expectedModCount = modCount;}}.',
+        ],
+        explain: `Toàn bộ cơ chế fail-fast nằm ở một dòng: {{if (modCount != expectedModCount) throw new ConcurrentModificationException();}}. {{add}}/{{remove}} làm {{modCount}} nhảy; {{set}} thì không, nên set trong for-each an toàn. {{iterator.remove}} cập nhật cả {{expectedModCount}} nên không tự ném.
+
+Vì sao "chỉ số thuận + remove(i)" nguy hiểm: sau {{remove(i)}} phần tử kế dịch về {{i}}, vòng {{i++}} bỏ qua nó; nếu phần tử cần xoá ở cuối thì vòng lặp kết thúc mà không exception nào — đúng kiểu bug "test xanh, production nổ".
+
+Lỗi hay gặp khi tự viết:
+- {{remove}} quên đặt {{last = -1}}: gọi {{remove}} hai lần không ném {{IllegalStateException}}.
+- {{remove}} quên cập nhật {{expectedModCount}}: chính iterator ném CME ở bước sau dù bạn xoá hợp lệ.
+- {{hasNext}} không idempotent (ví dụ đọc trước một phần tử rồi "ăn" mất): gọi hai lần là mất dữ liệu.`,
+      },
+      {
+        title: 'Log dùng snapshot: append và chụp bản không đổi',
+        prompt: `Viết {{SnapshotLog}} lưu các dòng log theo thứ tự:
+- {{append(line)}}: thêm một dòng vào cuối.
+- {{snapshot()}}: trả về **bản sao bất biến** ({{List.copyOf}}) của các dòng tại thời điểm gọi; thay đổi log sau đó không ảnh hưởng bản đã chụp, và không sửa được bản đã chụp.
+- {{size()}}: số dòng hiện có.`,
+        starter: `class SnapshotLog {
+    SnapshotLog() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void append(String line) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<String> snapshot() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int size() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("snapshot is independent of later appends", () -> {
+            SnapshotLog log = new SnapshotLog();
+            log.append("a"); log.append("b");
+            List<String> snap = log.snapshot();
+            log.append("c");
+            eq(List.of("a", "b"), snap);
+            eq(3, log.size());
+        });
+        check("snapshot is unmodifiable", () -> {
+            SnapshotLog log = new SnapshotLog();
+            log.append("a");
+            List<String> snap = log.snapshot();
+            try { snap.add("x"); throw new AssertionError("snapshot phải bất biến"); }
+            catch (UnsupportedOperationException expected) { }
+        });
+        check("two snapshots capture different moments", () -> {
+            SnapshotLog log = new SnapshotLog();
+            log.append("a");
+            List<String> first = log.snapshot();
+            log.append("b");
+            List<String> second = log.snapshot();
+            eq(List.of("a"), first);
+            eq(List.of("a", "b"), second);
+            eq(2, log.size());
+        });
+        check("empty log snapshot is empty", () -> {
+            SnapshotLog log = new SnapshotLog();
+            eq(List.of(), log.snapshot());
+            eq(0, log.size());
+        });
+        check("many appends keep order", () -> {
+            SnapshotLog log = new SnapshotLog();
+            for (int i = 0; i < 1000; i++) log.append("line-" + i);
+            List<String> snap = log.snapshot();
+            eq(1000, snap.size());
+            eq("line-0", snap.get(0));
+            eq("line-999", snap.get(999));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class SnapshotLog {
+    private final List<String> lines = new ArrayList<>();
+
+    SnapshotLog() {
+    }
+
+    void append(String line) {
+        lines.add(line);
+    }
+
+    List<String> snapshot() {
+        return List.copyOf(lines);                   // bản sao bất biến tại thời điểm gọi
+    }
+
+    int size() {
+        return lines.size();
+    }
+}`,
+        hints: [
+          'Kho lưu bằng {{ArrayList<String>}}; {{append}} chỉ {{add}} vào cuối.',
+          '{{snapshot}}: {{List.copyOf(lines)}} tạo bản sao bất biến, tách khỏi log gốc.',
+        ],
+        explain: `{{List.copyOf}} chép các phần tử vào một danh sách mới và đánh dấu bất biến. Vì bản chụp là bản sao, append sau đó không làm đổi nó; và vì bất biến, caller không sửa được — đúng tinh thần "snapshot" của {{CopyOnWriteArrayList}}: iterator duyệt trên ảnh chụp tại thời điểm tạo, không ném {{ConcurrentModificationException}}.
+
+Lỗi hay gặp:
+- Trả thẳng {{lines}} (hoặc {{new ArrayList<>(lines)}}) rồi caller sửa: log gốc bị thay đổi ngoài ý muốn. {{List.copyOf}} chặn điều đó.
+- Dùng {{Collections.unmodifiableList(lines)}}: đây chỉ là view bọc ngoài, vẫn nhìn thấy thay đổi của log gốc — không phải snapshot. Muốn snapshot phải chép hẳn.`,
+      },
+    ],
+    check: [
+      {
+        q: 'Vòng lặp {{for (String k : map.keySet()) if (bad(k)) map.remove(k);}} trên {{HashMap}} 3 khóa. Điều gì đúng nhất?',
+        options: ['Luôn ném {{ConcurrentModificationException}} ngay lần xoá đầu', 'Có thể chạy trọn vẹn nếu khóa bị xoá là khóa cuối cùng được duyệt; có thêm phần tử đứng sau thì mới ném CME', 'Không bao giờ ném CME vì {{HashMap}} thread-safe với for-each', 'Luôn để lại entry đã bị xoá một nửa'],
+        answer: 1,
+        explain: `Kiểm tra {{modCount != expectedModCount}} nằm trong {{next()}}/{{hasNext}} của iterator, không nằm trong {{map.remove}}. Nếu không còn phần tử nào để bước tới, vòng lặp kết thúc bình thường và code trông như đúng. CME không phải bảo chứng cho tính đúng đắn, và HashMap không thread-safe; cách sửa là {{Iterator.remove}} hoặc {{entrySet().removeIf}}.`,
+      },
+      {
+        q: 'Trong lúc lặp {{List}} bằng for-each, thao tác nào **không** đổi {{modCount}} (nên không gây CME)?',
+        options: ['{{list.add(e)}}', '{{list.remove(o)}}', '{{list.set(i, x)}}', '{{list.clear()}}'],
+        answer: 2,
+        explain: `{{set}} chỉ thay giá trị tại một ô có sẵn, số phần tử không đổi nên {{modCount}} đứng yên. {{add}}, {{remove}}, {{clear}} là thay đổi cấu trúc; {{add}}/{{remove}} còn làm iterator đang sống ném CME ở bước kế. Muốn chèn khi đang lặp thì dùng {{ListIterator.add}}.`,
+      },
+      {
+        q: 'Iterator của {{ConcurrentHashMap}} khác iterator của {{HashMap}} thế nào khi có thread khác ghi?',
+        options: ['Cả hai đều ném CME, chỉ khác mức thường xuyên', '{{ConcurrentHashMap}} là weakly consistent: không ném CME, có thể thấy hoặc không thấy ghi đồng thời; iterator {{HashMap}} fail-fast và hành vi khi ghi cạnh tranh là không xác định', '{{ConcurrentHashMap}} luôn thấy mọi ghi nên an toàn tuyệt đối', 'Iterator {{ConcurrentHashMap}} tạo bản copy toàn bộ map'],
+        answer: 1,
+        explain: `Weakly consistent nghĩa là không exception, không trùng phần tử, nhưng không cam kết thấy hết thay đổi đồng thời. Bản copy toàn bộ là {{CopyOnWriteArrayList}} (mỗi lần **ghi** mới copy). {{HashMap}} không thiết kế cho ghi cạnh tranh: CME chỉ là triệu chứng may mà có.`,
+      },
+    ],
+    related: ['collections-004', 'collections-024', 'collections-029'],
+    tags: ['Iterator', 'ConcurrentModificationException', 'modCount', 'fail-fast', 'snapshot', 'removeIf'],
   }
   );
 
