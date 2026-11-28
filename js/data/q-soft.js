@@ -12405,5 +12405,259 @@ Line 48: removed call to Math::round              SURVIVED
     'Khi nào bạn chấp nhận @Isolated cho một test thay vì sửa isolation?'
   ],
   tags: ['Testcontainers', 'flaky-test', 'DB-isolation', 'JFR', 'parallel-test', 'resource-contention', 'container-startup', 'waitingFor']
+},
+{
+  id: 'behavioral-090',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Tech lead muốn áp dụng Clean Architecture (nhiều layer: domain, application, infrastructure, port/adapter) cho dự án team nhỏ 5 người, yêu cầu chưa ổn định. Bạn cho rằng over-engineering. Bạn xử lý thế nào?',
+  a: `**Tóm tắt:** Khi bất đồng kiến trúc, mục tiêu không phải là "thắng" tech lead mà là ra quyết định có bằng chứng cho sản phẩm. Với team nhỏ (5 người) và yêu cầu chưa ổn định, áp dụng sẵn Clean Architecture với nhiều layer (domain, application, infrastructure, port/adapter) dễ gây over-engineering: code nhiều hơn, khó đọc, chậm phát triển, và chưa mang lại lợi ích thực sự. Cách xử lý: lắng nghe lý do tech lead, thu thập số liệu thực tế, làm spike nhỏ để đánh giá effort, trình bày trade-off bằng ngôn ngữ kinh doanh, và nếu tech lead vẫn quyết định theo ý mình thì comply trọn vẹn kèm mốc xem xét lại — đó là disagree and commit.
+
+### Cái gì là Clean Architecture và khi nào quá nặng
+**Clean Architecture** chia code thành các lớp riêng biệt: **domain** (chứa logic nghiệp vụ, không phụ thuộc framework), **application** (phối hợp các use case), **infrastructure** (database, message broker, API bên ngoài), và **port/adapter** (ranh giới kết nối các lớp). Mục tiêu là logic nghiệp vụ độc lập với framework, dễ test và dễ thay đổi công nghệ sau này.
+
+Việc chia lớp này có giá trị khi: hệ thống lớn, nhiều team phát triển song song, cần thay đổi database hay framework thường xuyên, hoặc logic nghiệp vụ phức tạp phải bảo vệ khỏi sự thay đổi của công nghệ.
+
+Với team nhỏ 5 người và yêu cầu chưa ổn định, áp dụng sẵn Clean Architecture gây **over-engineering** (thiết kế phức tạp hơn mức cần):
+- Tạo nhiều lớp, giao diện, ánh xạ dữ liệu giữa lớp (mapper) → code gấp 2–3 lần so với layered đơn giản.
+- Mỗi thay đổi yêu cầu phải sửa nhiều lớp (thay vì một lớp) → chậm phát triển.
+- Junior khó nắm hết, dễ dùng sai layer (ví dụ gọi repository từ controller trực tiếp bỏ qua service).
+- Chưa có bằng chứng là team sẽ cần thay đổi database hay framework, nên tổng quát hóa sớm là lãng phí.
+
+Quy tắc thực tế: với team nhỏ và yêu cầu chưa rõ, bắt đầu bằng **monolith layered đơn giản** (controller → service → repository, package theo tính năng/bounded context), tách gói code rõ ranh giới. Chỉ áp dụng Clean Architecture khi có bằng chứng: logic nghiệp vụ phức tạp cần bảo vệ, hoặc team đạt 8–10 người và cần nhiều người làm song song mà không xung đột code.
+
+### Xử lý bất đồng theo 5 bước
+1. **Lắng nghe và hiểu**: hỏi tech lead lý do muốn Clean Architecture (ví dụ bảo vệ logic nghiệp vụ, chuẩn bị thay đổi database, team phát triển song song). Không phản đối ngay lập tức.
+2. **Thu thập bằng chứng**: đo effort hiện tại (thời gian thêm một tính năng), lưu lượng hệ thống, số lượng team, độ phức tạp logic nghiệp vụ. Viết ADR (tài liệu quyết định kiến trúc) để ghi các lựa chọn đã xem xét.
+3. **Làm spike nhỏ (thử nghiệm giới hạn thời gian)**: áp dụng Clean Architecture cho một tính năng nhỏ trong 2–3 ngày, đo effort thực tế: code viết bao nhiêu dòng, thêm tính năng mất bao lâu.
+4. **Trình bày trade-off**: dùng bảng so sánh, nêu rõ chi phí của over-engineering (code nhiều hơn, chậm hơn, khó onboard junior) và lợi ích của Clean Architecture (độc lập framework, dễ test logic nghiệp vụ).
+5. **Quyết định và cam kết**: nếu tech lead vẫn quyết định áp dụng Clean Architecture, bạn comply trọn vẹn và đề xuất mốc xem xét lại (ví dụ sau 3 tháng đánh giá lại).
+
+### Mã ví dụ: layered đơn giản vs Clean Architecture
+~~~java
+// Layered đơn giản: package theo tính năng, không tạo port/adapter sớm
+package com.app.order;
+
+public class OrderService {
+    private final OrderRepository repo;
+
+    public Order place(OrderCommand cmd) {
+        var order = new Order(cmd.getProductId(), cmd.getQty());
+        repo.save(order);
+        return order;
+    }
+}
+~~~
+
+~~~java
+// Clean Architecture: nhiều layer, ánh xạ dữ liệu giữa lớp, phức tạp hơn với team nhỏ
+package com.app.order.application;
+
+public class PlaceOrderUseCase {
+    private final OrderRepository port;
+    private final OrderMapper mapper;
+
+    public OrderDto execute(PlaceOrderCommand cmd) {
+        var order = mapper.toDomain(cmd);
+        port.save(order);
+        return mapper.toDto(order);
+    }
+}
+~~~
+
+Ví dụ Clean Architecture cần thêm OrderMapper, OrderDto, PlaceOrderCommand, Order domain entity, và repository port — nhiều lớp hơn layered đơn giản chỉ cần OrderService và OrderRepository.
+
+### Lỗi hay gặp
+- **Bất đồng bằng cảm tính**: "tôi nghĩ cách này phức tạp" không ai lắng nghe nếu không có số liệu.
+- **Công kích cá nhân**: "tech lead thiết kế quá nặng" làm mất quan hệ làm việc.
+- **Chiến đấu đến cùng mà không cam kết**: sau khi thua, bạn than vãn và làm kém, điều này hại cả đội.
+- **Áp dụng pattern mà không có bài toán thực tế**: over-engineering vì "có thể cần trong tương lai".
+
+### Ví dụ đời thực
+Dự án nội bộ quản lý khuyến mãi, team 5 người (Spring Boot 3.2, PostgreSQL 15), yêu cầu thay đổi liên tục từ marketing. Tech lead đề xuất Clean Architecture với domain, application, infrastructure, port/adapter. Tôi hỏi lý do và ước lượng: thêm một loại khuyến mãi mới hiện tại mất 1 ngày với layered đơn giản. Tôi làm spike 2 ngày áp dụng Clean Architecture cho tính năng "giảm giá theo nhóm khách hàng": code viết 180 dòng (vs 60 dòng layered đơn giản), thêm 4 lớp mới (domain entity, application use case, infrastructure adapter, port interface), và thêm 2 lớp mapper. Latency không thay đổi vì cùng database, cùng JVM.
+
+Tôi trình bày số liệu: effort tăng 3 lần, chưa có bằng chứng cần đổi database hay framework, và team chưa quen với nhiều layer. Tech lead đồng ý giữ layered đơn giản, nhưng yêu cầu tách gói code theo bounded context (khuyến mãi, đơn hàng, khách hàng không gọi lẫn lộn) để sau này tách lớp dễ dàng. Ba tháng sau, yêu cầu ổn định hơn, team vẫn 5 người, và code dễ maintain vì ranh giới gói đã rõ. Nếu áp dụng Clean Architecture ngay từ đầu, team sẽ mất khoảng 2 tuần thiết kế lớp mà chưa ship được tính năng nào.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi bất đồng với tech lead về kiến trúc, ví dụ anh ấy muốn áp dụng Clean Architecture với nhiều layer cho dự án team 5 người, yêu cầu chưa ổn định, tôi không phản đối ngay mà hỏi lý do và thu thập số liệu: effort thêm tính năng, lưu lượng, số lượng team. Tôi làm spike 2 ngày áp dụng Clean Architecture cho một tính năng nhỏ, đo thấy code viết gấp 3 lần so với layered đơn giản mà không có lợi ích thực (cùng database, cùng JVM, chưa cần đổi framework). Tôi trình bày trade-off bằng bảng so sánh: over-engineering tạo code nhiều hơn, chậm hơn, khó onboard junior. Tech lead đồng ý giữ layered đơn giản nhưng tách gói code theo bounded context để sau này tách lớp dễ dàng. Ba tháng sau team vẫn 5 người, yêu cầu ổn định, code dễ maintain. Nếu tech lead vẫn quyết định áp dụng Clean Architecture, tôi comply trọn vẹn và đề xuất mốc xem xét lại sau 3 tháng. Mục tiêu là quyết định bằng bằng chứng, không bằng cảm tính, và cam kết với quyết định cuối cùng."
+
+> Senior tip: mang số liệu và spike vào cuộc họp thuyết phục hơn cả lý luận. Nếu tech lead vẫn quyết định theo ý mình, hãy comply trọn vẹn và đặt mốc xem xét lại — đây là dấu hiệu của kỹ sư trưởng thành, không phải người khó tính.`,
+  follow: [
+    'Nếu tech lead không chấp nhận spike và muốn quyết định ngay, bạn làm gì?',
+    'Bạn viết ADR (tài liệu quyết định kiến trúc) như thế nào, và ai là người duyệt?',
+    'Khi nào bạn chấp nhận áp dụng Clean Architecture dù team còn nhỏ?'
+  ],
+  tags: ['clean-architecture', 'architecture', 'conflict', 'over-engineering', 'ADR', 'STAR']
+},
+{
+  id: 'behavioral-091',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Hệ thống legacy không tài liệu, không test, và bạn phải tách module tính khuyến mãi ra thành service riêng đồng thời giao tính năng giảm giá mới trong 2 tuần. Bạn xử lý thế nào?',
+  a: `**Tóm tắt:** Legacy không tài liệu, không test, trong 2 tuần không vừa vặn cả viết lại toàn bộ và thêm tính năng vào hệ thống cũ rủi ro. Chiến lược Strangler Fig (như con ốc ăn dần cây Legacy): tách dần module tính khuyến mãi ra service riêng, thêm characterization test cho vùng chạm, giao tính năng giảm giá mới trên service tách, dùng feature flag/canary rollout để an toàn. Mục tiêu: giao đúng hạn, không làm nặng thêm nợ kỹ thuật, và có mạng an toàn khi thay đổi.
+
+### Cái gì là legacy, Strangler Fig và characterization test
+**Legacy system** là hệ thống cũ, ít tài liệu, không có test tự động, và mọi thay đổi đều rủi ro vì không biết điều gì sẽ hỏng.
+
+**Strangler Fig** là mẫu thiết kế tách dần hệ thống cũ thành các service mới: bạn xây dựng tính năng mới bên cạnh legacy, điều hướng dần dần traffic qua service mới, rồi chỉ giữ lại phần legacy còn cần. Tên gọi từ cây ốc banyan (strangler fig) sinh sống trên cây khác và dần dần thay thế cây chủ.
+
+**Characterization test** là test ghi lại hành vi hiện tại của code (đúng hay sai cũng ghi lại), dùng làm mạng an toàn khi thay đổi. Nếu hành vi sau khi thay đổi khác baseline, test sẽ fail và phát hiện sự cố ngay.
+
+### Chiến lược 4 bước trong 2 tuần
+**Tuần 1: Hiểu hệ thống và ghi baseline**
+- Đọc code module tính khuyến mãi, vẽ luồng chính (request vào → tính giảm giá → lưu database), ghi lại dữ liệu của các bảng quan trọng.
+- Viết 5–10 characterization test cho module tính khuyến mãi, khóa hành vi hiện tại (ví dụ tính giảm giá theo mức đơn, tính điểm thưởng).
+- Chạy các test này trên dữ liệu thật (staging) để có baseline. Nếu phát hiện bug cũ, ghi lại nhưng không sửa ngay (tránh làm thay đổi hành vi không mong muốn).
+
+**Tuần 2: Tách module và giao tính năng mới**
+- Tạo service mới cho module tính khuyến mãi, copy code logic từ legacy, đưa characterization test đi kèm để service mới phải sinh ra kết quả giống legacy.
+- Giao tính năng giảm giá mới (ví dụ giảm 10% cho đơn trên 2 triệu) trên service mới, viết test cho tính năng mới.
+- Dùng **feature flag** để bật/tắt service mới mà không cần redeploy. Ban đầu bật cho 5% đơn hàng (canary), quan sát lỗi, rồi tăng dần.
+- Nếu có sự cố, tắt feature flag ngay để rollback trong giây, legacy vẫn chạy bình thường.
+
+### Mã ví dụ: characterization test và feature flag
+~~~java
+// Characterization test: ghi lại hành vi hiện tại của module legacy
+public class DiscountLegacyCharacterizationTest {
+    @Test void giam_gia_theo_muc_don_hien_tai() {
+        // Hành vi hiện tại: đơn trên 1 triệu giảm 5%
+        Order order = Order.of(1L, 1_500_000L);
+        var result = discountService.tinhGiamGia(order);
+        assertThat(result.giamGia()).isEqualTo(75_000L);
+    }
+
+    @Test void khong_giam_gia_don_duoi_muc() {
+        Order order = Order.of(2L, 500_000L);
+        var result = discountService.tinhGiamGia(order);
+        assertThat(result.giamGia()).isEqualTo(0L);
+    }
+}
+~~~
+
+~~~java
+// Feature flag: bật/tắt service mới mà không cần redeploy
+public class DiscountService {
+    private final DiscountLegacy legacy;
+    private final DiscountNewService newService;
+    private final FeatureFlags flags;
+
+    public DiscountResult tinhGiamGia(Order order) {
+        if (flags.isEnabled("discount.new-service")) {
+            return newService.tinhGiamGia(order);   // service moi
+        }
+        return legacy.tinhGiamGia(order);           // legacy van chay
+    }
+}
+~~~
+
+~~~seq
+title: Strangler Fig chuyen traffic dan dan
+actors: Client | Legacy | Moi
+Client -> Legacy: goi API cu
+Legacy --> Client: tra ket qua cu
+Client -> Moi: goi API moi (feature flag)
+Moi --> Client: tra ket qua moi
+note Client..Moi: feature flag bat/tat service moi
+~~~
+
+### Bảng trade-off: cách xử lý legacy trong 2 tuần
+| Cách làm | Lợi ích | Rủi ro |
+|---|---|---|
+| Viết lại toàn bộ legacy | Code sạch, dễ bảo trì | Không đủ thời gian, rủi ro cao, không giao được tính năng |
+| Thêm tính năng vào legacy trực tiếp | Giao nhanh hôm nay | Mỗi thay đổi lại hỏng một chỗ khác, nợ kỹ thuật nặng hơn |
+| Strangler Fig (khuyên dùng) | Tách dần, có mạng an toàn, giao đúng hạn | Cần vận hành 2 hệ thống trong thời gian chuyển đổi |
+
+### Lỗi hay gặp
+- **Viết lại toàn bộ legacy trong 2 tuần**: không đủ thời gian, rủi ro cao, có thể không giao được tính năng.
+- **Không có characterization test**: thay đổi legacy mà không biết điều gì hỏng, regression lậu ra production.
+- **Sửa bug cũ khi ghi baseline**: characterization test ghi lại sai lầm của legacy, sau này sửa lại thì test fail oan.
+- **Không có rollback**: tính năng mới gây lỗi mà không biết tắt nhanh.
+- **Bỏ qua review vì gấp**: lỗi đơn giản lọt production.
+
+### Ví dụ đời thực
+Hệ thống quản lý bán lẻ viết 6 năm, Spring Boot 2.5, PostgreSQL 12, không tài liệu, không test tự động, module tính khuyến mãi 4000 dòng. Yêu cầu: tách module này ra service riêng và thêm tính năng "giảm 10% cho đơn trên 2 triệu" trong 2 tuần cho mùa giảm giá cuối năm.
+
+Tôi làm: (1) tuần 1 đọc code module tính khuyến mãi, vẽ luồng gọi, viết 8 characterization test khóa hành vi hiện tại (tính giảm theo mức đơn, tính điểm thưởng, xử lý đơn hoàn trả). Chạy test trên staging, phát hiện 2 bug cũ: đơn đúng 1 triệu không được giảm 5%, và điểm thưởng tính sai 0,5%. Ghi lại nhưng không sửa ngay. (2) tuần 2 tạo service mới, copy logic legacy, đưa 8 characterization test đi kèm, thêm test cho tính năng giảm 10% mới. Dùng feature flag discount.new-service, bật cho 5% đơn hàng đầu tuần. (3) Sau 1 tuần không có sự cố P1 liên quan, tăng lên 100%.
+
+Kết quả đo được: giao đúng hạn ngày thứ 10, 0 sự cố P1 trong 2 tuần đầu bật flag, 8 characterization test bắt được 1 regression khi teammate sửa class DiscountLegacy. Sau 2 sprint, Legacy module còn lại chỉ gọi qua service mới, nợ kỹ thuật không tăng.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi nhận hệ thống legacy không tài liệu, không test, và phải tách module tính khuyến mãi ra service riêng đồng thời giao tính năng giảm giá mới trong 2 tuần, tôi không viết lại toàn bộ legacy vì không đủ thời gian và rủi ro cao. Tôi dùng chiến lược Strangler Fig: tuần 1 viết 8 characterization test ghi lại hành vi hiện tại của module làm mạng an toàn, phát hiện 2 bug cũ nhưng không sửa ngay để không thay đổi hành vi. Tuần 2 tạo service mới, copy logic legacy, thêm test cho tính năng giảm 10% mới, và dùng feature flag bật cho 5% đơn hàng trước khi tăng dần. Nếu có lỗi, tắt flag ngay để rollback. Kết quả: giao đúng hạn ngày thứ 10, 0 sự cố P1 trong 2 tuần, 8 characterization test bắt được 1 regression khi teammates sửa cùng class. Nguyên tắc: trong thời gian ngắn, hãy tách dần và bảo vệ chỗ bạn chạm vào chứ không phải viết lại toàn bộ hệ thống."
+
+> Senior tip: trước khi tách module legacy, hãy chạy nó và ghi lại output của các case quan trọng (golden master — bản ghi hành vi làm chuẩn). Nếu không có test, chính hệ thống đang chạy là tài liệu đáng tin nhất — hãy khai thác nó thay vì suy đoán.`,
+  follow: [
+    'Characterization test khác test thông thường ở điểm nào?',
+    'Nếu sau 2 tuần vẫn không giao được, bạn báo gì cho PM?',
+    'Bạn có nên refactor code legacy trước khi tách module ra service không?'
+  ],
+  tags: ['legacy', 'strangler-fig', 'characterization-test', 'feature-flag', 'STAR']
+},
+{
+  id: 'behavioral-092',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Một thành viên team cùng cấp (không trực tiếp dưới quyền bạn) viết code khó đọc, không tuân thủ convention, hay gây lỗi regression. Bạn xử lý thế nào qua code review và 1:1 mà không làm mất quan hệ làm việc?',
+  a: `**Tóm tắt:** Không có thẩm quyền quản lý nên không thể mệnh lệnh. Cách xử lý: xây dựng niềm tin trước, review code với comment dạy "vì sao + hướng sửa", pair programming, 1:1 hiểu góc nhìn của họ, đề xuất convention chung cho team (không cá nhân hóa), và escalate đúng lúc nếu ảnh hưởng production. Mục tiêu là cải thiện code và giữ quan hệ làm việc tốt.
+
+### Cái gì là code review, convention và regression
+**Code review** là quá trình kiểm tra code của đồng nghiệp trước khi gộp vào kho code chung (pull request). Mục tiêu là bắt lỗi sớm, chia sẻ kiến thức, và duy trì chất lượng code.
+
+**Coding convention** là bộ quy ước đặt tên, định dạng, và cách viết code mà cả team tuân thủ (ví dụ đặt tên biến camelCase, thứ tự import, không dùng System.out). Convention giúp code dễ đọc như thể được một người viết.
+
+**Regression (hội chứng lùi)** là tình huống sửa lỗi ở một chỗ mà gây lỗi ở chỗ khác đã chạy tốt trước đó.
+
+### Xử lý theo 5 bước
+**Bước 1: Xây dựng niềm tin trước khi chỉ sai**
+Hãy nghĩ rằng đồng nghiệp không cố ý viết code kém. Có thể anh ta chưa biết convention, chưa hiểu yêu cầu business, hoặc bị áp lực deadline. Nếu bạn vào review với thái độ "tôi đúng, bạn sai", đồng nghiệp sẽ phòng thủ và không lắng nghe.
+
+**Bước 2: Review comment dạy "vì sao + hướng sửa", không chỉ bắt lỗi**
+Khi review, tránh comment kiểu "sai", "lại sai nữa", "đọc convention đi". Thay vào đó, comment cụ thể: "Ở đây dùng System.out thay vì logger, nếu production không thấy log khi lỗi xảy ra. Gợi ý dùng org.slf4j.Logger và truyền correlation ID." Có tại sao và hướng sửa, đồng nghiệp dễ chấp nhận và học được.
+
+**Bước 3: 1:1 riêng tư để hiểu góc nhìn của họ**
+Hỏi mở cửa: "Tôi nhận thấy PR gần đây của em hay thiếu null check, em đang lo ngại điều gì?" Có thể anh ta đang bị quá tải, chưa biết dùng debugger, hoặc yêu cầu business thay đổi liên tục. Từ đó bạn biết phải hỗ trợ gì (pair programming, training, hoặc giảm task).
+
+**Bước 4: Đề xuất convention chung cho team, không cá nhân hóa**
+Thay vì nói "em viết convention sai", hãy đưa vấn đề vào retrospective hoặc meeting team: "Team đang hay gặp lỗi do không tuân thủ convention, mình đồng ý một bộ convention 1 trang và để tooling (formatter/linter) kiểm tra trong CI." Khi convention là của cả team, không ai cảm thấy bị chỉ trích cá nhân.
+
+**Bước 5: Escalate đúng lúc nếu ảnh hưởng production**
+Nếu code của đồng nghiệp gây lỗi production lặp lại sau khi đã hỗ trợ, bạn báo team lead hoặc manager kèm bằng chứng: PR nào gây lỗi, ảnh hưởng gì, đã hỗ trợ gì. Không để cả team âm thầm gánh.
+
+### Mã ví dụ: comment review chuẩn
+~~~text
+🔴 BLOCKING: Dùng System.out.println trong OrderService — production không thấy log khi lỗi xảy ra, và không có correlation ID để truy vết. Gợi ý dùng org.slf4j.Logger, truyền correlation ID từ request.
+🟡 SHOULD: Method calculateDiscount 60 dòng, 4 level nested if. Gợi ý tách strategy pattern: DiscountStrategy interface + implement theo loại khuyến mãi.
+🔵 NIT: Biến listOrder nên đặt orders cho đúng convention plural.
+❓ QUESTION: Tại sao dùng synchronized thay vì ConcurrentHashMap ở đây? Có thể ảnh hưởng hiệu năng khi nhiều luồng truy cập.
+~~~
+
+### Bảng trade-off: cách truyền đạt phản hồi
+| Cách làm | Ưu điểm | Nhược điểm | Dùng khi |
+|---|---|---|---|
+| Nói thẳng và khắc nghiệt | Nhanh rõ ràng | Đồng nghiệp phòng thủ, mất quan hệ, không muốn làm việc với bạn | Sự cố production cần sửa ngay |
+| Bảo vệ quan hệ + dạy "vì sao + hướng sửa" | Đồng nghiệp chấp nhận, học được, quan hệ tốt | Tốn thời gian review và 1:1 | Đa số tình huống code review hàng ngày |
+| Để qua, không nói gì | Giữ quan hệ, không tốn thời gian | Code kém lọt production, regression lặp lại, nợ kỹ thuật | Lỗi nhỏ, không ảnh hưởng hệ thống |
+
+### Lỗi hay gặp
+- **Chỉ trích cá nhân**: "em viết code kém" thay vì mô tả hành vi cụ thể ("PR này thiếu null check").
+- **Review không có tại sao**: chỉ nói "sai" hoặc "đổi lại" mà không giải thích lý do, đồng nghiệp không học được.
+- **Bỏ qua vì không muốn xung đột**: lỗi lặp lại, production hỏng, cả team giảm niềm tin vào bạn.
+- **Mệnh lệnh mà không có thẩm quyền**: "em phải làm theo cách này" gây phản cảm, đồng nghiệp không lắng nghe.
+- **Escalate quá sớm trước khi hỗ trợ đủ**: bị coi là không hợp tác, mất uy tín.
+
+### Ví dụ đời thực
+Team 6 người (Spring Boot 3.1, PostgreSQL 15), một thành viên cùng cấp viết code khó đọc, không tuân thủ convention (biến đặt tên tắt như x, temp, data), và hay gây lỗi regression (sửa validation order thì làm hỏng tính toán phí ship). Tôi xử lý: (1) review PR của anh ta với comment chuẩn "vì sao + hướng sửa", ví dụ "biến temp nên đặt thành discountRate để dễ đọc, và cách này dễ nhầm lẫn khi review sau"; (2) 1:1 riêng tư 30 phút, hỏi góc nhìn của anh ta, phát hiện anh ta chưa biết convention team và bị áp lực deadline; (3) đưa convention 1 trang vào retrospective team, cả team đồng ý dùng formatter/linter trong CI; (4) pair programming 1 giờ mỗi tuần trong 2 tuần, anh ta chạy tay, tôi chỉ hỏi hướng.
+
+Kết quả đo được sau 1 tháng: số comment review cần sửa từ 8 xuống 2 mỗi PR, lỗi regression do anh ta từ 3 xuống 0, và quan hệ làm việc vẫn tốt (anh ta tự hỏi tôi khi gặp vấn đề thiết kế). Tôi không mệnh lệnh, mà ảnh hưởng qua niềm tin và ví dụ cụ thể.
+
+### Trả lời mẫu khi phỏng vấn
+"Một thành viên cùng cấp viết code khó đọc, không tuân thủ convention, và hay gây lỗi regression. Tôi không mệnh lệnh vì không có thẩm quyền quản lý. Tôi review PR với comment chuẩn 'vì sao + hướng sửa' (ví dụ dùng slf4j thay vì System.out, tách method dài thành strategy), rồi 1:1 riêng tư để hiểu góc nhìn của anh ta — phát hiện anh ta chưa biết convention và bị áp lực deadline. Tôi đưa convention 1 trang vào retrospective team để cả team đồng ý, dùng formatter/linter trong CI, và pair programming 1 giờ mỗi tuần trong 2 tuần. Kết quả sau 1 tháng: comment review cần sửa từ 8 xuống 2 mỗi PR, lỗi regression từ 3 xuống 0, và quan hệ làm việc vẫn tốt. Nguyên tắc: xây dựng niềm tin trước, dạy thay vì chỉ trích, và escalate đúng lúc khi ảnh hưởng production."
+
+> Senior tip: ảnh hưởng không cần thẩm quyền. Nếu bạn xây dựng niềm tin, comment review rõ ràng, và đề xuất convention cho cả team (không cá nhân hóa), đồng nghiệp sẽ tự hỏi bạn khi gặp vấn đề. Escalate chỉ khi đã hỗ trợ đủ và code vẫn gây lỗi production lặp lại.`,
+  follow: [
+    'Nếu đồng nghiệp vẫn viết code kém sau khi bạn hỗ trợ nhiều lần, bạn làm gì?',
+    'Bạn xử lý thế nào khi đồng nghiệp bảo vệ code sai rất quyết liệt trong review?',
+    'Làm sao bạn biết khi nào nên escalate lên team lead thay vì tự giải quyết?'
+  ],
+  tags: ['code-review', 'convention', 'peer-influence', 'regression', 'STAR', 'communication']
 }
 );
