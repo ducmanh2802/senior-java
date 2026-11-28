@@ -19847,5 +19847,722 @@ Bảng {{Category}} 1.200 bản ghi, thay đổi trung bình một lần mỗi t
     'Chiến lược READ_ONLY và READ_WRITE khác nhau ra sao, và khi nào dùng cái nào?'
   ],
   tags: ['second-level cache', 'Ehcache', 'distributed cache', 'READ_ONLY', 'stale data', 'TTL']
+},
+{
+  id: 'spring-113',
+  topic: 'spring',
+  level: 'senior',
+  q: '{{@ConfigurationProperties}} bind {{List}} và {{Map}} thế nào (YAML list theo thứ tự, properties theo chỉ số [0], key của map), {{@DefaultValue}} dùng ra sao, và vì sao list khai báo trong application-prod.yml lại **thay thế** list ở application.yml chứ không gộp — pitfall này gây lỗi gì và xử lý thế nào?',
+  a: `**Tóm tắt:** {{@ConfigurationProperties}} bind được cả {{List}} (danh sách có thứ tự) và {{Map}} (bản đồ tra theo key) chứ không chỉ field đơn. List bind theo **thứ tự/chỉ số**: YAML viết gạch đầu dòng, file properties viết {{app.servers[0].host}}; Map bind theo **key** ({{app.limits.gold}}). {{@DefaultValue}} (chỉ dùng với constructor binding) cấp giá trị mặc định khi property thiếu. Bẫy lớn ít người để ý: list/map khai ở file profile **ghi đè hoàn toàn** list/map ở {{application.yml}} chứ **không cộng dồn** — nên môi trường prod dễ âm thầm mất bớt phần tử.
+
+### List bind thế nào
+List (danh sách) giữ **thứ tự**, nên phần tử thứ nhất là [0], thứ hai là [1]. Phần tử có thể là chuỗi hoặc object.
+~~~yaml
+app:
+  servers:
+    - host: a.vn
+      port: 8081
+    - host: b.vn
+      port: 8082
+~~~
+Trong file {{.properties}} (kiểu key=value), cùng list đó viết là {{app.servers[0].host=a.vn}}, {{app.servers[0].port=8081}}, {{app.servers[1].host=b.vn}}. Nếu list là chuỗi đơn giản thì {{app.servers=a.vn,b.vn}} cũng bind được (phân tách bằng dấu phẩy).
+
+### Map bind thế nào
+Map (bản đồ) tra theo **key**, không theo thứ tự:
+~~~yaml
+app:
+  limits:
+    gold: 1000
+    silver: 500
+~~~
+{{Map<String,Integer> limits}} nhận {{gold=1000}}, {{silver=500}}; properties viết {{app.limits.gold=1000}}.
+
+### @DefaultValue cho constructor binding
+~~~java
+@ConfigurationProperties(prefix = "app")
+public record AppProps(
+    @DefaultValue("a.vn") String host,
+    @DefaultValue({ "a.vn", "b.vn" }) List<String> servers,
+    @DefaultValue(30) int timeoutSeconds
+) {}
+~~~
+Khi property thiếu, Spring dùng default. Không có default mà lại thiếu property thì constructor binding fail ngay lúc start (fail-fast).
+
+### Vì sao list ở profile THAY THẾ chứ không gộp
+Mỗi property source (file, biến môi trường, command line) có **độ ưu tiên** khác nhau; {{application-prod.yml}} ưu tiên hơn {{application.yml}}. Khi cả hai cùng khai {{app.servers}}, binder lấy list của nguồn ưu tiên cao hơn và **bỏ hẳn** list của nguồn thấp hơn. List **không** được "ghép" phần tử; đây là hành vi của binder, không phải chính sách gộp. Muốn gộp thì phải tự làm trong code.
+
+### Bảng chọn cách
+| Nhu cầu | Cách | Ghi chú |
+|---|---|---|
+| Danh sách có thứ tự (servers, retry) | {{List}} | phần tử object cần {{@Valid}} để validate lồng |
+| Tra theo key (hạn mức theo hạng) | {{Map}} | key là chuỗi |
+| Cấu hình khác nhau theo môi trường | đặt ở nguồn ngoài (env, config server) | ý thức rằng list sẽ thay thế |
+| Cần gộp nhiều nguồn | dùng {{Map}} rồi tự hợp nhất | đừng dựa vào list để merge |
+
+### Pitfall production
+- {{application.yml}} khai 5 server, {{application-prod.yml}} khai 2 → prod chỉ còn 2, ba server còn lại biến mất không log.
+- List phần tử object mà quên {{@Valid}} trên field → ràng buộc trong phần tử không chạy.
+- Dùng {{@DefaultValue}} với list mutable → nên bọc {{List.copyOf}} để bất biến, tránh sửa lén.
+- Map key động theo {{tenantId}} → cấu hình phình, khó review và dễ lộ dữ liệu chéo tenant.
+
+### Ví dụ đời thực
+Hệ thống định tuyến theo 5 region, khai {{app.routes}} (list 5 phần tử) trong {{application.yml}}. Khi lên prod, team thêm {{application-prod.yml}} chỉ liệt kê 2 route "cho gọn". Sau deploy, 3 region còn lại (~40% lưu lượng) trả 503 vì không tìm thấy route; log không hề báo thiếu cấu hình vì binder coi như hợp lệ. Điều tra bằng {{/actuator/configprops}} thấy list ở prod chỉ còn 2 phần tử. Xử lý: chuyển danh sách route sang config server (một nguồn duy nhất), thêm test {{ApplicationContextRunner}} khẳng định số phần tử đúng bằng 5, và ghi chú trong docs rằng list ở profile sẽ thay thế. Kết quả: không còn mất route, p99 lỗi 503 về 0.
+
+### Trả lời mẫu khi phỏng vấn
+"ConfigurationProperties bind được List và Map, không chỉ field đơn. List bind theo thứ tự nên YAML viết gạch đầu dòng còn properties viết app.servers[0], còn Map bind theo key. Với constructor binding tôi dùng @DefaultValue để cấp mặc định khi thiếu property, còn thiếu mà không có default thì app fail lúc start. Điểm tôi luôn nhắc trong review là list ở application-prod.yml sẽ thay thế list ở application.yml chứ không gộp, vì binder chọn theo độ ưu tiên nguồn; nên nếu cần cấu hình theo môi trường, tôi đặt ở một nguồn duy nhất hoặc dùng Map rồi tự hợp nhất trong code. Tôi cũng luôn đặt @Valid cho list phần tử object để validate lồng chạy, và viết test ApplicationContextRunner khẳng định số phần tử đúng như mong đợi. Nhờ vậy một file profile viết thiếu không âm thầm làm mất cấu hình."
+
+> Senior tip: coi list cấu hình là "được ăn cả, ngã về không": file profile ưu tiên cao hơn sẽ thay thế trọn vẹn, không cộng dồn. Muốn nhiều nguồn cùng góp phần tử thì dùng Map và tự hợp nhất, đừng trông chờ binder gộp list.
+
+`,
+  follow: [
+    'Vì sao list phần tử object cần @Valid thì ràng buộc bên trong mới chạy, còn list chuỗi thì không?',
+    'Constructor binding với @DefaultValue khác setter binding gán default lúc khai báo thế nào về fail-fast?',
+    'Dùng Map với key động theo tenantId có rủi ro gì về cấu hình và bảo mật, kiểm soát ra sao?'
+  ],
+  tags: ['ConfigurationProperties', 'List binding', 'Map binding', 'DefaultValue', 'profile override', 'relaxed binding']
+},
+{
+  id: 'spring-114',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Trong service dùng chung {{MeterRegistry}}, một bạn tạo {{Counter}}/{{Timer}} ngay trong method xử lý request, tag theo {{path}} hoặc {{userId}}. Điều gì xảy ra với registry (bộ nhớ) và với Prometheus, vì sao gọi là rò rỉ meter, và bạn viết lại thế nào bằng {{FunctionCounter}}, {{TimeGauge}}, {{gauge}} hoặc cache meter để không phình?',
+  a: `**Tóm tắt:** Mỗi meter (bộ đếm/thước đo) bạn tạo đều được {{MeterRegistry}} **giữ lại vĩnh viễn** trong một Map theo {{Meter.Id}} (tên + tổ hợp tag). Tạo meter mới mỗi request với tag thay đổi ({{path}}, {{userId}}) khiến Map lớn vô hạn → tốn heap, sinh hàng triệu time series, Prometheus OOM. Cách đúng: tạo meter **một lần** lúc khởi tạo bean (hoặc cache theo key **hữu hạn**), và với giá trị thay đổi liên tục thì dùng {{gauge}}/{{TimeGauge}}/{{FunctionCounter}} — loại đo qua hàm, không giữ state thủ công.
+
+### Vì sao tạo meter mỗi request là rò rỉ
+- {{MeterRegistry}} lưu meter trong một {{ConcurrentHashMap}} theo {{Meter.Id}}; không có cơ chế tự xoá khi request kết thúc.
+- Tag {{userId}} → mỗi user một Id → Map phình theo số user; chỉ restart mới giải phóng.
+- Với Prometheus, mỗi (tên + tổ hợp tag) là **một time series**; {{prometheus_tsdb_head_series}} tăng vọt → TSDB ngốn RAM và có thể OOM.
+
+### Viết đúng: tạo meter một lần
+~~~java
+@Service
+public class OrderMetrics {
+    private final Counter created;              // tao 1 lan luc bean khoi tao
+    private final Counter failed;
+    public OrderMetrics(MeterRegistry reg) {
+        this.created = Counter.builder("acme.orders.created")
+            .tag("channel", "web")               // tag it gia tri, co dinh
+            .register(reg);
+        this.failed = Counter.builder("acme.orders.failed").register(reg);
+    }
+    public void onCreate(boolean ok) {
+        (ok ? created : failed).increment();     // chi tang, khong tao meter moi
+    }
+}
+~~~
+
+### Đo giá trị thay đổi: gauge / TimeGauge / FunctionCounter
+~~~java
+// gauge: doc gia tri hien tai qua ham, khong luu state rieng
+Gauge.builder("acme.queue.depth", queue, Collection::size).register(reg);
+// TimeGauge: bien so thoi gian (vd tuoi cua item dau hang doi)
+TimeGauge.builder("acme.queue.oldest.age", queue, q -> q.peekAgeMillis(),
+        TimeUnit.MILLISECONDS).register(reg);
+// FunctionCounter: doc dem tu object co san, khong tu tang
+FunctionCounter.builder("acme.cache.size", cache, c -> c.estimatedSize())
+        .register(reg);
+~~~
+
+### Bảng chọn loại meter
+| Nhu cầu | Loại | Ghi chú |
+|---|---|---|
+| Đếm số lần, tag cố định | {{Counter}} | tạo 1 lần, chỉ gọi {{increment}} |
+| Giá trị tức thời (queue size) | {{Gauge}}/{{TimeGauge}} | đo qua hàm, không state |
+| Đếm theo object có sẵn | {{FunctionCounter}} | đọc từ object, không tự tăng |
+| Phân phối latency | {{Timer}} | tạo 1 lần theo route template |
+
+### Cache meter theo key hữu hạn
+Nếu buộc phải theo tag động nhưng **hữu hạn** (ví dụ {{status}} chỉ 200/400/500), cache bằng {{Map<String, Counter>}} với key là tag; số key bị chặn trên nên không phình.
+
+### Pitfall production
+- Tạo {{Timer}} trong vòng lặp request → rò rỉ meter, heap tăng dần.
+- Tag {{path}} chứa ID thật → cardinality nổ (cùng gốc rễ với rò rỉ).
+- {{gauge}}/{{FunctionCounter}} giữ tham chiếu tới object; nếu object bị thu hồi thì giá trị đọc về 0 hoặc lỗi tuỳ bản Micrometer.
+- Dùng {{SimpleRegistry}} trong test mà không đóng → test phình theo số lần chạy.
+
+### Ví dụ đời thực
+Một service dùng chung tạo {{registry.counter("acme.api.calls", "path", uri)}} ngay trong controller. Sau 3 ngày, số meter trong registry tăng từ ~200 lên 1,2 triệu, heap từ 2GB lên 6GB, {{prometheus_tsdb_head_series}} từ 20k lên 1,5 triệu, Grafana timeout và Prometheus OOM hai lần. Điều tra: mỗi URI (kèm ID) tạo một meter mới, không bao giờ được xoá. Xử lý: chuyển sang các {{Counter}} cố định theo {{channel}}/{{outcome}} tạo lúc khởi tạo, chuyển path/ID sang span attribute của trace, thêm test CI khẳng định {{registry.getMeters().size()}} dưới ngưỡng. Kết quả: meter về ~210, heap 2,1GB, head series 18k, Prometheus ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+"MeterRegistry giữ mọi meter lại vĩnh viễn trong một Map theo Meter.Id, nên tạo meter mới mỗi request với tag thay đổi như path hay userId là rò rỉ: Map phình, heap tăng, và mỗi tổ hợp tag là một time series làm Prometheus OOM. Tôi viết lại bằng cách tạo Counter và Timer một lần lúc khởi tạo bean với tag cố định, chỉ gọi increment; còn giá trị thay đổi liên tục như queue size thì dùng gauge hoặc TimeGauge đo qua hàm, không giữ state. Nếu buộc phải theo tag động thì tôi giới hạn nó hữu hạn như status và cache meter theo Map có chặn trên. Tôi cũng thêm test khẳng định số meter trong registry dưới ngưỡng để chặn PR tạo meter trong vòng lặp. Nhờ vậy bộ nhớ ổn định và cardinality không nổ."
+
+> Senior tip: quy tắc dễ nhớ: meter là tài nguyên dài hạn, tạo một lần rồi tái dùng; giá trị thay đổi thì để gauge đọc qua hàm. Nếu một tag tăng theo số request thì nó thuộc trace, không thuộc metric — và tạo meter theo tag đó chính là rò rỉ.
+
+`,
+  follow: [
+    'Gauge giữ tham chiếu tới object bằng cách nào, và object bị thu hồi thì Micrometer xử lý ra sao?',
+    'Cache meter theo Map key hữu hạn khác gì so với để Micrometer tự quản lý, khi nào nên cache?',
+    'Làm sao viết test khẳng định một service không tạo meter mới sau N request?'
+  ],
+  tags: ['Micrometer', 'meter leak', 'MeterRegistry', 'gauge', 'TimeGauge', 'FunctionCounter', 'cardinality']
+},
+{
+  id: 'spring-115',
+  topic: 'spring',
+  level: 'lead',
+  q: '(Lead) Bạn viết một starter nội bộ dùng cho 20 service: vài service là Spring MVC (servlet), vài service là WebFlux (reactive), vài service non-web (batch/job). Bạn thiết kế auto-configuration thế nào để mỗi loại chỉ nạp đúng phần của nó ({{@ConditionalOnWebApplication}}, {{@ConditionalOnClass}}, tách {{@Configuration}} lồng nhau) và cho phép tắt hẳn bằng {{spring.autoconfigure.exclude}}? Bẫy {{NoClassDefFoundError}} ở đây là gì?',
+  a: `**Tóm tắt:** Một starter phục vụ nhiều kiểu app phải chia auto-config thành các phần **có điều kiện theo loại ứng dụng và theo classpath**: {{@ConditionalOnWebApplication(type = SERVLET)}} chỉ nạp phần servlet, {{type = REACTIVE}} chỉ nạp phần WebFlux, {{type = NONE}} cho app non-web; {{@ConditionalOnClass}} để phần nào cần thư viện vắng mặt thì bỏ qua. Mỗi phần là một {{@Configuration}} lồng nhau để điều kiện độc lập. Cho phép opt-out bằng {{spring.autoconfigure.exclude}} (liệt kê tên class auto-config). Bẫy: đặt {{@ConditionalOnClass}} ở method với class literal của thư viện vắng mặt → {{NoClassDefFoundError}} khi nạp config; phải đặt ở class level hoặc dùng tên class dạng chuỗi.
+
+### Vì sao phải chia theo loại app
+- App servlet (Tomcat) không có class của WebFlux (Netty, {{WebClient}}) và ngược lại; nạp bean servlet vào app reactive sẽ lỗi.
+- App non-web (batch/job) không có servlet container → bean web là vô nghĩa và có thể làm hỏng khởi động.
+- Chia nhỏ còn giúp mỗi phần **đọc được trong condition report** một cách độc lập, dễ biết vì sao bị bỏ.
+
+### Cấu trúc starter: điều kiện theo loại web
+~~~java
+@AutoConfiguration
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+class ServletWebAutoConfig {
+    @Bean @ConditionalOnMissingBean
+    ServletSupport servletSupport() { return new ServletSupport(); }
+}
+
+@AutoConfiguration
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.REACTIVE)
+class ReactiveWebAutoConfig { /* bean cho WebFlux */ }
+
+@AutoConfiguration
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.NONE)
+class NonWebAutoConfig { /* bean cho batch/job */ }
+~~~
+
+### Điều kiện theo classpath cho phần optional
+~~~java
+// Dat len CLASS LEVEL: Boot doc annotation bang ASM, khong nap class
+@AutoConfiguration
+@ConditionalOnClass(name = "org.springframework.web.servlet.DispatcherServlet")
+class ServletOptionalPart { /* ... */ }
+~~~
+Dùng {{name = "..."}} (chuỗi) hoặc đặt ở class level để tránh nạp class khi vắng mặt.
+
+### Opt-out bằng spring.autoconfigure.exclude
+~~~yaml
+spring:
+  autoconfigure:
+    exclude:
+      - com.acme.starter.ServletWebAutoConfig
+~~~
+Boot bỏ qua đúng class đó; report ghi rõ đã loại. Dùng khi một service cố tình không muốn bean mặc định.
+
+### Bảng loại app → phần nạp
+| Loại app | Điều kiện | Phần nạp |
+|---|---|---|
+| MVC servlet | {{@ConditionalOnWebApplication(SERVLET)}} | servlet |
+| WebFlux reactive | {{REACTIVE}} | reactive |
+| Batch/non-web | {{NONE}} | non-web |
+| Có/không thư viện | {{@ConditionalOnClass}} | optional |
+
+### Pitfall production
+- Gộp cả servlet + reactive trong một auto-config → service reactive nạp bean servlet, lỗi {{NoClassDefFoundError}} hoặc sai hành vi.
+- {{@ConditionalOnClass}} đặt ở method với class literal → nạp class khi vắng mặt → lỗi.
+- {{exclude}} sai tên class → tưởng đã tắt nhưng bean vẫn nạp.
+- Thiếu {{@ConditionalOnMissingBean}} → đè bean của service.
+
+### Ví dụ đời thực
+Starter {{acme-common}} có một auto-config gộp bean servlet và bean reactive. 6 trong 20 service là WebFlux; sau khi nâng starter, 6 service này không boot được, log dừng ở {{NoClassDefFoundError: org/springframework/web/servlet/...}} vì classpath reactive không có servlet. Điều tra bằng {{--debug}}: auto-config {{CommonWebAutoConfiguration}} được nạp ở cả app reactive. Xử lý: tách thành ba auto-config theo {{@ConditionalOnWebApplication}}, phần optional dùng {{@ConditionalOnClass}} ở class level, thêm {{spring.autoconfigure.exclude}} cho service batch, và viết {{ApplicationContextRunner}} cho từng loại. Kết quả: cả 20 service boot đúng phần của mình, deploy không còn bị chặn.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không viết một auto-config gộp cho mọi loại app, mà chia thành các phần có điều kiện. Phần servlet dùng ConditionalOnWebApplication type SERVLET, phần reactive dùng REACTIVE, phần batch dùng NONE, còn phần cần thư viện optional thì dùng ConditionalOnClass đặt ở class level hoặc bằng tên class dạng chuỗi để tránh NoClassDefFoundError khi thư viện vắng mặt. Mỗi phần là một Configuration lồng nhau để điều kiện độc lập và đọc được trong condition report. Tôi cho phép service tắt hẳn bằng spring.autoconfigure.exclude liệt kê tên class, và luôn có ConditionalOnMissingBean để không đè bean của service. Tôi kiểm thử bằng ApplicationContextRunner cho từng loại app: servlet, reactive, non-web và thiếu thư viện. Nhờ vậy một starter dùng chung 20 service không kéo bean không phù hợp vào app reactive hay batch."
+
+> Senior tip: một starter đa loại app là ba sản phẩm trong một jar. Chia theo ConditionalOnWebApplication và ConditionalOnClass ngay từ đầu, đặt điều kiện classpath ở class level, và có ba test ApplicationContextRunner (servlet, reactive, non-web). Gộp chung là hẹn ngày nổ ở service reactive của người khác.
+
+`,
+  follow: [
+    'Vì sao @ConditionalOnClass ở class level an toàn còn ở method với class literal lại có thể nạp class?',
+    'spring.autoconfigure.exclude khác @ConditionalOnProperty(name=..., matchIfMissing=false) ở điểm nào khi muốn tắt một phần starter?',
+    'Làm sao test một starter đa loại app bằng ApplicationContextRunner mà không dựng cả ứng dụng?'
+  ],
+  tags: ['Spring Boot', 'auto-configuration', 'starter', 'ConditionalOnWebApplication', 'ConditionalOnClass', 'spring.autoconfigure.exclude', 'WebFlux']
+},
+{
+  id: 'spring-116',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Bạn phát hành một starter nội bộ dùng chung cho 20 service (MVC, WebFlux, batch). Khi nâng cấp starter, một service batch không start vì kéo bean WebFlux, một service MVC báo version conflict của thư viện HTTP client, và CI test starter không phát hiện. Bạn thiết kế quy trình release, versioning, test matrix và migration từ spring.factories sang META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports (Boot 3) như thế nào để tránh các sự cố này?',
+  a: `**Tóm tắt:** Một starter dùng chung nhiều loại app và nhiều team phải coi như một sản phẩm có lifecycle riêng: versioning semantic, test matrix đa chiều (loại app × phiên bản Boot × phiên bản Java), publish multi-module để tách phần bắt buộc và phần optional, và migration Boot 3 dùng AutoConfiguration.imports thay vì spring.factories. Quy tắc vàng: **không bao giờ** gộp dependency xung đột vào một module, và **luôn** test matrix đầy đủ trước khi release.
+### Phân tách module theo độ phụ thuộc
+Thay vì một jar chứa tất cả, chia thành ba module Maven/Gradle:
+- **starter-core**: chỉ chứa auto-config không phụ thuộc web (metrics, tracing, config chung). Không kéo spring-web, spring-webflux, spring-boot-starter-web.
+- **starter-servlet**: phụ thuộc starter-core + spring-boot-starter-web. Chỉ auto-config cho MVC (filter, interceptor, MVC config).
+- **starter-reactive**: phụ thuộc starter-core + spring-boot-starter-webflux. Chỉ auto-config cho WebFlux (WebFilter, RouterFunction).
+- **starter-batch**: phụ thuộc starter-core + spring-boot-starter-batch.
+Service MVC chỉ depend starter-servlet, service WebFlux chỉ depend starter-reactive, service batch chỉ depend starter-batch. Không service nào phải exclude bean thủ công.
+### Migration Boot 3: AutoConfiguration.imports
+Boot 2 dùng spring.factories (key org.springframework.boot.autoconfigure.EnableAutoConfiguration). Boot 3 dùng file META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports, mỗi dòng là tên class auto-config. Lợi ích: nạp nhanh hơn (không parse properties), hỗ trợ import order rõ ràng.
+~~~text
+# META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
+com.acme.starter.core.MetricsAutoConfig
+com.acme.starter.core.TracingAutoConfig
+com.acme.starter.servlet.ServletWebAutoConfig
+com.acme.starter.reactive.ReactiveWebAutoConfig
+com.acme.starter.batch.BatchAutoConfig
+~~~
+Trong build.gradle.kts, dùng task {{generateAutoConfigurationImports}} (plugin spring-boot 3.2+) để sinh file tự động từ các class có @AutoConfiguration. Không viết tay file imports.
+### Test matrix bắt buộc (ApplicationContextRunner)
+Mỗi PR phải pass matrix sau trên CI:
+| Loại app | Boot version | Java | Test |
+|---|---|---|---|
+| MVC (servlet) | 3.2, 3.3 | 17, 21 | Context load, bean đúng, không có bean reactive |
+| WebFlux | 3.2, 3.3 | 17, 21 | Context load, không có bean servlet |
+| Batch/non-web | 3.2, 3.3 | 17, 21 | Context load, không có bean web |
+| Thiếu thư viện optional | 3.3 | 21 | ConditionalOnClass bỏ qua phần optional |
+| Property opt-out | 3.3 | 21 | spring.autoconfigure.exclude tắt từng phần |
+~~~java
+@Test
+void servletAppLoadsOnlyServletBeans() {
+    new ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(ServletWebAutoConfig.class))
+        .withPropertyValues("spring.main.web-application-type=servlet")
+        .run(ctx -> {
+            assertThat(ctx).hasSingleBean(ServletSupport.class);
+            assertThat(ctx).doesNotHaveBean(ReactiveSupport.class);
+        });
+}
+~~~
+### Quản lý version conflict thư viện truyền nhiễm
+Vấn đề: starter-core kéo library HTTP client v4, service A muốn v5. Giải pháp:
+1. **BOM (Bill of Materials)**: starter xuất bản bom {{com.acme:starter-bom:1.2.0}} định nghĩa version của mọi dependency truyền nhiễm. Service import BOM và **không** khai báo version trong dependency.
+2. **Dependency alignment**: dùng {{dependencyConstraints}} (Gradle) hoặc {{dependencyManagement}} (Maven) trong starter để ép version nhất quán.
+3. **Optional dependency**: thư viện ít dùng (Kafka, Redis) đánh {{optional = true}} trong starter, service tự thêm khi cần.
+4. **Enforcer rule**: CI chạy {{dependencyConvergence}} (Maven) hoặc {{ResolutionStrategy.failOnVersionConflict()}} (Gradle) để fail sớm.
+### Quy trình release
+1. Branch {{release/x.y}} → chạy full matrix trên 3 loại app × 2 Boot × 2 Java = 12 job.
+2. Tag {{v1.2.0}} → publish đến registry nội bộ (kèm BOM, sources, javadoc).
+3. Changelog ghi rõ: breaking change, dependency upgrade, migration guide (nếu có).
+4. Service cập nhật version starter theo SemVer: patch = fix bug, minor = thêm feature tương thích, major = breaking change (xóa auto-config, đổi tên bean).
+### Pitfall production
+- **Quên test batch**: starter chỉ test MVC → batch kéo bean servlet → NoClassDefFoundError lúc start.
+- **Gộp dependency optional vào core**: service không dùng Kafka vẫn kéo kafka-clients → bloat classpath, conflict version.
+- **Không publish BOM**: service tự chọn version → diamond dependency conflict.
+- **Migration spring.factories sang imports không chạy generate task** → file imports rỗng → auto-config không nạp.
+### Ví dụ đời thực
+Công ty 20 service, starter {{platform-common}} version 2.1.0 kéo {{netty-transport-native-epoll}} 4.1.90. Service WebFlux nâng cấp lên Boot 3.2 (Netty 4.1.100) báo {{NoSuchMethodError}} ở {{EpollEventLoop}}. Nguyên nhân: starter-core không optional Netty native, service WebFlux có Netty 4.1.100 từ Boot, starter ép 4.1.90 → conflict. Khắc phục: (1) Netty native chuyển sang optional trong starter-core, service WebFlux tự thêm; (2) xuất bản BOM {{platform-bom:2.2.0}} định nghĩa Netty 4.1.100; (3) CI thêm enforcer rule. Kết quả: 20 service align version Netty, không còn conflict, build time giảm 15% nhờ bỏ dependency không cần.
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia starter thành multi-module: core không phụ thuộc web, servlet, reactive, batch mỗi cái một module. Service chỉ depend module phù hợp nên không cần exclude bean. Boot 3 dùng AutoConfiguration.imports thay spring.factories, tôi dùng plugin generate task để sinh file. Release bắt buộc pass test matrix 12 tổ hợp (3 loại app × 2 Boot × 2 Java) bằng ApplicationContextRunner, kiểm tra bean đúng loại và không rò rỉ bean loại khác. Quản lý version conflict bằng BOM và enforcer rule, optional dependency cho thư viện ít dùng. Pitfall lớn nhất là quên test loại app không chính (batch) và gộp dependency optional vào core. Tôi từng gặp Netty conflict vì starter ép version cũ; sửa bằng cách tách optional, xuất BOM, và enforcer rule trên CI."
+> Senior tip: starter không phải "jar tiện ích", là sản phẩm có contract. Multi-module + BOM + test matrix + enforcer = 4 chân bàn, thiếu một chân là ngã. Luôn hỏi: "service nào không dùng tính năng này, nó có bị kéo dependency không?"
+`,
+  follow: [
+    'Tại sao Boot 3 ưu tiên AutoConfiguration.imports thay vì spring.factories?',
+    'Làm sao test ConditionalOnClass cho thư viện optional mà không cần cài thư viện đó trong CI?',
+    'Khi nào nên dùng optional dependency thay vì module riêng?'
+  ],
+  tags: ['Spring Boot', 'starter', 'multi-module', 'AutoConfiguration.imports', 'BOM', 'ApplicationContextRunner', 'dependency conflict', 'versioning']
+},
+{
+  id: 'spring-117',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Bạn dùng @ConfigurationProperties bind cấu hình phức tạp: nested object, List<Map<String, Duration>>, sealed interface cho đa hình cấu hình, và validation chéo (cross-field: nếu auth.type=OAUTH2 thì clientId+clientSecret bắt buộc, nếu type=JWT thì publicKey bắt buộc). Cách triển khai fail-fast lúc startup, test ApplicationContextRunner, và xử lý relaxed binding cho key Map chứa ký tự đặc biệt như thế nào?',
+  a: `**Tóm tắt:** @ConfigurationProperties kết hợp record immutable, @Validated, JSR-380 annotation, custom validator class-level (@AssertTrue) và sealed interface cho đa hình. Fail-fast đạt được nhờ validation chạy trong ConfigurationPropertiesBindingPostProcessor lúc context refresh. Relaxed binding tự map kebab-case/snake_case/UPPER_CASE sang camelCase, nhưng key Map chứa dấu chấm/gạch ngang cần @ConstructorBinding với tên parameter khớp sau khi relaxed.
+### Cấu trúc record bất biến + sealed interface
+~~~java
+@ConfigurationProperties(prefix = "app.auth")
+@Validated
+public sealed interface AuthConfig permits OAuth2Config, JwtConfig {
+    AuthType type();
+    record OAuth2Config(
+        @NotNull AuthType type,
+        @NotBlank String clientId,
+        @NotBlank String clientSecret,
+        @Valid @NotNull TokenEndpointConfig tokenEndpoint
+    ) implements AuthConfig {}
+    record JwtConfig(
+        @NotNull AuthType type,
+        @NotBlank String publicKey,
+        @DurationUnit(ChronoUnit.SECONDS) @Min(60) long tokenTtl
+    ) implements AuthConfig {
+        @AssertTrue(message = "publicKey bắt buộc khi type=JWT")
+        boolean isJwtComplete() {
+            return type != AuthType.JWT || (publicKey != null && !publicKey.isBlank());
+        }
+    }
+    enum AuthType { OAUTH2, JWT }
+    record TokenEndpointConfig(@NotBlank String url, @Min(1) int timeout) {}
+}
+~~~
+Sealed interface cho phép exhausted pattern matching trong code xử lý, và binder tự chọn record con dựa trên field {{type}} (cần custom binder hoặc property {{type}} phân biệt).
+### Validation chéo bằng @AssertTrue (class-level)
+Annotation trên field chỉ validate từng field riêng. Ràng buộc "nếu type=OAUTH2 thì clientId bắt buộc" dùng @AssertTrue trên method không tham số:
+~~~java
+@ConfigurationProperties(prefix = "app.auth")
+@Validated
+record OAuth2Config(
+    @NotNull AuthType type,
+    String clientId,
+    String clientSecret,
+    @Valid TokenEndpointConfig tokenEndpoint
+) implements AuthConfig {
+    @AssertTrue(message = "clientId và clientSecret bắt buộc khi type=OAUTH2")
+    boolean isOAuth2Complete() {
+        return type != AuthType.OAUTH2 || (clientId != null && !clientId.isBlank()
+            && clientSecret != null && !clientSecret.isBlank());
+    }
+}
+~~~
+Khi bind xong, Bean Validation gọi các method @AssertTrue; sai thì context fail với banner {{Binding to target ... failed}} kèm message và property path.
+### List<Map<String, Duration>> và relaxed binding key Map
+~~~java
+@ConfigurationProperties(prefix = "app.retry")
+@Validated
+record RetryConfig(
+    @NotNull @Size(min = 1) List<@Valid Map<String, @Min(1) @DurationUnit(ChronoUnit.MILLIS) Long>> policies
+) {}
+~~~
+YAML:
+~~~yaml
+app:
+  retry:
+    policies:
+      - default: 3000
+        critical: 5000
+      - low-priority: 1000
+~~~
+Relaxed binding: key {{low-priority}} trong YAML map sang {{lowPriority}} trong Java Map. Nếu key chứa dấu chấm ({{http.timeout}}), YAML viết {{http.timeout: 2000}} (key có dấu chấm), binder giữ nguyên key {{http.timeout}} trong Map — không biến thành {{httpTimeout}}. Để binder hiểu, dùng tên parameter constructor khớp key YAML sau relaxed (thường là camelCase).
+### @DefaultValue cho constructor binding
+~~~java
+record PoolConfig(
+    @DefaultValue("10") @Min(1) int maxSize,
+    @DefaultValue("PT30S") @DurationUnit(ChronoUnit.SECONDS) @Min(1) Duration idleTimeout
+) {}
+~~~
+Thiếu property → dùng default; thiếu mà không có @DefaultValue → fail startup.
+### Test ApplicationContextRunner (fail-fast + valid)
+~~~java
+@Test
+void validOAuth2ConfigStarts() {
+    new ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(AuthAutoConfig.class))
+        .withPropertyValues(
+            "app.auth.type=OAUTH2",
+            "app.auth.client-id=my-client",
+            "app.auth.client-secret=secret",
+            "app.auth.token-endpoint.url=https://auth/token",
+            "app.auth.token-endpoint.timeout=5"
+        )
+        .run(ctx -> assertThat(ctx).hasSingleBean(AuthConfig.class));
+}
+@Test
+void missingClientIdFailsFast() {
+    new ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(AuthAutoConfig.class))
+        .withPropertyValues("app.auth.type=OAUTH2", "app.auth.client-secret=secret")
+        .run(ctx -> assertThat(ctx).getStartupFailure()
+            .isInstanceOf(BindValidationException.class)
+            .hasMessageContaining("clientId và clientSecret bắt buộc"));
+}
+~~~
+### Pitfall production
+- **Quên @Validated trên record/interface**: validation không chạy, config sai lọt runtime.
+- **Sealed interface không có binder tùy chỉnh**: Boot 3.2+ hỗ trợ polymorphic bind qua {{type}} field nếu dùng {{@JsonTypeInfo}} hoặc custom {{ConfigurationPropertiesBinder}}. Không có binder thì binder không biết chọn record con nào.
+- **Duration không có @DurationUnit**: số trần hiểu là mili giây → 30 thành 30ms thay vì 30s.
+- **Map key chứa ký tự đặc biệt**: {{http.timeout}} trong YAML bind thành key {{http.timeout}} (giữ nguyên), không thành {{httpTimeout}}. Code dùng {{map.get("httpTimeout")}} sẽ null.
+- **List rỗng với @Size(min=1)**: binder tạo list rỗng thay vì null, validation @Size pass nhưng logic nghiệp vụ sai. Cần @NotNull + @Size.
+### Ví dụ đời thực
+Hệ thống 15 service dùng starter {{security-config}} version 3.0. Cấu hình OAuth2: {{app.auth.type=OAUTH2}}, {{client-id}}, {{client-secret}}, {{token-endpoint.url}}. Một service staging deploy thiếu {{client-secret}} (biến môi trường bị xoá khi rotate secret). App start thành công (quên @Validated), runtime gọi token endpoint báo 401, mất 40 phút điều tra. Sửa: thêm @Validated + @AssertTrue cross-field, CI bắt test fail-fast. Lần sau thiếu secret → app không start, log {{Binding to target ... failed: clientId và clientSecret bắt buộc khi type=OAUTH2}}, dev sửa trong 2 phút. Thêm test ApplicationContextRunner cho 4 trường hợp: OAuth2 hợp lệ, JWT hợp lệ, thiếu clientId, thiếu publicKey.
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng record sealed interface cho đa hình cấu hình, @Validated kết hợp JSR-380 annotation trên field. Ràng buộc chéo (cross-field) không biểu diễn được bằng annotation field, nên tôi dùng @AssertTrue trên method boolean — Bean Validation gọi lúc bind xong, sai thì context fail lúc startup với banner Binding to target ... failed chỉ rõ message. Duration luôn kèm @DurationUnit để tránh nhầm mili giây/giây. List<Map<String, Duration>> bind được nhờ relaxed binding: key YAML {{low-priority}} thành {{lowPriority}} trong Map Java, nhưng key có dấu chấm giữ nguyên. Tôi test bằng ApplicationContextRunner: cấu hình hợp lệ → context start; thiếu bắt buộc → fail với exception chứa message validation. Pitfall hay gặp: quên @Validated, sealed interface thiếu binder tùy chỉnh, Duration không có unit. Tôi từng gặp service staging thiếu client-secret mà app vẫn start vì quên @Validated; thêm validation và test CI, lần sau thiếu secret app fail ngay lúc khởi động."
+> Senior tip: hãy coi @ConfigurationProperties như API contract: có schema (record sealed), có validation (field + @AssertTrue cross-field), có test (ApplicationContextRunner matrix). Config sai không được phép lọt lên production — banner lúc start phải chỉ đúng property để người trực sửa trong một phút.
+`,
+  follow: [
+    'Sealed interface @ConfigurationProperties cần custom binder như thế nào khi Boot không tự nhận diện type field?',
+    '@AssertTrue khác @Valid trên nested object ở điểm nào khi validate cross-field?',
+    'Làm sao bind Map với key chứa dấu chấm (http.timeout) vào field camelCase (httpTimeout) mà không mất key?'
+  ],
+  tags: ['@ConfigurationProperties', 'validation', 'sealed interface', 'AssertTrue', 'cross-field', 'fail-fast', 'Duration', 'relaxed binding', 'ApplicationContextRunner']
+},
+{
+  id: 'spring-118',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Bạn là architect của platform observability cho 20 service Spring Boot 3. Thiết kế chuẩn đặt tên metric (namespace, đơn vị, hậu tố _total), bucket histogram cho SLO p99 < 500ms / p99.9 < 2s, exemplar liên kết trace, và MeterFilter tập trung chặn high-cardinality tag (userId, requestId, orderId) nhưng cho phép low-cardinality (region, channel, outcome). Làm sao enforce chuẩn này qua starter dùng chung, CI gate, và review tự động?',
+  a: `**Tóm tắt:** Chuẩn metric là hợp đồng giữa code và hệ thống quan sát. Tên metric: namespace chấm (http.server.requests, acme.order.processing), timer đơn vị giây (Micrometer tự đổi), counter tự thêm _total. Tag chỉ low-cardinality (tập hữu hạn). Histogram bucket tùy SLO: p99 < 500ms cần bucket mịn quanh 500ms; p99.9 < 2s cần bucket log-scale đến 2s. Exemplar bật histogram + Micrometer Tracing bridge. Enforce tập trung: starter cung cấp MeterFilter bean (ignoreTags, maximumAllowableTags, denyNameStartsWith), CI chạy test khẳng định metric quan trọng không có tag cấm, PR check tự động so sánh prometheus_tsdb_head_series trước/sau merge.
+### Quy ước đặt tên (Micrometer + Prometheus)
+| Yếu tố | Quy tắc | Ví dụ |
+|---|---|---|
+| Namespace | chấm, lowercase, domain.entity.action | acme.order.processing, http.server.requests |
+| Timer | đơn vị cơ sở giây, KHÔNG nhúng đơn vị vào tên | acme.order.processing (không phải processing_ms) |
+| Counter | Micrometer tự thêm _total khi export Prometheus | acme.order.created_total |
+| Tag/label | snake_case, tập giá trị hữu hạn (< 50 giá trị) | region=us-east, channel=web, outcome=success |
+| Tag cấm | high-cardinality: userId, requestId, orderId, sessionId, traceId | — |
+### Histogram bucket cho SLO
+Mặc định Micrometer bucket mịn tuyến tính (0.005s, 0.01s...), không phù hợp SLO p99.9. Tùy chỉnh qua MeterFilter hoặc config:
+~~~yaml
+management:
+  metrics:
+    distribution:
+      percentiles-histogram: true
+      slo:
+        acme.order.processing: 50ms,100ms,200ms,500ms,1s,2s,5s,10s
+        http.server.requests: 10ms,25ms,50ms,100ms,250ms,500ms,1s,2s,5s
+~~~
+Bucket log-scale (mỗi bucket gấp đôi) phù hợp latency tail. Bucket mịn quanh ngưỡng SLO (500ms, 1s, 2s) giúp ước lượng p99/p99.9 chính xác mà không cần quá nhiều bucket. Prometheus tính quantile từ histogram bucket (cumulative) nên bucket mịn quanh ngưỡng quan trọng.
+### Exemplar: nối metric → trace
+1. Thêm dependency {{micrometer-registry-prometheus}} + {{micrometer-tracing-bridge-otel}} (hoặc Brave).
+2. Bật histogram: {{management.metrics.distribution.percentiles-histogram=true}} (hoặc per-meter qua SLO config).
+3. Sampling: {{management.tracing.sampling.probability=0.1}} (10%), {{always-sample}} cho error/slow request.
+4. Khi stop observation, Micrometer gắn {{traceId}} của request đó vào bucket histogram tương ứng (exemplar). Prometheus scrape exemplar khi {{exemplar_storage}} bật. Grafana: bấm điểm p99 → mở trace Tempo/Jaeger.
+### MeterFilter tập trung (trong starter core)
+~~~java
+@Configuration
+class ObservabilityMeterFilterConfig {
+    @Bean
+    MeterFilter platformMeterFilter() {
+        return MeterFilter
+            .ignoreTags("userId", "requestId", "orderId", "sessionId", "traceId", "spanId")
+            .and(MeterFilter.maximumAllowableTags("region", 10, "channel", 20, "outcome", 5))
+            .and(MeterFilter.denyNameStartsWith("jvm.", "system.", "process.", "tomcat.", "reactor."))
+            .and(MeterFilter.commonTags("service", "\${spring.application.name}", "env", "\${DEPLOY_ENV:local}"));
+    }
+}
+~~~
+- {{ignoreTags}}: vứt tag nguy hiểm ở phía app → giảm heap registry, khác {{labeldrop}} chỉ chặn lúc ingest.
+- {{maximumAllowableTags}}: vượt trần → ngừng nhận giá trị mới cho tag đó (hành vi chi tiết tùy bản Micrometer).
+- {{denyNameStartsWith}}: chặn metric rác của thư viện (jvm, tomcat, reactor) trừ khi cần.
+- {{commonTags}}: gắn service, env cho mọi metric.
+### CI gate: test khẳng định chuẩn
+~~~java
+@Test
+void criticalMetricsHaveNoForbiddenTags() {
+    var registry = new SimpleMeterRegistry();
+    registry.config().meterFilter(platformMeterFilter());
+    // giả lập instrument code
+    Timer.builder("acme.order.processing").tag("userId", "123").register(registry); // bị ignore
+    Timer.builder("acme.order.processing").tag("region", "us-east").register(registry); // giữ
+    // assert: không có tag userId trong registry
+    assertThat(registry.get("acme.order.processing").timer().measure())
+        .noneMatch(m -> m.getStatistic().toString().contains("userId"));
+}
+~~~
+CI chạy test này cho mọi module. Thêm job {{prometheus-cardinality-check}}: scrape {{/actuator/prometheus}} từ test container, parse metric, fail nếu {{prometheus_tsdb_head_series}} tăng > 10% so với baseline hoặc có tag cấm.
+### PR check tự động (GitHub Actions / GitLab CI)
+1. Build service, chạy test container, expose {{/actuator/prometheus}}.
+2. Scrape metric, so sánh với baseline (artifact từ main branch).
+3. Comment PR: {{Metric cardinality: +2.3% (OK)}} hoặc {{⚠️ +47% — tag mới: userId, requestId. Review instrument code.}}
+4. Fail PR nếu cardinality tăng > 15% hoặc có forbidden tag.
+### Pitfall production
+- **Tự thêm _total vào tên counter** → Prometheus thấy {{acme.order.created_total_total}}.
+- **Timer ghi mili giây vào tên** ({{processing_ms}}) → Prometheus hiểu giá trị đã là giây, dashboard sai 1000 lần.
+- **Histogram không bật** → không có exemplar, không tính được p99 chính xác, không liên kết trace.
+- **MeterFilter không đăng ký sớm** (trước khi meter tạo) → metric đầu tiên lọt tag cấm. Đặt filter trong {{@AutoConfiguration}} với {{@AutoConfigureBefore(MetricsAutoConfiguration.class)}}.
+- **commonTags ghi đè tag do code đặt** → code đặt {{tag("region", "us-west")}}, commonTags {{region=us-east}} → vùng nhầm. Ưu tiên tag code, commonTags chỉ điền khi thiếu.
+### Ví dụ đời thực
+Platform 20 service, mỗi service ~50 custom metric. Trước không có chuẩn: team A đặt {{orderProcessingTimeMs}}, team B đặt {{order_processing_seconds}}, team C đặt {{acme.order.processing}} có tag {{userId}}. Prometheus TSDB series từ 12k lên 2.4M (do userId), ingest cost tăng 200x, query p99 timeout. Architect ban hành chuẩn: starter {{observability-core}} cung cấp MeterFilter, CI gate cardinality, PR check comment. Migration 3 sprint: sprint 1 thêm filter + commonTags, sprint 2 sửa tên metric + bucket SLO, sprint 3 bật exemplar + PR check. Kết quả: series từ 2.4M xuống 18k, ingest cost giảm 99%, p99 query < 1s. Incident "thanh toán chậm" từ 45 phút điều tra (grep log 5 service) xuống 5 phút (trace từ exemplar p99).
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi tên metric và tag là hợp đồng quan sát. Tên dùng namespace chấm (acme.order.processing), timer đơn vị giây để Micrometer tự xử lý, counter để Micrometer tự thêm _total. Tag chỉ low-cardinality (region, channel, outcome), high-cardinality (userId, orderId) chuyển sang span attribute hoặc exemplar. Histogram bucket tùy SLO: mịn quanh ngưỡng (500ms, 1s, 2s) và log-scale cho tail. Exemplar bật histogram + Micrometer Tracing bridge, từ p99 Grafana bấm sang trace. Enforce bằng MeterFilter trong starter core: ignoreTags vứt tag cấm, maximumAllowableTags giới hạn giá trị, denyNameStartsWith chặn metric rác, commonTags gắn service/env. CI có test khẳng định metric không có tag cấm, và PR check so sánh cardinality với baseline — tăng > 15% hoặc có forbidden tag thì fail. Tôi từng giảm series từ 2.4M xuống 18k nhờ chuẩn này, ingest cost giảm 99%, MTTR từ 45 phút xuống 5 phút."
+> Senior tip: metric cardinality là chi phí ẩn — mỗi tag giá trị mới là một time series Prometheus phải giữ vĩnh viễn. Hãy enforce ở compile-time (MeterFilter) và CI gate, không chờ ingest mới phát hiện. Histogram bucket không phải mặc định — hãy thiết kế bucket quanh ngưỡng SLO của bạn.
+`,
+  follow: [
+    'Histogram bucket tuyến tính (linear) và log-scale (logarithmic) khác nhau thế nào khi ước lượng p99.9?',
+    'MeterFilter.ignoreTags chạy ở phía app, labeldrop chạy ở phía Prometheus — ưu nhược điểm mỗi cái?',
+    'Làm sao thiết kế bucket histogram cho SLO p50 < 100ms, p99 < 500ms, p99.9 < 2s cùng một meter?'
+  ],
+  tags: ['Micrometer', 'metric naming', 'histogram', 'bucket', 'SLO', 'exemplar', 'MeterFilter', 'cardinality', 'observability', 'Prometheus']
+},
+{
+  id: 'spring-119',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Viết auto-config cho thư viện nội bộ: {{@ConditionalOnMissingBean}} không ghi đè bean của user, thứ tự khởi tạo {{@AutoConfigureBefore}}/{{@AutoConfigureAfter}}/{{@AutoConfigureOrder}}, và làm sao debug khi bean không được tạo hoặc bị tạo trùng?',
+  a: `**Tóm tắt:** Auto-configuration là cơ chế Spring Boot đăng ký bean khi các điều kiện thỏa mãn. Khi viết auto-config cho thư viện nội bộ dùng chung 20 service, quy tắc vàng là **không ghi đè bean của user** ({{@ConditionalOnMissingBean}}), **xếp thứ tự đúng so với starter khác** ({{@AutoConfigureBefore}}/{{@AutoConfigureAfter}}/{{@AutoConfigureOrder}}), và biết **debug bean không tạo** bằng cờ {{--debug}} và endpoint {{/actuator/conditions}}.
+
+### Auto-config đăng ký thế nào (Boot 3)
+Mỗi auto-config là class đánh dấu {{@AutoConfiguration}}. Danh sách class được ghi vào file {{META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}}, mỗi dòng một tên class đầy đủ. Boot 3 dùng file này thay cho {{spring.factories}} của Boot 2, nạp nhanh hơn và không phải parse properties.
+
+### Điều kiện thường dùng
+| Annotation | Ý nghĩa |
+|---|---|
+| {{@ConditionalOnMissingBean}} | Chỉ đăng ký nếu chưa có bean cùng kiểu (không ghi đè user) |
+| {{@ConditionalOnClass}} | Chỉ đăng ký nếu class có trong classpath (đọc bằng ASM, không nạp class) |
+| {{@ConditionalOnProperty}} | Bật/tắt theo property, {{matchIfMissing = true}} để có default |
+| {{@ConditionalOnBean}} | Chỉ đăng ký nếu đã có bean khác (phụ thuộc thứ tự) |
+
+### Rủi ro của {{@ConditionalOnMissingBean}}
+Điều kiện được đánh giá **là lúc auto-config được xử lý**, và chỉ nhìn thấy các bean **đã đăng ký** vào container tại thời điểm đó. Nếu bean của user (do {{@Configuration}} của chính service định nghĩa) vẫn chưa được đăng ký thì auto-config vẫn thấy "chưa có bean" → tự tạo bean riêng → hai bean cùng kiểu → {{NoUniqueBeanDefinitionException}} lúc start, hoặc transaction ghi vào pool A còn đọc từ pool B.
+
+Ví dụ: starter nội bộ định nghĩa {{@Bean DataSource}} dưới {{@ConditionalOnMissingBean(DataSource.class)}}. Một service tự định nghĩa {{DataSource}} read-replica nhưng bean đó được quét sau auto-config → app start fail với "NoUniqueBeanDefinitionException: expected single matching bean but found 2: acmeDataSource, replicaDataSource".
+
+### Thứ tự khởi tạo
+- {{@AutoConfigureBefore}} / {{@AutoConfigureAfter}}: ép auto-config của bạn chạy trước/sau auto-config khác (ví dụ trước {{DataSourceAutoConfiguration}} của Boot).
+- {{@AutoConfigureOrder}}: sắp xếp theo số khi không có quan hệ trực tiếp.
+- Nếu không khai báo, Boot sắp theo tên class alphabet, **không** tự suy ra thứ tự từ dependency giữa bean.
+- User có thể tắt toàn bộ auto-config của starter bằng {{spring.autoconfigure.exclude=com.acme.starter.MyAutoConfig}} — starter cần ghi rõ property này để team khác biết cách tắt.
+
+### Debug bean không tạo
+1. Chạy app với {{--debug}}: log in "Condition evaluation report" liệt kê từng auto-config và điều kiện khớp/không khớp, cùng lý do.
+2. Endpoint {{/actuator/conditions}} (cần expose): JSON cho biết chính xác điều kiện nào fail cho mỗi auto-config.
+3. {{/actuator/configprops}}: xem property đã bind thành gì.
+4. Nếu bean bị override: log in "Overriding bean definition for bean ... with a different definition" — tìm xem hai class nào định nghĩa cùng bean.
+
+### Ví dụ đời thực
+Hệ thống 20 service dùng starter {{platform-data}} version 3.1. Starter định nghĩa {{HikariDataSource}} bean dưới {{@ConditionalOnMissingBean(DataSource.class)}} để service nào không config DB thì vẫn có default pool. Một service mới cần đọc từ read-replica, tự định nghĩa {{@Bean DataSource}} tên {{replicaDataSource}}. Do bean replica được quét sau auto-config, starter vẫn tạo {{DataSource}} mặc định → context có **hai bean DataSource**. Spring không biết inject cái nào vào service → {{NoUniqueBeanDefinitionException}} lúc start, toàn bộ pod restart liên tục. Điều tra qua {{/actuator/conditions}} thấy {{DataSourceAutoConfiguration}} của starter đã match (không thấy bean DataSource lúc evaluate). Sửa: starter đổi tên bean mặc định thành {{platformDataSource}} (không trùng tên), thêm property {{platform.datasource.enabled=true}} và chỉ tạo bean khi property bật; service read-replica đặt {{platform.datasource.enabled=false}}. Kết quả: start ổn định, mỗi service rõ ràng DB nào đang dùng.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi viết auto-config cho thư viện nội bộ, tôi tuân theo ba quy tắc. Thứ nhất, mọi bean đều {{@ConditionalOnMissingBean}} để không ghi đè cấu hình của team khác, và starter ghi rõ property {{spring.autoconfigure.exclude}} để user có thể tắt. Thứ hai, thứ tự khởi tạo quan trọng: dùng {{@AutoConfigureBefore}}/{{@AutoConfigureAfter}} để auto-config của tôi chạy đúng vị trí so với starter khác, chứ không mặc định alphabet sẽ đúng. Thứ ba, khi bean không tạo hoặc bị trùng, tôi dùng {{--debug}} xem Condition evaluation report và endpoint {{/actuator/conditions}} để biết điều kiện nào không khớp. Điều quan trọng nhớ: {{@ConditionalOnMissingBean}} chỉ nhìn bean đã đăng ký lúc đánh giá điều kiện, nên bean của user định nghĩa sau có thể bị 'không thấy' và gây tạo trùng — trường hợp đó tôi đổi tên bean hoặc dùng property bật/tắt thay vì hy vọng thứ tự quét."
+
+> Senior tip: hãy coi auto-config starter như **API công khai** của platform: mỗi bean phải có default hợp lý, phải có property bật/tắt, và phải có test bằng {{ApplicationContextRunner}} kiểm tra cả hai trường hợp "user có bean" và "user không bean". Những gì không test sẽ gãy khi một service upgrades starter.
+  `,
+
+  follow: [
+    'Tại sao {{@ConditionalOnMissingBean(DataSource.class)}} có thể vẫn tạo bean trùng với bean mà chính service định nghĩa?',
+    'Làm sao biết auto-config nào đang bị bỏ qua mà không cần bật {{--debug}}?',
+    'Khi nào nên dùng {{@AutoConfigureBefore}} thay vì {{@AutoConfigureOrder}}?'
+  ],
+  tags: ['auto-configuration', 'ConditionalOnMissingBean', 'AutoConfigureBefore', 'starter', 'actuator conditions', 'debug']
+},
+{
+  id: 'spring-120',
+  topic: 'spring',
+  level: 'senior',
+  q: '{{@ConfigurationProperties}} bind config vào object có kiểu, {{@Validated}} fail-fast lúc khởi động, và cái bẫy giá trị mặc định "đúng kiểu nhưng sai nghiệp vụ" (timeout = 0 chờ vô hạn, pool size = 0 không có kết nối). Làm sao bắt lỗi config ngay lúc start thay vì để lỗi chạy production?',
+  a: `**Tóm tắt:** {{@ConfigurationProperties}} gán giá trị từ application.yml / biến môi trường vào một object Java có kiểu (record hoặc class) — gọi là binding type-safe. Kèm {{@Validated}}, app sẽ **fail ngay lúc khởi động** nếu config sai kiểu hoặc sai ràng buộc, thay vì để lỗi lặng hiện ra ở production. Cái bẫy lớn nhất là giá trị mặc định "đúng kiểu nhưng sai nghiệp vụ": timeout = 0 có nghĩa chờ vô hạn, pool size = 0 có nghĩa không có kết nối nào — type validation không bắt được, cần ràng buộc nghiệp vụ thêm.
+
+### Bind type-safe
+~~~java
+@ConfigurationProperties(prefix = "payment.http")
+@Validated
+public record HttpClientConfig(
+        @NotBlank String baseUrl,
+        @Min(1) @DurationUnit(ChronoUnit.SECONDS) Duration timeout,
+        @Min(1) @Max(500) int maxConnections
+) {}
+~~~
+- Bật quét bằng {{@ConfigurationPropertiesScan}} trên class chính, hoặc {{@EnableConfigurationProperties(HttpClientConfig.class)}}.
+- Boot 3 với record: constructor binding tự động, không cần {{@ConstructorBinding}} (trước Boot 3 cần).
+- Kiểu thời gian: {{Duration}} viết {{PT30S}} hay {{30s}} trong YAML, nhưng **luôn kèm {{@DurationUnit}}** để biết đơn vị (mặc định là mili giây nếu thiếu — nguồn lỗi phổ biến).
+
+### Relaxed binding
+Tên property trong YAML dùng kebab-case ({{payment.http.timeout-seconds}}), binder tự ánh xạ sang biến môi trường ({{PAYMENT_HTTP_TIMEOUT_SECONDS}}), system property, hoặc camelCase trong code. Key của Map giữ nguyên ký tự đặc biệt (ví dụ {{http.timeout}} trong YAML map giữ key {{http.timeout}}, không trở thành {{httpTimeout}}).
+
+### Validation fail-fast
+{{@Validated}} + JSR-380 annotation ({{@NotBlank}}, {{@Min}}, {{@Max}}, {{@Pattern}}) khiến Bean Validation chạy trong {{ConfigurationPropertiesBindingPostProcessor}} khi context refresh. Sai một field → ném {{ConfigurationPropertiesBindException}} (hoặc {{BindValidationException}}), context **không khởi động**, log chỉ rõ property sai. Không có {{@Validated}} → config sai lọt qua, lỗi chỉ lộ ra khi chạy.
+
+### Cái bẫy default "đúng kiểu, sai nghiệp vụ"
+| Giá trị mặc định | Vẻ ngoài | Hệ quả thực tế |
+|---|---|---|
+| timeout = 0 | đúng kiểu Duration | HTTP client chờ vô hạn → thread mắc kẹt, 503 |
+| maxConnections = 0 | đúng kiểu int | pool không có kết nối → mọi request fail |
+| retry = true | đúng kiểu boolean | retry lại thao tác không idempotent → thanh toán trùng |
+
+Type validation chỉ kiểm tra kiểu, không kiểm tra ý nghĩa. Phải thêm {{@Min(1)}} cho timeout và pool, và dùng {{@DefaultValue("5s")}} cho default rõ ràng thay vì để 0 ngầm định.
+
+### Thứ tự ưu tiên property (rút gọn)
+command-line args → system properties → biến môi trường OS → file theo profile (application-prod.yml) → {{application.yml}}. Một biến môi trường cũ còn sót trong shell có thể **ghi đè** giá trị mới trong yml — lý do config đúng trên máy dev nhưng sai trên staging.
+
+### Test fail-fast bằng ApplicationContextRunner
+~~~java
+@Test
+void validConfigStarts() {
+    new ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(HttpClientAutoConfig.class))
+        .withPropertyValues("payment.http.base-url=https://api.acme.com", "payment.http.timeout=5")
+        .run(ctx -> assertThat(ctx).hasSingleBean(HttpClientConfig.class));
+}
+
+@Test
+void zeroTimeoutFailsFast() {
+    new ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(HttpClientAutoConfig.class))
+        .withPropertyValues("payment.http.timeout=0")
+        .run(ctx -> assertThat(ctx).getStartupFailure()
+            .isInstanceOf(BindValidationException.class)
+            .hasMessageContaining("timeout"));
+}
+~~~
+
+### Ví dụ đời thực
+Một service gọi API đối tác thanh toán qua {{HttpClient}}. Cấu hình {{payment.http.timeout-seconds}} thiếu trong application.yml của staging, code dùng {{Duration.ofSeconds(0)}} làm default. Kết quả: mỗi cuộc gọi chờ vô hạn khi đối tác chậm, 200 thread mắc kẹt trong vòng 3 phút, pod trả 503, incident kéo 4 tiếng để điều tra. Điều tra: config đúng kiểu (Duration), không có lỗi type, nên {{@Validated}} nếu có cũng không báo — vấn đề là **giá trị 0 hợp lệ về kiểu nhưng sai nghiệp vụ**. Sửa: thêm {{@Min(1)}} vào field timeout, default {{@DefaultValue("5s")}}, test CI fail khi timeout < 1s. Kết quả: sai config bị chặn ngay lúc build/CI, không bao giờ về production.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng {{@ConfigurationProperties}} để bind config vào record có kiểu, kèm {{@Validated}} để app fail ngay lúc khởi động nếu config sai — không đợi đến production. Relaxed binding cho phép viết {{payment.http.timeout-seconds}} trong YAML, tự ánh xạ sang biến môi trường. Những gì tôi chú ý: {{@DurationUnit}} để không nhầm mili giây với giây, {{@Min(1)}} cho timeout và pool size vì mặc định 0 có nghĩa chờ vô hạn hoặc không kết nối, và ghi rõ {{@DefaultValue}}. Kiểm tra bằng {{ApplicationContextRunner}}: config hợp lệ phải start, config sai phải ném {{BindValidationException}} chỉ rõ property. Thứ tự ưu tiên là command line → system properties → biến môi trường → file profile → application.yml, nên một biến env cũ trên máy triển khai có thể phủ giá trị yml mới. Config sai không được lọt lên production."
+
+> Senior tip: coi mỗi property như phần của **API hợp đồng** giữa code và vận hành: có kiểu, có ràng buộc, có default an toàn, và có test CI. Nếu không tự tin về default, hãy để trường bắt buộc (không default) để app fail sớm báo thiếu config, chứ không phải fail lặng ở production.
+  `,
+
+  follow: [
+    'Sự khác biệt giữa {{ConfigurationPropertiesBindException}} và {{BindValidationException}} là gì?',
+    'Vì sao nên dùng {{@DurationUnit}} trên field {{Duration}}?',
+    'Thứ tự ưu tiên của property source trong Spring Boot là gì, và biến môi trường cũ có nguy hiểm như thế nào?'
+  ],
+  tags: ['@ConfigurationProperties', 'validation', 'fail-fast', 'BindValidationException', 'Duration', 'relaxed binding', 'default value']
+},
+{
+  id: 'spring-121',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Giám sát HTTP server bằng Micrometer: metric {{http.server.requests}} tự động đo RED, tại sao KHÔNG gán đường dẫn URI đầy đủ làm tag, cách thiết kế histogram bucket theo SLO, và MeterFilter/chặn tag high-cardinality như thế nào?',
+  a: `**Tóm tắt:** Micrometer là lớp đo lường metric của Spring Boot, xuất ra Prometheus/CloudWatch. Với HTTP server, Micrometer tự động tạo timer {{http.server.requests}} (RED metric: Rate, Error, Duration) với tag {{status}}, {{outcome}}, {{method}}, {{uri}} (đã là route template). Cái bẫy là nếu team **tự thêm tag chứa đường dẫn đầy đủ** có id thì mỗi đơn hàng là một time series mới → Prometheus series nhảy vọta, scrape timeout, dashboard đỏ. Sửa bằng cách **không gán raw path làm tag**, dùng {{uri}} chuẩn hóa có sẵn, và dùng {{MeterFilter}} chặn tag cấm, đăng ký **sớm** trước khi meter được tạo. Histogram bucket phải thiết kế theo SLO (p99 < 500ms → bucket mịn quanh 500ms; p99.9 < 2s → log-scale đến 2s).
+
+### RED metric tự động
+{{http.server.requests}} là timer, Micrometer ghi tự động cho mỗi request:
+- {{status}}: mã HTTP (200, 404, 500…)
+- {{outcome}}: SUCCESS / CLIENT_ERROR / SERVER_ERROR (4 giá trị, low-cardinality)
+- {{method}}: GET, POST…
+- {{uri}}: route template (không phải đường dẫn đầy đủ)
+
+Vì là timer, đơn vị là giây; Prometheus tự thêm {{_total}} vào counter nếu có.
+
+### Tại sao không gán URI đầy đủ làm tag
+Mỗi giá trị duy nhất của một tag tạo ra **một time series** trong Prometheus, phải giữ vĩnh viễn. Đường dẫn có id có vô số giá trị → series tăng tuyến tính theo số đơn hàng. Trên 20 service, mỗi service 50 custom metric, thêm thô URI vào mỗi metric có thể đẩy series từ chục nghìn lên hàng trăm nghìn, ingest cost tăng gấp nhiều lần, query p99 timeout.
+
+Cách làm đúng:
+- Không tự thêm tag {{path}}/{{endpoint}} với giá trị đầy đủ.
+- Dùng {{uri}} của Micrometer (đã là template). Nếu cần group theo nghiệp vụ, thêm tag {{outcome}} (4 giá trị) hoặc {{region}} (ít giá trị).
+- Nên dịch mã đơn hàng, trace id sang span attribute/exemplar thay vì tag metric.
+
+~~~text
+SAI: tag uri = /api/orders/123   (mỗi đơn là một series riêng)
+ĐÚNG: uri = /api/orders/{id}    (route template, chỉ một series)
+~~~
+
+### MeterFilter chặn tag cấm
+Đặt trong một {{@AutoConfiguration}} với {{@AutoConfigureBefore(MetricsAutoConfiguration.class)}} để filter đăng ký **trước** khi meter đầu tiên tạo (metric đầu tiên lọt tag cấm thì không sửa được sau đó).
+~~~java
+@Configuration
+class ObservabilityFilterConfig {
+    @Bean
+    MeterFilter platformMeterFilter() {
+        return MeterFilter
+            .ignoreTags("userId", "orderId", "requestId", "sessionId", "fullPath", "rawUri")
+            .and(MeterFilter.maximumAllowableTags("region", 10, "channel", 20, "outcome", 5))
+            .and(MeterFilter.denyNameStartsWith("jvm.", "system.", "tomcat.", "reactor."));
+    }
+}
+~~~
+- {{ignoreTags}}: vứt tag nguy hiểm ở phía app, giảm heap registry; khác {{labeldrop}} ở Prometheus chỉ chặn lúc ingest.
+- {{maximumAllowableTags}}: chặn giá trị mới vượt quá trần.
+- {{commonTags}}: gắn {{service}}, {{env}} cho mọi metric; **tag do code đặt ưu tiên hơn {{commonTags}}**, {{commonTags}} chỉ điền khi code chưa đặt.
+
+### Histogram bucket theo SLO
+Mặc định bucket của Micrometer tuyến tính mịn, không phù hợp SLO p99.9. Tùy chỉnh:
+~~~yaml
+management:
+  metrics:
+    distribution:
+      percentiles-histogram: true
+      slo:
+        http.server.requests: 50ms,100ms,200ms,500ms,1s,2s,5s
+~~~
+- p99 < 500ms: bucket mịn quanh ngưỡng 500ms (50,100,200ms,500ms,1s…).
+- p99.9 < 2s: bucket log-scale (gấp đôi) đến 2s, ít bucket nhưng ước lượng tail chính xác.
+- Không bật histogram → không có exemplar, không tính p99 chính xác, không liên kết trace.
+
+### Exemplar (nói ngắn)
+Bật histogram + Micrometer Tracing bridge. Khi dừng observation, Micrometer gắn {{traceId}} của request chậm vào bucket histogram tương ứng (exemplar). Grafana: bấm vào cột p99 → mở trace trong Tempo/Jaeger để xem chi tiết câu SQL nào chậm. Chỉ cần bật sampling 10% bình thường, 100% khi có alert.
+
+### Ví dụ đời thực
+Nội bộ 20 service, mỗi service xử lý hàng triệu đơn hàng/ngày. Một developer gán thêm tag uri = đường dẫn đầy đủ (mỗi đơn là một giá trị) cho timer {{http.server.requests}} theo ý "xem từng đơn chậm bao lâu". Kết quả: Prometheus series từ 12.000 lên 900.000, ingest cost tăng 75x, scrape timeout từ 2s lên 40s, dashboard "đỏ" cả nhóm. Điều tra: log Prometheus thấy {{http_server_requests_bucket}} có hàng trăm nghìn giá trị uri khác nhau. Sửa: xóa tag uri thô, giữ uri template có sẵn của Micrometer, thêm {{MeterFilter}} ignoreTags("fullPath","rawUri") và maximumAllowableTags cho {{region}}, {{outcome}}; thiết kế bucket theo SLO p99 500ms; bật exemplar để từ p99 vào trace. Kết quả: series xuống 35.000, scrape về 1.5s, p99 query ổn định < 1s, và từ Grafana p99 bấm vào trace tìm được câu SQL chậm do thiếu index.
+
+### Trả lời mẫu khi phỏng vấn
+"Với Micrometer, tôi tập trung ba điều. Thứ nhất, HTTP server tự động có timer {{http.server.requests}} với tag status, outcome, method và uri (route template) — tôi **không tự thêm tag chứa đường dẫn đầy đủ có id** vì mỗi giá trị mới là một time series Prometheus vĩnh viễn, dễ làm series nhảy vọta. Thứ hai, dùng {{MeterFilter}} để ignoreTags các tag cấm (userId, orderId, rawUri), maximumAllowableTags cho tag ít giá trị, và đăng ký filter sớm bằng {{@AutoConfigureBefore(MetricsAutoConfiguration.class)}} trước khi meter tạo. Thứ ba, histogram bucket thiết kế theo SLO: p99 < 500ms thì bucket mịn quanh 500ms, p99.9 < 2s thì log-scale đến 2s. Thứ tư, exemplar bật histogram + tracing bridge để từ p99 trong Grafana bấm vào trace chi tiết. Tôi từng xử lý sự cố series từ 12.000 lên 900.000 do tag URI thô; sửa bằng cách bỏ tag thô, thêm filter và bucket SLO, series về 35.000 và dashboard ổn định lại."
+
+> Senior tip: mỗi tag giá trị mới là chi phí vĩnh viễn của Prometheus. Hãy enforce ở compile-time bằng {{MeterFilter}} và có CI gate so sánh cardinality trước/sau merge — không đợi đến khi ingest mới phát hiện. Histogram bucket không phải mặc định: hãy thiết kế bucket quanh ngưỡng SLO của bạn.
+  `,
+
+  follow: [
+    'Vì sao tag URI đầy đủ (/api/orders/123) nguy hiểm hơn tag status (200, 404, 500)?',
+    'MeterFilter.ignoreTags chạy ở phía app, còn labeldrop ở Prometheus — ưu nhược điểm mỗi cái?',
+    'Làm sao thiết kế bucket histogram cho SLO p50 < 100ms, p99 < 500ms, p99.9 < 2s cùng một meter?'
+  ],
+  tags: ['Micrometer', 'http.server.requests', 'histogram', 'bucket', 'SLO', 'MeterFilter', 'cardinality', 'exemplar', 'observability', 'Prometheus']
 }
 );
