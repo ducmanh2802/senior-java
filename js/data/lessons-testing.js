@@ -6944,4 +6944,780 @@ Trong Spring Boot, khai báo {{@Bean Clock clock()}} mang {{ZoneId}} kinh doanh 
   related: ['testing-052', 'testing-006', 'testing-055'],
   tags: ['Clock', 'LocalDate', 'timezone', 'month-end', 'leap year', 'off-by-one', 'time testing'],
 },
+{
+  id: 'lesson-testing-019',
+  track: 'testing',
+  order: 19,
+  title: 'Test double cho luồng có transaction: fake Unit of Work rollback và strict mock đếm lời gọi',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giải thích được vì sao mock thuần không kiểm chứng được rollback và fake có trạng thái mạnh hơn ở đâu',
+    'Tự viết fake Unit of Work dùng snapshot để commit/rollback và strict mock chỉ nhận đúng lời gọi hợp đồng',
+    'Viết test chứng minh khi thanh toán lỗi thì tồn kho được hoàn lại và không gửi thông báo',
+  ],
+  body: `**Tóm tắt:** Test double không chỉ để "thay dữ liệu". Với luồng có transaction, bạn cần một fake **giữ đúng ngữ nghĩa rollback** (khôi phục trạng thái như chưa có gì xảy ra) và một mock **chặt** chỉ nhận đúng lời gọi hợp đồng. Bài này viết cả hai bằng Java thuần, rồi dùng chúng để chứng minh: khi thanh toán lỗi, tồn kho được hoàn lại và khách không nhận thông báo.
+
+### Vì sao transaction là thứ phải test, không phải thứ để tin
+Một đơn hàng thường đi qua ba bước: trừ tồn kho, trừ tiền, gửi thông báo. Trong database thật, ba bước này có thể nằm trong một transaction: nếu bước 2 lỗi, database tự bỏ toàn bộ thay đổi của bước 1. Nhưng khi tách service, bạn phải tự gọi rollback; nếu quên, tồn kho bị trừ mà tiền không bị trừ — hàng "biến mất" trên sổ sách.
+
+Test phải chứng minh điều đó. Nếu chỉ mock repository bằng Mockito rồi {{verify(repo).save(...)}}, bạn không kiểm tra được rollback, vì mock không có trạng thái để khôi phục. Đó là lúc **fake có trạng thái** (in-memory, có snapshot) mạnh hơn mock.
+
+### Bốn khái niệm cần phân biệt (giải thích từ gốc)
+- **Transaction (giao dịch)**: một nhóm thao tác phải "được ăn cả, ngã về không". Ví dụ đời thường: rút tiền khỏi ví A rồi bỏ vào ví B — nếu bỏ vào B thất bại, tiền phải quay lại ví A.
+- **Commit**: chốt thay đổi, không quay lại.
+- **Rollback**: huỷ toàn bộ thay đổi kể từ lúc bắt đầu, trả dữ liệu về đúng trạng thái ban đầu.
+- **Snapshot (ảnh chụp)**: bản sao trạng thái tại một thời điểm, dùng để khôi phục. Fake transaction giữ một bản sao map tồn kho khi {{begin}}.
+
+### Fake Unit of Work: rollback bằng snapshot
+Ý tưởng: fake giữ **cùng một map tồn kho** với fake repository. Khi {{begin}}, nó sao chép map ra một snapshot. Khi {{rollback}}, nó xoá map hiện tại rồi đổ snapshot trở lại.
+
+~~~java
+interface UnitOfWork {
+    void begin();
+    void commit();
+    void rollback();
+}
+
+class FakeUnitOfWork implements UnitOfWork {
+    private final Map<String, Integer> stock;      // dùng CHUNG map với fake repository
+    private Map<String, Integer> snapshot;          // ảnh chụp khi begin
+    private boolean active, committed, rolledBack;
+
+    FakeUnitOfWork(Map<String, Integer> stock) { this.stock = stock; }
+
+    public void begin() {
+        snapshot = new HashMap<>(stock);            // bản sao, không phải tham chiếu
+        active = true; committed = false; rolledBack = false;
+    }
+    public void commit() {
+        if (!active) throw new IllegalStateException("không có transaction");
+        active = false; committed = true;           // giữ nguyên thay đổi
+    }
+    public void rollback() {
+        if (!active) throw new IllegalStateException("không có transaction");
+        stock.clear(); stock.putAll(snapshot);      // khôi phục từ ảnh chụp
+        active = false; rolledBack = true;
+    }
+    boolean committed() { return committed; }
+    boolean rolledBack() { return rolledBack; }
+}
+~~~
+
+Điểm quan trọng: {{snapshot = new HashMap<>(stock)}} là **bản sao nông** của map. Vì giá trị ở đây là {{Integer}} bất biến, bản sao này đủ để khôi phục. Nếu giá trị là object mutable, bạn phải sao sâu, nếu không "khôi phục" chỉ là khôi phục tham chiếu — object vẫn bị sửa.
+
+### Strict mock: chỉ nhận đúng lời gọi đã khai báo
+Mock "chặt" (strict mock) không chỉ ghi lại lời gọi mà còn **từ chối lời gọi ngoài dự kiến**. Nó giống một hợp đồng: "chỉ được gọi đúng một lần với đúng orderId".
+
+~~~java
+class StrictNotifier implements Notifier {
+    private final List<String> calls = new ArrayList<>();
+
+    public void orderPlaced(String orderId) { calls.add(orderId); }
+
+    void verifyExactlyOne(String orderId) {
+        if (calls.size() != 1 || !calls.get(0).equals(orderId))
+            throw new AssertionError("mong đợi đúng 1 lần " + orderId + ", nhận " + calls);
+    }
+    void verifyNoCall() {
+        if (!calls.isEmpty()) throw new AssertionError("không được gọi, nhưng nhận " + calls);
+    }
+    int calls() { return calls.size(); }
+}
+~~~
+
+{{verifyExactlyOne}} là interaction verification; {{calls}} là state của chính spy. Khi test đỏ, thông báo in ra cả danh sách lời gọi, giúp debug nhanh hơn dòng {{expected 1 but was 2}} của Mockito.
+
+### Hai kiểu kiểm chứng trong cùng một test
+| Kiểm chứng | Câu hỏi | Ví dụ trong bài |
+|---|---|---|
+| State verification | Trạng thái cuối có đúng không? | Tồn kho còn 7, uow committed = true |
+| Interaction verification | Đã gọi collaborator đúng cách chưa? | Notifier nhận đúng một lần "ORD-1" |
+
+Một test tốt thường dùng state cho phần dữ liệu và interaction cho phần tác dụng phụ không nhìn thấy được. Trong bài này, "tồn kho còn 7" là state, "gửi đúng một thông báo" là interaction.
+
+### Bẫy production hay gặp
+- **Quên rollback trong nhánh catch**: service chỉ log lỗi rồi ném tiếp, không gọi {{uow.rollback()}}. Test happy path vẫn xanh, nhưng khi thanh toán lỗi thì tồn kho bị trừ vĩnh viễn.
+- **Snapshot chỉ chụp một phần**: fake chỉ sao chép map tồn kho mà quên map giá, nên rollback xong tồn kho đúng nhưng giá về 0. Fake phải mô phỏng đúng phạm vi transaction.
+- **Dùng mock cho repository có trạng thái**: mock trả về object cố định, không nhớ lần {{save}} trước, nên không thể test chuỗi đọc-sửa-ghi. Đây là dấu hiệu nên đổi sang fake.
+- **Strict mock quá chặt ở tầng domain**: yêu cầu đúng thứ tự {{reserve}} trước {{charge}} là chi tiết cài đặt; refactor đổi thứ tự sẽ làm test đỏ dù nghiệp vụ không đổi. Chỉ strict ở biên có hợp đồng thật (thanh toán, thông báo).
+- **commit/rollback không idempotent**: gọi hai lần {{rollback}} làm snapshot cũ ghi đè thay đổi mới. Trong code thật, transaction manager không cho rollback khi không active; fake nên ném lỗi để bắt bug sớm.
+
+> Senior tip: khi review một test có rollback, hãy hỏi "nếu bước giữa ném lỗi, test này có chứng minh dữ liệu quay về ban đầu không?". Nếu test chỉ kiểm tra happy path, bạn chưa test transaction — bạn chỉ test một đường thẳng.
+
+### Ví dụ đời thực: 1.200 đơn "mất hàng" sau khi đổi cổng thanh toán
+Một hệ thống bán lẻ đổi cổng thanh toán mới. Cổng mới thỉnh thoảng trả về lỗi "declined" sau 2 giây. Service đặt hàng có {{try}} nhưng nhánh {{catch}} chỉ ghi log, không rollback. Trong 3 ngày, 1.200 đơn bị trừ tồn kho mà không thu được tiền: kho báo thiếu 1.200 sản phẩm, đối soát sổ sách lệch. Đội viết lại test với fake Unit of Work: mỗi case lỗi đều khẳng định tồn kho về đúng số ban đầu và notifier không được gọi. Sau khi sửa, 1.200 đơn tồn kho được hoàn, và test mới chặn được lỗi tái phát trong CI.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi interviewer hỏi tôi test transaction thế nào, tôi nói: mock thuần không đủ, vì mock không có trạng thái để rollback. Tôi viết một fake Unit of Work giữ chung map với fake repository, chụp snapshot khi begin và khôi phục khi rollback. Với thông báo, tôi dùng strict mock chỉ nhận đúng một lời gọi với đúng orderId. Test của tôi có hai lớp: state verification cho tồn kho và commit/rollback, interaction verification cho việc gửi thông báo. Tôi luôn có case thanh toán bị từ chối và case hết hàng, khẳng định tồn kho quay về ban đầu và không có thông báo nào được gửi. Tôi giữ strict mock ở biên hệ thống như thanh toán và thông báo, còn logic domain thì ưu tiên state verification để refactor không làm test đỏ. Nếu dùng Spring, tôi để transaction manager lo rollback thật, còn unit test thì dùng fake để kiểm chứng logic gọi rollback đúng chỗ."
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Test transaction rollback thế nào?", "fake khác mock ở chỗ nào khi cần rollback?", "vì sao verify quá chặt làm test khó refactor?", và đưa một service gọi thanh toán rồi hỏi bạn viết test cho nhánh lỗi. Câu trả lời tốt là: fake có snapshot cho state, strict mock cho interaction ở biên, và luôn có case lỗi để chứng minh rollback. Bài tập dưới đây bắt bạn tự viết cả hai.`,
+  exercises: [
+    {
+      title: 'Fake Unit of Work có rollback và strict mock cho OrderService',
+      prompt: `Cho sẵn interface {{UnitOfWork}}, {{InventoryRepository}}, {{PaymentGateway}}, {{Notifier}} và các class {{Inventory}}, {{PaymentDeclinedException}}, {{OrderService}}. Hãy hoàn thiện hai test double:
+
+- {{FakeUnitOfWork}}: {{begin()}} sao chép map tồn kho ra snapshot; {{commit()}} đánh dấu committed; {{rollback()}} khôi phục map từ snapshot và đánh dấu rolledBack. Gọi {{commit}} hoặc {{rollback}} khi không có transaction phải ném {{IllegalStateException}}.
+- {{StrictNotifier}}: {{orderPlaced(orderId)}} ghi lại lời gọi; {{verifyExactlyOne(orderId)}} ném {{AssertionError}} nếu không đúng một lần với đúng orderId; {{verifyNoCall()}} ném {{AssertionError}} nếu có lời gọi; {{calls()}} trả số lời gọi.
+
+Không dùng Mockito. Lưu ý fake phải dùng **cùng map** với {{Inventory}} để rollback có ý nghĩa.`,
+      starter: `import java.util.*;
+
+interface UnitOfWork {
+    void begin();
+    void commit();
+    void rollback();
+}
+
+interface InventoryRepository {
+    void reserve(String sku, int qty);
+    int stock(String sku);
+}
+
+interface PaymentGateway {
+    void charge(String orderId, long amount);
+}
+
+interface Notifier {
+    void orderPlaced(String orderId);
+}
+
+class PaymentDeclinedException extends RuntimeException {
+    PaymentDeclinedException(String message) { super(message); }
+}
+
+class Inventory implements InventoryRepository {
+    private final Map<String, Integer> stock;
+    Inventory(Map<String, Integer> stock) { this.stock = stock; }
+    @Override public void reserve(String sku, int qty) {
+        Integer have = stock.get(sku);
+        if (have == null || have < qty) throw new IllegalStateException("hết hàng: " + sku);
+        stock.put(sku, have - qty);
+    }
+    @Override public int stock(String sku) { return stock.getOrDefault(sku, 0); }
+}
+
+class FakeUnitOfWork implements UnitOfWork {
+    private final Map<String, Integer> stock;
+    FakeUnitOfWork(Map<String, Integer> stock) { this.stock = stock; }
+    @Override public void begin() { throw new UnsupportedOperationException("TODO"); }
+    @Override public void commit() { throw new UnsupportedOperationException("TODO"); }
+    @Override public void rollback() { throw new UnsupportedOperationException("TODO"); }
+    boolean committed() { throw new UnsupportedOperationException("TODO"); }
+    boolean rolledBack() { throw new UnsupportedOperationException("TODO"); }
+}
+
+class StrictNotifier implements Notifier {
+    @Override public void orderPlaced(String orderId) { throw new UnsupportedOperationException("TODO"); }
+    void verifyExactlyOne(String orderId) { throw new UnsupportedOperationException("TODO"); }
+    void verifyNoCall() { throw new UnsupportedOperationException("TODO"); }
+    int calls() { throw new UnsupportedOperationException("TODO"); }
+}
+
+class OrderService {
+    private final UnitOfWork uow;
+    private final InventoryRepository inventory;
+    private final PaymentGateway payment;
+    private final Notifier notifier;
+
+    OrderService(UnitOfWork uow, InventoryRepository inventory, PaymentGateway payment, Notifier notifier) {
+        this.uow = uow;
+        this.inventory = inventory;
+        this.payment = payment;
+        this.notifier = notifier;
+    }
+
+    void placeOrder(String orderId, String sku, int qty) {
+        uow.begin();
+        try {
+            inventory.reserve(sku, qty);
+            payment.charge(orderId, qty * 1_000L);
+            notifier.orderPlaced(orderId);
+            uow.commit();
+        } catch (RuntimeException e) {
+            uow.rollback();
+            throw e;
+        }
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void throwsType(Class<? extends Throwable> type, Runnable r) {
+        try { r.run(); } catch (Throwable t) {
+            if (type.isInstance(t)) return;
+            throw new AssertionError("mong đợi " + type.getSimpleName() + " nhưng nhận " + t.getClass().getSimpleName());
+        }
+        throw new AssertionError("mong đợi " + type.getSimpleName() + " nhưng không ném gì");
+    }
+    static Map<String, Integer> stock() {
+        Map<String, Integer> m = new HashMap<>();
+        m.put("SKU-1", 10);
+        return m;
+    }
+    static PaymentGateway ok() { return (id, amount) -> { }; }
+    static PaymentGateway declined() {
+        return (id, amount) -> { throw new PaymentDeclinedException("bị từ chối"); };
+    }
+    public static void main(String[] args) {
+        check("happy path: stock decreases, commit once, one notification", () -> {
+            Map<String, Integer> stock = stock();
+            FakeUnitOfWork uow = new FakeUnitOfWork(stock);
+            StrictNotifier notifier = new StrictNotifier();
+            new OrderService(uow, new Inventory(stock), ok(), notifier).placeOrder("ORD-1", "SKU-1", 3);
+            eq(7, stock.get("SKU-1"));
+            eq(true, uow.committed());
+            eq(false, uow.rolledBack());
+            notifier.verifyExactlyOne("ORD-1");
+            eq(1, notifier.calls());
+        });
+        check("out of stock: rollback, no notification, no commit", () -> {
+            Map<String, Integer> stock = stock();
+            FakeUnitOfWork uow = new FakeUnitOfWork(stock);
+            StrictNotifier notifier = new StrictNotifier();
+            OrderService service = new OrderService(uow, new Inventory(stock), ok(), notifier);
+            throwsType(IllegalStateException.class, () -> service.placeOrder("ORD-2", "SKU-1", 99));
+            eq(10, stock.get("SKU-1"));
+            eq(false, uow.committed());
+            eq(true, uow.rolledBack());
+            notifier.verifyNoCall();
+        });
+        check("payment declined: stock restored, no notification", () -> {
+            Map<String, Integer> stock = stock();
+            FakeUnitOfWork uow = new FakeUnitOfWork(stock);
+            StrictNotifier notifier = new StrictNotifier();
+            OrderService service = new OrderService(uow, new Inventory(stock), declined(), notifier);
+            throwsType(PaymentDeclinedException.class, () -> service.placeOrder("ORD-3", "SKU-1", 3));
+            eq(10, stock.get("SKU-1"));
+            eq(true, uow.rolledBack());
+            notifier.verifyNoCall();
+        });
+        check("strict notifier rejects a second call", () -> {
+            StrictNotifier notifier = new StrictNotifier();
+            notifier.orderPlaced("ORD-1");
+            notifier.orderPlaced("ORD-1");
+            throwsType(AssertionError.class, () -> notifier.verifyExactlyOne("ORD-1"));
+        });
+        check("commit and rollback without begin are rejected", () -> {
+            FakeUnitOfWork uow = new FakeUnitOfWork(stock());
+            throwsType(IllegalStateException.class, uow::commit);
+            throwsType(IllegalStateException.class, uow::rollback);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+interface UnitOfWork {
+    void begin();
+    void commit();
+    void rollback();
+}
+
+interface InventoryRepository {
+    void reserve(String sku, int qty);
+    int stock(String sku);
+}
+
+interface PaymentGateway {
+    void charge(String orderId, long amount);
+}
+
+interface Notifier {
+    void orderPlaced(String orderId);
+}
+
+class PaymentDeclinedException extends RuntimeException {
+    PaymentDeclinedException(String message) { super(message); }
+}
+
+class Inventory implements InventoryRepository {
+    private final Map<String, Integer> stock;
+    Inventory(Map<String, Integer> stock) { this.stock = stock; }
+    @Override public void reserve(String sku, int qty) {
+        Integer have = stock.get(sku);
+        if (have == null || have < qty) throw new IllegalStateException("hết hàng: " + sku);
+        stock.put(sku, have - qty);
+    }
+    @Override public int stock(String sku) { return stock.getOrDefault(sku, 0); }
+}
+
+class FakeUnitOfWork implements UnitOfWork {
+    private final Map<String, Integer> stock;
+    private Map<String, Integer> snapshot;
+    private boolean active, committed, rolledBack;
+
+    FakeUnitOfWork(Map<String, Integer> stock) { this.stock = stock; }
+
+    @Override public void begin() {
+        snapshot = new HashMap<>(stock);   // bản sao nông: giá trị Integer bất biến
+        active = true;
+        committed = false;
+        rolledBack = false;
+    }
+
+    @Override public void commit() {
+        if (!active) throw new IllegalStateException("không có transaction");
+        active = false;
+        committed = true;
+    }
+
+    @Override public void rollback() {
+        if (!active) throw new IllegalStateException("không có transaction");
+        stock.clear();
+        stock.putAll(snapshot);
+        active = false;
+        rolledBack = true;
+    }
+
+    boolean committed() { return committed; }
+    boolean rolledBack() { return rolledBack; }
+}
+
+class StrictNotifier implements Notifier {
+    private final List<String> calls = new ArrayList<>();
+
+    @Override public void orderPlaced(String orderId) { calls.add(orderId); }
+
+    void verifyExactlyOne(String orderId) {
+        if (calls.size() != 1 || !calls.get(0).equals(orderId))
+            throw new AssertionError("mong đợi đúng 1 lần " + orderId + ", nhận " + calls);
+    }
+
+    void verifyNoCall() {
+        if (!calls.isEmpty()) throw new AssertionError("không được gọi, nhưng nhận " + calls);
+    }
+
+    int calls() { return calls.size(); }
+}
+
+class OrderService {
+    private final UnitOfWork uow;
+    private final InventoryRepository inventory;
+    private final PaymentGateway payment;
+    private final Notifier notifier;
+
+    OrderService(UnitOfWork uow, InventoryRepository inventory, PaymentGateway payment, Notifier notifier) {
+        this.uow = uow;
+        this.inventory = inventory;
+        this.payment = payment;
+        this.notifier = notifier;
+    }
+
+    void placeOrder(String orderId, String sku, int qty) {
+        uow.begin();
+        try {
+            inventory.reserve(sku, qty);
+            payment.charge(orderId, qty * 1_000L);
+            notifier.orderPlaced(orderId);
+            uow.commit();
+        } catch (RuntimeException e) {
+            uow.rollback();
+            throw e;
+        }
+    }
+}`,
+      hints: [
+        '{{begin()}} phải dùng {{new HashMap<>(stock)}} để tạo bản sao, không gán thẳng {{snapshot = stock}} (gán thẳng thì rollback không có tác dụng).',
+        '{{rollback()}}: {{stock.clear()}} rồi {{stock.putAll(snapshot)}}. Đánh dấu {{rolledBack = true}} và {{active = false}}.',
+        'Strict mock: dùng một {{List<String>}} làm nơi ghi; {{verifyExactlyOne}} kiểm tra {{calls.size() == 1}} và phần tử đầu bằng orderId; {{verifyNoCall}} kiểm tra danh sách rỗng.',
+      ],
+      explain: `Bài này tách rõ hai loại test double và hai kiểu kiểm chứng:
+
+- Fake Unit of Work giữ **trạng thái thật** trong map, nên test được cả rollback. Đây là state verification: nhìn tồn kho cuối cùng và cờ committed/rolledBack.
+- Strict mock chỉ ghi lời gọi và tự kiểm tra, nên test được interaction verification: đúng một thông báo, đúng orderId.
+
+Lỗi hay gặp:
+- Gán {{snapshot = stock}} thay vì sao chép: hai biến trỏ cùng map, {{rollback}} không khôi phục được gì.
+- Quên {{active}} nên {{commit}} hai lần vẫn "thành công"; test không bắt được lỗi gọi sai thứ tự.
+- Dùng {{verifyNoCall}} sai chỗ: nó chỉ đúng khi service không gửi thông báo lúc lỗi; nếu service gửi trước khi kiểm tra số dư thì test sẽ đỏ — đó chính là bug cần bắt.
+- Mock repository bằng Mockito: không có state để rollback, test chỉ kiểm tra số lần gọi chứ không chứng minh dữ liệu hoàn lại.
+
+Trong Spring thật, {{@Transactional}} lo rollback ở tầng database; fake ở đây mô phỏng đúng hợp đồng đó để unit test không cần database.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao mock repository bằng Mockito không kiểm chứng được rollback?',
+      options: [
+        'Mockito không hỗ trợ method {{rollback}}',
+        'Mock không giữ trạng thái để khôi phục, chỉ ghi lại lời gọi',
+        'Mock luôn ném {{NullPointerException}} khi có lỗi',
+        'Rollback chỉ chạy trong database thật, không có gì để test',
+      ],
+      answer: 1,
+      explain: `Mock chỉ trả về giá trị đã cấu hình và ghi lại lời gọi; nó không nhớ lần {{save}} trước để "hoàn tác". Fake có trạng thái (map + snapshot) mới mô phỏng được commit/rollback. Mockito hoàn toàn có thể verify {{rollback}} được gọi, nhưng không chứng minh dữ liệu đã quay về ban đầu. Rollback là hợp đồng nghiệp vụ phải test, không phải chi tiết database.`,
+    },
+    {
+      q: 'Trong test "thanh toán bị từ chối", khẳng định nào là interaction verification?',
+      options: [
+        'Tồn kho trở lại 10',
+        '{{uow.rolledBack()}} là true',
+        '{{notifier.verifyNoCall()}} — không có thông báo nào được gửi',
+        '{{uow.committed()}} là false',
+      ],
+      answer: 2,
+      explain: `Interaction verification kiểm tra service đã gọi collaborator đúng cách. Việc không gửi thông báo là một tương tác (không có lời gọi) quan sát được qua strict mock. Tồn kho, committed, rolledBack là trạng thái của fake, thuộc state verification. Cả hai đều cần, nhưng câu hỏi hỏi interaction nên đáp án là verifyNoCall.`,
+    },
+    {
+      q: 'Fake Unit of Work gán {{snapshot = stock}} thay vì {{new HashMap<>(stock)}} sẽ dẫn tới điều gì?',
+      options: [
+        'Test vẫn đúng vì map là tham chiếu',
+        '{{rollback}} không khôi phục được gì vì snapshot và stock là cùng một map',
+        'Ném {{ConcurrentModificationException}}',
+        'Fake tự động sao sâu mọi object',
+      ],
+      answer: 1,
+      explain: `Gán thẳng khiến {{snapshot}} và {{stock}} trỏ cùng một object; mọi thay đổi của service cũng làm thay đổi "snapshot", nên {{rollback}} chỉ là xoá rồi đổ lại chính trạng thái đã bị sửa. Phải tạo bản sao bằng constructor {{HashMap}}. Bản sao nông đủ ở đây vì giá trị là {{Integer}} bất biến; object mutable cần sao sâu.`,
+    },
+  ],
+  related: ['testing-017', 'testing-003', 'testing-057'],
+  tags: ['test double', 'transaction', 'rollback', 'fake', 'strict mock', 'snapshot', 'unit test'],
+},
+{
+  id: 'lesson-testing-020',
+  track: 'testing',
+  order: 20,
+  title: 'Test code phụ thuộc thời gian bằng Clock cố định: TTL cache, trượt hạn và mốc gia hạn',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Phân biệt được đồng hồ tường (wall clock) và đồng hồ đơn điệu (monotonic), vì sao đo thời gian trôi không được dùng {{Instant.now()}}',
+    'Dùng {{Clock.fixed}}, {{Clock.offset}} và một fake clock nhỏ để test TTL, trượt hạn và mốc gia hạn',
+    'Viết cache có TTL + sliding expiration và test được các mốc trước hạn, đúng hạn, sau hạn mà không {{Thread.sleep}}',
+  ],
+  body: `**Tóm tắt:** Thời gian là dependency ẩn. {{Instant.now()}} gọi đồng hồ thật, nên test không thể điều khiển "bây giờ". Giải pháp là tiêm {{java.time.Clock}}: production truyền {{Clock.systemUTC()}}, test truyền {{Clock.fixed()}} hoặc {{Clock.offset()}}. Bài này áp dụng vào cache có TTL và sliding expiration — nơi lỗi "sai một phút" là lỗi thật, và test bằng {{Thread.sleep}} luôn flaky.
+
+### Hai loại đồng hồ, hai mục đích khác nhau
+- **Đồng hồ tường (wall clock)**: {{Instant.now()}}, {{LocalDate.now()}}. Nó cho biết "bây giờ là mấy giờ", nhưng có thể bị nhảy khi hệ điều hành đồng bộ NTP hoặc khi leap second. Dùng cho hạn dùng, ngày lịch, timestamp nghiệp vụ.
+- **Đồng hồ đơn điệu (monotonic)**: {{System.nanoTime()}}. Nó chỉ tăng, không nhảy, nhưng không có ý nghĩa "ngày tháng". Dùng cho đo khoảng thời gian: timeout, elapsed, benchmark.
+
+Sai lầm kinh điển: đo "hết hạn sau 10 phút" bằng {{Instant.now()}}. Nếu NTP chỉnh đồng hồ lùi 5 phút giữa chừng, entry sống lâu hơn dự kiến. Đo bằng {{nanoTime}} thì không bị, nhưng {{nanoTime}} không so sánh được với {{Instant}} lưu trong DB. Vì vậy code thật thường lưu mốc tuyệt đối bằng {{Instant}} và tiêm {{Clock}} để test.
+
+### Vì sao {{Clock.fixed}} là công cụ mạnh nhất trong test
+{{Clock.fixed(instant, zone)}} luôn trả về đúng một {{Instant}}. Nhờ đó:
+- Test không phụ thuộc thời gian chạy thật, chạy lúc nào cũng cho cùng kết quả.
+- Kiểm tra được các mốc biên: một giây trước hạn, đúng hạn, một giây sau hạn.
+- Không cần {{Thread.sleep}} — thứ làm suite chậm và vẫn flaky dưới tải CI.
+
+~~~java
+Instant base = Instant.parse("2026-03-01T00:00:00Z");
+Clock day0 = Clock.fixed(base, ZoneOffset.UTC);
+Clock plus23h = Clock.offset(day0, Duration.ofHours(23));
+Clock plus10m = Clock.offset(day0, Duration.ofMinutes(10));
+~~~
+
+{{Clock.offset(base, duration)}} bọc một clock khác và cộng thêm khoảng thời gian. Nếu base là {{fixed}} thì kết quả đứng yên tại mốc cộng offset; nếu base là {{systemUTC()}} thì nó vẫn chạy. Đây là cách gọn để có "sau 10 phút" mà không cần mutable clock.
+
+### TTL và sliding expiration: định nghĩa cho rõ
+- **TTL (time to live)**: khoảng thời gian một entry còn hợp lệ. Hết TTL thì coi như không có.
+- **Absolute expiration**: entry hết hạn tại {{putTime + ttl}}, {{get}} không làm thay đổi mốc này.
+- **Sliding expiration**: mỗi lần {{get}} thành công, mốc hết hạn được đẩy về {{now + ttl}}. Entry "còn sống" nếu còn được dùng.
+
+Sliding giống thẻ xe buýt: mỗi lần quẹt thẻ, hạn dùng được cộng thêm. Hệ quả: một entry bị đọc liên tục sẽ không bao giờ hết hạn — đôi khi đó là điều bạn muốn (session đang hoạt động), đôi khi là rủi ro (giá sản phẩm cũ mãi không được làm mới).
+
+### Cache TTL với Clock: code và test
+~~~java
+class ExpiringCache<V> {
+    private final Clock clock;
+    private final Duration ttl;
+    private final Map<String, Entry<V>> map = new HashMap<>();
+
+    static class Entry<V> {
+        V value;
+        Instant expiresAt;
+        Entry(V value, Instant expiresAt) { this.value = value; this.expiresAt = expiresAt; }
+    }
+
+    void put(String key, V value) {
+        map.put(key, new Entry<>(value, clock.instant().plus(ttl)));
+    }
+
+    V get(String key) {
+        Entry<V> e = map.get(key);
+        if (e == null) return null;
+        Instant now = clock.instant();
+        if (!now.isBefore(e.expiresAt)) { map.remove(key); return null; }  // now >= hạn
+        e.expiresAt = now.plus(ttl);                                      // sliding
+        return e.value;
+    }
+}
+~~~
+
+Ba mốc cần test: trước hạn (trả value), đúng hạn ({{!now.isBefore(expiresAt)}} đúng nên xoá và trả null), sau hạn (null). Chỉ test "trước hạn" là chưa đủ, vì lỗi off-by-one thường nằm ở đúng mốc.
+
+### Khi nào dùng fixed, offset, tick
+| Clock | Ý nghĩa | Dùng khi |
+|---|---|---|
+| {{Clock.fixed(instant, zone)}} | Luôn trả cùng một instant | Test một mốc cố định, kiểm tra biên |
+| {{Clock.offset(base, duration)}} | Dịch clock nền thêm một khoảng | Test "sau 9 phút", "sau 23 giờ" |
+| {{Clock.tick(base, duration)}} | Làm tròn xuống theo bước | Test code nhạy độ phân giải (cache đếm theo giây) |
+| Fake clock tự viết | Giữ {{Instant}} mutable, có {{advance}} | Test chuỗi nhiều bước trong cùng một test |
+
+Fake clock là một test double: nó thay đồng hồ thật bằng một đồng hồ do test điều khiển. Nó đơn giản hơn {{Thread.sleep}} và deterministic.
+
+### Bẫy production hay gặp
+- **Đo thời gian trôi bằng {{Instant.now()}}**: NTP nhảy lùi làm timeout dài ra; nhảy tới làm timeout ngắn lại. Dùng {{nanoTime}} cho elapsed, {{Clock}} cho mốc nghiệp vụ.
+- **Quên tiêm clock vào helper**: service nhận {{Clock}} nhưng một hàm phụ vẫn gọi {{LocalDate.now()}}. Test xanh vì nhánh đó không chạy, production sai vào nửa đêm.
+- **Sliding expiration không mong muốn**: session/private cache bị đọc liên tục nên không bao giờ hết hạn, bộ nhớ phình. Cần absolute expiration cho dữ liệu phải làm mới.
+- **So sánh {{Instant}} bằng {{equals}} sau khi qua DB**: {{timestamptz}} của PostgreSQL lưu micro giây, {{Instant.now()}} trên JDK 17 có thể có nano giây; lưu rồi đọc lại bị cắt, {{equals}} false. Dùng {{truncatedTo(ChronoUnit.MICROS)}} hoặc so bằng {{isBefore}}.
+- **Dùng {{Thread.sleep}} trong test**: 10 phút TTL không thể chờ; nếu sleep 1 giây rồi hy vọng, CI tải cao vẫn flaky. Clock giả chạy trong micro giây.
+
+> Senior tip: quy ước nên đặt trong team là "không có {{now()}} không tham số trong domain code". Review chỉ cần grep {{\\.now()}} là thấy chỗ vi phạm. Đồng hồ phải đi qua constructor hoặc bean, giống mọi dependency khác.
+
+### Ví dụ đời thực: cache giá vàng hết hạn sớm 1 phút mỗi ngày
+Một app hiển thị giá vàng làm mới mỗi 10 phút. Cache dùng {{Instant.now()}} và TTL 10 phút. Trên staging (UTC) test xanh, nhưng production ở múi giờ Việt Nam có một ngày giá bị "đứng" 11 phút vì đồng hồ hệ thống được NTP chỉnh nhẹ. Người dùng gọi hỗ trợ, đối soát số liệu lệch. Đội đổi sang {{Clock}} tiêm từ bean, test bằng {{Clock.fixed}} cho ba mốc 9 phút 59 giây, 10 phút, 10 phút 1 giây, và bằng fake clock cho chuỗi trượt hạn. Sau khi sửa, không còn báo cáo lệch, suite chạy dưới 100 mili giây.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi interviewer hỏi test code phụ thuộc thời gian, tôi nói: {{Instant.now()}} là dependency ẩn, test không điều khiển được. Tôi tiêm {{java.time.Clock}} vào service, production dùng {{Clock.systemUTC()}}, test dùng {{Clock.fixed()}} để đóng băng tại một mốc hoặc {{Clock.offset()}} để dịch tương đối. Với cache TTL, tôi test ba mốc: trước hạn trả value, đúng hạn trả null và xoá entry, sau hạn trả null. Nếu cần nhiều bước trong một test, tôi dùng một fake clock nhỏ có {{advance}} thay vì {{Thread.sleep}}. Tôi cũng phân biệt {{Instant}} cho mốc tuyệt đối và {{System.nanoTime()}} cho đo khoảng thời gian, vì đồng hồ tường có thể bị NTP chỉnh. Trong Spring, tôi khai báo {{@Bean Clock}} và inject; review grep {{now()}} để phát hiện chỗ gọi trực tiếp."
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "{{Clock.fixed}} khác {{Clock.offset}} thế nào?", "test cache TTL ra sao mà không sleep?", "vì sao không đo timeout bằng {{Instant.now()}}?", và đưa một test đang {{Thread.sleep(2000)}} để hỏi cách sửa. Câu trả lời tốt: tiêm {{Clock}}, dùng fixed/offset/fake clock, phủ ba mốc biên, và dùng {{nanoTime}} cho elapsed. Bài tập dưới đây bắt bạn viết cache TTL có sliding expiration và test bằng clock giả.`,
+  exercises: [
+    {
+      title: 'ExpiringCache với Clock: TTL, trượt hạn và remainingTtl',
+      prompt: `Hoàn thiện {{ExpiringCache<V>}} nhận {{Clock}} và {{Duration ttl}} qua constructor:
+
+- {{put(key, value)}}: lưu value với mốc hết hạn {{clock.instant().plus(ttl)}}.
+- {{get(key)}}: trả null nếu chưa có hoặc đã hết hạn ({{!now.isBefore(expiresAt)}}); nếu đã hết hạn thì xoá entry. Nếu còn hạn, **đẩy mốc hết hạn** về {{now + ttl}} (sliding expiration) rồi trả value.
+- {{size()}}: xoá các entry đã hết hạn rồi trả số entry còn lại.
+- {{remainingTtl(key)}}: trả {{Duration}} còn lại; {{Duration.ZERO}} nếu chưa có hoặc đã hết hạn (và xoá entry nếu hết hạn).
+
+Test dùng {{Clock.fixed}}, {{Clock.offset}} và một {{MutableClock}} nhỏ, nên kết quả không phụ thuộc thời gian chạy thật.`,
+      starter: `import java.time.*;
+import java.util.*;
+
+class ExpiringCache<V> {
+    private final Clock clock;
+    private final Duration ttl;
+    private final Map<String, Entry<V>> map = new HashMap<>();
+
+    static class Entry<V> {
+        V value;
+        Instant expiresAt;
+        Entry(V value, Instant expiresAt) {
+            this.value = value;
+            this.expiresAt = expiresAt;
+        }
+    }
+
+    ExpiringCache(Clock clock, Duration ttl) {
+        this.clock = clock;
+        this.ttl = ttl;
+    }
+
+    void put(String key, V value) { throw new UnsupportedOperationException("TODO"); }
+
+    V get(String key) { throw new UnsupportedOperationException("TODO"); }
+
+    int size() { throw new UnsupportedOperationException("TODO"); }
+
+    Duration remainingTtl(String key) { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `import java.time.*;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static final Instant BASE = Instant.parse("2026-03-01T00:00:00Z");
+    static Clock fixed(String instant) { return Clock.fixed(Instant.parse(instant), ZoneOffset.UTC); }
+
+    static class MutableClock extends Clock {
+        private Instant now;
+        MutableClock(Instant now) { this.now = now; }
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return this; }
+        @Override public Instant instant() { return now; }
+        void advance(Duration d) { now = now.plus(d); }
+    }
+
+    public static void main(String[] args) {
+        check("value is returned before ttl", () -> {
+            ExpiringCache<String> c = new ExpiringCache<>(fixed("2026-03-01T00:00:00Z"), Duration.ofMinutes(10));
+            c.put("a", "A");
+            eq("A", c.get("a"));
+        });
+        check("value is gone at exact ttl", () -> {
+            MutableClock clock = new MutableClock(BASE);
+            ExpiringCache<String> c = new ExpiringCache<>(clock, Duration.ofMinutes(10));
+            c.put("a", "A");
+            clock.advance(Duration.ofMinutes(10));
+            eq(null, c.get("a"));
+            eq(0, c.size());
+        });
+        check("get slides the expiry forward", () -> {
+            MutableClock clock = new MutableClock(BASE);
+            ExpiringCache<String> c = new ExpiringCache<>(clock, Duration.ofMinutes(10));
+            c.put("a", "A");
+            clock.advance(Duration.ofMinutes(5));
+            eq("A", c.get("a"));
+            clock.advance(Duration.ofMinutes(7));
+            eq("A", c.get("a"));
+            clock.advance(Duration.ofMinutes(10));
+            eq(null, c.get("a"));
+        });
+        check("missing key returns null and zero ttl", () -> {
+            ExpiringCache<String> c = new ExpiringCache<>(fixed("2026-03-01T00:00:00Z"), Duration.ofMinutes(10));
+            eq(null, c.get("ghost"));
+            eq(Duration.ZERO, c.remainingTtl("ghost"));
+            eq(0, c.size());
+        });
+        check("remainingTtl counts down and resets after get", () -> {
+            MutableClock clock = new MutableClock(BASE);
+            ExpiringCache<String> c = new ExpiringCache<>(clock, Duration.ofMinutes(10));
+            c.put("a", "A");
+            clock.advance(Duration.ofMinutes(4));
+            eq(Duration.ofMinutes(6), c.remainingTtl("a"));
+            eq("A", c.get("a"));
+            eq(Duration.ofMinutes(10), c.remainingTtl("a"));
+        });
+        check("Clock.offset sees the same remaining ttl", () -> {
+            Clock plus4 = Clock.offset(fixed("2026-03-01T00:00:00Z"), Duration.ofMinutes(4));
+            ExpiringCache<String> c = new ExpiringCache<>(plus4, Duration.ofMinutes(10));
+            c.put("a", "A");
+            eq(Duration.ofMinutes(10), c.remainingTtl("a"));
+        });
+        check("size purges expired entries", () -> {
+            MutableClock clock = new MutableClock(BASE);
+            ExpiringCache<String> c = new ExpiringCache<>(clock, Duration.ofMinutes(10));
+            c.put("a", "A");
+            c.put("b", "B");
+            eq(2, c.size());
+            clock.advance(Duration.ofMinutes(10));
+            eq(0, c.size());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.*;
+import java.util.*;
+
+class ExpiringCache<V> {
+    private final Clock clock;
+    private final Duration ttl;
+    private final Map<String, Entry<V>> map = new HashMap<>();
+
+    static class Entry<V> {
+        V value;
+        Instant expiresAt;
+        Entry(V value, Instant expiresAt) {
+            this.value = value;
+            this.expiresAt = expiresAt;
+        }
+    }
+
+    ExpiringCache(Clock clock, Duration ttl) {
+        this.clock = clock;
+        this.ttl = ttl;
+    }
+
+    void put(String key, V value) {
+        map.put(key, new Entry<>(value, clock.instant().plus(ttl)));
+    }
+
+    V get(String key) {
+        Entry<V> e = map.get(key);
+        if (e == null) return null;
+        Instant now = clock.instant();
+        if (!now.isBefore(e.expiresAt)) {   // now >= hạn: hết hạn
+            map.remove(key);
+            return null;
+        }
+        e.expiresAt = now.plus(ttl);        // sliding expiration
+        return e.value;
+    }
+
+    int size() {
+        Instant now = clock.instant();
+        map.entrySet().removeIf(e -> !now.isBefore(e.getValue().expiresAt));
+        return map.size();
+    }
+
+    Duration remainingTtl(String key) {
+        Entry<V> e = map.get(key);
+        if (e == null) return Duration.ZERO;
+        Instant now = clock.instant();
+        if (!now.isBefore(e.expiresAt)) {
+            map.remove(key);
+            return Duration.ZERO;
+        }
+        return Duration.between(now, e.expiresAt);
+    }
+}`,
+      hints: [
+        '{{put}}: {{map.put(key, new Entry<>(value, clock.instant().plus(ttl)))}}. Mốc hết hạn tính từ clock, không phải {{Instant.now()}}.',
+        '{{get}}: nếu {{!now.isBefore(e.expiresAt)}} thì xoá và trả null; ngược lại cập nhật {{e.expiresAt = now.plus(ttl)}} rồi trả value.',
+        '{{size}} và {{remainingTtl}} dùng {{removeIf}} hoặc {{map.remove}} cho entry hết hạn; {{Duration.between(now, expiresAt)}} cho thời gian còn lại.',
+      ],
+      explain: `Bài này cho thấy clock injection biến thời gian thành input điều khiển được:
+
+- {{Clock.fixed}} kiểm tra mốc tĩnh; {{MutableClock}} (một fake clock) cho phép {{advance}} trong cùng một test; {{Clock.offset}} dịch mốc mà không cần mutable.
+- Sliding expiration làm mốc hết hạn thay đổi sau mỗi {{get}}, nên test phải theo dõi đúng thứ tự: 5 phút → còn hạn, 12 phút → còn hạn (đã trượt), 22 phút → hết hạn.
+- {{remainingTtl}} phải trả {{Duration.ZERO}} cho key không tồn tại, không phải {{null}}, để client không phải xử lý null.
+
+Lỗi hay gặp:
+- Dùng {{now.isAfter(expiresAt)}} thay vì {{!now.isBefore(expiresAt)}}: tại đúng mốc hết hạn, {{isAfter}} false nên entry vẫn còn hạn — lệch một tích tắc so với quy ước "đúng hạn là hết hạn".
+- Quên xoá entry hết hạn trong {{get}}: map phình bộ nhớ, {{size}} sai.
+- Dùng {{Instant.now()}} trong {{put}} rồi {{Clock}} trong {{get}}: hai nguồn thời gian khác nhau, test không deterministic.
+- {{Thread.sleep}} để chờ TTL: chậm và flaky; fake clock chạy trong micro giây.
+
+Trong Spring, khai báo {{@Bean Clock clock()}} rồi inject vào cache; test dùng {{@TestConfiguration}} với bean {{Clock}} {{@Primary}} nếu cần thay ở tầng tích hợp.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao không nên đo "đã trôi qua bao lâu" bằng {{Instant.now()}}?',
+      options: [
+        'Vì {{Instant}} không có method {{now}}',
+        'Vì đồng hồ tường có thể bị NTP chỉnh, làm khoảng đo bị sai; nên dùng {{System.nanoTime()}} cho elapsed',
+        'Vì {{nanoTime}} trả về {{LocalDate}}',
+        'Vì {{Instant.now()}} luôn chậm hơn {{nanoTime}}',
+      ],
+      answer: 1,
+      explain: `Đồng hồ tường phản ánh thời gian thực và có thể nhảy khi NTP đồng bộ hoặc chỉnh tay; đo elapsed bằng nó có thể ra số âm hoặc lệch. {{System.nanoTime()}} chỉ tăng, phù hợp đo khoảng thời gian, nhưng không có ý nghĩa ngày tháng và không so được với {{Instant}} lưu DB. {{Instant}} có {{now}}; {{nanoTime}} trả số nguyên 64 bit; và "chậm hơn" không phải vấn đề ở đây.`,
+    },
+    {
+      q: '{{Clock.offset(clock, Duration.ofMinutes(10))}} làm gì?',
+      options: [
+        'Đặt giờ hệ thống cộng 10 phút',
+        'Trả về một clock mới, mỗi lần đọc là thời điểm của clock nền cộng 10 phút',
+        'Làm clock nền chạy nhanh gấp 10 lần',
+        'Chỉ dùng được với {{ZoneOffset.UTC}}',
+      ],
+      answer: 1,
+      explain: `Offset bọc clock nền và cộng thêm một khoảng cố định; nếu nền là {{fixed}} thì kết quả đứng yên tại mốc cộng 10 phút, nếu nền là {{systemUTC()}} thì vẫn chạy. Nó không đổi giờ hệ thống, không tăng tốc, và không giới hạn ở UTC.`,
+    },
+    {
+      q: 'Cache TTL 10 phút, sliding expiration. Lúc 0 phút put, 5 phút get, 12 phút get, 22 phút get. Kết quả lần get cuối là gì?',
+      options: [
+        'Giá trị, vì đã get lúc 12 phút',
+        'null, vì mốc hết hạn sau get lúc 12 phút là 22 phút, và tại 22 phút {{!now.isBefore(expiresAt)}} đúng',
+        'null, vì TTL 10 phút đã trôi từ lúc put',
+        'Ném {{NullPointerException}}',
+      ],
+      answer: 1,
+      explain: `Sliding expiration đẩy mốc: put lúc 0 → hạn 10; get lúc 5 → hạn 15; get lúc 12 → hạn 22; get đúng 22 thì now bằng hạn nên coi là hết hạn, trả null và xoá. Đáp án "giá trị" nhầm rằng get lúc 12 gia hạn vô hạn; "null vì TTL từ put" là absolute expiration; không có NPE vì cache xử lý null.`,
+    },
+  ],
+  related: ['testing-052', 'testing-005', 'testing-045'],
+  tags: ['Clock', 'TTL', 'cache', 'sliding expiration', 'Instant', 'fake clock', 'time testing'],
+},
 );
