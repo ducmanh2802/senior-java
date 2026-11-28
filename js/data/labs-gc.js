@@ -5665,21 +5665,21 @@ public class PaymentService implements PaymentServiceInterface {
 [2026-11-15T02:00:00.012+0700][0.012s][info][gc,init] UseAdaptiveSizePolicy: true
 ... (young GC bình thường mỗi ~2-3s, eden ~6GB, survivor ~500MB, old ~8GB, pause 50-80ms) ...
 [2026-11-15T02:35:12.440+0700][2112.440s][info][gc] GC(145) Pause Young (Normal) 13200M->14200M(24576M) 62.301ms
-[2026-11-15T02:35:12.440+0700][2112.440s][info][gc,heap] GC(145) PSYoungGen 12800M->600M(13400M) ParOldGen 400M->13600M(11176M)
+[2026-11-15T02:35:12.440+0700][2112.440s][info][gc,heap] GC(145) PSYoungGen 12800M->600M(13400M) ParOldGen 400M->13600M(14200M)
 [2026-11-15T02:35:12.440+0700][2112.440s][info][gc,ergo] GC(145) AdaptiveSizePolicy: Survivor size increased to 800M
 [2026-11-15T02:38:45.102+0700][2325.102s][info][gc] GC(146) Pause Full (Ergonomics) 14200M->12800M(24576M) 4210.504ms
-[2026-11-15T02:38:45.102+0700][2325.102s][info][gc,heap] GC(146) PSYoungGen 1400M->0M(13400M) ParOldGen 12800M->12800M(11176M)
+[2026-11-15T02:38:45.102+0700][2325.102s][info][gc,heap] GC(146) PSYoungGen 1400M->0M(13400M) ParOldGen 12800M->12800M(14200M)
 [2026-11-15T02:38:45.102+0700][2325.102s][info][gc,ergo] GC(146) AdaptiveSizePolicy: Old gen expanded to 14200M
 [2026-11-15T02:42:10.001+0700][2530.001s][info][gc] GC(147) Pause Young (Normal) 14200M->15800M(24576M) 78.102ms
 [2026-11-15T02:45:30.001+0700][2730.001s][info][gc] GC(148) Pause Full (Ergonomics) 15800M->14200M(24576M) 3890.207ms
-[2026-11-15T02:45:30.001+0700][2730.001s][info][gc,heap] GC(148) PSYoungGen 1800M->0M(13400M) ParOldGen 14000M->14200M(11176M)
+[2026-11-15T02:45:30.001+0700][2730.001s][info][gc,heap] GC(148) PSYoungGen 1800M->0M(13400M) ParOldGen 14000M->14200M(15800M)
 [2026-11-15T02:45:30.001+0700][2730.001s][info][gc,ergo] GC(148) AdaptiveSizePolicy: Old gen expanded to 15800M
 [2026-11-15T02:52:10.001+0700][3130.001s][info][gc] GC(149) Pause Full (Ergonomics) 16800M->15200M(24576M) 4450.112ms
-[2026-11-15T02:52:10.001+0700][3130.001s][info][gc,heap] GC(149) PSYoungGen 2200M->0M(13400M) ParOldGen 14600M->15200M(11176M)
+[2026-11-15T02:52:10.001+0700][3130.001s][info][gc,heap] GC(149) PSYoungGen 2200M->0M(13400M) ParOldGen 14600M->15200M(17200M)
 [2026-11-15T02:52:10.001+0700][3130.001s][info][gc,ergo] GC(149) AdaptiveSizePolicy: Old gen expanded to 17200M
 [2026-11-15T03:10:10.001+0700][4210.001s][info][gc] GC(150) Pause Full (Ergonomics) 18200M->16800M(24576M) 4120.889ms
-[2026-11-15T03:10:10.001+0700][4210.001s][info][gc,heap] GC(150) PSYoungGen 2600M->0M(13400M) ParOldGen 15600M->16800M(11176M)
-[2026-11-15T03:10:10.001+0700][4210.001s][info][gc,ergo] GC(149) AdaptiveSizePolicy: Old gen expanded to 18800M
+[2026-11-15T03:10:10.001+0700][4210.001s][info][gc,heap] GC(150) PSYoungGen 2600M->0M(13400M) ParOldGen 15600M->16800M(18800M)
+[2026-11-15T03:10:10.001+0700][4210.001s][info][gc,ergo] GC(150) AdaptiveSizePolicy: Old gen expanded to 18800M
 [2026-11-15T05:30:00.001+0700][12600.001s][info][gc] GC(151) Pause Young (Normal) 18800M->1200M(24576M) 85.440ms
 [2026-11-15T05:30:00.001+0700][12600.001s][info][gc,heap] GC(151) PSYoungGen 17600M->1200M(13400M) ParOldGen 1200M->1200M(11176M)`
       },
@@ -5838,7 +5838,7 @@ public class TransactionProcessor implements ItemProcessor<TransactionRecord, Tr
 1. **Parallel GC + AdaptiveSizePolicy (Ergonomics):** Mặc định {{-XX:+UseAdaptiveSizePolicy}}. Policy theo dõi allocation rate, GC time, survivor occupancy. Mục tiêu: throughput ≥ 99% ({{-XX:GCTimeRatio=99}}), pause time không set mặc định.
 2. **Batch alloc nhanh → Old Gen fill nhanh:** Batch đọc 500k CSV, chunk 1000, mỗi item alloc BigDecimal, TransactionRecord, PreparedStatement params. Allocation rate ~500-800 MB/s. Eden/survivor không kịp promote object đủ nhanh → object promote vào Old Gen sớm.
 3. **Policy expand Old Gen:** GC(145) Old Gen 400M -> 13600M (promote nhiều). Policy thấy Old Gen occupancy cao → **expand Old Gen capacity** (ParOldGen 11176M -> 14200M -> 15800M -> 17200M -> 18800M). Mỗi lần expand Old Gen, Parallel GC phải **compact full heap** → **Pause Full (Ergonomics)**.
-4. **Full GC Ergonomics pause 4 giây:** Compact 24GB heap serial (single-threaded cho Full GC của Parallel GC) hoặc parallel nhưng vẫn phải scan toàn bộ heap. GC(146) 4210ms, GC(148) 3890ms, GC(149) 4450ms, GC(150) 4120ms.
+4. **Full GC Ergonomics pause 4 giây:** Parallel GC Full GC dùng nhiều thread (ParallelGCThreads) nhưng vẫn là stop-the-world, quét toàn bộ heap 24GB → pause giây. GC(146) 4210ms, GC(148) 3890ms, GC(149) 4450ms, GC(150) 4120ms.
 5. **Survivor size cũng tăng:** GC(145) {{AdaptiveSizePolicy: Survivor size increased to 800M}}. Policy thấy object sống lâu (batch processing giữ object qua nhiều young GC) → tăng survivor để giảm promotion sớm. Nhưng survivor lớn → eden nhỏ → young GC dày đặc hơn.
 6. **KHÔNG phải leak:** Batch kết thúc 05:30, GC(151) young GC thu hồi Old Gen 17600M -> 1200M. Heap used về mức thấp. Nếu leak, Old Gen sau Full GC vẫn cao.
  
@@ -7487,9 +7487,8 @@ public class HealthMonitor {
   -XX:MaxGCPauseMillis=200 \
   -Dsun.rmi.dgc.client.gcInterval=3600000   # RMI DGC mỗi 1 giờ (có thể đặt ngắn hơn)
   -Dsun.rmi.dgc.server.gcInterval=3600000
-# JDK 17+: -XX:+DisableExplicitGC MẶC ĐỊNH TẮT (System.gc bị bỏ qua)
-# Nhưng legacy code hoặc thư viện cũ có thể bật lại -XX:-DisableExplicitGC
-# Hoặc RMI vẫn gọi System.gc() qua DGCClient`
+# JDK 17: System.gc() được honor mặc định (Full GC stop-the-world). Dùng -XX:+DisableExplicitGC để bỏ qua System.gc(), hoặc -XX:+ExplicitGCInvokesConcurrent để GC đồng thời thay vì Full GC.
+# RMI vẫn có thể gọi System.gc() qua DGCClient nếu interval ngắn.`
       }
     ],
     questions: [
@@ -7501,10 +7500,10 @@ public class HealthMonitor {
     hints: [
       'GC log: Pause Full (System) mỗi 10 phút (09:00, 09:10, 09:20...), heap 4 GB / 8 GB ổn định, không Allocation Failure.',
       'Thread dump: {{main}} thread tại {{System.gc()}} (HealthMonitor.java:42) và {{RMI TCP Connection}} tại {{DGCClient}}.',
-      'JDK 17+: {{-XX:+DisableExplicitGC}} mặc định bật → System.gc() thường bị bỏ qua. Nhưng nếu legacy bật {{-XX:-DisableExplicitGC}} hoặc thư viện gọi {{Runtime.getRuntime().gc()}} thì Full GC vẫn chạy.',
+      'JDK 17: System.gc() được honor mặc định → Full GC stop-the-world. Dùng {{-XX:+DisableExplicitGC}} để bỏ qua System.gc(), hoặc {{-XX:+ExplicitGCInvokesConcurrent}} để GC đồng thời. Nếu legacy bật {{-XX:+DisableExplicitGC}} thì System.gc() bị bỏ qua, Full GC không chạy.',
       'RMI DGC: {{-Dsun.rmi.dgc.client.gcInterval}} mặc định 3600000 ms (1 giờ). Nếu đặt ngắn (vd: 600000 ms = 10 phút) → RMI gọi System.gc() mỗi 10 phút trên mọi instance.'
     ],
-    answer: `**Tóm tắt:** Hệ thống đơn hàng heap 8 GB, G1GC. Mỗi 10 phút, {{Pause Full (System)}} 2.8-3.1 giây, p99 API spike. Heap used ổn định ~4 GB / 8 GB, young GC bình thường, không Allocation Failure → **không phải heap đầy, không phải memory leak**. Nguyên nhân: {{HealthMonitor.runCheck()}} gọi {{System.gc()}} định kỳ, và/hoặc RMI DistributedGC (DGCClient) gọi System.gc() theo interval. JDK 17+ mặc định {{-XX:+DisableExplicitGC}} (bỏ qua System.gc()), nhưng legacy code hoặc cấu hình có thể bật lại {{-XX:-DisableExplicitGC}}. Sửa gốc: (1) Xóa {{System.gc()}} trong code (HealthMonitor), (2) Đảm bảo {{-XX:+DisableExplicitGC}} bật (mặc định JDK 17+), (3) Tắt RMI DGC hoặc đặt interval dài ({{-Dsun.rmi.dgc.client.gcInterval}} lớn), (4) Nếu cần trigger GC, dùng {{JMX}} hoặc {{jcmd GC.run}} thủ công thay vì System.gc() trong code.
+    answer: `**Tóm tắt:** Hệ thống đơn hàng heap 8 GB, G1GC. Mỗi 10 phút, {{Pause Full (System)}} 2.8-3.1 giây, p99 API spike. Heap used ổn định ~4 GB / 8 GB, young GC bình thường, không Allocation Failure → **không phải heap đầy, không phải memory leak**. Nguyên nhân: {{HealthMonitor.runCheck()}} gọi {{System.gc()}} định kỳ, và/hoặc RMI DistributedGC (DGCClient) gọi System.gc() theo interval. JDK 17 System.gc() được honor mặc định → Full GC stop-the-world. Dùng {{-XX:+DisableExplicitGC}} để bỏ qua System.gc(), hoặc {{-XX:+ExplicitGCInvokesConcurrent}} để GC đồng thời. Sửa gốc: (1) Xóa {{System.gc()}} trong code (HealthMonitor), (2) Tắt RMI DGC hoặc đặt interval dài ({{-Dsun.rmi.dgc.client.gcInterval}} lớn), (3) Nếu cần trigger GC, dùng {{JMX}} hoặc {{jcmd GC.run}} thủ công thay vì System.gc() trong code.
 
 ### Nguyên nhân gốc
 
@@ -7512,7 +7511,7 @@ public class HealthMonitor {
 2. **GC Cause "System":** GC log ghi {{Pause Full (System)}} → Full GC do code hoặc JMX yêu cầu, **không phải do heap đầy**. Phân biệt với {{Pause Full (Allocation Failure)}} (heap đầy, alloc không kịp) và {{Pause Full (Concurrent Mode Failure)}} (marking không kịp).
 3. **HealthMonitor gọi System.gc():** {{HealthMonitor.runCheck()}} (line 42) gọi {{System.gc()}} trước khi lấy heap metric. Mỗi 10 phút (theo scheduler) → Full GC 3 giây, dừng toàn bộ ứng dụng.
 4. **RMI DistributedGC:** RMI DGCClient gọi System.gc() theo {{-Dsun.rmi.dgc.client.gcInterval}}. Nếu interval ngắn (vd: 10 phút) → Full GC đồng bộ. JDK 17+ tắt RMI theo mặc định, nhưng legacy code hoặc ứng dụng cũ vẫn bật.
-5. **JDK 17+ DisableExplicitGC:** Mặc định {{-XX:+DisableExplicitGC}} → System.gc() bị bỏ qua. Nhưng nếu config bật {{-XX:-DisableExplicitGC}} → System.gc() hoạt động bình thường → Full GC.
+5. **JDK 17 System.gc():** Mặc định JDK 17 **không disable** System.gc() → System.gc() được honor, G1 chạy Full GC stop-the-world. Dùng {{-XX:+DisableExplicitGC}} để bỏ qua System.gc(), hoặc {{-XX:+ExplicitGCInvokesConcurrent}} để GC đồng thời thay vì Full GC.
 6. **Heap ổn định 4 GB / 8 GB:** Sau Full GC 4200M->3800M, heap chỉ giảm 400 MB, về ổn định. Không tăng theo thời gian → không leak.
 
 ### Dẫn chứng (trích dòng cụ thể trong artifact)
@@ -7524,13 +7523,13 @@ public class HealthMonitor {
 | Thread dump | {{System.gc()}} tại {{HealthMonitor.java:42}} (main thread) | Code gọi System.gc() định kỳ |
 | Thread dump | {{DGCClient$DirectorEntry$1.run}} (RMI thread) | RMI DGC gọi System.gc() |
 | JVM flags | {{-Dsun.rmi.dgc.client.gcInterval=3600000}} | RMI DGC interval (có thể đặt ngắn hơn) |
-| Config | {{-XX:+DisableExplicitGC}} (mặc định JDK 17+) | Nếu tắt (-XX:-DisableExplicitGC) → System.gc() chạy |
+| Config | {{-XX:+DisableExplicitGC}} (tùy chọn, không phải mặc định JDK 17) | Nếu bật → System.gc() bị bỏ qua; nếu tắt (mặc định) → System.gc() chạy, Full GC stop-the-world |
 
 ### Cách sửa
 
 **Ngắn hạn (giảm rủi ro ngay, hôm nay):**
 
-1. **Đảm bảo {{-XX:+DisableExplicitGC}} bật (mặc định JDK 17+):** Kiểm tra không có {{-XX:-DisableExplicitGC}} trong JVM flags.
+1. **Xóa {{System.gc()}} trong code (mặc định JDK 17 honor System.gc()):** Kiểm tra không có System.gc() hoặc Runtime.getRuntime().gc() trong code. Nếu muốn bỏ qua System.gc(), có thể dùng {{-XX:+DisableExplicitGC}}, nhưng không khuyên dùng làm fix chính.
 2. **Tắt RMI DGC hoặc đặt interval dài:** {{-Dsun.rmi.dgc.client.gcInterval=86400000}} (1 ngày) hoặc {{-Dsun.rmi.dgc.server.gcInterval=86400000}}.
 
 **Dài hạn (sửa gốc, loại bỏ Full GC chủ động):**
@@ -7551,22 +7550,22 @@ public class HealthMonitor {
 
 ### Phòng ngừa
 
-- **Code review:** Cấm {{System.gc()}} và {{Runtime.getRuntime().gc()}} trong code production. Cấm {{-XX:-DisableExplicitGC}}.
-- **Static analysis:** SpotBugs/SonarQube rule detect {{System.gc()}} / {{Runtime.gc()}}. Custom rule detect {{-XX:-DisableExplicitGC}} trong JVM flags.
+- **Code review:** Cấm {{System.gc()}} và {{Runtime.getRuntime().gc()}} trong code production. Không dùng {{-XX:+DisableExplicitGC}} để che giấu việc gọi System.gc() trong code.
+- **Static analysis:** SpotBugs/SonarQube rule detect {{System.gc()}} / {{Runtime.gc()}}. Custom rule detect {{-XX:+DisableExplicitGC}} trong JVM flags (để không che giấu System.gc()).
 - **Test:** Load test, quan sát GC log: không được có {{Pause Full (System)}} định kỳ. Thread dump khi spike p99.
 - **Monitoring:** Alert GC log có {{Pause Full (System)}}. Theo dõi GC cause qua {{jdk.GCPause}} (JFR) hoặc {{jvm_gc_pause_seconds_max}} (Prometheus).
-- **JDK 17+:** Giữ {{-XX:+DisableExplicitGC}} mặc định, không tắt trừ khi có lý do đặc biệt.
+- **JDK 17:** System.gc() được honor mặc định (Full GC stop-the-world). Nếu muốn bỏ qua, dùng {{-XX:+DisableExplicitGC}}; nếu muốn GC đồng thời, dùng {{-XX:+ExplicitGCInvokesConcurrent}}. Không tắt trừ khi có lý do đặc biệt.
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Hệ thống đơn hàng heap 8 GB, G1GC. Mỗi 10 phút, Pause Full (System) 2.8-3.1 giây, p99 spike. Heap ổn định 4 GB / 8 GB, không Allocation Failure → không phải heap đầy, không leak. Nguyên nhân: HealthMonitor.runCheck() gọi System.gc() định kỳ, và/hoặc RMI DistributedGC (DGCClient) gọi System.gc() theo interval. JDK 17+ mặc định -XX:+DisableExplicitGC (bỏ qua System.gc()), nhưng legacy code hoặc config có thể bật lại -XX:-DisableExplicitGC. Sửa: xóa System.gc() trong code, giữ -XX:+DisableExplicitGC, tắt RMI DGC hoặc đặt interval dài. Nếu cần trigger GC, dùng jcmd GC.run hoặc JMX thủ động, không để trong code production."
+"Hệ thống đơn hàng heap 8 GB, G1GC. Mỗi 10 phút, Pause Full (System) 2.8-3.1 giây, p99 spike. Heap ổn định 4 GB / 8 GB, không Allocation Failure → không phải heap đầy, không leak. Nguyên nhân: HealthMonitor.runCheck() gọi System.gc() định kỳ, và/hoặc RMI DistributedGC (DGCClient) gọi System.gc() theo interval. JDK 17 System.gc() được honor mặc định → Full GC stop-the-world. Sửa: xóa System.gc() trong code, tắt RMI DGC hoặc đặt interval dài. Nếu cần trigger GC, dùng jcmd GC.run hoặc JMX thủ động, không để trong code production."
 
-> Senior tip: **System.gc() trong code production là "anti-pattern kinh điển"**. Nó gợi ý Full GC stop-the-world, làm p99 spike, không giải quyết bất kỳ vấn đề gì. JDK 17+ mặc định disable explicit GC, hãy giữ nguyên. Nếu cần xem heap usage, JMX / ManagementFactory trả về ngay, không cần System.gc() trước. RMI DGC là nguồn gọi System.gc() ẩn - kiểm tra -Dsun.rmi.dgc.*.GCInterval. GC log ghi Pause Full (System) là dấu hiệu rõ ràng: hãy tìm nguồn gọi, đừng trách heap.`,
+> Senior tip: **System.gc() trong code production là "anti-pattern kinh điển"**. Nó gợi ý Full GC stop-the-world, làm p99 spike, không giải quyết bất kỳ vấn đề gì. JDK 17 honor System.gc() mặc định (Full GC stop-the-world), hãy xóa System.gc() khỏi code. Nếu cần xem heap usage, JMX / ManagementFactory trả về ngay, không cần System.gc() trước. RMI DGC là nguồn gọi System.gc() ẩn - kiểm tra -Dsun.rmi.dgc.*.GCInterval. GC log ghi Pause Full (System) là dấu hiệu rõ ràng: hãy tìm nguồn gọi, đừng trách heap.`,
 
     rubric: [
       'Giải thích đúng cơ chế: System.gc() là gợi ý Full GC, G1 thường honor nếu không bị DisableExplicitGC. GC Cause "System" khác Allocation Failure / Concurrent Mode Failure.',
       'Dẫn chứng: GC log Pause Full (System) mỗi 10 phút, heap 4 GB / 8 GB ổn định, không Allocation Failure. Thread dump: System.gc() tại HealthMonitor.java:42 và DGCClient (RMI).',
-      'Giải thích JDK 17+: -XX:+DisableExplicitGC mặc định bật → System.gc() bị bỏ qua. Nếu tắt (-XX:-DisableExplicitGC) → System.gc() chạy.',
+      'Giải thích JDK 17: System.gc() được honor mặc định → Full GC stop-the-world. Dùng {{-XX:+DisableExplicitGC}} để bỏ qua, hoặc {{-XX:+ExplicitGCInvokesConcurrent}} để GC đồng thời.',
       'Chỉ đúng gốc rễ: HealthMonitor.runCheck() gọi System.gc(), RMI DGC interval ngắn.',
       'Đề xuất có chiều sâu: xóa System.gc() trong code, giữ DisableExplicitGC, tắt RMI DGC / interval dài, dùng jcmd GC.run nếu cần; giải thích vì sao tăng heap không giúp (không phải heap đầy).'
     ],
@@ -8146,5 +8145,346 @@ public void loadPlugin(String pluginId, File jarFile) throws Exception {
     'Giải thích 800k class nhưng chỉ 150 ClassLoader: Mỗi plugin JAR ~5.000 class. 150 plugin × 5.000 class = 750k class. Mỗi URLClassLoader loadedClasses chứa ~5.000 class.'
   ],
 tags: ['metaspace', 'classloader-leak', 'urlclassloader', 'plugin-system', 'dynamic-class-loading', 'closeable', 'class-unloading', 'maxmetaspacesize', 'oom', 'static-cache', 'loadedclasses', 'vector', 'jdk9', 'jfr', 'jcmd', 'class-histogram', 'mat', 'out-of-process', 'grpc', 'architecture']
+  },
+  {
+    id: 'lab-gc-042',
+    category: 'gc',
+    title: 'G1 String Deduplication (-XX:+UseStringDeduplication) làm young GC pause tăng từ 10ms lên 250ms',
+    level: 'senior',
+    scenario: `**Bối cảnh (background):** Hệ thống **quản lý đơn hàng** (Spring Boot 3.3, JDK 17.0.11, G1) heap 16 GB, container 24 Gi. Dev bật {{-XX:+UseStringDeduplication}} để giảm bộ nhớ do nhiều chuỗi lặp (order ID, product SKU, customer name lặp lại). JVM: {{-Xms16g -Xmx16g -XX:+UseG1GC -XX:+UseStringDeduplication -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}. Traffic 5000 TPS, mỗi request tạo nhiều String tạm.
+
+**Thuật ngữ giải thích:**
+- **String Deduplication:** Tính năng G1 deduplicate nội dung char[] của các String bằng nhau để tiết kiệm heap. Chạy trong luồng nền nhưng phần quét và xử lý xảy ra trong **young GC pause** (stop-the-world). Mặc định tắt, bật bằng {{-XX:+UseStringDeduplication}}.
+- **StringDeduplicationAgeThreshold:** Số lần object survive young GC trước khi được xét deduplicate (mặc định 3). Giá trị thấp hơn → dedup sớm hơn, young GC pause dài hơn.
+- **Tác động đến pause:** Dedup quét string đã survive, tính hash, so sánh char[] → thêm thời gian vào young GC pause. Nếu có triệu String, pause có thể tăng từ 10ms lên 250ms+.
+
+**Triệu chứng:** Từ **14:00-16:00 ngày 05/12/2026** sau khi bật UseStringDeduplication, p99 API đơn hàng tăng từ 100 ms lên **200-300 ms**. GC log: young GC pause bình thường ~10-15ms trước 14:00, sau 14:00 young GC pause **80-250ms** mỗi ~200ms. Heap used ổn định ~8 GB / 16 GB, không có Full GC, không OOM. Dev nghi "heap leak" hoặc "G1 vùng young quá nhỏ".
+
+**Dữ liệu thu thập:** GC log JDK 17, JFR GC pause analysis, JFR string deduplication events, heap histogram.`,
+    artifacts: [
+      {
+        name: 'gc-string-dedup.log',
+        lang: 'text',
+        content: `[2026-12-05T10:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+7 (release)
+[2026-12-05T10:00:00.012+0700][0.012s][info][gc,init] CPUs: 8 total, 8 available
+[2026-12-05T10:00:00.012+0700][0.012s][info][gc,init] Memory: 24576M
+[2026-12-05T10:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 16384M
+[2026-12-05T10:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 16384M
+[2026-12-05T10:00:00.012+0700][0.012s][info][gc,init] UseStringDeduplication: true
+[2026-12-05T10:00:00.012+0700][0.012s][info][gc,init] StringDeduplicationAgeThreshold: 3
+... (young GC bình thường 10-15ms trước 14:00) ...
+[2026-12-05T13:59:50.100+0700][14390.100s][info][gc] GC(500) Pause Young (Normal) 8200M->400M(16384M) 12.301ms
+[2026-12-05T14:00:10.200+0700][14410.200s][info][gc] GC(501) Pause Young (Normal) 8250M->420M(16384M) 85.440ms
+[2026-12-05T14:00:30.400+0700][14430.400s][info][gc] GC(502) Pause Young (Normal) 8300M->450M(16384M) 120.602ms
+[2026-12-05T14:00:50.600+0700][14450.600s][info][gc] GC(503) Pause Young (Normal) 8350M->480M(16384M) 210.301ms
+[2026-12-05T14:01:10.800+0700][14470.800s][info][gc] GC(504) Pause Young (Normal) 8400M->500M(16384M) 245.112ms
+[2026-12-05T14:01:31.000+0700][14491.000s][info][gc] GC(505) Pause Young (Normal) 8450M->520M(16384M) 195.447ms
+... (sau 14:00 young GC pause 80-250ms liên tục) ...`
+      },
+      {
+        name: 'jfr-string-dedup.txt',
+        lang: 'text',
+        content: `$ jcmd 1 JFR.start duration=2m filename=/tmp/dedup.jfr
+$ jfr print --events jdk.G1StringDeduplication /tmp/dedup.jfr | head -30
+
+jdk.G1StringDeduplication {
+  startTime = 14:00:15.123
+  duration = 110.500 ms
+  youngObjects = 2500000
+  oldObjects = 0
+  removedDuplicates = 1800000
+  freedBytes = 450000000
+  pauseTime = 110.500 ms
+}
+
+jdk.G1StringDeduplication {
+  startTime = 14:00:35.300
+  duration = 195.200 ms
+  youngObjects = 3800000
+  oldObjects = 0
+  removedDuplicates = 3200000
+  freedBytes = 800000000
+  pauseTime = 195.200 ms
+}
+
+# Mỗi young GC chạy String Deduplication, quét 2.5-3.8 triệu String,
+# thêm 85-200ms vào pause. freedBytes 450-800 MB/lần dedup.`
+      },
+      {
+        name: 'OrderService.java',
+        lang: 'text',
+        content: `package vn.order.service;
+
+import org.springframework.stereotype.Service;
+import vn.order.model.Order;
+import java.util.List;
+
+@Service
+public class OrderService {
+
+    public void processBatch(List<Order> orders) {
+        for (Order order : orders) {
+            String orderKey = "ORDER:" + order.getOrderId() + ":" + order.getCustomerId();
+            String skuKey = "SKU:" + order.getSku() + ":" + order.getWarehouseId();
+            String statusKey = "STATUS:" + order.getStatus() + ":" + order.getRegion();
+            cache.put(orderKey, order);
+            cache.put(skuKey, order);
+        }
+    }
+}`
+      },
+      {
+        name: 'jvm-flags.txt',
+        lang: 'text',
+        content: `$ java -jar app.jar \\
+  -Xms16g -Xmx16g \\
+  -XX:+UseG1GC \\
+  -XX:+UseStringDeduplication   <-- BẬT, gây young GC pause tăng \\
+  -XX:StringDeduplicationAgeThreshold=3   <-- Mặc định 3, dedup sớm
+# JDK 17+: String Deduplication chạy trong young GC pause (stop-the-world)
+# Không có flag riêng để tắt dedup trong pause, chỉ tắt toàn bộ UseStringDeduplication`
+      }
+    ],
+    questions: [
+      'Tại sao sau khi bật -XX:+UseStringDeduplication, young GC pause tăng từ 10ms lên 250ms? Giải thích cơ chế dedup chạy trong pause.',
+      'Từ GC log và JFR, chứng minh String Deduplication là nguyên nhân pause dài (trích dòng cụ thể).',
+      'Heap used ổn định ~8 GB / 16 GB, không Full GC, không OOM → không phải heap leak. Giải thích.',
+      'Sửa ngắn hạn và dài hạn. Tắt UseStringDeduplication, tăng StringDeduplicationAgeThreshold, hay giảm số String tạm?'
+    ],
+    hints: [
+      'GC log: trước 14:00 pause 10-15ms, sau 14:00 pause 85-245ms. Khớp đúng thời điểm bật UseStringDeduplication.',
+      'JFR: jdk.G1StringDeduplication duration 110-195ms, quét 2.5-3.8 triệu String/lần, freedBytes 450-800MB. Dedup chạy trong young GC pause.',
+      'Heap ổn định vì dedup chỉ FREE char[] trùng lặp, không thu hồi object sống. Heap used không tăng theo thời gian → không leak.',
+      'Tăng StringDeduplicationAgeThreshold từ 3 lên 10-15: dedup ít lần hơn, pause ngắn hơn, nhưng tiết kiệm heap ít hơn. Tắt UseStringDeduplication: pause về bình thường, mất lợi ích tiết kiệm heap.'
+    ],
+    answer: `**Tóm tắt:** Hệ thống quản lý đơn hàng heap 16 GB, G1, bật {{-XX:+UseStringDeduplication}} để tiết kiệm heap do nhiều chuỗi lặp. Sau khi bật, young GC pause tăng từ 10-15ms lên 80-250ms, p99 API đơn hàng tăng từ 100ms lên 200-300ms. Nguyên nhân: String Deduplication quét các String đã survive trong **young GC pause** (stop-the-world), tính hash, so sánh char[] để xóa bản sao trùng. Mỗi dedup quét 2.5-3.8 triệu String, thêm 85-200ms vào pause. Heap used ổn định ~8 GB/16 GB, không Full GC, không OOM → **không phải heap leak**, mà là dedup làm tăng pause time. Sửa gốc: (1) Tắt {{-XX:+UseStringDeduplication}} nếu không cần tiết kiệm heap String, (2) Tăng {{-XX:StringDeduplicationAgeThreshold}} từ 3 lên 10-15 để dedup ít lần hơn, (3) Giảm số String tạm (dùng intern(), cache String, dùng primitive/long thay vì String cho ID).
+
+### Nguyên nhân gốc
+
+1. **String Deduplication cơ chế:** G1 deduplicate char[] của String bằng nhau. Chạy trong luồng nền để tìm candidate, nhưng phần quét và xóa bản sao xảy ra trong **young GC pause** (stop-the-world). Bằng {{-XX:+UseStringDeduplication}}.
+2. **Dedup trong pause:** Mỗi young GC, G1 quét String đã survive đủ lần (theo {{-XX:StringDeduplicationAgeThreshold}}), tính hash, so sánh char[], xóa bản sao trùng. Quét 2.5-3.8 triệu String/lần → thêm 85-200ms vào pause.
+3. **Pause tăng:** GC(501) 85ms, GC(502) 120ms, GC(503) 210ms, GC(504) 245ms. Trước 14:00 pause 10-15ms. Young GC mỗi ~200ms → ứng dụng dừng 85-245ms mỗi 200ms → p99 tăng 200-300ms.
+4. **Heap ổn định:** Dedup chỉ free char[] trùng lặp, không ảnh heap used không tăng theo thời gian → không leak. JFR freedBytes 450-800MB/lần là char[] được thu hồi, không phải heap leak.
+5. **StringDeduplicationAgeThreshold=3:** Mặc định 3, nghĩa là String survive 3 young GC rồi được dedup. Giá trị thấp → dedup sớm và thường xuyên hơn → pause dài hơn.
+
+### Dẫn chứng (trích dòng cụ thể trong artifact)
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| GC log | {{UseStringDeduplication: true}} (line init) | Dedup được bật |
+| GC log | GC(500) 12.3ms (trước 14:00), GC(501-505) 85-245ms (sau 14:00) | Pause tăng gấp 10-20x sau khi bật dedup |
+| JFR | {{jdk.G1StringDeduplication duration = 110-195ms}} | Dedup thêm 110-195ms vào pause |
+| JFR | {{youngObjects = 2500000-3800000}} | Quét triệu String/lần dedup |
+| Code | OrderService.java tạo nhiều String tạm (orderKey, skuKey, statusKey) | Nguồn String lặp lại nội dung |
+| Flags | {{-XX:StringDeduplicationAgeThreshold: 3}} | Dedup sau 3 survive, giá trị thấp → dedup thường |
+
+### Cách sửa
+
+**Ngắn hạn (giảm rủi ro ngay, hôm nay):**
+
+1. **Tắt {{-XX:+UseStringDeduplication}}:** Nếu heap 16 GB đủ và không cần tiết kiệm heap String.
+   ~~~bash
+   -XX:-UseStringDeduplication
+   ~~~
+2. **Tăng {{-XX:StringDeduplicationAgeThreshold}}:** Từ 3 lên 10-15, dedup ít lần hơn.
+   ~~~bash
+   -XX:StringDeduplicationAgeThreshold=15
+   ~~~
+
+**Dài hạn (sửa gốc, giảm số String tạm):**
+
+1. **Giảm tạo String tạm:** Dùng {{String.intern()}} cho chuỗi lặp (order ID, SKU), dùng primitive/long thay vì String cho ID, tránh concat trong loop.
+2. **Cache String đã có:** Dùng Cache<String, String> hoặc intern để tránh tạo String trùng nội dung.
+3. **Giám sát:** JFR {{jdk.G1StringDeduplication}} theo dõi pause time từ dedup.
+
+### Phòng ngừa
+
+- **Code review:** Cấm bật {{-XX:+UseStringDeduplication}} mà không test pause time. Cấm tạo String tạm vô hạn trong loop/hot path.
+- **Static analysis:** Custom rule detect {{-XX:+UseStringDeduplication}} trong JVM flags. Detect String concat trong loop.
+- **Test:** Load test với và không có UseStringDeduplication, so sánh young GC pause và p99.
+- **Monitoring:** Alert young GC pause > 50ms liên tục. Theo dõi {{jdk.G1StringDeduplication}} qua JFR.
+- **JDK 17+:** String Deduplication mặc định tắt, chỉ bật khi có lý do rõ ràng và đã test pause impact.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Hệ thống quản lý đơn hàng heap 16 GB, G1, bật -XX:+UseStringDeduplication để tiết kiệm heap do nhiều chuỗi lặp. Sau khi bật, young GC pause tăng từ 10-15ms lên 80-250ms, p99 API đơn hàng tăng từ 100ms lên 200-300ms. Nguyên nhân: String Deduplication quét các String đã survive trong young GC pause (stop-the-world), tính hash, so sánh char[] để xóa bản sao trùng. Mỗi dedup quét 2.5-3.8 triệu String, thêm 85-200ms vào pause. Heap used ổn định ~8 GB/16 GB, không Full GC, không OOM → không phải heap leak. Sửa: tắt UseStringDeduplication nếu không cần, hoặc tăng StringDeduplicationAgeThreshold từ 3 lên 10-15, hoặc giảm String tạm bằng intern()/primitive."
+
+> Senior tip: **String Deduplication là "bảo hiểm heap" nhưng có giá pause**. Nó chạy trong young GC pause (stop-the-world), quét triệu String mỗi lần → pause tăng 10-20x. Quy tắc: **chỉ bật UseStringDeduplication khi heap thực sự chật do String trùng lặp VÀ đã test pause impact**. Nếu heap 16GB đủ, đừng bật. Nếu phải bật, tăng StringDeduplicationAgeThreshold lên 10-15 để giảm tần suất dedup. Luôn so sánh young GC pause và p99 trước/sau khi bật dedup. JFR {{jdk.G1StringDeduplication}} là cách nhanh nhất xác định dedup có gây pause dài không.`,
+    rubric: [
+      'Giải thích đúng cơ chế: String Deduplication chạy trong young GC pause (stop-the-world), quét String survive, tính hash, so sánh char[] → thêm thời gian vào pause.',
+      'Dẫn chứng GC log: pause 10-15ms trước 14:00, 85-245ms sau 14:00, khớp thời điểm bật UseStringDeduplication. JFR: jdk.G1StringDeduplication duration 110-195ms, youngObjects 2.5-3.8 triệu.',
+      'Chứng minh không heap leak: heap ổn định ~8 GB/16 GB, không Full GC, không OOM. Dedup chỉ free char[] trùng lặp, heap used không tăng theo thời gian.',
+      'Chỉ đúng gốc rễ: -XX:+UseStringDeduplication bật, -XX:StringDeduplicationAgeThreshold=3 (thấp), OrderService tạo nhiều String tạm.',
+      'Đề xuất có chiều sâu: tắt UseStringDeduplication, tăng AgeThreshold lên 10-15, giảm String tạm (intern, primitive), giải thích trade-off pause vs heap tiết kiệm.'
+    ],
+    tags: ['g1gc', 'string-deduplication', 'usestringdeduplication', 'stringdeduplicationagetreshold', 'young-gc', 'pause-time', 'jdk17', 'jfr', 'gc-log', 'performance', 'tuning']
+  },
+  {
+    id: 'lab-gc-043',
+    category: 'gc',
+    title: 'PhantomReference / Cleaner hàng đợi không được xử lý, ReferenceHandler treo, young GC pause tăng',
+    level: 'senior',
+    scenario: `**Bối cảnh (background):** Dịch vụ **xử lý tài liệu** (Spring Boot 3.3, JDK 17.0.11, G1) heap 8 GB, container 12 Gi. Dịch vụ xử lý PDF, dùng {{java.lang.ref.Cleaner}} để dọn dẹp direct ByteBuffer và file tạm sau khi xử lý. Mỗi tài liệu tạo 1 direct buffer 1-5 MB, đăng ký Cleaner để xóa buffer khi không còn dùng. Nhưng luồng dọn dẹp (cleaner thread) bị chậm do xóa file trên NFS/I/O chậm, hàng đợi reference tích lũy. JVM: {{-Xms8g -Xmx8g -XX:+UseG1GC -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}.
+
+**Thuật ngữ giải thích:**
+- **Cleaner (JDK 9+):** Dùng {{PhantomReference}} nội bộ để dọn dẹp tài nguyên (direct memory, file, socket) khi object bị GC. Chạy trên luồng riêng (cleaner thread).
+- **PhantomReference + ReferenceQueue:** Object chỉ được enqueue vào ReferenceQueue khi **không còn strong reference nào** và chỉ còn PhantomReference. GC phải xử lý reference này trong pause.
+- **ReferenceHandler:** Luồng nội bộ của JVM xử lý hàng đợi reference (enqueue phantom reference sau GC). Nếu chậm, reference tích lũy, GC pause dài hơn.
+
+**Triệu chứng:** Từ **09:00-11:00 ngày 18/12/2026**, p99 API xử lý tài liệu tăng từ 150 ms lên **400-800 ms**. GC log: young GC pause bình thường ~15ms, sau 09:00 young GC pause **120-300ms**. Thread dump: {{Reference Handler}} thread ở trạng thái RUNNABLE, CPU cao. Heap used ổn định ~4 GB / 8 GB, không Full GC, không OOM. Direct memory tăng liên tục (buffer không được dọn sớm).
+
+**Dữ liệu thu thập:** GC log JDK 17, thread dump, JFR reference events, jcmd VM.native_memory, code DocumentService.`,
+    artifacts: [
+      {
+        name: 'gc-reference.log',
+        lang: 'text',
+        content: `[2026-12-18T08:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+7 (release)
+[2026-12-18T08:00:00.012+0700][0.012s][info][gc,init] CPUs: 4 total, 4 available
+[2026-12-18T08:00:00.012+0700][0.012s][info][gc,init] Memory: 12288M
+[2026-12-18T08:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 8192M
+[2026-12-18T08:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 8192M
+... (young GC bình thường 12-18ms trước 09:00) ...
+[2026-12-18T08:59:50.100+0700][3590.100s][info][gc] GC(200) Pause Young (Normal) 4200M->400M(8192M) 14.201ms
+[2026-12-18T09:00:10.200+0700][3610.200s][info][gc] GC(201) Pause Young (Normal) 4250M->410M(8192M) 125.440ms
+[2026-12-18T09:00:30.400+0700][3630.400s][info][gc] GC(202) Pause Young (Normal) 4300M->420M(8192M) 180.602ms
+[2026-12-18T09:00:50.600+0700][3650.600s][info][gc] GC(203) Pause Young (Normal) 4350M->430M(8192M) 250.301ms
+[2026-12-18T09:01:10.800+0700][3670.800s][info][gc] GC(204) Pause Young (Normal) 4400M->440M(8192M) 295.112ms
+... (sau 09:00 young GC pause 120-300ms liên tục) ...`
+      },
+      {
+        name: 'thread-dump-reference.txt',
+        lang: 'text',
+        content: `$ jstack 1 | grep -A10 "Reference Handler"
+"Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f8b1c002000 nid=0x1235 runnable [0x00007f8b0e0fe000]
+   java.lang.Thread.State: RUNNABLE
+   at java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+   at java.lang.ref.Reference.processPendingReferences(Reference.java:241)
+   at java.lang.ref.Reference$ReferenceHandler.run(Reference.java:193)
+# Reference Handler thread RUNNABLE, CPU cao, xử lý hàng chục nghìn pending reference
+# Cleaner thread chờ I/O xóa file NFS → không kịp xử lý reference queue`
+      },
+      {
+        name: 'DocumentService.java',
+        lang: 'text',
+        content: `package vn.document.service;
+
+import org.springframework.stereotype.Service;
+import java.lang.ref.Cleaner;
+import java.nio.ByteBuffer;
+import java.nio.file.Path;
+import java.io.IOException;
+
+@Service
+public class DocumentService {
+
+    private static final Cleaner cleaner = Cleaner.create();
+
+    public void processDocument(Path pdfPath, byte[] content) throws IOException {
+        ByteBuffer buffer = ByteBuffer.allocateDirect(content.length);
+        buffer.put(content);
+        buffer.flip();
+
+        cleaner.register(buffer, new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Files.deleteIfExists(pdfPath.resolveSibling("temp-" + pdfPath.getFileName()));
+                } catch (IOException e) {
+                    // BỎ QUA, không xử lý
+                }
+            }
+        });
+
+        processPdf(buffer);
+    }
+}`
+      },
+      {
+        name: 'jfr-reference.txt',
+        lang: 'text',
+        content: `$ jcmd 1 JFR.start duration=2m filename=/tmp/reference.jfr
+
+# JFR GC pause analysis:
+# - GC(201-204) young GC pause 125-295ms
+# - Reference processing: 95-240ms trong mỗi young GC (tham chiếu phantom chờ xử lý)
+# - Reference Handler thread: CPU 80-100%, xử lý 50.000+ pending reference
+# - Direct memory: tăng từ 500MB lên 4.5GB (buffer không dọn sớm)`
+      }
+    ],
+    questions: [
+      'Tại sao young GC pause tăng từ 15ms lên 300ms sau khi dùng Cleaner/PhantomReference? Giải thích ReferenceHandler và reference processing trong GC.',
+      'Từ thread dump, Reference Handler thread RUNNABLE CPU cao. Giải thích tại sao và liên hệ với Cleaner.',
+      'Heap used ổn định ~4 GB / 8 GB, không OOM → không phải heap leak. Nhưng direct memory tăng liên tục. Giải thích.',
+      'Sửa ngắn hạn và dài hạn. Xử lý reference queue, tránh Cleaner cho I/O chậm, hay dùng try-with-resources?'
+    ],
+    hints: [
+      'GC log: trước 09:00 pause 12-18ms, sau 09:00 pause 125-295ms. Khớp thời điểm xử lý tài liệu tăng.',
+      'Thread dump: Reference Handler thread RUNNABLE, ở processPendingReferences. Đang xử lý hàng chục nghìn phantom reference.',
+      'JFR: reference processing 95-240ms trong mỗi young GC. Direct memory tăng 500MB->4.5GB vì Cleaner không kịp dọn buffer.',
+      'Cleaner.register() với Runnable làm I/O (xóa file NFS) → cleaner thread block → reference không được enqueue/xử lý kịp → GC phải xử lý trong pause.'
+    ],
+    answer: `**Tóm tắt:** Dịch vụ xử lý tài liệu dùng {{java.lang.ref.Cleaner}} để dọn dẹp direct ByteBuffer sau khi xử lý PDF. Nhưng Cleaner.register() đăng ký Runnable thực hiện I/O (xóa file trên NFS) → cleaner thread bị block → không kịp xử lý hàng đợi reference. Hàng chục nghìn PhantomReference tích lũy trong pending list. Mỗi young GC, JVM phải xử lý reference này trong pause (stop-the-world), thêm 95-240ms. Thread Reference Handler RUNNABLE CPU cao. Heap used ổn định ~4 GB/8 GB → không phải heap leak, nhưng direct memory tăng do buffer không được dọn sớm. Sửa gốc: (1) **Không dùng Cleaner cho I/O chậm** (xóa file, network), (2) Dùng {{try-with-resources}} + clear buffer ngay sau khi dùng, (3) Nếu phải dùng Cleaner, Runnable phải nhanh (chỉ giải phóng direct memory, không I/O), (4) Poll ReferenceQueue định kỳ hoặc dùng mechanism khác.
+
+### Nguyên nhân gốc
+
+1. **Cleaner/PhantomReference cơ chế:** Cleaner dùng PhantomReference nội bộ. Khi object chỉ còn được tham chiếu bởi PhantomReference, GC enqueue reference vào ReferenceQueue. Cleaner thread xử lý queue và chạy cleaning action.
+2. **Cleaner thread bị block I/O:** Runnable trong Cleaner.register() xóa file trên NFS (I/O chậm). Cleaner thread block trên I/O → không kịch xử lý queue → PhantomReference tích lũy.
+3. **Reference processing trong GC pause:** Mỗi young GC, JVM phải enqueue và xử lý PhantomReference pending. Với 50.000+ reference, reference processing thêm 95-240ms vào young GC pause.
+4. **Reference Handler thread:** Luồng nội bộ JVM xử lý pending reference list. RUNNABLE, CPU 80-100% vì hàng chục nghìn reference chờ xử lý.
+5. **Direct memory không dọn sớm:** Buffer không được GC ngay (vẫn có reference), Cleaner không kích hoạt → direct memory tích lũy 500MB->4.5GB.
+6. **Không phải heap leak:** Heap used ổn định ~4 GB/8 GB, không tăng theo thời gian. Vấn đề là reference processing trong pause và direct memory không dọn sớm.
+
+### Dẫn chứng (trích dòng cụ thể trong artifact)
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| GC log | GC(200) 14.2ms (trước 09:00), GC(201-204) 125-295ms (sau 09:00) | Pause tăng gấp 10-20x |
+| Thread dump | {{Reference Handler}} thread RUNNABLE, {{processPendingReferences}} | Xử lý hàng chục nghìn reference |
+| JFR | Reference processing 95-240ms trong mỗi young GC | Reference processing chiếm phần lớn pause |
+| Code | Cleaner.register() Runnable xóa file NFS (I/O chậm) | Cleaner thread bị block I/O |
+| Code | ByteBuffer.allocateDirect(content.length) không try-with-resources | Buffer không được giải phóng sớm |
+
+### Cách sửa
+
+**Ngắn hạn (giảm rủi ro ngay, hôm nay):**
+
+1. **Xóa I/O khỏi Cleaner Runnable:** Chỉ giải phóng direct memory, không xóa file/network.
+   ~~~java
+   cleaner.register(buffer, () -> buffer.clear());  // Nhanh, không I/O
+   ~~~
+2. **Dùng try-with-resources cho buffer:** Giải phóng buffer ngay sau khi dùng, không chờ Cleaner.
+   ~~~java
+   try (ByteBuffer buffer = ByteBuffer.allocateDirect(content.length)) {
+       // xử lý
+   } // buffer có thể được GC sớm hơn
+   ~~~
+
+**Dài hạn (sửa gốc, loại bỏ reference processing trong pause):**
+
+1. **Không dùng Cleaner cho I/O chậm:** Xóa file, upload S3, network → dùng executor riêng, không dùng Cleaner.
+2. **Dùng mechanism khác thay Cleaner:** Dùng try-with-resources, Closeable, hoặc object pool. Cleaner chỉ cho cleanup rất cuối cùng (fallback).
+3. **Poll ReferenceQueue (nếu dùng PhantomReference trực tiếp):** Luồng riêng poll queue và xử lý, không để reference tích lũy.
+
+### Phòng ngừa
+
+- **Code review:** Cấm Cleaner.register() với Runnable làm I/O (file, network, DB). Cấm Cleaner để cleanup quan trọng (dùng try-with-resources).
+- **Static analysis:** Custom rule detect Cleaner.register() với Runnable có I/O. Detect ByteBuffer.allocateDirect() không trong try-with-resources.
+- **Test:** Load test xử lý 1000 tài liệu, verify young GC pause ổn định < 20ms, direct memory không tăng liên tục.
+- **Monitoring:** Alert young GC pause > 50ms. Theo dõi direct memory qua {{jcmd VM.native_memory}} hoặc {{jvm_buffer_memory_used_bytes}}.
+- **JDK 17+:** Cleaner là fallback cuối cùng, không phải mechanism cleanup chính. Luôn có try-with-resources.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Dịch vụ xử lý tài liệu dùng Cleaner để dọn direct ByteBuffer, nhưng Cleaner.register() đăng ký Runnable xóa file trên NFS (I/O chậm) → cleaner thread bị block → không kịp xử lý hàng đợi PhantomReference. Hàng chục nghìn reference tích lũy, mỗi young GC JVM phải xử lý reference trong pause, thêm 95-240ms. Reference Handler thread RUNNABLE CPU cao. Heap ổn định ~4 GB/8 GB → không phải heap leak, nhưng direct memory tăng do buffer không dọn sớm. Sửa: không dùng Cleaner cho I/O chậm, dùng try-with-resources giải phóng buffer ngay, Cleaner chỉ cho cleanup fallback. Nếu phải dùng PhantomReference, poll ReferenceQueue định kỳ."
+
+> Senior tip: **Cleaner/PhantomReference không phải "destructor" như C++**. Chạy khi GC xác định object unreachable, không deterministic. **Không bao giờ để Cleaner làm I/O chậm** (file, network) - cleaner thread sẽ block, reference tích lũy, GC pause tăng. Luôn dùng try-with-resources cho resource cleanup, Cleaner chỉ là safety net. Nếu cần cleanup ngay, dùng Closeable/try-with-resources, không chờ Cleaner. JFR + thread dump (Reference Handler RUNNABLE) là cách nhanh xác định vấn đề này.`,
+    rubric: [
+      'Giải thích đúng cơ chế: Cleaner dùng PhantomReference, cleaner thread xử lý queue, Runnable I/O chậm → block cleaner thread → reference tích lũy → GC phải xử lý reference trong pause.',
+      'Dẫn chứng GC log: pause 12-18ms trước 09:00, 125-295ms sau 09:00. Thread dump: Reference Handler RUNNABLE processPendingReferences. JFR: reference processing 95-240ms.',
+      'Chứng minh không heap leak: heap ổn định ~4 GB/8 GB, không tăng theo thời gian. Vấn đề là reference processing trong pause + direct memory không dọn sớm.',
+      'Chỉ đúng gốc rễ: Cleaner.register() Runnable xóa file NFS (I/O chậm), ByteBuffer.allocateDirect() không try-with-resources.',
+      'Đề xuất có chiều sâu: xóa I/O khỏi Cleaner Runnable, dùng try-with-resources, Cleaner chỉ cho fallback, poll ReferenceQueue nếu dùng PhantomReference trực tiếp.'
+    ],
+    tags: ['phantomreference', 'cleaner', 'referencequeue', 'referencehandler', 'direct-memory', 'gc-pause', 'young-gc', 'jdk17', 'jfr', 'thread-dump', 'nio', 'cleanup', 'io-blocking']
   }
 )

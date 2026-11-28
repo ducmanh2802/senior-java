@@ -3570,6 +3570,8 @@ window.DATA_INDEX = {
     ["lab-gc-039","gc","System.gc() / RMI DistributedGC kích hoạt Full GC stop-the-world, p99 spike 3 giây mỗi 10 phút","senior"],
     ["lab-gc-040","gc","Đọc PostgreSQL BYTEA/BLOB: humongous allocation từ byte[] lớn gây G1 Full GC","senior"],
     ["lab-gc-041","gc","Hệ thống plugin động: Metaspace leak từ URLClassLoader không bao giờ bị GC","senior"],
+    ["lab-gc-042","gc","G1 String Deduplication (-XX:+UseStringDeduplication) làm young GC pause tăng từ 10ms lên 250ms","senior"],
+    ["lab-gc-043","gc","PhantomReference / Cleaner hàng đợi không được xử lý, ReferenceHandler treo, young GC pause tăng","senior"],
     ["lab-sql-001","sql","Báo cáo giao dịch trong ngày quét 42 triệu dòng dù đã có index","senior"],
     ["lab-sql-002","sql","Đơn hàng seller console chậm dù optimizer đã dùng index","mid"],
     ["lab-sql-003","sql","Lịch sử giao dịch ví: 101 câu SQL cho một request","senior"],
