@@ -9308,5 +9308,354 @@ Một đơn có thể vừa có {{buyer_id = X}} vừa có {{seller_id = Y}} (X 
   ],
   tags: ['postgresql', 'index', 'or-condition', 'order-by-limit', 'union', 'sort', 'pagination', 'top-n'],
 },
+{
+  id: 'lab-sql-064',
+  category: 'sql',
+  title: 'Phân trang OFFSET sâu: trang 100.000 đọc 5 triệu dòng rồi vứt, p95 6,8 giây',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Sàn thương mại điện tử **ShopViet** chạy {{order-service}} (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{orders}} có **50.318.904 dòng** (~9,8 GB heap + 3,1 GB index), index {{idx_orders_created}} btree trên {{(created_at DESC)}}. Màn hình "Quản trị đơn hàng" cho phép admin bấm sang trang bất kỳ, gọi {{GET /api/v1/admin/orders?page=100000&size=50}} — tức trang thứ 100.001, mỗi trang 50 dòng, sắp theo {{created_at DESC}} (mới nhất trước).
+
+**Triệu chứng (14/03/2026, 10:30).** Trang đầu ({{page=0}}) trả trong **9 ms**; nhưng khi admin bấm tới các trang sâu ({{page=100000}}), p95 nhảy lên **6,8 giây**, CPU RDS từ 20% lên 88%, có lúc trả 504. Điểm lạ: trang càng sâu càng chậm, tuyến tính theo số trang. Đội dev nghi "thiếu index" nên tạo thêm index {{(created_at DESC)}} — không cải thiện, vì index đã có sẵn và plan vẫn dùng nó.
+
+**Việc bạn có.** Ba artifact: EXPLAIN ANALYZE của trang sâu, EXPLAIN của trang đầu để so sánh, và log ứng dụng. Hãy chỉ ra vì sao "chỉ lấy 50 dòng" mà lại đọc 5 triệu dòng, và đề xuất cách phân trang không chậm dần theo độ sâu.`,
+  artifacts: [
+    {
+      name: 'explain-deep-offset.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 10:31:02 +07, RDS shopviet-primary (PostgreSQL 15.6)
+-- Trang sâu: ORDER BY created_at DESC LIMIT 50 OFFSET 5000000
+shopviet=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, order_code, customer_id, status, total_amount, created_at
+FROM orders
+ORDER BY created_at DESC
+LIMIT 50 OFFSET 5000000;
+                                                            QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=182431.52..182431.64 rows=50 width=72) (actual time=6812.441..6812.498 rows=50 loops=1)
+   Buffers: shared hit=5000050 read=18940
+   ->  Index Scan using idx_orders_created on orders  (cost=0.56..3821455.60 rows=50318904 width=72) (actual time=0.051..6801.220 rows=5000050 loops=1)
+         Index Cond: (created_at IS NOT NULL)
+         Buffers: shared hit=5000050 read=18940
+ Planning Time: 0.311 ms
+ Execution Time: 6813.102 ms
+-- Index Scan doc 5.000.050 dong (OFFSET 5.000.000 + LIMIT 50) roi Limit bo 5.000.000 dong dau.
+-- LIMIT 50 KHONG the "day xuong" duoi Index Scan vi OFFSET phai bo qua dung 5 trieu dong truoc do.`,
+    },
+    {
+      name: 'explain-first-page.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 10:31:20 +07, cùng câu, trang đầu (OFFSET 0)
+shopviet=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, order_code, customer_id, status, total_amount, created_at
+FROM orders
+ORDER BY created_at DESC
+LIMIT 50 OFFSET 0;
+                                                            QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.56..0.68 rows=50 width=72) (actual time=0.041..0.092 rows=50 loops=1)
+   Buffers: shared hit=52 read=1
+   ->  Index Scan using idx_orders_created on orders  (cost=0.56..3821455.60 rows=50318904 width=72) (actual time=0.038..0.089 rows=50 loops=1)
+         Index Cond: (created_at IS NOT NULL)
+         Buffers: shared hit=52 read=1
+ Planning Time: 0.284 ms
+ Execution Time: 0.401 ms
+-- Trang dau: Index Scan chi doc 50 dong da sap theo (created_at DESC) -> 0,4 ms.
+-- Cung index, cung cau, chi khac OFFSET: 0 vs 5.000.000 -> 0,4 ms vs 6.813 ms (~17.000 lan).`,
+    },
+    {
+      name: 'app-offset-slow.log',
+      lang: 'text',
+      content: `2026-03-14 10:31:03.118 DEBUG [http-nio-8080-exec-12] o.h.SQL :
+    select o1_0.id,o1_0.order_code,o1_0.customer_id,o1_0.status,o1_0.total_amount,o1_0.created_at
+    from orders o1_0 order by o1_0.created_at desc offset ? rows fetch first ? rows only
+2026-03-14 10:31:09.931 INFO  [http-nio-8080-exec-12] c.s.a.AdminOrderController :
+    GET /api/v1/admin/orders?page=100000&size=50 -> 200 in 6813 ms
+2026-03-14 10:31:10.204 DEBUG [http-nio-8080-exec-19] o.h.SQL :
+    select o1_0.id,o1_0.order_code,o1_0.customer_id,o1_0.status,o1_0.total_amount,o1_0.created_at
+    from orders o1_0 order by o1_0.created_at desc offset ? rows fetch first ? rows only
+2026-03-14 10:31:10.612 INFO  [http-nio-8080-exec-19] c.s.a.AdminOrderController :
+    GET /api/v1/admin/orders?page=0&size=50 -> 200 in 9 ms
+-- Pattern: page=0 -> 9 ms; page=100000 -> 6.813 ms. Cang sau cang cham, tuyen tinh theo so dong phai bo qua.
+-- JDBC bind: offset = page * size = 100000 * 50 = 5.000.000.`,
+    },
+  ],
+  questions: [
+    'Vì sao câu LIMIT 50 OFFSET 5000000 lại đọc 5.000.050 dòng (chỉ ra bằng dòng nào trong EXPLAIN) và vì sao LIMIT 50 không "đẩy" được xuống dưới Index Scan?',
+    'So sánh trang đầu (0,4 ms) với trang sâu (6,8 giây): cùng index, cùng câu, chỉ khác OFFSET — điều này nói gì về bản chất của OFFSET?',
+    'Bạn sửa thế nào để phân trang không chậm dần theo độ sâu? Trình bày keyset pagination (WHERE (created_at, id) < ... ORDER BY ... LIMIT n), đánh đổi (không nhảy trang ngẫu nhiên, phải nối tiếp), và cách xử lý khi cần "nhảy tới trang bất kỳ".',
+  ],
+  hints: [
+    'Đọc EXPLAIN: Index Scan có "actual ... rows=5000050" còn Limit chỉ "rows=50". OFFSET nghĩa là đọc rồi VỨT 5.000.000 dòng đầu, không có cách nào nhảy thẳng tới vị trí thứ 5.000.000 trong index.',
+    'LIMIT nằm ở node cha (Limit) nên không thể push xuống dưới Index Scan khi có OFFSET: muốn biết dòng thứ 5.000.001 thì phải đếm hết 5 triệu dòng phía trước.',
+    'Keyset pagination: nhớ giá trị (created_at, id) của dòng cuối trang trước, trang sau dùng WHERE (created_at, id) < (:lastCreatedAt, :lastId) ORDER BY created_at DESC, id DESC LIMIT 50 — Index Scan chỉ đọc đúng 50 dòng, không OFFSET.',
+  ],
+  answer: `**Tóm tắt:** Câu phân trang dùng {{LIMIT 50 OFFSET 5000000}}: PostgreSQL phải **đọc rồi vứt 5.000.000 dòng đầu** mới tới trang cần, nên Index Scan đọc **5.000.050 dòng** (6,8 giây) dù chỉ trả về 50. Trang đầu (OFFSET 0) chỉ đọc 50 dòng, **0,4 ms** — chênh ~17.000 lần. Bản chất OFFSET là "đếm và bỏ qua", không nhảy thẳng được. Sửa gốc bằng **keyset pagination** (WHERE (created_at, id) < giá trị cuối trang trước, ORDER BY created_at DESC, id DESC LIMIT 50) để mỗi trang chỉ đọc đúng 50 dòng; đánh đổi là không nhảy được tới trang ngẫu nhiên.
+
+### Kiến thức nền: OFFSET thực sự làm gì
+Phân trang kiểu cũ (offset/limit) hoạt động như: "bỏ qua N dòng đầu, lấy M dòng tiếp theo". N là {{page * size}}. Với {{page=100000, size=50}}, N = 5.000.000.
+
+Điều quan trọng: **OFFSET không "nhảy" tới vị trí thứ N**. PostgreSQL vẫn phải **duyệt qua N dòng** theo thứ tự sắp xếp rồi **vứt chúng đi**, chỉ giữ M dòng sau đó. Giống như bạn xếp 50 triệu tờ hóa đơn theo thời gian rồi bảo "lấy giúp tôi tờ thứ 5.000.001 đến 5.000.050": người đó vẫn phải lật qua 5 triệu tờ đầu, không có cách nào nhảy thẳng.
+
+Ví dụ đời thường: đọc một cuốn sách 50 triệu trang, "xem 50 trang ở vị trí 5.000.000" — bạn vẫn phải lật từ trang 1, không thể mở đúng trang đó nếu các trang không đánh số mục lục.
+
+### Nguyên nhân gốc, từng bước
+1. Index {{idx_orders_created}} trên {{(created_at DESC)}} đã sắp sẵn dữ liệu theo thứ tự mới nhất trước.
+2. {{ORDER BY created_at DESC LIMIT 50 OFFSET 5000000}}: planner dùng Index Scan (đúng index, không thiếu index), duyệt theo thứ tự index.
+3. Node Index Scan phải trả về đủ **OFFSET + LIMIT = 5.000.050 dòng** cho node Limit phía trên; node Limit bỏ 5.000.000 dòng đầu, giữ 50 dòng cuối.
+4. Vì {{LIMIT}} nằm ở node **cha** (Limit) và {{OFFSET}} buộc phải đếm, không có cách nào đẩy LIMIT xuống dưới Index Scan: muốn biết dòng thứ 5.000.001 thì phải đi qua 5 triệu dòng trước.
+5. Mỗi dòng Index Scan còn phải **tra heap** (random I/O) để lấy các cột không nằm trong index → {{Buffers: shared hit=5000050 read=18940}} (đọc ~5 triệu page). Đây là lý do trang càng sâu càng chậm, tuyến tính.
+
+### Dẫn chứng
+- Artifact 1: **"Index Scan using idx_orders_created ... (actual ... rows=5000050)"** so với **"Limit ... rows=50"**: đọc 5.000.050, trả 50. **"Buffers: shared hit=5000050 read=18940"**, **"Execution Time: 6813.102 ms"**.
+- Artifact 2: cùng câu, OFFSET 0: **"Index Scan ... rows=50"**, **"Buffers: shared hit=52 read=1"**, **"Execution Time: 0.401 ms"**. Chênh 6813/0,4 ≈ **17.000 lần** chỉ vì OFFSET.
+- Artifact 3: log ứng dụng {{page=0 -> 9 ms}}, {{page=100000 -> 6813 ms}}; JDBC bind {{offset = page * size = 5.000.000}}.
+
+### Cách sửa
+**Cách đúng: keyset pagination (còn gọi seek method).** Thay vì "bỏ qua N dòng", ta nhớ **giá trị sắp xếp của dòng cuối trang trước** rồi trang sau bắt đầu ngay sau giá trị đó:
+~~~sql
+-- Trang đầu
+SELECT id, order_code, customer_id, status, total_amount, created_at
+FROM orders
+ORDER BY created_at DESC, id DESC
+LIMIT 50;
+-- Trang sau: truyền :lastCreatedAt, :lastId = created_at, id của dòng cuối trang trước
+SELECT id, order_code, customer_id, status, total_amount, created_at
+FROM orders
+WHERE (created_at, id) < (:lastCreatedAt, :lastId)
+ORDER BY created_at DESC, id DESC
+LIMIT 50;
+~~~
+Với index {{(created_at DESC, id DESC)}}, mỗi trang chỉ **Index Scan đúng 50 dòng** rồi dừng — không OFFSET, không đọc rác. Kết quả ~0,4 ms cho **mọi** trang, kể cả trang thứ 100.000.
+
+Vì sao dùng cả cặp (created_at, id): {{created_at}} có thể trùng ở nhiều đơn; nếu chỉ so {{created_at < :last}} sẽ bỏ sót các đơn cùng thời điểm với dòng cuối. Thêm {{id}} làm khóa phân định duy nhất, đảm bảo không sót, không lặp.
+
+**Đánh đổi của keyset:**
+- Không nhảy được tới "trang 100.000" một cách ngẫu nhiên; chỉ đi tuần tự (trang sau dựa trên trang trước). Với UI admin cần nhảy trang, đây là hạn chế.
+- Phải luôn sắp theo một khóa **duy nhất, ổn định** (created_at + id). Nếu người dùng đổi tiêu chí sắp (theo amount), phải đổi cặp khóa tương ứng và có index phù hợp.
+
+**Khi buộc phải "nhảy tới trang bất kỳ":**
+- Giữ OFFSET nhưng **giới hạn độ sâu** (ví dụ chỉ cho tới trang 1.000) — đủ cho đa số nhu cầu; trang sâu hơn chuyển sang lọc theo ngày/khoảng thời gian.
+- Dùng **bảng tổng hợp/phân trang theo khoảng** (ví dụ "theo ngày", mỗi ngày là một "trang" dùng index created_at) thay vì trang số.
+- Với dữ liệu tĩnh, có thể dựng **materialized view** đã sắp + số thứ tự, nhưng tốn công và dễ lệch khi dữ liệu đổi.
+
+### Phòng ngừa và monitoring
+- Cấm OFFSET sâu trong code review: nếu {{offset > 10000}} thì cảnh báo; mặc định dùng keyset cho API danh sách.
+- Bật {{auto_explain}} ({{log_min_duration = 500}}, {{log_analyze = on}}); cảnh báo khi một Index Scan có {{actual rows}} gấp nhiều lần {{LIMIT}}.
+- Theo dõi {{pg_stat_statements}}: query có {{OFFSET}} lớn sẽ có {{mean_exec_time}} tăng dần theo trang; dashboard p95 theo endpoint.
+- Test hiệu năng với trang sâu (không chỉ trang đầu) — lỗi này chỉ lộ ở trang sâu.
+
+> Senior tip: "Trang đầu nhanh, trang sâu chậm dần" là dấu hiệu kinh điển của OFFSET. Rất nhiều hệ thống chỉ test trang 1 nên lọt lỗi này lên production, rồi admin bấm tới trang 50.000 là API treo. Quy tắc của tôi: **mọi API danh sách dùng keyset pagination mặc định**, chỉ dùng OFFSET cho "trang đầu + vài trang" với độ sâu bị giới hạn. Và nhớ: keyset cần khóa sắp xếp duy nhất (thêm id vào created_at) — nếu quên, bạn sẽ thấy đơn bị lặp hoặc mất ở ranh giới các dòng cùng thời điểm.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: OFFSET 5.000.000 buộc Index Scan đọc rồi vứt 5 triệu dòng (actual rows=5000050) mới trả 50, LIMIT không đẩy xuống dưới được vì OFFSET phải đếm',
+    'Dẫn chứng đúng: artifact 1 Index Scan rows=5000050 / Limit rows=50 / 6813 ms so với artifact 2 OFFSET 0 rows=50 / 0,4 ms (chênh ~17.000 lần)',
+    'Giải thích đúng bản chất OFFSET là "đọc và bỏ qua", không nhảy thẳng, và vì sao trang càng sâu càng chậm tuyến tính',
+    'Đề xuất sửa đúng: keyset pagination WHERE (created_at, id) < (:last) ORDER BY created_at DESC, id DESC LIMIT 50, giải thích vì sao cần cặp (created_at, id) duy nhất',
+    'Nêu đánh đổi (không nhảy trang ngẫu nhiên) và cách xử lý khi cần nhảy trang (giới hạn độ sâu, lọc theo khoảng/ngày, materialized view); có monitoring auto_explain/pg_stat_statements',
+  ],
+  tags: ['postgresql', 'pagination', 'offset', 'keyset-pagination', 'index', 'explain', 'order-by-limit'],
+},
+{
+  id: 'lab-sql-065',
+  category: 'sql',
+  title: 'NOT IN với NULL trong danh sách con: báo cáo trả 0 dòng dù có 1,8 triệu khách hợp lệ',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Nền tảng bán hàng B2B **OrderHub** chạy {{report-service}} (Spring Boot 3.3, JdbcTemplate, PostgreSQL 15.6 trên RDS). Bảng {{customer}} có **2.000.000 dòng**, bảng {{orders}} có **61.400.000 dòng** (mỗi đơn có {{customer_id}}). Phòng vận hành cần báo cáo "danh sách khách hàng **chưa từng** có đơn bị hủy" để gọi lại chăm sóc, gọi câu:
+~~~sql
+SELECT c.id, c.name, c.phone
+FROM customer c
+WHERE c.id NOT IN (
+  SELECT o.customer_id FROM orders o WHERE o.status = 'CANCELLED'
+);
+~~~
+Bảng có index {{idx_orders_customer}} trên {{(customer_id)}}, {{idx_orders_status}} trên {{(status)}}.
+
+**Triệu chứng (14/03/2026, 11:00).** Câu báo cáo trả về **0 dòng** trong **1,9 giây**, dù thực tế có tới ~1,8 triệu khách chưa từng có đơn hủy. Đội vận hành tưởng dữ liệu sai, kiểm tra tay vài khách thì thấy rõ họ hợp lệ. Khi đổi sang câu {{NOT EXISTS}} tương đương, câu trả về **1.842.117 dòng** trong 1,2 giây. Không ai đổi dữ liệu giữa hai lần.
+
+**Việc bạn có.** Ba artifact: câu NOT IN kèm kết quả 0 dòng, câu NOT EXISTS kèm kết quả đúng, và snapshot dữ liệu cho thấy một đơn CANCELLED có {{customer_id = NULL}}. Hãy chỉ ra vì sao NOT IN trả 0 dòng, và vì sao NOT EXISTS lại đúng.`,
+  artifacts: [
+    {
+      name: 'not-in-zero-rows.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 11:02:10 +07, RDS orderhub-primary (PostgreSQL 15.6)
+orderhub=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT c.id, c.name, c.phone
+FROM customer c
+WHERE c.id NOT IN (
+  SELECT o.customer_id FROM orders o WHERE o.status = 'CANCELLED'
+);
+                                                     QUERY PLAN
+--------------------------------------------------------------------------------------------------------------------
+ Hash Anti Join  (cost=1.42..284512.30 rows=1 width=64) (actual time=1902.441..1902.463 rows=0 loops=1)
+   Hash Cond: (c.id = o.customer_id)
+   Buffers: shared hit=184220 read=41200
+   ->  Seq Scan on customer c  (cost=0.00..32412.00 rows=2000000 width=64) (actual time=0.041..312.118 rows=2000000 loops=1)
+         Buffers: shared hit=18200 read=2100
+    ->  Hash  (cost=1.42..1.42 rows=157885 width=8) (actual time=0.412..0.412 rows=157885 loops=1)
+         Buckets: 1024  Batches: 1  Memory Usage: 9kB
+         Buffers: shared read=18
+          ->  Seq Scan on orders o  (cost=0.00..251880.00 rows=157885 width=8) (actual time=0.512..1580.221 rows=157885 loops=1)
+               Filter: ((status)::text = 'CANCELLED'::text)
+                Rows Removed by Filter: 61242115
+               Buffers: shared hit=166020 read=39100
+-- Ket qua: 0 dong (rows=0). Danh sach con tra ve 157.885 dong (157.883 khach + 2 don customer_id NULL), trong do co gia tri NULL -> khong dong nao thoa NOT IN.
+-- Seq Scan orders tra ve 157.885 dong CANCELLED, gom 2 dong customer_id = NULL (don khach vang lai/import loi): chi can mot gia tri NULL la du pha NOT IN.`,
+    },
+    {
+      name: 'not-exists-correct.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 11:03:40 +07, CUNG du lieu, doi sang NOT EXISTS
+orderhub=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT c.id, c.name, c.phone
+FROM customer c
+WHERE NOT EXISTS (
+  SELECT 1 FROM orders o
+  WHERE o.customer_id = c.id AND o.status = 'CANCELLED'
+);
+                                                     QUERY PLAN
+--------------------------------------------------------------------------------------------------------------------
+ Hash Anti Join  (cost=1.42..284512.30 rows=1842117 width=64) (actual time=0.041..1187.882 rows=1842117 loops=1)
+   Hash Cond: (c.id = o.customer_id)
+   Buffers: shared hit=184220 read=41200
+   ->  Seq Scan on customer c  (cost=0.00..32412.00 rows=2000000 width=64) (actual time=0.031..298.441 rows=2000000 loops=1)
+         Buffers: shared hit=18200 read=2100
+   ->  Hash  (cost=1.42..1.42 rows=157883 width=8) (actual time=0.402..0.402 rows=157883 loops=1)
+         ->  Seq Scan on orders o  (cost=0.00..251880.00 rows=157883 width=8) (actual time=0.512..1120.331 rows=157883 loops=1)
+               Filter: ((status)::text = 'CANCELLED'::text)
+               Rows Removed by Filter: 61242117
+               Buffers: shared hit=166020 read=39100
+-- Ket qua: 1.842.117 dong (rows=1842117). NOT EXISTS khong bi NULL trong danh sach con lam sai ket qua.
+-- (2.000.000 khach - 157.883 khach co don huy = 1.842.117 khach chua tung co don huy.)`,
+    },
+    {
+      name: 'data-snapshot.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 11:04:50 +07
+-- (1) Dem don CANCELLED va so khach co don huy
+ orderhub=# SELECT count(*) AS cancelled_orders FROM orders WHERE status = 'CANCELLED';
+ cancelled_orders
+ ------------------
+           157885
+(1 row)
+
+orderhub=# SELECT count(DISTINCT customer_id) AS cancelled_customers
+FROM orders WHERE status = 'CANCELLED' AND customer_id IS NOT NULL;
+ cancelled_customers
+---------------------
+              157883
+(1 row)
+
+-- (2) Don CANCELLED co customer_id NULL (nguon goc cua loi)
+orderhub=# SELECT id, order_code, customer_id, status, created_at
+FROM orders
+WHERE status = 'CANCELLED' AND customer_id IS NULL
+LIMIT 5;
+    id     | order_code | customer_id |  status   |     created_at
+-----------+------------+-------------+-----------+---------------------
+  88120031  | ORD-2025-11-30-77213 |      NULL | CANCELLED | 2025-11-30 09:12:44+07
+  90114477  | ORD-2026-01-08-11902 |      NULL | CANCELLED | 2026-01-08 15:40:02+07
+(2 rows)
+-- 2 don CANCELLED dau tien co customer_id NULL: don tao bo (guest checkout) hoac import loi tu he thong cu.
+
+-- (3) Kiem chung: 2.000.000 - 157.883 = 1.842.117 dung bang ket qua NOT EXISTS.
+orderhub=# SELECT 2000000 - 157883 AS expected;
+ expected
+----------
+  1842117
+(1 row)`,
+    },
+  ],
+  questions: [
+    'Vì sao câu NOT IN trả về 0 dòng dù có 1,8 triệu khách hợp lệ? Giải thích vai trò của giá trị NULL trong danh sách con theo logic ba trị (three-valued logic) của SQL.',
+    'Dẫn chứng từ artifact: chỉ ra dòng nào cho thấy danh sách con chỉ có 1 giá trị NULL, và vì sao "1 giá trị NULL" đủ làm cả câu NOT IN trả rỗng.',
+    'Bạn sửa thế nào (NOT EXISTS, hoặc thêm IS NOT NULL trong subquery)? Vì sao NOT EXISTS không bị lỗi này, và khi nào hai cách cho kết quả khác nhau về hiệu năng?',
+  ],
+  hints: [
+    'NOT IN (danh sách) tương đương AND của các phép !=: c.id NOT IN (a, b, NULL) = c.id <> a AND c.id <> b AND c.id <> NULL. Vì c.id <> NULL là NULL (không xác định), cả biểu thức AND thành NULL với mọi c.id -> không dòng nào được coi là TRUE -> 0 dòng.',
+    'Trong artifact 1, Seq Scan orders trả 157.885 dòng (rows=157885), trong đó có 2 dòng customer_id = NULL; Hash Anti Join rows=0. Chỉ cần MỘT giá trị NULL trong danh sách là đủ phá cả NOT IN.',
+    'NOT EXISTS dùng anti-join theo từng dòng, không so sánh với NULL của danh sách con; nó kiểm tra "có tồn tại đơn CANCELLED của chính khách này không" nên NULL trong orders không ảnh hưởng. Ngoài ra nên thêm WHERE customer_id IS NOT NULL để dữ liệu sạch.',
+  ],
+  answer: `**Tóm tắt:** Câu {{NOT IN (SELECT customer_id FROM orders WHERE status='CANCELLED')}} trả **0 dòng** vì trong danh sách con có **một giá trị {{customer_id = NULL}}** (2 đơn CANCELLED của khách vãng lai/import lỗi). Theo logic ba trị của SQL, {{NOT IN}} là AND của các phép {{!=}}; vì {{x <> NULL}} luôn là {{NULL}} (không xác định), cả biểu thức thành NULL với mọi khách → không dòng nào TRUE → rỗng. Câu {{NOT EXISTS}} tương đương trả **1.842.117 dòng** đúng (1,2 giây) vì nó dùng anti-join theo từng dòng, không bị NULL trong danh sách con làm sai. Sửa: dùng {{NOT EXISTS}} (hoặc thêm {{WHERE customer_id IS NOT NULL}} trong subquery), và dọn dữ liệu NULL.
+
+### Kiến thức nền: logic ba trị (three-valued logic) của SQL
+SQL không chỉ có TRUE/FALSE mà có thêm **NULL = "không xác định"**. Mọi phép so sánh với NULL đều cho NULL:
+- {{5 = NULL}} → NULL
+- {{5 <> NULL}} → NULL
+- {{NULL = NULL}} → NULL (không phải TRUE!)
+
+Trong mệnh đề WHERE, chỉ dòng nào có biểu thức **TRUE** mới được giữ; NULL và FALSE đều bị loại.
+
+{{NOT IN (danh sách)}} được định nghĩa tương đương:
+~~~text
+x NOT IN (a, b, c)  ==  x <> a AND x <> b AND x <> c
+~~~
+Nếu danh sách chứa NULL, ví dụ {{x NOT IN (a, NULL)}}:
+~~~text
+x <> a AND x <> NULL
+= (TRUE hoặc FALSE) AND NULL
+= NULL   (vì TRUE AND NULL = NULL, FALSE AND NULL = FALSE)
+~~~
+Với x khác a: {{x <> a}} = TRUE, {{TRUE AND NULL}} = **NULL** → loại. Với x = a: FALSE AND NULL = FALSE → loại. Kết quả: **mọi dòng đều bị loại** → 0 dòng. Đó là lý do chỉ cần **một** NULL trong danh sách là đủ phá toàn bộ NOT IN.
+
+Ví dụ đời thường: "Hãy chọn mọi người KHÔNG có tên trong danh sách {An, (bỏ trống)}". Vì có một mục bỏ trống không xác định, bạn không thể khẳng định chắc chắn bất kỳ ai "không có trong danh sách" → không chọn được ai.
+
+### Nguyên nhân gốc, từng bước
+1. Danh sách con {{SELECT customer_id FROM orders WHERE status='CANCELLED'}} trả về 157.883 khách **cộng 1 giá trị NULL** (2 đơn CANCELLED có {{customer_id IS NULL}}).
+2. {{NOT IN}} biến thành AND của ~157.884 phép {{!=}}. Vì có một phép {{c.id <> NULL}} = NULL, cả chuỗi AND thành NULL với mọi c.id.
+3. WHERE chỉ giữ dòng TRUE → không dòng nào được giữ → **0 dòng**.
+4. Planner chọn Hash Anti Join, nhưng vì danh sách con chứa NULL, kết quả anti-join là rỗng ({{rows=0}} trong artifact 1).
+5. Câu {{NOT EXISTS}} viết theo kiểu "không tồn tại đơn CANCELLED **của chính khách này**" ({{o.customer_id = c.id}}), là anti-join từng dòng, không so sánh với NULL của toàn danh sách → trả đúng 1.842.117 dòng.
+
+### Dẫn chứng
+- Artifact 1: **"Hash Anti Join ... rows=0"**, Seq Scan orders **"rows=157885"** (gồm 2 dòng customer_id NULL), **"Execution Time: 1902 ms"**, kết quả 0 dòng.
+- Artifact 3: {{SELECT ... WHERE status='CANCELLED' AND customer_id IS NULL}} trả **2 dòng** — nguồn gốc của NULL; {{count(DISTINCT customer_id) ... IS NOT NULL = 157883}}; {{2.000.000 − 157.883 = 1.842.117}}.
+- Artifact 2: cùng dữ liệu, NOT EXISTS trả **rows=1842117**, **"Execution Time: 1187 ms"**.
+
+### Cách sửa
+**Cách 1 — NOT EXISTS (khuyên dùng):**
+~~~sql
+SELECT c.id, c.name, c.phone
+FROM customer c
+WHERE NOT EXISTS (
+  SELECT 1 FROM orders o
+  WHERE o.customer_id = c.id AND o.status = 'CANCELLED'
+);
+~~~
+NOT EXISTS không bị NULL trong danh sách con; planner thường tối ưu thành anti-join hiệu quả.
+
+**Cách 2 — giữ NOT IN nhưng lọc NULL trong subquery:**
+~~~sql
+SELECT c.id, c.name, c.phone
+FROM customer c
+WHERE c.id NOT IN (
+  SELECT o.customer_id FROM orders o
+  WHERE o.status = 'CANCELLED' AND o.customer_id IS NOT NULL
+);
+~~~
+Thêm {{IS NOT NULL}} loại bỏ NULL khỏi danh sách, NOT IN hoạt động đúng. Tuy nhiên NOT EXISTS vẫn an toàn hơn về mặt ngữ nghĩa (không phải nhớ lọc NULL).
+
+**Dọn dữ liệu gốc:** 2 đơn CANCELLED có {{customer_id NULL}} là dữ liệu bẩn (guest checkout hoặc import lỗi). Cần quy định: đơn vãng lai dùng cột riêng ({{guest_email}}) thay vì để {{customer_id NULL}}, hoặc backfill; thêm constraint/trigger để không phát sinh NULL ngoài ý muốn.
+
+### Khi nào NOT IN và NOT EXISTS khác nhau
+- **NULL trong danh sách con:** NOT IN sai (như trên), NOT EXISTS đúng. Đây là khác biệt quan trọng nhất.
+- **Hiệu năng:** với danh sách con lớn, planner thường biến cả hai thành anti-join; nhưng NOT EXISTS cho planner linh hoạt hơn (có thể dùng index theo {{customer_id, status}}). NOT IN đôi khi bị planner coi là "một danh sách phải vật chất hóa" (materialize) rồi so sánh.
+- **Khuyến nghị:** mặc định dùng NOT EXISTS cho "không tồn tại"; chỉ dùng NOT IN khi chắc chắn danh sách con không có NULL (hoặc đã lọc IS NOT NULL).
+
+### Phòng ngừa và monitoring
+- Quy tắc review: **không dùng NOT IN với subquery** trên cột có thể NULL; dùng NOT EXISTS.
+- Nếu buộc dùng NOT IN, bắt buộc {{WHERE ... IS NOT NULL}} trong subquery.
+- Thêm constraint {{CHECK (customer_id IS NOT NULL)}} cho đơn có chủ, hoặc tách guest checkout sang cột riêng.
+- Test với dữ liệu có NULL (edge case) — lỗi này chỉ lộ khi có NULL, không lộ trên dữ liệu sạch.
+- Monitoring: alert khi báo cáo trả 0 dòng bất thường (so với trung bình) — 0 dòng đột ngột là dấu hiệu logic sai.
+
+> Senior tip: {{NOT IN}} với subquery là **cái bẫy NULL kinh điển** đi vào mọi cuộc phỏng vấn SQL. Chỉ cần một NULL trong danh sách, cả câu trả rỗng mà không báo lỗi — rất khó debug vì "không có gì sai về cú pháp". Quy tắc của tôi: **mặc định dùng NOT EXISTS cho mọi "không tồn tại"**, và khi thấy NOT IN thì hỏi ngay "danh sách con có NULL không?". Và nhớ: 0 dòng đột ngột trong báo cáo không phải là "không có dữ liệu" — hãy nghi ngờ logic NULL trước khi nghi ngờ dữ liệu.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: danh sách con chứa một customer_id NULL khiến NOT IN (logic ba trị, x <> NULL = NULL) trả 0 dòng cho mọi khách',
+    'Dẫn chứng đúng: artifact 1 Hash Anti Join rows=0 + Seq Scan orders rows=157885 (có NULL), artifact 3 có 2 đơn CANCELLED customer_id NULL và 2.000.000 − 157.883 = 1.842.117, artifact 2 NOT EXISTS rows=1842117',
+    'Giải thích đúng logic ba trị: NOT IN = AND các !=, TRUE AND NULL = NULL nên mọi dòng bị loại',
+    'Đề xuất sửa đúng: dùng NOT EXISTS, hoặc NOT IN kèm WHERE customer_id IS NOT NULL trong subquery; dọn dữ liệu NULL (guest checkout/constraint)',
+    'Nêu khác biệt NOT IN vs NOT EXISTS về NULL và hiệu năng, cùng phòng ngừa (review rule, test edge case NULL, alert 0 dòng bất thường)',
+  ],
+  tags: ['postgresql', 'not-in', 'not-exists', 'null', 'three-valued-logic', 'anti-join', 'data-quality'],
+},
 );
 
