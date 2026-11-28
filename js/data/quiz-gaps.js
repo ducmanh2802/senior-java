@@ -4872,6 +4872,370 @@ Senior sở hữu quyết định của mình, kể cả khi sai. Khi nhận ra 
 - **Để nguyên vì "đã làm rồi, sửa tốn kém"**: sunk cost fallacy. Nếu vấn đề đang gây pain, không sửa sẽ tốn kém hơn theo thời gian. Cần đánh giá trade-off thực sự.
 
 > Senior tip: "I was wrong, here's what I learned, here's the plan" là câu nói xây dựng niềm tin mạnh nhất. Người dám nhận sai và sửa mới được tin giao việc lớn.`
+},
+{
+  id: 'qz-frontend-083',
+  topic: 'frontend',
+  q: `Vue 3: khai báo state bằng {{ref}} bọc một object lồng nhau:
+~~~js
+const user = ref({ name: 'An', address: { city: 'Hà Nội' } })
+~~~
+Trong template dùng {{user.name}} và {{user.address.city}}. Khi chạy câu lệnh sau, template có tự cập nhật không?
+~~~js
+user.value.address.city = 'Huế'
+~~~`,
+  options: [
+    'Không, ref chỉ theo dõi khi gán lại cả user.value, không theo dõi mutation lồng sâu',
+    'Không, phải dùng shallowRef mới theo dõi được mutation lồng',
+    'Có, nhưng chỉ user.name cập nhật, còn user.address.city thì không',
+    'Có, ref bọc object bằng reactive proxy sâu nên mutation lồng vẫn kích hoạt re-render'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: ref bọc object bằng reactive proxy sâu, mutation lồng vẫn re-render.**
+
+### Vì sao đúng
+Khi bạn tạo {{ref(object)}}, Vue không lưu object thô mà **chuyển giá trị .value thành một reactive proxy sâu** (deep). Proxy này bao bọc mọi cấp lồng nhau, nên khi gán {{user.value.address.city = 'Huế'}}:
+1. Proxy ở tầng {{address}} bắt được phép gán (set trap).
+2. Vue ghi nhận dependency (template đang đọc {{user.address.city}}) và lên lịch re-render.
+3. Ở lần render kế tiếp, template đọc giá trị mới 'Huế'.
+
+Nói cách khác, {{ref(object)}} = một ref + bên trong là reactive sâu. Đây là lý do đa số dev dùng {{ref}} cho mọi state mà không lo mất reactivity khi mutate lồng.
+
+### Vì sao các phương án khác sai
+- **ref không theo dõi lồng sâu**: đó là hành vi của {{shallowRef}} (chỉ đổi khi gán lại .value), không phải {{ref}}.
+- **phải dùng shallowRef**: ngược lại, shallowRef mới là loại KHÔNG theo dõi lồng; ở đây không cần.
+- **chỉ name cập nhật**: proxy sâu theo dõi mọi cấp, không chỉ tầng một.
+
+### Liên hệ shallowRef
+Nếu cố tình muốn hiệu năng cao với object rất lớn và chỉ thay thế toàn bộ, người ta dùng {{shallowRef}}: khi đó {{user.value.address.city = 'Huế'}} sẽ KHÔNG re-render, phải gán lại cả {{user.value}} bằng một object mới (spread các tầng).
+
+> Senior tip: quy tắc nhớ nhanh: {{ref}} = sâu (deep), {{shallowRef}} = nông (chỉ .value). 90% state dùng {{ref}}; chỉ xuống {{shallowRef}} khi profile cho thấy proxy lồng quá tốn.`
+},
+{
+  id: 'qz-frontend-084',
+  topic: 'frontend',
+  q: `Vue 3, một computed có cả get và set:
+~~~js
+const firstName = ref('An')
+const lastName = ref('Bình')
+const fullName = computed({
+  get: () => firstName.value + ' ' + lastName.value,
+  set: (v) => {
+    const [f, l] = v.split(' ')
+    firstName.value = f
+    lastName.value = l
+  }
+})
+~~~
+Template: {{fullName}}. Người dùng sửa ô input ({{v-model="fullName"}}) thành "An Bình". Điều gì xảy ra?`,
+  options: [
+    'Chạy setter: tách chuỗi rồi cập nhật firstName và lastName; template hiển thị theo giá trị mới',
+    'computed là read-only nên Vue cảnh báo và không cho ghi vào fullName',
+    'Chỉ getter chạy lại, hai ref firstName/lastName giữ nguyên',
+    'Ném lỗi vì computed không được dùng với v-model'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: chạy setter, tách chuỗi và cập nhật hai ref nguồn.**
+
+### Vì sao đúng
+{{computed}} có hai dạng:
+- **Read-only**: {{computed(() => expr)}} — chỉ có getter, dùng để hiển thị giá trị dẫn xuất.
+- **Writable (có setter)**: {{computed}} với cả get và set — khi bị ghi (ví dụ qua {{v-model}}), Vue gọi hàm {{set}} thay vì báo lỗi.
+
+Ở đây {{v-model="fullName"}} thực chất là {{:model-value}} + {{@update:model-value}}. Khi người dùng gõ "An Bình", Vue gán giá trị mới vào {{fullName}}, kích hoạt setter: chuỗi được {{split(' ')}} thành mảng, rồi gán vào {{firstName.value}} và {{lastName.value}}. Hai ref đổi → getter cache bị đánh dấu bẩn → template render lại với giá trị mới. Đây là mẫu kinh điển để làm "computed hai chiều" mà không phải viết @update thủ công.
+
+### Vì sao các phương án khác sai
+- **read-only nên cảnh báo**: đúng với {{computed(getter)}}; ở đây có setter nên ghi hợp lệ.
+- **chỉ getter chạy**: setter đã cập nhật hai ref, getter chạy lại là hệ quả.
+- **không dùng với v-model**: writable computed là cách chính danh để dùng {{v-model}} trên giá trị dẫn xuất.
+
+### Lỗi hay gặp
+Nếu chỉ khai báo {{computed(() => firstName.value + ' ' + lastName.value)}} (không setter) rồi gắn {{v-model}}, Vue sẽ in cảnh báo kiểu "Write operation failed: computed value is readonly" và giá trị không đổi.
+
+> Senior tip: writable computed rất hợp cho input dạng "họ tên đầy đủ" tách thành first/last, hoặc filter/sort hai chiều. Nhưng nếu setter phức tạp (validate, nhiều nguồn), cân nhắc {{watch}} để dễ đọc hơn.`
+},
+{
+  id: 'qz-frontend-085',
+  topic: 'frontend',
+  multi: true,
+  q: `Vue 3: dùng {{<template v-for>}} để render nhiều phần tử cho mỗi item:
+~~~html
+<template v-for="item in items">
+  <dt>{{item.name}}</dt>
+  <dd>{{item.price}}</dd>
+</template>
+~~~
+Hai phát biểu nào **đúng** về {{key}}? (Chọn 2)`,
+  options: [
+    'template v-for không hỗ trợ key, bắt buộc bỏ template',
+    'Đặt key trên thẻ <template>: <template v-for="item in items" :key="item.id">',
+    'Đặt key trên từng <dt> và <dd> là cách đúng',
+    'key trên <template> giúp Vue diff đúng cả nhóm hai phần tử khi reorder hoặc thêm/bớt'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: đặt key trên <template>, và key giúp Vue diff đúng cả nhóm.**
+
+### Vì sao đúng
+{{<template>}} là "nhóm vô hình": nó không render ra thẻ HTML, chỉ gom nhiều phần tử để {{v-for}} lặp. Vì mỗi item sinh ra **một nhóm** gồm {{<dt>}} và {{<dd>}}, Vue cần một định danh cho **cả nhóm**. Trong Vue 3, {{key}} đặt trực tiếp trên thẻ {{<template v-for>}} sẽ gắn vào nhóm vnode đó:
+~~~html
+<template v-for="item in items" :key="item.id">
+  <dt>{{item.name}}</dt>
+  <dd>{{item.price}}</dd>
+</template>
+~~~
+Khi reorder hoặc chèn item mới, Vue dựa vào {{item.id}} để di chuyển đúng cả cặp {{<dt>/<dd>}}, giữ nguyên state (nếu có component con bên trong) và animation.
+
+### Vì sao các phương án khác sai
+- **template không hỗ trợ key**: sai, Vue 3 hỗ trợ và khuyến nghị đặt key trên template khi dùng template v-for.
+- **key trên từng dt/dd**: sai cú pháp; key lúc này phải nằm trên template. Đặt trên con sẽ không được dùng cho việc diff nhóm và có thể gây cảnh báo.
+
+### Bẫy hay gặp
+Nếu bạn quên key trên template, Vue sẽ dùng thuật toán heuristic theo vị trí; khi danh sách đổi thứ tự, các cặp dt/dd bị tái sử dụng sai chỗ, dễ thấy nhất là animation hoặc component con (ví dụ một input trong dd) bị "nhảy" state.
+
+> Senior tip: template v-for + key trên template là cách chuẩn để render "mỗi item nhiều dòng". Nếu mỗi item chỉ một phần tử, đặt key thẳng trên phần tử đó.`
+},
+{
+  id: 'qz-frontend-086',
+  topic: 'frontend',
+  q: `Vue 3 render phía server (SSR, ví dụ dùng @vue/server-renderer hoặc Nuxt). Component có:
+~~~js
+onMounted(() => { fetchData() })
+~~~
+Khi render HTML trên server, {{onMounted}} có chạy không?`,
+  options: [
+    'Có, chạy trên server trong lúc render HTML',
+    'Có, chạy hai lần: một lần trên server, một lần trên client',
+    'Không; SSR chỉ chạy setup và onServerPrefetch, còn onMounted chỉ chạy trên client sau khi hydrate',
+    'Không, SSR thay onMounted bằng onBeforeMount'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: onMounted không chạy trên server; chỉ chạy trên client sau hydrate.**
+
+### Vì sao đúng
+{{onMounted}} cần **DOM thật** (đo kích thước, focus, gắn listener vào element). Trong lúc SSR, Vue chỉ dựng cây vnode ảo rồi sinh chuỗi HTML, **không có DOM**, nên các hook liên quan DOM ({{onMounted}}, {{onBeforeMount}} một phần) không chạy trên server.
+
+Trình tự một request SSR:
+1. Server: chạy {{setup()}} (sync), rồi {{onServerPrefetch}} để nạp dữ liệu, render ra HTML.
+2. Client: tải HTML, "hydrate" (gắn lại cây component vào DOM có sẵn).
+3. Client: {{onMounted}} chạy **lần đầu tiên** lúc này.
+
+Vì vậy nếu bạn chỉ gọi {{fetchData()}} trong {{onMounted}}, dữ liệu sẽ **không có trong HTML** (SEO kém, trang nháy trống). Cách đúng cho SSR là dùng {{onServerPrefetch}} (chạy trên server) hoặc gọi dữ liệu trong setup, còn {{onMounted}} để dành cho việc chỉ làm được ở client.
+
+### Vì sao các phương án khác sai
+- **chạy trên server**: không có DOM nên không chạy.
+- **chạy hai lần**: chỉ chạy một lần, ở client (không có lần server).
+- **thay bằng onBeforeMount**: SSR không thay hook; onBeforeMount cũng không phải hook server chuẩn (hook server là onServerPrefetch).
+
+### Lỗi hay gặp
+Dev quen SPA (chỉ client) thường để mọi fetch trong {{onMounted}}; khi bật SSR thì nội dung ra HTML trống, Lighthouse/SEO sụt, và dễ tưởng là "SSR bị hỏng" trong khi code chỉ chạy sai chỗ.
+
+> Senior tip: nguyên tắc SSR: "dữ liệu trong onServerPrefetch/setup, side-effect DOM trong onMounted". Cẩn thận dùng biến toàn cục (window, document) trong setup vì server không có chúng.`
+},
+{
+  id: 'qz-frontend-087',
+  topic: 'frontend',
+  multi: true,
+  q: `Axios response interceptor xử lý 401 bằng cách gọi refresh token rồi retry request gốc. Hai phát biểu nào **đúng** để tránh lỗi? (Chọn 2)`,
+  options: [
+    'Đặt cờ {{_retry}} trên config để mỗi request chỉ retry một lần; nếu lần retry vẫn 401 thì reject (không lặp vô hạn)',
+    'Loại trừ chính request gọi endpoint refresh khỏi interceptor, tránh tự refresh lồng nhau',
+    'Cứ 401 là retry vô hạn đến khi thành công',
+    'Sau khi refresh thành công không cần retry request gốc, client tự gửi lại sau'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: cờ _retry chống lặp vô hạn; loại trừ request refresh khỏi interceptor.**
+
+### Vì sao đúng
+- **Cờ {{_retry}}**: nếu không có, một request bị 401 → refresh → retry → nếu vẫn 401 (token mới cũng bị từ chối) → lại refresh → retry... vòng lặp vô hạn, spam server. Đặt {{config._retry = true}} trước khi retry đảm bảo mỗi request chỉ đi qua refresh **một lần**; lần hai thất bại thì reject và chuyển sang xử lý đăng xuất.
+- **Loại trừ request refresh**: chính lời gọi tới endpoint {{/auth/refresh}} cũng đi qua axios. Nếu nó nhận 401 mà lại bị interceptor bắt, nó sẽ cố refresh tiếp → đệ quy. Phải đánh dấu request refresh (ví dụ {{config._skipAuthRefresh = true}}) và cho đi thẳng.
+
+### Vì sao các phương án khác sai
+- **retry vô hạn**: gây vòng lặp, có thể bị rate-limit/khoá tài khoản.
+- **không retry request gốc**: người dùng mất thao tác vừa làm (form chưa gửi, dữ liệu chưa lưu) — UX tệ; phải retry để request hoàn tất.
+
+### Trình tự đúng (tóm tắt)
+1. Request 401, chưa có {{_retry}}.
+2. Nếu đang refresh ({{isRefreshing}}) → đẩy callback vào queue chờ.
+3. Nếu chưa → gọi refresh một lần, cập nhật token, resolve queue, retry các request.
+4. Refresh thất bại → xoá token, redirect login, reject queue.
+
+> Senior tip: kết hợp HttpOnly cookie cho refresh token để client không phải quản lý; khi đó interceptor chỉ cần gọi endpoint refresh (cookie tự gửi) và server set cookie mới.`
+},
+{
+  id: 'qz-frontend-088',
+  topic: 'frontend',
+  q: `Preflight OPTIONS của trình duyệt nhận header {{Access-Control-Max-Age: 600}}. Sau đó bạn đổi cấu hình CORS trên server (thêm header được phép mới) nhưng **giữ nguyên** max-age. Trong khoảng 600 giây, request mới cần header đó sẽ ra sao?`,
+  options: [
+    'Trình duyệt luôn hỏi lại preflight mỗi request nên header mới có hiệu lực ngay',
+    'max-age chỉ áp dụng cho GET, các method khác không cache preflight',
+    'Preflight không bao giờ được trình duyệt cache',
+    'Trình duyệt tái dùng preflight đã cache (theo max-age) với header cũ; request mới bị chặn tới khi hết hạn cache, nên phải giảm max-age hoặc đổi giá trị'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: preflight được cache theo max-age; đổi config chưa có hiệu lực tới khi cache hết hạn.**
+
+### Cơ chế
+{{Access-Control-Max-Age}} (trong response preflight) cho trình duyệt biết **được phép cache kết quả preflight trong bao nhiêu giây**. Trong thời gian đó, với cùng origin + method + headers, trình duyệt **không gửi OPTIONS nữa** mà tái dùng kết quả cũ. Đây là tối ưu để giảm một round-trip mỗi request.
+
+Nếu bạn thêm header cho phép mới trên server nhưng giữ {{max-age: 600}}, trình duyệt vẫn dùng bản preflight cũ (chưa có header mới) → request thật mang header mới bị **chặn** cho tới khi cache hết hạn 600s. Triệu chứng: "sửa CORS rồi mà vẫn lỗi, một lúc sau tự hết" — rất hay gặp khi debug.
+
+### Cách xử lý
+- Giảm {{max-age}} (ví dụ 60–120s) trong lúc đang tinh chỉnh, tăng lại khi ổn định.
+- Hoặc "đổi khoá" preflight bằng cách thay đổi giá trị cấu hình để trình duyệt thấy khác đi (một số hệ thống thêm query version).
+- Xoá cache của trình duyệt (hard reload / DevTools) khi test.
+
+### Vì sao các phương án khác sai
+- **luôn hỏi lại mỗi request**: nếu vậy max-age vô nghĩa; thực tế có cache.
+- **chỉ áp dụng GET**: max-age áp dụng cho mọi preflight, không phân biệt method.
+- **không bao giờ cache**: ngược lại, cache preflight là hành vi mặc định của trình duyệt.
+
+> Senior tip: preflight cache là con dao hai lưỡi — giảm tải nhưng làm "sửa CORS không ăn ngay". Khi production đổi chính sách CORS, hãy đặt max-age ngắn trong ngày đầu rồi mới kéo dài.`
+},
+{
+  id: 'qz-frontend-089',
+  topic: 'frontend',
+  q: `SPA Vue (history mode) deploy cùng Spring Boot, cấu hình fallback {{/** -> index.html}}. Người dùng đang giữ index.html cũ (cache) trỏ tới {{/assets/app.abc123.js}}, nhưng file đó đã bị xoá ở bản deploy mới. Server trả gì và hậu quả là gì?`,
+  options: [
+    'Trả index.html (HTML, 200) cho request .js; trình duyệt báo lỗi parse JS / sai kiểu MIME, che giấu nguyên nhân thật là chunk cũ; nên chỉ fallback cho navigation (Accept: text/html), còn asset thiếu trả 404',
+    'Trả 404 chuẩn, trình duyệt tự tải lại index.html mới',
+    'Trình duyệt tự bỏ qua file thiếu và chạy tiếp bình thường',
+    'Cần cache index.html 1 năm để tránh lỗi'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: catch-all trả index.html cho cả file .js, gây lỗi parse; nên giới hạn fallback cho navigation.**
+
+### Vì sao đúng
+Fallback {{/** -> index.html}} bắt **mọi** path không khớp static/API, kể cả {{/assets/app.abc123.js}} đã bị xoá. Server trả về **HTML** (nội dung index.html) với status 200. Trình duyệt đang tải một file JavaScript lại nhận HTML → lỗi "Unexpected token '<'" hoặc "Failed to load module script: Expected a JavaScript module script but the server responded with a MIME type of text/html". Thông báo này **không nói thật** nguyên nhân gốc (chunk cũ), làm dev mất thời gian.
+
+### Cách sửa đúng
+- Fallback **chỉ áp dụng cho navigation request** (request có header {{Accept: text/html}}), không áp dụng cho request asset ({{Accept: */*}} hoặc path {{/assets/**, /favicon.ico}}).
+- Asset không tồn tại phải trả **404** để client biết chunk đã biến mất.
+- {{index.html}} để {{Cache-Control: no-cache}} để người dùng luôn nhận bản mới trỏ đúng chunk; asset có hash thì {{immutable}} dài hạn.
+
+Trong Spring, có thể tuỳ biến {{PathResourceResolver}} để chỉ trả index.html khi resource không tìm thấy **và** request là navigation; hoặc dùng controller fallback có kiểm tra {{Accept}}.
+
+### Vì sao các phương án khác sai
+- **404 chuẩn, tự tải lại index**: fallback hiện tại đã nuốt 404 nên không xảy ra; và trình duyệt không tự refresh index.
+- **tự bỏ qua file thiếu**: module thiếu làm app không khởi động, không "chạy tiếp".
+- **cache index 1 năm**: làm tệ hơn — người dùng kẹt lâu với index cũ trỏ chunk đã xoá.
+
+> Senior tip: luôn tách "navigation fallback" khỏi "asset 404". Một mẹo khác: giữ lại các chunk cũ ít nhất một vài bản deploy (hoặc dùng CDN retain) để tab đang mở không vỡ giữa chừng.`
+},
+{
+  id: 'qz-frontend-090',
+  topic: 'frontend',
+  multi: true,
+  q: `Bạn viết composable {{useTracker()}} dùng {{watchEffect}} bên trong, và dùng nó ở cả trong component lẫn trong một Pinia store. Hai phát biểu nào **đúng** về cleanup? (Chọn 2)`,
+  options: [
+    'onUnmounted chỉ chạy trong setup của component; composable dùng ngoài component (store) nên phải dùng onScopeDispose hoặc trả về hàm stop gọi scope.stop()',
+    'onScopeDispose chạy khi scope bị stop (component unmount hoặc gọi scope.stop()), dọn mọi watch/effect tạo trong scope đó',
+    'Composable dùng trong store vẫn được onUnmounted dọn dẹp tự động',
+    'Mọi composable bắt buộc dùng onUnmounted, không có cách khác'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: dùng onScopeDispose/stop cho composable dùng ngoài component; onScopeDispose chạy khi scope stop.**
+
+### Vì sao đúng
+Mỗi component có một **effect scope** riêng; {{onUnmounted}}/{{onScopeDispose}} đăng ký cleanup gắn vào scope của component hiện tại. Khi composable chạy **trong setup component**, {{onScopeDispose}} sẽ chạy lúc component unmount — rất tiện.
+
+Nhưng khi composable chạy **ngoài component** (ví dụ khởi tạo trong Pinia store, hoặc ở top-level module), không có "component hiện tại" nên {{onUnmounted}} không có tác dụng (thậm chí cảnh báo). Lúc đó phải tự tạo scope:
+~~~js
+import { effectScope, onScopeDispose } from 'vue'
+
+export function useTracker() {
+  const scope = effectScope()
+  scope.run(() => {
+    watchEffect(() => { /* theo dõi và cập nhật */ })
+  })
+  onScopeDispose(() => scope.stop()) // nếu đang trong component
+  return { stop: () => scope.stop() } // caller ngoài component tự gọi stop
+}
+~~~
+{{scope.stop()}} huỷ toàn bộ watch/effect tạo bên trong, tránh rò rỉ khi store bị dispose hoặc module bị hot-reload.
+
+### Vì sao các phương án khác sai
+- **store vẫn được onUnmounted dọn**: onUnmounted chỉ gắn với component, store không có.
+- **bắt buộc onUnmounted**: không; ngoài component phải dùng scope, và onUnmounted còn không chạy.
+
+### Bẫy hay gặp
+Composable dùng {{watchEffect}} mà không cleanup: mỗi lần store được tạo lại (hoặc HMR) lại thêm một effect chạy song song, gây cập nhật trùng, log lặp, rò rỉ bộ nhớ.
+
+> Senior tip: Pinia store đã tạo scope nội bộ, nhưng composable reusable (dùng ở nhiều nơi) nên tự quản lý scope để caller chủ động stop. Quy tắc: "ai tạo effect, người đó (hoặc caller) phải dọn".`
+},
+{
+  id: 'qz-frontend-091',
+  topic: 'frontend',
+  q: `Vue 3, watch với callback nhận tham số thứ ba {{onCleanup}}:
+~~~js
+watch(keyword, (v, old, onCleanup) => {
+  const id = setTimeout(() => search(v), 300)
+  onCleanup(() => clearTimeout(id))
+})
+~~~
+Vì sao dùng {{onCleanup}} ở đây?`,
+  options: [
+    'watch không hỗ trợ cleanup, buộc phải clearTimeout ở bên ngoài callback',
+    'cleanup chỉ chạy khi component unmount',
+    'onCleanup đăng ký hàm dọn, chạy trước mỗi lần callback kế tiếp và khi stop; nhờ đó huỷ timer cũ khi keyword đổi nhanh (kiểu debounce), tránh nhiều request chồng nhau',
+    'return một hàm từ callback watch sẽ tự động cleanup'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: onCleanup chạy trước lần callback kế tiếp và khi stop, giúp huỷ timer cũ (debounce).**
+
+### Cơ chế
+Khi {{keyword}} đổi liên tục (người dùng gõ nhanh), mỗi lần đổi Vue lên lịch chạy callback. Nếu callback tạo {{setTimeout}} mà không huỷ cái cũ, sẽ có nhiều timer cùng tồn tại; gõ 10 ký tự trong 1 giây → 10 request {{search}} bắn ra, request đến sau có thể trả kết quả sai thứ tự (race).
+
+{{onCleanup(fn)}} đăng ký một hàm dọn. Vue chạy nó:
+1. **Ngay trước** mỗi lần callback kế tiếp (huỷ timer của lần trước), và
+2. Khi watcher bị stop (component unmount hoặc {{scope.stop()}}).
+
+Kết quả: chỉ timer cuối cùng còn sống sau khi người dùng ngừng gõ 300ms → chỉ một request {{search}} được gửi. Đây chính là debounce thủ công.
+
+### Vì sao các phương án khác sai
+- **watch không hỗ trợ cleanup**: sai, tham số thứ ba chính là {{onCleanup}}.
+- **chỉ chạy khi unmount**: không, nó còn chạy trước mỗi lần callback sau.
+- **return hàm để cleanup**: callback của {{watch}} **bỏ qua giá trị trả về**; cleanup phải qua {{onCleanup}} ({{watchEffect}} cũng dùng {{onCleanup}}, không phải return).
+
+### Lưu ý
+Nếu dùng {{flush: 'post'}} hoặc {{deep: true}} thì thứ tự vẫn giữ: cleanup của lần trước chạy trước callback lần này. Với việc gọi API, nên kết hợp {{AbortController}} trong onCleanup để huỷ cả request đang bay, không chỉ timer.
+
+> Senior tip: debounce bằng watch + onCleanup + setTimeout là mẫu gọn cho ô tìm kiếm. Nếu logic phức tạp (leading/trailing, maxWait), dùng composable {{useDebounceFn}} của VueUse để khỏi tự viết lại.`
+},
+{
+  id: 'qz-frontend-092',
+  topic: 'frontend',
+  q: `Spring Security 6, bạn cần cấu hình CORS cho phép **mọi origin** VÀ **gửi cookie** (allowCredentials = true). Cách nào đúng?`,
+  options: [
+    'config.setAllowedOrigins(List.of("*")) cùng setAllowCredentials(true) chạy tốt',
+    'setAllowedOrigins("*") + allowCredentials true bị Spring ném IllegalArgumentException khi xử lý yêu cầu CORS đầu tiên có credentials; dùng setAllowedOriginPatterns("*") để server echo origin cụ thể kèm Allow-Credentials: true',
+    'Phải tắt allowCredentials mới dùng được wildcard',
+    'Chỉ cần setAllowedMethods("*") là đủ, không cần cấu hình origin'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: dùng setAllowedOriginPatterns("*") khi allowCredentials = true.**
+
+### Vì sao đúng
+{{CorsConfiguration}} phân biệt hai cách khai báo:
+- {{setAllowedOrigins}}: danh sách origin **cố định, khớp tuyệt đối**. Khi {{allowCredentials = true}}, giá trị {{*}} bị cấm — Spring ném {{IllegalArgumentException}} khi xử lý yêu cầu CORS đầu tiên có credentials ({{validateAllowCredentials}}), vì không thể vừa "cho mọi origin" vừa "cho phép cookie" một cách an toàn.
+- {{setAllowedOriginPatterns}}: danh sách **mẫu (pattern)** như {{*}}, {{https://*.example.com}}. Khi request đến, Spring **echo chính xác origin** của request vào header {{Access-Control-Allow-Origin}} và kèm {{Access-Control-Allow-Credentials: true}}. Đây là cách hợp lệ để "mọi origin + cookie".
+
+~~~java
+CorsConfiguration c = new CorsConfiguration();
+c.setAllowedOriginPatterns(List.of("*")); // KHÔNG dùng setAllowedOrigins("*")
+c.setAllowCredentials(true);
+c.setAllowedMethods(List.of("GET","POST","PUT","DELETE","OPTIONS"));
+c.setAllowedHeaders(List.of("*"));
+~~~
+
+### Vì sao các phương án khác sai
+- **setAllowedOrigins("*") + credentials**: Spring ném {{IllegalArgumentException}} khi xử lý yêu cầu CORS đầu tiên có credentials ({{validateAllowCredentials}}), không phải lúc khởi động Spring context, đúng như mô tả.
+- **tắt allowCredentials**: không cần; pattern cho phép giữ credentials.
+- **chỉ setAllowedMethods("*")**: thiếu origin thì trình duyệt vẫn chặn; method không thay thế origin.
+
+### Vì sao "mọi origin + cookie" nguy hiểm
+Echo mọi origin kèm cookie nghĩa là **bất kỳ website nào** cũng có thể gửi request có cookie của người dùng tới API bạn (CSRF cross-site). Chỉ dùng khi thực sự cần; production nên liệt kê origin cụ thể.
+
+> Senior tip: nhớ cặp "origins = khớp tuyệt đối, originPatterns = khớp mẫu". Khi deploy, luôn thay {{*}} bằng danh sách domain frontend thật; kiểm tra bằng curl OPTIONS để xem header trả về.`
 }
 
 );
