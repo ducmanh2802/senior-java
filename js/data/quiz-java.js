@@ -10837,4 +10837,403 @@ explain: `**Đáp án đúng: cùng kết quả, nhưng s += tạo 10.000 object
 
 > Senior tip: quy tắc: **không dùng +/+= trong vòng lặp**. Dùng StringBuilder (đơn luồng) hoặc StringBuffer (đa luồng, hiếm dùng). Java 21 {{StringBuilder}} có {{repeat()}} cho trường hợp lặp chuỗi cố định: {{"x".repeat(10000)}}.`
 }
+,
+{
+  id: 'qz-kotlin-051', topic: 'kotlin',
+  q: `Kotlin smart cast chỉ hoạt động với {{val}} (bất biến) hoặc {{var}} cục bộ không bị gán lại giữa lúc kiểm tra và lúc dùng. Đoạn sau có vấn đề gì?
+~~~kotlin
+var ten: String? = "Kotlin"
+fun inTen() {
+    if (ten != null) {
+        println(ten.length) // dòng A
+    }
+}
+fun main() {
+    ten = null
+    inTen()
+}
+~~~`,
+  options: [
+    `Biên dịch được, chạy an toàn vì smart cast đã kiểm tra null`,
+    `Biên dịch được nhưng ném NullPointerException tại dòng A vì ten có thể bị đổi bởi thread khác hoặc logic khác trước khi dùng`,
+    `Lỗi biên dịch: smart cast không áp dụng được cho var thành viên của class (property) vì có thể thay đổi giữa check và use`,
+    `In 0 vì ten null thì length hiểu là 0`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Lỗi biên dịch — smart cast không áp dụng cho var property của class.**
+ 
+### Cơ chế smart cast
+Kotlin chỉ smart cast khi compiler đảm bảo giá trị **không thể thay đổi** giữa lúc kiểm tra null và lúc sử dụng. Điều này đúng với:
+- {{val}} local variable (không thể gán lại)
+- {{var}} local variable **nếu không bị gán lại** giữa check và use (effectively final)
+- {{val}} property với backing field **private** và **không có custom getter**
+
+Trong ví dụ, {{ten}} là {{var}} property của class (member property). Kotlin **không** smart cast cho property này vì:
+- Có thể bị ghi đè bởi subclass (custom getter)
+- Có thể bị thay đổi bởi thread khác (không có happens-before guarantee)
+- Có thể bị thay đổi bởi code khác trong cùng instance trước khi dùng
+
+### Tại sao các phương án sai
+- **Biên dịch được, chạy an toàn**: sai, compiler từ chối biên dịch với lỗi "Smart cast to 'String' is impossible, because 'ten' is a mutable property that could have been changed by this time".
+- **Ném NullPointerException tại runtime**: sai, lỗi xảy ra lúc **biên dịch**, không đến runtime.
+- **In 0**: sai, Kotlin không tự hiểu null length = 0.
+
+> Senior tip: muốn dùng smart cast với property, hãy copy vào local variable trước:
+~~~kotlin
+val localTen = ten
+if (localTen != null) println(localTen.length)
+~~~
+Hoặc dùng:
+~~~kotlin
+ten?.let { println(it.length) }
+~~~`
+},
+{
+  id: 'qz-kotlin-052', topic: 'kotlin',
+  q: `Data class sinh {{equals}} và {{hashCode}} chỉ dựa trên các property trong **constructor chính**. Đoạn sau in ra gì?
+~~~kotlin
+data class NhanVien(val id: Long, val ten: String) {
+    var phongBan: String = "IT" // property trong body, không ở constructor
+}
+fun main() {
+    val a = NhanVien(1L, "An")
+    val b = NhanVien(1L, "An")
+    b.phongBan = "HR"
+    println(a == b)
+    println(a.hashCode() == b.hashCode())
+}
+~~~`,
+  options: [
+    `true true — equals/hashCode so sánh tất cả property kể cả phongBan`,
+    `true false — equals true nhưng hashCode khác vì phongBan khác`,
+    `false true — equals false vì phongBan khác, nhưng hashCode trùng ngẫu nhiên`,
+    `true true — equals/hashCode chỉ dùng id và ten từ constructor, bỏ qua phongBan`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: true true — equals/hashCode chỉ dùng id và ten từ constructor, bỏ qua phongBan.**
+ 
+### Cơ chế equals/hashCode của data class
+Data class tự động sinh {{equals()}}, {{hashCode()}}, {{toString()}}, {{componentN()}}, {{copy()}} **chỉ dựa trên các property khai báo trong primary constructor** ({{val id}}, {{val ten}}).
+Property khai báo trong class body ({{var phongBan}}) **không tham gia** equals/hashCode/toString/copy.
+
+### Tại sao các phương án sai
+- **equals/hashCode so sánh tất cả property**: sai, chỉ constructor parameters.
+- **equals true nhưng hashCode khác**: sai, equals và hashCode luôn nhất quán vì cùng dùng constructor parameters.
+- **equals false vì phongBan khác**: sai, phongBan không tham gia so sánh.
+
+> Senior tip: **Chỉ dùng {{val}}/{{var}} trong constructor** cho dữ liệu định danh. Property mutable trong body gây rủi ro: nếu object đã nằm trong {{HashSet}}/{{HashMap}} rồi sửa property trong body, {{hashCode}} không đổi (vì không tham gia) nên không phá vỡ cấu trúc băm — nhưng {{equals}} vẫn trả true cho hai object logic khác nhau (phongBan khác), gây nhầm lẫn. Nếu cần so sánh phongBan, đưa vào constructor hoặc tự override equals/hashCode.`
+},
+{
+  id: 'qz-kotlin-053', topic: 'kotlin',
+  q: `Extension function có thể khai báo trên kiểu nullable ({{String?}}). Về extension **property**, phát biểu nào đúng?
+~~~kotlin
+val String?.daoNguoc: String
+    get() = this?.reversed() ?: ""
+ 
+fun main() {
+    val s: String? = null
+    println(s.daoNguoc)
+    println("abc".daoNguoc)
+}
+~~~`,
+  options: [
+    `Lỗi biên dịch: không thể khai báo extension property trên kiểu nullable`,
+    `In chuỗi rỗng rồi "cba" — extension property hoạt động như extension function, nhận this nullable`,
+    `Ném NullPointerExtensionException khi truy cập s.daoNguoc vì s là null`,
+    `Chỉ hoạt động với {{val}} property, không được khai báo {{var}} extension property`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: In chuỗi rỗng rồi "cba" — extension property hoạt động như extension function, nhận this nullable.**
+ 
+### Extension property trong Kotlin
+- Extension property **không có backing field** (không lưu trạng thái), chỉ là cú pháp cho getter/setter extension.
+- Có thể khai báo trên kiểu nullable ({{String?}}), bên trong {{this}} có kiểu nullable.
+- Getter extension property hoạt động y hệt extension function: an toàn với null.
+~~~kotlin
+val String?.daoNguoc: String
+    get() = this?.reversed() ?: ""
+~~~
+- Có thể khai báo {{var}} extension property (cần cả getter và setter), nhưng hiếm dùng vì không có backing field.
+
+### Tại sao các phương án sai
+- **Lỗi biên dịch không thể khai báo trên nullable**: sai, Kotlin cho phép extension trên nullable type, rất hữu ích cho utility.
+- **Ném NullPointerExtensionException**: không có exception này; extension property getter xử lý null an toàn nhờ {{?.}}.
+- **Chỉ val property**: sai, {{var}} extension property hợp lệ (cần getter + setter), ví dụ:
+~~~kotlin
+var String?.lastChar: Char
+    get() = this?.last() ?: ' '
+    set(value) { /* ... */ }
+~~~
+
+> Senior tip: extension property thích hợp cho computed property (độ dài, kiểm tra rỗng, biến đổi). Không dùng để lưu state vì không có backing field — mỗi lần truy cập đều tính lại. Ví dụ var extension property:
+~~~kotlin
+var String?.lastChar: Char
+    get() = this?.last() ?: ' '
+    set(value) { /* ... */ }
+~~~`
+},
+{
+  id: 'qz-kotlin-054', topic: 'kotlin',
+  q: `Kotlin có {{takeIf}} và {{takeUnless}} để lọc giá trị ngay tại chỗ, thường kết hợp với {{?.}} và {{let}}. Đoạn sau in ra gì?
+~~~kotlin
+fun laySo(): Int? = null
+fun main() {
+    val kq = laySo()
+        .takeIf { it > 10 }
+        ?.let { it * 2 }
+        ?: -1
+    println(kq)
+}
+~~~`,
+  options: [
+    `In -1 vì laySo() trả null, takeIf trên null trả null, let không chạy, Elvis lấy -1`,
+    `In 0 vì null ép thành 0`,
+    `Lỗi biên dịch vì takeIf không dùng được trên Int?`,
+    `In -1 nhưng vì takeIf trả false nên let không chạy`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: In -1 vì laySo() trả null, takeIf trên null trả null, let không chạy, Elvis lấy -1.**
+ 
+### takeIf / takeUnless
+- {{x.takeIf(predicate)}}: nếu {{x}} thỏa predicate thì trả {{x}}, ngược lại trả **null**. Nếu {{x}} là null thì predicate không chạy, trả null.
+- {{x.takeUnless(predicate)}}: ngược lại, nếu predicate false thì trả {{x}}, true thì trả null.
+- Kết hợp với {{?.}} và {{let}} cho phép chain xử lý ngắn gọn: giá trị → lọc → biến đổi → default.
+
+### Diễn biến ví dụ
+1. {{laySo()}} trả {{null}} (kiểu {{Int?}})
+2. {{.takeIf(it > 10)}}: receiver là null → predicate không chạy → trả {{null}}
+3. {{?.let(it * 2)}}: receiver null → let không chạy → {{null}}
+4. {{?: -1}}: Elvis thay null bằng {{-1}} → kết quả {{-1}}
+
+### Tại sao các phương án sai
+- **In 0**: null không tự thành 0.
+- **Lỗi biên dịch takeIf trên Int?**: sai, takeIf là extension trên {{T}} (bất kỳ kiểu), hoạt động tốt trên nullable.
+- **takeIf trả false**: sai, takeIf trên null trả null (không chạy predicate), không trả boolean.
+
+> Senior tip: {{takeIf}}/{{takeUnless}} giúp tránh {{if (x != null && x > 10) ...}} lồng nhau. Pattern phổ biến:
+~~~kotlin
+value.takeIf { it > 0 }?.let { process(it) } ?: defaultValue
+~~~`
+},
+{
+  id: 'qz-kotlin-055', topic: 'kotlin',
+  q: `Sealed interface (Kotlin 1.5+) cho phép hierarchy đa kế thừa. Khi dùng when exhaustive trên sealed interface, compiler yêu cầu gì?
+~~~kotlin
+sealed interface HinhHoc
+data class HinhTron(val banKinh: Double) : HinhHoc
+data class HinhChuNhat(val dai: Double, val rong: Double) : HinhHoc
+ 
+fun dienTich(h: HinhHoc): Double = when (h) {
+    is HinhTron -> Math.PI * h.banKinh * h.banKinh
+    is HinhChuNhat -> h.dai * h.rong
+}
+~~~`,
+  options: [
+    `Bắt buộc có nhánh else vì sealed interface không exhaustive như sealed class`,
+    `Không cần else vì when đã xử lý hết tất cả implementation đã biết của sealed interface`,
+    `Chỉ exhaustive được nếu tất cả implementation nằm trong **cùng file** với sealed interface`,
+    `Sealed interface không hỗ trợ when exhaustive, chỉ sealed class mới được`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Không cần else vì when đã xử lý hết tất cả implementation đã biết của sealed interface.**
+ 
+### Sealed interface vs sealed class
+- {{sealed interface}} (Kotlin 1.5+): có thể implement bởi nhiều class, hỗ trợ đa kế thừa (một class implement nhiều sealed interface). Ràng buộc: tất cả implementation phải ở **cùng module** (không bắt buộc cùng file/package như sealed class).
+- {{when}} exhaustive trên sealed interface hoạt động y hệt sealed class: compiler biết tất cả implementation trong module, nếu đã cover hết thì **không cần else**.
+- Nếu thêm implementation mới vào module, các when chưa cover sẽ lỗi biên dịch "when must be exhaustive" — đây là lợi ích chính.
+
+### Tại sao các phương án sai
+- **Bắt buộc else**: sai, sealed interface hỗ trợ exhaustive when như sealed class.
+- **Cùng file**: sai, sealed interface chỉ yêu cầu cùng module, sealed class mới yêu cầu cùng package.
+- **Không hỗ trợ exhaustive**: sai, sealed interface thiết kế để hỗ trợ exhaustive when.
+
+> Senior tip: dùng sealed interface khi cần hierarchy có đa kế thừa (ví dụ một class vừa là {{Serializable}} vừa là {{Comparable}} trong domain model). Vẫn áp dụng quy tắc: **không viết else** để compiler bảo vệ khi thêm subtype mới.`
+},
+{
+  id: 'qz-kotlin-056', topic: 'kotlin',
+  q: `Coroutine {{withContext}} chuyển dispatcher trong coroutine. Đoạn sau chạy trên dispatcher nào?
+~~~kotlin
+suspend fun layDuLieu(): String = withContext(Dispatchers.IO) {
+    // gọi DB chậm
+    "data"
+}
+ 
+suspend fun xuLy() = coroutineScope {
+    launch(Dispatchers.Default) {
+        val data = layDuLieu() // dòng A
+        println(data)
+    }
+}
+~~~`,
+  options: [
+    `Chạy trên Dispatchers.Default vì launch(Default) thiết lập dispatcher cho toàn bộ coroutine con`,
+    `Chạy trên Dispatchers.IO tại dòng A nhờ withContext, sau đó quay về Default`,
+    `Chạy trên Dispatchers.Main (Android) vì withContext không ghi đè được dispatcher cha`,
+    `Lỗi biên dịch vì không được lồng withContext trong launch`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Chạy trên Dispatchers.IO tại dòng A nhờ withContext, sau đó quay về Default.**
+ 
+### withContext và coroutineContext
+- {{withContext(Dispatchers.IO)}}: **tạm thời** chuyển coroutine hiện tại sang dispatcher {{IO}} cho khối code bên trong. Khi khối kết thúc, **tự động quay về** dispatcher trước đó (context cha).
+- {{coroutineContext}} của coroutine là immutable; {{withContext}} tạo coroutine mới với context đã sửa đổi (thay {{Dispatcher}}), chạy khối, rồi merge kết quả về.
+
+### Diễn biến
+1. {{launch(Dispatchers.Default)}} tạo coroutine con chạy trên {{Default}}.
+2. Gọi {{layDuLieu()}} → {{withContext(Dispatchers.IO)}} chuyển sang {{IO}} để gọi DB.
+3. {{layDuLieu}} xong → quay về {{Default}} của coroutine cha → tiếp tục {{println}} trên {{Default}}.
+
+### Tại sao các phương án sai
+- **Toàn bộ trên Default**: sai, {{withContext}} ghi đè dispatcher tạm thời cho khối code.
+- **Main/Android**: không liên quan, code backend dùng {{Dispatchers}} chuẩn.
+- **Lỗi biên dịch lồng withContext**: sai, lồng withContext hoàn toàn hợp lệ và phổ biến (IO trong Default, Default trong IO...).
+
+> Senior tip: luôn dùng {{withContext(Dispatchers.IO)}} cho blocking I/O (JDBC, file, HTTP client đồng bộ) ngay cả khi đang ở {{Dispatchers.Default}}. Đừng dùng {{Dispatchers.IO}} cho CPU-bound, và đừng dùng {{Dispatchers.Default}} cho blocking I/O (sẽ làm cạn thread pool Default).`
+},
+{
+  id: 'qz-kotlin-057', topic: 'kotlin',
+  q: `Coroutine {{SupervisorJob}} khác {{Job}} như thế nào khi một con coroutine thất bại?
+~~~kotlin
+fun main() = runBlocking {
+    val supervisor = SupervisorJob()
+    with(CoroutineScope(supervisor)) {
+        launch { delay(100); error("loi A") }
+        launch { delay(1000); println("B chay het") }
+    }
+    println("ket thuc main")
+}
+~~~`,
+  options: [
+    `SupervisorJob: con A thất bại -> hủy con B (giống Job thường)`,
+    `SupervisorJob: con A thất bại -> con B **không bị hủy**, chạy đến hết; lỗi A vẫn ném ra sau khi scope kết thúc`,
+    `SupervisorJob không cho phép launch nhiều con`,
+    `SupervisorJob chỉ dùng cho Android ViewModel, không dùng backend`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: SupervisorJob: con A thất bại -> con B không bị hủy, chạy đến hết; lỗi A vẫn ném ra sau khi scope kết thúc.**
+ 
+### Job vs SupervisorJob (Structured Concurrency)
+- {{Job}} (mặc định của {{coroutineScope}}): **mọi con thất bại → hủy toàn bộ scope** (các anh em bị cancel). Scope ném exception đầu tiên.
+- {{SupervisorJob}} (dùng trong {{supervisorScope}}): **mỗi con độc lập**. Con thất bại **không hủy anh em**. Scope vẫn ném exception của con thất bại (sau khi các con khác chạy xong hoặc bị cancel riêng).
+
+### Diễn biến ví dụ
+1. {{launch A}}: delay 100ms → error("loi A") → thất bại.
+2. {{launch B}}: delay 1000ms → println("B chay het").
+3. Với {{SupervisorJob}}: A thất bại không cancel B. B tiếp tục chạy 1000ms, in "B chay het". Sau đó scope ném exception của A.
+4. {{runBlocking}} bắt exception → in stack trace "loi A" sau "B chay het" và "ket thuc main".
+
+### Tại sao các phương án sai
+- **Hủy con B giống Job thường**: sai, đó là hành vi của {{Job}}/{{coroutineScope}}, không phải {{SupervisorJob}}.
+- **Không cho phép launch nhiều con**: sai, SupervisorJob quản lý nhiều con độc lập.
+- **Chỉ dùng Android ViewModel**: sai, SupervisorJob dùng được mọi nơi cần con độc lập (backend: xử lý nhiều request song song, một request fail không nên kill request khác).
+
+> Senior tip: backend xử lý batch request song song → dùng {{supervisorScope}} hoặc {{SupervisorJob}} để một request lỗi không làm hủy request khác. Kết hợp {{CoroutineExceptionHandler}} để log lỗi từng con mà không phá scope.`
+},
+{
+  id: 'qz-kotlin-058', topic: 'kotlin',
+  q: `Kotlin function không khai báo checked exception (như Java). Khi gọi từ Java, cách khai báo exception cho Java caller dùng annotation nào?
+~~~kotlin
+// Kotlin
+fun ghiFile(duLieu: String) {
+    // có thể ném IOException
+}
+~~~`,
+  options: [
+    `@Throws(IOException::class) trên function Kotlin, Java caller thấy throws IOException và bắt buộc catch`,
+    `@JvmThrows(IOException::class) — chỉ annotation này mới hoạt động`,
+    `Kotlin không hỗ trợ checked exception, Java caller không bao giờ bắt buộc catch`,
+    `@Exception(IOException::class) — tên annotation chuẩn`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: @Throws(IOException::class) trên function Kotlin, Java caller thấy throws IOException và bắt buộc catch.**
+ 
+### @Throws annotation
+- Kotlin **không có checked exception** (tất cả exception đều unchecked). Nhưng Java có checked exception và bắt buộc caller xử lý.
+- {{@Throws(IOException::class, SQLException::class)}} trên function Kotlin nói cho compiler Kotlin: "khi sinh bytecode cho Java, hãy thêm {{throws IOException, SQLException}} vào method signature".
+- Java caller sẽ thấy method ném checked exception và **bắt buộc catch hoặc throws tiếp**.
+- Không ảnh hưởng đến Kotlin caller (Kotlin vẫn coi là unchecked).
+
+### Tại sao các phương án sai
+- **@JvmThrows**: không tồn tại annotation này.
+- **Kotlin không hỗ trợ, Java không bắt buộc catch**: sai, {{@Throws}} chính là cầu nối. Không có annotation thì Java caller không thấy checked exception, không bắt buộc catch (nhưng runtime vẫn ném IOException).
+- **@Exception**: không tồn tại.
+
+> Senior tip: khi viết library Kotlin cho Java dùng, **luôn thêm @Throws** cho các exception có thể ném (IO, SQL, custom checked exception). Viết test Java gọi function để xác thực signature bytecode đúng.`
+},
+{
+  id: 'qz-kotlin-059', topic: 'kotlin',
+  q: `Data class có {{copy()}} cho phép tạo bản sao với một số property thay đổi. Khi constructor có **default parameter** và **vararg**, copy() hoạt động ra sao?
+~~~kotlin
+data class DonHang(
+    val id: Long,
+    val ten: String = "mac dinh",
+    vararg val tag: String
+)
+ 
+val a = DonHang(1L, "Ao", "mua he", "sale")
+val b = a.copy(id = 2L)
+val c = a.copy(tag = "moi")
+~~~`,
+  options: [
+    `b.ten = "mac dinh", b.tag = ["mua he", "sale"]; c.ten = "Ao", c.tag = ["moi"]`,
+    `b.ten = "Ao", b.tag = ["mua he", "sale"]; c.ten = "Ao", c.tag = ["moi"]`,
+    `Lỗi biên dịch: copy() không hỗ trợ vararg parameter`,
+    `b.ten = "mac dinh", b.tag = []; c.ten = "mac dinh", c.tag = ["moi"]`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: b.ten = "Ao", b.tag = ["mua he", "sale"]; c.ten = "Ao", c.tag = ["moi"].**
+ 
+### copy() với default parameter và vararg
+- {{copy()}} sử dụng **named argument**: property không ghi đè sẽ giữ **giá trị hiện tại của instance**, **không** dùng default parameter của constructor.
+- {{vararg}} parameter trong copy(): nếu không truyền thì giữ mảng cũ; nếu truyền thì thay thế toàn bộ mảng (phải truyền dạng spread {{*array}} hoặc liệt kê).
+
+### Diễn biến
+- {{a}}: id=1, ten="Ao", tag=["mua he", "sale"]
+- {{b = a.copy(id = 2L)}}: chỉ ghi đè id → ten giữ "Ao", tag giữ ["mua he", "sale"]
+- {{c = a.copy(tag = "moi")}}: ghi đè tag thành mảng mới ["moi"] → ten giữ "Ao", id giữ 1
+
+### Tại sao các phương án sai
+- **b.ten = "mac dinh"**: sai, copy() dùng giá trị instance hiện tại, không fallback về default parameter.
+- **Lỗi biên dịch vararg**: sai, copy() hỗ trợ vararg (truyền dạng {{tag = "a", "b"}} hoặc {{tag = *newArray}}).
+- **c.tag = []**: sai, không truyền tag thì giữ mảng cũ; truyền tag = "moi" thì thay bằng mảng ["moi"].
+
+> Senior tip: copy() **không** xem default parameter. Nếu muốn reset property về default, phải truyền tường minh: {{copy(ten = "mac dinh")}}. Với vararg, nhớ dùng spread operator khi truyền mảng: {{copy(tag = *newTags)}}.`
+},
+{
+  id: 'qz-kotlin-060', topic: 'kotlin',
+  q: `Kotlin {{companion object}} có thể implement interface. Khi gọi từ Java, method của interface trên companion object truy cập như thế nào?
+~~~kotlin
+interface Logger {
+    fun log(msg: String)
+}
+ 
+class Service {
+    companion object : Logger {
+        @JvmStatic
+        override fun log(msg: String) = println("[LOG] $msg")
+    }
+}
+~~~`,
+  options: [
+    `Java gọi Service.Companion.log("msg") — companion object instance`,
+    `Java gọi Service.log("msg") — @JvmStatic làm method thành static trên class Service`,
+    `Không thể implement interface trên companion object`,
+    `Java gọi Service.Companion.INSTANCE.log("msg") — singleton pattern`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Java gọi Service.log("msg") — @JvmStatic làm method thành static trên class Service.**
+ 
+### Companion object implement interface + @JvmStatic
+- Companion object có thể implement interface, method override là instance method của companion object.
+- Gắn {{@JvmStatic}} trên method trong companion object (kể cả method từ interface) → Kotlin sinh **thêm static method** trên **class bao ngoài** ({{Service}}).
+- Java có thể gọi trực tiếp {{Service.log("msg")}} mà không qua {{Service.Companion}}.
+- Nếu không có {{@JvmStatic}}, Java phải gọi {{Service.Companion.log("msg")}}.
+
+### Tại sao các phương án sai
+- **Service.Companion.log**: đúng khi không có @JvmStatic, nhưng có annotation thì có static method trên Service.
+- **Không implement được interface**: sai, companion object implement interface hoàn toàn hợp lệ.
+- **Service.Companion.INSTANCE.log**: companion object không có field INSTANCE (đó là pattern object declaration). Companion truy cập qua {{Service.Companion}}.
+
+> Senior tip: khi expose Kotlin API cho Java, dùng @JvmStatic trên companion object method (kể cả từ interface) để Java caller gọi tự nhiên {{ClassName.method()}}. Test bằng class Java thật để xác nhận signature bytecode.`
+}
 )
