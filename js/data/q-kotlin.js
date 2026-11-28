@@ -2626,5 +2626,332 @@ open class Transaction(
 ~~~`,
   follow: ['@EmbeddedId class data class có cần no-arg constructor không?', 'Data class entity với @Version copy() gây lỗi gì cụ thể?', 'Spring Data projection interface đọc entity data class field access thế nào?'],
   tags: ['data class', 'JPA', 'Hibernate', 'composite key', '@EmbeddedId', '@IdClass', 'inheritance', '@Version', 'projection', 'kotlin-jpa']
+},
+
+{
+  id: 'kotlin-048',
+  topic: 'kotlin',
+  level: 'senior',
+  q: 'Bạn thiết kế ranh giới giữa Kotlin domain và Java SDK trả về platform type thế nào để NPE không rò rỉ vào business logic?',
+  a: `**Tóm tắt:** Platform type là kiểu Kotlin nhìn thấy từ Java nullable/unannotated API; Kotlin không ép kiểm tra null, nên NPE có thể nổ sâu trong domain. Cách an toàn: annotation nullability ở phía Java, wrapper/adapter Kotlin, contract test và fail-fast tại boundary.
+
+### Platform type là gì
+Kotlin gọi Java API chưa có annotation nullability thì kiểu trả về là {{T!}} (platform type). Compiler cho phép coi là nullable hoặc non-null tùy ngữ cảnh, nên nếu Java trả null mà Kotlin coi non-null thì NPE xảy ra tại chỗ dùng, không phải tại boundary.
+
+### Vì sao nguy hiểm
+- Lỗi khó truy vết: stack trace chỉ vào code domain, không chỉ ra Java SDK.
+- Test unit Kotlin không cover được vì giả lập Java trả non-null.
+- Refactor Java có thể thay đổi nullability mà Kotlin không báo lỗi compile.
+
+### Thiết kế boundary an toàn
+1. **Java side**: thêm {{@Nullable}}/{{@NonNull}} (javax.annotation, jsr305, org.jetbrains.annotations) vào SDK/public API; hoặc dùng {{@NullMarked}} package-level.
+2. **Kotlin side**: tạo adapter/wrapper gọi Java SDK, convert platform type sang Kotlin nullable/non-null ngay tại đây. Domain chỉ thấy Kotlin type rõ ràng.
+3. **Fail-fast**: kiểm tra null ở adapter, throw IllegalArgumentException/IllegalStateException có message rõ.
+4. **Contract test**: test adapter với Java mock trả null và non-null, assert mapping.
+
+### Khi nào dùng
+- Tích hợp SDK bên thứ ba (AWS SDK, JDBC, legacy Java module).
+- Module Kotlin gọi module Java trong cùng monorepo.
+
+### Pitfall production
+- Dùng {{!!}} (not-null assertion) rải rác trong domain → NPE khó debug.
+- Tin rằng Kotlin null safety tự bảo vệ khi gọi Java → sai.
+- Annotation thiếu ở Java side → platform type rò rỉ.
+
+### Ví dụ đời thực
+Service thanh toán Kotlin gọi Java SDK legacy {{CustomerRepository.find(id)}} trả {{Customer!}}. Trước: code domain gọi {{repo.find(id).name}} và NPE khi customer chưa tồn tại, log chỉ thấy domain line. Sau: adapter trả {{Customer?}}, domain xử lý null → trả 404 rõ ràng; contract test mock null pass.
+
+### Trả lời mẫu khi phỏng vấn
+Khi Kotlin gọi Java API chưa annotate nullability, kiểu trả về là platform type, compiler không ép kiểm tra null, nên NPE có thể nổ sâu trong domain. Tôi thiết kế boundary: Java side thêm @Nullable/@NonNull hoặc @NullMarked; Kotlin side tạo adapter convert platform type sang Kotlin nullable/non-null ngay tại boundary và fail-fast với message rõ. Domain chỉ thấy Kotlin type. Tôi tránh !! rải rác và viết contract test cho adapter với cả null và non-null. Cách này giúp lỗi được phát hiện tại boundary, dễ debug và test, đồng thời giảm rủi ro refactor Java làm thay đổi nullability mà Kotlin không báo lỗi.
+
+> Senior tip: Platform type là "lỗ thủng" của null safety; boundary + annotation + contract test là cách production-grade để bịt lỗ thủng đó.`,
+  follow: ['Bạn sẽ annotate nullability cho Java legacy module thế nào nếu không sửa được source?', 'Contract test adapter nên cover những case nào?', 'Khi Java trả collection nullable vs empty, Kotlin nên map thế nào?'],
+  tags: ['kotlin', 'platform type', 'null safety', 'Java interop', 'boundary', 'adapter', 'contract test']
+},
+{
+  id: 'kotlin-049',
+  topic: 'kotlin',
+  level: 'lead',
+  q: 'Bạn rollout coroutines Kotlin hay virtual threads Java trong Spring Boot 3: tiêu chí đo lường và cách chuyển đổi an toàn ra sao?',
+  a: `**Tóm tắt:** Quyết định dựa trên observability, cancellation, tooling và team skill; rollout theo module với metrics baseline, feature flag, rollback plan. Không rewrite toàn bộ cùng lúc.
+
+### Cái gì → vì sao cần
+Cả coroutine và virtual thread đều cho "code đồng bộ-looking" với concurrency cao. Nhưng khác nhau ở cancel, debug, monitoring, ecosystem. Lead cần quyết định dựa trên dữ liệu, không phải sở thích.
+
+### Tiêu chí đo lường
+- **Latency p99/p99.9** và throughput dưới tải.
+- **Thread dump / jstack** readability: virtual thread dump lớn nhưng tooling quen; coroutine stack trace bị cắt bởi suspension.
+- **Cancellation**: coroutine structured concurrency tự cancel child; virtual thread cần interrupt + cleanup thủ công.
+- **Observability**: Micrometer, tracing (OpenTelemetry) integration; virtual thread có thread name; coroutine có coroutine name.
+- **Resource cleanup**: DB connection, HTTP client; virtual thread blocking I/O tự trả thread; coroutine suspend trả thread.
+
+### Cách chuyển đổi an toàn
+1. **Baseline**: đo metrics hiện tại (Java thread pool) trước.
+2. **Pilot module**: chọn 1 endpoint ít rủi ro, bật virtual thread hoặc coroutine, đo 1-2 tuần.
+3. **Feature flag**: cho phép rollback nhanh.
+4. **Gradual**: migrate module theo module, không big-bang.
+5. **Cancel contract**: định nghĩa cancellation behavior cho mỗi endpoint (timeout, client disconnect).
+
+### Khi nào chọn coroutine
+- Team Kotlin mạnh, cần structured concurrency, cancellation propagation.
+- Pipeline async phức tạp, Flow/Channel.
+
+### Khi nào chọn virtual thread
+- Codebase Java legacy, blocking I/O nhiều, muốn ít thay đổi.
+- Tooling/monitoring Java quen thuộc.
+
+### Pitfall production
+- Bật virtual thread toàn app mà không test pinning (synchronized, native) → throughput giảm.
+- Coroutine cancellation không propagate xuống JDBC blocking → thread leak.
+- Không có rollback plan → incident kéo dài.
+
+### Ví dụ đời thực
+E-commerce API: pilot /products với virtual thread, p99 giảm 15%, nhưng /checkout dùng synchronized cache gây pinning → p99 tăng 40%. Quyết định: virtual thread cho endpoint không synchronized, coroutine cho pipeline phức tạp. Rollback flag giúp revert trong 5 phút.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ không chọn dựa trên hype mà dựa trên dữ liệu và rủi ro. Baseline metrics hiện tại, pilot 1 endpoint với feature flag, đo p99/throughput/thread dump/cancellation trong 1-2 tuần. Tiêu chí: cancellation propagation, observability integration, pinning risk, team skill. Rollout gradual theo module, có rollback plan. Nếu codebase Java legacy blocking I/O nhiều, virtual thread ít thay đổi; nếu pipeline async phức tạp và team Kotlin mạnh, coroutine structured concurrency phù hợp. Quan trọng là định nghĩa cancel contract cho từng endpoint và test pinning/synchronization trước production.
+
+> Senior tip: Quyết định concurrency model là quyết định kiến trúc; dữ liệu pilot + rollback plan quan trọng hơn lý thuyết.`,
+  follow: ['Bạn sẽ đo pinning thế nào trong production?', 'OpenTelemetry với coroutine/virtual thread khác nhau ra sao?', 'Rollback plan nên bao gồm những gì?'],
+  tags: ['kotlin', 'coroutine', 'virtual thread', 'Spring Boot 3', 'rollout', 'observability', 'pilot', 'feature flag']
+},
+{
+  id: 'kotlin-050',
+  topic: 'kotlin',
+  level: 'senior',
+  q: 'Bạn dùng data class làm JPA entity trong Spring Boot 3: cạm bẫy equals/hashCode, no-arg constructor và open class giải quyết thế nào?',
+  a: `**Tóm tắt:** Data class làm entity có rủi ro equals/hashCode theo tất cả field, copy() gây stale state, no-arg constructor thiếu. Giải pháp: plugin kotlin-jpa sinh no-arg constructor, kotlin-spring/all-open mở class, và equals/hashCode chỉ theo id (hoặc không override).
+
+### Vì sao data class không phù hợp entity
+- Data class tự sinh {{equals}}/{{hashCode}} theo **tất cả** thuộc tính → khi Hibernate dirty-checking và collection membership, thay đổi field làm thay đổi hashCode → entity "biến mất" khỏi Set/Map.
+- {{copy()}} sinh ra object mới với state cũ → dễ stale.
+- Data class mặc định {{final}} → Hibernate proxy không thể subclass → lazy loading fail.
+- Thiếu no-arg constructor → Hibernate không instantiate được.
+
+### Giải pháp với plugin
+- **kotlin-jpa plugin**: sinh no-arg constructor cho class có @Entity/@Embeddable/@MappedSuperclass.
+- **kotlin-spring (all-open)**: mở class và method cần thiết cho proxy/AOP.
+- **equals/hashCode**: override chỉ theo id (hoặc không override, dùng identity). Tránh theo tất cả field.
+- **copy()**: tránh dùng trên entity; nếu cần, dùng DTO riêng.
+
+### Khi nào dùng data class cho entity
+- Chỉ khi entity đơn giản, immutable-ish, và bạn hiểu rõ rủi ro. Khuyến nghị: DTO/projection dùng data class, entity dùng open class thường.
+
+### Pitfall production
+- Entity data class với @OneToMany trong Set → ConcurrentModification/lost update.
+- Proxy initialization fail do final class.
+- equals/hashCode theo tất cả field → N+1 và cache inconsistency.
+
+### Ví dụ đời thực
+Order entity data class với items Set. Khi thêm item, hashCode thay đổi → Set không tìm thấy entity cũ → duplicate insert. Fix: override equals/hashCode theo id, hoặc không override; tách OrderDto data class cho API.
+
+### Trả lời mẫu khi phỏng vấn
+Data class sinh equals/hashCode theo tất cả thuộc tính, copy() và final class, nên làm entity dễ gây lỗi: hashCode thay đổi khi field thay đổi làm entity mất khỏi Set, proxy lazy loading fail, thiếu no-arg constructor. Tôi dùng plugin kotlin-jpa sinh no-arg constructor, kotlin-spring/all-open mở class cho proxy, và override equals/hashCode chỉ theo id hoặc không override. Đồng thời tách DTO data class cho API, entity dùng open class thường. Cách này giữ Hibernate dirty-checking và collection membership ổn định, tránh stale state và proxy lỗi.
+
+> Senior tip: Entity nên là mutable identity object, không phải value object; data class sinh value semantics, nên tách entity và DTO.`,
+  follow: ['Bạn sẽ override equals/hashCode cho entity với composite key thế nào?', 'kotlin-jpa plugin sinh constructor với visibility nào?', 'Khi nào nên dùng @ embeddable data class?'],
+  tags: ['kotlin', 'data class', 'JPA', 'entity', 'equals', 'hashCode', 'no-arg constructor', 'open class', 'kotlin-jpa', 'kotlin-spring']
 }
+,
+{
+  id: 'kotlin-051',
+  topic: 'kotlin',
+  level: 'senior',
+  q: 'Trong codebase trộn Java và Kotlin, bạn bật cờ compiler nào để Kotlin đọc đúng nullability của Java, và áp dụng JSpecify @NullMarked dần dần ra sao để không phá build cả team?',
+  a: `**Tóm tắt:** Kotlin đọc được chú thích nullability của Java (JSR-305 như {{@Nullable}}/{{@NotNull}}, JetBrains, và JSpecify) nhưng mức độ nghiêm ngặt do cờ compiler {{-Xjsr305}} quyết định; mặc định nhiều phiên bản chỉ cảnh báo hoặc bỏ qua, nên hãy bật {{strict}} ở module dùng nhiều Java. JSpecify {{@NullMarked}} đặt ở cấp package biến "mặc định non-null" thành luật, giúp áp dụng dần từng package thay vì sửa cả codebase một lúc.
+
+### Vì sao Kotlin phải "học" nullability của Java
+Khi bạn gọi một method Java không có chú thích nullability, Kotlin thấy kiểu trả về là **platform type** (ví dụ {{String!}}): compiler không biết giá trị đó null hay không, nên không bắt bạn kiểm tra. Chú thích nullability chính là cách Java "nói cho" Kotlin biết contract. Nhưng nếu chú thích có mà compiler không được cấu hình để đọc, Kotlin vẫn coi là platform type — chú thích thành vô dụng. Vì vậy có hai việc tách biệt: (1) viết chú thích phía Java, (2) bật cờ cho compiler Kotlin đọc chúng.
+
+### Ba mức của cờ -Xjsr305
+Cờ {{-Xjsr305}} điều khiển cách Kotlin xử lý chú thích JSR-305 ({{javax.annotation.Nullable}}/{{NotNull}} và tương đương). Có ba giá trị:
+
+| Giá trị | Hành vi | Khi dùng |
+|---|---|---|
+| {{ignore}} | Bỏ qua chú thích JSR-305, coi là platform type | Không muốn phụ thuộc annotation |
+| {{warn}} | Đọc chú thích nhưng chỉ cảnh báo, không ép kiểu | Chuyển tiếp, ít gắt |
+| {{strict}} | Coi chú thích là kiểu Kotlin thật ({{T}}/{{T?}}) | Module dùng nhiều Java, production |
+
+Mặc định khác nhau theo phiên bản Kotlin, nên đừng đoán — hãy kiểm tra release notes của đúng phiên bản bạn dùng. Đặt trong build:
+
+~~~kotlin
+kotlinOptions {
+    freeCompilerArgs = listOf("-Xjsr305=strict")   // đọc @Nullable/@NotNull thành kiểu thật
+    jvmTarget = "17"
+}
+~~~
+
+Với JSpecify ({{org.jspecify.annotations}}), Kotlin các bản gần đây đọc được {{@NullMarked}} và {{@Nullable}}; vẫn nên bật cấu hình phù hợp và kiểm phiên bản, vì đây là hướng chuẩn hoá mới hơn JSR-305.
+
+### JSpecify @NullMarked theo package
+Thay vì annotate từng method, JSpecify cho khai báo mặc định non-null cho cả package bằng {{@NullMarked}} trong {{package-info.java}}. Khi đó mọi kiểu trong package là non-null trừ khi đánh dấu {{@Nullable}} tường minh — đúng tinh thần "null là ngoại lệ, phải nói rõ".
+
+~~~java
+// src/main/java/com/acme/legacy/package-info.java
+@org.jspecify.annotations.NullMarked
+package com.acme.legacy;
+~~~
+
+Kotlin đọc package này sẽ hiểu {{User find(Long id)}} trả non-null, còn {{User? findNullable(Long id)}} mới cho phép null. Những package chưa migrate vẫn là platform type, nên hai thế giới cùng tồn tại.
+
+### Chiến lược áp dụng dần (strangler)
+1. Bật {{-Xjsr305=warn}} toàn repo trước để lộ chỗ nullability chưa khớp mà không đỏ build.
+2. Chọn package Java "bẩn" nhất (gây nhiều NPE) thêm {{@NullMarked}}, sửa các method cố tình trả null thành {{@Nullable}}.
+3. Khi package đã sạch, chuyển repo sang {{strict}}; build sẽ đỏ ở package chưa migrate còn platform type — đó là tín hiệu để tiếp tục.
+4. Với SDK bên thứ ba không sửa được, bọc adapter Kotlin khai báo kiểu tường minh (xem câu về adapter).
+
+### Bảng trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Chỉ {{strict}} toàn repo | ép chặt ngay | build đỏ hàng loạt, khó merge |
+| {{warn}} rồi siết dần | an toàn, tăng tiến | kéo dài, dễ quên |
+| {{@NullMarked}} từng package | khoanh vùng rõ | phải sửa Java, cần kỷ luật |
+
+### Pitfall production
+- Bật {{strict}} mà package lớn chưa annotate → hàng trăm lỗi compile, team tê liệt; luôn chuyển tiếp bằng {{warn}}.
+- Annotation đặt sai vị trí (trên field thay vì method) khiến Kotlin không thấy; kiểm bằng {{javap -v}}.
+- Generic lồng nhau ({{List<String>}}) không mang nullability phần tử qua type-use annotation nếu thư viện không hỗ trợ.
+- JSpecify và JSR-305 trộn lẫn trong cùng package có thể cho tín hiệu mâu thuẫn; chọn một bộ chính.
+
+### Ví dụ đời thực
+Một hệ thống 8 module (4 Java, 4 Kotlin) liên tục NPE từ module Java {{legacy-billing}}. Trước: 23 NPE/tuần, mỗi lần debug trung bình 40 phút vì stack trace chỉ vào code Kotlin. Team bật {{-Xjsr305=warn}}, thêm {{@NullMarked}} cho package {{com.acme.billing}} (gây 60% NPE), sửa 14 method cố tình trả null thành {{@Nullable}}. Sau 2 tuần chuyển {{strict}}: build đỏ đúng 9 chỗ còn platform type ở package khác, sửa dần. Kết quả 30 ngày sau: NPE liên quan nullability giảm còn 2/tuần, thời gian debug trung bình còn 12 phút, không lần nào phải hotfix gấp.
+
+### Trả lời mẫu khi phỏng vấn
+"Kotlin đọc được chú thích nullability của Java như JSR-305 hay JSpecify, nhưng mức nghiêm ngặt do cờ -Xjsr305 quyết định; mặc định nhiều phiên bản chỉ cảnh báo, nên tôi bật strict ở module dùng nhiều Java. Để không phá build cả team, tôi chuyển tiếp: bắt đầu bằng warn để lộ chỗ chưa khớp, rồi thêm JSpecify @NullMarked theo từng package bẩn nhất, biến mặc định non-null thành luật và đánh dấu @Nullable tường minh. Khi package đã sạch thì siết strict; build đỏ ở package chưa migrate chính là tín hiệu còn việc. Với SDK bên thứ ba không sửa được, tôi bọc adapter Kotlin khai báo kiểu rõ ràng. Tôi kiểm annotation nằm đúng method bằng javap và viết test contract. Cách này giảm NPE tăng tiến mà không làm cả team kẹt vì build đỏ hàng loạt."
+> Senior tip: coi nullability là hợp đồng phải migrate có kế hoạch: warn trước, @NullMarked từng package, strict sau cùng; đừng bật strict một lần rồi để cả team gánh hàng trăm lỗi compile.`,
+  follow: ['Vì sao mặc định -Xjsr305 khác nhau giữa các phiên bản Kotlin lại quan trọng?', 'JSpecify @NullMarked khác annotate từng method ở điểm nào?', 'Generic Java List<String> có mang nullability phần tử sang Kotlin không?'],
+  tags: ['null safety', 'platform types', 'JSpecify', 'NullMarked', 'Xjsr305', 'Java interop']
+},
+{
+  id: 'kotlin-052',
+  topic: 'kotlin',
+  level: 'lead',
+  q: 'Trong Spring Boot 3, bạn cần truyền state theo request (MDC, tenant, security) qua cả virtual thread lẫn coroutine. So sánh ThreadLocal, CoroutineContext và ScopedValue: chọn cái nào, vì sao, và bẫy khi trộn?',
+  a: `**Tóm tắt:** Ba cơ chế giải quyết cùng bài toán "state theo ngữ cảnh" nhưng gắn với thứ khác nhau: **ThreadLocal** gắn với thread (virtual thread giữ được, coroutine resume sang thread khác thì mất); **CoroutineContext** gắn với coroutine (Element như MDCContext, ReactorContext), đi theo suspend; **ScopedValue** (JEP 429 → ổn định ở JDK 25) là giá trị bất biến theo phạm vi động, virtual thread con kế thừa, không phải ThreadLocal. Chọn theo mô hình chạy của từng ranh giới, và bridge tường minh khi trộn.
+
+### 1. ThreadLocal: gắn với thread
+ThreadLocal là biến "mỗi thread một bản sao". Virtual thread vẫn là thread JVM, nên ThreadLocal gắn với chính virtual thread chứ không phải luồng chở (carrier) — @Transactional JDBC, SecurityContext, MDC request id còn nguyên suốt vòng đời request. Nhưng coroutine suspend tại điểm chờ rồi resume trên thread khác: ThreadLocal của thread mới không có giá trị cũ, nên MDC/security/transaction "biến mất". Đây là lý do câu hỏi về suspend controller và virtual thread luôn bàn ThreadLocal.
+
+### 2. CoroutineContext: gắn với coroutine
+CoroutineContext là map các **Element** đi theo coroutine qua mọi điểm suspend, bất kể resume ở thread nào. Thư viện cung cấp sẵn cầu nối: kotlinx-coroutines-slf4j có **MDCContext** để MDC đi theo context; Spring 6 có cơ chế truyền SecurityContext; Reactor có **ReactorContext** khi dùng WebFlux. Đổi lại, code thuần Java/JDBC blocking không tự đọc CoroutineContext — phải bridge.
+
+~~~kotlin
+// Coroutine: MDC request id đi theo context, không mất khi resume
+suspend fun load(id: Long): Order = withContext(MDCContext(), Dispatchers.IO) {
+    repo.find(id)          // MDC.get("requestId") vẫn còn trong Dispatchers.IO
+}
+~~~
+
+### 3. ScopedValue: giá trị theo phạm vi động (JDK 25 ổn định)
+ScopedValue là "biến theo phạm vi": bạn mở phạm vi bằng {{ScopedValue.where(KEY, value)}} rồi gọi khối {{run}} bên trong, mọi code gọi sâu bên trong (kể cả virtual thread con) đọc được qua {{KEY.get()}}; ra khỏi phạm vi thì giá trị biến mất. Khác ThreadLocal: bất biến, không rò rỉ giữa các task tái dùng thread, và virtual thread con **kế thừa** giá trị của cha. Rất hợp với mô hình virtual thread (mỗi request một virtual thread, state sống theo request). Nhược: chỉ đọc được trong phạm vi {{where}}, không phải "set rồi quên" như ThreadLocal.
+
+~~~java
+// Java 25: state theo request, virtual thread con kế thừa
+static final ScopedValue<String> TENANT = ScopedValue.newInstance();
+ScopedValue.where(TENANT, "acme").run(() -> {
+    handleRequest();           // code bên trong gọi TENANT.get() thấy "acme"
+});
+~~~
+
+### Bảng so sánh
+| Tiêu chí | ThreadLocal | CoroutineContext | ScopedValue |
+|---|---|---|---|
+| Gắn với | Thread | Coroutine | Phạm vi động (scope) |
+| Virtual thread | Giữ (gắn virtual thread) | Cần bridge | Kế thừa sang con |
+| Coroutine | Mất khi resume thread khác | Đi theo suspend | Không tự theo coroutine |
+| Tính bất biến | Có thể mutable | Element bất biến | Bất biến |
+| Rò rỉ task tái dùng | Có nguy cơ | Không | Không |
+
+### Khi trộn virtual thread và coroutine
+- Nếu một request chạy hoàn toàn trên virtual thread: ThreadLocal/ScopedValue là đủ, ít chi phí.
+- Nếu request là suspend controller (coroutine) gọi JDBC blocking: dùng MDCContext + SecurityContext propagation, đừng trông cậy ThreadLocal.
+- Nếu coroutine gọi thư viện Java tạo virtual thread bên trong: state không tự nhảy sang virtual thread đó trừ khi dùng ScopedValue (kế thừa) hoặc truyền tường minh.
+- Nguyên tắc: mỗi ranh giới chọn một mô hình, bridge ở adapter, không trộn "nửa coroutine nửa virtual thread" trong cùng đường đi.
+
+### Pitfall production
+- Dùng ThreadLocal cho state request trong coroutine thuần → mất MDC, log không có request id, debug mù.
+- Quên dọn ThreadLocal trên thread pool tái dùng → rò dữ liệu giữa hai request (lộ tenant A cho tenant B).
+- ScopedValue cố set rồi đọc ngoài scope → {{NoSuchElementException}}; nó không phải ThreadLocal.
+- Coroutine bắt CancellationException làm mất tín hiệu hủy, state không được dọn.
+
+### Ví dụ đời thực
+Một gateway Spring Boot 3.2 dùng virtual thread, log thiếu request id ở 30% request vì một đoạn dùng {{Executors}} thread pool riêng không kế thừa ThreadLocal. Chuyển state sang ScopedValue: virtual thread con kế thừa tenant, log đủ request id. Một service khác dùng suspend controller + JDBC: SecurityContext mất sau resume, endpoint trả 401 ngẫu nhiên 5% request; thêm SecurityContext propagation + MDCContext, lỗi về 0. Đo được: thời gian debug incident giảm từ 25 xuống 8 phút nhờ log có request id; tỷ lệ 401 oan về 0.
+
+### Trả lời mẫu khi phỏng vấn
+"Ba cơ chế gắn state với ba thứ khác nhau. ThreadLocal gắn với thread: virtual thread giữ được nên @Transactional JDBC và MDC còn nguyên, nhưng coroutine resume sang thread khác thì mất. CoroutineContext gắn với coroutine: dùng MDCContext và SecurityContext propagation để state đi theo suspend. ScopedValue ổn định ở JDK 25 là giá trị bất biến theo phạm vi động, virtual thread con kế thừa, không rò rỉ giữa task tái dùng. Tôi chọn theo mô hình chạy: request hoàn toàn virtual thread thì ThreadLocal/ScopedValue là đủ; suspend controller thì CoroutineContext; trộn thì bridge ở adapter và không trộn nửa vời trong cùng đường đi. Tôi từng gặp mất SecurityContext sau resume gây 401 oan, và thiếu request id do thread pool không kế thừa ThreadLocal; chuyển sang propagation + ScopedValue đã dứt điểm, thời gian debug incident giảm một nửa."
+> Senior tip: state theo request phải chọn đúng "món đồ chơi" theo mô hình chạy; với virtual thread hãy thử ScopedValue (kế thừa, không rò rỉ), với coroutine dùng CoroutineContext — và luôn test log có request id sau resume.`,
+  follow: ['ScopedValue kế thừa sang virtual thread con như thế nào?', 'Vì sao ThreadLocal có nguy cơ rò dữ liệu trên thread pool tái dùng?', 'Bạn propagate SecurityContext qua suspend bằng cách nào?'],
+  tags: ['ThreadLocal', 'ScopedValue', 'CoroutineContext', 'virtual thread', 'coroutine', 'Spring Boot 3']
+},
+{
+  id: 'kotlin-053',
+  topic: 'kotlin',
+  level: 'senior',
+  q: 'Bạn nói data class không hợp làm JPA entity, nhưng có chỗ data class lại rất hợp trong JPA. Đó là khi nào, và bạn cấu hình Hibernate 6 cho @Embeddable immutable (value object) thế nào cho đúng?',
+  a: `**Tóm tắt:** Data class sai cho {{@Entity}} (identity mutable, equals/hashCode theo mọi field, proxy) nhưng **đúng** cho {{@Embeddable}} — value object bất biến như {{Money}}, {{Address}}: ở đây value semantics (hai giá trị bằng nhau nếu các trường bằng nhau) chính là điều ta muốn, và immutable nên equals/hashCode ổn định. Với Hibernate 6, dùng constructor binding (một constructor duy nhất, cần tên tham số trong bytecode qua {{javaParameters=true}}); value class {{@JvmInline}} cho value object một trường.
+
+### 1. Vì sao value object hợp data class
+**Value object** là object không có identity riêng, chỉ có giá trị: hai {{Money(100, VND)}} là "bằng nhau" bất kể là hai instance khác nhau. **Entity** thì ngược lại: có identity theo id, state thay đổi được. Data class sinh equals/hashCode/toString theo các trường — đúng cho value object, sai cho entity. Vì value object immutable, hashCode không đổi sau khi tạo, nên an toàn cho Set/Map; không có proxy lazy; không có id null trước persist. Đây là chỗ data class toả sáng trong JPA.
+
+### 2. Entity vs value object
+| Tiêu chí | {{@Entity}} | {{@Embeddable}} (value object) |
+|---|---|---|
+| Identity | Theo id | Theo giá trị |
+| Mutable | Cần mutable | Nên immutable (val) |
+| equals/hashCode | Theo business key/id | Theo mọi trường (đúng) |
+| Proxy lazy | Cần open | Không cần |
+| Data class | Không hợp | Rất hợp |
+
+### 3. Hibernate 6 constructor binding cho @Embeddable
+Hibernate 6 gán được value object qua constructor (constructor binding) nếu có một constructor duy nhất và tên tham số có trong bytecode. Bật {{javaParameters = true}} (Spring Boot Gradle plugin tự bật) để Kotlin đưa tên tham số vào bytecode. Nếu dùng field/property access thì cần no-arg — mâu thuẫn với immutable data class, nên hãy dùng constructor binding.
+
+~~~kotlin
+@JvmInline value class Money(val amount: BigDecimal)   // value object một trường
+
+@Embeddable
+data class Address(
+    val city: String,
+    val zip: String        // val: immutable, equals/hashCode theo cả hai
+)
+
+@Entity
+open class Customer(                       // entity: class thường, open cho proxy
+    @Id @GeneratedValue var id: Long? = null
+) {
+    lateinit var name: String
+    var address: Address? = null           // Hibernate nhúng Address qua constructor
+}
+~~~
+
+### 4. Cạm bẫy cần nhớ
+- {{@Embeddable}} data class không có no-arg: nếu cấu hình Hibernate dùng field access (ví dụ {{@Access(AccessType.FIELD)}}) sẽ lỗi khởi tạo; giữ constructor binding.
+- Collection các embeddable ({{List<Address>}}) dùng equals/hashCode để so trùng — value semantics ở đây là mong muốn, nhưng danh sách lớn tốn chi phí so sánh.
+- {{@AttributeOverride}} để đổi tên cột khi cùng embeddable xuất hiện hai lần trong một entity.
+- Đừng để embeddable tham chiếu entity (quan hệ) — value object phải thuần giá trị.
+- {{@JvmInline value class}} làm id thì Hibernate hỗ trợ hạn chế; id nên là kiểu nguyên thuỷ/đơn giản.
+
+### Bảng lựa chọn
+| Nhu cầu | Kiểu Kotlin | Ghi chú |
+|---|---|---|
+| Entity | class thường, open | mutable, identity theo id |
+| Value object nhiều trường | data class (val) | constructor binding |
+| Value object một trường | @JvmInline value class | boxing khi vào generic |
+| DTO/API | data class | tách khỏi entity |
+
+### Pitfall production
+- Dùng data class cho cả entity lẫn value object "cho gọn" → entity lỗi identity; phải phân biệt rõ.
+- Quên javaParameters → Hibernate không thấy tên tham số, lỗi "could not determine constructor".
+- Embeddable mutable (var) bị sửa sau khi vào Set → hash đổi, mất phần tử.
+- Nhầm value class làm id JPA → lỗi mapping khó hiểu.
+
+### Ví dụ đời thực
+Một hệ thống thương mại điện tử (Spring Boot 3, Hibernate 6, PostgreSQL) tách {{Address}} và {{Money}} thành {{@Embeddable}} data class immutable, entity {{Customer}} vẫn là class thường. Ban đầu dùng field access nên Hibernate báo không khởi tạo được Address (thiếu no-arg); chuyển sang constructor binding + {{javaParameters=true}} thì hết. Kết quả: 0 lỗi khởi tạo embeddable trong 30 ngày, số dòng equals/hashCode thủ công giảm khoảng 120 dòng (data class sinh hộ), và test so sánh {{Address}} trong {{Set}} đúng value semantics. Review sau đó chốt quy ước: entity = class thường, value object = data class.
+
+### Trả lời mẫu khi phỏng vấn
+"Data class sai cho entity vì identity mutable và equals theo mọi field, nhưng rất hợp cho @Embeddable value object như Address hay Money: value object không có identity, chỉ có giá trị, immutable, nên equals/hashCode theo mọi trường là đúng và ổn định. Với Hibernate 6 tôi dùng constructor binding: một constructor duy nhất và bật javaParameters để tên tham số vào bytecode; nếu dùng field access thì cần no-arg, mâu thuẫn với immutable. Value object một trường thì dùng @JvmInline value class. Tôi giữ entity là class thường open, value object là data class val, DTO là data class riêng. Trong dự án, tách Address và Money thành embeddable data class giảm hơn trăm dòng equals thủ công và test Set đúng value semantics; còn entity vẫn class thường để identity và proxy hoạt động."
+> Senior tip: ranh giới rõ: entity = class mutable theo id, value object = data class immutable theo giá trị. Khi Hibernate báo không khởi tạo được embeddable, kiểm access type và javaParameters trước khi thêm no-arg phá vỡ immutable.`,
+  follow: ['Constructor binding của Hibernate 6 cần điều kiện gì ở bytecode?', 'Khi nào @JvmInline value class làm embeddable bị boxing?', 'Collection @Embeddable dùng equals/hashCode có tốn kém gì không?'],
+  tags: ['data class', 'Embeddable', 'value object', 'Hibernate 6', 'JPA', 'constructor binding']
+}
+
 );
