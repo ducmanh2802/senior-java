@@ -11236,4 +11236,254 @@ class Service {
 
 > Senior tip: khi expose Kotlin API cho Java, dùng @JvmStatic trên companion object method (kể cả từ interface) để Java caller gọi tự nhiên {{ClassName.method()}}. Test bằng class Java thật để xác nhận signature bytecode.`
 }
+,
+{
+  id: 'qz-collections-052',
+  topic: 'collections',
+  q: 'Trong HashMap, khi một bucket có bao nhiêu node thì bucket chuyển từ danh sách liên kết sang cây đỏ-đen (treeify), và điều kiện nào còn phải thỏa?',
+  options: [
+    '7 node',
+    '8 node và kích thước bảng >= 64',
+    '6 node',
+    '32 node'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 8 node và kích thước bảng >= 64.**
+
+### Cơ chế treeify
+- HashMap dùng chaining: bucket chứa LinkedList các node cùng hash.
+- Khi số node trong một bucket đạt {{TREEIFY_THRESHOLD = 8}} **và** kích thước bảng (table length) >= {{MIN_TREEIFY_CAPACITY = 64}}, bucket được chuyển sang Red-Black Tree để tra cứu O(log n) thay vì O(n).
+- Nếu bảng còn nhỏ (< 64), HashMap ưu tiên **resize** (gấp đôi bảng) thay vì treeify, vì resize phân tán lại key, giảm collision.
+
+### Tại sao các phương án sai
+- **7 node**: ngưỡng là 8, không phải 7.
+- **6 node**: 6 là {{UNTREEIFY_THRESHOLD}} — khi resize làm bucket nhỏ lại (< 6 node) thì cây chuyển ngược về linked list.
+- **32 node**: không phải ngưỡng treeify.
+
+> Senior tip: treeify chỉ xảy ra khi collision nặng AND bảng đã đủ lớn. Trong thực tế, chọn hashCode tốt và capacity hợp lý thường tránh được treeify.`
+},
+{
+  id: 'qz-collections-053',
+  topic: 'collections',
+  q: 'Điều gì xảy ra khi gọi ConcurrentHashMap.put(key, null)?',
+  options: [
+    'Lưu null value thành công',
+    'Ném NullPointerException',
+    'Trả về null và bỏ qua',
+    'Chuyển sang WeakHashMap'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Ném NullPointerException.**
+
+### ConcurrentHashMap không cho phép null key/value
+- ConcurrentHashMap (và Hashtable) **không cho phép** key hoặc value là null.
+- Lý do thiết kế: trong map concurrent, {{get(key)}} trả về null có thể nghĩa là "key không tồn tại" hoặc "value là null" — mơ hồ. Cấm null để tránh race condition khi phân biệt hai trường hợp.
+- HashMap (non-concurrent) cho phép 1 null key và nhiều null value.
+
+### Tại sao các phương án sai
+- **Lưu null thành công**: đó là HashMap, không phải ConcurrentHashMap.
+- **Trả về null và bỏ qua**: không có hành vi như vậy; nó throw.
+- **Chuyển sang WeakHashMap**: không liên quan.
+
+> Senior tip: khi cần cache có thể null, dùng {{ConcurrentHashMap.computeIfAbsent}} trả sentinel hoặc dùng Caffeine/Guava Cache cho phép null value.`
+},
+{
+  id: 'qz-collections-054',
+  topic: 'collections',
+  q: 'Trong thực tế production, khi nào LinkedList có lợi thế độ phức tạp thuật toán so với ArrayList?',
+  options: [
+    'Chèn/xóa ở đầu danh sách với tần suất cao',
+    'Truy cập ngẫu nhiên theo index thường xuyên',
+    'Duyệt tuần tự toàn bộ phần tử',
+    'Lưu trữ dữ liệu lớn với cache locality quan trọng'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Chèn/xóa ở đầu danh sách với tần suất cao.**
+
+### So sánh độ phức tạp
+- ArrayList: mảng liên tục, cache-friendly, O(1) get by index, O(n) insert/remove ở đầu/giữa (phải shift).
+- LinkedList: node rải rác, mỗi node overhead (prev/next pointer + object), cache miss nhiều. Insert/remove tại đầu O(1) nếu đã có reference (chỉ đổi con trỏ); duyệt tuần tự O(n) nhưng chậm hơn ArrayList do pointer chasing.
+
+### Tại sao các phương án sai
+- **Truy cập ngẫu nhiên theo index**: ArrayList O(1); LinkedList phải traverse O(n) — rất chậm.
+- **Duyệt tuần tự toàn bộ phần tử**: ArrayList nhanh hơn nhờ cache locality, dữ liệu liên tục.
+- **Cache locality quan trọng**: ArrayList thắng vì dữ liệu liên tục trong bộ nhớ.
+
+> Senior tip: trong 99% trường hợp production, ArrayList tốt hơn LinkedList (kể cả insert đầu) vì cache locality. LinkedList chỉ hợp khi cần queue/deque (dùng ArrayDeque thay thế).`
+},
+{
+  id: 'qz-collections-055',
+  topic: 'collections',
+  q: 'TreeMap implement interface nào và cho phép thao tác gì đặc biệt so với HashMap?',
+  options: [
+    'NavigableMap — floorKey, ceilingKey, subMap',
+    'SortedSet — first/last',
+    'ConcurrentMap — atomic ops',
+    'List — index access'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: NavigableMap — floorKey, ceilingKey, subMap.**
+
+### TreeMap / NavigableMap
+- TreeMap implement {{SortedMap}} và {{NavigableMap}}, lưu key **đã sắp xếp** (theo Comparable hoặc Comparator).
+- Cung cấp: {{floorKey(k)}} (key lớn nhất <= k), {{ceilingKey(k)}} (key nhỏ nhất >= k), {{lowerKey}}, {{higherKey}}, {{subMap(from, to)}}, {{headMap}}, {{tailMap}}.
+- HashMap không sắp xếp, không có các thao tác range.
+
+### Tại sao các phương án sai
+- **SortedSet**: là Set, không phải Map; TreeMap là Map.
+- **ConcurrentMap**: TreeMap không thread-safe; dùng ConcurrentSkipListMap cho concurrent sorted map.
+- **List**: Map không phải List.
+
+> Senior tip: dùng TreeMap cho range query (ví dụ giá theo khoảng thời gian). Cần thread-safe → ConcurrentSkipListMap.`
+},
+{
+  id: 'qz-collections-056',
+  topic: 'collections',
+  q: 'Điều gì xảy ra khi gọi List.of(1,2,3).add(4)?',
+  options: [
+    'Thêm thành công, list có 4 phần tử',
+    'Ném UnsupportedOperationException',
+    'Ném NullPointerException',
+    'Tự động mở rộng list'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Ném UnsupportedOperationException.**
+
+### List.of bất biến
+- {{List.of(...)}} (Java 9+) trả về **immutable list** (không thể thay đổi kích thước/nội dung).
+- Mọi thao tác mutative: add, remove, set, clear → throw {{UnsupportedOperationException}}.
+- List.of không cho phép null phần tử (throw NPE nếu có null).
+
+### Tại sao các phương án sai
+- **Thêm thành công**: đó là ArrayList mutable.
+- **NullPointerException**: List.of throw NPE khi phần tử null, không phải khi add.
+- **Tự mở rộng**: immutable list không mở rộng.
+
+> Senior tip: dùng List.of cho hằng số/config. Cần mutable copy: {{new ArrayList<>(List.of(...))}}.`
+},
+{
+  id: 'qz-collections-057',
+  topic: 'collections',
+  q: 'Iterator của ArrayList ném ConcurrentModificationException trong trường hợp nào?',
+  options: [
+    'Khi duyệt list và đồng thời structural modify (add/remove) không qua iterator',
+    'Khi list rỗng',
+    'Khi phần tử là null',
+    'Khi dùng forEach'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Khi duyệt list và đồng thời structural modify (add/remove) không qua iterator.**
+
+### Fail-fast iterator
+- ArrayList iterator theo dõi {{modCount}}. Nếu trong quá trình duyệt, list bị structural modify (add/remove/clear) **không qua iterator.remove()**, modCount thay đổi → iterator ném {{ConcurrentModificationException}} ở lần next() tiếp theo.
+- Đây là fail-fast: phát hiện lỗi sớm thay vì dữ liệu sai ngầm.
+
+### Tại sao các phương án sai
+- **List rỗng**: duyệt list rỗng không ném.
+- **Phần tử null**: không ảnh hưởng modCount.
+- **forEach**: forEach dùng iterator nội bộ; nếu modify trong lambda cũng ném CME.
+
+> Senior tip: cần modify trong loop → dùng iterator.remove() hoặc duyệt index ngược, hoặc copy list. Concurrent collection (CopyOnWriteArrayList) không fail-fast nhưng tốn bộ nhớ.`
+},
+{
+  id: 'qz-collections-058',
+  topic: 'collections',
+  q: 'PriorityQueue trong Java mặc định sắp xếp theo thứ tự nào?',
+  options: [
+    'FIFO (vào trước ra trước)',
+    'Natural ordering (Comparable) — phần tử nhỏ nhất ở đầu',
+    'Insertion order',
+    'Random'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Natural ordering (Comparable) — phần tử nhỏ nhất ở đầu.**
+
+### PriorityQueue
+- PriorityQueue là min-heap mặc định: phần tử nhỏ nhất (theo Comparable/Comparator) được poll() đầu tiên.
+- Không đảm bảo thứ tự FIFO khi priority bằng nhau (không stable).
+- poll() và peek() trả về phần tử đầu (min). add/offer chèn theo heap property.
+
+### Tại sao các phương án sai
+- **FIFO**: đó là Queue thông thường (LinkedList as Queue), không phải PriorityQueue.
+- **Insertion order**: không.
+- **Random**: không.
+
+> Senior tip: cần max-heap → dùng Comparator.reverseOrder(). PriorityQueue không thread-safe; concurrent → PriorityBlockingQueue.`
+},
+{
+  id: 'qz-collections-059',
+  topic: 'collections',
+  q: 'Trong HashMap, nếu key bị thay đổi (mutate) sau khi đã put vào map (key mutable), điều gì xảy ra?',
+  options: [
+    'Map tự cập nhật vị trí key',
+    'Không tìm thấy key nữa (get trả null) vì hash/equals thay đổi',
+    'Tự động xóa key',
+    'Ném ConcurrentModificationException'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Không tìm thấy key nữa (get trả null) vì hash/equals thay đổi.**
+
+### Key mutable hazard
+- HashMap xác định bucket bằng {{hashCode()}} và so sánh bằng {{equals()}} tại thời điểm put.
+- Nếu key object bị mutate sau khi put (thay đổi field ảnh hưởng hashCode/equals), hash bucket cũ không còn khớp → {{get(key)}} trả null, entry "mất tích" trong map (memory leak).
+- Đây là lý do key nên immutable (String, Integer, record).
+
+### Tại sao các phương án sai
+- **Tự cập nhật vị trí**: HashMap không theo dõi mutation của key.
+- **Tự xóa**: không.
+- **ConcurrentModificationException**: không liên quan mutation key.
+
+> Senior tip: luôn dùng immutable key (String, record, UUID). Nếu phải mutable, không mutate sau khi put, hoặc remove+re-put.`
+},
+{
+  id: 'qz-collections-060',
+  topic: 'collections',
+  multi: true,
+  q: 'ConcurrentHashMap.computeIfAbsent(key, fn) có những đặc điểm nào? (Chọn 2)',
+  options: [
+    'fn chỉ được gọi tối đa một lần cho mỗi key (atomic)',
+    'fn có thể chạy nhiều lần nếu nhiều thread cùng compute',
+    'Không cho phép key hoặc value null',
+    'Luôn trả về null nếu key đã tồn tại'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: fn chỉ được gọi tối đa một lần cho mỗi key (atomic); Không cho phép key hoặc value null.**
+
+### computeIfAbsent
+- Atomic: nếu key chưa có, fn được gọi để tạo value và put; đảm bảo fn gọi **tối đa một lần** mỗi key (trong cùng map).
+- fn không nên có side effect nặng hoặc lock khác (có thể gây deadlock).
+- ConcurrentHashMap không cho null key/value → fn không được trả null (sẽ throw NPE) và key không null.
+
+### Tại sao các phương án sai
+- **fn có thể chạy nhiều lần**: đó là HashMap (non-atomic) hoặc get+putIfAbsent pattern sai.
+- **Luôn trả về null nếu key đã tồn tại**: ngược lại — trả value hiện có nếu key đã tồn tại.
+
+> Senior tip: dùng computeIfAbsent cho cache/lazy init. Tránh fn gọi lại computeIfAbsent cùng map (deadlock).`
+},
+{
+  id: 'qz-collections-061',
+  topic: 'collections',
+  q: 'Trong HashMap, khi resize (gấp đôi capacity), các entry được phân phối lại như thế nào?',
+  options: [
+    'Rehash toàn bộ bằng hashCode mới',
+    'Mỗi entry hoặc ở bucket cũ (index) hoặc bucket cũ + oldCapacity, tùy bit hash',
+    'Sắp xếp lại theo Comparable',
+    'Xóa các entry collision'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Mỗi entry hoặc ở bucket cũ (index) hoặc bucket cũ + oldCapacity, tùy bit hash.**
+
+### Resize optimization (Java 8+)
+- Khi capacity gấp đôi, index mới = hash & (newCap-1). Vì newCap = 2*oldCap, bit cao mới là bit (oldCap).
+- Java 8+ không rehash toàn bộ: kiểm tra bit đó của hash. Nếu 0 → giữ bucket cũ; nếu 1 → bucket cũ + oldCapacity.
+- Giảm chi phí resize từ O(n*hash) xuống O(n).
+
+### Tại sao các phương án sai
+- **Rehash toàn bộ**: đó là cách cũ (pre Java 8) / HashMap naive.
+- **Sắp xếp theo Comparable**: không.
+- **Xóa collision**: không.
+
+> Senior tip: resize tốn O(n) và có thể gây latency spike. Pre-size capacity cho map lớn: {{new HashMap<>(expectedSize*4/3)}}.`
+}
+
 )
