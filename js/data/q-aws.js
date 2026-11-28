@@ -7289,5 +7289,188 @@ Với hệ thống thanh toán, tôi chọn active-passive thay vì active-activ
     'Pilot light vs warm standby: trade-off chi phí và RTO ra sao?'
   ],
   tags: ['multi-region', 'active-passive', 'Aurora Global Database', 'RPO', 'RTO', 'failback', 'idempotency', 'fencing', 'lead']
+},
+{
+  id: 'aws-105',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Thiết kế VPC cho hệ thống ngân hàng: ứng dụng Spring Boot chạy ECS Fargate trong private subnet, RDS PostgreSQL trong isolated subnet, cần pull image Docker, ghi log, đọc Secrets Manager và lưu file lên S3. Bạn chia subnet ra sao, đặt NAT Gateway ở đâu, thêm VPC endpoint nào, và traffic đi đâu?',
+  a: `**Tóm tắt:** Chia VPC thành 3 AZ, mỗi AZ có public subnet (ALB + NAT Gateway), private subnet (ứng dụng ECS) và isolated subnet (RDS, không route ra Internet). NAT Gateway đặt trong public subnet của chính AZ đó; route table private của AZ nào trỏ tới NAT của AZ đó. Thêm gateway endpoint cho S3 (miễn phí) và interface endpoint cho Secrets Manager bật private DNS trong private subnet, kèm ECR và CloudWatch Logs. Như vậy task đọc secret, ghi log CloudWatch và lưu file S3 không qua Internet, không qua NAT; NAT chỉ giữ lại cho traffic ra Internet thật sự (ví dụ gọi API đối tác, patch OS). Database ở isolated subnet chỉ cho Security Group của app truy cập cổng 5432.
+
+### Cơ chế từng bước: traffic của task ECS
+1. **Người dùng gọi ứng dụng**: Internet → Internet Gateway → ALB ở public subnet → ALB chuyển request đến task ECS ở private subnet qua Security Group (chỉ cho ALB gọi cổng 8080). Task không hiển thị trực tiếp ra Internet.
+2. **Task pull Docker image**: route table private có route prefix-list ECR → interface endpoint ECR. Traffic đi mạng AWS nội bộ, không qua NAT, không tốn phí NAT theo GB.
+3. **Task đọc secret từ Secrets Manager**: route table có route prefix-list Secrets Manager → interface endpoint Secrets Manager bật private DNS. AWS SDK dùng IAM task role để xác thực qua Signature V4, nhận secret, không hard-code. Traffic không ra Internet.
+4. **Task lưu file lên S3**: route table có route prefix-list S3 → gateway endpoint S3 (miễn phí). Traffic đi mạng AWS nội bộ, không qua NAT.
+5. **Task ghi log CloudWatch Logs**: route table có route prefix-list CloudWatch Logs → interface endpoint CloudWatch Logs. Log ship không qua NAT.
+6. **Task gọi database RDS**: qua Security Group tham chiếu (SG database chỉ cho phép SG app truy cập cổng 5432). Database ở isolated subnet, không có NAT, không có IGW, không ra Internet.
+7. **Task gọi API đối tác ngoài AWS**: đi qua NAT Gateway (public subnet cùng AZ) ra Internet. Đây là lần duy nhất traffic ra Internet.
+
+Bảng subnet tham khảo (một AZ):
+| Tầng | Subnet | Có IGW | Có NAT | VPC endpoint | Dùng khi |
+|---|---|---|---|---|---|
+| Web/ALB | public | Có | Có (NAT) | Không | Chỉ ALB, không app hay DB |
+| App | private | Không | Có (NAT của AZ đó) | S3, Secrets Manager, CloudWatch Logs, ECR | Chạy Spring Boot, gọi AWS dịch vụ |
+| Database | isolated | Không | Không | Không | Chỉ app gọi được, không ra Internet |
+
+~~~seq
+title: Task ECS đọc secret và lưu file qua VPC endpoint
+actors: Task ECS | VPC endpoint | Dịch vụ AWS | NAT Gateway | Internet
+Task ECS -> VPC endpoint: goi Secrets Manager (ten mien mac dinh, private DNS)
+VPC endpoint -> Dịch vụ AWS: chuyen tiep qua mang noi bo AWS
+Dịch vụ AWS --> VPC endpoint: tra ket qua
+VPC endpoint --> Task ECS: tra ve secret
+Task ECS -> VPC endpoint: luu file len S3 (gateway endpoint)
+VPC endpoint -> Dịch vụ AWS: S3
+note Task ECS..Internet: NAT Gateway chi cho goi API doi tac ngoai AWS, patch OS
+~~~
+
+### Java: gọi secret không đổi code khi bật private DNS
+~~~java
+// SDK tu phan giai ten mien mac dinh sang IP private cua VPC endpoint
+SecretsManagerClient sm = SecretsManagerClient.create();
+GetSecretValueResponse res = sm.getSecretValue(
+    GetSecretValueRequest.builder()
+        .secretId("prod/ngan-hang/mat-khau-db")
+        .build());
+String matKhau = res.secretString();   // khong log ra man hinh
+~~~
+
+### Bảo mật và chi phí NAT
+- **Security Group tham chiếu Security Group**: SG database chỉ cho ingress cổng 5432 từ SG của app (không phải CIDR 0.0.0.0/0). Nếu app scale sang subnet/IP khác, quy tắc vẫn hoạt động vì tham chiếu theo SG.
+- **NAT Gateway một cái mỗi AZ**: tránh single point of failure và phí cross-AZ. Nếu AZ chứa NAT gặp sự cố, AZ khác vẫn ra Internet qua NAT của mình.
+- **Endpoint policy**: siết chặt, chỉ cho phép truy cập tài nguyên của công ty (ví dụ chỉ bucket S3 của ngân hàng, chỉ Secret có tag team=banking).
+- **VPC Flow Logs**: bật gửi CloudWatch Logs/S3, dùng để chứng minh traffic AWS dịch vụ không qua NAT và điều tra khi bill NAT tăng bất thường.
+
+### Ví dụ đời thực
+Một hệ thống core banking: 5 task ECS Fargate, Spring Boot, lưu file lên S3, đọc secret từ Secrets Manager. Ban đầu chỉ có một NAT Gateway chung cho hai AZ, chưa có VPC endpoint. Triệu chứng: mỗi lần deploy, 5 task pull image 600 MB qua NAT và gửi log qua NAT, phí NAT Gateway tăng vọt; một lần AZ chứa NAT bị lỗi, toàn hệ mất egress. Điều tra qua VPC Flow Logs: nhiều traffic tới dịch vụ AWS đi qua NAT, metric NatGateway-BytesProcessed nhảy mỗi deploy. Nguyên gốc: thiếu endpoint, NAT không chia theo AZ. Xử lý: thêm gateway endpoint S3, interface endpoint ECR/Secrets Manager/CloudWatch Logs bật private DNS, đặt một NAT Gateway mỗi AZ, route table private của AZ nào trỏ NAT của AZ đó. Kết quả: phí NAT giảm xuống chỉ còn traffic ra Internet thật sự, task lưu file và đọc secret không qua Internet, mất một AZ không làm ngắt egress của các AZ còn lại.
+
+### Trả lời mẫu khi phỏng vấn
+Với hệ thống ngân hàng, tôi chia VPC thành 3 AZ. Mỗi AZ có public subnet (ALB + NAT Gateway), private subnet chạy Spring Boot trên ECS, và isolated subnet cho RDS không ra Internet. NAT Gateway đặt trong public subnet của chính AZ đó; route table private của AZ nào trỏ NAT của AZ đó, tránh điểm chết đơn lẻ và phí cross-AZ. Để ứng dụng gọi dịch vụ AWS không ra Internet, tôi thêm gateway endpoint cho S3 (miễn phí) và interface endpoint cho Secrets Manager bật private DNS, kèm ECR và CloudWatch Logs. Như vậy task đọc secret, ghi log và lưu file lên S3 không qua NAT, không qua Internet; NAT chỉ giữ lại cho việc gọi API đối tác ngoài AWS. Endpoint policy hạn chế principal và action. Database ở isolated subnet, SG database chỉ mở cổng 5432 cho SG của app. Kinh nghiệm là vẽ route table trước khi vẽ diagram: phần lớn lỗi không gọi được S3/Secrets Manager là do thiếu endpoint hoặc thiếu route, không phải do code. Luôn bật VPC Flow Logs để điều tra nhanh.
+> Senior tip: NAT Gateway tính phí theo giờ cộng mỗi GB xử lý. Pull image Docker 600 MB qua NAT mỗi deploy là chi phí ẩn lớn; thêm interface endpoint ECR và gateway endpoint S3 là cách giảm bill NAT nhanh nhất mà không ảnh hưởng chức năng.`,
+  follow: [
+    'Vì sao NAT Gateway nên đặt một cái mỗi AZ dù tốn thêm tiền?',
+    'Private DNS của VPC endpoint đóng vai trò gì, và gì xảy ra nếu tắt nó?',
+    'Làm sao chứng minh traffic gọi S3/Secrets Manager không qua NAT hay ra Internet?'
+  ],
+  tags: ['VPC', 'NAT', 'private subnet', 'isolated subnet', 'VPC endpoint', 'Secrets Manager', 'S3', 'ngân hàng']
+},
+{
+  id: 'aws-106',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Sau failover RDS PostgreSQL Multi-AZ, 20 task ECS cùng kết nối lại lúc nhất độ, làm cạn max_connections và application lỗi tiếp theo. Bạn cấu hình HikariCP ra sao, dùng PgBouncer hay RDS Proxy, và xử lý retry giao dịch như thế nào để ứng dụng ghi tiếp được ngay sau failover?',
+  a: `**Tóm tắt:** Failover khiến kết nối TCP cũ tới primary cũ bị đứt; tất cả task ECS cùng storm kết nối lại theo đúng lúc, làm cạn max_connections của PostgreSQL. Phải xử lý ba lớp: (1) JVM DNS TTL ngắn để resolve IP mới, (2) HikariCP keepalive + connection-timeout ngắn để phát hiện kết nối chết nhanh và giới hạn pool, (3) retry idempotent 1-2 lần cho giao dịch đang chạy. PgBouncer/RDS Proxy đặt trước ứng dụng để tập trung kết nối và tránh storm trực tiếp vào DB. Không chỉ quan tâm thời gian failover trên console; mục tiêu là thời gian ứng dụng không ghi được.
+
+### Cơ chế connection storm sau failover
+1. Primary hỏng, RDS promote standby thành primary, đổi DNS cluster endpoint.
+2. Mọi kết nối TCP cũ tới primary cũ bị đứt. Task nhận SQLException connection reset hoặc connection is closed.
+3. HikariCP của mỗi task phát hiện kết nối chết và mở kết nối mới cùng lúc. 20 task × pool 20 = 400 kết nối storm vào DB trong vài giây.
+4. Nếu max_connections của DB nhỏ (ví dụ 200), phần lớn kết nối mới bị từ chối, ứng dụng lỗi tiếp theo dù DB đã sẵn sàng.
+5. JVM cache DNS cũ khiến một số task vẫn connects tới IP cũ (đã chết) trong vài phút nếu TTL dài.
+
+### Cấu hình HikariCP (Spring Boot, application.yml)
+~~~yaml
+spring:
+  datasource:
+    url: jdbc:postgresql://cluster-xxx.ap-southeast-1.rds.amazonaws.com:5432/ngan-hang
+    hikari:
+      maximum-pool-size: 12              # mỗi task, không đặt quá lớn
+      minimum-idle: 5
+      connection-timeout: 3000           # 3 giây, fail nhanh thay vì treo
+      validation-timeout: 5000
+      max-lifetime: 1800000              # 30 phút, làm mới định kỳ
+      leak-detection-threshold: 60000
+# JVM: giải mã DNS nhanh sau failover
+networkaddress.cache.ttl=5
+~~~
+Công thức tham khảo: pool = Tn × (Cm − 1) + 1, với Tn là số thread xử lý đồng thời, Cm là số lõi CPU của DB. Nhiều task nhỏ với pool nhỏ hơn ít task lớn với pool khổng lồ.
+
+### PgBouncer hay RDS Proxy?
+| Công cụ | Vai trò | Ưu điểm | Trade-off |
+|---|---|---|---|
+| HikariCP (trong app) | pool phía ứng dụng | đơn giản, miễn phí | mỗi task một pool, storm khi cùng reconnect |
+| PgBouncer (trước DB) | pool tập trung, transaction/session pooling | giảm số kết nối đến DB, kiểm soát storm | phải vận hành thêm một thành phần |
+| RDS Proxy (AWS managed) | pool trung gian, tự chuyển hướng sau failover | giảm lỗi ứng dụng, hữu ích với nhiều client ngắn lượt | thêm chi phí, một hop, prepared statement có thể pin |
+
+Với team nhỏ không muốn vận hành PgBouncer, RDS Proxy là lựa chọn thực tế; với team có hệ thống lớn, PgBouncer kiểm soát chặt hơn.
+
+### Retry giao dịch idempotent
+Giao dịch đang chạy khi failover sẽ thất bại. Chỉ retry giao dịch có thể chạy lại an toàn (idempotent), kèm backoff và giới hạn 1-2 lần. Giao dịch chuyển tiền lỗi lúc commit có thể trạng thái không rõ — kiểm tra bằng idempotency key trước khi retry.
+
+~~~text
+Thời gian ứng dụng không thể ghi (minh hoạ):
+Mặc định (DNS cache lâu, pool lớn, không retry): 2-5 phút
+DNS TTL 5s + Hikari keepalive + connection-timeout 3s + retry 1 lần: 60-90 giây
+RDS Proxy + retry idempotent: thường dưới 1 phút
+~~~
+
+### Ví dụ đời thực
+Hệ thống thanh toán Spring Boot + HikariCP kết nối RDS PostgreSQL Multi-AZ. Đội chủ động failover để test: database chuyển sang standby trong 70 giây, nhưng ứng dụng tiếp tục báo lỗi connection reset và read-only transaction trong 4 phút. Điều tra: JVM cache DNS (SecurityManager cũ đặt TTL vô hạn trong image), HikariCP giữ 15 kết nối tới primary cũ không có keepalive nên không phát hiện chết, và connectTimeout mặc định 30 giây khiến mỗi kết nối mới treo lâu. Nguyên gốc: chỉ quan tâm thời gian failover của database, quên rằng ứng dụng Java có ba lớp làm chậm (DNS cache, pool giữ kết nối chết, TCP timeout hệ điều hành). Xử lý: đặt networkaddress.cache.ttl = 5 giây, HikariCP connection-timeout 3000 ms, socketTimeout 5000 ms, keepalive-time 30000 ms, max-lifetime 1200000 ms, và thêm retry idempotent 2 lần với backoff 200-500 ms cho lỗi kết nối. Kết quả: lần failover sau, thời gian ứng dụng không thể ghi xuống còn khoảng 75 giây, và không còn timeout treo 30 giây.
+
+### Trả lời mẫu khi phỏng vấn
+Failover RDS PostgreSQL Multi-AZ mất khoảng 60-120 giây do promote standby và đổi DNS. Dù database khôi phục nhanh, ứng dụng Java có thể lỗi vài phút vì ba lớp: JVM cache địa chỉ IP cũ, HikariCP giữ kết nối chết, và giao dịch đang chạy bị mất. Tôi xử lý từng lớp: đặt networkaddress.cache.ttl 5 giây, HikariCP maximum-pool-size 12 mỗi task, connection-timeout 3 giây, socketTimeout 5 giây, max-lifetime 30 phút, và retry idempotent 1-2 lần với backoff. Để tránh connection storm khi 20 task cùng reconnect, tôi dùng RDS Proxy hoặc PgBouncer làm pool tập trung trước DB, và luôn ghi qua cluster endpoint chứ không phải instance endpoint cứng. Mục tiêu tôi đo là thời gian không ghi được từ góc nhìn ứng dụng, không chỉ thời gian failover trên console, và tôi luôn diễn tập failover định kỳ.
+> Senior tip: sau failover, không phải tất cả kết nối đều chết cùng lúc — một số half-open vẫn tồn tại và HikariCP chỉ phát hiện khi dùng. Hãy dùng validation query SELECT 1 + keepalive-time ngắn để loại kết nối chết sớm, và giới hạn pool nhỏ để không storm DB khi mọi task cùng reconnect.`,
+  follow: [
+    'Vì sao không nên để maximum-pool-size lớn trên mỗi task ECS?',
+    'RDS Proxy và PgBouncer khác nhau ở điểm nào, team nhỏ chọn cái nào?',
+    'Làm sao biết một giao dịch có thể retry an toàn sau khi failover?'
+  ],
+  tags: ['RDS', 'PostgreSQL', 'Multi-AZ', 'failover', 'HikariCP', 'connection storm', 'PgBouncer', 'RDS Proxy', 'DNS']
+},
+{
+  id: 'aws-107',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Hóa đơn AWS tăng do ứng dụng Java, không chỉ hạ tầng. Bạn tìm và sửa các điểm tốn tiền trong mã (ghi N+1 làm Aurora I/O tăng, connection pool quá lớn, thiếu cache, gọi đồng bộ giữ thread), đo tác động ra sao, và kế hoạch cắt 30% mà không thay đổi instance?',
+  a: `**Tóm tắt:** Ứng dụng Java có thể đốt tiền AWS theo cách hạ tầng không nhìn thấy: mỗi câu lệnh ghi lẻ tạo I/O và round-trip tới Aurora (Aurora tính phí theo I/O), pool quá lớn làm DB tải cao phải scale lên, thiếu cache khiến DB hứng toàn bộ đọc, gọi đồng bộ giữ thread buộc tăng instance. Cách cắt 30% bền vững là sửa hành vi: batch ghi, giảm N+1, rightsize pool theo công thức, thêm cache, chuyển việc sang async. Đo bằng số I/O Aurora, số connection, CPU DB và chi phí trước/sau.
+
+### Cơ chế từng bước: hai hành vi đắt tiền
+1. **Ghi lẻ (N+1)**: vòng lặp gọi save() 1000 lần. Mỗi lần là một round-trip + một giao dịch nhỏ, sinh khoảng 1000 I/O ghi ở Aurora. Aurora tính theo I/O, mỗi round-trip tốn CPU DB + mạng.
+2. **Batch**: gom 1000 dòng, gọi executeBatch một (hoặc vài) lần. Chỉ vài round-trip, I/O giảm 5-10 lần.
+3. **Đọc N+1**: lấy 100 đơn hàng, rồi với mỗi đơn gọi findKhach() — 101 truy vấn. Sửa bằng JOIN hoặc IN một truy vấn. Giảm 100 round-trip xuống 1.
+4. **Pool quá lớn**: 50 instance × pool 50 = 2500 connection tới DB; DB phải giữ 2500 session, CPU và RAM tăng, phải scale DB lên. Giảm pool xuống mức vừa đủ.
+5. **Thiếu cache**: mỗi lần mở trang chủ đọc 20 cấu hình ít đổi từ DB; thêm cache TTL 60 giây giảm gần hết đọc đó.
+6. **Gọi đồng bộ**: gọi API đối tác mất 800 ms giữ thread; chuyển @Async hoặc SQS giải phóng thread, giảm số instance cần chạy.
+
+~~~text
+1000 dòng ghi:
+  Ghi lẻ : ~1000 round-trip, ~1000 I/O  -> chậm, đắt
+  Batch  : ~5-10 round-trip, I/O giảm 5-10x -> nhanh, rẻ
+Pool: 50 instance x 50 = 2500 connection -> DB CPU cao, phải scale
+      50 instance x 10 =  500 connection -> DB nhẹ, không scale
+~~~
+
+### Công thức pool HikariCP (gợi ý)
+pool = Tn × (Cm − 1) + 1, với Tn là số thread xử lý đồng thời, Cm là số lõi CPU của DB. Pool không nên tỉ lệ thuận với số instance; nhiều instance nhỏ với pool nhỏ thường tốt hơn ít instance với pool khổng lồ. Luôn đo CPU DB và số connection thực tế trước khi chốt.
+
+### Sửa hành vi nào cho tác động lớn nhất
+| Hành vi | Chi phí ẩn | Cách sửa | Đo bằng |
+|---|---|---|---|
+| Ghi lẻ / N+1 | I/O Aurora, round-trip | Batch, JOIN/IN | IOPS, latency query |
+| Pool quá lớn | CPU/RAM DB, scale DB | Rightsize pool, PgBouncer/RDS Proxy | Số connection, CPU DB |
+| Thiếu cache | Đọc lặp vô ích | Caffeine/Redis TTL | QPS tới DB |
+| Gọi đồng bộ | Thread chờ, nhiều instance | @Async, SQS | Số instance, CPU app |
+| Log debug ở prod | CloudWatch + I/O | Giảm log, retention | GB log, phí CloudWatch |
+
+### Lỗi hay gặp
+- **Gọi save() trong vòng lặp.** Triệu chứng: batch nhập liệu chạy hàng giờ, I/O Aurora tăng vọt. Cách tránh: saveAll hoặc JDBC batch, chia lô hợp lý.
+- **Đặt pool = 100 cho chắc.** Triệu chứng: DB cạn session, CPU cao, phải scale DB tốn tiền. Cách tránh: pool nhỏ theo công thức, đo CPU DB.
+- **Không cache dữ liệu ít đổi.** Triệu chứng: QPS tới DB cao dù dữ liệu gần như tĩnh. Cách tránh: cache TTL ngắn, invalidate khi ghi.
+- **Gọi đối tác đồng bộ trong request nóng.** Triệu chứng: p99 cao, phải tăng instance để chịu thread chờ. Cách tránh: async/queue, timeout hợp lý.
+- **Log debug ở prod.** Triệu chứng: hóa đơn CloudWatch và I/O tăng âm thầm. Cách tránh: mức WARN/ERROR, retention ngắn.
+
+### Ví dụ đời thực
+Một hệ thống Java ngân hàng dùng Aurora PostgreSQL, hóa đơn 40.000 USD/tháng. Điều tra: một job nhập liệu gọi save() 200.000 lần mỗi đêm sinh I/O cực lớn; API danh mục dùng N+1 (1 truy vấn + N truy vấn con); 40 task ECS × pool 50 = 2000 connection làm CPU DB luôn 70%; trang chủ đọc cấu hình từ DB mỗi request; nhiều chỗ gọi API đối tác đồng bộ. Nguyên gốc: hành vi ứng dụng, không phải hạ tầng thiếu. Xử lý: chuyển job sang JDBC batch (chia lô 1000), sửa N+1 bằng JOIN, giảm pool xuống 15/task (600 connection) theo công thức và đo lại CPU DB, thêm cache Caffeine TTL 60 giây cho cấu hình, chuyển gọi đối tác sang @Async + SQS. Kết quả sau 6 tuần: I/O Aurora giảm khoảng 40%, CPU DB từ 70% xuống 35% (không cần scale DB), số connection giảm 70%, số instance giảm 8 (từ 40 xuống 32) nhờ bớt thread chờ; tổng chi phí giảm khoảng 30% mà chức năng không đổi.
+
+### Trả lời mẫu khi phỏng vấn
+Trước khi mua Savings Plans hay đổi instance, tôi đọc code. Ghi lẻ, N+1, pool khổng lồ và thiếu cache là những vòi rò tiền âm thầm mà rightsize hạ tầng không chạm tới. Tôi tìm theo ba con số: IOPS Aurora, số connection và CPU DB. Cách sửa: chuyển ghi lẻ sang batch, đổi N+1 thành JOIN/IN, rightsize pool HikariCP theo công thức, thêm cache TTL ngắn cho dữ liệu ít đổi, chuyển gọi đối tác sang async/SQS. Trong ví dụ thực, các thay đổi này làm I/O Aurora giảm 40%, CPU DB từ 70% xuống 35%, số connection giảm 70%, và tổng chi phí giảm 30% mà không thay đổi instance. Đo bằng số liệu trước/sau, không theo cảm tính.
+> Senior tip: Aurora I/O-Optimized có thể hợp nếu I/O lớn và đều; ngưỡng hoá vốn phụ thuộc vùng và kích thước, kiểm tra AWS Pricing Calculator. Với dữ liệu ngân hàng, cache TTL ngắn cần invalidate ngay khi ghi để không hiển thị số dư cũ.`,
+  follow: [
+    'Khi nào nên dùng Aurora I/O-Optimized thay vì trả theo I/O?',
+    'Connection pool nhỏ hơn có làm giảm throughput khi tải cao không, và đo thế nào?',
+    'Cache TTL ngắn với dữ liệu ngân hàng có rủi ro gì và invalidate ra sao cho an toàn?'
+  ],
+  tags: ['cost', 'Aurora I/O', 'N+1', 'batch', 'HikariCP', 'cache', 'async', 'Java']
 }
 )
