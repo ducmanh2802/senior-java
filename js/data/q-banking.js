@@ -8454,4 +8454,293 @@ Một sàn liên thông dùng giờ máy chủ (UTC+7) để so phiên; khi qua 
   ],
   tags: ['phai-sinh', 'liên thông', 'linkage', 'múi giờ', 'UTC', 'phiên giao dịch', 'trading calendar', 'tỷ giá', 'USD/VND', 'ký quỹ', 'jd-2026-12']
 },
+{
+  id: 'banking-116',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Đối soát tự động hóa (automated reconciliation) với NAPAS/ngân hàng đối tác: kiến trúc streaming vs batch, cách xử lý "break" (lệch) bằng rule engine, và quy trình root cause analysis để giảm lệch lặp lại.',
+  a: `**Tóm tắt:** Đối soát hiện đại chuyển từ batch EOD sang **streaming/near-real-time**: mọi giao dịch publish event lên Kafka, reconciliation engine tiêu thụ real-time, so khớp với expected state, phát hiện break trong vài giây. Break được phân loại bằng **rule engine** (không phải hard-code if-else), tự động giải quyết các loại có pattern rõ ràng (timing difference, fee {{known}}), đẩy các break phức tạp vào **break management queue** có SLA, owner, và root cause analysis bắt buộc để ngăn lặp lại.
+### Tại sao cần streaming reconciliation
+Batch EOD chạy 1 lần/ngày → phát hiện lỗi sau 24h, khách đã khiếu nại, tiền có thể đã chuyển đi. Streaming reconciliation (hoặc intraday reconciliation 5-15 phút/lần) so khớp **expected balance** (tính từ initial balance + các transaction đã xử lý) với **actual balance** từ core/NAPAS file/feed. MTTD (Mean Time To Detect) giảm từ ~12h xuống <5 phút.
+### Kiến trúc streaming reconciliation
+~~~text
+[Transaction Event Stream] → [Kafka] → [Reconciliation Engine] → [Rule Engine] → [Break Queue / Auto-Resolve]
+                              ↓              ↓
+                         [Expected       [Actual
+                          Balance]        Balance Feed]
+~~~
+1. **Expected Balance Engine**: consumer đọc transaction event, cập nhật expected balance trong Redis (account_id → {balance, last_txn_id, version}).
+2. **Actual Balance Feed**: pull định kỳ từ core banking API, hoặc nhận NAPAS feed (ISO 20022 camt.052/053), hoặc parse file SFTP khi đến.
+3. **Matcher**: so khớp expected vs actual theo account_id + business_date. Chênh lệch > tolerance (ví dụ 1.000 VND) → tạo Break record.
+### Rule Engine cho Break Classification & Auto-Resolve
+Thay vì viết {{if (type == 'TIMING') ...}}, dùng rule engine có thể cấu hình:
+~~~java
+record BreakRule(String name, Predicate<BreakContext> condition, BreakAction action) {}
+
+enum BreakAction { AUTO_RESOLVE, ESCALATE_TO_QUEUE, ALERT_ONLY }
+
+List<BreakRule> rules = List.of(
+    new BreakRule("TIMING_DIFF", ctx -> ctx.diffAbs().compareTo(THRESHOLD) <= 0 && ctx.age() < Duration.ofHours(2),
+                  BreakAction.AUTO_RESOLVE),
+    new BreakRule("KNOWN_FEE", ctx -> ctx.partnerFee().isPresent() && ctx.diffEquals(ctx.partnerFee().get()),
+                  BreakAction.AUTO_RESOLVE),
+    new BreakRule("REVERSAL_PENDING", ctx -> ctx.hasReversalTxn(),
+                  BreakAction.AUTO_RESOLVE),
+    new BreakRule("UNKNOWN", ctx -> true,
+                  BreakAction.ESCALATE_TO_QUEUE)
+);
+~~~
+Break được tự động resolve (ghi adjustment entry, cập nhật trạng thái) hoặc đẩy vào queue có owner, SLA (ví dụ 4h), và bắt buộc root cause.
+### Break Management Queue & Root Cause Analysis
+Mỗi break trong queue có:
+- **Owner** (assigned theo loại: NAPAS team, core banking team, fee team...)
+- **SLA** (dựa trên severity: HIGH 2h, MEDIUM 8h, LOW 24h)
+- **Evidence** (transaction IDs, logs, NAPAS reference, expected vs actual snapshot)
+- **Root Cause Category** (bắt buộc khi close: TIMING, FEE, DATA_QUALITY, SYSTEM_BUG, PROCESS_GAP, EXTERNAL)
+- **Preventive Action** (bắt buộc: gì phải sửa để không lặp lại — config, code, process, monitoring)
+
+Dashboard theo dõi: break count theo category trend, MTTR, recurrence rate, SLA breach.
+### Ví dụ đời thực
+Một ngân hàng số 2 triệu giao dịch/ngày. Hệ thống cũ batch EOD, trung bình 150 break/ngày, 40% lặp lại hàng tuần (timing diff NAPAS, fee chênh). Chuyển sang streaming reconciliation + rule engine: 85% break auto-resolve (timing diff <2h, known fee pattern), break vào queue giảm xuống 20/ngày. Bắt buộc root cause category + preventive action: sau 3 tháng, recurrence rate giảm từ 40% xuống 5%. Một bug core banking ghi thiếu reversal được phát hiện qua pattern "REVERSAL_PENDING" tăng đột biến → fix trong 2h.
+### Lỗi hay gặp
+- Chỉ so khớp tổng tiền (aggregate) → bỏ sót break ở transaction level.
+- Rule engine hard-code trong code → đổi rule phải deploy, không config được.
+- Không có tolerance threshold → alert noise quá lớn (false positive).
+- Break queue không có owner/SLA → break treo hàng tuần.
+- Không bắt buộc root cause + preventive action → lặp lại mãi.
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế reconciliation thành streaming: transaction event qua Kafka → expected balance engine (Redis) → matcher so với actual feed từ core/NAPAS → rule engine phân loại break. 85% break auto-resolve (timing diff, known fee, reversal pending), 15% vào break queue có owner, SLA, bắt buộc root cause category (TIMING/FEE/DATA_QUALITY/SYSTEM_BUG/PROCESS_GAP/EXTERNAL) và preventive action. Dashboard theo dõi break trend, MTTR, recurrence rate. Thực tế: một ngân hàng giảm break queue từ 150 xuống 20/ngày, recurrence rate từ 40% xuống 5% nhờ bắt buộc preventive action."
+> Senior tip: Ba chốt: (1) **Streaming expected balance** so với actual feed — MTTD < 5 phút. (2) **Rule engine config-driven** — không hard-code if-else, đổi rule không deploy. (3) **Break queue có owner/SLA + bắt buộc root cause + preventive action** — mục tiêu recurrence rate → 0. Hỏi interviewer: "Hệ thống anh có break recurrence tracking không? Nếu có thì pattern nào lặp nhiều nhất?"
+> Cụm từ: Break (lệch) là sự khác biệt giữa expected và actual balance. MTTD (Mean Time To Detect) là thời gian trung bình phát hiện lỗi. Root cause category là phân loại nguyên nhân gốc. Preventive action là hành động ngăn ngừa lặp lại.
+`,
+  follow: [
+    'Rule engine config-driven thiết kế như thế nào để non-technical ops team có thể tự thêm/sửa rule?',
+    'Khi NAPAS feed bị trễ 2h, expected balance engine xử lý thế nào để không tạo false break?',
+    'Break "SYSTEM_BUG" root cause → preventive action thường là gì, và ai chịu trách nhiệm implement?'
+  ],
+  tags: ['core', 'reconciliation', 'streaming', 'rule engine', 'break management', 'NAPAS', 'root cause', 'automated']
+},
+{
+  id: 'banking-117',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Quản lý trạng thái giao dịch pending/timeout qua saga pattern: state machine đầy đủ, compensation logic, handling zombie transaction sau crash, và reconciliation pending state giữa microservices.',
+  a: `**Tóm tắt:** Giao dịch pending không chỉ là "đang chờ" — là một **state machine** phức tạp với các trạng thái: INIT → AUTHORIZED → CAPTURE_PENDING → SETTLED | EXPIRED | REVERSED | FAILED. Mỗi chuyển trạng thái có **compensation action** (rollback nghiệp vụ). Hệ thống phải xử lý **zombie transaction** (giao dịch treo sau khi service crash giữa chừng) bằng **recovery job** quét transaction IN_PROGRESS quá TTL, và **reconciliation pending state** định kỳ giữa các microservices (payment, ledger, core) để phát hiện inconsistency.
+### State Machine đầy đủ cho Transaction
+~~~text
+INIT
+  → AUTHORIZED (hold amount, reserve limit)
+  → CAPTURE_PENDING (chờ merchant/đối tác capture)
+  → SETTLED (capture thành công, ghi ledger, release hold)
+  |→ EXPIRED (hết hạn capture, auto-release hold, compensation: void auth)
+  |→ REVERSED (void/refund, compensation: release hold, reversal entry)
+  |→ FAILED (capture failed, compensation: release hold)
+  → MANUAL_INVESTIGATION (quá TTL không rõ, leo thang thủ công)
+~~~
+Mỗi trạng thái lưu: {{status}}, {{previous_status}}, {{transitioned_at}}, {{transitioned_by}} (system/user), {{compensation_executed}} (boolean).
+### Saga Pattern & Compensation Logic
+Luồng "nạp tiền từ thẻ vào ví" là một saga:
+~~~seq
+title: Saga nap tien the -> vi
+actors: Client | PaymentSvc | LedgerSvc | CoreBank | CardNetwork
+Client -> PaymentSvc: nap 500k (idem_key=K1)
+PaymentSvc -> CardNetwork: authorize 500k (hold)
+CardNetwork --> PaymentSvc: auth_code, hold_ok
+PaymentSvc -> LedgerSvc: credit vi 500k (idem_key=K2)
+LedgerSvc --> PaymentSvc: ledger_entry_id=LE1
+PaymentSvc -> CoreBank: notify settled (idem_key=K3)
+CoreBank --> PaymentSvc: settled
+PaymentSvc -> CardNetwork: capture (hoan tat)
+CardNetwork --> PaymentSvc: captured
+PaymentSvc --> Client: thanh cong
+note PaymentSvc..CardNetwork: neu LedgerSvc FAIL -> compensation: void auth (release hold)
+note PaymentSvc..LedgerSvc: neu CoreBank FAIL -> compensation: reversal entry (debit vi), void auth
+~~~
+Mỗi bước có **compensation** rõ ràng: nếu bước sau fail, chạy compensation ngược lại các bước trước (LIFO). Compensation được ghi log đầy đủ để audit.
+### Zombie Transaction & Recovery Job
+Zombie transaction: transaction ở trạng thái trung gian (AUTHORIZED, CAPTURE_PENDING) quá TTL mà không chuyển tiếp — thường do service crash giữa chừng, network partition, hoặc downstream timeout không có callback.
+**Recovery Job** chạy 5 phút/lần:
+1. Query transaction {{WHERE status IN ('AUTHORIZED','CAPTURE_PENDING') AND updated_at < now() - TTL}}
+2. Với mỗi transaction: gọi downstream kiểm tra trạng thái thực (idempotent call)
+3. Nếu downstream đã success → cập nhật SETTLED, chạy tiếp
+4. Nếu downstream failed/không tồn tại → chạy compensation (void/release hold), cập nhật EXPIRED/REVERSED
+5. Nếu downstream không phản hồi → đánh dấu MANUAL_INVESTIGATION, alert on-call
+### Reconciliation Pending State Giữa Microservices
+Định kỳ (15 phút), job so khớp pending state giữa các service:
+- PaymentSvc: transaction status
+- LedgerSvc: ledger entries có {{reference_id}} = transaction_id
+- CoreBank: core transaction status
+Mismatch (ví dụ PaymentSvc=SETTLED nhưng LedgerSvc chưa có entry) → tạo discrepancy record, alert, auto-repair nếu pattern known (retry ledger write), else escalate.
+### Ví dụ đời thực
+Một ngân hàng số xử lý 500k nạp tiền/ngày. Trước đây không có state machine rõ, zombie transaction ~200/ngày, khách khiếu nại "nạp tiền mất tiền". Thiết kế lại: state machine rõ ràng, compensation LIFO, recovery job 5 phút, reconciliation 15 phút. Kết quả: zombie transaction giảm xuống <5/ngày (chỉ do external dependency down), MTTD inconsistency từ 2h xuống 10 phút, 0 case mất tiền khách.
+### Lỗi hay gặp
+- State machine thiếu trạng thái (không có CAPTURE_PENDING, gộp AUTHORIZED/SETTLED) → không biết đang ở đâu để compensate.
+- Compensation không idempotent → chạy lại compensation tạo reversal trùng.
+- TTL quá ngắn → transaction hợp lệ bị expire oan; quá dài → tiền hold lâu, khách khiếu nại.
+- Recovery job không gọi downstream kiểm tra trạng thái thực → compensate oan transaction đã success.
+- Không có reconciliation pending state giữa services → inconsistency phát hiện muộn.
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế pending transaction như một saga có state machine rõ: INIT → AUTHORIZED (hold) → CAPTURE_PENDING → SETTLED/EXPIRED/REVERSED/FAILED. Mỗi bước có compensation LIFO (void auth, reversal entry). Zombie transaction được xử lý bởi recovery job chạy 5 phút: quét IN_PROGRESS quá TTL, gọi downstream kiểm tra trạng thái thực, auto-resolve hoặc compensate. Reconciliation pending state 15 phút giữa Payment/Ledger/Core phát hiện mismatch sớm. Thực tế: một ngân hàng giảm zombie từ 200 xuống <5/ngày, 0 mất tiền khách."
+> Senior tip: Ba chốt: (1) **State machine có compensation cho MỖI chuyển trạng thái** — không chỉ happy path. (2) **Recovery job phải gọi downstream kiểm tra trạng thái thực** — không tự đoán. (3) **Reconciliation pending state cross-service** — inconsistency giữa service là lỗi ngầm nguy hiểm nhất. Hỏi interviewer: "Hệ thống anh có reconciliation pending state giữa service không?"
+> Cụm từ: Saga là chuỗi transaction cục bộ có compensation. Zombie transaction là giao dịch treo ở trạng thái trung gian do crash. Compensation là rollback nghiệp vụ (không phải DB rollback). LIFO = Last In First Out.
+`,
+  follow: [
+    'Khi compensation fail (ví dụ void auth fail do card network down), recovery job xử lý thế nào?',
+    'State machine có bao nhiêu trạng thái là đủ? Khi nào cần thêm MANUAL_INVESTIGATION?',
+    'Reconciliation pending state giữa 3 service (Payment/Ledger/Core) so khớp field nào làm khóa?'
+  ],
+  tags: ['core', 'saga', 'state machine', 'compensation', 'zombie transaction', 'recovery', 'reconciliation', 'pending']
+},
+{
+  id: 'banking-118',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Hệ thống hạn mức đa cấp (hierarchical limits): per-transaction, daily, monthly, velocity, per-beneficiary; thiết kế atomic check-and-reserve nhiều bộ đếm cùng lúc, và shared limits cho tài khoản liên kết.',
+  a: `**Tóm tắt:** Hạn mức không chỉ "ngày 500 triệu". Cần **hierarchical limits**: per-transaction (1 giao dịch ≤ 50tr), daily (≤500tr), monthly (≤5 tỷ), velocity (≤10 giao dịch/5 phút), per-beneficiary (≤100tr/ngày/1 beneficiary), và **shared limits** (tài khoản chính + phụ dùng chung một pool). Thiết kế phải **atomic check-and-reserve nhiều bộ đếm trong một transaction**, dùng **token bucket** cho velocity, và **distributed lock** cho shared limits.
+### Các loại hạn mức (Limit Types)
+| Loại | Key | Ví dụ | Mục đích |
+|---|---|---|---|
+| Per-transaction | (customer_id) | ≤ 50 triệu/lần | Chặn giao dịch lớn bất thường |
+| Daily | (customer_id, business_date) | ≤ 500 triệu/ngày | Kiểm soát dòng tiền ngày |
+| Monthly | (customer_id, year_month) | ≤ 5 tỷ/tháng | Tuân thủ AML/CTF |
+| Velocity | (customer_id, window=5min) | ≤ 10 giao dịch/5 phút | Phát hiện bot/fraud |
+| Per-beneficiary | (customer_id, beneficiary_id, business_date) | ≤ 100 triệu/ngày/người nhận | Giảm rủi ro mule account |
+| Shared pool | (pool_id, business_date) | Tài khoản chính + 3 phụ dùng chung 500tr/ngày | Quản lý gia đình/doanh nghiệp |
+### Atomic Check-and-Reserve Nhiều Bộ Đếm
+Không thể check từng bộ đếm riêng lẻ (race condition giữa các check). Phải **atomic trong một DB transaction**:
+~~~sql
+-- Cập nhật tất cả bộ đếm liên quan trong 1 transaction
+BEGIN;
+UPDATE daily_limits   SET used = used + :amt WHERE customer_id=:cid AND biz_date=:bd AND used + :amt <= limit;
+UPDATE monthly_limits SET used = used + :amt WHERE customer_id=:cid AND year_month=:ym AND used + :amt <= limit;
+UPDATE velocity       SET count = count + 1   WHERE customer_id=:cid AND window_start=:ws AND count + 1 <= limit;
+UPDATE beneficiary    SET used = used + :amt WHERE customer_id=:cid AND ben_id=:bid AND biz_date=:bd AND used + :amt <= limit;
+-- Kiểm tra ROW_COUNT() của MỖI câu: nếu có câu nào = 0 -> ROLLBACK, throw LimitExceeded
+COMMIT;
+~~~
+Trong code: dùng {{SELECT ... FOR UPDATE}} lock các row limit liên quan theo thứ tự {{customer_id}} → {{limit_type}} cố định để tránh deadlock.
+### Velocity Limit với Token Bucket (Redis)
+Velocity (số giao dịch/time window) cần throughput cao → dùng Redis token bucket:
+~~~lua
+-- KEYS[1] = velocity:{customer_id}:{window_id}, ARGV[1] = capacity, ARGV[2] = refill_rate_per_sec
+local current = tonumber(redis.call('GET', KEYS[1]) or ARGV[1])
+if current > 0 then
+  redis.call('DECR', KEYS[1])
+  redis.call('EXPIRE', KEYS[1], 300) -- 5 min window
+  return 1 -- allowed
+else
+  return 0 -- rate limited
+end
+~~~
+Refill bằng background job hoặc Lua script tính toán dựa trên {{last_refill_timestamp}}.
+### Shared Limits (Limit Pool)
+Tài khoản chính + phụ dùng chung một pool daily limit 500tr. Mỗi lần trừ, phải lock **pool row** trước, rồi mới trừ các individual limit:
+~~~sql
+BEGIN;
+SELECT * FROM limit_pools WHERE pool_id = :pid FOR UPDATE; -- lock pool
+UPDATE limit_pools SET used = used + :amt WHERE pool_id = :pid AND used + :amt <= limit;
+-- Sau đó update individual limits (daily, monthly...) như bình thường
+COMMIT;
+~~~
+Pool có thể cấu hình: {{allocation_strategy}} = FIRST_COME_FIRST_SERVED | PRIORITY_BASED | EQUAL_SHARE.
+### Idempotency & Reservation Release
+Mỗi giao dịch có {{idempotency_key}}. Reservation chỉ giữ trong TTL (ví dụ 10 phút). Nếu giao dịch không complete trong TTL → **reservation release job** chạy 1 phút/lần: tìm reservation {{created_at < now() - TTL AND status = RESERVED}}, release (trừ {{used_amount}}), cập nhật status = EXPIRED.
+### Ví dụ đời thực
+Một ngân hàng số có 1 triệu khách, 10 triệu giao dịch/ngày. Hệ thống cũ chỉ check daily limit, bị fraud bot 50k giao dịch/giây từ 1 tài khoản. Thiết kế lại: hierarchical limits + velocity token bucket + shared pool cho tài khoản doanh nghiệp. Atomic check-and-reserve trong DB transaction cho daily/monthly/beneficiary, velocity dùng Redis. Kết quả: bot bị chặn ở velocity limit (10/5phút), shared pool ngăn tài khoản phụ vượt pool, throughput 50k TPS, 0 race condition.
+### Lỗi hay gặp
+- Check limit lần lượt (check daily → check monthly → check velocity) → race condition vượt limit.
+- Velocity dùng DB counter → bottleneck, lock contention cao.
+- Shared pool không lock pool row trước → 2 tài khoản phụ cùng trừ pool vượt limit.
+- Reservation không có TTL + release job → limit bị "kẹt" bởi transaction timeout.
+- Per-beneficiary limit thiếu → mule account rút sạch hạn mức ngày.
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế hierarchical limits: per-transaction, daily, monthly, velocity (token bucket Redis), per-beneficiary, shared pool. Atomic check-and-reserve: lock tất cả limit row liên quan theo thứ tự cố định (customer_id → limit_type) trong 1 DB transaction, mọi counter hoặc pass hoặc rollback toàn bộ. Velocity dùng Redis token bucket cho throughput cao. Shared pool lock pool row trước rồi mới trừ individual. Reservation có TTL 10 phút + release job. Thực tế: một ngân hàng chặn bot 50k TPS ở velocity limit, shared pool ngăn tài khoản phụ vượt pool, 0 race condition."
+> Senior tip: Ba chốt: (1) **Atomic multi-counter** — lock thứ tự cố định, tất cả pass hoặc rollback. (2) **Velocity tách Redis** — không dùng DB cho high-frequency counter. (3) **Shared pool lock trước** — pool là bottleneck, lock pool row trước khi trừ individual. Hỏi interviewer: "Hệ thống anh có velocity limit không? Nếu có thì dùng Redis hay DB?"
+> Cụm từ: Token bucket là thuật toán rate limiting: bucket chứa token, mỗi request lấy 1 token, token refill theo tỷ lệ cố định. Velocity limit là giới hạn số giao dịch trong cửa sổ thời gian ngắn. Shared limit pool là pool hạn mức chung cho nhiều tài khoản liên kết.
+`,
+  follow: [
+    'Khi velocity limit chặn request hợp pháp (false positive), bạn tune capacity/refill rate thế nào?',
+    'Shared pool với allocation_strategy = PRIORITY_BASED: priority được xác định như thế nào?',
+    'Atomic check-and-reserve trong DB transaction có deadlock risk không khi 1000 tài khoản cùng truy cập limit pool?'
+  ],
+  tags: ['core', 'limits', 'hierarchical', 'velocity', 'token bucket', 'shared pool', 'atomic', 'rate limiting', 'fraud']
+},
+{
+  id: 'banking-119',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Sổ cái phân mảnh (sharded ledger) cho quy mô lớn: chiến lược sharding, cross-shard transaction với saga/2PC alternative, ledger reconciliation với Merkle tree, và immutable ledger design.',
+  a: `**Tóm tắt:** Khi ledger đạt hàng trăm triệu entry/ngày, single-node ledger trở thành bottleneck. Giải pháp: **sharded ledger** — chia ledger theo {{account_id}} (hash sharding) hoặc {{business_date}} (range sharding). Cross-shard transaction (chuyển tiền giữa 2 shard) dùng **saga pattern** thay vì 2PC. **Ledger reconciliation** hàng ngày dùng **Merkle tree** để so khớp sub-ledger vs GL trong O(log N). **Immutable ledger** thiết kế append-only với cryptographic chaining (hash chain) để phát hiện tampering.
+### Chiến lược Sharding
+| Chiến lược | Shard Key | Ưu điểm | Nhược điểm |
+|---|---|---|---|
+| Hash by account_id | {{hash(account_id) % N}} | Phân bố đều, cross-shard transaction ít nếu account liên quan cùng shard | Cần rebalance khi scale out |
+| Range by business_date | {{business_date}} partition | Dễ archive/drop partition cũ, query theo ngày nhanh | Ghi tập trung vào partition "hôm nay" (hot partition) |
+| Composite | {{(business_date, hash(account_id))}} | Cân bằng ghi, query theo ngày + account đều tốt | Phức tạp hơn |
+**Khuyến nghị**: Composite sharding — partition theo {{business_date}} (hàng ngày), trong mỗi partition hash theo {{account_id}}. Ghi hôm nay chỉ vào partition hôm nay, nhưng phân bố đều nhờ hash.
+### Cross-Shard Transaction: Saga thay 2PC
+2PC (two-phase commit) không phù hợp: blocking, coordinator failure = blocked transaction, không scale. Dùng **Saga với compensation**:
+~~~seq
+title: Cross-shard transfer A(shard 1) -> B(shard 2)
+actors: Client | Orchestrator | Shard1 Ledger | Shard2 Ledger
+Client -> Orchestrator: transfer 100k A->B (idem=K1)
+Orchestrator -> Shard1: debit A 100k (idem=K1, saga_step=1)
+Shard1 --> Orchestrator: debit_ok, reserve_entry=RE1
+Orchestrator -> Shard2: credit B 100k (idem=K1, saga_step=2)
+Shard2 --> Orchestrator: credit_ok, reserve_entry=RE2
+Orchestrator -> Shard1: confirm RE1
+Shard1 --> Orchestrator: confirmed
+Orchestrator -> Shard2: confirm RE2
+Shard2 --> Orchestrator: confirmed
+Orchestrator --> Client: success
+note Orchestrator..Shard1: neu Shard2 fail -> compensation: void RE1 (release debit)
+note Orchestrator..Shard2: neu Shard1 confirm fail -> compensation: void RE2 (release credit)
+~~~
+Mỗi shard ghi **reservation entry** (pending) trước, chỉ confirm sau khi shard kia OK. Compensation = void reservation (append reversal entry).
+### Ledger Reconciliation với Merkle Tree
+Đối soát sub-ledger (shard) vs General Ledger hàng ngày. Thay vì so từng entry (O(N)), dùng **Merkle tree**:
+1. Mỗi shard build Merkle tree từ các entry trong ngày: leaf = {{hash(entry_id || account_id || amount || direction || timestamp)}}, parent = {{hash(left || right)}}, root = {{merkle_root}}.
+2. GL cũng build Merkle tree từ aggregated entries theo shard.
+3. So khớp {{merkle_root}} của shard với GL. Khác nhau → binary search xuống leaf tìm entry lệch (O(log N)).
+4. Chỉ entry lệch mới được pull để điều tra.
+### Immutable Ledger Design (Append-only + Hash Chain)
+Mỗi entry lưu {{prev_hash}} (hash của entry trước đó trong cùng shard/account):
+~~~sql
+CREATE TABLE ledger_entries (
+  entry_id        BIGSERIAL PRIMARY KEY,
+  shard_id        INT NOT NULL,
+  account_id      BIGINT NOT NULL,
+  txn_id          UUID NOT NULL,
+  direction       VARCHAR(6) NOT NULL, -- DEBIT/CREDIT
+  amount          NUMERIC(20,2) NOT NULL,
+  prev_hash       CHAR(64) NOT NULL,   -- SHA-256 hex
+  entry_hash      CHAR(64) NOT NULL,   -- SHA-256(entry_id||account_id||amount||direction||prev_hash||timestamp)
+  created_at      TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX idx_ledger_account ON ledger_entries (shard_id, account_id, entry_id);
+~~~
+- {{entry_hash}} = SHA256(entry_id || account_id || amount || direction || prev_hash || created_at)
+- {{prev_hash}} = {{entry_hash}} của entry trước (cùng shard, cùng account) → tạo **hash chain** bất biến.
+- Verify integrity: đọc từ entry cũ nhất, tính hash chain, so với stored {{entry_hash}}. Mismatch = tampering.
+- Archive: partition cũ được sign bằng private key, lưu root hash + signature vào WORM storage.
+### Ví dụ đời thực
+Một ngân hàng số 500 triệu entry/ngày. Single-node ledger: ghi 50ms/entry, throughput 20 TPS. Sharded ledger 64 shards (composite): ghi 2ms/entry, throughput 500 TPS/shard = 32k TPS tổng. Cross-shard transfer 15% giao dịch: saga pattern, 99.9% success, compensation <1%. Merkle reconciliation: so khớp 500M entry trong 3 phút (vs 6h full scan). Hash chain phát hiện 1 case tampering nội bộ (dev sửa amount trực tiếp DB) trong audit.
+### Lỗi hay gặp
+- Sharding chỉ theo account_id → rebalance khó, hot spot khi một account "nóng".
+- Cross-shard dùng 2PC → coordinator crash block hàng nghìn transaction.
+- Không có Merkle reconciliation → full scan O(N) mất hàng giờ, không chạy hàng ngày.
+- Hash chain thiếu {{prev_hash}} → không phát hiện được insert/delete ở giữa chain.
+- Saga compensation không idempotent → chạy lại compensation tạo reversal trùng.
+### Trả lời mẫu khi phỏng vấn
+"Tôi sharding ledger composite: partition theo business_date, trong partition hash theo account_id. Cross-shard transaction dùng saga: reservation entry → confirm LIFO → compensation void reservation. Reconciliation hàng ngày dùng Merkle tree: so root hash, binary search tìm entry lệch O(log N) thay vì full scan. Immutable ledger: append-only, hash chain (prev_hash → entry_hash), verify integrity bằng cách replay chain. Thực tế: 500M entry/ngày, 64 shards, throughput 32k TPS, reconciliation 3 phút, phát hiện 1 tampering case."
+> Senior tip: Ba chốt: (1) **Composite sharding** — partition date + hash account, tránh hot partition và rebalance đau. (2) **Saga thay 2PC** — reservation + confirm + compensation void, không blocking. (3) **Merkle tree reconciliation** — O(log N) tìm entry lệch, chạy hàng ngày. (4) **Hash chain** — prev_hash + entry_hash, tamper-evident. Hỏi interviewer: "Hệ thống anh sharding ledger như nào? Cross-shard dùng 2PC hay saga?"
+> Cụm từ: Sharding là chia dữ liệu theo key. Merkle tree là cây hash để verify integrity O(log N). Hash chain là chuỗi hash liên kết (prev_hash → entry_hash). Saga là chuỗi local transaction có compensation. Immutable ledger là sổ chỉ append, không sửa/xóa.
+`,
+  follow: [
+    'Khi rebalance shard (scale out 64→128 shard), bạn migrate data thế nào không downtime?',
+    'Saga cross-shard: nếu Shard1 confirm OK nhưng Shard2 confirm timeout, compensation chạy như thế nào?',
+    'Merkle tree rebuild hàng ngày tốn resource thế nào? Có cách incremental không?'
+  ],
+  tags: ['ledger', 'sharding', 'cross-shard', 'saga', 'merkle tree', 'immutable', 'hash chain', 'reconciliation', 'scale']
+},
 );
