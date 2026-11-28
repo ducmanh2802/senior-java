@@ -20116,6 +20116,146 @@ Tôi không áp RED cho mọi thứ, vì consumer và batch không có request. 
       'Inhibition và grouping trong Alertmanager giúp giảm mệt mỏi thế nào, cấu hình ra sao?'
     ],
     tags: ['Observability', 'Kafka', 'Golden signals', 'SLO', 'Alerting', 'Batch']
-  }
+  },
+{
+  id: 'devops-225',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Khi rollout service Java trên Kubernetes, vì sao readinessProbe nên kiểm tra "sẵn sàng nhận traffic" chứ không phải "còn sống", và preStop hook nên sleep bao lâu để tránh request bị cắt giữa chừng?',
+  a: `**Tóm tắt:** readinessProbe trả lời "có thể nhận traffic chưa", livenessProbe trả lời "có cần restart không", startupProbe trả lời "đã khởi động xong chưa". preStop hook sleep vài giây để kube-proxy/ingress gỡ Pod khỏi endpoint trước khi SIGTERM tới app, giúp graceful shutdown không mất request.
+
+### Ba probe khác nhau về mục đích và hậu quả
+- readinessProbe: false → Pod bị gỡ khỏi Service endpoints (không nhận traffic mới), nhưng Pod vẫn chạy. Dùng để đánh dấu "đang warm-up/warm-cache, chưa sẵn sàng".
+- livenessProbe: false → kubelet kill container và restart. Chỉ nên true khi app deadlock/hung thực sự; kiểm tra DB trong liveness sẽ restart khi DB chậm → cascade failure.
+- startupProbe: cho phép thời gian khởi động dài; trong khi nó chưa pass, liveness/readiness bị tắt. Dùng cho app khởi động 90s.
+
+### Vì sao readiness không được kiểm tra DB
+Nếu readiness phụ thuộc DB và DB chậm, toàn bộ Pod bị gỡ khỏi endpoints → mất capacity → traffic dồn vào Pod còn lại → quá tải → outage. Readiness nên kiểm tra "app đã warm-up và có thể xử lý request trong bộ nhớ", còn dependency ngoài (DB) kiểm qua circuit breaker/timeout ở request level.
+
+### Graceful shutdown và preStop
+Kubernetes gửi SIGTERM, chờ terminationGracePeriodSeconds (default 30s) rồi SIGKILL. Nhưng kube-proxy cập nhật iptables/endpoint bất đồng bộ, có thể mất 1-5s. Nếu app đóng ngay khi nhận SIGTERM, request đang bay bị cắt.
+preStop hook (exec sleep 5) chạy trước SIGTERM, giữ Pod "Terminating" nhưng vẫn trong endpoints một lúc → LB drain traffic → sau đó SIGTERM → app xử lý xong request đang chạy → exit 0.
+
+### Bảng trade-off
+| Cấu hình | Lợi | Rủi |
+|---|---|---|
+| readiness check DB | phát hiện dependency down sớm | mất capacity cascade |
+| readiness check in-memory only | giữ capacity | có thể forward request tới app không query được DB (circuit breaker xử lý) |
+| preStop sleep 5s | drain an toàn | tăng thời gian rollout |
+| terminationGracePeriodSeconds 30s | đủ thời gian | Pod terminating lâu nếu app không exit |
+
+### Ví dụ đời thực
+Triệu chứng: deploy mới, 2-3% request 502 trong 10s đầu mỗi rollout; log không có exception.
+Điều tra: SIGTERM tới app trước khi kube-proxy gỡ Pod khỏi endpoints; request mới vẫn được route vào Pod đang tắt.
+Xử lý: readinessProbe HTTP /actuator/health/readiness chỉ check in-memory; livenessProbe /actuator/health/liveness; startupProbe cho 90s; preStop: exec sleep 5; server.shutdown=graceful; spring.lifecycle.timeout-per-shutdown-phase=20s.
+Kết quả đo được: 502 giảm về 0; thời gian rollout tăng 5s; PDB giữ minAvailable.
+
+### Trả lời mẫu khi phỏng vấn
+Readiness và liveness trả lời câu hỏi khác nhau: readiness là "có nhận traffic được không", liveness là "có cần restart không". Readiness check DB là anti-pattern vì dependency chậm sẽ gỡ toàn bộ Pod khỏi endpoints, gây cascade failure; readiness nên check in-memory warm-up, dependency ngoài xử lý bằng circuit breaker và timeout ở request level. preStop hook sleep 5 giây để kube-proxy/ingress drain traffic trước khi SIGTERM tới app, vì endpoint update bất đồng bộ mất 1-5s. Kết hợp server.shutdown=graceful và timeout-per-shutdown-phase 20s để app xử lý xong request đang chạy. startupProbe cho app khởi động dài, trong thời gian đó liveness/readiness tắt để không restart oan. Kết quả: rollout zero-downtime, 502 về 0.
+
+> Senior tip: probe phải trả lời đúng câu hỏi của nó. Readiness = capacity, liveness = deadlock, startup = warm-up. Sai một câu hỏi là outage.`,
+  follow: [
+    'Liveness probe kiểm tra DB và restart liên tục khi DB chậm: bạn sửa thế nào?',
+    'preStop sleep bao lâu là đủ, và làm sao đo được thời gian drain?',
+    'startupProbe và initialDelaySeconds khác nhau thế nào?'
+  ],
+  tags: ['Kubernetes', 'Probe', 'Graceful shutdown', 'Rollout', 'Senior']
+},
+{
+  id: 'devops-226',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Bạn triển khai canary tự động cho payment API: 5% → 25% → 50% → 100%, theo dõi SLO và tự rollback. Thiết kế metric nào, ngưỡng nào, và cơ chế rollback ra sao để không rollback oan?',
+  a: `**Tóm tắt:** canary tự động cần metric theo từng version (success rate, latency p99, error rate), so sánh với baseline stable theo relative threshold (không absolute), rollback khi vi phạm trong cửa sổ thời gian có ý nghĩa thống kê, và promotion chỉ khi đạt confidence.
+
+### Metric và phân tách version
+- Dùng label version/canary trên metric (Micrometer tags) để tách traffic canary vs stable.
+- SLI: success rate (2xx/total), latency p99, error rate 5xx.
+- So sánh relative: canary error rate > stable * 1.5 hoặc latency p99 > stable * 1.2 trong 5 phút liên tục.
+
+### Ngưỡng và cửa sổ thời gian
+- Không rollback theo spike đơn lẻ (1 phút); dùng cửa sổ 5-10 phút và min request count (≥ 100 request) để tránh noise.
+- Fast-fail: error rate > 5% trong 2 phút → rollback ngay.
+- Slow-check: success rate < 99% trong 10 phút → rollback.
+- Promotion: canary đạt ≥ 99.5% success và latency p99 ≤ stable*1.1 trong 10 phút → promote.
+
+### Cơ chế rollback
+- Argo Rollouts analysis template với successCondition và failureLimit.
+- failureLimit 3: 3 lần liên tiếp vi phạm → abort → tự động rollback về stable.
+- Rollback = set weight về 0 cho canary, stable về 100%; image cũ vẫn chạy.
+- Sau rollback, giữ canary pod để debug (không xóa ngay), alert on-call.
+
+### Bảng trade-off
+| Chiến lược | Lợi | Rủi |
+|---|---|---|
+| Absolute threshold | đơn giản | traffic thấp → noise |
+| Relative vs baseline | thích ứng traffic | cần stable ổn định |
+| Fast-fail 2 phút | dừng sớm | có thể rollback oan do spike |
+| Slow-check 10 phút | chắc chắn | rollback chậm |
+
+### Ví dụ đời thực
+Triệu chứng: canary 5% lỗi tăng nhưng traffic thấp, alert liên tục rollback oan.
+Điều tra: threshold absolute 1% error rate, canary chỉ 50 request → 1 lỗi = 2% → rollback.
+Xử lý: chuyển sang relative threshold vs stable; min request count 200; fast-fail chỉ khi error rate > 5% trong 2 phút; slow-check 10 phút; failureLimit 3.
+Kết quả đo được: rollback oan giảm từ 40% xuống 5%; rollback thật vẫn < 3 phút; promotion tự động 80% rollout.
+
+### Trả lời mẫu khi phỏng vấn
+Canary tự động cần metric theo version, so sánh relative với baseline stable, không dùng absolute threshold vì traffic thấp gây noise. Dùng success rate, latency p99, error rate với label version. Fast-fail khi error rate > 5% trong 2 phút; slow-check khi success rate < 99% trong 10 phút với min 200 request. Promotion khi canary đạt ≥ 99.5% success và latency p99 ≤ stable*1.1 trong 10 phút. Argo Rollouts analysis template với failureLimit 3 tự rollback về stable, giữ canary pod để debug. Kết quả: rollback oan giảm từ 40% xuống 5%, rollback thật < 3 phút.
+
+> Senior tip: canary không phải "chạy 5% rồi nhìn dashboard", mà là statistical hypothesis test giữa hai version. Cần min sample size và relative comparison.`,
+  follow: [
+    'Canary traffic quá thấp để có ý nghĩa thống kê: bạn xử lý thế nào?',
+    'Rollback tự động nhưng DB migration đã chạy: làm sao?',
+    'Promotion criteria nên bao gồm metric business (conversion) không?'
+  ],
+  tags: ['Canary', 'Argo Rollouts', 'SLO', 'Rollback', 'Lead']
+},
+{
+  id: 'devops-227',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Bạn quản lý cấu hình cho 4 môi trường (dev, staging, prod) trên Kubernetes mà không lộ secret. Thiết kế ConfigMap, Secret, External Secrets Operator và Spring profiles thế nào?',
+  a: `**Tóm tắt:** ConfigMap chứa config không nhạy cảm (URL, timeout), Secret chứa giá trị nhạy cảm nhưng base64 không phải mã hóa. Dùng External Secrets Operator kéo secret từ Vault/AWS Secrets Manager vào K8s Secret tự động. Spring profiles active theo env var, config import từ ConfigMap/Secret.
+
+### Phân tầng cấu hình
+- ConfigMap: non-sensitive (server.port, logging level, feature flags, endpoint URLs).
+- Secret: sensitive (DB password, API key) — base64, không mã hóa, không commit vào Git.
+- External Secrets Operator (ESO): sync từ Vault/AWS Secrets Manager → K8s Secret, rotate tự động.
+- Spring: @ConfigurationProperties, profile-specific application-{profile}.yml, config import từ env/file.
+
+### Vì sao không commit Secret vào Git
+Git history giữ mãi; base64 decode trivial. Dùng Sealed Secrets hoặc ESO để Git chỉ chứa reference (ExternalSecret CRD) không chứa giá trị.
+
+### Flow nhiều môi trường
+1. Git chứa: Helm values per env (non-sensitive), ExternalSecret CRD (reference đến Vault path).
+2. Argo CD sync → ESO controller đọc Vault → tạo K8s Secret trong namespace.
+3. Pod mount Secret as env/file; Spring đọc qua @Value/@ConfigurationProperties.
+4. Rotate: Vault rotation → ESO sync (refreshInterval 1h) → pod restart hoặc spring-cloud-kubernetes reload.
+
+### Bảng trade-off
+| Phương pháp | Lợi | Rủi |
+|---|---|---|
+| Secret trong Git (base64) | đơn giản | lộ secret, không rotate |
+| Sealed Secrets | GitOps-friendly | key quản lý phức tạp |
+| ESO + Vault | rotate, audit, central | thêm infra |
+| Spring Cloud Config | dynamic | single point, bootstrap complexity |
+
+### Ví dụ đời thực
+Triệu chứng: dev commit password vào Git; sau 3 tháng phát hiện; rotate phải redeploy 30 service thủ công.
+Điều tra: Secret YAML trong repo; base64 decode ra password; không có audit ai đọc.
+Xử lý: migrate sang ESO + Vault; Git chỉ chứa ExternalSecret CRD với path vault/data/payment/prod; refreshInterval 1h; pod annotation để restart on secret change; Spring profile active qua SPRING_PROFILES_ACTIVE env.
+Kết quả đo được: rotate secret < 5 phút không redeploy; audit log đầy đủ; không còn secret trong Git.
+
+### Trả lời mẫu khi phỏng vấn
+ConfigMap cho config không nhạy cảm, Secret cho giá trị nhạy cảm nhưng base64 không mã hóa nên không commit vào Git. Dùng External Secrets Operator sync từ Vault hoặc AWS Secrets Manager vào K8s Secret, rotate tự động theo refreshInterval. Spring profiles active qua env var SPRING_PROFILES_ACTIVE, config import từ ConfigMap/Secret mount. Git chỉ chứa ExternalSecret CRD reference, không chứa giá trị. Rotate secret < 5 phút không redeploy. Audit log đầy đủ. Kết quả: không còn secret trong Git, rotate tự động.
+
+> Senior tip: secret management là bài toán lifecycle (rotate, audit, revoke), không phải storage. Chọn tool theo khả năng rotate và audit, không theo convenience.`,
+  follow: [
+    'Secret rotation zero-downtime: app đang chạy với secret cũ, làm sao chuyển sang mới?',
+    'Sealed Secrets vs External Secrets Operator: khi nào chọn cái nào?',
+    'Spring Cloud Kubernetes reload config khi ConfigMap thay đổi mà không restart Pod?'
+  ],
+  tags: ['Kubernetes', 'ConfigMap', 'Secret', 'External Secrets', 'Vault', 'Senior']
+}
 );
 
