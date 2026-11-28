@@ -12013,5 +12013,397 @@ Line 48: removed call to Math::round              SURVIVED
     'Khi nào bạn chấp nhận mutation score thấp hơn threshold cho một module nhất định?'
   ],
   tags: ['PIT', 'mutation-testing', 'mutation-score', 'survived-mutant', 'equivalent-mutant', 'lead']
+},
+{
+  id: 'testing-092',
+  topic: 'testing',
+  level: 'senior',
+  q: 'Testcontainers Kafka trong CI: bạn quản lý broker KRaft mode (startup time, leader election), resource limits (CPU/RAM), network isolation, và integration với Schema Registry như thế nào? Khi nào chọn EmbeddedKafka thay vì Testcontainers, và trade-off là gì?',
+  a: `**Tóm tắt:** Kafka KRaft mode trong Testcontainers khởi động chậm hơn PostgreSQL (10–20 giây vs 5–10 giây) vì phải bầu controller election. CI nhanh cần: **singleton broker dùng chung toàn bộ suite**, **topic và consumer group id duy nhất mỗi test (UUID)**, **chờ broker sẵn sàng bằng waitingFor log "broker started"** thay vì sleep, **resource limits** (CPU/RAM) để tránh OOM trên runner nhỏ, và **Schema Registry container riêng** chờ HTTP 200. EmbeddedKafka chỉ phù hợp test đơn vị nhanh, không tái hiện được KRaft election, rebalance, hay partition leadership.
+
+### Kafka KRaft trong Testcontainers — khác biệt với ZooKeeper cũ
+ - KRaft (Kafka 3.3+) không cần ZooKeeper, broker tự quản lý metadata ⇒ container nhẹ hơn nhưng **khởi động lâu hơn** vì qua giai đoạn controller election.
+ - {{KafkaContainer}} của Testcontainers mặc định dùng image Confluent {{cp-kafka}} với KRaft; config qua env {{KAFKA_PROCESS_ROLES=broker,controller}}.
+ - Broker KRaft **không sẵn sàng ngay khi cổng 9092 mở** — phải chờ log {{Kafka version}} hoặc {{broker started}} mới an toàn.
+ 
+### Cấu hình singleton broker + isolation từng test
+ ~~~java
+ @Testcontainers
+ class OrderKafkaIntegrationTest {
+     @Container
+     static KafkaContainer kafka =
+         new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.6.0"))
+             .withReuse(false)                          // CI: môi trường sạch
+             .withStartupTimeout(Duration.ofMinutes(3))
+             .waitingFor(Wait.forLogMessage(".*broker started.*\\n", 1)) // chờ broker thật sự ready
+             .withCreateContainerCmdModifier(cmd -> cmd
+                 .withHostConfig(new HostConfig()
+                     .withCpuCount(1)                   // giới hạn CPU
+                     .withMemory(512 * 1024 * 1024L));  // giới hạn RAM 512MB
+ 
+     @Container
+     static GenericContainer<?> schemaRegistry =
+         new GenericContainer<>("confluentinc/cp-schema-registry:7.6.0")
+             .withExposedPorts(8081)
+             .withEnv("SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS", "PLAINTEXT://kafka:9092")
+             .withEnv("SCHEMA_REGISTRY_HOST_NAME", "schema-registry")
+             .waitingFor(Wait.forHttp("/subjects").forStatusCode(200));
+ 
+     @DynamicPropertySource
+     static void props(DynamicPropertyRegistry registry) {
+         registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
+         registry.add("spring.kafka.properties.schema.registry.url",
+             () -> "http://" + schemaRegistry.getHost() + ":" + schemaRegistry.getFirstMappedPort());
+     }
+ 
+     @Test void producer_verify_schema() {
+         String topic = "order.created-" + UUID.randomUUID(); // topic duy nhất
+         // send Avro message, assert schema registry verified
+     }
+ 
+     @Test void consumer_deserialize_with_schema() {
+         String groupId = "test-" + UUID.randomUUID(); // group id duy nhất
+         // consume, deserialize, assert fields
+     }
+ }
+ ~~~
+ - {{waitingFor(Wait.forLogMessage(...))}} chờ broker KRaft sẵn sàng thật, tránh flaky do gửi message quá sớm.
+ - Topic và consumer group id **sinh UUID mỗi test** ⇒ offset không bị chia sẻ, test chạy song song không nhiễu.
+ - Schema Registry container riêng, {{waitingFor(Wait.forHttp(...))}} chờ REST endpoint 200.
+ - Resource limits (CPU/RAM) ngăn broker chiếm hết tài nguyên runner CI nhỏ.
+ 
+### CI: Testcontainers vs EmbeddedKafka
+ | Tiêu chí | Testcontainers Kafka (KRaft) | EmbeddedKafka (spring-kafka-test) |
+ |---|---|---|
+ | Môi trường | Docker container thật, KRaft mode | In-process, ZooKeeper + broker nhúng |
+ | Startup time | 10–20 giây (election) | 1–3 giây |
+ | Rebalance/Partition leadership | Thật, tái hiện production | Mô phỏng, không có election thật |
+ | Schema Registry integration | Container riêng, full features | Không có sẵn, phải tự dựng |
+ | Network isolation | Container network, port động | Localhost, port cố định |
+ | CI không có Docker | Không chạy được (cần DinD/Cloud) | Chạy được mọi nơi |
+ 
+### Khi nào chọn EmbeddedKafka
+ - Test đơn vị (unit test) cần khởi động nhanh, không cần KRaft election, rebalance, hay partition leadership thật.
+ - CI runner **không có Docker** và không thể dùng Testcontainers Cloud / DinD.
+ - Test logic serialize/deserialize Avro/Protobuf đơn giản, không phụ thuộc broker behavior.
+ 
+### Bẫy hay gặp
+ - **Gửi message ngay sau @BeforeEach** mà broker chưa election xong ⇒ {{LEADER_NOT_AVAILABLE}}. Dùng {{waitingFor}} log {{broker started}} hoặc {{KafkaAdmin}} check {{describeCluster()}}.
+ - **Consumer group id trùng** giữa các test chạy song song ⇒ rebalance liên tục, offset chia sẻ ⇒ message mất. Mỗi test {{group.id = "test-" + UUID.randomUUID()}}.
+ - **Topic trùng** ⇒ message test A bị consumer test B đọc. Mỗi test dùng topic duy nhất như {{order.created-<uuid duy nhất>}}.
+ - **Reuse bật trên CI** ⇒ topic, offset, schema version cũ còn sót ⇒ test pass giả. Luôn {{.withReuse(false)}} trên CI.
+ - **Schema Registry chưa sẵn sàng** khi producer gửi ⇒ serialize fail. Chờ HTTP {{/subjects}} trả 200.
+ 
+### Ví dụ đời thực
+ Hệ thống đặt hàng (Spring Boot 3.2, Kafka 3.6 KRaft, Schema Registry) có 120 test tích hợp. Triệu chứng: CI mất 14 phút, 30% test Kafka fail ngẫu nhiên ({{LEADER_NOT_AVAILABLE}}, {{UNKNOWN_TOPIC_OR_PARTITION}}). Điều tra: broker KRaft khởi động 18 giây, test gửi message sau 5 giây; consumer group id cứng {{order-group}} chia sẻ offset. Cách xử lý: (1) {{waitingFor}} chờ log {{broker started}}, (2) singleton broker static, (3) topic và group id UUID mỗi test, (4) Schema Registry container riêng chờ HTTP 200, (5) CI tắt reuse, local bật reuse. Kết quả: CI 5 phút 30 giây, fail ngẫu nhiên 0% trong 6 tuần, local từ 2 phút xuống 40 giây nhờ reuse.
+ 
+### Trả lời mẫu khi phỏng vấn
+ Testcontainers Kafka KRaft trong CI: broker khởi động 10–20 giây do election, tôi dùng singleton static dùng chung suite, chờ broker sẵn sàng bằng {{waitingFor}} log {{broker started}}, mỗi test topic và consumer group id UUID để isolation. Schema Registry container riêng chờ HTTP 200. Resource limits (CPU 1 core, RAM 512MB) ngăn broker OOM runner nhỏ. CI tắt reuse ({{.withReuse(false)}}) để môi trường sạch, local bật reuse cho nhanh. Runner có Docker dùng Testcontainers (code test nhất quán), không có Docker dùng service containers. EmbeddedKafka chỉ dùng cho unit test serialize logic, không test broker behavior. Ví dụ thực tế: 120 test Kafka, CI 14 phút fail 30%; sau fix waitingFor, UUID topic/group, resource limits, CI 5 phút 30 giây, 0% flaky.
+ 
+ > Senior tip: Kafka KRaft **không sẵn sàng khi cổng mở** — phải chờ log {{broker started}} hoặc {{describeCluster()}} thành công. Dòng {{waitingFor(Wait.forLogMessage(".*broker started.*\\n", 1))}} trong Testcontainers loại bỏ hầu hết flaky do gửi message quá sớm. EmbeddedKafka không tái hiện được KRaft election, nên không thay thế được Testcontainers cho integration test.`,
+  follow: [
+    'Bạn test multi-broker Kafka cluster trong Testcontainers như thế nào (replication factor, partition leadership)?',
+    'Với Schema Registry, bạn verify backward/forward compatibility trong test như thế nào?',
+    'Khi nào bạn chọn service containers thay vì Testcontainers cho Kafka trên GitHub Actions?'
+  ],
+  tags: ['Testcontainers', 'Kafka', 'KRaft', 'Schema-Registry', 'CI', 'integration-test', 'EmbeddedKafka']
+},
+{
+  id: 'testing-093',
+  topic: 'testing',
+  level: 'senior',
+  q: 'Slice test (@WebMvcTest, @DataJpaTest) kết hợp Testcontainers: @MockitoBean (Spring Boot 3.4+) hành vi reset như thế nào giữa các test? @AutoConfigureTestDatabase pitfalls khi dùng Testcontainers PostgreSQL. Transaction isolation và security filter chain testing bị slice test bỏ sót như thế nào?',
+  a: `**Tóm tắt:** Slice test chỉ nạp **một lát cắt** ApplicationContext nên nhanh (1–4 giây), nhưng **không nạp đủ cơ chế hạ tầng**. {{@MockitoBean}} (Spring Boot 3.4+, thay {{@MockBean}}) **tự reset sau mỗi test method** — test B không thấy stub của test A. {{@AutoConfigureTestDatabase(replace=Replace.NONE)}} bắt buộc khi dùng Testcontainers PostgreSQL, nếu không Spring Boot sẽ vẫn nhúng H2. Security filter chain (JWT, CORS), AOP aspect (@Transactional, @Retryable), @Async listener, và transaction propagation **chỉ hoạt động đúng trong full context**.
+ 
+### @MockitoBean reset — cái bẫy ít ai để ý
+ Mặc định {{@MockitoBean}} có {{reset = MockReset.AFTER}}: sau **mỗi** test method, mọi stub ({{when(...).thenReturn(...)}}) bị xoá. Test A cấu hình mock, test B không cấu hình lại sẽ nhận giá trị mặc định (null/false). Đây là nguồn "test chạy riêng xanh, chạy cả lớp đỏ".
+ ~~~java
+ @WebMvcTest(OrderController.class)
+ class OrderControllerTest {
+     @Autowired MockMvc mvc;
+     @MockitoBean OrderService service;   // reset = AFTER mặc định
+ 
+     @Test void a_returns_order() throws Exception {
+         given(service.find("OD-1")).willReturn(new Order("OD-1", PAID));
+         // ... assert 200
+     }
+     @Test void b_without_stub_gets_null() throws Exception {
+         // service vừa bị reset => find trả null, KHÔNG dùng lại stub của a
+         given(service.find("OD-2")).willReturn(null);   // phải tự cấu hình
+         // ... assert 404
+     }
+ }
+ ~~~
+ - Muốn giữ stub qua các test: đặt {{@MockitoBean(reset = MockReset.NONE)}} (hiếm dùng, dễ rò state).
+ - {{@MockBean}} (bản cũ) đã deprecated từ Boot 3.4; dùng {{@MockitoBean}} cho code mới.
+ 
+### @AutoConfigureTestDatabase pitfalls
+ - Mặc định {{@DataJpaTest}} có {{@AutoConfigureTestDatabase(replace=Replace.ANY)}} ⇒ Spring Boot **thay datasource cấu hình bằng H2 embedded** ngay cả khi bạn khai báo Testcontainers PostgreSQL.
+ - Phải thêm {{@AutoConfigureTestDatabase(replace=Replace.NONE)}} để bảo toàn DataSource từ Testcontainers.
+ - Nếu quên annotation này, test chạy trên H2 thay vì PostgreSQL thật ⇒ dialect khác, jsonb/constraint không được kiểm chứng.
+ 
+### Transaction isolation bị slice test bỏ sót
+ - {{@DataJpaTest}} bọc test trong transaction và rollback, nhưng **không có AOP proxy** của service thật.
+ - Code dùng {{@Transactional(propagation = REQUIRES_NEW)}} commit riêng, rollback của test không đụng tới ⇒ dữ liệu lọt ra ngoài.
+ - Slice test **không có aspect @Transactional** của service (service bị mock) ⇒ propagation, isolation level, rollbackFor không được kiểm chứng.
+ 
+### Security filter chain testing
+ - {{@WebMvcTest}} nạp Spring Security cơ bản, nhưng **filter tùy chỉnh (JWT authentication filter, CORS filter) có thể không được nạp** hoặc **không tương tác với bean thực tế**.
+ - Chỉ {{@SpringBootTest}} kiểm tra filter chain thật, mã 401/403, token parse đúng.
+ 
+### Bảng trade-off: slice test vs full context
+ | Tình huống | Slice test | Full context (@SpringBootTest) |
+ |---|---|---|
+ | Controller, validation, JSON mapping | ✅ @WebMvcTest + @MockitoBean | — |
+ | Repository, JPQL, constraint trên PG thật | ✅ @DataJpaTest + Testcontainers PG + Replace.NONE | — |
+ | JWT filter, CORS filter, security chain | — | ✅ |
+ | @Transactional, @Retryable, @Cacheable aspect | — | ✅ |
+ | @Async listener, scheduler, propagation | — | ✅ |
+ | Luồng khói end-to-end | 1–2 test | ✅ |
+ 
+### Ví dụ: @Transactional rollback chỉ bắt được ở full context
+ ~~~java
+ @Service
+ public class OrderService {
+     @Autowired OrderRepository repo;
+     @Autowired ApplicationEventPublisher publisher;
+ 
+     @Transactional
+     public Order place(OrderCommand cmd) {
+         var order = repo.save(cmd.toOrder());
+         publisher.publishEvent(new OrderPlacedEvent(order.getId()));
+         return order;
+     }
+ }
+ 
+ @Component
+ public class OrderListener {
+     @EventListener
+     @Async
+     public void handle(OrderPlacedEvent event) {
+         // xử lý ở thread khác, chỉ chạy trong full context có executor
+     }
+ }
+ 
+ @SpringBootTest
+ @AutoConfigureMockMvc
+ class OrderFullContextTest {
+     @Autowired OrderService service;
+     @Autowired OrderRepository repo;
+ 
+     @Test void place_invalid_rolls_back_and_no_event() {
+         assertThatThrownBy(() -> service.place(Command.of(null)))
+             .isInstanceOf(IllegalArgumentException.class);
+         assertThat(repo.count()).isZero();           // rollback
+         // verify listener không được gọi vì transaction rollback
+     }
+ }
+ ~~~
+ 
+### Bẫy hay gặp
+ - Dùng @WebMvcTest cho mọi thứ, khẳng định "bảo mật đã test": slice mock service, **không kiểm tra filter chain thật** ⇒ lỗi phân quyền lọt qua.
+ - Giả sử @Transactional rollback được test trong slice: service mock ⇒ aspect không áp ⇒ rollback không kiểm chứng ⇒ lỗi dữ liệu rác sau exception chỉ lộ production.
+ - Test @Async bằng slice, assert ngay: listener thread khác, assert trước khi xử lý ⇒ flaky. Dùng full context + {{await()}}.
+ - Dùng H2 trong @DataJpaTest cho constraint Postgres-specific: dialect khác ⇒ test xanh, production lỗi.
+ - @MockitoBean reset AFTER làm test B nhận null từ stub của test A ⇒ flaky khi chạy cả lớp.
+ 
+### Ví dụ đời thực
+ Hệ thống thanh toán (Spring Boot 3.1, PostgreSQL 15) có endpoint tạo đơn. Team viết 200 test @WebMvcTest mock OrderService, tất cả xanh. Sau deploy, đơn lỗi nhưng vẫn được ghi vào database (không rollback) vì @Transactional ở service không áp dụng đúng khi exception xảy ra bên trong listener, và không ai test full context. Điều tra: tôi viết một test @SpringBootTest gọi service.place với dữ liệu làm throw, assert repo.count() không tăng và transaction đã rollback. Test đỏ ngay, cho thấy aspect @Transactional cần cấu hình {{rollbackFor}} đúng. Cùng lúc, listener @EventListener @Async không nhận sự kiện vì slice test không nạp task executor. Cách xử lý: bổ sung **3 test @SpringBootTest** cho transaction rollback, sự kiện async, và filter JWT; giữ 197 test @WebMvcTest/@DataJpaTest cho phần còn lại. Kết quả: lỗi đơn lỗi vẫn được ghi không tái hiện lại; bộ test full context chỉ 3 test nhưng bắt được lỗi mà 200 test slice bỏ sót; thời gian thêm chỉ khoảng 15 giây mỗi lần chạy.
+ 
+### Trả lời mẫu khi phỏng vấn
+ Slice test (@WebMvcTest, @DataJpaTest) nhanh và đủ cho controller, validation, repository, nhưng chỉ nạp một phần ApplicationContext nên không kiểm chứng được cơ chế hạ tầng thật. @MockitoBean mặc định reset sau mỗi test method — test sau không thấy stub của test trước; nếu không cấu hình lại sẽ nhận null. @DataJpaTest cần @AutoConfigureTestDatabase(replace=Replace.NONE) mới dùng được Testcontainers PostgreSQL, nếu không Spring Boot vẫn nhúng H2. Tôi dùng @SpringBootTest khi cần kiểm tra Security filter chain thật (JWT/CORS filter), AOP aspect (@Transactional/@Retryable/@Cacheable), và @Async event listener — những thứ slice test bỏ sót vì service bị mock hoặc context không đủ. Ví dụ thực tế: 200 test @WebMvcTest mock service tất cả xanh, nhưng sau deploy đơn lỗi vẫn bị ghi vì transaction rollback không hoạt động. Tôi bổ sung 3 test @SpringBootTest cho rollback, sự kiện async, và filter JWT, bắt được lỗi mà 200 test slice bỏ sót, với chi phí thêm chỉ 15 giây mỗi lần chạy. Nguyên tắc: slice cho nghiệp vụ, full context cho infra và wiring, chỉ một vài test khói.
+ 
+ > Senior tip: Hãy giữ full context test ở lượng nhỏ (1–3 test khói cho luồng quan trọng) chứ không phải toàn bộ suite. Mỗi test @SpringBootTest tốn 10–30 giây, nên 200 test full context sẽ giết CI, còn 3 test full context cộng 200 test slice thì cả nhanh vừa đáng tin.`,
+  follow: [
+    '@DataJpaTest mặc định dùng H2; khi nào bạn buộc nó chạy trên Postgres thật qua Testcontainers?',
+    'Bạn kiểm tra @Transactional rollback thế nào mà không làm test phụ thuộc dữ liệu cũ?',
+    'Với @Async listener, bạn assert listener đã chạy sao cho không flaky?'
+  ],
+  tags: ['SpringBootTest', 'WebMvcTest', 'DataJpaTest', 'MockitoBean', 'AutoConfigureTestDatabase', 'AOP', 'Security', 'Async', 'integration-test']
+},
+{
+  id: 'testing-094',
+  topic: 'testing',
+  level: 'senior',
+  q: 'Advanced contract testing: Schema Registry (Avro/Protobuf), compatibility strategies (BACKWARD/FORWARD/FULL), breaking changes với deprecation windows, gRPC contracts, và CDC (Consumer-Driven Contracts) trong CI/CD pipeline như thế nào?',
+  a: `**Tóm tắt:** Contract testing cho event-driven và gRPC dùng **Schema Registry** làm trung tâm: producer đăng ký schema (Avro/Protobuf) cho topic/service, consumer lấy schema để deserialize. **Compatibility check** (BACKWARD, FORWARD, FULL, NONE) chạy trong CI của producer: nếu producer ghi message lệch compatibility rule, build đỏ và chặn merge. **Deprecation window** cho phép breaking change an toàn: field mới thêm optional, field cũ deprecated nhưng vẫn giữ trong 1–2 version trước khi xoá. gRPC contracts dùng Protobuf + buf để lint/breaking check. CDC (Consumer-Driven Contracts) với Pact Broker cho REST, Schema Registry cho Kafka/gRPC.
+ 
+### Event contract trong Kafka — thành phần cốt lõi
+ | Thành phần | Ý nghĩa |
+ |---|---|
+ | Tên topic | Địa chỉ message, ví dụ {{order.created}}, {{payment.completed}} |
+ | Schema (Avro/Protobuf) | Cấu trúc message: trường, kiểu dữ liệu, bắt buộc/tùy chọn, default |
+ | Subject | Khóa trong Schema Registry, mặc định {{<topic>-value}} hoặc {{<topic>-key}} |
+ | Compatibility rule | BACKWARD (mặc định): consumer mới đọc được data cũ; FORWARD: consumer cũ đọc được data mới |
+ | Schema Registry | Lưu version schema, kiểm tra compatibility trước khi producer register schema mới |
+ 
+### Compatibility rules — khi nào dùng cái nào
+ - **BACKWARD (mặc định, khuyến nghị)**: Schema mới đọc được data cũ. Consumer deploy trước, producer deploy sau. **Thêm field có default** = OK. **Xoá field** = OK (nếu consumer không dùng). **Đổi kiểu** = FAIL (số → chuỗi).
+ - **FORWARD**: Schema cũ đọc được data mới. Producer deploy trước, consumer deploy sau. **Thêm field mới** = OK. **Xoá field có default** = OK, xoá field bắt buộc không default = FAIL.
+ - **FULL**: Cả BACKWARD và FORWARD. An toàn nhất nhưng chặt chẽ.
+ - **NONE**: Không kiểm tra — **không bao giờ dùng production**.
+ 
+### Breaking changes an toàn với deprecation window
+ 1. **Không bao giờ xoá field ngay** — thêm field mới có default, đánh dấu field cũ {{@Deprecated}} trong schema (Avro: {{deprecated: true}}, Protobuf: {{option deprecated = true}}).
+ 2. **Consumer migration**: consumer cập nhật code đọc field mới, dần bỏ field cũ.
+ 3. **Deprecation window**: giữ field cũ ít nhất 1–2 version schema (hoặc 2–4 tuần) trước khi xoá.
+ 4. **Schema Registry enforcement**: CI producer chạy {{mvn schema-registry:register}}, fail nếu vi phạm compatibility rule. Consumer CI pull schema mới, generate code, compile fail sớm nếu không tương thích.
+ 
+### gRPC contracts với Protobuf + buf
+ - gRPC dùng Protobuf làm contract. **buf** (buf.build) là toolchain lint/breaking check cho Protobuf.
+ - **buf lint**: kiểm tra style, naming, required fields.
+ - **buf breaking**: so sánh schema mới với schema đã release (từ registry hoặc git tag), phát hiện breaking change (xoá field, đổi kiểu, đổi field number).
+ - CI pipeline: {{buf generate}} → {{buf lint}} → {{buf breaking --against '.git#branch=main'}} → fail build nếu breaking.
+ - gRPC service evolution: thêm field mới với field number mới, không bao giờ reuse field number đã xoá.
+ 
+### CI/CD pipeline cho contract testing
+ ~~~text
+ Producer (order-service)          Consumer (payment-service)
+      │                                  │
+      ▼                                  │
+ 1. Code thay đổi schema               │
+      │                                  │
+      ▼                                  │
+ 2. CI: buf lint + buf breaking         │
+      │ (fail nếu breaking change)       │
+      ▼                                  │
+ 3. Register schema lên Registry        │
+      │ (BACKWARD check)                 │
+      ▼                                  │
+ 4. Deploy producer                    │
+      │                                  ▼
+ 5.                                Consumer CI:
+      │                                  │
+      ▼                                  ▼
+ 6.                           Pull schema mới
+      │                                  │
+      ▼                                  ▼
+ 7.                           Generate code (Avro/Protobuf)
+      │                                  │
+      ▼                                  ▼
+ 8.                           Compile + test
+      │                                  │
+      ▼                                  ▼
+ 9.                           Deploy consumer
+ ~~~
+ - **Webhook**: Schema Registry trigger consumer CI khi có schema version mới.
+ - **Can-i-deploy** (Pact) hoặc **compatibility check** (Schema Registry): chặn deploy nếu version không tương thích.
+ 
+### CDC (Consumer-Driven Contracts) cho REST vs Kafka/gRPC
+ | | REST (Pact) | Kafka/gRPC (Schema Registry) |
+ |---|---|---|
+ | Hướng | Consumer-driven | Provider-driven (schema first) |
+ | Tooling | Pact + Pact Broker | Schema Registry + buf |
+ | Verify | Consumer publish pact, provider verify | Producer register schema, Registry check |
+ | Breaking change | Can-i-deploy chặn deploy | Compatibility rule chặn register |
+ | Deprecation | Pending pact, released pact | Field deprecated, window 1–2 version |
+ 
+### Bẫy hay gặp
+ - **Contract test không thay thế integration test**: chỉ kiểm tra cấu trúc message/schema, **không kiểm tra ngữ nghĩa nghiệp vụ** (ví dụ {{amount}} âm vẫn khớp schema nhưng sai business).
+ - **Chỉ test happy path**: event contract cần mô tả cả **dead-letter topic**, **tombstone message (key null)**, **schema evolution qua nhiều version**.
+ - **Consumer dùng schema cũ**: consumer phải cập nhật schema version khi producer release, không thì test consumer chạy trên schema cũ và **không phát hiện breaking change**.
+ - **Default value thiếu khi thêm field**: dưới BACKWARD, thêm field **bắt buộc có default**, không thì consumer cũ deserialize fail.
+ - **buf breaking so sánh nhầm baseline**: phải so với schema đã release (git tag/production), không phải main branch đang dev.
+ 
+### Ví dụ đời thực
+ Hai service order-service (producer) và payment-service (consumer) giao tiếp qua topic {{order.created}} với Avro. Triệu chứng: sau khi order-service deploy thay đổi trường {{amount}} từ {{long}} sang {{string}}, payment-service bắt đầu ném lỗi deserialize và message vùi vào dead-letter topic. Cả hai service test xanh riêng lẻ vì không kiểm tra event contract. Điều tra: producer đã đổi schema mới (vi phạm BACKWARD compatibility) nhưng payment-service chưa cập nhật schema version ⇒ consumer đọc trường cũ ⇒ deserialize null ⇒ lỗi. Cách xử lý: (1) order-service đăng ký schema Avro cho topic {{order.created}} lên Schema Registry, CI chạy compatibility check; (2) payment-service test deserialize message dùng schema từ Registry; (3) CI producer chạy {{mvn schema-registry:register}}, build đỏ nếu vi phạm BACKWARD; (4) producer thay đổi backward compatible (thêm field mới có default, không xoá trường cũ) và thông báo consumer trước khi nâng schema version. Kết quả: trong tháng đầu, Schema Registry chặn **2 breaking change** trên topic (đổi kiểu {{amount}} từ số sang chuỗi, xoá trường {{status}} bắt buộc), và không còn sự kiện Kafka bị deserialize lỗi sau deploy.
+ 
+### Trả lời mẫu khi phỏng vấn
+ Khi hai team giao tiếp bằng Kafka event hoặc gRPC, tôi dùng contract testing tập trung vào Schema Registry: producer đăng ký schema Avro/Protobuf, CI chạy compatibility check (BACKWARD mặc định). Nếu producer đổi kiểu trường hoặc xoá trường bắt buộc, build đỏ chặn merge ngay. Deprecation window: field cũ giữ 1–2 version, đánh dấu deprecated, thêm field mới có default. gRPC dùng Protobuf + buf để lint/breaking check. CI pipeline: producer register schema → Registry check → deploy producer → consumer pull schema → generate code → compile → deploy consumer. Ví dụ thực tế: order-service đổi {{amount}} từ long sang string, payment-service deserialize lỗi. Tôi setup Schema Registry, CI check BACKWARD, chặn 2 breaking change trong tháng đầu. Trade-off là phải quản lý schema version, subject naming strategy, và default value cho field mới — nhưng đổi lấy bắt được lỗi thay đổi sự kiện ở CI chứ không đợi deploy production.
+ 
+ > Senior tip: Event/gRPC contract có giá trị nhất khi chạy trong CI của **cả hai bên** và failure thật chặn deploy. BACKWARD compatibility + default value cho field mới = quy tắc vàng cho evolution an toàn. gRPC + buf breaking check bắt breaking change ngay tại compile time, mạnh hơn runtime check.`,
+  follow: [
+    'Bạn xử lý thế nào khi consumer cần producer thêm trường vào sự kiện ngay nhưng producer sprint đã kín?',
+    'Với Kafka, bạn version schema như thế nào và consumer biết khi nào phải nâng schema version?',
+    'Bạn dùng consumer group id như thế nào trong test để không bị nhiễm offset giữa các test?'
+  ],
+  tags: ['contract-testing', 'Kafka', 'Schema-Registry', 'Avro', 'Protobuf', 'gRPC', 'buf', 'event-driven', 'microservices', 'deprecation']
+},
+{
+  id: 'testing-095',
+  topic: 'testing',
+  level: 'senior',
+  q: 'Flaky integration tests với Testcontainers: DB isolation (schema-per-test vs rollback vs truncate), port conflicts, container startup flakiness, resource contention, và debug bằng JFR/log như thế nào?',
+  a: `**Tóm tắt:** Flaky test do Testcontainers thường đến từ: **DB isolation kém** (test A để lại dữ liệu, test B đọc nhầm), **port conflicts** khi chạy song song, **container startup flakiness** (broker chưa election xong, DB chưa ready), **resource contention** (CPU/RAM/Disk bị hết trên runner nhỏ). Sửa gốc bằng: **transaction rollback** hoặc **schema-per-test** cho DB, **waitingFor log/HTTP** thay sleep, **resource limits** cho container, **UUID topic/group/port** cho isolation, và debug bằng **JFR (Java Flight Recorder)** hoặc **structured log** để tìm race condition.
+ 
+### Phân loại nguyên nhân flaky Testcontainers
+ | Nguyên nhân | Dấu hiệu | Sửa gốc |
+ |---|---|---|
+ | DB state bẩn | test chạy riêng xanh, chạy suite đỏ; random order lộ ra | @Transactional rollback, schema-per-test, UUID data, truncate @AfterEach |
+ | Port conflict | chạy song song fail, chạy tuần tự pass | Docker dynamic port, không hardcode, @ResourceLock cho tài nguyên chung |
+ | Container chưa ready | LEADER_NOT_AVAILABLE (Kafka), connection refused (PG) | waitingFor log/HTTP, health check trước khi test |
+ | Resource contention | OOM, timeout, flaky tăng khi chạy parallel | CPU/RAM limits cho container, giới hạn parallel execution |
+ | Offset/topic chia sẻ | Kafka consumer group id trùng, topic trùng | UUID topic/group mỗi test, @Isolated cho test không chia sẻ được |
+ 
+### DB Isolation: rollback vs schema-per-test vs truncate
+ | Cách | Ưu | Nhược | Dùng khi |
+ |---|---|---|---|
+ | @Transactional rollback | Nhanh, tự động, không cần cleanup code | Không bắt được REQUIRES_NEW commit thật | Phần lớn test repository |
+ | Schema-per-test (CREATE SCHEMA test_xxx) | Cách ly tuyệt đối, chạy parallel an toàn | Tốn thời gian tạo schema, migration chạy lại | Test cần isolation tuyệt đối, parallel execution |
+ | Truncate @AfterEach | Đơn giản, làm sạch bảng | Chậm nếu nhiều bảng, foreign key phức tạp | Test @SpringBootTest không rollback |
+ | UUID data (mã duy nhất mỗi test) | Không cần cleanup, chạy parallel | Assert phức tạp hơn (phải filter theo UUID) | Kết hợp với rollback/schema-per-test |
+ 
+### Container Startup Flakiness — waitingFor thay sleep
+ - **PostgreSQL**: chờ log {{"database system is ready to accept connections"}}
+ - **Kafka KRaft**: chờ log {{"broker started"}} hoặc {{KafkaAdmin.describeCluster()}} thành công
+ - **Schema Registry**: chờ HTTP {{/subjects}} trả 200
+ ~~~java
+ @Container
+ static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("postgres:16-alpine")
+     .waitingFor(Wait.forLogMessage(".*database system is ready to accept connections.*\\n", 1));
+ 
+ @Container
+ static KafkaContainer kafka = new KafkaContainer("apache/kafka:3.7.0")
+     .waitingFor(Wait.forLogMessage(".*broker started.*\\n", 1));
+ 
+ @Container
+ static GenericContainer<?> schemaRegistry = new GenericContainer<>("confluentinc/cp-schema-registry:7.6.0")
+     .waitingFor(Wait.forHttp("/subjects").forStatusCode(200));
+ ~~~
+ - Không bao giờ dùng {{Thread.sleep}} — nó chỉ giảm tần suất, không hết flaky.
+ 
+### Port Conflicts & Resource Contention
+ - **Dynamic port**: Testcontainers tự gán port ngẫu nhiên, lấy qua {{getMappedPort()}}, không hardcode 5432/9092.
+ - **Resource limits**: {{withCreateContainerCmdModifier(cmd -> cmd.withHostConfig(new HostConfig().withCpuCount(1).withMemory(512 * 1024 * 1024L)))}} ngăn container OOM runner.
+ - **Parallel execution**: JUnit 5 {{@Execution(ExecutionMode.CONCURRENT)}} + {{@ResourceLock("postgres")}} cho test cùng dùng DB, {{@Isolated}} cho test không chia sẻ được.
+ - **Ryuk**: giữ bật để dọn container khi JVM chết; nếu tắt {{TESTCONTAINERS_RYUK_DISABLED=true}}, phải tự dọn {{docker rm -f}} cuối job.
+ 
+### Debug flaky bằng JFR (Java Flight Recorder) & Structured Log
+ - **JFR**: {{-XX:StartFlightRecording=filename=recording.jfr,dumponexit=true,maxsize=100MB}} ghi lại CPU, allocation, lock contention, GC. Mở bằng JMC (JDK Mission Control) hoặc {{jfr print}}.
+ - **Tìm race condition**: JFR shows {{Thread.sleep}}, {{Lock contention}}, {{Monitor contention}} giữa các test chạy parallel.
+ - **Structured log**: JSON log với {{traceId}}, {{spanId}}, {{testClass}}, {{testMethod}} — correlate log CI với test fail.
+ - **Testcontainers log**: bật {{TESTCONTAINERS_LOG_LEVEL=DEBUG}} để xem container lifecycle, port mapping, health check.
+ 
+### Quy trình xử lý flaky (lead)
+ 1. **Dashboard**: CI thu thập test fail ngẫu nhiên (pass ở rerun), tính flaky score 30 ngày.
+ 2. **Tái hiện**: @RepeatedTest(20) + random order + parallel execution trên local.
+ 3. **Phân loại**: DB state / port / startup / resource / offset.
+ 4. **Sửa gốc**: waitingFor, UUID data, rollback/schema-per-test, resource limits, @ResourceLock/@Isolated.
+ 5. **Cấm retry che**: không {{surefire.rerunFailingTestsCount}}, không script "chạy lại cho xanh".
+ 
+### Ví dụ debug JFR
+ ~~~bash
+ # Chạy test với JFR
+ java -XX:StartFlightRecording=filename=flaky.jfr,dumponexit=true \
+      -jar app.jar test
+ 
+ # Phân tích lock contention
+ jfr print --events jdk.JavaMonitorEnter flaky.jfr | grep -A5 -B5 "OrderRepository"
+ ~~~
+ Output cho thấy các thread đang chờ lock trên cùng bảng/row khi chạy parallel ⇒ cần @ResourceLock hoặc schema-per-test.
+ 
+### Ví dụ đời thực
+ Suite 1.200 test integration (PostgreSQL + Kafka), chạy parallel, flaky 4% (1/25 lần đỏ). Điều tra: bật random order ⇒ lộ 9 test repository dùng chung bảng {{orders}} không lock; 6 test Kafka gửi message trước khi broker ready; 3 test OOM khi container PostgreSQL không có RAM limit. Cách xử lý: (1) {{@ResourceLock("orders-table")}} + {{@Sql}} reset cho 9 test; (2) {{waitingFor}} log {{broker started}} cho 6 test Kafka; (3) RAM limit 512MB cho container PG/Kafka; (4) bật random order + log seed trong CI. Kết quả: flaky từ 4% xuống 0,2% sau 3 tuần; 0 test phải tăng timeout; suite vẫn chạy parallel, thời gian không đổi; 2 race thật (mất update khi trừ tiền) lộ ra và được fix.
+ 
+### Trả lời mẫu khi phỏng vấn
+ Flaky Testcontainers đến từ DB state bẩn, port conflict, container chưa ready, resource contention, offset chia sẻ. Tôi sửa gốc: DB isolation bằng @Transactional rollback hoặc schema-per-test + UUID data; waitingFor log/HTTP thay sleep cho container startup; dynamic port + resource limits (CPU/RAM) cho container; UUID topic/consumer group cho Kafka isolation; @ResourceLock/@Isolated cho parallel execution an toàn. Debug bằng JFR (lock contention, GC) và structured log với traceId. Không che bằng retry. Ví dụ: 1.200 test flaky 4%; random order lộ 9 test chung bảng, 6 test broker chưa ready, 3 test OOM; sau lock, waitingFor, RAM limit, flaky 0,2% vẫn giữ parallel, còn bắt 2 race thật. Nguyên tắc: flaky là bug thật, sửa tận gốc, không che bằng retry.
+ 
+ > Senior tip: đừng tắt parallel để "cho hết flaky" — đánh đổi tốc độ lấy sự ổn định giả. Dùng @ResourceLock đúng tài nguyên và @Isolated đúng test không chia sẻ được; suite vẫn nhanh mà hết chập chờn. Và luôn in seed/thứ tự khi random order fail, nếu không bạn sẽ không tái hiện được ở máy mình. JFR là kính hiển vi cho race condition — hãy bật nó khi flaky khó tái hiện.`,
+  follow: [
+    'Bạn chọn schema-per-test hay transaction rollback khi nào, và trade-off hiệu năng ra sao?',
+    'Làm sao cấu hình JFR trong CI pipeline để tự động dump khi test fail?',
+    'Khi nào bạn chấp nhận @Isolated cho một test thay vì sửa isolation?'
+  ],
+  tags: ['Testcontainers', 'flaky-test', 'DB-isolation', 'JFR', 'parallel-test', 'resource-contention', 'container-startup', 'waitingFor']
 }
 );
