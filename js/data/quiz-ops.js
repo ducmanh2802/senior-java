@@ -6252,4 +6252,197 @@ livenessProbe:
 
 > Senior tip: Pushgateway là giải pháp cho job ngắn nhưng phải cẩn thận: metric cũ không tự hết hạn, cần xoá sau khi job xong (push với grouping key và delete). Với Kubernetes, dùng CronJob + Prometheus scraping endpoint hoặc textfile collector của node_exporter.`
 }
+,
+{
+  id: 'qz-aws-084', topic: 'aws',
+  q: 'Một service cần gửi cùng một event tới nhiều subscriber khác nhau (email, SMS, Lambda). Chọn kiến trúc AWS phù hợp nhất?',
+  options: [
+    'SQS queue duy nhất, các subscriber poll',
+    'SNS topic với nhiều subscription',
+    'Kinesis stream một shard',
+    'EventBridge rule mặc định'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** SNS (Simple Notification Service) là pub/sub: một message publish lên topic được fan-out tới mọi subscription (email, SMS, Lambda, SQS...). SQS chỉ point-to-point một consumer; Kinesis cho streaming ordered; EventBridge cho event routing theo rule.
+
+### Vì sao các phương án còn lại sai
+- **SQS duy nhất**: chỉ một consumer xử lý, không fan-out.
+- **Kinesis một shard**: ordered stream, không phải pub/sub fan-out đơn giản; thứ tự và chi phí cao.
+- **EventBridge mặc định**: có thể fan-out nhưng thường dùng để route theo pattern; SNS đơn giản hơn cho pub/sub thuần.
+
+> Senior tip: Pattern phổ biến: SNS topic → SQS queue cho mỗi subscriber (fan-out + buffer + retry độc lập). Tránh mất message khi subscriber down.`
+},
+{
+  id: 'qz-aws-085', topic: 'aws',
+  multi: true,
+  q: 'Lambda Java cold start cao. Chọn 2 cách hiệu quả nhất (Chọn 2)?',
+  options: [
+    'Bật SnapStart',
+    'Dùng Provisioned Concurrency',
+    'Tăng memory lên 1024MB',
+    'Chuyển sang ARM Graviton',
+    'Giảm timeout xuống 3s'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** SnapStart (Java) snapshot VM sau init, khôi phục nhanh; Provisioned Concurrency giữ instance warm. Cả hai giảm cold start mạnh. Tăng memory cải thiện CPU nhưng không giải quyết init Java; ARM rẻ hơn nhưng không trực tiếp giảm cold start.
+
+### Vì sao các phương án còn lại sai
+- **Tăng memory**: giúp CPU nhưng init class loading vẫn chạy.
+- **ARM Graviton**: chi phí/thông lượng tốt, không trực tiếp cold start.
+- **Giảm timeout**: không giảm cold start, có thể gây timeout.
+
+> Senior tip: SnapStart yêu cầu code idempotent (không side-effect trong init/static) và không hỗ trợ tất cả extension; Provisioned Concurrency tốn tiền liên tục. Kết hợp: SnapStart cho cost-sensitive, Provisioned Concurrency cho latency-critical.`
+},
+{
+  id: 'qz-aws-086', topic: 'aws',
+  q: 'RDS Multi-AZ và Read Replica khác nhau chủ yếu ở điểm nào?',
+  options: [
+    'Multi-AZ tự động failover trong cùng region; Read Replica dùng để scale read, có thể cross-region',
+    'Read Replica tự động failover; Multi-AZ chỉ backup',
+    'Multi-AZ tăng throughput write; Read Replica tăng throughput read cùng instance',
+    'Cả hai đều đồng bộ và failover tự động'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Multi-AZ là standby đồng bộ trong AZ khác, tự failover khi primary fail (HA). Read Replica là async, phục vụ read scale, có thể cross-region, không tự failover (trừ Aurora).
+
+### Vì sao các phương án còn lại sai
+- **Read Replica auto failover**: mặc định không (Aurora exception).
+- **Multi-AZ tăng write throughput**: không, standby không serve traffic.
+- **Cả hai đồng bộ + auto failover**: Read Replica async.
+
+> Senior tip: Dùng Multi-AZ cho HA (RTO phút), Read Replica cho read scale/reporting. Promote Read Replica thủ công khi disaster. Aurora khác: cluster volume + reader endpoint tự load balance.`
+},
+{
+  id: 'qz-aws-087', topic: 'aws',
+  q: 'S3 sau khi PUT object mới, GET ngay lập tức. Kết quả?',
+  options: [
+    'Có thể trả object cũ (eventual consistency)',
+    'Luôn trả object mới (strong read-after-write)',
+    'Trả 404 nếu chưa replicate',
+    'Phụ thuộc storage class'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** S3 hiện có strong read-after-write consistency cho PUT/DELETE mới từ 2020: GET sau PUT thành công trả object mới. Overwrite PUT cũng strong (trừ eventual trong edge cũ).
+
+### Vì sao các phương án còn lại sai
+- **Eventual cũ**: đã deprecated.
+- **404 chưa replicate**: không, strong.
+- **Storage class**: không ảnh hưởng consistency.
+
+> Senior tip: Dù strong consistency, vẫn nên thiết kế idempotent và verify ETag/Checksum; list operations strong cho prefix mới. Cross-region replication là async riêng (CRR).`
+},
+{
+  id: 'qz-aws-088', topic: 'aws',
+  q: 'ECS task cần đọc S3. Cách cấp quyền AWS an toàn nhất?',
+  options: [
+    'Hardcode access key trong image',
+    'Dùng IAM role gắn vào task (task role)',
+    'Dùng IAM user trong secret manager',
+    'Dùng EC2 instance profile của host'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** ECS hỗ trợ IAM role cho task (task role) cấp credential tạm thời qua metadata endpoint; không cần secret. Least privilege per task.
+
+### Vì sao các phương án còn lại sai
+- **Hardcode key**: leak risk, rotation khó.
+- **IAM user secret**: vẫn long-lived credential.
+- **EC2 instance profile**: chia sẻ quyền cho mọi task trên host, blast radius lớn.
+
+> Senior tip: EKS dùng IRSA (IAM Roles for Service Accounts) với OIDC; Pod identity mới hơn. Luôn scope policy theo resource ARN, không dùng *.`
+},
+{
+  id: 'qz-aws-089', topic: 'aws',
+  q: 'Private subnet cần truy cập S3 mà không qua internet. Giải pháp tối ưu?',
+  options: [
+    'NAT Gateway',
+    'S3 Gateway VPC Endpoint',
+    'Interface VPC Endpoint (PrivateLink)',
+    'Public IP cho instance'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** S3 Gateway Endpoint là route table entry, miễn phí, traffic đi qua AWS backbone không qua internet/NAT. Interface Endpoint (PrivateLink) cho nhiều service, có phí ENI/giờ.
+
+### Vì sao các phương án còn lại sai
+- **NAT Gateway**: tốn phí, throughput giới hạn, không cần thiết cho S3.
+- **Interface Endpoint**: hoạt động nhưng đắt hơn cho S3.
+- **Public IP**: vi phạm private.
+
+> Senior tip: Gateway endpoint chỉ cho S3/DynamoDB; với service khác dùng Interface endpoint. Endpoint policy giới hạn bucket ARN. Kiểm tra route table có endpoint prefix list.`
+},
+{
+  id: 'qz-aws-090', topic: 'aws',
+  q: 'CloudWatch alarm cho CPU > 80% trong 5 phút liên tiếp. Metric period và evaluation periods nên đặt thế nào?',
+  options: [
+    'Period 60s, EvaluationPeriods 5',
+    'Period 300s, EvaluationPeriods 1',
+    'Period 60s, EvaluationPeriods 1',
+    'Period 300s, EvaluationPeriods 5'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Period 60s (mỗi datapoint 1 phút), EvaluationPeriods 5 → alarm trigger khi 5 datapoint liên tiếp vượt threshold (5 phút). Phổ biến và nhạy.
+
+### Vì sao các phương án còn lại sai
+- **300s/1**: 1 datapoint 5 phút, ít nhạy và chậm.
+- **60s/1**: chỉ 1 phút, dễ false positive.
+- **300s/5**: 25 phút, quá chậm.
+
+> Senior tip: Dùng composite alarm để giảm noise; anomaly detection cho metric không ổn định. Set treatMissingData = notBreaching để tránh alarm khi instance stop.`
+},
+{
+  id: 'qz-aws-091', topic: 'aws',
+  q: 'Kinesis Data Streams vs SQS: khi nào chọn Kinesis?',
+  options: [
+    'Cần ordered processing theo partition key và replay events',
+    'Cần queue đơn giản với at-least-once và auto scale',
+    'Cần delay message lên đến 15 phút',
+    'Cần dead-letter queue tự động'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Kinesis giữ ordered records theo shard/partition key, cho phép replay trong retention (24h-365d), nhiều consumer. SQS là queue đơn giản, at-least-once, auto scale, không ordered (FIFO có ordered theo group).
+
+### Vì sao các phương án còn lại sai
+- **Queue đơn giản auto scale**: SQS.
+- **Delay 15 phút**: SQS delay queue.
+- **DLQ tự động**: SQS hỗ trợ DLQ; Kinesis cần xử lý retry thủ công.
+
+> Senior tip: Kinesis shard = unit throughput (1MB/s write, 2MB/s read); cần plan shard count. Enhanced fan-out cho nhiều consumer không tranh throughput.`
+},
+{
+  id: 'qz-aws-092', topic: 'aws',
+  q: 'EventBridge so với SNS: lợi thế chính là gì?',
+  options: [
+    'Fan-out tới nhiều subscriber',
+    'Content-based routing với pattern matching và schema registry',
+    'Throughput cao hơn SNS',
+    'Chi phí thấp hơn mọi trường hợp'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** EventBridge hỗ trợ rule pattern matching theo nội dung event, schema registry, archive/replay, integration SaaS. SNS fan-out đơn giản theo topic.
+
+### Vì sao các phương án còn lại sai
+- **Fan-out**: SNS cũng làm được.
+- **Throughput cao hơn**: không phải lợi thế chính.
+- **Chi phí thấp mọi trường hợp**: EventBridge có phí per event.
+
+> Senior tip: Dùng EventBridge cho event-driven architecture với nhiều source/target và routing phức tạp; SNS cho notification đơn giản. Có thể SNS → EventBridge.`
+},
+{
+  id: 'qz-aws-093', topic: 'aws',
+  q: 'SQS FIFO queue đảm bảo thứ tự như thế nào?',
+  options: [
+    'Thứ tự toàn cục trong queue',
+    'Thứ tự theo MessageGroupId, các group khác xử lý song song',
+    'Thứ tự theo thời gian gửi',
+    'Không đảm bảo thứ tự'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** SQS FIFO chỉ đảm bảo thứ tự trong cùng MessageGroupId; các group khác có thể xử lý song song. Throughput giới hạn 300 msg/s (hoặc 3000 với batching) per group.
+
+### Vì sao các phương án còn lại sai
+- **Thứ tự toàn cục**: không, chỉ per group.
+- **Thời gian gửi**: không.
+- **Không đảm bảo**: đó là standard queue.
+
+> Senior tip: Chọn MessageGroupId theo entity (orderId) để xử lý theo entity; tránh dùng cùng group cho mọi message (bottleneck). FIFO cần deduplication ID hoặc content-based dedup.`
+}
 );
