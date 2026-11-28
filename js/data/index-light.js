@@ -3178,6 +3178,8 @@ window.DATA_INDEX = {
     {"id":"lesson-design-016","track":"design","order":16,"title":"Outbox Priority Relay + Consumer Deduplication + Cleanup: ưu tiên event thanh toán, idempotent consumer, dọn dẹp outbox cũ","level":"senior","minutes":30},
     {"id":"lesson-design-017","track":"design","order":17,"title":"Saga pattern: giao dịch phân tán với bước bù","level":"senior","minutes":30},
     {"id":"lesson-design-018","track":"design","order":18,"title":"Bulkhead pattern: cách ly tài nguyên ngăn lan truyền lỗi","level":"senior","minutes":30},
+    {"id":"lesson-design-019","track":"design","order":19,"title":"Strategy + Factory: phí giao dịch theo kênh có biến thể (vùng, hạng khách) + strategy mặc định + bật/tắt lúc chạy","level":"senior","minutes":30},
+    {"id":"lesson-design-020","track":"design","order":20,"title":"Outbox + Inbox: từ ghi đúng đến xử lý đúng một lần (effectively-once) với relay at-least-once và consumer dedup","level":"senior","minutes":30},
     {"id":"lesson-microservices-001","track":"microservices","order":1,"title":"Transactional outbox: không mất event giữa database và broker","level":"senior","minutes":30},
     {"id":"lesson-microservices-002","track":"microservices","order":2,"title":"Idempotent consumer: chống duplicate và sự kiện cũ","level":"senior","minutes":25},
     {"id":"lesson-microservices-003","track":"microservices","order":3,"title":"Saga orchestration: bù trừ khi quy trình nhiều service thất bại","level":"lead","minutes":30},

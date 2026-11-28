@@ -5184,5 +5184,530 @@ Nêu cách bulkhead cách ly thread/connection pool theo downstream để lỗi 
     { q: 'Khi nhóm Bulkhead đầy (hết permit), tryAcquire nên làm gì?', options: ['Trả về false ngay (fail-fast), không chờ vô thời hạn', 'Chờ vĩnh viễn cho đến khi có permit', 'Tự động tăng số permit', 'Bỏ qua và cho phép gọi tiếp'], answer: 0, explain: 'Bulkhead fail-fast: khi nhóm đầy, request mới bị từ chối ngay thay vì chờ vô thời hạn làm treo caller. Kết hợp timeout để caller không bị chờ liên tục không kết thúc.' },
     { q: 'Bulkhead thường được kết hợp với gì trong production?', options: ['Timeout và circuit breaker', 'Chỉ dùng đơn lẻ, không kết hợp với gì', 'Thay thế connection pool hoàn toàn', 'Không cần cấu hình thêm'], answer: 0, explain: 'Bulkhead cách ly nguồn lực, circuit breaker ngắt gọi khi lỗi liên tiếp, timeout tránh chờ vĩnh viễn. Ba cơ chế bổ sung nhau để hệ thống bền vững (resilience).' },
   ], ['bulkhead', 'circuit-breaker', 'thread-pool', 'isolation', 'resilience', 'graceful-degradation']),
+
+  lesson('019', 19, 'Strategy + Factory: phí giao dịch theo kênh có biến thể (vùng, hạng khách) + strategy mặc định + bật/tắt lúc chạy', 'senior', [
+    'Tách mỗi cách tính phí thành một Strategy riêng, chọn theo khóa phức hợp (kênh + vùng + hạng khách) và thứ tự ưu tiên',
+    'Dùng Factory/registry build bảng tra cứu một lần, có strategy mặc định (default) và bật/tắt lúc chạy bằng feature flag',
+    'Chỉ ra lỗi production: thiếu default gây 500, trùng code ghi đè thầm lặng, trùng priority gây kết quả không xác định, bật/tắt không thread-safe',
+  ], `**Tóm tắt:** Strategy Pattern đóng gói mỗi cách tính phí vào một class riêng; Factory gom chúng vào một bảng tra cứu và chọn theo thứ tự ưu tiên. Khi thêm kênh hoặc biến thể mới, bạn chỉ thêm class chứ không sửa code cũ. Bài này đi sâu vào bài toán "chọn strategy nào" khi có nhiều biến thể (kênh + vùng + hạng khách), cần một strategy mặc định (default) và cần bật/tắt lúc chạy.
+
+### Vì sao chuỗi if-else theo loại sản phẩm làm code mục ruỗng
+
+Hãy xem code tính phí thường gặp:
+
+~~~java
+public BigDecimal fee(String channel, String tier, BigDecimal amount) {
+    if ("CARD".equals(channel) && !"VIP".equals(tier)) {
+        return amount.multiply(new BigDecimal("0.029")).add(new BigDecimal("500"));
+    }
+    if ("CARD".equals(channel) && "VIP".equals(tier)) {
+        return amount.multiply(new BigDecimal("0.020"));
+    }
+    if ("WALLET".equals(channel)) {
+        return amount.multiply(new BigDecimal("0.015"));
+    }
+    if ("CRYPTO".equals(channel)) {
+        return amount.multiply(new BigDecimal("0.010")).add(new BigDecimal("1000"));
+    }
+    throw new IllegalArgumentException("Unsupported: " + channel);
+}
+~~~
+
+Code này chạy đúng, nhưng khi hệ thống lớn lên nó mục ruỗng: mỗi lần thêm kênh (APPLE_PAY, BNPL, QR_VIETNAM) hoặc thêm biến thể (VIP, vùng biên giới) bạn phải sửa lại method, nguy cơ làm hỏng logic cũ; không test được từng nhánh độc lập; và không có chỗ cho "strategy mặc định" nên một kênh lạ sẽ ném exception giữa giờ cao điểm.
+
+### Thuật ngữ cần nắm (giải thích từ gốc)
+
+- **Strategy** (chiến lược): một class đóng gói đúng một cách làm. Ví dụ đời thường: một "công thức nấu" cho từng món, mỗi món một tờ giấy riêng.
+- **Factory / Registry** (nhà máy / sổ đăng ký): nơi gom tất cả strategy vào một bảng tra cứu để chọn nhanh. Ví dụ: quầy lễ tân tra "số phòng → chìa khóa".
+- **Context / Request** (ngữ cảnh): dữ liệu đầu vào quyết định chọn strategy nào, ở đây là kênh, vùng, hạng khách.
+- **Default strategy** (chiến lược mặc định): phương án dự phòng khi không strategy cụ thể nào khớp. Ví dụ: "không biết món này nấu sao thì làm theo công thức cơ bản".
+- **Priority** (thứ tự ưu tiên): số càng nhỏ càng được xét trước. Ví dụ: "ưu tiên khách VIP trước khách thường".
+- **Feature flag** (cờ tính năng): công tắc bật/tắt một tính năng lúc chạy mà không cần deploy lại. Ví dụ: công tắc đèn trong nhà.
+
+### Cơ chế từng bước: từ request đến strategy
+
+**Bước 1: Gom strategy vào một danh sách.** Factory nhận toàn bộ bean {{FeeStrategy}} (Spring tự inject {{List<FeeStrategy>}}).
+
+**Bước 2: Kiểm tra trùng code.** Dùng một {{Set}} để phát hiện hai strategy cùng {{code()}}; nếu trùng thì ném {{IllegalStateException}} ngay lúc khởi động, thay vì ghi đè thầm lặng.
+
+**Bước 3: Sắp xếp theo priority tăng dần.** Strategy có priority nhỏ (ví dụ 5) đứng trước strategy priority lớn (ví dụ 10, 100).
+
+**Bước 4: Duyệt và chọn strategy đầu tiên khớp.** Với mỗi request, đi lần lượt danh sách đã sắp xếp; strategy đầu tiên có {{matches(req)}} trả true được chọn. Vì đã sắp xếp, "VIP card" (priority 5) luôn được xét trước "card thường" (priority 10).
+
+**Bước 5: Không khớp thì dùng default.** Strategy default có {{matches}} luôn trả true và priority lớn nhất (100) nên là chốt cuối. Nếu default cũng bị tắt mà không strategy nào khớp, ném lỗi rõ ràng thay vì trả null.
+
+~~~java
+FeeStrategy resolve(FeeRequest req) {
+    for (FeeStrategy s : all) {          // all đã sort theo priority
+        if (disabled.contains(s.code())) continue; // bỏ qua strategy bị tắt
+        if (s.matches(req)) return s;               // khớp đầu tiên thắng
+    }
+    throw new IllegalStateException("No enabled strategy matches " + req);
+}
+~~~
+
+### Vì sao bắt buộc có strategy mặc định
+
+Trong production, một kênh mới (ví dụ BNPL) có thể xuất hiện trong request trước khi code strategy của nó kịp deploy. Nếu không có default, request đó ném exception và trả HTTP 500 cho khách. Default strategy biến "lỗi 500" thành "tính phí theo công thức cơ bản, ghi log để team biết mà bổ sung". Đây là nguyên tắc "fail-safe": thà tính phí hơi cao còn hơn sập.
+
+### Vì sao priority quan trọng khi nhiều strategy cùng khớp
+
+Với thẻ VIP, cả "card thường" và "card VIP" đều có thể khớp. Nếu không có priority, kết quả phụ thuộc thứ tự bean nạp — không xác định giữa các lần chạy. Priority cho một trật tự tường minh: VIP (5) trước thường (10). Bẫy: nếu hai strategy **cùng priority** và **cùng khớp**, kết quả lại phụ thuộc thứ tự duyệt (sort ổn định giữ thứ tự nạp ban đầu). Vì vậy nên giữ priority phân biệt, hoặc validate để không có hai strategy trùng priority mà cùng khớp.
+
+### Bật/tắt lúc chạy bằng feature flag
+
+Khi một provider gặp sự cố, ta muốn tắt strategy của nó ngay mà không deploy. Dùng một {{Set}} các code bị tắt ({{ConcurrentHashMap.newKeySet()}} để an toàn đa luồng) và bỏ qua chúng khi resolve. Khi provider hồi phục thì bật lại. Đây là "circuit breaker mức strategy": cô lập kênh lỗi, các kênh khác vẫn chạy.
+
+### So sánh các cách
+
+| Cách | Mở rộng biến thể mới | Có default | Bật/tắt lúc chạy | Phù hợp |
+|---|---|---|---|---|
+| if-else chain | Sửa code cũ (rủi ro) | Khó | Không | Rất ít nhánh, ít đổi |
+| Map kênh → strategy đơn giản | Thêm class | Phải tự lo | Không | Một khóa duy nhất |
+| Strategy + Registry (bài này) | Thêm class | Có, tường minh | Có, qua flag | Nhiều biến thể, production |
+| Rule engine (Drools) | Cấu hình file/DB | Tùy cấu hình | Có | Logic rất phức tạp, business tự sửa |
+
+### Ví dụ đời thực: thêm kênh BNPL và xử lý sự cố provider
+
+Một hệ thống thanh toán có CARD, WALLET, CRYPTO. Marketing muốn thêm BNPL (trả góp) và áp phí riêng cho khách VIP. Với if-else, dev phải sửa method lõi và regression test toàn bộ. Với Strategy + Registry, dev chỉ thêm {{BnplStrategy}} và {{VipCardStrategy}} (priority 5) — không sửa class cũ. Khi provider BNPL lỗi, ops gọi {{setEnabled("BNPL", false)}} để request BNPL rơi về default thay vì 500; khi provider sống lại thì bật lại. Số liệu: sau refactor, thời gian thêm kênh giảm từ 3 ngày xuống 2 giờ, số incident 500 do kênh lạ giảm về 0.
+
+### Lỗi hay gặp trên production
+
+1. **Không có default**: kênh lạ trả 500. Cách sửa: luôn đăng ký một {{DefaultStrategy}} priority lớn nhất.
+2. **Trùng code ghi đè thầm lặng**: dùng {{putIfAbsent}} hoặc {{Set.add}} để ném lỗi lúc khởi động.
+3. **Strategy stateful**: giữ state ở field instance khiến đa luồng ghi đè nhau. Strategy phải stateless, state truyền qua request.
+4. **Priority trùng gây không xác định**: hai strategy cùng priority và cùng khớp → kết quả phụ thuộc thứ tự nạp. Giữ priority phân biệt.
+5. **Bật/tắt không thread-safe**: dùng {{ConcurrentHashMap.newKeySet()}} cho tập disabled, tránh {{HashMap}} thường.
+
+### Liên hệ phỏng vấn
+
+Khi được hỏi "làm sao loại bỏ if-else tính phí theo kênh và còn hỗ trợ biến thể, default, bật/tắt?", hãy trả lời: (1) nêu vấn đề của if-else (vi phạm Open/Closed, khó test, không có default); (2) Strategy + Registry với khóa phức hợp và priority; (3) default strategy để fail-safe; (4) feature flag bật/tắt lúc chạy; (5) các cạm bẫy trùng code, stateful, priority trùng. Nhấn mạnh "thêm biến thể mới = thêm class, không sửa code cũ".`, {
+    title: 'Cài FeeStrategy (Card, VipCard, Wallet, Default) + Registry chọn theo priority, có default và bật/tắt lúc chạy',
+    prompt: `Cài hệ thống tính phí dùng Strategy + Registry, chỉ dùng JDK:
+- {{FeeRequest}}: channel, region, tier.
+- Interface {{FeeStrategy}}: {{code()}}, {{priority()}} (nhỏ = xét trước), {{matches(FeeRequest)}}, {{calculate(BigDecimal amount)}}.
+- 4 strategy: {{CardStrategy}} (code CARD, priority 10, khớp channel CARD, phí amount*0.029+500), {{VipCardStrategy}} (code CARD_VIP, priority 5, khớp CARD và tier VIP, phí amount*0.020), {{WalletStrategy}} (code WALLET, priority 10, phí amount*0.015), {{DefaultStrategy}} (code DEFAULT, priority 100, luôn khớp, phí amount*0.010+1000).
+- {{FeeStrategyRegistry}}: constructor nhận {{List<FeeStrategy>}}, ném {{IllegalStateException}} nếu trùng code hoặc rỗng, sắp xếp theo priority tăng dần; {{setEnabled(code, enabled)}} bật/tắt; {{resolve(req)}} trả strategy đầu tiên còn bật và khớp, không có thì ném {{IllegalStateException}}; {{calculate(req, amount)}} dùng resolve.
+- Dùng {{BigDecimal}} cho tiền.`,
+    starter: `import java.math.BigDecimal;
+import java.util.*;
+import java.util.concurrent.*;
+
+record FeeRequest(String channel, String region, String tier) {}
+
+interface FeeStrategy {
+    String code();
+    int priority();
+    boolean matches(FeeRequest req);
+    BigDecimal calculate(BigDecimal amount);
+}
+
+class CardStrategy implements FeeStrategy {
+    public String code() { return "CARD"; }
+    public int priority() { return 10; }
+    public boolean matches(FeeRequest req) { throw new UnsupportedOperationException("TODO"); }
+    public BigDecimal calculate(BigDecimal amount) { throw new UnsupportedOperationException("TODO"); }
+}
+
+class VipCardStrategy implements FeeStrategy {
+    public String code() { return "CARD_VIP"; }
+    public int priority() { return 5; }
+    public boolean matches(FeeRequest req) { throw new UnsupportedOperationException("TODO"); }
+    public BigDecimal calculate(BigDecimal amount) { throw new UnsupportedOperationException("TODO"); }
+}
+
+class WalletStrategy implements FeeStrategy {
+    public String code() { return "WALLET"; }
+    public int priority() { return 10; }
+    public boolean matches(FeeRequest req) { throw new UnsupportedOperationException("TODO"); }
+    public BigDecimal calculate(BigDecimal amount) { throw new UnsupportedOperationException("TODO"); }
+}
+
+class DefaultStrategy implements FeeStrategy {
+    public String code() { return "DEFAULT"; }
+    public int priority() { return 100; }
+    public boolean matches(FeeRequest req) { throw new UnsupportedOperationException("TODO"); }
+    public BigDecimal calculate(BigDecimal amount) { throw new UnsupportedOperationException("TODO"); }
+}
+
+class FeeStrategyRegistry {
+    private final List<FeeStrategy> all = new ArrayList<>();
+    private final Set<String> disabled = ConcurrentHashMap.newKeySet();
+    FeeStrategyRegistry(List<FeeStrategy> strategies) { throw new UnsupportedOperationException("TODO"); }
+    void setEnabled(String code, boolean enabled) { throw new UnsupportedOperationException("TODO"); }
+    FeeStrategy resolve(FeeRequest req) { throw new UnsupportedOperationException("TODO"); }
+    BigDecimal calculate(FeeRequest req, BigDecimal amount) { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `public class Main {
+    static int p=0,n=0; static void c(String s,boolean b){n++;if(b){p++;System.out.println("PASS "+s);}else System.out.println("FAIL "+s);}
+    static void eq(BigDecimal a, BigDecimal b){ if(a.compareTo(b)!=0) throw new AssertionError("expected "+a+" got "+b); }
+    public static void main(String[] x){
+        List<FeeStrategy> list = List.of(new CardStrategy(), new VipCardStrategy(), new WalletStrategy(), new DefaultStrategy());
+        FeeStrategyRegistry reg = new FeeStrategyRegistry(list);
+        BigDecimal amt = new BigDecimal("100000");
+        eq(reg.calculate(new FeeRequest("CARD","HN","NORMAL"), amt), new BigDecimal("3400"));
+        eq(reg.calculate(new FeeRequest("CARD","HN","VIP"), amt), new BigDecimal("2000"));
+        eq(reg.calculate(new FeeRequest("WALLET","HN","NORMAL"), amt), new BigDecimal("1500"));
+        eq(reg.calculate(new FeeRequest("CRYPTO","HN","NORMAL"), amt), new BigDecimal("2000"));
+        c("priority picks VIP over regular card", reg.resolve(new FeeRequest("CARD","HN","VIP")).code().equals("CARD_VIP"));
+        c("default used for unknown channel", reg.resolve(new FeeRequest("CRYPTO","HN","NORMAL")).code().equals("DEFAULT"));
+        reg.setEnabled("CARD_VIP", false);
+        c("disable VIP falls back to card", reg.resolve(new FeeRequest("CARD","HN","VIP")).code().equals("CARD"));
+        reg.setEnabled("CARD", false);
+        reg.setEnabled("DEFAULT", false);
+        boolean threw=false; try{ reg.resolve(new FeeRequest("CARD","HN","VIP")); }catch(IllegalStateException e){ threw=true; }
+        c("no strategy throws when all disabled", threw);
+        boolean dup=false; try{ new FeeStrategyRegistry(List.of(new CardStrategy(), new CardStrategy())); }catch(IllegalStateException e){ dup=true; }
+        c("duplicate code rejected", dup);
+        System.out.println("RESULT "+p+"/"+n);
+    }
+}`,
+    reference: `import java.math.BigDecimal;
+import java.util.*;
+import java.util.concurrent.*;
+
+record FeeRequest(String channel, String region, String tier) {}
+
+interface FeeStrategy {
+    String code();
+    int priority();
+    boolean matches(FeeRequest req);
+    BigDecimal calculate(BigDecimal amount);
+}
+
+class CardStrategy implements FeeStrategy {
+    public String code() { return "CARD"; }
+    public int priority() { return 10; }
+    public boolean matches(FeeRequest req) { return "CARD".equalsIgnoreCase(req.channel()); }
+    public BigDecimal calculate(BigDecimal amount) { return amount.multiply(new BigDecimal("0.029")).add(new BigDecimal("500")); }
+}
+
+class VipCardStrategy implements FeeStrategy {
+    public String code() { return "CARD_VIP"; }
+    public int priority() { return 5; }
+    public boolean matches(FeeRequest req) { return "CARD".equalsIgnoreCase(req.channel()) && "VIP".equalsIgnoreCase(req.tier()); }
+    public BigDecimal calculate(BigDecimal amount) { return amount.multiply(new BigDecimal("0.020")); }
+}
+
+class WalletStrategy implements FeeStrategy {
+    public String code() { return "WALLET"; }
+    public int priority() { return 10; }
+    public boolean matches(FeeRequest req) { return "WALLET".equalsIgnoreCase(req.channel()); }
+    public BigDecimal calculate(BigDecimal amount) { return amount.multiply(new BigDecimal("0.015")); }
+}
+
+class DefaultStrategy implements FeeStrategy {
+    public String code() { return "DEFAULT"; }
+    public int priority() { return 100; }
+    public boolean matches(FeeRequest req) { return true; }
+    public BigDecimal calculate(BigDecimal amount) { return amount.multiply(new BigDecimal("0.010")).add(new BigDecimal("1000")); }
+}
+
+class FeeStrategyRegistry {
+    private final List<FeeStrategy> all = new ArrayList<>();
+    private final Set<String> disabled = ConcurrentHashMap.newKeySet();
+    FeeStrategyRegistry(List<FeeStrategy> strategies) {
+        Set<String> seen = new HashSet<>();
+        for (FeeStrategy s : strategies) {
+            if (!seen.add(s.code())) throw new IllegalStateException("Duplicate strategy code: " + s.code());
+            all.add(s);
+        }
+        if (all.isEmpty()) throw new IllegalStateException("No strategies registered");
+        all.sort(Comparator.comparingInt(FeeStrategy::priority));
+    }
+    void setEnabled(String code, boolean enabled) { if (enabled) disabled.remove(code); else disabled.add(code); }
+    FeeStrategy resolve(FeeRequest req) {
+        for (FeeStrategy s : all) {
+            if (disabled.contains(s.code())) continue;
+            if (s.matches(req)) return s;
+        }
+        throw new IllegalStateException("No enabled strategy matches " + req);
+    }
+    BigDecimal calculate(FeeRequest req, BigDecimal amount) { return resolve(req).calculate(amount); }
+}`,
+    hints: [
+      'Mỗi strategy chỉ lo code, priority, matches và công thức phí; registry lo gom, sort, chọn.',
+      'Constructor dùng Set để phát hiện trùng code và ném IllegalStateException; sort theo priority tăng dần.',
+      'resolve duyệt danh sách đã sort, bỏ qua code trong tập disabled, trả strategy đầu tiên matches; hết thì ném lỗi.',
+      'DefaultStrategy.matches luôn true và priority 100 nên là chốt cuối; tắt nó thì resolve ném lỗi.',
+    ],
+    explain: `Registry build danh sách đã sort theo priority một lần, resolve O(N) với N nhỏ (số strategy). Strategy VIP (priority 5) được xét trước Card (priority 10) nên thẻ VIP dùng phí 2.0% thay vì 2.9%+500. Default (priority 100, matches luôn true) là phương án dự phòng cho kênh lạ, tránh 500. setEnabled dùng ConcurrentHashMap.newKeySet() để bật/tắt an toàn đa luồng. Trùng code bị chặn lúc khởi động. Test kiểm tra: phí từng biến thể, VIP thắng card thường, default cho kênh lạ, tắt VIP rơi về card, tắt hết thì ném lỗi, trùng code bị từ chối.`,
+  }, [
+    { q: 'Khi có cả CardStrategy (priority 10) và VipCardStrategy (priority 5) cùng khớp thẻ VIP, strategy nào được chọn?', options: ['CardStrategy vì tên đứng trước', 'VipCardStrategy vì priority nhỏ hơn nên được xét trước', 'DefaultStrategy vì luôn khớp', 'Kết quả phụ thuộc thứ tự bean nạp, không xác định'], answer: 1, explain: 'Registry sắp xếp theo priority tăng dần và chọn strategy đầu tiên còn bật và khớp. VIP priority 5 < 10 nên được xét trước và thắng. Nếu hai strategy cùng priority và cùng khớp thì mới phụ thuộc thứ tự duyệt; ở đây priority phân biệt nên xác định.' },
+    { q: 'Vì sao hệ thống tính phí nên có một DefaultStrategy?', options: ['Để tăng tốc độ tính toán', 'Khi kênh lạ chưa có strategy, request rơi về công thức cơ bản thay vì ném exception trả 500', 'Để thay thế mọi strategy khác', 'Để mã hóa số tiền'], answer: 1, explain: 'Default (matches luôn true, priority lớn nhất) là chốt cuối an toàn: kênh mới xuất hiện trước khi deploy strategy của nó vẫn tính được phí (fail-safe), tránh HTTP 500 giữa giờ cao điểm. Nó không tăng tốc, không thay thế strategy cụ thể, không mã hóa tiền.' },
+    { q: 'Hai strategy có cùng code() đăng ký vào registry sẽ gây ra gì nếu không kiểm tra?', options: ['Máy chủ tự khởi động lại', 'Strategy sau ghi đè strategy trước một cách thầm lặng, khó debug', 'Tự động xóa strategy cũ', 'Không ảnh hưởng gì'], answer: 1, explain: 'Nếu chỉ put vào Map mà không kiểm tra, bean đăng ký sau ghi đè bean trước, khiến logic tính phí dùng nhầm class mà không có cảnh báo. Dùng Set.add hoặc putIfAbsent để ném IllegalStateException ngay lúc khởi động.' },
+    { q: 'Vì sao tập disabled nên dùng ConcurrentHashMap.newKeySet() thay vì HashMap thường?', options: ['HashMap nhanh hơn', 'setEnabled có thể gọi từ nhiều luồng (ops, scheduler) nên cần tập an toàn đa luồng, tránh ConcurrentModificationException', 'HashMap không lưu được String', 'Để tiết kiệm bộ nhớ'], answer: 1, explain: 'Bật/tắt lúc chạy có thể bị gọi đồng thời từ nhiều luồng; HashMap thường không an toàn và có thể hỏng cấu trúc hoặc ném ConcurrentModificationException khi resolve đang duyệt. ConcurrentHashMap.newKeySet() cho phép đọc/ghi đồng thời an toàn.' },
+  ], ['strategy-pattern', 'factory-pattern', 'default-strategy', 'feature-flag', 'open-closed', 'priority']),
+
+  lesson('020', 20, 'Outbox + Inbox: từ ghi đúng đến xử lý đúng một lần (effectively-once) với relay at-least-once và consumer dedup', 'senior', [
+    'Hiểu vì sao relay at-least-once gửi trùng và vì sao consumer phải idempotent (Inbox pattern)',
+    'Mô phỏng ghi đơn + outbox cùng transaction giả, relay gửi (có redelivery), consumer dùng bảng inbox unique để xử lý mỗi event đúng một lần',
+    'Phân biệt at-least-once, at-most-once và effectively-once, biết check-then-act có race nên phải dùng unique constraint',
+  ], `**Tóm tắt:** Outbox đảm bảo "ghi dữ liệu nghiệp vụ + ghi event" nằm trong cùng một transaction DB, nên không mất event. Nhưng relay (bên gửi) là at-least-once: khi mạng chập chờn hoặc relay crash sau khi gửi mà chưa đánh dấu, event sẽ được gửi lại. Inbox pattern ở consumer (một bảng event_id duy nhất) giúp mỗi event chỉ được xử lý đúng một lần, đạt kết quả effectively-once. Bài này mô phỏng trọn vòng: ghi đơn + outbox, relay gửi (có redelivery), consumer inbox dedup.
+
+### Thuật ngữ cần nắm (giải thích từ gốc)
+
+- **Dual-write problem** (bài toán ghi đôi): ghi vào DB và gọi hệ thống ngoài (Kafka, HTTP) là hai hệ thống không chung transaction; crash giữa chừng làm mất event hoặc sinh event ảo.
+- **Outbox** (hộp thư đi): một bảng trong cùng DB nghiệp vụ, chứa event cần gửi. Ghi event vào đây cùng transaction với dữ liệu nghiệp vụ.
+- **Relay** (bên phát): tiến trình đọc outbox, gửi lên message broker, rồi đánh dấu đã gửi.
+- **Inbox** (hộp thư đến): bảng ở consumer ghi lại event_id đã xử lý, dùng để nhận biết event trùng.
+- **event_id** (định danh event): một chuỗi duy nhất (thường UUID) gắn với mỗi event, là chìa khóa để dedup.
+- **at-least-once** (ít nhất một lần): thông điệp có thể đến nhiều lần, nhưng không mất.
+- **effectively-once** (đúng một lần trên thực tế): kết quả nghiệp vụ như thể chỉ xử lý một lần, nhờ dedup.
+- **Idempotent** (bất biến khi lặp): xử lý một event hai lần cho kết quả như xử lý một lần.
+
+### Nhắc lại: vì sao cần Outbox
+
+Nếu code vừa {{orderRepo.save}} vừa {{kafka.send}} mà không có outbox, hai thao tác không chung transaction: gửi Kafka xong nhưng commit DB fail thì event ảo; commit DB xong nhưng crash trước khi gửi thì mất event. Outbox đưa event vào cùng transaction với dữ liệu: hoặc cả hai cùng commit, hoặc cùng rollback.
+
+### Vì sao relay lại gửi trùng (at-least-once)
+
+Relay làm ba việc: đọc outbox, gửi broker, đánh dấu {{sent_at}}. Nếu relay gửi broker thành công nhưng crash (hoặc timeout) trước khi cập nhật {{sent_at}}, lần sau relay đọc lại event đó và gửi lần nữa. Đây là "at-least-once": không mất, nhưng có thể trùng. Không có cách rẻ nào để biến nó thành exactly-once tuyệt đối giữa hai hệ phân tán; thay vào đó ta để consumer chịu trách nhiệm dedup.
+
+### Inbox pattern: consumer xử lý đúng một lần
+
+Consumer nhận event kèm {{event_id}}. Trước khi xử lý nghiệp vụ, nó thử ghi {{event_id}} vào bảng inbox với ràng buộc UNIQUE (hoặc {{Set.add}}/{{putIfAbsent}} trong bộ nhớ). Nếu event_id đã có, đây là bản trùng, bỏ qua. Nếu chưa có, xử lý nghiệp vụ. Kết hợp lại: relay at-least-once + consumer idempotent = effectively-once.
+
+### Cơ chế từng bước
+
+**Bước 1: Ghi đơn + outbox cùng "transaction".** {{OrderService.create}} lưu order vào repo rồi lưu một {{OutboxEvent}} (event_id = "evt-" + orderId) vào outbox repo. Ở bài tập, "transaction" giả lập bằng việc gọi hai save liên tiếp; DB thật dùng {{@Transactional}} để đảm bảo ACID.
+
+**Bước 2: Relay đọc unsent và gửi.** {{OutboxRelay.runOnce}} lấy các event {{sentAt == null}}, gọi {{broker.send(key, payload, eventId)}}, rồi {{markSent}}.
+
+**Bước 3: Broker mô phỏng redelivery.** {{FakeBroker}} giữ tập event_id cần "giao lại"; khi gửi một event, nó gọi consumer một lần, và nếu event_id nằm trong tập đó thì gọi consumer lần hai — mô phỏng at-least-once.
+
+**Bước 4: Consumer dedup bằng inbox.** {{IdempotentConsumer.handle}} gọi {{inbox.tryInsert(eventId)}}; nếu false (đã có) thì return, không xử lý lại; nếu true thì ghi nhận đơn đã áp dụng.
+
+**Bước 5: Kết quả.** Dù broker giao event của đơn 2 hai lần, consumer chỉ áp dụng mỗi đơn một lần; inbox có đúng 3 bản ghi cho 3 đơn.
+
+~~~java
+void handle(String eventId, String aggregateId, String payload) {
+    if (!inbox.tryInsert(eventId)) return; // event trùng -> bỏ qua
+    applied.add(aggregateId);              // xử lý nghiệp vụ đúng một lần
+}
+~~~
+
+### Vì sao check-then-act có race, và cách sửa
+
+Nếu consumer làm "kiểm tra inbox.contains(eventId) rồi mới xử lý" bằng hai bước riêng, hai luồng cùng nhận event trùng có thể cùng thấy "chưa có" rồi cùng xử lý. Cách đúng là một thao tác nguyên tử: {{Set.add}} / {{putIfAbsent}} / {{INSERT ... ON CONFLICT DO NOTHING}} trả về "có phải lần đầu không" trong một bước. Bài tập dùng {{ConcurrentHashMap.newKeySet()}} để {{add}} là nguyên tử.
+
+### So sánh các mức đảm bảo
+
+| Mức | Nghĩa | Đạt bằng |
+|---|---|---|
+| at-most-once | Có thể mất, không trùng | Gửi rồi quên, không retry |
+| at-least-once | Không mất, có thể trùng | Relay retry + đánh dấu sau |
+| effectively-once | Kết quả như đúng một lần | at-least-once + consumer idempotent (inbox) |
+
+### Lỗi hay gặp trên production
+
+1. **Không có inbox ở consumer**: relay gửi trùng → xử lý nghiệp vụ hai lần (trừ tiền hai lần). Cách sửa: bảng inbox event_id unique.
+2. **Check-then-act không nguyên tử**: hai luồng cùng xử lý. Cách sửa: Set.add / INSERT ON CONFLICT.
+3. **Ghi inbox và xử lý nghiệp vụ không cùng transaction**: nếu inbox commit rồi nghiệp vụ fail, lần retry thấy "đã xử lý" và bỏ qua → mất. Cách sửa: cùng transaction, fail thì rollback cả inbox.
+4. **event_id không duy nhất**: hai event khác nhau cùng id → dedup nhầm. Cách sửa: UUID/ULID khi tạo outbox.
+5. **Không đánh dấu sent sau khi gửi**: relay gửi lại mãi. Thực tế đánh dấu sent và gửi nằm trong cùng bước để at-least-once có kiểm soát.
+
+### Liên hệ phỏng vấn
+
+Khi được hỏi "làm sao vừa không mất event vừa không xử lý trùng?", hãy trả lời: (1) Outbox đưa event vào cùng transaction với dữ liệu; (2) relay at-least-once nên có thể gửi trùng; (3) consumer dùng inbox (event_id unique) để dedup, đạt effectively-once; (4) check-then-act phải nguyên tử (INSERT ON CONFLICT / Set.add); (5) inbox và nghiệp vụ cùng transaction để fail thì rollback. Nhấn mạnh "exactly-once tuyệt đối giữa hai hệ phân tán là không có; effectively-once = at-least-once + idempotent consumer".`, {
+    title: 'Mô phỏng Outbox + Inbox: ghi Order + OutboxEvent cùng transaction giả, relay gửi (có redelivery), consumer inbox dedup xử lý đúng một lần',
+    prompt: `Cài mô phỏng Outbox + Inbox chỉ dùng JDK (không DB thật):
+- {{Order}}: id, customerId, amount. {{OrderRequest}}: customerId, amount.
+- {{OutboxEvent}}: eventId, aggregateType, aggregateId, eventType, payload, sentAt (null = chưa gửi), có {{withSentAt}}.
+- {{InMemoryOrderRepo}}: save, findById. {{InMemoryOutboxRepo}}: save, findUnsent(limit) theo thứ tự insert, markSent(eventId), size().
+- {{OrderService.create(req)}}: sinh order (id tăng dần), lưu order, tạo OutboxEvent(eventId="evt-"+id, type OrderCreated, payload JSON order), lưu outbox. Trả order.
+- {{InboxStore}}: {{tryInsert(eventId)}} trả true nếu lần đầu (dùng ConcurrentHashMap.newKeySet), false nếu đã có; {{size()}}.
+- {{IdempotentConsumer}}: {{handle(eventId, aggregateId, payload)}} — nếu tryInsert false thì return (trùng), true thì thêm aggregateId vào danh sách applied; {{applyCount()}}, {{appliedOrders()}}.
+- {{MessageBroker}}: {{send(key, payload, eventId)}}. {{FakeBroker}}: có {{duplicate(eventId...)}}; send gọi consumer.handle một lần, nếu eventId nằm trong tập duplicate thì gọi lần hai (mô phỏng redelivery).
+- {{OutboxRelay.runOnce()}}: đọc unsent(100), broker.send, markSent.
+Yêu cầu: dù broker giao trùng event của một đơn, consumer chỉ áp dụng mỗi đơn một lần; chạy runOnce lần hai không thêm gì.`,
+    starter: `import java.util.*;
+import java.time.*;
+import java.util.concurrent.*;
+
+record Order(long id, String customerId, java.math.BigDecimal amount) {}
+record OrderRequest(String customerId, java.math.BigDecimal amount) {}
+record OutboxEvent(String eventId, String aggregateType, String aggregateId, String eventType, String payload, OffsetDateTime sentAt) {
+    OutboxEvent(String eventId, String aggregateType, String aggregateId, String eventType, String payload) {
+        this(eventId, aggregateType, aggregateId, eventType, payload, null);
+    }
+    OutboxEvent withSentAt(OffsetDateTime t) { return new OutboxEvent(eventId, aggregateType, aggregateId, eventType, payload, t); }
+}
+
+class InMemoryOrderRepo { void save(Order o) { throw new UnsupportedOperationException("TODO"); } Order findById(long id) { throw new UnsupportedOperationException("TODO"); } }
+class InMemoryOutboxRepo { void save(OutboxEvent e) { throw new UnsupportedOperationException("TODO"); } List<OutboxEvent> findUnsent(int limit) { throw new UnsupportedOperationException("TODO"); } void markSent(String eventId) { throw new UnsupportedOperationException("TODO"); } int size() { throw new UnsupportedOperationException("TODO"); } }
+
+class OrderService {
+    private final InMemoryOrderRepo orderRepo;
+    private final InMemoryOutboxRepo outboxRepo;
+    private long nextId = 1;
+    OrderService(InMemoryOrderRepo o, InMemoryOutboxRepo ob) { this.orderRepo=o; this.outboxRepo=ob; }
+    Order create(OrderRequest req) { throw new UnsupportedOperationException("TODO"); }
+}
+
+class InboxStore {
+    private final Set<String> processed = ConcurrentHashMap.newKeySet();
+    boolean tryInsert(String eventId) { throw new UnsupportedOperationException("TODO"); }
+    int size() { throw new UnsupportedOperationException("TODO"); }
+}
+
+class IdempotentConsumer {
+    private final InboxStore inbox;
+    private final List<String> applied = Collections.synchronizedList(new ArrayList<>());
+    IdempotentConsumer(InboxStore inbox) { this.inbox = inbox; }
+    void handle(String eventId, String aggregateId, String payload) { throw new UnsupportedOperationException("TODO"); }
+    int applyCount() { throw new UnsupportedOperationException("TODO"); }
+    List<String> appliedOrders() { throw new UnsupportedOperationException("TODO"); }
+}
+
+interface MessageBroker { void send(String key, String payload, String eventId); }
+
+class FakeBroker implements MessageBroker {
+    private final IdempotentConsumer consumer;
+    private final Set<String> duplicateEventIds = new HashSet<>();
+    FakeBroker(IdempotentConsumer consumer) { this.consumer = consumer; }
+    FakeBroker duplicate(String... eventIds) { throw new UnsupportedOperationException("TODO"); }
+    public void send(String key, String payload, String eventId) { throw new UnsupportedOperationException("TODO"); }
+}
+
+class OutboxRelay {
+    private final InMemoryOutboxRepo outboxRepo;
+    private final MessageBroker broker;
+    OutboxRelay(InMemoryOutboxRepo r, MessageBroker b) { this.outboxRepo=r; this.broker=b; }
+    void runOnce() { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `public class Main {
+    static int p=0,n=0; static void c(String s,boolean b){n++;if(b){p++;System.out.println("PASS "+s);}else System.out.println("FAIL "+s);}
+    public static void main(String[] a){
+        InMemoryOrderRepo orderRepo = new InMemoryOrderRepo();
+        InMemoryOutboxRepo outboxRepo = new InMemoryOutboxRepo();
+        OrderService svc = new OrderService(orderRepo, outboxRepo);
+        InboxStore inbox = new InboxStore();
+        IdempotentConsumer consumer = new IdempotentConsumer(inbox);
+        FakeBroker broker = new FakeBroker(consumer);
+        OutboxRelay relay = new OutboxRelay(outboxRepo, broker);
+
+        svc.create(new OrderRequest("C1", new java.math.BigDecimal("100000")));
+        svc.create(new OrderRequest("C2", new java.math.BigDecimal("200000")));
+        svc.create(new OrderRequest("C3", new java.math.BigDecimal("300000")));
+        c("3 orders + 3 outbox events", orderRepo.findById(1)!=null && outboxRepo.size()==3);
+        c("outbox unsent before relay", outboxRepo.findUnsent(100).size()==3);
+
+        broker.duplicate("evt-2"); // mô phỏng redelivery event của đơn 2
+        relay.runOnce();
+        c("relay sent all, unsent empty", outboxRepo.findUnsent(100).isEmpty());
+        c("consumer applied each order exactly once despite duplicate", consumer.applyCount()==3);
+        c("applied orders are 1,2,3", consumer.appliedOrders().size()==3 && consumer.appliedOrders().contains("1") && consumer.appliedOrders().contains("2") && consumer.appliedOrders().contains("3"));
+        c("inbox recorded 3 unique events", inbox.size()==3);
+
+        relay.runOnce(); // không còn unsent -> không giao thêm
+        c("second runOnce adds nothing", consumer.applyCount()==3 && inbox.size()==3);
+        System.out.println("RESULT "+p+"/"+n);
+    }
+}`,
+    reference: `import java.util.*;
+import java.time.*;
+import java.util.concurrent.*;
+
+record Order(long id, String customerId, java.math.BigDecimal amount) {}
+record OrderRequest(String customerId, java.math.BigDecimal amount) {}
+record OutboxEvent(String eventId, String aggregateType, String aggregateId, String eventType, String payload, OffsetDateTime sentAt) {
+    OutboxEvent(String eventId, String aggregateType, String aggregateId, String eventType, String payload) {
+        this(eventId, aggregateType, aggregateId, eventType, payload, null);
+    }
+    OutboxEvent withSentAt(OffsetDateTime t) { return new OutboxEvent(eventId, aggregateType, aggregateId, eventType, payload, t); }
+}
+
+class InMemoryOrderRepo {
+    private final Map<Long, Order> map = new HashMap<>();
+    void save(Order o) { map.put(o.id(), o); }
+    Order findById(long id) { return map.get(id); }
+}
+
+class InMemoryOutboxRepo {
+    private final Map<String, OutboxEvent> map = new LinkedHashMap<>();
+    void save(OutboxEvent e) { map.put(e.eventId(), e); }
+    List<OutboxEvent> findUnsent(int limit) {
+        List<OutboxEvent> r = new ArrayList<>();
+        for (OutboxEvent e : map.values()) { if (e.sentAt() == null) r.add(e); if (r.size() >= limit) break; }
+        return r;
+    }
+    void markSent(String eventId) { OutboxEvent e = map.get(eventId); if (e != null) map.put(eventId, e.withSentAt(OffsetDateTime.now())); }
+    int size() { return map.size(); }
+}
+
+class OrderService {
+    private final InMemoryOrderRepo orderRepo;
+    private final InMemoryOutboxRepo outboxRepo;
+    private long nextId = 1;
+    OrderService(InMemoryOrderRepo o, InMemoryOutboxRepo ob) { this.orderRepo=o; this.outboxRepo=ob; }
+    Order create(OrderRequest req) {
+        Order order = new Order(nextId++, req.customerId(), req.amount());
+        orderRepo.save(order);
+        String eventId = "evt-" + order.id();
+        String payload = "{\\"id\\":" + order.id() + ",\\"customerId\\":\\"" + order.customerId() + "\\",\\"amount\\":" + order.amount() + "}";
+        outboxRepo.save(new OutboxEvent(eventId, "Order", String.valueOf(order.id()), "OrderCreated", payload));
+        return order;
+    }
+}
+
+class InboxStore {
+    private final Set<String> processed = ConcurrentHashMap.newKeySet();
+    boolean tryInsert(String eventId) { return processed.add(eventId); }
+    int size() { return processed.size(); }
+}
+
+class IdempotentConsumer {
+    private final InboxStore inbox;
+    private final List<String> applied = Collections.synchronizedList(new ArrayList<>());
+    IdempotentConsumer(InboxStore inbox) { this.inbox = inbox; }
+    void handle(String eventId, String aggregateId, String payload) {
+        if (!inbox.tryInsert(eventId)) return; // event trùng -> bỏ qua
+        applied.add(aggregateId);
+    }
+    int applyCount() { return applied.size(); }
+    List<String> appliedOrders() { return List.copyOf(applied); }
+}
+
+interface MessageBroker { void send(String key, String payload, String eventId); }
+
+class FakeBroker implements MessageBroker {
+    private final IdempotentConsumer consumer;
+    private final Set<String> duplicateEventIds = new HashSet<>();
+    FakeBroker(IdempotentConsumer consumer) { this.consumer = consumer; }
+    FakeBroker duplicate(String... eventIds) { duplicateEventIds.addAll(Arrays.asList(eventIds)); return this; }
+    public void send(String key, String payload, String eventId) {
+        consumer.handle(eventId, key, payload);            // lần giao đầu
+        if (duplicateEventIds.contains(eventId)) {
+            consumer.handle(eventId, key, payload);        // redelivery (at-least-once)
+        }
+    }
+}
+
+class OutboxRelay {
+    private final InMemoryOutboxRepo outboxRepo;
+    private final MessageBroker broker;
+    OutboxRelay(InMemoryOutboxRepo r, MessageBroker b) { this.outboxRepo=r; this.broker=b; }
+    void runOnce() {
+        for (OutboxEvent e : outboxRepo.findUnsent(100)) {
+            broker.send(e.aggregateId(), e.payload(), e.eventId());
+            outboxRepo.markSent(e.eventId());
+        }
+    }
+}`,
+    hints: [
+      'OrderService.create lưu order rồi lưu OutboxEvent(eventId="evt-"+id) — mô phỏng cùng transaction bằng hai save liên tiếp.',
+      'InboxStore.tryInsert dùng ConcurrentHashMap.newKeySet().add (nguyên tử): true nếu lần đầu, false nếu trùng.',
+      'IdempotentConsumer.handle: nếu tryInsert false thì return; true thì thêm aggregateId vào applied.',
+      'FakeBroker.send gọi consumer.handle một lần, nếu eventId trong tập duplicate thì gọi lần hai (redelivery).',
+      'OutboxRelay.runOnce đọc unsent, broker.send, markSent; chạy lần hai không còn unsent nên không giao thêm.',
+    ],
+    explain: `Mô phỏng trọn vòng effectively-once: OrderService ghi order + outbox cùng "transaction"; relay đọc unsent, gửi broker, đánh dấu sent. FakeBroker có thể giao trùng (redelivery) mô phỏng at-least-once. Consumer dùng InboxStore (Set add nguyên tử) để dedup: event trùng bị bỏ qua, mỗi đơn chỉ áp dụng một lần. Test: 3 đơn tạo 3 event; broker duplicate evt-2 nhưng applyCount vẫn 3; inbox 3 bản ghi; runOnce lần hai không thêm. Điểm mấu chốt: exactly-once tuyệt đối không có giữa hai hệ phân tán; effectively-once = at-least-once relay + idempotent consumer.`,
+  }, [
+    { q: 'Vì sao relay (bên gửi) là at-least-once và có thể gửi trùng event?', options: ['Vì relay cố tình gửi hai lần cho vui', 'Relay gửi broker thành công nhưng crash/timeout trước khi đánh dấu sent_at, lần sau đọc lại và gửi lại', 'Vì Kafka không cho phép gửi một lần', 'Vì outbox lưu hai bản mỗi event'], answer: 1, explain: 'Relay làm ba bước: đọc, gửi, đánh dấu sent_at. Nếu crash sau khi gửi mà trước khi đánh dấu, event vẫn ở trạng thái unsent và được gửi lại lần sau. Đó là at-least-once: không mất nhưng có thể trùng. Không phải cố tình, không phải do Kafka, không phải do outbox lưu hai bản.' },
+    { q: 'Inbox pattern giúp consumer đạt điều gì?', options: ['Làm relay gửi nhanh hơn', 'Mỗi event_id chỉ được xử lý một lần dù nhận trùng, đạt effectively-once', 'Nén payload nhỏ lại', 'Thay thế hoàn toàn outbox'], answer: 1, explain: 'Inbox lưu event_id đã xử lý với ràng buộc unique; event trùng bị bỏ qua. Kết hợp relay at-least-once + consumer idempotent (inbox) cho kết quả effectively-once. Inbox không làm relay nhanh hơn, không nén dữ liệu, không thay thế outbox (chúng bổ sung nhau ở hai đầu).' },
+    { q: 'Vì sao kiểm tra inbox rồi mới xử lý (check-then-act) hai bước riêng có thể sai?', options: ['Vì kiểm tra chậm', 'Hai luồng cùng nhận event trùng có thể cùng thấy "chưa có" rồi cùng xử lý; cần thao tác nguyên tử như Set.add / INSERT ON CONFLICT', 'Vì inbox không lưu được event_id', 'Vì event_id luôn null'], answer: 1, explain: 'Check-then-act không nguyên tử: hai luồng cùng đọc "chưa có" trước khi cùng ghi, dẫn tới xử lý hai lần. Dùng Set.add / putIfAbsent / INSERT ... ON CONFLICT DO NOTHING trả về "có phải lần đầu không" trong một thao tác nguyên tử.' },
+    { q: 'Nếu inbox commit riêng rồi mới xử lý nghiệp vụ, khi nghiệp vụ fail thì điều gì xảy ra ở lần retry?', options: ['Retry xử lý lại bình thường', 'Retry thấy event_id đã có trong inbox nên bỏ qua, gây mất event', 'Inbox tự xóa bản ghi', 'Không ảnh hưởng'], answer: 1, explain: 'Nếu inbox đã commit mà nghiệp vụ fail, lần retry Kafka thấy inserted==0 (trùng) và bỏ qua -> mất event. Cách đúng: ghi inbox và xử lý nghiệp vụ trong cùng transaction; fail thì rollback cả inbox để retry xử lý lại.' },
+  ], ['outbox-pattern', 'inbox-pattern', 'idempotent-consumer', 'effectively-once', 'at-least-once', 'event-driven']),
   );
 })();
