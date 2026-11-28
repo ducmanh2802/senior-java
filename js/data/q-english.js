@@ -13571,6 +13571,626 @@ I pushed back when a deadline required shipping a payment API with a known SQL i
 `,
   follow: ['How do you handle pressure from management?', 'What is CVSS?', 'How do you document the decision?'],
   tags: ['deadline', 'security', 'leadership'],
+  lang: 'en',
+},
+{
+  id: 'english-267',
+  topic: 'english',
+  level: 'senior',
+  q: 'You put an object into a HashMap, then change one of its fields, and suddenly get returns null. Why does this happen, and how do you avoid it?',
+  a: `**Tóm tắt:** Khi khóa của HashMap là đối tượng có thể thay đổi (mutable) và bạn thay đổi trường đó sau khi đã put, mã băm (hashCode) của khóa thay đổi, entry bị mắc ở bucket sai, và get() trả về null mặc dù entry vẫn nằm trong bảng. Luật vàng: khóa dùng làm key của HashMap phải không thay đổi (immutable) sau khi đưa vào bảng.
+
+### Tại sao entry biến mất (bước bước)
+Bước 1: put(key, value). Java tính hashCode của khóa, dùng spread function, rồi tính chỉ số bucket = hash AND (dung lượng bảng trừ một), lưu entry vào bucket đó.
+Bước 2: Bạn thay đổi một trường của khóa dùng trong hashCode. Mã băm mới của khóa khác mã băm cũ.
+Bước 3: get(key). Java tính chỉ số bằng hashCode MỚI, tra bucket khác, không tìm thấy entry → trả về null. Entry cũ vẫn ở bucket cũ, biến thành entry "mồ hôi", chiếm bộ nhớ mà không ai tìm thấy.
+
+### Ví dụ code
+~~~java
+public class UserKey {
+  public String email;
+  public UserKey(String email) { this.email = email; }
+  @Override public int hashCode() { return email.hashCode(); }
+  @Override public boolean equals(Object o) {
+    if (!(o instanceof UserKey)) return false;
+    return this.email.equals(((UserKey) o).email);
+  }
+}
+
+Map<UserKey, String> cache = new HashMap<>();
+UserKey key = new UserKey("a@example.com");
+cache.put(key, "profile A");           // lưu ở bucket tính từ "a@example.com"
+key.email = "b@example.com";           // thay đổi email SAU KHI đã put -> hashCode đổi
+String found = cache.get(key);         // null: tìm theo "b@example.com", bucket khác
+String stillThere = cache.get(new UserKey("a@example.com")); // null: entry cũ bị mồ hôi ở bucket cũ
+~~~
+
+### Bảng trade-off: loại khóa nào nên dùng
+| Loại khóa | An toàn làm HashMap key | Lý do |
+| String, Integer, Long | Có | Không thay đổi (immutable), mã băm không đổi sau khi tạo |
+| Java record (trường final) | Có | Dữ liệu không thể thay đổi sau khi tạo |
+| Lớp entity JPA / bean có setter | Không | Trường có thể bị thay đổi sau khi lưu vào HashMap |
+
+### Pitfall trên production
+- Dùng entity JPA (có setter, id tự sinh) làm key: sau khi Hibernate gán id, nếu id vào hashCode thì mã băm đổi, entry mất.
+- Dùng Lombok @Data: hashCode tính từ tất cả trường, bao gồm trường có thể sửa sau này, dễ dẫn tới entry "biến mất".
+- equals và hashCode không nhất quán: hai object equal phải có cùng hashCode, ngược lại không bắt buộc nhưng nên giữ để tránh hành vi lạ.
+
+### Ví dụ đời thực
+Dịch vụ cache hồ sơ người dùng: key là đối tượng UserEntity (có email, tên), value là profile JSON. Sau khi cập nhật email của user, màn hình khác lấy cache lại với cùng đối tượng → get() trả về null, hệ thống truy vấn DB lại, tải DB tăng từ 200 lên 1.000 query mỗi giây trong giờ cao điểm. Sửa: đổi key thành userId (Long, không thay đổi), hoặc tạo đối tượng key mới khi email thay đổi. Kết quả: cache hit rate quay lại 99%, tải DB giảm ngang hàng.
+
+### Sample answer
+If you mutate a key after putting it into a HashMap, get can suddenly return null even though the entry is still there. Here is why: HashMap computes the bucket index from the key's hash code when you call put, and stores the entry in that bucket. If you then change a field used by hashCode, the key's hash code changes. When you call get with the same object, Java looks in the bucket computed from the new hash code — a different bucket — so it does not find the entry. The old entry is now orphaned in its original bucket.
+
+The fix is simple: never mutate a key after putting it into a HashMap. Prefer immutable keys such as String, Integer, Long, or a Java record with only final fields. If you must use a mutable object, create a new key object when the data changes, or better, use an immutable business identifier like a user ID as the key. In one case, we changed a cache keyed by a mutable User entity to use the user ID, and cache lookups stopped returning null.
+
+Never rely on equals alone; hashCode and equals must stay consistent. If two objects are equal, they must produce the same hash code.
+
+### Useful phrases
+- immutable key: khóa không thay đổi
+- hash code: mã băm, dùng để tính chỉ số bucket
+- bucket: thùng chứa các entry cùng chỉ số mảng
+- orphaned entry: entry bị mồ hôi, không tìm thấy nữa
+- business identifier: mã nghiệp vụ, ví dụ user ID
+
+### Lỗi người Việt hay mắc
+- Nói "HashMap mất dữ liệu" mà không giải thích bản chất: entry vẫn còn, chỉ ở bucket sai.
+- Khuyên dùng đồng bộ hóa (synchronized HashMap) để sửa vấn đề này: không giúp, vì gốc là khóa bị thay đổi, không phải vấn đề nhiều luồng.
+- Quên rằng equals và hashCode phải đi cùng nhau.
+
+> Senior tip: Đừng để entity JPA hoặc bean có setter làm key của HashMap. Sau khi Hibernate gán id hoặc các trường thay đổi, hashCode có thể đổi và entry biến mất không dấu vết. Luôn chọn khóa immutable (String, Long, record) hoặc mã nghiệp vụ không đổi, ví dụ userId. Nếu interviewer hỏi thêm: ConcurrentHashMap cũng không cứu được trường hợp này, vì vấn đề nằm ở bản chất của hashCode, không phải độ an toàn luồng.
+`,
+  follow: [
+    'Why must equal objects have the same hashCode?',
+    'What is the difference between hashCode and equals in a HashMap lookup?',
+    'Would ConcurrentHashMap fix this bug?'
+  ],
+  tags: ['java', 'collections', 'hashmap', 'debugging'],
+  lang: 'en'
+},
+{
+  id: 'english-268',
+  topic: 'english',
+  level: 'senior',
+  q: 'Walk me through what happens when a customer places an order in your system, from the API call to the database — and where it could fail.',
+  a: `**Tóm tắt:** Hãy theo dấu một yêu cầu duy nhất: khách hàng gọi API đặt hàng → gateway kiểm tra quyền và giới hạn tốc độ → service xác nhận, kiểm tra kho, ghi đơn vào cơ sở dữ liệu → phản hồi cho khách hàng. Mỗi thành phần có vai trò riêng, và mỗi bước đều có thể hỏng (mạng chậm, cơ sở dữ liệu ngừng hoạt động, hết hàng). Nói rõ rành mỗi bước, nêu điểm hỏng và cách hệ thống xử lý.
+
+### Luồng một yêu cầu đặt hàng (bước bước)
+Bước 1: Khách hàng nhấn "Đặt hàng", ứng dụng gửi HTTP POST đến API gateway.
+Bước 2: Gateway kết thúc kết nối mã hóa TLS, kiểm tra token đăng nhập và giới hạn số yêu cầu mỗi phút của khách hàng (rate limit).
+Bước 3: Order service xác nhận yêu cầu (địa chỉ, số tiền), kiểm tra hàng trong kho, tạo đơn hàng với trạng thái PENDING trong cơ sở dữ liệu.
+Bước 4: Cơ sở dữ liệu ghi đơn hàng và phản hồi kết quả; service chuyển trạng thái thành SUCCESS hoặc FAILED và trả lời khách hàng.
+
+~~~seq
+actors: Customer | API Gateway | Order Service | PostgreSQL
+Customer -> API Gateway: đặt hàng (POST)
+API Gateway -> Order Service: chuyển yêu cầu
+Order Service -> PostgreSQL: ghi đơn PENDING
+PostgreSQL --> Order Service: xác nhận đã ghi
+Order Service --> API Gateway: phản hồi thành công
+API Gateway --> Customer: thông báo đặt hàng thành công
+note Customer..PostgreSQL: toàn bộ luồng dưới 500ms
+~~~
+
+### Điểm có thể hỏng và cách xử lý
+| Bước | Có thể hỏng như thế nào | Cách hệ thống xử lý |
+| Gateway | Mạng chậm, gateway quá tải | Giới hạn tốc độ (rate limit), circuit breaker |
+| Service xác nhận | Lỗi logic, thiếu thông tin | Trả về lỗi ngay, không ghi đơn |
+| Kiểm tra kho | Hết hàng ở thời điểm ghi | Ghi đơn trạng thái OUT_OF_STOCK, thông báo khách |
+| Cơ sở dữ liệu | Ngừng hoạt động, kết nối hết | Connection pool, timeout, retry cho thao tác idempotent |
+
+### Pitfall trên production
+- Không đặt timeout cho gọi cơ sở dữ liệu: một query treo có thể làm cạn connection pool và treo cả service.
+- Thử lại (retry) lệnh ghi đơn không idempotent: có thể tạo đơn trùng, trừ tiền hai lần.
+- Giả sử gọi cơ sở dữ liệu luôn nhanh: dưới tải cao, query chậm có thể kéo p99 từ 100ms lên vài giây.
+- Không theo dõi từng bước: khi khách hàng phàn hàn "đặt hàng bị lỗi", bạn không biết bước nào hỏng.
+
+### Ví dụ đời thực
+Dịch vụ bán hàng online: lúc giảm giá lớn, traffic tăng từ 50 lên 2.000 đơn hàng mỗi phút. Order service gọi kho hàng qua HTTP không đặt timeout → khi kho hàng chậm, connection pool cạn kiệt, p99 đặt hàng tăng từ 200ms lên 8 giây, 15% yêu cầu thất bại. Sửa: đặt timeout 2 giây cho gọi kho hàng, dùng circuit breaker, và thêm thời gian xử lý mỗi bước vào log. Kết quả: p99 quay lại dưới 500ms, tỷ lệ thất bại dưới 0,5%.
+
+### Sample answer
+When a customer places an order, the request goes through four main steps. First, the client sends an HTTP POST to our API gateway. The gateway terminates TLS, checks the authentication token, and applies a rate limit per customer so one customer cannot overload the system.
+
+Next, the request reaches the order service. The service validates the address and amount, checks inventory, and writes the order to the database with status pending. Then the database confirms the write, and the service marks the order as success or failed and returns the response to the customer, usually within a few hundred milliseconds.
+
+Each step can fail. The gateway can be slow, inventory can be out of stock, and the database can run out of connections. To handle this, we use rate limits, timeouts on every external call, and we only retry idempotent operations. We also log how long each step takes, so when a customer says an order failed, we know exactly which step to investigate.
+
+### Useful phrases
+- rate limit: giới hạn số yêu cầu mỗi phút
+- terminate TLS: kết thúc kết nối mã hóa TLS
+- pending status: trạng thái đang chờ
+- idempotent operation: thao tác có thể làm lại nhiều lần mà kết quả không đổi
+- connection pool: nhóm kết nối cơ sở dữ liệu sẵn dùng
+
+### Lỗi người Việt hay mắc
+- Nói "cơ sở dữ liệu chậm" chung chung: phải nêu bước nào và con số (từ 200ms lên 8 giây).
+- Quên nêu vai trò của mình: dùng "we" quá nhiều, interview không biết phần bạn trực tiếp phụ trách.
+- Khuyên retry mọi lỗi: retry lệnh ghi đơn không idempotent sẽ tạo đơn trùng.
+
+> Senior tip: Khi mô tả kiến trúc, hãy theo dấu một request duy nhất thay vì liệt kê công nghệ. Nói rõ điều gì xảy ra ở mỗi thành phần, điểm hỏng lớn nhất, và số liệu thực (thời gian phản hồi, số yêu cầu mỗi phút). Điều đó cho thấy bạn hiểu hệ thống vận hành, không chỉ vẽ sơ đồ.
+`,
+  follow: [
+    'What happens if the inventory service is down while the customer is placing an order?',
+    'How do you prevent duplicate orders if the customer clicks twice?',
+    'Where would you add monitoring in this flow?'
+  ],
+  tags: ['architecture', 'system-design', 'order-flow', 'speaking'],
+  lang: 'en'
+},
+{
+  id: 'english-269',
+  topic: 'english',
+  level: 'senior',
+  q: 'A deployment seemed successful, but thirty minutes later the error rate starts climbing. How do you figure out whether the deployment caused it, and what do you do?',
+  a: `**Tóm tắt:** Không vội khôi phục ngay lập tức. Đầu tiên so sánh số liệu trước và sau khi triển khai (tỷ lệ lỗi, thời gian phản hồi p99), xem lịch sử triển khai và danh sách mọi thay đổi vừa đi production (mã, cấu hình, cơ sở dữ liệu, hạ tầng), rồi điều tra bằng lệnh chỉ đọc. Dựa trên bằng chứng, quyết định khôi phục (rollback), sửa ngay (fix-forward), hoặc tắt tính năng bằng cờ (feature flag).
+
+### So sánh trước/sau khi triển khai
+| Số liệu | Trước khi triển khai | Sau 30 phút | Ý nghĩa |
+| Tỷ lệ lỗi | 0,1% | 2% | Có sự cố mới xuất hiện |
+| Thời gian phản hồi p99 | 200ms | 3 giây | Hệ thống bị chậm |
+| Số kết nối cơ sở dữ liệu | 40/100 | 95/100 | Connection pool gần cạn |
+
+### Danh sách thay đổi cần kiểm tra
+1. Mã mới: có tính năng hay logic mới được đưa vào production không.
+2. Cấu hình mới: timeout, số luồng, mức logs có thay đổi không.
+3. Cơ sở dữ liệu: cột mới, chỉ số mới, hay dữ liệu cũ bị thay đổi không.
+4. Hạ tầng: số lượng nút compute, pod, hoặc dịch vụ bên ngoài có thay đổi không.
+
+### Cách điều tra (lệnh chỉ đọc)
+- Xem log lỗi mới nhất trong khoảng ba mươi phút sau khi triển khai.
+- Xem truy vấn chậm (slow query log) và kế hoạch thực thi (execution plan).
+- Xem phân phối truy vết (distributed tracing) để thấy bước nào trong luồng request bị chậm.
+- Xem thời điểm triển khai và so sánh với thời điểm tỷ lệ lỗi bắt đầu tăng.
+
+Quan trọng: chỉ dùng lệnh chỉ đọc trên production, không chạy profiling trên mọi nút, không chỉnh sửa code trực tiếp trên hệ thống đang chạy.
+
+### Rollback hay fix-forward
+- Rollback: lỗi bắt đầu ngay sau khi triển khai và nguyên nhân chưa rõ — quay về phiên bản cũ, thường là nhanh nhất.
+- Fix-forward: rollback không khôi phục được (ví dụ lỗi do dữ liệu mới hoặc cấu trúc cơ sở dữ liệu), sửa lỗi và triển khai lại có kiểm soát.
+- Tắt feature flag: lỗi nằm ở một tính năng mới, tắt cờ đó để hệ thống quay lại hành vi cũ.
+
+### Pitfall trên production
+- Không khôi phục vì sợ thất mặt: mỗi phút hệ thống lỗi là mất tiền và niềm tin của khách hàng.
+- Khôi phục không cứu được khi lỗi nằm ở cơ sở dữ liệu mới hoặc dữ liệu đã thay đổi.
+- Khởi động lại dịch vụ lảng váng không hiểu rủi ro có thể làm mất dữ liệu đang xử lý.
+- Cảnh báo chỉ trên sử dụng CPU thay vì triệu chứng khách hàng thấy (tỷ lệ lỗi, thời gian phản hồi).
+
+### Ví dụ đời thực
+Triển khai phiên bản 1.2 lúc 14:00. Lúc 14:30, tỷ lệ lỗi tăng từ 0,1% lên 2%, và thời gian phản hồi p99 từ 200ms lên 3 giây. Lịch sử triển khai cho thấy có truy vấn mới trên bảng đơn hàng có năm mươi triệu hàng. Kế hoạch thực thi cho thấy truy vấn mới quét toàn bộ bảng (seq scan) vì thiếu chỉ số, mỗi lần quét mất vài giây. Khôi phục phiên bản trước trong năm phút, tỷ lệ lỗi quay về bình thường. Sau đó thêm kiểm tra kế hoạch thực thi trong quy trình phát hành (CI), và không triển khai truy vấn mới trước khi kiểm tra trên dữ liệu gần real.
+
+### Sample answer
+If a deployment seemed fine but the error rate climbs thirty minutes later, I do not roll back immediately. First I compare metrics before and after the deploy - error rate, p99 latency, database connections - and check the deploy timeline to see what changed: code, configuration, database schema, or infrastructure.
+
+Then I investigate with read-only commands only. I look at the error logs from the last thirty minutes, the slow-query log, and distributed tracing to find which step in the request flow became slow. In one real case, a new query on a fifty-million-row table was doing a full table scan because it was missing an index, so p99 jumped from 200 milliseconds to three seconds.
+
+Based on the evidence, I decide: roll back if the cause is unclear and the deploy is recent; fix forward if the problem is data-related and rollback cannot help; or turn off a feature flag if only one new feature is broken. After restoring service, I add a check - in that case, reviewing execution plans in CI - so the same mistake does not ship again.
+
+### Useful phrases
+- error rate climbs: tỷ lệ lỗi tăng
+- deploy timeline: lịch sử triển khai
+- read-only commands: lệnh chỉ đọc
+- full table scan: quét toàn bộ bảng
+- fix forward: sửa lỗi và triển khai lại thay vì quay lại phiên bản cũ
+
+### Lỗi người Việt hay mắc
+- Khôi phục ngay lập tức mà không xác định nguyên nhân: nếu lỗi do cơ sở dữ liệu mới, khôi phục mã không giúp gì.
+- Debug trực tiếp trên production dưới áp lực: dễ gây lỗi mới; chỉ dùng lệnh chỉ đọc.
+- Không ghi nhật ký sự cố: sau đó không biết điều gì đã xảy ra, không ngăn chặn được lần sau.
+
+> Senior tip: Luôn so sánh "trước và sau khi triển khai" với cùng một con số (tỷ lệ lỗi, p99) trước khi quyết định. Nếu không chắc, khôi phục là lựa chọn an toàn nhất, và sau đó mới điều tra trên phiên bản cũ đã ổn định. Đừng để "sợ thất mặt" làm hệ thống lỗi thêm mười phút nữa.
+`,
+  follow: [
+    'What would you do if rollback does not bring the error rate down?',
+    'How do you tell whether a new query caused the slowdown?',
+    'What would you check in the database after a deployment?'
+  ],
+  tags: ['deployment', 'production', 'incident', 'rollback'],
+  lang: 'en'
+},
+{
+  id: 'english-270',
+  topic: 'english',
+  level: 'lead',
+  q: 'Tell me about a time you reduced GC pauses or memory usage in a Java service.',
+  a: `**Tóm tắt:** GC pause (thời gian JVM dừng ứng dụng để thu gom rác) dài làm thời gian phản hồi p99 tăng, thậm chí timeout. Cách xử lý: đo trước khi sửa (nhật ký GC, heap dump), tìm đối tượng chiếm bộ nhớ (thường là danh sách/cache không giới hạn), giảm lượng đối tượng tạo ra (dữ liệu lớn, luồng tạo đối tượng tạm), rồi kiểm tra kết quả bằng con số. Tăng kích thước heap không phải phương án gốc.
+
+### Cách tìm và sửa (bước bước)
+Bước 1: Mở nhật ký GC (ví dụ -Xlog:gc*) và xem thời gian dừng mỗi lần (GC pause) và tần suất.
+Bước 2: Lấy heap dump (ảnh chụp bộ nhớ) khi hệ thống bị chậm, xem loại đối tượng nào chiếm nhiều bộ nhớ nhất.
+Bước 3: Xác định nguyên nhân phổ biến: danh sách lưu toàn bộ kết quả truy vấn, cache không giới hạn, hoặc tạo quá nhiều đối tượng tạm thời trong vòng lặp.
+Bước 4: Sửa: xử lý dữ liệu theo dòng (stream) thay vì tải hết vào danh sách, giới hạn kích thước cache, dùng cấu trúc dữ liệu phù hợp.
+Bước 5: Đo lại: so sánh GC pause và p99 trước/sau.
+
+### Trade-off lựa chọn cách sửa
+| Cách sửa | Ưu điểm | Nhược điểm |
+| Tăng heap (-Xmx lớn hơn) | Nhanh, không đổi code | Full GC dừng lâu hơn mỗi lần |
+| Dùng G1/ZGC | Dừng ngắn hơn mỗi lần | Tốn nhiều CPU hơn để chạy GC |
+| Giảm tạo đối tượng (stream, cache giới hạn) | Gốc rễ, hiệu quả lâu dài | Cần thay đổi code và kiểm tra kỹ |
+
+### Ví dụ code: xử lý theo dòng thay vì tải tất cả
+~~~java
+// Trước: tải tất cả vào bộ nhớ (dễ gây Full GC)
+List<Transaction> all = transactionRepository.findAllByYear(year);
+for (Transaction t : all) {
+  exporter.write(t);
+}
+
+// Sau: xử lý theo dòng, không giữ toàn bộ trong bộ nhớ
+try (Stream<Transaction> stream = transactionRepository.streamByYear(year)) {
+  stream.forEach(exporter::write);
+}
+~~~
+
+### Pitfall production
+- Tùy chỉnh cờ JVM trước khi đo: có thể làm chậm hệ thống hơn và khó khôi phục.
+- Giả sử Full GC chỉ xảy ra vì heap quá nhỏ: đôi khi là do đối tượng sống lâu không bao giờ bị thu gom (memory leak).
+- Lưu đối tượng lớn (humongous object, hơn nửa kích thước vùng G1): gây phân mảnh và có thể dẫn Full GC.
+
+### Ví dụ đời thực
+Dịch vụ xuất báo cáo: khi khách hàng yêu cầu báo cáo năm, code tải toàn bộ hai triệu dòng giao dịch vào một danh sách trong bộ nhớ. Heap tăng lên bốn gigabyte, Full GC dừng ứng dụng tám giây, p99 thời gian phản hồi đạt mười giây. Khách hàng thấy timeout. Sửa: xử lý theo dòng (stream) và ghi trực tiếp vào file, không tải toàn bộ vào danh sách. Heap giảm xuống một răm gigabyte, Full GC biến mất, p99 xuống dưới một giây hai trăm miligiây. Kết quả đã giữ ổn định trong sáu tháng.
+
+### Sample answer
+Our report service used to load every transaction for the year into a single list in memory. With about two million rows, the heap grew to four gigabytes, Full GC paused the application for eight seconds, and p99 response time reached ten seconds. Customers saw timeouts.
+
+I was the tech lead on that service. First I confirmed the cause with a heap dump: almost all the heap was taken by transaction objects waiting to be exported. I did not just increase the heap, because that would only make each Full GC pause longer. Instead, I changed the export to stream rows one by one and write them directly to the file, so we never held more than a few hundred rows in memory at once.
+
+After the change, heap dropped to about one and a half gigabytes, Full GC disappeared, and p99 fell to about one point two seconds. The fix has been stable for six months. The lesson was to measure with a heap dump before tuning the JVM, and to stream large data sets instead of loading them all at once.
+
+### Useful phrases
+- GC pause: thời gian JVM dừng ứng dụng để thu gom rác
+- heap dump: ảnh chụp bộ nhớ JVM để xem đối tượng nào chiếm nhiều nhất
+- stream rows one by one: xử lý từng dòng dữ liệu, không tải hết vào bộ nhớ
+- Full GC: thu gom rác toàn bộ bộ nhớ, dừng ứng dụng
+- memory leak: rò rỉ bộ nhớ, đối tượng không bao giờ được thu gom
+
+### Lỗi người Việt hay mắc
+- Nói "tăng bộ nhớ là xong": heap lớn hơn làm Full GC dừng lâu hơn mỗi lần, không giải quyết gốc rễ.
+- Không đo trước khi sửa: tùy chỉnh cờ JVM theo cảm tính có thể làm hệ thống chậm hơn.
+- Quên kết quả số liệu: phải nêu GC pause và p99 trước/sau.
+
+> Senior tip: Khi hệ thống bị chậm do GC, hãy lấy heap dump và xem loại đối tượng chiếm bộ nhớ trước khi chỉnh cờ JVM. Nên giảm lượng đối tượng tạo ra (xử lý theo dòng, giới hạn cache) thay vì chỉ tăng heap. Luôn nêu con số trước/sau (heap, thời gian dừng GC, p99) khi kể câu chuyện này trong phỏng vấn.
+`,
+  follow: [
+    'What is the difference between minor GC and Full GC?',
+    'When would you choose ZGC over G1?',
+    'How do you know if a cache is causing a memory leak?'
+  ],
+  tags: ['performance', 'jvm', 'gc', 'memory', 'lead'],
+  lang: 'en'
+},
+{
+  id: 'english-271',
+  topic: 'english',
+  level: 'senior',
+  q: 'What happens when two threads simultaneously call put on the same HashMap key, and how does Java 8 HashMap handle this versus ConcurrentHashMap?',
+  a: `**Tóm tắt:** Hai thread cùng lúc put vào cùng một key của HashMap có thể gây mất dữ liệu, vòng lặp vô tận khi resize, hoặc lỗi logic do race condition — HashMap không thread-safe. ConcurrentHashMap dùng CAS + synchronized trên từng bucket để đảm bảo an toàn mà không khóa toàn bộ map.
+
+### Cơ chế HashMap khi race put cùng key
+
+HashMap Java 8 dùng mảng bucket + linked list / tree. Khi hai thread cùng put(key, value) cho cùng key:
+
+1. **Tính chỉ số bucket**: {{index = (n - 1) & hash(key)}} — cùng key ⇒ cùng index.
+2. **Duyệt linked list**: Thread A đọc {{first = table[index]}}, Thread B cũng đọc cùng {{first}}.
+3. **Thread A tạo node mới**, gán {{next = first}}, sau đó {{table[index] = newNode}}.
+4. **Thread B cũng tạo node mới**, gán {{next = first}} (vẫn là node cũ), sau đó {{table[index] = newNodeB}}.
+
+Kết quả: **Node của Thread A bị mất** (gán đè bởi Thread B), hoặc nếu resize xảy ra giữa chừng có thể tạo vòng lặp (infinite loop) trong linked list khi {{next}} trỏ vòng.
+
+### ConcurrentHashMap giải quyết thế nào
+
+Java 8 ConcurrentHashMap bỏ segment lock (Java 7), chuyển sang:
+
+- **CAS (Compare-And-Swap)** trên {{table[index]}} khi bucket trống: {{U.compareAndSwapObject(table, index, null, newNode)}}.
+- **synchronized trên đầu bucket** khi bucket đã có phần tử: khóa {{first}} node, duyệt list/tree, chèn hoặc cập nhật an toàn.
+- **Đọc không khóa**: {{get}} dùng {{volatile}} read, không block.
+
+Chỉ khóa ở mức bucket (fine-grained), throughput cao hơn Hashtable/Collections.synchronizedMap nhiều rổ.
+
+### So sánh nhanh
+
+| Đặc điểm | HashMap (không đồng bộ) | ConcurrentHashMap |
+|---|---|---|
+| Thread-safe | Không | Có (lock-free read, fine-grained write) |
+| Race put cùng key | Mất dữ liệu, loop vô tận | An toàn, cập nhật cuối cùng thắng |
+| Null key/value | Cho phép | **Không cho phép** (NPE nếu put null) |
+| Iterator | Fail-fast | Weakly consistent (không ném CME) |
+| Hiệu năng đơn luồng | Nhanh nhất | Chậm hơn ~10-15% do volatile/CAS |
+
+### Ví dụ đời thực
+
+Hệ thống thanh toán dùng {{Map<String, Order> cache = new HashMap<>()}} để cache đơn hàng theo orderId. Dưới tải cao (500 req/s), đôi khi {{cache.put(orderId, order)}} chạy song song cho cùng orderId từ hai request retry. Kết quả: đơn hàng biến mất khỏi cache, hệ thống query DB liên tục, latency p99 tăng từ 50ms lên 800ms. Sửa bằng {{ConcurrentHashMap}} — vấn đề mất cache biến mất, throughput ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+
+HashMap is not thread-safe. When two threads call put on the same key simultaneously, both calculate the same bucket index, both read the current head of the linked list, and both create new nodes pointing to that same head. Whichever thread writes last wins — the other thread's update is silently lost. Worse, if a resize happens during the race, the linked list can form a cycle and cause an infinite loop during get or future puts.
+
+ConcurrentHashMap solves this by using CAS on empty buckets and synchronized on the first node of non-empty buckets. Reads are lock-free using volatile. It never allows null keys or values. The trade-off is slightly higher overhead for single-threaded access, but it scales linearly with cores. In production, I once debugged a cache miss storm caused by a plain HashMap under concurrent puts — switching to ConcurrentHashMap eliminated the issue entirely.
+
+> Senior tip: Đừng bao giờ dùng HashMap làm cache hoặc shared state trong môi trường đa luồng. Nếu cần hiệu năng cao và key không null, dùng ConcurrentHashMap. Nếu key có thể null, cân nhắc ConcurrentHashMap wrapper hoặc Collections.synchronizedMap(new HashMap<>()) nhưng chấp nhận throughput thấp hơn. Luôn profile thực tế trước khi tối ưu.
+
+`,
+  follow: [
+    'How does ConcurrentHashMap compute size() efficiently without locking the whole map?',
+    'What is the difference between computeIfAbsent and putIfAbsent in ConcurrentHashMap?',
+    'When would you choose LongAdder over AtomicLong for counters in a concurrent map?'
+  ],
+  tags: ['concurrency', 'hashmap', 'concurrenthashmap', 'java8', 'senior'],
+  lang: 'en'
+},
+{
+  id: 'english-272',
+  topic: 'english',
+  level: 'lead',
+  q: 'Design an idempotent payment processing API that handles retries, network failures, and duplicate requests without double-charging the customer.',
+  a: `**Tóm tắt:** Idempotency key do client sinh (UUID) + lưu trạng thái request (PENDING/PROCESSING/SUCCEEDED/FAILED) trong DB với unique constraint. Server kiểm tra key trước khi xử lý: nếu đã SUCCEEDED ⇒ trả kết quả cũ; nếu PROCESSING ⇒ đợi hoặc trả 409; nếu PENDING/FAILED ⇒ xử lý và cập nhật atomic. Kết hợp transaction DB + distributed lock (Redis) để an toàn tuyệt đối.
+
+### Thiết kế chi tiết
+
+#### 1. Idempotency Key
+
+Client gửi header {{Idempotency-Key: <UUID>}} (bắt buộc cho POST/PUT/PATCH thanh toán). Key có TTL 24-48h, tự dọn dẹp.
+
+#### 2. Bảng lưu trạng thái (PostgreSQL)
+
+~~~sql
+CREATE TABLE idempotency_keys (
+  key          VARCHAR(64) PRIMARY KEY,
+  request_hash VARCHAR(64) NOT NULL,   -- hash của body request để phát hiện thay đổi
+  status       VARCHAR(16) NOT NULL,   -- PENDING, PROCESSING, SUCCEEDED, FAILED
+  response_body JSONB,
+  http_status  INT,
+  created_at   TIMESTAMPTZ DEFAULT now(),
+  updated_at   TIMESTAMPTZ DEFAULT now(),
+  expires_at   TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX idx_idemp_expires ON idempotency_keys(expires_at);
+~~~
+
+#### 3. Luồng xử lý (pseudo-code)
+
+~~~java
+@PostMapping("/payments")
+public ResponseEntity<?> charge(@RequestHeader("Idempotency-Key") String key,
+                                @RequestBody PaymentRequest req) {
+    String reqHash = hash(req);
+    
+    // 1. Thử insert mới (atomic thanks to PK)
+    try {
+        idempotencyRepo.insert(key, reqHash, "PENDING");
+    } catch (DataIntegrityViolationException e) {
+        // Key đã tồn tại
+        IdempotencyRecord rec = repo.findByKey(key);
+        if (!rec.getRequestHash().equals(reqHash)) {
+            return ResponseEntity.status(409).body("Idempotency key reused with different payload");
+        }
+        return switch (rec.getStatus()) {
+            case "SUCCEEDED" -> ResponseEntity.ok(rec.getResponseBody());
+            case "FAILED"    -> ResponseEntity.status(rec.getHttpStatus()).body(rec.getResponseBody());
+            case "PROCESSING"-> ResponseEntity.status(409).body("Request still processing");
+            default          -> ResponseEntity.status(409).body("Unknown state");
+        };
+    }
+    
+    // 2. Đã insert thành công ⇒ chuyển PROCESSING
+    repo.updateStatus(key, "PROCESSING");
+    
+    try {
+        PaymentResult result = paymentService.charge(req); // gọi gateway thanh toán
+        repo.update(key, "SUCCEEDED", toJson(result), 200);
+        return ResponseEntity.ok(result);
+    } catch (PaymentException ex) {
+        repo.update(key, "FAILED", toJson(ex.getError()), ex.getHttpStatus());
+        throw ex;
+    }
+}
+~~~
+
+#### 4. Xử lý race condition giữa nhiều instance
+
+Dùng **Redis distributed lock** (Redisson) với key:
+
+~~~text
+lock:payment:{idempotencyKey}
+~~~
+
+timeout 30s, renew tự động. Chỉ instance nắm lock mới thực hiện {{paymentService.charge}}. Các instance khác chờ hoặc trả 409.
+
+#### 5. Xử lý timeout gateway
+
+Nếu gateway không phản hồi trong 30s: đánh dấu {{FAILED}} với mã {{GATEWAY_TIMEOUT}}, client retry với **cùng key** ⇒ hệ thống thấy {{FAILED}} ⇒ thực hiện lại (vì idempotency key cho phép retry sau FAILED).
+
+### Ví dụ đời thực
+
+Cửa hàng trực tuyến Black Friday: 50k đơn/phút, khách bấm nút "Thanh toán" nhiều lần do chậm load. Không có idempotency ⇒ 1 khách bị trừ 3-5 lần. Triển khai idempotency key + Redis lock: **0 case double-charge** trong 6 tháng, giảm 99% ticket hỗ trợ hoàn tiền. Chi phí: ~2ms latency thêm cho Redis lock.
+
+### Trả lời mẫu khi phỏng vấn
+
+The core is an idempotency key generated by the client — a UUID sent in a header. On the server, we store the key with a status: PENDING, PROCESSING, SUCCEEDED, or FAILED, plus a hash of the request body to detect misuse. When a request arrives, we try to insert the key. If it's new, we mark it PROCESSING, call the payment gateway, then update to SUCCEEDED or FAILED. If the key already exists, we check the hash — if it differs, we reject with 409. If it matches and status is SUCCEEDED, we return the cached response. If PROCESSING, we either wait or return 409. If FAILED, we allow a retry.
+
+To handle concurrent requests across multiple instances, we use a Redis distributed lock keyed by the idempotency key. Only the lock holder calls the gateway. We also set a TTL on the key (24-48 hours) and clean up expired rows. The critical part is the unique constraint on the key in the database — it makes the initial insert atomic without application-level locking. In production at my last company, this pattern eliminated double-charges entirely during high-traffic events like Black Friday.
+
+> Senior tip: Luôn hash request body và so sánh khi key trùng — ngăn chặn bug client reuse key cho request khác. Đừng quên TTL và job dọn dẹp hàng ngày. Nếu gateway không hỗ trợ idempotency phía server, bạn phải tự implement logic "đã charge chưa" bằng cách query gateway trước khi gọi charge (nhiều gateway có API check transaction status). Log đầy đủ key, status, latency để debug sự cố.
+
+`,
+  follow: [
+    'How do you handle the case where the payment gateway itself does not support idempotency?',
+    'What happens if the server crashes after marking PROCESSING but before calling the gateway?',
+    'Can you explain the difference between at-least-once and exactly-once delivery in this context?'
+  ],
+  tags: ['system-design', 'idempotency', 'payment', 'distributed-systems', 'lead'],
+  lang: 'en'
+},
+{
+  id: 'english-273',
+  topic: 'english',
+  level: 'senior',
+  q: 'A new deployment introduced a subtle memory leak that only appears after 2-3 days under production load. How would you investigate and identify the root cause?',
+  a: `**Tóm tắt:** Rò rỉ bộ nhớ chậm (slow memory leak) thường do: object accumulate trong cache/map không bị evict, ThreadLocal không dọn, listener/callback không unregister, hoặc classloader leak khi redeploy. Quy trình: 1) heap dump định kỳ, 2) so sánh histogram (Eclipse MAT), 3) tìm GC root path đến object nghi ngờ, 4) đối chiếu với thay đổi code deploy gần đây.
+
+### Quy trình điều tra từng bước
+
+#### 1. Thu thập bằng chứng
+
+- **Heap dump tự động**: cấu hình {{-XX:+HeapDumpOnOutOfMemoryError}} + cron job {{jmap -dump:live,format=b,file=/dumps/heap-<date>.hprof <pid>}} mỗi 6h.
+- **GC log**: {{-Xlog:gc*:file=/logs/gc-%t.log:time,tags:filecount=10,filesize=100m}} — xem xu hướng heap sau Full GC (nếu không giảm ⇒ leak).
+- **Metaspace**: leak classloader thường làm Metaspace tăng liên tục — theo dõi {{-Xlog:class+load=debug}}.
+
+#### 2. Phân tích với Eclipse MAT
+
+- Mở heap dump mới nhất → **Histogram** → sắp xếp theo **Retained Heap**.
+- Tìm class tăng số lượng instance theo thời gian (so sánh dump ngày 1 vs ngày 3).
+- Dùng **Dominator Tree** → xem object nào giữ nhiều bộ nhớ nhất.
+- **Path to GC Roots** → {{"exclude weak/soft/phantom references"}} → tìm đường dẫn từ GC root đến object leak.
+
+#### 3. Các pattern leak phổ biến và dấu hiệu
+
+| Pattern | Dấu hiệu trong MAT | Nguyên nhân thường gặp |
+|---|---|---|
+| Cache/map không evict | {{HashMap$Node}} hoặc {{ConcurrentHashMap$Node}} tăng dần, key là {{String/Long}} | Quên {{remove}}, {{TTL}} không chạy, {{WeakHashMap}} dùng sai |
+| ThreadLocal leak | {{ThreadLocalMap$Entry}} nhiều, key là {{ThreadLocal}} object | Dùng ThreadLocal trong thread pool ({{Tomcat/Hikari}}) mà không {{remove()}} |
+| Listener/callback leak | Instance của class service/controller tăng, được tham chiếu bởi {{EventBus}}, {{ApplicationListener}} | Quên {{unregister}} khi bean destroy |
+| Classloader leak | {{java.lang.Class}} tăng, {{WebappClassLoader}} không bị GC | {{JDBC driver}}, {{logging framework}}, {{ThreadPoolExecutor}} không shutdown khi redeploy |
+| Finalizer queue nghẹt | {{java.lang.ref.Finalizer}} tăng, {{Finalizer}} thread blocked | {{finalize()}} chậm hoặc block, object không bao giờ được collect |
+
+#### 4. Đối chiếu với deployment
+
+- {{git log --oneline --since="3 days ago" -- js/src/main/java/...}} xem thay đổi gần đây.
+- Tìm commit thêm: {{new HashMap<>()}} static, {{ThreadLocal}}, {{@EventListener}}, {{Cacheable}} không TTL, {{finalize()}}, register shutdown hook.
+- Kiểm tra dependency mới: thư viện nào register shutdown hook, dùng {{sun.misc.Cleaner}}, hoặc giữ reference static.
+
+### Ví dụ đời thực
+
+Dịch vụ notification deploy version 2.3.1: thêm {{ScheduledExecutorService}} trong {{@PostConstruct}} nhưng **quên shutdown trong {{@PreDestroy}}**. Mỗi lần redeploy (2-3 lần/ngày), executor cũ vẫn chạy, giữ reference đến {{NotificationService}} instance cũ ⇒ classloader không unload. Sau 3 ngày: Metaspace 1.2GB → OOM Metaspace. Heap dump hiển thị 47 {{WebappClassLoader}} instances. Sửa: thêm {{executor.shutdown()}} trong {{@PreDestroy}}, leak biến mất.
+
+### Trả lời mẫu khi phỏng vấn
+
+First, I'd set up automated heap dumps every 6 hours and enable detailed GC logging. In Eclipse MAT, I'd compare histograms from day 1 and day 3 — looking for classes whose instance count grows unbounded. Then I'd use the Dominator Tree and Path to GC Roots to find what's holding those objects. Common culprits: caches without eviction, ThreadLocals in thread pools that aren't cleaned up, event listeners that never unregister, or classloader leaks from not shutting down executors on redeploy.
+
+I'd cross-reference the suspicious classes with recent deployments — git log shows what changed. In one case, a new ScheduledExecutorService was started in @PostConstruct but never shut down in @PreDestroy. Each redeploy left the old executor running, pinning the entire classloader. After adding proper shutdown, the Metaspace growth stopped completely. The key is correlating the heap evidence with code changes, not just guessing.
+
+> Senior tip: Luôn bật GC log và heap dump tự động **trước khi** cần nó. KHI leak đã xảy ra, heap dump đầu tiên thường đã quá muộn (OOM). Dùng {{jcmd <pid> GC.class_histogram}} nhanh để xem histogram không cần dump full. Với classloader leak, theo dõi Metaspace qua {{-Xlog:class+unload}} — nếu class load nhiều mà unload ít ⇒ leak. Đừng chỉ sửa leak, hãy thêm test/guard (Assert classloader count) để không tái phát.
+
+`,
+  follow: [
+    'How do you distinguish between a Java heap leak and a native memory leak (off-heap)?',
+    'What tools would you use to analyze a classloader leak specifically?',
+    'How can you prevent ThreadLocal leaks in a Spring Boot application using Tomcat?'
+  ],
+  tags: ['memory-leak', 'production-debugging', 'heap-dump', 'mat', 'deployment', 'senior'],
+  lang: 'en'
+},
+{
+  id: 'english-274',
+  topic: 'english',
+  level: 'lead',
+  q: 'Describe how you migrated a synchronous order processing pipeline to an async event-driven architecture. What challenges did you face and how did you solve them?',
+  a: `**Tóm tắt:** Pipeline đồng bộ: HTTP request → validate → reserve inventory → charge payment → create order → confirm → response (p99 2.8s, timeout 30% dưới tải cao). Chuyển sang async: API nhận request → ghi event {{OrderCreated}} vào Kafka → trả 202 Accepted ngay → consumer xử lý từng bước (inventory, payment, order) độc lập, compensation nếu lỗi. Kết quả: p99 API 45ms, throughput 10x, resilience cao nhờ retry/dead-letter.
+
+### Kiến trúc trước (Sync)
+
+~~~text
+Client → [API Gateway] → OrderService.validate()
+                    → InventoryService.reserve()     // RPC chặn 800ms
+                    → PaymentService.charge()        // RPC chặn 1.2s
+                    → OrderService.create()          // DB write 200ms
+                    → NotificationService.send()     // RPC 300ms
+                    → 200 OK
+~~~
+
+Vấn đề: **tần suất timeout cao** do chuỗi gọi tuần tự, một dịch vụ chậm làm cả chuỗi chậm, không retry độc lập, cascade failure.
+
+### Kiến trúc sau (Async Event-Driven)
+
+#### 1. Event schema (Avro/Protobuf)
+
+~~~json
+{
+  "type": "record",
+  "name": "OrderEvent",
+  "fields": [
+    {"name": "eventId", "type": "string"},
+    {"name": "eventType", "type": {"type": "enum", "name": "EventType", "symbols": ["ORDER_CREATED", "INVENTORY_RESERVED", "PAYMENT_CHARGED", "ORDER_COMPLETED", "ORDER_FAILED"]}},
+    {"name": "payload", "type": "OrderPayload"},
+    {"name": "timestamp", "type": "long"},
+    {"name": "correlationId", "type": "string"}
+  ]
+}
+~~~
+
+#### 2. API Controller (Producer)
+
+~~~java
+@PostMapping("/orders")
+public ResponseEntity<Void> createOrder(@RequestBody OrderRequest req) {
+    String eventId = UUID.randomUUID().toString();
+    OrderEvent event = new OrderEvent(eventId, "ORDER_CREATED", toPayload(req), System.currentTimeMillis(), eventId);
+    kafkaTemplate.send("order-events", eventId, event); // key = eventId để ordering per order
+    return ResponseEntity.accepted().build(); // 202
+}
+~~~
+
+#### 3. Consumer pipeline (Saga pattern với choreography)
+
+| Consumer | Topic nghe | Topic phát | Logic |
+|---|---|---|---|
+| InventoryService | {{ORDER_CREATED}} | {{INVENTORY_RESERVED}} / {{ORDER_FAILED}} | Trừ kho, nếu hết ⇒ phát FAILED |
+| PaymentService | {{INVENTORY_RESERVED}} | {{PAYMENT_CHARGED}} / {{ORDER_FAILED}} | Charge thẻ, nếu fail ⇒ phát FAILED + compensation (release inventory) |
+| OrderService | {{PAYMENT_CHARGED}} | {{ORDER_COMPLETED}} | Tạo order DB, phát COMPLETED |
+| NotificationService | {{ORDER_COMPLETED}}, {{ORDER_FAILED}} | - | Gửi email/push |
+
+#### 4. Xử lý lỗi & Compensation
+
+- **Retry**: {{@RetryableTopic(attempts = 5, backoff = @Backoff(delay = 2000, multiplier = 2))}} + DLQ topic {{order-events-dlq}}.
+- **Idempotency**: Consumer dùng {{eventId}} làm key, lưu {{processed_event_ids}} (Redis TTL 7 ngày) → bỏ qua duplicate.
+- **Compensation**: Khi payment fail, PaymentService phát {{ORDER_FAILED}} với {{compensationAction: RELEASE_INVENTORY}}. InventoryService nghe ⇒ rollback reservation.
+- **Timeout order**: Scheduled job quét order {{PENDING}} > 30 phút ⇒ phát {{ORDER_FAILED}} tự động.
+
+#### 5. Observability
+
+- **Correlation ID** xuyên suốt log ({{MDC}}), trace qua OpenTelemetry → Jaeger.
+- Metrics: {{order_events_produced_total}}, {{order_events_consumed_total}}, {{order_processing_duration_seconds}}, {{order_failed_total}}.
+
+### Thách thức & Giải pháp
+
+| Thách thức | Giải pháp |
+|---|---|
+| **Eventual consistency**: client không biết ngay kết quả | API trả 202 + polling endpoint:
+~~~text
+/orders/{id}/status
+~~~
+hoặc WebSocket push |
+| **Duplicate consumption** (Kafka at-least-once) | Idempotency key {{eventId}} + Redis SET NX |
+| **Out-of-order events** (partition khác) | Key = {{orderId}} đảm bảo cùng order vào cùng partition; consumer xử lý theo state machine |
+| **Schema evolution** | Avro + Schema Registry, backward compatibility (thêm field optional, không đổi type) |
+| **Testing integration** | Testcontainers Kafka + WireMock cho external gateway; contract test với Pact |
+| **Debugging phân tán** | Correlation ID + structured JSON log + distributed tracing |
+
+### Kết quả đo được
+
+| Chỉ số | Trước (Sync) | Sau (Async) |
+|---|---|---|
+| API p99 latency | 2.8s | **45ms** |
+| Throughput (đơn/phút) | 1,200 | **12,000** |
+| Timeout rate | 30% | **< 0.1%** |
+| Cascade failure | Thường gặp | **Cô lập per service** |
+| Retry logic | Không có | **Tự động, exponential backoff** |
+
+### Trả lời mẫu khi phỏng vấn
+
+We had a synchronous order pipeline where a single HTTP request called inventory, payment, and notification sequentially. Under load, p99 hit 2.8 seconds and timeouts reached 30%. I led the migration to an async event-driven architecture using Kafka. The API now accepts the order, writes an ORDER_CREATED event to Kafka, and immediately returns 202 Accepted. Separate consumers handle inventory reservation, payment charging, and order creation — each emitting the next event. We used the Saga pattern with choreography: if payment fails, it emits ORDER_FAILED with a compensation action to release inventory.
+
+Challenges included eventual consistency (solved with a polling status endpoint and WebSocket), duplicate consumption (solved with idempotency keys in Redis), out-of-order events (solved by partitioning on orderId), and schema evolution (Avro with Schema Registry). We added distributed tracing with correlation IDs. The result: API p99 dropped to 45ms, throughput increased 10x, and timeouts virtually disappeared. The system is now resilient — if payment is down, inventory reservations just sit in Kafka until payment recovers, instead of blocking the entire pipeline.
+
+> Senior tip: Đừng async hóa tất cả ngay lập tức. Bắt đầu từ bước chậm nhất, không quan trọng nhất (notification). Dùng **strangler fig pattern**: chạy song song sync + async một thời gian, so sánh kết quả, mới cutover. Luôn thiết kế **compensation trước** khi viết consumer — nếu không có rollback plan, async chỉ làm lan truyền lỗi nhanh hơn. Và quan trọng nhất: **observability từ ngày 1** — không trace được thì không debug được.
+
+`,
+  follow: [
+    'How do you handle the case where a consumer crashes mid-processing and the event is redelivered?',
+    'What is the difference between choreography and orchestration saga patterns, and when would you choose each?',
+    'How do you test an event-driven system end-to-end without flaky tests?'
+  ],
+  tags: ['system-design', 'event-driven', 'kafka', 'saga', 'async', 'microservices', 'lead'],
   lang: 'en'
 }
 );
