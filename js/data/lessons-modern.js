@@ -3419,4 +3419,453 @@ Tôi dùng stream cho pipeline rõ ràng; với dữ liệu lớn và thao tác 
   related: ['modern-001', 'modern-006'],
   tags: ['Stream', 'parallel', 'Collector', 'performance'],
 },
+{
+  id: 'lesson-modern-016',
+  track: 'modern',
+  order: 16,
+  title: 'Tích luỹ nhiều lỗi validation bằng sealed Result: fail-fast so với accumulate',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Mô hình hoá kết quả kiểm tra dữ liệu bằng sealed interface Valid/Invalid thay vì ném exception',
+    'Phân biệt fail-fast (flatMap dừng ở lỗi đầu) và accumulate (combine gộp mọi lỗi của các field độc lập)',
+    'Viết được combinator {{combine}} và biết khi nào dùng accumulate, khi nào buộc dùng fail-fast',
+  ],
+  body: `**Tóm tắt:** Khi kiểm tra dữ liệu đầu vào (form đăng ký, request API), có hai cách trả kết quả. **Fail-fast** — dừng ngay ở lỗi đầu tiên (dùng {{flatMap}} nối các bước hoặc ném exception). **Accumulate** — chạy hết mọi bước rồi gộp **tất cả** lỗi lại (dùng sealed Result và một hàm {{combine}}). Người dùng thích accumulate vì thấy hết lỗi trong một lần; nhưng khi bước sau **phụ thuộc** dữ liệu của bước trước thì buộc phải fail-fast. Bài này mô hình hoá cả hai bằng sealed interface + record và viết combinator {{combine}} cho accumulate.
+
+### Vì sao fail-fast làm mất thông tin
+Giả sử form đăng ký có ba trường: email, mật khẩu, tuổi. Nếu validate theo kiểu ném exception hoặc {{flatMap}}, hàm dừng ở lỗi "email sai" và **không** kiểm tra mật khẩu, tuổi. Người dùng sửa email, bấm gửi lại, mới biết mật khẩu yếu — phải gửi ba lần mới xong. Với 50.000 lượt đăng ký mỗi ngày, mỗi lượt ba lần submit làm tăng tải hệ thống và giảm tỉ lệ chuyển đổi. Vấn đề ở đây không phải hiệu năng mà là **trải nghiệm**: ta đã bỏ phí công kiểm tra các trường còn lại.
+
+### Sealed Valid/Invalid
+Mô hình hoá kết quả kiểm tra bằng sealed interface (chỉ hai subtype, compiler biết hết):
+~~~java
+sealed interface Check<T> permits Valid, Invalid {}
+record Valid<T>(T value) implements Check<T> {}
+record Invalid<T>(java.util.List<String> errors) implements Check<T> {}
+~~~
+- {{Valid}} mang giá trị đã kiểm tra; {{Invalid}} mang **danh sách** lỗi (không phải một lỗi).
+- Không ném exception: caller buộc phải xử lý cả hai nhánh, compiler nhắc nếu thiếu.
+
+### Accumulate bằng combine
+{{combine}} nhận hai {{Check}} và một hàm gộp: nếu **cả hai** {{Valid}} thì áp dụng hàm gộp; nếu **có bất kỳ** {{Invalid}} thì gộp mọi lỗi lại:
+~~~java
+static <A, B, C> Check<C> combine(Check<A> a, Check<B> b, BiFunction<A, B, C> merger) {
+    java.util.List<String> errs = new java.util.ArrayList<>();
+    if (a instanceof Invalid<?> ia) errs.addAll(ia.errors());
+    if (b instanceof Invalid<?> ib) errs.addAll(ib.errors());
+    if (!errs.isEmpty()) return new Invalid<>(errs);   // gộp TẤT CẢ lỗi
+    return new Valid<>(merger.apply(((Valid<A>) a).value(), ((Valid<B>) b).value()));
+}
+~~~
+- {{instanceof}} pattern (Java 16+) vừa kiểm tra kiểu vừa gán biến {{ia}}, {{ib}}.
+- {{errs}} khác rỗng thì trả {{Invalid}} chứa toàn bộ lỗi; ngược lại mới tính giá trị.
+- Đây là kiểu **applicative** (ghép hai giá trị độc lập), khác {{flatMap}} (kiểu monad) ở chỗ flatMap phải chạy tuần tự vì bước sau cần kết quả bước trước.
+
+### flatMap so với combine
+| Tiêu chí | flatMap (fail-fast) | combine (accumulate) |
+|---|---|---|
+| Khi nào dừng | Lỗi đầu tiên | Chạy hết, gộp mọi lỗi |
+| Phụ thuộc dữ liệu | Có (bước sau cần bước trước) | Không (các bước độc lập) |
+| Kết quả | Check<T> | Check<C> gộp nhiều Check |
+| Dùng khi | Đọc DB, gọi API phụ thuộc | Validate nhiều field độc lập |
+
+### Khi nào dùng cái nào
+- Validate form, đăng ký: accumulate — các field độc lập, muốn báo hết lỗi một lần.
+- Pipeline đọc DB rồi mới tính (cần id từ bước trước): fail-fast — không có id thì không chạy bước sau được.
+- Thực tế hay trộn: dùng {{flatMap}} cho các bước phụ thuộc, và {{combine}} cho các nhóm field độc lập trong mỗi bước.
+
+### Ví dụ đời thực
+Một trang checkout có sáu field. Trước đây backend ném {{MethodArgumentNotValidException}} cho lỗi đầu, client hiện một lỗi mỗi lần. Đo analytics: 40% người dùng bỏ form sau lần submit thứ hai. Sửa: gom tất cả lỗi field vào {{Invalid(List<String>)}} và trả HTTP 400 kèm mảng lỗi; client tô đỏ mọi field sai cùng lúc. Tỉ lệ hoàn tất tăng, số lần submit trung bình giảm từ 2,4 xuống 1,3. Lưu ý: lỗi kỹ thuật (DB timeout) vẫn ném exception, không nhét vào {{Invalid}}.
+
+### Pitfall
+- Nhét lỗi kỹ thuật vào {{Invalid}} làm mất stack trace; {{Invalid}} chỉ dành cho lỗi nghiệp vụ.
+- Dùng {{List.of}} cho errors rồi {{addAll}} vào chính danh sách đó: {{List.of}} là immutable, phải tạo {{ArrayList}} mới.
+- Quên rằng {{combine}} chạy mọi nhánh: nếu một field là điều kiện tiên quyết (có email mới kiểm tra domain) thì không dùng {{combine}} cho cặp đó.
+- Dùng {{double}} cho tiền trong ví dụ; tiền thật dùng {{BigDecimal}}.
+
+> Senior tip: accumulate là "applicative", fail-fast là "monad". Khi phỏng vấn hỏi "làm sao báo hết lỗi form trong một lần?", hãy trả lời: gom mọi {{Invalid}} bằng {{combine}}, không ném exception cho từng field.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: khác nhau giữa fail-fast và accumulate, khi nào dùng cái nào, {{combine}} khác {{flatMap}} ở đâu, vì sao {{Invalid}} nên mang danh sách lỗi, và lỗi kỹ thuật xử lý ra sao. Bài tập dưới đây (biên dịch Java 17) bắt bạn viết {{combine}} tích luỹ mọi lỗi và {{render}} một {{Check}} bằng instanceof pattern.`,
+  exercises: [
+    {
+      title: 'combine: gộp hai Check và tích luỹ mọi lỗi',
+      prompt: `Cho sealed interface {{Check<T>}} với {{Valid}} (chứa {{value}}) và {{Invalid}} (chứa {{List<String> errors}}). Viết method tĩnh {{Checker.combine}} nhận hai {{Check}} (kiểu {{A}} và {{B}}) và một hàm gộp {{BiFunction}}:
+- Nếu cả hai {{Valid}}: trả {{Valid}} với {{merger.apply}} trên hai giá trị.
+- Nếu chỉ một bên {{Invalid}}: trả {{Invalid}} giữ nguyên danh sách lỗi của bên đó.
+- Nếu cả hai {{Invalid}}: trả {{Invalid}} gộp lỗi bên trái rồi bên phải (giữ đúng thứ tự).
+Dùng {{instanceof}} pattern (Java 16+), không dùng switch pattern (Java 21).`,
+      starter: `sealed interface Check<T> permits Valid, Invalid {}
+record Valid<T>(T value) implements Check<T> {}
+record Invalid<T>(java.util.List<String> errors) implements Check<T> {}
+
+class Checker {
+    static <A, B, C> Check<C> combine(Check<A> a, Check<B> b, java.util.function.BiFunction<A, B, C> merger) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("ca hai hop le -> gop gia tri", () -> {
+            Check<String> r = Checker.combine(new Valid<String>("a"), new Valid<String>("b"), (x, y) -> x + y);
+            eq("ab", ((Valid<String>) r).value());
+        });
+        check("ben trai loi -> giu loi ben trai", () -> {
+            Check<String> r = Checker.combine(new Invalid<String>(java.util.List.of("email sai")), new Valid<String>("b"), (x, y) -> x + y);
+            eq(java.util.List.of("email sai"), ((Invalid<String>) r).errors());
+        });
+        check("ben phai loi -> giu loi ben phai", () -> {
+            Check<String> r = Checker.combine(new Valid<String>("a"), new Invalid<String>(java.util.List.of("mat khau yeu")), (x, y) -> x + y);
+            eq(java.util.List.of("mat khau yeu"), ((Invalid<String>) r).errors());
+        });
+        check("ca hai loi -> gop TAT CA loi", () -> {
+            Check<String> r = Checker.combine(new Invalid<String>(java.util.List.of("email sai")), new Invalid<String>(java.util.List.of("tuoi nho")), (x, y) -> x + y);
+            eq(java.util.List.of("email sai", "tuoi nho"), ((Invalid<String>) r).errors());
+        });
+        check("ben trai 2 loi + ben phai 1 loi", () -> {
+            Check<String> r = Checker.combine(new Invalid<String>(java.util.List.of("e1", "e2")), new Invalid<String>(java.util.List.of("e3")), (x, y) -> x + y);
+            eq(java.util.List.of("e1", "e2", "e3"), ((Invalid<String>) r).errors());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `sealed interface Check<T> permits Valid, Invalid {}
+record Valid<T>(T value) implements Check<T> {}
+record Invalid<T>(java.util.List<String> errors) implements Check<T> {}
+
+class Checker {
+    static <A, B, C> Check<C> combine(Check<A> a, Check<B> b, java.util.function.BiFunction<A, B, C> merger) {
+        java.util.List<String> errs = new java.util.ArrayList<>();
+        if (a instanceof Invalid<?> ia) errs.addAll(ia.errors());
+        if (b instanceof Invalid<?> ib) errs.addAll(ib.errors());
+        if (!errs.isEmpty()) return new Invalid<>(errs);
+        Valid<A> va = (Valid<A>) a;
+        Valid<B> vb = (Valid<B>) b;
+        return new Valid<>(merger.apply(va.value(), vb.value()));
+    }
+}`,
+      hints: [
+        'Dùng {{instanceof}} pattern: {{if (a instanceof Invalid<?> ia)}} đã ép kiểu và có biến {{ia}}.',
+        'Tạo một {{ArrayList}} mới rồi addAll lỗi của cả hai bên; nếu khác rỗng thì trả {{Invalid}}.',
+        'Chỉ khi không có lỗi mới ép kiểu sang {{Valid}} và gọi {{merger.apply}}.',
+      ],
+      explain: `{{combine}} là kiểu applicative: nó ghép hai giá trị **độc lập** và tích luỹ lỗi của cả hai, khác {{flatMap}} (monad) vốn dừng ở lỗi đầu vì bước sau phụ thuộc bước trước. {{instanceof}} pattern (Java 16+) kiểm tra kiểu và gán biến đã ép kiểu, không cần cast thủ công; {{Invalid<?>}} vẫn trả {{List<String>}} vì kiểu lỗi không phụ thuộc tham số {{T}}.
+
+Lỗi hay gặp: dùng {{List.of}} (immutable) rồi addAll vào nó sẽ ném {{UnsupportedOperationException}} — phải tạo {{ArrayList}} mới; quên gộp lỗi bên phải; hoặc dùng switch pattern (cần Java 21) trong khi bài compile Java 17.`,
+    },
+    {
+      title: 'render: đổi Check thành thông báo',
+      prompt: `Viết method tĩnh {{Checker.render(Check<String> c)}} trả về String:
+- {{null}} → {{"NULL"}}
+- {{Valid}} → {{"OK: " + value}}
+- {{Invalid}} → {{"LOI: " + String.join("; ", errors)}}
+Dùng {{instanceof}} pattern (Java 16+). Ném {{IllegalArgumentException}} cho loại chưa biết ở cuối.`,
+      starter: `sealed interface Check<T> permits Valid, Invalid {}
+record Valid<T>(T value) implements Check<T> {}
+record Invalid<T>(java.util.List<String> errors) implements Check<T> {}
+
+class Checker {
+    static String render(Check<String> c) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("valid", () -> eq("OK: abc", Checker.render(new Valid<String>("abc"))));
+        check("invalid nhieu loi", () -> eq("LOI: e1; e2", Checker.render(new Invalid<String>(java.util.List.of("e1", "e2")))));
+        check("invalid rong", () -> eq("LOI: ", Checker.render(new Invalid<String>(java.util.List.of()))));
+        check("null", () -> eq("NULL", Checker.render(null)));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `sealed interface Check<T> permits Valid, Invalid {}
+record Valid<T>(T value) implements Check<T> {}
+record Invalid<T>(java.util.List<String> errors) implements Check<T> {}
+
+class Checker {
+    static String render(Check<String> c) {
+        if (c == null) return "NULL";
+        if (c instanceof Valid<String> v) return "OK: " + v.value();
+        if (c instanceof Invalid<String> i) return "LOI: " + String.join("; ", i.errors());
+        throw new IllegalArgumentException("unknown: " + c);
+    }
+}`,
+      hints: [
+        'Kiểm tra {{null}} trước tiên, vì {{instanceof}} với null luôn trả false.',
+        'Dùng {{instanceof}} pattern: {{if (c instanceof Valid<String> v)}} để lấy {{value}}.',
+        '{{String.join("; ", errors)}} nối danh sách lỗi bằng dấu chấm phẩy.',
+      ],
+      explain: `{{instanceof}} pattern (Java 16+) vừa kiểm tra kiểu vừa tạo biến đã ép kiểu. Null phải kiểm tra đầu vì {{instanceof}} với null luôn false, nếu không {{render(null)}} sẽ rơi xuống nhánh cuối và ném {{IllegalArgumentException}} thay vì trả {{"NULL"}}. {{String.join}} nhận một {{Iterable}} và một delimiter, trả về chuỗi nối liền (danh sách rỗng cho chuỗi rỗng).
+
+Lỗi hay gặp: quên xử lý null; dùng {{errors.toString()}} thay vì {{String.join}} (ra dạng "[e1, e2]"); dùng switch pattern (Java 21) trong khi bài compile Java 17.`,
+    },
+  ],
+  check: [
+    {
+      q: '{{combine}} (accumulate) khác {{flatMap}} (fail-fast) ở điểm cốt lõi nào?',
+      options: [
+        'combine chạy nhanh hơn flatMap',
+        'combine gộp lỗi của mọi bước độc lập, flatMap dừng ở lỗi đầu vì bước sau phụ thuộc bước trước',
+        'combine chỉ dùng cho số, flatMap chỉ dùng cho chuỗi',
+        'combine ném exception, flatMap không',
+      ],
+      answer: 1,
+      explain: 'combine là applicative: các bước độc lập nên chạy hết và gộp mọi lỗi; flatMap là monad: bước sau cần kết quả bước trước nên phải dừng ở lỗi đầu. combine không hứa nhanh hơn; cả hai dùng được cho mọi kiểu; và không cái nào tự ném exception.',
+    },
+    {
+      q: 'Khi nào nên dùng accumulate thay vì fail-fast?',
+      options: [
+        'Khi các bước phụ thuộc dữ liệu nhau',
+        'Khi validate nhiều field độc lập và muốn báo hết lỗi một lần',
+        'Khi đọc DB cần id từ bước trước',
+        'Khi gặp lỗi kỹ thuật như timeout',
+      ],
+      answer: 1,
+      explain: 'Accumulate hợp khi các bước độc lập (nhiều field form) và ta muốn gom hết lỗi. Các bước phụ thuộc (đọc DB rồi mới tính) buộc fail-fast; lỗi kỹ thuật nên ném exception chứ không nhét vào Invalid.',
+    },
+    {
+      q: 'Vì sao không nên nhét lỗi kỹ thuật (DB timeout) vào {{Invalid}}?',
+      options: [
+        'Vì Invalid không chứa được chuỗi',
+        'Vì làm mất stack trace và lẫn lộn lỗi nghiệp vụ với lỗi hệ thống',
+        'Vì Invalid chỉ chạy trên Java 21',
+        'Vì compiler không cho phép',
+      ],
+      answer: 1,
+      explain: 'Invalid dành cho lỗi nghiệp vụ caller phải xử lý; lỗi kỹ thuật cần exception để có stack trace và được log/monitor đúng chỗ. Invalid chứa được chuỗi, chạy trên Java 17, và compiler không cấm — nhưng trộn hai loại lỗi làm debug khó và che mất sự cố thật.',
+    },
+  ],
+  related: ['modern-003', 'modern-010'],
+  tags: ['sealed', 'record', 'Result', 'validation', 'pattern matching'],
+},
+{
+  id: 'lesson-modern-017',
+  track: 'modern',
+  order: 17,
+  title: 'reduce so với collect: associative, identity, groupingByConcurrent và khi stream chậm hơn for',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Phân biệt {{reduce}} (gom bất biến) và {{collect}} (gom vào container mutable), vì sao accumulator của reduce phải associative và có identity',
+    'Nhận ra accumulator không associative (trừ, nối chuỗi có dấu phân cách) cho kết quả SAI khi chạy parallel, không chỉ chậm',
+    'Dùng {{groupingByConcurrent}} đúng cách và biết khi nào parallel stream chậm hơn vòng for',
+  ],
+  body: `**Tóm tắt:** Stream có hai cách "gom" dữ liệu. {{reduce}} kết hợp các phần tử thành **một giá trị** theo một phép gộp; để đúng khi chạy song song, phép gộp phải **associative** (đặt lại dấu ngoặc không đổi kết quả) và có **identity** (phần tử trung tính). {{collect}} gom vào một **container mutable** (list, map). {{groupingByConcurrent}} trả về {{ConcurrentMap}} để ghi an toàn khi parallel. Parallel stream chỉ nhanh khi dữ liệu lớn và thao tác độc lập; với tác vụ đơn giản trên primitive, vòng for thường còn nhanh hơn.
+
+### reduce: identity cộng accumulator associative
+{{reduce(identity, accumulator)}} bắt đầu từ {{identity}} rồi gộp từng phần tử. Hai điều kiện bắt buộc:
+- **identity** là giá trị trung tính: {{identity op x = x}}. Cộng có identity 0, nhân có identity 1.
+- **associative**: {{op(op(a, b), c) = op(a, op(b, c))}}. Cộng, nhân, {{min}}, {{max}} associative; trừ, chia, nối chuỗi có dấu phân cách **không** associative.
+
+~~~java
+int sum = Stream.of(1, 2, 3, 4).reduce(0, Integer::sum);          // 10
+int max = Stream.of(3, 9, 5).reduce(Integer.MIN_VALUE, Math::max); // 9
+~~~
+
+### Vì sao không associative thì SAI khi parallel
+Parallel chia nguồn thành nhiều phần, mỗi phần {{reduce}} riêng, rồi gộp các partial. Với phép trừ, dãy [10, 3, 2] chia thành [10] và [3, 2]: [10] = 10, [3, 2] = 3 - 2 = 1, gộp 10 - 1 = 9. Nhưng tuần tự là ((10 - 3) - 2) = 5. Cùng dữ liệu, hai kết quả khác nhau — đây là **sai**, không phải chậm. Với nối chuỗi có dấu phân cách cũng vậy: {{("a" + "b") + "c"}} khác {{("a") + ("b" + "c")}} khi có separator ở giữa.
+
+### identity và reduce một tham số
+{{reduce(accumulator)}} (không identity) chỉ dùng khi stream chắc chắn không rỗng, trả về {{Optional}}; nếu rỗng thì ném {{NoSuchElementException}}. Khi cần xử lý cả trường hợp rỗng, luôn truyền identity.
+
+### collect so với reduce
+{{collect}} gom vào container mutable: {{toList}}, {{groupingBy}}, {{toMap}}. Nó không cần accumulator associative theo nghĩa của reduce, nhưng {{combiner}} vẫn phải gộp đúng khi parallel. Quy tắc: kết quả là **một giá trị** thì dùng reduce; kết quả là **cấu trúc** (list, map) thì dùng collect.
+
+### groupingByConcurrent
+{{Collectors.groupingByConcurrent(classifier)}} trả collector ghi vào {{ConcurrentHashMap}}, an toàn khi nhiều luồng cùng nhóm. Nó trả về {{ConcurrentMap}} (không phải {{HashMap}}). Lưu ý: downstream mặc định ({{toList}}) đã được collector xử lý để an toàn; nên dùng stream {{unordered}} khi không cần thứ tự để bớt overhead. Với dữ liệu nhỏ, {{groupingBy}} thường nhanh hơn vì không tốn cấu trúc đồng thời.
+
+### Khi nào parallel stream chậm hơn vòng for
+- Dữ liệu nhỏ (dưới khoảng 10.000 phần tử): chi phí chia việc và gộp lớn hơn phần tiết kiệm.
+- Nguồn chia kém: {{LinkedList}}, {{Stream.iterate}}, stream từ {{Iterator}}.
+- Tác vụ block (DB, HTTP, file): vài worker treo làm nghẽn {{ForkJoinPool.commonPool}} dùng chung.
+- Có state chia sẻ hoặc lock.
+
+Số liệu minh hoạ (8 CPU, 1 triệu {{int}}): vòng {{for}} cộng dồn khoảng 0,4 ms; {{IntStream}} tuần tự khoảng 1,5 ms; parallel khoảng 0,9 ms. Với cộng đơn giản, {{for}} trên {{int[]}} còn nhanh hơn parallel vì JIT vectorize (SIMD) và không tạo object trung gian. Parallel chỉ thắng rõ khi dữ liệu rất lớn (hàng chục triệu) và mỗi phần tử làm việc nặng ({{Math.sqrt}}, {{Math.log}}).
+
+### Ví dụ đời thực
+Job tính tổng doanh thu 200 triệu dòng: dùng {{reduce}} với {{BigDecimal}} (associative) chạy parallel 8 luồng giảm từ 9 giây xuống 1,6 giây. Nhưng một lần dev viết {{reduce((a, b) -> a - b)}} để "tính chênh lệch" — kết quả sai ngẫu nhiên mỗi lần chạy vì phép trừ không associative; phát hiện nhờ unit test so với vòng for tuần tự. Sửa: dùng phép gộp associative hoặc {{collect}} vào {{LongAdder}}.
+
+### Pitfall
+- Dùng {{reduce}} không associative trong parallel: sai âm thầm, không báo lỗi.
+- Quên identity: {{reduce(accumulator)}} trên stream rỗng ném exception.
+- Dùng {{forEach(list::add)}} ra ngoài trong parallel: mất phần tử hoặc ném exception ngẫu nhiên — hãy dùng {{collect}}.
+- {{groupingByConcurrent}} nhưng downstream không thread-safe.
+- Đo bằng {{System.nanoTime}} trong {{main}}: JIT tối ưu làm sai số; dùng JMH.
+
+> Senior tip: reduce phải associative và có identity thì parallel mới đúng. Không associative thì kết quả sai chứ không chỉ chậm — hãy viết unit test so với vòng for tuần tự để bắt lỗi này.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: reduce khác collect ở đâu, accumulator cần tính chất gì, phép nào không associative và hậu quả khi parallel, identity là gì, {{groupingByConcurrent}} trả về gì và dùng khi nào, vì sao parallel stream có thể chậm hơn for. Bài tập dưới đây (biên dịch Java 17) bắt bạn viết {{combine}} associative cho một record thống kê và dùng {{groupingByConcurrent}}.`,
+  exercises: [
+    {
+      title: 'combine associative cho record Stats và reduce',
+      prompt: `Cho record {{Stats(int count, long sum, int min, int max)}} với {{Stats.of(int x)}} (một phần tử) và {{Stats.identity()}} (phần tử trung tính: count 0, sum 0, min = Integer.MAX_VALUE, max = Integer.MIN_VALUE). Viết {{Stats.combine(Stats a, Stats b)}} sao cho **associative**: gộp count, sum, min nhỏ nhất, max lớn nhất.
+Viết thêm {{StatsUtil.stats(int[] data)}} dùng {{Arrays.stream(data).mapToObj(Stats::of).reduce(Stats.identity(), Stats::combine)}}.`,
+      starter: `record Stats(int count, long sum, int min, int max) {
+    static Stats of(int x) { return new Stats(1, x, x, x); }
+    static Stats identity() { return new Stats(0, 0L, Integer.MAX_VALUE, Integer.MIN_VALUE); }
+    static Stats combine(Stats a, Stats b) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class StatsUtil {
+    static Stats stats(int[] data) {
+        return java.util.Arrays.stream(data).mapToObj(Stats::of).reduce(Stats.identity(), Stats::combine);
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("combine associative", () -> {
+            Stats a = Stats.of(10), b = Stats.of(3), c = Stats.of(2);
+            eq(Stats.combine(Stats.combine(a, b), c), Stats.combine(a, Stats.combine(b, c)));
+        });
+        check("stats 5 phan tu", () -> {
+            Stats s = StatsUtil.stats(new int[] {3, 1, 4, 1, 5});
+            eq(new Stats(5, 14, 1, 5), s);
+        });
+        check("stats 1 phan tu", () -> eq(new Stats(1, 7, 7, 7), StatsUtil.stats(new int[] {7})));
+        check("identity trung tinh", () -> eq(Stats.of(9), Stats.combine(Stats.identity(), Stats.of(9))));
+        check("mang rong tra identity", () -> eq(Stats.identity(), StatsUtil.stats(new int[] {})));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `record Stats(int count, long sum, int min, int max) {
+    static Stats of(int x) { return new Stats(1, x, x, x); }
+    static Stats identity() { return new Stats(0, 0L, Integer.MAX_VALUE, Integer.MIN_VALUE); }
+    static Stats combine(Stats a, Stats b) {
+        return new Stats(
+            a.count() + b.count(),
+            a.sum() + b.sum(),
+            Math.min(a.min(), b.min()),
+            Math.max(a.max(), b.max()));
+    }
+}
+
+class StatsUtil {
+    static Stats stats(int[] data) {
+        return java.util.Arrays.stream(data).mapToObj(Stats::of).reduce(Stats.identity(), Stats::combine);
+    }
+}`,
+      hints: [
+        'combine cộng count và sum, lấy {{Math.min}} của min, {{Math.max}} của max.',
+        'identity phải trung tính: {{combine(identity, x)}} bằng {{x}}, nên min = MAX_VALUE và max = MIN_VALUE.',
+        '{{reduce(identity, combine)}} trên mảng rỗng trả về identity mà không gọi combine.',
+      ],
+      explain: `{{combine}} associative vì cộng và min/max đều associative: {{combine(combine(a,b),c)}} bằng {{combine(a,combine(b,c))}}. Nhờ vậy parallel chia mảng, tính từng phần rồi gộp vẫn đúng. identity trung tính: {{count 0, sum 0}} cộng không đổi; {{min = MAX_VALUE}} để {{min(MAX_VALUE, x) = x}}; {{max = MIN_VALUE}} để {{max(MIN_VALUE, x) = x}}.
+
+Lỗi hay gặp: dùng {{Integer.MIN_VALUE}} cho min (sai dấu), quên {{identity}} nên {{reduce}} trên mảng rỗng ném exception, hoặc viết accumulator không associative (ví dụ trừ) khiến parallel cho kết quả sai.`,
+    },
+    {
+      title: 'groupingByConcurrent trả ConcurrentMap',
+      prompt: `Viết {{NameGroups.byInitial(List<String> names)}} trả về {{ConcurrentMap<Character, List<String>>}} gom tên theo chữ cái đầu (đã in hoa). Dùng {{Collectors.groupingByConcurrent}}.`,
+      starter: `class NameGroups {
+    static java.util.concurrent.ConcurrentMap<Character, java.util.List<String>> byInitial(java.util.List<String> names) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("tra ve ConcurrentMap", () -> {
+            java.util.concurrent.ConcurrentMap<Character, java.util.List<String>> m = NameGroups.byInitial(java.util.List.of("An", "Binh", "Chi"));
+            if (!(m instanceof java.util.concurrent.ConcurrentMap)) throw new AssertionError("khong phai ConcurrentMap: " + m.getClass());
+        });
+        check("nhom dung", () -> {
+            java.util.concurrent.ConcurrentMap<Character, java.util.List<String>> m = NameGroups.byInitial(java.util.List.of("An", "Anh", "Binh"));
+            eq(2, m.get('A').size());
+            eq(1, m.get('B').size());
+        });
+        check("rong -> map rong", () -> eq(0, NameGroups.byInitial(java.util.List.of()).size()));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class NameGroups {
+    static java.util.concurrent.ConcurrentMap<Character, java.util.List<String>> byInitial(java.util.List<String> names) {
+        return names.stream().collect(java.util.stream.Collectors.groupingByConcurrent(
+            n -> Character.toUpperCase(n.charAt(0))));
+    }
+}`,
+      hints: [
+        'Dùng {{Collectors.groupingByConcurrent(classifier)}}; classifier trả về {{Character}} chữ cái đầu đã in hoa.',
+        'Kết quả là {{ConcurrentMap}}, khác {{groupingBy}} trả {{HashMap}}.',
+      ],
+      explain: `{{groupingByConcurrent}} ghi vào {{ConcurrentHashMap}} nên an toàn khi chạy parallel: mỗi luồng có thể thêm vào cùng nhóm mà không mất phần tử. Nó trả về {{ConcurrentMap}}, không phải {{HashMap}}. Với dữ liệu nhỏ, {{groupingBy}} nhanh hơn vì không tốn cấu trúc đồng thời; chỉ dùng bản concurrent khi thật sự chạy parallel và cần ghi an toàn.
+
+Lỗi hay gặp: dùng {{groupingBy}} rồi ép kiểu sang {{ConcurrentMap}} (ném {{ClassCastException}}); quên in hoa chữ cái đầu; dùng downstream không thread-safe.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Để {{reduce}} đúng khi chạy parallel, accumulator cần tính chất gì?',
+      options: [
+        'Chỉ cần nhanh',
+        'Associative và có identity (phần tử trung tính)',
+        'Chỉ cần không null',
+        'Phải là method reference',
+      ],
+      answer: 1,
+      explain: 'Parallel chia nhỏ rồi gộp theo thứ tự khác nhau, nên phép gộp phải associative (đặt lại dấu ngoặc không đổi kết quả) và có identity. "Chỉ cần nhanh" hay "không null" không đủ; method reference chỉ là cách viết ngắn.',
+    },
+    {
+      q: 'Phép nào KHÔNG associative và sẽ cho kết quả sai khi reduce parallel?',
+      options: [
+        'Cộng số nguyên',
+        'Lấy max',
+        'Trừ số nguyên',
+        'Lấy min',
+      ],
+      answer: 2,
+      explain: 'Phép trừ không associative: (10 - 3) - 2 = 5 nhưng 10 - (3 - 2) = 9. Cộng, max, min đều associative nên parallel đúng.',
+    },
+    {
+      q: '{{Collectors.groupingByConcurrent}} trả về loại map nào?',
+      options: [
+        '{{HashMap}}',
+        '{{TreeMap}}',
+        '{{ConcurrentMap}} (thường là ConcurrentHashMap)',
+        '{{LinkedHashMap}}',
+      ],
+      answer: 2,
+      explain: 'groupingByConcurrent trả collector ghi vào ConcurrentHashMap nên kết quả là ConcurrentMap, an toàn khi nhiều luồng cùng nhóm. groupingBy thường trả HashMap (không đồng thời).',
+    },
+  ],
+  related: ['modern-015', 'modern-016'],
+  tags: ['Stream', 'reduce', 'collect', 'parallel', 'groupingByConcurrent'],
+},
 );

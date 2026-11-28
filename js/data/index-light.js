@@ -3069,6 +3069,8 @@ window.DATA_INDEX = {
     {"id":"lesson-modern-013","track":"modern","order":13,"title":"Stream pipeline hiệu quả: antipattern hay gặp, báo cáo đa chiều với groupingBy/partitioningBy/teeing, và chọn stream vs for bằng số liệu","level":"senior","minutes":40},
     {"id":"lesson-modern-014","track":"modern","order":14,"title":"Kết quả nghiệp vụ bằng sealed interface thay cho exception: thiết kế API không ném lỗi","level":"senior","minutes":30},
     {"id":"lesson-modern-015","track":"modern","order":15,"title":"Stream nâng cao: custom collector, parallel stream và khi nào stream chậm hơn vòng for","level":"senior","minutes":30},
+    {"id":"lesson-modern-016","track":"modern","order":16,"title":"Tích luỹ nhiều lỗi validation bằng sealed Result: fail-fast so với accumulate","level":"senior","minutes":30},
+    {"id":"lesson-modern-017","track":"modern","order":17,"title":"reduce so với collect: associative, identity, groupingByConcurrent và khi stream chậm hơn for","level":"senior","minutes":35},
     {"id":"lesson-concurrency-001","track":"concurrency","order":1,"title":"Java Memory Model: visibility, volatile và happens-before","level":"mid","minutes":30},
     {"id":"lesson-concurrency-002","track":"concurrency","order":2,"title":"synchronized, ReentrantLock và Atomic: chọn đúng công cụ, tránh deadlock","level":"senior","minutes":35},
     {"id":"lesson-concurrency-003","track":"concurrency","order":3,"title":"ExecutorService và ThreadPoolExecutor: thứ tự core → queue → max → reject, sizing và shutdown","level":"senior","minutes":35},
