@@ -14077,6 +14077,216 @@ Tôi phân loại DLQ lỗi transient/permanent. Retry thủ công qua API với
     'Thiết kế rate limit khi query batch invoice từ thuế?'
   ],
   tags: ['invoice', 'tax', 'dlq', 'reconciliation', 'audit', 'monitoring']
+},{
+  id: 'architecture-087',
+  topic: 'architecture',
+  level: 'lead',
+  q: 'Team 8 người đang chạy modular monolith, lead bị ép tách ra microservice vì "xâm hiện đại". Dựa trên số liệu on-call, chi phí infra, tải từng module, tần suất deploy, bạn quyết định tách hay không tách ra sao? Cho ví dụ cụ thể và con số ngưỡng.',
+  a: `**Tóm tắt:** Tách modular monolith thành microservice chỉ đúng khi có **số liệu đo được**: tải khác biệt gấp lớn, nhịp deploy khác nhau, hoặc yêu cầu cô lập dữ liệu. Với team 8 người, mặc định nên GỮ modular monolith và chỉ tách module có lý do số liệu; tách vì "xâm hiện đại" hay "mỗi tính năng một service" là anti-pattern.
+
+### Cái gì → vì sao cần
+- **Modular monolith:** nhiều module trong một codebase, ranh giới kiểm bằng ArchUnit/CI, deploy một pipeline.
+- **Microservice:** thêm pipeline riêng, dashboard riêng, runbook riêng, mỗi service là nguồn báo động tiềm năng lúc hai giờ sáng.
+- **On-call (trực sự cố):** mỗi microservice thêm ít nhất một vòng trực. Tám người chia sẻ sáu service ⇒ mỗi người trực sáu vòng, không ai ngủ ngon. Modular monolith chỉ một vòng trực.
+- **Chi phí infra:** mỗi service cần tối thiểu 2 replica + load balancer + monitoring. Sáu service dễ tốn gấp năm đến mười lần so với một monolith.
+- **Tải khác biệt (dù quan trọng nhất):** chỉ tách module có tải khác gấp năm đến mười lần phần còn lại (ví dụ notification ghi push vào giờ cao điểm). Module tải bằng nhau không nên tách.
+
+### Quy trình quyết định (lead)
+1. **Kiểm tồn kho:** liệt kê module, requests/giây, incident/tháng, ai trực, deploy/ngày, database chung hay riêng.
+2. **Tính chỉ số:** on-call rotations, chi phí infra/tháng, tần suất deploy mỗi module, bán kính ảnh hưởng khi module lỗi.
+3. **Áp dụng ngưỡng:** tách khi (a) tải khác gấp 5-10x, (b) nhịp deploy khác nhau (nhóm A ngày một lần, nhóm B tháng một lần), (c) yêu cầu PCI/cô lập dữ liệu. Không tách nếu chỉ là "code sạch hơn" hay "mỗi tính năng một service".
+4. **Thu gom trước khi tách:** nếu team đang chạy nhiều microservice nhỏ, hãy thu gom về modular monolith trước (xem architecture-081), rồi mới cân nhắc tách module có lý do số liệu.
+5. **Giữ ranh giới:** dùng ArchUnit trong CI chặn module truy cập nội bộ module khác, để ranh giới không mục sau khi tách.
+
+### Java: kiểm ranh giới bằng ArchUnit
+~~~java
+class MonolithBoundaryTest {
+    @Test
+    void orderModuleKhongTruyCapInternalCuaNotification() {
+        noClasses()
+            .that().resideInAPackage("..order..")
+            .should().accessClassesThat()
+            .resideInAPackage("..notification.internal..")
+            .because("Module không được đụng phần nội bộ của module khác");
+    }
+}
+~~~
+
+### Bảng: tách hay không
+| Tình huống | Quyết định | Lý do |
+|---|---|---|
+| Tải bằng nhau, deploy giống nhau | GỮ modular monolith | Tách thêm chi phí, không có lợi ích |
+| Module tải khác gấp 5-10x | TÁCH module đó | Scale độc lập đáng giá |
+| Nhịp deploy khác nhau | TÁCH module deploy thường | Không block release nhóm khác |
+| Yêu cầu PCI/cô lập dữ liệu | TÁCH module nhạy cảm | Quy định bắt buộc cô lập |
+| Chỉ muốn "xâm hiện đại" | KHÔNG tách | Lý do không kỹ thuật, tốn công vô ích |
+
+### Pitfall production
+- **Tách vì sếp ép mà không số liệu:** tách module rốn trước ⇒ kéo cả hệ, dự án đình trệ.
+- **Tách nhưng vẫn gọi đồng bộ dây chuỗi:** distributed monolith ngược, tệ hơn microservice.
+- **Hai service cùng ghi một bảng:** tranh chấp khoá, deadlock.
+- **Quên ArchUnit:** ranh giới mục ngay sau khi tách, module lại import chéo nhau.
+- **Tách sáu service cùng lúc:** một commit làm sập toàn bộ, rollback rất khó.
+
+### Ví dụ đời thực
+Một công ty logistic, tám backend, modular monolith 6 module (order, tracking, notification, billing, user, report). **Triệu chứng:** lead bị ép tách thành sáu microservice vì "xâm hiện đại". **Điều tra:** chỉ notification và report có tải khác gấp sáu lần phần còn lại và cần scale độc lập; bốn module còn lại tải nhẹ, nhịp deploy giống nhau. **Nguyên nhân gốc:** quyết định tách bằng cảm tính, không đo số liệu. **Xử lý (lead):** giữ order, tracking, billing, user làm module trong monolith (ranh giới ArchUnit), tách notification và report thành hai service. **Kết quả đo được:** trực từ sáu vòng xuống hai vòng, sự cố cấu hình giảm khoảng 70 phần trăm, deploy một lần mỗi ngày thay vì sáu pipeline, chi phí infra giảm khoảng 40 phần trăm (ước tính).
+
+### Trả lời mẫu khi phỏng vấn
+Với em, tách modular monolith thành microservice chỉ đúng khi có số liệu đo được, không phải vì "xâm hiện đại". Em kiểm tồn kho: requests, sự cố, ai trực, deploy, database chung hay riêng. Em chỉ tách khi có một trong ba lý do: tải khác gấp năm đến mười lần, nhịp deploy khác nhau, hoặc yêu cầu cô lập dữ liệu như PCI. Với team tám người, mặc định em giữ modular monolith vì mỗi microservice thêm một vòng trực, một pipeline, một dashboard, và chi phí infra gấp nhiều lần. Em dùng ArchUnit trong CI để giữ ranh giới module sạch. Em từng thấy team tám người bị ép tách thành sáu microservice, trực sáu vòng, sự cố cấu hình nhiều; sau khi giữ bốn module và chỉ tách hai service có tải khác biệt, trực xuống hai vòng, sự cố giảm khoảng 70 phần trăm, chi phí hạ infra giảm khoảng 40 phần trăm. Khi nào KHÔNG tách: khi tải bằng nhau, deploy giống nhau, chỉ muốn code sạch hơn.
+
+> Senior tip: số đâu ra trước: tám người nên sở hữu tối đa hai đến ba service, phần còn lại là module có ranh giới kiểm tự động. Tách microservice không phải làm hiện đại hóa, mà là chọn kiến trúc đúng nhân lực. Nếu sau khi tách mà sự cố không giảm, ranh giới domain của bạn còn sai — sửa ranh giới, không chạy lại microservice.`,
+  follow: [
+    'Bạn quyết định gộp hay tách dựa trên số liệu nào, và ngưỡng cắt là bao nhiêu?',
+    'Sau khi tách, hai module dùng chung database nhưng không muốn đụng chung bảng — bạn thiết kế schema thế nào?',
+    'Khách khác đang gọi API của module cũ, bạn chuyển họ qua service mới mà không hỏng tích hợp ra sao?'
+  ],
+  tags: ['modular monolith', 'microservices', 'team topology', 'on-call', 'ArchUnit', 'consolidation'],
+  refs: [
+    { type: 'doc', title: 'Spring Modulith', url: 'https://spring.io/projects/spring-modulith' },
+    { type: 'doc', title: 'ArchUnit', url: 'https://www.archunit.org' }
+  ]
+}
+,
+{
+  id: 'architecture-088',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Module đơn hàng trong monolith cần đổi schema (thêm trường bắt buộc, đổi kiểu cột) trong khi hệ cũ và hệ mới cùng chạy qua Strangler Fig. Bạn thiết kế expand/contract (parallel change) thế nào: thêm cột mới, dual-write, backfill dữ liệu, xóa cột cũ, và cổng cutover cho path ghi?',
+  a: `**Tóm tắt:** Khi tách module qua Strangler Fig, schema cơ sở dữ liệu không thể đổi một lần vì hệ cũ và hệ mới cùng chạy. Dùng **expand/contract (parallel change)**: thêm cột mới bên cạnh cột cũ, dual-write ghi cả hai, backfill dữ liệu lịch sử, xóa cột cũ sau khi hệ mới ổn định. Mỗi bước là một migration nhỏ, có thể rollback, không downtime.
+
+### Cái gì → vì sao cần
+- **Expand (mở rộng):** thêm cột mới (ví dụ {{order_code_new}}) bên cạnh cột cũ ({{order_code}}), hệ cũ vẫn đọc/ghi cột cũ, hệ mới đọc/ghi cột mới. Không xóa cột cũ ngay ⇒ hệ cũ không hỏng.
+- **Contract (thu hẹp):** sau khi hệ mới ổn định và dữ liệu đã đồng bộ, xóa cột cũ. Chỉ xóa khi chắc hệ cũ không còn cần.
+- **Dual-write (ghi hai chỗ):** ghi đơn hàng ghi cả cột cũ và cột mới trong cùng transaction ⇒ dữ liệu hai cột luôn khớp.
+- **Backfill:** đọc dữ liệu cũ từ cột cũ, ghi vào cột mới, chạy batch nhỏ để không chống database production.
+- **Vì sao không đổi một lần:** ALTER TABLE đổi kiểu cột trên bảng hàng triệu dòng khóa bảng, downtime dài; hệ cũ đang chạy không thể đợi.
+
+### Bảng các bước expand/contract
+| Bước | Hành động | Hệ cũ | Hệ mới | Rollback |
+|---|---|---|---|---|
+| 1 Expand | Thêm cột mới, cho phép NULL | Đọc/ghi cột cũ | Đọc/ghi cột mới | Xóa cột mới |
+| 2 Dual-write | Ghi cả hai cột trong một transaction | Ghi cột cũ + mới | Ghi cột mới | Tắt dual-write |
+| 3 Backfill | Đọc cột cũ, ghi cột mới, batch nhỏ | Đọc cột cũ | Đọc cột mới | Dừng backfill |
+| 4 Cutover đọc | Hệ cũ chuyển đọc cột mới | Đọc cột mới | Đọc cột mới | Quay lại đọc cột cũ |
+| 5 Contract | Xóa cột cũ | — | — | Không rollback (dữ liệu đã chuyển) |
+
+### Java: dual-write cả hai cột cùng transaction
+~~~java
+public Order placeOrder(OrderRequest req) {
+    Order order = new Order();
+    order.setCode(req.getCode());          // cột cũ, hệ cũ vẫn đọc
+    order.setCodeNew(req.getCode());       // cột mới, hệ mới đọc
+    orderRepository.save(order);           // cùng transaction: cả hai cột cùng thành công
+    return order;
+}
+~~~
+
+### Cổng cutover cho path ghi
+| Cổng | Metric | Ngưỡng |
+|---|---|---|
+| Dual-write khớp | mismatch rate cột cũ vs mới | Dưới 0,1 phần trăm trong 48 giờ |
+| Backfill | sync lag | Dưới 1 giây, bảng cũ và mới khớp 100 phần trăm |
+| Tốc độ | p99 latency ghi đơn | Không chậm hơn trước quá 10 phần trăm |
+| Lỗi | error rate ghi | Dưới 0,1 phần trăm |
+
+### Pitfall production
+- **ALTER TABLE đổi kiểu cột một lần:** khóa bảng hàng triệu dòng, downtime dài, hệ cũ hỏng. Luôn expand trước.
+- **Quên dual-write:** hệ mới ghi cột mới nhưng hệ cũ ghi cột cũ ⇒ dữ liệu lệch, backfill không kịp.
+- **Backfill đọc toàn bảng lớn:** chống database production; phải chạy batch nhỏ có giới hạn tốc độ.
+- **Xóa cột cũ quá sớm:** hệ cũ còn đọc cột cũ ⇒ lỗi dữ liệu trống.
+- **Không có rollback:** migration đã xóa cột cũ, hệ mới lỗi ⇒ không thể quay lại. Giữ cột cũ ít nhất hai tuần.
+
+### Ví dụ đời thực
+Một nền tảng bán hàng, module đơn hàng cần đổi cột {{order_code}} từ VARCHAR(20) sang VARCHAR(50) và thêm prefix. **Triệu chứng:** lần migration trước, ALTER TABLE đổi kiểu trên bảng 20 triệu dòng khóa bảng mười phút, hệ đặt hàng bị ngưng, doanh nghiệp bị ảnh hưởng. **Điều tra:** không có expand/contract, đổi một lần, không rollback. **Nguyên nhân gốc:** schema đổi đột ngột, hệ cũ và mới cùng chạy. **Xử lý:** thêm cột {{order_code_new}} (expand), dual-write ghi cả hai, backfill batch 1000 dòng với giới hạn tốc độ, hệ cũ chuyển đọc cột mới sau khi khớp 100 phần trăm, xóa cột cũ sau hai tuần. **Kết quả đo được:** migration không downtime, mismatch dưới 0,1 phần trăm, p99 ghi không chậm hơn 10 phần trăm, xóa cột cũ an toàn.
+
+### Trả lời mẫu khi phỏng vấn
+Khi tách module qua Strangler Fig, schema cơ sở dữ liệu không thể đổi một lần vì hệ cũ và hệ mới cùng chạy. Em dùng expand/contract: thêm cột mới bên cạnh cột cũ, hệ cũ vẫn đọc cột cũ, hệ mới đọc cột mới. Em dual-write ghi cả hai cột trong cùng transaction, nên dữ liệu luôn khớp. Em backfill dữ liệu lịch sử bằng batch nhỏ để không chống database. Khi cột mới và cột cũ khớp 100 phần trăm, em chuyển hệ cũ đọc cột mới, sau hai tuần xóa cột cũ. Cổng cutover: mismatch dưới 0,1 phần trăm, sync lag dưới 1 giây, p99 ghi không chậm hơn 10 phần trăm. Pitfall lớn nhất là ALTER TABLE đổi kiểu cột một lần khóa bảng hàng triệu dòng; em luôn expand trước, giữ cột cũ ít nhất hai tuần, và có kế hoạch rollback trước khi xóa cột cũ.
+
+> Senior tip: expand/contract biến migration lớn thành nhiều migration nhỏ, mỗi bước có thể rollback. Quy luật vàng: thêm cột mới trước, dual-write, backfill, cutover đọc, xóa cột cũ cuối cùng — và chưa bao giờ xóa cột cũ trước khi hệ mới ổn định hai tuần.`,
+  follow: [
+    'Backfill bảng hàng triệu dòng không muốn chống production — bạn làm như thế nào?',
+    'Sau khi xóa cột cũ, hệ mới lỗi, bạn rollback về hệ cũ mà không mất dữ liệu ra sao?',
+    'Dual-write ghi cả hai cột nhưng hệ đọc sai cột, bạn phát hiện và xử lý như thế nào?'
+  ],
+  tags: ['strangler fig', 'expand contract', 'parallel change', 'schema migration', 'dual write', 'backfill'],
+  refs: [
+    { type: 'doc', title: 'StranglerFigApplication (Martin Fowler)', url: 'https://martinfowler.com/bliki/StranglerFigApplication.html' },
+    { type: 'doc', title: 'Database per service pattern', url: 'https://microservices.io/patterns/data/database-per-service.html' }
+  ]
+}
+,
+{
+  id: 'architecture-089',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Bạn cần chọn message broker cho hệ thống sự kiện: tự triển khai RabbitMQ trên 3 node hay dùng dịch vụ quản lý (Amazon MSK/Kafka managed). Viết ADR với template, bảng trade-off, review trigger, và xử lý thế nào nếu quyết định sai phải quay lui?',
+  a: `**Tóm tắt:** Chọn message broker là quyết định kiến trúc lớn, phải ghi lại trong ADR với template nhẹ: Status, Context, Decision, Consequences, Review trigger. So sánh tự triển khai (RabbitMQ 3 node) và dịch vụ quản lý (Amazon MSK), nêu trade-off rõ ràng, đặt ngưỡng review, và có kế hoạch quay lui nếu quyết định sai. Không quyết định theo "các anh em đã dùng" hay "thủ tục sẵn có".
+
+### Cái gì → vì sao cần
+- **Template ADR nhẹ:** Status (Proposed/Accepted/Superseded), Context (bối cảnh, lựa chọn, ràng buộc), Decision (chọn gì, lý do), Consequences (tích cực, tiêu cực, trade-off), Review trigger (ngưỡng xem lại).
+- **Tự triển khai RabbitMQ:** kiểm soát hoàn toàn, không phí license, nhưng team phải vận hành cluster, upgrade, sao lưu, sửa sự cố lúc hai giờ sáng. Cần ít nhất một dev có kinh nghiệm RabbitMQ.
+- **Dịch vụ quản lý (Amazon MSK):** nhà cung cấp vận hành, upgrade, sao lưu, SLA, nhưng chi phí cao hơn khi dữ liệu lớn, vendor lock-in, dữ liệu sự kiện nằm ngoài kiểm soát trực tiếp.
+- **Review trigger:** ngưỡng định lượng ghi trong ADR, ví dụ "xem lại sau sáu tháng nếu chi phí trên 2000 USD/tháng hoặc p99 độ trễ trên 200 mili giây". Trigger biến "quyết định sai" thành "điều kiện đã đổi", không phải thất bại cá nhân.
+
+### ADR mẫu: chọn message broker
+~~~text
+# ADR-0050: Chọn Amazon MSK làm message broker
+
+Status: Accepted (2026-10-10)
+Deciders: Backend team, Lead, SRE
+
+## Context
+- Hệ thống cần message broker cho sự kiện đơn hàng, tồn kho, thông báo.
+- Thương lượng: (a) tự triển khai RabbitMQ 3 node, (b) dùng Amazon MSK (Kafka managed).
+- Team 8 người, chưa ai vận hành Kafka/RabbitMQ production, không có SRE chuyên đề.
+
+## Decision
+Dùng Amazon MSK, bắt đầu với cấu hình nhỏ, scale lên production sau 3 tháng. Không tự vận hành broker.
+
+## Consequences
+Đức(+): không cần dev vận hành cluster, sao lưu và upgrade do AWS, SLA độ sẵn sàng, độ trễ p99 thường dưới 100 mili giây.
+Trừ(-): chi phí cao hơn khi dữ liệu lớn, vendor lock-in AWS, dữ liệu sự kiện nằm ngoài kiểm soát trực tiếp.
+Review trigger: xem lại sau 6 tháng nếu chi phí trên 2000 USD/tháng hoặc throughput trên 50000 thông điệp/giây.
+
+## Action khi sai
+Nếu MSK không ổn định hoặc chi phí vượt ngưỡng, viết ADR mới supersede ADR-0050, quay về tự triển khai RabbitMQ hoặc dịch vụ khác, có kế hoạch migration dữ liệu sự kiện.
+~~~
+
+### Bảng trade-off
+| Tiêu chí | Tự triển khai RabbitMQ | Amazon MSK managed |
+|---|---|---|
+| Chi phí vận hành | Thấp (phi license) nhưng cần dev | Cao (phi dịch vụ) |
+| Dev vận hành | Cần 1 dev biết RabbitMQ | Không cần |
+| Upgrade/sao lưu | Team tự làm | AWS làm |
+| Vendor lock-in | Không | Có (AWS) |
+| Kiểm soát dữ liệu | Toàn bộ trong kiểm soát | Nằm ngoài kiểm soát trực tiếp |
+| SLA | Team tự đảm bảo | AWS cam kết |
+| Thời gian triển khai | 2-4 tuần | vài giờ |
+
+### Pitfall production
+- **Quyết định theo "các anh em đã dùng":** chọn RabbitMQ vì team từng dùng, nhưng không ai vận hành production ⇒ cluster lỗi, không ai sửa.
+- **Không có Review trigger:** ADR bị quên, sáu tháng sau không ai biết liệu quyết định còn đúng không.
+- **Bỏ qua chi phí vận hành:** chỉ tính chi phí license, quên nhân viên trực, upgrade, sửa sự cố ⇒ tổng chi phí tự triển khai cao hơn dự kiến.
+- **Quên kế hoạch quay lui:** chọn MSK mà không biết cách migrate dữ liệu sự kiện ra nếu muốn chuyển ⇒ bị kẹt vendor lock-in.
+- **Sửa lén ADR đã Accepted:** mất lịch sử, team mới hiểu sai lý do ban đầu.
+
+### Ví dụ đời thực
+Một công ty SaaS, tám backend, cần message broker cho sự kiện đơn hàng. Hai lập trình viên thảo luận: tự dựng RabbitMQ (ba node, hai lập trình viên cần bốn tuần triển khai và vận hành) hay dùng Amazon MSK (khoảng ba trăm USD/tháng). **Triệu chứng nếu tự dựng:** sau ba tuần, cluster RabbitMQ xảy ra vấn đề do cấu hình cluster chưa đúng, sự kiện treo ba mươi giây, hai lập trình viên phải trực thêm để sửa. **Điều tra:** team chưa có ai vận hành RabbitMQ trước đây, không có runbook, backup chưa kiểm tra. **Nguyên nhân gốc:** đánh giá thấp chi phí vận hành của tự dựng. **Xử lý:** viết ADR-0050 chọn Amazon MSK, Review trigger sau sáu tháng nếu chi phí trên hai nghìn USD/tháng. Sau sáu tháng, chi phí thực một nghìn một trăm USD/tháng, p99 độ trễ một trăm năm mươi mili giây, không incident ⇒ quyết định giữ. Tiết kiệm khoảng hai lập trình viên-tháng so với tự xây.
+
+### Trả lời mẫu khi phỏng vấn
+Chọn message broker là quyết định kiến trúc lớn, em ghi lại trong ADR với template nhẹ: Status, Context, Decision, Consequences, Review trigger. Em so sánh tự triển khai RabbitMQ 3 node và Amazon MSK managed: tự dựng kiểm soát hoàn toàn, không phí license, nhưng team phải vận hành cluster, upgrade, sao lưu, sửa sự cố; dịch vụ quản lý chi phí cao hơn nhưng AWS vận hành, SLA, ít can thiệp của dev. Em đặt Review trigger định lượng, ví dụ xem lại sau sáu tháng nếu chi phí trên hai nghìn USD/tháng. Em từng thấy team tự dựng RabbitMQ nhưng không ai vận hành, cluster lỗi và sự kiện treo; sau khi chọn dịch vụ quản lý, chi phí một nghìn một trăm USD/tháng, p99 độ trễ một trăm năm mươi mili giây, không incident. Nếu quyết định sai, em viết ADR mới supersede ADR cũ, có kế hoạch migration dữ liệu sự kiện, không sửa lén ADR cũ.
+
+> Senior tip: ADR giá trị nhất là ADR đọc được sáu tháng sau và biết trước điều kiện nó sẽ bị thay thế. Nếu team không đọc ADR, hãy giảm số lượng ADR và chỉ viết cho những quyết định thực sự quan trọng — năm ADR tốt hơn năm mươi ADR không ai mở.`,
+  follow: [
+    'Nếu Amazon MSK downtime kéo dài, bạn xử lý thế nào cho hệ thống sự kiện?',
+    'So sánh Kafka (MSK) vs RabbitMQ cho trường hợp sử dụng sự kiện đơn hàng?',
+    'Bạn định ngưỡng Review trigger thế nào để không đỏ kinh niên mà vẫn bắt được vấn đề thật?'
+  ],
+  tags: ['ADR', 'message broker', 'RabbitMQ', 'Amazon MSK', 'build vs buy', 'architecture decision'],
+  refs: [
+    { type: 'doc', title: 'Architecture Decision Records', url: 'https://adr.github.io/' },
+    { type: 'doc', title: 'Amazon MSK', url: 'https://aws.amazon.com/msk/' }
+  ]
 }
 
 );
