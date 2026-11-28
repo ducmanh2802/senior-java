@@ -2120,4 +2120,182 @@ page.getByRole(AriaRole.BUTTON,
 - **{{click()}} rồi gõ đường dẫn**: Hộp thoại chọn file là OS-native, Playwright không tự gõ vào đó; đây không phải cách làm.
 - **{{sendKeys("cv.pdf")}}**: Trình duyệt chặn nhập trực tiếp vào input file; phải dùng {{setInputFiles}}.`
 },
+{
+  id: 'qz-autotest-081',
+  topic: 'autotest',
+  q: 'Trong Playwright for Java, để chờ một request API cụ thể hoàn thành trước khi tiếp tục test, API nào phù hợp nhất?',
+  options: [
+    '{{page.waitForRequest("**/api/orders")}}',
+    '{{page.waitForResponse("**/api/orders")}}',
+    '{{Thread.sleep(2000)}}',
+    '{{page.waitForLoadState()}}'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Dùng {{page.waitForResponse(pattern)}} để chờ response của request đã phát ra; {{waitForRequest}} chỉ chờ request gửi đi (chưa có kết quả).
+  
+### Vì sao các phương án còn lại sai
+  - **waitForRequest**: Chờ request được gửi, không chờ server xử lý xong.
+  - **Thread.sleep**: Chờ cứng, flaky và chậm.
+  - **waitForLoadState**: Chờ trạng thái tải trang, không liên quan đến một API cụ thể.`
+},
+{
+  id: 'qz-autotest-082',
+  topic: 'autotest',
+  multi: true,
+  q: 'Những cách nào giúp giảm flaky test trong Playwright? (Chọn 2)',
+  options: [
+    'Dùng locator theo role/text thay vì CSS giòn',
+    'Thêm {{Thread.sleep}} cố định ở mọi bước',
+    'Dùng web-first assertion {{assertThat}} thay vì kiểm tra tức thời',
+    'Chia sẻ state giữa các test để nhanh hơn'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Locator ổn định và web-first assertion tự retry giúp test ít phụ thuộc timing.
+  
+### Vì sao các phương án còn lại sai
+  - **Thread.sleep cố định**: Làm chậm và vẫn flaky khi môi trường chậm hơn.
+  - **Chia sẻ state**: Gây coupling và flaky giữa các test.`
+},
+{
+  id: 'qz-autotest-083',
+  topic: 'autotest',
+  q: 'Trong Playwright, {{page.waitForLoadState("networkidle")}} thường dùng khi nào?',
+  options: [
+    'Chờ trang không còn request mạng trong một khoảng thời gian',
+    'Chờ phần tử xuất hiện',
+    'Chờ file tải xong',
+    'Chờ popup mở'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** {{networkidle}} chờ cho đến khi không còn request mạng trong ~500ms, hữu ích sau navigation nặng.
+  
+### Vì sao các phương án còn lại sai
+  - **Chờ phần tử**: Dùng locator/assertion.
+  - **Chờ file**: Dùng {{waitForDownload}}.
+  - **Chờ popup**: Dùng {{waitForPopup}}.`
+},
+{
+  id: 'qz-autotest-084',
+  topic: 'autotest',
+  q: 'Để chụp screenshot khi test fail trong Playwright for Java, cách nào hợp lý?',
+  options: [
+    'Gọi {{page.screenshot()}} trong {{@AfterEach}} khi test fail',
+    'Chỉ cần bật headed mode',
+    'Dùng {{Thread.sleep}} rồi chụp',
+    'Không cần screenshot vì có trace'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Chụp screenshot trong cleanup khi fail giúp debug nhanh; trace đầy đủ hơn nhưng screenshot là minh chứng tức thời.
+  
+### Vì sao các phương án còn lại sai
+  - **Headed mode**: CI thường headless, không khả thi.
+  - **Thread.sleep**: Chờ cứng không giải quyết timing.
+  - **Chỉ trace**: Trace tốt nhưng screenshot vẫn hữu ích cho báo cáo nhanh.`
+},
+{
+  id: 'qz-autotest-085',
+  topic: 'autotest',
+  q: 'Trong Playwright, {{locator.press("Enter")}} thường dùng để làm gì?',
+  options: [
+    'Gửi phím Enter vào phần tử đang focus',
+    'Chụp screenshot',
+    'Điều hướng trang',
+    'Tạo context mới'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** {{press}} mô phỏng nhấn phím trên phần tử (Enter/Tab/...), thường dùng submit form hoặc điều hướng keyboard.
+  
+### Vì sao các phương án còn lại sai
+  - **Screenshot**: Dùng {{screenshot}}.
+  - **Điều hướng**: Dùng {{navigate}}.
+  - **Context**: Dùng {{newContext}}.`
+},
+{
+  id: 'qz-autotest-086',
+  topic: 'autotest',
+  multi: true,
+  q: 'Những lợi ích nào của Page Object Model (POM) trong automation? (Chọn 2)',
+  options: [
+    'Tập trung locator và hành động theo màn hình',
+    'Giảm trùng lặp code',
+    'Tự động chạy song song',
+    'Tự sinh test case'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** POM đóng gói locator/hành động, giảm trùng lặp và dễ bảo trì khi UI đổi.
+  
+### Vì sao các phương án còn lại sai
+  - **Tự chạy song song**: Do runner/config.
+  - **Tự sinh test**: Đó là codegen/recorder.`
+},
+{
+  id: 'qz-autotest-087',
+  topic: 'autotest',
+  q: 'Khi test cần upload file trong Playwright for Java, API nào dùng đúng?',
+  options: [
+    '{{page.locator("#file").setInputFiles(Paths.get("a.pdf"))}}',
+    '{{page.locator("#file").fill("a.pdf")}}',
+    '{{page.locator("#file").type("a.pdf")}}',
+    '{{page.locator("#file").click()}} rồi gõ đường dẫn'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** {{setInputFiles}} gán file trực tiếp vào input file; {{fill/type}} không hoạt động với input file.
+  
+### Vì sao các phương án còn lại sai
+  - **fill/type**: Dùng cho input text, không nạp được file.
+  - **click rồi gõ**: Hộp thoại OS-native, Playwright không tự gõ.`
+},
+{
+  id: 'qz-autotest-088',
+  topic: 'autotest',
+  q: 'Trong Playwright, {{page.frameLocator("iframe").getByRole(...)}} dùng để làm gì?',
+  options: [
+    'Đi vào iframe và định vị phần tử bên trong',
+    'Chụp screenshot của iframe',
+    'Chặn request trong iframe',
+    'Tạo context mới'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** {{frameLocator}} tạo locator phạm vi iframe, cho phép chain locator bên trong; an toàn hơn truy cập DOM chéo frame.
+  
+### Vì sao các phương án còn lại sai
+  - **Screenshot**: Dùng {{screenshot}}.
+  - **Chặn request**: Dùng {{route}}.
+  - **Context**: Dùng {{newContext}}.`
+},
+{
+  id: 'qz-autotest-089',
+  topic: 'autotest',
+  q: 'Để mock API trả dữ liệu cố định trong Playwright, API nào phù hợp?',
+  options: [
+    '{{page.route("**/api/users", route -> route.fulfill(...))}}',
+    '{{page.waitForRequest("**/api/users")}}',
+    '{{page.waitForResponse("**/api/users")}}',
+    '{{page.setExtraHTTPHeaders(...)}}'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** {{route}} với {{fulfill}} trả response giả lập; {{waitForRequest/Response}} chỉ chờ, không mock.
+  
+### Vì sao các phương án còn lại sai
+  - **waitForRequest/Response**: Chỉ lắng nghe sự kiện, không chặn/sửa.
+  - **setExtraHTTPHeaders**: Chỉ thêm header, không mock body.`
+},
+{
+  id: 'qz-autotest-090',
+  topic: 'autotest',
+  multi: true,
+  q: 'Những practice nào giúp test automation bền vững trong CI? (Chọn 2)',
+  options: [
+    'Test độc lập, không phụ thuộc thứ tự',
+    'Dùng locator ổn định (role/test-id)',
+    'Chia sẻ state giữa các test',
+    'Bỏ assertion để tránh fail'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Test độc lập và locator ổn định giảm flaky và cho phép chạy song song/shard.
+  
+### Vì sao các phương án còn lại sai
+  - **Chia sẻ state**: Gây coupling và flaky.
+  - **Bỏ assertion**: Mất ý nghĩa test.`
+}
 );
