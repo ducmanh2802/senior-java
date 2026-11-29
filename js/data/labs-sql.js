@@ -9841,6 +9841,335 @@ PostgreSQL dùng MVCC: mỗi UPDATE/DELETE tạo dòng mới và đánh dấu d�
   rubric: ['Chỉ đúng nguyên nhân: transaction mở 6 giờ (gọi external gateway trong transaction) giữ xmin horizon, autovacuum không thu hồi 4,2 triệu dead tuple → bloat', 'Dẫn chứng đúng: pg_stat_activity idle in transaction xact_age 06:12:47, n_dead_tup 4218834, total_size 8412 MB, reconcile log gọi gateway per row không commit 6 giờ', 'Giải thích đúng MVCC: dead tuple chỉ thu hồi khi không còn transaction cần nhìn; VACUUM FULL chỉ tạm thời', 'Đề xuất sửa đúng: code (không gọi external trong transaction, batch commit, tắt OSIV), DB (idle_in_transaction_session_timeout, statement_timeout, alert)', 'Có phòng ngừa: alert idle in transaction, theo dõi bloat ratio, quy tắc review, pg_repack'],
   tags: ['postgresql', 'bloat', 'idle-in-transaction', 'mvcc', 'vacuum', 'transaction'],
 },
+{
+  id: 'lab-sql-068',
+  category: 'sql',
+  title: 'Migration SET NOT NULL giờ cao điểm quét 45 triệu dòng: AccessExclusiveLock và hàng chờ 506 query',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Sàn thương mại điện tử **FlashOrder** chạy {{order-service}} (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Service chạy **16 instance**, mỗi instance HikariCP **32 connection** (tối đa 512 connection tới RDS). Bảng {{orders}} có **45.182.600 dòng** (~10,8 GB heap + 7,4 GB index). Giờ cao điểm 14:00–16:00 hệ thống xử lý **1.500 giao dịch/giây**, mọi API đọc/ghi đơn đều đi qua bảng này.
+
+**Triệu chứng (15/03/2026, 14:02).** Deploy bản v3.6.0 kèm migration Flyway {{V68__add_fulfilled_at_to_orders.sql}}. Migration gồm 3 bước: (1) {{ALTER TABLE orders ADD COLUMN fulfilled_at timestamptz}} (nullable), (2) backfill theo lô, (3) {{ALTER TABLE orders ALTER COLUMN fulfilled_at SET NOT NULL}}. Bước (1) và (2) xong trong ~2 giây; bước (3) chạy lúc 14:00:01.905 và **treo**: trong vòng 90 giây toàn bộ endpoint trả 504, CPU RDS chỉ **11%**, connection pool cạn, log tràn {{HikariPool-1 - Connection is not available, request timed out after 3000ms}}. DBA terminate migration lúc 14:04:30 thì hệ thống hồi phục sau 30 giây. Migration chạy lại lúc 02:00 cùng câu SET NOT NULL xong trong **3 phút 50 giây** và thành công. Không ai đổi code giữa hai lần.
+
+**Việc bạn có.** Ba artifact: log Flyway, snapshot pg_stat_activity + pg_locks lúc 14:02:30, và cấu hình migration. Hãy tìm nguyên nhân gốc, dựng chuỗi chờ, và đề xuất cách chạy migration an toàn.`,
+  artifacts: [
+    {
+      name: 'flyway-migration.log',
+      lang: 'text',
+      content: `2026-03-15 14:00:00.012 INFO  [main] o.f.core.internal.command.DbMigrate : Migrating schema "public" to version "68 - add fulfilled at to orders"
+2026-03-15 14:00:00.015 INFO  [main] o.f.core.internal.sqlscript.DefaultSqlScriptExecutor : Executing SQL: ALTER TABLE orders ADD COLUMN fulfilled_at timestamptz
+2026-03-15 14:00:00.118 INFO  [main] o.f.core.internal.sqlscript.DefaultSqlScriptExecutor : Executing SQL: UPDATE orders SET fulfilled_at = created_at + interval '2 hours' WHERE status = 'FULFILLED' AND fulfilled_at IS NULL
+2026-03-15 14:00:01.902 INFO  [main] o.f.core.internal.sqlscript.DefaultSqlScriptExecutor : UPDATE 18402114
+2026-03-15 14:00:01.905 INFO  [main] o.f.core.internal.sqlscript.DefaultSqlScriptExecutor : Executing SQL: ALTER TABLE orders ALTER COLUMN fulfilled_at SET NOT NULL
+2026-03-15 14:04:30.118 ERROR [main] o.f.core.internal.command.DbMigrate : Migration of schema "public" to version "68" failed! Please restore backups...
+2026-03-15 14:04:30.119 ERROR [main] o.f.core.internal.command.DbMigrate : SQL State  : 57P01 --- Error Code : 0 --- Message  : FATAL: terminating connection due to administrator command
+-- 57P01 = admin_shutdown: backend bị DBA terminate lúc 14:04:30 (pg_terminate_backend).
+-- Câu SET NOT NULL đã chạy (quét bảng) từ 14:00:01.905 tới khi bị terminate, tức 4 phút 28 giây.
+-- Bước ADD COLUMN nullable (14:00:00.015 -> 14:00:00.118, ~100 ms) và backfill (18.402.114 dòng, ~1,8 s) đều nhanh.
+-- Chỉ bước SET NOT NULL bị treo vì phải quét toàn bộ 45.182.600 dòng để chắc chắn không còn NULL.`,
+    },
+    {
+      name: 'pg-stat-activity-140230.txt',
+      lang: 'text',
+      content: `-- 2026-03-15 14:02:30 +07, RDS flashorder-primary
+flashorder=# SELECT pid, state, wait_event_type, wait_event, now() - xact_start AS xact_age,
+       left(query, 70) AS query
+FROM pg_stat_activity WHERE datname='flashorder' ORDER BY backend_start;
+   pid   |        state        | wait_event_type | wait_event |    xact_age     |                              query
+---------+---------------------+-----------------+------------+-----------------+--------------------------------------------------------------------
+   43110 | active              | Lock            | relation   | 00:02:30.402  | ALTER TABLE orders ALTER COLUMN fulfilled_at SET NOT NULL
+   43111 | active              | Lock            | relation   | 00:00:12.230  | SELECT id, status FROM orders WHERE id = $1
+   43112 | active              | Lock            | relation   | 00:00:12.211  | UPDATE orders SET status = $1 WHERE id = $2
+   43113 | active              | Lock            | relation   | 00:00:12.195  | INSERT INTO orders (...) VALUES (...)
+   43114 | active              | Lock            | relation   | 00:00:12.172  | SELECT count(*) FROM orders WHERE customer_id = $1
+-- (tổng 506 backend đang chờ lock trên cùng một relation, chỉ hiển thị 5 đầu)
+-- wait_event_type = Lock, wait_event = relation: đang chờ cấp lock trên bảng orders, không phải đang chạy
+
+flashorder=# SELECT state, wait_event_type, count(*) FROM pg_stat_activity
+WHERE datname='flashorder' AND backend_type='client backend' GROUP BY 1, 2 ORDER BY 3 DESC;
+        state        | wait_event_type | count
+---------------------+-----------------+-------
+ active              | Lock            |   506
+ active              |                 |     6
+(2 rows)`,
+    },
+    {
+      name: 'pg-locks-140230.txt',
+      lang: 'text',
+      content: `-- 2026-03-15 14:02:30 +07
+flashorder=# SELECT l.locktype, l.mode, l.granted, count(*) AS n
+FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+WHERE l.relation = 'orders'::regclass
+GROUP BY l.locktype, l.mode, l.granted ORDER BY n DESC;
+  locktype  |           mode           | granted |   n
+------------+--------------------------+---------+-----
+ relation   | AccessShareLock          | f       | 470
+ relation   | RowExclusiveLock         | f       |  35
+ relation   | AccessShareLock          | t       |   4
+ relation   | RowExclusiveLock         | t       |   2
+ relation   | AccessExclusiveLock      | f       |   1
+(5 rows)
+
+-- AccessShareLock f (470) + RowExclusiveLock f (35) = 505 query ứng dụng đến SAU migration,
+--   đang xếp hàng chờ lock (cộng 1 migration = 506 backend chờ trong pg_stat_activity).
+-- AccessShareLock t (4) + RowExclusiveLock t (2) = 6 phiên đang giữ lock TRƯỚC migration,
+--   khớp 6 backend "active / wait_event_type rỗng": đây là nhóm migration phải chờ.
+-- AccessExclusiveLock granted = f (1): SET NOT NULL đang chờ, chưa được cấp.
+-- Hàng đợi lock FIFO: mọi query đến sau đều xếp sau AccessExclusiveLock, dù chỉ cần AccessShareLock.
+-- pg_blocking_pids(43110) trả về 6 pid đang giữ lock xung đột (hard block).
+
+-- Cấu hình liên quan (DB parameter group mặc định):
+flashorder=# SELECT name, setting, unit FROM pg_settings
+WHERE name IN ('lock_timeout','statement_timeout','idle_in_transaction_session_timeout','deadlock_timeout');
+                name                 | setting | unit
+-------------------------------------+---------+------
+ deadlock_timeout                    | 1000    | ms
+ idle_in_transaction_session_timeout | 0       | ms
+ lock_timeout                        | 0       | ms
+ statement_timeout                   | 0       | ms
+-- lock_timeout = 0: migration chờ lock vô hạn; statement_timeout = 0: không câu nào bị tự ngắt.`,
+    },
+  ],
+  questions: [
+    'Vì sao câu SET NOT NULL phải quét toàn bộ 45 triệu dòng và giữ AccessExclusiveLock suốt 4 phút 28 giây, trong khi ADD COLUMN nullable và backfill chỉ mất ~2 giây? Chỉ ra bằng dòng nào trong artifact.',
+    'Dựng chuỗi chờ: migration chờ ai, và vì sao 505 query ứng dụng (chỉ cần AccessShareLock) cũng bị treo? Dẫn chứng số liệu pg_locks.',
+    'Bạn sẽ chạy migration này thế nào để không chặn hệ thống? So sánh ADD CONSTRAINT CHECK NOT VALID + VALIDATE với SET NOT NULL trực tiếp, và giải thích vì sao PostgreSQL 12+ có thể làm SET NOT NULL nhanh nếu đã có CHECK hợp lệ.',
+  ],
+  hints: [
+    'PostgreSQL 11+ chỉ tối ưu ADD COLUMN với DEFAULT là HẰNG SỐ (metadata-only). SET NOT NULL không phải metadata: nó phải đọc từng dòng để chắc chắn không còn NULL, nên giữ AccessExclusiveLock suốt quá trình quét.',
+    'Hàng đợi lock FIFO: một AccessExclusiveLock đang chờ chặn mọi lock mới cùng relation, kể cả AccessShareLock (SELECT) yếu hơn.',
+    'Cách an toàn: thêm cột nullable -> backfill theo lô -> ADD CONSTRAINT chk fulfilled_at NOT NULL CHECK (fulfilled_at IS NOT NULL) NOT VALID (metadata, lock ms) -> VALIDATE CONSTRAINT (ShareUpdateExclusiveLock, không chặn đọc/ghi) -> SET NOT NULL (PostgreSQL 12+ thấy đã có CHECK hợp lệ nên chỉ đổi catalog, KHÔNG quét lại). Kèm lock_timeout cho role migration và CREATE INDEX CONCURRENTLY ngoài transaction.',
+  ],
+  answer: `**Tóm tắt:** Câu {{ALTER TABLE orders ALTER COLUMN fulfilled_at SET NOT NULL}} cần **AccessExclusiveLock** và phải **quét toàn bộ 45.182.600 dòng** để chắc chắn không còn giá trị NULL. Quá trình quét kéo dài **4 phút 28 giây**, trong suốt thời gian đó migration **giữ AccessExclusiveLock** (mạnh nhất, không tương thích với mọi lock khác). Vì PostgreSQL xếp hàng lock FIFO, 505 câu SELECT/INSERT/UPDATE đến sau đều phải chờ -> API trả 504 dù CPU chỉ 11% (các thread đang chờ, không tính CPU). Khác ADD COLUMN nullable (metadata, ~100 ms) và backfill (18,4 triệu dòng, ~1,8 s), SET NOT NULL không thể "nhẹ" nếu làm trực tiếp. Sửa an toàn: dùng CHECK NOT VALID + VALIDATE CONSTRAINT (ShareUpdateExclusiveLock, không chặn đọc/ghi) rồi SET NOT NULL — PostgreSQL 12+ thấy đã có CHECK hợp lệ nên chỉ đổi catalog; kèm {{lock_timeout}} cho role migration và {{CREATE INDEX CONCURRENTLY}} ngoài transaction.
+
+### Kiến thức nền: cái gì là metadata, cái gì phải quét bảng
+PostgreSQL phân biệt rõ hai loại thao tác DDL:
+- **Metadata-only** (chỉ sửa catalog, lock vài mili-giây): {{ADD COLUMN}} (nullable), {{ADD COLUMN ... DEFAULT <hằng số>}} từ PG 11, {{ADD CONSTRAINT ... CHECK ... NOT VALID}}, {{SET NOT NULL}} **khi đã có CHECK hợp lệ** (PG 12+).
+- **Phải đọc/ghi toàn bộ heap** (giữ AccessExclusiveLock suốt quá trình): {{ALTER COLUMN ... TYPE}} (rewrite), {{ADD CONSTRAINT ... UNIQUE}} (xây index + kiểm tra trùng), {{ADD CONSTRAINT ... CHECK}} mặc định (validate ngay), {{SET NOT NULL}} **khi chưa có CHECK** (quét tìm NULL), {{VACUUM FULL}}, {{REINDEX}} (không CONCURRENTLY), {{CLUSTER}}.
+
+Ví dụ đời thường: ADD COLUMN nullable giống "thêm một ô trống vào biểu mẫu" — không cần in lại hồ sơ cũ. SET NOT NULL giống "quét toàn bộ 45 triệu hồ sơ để đánh dấu không được để trống" — phải mở từng hồ sơ ra kiểm tra, khoá cả kho trong lúc quét.
+
+### Nguyên nhân gốc, từng bước
+1. **14:00:00.015** ADD COLUMN nullable: metadata-only, ~100 ms, lock ngắn.
+2. **14:00:00.118 -> 14:00:01.902** backfill 18.402.114 dòng fulfilled: ~1,8 s, vẫn trong transaction migration nhưng không giữ AccessExclusiveLock liên tục ở mức gây treo (và chỉ chạm 18,4 triệu dòng, không phải 45 triệu).
+3. **14:00:01.905** SET NOT NULL: xin **AccessExclusiveLock**. Lúc đó 6 phiên ứng dụng đang giữ AccessShareLock/RowExclusiveLock -> migration phải chờ (granted = f).
+4. Sau khi 6 phiên xong, AccessExclusiveLock được cấp, migration bắt đầu **quét 45.182.600 dòng** tìm NULL. Quét đọc đĩa (wait_event = DataFileRead), giữ AccessExclusiveLock suốt 4 phút 28 giây.
+5. Mọi query mới đến (kể cả SELECT chỉ cần AccessShareLock) phải xếp hàng SAU AccessExclusiveLock theo FIFO -> 505 backend chờ, pool cạn, 504. CPU 11% vì các thread ngồi chờ.
+6. **02:00** chạy lại: không có traffic, không có lock giữ -> SET NOT NULL được cấp ngay và quét xong trong 3 phút 50 giây. Vấn đề không phải câu SQL mà là **thời điểm** và **loại lock**.
+
+### Dẫn chứng
+- Artifact 1: **"ALTER TABLE orders ALTER COLUMN fulfilled_at SET NOT NULL"** bắt đầu 14:00:01.905, bị terminate 14:04:30 (**4 phút 28 giây**); ADD COLUMN ~100 ms và backfill **"UPDATE 18402114"** ~1,8 s đều nhanh.
+- Artifact 2: pid 43110 (migration) {{wait_event_type = Lock}}, {{wait_event = relation}}, {{xact_age = 00:02:30.402}}; tổng **506** backend chờ Lock; 6 backend {{active / wait_event_type rỗng}} đang giữ lock.
+- Artifact 3: AccessExclusiveLock {{granted = f}} n = 1; AccessShareLock f (470) + RowExclusiveLock f (35) = 505 query đến sau; AccessShareLock t (4) + RowExclusiveLock t (2) = 6 phiên giữ lock trước migration; {{pg_blocking_pids(43110)}} = 6 pid; {{lock_timeout = 0}}, {{statement_timeout = 0}}.
+
+### Cách sửa ngắn hạn (hôm nay)
+- Đặt {{lock_timeout}} cho role migration (ví dụ 5 giây): SET NOT NULL không chờ vô hạn mà fail nhanh, retry sau khi lock được giải phóng.
+- Tìm và kết thúc session giữ lock nếu là {{idle in transaction}}: {{SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle in transaction' ...}}.
+- Chạy migration ngoài giờ cao điểm (02:00–04:00); không deploy DDL nặng trong giờ cao điểm.
+
+### Cách sửa dài hạn: migration an toàn (không quét bảng trong giờ cao điểm)
+1. {{ALTER TABLE orders ADD COLUMN fulfilled_at timestamptz;}} — nullable, metadata.
+2. Backfill theo lô (mỗi lô một transaction ngắn, theo khoảng id), không bọc cả bảng trong một transaction dài.
+3. {{ALTER TABLE orders ADD CONSTRAINT chk_fulfilled_at_not_null CHECK (fulfilled_at IS NOT NULL) NOT VALID;}} — metadata, lock vài ms, không quét bảng.
+4. Ngoài giờ cao điểm: {{SET lock_timeout = '30s'; ALTER TABLE orders VALIDATE CONSTRAINT chk_fulfilled_at_not_null;}} — cần **ShareUpdateExclusiveLock**, **tương thích với SELECT/INSERT/UPDATE**, chỉ chặn DDL khác.
+5. {{ALTER TABLE orders ALTER COLUMN fulfilled_at SET NOT NULL;}} — PostgreSQL 12+ thấy đã có CHECK hợp lệ trên cột này nên **chỉ đổi catalog, không quét lại** (metadata, lock vài ms). Nếu chạy trên PG 11 thì câu này vẫn quét, phải schedule quiet hours.
+6. Index trên cột mới: {{CREATE INDEX CONCURRENTLY idx_orders_fulfilled_at ON orders (fulfilled_at);}} **ngoài transaction** (Flyway mặc định bọc mỗi migration trong transaction -> CONCURRENTLY sẽ lỗi; tách migration riêng với {{executeInTransaction=false}} hoặc chạy tay bằng psql rồi đánh dấu version).
+
+### Phòng ngừa và monitoring
+- Cảnh báo khi {{pg_locks}} có AccessExclusiveLock {{granted = f}}; dashboard số query chờ lock theo relation.
+- {{idle_in_transaction_session_timeout = 30s}} và {{statement_timeout}} cho role ứng dụng để một connection leak không giữ lock mãi.
+- Quy tắc review: mọi DDL trên bảng > 1 triệu dòng phải kèm kế hoạch metadata-first (nullable -> backfill -> NOT VALID -> VALIDATE -> SET NOT NULL) và lock_timeout.
+- auto_explain / log_min_duration_statement để thấy câu DDL nào giữ lock lâu.
+
+### Trả lời miệng 1 phút
+"SET NOT NULL phải quét toàn bộ 45 triệu dòng để chắc không còn NULL, giữ AccessExclusiveLock suốt 4 phút 28 giây. ADD COLUMN nullable và backfill chỉ metadata/vài giây, còn SET NOT NULL thì đọc cả bảng. Hàng đợi lock FIFO làm 505 query đến sau cũng bị chặn dù chỉ cần AccessShareLock, nên API 504, CPU 11% vì các thread ngồi chờ. Ngoài giờ cao điểm không có lock nên quét xong trong 3 phút 50. Tôi sẽ chạy migration an toàn: nullable -> backfill theo lô -> ADD CONSTRAINT CHECK NOT VALID -> VALIDATE CONSTRAINT (ShareUpdateExclusiveLock, không chặn đọc/ghi) -> SET NOT NULL (PG 12+ chỉ đổi catalog vì đã có CHECK hợp lệ), kèm lock_timeout và CREATE INDEX CONCURRENTLY ngoài transaction."
+
+> Senior tip: "SET NOT NULL nhẹ như ADD COLUMN" là suy nghĩ sai lầm. ADD COLUMN DEFAULT hằng số từ PG 11 là metadata-only, nhưng SET NOT NULL (khi chưa có CHECK) phải quét toàn bảng và giữ AccessExclusiveLock. Quy tắc vàng: **trên bảng lớn, luôn đi đường CHECK NOT VALID -> VALIDATE -> SET NOT NULL** để PostgreSQL 12+ biến bước cuối thành metadata; và luôn đặt lock_timeout cho role migration — nó biến một sự cố treo 4 phút thành một sự cố fail nhanh và retry được.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: SET NOT NULL phải quét toàn bộ 45,18 triệu dòng tìm NULL, giữ AccessExclusiveLock suốt 4 phút 28 giây; ADD COLUMN nullable và backfill chỉ metadata/vài giây',
+    'Giải thích đúng hàng đợi lock FIFO: AccessExclusiveLock granted = f chặn 505 query AccessShareLock/RowExclusiveLock đến sau; dẫn chứng pg_locks (470+35 chờ, 4+2 giữ) và pg_blocking_pids = 6 pid',
+    'Giải thích vì sao 02:00 thành công (không có lock giữ) và phân biệt metadata-only (ADD COLUMN, CHECK NOT VALID) với phải-quét (SET NOT NULL chưa có CHECK, ALTER TYPE, UNIQUE)',
+    'Đề xuất sửa đúng: lock_timeout, chia migration nullable -> backfill lô -> CHECK NOT VALID -> VALIDATE (ShareUpdateExclusiveLock) -> SET NOT NULL (PG 12+ metadata), CREATE INDEX CONCURRENTLY ngoài transaction',
+    'Có monitoring/phòng ngừa: alert AccessExclusiveLock granted = f, idle_in_transaction_session_timeout, quy tắc review metadata-first cho bảng lớn',
+  ],
+  tags: ['postgresql', 'lock', 'migration', 'flyway', 'access-exclusive-lock', 'set-not-null', 'fifo'],
+},
+{
+  id: 'lab-sql-069',
+  category: 'sql',
+  title: 'Tìm tài liệu theo chủ HOẶC người chia sẻ: OR bọc lower() phá BitmapOr dù cả 2 cột đều có index',
+  level: 'senior',
+  scenario: `**Bối cảnh.** SaaS quản lý tài liệu **DocVault** chạy {{document-service}} (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{documents}} lưu **22.418.900 dòng** (~5,6 GB heap + 2,1 GB index). Hai index btree: {{idx_documents_owner}} trên {{owner_id}} (bigint) và {{idx_documents_shared}} trên {{shared_with}} (varchar, lưu email người được chia sẻ, nhập tay nên HOA/thường không đồng nhất). Mỗi phút ~3.000 request tới endpoint tìm kiếm {{GET /api/v1/documents/search?owner=&shared=}} chạy câu:
+~~~sql
+SELECT id, title, owner_id, shared_with FROM documents
+WHERE owner_id = ? OR lower(shared_with) = ?;
+~~~
+
+**Triệu chứng (14/03/2026, 10:15).** p95 của endpoint nhảy từ 90 ms lên **3,5 giây**, CPU RDS từ 19% lên 87%. DBA chạy EXPLAIN ANALYZE: **Seq Scan toàn bảng 22,4 triệu dòng** dù cả {{owner_id}} và {{shared_with}} đều đã có index. Một dev đề xuất "tạo thêm index trên shared_with" — nhưng index đó đã tồn tại; vấn đề là câu query bọc {{lower()}} quanh cột.
+
+**Việc bạn có.** Ba artifact: EXPLAIN ANALYZE trước/sau khi sửa, schema + danh sách index, và log ứng dụng. Hãy chỉ ra vì sao 2 index không giúp, vì sao chỉ cần MỘT vế OR bọc hàm là cả OR mất index, và cách sửa đúng (expression index + UNION ALL), kèm đo lại.`,
+  artifacts: [
+    {
+      name: 'explain-doc-search.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 10:16:02 +07, psql tren RDS docvault-primary (PostgreSQL 15.6)
+docvault=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, title, owner_id, shared_with FROM documents
+WHERE owner_id = 90210 OR lower(shared_with) = 'a.nguyen@corp.vn';
+                                                                       QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on documents  (cost=0.00..284152.44 rows=23 width=72) (actual time=0.021..3498.712 rows=23 loops=1)
+   Filter: ((owner_id = 90210) OR (lower(shared_with) = 'a.nguyen@corp.vn'::text))
+   Rows Removed by Filter: 22418877
+   Buffers: shared hit=421000 read=98233
+ Planning Time: 0.312 ms
+ Execution Time: 3512.104 ms
+(7 rows)
+
+Time: 3512.480 ms
+
+-- So sánh: cùng câu, sau khi tạo expression index lower(shared_with) + ANALYZE:
+docvault=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, title, owner_id, shared_with FROM documents
+WHERE owner_id = 90210 OR lower(shared_with) = 'a.nguyen@corp.vn';
+                                                                       QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------------------------
+ Bitmap Heap Scan on documents  (cost=24.44..312.44 rows=23 width=72) (actual time=0.041..0.412 rows=23 loops=1)
+   Recheck Cond: ((owner_id = 90210) OR (lower(shared_with) = 'a.nguyen@corp.vn'::text))
+   Heap Blocks: exact=23
+   Buffers: shared hit=64 read=8
+   ->  BitmapOr  (cost=24.44..24.44 rows=23 width=0) (actual time=0.021..0.041 rows=23 loops=1)
+         ->  Bitmap Index Scan on idx_documents_owner  (cost=0.00..12.00 rows=15 width=0) (actual time=0.019..0.019 rows=15 loops=1)
+               Index Cond: (owner_id = 90210)
+         ->  Bitmap Index Scan on idx_documents_shared_lower  (cost=0.00..12.00 rows=11 width=0) (actual time=0.019..0.019 rows=11 loops=1)
+               Index Cond: (lower(shared_with) = 'a.nguyen@corp.vn'::text)
+ Planning Time: 0.412 ms
+ Execution Time: 0.924 ms
+(12 rows)
+
+Time: 1.336 ms
+-- owner_id = 90210 khớp 15 dòng; lower(shared_with) = 'a.nguyen@corp.vn' khớp 11 dòng; 3 dòng trùng (vừa là chủ vừa là người chia sẻ).
+-- BitmapOr tự khử trùng TID -> 15 + 11 - 3 = 23 dòng.`,
+    },
+    {
+      name: 'schema-and-index.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 10:17:05 +07
+docvault=# \\d documents
+                                   Table "public.documents"
+    Column    |           Type           | Collation | Nullable |  Default
+--------------+--------------------------+-----------+----------+-----------
+ id           | bigint                   |           | not null |
+ title        | character varying(256)   |           | not null |
+ owner_id     | bigint                   |           | not null |
+ shared_with  | character varying(254)   |           |          |
+ created_at   | timestamp with time zone |           | not null | now()
+Indexes:
+    "documents_pkey" PRIMARY KEY, btree (id)
+    "idx_documents_owner" btree (owner_id)
+    "idx_documents_shared" btree (shared_with)
+
+-- shared_with lưu email HOA/thường không đồng nhất (nhập tay), nên query phải dùng lower().
+-- Thống kê:
+docvault=# SELECT reltuples::bigint FROM pg_class WHERE relname='documents';
+ reltuples
+-----------
+  22418900
+(1 row)
+
+-- Index btree trên shared_with (thô) KHÔNG phục vụ được lower(shared_with):
+--   key trong index là giá trị thô 'A.Nguyen@Corp.VN', không phải 'a.nguyen@corp.vn'.`,
+    },
+    {
+      name: 'app-search-slow.log',
+      lang: 'text',
+      content: `2026-03-14 10:16:10.101 DEBUG [http-nio-8080-exec-22] o.h.SQL : select d1_0.id,d1_0.title,d1_0.owner_id,d1_0.shared_with from documents d1_0 where d1_0.owner_id=? or lower(d1_0.shared_with)=?
+2026-03-14 10:16:13.613 INFO  [http-nio-8080-exec-22] c.d.doc.DocumentController : GET /api/v1/documents/search?owner=90210&shared=a.nguyen@corp.vn -> 200 in 3512 ms
+2026-03-14 10:16:14.220 DEBUG [http-nio-8080-exec-7] o.h.SQL : select d1_0.id,d1_0.title,d1_0.owner_id,d1_0.shared_with from documents d1_0 where d1_0.owner_id=? or lower(d1_0.shared_with)=?
+2026-03-14 10:16:17.734 INFO  [http-nio-8080-exec-7] c.d.doc.DocumentController : GET /api/v1/documents/search?owner=90210&shared=b.le@corp.vn -> 200 in 3514 ms
+-- pattern: mỗi request tìm kiếm mất khoảng 3,5 giây, không có request nào dưới 1 giây`,
+    },
+  ],
+  questions: [
+    'Vì sao câu WHERE owner_id = ? OR lower(shared_with) = ? không dùng được 2 index sẵn có dù mỗi cột riêng lẻ đều có index? Chỉ ra bằng dòng nào trong EXPLAIN.',
+    'Vì sao chỉ cần MỘT vế OR bọc hàm lower() là cả OR mất index (không BitmapOr được)? Giải thích cơ chế BitmapOr yêu cầu mọi nhánh phải có index condition khớp.',
+    'Bạn sửa thế nào để search về dưới 100 ms? So sánh expression index lower(shared_with) + BitmapOr với viết lại UNION ALL (kèm khử trùng), và lưu ý gì về IMMUTABLE và ANALYZE.',
+  ],
+  hints: [
+    'Đọc dòng "Filter: ((owner_id = 90210) OR (lower(shared_with) = ...))": vế owner_id là cột trần (dùng được idx_documents_owner), nhưng vế lower(shared_with) là biểu thức — index btree trên shared_with thô không khớp.',
+    'BitmapOr gom TID từ NHIỀU index; nó chỉ hoạt động khi MỖI nhánh OR có một index condition khớp. Một nhánh không dùng được index -> planner không dựng được BitmapOr -> fallback Seq Scan cho cả OR.',
+    'lower() là IMMUTABLE (với collation C/mặc định) nên tạo được expression index: CREATE INDEX ... ON documents (lower(shared_with)); sau đó ANALYZE. Hoặc viết lại UNION ALL: nhánh owner_id dùng idx_documents_owner, nhánh lower(shared_with) dùng expression index, rồi khử trùng bằng UNION (distinct) hoặc DISTINCT ON (id).',
+  ],
+  answer: `**Tóm tắt:** Câu {{WHERE owner_id = ? OR lower(shared_with) = ?}} có **một vế bọc hàm** {{lower(shared_with)}}. Index btree {{idx_documents_shared}} lưu giá trị thô của {{shared_with}} (ví dụ {{'A.Nguyen@Corp.VN'}}), không phải {{lower(shared_with)}}, nên vế này **không có index dùng được**. BitmapOr chỉ dựng được khi **mọi nhánh OR** đều có index condition khớp; một nhánh mất index -> planner bỏ BitmapOr và chọn **Seq Scan toàn bảng 22.418.900 dòng** (3,5 giây). Sửa: tạo **expression index** {{CREATE INDEX ... ON documents (lower(shared_with))}} + {{ANALYZE}} -> cả hai nhánh đều indexable -> **BitmapOr** với 2 Bitmap Index Scan, **0,9 ms** (nhanh ~3.800 lần). Cách khác: viết lại {{UNION ALL}} (mỗi nhánh dùng đúng index của mình) + khử trùng.
+
+### Kiến thức nền: BitmapOr và "một nhánh hỏng làm cả OR hỏng"
+Với điều kiện {{AND}}, planner chỉ cần một index (hoặc intersection). Với {{OR}} giữa nhiều cột, PostgreSQL có thể dùng **BitmapOr**: quét index của từng nhánh lấy danh sách TID (tuple id), gộp (OR) các danh sách, khử trùng, rồi đọc heap theo TID. Nhưng BitmapOr chỉ dựng được khi **mỗi nhánh OR có một index condition khớp với biểu thức trong nhánh đó**.
+
+| Viết | Dùng được index? | Vì sao |
+|---|---|---|
+| {{owner_id = 90210}} | Có | cột trần = hằng số, khớp idx_documents_owner |
+| {{shared_with = 'a@x.vn'}} | Có | cột trần = hằng số, khớp idx_documents_shared |
+| {{lower(shared_with) = 'a@x.vn'}} | Không | biểu thức — index trên shared_with thô không khớp |
+| {{owner_id = ? OR shared_with = ?}} | Có (BitmapOr) | cả hai nhánh đều cột trần, khớp 2 index |
+| {{owner_id = ? OR lower(shared_with) = ?}} | Không | một nhánh bọc hàm -> không dựng được BitmapOr -> Seq Scan |
+
+Ví dụ đời thường: bạn có 2 sổ tra cứu (index) — sổ theo mã chủ và sổ theo email. Tìm "chủ = A HOẶC email = B": tra cả hai sổ rồi gộp (BitmapOr). Nhưng nếu sổ email được sắp theo chữ HOA, còn bạn tra bằng chữ thường, bạn không dùng được sổ đó — và vì một trong hai sổ vô dụng, bạn đành đọc hết cả kho (Seq Scan).
+
+### Nguyên nhân gốc, từng bước
+1. Query: {{WHERE owner_id = 90210 OR lower(shared_with) = 'a.nguyen@corp.vn'}}.
+2. Vế {{owner_id = 90210}} sargable, khớp {{idx_documents_owner}}. Vế {{lower(shared_with) = ...}} là biểu thức, không khớp {{idx_documents_shared}} (lưu giá trị thô).
+3. Planner muốn BitmapOr nhưng chỉ có một nhánh dùng được index; BitmapOr cần cả hai -> không dựng được -> chọn Seq Scan.
+4. Seq Scan đọc 22.418.900 dòng, lọc bỏ 22.418.877, giữ 23: {{Rows Removed by Filter: 22418877}}, {{Buffers: shared hit=421000 read=98233}} (~519 nghìn trang), {{Execution Time: 3512.104 ms}}.
+5. Sau khi tạo expression index {{idx_documents_shared_lower}} trên {{lower(shared_with)}} + ANALYZE: planner dựng BitmapOr với 2 Bitmap Index Scan (owner 15 dòng, shared_lower 11 dòng, khử trùng còn 23), {{Buffers: shared hit=64 read=8}}, {{Execution Time: 0.924 ms}}.
+
+### Dẫn chứng
+- Artifact 1 (câu chậm): **"Seq Scan on documents ... Filter: ((owner_id = 90210) OR (lower(shared_with) = ...))"**, **"Rows Removed by Filter: 22418877"**, **"Execution Time: 3512.104 ms"**. Câu sau: **"BitmapOr"** với 2 **"Bitmap Index Scan"** (idx_documents_owner rows=15, idx_documents_shared_lower rows=11), **"Execution Time: 0.924 ms"** — chênh lệch ~3.800 lần chỉ vì một expression index.
+- Artifact 2: {{idx_documents_shared}} btree trên {{shared_with}} (thô), không phải trên {{lower(shared_with)}}; {{shared_with}} nhập tay HOA/thường không đồng nhất nên query buộc dùng lower().
+- Artifact 3: log ứng dụng mỗi request ~3,5 giây.
+
+### Cách sửa
+**Ngắn hạn (hôm nay):**
+- Tạo expression index (cần ANALYZE sau khi tạo):
+~~~sql
+CREATE INDEX CONCURRENTLY idx_documents_shared_lower ON documents (lower(shared_with));
+ANALYZE documents;
+~~~
+Câu query giữ nguyên {{lower(shared_with)}} — planner tự dùng index này, BitmapOr chạy, ~0,9 ms.
+- Nếu không muốn thêm index: viết lại {{UNION ALL}} (mỗi nhánh dùng index của mình) + khử trùng:
+~~~sql
+SELECT id, title, owner_id, shared_with FROM documents WHERE owner_id = :owner
+UNION
+SELECT id, title, owner_id, shared_with FROM documents WHERE lower(shared_with) = :shared;
+~~~
+Dùng {{UNION}} (có distinct) để loại 3 dòng trùng (vừa là chủ vừa là người chia sẻ); chỉ ≤ 30 dòng nên khử trùng rất rẻ.
+
+**Dài hạn:**
+- Chuẩn hóa dữ liệu: lưu {{shared_with}} đã lower ngay khi insert/update (hoặc cột generated {{shared_with_lower}} = lower(shared_with) stored) và index cột này — query luôn sargable, không cần expression index.
+- Quy tắc review: điều kiện OR trên bảng lớn phải đảm bảo **mọi nhánh đều sargable** (không bọc hàm/cast cột); nếu buộc dùng hàm, tạo expression index tương ứng + ANALYZE.
+
+### Expression index cần lưu ý
+- Hàm trong biểu thức phải **IMMUTABLE**. {{lower()}} là IMMUTABLE (kết quả chỉ phụ thuộc locale cố định của database) nên dùng được; {{date_trunc()}} (phụ thuộc timezone) và {{now()}} thì không.
+- Tạo xong phải {{ANALYZE}} để planner có statistics cho biểu thức; thiếu ANALYZE planner vẫn có thể chọn Seq Scan.
+- Dùng {{CREATE INDEX CONCURRENTLY}} để không chặn ghi trên bảng 22 triệu dòng.
+
+### Lỗi hay gặp
+- "Tạo index trên shared_with rồi mà vẫn Seq Scan": index trên cột thô, query bọc lower() -> planner không dùng.
+- Nghĩ "OR thì planner luôn BitmapOr": BitmapOr cần MỖI nhánh có index khớp; một nhánh bọc hàm làm cả OR về Seq Scan.
+- Tạo expression index mà quên ANALYZE.
+- Dùng UNION ALL mà quên khử trùng: đơn vừa là chủ vừa là người chia sẻ sẽ xuất hiện 2 lần.
+
+### Trả lời miệng 1 phút
+"Query WHERE owner_id = ? OR lower(shared_with) = ? chạy Seq Scan 22,4 triệu dòng, 3,5 giây vì vế lower(shared_with) bọc hàm: index idx_documents_shared lưu giá trị thô, không khớp biểu thức. BitmapOr cần cả hai nhánh OR đều có index; một nhánh mất index là cả OR về Seq Scan. Tôi tạo expression index CREATE INDEX ... ON documents (lower(shared_with)) + ANALYZE -> BitmapOr với 2 Bitmap Index Scan, 0,9 ms. Cách khác là UNION ALL + UNION distinct để khử trùng. Dài hạn chuẩn hóa shared_with về lower khi ghi. Lưu ý lower() IMMUTABLE mới tạo được expression index, và phải ANALYZE sau khi tạo."
+
+> Senior tip: Với OR, hãy nhớ **"một nhánh hỏng làm cả OR hỏng"**: BitmapOr chỉ dựng được khi mọi nhánh đều sargable. Khi EXPLAIN thấy Seq Scan dù "cả hai cột đều có index", hãy kiểm tra từng vế OR có bị bọc hàm/cast không — chỉ cần một vế {{lower()}} hay {{::type}} là đủ phá cả OR. Đây là góc chưa gặp ở các bài OR thuần (hai cột trần) hay OR + implicit cast: ở đây một vế hoàn toàn sargable, vế kia thì không, và bài học là **tính đồng nhất của mọi nhánh** quyết định BitmapOr.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: vế lower(shared_with) bọc hàm nên không khớp idx_documents_shared (lưu giá trị thô); BitmapOr cần mọi nhánh OR có index -> một nhánh mất index -> Seq Scan 22,4 triệu dòng',
+    'Dẫn chứng đúng: Seq Scan + Filter (owner_id = ... OR lower(shared_with) = ...) + Rows Removed 22.418.877 + 3512 ms, so sánh BitmapOr 2 Bitmap Index Scan 0,924 ms',
+    'Giải thích đúng cơ chế BitmapOr (gom TID từ nhiều index, yêu cầu mỗi nhánh khớp index) và vì sao chỉ một vế bọc hàm là đủ phá cả OR',
+    'Đề xuất sửa đúng: expression index lower(shared_with) + ANALYZE (BitmapOr), hoặc UNION ALL + UNION distinct (khử trùng), chuẩn hóa dữ liệu lower khi ghi',
+    'Nêu lưu ý IMMUTABLE (lower() được, date_trunc/now không) và ANALYZE sau khi tạo expression index',
+  ],
+  tags: ['postgresql', 'index', 'expression-index', 'bitmapor', 'or', 'lower', 'sargable', 'union-all'],
+},
 
 );
 

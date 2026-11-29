@@ -3712,6 +3712,8 @@ window.DATA_INDEX = {
     ["lab-sql-065","sql","NOT IN với NULL trong danh sách con: báo cáo trả 0 dòng dù có 1,8 triệu khách hợp lệ","senior"],
     ["lab-sql-066","sql","Báo cáo chậm vì thống kê lỗi thời: planner ước lượng 120 dòng nhưng thực tế 1,8 triệu","senior"],
     ["lab-sql-067","sql","Bảng phình to do transaction mở lâu: session \"idle in transaction\" 6 giờ","senior"],
+    ["lab-sql-068","sql","Migration SET NOT NULL giờ cao điểm quét 45 triệu dòng: AccessExclusiveLock và hàng chờ 506 query","senior"],
+    ["lab-sql-069","sql","Tìm tài liệu theo chủ HOẶC người chia sẻ: OR bọc lower() phá BitmapOr dù cả 2 cột đều có index","senior"],
     ["lab-incident-001","incident","Ngân hàng đối tác chậm, cả luồng thanh toán sập và khách bị trừ tiền hai lần","senior"],
     ["lab-incident-002","incident","Flash sale 12:00: retry không backoff biến 2,400 request thành 27,000 request mỗi giây","senior"],
     ["lab-incident-003","incident","Consumer hạch toán đứng hình: lag Kafka 1.6 triệu, rebalance liên tục","senior"],
