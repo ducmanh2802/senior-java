@@ -11398,5 +11398,334 @@ Input: OCR fields, forensics_score/flags, face_similarity, liveness_score, aml_r
     'Auto-decision rate giảm từ 85% xuống 70% sau deploy model mới: quy trình rollback khẩn cấp trong 10 phút?'
   ],
   related: ['sd-044', 'ai-001', 'security-001', 'design-028']
+},
+{
+  id: 'sd-074',
+  title: 'Nền tảng form và khảo sát trực tuyến',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn thiết kế nền tảng tạo form/khảo sát trực tuyến (tương tự Google Forms). Người dùng tạo form có nhiều loại câu hỏi (trắc nghiệm một lựa chọn, nhiều lựa chọn, ô nhập văn bản, tải file), chia sẻ form qua đường link, và có logic điều kiện (ví dụ chọn "Khác, vui lòng nêu" thì hiện ô nhập chi tiết). Quy mô: 1 triệu lượt trả lời/ngày, mỗi trả lời trung bình 10 câu trả lời, xuất báo cáo thống kê theo câu hỏi (biểu đồ cột, tỉ lệ), webhook gửi sự kiện "có trả lời mới" đến hệ thống khác, và chống spam (bot điền hàng nghìn lượt giả). Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: tạo form (các loại câu hỏi, logic điều kiện hien thi/an), chia sẻ link cong khai, nop tra loi, xuat bao cao theo cau hoi, dang ky webhook, chong spam. Non-functional: 1 trieu luot tra loi/ngay, p99 nop tra loi duoi 500 ms, bao cao gan thoi gian thuc, webhook gui tin cay (khong bo su kien). Hoi: can dang nhap khong, gioi han dung luong tep tai len, tra loi an danh hay co tai khoan, bao cao giu bao lau. Out-of-scope: chinh sua cung luc nhieu nguoi, phan tich bang AI.` },
+    { name: 'Estimation', minutes: 5, guide: `1 trieu luot/ngay ≈ 12 luot/giay trung binh, cao diem gap 5 => 60 luot/giay. Moi luot trung binh 10 cau tra loi x 150 byte ≈ 1,5 KB; bang cau tra loi 1 trieu x 1,5 KB ≈ 1,5 GB/ngay, 1 nam ≈ 550 GB => partition theo thang. Bang phan hoi 1 trieu x 300 byte ≈ 300 MB/ngay. Su kien webhook 1 trieu/ngay ≈ 12/giay. Bao cao doc nhieu, viet it => dung bang tinh san (aggregate) va cache.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /forms (tao form), GET /forms/{id}/public (xem form cong khai), POST /forms/{id}/responses (nop tra loi), GET /forms/{id}/reports (xem bao cao), POST /webhooks (dang ky nhan su kien). Schema PostgreSQL: forms(id, owner_id, tieu_de, trang_thai, phien_ban, tao_luc); form_questions(id, form_id, loai_cau_hoi, tieu_de, bat_buoc, vi_tri, cau_hinh_json); question_options(id, cau_hoi_id, nhan, gia_tri, vi_tri); responses(id, form_id, nguoi_tra_loi, ngay_nop, ip); response_answers(id, phan_hoi_id, cau_hoi_id, dap_an_json). Chi muc (form_id, ngay_nop) cho bao cao. JSONB la kieu du lieu PostgreSQL luu noi dung JSON, truy van duoc duong ben trong.` },
+    { name: 'High-level design', minutes: 15, guide: `Ve: Nguoi dung -> CDN (form cong khai duoc cache, giam tai) -> API gateway (cang nhat, kiem tra rate limit) -> Form service (nhieu instance stateless, khong luu trang thai giua cac request) -> PostgreSQL (forms/responses partition theo thang) + Redis (cache dinh nghia form, TTL ngan) -> Kafka (topic response.created, su kien tra loi moi) -> Webhook worker (goi endpoint dang ky, co retry) + Report worker (tinh toan thong ke, xuat CSV len object storage, tra presigned URL). Explain tai sao tach webhook va bao cao ra worker rieng: khong lam cham duong nop tra loi.` },
+    { name: 'Deep dive', minutes: 15, guide: `Dao sau: logic dieu kien (dynamic form), chong spam, xuat bao cao, webhook at-least-once, partition va chi muc, schema JSONB.` }
+  ],
+  rubric: [
+    'Uoc luong 1 trieu luot/ngay va nhan ra duong nop ghi nhieu, bao cao doc nhieu',
+    'Schema quan hệ cho form/cau hoi/dap an, JSONB cho noi dung dap an linh hoat',
+    'Logic dieu kien duoc dinh nghia o server va validate lai truoc khi luu, khong tin client',
+    'Chong spam: rate limit theo IP/tai khoan, ô honeypot, reCAPTCHA',
+    'Bao cao dung bang tinh san cap nhat khi co tra loi moi, khong tinh truc tiep tren hang trieu dong',
+    'Xuat bao cao qua job nen, object storage va presigned URL',
+    'Webhook at-least-once voi retry, idempotency, dead-letter queue',
+    'Partition theo thang, chi muc (form_id, ngay_nop), cache dinh nghia form o Redis',
+    'Form service stateless scale ngang qua API gateway',
+    'Su co va giam sat: do tre nop, loi webhook, hang doi Kafka lag'
+  ],
+  reference: `**Tóm tắt:** Nền tảng form là hệ thống **ghi nhiều (nộp trả lời), đọc báo cáo nhiều, và chấp nhận sự kiện chậm vài giây**. Định nghĩa form và câu hỏi lưu trong quan hệ PostgreSQL, nội dung đáp án dùng JSONB linh hoạt; logic điều kiện được định nghĩa ở server và validate lại trước khi lưu, không tin client. Đường nộp trả lời ghi PostgreSQL rồi phát sự kiện vào Kafka; webhook worker đọc Kafka, gọi endpoint đăng ký với retry (at-least-once: có thể gửi trùng, không bao giờ mất) và dead-letter queue (hàng đợi sự kiện thất bại nhiều lần). Báo cáo dùng bảng tính sẵn cập nhật khi có trả lời mới, xuất CSV qua job nền lên object storage (kho lưu trữ file trên đám mây) và trả presigned URL (link tải tạm thời hết hạn sau vài giờ). Chống spam bằng rate limit (giữ số yêu cầu trong cửa sổ thời gian, vượt thì chặn) theo IP/tài khoản, ô honeypot (ô ẩn chỉ bot điền được) và reCAPTCHA (máy kiểm tra người dùng có phải người thật không).
+
+### 1. Yêu cầu và quy mô
+- Tạo form: nhiều loại câu hỏi (trắc nghiệm một/nhiều lựa chọn, ô văn bản, tải file), logic điều kiện (ví dụ chọn "Khác" thì hiện ô nhập chi tiết).
+- Chia sẻ form qua đường link công khai; người điền không nhất thiết phải đăng nhập.
+- 1 triệu lượt trả lời/ngày ≈ 12 lượt/giây trung bình, cao điểm 60 lượt/giây; mỗi lượt 10 câu trả lời.
+- Nộp trả lời p99 dưới 500 ms; báo cáo gần thời gian thực.
+- Webhook gửi sự kiện "có trả lời mới" đến hệ thống khác, không được bỏ sự kiện.
+- Chống spam: bot điền hàng nghìn lượt giả.
+
+### 2. Ước lượng (có phép tính)
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Lượt trả lời trung bình | 1.000.000 / 86.400 giây | ≈ 12 lượt/giây |
+| Cao điểm (x5) | 12 x 5 | ≈ 60 lượt/giây |
+| Dung lượng câu trả lời/ngày | 1 triệu x 10 câu x 150 byte | ≈ 1,5 GB |
+| Dung lượng câu trả lời/1 năm | 1,5 GB x 365 | ≈ 550 GB => partition theo tháng |
+| Bảng phản hồi/ngày | 1 triệu x 300 byte | ≈ 300 MB |
+| Sự kiện webhook | 1 triệu/ngày | ≈ 12 sự kiện/giây |
+
+### 3. Mô hình dữ liệu
+~~~sql
+CREATE TABLE forms (
+  id          UUID PRIMARY KEY,
+  owner_id    BIGINT NOT NULL,
+  tieu_de     VARCHAR(200) NOT NULL,
+  trang_thai  VARCHAR(20) NOT NULL,
+  phien_ban   INT NOT NULL DEFAULT 1,
+  tao_luc     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE form_questions (
+  id           UUID PRIMARY KEY,
+  form_id      UUID NOT NULL REFERENCES forms(id),
+  loai_cau_hoi VARCHAR(20) NOT NULL,
+  tieu_de      VARCHAR(500) NOT NULL,
+  bat_buoc     BOOLEAN NOT NULL DEFAULT true,
+  vi_tri       INT NOT NULL,
+  cau_hinh_json JSONB NOT NULL
+);
+CREATE TABLE question_options (
+  id          UUID PRIMARY KEY,
+  cau_hoi_id  UUID NOT NULL REFERENCES form_questions(id),
+  nhan        VARCHAR(200) NOT NULL,
+  gia_tri     VARCHAR(200) NOT NULL,
+  vi_tri      INT NOT NULL
+);
+CREATE TABLE responses (
+  id           UUID PRIMARY KEY,
+  form_id      UUID NOT NULL REFERENCES forms(id),
+  nguoi_tra_loi VARCHAR(100),
+  ngay_nop     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ip           VARCHAR(45) NOT NULL
+);
+CREATE TABLE response_answers (
+  id          UUID PRIMARY KEY,
+  phan_hoi_id UUID NOT NULL REFERENCES responses(id),
+  cau_hoi_id  UUID NOT NULL REFERENCES form_questions(id),
+  dap_an_json JSONB NOT NULL
+);
+CREATE INDEX idx_responses_form_time ON responses (form_id, ngay_nop DESC);
+~~~
+- JSONB: kiểu dữ liệu PostgreSQL lưu nội dung JSON, truy vấn được trường bên trong mà không cần parse toàn bộ chuỗi.
+- Bảng responses partition theo tháng (theo ngay_nop) vì bảng lớn theo thời gian; chỉ mục (form_id, ngay_nop) giúp báo cáo của một form trong khoảng thời gian nhanh.
+- cau_hinh_json lưu rule hien thi/an, ví dụ {"showIf": {"cau_hoi_id": "q3", "gia_tri": "Khac"}} có nghĩa hiện câu hỏi này chỉ khi câu q3 trả lời "Khác".
+
+### 4. Kiến trúc tổng quan
+~~~text
+Nguoi dung --link form--> CDN (cache form cong khai, giam tai) --nop tra loi--> API gateway (cang nhat, kiem tra rate limit)
+                                                                    |
+                                                            +-------+-------+
+                                                            |               |
+                                                    [Form service instance 1] [Form service instance 2] (stateless: khong luu trang thai giua cac request)
+                                                            |               |
+                                                            +-------+-------+
+                                                                    |
+                                                    +---------------+---------------+
+                                                    |                               |
+                                          [PostgreSQL: forms, responses]        [Redis: cache dinh nghia form, TTL ngan]
+                                                    |
+                                                    v
+                                            [Kafka: topic response.created] --> [Webhook worker: goi endpoint, retry + DLQ]
+                                                                                  |
+                                                                              [Report worker: tinh toan, xuat CSV len object storage, tra presigned URL]
+~~~
+- API gateway: cổng vào duy nhất, kiểm tra rate limit và định tuyến request.
+- Form service stateless: không lưu trạng thái giữa các request, nên thêm bớt instance tuỳ tải (scale ngang).
+- Redis: kho giá trị trong RAM, cache định nghĩa form (nhiều lần đọc, ít lần sửa), TTL ngắn (ví dụ 5 phút) để sửa form vẫn phản ứng nhanh.
+- Kafka: hệ thống hàng đợi tin nhắn phân tán, lưu sự kiện bền vững, nhiều người đọc cùng lúc; dùng làm đệm giữa đường nộp và đường webhook/báo cáo.
+- Object storage: kho lưu trữ file trên đám mây (ví dụ S3), tải về qua URL.
+- Presigned URL: link tải file tạm thời, hết hạn sau vài giờ, không cần đăng nhập để tải báo cáo đã xuất.
+
+~~~seq
+title: Luồng nộp một trả lời form
+actors: Người dùng | API gateway | Form service | PostgreSQL | Kafka | Webhook worker
+Người dùng -> API gateway: POST /forms/{id}/responses
+API gateway -> Form service: validate và lưu trả lời
+Form service -> PostgreSQL: ghi responses + response_answers
+PostgreSQL --> Form service: OK (response_id)
+Form service -> Kafka: sự kiện response.created (response_id)
+Kafka --> Webhook worker: consume sự kiện
+Webhook worker -> Hệ thống khác: POST webhook (kèm retry)
+Hệ thống khác --> Webhook worker: 200 OK
+~~~
+
+### 5. Luồng chi tiết
+
+**5.1 Tạo và hiển thị form**
+Người dùng tạo form qua API, Form service lưu định nghĩa (các câu hỏi, tùy chọn, rule điều kiện) vào PostgreSQL. Khi người khác mở link form, Form service trả toàn bộ định nghĩa form một lần; ứng dụng phía client tự hiển thị hoặc ẩn câu hỏi theo rule điều kiện (ví dụ câu hỏi "Lý do khác" chỉ hiện khi câu trước chọn "Khác"). Vì client tự xử lý hiển thị, người dùng không phải chờ server mỗi câu và mạng chập chờn cũng không làm gián đoạn trải nghiệm.
+
+**5.2 Nộp trả lời**
+1. Client gửi POST /forms/{id}/responses kèm danh sách câu trả lời.
+2. Form service validate lại mọi rule điều kiện ở server (không tin client: client có thể sửa JavaScript gửi câu hỏi không liên quan).
+3. Ghi responses và response_answers trong một transaction PostgreSQL.
+4. Phát sự kiện response.created vào Kafka và trả 201 cho client. Đường nộp không chờ webhook hay báo cáo, nên nhanh.
+
+**5.3 Chống spam**
+- Rate limit theo IP và theo tài khoản (ví dụ 10 lượt nộp/phút): giữ số yêu cầu trong cửa sổ thời gian, vượt quá thì trả 429. Giải thích rate limit: như cổng chỉ cho một số người vào mỗi phút.
+- Ô honeypot: ô input ẩn bằng CSS, người thật không thấy nên để trống; bot tự động điền => phát hiện và từ chối.
+- reCAPTCHA cho lượt nghi ngờ.
+- Giới hạn số lượt tối đa mỗi ngày cho gói miễn phí.
+
+**5.4 Xuất báo cáo**
+Báo cáo không tính trực tiếp trên bảng responses hàng triệu dòng khi người dùng nhấn xem (sẽ chậm, có thể timeout). Thêm bảng aggregate (tính sẵn số lượng trả lời theo câu hỏi/đáp án) cập nhật khi có trả lời mới, hoặc Report worker tính toán định kỳ. Khi xuất CSV/Excel: job nền ghi file lên object storage, rồi trả presigned URL cho người dùng tải (link tạm thời, hết hạn sau vài giờ). Tránh gửi file lớn trực tiếp qua HTTP response.
+
+**5.5 Webhook**
+Khi có trả lời mới, Kafka sự kiện response.created được Webhook worker consume. Worker gọi endpoint mà khách đã đăng ký:
+- Nếu trả 200: ghi đã gửi thành công.
+- Nếu lỗi tạm thời (mạng, mục tiêu chết): retry theo exponential backoff (thời gian chờ tăng dần: 1 giây, 5 giây, 30 giây…).
+- Nếu hết lượt retry: đẩy vào dead-letter queue (hàng đợi lưu sự kiện thất bại nhiều lần để điều tra lại sau).
+- Tại điểm nhận webhook: xử lý idempotent (nhận cùng sự kiện nhiều lần không gây hại, ví dụ đã xử lý rồi thì bỏ qua), vì at-least-once có thể gửi trùng.
+
+### 6. Lỗi hay gặp
+| Lỗi | Nguyên nhân | Khắc phục |
+|---|---|---|
+| Tính báo cáo trực tiếp trên bảng responses hàng triệu dòng | Chậm, timeout khi nhiều người xem | Bảng aggregate tính sẵn, cache kết quả, job nền tính toán |
+| Không giới hạn dung lượng tệp tải lên | Ổ đĩa đầy, chi phí vọt | Quota mỗi form, lưu tệp vào object storage không phải DB |
+| Webhook chỉ gửi một lần | Bỏ sự kiện khi mạng gián đoạn hoặc mục tiêu chết | Retry exponential backoff, at-least-once, dead-letter queue |
+| Tin client quyết định hiển thị câu hỏi nào | Client sửa JavaScript gửi dữ liệu sai | Validate lại rule điều kiện ở server trước khi lưu |
+| Rate limit theo IP chặn nhầm hàng người dùng cùng NAT | NAT để nhiều thiết bị chung một IP công cộng | Thêm rate limit theo tài khoản và reCAPTCHA cho lượt nghi ngờ |
+
+### 7. Trả lời mẫu khi phỏng vấn
+Tôi thiết kế nền tảng form như hệ thống ghi nhiều, đọc báo cáo nhiều. Định nghĩa form lưu PostgreSQL, mỗi câu hỏi có kiểu và rule điều kiện dùng JSONB; người dùng tải toàn bộ định nghĩa một lần, client tự hiển thị/ẩn câu hỏi theo logic điều kiện, giảm gọi server và chịu được mạng chập chờn. Nộp trả lời ghi bảng responses và response_answers trong một transaction, sau đó phát sự kiện vào Kafka. Webhook worker đọc Kafka, gọi endpoint đăng ký với retry (at-least-once) và dead-letter queue, và xử lý idempotent ở điểm nhận. Báo cáo dùng bảng aggregate tính sẵn, xuất CSV qua job nền lên object storage và trả presigned URL. Chống spam bằng rate limit theo IP/tài khoản, ô honeypot và reCAPTCHA. Partition bảng theo tháng và cache định nghĩa form ở Redis TTL ngắn.
+
+> Senior tip: luôn tách đường ghi (nộp trả lời) và đường đọc báo cáo. Nộp trả lời phải nhanh và đơn giản (ghi DB + Kafka), còn báo cáo tính toán chậm có thể chạy ngầm và cache; nếu không, người tạo báo cáo sẽ làm sập hệ thống nộp form. Luôn validate logic điều kiện ở server, không bao giờ tin client.`,
+  followups: [
+    'Nếu yêu cầu cho phép nhiều người cùng chỉnh sửa form theo thời gian thực, bạn thay đổi kiến trúc ra sao?',
+    'Tệp tải lên có kích thước tới vài GB: bạn lưu và phát hành tệp ra sao mà không làm quá tải ứng dụng chính?',
+    'Webhook mục tiêu bị sập 6 tiếng: hàng đợi Kafka và dead-letter queue xử lý thế nào, và khi mục tiêu sống lại bạn replay sao cho không trùng?',
+    'Báo cáo cần tính toán biểu đồ theo nhiều lượt trả lời (ví dụ độ tuổi trung bình): bạn lưu và truy vấn aggregates ra sao?',
+    'Bạn phát hiện một form bị bot tấn công 50.000 lượt/giây: bạn chặn ở tầng nào và không ảnh hưởng form khác ra sao?'
+  ],
+  related: ['sd-026', 'sd-020', 'sd-034']
+},
+{
+  id: 'sd-075',
+  title: 'Hệ thống log tập trung cho 200 dịch vụ',
+  kind: 'bigtech',
+  level: 'lead',
+  prompt: `Công ty có 200 dịch vụ microservice (ứng dụng nhỏ, mỗi dịch vụ làm một việc, chạy cùng lúc nhiều bản sao được gọi là instance hoặc pod). Mỗi dịch vụ là một ứng dụng Java Spring Boot. Hệ thống cần thu thập, lưu trữ, tìm kiếm và cảnh báo log tập trung. Quy mô: 200 dịch vụ, mỗi dịch vụ trung bình 500 dòng log/giây, mỗi dòng khoảng 200 byte. Yêu cầu: tìm kiếm log theo dịch vụ, mức độ và mã yêu cầu (correlation ID: mã gắn vào một yêu cầu khi đi qua nhiều dịch vụ, giúp nối các dòng log lại với nhau) trong vài giây; lưu log nóng 7 ngày để tìm kiếm nhanh, log lạnh 30 ngày để điều tra sự cố cũ; kiểm soát chi phí lưu trữ; cảnh báo tự động khi số lượng lỗi tăng bất thường. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: agent thu thập log bên cạnh mỗi ứng dụng, lưu log có cấu trúc, tìm kiếm theo service/muc do/traceId, cảnh báo khi loi tang bat thuong. Non-functional: 200 dich vu x 500 dong/giay, tim kiem trong vay giay, luu nog 7 ngay va lanh 30 ngay, kiem soat chi phi. Hoi: log dung structurer JSON khong, muc log mac dinh, bao luu mat khau hay token khong (phai khong), can thong bao Slack khong. Out-of-scope: gom metric do hung (CPU, RAM), truy vết yêu cầu (tracing) day du.` },
+    { name: 'Estimation', minutes: 5, guide: `200 dich vu x 500 dong/giay = 100.000 dong/giay x 200 byte ≈ 20 MB/giay. Mot ngay: 20 MB x 86.400 ≈ 1,7 TB van ban thô; JSON co truong (service, traceId,…) lon hon ~2 lan => ≈ 3,4 TB/ngay. Chi luu nog (7 ngay) ERROR/WARN va INFO lay mau (~10%) => 3,4 TB x 7 x 0,1 ≈ 2,4 TB, x 3 ban sao ≈ 7 TB o dia SSD. Lan 30 ngay (ngay 8-30) day het sang S3 dang parquet nen ~10% => 1,7 TB x 23 x 0,1 ≈ 4 TB. Elasticsearch dia SSD dat, S3 re => chi phi lon nhat la luu nog, chi can luu nog ERROR/WARN va mau DEBUG.` },
+    { name: 'API & data model', minutes: 5, guide: `Index Elasticsearch logs-2026.11.29 (moi ngay mot index, xoa het sau 7 ngay): @timestamp (thoi gian ghi log), service (ten dich vu), instance_id (may/pod chay), level (ERROR/WARN/INFO/DEBUG), traceId (ma yeu cau chung), message (noi dung), hostname (may chu). Bang quy tuc cau bao (rule_id, service, dieu_kien, kenh_thong_bao, kich_hoat): ví dụ error_count > 5% trong 5 phut => gui Slack. Structured logging: luu JSON co truong co dinh thay vi van ban thuong, tim kiem theo truong nhanh, khong can regex tinh vi.` },
+    { name: 'High-level design', minutes: 15, guide: `Ve: Ung dung Java (Spring Boot ghi log JSON stdout) -> Fluent Bit (agent thu collection log chay cung pod, doc file log stdout va gui trung tam) -> Kafka (topic raw-logs, phan theo service_id, hang doi tu ban vo) -> Xu ly log (Vector/Logstash: parse JSON, loc mat khau/token, them truong) -> Elasticsearch (index theo ngay, nog 7 ngay) + S3 cold (parquet, ngay 8-30) -> Kibana/OpenSearch Dashboards (tim kiem) + Alertmanager (canh bao khi dieu kien dat, gui Slack). Explain tung thanh phan: Fluent Bit la agent log (chuong trinh nho chay cung ung dung, doc log va gui trung tam); Kafka la hang doi tin nhan phan tai (luu tin ben vo, nhieu nguoi doc cung luc); Elasticsearch la co so du lieu tim kiem van ban toan van (luu log, tim theo tu khoa trong mili giay); S3 la object storage (kho luu file, rẻ cho archive); parquet la dinh dang file nen cot cho phan tich lon; Alertmanager = chuong trinh gui canh bao khi dieu kien dat.` },
+    { name: 'Deep dive', minutes: 15, guide: `Dao sau: thu thuat log (Fluent Bit sidecar/daemonset), cau truc log JSON, traceId qua MDC, khong luu mat khau/token, tim kiem, luu nog lanh, canh bao, sampling, ILM xoa index cu.` }
+  ],
+  rubric: [
+    'Uoc luong 100.000 dong/giay, nhan ra bottleneck luu nog khong phai CPU',
+    'Thu thuat log bang agent (Fluent Bit) + Kafka lam dem, ung dung khong ghi thuc tiep vao kho cuoi',
+    'Cau truc log JSON co truong co dinh, tim kiem theo service/level/traceId',
+    'traceId qua MDC (Mapped Diagnostic Context: luu thong tin vao bo nho luong chay, moi log sau kem ma do) de noi log qua 200 dich vu',
+    'Luu nog 7 ngay Elasticsearch (tim nhanh), lan 30 ngay S3 parquet (tim cham, re)', 
+    'Khong luu mat khau, token, the; processor mat loc truoc khi luu',
+    'Canh bao Alertmanager: loi > 5% trong 5 phut hoac tang gap 3 lan => Slack',
+    'Sampling log Debug de kiem soat chi phi; ILM xoa index cu sau 7 ngay',
+    'Su co: index day o dia, thieu traceId, log nhat, van ban thu co'
+  ],
+  reference: `**Tóm tắt:** Hệ thống log tập trung là ống dẫn thu thập log từ 200 dịch vụ, lưu nóng/lạnh, cho phép tìm kiếm và cảnh báo. Mỗi dòng log cần cấu trúc (JSON) và kèm mã yêu cầu (traceId) để nối log qua dịch vụ. Luồng: ứng dụng ghi log JSON vào stdout -> agent Fluent Bit đọc và gửi -> Kafka làm đệm bền vững (hàng đợi tin nhắn phân tán, lưu tin bền vững, nhiều người đọc cùng lúc) -> processor parse JSON, lọc mật khẩu/token -> Elasticsearch lưu index theo ngày (nóng 7 ngày) và S3/lưu lạnh (ngày 8-30) -> Kibana tìm kiếm, Alertmanager cảnh báo khi sai lệch (chương trình gửi cảnh báo khi điều kiện đạt).
+
+### 1. Yêu cầu và quy mô
+- Microservice: ứng dụng nhỏ, mỗi dịch vụ làm một việc; 200 dịch vụ, mỗi dịch vụ chạy nhiều instance/pod (một bản sao của dịch vụ).
+- Mỗi dịch vụ ~500 dòng log/giây, mỗi dòng ~200 byte.
+- Tìm kiếm log theo dịch vụ, mức độ và traceId trong vài giây.
+- Log nóng 7 ngày (tìm kiếm nhanh), log lạnh 30 ngày (điều tra sự cố cũ).
+- Kiểm soát chi phí lưu trữ; cảnh báo tự động khi số lượng lỗi tăng bất thường (spike: tăng đột biến).
+- Mức log: ERROR (lỗi ảnh hưởng người dùng), WARN (cảnh báo có thể xử lý lại), INFO (sự kiện bình thường), DEBUG (chi tiết lập trình, bật khi cần debug).
+
+### 2. Ước lượng (có phép tính)
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Dòng log/giây | 200 dịch vụ x 500 dòng | 100.000 dòng/giây |
+| Dung lượng thô/giây | 100.000 x 200 byte | ≈ 20 MB/giây |
+| Dung lượng thô/ngày | 20 MB x 86.400 | ≈ 1,7 TB |
+| JSON có cấu trúc/ngày (~2x) | 1,7 TB x 2 | ≈ 3,4 TB |
+| Nóng 7 ngày (ERROR/WARN + INFO mẫu ~10%) | 3,4 TB x 7 x 0,1 | ≈ 2,4 TB |
+| Nóng x 3 bản sao | 2,4 TB x 3 | ≈ 7 TB SSD |
+| Lạnh ngày 8-30 (thô, 23 ngày) | 1,7 TB x 23 | ≈ 39 TB |
+| Lạnh nén parquet (~10%) | 39 TB x 0,1 | ≈ 4 TB |
+
+### 3. Mô hình dữ liệu
+~~~text
+Index Elasticsearch logs-2026.11.29 (moi ngay mot index, xoa het sau 7 ngay):
+@timestamp: thoi gian ghi log
+service: ten dich vu (order-service, payment-service)
+instance_id: may/pod chay (pod-abc-123)
+level: ERROR, WARN, INFO, DEBUG
+traceId: ma yeu cau chung chung cac dich vu
+message: noi dung log
+hostname: may chu luu tru
+~~~
+- Structured logging: lưu JSON có trường cố định thay vì văn bản thuần, tìm kiếm theo trường (service = "order-service" và level = "ERROR") nhanh, không cần regex tinh vi.
+- Quy tắc cảnh báo: ví dụ error_count > 5% trong 5 phút hoặc số lượng lỗi tăng gấp 3 lần so với trung bình => gửi Slack.
+
+### 4. Kiến trúc tổng quan
+~~~text
+Ung dung Java (Spring Boot, log JSON stdout) -> Fluent Bit (agent log: chuong trinh nho chay cung ung dung, doc log va gui trung tam)
+                                                          |
+                                                          v
+                                                    [Kafka: topic raw-logs] (hang doi tin nhan phan tai, luu tin ben vo)
+                                                          |
+                                                          v
+                                                [Xu ly log] (parse JSON, loc mat khau/token, them truong)
+                                                          |
+                                                   +------+------+
+                                                   |             |
+                                            [Elasticsearch]   [S3: luu lanh]
+                                            (nog 7 ngay)      (ngay 8-30, parquet)
+                                                   |             |
+                                                   v             v
+                                             [Kibana tim kiem] [Alertmanager canh bao -> Slack]
+~~~
+- Fluent Bit: agent thu thập log, chạy cùng ứng dụng, đọc file log/stdout và gửi trung tâm.
+- Kafka: hàng đợi tin nhắn phân tán, lưu sự kiện bền vững, nhiều người đọc cùng lúc; ứng dụng không ghi trực tiếp vào kho cuối, nên nếu Elasticsearch ngừng hoạt động ngắn hạn, log vẫn không bị mất.
+- Elasticsearch: cơ sở dữ liệu tìm kiếm văn bản toàn văn, lưu log và tìm theo từ khóa trong mili-giây.
+- S3: object storage (kho lưu trữ file trên đám mây), rẻ, dùng cho archive.
+- Parquet: định dạng file nén theo cột, dùng cho phân tích lớn, giảm dung lượng 70-90%.
+- Alertmanager: chương trình gửi cảnh báo (Slack/email) khi điều kiện đạt.
+
+~~~seq
+title: Gui va tim kiem mot dong log
+actors: Ung dung Java | Fluent Bit | Kafka | Xu ly log | Elasticsearch | Kibana
+Ung dung Java -> Fluent Bit: ghi log JSON (stdout)
+Fluent Bit -> Kafka: gui log (topic raw-logs)
+Kafka --> Xu ly log: doc log, parse JSON, loc mat khau
+Xu ly log -> Elasticsearch: index log (logs-hom-nay)
+Kibana -> Elasticsearch: tim kiem theo service, traceId
+Elasticsearch --> Kibana: tra ket qua tim kiem
+~~~
+
+### 5. Luồng chi tiết
+
+**5.1 Thu thập log**
+Ứng dụng Spring Boot dùng Logback ghi log JSON vào stdout; Fluent Bit (chạy cùng pod) đọc stdout và gửi mỗi dòng vào Kafka. Vì ghi vào Kafka là nhanh và bền vững, ứng dụng không bị chậm ngay cả khi Elasticsearch đang quá tải.
+
+**5.2 Mã yêu cầu (traceId) và MDC**
+Gateway gắn mã yêu cầu (X-Request-ID) vào header của mỗi yêu cầu và truyền qua các dịch vụ. Trong Java, dùng MDC (Mapped Diagnostic Context: lưu thông tin vào bộ nhớ của luồng đang chạy, mọi câu log sau đó tự động kèm mã đó):
+~~~java
+import org.slf4j.MDC;
+...
+String traceId = request.getHeader("X-Request-ID");  // ma yeu cau tu gateway
+MDC.put("traceId", traceId);     // gan ma vao luong hien tai, moi log sau nay se kem traceId
+log.info("Don hang da tao: orderId={}, amount={}", orderId, amount);
+MDC.remove("traceId");           // giai phong, khong cho traceId troi sang request khac khi su dung thread pool
+~~~
+Vì nhiều yêu cầu chia sẻ cùng luồng (thread pool), phải remove traceId sau khi xong, không thì log của yêu cầu A có thể gắn nhầm mã của yêu cầu B.
+
+**5.3 Không log nhạy cảm**
+Không bao giờ ghi mật khẩu, token, thẻ thanh toán vào log. Processor đọc Kafka, mask hoặc xoá các trường nhạy cảm trước khi lưu Elasticsearch. Không ghi thông tin thô.
+
+**5.4 Tìm kiếm**
+Kibana truy vấn Elasticsearch theo service, level, khoảng thời gian và traceId. Vì log có cấu trúc, tìm "service=order-service và level=ERROR trong 1 giờ" trả về trong vài giây, không cần quét toàn bộ file.
+
+**5.5 Lưu nóng và lưu lạnh**
+Index Elasticsearch theo ngày (logs-2026.11.29), giữ 7 ngày rồi xoá (ILM: Index Lifecycle Management, chính sách tự động xóa index cũ). Ngày 8-30 đẩy sang S3 dạng Parquet; tìm kiếm chậm hơn (vài phút) nhưng rẻ hơn hàng chục lần. Sự cố gần đây tìm trên Elasticsearch, sự cố cũ tìm trên S3.
+
+**5.6 Cảnh báo**
+Hệ thống cảnh báo (Kibana Alerting/ElastAlert) đọc số liệu (tổng log/phút, tỉ lệ lỗi) từ Elasticsearch; khi vi phạm ngưỡng, nó gửi cho Alertmanager để Alertmanager chuyển tiếp thông báo tới Slack. Quy tắc: tỉ lệ lỗi > 5% trong 5 phút hoặc spike gấp 3 lần so với trung bình => thông báo Slack cho nhóm vận hành.
+
+**5.7 Kiểm soát chi phí**
+- Mức log mặc định INFO/WARN; log DEBUG lấy mẫu (sampling: lấy 1% dòng) hoặc không lưu hot.
+- Elasticsearch replica x3 để không mất dữ liệu khi một node chết, nhưng gấp ba dung lượng ổ; chỉ đặt replica cao cho index nóng.
+
+### 6. Lỗi hay gặp
+| Lỗi | Nguyên nhân | Khắc phục |
+|---|---|---|
+| Lưu log văn bản thuần | Tìm kiếm phải dùng regex, chậm và sai khi định dạng thay đổi | Lưu JSON có trường cố định, tìm kiếm theo trường |
+| Tất cả log DEBUG đều lưu hot | Ổ đĩa đầy, chi phí vọt | Mức mặc định INFO/WARN, DEBUG lấy mẫu hoặc lưu lạnh nhất |
+| Không xóa index cũ | Elasticsearch đầy ổ, tìm kiếm chậm | ILM tự động xóa index cũ sau 7 ngày |
+| Thiếu traceId | Không nối được log của một yêu cầu qua 200 dịch vụ | Gateway gắn ID từ đầu, truyền qua header, MDC gắn vào log |
+| Lưu mật khẩu, token vào log | Vi phạm bảo mật | Processor mask trước khi lưu, không ghi thông tin thô |
+
+### 7. Trả lời mẫu khi phỏng vấn
+Tôi thiết kế hệ thống log tập trung như một ống dẫn: ứng dụng Spring Boot ghi log JSON có cấu trúc vào stdout, gắn traceId qua MDC để nối log của cùng một yêu cầu qua 200 dịch vụ. Fluent Bit (agent chạy cùng pod) đọc log và đẩy vào Kafka, làm đệm bền vững khi lưu tạm ngừng. Processor đọc Kafka, parse JSON, mask mật khẩu/token, rồi ghi Elasticsearch theo index mỗi ngày (nóng 7 ngày) và đẩy S3 dạng Parquet (lạnh 30 ngày). Tìm kiếm trên Elasticsearch theo dịch vụ, mức độ, traceId trong vài giây. Cảnh báo Alertmanager: tỉ lệ lỗi vượt 5% trong 5 phút hoặc tăng gấp 3 lần thì thông báo Slack. Log DEBUG lấy mẫu để kiểm soát chi phí, index cũ tự động xoá sau 7 ngày, không lưu mật khẩu hay token.
+
+> Senior tip: chi phí lớn nhất của hệ thống log là lưu trữ, không phải phần mềm. Một sự cố thường chỉ cần 1% dòng log (ERROR và các dòng cùng traceId), hãy đánh giá thật nhu cầu lưu nóng trước khi mua cluster Elasticsearch lớn; ngày 8-30 có thể bỏ sang S3 nén và tìm bằng Athena/Presto, chậm hơn nhưng rẻ hơn hàng chục lần.`,
+  followups: [
+    'Nếu 200 dịch vụ chạy trên nhiều khu vực (region), bạn thu thập và tìm kiếm log khu vực ra sao?',
+    'Một dịch vụ sinh log đột ngột gấp 100 lần bình thường (vòng lặp lỗi): bạn bảo vệ hệ thống log ra sao?',
+    'Bạn muốn tìm kiếm log theo nội dung văn bản (ví dụ "null pointer") chứ không chỉ theo trường: thay đổi gì?',
+    'Luật bảo mật yêu cầu log lưu 1 năm nhưng chi phí quá cao: bạn phân loại dữ liệu ra sao?',
+    'Khi Elasticsearch node chết, tìm kiếm bị chậm: bạn thiết kế replica và shard ra sao?'
+  ],
+  related: ['sd-027', 'sd-034', 'sd-020']
 }
 ];
