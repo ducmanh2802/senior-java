@@ -3863,6 +3863,8 @@ window.DATA_INDEX = {
     {"id":"sd-054","title":"Hệ thống thanh toán hoá đơn trả góp (BNPL cho bill): chia trả điện, nước, học phí 3-12 kỳ"},
     {"id":"sd-070","title":"Chấm công đa khu nhà máy: ca xoay chuyển, làm thêm và tích hợp bảng lương"},
     {"id":"sd-071","title":"QR thanh toán merchant đa nhà cung cấp: qui chiếu, hoàn tiền, soát đối ngân hàng"},
+    {"id":"sd-072","title":"Hệ thống BNPL (mua ngay trả sau) từ góc nhìn Platform: định tuyến đa ngân hàng, settlement T+2, chia sẻ rủi ro nợ xấu, đối soát hàng ngày"},
+    {"id":"sd-073","title":"Hệ thống eKYC tự động hóa: OCR + Face Match + Document Forensics + Video KYC fallback, AML/PEP screening, decision engine"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},

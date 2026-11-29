@@ -11161,5 +11161,242 @@ Tôi làm QR động chứa amount và mã đơn theo chuẩn EMVCo/VietQR. Ngâ
 > Senior tip: interviewer hay hỏi "khách chuyển tiền nhưng quên ghi mã đơn, bạn khớp thế nào". Câu trả lời tốt là fuzzy match theo amount + thời gian + merchant; nếu chỉ một đơn khớp, tự động khớp và đánh dấu AMBIGUOUS để merchant xác nhận. Và webhook signature là bắt buộc. Với nhiều ngân hàng, mỗi ngân hàng có secret HMAC riêng, webhook receiver phải tra secret theo bank_code trước khi verify.`,
   followups: ['Khách quét QR tĩnh và nhập số tiền sai: bạn xử lý thế nào?','Ngân hàng gửi webhook trễ 10 phút: merchant đã huỷ đơn, bạn xử lý thế nào?','Một mã đơn bị hai giao dịch khớp: bạn xử lý thế nào?','Làm sao đối soát giao dịch với sao kê ngân hàng cuối ngày?'],
   related: ['sd-060']
+},
+{
+  id: 'sd-072',
+  title: 'Hệ thống BNPL (mua ngay trả sau) từ góc nhìn Platform: định tuyến đa ngân hàng, settlement T+2, chia sẻ rủi ro nợ xấu, đối soát hàng ngày',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống BNPL (Buy Now Pay Later) từ góc nhìn **platform thanh toán** phục vụ **5.000 merchant** (sàn TMĐT, cửa hàng offline): merchant nhúng BNPL vào checkout, platform định tuyến đơn sang **3 ngân hàng đối tác** cung cấp vốn, **chia sẻ rủi ro nợ xấu** (merchant 20%, platform 10%, ngân hàng 70%), **thanh toán merchant T+2** (đã trừ phí platform + merchant), đối soát hàng ngày với 3 ngân hàng, tuân thủ Luật bảo vệ người tiêu dùng (hợp đồng điện tử, minh bạch lãi suất/phí). Quy mô: 200.000 đơn BNPL/tháng, peak 500 đơn/phút, 3 ngân hàng đối tác khác API/quy trình. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: merchant tích hợp qua SDK/API, khách chọn BNPL tại checkout, platform định tuyến đơn sang ngân hàng tối ưu (tỷ lệ duyệt, phí, tốc độ), ngân hàng duyệt < 3 giây, platform thanh toán merchant T+2 (đã trừ phí), đối soát hàng ngày 3 ngân hàng, merchant portal xem báo cáo, dispute handling (trả hàng, khiếu nại). Non-functional: uptime 99.95%, latency định tuyến < 200ms, reconciliation mismatch < 0.1%. Hỏi: fee platform/merchant là bao nhiêu, risk share % nợ xấu, partial refund xử lý ra sao, settlement currency. Out-of-scope: cấp vốn ngân hàng, credit scoring nội bộ ngân hàng.` },
+    { name: 'Estimation', minutes: 5, guide: `200k đơn/tháng ~ 6.667 đơn/ngày TB, peak 500/phút = 8.3 đơn/s. Mỗi đơn gọi 1-2 ngân hàng (inquiry + payment). Peak 8.3 đơn/s x 3 ngân hàng = 25 API call/s ra ngoài. Settlement T+2: batch 200k dòng/tháng. Reconciliation: 3 ngân hàng x 2 file/ngày (transaction + settlement). Kết luận: tải không lớn, điểm khó là tích hợp đa ngân hàng, đối soát phức tạp, chia sẻ rủi ro.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /bnpl/checkout (merchant tạo đơn, định tuyến ngân hàng), POST /bnpl/webhook/bank-callback (ngân hàng báo duyệt/từ chối), GET /merchant/reports. Bảng: merchant (id, fee_rate_platform, fee_rate_merchant, risk_share_pct, settlement_cycle), bnpl_order (id, merchant_id, bank_id, amount, fee_platform, fee_merchant, risk_share, status, bank_ref), settlement_batch (id, bank_id, date, total_amount, fee_total, net_amount, status), reconciliation_log (id, bank_id, date, our_count, bank_count, mismatch_detail). UNIQUE (merchant_order_id) chống trùng.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Merchant -> Platform API -> Routing Engine (chọn ngân hàng theo tỷ lệ duyệt, phí, SLA) -> Bank Adapter (chuẩn hóa API 3 ngân hàng) -> Ngân hàng. Callback từ ngân hàng -> Webhook Handler -> cập nhật trạng thái -> Settlement Engine (tính phí, chia rủi ro, tạo batch T+2). Reconciliation Job đọc file ngân hàng so với DB. Merchant Portal đọc DB. Giải thích tại sao cần Adapter pattern, và Settlement tách biệt khỏi Order.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Routing engine: weighted random hoặc priority queue, cân bằng tỷ lệ duyệt và chi phí; (2) Bank Adapter: normalize request/response, idempotency key mapping, timeout/retry per ngân hàng; (3) Settlement: batch T+2, tính fee platform + merchant, split risk_share, tạo file settlement gửi ngân hàng; (4) Reconciliation: 3 ngân hàng, 2 file/ngày (transaction + settlement), match theo bank_ref, xử lý mismatch (partial, over, missing); (5) Dispute/Refund: merchant yêu cầu refund -> platform check status -> nếu đã settlement thì trừ từ batch sau, idempotent; (6) Tuân thủ: hợp đồng điện tử, thông báo lãi suất/phí đầy đủ, lưu evidence.` }
+  ],
+  rubric: [
+    'Phân biệt rõ Merchant, Platform, Bank ba bên; định tuyến đơn sang ngân hàng tối ưu',
+    'Bank Adapter pattern chuẩn hóa 3 API khác nhau, idempotency, timeout/retry riêng',
+    'Settlement T+2 batch: tính fee platform/merchant, chia sẻ rủi ro theo tỷ lệ (merchant 20%, platform 10%, ngân hàng 70%)',
+    'Đối soát hàng ngày đa ngân hàng: match theo bank_ref, xử lý mismatch 3 loại',
+    'Revenue sharing: fee platform + merchant tách biệt risk share % nợ xấu',
+    'Dispute/Refund: partial, full, timing liên quan settlement cycle',
+    'Tuân thủ pháp lý: hợp đồng điện tử, minh bạch lãi suất/phí, evidence',
+    'Giám sát: tỷ lệ duyệt theo ngân hàng, settlement latency, mismatch rate, dispute rate'
+  ],
+  reference: `**Tóm tắt:** BNPL từ góc platform là bài toán **orchestration đa ngân hàng**: merchant tích hợp một lần, platform định tuyến đơn sang 3 ngân hàng (routing engine), chuẩn hóa callback (bank adapter), settlement batch T+2 chia sẻ phí và rủi ro, đối soát hàng ngày 3 ngân hàng. Ba trụ cột: routing thông minh, adapter chuẩn hóa, settlement + reconciliation tự động.
+  
+### 1. Yêu cầu và quy mô
+- 5.000 merchant, 200.000 đơn BNPL/tháng, peak 500 đơn/phút (8.3 đơn/s).
+- 3 ngân hàng đối tác cung cấp vốn, khác API, khác quy trình duyệt, khác phí.
+- **Fee** (tiền merchant trả): platform ~1%, merchant ~2% (tổng ~3% trừ từ số tiền merchant nhận).
+- **Risk share nợ xấu** (khi khách không trả): Merchant 20%, Platform 10%, Ngân hàng 70%.
+- Settlement T+2: platform chuyển tiền merchant (đã trừ fee), ngân hàng đã trả vốn cho platform trước đó.
+- Đối soát hàng ngày: 3 ngân hàng, mỗi ngân hàng 2 file (transaction + settlement).
+- Tuân thủ: Luật bảo vệ người tiêu dùng - hợp đồng điện tử, thông báo lãi suất/phí minh bạch.
+
+### 2. Routing Engine: chọn ngân hàng tối ưu
+Mỗi đơn BNPL platform quyết định gửi sang ngân hàng nào dựa trên:
+- **Tỷ lệ duyệt thực tế** (rolling 7 ngày): ngân hàng duyệt cao hơn được ưu tiên.
+- **Chi phí phí**: phí platform + merchant thấp hơn được ưu tiên (nếu tỷ lệ duyệt tương đương).
+- **SLA duyệt**: ngân hàng duyệt < 2 giây ưu tiên cho trải nghiệm khách.
+- **Capacity**: ngân hàng có ngưỡng duyệt/ngày, không quá tải một bên.
+
+Thuật toán: weighted score = w1*approval_rate + w2*(1/fee) + w3*(1/latency) + w4*capacity_remaining. Chọn ngân hàng score cao nhất, có fallback nếu ngân hàng đó lỗi.
+
+### 3. Bank Adapter Pattern
+3 ngân hàng có API khác nhau: Bank A (REST sync), Bank B (async + webhook), Bank C (REST async). Adapter pattern:
+- Mỗi ngân hàng một class implement interface {{BankAdapter (inquiry, payment, refund, webhookVerify)}}.
+- Chuẩn hóa: request/response thành format nội bộ, map error code, idempotency key mapping (platform_idempotency_key <-> bank_reference).
+- Timeout/retry config riêng per ngân hàng (Bank A: 3s sync, Bank B: async 30s + webhook 5p).
+- Circuit breaker per ngân hàng: lỗi > 50% trong 1 phút -> mở breaker, routing engine chuyển sang ngân hàng khác.
+
+### 4. Settlement T+2 & Chia sẻ rủi ro
+Mỗi đơn BNPL 10.000.000 VNĐ (ví dụ):
+- Fee platform (1%): 100.000 VNĐ
+- Fee merchant (2%): 200.000 VNĐ (trừ từ tiền merchant nhận)
+- **Merchant nhận net: 9.700.000 VNĐ** (platform chuyển T+2)
+- Ngân hàng đã trả vốn 10.000.000 cho platform trước đó (hoặc platform tự có vốn, ngân hàng chỉ chịu rủi ro).
+- Risk sharing nợ xấu 10.000.000: Merchant chịu 2.000.000 (20%), Platform 1.000.000 (10%), Ngân hàng 7.000.000 (70%).
+
+Batch settlement hàng ngày 02:00:
+1. Lấy đơn status APPROVED trong ngày T-2.
+2. Tính tổng amount, fee, net per merchant, per ngân hàng.
+3. Tạo file settlement CSV gửi ngân hàng (qua SFTP/API) để ngân hàng đối soát.
+4. Ghi settlement_batch, cập nhật order status SETTLED.
+5. Merchant portal hiển thị báo cáo chờ thanh toán.
+
+### 5. Đối soát hàng ngày đa ngân hàng
+Mỗi ngân hàng gửi 2 file/ngày:
+- **Transaction file**: đơn duyệt/từ chối (bank_ref, amount, status, timestamp).
+- **Settlement file**: tiền đã chuyển (batch_id, total, fee, net).
+
+Job reconciliation (mỗi ngày 03:00):
+1. Đọc file ngân hàng, so với DB theo bank_ref.
+2. 3 loại mismatch:
+   - **Missing in us**: ngân hàng có, ta không có -> tạo order, alert.
+   - **Missing in bank**: ta có APPROVED, ngân hàng không có -> query ngân hàng, alert.
+   - **Amount mismatch**: lệch số tiền/phí -> ghi mismatch_detail, alert nếu > 1000 VNĐ.
+3. Mismatch rate phải < 0.1% (200 đơn/200k).
+
+### 6. Dispute & Refund
+- Merchant yêu cầu refund (trả hàng, khiếu nại) qua portal.
+- Nếu đơn chưa settlement: hủy đơn, cập nhật ngân hàng (refund API).
+- Nếu đã settlement: tạo refund request, trừ từ settlement batch T+2 tiếp theo.
+- Partial refund: tính phí theo tỷ lệ (fee platform/merchant không hoàn, chỉ hoàn phần vốn).
+- Idempotent: refund_id unique, UNIQUE (order_id, refund_id).
+
+### 7. Tuân thủ pháp lý
+- Hợp đồng điện tử: khách ký OTP/sms, lưu audit trail (timestamp, IP, device).
+- Minh bạch: hiển thị lãi suất hiệu lực (EIR), phí, tổng phải trả trước khi xác nhận.
+- Evidence: lưu đầy đủ request/response ngân hàng, webhook, settlement file để tra cứu 5 năm.
+
+### Giám sát
+- Tỷ lệ duyệt theo ngân hàng (alert nếu < 80%).
+- Settlement latency (batch hoàn thành trước 06:00).
+- Mismatch rate reconciliation (< 0.1%).
+- Dispute rate (< 2%).
+- Routing distribution (không để một ngân hàng chiếm > 60%).
+
+> Senior tip: platform BNPL sống nhờ **routing engine** và **reconciliation**. Nếu routing sai, tỷ lệ từ chối cao -> merchant bỏ platform. Nếu reconciliation sai, mất tiền ngân hàng -> mất uy tín. Luôn có **dead letter queue** cho webhook ngân hàng thất bại, và **manual override** cho routing khi một ngân hàng sự cố dài. Phân biệt rõ **fee** (doanh thu platform/merchant) và **risk share** (chia sẻ tổn thất nợ xấu) — hai khái niệm khác nhau thường bị nhầm lẫn.
+
+`,
+  followups: [
+    'Một ngân hàng đối tác đột ngột tăng phí 50%: bạn điều chỉnh routing và thông báo merchant ra sao?',
+    'Ngân hàng duyệt đơn nhưng sau đó khách không trả nợ (nợ xấu): quy trình chia sẻ tổn thất và báo cáo ra sao?',
+    'Merchant yêu cầu settlement T+1 thay vì T+2: bạn đánh giá rủi ro và điều chỉnh hệ thống thế nào?',
+    'Một ngân hàng ngừng hợp tác: bạn migrate đơn đang chờ và settlement đang chạy ra sao?'
+  ],
+  related: ['sd-043', 'design-005', 'banking-004']
+},
+{
+  id: 'sd-073',
+  title: 'Hệ thống eKYC tự động hóa: OCR + Face Match + Document Forensics + Video KYC fallback, AML/PEP screening, decision engine',
+  kind: 'bank',
+  level: 'lead',
+  prompt: `Bạn thiết kế **hệ thống eKYC tự động hóa** (auto-decision) cho ngân hàng số: khách chụp CCCD + selfie, hệ thống chạy **OCR trích xuất**, **document forensics** (phát hiện ảnh chỉnh sửa, màn hình, giấy in), **face match + liveness** (active/passive), **AML/PEP screening** (danh sách bị cấm, PEP = cán bộ/nhân viên công có quyền lực), **decision engine** tự động APPROVE/REJECT/ESCALATE. Trường hợp auto-reject hoặc nghi ngờ gian lận -> chuyển **Video KYC** (nhân viên gọi video xác thực). Quy mô: 100.000 hồ sơ/ngày, auto-decision rate > 85%, false accept < 0.1%, false reject < 2%, PEP screening < 500ms. Bạn có 60 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 8, guide: `Làm rõ functional: OCR CCCD (mặt trước/sau), document forensics (tamper detection, screen recapture, print detection), face match (selfie vs CCCD), liveness (passive 1 ảnh, active challenge), AML/PEP screening (danh sách UN, OFAC, nội bộ), decision engine (rule + ML score), Video KYC fallback (queue, agent, recording), audit trail đầy đủ. Non-functional: auto-decision > 85%, p99 < 8s (auto), p99 < 5p (video), false accept < 0.1%, PEP screening < 500ms. Hỏi: model OCR/face tự train hay mua, Video KYC agent bao nhiêu, SLA video queue. Out-of-scope: core banking tạo tài khoản, thẻ vật lý.` },
+    { name: 'Estimation', minutes: 7, guide: `100k hồ sơ/ngày ~ 1.16 hồ sơ/s TB, peak x5 = 5.8/s. Auto-decision 85% = 85k/ngày, Video KYC 15k/ngày. OCR + Face + Forensics ~ 2-3s/hồ sơ, PEP screening ~ 200ms. GPU inference: 5.8 req/s x 3 model = ~18 inference/s, cần 2-3 GPU T4. Video KYC: 15k/ngày, mỗi cuộc 4p TB -> 1.000h/ngày. Vận hành 16h/ngày, agent 4p/cuộc -> cần ~160 agent đồng thời (có thể ca 8h, 2 ca). Queue < 2p cần scale agent theo tải. Storage: 100k x 2MB (ảnh) = 200 GB/ngày, 5 năm = 365 TB -> cold storage.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /ekyc/submit (ảnh CCCD trước/sau, selfie, device info), GET /ekyc/status/{id}, POST /video-kyc/queue (internal). Bảng: ekyc_case (id, customer_id, status, auto_score, decision, decision_reason, created_at), document_check (case_id, ocr_result, forensics_score, tamper_flags), face_check (case_id, similarity, liveness_passed, liveness_type), aml_check (case_id, pep_match, sanction_match, adverse_media, risk_level), video_kyc_session (case_id, agent_id, status, recording_url, decided_at), audit_log (case_id, step, actor, input, output, timestamp).` },
+    { name: 'High-level design', minutes: 20, guide: `Vẽ: App -> API Gateway -> EKYC Orchestrator -> Parallel: OCR Service, Forensics Service, Face/Liveness Service, AML/PEP Service -> Decision Engine (rule + ML) -> Auto-decision (APPROVE/REJECT) hoặc ESCALATE -> Video KYC Queue. Video Agent gọi video, ghi âm, ra quyết định cuối. Callback -> Core Banking tạo tài khoản. Giải thích pipeline song song, decision engine kết hợp rule + ML, và video KYC là safety net.` },
+    { name: 'Deep dive', minutes: 20, guide: `Đào sâu: (1) Document Forensics: ELA (Error Level Analysis), noise consistency, metadata analysis, screen moiré pattern, print halftone detection; (2) Face Match + Liveness: passive (1 ảnh, texture analysis, depth map) vs active (challenge: nháy mắt, quay đầu); (3) Decision Engine: rule cứng (forensics fail -> REJECT, PEP match -> ESCALATE) + ML score (ensemble OCR confidence, face similarity, liveness score, device risk); (4) AML/PEP: fuzzy name matching (Levenshtein + phonetic), DOB matching, sanctions list cache Redis TTL 1h; (5) Video KYC: WebRTC, recording encrypted, agent decision audit, fallback nếu agent offline; (6) Model monitoring: drift detection (PSI), auto-retrain trigger, shadow mode.` }
+  ],
+  rubric: [
+    'Pipeline song song: OCR + Forensics + Face/Liveness + AML/PEP trong < 3s',
+    'Document Forensics: ELA, noise consistency, screen/print detection, metadata',
+    'Face Match + Liveness: passive (texture/depth) + active (challenge), threshold tuning',
+    'AML/PEP Screening: fuzzy matching, sanctions cache, risk-based escalation',
+    'Decision Engine: rule cứng + ML score ensemble, auto-decision > 85%, false accept < 0.1%',
+    'Video KYC fallback: WebRTC, queue, agent SLA, recording audit, escalation path, agent capacity planning',
+    'Model monitoring: PSI drift, shadow mode, auto-retrain, fallback rule',
+    'Tuân thủ: audit trail từng bước, PII encryption, consent, right to be forgotten',
+    'Giám sát: auto-decision rate, false accept/reject, video queue time, forensics catch rate'
+  ],
+  reference: `**Tóm tắt:** eKYC tự động hóa là bài toán **pipeline song song nhiều mô hình AI + decision engine minh bạch**. Khách chụp CCCD + selfie -> song song chạy OCR, Document Forensics (phát hiện ảnh giả), Face Match + Liveness (xác thực người thật), AML/PEP Screening (danh sách cấm) -> Decision Engine kết hợp rule cứng + ML score -> APPROVE/REJECT/ESCALATE. ESCALATE chuyển Video KYC (nhân viên gọi video, ghi âm, ra quyết định). Ba trụ cột: forensics bắt gian lận, decision engine giải thích được, video KYC safety net.
+  
+### 1. Yêu cầu và quy mô
+- 100.000 hồ sơ/ngày, peak x5.
+- Auto-decision rate > 85% (APPROVE/REJECT tự động).
+- False accept rate < 0.1% (khách giả được duyệt).
+- False reject rate < 2% (khách thật bị từ chối).
+- PEP/Sanction screening < 500ms.
+- Video KYC fallback cho 15% còn lại (~15.000 hồ sơ/ngày), queue < 2 phút.
+- Tuân thủ: audit trail 5 năm, PII encryption, consent.
+
+### 2. Pipeline song song (< 3 giây)
+Mỗi hồ sơ chạy 4 kiểm tra song song:
+~~~text
+App -> API Gateway -> EKYC Orchestrator
+                                    |---> OCR Service (trích CCCD: tên, số, DOB, địa chỉ, expiry)
+                                    |---> Forensics Service (ELA, noise, screen/print, metadata)
+                                    |---> Face/Liveness Service (similarity, passive/active liveness)
+                                    |---> AML/PEP Service (fuzzy name+DOB, sanctions cache)
+                                    v
+                            Decision Engine (rule + ML score)
+                                    |---> APPROVE (auto)
+                                    |---> REJECT (auto, có lý do)
+                                    |---> ESCALATE -> Video KYC Queue
+~~~
+Mục tiêu: p99 < 3s cho 4 kiểm tra song song, tổng < 8s.
+
+### 3. Document Forensics (phát hiện ảnh giả)
+Kỹ thuật kết hợp:
+- **ELA (Error Level Analysis)**: nén lại ảnh, so sánh error level các vùng; vùng chỉnh sửa (photoshop) có error level khác.
+- **Noise consistency**: camera thật có noise pattern nhất quán; ghép ảnh có noise không đồng nhất.
+- **Screen recapture detection**: phát hiện moiré pattern (vân màn hình), refresh rate artifacts, bezel reflection.
+- **Print detection**: halftone pattern (chấm in offset), paper texture, mất độ sắc nét tự nhiên.
+- **Metadata analysis**: EXIF thiếu, software tag (Photoshop), tạo sửa thời gian bất thường.
+- **Chip NFC verification**: nếu có NFC, đọc dữ liệu chip (đã ký số bởi cơ quan cấp) so với OCR -> mismatch là giả chắc chắn.
+
+Kết quả: forensics_score (0-1), tamper_flags[] (ELA_HIGH, SCREEN_DETECTED, PRINT_DETECTED, METADATA_SUSPICIOUS, NFC_MISMATCH). Rule cứng: NFC_MISMATCH hoặc (ELA_HIGH + SCREEN_DETECTED) -> REJECT ngay.
+
+### 4. Face Match + Liveness
+- **Face Match**: ArcFace/adaface embedding 512-d, cosine similarity. Threshold 0.85 (tuned theo FAR 0.1%).
+- **Passive Liveness** (1 ảnh selfie): texture analysis (frequency domain), depth map estimation, eye specular reflection, skin micro-texture. Score 0-1.
+- **Active Liveness** (challenge): random challenge (nháy mắt, gật đầu, cười, quay trái/phải). Kiểm tra chuyển động tự nhiên (optical flow), không phải video phát lại.
+- Kết hợp: liveness_score = max(passive, active). Rule: similarity > 0.85 AND liveness_score > 0.9 -> PASS.
+
+### 5. AML/PEP Screening (< 500ms)
+- **Data source**: danh sách UN, OFAC, EU, nội bộ (PEP Việt Nam), adverse media.
+- **Fuzzy matching**: tên (Levenshtein + Jaro-Winkler + phonetic Double Metaphone), DOB (exact +- 3 ngày), quốc tịch.
+- **Risk scoring**: exact match -> HIGH, fuzzy > 0.9 -> MEDIUM, fuzzy > 0.8 -> LOW.
+- **Cache**: Redis TTL 1h, pre-load danh sách mỗi 6h. Screening < 200ms cache hit, < 500ms cache miss.
+- Kết quả: pep_match (boolean), sanction_match, adverse_media_count, risk_level (HIGH/MEDIUM/LOW/NONE).
+
+### 6. Decision Engine (Rule + ML)
+Input: OCR fields, forensics_score/flags, face_similarity, liveness_score, aml_risk, device_risk (IP, device fingerprint, velocity).
+- **Rule cứng (hard rule - reject/escalate ngay)**:
+  - forensics: NFC_MISMATCH -> REJECT
+  - forensics: SCREEN_DETECTED + ELA_HIGH -> REJECT
+  - face: similarity < 0.7 OR liveness < 0.8 -> REJECT
+  - aml: sanction_match -> REJECT; pep_match -> ESCALATE
+- **ML Score (ensemble)**: XGBoost/LightGBM trên 50+ features (OCR confidence, forensics_score, similarity, liveness, device risk, velocity, geo anomaly). Output: risk_score 0-1.
+- **Threshold**:
+  - risk_score < 0.2 -> APPROVE
+  - 0.2 - 0.6 -> ESCALATE (Video KYC)
+  - > 0.6 -> REJECT
+- **Explainability**: SHAP values trả top 5 factors (ví dụ: "Forensics screen detection: +0.35", "Face similarity low: +0.22").
+
+### 7. Video KYC Fallback (Safety Net)
+- ESCALATE case đẩy vào Video KYC Queue (Kafka topic, priority HIGH).
+- Agent pool: ~160 agent đồng thời (15.000 hồ sơ/ngày x 4p / 16h vận hành), WebRTC, recording encrypted AES-256.
+- Agent xem hồ sơ, gọi video, hỏi xác thực (thông tin CCCD, hành động ngẫu nhiên).
+- Agent decision: APPROVE/REJECT, ghi lý do, lưu recording.
+- SLA: queue time < 2p, call duration 3-5p.
+- Fallback: agent offline -> auto-escalate lên senior, hoặc schedule callback.
+- Auto-scale agent pool theo queue length.
+
+### 8. Model Monitoring & Auto-Retrain
+- **Drift detection**: PSI (Population Stability Index) hàng tuần trên risk_score distribution. PSI > 0.2 -> alert.
+- **Shadow mode**: model mới chạy song song, log prediction so với production, so sánh approval rate, false accept/reject.
+- **Auto-retrain trigger**: false accept rate tăng > 20% so với baseline, hoặc PSI > 0.25.
+- **Fallback rule**: nếu model serving down, decision engine dùng rule-based (chỉ rule cứng).
+
+### 9. Tuân thủ & Audit
+- Audit trail từng bước: orchestrator log (step, input_hash, output_hash, latency, model_version).
+- PII encryption: ảnh CCCD/selfie encrypt AES-256 (key per customer), chỉ decrypt khi cần (Video KYC agent xem qua signed URL 15p).
+- Consent: khách đồng ý thu thập sinh trắc học, screening AML, lưu 5 năm.
+- Right to be forgotten: API xoá case -> xoá ảnh, ẩn PII, ghi audit deletion.
+
+### Giám sát
+- Auto-decision rate (target > 85%), False accept rate (target < 0.1%), False reject rate (target < 2%).
+- Video KYC queue time (p99 < 2p), agent utilization.
+- Forensics catch rate (số case REJECT bởi forensics / tổng).
+- PEP screening latency (p99 < 500ms).
+- Model PSI, score distribution drift.
+
+> Senior tip: eKYC auto-decision sống nhờ **Document Forensics** và **Decision Engine minh bạch**. Nếu chỉ dùng Face Match, kẻ gian dùng deepfake/mask qua được. Forensics bắt được 90% ảnh màn hình/giấy in. Decision engine phải **giải thích được** (SHAP) - regulator và khách hàng đều hỏi "tại sao tôi bị từ chối". Video KYC là safety net cuối cùng, không phải luồng chính; thiết kế để auto-decision càng cao càng tốt, video KYC chỉ xử lý vùng xám. **Agent capacity planning** là chìa khóa: 15k escalation/ngày x 4p = 1.000h agent/ngày, cần ~160 agent đồng thời (2 ca 8h), không phải 20.
+
+`,
+  followups: [
+    'Kẻ gian dùng Deepfake video real-time qua camera: hệ thống phát hiện thế nào (active liveness challenge, texture analysis)?',
+    'Model OCR bị drift do CCCD phiên bản mới (bố cục thay đổi): pipeline retrain và rollback ra sao?',
+    'Video KYC agent bị lừa bởi người thật bị ép buộc (coercion): phát hiện stress signal ra sao?',
+    'Danh sách PEP/Sanction cập nhật mỗi ngày: cache invalidation và consistency thế nào?',
+    'Auto-decision rate giảm từ 85% xuống 70% sau deploy model mới: quy trình rollback khẩn cấp trong 10 phút?'
+  ],
+  related: ['sd-044', 'ai-001', 'security-001', 'design-028']
 }
 ];
