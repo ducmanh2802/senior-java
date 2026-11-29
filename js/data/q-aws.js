@@ -7472,5 +7472,171 @@ Trước khi mua Savings Plans hay đổi instance, tôi đọc code. Ghi lẻ, 
     'Cache TTL ngắn với dữ liệu ngân hàng có rủi ro gì và invalidate ra sao cho an toàn?'
   ],
   tags: ['cost', 'Aurora I/O', 'N+1', 'batch', 'HikariCP', 'cache', 'async', 'Java']
+},
+{
+  id: 'aws-108',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Team 6 người (3 backend, 1 frontend, 1 QA, 1 DevOps) cần chạy Spring Boot API thanh toán 24/7 trên AWS. So sánh ECS Fargate, EKS và Lambda về chi phí và vận hành: bạn chọn cái nào và vì sao?',
+  a: `**Tóm tắt:** Team nhỏ không nên chọn EKS (quá nặng vận hành); Lambda phù hợp workload spiky/event-driven; ECS Fargate là mặc định cho API Spring Boot dài hạn. Quyết định dựa trên traffic pattern, cold start tolerance và khả năng vận hành của team.
+
+### Bối cảnh team 6 người
+- 3 backend Java, 1 frontend, 1 QA, 1 DevOps kiêm SRE. Không có chuyên gia Kubernetes.
+- Một cluster EKS: control plane 73 USD/tháng + node + add-on (ingress, cert-manager, monitoring) + thời gian vận hành 10-20h/tuần.
+- ECS Fargate: không quản lý cluster, scale theo task, tích hợp ALB/CloudWatch native.
+- Lambda: trả tiền theo request + thời gian chạy; cold start Java 1-5s nếu không SnapStart.
+
+### So sánh chi phí (ước lượng cho API 100 req/s, 2 task Fargate 1 vCPU/2GB)
+| Tiêu chí | ECS Fargate | EKS (EC2 node) | Lambda |
+|---|---|---|---|
+| Chi phí hạ tầng | ~150 USD/tháng | ~200+ USD + control plane 73 | Theo request, có thể cao hơn nếu traffic đều |
+| Vận hành | Thấp | Cao | Thấp nhưng cần thiết kế stateless |
+| Cold start | Không | Không | 1-5s (Java) |
+| Scale | Task-level, vài giây | Pod-level | Millisecond, auto |
+| Phù hợp | API ổn định 24/7 | Team lớn, microservices phức tạp | Event, batch, spiky |
+
+### Khi nào chọn gì
+- **ECS Fargate**: API Spring Boot chạy liên tục, traffic ổn định, team nhỏ. Dễ CI/CD, rollback, autoscaling theo CPU/memory.
+- **EKS**: Khi cần multi-tenant, service mesh, GitOps, team có SRE. Không nên chọn chỉ vì "cool".
+- **Lambda**: Webhook, xử lý SQS event, job định kỳ, traffic cực spiky. Spring Boot trên Lambda cần SnapStart hoặc GraalVM native; tránh framework nặng startup.
+
+### Pitfall production
+- Chạy Spring Boot trên Lambda mà không tối ưu: cold start 5s, timeout ALB 30s → 504. Cần SnapStart + reserved concurrency.
+- EKS với team nhỏ: upgrade cluster, add-on version mismatch gây downtime. Chi phí ẩn là thời gian.
+- Fargate: task size không rightsize → trả tiền cho CPU idle. Dùng Compute Savings Plans giảm 17-30%.
+
+### Ví dụ đời thực
+Team ví điện tử 6 người ban đầu chọn EKS "cho tương lai". Sau 3 tháng, 40% thời gian DevOps dành cho cluster upgrade và incident. Chuyển 3 API sang Fargate: chi phí giảm 25%, thời gian vận hành giảm 60%, deploy từ 45 phút xuống 8 phút. Giữ EKS chỉ cho service mesh cần thiết.
+
+### Trả lời mẫu khi phỏng vấn
+Với team 6 người, tôi mặc định chọn ECS Fargate cho API Spring Boot chạy 24/7 vì vận hành đơn giản, tích hợp native với ALB và CloudWatch, và chi phí dự đoán được. EKS chỉ khi team có SRE và nhu cầu orchestration phức tạp; Lambda cho workload event-driven hoặc spiky với SnapStart. Tôi luôn đo traffic pattern trước: nếu p99 nhạy cảm và traffic đều, Fargate; nếu spiky và chấp nhận cold start, Lambda. Quan trọng là rightsize task và dùng Savings Plans, không phải chọn công nghệ phức tạp nhất.
+
+> Senior tip: Đừng chọn Kubernetes vì "sẽ cần sau này". Complexity tax của EKS thường lớn hơn lợi ích cho team < 10 người; ECS Fargate + ALB + CloudWatch đủ cho 90% hệ thống.
+`,
+  follow: [
+    'Khi nào nên migrate từ Fargate sang EKS?',
+    'Lambda SnapStart hoạt động thế nào và giới hạn ra sao?',
+    'Compute Savings Plans khác Reserved Instance thế nào?'
+  ],
+  tags: ['ECS', 'Fargate', 'EKS', 'Lambda', 'cost', 'team', 'Spring Boot']
+},
+{
+  id: 'aws-109',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Thiết kế partition key cho bảng transactions trên DynamoDB để tránh hot partition khi traffic tập trung vào một merchant hoặc một khoảng thời gian.',
+  a: `**Tóm tắt:** Hot partition xảy ra khi nhiều write cùng partition key. Giải pháp: phân tán write bằng composite key + sharding suffix, tách read/write, dùng write sharding và time-bucket. Thiết kế phải cân bằng giữa write throughput và query pattern.
+
+### Cơ chế DynamoDB
+- DynamoDB chia dữ liệu thành partition theo partition key (hash). Mỗi partition có giới hạn ~3000 RCU / 1000 WCU.
+- Nếu 90% write vào cùng partition key → hot partition → throttling dù tổng capacity còn dư.
+- Adaptive capacity giúp nhưng không giải quyết triệt để.
+
+### Thiết kế cho bảng transactions
+Yêu cầu thường: query theo user_id (lịch sử), theo merchant_id + thời gian, theo transaction_id.
+
+**Lựa chọn 1: PK = user_id, SK = timestamp#tx_id**
+- Write phân tán theo user → tốt.
+- Query theo user dễ. Query theo merchant cần GSI.
+
+**Lựa chọn 2 (hot merchant): PK = merchant_id#shard, SK = timestamp**
+- Thêm suffix shard (0..N-1) để phân tán write cho merchant lớn.
+- Query phải fan-out N shard rồi merge.
+
+### Write sharding pattern
+~~~java
+// Tính shard suffix để phân tán write
+int shard = ThreadLocalRandom.current().nextInt(SHARD_COUNT);
+String pk = "MERCHANT#" + merchantId + "#" + shard;
+// Khi đọc: query tất cả shard rồi merge-sort theo timestamp
+~~~
+
+### GSI cho access pattern khác
+- GSI1: PK = status, SK = created_at (cho job xử lý pending).
+- GSI2: PK = merchant_id (không shard) cho query merchant, chấp nhận hot nếu merchant nhỏ.
+
+### Pitfall production
+- Dùng timestamp làm partition key → hot partition theo thời gian (mọi write cùng giây).
+- GSI projection ALL → write amplification, chi phí cao.
+- Quá nhiều shard → query fan-out chậm, complexity cao.
+
+### Ví dụ đời thực
+Ví điện tử có merchant "topup" nhận 60% traffic. Ban đầu PK = merchant_id → throttling 503. Thêm write sharding 10 suffix: write phân tán, p99 write giảm từ 200ms xuống 12ms. Query merchant history fan-out 10 shard, latency tăng 30ms nhưng chấp nhận.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế partition key theo access pattern chính, thường PK = user_id cho lịch sử người dùng, và dùng write sharding suffix cho entity hot như merchant lớn. Sort key chứa timestamp và id để range query. GSI phục vụ access pattern thứ cấp với projection tối thiểu. Tránh timestamp làm PK. Luôn đo hot partition bằng CloudWatch throttled requests và adaptive capacity metrics trước khi scale capacity.
+
+> Senior tip: DynamoDB không phải "SQL với throughput cao" — thiết kế theo access pattern từ đầu, thay đổi PK sau này rất đắt (phải migrate toàn bộ data).
+`,
+  follow: [
+    'Adaptive capacity của DynamoDB hoạt động thế nào?',
+    'Khi nào nên dùng GSI vs bảng riêng?',
+    'On-demand vs provisioned capacity chọn thế nào?'
+  ],
+  tags: ['DynamoDB', 'partition key', 'hot partition', 'write sharding', 'GSI']
+},
+{
+  id: 'aws-110',
+  topic: 'aws',
+  level: 'lead',
+  q: '(Lead) Hệ thống thanh toán cần chạy active-passive hai vùng: vùng chính xử lý giao dịch, vùng phụ sẵn sàng. Thiết kế RPO/RTO và chi phí.',
+  a: `**Tóm tắt:** Active-passive payment: RPO vài giây với Aurora Global Database, RTO 1-5 phút với Route53 failover + automation. Chi phí tăng ~60-80% so với single region. Quyết định RPO/RTO phải từ business, không phải kỹ thuật.
+
+### Khái niệm
+- **RPO (Recovery Point Objective)**: lượng dữ liệu tối đa chấp nhận mất (ví dụ 5 giây).
+- **RTO (Recovery Time Objective)**: thời gian tối đa để hệ thống hoạt động lại (ví dụ 5 phút).
+- Active-passive: một region active, một standby; failover khi region chính down.
+
+### Kiến trúc đề xuất
+~~~seq
+title: Active-passive payment failover
+Client -> Route53: DNS resolve api.pay.com
+Route53 -> Region A: route to primary
+Region A -> Aurora Global: write (RPO ~1s replication)
+note Region A..Region B: Aurora Global Database replicates with <1s lag
+Region A -> Region B: health check fail (Route53)
+Route53 -> Region B: failover DNS (TTL 60s)
+Region B -> Aurora Global: promote read replica to writer
+~~~
+
+### Thành phần
+- **Aurora Global Database**: replication lag thường <1s, RPO ~1s. Failover thủ công (managed planned failover) hoặc tự động (unplanned failover khi region chính sự cố).
+- **Route53**: health check + failover routing policy, TTL 60s. RTO phần DNS ~1-2 phút.
+- **Application**: stateless, deploy cả 2 region; config qua Parameter Store/Secrets Manager replicated.
+- **Data sync**: DynamoDB Global Tables nếu dùng NoSQL; S3 CRR cho file.
+
+### RPO/RTO thực tế
+| Thành phần | RPO | RTO |
+|---|---|---|
+| Aurora Global | ~1s | 1-5 phút (promote) |
+| DNS failover | 0 | 1-2 phút (TTL) |
+| Application deploy | 0 | <1 phút (đã chạy standby) |
+| Tổng | ~1s | 2-7 phút |
+
+### Chi phí
+- Aurora Global: primary + secondary cluster, storage replicated → ~1.5-2x chi phí DB.
+- Compute standby: chạy với capacity thấp (min 1 task) hoặc scale up khi failover.
+- Data transfer cross-region: ~0.02 USD/GB.
+- Tổng tăng ~60-80% so với single region.
+
+### Pitfall production
+- Failover tự động có thể gây split-brain nếu network partition; cần fencing (Aurora chỉ cho phép 1 writer).
+- DNS TTL cache ở client/proxy có thể kéo dài failover thực tế.
+- Test failover định kỳ (chaos engineering) — nhiều hệ "có DR" nhưng chưa từng test.
+
+### Ví dụ đời thực
+Hệ thống thanh toán thẻ chạy active-passive ap-southeast-1 / ap-northeast-1. RPO mục tiêu 5s, RTO 5 phút. Aurora Global replication lag đo được 0.8s. Drill failover hàng quý: RTO thực tế 3 phút 20s. Chi phí DR tăng 70% nhưng đạt yêu cầu regulator về RTO/RPO.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi bắt đầu từ business: hỏi regulator và stakeholder RPO/RTO mục tiêu. Sau đó chọn Aurora Global Database cho RPO ~1s, Route53 failover cho RTO vài phút, và standby compute capacity thấp để giảm chi phí. Luôn test failover định kỳ vì DR chưa test là DR không tồn tại. Chi phí tăng 60-80% nhưng đó là giá của compliance và business continuity.
+
+> Senior tip: RTO/RPO là quyết định business, không phải kỹ thuật. Kỹ sư thường over-engineer (RPO 0, RTO 0) với chi phí khổng lồ; hãy hỏi "mất 1 giờ dữ liệu có thiệt hại bao nhiêu tiền?" rồi chọn giải pháp tương xứng.
+`,
+  follow: [
+    'Aurora Global Database failover tự động khác planned failover thế nào?',
+    'Làm sao test failover mà không ảnh hưởng production?',
+    'DynamoDB Global Tables có RPO/RTO thế nào so với Aurora?'
+  ],
+  tags: ['multi-region', 'active-passive', 'RPO', 'RTO', 'Aurora Global', 'Route53', 'DR']
 }
-)
+);
