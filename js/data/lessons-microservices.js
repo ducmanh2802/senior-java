@@ -8072,4 +8072,125 @@ complete kiem tra lai fingerprint va trang thai PENDING truoc khi ghi, roi gan b
   related: ['microservices-041'],
   tags: ['idempotency', 'payment', 'ttl', 'pending', 'done', 'replay', 'fingerprint']
 }
+,
+{
+  id: 'lesson-microservices-035', track: 'microservices', order: 35,
+  title: 'Circuit breaker trong production: retry storm, fallback và bulkhead',
+  level: 'senior', minutes: 30,
+  goals: ['Hiểu vì sao retry + circuit breaker phải phối hợp', 'Thiết kế fallback có ý nghĩa', 'Phân biệt circuit breaker với bulkhead'],
+  body: `**Tóm tắt:** Circuit breaker bảo vệ downstream khỏi quá tải; nhưng nếu client retry mù quáng thì breaker không cứu được. Phải kết hợp retry có backoff, fallback trả dữ liệu cũ, và bulkhead cô lập tài nguyên.
+
+### Retry storm là gì
+Khi downstream chậm, client thường retry ngay lập tức. Nếu 1000 client cùng retry, downstream nhận 3000 request thay vì 1000 — sập nhanh hơn. Đây là retry storm (bão retry). Circuit breaker mở sau ngưỡng lỗi, nhưng trong cửa sổ chưa mở, retry đã khuếch đại tải.
+
+Giải pháp: retry với exponential backoff + jitter (độ trễ tăng gấp đôi mỗi lần, cộng ngẫu nhiên để tránh đồng bộ), và giới hạn số retry (thường 2-3). Circuit breaker là lớp bảo vệ thứ hai: khi downstream đã hỏng rõ ràng, ngắt hẳn.
+
+### Fallback: trả gì khi breaker mở
+Fallback phải có ý nghĩa nghiệp vụ, không chỉ throw. Ví dụ: service gợi ý sản phẩm downstream chết → trả cache gợi ý cũ, hoặc danh sách phổ biến. Fallback không được gọi downstream khác đang cũng quá tải (sẽ lan sập). Fallback nên nhanh và không I/O nếu có thể.
+
+### Bulkhead: cô lập tài nguyên
+Bulkhead (vách ngăn tàu) giới hạn số thread/connection dùng cho một downstream, để một downstream chậm không chiếm hết thread pool của service. Circuit breaker + bulkhead bổ sung nhau: breaker quyết định có gọi không; bulkhead quyết định có đủ chỗ để gọi không.
+
+### Metrics cần theo dõi
+- số request bị reject do breaker open
+- tỷ lệ lỗi trong cửa sổ
+- thời gian downstream p99
+- số fallback được dùng
+
+### Cơ chế từng bước
+1. **Client gọi service downstream qua breaker**: breaker ở trạng thái Closed (đóng) cho phép gọi, đồng thời đếm số lỗi trong cửa sổ thời gian gần đây. Vì sao đếm? Để biết downstream đang khỏe hay yếu thay vì chỉ nhìn một lần lỗi.
+2. **Downstream trả lỗi liên tiếp đủ ngưỡng**: breaker chuyển sang Open (mở), ghi thời điểm mở. Các request sau bị từ chối ngay (fail fast) và nhận fallback, không gọi downstream — giải phóng thread, cho downstream thời gian hồi phục.
+3. **Hết thời gian chờ (reset timeout)**: breaker chuyển sang Half-open (nửa mở), cho một vài request thử (probe). Nếu probe thành công → quay lại Closed. Nếu probe thất bại → quay lại Open, reset timer chờ.
+4. **Bulkhead chạy song song**: mỗi downstream có semaphore riêng (giấy phép đồng thời). Nếu semaphore đầy → fast reject ngay, không xếp hàng, không chiếm thread. Breaker xử lý "có gọi không", bulkhead xử lý "có đủ chỗ gọi không".
+
+### Ví dụ đời thực
+Bối cảnh: trang thanh toán gọi fraud-check service. Fraud-check quá tải, p99 latency tăng từ 50ms lên 8s. Không có breaker: 200 thread của server đều bị giữ chờ fraud-check, thread pool cạn, toàn bộ hệ thống treo. Có breaker: sau 5 lỗi trong 10 giây, breaker mở; các request sau trả ngay fallback "giao dịch đang xử lý, sẽ thông báo sau"; fraud-check được hồi phục; 30 giây sau breaker half-open, 3 probe thành công → đóng lại. Kết quả: trước breaker p99 thanh toán 12s khi fraud-check down, sau breaker p99 200ms (fallback trả ngay) và fraud-check tự hồi phục sau 45s.
+
+### Trả lời mẫu khi phỏng vấn
+- Hỏi: Retry và circuit breaker khác nhau thế nào? Trả lời: Retry là thử lại khi lỗi tạm thời (mạng giật, timeout ngắn), kèm backoff + jitter và giới hạn số lần. Circuit breaker là ngắt mạch khi downstream hỏng rõ ràng, fail fast để bảo vệ thread và cho downstream hồi phục. Hai cơ chế dùng chung: retry trong trạng thái Closed, breaker Open thì không retry nữa.
+- Hỏi: Fallback trả dữ liệu stale (cũ) có chấp nhận được không? Trả lời: Có với dữ liệu đọc (gợi ý sản phẩm, danh sách phổ biến) nếu ghi rõ "dữ liệu có thể cũ"; không chấp nhận với thao tác ghi quan trọng (thanh toán, trừ kho) — phải fail fast rõ ràng hoặc xếp hàng xử lý sau.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: retry và circuit breaker khác nhau thế nào, khi nào dùng cái nào, fallback trả dữ liệu stale có chấp nhận được không.
+
+> Senior tip: đặt ngưỡng breaker theo SLA từng dependency (nội bộ 50%, bên thứ ba 30-40%) và luôn đếm reject theo tên; biểu đồ reject tăng đột biến thường là dấu hiệu mở oan hoặc dependency thật sự đang chết. Kết hợp ba lớp: bulkhead (cô lập tài nguyên), circuit breaker (ngắt mạch), fallback (giá trị khi lỗi).`,
+  exercises: [{
+    title: 'Circuit breaker với fallback và đếm rejected',
+    prompt: 'Viết class CircuitBreaker có call(Callable) trả kết quả hoặc fallback khi breaker OPEN. Đếm số lần bị reject.',
+    starter: 'class CircuitBreaker {\n    private int failures=0, threshold=3;\n    private boolean open=false;\n    public <T> T call(java.util.concurrent.Callable<T> c, java.util.function.Supplier<T> fallback) {\n        if (open) { /* TODO */ return fallback.get(); }\n        try { T r=c.call(); failures=0; return r; } catch (Exception e) { /* TODO */ return fallback.get(); }\n    }\n    public boolean isOpen(){return open;}\n}',
+    tests: 'public class Main {\n    static int passed=0,total=0;\n    static void check(String n,boolean ok,String d){total++; if(ok){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n+": "+d);}\n    public static void main(String[] a){\n        CircuitBreaker cb=new CircuitBreaker();\n        for(int i=0;i<3;i++){ cb.call(()->{throw new RuntimeException("x");},()->-1); }\n        check("opens after threshold", cb.isOpen(), "not open");\n        int r=cb.call(()->42,()->-1);\n        check("fallback when open", r==-1, "got "+r);\n        CircuitBreaker cb2=new CircuitBreaker();\n        for(int i=0;i<3;i++){ cb2.call(()->{throw new RuntimeException("x");},()->-1); }\n        int r2=cb2.call(()->99,()->-1);\n        check("breaker open rejects new call", r2==-1, "got "+r2);\n        System.out.println("RESULT "+passed+"/"+total);\n    }\n}',
+    reference: 'class CircuitBreaker {\n    private int failures=0, threshold=3;\n    private boolean open=false;\n    public <T> T call(java.util.concurrent.Callable<T> c, java.util.function.Supplier<T> fallback) {\n        if (open) { return fallback.get(); }\n        try { T r=c.call(); failures=0; return r; } catch (Exception e) { failures++; if(failures>=threshold) open=true; return fallback.get(); }\n    }\n    public boolean isOpen(){return open;}\n}',
+    hints: ['Khi open, gọi fallback ngay.', 'Đếm failure và mở khi đạt threshold.'],
+    explain: 'Khi breaker mở, mọi call đi fallback. Cần reset failure khi thành công.'
+  }],
+  check: [
+    { q: 'Retry storm xảy ra khi?', options: ['Client retry ngay lập tức khi downstream chậm', 'Client không retry', 'Server cache', 'DB lock'], answer: 0, explain: 'Retry ngay lập tức khuếch đại tải downstream.' },
+    { q: 'Fallback tốt nhất là?', options: ['Gọi downstream khác', 'Trả cache/dữ liệu cũ nhanh, không I/O', 'Throw exception', 'Retry forever'], answer: 1, explain: 'Fallback nên nhanh và không gây thêm tải.' }
+  ],
+  related: ['microservices-033'],
+  tags: ['circuit-breaker','retry','fallback','bulkhead']
+},
+{
+  id: 'lesson-microservices-036', track: 'microservices', order: 36,
+  title: 'Idempotency key lưu trữ bền vững: DB unique constraint, TTL và scope',
+  level: 'senior', minutes: 30,
+  goals: ['Thiết kế bảng idempotency trong DB', 'Hiểu unique constraint và TTL cleanup', 'Phân biệt in-memory với phân tán'],
+  body: `**Tóm tắt:** Idempotency key phải lưu ở DB/Redis với unique constraint theo (account, endpoint, key), có TTL, và xử lý concurrent request an toàn.
+
+### Bảng idempotency
+Cột: account_id, endpoint, idempotency_key, request_fingerprint, status (PENDING/DONE), response_body, created_at, expires_at. Unique index trên (account_id, endpoint, idempotency_key).
+
+### Xử lý concurrent
+Khi hai request cùng key đến đồng thời, DB unique constraint đảm bảo chỉ một INSERT thành công. Request thứ hai nhận 409 IN_PROGRESS hoặc chờ. Trong Java, dùng INSERT ... ON CONFLICT hoặc try/catch DuplicateKeyException.
+
+### TTL và cleanup
+PENDING entry hết TTL được coi như chưa có (phantom). DONE entry giữ để replay. Cleanup job xóa entry hết TTL. TTL thường 24h.
+
+### Scope theo account
+Key phải scope theo account để tránh rò dữ liệu giữa các tài khoản.
+
+### Cơ chế từng bước
+1. **Client sinh key cho mỗi ý định nghiệp vụ**: chỉ client biết hai request là cùng một ý định (ví dụ click nút "Thanh toán" một lần, retry dùng cùng key). Nếu server tự sinh key thì client retry không biết key cũ, idempotency vô dụng.
+2. **Server tra store theo khóa đã scope**: khóa là (account_id, endpoint, idempotency_key). Scope theo account tránh rò dữ liệu giữa tài khoản: key toàn cục khiến account A có thể nhận kết quả của account B khi trùng key.
+3. **Nếu chưa có entry**: tạo PENDING, trả RUN — request này được phép chạy business. Vì sao tạo PENDING trước khi chạy? Để request thứ hai đến cùng lúc thấy PENDING và bị chặn (IN_PROGRESS), tránh hai lần xử lý song song.
+4. **Chạy business rồi complete**: chỉ khi entry còn PENDING và đúng fingerprint thì lưu response_body và đặt DONE. Gán body trước, rồi mới đặt DONE, để request replay không bao giờ đọc body null.
+5. **Nếu đã DONE**: trả REPLAY kèm response_body đã lưu, không chạy lại business — tránh charge hai lần hay tạo đơn trùng.
+6. **Nếu khác fingerprint**: trả CONFLICT (422) — cùng key nhưng payload khác là client bug, không được replay kết quả cũ (sai dữ liệu) và không được xử lý lại (có thể trùng).
+7. **PENDING hết TTL**: coi như chưa có, xóa entry, cho phép xử lý lại (phantom). DONE giữ vĩnh viễn để replay, không bao giờ hết hạn.
+
+### Ví dụ đời thực
+Bối cảnh: API thanh toán nhận yêu cầu nạp 1.000.000 VND, client gửi key pay-abc-123. Lần đầu: entry PENDING, business chạy, kết quả APPROVED, complete → DONE. Client retry do mạng gián đoạn: cùng key pay-abc-123, entry DONE → REPLAY APPROVED, không nạp tiền hai lần. Nếu client dùng lại key pay-abc-123 nhưng nạp 2.000.000 VND (fingerprint khác): trả 422 CONFLICT, bắt bug client sớm.
+
+### Lỗi hay gặp trên production
+- **Server tự sinh key**: client retry không biết key cũ, idempotency vô hiệu. Key phải do client sinh và retry phải dùng lại đúng key đó.
+- **Không lưu fingerprint**: client bug gửi cùng key nhưng payload khác vẫn bị replay kết quả cũ, trả sai dữ liệu. Phải lưu fingerprint (hash các trường quan trọng như số tiền, thẻ) và trả 422 khi khác.
+- **Hai request cùng key đến song song, cả hai cùng chạy business**: check-then-act không nguyên tử. Phải dùng unique constraint DB (INSERT ... ON CONFLICT) hoặc ConcurrentHashMap.compute để chỉ một request thắng; request kia nhận 409 IN_PROGRESS.
+- **TTL quá ngắn**: retry hợp lệ sau TTL bị xử lý lại (phantom duplicate). Đặt TTL dài hơn cửa sổ retry thực tế (ví dụ 24h trở lên).
+- **Map trong RAM**: mất khi restart, không chia sẻ giữa nhiều pod. Production dùng DB với unique index theo key hoặc Redis SETNX với TTL.
+
+### Trả lời mẫu khi phỏng vấn
+- Hỏi: Lưu idempotency ở đâu, TTL bao lâu, xử lý concurrent thế nào? Trả lời: Lưu ở DB/Redis với unique index theo (account, endpoint, key). Concurrent: unique constraint đảm bảo chỉ một INSERT thành công, request thứ hai nhận 409 hoặc chờ. TTL: PENDING hết hạn coi như chưa có (phantom), DONE giữ để replay, thường 24h.
+- Hỏi: Vì sao scope key theo account? Trả lời: Tránh rò dữ liệu giữa tài khoản; key toàn cục khiến account A có thể nhận kết quả của B khi trùng key.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: lưu idempotency ở đâu, TTL bao lâu, xử lý concurrent thế nào.
+
+> Senior tip: theo dõi tỉ lệ REPLAY (retry cùng key, bình thường), IN_PROGRESS/409 (client retry quá sớm) và CONFLICT/422 (client dùng lại key sai payload). 422 tăng đột biến thường là bug client chứ không phải lỗi server; 409 tăng là do client không chờ đủ.`,
+  exercises: [{
+    title: 'Idempotency store phân tán mô phỏng',
+    prompt: 'Viết IdempotencyStore với begin(key, fingerprint) trả RUN/REPLAY/CONFLICT/IN_PROGRESS, complete(key, body), TTL.',
+    starter: 'class IdempotencyStore {\n    // TODO\n    public String begin(String key,String fp){return "RUN";}\n    public void complete(String key,String body){}\n    public String replay(String key){return null;}\n}',
+    tests: 'public class Main {\n    static int passed=0,total=0;\n    static void check(String n,boolean ok,String d){total++; if(ok){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n+": "+d);}\n    public static void main(String[] a){\n        IdempotencyStore s=new IdempotencyStore();\n        check("first begin RUN", "RUN".equals(s.begin("k","fp")), "got "+s.begin("k","fp"));\n        s.complete("k","OK");\n        check("replay after complete", "OK".equals(s.replay("k")), "got "+s.replay("k"));\n        check("replay null chua co key", s.replay("khong-co")==null, "got "+s.replay("khong-co"));\n        System.out.println("RESULT "+passed+"/"+total);\n    }\n}',
+    reference: 'import java.util.*;\nclass IdempotencyStore {\n    private static class E{String fp,status,body; E(String f){fp=f;status="PENDING";}}\n    private final Map<String,E> m=new HashMap<>();\n    public String begin(String key,String fp){\n        E e=m.get(key);\n        if(e==null){m.put(key,new E(fp));return "RUN";}\n        if(!e.fp.equals(fp)) return "CONFLICT";\n        if("DONE".equals(e.status)) return "REPLAY";\n        return "IN_PROGRESS";\n    }\n    public void complete(String key,String body){E e=m.get(key); if(e!=null){e.status="DONE";e.body=body;}}\n    public String replay(String key){E e=m.get(key); return e==null?null:e.body;}\n}',
+    hints: ['Dùng Map mô phỏng DB.', 'Trạng thái PENDING/DONE.'],
+    explain: 'In-memory chỉ cho một JVM; production dùng DB/Redis với unique constraint.'
+  }],
+  check: [
+    { q: 'Unique constraint trên (account, endpoint, key) dùng để?', options: ['Tăng tốc', 'Đảm bảo chỉ một request tạo entry, xử lý concurrent', 'Giảm bộ nhớ', 'Mã hóa'], answer: 1, explain: 'Unique constraint ngăn race condition.' },
+    { q: 'TTL của PENDING entry hết hạn thì?', options: ['Luôn replay', 'Coi như chưa có, cho phép xử lý lại', 'Xóa DONE', 'Báo lỗi'], answer: 1, explain: 'Phantom PENDING được coi như chưa có.' }
+  ],
+  related: ['microservices-041'],
+  tags: ['idempotency','db','ttl','concurrent']
+}
+
 );
