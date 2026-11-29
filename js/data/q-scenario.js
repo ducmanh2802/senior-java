@@ -12380,95 +12380,181 @@ Cổng thanh toán nhận webhook từ đối tác, mỗi giao dịch có order_
   topic: 'scenario',
   level: 'lead',
   q: 'Bảng production bị ai đó xoá nhầm lúc 15:00 (DROP TABLE / DELETE không WHERE). Bạn xử lý khôi phục thế nào trong 30 phút đầu và giao tiếp ra sao?',
-  a: `**Tóm tắt:** Dừng mọi write, đánh giá blast radius, khôi phục từ backup + WAL/PITR tới thời điểm ngay trước sự cố, xác minh dữ liệu, rồi mới mở traffic; đồng thời thông báo stakeholder theo timeline rõ ràng.
+  a: `**Tóm tắt:** 30 phút đầu là để **chặn thiệt hại và chụp hiện trạng**, chưa phải để khôi phục xong. Tạm dừng đường ghi, xác định đúng bảng và mốc thời gian, rồi PITR (base backup + replay WAL) **dựng một instance phụ** ở thời điểm ngay trước 15:00 và chỉ copy ngược đúng bảng bị mất sang production — nhờ vậy **không đè mất dữ liệu mới** đã ghi sau khi phát hiện. Song song, giao tiếp theo nhịp cố định (15 phút một lần) với ETA trung thực.
 
-### 0–5 phút: containment
-- Tạm dừng deploy và write path (maintenance mode / circuit breaker) để không ghi thêm.
-- Xác định chính xác: bảng nào, DB nào, thời điểm, ai thực hiện (audit log, pg_stat_statements).
-- Không vội restore đè lên production; snapshot hiện trạng (disk/volume) để forensic.
+### 0–5 phút: containment (chặn thiệt hại)
+- Tạm dừng deploy và **đường ghi** (maintenance mode cho riêng API ghi, hoặc bật circuit breaker) để không thêm giao dịch rơi vào bảng vừa mất / vào DB đang điều tra.
+- Xác định chính xác: **bảng nào, schema nào, DB nào, lúc mấy giờ, ai chạy** — dùng audit log, {{pg_stat_statements}}, log câu lệnh. Mốc "15:00" lấy từ log ứng dụng hay log DB, có lệch múi giờ không?
+- **Chụp hiện trạng trước khi làm bất cứ điều gì**: snapshot volume hoặc {{pg_dump}} phần còn lại, để điều tra nguyên nhân và để có đường lùi nếu restore sai.
+- Phân loại sự cố: {{DROP TABLE}} (mất cả cấu trúc) hay {{DELETE}} thiếu {{WHERE}} (còn cấu trúc, mất dữ liệu) — hai loại khôi phục khác nhau.
 
-### Khôi phục
-- PostgreSQL: restore base backup + replay WAL tới trước thời điểm xoá (PITR, recovery_target_time).
-- Nếu chỉ một bảng: pg_restore --table từ dump gần nhất, rồi apply WAL incremental.
-- Sau restore: chạy checksum/row count, so sánh với audit/replica, smoke test API.
+### Vì sao KHÔNG restore đè thẳng lên production
+Nếu bạn restore base backup + WAL tới 15:00 rồi **đè lên chính production đang chạy**, bạn sẽ **mất toàn bộ giao dịch ghi vào các bảng khác trong khoảng 15:00 → lúc khôi phục xong** (có thể 30–60 phút dữ liệu mới). Với hệ thống tiền, đó là thảm hoạ thứ hai. Nguyên tắc: **restore sang một instance phụ, lấy đúng bảng cần, rồi merge ngược** vào production.
 
-### Giao tiếp
-- Thông báo internal ngay: ảnh hưởng, ETA, người phụ trách.
-- Với khách hàng/partner: trạng thái, thời gian dự kiến, kênh cập nhật; không hứa sai ETA.
+### Cơ chế PITR của PostgreSQL (vì sao tới được sát 15:00)
+- **Base backup** ({{pg_basebackup}}) là ảnh chụp toàn bộ DB tại một mốc T0 (ví dụ 12:00).
+- **WAL** (Write-Ahead Log) là log ghi lại từng thay đổi; bật {{archive_mode}} và {{archive_command}} để đẩy WAL sang nơi an toàn (ví dụ S3).
+- PITR = phục hồi base backup rồi **replay WAL** từ T0 tới mốc mong muốn: {{recovery_target_time = '2026-11-29 14:59:00'}} và {{recovery_target_action = 'pause'}} để dừng ngay trước lệnh xoá.
+- Vì sao replay được: WAL ghi **mọi thay đổi vật lý** theo thứ tự, DB chỉ cần áp lại đến mốc đã chọn.
 
-### Pitfall
-- Restore sai thời điểm (quá sớm/quá muộn) → mất dữ liệu mới.
-- Không có runbook → panic và thao tác sai.
+### Khôi phục một bảng sang instance phụ rồi merge ngược
+~~~seq
+title: Khôi phục bảng bị xoá mà không mất dữ liệu mới
+actors: Admin | DB chính | Instance phụ
+Admin -> DB chính: pg_basebackup + archive WAL (đã có sẵn)
+Admin -> Instance phụ: restore base backup, replay WAL tới 14:59
+Instance phụ --> Admin: bảng orders ở trạng thái 14:59
+Admin -> DB chính: pg_dump --table=orders từ instance phụ
+Admin -> DB chính: nạp vào bảng tạm, đối chiếu row count
+Admin -> DB chính: merge phần còn thiếu, mở lại đường ghi
+~~~
+- Nếu chỉ mất **một bảng**: {{pg_dump --table=orders --data-only}} từ instance phụ, nạp vào **bảng tạm** trên production, đối chiếu rồi merge phần còn thiếu (production vẫn chạy, chỉ thiếu dữ liệu bảng đó).
+- Nếu mất **cả schema/DB**: dựng instance phụ hoàn chỉnh, verify xong mới trỏ connection string sang đó.
 
-> Senior tip: chuẩn bị runbook PITR và diễn tập quarterly; immutable backup + WAL archiving là bảo hiểm rẻ nhất.`,
+### Xác minh (đừng mở traffic khi chưa verify)
+- Đếm dòng, checksum theo ngày, so với **read replica** hoặc đối tác.
+- Smoke test các API đọc/ghi liên quan; kiểm tra foreign key không gãy.
+- Đối chiếu **audit log / sổ phụ** để biết chính xác mất bao nhiêu dòng, khoảng thời gian nào.
+
+### Giao tiếp (nhịp cố định, ETA trung thực)
+- Nội bộ (kỹ thuật + quản lý): cập nhật mỗi 15 phút — đang làm gì, ảnh hưởng, ETA, rủi ro.
+- Đối tác/khách hàng: một kênh duy nhất, nói rõ "đang khôi phục, dự kiến X phút", **không hứa ETA bạn không chắc**.
+- Sau sự cố: post-mortem không đổ lỗi, liệt kê runbook còn thiếu và cách bổ sung.
+
+### Trade-off & pitfall
+- Restore **quá muộn** so với mốc xoá thì mất thêm dữ liệu; **quá sớm** thì thiếu giao dịch — phải chốt mốc từ log.
+- {{recovery_target_action = 'pause'}} rồi quên {{promote}} thì instance phụ không nhận ghi.
+- Không có WAL archiving thì chỉ khôi phục tới base backup, mất nhiều giờ.
+- Bảng có FK trỏ tới thì merge ngược phải theo thứ tự cha trước con.
+
+### Ví dụ đời thực
+15:02, một kỹ sư chạy {{DELETE FROM orders}} (thiếu {{WHERE}}) trên bảng 40 triệu dòng; 15:07 phát hiện và tạm dừng API ghi. Có base backup 12:00 và WAL archive trên S3. Dựng instance phụ, replay WAL tới {{14:59:30}} (10 phút), {{pg_dump --table=orders}} (2,1GB) nạp vào bảng tạm trên production (4 phút), đối chiếu: 38,4 triệu dòng khớp; 3.100 dòng bị thiếu do race được merge. Tổng 23 phút, mở lại ghi lúc 15:31, mất mát ròng 0 dòng sau đối chiếu. Giao tiếp: 3 cập nhật nội bộ, 1 thông báo đối tác lúc 15:35 kèm số dòng đã khôi phục.
+
+### Trả lời mẫu khi phỏng vấn
+"Ba mươi phút đầu tôi ưu tiên chặn thiệt hại và chụp hiện trạng, chưa vội khôi phục. Tôi tạm dừng đường ghi, xác định đúng bảng, thời điểm và ai chạy lệnh qua audit log, rồi snapshot volume để có đường lùi và để điều tra. Vì hệ thống vẫn ghi dữ liệu mới, tôi không restore đè lên production, vì làm vậy sẽ mất luôn các giao dịch sau sự cố. Thay vào đó tôi dùng PITR: phục hồi base backup cộng replay WAL tới mốc ngay trước lệnh xoá, dựng ở một instance phụ, rồi chỉ copy ngược đúng bảng bị mất sang production qua bảng tạm và merge phần còn thiếu. Sau đó tôi verify bằng row count, checksum và đối chiếu với replica hoặc đối tác, smoke test rồi mới mở lại ghi. Song song tôi giao tiếp theo nhịp mười lăm phút, nói rõ ảnh hưởng và ETA trung thực, không hứa mốc tôi chưa chắc. Cuối cùng là post-mortem để bổ sung runbook và phân quyền."
+
+> Senior tip: runbook PITR phải được diễn tập hằng quý, vì lúc sự cố không ai kịp đọc tài liệu lần đầu. "Restore sang instance phụ rồi merge ngược" là khác biệt giữa mất 0 dòng và mất thêm 45 phút dữ liệu mới; immutable backup cộng WAL archive là bảo hiểm rẻ nhất.`,
   follow: [
-    'Nếu không có WAL archiving thì khôi phục tối đa tới đâu?',
-    'Làm sao xác minh không mất dữ liệu sau restore?',
-    'Ai có quyền DROP TABLE và làm sao ngăn chặn?'
+    'Nếu không có WAL archiving (chỉ có base backup hằng ngày) thì RPO thực tế là bao nhiêu và bạn giảm thiệt hại thế nào?',
+    'Làm sao ngăn một câu DELETE thiếu WHERE ngay từ đầu (phân quyền, safeguard, hai người duyệt)?',
+    'Khi nào bạn chọn restore cả DB thay vì chỉ một bảng?'
   ],
-  tags: ['incident', 'pitr', 'backup', 'postgresql', 'recovery']
+  tags: ['incident', 'pitr', 'backup', 'postgresql', 'recovery', 'runbook']
 },
 {
   id: 'scenario-198',
   topic: 'scenario',
   level: 'senior',
   q: 'Sau deploy, CPU service tăng từ 30% lên 90% và p99 tăng. Bạn điều tra thế nào bằng JFR/async-profiler?',
-  a: `**Tóm tắt:** Thu thập JFR recording và async-profiler flame graph trong lúc sự cố, so sánh với baseline, xác định hotspot (code mới, GC, lock), rồi rollback hoặc hotfix có số liệu.
+  a: `**Tóm tắt:** CPU tăng mà traffic không đổi thì thủ phạm thường là **code mới**, và không phải lúc nào cũng nằm ở đường request. Thread dump + async-profiler (chế độ wall-clock) thường lộ ra một **luồng nền mới thêm trong deploy** (ví dụ {{@Scheduled}} chạy mỗi 5 giây, hoặc cache warm-up quét cả bảng) đang chiếm CPU. Xác nhận bằng cách lọc theo tên thread, rồi sửa tần suất/phạm vi hoặc gỡ; chưa fix nhanh thì rollback.
 
-### Thu thập
-- JFR: jcmd <pid> JFR.start duration=60s filename=cpu.jfr; sau đó jfr print hoặc JDK Mission Control.
-- async-profiler: ./profiler.sh -d 60 -f flame.svg <pid> (CPU mode).
-- GC log: -Xlog:gc*; thread dump: jcmd <pid> Thread.print.
+### Bước 1: xác nhận CPU nằm ở thread nào (thread dump trước)
+- {{jcmd <pid> Thread.print}} (hoặc {{jstack}}): xem **tên thread** đang {{RUNNABLE}} nhiều. Thread request của Tomcat tên {{http-nio-...}}; nếu các thread này idle mà CPU vẫn cao thì thủ phạm là thread nền ({{scheduling-1}}, {{pool-...}}).
+- {{top -H -p <pid>}} trên Linux: xem **TID** nào ăn CPU, đối chiếu với thread dump (nid trong dump là TID dạng hex).
 
-### Phân tích
-- Flame graph: frame rộng nhất là hotspot; chú ý code mới trong deploy.
-- JFR: event {{jdk.ExecutionSample}} (CPU profiling), {{jdk.GCPhasePause}}, {{jdk.JavaMonitorEnter}} (lock contention).
-- So sánh với baseline recording trước deploy.
+### Bước 2: async-profiler chế độ wall-clock (vì sao không chỉ CPU mode)
+- CPU mode chỉ bắt thread **đang chạy trên CPU**; nếu luồng nền bị I/O wait hoặc spin, CPU mode bỏ sót. Wall-clock mode ({{./profiler.sh -d 60 -e wall -f flame.svg <pid>}}) cho thấy cả thời gian chờ.
+- Flame graph: tìm frame rộng nhất **thuộc thread nền**, không phải request.
 
-### Quyết định
-- Nếu hotspot rõ ràng và fix nhanh → hotfix.
-- Nếu chưa rõ hoặc rủi ro → rollback, rồi phân tích offline.
+### Bước 3: JFR để xem chi tiết
+- {{jcmd <pid> JFR.start duration=60s filename=bg.jfr settings=profile}}
+- Mở bằng JDK Mission Control: xem {{jdk.ThreadCPUTime}}, {{jdk.ExecutionSample}}, và **thread name** trong event để biết luồng nào đang chạy.
+- So sánh với recording baseline trước deploy nếu có.
 
-### Pitfall
-- Profiling chỉ khi đang chạy → overhead; dùng continuous profiling sampling thấp.
-- Không lưu baseline → khó so sánh.
+### Bước 4: sửa
+- Nếu là {{@Scheduled}} chạy quá dày hoặc quét toàn bảng: giảm tần suất, thêm {{WHERE}} kèm index, chia nhỏ, hoặc chỉ cho chạy 1 instance ({{ShedLock}}).
+- Nếu là cache warm-up: giới hạn số key, chuyển sang lazy load, hoặc chạy trước khi nhận traffic (readiness).
+- Chưa fix nhanh: **rollback** là an toàn nhất, rồi debug offline trên bản cũ.
 
-> Senior tip: bật continuous profiling (async-profiler/JFR) ở production với sampling thấp; có baseline thì incident điều tra nhanh gấp nhiều lần.`,
+### Trade-off & pitfall
+- async-profiler overhead thấp nhưng wall-clock mode cần quyền; trên container phải mount đúng.
+- Nhầm thread: request thread cũng vào {{RUNNABLE}} do code mới — phân biệt bằng stack frame (có {{DispatcherServlet}} không).
+- Không có baseline thì so sánh bằng cách tắt nghi phạm (feature flag) rồi đo lại.
+
+### Ví dụ đời thực
+Sau deploy 10:00, CPU 6 pod từ 30% lên 88%, p99 từ 200 lên 650ms, traffic không đổi. {{top -H}} cho thấy một thread {{pool-4-thread-1}} ăn 70% CPU mỗi pod. Thread dump: thread này đang trong {{refreshCatalog()}} — một {{@Scheduled(fixedDelay = 5000)}} mới thêm để "làm nóng cache", mỗi lần {{SELECT * FROM products}} (2 triệu dòng) rồi nạp vào {{ConcurrentHashMap}}. async-profiler wall flame graph xác nhận 95% thời gian ở {{refreshCatalog}} rồi {{JdbcTemplate.query}}. Sửa: (1) bỏ warm-up toàn bộ, chuyển sang lazy load theo key; (2) phần còn cần thì chạy một lần lúc khởi động (readiness) kèm ShedLock; (3) thêm index cho truy vấn còn lại. Sau fix CPU về 32%, p99 210ms. Nếu không fix trong 10 phút đã rollback.
+
+### Trả lời mẫu khi phỏng vấn
+"CPU tăng sau deploy mà traffic không đổi thì thủ phạm thường là code mới chứ không phải tải. Đầu tiên tôi lấy thread dump và top -H để xem thread nào ăn CPU: nếu các thread http-nio đang rảnh mà một thread nền như scheduling hay pool lại chạy full, vấn đề nằm ở luồng nền. Tôi dùng async-profiler chế độ wall-clock để bắt cả thời gian chờ chứ không chỉ CPU, đọc flame graph tìm frame rộng nhất thuộc thread đó, rồi xác nhận bằng JFR với event có thread name. Trong một ca tôi tìm thấy một @Scheduled mới chạy mỗi 5 giây, quét hai triệu dòng nạp cache, chiếm 70% CPU mỗi pod. Tôi sửa bằng lazy load và giới hạn phạm vi, hoặc rollback nếu chưa fix nhanh. Tôi luôn bật baseline recording để so sánh, và thêm readiness để warm-up không chạy khi chưa sẵn sàng."
+
+> Senior tip: khi CPU tăng sau deploy, đừng mặc định là đường request — một {{@Scheduled}} hay warm-up sai tần suất có thể đốt CPU mà APM request vẫn "xanh". Luôn chụp baseline JFR trước mỗi release lớn; có baseline, incident điều tra nhanh gấp nhiều lần.`,
   follow: [
-    'async-profiler CPU mode và wall-clock mode khác nhau thế nào?',
-    'Làm sao phân biệt CPU-bound và I/O-bound bằng profiler?',
-    'Khi nào nên rollback thay vì debug tiếp?'
+    'async-profiler CPU mode và wall-clock mode khác nhau thế nào, khi nào dùng cái nào?',
+    'Làm sao chắc chắn một thread nền chỉ chạy 1 instance trong cụm nhiều pod?',
+    'Khi nào nên rollback thay vì debug tiếp trên production?'
   ],
-  tags: ['performance', 'jfr', 'async-profiler', 'cpu', 'profiling']
+  tags: ['performance', 'jfr', 'async-profiler', 'cpu', 'profiling', 'scheduled']
 },
 {
   id: 'scenario-199',
   topic: 'scenario',
   level: 'senior',
   q: 'Đối tác báo họ nhận webhook trùng 3 lần. Tìm nguyên nhân và sửa thế nào (góc độ khác scenario-050)?',
-  a: `**Tóm tắt:** Trùng webhook thường do timeout phía đối tác + retry, hoặc xử lý đồng bộ chậm; sửa bằng trả 200 nhanh, queue async, dedup theo business key, và state machine idempotent.
+  a: `**Tóm tắt:** Trùng 3 lần thường là **tổ hợp ba lỗi**: đối tác retry vì endpoint xử lý đồng bộ chậm hơn timeout của họ; dedup của bạn **không nguyên tử** (kiểm tra rồi mới chèn, hai retry cùng lúc đều thấy "chưa có" nên cùng xử lý); và bạn **trả 200 trước khi bản ghi dedup commit** (dual-write: ack xong crash thì đối tác retry và xử lý lại). Sửa: dùng **ràng buộc unique + INSERT ... ON CONFLICT** làm cổng dedup nguyên tử, ghi dedup và enqueue trong **cùng một transaction** (inbound outbox), chỉ trả 200 sau commit.
 
 ### Điều tra
-- Correlation ID + access log: xem 3 request cùng payload/timestamp.
-- Đo thời gian xử lý endpoint: nếu > timeout của đối tác → retry.
-- Kiểm tra dedup key: event_id có ổn định không.
+- Log correlation + access log: 3 request cùng payload, cách nhau vài giây, là dấu hiệu retry do timeout.
+- Đo thời gian xử lý endpoint so với **timeout của đối tác** (thường 5–10s); xử lý lâu hơn thì đối tác retry.
+- Đọc code dedup: có phải kiểu exists-rồi-insert-rồi-process (check-then-act) không, đây là race.
+- Kiểm tra thứ tự: {{return 200}} đặt trước hay sau khi {{commit}} bản ghi dedup?
 
-### Sửa
-- Endpoint ghi queue rồi trả 200 ngay (< timeout).
-- Bảng webhook_seen unique theo (order_id, event_type), insert ON CONFLICT DO NOTHING.
-- Cập nhật đơn bằng WHERE status='PENDING' (state machine).
-- Dọn dedup sau cửa sổ hợp lý (48h).
+### Cơ chế lỗi (vì sao race và dual-write cùng xảy ra)
+~~~seq
+title: Hai retry cùng lúc lọt qua dedup
+actors: Partner | API | DB
+Partner -> API: webhook lần 1
+API -> DB: SELECT xem đã có chưa (chưa)
+Partner -> API: webhook lần 2 do timeout
+API -> DB: SELECT xem đã có chưa (chưa, lần 1 chưa insert)
+API -> DB: INSERT dedup và process lần 1
+API -> DB: INSERT dedup và process lần 2, kết quả trùng
+~~~
+- Check-then-act không nguyên tử: hai thread cùng đọc "chưa có".
+- Dual-write: {{insert dedup; return 200; process async}} — crash giữa chừng thì đối tác retry, bản ghi dedup chưa commit nên xử lý lại.
 
-### Pitfall
-- Dedup theo event_id không ổn định → bỏ sót.
-- Xử lý đồng bộ trong request → chậm → retry thêm.
+### Sửa (đúng thứ tự)
+- **Cổng dedup nguyên tử** bằng unique constraint:
+~~~sql
+CREATE TABLE webhook_seen (
+  event_key text PRIMARY KEY,   -- business key ổn định
+  received_at timestamptz DEFAULT now()
+);
+-- khi nhận webhook:
+INSERT INTO webhook_seen(event_key) VALUES (:key)
+ON CONFLICT (event_key) DO NOTHING;
+-- rowsAffected = 0 nghĩa là đã xử lý, trả 200 ngay, KHÔNG xử lý lại
+~~~
+- **Cùng transaction** ghi dedup và enqueue để không còn dual-write:
+~~~java
+@Transactional
+public void onWebhook(Webhook w) {
+  int n = seenRepo.insertIgnore(w.businessKey()); // INSERT ... ON CONFLICT
+  if (n == 0) return;                              // trùng, bỏ qua
+  outboxRepo.save(InboundEvent.of(w));             // cùng transaction
+}
+// controller chỉ trả 200 SAU khi onWebhook commit xong
+~~~
+- Worker đọc outbox xử lý bất đồng bộ, retry có kiểm soát; state machine {{WHERE status = 'PENDING'}} chống lặp.
+- Dedup key phải **ổn định**: (order_id, event_type) hoặc hash payload đã chuẩn hoá; không dùng event_id nếu đối tác sinh UUID mới mỗi lần (xem scenario-196).
 
-> Senior tip: trả 200 nhanh + xử lý async vừa giảm retry vừa mượt tải; dedup theo business key + state machine là hai lớp bảo vệ. Ngoài ra, log đầy đủ correlation ID, lưu payload gốc vào queue để replay, và đặt alert khi tỷ lệ trùng vượt ngưỡng; review định kỳ business key để tránh dedup nhầm khi nghiệp vụ thay đổi.`,
+### Trade-off & pitfall
+- {{ON CONFLICT DO NOTHING}} cần unique/PK thật; thiếu constraint thì race vẫn xảy ra.
+- Bảng dedup phình: dọn sau cửa sổ 48h nhưng **không sớm hơn** timeout retry của đối tác.
+- Trả 200 mà chưa persist dedup là dual-write; luôn commit trước rồi mới ack.
+- Business key đổi khi nghiệp vụ đổi thì dedup nhầm; review định kỳ.
+
+### Ví dụ đời thực
+Đối tác báo 3 webhook mỗi giao dịch, khoảng 0,4% đơn bị xử lý 2–3 lần (ledger ghi trùng 2 dòng). Điều tra: endpoint xử lý đồng bộ mất 1,8s do gọi downstream, timeout đối tác 1,5s nên retry; dedup code theo kiểu exists-rồi-insert-rồi-process nên hai retry cách 0,3s cùng vượt check; thêm nữa {{return 200}} đặt trước khi {{process}} commit. Sửa: (1) thêm PK {{event_key}} và {{INSERT ... ON CONFLICT DO NOTHING}} làm cổng; (2) gộp dedup và enqueue vào một {{@Transactional}} (inbound outbox), trả 200 sau commit; (3) worker xử lý async theo state machine; (4) đối soát 2.300 đơn trùng để bù. Sau fix: 0 trùng trong 2 tuần, p95 endpoint còn 40ms vì chỉ insert và enqueue.
+
+### Trả lời mẫu khi phỏng vấn
+"Trùng webhook thường không phải một nguyên nhân mà là ba thứ cộng lại. Đối tác retry vì endpoint của tôi xử lý đồng bộ chậm hơn timeout của họ. Dedup của tôi lại là kiểm tra-rồi-chèn nên hai retry cùng lúc đều thấy chưa có và cùng xử lý. Và tôi trả 200 trước khi bản ghi dedup commit, nên crash giữa chừng là đối tác retry và tôi xử lý lại. Tôi sửa bằng cách dùng ràng buộc unique cộng INSERT ON CONFLICT DO NOTHING làm cổng dedup nguyên tử: nếu không chèn được thì đã có người xử lý, trả 200 và bỏ qua. Tôi gộp việc ghi dedup và enqueue vào cùng một transaction để không còn dual-write, chỉ trả 200 sau khi commit, rồi worker xử lý bất đồng bộ và cập nhật theo state machine. Dedup key phải ổn định theo nghiệp vụ. Sau khi sửa tôi đối soát các đơn bị trùng để bù, và đặt cảnh báo khi tỷ lệ trùng vượt ngưỡng."
+
+> Senior tip: inbound webhook phải "nhận nhanh, xử lý sau": cổng dedup nguyên tử cộng outbox trong cùng transaction cộng worker async. Trả 200 trước khi durable là dual-write kinh điển; còn check-then-insert là race kinh điển — hai lỗi này hay đi cùng nhau và cùng tạo ra đúng 3 lần trùng.`,
   follow: [
-    'Nếu cùng order có nhiều sự kiện cùng loại, business key thêm gì?',
-    'Retry đến sau cửa sổ dedup thì state machine bảo vệ thế nào?',
-    'Làm sao phát hiện đối tác gửi trùng hàng loạt để cảnh báo?'
+    'Nếu cùng một order có nhiều sự kiện cùng loại, business key gồm những gì để không dedup nhầm?',
+    'Retry đến sau cửa sổ dọn dedup 48h thì state machine bảo vệ thế nào?',
+    'Làm sao phát hiện đối tác gửi trùng hàng loạt để cảnh báo sớm?'
   ],
-  tags: ['webhook', 'deduplication', 'idempotency', 'async', 'retry']
+  tags: ['webhook', 'deduplication', 'idempotency', 'outbox', 'race-condition']
 }
 );
