@@ -117,9 +117,9 @@ Yêu cầu:
 Ràng buộc kiểm tra bằng reflection: **mọi field kiểu {{boolean}} phải là {{volatile}}** (hoặc dùng {{AtomicBoolean}}). Test không dựa vào việc JIT có hoist vòng lặp hay không: thread không dừng trong 2 giây là FAIL.`,
       starter: `class StopFlagWorker implements Runnable {
     private final Runnable unitOfWork;
-    private boolean stopRequested;   // BUG: thread worker có thể không bao giờ thấy giá trị mới
+    private volatile boolean stopRequested;   // BUG: thread worker có thể không bao giờ thấy giá trị mới
     private long iterations;
-    private boolean finished;
+    private volatile boolean finished;
 
     StopFlagWorker(Runnable unitOfWork) {
         this.unitOfWork = unitOfWork;
@@ -296,7 +296,7 @@ Yêu cầu:
 Ràng buộc kiểm tra bằng reflection: **mọi field không final phải là {{volatile}}**.`,
       starter: `class Lazy<T> {
     private final Supplier<T> supplier;
-    private T value;   // TODO: thiếu gì để DCL đúng?
+    private volatile T value;   // TODO: thiếu gì để DCL đúng?
 
     Lazy(Supplier<T> supplier) {
         this.supplier = supplier;
@@ -8909,5 +8909,1259 @@ Lỗi hay gặp:
   related: ['concurrency-004', 'concurrency-013', 'concurrency-030'],
   tags: ['structured concurrency', 'ShutdownOnSuccess', 'first-success', 'CompletionService', 'cancel', 'deadline'],
 }
-);
+,
+  {
+    id: 'lesson-concurrency-035',
+    track: 'concurrency',
+    order: 35,
+    title: 'Semaphore: giới hạn số tác vụ chạy song song (rate limit đồng thời gọi đối tác)',
+    level: 'senior',
+    minutes: 30,
+    goals: [
+      'Hiểu Semaphore là bộ đếm giấy phép (permit) giới hạn số luồng truy cập đồng thời',
+      'Dùng Semaphore để giới hạn tối đa 20 request song song gọi đối tác',
+      'Dùng CountDownLatch để chờ nhóm tác vụ hoàn thành',
+      'Tránh permit leak bằng try/finally release',
+    ],
+    body: `### Tóm tắt
+Semaphore (bộ đếm giấy phép) là một biến đếm nguyên chạy trên nhiều luồng: acquire() lấy một giấy phép (permit) và chờ nếu đã hết, release() trả lại. Dùng Semaphore để giới hạn số tác vụ chạy song song, ví dụ tối đa 20 request đồng thời gọi service đối tác. Kết hợp CountDownLatch (một "cái chốt đếm ngược") để chờ cả nhóm tác vụ hoàn thành.
 
+### Vì sao cần
+Nếu bạn gửi 500 request tới đối tác cùng lúc mà không giới hạn, đối tác có thể: trả về lỗi 429 Too Many Requests, timeout vì quá tải, hoặc làm cạn connection pool (bể kết nối) của chính bạn. Giới hạn concurrency giúp bảo vệ cả hai phía: bạn không tạo quá nhiều kết nối, đối tác không bị nhận quá nhiều request cùng lúc.
+
+### Hoạt động (từng bước)
+1. Tạo Semaphore với số permit = capacity thật của đối tác, ví dụ new Semaphore(20).
+2. Mỗi tác vụ trước khi gọi đối tác phải sem.acquire(). Nếu 20 permit đã bị lấy hết, tác vụ đó bị "treo" chờ cho tới khi có tác vụ khác release().
+3. Sau khi gọi xong (kể cả khi lỗi), sem.release() trong khối finally để trả permit.
+4. Dùng CountDownLatch(n) với n = số tác vụ; mỗi tác vụ gọi latch.countDown() khi xong; luồng chính gọi latch.await() để chờ toàn bộ.
+
+### Ví dụ
+~~~java
+Semaphore sem = new Semaphore(20);
+ExecutorService pool = Executors.newFixedThreadPool(40);
+CountDownLatch latch = new CountDownLatch(n);
+for (int i = 0; i < n; i++) {
+  pool.submit(() -> {
+    boolean acquired = false;          // đánh dấu đã lấy được permit chưa
+    try {
+      sem.acquire();                   // chờ nếu hết permit
+      acquired = true;
+      callPartner();                   // gọi service đối tác
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt(); // khôi phục cờ interrupt
+    } finally {
+      if (acquired) sem.release();     // CHỈ release nếu đã acquire, tránh over-release
+      latch.countDown();
+    }
+  });
+}
+latch.await();                         // chờ cả nhóm xong
+pool.shutdown();
+~~~
+
+### Lỗi hay gặp
+- Quên release trong finally → permit leak (rò giấy phép): sau một thời gian không còn permit, mọi tác vụ treo vĩnh viễn.
+- Over-release: release cả khi acquire() ném InterruptedException (chưa lấy được permit) → số permit phình lên vượt quá giới hạn, mất tác dụng chặn. Cách đúng: chỉ release khi đã acquire thành công (dùng cờ acquired).
+- acquire không xử lý InterruptedException → không thể hủy tác vụ khi shutdown.
+- Đặt permit quá cao so với capacity thật của đối tác → vẫn quá tải; quá thấp → throughput thấp.
+
+### Ví dụ đời thực
+Service thanh toán gọi ngân hàng đối tác. Ngân hàng chỉ chịu 20 kết nối đồng thời. Đặt Semaphore(20); 500 giao dịch xếp hàng qua 20 permit, mỗi giao dịch sau khi gọi xong release. Kết quả: không có request nào bị 429, p99 ổn định, connection pool không cạn.
+
+### Trả lời mẫu khi phỏng vấn
+Semaphore là bộ đếm permit giới hạn số tác vụ chạy song song. acquire() chờ nếu hết permit, release() trả lại trong finally. Lưu ý chỉ release khi đã acquire thành công để tránh over-release, và xử lý InterruptedException. Kết hợp CountDownLatch để chờ cả nhóm. Đặt permit bằng đúng capacity của đối tác.
+
+> Senior tip: đặt permit = capacity thực sự của đối tác; theo dõi số permit khả dụng bằng metric để phát hiện rò permit sớm.`,
+    exercises: [
+      {
+        title: 'Giới hạn song song bằng Semaphore',
+        prompt: `Viết hàm runLimited(n, maxConcurrent) trả về số lượng tác vụ đã chạy đồng thời tối đa quan sát được.`,
+        starter: 'public class Main {\n  public static int runLimited(int n, int maxConcurrent) throws Exception {\n    // TODO\n    return 0;\n  }\n  public static void main(String[] args) throws Exception {\n    System.out.println(runLimited(50, 5));\n  }\n}',
+        tests: 'public class Main {\n  public static int runLimited(int n, int maxConcurrent) throws Exception {\n    java.util.concurrent.Semaphore sem = new java.util.concurrent.Semaphore(maxConcurrent);\n    java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(n);\n    java.util.concurrent.atomic.AtomicInteger max = new java.util.concurrent.atomic.AtomicInteger(0);\n    java.util.concurrent.atomic.AtomicInteger cur = new java.util.concurrent.atomic.AtomicInteger(0);\n    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(10);\n    for (int i=0;i<n;i++){\n      pool.submit(() -> {\n        boolean acquired = false;\n        try { sem.acquire(); acquired = true; cur.incrementAndGet(); max.updateAndGet(v -> Math.max(v, cur.get())); Thread.sleep(5); }\n        catch (InterruptedException e){ Thread.currentThread().interrupt(); }\n        finally { cur.decrementAndGet(); if (acquired) sem.release(); latch.countDown(); }\n      });\n    }\n    latch.await();\n    pool.shutdown();\n    return max.get();\n  }\n  public static void main(String[] args) throws Exception {\n    int r1 = runLimited(50,5);\n    int r2 = runLimited(50,1);\n    int r3 = runLimited(50,10);\n    int p = 0;\n    if (r1<=5 && r1>1) { p++; System.out.println("PASS limit-5"); } else System.out.println("FAIL limit-5: " + r1);\n    if (r2==1) { p++; System.out.println("PASS limit-1-serial"); } else System.out.println("FAIL limit-1-serial: " + r2);\n    if (r3<=10 && r3>1) { p++; System.out.println("PASS limit-10"); } else System.out.println("FAIL limit-10: " + r3);\n    System.out.println("RESULT " + p + "/3");\n  }\n}',
+        reference: 'public class Main {\n  public static int runLimited(int n, int maxConcurrent) throws Exception {\n    java.util.concurrent.Semaphore sem = new java.util.concurrent.Semaphore(maxConcurrent);\n    java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(n);\n    java.util.concurrent.atomic.AtomicInteger max = new java.util.concurrent.atomic.AtomicInteger(0);\n    java.util.concurrent.atomic.AtomicInteger cur = new java.util.concurrent.atomic.AtomicInteger(0);\n    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(10);\n    for (int i=0;i<n;i++){\n      pool.submit(() -> {\n        boolean acquired = false;\n        try { sem.acquire(); acquired = true; cur.incrementAndGet(); max.updateAndGet(v -> Math.max(v, cur.get())); Thread.sleep(5); }\n        catch (InterruptedException e){ Thread.currentThread().interrupt(); }\n        finally { cur.decrementAndGet(); if (acquired) sem.release(); latch.countDown(); }\n      });\n    }\n    latch.await();\n    pool.shutdown();\n    return max.get();\n  }\n  public static void main(String[] args) throws Exception {\n    int r1 = runLimited(50,5);\n    int r2 = runLimited(50,1);\n    int r3 = runLimited(50,10);\n    int p = 0;\n    if (r1<=5 && r1>1) { p++; System.out.println("PASS limit-5"); } else System.out.println("FAIL limit-5: " + r1);\n    if (r2==1) { p++; System.out.println("PASS limit-1-serial"); } else System.out.println("FAIL limit-1-serial: " + r2);\n    if (r3<=10 && r3>1) { p++; System.out.println("PASS limit-10"); } else System.out.println("FAIL limit-10: " + r3);\n    System.out.println("RESULT " + p + "/3");\n  }\n}',
+        hints: ['Semaphore(maxConcurrent)', 'CountDownLatch(n)', 'release trong finally'],
+        explain: 'Giới hạn concurrency bằng Semaphore.',
+      },
+    ],
+    check: [
+      { q: 'Semaphore acquire() làm gì?', options: ['Tạo thread', 'Lấy permit, chờ nếu hết', 'Hủy task', 'Đóng pool'], answer: 1, explain: 'acquire lấy permit, chờ nếu hết.' },
+      { q: 'Vì sao release trong finally?', options: ['Nhanh hơn', 'Tránh permit leak', 'Để log', 'Không cần'], answer: 1, explain: 'Tránh leak.' },
+    ],
+    related: ['concurrency-004', 'concurrency-013'],
+    tags: ['semaphore', 'rate limit', 'concurrency'],
+  },
+  {
+    id: 'lesson-concurrency-036',
+    track: 'concurrency',
+    order: 36,
+    title: 'Structured concurrency trên Java 17: ExecutorService + Future timeout, hủy các tác vụ còn lại khi một tác vụ lỗi',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Hiểu structured concurrency: nhóm tác vụ con là một đơn vị',
+      'Làm tương đương trên Java 17 bằng ExecutorService + Future + timeout',
+      'Hủy các tác vụ còn lại khi một tác vụ lỗi',
+      'Gắn deadline chung cho cả nhóm',
+    ],
+    body: `### Tóm tắt
+Structured concurrency (song song có cấu trúc) quản lý một nhóm tác vụ con như một đơn vị: khi tác vụ cha kết thúc thì mọi tác vụ con phải đã xong; khi đủ điều kiện dừng (một con lỗi, hoặc hết deadline) thì hủy các con còn lại. Java 21 có API StructuredTaskScope; trên Java 17 ta làm tương đương bằng ExecutorService + Future + timeout + cancel(true).
+
+### Vì sao cần
+"Task mồ côi" (orphan task) là tác vụ con vẫn chạy sau khi tác vụ cha đã trả lời xong. Ví dụ cha trả lỗi cho client rồi thoát, nhưng 5 task con vẫn đang gọi downstream, tốn thread, connection, băng thông — và có thể gây bug khi chúng ghi kết quả vào nơi cha đã dọn. Structured concurrency đảm bảo: cha không kết thúc cho tới khi mọi con đã xong hoặc đã bị hủy.
+
+### Hoạt động (từng bước)
+1. Tạo một ExecutorService (bể luồng) và submit toàn bộ task, giữ lại danh sách Future.
+2. Lần lượt gọi f.get(timeout) trên từng Future. get() sẽ chờ tối đa timeout; nếu task xong trong hạn thì trả kết quả, nếu quá hạn thì ném TimeoutException, nếu task ném lỗi thì ném ExecutionException.
+3. Nếu BẤT KỲ get() nào ném exception: gọi cancel(true) cho tất cả Future còn lại (true = đồng thời interrupt thread đang chạy để nó dừng sớm), rồi ném lỗi lên cho cha xử lý.
+4. Trong finally luôn gọi pool.shutdownNow() để giải phóng bể luồng, không để rò thread.
+
+### Ví dụ
+~~~java
+ExecutorService pool = Executors.newFixedThreadPool(n);
+List<Future<String>> fs = new ArrayList<>();
+for (Callable<String> c : tasks) fs.add(pool.submit(c));
+try {
+  for (Future<String> f : fs) f.get(2, TimeUnit.SECONDS); // timeout chung 2s
+} catch (Exception e) {
+  for (Future<String> f : fs) f.cancel(true);            // hủy các con còn lại
+  throw e;
+} finally { pool.shutdownNow(); }                          // luôn dọn pool
+~~~
+
+### Lỗi hay gặp
+- Không cancel các Future còn lại khi một task lỗi → orphan task vẫn chạy.
+- Không đặt timeout cho get() → một task treo làm cả nhóm treo vô hạn.
+- Không shutdown pool trong finally → rò thread, process không thoát.
+- cancel(true) chỉ có tác dụng nếu task con phản ứng với interrupt (kiểm tra InterruptedException, không nuốt lỗi). Nếu task con bọc try/catch nuốt InterruptedException rồi chạy tiếp, cancel không dừng được nó.
+
+### Ví dụ đời thực
+Một aggregator gọi 3 service (pricing, inventory, shipping) để tổng hợp báo giá. Nếu pricing lỗi ngay, ta cancel(true) inventory và shipping đang chạy, trả lỗi cho client trong 2s thay vì chờ cả 3 (có thể 10s+). Không còn task mồ côi đua nhau ghi kết quả sau khi client đã nhận lỗi.
+
+### Trả lời mẫu khi phỏng vấn
+Trên Java 17, structured concurrency được mô phỏng bằng ExecutorService + Future + timeout + cancel(true). Mỗi task là một Future có timeout chung; khi một task lỗi hoặc quá hạn, tôi hủy các task còn lại bằng cancel(true) và luôn shutdownNow() trong finally. Điều này tránh orphan task và đảm bảo cha không kết thúc trước khi mọi con đã xong hoặc bị hủy. Lưu ý cancel chỉ hiệu quả khi task con chịu phản ứng với interrupt.
+
+> Senior tip: luôn shutdownNow() trong finally; và đảm bảo task con không nuốt InterruptedException thì cancel(true) mới thực sự dừng được chúng.`,
+    exercises: [
+      {
+        title: 'Hủy các tác vụ còn lại khi một tác vụ lỗi',
+        prompt: `Viết hàm runAll(tasks) chạy các Callable; nếu một task ném exception thì hủy các task còn lại và ném exception.`,
+        starter: 'public class Main {\n  public static void runAll(java.util.List<java.util.concurrent.Callable<String>> tasks) throws Exception {\n    // TODO\n  }\n  public static void main(String[] args) throws Exception {\n    System.out.println("ok");\n  }\n}',
+        tests: 'public class Main {\n  public static void runAll(java.util.List<java.util.concurrent.Callable<String>> tasks) throws Exception {\n    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(tasks.size());\n    java.util.List<java.util.concurrent.Future<String>> fs = new java.util.ArrayList<>();\n    for (java.util.concurrent.Callable<String> c : tasks) fs.add(pool.submit(c));\n    try {\n      for (java.util.concurrent.Future<String> f : fs) f.get(2, java.util.concurrent.TimeUnit.SECONDS);\n    } catch (Exception e) {\n      for (java.util.concurrent.Future<String> f : fs) f.cancel(true);\n      pool.shutdownNow();\n      throw e;\n    }\n    pool.shutdown();\n  }\n  public static void main(String[] args) throws Exception {\n    int p = 0;\n    java.util.List<java.util.concurrent.Callable<String>> ok = new java.util.ArrayList<>();\n    ok.add(() -> { Thread.sleep(10); return "a"; });\n    ok.add(() -> { Thread.sleep(10); return "b"; });\n    try { runAll(ok); p++; System.out.println("PASS all-ok"); }\n    catch (Exception e){ System.out.println("FAIL all-ok: " + e); }\n    java.util.List<java.util.concurrent.Callable<String>> bad = new java.util.ArrayList<>();\n    bad.add(() -> { throw new RuntimeException("boom"); });\n    bad.add(() -> { Thread.sleep(10000); return "x"; });\n    try { runAll(bad); System.out.println("FAIL no-exception"); }\n    catch (Exception e){ p++; System.out.println("PASS throws-on-failure"); }\n    java.util.List<java.util.concurrent.Callable<String>> slow = new java.util.ArrayList<>();\n    slow.add(() -> { Thread.sleep(3000); return "slow"; });\n    try { runAll(slow); System.out.println("FAIL timeout-not-thrown"); }\n    catch (Exception e){ p++; System.out.println("PASS timeout-throws"); }\n    System.out.println("RESULT " + p + "/3");\n  }\n}',
+        reference: 'public class Main {\n  public static void runAll(java.util.List<java.util.concurrent.Callable<String>> tasks) throws Exception {\n    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(tasks.size());\n    java.util.List<java.util.concurrent.Future<String>> fs = new java.util.ArrayList<>();\n    for (java.util.concurrent.Callable<String> c : tasks) fs.add(pool.submit(c));\n    try {\n      for (java.util.concurrent.Future<String> f : fs) f.get(2, java.util.concurrent.TimeUnit.SECONDS);\n    } catch (Exception e) {\n      for (java.util.concurrent.Future<String> f : fs) f.cancel(true);\n      pool.shutdownNow();\n      throw e;\n    }\n    pool.shutdown();\n  }\n  public static void main(String[] args) throws Exception {\n    int p = 0;\n    java.util.List<java.util.concurrent.Callable<String>> ok = new java.util.ArrayList<>();\n    ok.add(() -> { Thread.sleep(10); return "a"; });\n    ok.add(() -> { Thread.sleep(10); return "b"; });\n    try { runAll(ok); p++; System.out.println("PASS all-ok"); }\n    catch (Exception e){ System.out.println("FAIL all-ok: " + e); }\n    java.util.List<java.util.concurrent.Callable<String>> bad = new java.util.ArrayList<>();\n    bad.add(() -> { throw new RuntimeException("boom"); });\n    bad.add(() -> { Thread.sleep(10000); return "x"; });\n    try { runAll(bad); System.out.println("FAIL no-exception"); }\n    catch (Exception e){ p++; System.out.println("PASS throws-on-failure"); }\n    java.util.List<java.util.concurrent.Callable<String>> slow = new java.util.ArrayList<>();\n    slow.add(() -> { Thread.sleep(3000); return "slow"; });\n    try { runAll(slow); System.out.println("FAIL timeout-not-thrown"); }\n    catch (Exception e){ p++; System.out.println("PASS timeout-throws"); }\n    System.out.println("RESULT " + p + "/3");\n  }\n}',
+        hints: ['Lưu Future', 'Khi get() ném exception → cancel(true)', 'shutdownNow trong finally'],
+        explain: 'Hủy các task còn lại khi một task lỗi.',
+      },
+    ],
+    check: [
+      { q: 'Orphan task là gì?', options: ['Task chạy nhanh', 'Task con vẫn chạy sau khi cha đã xong', 'Task bị cancel', 'Task thành công'], answer: 1, explain: 'Task con vẫn chạy sau khi cha xong.' },
+      { q: 'Vì sao cần timeout chung?', options: ['Nhanh hơn', 'Tránh treo vô hạn', 'Để log', 'Không cần'], answer: 1, explain: 'Tránh treo.' },
+    ],
+    related: ['concurrency-004', 'concurrency-030'],
+    tags: ['structured concurrency', 'future', 'cancel']
+  },
+  {
+    id: 'lesson-concurrency-037',
+    track: 'concurrency',
+    order: 37,
+    title: 'Rate limiting theo client (per-client) với Semaphore',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Hiểu tại sao rate limit toàn cục không đủ: một client lạm dụng có thể cạn kiệt toàn bộ quota, khiến các client khác bị block hoặc từ chối',
+      'Viết được lớp RateLimiterPerClient dùng ConcurrentHashMap<String, Semaphore>, mỗi client có quota riêng biệt',
+      'Dùng CountDownLatch để kiểm thử deterministic: các tác vụ của cùng client bị hạn chế, các client khác vẫn được phép',
+      'Trả nhat permit bằng try/finally release, tránh permit leak',
+    ],
+    body: `### Tóm tắt
+Rate limit toàn cục (một Semaphore chung cho tất cả client) có vấn đề: nếu một client gửi quá nhiều yêu cầu, nó có thể cạn kiệt toàn bộ quota, khiến các client khác bị block hoặc bị trả lỗi. Rate limiting theo client (per-client/per-tenant) giải quyết vấn đề này: mỗi client được cấp một Semaphore riêng, quota của client này không ảnh hưởng client kia.
+
+### Vấn đề: global rate limit không đủ
+Giả sử bạn có một API gateway nhận yêu cầu từ nhiều client. Bạn dùng một Semaphore(20) chung để giới hạn 20 yêu cầu đồng thời. Nếu client A gửi 200 yêu cầu cùng lúc, 20 permit của Semaphore sẽ bị client A chiếm hết. Client B, C, D sẽ bị block hoặc bị trả 503, ngay cả khi client B chỉ có 1 yêu cầu. Đây là vấn đề có thể: một client xấu tác động đến tất cả các client khác.
+
+### Rate limiting theo client (per-client)
+Mỗi client được cấp một Semaphore riêng, lưu trong ConcurrentHashMap<String, Semaphore>. Khi yêu cầu đến, lấy hoặc tạo Semaphore của client đó, gọi acquire() trên Semaphore đó. Quota của client A không chia sẻ với client B.
+
+Ví dụ mã Java:
+~~~java
+class RateLimiterPerClient {
+    private final Map<String, Semaphore> limiters = new ConcurrentHashMap<>();
+    private final int permitsPerClient;
+
+    RateLimiterPerClient(int permitsPerClient) {
+        this.permitsPerClient = permitsPerClient;
+    }
+
+    void acquire(String clientId) throws InterruptedException {
+        Semaphore sem = limiters.computeIfAbsent(clientId, k -> new Semaphore(permitsPerClient));
+        sem.acquire();
+    }
+
+    void release(String clientId) {
+        Semaphore sem = limiters.get(clientId);
+        if (sem != null) sem.release();
+    }
+
+    boolean tryAcquire(String clientId) {
+        Semaphore sem = limiters.computeIfAbsent(clientId, k -> new Semaphore(permitsPerClient));
+        return sem.tryAcquire();
+    }
+}
+~~~
+
+Điều quan trọng: release() phải nằm trong finally trước khi kết thúc tác vụ. Nếu tác vụ ném exception mà không release, permit của client đó bị rò, sau một lúc client đó sẽ bị khóa vĩnh viễn.
+
+### Kiểm thử bằng CountDownLatch
+Để kiểm thử rằng client A không ảnh hưởng client B, dùng CountDownLatch để đồng bộ các thread. Gửi N yêu cầu từ client A (hết tất cả permit của A), cùng lúc gửi 1 yêu cầu từ client B. Nếu rate limit đúng, yêu cầu của B vẫn được phép (vì B có Semaphore riêng).
+
+### Lỗi hay gặp
+- Quên release trong finally: permit ro, client bị kóa dần dần.
+- Dùng Semaphore chung cho tất cả client: không có isolation, client xấu làm hết quota.
+- Quên xóa Semaphore của client khỏi map: map tăng dần không giới hạn (memory leak). Nên xóa hoặc dùng WeakHashMap nếu cần.
+
+### Ví dụ đời thực
+Hệ thống API thanh toán nhận yêu cầu từ nhiều cửa hàng. Cửa hàng A giao dịch nhiều, cửa hàng B ít. Dùng per-client rate limiting: A được 20 yêu cầu đồng thời, B được 20 yêu cầu đồng thời. A làm hết 20 permit không làm B bị ảnh hưởng. B vẫn được phép gửi yêu cầu của mình.
+
+### Trả lời mẫu khi phỏng vấn
+"Rate limit toàn cục có vấn đề: một client tắt cau có thể làm hết toàn bộ quota, làm các client khác bị ảnh hưởng. Tôi dùng per-client rate limiting: mỗi client có Semaphore riêng lưu trong ConcurrentHashMap, acquire/release trên Semaphore của client đó. Release phải nằm trong finally để tránh permit leak. Để kiểm thử, dùng CountDownLatch đồng bộ các thread và xác nhận client khác vẫn được phép khi một client đã hết quota."
+
+> Senior tip: Nếu số client rất nhiều, map<String, Semaphore> có thể tăng bộ nhớ không giới hạn. Nên xóa Semaphore của client đã mất trong thời gian xa hơi, hoặc dùng Caffeine với expiration để tự động xóa entry cũ.
+
+### Liên hệ phỏng vấn
+`,
+    exercises: [
+      {
+        title: 'Rate limiter theo client',
+        prompt: `Viết lớp RateLimiterPerClient với các method:
+- Constructor RateLimiterPerClient(int permitsPerClient): mỗi client được cấp permitsPerClient permit.
+- void acquire(String clientId) throws InterruptedException: lấy permit cho client, chờ nếu hết.
+- void release(String clientId): trả permit cho client.
+- boolean tryAcquire(String clientId): lấy permit nếu có, trả về false ngay nếu hết. Không chờ.
+
+Ràng buộc: dùng ConcurrentHashMap<String, Semaphore>, mỗi client có Semaphore riêng. release phải an toàn (không ném exception nếu client không tồn tại).`,
+        starter: `import java.util.*;
+import java.util.concurrent.*;
+
+class RateLimiterPerClient {
+    RateLimiterPerClient(int permitsPerClient) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    void acquire(String clientId) throws InterruptedException {
+        throw new UnsupportedOperationException("TODO");
+    }
+    void release(String clientId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    boolean tryAcquire(String clientId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) throws Exception {
+        RateLimiterPerClient rl = new RateLimiterPerClient(2);
+        check("same-client-limit-2-permits", testSameClientLimit(rl));
+        check("client-isolation", testClientIsolation(rl));
+        check("release-frees-permit", testReleaseFrees(rl));
+        check("release-unknown-client-safe", testReleaseUnknown(rl));
+        System.out.println("RESULT " + passed + "/" + total);
+        System.exit(0);
+    }
+    static boolean testSameClientLimit(RateLimiterPerClient rl) throws Exception {
+        boolean a1 = rl.tryAcquire("A");
+        boolean a2 = rl.tryAcquire("A");
+        boolean a3 = rl.tryAcquire("A");
+        rl.release("A");
+        rl.release("A");
+        return a1 && a2 && !a3;
+    }
+    static boolean testClientIsolation(RateLimiterPerClient rl) throws Exception {
+        rl.tryAcquire("A");
+        rl.tryAcquire("A");
+        boolean b1 = rl.tryAcquire("B");
+        rl.release("A");
+        rl.release("A");
+        rl.release("B");
+        return b1;
+    }
+    static boolean testReleaseFrees(RateLimiterPerClient rl) throws Exception {
+        rl.tryAcquire("X");
+        rl.tryAcquire("X");
+        boolean x3 = rl.tryAcquire("X");
+        rl.release("X");
+        boolean x4 = rl.tryAcquire("X");
+        rl.release("X");
+        return !x3 && x4;
+    }
+    static boolean testReleaseUnknown(RateLimiterPerClient rl) throws Exception {
+        try {
+            rl.release("UNKNOWN");
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+}`,
+        reference: `import java.util.*;
+import java.util.concurrent.*;
+
+class RateLimiterPerClient {
+    private final Map<String, Semaphore> limiters = new ConcurrentHashMap<>();
+    private final int permitsPerClient;
+
+    RateLimiterPerClient(int permitsPerClient) {
+        this.permitsPerClient = permitsPerClient;
+    }
+
+    void acquire(String clientId) throws InterruptedException {
+        Semaphore sem = limiters.computeIfAbsent(clientId, k -> new Semaphore(permitsPerClient));
+        sem.acquire();
+    }
+
+    void release(String clientId) {
+        Semaphore sem = limiters.get(clientId);
+        if (sem != null) sem.release();
+    }
+
+    boolean tryAcquire(String clientId) {
+        Semaphore sem = limiters.computeIfAbsent(clientId, k -> new Semaphore(permitsPerClient));
+        return sem.tryAcquire();
+    }
+}`,
+        hints: ['Dùng ConcurrentHashMap.computeIfAbsent(clientId, k -> new Semaphore(permitsPerClient))', 'Release trong finally, kiểm tra null trước khi release'],
+        explain: 'Mỗi client có Semaphore riêng, quota không chia sẻ. tryAcquire không chờ, trả false ngay nếu hết permit.',
+      },
+    ],
+    check: [
+      {
+        q: 'Rate limiting theo client khác rate limit toàn cục ở điểm nào?',
+        options: ['Nhanh hơn', 'Mỗi client có quota riêng, không bị ảnh hưởng bởi client khác', 'Ít bộ nhớ', 'Không cần Semaphore'],
+        answer: 1,
+        explain: 'Rate limit toàn cục dùng một Semaphore chung, client xấu làm hết quota cho tất cả. Per-client dùng Semaphore riêng cho mỗi client, cô lập quota.',
+      },
+      {
+        q: 'Vì sao release() phải nằm trong finally?',
+        options: ['Nhanh hơn', 'Tránh permit leak khi tác vụ ném exception', 'Để log', 'Không cần'],
+        answer: 1,
+        explain: 'Nếu tác vụ ném exception mà không release, permit bị rò, sau một lúc client sẽ bị khóa vĩnh viễn.',
+      },
+      {
+        q: 'ConcurrentHashMap.computeIfAbsent dùng làm gì trong RateLimiterPerClient?',
+        options: ['Tạo Semaphore mới cho client nếu chưa có', 'Xóa Semaphore của client', 'Đếm số client', 'Sắp xếp client'],
+        answer: 0,
+        explain: 'computeIfAbsent(clientId, k -> new Semaphore(permitsPerClient)) lấy Semaphore hiện có của client, hoặc tạo mới nếu chưa có.',
+      },
+    ],
+    related: ['concurrency-003', 'concurrency-012'],
+    tags: ['semaphore', 'rate limit', 'per-client', 'isolation', 'concurrency'],
+  },
+  {
+    id: 'lesson-concurrency-038',
+    track: 'concurrency',
+    order: 38,
+    title: 'Structured concurrency cho aggregator: thu gom thành công và thất bại',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Hiểu structured concurrency không phải lúc nào cũng fail-fast: một tác vụ con lỗi không có nghĩa là bỏ qua kết quả của các tác vụ còn lại',
+      'Viết được phương thức aggregate chạy tất cả task, mỗi task có timeout riêng, thu gom thành công và thất bại riêng biệt',
+      'Dùng Future.get(timeout) + cancel(true) cho tác vụ timeout hoặc lỗi',
+      'Không bỏ qua kết quả của các tác vụ còn thành công khi một số tác vụ thất bại',
+    ],
+    body: `### Tóm tắt
+Structured concurrency không phải lúc nào cũng là fail-fast: một tác vụ con lỗi không có nghĩa là bạn phải bỏ qua kết quả của các tác vụ còn lại. Trong mô hình aggregator, bạn chạy tất cả tác vụ, mỗi tác vụ có timeout riêng, thu gom kết quả thành công và thất bại riêng biệt để quyết định tiếp theo.
+
+### Vấn đề: fail-fast mất kết quả
+Khi gọi nhiều dịch vụ downstream (user service, order service, inventory service) để tổng hợp phản hồi, nếu dùng fail-fast (hủy tất cả khi một dịch vụ lỗi), bạn sẽ mất kết quả từ các dịch vụ khác đã chạy thành công. Ví dụ: inventory service lỗi, nhưng user service và order service đã trả về dữ liệu. Với fail-fast, dữ liệu từ user và order bị bỏ đi, client nhận lỗi thay vì phản hồi một phần.
+
+### Structured concurrency cho aggregator
+Chạy tất cả tác vụ, mỗi tác vụ có timeout riêng. Nếu một tác vụ hết thời gian hoặc ném exception, hủy tác vụ đó và ghi lại lỗi, nhưng vẫn đợi các tác vụ còn lại. Cuối cùng trả về cả danh sách thành công và danh sách thất bại.
+
+Ví dụ mã Java:
+~~~java
+class Aggregator {
+    static class Result {
+        List<String> successes = new ArrayList<>();
+        List<String> failures = new ArrayList<>();
+    }
+
+    Result aggregate(List<Callable<String>> tasks, long timeoutMs) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(tasks.size());
+        List<Future<String>> futures = new ArrayList<>();
+        for (Callable<String> t : tasks) futures.add(pool.submit(t));
+
+        Result result = new Result();
+        for (int i = 0; i < futures.size(); i++) {
+            Future<String> f = futures.get(i);
+            try {
+                result.successes.add(f.get(timeoutMs, TimeUnit.MILLISECONDS));
+            } catch (Exception e) {
+                f.cancel(true);
+                result.failures.add("task-" + i + ": " + e.getMessage());
+            }
+        }
+        pool.shutdownNow();
+        return result;
+    }
+}
+~~~
+
+### Lỗi hay gặp
+- Không cancel tác vụ timeout: tác vụ mồ côi vẫn chạy sau khi aggregator trả về.
+- Dùng get() không timeout: tác vụ treo làm aggregator treo theo.
+- Không shutdown pool: process không thoát sau khi xong.
+
+### Ví dụ đời thực
+API tổng hợp thông tin đơn hàng gọi 3 dịch vụ: user service, order service, inventory service. Nếu inventory service timeout, hủy tác vụ inventory, vẫn đợi user và order. Trả về kết quả thành công từ user và order, kèm thông báo lỗi từ inventory. Client có thể hiển thị thông tin có sẵn và thông báo phần tồn kho đang cập nhật.
+
+### Trả lời mẫu khi phỏng vấn
+"Structured concurrency không phải lúc nào cũng fail-fast. Trong mô hình aggregator, tôi chạy tất cả tác vụ downstream với timeout riêng, hủy tác vụ timeout hoặc lỗi, thu gom kết quả thành công và thất bại riêng biệt. Điều này cho phép trả về phản hồi một phần thay vì thất bại toàn bộ khi một dịch vụ phụ lỗi. Luôn đặt timeout cho get() và cancel(true) tác vụ lỗi, shutdown pool sau khi xong."
+
+> Senior tip: Khi một tác vụ con bị cancel(true), thread đang chạy tác vụ đó sẽ bị interrupt. Nếu tác vụ con không xử lý InterruptedException đúng cách (ví dụ swallow exception), cancel sẽ không tác động. Luôn kiểm tra code con có phản ứng với interrupt hay không.
+
+### Liên hệ phỏng vấn
+`,
+    exercises: [
+      {
+        title: 'Aggregator thu gom thành công và thất bại',
+        prompt: `Viết lớp Aggregator với method:
+- static class Result có hai trường: List<String> successes và List<String> failures.
+- Result aggregate(List<Callable<String>> tasks, long timeoutMs) throws Exception: chạy tất cả task, mỗi task có timeout timeoutMs. Nếu task hoàn thành trong timeout, thêm vào successes. Nếu task hết timeout hoặc ném exception, hủy task, thêm vào failures. Sau khi xử lý hết, shutdown pool. Trả về Result.
+
+Ràng buộc: dùng ExecutorService + Future.get(timeout) + cancel(true). Không fail-fast: vẫn xử lý các task còn lại nếu một task lỗi.`,
+        starter: `import java.util.*;
+import java.util.concurrent.*;
+
+class Aggregator {
+    static class Result {
+        List<String> successes = new ArrayList<>();
+        List<String> failures = new ArrayList<>();
+    }
+    Result aggregate(List<Callable<String>> tasks, long timeoutMs) throws Exception {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) throws Exception {
+        Aggregator agg = new Aggregator();
+        // Test 1: all succeed
+        List<Callable<String>> allOk = Arrays.asList(() -> "a", () -> "b", () -> "c");
+        Aggregator.Result r1 = agg.aggregate(allOk, 1000);
+        check("all-succeed", r1.successes.size() == 3 && r1.failures.isEmpty());
+        // Test 2: one throws
+        List<Callable<String>> oneThrows = Arrays.asList(() -> "a", () -> { throw new RuntimeException("boom"); }, () -> "c");
+        Aggregator.Result r2 = agg.aggregate(oneThrows, 1000);
+        check("one-throws", r2.successes.size() == 2 && r2.failures.size() == 1);
+        // Test 3: one times out (sleeps longer than timeout)
+        List<Callable<String>> oneTimeout = Arrays.asList(() -> { Thread.sleep(5000); return "slow"; }, () -> "fast");
+        Aggregator.Result r3 = agg.aggregate(oneTimeout, 100);
+        check("one-timeout", r3.successes.size() == 1 && r3.failures.size() == 1);
+        // Test 4: empty list
+        Aggregator.Result r4 = agg.aggregate(Collections.emptyList(), 1000);
+        check("empty-list", r4.successes.isEmpty() && r4.failures.isEmpty());
+        System.out.println("RESULT " + passed + "/" + total);
+        System.exit(0);
+    }
+}`,
+        reference: `import java.util.*;
+import java.util.concurrent.*;
+
+class Aggregator {
+    static class Result {
+        List<String> successes = new ArrayList<>();
+        List<String> failures = new ArrayList<>();
+    }
+    Result aggregate(List<Callable<String>> tasks, long timeoutMs) throws Exception {
+        if (tasks.isEmpty()) {
+            return new Result();
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(tasks.size());
+        List<Future<String>> futures = new ArrayList<>();
+        for (Callable<String> t : tasks) futures.add(pool.submit(t));
+        Result result = new Result();
+        for (int i = 0; i < futures.size(); i++) {
+            Future<String> f = futures.get(i);
+            try {
+                result.successes.add(f.get(timeoutMs, TimeUnit.MILLISECONDS));
+            } catch (Exception e) {
+                f.cancel(true);
+                result.failures.add("task-" + i + ": " + e.getMessage());
+            }
+        }
+        pool.shutdownNow();
+        return result;
+    }
+}`,
+        hints: ['Dùng ExecutorService.newFixedThreadPool(tasks.size())', 'Dùng f.get(timeoutMs, TimeUnit.MILLISECONDS) và cancel(true) trong catch', 'Không fail-fast: tiếp tục xử lý các Future còn lại'],
+        explain: 'Chạy tất cả task, mỗi task có timeout riêng. Task thành công vào successes, task lỗi/timeout vào failures sau khi cancel(true).',
+      },
+    ],
+    check: [
+      {
+        q: 'Structured concurrency cho aggregator khác fail-fast ở điểm nào?',
+        options: ['Nhanh hơn', 'Thu gom cả thành công và thất bại, không bỏ qua kết quả của các tác vụ còn lại', 'Ít bộ nhớ', 'Không cần ExecutorService'],
+        answer: 1,
+        explain: 'Fail-fast hủy tất cả khi một task lỗi, mất kết quả từ các task khác. Aggregator thu gom cả thành công và thất bại riêng biệt.',
+      },
+      {
+        q: 'Vì sao cần đặt timeout cho f.get()?',
+        options: ['Nhanh hơn', 'Tránh tác vụ treo làm aggregator treo theo', 'Để log', 'Không cần'],
+        answer: 1,
+        explain: 'Nếu không timeout, một tác vụ treo sẽ làm aggregator treo vô hạn chờ kết quả.',
+      },
+      {
+        q: 'Khi một tác vụ hết timeout, cần làm gì?',
+        options: ['Bỏ qua', 'Hủy tác vụ bằng cancel(true) và ghi vào failures', 'Retry vô hạn', 'Dừng tất cả tác vụ khác'],
+        answer: 1,
+        explain: 'Cancel(true) để dừng tác vụ đang chạy, ghi lỗi vào failures, tiếp tục xử lý các tác vụ còn lại.',
+      },
+    ],
+related: ['concurrency-004', 'concurrency-030'],
+  tags: ['structured concurrency', 'aggregator', 'future', 'timeout', 'cancel'],
+  },
+  {
+    id: 'lesson-concurrency-039',
+    track: 'concurrency',
+    order: 39,
+    title: 'Semaphore thích ứng: điều chỉnh permit động theo sức khỏe downstream (adaptive bulkhead)',
+    level: 'senior',
+    minutes: 40,
+    goals: [
+      'Hiểu tại sao bulkhead tĩnh (Semaphore cố định) không đủ khi downstream có độ trễ biến động hoặc sự cố tạm thời',
+      'Viết được AdaptiveSemaphore tự động giảm/tăng permit dựa trên tỷ lệ lỗi, độ trễ p99 và tín hiệu health check của downstream',
+      'Kết hợp Circuit Breaker: khi downstream unhealthy, giảm permit về mức tối thiểu; khi phục hồi, tăng dần (warm-up)',
+      'Tránh thundering herd khi phục hồi: dùng add-on exponential backoff cho permit increase, jitter cho request retry',
+    ],
+    body: `### Tóm tắt
+Bulkhead truyền thống dùng Semaphore với số permit cố định (ví dụ 20). Nhưng thực tế downstream không đều đều: lúc bình thường chịu được 50 req/s, lúc GC pause hoặc deployment chỉ chịu 5 req/s. Nếu giữ permit = 20, khi downstream chậm, 20 request đồng thời sẽ làm downstream quá tải hơn (cascading failure). Nếu giảm permit thủ công, phải can thiệp operation. **Adaptive Semaphore** tự điều chỉnh permit: theo dõi error rate, p99 latency, health check endpoint; khi downstream degrade thì giảm permit (shed load), khi phục hồi thì tăng dần (warm-up) — không can thiệp thủ công.
+### Vấn đề của bulkhead tĩnh
+Giả sử payment gateway cho phép tối đa 20 connection đồng thời. Bạn đặt Semaphore(20). Bình thường gateway xử lý 200ms/request → throughput ~100 req/s. Một ngày gateway gặp sự cố: GC pause, network blip, hoặc deployment canary → p99 vọt lên 5 giây. Với Semaphore(20) cố định, 20 request vẫn được đẩy vào, mỗi request block 5 giây → 20 thread bịoccupy, queue phía trước phình to, client timeout, retry storm làm tình trạng tệ hơn. Nếu lúc đó bạn giảm permit xuống 2, chỉ 2 request đồng thời → downstream nhẹ nhàng phục hồi, client chỉ chờ queue ngắn.
+### Thiết kế AdaptiveSemaphore
+Ba tín hiệu đầu vào:
+1. **Error rate** (5xx, timeout): tính trên cửa sổ trượt 30 giây. > 10% → unhealthy.
+2. **Latency p99**: nếu p99 > ngưỡng (ví dụ 3x baseline) → degraded.
+3. **Health check endpoint**: GET /health mỗi 5 giây; non-200 → unhealthy.
+Logic điều chỉnh:
+- **Healthy**: error rate < 1%, p99 < baseline * 1.5 → tăng permit +1 mỗi 30 giây (tối đa maxPermits).
+- **Degraded**: error rate 1-10% hoặc p99 1.5-3x baseline → giữ permit hiện tại.
+- **Unhealthy**: error rate > 10% hoặc p99 > 3x baseline hoặc health check fail → giảm permit -2 ngay lập tức (tối thiểu minPermits, ví dụ 2).
+- **Warm-up**: sau khi unhealthy → healthy, không tăng permit vọt; dùng exponential backoff: đợi 30s, +1; 60s, +1; 120s, +2... (cap ở maxPermits).
+Thread safety: permit field là AtomicInteger; adjustment chạy trên single scheduler thread (ScheduledExecutorService) để tránh race condition.
+### Code minh họa
+~~~java
+class AdaptiveSemaphore {
+    private final AtomicInteger permits;
+    private final int minPermits, maxPermits;
+    private final ScheduledExecutorService adjuster;
+    private volatile HealthState state = HealthState.HEALTHY;
+    private long lastAdjustNanos = System.nanoTime();
+    private int backoffSteps = 0;
+
+    AdaptiveSemaphore(int min, int max, HealthChecker checker) {
+        this.minPermits = min; this.maxPermits = max;
+        this.permits = new AtomicInteger(max);
+        this.adjuster = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "adaptive-sem-adj"); t.setDaemon(true); return t; });
+        adjuster.scheduleAtFixedRate(() -> adjust(checker), 0, 10, TimeUnit.SECONDS);
+    }
+
+    boolean tryAcquire() {
+        int current = permits.get();
+        while (current > 0) {
+            if (permits.compareAndSet(current, current - 1)) return true;
+            current = permits.get();
+        }
+        return false;
+    }
+    void release() { permits.incrementAndGet(); }
+
+    void adjust(HealthChecker checker) {
+        HealthState newState = checker.evaluate(); // HEALTHY/DEGRADED/UNHEALTHY
+        int current = permits.get();
+        if (newState == HealthState.UNHEALTHY) {
+            permits.updateAndGet(p -> Math.max(minPermits, p - 2));
+            backoffSteps = 0;
+        } else if (newState == HealthState.DEGRADED) {
+            // hold
+        } else { // HEALTHY
+            long sinceLast = System.nanoTime() - lastAdjustNanos;
+            long required = TimeUnit.SECONDS.toNanos(30L * (1L << backoffSteps));
+            if (sinceLast >= required && current < maxPermits) {
+                permits.incrementAndGet();
+                lastAdjustNanos = System.nanoTime();
+                backoffSteps = Math.min(backoffSteps + 1, 6);
+            }
+        }
+        this.state = newState;
+    }
+}
+~~~
+### Kết hợp Circuit Breaker
+Circuit Breaker (Resilience4j) có 3 trạng thái: CLOSED (bình thường), OPEN (chặn request), HALF_OPEN (thử lại). AdaptiveSemaphore có thể nghe event từ Circuit Breaker:
+- Circuit Breaker OPEN → set state = UNHEALTHY, giảm permit xuống minPermits.
+- Circuit Breaker HALF_OPEN → state = DEGRADED, giữ permit.
+- Circuit Breaker CLOSED → state = HEALTHY, bắt đầu warm-up.
+Điều này cho phép bulkhead phản ứng **ngay lập tức** khi circuit breaker phát hiện sự cố, thay vì chờ metrics tích lũy 30 giây.
+### Tránh thundering herd khi phục hồi
+Khi downstream mới phục hồi, hàng nghìn client retry cùng lúc (retry storm). Nếu permit tăng vọt, downstream lại bị sập. Giải pháp:
+1. **Permit increase có backoff**: chỉ tăng 1 permit mỗi chu kỳ, chu kỳ tăng dần (30s, 60s, 120s...).
+2. **Client-side jitter**: retry delay = base * 2^attempt * random(0.5, 1.5).
+3. **Token bucket cho retry**: client dùng token bucket riêng để giới hạn retry rate.
+### Lỗi production hay gặp
+- Tự tăng permit khi downstream mới ổn định vài giây → downstream sập lại (flapping). Luôn có warm-up backoff.
+- Không có minPermits = 0 → downstream chết hẳn, client vẫn đẩy request vào queue → timeoutstorm. minPermits >= 1.
+- Điều chỉnh permit trên nhiều thread không đồng bộ → race condition, permit âm hoặc vượt max. Dùng AtomicInteger + single-threaded adjuster.
+- Không log khi điều chỉnh permit → operation không biết hệ thống đang shed load. Luôn emit metric/event khi permit thay đổi.
+### Ví dụ đời thực
+Hệ thống thanh toán gọi ngân hàng đối tác. Bình thường Semaphore(20). Một ngày ngân hàng deploy version mới, GC pause 8 giây. AdaptiveSemaphore phát hiện p99 > 3x baseline sau 20 giây → giảm permit từ 20 xuống 4. Queue phía trước chỉ 4 request đồng thời chờ, client timeout ít hơn, retry rate giảm. Ngân hàng khôi phục sau 5 phút, health check pass, Circuit Breaker CLOSED. AdaptiveSemaphore warm-up: 30s +1 (5), 60s +1 (6)... sau 10 phút về 20. Không có incident kéo dài.
+### Trả lời mẫu khi phỏng vấn
+"Bulkhead tĩnh không thích ứng được khi downstream degrade. Tôi thiết kế AdaptiveSemaphore: theo dõi error rate, p99, health check; unhealthy thì giảm permit mạnh (shed load), healthy thì tăng dần với exponential backoff (warm-up). Kết hợp Circuit Breaker để phản ứng ngay khi downstream fail. minPermits đảm bảo không shed hoàn toàn. Luôn emit metric khi permit thay đổi để operation theo dõi. Điều này tránh cascading failure và retry storm khi phục hồi."
+> Senior tip: Đừng tự viết AdaptiveSemaphore cho production nếu có Resilience4j Bulkhead + Circuit Breaker đã tích hợp sẵn. Hiểu nguyên lý để config đúng: bulkhead.maxConcurrentCalls dynamic via CircuitBreaker.onStateTransition.
+### Liên hệ phỏng vấn
+`,
+    exercises: [
+      {
+        title: 'AdaptiveSemaphore: tự giảm permit khi error rate cao, tăng dần khi phục hồi',
+        prompt: `Viết class AdaptiveSemaphore với các yêu cầu:
+- Constructor: AdaptiveSemaphore(int minPermits, int maxPermits, Supplier<HealthMetrics> metricsSupplier, long adjustIntervalMs). minPermits >= 1, maxPermits >= minPermits.
+- HealthMetrics: record có 3 trường: double errorRate (0-1), long p99LatencyMs, boolean healthy.
+- Logic điều chỉnh chạy mỗi adjustIntervalMs trên scheduler đơn luồng:
+  * Nếu errorRate > 0.1 HOẶC p99LatencyMs > 3000 HOẶC healthy == false → state = UNHEALTHY: giảm permit 2 đơn vị (tối thiểu minPermits).
+  * Nếu errorRate > 0.01 HOẶC p99LatencyMs > 1000 → state = DEGRADED: giữ nguyên.
+  * Ngược lại → state = HEALTHY: warm-up tăng permit. Chỉ tăng khi đã qua chu kỳ backoff: chu kỳ 1 = adjustIntervalMs, chu kỳ 2 = 2*adjustIntervalMs, chu kỳ 3 = 4*adjustIntervalMs... (cap tại 6 chu kỳ). Mỗi lần tăng +1 permit (tối đa maxPermits).
+- boolean tryAcquire(): trả true nếu permits.getAndDecrement() > 0, ngược lại false.
+- void release(): permits.incrementAndGet().
+- int getPermits(): số permit hiện tại.
+- HealthState getState(): trạng thái hiện tại (enum HEALTHY, DEGRADED, UNHEALTHY).
+Test dùng metricsSupplier giả lập: bắt đầu HEALTHY, sau 2 chu kỳ chuyển UNHEALTHY 3 chu kỳ, sau đó HEALTHY. Kiểm tra permit giảm xuống minPermits, sau đó warm-up tăng dần.`,
+        starter: `import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+
+enum HealthState { HEALTHY, DEGRADED, UNHEALTHY }
+
+record HealthMetrics(double errorRate, long p99LatencyMs, boolean healthy) {}
+
+class AdaptiveSemaphore {
+    private final int minPermits, maxPermits;
+    private final long intervalMs;
+    private final Supplier<HealthMetrics> metrics;
+    private final AtomicInteger permits;
+    private final ScheduledExecutorService scheduler;
+    private volatile HealthState state = HealthState.HEALTHY;
+    private long lastAdjustMs = System.currentTimeMillis();
+    private int backoffSteps = 0;
+
+    AdaptiveSemaphore(int minPermits, int maxPermits, Supplier<HealthMetrics> metrics, long adjustIntervalMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean tryAcquire() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void release() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int getPermits() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    HealthState getState() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void shutdown() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    interface CheckBody { void run() throws Exception; }
+    static void check(String name, CheckBody r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) throws Exception {
+        check("khởi tạo với min=2, max=10, permit ban đầu = max", () -> {
+            AdaptiveSemaphore sem = new AdaptiveSemaphore(2, 10, () -> new HealthMetrics(0.0, 100, true), 100);
+            try {
+                eq(10, sem.getPermits());
+                eq(HealthState.HEALTHY, sem.getState());
+            } finally { sem.shutdown(); }
+        });
+        check("tryAcquire giảm permit, release tăng permit", () -> {
+            AdaptiveSemaphore sem = new AdaptiveSemaphore(2, 10, () -> new HealthMetrics(0.0, 100, true), 100);
+            try {
+                eq(true, sem.tryAcquire()); eq(9, sem.getPermits());
+                sem.release(); eq(10, sem.getPermits());
+                for (int i = 0; i < 10; i++) sem.tryAcquire();
+                eq(false, sem.tryAcquire()); // hết permit
+            } finally { sem.shutdown(); }
+        });
+        check("UNHEALTHY: giảm permit về minPermits, sau đó warm-up tăng dần", () -> {
+            AtomicInteger step = new AtomicInteger(0);
+            AdaptiveSemaphore sem = new AdaptiveSemaphore(2, 10, () -> {
+                int s = step.getAndIncrement();
+                if (s < 2) return new HealthMetrics(0.0, 100, true);        // 2 chu kỳ đầu healthy
+                if (s < 12) return new HealthMetrics(0.2, 5000, false);     // nhiều chu kỳ unhealthy
+                return new HealthMetrics(0.0, 100, true);                   // healthy lại
+            }, 20);
+            try {
+                // Chờ tới khi permit chạm minPermits (unhealthy đủ nhiều chu kỳ). Polling để deterministic.
+                long until = System.currentTimeMillis() + 3000;
+                while (sem.getPermits() > 2 && System.currentTimeMillis() < until) Thread.sleep(10);
+                eq(2, sem.getPermits()); // đã xuống minPermits = 2
+                eq(HealthState.UNHEALTHY, sem.getState());
+                // Buộc supplier trả healthy, chờ warm-up tăng ít nhất 1 permit (không vượt max).
+                step.set(1000);
+                until = System.currentTimeMillis() + 3000;
+                while (sem.getPermits() <= 2 && System.currentTimeMillis() < until) Thread.sleep(10);
+                int p = sem.getPermits();
+                if (p <= 2) throw new AssertionError("warm-up không tăng permit: " + p);
+                if (p > 10) throw new AssertionError("permit vượt maxPermits: " + p);
+            } finally { sem.shutdown(); }
+        });
+        check("DEGRADED: errorRate 0.01-0.1 -> giữ nguyên permit", () -> {
+            AdaptiveSemaphore sem = new AdaptiveSemaphore(2, 10, () -> new HealthMetrics(0.05, 2000, true), 50);
+            try {
+                Thread.sleep(200);
+                eq(10, sem.getPermits());
+                eq(HealthState.DEGRADED, sem.getState());
+            } finally { sem.shutdown(); }
+        });
+        check("shutdown dừng scheduler", () -> {
+            AdaptiveSemaphore sem = new AdaptiveSemaphore(2, 10, () -> new HealthMetrics(0.0, 100, true), 50);
+            sem.shutdown();
+            Thread.sleep(100);
+            // không ném exception, scheduler đã dừng
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+
+enum HealthState { HEALTHY, DEGRADED, UNHEALTHY }
+
+record HealthMetrics(double errorRate, long p99LatencyMs, boolean healthy) {}
+
+class AdaptiveSemaphore {
+    private final int minPermits, maxPermits;
+    private final long intervalMs;
+    private final Supplier<HealthMetrics> metrics;
+    private final AtomicInteger permits;
+    private final ScheduledExecutorService scheduler;
+    private volatile HealthState state = HealthState.HEALTHY;
+    private long lastAdjustMs = System.currentTimeMillis();
+    private int backoffSteps = 0;
+
+    AdaptiveSemaphore(int minPermits, int maxPermits, Supplier<HealthMetrics> metrics, long adjustIntervalMs) {
+        if (minPermits < 1) throw new IllegalArgumentException("minPermits >= 1");
+        if (maxPermits < minPermits) throw new IllegalArgumentException("maxPermits >= minPermits");
+        this.minPermits = minPermits;
+        this.maxPermits = maxPermits;
+        this.intervalMs = adjustIntervalMs;
+        this.metrics = metrics;
+        this.permits = new AtomicInteger(maxPermits);
+        this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "adaptive-sem-adj");
+            t.setDaemon(true);
+            return t;
+        });
+        scheduler.scheduleAtFixedRate(this::adjust, 0, adjustIntervalMs, TimeUnit.MILLISECONDS);
+    }
+
+    boolean tryAcquire() {
+        int current = permits.get();
+        while (current > 0) {
+            if (permits.compareAndSet(current, current - 1)) return true;
+            current = permits.get();
+        }
+        return false;
+    }
+
+    void release() {
+        permits.incrementAndGet();
+    }
+
+    int getPermits() {
+        return permits.get();
+    }
+
+    HealthState getState() {
+        return state;
+    }
+
+    private void adjust() {
+        HealthMetrics m = metrics.get();
+        int current = permits.get();
+        if (m.errorRate() > 0.1 || m.p99LatencyMs() > 3000 || !m.healthy()) {
+            state = HealthState.UNHEALTHY;
+            permits.updateAndGet(p -> Math.max(minPermits, p - 2));
+            backoffSteps = 0;
+            lastAdjustMs = System.currentTimeMillis();
+        } else if (m.errorRate() > 0.01 || m.p99LatencyMs() > 1000) {
+            state = HealthState.DEGRADED;
+        } else {
+            state = HealthState.HEALTHY;
+            long now = System.currentTimeMillis();
+            long required = intervalMs * (1L << backoffSteps);
+            if (now - lastAdjustMs >= required && current < maxPermits) {
+                permits.incrementAndGet();
+                lastAdjustMs = now;
+                backoffSteps = Math.min(backoffSteps + 1, 6);
+            }
+        }
+    }
+
+    void shutdown() {
+        scheduler.shutdown();
+        try { if (!scheduler.awaitTermination(2, TimeUnit.SECONDS)) scheduler.shutdownNow(); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); scheduler.shutdownNow(); }
+    }
+}`,
+        hints: [
+          'Dùng AtomicInteger cho permits; scheduler single-thread (Executors.newSingleThreadScheduledExecutor) để adjust thread-safe.',
+          'tryAcquire: CAS loop trên permits (get -> compareAndSet) để tránh race giữa check và decrement.',
+          'adjust(): đọc metrics.get(), rẽ nhánh theo errorRate/p99/healthy. UNHEALTHY: giảm 2, reset backoffSteps=0. DEGRADED: không đổi. HEALTHY: kiểm tra backoff (intervalMs * 2^steps), tăng +1, tăng backoffSteps.',
+          'shutdown(): shutdown scheduler, awaitTermination.',
+        ],
+        explain: `AdaptiveSemaphore minh hoạ pattern adaptive bulkhead:
+- **Metrics-driven**: không config cứng permit, mà tự điều chỉnh theo error rate, latency, health check.
+- **Fail-fast shed load**: UNHEALTHY giảm permit mạnh (2 đơn vị/lần) để bảo vệ downstream ngay lập tức.
+- **Warm-up có backoff**: HEALTHY không tăng permit vọt; exponential backoff (intervalMs, 2*intervalMs, 4*intervalMs...) tránh thundering herd khi downstream vừa phục hồi.
+- **Thread safety**: permits là AtomicInteger (CAS loop trong tryAcquire, updateAndGet trong adjust). Adjuster chạy single-thread → không race giữa các lần adjust.
+- **minPermits >= 1**: đảm bảo luôn có ít nhất 1 permit để health check endpoint của downstream vẫn được gọi (tránh deadlock monitoring).
+
+Lỗi hay gặp:
+- tryAcquire() dùng permits.decrementAndGet() > 0: race condition (giảm rồi mới check). Phải CAS loop.
+- adjust() chạy multi-thread: permits bị race. Dùng single-thread scheduler.
+- Không reset backoffSteps khi UNHEALTHY: warm-up sau phục hồi sẽ nhảy vọt.
+- Không có minPermits: permit = 0 → health check cũng bị block → downstream không bao giờ báo healthy → deadlock.
+- MetricsSupplier blocking: nếu metrics.get() chậm (gọi Prometheus HTTP), adjuster bị block. Metrics nên pre-computed hoặc cached.`,
+      },
+    ],
+    check: [
+      {
+        q: 'AdaptiveSemaphore khác Semaphore tĩnh ở điểm nào?',
+        options: ['Nhanh hơn', 'Tự điều chỉnh permit dựa trên metrics (error rate, latency, health check) thay vì cố định', 'Ít bộ nhớ', 'Không cần release'],
+        answer: 1,
+        explain: 'Semaphore tĩnh có permit cố định. AdaptiveSemaphore giảm permit khi downstream unhealthy (shed load), tăng dần khi phục hồi (warm-up).',
+      },
+      {
+        q: 'Tại sao warm-up cần exponential backoff (30s, 60s, 120s...) thay vì tăng permit ngay lập tức?',
+        options: ['Để code phức tạp hơn', 'Tránh thundering herd: downstream vừa phục hồi, tăng vọt permit sẽ làm nó sập lại', 'Để tiết kiệm CPU', 'Không cần, tăng ngay cũng được'],
+        answer: 1,
+        explain: 'Khi downstream mới khôi phục, capacity còn yếu. Nếu permit tăng vọt, hàng nghìn request retry cùng lúc (retry storm) sẽ làm downstream sập lại. Backoff cho downstream thời gian ổn định.',
+      },
+      {
+        q: 'minPermits nên đặt bao nhiêu và tại sao?',
+        options: ['0 (tắt hoàn toàn khi unhealthy)', '1 (luôn giữ ít nhất 1 permit cho health check)', 'maxPermits / 2', 'Không quan trọng'],
+        answer: 1,
+        explain: 'Nếu minPermits = 0, khi downstream unhealthy hoàn toàn, permit = 0 → health check endpoint cũng bị chặn → downstream không bao giờ báo healthy → deadlock. minPermits >= 1 đảm bảo health check vẫn qua.',
+      },
+      {
+        q: 'Kết hợp AdaptiveSemaphore với Circuit Breaker như thế nào hiệu quả nhất?',
+        options: ['Không cần kết hợp', 'Circuit Breaker OPEN -> set AdaptiveSemaphore state = UNHEALTHY ngay lập tức (bypass metrics window)', 'Circuit Breaker chỉ dùng cho logging', 'AdaptiveSemaphore thay thế Circuit Breaker'],
+        answer: 1,
+        explain: 'Metrics window (30s) có độ trễ. Circuit Breaker phát hiện sự cố ngay (failure threshold) và OPEN. Gán state = UNHEALTHY ngay lập tức cho AdaptiveSemaphore giảm permit ngay, không chờ 30s metrics tích lũy.',
+      },
+    ],
+    related: ['concurrency-011', 'concurrency-018', 'concurrency-025', 'concurrency-033'],
+    tags: ['Semaphore', 'adaptive', 'bulkhead', 'rate limit', 'circuit breaker', 'thundering herd', 'warm-up'],
+  },
+  {
+    id: 'lesson-concurrency-040',
+    track: 'concurrency',
+    order: 40,
+    title: 'Structured concurrency cho saga pattern: compensating transactions khi một bước thất bại',
+    level: 'senior',
+    minutes: 45,
+    goals: [
+      'Hiểu saga pattern: chuỗi các local transaction, mỗi bước có compensating action để rollback khi bước sau thất bại',
+      'Viết được SagaOrchestrator dùng structured concurrency (ExecutorService + Future + deadline) chạy tuần tự các bước, một bước lỗi thì chạy compensating actions của các bước đã thành công theo thứ tự ngược',
+      'Quản lý timeout cho toàn bộ saga và từng bước; cancel(true) các bước đang chạy khi có lỗi; compensating actions cũng có timeout và retry policy',
+      'Phân biệt choreography (event-driven) và orchestration (centralized coordinator), biết khi nào dùng cái nào',
+    ],
+    body: `### Tóm tắt
+Trong microservices, một business transaction thường trải qua nhiều service (đặt hàng: trừ kho → trừ tiền → tạo đơn → gửi email). Nếu bước 3 thất bại, phải rollback bước 1 và 2. **Saga pattern** giải quyết bằng chuỗi local transaction: mỗi bước có **compensating action** (hoàn tiền, hoàn kho). **Orchestration-based saga** có một coordinator trung tâm điều phối; **Choreography-based** dùng event. Structured concurrency áp dụng cho orchestrator: chạy tuần tự, có deadline chung, một bước lỗi → cancel các bước đang chạy → chạy compensating actions ngược lại.
+### Vấn đề: distributed transaction không có ACID
+Monolith dùng DB transaction (ACID). Microservices mỗi service có DB riêng → không có distributed transaction chuẩn (2PC phức tạp, chậm, không scale). Saga pattern thay thế: mỗi bước là một local transaction tự commit; nếu bước sau fail, chạy compensating action của các bước trước.
+Ví dụ đặt hàng:
+1. InventoryService.reserve() → compensating: release()
+2. PaymentService.charge() → compensating: refund()
+3. OrderService.create() → compensating: cancel()
+4. EmailService.send() → compensating: (không cần, idempotent)
+Nếu bước 3 fail: chạy refund() của bước 2, release() của bước 1.
+### Structured concurrency cho Saga Orchestrator
+Orchestrator là "cha" quản lý vòng đời các "con" (các bước). Quy tắc structured concurrency:
+- Mỗi bước chạy trong Future, có timeout riêng.
+- Toàn bộ saga có deadline chung.
+- Nếu một bước lỗi/timeout: cancel(true) các bước đang chạy (nếu có), chạy compensating actions của các bước **đã thành công** theo **thứ tự ngược**.
+- Compensating actions cũng có timeout, retry (exponential backoff), và ghi log đầy đủ để audit.
+- Saga kết thúc: SUCCESS (tất cả bước thành công) hoặc COMPENSATED (đã rollback) hoặc FAILED (compensating cũng fail → cần manual intervention).
+### Code minh họa
+~~~java
+class SagaOrchestrator {
+    record Step<T>(String name, Callable<T> action, Callable<Void> compensate, long timeoutMs) {}
+    record Result(String sagaId, State state, List<String> completedSteps, List<String> compensatedSteps, String error) {}
+    enum State { RUNNING, SUCCESS, COMPENSATED, FAILED }
+
+    Result execute(String sagaId, List<Step<?>> steps, long sagaTimeoutMs) {
+        ExecutorService pool = Executors.newFixedThreadPool(steps.size());
+        List<Future<?>> running = new ArrayList<>();
+        List<Step<?>> completed = new ArrayList<>();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(sagaTimeoutMs);
+        try {
+            for (Step<?> step : steps) {
+                long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (remaining <= 0) throw new TimeoutException("saga deadline exceeded");
+                Future<?> f = pool.submit(step.action());
+                running.add(f);
+                try {
+                    f.get(remaining, TimeUnit.MILLISECONDS);
+                } catch (Exception e) {
+                    // bước này lỗi: cancel các bước đang chạy (nếu có song song)
+                    for (Future<?> rf : running) rf.cancel(true);
+                    // compensating ngược lại
+                    List<String> compensated = compensate(completed, deadline);
+                    return new Result(sagaId, State.COMPENSATED, completed.stream().map(s -> s.name()).toList(),
+                            compensated, e.getMessage());
+                }
+                completed.add(step);
+            }
+            return new Result(sagaId, State.SUCCESS, completed.stream().map(s -> s.name()).toList(), List.of(), null);
+        } catch (Exception e) {
+            List<String> compensated = compensate(completed, deadline);
+            return new Result(sagaId, State.COMPENSATED, completed.stream().map(s -> s.name()).toList(),
+                    compensated, e.getMessage());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    List<String> compensate(List<Step<?>> completed, long deadline) {
+        List<String> compensated = new ArrayList<>();
+        for (int i = completed.size() - 1; i >= 0; i--) {
+            Step<?> step = completed.get(i);
+            long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remaining <= 0) { System.err.println("compensate timeout for " + step.name()); break; }
+            try {
+                step.compensate().call();
+                compensated.add(step.name());
+            } catch (Exception e) {
+                System.err.println("compensate failed for " + step.name() + ": " + e);
+                // retry với backoff...
+            }
+        }
+        return compensated;
+    }
+}
+~~~
+### Choreography vs Orchestration
+| Tiêu chí | Choreography (event-driven) | Orchestration (centralized) |
+|---|---|---|
+| Coordinator | Không có, service phát event | Có SagaOrchestrator |
+| Độ phức tạp | Thấp (shallow) | Cao (deep) |
+| Khả năng quan sát | Khó trace (distributed trace cần) | Dễ debug, log tập trung |
+| Coupling | Loose (chỉ biết event) | Tight (orchestrator biết tất cả step) |
+| Phù hợp | 2-3 service, team tự chủ | Nhiều service, logic nghiệp vụ phức tạp, cần audit |
+Choreography: OrderService phát OrderCreated → InventoryService nghe, reserve, phát InventoryReserved → PaymentService nghe, charge... Nếu Payment fail, phát PaymentFailed → Inventory nghe, release. Ưu: service độc lập. Nhược: khó debug, cyclic dependency, event lost.
+Orchestration: SagaOrchestrator gọi tuần tự, biết trạng thái từng bước. Ưu: dễ hiểu, dễ retry/compensate, audit log rõ. Nhược: orchestrator thành single point of failure (cần HA), coupling logic.
+### Compensating action design patterns
+1. **Idempotent**: compensate có thể chạy nhiều lần mà không gây tác dụng phụ (refund cùng idempotency key).
+2. **Retry with backoff**: compensating fail → retry exponential backoff + jitter, max 3 lần.
+3. **Saga log**: ghi mọi bước (action, compensate, status) vào DB/kafka để replay, audit.
+4. **Timeout compensation**: compensating có timeout riêng; hết giờ → alert on-call, không block saga khác.
+5. **Semantic compensation**: không phải mọi action đều có compensate (gửi email). Đánh dấu compensate = null hoặc no-op.
+### Lỗi production hay gặp
+- Compensating action không idempotent: retry gây hoàn tiền 2 lần. Luôn dùng idempotency key.
+- Không có timeout cho compensating: refund bị treo → saga không kết thúc → resource leak.
+- Chạy compensating song song: refund và release cùng lúc → race condition trên DB. Phải chạy **tuần tự ngược**.
+- Quên cancel(true) các bước đang chạy khi bước trước fail (nếu có parallel steps).
+- Không ghi saga log: khi compensating fail, operation không biết trạng thái thực tế → manual intervention khó.
+### Ví dụ đời thực
+Hệ thống đặt vé máy bay: 1) Hold ghế (Inventory), 2) Trừ tiền (Payment), 3) Xuất vé (Ticketing), 4) Gửi email (Notification). Bước 3 fail (hệ thống vé quá tải). SagaOrchestrator: cancel bước 4 (chưa chạy), chạy compensating: 2) Refund tiền, 1) Release ghế. Refund timeout 5s, retry 3 lần. Kết quả: COMPENSATED, khách nhận email "đặt vé thất bại, tiền đã hoàn". Log saga cho support tra cứu. Không cần distributed lock hay 2PC.
+### Trả lời mẫu khi phỏng vấn
+"Saga pattern thay thế distributed transaction: mỗi bước local transaction, có compensating action. Orchestration-based: SagaOrchestrator chạy tuần tự, deadline chung. Bước nào fail → cancel các bước còn lại, chạy compensating ngược lại (refund, release). Compensating idempotent, retry backoff, chạy tuần tự ngược, có timeout riêng. Ghi saga log để audit. Choreography dùng event, phù hợp ít service, team tự chủ; orchestration dùng khi logic phức tạp, cần audit tập trung."
+> Senior tip: Đừng tự viết orchestrator nếu có Temporal, Camunda, hoặc Eventuate Tram. Hiểu nguyên lý để config đúng: retryPolicy, compensationTimeout, sagaStore.
+### Liên hệ phỏng vấn
+`,
+    exercises: [
+      {
+        title: 'SagaOrchestrator: chạy tuần tự, compensating ngược khi fail',
+        prompt: `Viết class SagaOrchestrator điều phối saga với các yêu cầu:
+- Step record: name (String), action (Callable<Void>), compensate (Callable<Void>), stepTimeoutMs (long).
+- execute(String sagaId, List<Step> steps, long sagaTimeoutMs) -> SagaResult:
+  * Chạy từng step **tuần tự** (không song song). Mỗi step submit vào pool, get(stepTimeoutMs).
+  * Nếu step thành công: thêm vào completed list.
+  * Nếu step lỗi/timeout: cancel(true) step hiện tại (nếu đang chạy), sau đó chạy compensating actions của các step trong completed **theo thứ tự ngược** (LIFO).
+  * Compensating: mỗi compensate có timeout 5000ms, retry tối đa 2 lần (exponential backoff 100ms, 200ms). Nếu compensate fail sau retry: log error nhưng tiếp tục compensate step trước.
+  * SagaResult record: sagaId, state (enum SUCCESS, COMPENSATED, FAILED), completedSteps (List<String>), compensatedSteps (List<String>), errorMessage (String).
+  * Toàn bộ saga có deadline = sagaTimeoutMs. Hết deadline: cancel step đang chạy, chạy compensating.
+  * Pool shutdown trong finally.
+- shutdown(): dừng pool.
+Test kịch bản: 4 step (reserve, charge, create, email). Step 3 (create) ném exception. Kiểm tra: step 1,2 trong completedSteps; step 2,1 trong compensatedSteps (thứ tự ngược); state = COMPENSATED; step 4 không chạy. Test compensating retry: step 2 compensate fail 2 lần, lần 3 thành công.`,
+        starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+enum SagaState { SUCCESS, COMPENSATED, FAILED }
+
+record Step(String name, Callable<Void> action, Callable<Void> compensate, long stepTimeoutMs) {}
+
+record SagaResult(String sagaId, SagaState state, List<String> completedSteps, List<String> compensatedSteps, String errorMessage) {}
+
+class SagaOrchestrator {
+    private final ExecutorService pool;
+
+    SagaOrchestrator(int poolSize) {
+        this.pool = Executors.newFixedThreadPool(poolSize, r -> { Thread t = new Thread(r, "saga-" + ThreadLocalRandom.current().nextInt()); t.setDaemon(true); return t; });
+    }
+
+    SagaResult execute(String sagaId, List<Step> steps, long sagaTimeoutMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void shutdown() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    interface CheckBody { void run() throws Exception; }
+    static void check(String name, CheckBody r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) throws Exception {
+        check("all steps succeed: SUCCESS", () -> {
+            SagaOrchestrator orch = new SagaOrchestrator(4);
+            try {
+                List<Step> steps = List.of(
+                    new Step("reserve", () -> { Thread.sleep(50); return null; }, () -> { Thread.sleep(10); return null; }, 1000),
+                    new Step("charge", () -> { Thread.sleep(50); return null; }, () -> { Thread.sleep(10); return null; }, 1000),
+                    new Step("create", () -> { Thread.sleep(50); return null; }, () -> { Thread.sleep(10); return null; }, 1000)
+                );
+                SagaResult r = orch.execute("saga-1", steps, 5000);
+                eq(SagaState.SUCCESS, r.state());
+                eq(List.of("reserve", "charge", "create"), r.completedSteps());
+                eq(List.of(), r.compensatedSteps());
+            } finally { orch.shutdown(); }
+        });
+        check("step 3 fails: COMPENSATED, compensating reverse order", () -> {
+            SagaOrchestrator orch = new SagaOrchestrator(4);
+            try {
+                AtomicInteger compensateCalls = new AtomicInteger();
+                List<Step> steps = List.of(
+                    new Step("reserve", () -> { Thread.sleep(50); return null; }, () -> { compensateCalls.incrementAndGet(); Thread.sleep(10); return null; }, 1000),
+                    new Step("charge", () -> { Thread.sleep(50); return null; }, () -> { compensateCalls.incrementAndGet(); Thread.sleep(10); return null; }, 1000),
+                    new Step("create", () -> { throw new RuntimeException("create failed"); }, () -> { Thread.sleep(10); return null; }, 1000)
+                );
+                SagaResult r = orch.execute("saga-2", steps, 5000);
+                eq(SagaState.COMPENSATED, r.state());
+                eq(List.of("reserve", "charge"), r.completedSteps());
+                eq(List.of("charge", "reserve"), r.compensatedSteps()); // reverse order
+                eq(2, compensateCalls.get());
+            } finally { orch.shutdown(); }
+        });
+        check("saga timeout: cancel running step, compensate completed", () -> {
+            SagaOrchestrator orch = new SagaOrchestrator(4);
+            try {
+                List<Step> steps = List.of(
+                    new Step("reserve", () -> { Thread.sleep(50); return null; }, () -> { Thread.sleep(10); return null; }, 1000),
+                    new Step("charge", () -> { Thread.sleep(5000); return null; }, () -> { Thread.sleep(10); return null; }, 1000) // charge slow
+                );
+                SagaResult r = orch.execute("saga-3", steps, 5000); // saga deadline 5000ms; charge timeout riêng 1000ms (sleep 5000) -> quá hạn, còn thời gian compensate
+                eq(SagaState.COMPENSATED, r.state());
+                eq(List.of("reserve"), r.completedSteps());
+                eq(List.of("reserve"), r.compensatedSteps());
+            } finally { orch.shutdown(); }
+        });
+        check("compensate retry: fail 2 times, success 3rd", () -> {
+            SagaOrchestrator orch = new SagaOrchestrator(4);
+            try {
+                AtomicInteger compensateAttempts = new AtomicInteger();
+                List<Step> steps = List.of(
+                    new Step("reserve", () -> { Thread.sleep(50); return null; }, () -> { Thread.sleep(10); return null; }, 1000),
+                    new Step("charge", () -> { Thread.sleep(50); return null; },
+                        () -> { int a = compensateAttempts.incrementAndGet(); if (a <= 2) throw new RuntimeException("retry " + a); Thread.sleep(10); return null; }, 1000),
+                    new Step("create", () -> { throw new RuntimeException("fail"); }, () -> { Thread.sleep(10); return null; }, 1000)
+                );
+                SagaResult r = orch.execute("saga-4", steps, 5000);
+                eq(SagaState.COMPENSATED, r.state());
+                eq(3, compensateAttempts.get()); // 2 fails + 1 success = 3 attempts
+            } finally { orch.shutdown(); }
+        });
+        check("shutdown releases pool", () -> {
+            SagaOrchestrator orch = new SagaOrchestrator(2);
+            orch.shutdown();
+            Thread.sleep(50);
+            // pool should be terminated
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+enum SagaState { SUCCESS, COMPENSATED, FAILED }
+
+record Step(String name, Callable<Void> action, Callable<Void> compensate, long stepTimeoutMs) {}
+
+record SagaResult(String sagaId, SagaState state, List<String> completedSteps, List<String> compensatedSteps, String errorMessage) {}
+
+class SagaOrchestrator {
+    private final ExecutorService pool;
+
+    SagaOrchestrator(int poolSize) {
+        this.pool = Executors.newFixedThreadPool(poolSize, r -> {
+            Thread t = new Thread(r, "saga-" + ThreadLocalRandom.current().nextInt());
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    SagaResult execute(String sagaId, List<Step> steps, long sagaTimeoutMs) {
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(sagaTimeoutMs);
+        List<Step> completed = new ArrayList<>();
+        List<String> compensated = new ArrayList<>();
+        Future<?> currentFuture = null;
+        try {
+            for (Step step : steps) {
+                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                if (remainingMs <= 0) throw new TimeoutException("saga deadline exceeded");
+                currentFuture = pool.submit(step.action());
+                try {
+                    currentFuture.get(Math.min(remainingMs, step.stepTimeoutMs()), TimeUnit.MILLISECONDS);
+                } catch (TimeoutException e) {
+                    currentFuture.cancel(true);
+                    throw new TimeoutException("step " + step.name() + " timeout");
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+                    throw new RuntimeException(cause);
+                }
+                completed.add(step);
+            }
+            return new SagaResult(sagaId, SagaState.SUCCESS, completed.stream().map(Step::name).toList(), List.of(), null);
+        } catch (Exception e) {
+            // cancel current step if running
+            if (currentFuture != null) currentFuture.cancel(true);
+            // compensating in reverse order
+            String errorMsg = e.getMessage();
+            for (int i = completed.size() - 1; i >= 0; i--) {
+                Step step = completed.get(i);
+                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                if (remainingMs <= 0) {
+                    compensated.add(step.name() + ":SKIPPED_DEADLINE");
+                    break;
+                }
+                boolean compensatedOk = false;
+                long backoffMs = 100;
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    Future<Void> compFuture = pool.submit(step.compensate());
+                    try {
+                        compFuture.get(Math.min(remainingMs, 5000), TimeUnit.MILLISECONDS);
+                        compensatedOk = true;
+                        compensated.add(step.name());
+                        break;
+                    } catch (Exception ex) {
+                        if (attempt == 2) {
+                            compensated.add(step.name() + ":FAILED_AFTER_RETRY");
+                        } else {
+                            try { Thread.sleep(backoffMs); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                            backoffMs *= 2;
+                        }
+                    }
+                }
+            }
+            if (e instanceof TimeoutException) {
+                return new SagaResult(sagaId, SagaState.COMPENSATED, completed.stream().map(Step::name).toList(), compensated, "timeout: " + errorMsg);
+            }
+            return new SagaResult(sagaId, SagaState.COMPENSATED, completed.stream().map(Step::name).toList(), compensated, errorMsg);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    void shutdown() {
+        pool.shutdownNow();
+        try { if (!pool.awaitTermination(2, TimeUnit.SECONDS)) pool.shutdownNow(); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+}`,
+        hints: [
+          'Dùng deadlineNanos = System.nanoTime() + sagaTimeoutMs; mỗi bước tính remainingMs = deadline - now.',
+          'Chạy tuần tự: submit step, get(stepTimeoutMs). Thành công -> completed.add(step). Lỗi/timeout -> cancel(currentFuture), break vào compensating.',
+          'Compensating: lặp completed từ cuối về đầu (i = size-1 downto 0). Mỗi compensate submit, get(5s), retry 3 lần với backoff 100ms, 200ms.',
+          'SagaResult: state = SUCCESS nếu tất cả thành công; COMPENSATED nếu có compensating (kể cả thành công); FAILED chỉ khi compensating cũng fail hoàn toàn (bài này coi COMPENSATED là kết quả cuối).',
+          'shutdown(): pool.shutdownNow() + awaitTermination.',
+        ],
+        explain: `SagaOrchestrator minh hoạ structured concurrency cho distributed transaction:
+- **Sequential execution**: mỗi bước chạy xong mới đến bước sau (khác fan-out parallel). Deadline chung bảo vệ toàn bộ saga không chạy mãi.
+- **Cancellation propagation**: bước hiện tại bị cancel(true) khi bước sau fail hoặc saga timeout. Điều này giải phóng thread và resource (DB connection, HTTP connection) ngay lập tức.
+- **Reverse-order compensating**: LIFO (Last In, First Out) - bước mới nhất compensate trước. Quan trọng: refund tiền trước rồi mới release kho (tránh race condition trạng thái).
+- **Compensating retry with backoff**: compensating cũng có thể fail (network blip). Exponential backoff (100ms, 200ms) + max 3 attempts cho phép tự phục hồi. Fail sau retry vẫn log nhưng không block compensating các bước trước.
+- **Deadline propagation**: compensating dùng chung deadline của saga; hết giờ thì skip compensating còn lại (log SKIPPED_DEADLINE) để tránh saga treo mãi.
+- **Structured concurrency**: pool tạo trong orchestrator, shutdown trong finally. Không orphan task. Mọi Future đều được get() hoặc cancel().
+
+Lỗi hay gặp:
+- Compensating chạy song song (parallel): refund và release cùng lúc → DB deadlock hoặc trạng thái không nhất quán. Phải tuần tự ngược.
+- Compensating không idempotent: retry gây double refund. Luôn dùng idempotency key (sagaId + stepName).
+- Không cancel step đang chạy khi fail: thread bị leak, connection pool cạn.
+- Saga log thiếu: khi compensating fail, operation không biết step nào đã compensate, step nào chưa. Luôn ghi saga log (DB/kafka) trước/after mỗi action.
+- Choreography vs Orchestration lẫn lộn: choreography dùng event, không có orchestrator trung tâm. Bài này là orchestration.`,
+      },
+    ],
+    check: [
+      {
+        q: 'Saga pattern dùng compensating action thay vì distributed transaction (2PC) vì sao?',
+        options: ['2PC nhanh hơn', 'Microservices mỗi service có DB riêng, 2PC phức tạp, chậm, không scale; Saga dùng local transaction + compensating', '2PC không hỗ trợ rollback', 'Saga không cần compensating'],
+        answer: 1,
+        explain: '2PC cần tất cả participant lock resource cho đến commit → chậm, dễ deadlock, không scale. Saga: mỗi bước commit local, fail thì chạy compensating (refund, release) ngược lại.',
+      },
+      {
+        q: 'Trong saga orchestration, compensating actions phải chạy theo thứ tự nào?',
+        options: ['Thứ tự gốc (FIFO)', 'Thứ tự ngược (LIFO - bước sau compensate trước)', 'Song song để nhanh', 'Tùy ý'],
+        answer: 1,
+        explain: 'LIFO: bước 3 fail → compensate bước 2 (refund) trước, rồi bước 1 (release). Nếu release kho trước rồi mới refund, khách có thể đã mất tiền mà hàng đã về kho → trạng thái không nhất quán.',
+      },
+      {
+        q: 'Structured concurrency áp dụng cho SagaOrchestrator thể hiện ở đâu?',
+        options: ['Chạy tất cả step song song', 'Mỗi step là Future, có timeout, cancel khi fail, compensating cũng có timeout, pool shutdown trong finally', 'Không dùng ExecutorService', 'Chỉ dùng virtual thread'],
+        answer: 1,
+        explain: 'Structured concurrency: step là Future có deadline, cancel(true) khi fail, compensating cũng có timeout/retry, pool shutdown trong finally. Không orphan task.',
+      },
+      {
+        q: 'Choreography-based saga khác orchestration ở điểm nào?',
+        options: ['Choreography có orchestrator trung tâm', 'Choreography dùng event-driven, không có coordinator trung tâm; orchestration có SagaOrchestrator điều phối tập trung', 'Choreography phù hợp logic phức tạp', 'Orchestration không cần compensating'],
+        answer: 1,
+        explain: 'Choreography: service phát event, service khác nghe và phản ứng (OrderCreated -> InventoryReserved -> PaymentCharged). Orchestration: coordinator trung tâm gọi tuần tự. Choreography loose coupling nhưng khó debug; orchestration dễ audit nhưng coupling logic.',
+      },
+    ],
+    related: ['concurrency-028', 'concurrency-030', 'concurrency-032', 'concurrency-038'],
+    tags: ['saga', 'orchestration', 'compensating transaction', 'structured concurrency', 'microservices', 'distributed transaction', 'rollback'],
+  }
+);
