@@ -9703,7 +9703,608 @@ public record UpdateProfileDto(String name, String avatarUrl) {} // chỉ field 
 ### Ví dụ số liệu
 Một API profile bind thẳng entity; 1 request {"role":"admin"} biến user thường thành admin — leo thang đặc quyền (vertical privilege escalation) chỉ với một field.
 
-> Senior tip: quy ước an toàn: **luôn** dùng DTO/record cho request, không bind entity; whitelist field qua allowlist; viết test: user thường gửi {{role=admin}} → role không đổi. Kết hợp kiểm tra phân quyền ở server (xem câu về @PreAuthorize).`
+> Senior tip: quy ước an toàn: **luôn** dùng DTO/record cho request, không bind entity; whitelist field qua allowlist; viết test: user thường gửi {{role=admin}} → role không đổi. Kết hợp kiểm tra phân quyền ở server (xem câu về @PreAuthorize).`},
+{
+  id: 'qz-api-046',
+  topic: 'api',
+  multi: true,
+  q: 'API {{POST /payments}} dùng header {{Idempotency-Key}} để client an toàn retry sau khi mạng ngắt. Hai request dùng **cùng key** nhưng **body khác nhau** (số tiền khác). Phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Key đã được dùng với body khác → server trả 409 Conflict, không xử lý request mới',
+    'Cùng key + cùng body → trả lại response đã lưu từ lần đầu, không tạo thanh toán mới',
+    'Server tự áp dụng body mới vì key chỉ dùng để theo dõi, không khóa nội dung',
+    'Idempotency-Key chỉ có nghĩa với GET, với POST thì bỏ qua'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: cùng key nhưng body khác → 409 Conflict; cùng key và cùng body → trả response đã lưu.**
+
+### Vì sao đúng
+**Idempotency-Key** là mã do client sinh, server dùng để nhận biết request đã xử lý. Khi lưu key, server cũng lưu nội dung request (hoặc hash) và response đã trả:
+- Nhận cùng key nhưng **body khác**: key đã được "claim" cho nội dung khác. Nếu chấp nhận body mới, client chờ kết quả A nhưng server thực hiện B — phá hợp đồng idempotency. Đúng nhất là trả **409 Conflict** (kèm body giải thích), client hãy dùng key khác.
+- Nhận cùng key và **cùng body**: đây là retry hợp lệ sau khi response bị mất. Server trả lại response đã lưu (cùng status code, header, body) thay vì xử lý lại, tránh tạo thanh toán trùng.
+
+### Vì sao các phương án còn lại sai
+- **Tự áp dụng body mới**: key không chỉ dùng để theo dõi, nó khóa nội dung lần đầu. Nhận body khác với cùng key mà lặng lẽ xử lý là sai.
+- **Chỉ có nghĩa với GET**: ngược lại, GET đã safe và idempotent theo định nghĩa HTTP; Idempotency-Key hữu ích nhất cho POST và các method ghi dữ liệu (PATCH, PUT) vốn không idempotent tự nhiên.
+
+> Senior tip: lưu key, hash body, status code và body response trong bảng, đặt unique constraint trên key để hai request đồng thời không cùng vượt qua (claim nguyên tử). Gắn TTL (ví dụ 24 giờ) để bảng không tăng vô hạn. Xem thêm qz-api-023.`,
+},
+{
+  id: 'qz-api-047',
+  topic: 'api',
+  q: 'Client gọi {{POST /orders}} kèm header {{Idempotency-Key: abc-123}}. Server đã tạo đơn và trả 201 Created kèm header Location, nhưng response bị mất do mạng ngắt. Client **retry với cùng key và cùng body**. Server nên trả gì?',
+  options: [
+    'Tạo đơn thứ hai với id mới, vì key chỉ dùng để ghi log',
+    '409 Conflict vì key đã tồn tại',
+    'Trả lại response cũ (201 Created) kèm Location của đơn đã tạo, không tạo đơn mới',
+    '422 Unprocessable Content vì request trùng lặp'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: trả lại response đã lưu (201 Created + Location), không tạo đơn mới.**
+
+### Vì sao đúng
+Idempotency-Key tồn tại chính để **làm an toàn việc retry**. Server lưu key kèm response đã trả; nhận lại cùng key và cùng body là retry hợp lệ, server replay response cũ thay vì xử lý lại. Kết quả: chỉ có một đơn được tạo, client vẫn nhận được Location để theo dõi đơn đó. Đây là cách POST (không idempotent theo định nghĩa HTTP) được an toàn khi client hoặc gateway tự động retry.
+
+### Vì sao các phương án còn lại sai
+- **Tạo đơn thứ hai**: vi phạm idempotency, gây thanh toán hoặc đơn trùng — lỗi nghiêm trọng với dữ liệu tiền tệ.
+- **409 Conflict**: chỉ dùng khi cùng key nhưng **body khác** (xem qz-api-046).
+- **422 Unprocessable Content**: request hợp lệ về cú pháp và nghiệp vụ, không phải lỗi validation.
+
+> Senior tip: lưu status code, header và body (giới hạn kích thước) của response theo key với TTL. Nếu client retry cùng key nhưng khác body → 409; cùng body → replay response cũ. Gateway và client HTTP nên được cấu hình tự động retry khi có idempotency key, giảm số lần người dùng phải thao tác lại.`,
+},
+{
+  id: 'qz-api-048',
+  topic: 'api',
+  q: 'Client gọi {{PUT /products/42}} với header {{If-Match: "v123"}} để cập nhật giá. Sản phẩm hiện tại đã bị đổi, ETag của server là "v124". Server nên trả mã nào?',
+  options: [
+    '200 OK, vẫn cập nhật vì If-Match chỉ là gợi ý',
+    '412 Precondition Failed, từ chối cập nhật vì điều kiện trước không thỏa mãn',
+    '409 Conflict, vì dữ liệu xung đột với trạng thái hiện tại',
+    '304 Not Modified, vì sản phẩm đã thay đổi'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 412 Precondition Failed.**
+
+### Vì sao đúng
+{{If-Match}} là **conditional request** dùng cho viết (PUT/PATCH/DELETE): server chỉ xử lý nếu ETag của resource khớp với giá trị trong header. Ở đây ETag client ("v123") khác ETag server ("v124") → điều kiện thất bại → trả **412 Precondition Failed**, không thay đổi gì. Đây là cách triển khai **optimistic locking trên HTTP** mà không cần field version trong body: client đọc (có ETag), sửa, gửi lại If-Match; nếu ai đó đã sửa giữa lúc, update bị từ chối và client phải đọc lại.
+
+### Vì sao các phương án còn lại sai
+- **If-Match chỉ là gợi ý**: sai, nó là điều kiện bắt buộc; thất bại thì không được xử lý request.
+- **409 Conflict**: dùng cho xung đột trên **trạng thái nghiệp vụ** (tài khoản không đủ tiền, email đã tồn tại), không phải thất bại điều kiện HTTP. If-Match thất bại chuẩn là 412.
+- **304 Not Modified**: dùng cho GET có {{If-None-Match}} khi bản cache còn mới, không dùng cho PUT.
+
+> Senior tip: kết hợp If-Match với ETag mạnh (không bắt đầu bằng W/). Tránh giữ transaction DB mở trong lúc chờ client gửi lại request với If-Match — transaction dài làm cạn connection pool.`,
+},
+{
+  id: 'qz-api-049',
+  topic: 'api',
+  q: 'ETag của response là {{W/"abc123"}} (bắt đầu bằng W/). Phát biểu nào đúng về validator yếu này?',
+  options: [
+    'Dùng được cho cả If-None-Match và If-Match như validator mạnh',
+    'Validator yếu không được lưu vào cache hoặc trình duyệt',
+    'Validator yếu chỉ đảm bảo hai biểu diễn "ngữ nghĩa tương đương": có thể dùng với If-None-Match, nhưng **không** dùng với If-Match',
+    'W/ có nghĩa response đã được nén, không liên quan đến caching'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: validator yếu chỉ dùng được với If-None-Match, không dùng với If-Match.**
+
+### Vì sao đúng
+ETag có hai loại:
+- **Mạnh**: ví dụ {{"abc123"}}, đảm bảo biểu diễn giống hệt bit về bit, dùng được cho cả If-None-Match (GET cache) và If-Match (chống cập nhật xung đột).
+- **Yếu**: bắt đầu bằng {{W/}}, chỉ đảm bảo hai biểu diễn là "ngữ nghĩa tương đương" (ví dụ khác khoảng trắng, thứ tự thuộc tính JSON) nhưng không đồng nhất bit về bit. Do đó **chỉ dùng cho If-None-Match**; với If-Match server phải bỏ qua validator yếu (RFC 9110), vì weak ETag không đủ tin cậy để bảo vệ cập nhật.
+
+Ví dụ: hai bản JSON cùng trường nhưng khác thứ tự key có cùng weak ETag, tuy nhiên byte khác nhau → không an toàn dùng If-Match.
+
+### Vì sao các phương án còn lại sai
+- **Dùng cho cả hai**: sai, If-Match yêu cầu strong validator.
+- **W/ nghĩa nén**: W/ là weak validator, không phải nén (nén là Content-Encoding).
+- **Không được lưu cache**: weak ETag vẫn được cache, chỉ hạn chế trường hợp sử dụng.
+
+> Senior tip: server hãy tạo ETag mạnh từ hash nội dung (SHA-256 cắt ngắn) nếu muốn hỗ trợ If-Match; weak ETag dùng khi nội dung có sai khác không quan trọng (ví dụ định dạng ngày hiển thị).`,
+},
+{
+  id: 'qz-api-050',
+  topic: 'api',
+  multi: true,
+  q: 'Danh sách sự kiện sắp xếp {{createdAt}} giảm dần, dùng cursor pagination. Nhiều sự kiện có cùng giá trị {{createdAt}}. Phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Cursor phải mã hoá cả {{createdAt}} và {{id}} của phần tử cuối trang (tie-breaker), tránh bỏ qua hoặc trùng bản ghi khi createdAt trùng',
+    'Cursor cho phép client nhảy thẳng đến trang số 57 như offset pagination',
+    'Khi có sự kiện mới chèn vào đầu danh sách, cursor trang sau vẫn lấy đúng các phần tử "cũ hơn" con trỏ, không bị dời vị trí',
+    'Cursor phải hết hạn sau 24 giờ theo chuẩn HTTP'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: cursor mã hoá createdAt + id làm tie-breaker; cursor định nghĩa theo giá trị, không bị dời bởi dữ liệu mới chèn vào đầu.**
+
+### Vì sao đúng
+Offset pagination định nghĩa trang theo **vị trí** (trang 3 = phần tử thứ 41–60). Nếu 5 sự kiện mới chèn vào đầu, mọi phần tử bị dời 5 vị trí → bản ghi cuối trang 2 xuất hiện lại đầu trang 3 (trùng) hoặc bị bỏ sót.
+Cursor (keyset) pagination định nghĩa theo **giá trị**: "lấy các phần tử có (created_at, id) nhỏ hơn con trỏ vừa thấy". Vì nhiều dòng cùng created_at, cursor phải chứa cả id làm cột phân định thứ tự (tie-breaker), không thì DB không biết điểm dừng rõ ràng → trùng hoặc bỏ qua. Và vì con trỏ gắn vào giá trị, dữ liệu mới chèn vào đầu không làm dịch các trang sau.
+
+### Vì sao các phương án còn lại sai
+- **Nhảy thẳng trang 57**: cursor không lưu số trang, chỉ lưu vị trí liên tiếp; không nhảy được (đánh đổi chấp nhận được cho infinite scroll).
+- **Hết hạn 24 giờ**: HTTP không quy định hết hạn cho cursor; tùy API thiết kế (có thể hết hạn sau khi dữ liệu cũ bị xoá).
+
+> Senior tip: cursor nên **opaque** (base64 JSON, có thể ký HMAC) để sau này thay đổi cách sắp xếp mà không phá client. Trong SQL hãy dùng WHERE (created_at, id) < (?, ?) kèm ORDER BY created_at DESC, id DESC trên index composite.`,
+},
+{
+  id: 'qz-api-051',
+  topic: 'api',
+  q: 'PATCH /inventory/42 giảm tồn kho 5 cái, nhưng kho chỉ còn 2. Cùng lúc, một request khác gửi {{quantity: -10}} (số âm). Phân loại mã lỗi theo RFC 9110 là gì?',
+  options: [
+    'Cả hai đều 400 Bad Request vì là lỗi từ phía client',
+    'Tồn kho không đủ → 422; số âm → 409 Conflict',
+    'Cả hai đều 409 Conflict vì trạng thái không cho phép',
+    'Tồn kho không đủ → 409 Conflict (xung đột với trạng thái hiện tại của resource); số âm → 422 Unprocessable Content (cú pháp đúng nhưng không hợp lý về nghiệp vụ)'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: tồn kho không đủ → 409 Conflict; số âm → 422 Unprocessable Content.**
+
+### Vì sao đúng
+RFC 9110 phân biệt:
+- **409 Conflict**: request xung đột với **trạng thái hiện tại** của resource. Kho chỉ còn 2, yêu cầu giảm 5 thì vi phạm invariant "không được âm" do trạng thái hiện tại → 409. Client có thể giải quyết bằng đọc lại số tồn kho mới và gửi yêu cầu nhỏ hơn.
+- **422 Unprocessable Content**: server hiểu cú pháp (JSON hợp lệ, số âm là số hợp lệ về mặt cú pháp) nhưng không xử lý được vì **ngữ nghĩa sai** (số âm không hợp lệ cho trường này), bất kể trạng thái kho.
+
+### Vì sao các phương án còn lại sai
+- **Cả hai 400**: 400 dành cho request server **không hiểu** (JSON hỏng, thiếu header, param không parse được). Cả hai request ở trên đều parse được, chỉ sai về nghiệp vụ/trạng thái.
+- **409 cho số âm**: số âm không phụ thuộc trạng thái kho, ngay cả khi kho có 1 triệu cũng không hợp lệ → 422, không phải 409.
+- **Cả hai 409**: số âm không phải xung đột với trạng thái resource.
+
+> Senior tip: trả body Problem Details với extension {{errors}} liệt kê từng trường (quantity: "không được âm", inventory: "không đủ tồn kho") để frontend hiển thị đúng ô. Phân biệt rõ 409/422 vì client retry khác nhau: 409 thì đọc lại trạng thái trước khi retry, 422 thì sửa input.`,
+},
+{
+  id: 'qz-api-052',
+  topic: 'api',
+  q: 'API trả header {{Cache-Control: must-revalidate, max-age=60}}. Sau 60 giây, bản cache đã stale (hết hạn). Client gửi lại nhưng **mất kết nối tới server** hoàn toàn. Trình duyệt/cache nên làm gì?',
+  options: [
+    'Không được dùng bản stale mà không revalidate; khi không liên lạc được server phải báo lỗi (ví dụ 504 Gateway Timeout), không dùng bản cũ',
+    'Trả bản cache cũ mà không cảnh báo, vì stale vẫn được dùng lại mặc định',
+    'Tự động gửi yêu cầu kèm {{If-Modified-Since}} dù không có mạng',
+    'Xóa cache và trả 408 Request Timeout'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: không dùng stale khi không revalidate được; báo lỗi (ví dụ 504 Gateway Timeout).**
+
+### Vì sao đúng
+{{must-revalidate}} nghĩa là khi bản cache stale, cache **không được tự mình dùng lại**, phải kiểm tra lại với server (revalidate). Nếu không kết nối được server, cache không được "giả vờ" mới và không được phục vụ bản cũ; gateway hoặc trình duyệt phải báo lỗi (thông thường 504 Gateway Timeout từ gateway). Điều này quan trọng với dữ liệu cần chính xác (số dư, giá giao dịch) — dùng stale sai có thể gây thiệt hại thực tế.
+
+### Vì sao các phương án còn lại sai
+- **Dùng stale mặc định**: chỉ đúng khi không có must-revalidate, hoặc khi dùng thêm {{stale-while-revalidate}}/{{stale-if-error}} cho phép dùng bản cũ trong thời gian ngắn.
+- **Gửi {{If-Modified-Since}}**: yêu cầu kết nối tới server; không có mạng thì không gửi được.
+- **408 Request Timeout**: là server hủy yêu cầu vì client gửi quá chậm, không liên quan đến cache stale.
+
+> Senior tip: must-revalidate phù hợp dữ liệu tài chính; nếu chấp nhận dùng bản cũ ngắn khi server mất nối, hãy dùng {{stale-while-revalidate}} hoặc {{stale-if-error}} thay vì must-revalidate một mình, và luôn ghi log khi phục vụ stale để giám sát.`,
+},
+{
+  id: 'qz-api-053',
+  topic: 'api',
+  q: 'API trả lỗi theo RFC 9457 (Problem Details) với media type {{application/problem+json}}. Phát biểu nào đúng về trường {{type}} và {{instance}}?',
+  options: [
+    'type và instance là cùng một thứ: cả hai là URL trỏ đến tài liệu giải thích lỗi',
+    'type là URI định danh **loại lỗi** chung (mặc định {{about:blank}}), client dựa vào type để quyết định xử lý; instance là URI chỉ định **lỗi cụ thể lần này**, có thể là URL tra cứu log chi tiết',
+    'instance bắt buộc là URL có thể truy cập được trên internet',
+    'type phải là URL thật, luôn bắt đầu bằng http hoặc https'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: type định danh loại lỗi chung; instance chỉ định sự cố cụ thể.**
+
+### Vì sao đúng
+RFC 9457 tách hai mục đích:
+- {{type}}: URI nhận diện **loại lỗi** ở cấp độ chung (mặc định là {{about:blank}} nếu không khai báo). Client lập mã xử lý dựa trên type (ví dụ hiển thị thông báo "tài khoản bị khóa" khi type là tài khoản khóa).
+- {{instance}}: URI nhận diện **lần xảy ra cụ thể** của lỗi này, thường là URL tra cứu log (kèm traceId) hoặc id nội bộ. Support dùng instance để tìm chi tiết trong hệ thống logging.
+
+### Vì sao các phương án còn lại sai
+- **Cùng một thứ**: type và instance khác mục đích; nhầm sẽ làm client xử lý sai.
+- **instance phải truy cập được trên internet**: instance có thể là relative URI hoặc id opaque, không nhất thiết là URL thật.
+- **type phải là http/https**: type có thể là {{about:blank}} hoặc urn, không bắt buộc là URL có thể mở.
+
+> Senior tip: gắn instance bằng traceId của request và xuất cùng log truy vết; client hiển thị instance (mã sự cố) để người dùng gửi cho support, giảm thời gian khắc phục.`,
+},
+{
+  id: 'qz-api-054',
+  topic: 'api',
+  multi: true,
+  q: 'Gateway REST gọi nội bộ bằng gRPC và ánh xạ gRPC status code sang HTTP status code cho client. Phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'gRPC {{NOT_FOUND}} ánh xạ sang HTTP 404 Not Found',
+    'gRPC {{ALREADY_EXISTS}} ánh xạ sang HTTP 409 Conflict',
+    'gRPC {{INVALID_ARGUMENT}} ánh xạ sang HTTP 422 Unprocessable Content',
+    'gRPC {{INTERNAL}} ánh xạ sang HTTP 503 Service Unavailable'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: gRPC NOT_FOUND → HTTP 404; ALREADY_EXISTS → HTTP 409.**
+
+### Vì sao đúng
+gRPC có riêng bộ status code của nó, **không phải mã HTTP**. Gateway/rest proxy phải ánh xạ rõ ràng, ví dụ:
+- NOT_FOUND → 404 Not Found
+- ALREADY_EXISTS → 409 Conflict (tạo resource trùng)
+- INVALID_ARGUMENT → 400 Bad Request
+- UNAUTHENTICATED → 401 Unauthorized
+- PERMISSION_DENIED → 403 Forbidden
+- RESOURCE_EXHAUSTED → 429 Too Many Requests
+- INTERNAL → 500 Internal Server Error
+- UNAVAILABLE → 503 Service Unavailable
+
+Ánh xạ đúng giúp client retry đúng cách (503 có thể retry tự động, 500 thì thận trọng) và alert đúng mức.
+
+### Vì sao các phương án còn lại sai
+- **INVALID_ARGUMENT → 422**: sai, chuẩn ánh xạ là 400 Bad Request (tham số không hợp lệ). 422 dành cho cú pháp đúng nhưng ngữ nghĩa sai.
+- **INTERNAL → 503**: sai, INTERNAL là lỗi nội bộ server → 500; 503 (dịch vụ không sẵn sàng) ánh xạ từ UNAVAILABLE.
+
+> Senior tip: gRPC status kèm theo message chi tiết; khi ánh xạ sang Problem Details (RFC 9457), hãy giữ message vào trường detail và type ánh xạ từ gRPC code, giúp client xử lý nhất quán giữa REST và gRPC.`,
+},
+{
+  id: 'qz-api-055',
+  topic: 'api',
+  q: 'Dịch vụ nội bộ viết bằng gRPC (HTTP/2 + Protobuf). Ứng dụng web frontend muốn gọi trực tiếp gRPC từ JavaScript trong trình duyệt. Điều gì xảy ra?',
+  options: [
+    'Trình duyệt **không gọi trực tiếp được gRPC** (JavaScript không kiểm soát đủ khung HTTP/2, không đọc được metadata cuối cùng chứa mã lỗi gRPC); cần gRPC-Web kèm proxy hoặc dịch vụ trình bày REST/JSON',
+    'Hoạt động bình thường, trình duyệt hỗ trợ gRPC nguyên bản qua fetch()',
+    'Chỉ gọi được nếu dịch vụ gRPC bật TLS 1.3',
+    'gRPC từ trình duyệt nhanh hơn REST vì không cần chuyển sang JSON'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: trình duyệt không gọi trực tiếp gRPC; cần gRPC-Web + proxy hoặc REST/JSON.**
+
+### Vì sao đúng
+Mã trạng thái gRPC nằm trong **trailing metadata** của HTTP/2, và JavaScript trong trình duyệt (fetch/XMLHttpRequest) không đủ quyền kiểm soát khung HTTP/2 để gửi request gRPC hay đọc trailing metadata. Do đó gọi trực tiếp gRPC từ trình duyệt không thực hiện được. Giải pháp thực tế:
+- **gRPC-Web**: client JavaScript dùng định dạng gRPC-Web qua HTTP/1.1, proxy (Envoy, Nginx) chuyển tiếp thành gRPC thật phía sau.
+- Hoặc dịch vụ frontend gọi **REST/JSON facade** mà backend gọi gRPC nội bộ.
+
+### Vì sao các phương án còn lại sai
+- **Trình duyệt hỗ trợ gốc qua fetch()**: sai, fetch không gọi được gRPC thô.
+- **TLS 1.3**: bảo mật lớp truyền, không thay đổi giới hạn trình duyệt với HTTP/2 gRPC.
+- **Nhanh hơn REST**: gRPC-Web còn thêm chi phí transcoding; cho frontend, REST/JSON qua HTTP/1.1/2 là lựa chọn đơn giản và dễ debug hơn.
+
+> Senior tip: dùng gRPC cho service-to-service nội bộ (thông lượng cao, latency thấp, hợp đồng .proto chặt), dùng REST/JSON hoặc gRPC-Web qua proxy cho frontend; tránh để trình duyệt trực diện gRPC do khó debug và bị giới hạn trình duyệt.`,
+},
+{
+  id: 'qz-api-056',
+  topic: 'api',
+  q: 'API {{GET /catalog}} trả mô tả sản phẩm theo ngôn ngữ đọc từ header {{Accept-Language}} của request. Phía trước có một CDN dùng chung cache response. Một người dùng tiếng Anh lại nhận được mô tả tiếng Việt do người khác vừa xem. Thiếu header nào khiến CDN cache và phục vụ sai như vậy?',
+  options: [
+    'Cache-Control: public',
+    'ETag',
+    'Vary: Accept-Language',
+    'Content-Language'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: thiếu {{Vary: Accept-Language}}.**
+
+### Vì sao đúng
+CDN (và mọi cache dùng chung) lưu response theo một **khoá cache**. Mặc định khoá này thường là URL (và vài header chuẩn). Khi response phụ thuộc vào một request header nào đó, server phải nói cho cache biết bằng header {{Vary}}: "hãy coi giá trị của header này là một phần của khoá".
+
+Ở đây nội dung phụ thuộc {{Accept-Language}}. Nếu không có {{Vary}}, CDN lưu response tiếng Việt của người xem đầu tiên rồi phục vụ nó cho **mọi** người, kể cả người Anh. Khi có {{Vary: Accept-Language}}, CDN tách thành hai bản: một bản cho {{vi}}, một bản cho {{en}}.
+
+~~~text
+Request A: Accept-Language: vi  -> CDN miss -> về origin -> cache["vi"]
+Request B: Accept-Language: en  -> CDN miss (khác khoá) -> origin -> cache["en"]
+Request C: Accept-Language: vi  -> CDN hit -> trả bản "vi"
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Cache-Control: public**: chỉ cho phép cache dùng chung được lưu; nó không nói cache phải tách theo ngôn ngữ.
+- **ETag**: là validator để kiểm tra bản cache còn mới (304), không phải một phần của khoá cache.
+- **Content-Language**: mô tả response đang viết bằng ngôn ngữ nào, nhưng **không** yêu cầu cache tách bản theo request; vai trò của nó là thông tin, không phải điều khiển cache.
+
+### Bẫy thực tế
+Đặt {{Vary}} cho quá nhiều header làm số bản cache tăng vọt (cache cardinality), giảm tỉ lệ hit và tốn băng thông. {{Vary: *}} nghĩa là "không bao giờ dùng bản cache", gần như tắt cache. Chỉ {{Vary}} đúng những header thật sự làm nội dung khác đi.
+
+> Senior tip: sự cố "trả sai ngôn ngữ/ sai tiền tệ" gần như luôn là thiếu {{Vary}} (hoặc cache không tôn trọng {{Vary}}). Khi debug, xem response header thật qua curl -I và kiểm tra cấu hình cache key của CDN.`
+},
+{
+  id: 'qz-api-057',
+  topic: 'api',
+  q: 'Client gọi {{GET /orders/42}} lần đầu, nhận {{200 OK}} kèm {{ETag: "v7"}} và body đầy đủ. Lần sau client gửi lại {{If-None-Match: "v7"}}, dữ liệu đơn không đổi. Server nên trả gì để tiết kiệm băng thông mà vẫn đúng ngữ nghĩa?',
+  options: [
+    '200 OK kèm body đầy đủ như lần đầu',
+    '412 Precondition Failed',
+    '204 No Content',
+    '304 Not Modified, không có body, client dùng lại bản đã cache'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: 304 Not Modified, không body.**
+
+### Vì sao đúng
+{{If-None-Match}} biến request thành **conditional request** (request có điều kiện). Server so ETag hiện tại với giá trị trong header: nếu **khớp** (dữ liệu chưa đổi), server trả {{304}} và **không gửi body**, ra hiệu cho client "bản bạn đang giữ vẫn còn mới, cứ dùng nó". Nếu **không khớp**, server trả {{200}} kèm body mới.
+
+~~~text
+GET /orders/42  If-None-Match: "v7"
+  ETag hiện tại == "v7"  -> 304 Not Modified (0 byte body)
+  ETag hiện tại != "v7"  -> 200 OK + body mới + ETag mới
+~~~
+
+Đây là cách tiết kiệm băng thông lớn nhất của HTTP caching: xác nhận "không đổi" chỉ tốn vài trăm byte header thay vì toàn bộ representation.
+
+### Vì sao các phương án còn lại sai
+- **200 kèm body đầy đủ**: đúng nhưng lãng phí, chính là điều 304 sinh ra để tránh.
+- **412 Precondition Failed**: là kết quả khi {{If-Match}} (dùng cho ghi) thất bại, không phải {{If-None-Match}} trên GET.
+- **204 No Content**: nghĩa "thành công, không có nội dung", không mang ý "bản cache còn mới"; client không biết có nên dùng bản cũ hay không.
+
+### Bẫy cần nhớ
+304 **không được** có body. Khi trả 304, nếu metadata (Cache-Control, ETag) đổi thì vẫn phải gửi các header đó. Trong Spring, {{ResponseEntity.ok().eTag("v7").cacheControl(...).build()}} kết hợp {{ShallowEtagHeaderFilter}} hoặc xử lý {{If-None-Match}} sẽ tự sinh 304.
+
+> Senior tip: 304 chỉ có ý nghĩa khi client còn giữ bản cache. Với API có Authorization, nhớ {{Cache-Control: private}} để cache dùng chung không giữ dữ liệu cá nhân (xem qz-api-015).`
+},
+{
+  id: 'qz-api-058',
+  topic: 'api',
+  multi: true,
+  q: 'Gateway nhận request từ client và đặt **deadline 2 giây**, rồi gọi gRPC sang 3 service downstream (A gọi B, B gọi C). Phát biểu nào đúng về deadline trong gRPC? (Chọn 2)',
+  options: [
+    'Deadline nên được truyền (propagate) xuống các lời gọi downstream, để cả chuỗi cùng bị hủy khi hết 2 giây',
+    'Mỗi downstream nên tự đặt deadline riêng 10 giây, độc lập với deadline của gateway',
+    'Khi hết deadline, các lời gọi còn đang chạy bị hủy (DEADLINE_EXCEEDED) và không nên tiếp tục tính toán tốn tài nguyên',
+    'Deadline chỉ là gợi ý, server có thể bỏ qua và vẫn xử lý tới cùng'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: deadline lan truyền xuống downstream; khi hết hạn thì hủy và dừng làm việc vô ích.**
+
+### Vì sao đúng
+**Deadline** là một **mốc thời gian tuyệt đối** (ví dụ "trước 12:00:02.000Z"), không phải khoảng thời gian tương đối. gRPC tự động truyền deadline qua metadata ({{grpc-timeout}}) theo chuỗi lời gọi. Nhờ vậy, nếu client đã bỏ đi sau 2 giây, các service A, B, C cũng biết để **cùng dừng**, không ai tiếp tục đốt CPU/DB cho một kết quả không còn người nhận.
+
+~~~text
+client -> gateway (deadline = now+2s)
+       -> A (còn ~1.9s) -> B (còn ~1.5s) -> C (còn ~1.2s)
+hết 2s: mọi lời gọi đang chạy bị hủy, trả DEADLINE_EXCEEDED
+~~~
+
+Lan truyền deadline là cơ chế chống **latency dây chuyền** (cascading latency): một service chậm không được phép kéo sập cả hệ thống chỉ vì các tầng trên vẫn chờ.
+
+### Vì sao các phương án còn lại sai
+- **Mỗi downstream tự đặt 10 giây**: tổng thời gian chờ có thể lên 30 giây, trong khi client đã hủy từ giây thứ 2; tài nguyên bị lãng phí và request dồn ứ.
+- **Deadline là gợi ý**: sai, deadline là ràng buộc; khi vượt, lời gọi bị hủy với trạng thái {{DEADLINE_EXCEEDED}}.
+
+### Bẫy thực tế
+Ngân sách thời gian phải **giảm dần** khi đi sâu: mỗi tầng đặt timeout cho lời gọi con = thời gian còn lại, không phải một con số cố định. Retry tự động của gRPC cũng phải tôn trọng deadline, nếu không sẽ retry sau khi đã hết hạn.
+
+> Senior tip: luôn đặt deadline cho mọi lời gọi gRPC (đừng để vô hạn). Deadline giúp phát hiện service chậm và làm hệ thống "fail nhanh" thay vì treo, đồng thời là dữ liệu tốt để đặt alert theo tỉ lệ DEADLINE_EXCEEDED.`
+},
+{
+  id: 'qz-api-059',
+  topic: 'api',
+  q: 'Mobile app gọi {{PATCH /inventory/42}} với body {{"op":"increment","value":5}} để tăng tồn kho. Mạng chập chờn nên client **retry 3 lần** cùng một request (cùng nội dung). Kết quả với tồn kho là gì?',
+  options: [
+    'Tồn kho tăng 15, vì mỗi lần retry cộng thêm 5 — thao tác "tăng thêm" (relative) không idempotent',
+    'Tồn kho tăng 5, vì PATCH luôn idempotent',
+    'Server trả 409 Conflict nên không tăng lần nào',
+    'Tồn kho tăng 5, vì request giống hệt nhau nên chỉ tính một lần'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: tồn kho tăng 15, vì PATCH "tăng thêm" là thao tác tương đối, không idempotent.**
+
+### Vì sao đúng
+**Idempotent** nghĩa là gửi request nhiều lần có cùng **hiệu ứng** như gửi một lần. PATCH **không** được HTTP đảm bảo idempotent (RFC 5789); tính idempotent phụ thuộc vào nội dung patch:
+- Patch kiểu **tương đối** ({{increment}}, "thêm 1 vào mảng", "nhân đôi") → mỗi lần áp dụng lại làm trạng thái đổi thêm → 3 lần retry = +15.
+- Patch kiểu **tuyệt đối** (đặt {{quantity = 10}}) → áp dụng lại vẫn ra 10 → idempotent.
+
+~~~text
+Retry 1: 100 -> 105
+Retry 2: 105 -> 110
+Retry 3: 110 -> 115   (cộng dồn 15, không phải 5)
+~~~
+
+### Vì sao các phương án còn lại sai
+- **PATCH luôn idempotent**: sai, HTTP không cam kết điều đó cho PATCH.
+- **409 Conflict**: request hợp lệ, không có xung đột trạng thái; server không có lý do trả 409.
+- **Request giống nhau nên tính một lần**: server không tự nhớ các request giống nhau; muốn vậy phải có cơ chế chống trùng.
+
+### Cách sửa
+1. Dùng **Idempotency-Key** (xem qz-api-023, qz-api-039): client gửi kèm key, server lưu key + kết quả, retry cùng key thì trả lại kết quả cũ.
+2. Mô hình hoá thành **đặt giá trị tuyệt đối** (PUT {{quantity: 105}}) thay vì "tăng thêm".
+3. Đưa version/điều kiện vào thao tác ghi.
+
+> Senior tip: khi thiết kế API ghi, luôn hỏi "nếu client retry thì chuyện gì xảy ra?". Với thao tác tương đối (tăng tiền, cộng điểm), Idempotency-Key gần như bắt buộc, vì tiền/tồn kho sai một lần là thiệt hại thật.`
+},
+{
+  id: 'qz-api-060',
+  topic: 'api',
+  q: 'Một client gửi {{POST /orders}} hai lần. Lần 1 body JSON bị thiếu dấu "}" (hỏng cú pháp). Lần 2 body JSON hợp lệ nhưng trường {{quantity = -3}} (số âm, không hợp lệ về nghiệp vụ). Hai lỗi này nên trả mã nào cho đúng ngữ nghĩa HTTP?',
+  options: [
+    'Cả hai đều 400 Bad Request',
+    'Cả hai đều 422 Unprocessable Content',
+    'JSON hỏng cú pháp → 400 Bad Request; JSON hợp lệ nhưng quantity âm → 422 Unprocessable Content',
+    'JSON hỏng cú pháp → 415; quantity âm → 400'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: JSON hỏng cú pháp → 400; JSON hợp lệ nhưng sai nghiệp vụ → 422.**
+
+### Vì sao đúng
+Hai lỗi khác **bản chất**:
+- **400 Bad Request**: server **không hiểu/không parse được** request. JSON thiếu "}" là cú pháp hỏng, không deserialize được. Jackson ném {{HttpMessageNotReadableException}}, Spring trả 400.
+- **422 Unprocessable Content**: server **hiểu** cú pháp (JSON parse được, kiểu dữ liệu đúng) nhưng **không xử lý được về ngữ nghĩa** (số lượng âm). Đây là lỗi nội dung, không phải lỗi cú pháp.
+
+~~~text
+Body: { "quantity": -3 }        -> parse OK, type OK, nhưng nghiệp vụ sai -> 422
+Body: { "quantity": -3          -> parse FAIL (thiếu }) -> 400
+~~~
+
+Phân biệt này quan trọng vì client xử lý khác nhau: 400 nghĩa "sửa cách gửi/định dạng", 422 nghĩa "sửa giá trị".
+
+### Vì sao các phương án còn lại sai
+- **Cả hai 400**: gộp hai loại lỗi, mất thông tin; nhiều team làm vậy cho đơn giản nhưng kém chính xác.
+- **Cả hai 422**: JSON hỏng cú pháp không phải "nội dung không xử lý được", nó là request không đọc nổi → 400.
+- **415**: dành cho Content-Type không hỗ trợ, không liên quan cú pháp JSON.
+
+### Lưu ý về Spring
+Mặc định {{@Valid}} fail ({{MethodArgumentNotValidException}}) trả **400**, không phải 422. Muốn 422 phải tự cấu hình {{@RestControllerAdvice}}. Điều quan trọng là **nhất quán toàn API** và kèm danh sách lỗi theo từng field.
+
+> Senior tip: dù chọn 400 hay 422 cho validation, hãy trả body Problem Details (RFC 9457) với extension {{errors}} liệt kê từng trường sai, để frontend gắn lỗi đúng ô. Xem qz-api-009 và qz-api-051.`
+},
+{
+  id: 'qz-api-061',
+  topic: 'api',
+  q: 'Endpoint {{/orders/42}} chỉ hỗ trợ {{GET}} và {{DELETE}}. Một client gửi {{PUT /orders/42}}. Theo RFC 9110, server nên trả mã nào kèm header gì?',
+  options: [
+    '405 Method Not Allowed, kèm header {{Allow: GET, DELETE}}',
+    '404 Not Found',
+    '501 Not Implemented',
+    '400 Bad Request'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: 405 Method Not Allowed kèm header Allow liệt kê các method được hỗ trợ.**
+
+### Vì sao đúng
+{{405}} nghĩa là **method được server biết đến nhưng không cho phép dùng trên resource này**. RFC 9110 yêu cầu response 405 **phải** có header {{Allow}} liệt kê các method hợp lệ, để client biết resource này nhận gì. {{PUT}} không nằm trong {{GET, DELETE}} nên bị từ chối bằng 405.
+
+~~~text
+PUT /orders/42
+-> 405 Method Not Allowed
+   Allow: GET, DELETE
+~~~
+
+Trong Spring MVC, gọi sai method sẽ ném {{HttpRequestMethodNotSupportedException}} và Spring tự trả 405 kèm header {{Allow}} (dựa trên các mapping của handler).
+
+### Vì sao các phương án còn lại sai
+- **404 Not Found**: resource {{/orders/42}} **có tồn tại**, chỉ là không hỗ trợ PUT; dùng 404 sẽ nói sai rằng không có tài nguyên.
+- **501 Not Implemented**: dành cho trường hợp server **không hỗ trợ method đó ở bất kỳ đâu** (ví dụ server không biết PATCH), không phải "method này không dùng cho resource này".
+- **400 Bad Request**: request không hề hỏng cú pháp; vấn đề là method không được phép, có mã chính xác hơn là 405.
+
+### Bẫy thực tế
+Đừng dùng 404 để "giấu" method không hỗ trợ; client sẽ tưởng sai URL. 405 kèm {{Allow}} giúp client tự khám phá API. CORS preflight (OPTIONS) cũng dựa vào các method/ header được phép.
+
+> Senior tip: khi viết test hợp đồng, kiểm tra cả mã lỗi lẫn header {{Allow}}. Một số gateway/WAF viết đè 405 thành 400/403 chung chung, làm client khó chẩn đoán; hãy xác minh ở tầng ứng dụng.`
+},
+{
+  id: 'qz-api-062',
+  topic: 'api',
+  multi: true,
+  q: 'API tạo báo cáo mất ~40 giây. Server trả {{202 Accepted}} kèm {{Location: /report-jobs/abc}}. Phát biểu nào đúng về cách client nên xử lý? (Chọn 2)',
+  options: [
+    'Client nên giữ kết nối HTTP mở chờ tới khi báo cáo xong',
+    '202 nghĩa server đã nhận và sẽ xử lý sau, **chưa** đảm bảo thành công',
+    '202 đảm bảo báo cáo chắc chắn sẽ thành công',
+    'Client gọi {{GET /report-jobs/abc}} để xem trạng thái PENDING / SUCCEEDED / FAILED rồi tải kết quả khi sẵn sàng'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: 202 là "đã nhận, xử lý sau, chưa chắc thành công"; client theo dõi qua resource trạng thái.**
+
+### Vì sao đúng
+{{202 Accepted}} nói: request đã được chấp nhận nhưng **chưa xử lý xong**, và **không hứa** kết quả cuối cùng. Đi kèm nên có {{Location}} (hoặc một địa chỉ) trỏ tới **resource trạng thái** của job. Client gọi GET địa chỉ đó để xem {{PENDING}}, {{SUCCEEDED}} hoặc {{FAILED}}, rồi tải kết quả. Cách này giải phóng kết nối HTTP ban đầu thay vì treo 40 giây.
+
+~~~text
+POST /reports           -> 202 Accepted, Location: /report-jobs/abc
+GET  /report-jobs/abc   -> 200 { status: "PENDING" }
+... (lặp lại có backoff) ...
+GET  /report-jobs/abc   -> 200 { status: "SUCCEEDED", resultUrl: "..." }
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Giữ kết nối mở chờ**: nếu client vẫn chờ đồng bộ thì 202 mất ý nghĩa; 202 sinh ra chính để tránh giữ kết nối lâu.
+- **202 đảm bảo thành công**: sai, 202 chỉ nói "đã nhận", job vẫn có thể FAILED vì lỗi dữ liệu, timeout, hay sự cố downstream.
+
+### Bẫy thực tế
+Job bất đồng bộ cần: timeout, trạng thái lỗi đọc được, và **chống tạo job trùng** khi client retry POST (dùng Idempotency-Key, xem qz-api-023). Nếu không, client retry lúc timeout sẽ sinh nhiều job cùng loại.
+
+> Senior tip: đừng để client poll quá dày (gây tải); nên có {{Retry-After}} hoặc hướng dẫn backoff, và cân nhắc webhook/callback khi job xong thay vì polling liên tục.`
+},
+{
+  id: 'qz-api-063',
+  topic: 'api',
+  q: 'Client muốn **tạo mới** user id 42 nhưng chỉ khi nó **chưa tồn tại** (tránh ghi đè nhầm dữ liệu cũ). Client gửi {{PUT /users/42}} kèm header {{If-None-Match: *}}. User 42 đã tồn tại. Server nên trả gì?',
+  options: [
+    '201 Created, ghi đè user cũ bằng body mới',
+    '204 No Content',
+    '200 OK kèm user cũ',
+    '412 Precondition Failed, không tạo và không ghi đè'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: 412 Precondition Failed, không ghi đè.**
+
+### Vì sao đúng
+{{If-None-Match: *}} có nghĩa "chỉ thực hiện nếu resource **không tồn tại**". Khi user 42 đã có, điều kiện thất bại → server trả {{412 Precondition Failed}} và **không** thay đổi gì. Đây là mẫu **create-if-absent** (tạo nếu chưa có), an toàn cho việc tạo idempotent mà không đè dữ liệu.
+
+~~~text
+PUT /users/42  If-None-Match: *
+  resource chưa tồn tại -> tạo mới -> 201 Created
+  resource đã tồn tại  -> 412 Precondition Failed (không đụng vào)
+~~~
+
+So sánh với {{If-Match}} (điều kiện "chỉ ghi nếu đang ở phiên bản X") dùng cho update-if-exists (xem qz-api-031, qz-api-048). Cặp {{If-None-Match}}/{{If-Match}} là hai mặt của optimistic concurrency trên HTTP.
+
+### Vì sao các phương án còn lại sai
+- **201 ghi đè**: vi phạm chính điều kiện {{If-None-Match: *}}; client đã yêu cầu "chỉ tạo khi chưa có".
+- **204 No Content**: không mang ý điều kiện, và không báo cho client biết vì sao không tạo.
+- **200 OK kèm user cũ**: trả về như thể thành công, che giấu việc điều kiện đã thất bại.
+
+### Bẫy cần nhớ
+{{If-None-Match: *}} trên {{PUT}} = "tạo nguyên tử, không đè". Trên {{GET}}, {{If-None-Match: *}} hiếm dùng (nghĩa "chỉ trả nếu không có bản nào", thường dẫn tới 304/412 tùy ngữ cảnh). Luôn dùng **strong ETag** cho If-Match; weak ETag (W/) không được dùng cho ghi (xem qz-api-049).
+
+> Senior tip: mẫu create-if-absent rất hợp cho "đăng ký idempotent" hoặc "khởi tạo cấu hình một lần". Kết hợp với transaction để việc kiểm tra tồn tại và ghi là nguyên tử, tránh hai request đồng thời cùng tạo.`
+},
+{
+  id: 'qz-api-064',
+  topic: 'api',
+  multi: true,
+  q: 'Bảng {{orders}} có 50 triệu dòng, đã có index. Offset pagination {{GET /orders?page=50000&size=20}} (tức OFFSET 1.000.000) rất chậm, có khi vài giây. Vì sao chậm và cách xử lý đúng? (Chọn 2)',
+  options: [
+    'OFFSET n buộc DB phải sinh ra rồi bỏ qua n dòng đầu, chi phí tăng theo độ sâu của trang',
+    'Tăng size lên 1000 để giảm số trang là đủ',
+    'Dùng cursor/keyset pagination: {{WHERE (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT 20}}, DB nhảy thẳng nhờ index',
+    'Thêm LIMIT lớn hơn để DB trả về nhanh hơn'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: OFFSET phải quét bỏ n dòng nên chậm dần theo độ sâu; cursor/keyset đọc đúng 20 dòng nhờ index.**
+
+### Vì sao đúng
+Offset pagination định nghĩa trang theo **vị trí**: trang 50000 = bỏ qua 1.000.000 dòng rồi lấy 20. DB **không thể** "nhảy" tới dòng thứ 1.000.000; nó phải duyệt qua (và loại bỏ) từng dòng trước đó, nên chi phí tỉ lệ với OFFSET. Trang càng sâu càng chậm — đây là vấn đề **hiệu năng**, khác với vấn đề trùng/lệch khi dữ liệu chèn thêm (xem qz-api-012, qz-api-050).
+
+Cursor (keyset) định nghĩa trang theo **giá trị**: "lấy các dòng có (created_at, id) nhỏ hơn con trỏ của dòng cuối trang trước". Với index composite trên (created_at, id), DB dùng chính index để định vị ngay điểm bắt đầu và chỉ đọc 20 dòng, **bất kể** đã đi sâu bao nhiêu.
+
+~~~text
+OFFSET 1.000.000 LIMIT 20  -> quét 1.000.020 dòng, trả 20  (chậm)
+WHERE (created_at,id) < (?,?) ORDER BY created_at DESC, id DESC LIMIT 20
+                            -> dùng index, đọc ~20 dòng       (nhanh, ổn định)
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Tăng size lên 1000**: giảm số trang nhưng mỗi trang vẫn OFFSET sâu; và trả 1000 dòng mỗi lần tốn băng thông/heap hơn.
+- **LIMIT lớn hơn**: LIMIT chỉ giới hạn số dòng trả về, không giảm chi phí OFFSET; còn làm nặng thêm.
+
+### Đánh đổi của cursor
+Không nhảy được tới "trang 57" (không có số trang), và cần index composite khớp đúng thứ tự sắp xếp. Với feed/infinite scroll thì đây là lựa chọn đúng; với UI cần phân trang số trang thì phải cân nhắc.
+
+> Senior tip: theo dõi thời gian truy vấn theo độ sâu trang (p95). Nếu người dùng thật sự cần "trang cuối", dùng "last page" riêng hoặc precompute, đừng để OFFSET millions chạy trên mỗi request.`
+},
+{
+  id: 'qz-api-065',
+  topic: 'api',
+  q: 'Spring Boot 3. Bạn muốn **mọi** lỗi (kể cả lỗi mặc định như 404, 405, 415) trả về Problem Details (RFC 9457) với media type {{application/problem+json}}, và thêm một field {{errors}} liệt kê lỗi theo từng field. Cách làm đúng?',
+  options: [
+    'Tự viết {{@ExceptionHandler}} trả về {{Map}} cho từng loại lỗi',
+    'Đặt {{spring.mvc.problemdetails.enabled=true}} để lỗi mặc định dùng ProblemDetail, và viết {{@RestControllerAdvice}} trả {{ResponseEntity<ProblemDetail>}} gọi {{setProperty("errors", ...)}} cho lỗi validation',
+    'Dùng {{@ResponseStatus}} trên mọi exception',
+    'Chỉ cần đặt {{spring.mvc.problemdetails.enabled=true}} là đủ, không cần viết thêm gì'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: bật {{spring.mvc.problemdetails.enabled=true}} cho lỗi mặc định, và dùng {{@RestControllerAdvice}} trả ProblemDetail có setProperty cho field errors.**
+
+### Vì sao đúng
+Spring 6 có sẵn {{ProblemDetail}} (biểu diễn RFC 9457). Khi đặt {{spring.mvc.problemdetails.enabled=true}}, các lỗi mặc định của Spring MVC (404, 405, 415, 400 do parse...) được trả theo format Problem Details với media type {{application/problem+json}} thay vì body JSON tự chế.
+
+Để **thêm field tuỳ biến** (như {{errors}}), bạn viết advice bắt exception validation và trả về {{ResponseEntity<ProblemDetail>}}, dùng {{setProperty}} để gắn extension member:
+
+~~~java
+@RestControllerAdvice
+class ApiErrorHandler {
+  @ExceptionHandler(MethodArgumentNotValidException.class)
+  ResponseEntity<ProblemDetail> onInvalid(MethodArgumentNotValidException e) {
+    ProblemDetail pd = ProblemDetail.forStatusAndDetail(
+        HttpStatus.UNPROCESSABLE_ENTITY, "Dữ liệu không hợp lệ");
+    pd.setProperty("errors", /* danh sách field + message */ List.of());
+    return ResponseEntity.unprocessableEntity().body(pd);
+  }
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Tự viết Map cho từng lỗi**: chạy được nhưng không theo chuẩn, client phải tự đoán cấu trúc; không tận dụng ProblemDetail.
+- **@ResponseStatus trên exception**: chỉ đặt status code, không sinh body Problem Details.
+- **Chỉ bật cờ là đủ**: cờ chỉ đổi định dạng lỗi **mặc định**; nó không tự thêm field {{errors}} cho lỗi validation của bạn.
+
+### Bẫy cần nhớ
+{{ProblemDetail}} có các trường chuẩn {{type, title, status, detail, instance}}; extension member đặt qua {{setProperty}}. Đừng đưa stack trace/SQL vào {{detail}}; log kèm traceId rồi trả traceId cho client (xem qz-api-017, qz-api-053).
+
+> Senior tip: giữ {{type}} ổn định (một URI định danh loại lỗi) để client phân nhánh xử lý; {{title}}/{{detail}} có thể đổi theo ngôn ngữ. Đây là điểm mấu chốt để frontend và backend không vỡ khi bạn chỉnh câu chữ.`
 }
 
 );
