@@ -8106,4 +8106,228 @@ answer: `**Tóm tắt:** Servlet Filter log request/response body full JSON pret
   ],
   tags: ['logging', 'log4j2', 'async-appender', 'rollingrandomaccessfile', 'servlet-filter', 'gc-pressure', 'allocation-rate', 'pretty-print', 'sampling']
 }
+,
+{
+  id: 'lab-thread-041',
+  category: 'thread',
+  title: '@Scheduled fixedRate gọi CompletableFuture.fire-and-forget không chờ → các lần chạy overlap, xử lý trùng DB, race condition',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Settlement** (Spring Boot 3.4, Java 21, 2 pod, HikariCP maximum-pool-size=20, PostgreSQL 15) có job đối soát hàng ngày: {{@Scheduled(fixedRate = 60000)}} {{SettlementJob.run()}} xử lý lô ~10 000 giao dịch. Team muốn job "nhẹ" không chặn scheduler nên trong {{run()}} dùng {{CompletableFuture.supplyAsync(() -> processBatch(), batchExecutor)}} nhưng **không gọi .join()/.get()** — method {{run()}} trả về ngay lập tức sau khi nộp tác vụ vào batchExecutor. Spring hiểu job đã xong, trigger lần tới đúng 60s. batchExecutor có 4 thread, mỗi lần xử lý lô mất ~90s.\n\n**Triệu chứng:** Từ **02:00 ngày 28/11/2026**, dashboard thấy số giao dịch đối soát **bị gấp đôi** (cùng một giao dịch được đối soát 2 lần), số dư ví sai lệch. Log cho thấy nhiều "settlement start" chồng chéo, không có "done" kịp trước lần trigger mới. Thread dump lúc 02:05:30 cho thấy **4 thread batch-executor-* cùng RUNNABLE tại SettlementJob.processBatch** (cập nhật DB), trong khi {{scheduling-1}} đã idle (chờ trigger tiếp theo). CPU pod ~20%, DB ~25%, không exception.\n\n**Dữ liệu thu thập:** {{jcmd 1 Thread.print}} lúc 02:05:30, log JSON settlement, truy vấn SQL tìm bản ghi đối soát trùng lặp.`,
+  artifacts: [
+    {
+      name: 'jstack-settlement-async-02-05.txt',
+      lang: 'text',
+      content: `2026-11-28 02:05:30
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"scheduling-1" #41 [31201] prio=5 os_prio=0 cpu=120.44ms elapsed=330.10s tid=0x00007f4a901a1000 nid=31201 waiting on condition  [0x00007f4a8f7f6000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        - parking to wait for  <0x000000071a2c3f10> (a java.util.concurrent.SynchronousQueue$Transferer)
+        at java.util.concurrent.LinkedTransferQueue$DualNode.await(java.base@21.0.4/LinkedTransferQueue.java:458)
+        at java.util.concurrent.ScheduledThreadPoolExecutor$DelayedWorkQueue.take(ScheduledThreadPoolExecutor.java:1117)
+        at java.util.concurrent.ScheduledThreadPoolExecutor$DelayedWorkQueue.take(ScheduledThreadPoolExecutor.java:867)
+        at java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:1062)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1122)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:628)
+        at java.lang.Thread.run(java.base@21.0.4/Thread.java:1583)
+
+"batch-executor-1" #101 daemon prio=5 os_prio=0 cpu=8120.44ms elapsed=330.10s tid=0x00007f4a901f4800 nid=0x2001 runnable  [0x00007f4a74cfd000]
+   java.lang.Thread.State: RUNNABLE
+        at org.postgresql.core.PGStream.receiveChar(PGStream.java:389)
+        at org.postgresql.core.v3.QueryExecutorImpl.processResults(QueryExecutorImpl.java:2105)
+        at org.postgresql.jdbc.PgPreparedStatement.executeUpdate(PgPreparedStatement.java:135)
+        at vn.pay.settlement.SettlementJob.updateSettlement(SettlementJob.java:78)
+        at vn.pay.settlement.SettlementJob.processBatch(SettlementJob.java:55)
+
+"batch-executor-2" #102 daemon prio=5 os_prio=0 cpu=7990.10ms elapsed=330.10s tid=0x00007f4a901f6800 nid=0x2002 runnable  [0x00007f4a74bfc000]
+   java.lang.Thread.State: RUNNABLE
+        at org.postgresql.core.PGStream.receiveChar(PGStream.java:389)
+        ...
+        at vn.pay.settlement.SettlementJob.processBatch(SettlementJob.java:55)
+
+"batch-executor-3" #103 daemon prio=5 os_prio=0 cpu=7850.22ms elapsed=330.10s tid=0x00007f4a901f8800 nid=0x2003 runnable  [0x00007f4a74afb000]
+   java.lang.Thread.State: RUNNABLE
+        at org.postgresql.core.PGStream.receiveChar(PGStream.java:389)
+        ...
+        at vn.pay.settlement.SettlementJob.processBatch(SettlementJob.java:55)
+
+"batch-executor-4" #104 daemon prio=5 os_prio=0 cpu=7710.33ms elapsed=330.10s tid=0x00007f4a901fa800 nid=0x2004 runnable  [0x00007f4a749fa000]
+   java.lang.Thread.State: RUNNABLE
+        at org.postgresql.core.PGStream.receiveChar(PGStream.java:389)
+        ...
+        at vn.pay.settlement.SettlementJob.processBatch(SettlementJob.java:55)
+
+# batch-executor-1..4 TẤT CẢ RUNNABLE tại PostgreSQL driver, chạy SettlementJob.processBatch (dòng 55)
+# scheduling-1 WAITING (parking) trên DelayedWorkQueue.take -> idle, chờ trigger 60s tới
+# Ghi chú on-call: batchExecutor core=4 max=4 queue=1000, 4 task đang chạy, queue đang phình`
+    },
+    {
+      name: 'settlement-pod.log',
+      lang: 'text',
+      content: `{"@timestamp":"2026-11-28T02:00:00.001+07:00","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"scheduling-1","message":"settlement start batch=2026-11-28T02:00"}
+{"@timestamp":"2026-11-28T02:00:00.010+07:00","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"batch-executor-1","message":"processBatch start batch=2026-11-28T02:00 items=10000"}
+{"@timestamp":"2026-11-28T02:01:00.001+07:00","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"scheduling-1","message":"settlement start batch=2026-11-28T02:01"}
+{"@timestamp":"2026-11-28T02:01:00.015+07:00","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"batch-executor-2","message":"processBatch start batch=2026-11-28T02:01 items=10000"}
+{"@timestamp":"2026-11-28T02:02:00.001+07:00","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"scheduling-1","message":"settlement start batch=2026-11-28T02:02"}
+{"@timestamp":"2026-11-28T02:02:00.020+07:00","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"batch-executor-3","message":"processBatch start batch=2026-11-28T02:02 items=10000"}
+{"@timestamp":"2026-11-28T02:03:00.001+07:00","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"scheduling-1","message":"settlement start batch=2026-11-28T02:03"}
+{"@timestamp":"2026-11-28T02:03:00.025+07:00","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"batch-executor-4","message":"processBatch start batch=2026-11-28T02:03 items=10000"}
+{"@timestamp":"2026-11-28T02:01:30.500+07:00","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"batch-executor-1","message":"processBatch done batch=2026-11-28T02:00 elapsed=90490ms"}
+{"@timestamp":"2026-11-28T02:02:30.500+07:00","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"batch-executor-2","message":"processBatch done batch=2026-11-28T02:01 elapsed=90485ms"}`,
+    },
+    {
+      name: 'duplicate-settlement.sql',
+      lang: 'sql',
+      content: `-- Tìm giao dịch được đối soát nhiều lần
+SELECT transaction_id, COUNT(*) as settled_count, STRING_AGG(batch_id, ', ') as batches
+FROM settlement_log
+WHERE settled_at BETWEEN '2026-11-28 02:00:00' AND '2026-11-28 02:06:00'
+GROUP BY transaction_id
+HAVING COUNT(*) > 1
+ORDER BY settled_count DESC
+LIMIT 10;
+
+-- Kết quả mẫu:
+-- transaction_id | settled_count | batches
+-- ---------------|---------------|----------------------------------------
+-- TXN-88421      | 3             | 2026-11-28T02:00, 2026-11-28T02:01, 2026-11-28T02:02
+-- TXN-88422      | 2             | 2026-11-28T02:00, 2026-11-28T02:01`
+    }
+  ],
+  questions: [
+    'Vì sao scheduling-1 idle (WAITING) mà batch-executor-1..4 lại cùng RUNNABLE xử lý processBatch? Điều đó chứng minh gì về cách run() xử lý CompletableFuture?',
+    'Tại sao cùng một giao dịch được đối soát 3 lần (batch 02:00, 02:01, 02:02)? Dẫn chứng từ log và từ SQL duplicate.',
+    'Sửa thế nào để job không bị overlap? So sánh: (a) gọi .join()/.get() để chờ, (b) bỏ CompletableFuture chạy đồng bộ, (c) ShedLock / cờ in-flight, (d) fixedDelay. Nêu trade-off.'
+  ],
+  hints: [
+    'run() nộp task vào batchExecutor rồi trả về ngay -> Spring cho là xong -> trigger 60s sau nộp task mới, bất chấp task cũ còn chạy. batch-executor-1..4 là 4 task chồng chéo.',
+    'Log: batch 02:00 start 02:00:00, batch 02:01 start 02:01:00 (chưa có done 02:00) -> overlap ngay từ trigger thứ hai. batch 02:00 done lúc 02:01:30 (90s sau), nhưng batch 02:01 và 02:02 đã bắt đầu.',
+    'SQL: cùng transaction_id xuất hiện trong 3 batch khác nhau -> xử lý trùng -> số dư ví cộng nhiều lần -> sai lệch.',
+    'Khác với lab-thread-032 (1 thread scheduler bị đói): ở đây scheduler không bị đói, ngược lại task async chạy overlap trên batchExecutor. Sai lầm là "fire-and-forget" mà không chờ kết quả.'
+  ],
+  answer: `**Tóm tắt:** {{SettlementJob.run()}} đánh dấu {{@Scheduled(fixedRate = 60000)}} nhưng bên trong dùng {{CompletableFuture.supplyAsync(() -> processBatch(), batchExecutor)}} **không chờ kết quả** (fire-and-forget). Method {{run()}} trả về ngay sau khi nộp tác vụ, Spring hiểu job hoàn thành và trigger lần sau đúng 60s. Vì mỗi batch mất ~90s > chu kỳ 60s, nhiều bản chạy của processBatch cùng lúc trên batchExecutor (4 thread) -> **overlap**, cùng một giao dịch được đối soát nhiều lần -> số dư ví sai lệch. scheduling-1 idle vì run() đã xong, không phải scheduler bị đói.\n\n### Nguyên nhân gốc\n\n~~~java\n@Scheduled(fixedRate = 60000)\npublic void run() throws Exception {\n    // BUG: nộp task rồi trả về ngay, không chờ xong\n    CompletableFuture.supplyAsync(() -> processBatch(), batchExecutor);\n}\n~~~\n\nChuỗi sự kiện:\n1. 02:00:00: scheduling-1 trigger run(), nộp task batch=02:00 vào batch-executor-1, run() trả về ngay.\n2. 02:01:00: scheduling-1 trigger run() lần 2, nộp task batch=02:01 vào batch-executor-2. Task batch=02:00 **vẫn đang chạy** (90s chưa xong) -> 2 batch chạy song song.\n3. 02:02:00, 02:03:00: tương tự, batch-executor-3, batch-executor-4 đều bận.\n4. 02:01:30: task batch=02:00 xong (90s), nhưng batch=02:01, 02:02, 02:03 đang chạy -> giao dịch trong khoảng này bị xử lý nhiều lần.\n\nCứ 60s trigger 1 lần, mỗi task 90s -> mức độ overlap ổn định là 90/60 = **1.5 task chạy đồng thời**, tích lũy lên 4 task (giới hạn batchExecutor).\n\n### Dẫn chứng\n\n- **Thread dump:** 4 thread {{batch-executor-1..4}} đều {{RUNNABLE}} tại {{PostgreSQL driver}} ← {{SettlementJob.processBatch}} (dòng 55) -> 4 batch đang cập nhật DB cùng lúc. {{scheduling-1}} {{WAITING (parking)}} tại {{DelayedWorkQueue.take}} -> idle, không bị đói.\n- **Log:** batch 02:00 start 02:00:00, batch 02:01 start 02:01:00 (**chưa có done 02:00**) -> overlap ngay trigger thứ 2. batch 02:00 done 02:01:30 (90s) nhưng 02:01, 02:02 đã bắt đầu.\n- **SQL duplicate:** cùng {{transaction_id}} xuất hiện trong 3 batch (02:00, 02:01, 02:02) -> đối xử lý trùng -> số dư ví sai.\n- **CPU/DB thấp (~20-25%):** xác nhận nút thắt là overlap logic + DB update tuần tự trong mỗi task, không phải thiếu CPU.\n\n### Cách sửa\n\n**Sửa 1 — Chờ kết quả trước khi kết thúc run() (khuyên dùng):\n\n~~~java\n@Scheduled(fixedRate = 60000)\npublic void run() throws Exception {\n    CompletableFuture<Void> cf = CompletableFuture.supplyAsync(() -> processBatch(), batchExecutor)\n        .thenAccept(voidResult -> {});\n    cf.join(); // chờ xong mới cho run() kết thúc, Spring không trigger trùng\n}\n~~~\n\nVới {{.join()}}, run() không trả về cho tới khi processBatch xong -> Spring không trigger lần sau cho đến khi batch hiện tại hoàn tất (tương đương fixedDelay nhưng giữ cấu trúc async nội bộ).\n\n**Sửa 2 — Chạy đồng bộ (bỏ CompletableFuture):\n\n~~~java\n@Scheduled(fixedRate = 60000)\npublic void run() {\n    processBatch(); // đồng bộ, run() giữ scheduler tới khi xong\n}\n~~~\n\nĐơn giản nhất, không overlap. Nhược: scheduling-1 bị chiếm 90s/lần (y lab-thread-032), cần fixedDelay + ShedLock cho đa pod.\n\n**Sửa 3 — ShedLock / cờ in-flight (tránh chạy trùng khi overlap):\n\n~~~java\n@Scheduled(fixedRate = 60000)\n@SchedulerLock(name = \"settlement\", lockAtMostFor = \"PT2M\")\npublic void run() {\n    CompletableFuture.supplyAsync(() -> processBatch(), batchExecutor).join();\n}\n~~~\n\nShedLock đảm bảo chỉ 1 pod chạy; cờ in-flight (AtomicBoolean) trong cùng pod tránh submit task mới khi task cũ chưa xong.\n\n| Cách | Không overlap? | Giữ scheduler bận? | Đa pod an toàn? |\n|---|---|---|---|\n| .join() (Sửa 1) | Có | Không (run() chờ) | Không (cần ShedLock) |\n| Đồng bộ (Sửa 2) | Có | Có (y lab 032) | Không (cần ShedLock) |\n| ShedLock + in-flight | Có | Không | Có |\n| fixedDelay | Có (sequential) | Có | Không (cần ShedLock) |\n\n### Phòng ngừa\n\n- **Quy tắc review:** **CẤM** {{CompletableFuture.supplyAsync}}/{{runAsync}} trong {{@Scheduled}} mà không gọi {{.join()}}/{{.get()}}. Mọi tác vụ nộp vào executor trong job scheduled phải được chờ hoặc có cơ chế ngăn overlap.\n- **Static analysis:** Error Prone check CompletableFuture trong method có {{@Scheduled}} thiếu {{.join()}}/{{.get()}}.\n- **Test:** Viết test integration mock processBatch 90s, trigger fixedRate 60s, assert không có transaction_id bị đối sols hơn 1 lần.\n- **Observability:** Metric số task batch-executor đang chạy, alert khi > 1 (dấu hiệu overlap). Log batch_id duy nhất cho mỗi lần chạy để dễ đối soát.\n- **Chaos:** Làm chậm processBatch (giam DB 200s), quan sát xem có overlap không.\n\n> Senior tip: \"Fire-and-forget\" trong {{@Scheduled}} là lỗi cấp độ production: Spring không biết task nền còn chạy, trigger tiếp theo vẫn đến, các lần chạy đè lên nhau. Nguyên tắc: **job scheduled phải đồng bộ hóa ran ran boundary** — hoặc chạy đồng bộ và chờ xong, hoặc dùng async nhưng phải {{.join()}}/.get() trước khi trả về, kèm ShedLock cho đa pod. Nếu không, bạn sẽ xử lý trùng dữ liệu mà không bao giờ có exception nào báo warning.`,
+  rubric: [
+    'Chỉ ra đúng: run() nộp CompletableFuture vào batchExecutor rồi trả về ngay (fire-and-forget) -> Spring trigger 60s sau bất chấp task cũ -> scheduling-1 idle, batch-executor-1..4 cùng RUNNABLE processBatch.',
+    'Giải thích vì sao overlap: mỗi batch 90s > chu kỳ 60s -> mức overlap 1.5, tích lũy lên 4 task (giới hạn executor). Cùng transaction_id trong nhiều batch -> xử lý trùng -> số dư sai.',
+    'Trích dẫn artifact: log batch 02:00 start 02:00:00, batch 02:01 start 02:01:00 chưa có done 02:00; jstack 4 batch-executor RUNNABLE PostgreSQL, scheduling-1 WAITING DelayedWorkQueue; SQL duplicate transaction_id trong 3 batch.',
+    'Đề xuất sửa: .join()/.get() để chờ, hoặc chạy đồng bộ, hoặc ShedLock + cờ in-flight, nêu trade-off bảng. Phân biệt với lab-thread-032 (scheduler bị đói 1 thread) — ở đây scheduler không đói, task async overlap.',
+    'Phòng ngừa: review cấm fire-and-forget trong @Scheduled, static analysis, test integration mock job chậm, metric số task executor đang chạy.'
+  ],
+  tags: ['scheduled', 'completablefuture', 'fire-and-forget', 'overlap', 'race-condition', 'batch-executor', 'duplicate', 'settlement', 'fixedRate']
+},
+{
+  id: 'lab-thread-042',
+  category: 'thread',
+  title: 'Logback custom Appender ghi đồng bộ vào DB qua JDBC mỗi event → http-nio BLOCKED tại PreparedStatement / chờ connection → throughput sụt',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Ledger** (Spring Boot 3.4, Java 21, Logback 1.5, Tomcat 200 thread, HikariCP pool=20, PostgreSQL 15) yêu cầu audit log mọi giao dịch vào bảng {{audit_log}} để tuân thủ ngân hàng nhà nước. Team viết custom Logback appender {{JdbcAuditAppender}}: mỗi event log gọi {{PreparedStatement.executeUpdate()}} INSERT vào {{audit_log}}, **trực tiếp trên thread logging** (không AsyncAppender), lấy connection từ cùng HikariCP dùng cho nghiệp vụ. Mỗi request ghi 3 event audit (request, response, result).\n\n**Triệu chứng:** Sau deploy audit log vào production lúc **10:00 ngày 29/11/2026**, throughput giảm từ 2 000 req/s xuống **~180 req/s**, p99 từ 60ms lên **4 giây**, CPU pod ~55%, PostgreSQL ~60% CPU. Thread dump lúc 10:02:15 cho thấy **190+ thread {{http-nio-8080-exec-*}} BLOCKED/WAITING** tại {{PreparedStatement.executeUpdate}} (đang chờ PostgreSQL thực thi INSERT) hoặc tại {{HikariPool.getConnection}} (đang chờ mượn connection). Hikari metric: {{active=20, idle=0, pending=90}}. Restart pod hồi phục ngắn ngủi nhưng trả lại sau vài phút.\n\n**Dữ liệu thu thập:** {{jcmd 1 Thread.print}} lúc 10:02:15, logback-spring.xml, metric Prometheus (Hikari, Tomcat, PostgreSQL), đoạn code {{JdbcAuditAppender}}.`,
+  artifacts: [
+    {
+      name: 'jstack-ledger-audit-10-02.txt',
+      lang: 'text',
+      content: `2026-11-29 10:02:15
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"http-nio-8080-exec-41" #179 daemon prio=5 os_prio=0 cpu=2211.30ms elapsed=95101.92s tid=0x00007fb0a91e4000 nid=5021 waiting on condition  [0x00007fb03affd000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        - parking to wait for  <0x00000007c08a3b10> (a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:371)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.await(java.base@21.0.4/AbstractQueuedSynchronizer.java:1712)
+        at java.util.concurrent.ArrayBlockingQueue.put(java.base@21.0.4/ArrayBlockingQueue.java:370)
+        at com.zaxxer.hikari.util.ConcurrentBag.borrow(ConcurrentBag.java:159)
+        at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:162)
+        at vn.pay.ledger.audit.JdbcAuditAppender.getConnection(JdbcAuditAppender.java:88)
+        at vn.pay.ledger.audit.JdbcAuditAppender.append(JdbcAuditAppender.java:52)
+        at ch.qos.logback.core.UnsynchronizedAppenderBase.doAppend(UnsynchronizedAppenderBase.java:84)
+        at vn.pay.ledger.filter.AuditFilter.doFilter(AuditFilter.java:40)
+
+"http-nio-8080-exec-97" #235 daemon prio=5 os_prio=0 cpu=1987.04ms elapsed=95101.80s tid=0x00007fb0a9372000 nid=5133 waiting on condition  [0x00007fb0372fc000]
+   java.lang.Thread.State: WAITING (parking)
+        ... (giống exec-41, chờ connection tại ConcurrentBag.borrow) ...
+        at vn.pay.ledger.filter.AuditFilter.doFilter(AuditFilter.java:40)
+
+"http-nio-8080-exec-12" #48 daemon prio=5 os_prio=0 cpu=120.44ms elapsed=412.10s tid=0x00007fb0a9200000 nid=0x2001 runnable  [0x00007fb05c7fd000]
+   java.lang.Thread.State: RUNNABLE
+        at org.postgresql.core.PGStream.receiveChar(PGStream.java:389)
+        at org.postgresql.core.v3.QueryExecutorImpl.processResults(QueryExecutorImpl.java:2105)
+        at org.postgresql.jdbc.PgPreparedStatement.executeUpdate(PgPreparedStatement.java:135)
+        at vn.pay.ledger.audit.JdbcAuditAppender.append(JdbcAuditAppender.java:60)
+        at ch.qos.logback.core.UnsynchronizedAppenderBase.doAppend(UnsynchronizedAppenderBase.java:84)
+        at vn.pay.ledger.filter.AuditFilter.doFilter(AuditFilter.java:40)
+
+# 190 thread http-nio-8080-exec-* : 1 RUNNABLE tại PreparedStatement.executeUpdate (ghi audit), 189 WAITING chờ connection tại HikariPool.getConnection
+# Hikari pool=20, toàn bộ 20 connection bị giữ bởi 20 thread đang ghi audit sync
+# Ghi chú on-call: mỗi request ghi 3 event audit -> 2000 req/s * 3 = 6000 INSERT/s vào audit_log`
+    },
+    {
+      name: 'logback-audit-config.xml',
+      lang: 'xml',
+      content: `<!-- logback-spring.xml (trích) -->
+<appender name="AUDIT_DB" class="vn.pay.ledger.audit.JdbcAuditAppender">
+  <dataSource ref="dataSource"/> <!-- cùng HikariCP với nghiệp vụ -->
+  <!-- KHÔNG có AsyncAppender bao quanh -->
+</appender>
+
+<logger name="vn.pay.ledger.audit" level="INFO" additivity="false">
+  <appender-ref ref="AUDIT_DB"/>
+</logger>
+
+<root level="INFO">
+  <appender-ref ref="AUDIT_DB"/>
+</root>`,
+    },
+    {
+      name: 'JdbcAuditAppender.java',
+      lang: 'java',
+      content: `package vn.pay.ledger.audit;
+
+import ch.qos.logback.core.AppenderBase;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import javax.sql.DataSource;
+import java.sql.*;
+
+public class JdbcAuditAppender extends AppenderBase<ILoggingEvent> {
+    private DataSource dataSource; // cùng HikariCP nghiệp vụ
+
+    @Override
+    protected void append(ILoggingEvent event) {  // chạy trên thread logging (http-nio)
+        String sql = "INSERT INTO audit_log (event_time, level, logger, message) VALUES (?, ?, ?, ?)";
+        try (Connection conn = dataSource.getConnection();  // BLOCK nếu pool hết
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setTimestamp(1, new Timestamp(event.getTimeStamp()));
+            ps.setString(2, event.getLevel().toString());
+            ps.setString(3, event.getLoggerName());
+            ps.setString(4, event.getFormattedMessage());
+            ps.executeUpdate();  // BLOCK chờ PostgreSQL thực thi INSERT
+        } catch (SQLException e) {
+            addError("Ghi audit thất bại", e);
+        }
+    }
+}`,
+    }
+  ],
+  questions: [
+    'Vì sao 190 thread http-nio BLOCKED/WAITING dù chỉ có 20 connection Hikari? Trace từ log event đến connection pool.',
+    'Thread exec-12 RUNNABLE tại PreparedStatement.executeUpdate đang giữ 1 connection; 189 thread khác WAITING tại ConcurrentBag.borrow. Tính Little\'s law: 6000 INSERT/s, mỗi INSERT ~50ms -> cần bao nhiêu connection đồng thời? Pool 20 đủ không?',
+    'Sửa thế nào: (a) AsyncAppender bao quanh AUDIT_DB, (b) tách HikariCP riêng cho audit, (c) batch audit vào Kafka/queue rồi consumer ghi DB, (d) không ghi audit sync trong request thread. Nêu trade-off mất log vs chặn request.'
+  ],
+  hints: [
+    'Mỗi request ghi 3 event audit (request/response/result) -> 2000 req/s * 3 = 6000 INSERT/s. Mỗi INSERT ~50ms -> theo Little\'s law cần 6000 * 0.05 = **300 connection đồng thời**, nhưng pool chỉ 20 -> 280 thread chờ connection.',
+    'exec-12 RUNNABLE giữ connection đang executeUpdate (INSERT audit). 189 thread WAITING tại ConcurrentBag.borrow (HikariPool.getConnection) -> hết connection -> request nghiệp vụ cũng bị kéo vào chờ vì audit ghi trước khi response trả về.',
+    'Audit appender dùng cùng DataSource/HikariCP với nghiệp vụ -> ghi audit cạn connection -> nghiệp vụ không có connection -> toàn bộ API treo.',
+    'Khác với lab-thread-033 (lock file do volume DEBUG): ở đây block là do **JDBC INSERT sync vào DB** cạn connection pool, không phải lock file.'
+  ],
+  answer: `**Tóm tắt:** Custom Logback appender {{JdbcAuditAppender}} ghi mỗi event log vào bảng {{audit_log}} qua {{PreparedStatement.executeUpdate()}} **đồng bộ trên thread logging** (http-nio), lấy connection từ cùng HikariCP dùng cho nghiệp vụ. Mỗi request sinh 3 event audit -> 6000 INSERT/s. Pool 20 connection nhanh chóng cạn: 20 thread giữ connection đang INSERT, 189 thread WAITING tại {{ConcurrentBag.borrow}} chờ connection -> toàn bộ API (kể cả health) treo. CPU/DB cao (~55-60%) vì 6000 INSERT/s gây tải DB.\n\n### Nguyên nhân gốc\n\n~~~java\nprotected void append(ILoggingEvent event) {  // chạy trên http-nio thread\n    try (Connection conn = dataSource.getConnection();  // lấy từ HikariCP nghiệp vụ\n         PreparedStatement ps = conn.prepareStatement(sql)) {\n        ps.executeUpdate();  // INSERT audit, block chờ DB\n    }\n}\n~~~\n\nChuỗi sự kiện:\n1. Request đến -> AuditFilter gọi logger.info -> JdbcAuditAppender.append().\n2. append() gọi dataSource.getConnection() -> mượn 1 trong 20 connection Hikari.\n3. append() gọi ps.executeUpdate() -> INSERT audit_log, block ~50ms chờ PostgreSQL. Connection bị giữ **toàn bộ 50ms**.\n4. 2000 req/s * 3 event = 6000 INSERT/s -> cần ~300 connection đồng thời (Little's law) > pool 20 -> 20 connection hết, thread còn lại chờ connection-timeout (30s) -> 504.\n\nVì audit ghi **trước khi** response trả về (trong filter), thread nghiệp vụ bị giữ chờ audit xong -> nguyên nhân cascade.\n\n### Dẫn chứng\n\n- **Thread dump:** {{http-nio-8080-exec-12}} {{RUNNABLE}} tại {{PreparedStatement.executeUpdate}} (dòng 60) giữ 1 connection đang INSERT audit. {{http-nio-8080-exec-41/97}} {{WAITING (parking)}} tại {{ConcurrentBag.borrow}} ← {{HikariPool.getConnection}} ← {{JdbcAuditAppender.getConnection:88}} chờ mượn connection.\n- **Metric:** {{hikaricp.active=20, idle=0, pending=90}} -> pool đầy, 90 request chờ connection. {{tomcat_threads_busy=190}}.\n- **Log:** mỗi request 3 event audit, 6000 INSERT/s. PostgreSQL ~60% CPU -> tải do audit INSERT.\n- **Little's law:** 6000 INSERT/s × 50ms = 300 connection cần > 20 pool -> cạn chắc chắc.\n\n### Cách sửa\n\n**Sửa 1 — AsyncAppender (khuyên dùng, giảm chặn ngay):\n\n~~~xml\n<appender name=\"AUDIT_DB_ASYNC\" class=\"ch.qos.logback.classic.AsyncAppender\">\n  <queueSize>10000</queueSize>\n  <neverBlock>true</neverBlock>  <!-- đầy thì discard log, không block request -->\n  <appender-ref ref=\"AUDIT_DB\"/>\n</appender>\n\n<logger name=\"vn.pay.ledger.audit\" level=\"INFO\" additivity=\"false\">\n  <appender-ref ref=\"AUDIT_DB_ASYNC\"/>\n</logger>\n~~~\n\nRequest thread chỉ enqueue (O(1), không chờ DB). Worker thread riêng lấy queue rồi INSERT. Mất log khi queue đầy (chấp nhận được cho audit).\n\n**Sửa 2 — Tách HikariCP riêng cho audit:\n\n~~~java\n@Bean(\"auditDataSource\")\npublic DataSource auditDataSource() { ... pool=10, riêng cho audit ... }\n~~~\n\nAudit không cạn connection nghiệp vụ. Nhưng audit vẫn chậm (INSERT sync) -> có thể timeout riêng.\n\n**Sửa 3 — Batch audit qua Kafka/queue (khuyên dùng dài hạn):\n\nRequest thread gửi audit vào Kafka topic (không block, O(1)). Consumer riêng consumes batch và ghi DB. Không ảnh hưởng request thread.\n\n**Sửa 4 — Không ghi audit trong request thread / chỉ ghi khi lỗi:\n\nGiảm tần suất audit, chỉ ghi sự kiện quan trọng (lỗi, tx > ngưỡng), không ghi mọi request.\n\n| Cách | Request thread không block? | Không cạn connection nghiệp vụ? | Mất log? | Phức tạp |\n|---|---|---|---|---|\n| AsyncAppender | Có (enqueue O(1)) | Có (vẫn dùng cùng pool, nhưng worker) | Có (khi queue đầy) | Thấp |\n| HikariCP riêng cho audit | Không (vẫn chờ audit pool) | Có (nghiệp vụ không cạn) | Có | Trung bình |\n| Kafka + batch consumer | Có | Có | Có (eventual) | Cao |\n| Chỉ ghi khi lỗi | Có (ít event) | Có | Có (mất chi tiết) | Thấp |\n\n### Phòng ngừa\n\n- **Quy tắc review:** **CẤM** custom Logback/JUL appender làm blocking I/O (JDBC, HTTP, file sync) trên thread logging. Appender phải non-blocking hoặc ghi qua AsyncAppender.\n- **Static analysis:** Error Prone/SpotBugs flag appender class dùng {{PreparedStatement}}, {{Connection}}, {{HttpClient}} trong append().\n- **Test:** Load test 2000 req/s với audit bật, assert p99 < 200ms và Hikari pending = 0.\n- **Observability:** Metric {{hikaricp_connections_pending}} alert > 0 kéo dài; custom metric audit_insert_latency_seconds; alert khi > 100ms.\n- **Config:** Audit DataSource phải riêng với nghiệp vụ, pool size nhỏ, connection-timeout ngắn để fail fast.\n\n> Senior tip: Ghi audit vào DB **đồng bộ trong request thread** là anti-pattern kinh điển: audit không nên làm chậm business transaction. Nguyên tắc: **audit log = eventual consistency, không block request**. Nếu compliance bắt buộc ghi đều đặn, hãy dùng AsyncAppender (chấp nhận mất log khi nghẽn) hoặc Kafka batch consumer. Đừng bao giờ chia sẻ HikariCP giữa nghiệp vụ và audit — nếu audit cạn pool, toàn bộ API ngừng hoạt động.`,
+  rubric: [
+    'Chỉ ra đúng: JdbcAuditAppender gọi PreparedStatement.executeUpdate INSERT audit đồng bộ trên http-nio, lấy connection từ cùng HikariCP nghiệp vụ -> 20 connection cạn, 189 thread WAITING ConcurrentBag.borrow.',
+    'Tính Little\'s law: 6000 INSERT/s × 50ms = 300 connection cần > pool 20 -> cạn. Thread exec-12 RUNNABLE giữ connection INSERT, exec-41/97 WAITING chờ connection.',
+    'Trích dẫn artifact: jstack exec-12 RUNNABLE PreparedStatement.executeUpdate (dòng 60); exec-41 WAITING ConcurrentBag.borrow (dòng 88 getConnection); metric active=20 idle=0 pending=90; log 3 event/request = 6000 INSERT/s.',
+    'Đề xuất sửa: AsyncAppender (neverBlock=true), HikariCP riêng cho audit, Kafka batch consumer, chỉ ghi khi lỗi. Nêu trade-off bảng, kể cả mất log vs chặn request.',
+    'Phân biệt với lab-thread-033 (lock file do volume DEBUG): ở đây block là JDBC INSERT sync vào DB cạn connection pool, không phải lock file.'
+  ],
+  tags: ['logging', 'logback', 'jdbc-appender', 'custom-appender', 'hikaricp', 'connection-pool', 'audit', 'blocking-io', 'little-law', 'async-appender']
+}
+
 );
