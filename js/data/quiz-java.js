@@ -8416,6 +8416,270 @@ f.get(); // ném ExecutionException, nguyên nhân là RuntimeException("boom")
 }
 ,
 {
+  id: 'qz-concurrency-076', topic: 'concurrency',
+  q: `Bạn có ba lời gọi API bất đồng bộ trả về {{CompletableFuture<User>}} là {{f1}}, {{f2}}, {{f3}}. Muốn chờ cả ba xong rồi mới xử lý, và cuối cùng lấy được danh sách ba {{User}}. Cách nào đúng?
+~~~java
+CompletableFuture<User> f1 = goiApi("A");
+CompletableFuture<User> f2 = goiApi("B");
+CompletableFuture<User> f3 = goiApi("C");
+// ... ở đây?
+~~~`,
+  options: [
+    `{{allOf(f1, f2, f3).thenApply(list -> ...)}} — {{allOf}} trả về danh sách ba {{User}} nên chỉ cần biến đổi một lần`,
+    `{{thenCompose(f1, f2, f3)}} — gộp cả ba future thành một future {{User}} duy nhất`,
+    `{{allOf(f1, f2, f3).thenApply(v -> List.of(f1.join(), f2.join(), f3.join()))}} — {{allOf}} chỉ báo "tất cả đã xong" (kiểu {{Void}}), rồi {{join}} từng future (lúc này đã hoàn tất) để lấy giá trị`,
+    `Phải gọi {{f1.join(); f2.join(); f3.join();}} tuần tự; {{CompletableFuture}} không có cơ chế chờ nhiều future cùng lúc`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** {{CompletableFuture.allOf(...)}} trả về {{CompletableFuture<Void>}} — nó chỉ hoàn thành khi **mọi** future con đã xong, **không** mang theo kết quả. Vì vậy phải {{join}} (hoặc {{get}}) từng future con bên trong bước xử lý; do lúc đó chúng đã hoàn tất nên {{join}} trả về ngay.
+
+### Vì sao đúng
+- {{allOf}} dùng để "chờ tất cả" (barrier), kiểu kết quả là {{Void}}. Sau khi {{allOf(...).thenApply(...)}}, cả ba future đã xong, nên {{f1.join()}}, {{f2.join()}}, {{f3.join()}} trả về tức thì. Cách này chờ **song song** (ba lời gọi chạy đồng thời), không phải tuần tự.
+
+~~~java
+CompletableFuture<Void> done = CompletableFuture.allOf(f1, f2, f3);
+List<User> users = done.thenApply(v -> List.of(f1.join(), f2.join(), f3.join())).join();
+~~~
+
+### Vì sao các phương án còn lại sai
+- **allOf trả danh sách User**: sai, {{allOf}} trả {{CompletableFuture<Void>}}, không có sẵn ba {{User}} để biến đổi.
+- **thenCompose(f1, f2, f3)**: sai, {{thenCompose}} là toán tử **hai** đối số dùng để nối chuỗi (một future trả về future khác), không nhận ba future và không trả về danh sách.
+- **join tuần tự là cách duy nhất**: sai, {{allOf}} chính là cơ chế chờ nhiều future cùng lúc; join tuần tự vẫn đúng nhưng không phải "duy nhất" và không tận dụng được chờ song song.
+
+> Senior tip: nếu cần **gộp kết quả của 2 future** thành một, dùng {{thenCombine}} (hoặc {{thenAcceptBoth}}); từ 3 future trở lên, {{allOf}} + {{join}} từng cái là cách gọn và dễ đọc. Đừng gọi {{join}} trên từng future **trước** {{allOf}} nếu bạn muốn chúng chạy song song — hãy để {{allOf}} làm barrier.`
+},
+{
+  id: 'qz-concurrency-077', topic: 'concurrency', multi: true,
+  q: `Một bộ đếm được 16 thread tăng hàng triệu lần mỗi giây (ghi rất nhiều, thỉnh thoảng mới đọc để hiển thị lên màn hình). Những phát biểu nào đúng về việc chọn công cụ? (Chọn 2)`,
+  options: [
+    `{{LongAdder}} thường cho throughput cao hơn {{AtomicLong}} khi tranh chấp lớn, vì nó chia thành nhiều ô đếm (cell) theo thread rồi cộng dồn khi đọc; đổi lại {{sum()}}/{{longValue()}} chỉ là giá trị xấp xỉ tại thời điểm gọi`,
+    `{{AtomicLong.incrementAndGet()}} luôn nhanh hơn {{LongAdder}} trong mọi trường hợp vì chỉ dùng một biến trên một cache-line duy nhất`,
+    `{{synchronized}} bao quanh {{counter++}} cho kết quả chính xác tuyệt đối, nhưng dưới tranh chấp cao thường chậm hơn {{AtomicLong}}/{{LongAdder}} vì buộc mọi thread xếp hàng qua một khóa`,
+    `{{LongAdder.sum()}} luôn khớp chính xác với số lần tăng tại mọi thời điểm, kể cả khi thread khác đang tăng dở`
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Khi ghi rất nhiều và tranh chấp cao, {{LongAdder}} tản mát các ô đếm theo thread (giảm va chạm cache-line) nên nhanh hơn {{AtomicLong}}; cái giá phải trả là {{sum()}} chỉ **xấp xỉ** (cộng dồn các ô tại thời điểm đọc). {{synchronized}} đúng nhưng serialize mọi thread nên chậm hơn dưới tải cao.
+
+### Vì sao đúng
+- **A**: {{LongAdder}} bên trong là mảng {{Cell}}; mỗi thread tăng trên ô riêng (giảm false sharing), lúc cần đọc mới cộng tất cả ô lại. Vì phép đọc không đồng bộ với các phép tăng đang diễn ra, {{sum()}} là ảnh chụp xấp xỉ.
+- **C**: {{synchronized}} chỉ cho một thread vào khối tại một thời điểm; 16 thread phải chờ lần lượt, throughput thấp hơn cơ chế CAS/striping.
+
+### Vì sao các phương án còn lại sai
+- **B**: {{AtomicLong}} dùng **một** ô duy nhất; dưới tranh chấp cao, nhiều core cùng ghi một cache-line gây contention (cache-line ping-pong), thường **chậm hơn** {{LongAdder}}, không phải nhanh hơn trong mọi trường hợp.
+- **D**: {{sum()}} **không** chính xác tuyệt đối khi có thread đang tăng; nó là giá trị gần đúng (eventually consistent). Cần chính xác tuyệt đối thì dùng {{synchronized}}/{{AtomicLong}} và chấp nhận đánh đổi throughput.
+
+> Senior tip: chọn theo tải: ghi ít/đọc nhiều cần chính xác → {{AtomicLong}}; ghi cực nhiều, chỉ cần số liệu tổng để theo dõi (metrics, rate) → {{LongAdder}}. Đừng dùng {{LongAdder}} cho số dư tài khoản hay tồn kho, vì {{sum()}} có thể lệch so với thực tế tại một thời điểm.`
+},
+{
+  id: 'qz-concurrency-078', topic: 'concurrency',
+  q: `Một hàng đợi đơn giản dùng {{wait}}/{{notify}}. Thread tiêu thụ chờ khi hàng đợi rỗng. Đoạn code sau có lỗi gì, và sửa thế nào?
+~~~java
+synchronized (lock) {
+    if (queue.isEmpty()) {   // <-- nghi vấn
+        lock.wait();
+    }
+    item = queue.poll();
+}
+~~~`,
+  options: [
+    `Dùng {{if}} là đủ, vì {{wait()}} chỉ thức dậy khi có {{notify()}} gọi đúng lock`,
+    `Phải dùng {{while (queue.isEmpty()) lock.wait();}} — kiểm tra lại điều kiện trong vòng lặp để chống tỉnh dậy giả (spurious wakeup) và trường hợp thread khác đã lấy mất phần tử trước khi mình chạy`,
+    `Giữ {{if}} nhưng đổi thành {{lock.wait(1000)}} để không phải chờ vô hạn`,
+    `Bỏ {{synchronized}}, thay {{wait}}/{{notify}} bằng {{Thread.sleep(10)}} cho đơn giản`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Điều kiện chờ phải được kiểm tra trong vòng {{while}}, không phải {{if}}. Lý do: (1) {{wait()}} có thể "tỉnh dậy giả" (spurious wakeup) — thức dậy mà không ai {{notify}}; (2) khi được {{notify}}, có thể một consumer khác đã nhanh tay lấy phần tử, nên điều kiện vẫn chưa thỏa. {{while}} bảo đảm chỉ đi tiếp khi thực sự có dữ liệu.
+
+### Vì sao đúng
+~~~java
+synchronized (lock) {
+    while (queue.isEmpty()) {
+        lock.wait();          // nhả lock, chờ; tỉnh dậy thì kiểm tra lại
+    }
+    item = queue.poll();      // chắc chắn có phần tử
+}
+~~~
+Vòng {{while}} sau khi tỉnh dậy sẽ kiểm tra lại {{queue.isEmpty()}}; nếu vẫn rỗng (do spurious wakeup hoặc consumer khác) thì chờ tiếp.
+
+### Vì sao các phương án còn lại sai
+- **if là đủ**: sai, bỏ qua spurious wakeup và tình huống nhiều consumer; {{poll()}} có thể trả {{null}} hoặc logic hỏng.
+- **wait(1000)**: timeout chỉ giới hạn thời gian chờ, **không** sửa logic kiểm tra điều kiện; vẫn lỗi khi tỉnh dậy mà hàng đợi rỗng.
+- **Thread.sleep thay wait/notify**: bận rộn chờ (busy-wait) lãng phí CPU, lại không được đồng bộ đúng (đọc/ghi queue ngoài khóa), dễ bỏ sót tín hiệu.
+
+> Senior tip: quy tắc vàng: {{while (điều-kiện-chưa-thỏa) wait();}}. Luôn {{notify}} trong khi giữ cùng một {{lock}} mà consumer dùng để {{wait}}, và chỉ {{notify}} khi thực sự có thay đổi trạng thái ({{notifyAll}} khi có nhiều điều kiện khác nhau).`
+},
+{
+  id: 'qz-concurrency-079', topic: 'concurrency',
+  q: `Bạn nộp một task gọi API đối tác qua socket, đọc dữ liệu bằng {{InputStream.read()}} cổ điển (không bắt {{InterruptedException}}), vào một {{ExecutorService}}, rồi gọi {{future.cancel(true)}} khi task đang bị chặn trong {{read()}}. Điều gì xảy ra?`,
+  options: [
+    `{{cancel(true)}} luôn giải phóng thread ngay lập tức và tự đóng socket`,
+    `{{cancel(true)}} chỉ đặt cờ, không gửi interrupt, nên task vẫn chạy đến hết`,
+    `{{read()}} ném {{InterruptedException}} nên task dừng ngay`,
+    `{{cancel(true)}} gửi interrupt tới worker thread, nhưng {{read()}} chặn I/O cổ điển không phản hồi interrupt (không ném {{InterruptedException}}), nên thread vẫn kẹt cho tới khi {{read()}} trả về; muốn dừng chắc chắn phải đóng socket hoặc đặt timeout đọc`
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** {{future.cancel(true)}} gửi **interrupt** tới thread đang chạy task. Interrupt chỉ có tác dụng tại các điểm chặn "thân thiện interrupt" ({{Thread.sleep}}, {{wait}}, {{BlockingQueue.take}}…). {{InputStream.read()}} trên socket cổ điển **không** phản hồi interrupt, nên thread vẫn kẹt; phải đóng socket (đặt {{SO_TIMEOUT}}/{{socket.setSoTimeout}}) hoặc dùng cơ chế hủy của thư viện HTTP.
+
+### Vì sao đúng
+Interrupt là **cờ**, không phải lệnh "giết thread". Code phải chủ động kiểm tra cờ hoặc đang chặn trong method chịu interrupt thì mới dừng. Socket read cổ điển không thuộc nhóm đó, nên interrupt bị "bỏ qua" cho đến khi có dữ liệu về.
+
+### Vì sao các phương án còn lại sai
+- **Đóng socket / giải phóng ngay**: {{cancel(true)}} không tự đóng socket và không đảm bảo thread thoát; tài nguyên I/O vẫn treo.
+- **cancel(true) chỉ đặt cờ không gửi interrupt**: nhầm với {{cancel(false)}}; {{cancel(true)}} **có** gửi interrupt.
+- **read() ném InterruptedException**: {{InputStream.read()}} cổ điển không khai báo {{InterruptedException}}; chỉ các method chặn thân thiện interrupt mới ném.
+
+> Senior tip: với I/O có thể treo, hãy đặt timeout ({{socket.setSoTimeout}}, {{HttpClient}} timeout) và dùng try-with-resources để đóng kết nối; khi hủy, đóng hẳn nguồn I/O để thread thoát. Đừng dựa vào interrupt cho mọi loại chặn.`
+},
+{
+  id: 'qz-concurrency-080', topic: 'concurrency',
+  q: `Một class có {{private volatile int[] counters = new int[8];}}. Nhiều thread cùng tăng {{counters[i]++}} cho các {{i}} khác nhau, một thread khác đọc để hiển thị. Nhận định nào đúng?`,
+  options: [
+    `{{volatile}} chỉ áp lên **tham chiếu** mảng (bản thân object mảng), không áp lên từng phần tử; {{counters[i]++}} vẫn là đọc-cộng-ghi không nguyên tử, không thread-safe → cần {{AtomicInteger[]}}/{{LongAdder[]}} hoặc {{synchronized}}`,
+    `{{volatile int[]}} làm mọi phần tử trở nên volatile nên {{counters[i]++}} an toàn`,
+    `Đọc {{counters[i]}} luôn thấy giá trị mới nhất và {{++}} là nguyên tử nhờ volatile`,
+    `Phải viết {{volatile int counters[]}} mới đúng cú pháp; {{volatile int[] counters}} là lỗi biên dịch`
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Mảng trong Java là một object; {{volatile}} trên biến mảng chỉ bảo đảm visibility cho **tham chiếu** (ví dụ gán {{counters = new int[...]}}), **không** làm từng ô {{counters[i]}} trở nên volatile. Do đó {{counters[i]++}} vẫn là ba bước đọc–cộng–ghi, hai thread cùng {{i}} sẽ lost update, và đọc/ghi phần tử không có happens-before.
+
+### Vì sao đúng
+Muốn từng ô an toàn: dùng {{AtomicInteger[]}} (mỗi ô là một counter nguyên tử), hoặc {{LongAdder[]}} khi ghi nhiều, hoặc khóa {{synchronized}} quanh thao tác trên mảng.
+
+### Vì sao các phương án còn lại sai
+- **volatile làm phần tử volatile**: hiểu sai phạm vi; {{volatile}} gắn với biến tham chiếu, không "lan" vào bên trong object mảng.
+- **++ nguyên tử / luôn thấy mới nhất**: {{volatile}} không làm {{++}} nguyên tử; các phần tử không volatile nên không có visibility guarantee.
+- **Lỗi cú pháp**: cả {{volatile int[] counters}} lẫn {{volatile int counters[]}} đều biên dịch được; {{volatile}} luôn áp cho tham chiếu.
+
+> Senior tip: đây là bẫy kinh điển khi "thêm volatile vào mảng" để mong thread-safe. Cần thread-safe từng ô: đổi sang mảng lớp nguyên tử, hoặc gom vào một object có khóa. Nếu chỉ cần công bố an toàn một mảng đã tạo xong (không sửa phần tử), {{volatile}} tham chiếu + khởi tạo đầy đủ trước khi gán là đủ.`
+},
+{
+  id: 'qz-concurrency-081', topic: 'concurrency', multi: true,
+  q: `Về {{BlockingQueue}} (hàng đợi an toàn đa luồng, có thể chờ khi đầy hoặc rỗng) trong {{java.util.concurrent}}, phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    `{{LinkedBlockingQueue}} không truyền capacity sẽ tạo hàng đợi **không giới hạn** (dùng {{Integer.MAX_VALUE}}); nếu producer nhanh hơn consumer, hàng đợi phình to và có thể gây {{OutOfMemoryError}}`,
+    `{{ArrayBlockingQueue}} có dung lượng cố định; khi đầy, {{put()}} chờ cho đến khi có chỗ, còn {{offer()}} trả về {{false}} ngay`,
+    `{{offer()}} luôn chờ nếu hàng đợi đầy, giống hệt {{put()}}`,
+    `{{LinkedBlockingQueue}} luôn giới hạn số phần tử bằng số lõi CPU`
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** {{LinkedBlockingQueue}} không capacity là **vô hạn** (rủi ro OOM nếu producer vượt consumer). {{ArrayBlockingQueue}} bắt buộc capacity cố định; {{put()}} **chặn** khi đầy, còn {{offer()}} **không chặn**, trả {{false}} ngay. Đây là khác biệt then chốt khi thiết kế pipeline.
+
+### Vì sao đúng
+- **A**: constructor mặc định của {{LinkedBlockingQueue}} dùng {{Integer.MAX_VALUE}}; hàng đợi lớn dần tùy tốc độ, không có cơ chế từ chối → nguy cơ cạn heap.
+- **B**: {{put()}} chờ chỗ trống (blocking), {{offer()}} thử ngay và trả {{false}} nếu đầy (non-blocking); ngoài ra còn {{offer(e, timeout)}} và {{poll()}} (chờ khi rỗng).
+
+### Vì sao các phương án còn lại sai
+- **offer chờ giống put**: sai, {{offer()}} không chờ; muốn chờ dùng {{put()}}.
+- **giới hạn theo số CPU**: không có quy tắc này; muốn giới hạn phải truyền capacity cụ thể cho {{LinkedBlockingQueue}}.
+
+> Senior tip: luôn đặt capacity cho hàng đợi trong hệ thống thật (backpressure). Hàng đợi vô hạn biến quá tải thành "chậm dần + OOM" thay vì từ chối sớm; kết hợp {{CallerRunsPolicy}} hoặc hàng đợi có giới hạn để ép giảm tải về producer.`
+},
+{
+  id: 'qz-concurrency-082', topic: 'concurrency',
+  q: `Bạn dùng {{StampedLock}} cho cấu trúc đọc nhiều ghi ít. Đoạn code nào dùng chế độ **optimistic read** đúng?`,
+  options: [
+    `long s = lock.optimisticRead(); đọc dữ liệu; lock.unlock(s);`,
+    `long s = lock.readLock(); đọc dữ liệu; lock.unlockRead(s); rồi mới kiểm tra {{validate(s)}}`,
+    `long s = lock.optimisticRead(); đọc dữ liệu vào biến cục bộ; if (!lock.validate(s)) { s = lock.readLock(); đọc lại; } ... cuối cùng unlockRead nếu đã readLock;`,
+    `{{optimisticRead()}} trả về một lock thật sự, đọc xong phải {{unlock()}}`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** {{optimisticRead()}} trả về một **stamp** (con số), **không** khóa gì và **không** loại trừ writer. Bạn đọc dữ liệu vào biến cục bộ, rồi {{validate(stamp)}} để kiểm tra không có writer nào xen vào; nếu {{validate}} thất bại, phải lùi về {{readLock()}} và đọc lại. Chỉ khi đã {{readLock()}} mới cần {{unlockRead()}}.
+
+### Vì sao đúng
+Optimistic read không chặn writer, rất nhẹ, nhưng chỉ an toàn nếu {{validate}} thành công. Mẫu chuẩn: đọc vào biến cục bộ, rồi nếu {{validate}} thất bại thì lùi về {{readLock}} và đọc lại (xem code bên dưới).
+
+~~~java
+long stamp = lock.optimisticRead();
+int a = x, b = y;                 // đọc vào biến cục bộ
+if (!lock.validate(stamp)) {      // có writer xen vào -> đọc lại dưới readLock
+    stamp = lock.readLock();
+    try { a = x; b = y; } finally { lock.unlockRead(stamp); }
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **unlock(s) cho optimistic**: sai, stamp của {{optimisticRead}} không phải khóa, không được {{unlock}} (sẽ lỗi); và thiếu {{validate}} nên có thể đọc dữ liệu không nhất quán.
+- **readLock rồi validate**: {{validate}} chỉ dùng cho optimistic stamp; khi đã {{readLock}} thì đã loại trừ writer, không cần {{validate}}.
+- **optimisticRead trả lock thật**: hiểu sai bản chất; nó chỉ là "thử đọc không khóa", không có {{unlock}}.
+
+> Senior tip: {{StampedLock}} không reentrant và không thay thế {{ReentrantReadWriteLock}} trong mọi tình huống; optimistic read hợp khi tỷ lệ đọc áp đảo và đoạn đọc ngắn. Luôn {{validate}} và luôn giải phóng đúng loại khóa ({{unlockRead}}/{{unlockWrite}}) trong {{finally}}.`
+},
+{
+  id: 'qz-concurrency-083', topic: 'concurrency', multi: true,
+  q: `Về đảm bảo bộ nhớ (happens-before) của field {{final}} trong Java Memory Model, phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    `Ghi vào field final được "đóng băng" (freeze) ở cuối constructor; thread khác đọc qua một tham chiếu đã được công bố an toàn sẽ thấy đúng giá trị final đã khởi tạo, không cần thêm đồng bộ`,
+    `Nếu đối tượng {{this}} "thoát" (escape) ra ngoài ngay trong constructor (ví dụ đăng ký {{this}} vào một danh sách static, hoặc truyền {{this}} cho thread khác), đảm bảo của final có thể bị phá vỡ và object có thể bị quan sát ở trạng thái chưa khởi tạo`,
+    `Đảm bảo của final áp dụng cho **mọi** field (kể cả non-final) của object, nên không cần lo cho các field thường`,
+    `Chỉ cần khai báo field là final là đủ an toàn đa thread, kể cả khi công bố tham chiếu qua một biến thường không đồng bộ`,
+    `final chỉ là quy ước lập trình, JVM không có đảm bảo bộ nhớ (memory barrier) nào cho nó`
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** JMM quy định ghi vào field final được "đóng băng" ở cuối constructor; nếu object được **công bố an toàn** (qua volatile, khóa, hoặc cấu trúc đồng bộ), thread đọc sẽ thấy giá trị final đã khởi tạo mà không cần đồng bộ thêm. Nhưng nếu {{this}} thoát ra trong lúc constructor, đảm bảo này bị phá vỡ.
+
+### Vì sao đúng
+- **A**: đây chính là "final field freeze" — nền tảng để các object bất biến (immutable) chia sẻ an toàn giữa các thread.
+- **B**: this-escape làm object có thể được thread khác nhìn thấy trước khi constructor chạy xong → giá trị final có thể là mặc định (0/null). Sửa: không để {{this}} thoát trong constructor (hoàn tất khởi tạo rồi mới công bố).
+
+### Vì sao các phương án còn lại sai
+- **C**: đảm bảo final chỉ áp cho **field final**, không "lan" sang field non-final; field thường vẫn cần đồng bộ khi công bố.
+- **D**: phải công bố tham chiếu **an toàn**; nếu đọc qua biến thường đang có data race, thread có thể không thấy tham chiếu hoặc thấy object chưa khởi tạo.
+- **E**: sai, JMM có đảm bảo bộ nhớ thật cho final (freeze semantics), không chỉ là quy ước.
+
+> Senior tip: immutable class nên có **tất cả** field final và không cho {{this}} thoát trong constructor. Đây là lý do các framework cảnh báo khi bạn đăng ký listener/callback ngay trong constructor.`
+},
+{
+  id: 'qz-concurrency-084', topic: 'concurrency',
+  q: `Nhóm bạn định "pool hóa" virtual thread: tạo một {{ThreadPoolExecutor}} với N virtual thread cố định rồi tái sử dụng chúng cho mọi request, thay vì tạo mới mỗi task. Vì sao đây là anti-pattern?`,
+  options: [
+    `Virtual thread không thể đưa vào {{ThreadPoolExecutor}}, code sẽ không biên dịch`,
+    `Virtual thread được thiết kế cực rẻ theo mô hình "một virtual thread cho mỗi task" ({{newVirtualThreadPerTaskExecutor}}); pool hóa (giới hạn số lượng + tái sử dụng) vô tình áp lại giới hạn của platform thread, triệt tiêu lợi ích, và không nên giữ virtual thread sống lâu dài`,
+    `Pool virtual thread làm mất khả năng unmount khi chặn I/O`,
+    `Mỗi virtual thread bắt buộc phải có đúng một carrier thread riêng`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Virtual thread rẻ đến mức nên tạo mới cho từng task rồi bỏ đi (mô hình thread-per-request). Cố định một pool N virtual thread rồi tái sử dụng sẽ **tái lập giới hạn** của platform thread (chỉ N task chạy cùng lúc), làm mất khả năng mở rộng theo tải; ngoài ra virtual thread không được thiết kế để sống lâu và giữ trạng thái qua nhiều task.
+
+### Vì sao đúng
+Cách dùng khuyến nghị là {{Executors.newVirtualThreadPerTaskExecutor()}}: mỗi task một virtual thread, không giới hạn cứng, tự unmount khi chặn I/O. Virtual thread vẫn có thể dùng với {{StructuredTaskScope}} hay các API khác, nhưng không "pool" như platform thread.
+
+### Vì sao các phương án còn lại sai
+- **Không biên dịch**: sai, vẫn có thể nộp virtual thread cho một executor; vấn đề là **mô hình dùng**, không phải biên dịch.
+- **Mất unmount**: sai, virtual thread vẫn unmount khi chặn I/O bất kể có "pool" hay không.
+- **Mỗi virtual thread một carrier riêng**: sai, virtual thread chạy trên một **pool nhỏ** carrier thread theo mô hình M:N (nhiều virtual thread dùng chung vài carrier).
+
+> Senior tip: virtual thread hợp cho I/O-bound số lượng lớn; CPU-bound vẫn nên giới hạn theo số lõi (dùng platform thread pool). Đừng tạo pool virtual thread cố định; hãy để runtime quản lý theo mô hình per-task.`
+},
+{
+  id: 'qz-concurrency-085', topic: 'concurrency',
+  q: `Một {{Executors.newFixedThreadPool(4)}} (4 worker, hàng đợi không giới hạn). Mỗi "task cha" lại nộp "task con" vào **cùng pool đó** rồi gọi {{future.get()}} để chờ kết quả. Khi có đúng 4 task cha cùng chạy, điều gì xảy ra?`,
+  options: [
+    `Pool tự động mở rộng thêm thread để tránh kẹt`,
+    `Task con chạy song song với task cha nên không có vấn đề gì`,
+    `Hàng đợi không giới hạn nên task con không bao giờ bị từ chối, mọi thứ trơn tru`,
+    `Cả 4 worker đều bận chờ (block) task con, nhưng task con nằm trong hàng đợi không có worker rảnh để chạy → deadlock do cạn kiệt thread (thread starvation deadlock); pool cố định không tự tăng thread`
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Đây là **thread starvation deadlock** (deadlock do cạn thread), khác với deadlock theo thứ tự khóa. Bốn task cha chiếm hết 4 worker và cùng chặn ở {{get()}} chờ task con; task con xếp trong hàng đợi nhưng không còn worker rảnh → chờ vĩnh viễn. Pool cố định không tự mở rộng.
+
+### Vì sao đúng
+~~~text
+worker1: task cha A -> submit con A' -> get() [chờ]
+worker2: task cha B -> submit con B' -> get() [chờ]
+worker3: task cha C -> submit con C' -> get() [chờ]
+worker4: task cha D -> submit con D' -> get() [chờ]
+hàng đợi: [A', B', C', D']  (không ai lấy ra chạy)
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Pool tự mở rộng**: {{newFixedThreadPool}} cố định số thread, không tăng; task con chỉ nằm chờ.
+- **Task con song song với cha**: không, task cha đang **chặn** ở {{get()}}; chỉ có 4 worker nên không còn chỗ.
+- **Hàng đợi không giới hạn nên trơn tru**: hàng đợi không từ chối **chính là** vấn đề — task con bị xếp chờ mãi, không ai xử lý.
+
+> Senior tip: đừng để task trong pool con của cùng pool rồi chặn chờ. Giải pháp: dùng pool riêng cho task con, hoặc dùng {{CompletableFuture}} không chặn (thenCompose/thenCombine), hoặc {{newVirtualThreadPerTaskExecutor}} (mỗi task một thread, không cạn). Đây là lỗi production rất hay gặp với "fan-out rồi join" trên pool nhỏ.`
+},
+{
   id: 'qz-jvm-068', topic: 'jvm',
   q: `Service dùng {{ByteBuffer.allocateDirect(100_000_000)}} cho 100 MB direct buffer. Sau một thời gian, log báo {{java.lang.OutOfMemoryError: Direct buffer memory}} mặc dù heap còn trống 2 GB. Nguyên nhân và cách xử lý đúng?`,
   options: [
