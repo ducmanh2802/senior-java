@@ -14287,6 +14287,220 @@ Chọn message broker là quyết định kiến trúc lớn, em ghi lại trong
     { type: 'doc', title: 'Architecture Decision Records', url: 'https://adr.github.io/' },
     { type: 'doc', title: 'Amazon MSK', url: 'https://aws.amazon.com/msk/' }
   ]
+},
+{
+  id: 'design-086',
+  topic: 'design',
+  level: 'senior',
+  q: 'Thiết kế hệ thống đặt lịch khám cho chuỗi 50 phòng khám: giữ slot, hết hạn giữ chỗ tự động (TTL), bác sĩ nghỉ đột xuất phải chuyển lịch, hỗ trợ bệnh nhân ưu tiên và khách vãng lai (walk-in). Giải thích luồng dữ liệu, khóa idempotency, cơ chế chống double-booking và cách xử lý xung đột khi bệnh nhân retry confirm hold_token nhiều lần.',
+  a: `**Tóm tắt:** Hệ thống đặt lịch 50 phòng khám cần đảm bảo không double-booking (hai bệnh nhân cùng một slot), slot giữ chỗ tự động hết hạn (TTL) để tránh kẹt lịch, và xử lý mượt mà khi bác sĩ nghỉ đột xuất. Tôi dùng conditional write trong DB (UPDATE ... WHERE slot_id = ? AND status = 'AVAILABLE') để giữ slot nguyên tử, kết hợp idempotency key từ client để retry an toàn, outbox pattern cho thông báo, và saga bù trừ cho việc chuyển lịch khi bác sĩ nghỉ.
+
+### Luồng dữ liệu từng bước
+1. Bệnh nhân chọn phòng khám, bác sĩ, khung giờ -> client sinh idempotency key (ví dụ hash(userId + slotId + timestamp)) và gửi API hold slot.
+2. API nhận key, kiểm tra bảng idempotency (unique constraint). Nếu đã có -> trả kết quả cũ (dedupe).
+3. Trong transaction DB: UPDATE slot SET status = 'HELD', held_by = userId, hold_expires_at = now() + interval '10 minutes', version = version + 1 WHERE id = ? AND status = 'AVAILABLE' AND version = ?. Nếu affected_rows = 0 -> slot đã bị lấy hoặc version lệch -> trả lỗi CONFLICT.
+4. Nếu thành công, ghi IdempotencyRecord (key, result=HOLD, slot_id), tạo AppointmentDraft (PENDING), ghi OutboxEvent (SlotHeld, AppointmentCreated) -> commit.
+5. Worker đọc outbox: gửi SMS/email xác nhận cho bệnh nhân, push notification cho bác sĩ.
+6. Bệnh nhân confirm trong 10 phút: API confirm dùng idempotency key mới, UPDATE appointment SET status = 'CONFIRMED' WHERE id = ? AND status = 'PENDING'.
+7. Hết TTL (hold_expires_at < now()) mà chưa confirm: job scheduler chạy mỗi phút, UPDATE slot SET status = 'AVAILABLE', held_by = NULL WHERE status = 'HELD' AND hold_expires_at < now(); đồng thời UPDATE appointment SET status = 'EXPIRED' WHERE status = 'PENDING' AND slot_id IN (...); ghi outbox để thông báo hủy.
+8. Bác sĩ nghỉ đột xuất: admin đánh dấu bác sĩ OFFLINE, hệ thống tìm các appointment CONFIRMED/PENDING của bác sĩ trong 7 ngày tới -> tạo task chuyển lịch (RescheduleTask) cho mỗi appointment, gán y tá/điều phối viên xử lý. Mỗi task: chọn slot trống cùng chuyên khoa, tạo AppointmentDraft mới, gửi cho bệnh nhân chấp nhận/từ chối (idempotent). Bệnh nhân đồng ý -> confirm slot mới, hủy slot cũ (compensate). Bệnh nhân từ chối -> hoàn tiền/hủy đơn.
+
+### Cơ chế chống double-booking
+- **Conditional write**: UPDATE ... WHERE status = 'AVAILABLE' AND version = ? đảm bảo chỉ một request thắng. Version (optimistic lock) xử lý race condition khi hai request cùng đọc slot AVAILABLE.
+- **Idempotency key**: client retry confirm hold_token nhiều lần cùng key -> server nhận ra và trả kết quả cũ, không tạo appointment trùng.
+- **Unique constraint**: appointment(slot_id, status) WHERE status IN ('HELD','CONFIRMED') unique -> DB chặn insert trùng ngay cả khi logic ứng dụng bỏ sót.
+
+### Xử lý bác sĩ nghỉ đột xuất (Reschedule Saga)
+1. Trigger: bác sĩ set OFFLINE hoặc admin tạo AbsenceRecord.
+2. Orchestrator (hoặc event-driven): tìm appointments cần chuyển, tạo RescheduleTask (PENDING) cho coordinator.
+3. Coordinator chọn slot thay thế (cùng chuyên khoa, giờ gần nhất, ưu tiên slot sớm hơn).
+4. Gửi notify bệnh nhân (SMS/push) kèm link chấp nhận/từ chối (mỗi link có idempotency key riêng).
+5. Bệnh nhân bấm chấp nhận: confirm slot mới, UPDATE appointment cũ status = 'RESCHEDULED', slot cũ FREE. Từ chối: appointment cũ CANCELLED, hoàn tiền nếu đã thanh toán.
+6. Timeout 24h không phản hồi -> tự động chuyển sang slot thay thế (policy có thể cấu hình) hoặc hủy.
+
+### Pitfall production
+- **Retry confirm hold_token**: client mạng chậm bấm nhiều lần -> không có idempotency key sẽ tạo nhiều AppointmentDraft. Luôn bắt client gửi key.
+- **Clock skew giữa app server và DB**: hold_expires_at dùng now() của DB (CURRENT_TIMESTAMP) thay vì app để tránh lệch.
+- **Job hủy TTL không chạy**: dùng pg_cron hoặc scheduler có leader election (etcd) để đảm bảo chỉ một instance chạy job.
+- **Reschedule race**: hai coordinator cùng lấy một slot trống -> conditional write trên slot mới cũng cần version/check status.
+- **Thông báo không đến**: outbox + relay (Debezium) đảm bảo event không mất; DLQ cho event gửi thất bại sau N lần.
+
+### Ví dụ đời thực
+Chuỗi 50 phòng khám, 10.000 lịch/ngày. Buổi sáng một bác sĩ nghỉ bệnh, 40 lịch bị ảnh hưởng. Hệ thống tạo 40 RescheduleTask, coordinator phân slot trống cùng chuyên khoa trong 2 giờ. 35 bệnh nhân chấp nhận qua link SMS (idempotent), 5 không phản hồi 24h -> hệ thống auto confirm slot thay thế theo policy. Không có double-booking, không có lịch bị kẹt do TTL 10 phút tự giải phóng. Metric: double_booking = 0, hold_expired_rate = 3% (bình thường), reschedule_success_rate = 92%.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế đặt lịch phòng khám với ba trụ cột: conditional write trong DB để giữ slot nguyên tử (UPDATE WHERE status='AVAILABLE'), idempotency key cho mọi API để retry an toàn, và outbox pattern cho thông báo. Slot HELD có TTL 10 phút, job scheduler giải phóng tự động. Bác sĩ nghỉ đột xuất kích hoạt Reschedule Saga: tìm lịch, tạo task cho coordinator, gửi link chấp nhận/từ chối cho bệnh nhân kèm idempotency key. Pitfall chính là client retry không có key gây double-booking, clock skew làm TTL sai, và job TTL không chạy do không có leader election. Giải pháp là bắt buộc idempotency key, dùng DB timestamp, và pg_cron/etcd cho job."
+
+> Senior tip: Double-booking trong y tế không chỉ là bug UX mà là rủi ro pháp lý. Luôn để DB quyết định với conditional write + unique constraint, không tin logic ứng dụng. Và idempotency key không phải optional — là hợp đồng giữa client và server.
+`,
+  follow: ['Bệnh nhân retry confirm hold_token 5 lần trong 2 giây, server xử lý thế nào để không tạo 5 appointment?', 'Job TTL chạy trên 3 instance scheduler, làm sao đảm bảo chỉ một instance thực thi?', 'Khi reschedule, slot mới bị race condition bởi coordinator khác, conditional write trên slot mới viết ra sao?'],
+  tags: ['appointment scheduling', 'slot holding', 'idempotency', 'conditional write', 'saga', 'healthcare', 'double-booking prevention']
+},
+{
+  id: 'design-087',
+  topic: 'design',
+  level: 'senior',
+  q: 'Import file Excel 500.000 dòng không làm treo app: thiết kế luồng bất đồng bộ, chunking, validation, partial failure, data quality, idempotency và reconciliation. So sánh cách dùng Apache POI streaming vs đọc toàn bộ vào bộ nhớ.',
+  a: `**Tóm tắt:** Import 500k dòng Excel phải tách hoàn toàn khỏi HTTP request: client upload -> lưu file tạm (object storage) -> trả 202 Accepted kèm jobId -> worker đọc file chunk bởi chunk (streaming), validate, ghi DB batch, ghi event Outbox -> client poll trạng thái. Dùng Apache POI SXSSF (streaming) hoặc event-based SAX để tránh OOM, idempotency key theo file hash + row range để retry an toàn, reconciliation job đối soát row count/checksum sau import.
+
+### Kiến trúc luồng import
+1. **Upload**: Client POST /import/excel (multipart) -> API lưu file vào MinIO/S3 (key: import/{jobId}/source.xlsx), tạo ImportJob record (PENDING, total_rows=0, processed=0, failed=0), trả 202 {jobId}.
+2. **Worker nhận job**: Đọc file từ S3 dùng **Apache POI SXSSF (streaming, low memory)** hoặc **SAX event model** (fastest, lowest memory). Không dùng XSSFWorkbook.readAll() -> OOM.
+3. **Chunking**: Đọc theo batch 1.000-5.000 dòng. Với SXSSF: windowSize = 1000 (giữ 1000 row trong memory, flush cũ ra disk tạm). Với SAX: tự xử lý row event, gom 1000 row rồi flush.
+4. **Validation mỗi row**:
+   - Schema validation: bắt buộc cột, kiểu dữ liệu, độ dài, format (regex email, phone, date).
+   - Business validation: FK tồn tại (customer_id, product_id), unique constraint, enum hợp lệ.
+   - Row lỗi -> ghi vào bảng ImportError (jobId, row_num, error_code, raw_data_json), tăng failed counter, **không dừng chunk**.
+5. **Ghi DB batch**: Row valid -> INSERT ... ON CONFLICT DO UPDATE (PostgreSQL) hoặc MERGE. Batch 500-1000 row dùng JDBC batch / JdbcTemplate.batchUpdate. Trong cùng transaction với ghi ImportError và cập nhật ImportJob.processed.
+6. **Outbox**: Mỗi batch thành công ghi OutboxEvent (ImportBatchCompleted {jobId, batchId, count}) để downstream (search index, analytics) đồng bộ.
+7. **Hoàn tất**: Worker cập nhật ImportJob status = COMPLETED/COMPLETED_WITH_ERRORS, total_rows, processed, failed. Gửi event ImportJobFinished.
+8. **Client poll**: GET /import/jobs/{jobId} -> trả progress, errors sample, link download file lỗi (CSV/Excel).
+9. **Reconciliation**: Job hàng đêm đọc file nguồn (count dòng, checksum cột khóa) so với DB (COUNT, SUM, checksum) -> alert nếu lệch > 0.1%.
+
+### So sánh Apache POI streaming vs đọc toàn bộ
+| Tiêu chí | XSSFWorkbook (đọc toàn bộ) | SXSSFWorkbook (streaming, windowSize) | SAX Event API |
+|---|---|---|---|
+| Memory | O(rows) -> OOM ở 500k | O(windowSize) ~ 1000 row | O(1) - chỉ row hiện tại |
+| Tốc độ | Trung bình | Nhanh (ghi tạm ra disk) | Nhanh nhất |
+| API | Đơn giản (getRow, getCell) | Tương tự XSSF nhưng flush tự động | Phức tạp (handler từng event) |
+| Tính năng | Full (style, formula, comment) | Hạn chế (không đọc lại row đã flush) | Chỉ đọc giá trị, không style/formula |
+| Khuyến nghị | **Không dùng cho > 50k row** | **Dùng cho 500k row, cân bằng** | Dùng khi chỉ cần giá trị, tối ưu RAM/CPU |
+
+### Idempotency & Retry an toàn
+- **Import-level**: Client tính SHA-256 file upload -> gửi kèm header Idempotency-Key. API kiểm tra ImportJob đã có file_hash này -> trả jobId cũ.
+- **Chunk-level**: Worker ghi checkpoint (last_processed_row) vào ImportJob.checkpoint. Crash restart -> đọc checkpoint, tiếp tục từ row tiếp theo.
+- **Row-level**: Unique constraint trên business key (ví dụ order_code) + ON CONFLICT DO UPDATE -> row trùng không gây lỗi, chỉ cập nhật.
+- **Partial failure**: Row lỗi không rollback chunk. Chunk fail (DB down) -> retry chunk (idempotent nhờ unique constraint).
+
+### Data Quality & Reconciliation
+- **Validation report**: Xuất file lỗi (row_num, cột, giá trị, error_code) cho user sửa và re-import chỉ file lỗi.
+- **Reconciliation job**: Đã chạy hàng đêm.
+  - Row count: COUNT(*) trong staging table vs số dòng file (trừ header).
+  - Checksum: md5(string_agg(business_key, ',' ORDER BY business_key)) file vs DB.
+  - Null rate, duplicate rate theo cột khóa.
+  - Alert Slack/PagerDuty nếu lệch > ngưỡng.
+
+### Pitfall production
+- **OOM**: Dùng XSSF cho 500k -> heap 4GB vẫn OOM. Bắt buộc SXSSF/SAX.
+- **Formula không tính**: POI không evaluate formula Excel. Yêu cầu file đã có giá trị tính sẵn hoặc dùng library evaluate (chậm).
+- **Merged cell**: Row đọc bị null ở cột merged. Cần logic fill-down giá trị từ cell merged cha.
+- **Encoding/Date format**: Excel lưu date là số (serial). POI getDateCellValue() tự convert nhưng dễ sai múi giờ. Chuẩn hóa về UTC ngay khi đọc.
+- **File lớn upload timeout**: Dùng presigned URL upload trực tiếp S3, API chỉ nhận metadata.
+- **Không có reconciliation**: Import "xong" nhưng thiếu 2.000 row do chunk fail lặng lẽ. Luôn có reconciliation.
+
+### Ví dụ đời thực
+Hệ thống nhập đơn hàng từ Excel 500k dòng/ngày từ đối tác. Ban đầu dùng XSSFWorkbook -> OOM, chia file thủ công. Chuyển sang SXSSF windowSize=500, batch 1000 row, validation song song (CompletableFuture), outbox cho search index. Import 500k dòng mất 12 phút, memory < 512MB. Row lỗi 1.2% (định dạng date, FK thiếu) -> xuất file lỗi 6.000 dòng, đối tác sửa re-import trong 10 phút. Reconciliation hàng đêm phát hiện 0 lệch. Peak 2 file cùng lúc -> worker pool 4, queue S3 event -> không backlog.
+
+### Trả lời mẫu khi phỏng vấn
+"Import 500k dòng Excel không được làm trong HTTP request. Tôi thiết kế: upload -> S3 -> 202 Accepted -> worker đọc streaming (SXSSF/SAX) chunk 1000 dòng, validate, batch insert ON CONFLICT, checkpoint mỗi chunk. Idempotency bằng file hash (import-level) và row unique constraint (row-level). Row lỗi ghi bảng riêng, không dừng chunk. Reconciliation hàng đêm đối soát row count và checksum. Pitfall: OOM nếu đọc toàn bộ, formula không tính, merged cell null, encoding date, upload timeout -> dùng presigned URL. Apache POI SXSSF cân bằng memory/feature, SAX nhanh nhất nhưng code phức tạp hơn."
+
+> Senior tip: Không bao giờ import trực tiếp trong request. Luôn tách upload và processing, có checkpoint để resume, và reconciliation để chứng minh "import xong" là đúng. File lỗi phải cho user tải về sửa, không ép user nhập lại 500k dòng.
+`,
+  follow: ['Apache POI SXSSF flush row cũ ra disk tạm, disk đầy thì sao?', 'File Excel có merged cell phức tạp, bạn xử lý fill-down giá trị thế nào khi streaming?', 'Reconciliation phát hiện lệch 0.5% row, quy trình investigate và fix ra sao?'],
+  tags: ['excel import', 'streaming', 'SXSSF', 'SAX', 'chunking', 'validation', 'partial failure', 'reconciliation', 'idempotency', 'data quality']
+},
+{
+  id: 'design-088',
+  topic: 'design',
+  level: 'lead',
+  q: 'Thiết kế xuất hóa đơn điện tử gửi cơ quan thuế với retry và đối soát: luồng ký số, gửi, nhận kết quả, retry exponential backoff+jitter, dead letter queue, reconciliation mismatch, và xử lý khi cơ quan thuế thay đổi schema/API.',
+  a: `**Tóm tắt:** Hệ thống xuất hóa đơn điện tử (e-invoice) phải đảm bảo: 100% hóa đơn được gửi, ký số hợp pháp, retry thông minh khi cơ quan thuế lỗi/timeout, đối soát định kỳ phát hiện mismatch, và thích nghi khi cơ quan thuế thay đổi API/schema. Tôi dùng Outbox pattern cho sự kiện bất biến, state machine cho vòng đời hóa đơn, idempotency key cho retry an toàn, DLQ cho thất bại mãn tính, và adapter pattern để tách logic nghiệp vụ khỏi integration cơ quan thuế.
+
+### Vòng đời hóa đơn (State Machine)
+~~~text
+DRAFT -> SIGNING -> SIGNED -> SUBMITTING -> SUBMITTED -> ACCEPTED/REJECTED
+                |           |            |
+                v           v            v
+             SIGN_FAIL  SUBMIT_FAIL  REJECTED
+                |           |            |
+                +-----------+------------+--> DLQ (sau N retry)
+~~~
+- **DRAFT**: Tạo từ đơn hàng, chưa ký.
+- **SIGNING**: Gửi payload đến HSM/KMS ký số (chữ ký số CMS/PKCS#7). Thất bại -> SIGN_FAIL, retry 3 lần.
+- **SIGNED**: Có chữ ký, sẵn sàng gửi.
+- **SUBMITTING**: Gọi API cơ quan thuế (HTTPS, mutual TLS, OAuth2/JWT). Timeout/network error -> SUBMIT_FAIL, retry với exponential backoff + jitter.
+- **SUBMITTED**: Cơ quan thuế nhận, trả reference_id (tracking).
+- **ACCEPTED**: Cơ quan thuế xử lý xong, trả kết quả (mã tra cứu, ngày giờ). Cập nhật invoice tax_code, tax_date.
+- **REJECTED**: Sai dữ liệu (mã số thuế sai, tổng tiền không khớp). Ghi lý do, alert tài chính, **không retry tự động** (cần sửa dữ liệu).
+
+### Retry Strategy (Exponential Backoff + Jitter + Circuit Breaker)
+- **Cấu hình**: base=30s, max=1h, cap=24h, max_attempts=10 (đủ cho sự cố 1-2 ngày).
+- **Jitter**: full jitter = random(0, min(cap, base * 2^attempt)). attempt=0: 0-30s, 1: 0-60s, 2: 0-120s...
+- **Circuit Breaker**: Nếu 5 request liên tiếp lỗi 5xx/timeout -> OPEN 10 phút, trả SUBMIT_FAIL ngay, không gọi cơ quan thuế. Half-open cho 1 request test.
+- **Idempotency**: Mỗi lần retry dùng **cùng invoice_id + attempt_number** làm key. Cơ quan thuế thường hỗ trợ idempotency key (request_id) -> gửi lại an toàn.
+- **Scheduler**: Job chạy mỗi 5 phút, lấy invoice status IN (SIGN_FAIL, SUBMIT_FAIL) AND next_retry_at <= now(), xử lý batch 100.
+
+### Dead Letter Queue (DLQ) & Manual Intervention
+- Invoice chuyển DLQ khi: retry vượt max_attempts (10 lần ~ 24h), hoặc REJECTED (cần sửa data), hoặc lỗi ký số HSM liên tục.
+- DLQ record: invoice_id, error_code, error_detail, attempt_count, payload_snapshot, created_at.
+- Dashboard DLQ: lọc theo error_code (TAX_AUTH_UNAVAILABLE, INVALID_TAX_CODE, HSM_ERROR...), có nút "Retry" (reset attempt=0, next_retry_at=now) và "Fix & Resend" (cho phép sửa payload rồi gửi lại).
+- SLA: DLQ phải được xử lý trong 4h (business day) hoặc 24h (non-business).
+
+### Reconciliation (Đối soát) Mismatch
+- **Nguồn chuẩn**: Hệ thống nội bộ (invoice table) là source of truth. Cơ quan thuế là reference.
+- **Job hàng ngày (02:00)**: Lấy danh sách invoice SUBMITTED/ACCEPTED trong 7 ngày qua -> gọi API tra cứu cơ quan thuế (batch tra cứu nếu có, hoặc lần lượt) -> so sánh:
+  - Trạng thái: nội bộ ACCEPTED nhưng thuế REJECTED -> alert ngay.
+  - Mã tra cứu (tax_code): mismatch -> ghi reconciliation_log, cập nhật nội bộ theo thuế (thuế là chuẩn pháp lý).
+  - Ngày giờ ký: lệch > 5 phút -> cảnh báo clock skew.
+  - Tổng tiền/thuế: mismatch -> alert tài chính, có thể do làm tròn hoặc version schema khác.
+- **Kết quả**: Báo cáo reconciliation (matched, mismatched, missing_at_tax, missing_internal) gửi Slack/Email tài chính.
+- **Auto-fix**: Chỉ auto-update tax_code, tax_date từ thuế. Trạng thái REJECTED/ACCEPTED cần duyệt thủ công.
+
+### Adapter Pattern cho Thay Đổi Schema/API Cơ Quan Thuế
+- **Vấn đề**: Cơ quan thuế thay đổi API (v1 -> v2: field mới, field đổi tên, endpoint mới, auth mới). Code nghiệp vụ không được sửa liền mạch.
+- **Giải pháp**: Tách **InvoiceTaxAdapter** interface, implementation riêng cho từng version/provider.
+~~~java
+public interface InvoiceTaxAdapter {
+    SubmitResult submit(SignedInvoice invoice);
+    QueryResult query(String taxRef);
+    void validateSchema(InvoiceData data); // kiểm tra trước khi ký
+}
+
+@Component("taxAdapterV1")
+public class TaxAdapterV1 implements InvoiceTaxAdapter { ... }
+
+@Component("taxAdapterV2")
+public class TaxAdapterV2 implements InvoiceTaxAdapter { ... }
+
+@Service
+public class InvoiceTaxService {
+    private final Map<String, InvoiceTaxAdapter> adapters; // key = version/provider
+    private final InvoiceTaxConfig config; // version hiện tại, fallback version
+
+    public SubmitResult submit(SignedInvoice inv) {
+        InvoiceTaxAdapter adapter = adapters.get(config.getActiveVersion());
+        try {
+            return adapter.submit(inv);
+        } catch (TaxAdapterException e) {
+            if (config.hasFallback()) {
+                return adapters.get(config.getFallbackVersion()).submit(inv);
+            }
+            throw e;
+        }
+    }
+}
+~~~
+- **Migration v1->v2**: Deploy adapter V2 song song, canary 5% invoice (feature flag), so sánh tỷ lệ ACCEPTED, latency, error. Chuyển 100% khi ổn định. Giữ V1 ít nhất 30 ngày để rollback.
+- **Contract test**: Mỗi adapter có test contract (Pact/Spring Cloud Contract) đảm bảo request/response đúng schema.
+
+### Pitfall production
+- **Ký số HSM chậm/timeout**: SIGNING timeout 10s, retry 3 lần. Nếu HSM down -> circuit breaker mở, invoice chờ ở SIGN_FAIL. Cần monitor HSM latency p99.
+- **Mutual TLS expire**: Cert client mTLS hết hạn -> toàn bộ SUBMITTING fail. Cần tự động renew (cert-manager) và alert 30 ngày trước.
+- **Cơ quan thuế trả 200 nhưng body lỗi**: Không chỉ check HTTP status, phải parse body (error_code) để phân biệt RETRYABLE vs NON_RETRYABLE.
+- **Clock skew**: Hóa đơn ký lúc 23:59:59 ngày 31/12 nhưng thuế nhận 00:00:01 ngày 1/1 -> ngày hóa đơn sai. Dùng server time của HSM/thuế, không dùng app local time.
+- **Batch tra cứu reconciliation**: API thuế giới hạn rate limit. Throttle 10 req/s, chia batch nhỏ, có retry riêng cho reconciliation.
+- **Schema thay đổi breaking**: Không deploy adapter mới cùng lúc với code nghiệp vụ. Luôn deploy adapter trước, test contract, rồi bật feature flag.
+
+### Ví dụ đời thực
+Hệ thống bán lẻ 500k hóa đơn/tháng. Cơ quan thuế nâng cấp API v1->v2 (thêm field buyer_email bắt buộc, đổi tax_amount_type enum). Team deploy TaxAdapterV2, canary 5% trong 3 ngày (feature flag tenant). V1 vẫn chạy 95%. Metric: V2 ACCEPTED rate 99.2% vs V1 99.0%, latency p99 giảm 15%. Sau 1 tuần chuyển 100% V2. Một sự cố: thuế downtime 4h -> circuit breaker mở, 12k invoice chờ SUBMIT_FAIL, retry tự động sau khi thuế up, 0 invoice mất. Reconciliation hàng ngày phát hiện 3 invoice tax_code mismatch do làm tròn, auto-fix cập nhật nội bộ.
+
+### Trả lời mẫu khi phỏng vấn
+"E-invoice flow: DRAFT -> SIGNING (HSM) -> SIGNED -> SUBMITTING (API thuế, mTLS) -> SUBMITTED -> ACCEPTED/REJECTED. Retry exponential backoff + full jitter (base 30s, cap 1h) + circuit breaker. Idempotency key cho mỗi attempt. DLQ sau 10 retry hoặc REJECTED. Reconciliation hàng ngày: gọi API tra cứu thuế, so sánh tax_code, status, amount, alert mismatch. Adapter pattern tách logic integration: mỗi version API thuế một adapter, canary deploy, contract test. Pitfall: HSM timeout, mTLS cert expire, thuế trả 200 kèm error body, clock skew ngày cuối năm. Luôn tách adapter để thay đổi API thuế không phá code nghiệp vụ."
+
+> Senior tip: Hóa đơn điện tử là tài liệu pháp lý — sai một chữ số thuế là vi phạm. Reconciliation không phải optional, là bắt buộc. Và adapter pattern không chỉ cho "đẹp code" mà để khi thuế đổi API v3 vào đêm chủ nhật, bạn chỉ deploy adapter mới, bật flag, không cần restart toàn bộ hệ thống.
+`,
+  follow: ['Cơ quan thuế không hỗ trợ idempotency key, timeout sau khi có thể đã xử lý, bạn xử lý trạng thái UNKNOWN thế nào?', 'Hóa đơn REJECTED do sai mã số thuế khách hàng, quy trình fix và resend tự động ra sao?', 'Khi migration adapter v1->v2, bạn chạy canary và so sánh metric nào để quyết định cutover?'],
+  tags: ['e-invoice', 'tax authority', 'retry', 'backoff', 'jitter', 'circuit breaker', 'dead letter queue', 'reconciliation', 'adapter pattern', 'idempotency', 'state machine', 'HSM', 'mTLS']
 }
 
 );
