@@ -20564,5 +20564,444 @@ Nội bộ 20 service, mỗi service xử lý hàng triệu đơn hàng/ngày. M
     'Làm sao thiết kế bucket histogram cho SLO p50 < 100ms, p99 < 500ms, p99.9 < 2s cùng một meter?'
   ],
   tags: ['Micrometer', 'http.server.requests', 'histogram', 'bucket', 'SLO', 'MeterFilter', 'cardinality', 'exemplar', 'observability', 'Prometheus']
+},
+{
+  id: 'jpa-100',
+  topic: 'jpa',
+  level: 'lead',
+  q: 'Entity Order có cột notes CLOB vài kilobyte nhưng màn hình danh sách không hiển thị cột đó. Hibernate vẫn SELECT cột lớn vào mỗi hàng, làm phình response và RAM. {{@Basic(fetch = FetchType.LAZY)}} giúp gì, và tại sao cần bytecode enhancement? DTO projection có thể thay thế hoàn toàn không?',
+  a: `**Tóm tắt:** {{@Basic(fetch = FetchType.LAZY)}} bảo Hibernate chỉ nạp cột lớn (notes CLOB, attachment BLOB) khi ứng dụng thật sự truy cập getter, thay vì SELECT cả cột mỗi lần load entity. Nhưng Hibernate 6 chỉ thực sự hoãn nạp cột sau khi bytecode enhancement (cải thiện bytecode tại build) chia cột thành "lazy group"; nếu không enhancement, Hibernate bỏ qua {{fetch = LAZY}} trên {{@Basic}} và nạp đầy đủ mà không báo lỗi. DTO projection là cách đơn giản hơn và an toàn hơn cho màn hình danh sách.
+
+### Cơ chế từng bước
+1. Bình thường Hibernate sinh {{select o.id, o.notes, ... from orders o}} — cột lớn luôn được SELECT và nạp vào persistence context, dù màn hình không dùng.
+2. Với {{@Basic(fetch = FetchType.LAZY)}}, Hibernate đánh dấu cột là thuộc tính hoãn nạp. Khi load entity, cột notes còn null; lần đầu gọi {{getNotes()}} Hibernate sinh thêm câu {{select notes from orders where id = ?}} để nạp cột đó.
+3. Nếu không enhancement, Hibernate cùng load notes ngay khi load entity (không theo {{fetch = LAZY}}), có thể log cảnh báo ở mức DEBUG.
+4. {{@LazyGroup}} nhóm nhiều cột lớn vào cùng nhóm: truy cập một cột trong nhóm nạp toàn bộ nhóm, giảm số lần truy vấn bổ sung.
+5. Cột lazy là attribute-level của chính entity, không phải lazy-loading của quan hệ HibernateProxy.
+
+### Ví dụ code
+~~~java
+@Entity
+@Table(name = "orders")
+public class Order {
+
+    @Id
+    private Long id;
+
+    @Column(name = "customer_name")
+    private String customerName;
+
+    // Cột lớn: chỉ nạp khi code gọi getNotes()
+    @Basic(fetch = FetchType.LAZY)
+    @Lob
+    @Column(columnDefinition = "text")
+    private String notes;
+
+    @Basic(fetch = FetchType.LAZY)
+    @Lob
+    @Column(columnDefinition = "bytea")
+    private byte[] attachment;
+}
+~~~
+Cấu hình enhancement (Maven):
+~~~xml
+<plugin>
+    <groupId>org.hibernate.orm</groupId>
+    <artifactId>hibernate-enhance-maven-plugin</artifactId>
+    <executions>
+        <execution>
+            <phase>process-classes</phase>
+            <goals><goal>enhance</goal></goals>
+        </execution>
+    </executions>
+    <configuration>
+        <enableLazyInitialization>true</enableLazyInitialization>
+    </configuration>
+</plugin>
+~~~
+
+### Khi nào dùng
+| Cách | Khi chọn |
+| Entity + {{@Basic(fetch = LAZY)}} + enhancement | Cột lớn ít khi dùng, vẫn muốn giữ entity và truy cập getter khi cần |
+| DTO projection | Màn hình danh sách chỉ cần vài cột, không cần entity sau này |
+| {{@Lob}} eager (mặc định) | Cột nhỏ, luôn cần kèm entity |
+
+### Pitfall production
+- Truy cập cột lazy ngoài session (open-in-view tắt) ném {{LazyInitializationException}}.
+- Jackson serialize entity có cột lazy chưa nạp có thể ghi null hoặc ném lỗi tùy module; nên chuyển sang DTO trước khi trả API.
+- Enhancement chỉ ảnh hưởng class đã được enhance; entity mới thêm cần build lại.
+- {{@LazyGroup}} nạp toàn bộ nhóm khi truy cập một cột, không chia nhỏ quá nhiều nhóm.
+- {{EntityGraph}} có thể ép nạp cột lazy nếu đưa vào attributePaths.
+
+### Ví dụ đời thực
+Bảng Orders 5 triệu dòng, cột notes CLOB trung bình 4 kilobyte. API danh sách 50 đơn/trang trả entity: mỗi response kéo 50 × 4 kilobyte = 200 kilobyte chỉ cho notes, đồng thời 1.000 request/giây làm DB đọc thêm 4 megabyte notes mỗi giây dù không hiển thị. Thêm {{@Basic(fetch = FetchType.LAZY)}} và enhancement: API danh sách không còn SELECT notes, giảm 200 kilobyte/response; chỉ giao diện chi tiết đơn mới nạp notes. Khi test quên enhancement, local chạy đúng (Hibernate nạp eager) nhưng production sau enhancement lại ném {{LazyInitializationException}} khi đoạn code cũ truy cập notes ngoài transaction. Sửa: chỉ truy cập notes bên trong transaction hoặc trả DTO cho danh sách. Kết quả: p95 API danh sách giảm 150 miligiây, lưu lượng DB đọc notes giảm gần 100%.
+
+### Trả lời mẫu khi phỏng vấn
+Khi entity có cột lớn như notes CLOB hoặc attachment BLOB, Hibernate mặc định SELECT cột đó cùng mọi lần load entity, dù màn hình không hiển thị. {{@Basic(fetch = FetchType.LAZY)}} bảo hoãn nạp cột cho đến khi gọi getter, nhưng Hibernate 6 chỉ thực sự hoãn sau khi thực hiện bytecode enhancement tại build (hibernate-enhance-maven-plugin); nếu không enhancement, {{fetch = LAZY}} trên {{@Basic}} bị bỏ qua. Tôi nhóm các cột lớn bằng {{@LazyGroup}} để truy cập một cột nạp đúng nhóm đó. Cẩn thận: truy cập cột lazy ngoài session gây {{LazyInitializationException}}, và Jackson serialize entity chưa nạp cột lazy có thể gây null hoặc lỗi. Với màn hình danh sách chỉ cần vài cột, tôi vẫn ưu tiên DTO projection (chỉ SELECT cột cần) vì đơn giản, không cần enhancement và không rủi ro session. Chỉ dùng lazy attribute khi thực sự muốn giữ entity và chỉ truy cập cột lớn thỉnh thệ.
+
+> Senior tip: lazy-load cột bằng bytecode enhancement là "súng đặc biệt": hiệu quả nhưng thêm bước build, dễ quên enhancement và khó debug. Nếu màn hình chỉ cần 3–5 cột của 50 cột, DTO projection sớm hơn, rõ ràng hơn và không cần sửa quy trình build.`,
+  follow: [
+    'Tại sao {{@Basic(fetch = FetchType.LAZY)}} không hoạt động nếu không có bytecode enhancement?',
+    'Khác biệt giữa lazy-load từng attribute và lazy-load quan hệ ({{ManyToOne}}/{{OneToMany}})?'
+  ],
+  tags: ['lazy attribute', 'Basic LAZY', 'bytecode enhancement', 'LOB', 'DTO projection']
+},
+{
+  id: 'jpa-101',
+  topic: 'jpa',
+  level: 'senior',
+  q: 'Entity Order đã 60 cột, nhưng 15 cột (ghi chú nội bộ, phí xử lý) chỉ một bộ phận phụ trách hiếm khi dùng. Bạn chia entity thành hai bảng bằng {{@SecondaryTable}}, hay tách ra entity riêng dùng {{@OneToOne}}? Trade-off mỗi cách ra sao?',
+  a: `**Tóm tắt:** {{@SecondaryTable}} ánh xạ một entity sang hai bảng cùng khóa chính, dùng khi một nhóm cột ít dùng nhưng vẫn thuộc cùng đối tượng nghiệp vụ. Hibernate sinh thêm JOIN khi đọc và ghi vào cả hai bảng khi update. Nếu nhóm cột có vòng đời riêng, được truy cập bởi một bộ phận khác, hoặc cần entity độc lập, hãy dùng {{@OneToOne}} sang entity riêng thay vì cắt secondary table.
+
+### Cơ chế từng bước
+1. {{@Table(name = "orders")}} là bảng chính; {{@SecondaryTable(name = "order_details", pkJoinColumns = @PrimaryKeyJoinColumn(name = "order_id"))}} liên kết bảng phụ qua khóa chính chung.
+2. Cột khai báo {{@Column(table = "order_details")}} được đọc/ghi ở bảng phụ; cột không chỉ định table ở bảng chính.
+3. Hibernate đọc Order sinh {{select o.id, ..., od.internal_notes from orders o left join order_details od on od.order_id = o.id}} — thêm một join mỗi lần load.
+4. save() hoặc flush ghi vào orders và order_details (có thể 2 câu insert/update) trong cùng transaction.
+5. Nếu hàng không tồn tại ở bảng phụ, cột phụ đọc về null (left join), không sinh lỗi.
+
+### Ví dụ code
+~~~java
+@Entity
+@Table(name = "orders")
+@SecondaryTable(name = "order_details",
+        pkJoinColumns = @PrimaryKeyJoinColumn(name = "order_id"))
+public class Order {
+
+    @Id
+    private Long id;
+
+    private String customerName;
+
+    @Column(table = "order_details")
+    private String internalNotes;      // chỉ bộ phận vận hành dùng
+
+    @Column(table = "order_details")
+    private Integer handlingFee;
+}
+~~~
+Cách dùng entity riêng (tùy chọn so sánh):
+~~~java
+@Entity
+public class Order {
+    @Id private Long id;
+    @OneToOne(fetch = FetchType.LAZY, mappedBy = "order", cascade = CascadeType.ALL)
+    private OrderDetails details;
+}
+~~~
+
+### Bảng so sánh
+| Tiêu chí | {{@SecondaryTable}} | Entity riêng + {{@OneToOne}} |
+|---|---|---|
+| Số bảng | 2 bảng, cùng khóa | 2 bảng entity riêng |
+| Đọc | LEFT JOIN luôn | Lazy, nạp khi cần |
+| Ghi | Ghi 2 bảng trong 1 transaction | Có thể giao riêng |
+| Khóa chính | Chia sẻ order_id | Có thể tự sinh hoặc dùng chung |
+| Rủi ro | Cột phụ null nếu hàng thiếu | Quản lý 2 entity, cascade dễ nhầm |
+
+### Pitfall production
+- Mỗi SELECT Order đều JOIN bảng phụ dù bạn không đọc cột phụ → chi phí join liên tục; nếu bảng phụ lớn, hãy cân nhắc entity riêng + lazy.
+- Cập nhật Order ghi cả hai bảng; lỗi ở một bảng (ví dụ constraint check) làm cả transaction rollback.
+- {{@SecondaryTable}} không hỗ trợ @OneToMany ngược từ bảng phụ dễ dàng; quan hệ từ bảng phụ cần mapping thêm.
+- Xóa Order: Hibernate xóa cả hai bảng (nếu cascade phù hợp), hãy kiểm tra FK tham chiếu từ bảng khác.
+- Tránh đặt quá nhiều cột vào secondary table khiến join trở thành nút thắt.
+
+### Ví dụ đời thực
+Hệ thống đơn hàng: bảng Orders 30 triệu dòng, thêm 15 cột xử lý vận trả (internal_notes, handling fee, carrier code) dùng bởi team vận hành (2% truy vấn). Ban đầu team thêm cột vào bảng Orders: mỗi query danh sách quét thêm 15 cột (khoảng 600 bytes/dòng), index to lớn, p95 danh sách 220 miligiây. Chuyển sang {{@SecondaryTable(order_details)}}: query chính không đọc cột phụ nhưng vẫn LEFT JOIN → p95 190 miligiây, giảm nhẹ. Cuối cùng tách ra OrderDetails entity + {{@OneToOne(fetch = LAZY)}}: query danh sách không join, p95 110 miligiây; team vận hành load chi tiết khi cần. Lưu lượng chọn dữ liệu từ bảng chính giảm 15%.
+Lỗi phát sinh: dev cập nhật handlingFee nhưng quên rằng {{@SecondaryTable}} ghi cả hai bảng; trigger kiểm tra trên order_details gây rollback toàn bộ đơn hàng. Sửa: tách validation ra hoặc điều chỉnh trigger.
+
+### Trả lời mẫu khi phỏng vấn
+{{@SecondaryTable}} cho phép ánh xạ một entity sang hai bảng dùng chung khóa chính, thích hợp khi một nhóm cột ít dùng nhưng vẫn gắn liền với đối tượng. Hibernate đọc bằng LEFT JOIN và ghi vào cả hai bảng trong cùng transaction, nên mỗi lần load Order đều trả thêm dữ liệu bảng phụ. Nếu nhóm cột có vòng đời riêng, được một bộ phận khác truy cập, hoặc muốn tránh join liên tục, tôi tách thành entity riêng và dùng {{@OneToOne(fetch = LAZY)}}: query chính không đọc cột phụ, chỉ nạp khi gọi getter. Trade-off: {{@SecondaryTable}} đơn giản hơn (một entity, khóa chia sẻ) nhưng join mỗi lần đọc và ghi hai bảng cùng lúc; entity riêng tách được hoàn toàn nhưng phải quản lý hai entity, cascade và transaction rõ ràng. Trường hợp của tôi: cột vận hành chỉ 2% truy vấn nên tách entity riêng lazy, giảm p95 danh sách từ 220 miligiây xuống 110 miligiây.
+
+> Senior tip: trước khi cắt secondary table, hãy đo: cột đó được đọc bao nhiêu phần trăm lần, join có làm chậm query chính không. Nếu cột ít dùng mà entity vẫn hay load, tách entity riêng lazy thường sạch hơn secondary table vì loại bỏ hoàn toàn join không cần.`,
+  follow: [
+    '{{@SecondaryTable}} và entity riêng + {{@OneToOne}} khác nhau về khóa chính và vòng đời như thế nào?',
+    'Khi nào cột của secondary table bị null mà không gây lỗi?'
+  ],
+  tags: ['SecondaryTable', 'vertical partitioning', 'OneToOne', 'entity splitting']
+},
+{
+  id: 'jpa-102',
+  topic: 'jpa',
+  level: 'senior',
+  q: 'Khách hàng có danh sách tags và email liên hệ (giá trị thuần, không có vòng đời riêng). Bạn dùng {{@ElementCollection}} lưu vào bảng phụ, hay tạo entity Tag/Email riêng với {{@ManyToOne}}? Trade-off và pitfall?',
+  a: `**Tóm tắt:** {{@ElementCollection}} ánh xạ tập giá trị thuần (String, số, embeddable đơn giản) vào bảng riêng nhưng phần tử không phải entity: không có id riêng, không có vòng đời riêng, không cascade từ chủ sở hữu. Hibernate xóa toàn bộ phần tử cũ rồi chèn lại khi collection thay đổi. Nếu phần tử cần được truy cập độc lập, có version, hoặc dùng chung cho nhiều chủ sở hữu, hãy dùng entity riêng với {{@ManyToOne}}.
+
+### Cơ chế từng bước
+1. {{@ElementCollection}} khai báo ở entity chủ; {{@CollectionTable(name = "customer_tags", joinColumns = @JoinColumn(name = "customer_id"))}} đặt bảng và khóa liên kết; {{@Column(name = "tag")}} đặt cột giá trị.
+2. Hibernate lưu mỗi phần tử thành một hàng trong bảng phụ, gắn customer_id.
+3. Khi load Customer, Hibernate nạp collection theo customer_id (lazy nếu khai báo fetch = LAZY).
+4. Khi sửa collection (thêm/xoá phần tử) và flush: Hibernate xoá toàn bộ hàng cũ của customer rồi chèn lại các phần tử còn lại — không diff từng phần tử.
+5. Phần tử là giá trị thuần: không có @Id, không version, không cascade; xoá Customer có thể xoá phần tử tuỳ cascade của bảng phụ.
+
+### Ví dụ code
+~~~java
+@Entity
+public class Customer {
+
+    @Id
+    private Long id;
+
+    @ElementCollection(fetch = FetchType.LAZY)
+    @CollectionTable(name = "customer_tags",
+            joinColumns = @JoinColumn(name = "customer_id"))
+    @Column(name = "tag")
+    private Set<String> tags = new HashSet<>();
+}
+~~~
+Cách dùng entity riêng (so sánh):
+~~~java
+@Entity
+public class Tag {
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+    private String name;
+    @ManyToOne(fetch = FetchType.LAZY)
+    private Customer customer;
+}
+~~~
+
+### Bảng so sánh
+| Tiêu chí | {{@ElementCollection}} | Entity riêng + {{@ManyToOne}} |
+|---|---|---|
+| Phần tử có id riêng | Không | Có |
+| Vòng đời | Gắn liền chủ sở hữu | Độc lập |
+| Cập nhật collection | Xoá cũ, chèn lại toàn bộ | Thêm/sửa/xoá từng dòng |
+| Truy vấn phần tử đơn lẻ | Phải join qua chủ sở hữu | Truy vấn trực tiếp bảng Tag |
+| Cascade/version | Không có | Có |
+
+### Pitfall production
+- {{@ElementCollection}} không có {{@Version}} → cập nhật collection không kiểm soát được xung đột đồng thời.
+- Set<String> thay đổi một phần tử ⇒ Hibernate xoá hết và chèn lại toàn bộ; collection lớn (vài nghìn tags) sẽ chậm và giữ khóa bảng phụ lâu.
+- Không thể truy vấn tag trực tiếp hiệu quả nếu không có index trên customer_id (Hibernate tự tạo FK/index nhưng hãy kiểm tra).
+- Nếu nhiều customer dùng chung một tag (ví dụ vip), {{@ElementCollection}} sao chép tag cho mỗi customer → dữ liệu trùng; entity riêng mới đúng.
+- List với {{@OrderColumn}} thêm cột thứ tự, cập nhật thứ tự cũng xoá/chèn lại.
+
+### Ví dụ đời thực
+Khách hàng có 50.000 khách, mỗi khách trung bình 8 tags. Dùng {{@ElementCollection}} lưu customer_tags. Chức năng thêm một tag mới cho khách sinh lệnh: {{delete from customer_tags where customer_id = ?}} rồi insert 8 hàng — với 200 request/giây, bảng phụ bị ghi liên tục, deadlock đôi khi trên hàng khách hot. Chuyển sang entity Tag riêng: thêm tag là insert 1 hàng, đọc tags là query bảng tag theo customer_id, có index. Thời gian ghi tag giảm từ 45 miligiây xuống 3 miligiây, deadlock biến mất.
+Ngược lại, với danh sách email liên hệ chỉ chủ sở hữu dùng và không truy vấn trực tiếp, {{@ElementCollection(fetch = LAZY)}} là hợp lý: ít bảng, không cần quản lý id entity.
+
+### Trả lời mẫu khi phỏng vấn
+{{@ElementCollection}} dùng để lưu tập giá trị thuần (danh sách tag, email liên hệ) vào bảng riêng, nhưng phần tử không phải entity: không có id, không có vòng đời riêng, không cascade. Khi collection thay đổi Hibernate xóa toàn bộ hàng cũ của chủ sở hữu rồi chèn lại, nên không hiệu quả với collection lớn và thường đổi. Nếu phần tử cần truy vấn trực tiếp, dùng chung cho nhiều chủ sở hữu, hoặc cần version/audit, tôi tạo entity riêng và dùng {{@ManyToOne}}: mỗi phần tử có id, thêm/sửa/xoá từng dòng, query trực tiếp bảng phần tử. Trade-off: {{@ElementCollection}} ít bảng, phù hợp giá trị thuần của chủ sở hữu; entity riêng nhiều bảng hơn nhưng kiểm soát hơn. Trường hợp tags của khách hàng hay đổi và được truy vấn theo tag, tôi dùng entity riêng; với email liên hệ chỉ khách hàng riêng xem, {{@ElementCollection}} là đủ.
+
+> Senior tip: khi collection đơn giản bắt đầu bị thay đổi thường xuyên hoặc truy vấn theo phần tử, hãy chuyển sang entity sớm — {{@ElementCollection}} xoá/chèn lại toàn bộ là nút thắt ẩn sau khi dữ liệu tăng.`,
+  follow: [
+    '{{@ElementCollection}} phần tử có id riêng không, và ảnh hưởng thế nào đến cập nhật?',
+    'Khi nào tập giá trị thuần nên được thay bằng entity riêng?'
+  ],
+  tags: ['ElementCollection', 'CollectionTable', 'value collection', 'entity vs value']
+},
+{
+  id: 'jpa-103',
+  topic: 'jpa',
+  level: 'senior',
+  q: 'Nhập 1 triệu bản ghi vào PostgreSQL mỗi đêm bằng Hibernate 6, entity có cột {{@Version}} và quan hệ cascade: bạn chọn persist theo lô với flush/clear hay {{StatelessSession}}, và làm sao chứng minh batching thật sự đang chạy?',
+  a: `**Tóm tắt:** Với 1 triệu dòng, mục tiêu là giảm số lần gọi DB (round-trip) và không để persistence context phình heap. Hibernate 6 chỉ gom nhiều INSERT thành một gọi executeBatch() khi id đã biết trước, các insert cùng kiểu đứng liền nhau và không có flush sớm chen giữa; {{@Version}} và cascade có thể phá điều này. {{StatelessSession}} bỏ qua persistence context hoàn toàn, phù hợp đường chỉ thuần ghi.
+
+### Ba điều kiện để Hibernate batching insert
+Hibernate gom INSERT vào batch JDBC chỉ khi:
+1. Id entity đã được gán **trước khi** persist (SEQUENCE với pooled optimizer, không phải IDENTITY).
+2. Nhiều INSERT cùng kiểu đứng liền nhau ({{hibernate.order_inserts=true}} giúp sắp xếp theo loại).
+3. Không có JPQL/native query khác trong cùng transaction gây auto-flush sớm.
+
+~~~java
+@Entity
+public class InvoiceLine {
+    @Id
+    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "line_seq")
+    @SequenceGenerator(name = "line_seq", sequenceName = "invoice_line_id_seq", allocationSize = 100)
+    private Long id;
+
+    @Version
+    private Long version;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    private Invoice invoice;
+}
+~~~
+{{allocationSize = 100}} phải khớp với increment của sequence ở DB (increment by 100). Nếu không khớp, ID bị trùng hoặc nhảy cóc sau khi ứng dụng restart (Hibernate giữ một khối id trong bộ nhớ, khối chưa dùng hết bị mất khi shutdown — ví dụ mất tới 99 id mỗi lần restart).
+
+### EntityManager flush/clear hay StatelessSession?
+~~~java
+@Transactional
+public void importLines(List<LineRow> rows) {
+    int chunk = 500;
+    for (int i = 0; i < rows.size(); i += chunk) {
+        List<LineRow> part = rows.subList(i, Math.min(i + chunk, rows.size()));
+        for (LineRow r : part) em.persist(mapper.toEntity(r));
+        em.flush();   // đẩy batch xuống DB
+        em.clear();   // giải phóng persistence context (snapshot, dirty checking)
+    }
+}
+// Đường thuần ghi, không cần lifecycle entity
+try (StatelessSession session = factory.openStatelessSession()) {
+    for (LineRow r : rows) session.insert(mapper.toEntity(r));
+}
+~~~
+{{StatelessSession}} không có persistence context ⇒ không lazy loading, không dirty checking, không cascade tự động, không first-level cache ⇒ bộ nhớ ổn định nhất, nhưng bạn tự quản lý id, validation và mapping.
+
+### {{@Version}} và cascade
+- {{@Version}} cập nhật cột version mỗi lần ghi. Với insert lần đầu version là null nên không ảnh hưởng batch insert; nếu bạn update bản vừa insert trong cùng job, hãy bật {{hibernate.jdbc.batch_versioned_data=true}} để các UPDATE có version vẫn gom batch.
+- {{cascade = PERSIST}} trên {{@ManyToOne}} có thể gây thêm SELECT kiểm tra entity liên kết đã tồn tại chưa, phá batch. Tối ưu: nạp danh sách liên kết (ví dụ product) một lần vào Map trước vòng lặp, gán tham chiếu đã có.
+
+### Bảng so sánh
+| Cách | 1 triệu dòng | Bộ nhớ | Lifecycle entity | Khi dùng |
+|---|---|---|---|---|
+| em.persist + flush/clear | Cao | Trung bình | Có | Cần callback, quan hệ, validation JPA |
+| StatelessSession | Rất cao | Thấp | Không | Nhập thuần ghi, tối ưu tốc độ |
+| JdbcTemplate batchUpdate | Rất cao | Rất thấp | Không | Chỉ SQL thuần, không cần JPA entity |
+
+### Xác thực batching thật sự chạy
+Bật logging {{org.hibernate.engine.jdbc.batch.internal.BatchingBatch}} ở mức DEBUG hoặc {{hibernate.generate_statistics=true}}. Số batch phải gần 1 triệu chia {{batch_size}} (ví dụ 10.000 batch với {{batch_size=100}}). Nếu log in "Executing batch size: 1" hay gần 1 triệu statement riêng lẻ, batching chưa hoạt động (thường do IDENTITY, flush sớm do query chen vào giữa, hoặc {{batch_size}} quá nhỏ).
+
+### Pitfall production
+- Transaction quá dài: 1 triệu dòng trong 1 transaction làm undo log/WAL phình to, chặn vacuum và commit lâu. Chia transaction ngắn (commit mỗi 50.000–100.000 dòng).
+- IDENTITY bất kỳ entity nào trong chuỗi liên kết đều làm tắt batching; kiểm tra mọi {{@GeneratedValue}}.
+- {{batch_size}} quá lớn giữ nhiều statement đã prepare trong bộ nhớ; bắt đầu từ 50–200, tăng dần và đo.
+- Sau {{em.clear()}}, entity trở thành detached; không truy cập quan hệ lazy nữa.
+
+### Ví dụ đời thực
+Job đêm nhập 1 triệu dòng hóa đơn từ CSV vào PostgreSQL 15. Lần đầu: entity dùng IDENTITY, gọi {{repository.save()}} trong vòng lặp, không flush/clear: job mất 52 phút, heap gần 1.4 GB, GC liên tục, có nguy cơ OOM. Log {{BatchingBatch}} cho thấy "Executing batch size: 1" — khoảng 1 triệu statement riêng lẻ. Điều tra: ngoài IDENTITY, code còn gọi một query kiểm tra tồn tại mỗi dòng, gây auto-flush trước mỗi batch. Sửa: đổi sang SEQUENCE {{allocationSize = 100}} (sequence INCREMENT BY 100), nạp toàn bộ mã sản phẩm vào Map trước vòng lặp, bật {{batch_size = 100}} + {{order_inserts}}, flush/clear mỗi 500 dòng, commit mỗi 50.000 dòng. Kết quả: job còn 4 phút, heap ổn định dưới 300 MB, số statement từ 1 triệu xuống khoảng 11.000 batch, latency API giao dịch không bị ảnh hưởng trong giờ nhập.
+
+### Trả lời mẫu khi phỏng vấn
+Khi nhập 1 triệu dòng, tôi tập trung vào hai trục: giảm số lần gọi DB và giữ persistence context nhỏ. Tôi dùng SEQUENCE với pooled optimizer (allocationSize khớp increment của sequence) vì IDENTITY bắt Hibernate lấy id sau mỗi insert, làm tắt batching. Bật {{hibernate.jdbc.batch_size}} và {{order_inserts}}, rồi persist theo lô với flush/clear định kỳ để giải phóng bộ nhớ. Nếu đường chỉ thuần ghi mà không cần lifecycle entity, tôi dùng {{StatelessSession}} — không persistence context, không dirty check, bộ nhớ ổn định nhất. Tôi chứng minh batching thật sự chạy bằng logger {{BatchingBatch}} hoặc {{generate_statistics}}: số batch phải gần tổng dòng chia {{batch_size}}, không phải "batch size: 1" hay một triệu statement riêng lẻ. Tôi cũng chia transaction ngắn (commit mỗi 50.000 dòng) để WAL và undo log không phình to, tránh chặn vacuum và làm chậm commit. Cuối cùng, tránh gọi query trong vòng lặp vì gây auto-flush sớm, phá batch.
+
+> Senior tip: đừng tin cấu hình, hãy đo. Thêm assert trong test nhập: sinh 5.000 dòng, bật {{generate_statistics}}, kiểm tra số batch gần 50 (với {{batch_size = 100}}). Lỗi hay gặp nhất là batch "đã bật trong {{application.yml}}" nhưng vẫn chạy một statement cho mỗi entity do IDENTITY hay query chen giữa vòng lặp.`,
+  follow: [
+    'Vì sao IDENTITY làm tắt JDBC batching và SEQUENCE + pooled optimizer giải quyết thế nào?',
+    'Khi nào nên chọn {{StatelessSession}} thay vì EntityManager cho batch insert?',
+    'Làm sao chứng minh Hibernate batching thật sự chạy thay vì chỉ là cấu hình?'
+  ],
+  tags: ['batch insert', 'Hibernate 6', 'IDENTITY', 'SEQUENCE', 'pooled optimizer', 'StatelessSession', 'flush clear']
+},
+{
+  id: 'jpa-104',
+  topic: 'jpa',
+  level: 'senior',
+  q: 'Màn hình danh sách đơn hàng cần hiển thị mã đơn, ngày, tổng tiền và số lượng món (gộp từ chi tiết đơn): bạn chọn DTO projection với aggregate hay trả entity kèm join fetch, và khi nào projection không đủ?',
+  a: `**Tóm tắt:** Màn hình chỉ đọc và chỉ cần vài cột (có thể gộp từ collection con) nên trả DTO projection: SELECT đúng cột cần thiết, giảm I/O, mạng, heap, tránh dirty checking và LazyInitializationException. Entity + join fetch phù hợp khi sau này cần sửa dữ liệu hoặc truy cập quan hệ chi tiết, nhưng dễ làm phình JSON và gây N+1 nếu lạm dụng.
+
+### DTO projection với aggregate (constructor expression)
+~~~java
+public record OrderRow(Long id, String code, Instant createdAt,
+        BigDecimal totalAmount, int itemCount) {}
+
+@Query("""
+    select new com.acme.dto.OrderRow(
+        o.id, o.code, o.createdAt,
+        sum(i.amount), count(i))
+    from Order o
+    join o.items i
+    where o.customerId = :cid
+    group by o.id, o.code, o.createdAt
+    order by o.createdAt desc""")
+List<OrderRow> findRowsForCustomer(@Param("cid") Long cid, Pageable page);
+~~~
+Hibernate 6 gửi một SQL duy nhất với GROUP BY; không tạo entity ⇒ không dirty checking ⇒ không có quan hệ lazy để bị truy cập ngoài session. Lưu ý SQL chuẩn yêu cầu mọi cột không dùng hàm gộp trong SELECT phải nằm trong GROUP BY.
+
+### Entity + join fetch (khi nào vẫn dùng)
+~~~java
+@EntityGraph(attributePaths = {"items"})
+List<Order> findByCustomerId(Long customerId);
+~~~
+Dùng khi màn hình sau đó cần chỉnh sửa đơn, hoặc cần toàn bộ chi tiết món để hiển thị. Nhược trả entity: Hibernate select các cột của entity (có thể nhiều cột), dirty checking theo dõi, và Jackson có thể serialize toàn bộ collection → JSON khổng lồ, trigger lazy loading ngoài session nếu OSIV tắt.
+
+### Rủi ro lấy nhiều collection cùng lúc
+Nếu danh sách đồng thời hiển thị số lượng món và số lượng thanh toán (hai collection {{@OneToMany}}), join fetch cả hai sẽ nhân hàng (tích Descartes) → tổng tiền và số lượng bị nhân lẻn, Hibernate còn ném {{MultipleBagFetchException}} với nhiều List collection. Cách xử lý: dùng subquery, lấy mỗi collection bằng truy vấn riêng, hoặc chấp nhận nhiều truy vấn ngắn thay vì một truy vấn phức tạp nhưng sai kết quả.
+
+### Bảng so sánh
+| Cách | Lượng dữ liệu | Dirty checking | Truy cập chi tiết sau này | Khi dùng |
+|---|---|---|---|---|
+| DTO constructor + aggregate | SELECT cột cần | Không | Không (read-only) | Màn hình danh sách chỉ đọc |
+| Interface projection | Thường chính xác | Không | Không | Trường hợp đơn giản, ít boilerplate |
+| Entity + join fetch | Select entity (nhiều cột) | Có | Có | Cần sửa dữ liệu hay truy cập quan hệ |
+| Model đọc riêng (read model) | Tối ưu nhất | Không | Không | Báo cáo phức tạp, nhiều bảng, tỷ lệ đọc cao |
+
+### Pitfall production
+- Trả entity cho API danh sách: Jackson duyệt quan hệ hai chiều (order → items → order) gây {{StackOverflowError}} hoặc lazy load hàng loạt nếu không có {{@JsonIgnore}}/DTO.
+- DTO projection không dùng để ghi: không có dirty checking, không cascade, không {{@PrePersist}}. Cần cập nhật thì load entity riêng trong transaction ghi.
+- Phân trang + join fetch collection có thể gây cảnh báo {{HHH000104}} (phân trang trong bộ nhớ). Với DTO + group by, hãy dùng Slice/Page và kiểm tra plan bằng EXPLAIN.
+
+### Ví dụ đời thực
+Màn hình danh sách đơn hàng, 50 đơn/trang, mỗi đơn trung bình 12 món. Trước: trả entity Order + {{@EntityGraph(items)}} → Jackson serialize 600 món kèm chi tiết, JSON khoảng 1.2 MB, response 2.4 giây, heap tăng rõ. Sau: DTO OrderRow (id, code, createdAt, totalAmount, itemCount) với GROUP BY → JSON 50 đơn chỉ 40 KB, 1 query, response 80 ms, heap giảm 85%. Trong lúc đồng thời, màn hình chi tiết đơn vẫn load entity Order đầy đủ để người dùng chỉnh sửa.
+
+### Trả lời mẫu khi phỏng vấn
+Với màn hình danh sách chỉ đọc, tôi trả DTO projection thay vì entity: constructor expression trong JPQL chọn đúng cột cần thiết, có thể dùng hàm gộp như sum và count để hiển thị số liệu từ collection con mà không load toàn bộ entity. Điều này giảm lượng dữ liệu qua mạng, tránh dirty checking và không có quan hệ lazy bị truy cập ngoài session. Nếu cần chỉnh sửa đơn hoặc truy cập chi tiết sâu, tôi load entity riêng trong transaction ghi. Lỗi hay gặp là join fetch nhiều collection cùng lúc gây tích Descartes và sai số gộp, lúc đó nên tách truy vấn hoặc dùng subquery. Thực tế tôi từng giảm API danh sách đơn hàng từ 2,4 giây và 1,2 MB xuống 80 ms và 40 KB bằng DTO projection, đồng thời giữ màn hình chi tiết dùng entity như bình thường.
+
+> Senior tip: chia rõ hai đường kết nối: đường đọc trả DTO (projection, có thể group by), đường ghi load entity (transaction, dirty checking). Đừng dùng một entity cho cả hai — entity cho đọc lại tốn bộ nhớ và rủi ro lazy; DTO cho ghi lại mất lifecycle của JPA. Luôn kiểm tra SQL thực tế bằng EXPLAIN sau khi viết projection.`,
+  follow: [
+    'Interface projection và constructor projection khác nhau ở điểm nào về kiểm soát SQL?',
+    'Vì sao join fetch nhiều collection {{@OneToMany}} cùng lúc bị sai kết quả?',
+    'DTO projection có dùng để cập nhật dữ liệu được không, và nếu cần cập nhật thì làm sao?'
+  ],
+  tags: ['projection', 'DTO', 'aggregate', 'join fetch', 'N+1', 'list screen', 'record']
+},
+{
+  id: 'jpa-105',
+  topic: 'jpa',
+  level: 'lead',
+  q: 'Nhiều service cùng ghi vào một bảng PostgreSQL (ETL, script SQL, dịch vụ khác) trong khi ứng dụng Spring bật second-level cache: cache sẽ phục vụ dữ liệu cũ, và bạn chọn chiến lược caching nào, có TTL hay không, tại sao?',
+  a: `**Tóm tắt:** Second-level cache (L2) của Hibernate chỉ xóa khỏi cache (invalidate) khi dữ liệu được ghi qua cùng SessionFactory của ứng dụng. Ghi từ bên ngoài (ETL, script SQL, dịch vụ khác chia sẻ DB) không xóa khỏi cache L2 ⇒ ứng dụng phục vụ dữ liệu cũ, đôi khi vĩnh viễn. Khi dữ liệu có thể bị viết bởi hệ thống khác, hãy hạn chế L2, dùng Spring Cache với TTL ngắn làm lưới an toàn, hoặc không cache.
+
+### Cơ chế xóa khỏi cache của L2
+~~~text
+Ứng dụng A (Hibernate L2)        CSDL PostgreSQL        ETL / script SQL
+     |                                  |                   |
+     |-- UPDATE product (qua Hibernate)->|
+     |                                  |-- UPDATE product ->|
+     |  L2 bị xóa cache cho product     |  L2 KHÔNG biết       |
+     |                                  |                      |
+     |-- SELECT product -> đọc L2 (mới) |-- SELECT product -> đọc L2 (cũ!)
+~~~
+Hibernate xóa khỏi cache vùng của entity khi flush qua EntityManager/Session của nó. Native SQL, JDBC, hoặc trình khách khác không đi qua Hibernate ⇒ L2 không bị xóa cache ⇒ dữ liệu cũ đến khi bản cache hết thời gian (nếu có TTL) hoặc vĩnh viễn ({{READ_ONLY}} không tự hết hạn).
+
+### Chiến lược đồng thời (concurrency strategy)
+| Chiến lược | Ý nghĩa | Khi dùng |
+|---|---|---|
+| {{READ_ONLY}} | Chỉ đọc, không xóa cache tự động | Dữ liệu thực sự bất biến (danh mục mã, config tĩnh) |
+| {{NONSTRICT_READ_WRITE}} | Không khóa, có khoảng thời gian đọc cũ nhỏ | Dữ liệu thay đổi hiếm, chấp nhận dữ liệu cũ vài giây |
+| {{READ_WRITE}} | Dùng khóa để giữ nhất quán trong node | Dữ liệu thay đổi thường, duy nhất một node ghi qua Hibernate |
+| {{TRANSACTIONAL}} | Dùng cache transactional (JTA) | Môi trường JTA, hiếm dùng với Spring Boot |
+
+{{READ_WRITE}} vẫn có cửa sổ dữ liệu cũ nhỏ (giữa commit và xóa cache); với nhiều node cần cache phân tán ({{JCache}}/{{Hazelcast}}) mới xóa cache được chung, cấu hình phức tạp và dễ sai.
+
+### Spring Cache – lựa chọn thực tế
+~~~java
+@EnableCaching
+@Service
+public class ProductService {
+    @Cacheable(value = "product-price", key = "#id", unless = "#result == null")
+    public BigDecimal price(Long id) { return repo.findPrice(id); }
+
+    @CacheEvict(value = "product-price", key = "#id")
+    @Transactional
+    public void updatePrice(Long id, BigDecimal price) { repo.updatePrice(id, price); }
+}
+~~~
+TTL (ví dụ 5 phút) làm lưới an toàn: nếu bản ghi bị viết bằng SQL trực tiếp, cache sai mức tối đa 5 phút. Cấu hình {{Caffeine}} hoặc {{Redis}}; {{Redis}} cần cho nhiều instance dùng cache chung.
+
+### Khi tuyệt đối không bật L2
+- Dữ liệu bị viết bởi hệ thống khác không qua Hibernate (ETL, reporting DB, service khác).
+- Dữ liệu nhạy cảm thời gian: số dư, trạng thái đơn hàng, tồn kho nóng.
+- Đội ngũ không kiểm soát được xóa cache → dữ liệu cũ rất khó truy.
+
+### Pitfall production
+- L2 không có TTL mặc định ⇒ dữ liệu có thể "đóng băng" hàng giờ nếu không cấu hình expiration.
+- Cache entity có quan hệ lazy ⇒ cache lưu proxy, đọc lại có thể lỗi hoặc rò rỉ session. Nên cache DTO hoặc giá trị đơn.
+- {{READ_WRITE}} trên nhiều node mà không có cache phân tán ⇒ mỗi node có L2 riêng, xóa cache không lan ⇒ dữ liệu cũ lâu hơn.
+
+### Ví dụ đời thực
+Hệ thống bán lẻ bật L2 ({{READ_ONLY}}) cho bảng Product giá bán, 2 triệu bản ghi, hit rate 98%. Đội pricing chạy script SQL cập nhật giá giảm giá vào lúc 02:00 trực tiếp trên PostgreSQL. Ứ dụng vẫn đọc giá cũ từ L2 (không có TTL, {{READ_ONLY}} không hết hạn) ⇒ khoảng 120 đơn đặt hàng với giá cũ trong 6 giờ trước khi đội phát hiện, phải hoàn tiền và khách hàng. Điều tra: log Hibernate không có xóa cache nào vào thời điểm script chạy, vì script không qua EntityManager. Sửa: tắt L2 cho Product, chuyển sang Spring Cache {{@Cacheable(value = "product")}} với TTL 5 phút + {{@CacheEvict}} khi cập nhật qua ứng dụng; thêm job so sánh cache với DB mỗi 10 phút để cảnh báo sai số giá. Kết quả: khoảng thời gian dữ liệu cũ giảm từ 6 giờ xuống 5 phút, không còn đơn hàng sai giá sau khi deploy.
+
+### Trả lời mẫu khi phỏng vấn
+Second-level cache của Hibernate chỉ xóa khỏi cache khi dữ liệu được ghi thông qua EntityManager của chính ứng dụng đó. Nếu ETL, script SQL hay service khác cùng ghi vào bảng, L2 sẽ không biết và tiếp tục phục vụ dữ liệu cũ, đôi khi vĩnh viễn với {{READ_ONLY}} không có TTL. Tôi chỉ bật L2 cho dữ liệu đọc nhiều, thay đổi ít, và chỉ ứng dụng của mình ghi (ví dụ danh mục mã). Nếu có hệ thống khác viết vào DB, tôi tránh L2, dùng Spring Cache với TTL ngắn (ví dụ 5 phút) làm lưới an toàn, và xóa cache khi ứng dụng tự cập nhật. Cache chung cho nhiều node cần {{JCache}} phân tán, cấu hình phức tạp, nên tôi cẩn thận trước khi bật. Luôn cache DTO hoặc giá trị đơn, không cache entity có quan hệ lazy.
+
+> Senior tip: trước khi bật bất kỳ tầng cache nào, trả lời được ba câu: dữ liệu có thể bị ghi bởi hệ thống khác không, dữ liệu cũ bao lâu thì chấp nhận được, ai xóa cache và bằng cách nào. Nếu không trả lời được câu thứ ba, hãy chưa bật cache — dữ liệu cũ tạo ra sự cố khắc phục khó hơn nhiều lần so với chậm thêm vài mili giây.`,
+  follow: [
+    'L2 cache bị xóa khỏi cache như thế nào khi entity update qua Hibernate?',
+    'Sự khác biệt {{READ_WRITE}} và {{NONSTRICT_READ_WRITE}} là gì?',
+    'Vì sao không nên cache entity có quan hệ lazy trong L2?'
+  ],
+  tags: ['second-level cache', 'L2', 'CacheConcurrencyStrategy', 'stale data', 'Spring Cache', 'TTL', 'external write']
 }
 );
