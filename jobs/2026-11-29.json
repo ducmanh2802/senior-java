@@ -1,0 +1,196 @@
+{
+  "date": "2026-11-29",
+  "intro": "Tin Hà Nội mới trong ngày khá ít (GPBank, EPAM hybrid), nên bản tin đưa lại các vị trí Hà Nội vẫn còn hạn đến đầu tháng 12 (VinFast Service, GEM, CMC Global, VTI) và một tin TP.HCM. Phần lớn tin không công bố lương; nhiều vị trí yêu cầu tiếng Anh và kinh nghiệm microservices.",
+  "editor": "claude",
+  "items": [
+    {
+      "title": "Java Developer (Expert) – ngân hàng",
+      "company": "Ngân hàng TM TNHH MTV Kỷ Nguyên Thịnh Vượng (GPBank)",
+      "url": "https://vn.joboko.com/viec-lam-java-developer-expert-xvi6752989",
+      "source": "Joboko",
+      "location": "Hà Nội (Hoàn Kiếm)",
+      "level": "lead",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "Microservices",
+        "React/Angular",
+        "AWS",
+        "Docker"
+      ],
+      "summary": "Ngân hàng cần kỹ sư Java cấp expert, từ 8 năm kinh nghiệm full-stack và ít nhất 5 năm Java với Spring Boot cùng CSDL quan hệ/NoSQL. Yêu cầu hiểu API-first, microservices theo DDD, event-driven, CI/CD, vận hành trên cloud công cộng, có kinh nghiệm dẫn dắt nhóm và tiếng Anh bắt buộc. Stack gồm Java, React hoặc Angular, Flutter, MS SQL, MySQL, MongoDB. Hạn nộp 07/12/2026.",
+      "prep": "Ôn thiết kế microservices theo DDD, event-driven, và cách vận hành Spring Boot trên AWS. Chuẩn bị ví dụ dẫn dắt nhóm, quyết định kiến trúc, và trả lời bằng tiếng Anh. Nên hỏi lại về phạm vi frontend/Flutter vì tin yêu cầu cả hai.",
+      "topics": [
+        "spring",
+        "microservices",
+        "banking",
+        "aws"
+      ],
+      "tags": [
+        "ngân hàng"
+      ]
+    },
+    {
+      "title": "Senior Java Engineer (hybrid)",
+      "company": "EPAM Vietnam",
+      "url": "https://careers.epam.com/en/vacancy/hiring-week-senior-java-engineer-blttpn84g6zmt6ll3c7_en",
+      "source": "Careers page",
+      "location": "Hà Nội / TP.HCM (hybrid)",
+      "level": "senior",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "Spring Data",
+        "Kafka",
+        "Microservices",
+        "JUnit"
+      ],
+      "summary": "EPAM tuyển Senior Java Engineer làm việc hybrid tại Hà Nội và TP.HCM. Cần nền tảng CS vững, Java, Spring Boot, Spring MVC/Data/Security, REST, microservices, JUnit/Mockito, Kafka, CSDL quan hệ hoặc NoSQL, CI/CD, tiếng Anh từ B2 và biết dùng trợ lý AI khi lập trình. Trang không ghi hạn nộp nhưng đang có nút ứng tuyển.",
+      "prep": "Ôn Spring Boot nâng cao, kiểm thử với JUnit/Mockito, Kafka cơ bản, cấu trúc dữ liệu và thuật toán (tin nhấn mạnh phần này). Luyện phỏng vấn tiếng Anh và cách bạn dùng AI coding assistant có kiểm soát.",
+      "topics": [
+        "spring",
+        "testing",
+        "english",
+        "microservices"
+      ],
+      "tags": [
+        "outsource"
+      ]
+    },
+    {
+      "title": "Senior Java Developer (nền tảng dịch vụ xe điện) (vẫn mở)",
+      "company": "VinFast Service (Vingroup)",
+      "url": "https://vn.joboko.com/viec-lam-senior-java-developer-xvi6756957",
+      "source": "Joboko",
+      "location": "Hà Nội (Technopark Tower, Vinhomes Ocean Park, Gia Lâm)",
+      "level": "senior",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "Spring Cloud",
+        "Kafka",
+        "PostgreSQL",
+        "AWS"
+      ],
+      "summary": "VinFast Service cần Senior Java 4–10 năm kinh nghiệm. Yêu cầu Spring Boot, Spring Security, Spring Cloud, thiết kế REST API, microservices, DDD và event-driven, SQL nâng cao, tích hợp CRM/SAP/cổng thanh toán và các dịch vụ AWS cốt lõi. Ưu tiên người có kinh nghiệm IoT, connected vehicle hoặc EV. Hạn nộp 07/12/2026.",
+      "prep": "Ôn Kafka, OAuth2/OIDC, thiết kế microservices và tối ưu truy vấn PostgreSQL. Xem lại AWS (EKS/ECS, Lambda, RDS, IoT Core) và chuẩn bị vẽ được sequence, data flow diagram cho một bài toán tích hợp.",
+      "topics": [
+        "spring",
+        "microservices",
+        "aws",
+        "security"
+      ],
+      "tags": [
+        "automotive"
+      ]
+    },
+    {
+      "title": "Java Technical Lead (vẫn mở)",
+      "company": "GEM Careers",
+      "url": "https://vn.joboko.com/viec-lam-java-technical-lead-xvi6765576",
+      "source": "Joboko",
+      "location": "Hà Nội",
+      "level": "lead",
+      "salary": "Up to 55 triệu (ghi ở phần phúc lợi)",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "Microservices",
+        "PostgreSQL",
+        "Kafka",
+        "Kubernetes"
+      ],
+      "summary": "Vị trí technical lead cần từ 5 năm Java, thành thạo Spring Boot, REST, microservices và CSDL quan hệ, đồng thời dẫn dắt kỹ thuật, mentor và làm việc với khách hàng quốc tế bằng tiếng Anh. Ưu tiên Kafka/RabbitMQ, Redis, Docker/Kubernetes, cloud, OAuth2 và observability; domain ngân hàng, fintech là điểm cộng. Hạn nộp 08/12/2026.",
+      "prep": "Ôn thiết kế hệ thống phân tán, đánh đổi giữa Kafka và RabbitMQ, observability, và cách review code, mentor. Chuẩn bị câu chuyện dẫn dắt kỹ thuật bằng tiếng Anh.",
+      "topics": [
+        "microservices",
+        "design",
+        "devops",
+        "behavioral"
+      ],
+      "tags": [
+        "tech lead"
+      ]
+    },
+    {
+      "title": "Java Developer (Middle – Senior) (vẫn mở)",
+      "company": "CMC Global",
+      "url": "https://vn.joboko.com/viec-lam-ha-noi-java-developer-middle-senior-xvi6721916",
+      "source": "Joboko",
+      "location": "Hà Nội (Hoàng Quốc Việt, Cầu Giấy)",
+      "level": "mid",
+      "skills": [
+        "Java 8+",
+        "Spring Boot",
+        "REST",
+        "PostgreSQL",
+        "SQL Server",
+        "Kubernetes"
+      ],
+      "summary": "CMC Global cần Java backend hoặc fullstack từ 3 năm kinh nghiệm: Java 8+, Spring Boot, REST API, SQL Server hoặc PostgreSQL, tích hợp và nâng cấp hệ thống doanh nghiệp, review code và mentor. Cần tiếng Anh giao tiếp tốt; ưu tiên cloud, CI/CD, Kubernetes và từng làm việc với đội nước ngoài. Hạn nộp 03/12/2026.",
+      "prep": "Ôn Spring Boot và tối ưu truy vấn PostgreSQL, thiết kế REST, cơ bản về CI/CD và Kubernetes. Luyện giới thiệu dự án bằng tiếng Anh.",
+      "topics": [
+        "spring",
+        "sql",
+        "english"
+      ],
+      "tags": [
+        "outsource"
+      ]
+    },
+    {
+      "title": "Senior Java Developer (fullstack, React) (vẫn mở)",
+      "company": "VTI Technology Việt Nam",
+      "url": "https://vn.joboko.com/viec-lam-senior-java-developer-xvi6783573",
+      "source": "Joboko",
+      "location": "Hà Nội (Vạn Phúc, Hà Đông)",
+      "level": "senior",
+      "skills": [
+        "Java 17/21",
+        "Spring Boot",
+        "JPA/Hibernate",
+        "React",
+        "PostgreSQL",
+        "Docker"
+      ],
+      "summary": "VTI tuyển 5 Senior Java từ 5 năm kinh nghiệm, làm backend Java 17/21 với Spring Boot, Spring Data JPA, Hibernate, Spring Security, microservices cùng React, CSDL Oracle/PostgreSQL/MySQL, JWT/OAuth2, Docker và CI/CD. Có mentor junior và review code. Trang ghi hạn 11/12/2026 nhưng cũng có dòng đã hết hạn 13/11, nên cần xác nhận lại với nhà tuyển dụng.",
+      "prep": "Ôn JPA/Hibernate (N+1, transaction), Spring Security với JWT/OAuth2, tối ưu SQL, và Clean Architecture. Chuẩn bị phần React ở mức đọc hiểu.",
+      "topics": [
+        "spring",
+        "jpa",
+        "security",
+        "frontend"
+      ],
+      "tags": [
+        "bodyshop"
+      ]
+    },
+    {
+      "title": "Java Developer (Kotlin/Java, Spring Boot) (vẫn mở)",
+      "company": "VMO Holdings",
+      "url": "https://vn.joboko.com/viec-lam-java-developer-hcm-hot-xvi6801481",
+      "source": "Joboko",
+      "location": "TP.HCM",
+      "level": "mid",
+      "posted": "2026-10-26",
+      "skills": [
+        "Kotlin",
+        "Java",
+        "Spring Boot",
+        "REST",
+        "PostgreSQL",
+        "Kubernetes"
+      ],
+      "summary": "VMO Holdings tuyển Java/Kotlin developer phía server: thiết kế và xây ứng dụng, viết test, code review, tối ưu hiệu năng, phối hợp với đội sản phẩm. Yêu cầu Spring Boot, REST, Agile, Git, unit test, CI và tiếng Anh tốt; stack gồm MySQL/PostgreSQL/MongoDB, Docker, Kubernetes. Hạn nộp 27/12/2026.",
+      "prep": "Ôn Spring Boot, kiểm thử, Kotlin cơ bản cho dev Java và Docker/Kubernetes ở mức triển khai service.",
+      "topics": [
+        "spring",
+        "kotlin",
+        "devops"
+      ],
+      "tags": [
+        "product"
+      ]
+    }
+  ]
+}

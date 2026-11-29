@@ -1,0 +1,97 @@
+{
+  "date": "2026-11-29",
+  "editor": "claude",
+  "intro": "Cuối tuần yên ắng sau đợt phát hành Spring, nên bản tin hôm nay dành chỗ cho những thay đổi hạ tầng đáng đọc: Kafka 4.4 với DLQ cho share group, AWS mở rộng trusted identity propagation, OpenSearch 3.9 với tìm kiếm vector và gRPC streaming, cùng hai bài về vận hành agent AI.",
+  "items": [
+    {
+      "title_vi": "Apache Kafka 4.4.0: thêm DLQ cho share group, state store giao dịch cho Streams",
+      "title": "Apache Kafka 4.4.0 Release Announcement",
+      "url": "https://kafka.apache.org/blog/2026/10/22/apache-kafka-4.4.0-release-announcement/",
+      "source": "Apache Kafka Blog",
+      "category": "tech",
+      "summary": "Kafka 4.4.0 gồm 25 KIP và 963 commit so với 4.3. Share group có dead-letter queue (KIP-1191, cần {{share.version=2}}). Kafka Streams thêm transactional state store (KIP-892) để không phải wipe và rebuild store khi lỗi dưới exactly-once. Định dạng thư mục lưu trữ không còn tương thích ngược: broker phải bằng hoặc mới hơn công cụ {{kafka-storage}} đã format. {{broker.id}} bị đánh dấu deprecated.",
+      "why": "Kafka là xương sống của nhiều hệ Spring Boot. Việc DLQ cho share group và transactional state store ảnh hưởng trực tiếp cách bạn thiết kế xử lý lỗi, còn thay đổi storage format là bẫy khi nâng cấp hoặc rollback cluster.",
+      "interview_q": "Một consumer bị poison pill làm kẹt partition. Bạn xử lý bằng DLQ thế nào, và share group của Kafka mới khác consumer group cổ điển ra sao ở điểm này?",
+      "related": [
+        "microservices-009",
+        "devops-139"
+      ],
+      "tags": [
+        "kafka",
+        "release"
+      ]
+    },
+    {
+      "title_vi": "AWS mở rộng trusted identity propagation sang IAM federation và Roles Anywhere",
+      "title": "AWS IAM extends trusted identity propagation to IAM federation and IAM Roles Anywhere",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/11/aws-iam/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "Trusted identity propagation (TIP) truyền danh tính người dùng hoặc workload kèm theo request đến các dịch vụ AWS hỗ trợ, để dùng trong điều kiện IAM policy và CloudTrail. Nay TIP dùng được với IAM federation (map từ SAML assertion hoặc OIDC token, kèm claim như risk score) và IAM Roles Anywhere (danh tính từ chứng chỉ X.509). IAM Identity Center được đơn giản hoá, và outbound identity federation có thể cấp JWT do AWS ký mang danh tính từ phiên TIP.",
+      "why": "Backend Java gọi AWS thường dùng một role chung nên log và policy không biết ai là người dùng thật. TIP giúp audit và phân quyền theo người dùng cuối mà không phải sửa trust policy từng role.",
+      "interview_q": "Service của bạn gọi S3 và Athena thay mặt người dùng cuối. Làm sao để CloudTrail và IAM policy biết đúng danh tính người dùng thay vì chỉ thấy role của service?",
+      "related": [
+        "aws-004",
+        "security-001"
+      ],
+      "tags": [
+        "aws",
+        "iam"
+      ]
+    },
+    {
+      "title_vi": "Amazon OpenSearch Service hỗ trợ OpenSearch 3.9: vector nhẹ hơn, gRPC streaming",
+      "title": "Amazon OpenSearch Service now supports OpenSearch version 3.9",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/11/amazon-opensearch-opensearch-3-9",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "OpenSearch 3.9 trên Amazon OpenSearch Service thêm kiểu vector half-float và encoder bf16 (16 bit mỗi chiều), quantization scalar 2-bit và 4-bit để cân bằng nén và recall, ingest vector bằng Base64 để payload nhỏ hơn, và duyệt đồ thị mới cho radial search. Ngoài ra có LLM-as-a-Judge trong Search Relevance Workbench, gRPC streaming cho kết quả agent theo từng token và cơ chế chia sẻ tài nguyên theo user hoặc role.",
+      "why": "Các hệ RAG và tìm kiếm ngữ nghĩa viết bằng Java thường tốn nhiều nhất ở bộ nhớ vector. Quantization và half-float cắt chi phí này, còn gRPC streaming đổi cách đẩy câu trả lời LLM về client.",
+      "interview_q": "Index vector 100 triệu bản ghi đang vượt bộ nhớ. Bạn cân nhắc quantization, kiểu dữ liệu vector và sharding thế nào, và đo đánh đổi recall ra sao?",
+      "related": [
+        "ai-066"
+      ],
+      "tags": [
+        "opensearch",
+        "vector"
+      ]
+    },
+    {
+      "title_vi": "CloudWatch Omni tích hợp PagerDuty: alert tự mở incident theo lịch on-call",
+      "title": "Amazon CloudWatch Omni now integrates with PagerDuty",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/11/amazon-cloudwatch-omni-pagerduty/",
+      "source": "AWS What's New",
+      "category": "devops",
+      "summary": "CloudWatch Omni là dịch vụ observability quản lý dùng AI, xây trên chuẩn mở, giám sát agent AI, ứng dụng và hạ tầng ở một nơi. Với tích hợp mới, khi alert của Omni kích hoạt thì PagerDuty incident tự được tạo và đi theo lịch on-call và escalation policy sẵn có. Mỗi alert mang severity, service bị ảnh hưởng và link về dữ liệu trong Omni. AWS cho rằng điều này bỏ bước báo thủ công và giảm MTTR.",
+      "why": "Dev Java Senior thường là người on-call. Biết alert đi từ metric đến người trực thế nào, và gắn đủ ngữ cảnh vào incident, quyết định thời gian xử lý sự cố.",
+      "interview_q": "Bạn thiết kế alerting cho service Spring Boot để on-call không bị spam nhưng vẫn bắt kịp sự cố thật? Một alert tốt cần mang những thông tin gì?",
+      "related": [
+        "aws-012",
+        "api-044"
+      ],
+      "tags": [
+        "observability",
+        "alerting"
+      ]
+    },
+    {
+      "title_vi": "Firecrawl kit cho Docker Sandboxes: cho agent truy cập web mà không lộ API key",
+      "title": "Give sandboxed agents live web access with the Firecrawl kit for Docker Sandboxes",
+      "url": "https://www.docker.com/blog/docker-sandboxes-firecrawl-web-access/",
+      "source": "Docker Blog",
+      "category": "devops",
+      "summary": "Sandbox cách ly agent trong VM và chặn mạng nên agent không đọc được tài liệu mới, dễ viết code theo kiến thức cũ. Kit Firecrawl chỉ thêm một host được phép là {{api.firecrawl.dev}} để agent search, scrape và crawl, trả về markdown. API key nằm ở host và proxy chèn vào request, trong sandbox chỉ thấy giá trị giữ chỗ {{proxy-managed}}. Kit đang Early Access, trang web khác vẫn bị proxy trả 403 nên mọi URL phải đi qua Firecrawl.",
+      "why": "Khi đội dùng agent viết code Java, bài toán là cho agent đủ thông tin mà vẫn giữ least privilege. Mẫu thiết kế allowlist một host cùng credential do proxy quản lý áp dụng được cho cả service của bạn.",
+      "interview_q": "Bạn cho một coding agent chạy trên máy dev và CI. Giới hạn mạng, filesystem và credential thế nào để agent hữu ích mà không thể rò rỉ secret?",
+      "related": [
+        "devops-067",
+        "security-001"
+      ],
+      "tags": [
+        "docker",
+        "agent",
+        "security"
+      ]
+    }
+  ]
+}
