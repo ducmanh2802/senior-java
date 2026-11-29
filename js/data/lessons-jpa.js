@@ -3480,5 +3480,938 @@ class Svc {
     }
 }`,hints:['save so version cua doi tuong truyen voi version trong db; khong khop thi return false ngay, khong doi gi.','reprice moi lan thu: find(id) doc version moi, cong delta, save; het 3 lan thi throw new IllegalStateException(...).','FlakyEm: lan goi save dau tien tang version trong db (mo phong writer khac), lan thu hai doc version moi qua find thi thanh cong.','BusyEm: save luu tra false, sau 3 lan throw IllegalStateException.'],explain:`Bai tap mo phong compare-and-set version o cap database. Loi hay gap: doc version mot lan truoc vong lap (thi sau xung dot lan thu sau van dung version cu, fail mai); ghi gia tri cu (dat gia=200) thay cong delta (ghi de thay doi cua A); retry trong cung transaction (da rollback-only). O ung dung thong thuong, moi lan thu la transaction moi (doc entity moi tu DB), vong retry o bean ngoai @Transactional, gioi han 3 lan co backoff + jitter.`,}],check:[{q:'Hai request cung doc version=5, A luu thanh cong (version=6), B luu voi version=5. Dieu xay ra?',options:['B thanh cong vi sua cot khac','B bi OptimisticLockException vi UPDATE WHERE version=5 anh huong 0 hang','B tu dong retry','B ghi de A'],answer:1,explain:'@Version them dieu kien WHERE version=? vao UPDATE. Khi A da tang version len 6, cau UPDATE cua B voi version=5 khong khop hang nao, 0 row affected, Hibernate nem OptimisticLockException.'},{q:'Retry sau ObjectOptimisticLockingFailureException (Spring dich tu OptimisticLockException) phai lam gi?',options:['Gui lai UPDATE voi version cu','Mo transaction moi, doc entity (version moi), ap dung lai y dinh, gioi han so lan','Xoa cot version de het loi','Bat exception va thu lai trong cung transaction'],answer:1,explain:'Version cu chac chan fail. Transaction hien da rollback-only khong the tiep tuc. Phai mo transaction moi, doc state moi, ap dung lai y dinh, co gioi han. Xoa version quay lai lost update.'},{q:'Khi nao tra 409 thay vi retry?',options:['Xung dot tai cao tam thoi','Du lieu da doi can nguoi dung xem lai (sua form)','Lan thu dau that bai','Khi dung pessimistic lock'],answer:1,explain:'Retry chi hop cho xung dot tam thoi do tranh chap. Neu du lieu da doi (gia moi), retry mu ghi de y dinh nguoi dung -> tra 409 de ho xem lai va quyet duan.'},{q:'@Version duoc kiem tra khi merge entity detached co the su dung cho form web mo lau khong?',options:['Khong, merge khong kiem tra version','Co; version cu cua object detached bi tu choi, co ich cho form web mo lau','Chi khi co cascade','Chi tren PostgreSQL'],answer:1,explain:'Khi merge, Hibernate so sanh version cua object truyen vao voi DB. Neu object co version cu hon DB, merge bi tu choi bang OptimisticLockException. Form web mo 10 phut roi submit la truong hop kinh dien.'}],related:['jpa-003'],tags:['optimistic locking','@Version','lost update','retry','detached','409']
   }
+,
+{
+  id:'lesson-jpa-023',track:'jpa',order:23,title:'Entity lifecycle callbacks: @PrePersist, @PostLoad, @PreUpdate, @PostUpdate, @PreRemove, @PostRemove',level:'senior',minutes:30,
+  goals:['Hiểu thứ tự và thời điểm chạy của 6 callback vòng đời entity','Biết callback nào chạy trong flush, callback nào chạy sau commit','Hiểu callback không được phép truy cập EntityManager hay gọi query (trừ @PostLoad trong session)','Mô phỏng persistence context phát hiện thay đổi và gọi callback đúng thứ tự'],
+  body:`### Tóm tắt: JPA định nghĩa 6 callback vòng đời cho entity, được kích hoạt tại các mốc cụ thể của persistence context. Thứ tự: @PrePersist → @PostPersist (sau flush, trước commit), @PreRemove → @PostRemove (sau flush, trước commit), @PreUpdate → @PostUpdate (lúc flush). @PostLoad chạy sau khi entity được nạp vào context. Callback KHÔNG được gọi EntityManager, persist/remove/merge, hay query — vi phạm sẽ gây lỗi hoặc hành vi không xác định. Hiểu thứ tự này giúp debug "tại sao @PreUpdate không chạy khi tôi mong đợi" và tránh side effect trong callback.
+
+### Các callback vòng đời chi tiết
+
+JPA (và Hibernate) hỗ trợ 6 annotation callback được đặt trên method của entity hoặc trong class listener riêng ({@EntityListeners}). Chúng chạy tại các mốc của **persistence context** (EntityManager/Session), không phải transaction database.
+
+| Callback | Khi nào chạy | Chạy bao nhiêu lần | Chú ý |
+|---|---|---|---|
+| {{@PrePersist}} | Ngay khi gọi {{em.persist(entity)}} chuyển entity từ transient sang managed | 1 lần mỗi khi persist entity mới | Entity chưa có id nếu dùng GENERATED; có thể gán giá trị mặc định ở đây |
+| {{@PostPersist}} | Sau flush, khi INSERT đã được gửi xuống DB | 1 lần | Entity đã có id; KHÔNG được gọi em.persist/merge/remove/query |
+| {{@PreRemove}} | Ngay khi gọi {{em.remove(entity)}} trên entity managed | 1 lần | Entity vẫn còn managed; có thể dọn dữ liệu liên quan |
+| {{@PostRemove}} | Sau flush, khi DELETE đã được gửi | 1 lần | Entity sẽ thành detached sau commit |
+| {{@PreUpdate}} | Lúc flush, khi entity managed có field thay đổi so với snapshot | Có thể nhiều lần (mỗi flush) | Chạy sau khi so sánh snapshot (entity đã dirty), trước khi sinh UPDATE |
+| {{@PostUpdate}} | Lúc flush, SAU khi UPDATE đã được sinh và snapshot đã cập nhật | Có thể nhiều lần | Chạy SAU khi snapshot đã ghi đè |
+| {{@PostLoad}} | Sau khi entity được nạp vào context (find, query, refresh) | 1 lần mỗi lần nạp | Chạy TRƯỚC khi entity trả về cho ứng dụng |
+
+### Thứ tự thực thi trong một flush
+
+Khi {{flush()}} được gọi (tự động hoặc thủ công), Hibernate duyệt các entity managed theo thứ tự: **removed → newly persisted → dirty updates**. Callback chạy theo thứ tự sau:
+
+1. Các entity ở trạng thái **removed**: {{@PreRemove}} (đã chạy ở {{remove()}}) → sinh DELETE → {{@PostRemove}}
+2. Các entity **mới persist** (chưa có snapshot): {{@PrePersist}} (nếu chưa chạy ở {{persist()}}) → sinh INSERT → {{@PostPersist}}
+3. Các entity **managed có thay đổi** (dirty): so snapshot → {{@PreUpdate}} → sinh UPDATE → cập nhật snapshot → {{@PostUpdate}}
+
+{{@PostLoad}} chạy **riêng biệt** khi entity được nạp ({{find}}, query, {{refresh}}), không trong flush.
+
+### Ví dụ minh hoạ
+
+~~~java
+@Entity
+@EntityListeners(AuditListener.class)
+class Order {
+    @Id @GeneratedValue Long id;
+    String status;
+    LocalDateTime createdAt;
+    LocalDateTime updatedAt;
+    int version;
+
+    @PrePersist
+    void onCreate() {
+        createdAt = LocalDateTime.now();
+        updatedAt = createdAt;
+    }
+
+    @PreUpdate
+    void onUpdate() {
+        updatedAt = LocalDateTime.now();
+    }
+
+    @PostLoad
+    void onLoad() {
+        // có thể khởi tạo transient field, cache tính toán
+    }
+}
+~~~
+
+Khi {{persist(new Order())}} → {{@PrePersist}} chạy ngay, gán {{createdAt}}, {{updatedAt}}. Lúc {{flush()}} → {{@PostPersist}} chạy sau INSERT.
+
+Khi load Order → {{@PostLoad}} chạy. Khi đổi {{status}} rồi {{flush()}} → so snapshot → {{@PreUpdate}} (cập nhật {{updatedAt}}) → UPDATE → {{@PostUpdate}}.
+
+### Quy tắc vàng: KHÔNG được dùng EntityManager trong callback
+
+Spec JPA cấm gọi {{EntityManager}} (persist, merge, remove, find, query, flush...) trong **bất kỳ** lifecycle callback nào. Vi phạm sẽ gây:
+- {{javax.persistence.PersistenceException}} hoặc {{IllegalStateException}}
+- Deadlock hoặc transaction không xác định
+- Hành vi khác nhau giữa các provider (Hibernate, EclipseLink...)
+
+Nếu cần ghi log audit, gửi sự kiện, hãy dùng **ApplicationEventPublisher** của Spring (phát event, listener xử lý ở transaction riêng) hoặc ghi vào bảng audit bằng **database trigger** / **Hibernate Envers**.
+
+### Callback listener tách riêng
+
+Thay vì viết method trên entity (gây rối logic nghiệp vụ), thường tách ra class listener:
+
+~~~java
+class AuditListener {
+    @PrePersist
+    void onPrePersist(Object entity) { ... }
+    @PostLoad
+    void onPostLoad(Object entity) { ... }
+}
+~~~
+
+Đăng ký bằng {{@EntityListeners(AuditListener.class)}} trên entity hoặc cấu hình toàn cục trong {{orm.xml}}.
+
+### Bẫy production hay gặp
+
+- **@PrePersist chạy 1 lần**: ngay khi gọi {{persist()}}, entity chuyển từ transient sang managed. Code nên idempotent vì có thể được gọi lại qua cascade.
+- **@PostLoad chạy khi refresh**: {{em.refresh(entity)}} nạp lại từ DB → {{@PostLoad}} chạy lại. Nếu logic trong {{@PostLoad}} tốn kém (tính toán phức tạp), refresh sẽ chậm.
+- **Gọi query trong @PostLoad**: vi phạm spec, có thể gây đệ quy vô hạn hoặc deadlock. Chỉ được đọc field của entity, không được load association lazy (vì Session đang bận).
+- **Quên @PostUpdate không chạy khi không dirty**: chỉ entity có field thay đổi mới chạy {{@PreUpdate}}/{{@PostUpdate}}. Entity chỉ đọc không chạy.
+- **Transaction rollback**: các callback {{@PostPersist}}/{{@PostUpdate}}/{{@PostRemove}} đã chạy trong flush, nhưng rollback sau đó sẽ hủy SQL. Đừng dựa vào callback để làm side effect bất khả kháng (gửi email, gọi API ngoài).
+
+### Ví dụ đời thực: audit log tự động
+
+Hệ thống cần ghi log mọi thay đổi Order. Sai: ghi log trong {{@PostUpdate}} → rollback vẫn để log rác. Đúng: dùng **Spring ApplicationEvent** trong callback, listener {{@TransactionalEventListener(phase = AFTER_COMMIT)}} mới ghi log. Hoặc dùng **Hibernate Envers** (tự tạo bảng audit, không cần code).
+
+### Trả lời mẫu khi phỏng vấn
+
+"JPA có 6 callback: @PrePersist/@PostPersist, @PreRemove/@PostRemove, @PreUpdate/@PostUpdate, và @PostLoad. @PrePersist chạy ngay khi persist(), @PostPersist chạy sau flush khi INSERT đã xong. @PreUpdate/@PostUpdate bọc quanh so snapshot và UPDATE lúc flush. @PostLoad chạy sau khi entity nạp vào context. Tuyệt đối không được gọi EntityManager trong callback — dùng Spring event listener (AFTER_COMMIT) cho side effect. Bẫy: @PrePersist có thể chạy 2 lần, @PostLoad chạy lại khi refresh, rollback không undo callback đã chạy."
+
+### Liên hệ phỏng vấn
+
+1. **@PrePersist và @PostPersist khác nhau ở chỗ nào?** — @PrePersist chạy NGAY khi gọi persist() (entity chuyển sang managed), @PostPersist chạy SAU flush khi INSERT đã được gửi xuống DB. Entity lúc @PrePersist chưa chắc đã có id (nếu GENERATED), lúc @PostPersist thì đã có.
+
+2. **Tại sao không được gọi EntityManager trong callback?** — Spec cấm vì persistence context đang ở giữa quá trình flush/transition; gọi persist/merge/query có thể gây deadlock, đệ quy, hoặc transaction inconsistent. Dùng Spring event listener phát event, xử lý sau commit.
+
+3. **@PostLoad chạy khi nào, và có chạy khi refresh() không?** — Chạy sau entity được nạp vào context (find, JPQL query, refresh). CÓ chạy khi refresh() vì refresh nạp lại entity từ DB.
+
+4. **Entity managed đổi field, flush chạy callback nào theo thứ tự nào?** — so snapshot → @PreUpdate → sinh UPDATE → cập nhật snapshot → @PostUpdate. Nếu entity không dirty thì không chạy callback nào."`,
+  exercises:[{title:'Mô phỏng persistence context với lifecycle callback',prompt:`Cài {{LifecycleContext}} mô phỏng persistence context chạy callback theo đúng thứ tự JPA. Entity {{Item}} có {{id}}, {{name}}, {{version}}.
+- {{load(id, name, version)}}: nạp entity, lưu snapshot, gọi callback {{@PostLoad}} (ghi nhận "PostLoad" vào log).
+- {{persist(item)}}: chuyển entity sang managed, gọi {{@PrePersist}} (ghi "PrePersist").
+- {{setName(id, name)}}: đổi name, đánh dấu dirty.
+- {{flush()}}: duyệt managed theo thứ tự load. Với entity dirty: so snapshot, gọi {{@PreUpdate}} (ghi "PreUpdate"), sinh UPDATE, cập nhật snapshot, gọi {{@PostUpdate}} (ghi "PostUpdate"). Với entity mới persist: gọi {{@PrePersist}} (nếu chưa gọi), sinh INSERT, gọi {{@PostPersist}} (ghi "PostPersist"). Với entity removed: gọi {{@PreRemove}} (ghi "PreRemove"), sinh DELETE, gọi {{@PostRemove}} (ghi "PostRemove"). Trả về danh sách SQL.
+- {{remove(id)}}: đánh dấu entity removed.
+- {{callbacks()}}: trả về log callback theo thứ tự đã gọi.`,starter:`class Item {long id;String name;int version;Item(long i,String n,int v){id=i;name=n;version=v;}}
+class LifecycleContext {
+    List<String> log=new ArrayList<>();
+    Map<Long,Item> managed=new LinkedHashMap<>();
+    Map<Long,String[]> snap=new HashMap<>();
+    Set<Long> removed=new HashSet<>();
+    Set<Long> newlyPersisted=new HashSet<>();
+    Item load(long id,String name,int version){throw new UnsupportedOperationException("TODO");}
+    void persist(Item item){throw new UnsupportedOperationException("TODO");}
+    void setName(long id,String name){throw new UnsupportedOperationException("TODO");}
+    void remove(long id){throw new UnsupportedOperationException("TODO");}
+    List<String> flush(){throw new UnsupportedOperationException("TODO");}
+    List<String> callbacks(){return log;}}`,tests:`public class Main {
+    static int passed=0,total=0;
+    static void check(String name,boolean ok,String detail){total++;if(ok){passed++;System.out.println("PASS "+name);}else System.out.println("FAIL "+name+": "+detail);}
+    public static void main(String[] args){
+        LifecycleContext ctx=new LifecycleContext();
+        ctx.load(1,"A",0);
+        check("load calls PostLoad",ctx.callbacks().equals(List.of("PostLoad:1")),"log="+ctx.callbacks());
+        ctx.setName(1,"B");
+        List<String> sql=ctx.flush();
+        check("dirty entity: PreUpdate -> PostUpdate",ctx.callbacks().subList(1,3).equals(List.of("PreUpdate:1","PostUpdate:1")),"log="+ctx.callbacks());
+        check("flush returns UPDATE",sql.equals(List.of("UPDATE item SET name='B' WHERE id=1")),"sql="+sql);
+        LifecycleContext ctx2=new LifecycleContext();
+        Item n=new Item(2,"N",0);
+        ctx2.persist(n);
+        List<String> sql2=ctx2.flush();
+        check("new persist: PrePersist -> PostPersist",ctx2.callbacks().equals(List.of("PrePersist:2","PostPersist:2")),"log="+ctx2.callbacks());
+        check("flush returns INSERT",sql2.equals(List.of("INSERT INTO item(id,name,version) VALUES(2,'N',0)")),"sql="+sql2);
+        LifecycleContext ctx3=new LifecycleContext();
+        ctx3.load(3,"X",0);
+        ctx3.remove(3);
+        List<String> sql3=ctx3.flush();
+        check("removed: PreRemove -> PostRemove",ctx3.callbacks().equals(List.of("PostLoad:3","PreRemove:3","PostRemove:3")),"log="+ctx3.callbacks());
+        check("flush returns DELETE",sql3.equals(List.of("DELETE FROM item WHERE id=3")),"sql="+sql3);
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,reference:`class Item {long id;String name;int version;Item(long i,String n,int v){id=i;name=n;version=v;}}
+class LifecycleContext {
+    List<String> log=new ArrayList<>();
+    Map<Long,Item> managed=new LinkedHashMap<>();
+    Map<Long,String[]> snap=new HashMap<>();
+    Set<Long> removed=new HashSet<>();
+    Set<Long> newlyPersisted=new HashSet<>();
+    Item load(long id,String name,int version){
+        Item it=managed.get(id);
+        if(it!=null)return it;
+        it=new Item(id,name,version);
+        managed.put(id,it);
+        snap.put(id,new String[]{name,String.valueOf(version)});
+        log.add("PostLoad:"+id);
+        return it;
+    }
+    void persist(Item item){
+        if(managed.containsKey(item.id)||snap.containsKey(item.id))throw new IllegalArgumentException("not transient");
+        managed.put(item.id,item);
+        newlyPersisted.add(item.id);
+        log.add("PrePersist:"+item.id);
+    }
+    void setName(long id,String name){
+        Item it=managed.get(id);
+        if(it!=null)it.name=name;
+    }
+    void remove(long id){
+        Item it=managed.get(id);
+        if(it!=null){removed.add(id);log.add("PreRemove:"+id);}
+    }
+    List<String> flush(){
+        List<String> sql=new ArrayList<>();
+        for(Item it:new ArrayList<>(managed.values())){
+            if(removed.contains(it.id)){
+                sql.add("DELETE FROM item WHERE id="+it.id);
+                log.add("PostRemove:"+it.id);
+                removed.remove(it.id);
+                managed.remove(it.id);
+                snap.remove(it.id);
+                continue;
+            }
+            String[] old=snap.get(it.id);
+            if(old==null){
+                newlyPersisted.remove(it.id);
+                sql.add("INSERT INTO item(id,name,version) VALUES("+it.id+",'"+it.name+"',"+it.version+")");
+                snap.put(it.id,new String[]{it.name,String.valueOf(it.version)});
+                log.add("PostPersist:"+it.id);
+            }else if(!Objects.equals(old[0],it.name)){
+                log.add("PreUpdate:"+it.id);
+                sql.add("UPDATE item SET name='"+it.name+"' WHERE id="+it.id);
+                snap.put(it.id,new String[]{it.name,String.valueOf(it.version)});
+                log.add("PostUpdate:"+it.id);
+            }
+        }
+        return sql;
+    }
+    List<String> callbacks(){return log;}
+}`,hints:['load: PostLoad sau khi đưa vào managed và lưu snapshot.','persist: chỉ thêm vào managed, PrePersist chạy NGAY (không chờ flush).','flush: thứ tự 1) removed (PreRemove đã chạy ở remove()), 2) newly persisted, 3) dirty updates.','PreUpdate/PostUpdate bọc quanh sinh UPDATE; so sánh snapshot đã xảy ra trước @PreUpdate.','PrePersist chạy 2 lần: lần 1 ở persist(), lần 2 ở flush() nếu chưa persist trước đó — test kỳ vọng PrePersist chỉ chạy 1 lần (ở persist()).','PostPersist/PostRemove chạy SAU khi SQL được sinh (trong flush).'],explain:`Bài tập ép bạn tách bạch: persist() chỉ đăng ký entity, PrePersist chạy ngay; flush() mới sinh SQL và chạy PostPersist/PreUpdate/PostUpdate/PreRemove/PostRemove. Lỗi hay gặp: PrePersist chạy trong flush thay vì persist(); PreUpdate chạy cho entity không dirty; quên PostRemove sau DELETE; thứ tự callback sai (PostLoad phải trước PreUpdate khi load rồi sửa).`,
+}],check:[{q:'@PrePersist chạy khi nào?',options:['Khi entity được nạp từ database','Ngay khi gọi em.persist(entity)','Lúc flush, trước khi sinh INSERT','Sau commit'],answer:1,explain:'@PrePersist chạy ngay khi entity chuyển từ transient sang managed (gọi persist()), KHÔNG chờ flush. @PostPersist mới chạy sau flush khi INSERT đã được sinh.'},{q:'Entity đã managed, bạn đổi một field. Callback nào chạy lúc flush?',options:['@PreUpdate rồi @PostUpdate','@PrePersist rồi @PostPersist','@PostLoad','@PreRemove'],answer:0,explain:'Entity managed đổi field → dirty → flush chạy @PreUpdate, so snapshot, sinh UPDATE, cập nhật snapshot, chạy @PostUpdate.'},{q:'@PostLoad chạy khi nào?',options:['Sau khi gọi em.persist()','Sau khi entity được nạp vào persistence context (find, query, refresh)','Sau commit','Trước flush'],answer:1,explain:'@PostLoad chạy sau khi entity được tạo và đưa vào context (load từ DB). Nó chạy MỘT LẦN mỗi lần entity được nạp, trước bất kỳ callback nào khác.'},{q:'Trong @PreUpdate bạn gọi em.persist(entityMới). Điều gì xảy ra?',options:['Entity mới được persist bình thường','Lỗi hoặc hành vi không xác định — callback KHÔNG được gọi EntityManager','Entity mới được gán vào transaction hiện tại','Hibernate tự defer persist sau flush'],answer:1,explain:'Spec JPA cấm gọi EntityManager (persist, remove, merge, query) trong bất kỳ lifecycle callback nào. Việc làm này gây lỗi hoặc hành vi không xác định tuỳ provider.'}],
+related:['jpa-013','jpa-014'],
+tags:['lifecycle callback','@PrePersist','@PostLoad','@PreUpdate','@PostUpdate','@PreRemove','@PostRemove']
+},
+{
+  id:'lesson-jpa-024',track:'jpa',order:24,title:'Pessimistic locking: SELECT FOR UPDATE, NOWAIT, SKIP LOCKED và deadlock',level:'senior',minutes:30,
+  goals:['Phân biệt PESSIMISTIC_WRITE, PESSIMISTIC_READ, PESSIMISTIC_FORCE_INCREMENT và khi dùng cái nào','Hiểu NOWAIT và SKIP LOCKED tránh chờ vô tận khi hàng đã bị khóa','Mô phỏng deadlock hai transaction khóa ngược thứ tự và cách phá vỡ bằng thứ tự khóa nhất quán','Biết pessimistic lock giữ lock DB suốt transaction, khác optimistic lock chỉ kiểm tra lúc ghi'],
+  body:`### Tóm tắt: Pessimistic locking (khoá bi quan) lấy khóa database NGAY KHI ĐỌC (SELECT ... FOR UPDATE), giữ khóa suốt transaction, chặn người khác sửa/xóa hàng đó. Khác với @Version (optimistic) chỉ kiểm tra lúc ghi. Có 3 chế độ: PESSIMISTIC_WRITE (SELECT FOR UPDATE — khóa độc quyền, dùng cho sửa/xóa), PESSIMISTIC_READ (SELECT FOR SHARE — khóa chia sẻ, dùng cho đọc nhưng muốn chặn ghi), PESSIMISTIC_FORCE_INCREMENT (giống WRITE nhưng tăng @Version). NOWAIT ném exception ngay nếu hàng đang bị khóa; SKIP LOCKED bỏ qua hàng bị khóa (dùng cho hàng đợi). Deadlock xảy ra khi 2 transaction khóa 2 hàng theo thứ tự ngược — giải pháp: LUÔN khóa theo thứ tự id nhất quán.
+
+### Pessimistic locking là gì và khác optimistic locking ở đâu
+
+**Optimistic locking (@Version)**: không giữ khóa khi đọc. Hai transaction cùng đọc, cùng sửa trong RAM, lúc flush mới kiểm tra version. Nếu version đã đổi → exception. Ưu: không block, không deadlock, phù hợp đọc nhiều ghi ít, form mở lâu. Nhược: phải retry hoặc trả 409 khi xung đột.
+
+**Pessimistic locking**: lấy khóa **ngay khi đọc** (SELECT ... FOR UPDATE). Transaction nắm khóa hàng đó cho đến khi commit/rollback. Transaction khác muốn sửa hàng đó phải **chờ** cho đến khi khóa được giải phóng (hoặc timeout). Ưu: đảm bảo không có xung đột ghi (serialize truy cập), phù hợp hàng "nóng" tranh chấp cao. Nhược: giữ lock DB, có thể chờ, timeout, deadlock; connection pool bị chiếm.
+
+Khi nào chọn cái nào:
+- @Version: đọc nhiều ghi ít, form web mở lâu, xung đột hiếm.
+- PESSIMISTIC_WRITE: trừ tồn kho, đặt vé, bộ đếm, cập nhật hàng nóng — tranh chấp cao, xử lý nhanh.
+- PESSIMISTIC_READ: đọc nhưng muốn chặn người khác ghi (ví dụ kiểm tra số dư trước khi chuyển khoản, đừng cho ai trừ tiền lúc đang kiểm tra).
+
+### Ba chế độ pessimistic lock trong JPA
+
+| Chế độ | SQL (PostgreSQL) | Ý nghĩa | Dùng khi nào |
+|---|---|---|---|
+| {{PESSIMISTIC_WRITE}} | {{SELECT ... FOR UPDATE}} | Khóa độc quyền (exclusive). Chặn cả đọc FOR SHARE và ghi FOR UPDATE. | Sửa/xóa hàng, cần serialize hoàn toàn. |
+| {{PESSIMISTIC_READ}} | {{SELECT ... FOR SHARE}} | Khóa chia sẻ (shared). Cho phép đọc FOR SHARE khác, chặn FOR UPDATE. | Chỉ đọc nhưng muốn chặn ghi (ví dụ kiểm tra điều kiện trước khi ghi). |
+| {{PESSIMISTIC_FORCE_INCREMENT}} | {{SELECT ... FOR UPDATE}} + tăng @Version | Giống WRITE nhưng ÉP tăng version ngay cả khi entity không đổi field. | Muốn invalid L2 cache hoặc trigger optimistic lock cho transaction khác đang giữ entity cũ. |
+
+Cách dùng trong Spring Data JPA:
+~~~java
+@Lock(LockModeType.PESSIMISTIC_WRITE)
+@Query("SELECT o FROM Order o WHERE o.id = :id")
+Optional<Order> findForUpdate(@Param("id") Long id);
+
+// Hoặc dùng EntityManager trực tiếp
+Order o = em.find(Order.class, id, LockModeType.PESSIMISTIC_WRITE);
+~~~
+
+### NOWAIT và SKIP LOCKED: tránh chờ vô tận
+
+Mặc định {{SELECT ... FOR UPDATE}} sẽ **block** (chờ) nếu hàng đang bị transaction khác khóa. Trong production, chờ vô tận là rủi ro: connection pool cạn, request treo, cascade timeout.
+
+Hai mệnh đề bổ sung (PostgreSQL, Oracle, SQL Server 2019+, MySQL 8.0+):
+
+1. **NOWAIT**: Nếu hàng đang bị khóa → ném exception ngay ({{PessimisticLockingFailureException}} trong Spring, {{LockException}} trong Hibernate). Dùng khi không muốn chờ, muốn fail-fast để client retry hoặc báo lỗi người dùng.
+2. **SKIP LOCKED**: Nếu hàng đang bị khóa → **bỏ qua hàng đó**, không trả về trong kết quả, **không lỗi**. Dùng cho **worker queue** (hàng đợi việc): nhiều worker cùng {{SELECT ... FOR UPDATE SKIP LOCKED LIMIT 10}}, mỗi worker lấy batch việc chưa bị ai lock, xử lý song song không đụng nhau.
+
+Ví dụ worker queue:
+~~~java
+@Query("SELECT t FROM Task t WHERE t.status = 'PENDING' ORDER BY t.createdAt")
+@Lock(LockModeType.PESSIMISTIC_WRITE)
+// Cần native query hoặc Hibernate-specific hint cho SKIP LOCKED
+List<Task> fetchBatch(@Param("size") int size);
+~~~
+(Hibernate 6 hỗ trợ {{LockOptions.setSkipLocked(true)}} qua Session hoặc custom query hint.)
+
+### Deadlock: khi hai transaction khóa ngược thứ tự
+
+Deadlock (chết chóc) xảy ra khi:
+- Transaction A khóa hàng 1, rồi muốn khóa hàng 2.
+- Transaction B khóa hàng 2, rồi muốn khóa hàng 1.
+Cả hai chờ nhau mãi. Database phát hiện và chọn một nạn nhân (ví dụ A) rollback, ném {{DeadlockLoserDataAccessException}} (Spring) / {{LockAcquisitionException}} (Hibernate).
+
+**Quy tắc vàng tránh deadlock: LUÔN khóa các hàng theo THỨ TỰ ID TĂNG DẦN (hoặc bất kỳ thứ tự cố định nào) ở mọi transaction.**
+
+Ví dụ sai:
+~~~java
+// Tx A
+em.find(Order.class, 1, WRITE); // lock 1
+em.find(Order.class, 2, WRITE); // lock 2
+
+// Tx B (chạy song song)
+em.find(Order.class, 2, WRITE); // lock 2
+em.find(Order.class, 1, WRITE); // lock 1 -> DEADLOCK
+~~~
+
+Ví dụ đúng (cả hai lock theo 1 → 2):
+~~~java
+// Tx A
+em.find(Order.class, 1, WRITE);
+em.find(Order.class, 2, WRITE);
+
+// Tx B
+em.find(Order.class, 1, WRITE); // chờ A giải phóng 1
+em.find(Order.class, 2, WRITE); // chờ A giải phóng 2
+// Không deadlock, chỉ chờ tuần tự
+~~~
+
+Trong code thực tế: khi cần lock nhiều hàng, **sắp xếp id trước khi lock**. Nếu dùng JPQL {{WHERE id IN (...)}}, Hibernate không đảm bảo thứ tự lock — nên lock thủ công trong vòng lặp theo id đã sort, hoặc dùng native query {{ORDER BY id FOR UPDATE}}.
+
+### Lock timeout
+
+Cấu hình timeout cho pessimistic lock (tránh chờ quá lâu):
+- PostgreSQL: {{SET lock_timeout = '5s'}} (session) hoặc cấu hình trong {{postgresql.conf}}.
+- MySQL: {{innodb_lock_wait_timeout}} (mặc định 50s).
+- Hibernate: {{javax.persistence.lock.timeout}} (ms) — hint truyền vào {{em.find}} hoặc {{Query.setHint}}.
+
+Khi timeout, ném {{PessimisticLockingFailureException}} / {{LockAcquisitionException}}. Phải catch và retry (transaction mới) hoặc trả lỗi cho client.
+
+### PESSIMISTIC_FORCE_INCREMENT: khi nào dùng
+
+Chế độ này giống {{PESSIMISTIC_WRITE}} ({{SELECT ... FOR UPDATE}}) nhưng **bắt buộc tăng @Version** ngay cả khi entity không đổi field nào. Hữu ích khi:
+- Muốn **invalid second-level cache** cho entity này (cache dựa trên version).
+- Muốn transaction khác đang giữ entity cũ (version cũ) bị **OptimisticLockException** khi flush → buộc họ đọc lại state mới.
+- Logic nghiệp vụ yêu cầu "bất kỳ ai đọc hàng này lúc này cũng phải thấy nó đã thay đổi".
+
+Lưu ý: Tăng version làm tăng xung đột optimistic lock (false positive), chỉ dùng khi thực sự cần.
+
+### Ví dụ đời thực: hệ thống trừ tồn kho
+
+Hệ thống bán hàng, SKU hot được 1.000 request/giây cùng trừ tồn kho. Dùng @Version thì 999 request fail OptimisticLockException, retry liên tục → CPU DB tăng vọt, connection pool cạn. Chuyển sang pessimistic lock:
+~~~java
+@Transactional
+public boolean tryReserve(long productId, int qty) {
+    Product p = em.find(Product.class, productId, LockModeType.PESSIMISTIC_WRITE);
+    if (p.getStock() < qty) return false;
+    p.setStock(p.getStock() - qty);
+    return true; // flush lúc commit, lock giải phóng
+}
+~~~
+Kết quả: request xử lý tuần tự, không exception, throughput ổn định. Với SKU cold (ít tranh chấp), vẫn dùng @Version.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Pessimistic locking lấy lock DB ngay khi đọc (SELECT FOR UPDATE), giữ suốt transaction. Ba chế độ: WRITE (FOR UPDATE — khóa độc quyền), READ (FOR SHARE — khóa chia sẻ, cho phép đọc cùng lúc), FORCE_INCREMENT (WRITE + tăng @Version). NOWAIT fail-fast ngay nếu hàng bị khóa; SKIP LOCKED bỏ qua hàng bị khóa (dùng cho worker queue). Deadlock xảy ra khi 2 transaction lock ngược thứ tự hàng — giải pháp: LUÔN lock theo thứ tự id tăng dần. Pessimistic phù hợp hàng nóng tranh chấp cao (trừ tồn kho, đặt vé); @Version phù hợp đọc nhiều ghi ít, form mở lâu."
+
+### Liên hệ phỏng vấn
+
+1. **PESSIMISTIC_WRITE sinh câu SQL gì?** — SELECT ... FOR UPDATE (khóa độc quyền). PESSIMISTIC_READ = SELECT ... FOR SHARE (khóa chia sẻ).
+
+2. **NOWAIT và SKIP LOCKED khác nhau ở đâu?** — NOWAIT: hàng đang bị khóa → ném exception ngay (PessimisticLockingFailureException). SKIP LOCKED: hàng đang bị khóa → bỏ qua, không trả về hàng đó, không lỗi (dùng cho worker queue).
+
+3. **Deadlock hai transaction khóa hàng 1 và 2. Transaction A lock 1 rồi 2, Transaction B lock 2 rồi 1. Cách tránh?** — Luôn lock theo thứ tự id nhất quán (tăng dần) ở mọi transaction. Nếu dùng JPQL IN (...), Hibernate không đảm bảo thứ tự → lock thủ công trong vòng lặp đã sort id.
+
+4. **PESSIMISTIC_FORCE_INCREMENT làm gì thêm so với PESSIMISTIC_WRITE?** — Tăng cột @Version của entity ngay cả khi entity không đổi field — hữu ích để invalid L2 cache hoặc trigger optimistic lock cho transaction khác.
+
+5. **Pessimistic lock khác optimistic lock (@Version) ở điểm cốt lõi nào?** — Pessimistic: lock DB lúc SELECT, giữ tới commit/rollback, chặn người khác. Optimistic: không lock lúc đọc, chỉ kiểm tra version lúc UPDATE."`,
+  exercises:[{title:'Mô phỏng pessimistic lock: FOR UPDATE, NOWAIT, SKIP LOCKED, deadlock',prompt:`Mô phỏng database hàng {{Row}} (id, value, version). {{PessimisticDB}}:
+- {{seed(id, value, version)}}: tạo hàng.
+- {{selectForUpdate(id, mode, noWait, skipLocked)}}: mode ∈ {WRITE, READ}. Nếu hàng không tồn tại: trả null. Nếu hàng đang bị khóa bởi transaction KHÁC:
+  - noWait=true: ném {{LockException}}.
+  - skipLocked=true: trả null (bỏ qua).
+  - mặc định: block (mô phỏng bằng cách trả về hàng nhưng đánh dấu wait — test không kiểm tra block).
+  Nếu không bị khóa hoặc do CHÍNH transaction đó giữ: trả hàng, ghi nhận lock (mode, owner=transactionId).
+- {{update(id, newValue, version)}}: nếu version khớp thì cập nhật, tăng version, trả true; nếu version không khớp (ai đó đã sửa) trả false.
+- {{commit(txId)}}: giải phóng mọi lock của transaction.
+- {{rollback(txId)}}: giải phóng lock, khôi phục giá trị (không cần mô phỏng chi tiết, chỉ giải phóng lock).
+- {{locks()}}: trả map id → {mode, owner} hiện tại.`,starter:`class Row {long id;long value;int version;boolean locked;String lockMode;long lockOwner;Row(long i,long v,int ver){id=i;value=v;version=ver;}}
+class LockException extends RuntimeException {}
+class PessimisticDB {
+    Map<Long,Row> rows=new HashMap<>();
+    Map<Long,Set<Long>> txLocks=new HashMap<>(); // txId -> set of locked row ids
+    void seed(long id,long value,int version){throw new UnsupportedOperationException("TODO");}
+    Row selectForUpdate(long id,String mode,boolean noWait,boolean skipLocked,long txId){throw new UnsupportedOperationException("TODO");}
+    boolean update(long id,long newValue,int expectedVersion){throw new UnsupportedOperationException("TODO");}
+    void commit(long txId){throw new UnsupportedOperationException("TODO");}
+    void rollback(long txId){throw new UnsupportedOperationException("TODO");}
+    Map<Long,String> locks(){throw new UnsupportedOperationException("TODO");}}`,tests:`public class Main {
+    static int passed=0,total=0;
+    static void check(String name,boolean ok,String detail){total++;if(ok){passed++;System.out.println("PASS "+name);}else System.out.println("FAIL "+name+": "+detail);}
+    public static void main(String[] args){
+        PessimisticDB db=new PessimisticDB();
+        db.seed(1,100,0);
+        Row r1=db.selectForUpdate(1,"WRITE",false,false,1);
+        check("tx1 locks row 1 WRITE",r1!=null && r1.locked && "WRITE".equals(r1.lockMode) && r1.lockOwner==1,"r1="+r1);
+        Row r2=db.selectForUpdate(1,"WRITE",true,false,2);
+        check("tx2 NOWAIT fails",r2==null,"should be null due to NOWAIT");
+        Row r3=db.selectForUpdate(1,"READ",false,true,3);
+        check("tx3 SKIP LOCKED skips",r3==null,"should be null due to SKIP LOCKED");
+        db.commit(1);
+        Row r4=db.selectForUpdate(1,"WRITE",false,false,2);
+        check("after commit tx2 gets lock",r4!=null && r4.lockOwner==2,"r4="+r4);
+        // deadlock simulation: txA lock 1 then 2, txB lock 2 then 1
+        PessimisticDB db2=new PessimisticDB();
+        db2.seed(1,10,0);db2.seed(2,20,0);
+        db2.selectForUpdate(1,"WRITE",false,false,10);
+        db2.selectForUpdate(2,"WRITE",false,false,20);
+        Row a=db2.selectForUpdate(2,"WRITE",true,false,10); // tx10 NOWAIT on 2 (held by tx20)
+        Row b=db2.selectForUpdate(1,"WRITE",true,false,20); // tx20 NOWAIT on 1 (held by tx10)
+        check("both get NOWAIT exception",a==null && b==null,"a="+a+", b="+b);
+        db2.commit(10);db2.commit(20);
+        // consistent order avoids deadlock
+        PessimisticDB db3=new PessimisticDB();
+        db3.seed(1,10,0);db3.seed(2,20,0);
+        db3.selectForUpdate(1,"WRITE",false,false,30);
+        db3.selectForUpdate(2,"WRITE",false,false,30); // same tx, same order OK
+        Row c=db3.selectForUpdate(1,"WRITE",true,false,40); // tx40 NOWAIT on 1 (held by tx30)
+        check("tx40 waits/fails, no deadlock",c==null,"c="+c);
+        db3.commit(30);
+        Row d=db3.selectForUpdate(1,"WRITE",false,false,40);
+        check("tx40 gets lock after tx30 commit",d!=null && d.lockOwner==40,"d="+d);
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,reference:`class Row {long id;long value;int version;boolean locked;String lockMode;long lockOwner;Row(long i,long v,int ver){id=i;value=v;version=ver;}}
+class LockException extends RuntimeException {}
+class PessimisticDB {
+    Map<Long,Row> rows=new HashMap<>();
+    Map<Long,Set<Long>> txLocks=new HashMap<>();
+    void seed(long id,long value,int version){
+        rows.put(id,new Row(id,value,version));
+    }
+    Row selectForUpdate(long id,String mode,boolean noWait,boolean skipLocked,long txId){
+        Row r=rows.get(id);
+        if(r==null)return null;
+        if(r.locked && r.lockOwner!=txId){
+            if(noWait)return null;
+            if(skipLocked)return null;
+        }
+        if(!r.locked || r.lockOwner==txId){
+            r.locked=true;r.lockMode=mode;r.lockOwner=txId;
+            txLocks.computeIfAbsent(txId,k->new HashSet<>()).add(id);
+            return r;
+        }
+        return null; // blocked (simplified)
+    }
+    boolean update(long id,long newValue,int expectedVersion){
+        Row r=rows.get(id);
+        if(r==null||r.version!=expectedVersion)return false;
+        r.value=newValue;r.version++;return true;
+    }
+    void commit(long txId){
+        Set<Long> set=txLocks.remove(txId);
+        if(set!=null)for(long id:set){Row r=rows.get(id);if(r!=null && r.lockOwner==txId){r.locked=false;r.lockMode=null;r.lockOwner=0;}}
+    }
+    void rollback(long txId){commit(txId);}
+    Map<Long,String> locks(){
+        Map<Long,String> out=new HashMap<>();
+        for(Row r:rows.values())if(r.locked)out.put(r.id,r.lockMode+":"+r.lockOwner);
+        return out;
+    }
+}`,hints:['selectForUpdate: kiểm tra row.locked && row.lockOwner!=txId. Nếu khóa bởi tx khác: NOWAIT/skipLocked trả null. Nếu không khóa hoặc do CHÍNH tx đó giữ: set locked, lockMode, lockOwner, thêm vào txLocks.','commit: duyệt txLocks[txId], giải phóng lock của các hàng đó.','update: so version, khớp thì cập nhật value và tăng version.','Deadlock test: tx10 giữ 1, muốn 2; tx20 giữ 2, muốn 1. Cả hai NOWAIT đều fail. Tránh bằng cách LUÔN lock theo thứ tự id tăng dần.'],explain:`Pessimistic lock lấy lock DB ngay khi đọc (FOR UPDATE), giữ suốt transaction. FOR UPDATE (WRITE) chặn cả đọc FOR SHARE và ghi; FOR SHARE (READ) cho phép đọc FOR SHARE khác nhưng chặn FOR UPDATE. NOWAIT trả exception ngay (LockException / PessimisticLockingFailureException), SKIP LOCKED bỏ qua hàng bị khóa (dùng cho worker queue). Deadlock: 2 transaction lock 2 hàng theo thứ tự ngược — luôn lock theo thứ tự id nhất quán để tránh.`,
+}],check:[{q:'PESSIMISTIC_WRITE sinh câu SQL gì?',options:['SELECT ... FOR SHARE','SELECT ... FOR UPDATE','SELECT ... LOCK IN SHARE MODE','UPDATE ... WHERE version=?'],answer:1,explain:'PESSIMISTIC_WRITE = SELECT ... FOR UPDATE (khóa độc quyền). PESSIMISTIC_READ = SELECT ... FOR SHARE (khóa chia sẻ).'},{q:'NOWAIT và SKIP LOCKED khác nhau ở đâu?',options:['Giống nhau','NOWAIT ném exception ngay; SKIP LOCKED bỏ qua hàng bị khóa và tiếp tục','SKIP LOCKED ném exception; NOWAIT bỏ qua','Cả hai đều chờ vô tận'],answer:1,explain:'NOWAIT: hàng đang bị khóa → ném PessimisticLockingFailureException ngay. SKIP LOCKED: hàng đang bị khóa → bỏ qua, không trả về hàng đó, không lỗi.'},{q:'Deadlock hai transaction khóa hàng 1 và 2. Transaction A lock 1 rồi 2, Transaction B lock 2 rồi 1. Cách tránh?',options:['Tăng timeout','Luôn lock theo thứ tự id nhất quán (tăng dần)','Dùng NOWAIT cho cả hai','Dùng optimistic locking thay thế'],answer:1,explain:'Deadlock xảy ra do thứ tự lock ngược. Quy tắc vàng: LUÔN lock các hàng theo thứ tự id tăng dần (hoặc bất kỳ thứ tự cố định nào) ở mọi transaction.'},{q:'PESSIMISTIC_FORCE_INCREMENT làm gì thêm so với PESSIMISTIC_WRITE?',options:['Không có gì khác','Tăng cột @Version của entity','Chuyển sang SELECT FOR SHARE','Bỏ qua lock nếu entity chưa đổi'],answer:1,explain:'PESSIMISTIC_FORCE_INCREMENT giống WRITE (FOR UPDATE) nhưng ÉP tăng @Version ngay cả khi entity không đổi field — hữu ích khi muốn chắc chắn version tăng để invalid L2 cache hoặc trigger optimistic lock cho transaction khác.'}],
+related:['jpa-011','jpa-018','jpa-020'],
+tags:['pessimistic locking','SELECT FOR UPDATE','NOWAIT','SKIP LOCKED','deadlock','PESSIMISTIC_WRITE','PESSIMISTIC_READ']
+},
+{
+ id:'lesson-jpa-025',track:'jpa',order:25,title:'FlushMode AUTO, COMMIT, MANUAL: truy vấn có kích hoạt flush không',level:'senior',minutes:30,
+ goals:['Giải thích flush khác commit và dirty checking vẫn chạy thế nào với mọi FlushMode','Phân biệt AUTO, COMMIT, MANUAL và hệ quả: truy vấn thấy dữ liệu mới hay dữ liệu cũ','Mô phỏng persistence context hai chế độ để thấy truy vấn có flush trước hay không','Biết bẫy flush ẩn làm chậm truy vấn và bẫy quên flush với MANUAL'],
+ body:`**Tóm tắt:** {{FlushMode}} quyết định **khi nào** Hibernate gửi các câu SQL đang chờ (INSERT, UPDATE, DELETE) xuống database. Mặc định {{AUTO}}: trước mỗi truy vấn JPQL/HQL có thể bị ảnh hưởng, Hibernate tự **flush** để truy vấn thấy dữ liệu mới nhất. {{COMMIT}} chỉ flush lúc commit, nên truy vấn trong cùng transaction có thể đọc **dữ liệu cũ**. {{MANUAL}} không tự flush, phải gọi {{flush()}} bằng tay. Chọn sai gây hai bẫy: truy vấn thấy dữ liệu cũ, hoặc flush một lô entity khổng lồ ngay giữa lúc xử lý.
+
+### Flush, commit và dirty checking: ôn lại nhanh
+Sửa entity managed chỉ đổi object trong RAM. Đến lúc **flush**, Hibernate so entity với snapshot (bản sao giá trị lúc load) và sinh UPDATE cho field đã đổi — đó là **dirty checking**. **Commit** kết thúc transaction và tự gây flush trước. FlushMode không đổi cách dirty checking so sánh, nó chỉ điều khiển **thời điểm** flush tự động xảy ra.
+
+### Ba chế độ và hệ quả
+| FlushMode | Tự flush khi nào | Hệ quả thực tế |
+|---|---|---|
+| {{AUTO}} (mặc định) | trước commit; trước truy vấn JPQL/HQL có thể bị ảnh hưởng | truy vấn luôn thấy thay đổi đang chờ; đổi lại có thể flush một lô lớn ngay trước truy vấn |
+| {{COMMIT}} | chỉ trước commit | truy vấn trong cùng transaction đọc **dữ liệu cũ**; phải tự flush khi cần |
+| {{MANUAL}} | không tự flush, kể cả commit | kiểm soát hoàn toàn; quên flush thì thay đổi mất âm thầm |
+
+### Cơ chế từng bước: truy vấn kích hoạt auto-flush
+1. Bạn load và sửa vài entity (dirty, chưa có SQL nào được gửi).
+2. Bạn chạy truy vấn, ví dụ {{SELECT r FROM Row r WHERE r.value > 50}}.
+3. Với {{AUTO}}, Hibernate thấy có thay đổi đang chờ trên bảng liên quan nên **flush trước**, rồi mới chạy SQL. Kết quả phản ánh cả thay đổi chưa commit.
+4. Với {{COMMIT}}, Hibernate **không** flush; truy vấn chạy trên state database hiện tại nên có thể không thấy thay đổi của chính bạn.
+5. Lần flush kế (lúc commit hoặc khi gọi {{flush()}}) mới thực sự gửi UPDATE.
+
+### Ví dụ minh hoạ
+~~~text
+AUTO:   setValue(1,100) -> query(value>50) [flush: UPDATE id=1] -> trả [1]
+COMMIT: setValue(1,100) -> query(value>50) [không flush]     -> trả []  (DB vẫn 10)
+        commit()          -> [flush: UPDATE id=1]
+~~~
+
+### Khi nào dùng chế độ nào
+Giữ {{AUTO}} cho hầu hết code nghiệp vụ vì an toàn. Dùng {{COMMIT}} hoặc {{MANUAL}} khi bạn chắc truy vấn không cần thấy thay đổi đang chờ và muốn tránh flush ẩn tốn kém (ví dụ đọc cấu hình trong một transaction dài đang tích nhiều entity dirty). Lưu ý native query và JDBC không được auto-flush đảm bảo như JPQL; cần chắc chắn thì gọi {{em.flush()}} trước.
+
+### Lỗi hay gặp
+- **Truy vấn thấy dữ liệu cũ**: dùng {{COMMIT}} rồi thắc mắc vì sao {{findAll}} không thấy entity vừa sửa. Chữa: gọi {{flush()}} trước truy vấn hoặc giữ {{AUTO}}.
+- **Flush ẩn làm chậm**: một truy vấn đơn giản bỗng mất vài giây vì trước đó tích luỹ 50.000 entity dirty; auto-flush phải so snapshot và gửi hết. Chia lô, flush rồi clear.
+- **Quên flush với {{MANUAL}}**: thay đổi nằm trong RAM, commit không gửi gì, mất dữ liệu âm thầm.
+
+### Trả lời mẫu khi phỏng vấn
+"FlushMode điều khiển thời điểm Hibernate gửi SQL đang chờ. AUTO (mặc định) flush trước commit và trước truy vấn JPQL/HQL bị ảnh hưởng, nên truy vấn thấy dữ liệu mới; COMMIT chỉ flush lúc commit nên truy vấn giữa chừng đọc dữ liệu cũ; MANUAL không tự flush. Tôi giữ AUTO cho code nghiệp vụ, chỉ chuyển COMMIT/MANUAL khi cần tránh flush ẩn tốn kém, và luôn nhớ native query không được auto-flush đảm bảo."
+
+### Liên hệ phỏng vấn
+Câu hay gặp: "Flush khác commit thế nào, và FlushMode ảnh hưởng gì?" Trả lời: flush gửi SQL nhưng transaction còn mở (rollback được), commit kết thúc transaction; AUTO flush trước truy vấn nên thấy dữ liệu mới, COMMIT thì không. Điểm cộng: nêu bẫy flush ẩn làm chậm truy vấn khi tích nhiều entity dirty, và cách chữa bằng chia lô flush rồi clear.`,
+ exercises:[{title:'Mini persistence context: AUTO flush trước query, COMMIT thì không',prompt:`Cài {{MiniPC}} mô phỏng persistence context với hai chế độ {{FlushMode}}:
+- {{MiniPC(mode)}}: mode là "AUTO" hoặc "COMMIT".
+- {{load(id, value)}}: nếu id đã được quản lý thì trả về **cùng object** cũ (bỏ qua value truyền vào); nếu chưa thì tạo {{Row}}, đưa vào identity map (giữ thứ tự load), lưu snapshot (bản sao value) và "database" nội bộ.
+- {{setValue(id, value)}}: nếu entity đang được quản lý thì đổi value trong RAM (chưa sinh SQL); nếu không thì bỏ qua.
+- {{query(predicate)}}: nếu mode là "AUTO" thì gọi {{flush()}} trước (Hibernate auto-flush trước truy vấn); nếu "COMMIT" thì **không** flush. Sau đó duyệt "database" theo thứ tự id tăng dần, trả về danh sách id có value thoả predicate.
+- {{flush()}}: với mỗi entity theo thứ tự load, nếu value khác snapshot thì ghi câu {{"UPDATE row SET value=<v> WHERE id=<id>"}} vào sqlLog, cập nhật database và snapshot.
+- {{commit()}}: gọi {{flush()}} rồi xoá identity map và snapshot.
+- {{sqlLog()}}: trả về danh sách câu SQL đã sinh.`,
+ starter:`class Row {long id;int value;Row(long i,int v){id=i;value=v;}}
+class MiniPC {
+    String mode;
+    Map<Long,Integer> db = new TreeMap<>();
+    Map<Long,Row> managed = new LinkedHashMap<>();
+    Map<Long,Integer> snapshot = new HashMap<>();
+    List<String> sqlLog = new ArrayList<>();
+    MiniPC(String m){mode=m;}
+    Row load(long id,int value){throw new UnsupportedOperationException("TODO");}
+    void setValue(long id,int value){throw new UnsupportedOperationException("TODO");}
+    List<Long> query(java.util.function.IntPredicate p){throw new UnsupportedOperationException("TODO");}
+    void flush(){throw new UnsupportedOperationException("TODO");}
+    void commit(){throw new UnsupportedOperationException("TODO");}
+    List<String> sqlLog(){return sqlLog;}
+}`,
+ tests:`public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        MiniPC auto = new MiniPC("AUTO");
+        auto.load(1, 10); auto.load(2, 20);
+        auto.setValue(1, 100);
+        List<Long> a = auto.query(v -> v > 50);
+        check("AUTO: query thay thay doi dang cho", a.equals(List.of(1L)), "a=" + a);
+        check("AUTO: flush sinh UPDATE truoc query", auto.sqlLog().equals(List.of("UPDATE row SET value=100 WHERE id=1")), "sql=" + auto.sqlLog());
+
+        MiniPC commit = new MiniPC("COMMIT");
+        commit.load(1, 10); commit.load(2, 20);
+        commit.setValue(1, 100);
+        List<Long> c = commit.query(v -> v > 50);
+        check("COMMIT: query khong thay thay doi", c.isEmpty(), "c=" + c);
+        check("COMMIT: chua co SQL", commit.sqlLog().isEmpty(), "sql=" + commit.sqlLog());
+        commit.commit();
+        check("COMMIT: flush luc commit", commit.sqlLog().equals(List.of("UPDATE row SET value=100 WHERE id=1")), "sql=" + commit.sqlLog());
+
+        MiniPC dirty = new MiniPC("AUTO");
+        dirty.load(1, 10); dirty.load(2, 20);
+        dirty.setValue(1, 11); dirty.setValue(1, 10);
+        dirty.flush();
+        check("doi lai gia tri cu khong dirty", dirty.sqlLog().isEmpty(), "sql=" + dirty.sqlLog());
+
+        MiniPC multi = new MiniPC("AUTO");
+        multi.load(1, 10); multi.load(2, 20);
+        multi.setValue(1, 11); multi.setValue(2, 22);
+        multi.flush();
+        check("chi entity doi moi sinh UPDATE", multi.sqlLog().equals(List.of("UPDATE row SET value=11 WHERE id=1", "UPDATE row SET value=22 WHERE id=2")), "sql=" + multi.sqlLog());
+        multi.flush();
+        check("flush lan 2 trong", multi.sqlLog().size() == 2, "sql=" + multi.sqlLog());
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+ reference:`class Row {long id;int value;Row(long i,int v){id=i;value=v;}}
+class MiniPC {
+    String mode;
+    Map<Long,Integer> db = new TreeMap<>();
+    Map<Long,Row> managed = new LinkedHashMap<>();
+    Map<Long,Integer> snapshot = new HashMap<>();
+    List<String> sqlLog = new ArrayList<>();
+    MiniPC(String m){mode=m;}
+    Row load(long id,int value){
+        Row r=managed.get(id);
+        if(r!=null)return r;
+        r=new Row(id,value);managed.put(id,r);snapshot.put(id,value);db.put(id,value);return r;
+    }
+    void setValue(long id,int value){Row r=managed.get(id);if(r!=null)r.value=value;}
+    List<Long> query(java.util.function.IntPredicate p){
+        if(mode.equals("AUTO"))flush();
+        List<Long> out=new ArrayList<>();
+        for(Map.Entry<Long,Integer> e:db.entrySet())if(p.test(e.getValue()))out.add(e.getKey());
+        return out;
+    }
+    void flush(){
+        for(Row r:managed.values()){
+            if(r.value!=snapshot.get(r.id)){
+                sqlLog.add("UPDATE row SET value="+r.value+" WHERE id="+r.id);
+                db.put(r.id,r.value);snapshot.put(r.id,r.value);
+            }
+        }
+    }
+    void commit(){flush();managed.clear();snapshot.clear();}
+    List<String> sqlLog(){return sqlLog;}
+}`,
+ hints:['load giữ identity map (LinkedHashMap) và snapshot là bản sao giá trị; setValue chỉ đổi RAM.','query: nếu mode AUTO thì gọi flush() trước, nếu COMMIT thì không; rồi duyệt database (TreeMap để id tăng dần) theo predicate.','flush so value với snapshot, sinh UPDATE chỉ entity đổi, rồi cập nhật database và snapshot; commit gọi flush rồi clear.'],
+ explain:`Điểm mấu chốt là query có gọi flush trước hay không. AUTO gọi flush nên truy vấn thấy thay đổi đang chờ và sqlLog có UPDATE; COMMIT không flush nên truy vấn đọc database cũ (dữ liệu 10 chưa thành 100) và sqlLog còn rỗng cho tới commit. Bài tập cũng ôn dirty checking: đổi rồi đổi lại giá trị cũ thì không sinh UPDATE, và flush chỉ sinh câu cho entity thật sự đổi. Lỗi hay gặp: quên cập nhật snapshot sau flush (flush lặp lại), hoặc query luôn flush bất kể mode.`,
+ }],
+ check:[{q:'FlushMode mặc định của Hibernate là gì?',options:['AUTO','COMMIT','MANUAL','NEVER'],answer:0,explain:'Mặc định là AUTO: flush trước commit và trước truy vấn JPQL/HQL có thể bị ảnh hưởng, để truy vấn thấy dữ liệu mới nhất. COMMIT và MANUAL phải khai báo tường minh.'},{q:'Dùng {{COMMIT}}, sửa entity rồi chạy truy vấn JPQL trong cùng transaction. Truy vấn thấy gì?',options:['Thấy ngay thay đổi chưa flush','Dữ liệu cũ vì chưa flush (thay đổi nằm trong RAM)','Ném exception','Tự động chuyển sang AUTO'],answer:1,explain:'COMMIT chỉ flush lúc commit, nên trước đó database vẫn giữ giá trị cũ; truy vấn đọc dữ liệu cũ. Muốn thấy thay đổi phải gọi flush() trước hoặc giữ AUTO.'},{q:'Auto-flush (FlushMode AUTO) xảy ra khi nào?',options:['Chỉ khi gọi em.flush()','Trước commit và trước truy vấn JPQL/HQL có thể bị ảnh hưởng','Mỗi lần gọi setter','Khi mở transaction'],answer:1,explain:'AUTO flush trước commit và trước truy vấn JPQL/HQL liên quan tới bảng đang có thay đổi, để truy vấn thấy dữ liệu mới. Setter không flush, mở transaction không flush, và flush() thủ công là trường hợp riêng.'}],
+ related:['jpa-002'],
+ tags:['FlushMode','AUTO','COMMIT','MANUAL','flush','dirty checking']
+},
+{
+ id:'lesson-jpa-026',track:'jpa',order:26,title:'Optimistic locking: merge entity detached, entity moi và 409 hay retry',level:'senior',minutes:30,
+ goals:['Giải thích @Version sinh UPDATE có điều kiện version và vì sao 0 hàng ném OptimisticLockException','Hiểu merge entity detached từ form mở lâu kiểm tra version và entity mới version 0/null được INSERT','Biết retry theo ý định trong transaction mới, và khi nào trả 409 thay vì retry','Mô phỏng hai request sửa cùng bản ghi: phát hiện xung đột, merge, retry có giới hạn'],
+ body:`**Tóm tắt:** {{Optimistic locking}} với {{@Version}} thêm cột version; mỗi UPDATE kèm {{WHERE version = ?}} và tăng version. Hai request cùng đọc version cũ rồi lưu: request sau ảnh hưởng 0 hàng → {{OptimisticLockException}} (Spring dịch thành {{ObjectOptimisticLockingFailureException}}). Với entity **detached** từ form web mở lâu, {{merge}} cũng kiểm tra version: object mang version cũ bị từ chối. Xử lý: ý định cộng/trừ an toàn thì retry bằng transaction mới, đọc version mới, áp dụng lại **ý định**; dữ liệu người dùng đã xem (sửa form) thì trả **409**.
+
+### Lost update và vì sao version chặn được
+Hai nhân viên cùng mở sản phẩm tồn kho 10, version 5. A lưu trước: {{UPDATE ... SET stock=7, version=6 WHERE id=? AND version=5}} khớp 1 hàng. B lưu sau với version 5: câu UPDATE ảnh hưởng 0 hàng vì database đã version 6 → Hibernate ném {{StaleObjectStateException}}, JPA bọc thành {{OptimisticLockException}}. Gọi là "optimistic" vì không giữ khoá trong lúc người dùng suy nghĩ; chỉ phát hiện xung đột lúc ghi. Câu UPDATE có điều kiện version là **compare-and-set nguyên tử** ở database, không có khe hở giữa kiểm tra và ghi.
+
+### Entity detached và merge: bẫy form mở lâu
+Mỗi request là một transaction riêng; sau commit, entity bạn giữ thành **detached**. Form web mở 10 phút: người dùng đọc version 5, người khác sửa thành version 6, rồi người dùng submit object mang version 5. {{merge}} (hoặc {{save}}) so version object với database, thấy lệch → từ chối bằng {{OptimisticLockException}}. Đây là bẫy phổ biến: nếu không bắt, API trả 500 thay vì 409.
+
+### Entity mới: version 0 hoặc null
+Với {{int}} nguyên thuỷ, entity mới có version 0; với {{Integer}} là null. Hibernate coi version 0/null là "chưa từng INSERT" nên {{merge}} sẽ INSERT và đặt version 1, không so sánh version. Khi mô phỏng, quy ước version 0 = entity mới.
+
+### Retry theo ý định hay trả 409
+| Tình huống | Xử lý |
+|---|---|
+| Hệ thống tự tính (cộng delta, trừ tồn kho) | retry: transaction mới, đọc version mới, áp dụng lại **ý định** (cộng delta), giới hạn 3 lần, backoff + jitter |
+| Người dùng đã xem dữ liệu và ra quyết định (sửa form, duyệt giá) | trả **409** kèm version mới để giao diện tải lại, không retry mù |
+
+Retry phải nằm **ngoài** method {{@Transactional}}: transaction cũ đã rollback-only. Bắt exception trong cùng transaction rồi thử lại là sai.
+
+### Cơ chế từng bước
+1. {{SELECT}} nạp entity kèm version, lưu snapshot.
+2. Người dùng sửa form (không có khoá nào bị giữ).
+3. Request A flush: UPDATE ... WHERE version=5 → 1 hàng → version 6.
+4. Request B merge với version 5 → 0 hàng → exception.
+5. B: nếu cộng delta → transaction mới, đọc v6, cộng, lưu; nếu sửa form → 409.
+
+### Lỗi hay gặp
+- **Retry trong cùng transaction**: đã rollback-only, vô ích.
+- **Ghi lại kết quả cũ thay vì ý định**: {{setPrice(200)}} ghi đè thay đổi của A; phải cộng delta.
+- **Không bắt exception khi merge detached**: trả 500 thay vì 409.
+- **Hàng nóng** (bộ đếm mọi request): optimistic conflict liên tục; dùng UPDATE nguyên tử {{SET stock = stock - 1 WHERE stock > 0}} hoặc pessimistic lock.
+
+### Trả lời mẫu khi phỏng vấn
+"@Version thêm điều kiện version vào UPDATE; hai request cùng version, request sau 0 hàng → OptimisticLockException. Với form mở lâu, merge cũng kiểm tra version. Xử lý: hệ thống tự tính thì retry bằng transaction mới, đọc version mới, áp dụng lại ý định, giới hạn 3 lần; dữ liệu người dùng đã xem thì trả 409. Không retry trong cùng transaction, không ghi lại giá trị cũ."
+
+### Liên hệ phỏng vấn
+Câu hay gặp: "Retry sau OptimisticLockException thế nào, và khi nào trả 409?" Trả lời: transaction mới, đọc version mới, áp dụng lại ý định, có giới hạn; dữ liệu người dùng đã xem thì 409. Điểm cộng: nêu bẫy merge detached từ form mở lâu và entity mới version 0/null.`,
+ exercises:[{title:'Hai request sua cung ban ghi: merge detached, phat hien xung dot va retry',prompt:`Mô phỏng optimistic locking cho entity {{Product}} (id, price, version) với {{EmSim}}:
+- {{seed(id, price, version)}}: tạo hàng trong "database" nội bộ.
+- {{find(id)}}: trả về **một object mới** (detached) mang giá trị hiện tại.
+- {{merge(detached)}}: nếu {{detached.version == 0}} (entity mới, chưa INSERT) thì INSERT với version 1 và trả {{true}}; nếu version khác version trong database thì trả {{false}} và **không** đổi gì (giống UPDATE ... WHERE version = ? ảnh hưởng 0 hàng); nếu khớp thì áp dụng price, tăng version thêm 1 và trả {{true}}.
+- {{Svc.formSubmit(em, detached)}}: gọi {{merge}} **một lần**, không retry (dữ liệu người dùng đã xem trên form).
+- {{Svc.addWithRetry(em, id, delta, max)}}: thử tối đa {{max}} lần; mỗi lần {{find(id)}} (đọc version mới), cộng {{delta}} vào price, gọi {{merge}}; thành công thì dừng; hết {{max}} lần ném {{IllegalStateException}}.`,
+ starter:`class Product {long id;int price;int version;Product(long i,int p,int v){id=i;price=p;version=v;}}
+class EmSim {
+    Map<Long,int[]> db=new HashMap<>();
+    void seed(long id,int price,int version){db.put(id,new int[]{price,version});}
+    Product find(long id){throw new UnsupportedOperationException("TODO");}
+    boolean merge(Product d){throw new UnsupportedOperationException("TODO");}}
+class Svc {
+    boolean formSubmit(EmSim em,Product d){throw new UnsupportedOperationException("TODO");}
+    boolean addWithRetry(EmSim em,long id,int delta,int max){throw new UnsupportedOperationException("TODO");}}`,
+ tests:`public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        EmSim em = new EmSim();
+        Product fresh = new Product(1, 100, 0);
+        check("entity moi version 0 merge thanh INSERT", em.merge(fresh) && fresh.version == 1 && em.find(1).price == 100 && em.find(1).version == 1, "v=" + fresh.version);
+
+        EmSim em2 = new EmSim(); em2.seed(1, 100, 1);
+        Product a = em2.find(1); Product b = em2.find(1);
+        a.price = 150;
+        check("merge dau tien thanh cong version tang", em2.merge(a) && em2.find(1).version == 2 && em2.find(1).price == 150, "v=" + em2.find(1).version);
+        b.price = 200;
+        check("merge stale that bai khong ghi de", !em2.merge(b) && em2.find(1).price == 150 && em2.find(1).version == 2, "price=" + em2.find(1).price);
+
+        EmSim em3 = new EmSim(); em3.seed(2, 100, 1);
+        Svc svc = new Svc();
+        check("addWithRetry cong delta doc version moi", svc.addWithRetry(em3, 2, 50, 3) && em3.find(2).price == 150 && em3.find(2).version == 2, "price=" + em3.find(2).price);
+
+        EmSim em4 = new EmSim(); em4.seed(3, 100, 1);
+        Product form = em4.find(3);
+        Product other = em4.find(3); other.price = 180; em4.merge(other);
+        form.price = 200;
+        check("formSubmit stale that bai khong retry", !svc.formSubmit(em4, form) && em4.find(3).price == 180 && em4.find(3).version == 2, "price=" + em4.find(3).price);
+
+        class FlakyEm extends EmSim { int calls; boolean merge(Product p){ if(calls++==0){int[]r=db.get(p.id);r[1]++;} return super.merge(p); } }
+        FlakyEm flaky = new FlakyEm(); flaky.seed(4, 10, 1);
+        boolean okF = svc.addWithRetry(flaky, 4, 25, 3);
+        check("retry doc lai version sau xung dot", okF && flaky.find(4).price == 35 && flaky.calls == 2, "ok=" + okF + " price=" + flaky.find(4).price + " calls=" + flaky.calls);
+
+        class BusyEm extends EmSim { int attempts; boolean merge(Product p){ attempts++; return false; } }
+        BusyEm busy = new BusyEm(); busy.seed(5, 100, 1);
+        boolean thrown = false;
+        try { svc.addWithRetry(busy, 5, 5, 3); } catch (IllegalStateException e) { thrown = true; }
+        check("give up after 3 attempts", thrown && busy.attempts == 3, "thrown=" + thrown + " attempts=" + busy.attempts);
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+ reference:`class Product {long id;int price;int version;Product(long i,int p,int v){id=i;price=p;version=v;}}
+class EmSim {
+    Map<Long,int[]> db=new HashMap<>();
+    void seed(long id,int price,int version){db.put(id,new int[]{price,version});}
+    Product find(long id){int[]r=db.get(id);return new Product(id,r[0],r[1]);}
+    boolean merge(Product d){
+        int[]r=db.get(d.id);
+        if(d.version==0){db.put(d.id,new int[]{d.price,1});d.version=1;return true;}
+        if(r==null||r[1]!=d.version)return false;
+        r[0]=d.price;r[1]=d.version+1;d.version=r[1];return true;
+    }
+}
+class Svc {
+    boolean formSubmit(EmSim em,Product d){return em.merge(d);}
+    boolean addWithRetry(EmSim em,long id,int delta,int max){
+        for(int i=0;i<max;i++){
+            Product p=em.find(id);      // doc version moi moi lan thu
+            p.price=p.price+delta;      // ap dung lai y dinh (cong delta)
+            if(em.merge(p))return true;
+        }
+        throw new IllegalStateException("conflict after "+max+" attempts");
+    }
+}`,
+ hints:['merge: neu version 0 thi INSERT (entity moi); neu version khac db thi return false ngay, khong doi gi; khop thi ap dung va tang version.','addWithRetry moi lan thu find(id) doc version moi, cong delta roi merge; het max lan thi throw new IllegalStateException.','FlakyEm: lan merge dau tien tang version trong db (writer khac chen vao), lan thu hai doc version moi qua find thi thanh cong; BusyEm luu tra false nen sau max lan throw.'],
+ explain:`merge mô phỏng compare-and-set version ở database: version 0 là entity mới nên INSERT; version lệch thì 0 hàng và trả false. Lỗi hay gặp: đọc version một lần trước vòng lặp (sau xung đột lần sau vẫn dùng version cũ, fail mãi); ghi lại giá trị cũ thay vì cộng delta (ghi đè thay đổi của người khác); retry trong cùng transaction (đã rollback-only). Ở ứng dụng thật, formSubmit trả false tương ứng HTTP 409 cho người dùng tải lại, còn addWithRetry là hệ thống tự tính nên retry an toàn.`,
+ }],
+ check:[{q:'Hai request cùng đọc version=5, A lưu thành công (version=6), B lưu với version=5. Điều gì xảy ra?',options:['B thành công vì sửa field khác','B bị OptimisticLockException vì UPDATE WHERE version=5 ảnh hưởng 0 hàng','B tự động retry','B ghi đè A'],answer:1,explain:'@Version thêm điều kiện WHERE version=? vào UPDATE. Khi A đã tăng version lên 6, câu UPDATE của B với version=5 không khớp hàng nào, 0 row affected, Hibernate ném OptimisticLockException.'},{q:'Retry sau OptimisticLockException phải làm gì?',options:['Gửi lại UPDATE với version cũ','Mở transaction mới, đọc version mới, áp dụng lại ý định, giới hạn số lần','Xoá cột version','Bắt exception rồi thử lại trong cùng transaction'],answer:1,explain:'Version cũ chắc chắn fail. Transaction hiện đã rollback-only nên không retry trong nó được. Phải mở transaction mới, đọc state mới, áp dụng lại ý định (cộng delta), có giới hạn. Xoá version quay lại lost update.'},{q:'Khi nào nên trả 409 thay vì retry?',options:['Xung đột tạm thời do tải cao','Dữ liệu người dùng đã xem và ra quyết định (sửa form)','Lần thử đầu fail','Khi dùng pessimistic lock'],answer:1,explain:'Retry chỉ hợp xung đột tạm thời. Nếu người dùng đã xem dữ liệu và quyết định dựa trên nó (sửa form, duyệt giá), retry mù sẽ ghi đè ý định của họ; trả 409 kèm version mới để họ tải lại.'}],
+ related:['jpa-004'],
+  tags:['optimistic locking','@Version','merge','detached','OptimisticLockException','409','retry']
+},
+{
+  id:'lesson-jpa-027',track:'jpa',order:27,title:'Persistence context theo propagation: REQUIRED dùng chung, REQUIRES_NEW tách riêng',level:'senior',minutes:30,
+  goals:['Giải thích persistence context gắn với transaction và vì sao mỗi transaction có context riêng','Phân biệt REQUIRED (join context đang mở) và REQUIRES_NEW (treo context ngoài, mở context mới)','Hiểu vì sao entity nạp ở transaction ngoài trở nên "cũ" trong context của REQUIRES_NEW và gây lost update','Biết truyền entity qua ranh giới propagation dễ gặp LazyInitializationException và cách tránh'],
+  body:`### Tóm tắt
+Mỗi transaction (mỗi {{@Transactional}}) có một **persistence context** riêng — vùng nhớ chứa các entity nó đang quản lý, kèm identity map và snapshot. Khi một method {{@Transactional}} gọi method {{@Transactional}} khác, **propagation** quyết định chúng dùng chung hay tách context: {{REQUIRED}} (mặc định) join context đang mở nên cả hai thấy cùng object; {{REQUIRES_NEW}} treo context ngoài rồi mở một context **mới**, nạp lại dữ liệu từ database. Vì thế entity nạp ở transaction ngoài, khi đưa vào inner REQUIRES_NEW, là một object khác, mang giá trị **cũ** (nạp trước khi outer kịp flush), và nếu inner commit trước rồi outer flush sau, thay đổi của inner dễ bị **ghi đè âm thầm** (lost update).
+
+### Persistence context gắn với transaction
+Persistence context (EntityManager của JPA, Session của Hibernate) là "bàn làm việc" của một transaction: entity nào đã load vào đây thì được theo dõi (managed), có snapshot, và flush sẽ so sánh để sinh SQL. Context này **không tự động chuyển sang transaction khác**: mỗi transaction mới (kể cả khi gọi lồng nhau) theo mặc định có bàn làm việc riêng. Hệ quả quan trọng: cùng một hàng database, đọc ở hai transaction khác nhau, cho **hai object Java khác nhau** ({{a1 != a2}}), vì identity map chỉ có phạm vi một context.
+
+### REQUIRED và REQUIRES_NEW
+- {{REQUIRED}} (mặc định): nếu đã có transaction đang mở thì **tham gia** vào nó, dùng chung persistence context. Entity nạp ở outer và inner là **cùng một instance**; mọi thay đổi dồn vào một flush duy nhất lúc commit ngoài cùng.
+- {{REQUIRES_NEW}} (hoặc {{REQUIRES_NEW}} của Spring): **treo** (suspend) transaction/context đang mở, mở một transaction mới với persistence context mới, chạy xong commit (hoặc rollback) rồi khôi phục context cũ. Inner **không thấy** thay đổi chưa flush của outer, và outer **không thấy** thay đổi inner đã commit cho tới khi nạp lại.
+
+| Propagation | Context | Entity outer trong inner | Thời điểm SQL |
+|---|---|---|---|
+| REQUIRED | dùng chung | cùng instance | một flush lúc commit ngoài |
+| REQUIRES_NEW | context mới | instance khác, giá trị cũ | inner flush+commit riêng, outer flush sau |
+
+### Vì sao entity outer thành "cũ" trong REQUIRES_NEW
+~~~text
+outer: find(2) -> doc DB "A", snapshot "A" (chua flush)
+inner (REQUIRES_NEW): context moi -> find(2) doc DB "A" -> setName "B" -> flush ghi DB "B" -> commit
+outer: setName "C" -> flush: snapshot "A" khac "C" -> UPDATE name='C' -> ghi de "B"
+=> thay doi "B" cua inner bi mat (lost update)
+~~~
+Inner đọc từ database chứ không từ context outer, nên nó không thấy "B" hay bất kỳ giá trị tạm nào của outer. Khi outer flush sau, nó ghi đè bằng giá trị trong RAM của outer. Đây là bẫy kinh điển khi tách một đoạn xử lý thành REQUIRES_NEW (ví dụ ghi audit, ghi log giao dịch) rồi lại sửa tiếp entity cha ở outer.
+
+### Truyền entity qua ranh giới propagation
+Nếu inner REQUIRES_NEW trả về một entity cho outer, entity đó thuộc context inner đã đóng → **detached**. Outer không được theo dõi nó, và nếu association của nó là LAZY, truy cập sau khi inner commit sẽ ném {{LazyInitializationException}}. Cách đúng: inner trả về **DTO** (object dữ liệu thuần) hoặc id, outer tự nạp lại trong context của mình.
+
+### Lỗi production hay gặp
+- **Lost update qua REQUIRES_NEW**: inner ghi log/audit rồi outer ghi đè cùng hàng. Cần gộp vào một transaction, hoặc dùng khóa/điều kiện, hoặc để inner chỉ đọc.
+- **Đọc thấy dữ liệu cũ trong inner**: inner REQUIRES_NEW không thấy thay đổi chưa commit của outer; nếu logic inner phụ thuộc dữ liệu outer vừa sửa sẽ sai.
+- **LazyInitializationException khi trả entity từ inner**: entity detached, association lazy không tải được. Trả DTO.
+- **Inner rollback không ảnh hưởng outer**: nếu inner REQUIRES_NEW rollback, outer vẫn commit — dễ nhầm là "đã rollback hết".
+
+### Liên hệ phỏng vấn
+Câu hay gặp: "REQUIRED và REQUIRES_NEW khác nhau thế nào về persistence context?" Trả lời: REQUIRED join transaction/context đang mở nên dùng chung identity map, một flush; REQUIRES_NEW treo context ngoài, mở context mới nạp lại từ DB, commit riêng. Hệ quả: entity outer thành detached/cũ trong inner, dễ lost update khi outer flush sau, và dễ LazyInitializationException khi truyền entity qua ranh giới — nên trả DTO. Thêm: inner rollback không rollback outer.`,
+  exercises:[{title:'Propagation: REQUIRED dùng chung context, REQUIRES_NEW tách context',prompt:`Mô phỏng hai persistence context. Cho sẵn {{Db}} ({{read/write}} theo id), {{Acc}} (id, name) và {{Ctx}} (một context: {{find}} nạp vào identity map + snapshot, {{setName}}, {{flush}} sinh UPDATE cho field đổi và ghi xuống db, {{commit}} xoá context). Cài {{Sim}}:
+- {{required(id, name)}}: mô phỏng {{REQUIRED}} — dùng **context ngoài** ({{outer}}): {{outer.find(id)}} rồi {{outer.setName(id, name)}}, trả về instance đó. Gọi nhiều lần cùng id phải trả **cùng instance**.
+- {{requiresNew(id, name)}}: mô phỏng {{REQUIRES_NEW}} — tạo **context mới** từ {{db}}, {{find}} (nạp lại từ db), {{setName}}, {{flush}} (ghi xuống db), {{commit}}; trả về danh sách SQL inner đã sinh.
+- {{flushOuter()}}: flush context ngoài, trả danh sách SQL.
+- {{outerName(id)}}: tên hiện tại của entity trong context ngoài (null nếu chưa nạp).
+- {{dbValue(id)}}: giá trị đang có trong db.`,
+  starter:`class Db { java.util.Map<Long,String> rows=new java.util.HashMap<>(); String read(long id){return rows.get(id);} void write(long id,String v){rows.put(id,v);} }
+class Acc { long id; String name; Acc(long i,String n){id=i;name=n;} }
+class Ctx {
+  Db db; java.util.Map<Long,Acc> managed=new java.util.LinkedHashMap<>(); java.util.Map<Long,String> snap=new java.util.HashMap<>();
+  Ctx(Db d){db=d;}
+  Acc find(long id){ Acc a=managed.get(id); if(a!=null)return a; a=new Acc(id,db.read(id)); managed.put(id,a); snap.put(id,a.name); return a; }
+  void setName(long id,String n){ Acc a=managed.get(id); if(a!=null)a.name=n; }
+  java.util.List<String> flush(){ java.util.List<String> out=new java.util.ArrayList<>(); for(Acc a:managed.values()){ String old=snap.get(a.id); if(!java.util.Objects.equals(old,a.name)){ out.add("UPDATE acc SET name='"+a.name+"' WHERE id="+a.id); db.write(a.id,a.name); snap.put(a.id,a.name);} } return out; }
+  void commit(){ managed.clear(); snap.clear(); }
+}
+class Sim {
+  Db db; Ctx outer;
+  Sim(Db d){ db=d; outer=new Ctx(d); }
+  Acc required(long id,String name){ throw new UnsupportedOperationException("TODO"); }
+  java.util.List<String> requiresNew(long id,String name){ throw new UnsupportedOperationException("TODO"); }
+  java.util.List<String> flushOuter(){ throw new UnsupportedOperationException("TODO"); }
+  String outerName(long id){ throw new UnsupportedOperationException("TODO"); }
+  String dbValue(long id){ throw new UnsupportedOperationException("TODO"); }
+}`,
+  tests:`public class Main {
+    static int passed=0,total=0;
+    static void check(String name,boolean ok,String detail){total++;if(ok){passed++;System.out.println("PASS "+name);}else System.out.println("FAIL "+name+": "+detail);}
+    public static void main(String[] args){
+        Db db=new Db(); db.write(1,"A");
+        Sim s=new Sim(db);
+        Acc a1=s.required(1,"B");
+        Acc a2=s.required(1,"C");
+        check("REQUIRED dung chung context (cung instance)", a1==a2, "a1==a2 la "+(a1==a2));
+        java.util.List<String> sql=s.flushOuter();
+        check("REQUIRED chi mot flush ghi gia tri cuoi", sql.equals(java.util.List.of("UPDATE acc SET name='C' WHERE id=1")) && "C".equals(s.dbValue(1)), "sql="+sql+", db="+s.dbValue(1));
+
+        Db db2=new Db(); db2.write(2,"A");
+        Sim s2=new Sim(db2);
+        s2.required(2,"A");
+        java.util.List<String> inner=s2.requiresNew(2,"B");
+        check("REQUIRES_NEW commit doc lap xuong db", "B".equals(s2.dbValue(2)) && inner.size()==1, "db="+s2.dbValue(2)+", inner="+inner);
+        check("context ngoai van giu gia tri cu (stale)", "A".equals(s2.outerName(2)), "outer="+s2.outerName(2));
+        s2.required(2,"C");
+        s2.flushOuter();
+        check("flush ngoai ghi de, mat cap nhat cua inner", "C".equals(s2.dbValue(2)), "db="+s2.dbValue(2));
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+  reference:`class Db { java.util.Map<Long,String> rows=new java.util.HashMap<>(); String read(long id){return rows.get(id);} void write(long id,String v){rows.put(id,v);} }
+class Acc { long id; String name; Acc(long i,String n){id=i;name=n;} }
+class Ctx {
+  Db db; java.util.Map<Long,Acc> managed=new java.util.LinkedHashMap<>(); java.util.Map<Long,String> snap=new java.util.HashMap<>();
+  Ctx(Db d){db=d;}
+  Acc find(long id){ Acc a=managed.get(id); if(a!=null)return a; a=new Acc(id,db.read(id)); managed.put(id,a); snap.put(id,a.name); return a; }
+  void setName(long id,String n){ Acc a=managed.get(id); if(a!=null)a.name=n; }
+  java.util.List<String> flush(){ java.util.List<String> out=new java.util.ArrayList<>(); for(Acc a:managed.values()){ String old=snap.get(a.id); if(!java.util.Objects.equals(old,a.name)){ out.add("UPDATE acc SET name='"+a.name+"' WHERE id="+a.id); db.write(a.id,a.name); snap.put(a.id,a.name);} } return out; }
+  void commit(){ managed.clear(); snap.clear(); }
+}
+class Sim {
+  Db db; Ctx outer;
+  Sim(Db d){ db=d; outer=new Ctx(d); }
+  Acc required(long id,String name){ Acc a=outer.find(id); outer.setName(id,name); return a; }
+  java.util.List<String> requiresNew(long id,String name){ Ctx inner=new Ctx(db); inner.find(id); inner.setName(id,name); java.util.List<String> s=inner.flush(); inner.commit(); return s; }
+  java.util.List<String> flushOuter(){ return outer.flush(); }
+  String outerName(long id){ Acc a=outer.managed.get(id); return a==null?null:a.name; }
+  String dbValue(long id){ return db.read(id); }
+}`,
+  hints:['required dùng chính context outer (không tạo context mới) — gọi nhiều lần cùng id trả cùng instance.','requiresNew phải tạo Ctx MỚI từ db, làm find/setName/flush/commit rồi trả SQL của inner.','outerName đọc từ outer.managed; dbValue đọc thẳng từ db (không qua context).'],
+  explain:`REQUIRED dùng chung context nên hai lần required cùng id là cùng object và chỉ một flush ghi giá trị cuối. REQUIRES_NEW tạo context mới nạp lại từ db: inner commit "B" xuống db, nhưng context ngoài vẫn giữ "A" (stale); khi outer flush "C" nó ghi đè, làm mất "B" — đúng lost update khi tách transaction. Lỗi hay gặp: dùng outer cho required (không tách), hoặc requiresNew quên commit, hoặc outerName đọc từ db thay vì context ngoài.`,
+  }],
+  check:[{q:'Hai method {{@Transactional}} lồng nhau, method trong khai báo {{Propagation.REQUIRES_NEW}}. Persistence context của method trong thế nào?',options:['Dùng chung context với method ngoài','Treo context ngoài, mở context mới nạp lại từ database, commit riêng','Không có context, chạy không transaction','Dùng context của outermost'],answer:1,explain:'REQUIRES_NEW suspend context/transaction đang mở, tạo context mới, nạp lại dữ liệu từ DB, commit hoặc rollback độc lập rồi khôi phục context cũ. REQUIRED mới join context đang mở. Không có kiểu "không context", và REQUIRES_NEW không dùng context ngoài.'},{q:'Outer nạp entity name="A" (chưa flush). Inner REQUIRES_NEW sửa name="B" rồi commit. Outer sửa name="C" rồi commit. Kết quả cuối trong database?',options:['"B" vì inner commit sau',' "C" vì outer flush sau ghi đè, mất cập nhật "B" của inner','"A" vì không thay đổi','Lỗi OptimisticLockException'],answer:1,explain:'Inner đọc từ DB (thấy "A"), ghi "B" và commit. Outer vẫn giữ object "A" trong context của nó, sửa "C" rồi flush ghi đè "B" — lost update. Đây là lý do không nên tách một phần ghi rồi lại ghi tiếp cùng hàng ở outer.'},{q:'Inner REQUIRES_NEW trả về một entity cho outer. Rủi ro lớn nhất?',options:['Entity thành managed ở outer','Entity detached, association LAZY có thể ném LazyInitializationException khi truy cập','Tự động flush outer','Mất version'],answer:1,explain:'Entity thuộc context inner đã đóng nên detached; outer không theo dõi, và association lazy chưa tải sẽ lỗi khi truy cập. Cách đúng: inner trả DTO hoặc id, outer nạp lại trong context của mình.'}],
+  related:['jpa-010','jpa-013'],
+  tags:['propagation','REQUIRES_NEW','REQUIRED','persistence context','lost update','LazyInitializationException']
+},
+{
+  id:'lesson-jpa-028',track:'jpa',order:28,title:'@Version và aggregate: version của cha không bảo vệ collection con',level:'senior',minutes:30,
+  goals:['Hiểu @Version chỉ bảo vệ đúng một hàng (một row) chứ không bảo vệ cả aggregate cha-con','Biết sửa entity con KHÔNG tự tăng version của entity cha, nên version cha không phát hiện xung đột ở con','Phân biệt xung đột cùng một dòng con (per-child @Version bắt được) và bất biến trên nhiều dòng (cần lock cha hoặc constraint)','Chọn cách đúng: @Version cho từng dòng con, pessimistic lock cha khi sửa collection, hoặc ràng buộc DB cho invariant nhiều hàng'],
+  body:`### Tóm tắt
+{{@Version}} thêm điều kiện {{WHERE version = ?}} vào câu UPDATE của **một hàng**. Nó chỉ bảo vệ hàng đó, không bảo vệ cả cụm cha-con (aggregate). Khi bạn sửa một **entity con** (ví dụ một dòng của đơn hàng), version của **entity cha** không tự tăng, nên hai transaction cùng sửa **hai dòng con khác nhau** của cùng đơn đều thành công — không có xung đột, điều này đúng. Nhưng nếu có **bất biến trên nhiều dòng** (ví dụ "tổng số lượng phải bằng X", "mỗi đơn tối đa N dòng"), hai transaction đọc cùng trạng thái cũ, cùng kiểm tra rồi cùng ghi sẽ **cùng vượt qua kiểm tra** và làm vỡ bất biến — @Version của cha không cứu được vì cha không bị ghi. Cách đúng: @Version trên từng dòng con để bắt xung đột cùng dòng, và lock cha (pessimistic) hoặc ràng buộc DB (unique/check/trigger) cho bất biến nhiều dòng.
+
+### @Version bảo vệ một hàng, không phải cả aggregate
+Một đơn hàng {{Order}} có nhiều {{OrderLine}}. Nếu chỉ {{Order}} có {{@Version}}, thì:
+- Hai transaction sửa **hai dòng khác nhau**: mỗi câu UPDATE chỉ đụng dòng con tương ứng, không đụng hàng {{orders}}, nên version cha giữ nguyên → cả hai thành công. Đây là hành vi **đúng**, vì hai dòng độc lập.
+- Hai transaction sửa **cùng một dòng**: nếu dòng con không có {{@Version}}, câu UPDATE không có điều kiện version → transaction sau ghi đè transaction trước (lost update ở dòng con).
+
+Vì vậy {{@Version}} phải đặt trên **từng dòng con** nếu muốn bảo vệ từng dòng. Version của cha chỉ bảo vệ chính hàng cha.
+
+### Vì sao sửa con không tăng version cha
+Khi bạn load {{Order}} rồi {{order.getLines().get(0).setQty(...)}} và flush, Hibernate chỉ sinh UPDATE cho bảng {{order_line}}. Hàng {{orders}} không đổi field nào nên không có UPDATE, version cha không tăng. Đây là điểm mấu chốt: **version cha không phản ánh thay đổi ở con**.
+
+~~~text
+T1 doc order v0, line10 v0
+T2 doc order v0, line20 v0
+T1: UPDATE order_line 10 (line10 v1)   -- order van v0
+T2: UPDATE order_line 20 (line20 v1)   -- order van v0, khong xung dot
+=> ca hai thanh cong (dung, hai dong doc lap)
+~~~
+
+### Bất biến trên nhiều dòng: @Version cha không cứu
+Giả sử luật "mỗi đơn tối đa 2 dòng". Hai transaction cùng đọc đơn đang có 1 dòng, cùng thấy "1 < 2" nên cùng thêm một dòng → đơn có 3 dòng, vỡ luật. @Version của {{Order}} không giúp gì vì không transaction nào UPDATE hàng {{orders}}. Đây là **bất biến liên dòng**, cần:
+- **Pessimistic lock cha** ({{SELECT ... FOR UPDATE}} trên {{orders}}) khi sửa collection, để hai transaction nối tiếp; hoặc
+- **Ràng buộc DB**: unique/check constraint, hoặc trigger; hoặc
+- **UPDATE nguyên tử có điều kiện** cho các invariant dạng số (ví dụ {{SET remaining = remaining - 1 WHERE remaining > 0}}).
+
+### Khi nào version cha vẫn có ích
+Nếu bạn **cố ý tăng version cha mỗi khi sửa con** (ví dụ {{UPDATE Order o SET o.version = o.version + 1}} hoặc HQL {{UPDATE VERSIONED}}), thì version cha phát hiện được "đơn đã đổi từ lúc tôi đọc", hữu ích cho form web mở lâu: người dùng sửa đơn, nếu đơn đã bị người khác chạm (kể cả sửa con), merge sẽ bị từ chối → trả 409. Nhưng cách này làm tăng xung đột giả (hai người sửa hai dòng khác nhau vẫn đụng nhau), nên chỉ dùng khi nghiệp vụ cần "bất kỳ thay đổi nào của đơn cũng phải xem lại".
+
+### Bẫy production
+- **Merge cha detached kèm collection**: form web gửi về {{Order}} đã có collection; {{merge}} có thể ghi đè các dòng con mà người khác vừa sửa, vì merge chép state của collection. Dùng @Version trên con hoặc tải lại.
+- **Bỏ @Version trên entity con**: sửa cùng dòng mất cập nhật âm thầm.
+- **Invariant nhiều dòng không có constraint**: chỉ kiểm tra ở tầng ứng dụng thì race vẫn lọt.
+- **Tăng version cha bằng bulk JPQL quên {{UPDATE VERSIONED}}**: các transaction khác không phát hiện.
+
+### Liên hệ phỏng vấn
+Câu hay gặp: "@Version có bảo vệ được tính nhất quán của cả đơn hàng không?" Trả lời: không, @Version chỉ bảo vệ một hàng. Sửa con không tăng version cha, nên hai transaction sửa hai dòng khác nhau không xung đột (đúng), nhưng bất biến trên nhiều dòng (tổng, số lượng tối đa) thì @Version cha không cứu — cần pessimistic lock cha hoặc ràng buộc DB. Muốn bảo vệ từng dòng thì đặt @Version trên entity con. Thêm: merge cha detached kèm collection dễ ghi đè con; tăng version cha khi sửa con chỉ nên dùng khi nghiệp vụ yêu cầu.`,
+  exercises:[{title:'@Version theo từng dòng: cùng dòng xung đột, khác dòng độc lập, invariant cha cần lock',prompt:'Mô phỏng aggregate {{Order}} (có {{version}} cha, {{status}}, danh sách {{Line}}) và {{Line}} (có {{version}} riêng). Cài {{Store}}:\n- {{setLineSku(lineId, sku, expLineVer, expOrderVer)}}: nếu {{order.version != expOrderVer}} trả {{"CONFLICT_PARENT"}}; nếu không tìm thấy line trả {{"NOT_FOUND"}}; nếu {{line.version != expLineVer}} trả {{"CONFLICT_LINE"}}; ngược lại đặt sku, tăng {{line.version}} thêm 1 và trả {{"OK"}}. **Sửa con KHÔNG tăng version cha.**\n- {{setStatus(newStatus, expOrderVer)}}: nếu {{order.version != expOrderVer}} trả {{"CONFLICT_PARENT"}}; ngược lại đặt status, tăng {{order.version}} thêm 1, trả {{"OK"}}.\n- {{orderVersion()}} và {{lineVersion(lineId)}} trả version hiện tại (lineVersion trả -1 nếu không có).',
+  starter:`class Line { long id; String sku; int version; Line(long i,String s,int v){id=i;sku=s;version=v;} }
+class Order { long id; int version; String status; java.util.List<Line> lines=new java.util.ArrayList<>(); Order(long i,int v,String st){id=i;version=v;status=st;} }
+class Store {
+  Order order;
+  Store(Order o){order=o;}
+  String setLineSku(long lineId,String sku,int expLineVer,int expOrderVer){ throw new UnsupportedOperationException("TODO"); }
+  String setStatus(String newStatus,int expOrderVer){ throw new UnsupportedOperationException("TODO"); }
+  int orderVersion(){ throw new UnsupportedOperationException("TODO"); }
+  int lineVersion(long lineId){ throw new UnsupportedOperationException("TODO"); }
+}`,
+  tests:`public class Main {
+    static int passed=0,total=0;
+    static void check(String name,boolean ok,String detail){total++;if(ok){passed++;System.out.println("PASS "+name);}else System.out.println("FAIL "+name+": "+detail);}
+    public static void main(String[] args){
+        Order o=new Order(1,0,"NEW");
+        o.lines.add(new Line(10,"A",0));
+        o.lines.add(new Line(20,"B",0));
+        Store s=new Store(o);
+        check("sua dong 10 lan dau OK", "OK".equals(s.setLineSku(10,"A2",0,0)), "line10 v="+s.lineVersion(10));
+        check("sua dong KHAC van OK vi version cha chua doi", "OK".equals(s.setLineSku(20,"B2",0,0)) && s.orderVersion()==0, "order v="+s.orderVersion());
+        check("sua LAI dong 10 voi version cu -> CONFLICT_LINE", "CONFLICT_LINE".equals(s.setLineSku(10,"A3",0,0)), "phai CONFLICT_LINE");
+        check("sua dong 10 voi version dung -> OK", "OK".equals(s.setLineSku(10,"A3",1,0)) && s.lineVersion(10)==2, "line10 v="+s.lineVersion(10));
+        check("doi trang thai cha voi version 0 -> OK (khong thay con vua doi)", "OK".equals(s.setStatus("SHIPPED",0)) && s.orderVersion()==1, "order v="+s.orderVersion());
+        check("doi trang thai lan 2 voi version 0 -> CONFLICT_PARENT", "CONFLICT_PARENT".equals(s.setStatus("CANCELLED",0)), "phai CONFLICT_PARENT");
+        check("version cuoi: cha=1, line10=2, line20=1", s.orderVersion()==1 && s.lineVersion(10)==2 && s.lineVersion(20)==1, "order="+s.orderVersion()+", l10="+s.lineVersion(10)+", l20="+s.lineVersion(20));
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+  reference:`class Line { long id; String sku; int version; Line(long i,String s,int v){id=i;sku=s;version=v;} }
+class Order { long id; int version; String status; java.util.List<Line> lines=new java.util.ArrayList<>(); Order(long i,int v,String st){id=i;version=v;status=st;} }
+class Store {
+  Order order;
+  Store(Order o){order=o;}
+  String setLineSku(long lineId,String sku,int expLineVer,int expOrderVer){
+    if(order.version!=expOrderVer) return "CONFLICT_PARENT";
+    for(Line l:order.lines){
+      if(l.id==lineId){
+        if(l.version!=expLineVer) return "CONFLICT_LINE";
+        l.sku=sku; l.version++; return "OK";
+      }
+    }
+    return "NOT_FOUND";
+  }
+  String setStatus(String newStatus,int expOrderVer){
+    if(order.version!=expOrderVer) return "CONFLICT_PARENT";
+    order.status=newStatus; order.version++; return "OK";
+  }
+  int orderVersion(){ return order.version; }
+  int lineVersion(long lineId){ for(Line l:order.lines) if(l.id==lineId) return l.version; return -1; }
+}`,
+  hints:['setLineSku: kiểm tra version cha trước (CONFLICT_PARENT), rồi tìm line; version line lệch thì CONFLICT_LINE.','Khi sửa line thành công, CHỈ tăng line.version, tuyệt đối không đụng order.version.','setStatus kiểm tra version cha, khớp thì tăng order.version; orderVersion/lineVersion chỉ đọc.'],
+  explain:`Bài tập tách bạch hai loại version: version cha (order) và version từng dòng con (line). Sửa con chỉ tăng version con nên hai dòng khác nhau không xung đột, nhưng cùng một dòng thì lần hai CONFLICT_LINE. Vì order.version không đổi sau khi sửa con, một client giữ version cha 0 vẫn đổi được status (thấy dữ liệu cha "cũ" so với con) — minh hoạ vì sao invariant nhiều dòng cần lock cha hoặc constraint. Lỗi hay gặp: tăng version cha trong setLineSku (làm hai dòng khác nhau cũng xung đột giả), hoặc quên kiểm tra version cha nên CONFLICT_PARENT không bao giờ xảy ra.`,
+  }],
+  check:[{q:'{{@Version}} trên {{Order}} có bảo vệ được collection {{OrderLine}} không?',options:['Có, version cha tăng khi con đổi','Không; @Version chỉ bảo vệ một hàng, sửa con không tăng version cha','Có, nếu dùng cascade','Chỉ khi fetch EAGER'],answer:1,explain:'@Version thêm điều kiện version vào UPDATE của chính hàng đó. Sửa entity con chỉ UPDATE bảng con, không đụng hàng cha, nên version cha không tăng và không phát hiện xung đột ở con. Muốn bảo vệ từng dòng phải đặt @Version trên entity con.'},{q:'Hai transaction sửa hai dòng con KHÁC nhau của cùng đơn (chỉ cha có @Version). Điều gì xảy ra?',options:['Transaction thứ hai bị OptimisticLockException','Cả hai thành công vì không đụng hàng cha, version cha giữ nguyên','Cả hai đều rollback','Hibernate tự gộp thành một UPDATE'],answer:1,explain:'Mỗi câu UPDATE chỉ đụng dòng con tương ứng; hàng cha không đổi nên version cha không tăng, không có xung đột. Đây là hành vi đúng vì hai dòng độc lập. Xung đột chỉ xảy ra khi cùng sửa một dòng (cần @Version trên con) hoặc khi có invariant nhiều dòng.'},{q:'Luật "mỗi đơn tối đa 2 dòng", hai transaction cùng thêm dòng khi đơn đang có 1 dòng. @Version cha không cứu. Cách đúng?',options:['Đặt @Version trên collection','Pessimistic lock cha (SELECT FOR UPDATE) hoặc ràng buộc DB (unique/check/trigger)','Đổi sang EAGER','Bỏ @Version'],answer:1,explain:'Đây là bất biến liên dòng: cả hai đọc trạng thái cũ, cùng kiểm tra "1<2" rồi cùng ghi. @Version cha không giúp vì không ai UPDATE hàng cha. Cần pessimistic lock cha để nối tiếp, hoặc constraint/trigger ở DB. @Version trên collection không tồn tại; EAGER và bỏ @Version không liên quan.'}],
+  related:['jpa-004','jpa-022'],
+  tags:['@Version','aggregate','optimistic locking','collection','invariant','pessimistic lock']
+}
 );
 
