@@ -3739,6 +3739,8 @@ window.DATA_INDEX = {
     ["lab-gc-047","gc","Pause Young mỗi 280ms: log.debug ghép chuỗi TRONG VÒNG LẶP 20 item, guard cả vòng lặp","senior"],
     ["lab-gc-048","gc","Xuất Excel sao kê: byte[] 3 MB là humongous với region 4M, G1 khởi động đánh dấu đồng thời liên tục","senior"],
     ["lab-gc-049","gc","Thử quy tắc khuyến mãi bằng Java: preview biên dịch class mới mỗi lần, Metaspace OOM","senior"],
+    ["lab-gc-050","gc","G1 Mixed GC pause 1,2 giây do xử lý quá nhiều region trong collection set","senior"],
+    ["lab-gc-051","gc","ZGC allocation stall: heap gần limit container, floating garbage tích lũy, ứng dụng bị chặn cấp phát","senior"],
     ["lab-sql-001","sql","Báo cáo giao dịch trong ngày quét 42 triệu dòng dù đã có index","senior"],
     ["lab-sql-002","sql","Đơn hàng seller console chậm dù optimizer đã dùng index","mid"],
     ["lab-sql-003","sql","Lịch sử giao dịch ví: 101 câu SQL cho một request","senior"],

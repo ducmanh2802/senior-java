@@ -9674,5 +9674,303 @@ Class<?> cls = COMPILED.computeIfAbsent(key, k -> compile("rule_" + k, source));
     'Phản biện tăng hoặc bỏ MaxMetaspaceSize (chỉ dời sự cố, có thể thành OOMKilled), và có alert theo class loaded rate và Metaspace usage.'
   ],
   tags: ['metaspace', 'classloader-leak', 'javac', 'java-compiler', 'runtime-compilation', 'oom', 'class-unloading', 'preview']
-}
+  },
+  {
+    id: 'lab-gc-050',
+    category: 'gc',
+    title: 'G1 Mixed GC pause 1,2 giây do xử lý quá nhiều region trong collection set',
+    level: 'senior',
+    scenario: `**Bối cảnh (background):** Hệ thống **lưu trữ đối tác** (Spring Boot 3.3, JDK 17.0.11, G1) heap 32 GB, container 48 Gi. Old gen chứa nhiều region với mức độ rác khác nhau: một số region gần trống, một số region gần đầy. G1 bật mixed GC để dọn old gen, nhưng **mixed GC chọn quá nhiều region** vào collection set → pause 1-2 giây, p99 API tăng. JVM: {{-Xms32g -Xmx32g -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}.
+
+**Thuật ngữ giải thích:**
+- **Mixed GC:** G1 dọn old gen bằng mixed GC. Sau khi concurrent marking xong, G1 biết các region old gen có bao nhiêu rác. Mixed GC chọn các region nhiều rác nhất, copy object sống sang region mới, rồi trả region về trống.
+- **Collection set:** Tập hợp các region G1 chọn dọn trong một mixed GC. Càng nhiều region trong collection set, pause càng dài (phải copy object sống của tất cả region đó).
+- **G1MixedGCCountTarget:** Số mixed GC tối đa trong một chu kỳ (mặc định 8). G1 sẽ dọn collection set trong tối đa 8 mixed GC trước khi bắt đầu chu kỳ đánh dấu mới.
+- **G1MixedGCLiveThresholdPercent:** Ngưỡng độ sống của region để được chọn vào mixed GC (mặc định 85%). Region có độ sống dưới 85% (tức trên 15% là rác) được ưu tiên dọn.
+
+**Triệu chứng:** Từ **14:00-16:00 ngày 10/12/2026**, p99 API {{GET /api/storage/file}} tăng từ 120 ms lên **1-2 giây**. GC log ghi **Pause Young (Mixed GC)** dài 800ms-1,2s, xảy ra 3-5 lần liên tiếp sau mỗi concurrent marking. Heap used ổn định ~18 GB / 32 GB, không Full GC, không OOM. Dev nghi "heap leak" và đề xuất tăng heap 64 GB.
+
+**Dữ liệu thu thập:** GC log JDK 17, JFR GC pause analysis, heap region liveness (jcmd GC.heap_info), code xử lý file.`,
+    artifacts: [
+      {
+        name: 'gc-storage-mixed.log',
+        lang: 'text',
+        content: `[2026-12-10T08:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+7 (release)
+[2026-12-10T08:00:00.012+0700][0.012s][info][gc,init] CPUs: 16 total, 16 available
+[2026-12-10T08:00:00.012+0700][0.012s][info][gc,init] Memory: 49152M
+[2026-12-10T08:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 32768M
+[2026-12-10T08:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 32768M
+[2026-12-10T08:00:00.012+0700][0.012s][info][gc,init] G1 Heap Region Size: 2M
+... (young GC bình thường 10-20ms, concurrent marking bình thường) ...
+[2026-12-10T14:05:22.440+0700][21922.440s][info][gc] GC(450) Pause Young (Mixed GC) 18200M->17500M(32768M) 850.210ms
+[2026-12-10T14:05:23.300+0700][21923.300s][info][gc] GC(451) Pause Young (Mixed GC) 17800M->17100M(32768M) 920.440ms
+[2026-12-10T14:05:24.230+0700][21924.230s][info][gc] GC(452) Pause Young (Mixed GC) 17400M->16800M(32768M) 1150.330ms
+[2026-12-10T14:05:25.100+0700][21925.100s][info][gc] GC(453) Pause Young (Mixed GC) 17000M->16400M(32768M) 1080.112ms
+... (mixed GC lặp lại 5 lần, mỗi lần 850ms-1,2s) ...
+[2026-12-10T14:07:10.001+0700][22130.001s][info][gc] GC(460) Pause Young (Normal) (G1 Evacuation Pause) 16400M->500M(32768M) 15.201ms`
+      },
+      {
+        name: 'jcmd-heap-info.txt',
+        lang: 'text',
+        content: `$ jcmd 1 GC.heap_info
+Heap:
+ garbage-first heap   total 33554432K, used 18874368K
+  region size 2M, 16384 regions
+  4500 young regions, 8000 old regions, 2000 humongous regions
+  ...
+  Old regions liveness (top 10 by reclaimable):
+  Region 1200: 95% live, reclaimable 100K
+  Region 1201: 30% live, reclaimable 1400K  <-- nhiều rác
+  Region 1202: 25% live, reclaimable 1500K  <-- nhiều rác
+  ...
+  Region 8999: 90% live, reclaimable 200K
+  Region 9000: 88% live, reclaimable 240K
+  ...
+# Tổng: 8000 old region, nhiều region có độ sống 25-40% (rác cao) nhưng G1 chọn quá nhiều region cùng lúc
+# Mỗi mixed GC xử lý ~200 region → copy ~400MB object sống → pause 1s`
+      },
+      {
+        name: 'StorageService.java',
+        lang: 'text',
+        content: `package vn.storage.service;
+
+import org.springframework.stereotype.Service;
+import java.util.List;
+
+@Service
+public class StorageService {
+
+    // Tạo nhiều file tạm, mỗi file pocos MB, region old gen lẫn sạch/rác
+    public void processFiles(List<FileMeta> files) {
+        for (FileMeta f : files) {
+            byte[] data = readFile(f);   // tạo object sống ngắn hạn, promu lên old
+            cache.put(f.getId(), data);  // giữ trong cache lâu dài
+            // cache không bị xóa → region lẫn object sống và rác
+        }
+    }
+}`
+      }
+    ],
+    questions: [
+      'Tại sao mixed GC pause 1-2 giây dù heap chỉ 18 GB / 32 GB, không Full GC? Trích dòng cụ thể trong GC log.',
+      'Collection set là gì? Tại sao chọn quá nhiều region làm pause dài? Giải thích liên quan đến G1MixedGCCountTarget.',
+      'Chứng minh đây KHÔNG phải memory leak. Tăng heap 64 GB có giúp không?',
+      'Sửa ngắn hạn và dài hạn. Tune G1MixedGCCountTarget, G1MixedGCLiveThresholdPercent, hay giảm object sống trong old gen?'
+    ],
+    hints: [
+      'GC log: Pause Young (Mixed GC) 850ms-1,2s, lặp lại 5 lần liên tiếp sau concurrent marking. Heap used 18GB ổn định, không Full GC.',
+      'Collection set: G1 chọn ~200 old region mỗi mixed GC, mỗi region 2MB, phải copy object sống của tất cả 200 region. Đầu ra region có độ sống 25-40% (rác cao) nhưng số lượng region quá lớn.',
+      'Heap ổn định ~18GB, không tăng theo thời gian, không Full GC → không phải leak. Vấn đề là mixed GC chọn quá nhiều region, không phải heap đầy.',
+      'Tăng heap 64GB: region nhiều hơn, mixed GC vẫn chọn nhiều region, pause có thể dài hơn. Không fix gốc.'
+    ],
+    answer: `**Tóm tắt:** Hệ thống lưu trữ đối tác heap 32GB, G1. Old gen có 8000 region, nhiều region có độ sống 25-40% (rác cao). G1 bật mixed GC để dọn old gen, nhưng **mixed GC chọn quá nhiều region (~200 region/lần)** vào collection set. Mỗi mixed GC phải copy object sống của tất cả 200 region (~400MB object), gây pause 850ms-1,2s. p99 API tăng từ 120ms lên 1-2giây. Heap used ổn định ~18GB/32GB, không Full GC, không OOM → **không phải memory leak**, mà là mixed GC collection set quá lớn. Sửa gốc: (1) Giảm {{G1MixedGCCountTarget}} (mặc định 8) xuống 2-4 để mỗi mixed GC ít region hơn, (2) Tăng {{G1MixedGCLiveThresholdPercent}} từ 85 lên 90-95 để chỉ dọn region rất rác, ít region hơn, (3) Giảm object sống trong old gen (cache TTL, không giữ file data lâu).
+
+### Nguyên nhân gốc
+
+1. **Mixed GC cơ chế:** Sau concurrent marking, G1 biết độ sống mỗi old region. Mixed GC chọn region nhiều rác nhất vào collection set, copy object sống sang region mới, trả region trống.
+2. **Collection set quá lớn:** G1 chọn ~200 old region mỗi mixed GC. Mỗi region 2MB, ~200 region = 400MB. Phải copy object sống của 400MB → pause 1-2giây. Stop-the-world, toàn bộ ứng dụng dừng.
+3. **G1MixedGCCountTarget=8:** G1 sẽ chạy tối đa 8 mixed GC liên tiếp để dọn collection set. Mỗi mixed GC pause 1giây, 8 lần = 8giây thời gian dừng trong chu kỳ.
+4. **Heap ổn định ~18GB:** Sau mixed GC heap về 16-18GB, không tăng theo thời gian, không Full GC, không OOM → không phải leak. Vấn đề là pause time, không phải dung lượng.
+5. **Tăng heap không giúp:** Tăng heap 64GB làm region nhiều hơn, mixed GC vẫn chọn nhiều region, pause có thể dài hơn. Container 48Gi cũng không đủ heap 64GB.
+
+### Dẫn chứng (trích dòng cụ thể trong artifact)
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| GC log | {{Pause Young (Mixed GC) 18200M->17500M 850ms}} | Mixed GC pause 850ms |
+| GC log | {{Pause Young (Mixed GC) ... 1150ms}} | Mixed GC pause lên đến 1,15s |
+| jcmd heap_info | {{region size 2M, 16384 regions}}, {{8000 old regions}} | Heap 32GB, region 2MB, 8000 old region |
+| jcmd heap_info | {{Region 1201: 30% live}}, {{Region 1202: 25% live}} | Nhiều region có rác cao (25-40%) |
+| Config | {{MaxGCPauseMillis=200}} | Mục tiêu pause 200ms nhưng mixed GC vượt 1000ms |
+
+### Cách sửa
+
+**Ngắn hạn (tune GC, hôm nay):**
+
+1. **Giảm G1MixedGCCountTarget:** Giảm từ 8 xuống 2-4. Mỗi mixed GC xử lý ít region hơn, pause ngắn hơn.
+   ~~~bash
+   -XX:G1MixedGCCountTarget=4
+   ~~~
+
+2. **Tăng G1MixedGCLiveThresholdPercent:** Tăng từ 85 lên 90-95. Chỉ dọn region dưới 10-5% độ sống (rác rất cao), ít region được chọn vào collection set.
+   ~~~bash
+   -XX:G1MixedGCLiveThresholdPercent=90
+   ~~~
+
+3. **Giảm G1HeapWastePercent:** Tăng ngưỡng rác tối thiểu để region được xem là "rác đủ" (mặc định 10%, tăng lên 15-20%).
+
+**Dài hạn (giảm object sống trong old gen):**
+
+1. **Cache TTL:** File data trong cache có TTL, không giữ vĩnh viễn. Region sẽ có ít object sống hơn, mixed GC ít region cần dọn.
+2. **Không giữ toàn bộ file data trong heap:** Stream file, không đệm toàn bộ vào List/Map.
+
+### Phòng ngừa
+
+- Alert khi mixed GC pause > 200ms liên tục.
+- Theo dõi số region trong collection set qua JFR {{jdk.G1MixedGC}}.
+- Code review: cấm giữ object lớn trong cache không có TTL.
+- Load test: quan sát mixed GC pause và số region mỗi mixed GC.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Hệ thống lưu trữ heap 32GB, G1. Old gen 8000 region, nhiều region độ sống 25-40%. Mixed GC chọn ~200 region/lần vào collection set, phải copy ~400MB object sống, pause 850ms-1,2s. p99 tăng từ 120ms lên 1-2giây. Heap ổn định 18GB, không Full GC → không phải leak, mà là mixed GC collection set quá lớn. Sửa: giảm G1MixedGCCountTarget (8→4), tăng G1MixedGCLiveThresholdPercent (85→90) để ít region được dọn mỗi lần, giảm object sống trong old gen qua cache TTL."
+
+> Senior tip: **Mixed GC pause dài không phải do heap đầy, mà do collection set quá lớn**. G1 có thể chọn hàng trăm region old gen mỗi mixed GC, phải copy object sống của tất cả. Quy tắc: nếu mixed GC pause > 200ms, hãy giảm {{G1MixedGCCountTarget}} và tăng {{G1MixedGCLiveThresholdPercent}} để ít region hơn mỗi lần. Không nên tăng heap — region nhiều hơn có thể làm mixed GC dài hơn. Luôn theo dõi {{jdk.G1MixedGC}} qua JFR để biết collection set bao nhiêu region.`,
+    rubric: [
+      'Giải thích đúng cơ chế: Mixed GC dọn old gen, chọn region nhiều rác nhất vào collection set, copy object sống → pause tỉ lệ với số region và object sống.',
+      'Dẫn chứng GC log: Pause Young (Mixed GC) 850ms-1,15s, lặp lại 5 lần, heap 18GB/32GB ổn định, không Full GC. jcmd: 8000 old region, nhiều region 25-40% live.',
+      'Chứng minh không leak: heap ổn định ~18GB, không tăng theo thời gian, không Full GC; vấn đề là pause time chứ không phải dung lượng.',
+      'Chỉ đúng gốc rễ: G1 chọn ~200 region mỗi mixed GC (collection set quá lớn), G1MixedGCCountTarget=8, G1MixedGCLiveThresholdPercent=85.',
+      'Đề xuất có chiều sâu: giảm G1MixedGCCountTarget, tăng G1MixedGCLiveThresholdPercent, giảm object sống old gen (cache TTL); giải thích tăng heap không giúp.'
+    ],
+    tags: ['g1', 'mixed-gc', 'collection-set', 'mixedgccounttarget', 'mixedglivethreshold', 'pause-time', 'old-gen', 'jdk17', 'jfr', 'heap-info']
+  },
+  {
+    id: 'lab-gc-051',
+    category: 'gc',
+    title: 'ZGC allocation stall: heap gần limit container, floating garbage tích lũy, ứng dụng bị chặn cấp phát',
+    level: 'senior',
+    scenario: `**Bối cảnh (background):** Hệ thống **xử lý sự kiện thời gian thực** (Spring Boot 3.3, JDK 21.0.5, Generational ZGC) heap 24 GB, container 32 Gi. Ứng dụng xử lý 50.000 sự kiện/giây, mỗi sự kiện tạo object tạm 10-50 KB. JVM: {{-Xms24g -Xmx24g -XX:+UseZGC -XX:+ZGenerational -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}. Container limit 32 Gi. Heap 24 GB, để lại chỉ 8 Gi cho native, metaspace, thread stack, page cache.
+
+**Thuật ngữ giải thích:**
+- **ZGC (Z Garbage Collector):** GC_LOW latency, chạy hầu hết công việc đồng thời với ứng dụng. Pause chỉ vài trăm micro giây, không phụ thuộc kích thước heap.
+- **Generational ZGC:** JDK 21+, chia heap thành young và old. Young GC thường xuyên, old GC ít hơn. Mỗi thế hệ có colored pointer và load barrier riêng.
+- **Floating garbage:** Object chết sau khi ZGC đã đánh dấu nhưng chưa thu hồi. ZGC không thể thu hồi floating garbage cho đến chu kỳ GC tiếp theo. Nếu allocation rate cao, floating garbage tích lũy nhanh.
+- **Allocation stall:** Khi ZGC không thể cấp phát bộ nhớ đủ nhanh (vì heap gần hết, floating garbage quá nhiều), ứng dụng bị **chặn (stall)** đợi GC giải phóng. Pause có thể 100ms-1giây, phá vỡ cam kết pause thấp của ZGC.
+
+**Triệu chứng:** Từ **09:00-11:00 ngày 05/01/2027**, p99 API sự kiện tăng từ 2ms lên **100-500ms**, đôi khi spikes lên 2 giây. GC log ghi **Z Allocation Stall** hoặc pause ZGC dài bất thường. Heap used ~22 GB / 24 GB (92%), container RSS ~30 Gi / 32 Gi. Không Full GC (ZGC không có Full GC truyền thống), không OOM heap. Dev nghĩ "ZGC pause thấp nên không cần lo", nhưng thực tế heap quá gần limit container.
+
+**Dữ liệu thu thập:** GC log JDK 21, JFR ZGC events, container memory metric, code xử lý sự kiện.`,
+    artifacts: [
+      {
+        name: 'gc-zgc-stall.log',
+        lang: 'text',
+        content: `[2026-01-05T08:00:00.012+0700][0.012s][info][gc,init] Version: 21.0.5+7 (release)
+[2026-01-05T08:00:00.012+0700][0.012s][info][gc,init] CPUs: 8 total, 8 available
+[2026-01-05T08:00:00.012+0700][0.012s][info][gc,init] Memory: 33554432K
+[2026-01-05T08:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 25165824K
+[2026-01-05T08:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 25165824K
+... (ZGC pause < 1ms trước 09:00, heap 15-20GB) ...
+[2026-01-05T09:05:12.440+0700][3652.440s][info][gc] GC(120) Pause Young 15200M->14800M(24576M) 0.450ms
+[2026-01-05T09:05:12.450+0700][3652.450s][info][gc] GC(120) Z Allocation Stall 120.500ms
+[2026-01-05T09:05:12.570+0700][3652.570s][info][gc] GC(121) Pause Young 15500M->15100M(24576M) 0.420ms
+[2026-01-05T09:05:12.580+0700][3652.580s][info][gc] GC(121) Z Allocation Stall 240.300ms
+[2026-01-05T09:05:13.100+0700][3653.100s][info][gc] GC(122) Pause Young 15800M->15400M(24576M) 0.500ms
+[2026-01-05T09:05:13.110+0700][3653.110s][info][gc] GC(122) Z Allocation Stall 1950.000ms
+... (allocation stall lặp lại, pause 120ms-2s) ...
+[2026-01-05T09:30:00.001+0700][5400.001s][info][gc] GC(200) Pause Young 14500M->14200M(24576M) 0.380ms`
+      },
+      {
+        name: 'container-memory.txt',
+        lang: 'text',
+        content: `# Container 32 Gi limit, pod event-sprocessor-7d8f6c-x4k2p
+# Thời gian 09:00-11:00
+time    heap_used   heap_max  rss        limit   rss_pct   zgc_pause_ms
+09:00   18.5 GB     24 GB     26.5 GB    32 Gi   83%       < 1 ms
+09:15   21.2 GB     24 GB     29.1 GB    32 Gi   91%       120-240 ms
+09:30   22.8 GB     24 GB     30.8 GB    32 Gi   96%       500-2000 ms
+09:45   22.5 GB     24 GB     30.2 GB    32 Gi   94%       200-800 ms
+10:00   22.0 GB     24 GB     29.5 GB    32 Gi   92%       100-400 ms
+
+# Heap 24/24 GB (100%), RSS 30.8/32 GB (96%). ZGC cần bộ nhớ cho floating garbage và metadata.
+# Khi container gần hết, ZGC không có chỗ cho floating garbage → allocation stall.`
+      },
+      {
+        name: 'EventProcessor.java',
+        lang: 'text',
+        content: `package vn.event.processor;
+
+import org.springframework.stereotype.Service;
+import java.util.List;
+
+@Service
+public class EventProcessor {
+
+    // Mỗi sự kiện tạo object tạm 10-50 KB, 50.000 events/s = 500 MB/s - 2.5 GB/s allocation
+    public void process(List<Event> events) {
+        for (Event e : events) {
+            EventContext ctx = new EventContext(e);   // object tạm
+            enrich(ctx);
+            publish(ctx);
+            // ctx bị vớt sau khi process xong, trở thành floating garbage
+        }
+    }
+}`
+      }
+    ],
+    questions: [
+      'Tại sao ZGC, vốn quảng cáo pause dưới mili giây, lại có allocation stall 200ms-2 giây? Giải thích cơ chế floating garbage và heap gần limit.',
+      'Từ GC log và container metric, chứng minh đây KHÔNG phải memory leak. Vì sao heap 24 GB / 24 GB (100%) là vấn đề, dù ZGC không có Full GC?',
+      'Tăng heap lên 28 GB hoặc 30 GB có giúp không? Giải thích bẫy headroom container khi dùng ZGC.',
+      'Sửa ngắn hạn và dài hạn. Giảm heap, tăng headroom container, hay giảm allocation rate?'
+    ],
+    hints: [
+      'GC log: Z Allocation Stall 120ms-1950ms, pause Young < 1ms nhưng stall dài. ZGC pause thấp nhưng app bị chặn cấp phát.',
+      'Container: heap 24GB/24GB (100%), RSS 30.8GB/32Gi (96%). ZGC cần bộ nhớ cho floating garbage và metadata, không có chỗ dư.',
+      'Heap used ~22-23GB ổn định, không tăng theo thời gian, không OOM heap → không phải leak. Vấn đề là không đủ bộ nhớ cho floating garbage.',
+      'Tăng heap 28GB: RSS sẽ gần 35GB > limit 32Gi → container OOMKill. Không giúp, thậm chí gây OOMKill.'
+    ],
+    answer: `**Tóm tắt:** Hệ thống xử lý sự kiện thời gian thực heap 24GB, Generational ZGC trên JDK 21, container 32Gi. ZGC quảng cáo pause dưới mili giây, nhưng **heap 24GB/24GB (100%)** và container RSS 30.8GB/32Gi (96%). ZGC cần bộ nhớ cho **floating garbage** (object chết sau khi đánh dấu nhưng chưa thu hồi) và metadata. Khi heap gần hết, không đủ chỗ cho floating garbage → **Z Allocation Stall** 120ms-2giây, ứng dụng bị chặn đợi cấp phát. p99 tăng từ 2ms lên 100-500ms. Không Full GC, không OOM heap → **không phải memory leak**, mà là không đủ headroom cho ZGC. Sửa gốc: (1) Giảm heap xuống 18-20GB, để lại 8-10GB cho container overhead + floating garbage, (2) Giảm allocation rate (ít object tạm hơn), (3) Tăng container limit nếu có thể.
+
+### Nguyên nhân gốc
+
+1. **ZGC cơ chế:** ZGC đánh dấu và di chuyển object đồng thời với ứng dụng. Pause chỉ duyệt root set và một số phase ngắn. Không có Full GC truyền thống.
+2. **Floating garbage:** Object chết sau khi ZGC đã hoàn tất chu kỳ đánh dấu nhưng trước chu kỳ kế tiếp. ZGC không thu hồi được cho đến GC tiếp theo. Allocation rate cao → floating garbage tích lũy nhanh.
+3. **Heap 100%:** Heap 24GB/24GB, không còn chỗ trống. Khi cần cấp phát object mới nhưng heap đầy và floating garbage chưa được thu hồi → allocation stall. Ứng dụng bị chặn (stall) đợi ZGC giải phóng bộ nhớ.
+4. **Container limit 32Gi:** Heap 24GB + metaspace + thread stack + code cache + page cache ≈ 30.8GB RSS. Chỉ còn 1.2GB dư. Không đủ cho floating garbage khi allocation rate cao.
+5. **Không phải leak:** Heap used 22-23GB ổn định, không tăng theo thời gian. ZGC thu hồi được bộ nhớ, chỉ không đủ nhanh so với allocation rate.
+
+### Dẫn chứng (trích dòng cụ thể trong artifact)
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| GC log | {{GC(120) Z Allocation Stall 120.500ms}} | App bị chặn cấp phát 120ms |
+| GC log | {{GC(122) Z Allocation Stall 1950.000ms}} | Stall lên đến 2giây, phá vỡ cam kết ZGC |
+| Container | {{RSS 30.8 GB / 32 Gi, 96%}} | Container gần hết, không đủ headroom |
+| Config | {{-Xmx24g}}, container 32Gi | Heap 24GB, để lại 8Gi cho toàn bộ overhead |
+| Metric | {{heap 22-23GB ổn định}} | Không phải leak, heap không tăng theo thời gian |
+
+### Cách sửa
+
+**Ngắn hạn (hôm nay):**
+
+1. **Giảm heap:** Giảm từ 24GB xuống 18-20GB, để lại 8-10GB cho container overhead và floating garbage.
+   ~~~bash
+   -Xms18g -Xmx18g
+   ~~~
+
+2. **Tăng container limit:** Nếu có thể, tăng container từ 32Gi lên 48Gi, để heap 24GB có đủ headroom.
+
+3. **Giảm ZAllocationSpikeTolerance:** Giảm ngưỡng để ZGC kiên nhẫn hơn với allocation spike.
+   ~~~bash
+   -XX:ZAllocationSpikeTolerance=1
+   ~~~
+
+**Dài hạn:**
+
+1. **Giảm allocation rate:** Mỗi sự kiện tạo object tạm 10-50KB. Tái sử dụng object, dùng object pool, giảm object tạm trong hot path.
+2. **Headroom quy tắc:** Với ZGC, luôn chừa 25-30% container limit cho native + floating garbage. Container 32Gi → heap ZGC tối đa 22-24GB, lý tưởng 18-20GB.
+
+### Phòng ngừa
+
+- Alert khi Z Allocation Stall xuất hiện trong GC log.
+- Theo dõi container RSS vs limit; alert khi > 85%.
+- Theo dõi heap used %; với ZGC, heap nên dưới 75-80% container limit.
+- JFR: theo dõi {{jdk.ZGC}} events, tìm {{Z Allocation Stall}}.
+- Code review: cấm -Xmx sát container limit khi dùng ZGC.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Hệ thống xử lý sự kiện heap 24GB, ZGC generational JDK 21, container 32Gi. ZGC pause thường dưới 1ms, nhưng heap 24GB/24GB (100%), container RSS 30.8GB/32Gi (96%). ZGC cần bộ nhớ cho floating garbage và metadata, không đủ chỗ → Z Allocation Stall 120ms-2giây. p99 từ 2ms lên 100-500ms. Không Full GC, không OOM heap → không phải leak, mà là thiếu headroom cho ZGC. Sửa: giảm heap 18-20GB để lại 8-10GB cho container overhead, giảm allocation rate, quy tắc chừa 25-30% container cho ZGC."
+
+> Senior tip: **ZGC pause thấp không có nghĩa là có thể đặt heap sát container limit**. ZGC cần bộ nhớ cho floating garbage và metadata. Khi container gần hết, ZGC bị allocation stall, pause 100ms-2giây, phá vỡ cả cam kết latency. Quy tắc vàng: với ZGC, heap không được quá 70-75% container limit, luôn chừa 25-30% cho native và floating garbage. Nếu thấy Z Allocation Stall trong GC log, hãy giảm heap, không phải tăng heap.`,
+    rubric: [
+      'Giải thích đúng cơ chế: ZGC cần bộ nhớ cho floating garbage và metadata. Heap 100% + container gần limit → không đủ chỗ cho floating garbage → Z Allocation Stall, app bị chặn cấp phát.',
+      'Dẫn chứng: GC log Z Allocation Stall 120ms-1950ms, container RSS 30.8GB/32Gi (96%), heap 24GB/24GB (100%), pause Young <1ms nhưng stall dài.',
+      'Chứng minh không leak: heap 22-23GB ổn định, không tăng theo thời gian, không OOM heap. Vấn đề là không đủ headroom cho ZGC.',
+      'Chỉ đúng gốc rễ: -Xmx24g trên container 32Gi, để lại chỉ 8Gi cho toàn bộ overhead, allocation rate cao tạo floating garbage nhiều.',
+      'Đề xuất có chiều sâu: giảm heap 18-20GB, quy tắc chừa 25-30% container cho ZGC, giảm allocation rate, giải thích tăng heap gây OOMKill.'
+    ],
+    tags: ['zgc', 'generational-zgc', 'allocation-stall', 'floating-garbage', 'container-headroom', 'jdk21', 'gc-log', 'low-latency']
+  }
 )
