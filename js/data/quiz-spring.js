@@ -10548,6 +10548,295 @@ Scope request tạo bean mới cho mỗi request HTTP, proxy giữ reference the
 - **Exclude**: đúng nhưng không chọn? Actually exclude true. We choose 2 only. Could include 4? But multi choose 2. Let's make option 4 false? Change option 4 to "Auto-config chạy trước user config" (sai). Good.
 
 > Senior tip: customize via Customizer thay vì replace bean.`
+},
+{
+  id: 'qz-testing-051',
+  topic: 'testing',
+  q: `Bạn viết một test kiểm tra 3 điều trên cùng một kết quả, nhưng muốn **cả 3 lỗi hiện ra cùng lúc** thay vì dừng ở lỗi đầu tiên. Dùng assertThat nào của JUnit 5?
+~~~java
+String name = service.normalize("  HO     KIEM  "); // trả về nhiều space
+~~~`,
+  options: [
+    'assertAll("chuẩn hoá", () -> assertEquals("HO KIEM", name), () -> assertTrue(name.length() < 8), () -> assertFalse(name.contains("  ")));',
+    'assertEquals("HO KIEM", name); assertTrue(name.length() < 8); assertFalse(name.contains("  "));',
+    'assertThrows(AssertionError.class, () -> assertEquals("HO KIEM", name));',
+    'assertAll chỉ dùng được với @ParameterizedTest, không dùng trong @Test thường'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: dùng assertAll, gom nhiều lambda assert, chạy hết rồi mới báo lỗi gộp.**
+
+### Vì sao đúng
+{{assertAll}} nhận một danh sách {{Executable}} (mỗi lambda là một phép khẳng định). JUnit **chạy hết** mọi lambda, thu thập tất cả {{AssertionError}} rồi ném ra **một** lỗi gộp kiểu {{MultipleFailuresError}}, liệt kê từng phần thất bại. Nhờ vậy trong một lần chạy bạn thấy **đồng thời** cả 3 vấn đề (thiếu space, độ dài, còn space đôi) thay vì phải sửa rồi chạy lại nhiều lần. Rất hợp khi một method có nhiều điều kiện cần kiểm.
+
+### Vì sao các phương án còn lại sai
+- **Gọi assert tuần tự**: JUnit dừng ngay ở {{assertEquals}} đầu tiên fail, hai assert sau **không bao giờ chạy**, bạn không biết chúng đúng hay sai.
+- **assertThrows(AssertionError...)**: chỉ bắt được lỗi do chính bạn cố tình ném, không phải cách gom nhiều assert; và nuốt lỗi đi.
+- **Chỉ dùng với @ParameterizedTest**: sai, {{assertAll}} dùng được trong mọi {{@Test}}, {{@BeforeEach}}, thậm chí lồng nhau.
+
+> Senior tip: đừng lạm dụng assertAll cho các assert **phụ thuộc** nhau (assert sau cần kết quả của assert trước) — khi đó fail đầu làm các assert sau vô nghĩa. assertAll hợp cho các điều kiện **độc lập** trên cùng dữ liệu.`
+},
+{
+  id: 'qz-testing-052',
+  topic: 'testing',
+  q: `Bạn cần test một method **có thể treo** (ví dụ chờ lock, chờ I/O). Bạn muốn: nếu quá 2 giây thì **chủ động ngắt** thread của nó, chứ không chỉ báo trễ sau khi nó chạy xong. Dùng gì?
+~~~java
+assertTimeoutPreemptively(Duration.ofSeconds(2), () -> service.mayHangForever());
+~~~`,
+  options: [
+    'assertTimeout(Duration.ofSeconds(2), ...)',
+    'assertTimeoutPreemptively(Duration.ofSeconds(2), ...)',
+    'Thread.sleep(2000) rồi kiểm tra biến cờ',
+    '@Timeout(2) ở mức method luôn ngắt thread ngay'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: assertTimeoutPreemptively, vì nó chạy callback ở thread khác và ngắt thread đó khi quá giờ.**
+
+### Vì sao đúng
+{{assertTimeoutPreemptively}} thực thi callback trên **một thread riêng**. Khi vượt {{timeout}}, JUnit **gọi interrupt** lên thread đó để cố ngắt nó; nếu thread không chịu dừng, nó tiếp tục chạy nền sau khi assert đã trả về, nhưng test đã fail ngay. Đây là "preemptive" (chủ động ngắt), hợp với code có nguy cơ treo vô hạn.
+
+Ngược lại, {{assertTimeout}} chạy callback trên **chính thread của test**, chỉ **đo thời gian**: nếu quá giờ nó fail **sau khi** callback chạy xong, không hề ngắt. Một method treo (ví dụ {{CountDownLatch.await()}} không bao giờ được đếm) sẽ làm {{assertTimeout}} **treo theo mãi mãi**.
+
+### Vì sao các phương án còn lại sai
+- **assertTimeout**: chỉ báo trễ sau khi xong, không ngắt; code treo sẽ treo luôn test.
+- **Thread.sleep(2000)**: ngủ ở thread test không ngắt được thread khác, không phải assert, và tự nó cũng có thể bị treo nếu logic sai.
+- **@Timeout(2) luôn ngắt ngay**: {{@Timeout}} mặc định chạy ở **same thread** (chỉ fail sau khi xong) trừ khi cấu hình {{junit.jupiter.execution.timeout.thread.mode.default=SEPARATE_THREAD}}; bản thân annotation không đảm bảo ngắt.
+
+> Senior tip: cẩn thận khi dùng assertTimeoutPreemptively với code Spring có {{@Transactional}}: transaction bị bind vào {{ThreadLocal}} của thread test, callback chạy ở thread khác sẽ **không** nằm trong transaction đó, nên thao tác DB **commit thật** dù test rollback.`
+},
+{
+  id: 'qz-testing-053',
+  topic: 'testing',
+  multi: true,
+  q: `@ParameterizedTest với @CsvSource sau. Phát biểu nào đúng về giá trị truyền vào? (Chọn 2)
+~~~java
+@ParameterizedTest
+@CsvSource({ "null, 10", "'', 20", "NA, 30" })
+void test(String a, int b) { ... }
+~~~`,
+  options: [
+    'Dòng "null, 10": a là literal null (không phải chuỗi "null") vì cột trống/không có giá trị luôn thành null; ở đây "null" là chuỗi nên KHÔNG phải null',
+    'Dòng "\'\', 20": a là chuỗi rỗng (empty string), không phải null',
+    'Mọi cột không parse được đều thành chuỗi rỗng',
+    'Muốn "NA" thành null phải khai báo nullValues = "NA"',
+    'Cột trống hoàn toàn (ví dụ ", 10") cũng thành chuỗi rỗng (empty string) giống ""',
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: '' là chuỗi rỗng; muốn "NA" thành null phải dùng nullValues.**
+
+### Vì sao đúng
+- **'' (được nháy đơn) = empty string**: một giá trị rỗng **có nháy** được hiểu là {{emptyValue}} (mặc định {{""}}), tức chuỗi rỗng, **không** phải null.
+- **nullValues = "NA"**: để biến một chuỗi cụ thể như "NA" thành {{null}} thật, phải khai báo {{nullValues = "NA"}}. Mặc định {{nullValues}} rỗng nên "NA" chỉ là chuỗi thường.
+
+### Vì sao các phương án còn lại sai
+- **"null" là literal null**: sai. Ở dòng {{null, 10}}, chữ {{null}} là **chuỗi** "null" (4 ký tự), không phải null. Chỉ có cột **trống hoàn toàn** (ví dụ {{, 10}}) hoặc giá trị nằm trong {{nullValues}} mới thành null.
+- **Mọi cột không parse được thành chuỗi rỗng**: sai, parse lỗi (ví dụ ép "abc" sang int) ném {{ArgumentConversionException}}, không âm thầm thành rỗng.
+- **Cột trống cũng là chuỗi rỗng**: sai — cột trống **không nháy** (ví dụ {{, 10}}) luôn được hiểu là {{null}} (bất kể cấu hình {{nullValues}}), chỉ giá trị rỗng **có nháy** ({{''}}) mới là chuỗi rỗng ({{emptyValue}}, mặc định {{""}}).
+
+> Senior tip: khi test cần cả null lẫn chuỗi rỗng (rất hay gặp với input form), dùng '' cho rỗng và một giá trị sentinel + nullValues cho null. Tránh dùng chữ "null" trần trong CSV rồi tưởng nó là null — bug âm thầm này làm test pass oan.`
+},
+{
+  id: 'qz-testing-054',
+  topic: 'testing',
+  q: `Service gọi repo.save() rồi repo.flush() theo đúng thứ tự. Bạn muốn **chắc chắn thứ tự** hai lời gọi này. Cách verify đúng?
+~~~java
+verify(repo).save(order);
+verify(repo).flush();
+~~~`,
+  options: [
+    'Hai dòng verify trên đã đảm bảo đúng thứ tự save trước flush',
+    'verify thứ tự không quan trọng; muốn kiểm tra thứ tự phải dùng InOrder: InOrder in = inOrder(repo); in.verify(repo).save(order); in.verify(repo).flush();',
+    'Dùng verify(repo, times(2)).save(order) để bắt thứ tự',
+    'Mockito không hỗ trợ verify thứ tự'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: verify thường KHÔNG kiểm tra thứ tự; phải dùng InOrder.**
+
+### Vì sao đúng
+{{verify(repo).save(...)}} và {{verify(repo).flush()}} chỉ khẳng định **mỗi lời gọi đã xảy ra** (mặc định đúng 1 lần), **không** ràng buộc cái nào trước cái nào. Mockito ghi nhận tương tác theo thời gian thực, nhưng verify rời rạc không so sánh vị trí.
+
+{{InOrder}} tạo một " lát cắt" kiểm tra theo trình tự:
+~~~java
+InOrder in = inOrder(repo);
+in.verify(repo).save(order);   // phải xảy ra trước
+in.verify(repo).flush();       // xảy ra sau
+~~~
+Nếu flush chạy trước save, verify thứ hai fail với {{VerificationInOrderFailure}}.
+
+### Vì sao các phương án còn lại sai
+- **Hai verify thường đủ**: sai, chúng độc lập, đảo thứ tự vẫn pass.
+- **times(2).save()**: chỉ đếm số lần, không liên quan thứ tự, và ở đây save chỉ gọi 1 lần.
+- **Không hỗ trợ**: sai, InOrder là tính năng chuẩn từ lâu.
+
+> Senior tip: lạm dụng InOrder làm test giòn (brittle). Chỉ dùng khi thứ tự **thực sự là hợp đồng** (ví dụ validate trước khi persist, publish sau commit). Phần lớn trường hợp chỉ cần verifyNoMoreInteractions hoặc assert kết quả là đủ.`
+},
+{
+  id: 'qz-testing-055',
+  topic: 'testing',
+  q: `Bạn muốn stub sao cho **mỗi lần** gọi repo.nextId() trả về một giá trị khác nhau (1, 2, 3...) để test sinh mã tăng dần. Cách viết đúng?
+~~~java
+when(repo.nextId()).thenReturn(1L, 2L, 3L);
+~~~`,
+  options: [
+    'thenReturn(1L, 2L, 3L): lần gọi 1 trả 1, lần 2 trả 2, lần 3 trả 3, từ lần 4 trở đi trả 3 (giá trị cuối) mãi',
+    'thenReturn(1L, 2L, 3L) chỉ trả về 1L mọi lần, các giá trị sau bị bỏ',
+    'Phải dùng thenAnswer với lambda mới trả được nhiều giá trị',
+    'thenReturn nhận đúng một tham số, viết 3 tham số không compile'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: thenReturn nhận nhiều giá trị, trả lần lượt, hết thì lặp giá trị cuối.**
+
+### Vì sao đúng
+{{thenReturn(T... values)}} là varargs. Mockito trả giá trị thứ i cho lần gọi thứ i; khi đã dùng hết, nó **trở về giá trị cuối cùng** cho mọi lần gọi sau. Ở đây: 1, 2, 3, rồi 3, 3, 3... Hữu ích khi cần dãy cố định mà không muốn viết lambda.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ trả 1L**: sai, Mockito tiêu thụ lần lượt từng giá trị.
+- **Phải dùng thenAnswer**: không bắt buộc; {{thenAnswer}} linh hoạt hơn (tính theo input, số lần...) nhưng với dãy cố định thì thenReturn varargs gọn hơn.
+- **Không compile với 3 tham số**: sai, chính là varargs nên compile bình thường.
+
+> Senior tip: nếu cần trả theo **đầu vào** (ví dụ id chẵn trả A, lẻ trả B) thì dùng {{thenAnswer(inv -> ...)}}. Nếu cần đếm số lần để trả khác nhau vô hạn thì kết hợp {{thenReturn(...).thenReturn(...)}} hoặc {{Answer}} tự tăng. Cẩn thận: giá trị cuối lặp mãi có thể che lỗi "gọi quá số lần mong đợi".`
+},
+{
+  id: 'qz-testing-056',
+  topic: 'testing',
+  multi: true,
+  q: `Về @SpringBootTest và việc tái sử dụng context giữa các test class (context caching). Phát biểu nào đúng? (Chọn 2)
+~~~java
+@SpringBootTest
+class ATest { @Autowired OrderService s; }
+~~~`,
+  options: [
+    'Spring Test Framework cache context theo bộ cấu hình (annotations, active profile, property...); các class có cấu hình giống nhau dùng lại cùng một context đã khởi tạo',
+    'Đặt @DirtiesContext(classMode = BEFORE_CLASS/AFTER_CLASS) giúp tái sử dụng context giữa các class, làm test nhanh hơn',
+    'Mỗi @SpringBootTest luôn tạo context mới, không bao giờ dùng lại',
+    'Thêm @MockBean khác nhau giữa các class KHÔNG tạo context mới, nên cache luôn hit',
+    'Context cache giúp giảm thời gian test nhưng state (static, cache trong bean singleton) có thể rò rỉ giữa các class dùng chung context'
+  ],
+  answer: [0, 4],
+  explain: `**Đáp án đúng: context được cache theo cấu hình và dùng lại; state singleton/static có thể rò rỉ.**
+
+### Vì sao đúng
+- **Context caching**: Spring Test giữ một hoặc nhiều {{ApplicationContext}} theo **key** gồm các yếu tố tạo context (class test, annotations như {{@SpringBootTest}}/{{@ActiveProfiles}}, {{@TestPropertySource}}, thứ tự {{ContextCustomizer}}...). Hai class có key giống nhau **dùng lại** context đã tạo, tiết kiệm 1–5 giây khởi động mỗi class. Đây là lý do nên **giữ cấu hình test thống nhất** giữa các class.
+- **Rò rỉ state**: vì context (và mọi bean singleton trong nó) được **dùng chung**, một test làm bẩn state (ghi field static, put vào cache nội bộ, đổi dữ liệu DB) sẽ ảnh hưởng class sau. Phải tự reset trong {{@BeforeEach}}/{{@AfterEach}} hoặc dùng {{@DirtiesContext}} khi thật sự cần.
+
+### Vì sao các phương án còn lại sai
+- **@DirtiesContext giúp tái sử dụng context**: sai — {{@DirtiesContext}} **buộc** bỏ context khỏi cache và nạp lại → **chậm hơn** (không tái sử dụng), đôi khi cần để cô lập state.
+- **Mỗi class context mới**: sai, mục đích của cache là dùng lại.
+- **@MockBean khác nhau KHÔNG tạo context mới**: **ngược lại** — mỗi tổ hợp {{@MockBean}}/{{@MockitoBean}} khác nhau tạo **key khác** → **context mới**, làm cache miss và test chậm. Đây là bẫy hay gặp.
+
+> Senior tip: thống nhất một "base test class" chung cấu hình để tối đa hoá cache hit. Tránh rải rác {{@MockBean}} với tập mock khác nhau — mỗi biến thể là một context riêng ngốn RAM và thời gian.`
+},
+{
+  id: 'qz-testing-057',
+  topic: 'testing',
+  q: `Bạn chỉ muốn test việc (de)serialize JSON của một DTO (Jackson), không cần web server, không cần DB. Slice test nào phù hợp nhất?
+~~~java
+@JsonTest
+class OrderJsonTest { @Autowired JacksonTester<Order> tester; }
+~~~`,
+  options: [
+    '@SpringBootTest đầy đủ',
+    '@WebMvcTest',
+    '@JsonTest',
+    '@DataJpaTest'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: @JsonTest.**
+
+### Vì sao đúng
+{{@JsonTest}} là test slice chuyên cho **Jackson (JSON)**: nó chỉ nạp các auto-config liên quan {{ObjectMapper}}, {{JacksonTester}}, {{@JsonComponent}}, module Jackson... **không** nạp controller, service, repository, web server. {{JacksonTester}} cho phép {{tester.write(order)}} và {{tester.read(...)}} để kiểm tra serialize/deserialize, field name, date format... Nhanh (vài chục ms), đúng trọng tâm.
+
+### Vì sao các phương án còn lại sai
+- **@SpringBootTest đầy đủ**: nạp cả app, khởi động mọi thứ, chậm; thừa cho việc chỉ kiểm JSON.
+- **@WebMvcTest**: slice cho tầng web (controller + MockMvc), không phải để test thuần Jackson; tuy có nạp converter nhưng nặng hơn và không có {{JacksonTester}} tiện lợi.
+- **@DataJpaTest**: slice cho JPA/DB, hoàn toàn không liên quan JSON.
+
+> Senior tip: các slice ({{@JsonTest}}, {{@WebMvcTest}}, {{@DataJpaTest}}) đều **roll back** test và **không** thay DB thật (trừ khi cấu hình). Dùng đúng slice giúp test nhanh và tránh phải mock những thứ không liên quan.`
+},
+{
+  id: 'qz-testing-058',
+  topic: 'testing',
+  q: `Trong @DataJpaTest, bạn muốn persist một entity rồi đọc lại để test. Ngoài repo, Spring cung cấp sẵn helper nào để thao tác EntityManager (persist, flush, clear) ngay trong test?
+~~~java
+@DataJpaTest
+class RepoTest {
+  @Autowired TestEntityManager em;
+  @Autowired OrderRepo repo;
+}
+~~~`,
+  options: [
+    'EntityManagerFactory',
+    'TestEntityManager',
+    'JdbcTemplate',
+    'DataSource'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: TestEntityManager.**
+
+### Vì sao đúng
+{{TestEntityManager}} là helper chỉ có trong test (do {{@DataJpaTest}} tự nạp), bọc {{EntityManager}} và thêm các method tiện cho test: {{em.persistAndFlush(o)}} (persist + flush để có id ngay), {{em.find(Order.class, id)}}, {{em.clear()}} (xoá persistence context để lần đọc sau đi thật xuống DB, tránh cache L1 che kết quả). Nó giúp test repository mà không phải tự xử lý transaction thủ công.
+
+### Vì sao các phương án còn lại sai
+- **EntityManagerFactory**: là factory để tạo {{EntityManager}}, không phải helper thao tác trực tiếp; dùng nó phải tự mở/đóng em và quản transaction, rườm rà.
+- **JdbcTemplate**: chạy SQL thô, bỏ qua JPA lifecycle, không hợp để test repository qua ORM.
+- **DataSource**: chỉ là nguồn kết nối, không thao tác entity.
+
+> Senior tip: hay dùng {{em.persistAndFlush}} rồi {{em.clear()}} trước khi gọi repo để đảm bảo test đọc từ DB chứ không từ cache L1 của persistence context — nếu không, bạn có thể test nhầm chính object trong bộ nhớ.`
+},
+{
+  id: 'qz-testing-059',
+  topic: 'testing',
+  multi: true,
+  q: `Về BDDMockito (given/willReturn) so với Mockito thường (when/thenReturn). Phát biểu nào đúng? (Chọn 2)
+~~~java
+given(repo.findById(1)).willReturn(Optional.of(order)); // BDD
+when(repo.findById(1)).thenReturn(Optional.of(order));    // thường
+~~~`,
+  options: [
+    'given(...).willReturn(...) và when(...).thenReturn(...) làm cùng một việc, chỉ khác phong cách đọc (BDD "Given-When-Then" đọc như tiếng Anh)',
+    'given/willReturn chậm hơn when/thenReturn nên không nên dùng',
+    'Với void method, BDD dùng willDoNothing().given(mock).method(); with when thì dùng doNothing().when(mock).method()',
+    'BDDMockito không hỗ trợ verify, chỉ hỗ trợ stubbing',
+    'given chỉ dùng được với @MockBean của Spring, không dùng với mock thuần'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: cùng chức năng khác phong cách; void method dùng willDoNothing().given(...).**
+
+### Vì sao đúng
+- **Cùng chức năng**: {{given(x).willReturn(y)}} tương đương {{when(x).thenReturn(y)}}; {{given(x).willThrow(e)}} ~ {{when(x).thenThrow(e)}}. Khác biệt thuần **phong cách**: BDD đọc liền mạch "Given điều kiện → When hành động → Then kết quả", hợp với {{@DisplayName}} tiếng Việt và cấu trúc Given/When/Then.
+- **Void method**: {{when(void)}} không compile nên phải dùng {{doNothing().when(mock).method()}}. BDD có bản đối xứng {{willDoNothing().given(mock).method()}} (và {{willThrow(e).given(mock).method()}}).
+
+### Vì sao các phương án còn lại sai
+- **Chậm hơn**: sai, chỉ là wrapper gọi lại API cũ, hiệu năng như nhau.
+- **Không hỗ trợ verify**: sai, BDD có {{then(mock).should().method()}} thay cho {{verify}}.
+- **Chỉ dùng với @MockBean**: sai, BDDMockito là lớp tiện ích thuần Mockito, dùng với {{@Mock}} bình thường.
+
+> Senior tip: chọn một phong cách và **nhất quán** trong dự án. Nhiều team thích BDD cho service test vì test đọc như đặc tả nghiệp vụ. Dù chọn gì, tránh trộn when và given trong cùng một test gây rối.`
+},
+{
+  id: 'qz-testing-060',
+  topic: 'testing',
+  q: `Method {{service.find(id)}} ném {{NotFoundException}} (checked exception) khi không thấy. Bạn muốn test đúng hành vi "ném exception này" một cách gọn gàng. Cách viết đúng?
+~~~java
+assertThrows(NotFoundException.class, () -> service.find(999));
+~~~`,
+  options: [
+    'assertThrows(NotFoundException.class, service.find(999));',
+    'try { service.find(999); fail("phải ném"); } catch (NotFoundException e) { }',
+    'assertThrows(NotFoundException.class, () -> service.find(999));',
+    'assertDoesNotThrow(() -> service.find(999));'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: assertThrows(NotFoundException.class, () -> service.find(999)).**
+
+### Vì sao đúng
+{{assertThrows}} nhận kiểu exception mong đợi và một {{Executable}} (lambda). Với checked exception như {{NotFoundException}}, lambda {{() -> service.find(999)}} vẫn compile vì {{Executable.execute()}} khai báo {{throws Throwable}}. JUnit chạy lambda, nếu ném đúng kiểu (hoặc subtype) thì pass và **trả về** exception để assert thêm message; nếu không ném hoặc ném kiểu khác thì fail. Gọn, không quên {{fail()}}.
+
+### Vì sao các phương án còn lại sai
+- **Truyền kết quả trực tiếp**: {{service.find(999)}} được **đánh giá ngay** khi dựng tham số, ném exception **trước khi** {{assertThrows}} chạy → test báo lỗi chứ không phải pass có kiểm soát.
+- **try/catch + fail thủ công**: chạy được nhưng dài dòng; dễ quên {{fail()}} (khi không ném, test pass oan), và không trả về exception để kiểm message.
+- **assertDoesNotThrow**: khẳng định **không** ném, ngược hoàn toàn yêu cầu.
+
+> Senior tip: muốn kiểm thêm nội dung, dùng {{NotFoundException ex = assertThrows(...); assertEquals("không thấy id 999", ex.getMessage());}}. Với lambda cần ném checked exception khác, {{assertThrows}} vẫn nhận (Executable throws Throwable) nên không cần try/catch bọc.`
 }
 
 );
