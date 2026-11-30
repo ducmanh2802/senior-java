@@ -122,6 +122,7 @@ Một đáp án: đúng 4 options không trùng, `answer` là số nguyên 0..3.
 | `\| a \| b \|` | bảng; dòng đầu là header, dòng `\|---\|` bị bỏ qua |
 | `~~~java` … `~~~` | code block (`java`, `sql`, `yaml`, `json`, `bash`, `text`) |
 | `~~~seq` … `~~~` | **sơ đồ sequence** vẽ thành SVG (js/core/diagram.js). Mỗi dòng: `title: …` (tuỳ chọn), `actors: A \| B \| C` (tuỳ chọn, phân cách bằng dấu gạch đứng), `A -> B: yêu cầu`, `B --> A: phản hồi`, `A -> A: tự xử lý`, `note A..C: ghi chú`. 2–6 actor, tên ngắn; text mỗi bước ≤ 60 ký tự. Validator báo lỗi nếu sai cú pháp. Dùng cho luồng nhiều bên (API ↔ DB ↔ Kafka, OAuth, chuyển tiền…) thay cho sơ đồ ASCII |
+| `~~~flow` … `~~~` | **sơ đồ kiến trúc / flowchart** vẽ thành SVG (js/core/diagram.js, xem `docs/DIAGRAMS.md`). Dòng: `title: …`, `dir: TB` (mặc định, hợp điện thoại) hoặc `dir: LR`; node `id[Hộp]`, `id((Tròn/actor))`, `id[(Database)]`, `id{Quyết định?}`; mũi tên `a -> b: nhãn`, `a --> b: nhãn` (nét đứt, async), `a <-> b`, chuỗi `a -> b -> c` (chuỗi không gắn nhãn); `group Tên: a, b` (khung nét đứt: VPC, service…). id chỉ gồm chữ/số/`_`; 2–16 node, nhãn ≤ 40 ký tự. Validator báo lỗi nếu sai cú pháp. Dùng thay cho sơ đồ ASCII khi minh hoạ kiến trúc, cấu trúc dữ liệu, cây quyết định |
 
 Bẫy hay gặp:
 - **Không** được có ký tự backtick `` ` `` bên trong đáp án, vì sẽ làm vỡ template literal.

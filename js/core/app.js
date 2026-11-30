@@ -310,6 +310,7 @@
         while (i < lines.length && !lines[i].startsWith('~~~')) buf.push(lines[i++]);
         i++;
         if (lang === 'seq' && window.Diagram) { html += window.Diagram.seqBlock(buf.join('\n')); continue; }
+        if (lang === 'flow' && window.Diagram && window.Diagram.flowBlock) { html += window.Diagram.flowBlock(buf.join('\n')); continue; }
         html += '<pre class="code" data-lang="' + esc(lang) + '"><code>' + highlight(buf.join('\n'), lang) + '</code></pre>';
         continue;
       }

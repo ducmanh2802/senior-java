@@ -371,6 +371,22 @@ body::after {   /* the trail: dots climbing from the bottom-left to the summit *
 .sq-step.sq-dim { opacity: .12; }
 .sq-step.sq-cur .sq-label, .sq-step.sq-cur .sq-note-t { font-weight: 700; fill: var(--accent); }
 .sq-step.sq-cur .sq-line { stroke: var(--accent); stroke-width: 2.5; }
+/* Flow / architecture diagrams (~~~flow): scale down to fit, then scroll sideways (min-width is set inline per diagram) */
+.fl { display: block; width: 100%; height: auto; margin: 0 auto; font-family: var(--font); }
+.fl-node { fill: var(--surface); stroke: var(--accent); stroke-width: 1.6; }
+.fl-actor { fill: var(--accent-soft); }
+.fl-db { fill: var(--info-soft); stroke: var(--info); }
+.fl-rim { fill: none; stroke: var(--info); stroke-width: 1.6; }
+.fl-dec { fill: var(--warn-soft); stroke: var(--warn); }
+.fl-node-t { fill: var(--text); font-size: 13px; font-weight: 600; }
+.fl-dec-t { font-size: 12px; }
+.fl-edge { fill: none; stroke: var(--muted); stroke-width: 1.6; }
+.fl-async { stroke-dasharray: 6 4; }
+.fl-head { fill: var(--muted); }
+.fl-pill { fill: var(--surface-2); stroke: var(--border); stroke-width: 1; }
+.fl-elabel { fill: var(--text); font-size: 11.5px; }
+.fl-group { fill: var(--surface-2); fill-opacity: .5; stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.fl-group-t { fill: var(--muted); font-size: 12px; font-weight: 700; }
 
 /* ---------- section palettes (2026-11-07): body[data-group] is set by the router from the nav group ----------
  * learn (Học) keeps the Java orange; practice = blue, interview = violet, career = teal. Every accent-coloured

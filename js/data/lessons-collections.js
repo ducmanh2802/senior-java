@@ -19,6 +19,22 @@ Bên trong {{HashMap}} là một mảng {{table}}, mỗi phần tử là một *
 2. Chỉ số bucket = {{(n - 1) & hash}} với {{n}} là kích thước mảng. Vì {{n}} luôn là **lũy thừa của 2**, phép AND này tương đương phép chia lấy dư nhưng nhanh hơn.
 3. Nếu bucket trống: tạo node mới. Nếu đã có node: duyệt các node, node nào có {{hash}} bằng nhau **và** {{equals}} trả về true thì ghi đè value; không có thì thêm node mới vào cuối.
 
+~~~flow
+title: Đường đi của put(key, value)
+dir: TB
+put[put key, value] -> h[hash = h ^ h >>> 16]
+h -> idx[i = (n - 1) & hash]
+idx -> empty{Bucket i trống?}
+empty -> newn[Tạo node mới]: có
+empty -> walk[Duyệt node trong bucket]: không
+walk -> same{Cùng hash và equals?}
+same -> over[Ghi đè value cũ]: có
+same -> tail[Thêm node vào cuối]: không
+newn -> grow{size > threshold?}
+tail -> grow
+grow -> resize[resize: gấp đôi table]: có
+~~~
+
 ~~~java
 Map<String, Integer> m = new HashMap<>();   // table chưa được tạo: lazy, lần put đầu mới cấp phát 16 bucket
 m.put("VCB", 1);   // hash("VCB") → bucket i
@@ -30,6 +46,18 @@ m.get("VCB");      // tính lại hash → đúng bucket → so equals → 1
 
 ### Va chạm: danh sách liên kết rồi tới cây
 Từ Java 8, một bucket bắt đầu là **danh sách liên kết**. Khi một bucket có **từ 8 node** (TREEIFY_THRESHOLD) **và** mảng đã có **ít nhất 64 bucket** (MIN_TREEIFY_CAPACITY), bucket đó chuyển thành **cây đỏ-đen**, nên tra cứu trong bucket giảm từ O(n) xuống O(log n). Nếu mảng còn nhỏ hơn 64, HashMap **resize** thay vì tạo cây, vì nhiều khả năng va chạm chỉ do mảng quá chật. Khi cây còn ≤ 6 node (sau resize), nó trở lại thành danh sách.
+
+~~~flow
+title: Một bucket đổi cấu trúc theo số node
+dir: TB
+col[Va chạm: nhiều key chung bucket] -> list[Danh sách liên kết, O(n)]
+list -> many{Bucket có từ 8 node?}
+many -> cap{Table có ít nhất 64 bucket?}: có
+many --> list: chưa, giữ danh sách
+cap -> tree[Cây đỏ-đen, O(log n)]: có
+cap -> rs[Resize table thay vì treeify]: không
+tree --> small[Còn ≤ 6 node sau resize: về list]
+~~~
 
 Cây cần so sánh được các key: nếu key implement {{Comparable}} thì dùng {{compareTo}}, nếu không HashMap dùng thứ tự phụ (tên class, {{identityHashCode}}). Đây là lý do một hệ thống bị tấn công **HashDoS** (gửi hàng nghìn key cùng hash) vẫn chịu được O(log n) thay vì sập vì O(n²).
 
@@ -1220,12 +1248,16 @@ Lỗi hay gặp:
 
 Cây heap là cây nhị phân **đầy đủ** nên được lưu gọn trong mảng {{Object[] queue}} mà không cần con trỏ: node ở chỉ số {{i}} có con ở {{2i + 1}} và {{2i + 2}}, cha ở {{(i - 1) / 2}}.
 
-~~~text
-mảng:  [ 1 | 3 | 2 | 7 | 4 | 5 ]        cây:        1
-chỉ số:  0   1   2   3   4   5                    /   \\
-                                                 3     2
-con của 1 (i=1): i=3 (7), i=4 (4)               / \\   /
-                                               7   4 5
+Ví dụ mảng {{[1, 3, 2, 7, 4, 5]}} (chỉ số 0 đến 5) chính là cây dưới đây. Mỗi node ghi "giá trị · chỉ số"; con của node {{3}} (i=1) nằm ở i=3 (giá trị 7) và i=4 (giá trị 4):
+
+~~~flow
+title: Min-heap [1, 3, 2, 7, 4, 5] lưu phẳng trong mảng
+dir: TB
+r0((1 · i=0)) -> r1((3 · i=1)): 2i + 1
+r0 -> r2((2 · i=2)): 2i + 2
+r1 -> r3((7 · i=3)): 2i + 1
+r1 -> r4((4 · i=4)): 2i + 2
+r2 -> r5((5 · i=5)): 2i + 1
 ~~~
 
 - {{offer(e)}}: đặt {{e}} vào cuối mảng rồi **sift-up**: so với cha, nhỏ hơn thì đổi chỗ, lặp lại. Tối đa chiều cao cây: **O(log n)**.
@@ -5027,5 +5059,4 @@ Lỗi hay gặp:
     related: ['collections-004', 'collections-024', 'collections-029'],
     tags: ['Iterator', 'ConcurrentModificationException', 'modCount', 'fail-fast', 'snapshot', 'removeIf'],
   }
-  );
-
+);

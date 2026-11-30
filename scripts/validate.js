@@ -61,6 +61,9 @@ function checkMarkup(file, id, field, s) {
   for (const m of s.matchAll(/^~~~seq[^\n]*\n([\s\S]*?)^~~~/gm)) {   // ~~~seq diagrams must parse (js/core/diagram.js)
     try { Diagram.parseSeq(m[1]); } catch (e) { err(file, `${id}.${field}: sơ đồ ~~~seq lỗi: ${e.message}`); }
   }
+  for (const m of s.matchAll(/^~~~flow[^\n]*\n([\s\S]*?)^~~~/gm)) {   // ~~~flow diagrams must parse (js/core/diagram.js)
+    try { Diagram.parseFlow(m[1]); } catch (e) { err(file, `${id}.${field}: sơ đồ ~~~flow lỗi: ${e.message}`); }
+  }
   const prose = s.replace(/~~~[\s\S]*?~~~/g, '');   // App.md does not parse {{…}} inside code fences
   const opens = (prose.match(/\{\{/g) || []).length, closes = (prose.match(/\}\}/g) || []).length;
   if (opens !== closes) err(file, `${id}.${field}: số {{ và }} không khớp (${opens}/${closes})`);
