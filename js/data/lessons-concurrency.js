@@ -6467,7 +6467,7 @@ class BoundedStack {
     },
     {
       q: 'False sharing là gì?',
-      options: ['Hai thread chia sẻ đúng một biến', 'Hai biến khác nhau nằm chung cache line (64 byte), ghi xen kẽ làm cache line ping-pong giữa core', 'Cache miss rate cao do dữ liệu lớn', 'Thread争夺锁导致的上下文切换'],
+      options: ['Hai thread chia sẻ đúng một biến', 'Hai biến khác nhau nằm chung cache line (64 byte), ghi xen kẽ làm cache line ping-pong giữa core', 'Cache miss rate cao do dữ liệu lớn', 'Thread lock contention gây context switch'],
       answer: 1,
       explain: 'False sharing: các biến logic độc lập nhưng liền kề trong bộ nhớ chung một cache line. Thread A ghi var1, thread B ghi var2 → CPU phải đồng bộ cache line → hiệu năng sụt giảm như tranh chấp thật. Khắc phục bằng padding/@Contended, nhưng tốn RAM và cache line size khác nhau giữa CPU.',
     },
@@ -8654,7 +8654,8 @@ Vấn đề của cách "duyệt Future theo thứ tự khai báo": nếu task 1
 
 ~~~java
 CompletionService<Integer> cs = new ExecutorCompletionService<>(pool);
-for (Callable<Integer> t : tasks) cs.submit(t);
+List<Future<Integer>> all = new ArrayList<>();
+        for (Callable<Integer> t : tasks) all.add(cs.submit(t));
 long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
 int handled = 0;
 Throwable firstError = null;
@@ -10163,5 +10164,580 @@ Lỗi hay gặp:
     ],
     related: ['concurrency-028', 'concurrency-030', 'concurrency-032', 'concurrency-038'],
     tags: ['saga', 'orchestration', 'compensating transaction', 'structured concurrency', 'microservices', 'distributed transaction', 'rollback'],
+  },
+  {
+    id: 'lesson-concurrency-041',
+    track: 'concurrency',
+    order: 41,
+    title: 'Semaphore công bằng (fair) và không công bằng: chen ngang (barging), bỏ đói request và chứng minh không rò permit qua nhiều đợt',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Giải thích được {{Semaphore}} mặc định **không công bằng** (non-fair) khác {{fair = true}} ở đâu, và hiện tượng chen ngang (barging) dẫn tới bỏ đói (starvation) là gì',
+      'Giới hạn tối đa 20 request song song gọi đối tác và **chứng minh một cách tất định** (deterministic) là không bao giờ vượt 20, bằng {{CountDownLatch}} giữ task ở trạng thái đang chạy',
+      'Chứng minh code **không rò permit** (permit leak) bằng cách chạy hai đợt liên tiếp: đợt 2 vẫn vào đúng 20 và {{availablePermits()}} trở lại 20',
+      'Tránh hai bẫy kinh điển: {{release()}} thiếu {{finally}} (rò permit) và over-release trong {{catch}} (phình permit)',
+    ],
+    body: `### Tóm tắt
+{{Semaphore}} (bộ đếm giấy phép) là một biến đếm chạy an toàn trên nhiều luồng, dùng để giới hạn số việc chạy **song song**. Mỗi đơn vị đếm gọi là một **permit** (giấy phép, hình dung như phiếu gửi xe): {{acquire()}} lấy một phiếu và **chờ** nếu đã hết, {{release()}} trả lại một phiếu. Mặc định Semaphore **không công bằng**; bài này nói về fair (công bằng) khác non-fair ở đâu, hiện tượng **chen ngang** (barging) và **bỏ đói** (starvation), rồi cách giới hạn tối đa 20 request song song gọi đối tác và **chứng minh không rò permit** qua nhiều đợt.
+
+### Vì sao cần: Semaphore "công bằng" tới đâu?
+Hãy hình dung một bãi gửi xe chỉ có 20 chỗ. Mỗi xe vào lấy một phiếu, ra trả phiếu. Nếu 20 chỗ đã đầy, xe thứ 21 phải **chờ** ở cổng. Đó chính là {{new Semaphore(20)}}. Câu hỏi phỏng vấn hay đào sâu: "khi một xe vừa ra, ai được vào trước — người đã chờ từ nãy hay người vừa tới?" Câu trả lời phụ thuộc vào tham số **fair**.
+
+### Non-fair (mặc định): nhanh nhưng có thể bỏ đói
+Với {{new Semaphore(20)}} (mặc định non-fair), khi có một permit được trả, thread **vừa gọi {{release()}}** hoặc thread **vừa được đánh thức** có thể giành permit trước cả thread đã xếp hàng chờ từ lâu. Hiện tượng này gọi là **barging** (chen ngang). Mặt tốt: throughput (số việc xong mỗi giây) thường cao hơn vì không phải chuyển ngữ cảnh sang thread đã chờ. Mặt xấu: một thread chờ liên tục có thể bị **starvation** (bỏ đói) — chờ rất lâu mới được cấp, trong khi các thread khác cứ chen ngang.
+
+### Fair: ai chờ trước được trước, nhưng đắt hơn
+{{new Semaphore(20, true)}} bật chế độ công bằng: Semaphore giữ một **hàng đợi FIFO** (vào trước ra trước) các thread đang chờ và chỉ cấp permit cho thread đứng đầu hàng đợi. Không ai bị bỏ đói, nhưng throughput thường **thấp hơn** vì mỗi lần cấp phải đánh thức đúng thread đã chờ (park/unpark) thay vì để thread đang chạy tiếp. Quy tắc thực tế: mặc định non-fair; chỉ bật fair khi bạn **đo được** hiện tượng bỏ đói (một request chờ vượt ngưỡng) và chấp nhận đánh đổi throughput.
+
+### Đo "đồng thời tối đa 20" bằng CountDownLatch
+{{CountDownLatch}} là "cái chốt đếm ngược": tạo với số n, mỗi thread xong gọi {{countDown()}}, ai gọi {{await()}} sẽ chờ tới khi đủ n. Để chứng minh Semaphore **không bao giờ cho quá 20** request chạy cùng lúc một cách tất định (không dựa vào may rủi thời gian), dùng mẹo giữ task ở trạng thái "đang chạy":
+1. Mỗi task: {{acquire()}}, rồi {{started.countDown()}} (báo "tôi đã vào"), rồi **chặn** trên một {{release}} latch (chưa cho chạy tiếp), cuối cùng mới {{release()}} permit.
+2. Thread chính chờ {{started}} đủ 20 trong 2 giây: nếu đúng 20 task vào được thì chốt đạt 0.
+3. Ngay lúc đó gọi {{sem.tryAcquire(100, MILLISECONDS)}}: phải trả **false** (đã hết 20 permit) — chứng minh không có permit thứ 21.
+4. Mở {{release}} latch, chờ mọi task kết thúc.
+
+### Chứng minh không rò permit: chạy hai đợt
+**Permit leak** (rò giấy phép) là bug kinh điển: nếu {{release()}} không nằm trong {{finally}} mà công việc ném exception, mỗi lỗi làm mất vĩnh viễn một permit; sau 20 lỗi thì {{acquire()}} chờ mãi và cả service đứng. Để chứng minh code **không** rò, hãy chạy **đợt 2** ngay sau đợt 1 với cùng một gate: nếu đợt 2 vẫn vào đúng 20 và {{availablePermits()}} trở lại 20, nghĩa là mọi permit đã được trả. Một đợt không đủ — hai đợt liên tiếp mới bắt được rò.
+
+### Over-release: cẩn thận "trả thừa"
+{{release()}} **không** yêu cầu bạn đã {{acquire()}} trước — gọi release khi chưa lấy sẽ **tăng** số permit. Nếu bạn {{release()}} trong cả {{catch}} (khi {{acquire()}} bị interrupt và **chưa** lấy được permit), mỗi lần lỗi lại thêm một permit ảo, giới hạn 20 phình thành 21, 22... và mất tác dụng. Cách đúng: đặt {{release()}} trong {{finally}} của khối đã {{acquire()}} thành công, hoặc dùng cờ {{acquired}} để chỉ release khi thật sự đã lấy.
+
+### Lỗi production hay gặp
+- {{release()}} thiếu {{finally}}: rò permit, sau N lỗi thì treo toàn bộ.
+- Over-release trong {{catch}}: giới hạn phình, đối tác nhận quá 20 request song song và trả 429.
+- Bật fair theo cảm giác: throughput tụt mà không cần thiết.
+- Dùng {{acquire()}} vô hạn cho web request: một permit bị chiếm lâu làm cả hàng chờ dồn ứ; nên {{tryAcquire(timeout)}} rồi fail-fast (429 kèm Retry-After).
+- Đặt permit = 20 nhưng pool thread chỉ 10: đồng thời thực tế là min(20, 10) = 10, không đạt 20 như kỳ vọng.
+
+### Liên hệ phỏng vấn
+Câu hay gặp: "Semaphore fair khác non-fair thế nào, khi nào dùng fair?", "làm sao chứng minh giới hạn 20 request song song là đúng?", "permit leak xảy ra ra sao và phòng thế nào?". Trả lời ăn điểm: nói được mặc định là non-fair và barging có thể gây bỏ đói, fair đổi throughput lấy công bằng; mô tả cách dùng CountDownLatch giữ task để chứng minh trần 20 một cách tất định; nêu permit leak do thiếu finally và cách phát hiện bằng hai đợt liên tiếp; và nhắc over-release khi release trong catch.`,
+    exercises: [
+      {
+        title: 'PartnerGate: giới hạn 20 song song, chọn fair/non-fair, không rò permit qua hai đợt',
+        prompt: `Viết lớp {{PartnerGate}} bọc một {{Semaphore}} để giới hạn số lời gọi song song tới đối tác.
+
+Chữ ký:
+- {{PartnerGate(int maxConcurrent)}}: mặc định **non-fair**.
+- {{PartnerGate(int maxConcurrent, boolean fair)}}: {{fair = true}} thì Semaphore công bằng (FIFO).
+- {{void acquire() throws InterruptedException}}: lấy một permit, chờ nếu hết.
+- {{boolean tryAcquire(long timeoutMs) throws InterruptedException}}: chờ tối đa {{timeoutMs}} mili giây; trả {{true}} nếu lấy được, {{false}} nếu hết giờ. Không bao giờ chờ quá {{timeoutMs}}.
+- {{void release()}}: trả một permit.
+- {{int availablePermits()}}: số permit đang rảnh.
+- {{maxConcurrent < 1}} thì constructor ném {{IllegalArgumentException}}.
+
+Test giữ 20 task ở trạng thái đang chạy bằng {{CountDownLatch}} để chứng minh trần 20 là tất định, rồi chạy **đợt 2** để chứng minh không rò permit.`,
+        starter: `class PartnerGate {
+    private final Semaphore sem;
+
+    PartnerGate(int maxConcurrent) {
+        this(maxConcurrent, false);
+    }
+
+    PartnerGate(int maxConcurrent, boolean fair) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void acquire() throws InterruptedException {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean tryAcquire(long timeoutMs) throws InterruptedException {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void release() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int availablePermits() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    interface CheckBody { void run() throws Exception; }
+    static void check(String name, CheckBody r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    // Giữ đúng n task ở trạng thái "đã acquire, đang chờ release latch".
+    // Chứng minh: (1) đúng n task vào được, (2) permit thứ n+1 bị từ chối, (3) sau khi mở latch, đủ n permit trở lại.
+    static void wave(PartnerGate gate, int n) {
+        CountDownLatch started = new CountDownLatch(n);
+        CountDownLatch release = new CountDownLatch(1);
+        List<Thread> ts = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            Thread t = new Thread(() -> {
+                try {
+                    gate.acquire();
+                    started.countDown();       // báo đã vào
+                    release.await();           // chặn: chưa trả permit
+                    gate.release();
+                } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            });
+            t.setDaemon(true);
+            ts.add(t);
+            t.start();
+        }
+        try {
+            if (!started.await(5, TimeUnit.SECONDS)) {
+                throw new AssertionError("chỉ " + (n - started.getCount()) + "/" + n + " task vào được (trần bị sai?)");
+            }
+            if (gate.tryAcquire(100)) {
+                throw new AssertionError("permit thứ " + (n + 1) + " được cấp: giới hạn " + n + " bị vượt");
+            }
+            eq(0, gate.availablePermits());
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        } finally {
+            release.countDown();
+            for (Thread t : ts) {
+                try { t.join(3000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+        }
+    }
+    public static void main(String[] args) {
+        check("caps at 20 concurrent (deterministic, held with latch)", () -> {
+            PartnerGate gate = new PartnerGate(20);
+            wave(gate, 20);
+            eq(20, gate.availablePermits());
+        });
+        check("second wave proves no permit leak", () -> {
+            PartnerGate gate = new PartnerGate(20);
+            wave(gate, 20);
+            eq(20, gate.availablePermits());
+            wave(gate, 20);
+            eq(20, gate.availablePermits());
+        });
+        check("tryAcquire timeout waits then returns false (load shedding)", () -> {
+            PartnerGate gate = new PartnerGate(2);
+            gate.acquire();
+            gate.acquire();
+            long t0 = System.nanoTime();
+            boolean got = gate.tryAcquire(150);
+            long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+            if (got) throw new AssertionError("được cấp khi đã hết permit");
+            if (elapsedMs < 100) throw new AssertionError("tryAcquire không chờ đủ timeout: " + elapsedMs + "ms");
+            eq(0, gate.availablePermits());
+            gate.release();
+            gate.release();
+            eq(2, gate.availablePermits());
+        });
+        check("over-release increases permits (documents the danger)", () -> {
+            PartnerGate gate = new PartnerGate(2);
+            gate.release();                 // trả khi chưa acquire
+            eq(3, gate.availablePermits());
+        });
+        check("fair mode still caps and returns all permits", () -> {
+            PartnerGate gate = new PartnerGate(5, true);
+            wave(gate, 5);
+            eq(5, gate.availablePermits());
+        });
+        check("invalid config throws IllegalArgumentException", () -> {
+            try { new PartnerGate(0); throw new AssertionError("maxConcurrent = 0 phải ném IllegalArgumentException"); }
+            catch (IllegalArgumentException expected) { }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class PartnerGate {
+    private final Semaphore sem;
+
+    PartnerGate(int maxConcurrent) {
+        this(maxConcurrent, false);
+    }
+
+    PartnerGate(int maxConcurrent, boolean fair) {
+        if (maxConcurrent < 1) throw new IllegalArgumentException("maxConcurrent must be >= 1");
+        this.sem = new Semaphore(maxConcurrent, fair);   // fair = true: hàng đợi FIFO, không bỏ đói
+    }
+
+    void acquire() throws InterruptedException {
+        sem.acquire();
+    }
+
+    boolean tryAcquire(long timeoutMs) throws InterruptedException {
+        return sem.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS);   // chờ có trần, hết giờ trả false
+    }
+
+    void release() {
+        sem.release();
+    }
+
+    int availablePermits() {
+        return sem.availablePermits();
+    }
+}`,
+        hints: [
+          'Constructor 2 tham số gọi {{this(maxConcurrent, false)}}; constructor chính tạo {{new Semaphore(maxConcurrent, fair)}} và kiểm tra {{maxConcurrent < 1}}.',
+          '{{tryAcquire(timeoutMs)}} gọi {{sem.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS)}} — chờ có trần, không bao giờ vượt timeout.',
+          'Để chứng minh trần 20 tất định: mỗi task {{acquire()}} rồi {{countDown()}} một started latch, sau đó chặn trên một release latch; khi started đủ 20 thì {{tryAcquire(100ms)}} phải false.',
+          'Chứng minh không rò permit: chạy hai đợt liên tiếp, mỗi đợt {{availablePermits()}} phải trở lại đúng 20.',
+        ],
+        explain: `Lời giải chỉ là một lớp bọc mỏng quanh {{Semaphore}}: {{fair}} truyền thẳng vào constructor, {{tryAcquire(timeoutMs)}} dùng overload có timeout, {{availablePermits()}} cho biết còn bao nhiêu permit. Điểm mấu chốt nằm ở **cách test** chứ không phải ở code.
+
+Tính tất định đến từ {{CountDownLatch}}: 20 task cùng {{acquire()}} rồi dừng ở {{release}} latch, nên tại thời điểm started đạt 20, chắc chắn đang có đúng 20 permit bị giữ. {{tryAcquire(100ms)}} khi đó buộc phải trả {{false}} — nếu Semaphore cho một permit thứ 21, test đỏ ngay, không phụ thuộc lịch thread.
+
+Hai đợt liên tiếp bắt được **permit leak**: nếu lời giải quên {{release()}} trong {{finally}} (ví dụ chỉ release ở cuối try), một exception giữa chừng sẽ làm mất permit; đợt 2 sẽ không đủ 20 và {{availablePermits()}} không về 20. Test "over-release" ghi lại sự thật {{release()}} không cần acquire trước — đó là lý do không bao giờ release trong {{catch}} khi acquire có thể đã bị interrupt.
+
+Lỗi hay gặp:
+- {{release()}} ngoài {{finally}}: rò permit, đợt 2 fail.
+- Release trong {{catch}}: over-release, {{availablePermits()}} vượt max.
+- Bật fair cho mọi gate: đúng nhưng throughput thấp hơn; chỉ bật khi đo được bỏ đói.
+- Dùng {{acquire()}} vô hạn cho web: nên {{tryAcquire(timeout)}} rồi trả 429.`,
+      },
+    ],
+    check: [
+      {
+        q: '{{new Semaphore(20)}} (mặc định) khác {{new Semaphore(20, true)}} ở điểm nào?',
+        options: ['Không khác gì', 'Bản mặc định non-fair: thread vừa release có thể chen ngang (barging) trước thread chờ lâu; bản fair cấp theo hàng đợi FIFO, không bỏ đói nhưng throughput thường thấp hơn', 'Bản fair giới hạn đúng 20 còn bản non-fair không giới hạn', 'Bản non-fair chỉ dùng cho một thread'],
+        answer: 1,
+        explain: `Mặc định là non-fair: khi có permit, thread đang chạy hoặc thread vừa được đánh thức có thể giành trước thread đã chờ (barging), đổi lại throughput cao hơn nhưng có thể bỏ đói. {{fair = true}} dùng hàng đợi FIFO nên không ai bị bỏ đói, nhưng park/unpark đúng thread chờ làm throughput thấp hơn. Cả hai đều giới hạn đúng số permit; khác nhau ở **thứ tự được cấp**.`,
+      },
+      {
+        q: 'Vì sao chạy **hai đợt** liên tiếp mới chứng minh được không rò permit, một đợt thì không?',
+        options: ['Vì hai đợt nhanh hơn', 'Vì rò permit chỉ lộ ra ở đợt sau: permit bị mất ở đợt 1 làm đợt 2 không đủ 20; một đợt không có gì để so sánh', 'Vì Semaphore cần khởi động hai lần', 'Vì CountDownLatch chỉ chạy được hai lần'],
+        answer: 1,
+        explain: `Rò permit là mất dần theo thời gian; đợt 1 vẫn có thể đủ 20 nếu rò xảy ra sau đó. Đợt 2 dùng lại cùng gate: nếu một permit đã mất, đợt 2 sẽ thiếu và {{availablePermits()}} không về 20. Hai đợt tạo ra phép so sánh "trước và sau", bắt được rò mà một đợt không thấy.`,
+      },
+      {
+        q: 'Bạn {{release()}} permit ngay trong khối {{catch}} (khi {{acquire()}} có thể đã bị interrupt và chưa lấy được permit). Hậu quả?',
+        options: ['Đúng, nên làm vậy', 'Over-release: khi acquire bị interrupt và chưa lấy được permit, release vẫn tăng số permit, giới hạn phình lên và mất tác dụng', 'Ném NullPointerException', 'Semaphore tự reset'],
+        answer: 1,
+        explain: `{{release()}} không kiểm tra bạn đã acquire chưa; nó luôn tăng số permit. Khi {{acquire()}} ném {{InterruptedException}} (chưa lấy được), {{release()}} trong catch thêm một permit ảo. Lặp lại nhiều lần thì trần 20 thành 21, 22... Cách đúng: chỉ release khi đã acquire thành công (đặt release trong finally của khối sau acquire, hoặc dùng cờ acquired).`,
+      },
+      {
+        q: 'Đối tác chỉ chịu 20 request song song, nhưng pool thread của bạn chỉ có 10 thread. Đồng thời thực tế là bao nhiêu?',
+        options: ['20, vì Semaphore(20)', '10, vì chỉ có 10 thread cùng chạy; đồng thời thực tế = min(permit, thread) = 10', '30, cộng cả hai', 'Không giới hạn'],
+        answer: 1,
+        explain: `Chỉ 10 thread tồn tại nên tối đa 10 lời gọi chạy cùng lúc, dù Semaphore cho tới 20 permit; 10 permit còn lại nằm rảnh. Đồng thời hiệu dụng = min(số permit, số thread). Muốn đạt 20 phải có ít nhất 20 thread (hoặc dùng virtual thread với Semaphore giới hạn tài nguyên).`,
+      },
+    ],
+    related: ['concurrency-011', 'concurrency-012', 'concurrency-032', 'concurrency-033'],
+    tags: ['Semaphore', 'fair', 'barging', 'starvation', 'permit leak', 'CountDownLatch', 'rate limit'],
+  },
+  {
+    id: 'lesson-concurrency-042',
+    track: 'concurrency',
+    order: 42,
+    title: 'Structured concurrency trên Java 17: truyền ngữ cảnh (traceId) cho task con — "structured" nghĩa là mọi con thuộc về cha, kể cả ngữ cảnh',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Giải thích structured concurrency là gì và vì sao trên Java 17 phải mô phỏng bằng {{ExecutorService}} + {{Future}} + {{get(timeout)}} + {{cancel(true)}}',
+      'Hiểu vì sao task con chạy trên thread khác nên {{ThreadLocal}} của cha (traceId, thông tin đăng nhập) **không** tự truyền sang con',
+      'Viết được {{ContextPool}} bọc executor: chụp ngữ cảnh **lúc submit**, phục hồi trong task con, và **dọn trong {{finally}}** để không rò sang task kế tiếp',
+      'Nêu được các bẫy: truyền mutable, {{InheritableThreadLocal}} không qua pool, và quên dọn gây "dính" traceId giữa các request',
+    ],
+    body: `### Tóm tắt
+**Structured concurrency** (song song có cấu trúc) là nguyên tắc: một nhóm task con chạy dưới sự quản lý của task cha; cha **không kết thúc** cho tới khi mọi con đã xong hoặc đã bị hủy; và khi một con lỗi thì hủy các con còn lại. Trên Java 17 (chưa có {{StructuredTaskScope}} của Java 21) ta mô phỏng bằng {{ExecutorService}} + {{Future}} + {{get(timeout)}} + {{cancel(true)}}. Nhưng có một mảnh hay bị bỏ quên: task con chạy trên **thread khác**, nên **ngữ cảnh** của cha ({{ThreadLocal}}: traceId để gom log, thông tin đăng nhập, transaction) **không tự truyền** sang con. "Structured" đúng nghĩa phải gồm cả việc mọi con mang cùng ngữ cảnh của cha — nếu không, log của con mất traceId và bạn không ghép nổi một chuỗi xử lý.
+
+### Vì sao ngữ cảnh không tự truyền
+{{ThreadLocal}} là "hộp riêng" gắn với từng thread: mỗi thread có một bản sao giá trị riêng, thread khác đọc không thấy. Khi cha đặt {{traceId}} vào ThreadLocal của nó rồi {{submit}} task sang pool, task con chạy trên **thread khác** với ThreadLocal rỗng. Đây là lý do trong log production bạn hay thấy: dòng của cha có {{traceId=abc}}, nhưng các dòng "gọi pricing...", "gọi inventory..." (chạy trong task con) lại {{traceId=null}} — không tài nào ghép lại thành một request.
+
+Thuật ngữ: **MDC** (Mapped Diagnostic Context) là một ThreadLocal trong thư viện log SLF4J, chứa các cặp key–value (như traceId) mà logger tự in ra mỗi dòng. Bài tập dưới đây **không** dùng SLF4J (chỉ JDK chuẩn), mà tự viết một {{ThreadLocal}} chứa {{Map}} đóng đúng vai trò đó, để bạn thấy tận gốc cơ chế.
+
+### Cách truyền: chụp lúc submit, phục hồi trong finally
+Khuôn đúng gồm ba bước:
+1. **Lúc submit** (đang chạy trên thread cha): đọc và **sao chép** ngữ cảnh hiện tại thành một bản chụp (snapshot). Phải sao chép, không giữ reference tới map gốc, vì cha có thể sửa tiếp.
+2. **Trong task con**, trước khi chạy việc thật: **phục hồi** bản chụp vào ThreadLocal của thread con.
+3. **Trong {{finally}}**: khôi phục ngữ cảnh **cũ** của thread con (thường là rỗng), để không rò sang task kế tiếp.
+
+### Vì sao phải dọn trong finally (bẫy pool tái dùng thread)
+Pool **tái sử dụng** thread. Nếu task con đặt traceId rồi không xóa, task **kế tiếp** chạy trên cùng thread đó sẽ thấy traceId cũ — log "dính" traceId của request trước, một bug cực khó lần. Vì vậy {{finally}} phải **khôi phục đúng giá trị trước đó** (lưu lại rồi gán lại), không chỉ {{clear()}} một cách bừa, vì nếu caller cố tình đặt sẵn ngữ cảnh trên thread pool thì clear sẽ xóa mất.
+
+### Chụp lúc submit hay lúc chạy?
+Phải chụp **lúc submit** (trên thread cha), không phải lúc task bắt đầu chạy. Nếu chờ tới lúc con chạy mới đọc ThreadLocal của cha, có thể cha đã đổi sang request khác (thread của cha cũng được pool tái dùng) — con nhận nhầm ngữ cảnh. Bài tập có một case kiểm tra đúng điểm này bằng {{CountDownLatch}}: cha chụp t1, rồi đổi sang t2 **trước khi** con chạy; con vẫn phải thấy t1.
+
+### Liên hệ thư viện thật
+- Spring: {{TaskDecorator}} bọc executor, chụp MDC/SecurityContext ở submit và phục hồi ở con.
+- {{TransmittableThreadLocal}} (Alibaba) và Micrometer **Context Propagation**: truyền ngữ cảnh qua pool mà không phải bọc thủ công từng task.
+- Java 21 {{ScopedValue}}: hướng thay thế ThreadLocal cho việc truyền context (bất biến, giới hạn phạm vi), an toàn hơn với virtual thread.
+
+### Lỗi production hay gặp
+- Không truyền context: log con mất traceId, không trace được cả request.
+- Truyền mutable object rồi con sửa: cha thấy thay đổi ngoài ý muốn — nên truyền bản sao bất biến.
+- Quên dọn {{finally}}: rò ngữ cảnh sang task sau trên cùng thread.
+- Dùng {{InheritableThreadLocal}}: chỉ truyền khi **tạo** thread mới, **không** truyền qua pool (thread đã tồn tại từ trước) — sai lầm phổ biến khi "chuyển sang executor cho nhanh".
+
+### Liên hệ phỏng vấn
+Câu hay gặp: "structured concurrency là gì, làm trên Java 17 ra sao?", "vì sao log của task con mất traceId, sửa thế nào?", "InheritableThreadLocal có truyền qua thread pool không?". Trả lời ăn điểm: định nghĩa structured concurrency bằng vòng đời và hủy dây chuyền; chỉ ra ThreadLocal không tự truyền qua thread khác; mô tả khuôn chụp-lúc-submit, phục hồi-trong-con, dọn-trong-finally; và giải thích InheritableThreadLocal chỉ đúng khi tạo thread mới nên vô dụng với pool.`,
+    exercises: [
+      {
+        title: 'ContextPool: bọc executor để truyền ngữ cảnh ThreadLocal cho task con, không rò sang task sau',
+        prompt: `Bài tập chỉ dùng JDK chuẩn, nên ta tự viết một {{Ctx}} giữ ngữ cảnh bằng {{ThreadLocal}} (đóng vai MDC).
+
+{{Ctx}} (đã cho sẵn, đừng sửa): {{set(k, v)}}, {{get(k)}}, {{clear()}}, {{snapshot()}} (trả bản sao hoặc null), {{restore(snap)}} (null thì xóa).
+
+Viết {{ContextPool}} bọc một {{ExecutorService}}:
+- {{ContextPool(ExecutorService delegate)}}.
+- {{<T> Future<T> submit(Callable<T> task)}}: chụp ngữ cảnh của thread gọi **lúc submit**, trong task con phục hồi bản chụp, chạy {{task.call()}}, và trong {{finally}} khôi phục ngữ cảnh cũ của thread con (không rò sang task kế tiếp).
+- {{void execute(Runnable task)}}: cùng cơ chế cho Runnable.
+- {{void shutdown()}}: gọi {{delegate.shutdown()}}.
+
+Test kiểm tra: con thấy ngữ cảnh của cha; thay đổi của con không ảnh hưởng cha; không dính sang task sau trên cùng thread pool; chụp lúc submit (không phải lúc chạy); ngữ cảnh rỗng không gây lỗi.`,
+        starter: `import java.util.concurrent.*;
+
+class Ctx {
+    private static final ThreadLocal<java.util.Map<String, String>> TL = new ThreadLocal<>();
+
+    static void set(String k, String v) {
+        java.util.Map<String, String> m = TL.get();
+        if (m == null) { m = new java.util.HashMap<>(); TL.set(m); }
+        m.put(k, v);
+    }
+
+    static String get(String k) {
+        java.util.Map<String, String> m = TL.get();
+        return m == null ? null : m.get(k);
+    }
+
+    static void clear() {
+        TL.remove();
+    }
+
+    static java.util.Map<String, String> snapshot() {
+        java.util.Map<String, String> m = TL.get();
+        return m == null ? null : new java.util.HashMap<>(m);
+    }
+
+    static void restore(java.util.Map<String, String> snap) {
+        if (snap == null) TL.remove();
+        else TL.set(new java.util.HashMap<>(snap));
+    }
+}
+
+class ContextPool {
+    private final ExecutorService delegate;
+
+    ContextPool(ExecutorService delegate) {
+        this.delegate = delegate;
+    }
+
+    <T> Future<T> submit(Callable<T> task) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void execute(Runnable task) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void shutdown() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    interface CheckBody { void run() throws Exception; }
+    static void check(String name, CheckBody r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static ThreadFactory daemon() {
+        return r -> { Thread t = new Thread(r); t.setDaemon(true); return t; };
+    }
+    static String await(ContextPool cp, Callable<String> c) {
+        try { return cp.submit(c).get(5, TimeUnit.SECONDS); }
+        catch (Exception e) { throw new AssertionError(e); }
+    }
+    public static void main(String[] args) {
+        Ctx.clear();
+        check("child sees parent's context", () -> {
+            ExecutorService pool = Executors.newFixedThreadPool(2, daemon());
+            ContextPool cp = new ContextPool(pool);
+            Ctx.set("traceId", "abc");
+            try { eq("abc", await(cp, () -> Ctx.get("traceId"))); }
+            finally { pool.shutdownNow(); Ctx.clear(); }
+        });
+        check("child changes do not leak to parent", () -> {
+            ExecutorService pool = Executors.newFixedThreadPool(2, daemon());
+            ContextPool cp = new ContextPool(pool);
+            Ctx.clear();
+            Ctx.set("traceId", "p");
+            try {
+                String got = await(cp, () -> { Ctx.set("x", "1"); return Ctx.get("traceId"); });
+                eq("p", got);
+                eq(null, Ctx.get("x"));
+                eq("p", Ctx.get("traceId"));
+            } finally { pool.shutdownNow(); Ctx.clear(); }
+        });
+        check("no leak to next task on the same pool thread", () -> {
+            ExecutorService pool = Executors.newSingleThreadExecutor(daemon());
+            ContextPool cp = new ContextPool(pool);
+            Ctx.clear();
+            try {
+                CountDownLatch done1 = new CountDownLatch(1);
+                cp.execute(() -> { Ctx.set("a", "1"); done1.countDown(); });
+                if (!done1.await(2, TimeUnit.SECONDS)) throw new AssertionError("task1 không chạy");
+                eq(null, await(cp, () -> Ctx.get("a")));   // cùng thread pool, nhưng không dính
+            } finally { pool.shutdownNow(); Ctx.clear(); }
+        });
+        check("snapshot taken at submit time, not at run time", () -> {
+            ExecutorService pool = Executors.newSingleThreadExecutor(daemon());
+            ContextPool cp = new ContextPool(pool);
+            Ctx.clear();
+            CountDownLatch childStarted = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            Ctx.set("traceId", "t1");
+            try {
+                Future<String> f = cp.submit(() -> {
+                    childStarted.countDown();
+                    try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                    return Ctx.get("traceId");
+                });
+                if (!childStarted.await(2, TimeUnit.SECONDS)) throw new AssertionError("con chưa vào");
+                Ctx.set("traceId", "t2");     // cha đổi SAU khi submit
+                release.countDown();
+                eq("t1", f.get(2, TimeUnit.SECONDS));   // con vẫn thấy t1
+            } catch (Exception e) { throw new AssertionError(e); }
+            finally { pool.shutdownNow(); Ctx.clear(); }
+        });
+        check("null context is handled without error", () -> {
+            ExecutorService pool = Executors.newFixedThreadPool(2, daemon());
+            ContextPool cp = new ContextPool(pool);
+            Ctx.clear();
+            try { eq(null, await(cp, () -> Ctx.get("nope"))); }
+            finally { pool.shutdownNow(); Ctx.clear(); }
+        });
+        check("execute propagates context too", () -> {
+            ExecutorService pool = Executors.newFixedThreadPool(2, daemon());
+            ContextPool cp = new ContextPool(pool);
+            Ctx.clear();
+            Ctx.set("k", "v");
+            try {
+                CountDownLatch done = new CountDownLatch(1);
+                java.util.concurrent.atomic.AtomicReference<String> seen = new java.util.concurrent.atomic.AtomicReference<>();
+                cp.execute(() -> { seen.set(Ctx.get("k")); done.countDown(); });
+                if (!done.await(2, TimeUnit.SECONDS)) throw new AssertionError("execute không chạy");
+                eq("v", seen.get());
+            } finally { pool.shutdownNow(); Ctx.clear(); }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `import java.util.concurrent.*;
+
+class Ctx {
+    private static final ThreadLocal<java.util.Map<String, String>> TL = new ThreadLocal<>();
+
+    static void set(String k, String v) {
+        java.util.Map<String, String> m = TL.get();
+        if (m == null) { m = new java.util.HashMap<>(); TL.set(m); }
+        m.put(k, v);
+    }
+
+    static String get(String k) {
+        java.util.Map<String, String> m = TL.get();
+        return m == null ? null : m.get(k);
+    }
+
+    static void clear() {
+        TL.remove();
+    }
+
+    static java.util.Map<String, String> snapshot() {
+        java.util.Map<String, String> m = TL.get();
+        return m == null ? null : new java.util.HashMap<>(m);
+    }
+
+    static void restore(java.util.Map<String, String> snap) {
+        if (snap == null) TL.remove();
+        else TL.set(new java.util.HashMap<>(snap));
+    }
+}
+
+class ContextPool {
+    private final ExecutorService delegate;
+
+    ContextPool(ExecutorService delegate) {
+        this.delegate = delegate;
+    }
+
+    <T> Future<T> submit(Callable<T> task) {
+        java.util.Map<String, String> snap = Ctx.snapshot();   // chụp LÚC SUBMIT, trên thread cha
+        return delegate.submit(() -> {
+            java.util.Map<String, String> old = Ctx.snapshot(); // ngữ cảnh cũ của thread con
+            Ctx.restore(snap);                                 // phục hồi cho con
+            try {
+                return task.call();
+            } finally {
+                Ctx.restore(old);                              // dọn: không rò sang task sau
+            }
+        });
+    }
+
+    void execute(Runnable task) {
+        java.util.Map<String, String> snap = Ctx.snapshot();
+        delegate.execute(() -> {
+            java.util.Map<String, String> old = Ctx.snapshot();
+            Ctx.restore(snap);
+            try {
+                task.run();
+            } finally {
+                Ctx.restore(old);
+            }
+        });
+    }
+
+    void shutdown() {
+        delegate.shutdown();
+    }
+}`,
+        hints: [
+          'Trong {{submit}}: {{Map snap = Ctx.snapshot()}} **trước** khi gọi {{delegate.submit}} — đây là thread cha, ngữ cảnh đang có.',
+          'Trong lambda của con: {{Map old = Ctx.snapshot()}} (lưu cái cũ), {{Ctx.restore(snap)}}, chạy {{task.call()}} trong {{try}}, và trong khối {{finally}} gọi {{Ctx.restore(old)}}.',
+          '{{execute(Runnable)}} làm y hệt nhưng gọi {{task.run()}} và không trả giá trị.',
+          '{{shutdown()}} chỉ cần gọi {{delegate.shutdown()}}.',
+        ],
+        explain: `Ba dòng làm nên lời giải: {{snap = Ctx.snapshot()}} ở thread cha (chụp bản sao), {{Ctx.restore(snap)}} ở đầu task con (phục hồi), và {{Ctx.restore(old)}} trong {{finally}} (dọn về trạng thái cũ của thread con).
+
+Vì sao chụp lúc submit? Test "snapshot taken at submit time" cho con chờ trên một latch, cha đổi {{traceId}} sang t2, rồi mới thả con chạy. Nếu bạn đọc ngữ cảnh ở **lúc con chạy**, con sẽ thấy t2 (sai). Chụp lúc submit cho con thấy đúng t1.
+
+Vì sao dọn trong {{finally}}? Test "no leak to next task on the same pool thread" dùng một thread pool duy nhất: task1 đặt {{a=1}}; nếu không dọn, thread pool đó giữ {{a=1}} và task2 (cùng thread) đọc thấy 1. {{finally}} khôi phục {{old}} (rỗng) nên task2 thấy null.
+
+Lỗi hay gặp:
+- Đọc {{Ctx.snapshot()}} **bên trong** lambda con thay vì ngoài (chụp nhầm thời điểm).
+- Chỉ {{Ctx.clear()}} trong finally thay vì khôi phục {{old}}: xóa mất ngữ cảnh mà caller cố tình đặt.
+- Truyền object mutable rồi con sửa: nên snapshot là bản sao.
+- Dùng {{InheritableThreadLocal}}: không qua pool.`,
+      },
+    ],
+    check: [
+      {
+        q: 'Vì sao log của task con (chạy trong executor) thường có {{traceId=null}} trong khi task cha có traceId?',
+        options: ['Vì logger không hỗ trợ', 'Vì task con chạy trên thread khác, {{ThreadLocal}} của cha không tự truyền sang thread con', 'Vì executor xóa mọi ThreadLocal', 'Vì traceId là biến static'],
+        answer: 1,
+        explain: `{{ThreadLocal}} là hộp riêng theo từng thread; con chạy trên thread khác nên đọc ThreadLocal của nó (rỗng). Muốn con có traceId phải chủ động chụp ở cha (lúc submit) và phục hồi ở con. Logger không liên quan; executor không "xóa" gì cả, chỉ là thread khác.`,
+      },
+      {
+        q: '{{InheritableThreadLocal}} có truyền ngữ cảnh qua một thread pool đã tạo sẵn không?',
+        options: ['Có, luôn truyền', 'Không: nó chỉ sao chép sang thread **mới được tạo**; thread trong pool đã tồn tại từ trước nên không nhận', 'Có, nếu dùng fair pool', 'Chỉ truyền khi bật virtual thread'],
+        answer: 1,
+        explain: `{{InheritableThreadLocal}} sao chép giá trị từ thread cha sang thread **con được tạo mới** tại thời điểm {{new Thread}}. Thread trong pool được tạo từ trước (lúc pool khởi tạo), nên không có quan hệ cha–con với request hiện tại và không nhận ngữ cảnh. Đây là lý do phải bọc executor ({{TaskDecorator}}/{{ContextPool}}) thay vì dựa vào InheritableThreadLocal.`,
+      },
+      {
+        q: 'Trong ContextPool, vì sao phải {{Ctx.restore(old)}} trong {{finally}} thay vì chỉ {{Ctx.clear()}}?',
+        options: ['Để nhanh hơn', 'Để khôi phục đúng ngữ cảnh cũ của thread con (có thể caller đã đặt sẵn) và tránh dính sang task kế tiếp; clear bừa sẽ xóa mất ngữ cảnh caller cố ý đặt', 'Vì clear không tồn tại', 'Vì restore tự động retry'],
+        answer: 1,
+        explain: `Pool tái dùng thread; nếu không dọn, task sau trên cùng thread thấy traceId cũ. Nhưng {{clear()}} một cách bừa còn xóa mất ngữ cảnh mà caller cố tình đặt trên thread đó. Khôi phục {{old}} (giá trị chụp trước khi con chạy) vừa dọn vừa tôn trọng trạng thái trước đó.`,
+      },
+      {
+        q: 'Structured concurrency trên Java 17 được mô phỏng bằng bộ công cụ nào?',
+        options: ['{{StructuredTaskScope}}', '{{ExecutorService}} + {{Future}} + {{get(timeout)}} + {{cancel(true)}}', '{{CompletableFuture}} bắt buộc', '{{Thread.stop}}'],
+        answer: 1,
+        explain: `{{StructuredTaskScope}} chỉ có từ Java 21 (JEP 453). Trên Java 17 ta dùng ExecutorService submit các task, giữ danh sách Future, {{get(timeout)}} từng cái, khi một cái lỗi/timeout thì {{cancel(true)}} các cái còn lại và {{shutdownNow()}} trong finally. {{Thread.stop}} đã bị gỡ, không dùng.`,
+      },
+    ],
+    related: ['concurrency-004', 'concurrency-013', 'concurrency-030', 'concurrency-038'],
+    tags: ['structured concurrency', 'ThreadLocal', 'context propagation', 'traceId', 'MDC', 'TaskDecorator', 'Java 17'],
   }
 );

@@ -3202,6 +3202,8 @@ window.DATA_INDEX = {
     {"id":"lesson-concurrency-038","track":"concurrency","order":38,"title":"Structured concurrency cho aggregator: thu gom thành công và thất bại","level":"senior","minutes":35},
     {"id":"lesson-concurrency-039","track":"concurrency","order":39,"title":"Semaphore thích ứng: điều chỉnh permit động theo sức khỏe downstream (adaptive bulkhead)","level":"senior","minutes":40},
     {"id":"lesson-concurrency-040","track":"concurrency","order":40,"title":"Structured concurrency cho saga pattern: compensating transactions khi một bước thất bại","level":"senior","minutes":45},
+    {"id":"lesson-concurrency-041","track":"concurrency","order":41,"title":"Semaphore công bằng (fair) và không công bằng: chen ngang (barging), bỏ đói request và chứng minh không rò permit qua nhiều đợt","level":"senior","minutes":35},
+    {"id":"lesson-concurrency-042","track":"concurrency","order":42,"title":"Structured concurrency trên Java 17: truyền ngữ cảnh (traceId) cho task con — \"structured\" nghĩa là mọi con thuộc về cha, kể cả ngữ cảnh","level":"senior","minutes":35},
     {"id":"lesson-spring-001","track":"spring","order":1,"title":"IoC và DI: container quản lý object","level":"mid","minutes":30},
     {"id":"lesson-spring-002","track":"spring","order":2,"title":"AOP và proxy: lời gọi nội bộ bỏ qua advice","level":"senior","minutes":30},
     {"id":"lesson-spring-003","track":"spring","order":3,"title":"@Transactional: propagation và rollback","level":"senior","minutes":35},
