@@ -15152,5 +15152,257 @@ JFR continuous recording + exact allocation event cho hotspot. Event streaming b
   ],
   tags: ['JFR', 'allocation hotspot', 'event streaming', 'async-profiler']
 },
+{
+  id: 'concurrency-105',
+  topic: 'concurrency',
+  level: 'senior',
+  q: 'Sau khi bật {{spring.threads.virtual.enabled=true}} trong Spring Boot 3.2 (Java 21), p99 không cải thiện và một số log nền bị mất requestId — nguyên nhân và cách xử lý là gì?',
+  a: `**Tóm tắt:** {{spring.threads.virtual.enabled=true}} khiến Spring Boot 3.2 chạy request Tomcat và các task executor trên virtual thread: mỗi request một virtual thread mới, ít carrier thread (gần bằng số CPU) phục vụ hàng nghìn request đang chờ I/O. Ba rủi ro lớn: (1) giá trị ThreadLocal/MDC không lan truyền qua virtual thread mới, nên log nền có thể mất requestId; (2) block bên trong {{synchronized}} hoặc lệnh native pin virtual thread vào carrier trên Java 21–23, làm số request song song sụp về đúng số carrier; (3) virtual thread rẻ nhưng pool JDBC, connection đối tác và file descriptor không rẻ, nên nút thắt dịch chuyển từ thread xuống pool bên dưới. Chỉ bật cho workload I/O-bound; không bật cho CPU-bound, task giữ object lớn trong ThreadLocal, hoặc thư viện thứ ba chưa sửa pinning.
+
+### Hiểu nhanh
+Virtual thread giống chiếc xe taxi dùng chung: khách xuống xe vào quán ăn (chờ I/O), xe chạy đi đón khách khác; ăn xong một chiếc xe bất kỳ đón tiếp. Spring Boot 3.2 tự đặt Tomcat connector và TaskExecutor dùng virtual thread khi bật cờ này. Số xe (carrier) chỉ bằng số CPU nhưng phục vụ hàng nghìn khách. Pinning là khách bắt tài xế "đợi không được đi" — xảy ra khi virtual thread block bên trong {{synchronized}} hoặc native call. MDC là nhãn dán gắn vào từng thread (requestId, userId), virtual thread mới tạo không mang nhãn của thread cũ.
+
+### Thuật ngữ
+- **Virtual thread**: thread nhẹ do JVM quản lý, stack lưu trên heap.
+- **Carrier thread**: platform thread thực sự chạy virtual thread, số lượng cố định gần bằng số CPU.
+- **Mount / unmount**: gắn virtual thread lên carrier để chạy / tháo ra khi chờ I/O.
+- **Pinning**: virtual thread bị dính vào carrier, không unmount được khi block.
+- **MDC (Mapped Diagnostic Context)**: map trong logging gắn requestId/userId vào mọi dòng log, cài đặt bằng ThreadLocal.
+- **ThreadLocal**: dữ liệu riêng cho mỗi thread, không tự di chuyển qua virtual thread mới.
+- **Carrier pool**: ForkJoinPool riêng dùng để lập lịch virtual thread, không phải commonPool.
+
+### Cơ chế trong Spring Boot 3.2 (từng bước)
+1. Bật {{spring.threads.virtual.enabled=true}}: Spring Boot tự cấu hình Tomcat connector để mỗi request chạy trên virtual thread mới.
+2. Task executor của Spring (@Async, @Scheduled, executor của CompletableFuture nếu dùng bean của Spring) cũng chạy trên virtual thread qua VirtualThreadTaskExecutor.
+3. Mỗi request nhận một virtual thread mới, chạy vài micro giây tính toán, rồi chờ DB/HTTP: tại đây virtual thread unmount, stack cất xuống heap, carrier lấy request khác.
+4. Khi xong I/O, virtual thread mount lại carrier bất kỳ và tiếp tục từ đúng nơi dừng.
+5. Kết quả: 8 carrier có thể phục vụ 5000–10.000 request đồng thời, miễn là phần lớn thời gian là chờ I/O.
+
+### Ba rủi ro lớn và cách xử lý
+
+**1. MDC/ThreadLocal không đi theo virtual thread mới**
+MDC.put đặt giá trị vào ThreadLocal của thread đang chạy. Spring tạo virtual thread mới cho request, nên các phần code chạy trong cùng request nhưng trên virtual thread khác (ví dụ CompletableFuture chạy nền) không thấy requestId. Cách xử lý: không giả định MDC truyền tự động; dùng Micrometer ContextPropagation để copy ngữ cảnh vào executor, hoặc đẩy requestId làm tham số rõ ràng vào từng method; với JDK 21–24 (preview), JDK 25 (chính thức qua JEP 506), ScopedValue là thay thế an toàn hơn ThreadLocal.
+
+**2. Pinning do synchronized và native call**
+Trên Java 21–23, virtual thread block bên trong {{synchronized}} (kể cả Object.wait) hoặc native call giữ carrier, không unmount. Nhiều request cùng chạm đoạn đó thì throughput sụp về đúng số carrier. Cách xử lý: phát hiện bằng JFR event {{jdk.VirtualThreadPinned}} hoặc flag {{-Djdk.tracePinnedThreads=full}} (Java 21–23, đã bỏ từ JDK 24); thay synchronized bằng ReentrantLock ở đoạn có I/O, hoặc nâng thư viện JDBC/HTTP lên bản đã bỏ synchronized trong đường I/O; hoặc nâng JDK 24+ (pinning cho synchronized đã bỏ từ JDK 24).
+
+**3. Nút thắt dịch chuyển xuống pool bên dưới**
+Virtual thread rẻ, nhưng 20 connection HikariCP chỉ cho 20 request gọi DB đồng thời. 10.000 virtual thread → 20 chạy DB, 9980 chờ; p99 không cải thiện. Cách xử lý: dimension pool JDBC theo quota DB, đặt Semaphore cho mỗi đối tác ngoài, và luôn có timeout + fallback.
+
+### Khi nào KHÔNG nên bật
+- Task CPU-bound (mã hóa, nén, tính toán trọng): virtual thread không tạo thêm core, chỉ thêm chi phí lập lịch.
+- Task giữ object lớn trong ThreadLocal: mỗi virtual thread mới là một bản, hàng trăm nghìn request là hàng trăm nghìn bản, dễ OOM heap.
+- Thư viện thứ ba dùng {{synchronized}} rộng trong đường I/O và chưa thể upgrade: pinning làm hiệu năng kém hơn platform thread.
+- Ứng dụng dùng reactive stack (WebFlux) đã chạy tốt: không cần thêm virtual thread.
+
+### Mã mẫu: truyền MDC vào executor (Java 21)
+~~~java
+import org.slf4j.MDC;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+
+Map<String, String> mdc = MDC.getCopyOfContextMap(); // chụp MDC ở thread request
+CompletableFuture.runAsync(() -> {
+    if (mdc != null) MDC.setContextMap(mdc);          // cài lại vào virtual thread
+    try {
+        // MDC có requestId ở đây, an toàn với virtual thread
+        partnerService.call();
+    } finally {
+        MDC.clear();                                  // dọn để không rò sang task khác
+    }
+}, virtualThreadExecutor);
+~~~
+Lưu ý: CompletableFuture.supplyAsync(fn) **không truyền executor** vẫn chạy trên {{ForkJoinPool.commonPool}} (platform thread), không phải virtual thread, dù đã bật cờ Spring Boot.
+
+### Bảng chọn bật hay không
+| Workload | Nên bật virtual thread? | Lý do |
+|---|---|---|
+| API gọi nhiều DB/HTTP, I/O nặng | Có | Nhiều request chạy song song trên ít carrier |
+| CPU-bound (mã hóa, báo cáo) | Không | Không tạo thêm core |
+| Giữ object lớn trong ThreadLocal | Không | Dễ OOM heap |
+| WebFlux reactive đã chạy tốt | Không | Không có lợi ích đáng kể |
+| Thư viện cũ pin synchronized nặng | Không (chưa sửa) | Throughput sụp về số carrier |
+
+### Lỗi hay gặp
+- **Bật virtual thread rồi quên giới hạn pool JDBC**: triệu chứng là p99 không giảm, DB báo hết connection, Hikari timeout hàng loạt. Cách tránh: Semaphore + timeout cho mỗi đối tác.
+- **Đưa virtual thread vào FixedThreadPool để "tái dùng"**: mất lợi ích, còn rò ThreadLocal giữa task. Cách tránh: mỗi task một virtual thread mới.
+- **Giả định CompletableFuture async chạy trên virtual thread**: supplyAsync không executor dùng commonPool platform thread. Cách tránh: truyền virtualThreadExecutor rõ ràng.
+- **MDC mất trong log nền**: triệu chứng là requestId null, truy vết incident khó. Cách tránh: copy ngữ cảnh qua ContextPropagation.
+
+### Ví dụ đời thực
+Service Spring Boot 3.2 xử lý API tìm sản phẩm, gọi 3 dịch vụ hàng hạ tầng (giá 120 ms, tồn kho 80 ms, vận chuyển 300 ms) song song. Trước khi bật virtual thread: Tomcat platform thread 200, burst 5000 request → 200 chạy, 4800 chờ hàng, p99 2,5 s, CPU 92%. Sau khi bật {{spring.threads.virtual.enabled=true}}: 5000 request chạy song song trên 8 carrier, p99 giảm xuống 420 ms (giới hạn bởi dịch vụ chậm nhất), CPU giảm 45%. Tuy nhiên p99 kẹt ở 420 ms: JFR ghi các virtual thread chờ connection HikariCP, metric hikaricp_connections_active dính 20/20. Điều tra: pool DB chỉ 20 connection là nút thắt. Sửa: tăng HikariCP lên 50 connection, đặt Semaphore(50) trước mỗi call DB, p99 ổn định 310 ms, throughput 5000 rps, không lỗi connection timeout trong 30 ngày theo dõi. Đồng thời phát hiện log nền mất requestId vì CompletableFuture chạy trên thread khác; sửa bằng ContextPropagation copy MDC. Kết quả: p99 310 ms, log đầy đủ requestId, 0 outage do thread.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bật spring.threads.virtual.enabled=true cho Spring Boot 3.2 khi workload là I/O-bound: mỗi request chạy trên virtual thread mới, ít carrier phục vụ hàng nghìn request chờ DB/HTTP. Ba rủi ro tôi luôn kiểm: một, MDC và ThreadLocal không lan qua virtual thread mới, nên log nền có thể mất requestId — tôi dùng Micrometer ContextPropagation hoặc truyền requestId rõ ràng. Hai, synchronized và native call pin virtual thread vào carrier trên Java 21–23, tôi phát hiện bằng JFR VirtualThreadPinned và thay bằng ReentrantLock hoặc nâng JDK 24. Ba, virtual thread rẻ nhưng pool JDBC và đối tác ngoài không rẻ, nên tôi đặt Semaphore và timeout cho mỗi đối tác. Tôi không bật cho CPU-bound, task giữ object lớn trong ThreadLocal, hoặc WebFlux đã chạy tốt."
+
+> Senior tip: trước khi bật virtual thread toàn cầu, hãy chạy thử trên một nhóm instance: đo p99, số connection DB hoạt động, và lỗi pinning qua JFR. Nếu p99 không giảm hay DB báo hết connection, vấn đề nằm ở pool bên dưới chứ không phải số thread.
+`,
+  follow: [
+    'Virtual thread pinning trên Java 21 phát hiện bằng công cụ nào?',
+    'CompletableFuture.supplyAsync không truyền executor chạy trên loại thread nào sau khi bật cờ Spring Boot?',
+    'Giá trị MDC mất trong virtual thread — khắc phục ra sao?'
+  ],
+  tags: ['virtual threads', 'Spring Boot 3.2', 'MDC', 'pinning', "core"],
+},
+{
+  id: 'concurrency-106',
+  topic: 'concurrency',
+  level: 'senior',
+  q: 'Nối nhiều bước bằng {{CompletableFuture}} với tổng timeout 800 ms, mỗi bước timeout khác nhau và có fallback — bạn phân bổ timeout và xử lý lỗi thế nào?',
+  a: `**Tóm tắt:** Tổng timeout của chuỗi phải được phân bổ cho từng bước (ví dụ 3 dịch vụ song song, SLO 800 ms: mỗi dịch vụ timeout 750 ms, buffer 50 ms). {{orTimeout(t)}} ném {{TimeoutException}} khi hết hạn nhưng KHÔNG hủy tác vụ đang chạy; tác vụ vẫn tiếp tục chạy nền và dùng tài nguyên. {{completeOnTimeout(giaTri, t)}} trả giá trị dự phòng khi hết hạn. Để hủy thật phải truyền cờ hủy vào tác vụ hoặc dùng StructuredTaskScope, vì CompletableFuture.cancel không biết thread nào đang tính. Fallback nên thiết kế riêng cho từng dịch vụ và luôn ghi log khi dùng.
+
+### Hiểu nhanh
+Hãy tưởng tượng bạn gọi món ở ba quán ăn khác nhau **song song**, tổng thời gian chờ tối đa 800 ms. Bạn đặt hẹn giờ cho mỗi món: món A 750 ms, món B 750 ms, món C 750 ms, vì chúng nấu cùng lúc nên tổng thời gian chỉ là món chậm nhất + 50 ms buffer. Nếu món A quá hạn, bạn nhận món thay thế (fallback) và không chờ A nữa. Lưu ý: đặt hẹn giờ không gọi bếp của quán A dừng nấu — bếp vẫn nấu, món A đến muộn thì bạn bỏ qua. Vì vậy timeout trong CompletableFuture chỉ là "bỏ qua kết quả", không phải "hủy công việc".
+
+### Thuật ngữ
+- **orTimeout(t)**: đặt hẹn giờ, hết hạn ném TimeoutException, tác vụ gốc vẫn chạy.
+- **completeOnTimeout(giaTri, t)**: hết hạn thì trả giá trị dự phòng thay vì ném lỗi.
+- **TimeoutException**: lỗi ném khi orTimeout hết hạn.
+- **CompletionException**: lỗi bọc lỗi gốc khi lỗi đi qua chuỗi CompletableFuture hoặc gọi join/get.
+- **Fallback**: giá trị hoặc hành động thay thế khi bước chính thất bại.
+- **Cancellation**: yêu cầu dừng tác vụ; CompletableFuture.cancel không ép thread dừng ngay.
+- **Budget timeout**: tổng thời gian cho phép chia nhỏ cho từng bước.
+
+### Cơ chế (từng bước)
+1. Mỗi bước gọi dịch vụ bằng supplyAsync với executor riêng (I/O executor, không dùng commonPool).
+2. Gắn orTimeout(limit) cho mỗi bước: nếu bước chưa xong đến hạn, completeExceptionally với TimeoutException.
+3. Gọi các bước song song, gom bằng allOf/anyOf.
+4. Xử lý lỗi bằng exceptionally (chỉ khi lỗi) hoặc completeOnTimeout (trả dự phòng khi hết hạn).
+5. Gọi join/get chỉ ở biên (controller, batch finish) để lấy kết quả hoặc ném lỗi ra ngoài.
+
+~~~java
+// 3 dịch vụ song song, SLO 800 ms, mỗi bước timeout 750 ms + fallback
+CompletableFuture<Price> pA = priceService.callAsync()
+        .orTimeout(750, TimeUnit.MILLISECONDS)
+        .exceptionally(ex -> fallbackPriceA());
+CompletableFuture<Stock> pS = stockService.callAsync()
+        .orTimeout(750, TimeUnit.MILLISECONDS)
+        .exceptionally(ex -> fallbackStock());
+CompletableFuture<Ship> pH = shipService.callAsync()
+        .orTimeout(750, TimeUnit.MILLISECONDS)
+        .completeOnTimeout(fallbackShip(), 750, TimeUnit.MILLISECONDS);
+
+CompletableFuture.allOf(pA, pS, pH).join(); // chờ biên, ném nếu có lỗi
+Price price = pA.join();
+Stock stock = pS.join();
+Ship ship = pH.join();
+~~~
+Lưu ý: orTimeout ném TimeoutException khi hết hạn, nên allOf.join ném CompletionException. Muốn không ném khi một bước timeout, hãy dùng exceptionally/completeOnTimeout trước khi gom.
+
+### Bảng chọn công cụ xử lý timeout
+| Công cụ | Hành vi khi hết hạn | Hủy tác vụ? | Dùng khi |
+|---|---|---|---|
+| orTimeout(t) | Ném TimeoutException | Không | Bước này không thể tiếp tục, cần báo lỗi |
+| completeOnTimeout(v, t) | Trả giá trị v | Không | Có giá trị dự phòng an toàn |
+| exceptionally(ex -> ...) | Chạy khi bước lỗi | Không | Fallback riêng cho từng loại lỗi |
+| handle((v, ex) -> ...) | Chạy cả hai nhánh | Không | Chuẩn hoá kết quả thành công/thất bại |
+| cancel(true) trên future gốc | Gọi interrupt thread | Không ép | Muốn yêu cầu dừng, tác vụ phải tự kiểm tra cờ |
+
+### Lỗi hay gặp
+- **Sai lầm orTimeout là hủy tác vụ**: triệu chứng là sau khi timeout, CPU vẫn cao và DB connection vẫn giữ vì tác vụ gốc chạy tiếp nền. Cách tránh: hiểu orTimeout chỉ bỏ qua kết quả, muốn hủy thật cần StructuredTaskScope hoặc cờ hủy trong tác vụ.
+- **Không truyền executor cho supplyAsync**: triệu chứng là commonPool (số core − 1 thread) bị cạn bởi các bước chờ I/O, toàn service chậm theo. Cách tránh: truyền executor I/O riêng cho mỗi bước.
+- **Fallback nuốt lỗi không log**: triệu chứng là dịch vụ trả dự phòng im lặng, team không biết đối tác đang cố. Cách tránh: log error và tăng metric fallback_count trong mỗi exceptionally/completeOnTimeout.
+- **join sớm giữa chuỗi**: triệu chứng là mất hoàn toàn lợi ích song song, có thể deadlock nếu join trên commonPool. Cách tránh: chỉ join ở biên sau khi gom tất cả.
+- **Tổng timeout của cha ngắn hơn max(con) + buffer**: triệu chứng là TimeoutException dư thừa liên tục. Cách tránh: timeout cha ≥ max(timeout con) + buffer 5–10%.
+- **Timeout quá ngắn cho bước có độ lệch cao**: triệu chứng là tỷ lệ fallback cao vào giờ cao điểm dù dịch vụ chẳng sao. Cách tránh: đặt timeout theo p99 của đối tác cộng buffer, không theo giá trị tối ưu.
+
+### Ví dụ đời thực
+API tổng hợp đơn hàng gọi 3 đối tác: giá (p99 120 ms), tồn kho (p99 80 ms), vận chuyển (p99 300 ms). Tổng SLO 800 ms. Trước đó team gọi tuần tự (tổng 500 ms tối ưu nhưng chậm khi một bên chậm) và đặt timeout cứng 3000 ms cho mỗi bước. Incident: vận chuyển chậm 2,5 s do mạng, request tổng kéo 2,5 s, p99 nhảy 5 s. Redesign: gọi 3 bước song song bằng CompletableFuture, mỗi bước orTimeout 750 ms (p99 đối tác chậm nhất 300 ms + buffer), fallback riêng (giá dùng cache gần nhất, tồn kho giả định có, vận chuyển dùng giá mặc định), allOf.join ở controller. Kết quả: p99 760 ms (trong SLO), fallback rate: giá 1,5%, tồn kho 0,4%, vận chuyển 0,1%, lỗi timeout tổng thể giảm 65%. Log mỗi lần fallback kèm mã đối tác để team vận hành biết ai yếu. Khi vận chuyển liên tiếp timeout 5 lần trong 1 phút, team bật circuit-breaker nhẹ: tắt gọi vận chuyển 30 giây, luôn dùng fallback, giảm tải cho đối tác đang khó khăn.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi đặt timeout cho từng bước chạy song song bằng p99 của đối tác đó cộng buffer, ví dụ SLO 800 ms, đối tác chậm nhất p99 300 ms → timeout từng bước 750 ms. Mỗi bước chạy trên executor I/O riêng, gắn orTimeout hoặc completeOnTimeout để trả fallback khi hết hạn, và join chỉ ở biên. orTimeout ném TimeoutException nhưng không hủy tác vụ, nên nếu cần hủy thật tôi truyền cờ hủy vào tác vụ hoặc dùng StructuredTaskScope. Mỗi fallback phải ghi log và tăng metric để biết đối tác nào yếu. Kinh nghiệm của tôi là đặt timeout theo p99 thực tế của đối tác cộng buffer, không theo giá trị tối ưu, và timeout cha phải ≥ max(timeout con) + buffer."
+
+> Senior tip: timeout không chỉ là công cụ — hãy đi kèm circuit-breaker nhẹ: sau N lần timeout liên tiếp, tắt gọi đối tác trong T giây và luôn dùng fallback. Điều này bảo vệ cả đối tác đang khó khăn và service của mình khỏi bị kéo theo.
+`,
+  follow: [
+    'orTimeout hết hạn thì tác vụ gốc có bị dừng không?',
+    '3 bước song song, SLO 800 ms, đối tác chậm nhất p99 300 ms — timeout mỗi bước bao nhiêu?',
+    'CompletableFuture.cancel(true) có ép thread dừng ngay không?'
+  ],
+  tags: ['CompletableFuture', 'timeout', 'fallback', 'orTimeout', "core"],
+},
+{
+  id: 'concurrency-107',
+  topic: 'concurrency',
+  level: 'lead',
+  q: 'Gọi 3 đối tác chậm song song, đối tác A thỉnh thoảng chậm 5 giây và kéo sập toàn bộ service — bạn thiết kế bulkhead thế nào?',
+  a: `**Tóm tắt:** Bulkhead tách tài nguyên cho mỗi đối tác: mỗi đối tác có Semaphore riêng (số request đang bay tối đa), timeout riêng, fallback riêng, và circuit-breaker nhẹ (tắt gọi trong N giây sau N lần lỗi liên tiếp). Không dùng một pool chung cho cả ba: nếu dùng chung, đối tác chậm nhất chiếm hết thread và làm cả ba kẹt. Số liệu phân bổ theo quota và latency từng đối tác bằng Little's law (concurrency ≈ rps × latency); mục tiêu là p99 của dịch vụ không vượt SLO chỉ vì một đối tác chậm.
+
+### Hiểu nhanh
+Bulkhead giống ngăn compartments trên tàu chiến: nếu một compartment bị cháy (đối tác A chậm), lửa không lan sang compartment B và C, tàu vẫn nổi. Nếu chỉ có một khoang chứa mọi người, người chậm nhất kẹt lối thì tất cả cùng chìm. Mỗi đối tác nhận một Semaphore (hàng chờ riêng), timeout riêng, và món ăn thay thế (fallback) riêng, nên A chậm 5 giây chỉ làm kẹt compartment A, B và C vẫn phục vụ bình thường.
+
+### Thuật ngữ
+- **Bulkhead**: mẫu tách tài nguyên theo từng phụ thuộc để lỗi của một phụ thuộc không lan toàn hệ thống.
+- **Semaphore**: đếm số "vé" gọi đồng thời; hết vé thì gọi mới chờ hoặc bị từ chối.
+- **Circuit breaker**: đóng (bình thường) → mở (tắt gọi) sau N lỗi liên tiếp → nửa mở (thử lại sau T giây).
+- **Fallback**: giá trị hoặc hành động thay thế khi đối tác lỗi hoặc timeout.
+- **Fail-fast**: từ chối ngay khi quá tải thay để chờ mãi.
+- **Little's law**: số việc đang chạy = throughput × thời gian mỗi việc.
+- **Permit**: một vé gọi đồng thời của Semaphore.
+
+### Thiết kế (từng bước)
+1. Mỗi đối tác có Semaphore riêng với kích thước theo Little's law: permits ≈ quota (rps) × latency (s). Ví dụ A quota 50 rps, latency 0,3 s → 15 permits.
+2. Mỗi đối tác có timeout riêng theo p99 của nó cộng buffer (ví dụ A 1,5 s, B 800 ms, C 400 ms).
+3. Mỗi đối tác có fallback riêng: giá cache gần nhất, giá trị mặc định, hoặc gọi dịch vụ thay thế.
+4. Circuit-breaker nhẹ: sau N lần lỗi/timeout liên tiếp, tắt gọi đối tác trong T giây (ví dụ 5 lần → tắt 30 giây), sau đó nửa mở để thử lại.
+5. Ghi metric và alert: số lần bị Semaphore từ chối, số lần circuit-breaker mở, tỷ lệ fallback, p99 của từng đối tác.
+
+~~~java
+// Bulkhead cho 3 đối tác, mỗi đối tác Semaphore + timeout + fallback riêng
+class PartnerClient {
+    private final Semaphore gateA = new Semaphore(15);
+    private final Semaphore gateB = new Semaphore(30);
+    private final Semaphore gateC = new Semaphore(40);
+
+    ResultA callA() {
+        if (!gateA.tryAcquire(1, TimeUnit.SECONDS)) {
+            metrics.counter("partner.a.rejected").increment();
+            return fallbackA();
+        }
+        try {
+            return CompletableFuture.supplyAsync(() -> aService.call(), ioExecutor)
+                    .orTimeout(1500, TimeUnit.MILLISECONDS)
+                    .exceptionally(ex -> fallbackA())
+                    .join();
+        } finally {
+            gateA.release();
+        }
+    }
+    // tương tự callB với gateB 30 permits, timeout 800 ms; callC với gateC 40 permits, timeout 400 ms
+}
+~~~
+Lưu ý: release Semaphore phải nằm trong finally; tryAcquire trả false nghĩa là quá tải, trả 503 hoặc fallback ngay chứ không chờ mãi.
+
+### Bảng: pool chung vs bulkhead mỗi đối tác
+| Tình huống | Pool chung 200 thread | Bulkhead mỗi đối tác |
+|---|---|---|
+| Đối tác A chậm 5 giây | Tất cả 200 thread chờ A, B và C kẹt theo | Chỉ compartment A chờ, B và C chạy bình thường |
+| p99 của dịch vụ | Nhảy lên 6 giây, outage | Giữ 220 ms, chỉ request dùng A bị ảnh hưởng |
+| Fallback | Không có, hoặc chung | Mỗi đối tác fallback riêng, rõ ràng |
+| Tốc độ khôi phục | Phải chờ hết thread | Circuit-breaker tắt A 30s, B/C không liên quan |
+
+### Lỗi hay gặp
+- **Không release Semaphore trong finally**: số permit giảm dần, sau một thời gian không ai gọi được đối tác đó. Cách tránh: acquire trước try, release trong finally.
+- **tryAcquire chờ không có timeout**: đương nhiên tràn timeout mà không biết. Cách tránh: luôn dùng tryAcquire(permit, timeout, unit).
+- **Timeout quá ngắn**: tỷ lệ fallback cao vào giờ cao điểm dù đối tác chẳng sao, gây tải thêm cho hệ thống dự phòng. Cách tránh: đặt timeout theo p99 thực tế cộng buffer.
+- **Fallback gọi DB nặng hoặc gọi lại đối tác bị lỗi**: làm tình huống tồi tệ hơn. Cách tránh: fallback chỉ dùng cache hoặc giá trị mặc định.
+- **Circuit-breaker mở mãi không thử lại**: đối tác đã hồi phục nhưng dịch vụ vẫn không dùng. Cách tránh: chế độ nửa-open sau T giây, gọi thử một request.
+- **Dùng chung một Semaphore cho cả ba đối tác**: biến lại thành pool chung, đối tác chậm nhất chiếm hết permit.
+
+### Ví dụ đời thực
+3 đối tác: A quota 50 rps, latency trung bình 300 ms; B quota 100 rps, latency 150 ms; C quota 200 rps, latency 80 ms. Trước khi bulkhead: pool chung 200 thread. Một ngày đối tác A chậm 5 giây → 200 thread đều chờ A, B và C cũng timeout, p99 dịch vụ 6 giây, outage 15 phút. Sau khi thiết kế bulkhead: Semaphore(15) cho A, Semaphore(30) cho B, Semaphore(40) cho C; timeout A 1,5 s với fallback giá cache gần nhất; circuit-breaker 5 lỗi liên tiếp tắt 30 giây. Kết quả: khi A chậm lại 5 giây, chỉ 15 request dùng A bị ảnh hưởng, B và C vẫn ổn định; p99 dịch vụ từ 6 giây xuống 220 ms, tỷ lệ fallback A 3%, B và C 0%, 0 outage trong 60 ngày theo dõi. Pool JDBC cũng không bị dồn vì mỗi đối tác gọi có giới hạn riêng. Dashboard hiển thị số permit còn lại của từng Semaphore, alert khi permit dưới 20% liên tục 5 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi áp bulkhead: mỗi đối tác nhận Semaphore riêng (số permits theo Little's law, rps nhân latency), timeout riêng theo p99 cộng buffer, fallback riêng, và circuit-breaker nhẹ tắt gọi sau N lỗi liên tiếp. Không bao giờ dùng một pool chung, nếu không đối tác chậm nhất chiếm hết thread và kéo cả hệ thống. Ví dụ 3 đối tác A, B, C: A chậm 5 giây thì chỉ compartment A bị ảnh hưởng, B và C vẫn chạy, p99 dịch vụ giữ dưới SLO. Mỗi fallback ghi log và tăng metric; circuit-breaker về nửa-open sau T giây để thử lại. Điều này biến lỗi của một đối tác thành sự cố cô lập thay vì outage toàn hệ thống."
+
+> Senior tip: bulkhead không dừng ở Semaphore — hãy giới hạn cả pool JDBC và connection pool của mỗi đối tác, vì virtual thread hay thread pool lớn có thể gọi DB cùng lúc và làm DB crash trước khi Semaphore có tác dụng. Metric quan trọng nhất là số lần bị từ chối ở mỗi compartment, alert khi vượt ngưỡng 5% trong 5 phút.
+`,
+  follow: [
+    'Semaphore release sai chỗ nào sẽ hỏng hệ thống?',
+    'Circuit-breaker có ba trạng thái nào, chuyển từ mở sang nửa-mở khi nào?',
+    'Luật Little giúp tính số permits của Semaphore như thế nào?'
+  ],
+  tags: ['bulkhead', 'semaphore', 'circuit breaker', 'fallback', "core"],
+},
 );
 
