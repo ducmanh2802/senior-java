@@ -11748,6 +11748,242 @@ class Service {
 - **Xóa collision**: không.
 
 > Senior tip: resize tốn O(n) và có thể gây latency spike. Pre-size capacity cho map lớn: {{new HashMap<>(expectedSize*4/3)}}.`
-}
+},
+{
+  id: 'qz-concurrency-086', topic: 'concurrency',
+  q: 'Trong Java, câu nào đúng về từ khóa {{volatile}}?',
+  options: [
+    'volatile đảm bảo mutual exclusion như synchronized',
+    'volatile đảm bảo visibility và ordering (happens-before) nhưng không đảm bảo atomicity cho ++',
+    'volatile chỉ dùng cho primitive, không dùng cho object reference',
+    'volatile tự động cache giá trị vào L1 cache của thread'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: volatile đảm bảo visibility + ordering (happens-before) nhưng không atomicity cho ++.**
 
+### volatile làm gì
+- volatile ghi trực tiếp vào main memory, đọc từ main memory → mọi thread thấy giá trị mới nhất (visibility).
+- Tạo happens-before: write volatile happens-before mọi read sau đó → ordering.
+- Không có lock → không mutual exclusion → {{i++}} (read-modify-write) vẫn race.
+
+### Tại sao các phương án sai
+- **Mutual exclusion**: đó là synchronized/lock.
+- **Chỉ primitive**: volatile dùng được cho reference (vd. volatile boolean flag, volatile Object).
+- **L1 cache**: volatile cấm cache ở CPU cache (flush), không "tự động cache".
+
+> Senior tip: dùng volatile cho flag trạng thái (running), dùng Atomic* cho counter, synchronized cho khối phức tạp.`
+},
+{
+  id: 'qz-concurrency-087', topic: 'concurrency', multi: true,
+  q: 'Happens-before trong Java Memory Model bao gồm những quan hệ nào? (Chọn 2)',
+  options: [
+    'Một unlock monitor happens-before mọi lock sau đó trên cùng monitor',
+    'Một write volatile happens-before mọi read volatile sau đó',
+    'Hai thread cùng đọc một biến non-volatile luôn thấy cùng giá trị',
+    'Thread.start() không tạo happens-before với thread con',
+    'Một write thông thường happens-before read trong thread khác'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: unlock→lock cùng monitor; write volatile→read volatile sau.**
+
+### Happens-before (JMM)
+- Quan hệ thứ tự đảm bảo: nếu A happens-before B thì mọi thay đổi của A nhìn thấy bởi B.
+- Các HB edge chính: program order, monitor lock/unlock, volatile read/write, Thread.start/join, final field.
+
+### Tại sao các phương án sai
+- **Hai thread đọc non-volatile**: không đảm bảo, có thể stale.
+- **Thread.start không HB thread con**: sai, Thread.start() happens-before mọi action trong thread con.
+- **Write thường HB read khác thread**: sai, cần volatile/sync.
+
+> Senior tip: nhớ 5 edge: program order, monitor, volatile, start/join, final.`
+},
+{
+  id: 'qz-concurrency-088', topic: 'concurrency',
+  q: 'ExecutorService sizing: CPU-bound task nên đặt corePoolSize bằng gì?',
+  options: [
+    'Số CPU * 2',
+    'Số CPU (Runtime.getRuntime().availableProcessors())',
+    '1',
+    'Không giới hạn (Integer.MAX_VALUE)'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: số CPU (availableProcessors).**
+
+### Sizing
+- CPU-bound: thread = số core → tránh context switch, maximize CPU.
+- IO-bound: thread = core * (1 + wait/compute) → tận dụng thời gian chờ.
+- Dùng {{Runtime.getRuntime().availableProcessors()}}.
+
+### Tại sao các phương án sai
+- **CPU*2**: phù hợp IO-bound nhẹ, CPU-bound gây thrashing.
+- **1**: lãng phí core.
+- **Unbounded**: OOM risk, thread explosion.
+
+> Senior tip: đo thực tế; pool size là trade-off giữa throughput và latency.`
+},
+{
+  id: 'qz-concurrency-089', topic: 'concurrency',
+  q: 'CompletableFuture: khác biệt {{thenApply}} vs {{thenCompose}}?',
+  options: [
+    'thenApply cho async, thenCompose cho sync',
+    'thenApply biến đổi kết quả (T→U), thenCompose flatten khi hàm trả về CompletableFuture<U>',
+    'thenCompose chạy trên thread khác, thenApply cùng thread',
+    'Cả hai giống nhau'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: thenApply T→U; thenCompose flatten CompletableFuture<U>.**
+
+### thenApply vs thenCompose
+- thenApply(fn: T→U): map kết quả, trả CF<U>.
+- thenCompose(fn: T→CF<U>): flatMap, tránh CF<CF<U>>.
+- Giống map vs flatMap của Stream.
+
+### Tại sao các phương án sai
+- **async/sync**: cả hai có variant *Async.
+- **thread khác**: phụ thuộc executor, không phải bản chất.
+- **giống nhau**: sai.
+
+> Senior tip: callback nên non-blocking; thenCompose cho chain async calls.`
+},
+{
+  id: 'qz-concurrency-090', topic: 'concurrency',
+  q: 'Trong CompletableFuture, callback mặc định (thenApply không *Async) chạy trên thread nào?',
+  options: [
+    'Luôn main thread',
+    'Thread đã hoàn thành stage trước (caller thread nếu complete thủ công, hoặc ForkJoinPool.commonPool nếu async)',
+    'Luôn ForkJoinPool.commonPool',
+    'Một thread mới được tạo mỗi lần'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: thread hoàn thành stage trước.**
+
+### Thread chạy callback
+- Nếu stage hoàn thành đồng bộ (complete(value)), callback chạy trên thread gọi complete.
+- Nếu async (supplyAsync), callback chạy trên pool hoàn thành stage.
+- Dùng *Async để chỉ định executor.
+
+### Tại sao các phương án sai
+- **main thread**: không đảm bảo.
+- **Luôn commonPool**: chỉ khi async supplyAsync dùng commonPool.
+- **Thread mới mỗi lần**: sai, dùng pool.
+
+> Senior tip: tránh block trong callback; chỉ định executor rõ ràng cho IO.`
+},
+{
+  id: 'qz-concurrency-091', topic: 'concurrency',
+  q: 'ConcurrentHashMap.compute(key, (k,v)->...) có đặc điểm gì?',
+  options: [
+    'Lock toàn map trong khi compute',
+    'Lock chỉ bucket (bin) chứa key; atomic read-modify-write',
+    'Không thread-safe cho compute',
+    'Ném ConcurrentModificationException nếu key đang bị sửa'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: lock bucket chứa key, atomic read-modify-write.**
+
+### compute
+- ConcurrentHashMap lock ở mức bin (bucket) → high concurrency.
+- compute thực hiện atomic: đọc v cũ, tính v mới, ghi; function không được null.
+- Không lock toàn map.
+
+### Tại sao các phương án sai
+- **Lock toàn map**: đó là Hashtable.
+- **Không thread-safe**: ConcurrentHashMap thread-safe.
+- **CME**: không; iteration weakly consistent.
+
+> Senior tip: dùng compute/merge thay vì get+put để tránh race.`
+},
+{
+  id: 'qz-concurrency-092', topic: 'concurrency',
+  q: 'Điều kiện nào dẫn đến deadlock?',
+  options: [
+    'Hai thread cùng chờ lock nhưng theo cùng thứ tự',
+    'Mutual exclusion + hold and wait + no preemption + circular wait',
+    'Chỉ cần một thread giữ lock lâu',
+    'Synchronized method gọi synchronized method cùng object'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 4 điều kiện Coffman cùng lúc.**
+
+### Deadlock conditions
+- Mutual exclusion, hold and wait, no preemption, circular wait.
+- Tất cả phải xảy ra cùng lúc.
+
+### Tại sao các phương án sai
+- **Cùng thứ tự**: không circular → không deadlock.
+- **Một thread giữ lock lâu**: contention, không deadlock.
+- **Nested sync cùng object**: reentrant lock → OK.
+
+> Senior tip: tránh circular wait bằng lock ordering; dùng tryLock với timeout.`
+},
+{
+  id: 'qz-concurrency-093', topic: 'concurrency', multi: true,
+  q: 'Virtual threads (Java 21) bị "pinning" trong trường hợp nào? (Chọn 2)',
+  options: [
+    'Gọi synchronized block/method',
+    'Gọi native method / JNI',
+    'Gọi Thread.sleep()',
+    'Sử dụng ReentrantLock',
+    'Gọi CompletableFuture.thenApply'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: synchronized và native/JNI pin carrier thread.**
+
+### Pinning
+- Virtual thread bị pin khi vào synchronized hoặc native code → carrier thread bị giữ, giảm scalability.
+- Java 21+ đang cải thiện synchronized pinning (JEP 491) nhưng awareness vẫn cần.
+
+### Tại sao các phương án sai
+- **Thread.sleep**: virtual thread unmount, không pin.
+- **ReentrantLock**: không pin (dùng LockSupport).
+- **thenApply**: không pin.
+
+> Senior tip: với virtual threads, thay synchronized bằng ReentrantLock cho critical section dài.`
+},
+{
+  id: 'qz-concurrency-094', topic: 'concurrency',
+  q: 'AtomicInteger.incrementAndGet() đảm bảo gì?',
+  options: [
+    'Chỉ visibility, không atomic',
+    'Atomic read-modify-write dùng CAS, thread-safe',
+    'Lock toàn object',
+    'Chỉ hoạt động single-thread'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: atomic RMW bằng CAS, thread-safe.**
+
+### AtomicInteger
+- Dùng compareAndSet (CAS) hardware instruction → lock-free atomic.
+- incrementAndGet trả giá trị mới.
+
+### Tại sao các phương án sai
+- **Chỉ visibility**: volatile cung cấp visibility; Atomic thêm atomicity.
+- **Lock toàn object**: lock-free.
+- **Single-thread**: sai, designed multi-thread.
+
+> Senior tip: Atomic* cho counter; LongAdder cho high contention.`
+},
+{
+  id: 'qz-concurrency-095', topic: 'concurrency',
+  q: 'exceptionally trong CompletableFuture dùng để làm gì?',
+  options: [
+    'Retry tự động 3 lần',
+    'Bắt exception upstream và trả giá trị fallback / recover',
+    'Hủy stage',
+    'Log stack trace rồi rethrow'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: catch upstream exception và recover/fallback.**
+
+### exceptionally
+- {{cf.exceptionally(ex -> fallback)}}: nếu upstream throw, chạy ex và trả fallback, stage hoàn thành bình thường.
+- handle() tổng quát hơn (cả success và error).
+
+### Tại sao các phương án sai
+- **Retry**: không tự động.
+- **Hủy**: dùng cancel.
+- **Log rồi rethrow**: exceptionally có thể rethrow, nhưng bản chất recover.
+
+> Senior tip: exceptionally cho fallback đơn giản; handle cho logic phức tạp.`
+}
 )
