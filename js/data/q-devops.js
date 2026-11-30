@@ -20852,6 +20852,569 @@ Tôi coi alert như code: phải có owner, có kiểm thử và có review. Tr�
     'SLO của bạn phụ thuộc API đối tác chỉ cam kết 99.5 phần trăm: bạn đo coverage và page thế nào để không đổ lỗi oan?'
   ],
   tags: ['Observability', 'Alerting', 'Alert lifecycle', 'Game day', 'SLO', 'Runbook', 'On-call']
+},
+{
+  id: 'devops-234',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Service Spring Boot khởi động 60–90 giây (Flyway migration, cache warm, JIT). Bạn cấu hình startupProbe, livenessProbe, readinessProbe như thế nào để: (a) bảo vệ khởi động chậm, (b) không restart oan khi GC pause hoặc JIT warm-up, (c) Pod mới chỉ nhận traffic sau khi warm-up xong, và (d) graceful shutdown với virtual thread (Java 21) hoạt động đúng? Giải thích tại sao đừng dùng livenessProbe kiểm tra DB.',
+  a: `**Tóm tắt:** Ba probe có ba nhiệm vụ riêng: startupProbe che giai đoạn khởi động (Flyway, JIT), livenessProbe chỉ restart khi JVM treo (deadlock), readinessProbe gỡ traffic khi tạm thời không phục vụ được. Liveness **không bao giờ** kiểm tra DB — DB chậm 30 giây sẽ làm **tất cả Pod restart cùng lúc**, mất cache và dồn tải lên DB đang recover. Với Java 21 virtual thread, shutdown hook cần chờ carrier thread; cấu hình preStop sleep, terminationGracePeriodSeconds đủ lớn, và đừng đặt CPU limit quá chặt gây throttling khi JIT.
+
+### Hiểu nhanh
+Startup probe giống người gác cổng "đợi nhân viên mới mặc đồng phục xong mới cho vào làm". Liveness probe giống bác sĩ kiểm tra "nhân viên còn tỉnh táo không" — nếu hỏi "kho hàng có mở không" (DB) thì kho đóng 30 giây là toàn bộ nhân viên bị sa thải. Readiness probe giống biển "tạm ngưng phục vụ" — khách không được dẫn tới nhưng nhân viên không bị sa thải. Virtual thread giống nhân viên có thể làm nhiều việc cùng lúc nhờ nhờm việc vặt cho người khác (carrier thread); lúc tan ca cần chờ người nhờm xong việc.
+
+### Thuật ngữ
+- **startupProbe**: chạy trong lúc khởi động; khi chưa pass thì liveness/readiness **không chạy**. Bảo vệ app khởi động chậm khỏi bị liveness kill oan.
+- **livenessProbe**: fail quá ngưỡng → kubelet **restart container**. Chỉ nên kiểm tra trạng thái nội tại của JVM (deadlock, OOME chưa crash).
+- **readinessProbe**: fail → Pod bị **gỡ khỏi Service** (không nhận traffic), **không restart**. Kiểm tra: pool DB sẵn sàng, cache warm, Kafka listener registered.
+- **preStop hook**: lệnh chạy trước SIGTERM, dùng để chờ endpoint propagated và bắt đầu graceful shutdown.
+- **Virtual thread (Java 21)**: lightweight thread chạy trên carrier thread (platform thread). JVM shutdown chờ tất cả virtual thread hoàn tất; carrier thread pool có thể bị throttling nếu CPU limit chặt.
+
+### Cấu hình probe cho Spring Boot 60–90s khởi động
+~~~yaml
+livenessProbe:
+  httpGet:
+    path: /actuator/health/liveness
+    port: 8081          # management port tách biệt
+  initialDelaySeconds: 0   # startupProbe che giai đoạn đầu, không cần delay
+  periodSeconds: 10
+  failureThreshold: 3
+  timeoutSeconds: 3
+
+readinessProbe:
+  httpGet:
+    path: /actuator/health/readiness
+    port: 8081
+  initialDelaySeconds: 0
+  periodSeconds: 5
+  failureThreshold: 3
+  timeoutSeconds: 2
+
+startupProbe:
+  httpGet:
+    path: /actuator/health/liveness
+    port: 8081
+  periodSeconds: 5
+  failureThreshold: 30   # 5s x 30 = 150s, đủ cho pull image + boot + JIT warm-up trên node lạnh
+  timeoutSeconds: 3
+~~~
+
+### Actuator health group tách biệt
+~~~yaml
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState          # chỉ trạng thái nội tại JVM
+        readiness:
+          include: readinessState,db,kafka,customWarmup
+  server:
+    port: 8081
+~~~
+- **livenessState**: chỉ chuyển BROKEN khi ApplicationContext hỏng — restart có ích.
+- **readinessState**: ACCEPTING_TRAFFIC sau ApplicationReadyEvent.
+- **db**: DataSourceHealthIndicator (SELECT 1 từ pool). Chỉ đưa vào readiness.
+- **kafka**: Custom HealthIndicator kiểm tra consumer registered, metadata fetch OK.
+- **customWarmup**: HealthIndicator trả DOWN cho đến khi cache warm xong, hoặc dùng {{ApplicationRunner}} set ready flag.
+
+### Vì sao livenessProbe KHÔNG kiểm tra DB
+| Kịch bản | Liveness check DB | Liveness chỉ check livenessState |
+|---|---|---|
+| DB primary failover 30s | Tất cả Pod restart cùng lúc → thundering herd, connection storm, cache lost | Liveness xanh, readiness đỏ 30s → không restart, Pod quay lại khi DB recover |
+| Network partition tới DB | Restart dây chuyền, làm tràn log, hao tài nguyên | Chỉ gỡ traffic, tự hồi phục khi network lành |
+| GC pause dài (G1 Full GC) | Nếu liveness timeout ngắn → restart oan | Không bị tác động (liveness path nhẹ, không chạm DB) |
+
+### Graceful shutdown với Virtual Thread
+~~~yaml
+# Deployment
+spec:
+  terminationGracePeriodSeconds: 90
+  template:
+    spec:
+      containers:
+        - name: app
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 15"]  # distroless: dùng sleep action hoặc httpGet
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError"
+          resources:
+            requests:
+              cpu: "2"
+              memory: "3Gi"
+            limits:
+              memory: "3Gi"
+              # KHÔNG đặt CPU limit, hoặc đặt ≥ 4 để tránh throttling carrier thread
+~~~
+~~~properties
+# application.properties
+server.shutdown=graceful
+spring.lifecycle.timeout-per-shutdown-phase=30s
+spring.threads.virtual.enabled=true
+# Spring Boot 3.2+ tự động cấu hình VirtualThreadTaskExecutor
+# Đảm bảo @PreDestroy bean shutdown() awaitTermination virtual thread executor
+~~~
+- **Không đặt CPU limit chặt**: carrier thread pool mở rộng theo availableProcessors; limit 2 CPU → carrier thread bị throttle → virtual thread chậm, shutdown timeout.
+- **preStop sleep ≥ 10-15s**: chờ kube-proxy/Ingress gỡ endpoint propagated trước khi SIGTERM.
+- **timeout-per-shutdown-phase ≥ 30s**: virtual thread executor shutdown cần thời gian chờ task hoàn tất.
+- **Virtual thread shutdown hook**: Spring Boot 3.2+ đăng ký shutdown hook cho VirtualThreadTaskExecutor; JVM không thoát cho đến khi tất cả virtual thread hoàn tất (và không phải daemon).
+
+### Pitfall production
+- **StartupProbe failureThreshold × periodSeconds < pull time trên node mới**: Pod bị kill trước khi kịp pull image. Luôn set đủ lớn (150–180s).
+- **LivenessProbe path trùng readiness**: một sự cố DB làm cả hai fail → restart dây chuyền.
+- **Readiness check DB nhưng không check cache warm**: Pod nhận traffic khi cache rỗng → latency spike phút đầu.
+- **CPU limit 2 cho app Virtual Thread**: carrier thread bị throttle lúc JIT warm-up → p99 spike, shutdown chậm.
+- **Distroless image không có {{sh}}**: preStop {{exec: ["sh", "-c", "sleep 10"]}} fail. Dùng {{httpGet}} tới {{/internal/drain}} endpoint hoặc Kubernetes {{sleep}} action (1.30+).
+
+### Ví dụ đời thực
+Triệu chứng: Service thanh toán (Spring Boot 3.3, Java 21, virtual thread) khởi động 85s. Rolling update maxSurge 1 gây ra 3 vụ: (1) Pod trên node mới bị OOMKilled vì startupProbe 60s mà pull image 40s + boot 60s. (2) DB failover 30s → livenessProbe check DB → 6 Pod restart cùng lúc → connection pool cạn, DB overload. (3) Virtual thread shutdown timeout → Pod SIGKILL, request đang xử lý bị cắt.
+
+Điều tra: startupProbe {{failureThreshold: 12}} (60s) quá ngắn cho node mới. LivenessProbe dùng {{/actuator/health}} tổng hợp (kể cả db). Không có preStop. CPU limit 2 gây carrier thread throttle lúc JIT. terminationGracePeriodSeconds 30 < preStop(0) + shutdown(30s) + buffer.
+
+Cách xử lý: startupProbe 150s; liveness chỉ {{livenessState}}; readiness thêm {{db}}, {{kafka}}, {{customWarmup}}; preStop sleep 15s; bỏ CPU limit, đặt request 2; terminationGracePeriodSeconds 90; management port 8081 tách biệt.
+
+Kết quả: Rolling update 0 restart khi DB failover; node mới Pod Ready 95s p99; shutdown graceful 100% request hoàn tất; p99 ổn định < 200ms kể cả lúc JIT warm-up nhờ CPU không throttle.
+
+### Trả lời mẫu khi phỏng vấn
+"Ba probe có nhiệm vụ khác nhau: startup che khởi động chậm (Flyway, JIT), liveness chỉ restart khi JVM treo deadlock, readiness gỡ traffic khi tạm thời không phục vụ được. Em **không bao giờ** cho liveness kiểm tra DB — DB chậm 30 giây sẽ restart toàn bộ Pod, mất cache, dồn tải DB đang recover. Với Java 21 virtual thread, em bỏ CPU limit hoặc đặt request ≥ limit lớn để carrier thread không bị throttle, preStop sleep 15s chờ endpoint propagated, terminationGracePeriodSeconds 90, và timeout-per-shutdown-phase 30s. Actuator health group tách livenessState riêng, readinessState kèm db/kafka/customWarmup. Kiểm chứng bằng game day: failover DB → liveness xanh, readiness đỏ, 0 restart; kill node → Pod mới Ready < 100s; shutdown → 0 request bị cắt."
+
+> Senior tip: Đặt SLO cho chính thời gian Ready và cho số lần restart do liveness; trong game day, failover DB phải cho liveness xanh, readiness đỏ, 0 restart — nếu liveness đỏ, bạn đang tự tạo sự cố dây chuyền. Với virtual thread, bỏ CPU limit chặt để carrier thread không bị throttle lúc JIT và lúc shutdown.
+`,
+  follow: [
+    'ReadinessProbe check DB bằng SELECT 1 hay chỉ trạng thái connection pool? Khi nào đủ, khi nào cần SELECT?',
+    'Virtual thread shutdown: JVM chờ virtual thread hay carrier thread? Làm sao biết virtual thread nào đang treo?',
+    'Làm sao cấu hình startupProbe cho cả node đã có cache image và node mới hoàn toàn mà không set quá lớn cho node cũ?'
+  ],
+  tags: ['Kubernetes', 'Probe', 'StartupProbe', 'LivenessProbe', 'ReadinessProbe', 'Graceful shutdown', 'Virtual thread', 'Java 21']
+},
+{
+  id: 'devops-235',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Team dùng Argo Rollouts canary cho 10 service HTTP. Giờ cần canary cho 3 Kafka consumer service (mỗi service 6 replica, topic 12 partition). Consumer mới version 2.0 đổi logic xử lý message và schema Avro. Bạn thiết kế canary cho Kafka consumer như thế nào: chia traffic, metric SLO, tự rollback, và xử lý rebalance storm khi scale canary? Giải thích tại sao không dùng Ingress weight cho consumer.',
+  a: `**Tóm tắt:** Kafka consumer canary khác hẳn HTTP: **không có Ingress chia traffic**, traffic = message từ partition. Chiến lược: **consumer group riêng cho canary** (group.id khác stable), subscribe cùng topic, mỗi group xử lý **độc lập toàn bộ message** (duplicate processing) hoặc dùng **shadow topic** (MirrorMaker replicate sang topic canary). Metric SLO: consumer lag p99, processing latency p99, error rate, **business metric** (số giao dịch thành công). Tự rollback qua Argo Rollouts AnalysisTemplate query Prometheus. Scale canary: bắt đầu 1 replica, tăng dần, **không vượt partition count**, dùng {{max.poll.records}} nhỏ + {{fetch.max.bytes}} để giảm rebalance impact.
+
+### Hiểu nhanh
+HTTP canary chia request bằng Ingress weight (5% traffic sang canary). Kafka consumer **không có request riêng** — message đến partition, consumer group lấy. Nếu dùng cùng group.id, canary và stable giành partition → rebalance liên tục, message bị xử lý trùng hoặc mất. Giải pháp: **tách group.id** (canary group xử lý bản sao message) hoặc **shadow topic** (MirrorMaker copy message sang topic riêng cho canary). Canary consumer giống một "nhóm kiểm tra song song": đọc cùng message, so sánh kết quả, nếu SLO đạt thì promote.
+
+### Thuật ngữ
+- **Consumer group**: nhóm consumer chia sẻ partition; mỗi partition chỉ được assign cho 1 consumer trong group.
+- **Rebalance**: Kafka phân bổ lại partition khi consumer join/leave. Trong lúc rebalance, consumer **không xử lý message** (stop-the-world).
+- **Lag**: số message chưa xử lý = {{log_end_offset - current_offset}}. Metric quan trọng nhất cho consumer SLO.
+- **Shadow topic / Mirror topic**: topic bản sao nhận message từ topic chính qua MirrorMaker/Replicator.
+- **Duplicate processing**: cùng một message được xử lý bởi cả stable group và canary group. Cần **idempotent consumer** (dùng transactional.id + exactly-once-semantics v2).
+- **max.poll.records / max.poll.interval.ms**: điều khiển lượng message mỗi poll và thời gian xử lý tối đa trước khi coi là stuck.
+
+### Tại sao KHÔNG dùng Ingress weight / Service weight
+Kafka consumer **không qua Ingress/Service** để nhận message. Traffic đi: Producer → Broker (partition) → Consumer group fetch. Chia traffic ở tầng application nghĩa là chia **partition assignment**. Cách duy nhất chia % là:
+1. **Tách group.id**: canary group = {{payment-canary}}, stable group = {{payment-stable}}. Cả hai subscribe topic {{payment-events}}. Mỗi message được xử lý **2 lần** (mỗi group 1 lần).
+2. **Shadow topic**: MirrorMaker replicate {{payment-events}} → {{payment-events-canary}}. Canary group chỉ subscribe shadow topic. Không duplicate, nhưng tốn storage và lag mirror.
+
+### Kiến trúc canary consumer (tách group.id)
+~~~text
+Producer → payment-events (12 partition)
+                 │
+       ┌─────────┴─────────┐
+       ▼                   ▼
+stable group (6 pod)  canary group (1→6 pod)
+  group.id:              group.id:
+  payment-stable         payment-canary
+  (version 1.x)          (version 2.0)
+       │                   │
+       └─────────┬─────────┘
+                 ▼
+         So sánh metric:
+         lag, latency, error rate,
+         business success rate
+~~~
+
+### Argo Rollouts cho Kafka Consumer
+~~~yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: payment-consumer
+spec:
+  replicas: 6
+  strategy:
+    canary:
+      canaryMetadata:
+        labels:
+          version: canary
+          group: payment-canary    # group.id khác stable
+      stableMetadata:
+        labels:
+          version: stable
+          group: payment-stable
+      steps:
+      - setWeight: 1              # 1 pod canary (khoảng 1/6 traffic nếu partition đều)
+      - pause: { duration: 10m }
+      - analysis:
+          templates:
+          - templateName: consumer-slo
+      - setWeight: 3
+      - pause: { duration: 15m }
+      - analysis:
+          templates:
+          - templateName: consumer-slo
+      - setWeight: 6
+      canaryAnalysis:
+        maxWeight: 50             # không vượt 50% replica = 3 pod (tránh rebalance storm)
+        stepWeightIncrement: 1
+      scaleDownDelaySecondsOnScaleUp: 60
+~~~
+- **group.id khác nhau**: canary và stable mỗi group 6 pod, cùng subscribe topic. Mỗi message xử lý 2 lần → consumer **phải idempotent** (Spring Kafka {{AckMode.RECORD}} + {{isolation.level=read_committed}} + {{transactional.id}}).
+- **maxWeight 50%**: canary không quá 3/6 pod. Vượt partition count (12) thì pod thừa ngồi không, rebalance liên tục làm lag tăng.
+
+### AnalysisTemplate cho Consumer SLO
+~~~yaml
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: consumer-slo
+spec:
+  metrics:
+  - name: lag-p99
+    intervalSeconds: 60
+    failureLimit: 2
+    successCondition: result[0] < 1000    # lag < 1000 message
+    provider:
+      prometheus:
+        address: http://prometheus:9090
+        query: |
+          histogram_quantile(0.99,
+            sum by (le) (rate(kafka_consumergroup_lag_seconds_bucket{group="payment-canary"}[5m]))
+          )
+  - name: processing-latency-p99
+    intervalSeconds: 60
+    successCondition: result[0] < 0.5     # p99 < 500ms
+    provider:
+      prometheus:
+        query: |
+          histogram_quantile(0.99,
+            sum by (le) (rate(kafka_consumer_records_latency_seconds_bucket{group="payment-canary"}[5m]))
+          )
+  - name: error-rate
+    intervalSeconds: 60
+    successCondition: result[0] < 0.001   # error rate < 0.1%
+    provider:
+      prometheus:
+        query: |
+          sum(rate(kafka_consumer_errors_total{group="payment-canary"}[5m]))
+          / sum(rate(kafka_consumer_records_consumed_total{group="payment-canary"}[5m]))
+  - name: business-success-rate
+    intervalSeconds: 60
+    successCondition: result[0] > 0.999   # business success > 99.9%
+    provider:
+      prometheus:
+        query: |
+          sum(rate(payment_processed_success_total{version="canary"}[5m]))
+          / sum(rate(payment_processed_total{version="canary"}[5m]))
+~~~
+- Metric **business** quan trọng hơn metric kỹ thuật: consumer có thể lag thấp, latency thấp nhưng logic sai → business metric bắt được.
+
+### Xử lý Rebalance Storm khi Scale Canary
+| Vấn đề | Giải pháp |
+|---|---|
+| Scale canary 1→3 pod → rebalance 3 lần | {{max.poll.records: 100}} (nhỏ) + {{fetch.max.bytes: 50MB}} → mỗi poll ít message, rebalance nhanh |
+| Partition assign không đều | {{partition.assignment.strategy: cooperative-sticky}} (Kafka 2.4+) → rebalance dần, không stop-the-world |
+| Canary pod mới join group → stable pod mất partition tạm | {{cooperative-sticky}} giữ partition cũ cho stable, chỉ assign partition mới cho canary |
+| MirrorMaker lag nếu dùng shadow topic | MirrorMaker 2 {{sync.group.offsets.enabled=true}} + {{heartbeat.interval.ms=3000}} |
+
+### Idempotent Consumer (bắt buộc khi duplicate processing)
+~~~java
+@Bean
+public KafkaTransactionManager<String, PaymentEvent> kafkaTransactionManager() {
+    return new KafkaTransactionManager<>(producerFactory());
+}
+
+@Bean
+public ProducerFactory<String, PaymentEvent> producerFactory() {
+    Map<String, Object> props = new HashMap<>();
+    props.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "payment-consumer-\${spring.application.instance-id}");
+    props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+    props.put(ProducerConfig.ACKS_CONFIG, "all");
+    return new DefaultKafkaProducerFactory<>(props);
+}
+
+@KafkaListener(topics = "payment-events", groupId = "\${spring.kafka.consumer.group-id}")
+@Transactional
+public void listen(ConsumerRecord<String, PaymentEvent> record) {
+    // Xử lý + ghi DB + produce output event trong cùng transaction
+    paymentService.process(record.value());
+}
+~~~
+- **Spring Kafka exactly-once v2**: {{EOSMode.ALPHA}} (2.8+) hoặc {{EOSMode.BETA}} (3.0+) cho transactional producer + consumer.
+- **Idempotency key**: message chứa {{eventId}} (UUID), DB có unique constraint trên {{eventId}} → duplicate insert thành exception, rollback transaction, offset vẫn commit.
+
+### Pitfall production
+- **Canary dùng chung group.id với stable**: rebalance liên tục, message trùng/mất, lag tăng vọt. Luôn tách group.id.
+- **Không có idempotent consumer**: duplicate processing ghi DB trùng, số dư sai. Unique constraint trên eventId là tối thiểu.
+- **Scale canary vượt partition count**: pod thừa ngồi không, rebalance liên tục vì {{max.poll.interval.ms}} timeout. maxWeight ≤ partition count / replication factor.
+- **AnalysisTemplate chỉ dùng lag/latency**: logic sai (business bug) không bị bắt. Luôn có business success rate metric.
+- **Schema Avro đổi breaking**: canary version 2.0 deserialize schema mới, stable version 1.x deserialize schema cũ → stable crash. Schema Registry phải **BACKWARD compatibility** (schema mới đọc được data cũ) cho canary an toàn.
+
+### Ví dụ đời thực
+Triệu chứng: Team canary Kafka consumer thanh toán (topic 12 partition, 6 replica). Dùng chung group.id, scale canary 1→3 pod → rebalance 3 lần, mỗi lần consumer pause 30s, lag tăng từ 0 lên 50.000, stable consumer cũng bị pause. Avro schema version 2.0 thêm field {{fee}} (required) → stable consumer deserialize fail {{UnresolvedUnionException}}.
+
+Điều tra: {{group.id}} giống nhau → Kafka assign partition lại mỗi khi pod join/leave. Schema Registry compatibility mặc định {{BACKWARD}} nhưng field mới {{required}} làm {{FORWARD}} fail → stable đọc message mới crash.
+
+Cách xử lý: (1) Canary group.id = {{payment-canary}}, stable = {{payment-stable}}. (2) Schema Registry compatibility {{FULL}} ({{BACKWARD}} + {{FORWARD}}), field mới {{optional}} hoặc có default. (3) Idempotent consumer: {{transactional.id}}, {{EOSMode.BETA}}, DB unique constraint {{event_id}}. (4) AnalysisTemplate: lag p99 < 1000, latency p99 < 500ms, error rate < 0.1%, business success rate > 99.9%. (5) Scale canary maxWeight 50% (3 pod), {{cooperative-sticky}} assignor.
+
+Kết quả: 3 deploy canary liên tiếp: 0 rebalance storm (lag max 200), 0 duplicate processing (idempotent), 0 schema crash (FULL compatibility). Business metric bắt được 1 bug logic (gateway reject rate tăng 0.5%) ở bước 25% → auto abort.
+
+### Trả lời mẫu khi phỏng vấn
+"Kafka consumer canary không chia traffic bằng Ingress vì message đến từ partition, không phải HTTP request. Em dùng **tách consumer group.id**: stable group và canary group cùng subscribe topic, mỗi message xử lý 2 lần (duplicate) → bắt buộc consumer idempotent (Spring Kafka transactional + DB unique constraint). Hoặc dùng **shadow topic** (MirrorMaker replicate) để không duplicate. Argo Rollouts canary với {{canaryMetadata.labels.group}} khác {{stableMetadata.labels.group}}. AnalysisTemplate metric SLO: lag p99, processing latency p99, error rate, **business success rate**. Scale canary maxWeight ≤ partition count, dùng {{cooperative-sticky}} assignor giảm rebalance storm. Schema Avro phải {{FULL}} compatibility. Pitfall: chung group.id gây rebalance storm, thiếu idempotent gây ghi trùng, chỉ metric kỹ thuật bỏ sót business bug."
+
+> Senior tip: Với consumer, thước đo canary là lag p99 và business success rate chứ không phải CPU; luôn chạy bước 5% với pause dài để người xem log trước khi tin máy, và đặt FULL compatibility cho schema Avro trước khi scale canary để stable không crash khi đọc message mới.
+`,
+  follow: [
+    'Shadow topic vs tách group.id: trade-off chi phí storage/network vs độ phức tạp idempotent consumer. Khi nào chọn cái nào?',
+    'Canary consumer xử lý duplicate message nhưng DB unique constraint làm rollback transaction → offset vẫn commit hay không? Spring Kafka EOS hành xử thế nào?',
+    'Rebalance storm khi canary scale 1→6 pod cùng lúc: config {{cooperative-sticky}} + {{max.poll.records}} nhỏ đủ không, hay cần pause giữa các bước scale?'
+  ],
+  tags: ['Kafka', 'Canary', 'Argo Rollouts', 'Consumer group', 'Rebalance', 'Idempotent', 'Schema Registry']
+},
+{
+  id: 'devops-236',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Hệ thống 30 service Spring Boot, 4 môi trường (DEV, SIT, UAT, PROD). Team dùng External Secrets Operator (ESO) đồng bộ từ AWS Secrets Manager, nhưng gặp 3 vấn đề: (1) rotation mật khẩu DB gây 5xx vì HikariCP giữ connection cũ, (2) dev sửa secret trực tiếp trên AWS Console không qua Git → drift, (3) SOPS dùng cho Helm values file nhưng merge conflict trên ciphertext khó giải quyết. Bạn thiết kế quy trình quản lý secret đa môi trường: ESO refresh interval, rotation strategy (dual-user/overlap), drift detection, và SOPS pattern cho Helm values tách plain/sensitive.',
+  a: `**Tóm tắt:** Quản lý secret đa môi trường cần ba trụ cột: (1) **ESO** làm cầu nối Secrets Manager → K8s Secret, với {{refreshInterval}} phù hợp và **rotation dual-user** (AWS RDS hỗ trợ 2 user luân phiên) để HikariCP không bị connection lỗi. (2) **Drift detection**: Argo CD {{ignoreDifferences}} cho Secret do ESO quản lý + policy Kyverno cấm update Secret thủ công + CI check {{aws secretsmanager get-secret-value}} so với Git. (3) **SOPS cho Helm values**: tách file {{values.yaml}} (plain config) và {{values-secret.yaml}} (chỉ field nhạy cảm được SOPS encrypt), merge conflict chỉ xảy ra trên plaintext, ciphertext không bao giờ merge thủ công.
+
+### Hiểu nhanh
+Secret management giống quản lý chìa khóa phòng két. **ESO** là nhân viên đi lấy chìa từ két sắt (Secrets Manager) đặt vào hộp trên bàn làm việc (K8s Secret) mỗi 5 phút. **Rotation** là đổi chìa khóa: nếu đổi nhất là chiếc duy nhất thì người đang trong phòng (connection pool) bị mắc ngoài — cần **hai chìa khóa luân phiên** (dual user). **Drift** là ai đó lén đổi chìa khóa trên két sắt mà không ghi vào sổ (Git) — cần camera giám sát (Kyverno/Argo CD diff) và quy tắc "đổi thì phải qua sổ". **SOPS** là mã hóa từng dòng nhạy cảm trong sổ tay — tách sổ công khai (values.yaml) và sổ bí mật (values-secret.yaml) để merge conflict không xảy ra trên mật mã.
+
+### Thuật ngữ
+- **External Secrets Operator (ESO)**: Operator đọc secret từ external store (AWS Secrets Manager, Vault, GCP...) và tạo/cập nhật K8s Secret.
+- **RefreshInterval**: chu kỳ ESO đồng bộ lại secret từ store về K8s Secret. Mặc định 1h — quá lâu cho rotation.
+- **Dual-user rotation (overlap)**: RDS tạo 2 user (user_A, user_B), luân phiên active. Rotation: tạo password mới cho user_B, chuyển app sang user_B, sau đó rotate user_A. Luôn có ít nhất 1 user hợp lệ.
+- **HikariCP connection validation**: {{connectionTimeout}}, {{validationTimeout}}, {{maxLifetime}}. Connection cũ trong pool vẫn dùng credential cũ cho đến khi bị evict hoặc validate fail.
+- **Drift**: trạng thái thực tế (Secrets Manager) khác trạng thái mong muốn (Git). Phát hiện bằng so sánh định kỳ.
+- **SOPS (Secrets OPerationS)**: công cụ mã hóa field trong file YAML/JSON bằng KMS/age/PGP. Chỉ field nhạy cảm được encrypt, phần còn lại plaintext.
+
+### 1. ESO Refresh Interval & Rotation Strategy
+~~~yaml
+# ExternalSecret cho DB password
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: db-credentials
+  namespace: payments-prod
+spec:
+  refreshInterval: 5m          # QUAN TRỌNG: 5 phút, không 1h
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  target:
+    name: db-credentials
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      data:
+        username: "{{ .username }}"
+        password: "{{ .password }}"
+  data:
+    - secretKey: username
+      remoteRef:
+        key: prod/payment/db
+        property: username
+    - secretKey: password
+      remoteRef:
+        key: prod/payment/db
+        property: password
+~~~
+- **refreshInterval: 5m**: secret mới trong Secrets Manager đồng bộ về K8s Secret trong ≤ 5 phút. Không đặt 1h (mặc định) — rotation xong app vẫn dùng password cũ 1 tiếng.
+- **Target template**: cho phép transform giá trị (ví dụ base64 decode, ghép connection string).
+
+### 2. Rotation Dual-User (Overlap) cho RDS
+AWS RDS không hỗ trợ dual-user native, nhưng có thể tự triển khai:
+~~~bash
+# Quy trình rotation an toàn (chạy trong pipeline CI/CD hoặc Lambda)
+# 1. Tạo user_B mới (nếu chưa có) với password mới
+aws rds modify-db-instance --db-instance-identifier payment-db \
+  --master-user-password NewPassUserB --apply-immediately
+
+# 2. Cập nhật Secrets Manager: thêm user_B password, giữ user_A password
+# Secret JSON: {"username": "user_A", "password": "OldPass", "username_b": "user_B", "password_b": "NewPass"}
+
+# 3. Deploy app với config đọc username_b/password_b (rolling restart, maxSurge 1)
+#    HikariCP: maxLifetime < credential TTL (nếu dùng IAM auth) hoặc maxLifetime 30m
+
+# 4. Sau khi tất cả pod dùng user_B (kiểm tra metric connection pool), rotate user_A
+aws rds modify-db-instance --db-instance-identifier payment-db \
+  --master-user-password NewPassUserA --apply-immediately
+
+# 5. Cập nhật Secrets Manager: password user_A = NewPassUserA
+# 6. Luân phiên lần sau: user_A làm primary, user_B rotate
+~~~
+**HikariCP config an toàn cho rotation:**
+~~~yaml
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 3000
+      validation-timeout: 2000
+      max-lifetime: 1800000          # 30 phút: connection cũ chết trước credential rotate
+      leak-detection-threshold: 60000
+      connection-init-sql: "SELECT 1"  # validate nhanh
+~~~
+- **maxLifetime 30m**: connection tạo trước rotation sẽ bị đóng sau 30 phút, ép pool tạo connection mới với credential mới.
+- **Không dùng {{initializationFailTimeout: -1}}** cho DB production: app phải fail fast nếu DB không thể kết nối ngay khi khởi động, để readiness fail và không nhận traffic.
+
+### 3. Drift Detection & Prevention
+#### A. Argo CD ignoreDifferences cho Secret do ESO quản lý
+ESO cập nhật Secret với annotation/label mới → Argo CD báo OutOfSync.
+~~~yaml
+# Argo CD Application / AppProject
+spec:
+  ignoreDifferences:
+  - group: ""
+    kind: Secret
+    jsonPointers:
+    - /metadata/annotations
+    - /metadata/labels
+    - /data      # ESO cập nhật data field, Argo không nên ghi đè
+  # Hoặc dùng resource customization trong argocd-cm ConfigMap
+~~~
+#### B. Kyverno Policy cấm update Secret thủ công
+~~~yaml
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: deny-manual-secret-update
+spec:
+  validationFailureAction: Enforce
+  rules:
+  - name: deny-secret-patch
+    match:
+      any:
+      - resources:
+          kinds: ["Secret"]
+          namespaces: ["*-prod", "*-uat"]
+    validate:
+      message: "Secret chỉ được cập nhật qua External Secrets Operator. Không patch thủ công."
+      pattern:
+        metadata:
+          annotations:
+            external-secrets.io/managed: "true"   # chỉ cho phép Secret có annotation này
+~~~
+#### C. CI Drift Check (chạy hàng giờ hoặc trước deploy)
+~~~bash
+#!/bin/bash
+# drift-check.sh: so sánh Secrets Manager với Git (sops-decrypt values-secret.yaml)
+SECRET_PATH="prod/payment/db"
+EXPECTED=$(sops -d values-secret.yaml | yq .password)
+ACTUAL=$(aws secretsmanager get-secret-value --secret-id $SECRET_PATH --query SecretString --output text | jq -r .password)
+if [ "$EXPECTED" != "$ACTUAL" ]; then
+  echo "DRIFT DETECTED: $SECRET_PATH"
+  # Alert Slack/PagerDuty, tạo ticket
+  exit 1
+fi
+~~~
+- Chạy trong scheduled pipeline (mỗi 30 phút) hoặc pre-deploy gate.
+- Drift sources: dev sửa trên Console, Lambda rotation không cập nhật Git, manual hotfix.
+
+### 4. SOPS Pattern cho Helm Values
+#### Tách file: plain + sensitive
+~~~text
+helm-charts/payment/
+├── values.yaml              # Plaintext config (replicas, resources, probe, image tag)
+├── values-secret.yaml       # CHỈ field nhạy cảm, SOPS encrypted
+└── values-prod.yaml         # Override plaintext cho prod (replicas: 6, limit: 4Gi)
+~~~
+~~~yaml
+# values.yaml (commit plaintext, review dễ)
+replicas: 3
+resources:
+  requests: { cpu: "500m", memory: "1Gi" }
+  limits:   { memory: "2Gi" }
+image:
+  repository: harbor.bank.vn/payment
+  tag: "1.8.0"
+probe:
+  readiness: /actuator/health/readiness
+  liveness: /actuator/health/liveness
+
+# values-secret.yaml (SOPS encrypt, chỉ chứa secret)
+spring:
+  datasource:
+    username: ENC[AES256_GCM,data:...,iv:...,tag:...,type:str]
+    password: ENC[AES256_GCM,data:...,iv:...,tag:...,type:str]
+  kafka:
+    sasl:
+      jaas:
+        config: ENC[AES256_GCM,data:...,iv:...,tag:...,type:str]
+# sops metadata ở cuối file
+sops:
+  kms:
+    - arn: arn:aws:kms:ap-southeast-1:123456789012:key/abcd-efgh
+  lastmodified: "2026-01-15T10:30:00Z"
+  version: 3.8.1
+~~~
+#### Deploy với Argo CD + SOPS plugin
+~~~yaml
+# argocd-cm ConfigMap
+data:
+  kustomize.buildOptions: "--enable-helm --helm-values-file=values.yaml --helm-values-file=values-secret.yaml"
+  # hoặc dùng helm-secrets plugin
+~~~
+#### Merge conflict resolution
+- **values.yaml (plaintext)**: conflict giải quyết bình thường (rebase/merge).
+- **values-secret.yaml (ciphertext)**: **KHÔNG BAO GIỜ merge conflict thủ công**. Nếu conflict:
+  1. {{git checkout --theirs values-secret.yaml}} (giữ bản remote)
+  2. Re-encrypt từ plaintext master: {{sops -e values-secret.decrypted.yaml > values-secret.yaml}}
+  3. Commit.
+- Quy tắc team: **chỉ 1 người maintain values-secret.yaml** (platform team), dev chỉ sửa values.yaml.
+
+### 5. Quy trình tổng thể (Secret Lifecycle)
+| Giai đoạn | Công cụ | Trách nhiệm |
+|---|---|---|
+| Tạo secret mới | {{aws secretsmanager create-secret}} + {{sops -e}} | Platform team |
+| Deploy env mới | Helm values-secret.yaml + ESO ExternalSecret CR | Dev team (PR) |
+| Rotation định kỳ | Lambda/Scheduled job → Secrets Manager → ESO sync (5m) → HikariCP maxLifetime evict | Platform team |
+| Emergency rotate | Pipeline {{rotate-secret.sh}} (dual-user) → Argo CD sync → rolling restart | On-call |
+| Drift detection | Scheduled pipeline {{drift-check.sh}} + Kyverno enforce | Platform team |
+| Audit truy cập | CloudTrail Secrets Manager + Kyverno audit log | Security team |
+
+### Pitfall production
+- **ESO refreshInterval 1h + rotation**: app dùng password cũ 1 tiếng → 5xx hàng loạt. Luôn set ≤ 5m cho production.
+- **HikariCP không có {{maxLifetime}}**: connection cũ sống mãi với password cũ → rotation xong vẫn lỗi cho đến khi restart. {{maxLifetime}} < rotation window.
+- **SOPS merge conflict trên ciphertext**: dev cố merge → file hỏng, decrypt fail. Quy tắc: chỉ platform team commit values-secret.yaml, dev chỉ sửa values.yaml.
+- **Secret do ESO quản lý nhưng Argo CD ghi đè**: Argo CD sync Secret từ Git (nếu có manifest Secret) → ghi đè giá trị ESO vừa sync. Dùng {{ignoreDifferences}} hoặc **không commit manifest Secret** cho resource do ESO sở hữu.
+- **Drift không phát hiện**: dev sửa password trên Console "gấp" → Git cũ, Secrets Manager mới. CI drift check hàng giờ bắt được, alert on-call.
+
+### Ví dụ đời thực
+Triệu chứng: (1) Rotation RDS password lúc 02:00 → payment-api 5xx 15% trong 40 phút. (2) Dev sửa API key partner trên AWS Console lúc 14:00, quên cập nhật Git → deploy UAT lúc 16:00 dùng key cũ (Git) ghi đè key mới (Secrets Manager), partner reject request. (3) Merge PR Helm values-secret.yaml: dev resolve conflict ciphertext thủ công → file decrypt fail, pipeline broken.
+
+Điều tra: (1) ESO refreshInterval 1h, HikariCP maxLifetime không set → connection cũ dùng password cũ sống 2 tiếng. (2) Không có drift detection, Kyverno không chặn manual update Secret. (3) Team không có quy tắc SOPS, dev tự resolve conflict ciphertext.
+
+Cách xử lý:
+- ESO refreshInterval 5m, HikariCP maxLifetime 30m, dual-user rotation pipeline.
+- Kyverno deny manual Secret update trên prod/uat (chỉ cho phép Secret có annotation {{external-secrets.io/managed: "true"}}).
+- SOPS pattern: tách values.yaml (plaintext) + values-secret.yaml (chỉ secret). Merge conflict ciphertext → {{git checkout --theirs}} → re-encrypt từ master decrypted.
+- CI drift check: so sánh Secrets Manager với sops-decrypt values-secret.yaml, fail pipeline nếu khác.
+
+Kết quả: Rotation 0 5xx (dual-user + maxLifetime), drift phát hiện < 30 phút, 0 merge conflict ciphertext sau khi áp dụng quy tắc.
+
+### Trả lời mẫu khi phỏng vấn
+"Em quản lý secret đa môi trường theo ba nguyên tắc: (1) ESO sync từ Secrets Manager với refreshInterval 5 phút, HikariCP maxLifetime 30 phút, rotation dual-user overlap để 0 downtime. (2) Drift detection: Kyverno cấm update Secret thủ công trên prod/uat, Argo CD ignoreDifferences cho Secret do ESO quản lý, CI drift check so sánh Secrets Manager với sops-decrypt values-secret.yaml mỗi 30 phút. (3) SOPS pattern tách values.yaml (plaintext) và values-secret.yaml (chỉ field nhạy cảm encrypt), merge conflict chỉ xảy ra trên plaintext, ciphertext không bao giờ merge thủ công — platform team maintain values-secret.yaml. Trade-off: thêm refreshInterval làm tăng API call Secrets Manager (chi phí nhỏ), dual-user rotation cần pipeline phức tạp hơn, nhưng đổi lại 0 incident rotation và 0 drift không phát hiện."
+
+> Senior tip: Coi secret là thứ có thể rò qua bất kỳ bề mặt nào (Git, heap dump, log, APM); chuẩn hoá tên khoá để Spring và OTel Collector che đúng, dùng credential động TTL ngắn để giá trị rò cũng nhanh hết hạn, và chạy game day "tìm secret trong dump/log" — nếu tìm thấy, coi như chưa xong.
+`,
+  follow: [
+    'HikariCP maxLifetime 30 phút có ảnh hưởng gì đến performance bình thường (connection churn)?',
+    'Kyverno deny manual Secret update: nếu ESO bị down, team on-call cần hotfix secret gấp — quy trình break-glass ra sao?',
+    'SOPS với age key thay vì AWS KMS: trade-off về portability vs audit/cloud integration khi team dùng multi-cloud?'
+  ],
+  tags: ['External Secrets Operator', 'SOPS', 'Secret rotation', 'HikariCP', 'Drift detection', 'GitOps', 'Secrets Manager']
 }
 );
 
