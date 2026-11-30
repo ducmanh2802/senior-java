@@ -7720,4 +7720,312 @@ Trong Spring, khai báo {{@Bean Clock clock()}} rồi inject vào cache; test d�
   related: ['testing-052', 'testing-005', 'testing-045'],
   tags: ['Clock', 'TTL', 'cache', 'sliding expiration', 'Instant', 'fake clock', 'time testing'],
 },
+{
+  id: 'lesson-testing-021',
+  track: 'testing',
+  order: 21,
+  title: 'Spy ghi nhận tham số: kiểm tra tương tác mà không khóa vào thứ tự gọi',
+  level: 'senior',
+  minutes: 20,
+  goals: [
+    'Viết spy ghi nhận tham số lời gọi và khẳng định tương tác theo cách bền vững',
+    'Phân biệt verify số lần gọi với verify tham số và biết khi nào mỗi cách phù hợp',
+    'Tránh over-specification bằng cách chỉ verify hợp đồng nghiệp vụ',
+  ],
+  body: `**Tóm tắt:** Spy ghi lại lời gọi để test kiểm tra sau. Khác mock đặt kỳ vọng trước, spy cho phép khẳng định linh hoạt hơn: số lần, tham số, thứ tự. Bài này dạy cách viết spy ghi tham số và verify theo hợp đồng nghiệp vụ thay vì chi tiết cài đặt.
+
+### Vì sao cần spy ghi tham số
+Khi tác dụng phụ không nhìn thấy được qua state (gửi email, publish event), cần interaction verification. Mock đặt kỳ vọng trước khi chạy; spy ghi lại rồi kiểm tra sau. Spy linh hoạt hơn: có thể kiểm tra "đúng một lần với đúng tham số", "không gọi khi lỗi", "gọi với tham số chứa X".
+
+### Spy ghi tham số
+~~~java
+class RecordingNotifier implements Notifier {
+    private final List<String> recipients = new ArrayList<>();
+    private final List<Long> amounts = new ArrayList<>();
+
+    @Override public void notify(String to, long amount) {
+        recipients.add(to);
+        amounts.add(amount);
+    }
+
+    int count() { return recipients.size(); }
+    String recipient(int i) { return recipients.get(i); }
+    long amount(int i) { return amounts.get(i); }
+}
+~~~
+
+### Cơ chế hoạt động của spy
+Spy là test double thực thi thật method nhưng ghi lại mỗi lời gọi vào bộ nhớ trong. Khi service gọi notify, spy nhận tham số, lưu vào danh sách, rồi test sau đó duyệt danh sách để khẳng định. Mỗi lần gọi tạo một bản ghi mới, nên có thể kiểm tra thứ tự gọi và tham số của mỗi lần. Spy không chặn thực thi như mock, nên code bên trong vẫn chạy bình thường, chỉ có thêm hành vi ghi nhật ký.
+
+### So sánh spy, mock và stub
+| Loại | Ghi nhận lời gọi | Thiết lập kỳ vọng trước | Thực thi thật |
+|---|---|---|---|
+| Spy | Có | Không | Có |
+| Mock | Có | Có | Không (giả lập) |
+| Stub | Không | Không | Không (trả giá trị cố định) |
+
+Spy phù hợp khi cần kiểm tra tương tác sau khi chạy mà không muốn khóa vào thứ tự gọi chi tiết. Mock phù hợp khi cần ép hành vi (trả giá trị, ném lỗi). Stub phù hợp khi chỉ cần cung cấp dữ liệu đầu vào.
+
+### Khi nào KHÔNG dùng spy
+Không dùng spy khi tương tác không ảnh hưởng đến kết quả nghiệp vụ (ví dụ logging gỡ lỗi). Không dùng spy khi cần kiểm tra state thay vì tương tác. Không dùng spy khi test đơn vị quá nhiều lớp cùng lúc, vì spy làm test nhịp điệu chậm và khó duy trì.
+
+### Verify theo hợp đồng
+Chỉ verify những tương tác là hợp đồng nghiệp vụ. "Phải gửi đúng một thông báo cho người nhận" là hợp đồng. "Phải gọi find trước save" thường chỉ là chi tiết cài đặt. Nếu verify chi tiết cài đặt, refactor hợp lệ sẽ làm test đỏ.
+
+### Bẫy production
+- Spy dùng chung giữa các test gây rò rỉ dữ liệu.
+- Verify số lần gọi quá chặt khiến refactor bị chặn.
+- Ghi tham số mutable rồi test đọc sau khi service sửa đổi nó.
+
+> Senior tip: giữ tỉ lệ verify interaction rất thấp, chỉ ở biên như thanh toán, thông báo, event.
+
+### Ví dụ đời thực
+Một team verify {{notify}} được gọi đúng một lần với đúng tham số. Khi thêm retry logic, test đỏ dù hành vi nghiệp vụ không đổi. Sau khi chỉ verify "có gửi ít nhất một lần cho đúng người nhận", test bền vững hơn.
+
+### Trả lời mẫu khi phỏng vấn
+"Spy ghi lại lời gọi để kiểm tra sau. Tôi dùng spy khi cần interaction verification linh hoạt hơn mock. Chỉ verify hợp đồng nghiệp vụ, không verify chi tiết cài đặt, để test không cản trở refactor."
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi khi nào dùng spy thay vì mock, và vì sao verify quá chặt là code smell.`,
+  exercises: [
+    {
+      title: 'Spy đếm lời gọi và ghi tham số cho service thông báo',
+      prompt: `Hoàn thiện {{RecordingNotifier}} ghi lại mỗi lời gọi {{notify(to, amount)}}: thêm {{to}} vào danh sách recipients, {{amount}} vào danh sách amounts. Cung cấp {{count()}}, {{recipient(i)}}, {{amount(i)}}.
+
+{{OrderService}} đã cho sẵn: gọi {{notifier.notify(customer, total)}} khi đặt hàng thành công. amount <= 0 thì ném lỗi và không notify.`,
+      starter: `interface Notifier { void notify(String to, long amount); }
+
+class RecordingNotifier implements Notifier {
+    private final List<String> recipients = new ArrayList<>();
+    private final List<Long> amounts = new ArrayList<>();
+
+    @Override public void notify(String to, long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int count() { return recipients.size(); }
+    String recipient(int i) { return recipients.get(i); }
+    long amount(int i) { return amounts.get(i); }
+}
+
+class OrderService {
+    private final Notifier notifier;
+    OrderService(Notifier n) { this.notifier = n; }
+    void place(String customer, long total) {
+        if (total <= 0) throw new IllegalArgumentException("total must be positive");
+        notifier.notify(customer, total);
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object e, Object a) { if (!java.util.Objects.equals(e, a)) throw new AssertionError("expected " + e + " got " + a); }
+    public static void main(String[] args) {
+        check("records one notification", () -> {
+            RecordingNotifier n = new RecordingNotifier();
+            new OrderService(n).place("alice", 500);
+            eq(1, n.count()); eq("alice", n.recipient(0)); eq(500L, n.amount(0));
+        });
+        check("no notification on invalid total", () -> {
+            RecordingNotifier n = new RecordingNotifier();
+            try { new OrderService(n).place("alice", 0); } catch (IllegalArgumentException ex) {}
+            eq(0, n.count());
+        });
+        check("records multiple calls in order", () -> {
+            RecordingNotifier n = new RecordingNotifier();
+            new OrderService(n).place("a", 10); new OrderService(n).place("b", 20);
+            eq(2, n.count()); eq("a", n.recipient(0)); eq("b", n.recipient(1));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface Notifier { void notify(String to, long amount); }
+
+class RecordingNotifier implements Notifier {
+    private final List<String> recipients = new ArrayList<>();
+    private final List<Long> amounts = new ArrayList<>();
+
+    @Override public void notify(String to, long amount) {
+        recipients.add(to);
+        amounts.add(amount);
+    }
+
+    int count() { return recipients.size(); }
+    String recipient(int i) { return recipients.get(i); }
+    long amount(int i) { return amounts.get(i); }
+}
+
+class OrderService {
+    private final Notifier notifier;
+    OrderService(Notifier n) { this.notifier = n; }
+    void place(String customer, long total) {
+        if (total <= 0) throw new IllegalArgumentException("total must be positive");
+        notifier.notify(customer, total);
+    }
+}`,
+      hints: ['Trong notify thêm to vào recipients và amount vào amounts.', 'count trả size của recipients.'],
+      explain: `Spy ghi lại tham số để test kiểm tra sau. Lỗi hay gặp: ghi tham số mutable rồi đọc sau khi sửa; verify số lần quá chặt.`,
+    },
+  ],
+  check: [
+    { q: 'Spy khác mock ở điểm nào?', options: ['Spy đặt kỳ vọng trước, mock ghi lại sau', 'Spy ghi lại lời gọi để kiểm tra sau, mock đặt kỳ vọng trước', 'Spy chỉ dùng cho static method', 'Không khác gì'], answer: 1, explain: 'Spy ghi lại lời gọi để test kiểm tra sau; mock đặt kỳ vọng tương tác trước khi chạy.' },
+    { q: 'Khi nào nên verify interaction?', options: ['Mọi method call', 'Chỉ tác dụng phụ không quan sát được qua state', 'Chỉ method private', 'Không bao giờ'], answer: 1, explain: 'Interaction verification phù hợp cho tác dụng phụ không nhìn thấy qua state như email, event, thanh toán.' },
+  ],
+  related: ['testing-001'],
+  tags: ['spy', 'interaction verification', 'test double'],
+},
+{
+  id: 'lesson-testing-022',
+  track: 'testing',
+  order: 22,
+  title: 'Clock.fixed: tính phí trễ hạn theo ngày lịch và biên tháng',
+  level: 'senior',
+  minutes: 20,
+  goals: [
+    'Tính phí trễ hạn theo ngày lịch với Clock.fixed',
+    'Xử lý biên tháng và timezone cố định',
+    'Tránh lỗi off-by-one ở mốc hạn',
+  ],
+  body: `**Tóm tắt:** Phí trễ hạn tính theo ngày lịch, không theo 24 giờ. Dùng Clock.fixed để đóng băng thời gian và tính số ngày trễ theo LocalDate ở timezone nghiệp vụ cố định. Bài này dạy cách xử lý biên tháng và mốc hạn chính xác.
+
+### Vì sao theo ngày lịch
+Nếu hạn là 31/03 và thanh toán 01/04, trễ 1 ngày dù chỉ cách nhau vài giờ. Dùng Instant + 24h sẽ sai nếu thanh toán cùng ngày nhưng khác giờ. Cần LocalDate ở timezone nghiệp vụ.
+
+### Cơ chế Clock.fixed
+Clock.fixed(Instant, ZoneId) tạo một clock không bao giờ thay đổi: mọi lần gọi instant() trả về cùng một mốc. Đóng băng thời gian giúp test xác định, không phụ thuộc vào giờ hệ thống. Khi kết hợp với ZoneId, clock chuyển mốc cố định sang múi giờ nghiệp vụ trước khi lấy LocalDate.
+
+### Cách tính
+- dueDate: LocalDate hạn.
+- today: LocalDate.now(clock) ở zone nghiệp vụ.
+- daysLate = max(0, daysBetween(dueDate, today)).
+- fee = daysLate * dailyRate.
+
+### Xử lý biên tháng
+Tháng có số ngày khác nhau (28, 29, 30, 31). Khi hạn cuối tháng và thanh toán đầu tháng sau, daysBetween vẫn chính xác vì LocalDate tính theo ngày lịch, không theo 24 giờ. Ví dụ hạn 31/01, thanh toán 01/02 → trễ 1 ngày. Hạn 30/04, thanh toán 01/05 → trễ 1 ngày. Không cần lo tháng nhuận hay số giây leap vì dùng LocalDate.
+
+### So sánh Clock.fixed vs Instant.now()
+| Tiêu chí | Clock.fixed | Instant.now() |
+|---|---|---|
+| Thời gian cố định | Có | Không |
+| Dự đoán được trong test | Có | Không |
+| Tuỳ múi giờ | Có | Không (luôn UTC) |
+| Dùng cho production | Không | Có |
+
+### Ví dụ code chi tiết
+~~~java
+class LateFeeCalculator {
+    private final Clock clock;
+    private static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
+    LateFeeCalculator(Clock clock) { this.clock = clock; }
+
+    long daysLate(LocalDate dueDate) {
+        LocalDate today = LocalDate.now(clock.withZone(ZONE));
+        long d = ChronoUnit.DAYS.between(dueDate, today);
+        return Math.max(0, d);
+    }
+
+    long fee(LocalDate dueDate, long dailyRate) {
+        return daysLate(dueDate) * dailyRate;
+    }
+}
+~~~
+
+### Bẫy
+- Dùng Instant.now() thay vì LocalDate.now(clock) gây lệch timezone.
+- Tính daysLate bằng ChronoUnit.DAYS.between(dueDate, today) nhưng quên max(0,...).
+- Mốc hạn: thanh toán đúng ngày hạn không tính trễ.
+
+> Senior tip: lưu dueDate là LocalDate, tính phí theo ngày lịch, không theo giờ.
+
+### Ví dụ đời thực
+Hóa đơn hạn 31/03. Khách thanh toán 01/04 00:30. Nếu dùng Instant, có thể coi là trễ 0 ngày (chưa đủ 24h). Nhưng nghiệp vụ tính theo ngày lịch → trễ 1 ngày. Dùng LocalDate.now(zone) giải quyết.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi lưu dueDate là LocalDate và tính phí trễ theo ngày lịch ở timezone nghiệp vụ cố định, dùng Clock.fixed trong test để đóng băng thời gian và phủ các biên tháng."
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi xử lý biên tháng và timezone khi tính phí trễ.`,
+  exercises: [
+    {
+      title: 'Tính phí trễ hạn theo ngày với Clock.fixed',
+      prompt: `Hoàn thiện {{LateFeeCalculator}} nhận Clock qua constructor:
+- {{daysLate(dueDate)}}: số ngày trễ, min 0. Dùng LocalDate.now(clock) ở zone Asia/Ho_Chi_Minh.
+- {{fee(dueDate, dailyRate)}}: daysLate * dailyRate.
+
+dueDate là LocalDate. Thanh toán đúng ngày hạn → 0.`,
+      starter: `import java.time.*;
+
+class LateFeeCalculator {
+    private final Clock clock;
+    private static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
+    LateFeeCalculator(Clock clock) { this.clock = clock; }
+
+    long daysLate(LocalDate dueDate) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long fee(LocalDate dueDate, long dailyRate) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object e, Object a) { if (!java.util.Objects.equals(e, a)) throw new AssertionError("expected " + e + " got " + a); }
+    static Clock at(String instant) { return Clock.fixed(Instant.parse(instant), ZoneOffset.UTC); }
+    public static void main(String[] args) {
+        check("on due date: 0 late", () -> {
+            LateFeeCalculator c = new LateFeeCalculator(at("2026-03-31T10:00:00Z"));
+            eq(0L, c.daysLate(LocalDate.of(2026,3,31)));
+            eq(0L, c.fee(LocalDate.of(2026,3,31), 1000));
+        });
+        check("one day late", () -> {
+            LateFeeCalculator c = new LateFeeCalculator(at("2026-04-01T00:30:00Z"));
+            eq(1L, c.daysLate(LocalDate.of(2026,3,31)));
+            eq(1000L, c.fee(LocalDate.of(2026,3,31), 1000));
+        });
+        check("month boundary late", () -> {
+            LateFeeCalculator c = new LateFeeCalculator(at("2026-05-01T00:00:00Z"));
+            eq(1L, c.daysLate(LocalDate.of(2026,4,30)));
+        });
+        check("early payment: 0", () -> {
+            LateFeeCalculator c = new LateFeeCalculator(at("2026-03-30T23:00:00Z"));
+            eq(0L, c.daysLate(LocalDate.of(2026,3,31)));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.*;
+import java.time.temporal.ChronoUnit;
+
+class LateFeeCalculator {
+    private final Clock clock;
+    private static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
+    LateFeeCalculator(Clock clock) { this.clock = clock; }
+
+    long daysLate(LocalDate dueDate) {
+        LocalDate today = LocalDate.now(clock.withZone(ZONE));
+        long d = ChronoUnit.DAYS.between(dueDate, today);
+        return Math.max(0, d);
+    }
+
+    long fee(LocalDate dueDate, long dailyRate) {
+        return daysLate(dueDate) * dailyRate;
+    }
+}`,
+      hints: ['today = LocalDate.now(clock.withZone(ZONE)) hoặc LocalDate.now(clock, ZONE).', 'daysLate = Math.max(0, ChronoUnit.DAYS.between(dueDate, today)).'],
+      explain: `Tính theo ngày lịch ở timezone nghiệp vụ. Lỗi hay gặp: dùng Instant.now() gây lệch timezone; quên max(0,...) cho thanh toán sớm.`,
+    },
+  ],
+  check: [
+    { q: 'Phí trễ nên tính theo?', options: ['Instant 24h', 'Ngày lịch ở timezone nghiệp vụ', 'Giờ hệ thống JVM', 'Số mili giây'], answer: 1, explain: 'Phí trễ theo ngày lịch, không theo 24 giờ, ở timezone nghiệp vụ cố định.' },
+    { q: 'Thanh toán đúng ngày hạn thì phí trễ là?', options: ['1 ngày', '0', 'Tùy giờ', 'Lỗi'], answer: 1, explain: 'Đúng ngày hạn không tính trễ.' },
+  ],
+  related: ['testing-002'],
+  tags: ['Clock', 'late fee', 'LocalDate', 'timezone'],
+},
 );

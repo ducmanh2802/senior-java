@@ -3427,6 +3427,8 @@ window.DATA_INDEX = {
     {"id":"lesson-testing-018","track":"testing","order":18,"title":"Test nghiệp vụ theo ngày lịch bằng Clock: cuối tháng, năm nhuận và múi giờ kinh doanh","level":"senior","minutes":25},
     {"id":"lesson-testing-019","track":"testing","order":19,"title":"Test double cho luồng có transaction: fake Unit of Work rollback và strict mock đếm lời gọi","level":"senior","minutes":30},
     {"id":"lesson-testing-020","track":"testing","order":20,"title":"Test code phụ thuộc thời gian bằng Clock cố định: TTL cache, trượt hạn và mốc gia hạn","level":"senior","minutes":30},
+    {"id":"lesson-testing-021","track":"testing","order":21,"title":"Spy ghi nhận tham số: kiểm tra tương tác mà không khóa vào thứ tự gọi","level":"senior","minutes":20},
+    {"id":"lesson-testing-022","track":"testing","order":22,"title":"Clock.fixed: tính phí trễ hạn theo ngày lịch và biên tháng","level":"senior","minutes":20},
     {"id":"lesson-api-001","track":"api","order":1,"title":"HTTP từ bên trong: method an toàn, status code và header","level":"mid","minutes":25},
     {"id":"lesson-api-002","track":"api","order":2,"title":"Thiết kế REST resource, validation và lỗi chuẩn Problem Details","level":"mid","minutes":30},
     {"id":"lesson-api-003","track":"api","order":3,"title":"Idempotency key cho POST: chống trừ tiền hai lần","level":"senior","minutes":35},
