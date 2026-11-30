@@ -13,6 +13,8 @@
  *   WANDBOX_URL        optional, default https://wandbox.org — /api/run compiles & runs Java there (free, no key)
  *   WANDBOX_COMPILER   optional, default openjdk-jdk-21+35 (falls back to the newest OpenJDK Wandbox lists)
  *   RUNNER_URL, RUNNER_TOKEN  optional — own Java runner (runner/README.md); /api/run uses it first, Wandbox as fallback
+ *   PAYOS_CLIENT_ID, PAYOS_API_KEY, PAYOS_CHECKSUM_KEY  paid plans via payOS (docs/PAYMENTS.md); missing → /api/pay
+ *                        answers 503 not_configured. APP_URL optional (https://your-domain) for payOS return/cancel URLs.
  */
 'use strict';
 
@@ -116,8 +118,64 @@ async function charge(res, user, kind) {
   if (!user) return true;
   let used;
   try { used = await consumeQuota(user.id, kind); } catch (e) { console.error(e); send(res, 502, { error: 'Không kiểm tra được hạn mức, thử lại sau' }); return false; }
-  if (used < 0) { send(res, 429, { error: 'Bạn đã dùng hết lượt AI miễn phí hôm nay, quay lại vào ngày mai nhé', code: 'quota_exceeded' }); return false; }
+  if (used < 0) {
+    const error = kind === 'interview'
+      ? 'Bạn đã dùng hết lượt phỏng vấn AI của tuần/tháng này. Nâng cấp Pro hoặc mua gói 5 phiên ở trang Bảng giá.'
+      : 'Bạn đã dùng hết lượt AI hôm nay. Quay lại vào ngày mai, hoặc nâng cấp Pro (40 lượt/ngày) ở trang Bảng giá.';
+    send(res, 429, { error, code: 'quota_exceeded', kind });
+    return false;
+  }
   return true;
+}
+
+// ---------- paid plans (payOS) ----------
+/**
+ * Server-side price table (VND). The client only sends a product id; amount / days / credits come from here.
+ * description: text shown in the bank transfer; payOS allows only 9 characters for bank accounts not linked
+ * through payOS, so keep it ≤ 9 (A–Z, 0–9, space).
+ */
+const PRODUCTS = Object.freeze({
+  pro_1m:      Object.freeze({ amount: 99000,  planDays: 30,  credits: 0, creditDays: 0,  description: 'SJP PRO1M' }),
+  pro_3m:      Object.freeze({ amount: 249000, planDays: 90,  credits: 0, creditDays: 0,  description: 'SJP PRO3M' }),
+  pro_12m:     Object.freeze({ amount: 699000, planDays: 365, credits: 0, creditDays: 0,  description: 'SJP PRO1Y' }),
+  interview_5: Object.freeze({ amount: 49000,  planDays: 0,   credits: 5, creditDays: 90, description: 'SJP IV5' }),
+});
+
+function payosConfigured() {
+  return !!(process.env.PAYOS_CLIENT_ID && process.env.PAYOS_API_KEY && process.env.PAYOS_CHECKSUM_KEY);
+}
+
+function hmacHex(key, text) {
+  return crypto.createHmac('sha256', String(key)).update(String(text), 'utf8').digest('hex');
+}
+
+/** Signature for POST /v2/payment-requests: the 5 fields sorted alphabetically, "k=v&k=v" (payOS docs). */
+function payosRequestSignature(key, o) {
+  return hmacHex(key, 'amount=' + o.amount + '&cancelUrl=' + o.cancelUrl + '&description=' + o.description +
+    '&orderCode=' + o.orderCode + '&returnUrl=' + o.returnUrl);
+}
+
+function sortObj(o) {
+  return Object.keys(o).sort().reduce((acc, k) => { acc[k] = o[k]; return acc; }, {});
+}
+
+/** Signature of a webhook "data" object: keys sorted, null/undefined → '', arrays as JSON of key-sorted objects. */
+function payosDataSignature(key, data) {
+  const parts = Object.keys(data || {}).filter(k => data[k] !== undefined).sort().map(k => {
+    let v = data[k];
+    if (Array.isArray(v)) v = JSON.stringify(v.map(x => (x && typeof x === 'object' && !Array.isArray(x) ? sortObj(x) : x)));
+    else if (v && typeof v === 'object') v = JSON.stringify(sortObj(v));
+    if (v === null || v === undefined || v === 'null' || v === 'undefined') v = '';
+    return k + '=' + v;
+  });
+  return hmacHex(key, parts.join('&'));
+}
+
+/** Constant-time check of a hex HMAC (case-insensitive). */
+function verifyHmac(expectedHex, givenHex) {
+  const a = String(expectedHex || '').toLowerCase(), b = String(givenHex || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(b)) return false;
+  return safeEqual(a, b);
 }
 
 function str(v, max) {
@@ -125,4 +183,5 @@ function str(v, max) {
   return String(v).slice(0, max);
 }
 
-module.exports = { send, guard, charge, str, supabase, supabaseConfigured, userFromToken };
+module.exports = { send, guard, charge, str, supabase, supabaseConfigured, userFromToken, safeEqual,
+  PRODUCTS, payosConfigured, hmacHex, payosRequestSignature, payosDataSignature, verifyHmac };

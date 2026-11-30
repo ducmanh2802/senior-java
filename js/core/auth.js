@@ -275,10 +275,16 @@
       const { error } = await client.auth.signOut();
       if (error) throw friendly(error);
     },
-    /** { display_name, role: 'user'|'admin', ai_daily_limit } */
+    /** { display_name, role: 'user'|'admin', ai_daily_limit, plan, plan_expires_at, interview_credits, interview_credits_expires_at }
+     *  (plan columns come from the T3003 migration; before it is run they are simply absent → free plan) */
     async profile() {
       need();
-      const { data, error } = await client.from('profiles').select('display_name, role, ai_daily_limit').eq('id', auth.user.id).maybeSingle();
+      let { data, error } = await client.from('profiles')
+        .select('display_name, role, ai_daily_limit, plan, plan_expires_at, interview_credits, interview_credits_expires_at')
+        .eq('id', auth.user.id).maybeSingle();
+      if (error && /column|does not exist|schema cache/i.test(error.message || '')) {
+        ({ data, error } = await client.from('profiles').select('display_name, role, ai_daily_limit').eq('id', auth.user.id).maybeSingle());
+      }
       if (error) throw friendly(error);
       return data || { display_name: auth.user.name, role: 'user', ai_daily_limit: 0 };
     },
@@ -298,7 +304,10 @@
       if (usage.error) throw friendly(usage.error);
       const byKind = { grade: 0, review: 0, run: 0, interview: 0 };
       (usage.data || []).forEach(r => { byKind[r.kind] = r.count; });
-      return { used: Object.values(byKind).reduce((s, n) => s + n, 0), limit: prof.ai_daily_limit, byKind };
+      // T3003: interviews have their own weekly/monthly allowance (App.pay.plan()); Pro raises the daily limit to ≥ 40
+      const pro = isPro(prof);
+      const limit = pro ? Math.max(prof.ai_daily_limit || 0, PRO_AI_DAILY) : prof.ai_daily_limit;
+      return { used: byKind.grade + byKind.review + byKind.run, limit, byKind, plan: pro ? 'pro' : 'free' };
     },
     /** Permanently deletes the account and all cloud data (server side). Local data is kept unless clearLocal. */
     async deleteAccount(opts) {
@@ -412,6 +421,74 @@
 
   App.auth = auth;
   App.sync = sync;
+
+  // ---------- paid plans (T3003, docs/PAYMENTS.md) ----------
+  // Display copy only: the server (api/_lib.js PRODUCTS) owns prices; keep both in sync.
+  const PRO_AI_DAILY = 40;
+  function isPro(prof) { return !!(prof && prof.plan_expires_at && Date.parse(prof.plan_expires_at) > Date.now()); }
+  function payError(message, code, status) { const e = new Error(message); e.code = code; e.status = status; return e; }
+
+  App.pay = {
+    PRODUCTS: [
+      { id: 'pro_1m', amount: 99000, months: 1 },
+      { id: 'pro_3m', amount: 249000, months: 3 },
+      { id: 'pro_12m', amount: 699000, months: 12 },
+      { id: 'interview_5', amount: 49000, interviews: 5, days: 90 },
+    ],
+    LIMITS: { free: { aiDaily: 3, interviews: 2, per: 'week' }, pro: { aiDaily: PRO_AI_DAILY, interviews: 30, per: 'month' } },
+    /** Create a payOS order and leave for the payOS checkout page. Throws Error with .code (no_auth, not_configured, …). */
+    async checkout(product) {
+      if (location.protocol === 'file:') throw payError(App.t('ai.noServer'), 'no_server');
+      if (!enabled) throw payError(App.t('auth.notConfigured'), 'not_configured');
+      if (!auth.user) throw payError(App.t('auth.notSignedIn'), 'no_auth');
+      const token = await auth.token();
+      if (!token) throw payError(App.t('auth.notSignedIn'), 'no_auth');
+      let res;
+      try {
+        res = await fetch('/api/pay', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify({ product: String(product) }) });
+      } catch (e) { throw payError(App.t('auth.networkError'), 'network'); }
+      const body = await res.json().catch(() => null);
+      if (res.status === 404 && !body) throw payError(App.t('ai.noServerDeployed'), 'no_server', 404);
+      if (!res.ok || !body || !body.checkoutUrl) throw payError((body && body.error) || (App.t('auth.genericError') + ' (' + res.status + ')'), body && body.code, res.status);
+      if (String(body.checkoutUrl).indexOf('https://') !== 0) throw payError(App.t('auth.genericError'), 'payos_error');
+      location.href = body.checkoutUrl;
+      return body;
+    },
+    /** Current plan: { plan: 'free'|'pro', expiresAt (ms|null), aiDaily, credits, creditsExpiresAt, interviews: {used, limit, per} } */
+    async plan() {
+      need();
+      const [prof, iv] = await Promise.all([auth.profile(), client.from('my_interview_usage').select('week, month').maybeSingle()]);
+      const pro = isPro(prof);
+      const L = App.pay.LIMITS[pro ? 'pro' : 'free'];
+      const credExp = prof.interview_credits_expires_at ? Date.parse(prof.interview_credits_expires_at) : null;
+      const credits = credExp && credExp > Date.now() ? (prof.interview_credits || 0) : 0;
+      const used = iv && !iv.error && iv.data ? (pro ? iv.data.month : iv.data.week) || 0 : null;
+      return {
+        plan: pro ? 'pro' : 'free',
+        expiresAt: prof.plan_expires_at ? Date.parse(prof.plan_expires_at) : null,
+        aiDaily: pro ? Math.max(prof.ai_daily_limit || 0, PRO_AI_DAILY) : prof.ai_daily_limit,
+        credits, creditsExpiresAt: credits ? credExp : null,
+        interviews: { used, limit: L.interviews, per: L.per },
+      };
+    },
+    /** One of the user's orders (RLS: own rows only) or null. */
+    async order(orderCode) {
+      need();
+      const n = Number(orderCode);
+      if (!Number.isSafeInteger(n) || n <= 0) return null;
+      const { data, error } = await client.from('payments').select('order_code, product, amount, status, created_at, paid_at').eq('order_code', n).maybeSingle();
+      if (error) throw friendly(error);
+      return data || null;
+    },
+    /** Latest orders, newest first. */
+    async orders(limit) {
+      need();
+      const { data, error } = await client.from('payments').select('order_code, product, amount, status, created_at, paid_at')
+        .order('created_at', { ascending: false }).limit(Math.min(50, limit || 10));
+      if (error) throw friendly(error);
+      return data || [];
+    },
+  };
 
   if (!enabled) return;
 

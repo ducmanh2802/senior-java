@@ -36,6 +36,7 @@
       'ai.error.openSettings': 'Mở cài đặt',
       'ai.error.signIn': 'Đăng nhập',
       'ai.error.viewQuota': 'Xem hạn mức',
+      'ai.error.upgrade': 'Nâng cấp Pro',
       'ai.feedback.head.strengths': 'Điểm mạnh',
       'ai.feedback.head.missing': 'Còn thiếu',
       'ai.feedback.head.mistakes': 'Chưa đúng',
@@ -94,6 +95,7 @@
       'ai.error.openSettings': 'Open settings',
       'ai.error.signIn': 'Sign in',
       'ai.error.viewQuota': 'View quota',
+      'ai.error.upgrade': 'Upgrade to Pro',
       'ai.feedback.head.strengths': 'Strengths',
       'ai.feedback.head.missing': 'Missing',
       'ai.feedback.head.mistakes': 'Incorrect',
@@ -406,7 +408,7 @@ const ui = {
       const code = e && e.code;
       const hint = code === 'no_passcode' || code === 'bad_passcode' ? ' <button type="button" class="link-btn" data-open-settings>' + App.t('ai.error.openSettings') + '</button>'
         : code === 'no_auth' || code === 'bad_token' ? ' <a class="link-btn" href="#/account">' + App.t('ai.error.signIn') + '</a>'
-        : code === 'quota_exceeded' ? ' <a class="link-btn" href="#/account">' + App.t('ai.error.viewQuota') + '</a>' : '';
+        : code === 'quota_exceeded' ? ' <a class="link-btn" href="#/pricing">' + App.t('ai.error.upgrade') + '</a> · <a class="link-btn" href="#/account">' + App.t('ai.error.viewQuota') + '</a>' : '';
       return '<div class="ai-error">' + App.t('ai.errorPrefix') + esc(e && e.message || App.t('ai.error.unknown')) + hint + '</div>';
     },
   };

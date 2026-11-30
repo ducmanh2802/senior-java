@@ -168,3 +168,168 @@ drop policy if exists "job_digest: public read" on public.job_digest;
 create policy "job_digest: public read" on public.job_digest
   for select using (true);
 -- no insert/update/delete policy for anon/authenticated: only the secret (service role) key writes
+
+-- =====================================================================================================
+-- ---------- T3003: paid plans (payOS / VietQR) — see docs/PAYMENTS.md and docs/MONETIZE.md §3–4 ----------
+-- Idempotent: safe to re-run. Prices and durations live in api/_lib.js (PRODUCTS); the server copies the
+-- product's days / credits into the payments row when the order is created, so this SQL never trusts the client.
+--
+-- Plans
+--   free : ai_daily_limit AI uses/day (default 3 for new sign-ups; per-user admin override), 2 interviews/week
+--   pro  : plan_expires_at > now()  → greatest(ai_daily_limit, 40) AI uses/day, 30 interviews/calendar month
+--   interview pack: +5 interview credits, valid 90 days from the last pack bought (used only after the plan's
+--                   own interview allowance for the week/month is spent). Expiry is checked lazily, no cron.
+-- Interviews no longer count toward the daily AI quota: one interview session = one unit of the interview
+-- allowance (kind 'interview'), whatever its number of turns (capped by api/interview.js MAX_TURNS).
+-- =====================================================================================================
+
+alter table public.profiles add column if not exists plan text not null default 'free';
+alter table public.profiles add column if not exists plan_expires_at timestamptz;
+alter table public.profiles add column if not exists interview_credits integer not null default 0;
+alter table public.profiles add column if not exists interview_credits_expires_at timestamptz;
+alter table public.profiles drop constraint if exists profiles_plan_check;
+alter table public.profiles add constraint profiles_plan_check check (plan in ('free', 'pro'));
+alter table public.profiles drop constraint if exists profiles_interview_credits_check;
+alter table public.profiles add constraint profiles_interview_credits_check check (interview_credits >= 0);
+
+-- Free plan = 3 AI uses/day for NEW sign-ups (approved pricing). Existing rows keep their current limit;
+-- to apply the new free limit to everyone, run once by hand (admins excluded):
+--   update public.profiles set ai_daily_limit = 3 where role = 'user' and ai_daily_limit = 10;
+alter table public.profiles alter column ai_daily_limit set default 3;
+
+-- plan columns are server-managed: browser roles may update only display_name (column-level grant, as above).
+revoke update on public.profiles from authenticated, anon;
+grant update (display_name) on public.profiles to authenticated;
+
+-- ---------- payments: one row per checkout (server-written) ----------
+create table if not exists public.payments (
+  order_code      bigint primary key,                     -- random, not sequential (api/pay.js)
+  user_id         uuid not null references auth.users (id) on delete cascade,
+  product         text not null,                          -- pro_1m | pro_3m | pro_12m | interview_5
+  amount          integer not null check (amount > 0),    -- VND, from the server price table
+  plan_days       integer not null default 0 check (plan_days >= 0),
+  credits         integer not null default 0 check (credits >= 0),
+  credit_days     integer not null default 0 check (credit_days >= 0),
+  status          text not null default 'pending' check (status in ('pending', 'paid', 'failed', 'cancelled')),
+  provider        text not null default 'payos',
+  payment_link_id text,
+  provider_ref    text unique,                            -- bank reference from the webhook
+  raw             jsonb,                                  -- webhook data WITHOUT counter-account (payer bank) fields
+  created_at      timestamptz not null default now(),
+  paid_at         timestamptz
+);
+
+create index if not exists payments_user_created on public.payments (user_id, created_at desc);
+
+alter table public.payments enable row level security;
+
+drop policy if exists "payments: read own" on public.payments;
+create policy "payments: read own" on public.payments
+  for select using (auth.uid() = user_id);
+-- no insert/update/delete policy: only the server (service role) writes payments
+revoke insert, update, delete on public.payments from authenticated, anon;
+
+-- Mark an order paid and grant what it bought — atomic and idempotent.
+-- Returns 'activated' | 'duplicate' (already paid: nothing changes) | 'not_found' | 'amount_mismatch' | 'not_pending'.
+create or replace function public.activate_plan(p_order_code bigint, p_amount integer, p_ref text default null, p_raw jsonb default null)
+returns text language plpgsql security definer set search_path = public as $$
+declare
+  v_pay payments%rowtype;
+begin
+  update payments
+     set status = 'paid', paid_at = now(), provider_ref = coalesce(p_ref, provider_ref), raw = p_raw
+   where order_code = p_order_code and status = 'pending' and amount = p_amount
+  returning * into v_pay;
+
+  if not found then
+    select * into v_pay from payments where order_code = p_order_code;
+    if not found then return 'not_found'; end if;
+    if v_pay.status = 'paid' then return 'duplicate'; end if;
+    if v_pay.amount <> p_amount then return 'amount_mismatch'; end if;
+    return 'not_pending';
+  end if;
+
+  -- lock the profile row so two orders paid at the same moment both extend correctly
+  perform 1 from profiles where id = v_pay.user_id for update;
+
+  if v_pay.plan_days > 0 then
+    update profiles
+       set plan = 'pro',
+           plan_expires_at = greatest(now(), coalesce(plan_expires_at, now())) + make_interval(days => v_pay.plan_days)
+     where id = v_pay.user_id;
+  end if;
+
+  if v_pay.credits > 0 then
+    update profiles
+       set interview_credits = (case when interview_credits_expires_at is not null and interview_credits_expires_at > now()
+                                     then interview_credits else 0 end) + v_pay.credits,
+           interview_credits_expires_at = now() + make_interval(days => greatest(v_pay.credit_days, 1))
+     where id = v_pay.user_id;
+  end if;
+
+  return 'activated';
+end;
+$$;
+
+revoke all on function public.activate_plan(bigint, integer, text, jsonb) from public, anon, authenticated;
+
+-- Quota with plans (replaces the T30 version above; same signature, so api/_lib.js consumeQuota is unchanged).
+--   AI kinds (grade/review/run): daily limit = pro ? greatest(ai_daily_limit, 40) : ai_daily_limit;
+--     interviews are NOT counted in the daily sum any more.
+--   'interview': free 2 / week (Mon-Sun, Asia/Ho_Chi_Minh), pro 30 / calendar month; after that 1 interview
+--     credit (if not expired). Returns the new count for the window, or -1 when nothing is left.
+create or replace function public.consume_ai_quota(p_user uuid, p_kind text)
+returns integer language plpgsql security definer set search_path = public as $$
+declare
+  v_prof  profiles%rowtype;
+  v_pro   boolean;
+  v_limit integer;
+  v_used  integer;
+  v_day   date := (now() at time zone 'Asia/Ho_Chi_Minh')::date;
+  v_from  date;
+begin
+  select * into v_prof from profiles where id = p_user for update;
+  if not found then return -1; end if;
+  v_pro := v_prof.plan_expires_at is not null and v_prof.plan_expires_at > now();
+
+  if p_kind = 'interview' then
+    if v_pro then
+      v_limit := 30; v_from := date_trunc('month', v_day)::date;
+    else
+      v_limit := 2;  v_from := date_trunc('week', v_day)::date;
+    end if;
+    select coalesce(sum(count), 0) into v_used from ai_usage
+     where user_id = p_user and kind = 'interview' and day >= v_from;
+    if v_used >= v_limit then
+      if v_prof.interview_credits > 0 and v_prof.interview_credits_expires_at is not null
+         and v_prof.interview_credits_expires_at > now() then
+        update profiles set interview_credits = interview_credits - 1 where id = p_user;
+      else
+        return -1;
+      end if;
+    end if;
+  else
+    v_limit := case when v_pro then greatest(v_prof.ai_daily_limit, 40) else v_prof.ai_daily_limit end;
+    select coalesce(sum(count), 0) into v_used from ai_usage
+     where user_id = p_user and day = v_day and kind <> 'interview';
+    if v_used >= v_limit then return -1; end if;
+  end if;
+
+  insert into ai_usage (user_id, day, kind, count) values (p_user, v_day, p_kind, 1)
+  on conflict (user_id, day, kind) do update set count = ai_usage.count + 1;
+  return v_used + 1;
+end;
+$$;
+
+revoke all on function public.consume_ai_quota(uuid, text) from public, anon, authenticated;
+
+-- interviews used in the current week / month, for the account and pricing pages (own rows only)
+create or replace view public.my_interview_usage
+with (security_invoker = true) as
+  select
+    coalesce(sum(u.count) filter (where u.day >= date_trunc('week', (now() at time zone 'Asia/Ho_Chi_Minh')::date)::date), 0)::int as week,
+    coalesce(sum(u.count) filter (where u.day >= date_trunc('month', (now() at time zone 'Asia/Ho_Chi_Minh')::date)::date), 0)::int as month
+  from public.ai_usage u
+  where u.user_id = auth.uid() and u.kind = 'interview';
+
+grant select on public.my_interview_usage to authenticated;
