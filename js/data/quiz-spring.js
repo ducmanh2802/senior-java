@@ -10837,6 +10837,342 @@ assertThrows(NotFoundException.class, () -> service.find(999));
 - **assertDoesNotThrow**: khẳng định **không** ném, ngược hoàn toàn yêu cầu.
 
 > Senior tip: muốn kiểm thêm nội dung, dùng {{NotFoundException ex = assertThrows(...); assertEquals("không thấy id 999", ex.getMessage());}}. Với lambda cần ném checked exception khác, {{assertThrows}} vẫn nhận (Executable throws Throwable) nên không cần try/catch bọc.`
-}
+},
+{
+  id: 'qz-api-066',
+  topic: 'api',
+  q: `API {{DELETE /orders/42}} xóa đơn hàng thành công và server không cần gửi lại nội dung gì cho client. Mã trạng thái HTTP phù hợp nhất là gì?`,
+  options: [
+    '200 OK kèm body JSON {"message": "đã xóa"}',
+    '201 Created kèm header Location trỏ tới đơn đã xóa',
+    '204 No Content, không có body',
+    '404 Not Found vì đơn hàng đã không còn'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: 204 No Content, không có body.**
 
+### Vì sao đúng
+{{204 No Content}} nghĩa là server đã xử lý yêu cầu thành công, nhưng **không có nội dung** cần gửi lại. Thường dùng cho {{DELETE}} (xóa xong không còn gì để trả) hoặc {{PUT/PATCH}} cập nhật mà không muốn gửi lại representación. Client biết thao tác thành công từ mã 2xx, không cần phân tích body.
+
+### Ví dụ số liệu
+~~~text
+DELETE /orders/42
+HTTP/1.1 204 No Content
+(rỗng, không có body)
+~~~
+
+### Vì sao các phương án còn lại sai
+- **200 OK kèm body**: chạy được, nhưng gửi body rác ("đã xóa") tốn băng thông và client không cần; 204 tinh gọn hơn cho thao tác xóa.
+- **201 Created**: dùng khi **tạo mới** resource (ví dụ {{POST}} tạo đơn, xem câu qz-api-014), không dùng khi xóa.
+- **404 Not Found**: dùng khi resource **không tồn tại** trước khi xóa; ở đây xóa thành công nên không phải 404. (Một số API chọn trả 204 cả khi đơn đã bị xóa trước đó, vì hiệu ứng "đơn không còn" đã đạt — xem câu qz-api-008.)
+
+> Senior tip: với {{DELETE}}, nhiều team trả 204 cho cả hai trường hợp (đơn vừa xóa và đơn đã bị xóa trước đó), vì từ góc nhìn client kết quả là như nhau: đơn không còn. Nếu cần phân biệt, hãy ghi rõ trong tài liệu API.`
+},
+{
+  id: 'qz-api-067',
+  topic: 'api',
+  q: `Bài viết {{GET /articles/42}} lần đầu server trả kèm header {{Last-Modified: Wed, 21 Oct 2026 07:20:50 GMT}}. Lần sau client gửi lại kèm {{If-Modified-Since: Wed, 21 Oct 2026 07:20:50 GMT}}. Nếu bài viết **không đổi** kể từ thời điểm đó, server nên trả gì?`,
+  options: [
+    '200 OK kèm body đầy đủ như lần đầu',
+    '304 Not Modified, không body, client dùng lại bản cache',
+    '412 Precondition Failed',
+    '206 Partial Content'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 304 Not Modified, không body.**
+
+### Cái gì và vì sao cần
+{{Last-Modified}} là header response ghi **ngày giờ chỉnh sửa lần cuối** của tài liệu. {{If-Modified-Since}} là header request client gửi lên hỏi: "tài liệu đã thay đổi kể từ thời điểm này chưa?". Hai header tạo thành **conditional request** (request có điều kiện): nếu chưa đổi, server trả 304 và client dùng bản đang có trong cache, tiết kiệm băng thông và thời gian tải.
+
+### Hoạt động thế nào
+1. Lần đầu: server trả {{200 OK}} kèm body bài viết và header {{Last-Modified}}.
+2. Client lưu bản sao kèm thời điểm đó.
+3. Lần sau: client gửi {{If-Modified-Since}} với thời điểm đã lưu.
+4. Nếu bài viết vẫn cũ: server trả {{304 Not Modified}}, không body → client dùng bản cache.
+5. Nếu đã sửa: server trả {{200 OK}} kèm body mới và {{Last-Modified}} mới.
+
+### Nhược điểm quan trọng (lỗi hay gặp)
+Thời gian trong {{Last-Modified}} chỉ chính xác tới **giây**. Nếu bài viết được sửa **hai lần trong cùng một giây**, giá trị {{Last-Modified}} không đổi, client gửi {{If-Modified-Since}} cũ → server vẫn trả 304 → client dùng **dữ liệu cũ (stale)**. Đây là lý do ưu tiên dùng {{ETag}} (mã hash nội dung, chính xác tới byte) thay vì hoặc kết hợp với {{Last-Modified}}.
+
+### Vì sao các phương án còn lại sai
+- **200 OK kèm body đầy đủ**: đúng về mặt kỹ thuật nhưng lãng phí; chính là điều 304 sinh ra để tránh.
+- **412 Precondition Failed**: dùng khi {{If-Match}} (dành cho ghi) thất bại, không dùng cho {{If-Modified-Since}} trên GET.
+- **206 Partial Content**: dùng khi client chỉ muốn tải **một phần** file (ví dụ resume download, xem câu qz-api-068), không dùng cho caching.
+
+> Senior tip: {{Last-Modified}} và {{ETag}} có thể cùng dùng trên một response; client sẽ ưu tiên {{ETag}} nếu cả hai có. Đặt {{Last-Modified}} từ cột {{updated_at}} của DB là phổ biến, nhưng nhớ nhược điểm độ chính xác giây.`
+},
+{
+  id: 'qz-api-068',
+  topic: 'api',
+  q: `Client muốn tải file báo cáo lớn (5 MB) nhưng mạng bị gián đoạn ở byte thứ 1 MB. Client gửi header {{Range: bytes=1048576-4194303}} để yêu cầu đoạn từ 1 MB đến 4 MB. Server nên trả mã nào và header gì?`,
+  options: [
+    '200 OK kèm toàn bộ file 5 MB',
+    '416 Range Not Satisfiable vì file bị cắt',
+    '304 Not Modified vì client đã có một phần file',
+    '206 Partial Content kèm header {{Content-Range: bytes 1048576-4194303/5242880}}'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: 206 Partial Content kèm Content-Range.**
+
+### Cái gì và vì sao cần
+{{206 Partial Content}} nghĩa là server **thành công và trả về một đoạn (phần) của tài liệu**, không phải toàn bộ. Dùng cho **tải file lớn theo đoạn** (ví dụ video, bản sao lưu) và **resume download** (tải tiếp từ nơi bị ngắt). Client gửi header {{Range}} cho biết đoạn byte muốn nhận; server phản hồi 206 kèm header {{Content-Range}} ghi đoạn thực sự trả về và tổng kích thước.
+
+### Hoạt động thế nào
+~~~text
+Request:  Range: bytes=1048576-4194303   (từ byte 1 MB đến 4 MB)
+Response: 206 Partial Content
+          Content-Range: bytes 1048576-4194303/5242880
+          Content-Length: 3145728
+          (body: 3 MB đoạn file)
+~~~
+5242880 là tổng kích thước file (5 MB). Client nối đoạn này vào đoạn đã tải trước (0–1 MB) và tiếp tục tải phần còn lại.
+
+### Vì sao các phương án còn lại sai
+- **200 OK kèm toàn bộ file**: bỏ qua header {{Range}}, client phải tải lại từ đầu, tốn băng thông và thời gian.
+- **416 Range Not Satisfiable**: dùng khi đoạn yêu cầu **không hợp lệ** (ví dụ yêu cầu byte 10 MB của file 5 MB), không phải trường hợp này.
+- **304 Not Modified**: dùng cho caching (xem câu qz-api-067), không liên quan tải đoạn file.
+
+> Senior tip: để hỗ trợ resume, server phải nhận header {{Range}} và trả 206; nếu server bỏ qua {{Range}} và trả 200 toàn bộ, trình duyệt/đầu tải không thể nối đoạn đã có. Đồng thời nên gửi {{Accept-Ranges: bytes}} để client biết endpoint hỗ trợ tải theo đoạn.`
+},
+{
+  id: 'qz-api-069',
+  topic: 'api',
+  q: `File CSS {{main.a1b2c3.css}} có tên kèm mã băm (hash) của nội dung. Bạn đặt header {{Cache-Control: public, max-age=31536000, immutable}}. Người dùng nhấn F5 reload trang trong vòng 1 năm. Trình duyệt xử lý ra sao?`,
+  options: [
+    'Luôn gửi request kiểm tra lại server (revalidate) trước khi dùng CSS cũ',
+    'Chỉ dùng cache nếu có kết nối internet, mất mạng thì không load được',
+    'Xóa cache ngay lập tức vì immutable có nghĩa nội dung không được thay đổi',
+    'Trong 1 năm, trình duyệt dùng CSS từ cache ngay cả khi nhấn F5, không gọi server'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: trong 1 năm, trình duyệt dùng CSS từ cache ngay cả khi nhấn F5, không gọi server.**
+
+### Cái gì và vì sao cần
+{{immutable}} là giá trị của header {{Cache-Control}} (mô tả trong RFC 8246) khẳng định: **bản response sẽ không bao giờ thay đổi trong thời gian {{max-age}}**. Vì nội dung không đổi, trình duyệt **không cần revalidate** (gửi request hỏi server) ngay cả khi người dùng nhấn F5/Ctrl+R; chỉ dùng bản cache cho đến khi hết hạn. Điều này tiết kiệm request và làm trang load nhanh hơn lần tới.
+
+### Tại dùng kèm hash trong tên file
+Tên file {{main.a1b2c3.css}} chứa hash của nội dung. Nếu equipe sửa CSS, nội dung đổi → hash đổi → tên file mới (ví dụ {{main.z9y8x7.css}}). Trình duyệt coi là file khác, tải bản mới; file cũ vẫn giữ cache cho đến hết hạn. Kỹ thuật này gọi **cache busting** (đẩy cache cũ ra ngoài) mà không cần xóa cache thủ công.
+
+### Ví dụ số liệu
+Trang web có 20 file tĩnh (CSS, JS, hình ảnh) tổng 2 MB. Với {{immutable}}, lần thứ hai vào trang trình duyệt có thể gửi **0 request** cho các file này thay vì 20 request revalidate, tiết kiệm hàng trăm KB và vài giây trên mạng di động.
+
+### Vì sao các phương án còn lại sai
+- **Luôn revalidate**: đó là hành vi của {{no-cache}} (xem câu qz-api-015), không phải {{immutable}}.
+- **Xóa cache ngay lập tức**: {{immutable}} không có nghĩa "nội dung không đổi vĩnh viễn"; nó chỉ cam kết không đổi trong khoảng {{max-age}}. Sau khi hết hạn, trình duyệt sẽ revalidate như bình thường.
+- **Phải có internet**: dùng cache hoàn toàn không cần kết nối, ngược lại với những gì phương án nói.
+
+> Senior tip: chỉ đặt {{immutable}} cho tài nguyên **thực sự không đổi** trong thời hạn (file kèm hash, hình ảnh sản phẩm cũ...). Đừng dùng cho HTML trang chủ hoặc JSON API có dữ liệu thay đổi, nếu không người dùng sẽ không thấy bản mới cho đến khi hết hạn.`
+},
+{
+  id: 'qz-api-070',
+  topic: 'api',
+  q: `API {{PATCH /articles/42}} yêu cầu client phải gửi header {{If-Match}} với ETag hiện tại, để tránh hai người cùng sửa ghi đè lẫn nhau. Một client quên gửi {{If-Match}} và chỉ gửi body JSON mới. Theo RFC 6585, server nên trả mã nào?`,
+  options: [
+    '412 Precondition Failed vì điều kiện không khớp',
+    '409 Conflict vì dữ liệu xung đột',
+    '400 Bad Request vì request thiếu thông tin',
+    '428 Precondition Required, yêu cầu client gửi header điều kiện (If-Match)'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: 428 Precondition Required.**
+
+### Cái gì và vì sao cần
+{{428 Precondition Required}} (RFC 6585) nghĩa là server **bắt buộc** request phải kèm header điều kiện (ví dụ {{If-Match}} hoặc {{If-Unmodified-Since}}) nhưng client **không gửi**. Phân biệt với {{412 Precondition Failed}}: 412 là client **đã gửi** điều kiện nhưng điều kiện **sai** (ETag không khớp phiên bản hiện tại); 428 là client **chưa gửi gì** nên server không thể xác định phiên bản nào đang sửa.
+
+### Hoạt động thế nào
+1. Người A mở bài viết, server trả {{ETag: "v7"}}.
+2. Người A sửa, gửi {{PATCH /articles/42}} kèm {{If-Match: "v7"}} → thành công, ETag thành "v8".
+3. Người B mở bài viết cũng nhận "v7", nhưng gửi {{PATCH}} **thiếu** {{If-Match}} → server trả {{428}}: "bạn phải gửi If-Match trước khi được phép sửa".
+4. Nếu người B gửi {{If-Match: "v7"}} khi hiện tại là "v8" → server trả {{412 Precondition Failed}} (xem câu qz-api-048).
+
+### Vì sao các phương án còn lại sai
+- **412 Precondition Failed**: chỉ khi client **đã gửi** If-Match nhưng giá trị cũ; ở đây client không gửi header nào.
+- **409 Conflict**: dùng khi xung đột về **trạng thái nghiệp vụ** (ví dụ tên đăng nhập đã tồn tại, xem câu qz-api-075), không phải thiếu header điều kiện.
+- **400 Bad Request**: dùng khi request **lỗi cú pháp** (JSON hỏng, thiếu trường bắt buộc), không phải vì thiếu header điều kiện HTTP.
+
+> Senior tip: nếu muốn **ép mọi client phải xử lý xung đột**, trả 428 khi thiếu {{If-Match}} (hoặc {{If-Unmodified-Since}}) trên PUT/PATCH/DELETE. Kết hợp với cột {{version}} của JPA (xem câu qz-jpa-024) để phía DB cũng từ chối ghi đè.`
+},
+{
+  id: 'qz-api-071',
+  topic: 'api',
+  multi: true,
+  q: 'API giới hạn kích thước file upload và độ dài query string. Nhiều client upload file quá lớn hoặc gửi query string dài ngáf. Phát biểu nào về mã trạng thái là đúng? (Chọn 2)',
+  options: [
+    '{{415 Unsupported Media Type}} dùng khi body upload file quá lớn',
+    '{{413 Payload Too Large}}: nội dung request (ví dụ body upload file) vượt quá giới hạn mà server muốn nhận',
+    '{{413}} dùng khi response trả về quá lớn, client không đọc hết',
+    '{{414 URI Too Long}}: query string hoặc đường dẫn URL quá dài, server không xử lý được'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: 413 cho request body quá lớn; 414 cho URI/query string quá dài.**
+
+### Cái gì và vì sao cần
+- **{{413 Payload Too Large}}** (RFC 9110): server từ chối xử lý vì **request body** quá lớn so với giới hạn (ví dụ upload ảnh 50 MB trong khi giới hạn 10 MB). Server có thể kèm header {{Retry-After}} nếu đây là giới hạn tạm thời.
+- **{{414 URI Too Long}}**: server từ chối vì **URI** (đường dẫn kèm query string) quá dài. Thường xảy ra khi client đưa quá nhiều tham số vào query string thay vì gửi body POST.
+
+### Ví dụ số liệu
+~~~text
+POST /upload   Content-Length: 52428800   (50 MB, giới hạn 10 MB)
+-> 413 Payload Too Large
+
+GET /search?q=a&... (URL 30.000 ký tự, giới hạn 8.000)
+-> 414 URI Too Long
+~~~
+
+### Vì sao các phương án còn lại sai
+- **415 Unsupported Media Type**: dùng khi **định dạng** body không được hỗ trợ (ví dụ gửi XML khi API chỉ nhận JSON, xem câu qz-api-021), không dùng khi body quá lớn.
+- **413 dùng cho response quá lớn**: sai, 413 chỉ về request body gửi từ client lên; response lớn không có mã trạng thái riêng cho trường hợp này.
+
+> Senior tip: đặt giới hạn upload (ví dụ {{spring.servlet.multipart.max-file-size=10MB}}) và giới hạn URI (server container như Tomcat có {{maxHttpHeaderSize}}) phù hợp; trả 413/414 kèm message rõ ràng giúp client biết phải giảm kích thước file hay đổi cách gọi API.`
+},
+{
+  id: 'qz-api-072',
+  topic: 'api',
+  q: `Server trả {{GET /products/42}} kèm {{ETag: "abc123"}} và body giá 100.000 đồng. Sau đó admin đổi giá thành 120.000 đồng **nhưng nhầm để ETag vẫn là "abc123"**. Client lần sau gửi {{If-None-Match: "abc123"}}. Điều gì xảy ra và lỗi gì?`,
+  options: [
+    '200 OK kèm body mới 120.000 và ETag mới',
+    '412 Precondition Failed',
+    '304 Not Modified, client dùng lại bản cache giá 100.000 đồng → hiển thị dữ liệu cũ (stale)',
+    '409 Conflict vì ETag trùng'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: server trả 304 Not Modified, client dùng lại bản cache giá cũ → dữ liệu stale.**
+
+### Cái gì và vì sao cần
+{{ETag}} là mã biểu diễn **phiên bản** của tài liệu (thường là hash của nội dung, gọi là representation). Header {{If-None-Match}} dùng trong **conditional GET**: client nói "cho tôi bản mới chỉ nếu ETag thay đổi". Nếu ETag khớp, server trả {{304 Not Modified}} và client dùng bản cache. Nhìn chung 304 tiết kiệm băng thông, nhưng chỉ an toàn khi **ETag luôn thay đổi kèm theo nội dung thay đổi**.
+
+### Hoạt động thế nào (lỗi ở đâu)
+1. Server trả ETag "abc123" kèm giá 100.000 đồng; client cache.
+2. Admin đổi giá 120.000 đồng, **nhầm không đổi ETag** (vẫn "abc123").
+3. Client gửi {{If-None-Match: "abc123"}}; server so sánh: ETag hiện tại "abc123" === ETag client → trả {{304}}.
+4. Client hiểu "chưa đổi", dùng lại bản cache giá 100.000 đồng → người dùng thấy **giá cũ**, đơn hàng tính sai tiền.
+
+### Nguyên nhân gốc
+ETag được sinh từ nội dung cũ nhưng không được tính lại khi nội dung đổi. Quy tắc: **bất kỳ byte nào của representation (biểu diễn, tức bytes server gửi về) thay đổi (giá, khoảng trắng, thứ tự thuộc tính JSON, encoding) thì ETag mạnh phải thay đổi**. Nếu không, conditional request sẽ bất chính.
+
+### Vì sao các phương án còn lại sai
+- **200 OK kèm body mới**: chỉ xảy ra khi ETag **không khớp**; ở đây khớp nên server không cần gửi body.
+- **412 Precondition Failed**: dùng cho {{If-Match}} trên ghi (PUT/PATCH), không cho {{If-None-Match}} trên GET.
+- **409 Conflict**: dùng cho xung đột trạng thái nghiệp vụ, không phải sai ETag.
+
+> Senior tip: sinh ETag từ hash nội dung (hoặc cột {{version}} của DB) và tính lại **mỗi lần nội dung đổi**. Nếu dùng CDN/cache phía sau, một ETag cũ còn hiệu lực có thể làm hàng nghìn client thấy dữ liệu cũ trong thời gian dài.`
+},
+{
+  id: 'qz-api-073',
+  topic: 'api',
+  q: `Client đang tải file video 100 MB, mạng ngắt ở byte 50 MB. Client muốn tải tiếp từ byte 50 MB, nhưng sợ file đã được cập nhật giữa lúc. Client gửi header {{Range: bytes=52428800-}} kèm {{If-Range: "v9"}}. File hiện tại trên server vẫn có ETag "v9". Server nên trả gì?`,
+  options: [
+    '416 Range Not Satisfiable vì file đã cũ',
+    '304 Not Modified vì ETag khớp',
+    '200 OK kèm toàn bộ file 100 MB',
+    '206 Partial Content kèm đoạn từ byte 50 MB đến cuối'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: 206 Partial Content, trả đoạn từ byte 50 MB đến cuối.**
+
+### Cái gì và vì sao cần
+{{If-Range}} là header kết hợp giữa **conditional request** và **Range request**: client nói "nếu tài liệu vẫn có ETag này (chưa đổi), hãy trả đoạn tôi yêu cầu; nếu đã đổi, hãy trả **toàn bộ** tài liệu mới (200 OK)". Dùng cho **resume download** an toàn: tránh tình huống nối đoạn mới vào file cũ đã bị thay đổi → file hỏng.
+
+### Hoạt động thế nào
+1. Client đã tải 0–50 MB của file có ETag "v9".
+2. Mất mạng, sau đó kết nối lại.
+3. Client gửi {{Range: bytes=52428800-}} (từ 50 MB đến hết) kèm {{If-Range: "v9"}}.
+4. Server kiểm tra ETag hiện tại:
+   - Vẫn "v9" → trả {{206 Partial Content}} kèm đoạn từ 50 MB đến cuối.
+   - Đã đổi (ví dụ "v10") → trả {{200 OK}} kèm **toàn bộ** file mới, client bỏ đoạn cũ và tải lại từ đầu.
+
+### Ví dụ số liệu
+~~~text
+Range: bytes=52428800-        (50 MB = 52.428.800 byte)
+If-Range: "v9"
+-> 206 Partial Content
+   Content-Range: bytes 52428800-104857599/104857600
+   (body: 50 MB cuối cùng)
+~~~
+File 100 MB = 104.857.600 byte. Client nối 50 MB đầu + 50 MB sau = file đầy đủ.
+
+### Vì sao các phương án còn lại sai
+- **416 Range Not Satisfiable**: chỉ khi đoạn yêu cầu nằm ngoài file (ví dụ yêu cầu byte 200 MB của file 100 MB).
+- **304 Not Modified**: dùng cho caching không có Range (xem câu qz-api-067); với Range + If-Range, ETag khớp thì trả 206 đoạn, không phải 304.
+- **200 OK toàn bộ file**: chỉ khi ETag đã đổi (file mới); ở đây ETag khớp nên trả 206 đoạn cần.
+
+> Senior tip: {{If-Range}} cũng có thể dùng với {{If-Modified-Since}} thay vì ETag, nhưng ETag chính xác hơn vì Last-Modified chỉ chính xác tới giây (xem nhược điểm ở câu qz-api-067).`
+},
+{
+  id: 'qz-api-074',
+  topic: 'api',
+  multi: true,
+  q: 'API có tính năng chỉnh sửa nội dung và yêu cầu kiểm tra phiên bản bằng {{If-Match}}. Hai tình huống: (1) client đăng ký email đã được người khác dùng; (2) client gửi {{PUT}} kèm {{If-Match: "v7"}} nhưng bài viết hiện tại là phiên bản "v8". Mã trạng thái đúng cho mỗi tình huống là gì? (Chọn 2)',
+  options: [
+    'Tình huống 1: {{409 Conflict}} vì email xung đột với trạng thái hiện tại của hệ thống (ràng buộc duy nhất)',
+    'Tình huống 1: {{412 Precondition Failed}} vì email đã tồn tại',
+    'Tình huống 2: {{412 Precondition Failed}} vì điều kiện {{If-Match}} không khớp phiên bản hiện tại',
+    'Tình huống 2: {{409 Conflict}} vì hai client cùng sửa'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: tình huống 1 → 409 Conflict; tình huống 2 → 412 Precondition Failed.**
+
+### Cái gì và vì sao cần
+Hai mã đều biểu thị "xung đột" nhưng ở **khác tầng**:
+- **{{409 Conflict}}**: xung đột về **trạng thái nghiệp vụ** của resource — ví dụ email đã được tài khoản khác dùng, số dư không đủ để chuyển, tên đăng nhập trùng. Client thường cần **đọc lại trạng thái mới** và điều chỉnh input trước khi retry.
+- **{{412 Precondition Failed}}**: điều kiện **HTTP trước** thất bại — client gửi {{If-Match}} (hoặc {{If-Unmodified-Since}}) nhưng phiên bản trên server đã khác. Client nên **tải lại phiên bản mới, kèm ETag mới vào If-Match, rồi gửi lại**.
+
+### Ví dụ
+~~~text
+Tình huống 1: POST /users  body {email: "lan@example.com"} (đã có người dùng)
+-> 409 Conflict  (email trùng, ràng buộc duy nhất)
+
+Tình huống 2: PUT /articles/42  If-Match: "v7"   (hiện tại là "v8")
+-> 412 Precondition Failed  (phiên bản cũ, không được ghi đè)
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Tình huống 1 trả 412**: 412 chỉ khi có header điều kiện như If-Match; đăng ký email không gửi If-Match, và email trùng là xung đột nghiệp vụ, không phải thất bại điều kiện HTTP.
+- **Tình huống 2 trả 409**: 409 dùng cho xung đột nghiệp vụ; ở đây có header If-Match và sai phiên bản, nên đúng mã là 412 theo RFC 9110.
+
+> Senior tip: ghi trong tài liệu API rằng endpoint nào trả 409, endpoint nào trả 412, và client xử lý như thế nào (409 → đọc lại trạng thái; 412 → lấy ETag mới rồi gửi lại). Không dùng lẫn lộn sẽ khiến client retry sai cách.`
+},
+{
+  id: 'qz-api-075',
+  topic: 'api',
+  q: `{{PUT /users/42}} đổi tên đăng nhập thành "admin", nhưng tên này đã được tài khoản id 99 dùng. Hệ thống ràng buộc tên đăng nhập duy nhất ở database. Server nên trả mã nào?`,
+  options: [
+    '400 Bad Request vì tên đăng nhập sai định dạng',
+    '422 Unprocessable Content vì tên đăng nhập không hợp lệ',
+    '200 OK và đặt tên "admin" cho cả hai tài khoản',
+    '409 Conflict vì tên đăng nhập đã tồn tại, xung đột với trạng thái hiện tại của hệ thống'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: 409 Conflict vì tên đăng nhập đã tồn tại (vi phạm ràng buộc duy nhất).**
+
+### Cái gì và vì sao cần
+{{409 Conflict}} nghĩa là request **hiểu được và cú pháp đúng**, nhưng **xung đột với trạng thái hiện tại** của resource hoặc hệ thống, nên server không thể xử lý. Tên đăng nhập "admin" đã thuộc tài khoản id 99 → việc gán tên này cho tài khoản 42 vi phạm quy tắc "một tên đăng nhập chỉ thuộc một tài khoản" → xung đột trạng thái → 409. Client đọc thông báo, chọn tên khác, rồi gửi lại.
+
+### Hoạt động thế nào
+1. Client gửi {{PUT /users/42}} kèm body {"username": "admin"}.
+2. Server kiểm tra database: tên "admin" đã thuộc tài khoản id 99.
+3. Server trả {{409 Conflict}} kèm body giải thích (ví dụ Problem Details, xem câu qz-api-017), không đổi database.
+4. Client hiển thị "tên đăng nhập này đã được sử dụng, vui lòng chọn tên khác" cho người dùng.
+
+### Ví dụ số liệu
+~~~text
+PUT /users/42
+{ "username": "admin" }
+
+-> 409 Conflict
+{
+  "type": "https://api.shop.vn/problems/username-already-exists",
+  "title": "Tên đăng nhập đã tồn tại",
+  "status": 409,
+  "detail": "Tên đăng nhập admin đã được tài khoản 99 sử dụng"
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **400 Bad Request**: tên "admin" **đúng định dạng**, cú pháp JSON hợp lệ; lỗi nằm ở việc tên đã bị người khác dùng, không phải sai định dạng.
+- **422 Unprocessable Content**: cú pháp đúng nhưng **ngữ nghĩa trường** sai (ví dụ số lượng âm, xem câu qz-api-051); ở đây tên đúng định dạng, chỉ bị trùng với dữ liệu hiện có → 409 chính xác hơn.
+- **200 OK và đặt tên cho cả hai**: vi phạm ràng buộc duy nhất, hai tài khoản chia sẻ tên → hỗ trợ khách hàng rất khó xác định ai là ai, lỗi bảo mật.
+
+> Senior tip: 409 kèm body Problem Details giúp client hiển thị lỗi đúng ô (ví dụ gắn lỗi vào ô tên đăng nhập). Không dùng 400 "chung chung" cho mọi lỗi từ client, vì 400/409/422 nói cho client biết cách xử lý khác nhau (400 sửa cách gửi, 409 chọn giá trị khác, 422 sửa giá trị trường).`
+}
 );
