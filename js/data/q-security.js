@@ -8830,5 +8830,237 @@ policies:
     'WAF false positive làm sao xử lý mà không chặn user thật?'
   ],
   tags: ['API Gateway', 'WAF', 'Shadow API', 'Bot Management', 'Schema Validation', 'Rate Limiting']
+},
+{
+  id: 'security-103',
+  topic: 'security',
+  level: 'lead',
+  q: 'Ngân hàng back-office phát hiện 17 giao dịch do chính người lập tự duyệt (maker = checker) vì tài khoản có cả hai vai trò. Bạn thiết kế lại phân quyền RBAC + ABAC thế nào để cưỡng chế tách biệt nhiệm vụ (segregation of duties), dual approval cho giao dịch lớn và recertification định kỳ?',
+  a: `**Tóm tắt:** RBAC (quyền theo vai trò) chỉ cho khung cơ bản maker/checker, nhưng **tách biệt nhiệm vụ (SoD) phải cưỡng chế ở tầng code** bằng cách so sánh danh tính người lập và người duyệt, không chỉ kiểm tra vai trò. ABAC (quyền theo thuộc tính) bổ sung rule động: ngưỡng số tiền cần dual approval, ngoài giờ cần cấp trên, theo chi nhánh. Chống tái diễn bằng **recertification** (rà soát role chồng chéo định kỳ) và job quét vi phạm maker = checker mỗi ngày.
+
+### 1. Vì sao RBAC đơn thuần không đủ
+RBAC gán quyền theo vai trò: user có {{ROLE_CHECKER}} thì duyệt được mọi yêu cầu. Vấn đề là nếu một user có **cả** {{ROLE_MAKER}} và {{ROLE_CHECKER}} (do admin cấp nhầm khi nhân viên đổi vị trí), RBAC không hề ngăn user đó tự duyệt yêu cầu của chính mình. Đây chính là lỗi **segregation of duties** — vi phạm Basel Committee và PCI-DSS mà auditor luôn hỏi.
+
+### 2. SoD cưỡng chế ở service layer (không tin UI)
+~~~java
+@Service
+@RequiredArgsConstructor
+public class TxnService {
+    private final TxnRepository repo;
+    private final AuthUtil auth;
+
+    @PreAuthorize("hasRole('CHECKER')")          // lớp 1: vai trò
+    public Txn approve(Long txId) {
+        Txn tx = repo.findById(txId).orElseThrow();
+        // lớp 2 (bắt buộc): người duyệt KHÁC người lập
+        if (tx.getMakerId().equals(auth.userId()))
+            throw new SoDViolationException("maker != checker");
+        tx.approve(auth.userId());
+        return repo.save(tx);
+    }
 }
+~~~
+
+### 3. ABAC cho rule động (dual approval, ngoài giờ, chi nhánh)
+~~~java
+@Component
+@RequiredArgsConstructor
+public class TxnAuthManager implements AuthorizationManager<MethodInvocation> {
+    private final TxnRepository repo;
+    public AuthorizationDecision check(Supplier<Authentication> a, MethodInvocation mi) {
+        Long id = (Long) mi.getArguments()[0];
+        Txn tx = repo.findById(id).orElseThrow();
+        var au = a.get();
+        if (String.valueOf(tx.getMakerId()).equals(au.getName())) return AuthorizationDecision.denied();     // SoD
+        if (tx.getAmount().compareTo(new BigDecimal("500000000")) > 0)
+            return au.getAuthorities().contains(new SimpleGrantedAuthority("ROLE_SENIOR_CHECKER"))
+                && hasAnotherApproval(id) ? AuthorizationDecision.allowed() : AuthorizationDecision.denied();         // dual approval
+        return allow();                                             // mặc định cho phép
+    }
+}
+~~~
+
+### 4. Bảng trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Chỉ RBAC | Đơn giản, dễ audit | Không chặn maker = checker khi role chồng chéo |
+| RBAC + SoD ở code | Chặn tận gốc, rẻ | Phải nhớ gọi ở mọi method duyệt |
+| RBAC + ABAC đầy đủ | Linh hoạt mọi exception | Cần policy engine, test kỹ |
+| Externalize (OPA) | Policy tách khỏi code, không cần deploy lại | Thêm sidecar, thêm latency |
+
+### 5. Pitfall production
+- Kiểm tra SoD ở controller hoặc UI → gọi service trực tiếp là bypass.
+- Role chồng chéo không được rà soát → vi phạm âm thầm nhiều tháng.
+- ABAC đọc thuộc tính (số tiền, chi nhánh) từ body client → client tự nâng quyền; phải lấy từ DB/principal.
+- Cache permission quá lâu → đổi role không có hiệu lực ngay.
+
+### 6. Ví dụ đời thực
+- **Triệu chứng**: audit phát hiện 17 giao dịch trong 3 tháng do chính người lập duyệt; các tài khoản này có cả maker và checker do admin cấp nhầm khi nhân viên chuyển vị trí.
+- **Điều tra**: code chỉ có {{@PreAuthorize("hasRole('CHECKER')")}}, không so {{makerId}}; admin cấp role thủ công bằng SQL, không có recertification.
+- **Cách xử lý**: (1) thêm check maker != checker ở service; (2) ABAC cho giao dịch > 500 triệu cần senior checker + dual approval, ngoài giờ cần branch manager; (3) recertification hàng quý; (4) job hằng ngày quét maker = checker.
+- **Kết quả đo được**: 0 vi phạm SoD trong 12 tháng; 100% giao dịch > 500 triệu có dual approval; recertification phát hiện 8 role chồng chéo ngay quý đầu.
+
+### 7. Trả lời mẫu khi phỏng vấn
+"Khi thiết kế lại phân quyền back-office, em giữ RBAC làm khung: maker, checker, senior checker — dễ audit và quản trị. Nhưng bài học từ sự cố 17 giao dịch maker = checker là: tách biệt nhiệm vụ phải cưỡng chế ở tầng service bằng cách so sánh danh tính người lập và người duyệt, chứ không chỉ kiểm tra vai trò, vì một user có thể mang cả hai role. Với các rule phụ thuộc dữ liệu như ngưỡng số tiền, ngoài giờ, chi nhánh, em dùng ABAC qua AuthorizationManager đọc thuộc tính từ DB chứ không tin body client. Giao dịch lớn cần dual approval để không tạo bottleneck thì em cho hai checker khác nhau duyệt tuần tự. Cuối cùng, recertification hàng quý rà role chồng chéo và job hằng ngày quét vi phạm, vì nếu không ai rà thì role sai cứ tồn tại âm thầm. Sau khi làm, 12 tháng không tái diễn."
+
+> Senior tip: segregation of duties là yêu cầu bắt buộc của Basel/PCI-DSS — auditor sẽ hỏi "ai có thể vừa lập vừa duyệt?" và câu trả lời phải là "không ai, kể cả admin". ABAC policy nên version-controlled như code để audit được, và job recertification là thứ biến "policy trên giấy" thành "được cưỡng chế thật".`,
+  follow: [
+    'Làm sao triển khai dual approval (hai checker duyệt) cho giao dịch lớn mà không tạo bottleneck?',
+    'Policy ABAC nên lưu ở đâu (DB, file, code, OPA) để vừa version-controlled vừa evaluate nhanh?',
+    'Khi checker nghỉ phép, chuyển quyền duyệt tạm thời thế nào mà không vi phạm segregation of duties?'
+  ],
+  tags: ['RBAC', 'ABAC', 'Maker-Checker', 'Segregation of Duties', 'Dual Approval', 'Recertification', 'Banking']
+},
+{
+  id: 'security-104',
+  topic: 'security',
+  level: 'senior',
+  q: 'Bảo vệ PII ngân hàng ở mức kỹ thuật: bạn thiết kế envelope encryption per-customer, blind index để vẫn tìm kiếm được, và crypto-shredding cho quyền được xoá (GDPR) như thế nào ở quy mô hàng triệu bản ghi?',
+  a: `**Tóm tắt:** Mã hoá cột AES-GCM ngẫu nhiên an toàn nhưng **không tìm kiếm được** và **không xoá được từng khách**. Giải pháp: **envelope encryption** (mỗi khách một DEK bọc bởi KMS master key), **blind index** (HMAC-SHA256 có pepper) để exact-match search, và **crypto-shredding** (huỷ DEK của khách = dữ liệu không giải mã được nữa) cho quyền được xoá — ciphertext vẫn giữ lại phục vụ audit tài chính.
+
+### 1. Vì sao một khoá chung không đủ
+- Dùng chung khoá và IV cố định → cùng plaintext ra cùng ciphertext → lộ tần suất.
+- Không WHERE/JOIN được trên cột mã hoá ngẫu nhiên.
+- Không xoá được dữ liệu của một khách mà không UPDATE hàng loạt.
+
+### 2. Envelope encryption: kiến trúc từng bước
+~~~text
+1. Sinh DEK ngẫu nhiên 256-bit cho MỖI khách
+2. Mã hoá PII bằng AES-GCM(DEK, nonce)
+3. KEK trong KMS mã hoá DEK (envelope)
+4. DB lưu: ciphertext + encrypted_DEK + nonce + key_version
+5. Đọc: KMS giải mã DEK -> AES-GCM giải mã PII
+~~~
+
+### 3. Blind index để vẫn tìm kiếm được
+~~~java
+// Tìm exact-match SĐT mà không giải mã toàn bộ bảng
+String blind = hmac(pepper + customerId, phone);  // HMAC-SHA256, có pepper
+Customer c = repo.findByPhoneBlind(blind);         // index DB trên cột blind
+~~~
+
+### 4. Crypto-shredding cho quyền được xoá
+~~~java
+public void eraseCustomer(Long customerId) {
+    kms.scheduleKeyDeletion(keyIdOf(customerId));  // huỷ DEK -> ciphertext vô nghĩa
+    customerRepo.markShredded(customerId);         // vẫn giữ ciphertext cho audit
+    audit.send(new ShredEvent(customerId, Instant.now()));
+}
+~~~
+
+### 5. Bảng trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Mã hoá toàn DB (TDE) | Không đổi code | DBA vẫn đọc được, không tách PII |
+| Mã hoá cột một khoá | Đơn giản | Không search, không xoá từng khách |
+| Envelope + blind index | Search exact + crypto-shred | Phức tạp, phụ thuộc KMS |
+| Tokenization | An toàn, join được | Cần token vault riêng |
+
+### 6. Pitfall production
+- Backup cả DEK → huỷ DEK ở production không xoá được trong backup; chỉ backup ciphertext.
+- Blind index không có pepper → attacker dựng rainbow table cho SĐT/CMND.
+- DEK cache quá lâu → sau khi huỷ vẫn giải mã được; cache phải có TTL ngắn.
+- Tìm LIKE trên cột mã hoá không hỗ trợ → cần search service riêng cho tìm mờ.
+
+### 7. Ví dụ đời thực
+- **Triệu chứng**: 5 triệu khách, PII mã hoá AES-GCM; marketing cần tìm theo SĐT, compliance yêu cầu xoá PII khi khách đóng tài khoản; hiện không search được, xoá phải UPDATE hàng triệu record.
+- **Cách xử lý**: (1) blind index HMAC per-customer DEK cho SĐT/CMND/email; (2) dual-key rotation, background re-encrypt 1000 record/phút; (3) crypto-shredding; (4) backup chỉ ciphertext.
+- **Kết quả đo được**: search SĐT exact < 5 ms; rotation 5 triệu record hoàn tất 6 giờ nền, 0 downtime; yêu cầu xoá PII (DSAR) xử lý < 30 giây.
+
+### 8. Trả lời mẫu khi phỏng vấn
+"Mã hoá cột AES-GCM ngẫu nhiên an toàn nhưng không tìm kiếm và không xoá được từng khách. Em dùng envelope encryption: mỗi khách một DEK ngẫu nhiên, KMS bọc DEK, DB lưu ciphertext cộng DEK đã bọc cộng nonce. Để vẫn tìm kiếm, em thêm blind index là HMAC-SHA256 có pepper, lưu cột riêng có index, cho exact-match SĐT hay CMND. Với quyền được xoá theo GDPR, em dùng crypto-shredding: huỷ DEK của khách trong KMS thì ciphertext không giải mã được nữa, nhưng vẫn giữ lại cho audit tài chính. Key rotation dùng dual-key, job nền re-encrypt theo lô. Em nhấn mạnh pepper trong KMS để chống rainbow table, và backup không được chứa DEK. Thực tế 5 triệu khách: search dưới 5 mili giây, rotation 6 giờ nền không downtime, DSAR dưới 30 giây."
+
+> Senior tip: blind index không thay thế mã hoá ngẫu nhiên — luôn lưu cả hai: ciphertext ngẫu nhiên cho storage, blind index cho search. Crypto-shredding chỉ hiệu quả khi DEK thực sự bị huỷ ở mọi nơi (production, DR, backup), nên hãy kiểm tra kỹ chiến lược backup trước khi hứa với compliance.`,
+  follow: [
+    'AES-SIV deterministic encryption khác gì AES-GCM, và khi nào chọn cái nào?',
+    'Blind index per-customer DEK vs global DEK: trade-off bảo mật và hiệu năng thế nào?',
+    'Làm sao xử lý quyền được truy cập (GDPR Article 15) khi PII đã crypto-shredded?'
+  ],
+  tags: ['PII', 'Envelope Encryption', 'Blind Index', 'Crypto-Shredding', 'GDPR', 'KMS', 'Key Rotation']
+},
+{
+  id: 'security-105',
+  topic: 'security',
+  level: 'senior',
+  q: 'Khi secret (AWS key, DB password) bị lộ trên GitHub, bạn không chỉ revoke mà thiết kế phòng thủ nhiều lớp để loại bỏ root cause: pre-commit, push protection, CI scan, short-lived credentials và auto-response playbook — cụ thể từng lớp thế nào?',
+  a: `**Tóm tắt:** Không lớp đơn lẻ nào đủ. Phòng thủ 5 lớp: pre-commit (chặn ở local), GitHub Push Protection (chặn khi push), CI secret scan (required check), **short-lived credentials** (AWS IRSA, Vault dynamic, GCP WIF — loại bỏ secret dài hạn = root cause), và **auto-response playbook** chạy dưới 60 giây khi leak (revoke + blast radius + alert).
+
+### 1. Mô hình mối đe doạ
+| Vector tấn công | Thời gian khai thác |
+|---|---|
+| Commit secret lên repo public | bot quét dưới 30 giây |
+| Secret trong history/commit cũ | phút đến giờ |
+| Secret trong CI log/artifact | phút |
+| Long-lived key không rotate | ngày đến tháng |
+
+### 2. Lớp 1-3: chặn trước khi secret ra public
+~~~yaml
+# .pre-commit-config.yaml (rút gọn)
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.18.0
+    hooks:
+      - id: gitleaks
+~~~
+
+- **Push Protection**: bật org-wide, thêm custom pattern cho secret nội bộ, không cho bypass dễ dàng.
+- **CI**: gitleaks + trufflehog là required check, quét cả history (fetch-depth 0) và artifact (JAR, image).
+
+### 3. Lớp 4 (root cause): short-lived credentials
+| Secret dài hạn | Thay bằng |
+|---|---|
+| AWS IAM access key | IRSA (token 15 phút) |
+| DB password tĩnh | Vault dynamic / RDS IAM Auth |
+| GCP service account key | Workload Identity Federation |
+
+~~~java
+// AWS SDK tự lấy token từ IRSA/IMDSv2 — không có key trong code
+S3Client s3 = S3Client.builder().region(Region.AP_SOUTHEAST_1)
+    .credentialsProvider(DefaultCredentialsProvider.create()).build();
+~~~
+
+### 4. Lớp 5: auto-response playbook
+~~~seq
+title: Auto response secret leak (duoi 60 giay)
+actors: GitHub | Orchestrator | Provider | SIEM | Slack
+GitHub -> Orchestrator: webhook secret_scanning_alert
+Orchestrator -> Provider: revoke/rotate key
+Provider --> Orchestrator: revoked
+Orchestrator -> SIEM: query blast radius theo keyId
+SIEM --> Orchestrator: actions, IP, resource
+Orchestrator -> Slack: alert kem runbook
+~~~
+
+### 5. Bảng trade-off
+| Lớp | Chặn khi | Bypass risk |
+|---|---|---|
+| Pre-commit | local | git commit --no-verify |
+| Push Protection | push | bypass có audit trail |
+| CI scan | build | không (required check) |
+| Short-lived credentials | runtime | không (hết secret dài hạn) |
+| Auto response | dưới 60s sau leak | không (tự động) |
+
+### 6. Pitfall production
+- Secret trong Docker layer ({{COPY . .}}) → quét image, dùng {{.dockerignore}}, multi-stage build.
+- GitHub scanning chỉ bắt known pattern → secret nội bộ cần custom pattern hoặc entropy detection.
+- Auto-revoke có thể làm down chính service đang dùng key → playbook phải verify health sau revoke.
+- Attacker dùng key trong 3 phút → playbook phải chạy dưới 1 phút.
+
+### 7. Ví dụ đời thực
+- **Triệu chứng**: dev commit {{application-prod.yml}} chứa AWS access key; Push Protection chặn nhưng dev bypass; bot quét 30 giây, tạo 50 EC2 đào coin, chi phí 12.000 USD trong 8 phút.
+- **Cách xử lý**: (1) revoke + rotate ngay; (2) bật CI secret scan required cho mọi repo; (3) migrate toàn bộ sang IRSA; (4) Push Protection không cho bypass; (5) auto-response dưới 60s; (6) quét lại toàn bộ history.
+- **Kết quả đo được**: 6 tháng sau 0 secret leak ra public; 12 lần push bị chặn; auto-response trung bình 18 giây; 100% long-lived AWS key bị loại bỏ.
+
+### 8. Trả lời mẫu khi phỏng vấn
+"Phòng thủ secret không có vũ khí bạc, cần defense in depth 5 lớp. Lớp một là pre-commit hook với gitleaks và trufflehog chặn ở máy dev. Lớp hai là GitHub Push Protection bật toàn org, không cho bypass. Lớp ba là CI secret scan làm required check, quét cả history và artifact. Nhưng lớp quan trọng nhất là lớp bốn: loại bỏ secret dài hạn bằng short-lived credentials — AWS IRSA, Vault dynamic DB creds, GCP WIF — vì khi không còn secret dài hạn thì leak không còn là sự cố cấp bách. Lớp năm là auto-response playbook chạy dưới 60 giây: revoke, query blast radius, alert. Em đã làm cho org 50 repo: migration IRSA loại 100% AWS key, CI bắt 3 PR leak mỗi tháng, auto-response 18 giây, Push Protection chặn 12 lần trong 6 tháng."
+
+> Senior tip: đừng tin "developer sẽ không bypass" — Push Protection bypass cần approval security team và CI scan là required check không skip được. Quan trọng nhất là loại bỏ secret dài hạn: short-lived credentials biến secret leak từ "sự cố khẩn cấp" thành "không có secret để leak". Hãy đo mean-time-to-revoke và đặt mục tiêu dưới 60 giây.`,
+  follow: [
+    'AWS IRSA, GCP WIF, Azure Workload Identity khác nhau thế nào về cơ chế token exchange?',
+    'Vault dynamic database credentials vs AWS RDS IAM Auth: khi nào chọn cái nào?',
+    'Làm sao test auto-response playbook định kỳ mà không gây gián đoạn (game day)?'
+  ],
+  tags: ['Secret Leak', 'Supply Chain', 'GitHub Secret Scanning', 'Gitleaks', 'TruffleHog', 'IRSA', 'Vault', 'Short-lived Credentials']
+},
+
 );
