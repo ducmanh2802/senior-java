@@ -11727,5 +11727,435 @@ Tôi thiết kế hệ thống log tập trung như một ống dẫn: ứng d�
     'Khi Elasticsearch node chết, tìm kiếm bị chậm: bạn thiết kế replica và shard ra sao?'
   ],
   related: ['sd-027', 'sd-034', 'sd-020']
+},
+{
+  id: 'sd-076',
+  title: 'Chấm điểm tín dụng realtime: quyết định tái lập được để audit 5 năm, mã lý do từ chối và thang suy giảm khi nguồn ngoài lỗi',
+  kind: 'bank',
+  level: 'lead',
+  prompt: `Thiết kế hệ thống chấm điểm tín dụng (credit scoring) cho vay tiêu dùng tại một fintech, nhưng trọng tâm là **tính tuân thủ và độ tin cậy**, không phải độ chính xác mô hình. Quy mô: 5 triệu khách, 20.000 đơn vay/ngày, peak 200 đơn/phút. Yêu cầu cứng: (1) mỗi quyết định phải **tái lập được (replay) y hệt sau 5 năm** khi regulator hoặc khách khiếu nại, dù model và feature đã đổi nhiều lần; (2) khi từ chối phải trả về **mã lý do từ chối (adverse action reason code)** cụ thể cho khách và cơ quan quản lý; (3) **phản hồi dưới 5 giây** kể cả khi 1-2 nguồn dữ liệu ngoài (bureau CIC, ngân hàng) chết hoặc timeout; (4) ghi audit đầy đủ, che thông tin cá nhân (PII). Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: thu thập dữ liệu (bureau, ngân hàng, telco, ecom, app), chạy rule + model, trả quyết định + mã lý do, audit. Non-functional: SLA < 5s p99 KỂ CẢ khi nguồn ngoài lỗi (graceful degradation - suy giảm có kiểm soát, không sập), tái lập quyết định sau 5 năm (deterministic replay - chạy lại cho ra kết quả y hệt), PII masking, dữ liệu ở trong nước. Hỏi: 5 giây tính từ lúc bấm tới lúc ký quyết định hay chỉ phần chấm điểm? Bureau có cho lưu snapshot không? Mã lý do theo chuẩn nào (ví dụ FCRA adverse action ở Mỹ, hay quy định nội địa)? Có được phép từ chối chỉ vì model không chắc chắn không? Phân biệt scoring (ra điểm) và decisioning (ra quyết định + lý do).` },
+    { name: 'Estimation', minutes: 5, guide: `20.000 đơn/ngày ~ 0,23 đơn/s; peak 200/phút ~ 3,3 đơn/s. Mỗi đơn gọi 5-8 nguồn, timeout per nguồn 200-400ms, scoring path < 500ms, còn lại là mạng + render, tổng < 5s. Audit 5 năm: 20.000 x 365 x 5 = 36,5 triệu quyết định; mỗi bản ghi feature snapshot ~200 feature x ~20 byte ≈ 4KB + metadata 2KB ≈ 6KB -> 36,5M x 6KB ≈ 219 GB (chưa replica), nén còn ~60-80 GB, rẻ. Replay cần: model artifact version bất biến (immutable) + feature values đã chụp + rule_version -> chỉ cần chạy lại hàm thuần (pure function). Kết luận: throughput thấp, điểm nghẽn là ĐỘ TRỄ nguồn ngoài và TÍNH BẤT BIẾN của dữ liệu audit, không phải TPS.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /applications (submit + consent), POST /applications/{id}/score (chấm, trả decision + reason_codes), GET /applications/{id}/decision (xem lại), GET /applications/{id}/replay?as_of=... (tái lập). Bảng: application (id, user_id, idem_key unique, product_id, requested_amount, status, created_at), consent (id, user_id, scope, granted_at, revoked_at), feature_snapshot (application_id, feature_name, value, source, fetched_at, is_defaulted bool), model_run (application_id, model_version, rule_version, feature_set_hash, score, pd, latency_ms, degraded_sources jsonb), decision (application_id, action, reason_codes jsonb, decided_at, operator), model_registry (version, artifact_uri immutable, hash, metrics, status). Ràng buộc: UNIQUE(application_id, feature_name) trong snapshot; artifact model là bất biến theo version/hash.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Khách -> API -> App Service -> (song song) Feature Aggregator gọi bureau/bank/telco/ecom/app với timeout + fallback -> Feature Snapshot (ghi bất biến) -> Model Serving (ONNX, pure inference) -> Rule Engine (decision table versioned, sinh reason codes) -> Decision + Audit (Kafka -> kho bất biến WORM). Nhấn mạnh: feature snapshot và model artifact BẤT BIẾN là điều kiện để replay; thang suy giảm (degradation ladder) quyết định nguồn nào thiếu thì vẫn duyệt được; reason code sinh từ rule đã khớp + SHAP. Giải thích vì sao audit phải là kho chỉ ghi (append-only/WORM).` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Replay tất định - hàm chấm là pure function của (feature_snapshot, model_artifact_hash, rule_version); lưu đủ 3 thứ đó là tái lập được, không phụ thuộc thời gian chạy; xử lý feature có yếu tố thời gian (tuổi tín dụng) bằng cách CHỤP giá trị tại thời điểm quyết định chứ không tính lại lúc replay. (2) Thang suy giảm: bureau lỗi -> dùng cached bureau (age < 24h) + gắn cờ; nhiều nguồn lỗi -> hạ model xuống rule-based score hoặc chuyển MANUAL_REVIEW; SLA < 5s được giữ bằng timeout chặt + circuit breaker. (3) Reason codes: map từ rule đã khớp và top SHAP factors sang mã chuẩn, không để trống. (4) PII: hash + salt khi join, mask khi log. (5) Failure modes: replay ra kết quả khác (do feature time-dependent hoặc model mutable), thiếu reason code, audit thiếu nguồn.` }
+  ],
+  rubric: [
+    'Phân biệt scoring (điểm) và decisioning (quyết định + mã lý do), nêu con số scale',
+    'Tái lập tất định: lưu (feature_snapshot bất biến, model_artifact_hash, rule_version), hàm chấm là pure function',
+    'Feature time-dependent phải chụp giá trị tại thời điểm quyết định, không tính lại lúc replay',
+    'Thang suy giảm (graceful degradation) giữ SLA < 5s: timeout chặt, circuit breaker, cached feature, fallback rule-based',
+    'Mã lý do từ chối (adverse action reason code) sinh từ rule khớp + SHAP, không để trống',
+    'Audit append-only/WORM, lưu 5 năm, truy vết từng feature về nguồn (data lineage)',
+    'PII: che khi log, hash + salt khi join, right to be forgotten, dữ liệu trong nước',
+    'Model registry bất biến theo version/hash, rollback bằng feature flag',
+    'Giám sát: tỉ lệ đơn bị suy giảm (degraded), bureau success rate, replay mismatch rate = 0, p99 latency',
+    'Failure modes: replay lệch, thiếu reason code, audit thiếu nguồn, model mutable'
+  ],
+  reference: `**Tóm tắt:** Bài này KHÔNG hỏi "model nào chính xác nhất" mà hỏi "quyết định có **tái lập được sau 5 năm** không, có **giải thích được bằng mã lý do** không, và có **về đích dưới 5 giây khi nguồn ngoài chết** không". Ba trụ cột: (1) **Tái lập tất định (deterministic replay)** — chấm điểm là hàm thuần (pure function) của ba thứ bất biến: feature snapshot đã chụp, hash artifact model, và rule_version; (2) **Thang suy giảm (graceful degradation)** — timeout chặt + circuit breaker + cached feature + fallback rule-based để không bao giờ vượt 5 giây; (3) **Mã lý do từ chối (reason code) + audit append-only** — sinh mã từ rule đã khớp và SHAP, ghi vào kho chỉ ghi (WORM) để regulator kiểm tra.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Replay / tái lập tất định:** chạy lại đúng dữ liệu đầu vào của ngày hôm đó và phải ra đúng quyết định cũ. Ví dụ: 5 năm sau khách kiện "sao anh từ chối tôi", ta phải bấm một nút và thấy lại đúng lý do.
+- **Pure function (hàm thuần):** hàm chỉ phụ thuộc đầu vào, cùng đầu vào luôn ra cùng đầu ra, không đọc đồng hồ, không đọc mạng. Đây là điều kiện để replay.
+- **Graceful degradation (suy giảm có kiểm soát):** khi một phần hệ thống hỏng, hệ thống hạ cấp tính năng thay vì sập. Ví dụ bureau chết thì tạm dùng dữ liệu cũ đã lưu.
+- **Adverse action reason code (mã lý do từ chối):** mã chuẩn giải thích vì sao bị từ chối (ví dụ "tỷ lệ nợ/thu nhập quá cao"), bắt buộc khi từ chối tín dụng theo quy định bảo vệ người vay.
+- **WORM (Write Once Read Many):** kho chỉ ghi một lần, không sửa không xoá, để đảm bảo audit không bị làm giả.
+- **PII (Personally Identifiable Information):** thông tin cá nhân định danh được (CCCD, số điện thoại). Phải che và bảo vệ.
+- **PD (Probability of Default):** xác suất vỡ nợ 12 tháng.
+
+### Yêu cầu và quy mô
+- 5 triệu khách, 20.000 đơn/ngày, peak 200 đơn/phút (~3,3 đơn/s).
+- SLA < 5 giây p99 **kể cả khi 1-2 nguồn ngoài lỗi**.
+- Quyết định tái lập y hệt sau 5 năm.
+- Mã lý do từ chối cụ thể cho khách và regulator.
+- Audit đầy đủ, che PII, dữ liệu trong nước.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Đơn trung bình | 20.000 / 86.400 | ~0,23 đơn/s |
+| Đơn đỉnh | 200 / 60 | ~3,3 đơn/s |
+| Nguồn/đơn | 5-8 | parallel fetch |
+| Timeout nguồn ngoài | 200-400 ms | scoring < 500 ms |
+| Ngân sách SLA | - | 5.000 ms (còn dư nhiều) |
+| Quyết định 5 năm | 20.000 x 365 x 5 | 36,5 triệu |
+| Mỗi bản ghi audit | 200 feature x 20 byte + metadata | ~6 KB |
+| Dung lượng audit 5 năm | 36,5M x 6 KB | ~219 GB (nén ~70 GB) |
+| Replay mismatch | mục tiêu | = 0 |
+
+Điểm nghẽn: **độ trễ nguồn ngoài** (bureau, ngân hàng) và **tính bất biến của dữ liệu audit**, không phải throughput.
+
+### API & data model
+~~~sql
+CREATE TABLE application (
+  id              UUID PRIMARY KEY,
+  user_id         BIGINT NOT NULL,
+  idem_key        VARCHAR(64) UNIQUE,         -- chống gửi hai lần
+  product_id      BIGINT NOT NULL,
+  requested_amount BIGINT NOT NULL,
+  status          VARCHAR(16) NOT NULL,        -- PENDING, SCORED, DECIDED
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE consent (
+  id          UUID PRIMARY KEY,
+  user_id     BIGINT NOT NULL,
+  scope       VARCHAR(64) NOT NULL,           -- bureau, bank, telco...
+  granted_at  TIMESTAMPTZ NOT NULL,
+  revoked_at  TIMESTAMPTZ
+);
+-- feature snapshot BẤT BIẾN: ghi một lần, không sửa
+CREATE TABLE feature_snapshot (
+  application_id  UUID NOT NULL,
+  feature_name    VARCHAR(64) NOT NULL,
+  value           JSONB NOT NULL,
+  source          VARCHAR(32) NOT NULL,
+  fetched_at      TIMESTAMPTZ NOT NULL,
+  is_defaulted    BOOLEAN NOT NULL DEFAULT false,
+  PRIMARY KEY (application_id, feature_name)
+);
+CREATE TABLE model_run (
+  application_id   UUID PRIMARY KEY,
+  model_version    VARCHAR(32) NOT NULL,
+  model_hash       CHAR(64) NOT NULL,         -- hash artifact bất biến
+  rule_version     VARCHAR(32) NOT NULL,
+  feature_set_hash CHAR(64) NOT NULL,
+  score            INT NOT NULL,
+  pd               NUMERIC(6,4) NOT NULL,
+  latency_ms       INT NOT NULL,
+  degraded_sources JSONB NOT NULL DEFAULT '[]'
+);
+CREATE TABLE decision (
+  application_id  UUID PRIMARY KEY,
+  action          VARCHAR(16) NOT NULL,       -- APPROVE, REJECT, MANUAL_REVIEW
+  reason_codes    JSONB NOT NULL,             -- mã lý do, không rỗng khi REJECT
+  decided_at      TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE model_registry (
+  version      VARCHAR(32) PRIMARY KEY,
+  artifact_uri TEXT NOT NULL,                 -- S3, immutable theo version
+  artifact_hash CHAR(64) NOT NULL,
+  metrics      JSONB NOT NULL,
+  status       VARCHAR(12) NOT NULL           -- STAGING, PROD, ARCHIVED
+);
+~~~
+
+### Tái lập tất định (trái tim của bài)
+Một quyết định được tái lập khi và chỉ khi ta lưu đủ ba thứ bất biến:
+1. **feature_snapshot**: giá trị từng feature tại đúng thời điểm quyết định (kể cả feature phụ thuộc thời gian như "tuổi tín dụng 36 tháng" — chụp số 36, không lưu công thức).
+2. **model_hash**: hash của artifact model đã dùng (artifact trên S3 là bất biến theo version, không ghi đè).
+3. **rule_version**: phiên bản decision table.
+
+Khi đó hàm chấm là pure function:
+~~~text
+decision = f(feature_snapshot, model_artifact[model_hash], rule_table[rule_version])
+~~~
+Replay = load lại ba thứ trên, chạy lại f, so sánh với decision cũ. Nếu lưu thiếu một trong ba (ví dụ chỉ lưu model_version mà artifact đã bị ghi đè, hoặc feature time-dependent tính lại theo đồng hồ hiện tại) -> replay lệch, audit vô hiệu.
+
+### Thang suy giảm (giữ SLA < 5s khi nguồn ngoài lỗi)
+- Mỗi nguồn có timeout riêng (bureau 400 ms, ngân hàng 400 ms, telco 200 ms, ecom 200 ms, app 100 ms) và **circuit breaker** (ngắt mạch: sau N lỗi liên tiếp thì ngừng gọi, trả lỗi nhanh thay vì chờ).
+- **Cấp 0 (đủ nguồn):** model đầy đủ.
+- **Cấp 1 (1 nguồn lỗi):** dùng cached feature (age < 24h) + gắn {{code}}is_defaulted = true{{/code}} và {{code}}degraded_sources{{/code}}.
+- **Cấp 2 (bureau lỗi):** vẫn chấm bằng feature còn lại nhưng **bắt buộc** {{code}}degraded_sources{{/code}} chứa "bureau"; rule engine có thể đẩy sang MANUAL_REVIEW thay vì tự động từ chối (tránh oan).
+- **Cấp 3 (nhiều nguồn lỗi):** hạ xuống **rule-based score** (heuristic đơn giản, không cần ML) hoặc MANUAL_REVIEW. Vẫn < 5s vì không chờ nguồn ngoài.
+- Nguyên tắc: **thà hạ cấp có kiểm soát còn hơn vượt SLA hoặc sập**.
+
+### Mã lý do từ chối (reason codes)
+- Khi action = REJECT hoặc APPROVE_WITH_CONDITIONS, phải có ít nhất một mã lý do.
+- Nguồn mã: (a) **rule đã khớp** (ví dụ RULE_DTI_HIGH: tỷ lệ nợ/thu nhập > 60%), (b) **top SHAP factors** (đóng góp âm nhiều nhất, ví dụ "số truy vấn CIC 6 tháng = 8").
+- Map sang **từ điển mã chuẩn** (mỗi mã có mô tả tiếng Việt dễ hiểu cho khách), không trả số thô.
+- Lưu reason_codes vào decision để replay và để in trong thư từ chối.
+
+### Audit append-only (WORM)
+- Mọi bước (application, consent, feature_snapshot, model_run, decision) ghi vào kho chỉ ghi, lưu 5 năm.
+- Dùng object storage có **object lock / WORM** (ví dụ S3 Object Lock) để không sửa/xoá được trong thời hạn.
+- Data lineage: mỗi feature_snapshot có source + fetched_at -> truy vết ngược về nguồn.
+- PII: log che CCCD/số điện thoại; khi cần join thì hash SHA-256 + salt; right to be forgotten: xoá PII nhưng **giữ bản ghi quyết định đã ẩn danh** để vẫn audit được.
+
+### Kiến trúc
+~~~text
+Khach -> API Gateway -> App Service
+                              |-> Consent check
+                              |-> Feature Aggregator (parallel + timeout + circuit breaker + cached fallback)
+                              |       -> Feature Snapshot (immutable, ghi DB)
+                              |-> Model Serving (ONNX, pure inference < 50ms)
+                              |-> Rule Engine (decision table versioned -> reason codes)
+                              |-> Decision + Audit (Kafka -> WORM store 5 nam)
+                              |-> Response (< 5s, kem reason codes)
+~~~
+
+~~~seq
+title: Chấm điểm, ra quyết định và ghi audit bất biến
+actors: Khach | API | App Service | Feature Aggregator | Model Server | Rule Engine | Audit Store
+Khach -> API: POST /applications/{id}/score (consent da co)
+API -> App Service: tao application PENDING
+App Service -> Feature Aggregator: fetch features (timeout/circuit breaker)
+Feature Aggregator -> Bureau/Bank/Telco: parallel call, neu loi dung cache
+Feature Aggregator -> Feature Snapshot: ghi bat bien (value, source, fetched_at)
+Feature Aggregator --> App Service: feature vector + degraded_sources
+App Service -> Model Server: inference (model_hash)
+Model Server --> App Service: score, pd, SHAP top factors
+App Service -> Rule Engine: score + features + rule_version
+Rule Engine --> App Service: decision + reason_codes
+App Service -> Audit Store: ghi application, snapshot, model_run, decision (append-only)
+App Service --> API: decision + reason_codes (< 5s)
+API --> Khach: ket qua + ly do
+---
+Replay (5 nam sau):
+Regulator -> App Service: GET /applications/{id}/replay
+App Service -> Feature Snapshot: load snapshot cu
+App Service -> Model Server: load artifact theo model_hash
+App Service -> Rule Engine: chay lai rule_version cu
+App Service --> Regulator: decision y het ban goc (mismatch = 0)
+~~~
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Bureau CIC timeout/chết | Thiếu feature quan trọng, nguy cơ vượt 5s | Timeout 400ms + circuit breaker + cached feature (age < 24h) + degraded flag; bureau lỗi -> MANUAL_REVIEW thay vì auto-reject |
+| Replay ra kết quả khác | Audit vô hiệu, rủi ro pháp lý | Lưu feature đã chụp (không tính lại), model artifact immutable theo hash, rule_version; feature time-dependent chụp giá trị tại thời điểm quyết định |
+| Thiếu reason code khi REJECT | Khách khiếu nại, regulator phạt | Bắt buộc reason_codes không rỗng; nếu không sinh được -> MANUAL_REVIEW |
+| Model artifact bị ghi đè | Không replay được | S3 immutable theo version + object lock; model_registry lưu hash |
+| PII lọt vào log | Vi phạm quy định | Mask ở tầng ứng dụng; processor che trước khi ghi; test tự động quét log |
+| Audit bị sửa | Mất tính pháp lý | WORM/object lock; append-only; ghi liên tục qua Kafka |
+| A/B model mới bad rate tăng | Rủi ro tín dụng | Guardrails (bad rate, approval rate, PSI); tự tắt treatment |
+
+### Giám sát
+- **replay_mismatch_rate = 0** (bất kỳ lệch nào cũng là P0).
+- Tỉ lệ đơn bị suy giảm (degraded) theo cấp; bureau/bank success rate, latency p99.
+- p99 toàn luồng < 5s; scoring path < 500 ms.
+- Phân bố action (APPROVE/REJECT/REVIEW); reason code coverage = 100% khi REJECT.
+- PSI score distribution; bad rate theo model version.
+
+### Ví dụ đời thực
+Một fintech bị khách khiếu nại: "Tôi bị từ chối 2 năm trước, giờ vẫn không biết vì sao". Điều tra cho thấy hệ thống cũ chỉ lưu {{code}}model_version = v2.1{{/code}} nhưng artifact v2.1 đã bị ghi đè khi "tối ưu", và feature "tuổi tín dụng" được tính lại theo đồng hồ hiện tại khi replay -> ra điểm khác, không tái lập được. Nhóm xử lý: (1) chuyển artifact sang S3 immutable theo hash + object lock; (2) feature_snapshot chụp giá trị tại thời điểm quyết định; (3) thêm reason_codes bắt buộc. Sau sửa, replay 36,5 triệu quyết định cũ cho mismatch = 0, reason code coverage 100%, và khi bureau chết một buổi chiều, thang suy giảm giữ p99 ở 3,8 giây với 12% đơn chuyển MANUAL_REVIEW thay vì sập.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế credit scoring xoay quanh ba ràng buộc tuân thủ. Thứ nhất, tái lập tất định: tôi coi việc chấm điểm là hàm thuần của ba thứ bất biến — feature snapshot đã chụp tại thời điểm quyết định, hash artifact model trên S3 immutable, và rule_version; replay chỉ cần load lại ba thứ đó, không đọc đồng hồ, nên mismatch = 0 sau 5 năm. Thứ hai, giữ SLA dưới 5 giây khi nguồn ngoài lỗi bằng timeout chặt từng nguồn, circuit breaker, cached feature có gắn cờ degraded, và thang suy giảm xuống rule-based hoặc MANUAL_REVIEW thay vì sập. Thứ ba, mã lý do từ chối sinh từ rule đã khớp cộng top SHAP, map sang từ điển mã chuẩn, bắt buộc không rỗng khi REJECT, và toàn bộ ghi vào kho WORM append-only lưu 5 năm có data lineage về nguồn. PII được mask và hash, có right to be forgotten nhưng vẫn giữ bản ghi ẩn danh để audit. Tôi giám sát replay mismatch = 0, tỉ lệ degraded, và reason code coverage."
+
+> Senior tip: trong credit scoring cho vay tiêu dùng, **khả năng tái lập và giải thích quan trọng hơn vài điểm AUC**. Một quyết định không replay được là một quả bom pháp lý. Hãy đầu tư vào feature snapshot bất biến, model artifact immutable theo hash, và reason code đầy đủ trước khi nghĩ tới model phức tạp. Và đừng để "model sập" đồng nghĩa "từ chối oan": khi bureau chết, MANUAL_REVIEW an toàn hơn auto-reject.
+
+`,
+  followups: [
+    'Nếu regulator yêu cầu replay cả những quyết định đã xoá theo right to be forgotten, bạn dung hoà hai yêu cầu trái ngược này thế nào?',
+    'Một feature time-dependent (tuổi tín dụng) thay đổi theo thời gian: bạn chụp giá trị ra sao để replay không lệch mà vẫn đúng ngữ nghĩa?',
+    'Bureau CIC đổi API từ sync sang async callback: bạn điều chỉnh feature aggregator và thang suy giảm thế nào để vẫn < 5s?',
+    'Cần hỗ trợ đa sản phẩm (vay tiêu dùng, thẻ tín dụng) với rule và model khác nhau: bạn tổ chức model_registry và rule_version ra sao để replay từng sản phẩm?',
+    'Khi A/B test model mới vi phạm guardrail bad rate, quy trình rollback và đảm bảo audit của các quyết định treatment ra sao?'
+  ],
+  related: ['sd-051', 'design-005', 'design-028']
+},
+{
+  id: 'sd-077',
+  title: 'Livestream siêu sale: hàng chờ ảo (virtual waiting room), chống bot, tồn kho đa kho và đối soát thanh toán/COD khi chốt deal',
+  kind: 'bigtech',
+  level: 'lead',
+  prompt: `Thiết kế hệ thống livestream bán hàng cho một sàn thương mại điện tử, nhưng tập trung vào **khoảnh khắc "chốt deal" đồng loạt** và **vấn nạn bot/đầu cơ**. Quy mô: một livestream lớn có **100.000 người xem đồng thời**, đã đăng ký trước **1 triệu người** chờ mở bán; khi streamer hô "mở bán", **100.000 người bấm mua gần như cùng một giây** (burst ~33.000 request/s trong 3 giây) cho một deal giới hạn 1.000 suất. Yêu cầu: (1) **hàng chờ ảo (virtual waiting room)** để không sập, vào theo lượt, công bằng; (2) **chống oversell tuyệt đối** trên **tồn kho 3 kho** khác nhau; (3) **chống bot/đầu cơ** (mua rồi bán lại); (4) **đối soát thanh toán và COD** chính xác, không thu hai lần, không mất đơn. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: hàng chờ ảo (join queue, cấp slot theo lượt), xem livestream, thêm giỏ, chốt deal, chống oversell đa kho, chống bot (rate limit, captcha, device fingerprint, giới hạn mua/người), thanh toán (ví/thẻ/COD) + đối soát. Non-functional: 100k viewers, 1M pre-registered, burst 33k req/s, oversell = 0, công bằng hàng chờ (không ai chen), p99 thêm giỏ < 1s, video latency thấp (out-of-scope CDN). Hỏi: slot cấp bao nhiêu/giây? Mỗi người mua tối đa mấy suất? COD có giữ hàng không? Hoàn/đổi xử lý? Đa kho: tách stock theo kho hay gộp? Chốt: đây là bài toán XẢ (burst) + CÔNG BẰNG + CHỐNG BOT, không chỉ atomic reserve.` },
+    { name: 'Estimation', minutes: 5, guide: `100k viewers, 1M pre-registered. Burst: 100k bấm trong 3s ~ 33k req/s. Nếu vào thẳng DB: 33k UPDATE cùng 1 SKU -> row lock contention nặng, p99 tăng vọt. Hàng chờ ảo: chỉ thả 5.000 slot/s -> 1.000 suất hết trong < 1s sau khi mở, 99% còn lại nhận "hết hàng" êm. Giỏ: 50k active -> Redis hash. Đơn: 1.000 đơn x 3 dòng = 3.000 dòng. Đa kho 3 kho: mỗi kho giữ số riêng, tổng = 1.000. Đối soát: 1.000 đơn, COD ~30%, ví/thẻ ~70%; đối soát theo lô T+1. Kết luận: dùng hàng chờ + token bucket để biến burst 33k/s thành dòng đều 5k/s; atomic reserve đa kho chống oversell; queue là van xả.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /livestreams/{id}/join-queue (trả queue_token + vị trí), GET /queue/{token}/status, POST /carts (cần queue slot), POST /carts/{id}/checkout (idem_key), GET /stock/stream (WebSocket tồn kho). Bảng: queue_entry (user_id, livestream_id, token, status WAITING/ADMITTED/EXPIRED, admitted_at), livestream_product (livestream_id, sku_id, warehouse_id, total, sold, hold, PK(live,sku,warehouse)), cart, cart_item, payment (id, order_id, method WALLET/CARD/COD, status, idem_key unique), reconciliation_batch. Ràng buộc: UNIQUE(queue token), UNIQUE(payment.idem_key), available = total - sold - hold theo từng kho.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: 1M viewer -> Edge/API -> Queue Service (token bucket, cấp slot) -> Viewer có slot -> Cart (Redis) -> Stock Service (atomic reserve đa kho, định tuyến kho gần nhất còn hàng) -> Order -> Payment (ví/thẻ/COD) -> Reconciliation (đối soát T+1). Anti-bot: rate limit + device fingerprint + captcha + giới hạn suất/người. WebSocket fan-out tồn kho (batch). Nhấn mạnh: hàng chờ biến burst thành dòng đều; atomic reserve đa kho chống oversell; payment idem_key chống thu hai lần; reconciliation phát hiện lệch COD/ví.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Virtual waiting room - token bucket/queue, cấp slot đều, công bằng FIFO, timeout slot (vào rồi không mua thì nhả cho người sau), tránh thundering herd khi mở bán. (2) Oversell đa kho - atomic UPDATE theo từng kho, định tuyến: thử kho gần nhất còn available >= qty, nếu không thì kho khác; tổng available = 0 thì 409. (3) Anti-bot - device fingerprint, giới hạn N suất/user, captcha khi nghi ngờ, rate limit theo IP/tenant; chặn scalper mua số lượng lớn. (4) Thanh toán - idem_key chống thu hai lần; COD: giữ hàng có TTL, shipper thu tiền, đối soát COD theo lô phát hiện thiếu/thừa; ví/thẻ: webhook + đối soát. (5) Failure modes: queue service sập, bot vượt captcha, oversell do định tuyến đa kho sai, COD không thu được, thanh toán treo.` }
+  ],
+  rubric: [
+    'Làm rõ yêu cầu, con số 100k viewers, 1M pre-registered, burst 33k req/s, oversell = 0',
+    'Hàng chờ ảo (virtual waiting room): token bucket/FIFO, cấp slot đều, timeout nhả slot, biến burst thành dòng đều',
+    'Chống oversell đa kho: atomic UPDATE theo từng kho, định tuyến kho còn hàng, tổng available = 0 -> 409',
+    'Chống bot/đầu cơ: device fingerprint, giới hạn suất/người, captcha, rate limit; chặn scalper',
+    'Thanh toán idempotent: idem_key chống thu hai lần; COD giữ hàng TTL + đối soát',
+    'Đối soát ví/thẻ (webhook) và COD theo lô T+1, phát hiện lệch',
+    'WebSocket fan-out tồn kho batch, tách read (xem stock) khỏi write (reserve)',
+    'Hold TTL + job thu hồi idempotent khi không thanh toán',
+    'Failure modes: queue sập, bot vượt captcha, oversell đa kho, COD thất thu, payment treo',
+    'Giám sát: oversell = 0, queue wait time, slot ized, bot block rate, đối soát lệch = 0, payment success'
+  ],
+  reference: `**Tóm tắt:** Khác với livestream thường, bài này xoay quanh **khoảnh khắc 100.000 người bấm mua cùng một giây** và **bot/đầu cơ**. Bốn trụ cột: (1) **Hàng chờ ảo (virtual waiting room)** — token bucket/FIFO biến burst 33.000 req/s thành dòng đều 5.000 slot/s, ai vào trước được trước, hết slot thì nhận "hết hàng" êm; (2) **Chống oversell đa kho** — atomic UPDATE theo từng kho, định tuyến kho còn hàng; (3) **Chống bot** — device fingerprint + giới hạn suất/người + captcha + rate limit; (4) **Đối soát thanh toán/COD** — idem_key chống thu hai lần, đối soát theo lô phát hiện lệch.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Virtual waiting room (hàng chờ ảo):** phòng chờ trước khi vào mua, hệ thống chỉ thả một số người vào mỗi giây để không sập. Giống xếp hàng ngoài cửa khi siêu thị mở bán.
+- **Burst (xả đồng loạt):** lượng request dồn vào một khoảnh khắc. 100k người bấm trong 3 giây = 33k req/s, gấp hàng chục lần trung bình.
+- **Token bucket (thùng token):** thuật toán giới hạn tốc độ, mỗi giây thêm N token vào thùng, mỗi request lấy 1 token, hết token thì chờ/bị từ chối. Dùng để xả đều.
+- **Oversell (bán vượt):** bán nhiều hơn hàng thật. Phải bằng 0.
+- **Đa kho (multi-warehouse):** hàng nằm ở 3 kho khác nhau; tổng available = tổng các kho, nhưng mỗi đơn phải lấy từ một kho cụ thể.
+- **Device fingerprint (vân tay thiết bị):** nhận diện thiết bị qua đặc điểm trình duyệt để phát hiện một người tạo nhiều tài khoản.
+- **COD (Cash On Delivery):** thu tiền khi giao hàng; shipper thu tiền mặt, dễ thất thu và phải đối soát.
+- **Idempotency key (khoá chống trùng):** mã duy nhất cho mỗi yêu cầu thanh toán, gửi lại cùng mã không bị thu hai lần.
+- **Đối soát (reconciliation):** so khớp sổ của mình với sổ của bên thứ ba (ví, ngân hàng, shipper) để phát hiện lệch.
+
+### Yêu cầu và quy mô
+- 100.000 người xem đồng thời; 1 triệu người đăng ký trước.
+- Khi mở bán: ~100.000 bấm mua trong ~3 giây (burst ~33.000 req/s).
+- Deal giới hạn 1.000 suất, tồn kho 3 kho.
+- Hàng chờ ảo, công bằng; chống bot/đầu cơ.
+- Chống oversell tuyệt đối; thanh toán + COD + đối soát chính xác.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Viewers | - | 100.000 WebSocket |
+| Pre-registered | - | 1.000.000 |
+| Burst | 100.000 / 3 | ~33.000 req/s |
+| Slot xả đều | token bucket | 5.000 slot/s |
+| Deal | - | 1.000 suất, 3 kho |
+| Đơn dự kiến | - | 1.000 đơn x 3 dòng = 3.000 dòng |
+| Tỉ lệ COD | giả định | ~30% (300 đơn) |
+| Đối soát | theo lô T+1 | 1.000 đơn/ngày |
+
+Điểm nghẽn: **burst 33k req/s** (hàng chờ là van xả), **atomic reserve đa kho** (định tuyến đúng kho), **bot** (phải chặn trước khi vào queue).
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE queue_entry (
+  id            UUID PRIMARY KEY,
+  livestream_id BIGINT NOT NULL,
+  user_id       BIGINT NOT NULL,
+  token         VARCHAR(64) UNIQUE NOT NULL,
+  status        VARCHAR(12) NOT NULL,     -- WAITING, ADMITTED, EXPIRED
+  position      BIGINT,                   -- thứ tự hàng chờ
+  admitted_at   TIMESTAMPTZ,
+  expires_at    TIMESTAMPTZ,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE livestream_product (
+  livestream_id BIGINT NOT NULL,
+  sku_id        BIGINT NOT NULL,
+  warehouse_id  INT NOT NULL,
+  total_stock   INT NOT NULL CHECK (total_stock >= 0),
+  sold_stock    INT NOT NULL DEFAULT 0,
+  hold_stock    INT NOT NULL DEFAULT 0,
+  price_minor   BIGINT NOT NULL,
+  PRIMARY KEY (livestream_id, sku_id, warehouse_id)
+);
+-- available = total_stock - sold_stock - hold_stock (theo tung kho)
+CREATE TABLE payment (
+  id          UUID PRIMARY KEY,
+  order_id    UUID NOT NULL,
+  method      VARCHAR(8) NOT NULL,         -- WALLET, CARD, COD
+  amount_minor BIGINT NOT NULL,
+  status      VARCHAR(12) NOT NULL,        -- PENDING, PAID, FAILED, REFUNDED
+  idem_key    VARCHAR(64) UNIQUE NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE reconciliation_batch (
+  id          UUID PRIMARY KEY,
+  method      VARCHAR(8) NOT NULL,
+  period      DATE NOT NULL,
+  expected_minor BIGINT NOT NULL,
+  actual_minor   BIGINT NOT NULL,
+  diff_minor     BIGINT NOT NULL,
+  status      VARCHAR(12) NOT NULL          -- MATCH, MISMATCH, PENDING
+);
+~~~
+
+### Hàng chờ ảo (van xả burst)
+- Khi mở bán, client gọi {{code}}POST /livestreams/{id}/join-queue{{/code}}. Server cấp {{code}}token{{/code}} + vị trí hàng chờ (FIFO theo thời điểm join).
+- **Token bucket 5.000 slot/s**: mỗi giây thả 5.000 người từ WAITING sang ADMITTED, cấp slot có {{code}}expires_at{{/code}} (ví dụ 90 giây).
+- Chỉ người ADMITTED (còn slot) mới được thêm giỏ/chốt đơn; người WAITING thấy "đang xếp hàng, còn ~N người".
+- Hết 1.000 suất: atomic reserve trả 409, client hiện "hết hàng" êm, không có hàng nghìn request đập DB.
+- **Timeout nhả slot**: vào rồi không mua trong 90 giây -> slot về pool cho người sau (công bằng).
+- Chống thundering herd khi mở bán: không cho tất cả gọi checkout cùng lúc; hàng chờ đã chia dòng đều.
+
+### Chống oversell đa kho (định tuyến kho)
+Mỗi kho có available riêng. Khi reserve:
+~~~sql
+-- thử kho gần nhất còn đủ
+UPDATE livestream_product
+SET hold_stock = hold_stock + :qty
+WHERE livestream_id = :live AND sku_id = :sku AND warehouse_id = :wh
+  AND total_stock - sold_stock - hold_stock >= :qty;
+-- affected = 1 -> giữ được ở kho này
+-- affected = 0 -> thử kho khác; nếu tất cả kho affected = 0 -> 409 het hang
+~~~
+- **Định tuyến**: thử kho gần nhất (giao nhanh) còn available >= qty; nếu không, thử kho khác. Tổng available = 0 -> 409.
+- Không bao giờ đọc rồi mới ghi (read-then-write) — đó là nguồn oversell.
+- Hold TTL 5-10 phút; job thu hồi idempotent.
+
+### Chống bot và đầu cơ
+- **Device fingerprint**: nhận diện thiết bị, một thiết bị nhiều tài khoản -> nghi ngờ.
+- **Giới hạn suất/người**: ví dụ tối đa 1 suất/deal/người (UNIQUE(user_id, deal_id) ở tầng đơn hoặc kiểm tra atomic).
+- **Captcha** khi hành vi nghi ngờ (tốc độ bất thường, IP datacenter).
+- **Rate limit** theo IP/tài khoản/thiết bị.
+- **Chặn scalper**: phát hiện tài khoản mua nhiều deal liên tục, bán lại giá cao -> khoá, hoàn.
+- Anti-bot phải chạy **trước hàng chờ** để bot không chiếm slot.
+
+### Thanh toán và đối soát
+- **Idempotency**: mỗi checkout có {{code}}idem_key{{/code}}; gửi lại cùng mã không tạo đơn/thu tiền hai lần (UNIQUE idem_key).
+- **Ví/thẻ**: gọi cổng thanh toán, nhận webhook; đối soát theo lô với sao kê cổng.
+- **COD**: giữ hàng có TTL; shipper thu tiền khi giao; cuối ngày đối soát COD (tiền shipper thu vs đơn COD) -> phát hiện thiếu/thừa, xử lý.
+- **Đối soát batch T+1**: so expected (sổ mình) vs actual (sổ đối tác) theo method; diff != 0 -> MISMATCH, CSKH xử lý.
+- Thanh toán fail -> compensating release hold.
+
+### Kiến trúc
+~~~text
+1M viewer -> Edge/API
+   |-> Anti-bot (fingerprint, captcha, rate limit)
+   |-> Queue Service (token bucket, FIFO slot)
+   |-> Viewer co slot -> Cart (Redis) -> Stock Service (atomic reserve da kho)
+   |-> Order Service -> Payment (vi/the/COD, idem_key)
+   |-> Reconciliation (doi soat T+1)
+   |-> WebSocket Server (fan-out ton kho, batch)
+~~~
+
+~~~seq
+title: Chot deal qua hang cho, chong oversell da kho, doi soat
+actors: Viewer | API | AntiBot | Queue | Cart | Stock DB | Payment | Recon
+Viewer -> API: POST /join-queue
+API -> AntiBot: kiem tra fingerprint/captcha/rate limit
+AntiBot --> API: pass hoac chan
+API -> Queue: cap token + vi tri (FIFO)
+Queue --> Viewer: token, dang cho
+Queue -> Queue: token bucket tha 5000 slot/s
+Queue --> Viewer: ADMITTED (slot 90s)
+Viewer -> API: POST /carts (sku, qty)
+API -> Stock DB: UPDATE hold WHERE available>=qty (thu kho gan nhat)
+Stock DB --> API: affected=1 hoac 409
+Viewer -> API: POST /checkout (idem_key)
+API -> Payment: charge (vi/the) hoac tao COD
+Payment --> API: PAID / PENDING(COD)
+API --> Viewer: dat hang thanh cong
+---
+Doi soat T+1:
+Recon -> Payment: so sach minh (expected)
+Recon -> DoiTac: so doi tac (actual)
+Recon -> Recon: diff != 0 -> MISMATCH, xu ly
+~~~
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Queue service sập khi mở bán | Không ai vào được | Queue nhiều instance + Redis; fallback FIFO đơn giản; retry idempotent |
+| Bot vượt captcha, chiếm slot | Người thật mất suất | Fingerprint + giới hạn suất/người + phát hiện hành vi; chặn sau queue |
+| Oversell do định tuyến đa kho sai | Bán vượt | Atomic UPDATE theo từng kho, tổng available = 0 -> 409; không read-then-write |
+| COD shipper không thu được tiền | Thất thu | Đối soát COD theo lô; cảnh báo chênh; xử lý nợ |
+| Thanh toán treo (charge không trả lời) | Đơn treo, giữ hàng | Timeout + idem_key; job kiểm tra trạng thái; compensating release |
+| Hold kẹt khi livestream kết thúc | Hàng không bán được | Job hết live: release toàn bộ hold ACTIVE của live đó |
+| Người vào queue nhưng không mua | Lãng phí slot | Timeout slot 90s, nhả cho người sau |
+
+### Giám sát
+- **oversell_count = 0** (sold > total -> P0).
+- Queue wait time, slot admitted/s, slot timeout rate.
+- Bot block rate, captcha rate, giới hạn suất hit.
+- Reserve latency p99, 409 rate (hết hàng).
+- Payment success/fail, COD collection rate.
+- Đối soát: diff = 0, MISMATCH count.
+
+### Ví dụ đời thực
+Một livestream 100k viewers mở bán 1.000 suất. Hệ thống cũ cho tất cả gọi thẳng reserve -> 33.000 UPDATE cùng lúc, row lock contention, p99 8 giây, 1.200 đơn cùng thấy "còn hàng" -> oversell 200. Nhóm xử lý: (1) thêm hàng chờ ảo token bucket 5.000 slot/s, biến burst thành dòng đều; (2) atomic reserve định tuyến đa kho, affected = 0 -> 409; (3) giới hạn 1 suất/người + device fingerprint chặn 4.000 bot; (4) idem_key chống thu hai lần + đối soát COD. Kết quả: oversell = 0, p99 thêm giỏ 320 ms, 99% người WAITING nhận "hết hàng" êm trong 2 giây, đối soát COD lệch 0,3% được CSKH xử lý.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế livestream siêu sale quanh khoảnh khắc 100k người bấm cùng giây. Đầu tiên là hàng chờ ảo: client join queue, server cấp token theo FIFO và dùng token bucket thả 5.000 slot mỗi giây, biến burst 33.000 req/s thành dòng đều, ai vào trước được trước, hết slot thì nhận 'hết hàng' êm; slot có timeout 90 giây để nhả cho người sau. Chống bot chạy trước queue: device fingerprint, giới hạn 1 suất/người, captcha và rate limit để chặn scalper. Chống oversell đa kho bằng atomic UPDATE theo từng kho và định tuyến kho gần nhất còn hàng, tổng available = 0 thì trả 409, không bao giờ đọc rồi mới ghi. Thanh toán dùng idem_key chống thu hai lần; COD giữ hàng có TTL và đối soát theo lô T+1 phát hiện thất thu; ví/thẻ đối soát qua webhook. Tôi giám sát oversell = 0, queue wait time, bot block rate và chênh lệch đối soát."
+
+> Senior tip: livestream siêu sale là bài toán **xả (burst) + công bằng + chống bot**, không chỉ atomic reserve. Hàng chờ ảo là van xả quan trọng nhất — không có nó, dù atomic reserve đúng thì 33.000 request cùng lúc vẫn làm p99 vọt và người thật không kịp bấm. Và oversell đa kho khó hơn một kho: phải định tuyến đúng kho còn hàng và luôn kiểm tra tổng available; đừng gộp stock 3 kho thành một số rồi trừ bừa, vì đơn phải lấy hàng từ kho cụ thể để giao.
+
+`,
+  followups: [
+    'Nếu deal có 1.000 suất nhưng mỗi người được mua tối đa 2 suất, bạn chống một người tạo nhiều tài khoản để mua 2 suất nhiều lần thế nào?',
+    'Hàng chờ ảo công bằng FIFO nhưng có người join bằng bot hàng loạt: bạn thiết kế queue để người thật không bị chèn thế nào?',
+    'Ba kho, một kho hết trước: bạn định tuyến đơn sang kho khác ra sao mà vẫn đảm bảo tổng oversell = 0 và giao nhanh?',
+    'COD chiếm 30%: shipper thu thiếu tiền, bạn thiết kế đối soát và xử lý nợ thế nào để không lỗ?',
+    'Livestream kết thúc mà còn hàng hold: bạn thu hồi hold và quyết toán tồn kho cuối phiên ra sao?'
+  ],
+  related: ['sd-052', 'design-005', 'design-028']
 }
 ];

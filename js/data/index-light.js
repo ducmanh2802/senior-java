@@ -3936,6 +3936,8 @@ window.DATA_INDEX = {
     {"id":"sd-073","title":"Hệ thống eKYC tự động hóa: OCR + Face Match + Document Forensics + Video KYC fallback, AML/PEP screening, decision engine"},
     {"id":"sd-074","title":"Nền tảng form và khảo sát trực tuyến"},
     {"id":"sd-075","title":"Hệ thống log tập trung cho 200 dịch vụ"},
+    {"id":"sd-076","title":"Chấm điểm tín dụng realtime: quyết định tái lập được để audit 5 năm, mã lý do từ chối và thang suy giảm khi nguồn ngoài lỗi"},
+    {"id":"sd-077","title":"Livestream siêu sale: hàng chờ ảo (virtual waiting room), chống bot, tồn kho đa kho và đối soát thanh toán/COD khi chốt deal"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
