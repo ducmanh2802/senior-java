@@ -11830,6 +11830,228 @@ Hệ thống thanh toán có 4 nhảy (gateway → payment → Kafka topic fraud
   refs: [
     { type: 'doc', title: 'OpenTelemetry documentation', url: 'https://opentelemetry.io/docs/' }
   ]
+},
+{
+  id: 'microservices-141',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Ngân hàng có app mobile và web (SPA React). Team đang cất access token trong localStorage của trình duyệt và bị audit bảo mật cảnh báo nguy cơ XSS đánh cắp token. Bạn phân tích vì sao BFF (Backend For Frontend) đóng vai "confidential client" giữ token ở phía server lại an toàn hơn, so sánh với cách mobile dùng PKCE, và thiết kế luồng đăng nhập web sao cho token không bao giờ chạm tới JavaScript của trình duyệt?',
+  a: `**Tóm tắt:** Cất token trong localStorage khiến bất kỳ đoạn JavaScript lạ nào (qua XSS) cũng đọc được token và gọi API thay người dùng. Mô hình an toàn cho web là **BFF làm confidential client**: trình duyệt chỉ giữ một cookie HttpOnly, còn access/refresh token nằm trong phiên server của BFF; BFF gọi backend bằng token đó rồi trả dữ liệu đã lọc. Mobile thì ngược lại, không tin được kho lưu trữ nên dùng **OAuth2 Authorization Code + PKCE** (không có client secret trong app). Điểm chung: token của hệ thống backend không bao giờ nằm ở nơi mã JavaScript của bên thứ ba đọc được.
+
+### Hiểu nhanh
+Tiền mặt (token) để trong tủ kính có khóa (cookie HttpOnly) mà nhân viên (BFF) giữ chìa khóa thì kẻ trộm (XSS) nhìn thấy nhưng không lấy được. Để tiền dưới gối (localStorage) thì chỉ cần một con mèo (đoạn JS lạ) gạt gối là lấy sạch.
+
+### Thuật ngữ
+- **XSS (Cross-Site Scripting)**: kẻ xấu chèn JavaScript lạ vào trang, chạy trong trình duyệt của nạn nhân.
+- **localStorage**: kho khóa-giá-trị của trình duyệt, JavaScript đọc/ghi tự do, không có cơ chế bảo vệ.
+- **Cookie HttpOnly**: cookie mà JavaScript không đọc được, chỉ trình duyệt tự gửi kèm request.
+- **SameSite**: thuộc tính cookie, chặn cookie bị gửi kèm request từ site khác (giảm CSRF).
+- **Confidential client**: ứng dụng giữ được bí mật (client secret) an toàn, ví dụ BFF chạy trên server.
+- **Public client**: ứng dụng không giữ được bí mật (app mobile, SPA), phải dùng PKCE.
+- **PKCE (Proof Key for Code Exchange)**: cơ chế chống kẻ gian dùng trộm mã ủy quyền, thay cho client secret.
+- **Token custody (giữ hộ token)**: BFF giữ token thay trình duyệt.
+
+### Vì sao localStorage nguy hiểm
+1. JavaScript đọc được localStorage, nên một lỗi XSS (ví dụ chèn {{innerHTML}} từ dữ liệu người dùng) là token bị lấy.
+2. Token thường là JWT, mang danh tính người dùng; kẻ trộm gọi API ngân hàng thay nạn nhân cho tới khi token hết hạn.
+3. Không có cách thu hồi tức thì nếu token đã bị copy; chỉ đành chờ hết hạn.
+
+### Luồng đăng nhập web với BFF giữ token
+1. Trình duyệt mở trang, BFF chuyển hướng sang nhà cung cấp danh tính (Authorization Endpoint) kèm {{code_challenge}} (PKCE) và {{state}} chống CSRF.
+2. Người dùng đăng nhập, nhà cung cấp trả mã ủy quyền về BFF (không về một route công khai của SPA).
+3. BFF (confidential client) đổi mã lấy token bằng {{code_verifier}} và client secret ở phía server; token nằm trong phiên server, không gửi xuống trình duyệt.
+4. BFF đặt cookie {{HttpOnly; Secure; SameSite=Lax}} chứa mã phiên (session id), không phải token.
+5. Trình duyệt gọi {{/api/me}} với cookie; BFF dùng token trong phiên gọi backend, lọc trường nhạy cảm, trả JSON an toàn.
+
+~~~java
+// BFF: trình duyệt chỉ thấy cookie phiên, token ở lại server
+@GetMapping("/api/me")
+public AccountView me(@CookieValue("session") String sid, HttpServletRequest req) {
+    var session = sessionStore.get(sid);              // phiên server, không phải JWT
+    var token = session.accessToken();                // token không rời JVM
+    var resp = rest.getForObject("https://backend/accounts/me",
+            AccountDto.class, token);                 // BFF gọi backend bằng token
+    return AccountView.safe(resp);                    // lọc trường nhạy cảm trước khi trả
 }
+~~~
+
+### So sánh các mô hình giữ token
+| Tiêu chí | localStorage (SPA) | BFF giữ token (web) | PKCE (mobile) |
+|---|---|---|---|
+| Token ở đâu | Trình duyệt (JS đọc được) | Phiên server của BFF | Bộ nhớ app, không có secret |
+| XSS lấy được token | Có | Không (chỉ có cookie HttpOnly) | Khó (cần root/thiết bị bị chiếm) |
+| CSRF | Không (token không tự gửi) | Có, cần SameSite + token CSRF | Không áp dụng |
+| Cần client secret | Không | Có (ở server) | Không (dùng PKCE) |
+| Phù hợp | Tránh | Web ngân hàng | App mobile |
+
+### Pitfall thực tế trên production
+- **Quên SameSite và phòng CSRF**: cookie phiên bị gửi kèm request từ site khác, kẻ xấu thực hiện giao dịch thay người dùng. Cách tránh: {{SameSite=Lax}} hoặc {{Strict}}, kèm token CSRF cho request đổi trạng thái.
+- **Đặt token vào cookie thay vì session id**: nếu cookie chứa JWT và không HttpOnly đúng cách, vẫn lộ. Cách tránh: cookie chỉ chứa session id opaque, token ở server.
+- **BFF trở thành monolith thứ hai**: nhét logic nghiệp vụ vào BFF. Cách tránh: BFF chỉ giữ phiên, gọi backend, lọc dữ liệu.
+- **Không xoay refresh token**: token bị rò một lần dùng được lâu dài. Cách tránh: xoay refresh token mỗi lần dùng, thu hồi bản cũ.
+- **SPA gọi thẳng backend bỏ qua BFF**: vô tình đưa token xuống trình duyệt. Cách tránh: chặn ở gateway, chỉ BFF mới gọi được backend.
+
+### Ví dụ đời thực
+Một ngân hàng số có web SPA React và app mobile. Audit bảo mật phát hiện token JWT 15 phút để trong localStorage; một lỗ hổng XSS ở trang tìm kiếm (nhúng {{innerHTML}} từ mô tả sản phẩm) khiến 1.200 phiên bị đánh cắp token trong một tuần, kẻ gian gọi API chuyển tiền nhỏ lẻ. Nhóm chuyển web sang mô hình BFF confidential client: trình duyệt chỉ giữ cookie HttpOnly SameSite=Lax, token ở phiên server, BFF gọi backend. Mobile giữ PKCE. Sau 2 tuần: không còn token trong localStorage, audit XSS không lấy được token (chỉ thấy cookie vô nghĩa), số phiên bị chiếm giảm về 0; chi phí thêm là một service BFF phải vận hành và 5 ms latency mỗi request.
+
+### Trả lời mẫu khi phỏng vấn
+Với web SPA ngân hàng, tôi không để token trong localStorage vì XSS đọc được. Tôi dùng mô hình BFF làm confidential client: trình duyệt chỉ giữ cookie HttpOnly, Secure, SameSite; access và refresh token nằm trong phiên server của BFF; BFF gọi backend bằng token rồi lọc dữ liệu trả về. Mobile thì dùng OAuth2 Authorization Code với PKCE vì app không giữ được client secret. Điểm chung là token backend không bao giờ chạm tới JavaScript bên thứ ba. Tôi luôn kèm SameSite và token CSRF cho request đổi trạng thái, xoay refresh token mỗi lần dùng để thu hồi nhanh khi rò rỉ. Trade-off là thêm một service BFF phải vận hành và vài mili-giây latency, nhưng đổi lại token không lộ qua XSS. Kinh nghiệm: BFF chỉ giữ phiên và lọc dữ liệu, không chứa logic nghiệp vụ, nếu không nó thành monolith thứ hai.
+
+  > Senior tip: Token trong localStorage là "mời XSS lấy tiền". Web ngân hàng nên để BFF giữ token (cookie HttpOnly + SameSite + CSRF), mobile dùng PKCE; nguyên tắc bất biến là token backend không bao giờ xuống nơi JavaScript bên thứ ba đọc được.`,
+
+  follow: [
+    'Cookie phiên của BFF nên đặt SameSite=Lax hay Strict, và khác biệt về trải nghiệm đăng nhập ra sao?',
+    'Nếu không muốn vận hành BFF riêng, có cách nào giữ token an toàn cho SPA mà không dùng localStorage không?',
+    'Refresh token rotation: khi phát hiện token bị rò, bạn thu hồi và buộc đăng nhập lại thế nào trên mọi thiết bị?'
+  ],
+  tags: ['BFF', 'OAuth2', 'PKCE', 'token custody', 'XSS', 'HttpOnly', 'security']
+},
+{
+  id: 'microservices-142',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Hệ thống 15 service Java trên Kubernetes đã có Istio. Trước khi cho payment-service bản mới chạy thật, team muốn (a) nhân bản (mirror) traffic thật sang bản mới để so sánh mà không ảnh hưởng khách, và (b) chủ động gây lỗi (fault injection) để kiểm thử khả năng chịu lỗi. Bạn thiết kế dùng VirtualService của Istio cho traffic mirroring và fault injection thế nào, đo lường kết quả ra sao, và cạm bẫy nào khiến mirroring trở nên nguy hiểm?',
+  a: `**Tóm tắt:** Istio VirtualService cho phép **mirror** một phần traffic thật sang một đích khác (bản mới) mà phản hồi cho khách vẫn đến từ bản gốc — gọi là shadow/dark launch; và **fault injection** chèn lỗi (trễ, abort mã HTTP) để kiểm thử circuit breaker, timeout, fallback. Mirror giúp so sánh kết quả và hiệu năng bản mới trên dữ liệu thật trước khi mở traffic; fault injection xác nhận hệ thống degrade đúng khi downstream lỗi. Cạm bẫy lớn nhất của mirror: bản mới vẫn nhận request ghi (POST chuyển tiền) nên phải chặn side-effect, nếu không sẽ nhân đôi giao dịch.
+
+### Hiểu nhanh
+Mirror giống chụp một bản sao lưu lượng xe thật chạy vào một đường thử nghiệm riêng: tài xế (khách) vẫn đi đường cũ và tới nơi bình thường, còn kỹ sư (team) xem bản sao chạy đường mới thế nào. Fault injection giống dựng một đoạn đường trơn giả để xem hệ thống phanh (circuit breaker) có hoạt động không.
+
+### Thuật ngữ
+- **VirtualService**: tài nguyên Istio mô tả cách route request (trọng số, mirror, fault).
+- **Traffic mirroring (shadow)**: gửi bản sao request sang đích phụ, bỏ qua phản hồi của đích phụ.
+- **Fault injection**: chủ động chèn trễ (delay) hoặc từ chối (abort) để kiểm thử.
+- **Dark launch**: chạy bản mới trên traffic thật nhưng chưa trả kết quả cho khách.
+- **Side-effect**: thao tác làm thay đổi trạng thái (ghi DB, chuyển tiền) không thể lặp lại an toàn.
+- **Circuit breaker**: ngắt mạch khi downstream lỗi để tránh gọi liên tục.
+
+### Cơ chế từng bước
+1. **Cân bằng có trọng số cho bản gốc**: VirtualService route 100% traffic tới {{payment-stable}} để khách không bị ảnh hưởng.
+2. **Mirror một phần**: cấu hình {{mirror}} trỏ tới {{payment-canary}} kèm {{mirrorPercentage}} (ví dụ 10). Sidecar nhân bản request, gửi sang bản mới, nhưng trả phản hồi của bản gốc cho khách.
+3. **Bản mới xử lý và ghi log/metric**: kết quả của bản mới chỉ dùng để so sánh (so khớp response, đo latency, đếm lỗi), không tới khách.
+4. **Fault injection có kiểm soát**: VirtualService khác (hoặc cùng file, cho một route thử) chèn {{delay}} 2 giây hoặc {{abort}} HTTP 503 theo tỉ lệ nhỏ, để kiểm tra circuit breaker và fallback của upstream.
+5. **Đo lường**: so sánh tỉ lệ lỗi và p99 giữa {{stable}} và {{canary}} qua metric sidecar; xác nhận khi downstream bị abort thì upstream trả fallback, không sập.
+
+~~~yaml
+# VirtualService: 100% cho bản gốc, mirror 10% sang bản mới, không đổi phản hồi khách
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: payment
+spec:
+  hosts:
+    - payment
+  http:
+    - route:
+        - destination:
+            host: payment-stable
+      mirror:
+        host: payment-canary
+      mirrorPercentage:
+        value: 10.0
+~~~
+
+### So sánh mirror và canary thật
+| Tiêu chí | Traffic mirroring | Canary theo trọng số |
+|---|---|---|
+| Ảnh hưởng khách | Không (phản hồi từ bản gốc) | Có (một phần khách dùng bản mới) |
+| Rủi ro side-effect | Cao nếu bản mới ghi dữ liệu | Thấp hơn nhưng vẫn có |
+| Dùng khi | So sánh, kiểm thử hiệu năng | Mở dần tính năng thật |
+| Đo được | Độ lệch kết quả, latency | Tỉ lệ lỗi thực, trải nghiệm |
+
+### Pitfall thực tế trên production
+- **Bản mới nhận request ghi**: mirror một {{POST /pay}} khiến tiền bị chuyển hai lần. Cách tránh: chỉ mirror endpoint đọc (GET), hoặc bản mới chạy chế độ dry-run không ghi.
+- **Mirror làm bản mới quá tải**: nhân bản 100% traffic tới bản chưa đủ sức chứa, bản mới sập và kéo theo tài nguyên. Cách tránh: mirror tỉ lệ nhỏ, giới hạn tài nguyên bản mới.
+- **Bỏ qua header phân biệt**: bản mới không biết đây là request mirror nên vẫn gửi email/SMS thật. Cách tránh: Istio gắn header {{x-envoy-shadow}}, bản mới kiểm tra để bỏ qua side-effect.
+- **Fault injection quên tắt**: cấu hình abort còn sót sau kiểm thử, khách gặp lỗi thật. Cách tránh: quản lý cấu hình fault như tài nguyên tạm, có quy trình gỡ.
+- **Không có baseline**: so sánh mà không có số liệu bản gốc thì không kết luận được. Cách tránh: thu metric cả hai bản cùng lúc.
+
+### Ví dụ đời thực
+Nền tảng ngân hàng số 15 service, payment-service xử lý 3.000 giao dịch/giây. Trước khi mở bản mới tối ưu thuật toán phí, team mirror 10% traffic GET {{/fees/quote}} sang {{payment-canary}} trong 48 giờ: so sánh cho thấy bản mới lệch 0,02% kết quả (do làm tròn) và p99 thấp hơn 40 ms, không ảnh hưởng khách. Sau đó fault injection chèn abort 503 tỉ lệ 5% và delay 2 giây vào một route thử: upstream kích circuit breaker sau 20 lỗi, trả fallback, không sập. Nhờ chặn side-effect (chỉ mirror GET, bản mới gắn cờ dry-run), không có giao dịch đôi. Kết luận: mirror an toàn để kiểm thử, canary thật mở 5%→100% sau khi tin tưởng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng VirtualService của Istio cho hai việc. Traffic mirroring: route 100% cho bản gốc, mirror một tỉ lệ nhỏ sang bản mới; phản hồi cho khách vẫn từ bản gốc nên không ảnh hưởng, bản mới chỉ để so sánh kết quả và đo hiệu năng trên dữ liệu thật. Fault injection: chèn delay hoặc abort theo tỉ lệ nhỏ để kiểm tra circuit breaker, timeout và fallback của upstream. Cạm bẫy lớn nhất của mirror là bản mới vẫn nhận request ghi, nên tôi chỉ mirror endpoint đọc hoặc chạy dry-run và gắn header {{x-envoy-shadow}} để bản mới bỏ qua side-effect như gửi email hay chuyển tiền. Tôi cũng giới hạn tỉ lệ mirror để không làm bản mới quá tải, và quản lý cấu hình fault như tài nguyên tạm để không quên tắt. Đo lường bằng cách so metric hai bản cùng lúc. Kinh nghiệm: mirror để kiểm thử an toàn, canary thật mới là nơi mở traffic cho khách.
+
+  > Senior tip: Mirror chỉ an toàn với endpoint đọc hoặc bản mới chạy dry-run; một POST bị nhân bản có thể chuyển tiền hai lần. Luôn gắn header shadow và kiểm tra side-effect trước khi mirror.`,
+
+  follow: [
+    'Làm sao bản canary phân biệt request mirror với request thật để bỏ qua side-effect, dùng header {{x-envoy-shadow}}?',
+    'Mirror tỉ lệ lớn làm bản mới quá tải, bạn giới hạn và bảo vệ bản mới thế nào?',
+    'Fault injection và chaos engineering khác nhau ra sao, và khi nào nên tự động hoá trong CI?'
+  ],
+  tags: ['Istio', 'traffic mirroring', 'shadow', 'fault injection', 'VirtualService', 'canary', 'chaos']
+},
+{
+  id: 'microservices-143',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Hệ thống Spring Boot 3 dùng OpenTelemetry, truyền trace context qua HTTP và Kafka. Nhưng nhiều trace bị "gãy": service cha được lấy mẫu (sampled) mà service con lại không, hoặc ngược lại, nên không ghép được toàn bộ đường đi. Bạn giải thích vì sao sampling không nhất quán giữa các service làm gãy trace, dùng cơ chế nào (trace ID ratio based / consistent probability) để mọi service quyết định giống nhau, và dùng baggage truyền ngữ cảnh nghiệp vụ (tenant, tier) qua Kafka ra sao?',
+  a: `**Tóm tắt:** Nếu mỗi service tự quyết định lấy mẫu độc lập (ví dụ random 10%), một request có thể được service A giữ nhưng service B bỏ, thành hai mảnh trace rời. Giải pháp là **consistent sampling theo trace ID**: quyết định dựa trên giá trị traceId (hash/ratio), nên mọi service thấy cùng traceId sẽ ra cùng quyết định giữ hoặc bỏ. OpenTelemetry hỗ trợ {{TraceIdRatioBased}} sampler và lan truyền cờ sampled qua header {{traceparent}} (cờ sampled) và Kafka record header. **Baggage** là cặp khóa-giá-trị nghiệp vụ (tenantId, userTier) đi kèm context, truyền qua HTTP header {{baggage}} và Kafka header, giúp service sau biết ngữ cảnh mà không cần tra cứu lại.
+
+### Hiểu nhanh
+Giống cả nhóm bạn cùng quyết định "có đi dã ngoại không" dựa trên con số cuối của một tờ vé: ai cầm vé cùng số thì cùng đi hoặc cùng ở nhà, nên không ai bị bỏ rơi giữa đường. Nếu mỗi người tự tung xúc xắc riêng, người đi người ở, chuyến đi đứt đoạn.
+
+### Thuật ngữ
+- **Sampling (lấy mẫu)**: chỉ giữ lại một phần trace để tiết kiệm chi phí lưu trữ.
+- **Head-based sampling**: quyết định ở đầu request, lan truyền qua cờ sampled.
+- **Trace ID ratio based**: quyết định theo tỉ lệ dựa trên giá trị traceId, đảm bảo nhất quán.
+- **Consistent probability**: mọi service dùng cùng xác suất và cùng hàm băm nên ra cùng kết quả.
+- **Baggage**: cặp khóa-giá-trị nghiệp vụ đi kèm trace context (ví dụ tenantId).
+- **traceparent**: header W3C mang traceId, spanId và cờ sampled.
+- **Orphan span**: span không có cha do sampling lệch, trace bị gãy.
+
+### Vì sao sampling độc lập làm gãy trace
+1. Service A tung ngẫu nhiên, giữ request này; service B tung riêng, bỏ request đó.
+2. Header {{traceparent}} tới B mang cờ sampled=true, nhưng nếu B cấu hình sampler độc lập bỏ qua cờ, B tạo trace mới không liên kết.
+3. Kết quả: hai trace rời, không thấy toàn bộ hành trình, không điều tra được end-to-end.
+
+### Cơ chế nhất quán
+1. **Sampler theo traceId**: {{TraceIdRatioBased}} băm traceId rồi so ngưỡng tỉ lệ; cùng traceId luôn cùng kết quả ở mọi service.
+2. **Tôn trọng cờ sampled từ header**: service nhận đọc cờ sampled trong {{traceparent}}; nếu đã sampled thì tạo child span cùng trace, nếu không thì không tạo.
+3. **ParentBased**: sampler mặc định theo quyết định của cha, chỉ tự quyết ở root. Đảm bảo con theo cha.
+4. **Baggage qua HTTP và Kafka**: producer ghi baggage vào header; consumer đọc và phục hồi context, dùng cho định tuyến tenant hoặc chọn sampling khác theo tier.
+
+~~~java
+// Đọc traceparent + baggage từ Kafka record header, tạo child span cùng trace
+for (var h : record.headers()) {
+    if ("traceparent".equals(h.key())) {
+        var ctx = propagator.extract(Context.current(),
+                new String(h.value()), headerGetter);   // ctx mang traceId + cờ sampled
+        var span = tracer.spanBuilder("consume-payment")
+                .setParent(ctx).startSpan();            // cùng trace, không gãy
+        span.makeCurrent();
+    }
+}
+~~~
+
+### So sánh các kiểu sampling
+| Tiêu chí | Random độc lập mỗi service | Trace ID ratio (consistent) | Tail-based |
+|---|---|---|---|
+| Nhất quán giữa service | Không (gãy trace) | Có | Có (quyết sau) |
+| Chi phí | Thấp nhưng gãy | Thấp, nhất quán | Cao hơn (buffer) |
+| Giữ trace lỗi | Không đảm bảo | Không (cần thêm rule) | Có |
+| Phù hợp | Tránh | Lưu lượng lớn, nhất quán | Điều tra sự cố |
+
+### Pitfall thực tế trên production
+- **Mỗi service một sampler độc lập**: bỏ qua cờ sampled của cha, trace gãy. Cách tránh: dùng ParentBased + TraceIdRatioBased, tôn trọng header.
+- **Baggage phình to**: nhét nhiều khóa lớn vào baggage làm header dài, vượt giới hạn. Cách tránh: chỉ truyền khóa nhỏ cần thiết (tenantId, tier), giới hạn số lượng.
+- **Baggage chứa dữ liệu nhạy cảm**: log lộ thông tin khách. Cách tránh: không đặt PII vào baggage, chỉ mã định danh nghiệp vụ.
+- **Kafka header bị mất khi dùng client thủ công**: consumer không đọc traceparent. Cách tránh: dùng KafkaTemplate đã instrument hoặc đọc header thủ công như trên.
+- **Tail-based nhưng cờ sampled mâu thuẫn**: collector quyết khác service. Cách tránh: thống nhất một tầng quyết định, không lấy mẫu hai nơi.
+
+### Ví dụ đời thực
+Hệ thống ngân hàng 8 service, 2.500 req/s, head-based 10% nhưng mỗi service random riêng: điều tra một request chậm, trace chỉ hiện order và payment, thiếu inventory và fraud-service, mất 35 phút ghép log thủ công. Nhóm đổi sang ParentBased + TraceIdRatioBased 10%: mọi service cùng traceId ra cùng quyết định, trace đầy đủ 6 hop. Thêm baggage {{tenantId}} và {{tier}} truyền qua HTTP và Kafka header để fraud-service chọn ngưỡng lỗi theo tier. Kết quả: trace không còn gãy, thời gian điều tra từ 35 phút xuống 4 phút; chi phí lưu trace gần như không đổi vì vẫn 10%.
+
+### Trả lời mẫu khi phỏng vấn
+Trace gãy thường do sampling không nhất quán: mỗi service tự random nên cha giữ, con bỏ, thành hai mảnh rời. Tôi dùng sampler theo traceId, cụ thể là ParentBased kết hợp TraceIdRatioBased, để mọi service thấy cùng traceId sẽ ra cùng quyết định giữ hoặc bỏ; service con tôn trọng cờ sampled trong header traceparent thay vì tự quyết. Với Kafka, tôi đọc traceparent từ record header và tạo child span cùng trace; client thủ công phải đọc header, KafkaTemplate đã instrument thì tự động. Tôi cũng dùng baggage để truyền ngữ cảnh nghiệp vụ như tenantId và tier qua header baggage và Kafka header, giúp service sau định tuyến hoặc chọn ngưỡng mà không tra cứu lại. Lưu ý: baggage chỉ chứa khóa nhỏ, không chứa dữ liệu nhạy cảm, và chỉ một tầng được quyền quyết định sampling để tránh mâu thuẫn. Kinh nghiệm: nhất quán sampling theo traceId là điều kiện để trace ghép được end-to-end ở lưu lượng lớn.
+
+  > Senior tip: Muốn trace không gãy ở lưu lượng lớn, mọi service phải cùng quyết định sampling theo traceId (ParentBased + TraceIdRatioBased) và tôn trọng cờ sampled; baggage chỉ mang khóa nghiệp vụ nhỏ, không nhét PII.`,
+
+  follow: [
+    'ParentBased và TraceIdRatioBased kết hợp thế nào để vừa nhất quán vừa giảm chi phí?',
+    'Baggage đi qua Kafka header có giới hạn kích thước không, và bạn lọc khóa nào trước khi truyền?',
+    'Tail-based sampling giữ trace lỗi nhưng cần buffer ở collector, bạn giới hạn bộ nhớ và timeout ra sao?'
+  ],
+  tags: ['opentelemetry', 'sampling', 'trace id ratio', 'baggage', 'Kafka', 'trace context', 'spring boot 3']
+},
 );
 
