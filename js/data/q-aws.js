@@ -7638,5 +7638,228 @@ Tôi bắt đầu từ business: hỏi regulator và stakeholder RPO/RTO mục t
     'DynamoDB Global Tables có RPO/RTO thế nào so với Aurora?'
   ],
   tags: ['multi-region', 'active-passive', 'RPO', 'RTO', 'Aurora Global', 'Route53', 'DR']
+},
+{
+  id: 'aws-111',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Thiết kế VPC cho hệ thống ngân hàng: private subnet, NAT và VPC Endpoint cho S3/Secrets Manager. Vì sao NAT Gateway thường là chỗ rò chi phí lớn nhất và cách triệt tiêu bằng Gateway/Interface Endpoint?',
+  a: `**Tóm tắt:** Đặt service trong private subnet; ra internet qua NAT Gateway (tính tiền theo GB). Thay vì NAT cho traffic S3/Secrets Manager, dùng VPC Endpoint để traffic đi trong backbone AWS: Gateway Endpoint cho S3/DynamoDB miễn phí, Interface Endpoint cho Secrets Manager. Vừa rẻ vừa an toàn.
+
+### VPC và subnet
+- VPC = mạng riêng trong AWS, có CIDR (ví dụ 10.0.0.0/16).
+- Subnet chia theo AZ. Public subnet route 0.0.0.0/0 -> Internet Gateway. Private subnet không có route internet.
+- Service backend nên đặt private: không public IP, không bị scan.
+
+### Vì sao cần NAT Gateway
+- Private subnet cần tải package, gọi API ngoài, gửi log. Không internet -> NAT Gateway ở public subnet, route 0.0.0.0/0 -> NAT.
+- NAT tính tiền: ~$0.045/giờ (~$32/tháng) + $0.045/GB. Service lớn: NAT chiếm 20-40% bill networking. NAT cũng là bottleneck và theo AZ.
+
+### VPC Endpoint
+- Gateway Endpoint: cho S3 và DynamoDB, miễn phí, thêm route vào route table. Traffic S3 qua backbone, không qua NAT, không tính data transfer.
+- Interface Endpoint (PrivateLink): ENI trong subnet cho hàng trăm service (Secrets Manager, KMS, ECR, CloudWatch). ~$0.01/giờ + $0.01/GB. Rẻ hơn NAT cho traffic nội bộ, bảo mật hơn.
+
+### Thiết kế cho ngân hàng
+1. Public subnet (3 AZ): ALB, NAT Gateway (1/AZ), bastion.
+2. Private app subnet (3 AZ): ECS/EKS task, không public IP.
+3. Private data subnet (3 AZ): RDS, ElastiCache (isolated).
+4. Gateway Endpoint cho S3 ở private subnet.
+5. Interface Endpoint cho Secrets Manager, KMS, ECR, CloudWatch Logs, STS.
+6. Security Group endpoint chỉ allow từ app SG.
+
+### Code Java - đọc secret
+~~~java
+SecretsManagerClient client = SecretsManagerClient.builder()
+    .region(Region.AP_SOUTHEAST_1).build();
+GetSecretValueResponse r = client.getSecretValue(
+    GetSecretValueRequest.builder().secretId("prod/db/password").build());
+String password = r.secretString();
+~~~
+
+### Bảng trade-off
+| Lựa chọn | Chi phí | Bảo mật | Khi dùng |
+|---|---|---|---|
+| NAT Gateway | Cao (per GB) | Trung bình | Traffic ra internet thật |
+| Gateway Endpoint | Miễn phí | Cao | Luôn bật cho S3/DDB |
+| Interface Endpoint | Thấp - Trung bình | Cao | Service AWS nội bộ |
+
+### Pitfall production
+- Quên bật Gateway Endpoint -> S3 traffic qua NAT -> bill tăng.
+- Interface Endpoint DNS: bật Private DNS để hostname resolve về ENI; nếu không, SDK gọi public -> NAT.
+- Security Group endpoint không allow app SG -> timeout khó debug.
+- Endpoint policy: restrict theo resource ARN (least privilege).
+- NAT HA: 1 NAT/AZ; app AZ-a dùng NAT AZ-b -> cross-AZ charge + latency.
+
+### Ví dụ đời thực
+Bank: 6 ECS service, mỗi ngày ~2TB log lên S3, đọc secret ~50k lần. Trước NAT cost $1,800/tháng. Sau Gateway + Interface Endpoint: NAT còn ~50GB -> $60/tháng. Tiết kiệm 97% networking, secret không ra internet.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi đặt service trong private subnet. NAT cho traffic internet thật, nhưng S3/Secrets Manager route qua VPC Endpoint: Gateway miễn phí, Interface cho Secrets Manager. Cắt chi phí NAT mạnh và tăng bảo mật. Mỗi AZ một NAT, bật Private DNS cho Interface Endpoint, SG restrict theo app SG.
+
+> Senior tip: NAT Gateway là "thuế" private subnet. Kiểm tra VPC Flow Logs: nếu S3/Secrets đi qua NAT, bạn trả tiền cho điều đáng lẽ miễn phí.
+`,
+  follow: [
+    'Gateway Endpoint và Interface Endpoint khác nhau cơ chế thế nào?',
+    'Làm sao debug khi Interface Endpoint không resolve private DNS?',
+    'VPC Endpoint policy nên restrict thế nào?'
+  ],
+  tags: ['VPC', 'NAT Gateway', 'VPC Endpoint', 'PrivateLink', 'S3', 'Secrets Manager']
+}
+,
+{
+  id: 'aws-112',
+  topic: 'aws',
+  level: 'senior',
+  q: 'RDS PostgreSQL Multi-AZ vs Read Replica vs Aurora: failover mất bao lâu và ứng dụng Java (Spring Boot + HikariCP) phải làm gì để không drop request?',
+  a: `**Tóm tắt:** Multi-AZ failover thực tế 60-120s (DNS + promote); Aurora ~30s nhờ shared storage. Read replica không tự failover. Java app phải set JVM DNS TTL ngắn, Hikari connectionTimeout đủ dài, validation query, retry transient error, circuit breaker, và test failover định kỳ.
+
+### Ba lựa chọn
+- RDS Multi-AZ: primary + standby đồng bộ ở AZ khác. Standby không serve traffic. Failover: promote standby, đổi DNS. RTO 60-120s.
+- Read Replica: async replication, serve read. Không tự become primary. Scale read và DR thủ công.
+- Aurora: storage tách compute, 6 copy trên 3 AZ, failover đổi compute node -> ~10-30s. Aurora Global cho cross-region.
+
+### Failover mất bao lâu
+- RDS Multi-AZ: detect failure ~30s, promote ~30-60s, DNS TTL. Client cache DNS thêm. Tổng 60-180s.
+- Aurora: promote replica compute ~10-30s.
+- Read replica promotion: phút đến giờ.
+
+### Java app phải làm gì
+1. DNS TTL: JVM cache DNS mặc định forever. Set TTL ngắn (30-60s): -Dsun.net.inetaddr.ttl=30 hoặc security.properties networkaddress.cache.ttl=30.
+2. HikariCP: connectionTimeout=30000, validationTimeout=5000, maxLifetime=1800000, keepaliveTime=120000, connectionTestQuery=SELECT 1.
+3. Retry: Spring Retry / Resilience4j cho TransientDataAccessException.
+4. Circuit breaker tránh cascade.
+5. Read/write splitting: primary write, replica read; failover update routing.
+6. Idempotency key cho retry.
+
+### Code Hikari
+~~~java
+HikariConfig cfg = new HikariConfig();
+cfg.setJdbcUrl("jdbc:postgresql://db.cluster-xxx.rds.amazonaws.com:5432/bank");
+cfg.setUsername("app");
+cfg.setPassword(secret);
+cfg.setMaximumPoolSize(20);
+cfg.setConnectionTimeout(30000);
+cfg.setValidationTimeout(5000);
+cfg.setMaxLifetime(1800000);
+cfg.setKeepaliveTime(120000);
+cfg.setConnectionTestQuery("SELECT 1");
+~~~
+
+### Code retry
+~~~java
+@Retryable(value = TransientDataAccessException.class, maxAttempts = 3, backoff = @Backoff(delay = 2000))
+public void transfer(...) { }
+~~~
+
+### Bảng so sánh
+| | Multi-AZ | Read Replica | Aurora |
+|---|---|---|---|
+| Failover tự động | Có | Không | Có |
+| RTO | 60-180s | Thủ công | 10-30s |
+| Scale read | Không | Có | Có |
+| Chi phí | +100% standby | +100% replica | Storage-based |
+| Use case | HA | Scale/DR | HA+scale |
+
+### Pitfall production
+- JVM DNS cache forever -> không resolve endpoint mới -> fail đến restart.
+- Hikari connectionTimeout mặc định 30s nhưng failover Multi-AZ có thể 60-180s -> toàn bộ request fail nếu không tăng timeout. Code ví dụ set 30000 (30s) vẫn quá ngắn, production nên set ≥ 45-60s.
+- Pool giữ connection cũ trỏ primary cũ -> stale.
+- Không retry -> user thấy 500.
+- Read replica lag -> stale read (vừa transfer xong query balance cũ).
+- Aurora failover vẫn downtime nhỏ -> cần graceful handling.
+
+### Ví dụ đời thực
+Bank service failover drill RDS Multi-AZ. Trước: JVM DNS forever + Hikari timeout misconfig 10s -> 100% request fail 3 phút, phải restart pod. Sau: TTL 30s + connectionTimeout 45s + retry 3 + maxLifetime recycle -> failover 90s, ~5% request retry thành công, không restart. Migrate Aurora sau: failover 20s, gần như không lỗi.
+
+### Trả lời mẫu khi phỏng vấn
+Multi-AZ failover thực tế 60-120s. Aurora nhanh hơn ~30s. Read replica không tự failover. Java app set JVM DNS TTL ngắn, Hikari connectionTimeout đủ dài, validation query, retry transient, circuit breaker. Quan trọng nhất test failover định kỳ. Với ngân hàng tôi chọn Aurora cho RTO ngắn và chaos test hàng quý.
+
+> Senior tip: Failover không phải AWS lo; application phải survive. 90% sự cố là app không handle DB failover vì DNS cache và pool stale.
+`,
+  follow: [
+    'JVM DNS cache TTL set ở đâu và vì sao mặc định forever?',
+    'Làm sao test failover không downtime production?',
+    'Read replica lag xử lý ở application layer thế nào?'
+  ],
+  tags: ['RDS', 'Multi-AZ', 'Aurora', 'failover', 'HikariCP', 'DNS TTL', 'Java']
+}
+,
+{
+  id: 'aws-113',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Chi phí: bạn được giao cắt 30% hoá đơn AWS cho hệ thống Java chạy trên EKS + RDS + S3. Phương pháp systematic để tìm và cắt chi phí là gì, theo thứ tự ưu tiên?',
+  a: `**Tóm tắt:** Dùng Cost Explorer + tagging để tìm top spender; ưu tiên Reserved/Savings Plans cho baseline, Graviton cho compute, right-size, Spot cho batch, S3 lifecycle, VPC Endpoint, scale down dev. Mục tiêu 30% đạt bằng reserved (15-20%) + right-size (10%) + storage (5%).
+
+### Bước 1: Đo lường
+- Cost Explorer group by service, by tag. AWS Budgets + anomaly detection.
+- Tagging bắt buộc: Environment, Service, Owner, CostCenter. Không tag -> không biết ai tiêu.
+- Xác định top 3 service (thường compute, DB, data transfer).
+
+### Bước 2: Compute (EKS)
+1. Right-size: CloudWatch CPU/memory. CPU < 30% trung bình -> downsize hoặc reduce request/limit.
+2. Graviton (ARM): m7g/r7g rẻ hơn x86 ~20%. Java chạy tốt trên ARM (JDK 17+). Test compatibility.
+3. Savings Plans / RI: commit 1-3 năm baseline -> giảm 30-40%.
+4. Spot cho workload fault-tolerant (batch, worker, dev) -> giảm 60-90%. Karpenter mixed instance + Spot.
+5. Karpenter consolidation, scale down idle.
+6. HPA + cluster autoscaler, scale to zero dev ngoài giờ.
+
+### Bước 3: Database
+1. Right-size: CPU, connections, IOPS. Aurora Serverless v2 cho biến động.
+2. RI cho production DB.
+3. Storage: gp3 thay gp2, tune IOPS.
+4. Read replica chỉ khi cần; cache giảm DB load -> downsize DB.
+5. Snapshot retention, xoá cũ.
+
+### Bước 4: Storage & data transfer
+1. S3 Lifecycle: Standard -> IA (30 ngày) -> Glacier (90 ngày). Intelligent-Tiering cho pattern không rõ.
+2. S3 multipart + compression.
+3. NAT Gateway: bật VPC Endpoint (xem aws-111) -> cắt NAT.
+4. Data transfer: cùng AZ miễn phí; tránh cross-AZ; CloudFront cache.
+5. ECR lifecycle xoá image cũ.
+
+### Bước 5: Observability & other
+1. CloudWatch Logs retention 30-90 ngày; filter log cần.
+2. X-Ray sampling 5-10%.
+3. Dev/staging scale down ngoài giờ, Spot, tắt khi không dùng.
+4. Unused resources: unattached EBS, idle LB, old snapshot (Trusted Advisor).
+
+### Bước 6: Governance
+- Budget alert per team.
+- Monthly cost review.
+- Cost as metric trong dashboard.
+
+### Bảng ưu tiên (ROI)
+| Hành động | Tiết kiệm | Effort | Risk |
+|---|---|---|---|
+| Reserved/Savings Plans | 15-30% | Thấp | Thấp |
+| Right-size compute | 10-20% | Thấp | Thấp |
+| Graviton | 15-20% | Trung bình | Trung bình |
+| Spot batch | 60-90% phần đó | Trung bình | Trung bình |
+| VPC Endpoint | 50-90% NAT | Thấp | Thấp |
+| S3 Lifecycle | 30-70% storage | Thấp | Thấp |
+| Scale down dev | 60% dev | Thấp | Thấp |
+
+### Pitfall production
+- Cắt reserved quá mức -> thiếu capacity spike -> outage. Commit baseline only.
+- Spot cho stateful -> data loss. Chỉ batch/stateless.
+- Graviton native lib (JNI) có thể không tương thích -> test.
+- Right-size dựa peak thay vì percentile -> over-provision. Dùng p95/p99.
+- Tagging thiếu -> cắt nhầm resource team khác.
+
+### Ví dụ đời thực
+Bank EKS bill $45k/tháng. Compute 55%, DB 25%, transfer 12%, other 8%. Hành động: Savings Plans (-$7k), right-size (-$3k), Graviton worker (-$2k), VPC Endpoint (-$4k), S3 lifecycle (-$1.5k), scale down dev (-$2k). Tổng cắt $19.5k = 43%. Không outage, performance giữ.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi bắt đầu Cost Explorer + tagging tìm top spender. Theo ROI: Reserved/Savings Plans baseline, right-size p95, Graviton, VPC Endpoint, S3 lifecycle, Spot batch, scale down dev. Governance budget alert + monthly review. Mục tiêu 30% thường đạt mà không ảnh hưởng reliability nếu commit đúng baseline và test thay đổi.
+
+> Senior tip: Cost optimization không phải tắt máy; là engineering decision. Đo impact latency/error trước/sau, không cắt redundancy production path.
+`,
+  follow: [
+    'Savings Plans và Reserved Instances khác nhau thế nào?',
+    'Karpenter consolidation hoạt động thế nào và rủi ro?',
+    'Làm sao đo ROI của một thay đổi cost optimization?'
+  ],
+  tags: ['cost optimization', 'Savings Plans', 'Graviton', 'Spot', 'right-size', 'VPC Endpoint', 'lead']
 }
 );
