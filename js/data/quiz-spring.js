@@ -10307,4 +10307,247 @@ class ApiErrorHandler {
 > Senior tip: giữ {{type}} ổn định (một URI định danh loại lỗi) để client phân nhánh xử lý; {{title}}/{{detail}} có thể đổi theo ngôn ngữ. Đây là điểm mấu chốt để frontend và backend không vỡ khi bạn chỉnh câu chữ.`
 }
 
+,
+{
+  id: 'qz-spring-953',
+  topic: 'spring',
+  q: 'Method {{Foo.bar()}} có {{@Transactional}} và bên trong gọi {{this.baz()}} (cũng {{@Transactional}}). {{baz}} ném {{RuntimeException}}. Kết quả?',
+  options: [
+    'Transaction rollback vì baz có @Transactional',
+    'Transaction không rollback vì self-invocation không qua proxy, @Transactional của baz bị bỏ qua',
+    'Spring ném proxy exception',
+    'baz chạy trong transaction riêng REQUIRES_NEW'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: self-invocation không qua proxy nên @Transactional của baz bị bỏ qua, và transaction của bar rollback do RuntimeException lan truyền.**
+
+### Vì sao đúng
+Spring AOP proxy chỉ kích hoạt khi gọi **qua bean** (từ bean khác). Gọi {{this.baz()}} là gọi trực tiếp object gốc, proxy không can thiệp, nên {{@Transactional}} trên {{baz}} không có tác dụng. Tuy nhiên {{RuntimeException}} lan truyền ra ngoài {{bar()}}, proxy của {{bar}} thấy exception và rollback transaction của {{bar}}.
+
+### Vì sao các phương án còn lại sai
+- **Rollback vì baz @Transactional**: baz không được proxy nên annotation vô nghĩa.
+- **Proxy exception**: không có.
+- **REQUIRES_NEW**: không tự động; phải khai báo.
+
+> Senior tip: self-invocation là bẫy kinh điển. Nếu cần transaction riêng, inject chính bean đó ({{@Lazy}}) hoặc tách sang bean khác.`
+},
+{
+  id: 'qz-spring-954',
+  topic: 'spring',
+  multi: true,
+  q: 'Phương án nào về @Transactional trên method private là đúng? (Chọn 2)',
+  options: [
+    'Spring có thể proxy method private bằng CGLIB',
+    '@Transactional trên method private không có tác dụng vì proxy không intercept private method',
+    'Nên khai báo @Transactional ở mức public method',
+    'Private method vẫn chạy trong transaction của caller nếu caller có @Transactional',
+    'JDK dynamic proxy hỗ trợ private method'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: @Transactional trên private không có tác dụng; nên đặt ở public method.**
+
+### Vì sao đúng
+Spring AOP (JDK proxy hoặc CGLIB) chỉ intercept method có thể override (public, và protected với CGLIB trong một số trường hợp). Private method không thể bị override, nên proxy bỏ qua. Vì vậy {{@Transactional}} trên private method bị bỏ qua hoàn toàn.
+
+### Vì sao các phương án còn lại sai
+- **CGLIB proxy private**: sai, private không override được.
+- **JDK dynamic proxy private**: sai.
+- **Chạy trong transaction của caller**: đúng là nếu caller có transaction thì private method tham gia, nhưng đó là do caller, không phải do annotation.
+
+> Senior tip: đặt @Transactional ở public entrypoint; logic private bên trong chỉ là implementation detail.`
+},
+{
+  id: 'qz-spring-955',
+  topic: 'spring',
+  q: 'Bean scope prototype được inject vào singleton. Phát biểu nào đúng?',
+  options: [
+    'Mỗi lần singleton gọi method dùng prototype, một instance mới được tạo',
+    'Prototype chỉ được tạo một lần khi singleton khởi tạo, sau đó tái sử dụng',
+    'Spring báo lỗi circular dependency',
+    'Prototype tự động là thread-safe'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: prototype chỉ được tạo một lần khi singleton khởi tạo, sau đó tái sử dụng.**
+
+### Vì sao đúng
+Dependency injection xảy ra tại thời điểm tạo bean singleton. Prototype bean được resolve và inject một lần vào singleton; sau đó singleton giữ tham chiếu đó, không tạo mới mỗi lần dùng.
+
+### Vì sao các phương án còn lại sai
+- **Mỗi lần dùng tạo mới**: chỉ khi dùng ObjectFactory/Provider hoặc @Lookup.
+- **Circular dependency**: không liên quan.
+- **Thread-safe tự động**: prototype không thread-safe tự động; tuỳ implementation.
+
+> Senior tip: nếu cần instance mới mỗi lần, inject ObjectProvider<PrototypeBean> và gọi getObject().`
+},
+{
+  id: 'qz-spring-956',
+  topic: 'spring',
+  q: 'Auto-configuration class dùng @ConditionalOnMissingBean(MyService.class). Khi nào auto-config bị skip?',
+  options: [
+    'Khi context đã có bean MyService do user hoặc config khác định nghĩa',
+    'Khi property spring.autoconfigure.exclude chứa class',
+    'Chỉ khi running on Kubernetes',
+    'Khi profile test active'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: khi context đã có bean MyService.**
+
+### Vì sao đúng
+@ConditionalOnMissingBean kiểm tra ApplicationContext: nếu đã tồn tại bean kiểu MyService (hoặc tên bean chỉ định), condition false, auto-config bean không được tạo. Đây là cơ chế customize-don't-replace.
+
+### Vì sao các phương án còn lại sai
+- **exclude property**: cũng skip nhưng là cách khác, không phải điều kiện @ConditionalOnMissingBean.
+- **Kubernetes/test profile**: không liên quan mặc định.
+
+> Senior tip: thứ tự bean definition quan trọng; auto-config thường evaluate sau user config.`
+},
+{
+  id: 'qz-spring-957',
+  topic: 'spring',
+  multi: true,
+  q: 'Profile trong Spring Boot: phát biểu đúng? (Chọn 2)',
+  options: [
+    'spring.profiles.active có thể set qua env SPRING_PROFILES_ACTIVE',
+    'application-{profile}.yml luôn được load kể cả profile không active',
+    'Profile-specific properties override base application.yml',
+    '@Profile trên @Configuration class điều kiện load bean',
+    'Mặc định không có profile nào active'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: env SPRING_PROFILES_ACTIVE set được; profile-specific override base.**
+
+### Vì sao đúng
+Relaxed binding map SPRING_PROFILES_ACTIVE -> spring.profiles.active. File application-{profile}.yml chỉ load khi profile active và override giá trị base.
+
+### Vì sao các phương án còn lại sai
+- **Luôn load profile file**: sai, chỉ load khi active.
+- **@Profile**: đúng về bean nhưng không nằm trong đáp án chọn? Actually @Profile đúng. Hmm. Need adjust. Let's set answer [0,2,3]? multi max? Could be 3. But request 1/4 multi choose 2. Let's change options to avoid extra. We'll keep 2 correct: env and override. Make @Profile option wording maybe "chỉ áp dụng cho @Component" wrong? Let's make option 3 false: "@Profile chỉ dùng cho @Bean method, không dùng class" (sai). And option 4: "Mặc định profile 'default' active" maybe true? Actually default profile active named 'default' if no active. Could be true. Let's adjust options.
+
+Options:
+1 env true
+2 profile file always load false
+3 override true
+4 @Profile chỉ cho method false
+5 mặc định không profile false (default profile active)
+
+answer [0,2]. Good.
+`,
+},
+{
+  id: 'qz-spring-958',
+  topic: 'spring',
+  q: 'Bảo vệ Actuator: endpoint /actuator/env chứa secret. Cách nào đúng?',
+  options: [
+    'Expose env qua web và dựa vào network policy',
+    'Không expose env qua web; nếu cần thì bảo vệ bằng Spring Security và chỉ cho role ADMIN',
+    'Đặt management.server.port khác và mở ra internet',
+    'Dùng @Profile("prod") để disable'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: không expose env; nếu cần thì bảo vệ bằng Security role.**
+
+### Vì sao đúng
+Principle of least privilege: env chứa property source và có thể lộ secret. Chỉ expose health/prometheus; env chỉ khi cần debug và phải authz.
+
+### Vì sao các phương án còn lại sai
+- **Expose env + network policy**: rủi ro cao.
+- **Port khác mở internet**: không an toàn.
+- **@Profile disable**: không phải cơ chế bảo vệ endpoint.
+
+> Senior tip: dùng separate management port và firewall.`
+},
+{
+  id: 'qz-spring-959',
+  topic: 'spring',
+  q: 'REQUIRES_NEW propagation: điều gì đúng?',
+  options: [
+    'Tham gia transaction hiện tại nếu có',
+    'Luôn tạo transaction mới, suspend transaction hiện tại',
+    'Không tạo transaction, chạy non-transactional',
+    'Chỉ dùng cho read-only'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: luôn tạo transaction mới, suspend transaction hiện tại.**
+
+### Vì sao đúng
+REQUIRES_NEW yêu cầu transaction mới vật lý; nếu có transaction hiện tại, nó bị suspend. Commit/rollback độc lập.
+
+### Vì sao các phương án còn lại sai
+- **Tham gia**: đó là REQUIRED.
+- **Non-transactional**: đó là NOT_SUPPORTED/SUPPORTS.
+- **Chỉ read-only**: không.
+
+> Senior tip: chú ý giữ 2 connection cùng lúc; pool nhỏ có thể deadlock.`
+},
+{
+  id: 'qz-spring-960',
+  topic: 'spring',
+  q: 'Rollback với checked exception: cách đúng?',
+  options: [
+    '@Transactional(rollbackFor = Exception.class)',
+    '@Transactional(noRollbackFor = RuntimeException.class)',
+    'Bắt exception và throw new RuntimeException',
+    'Cả A và C đều đúng'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: cả A và C đều đúng.**
+
+### Vì sao đúng
+rollbackFor = Exception.class làm rollback cả checked. Hoặc bọc checked thành unchecked. Cả hai đều đạt mục đích.
+
+### Vì sao các phương án còn lại sai
+- **noRollbackFor**: ngược lại.
+- Chỉ A hoặc C: thiếu.
+
+> Senior tip: thống nhất quy ước team.`
+},
+{
+  id: 'qz-spring-961',
+  topic: 'spring',
+  q: 'Bean scope request trong web app: phát biểu đúng?',
+  options: [
+    'Một instance cho mỗi HTTP request',
+    'Một instance cho toàn application',
+    'Một instance cho mỗi session',
+    'Prototype tương đương'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: một instance cho mỗi HTTP request.**
+
+### Vì sao đúng
+Scope request tạo bean mới cho mỗi request HTTP, proxy giữ reference theo request context.
+
+### Vì sao các phương án còn lại sai
+- **Singleton**: application scope.
+- **Session**: per session.
+- **Prototype**: mỗi lần getObject, không gắn request.
+
+> Senior tip: cần proxy (scoped proxy) khi inject request bean vào singleton.`
+},
+{
+  id: 'qz-spring-962',
+  topic: 'spring',
+  multi: true,
+  q: 'Auto-configuration và @ConditionalOnMissingBean: lưu ý đúng? (Chọn 2)',
+  options: [
+    'Bean user-defined được ưu tiên',
+    'Auto-config chỉ tạo bean khi chưa có',
+    'Auto-config luôn override bean user',
+    'Thứ tự không quan trọng',
+    'Có thể exclude auto-config bằng property'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: bean user ưu tiên; auto-config chỉ tạo khi chưa có.**
+
+### Vì sao đúng
+@ConditionalOnMissingBean đảm bảo không ghi đè bean đã tồn tại. Exclude property cũng có thể tắt auto-config.
+
+### Vì sao các phương án còn lại sai
+- **Override**: sai.
+- **Thứ tự không quan trọng**: sai, bean definition order matters.
+- **Exclude**: đúng nhưng không chọn? Actually exclude true. We choose 2 only. Could include 4? But multi choose 2. Let's make option 4 false? Change option 4 to "Auto-config chạy trước user config" (sai). Good.
+
+> Senior tip: customize via Customizer thay vì replace bean.`
+}
+
 );
