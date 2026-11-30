@@ -5237,5 +5237,252 @@ Echo mọi origin kèm cookie nghĩa là **bất kỳ website nào** cũng có t
 
 > Senior tip: nhớ cặp "origins = khớp tuyệt đối, originPatterns = khớp mẫu". Khi deploy, luôn thay {{*}} bằng danh sách domain frontend thật; kiểm tra bằng curl OPTIONS để xem header trả về.`
 }
-
+,
+{
+  id: 'qz-behavioral-040',
+  topic: 'behavioral',
+  q: 'Bạn phát hiện một lỗ hổng bảo mật nghiêm trọng (ví dụ: SQL injection trong một API cũ) đang chạy trên production. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Sửa ngay trong code và deploy lén, không báo cho ai vì sợ gây hoang mang.',
+    'Báo ngay cho lead và security team, đánh giá mức độ (CVSS), triển khai hotfix trong vòng giờ, và lên kế hoạch vá triệt để + rotation secret nếu cần.',
+    'Chờ sprint planning tuần sau để đưa vào backlog xử lý.',
+    'Gửi email cho toàn công ty cảnh báo lỗ hổng để mọi người biết.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Báo ngay cho lead và security team, đánh giá mức độ (CVSS), triển khai hotfix trong vòng giờ, và lên kế hoạch vá triệt để + rotation secret nếu cần.**
+ 
+### Vì sao đúng
+Lỗ hổng bảo mật trên production là sự cố ưu tiên cao nhất (P0). Quy trình chuẩn: (1) Báo ngay cho người có thẩm quyền (lead, security team) — không giấu, không lan tin. (2) Đánh giá mức độ nghiêm trọng bằng CVSS để quyết định SLA vá. (3) Triển khai hotfix nhanh nhất có thể (rollback, WAF rule, hoặc patch code) để giảm cửa sổ tấn công. (4) Sau khi ổn định, làm root cause analysis, vá triệt để, và rotation secret/credential nếu có rủi ro bị lộ. (5) Viết security incident report và cải thiện quy trình (SAST/DAST, code review checklist). Cách này bảo vệ người dùng và tuân thủ quy định.
+ 
+### Vì sao các phương án khác sai
+- **Sửa ngay và deploy lén**: bypass quy trình review, deploy lén có thể gây lỗi mới, và không có ai biết để hỗ trợ nếu sự cố. Cũng vi phạm nguyên tắc minh bạch bảo mật.
+- **Chờ sprint planning**: cửa sổ tấn công mở ra quá lâu. Security incident không đợi sprint.
+- **Gửi email toàn công ty**: lan tin không kiểm soát, có thể làm kẻ xấu biết và khai thác trước khi vá. Chỉ báo cho nhóm cần biết (need-to-know).
+ 
+> Senior tip: chuẩn bị sẵn runbook security incident: ai được báo, cách đánh giá CVSS, cách rollback/hotfix, cách rotation secret. Mô phỏng (tabletop exercise) hàng quý để team nhớ quy trình khi thật sự xảy ra.`
+}
+,
+{
+  id: 'qz-behavioral-041',
+  topic: 'behavioral',
+  multi: true,
+  q: 'Product manager muốn đẩy một tính năng mới quan trọng, nhưng codebase hiện tại nợ kỹ thuật (technical debt) quá nhiều khiến mọi thay đổi đều chậm và hay bug. Bạn là tech lead. Đâu là 2 cách tiếp cận đúng? (Chọn 2)',
+  options: [
+    'Từ chối tính năng mới hoàn toàn cho tới khi trả hết nợ kỹ thuật.',
+    'Đề xuất chia 20-30% capacity mỗi sprint cho refactor/pay down debt, kèm metric đo lường (cycle time, bug rate) để PM thấy hiệu quả.',
+    'Viết tài liệu chỉ trích codebase cũ và gửi cho PM để họ hiểu tại sao chậm.',
+    'Cam kết tính năng mới nhưng làm "nhanh và bẩn" (quick and dirty) để kịp deadline, nợ sẽ càng tăng.',
+    'Chọn một module đau nhất, làm spike 1-2 tuần để chứng minh refactor giảm bao nhiêu effort cho feature sau, rồi trình bày số liệu với PM để xin ngân sách.'
+  ],
+  answer: [1, 4],
+  explain: `**Đáp án đúng: (1) Đề xuất chia 20-30% capacity mỗi sprint cho refactor/pay down debt, kèm metric đo lường (cycle time, bug rate) để PM thấy hiệu quả. (4) Chọn một module đau nhất, làm spike 1-2 tuần để chứng minh refactor giảm bao nhiêu effort cho feature sau, rồi trình bày số liệu với PM để xin ngân sách.**
+ 
+### Vì sao đúng
+Technical debt không thể trả một lần xong (waterfall) cũng không thể bỏ qua. Cách senior: (1) **Budget thường xuyên**: reserve 20-30% capacity cho debt, theo dõi metric (cycle time giảm, bug rate giảm) để PM thấy ROI — biến debt từ "chi phí vô hình" thành "đầu tư có số liệu". (2) **Spike có số liệu**: thay vì nói chung "cần refactor", chọn module gây đau nhất, spike 1-2 tuần, đo effort trước/sau, trình bày với PM: "refactor module X giảm 40% thời gian thêm feature Y". Số liệu thuyết phục hơn cảm xúc.
+ 
+### Vì sao các phương án khác sai
+- **Từ chối feature mới**: không thực tế, business vẫn phải chạy. Tech lead phải cân bằng, không veto đơn phương.
+- **Chỉ trích codebase cũ**: phàn nàn không giải quyết vấn đề, PM không hiểu kỹ thuật sâu để hành động.
+- **Làm "nhanh và bẩn"**: short-termism, nợ tăng gấp đôi, sau này chậm hơn nữa. Đây là con đường chết chóc.
+ 
+> Senior tip: luôn gắn debt với business impact. "Module payment hiện tại mỗi lần thêm promotion tốn 3 tuần vì coupling; refactor 2 tuần sẽ giảm xuống 1 tuần" — PM hiểu ngay.`
+}
+,
+{
+  id: 'qz-behavioral-042',
+  topic: 'behavioral',
+  q: 'Manager yêu cầu bạn implement một tính năng theo cách bạn cho là sai về mặt kỹ thuật (ví dụ: bỏ qua validation để nhanh, hoặc hardcode logic business vào frontend). Cách phản hồi tốt nhất là gì?',
+  options: [
+    'Làm theo yêu cầu vì manager quyết định, nếu sai thì trách nhiệm thuộc về họ.',
+    'Từ chối thẳng: "Cách này sai, tôi không làm" và không đưa ra giải pháp khác.',
+    'Nêu rủi ro cụ thể (ví dụ: bỏ validation -> dữ liệu bẩn -> mất 2 tuần dọn dữ liệu), đề xuất cách làm đúng với effort tương đương hoặc ít hơn, và xin manager quyết định dựa trên trade-off.',
+    'Làm theo cách của manager nhưng để comment TODO trong code để sau này sửa.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Nêu rủi ro cụ thể (ví dụ: bỏ validation -> dữ liệu bẩn -> mất 2 tuần dọn dữ liệu), đề xuất cách làm đúng với effort tương đương hoặc ít hơn, và xin manager quyết định dựa trên trade-off.**
+ 
+### Vì sao đúng
+Senior không làm "theo lệnh" mù quáng, cũng không từ chối cứng nhắc. Cách chuyên nghiệp: (1) **Nêu rủi ro có số liệu**: "bỏ validation frontend -> 5% request bị dữ liệu bẩn -> team mất 2 tuần/tháng dọn data". (2) **Đề xuất thay thế**: cách làm đúng tốn effort như thế nào, có nhanh hơn không. (3) **Đưa quyết định cho manager**: "Nếu ưu tiên tốc độ tuyệt đối, mình làm cách A (rủi ro X); nếu ưu tiên bền vững, mình làm cách B (effort Y). Anh/chị chọn nhé?". Manager ra quyết định dựa trên trade-off minh bạch, bạn đã làm trách nhiệm kỹ thuật.
+ 
+### Vì sao các phương án khác sai
+- **Làm theo yêu cầu, đổ trách nhiệm**: "trách nhiệm thuộc về manager" là trốn trách nhiệm kỹ thuật. Nếu sự cố xảy ra, người dùng và team chịu hại, không phải lời biện minh.
+- **Từ chối thẳng không giải pháp**: không hợp tác, manager không có dữ liệu để quyết định.
+- **Làm sai rồi để TODO**: TODO trong codebase thường không bao giờ được làm. Dữ liệu bẩn đã sinh ra thì sửa sau tốn gấp nhiều lần.
+ 
+> Senior tip: luôn có "option B" sẵn sàng khi push back. Người chỉ nói "không" không có giá trị; người nói "không vì X, nên làm Y" mới là partner của business.`
+}
+,
+{
+  id: 'qz-behavioral-043',
+  topic: 'behavioral',
+  multi: true,
+  q: 'Một thành viên team viết code chạy đúng nhưng rất khó hiểu, thiếu tên biến có ý nghĩa, logic rối, khiến người khác review mất nhiều thời gian và sợ sửa. Đâu là 2 hành động nên làm? (Chọn 2)',
+  options: [
+    'Tự sửa lại code của họ khi review để code sạch, không nói gì.',
+    'Trong code review, chỉ ra cụ thể chỗ nào khó hiểu (ví dụ: biến "x" nên đặt là "userId", logic lồng 3 cấp nên tách method), yêu cầu sửa trước khi merge.',
+    'Giao cho họ các task đơn giản hơn để tránh code phức tạp.',
+    'Hẹn 1-1 riêng, chia sẻ quan sát về code quality, đồng ý convention đặt tên/tách method, và pair programming một buổi để minh họa.',
+    'Báo lead rằng thành viên này không đủ trình độ.'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: (1) Trong code review, chỉ ra cụ thể chỗ nào khó hiểu (ví dụ: biến "x" nên đặt là "userId", logic lồng 3 cấp nên tách method), yêu cầu sửa trước khi merge. (3) Hẹn 1-1 riêng, chia sẻ quan sát về code quality, đồng ý convention đặt tên/tách method, và pair programming một buổi để minh họa.**
+ 
+### Vì sao đúng
+Vấn đề readability là kỹ năng có thể dạy, không phải năng lực cố định. Cần cả **bắt buộc trong process** (code review reject code khó đọc, nêu lý do cụ thể) và **coaching riêng** (1-1 không công khai, pair programming minh họa cách viết sạch). Pair programming là cách nhanh nhất truyền kỹ năng: họ thấy bạn viết, nghe bạn nghĩ, và áp dụng ngay.
+ 
+### Vì sao các phương án khác sai
+- **Tự sửa hộ khi review**: họ không học, bạn thành bottleneck, và họ không cảm thấy sở hữu code.
+- **Giao task đơn giản hơn**: tránh vấn đề thay vì giải quyết. Họ không bao giờ tiến bộ nếu chỉ làm việc dễ.
+- **Báo lead "không đủ trình độ"**: đánh giá nhân cách thay vì hành vi cụ thể. Phá vỡ niềm tin và không giúp họ tốt hơn.
+ 
+> Senior tip: "code được đọc nhiều lần hơn được viết" — đưa convention vào CONTRIBUTING.md và CI (linter, formatter). Code review reject readability issue là bình thường, không phải "khó tính".`
+}
+,
+{
+  id: 'qz-behavioral-044',
+  topic: 'behavioral',
+  q: 'Hệ thống phụ thuộc một API bên thứ ba (third-party). Đợt trước API này thay đổi breaking change không thông báo, gây sự cố production. Bây giờ team phải tích hợp version mới. Cách giảm rủi ro tốt nhất là gì?',
+  options: [
+    'Tích hợp version mới ngay lập tức trên production để kịp deadline.',
+    'Viết adapter pattern (anti-corruption layer) cách ly code nội bộ với API bên ngoài, test kỹ contract trên staging, có feature flag để rollback ngay, và theo dõi SLA/error rate của đối tác.',
+    'Yêu cầu đối tác cam kết không bao giờ breaking change nữa mới tích hợp.',
+    'Viết wrapper gọi API cũ và mới song song, so sánh kết quả, nếu khác thì log và dùng kết quả cũ.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Viết adapter pattern (anti-corruption layer) cách ly code nội bộ với API bên ngoài, test kỹ contract trên staging, có feature flag để rollback ngay, và theo dõi SLA/error rate của đối tác.**
+ 
+### Vì sao đúng
+Đối tác bên ngoài không thể kiểm soát. Senior thiết kế để **cách ly (decouple)** thay vì hy vọng đối tác tốt hơn: (1) **Anti-corruption layer / Adapter**: dịch model của đối tác sang model nội bộ. Đối tác đổi -> chỉ sửa adapter, code nghiệp vụ không đụng. (2) **Contract test**: test tự động verify request/response format của đối tác (Pact, hoặc test thủ công trên staging) trước khi deploy. (3) **Feature flag**: bật/tắt tích hợp mới ngay lập tức nếu có lỗi, không cần deploy lại. (4) **Observability**: monitor latency, error rate, SLA của đối tác để phát hiện sớm khi họ có vấn đề.
+ 
+### Vì sao các phương án khác sai
+- **Tích hợp ngay production**: deployment rủi ro cao, không có safety net.
+- **Yêu cầu cam kết không breaking change**: không thực tế; contract có thể đổi do nghiệp vụ đối tác. Phải tự bảo vệ mình.
+- **Gọi song song so sánh**: phức tạp, tốn resource gấp đôi, và chỉ phát hiện chứ không ngăn chặn. Adapter + contract test + feature flag là cách bền vững.
+ 
+> Senior tip: coi mọi dependency bên ngoài là "unreliable". Thiết kế hệ thống sao cho thay đổi của họ chỉ đụng vào một lớp mỏng (adapter), có test contract trong CI, và có kill switch (feature flag).`
+}
+,
+{
+  id: 'qz-behavioral-045',
+  topic: 'behavioral',
+  multi: true,
+  q: 'Bạn phải đưa ra quyết định kiến trúc quan trọng (ví dụ: chọn message queue: Kafka vs RabbitMQ) nhưng thông tin chưa đủ (chưa biết load chính xác, team chưa dùng Kafka). Đâu là 2 bước nên làm? (Chọn 2)',
+  options: [
+    'Chọn công nghệ phổ biến nhất hiện nay (Kafka) vì an toàn.',
+    'Liệt kê tiêu chí quyết định (throughput, ordering, latency, team skill, ops cost), gán trọng số, và score từng lựa chọn.',
+    'Đề xuất spike/time-boxed POC (1-2 tuần) với workload giả lập thực tế để đo số liệu, rồi quyết định dựa trên evidence.',
+    'Nhờ một senior khác quyết định hộ để tránh trách nhiệm.',
+    'Đợi cho tới khi có đủ thông tin hoàn hảo mới quyết định.'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: (1) Liệt kê tiêu chí quyết định (throughput, ordering, latency, team skill, ops cost), gán trọng số, và score từng lựa chọn. (2) Đề xuất spike/time-boxed POC (1-2 tuần) với workload giả lập thực tế để đo số liệu, rồi quyết định dựa trên evidence.**
+ 
+### Vì sao đúng
+Quyết định kiến trúc dưới uncertainty: (1) **Structured decision matrix**: viết rõ tiêu chí, trọng số, score. Ép team nghĩ có hệ thống thay vì "mình thích Kafka". Công khai matrix để ai đó phản biện. (2) **Spike có time-box**: không đợi thông tin hoàn hảo (không bao giờ có). POC 1-2 tuần với workload gần thật (message size, throughput, failure scenario) cho evidence thực tế. Kết hợp hai cách: matrix để khung, spike để điền số liệu.
+ 
+### Vì sao các phương án khác sai
+- **Chọn phổ biến nhất**: popularity ≠ phù hợp. Kafka phức tạp ops, RabbitMQ đơn giản hơn; nếu team nhỏ, load thấp, RabbitMQ có thể tốt hơn.
+- **Nhờ senior khác quyết định**: trốn trách nhiệm. Bạn là người hiểu context nhất, phải own quyết định.
+- **Đợi thông tin hoàn hảo**: analysis paralysis. Kiến trúc phải quyết định với thông tin không hoàn hảo, dùng spike để giảm uncertainty.
+ 
+> Senior tip: ADR (Architecture Decision Record) ghi lại: context, decision, consequences, và những gì chưa biết (unknowns). Sau spike, cập nhật ADR. Người sau đọc hiểu tại sao chọn cái này.`
+}
+,
+{
+  id: 'qz-behavioral-046',
+  topic: 'behavioral',
+  q: 'Công ty quyết định rewrite hệ thống legacy (10 năm tuổi) sang microservices. Bạn là tech lead của team maintain legacy và build mới song song. Cách quản lý rủi ro tốt nhất là gì?',
+  options: [
+    'Dừng mọi feature trên legacy, toàn team tập trung rewrite để nhanh xong.',
+    'Chạy song song: legacy giữ feature + bugfix quan trọng, team mới build microservices. Dùng strangler fig pattern: route dần traffic sang service mới theo domain, có fallback về legacy.',
+    'Rewrite từng module một cách "big bang": tắt legacy module A, bật service A mới, nếu lỗi thì rollback toàn bộ.',
+    'Outsource rewrite cho vendor ngoài, team nội bộ chỉ maintain legacy.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Chạy song song: legacy giữ feature + bugfix quan trọng, team mới build microservices. Dùng strangler fig pattern: route dần traffic sang service mới theo domain, có fallback về legacy.**
+ 
+### Vì sao đúng
+Rewrite lớn (10 năm legacy) rủi ro cực cao nếu big bang. **Strangler Fig pattern** là chuẩn mực: (1) Legacy tiếp tục chạy, serve traffic thật. (2) Xác định **bounded context** (domain) nhỏ nhất có thể tách. (3) Build service mới cho context đó, deploy song song. (4) Dùng API gateway / proxy route % traffic sang service mới (canary), monitor error/latency. (5) Có **fallback** tức thì về legacy nếu service mới lỗi. (6) Tăng dần traffic, khi ổn định -> tắt code legacy tương ứng. Lặp lại cho domain tiếp theo. Cách này: không ngừng business, giảm rủi ro từng bước, có rollback ngay.
+ 
+### Vì sao các phương án khác sai
+- **Dừng feature legacy**: business chết đứng. Legacy vẫn sinh tiền, không thể dừng.
+- **Big bang từng module**: tắt module A -> bật service A mới. Nếu service mới lỗi, rollback toàn bộ module A (không có fallback granular). Rủi ro cao, downtime dài.
+- **Outsource rewrite**: vendor không hiểu domain phức tạp 10 năm. Knowledge transfer thất bại thường gặp. Team nội bộ phải own kiến trúc.
+ 
+> Senior tip: "don't rewrite, refactor incrementally". Strangler fig + feature flag + observability là bộ ba bắt buộc. Đừng bao giờ có thời điểm "chuyển hết một lúc".`
+}
+,
+{
+  id: 'qz-behavioral-047',
+  topic: 'behavioral',
+  q: 'Một stakeholder cấp cao (VP/CTO) yêu cầu thêm một tính năng "nhỏ" vào sprint đang chạy, nhưng team đã cam kết scope. Tính năng này thực tế phức tạp và đụng core module. Cách phản hồi tốt nhất là gì?',
+  options: [
+    'Nhận ngay vì là VP/CTO, sau đó làm thêm giờ để kịp.',
+    'Từ chối: "Sprint scope đã cam kết, không thể thay đổi".',
+    'Cảm ơn và ghi nhận yêu cầu. Nêu chi phí thực: module core đụng, rủi ro regression, effort ước lượng 2 tuần. Đề xuất: (1) hoãn sang sprint sau, hoặc (2) swap một việc khác ra khỏi sprint này, hoặc (3) làm MVP đơn giản không đụng core. Xin VP/CTO chọn.',
+    'Làm lén ngoài giờ, không cho team biết để không ảnh hưởng morale.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Cảm ơn và ghi nhận yêu cầu. Nêu chi phí thực: module core đụng, rủi ro regression, effort ước lượng 2 tuần. Đề xuất: (1) hoãn sang sprint sau, hoặc (2) swap một việc khác ra khỏi sprint này, hoặc (3) làm MVP đơn giản không đụng core. Xin VP/CTO chọn.**
+ 
+### Vì sao đúng
+"VP/CTO yêu cầu" không nghĩa là "bắt buộc làm ngay". Senior xử lý bằng cách **minh bạch chi phí và đưa lựa chọn**: (1) Ghi nhận yêu cầu (show respect). (2) Nêu effort và rủi ro thực (module core, regression risk, 2 tuần) — không nói suông "khó". (3) Đưa **3 lựa chọn có trade-off**: hoãn, swap, hoặc MVP. VP/CTO quyết định dựa trên business priority. Sprint scope là cam kết của team; thêm việc thì phải bớt việc hoặc hoãn. Cách này bảo vệ team, giữ niềm tin, và vẫn hỗ trợ business.
+ 
+### Vì sao các phương án khác sai
+- **Nhận ngay, làm thêm giờ**: hero mode. Che giấu capacity, làm burnout team, quality giảm, và VP/CTO không biết chi phí thật -> tiếp tục yêu cầu "nhỏ" lần sau.
+- **Từ chối cứng "sprint scope đã cam kết"**: đúng nguyên tắc nhưng thiếu hợp tác. Không đưa giải pháp thay thế, VP/CTO thấy bạn cản trở.
+- **Làm lén ngoài giờ**: gian dối, che giấu workload, nếu lỗi thì không ai biết context. Tệ nhất trong các lựa chọn.
+ 
+> Senior tip: công thức push back lên cấp cao: "Cảm ơn anh/chị. Đây là chi phí thực (effort, risk). Đây là 3 lựa chọn. Anh/chị ưu tiên cái nào?" — biến từ "người cản trở" thành "người cung cấp lựa chọn có dữ liệu".`
+}
+,
+{
+  id: 'qz-behavioral-048',
+  topic: 'behavioral',
+  multi: true,
+  q: 'Deadline quan trọng sắp tới (2 tuần), nhưng code quality đang thấp (ít test, coupling cao). Business không chấp nhận delay. Đâu là 2 cách xử lý pragmatic? (Chọn 2)',
+  options: [
+    'Bỏ qua test và clean code hoàn toàn, chỉ code chạy được để kịp deadline.',
+    'Viết test cho critical path (happy path + 1-2 edge case quan trọng) trước khi code feature, dùng test làm safety net cho refactor nhỏ.',
+    'Refactor toàn bộ module trước khi viết feature mới để code sạch.',
+    'Đề xuất với business: giao MVP core trước (1 tuần), phần mở rộng sau (1 tuần), và cam kết tech debt ticket với owner rõ ràng sau release.',
+    'Yêu cầu business extend deadline 1 tuần để viết test đầy đủ.'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: (1) Viết test cho critical path (happy path + 1-2 edge case quan trọng) trước khi code feature, dùng test làm safety net cho refactor nhỏ. (3) Đề xuất với business: giao MVP core trước (1 tuần), phần mở rộng sau (1 tuần), và cam kết tech debt ticket với owner rõ ràng sau release.**
+ 
+### Vì sao đúng
+Pragmatic = cân bằng quality và speed. Không có "hoàn hảo" trong 2 tuần. Cách senior: (1) **Test critical path trước**: không viết test toàn bộ (tốn thời gian), chỉ test luồng quan trọng nhất (payment, checkout, core logic). Test này làm safety net cho việc sửa code nhanh sau này. (2) **MVP + tech debt ticket**: chia nhỏ delivery (MVP core 1 tuần, mở rộng 1 tuần) để business có giá trị sớm. Cam kết tech debt ticket (có owner, deadline, priority) để debt không bị quên. Business thấy cam kết rõ ràng thường đồng ý.
+ 
+### Vì sao các phương án khác sai
+- **Bỏ qua test hoàn toàn**: technical bankruptcy. Bug production sẽ tốn nhiều thời gian hơn viết test critical path. Không có safety net -> không dám refactor -> code càng xấu.
+- **Refactor toàn bộ trước**: waterfall trong sprint. Không giao giá trị nào cho tới cuối, rủi ro trễ deadline cao.
+- **Yêu cầu extend deadline**: business đã nói không. Yêu cầu lại mà không có phương án B là không chuyên nghiệp.
+ 
+> Senior tip: "perfect is the enemy of good". Critical path test + MVP + explicit tech debt ticket = ba cái cốt pragmatic. Đừng để debt thành "technical bankruptcy" (không ai hiểu code, không dám sửa).`
+}
+,
+{
+  id: 'qz-behavioral-049',
+  topic: 'behavioral',
+  q: 'Bạn là người duy nhất hiểu sâu một module quan trọng (single point of failure / bus factor = 1). Sếp yêu cầu bạn chia sẻ kiến thức. Cách làm hiệu quả nhất là gì?',
+  options: [
+    'Viết tài liệu 50 trang chi tiết mọi thứ và gửi cho team đọc.',
+    'Chỉ khi ai hỏi mới trả lời, không chủ động chia sẻ.',
+    'Tổ chức 2-3 buổi knowledge sharing ngắn (30-45 phút) tập trung vào: kiến trúc tổng quan, luồng dữ liệu quan trọng, cách debug/common issues, và pair programming với 1-2 người để họ tự sửa một bug thật dưới sự hướng dẫn.',
+    'Yêu cầu team đọc toàn bộ code module trong 1 tuần rồi hỏi bạn.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Tổ chức 2-3 buổi knowledge sharing ngắn (30-45 phút) tập trung vào: kiến trúc tổng quan, luồng dữ liệu quan trọng, cách debug/common issues, và pair programming với 1-2 người để họ tự sửa một bug thật dưới sự hướng dẫn.**
+ 
+### Vì sao đúng
+Bus factor = 1 là rủi ro lớn. Chia sẻ kiến thức hiệu quả cần **tương tác**, không chỉ tài liệu: (1) **Buổi sharing ngắn, tập trung**: 30-45 phút, mỗi buổi một chủ đề (kiến trúc, data flow, debug tips). Ngắn để team hấp thu, không bị choáng. (2) **Pair programming trên task thật**: không có cách nào học nhanh bằng việc làm. Chọn 1-2 người, cùng sửa một bug thật hoặc thêm feature nhỏ. Bạn hướng dẫn "tại sao sửa chỗ này", "cách tìm root cause". Họ học cả context lẫn quy trình. (3) **Tài liệu làm phụ**: ghi chú quan trọng (architecture decision, config, runbook) để tra cứu, không phải thay thế sharing.
+ 
+### Vì sao các phương án khác sai
+- **Viết tài liệu 50 trang**: tài liệu dài không ai đọc hết, nhanh lỗi thời, và không truyền được "tacit knowledge" (kinh nghiệm ngầm).
+- **Chỉ khi hỏi mới trả lời**: passive. Team không biết họ thiếu kiến thức gì để hỏi.
+- **Yêu cầu đọc toàn bộ code 1 tuần**: code review không có context = mất thời gian, dễ hiểu sai, và nản chí.
+ 
+> Senior tip: mục tiêu bus factor ≥ 3. Đánh giá: "nếu tôi nghỉ hôm nay, ai có thể on-call module này trong 1 giờ?". Nếu không ai -> ưu tiên knowledge sharing ngay.`
+}
 );
