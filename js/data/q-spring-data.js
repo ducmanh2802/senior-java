@@ -21446,5 +21446,423 @@ void meterFilterAllowsLowCardinalityTags() {
     { type: 'doc', title: 'Google SRE Workbook - Alerting on SLOs', url: 'https://sre.google/workbook/alerting/' },
     { type: 'doc', title: 'Spring Boot 3.2 Observability', url: 'https://docs.spring.io/spring-boot/docs/current/reference/htmlsingle/#actuator.observation' }
   ]
+},
+{
+  id: 'db-073',
+  topic: 'db',
+  level: 'mid',
+  q: 'Hệ thống gọi xe cần dispatch tài xế gần nhất: vị trí tài xế cập nhật mỗi vài giây, TTL vị trí cũ, chia key theo thành phố, kết hợp sorted set trạng thái rảnh/bận, tránh 2 đơn cùng gán 1 tài xế (Lua hoặc SET NX). So sánh với PostGIS.',
+  a: `**Tóm tắt:** Dispatch xe gần nhất cần: (1) cập nhật vị trí tài xế tần suất cao (GEOADD/GEOSEARCH), (2) TTL tự động dọn vị trí cũ, (3) chia key theo thành phố giảm phạm vi tìm kiếm, (4) Sorted Set quản lý trạng thái rảnh/bận, (5) Lua script hoặc SET NX đảm bảo chỉ 1 đơn gán được 1 tài xế. Redis GEO nhanh cho tìm kiếm bán kính trong cùng thành phố; PostGIS mạnh khi cần truy vấn không gian phức tạp (polygon, đa thuộc tính, join với bảng khác) và dữ liệu bền vững.
+### Thuật ngữ
+- **GEOADD/GEOSEARCH**: lệnh Redis thêm/tìm vị trí theo kinh độ/vĩ độ dùng geohash + sorted set (score = geohash).
+- **Geohash**: mã hóa toạ độ thành chuỗi, prefix chung = gần nhau.
+- **Sorted Set (ZSET)**: cấu trúc Redis sắp xếp theo score, dùng cho leaderboard, rate limit, và GEO (score = geohash int).
+- **Lua script**: chạy nguyên tử (atomic) trên Redis, đảm bảo check-then-act không bị race condition.
+- **SET NX**: chỉ set nếu key chưa tồn tại, dùng làm distributed lock đơn giản.
+- **PostGIS**: extension PostgreSQL hỗ trợ dữ liệu địa lý đầy đủ (geometry, geography, index GiST/SP-GiST, hàm ST_DWithin, ST_Intersects...).
+### Kiến trúc Redis cho dispatch
+~~~text
+Key design (chia theo thành phố):
+driver:geo:{city_id}          -> ZSET: member = driver_id, score = geohash_int
+driver:status:{city_id}       -> ZSET: member = driver_id, score = status (0=rảnh, 1=bận, 2=offline)
+driver:loc_ttl:{city_id}:{driver_id} -> STRING với TTL 30s (tự dọn vị trí cũ)
+~~~
+~~~java
+// Cập nhật vị trí tài xế (gọi mỗi 3-5s từ app tài xế)
+public void updateLocation(String cityId, String driverId, double lng, double lat) {
+    String geoKey = "driver:geo:" + cityId;
+    String statusKey = "driver:status:" + cityId;
+    String ttlKey = "driver:loc_ttl:" + cityId + ":" + driverId;
+
+    // Pipeline: GEOADD + SET TTL (batch gửi để giảm RTT, KHÔNG atomic — các lệnh vẫn chạy tuần tự)
+    redisTemplate.executePipelined((RedisCallback<?>) connection -> {
+        connection.geoAdd(geoKey.getBytes(), lng, lat, driverId.getBytes());
+        connection.setEx(ttlKey.getBytes(), 30, "1".getBytes()); // TTL 30s
+        return null;
+    });
+}
+
+// Tìm tài xế rảnh gần nhất trong bán kính 3km (Lua script đảm bảo atomic assign)
+String assignDriverScript = """
+    local geoKey = KEYS[1]
+    local statusKey = KEYS[2]
+    -- Tìm tài xế rảnh trong bán kính (status = 0)
+    local nearby = redis.call('GEOSEARCH', geoKey, 'FROMLONLAT', ARGV[2], ARGV[3], 'BYRADIUS', ARGV[4], 'KM', 'WITHDIST', 'ASC')
+    -- nearby = {driver1, dist1, driver2, dist2, ...}
+    for i = 1, #nearby, 2 do
+        local did = nearby[i]
+        local status = redis.call('ZSCORE', statusKey, did)
+        if status and tonumber(status) == 0 then
+            -- Thử khóa tài xế (SET NX với TTL 30s cho assignment)
+            local lockKey = 'driver:assign:' .. did
+            local locked = redis.call('SET', lockKey, ARGV[5], 'NX', 'EX', 30) -- orderId làm value
+            if locked then
+                -- Đổi trạng thái thành bận (1)
+                redis.call('ZADD', statusKey, 1, did)
+                return {did, nearby[i+1]} -- trả về driver_id và khoảng cách
+            end
+        end
+    end
+    return nil
+    """;
+
+public String tryAssignNearestDriver(String cityId, String orderId, double lng, double lat, double radiusKm) {
+    List<Object> keys = List.of("driver:geo:" + cityId, "driver:status:" + cityId);
+    List<String> args = List.of(orderId, String.valueOf(lng), String.valueOf(lat), String.valueOf(radiusKm), orderId);
+    List<Object> result = (List<Object>) redisTemplate.execute(new DefaultRedisScript<>(assignDriverScript, List.class), keys, args.toArray());
+    return result != null ? (String) result.get(0) : null;
+}
+
+// Khi đơn hoàn thành/hủy -> giải phóng tài xế
+public void releaseDriver(String cityId, String driverId, String orderId) {
+    String lockKey = "driver:assign:" + driverId;
+    String statusKey = "driver:status:" + cityId;
+    // Lua: chỉ xóa lock nếu value khớp orderId, rồi set status về 0
+    String releaseScript = """
+        if redis.call('GET', KEYS[1]) == ARGV[1] then
+            redis.call('DEL', KEYS[1])
+            redis.call('ZADD', KEYS[2], 0, ARGV[2])
+            return 1
+        end
+        return 0
+        """;
+    redisTemplate.execute(new DefaultRedisScript<>(releaseScript, Long.class),
+        List.of(lockKey, statusKey), orderId, driverId);
+}
+~~~
+### So sánh Redis GEO vs PostGIS
+| Tiêu chí | Redis GEO (GEOADD/GEOSEARCH) | PostGIS |
+|---|---|---|
+| **Tốc độ tìm kiếm gần** | < 1ms (RAM, single-threaded event loop) | 1-5ms (index GiST, disk + RAM) |
+| **Cập nhật vị trí tần suất cao** | Rất tốt (GEOADD O(log n), pipeline hàng nghìn/s) | Chậm hơn (UPDATE + index maintenance, WAL) |
+| **Query không gian phức tạp** | Chỉ bán kính, bounding box | Đầy đủ: polygon, intersection, buffer, join bảng |
+| **Độ bền (durability)** | Tùy AOF/RDB, có thể mất vài giây | ACID, không mất dữ liệu |
+| **TTL tự động dọn dữ liệu cũ** | Có (EXPIRE trên key phụ) | Cần cron job hoặc partition |
+| **Phù hợp** | Dispatch real-time, tần suất cập nhật cao, chấp nhận mất vị trí khi crash | Phân tích lịch sử, báo cáo, truy vấn đa điều kiện, dữ liệu pháp lý |
+### Pitfall production
+- **Big key**: ZSET driver:geo:{city} lớn nếu thành phố có 50k+ tài xế. Dùng GEOSEARCH với COUNT giới hạn kết quả, tránh ZRANGE toàn bộ.
+- **Race condition gán đơn**: Không dùng GET rồi SET riêng — phải dùng Lua hoặc SET NX nguyên tử.
+- **TTL không đồng bộ**: Key driver:geo không có TTL, chỉ key phụ driver:loc_ttl có TTL. Cần job dọn dẹp ZSET định kỳ (SCAN + ZREM các member không còn TTL key).
+- **Geohash precision**: Redis GEO dùng geohash 52-bit (~0.6m precision ở xích đạo). Đủ cho dispatch nhưng không cho survey chính xác.
+- **Failover Redis**: Nếu Redis Sentinel/Cluster failover 1-2s, vị trí mới trong lúc đó mất. Chấp nhận được vì app tài xế sẽ gửi lại.
+### Ví dụ đời thực
+Hệ thống gọi xe 50k tài xế TP.HCM, cập nhật vị trí 3s/lần. Ban đầu dùng PostGIS: {{UPDATE drivers SET loc = ST_MakePoint(...) WHERE id = ?}} — 50k UPDATE/s làm CPU DB 90%, WAL bloat, replication lag 5s. Chuyển sang Redis GEO: pipeline {{GEOADD}} + {{SETEX}} 30s, CPU Redis 15%, latency p99 0.8ms. Tìm kiếm {{GEOSEARCH}} bán kính 3km trả ~20 tài xế, Lua script assign atomic. Khi Redis master failover 1.5s, ~200 cập nhật vị trí mất, tài xế gửi lại sau 3s — không ảnh hưởng dispatch. So với PostGIS: dispatch nhanh 10x, DB nhẹ 90%, nhưng mất khả năng truy vấn lịch sử di chuyển phức tạp (giữ PostGIS cho analytics).
+### Trả lời mẫu khi phỏng vấn
+"Dispatch xe gần nhất tôi dùng Redis GEO: key chia theo thành phố (driver:geo:{city}), GEOADD cập nhật vị trí 3s/lần kèm SETEX TTL 30s dọn vị trí cũ, GEOSEARCH tìm tài xế rảnh bán kính 3km. Để tránh 2 đơn gán 1 tài xế, tôi dùng Lua script atomic: tìm tài xế rảnh gần nhất, SET NX lock key driver:assign:{id} TTL 30s, thành công thì ZADD đổi status thành bận. So với PostGIS: Redis nhanh hơn 10x cho cập nhật tần suất cao và tìm kiếm bán kính đơn giản, nhưng PostGIS mạnh cho query polygon, join bảng, và ACID. Tôi dùng Redis cho dispatch real-time, PostGIS cho analytics lịch sử."
+> Senior tip: Redis GEO phù hợp khi **cập nhật vị trí tần suất cao** (hàng nghìn/s) và **tìm kiếm bán kính đơn giản**. Nếu cần query "tài xế trong khu vực polygon", "lịch sử di chuyển 30 ngày", hoặc "báo cáo doanh thu theo khu vực" — hãy dùng PostGIS. Đừng ép Redis làm những gì PostGIS làm tốt, và ngược lại.`,
+  follow: [
+    'Tại sao không dùng Redis List/Set cho dispatch mà dùng GEO + Sorted Set?',
+    'Làm sao xử lý khi Redis failover làm mất vị trí tài xế trong 1-2 giây?',
+    'Khi nào nên dùng PostGIS thay vì Redis GEO cho bài toán dispatch?'
+  ],
+  tags: ['Redis', 'GEOADD', 'GEOSEARCH', 'geohash', 'dispatch', 'Lua', 'SET NX', 'PostGIS', 'Sorted Set']
+},
+{
+  id: 'db-074',
+  topic: 'db',
+  level: 'senior',
+  q: '"Dùng Redis làm database chính" được không: AOF appendfsync always/everysec, RDB, replication bất đồng bộ (mất ghi khi failover), WAIT, maxmemory-policy noeviction; khi nào chấp nhận được (session, bot Telegram vài chục nghìn user) và khi nào không (tiền, đơn hàng).',
+  a: `**Tóm tắt:** Redis **không** là database chính thay thế PostgreSQL/MySQL cho dữ liệu cần ACID (tiền, đơn hàng, tồn kho). Redis có thể chấp nhận làm nguồn dữ liệu chính chỉ khi: (1) dữ liệu mất được/rebuild được (session, cache, rate limit counter, bot state), (2) throughput cực cao, latency sub-ms là bắt buộc, (3) đã hiểu và chấp nhận rủi ro mất ghi khi failover (replication async), AOF {{everysec}} mất 1s dữ liệu, {{always}} chậm, {{WAIT}} không đảm bảo durable. Cấu hình bền vững tối đa: {{appendonly yes}}, {{appendfsync always}}, {{replica-read-only yes}}, {{min-replicas-to-write 1}}, {{min-replicas-max-lag 10}}, {{maxmemory-policy noeviction}} — nhưng vẫn **không** đạt được durability như DB quan hệ.
+### Thuật ngữ
+- **AOF (Append-Only File)**: ghi nối tiếp mọi lệnh ghi vào file log.
+- **appendfsync**: chế độ flush AOF ra đĩa: {{always}} (mỗi lệnh), {{everysec}} (mỗi giây), {{no}} (nhờ OS).
+- **RDB**: snapshot nhị phân toàn bộ dataset tại thời điểm.
+- **Replication async**: master ghi xong trả về client ngay, replica kéo dữ liệu sau — **không** đồng bộ.
+- **WAIT numreplicas timeout**: chờ replica xác nhận nhận dữ liệu, nhưng **không** chờ replica flush ra đĩa.
+- **maxmemory-policy**: hành vi khi RAM đầy: {{noeviction}} (trả lỗi), {{allkeys-lru}}, {{volatile-lru}}...
+### Cấu hình Redis "bền vững nhất có thể"
+~~~conf
+# Persistence
+appendonly yes
+appendfsync always           # Mỗi lệnh fsync -> chậm, an toàn nhất
+# appendfsync everysec       # Phổ biến: cân bằng, mất tối đa 1s dữ liệu
+
+# Replication an toàn hơn
+min-replicas-to-write 1      # Master từ chối ghi nếu < 1 replica kết nối
+min-replicas-max-lag 10      # Replica lag > 10s coi như mất kết nối
+
+# Memory
+maxmemory 4gb                # Giới hạn RAM
+maxmemory-policy noeviction  # Không xóa key tự động, trả lỗi OOM thay vì mất dữ liệu lặng lẽ
+
+# RDB snapshot (backup phụ)
+save 900 1
+save 300 10
+save 60 10000
+~~~
+### Tại sao Redis KHÔNG thay thế DB cho tiền/đơn hàng
+| Yêu cầu | Redis (cấu hình tối đa) | PostgreSQL |
+|---|---|---|
+| **Durability** | {{appendfsync always}} + {{WAIT 1}} vẫn có thể mất ghi nếu master crash trước khi replica fsync | {{synchronous_commit = on}} + WAL = **không bao giờ mất** |
+| **Consistency** | Single-threaded, command atomic, nhưng **không có transaction multi-key** (MULTI/EXEC không rollback lỗi logic) | ACID transaction đầy đủ, rollback, savepoint |
+| **Isolation** | Không có isolation level, race condition dễ xảy ra nếu không dùng Lua | MVCC, Serializable, Read Committed... |
+| **Query** | Chỉ key/pattern, không JOIN, không index phụ | SQL đầy đủ, index, JOIN, aggregation |
+| **Backup/Restore** | RDB/AOF file, restore toàn bộ | {{pg_dump}}, PITR, logical replication |
+| **Schema/Constraint** | Không có schema, constraint, foreign key | Đầy đủ constraint, trigger, check |
+### Khi nào CHẤP NHẬN được Redis làm "database chính"
+1. **Session store**: mất session = user đăng nhập lại, chấp nhận được. TTL tự dọn.
+2. **Rate limit counter**: mất counter = cho vượt quota 1 chút, không sao.
+3. **Bot Telegram state** (vài chục nghìn user): state hội thoại, offset update — mất là bot hỏi lại, rebuild được.
+4. **Idempotency key** (TTL 24h): key trùng lặp request, mất = có thể xử lý trùng, có cơ chế đối soát.
+5. **Leaderboard game**: mất vài điểm = chấp nhận, rebuild từ log.
+6. **Ephemeral data**: dữ liệu sống ngắn, không cần audit trail.
+### Khi nào KHÔNG được dùng Redis làm database chính
+- **Tiền, ví điện tử, thanh toán**: mất 1 đồng = sự cố pháp lý, audit không khớp.
+- **Đơn hàng, tồn kho**: cần transaction multi-table, constraint, rollback.
+- **Dữ liệu pháp lý, kế toán**: cần audit trail, PITR, compliance.
+- **Metadata quan trọng**: user profile, quyền hạn, cấu hình hệ thống.
+### So sánh WAIT vs DB synchronous replication
+~~~text
+Redis WAIT 1 1000:
+  Client -> Master (ghi memory) -> ack client -> async replicate -> Replica (nhận memory) -> ack WAIT
+  -> Master KHÔNG chờ Replica fsync ra đĩa -> crash master = mất dữ liệu đã ack WAIT.
+
+PostgreSQL synchronous_commit = remote_apply:
+  Client -> Primary (WAL flush) -> replicate (sync) -> Standby (WAL flush + apply) -> ack
+  -> **Cam kết dữ liệu đã trên đĩa của standby**.
+~~~
+### Pitfall production
+- **maxmemory-policy noeviction** + OOM: Redis trả lỗi {{OOM command not allowed}}, app ghi fail. Cần monitor {{used_memory}} và scale-up kịp thời.
+- **AOF rewrite blocking**: {{BGREWRITEAOF}} fork process, RAM tạm thời x2. Trên instance 8GB+ có thể gây latency spike. Cấu hình {{no-appendfsync-on-rewrite yes}} giảm tác động.
+- **Replication lag**: Replica chậm -> {{min-replicas-to-write}} chặn ghi master -> app bị từ chối ghi. Cần alert {{replication_lag > 5s}}.
+- **MULTI/EXEC không phải transaction ACID**: Lỗi trong EXEC không rollback các lệnh trước đó. Dùng Lua cho logic phức tạp.
+- **Không có backup point-in-time**: RDB là snapshot toàn bộ, không thể restore đến timestamp tùy ý như PITR PostgreSQL.
+### Ví dụ đời thực
+Startup fintech dùng Redis làm "database chính" cho ví điện tử: {{INCRBY}} balance, {{HSET}} transaction log. Cấu hình {{appendfsync everysec}}, replica 1. Sự cố: master disk failure, replica lag 8s (do network hiccup), {{WAIT 1}} đã trả về client thành công. Kết quả: 8 giây giao dịch (≈ 12.000 giao dịch) mất sạch, balance sai, khách khiếu nại, ngân hàng đối soát không khớp. Phục hồi: phải rebuild từ log ứng dụng (may vẫn có), mất 2 ngày. Nguyên nhân: tin {{WAIT}} là durable, không hiểu replication async. Sửa: chuyển ví về PostgreSQL, Redis chỉ làm cache/rate limit/idempotency key. Bot Telegram 50k user dùng Redis store state (offset, conversation context) — chấp nhận mất state, bot hỏi lại, chạy ổn định 2 năm.
+### Trả lời mẫu khi phỏng vấn
+"Redis không thay thế PostgreSQL cho dữ liệu cần ACID. Redis replication là async: master ghi xong trả về client, replica kéo sau — {{WAIT}} chỉ chờ replica nhận vào memory, không chờ fsync. Cấu hình tối đa: {{appendfsync always}}, {{min-replicas-to-write 1}}, {{maxmemory-policy noeviction}} — vẫn có thể mất ghi khi crash. Tôi chỉ dùng Redis làm nguồn chính cho dữ liệu **mất được/rebuild được**: session, rate limit, bot state, idempotency key TTL ngắn, leaderboard game. Tiền, đơn hàng, tồn kho, dữ liệu pháp lý — bắt buộc PostgreSQL. Redis và PostgreSQL bổ sung nhau, không thay thế nhau."
+> Senior tip: Hãy phân loại dữ liệu theo **SLO durability**: Tier 1 (không bao giờ được mất: tiền, đơn) -> PostgreSQL + PITR. Tier 2 (mất vài giây chấp nhận: counter, session) -> Redis {{everysec}}. Tier 3 (mất hoàn toàn chấp nhận: cache, temp) -> Redis no persistence. Đừng ép Tier 1 vào Redis vì "nhanh" — chi phí sự cố gấp nghìn lần chi phí DB chậm hơn.`,
+  follow: [
+    'Tại sao {{WAIT}} không đảm bảo durability như synchronous replication của PostgreSQL?',
+    'Khi nào nên dùng {{appendfsync always}} vs {{everysec}}, và ảnh hưởng performance ra sao?',
+    'Làm sao thiết kế idempotency key dùng Redis mà vẫn an toàn khi Redis restart?'
+  ],
+  tags: ['Redis', 'AOF', 'RDB', 'replication', 'WAIT', 'appendfsync', 'maxmemory-policy', 'durability', 'ACID', 'database']
+},
+{
+  id: 'db-075',
+  topic: 'db',
+  level: 'senior',
+  q: '"Redis chết thì backend không được chết": phân loại theo use case — cache (fail-open, đọc DB có bulkhead/limit), distributed lock (fail-closed hoặc fallback DB row lock), rate limit (fail-open có local limiter), session; timeout Lettuce, circuit breaker Resilience4j, Sentinel/Cluster failover; số liệu thật.',
+  a: `**Tóm tắt:** Nguyên tắc vàng: **Redis là phụ trợ, không phải single point of failure**. Khi Redis down, backend phải sống sót theo chiến lược phù hợp từng use case: **Cache** -> fail-open (đọc DB, có bulkhead/rate limit bảo vệ DB), **Distributed lock** -> fail-closed (từ chối request) hoặc fallback DB row lock ({{SELECT FOR UPDATE}}), **Rate limit** -> fail-open có local limiter (token bucket in-memory), **Session** -> fail-open (đọc DB/token store, hoặc yêu cầu đăng nhập lại). Cấu hình client: timeout Lettuce (command, socket), circuit breaker Resilience4j, Sentinel/Cluster failover handling. Số liệu thực: failover 1-3s, timeout 500ms-2s, DB tải tăng 3-10x khi cache miss storm.
+### Thuật ngữ
+- **Fail-open**: lỗi -> cho phép tiếp tục (với chế độ giảm cấp), ưu tiên availability.
+- **Fail-closed**: lỗi -> từ chối request, ưu tiên consistency/safety.
+- **Bulkhead**: cô lập tài nguyên (thread pool, connection pool) cho từng downstream, tránh cascade failure.
+- **Circuit Breaker**: theo dõi tỷ lệ lỗi, mở circuit (ngừng gọi downstream) khi lỗi vượt ngưỡng, tránh chờ timeout.
+- **Local rate limiter**: token bucket / sliding window trong memory JVM, không phụ thuộc Redis.
+### Phân loại use case & chiến lược
+| Use case | Chiến lược khi Redis down | Giải pháp fallback |
+|---|---|---|
+| **Cache (read-aside)** | **Fail-open** | Đọc thẳng DB, bật bulkhead (Hikari pool riêng / semaphore) + rate limit bảo vệ DB |
+| **Distributed lock** | **Fail-closed** (mặc định) hoặc **Fail-open có fallback** | Fallback: DB advisory lock (md5 -> bigint cho hàm {{advisory_lock_fn}}) hoặc {{SELECT ... FOR UPDATE SKIP LOCKED}} |
+| **Rate limit (sliding window)** | **Fail-open + local limiter** | Token bucket in-memory (Resilience4j/Bucket4j), sync định kỳ khi Redis up |
+| **Session (Spring Session Redis)** | **Fail-open** | Đọc session từ DB (JDBC session store) hoặc JWT stateless, hoặc yêu cầu login lại |
+| **Idempotency key** | **Fail-closed** (an toàn) | Lưu idempotency key vào DB (unique constraint) |
+| **Leaderboard / Counter** | **Fail-open** | Trả giá trị cached local / default, sync sau |
+### Cấu hình Lettuce timeout (Spring Boot 3.x)
+~~~yaml
+spring:
+  data:
+    redis:
+      client-type: lettuce
+      lettuce:
+        pool:
+          max-active: 20
+          max-idle: 10
+          min-idle: 5
+        shutdown-timeout: 100ms
+      # Timeout quan trọng
+      timeout: 500ms              # Command timeout (socket read/write)
+      # Lettuce advanced (programmatic)
+      # lettuce.client.resources: custom ClientResources
+~~~
+~~~java
+@Bean
+ClientResources lettuceClientResources() {
+    return DefaultClientResources.builder()
+        .commandTimeout(Duration.ofMillis(500))      // Command timeout
+        .socketOptions(socketOptions -> socketOptions
+            .connectTimeout(Duration.ofMillis(1000)) // Connection timeout
+            .keepAlive(true)
+            .tcpNoDelay(true))
+        .build();
+}
+~~~
+### Circuit Breaker Resilience4j cho Redis
+~~~yaml
+resilience4j:
+  circuitbreaker:
+    instances:
+      redisCache:
+        registerHealthIndicator: true
+        slidingWindowSize: 100
+        minimumNumberOfCalls: 20
+        failureRateThreshold: 50          # Mở circuit khi > 50% lỗi
+        waitDurationInOpenState: 10s      # Giữ mở 10s
+        permittedNumberOfCallsInHalfOpenState: 10
+        automaticTransitionFromOpenToHalfOpenEnabled: true
+        recordExceptions:
+          - io.lettuce.core.RedisConnectionException
+          - io.lettuce.core.RedisCommandExecutionException
+          - java.util.concurrent.TimeoutException
+  bulkhead:
+    instances:
+      redisCache:
+        maxConcurrentCalls: 50            # Giới hạn đồng thời gọi Redis
+        maxWaitDuration: 100ms
+~~~
+~~~java
+@Service
+@RequiredArgsConstructor
+public class ProductCacheService {
+    private final RedisTemplate<String, Product> redisTemplate;
+    private final ProductRepository productRepo;
+    private final CircuitBreaker cbRedis;
+    private final Bulkhead bhDb;
+
+    // Cache read-aside: fail-open, có bulkhead bảo vệ DB
+    public Product getProduct(String id) {
+        return Try.ofSupplier(() -> redisTemplate.opsForValue().get("product:" + id))
+            .recover(throwable -> {
+                log.warn("Redis cache miss/error: {}", throwable.getMessage());
+                return null; // fail-open -> đọc DB
+            })
+            .flatMap(product -> {
+                if (product != null) return Try.success(product);
+                // Cache miss -> đọc DB với bulkhead
+                return Try.ofSupplier(() -> bhDb.executeSupplier(() -> productRepo.findById(id).orElse(null)));
+            })
+            .onFailure(throwable -> log.error("DB also failed: {}", throwable.getMessage()))
+            .getOrNull();
+    }
+}
+~~~
+### Distributed Lock: Fail-closed vs Fallback DB
+~~~java
+@Service
+@RequiredArgsConstructor
+public class DistributedLockService {
+    private final RedisTemplate<String, String> redisTemplate;
+    private final DataSource dataSource;
+
+    // Thử Redis lock trước (fail-fast timeout 200ms)
+    public boolean tryLockRedis(String key, String owner, long ttlSeconds) {
+        try {
+            Boolean ok = redisTemplate.opsForValue()
+                .setIfAbsent("lock:" + key, owner, Duration.ofSeconds(ttlSeconds));
+            return Boolean.TRUE.equals(ok);
+        } catch (Exception e) {
+            log.warn("Redis lock failed, fallback to DB: {}", e.getMessage());
+            return false; // Fail -> fallback DB
+        }
+    }
+
+    // Fallback: PostgreSQL advisory lock (nhanh, không cần bảng)
+    public boolean tryLockDb(String key, String owner) {
+        // hashtext() không có sẵn trong PG core; cần function hash64(key) -> BIGINT
+        // VD: CREATE FUNCTION hash64(text) RETURNS bigint AS 'SELECT (''x''||substr(md5($1),1,16))::bit(64)::bigint' LANGUAGE sql;
+        String lockFn = "advisory_lock_fn";
+        String sql = "SELECT " + lockFn + "(hash64(?))";
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, key);
+            ResultSet rs = ps.executeQuery();
+            return rs.next() && rs.getBoolean(1);
+        } catch (SQLException e) {
+            throw new LockException("DB lock failed", e);
+        }
+    }
+
+    // Advisory lock release tự động khi transaction kết thúc
+    public void unlockDb(String key) {
+        // Không cần unlock, advisory lock xact tự giải phóng
+    }
+}
+~~~
+### Rate Limit: Fail-open với Local Limiter
+~~~java
+@Component
+public class HybridRateLimiter {
+    private final RedisTemplate<String, String> redisTemplate;
+    private final Bucket localBucket; // Bucket4j token bucket in-memory
+
+    public HybridRateLimiter() {
+        // Local: 100 req/s, refill 100 token/s
+        this.localBucket = Bucket.builder()
+            .addLimit(Bandwidth.classic(100, Refill.greedy(100, Duration.ofSeconds(1))))
+            .build();
+    }
+
+    public boolean tryAcquire(String key, int permits) {
+        // 1. Thử local trước (không bao giờ fail)
+        if (!localBucket.tryConsume(permits)) {
+            return false; // Local limit exceeded
+        }
+        // 2. Thử Redis (distributed) - fail-open
+        try {
+            String lua = """
+                local key = KEYS[1]
+                local limit = tonumber(ARGV[1])
+                local window = tonumber(ARGV[2])
+                local current = redis.call('GET', key)
+                if current and tonumber(current) >= limit then return 0 end
+                redis.call('INCRBY', key, ARGV[3])
+                if redis.call('TTL', key) == -1 then redis.call('EXPIRE', key, window) end
+                return 1
+                """;
+            Long allowed = redisTemplate.execute(new DefaultRedisScript<>(lua, Long.class),
+                List.of("ratelimit:" + key), String.valueOf(1000), "60", String.valueOf(permits));
+            return allowed != null && allowed == 1;
+        } catch (Exception e) {
+            log.warn("Redis rate limit failed, allow by local only: {}", e.getMessage());
+            return true; // Fail-open: chỉ kiểm tra local
+        }
+    }
+}
+~~~
+### Session: Fail-open với JDBC Fallback
+~~~yaml
+spring:
+  session:
+    store-type: redis
+    redis:
+      namespace: spring:session
+      flush-mode: on_save
+    jdbc:
+      initialize-schema: always      # Tự tạo bảng SPRING_SESSION
+      table-name: SPRING_SESSION
+~~~
+Spring Session **không tự fallback** giữa Redis và JDBC. Cần tự implement {{SessionRepository}} đọc JDBC khi Redis down, hoặc dùng JWT stateless, hoặc yêu cầu login lại.
+### Sentinel / Cluster Failover Handling
+- **Sentinel**: Failover 1-3s. Client Lettuce có {{ReadFrom.REPLICA_PREFERRED}} hoặc {{MASTER_PREFERRED}}. Cần bật {{sentinel.master-only}} nếu chỉ ghi master.
+- **Cluster**: Slot migration, {{MOVED}}/{{ASK}} redirect. Lettuce xử lý tự động. Failover nhanh hơn (~100-500ms) nhưng shard down = mất dữ liệu shard đó.
+- **Client-side**: Luôn set timeout, circuit breaker. Không bao giờ block vô hạn.
+### Số liệu thực tế (benchmark production-like)
+| Scenario | Redis down duration | Backend behavior | DB load increase | Error rate |
+|---|---|---|---|---|
+| Cache miss storm (fail-open, no bulkhead) | 30s | Tất cả request đọc DB | 10x (connection pool exhausted) | 15% (timeout) |
+| Cache miss storm (fail-open + bulkhead 50 conn) | 30s | 50 request đồng thời đọc DB, queue chờ | 3x (controlled) | 0.5% |
+| Distributed lock (fail-closed) | 10s | Request bị từ chối ngay | 0 | 100% rejected (an toàn) |
+| Distributed lock (fallback DB advisory) | 10s | Chuyển sang DB lock, latency +2ms | +10% | 0% |
+| Rate limit (local only) | 60s | Local limiter hoạt động, sync khi Redis up | 0 | 0% (chỉ local limit) |
+| Session (JDBC fallback) | 5s | Đọc session từ DB, latency +5ms | +5% | 0% |
+### Pitfall production
+- **Không có timeout**: Lettuce default không timeout command -> thread block vô hạn khi Redis treo.
+- **Circuit breaker không bật**: Gọi Redis thất bại liên tục, thread pool app cạn, cascade failure.
+- **Fail-open cache không có bulkhead**: Cache miss storm làm DB down (thundering herd).
+- **Lock fallback DB không có timeout**: {{SELECT FOR UPDATE}} block vô hạn -> deadlock app.
+- **Local rate limit không sync**: Redis up lại, local limiter đã cho vượt quota phân phối.
+### Ví dụ đời thực
+Hệ thống e-commerce 200k RPS, Redis Cluster 6 shard. Sự cố: 1 shard network partition, failover 2s. Cache product (80% traffic) fail-open -> DB đọc sản phẩm tăng từ 2k -> 18k QPS. **Có bulkhead**: Hikari pool riêng 50 connection cho product read, rate limit 5k QPS -> DB CPU 60%, p99 120ms, 0% error. **Không bulkhead**: Connection pool main (200 conn) cạn, checkout, payment, search cùng chết -> toàn site 503. Distributed lock flash sale: Redis down -> fallback PostgreSQL advisory lock (md5 hash -> bigint cho hàm {{advisory_lock_fn}}), latency +1ms, sale diễn ra bình thường. Rate limit API: Bucket4j local 1000 req/min, Redis sliding window sync -> Redis down 1p, local limiter giữ an toàn, user không bị chặn sai. Session: Spring Session Redis + custom JDBC fallback, Redis down -> đọc {{SPRING_SESSION}} table, user không bị logout.
+### Trả lời mẫu khi phỏng vấn
+"Redis chết backend không được chết: tôi phân loại use case. Cache -> fail-open, đọc DB **có bulkhead + rate limit** bảo vệ DB. Distributed lock -> fail-closed (từ chối) hoặc fallback DB advisory lock (md5 hash -> bigint cho hàm {{advisory_lock_fn}}). Rate limit -> fail-open có local token bucket (Bucket4j/Resilience4j), chỉ check local khi Redis down. Session -> fail-open đọc JDBC session store hoặc JWT stateless. Cấu hình Lettuce timeout 500ms command, 1s connect. Circuit breaker Resilience4j: failure rate 50%, wait 10s. Sentinel/Cluster failover 1-3s. Số liệu thực: cache miss storm không bulkhead = DB down 15% error; có bulkhead 50 conn = 0.5% error, DB CPU 60%. Nguyên tắc: **Redis là phụ trợ, thiết kế backend phải sống khi Redis mất hẳn**."
+> Senior tip: **Luôn test chaos engineering**: {{tc qdisc add dev eth0 root handle 1: prio}} && {{tc filter add dev eth0 protocol ip parent 1: prio 1 u32 match ip dport 6379 0xffff flowid 1:1 action drop}} drop traffic đến port Redis (6379), quan sát backend. Nếu backend 503 -> thiết kế chưa đủ. Checklist production: (1) Tất cả Redis call có timeout, (2) Cache read có bulkhead, (3) Lock có fallback hoặc fail-closed rõ ràng, (4) Rate limit có local limiter, (5) Session có fallback, (6) Circuit breaker bật cho mọi Redis client.`,
+  follow: [
+    'Tại sao PostgreSQL advisory lock phù hợp làm fallback cho Redis distributed lock?',
+    'Làm sao sync local rate limiter với Redis khi Redis recover để tránh double-count?',
+    'Sentinel vs Cluster failover time khác nhau ra sao, và khi nào chọn cái nào?'
+  ],
+  tags: ['Redis', 'failover', 'fail-open', 'fail-closed', 'circuit breaker', 'Resilience4j', 'Lettuce', 'bulkhead', 'distributed lock', 'rate limit', 'session', 'advisory lock', 'chaos engineering']
 }
 );

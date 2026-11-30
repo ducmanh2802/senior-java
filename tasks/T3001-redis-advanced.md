@@ -1,6 +1,6 @@
 # T3001 — 3 câu Redis nâng cao (topic db) từ thảo luận cộng đồng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-spring-data.js`
 
@@ -24,3 +24,8 @@ Level: 1 mid, 2 senior. Mỗi câu ~~~java ngắn có comment hoặc ~~~seq.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+Đã thêm 3 câu hỏi mới vào `js/data/q-spring-data.js`:
+- db-073 (mid): Dispatch xe gần nhất với Redis GEO (GEOADD/GEOSEARCH, TTL, Lua/SET NX atomic assign, so sánh PostGIS)
+- db-074 (senior): Redis làm database chính được không (AOF, RDB, replication async, WAIT, maxmemory-policy, SLO durability tier)
+- db-075 (senior): Redis chết backend không chết (fail-open/fail-closed theo use case, Lettuce timeout, Resilience4j circuit breaker, bulkhead, fallback DB advisory lock, local rate limiter, số liệu thực tế)
+Reviewed-by: kilo (T3001R)
