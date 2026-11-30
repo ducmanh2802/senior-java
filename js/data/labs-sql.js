@@ -10171,5 +10171,39 @@ Dùng {{UNION}} (có distinct) để loại 3 dòng trùng (vừa là chủ vừ
   tags: ['postgresql', 'index', 'expression-index', 'bitmapor', 'or', 'lower', 'sargable', 'union-all'],
 },
 
+{id:'lab-sql-070',category:'sql',title:'Index trên phone không dùng vì so sánh varchar với tham số numeric (implicit cast)',level:'senior',scenario:`**Bối cảnh.** Hệ thống CRM **ContactHub** có bảng {{contact}} với 6,8 triệu bản ghi và index B-tree trên cột {{phone VARCHAR(20)}}. API nhận phone từ query string và bind vào PreparedStatement dưới dạng {{BigDecimal}} (vì team reuse DTO số điện thoại). Truy vấn chạy chậm 2,8 giây trong giờ cao điểm.`,artifacts:[{name:'explain-phone.txt',lang:'text',content:`EXPLAIN (ANALYZE, BUFFERS):
+SELECT * FROM contact WHERE phone = $1;
+Seq Scan on contact (actual time=0.03..2814.7 rows=1 loops=1)
+  Filter: ((phone)::numeric = '0901234567'::numeric)
+  Rows Removed by Filter: 6799999
+  Buffers: shared hit=12400 read=48200
+  Planning Time=0.3 ms
+  Execution Time=2815.1 ms
+Index: CREATE INDEX contact_phone_idx ON contact(phone);
+phone type varchar(20); param type numeric (JDBC setBigDecimal).
+Estimated 2.8s/request; throughput drops from 1200 to 90 req/s.`}],questions:['Vì sao index contact_phone_idx không dùng?','Sửa kiểu bind và cách xác nhận?'],hints:['PostgreSQL ép cột phone sang numeric để so sánh.','Bind phone as VARCHAR/String, không phải BigDecimal/numeric.'],answer:`**Tóm tắt:** Predicate {{phone = $1}} bị biến đổi thành {{(phone)::numeric = ...}} vì tham số numeric; index B-tree trên {{phone varchar}} không khớp biểu thức cast, nên planner Seq Scan 6,8 triệu dòng. Bind tham số đúng kiểu {{VARCHAR}} (String) để so sánh trực tiếp và giữ index.
+### Bằng chứng
+EXPLAIN báo Seq Scan, Filter {{(phone)::numeric = '0901234567'::numeric}}, 6.799.999 rows removed, 48.200 buffer read, 2,8 giây. Index tồn tại nhưng predicate thực thi khác kiểu cột.
+### Khắc phục
+- JDBC: {{ps.setString(1, phone)}} hoặc Hibernate param {{String}}; không dùng BigDecimal cho phone.
+- Validate/sanitize input ở ứng dụng; nếu cần tìm theo số đã chuẩn hóa, lưu cột normalized (digits only) và index cột đó, truy vấn đúng kiểu.
+- Functional index chỉ hợp lý khi truy vấn cố định một biểu thức immutable; không ép kiểu ở vế cột để "vá" lỗi operator.
+- Xác nhận bằng EXPLAIN ANALYZE: Index Scan/Bitmap Index Scan, buffers/time giảm mạnh; theo dõi pg_stat_statements.
+> Senior tip: Luôn đọc Filter trong EXPLAIN, không chỉ nhìn index có tồn tại. Implicit cast ở vế cột là nguyên nhân phổ biến làm mất index dù SQL nhìn "đơn giản".`,rubric:['Nhận ra implicit cast (phone)::numeric làm mất index','Dẫn chứng Seq Scan/rows removed/buffers/time','Đề xuất bind tham số đúng kiểu String/VARCHAR','Nêu normalized column nếu cần','Xác nhận bằng EXPLAIN ANALYZE và monitoring'],tags:['postgresql','index','implicit-cast','varchar','numeric','sargable']},
+{id:'lab-sql-071',category:'sql',title:'Deadlock giữa hai transaction cập nhật số dư theo thứ tự khác nhau',level:'senior',scenario:`**Bối cảnh.** Service ví điện tử **PayLoop** xử lý chuyển tiền giữa tài khoản A và B. Hai request đồng thời: T1 trừ A rồi cộng B; T2 trừ B rồi cộng A. PostgreSQL hủy một transaction với lỗi deadlock.`,artifacts:[{name:'postgresql-deadlock.log',lang:'text',content:`2026-11-02 09:14:33.117 +07 [21014] ERROR: deadlock detected
+2026-11-02 09:14:33.117 +07 [21014] DETAIL: Process 21014 waits for ShareLock on transaction 771001; blocked by process 21031.
+Process 21031 waits for ShareLock on transaction 771002; blocked by process 21014.
+Process 21014: UPDATE account SET balance=balance-100 WHERE id=101
+Process 21031: UPDATE account SET balance=balance+100 WHERE id=102
+2026-11-02 09:14:33.117 +07 [21014] HINT: See server log for query details.
+T1 pid=21014 locked account 101 then waiting 102; T2 pid=21031 locked 102 then waiting 101; deadlock_timeout=1s.`}],questions:['Dựng chu trình wait-for từ log.','Sửa thứ tự khóa và xử lý transaction bị hủy thế nào?'],hints:['T1 giữ 101 chờ 102, T2 giữ 102 chờ 101.','PostgreSQL chọn victim; retry toàn transaction.'],answer:`**Tóm tắt:** T1 giữ khóa hàng 101 và chờ 102; T2 giữ 102 và chờ 101, tạo chu trình deadlock. PostgreSQL phát hiện sau deadlock_timeout và hủy một transaction (SQLSTATE 40P01). Sửa bằng khóa tài khoản theo thứ tự id cố định trong mọi luồng và retry toàn transaction.
+### Bằng chứng
+Log nêu pid 21014 chờ transaction 771001 của 21031, còn 21031 chờ 771002 của 21014; câu UPDATE cho thấy hai tài nguyên ngược chiều (101 và 102).
+### Khắc phục
+- Mọi luồng chuyển tiền khóa tài khoản theo thứ tự id tăng dần (SELECT ... FOR UPDATE ORDER BY id) trong một transaction.
+- Bắt lỗi deadlock (40P01) và retry toàn transaction giới hạn lần với backoff/jitter; không retry riêng câu lệnh sau khi transaction đã aborted.
+- Giữ transaction ngắn, index điều kiện UPDATE, theo dõi log_lock_waits và deadlock rate. Deadlock có thể xảy ra dù logic đúng; cần retry an toàn/idempotent.
+> Senior tip: Thứ tự khóa toàn hệ thống là hợp đồng; một code path đảo thứ tự đủ tạo deadlock hiếm khó tái hiện.`,rubric:['Dựng đúng chu trình 21014↔21031 theo transaction IDs','Nêu deadlock detector hủy transaction với 40P01','Đề xuất khóa theo thứ tự id cố định','Retry toàn transaction giới hạn và idempotent','Nêu monitoring và giảm transaction duration'],tags:['postgresql','deadlock','locking','transaction']},
+
 );
 
