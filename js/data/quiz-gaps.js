@@ -5484,5 +5484,632 @@ Bus factor = 1 là rủi ro lớn. Chia sẻ kiến thức hiệu quả cần **
 - **Yêu cầu đọc toàn bộ code 1 tuần**: code review không có context = mất thời gian, dễ hiểu sai, và nản chí.
  
 > Senior tip: mục tiêu bus factor ≥ 3. Đánh giá: "nếu tôi nghỉ hôm nay, ai có thể on-call module này trong 1 giờ?". Nếu không ai -> ưu tiên knowledge sharing ngay.`
+},
+{
+  id: 'qz-frontend-093',
+  topic: 'frontend',
+
+  q: `Một thành viên tách state vào file JS riêng để nhiều component dùng lại:
+~~~js
+// useCounter.js
+export const count = ref(0)
+export function increment() { count.value++ }
+~~~
+Component A và Component B đều import {{count}} và {{increment}}. Người dùng bấm tăng ở Component A, điều gì xảy ra ở Component B?`,
+  options: [
+    'Component B không ảnh hưởng: mỗi component import một bản ref riêng biệt',
+    'Component B cũng tăng theo và template re-render: cả hai import cùng một ref object từ module',
+    'Lỗi biên dịch: ref không được phép export ra khỏi component',
+    'Chỉ Component A tăng; Component B cập nhật khi người dùng reload trang'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Cả hai component chia sẻ cùng một ref, thao tác ở A làm B re-render theo.**
+
+### Vì sao đúng
+{{ref()}} tạo một object reactive chứa giá trị. File JavaScript khi được import chỉ được **chạy một lần** (ES module được cache), nên {{export const count = ref(0)}} tạo ra **một ref object duy nhất**. Component A và Component B import vào chính object đó. Gán {{count.value++}} ở Component A thay đổi object chung → trình theo dõi dependency của Vue báo cho mọi component đang đọc {{count.value}}, kể cả Component B → template B vẽ lại ngay. Kết quả thực tế: hai người dùng mở trang ở hai tab, thao tác của người này hiện ra ở màn hình người kia — lỗi "state trộn lẫn giữa các instances".
+
+### Cách sửa
+Không để reactive state ở cấp file/module. Tạo ref **bên trong hàm composable** (mỗi component gọi hàm thì tạo ref riêng):
+~~~js
+export function useCounter() {
+  const count = ref(0)   // mỗi lần gọi → một ref riêng cho component đó
+  function increment() { count.value++ }
+  return { count, increment }
+}
+~~~
+Chỉ dùng state cấp module khi thực sự muốn singleton (ví dụ cấu hình ứng dụng), và phải ghi rõ tài liệu.
+
+### Vì sao các phương án khác sai
+- **Mỗi component import ref riêng**: sai, ES module instantiate một lần, import ở nhiều nơi vẫn trỏ cùng object.
+- **Lỗi biên dịch**: {{ref}} là hàm thuần của Vue, hoàn toàn được export/import như code JavaScript bình thường.
+- **B cập nhật khi reload**: B cập nhật ngay khi A thay đổi, không cần reload.
+
+> Senior tip: composable chuẩn tạo state bên trong hàm, không ở cấp file. Nếu thấy nhiều component cần cùng state, hãy dùng Pinia store thay vì ref cấp module.`
+},
+{
+  id: 'qz-frontend-094',
+  topic: 'frontend',
+
+  q: 'Component có hai ref {{keyword}} (từ khóa tìm) và {{pageSize}} (số mục mỗi trang). Dev muốn gọi lại API tìm kiếm khi **bất kỳ cái nào** thay đổi, và callback cần biết cả giá trị cũ lẫn mới của từng cái. Viết cách đúng là gì?',
+  options: [
+    'watch(keyword, pageSize, (moi, cu) => { goiApi() })',
+    'watch([keyword, pageSize], (moi, cu) => { goiApi(moi, cu) })',
+    'computed(() => keyword.value + pageSize.value)',
+    'watchEffect(() => { goiApi(keyword.value, pageSize.value) })'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: watch với mảng các nguồn [keyword, pageSize].**
+
+### Vì sao đúng
+{{watch(source, callback)}} nhận source là một ref, reactive object, getter, **hoặc mảng các nguồn**. Khi truyền mảng {{[keyword, pageSize]}}, Vue theo dõi cả hai; callback chạy khi **bất kỳ cái nào** đổi. Tham số callback nhận hai mảng: {{moi}} = [keywordMoi, pageSizeMoi], {{cu}} = [keywordCu, pageSizeCu]. Ví dụ:
+~~~js
+watch([keyword, pageSize], (moi, cu) => {
+  console.log('keyword:', moi[0], '->', cu[0])
+  console.log('pageSize:', moi[1], '->', cu[1])
+  goiApi(keyword.value, pageSize.value)
+})
+~~~
+Là cách chuẩn khi tác vụ phụ phụ thuộc vào nhiều nguồn và cần so sánh trước/sau.
+
+### Vì sao các phương án khác sai
+- **watch(keyword, pageSize, callback)**: signature của watch chỉ nhận **một** source làm tham số thứ nhất; tham số thứ hai phải là callback. Truyền hai ref trực tiếp nên chỉ ref đầu tiên được theo dõi.
+- **computed**: dùng để tính **giá trị dẫn xuất** hiển thị trên giao diện, được cache, không nên gọi API (side effect) bên trong.
+- **watchEffect**: tự theo dõi cả hai ref và chạy side effect, nhưng callback **không nhận tham số giá trị cũ/mới** (không có oldVal), không đáp ứng yêu cầu "biết cả cũ lẫn mới".
+
+> Senior tip: cần nhiều nguồn nhưng không quan tâm giá trị cũ → dùng watch mảng. Chỉ cần phản ứng đơn giản khi nhiều state đổi → watchEffect. Gọi API thì luôn xem xét abort request cũ khi người dùng thay đổi nhanh (xem câu về lifecycle/race condition).`
+},
+{
+  id: 'qz-frontend-095',
+  topic: 'frontend',
+
+  q: 'Trang chi tiết khách hàng: URL {{/customers/1}} và {{/customers/2}} render **cùng một** component {{CustomerForm}} (component đọc {{route.params.id}} để fetch dữ liệu). Dev đặt {{:key="customer.id"}} trên component form. Khi người dùng chuyển từ khách hàng 1 sang khách hàng 2, điều gì xảy ra?',
+  options: [
+    'Vue chỉ cập nhật props, component cũ giữ nguyên state form (nội dung input, lỗi validation cũ còn hiện)',
+    'Component cũ bị unmount (gỡ bỏ) hoàn toàn và component mới mount từ đầu: state form (input, focus, validation) bị reset sạch',
+    'Vue cảnh báo trùng key và không render khách hàng 2',
+    'key chỉ dùng cho danh sách v-for, không dùng được trên component đơn lẻ'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Thay đổi key khiến Vue coi là component khác: unmount cũ, mount mới, state form reset sạch.**
+
+### Vì sao đúng
+{{key}} là định danh giúp Vue quyết định có **tái sử dụng** hay **làm lại** component. Hai component cùng loại nhưng key khác → Vue unmount component cũ (chạy {{onUnmounted}}, hủy listener/timer), rồi mount component mới (chạy {{onMounted}}, fetch lại theo id mới). Tất cả state nội bộ của component cũ (giá trị input, con trỏ focus, lỗi validation) bị đánh bỏ. Đây là kỹ thuật hữu ích để "reset form" khi chuyển bản ghi, không phải viết code xóa form thủ công.
+
+### Ví dụ thực tế
+Người dùng xem form khách hàng A (điền nửa form), chuyển sang khách hàng B. Nếu không có key, Vue reuse cùng instance → chỉ đổi props.id, dữ liệu form cũ của A còn lại, gây nhập nhầm. Có key {{:key="customer.id"}} thì form B bắt đầu trống.
+
+### Vì sao các phương án khác sai
+- **Chỉ cập nhật props**: đúng khi key **không đổi**; đây chính là tình huống state bị "dính" giữa các bản ghi.
+- **Cảnh báo trùng key**: key khác nhau (1 và 2) không trùng.
+- **Chỉ dùng cho v-for**: key dùng được trên mọi component/element, kể cả component đơn lẻ.
+
+> Senior tip: đặt key theo id bản ghi trên form chi tiết là kỹ thuật reset form đơn giản, hiệu quả; chỉ áp dụng khi thực sự muốn state bị mất khi đổi bản ghi.`
+},
+{
+  id: 'qz-frontend-096',
+  topic: 'frontend',
+
+  q: 'Trang danh sách người dùng, người dùng nhấn nhanh vào khách hàng A sau đó ngay sang khách hàng B. {{onMounted}} của mỗi trang gọi fetch hồ sơ. Request A chậm (2 giây), request B nhanh (0,5 giây). Kết quả B về trước, sau đó A về chậm và ghi đè trạng thái. Người dùng thấy gì?',
+  options: [
+    'Hiển thị đúng hồ sơ B mãi mãi',
+    'Hồ sơ bị lật ngược: trang khách hàng B hiển thị dữ liệu của khách hàng A (lỗi stale data / race condition)',
+    'Vue tự hủy request A khi người dùng rời khỏi trang',
+    'Server từ chối request A vì giới hạn 1 request mỗi client cùng lúc'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Trang hiển thị dữ liệu khách A trên URL khách hàng B (stale data race condition).**
+
+### Vì sao đúng
+Vue **không tự hủy** fetch/XMLHttpRequest khi component unmount (chỉ chạy cleanup do dev viết, ví dụ {{onUnmounted}}). Trình tự:
+1. Vào trang A → component A mount → onMounted bắt đầu fetch A (2 giây).
+2. Người dùng nhấn B ngay lập tức → component A unmount, component B mount → fetch B (0,5 giây).
+3. Fetch B về đầu tiên → hiển thị hồ sơ B (đúng).
+4. Fetch A về muộn → callback gán state hồ sơ A → **ghi đè** hồ sơ B. Người dùng đang xem URL /customers/B mà thấy dữ liệu khách A.
+
+### Cách sửa
+- Trước khi fetch, ghi lại id hiện tại; trong callback, nếu id đã khác (người dùng đã đi sang trang khác) thì bỏ qua kết quả.
+- Hoặc dùng {{AbortController}}:
+~~~js
+fetch('/api/ho-so', { signal: controller.signal })
+~~~
+và {{controller.abort()}} trong {{onUnmounted}} (xem câu về lifecycle/fetch pending).
+- Nếu dùng axios, dùng cancel token hoặc AbortController tương tự.
+
+### Vì sao các phương án khác sai
+- **Hiển thị đúng B mãi**: chỉ đúng nếu fetch A bị hủy/bỏ qua; mặc định không.
+- **Vue tự hủy fetch**: Vue không quản lý lifecycle của fetch axios.
+- **Giới hạn 1 request/client**: không có cơ chế này trong HTTP/server thông thường.
+
+> Senior tip: mọi async task bắt đầu trong {{onMounted}} phải có kế hoạch xử lý khi component unmount trước khi task xong (abort, hoặc bỏ qua kết quả cũ), đặc biệt là trang danh sách→chi tiết mà người dùng nhấn nhanh.`
+},
+{
+  id: 'qz-frontend-097',
+  topic: 'frontend',
+
+  q: 'Axios response interceptor bắt **mọi** 401, gọi refresh token, rồi **retry luôn yêu cầu gốc**. Ứng dụng có API {{POST /pay}} (chụp tiền) không idempotent (gọi lại tạo giao dịch mới). Khách hàng nhấn thanh toán, mạng gián đoạn, server trả 401 vì access token hết hạn. Interceptor refresh thành công và retry {{POST /pay}}. Rủi ro lớn nhất là gì?',
+  options: [
+    'Không có rủi ro: server nhận token mới, xử lý thanh toán đúng một lần',
+    'Tiền bị trừ **hai lần**: lần đầu đã trừ tiền nhưng phản hồi bị mất, retry tạo giao dịch mới vì {{POST}} không idempotent',
+    '{{POST /pay}} tự động trở nên idempotent nhờ axios',
+    'Interceptor refresh không áp dụng cho method POST'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Tiền bị trừ hai lần do retry yêu cầu không idempotent.**
+
+### Vì sao đúng
+Idempotent = gọi nhiều lần với cùng tham số cho kết quả giống gọi một lần (như {{GET}}). {{POST /pay}} **không** idempotent: mỗi lần gọi tạo một giao dịch thanh toán mới. Hình trình:
+1. Giao dịch 1: server đã trừ tiền thành công, nhưng phản hồi bị mất do mạng gián đoạn (hoặc axios chưa kịp nhận) → axios không biết thành công.
+2. Interceptor bắt 401 (token hết hạn đúng lúc) → refresh → retry {{POST /pay}} → giao dịch 2 được tạo → khách bị trừ tiền hai lần.
+
+### Cách sửa
+- Chỉ tự động retry các phương pháp an toàn (safe methods): {{GET}}, {{HEAD}}, {{OPTIONS}}.
+- Với {{POST/PUT/DELETE}}: hiển thị lỗi cho người dùng, hoặc yêu cầu xác nhận rõ ràng trước khi retry.
+- Nếu bắt buộc retry, phải dùng **idempotency key** (header {{Idempotency-Key}}) duy nhất cho mỗi yêu cầu nghiệp vụ, server dùng để nhận và bỏ qua yêu cầu trùng.
+
+### Vì sao các phương án khác sai
+- **Không có rủi ro**: sai, nơi có mạng có thể mất phản hồi.
+- **POST tự động idempotent**: axios không có magic này; idempotency là tính chất của API thiết kế, không phải thư viện HTTP.
+- **Không áp dụng POST**: interceptor áp dụng cho mọi response trừ khi dev loại trừ.
+
+> Senior tip: quy tắc an toàn khi thiết kế API REST: GET không thay đổi trạng thái (idempotent), POST tạo tài nguyên (không idempotent). Client retry theo đúng quy tắc này tránh sự cố chụp tiền/hạ đơn hàng trùng.`
+},
+{
+  id: 'qz-frontend-098',
+  topic: 'frontend',
+
+  q: `Frontend ({{https://app.example.com}}) gọi Spring Boot ({{https://api.example.com}}) với cookie (credentials). Server xoay access token mới và trả trong header phản hồi {{X-Access-Token}}. Axios đọc {{response.headers['x-access-token']}} nhưng nhận {{undefined}}. Nguyên nhân là gì?`,
+  options: [
+    'Trình duyệt chỉ exposes (hiển thị) các header phản hồi an toàn (safelisted) cross-origin; header {{X-Access-Token}} phải được khai báo trong {{Access-Control-Expose-Headers}} ở server mới đọc được',
+    'Axios không hỗ trợ đọc header phản hồi cho request cross-origin',
+    'Tên header phải viết hoa {{X-ACCESS-TOKEN}} mới đọc được',
+    'Spring Boot không gửi header phản hồi cho request có credential'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Header phản hồi custom cần {{Access-Control-Expose-Headers}} mới cho frontend đọc.**
+
+### Vì sao đúng
+Theo quy tắc CORS, trình duyệt chỉ cho JavaScript đọc **một tập nhỏ header an toàn** (safelisted response headers) trên response cross-origin, ví dụ {{Cache-Control}}, {{Content-Language}}, {{Content-Type}}, {{Expires}}, {{Last-Modified}}, {{Pragma}}. Các header khác (kể cả {{X-Access-Token}}) trình duyệt **giữ kín**, axios thấy {{undefined}}. Để đọc được, server phải trả thêm header:
+~~~http
+Access-Control-Expose-Headers: X-Access-Token
+~~~
+Kèm với {{Access-Control-Allow-Credentials: true}} và origin cụ thể (không dùng {{*}} khi có credentials).
+
+### Cách sửa Spring Boot
+~~~java
+config.setExposedHeaders(List.of("X-Access-Token"));
+config.setAllowCredentials(true);
+config.setAllowedOrigins(List.of("https://app.example.com"));
+~~~
+
+### Vì sao các phương án khác sai
+- **Axios không hỗ trợ**: axios đọc được mọi header mà trình duyệt cho phép; giới hạn nằm ở trình duyệt/CORS, không phải axios.
+- **Viết hoa header**: tên header không phân biệt hoa thường, nhưng vấn đề là trình duyệt không expose, không phải cách viết.
+- **Spring Boot không gửi**: Spring gửi header bình thường; trình duyệt mới che giấu ở phía client.
+
+> Senior tip: khi xoay token và trả token mới trong header phản hồi (thay vì body JSON), nhớ cấu hình {{Access-Control-Expose-Headers}}; ngược lại frontend không bao giờ đọc được token mới để lưu lại.`
+},
+{
+  id: 'qz-frontend-099',
+  topic: 'frontend',
+
+  q: 'SPA Vue (history mode) deploy cùng Spring Boot. File {{index.html}} có thẻ {{<img src="assets/logo.png">}}. Người dùng vào đường dẫn {{/users/42}} rồi nhấn refresh. Trình duyệt tải ảnh từ đường dẫn nào, kết quả thế nào?',
+  options: [
+    '/assets/logo.png, ảnh hiện đúng',
+    '/users/assets/logo.png → 404, ảnh bị hỏng',
+    '/users/42/assets/logo.png, Spring Boot redirect về index.html',
+    'Trình duyệt tự chuyển đường dẫn về tuyệt đối vì đây là SPA'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Trình duyệt lấy đường dẫn tương đối so với đoạn URL hiện tại, nên thử tải {{/users/assets/logo.png}} và nhận 404.**
+
+### Vì sao đúng
+Trong HTML, đường dẫn **không bắt đầu bằng slash** (assets/logo.png) được giải quyết so với "thư mục hiện tại" của URL trang, chứ không phải gốc domain. Khi ở {{/users/42}}, trình duyệt thêm thành {{/users/assets/logo.png}}. File đó không tồn tại → 404 → ảnh hỏng. Vấn đề này chỉ hiện sau khi refresh route sâu; ở trang chủ {{/}} thì đường dẫn {{assets/logo.png}} vẫn đúng (vì "thư mục hiện tại" là gốc), nên dev dễ bỏ qua khi test chỉ trang chủ.
+
+### Cách sửa
+- Dùng đường dẫn **bắt đầu bằng slash**: {{<img src="/assets/logo.png">}} (gốc domain).
+- Hoặc thiết lập {{publicPath}} / {{base}} của Vue và dùng thành phần {{<RouterLink>}} đúng cách; với hình ảnh thì ưu tiên đường dẫn gốc hoặc import từ {{@/assets}} (build tool sẽ xử lý hash).
+
+### Vì sao các phương án khác sai
+- **/assets/logo.png đúng**: đúng mới là cách sửa, chứ không phải hành vi hiện tại.
+- **/users/42/assets/logo.png**: sai cách giải quyết đường dẫn tương đối của trình duyệt (nó dừng một cấp, không gộp toàn bộ pathname).
+- **Tự chuyển tuyệt đối**: trình duyệt không tự làm điều này.
+
+> Senior tip: refresh route sâu là bài kiểm tra nhanh cho SPA fallback + đường dẫn asset. Luật chính: mọi asset (hình ảnh, CSS, JS) trong index.html nên dùng đường dẫn gốc (/assets/...) hoặc được build tool xử lý, tránh đường dẫn tương đối.`
+},
+{
+  id: 'qz-frontend-100',
+  topic: 'frontend',
+
+  multi: true,
+  q: 'Component {{CustomerForm}} được bọc trong {{<KeepAlive>}} và dùng cùng Vue Router. Khi người dùng chuyển trang đi rồi quay lại, hai phát biểu nào **đúng** về lifecycle? (Chọn 2)',
+  options: [
+    '{{onMounted}} chỉ chạy **lần đầu tiên** component được tạo; chuyển trang đi lại không chạy lại {{onMounted}}',
+    'Rời trang: component chạy {{onDeactivated}} (không phải {{onUnmounted}}); quay lại: chạy {{onActivated}}',
+    'Rời trang: chạy {{onBeforeUnmount}} rồi {{onUnmounted}} như component bình thường',
+    '{{onActivated}} chạy trước {{onMounted}} khi component lần đầu tạo ra',
+    'Phải viết cleanup timer trong {{onUnmounted}} vì {{onDeactivated}} không bao giờ chạy'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: onMounted chỉ chạy lần đầu; KeepAlive dùng onDeactivated/onActivated thay vì unmount/mount.**
+
+### Vì sao đúng
+{{<KeepAlive>}} giữ component trong bộ nhớ thay vì phá hủy khi rời khỏi route:
+- Lần đầu tạo: component chạy bình thường {{onBeforeMount}} → {{onMounted}}.
+- Rời trang (chuyển sang route khác): component được **deactivate** → chạy {{onDeactivated}}, component vẫn còn trong bộ nhớ, DOM bị gỡ ra.
+- Quay lại: chạy {{onActivated}}, component gắn lại DOM.
+Vì vậy {{onMounted}} chỉ chạy một lần (khi tạo đầu tiên); các lần sau chỉ {{onActivated}}. Nếu component có timer/interval, hãy dừng trong {{onDeactivated}} và bắt đầu lại trong {{onActivated}}, thay vì đặt vào {{onUnmounted}} (lifecycle hook đi cùng KeepAlive là activated/deactivated).
+
+### Vì sao các phương án khác sai
+- **Chạy onBeforeUnmount/onUnmounted**: đúng với component không dùng KeepAlive; dùng KeepAlive thì chạy onDeactivated.
+- **onActivated chạy trước onMounted lần đầu**: sai, lần đầu vẫn onMounted trước.
+- **onUnmounted bắt buộc**: không bao giờ gọi được nếu component sống trong KeepAlive.
+
+> Senior tip: KeepAlive phù hợp cho form/trang cần giữ cuộn trang và state tạm (ví dụ danh sách đã lọc) khi người dùng vào chi tiết rồi quay lại. Không KeepAlive trang chứa dữ liệu nhạy cảm cần xóa ngay khi rời trang.`
+},
+{
+  id: 'qz-frontend-101',
+  topic: 'frontend',
+
+  multi: true,
+  q: 'Hai tab trình duyệt mở cùng ứng dụng Vue. Access token hết hạn gần đúng lúc ở cả hai tab. Mỗi tab chạy axios interceptor riêng và đều cố gắng gọi refresh token khi gặp 401. Điều gì xảy ra và cách khắc phục tốt nhất? (Chọn 2)',
+  options: [
+    'Hai tab đồng thời gọi refresh; tab sau dùng refresh token cũ (đã bị invalidate sau khi token thay đổi/rotation) → nhận 401, người dùng bị đăng xuất bất ngờ',
+    'Dùng {{BroadcastChannel}} (hoặc sự kiện storage) để tab đang refresh broadcast token mới; tab còn lại nhận và retry, chỉ một tab gọi refresh',
+    'Trình duyệt tự chia sẻ access token giữa các tab nên chỉ cần refresh một tab',
+    'Chỉ tab mà người dùng đang thao tác cần refresh, tab ngầm không bị ảnh hưởng',
+    'Gọi refresh vô hạn cho đến khi thành công'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: Hai tab race condition trên refresh token; dùng BroadcastChannel để đồng bộ chỉ một tab refresh.**
+
+### Vì sao đúng
+Mỗi tab là một **bộ nhớ riêng** (JavaScript không chia sẻ biến giữa tab). Access token hết hạn ở cả hai:
+1. Tab A gặp 401 → gọi refresh, nhận access token mới + refresh token mới (rotation → refresh token cũ bị hủy).
+2. Tab B cũng gặp 401 (trước khi biết token mới) → gọi refresh với **refresh token cũ** → server từ chối (token cũ đã invalidate) → tab B bị logout bất ngờ.
+
+Cách sửa: tab đang refresh phát tin qua {{BroadcastChannel}} (hoặc sự kiện {{storage}} trên {{localStorage}}) kèm token mới; tab khác nhận được, cập nhật token và retry request của mình. Chỉ một tab gọi refresh, tránh invalidate token cho nhau. Khi refresh thất bại (401), cũng broadcast để mọi tab xoá token và chuyển trang login.
+
+### Vì sao các phương án khác sai
+- **Trình duyệt tự chia sẻ token**: sai, mỗi tab có bộ nhớ JS riêng; cookie được chia sẻ nhưng access token trong bộ nhớ JS thì không.
+- **Chỉ tab đang thao tác cần refresh**: sai, request của tab ngầm cũng nhận 401 và cần token mới.
+- **Refresh vô hạn**: gây vòng lặp spam server; cần cờ {{_retry}} và xử lý thất bại (xem câu về interceptor 401).
+
+> Senior tip: refresh token nên lưu trong cookie HttpOnly Secure (giải quyết phần chia sẻ giữa tab), còn access token giữ trong bộ nhớ JS thì cần BroadcastChannel khi muốn tránh refresh storm ở nhiều tab.`
+},
+{
+  id: 'qz-frontend-102',
+  topic: 'frontend',
+
+  q: 'Component watch một object cấu hình lớn (nhiều thuộc tính lồng nhau) với tùy chọn {{deep: true}} để gọi API lưu cấu hình. Người dùng sửa liên tiếp 5 ô trong form trong vòng 1 giây. Điều gì xảy ra?',
+  options: [
+    'Callback watch chạy 5 lần (mỗi lần gán một thuộc tính) → gọi API lưu 5 lần',
+    'Vue gộp các thay đổi cùng lúc thành **một** callback (vào lượt kế tiếp), nhưng deep duyệt toàn bộ object để thu thập dependency → object lớn thì tốn CPU/memory',
+    'Deep watch chỉ coi đổi khi toàn bộ object thay thành giá trị hoàn toàn khác',
+    'Phải dùng {{shallow: true}} mới theo dõi được thuộc tính lồng nhau'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Callback chạy một lần, nhưng deep watch object lớn tốn hiệu năng khi thu thập dependency.**
+
+### Vì sao đúng
+Vue **batch (gộp)** các thay đổi đồng bộ thành một lượt xử lý vào lượt kế tiếp (next tick). Sửa 5 ô liên tục trong 1 giây → callback watch chạy **một lần** với trạng thái cuối cùng, không phải 5 lần. Đây là điểm tương đồng giữa watch và computed về việc tránh xử lý thừa.
+
+Tuy nhiên, {{deep: true}} làm Vue **duyệt qua từng thuộc tính lồng nhau** của object khi thu thập dependency (đăng ký theo dõi). Object cấu hình lớn (nhiều cấp, nhiều key) → mỗi lần đánh giá lại Vue duyệt cả cây thuộc tính để biết có thay đổi ở đâu → tốn CPU và bộ nhớ, dễ làm giật giao diện trên thiết bị yếu.
+
+### Vì sao các phương án khác sai
+- **Chạy 5 lần → lưu 5 lần**: Vue gộp flush (batch) vào lượt kế tiếp, callback một lần.
+- **Chỉ coi đổi khi toàn bộ object khác**: deep nghĩa là theo dõi từng thuộc tính nhỏ, bất kỳ thay đổi bên trong cũng kích hoạt.
+- **shallow: true**: shallow watch chỉ theo dõi thuộc tính trên cùng, **không** thấy thay đổi lồng — ngược lại yêu cầu.
+
+> Senior tip: deep watch object lớn là code smell. Nên tách thành nhiều watch nhỏ trên từng field quan trọng, hoặc dùng shallow ref + lưu khi người dùng nhấn nút "Lưu" thay vì lưu mỗi lần nhập một ô.`
+},
+{
+  id: 'qz-frontend-103',
+  topic: 'frontend',
+
+  q: `Một component con khai báo prop {{count}} kiểu Number và dùng {{v-model}} trên chính prop đó (cố sửa trực tiếp):
+~~~vue
+<Child v-model:count="total" />
+~~~`,
+  options: [
+    'Vue cho sửa prop trực tiếp, component cha tự cập nhật theo',
+    'Vue in cảnh báo "Set operation on key ... failed: target is readonly" (đối tượng props bị đóng băng ở chế độ development), giá trị không đổi; phải phát {{emit("update:count", giá trị mới)}} để cha đổi',
+    'Ném TypeError ngay khi mount vì prop không được dùng với v-model',
+    'v-model trên prop tự động tạo một ref cục bộ tách khỏi prop'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: props là readonly, gán trực tiếp bị chặn; phải emit update:count.**
+
+### Vì sao đúng
+Dữ liệu trong Vue chảy một chiều (one-way data flow): cha truyền props xuống con, con **không được tự sửa** props. Ở chế độ development, đối tượng props bị "đóng băng" (readonly), nên mọi phép gán trực tiếp ({{props.count = x}}) bị Vue chặn và in cảnh báo kiểu "Set operation on key \\"count\\" failed: target is readonly"; ở production thì im lặng nhưng giá trị vẫn không lan ngược lên cha.
+
+{{v-model:count}} thực chất là cú pháp đường tắt cho {{:count}} + {{@update:count}}. Muốn đổi giá trị, component con phải phát sự kiện:
+~~~vue
+<Child :count="total" @update:count="total = $event" />
+~~~
+
+### Vì sao các phương án khác sai
+- **Cho sửa trực tiếp**: phá vỡ luồng dữ liệu một chiều, khiến không truy được nguồn gốc thay đổi.
+- **Ném TypeError khi mount**: chỉ mount và đọc prop thì hoàn toàn hợp lệ; lỗi (cảnh báo) chỉ xảy ra lúc **gán**.
+- **Tự tạo ref cục bộ**: v-model không tạo ref; muốn có bản sao cục bộ phải tự viết {{const local = ref(props.count)}} và đồng bộ bằng watch.
+
+### Lỗi hay gặp
+Dev hay "cho nhanh" bằng cách gán thẳng {{props.x = ...}}; nó chạy được ở bản Vue cũ nhưng nay bị chặn. Cách đúng luôn là emit, hoặc dùng writable computed làm cầu nối (xem câu về computed có setter).
+
+> Senior tip: quy tắc bất biến: "props xuống, event lên". Khi thấy cần sửa prop, đó là dấu hiệu cần emit hoặc tách state riêng.`
+},
+{
+  id: 'qz-frontend-104',
+  topic: 'frontend',
+  multi: true,
+
+  q: `Trong Vue 3, bạn cần một giá trị dẫn xuất {{fullName}} từ {{firstName}} và {{lastName}}, và chỉ hiển thị (không cho sửa). Hai phát biểu nào **đúng** về {{computed}}? (Chọn 2)`,
+  options: [
+    'computed được cache theo dependency: chỉ tính lại khi firstName hoặc lastName đổi, các lần đọc sau trả giá trị đã lưu',
+    'computed nên chứa side effect như gọi API hay ghi localStorage vì nó chạy lại mỗi khi dependency đổi',
+    'watch thì chạy callback ngay cả khi giá trị dẫn xuất không đổi, còn computed chỉ đổi khi kết quả thật sự khác',
+    'computed luôn tính lại mỗi lần template render, kể cả khi dependency không đổi'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: computed có cache theo dependency; computed chỉ đổi khi kết quả khác, còn watch chạy theo nguồn.**
+
+### Vì sao đúng
+- **Cache**: {{computed}} là getter có nhớ (memoized). Lần đầu đọc, nó chạy hàm tính và **lưu kết quả cùng danh sách dependency** ({{firstName}}, {{lastName}}). Các lần đọc sau, nếu dependency không đổi, Vue trả luôn giá trị đã lưu, không chạy lại. Khi {{firstName}} đổi, cache bị đánh dấu bẩn và lần đọc kế tiếp mới tính lại. Nhờ vậy {{fullName}} dùng ở nhiều chỗ trong template vẫn chỉ tính một lần mỗi lượt.
+- **computed vs watch về giá trị đầu ra**: {{computed}} so sánh kết quả mới với cũ ({{Object.is}}) và chỉ báo "đổi" khi khác; {{watch}} thì chạy callback mỗi khi **nguồn** đổi, kể cả khi giá trị dẫn xuất sau tính toán giống hệt trước.
+
+### Vì sao các phương án khác sai
+- **computed chứa side effect**: getters phải thuần (pure), chỉ đọc và tính. Gọi API/ghi storage trong computed gây gọi lặp khó kiểm soát và phá cache; việc đó thuộc về {{watch}}/{{watchEffect}}.
+- **computed tính lại mỗi lần render**: ngược lại, chính nhờ cache mà nó không tính lại vô ích.
+
+### Liên hệ
+Nếu cần giá trị dẫn xuất **ghi được** (ví dụ v-model), dùng computed có get/set (xem câu về writable computed). Nếu cần chạy tác vụ phụ (fetch, log) khi nguồn đổi, dùng watch.
+
+> Senior tip: mặc định dùng computed cho mọi giá trị hiển thị dẫn xuất; chỉ xuống watch khi cần side effect. Lạm dụng watch cho việc "tính toán" là nguyên nhân phổ biến gây render thừa.`
+},
+{
+  id: 'qz-frontend-105',
+  topic: 'frontend',
+
+  q: `Bạn cần truyền một thuộc tính {{id}} của một reactive object {{user}} vào một composable {{useUser(user.id)}}. Viết sai khiến composable giữ giá trị {{id}} tại thời điểm gọi và không cập nhật khi {{user.id}} đổi. Cách nào **đúng** để giữ liên kết reactive?`,
+  options: [
+    'Truyền thẳng {{user.id}} (giá trị nguyên thuỷ) là đủ, composable tự theo dõi',
+    'Dùng {{toRef(user, "id")}} (hoặc {{() => user.id}}) để truyền một ref vẫn trỏ tới thuộc tính gốc, thay đổi user.id sẽ phản ánh vào ref',
+    'Bọc {{ref(user.id)}} rồi truyền vào, ref sẽ tự đồng bộ với user',
+    'Dùng {{reactive(user.id)}} để tạo liên kết hai chiều'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: dùng toRef (hoặc getter) để giữ liên kết reactive với thuộc tính gốc.**
+
+### Vì sao đúng
+Khi bạn viết {{useUser(user.id)}}, JavaScript **đọc giá trị hiện tại** của {{user.id}} và truyền một số/chuỗi **thường**. Giá trị đó là bản chụp, không có liên kết gì tới {{user}} nữa; {{user.id}} đổi sau đó thì tham số trong composable vẫn là số cũ.
+
+{{toRef(user, "id")}} tạo một ref đặc biệt mà {{.value}} đọc/ghi thẳng vào {{user.id}}. Truyền ref này vào composable, mọi truy cập {{id.value}} luôn lấy giá trị mới nhất và vẫn reactive. Tương đương, có thể truyền một getter {{() => user.id}} rồi dùng {{toValue}}/đọc trực tiếp trong computed/watch.
+
+~~~js
+const id = toRef(user, 'id')   // id.value === user.id, luôn đồng bộ
+useUser(id)
+~~~
+
+### Vì sao các phương án khác sai
+- **Truyền thẳng user.id**: là bản chụp nguyên thuỷ, mất reactive — chính lỗi cần tránh.
+- **ref(user.id)**: tạo một ref **độc lập**, không liên kết với user; đổi user.id không làm ref đổi.
+- **reactive(user.id)**: {{reactive}} nhận object, không phải số; và không tạo liên kết ngược.
+
+### Khi nào dùng
+Mẫu này rất hợp khi tách logic ra composable mà vẫn muốn tham số "sống". Nếu cần cả object con, dùng {{toRef(user, 'profile')}}; nếu cần nhiều field, {{toRefs(user)}}.
+
+> Senior tip: nguyên tắc "truyền ref, đừng truyền giá trị" khi muốn composable phản ứng theo thay đổi. Truyền thẳng giá trị chỉ đúng khi bạn cố ý chụp một mốc cố định.`
+},
+{
+  id: 'qz-frontend-106',
+  topic: 'frontend',
+
+  q: `SPA Vue (history mode) deploy cùng Spring Boot. Bạn thêm một controller fallback với @GetMapping nhận mọi path **không chứa dấu chấm** (pattern kiểu path: một đoạn không có dấu chấm) và trả về "forward:/index.html" để fix lỗi 404 khi refresh route sâu. Sau khi thêm, mọi request tới {{/api/orders}} không tồn tại cũng bị trả về index.html (HTML, 200) thay vì JSON 404. Vì sao và sửa thế nào?`,
+  options: [
+    'Pattern {{[^\\\\.]*}} loại trừ mọi path có dấu chấm nên {{/api/orders}} (không dấu chấm) khớp fallback; cần giới hạn fallback cho path không phải /api/**, hoặc dùng PathResourceResolver chỉ trả index.html khi request là navigation (Accept: text/html)',
+    '{{forward}} không hoạt động với @GetMapping, phải dùng redirect',
+    'Spring Boot không cho forward tới static resource, phải trả chuỗi HTML trực tiếp',
+    'Cần thêm {{.html}} vào pattern để loại trừ /api'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: pattern không có dấu chấm vẫn khớp /api/orders; phải loại trừ /api/** hoặc chỉ fallback cho navigation.**
+
+### Vì sao đúng
+Pattern "một đoạn path **không chứa dấu chấm**" nghĩa là chỉ những path không có dấu chấm mới khớp. {{/api/orders}} không có dấu chấm nên **khớp** fallback, bị forward về index.html. Đây là bẫy kinh điển: pattern loại trừ asset ({{app.js}} có dấu chấm) nhưng **không** loại trừ endpoint API.
+
+Cách sửa:
+- Dùng resource handler riêng cho SPA với {{PathResourceResolver}} chỉ trả index.html khi request là navigation (header {{Accept: text/html}}), còn {{/api/**}} để controller @RestController xử lý và trả 404 JSON.
+- Hoặc đặt fallback ở mức filter/forward có kiểm tra tiền tố {{/api/}}, {{/actuator/}} thì bỏ qua.
+
+### Vì sao các phương án khác sai
+- **forward không hoạt động**: {{forward:/index.html}} là cách chuẩn của Spring MVC để hiển thị view tĩnh.
+- **phải trả HTML trực tiếp**: không cần; forward giữ được status và reuse static handling.
+- **thêm .html vào pattern**: {{[^\\\\.]*}} đã loại path có dấu chấm; thêm .html không giải quyết /api.
+
+### Liên hệ
+Đây chính là lý do câu "vì sao phải exclude /api/** khỏi fallback" quan trọng: nếu không, lỗi backend (404/500 JSON) bị "ngụy trang" thành HTML 200, frontend parse ra lỗi khó hiểu.
+
+> Senior tip: cấu hình chuẩn production: static + SPA fallback chỉ cho navigation, còn /api/** và /actuator/** luôn trả đúng status/JSON. Kiểm tra bằng curl -H "Accept: application/json" tới một endpoint không tồn tại.`
+},
+{
+  id: 'qz-frontend-107',
+  topic: 'frontend',
+  multi: true,
+
+  q: `Một trang SPA gọi nhiều API độc lập khi mount: {{/api/user}}, {{/api/orders}}, {{/api/config}}. Bạn muốn song song hoá và chỉ xử lý khi **tất cả** thành công. Hai phát biểu nào **đúng**? (Chọn 2)`,
+  options: [
+    'Dùng {{Promise.all([p1, p2, p3])}}: chạy song song, resolve khi tất cả xong; nếu một cái reject thì cả cụm reject ngay',
+    'Dùng {{Promise.allSettled}}: luôn chờ tất cả kết thúc rồi trả mảng {status, value/reason}, kể cả khi có cái lỗi',
+    'Dùng {{await}} tuần tự từng request trong vòng for để đảm bảo thứ tự',
+    'Promise.all chạy tuần tự từng request rồi mới sang cái kế tiếp'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: Promise.all (song song, fail-fast) và Promise.allSettled (chờ tất cả, biết từng kết quả).**
+
+### Vì sao đúng
+- **Promise.all**: nhận mảng promise, khởi tạo tất cả **cùng lúc** (chạy song song). Khi mọi promise resolve, nó resolve với mảng kết quả theo đúng thứ tự đầu vào. Chỉ cần **một** promise reject, cả {{Promise.all}} reject ngay với lý do đó (fail-fast) — các request khác vẫn chạy nhưng kết quả bị bỏ.
+- **Promise.allSettled**: cũng chạy song song nhưng **không** fail-fast; nó chờ **mọi** promise kết thúc rồi trả mảng kết quả, mỗi phần tử có {{status}} là fulfilled hoặc rejected kèm {{value}} hoặc {{reason}}. Dùng khi muốn biết từng cái thành/bại (ví dụ hiển thị từng phần, cái nào lỗi thì báo riêng).
+
+### Vì sao các phương án khác sai
+- **await tuần tự trong for**: chạy **nối tiếp**, tổng thời gian bằng tổng các request — chậm hơn nhiều so với song song.
+- **Promise.all tuần tự**: sai bản chất; Promise.all khởi tạo song song.
+
+### Ví dụ
+~~~js
+const [user, orders, config] = await Promise.all([
+  api.getUser(), api.getOrders(), api.getConfig()
+]) // ~max(thời gian từng cái), không phải tổng
+~~~
+
+### Lưu ý
+Dù song song, mỗi request vẫn nên có timeout riêng; nếu không, một request treo làm cả cụm treo. Với axios có thể dùng {{AbortController}} để huỷ cả cụm khi component unmount.
+
+> Senior tip: mặc định gọi các API độc lập bằng Promise.all để giảm thời gian chờ; chỉ dùng allSettled khi nghiệp vụ yêu cầu xử lý từng kết quả độc lập.`
+},
+{
+  id: 'qz-frontend-108',
+  topic: 'frontend',
+
+  q: `Một component Vue 3 dùng {{v-for}} render danh sách, mỗi item có một component con giữ state nội bộ (ví dụ ô input đang gõ dở). Bạn đổi {{:key}} từ {{item.id}} sang {{index}} (vị trí). Khi người dùng xoá một item ở giữa danh sách, điều gì dễ xảy ra?`,
+  options: [
+    'Không khác gì: key nào cũng cho kết quả giống nhau',
+    'Vue tái sử dụng component con theo vị trí nên state (nội dung input, focus) của item bị "lệch" sang item khác; dùng id ổn định để Vue di chuyển đúng component',
+    'Vue ném lỗi duplicate key ngay khi xoá',
+    'Đổi sang index làm danh sách render nhanh hơn mà không mất state'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: key theo index khiến state bị lệch; nên dùng id ổn định.**
+
+### Vì sao đúng
+{{key}} là "danh tính" để Vue quyết định tái sử dụng (reuse) hay tạo mới phần tử khi danh sách đổi. Khi key là {{index}}, phần tử ở vị trí 0 luôn có key 0, vị trí 1 luôn key 1... Xoá item ở giữa làm mọi item phía sau **dịch lên một vị trí**, nhưng key theo index không đổi theo item — Vue tưởng đó là cùng phần tử cũ và **giữ lại state cũ** (input đang gõ, focus, component con). Kết quả: nội dung input "nhảy" sang item khác.
+
+Khi key là {{item.id}} (ổn định theo bản ghi), Vue thấy đúng item nào bị xoá và di chuyển/loại bỏ đúng component, state đi theo đúng item.
+
+### Vì sao các phương án khác sai
+- **key nào cũng như nhau**: chỉ đúng khi danh sách không đổi thứ tự và không có state nội bộ; có state thì khác hẳn.
+- **duplicate key**: index luôn khác nhau nên không trùng; id mới có thể trùng nếu dữ liệu hỏng.
+- **index nhanh hơn**: không có cải thiện tốc độ; còn gây bug state.
+
+### Khi nào index chấp nhận được
+Danh sách **tĩnh**, không thêm/xoá/sắp xếp, item không có state nội bộ. Ngoài ra thì luôn ưu tiên id.
+
+> Senior tip: đây là cùng một nguyên nhân với bug "input nhảy state" khi dùng index — luôn hỏi "danh sách này có đổi thứ tự không?" trước khi chọn key.`
+},
+{
+  id: 'qz-frontend-109',
+  topic: 'frontend',
+
+  q: `Frontend ({{https://app.example.com}}) gọi Spring Boot ({{https://api.example.com}}). CORS đã cấu hình đúng {{allowedOrigins}}, {{allowCredentials(true)}}, nhưng khi gửi request có cookie, trình duyệt vẫn chặn với lỗi "credentials mode is 'include' ... Access-Control-Allow-Origin header has a value 'https://app.example.com' ... but the request's redirect mode ...". Đâu là nguyên nhân khả dĩ nhất?`,
+  options: [
+    'Thiếu {{Access-Control-Allow-Credentials: true}} ở response, hoặc server trả về một origin khác (ví dụ qua reverse proxy) khiến header không khớp chính xác origin của request',
+    'Cookie quá lớn nên trình duyệt chặn',
+    'Thiếu {{Content-Type: application/json}} ở request',
+    'Spring Security không hỗ trợ cookie cross-origin'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: thiếu Allow-Credentials, hoặc Allow-Origin không khớp chính xác origin (thường do reverse proxy).**
+
+### Vì sao đúng
+Khi request có credentials (cookie), trình duyệt yêu cầu **đồng thời**:
+- {{Access-Control-Allow-Origin}} đúng **chính xác** origin của trang (không phải {{*}}),
+- {{Access-Control-Allow-Credentials: true}}.
+
+Nếu thiếu header thứ hai, trình duyệt chặn. Một nguyên nhân rất hay gặp: sau reverse proxy (nginx) hoặc gateway, origin mà backend "thấy" khác với origin trình duyệt gửi, nên header {{Allow-Origin}} trả về không khớp (ví dụ thêm port, đổi http/https). Khi đó phải cấu hình proxy chuyển tiếp đúng header {{Origin}}/{{Host}} hoặc để Spring echo đúng origin ({{allowedOriginPatterns}}).
+
+### Vì sao các phương án khác sai
+- **Cookie quá lớn**: kích thước cookie không liên quan lỗi CORS; cookie lớn gây request header vượt giới hạn (431), không phải lỗi này.
+- **Thiếu Content-Type**: không ảnh hưởng cơ chế credentials/CORS.
+- **Spring Security không hỗ trợ cookie cross-origin**: hỗ trợ; vấn đề là cấu hình expose origin/credentials.
+
+### Cách kiểm tra
+Dùng tab Network xem OPTIONS và request thật: kiểm tra {{Access-Control-Allow-Origin}} có đúng bằng {{https://app.example.com}} không và có {{Access-Control-Allow-Credentials: true}} không.
+
+> Senior tip: khi có reverse proxy, luôn đảm bảo backend nhận đúng {{Origin}} (dùng {{forward-headers-strategy}}) để header CORS echo khớp; đây là lỗi "cấu hình đúng mà vẫn chặn" phổ biến nhất.`
+},
+{
+  id: 'qz-frontend-110',
+  topic: 'frontend',
+  multi: true,
+
+  q: `SPA Vue deploy cùng Spring Boot. Bạn muốn cấu hình cache header cho production. Hai phát biểu nào **đúng**? (Chọn 2)`,
+  options: [
+    'File asset có hash trong tên ({{app.abc123.js}}) nên đặt {{Cache-Control: public, max-age=31536000, immutable}} là hợp lý vì nội dung đổi thì tên đổi',
+    '{{index.html}} nên {{Cache-Control: no-cache}} (hoặc max-age=0, must-revalidate) để trình duyệt luôn kiểm tra bản mới, tránh trỏ tới chunk cũ đã bị xoá',
+    'Cho {{index.html}} cache 1 năm để giảm tải server',
+    'Asset có hash thì không cần cache header, trình duyệt tự biết'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: asset có hash cache dài immutable; index.html no-cache.**
+
+### Vì sao đúng
+- **Asset có hash** ({{app.abc123.js}}): nội dung thay đổi thì tên file đổi, nên có thể cache **vĩnh viễn** an toàn. {{immutable}} nói trình duyệt không cần revalidate ngay cả khi reload; {{max-age=31536000}} (1 năm) giảm tải băng thông.
+- **index.html** trỏ tới các file asset cụ thể. Nếu cache lâu, người dùng giữ index cũ trỏ tới chunk {{app.abc123.js}} đã bị xoá ở bản deploy mới → lỗi "Unexpected token '<'" / MIME text/html. Đặt {{no-cache}} buộc trình duyệt luôn hỏi server (304 nếu không đổi), luôn nhận index mới trỏ đúng chunk hiện tại.
+
+### Vì sao các phương án khác sai
+- **index.html cache 1 năm**: chính là nguyên nhân người dùng kẹt với chunk đã xoá.
+- **asset có hash không cần header**: mặc định trình duyệt vẫn có heuristic cache; thiếu header rõ ràng dễ gây hành vi không đoán trước.
+
+### Liên hệ
+Đây là mảnh ghép với câu "index.html cũ trỏ chunk đã xoá": cache đúng (index no-cache, asset immutable) giúp giảm mạnh tỷ lệ gặp lỗi đó.
+
+> Senior tip: quy tắc cache production: "hash → immutable dài hạn, entry HTML → no-cache". Cấu hình này áp dụng cho cả Spring static handling lẫn nginx/CDN.`
+},
+{
+  id: 'qz-frontend-111',
+  topic: 'frontend',
+
+  q: `Một component con nhận prop {{items}} (mảng) từ cha và **gán lại** {{props.items = []}} khi người dùng bấm "Xoá tất cả". Ngoài cảnh báo readonly, hậu quả **nghiêm trọng hơn** về mặt kiến trúc là gì?`,
+  options: [
+    'Không có hậu quả gì, Vue cho phép',
+    'Component con đang tự thay đổi dữ liệu mà nó không sở hữu, phá vỡ luồng một chiều và khiến state bị chia sẻ ngoài tầm kiểm soát; đúng ra phải {{emit("clear")}} để cha (chủ sở hữu) cập nhật',
+    'Làm mảng bị đóng băng vĩnh viễn, không sửa được nữa',
+    'Khiến component cha bị unmount ngay lập tức'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: con tự sửa dữ liệu không sở hữu, phá luồng một chiều; phải emit để cha cập nhật.**
+
+### Vì sao đúng
+Trong Vue, **cha là chủ sở hữu** của dữ liệu truyền qua props; con chỉ đọc. Khi con tự gán {{props.items = []}}, nó vượt quyền sở hữu: về kỹ thuật (ở dev) bị readonly chặn, nhưng vấn đề gốc là **thiết kế**. Luồng một chiều tồn tại để bất kỳ ai đọc code cũng biết: muốn dữ liệu đổi, đi qua cha. Khi con tự ý sửa (hoặc mutate object/array nhận từ props), nhiều component cùng chia sẻ một mảng có thể sửa lẫn nhau, gây bug "ai đổi mà không rõ".
+
+Cách đúng: con phát {{emit("clear")}}, cha bắt và tự cập nhật state của mình:
+~~~vue
+<Child :items="items" @clear="items = []" />
+~~~
+
+### Vì sao các phương án khác sai
+- **Không hậu quả**: sai, readonly đã chặn, và còn vi phạm kiến trúc.
+- **Đóng băng vĩnh viễn**: readonly chỉ chặn ở dev, không "đóng băng" dữ liệu gốc.
+- **Cha bị unmount**: không liên quan.
+
+### Lưu ý về mutate lồng
+{{props.items.push(x)}} đôi khi "chạy được" vì mảng là object (readonly nông), nhưng vẫn là mutate dữ liệu của cha — nên tránh; luôn emit sự kiện để cha quyết định.
+
+> Senior tip: "props xuống, event lên" không chỉ là quy tắc cú pháp mà là nguyên tắc thiết kế giúp hệ thống dễ suy luận. Muốn con thay đổi dữ liệu, hãy để cha làm chủ.`
+},
+{
+  id: 'qz-frontend-112',
+  topic: 'frontend',
+
+  q: `Một component {{vue}} bật {{<Suspense>}} để chờ một component async ({{defineAsyncComponent}} với {{async setup}}). Bạn muốn đặt {{onMounted}} trong component async đó để đo chiều rộng DOM sau khi hiển thị. Khi nào {{onMounted}} chạy so với lúc fallback biến mất?`,
+  options: [
+    'onMounted chạy khi component async được tạo và chèn vào DOM thật; với Suspense, điều này xảy ra sau khi async setup resolve, đúng lúc component thật thay thế fallback',
+    'onMounted chạy ngay khi Suspense bắt đầu, trước cả khi async setup xong',
+    'onMounted không bao giờ chạy trong component async',
+    'onMounted chạy hai lần: một lần cho fallback, một lần cho component thật'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: onMounted chạy khi component async thật được chèn vào DOM, tức sau khi async setup resolve và thay thế fallback.**
+
+### Vì sao đúng
+{{onMounted}} luôn chạy **sau khi component được chèn vào DOM thật** (lúc đó mới đo được kích thước, focus...). Với {{<Suspense>}}, component async có {{async setup}}: Suspense chờ promise trong setup resolve xong mới render component thật. Trong lúc chờ, nó hiển thị {{#fallback}}. Khi setup resolve, component thật được tạo và mount → {{onMounted}} chạy đúng thời điểm fallback biến mất và DOM thật xuất hiện. Đây là lý do đo DOM trong onMounted của component async là chính xác.
+
+### Vì sao các phương án khác sai
+- **chạy khi Suspense bắt đầu**: lúc đó async setup chưa xong, chưa có DOM của component thật.
+- **không bao giờ chạy**: onMounted vẫn chạy bình thường sau khi mount.
+- **chạy hai lần**: fallback là nội dung khác, không phải instance của component async; onMounted của component async chỉ chạy một lần.
+
+### Lưu ý
+Nếu cần chạy việc **trước** khi hiển thị (nạp dữ liệu để có trong HTML/SSR), đó là việc của async setup / onServerPrefetch, không phải onMounted.
+
+> Senior tip: nguyên tắc tách bạch: "async setup lo dữ liệu trước khi mount, onMounted lo việc cần DOM sau khi mount". Suspense chỉ thay đổi thời điểm mount, không đổi bản chất hook.`
 }
 );
