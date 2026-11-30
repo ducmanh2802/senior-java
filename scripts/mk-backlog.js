@@ -30,6 +30,9 @@ const QFILE = {
   scenario: 'q-scenario.js', banking: 'q-banking.js', aws: 'q-aws.js', ai: 'q-ai.js', devops: 'q-devops.js',
   testing: 'q-soft.js', behavioral: 'q-soft.js', english: 'q-english.js', autotest: 'q-autotest.js',
 };
+// any topic missing above (e.g. remote, claude, primer) takes its file from js/data/topics.js; a missing entry made tasks own "js/data/undefined" (2026-11-30)
+{ const ctx = { window: {} }; new Function('window', require('fs').readFileSync(require('path').join(__dirname, '../js/data/topics.js'), 'utf8'))(ctx.window);
+  for (const t of ctx.window.TOPICS || []) if (t.file && !QFILE[t.id]) QFILE[t.id] = t.file; }
 
 // quiz topic → quiz file: one file per group so quiz tasks of different groups run in parallel
 // (all quiz tasks used to own quiz.js → 23 tasks in one serial After: chain starved the queue, 2026-11-24)

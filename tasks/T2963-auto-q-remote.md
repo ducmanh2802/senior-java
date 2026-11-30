@@ -1,6 +1,6 @@
 # T2963 — 3 câu hỏi Senior Java (remote) vào undefined
 
-Status: DONE
+Status: CANCELLED
 Agent: kilo
 Owns: `js/data/undefined`
 After: T2893
@@ -29,3 +29,4 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 ## Notes
 
 id: remote-067, remote-068, remote-069 đã được thêm vào js/data/undefined.
+CANCELLED (integrator 2026-11-30): mk-backlog thiếu topic remote nên task trỏ vào js/data/undefined; bản viết lỗi cú pháp (chuỗi "..." nhiều dòng), đã chuyển sang logs/trash. mk-backlog đã sửa, vòng sau sẽ ghi vào q-remote.js.
