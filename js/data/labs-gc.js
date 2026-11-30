@@ -9217,4 +9217,462 @@ if (log.isDebugEnabled()) {
     ],
     tags: ['allocation-rate', 'young-gc', 'g1', 'jfr', 'logging', 'string-concatenation', 'stringbuilder', 'isdebugenabled', 'loop', 'slf4j', 'latency', 'p99']
   }
+  ,
+{
+  id: 'lab-gc-048',
+  category: 'gc',
+  title: 'Xuất Excel sao kê: byte[] 3 MB là humongous với region 4M, G1 khởi động đánh dấu đồng thời liên tục',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Công ty **FinLedger** có service **report-export** (Spring Boot 3.2, JDK 17.0.10, G1) cho kế toán xuất file Excel sao kê giao dịch theo ngày. Pod Kubernetes 4 vCPU, memory limit 6Gi. JVM khởi động với {{-Xms4g -Xmx4g -XX:+UseG1GC -XX:G1HeapRegionSize=4m -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}. Khi lên production, team cố tình chọn region 4 MB (thay vì mặc định 2 MB) với suy nghĩ "file to thì region to bớt phân mảnh". Mỗi file sao kê được dựng bằng cách duyệt từng dòng, cứ khoảng 20.000 dòng thì nối XML thành một mảng {{byte[]}} khoảng 3 MB rồi cho vào một {{List}} để lát nữa gộp lại.
+
+**Thuật ngữ giải thích:**
+- **Region (vùng nhớ của G1):** G1 chia heap thành các ô bằng nhau. Với {{-XX:G1HeapRegionSize=4m}}, heap 4 GB có 1024 region, mỗi region 4 MB.
+- **Humongous object (đối tượng khổng lồ):** object có kích thước **từ nửa region trở lên** (ở đây từ 2 MB) được G1 xếp là humongous và cấp phát thẳng vào old gen trên region liên tiếp, không qua Eden. Một {{byte[]}} 3 MB là humongous nhưng chỉ chiếm **1 region** (vì 3 MB nhỏ hơn 4 MB).
+- **Concurrent Start (khởi động đánh dấu đồng thời):** khi việc cấp phát humongous đẩy old gen vượt ngưỡng IHOP, G1 khởi động một chu kỳ đánh dấu song song; pause trẻ mang cause {{G1 Humongous Allocation}} và tên {{Concurrent Start}}.
+- **IHOP (Initiating Heap Occupancy Percent):** ngưỡng phần trăm heap mà khi old gen vượt qua thì G1 bắt đầu chu kỳ đánh dấu đồng thời (mặc định 45%, ở đây khoảng 1843 MB).
+
+**Triệu chứng:** Ngày **18/11/2026**, lúc **14:05**, đối tác kế toán gửi đợt chốt sổ cuối ngày, orchestrator chạy **10 request xuất song song**. Từ 14:05 đến 14:07, p99 của {{GET /api/ledger/export}} tăng từ 58 ms lên **405 ms**, các endpoint khác trên pod cũng tăng theo. GC log có **nhiều dòng {{Pause Young (Concurrent Start) (G1 Humongous Allocation)}}** và **3 chu kỳ {{Concurrent Mark Cycle}} liên tiếp**, nhưng **không có {{Pause Full}} nào**. CPU pod tăng từ 35% lên 71%. Khi đợt xuất kết thúc, mọi thứ trở lại bình thường. Dev on-call nghi "memory leak" và đề xuất tăng heap lên 8 GB.
+
+**Dữ liệu thu thập:** GC log JDK 17 của pod, metric Prometheus theo phút, kết quả {{jcmd 1 GC.class_histogram}} lấy sau khi đợt xuất kết thúc, và đoạn code dựng file Excel.`,
+  artifacts: [
+    {
+      name: 'gc-report-export.log',
+      lang: 'text',
+      content: `[2026-11-18T08:00:00.014+0700][0.014s][info][gc,init] Version: 17.0.10+7 (release)
+[2026-11-18T08:00:00.014+0700][0.014s][info][gc,init] CPUs: 4 total, 4 available
+[2026-11-18T08:00:00.014+0700][0.014s][info][gc,init] Memory: 6144M
+[2026-11-18T08:00:00.014+0700][0.014s][info][gc,init] Heap Region Size: 4M
+[2026-11-18T08:00:00.014+0700][0.014s][info][gc,init] Heap Min Capacity: 4G
+[2026-11-18T08:00:00.014+0700][0.014s][info][gc,init] Heap Initial Capacity: 4G
+[2026-11-18T08:00:00.014+0700][0.014s][info][gc,init] Heap Max Capacity: 4G
+[2026-11-18T08:00:00.014+0700][0.014s][info][gc,init] Parallel Workers: 4
+[2026-11-18T08:00:00.014+0700][0.014s][info][gc,init] Concurrent Workers: 3
+... (young GC đều đặn mỗi ~20 giây, heap sau GC ~1,5 GB, đã lược bớt) ...
+[2026-11-18T14:04:50.102+0700][22490.102s][info][gc] GC(501) Pause Young (Normal) (G1 Evacuation Pause) 1520M->1500M(4096M) 12.441ms
+[2026-11-18T14:05:10.330+0700][22510.330s][info][gc] GC(502) Pause Young (Normal) (G1 Evacuation Pause) 1544M->1502M(4096M) 13.902ms
+[2026-11-18T14:05:28.881+0700][22528.881s][info][gc,start] GC(503) Pause Young (Concurrent Start) (G1 Humongous Allocation)
+[2026-11-18T14:05:28.881+0700][22528.881s][info][gc,task] GC(503) Using 4 workers of 4 for evacuation
+[2026-11-18T14:05:28.934+0700][22528.934s][info][gc,heap] GC(503) Eden regions: 96->0(98)
+[2026-11-18T14:05:28.934+0700][22528.934s][info][gc,heap] GC(503) Survivor regions: 6->8(20)
+[2026-11-18T14:05:28.934+0700][22528.934s][info][gc,heap] GC(503) Old regions: 375->375
+[2026-11-18T14:05:28.934+0700][22528.934s][info][gc,heap] GC(503) Humongous regions: 0->120
+[2026-11-18T14:05:28.934+0700][22528.934s][info][gc] GC(503) Pause Young (Concurrent Start) (G1 Humongous Allocation) 1832M->1980M(4096M) 45.113ms
+[2026-11-18T14:05:28.934+0700][22528.934s][info][gc] GC(504) Concurrent Mark Cycle
+[2026-11-18T14:05:29.870+0700][22529.870s][info][gc,marking] GC(504) Concurrent Mark (22528.934s, 22529.870s) 936.104ms
+[2026-11-18T14:05:29.880+0700][22529.880s][info][gc] GC(504) Pause Remark 2210M->2206M(4096M) 6.204ms
+[2026-11-18T14:05:29.890+0700][22529.890s][info][gc] GC(504) Concurrent Mark Cycle 955.211ms
+[2026-11-18T14:05:33.210+0700][22533.210s][info][gc] GC(505) Pause Young (Normal) (G1 Humongous Allocation) 2684M->2096M(4096M) 52.337ms
+[2026-11-18T14:05:33.210+0700][22533.210s][info][gc,heap] GC(505) Humongous regions: 120->210
+[2026-11-18T14:05:36.480+0700][22536.480s][info][gc,start] GC(506) Pause Young (Concurrent Start) (G1 Humongous Allocation)
+[2026-11-18T14:05:36.480+0700][22536.480s][info][gc,heap] GC(506) Humongous regions: 210->270
+[2026-11-18T14:05:36.480+0700][22536.480s][info][gc] GC(506) Pause Young (Concurrent Start) (G1 Humongous Allocation) 3012M->2540M(4096M) 61.884ms
+[2026-11-18T14:05:36.481+0700][22536.481s][info][gc] GC(507) Concurrent Mark Cycle
+[2026-11-18T14:05:37.400+0700][22537.400s][info][gc,marking] GC(507) Concurrent Mark (22536.481s, 22537.400s) 919.204ms
+[2026-11-18T14:05:37.410+0700][22537.410s][info][gc] GC(507) Pause Remark 3102M->3098M(4096M) 7.118ms
+[2026-11-18T14:05:37.420+0700][22537.420s][info][gc] GC(507) Concurrent Mark Cycle 939.118ms
+[2026-11-18T14:05:40.120+0700][22540.120s][info][gc] GC(508) Pause Young (Normal) (G1 Humongous Allocation) 3368M->2988M(4096M) 74.220ms
+[2026-11-18T14:05:40.120+0700][22540.120s][info][gc,heap] GC(508) Humongous regions: 270->300
+[2026-11-18T14:05:43.700+0700][22543.700s][info][gc,start] GC(509) Pause Young (Concurrent Start) (G1 Humongous Allocation)
+[2026-11-18T14:05:43.700+0700][22543.700s][info][gc,heap] GC(509) Humongous regions: 300->300
+[2026-11-18T14:05:43.700+0700][22543.700s][info][gc] GC(509) Pause Young (Concurrent Start) (G1 Humongous Allocation) 3510M->3320M(4096M) 88.401ms
+[2026-11-18T14:05:43.701+0700][22543.701s][info][gc] GC(510) Concurrent Mark Cycle
+[2026-11-18T14:05:44.640+0700][22544.640s][info][gc,marking] GC(510) Concurrent Mark (22543.701s, 22544.640s) 938.118ms
+[2026-11-18T14:05:44.650+0700][22544.650s][info][gc] GC(510) Pause Remark 3390M->3388M(4096M) 6.881ms
+[2026-11-18T14:05:44.660+0700][22544.660s][info][gc] GC(510) Concurrent Mark Cycle 959.204ms
+... (đợt xuất kết thúc; không có To-space exhausted, không có Pause Full) ...
+[2026-11-18T14:06:20.000+0700][22580.000s][info][gc] GC(515) Pause Young (Normal) (G1 Evacuation Pause) 1704M->1532M(4096M) 14.221ms
+[2026-11-18T14:06:20.000+0700][22580.000s][info][gc,heap] GC(515) Humongous regions: 300->8
+# grep -c 'Pause Full' gc.log  -> 0
+# grep -c 'Concurrent Mark Cycle' gc.log (trong 14:05-14:07) -> 3`
+    },
+    {
+      name: 'prometheus-1400-1410.txt',
+      lang: 'text',
+      content: `# Prometheus, pod report-export-6d4c-hx2m9, 14:00-14:10 (4 vCPU)
+# old_after_gc = jvm_memory_used_bytes{area="heap",id="G1 Old Gen"} ngay sau young/mixed GC gần nhất
+# conc_cycles  = số dòng "Concurrent Mark Cycle" trong gc.log 10 phút trước
+# hum_regions  = parse từ gc,heap (region 4M)
+# gc_full      = increase(jvm_gc_pause_seconds_count{action="end of major GC"}[10m])
+# conc_cpu     = process_cpu_usage do 3 GC concurrent worker chiếm thêm
+
+time    alloc_rate   young_gc/s  conc_cycles  hum_regions  old_after_gc  gc_pause_p99  conc_cpu  http_p99
+14:00   0.62 GB/s    0.5         0            0            1500 MB       ~12 ms        0.05      58 ms
+14:05   0.66 GB/s    0.6         1            120          1980 MB       ~45 ms        0.30      235 ms
+14:06   0.69 GB/s    0.7         3            300          2700 MB       ~88 ms        0.44      405 ms
+14:08   0.63 GB/s    0.5         3            8            1532 MB       ~14 ms        0.06      72 ms
+
+# gc_full = 0 trong 10 phút; young GC gần như không đổi (0.5 -> 0.7/s).
+# old_after_gc tăng vọt 1500 -> 2700 MB rồi về 1532 MB: đúng bằng lượng humongous còn sống.`
+    },
+    {
+      name: 'LedgerExportController.java',
+      lang: 'text',
+      content: `package vn.finledger.report.controller;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import vn.finledger.report.LedgerRepository;
+import vn.finledger.report.LedgerRow;
+
+@RestController
+@RequestMapping("/api/ledger")
+public class LedgerExportController {
+
+    private final LedgerRepository repo;
+
+    public LedgerExportController(LedgerRepository repo) { this.repo = repo; }
+
+    @GetMapping("/export")
+    public ResponseEntity<byte[]> export(@RequestParam String date) {
+        List<byte[]> chunks = new ArrayList<>();          // mỗi phần ~3 MB
+        StringBuilder rowXml = new StringBuilder();
+        int rows = 0;
+        for (LedgerRow r : repo.streamByDate(date)) {     // hàng triệu dòng
+            rowXml.append("<row>").append(r.toXml()).append("</row>");
+            if (++rows % 20000 == 0) {                    // ~20k dòng ≈ 3 MB XML
+                chunks.add(rowXml.toString().getBytes(StandardCharsets.UTF_8)); // byte[] 3 MB
+                rowXml.setLength(0);
+            }
+        }
+        if (rowXml.length() > 0) {
+            chunks.add(rowXml.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        ByteArrayOutputStream all = new ByteArrayOutputStream();
+        for (byte[] c : chunks) all.write(c, 0, c.length); // gộp lại: copy thêm một lần
+        return ResponseEntity.ok().body(all.toByteArray());
+    }
+}`
+    },
+    {
+      name: 'jmap-histo-after.txt',
+      lang: 'text',
+      content: `$ kubectl exec report-export-6d4c-hx2m9 -- jmap -histo 1 | head -8
+ num     #instances         #bytes  class name (module)
+-------------------------------------------------------
+   1:          1823      982114304  [B (java.base@17.0.10)
+   2:        412385       16495400  java.lang.String (java.base@17.0.10)
+   3:         82014        9185568  vn.finledger.report.LedgerRow
+   4:        164028        5248896  java.util.HashMap$Node (java.base@17.0.10)
+...
+# Lấy SAU khi đợt xuất kết thúc (14:08): [B chỉ còn ~982 MB, không có mảng 3 MB nào còn sống.
+# Đây là bằng chứng KHÔNG phải leak: humongous đã được thu hồi ngay khi request kết thúc.`
+    }
+  ],
+  questions: [
+    'Vì sao GC log có nhiều dòng "Pause Young (Concurrent Start) (G1 Humongous Allocation)" và 3 chu kỳ Concurrent Mark Cycle, nhưng KHÔNG có Pause Full? Trích dòng cụ thể và giải thích theo cơ chế humongous với region 4M.',
+    'Dùng số liệu trong log và metric để chứng minh đây không phải memory leak. Vì sao tăng heap lên 8 GB không phải lời giải? Vì sao old_after_gc tăng vọt rồi về 1532 MB?',
+    'Bạn sửa thế nào ngắn hạn và dài hạn? Tăng G1HeapRegionSize lên 8m có thực sự giúp trong trường hợp này không, và cần cân nhắc gì?'
+  ],
+  hints: [
+    'Đọc dòng "Heap Region Size: 4M". Với G1, object từ 2 MB trở lên là humongous. Một byte[] 3 MB là humongous nhưng chỉ chiếm 1 region (3 MB < 4 MB). Humongous được cấp phát thẳng vào old gen và đẩy old gen vượt IHOP 45% (~1843 MB).',
+    'So sánh old_after_gc: 1500 MB (nền) -> 2700 MB (đỉnh, 300 region x 4 MB = 1200 MB humongous) -> 1532 MB. Humongous còn sống trong lúc request chạy thì không GC nào thu hồi; khi request xong, GC(515) eager-reclaim 300 -> 8 region. Leak thì đáy phải tăng dần theo ngày.',
+    'Code: List<byte[]> chunks giữ toàn bộ mảng 3 MB cho tới khi gộp. 10 request song song x 40 chunk x 3 MB ≈ 1200 MB. Tăng heap không giảm số chunk; tăng region lên 8m (ngưỡng 4 MB) khiến 3 MB không còn là humongous, nhưng nếu chunk lớn hơn 4 MB thì vẫn humongous.'
+  ],
+  answer: `**Tóm tắt:** Không phải memory leak. Mỗi request xuất Excel dựng một {{List<byte[]>}} chứa khoảng 40 mảng 3 MB; với {{G1HeapRegionSize=4m}} thì ngưỡng humongous là 2 MB, nên mỗi mảng 3 MB là **humongous** (chiếm 1 region trong old gen). 10 request song song giữ khoảng 300 region humongous (1200 MB) cùng lúc; cộng old gen nền 1500 MB là 2700 MB, vượt IHOP 45% (~1843 MB), nên G1 **liên tục khởi động chu kỳ đánh dấu đồng thời** ({{Pause Young (Concurrent Start) (G1 Humongous Allocation)}}). 3 worker đánh dấu song song tranh CPU với request trên 4 vCPU, đẩy p99 từ 58 lên 405 ms. Không có {{Pause Full}} vì humongous còn sống (request đang chạy) chứ không phải rác; khi request xong, GC(515) thu hồi 300 -> 8 region. Sửa gốc: **stream thẳng ra response**, không giữ {{List<byte[]>}} trong heap.
+
+### Cơ chế: humongous với region 4M (đi từng bước)
+
+**1. Region và ngưỡng humongous.** {{Heap Region Size: 4M}} → heap 4 GB chia thành 1024 region. G1 coi object **từ nửa region (2 MB)** trở lên là humongous. Mảng {{byte[]}} 3 MB vượt 2 MB nên là humongous, nhưng vì 3 MB nhỏ hơn 4 MB nên nó chỉ chiếm **1 region** (khác với lab dùng region 2M và file 100 MB cần hàng chục region liên tiếp).
+
+**2. Cấp phát humongous đi thẳng vào old gen.** Humongous không qua Eden/TLAB. Mỗi lần cấp phát, G1 kiểm tra IHOP; nếu old gen (gồm cả humongous) vượt 45% heap thì khởi động {{Concurrent Start}}. Vì vậy các pause trẻ có cause {{G1 Humongous Allocation}} và tên {{Concurrent Start}} (GC 503, 506, 509).
+
+**3. Vì sao không có Full GC.** Humongous chỉ được thu hồi khi **toàn bộ** object bên trong không còn tham chiếu. Trong lúc 10 request đang chạy, các mảng 3 MB vẫn bị {{chunks}} giữ nên còn sống; G1 không có rác để dọn và cũng không cạn region (2700 MB + eden ~400 MB < 4096 MB), nên không cần Full GC. Đây là điểm khác các lab humongous khác (vốn kết thúc bằng Full GC do file quá lớn chiếm hàng trăm region liên tiếp).
+
+**4. Vì sao p99 tăng dù không Full GC.** Mỗi chu kỳ {{Concurrent Mark Cycle}} chạy khoảng 0,9–1 giây với **3 worker** trên 4 vCPU; request phải tranh CPU. Ba chu kỳ liên tiếp trong 15 giây khiến ~20% thời gian có 3 thread GC chạy song song, cộng các pause {{Concurrent Start}} dài 45–88 ms (so với 12 ms bình thường). Đó là phần đuôi của p99.
+
+### Dẫn chứng từ artifact
+
+- GC init: {{Heap Region Size: 4M}}, {{Heap Max Capacity: 4G}}, {{Concurrent Workers: 3}} → 1024 region, ngưỡng humongous 2 MB.
+- {{GC(503) Pause Young (Concurrent Start) (G1 Humongous Allocation) ... Humongous regions: 0->120}}: lần đầu old gen vượt IHOP, G1 khởi động đánh dấu. {{120 region x 4 MB = 480 MB}} humongous.
+- {{GC(506) ... Humongous regions: 210->270}} và {{GC(509) ... 300->300}}: humongous tăng dần, mỗi lần vượt IHOP lại khởi động một chu kỳ mới. Tổng 3 {{Concurrent Mark Cycle}} (GC 504, 507, 510), mỗi chu kỳ ~0,92–0,96 giây.
+- {{old_after_gc}}: 1500 MB (nền) -> 1980 -> 2700 MB (đỉnh) -> 1532 MB. Mức 2700 MB = 1500 + 300 x 4, khớp đúng 300 region humongous.
+- {{GC(515) ... Humongous regions: 300->8}} và heap về 1532 MB: bằng chứng không leak. {{jmap -histo}} sau đó cho thấy {{[B}} chỉ còn 982 MB, không còn mảng 3 MB nào sống.
+- Metric: {{gc_full = 0}}, {{young_gc}} gần như không đổi (0,5 -> 0,7/s), {{conc_cpu}} tăng 0,05 -> 0,44. p99 58 -> 405 ms trùng khung 14:06.
+- Code: {{chunks.add(...getBytes(UTF_8))}} tạo mảng 3 MB mỗi 20.000 dòng; {{List<byte[]> chunks}} giữ chúng tới cuối; {{all.toByteArray()}} copy thêm một lần.
+
+### Vì sao tăng heap lên 8 GB không phải lời giải
+
+Số region humongous cần dùng tỉ lệ với **số chunk × số request song song**, không phụ thuộc heap. Tăng heap chỉ làm IHOP (45% heap) lớn hơn nên chu kỳ bắt đầu muộn hơn, nhưng 10 request x 40 chunk x 3 MB vẫn là 1200 MB humongous; khi traffic cuối tháng tăng gấp đôi, 8 GB cũng vượt IHOP và còn tốn RAM hơn. Pod limit 6Gi cũng không đủ cho heap 8 GB.
+
+### Cách sửa
+
+**Ngắn hạn (deploy trong ngày):**
+1. **Không giữ {{List<byte[]>}}.** Ghi thẳng ra response bằng {{StreamingResponseBody}} với buffer nhỏ, hoặc ghi ra file tạm rồi trả {{FileSystemResource}}:
+
+~~~java
+@GetMapping("/export")
+public ResponseEntity<StreamingResponseBody> export(@RequestParam String date) {
+    StreamingResponseBody body = out -> {
+        StringBuilder rowXml = new StringBuilder();
+        int rows = 0;
+        for (LedgerRow r : repo.streamByDate(date)) {
+            rowXml.append("<row>").append(r.toXml()).append("</row>");
+            if (++rows % 20000 == 0) {
+                out.write(rowXml.toString().getBytes(StandardCharsets.UTF_8)); // ghi rồi bỏ, không giữ
+                rowXml.setLength(0);
+            }
+        }
+        if (rowXml.length() > 0) out.write(rowXml.toString().getBytes(StandardCharsets.UTF_8));
+    };
+    return ResponseEntity.ok().body(body);
+}
+~~~
+
+2. **Giới hạn đồng thời (bulkhead):** tạm giảm orchestrator xuống 2–3 luồng, hoặc thêm {{Semaphore}} trả 429 khi vượt, để không tích lũy nhiều humongous cùng lúc.
+3. **Tăng {{G1HeapRegionSize}} lên 8m** (ngưỡng humongous 4 MB): mảng 3 MB **không còn là humongous** và sẽ đi vào old gen như object thường. Đây là biện pháp giảm triệu chứng, chỉ đúng khi mọi chunk đều nhỏ hơn 4 MB; nếu một chunk lớn hơn 4 MB thì vẫn humongous.
+
+**Dài hạn:**
+- Tách việc sinh file nặng sang job nền: upload dữ liệu lên object storage (S3/MinIO) hoặc ghi file tạm, client tải bằng presigned URL. Heap của API không còn phụ thuộc kích thước file.
+- Với dữ liệu hàng triệu dòng, cân nhắc CSV nén thay xlsx.
+- Load test với file cuối tháng và đúng mức song song của orchestrator.
+
+### Phòng ngừa và alert
+
+- Alert khi log có {{G1 Humongous Allocation}} dày đặc hoặc {{Concurrent Start}} lặp lại nhiều lần trong thời gian ngắn.
+- Theo dõi {{old_after_gc}} (old gen sau GC): nếu tăng vọt theo đợt rồi về đáy là humongous còn sống; nếu đáy tăng dần theo ngày là leak.
+- Alert khi {{jvm_gc_pause_seconds_count}} với cause {{G1 Humongous Allocation}} tăng, và khi có {{To-space exhausted}} hay {{Pause Full}}.
+- Code review: cấm tích luỹ {{List<byte[]>}} lớn; quy ước {{readAllBytes}}/{{toByteArray}}/{{getBytes}} trên dữ liệu không giới hạn phải có giới hạn kích thước hoặc stream.
+
+> Senior tip: Humongous không chỉ gây Full GC khi object chiếm **nhiều region liên tiếp**; với region lớn (4M/8M), một object 3 MB chỉ chiếm 1 region nhưng vẫn là humongous và vẫn **đẩy old gen vượt IHOP**, khiến G1 chạy đánh dấu đồng thời liên tục và tranh CPU. Khi thấy {{Concurrent Start (G1 Humongous Allocation)}} lặp lại mà không có Full GC, hãy đếm {{Humongous regions}} trong gc,heap và so với {{old_after_gc}}: nếu old gen tăng vọt theo đợt rồi về đáy, đó là humongous còn sống do request giữ, không phải leak. Cách chữa bền là stream, không phải tăng heap.`,
+  rubric: [
+    'Nêu đúng cơ chế humongous với region 4M: ngưỡng 2 MB, byte[] 3 MB là humongous nhưng chỉ chiếm 1 region, cấp phát thẳng vào old gen và đẩy old gen vượt IHOP 45% (~1843 MB) nên G1 khởi động Concurrent Start.',
+    'Dẫn chứng chuỗi: nhiều dòng Pause Young (Concurrent Start) (G1 Humongous Allocation), Humongous regions 0->120->210->270->300, 3 Concurrent Mark Cycle ~0,9s, KHÔNG có Pause Full; old_after_gc 1500->2700->1532 MB.',
+    'Chứng minh không leak: GC(515) Humongous 300->8 và heap về 1532 MB khi request xong, jmap -histo [B còn 982 MB; tăng heap không phải lời giải vì humongous tỉ lệ với số chunk × số request.',
+    'Chỉ đúng code: List<byte[]> chunks giữ ~40 mảng 3 MB mỗi request, getBytes(UTF_8) tạo byte[] 3 MB, 10 request song song ≈ 1200 MB.',
+    'Đề xuất sửa: stream ra response (StreamingResponseBody) hoặc file tạm, bulkhead giới hạn đồng thời, G1HeapRegionSize=8m chỉ là giảm triệu chứng (đúng khi chunk < 4 MB); dài hạn tách job nền + object storage; có alert humongous/concurrent start.'
+  ],
+  tags: ['g1', 'humongous', 'region-size', 'concurrent-start', 'ihop', 'gc-log', 'excel', 'streaming', 'no-full-gc']
+}
+,
+{
+  id: 'lab-gc-049',
+  category: 'gc',
+  title: 'Thử quy tắc khuyến mãi bằng Java: preview biên dịch class mới mỗi lần, Metaspace OOM',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Sàn thương mại điện tử **CartFlow** có service **promo-rule-engine** (Spring Boot 3.2, JDK 17.0.10) tính khuyến mãi. Đội nghiệp vụ viết quy tắc dưới dạng **một đoạn mã Java** (thân hàm {{apply}}), service biên dịch lúc chạy bằng {{javax.tools.JavaCompiler}} rồi thực thi. Pod 2 vCPU, memory limit 3Gi. JVM: {{-Xmx1536m -XX:MaxMetaspaceSize=256m -XX:MetaspaceSize=96m -XX:+UseG1GC -Xlog:gc*,gc+metaspace=info:file=/logs/gc.log:time,uptime,level,tags}}.
+
+**Thuật ngữ giải thích:**
+- **Metaspace:** vùng nhớ native (ngoài heap) chứa metadata của class (cấu trúc class, bytecode, constant pool). {{-XX:MaxMetaspaceSize}} là trần cứng; chạm trần mà không unload được class nào thì ném {{OutOfMemoryError: Metaspace}}, còn heap vẫn có thể trống.
+- **Biên dịch lúc chạy (runtime compilation):** {{javax.tools.JavaCompiler}} (javac API) nhận mã nguồn dạng chuỗi, sinh bytecode và **định nghĩa class mới** qua một classloader. Mỗi lần biên dịch là một class mới trong Metaspace.
+- **Classloader (bộ nạp class):** class chỉ được GC unload khi **toàn bộ** classloader nạp nó không còn reachable. Một {{static}} map giữ {{Class}} sẽ giữ luôn classloader của nó.
+- **Preview (thử quy tắc):** endpoint cho nghiệp vụ bấm "Thử" để chạy thử quy tắc nháp với dữ liệu mẫu trước khi lưu.
+
+**Triệu chứng:** Bản **3.0** deploy lúc **08:00 ngày 19/11/2026** thêm tính năng "Thử quy tắc". Đội nghiệp vụ bấm thử khá nhiều trong giờ làm việc (khoảng 1,4 lần/giây mỗi pod). Lúc **13:41**, pod bắt đầu trả HTTP 500 hàng loạt với {{java.lang.OutOfMemoryError: Metaspace}}. Restart tạm thời được ~6 giờ rồi tái diễn. Heap theo dashboard chỉ ~585 MB / 1536 MB. Dev chạy {{jmap -histo}} không thấy class nào trên heap tăng bất thường, nên đề xuất tăng {{MaxMetaspaceSize}} lên 512 MB.
+
+**Dữ liệu thu thập:** {{jcmd 1 VM.classloader_stats}} lúc 13:30, GC log quanh OOM, metric Prometheus theo giờ, log lỗi, và mã nguồn {{RuleCompilerService}} cùng {{PreviewController}}.`,
+  artifacts: [
+    {
+      name: 'gc-metaspace.log',
+      lang: 'text',
+      content: `[2026-11-19T08:00:01.020+0700][0.020s][info][gc,init] Heap Max Capacity: 1536M
+[2026-11-19T08:00:01.020+0700][0.020s][info][gc,metaspace] CDS archive(s) mapped at: [0x0000000800000000-0x0000000800c00000-0x0000000800c00000), size 12582912
+[2026-11-19T08:05:12.441+0700][311.441s][info][gc] GC(18) Pause Young (Normal) (G1 Evacuation Pause) 612M->148M(1536M) 9.210ms
+[2026-11-19T08:05:12.441+0700][311.441s][info][gc,metaspace] GC(18) Metaspace: 78420K(79360K)->78420K(79360K) NonClass: 68210K(68608K)->68210K(68608K) Class: 10210K(10752K)->10210K(10752K)
+... (Metaspace tăng dần sau mỗi đợt bấm Thử) ...
+[2026-11-19T11:02:33.102+0700][10952.102s][info][gc] GC(142) Pause Young (Normal) (G1 Evacuation Pause) 702M->188M(1536M) 11.004ms
+[2026-11-19T11:02:33.102+0700][10952.102s][info][gc,metaspace] GC(142) Metaspace: 112844K(114176K)->112844K(114176K) NonClass: 98220K(98816K)->98220K(98816K) Class: 14624K(15360K)->14624K(15360K)
+[2026-11-19T13:10:44.210+0700][18422.210s][info][gc] GC(398) Pause Young (Normal) (G1 Evacuation Pause) 710M->214M(1536M) 12.110ms
+[2026-11-19T13:10:44.210+0700][18422.210s][info][gc,metaspace] GC(398) Metaspace: 238602K(240224K)->238602K(240224K) NonClass: 206410K(207616K)->206410K(207616K) Class: 32192K(32512K)->32192K(32512K)
+[2026-11-19T13:41:55.003+0700][20295.003s][info][gc,start] GC(421) Pause Young (Concurrent Start) (Metadata GC Threshold)
+[2026-11-19T13:41:55.003+0700][20295.003s][info][gc,metaspace] GC(421) Metaspace: 261402K(262144K)->261402K(262144K) NonClass: 229118K(229632K)->229118K(229632K) Class: 32284K(32512K)->32284K(32512K)
+[2026-11-19T13:41:55.003+0700][20295.003s][info][gc] GC(421) Pause Young (Concurrent Start) (Metadata GC Threshold) 588M->402M(1536M) 16.440ms
+[2026-11-19T13:41:55.004+0700][20295.004s][info][gc] GC(422) Concurrent Mark Cycle
+[2026-11-19T13:41:55.882+0700][20295.882s][info][gc] GC(422) Pause Remark 430M->428M(1536M) 28.110ms
+[2026-11-19T13:41:55.980+0700][20295.980s][info][gc] GC(422) Concurrent Mark Cycle 976.221ms
+[2026-11-19T13:41:56.410+0700][20296.410s][info][gc] GC(423) Pause Full (Metadata GC Threshold) 466M->398M(1536M) 1188.602ms
+[2026-11-19T13:41:56.410+0700][20296.410s][info][gc,metaspace] GC(423) Metaspace: 261410K(262144K)->261410K(262144K) NonClass: 229790K(229824K)->229790K(229824K) Class: 32311K(32320K)->32311K(32320K)
+[2026-11-19T13:41:57.990+0700][20297.990s][info][gc] GC(424) Pause Full (Metadata GC Clear Soft References) 398M->396M(1536M) 1241.330ms
+[2026-11-19T13:41:57.990+0700][20297.990s][info][gc,metaspace] GC(424) Metaspace: 261582K(262144K)->261582K(262144K) NonClass: 229870K(229824K)->229870K(229824K) Class: 32311K(32320K)->32311K(32320K)`
+    },
+    {
+      name: 'app-oom.log',
+      lang: 'text',
+      content: `{"@timestamp":"2026-11-19T13:41:54.221+07:00","level":"INFO","logger":"vn.cartflow.promo.PreviewController","thread":"http-nio-8080-exec-7","message":"preview rule draftId=DR-88213 user=u-2231","traceId":"6721f1c5a3e94b0d"}
+{"@timestamp":"2026-11-19T13:41:58.221+07:00","level":"INFO","logger":"vn.cartflow.promo.PreviewController","thread":"http-nio-8080-exec-9","message":"preview rule draftId=DR-88214 user=u-2232","traceId":"6721f1c5b81c22aa"}
+{"@timestamp":"2026-11-19T13:42:01.104+07:00","level":"ERROR","logger":"o.a.c.c.C.[.[.[/].[dispatcherServlet]","thread":"http-nio-8080-exec-9","message":"Handler dispatch failed: java.lang.OutOfMemoryError: Metaspace","stack_trace":"java.lang.OutOfMemoryError: Metaspace
+	at java.base/java.lang.ClassLoader.defineClass1(Native Method)
+	at java.base/java.lang.ClassLoader.defineClass(ClassLoader.java:1017)
+	at java.base/java.security.SecureClassLoader.defineClass(SecureClassLoader.java:150)
+	at vn.cartflow.promo.RuleClassLoader.define(RuleClassLoader.java:31)
+	at vn.cartflow.promo.InMemoryFileManager.load(InMemoryFileManager.java:48)
+	at vn.cartflow.promo.RuleCompilerService.compile(RuleCompilerService.java:57)
+	at vn.cartflow.promo.RuleCompilerService.evaluate(RuleCompilerService.java:41)
+	at vn.cartflow.promo.PreviewController.preview(PreviewController.java:33)
+	..."}
+{"@timestamp":"2026-11-19T13:42:01.220+07:00","level":"ERROR","logger":"vn.cartflow.promo.PreviewController","thread":"http-nio-8080-exec-12","message":"preview failed draftId=DR-88215","stack_trace":"java.lang.OutOfMemoryError: Metaspace"}`
+    },
+    {
+      name: 'classloader-stats-1330.txt',
+      lang: 'text',
+      content: `$ kubectl exec promo-rule-engine-5f7b8c-n2m9q -- jcmd 1 VM.classloader_stats | head -10
+1:
+ClassLoader                                          Parent                     CLD*                 Classes  ChunkSz  BlockSz  Type
+0x0000000801f3a5b8                                 0x0000000800d01f28         0x00007f3a2c0a8e40        1     5120     4688  vn.cartflow.promo.RuleClassLoader
+0x0000000801f3a2d0                                 0x0000000800d01f28         0x00007f3a2c0a8c90        1     5120     4688  vn.cartflow.promo.RuleClassLoader
+0x0000000801f39fe8                                 0x0000000800d01f28         0x00007f3a2c0a8ae0        1     5120     4688  vn.cartflow.promo.RuleClassLoader
+0x0000000801f39d00                                 0x0000000800d01f28         0x00007f3a2c0a8930        1     5120     4688  vn.cartflow.promo.RuleClassLoader
+0x0000000801f39a18                                 0x0000000800d01f28         0x00007f3a2c0a8780        1     5120     4688  vn.cartflow.promo.RuleClassLoader
+... (28,412 dòng vn.cartflow.promo.RuleClassLoader khác, đều Parent 0x0000000800d01f28, Classes 1) ...
+0x0000000800d01f28                                 0x0000000800010d48         0x00007f3a9c2b5a10    14871 92274688 89912320  org.springframework.boot.loader.launch.LaunchedClassLoader
+                                                              1544   4194304  3801088   + hidden classes
+0x0000000800010d48                                 0x0000000800010a60         0x00007f3a9c1e0c30      102   1048576    940112  jdk.internal.loader.ClassLoaders$AppClassLoader
+0x0000000800010a60                                 0x0000000000000000         0x00007f3a9c1e0950      112   786432    701232  jdk.internal.loader.ClassLoaders$PlatformClassLoader
+0x0000000000000000                                 0x0000000000000000         0x00007f3a9c0d7b30     3214 20971520 20512488  <boot class loader>
+Total = 40329                                                46757 150817280 141849352
+ChunkSz: Total size of all allocated metaspace chunks
+BlockSz: Total size of all allocated metaspace blocks (each chunk has several blocks)`
+    },
+    {
+      name: 'metrics-hourly.txt',
+      lang: 'text',
+      content: `# Prometheus, pod promo-rule-engine-5f7b8c-n2m9q (khởi động 08:00:12)
+# metaspace      = jvm_memory_used_bytes{area="nonheap",id="Metaspace"}
+# classes_loaded = jvm_classes_loaded_classes
+# classes_unld   = jvm_classes_unloaded_classes_total
+# heap_after_gc  = jvm_memory_used_bytes{area="heap",id="G1 Old Gen"} ngay sau mixed GC gần nhất
+
+time    metaspace   classes_loaded  classes_unld  heap_after_gc  preview/s  http_5xx/s
+08:05     106.6 MB            20238             0         231 MB       1.38         0
+09:00     130.5 MB            25320             0         236 MB       1.41         0
+10:00     156.5 MB            30864             0         229 MB       1.39         0
+11:00     182.5 MB            36408             0         241 MB       1.40         0
+12:00     208.5 MB            41952             0         238 MB       1.42         0
+13:00     230.8 MB            46757             0         240 MB       1.40         0
+13:41     255.9 MB            52116             0         585 MB       0.00        31.6
+
+# promo_rule (PostgreSQL): chỉ có 37 rule production đang active, sửa gần nhất hôm trước.
+# rule_draft (bảng nháp): 214 bản nháp, mỗi lần bấm Thử tạo bản preview mới với id duy nhất.`
+    },
+    {
+      name: 'RuleCompilerService.java',
+      lang: 'text',
+      content: `package vn.cartflow.promo;
+
+import javax.tools.*;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.stereotype.Service;
+
+@Service
+public class RuleCompilerService {
+
+    // Cache dùng CHUNG cho cả rule production và rule "thử"
+    private static final Map<String, Class<?>> COMPILED = new ConcurrentHashMap<>();
+
+    private final JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+
+    public Object evaluate(String ruleId, String source, Map<String, Object> vars) throws Exception {
+        // key = ruleId. Với preview, ruleId là "preview-<UUID>" -> mỗi lần thử một entry mới
+        Class<?> cls = COMPILED.computeIfAbsent(ruleId, id -> compile(id, source));
+        Object instance = cls.getDeclaredConstructor().newInstance();
+        return cls.getMethod("apply", Map.class).invoke(instance, vars);
+    }
+
+    private Class<?> compile(String id, String source) throws Exception {
+        StandardJavaFileManager std = compiler.getStandardFileManager(null, null, null);
+        InMemoryFileManager fm = new InMemoryFileManager(std);
+        InMemorySource src = new InMemorySource(id, source);
+        boolean ok = compiler.getTask(new StringWriter(), fm,
+                d -> { throw new RuntimeException(d.getMessage()); },
+                null, null, List.of(src)).call();
+        if (!ok) throw new IllegalArgumentException("compile failed: " + id);
+        return fm.load(id);   // định nghĩa class bằng một RuleClassLoader MỚI
+    }
+}
+
+// PreviewController (rút gọn):
+// @PostMapping("/rules/preview")
+// public PreviewResult preview(@RequestBody DraftRule draft) throws Exception {
+//     String tempId = "preview-" + UUID.randomUUID();        // id duy nhất mỗi lần thử
+//     Object out = service.evaluate(tempId, draft.source(), draft.sampleVars());
+//     return PreviewResult.of(out);
+// }`
+    }
+  ],
+  questions: [
+    'Vì sao heap chỉ khoảng 600 MB mà JVM vẫn OutOfMemoryError? Vì sao jmap -histo không thấy class nào bất thường?',
+    'Từ classloader_stats và metric, hãy chứng minh nguyên nhân gốc: ai tạo ra class, vì sao chúng không bao giờ được unload? Chỉ có 37 rule production thì đáng lẽ cần bao nhiêu class?',
+    'Bạn sửa ngắn hạn và dài hạn thế nào? Tăng MaxMetaspaceSize lên 512 MB hoặc bỏ giới hạn có phải ý hay không? Alert gì cần thêm?'
+  ],
+  hints: [
+    'Metaspace chứa metadata của class (bytecode, method, constant pool), không phải object. Xem cột Classes và Parent trong classloader_stats: có bao nhiêu loader, mỗi loader nạp bao nhiêu class, parent là ai?',
+    'jvm_classes_unloaded_classes_total luôn bằng 0, còn classes_loaded tăng khoảng 5.500 class/giờ, bằng đúng preview/s. Hai Full GC cuối cũng không giảm được Metaspace. Điều đó nghĩa là các class vẫn reachable.',
+    'PreviewController dùng id "preview-<UUID>" làm key cho static map COMPILED; mỗi lần bấm Thử là một class mới, do một RuleClassLoader mới định nghĩa, và static map giữ Class nên giữ luôn loader.'
+  ],
+  answer: `**Tóm tắt:** Đây là **class leak trong Metaspace**. Endpoint "Thử quy tắc" gọi {{evaluate("preview-" + UUID, ...)}}; {{COMPILED}} là {{static ConcurrentHashMap}} dùng chung, nên **mỗi lần bấm Thử tạo một entry mới** với một class mới do {{RuleClassLoader}} mới định nghĩa. Static map giữ {{Class}} → giữ luôn classloader → không class nào được unload ({{unloaded_classes_total}} = 0). Chỉ có 37 rule production nhưng 5,5 giờ đã sinh khoảng 32 nghìn class, lấp đầy {{MaxMetaspaceSize=256m}}. Sửa gốc: **không để preview làm bẩn cache production** (dùng loader dùng-một-lần rồi bỏ, không giữ tham chiếu), cache theo **hash nội dung** và có giới hạn, đổi cả thế hệ khi rule thay đổi; không tăng {{MaxMetaspaceSize}}.
+
+### Vì sao heap trống mà vẫn OOM
+
+- **Metaspace** là vùng native memory, nằm ngoài heap, chứa metadata của class. Nó bị giới hạn bởi {{-XX:MaxMetaspaceSize}}, không liên quan {{-Xmx}}.
+- {{jmap -histo}} đếm **object trên heap**. Một class nhỏ trên heap chỉ là {{java.lang.Class}} vài trăm byte cộng một loader, tức vài MB cho 32 nghìn class, nên lẫn vào nhiễu. Phần nặng (khoảng 4,6 KB mỗi class) nằm trong Metaspace, histogram không thấy.
+- **Class chỉ được unload khi classloader của nó không còn reachable**, và việc này xảy ra trong GC (ở G1 là lúc Remark hoặc Full GC). Không có cơ chế unload từng class.
+
+### Dẫn chứng
+
+- {{classloader_stats}}: **28.417 loader {{vn.cartflow.promo.RuleClassLoader}}**, mỗi loader **Classes 1**, ChunkSz 5120, tất cả cùng **Parent 0x0000000800d01f28** ({{LaunchedClassLoader}}). 28.417 × 5.120 byte ≈ 139 MB, chiếm hơn một nửa Metaspace.
+- So sánh: {{LaunchedClassLoader}} (toàn bộ Spring, Hibernate, code ứng dụng) chỉ 14.871 class, khoảng 88 MB.
+- Metric: {{classes_loaded}} tăng 20.238 → 52.116 (+31.878) trong 5,6 giờ; {{classes_unloaded_total}} = 0 suốt gần 6 giờ. {{preview/s}} ~1,4; 1,4 × 20.160 giây ≈ 28.200, khớp số loader RuleClassLoader. Metaspace tăng ~25 MB/giờ, heap sau GC phẳng ~230–240 MB.
+- {{promo_rule}}: chỉ **37 rule** active, sửa gần nhất hôm trước. Lẽ ra chỉ cần 37 class (cộng vài class phụ trợ).
+- GC log: {{Pause Young (Concurrent Start) (Metadata GC Threshold)}}, sau đó {{Pause Remark}} (nơi G1 unload class) mà Metaspace vẫn {{261402K->261402K}}. Tiếp theo hai Full GC: {{Pause Full (Metadata GC Threshold)}} và {{Pause Full (Metadata GC Clear Soft References)}} — nỗ lực cuối trước OOM. Metaspace vẫn {{261582K}}, gần chạm 262144K (256 MB): không có gì để thu hồi, tất cả reachable.
+- Stack trace: OOM tại {{ClassLoader.defineClass1}}, gọi từ {{RuleClassLoader.define}} ← {{InMemoryFileManager.load}} ← {{RuleCompilerService.compile:57}} ← {{PreviewController.preview:33}}.
+- {{rule_draft}}: 214 bản nháp, mỗi lần bấm Thử sinh một id preview mới → mỗi lần một class.
+
+### Cơ chế bên trong
+
+1. {{ToolProvider.getSystemJavaCompiler()}} biên dịch chuỗi nguồn thành bytecode; {{InMemoryFileManager.load}} định nghĩa class bằng một {{RuleClassLoader}} **mới** mỗi lần.
+2. {{COMPILED.computeIfAbsent(ruleId, ...)}} với {{ruleId = "preview-" + UUID}} luôn là key mới → không bao giờ cache hit → luôn compile và put.
+3. Chuỗi tham chiếu: bean singleton {{RuleCompilerService}} → {{static COMPILED}} → {{Class}} (value) → {{RuleClassLoader}} của nó. Vì {{static}} sống suốt vòng đời JVM, không GC nào unload được.
+
+Nhận xét "cache để khỏi compile lại" chỉ đúng với rule production (id cố định). Với preview, id duy nhất biến cache thành **kho chứa class vô hạn**.
+
+### Cách sửa
+
+**Ngắn hạn (hotfix):**
+1. **Tách preview khỏi cache production.** Với preview, biên dịch vào một {{RuleClassLoader}} dùng-một-lần, chạy xong **bỏ mọi tham chiếu** (không put vào {{COMPILED}}), để GC unload được:
+
+~~~java
+public Object preview(String source, Map<String, Object> vars) throws Exception {
+    Class<?> cls = compile("preview", source);   // loader mới, KHÔNG lưu vào COMPILED
+    Object instance = cls.getDeclaredConstructor().newInstance();
+    return cls.getMethod("apply", Map.class).invoke(instance, vars);   // cls ra scope -> loader có thể unload
+}
+~~~
+
+2. **Cache production theo hash nội dung**, không theo id thủ công, và có giới hạn:
+
+~~~java
+String key = Integer.toHexString(source.hashCode()) + ":" + source.length();
+Class<?> cls = COMPILED.computeIfAbsent(key, k -> compile("rule_" + k, source));
+~~~
+
+3. Giảm tần suất bấm Thử bằng cách gộp nhiều lần thử trong một phiên, hoặc chạy preview trên một pod riêng.
+
+**Dài hạn:**
+- **Đổi cả thế hệ khi bộ rule thay đổi:** giữ một {{RuleClassLoader}} riêng cho mỗi "thế hệ" rule; khi reload, dựng thế hệ mới, chuyển sang, rồi **drop mọi tham chiếu** tới thế hệ cũ để cả cây class unload.
+- **Cân nhắc không biên dịch Java lúc chạy.** Nếu quy tắc chỉ là biểu thức điều kiện và phép tính, dùng SpEL đã parse sẵn hoặc rule engine (Drools, MVEL) dễ kiểm soát và audit hơn. Biên dịch mã Java tùy ý trong JVM thanh toán tương đương remote code execution: bắt buộc sandbox, giới hạn thời gian chạy, duyệt rule trước khi active, hoặc tách service riêng quyền tối thiểu.
+
+**Tăng MaxMetaspaceSize lên 512 MB hay bỏ giới hạn?** Không. Làm vậy chỉ dời sự cố từ ~6 giờ lên ~17 giờ. Bỏ giới hạn thì Metaspace ăn dần vào memory limit 3Gi và pod bị **OOMKilled** không có stack trace, khó chẩn đoán hơn. Giữ giới hạn hợp lý để lỗi lộ ra rõ ràng là đúng.
+
+### Phòng ngừa và alert
+
+- Alert khi {{rate(jvm_classes_loaded_classes)}} còn dương sau 30 phút kể từ khi khởi động; ứng dụng ổn định thì số class gần như phẳng sau warm-up.
+- Alert khi Metaspace dùng trên 80% {{MaxMetaspaceSize}}, và khi GC log có cause {{Metadata GC Threshold}} lặp lại.
+- Test tích hợp: bấm Thử 10.000 lần, assert số class tăng không quá số rule + số lần đổi nội dung.
+- Code review: cấm {{JavaCompiler}}/{{GroovyShell.parse}}/{{ScriptEngine.eval}} với nguồn dạng chuỗi trong request path nếu không có cache theo hash; cấm {{static Map}} giữ {{Class}}.
+
+> Senior tip: Khi thấy OOM Metaspace, việc đầu tiên là chạy {{jcmd <pid> VM.classloader_stats}} và nhìn **số lượng loader và parent**. Hàng nghìn loader cùng loại, mỗi loader 1 class, gần như luôn là sinh class động trong hot path (javac API, Groovy, JSR-223, proxy, bytecode generation). Bẫy ở đây là **id preview duy nhất** dùng chung cache với production: cùng một map static, nhưng key duy nhất biến nó thành leak. Fix thật sự là **cắt mọi tham chiếu** để loader thành rác, chứ không phải cho Metaspace to hơn.`,
+  rubric: [
+    'Giải thích Metaspace là native memory chứa metadata của class, tách biệt heap; histogram heap không thấy, class chỉ unload khi loader unreachable.',
+    'Dẫn chứng: 28.417 RuleClassLoader mỗi cái 1 class cùng parent LaunchedClassLoader, classes_loaded tăng 20238->52116, unloaded=0, hai Full GC (Metadata GC Threshold, Clear Soft References) không giảm Metaspace.',
+    'Chỉ đúng nguyên nhân: PreviewController dùng id preview-<UUID> làm key cho static COMPILED dùng chung, mỗi lần bấm Thử sinh class mới do RuleClassLoader mới định nghĩa; chỉ 37 rule production nên chỉ cần 37 class.',
+    'Đề xuất compile một lần theo hash nội dung và cache có giới hạn, tách preview dùng loader dùng-một-lần rồi bỏ, đổi cả thế hệ khi rule thay đổi; nêu rủi ro bảo mật của biên dịch Java tùy ý.',
+    'Phản biện tăng hoặc bỏ MaxMetaspaceSize (chỉ dời sự cố, có thể thành OOMKilled), và có alert theo class loaded rate và Metaspace usage.'
+  ],
+  tags: ['metaspace', 'classloader-leak', 'javac', 'java-compiler', 'runtime-compilation', 'oom', 'class-unloading', 'preview']
+}
 )
