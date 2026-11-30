@@ -8320,7 +8320,7 @@ public class JdbcAuditAppender extends AppenderBase<ILoggingEvent> {
     'Khác với lab-thread-033 (lock file do volume DEBUG): ở đây block là do **JDBC INSERT sync vào DB** cạn connection pool, không phải lock file.'
   ],
   answer: `**Tóm tắt:** Custom Logback appender {{JdbcAuditAppender}} ghi mỗi event log vào bảng {{audit_log}} qua {{PreparedStatement.executeUpdate()}} **đồng bộ trên thread logging** (http-nio), lấy connection từ cùng HikariCP dùng cho nghiệp vụ. Mỗi request sinh 3 event audit -> 6000 INSERT/s. Pool 20 connection nhanh chóng cạn: 20 thread giữ connection đang INSERT, 189 thread WAITING tại {{ConcurrentBag.borrow}} chờ connection -> toàn bộ API (kể cả health) treo. CPU/DB cao (~55-60%) vì 6000 INSERT/s gây tải DB.\n\n### Nguyên nhân gốc\n\n~~~java\nprotected void append(ILoggingEvent event) {  // chạy trên http-nio thread\n    try (Connection conn = dataSource.getConnection();  // lấy từ HikariCP nghiệp vụ\n         PreparedStatement ps = conn.prepareStatement(sql)) {\n        ps.executeUpdate();  // INSERT audit, block chờ DB\n    }\n}\n~~~\n\nChuỗi sự kiện:\n1. Request đến -> AuditFilter gọi logger.info -> JdbcAuditAppender.append().\n2. append() gọi dataSource.getConnection() -> mượn 1 trong 20 connection Hikari.\n3. append() gọi ps.executeUpdate() -> INSERT audit_log, block ~50ms chờ PostgreSQL. Connection bị giữ **toàn bộ 50ms**.\n4. 2000 req/s * 3 event = 6000 INSERT/s -> cần ~300 connection đồng thời (Little's law) > pool 20 -> 20 connection hết, thread còn lại chờ connection-timeout (30s) -> 504.\n\nVì audit ghi **trước khi** response trả về (trong filter), thread nghiệp vụ bị giữ chờ audit xong -> nguyên nhân cascade.\n\n### Dẫn chứng\n\n- **Thread dump:** {{http-nio-8080-exec-12}} {{RUNNABLE}} tại {{PreparedStatement.executeUpdate}} (dòng 60) giữ 1 connection đang INSERT audit. {{http-nio-8080-exec-41/97}} {{WAITING (parking)}} tại {{ConcurrentBag.borrow}} ← {{HikariPool.getConnection}} ← {{JdbcAuditAppender.getConnection:88}} chờ mượn connection.\n- **Metric:** {{hikaricp.active=20, idle=0, pending=90}} -> pool đầy, 90 request chờ connection. {{tomcat_threads_busy=190}}.\n- **Log:** mỗi request 3 event audit, 6000 INSERT/s. PostgreSQL ~60% CPU -> tải do audit INSERT.\n- **Little's law:** 6000 INSERT/s × 50ms = 300 connection cần > 20 pool -> cạn chắc chắc.\n\n### Cách sửa\n\n**Sửa 1 — AsyncAppender (khuyên dùng, giảm chặn ngay):\n\n~~~xml\n<appender name=\"AUDIT_DB_ASYNC\" class=\"ch.qos.logback.classic.AsyncAppender\">\n  <queueSize>10000</queueSize>\n  <neverBlock>true</neverBlock>  <!-- đầy thì discard log, không block request -->\n  <appender-ref ref=\"AUDIT_DB\"/>\n</appender>\n\n<logger name=\"vn.pay.ledger.audit\" level=\"INFO\" additivity=\"false\">\n  <appender-ref ref=\"AUDIT_DB_ASYNC\"/>\n</logger>\n~~~\n\nRequest thread chỉ enqueue (O(1), không chờ DB). Worker thread riêng lấy queue rồi INSERT. Mất log khi queue đầy (chấp nhận được cho audit).\n\n**Sửa 2 — Tách HikariCP riêng cho audit:\n\n~~~java\n@Bean(\"auditDataSource\")\npublic DataSource auditDataSource() { ... pool=10, riêng cho audit ... }\n~~~\n\nAudit không cạn connection nghiệp vụ. Nhưng audit vẫn chậm (INSERT sync) -> có thể timeout riêng.\n\n**Sửa 3 — Batch audit qua Kafka/queue (khuyên dùng dài hạn):\n\nRequest thread gửi audit vào Kafka topic (không block, O(1)). Consumer riêng consumes batch và ghi DB. Không ảnh hưởng request thread.\n\n**Sửa 4 — Không ghi audit trong request thread / chỉ ghi khi lỗi:\n\nGiảm tần suất audit, chỉ ghi sự kiện quan trọng (lỗi, tx > ngưỡng), không ghi mọi request.\n\n| Cách | Request thread không block? | Không cạn connection nghiệp vụ? | Mất log? | Phức tạp |\n|---|---|---|---|---|\n| AsyncAppender | Có (enqueue O(1)) | Có (vẫn dùng cùng pool, nhưng worker) | Có (khi queue đầy) | Thấp |\n| HikariCP riêng cho audit | Không (vẫn chờ audit pool) | Có (nghiệp vụ không cạn) | Có | Trung bình |\n| Kafka + batch consumer | Có | Có | Có (eventual) | Cao |\n| Chỉ ghi khi lỗi | Có (ít event) | Có | Có (mất chi tiết) | Thấp |\n\n### Phòng ngừa\n\n- **Quy tắc review:** **CẤM** custom Logback/JUL appender làm blocking I/O (JDBC, HTTP, file sync) trên thread logging. Appender phải non-blocking hoặc ghi qua AsyncAppender.\n- **Static analysis:** Error Prone/SpotBugs flag appender class dùng {{PreparedStatement}}, {{Connection}}, {{HttpClient}} trong append().\n- **Test:** Load test 2000 req/s với audit bật, assert p99 < 200ms và Hikari pending = 0.\n- **Observability:** Metric {{hikaricp_connections_pending}} alert > 0 kéo dài; custom metric audit_insert_latency_seconds; alert khi > 100ms.\n- **Config:** Audit DataSource phải riêng với nghiệp vụ, pool size nhỏ, connection-timeout ngắn để fail fast.\n\n> Senior tip: Ghi audit vào DB **đồng bộ trong request thread** là anti-pattern kinh điển: audit không nên làm chậm business transaction. Nguyên tắc: **audit log = eventual consistency, không block request**. Nếu compliance bắt buộc ghi đều đặn, hãy dùng AsyncAppender (chấp nhận mất log khi nghẽn) hoặc Kafka batch consumer. Đừng bao giờ chia sẻ HikariCP giữa nghiệp vụ và audit — nếu audit cạn pool, toàn bộ API ngừng hoạt động.`,
-  rubric: [
+rubric: [
     'Chỉ ra đúng: JdbcAuditAppender gọi PreparedStatement.executeUpdate INSERT audit đồng bộ trên http-nio, lấy connection từ cùng HikariCP nghiệp vụ -> 20 connection cạn, 189 thread WAITING ConcurrentBag.borrow.',
     'Tính Little\'s law: 6000 INSERT/s × 50ms = 300 connection cần > pool 20 -> cạn. Thread exec-12 RUNNABLE giữ connection INSERT, exec-41/97 WAITING chờ connection.',
     'Trích dẫn artifact: jstack exec-12 RUNNABLE PreparedStatement.executeUpdate (dòng 60); exec-41 WAITING ConcurrentBag.borrow (dòng 88 getConnection); metric active=20 idle=0 pending=90; log 3 event/request = 6000 INSERT/s.',
@@ -8328,6 +8328,488 @@ public class JdbcAuditAppender extends AppenderBase<ILoggingEvent> {
     'Phân biệt với lab-thread-033 (lock file do volume DEBUG): ở đây block là JDBC INSERT sync vào DB cạn connection pool, không phải lock file.'
   ],
   tags: ['logging', 'logback', 'jdbc-appender', 'custom-appender', 'hikaricp', 'connection-pool', 'audit', 'blocking-io', 'little-law', 'async-appender']
+},
+{
+  id: 'lab-thread-043',
+  category: 'thread',
+  title: 'CompletableFuture + parallelStream trên commonPool gọi HTTP blocking → toàn bộ ứng dụng nghẽn, Tomcat thread chờ awaitQuiescence',
+  level: 'senior',
+  scenario: `### Bối cảnh
+
+Hệ thống **PayVN Invoice** (Spring Boot 3.4, Java 21, Tomcat maxThreads=200, pod 8 vCPU → commonPool parallelism=7) có endpoint {{POST /invoices/batch-generate}} tạo hóa đơn hàng loạt. Code sử dụng {{CompletableFuture.supplyAsync(() -> generatePdf(item))}} (không truyền executor) và bên trong thư viện PDF bên thứ ba dùng {{items.parallelStream().map(this::renderPage)}} để render song song. Mỗi {{generatePdf}} gọi HTTP sang **Font Service** nội bộ (tải font, ~800ms p99) và **Storage Service** (upload PDF, ~1.2s p99).
+
+Ngày thường (~50 req/s, mỗi req 20 item) p99 ~3s. Lúc **09:15 ngày 15/10/2026** flash sale khiến tải vọt lên ~200 req/s. {{/invoices/batch-generate}} trả **504 sau 30s**, p99 vọt lên **25s**. CPU pod chỉ **18%**, Font Service p99 < 900ms, Storage p99 < 1.3s, DB rảnh. Thread dump lúc 09:18 cho thấy hàng chục {{ForkJoinPool.commonPool-worker-*}} đang {{RUNNABLE}} tại {{SocketInputStream.socketRead0}} (đọc HTTP response), hàng trăm {{http-nio-8080-exec-*}} {{WAITING (parking)}} tại {{ForkJoinPool.awaitJoin}}/{{awaitQuiescence}}.
+
+### Triệu chứng
+
+- Health check {{GET /actuator/health}} timeout (Tomcat thread pool exhausted).
+- Metric: {{commonPool active=50+ idle=0}} (parallelism=7), {{tomcat threads busy=190}}, {{cpu=18%}}.
+- Không exception trong log, chỉ thấy {{WARN ... ForkJoinPool.commonPool worker thread ... blocked on I/O}}.
+- Restart pod không giúp: request queue tích tụ, pod mới lên lại bị nghẽn ngay.
+
+### Số liệu quan trọng
+
+- {{CompletableFuture.supplyAsync(() -> generatePdf(item))}} → chạy trên commonPool (không có executor tùy chỉnh).
+- Thư viện PDF dùng {{parallelStream()}} → cũng chạy trên commonPool.
+- Mỗi item: 2 HTTP call blocking (~2s tổng) trên commonPool worker.
+- 200 req/s × 20 item = 4000 task/s cần commonPool. commonPool 7 worker × (1/2s) ≈ 3.5 task/s throughput lý thuyết → **nghẽn tràn lan**.
+- ForkJoinPool tạo **compensatory threads** khi detect worker block I/O → thread count bùng nổ (50+ worker thay vì 7).
+- Tomcat thread gọi {{collect()}} trên stream từ CompletableFuture → {{awaitQuiescence}} chờ commonPool xong → giữ thread Tomcat 30s.
+- Font Service/Storage Service khỏe → bottleneck là **commonPool bị chiếm bởi I/O**, không phải downstream.`,
+  artifacts: [
+    {
+      name: 'jstack-invoice-batch-09-18.txt',
+      lang: 'text',
+      content: `2026-10-15 09:18:42
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"ForkJoinPool.commonPool-worker-0" #22 daemon prio=5 os_prio=0 cpu=12450.33ms elapsed=18500.22s tid=0x00007f8b2c001000 nid=0x1f4a runnable  [0x00007f8a8c7f0000]
+   java.lang.Thread.State: RUNNABLE
+        at java.net.SocketInputStream.socketRead0(java.base@21.0.4/Native Method)
+        at java.net.SocketInputStream.socketRead(java.base@21.0.4/SocketInputStream.java:115)
+        at java.net.SocketInputStream.read(java.base@21.0.4/SocketInputStream.java:168)
+        at org.apache.hc.core5.http.impl.io.SessionInputBufferImpl.fillBuffer(SessionInputBufferImpl.java:149)
+        at org.apache.hc.client5.http.impl.classic.InternalHttpClient.doExecute(InternalHttpClient.java:174)
+        at vn.pay.invoice.font.FontClient.downloadFont(FontClient.java:45)
+        at vn.pay.invoice.pdf.PdfRenderer.lambda$renderPages$0(PdfRenderer.java:67)
+        at java.util.stream.ReferencePipeline$3$1.accept(java.base@21.0.4/ReferencePipeline.java:197)
+        at java.util.concurrent.ForkJoinPool$WorkQueue.runTask(java.base@21.0.4/ForkJoinPool.java:1608)
+        at java.util.concurrent.ForkJoinPool.runWorker(java.base@21.0.4/ForkJoinPool.java:1622)
+        at java.util.concurrent.ForkJoinWorkerThread.run(java.base@21.0.4/ForkJoinWorkerThread.java:188)
+
+"ForkJoinPool.commonPool-worker-1" #23 daemon prio=5 os_prio=0 cpu=11980.11ms elapsed=18500.22s tid=0x00007f8b2c002000 nid=0x1f4b runnable  [0x00007f8a8c6f0000]
+   java.lang.Thread.State: RUNNABLE
+        at java.net.SocketInputStream.socketRead0(java.base@21.0.4/Native Method)
+        at java.net.SocketInputStream.socketRead(java.base@21.0.4/SocketInputStream.java:115)
+        at java.net.SocketInputStream.read(java.base@21.0.4/SocketInputStream.java:168)
+        at org.apache.hc.core5.http.impl.io.SessionInputBufferImpl.fillBuffer(SessionInputBufferImpl.java:149)
+        at org.apache.hc.client5.http.impl.classic.InternalHttpClient.doExecute(InternalHttpClient.java:174)
+        at vn.pay.invoice.storage.StorageClient.uploadPdf(StorageClient.java:52)
+        at vn.pay.invoice.pdf.PdfRenderer.lambda$renderPages$1(PdfRenderer.java:72)
+        at java.util.concurrent.ForkJoinPool.runWorker(java.base@21.0.4/ForkJoinPool.java:1622)
+        at java.util.concurrent.ForkJoinWorkerThread.run(java.base@21.0.4/ForkJoinWorkerThread.java:188)
+
+... (worker-2 đến worker-49: TẤT CẢ RUNNABLE tại SocketInputStream.socketRead0, đang gọi FontClient.downloadFont HOẶC StorageClient.uploadPdf) ...
+# Tổng: 50 thread ForkJoinPool.commonPool-worker-* (parallelism=7) → compensatory threads do I/O blocking
+
+"http-nio-8080-exec-12" #48 daemon prio=5 os_prio=0 cpu=120.44ms elapsed=28.50s tid=0x00007f8b2c010000 nid=0x2001 waiting on condition  [0x00007f8a8b0f6000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Unsafe.java:1234)
+        - parking to wait for  <0x00000000e0a1b2c0> (a java.util.concurrent.ForkJoinPool)
+        at java.util.concurrent.ForkJoinPool.awaitJoin(java.base@21.0.4/ForkJoinPool.java:2903)
+        at java.util.stream.ReferencePipeline.collect(ReferencePipeline.java:686)
+        at vn.pay.invoice.service.InvoiceService.generateBatch(InvoiceService.java:88)
+        at vn.pay.invoice.controller.InvoiceController.batchGenerate(InvoiceController.java:45)
+        ... (spring dispatch) ...
+
+"http-nio-8080-exec-45" #81 daemon prio=5 os_prio=0 cpu=98.20ms elapsed=27.80s tid=0x00007f8b2c020000 nid=0x2002 waiting on condition  [0x00007f8a8b1f7000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Unsafe.java:1234)
+        - parking to wait for  <0x00000000e0a1b2c0> (a java.util.concurrent.ForkJoinPool)
+        at java.util.concurrent.ForkJoinPool.awaitQuiescence(java.base@21.0.4/ForkJoinPool.java:2945)
+        at java.util.stream.ReferencePipeline.collect(ReferencePipeline.java:686)
+        at vn.pay.invoice.service.InvoiceService.generateBatch(InvoiceService.java:88)
+        ... (giống exec-12) ...
+
+... (exec-46 đến exec-190: TẤT CẢ WAITING (parking) tại awaitJoin/awaitQuiescence chờ <0x00000000e0a1b2c0>) ...
+
+JNI global refs: 42, weak refs: 0`
+    },
+    {
+      name: 'InvoiceService.java',
+      lang: 'java',
+      content: `@Service
+@RequiredArgsConstructor
+public class InvoiceService {
+    private final PdfRenderer pdfRenderer;      // thư viện bên 3, dùng parallelStream
+    private final InvoiceRepository invoiceRepo;
+
+    public List<InvoiceResult> generateBatch(InvoiceBatchRequest req) {
+        // BUG 1: CompletableFuture không truyền executor → dùng commonPool
+        List<CompletableFuture<InvoiceResult>> futures = req.getItems().stream()
+            .map(item -> CompletableFuture.supplyAsync(() -> generatePdf(item)))
+            .toList();
+
+        // BUG 2: collect() → awaitQuiescence chờ commonPool, thread Tomcat bị giữ
+        return futures.stream()
+            .map(CompletableFuture::join)
+            .toList();
+    }
+
+    private InvoiceResult generatePdf(InvoiceItem item) {
+        // Thư viện PDF dùng parallelStream → CŨNG chạy trên commonPool
+        byte[] pdfBytes = pdfRenderer.renderPages(item.getPages());
+        String url = storageClient.upload(pdfBytes);
+        return InvoiceResult.of(item.getId(), url);
+    }
 }
 
+// PdfRenderer.java (thư viện bên 3, không sửa được ngay)
+public class PdfRenderer {
+    public byte[] renderPages(List<Page> pages) {
+        // parallelStream trên commonPool, mỗi page gọi HTTP tải font
+        return pages.parallelStream()
+            .map(this::renderPage)   // renderPage → FontClient.downloadFont (HTTP blocking)
+            .collect(Collectors.toList());
+    }
+}`
+    }
+  ],
+  questions: [
+    'Vì sao CPU chỉ 18% mà toàn bộ ứng dụng nghẽn? Chỉ ra hai pool bị cạn cùng lúc và dẫn chứng từ dump.',
+    'Giải thích mechanism: ForkJoinPool tạo compensatory threads khi worker block I/O → thread count commonPool bùng nổ từ 7 lên 50+. Điều này làm gì đến Tomcat thread?',
+    'Sửa thế nào (ngắn hạn, dài hạn) để vừa giải phóng commonPool vừa không chặn Tomcat thread? Nêu trade-off của từng cách.'
+  ],
+  hints: [
+    'Đọc dump: commonPool-worker-* RUNNABLE tại SocketInputStream.socketRead0 (blocking I/O HTTP). Tomcat exec-* WAITING (parking) tại awaitJoin/awaitQuiescence chờ monitor <0x00000000e0a1b2c0> (ForkJoinPool).',
+    'commonPool parallelism=7 (8 vCPU - 1). Mỗi task I/O ~2s → throughput max ~3.5 task/s. Nhu cầu 4000 task/s → compensatory threads bùng nổ, nhưng mỗi thread vẫn block I/O → không giải quyết được.',
+    'Tomcat thread giữ kết quả CompletableFuture.join() → awaitQuiescence → chờ commonPool xong. 200 req/s × 30s chờ = 6000 thread Tomcat cần → pool 200 exhausted → 504.'
+  ],
+  answer: `### Nguyên nhân gốc
+
+Hai lỗi chồng nhau khiến **commonPool trở thành nút thắt chung** cho toàn ứng dụng:
+
+1. **{{CompletableFuture.supplyAsync(() -> generatePdf(item))}} không truyền executor** → chạy trên {{ForkJoinPool.commonPool}}.
+2. **Thư viện PDF dùng {{parallelStream()}}** → **cũng** chạy trên {{commonPool}}.
+3. Cả hai cùng làm **blocking HTTP call** (Font Service ~800ms, Storage ~1.2s) trên worker thread commonPool.
+
+Khi tải tăng (200 req/s × 20 item = 4000 task/s), 7 worker commonPool bị chiếm hết bởi I/O blocking. ForkJoinPool detect worker block → sinh **compensatory threads** (từ 7 lên 50+ trong dump), nhưng mỗi thread mới cũng block I/O → throughput thực vẫn ~3.5 task/s.
+
+Tomcat thread gọi {{CompletableFuture.join()}} / {{stream.collect()}} → {{awaitJoin}}/{{awaitQuiescence}} **park chờ commonPool hoàn thành**. Mỗi request giữ thread Tomcat ~30s (timeout) → Tomcat thread pool (200) exhausted → health check fail, 504.
+
+CPU 18% xác nhận workload là **I/O-bound**, không phải CPU-bound.
+
+### Dẫn chứng
+
+1. **commonPool worker làm I/O blocking**: {{"ForkJoinPool.commonPool-worker-0" ... RUNNABLE ... at java.net.SocketInputStream.socketRead0 ... at vn.pay.invoice.font.FontClient.downloadFont ... at vn.pay.invoice.pdf.PdfRenderer.lambda$renderPages$0}} — worker thread đang đọc socket HTTP, không chạy bytecode Java.
+
+2. **Tomcat thread chờ commonPool**: {{"http-nio-8080-exec-12" ... WAITING (parking) ... at java.util.concurrent.ForkJoinPool.awaitJoin ... - parking to wait for <0x00000000e0a1b2c0> (a java.util.concurrent.ForkJoinPool)}} — thread web chờ parallelStream/CompletableFuture hoàn thành nhưng pool không có worker rảnh.
+
+3. **Thread count bùng nổ**: 50+ {{ForkJoinPool.commonPool-worker-*}} thread (so với parallelism 7) → ForkJoinPool tạo compensatory threads vì detect worker bị block lâu.
+
+4. **CPU thấp (18%)**: Xác nhận workload là I/O-bound, không phải CPU-bound.
+
+### Cách sửa
+
+**Ngắn hạn (hotfix, deploy trong giờ):**
+
+- Tắt {{parallelStream}} trong thư viện PDF bằng config hoặc wrapper. Nếu thư viện không hỗ trợ config, fork thư viện và thay {{parallelStream()}} → {{stream()}} (sequential). Hoặc set system property: {{-Djava.util.concurrent.ForkJoinPool.common.parallelism=1}} (giảm thiệt hại nhưng không giải quyết gốc rễ).
+- Thêm timeout HTTP ngắn cho Font Service / Storage Service: connect 500ms, read 2s.
+
+**Dài hạn (root cause fix):**
+
+1. **Không bao giờ dùng commonPool cho I/O-bound work**. Tạo dedicated executor cho PDF generation:
+
+~~~java
+// Config executor cho PDF generation
+@Bean
+public ExecutorService pdfExecutor() {
+    return new ThreadPoolExecutor(
+        4, 16, 60L, TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>(100),
+        new ThreadFactoryBuilder().setNameFormat("pdf-worker-%d").build(),
+        new ThreadPoolExecutor.CallerRunsPolicy() // backpressure
+    );
+}
+
+// Service dùng executor riêng
+@Service
+@RequiredArgsConstructor
+public class InvoiceService {
+    private final ExecutorService pdfExecutor;
+    private final PdfRenderer pdfRenderer;      // đã fix: dùng sequential stream
+    private final InvoiceRepository invoiceRepo;
+
+    public List<InvoiceResult> generateBatch(InvoiceBatchRequest req) {
+        List<CompletableFuture<InvoiceResult>> futures = req.getItems().stream()
+            .map(item -> CompletableFuture.supplyAsync(() -> generatePdf(item), pdfExecutor))
+            .toList();
+        return futures.stream()
+            .map(CompletableFuture::join)
+            .toList();
+    }
+
+    private InvoiceResult generatePdf(InvoiceItem item) {
+        // pdfRenderer giờ dùng sequential stream (đã fix thư viện)
+        byte[] pdfBytes = pdfRenderer.renderPages(item.getPages());
+        String url = storageClient.upload(pdfBytes);
+        return InvoiceResult.of(item.getId(), url);
+    }
+}
+~~~
+
+2. **Cập nhật thư viện PDF** lên bản mới (nếu có) đã fix vấn đề này, hoặc PR fix lên upstream: thay {{parallelStream}} bằng sequential hoặc cho phép inject custom {{ExecutorService}}.
+
+3. **Bảo vệ commonPool**: Thêm {{ForkJoinPool.ManagedBlocker}} cho blocking I/O nếu buộc phải dùng commonPool (không khuyến khích). Hoặc dùng {{CompletableFuture.supplyAsync(() -> blockingCall(), customExecutor)}} ở mọi nơi.
+
+4. **Monitoring**: Alert khi {{ForkJoinPool.commonPool.getPoolSize() > parallelism * 2}} hoặc thread count commonPool worker > 50.
+
+### Phòng ngừa
+
+- **Code review**: Bắt buộc flag mọi {{parallelStream()}}, {{CompletableFuture.supplyAsync()}} không có executor tùy chỉnh. Yêu cầu justify: "Tại sao workload này là CPU-bound và an toàn cho commonPool?".
+- **Architecture decision**: Quy định commonPool **chỉ** dùng cho CPU-bound, short-lived task (parallel sort, map-reduce thuần tính toán). Mọi I/O (DB, HTTP, file) phải dùng dedicated executor.
+- **Dependency audit**: Quét thư viện bên thứ ba dùng ForkJoinPool (grep {{parallelStream}}, {{ForkJoinPool}}, {{CompletableFuture}} trong jar). Test load thư viện trước khi tích hợp.
+- **Chaos engineering**: Inject latency vào font-service, quan sát ảnh hưởng đến endpoint không liên quan.
+- **Documentation**: Ghi rõ trong ADR: "commonPool là shared resource, không isolate được tenant/workload".
+
+> Senior tip: commonPool là "tragedy of the commons" trong JVM. Một thư viện dùng sai (blocking I/O trong parallelStream) làm sập toàn bộ ứng dụng. Luôn giả định thư viện bên thứ ba có thể dùng commonPool sai → wrap bằng executor riêng hoặc chạy ở process riêng (sidecar). Trong Spring Boot 3.2+, dùng {{@Async("pdfExecutor")}} thay vì CompletableFuture thủ công để nhất quán.`,
+  rubric: [
+    'Xác định đúng: CompletableFuture + thư viện PDF parallelStream đều dùng commonPool cho blocking HTTP → commonPool nghẽn, compensatory threads bùng nổ, Tomcat thread chờ awaitQuiescence exhausted.',
+    'Trích dẫn artifact: commonPool-worker-* RUNNABLE trên SocketInputStream.socketRead0 (block I/O); Tomcat exec-* WAITING (parking) trên ForkJoinPool.awaitJoin/awaitQuiescence chờ monitor <0x00000000e0a1b2c0>; thread count commonPool 50+ vs parallelism 7.',
+    'Giải thích mechanism: ForkJoinPool tạo compensatory threads khi worker block I/O → thread count bùng nổ nhưng throughput không tăng vì vẫn block I/O. Tomcat thread giữ chờ commonPool → pool exhausted.',
+    'Đề xuất sửa ngắn hạn: tắt parallelStream thư viện PDF, giảm parallelism; dài hạn: dedicated executor cho PDF (CompletableFuture.supplyAsync(task, pdfExecutor)), cập nhật thư viện, monitoring pool size.',
+    'Phòng ngừa: code review flag parallelStream/CompletableFuture không có executor, dependency audit, chaos engineering, ADR commonPool chỉ cho CPU-bound.'
+  ],
+  tags: ['forkjoinpool', 'commonpool', 'parallelstream', 'completablefuture', 'blocking-io', 'thread-starvation', 'compensatory-threads', 'awaitquiescence', 'library', 'pdf', 'spring-boot']
+},
+{
+  id: 'lab-thread-044',
+  category: 'thread',
+  title: 'synchronized bao quanh DB call gây 200+ thread BLOCKED trên cùng monitor, 1 thread RUNNABLE tại socketRead',
+  level: 'senior',
+  scenario: `### Bối cảnh
+
+Hệ thống **PayVN Wallet** (Spring Boot 3.4, Java 21, Tomcat maxThreads=200, HikariCP maximumPoolSize=50, PostgreSQL 15) xử lý chuyển tiền nội bộ. Code chuyển tiền dùng {{synchronized}} trên object {{accountId}} (qua {{ConcurrentHashMap.computeIfAbsent}}) để đảm bảo tính nhất quán số dư (tránh double-spending). Logic trong critical section: {{validate}} → {{SELECT ... FOR UPDATE}} → **gọi service rủi ro (HTTP, ~5s p99)** → {{UPDATE balance}} → commit.
+
+Ngày thường (~100 req/s) p99 ~200ms. Lúc **14:30 ngày 20/11/2026** service rủi ro bị chậm (p99 vọt lên **30s**, timeout 30s). Hệ thống nhận ~500 req/s (retry từ client). {{/api/v1/transfer}} trả **504 sau 30s**, p99 vọt lên **28s**. CPU pod chỉ **8%**, HikariCP: {{activeConnections=50, idleConnections=0, threadsAwaitingConnection=180}}, PostgreSQL: {{active=50, idle_in_transaction=0}}. Thread dump lúc 14:32 cho thấy **199 thread {{http-nio-8080-exec-*}} {{BLOCKED}} chờ cùng một monitor**, **1 thread {{RUNNABLE}} tại {{SocketInputStream.socketRead0}}** (đang UPDATE DB), các thread còn lại {{WAITING}} chờ HikariCP connection.
+
+### Triệu chứng
+
+- Health check timeout, readiness probe fail → k8s kill pod → cascade failure.
+- Log chỉ thấy: {{WARN ... HikariPool-1 - Thread starvation or clock leap detected}}.
+- Restart pod không giúp: request queue tích tụ, pod mới lên lại bị nghẽn ngay.
+
+### Số liệu quan trọng
+
+- {{synchronized(accountLock)}} bao quanh toàn bộ logic: validate → select for update → **gọi HTTP service rủi ro (30s)** → update balance → commit.
+- {{accountLock}} = {{lockMap.computeIfAbsent(accountId, k -> new Object())}}.
+- 500 req/s, mỗi request giữ lock 30s (do HTTP timeout) → tại một thời điểm ~15.000 thread muốn lock, nhưng Tomcat max 200 → **200 thread Tomcat đều BLOCKED chờ lock**.
+- Thread duy nhất RUNNABLE (exec-150) đang HOLD lock và thực hiện {{UPDATE}} (socketRead chờ PostgreSQL ACK).
+- 49 thread khác ĐÃ lấy lock (qua select for update) nhưng đang {{WAITING}} chờ HikariCP connection (pool 50, 1 đang UPDATE, 49 chờ connection).
+- HikariCP pool 50 << thread count → hầu hết thread sau khi lấy lock vẫn phải chờ connection pool, nhưng **root cause là lock serialization**.`,
+  artifacts: [
+    {
+      name: 'jstack-transfer-blocked-14-32.txt',
+      lang: 'text',
+      content: `2026-11-20 14:32:15
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"http-nio-8080-exec-10" #45 prio=5 os_prio=0 cpu=120.45ms elapsed=28.50s tid=0x00007f8b2c001000 nid=0x1f4a waiting for monitor entry [0x00007f8a8c7f0000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at vn.pay.wallet.service.TransferService.transfer(TransferService.java:67)
+        - waiting to lock <0x00000000f1a2b3c0> (a java.lang.Object)
+        at vn.pay.wallet.controller.TransferController.transfer(TransferController.java:35)
+        ... (spring dispatch) ...
+
+"http-nio-8080-exec-11" #46 prio=5 os_prio=0 cpu=118.32ms elapsed=27.80s tid=0x00007f8b2c002000 nid=0x1f4b waiting for monitor entry [0x00007f8a8c6f0000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at vn.pay.wallet.service.TransferService.transfer(TransferService.java:67)
+        - waiting to lock <0x00000000f1a2b3c0> (a java.lang.Object)
+        ... (giống exec-10) ...
+
+... (tương tự exec-12 đến exec-199, TẤT CẢ BLOCKED waiting to lock <0x00000000f1a2b3c0>) ...
+
+"http-nio-8080-exec-150" #185 prio=5 os_prio=0 cpu=115.20ms elapsed=30.00s tid=0x00007f8b2c050000 nid=0x1f50 runnable [0x00007f8a8bff0000]
+   java.lang.Thread.State: RUNNABLE
+        at java.net.SocketInputStream.socketRead0(java.base@21.0.4/Native Method)
+        at java.net.SocketInputStream.socketRead(java.base@21.0.4/SocketInputStream.java:115)
+        at java.net.SocketInputStream.read(java.base@21.0.4/SocketInputStream.java:168)
+        at org.postgresql.core.PGStream.receiveChar(PGStream.java:389)
+        at org.postgresql.core.v3.QueryExecutorImpl.processResults(QueryExecutorImpl.java:2105)
+        at org.postgresql.jdbc.PgStatement.executeInternal(PgStatement.java:448)
+        at org.postgresql.jdbc.PgStatement.execute(PgStatement.java:369)
+        at org.postgresql.jdbc.PgPreparedStatement.executeWithFlags(PgPreparedStatement.java:168)
+        at org.postgresql.jdbc.PgPreparedStatement.executeUpdate(PgPreparedStatement.java:135)
+        at com.zaxxer.hikari.pool.ProxyPreparedStatement.executeUpdate(ProxyPreparedStatement.java:61)
+        at com.zaxxer.hikari.pool.HikariProxyPreparedStatement.executeUpdate(HikariProxyPreparedStatement.java)
+        at vn.pay.wallet.service.TransferService.updateBalance(TransferService.java:142)
+        - locked <0x00000000f1a2b3c0> (a java.lang.Object)
+        at vn.pay.wallet.service.TransferService.transfer(TransferService.java:95)
+        at vn.pay.wallet.controller.TransferController.transfer(TransferController.java:35)
+
+"http-nio-8080-exec-151" #186 prio=5 os_prio=0 cpu=0.05ms elapsed=29.50s tid=0x00007f8b2c051000 nid=0x1f51 waiting on condition [0x00007f8a8bef0000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Unsafe.java:1234)
+        - parking to wait for <0x00000000e0a1b2c0> (a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject)
+        at java.util.concurrent.locks.LockSupport.park(LockSupport.java:341)
+        at com.zaxxer.hikari.pool.HikariPool.awaitConnection(HikariPool.java:632)
+        at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:246)
+        at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:212)
+        at com.zaxxer.hikari.HikariDataSource.getConnection(HikariDataSource.java:134)
+        at org.hibernate.engine.jdbc.connections.internal.DatasourceConnectionProviderImpl.getConnection(DatasourceConnectionProviderImpl.java:122)
+        at org.hibernate.internal.NonContextualJdbcConnectionAccess.obtainConnection(NonContextualJdbcConnectionAccess.java:35)
+        at org.hibernate.engine.jdbc.internal.LogicalConnectionImpl.obtainConnection(LogicalConnectionImpl.java:280)
+        at org.hibernate.engine.jdbc.internal.LogicalConnectionImpl.getConnection(LogicalConnectionImpl.java:168)
+        at org.hibernate.resource.jdbc.internal.LogicalConnectionManagedImpl.getConnection(LogicalConnectionManagedImpl.java:113)
+        at org.hibernate.resource.transaction.backend.jdbc.internal.JdbcResourceLocalTransactionCoordinatorImpl$TransactionDriverControlImpl.getConnection(JdbcResourceLocalTransactionCoordinatorImpl.java:253)
+        at vn.pay.wallet.service.TransferService.selectForUpdate(TransferService.java:118)
+        - locked <0x00000000f1a2b3c0> (a java.lang.Object)
+        at vn.pay.wallet.service.TransferService.transfer(TransferService.java:89)
+        at vn.pay.wallet.controller.TransferController.transfer(TransferController.java:35)
+
+... (exec-152 đến exec-200: mixing BLOCKED on Object lock và WAITING trên HikariPool.awaitConnection) ...
+`
+    },
+    {
+      name: 'TransferService.java',
+      lang: 'java',
+      content: `@Service
+@RequiredArgsConstructor
+public class TransferService {
+    private final AccountRepository accountRepo;
+    private final RiskClient riskClient;           // HTTP ~5s bình thường, 30s timeout khi chậm
+    private final ConcurrentMap<String, Object> lockMap = new ConcurrentHashMap<>();
+
+    @Transactional
+    public void transfer(TransferRequest req) {
+        String fromAccount = req.getFromAccount();
+        String toAccount = req.getToAccount();
+
+        // BUG: synchronized bao phủ TOÀN BỘ logic, kể cả gọi HTTP riskClient
+        Object fromLock = lockMap.computeIfAbsent(fromAccount, k -> new Object());
+        Object toLock = lockMap.computeIfAbsent(toAccount, k -> new Object());
+
+        // Lock ordering để tránh deadlock
+        Object firstLock = fromLock.hashCode() < toLock.hashCode() ? fromLock : toLock;
+        Object secondLock = firstLock == fromLock ? toLock : fromLock;
+
+        synchronized (firstLock) {
+            synchronized (secondLock) {
+                // 1. Validate (nhanh)
+                validate(req);
+
+                // 2. SELECT FOR UPDATE (cần connection)
+                Account fromAcc = accountRepo.findByIdForUpdate(fromAccount);
+                Account toAcc = accountRepo.findByIdForUpdate(toAccount);
+
+                // 3. GỌI HTTP RỦI RO - BLOCKING, 30s KHI CHẬM
+                RiskResult risk = riskClient.checkTransfer(req);  // <<< GỐC RỄ
+
+                // 4. UPDATE balance
+                fromAcc.debit(req.getAmount());
+                toAcc.credit(req.getAmount());
+                accountRepo.save(fromAcc);
+                accountRepo.save(toAcc);
+            }
+        }
+        // Lock released HERE - SAU KHI HTTP XONG
+    }
+}`
+    }
+  ],
+  questions: [
+    'Tại sao synchronized bao quanh gọi HTTP riskClient (30s) gây thread explosion? Tính số thread chờ lock tại thời điểm peak.',
+    'Trong artifact, thread nào đang HOLD lock <0x00000000f1a2b3c0>? Thread đó đang làm gì? Tại sao 49 thread khác đã lấy lock mà vẫn WAITING?',
+    'Tại sao HikariCP báo "Thread starvation" mà CPU chỉ 8%?',
+    'Sửa thế nào để thu hẹp critical section tối đa? So sánh: (a) lock chỉ quanh DB operations, (b) optimistic locking @Version, (c) idempotency key + DB unique constraint. Nêu trade-off.'
+  ],
+  hints: [
+    'Chú ý: exec-150 là thread DUY NHẤT đang RUNNABLE và HOLD lock <0x00000000f1a2b3c0> — nó đang thực hiện UPDATE DB (postgresql socket read). Tất cả thread khác BLOCKED chờ lock này.',
+    'exec-151 WAITING trên HikariPool.awaitConnection — nó ĐÃ lấy lock (có "- locked <0x00000000f1a2b3c0>" ở dòng selectForUpdate) nhưng chờ DB connection vì pool size 50 đã hết do thread trước giữ connection quá lâu.',
+    'Lock scope quá rộng: validate → select → HTTP call (30s) → update → commit. Chỉ cần lock quanh select-for-update + update trong CÙNG transaction.'
+  ],
+  answer: `### Nguyên nhân gốc
+
+{{synchronized(accountLock)}} bao phủ **toàn bộ quy trình transfer**: validate input → {{SELECT ... FOR UPDATE}} → **gọi HTTP riskClient (blocking, 30s timeout)** → {{UPDATE balance}} → commit transaction.
+
+Khi service rủi ro chậm (30s), thread đang xử lý transfer giữ lock {{accountLock}} trong 30s. Các request retry cho cùng {{accountId}} (hot account) pile up: 500 req/s × 30s = ~15.000 thread muốn lock, nhưng Tomcat max 200 → **200 thread Tomcat đều BLOCKED chờ lock**. Health check fail, không nhận request mới.
+
+HikariCP pool size 50 << 200 thread → 49 thread sau khi lấy lock (qua select for update) vẫn phải chờ DB connection (WAITING trên {{HikariPool.awaitConnection}}). Log {{Thread starvation or clock leap detected}} do HikariCP detect thread chờ connection quá lâu.
+
+### Dẫn chứng
+
+1. **Thread Hold lock**: {{"http-nio-8080-exec-150" ... RUNNABLE ... - locked <0x00000000f1a2b3c0> (a java.lang.Object) ... at vn.pay.wallet.service.TransferService.updateBalance ... at vn.pay.wallet.service.TransferService.transfer}} — thread này đang HOLD lock và đang chạy UPDATE DB (postgresql socket read).
+
+2. **199 thread BLOCKED chờ lock**: {{"http-nio-8080-exec-10" ... BLOCKED ... - waiting to lock <0x00000000f1a2b3c0> ... at vn.pay.wallet.service.TransferService.transfer}} — tất cả chờ cùng một Object lock.
+
+3. **Thread sau khi lấy lock lại chờ connection**: {{"http-nio-8080-exec-151" ... WAITING ... parking to wait for <0x00000000e0a1b2c0> (a ... ConditionObject) ... at com.zaxxer.hikari.pool.HikariPool.awaitConnection ... at vn.pay.wallet.service.TransferService.selectForUpdate ... - locked <0x00000000f1a2b3c0>}} — thread này ĐÃ lấy lock ({{- locked <0x00000000f1a2b3c0>}}) nhưng WAITING connection pool.
+
+4. **CPU 8%**: Xác nhận workload bị serialize hoàn toàn, không có parallelism.
+
+### Cách sửa
+
+**Ngắn hạn (giảm thiệt hại ngay):**
+
+- Giảm Tomcat {{maxThreads}} từ 200 xuống 100 (giảm memory pressure).
+- Tăng HikariCP {{maximumPoolSize}} lên 100 (nếu DB cho phép).
+- Set timeout cho HTTP call riskClient: {{httpClient.setConnectTimeout(5000); httpClient.setReadTimeout(10000);}}.
+- Thêm {{@Transactional(timeout = 15)}} để rollback sớm nếu DB call chậm.
+
+**Dài hạn (root cause fix): Thu hẹp critical section tối đa**
+
+Chỉ lock quanh **DB critical section** (select-for-update + update), **KHÔNG** lock quanh HTTP call:
+
+~~~java
+@Service
+@RequiredArgsConstructor
+public class TransferService {
+    private final AccountRepository accountRepo;
+    private final RiskClient riskClient; // HTTP client với timeout 10s
+    private final ConcurrentMap<String, Object> lockMap = new ConcurrentHashMap<>();
+
+    @Transactional
+    public void transfer(TransferRequest req) {
+        String fromAccount = req.getFromAccount();
+        String toAccount = req.getToAccount();
+
+        Object fromLock = lockMap.computeIfAbsent(fromAccount, k -> new Object());
+        Object toLock = lockMap.computeIfAbsent(toAccount, k -> new Object());
+
+        Object firstLock = fromLock.hashCode() < toLock.hashCode() ? fromLock : toLock;
+        Object secondLock = firstLock == fromLock ? toLock : fromLock;
+
+        // 1. Validate NGOÀI lock (nhanh, không side effect)
+        validate(req);
+
+        // 2. Critical section: CHỈ DB operations
+        synchronized (firstLock) {
+            synchronized (secondLock) {
+                // select-for-update + update trong CÙNG transaction
+                Account fromAcc = accountRepo.findByIdForUpdate(fromAccount);
+                Account toAcc = accountRepo.findByIdForUpdate(toAccount);
+
+                fromAcc.debit(req.getAmount());
+                toAcc.credit(req.getAmount());
+                accountRepo.save(fromAcc);
+                accountRepo.save(toAcc);
+            }
+        }
+        // Lock released HERE — trước khi gọi HTTP
+
+        // 3. Gọi riskClient NGOÀI lock (async, non-blocking)
+        try {
+            riskClient.checkTransfer(req);
+        } catch (Exception e) {
+            log.warn("Risk check failed, will retry via scheduler", e);
+            // Enqueue retry thay vì block thread
+            retryQueue.offer(req);
+        }
+    }
+}
+~~~
+
+**Cải tiến nâng cao:**
+
+- Dùng **optimistic locking** ({{@Version}} field) thay vì {{SELECT FOR UPDATE}} + synchronized → bỏ hẳn lock application-level.
+- **Idempotency key**: request chứa {{idempotencyKey}}, check {{processed_transfers}} table trước khi xử lý ({{INSERT ... ON CONFLICT DO NOTHING}}). Hoàn toàn bỏ synchronized.
+- **Async processing**: Endpoint trả 202 Accepted ngay, push message vào Kafka/RabbitMQ, consumer xử lý DB + HTTP riêng biệt với retry policy.
+
+### Phòng ngừa
+
+- **Code review rule**: {{synchronized}} / {{ReentrantLock}} chỉ được bao quanh **in-memory state** hoặc **DB operations trong cùng transaction**. **CẤM** gọi I/O (HTTP, RPC, file, sleep) bên trong critical section.
+- **Static analysis**: SpotBugs rule {{UL_UNRELEASED_LOCK}}, {{LC_LOCK_WAIT}} hoặc custom Error Prone check cho synchronized block chứa method call có {{@MayBlock}} annotation.
+- **Load test**: Simulate slow downstream (toxiproxy delay 30s), verify thread count không vượt {{maxThreads * 0.5}}.
+- **Observability**: Metric {{lock_wait_time_seconds}} per account, alert khi P99 > 1s. Dashboard {{thread_pool_queue_size}}, {{hikari_pool_waiting_threads}}.
+- **Architecture**: Transfer endpoint phải **fire-and-forget** (ACK ngay, xử lý async). Không bao giờ giữ thread chờ downstream.
+
+> Senior tip: synchronized trên ConcurrentHashMap key là **anti-pattern** trong high-throughput system. ConcurrentHashMap key lock gây contention toàn bộ map. Dùng **stripe lock** (array of ReentrantLock, hash accountId % N) hoặc **optimistic locking** (JPA @Version). Trong banking, idempotency key + DB unique constraint là giải pháp chuẩn: "INSERT INTO processed_transfers (idempotency_key) VALUES (?) ON CONFLICT DO NOTHING" — trả về affected rows = 0 → đã xử lý, bỏ qua. Zero lock, zero contention, horizontally scalable.`,
+  rubric: [
+    'Xác định đúng: synchronized bao quanh HTTP call riskClient (30s) → thread giữ lock quá lâu → 200 thread BLOCKED chờ lock, CPU 8%.',
+    'Trích dẫn artifact: exec-150 RUNNABLE HOLD lock <0x00000000f1a2b3c0> đang UPDATE DB (socketRead); exec-10..199 BLOCKED waiting to lock cùng address; exec-151 đã lấy lock nhưng WAITING HikariCP connection.',
+    'Giải thích chain reaction: lock serialization → thread pile up → Tomcat exhausted → HikariCP starvation → health check fail → cascade failure.',
+    'Đề xuất sửa: thu hẹp critical section chỉ quanh DB (select-for-update + update), HTTP call ra ngoài lock. Nâng cao: optimistic locking hoặc idempotency key bỏ hẳn lock.',
+    'Phòng ngừa: code review cấm I/O trong synchronized, static analysis, load test slow downstream, observability lock wait time.'
+  ],
+  tags: ['synchronized', 'critical-section', 'blocking-io', 'thread-explosion', 'hikaricp', 'thread-starvation', 'lock-contention', 'idempotency', 'optimistic-locking', 'transfer', 'banking']
+}
 );

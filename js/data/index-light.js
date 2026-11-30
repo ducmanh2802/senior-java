@@ -3633,6 +3633,8 @@ window.DATA_INDEX = {
     ["lab-thread-040","thread","Log4j2 sync appender trong Servlet Filter: request thread BLOCKED tại RollingRandomAccessFile.write, throughput sụt 90%","senior"],
     ["lab-thread-041","thread","@Scheduled fixedRate gọi CompletableFuture.fire-and-forget không chờ → các lần chạy overlap, xử lý trùng DB, race condition","senior"],
     ["lab-thread-042","thread","Logback custom Appender ghi đồng bộ vào DB qua JDBC mỗi event → http-nio BLOCKED tại PreparedStatement / chờ connection → throughput sụt","senior"],
+    ["lab-thread-043","thread","CompletableFuture + parallelStream trên commonPool gọi HTTP blocking → toàn bộ ứng dụng nghẽn, Tomcat thread chờ awaitQuiescence","senior"],
+    ["lab-thread-044","thread","synchronized bao quanh DB call gây 200+ thread BLOCKED trên cùng monitor, 1 thread RUNNABLE tại socketRead","senior"],
     ["lab-gc-001","gc","Export đối soát cuối ngày: humongous allocation đẩy G1 vào Full GC","senior"],
     ["lab-gc-002","gc","Heap của ví tăng đều mỗi ngày: hai lần class histogram lộ listener không được gỡ","senior"],
     ["lab-gc-003","gc","OutOfMemoryError: Metaspace sau khi thêm rule khuyến mãi bằng Groovy","senior"],
