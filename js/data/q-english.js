@@ -14736,5 +14736,159 @@ In one project, the order history page had a p99 latency of two point four secon
     'How do you validate a performance fix in production?'
   ],
   tags: ['performance', 'database', 'star']
+},
+{
+  id: 'english-283',
+  topic: 'english',
+  level: 'lead',
+  lang: 'en',
+  q: 'A US CTO asks you: "Walk me through how you would ship a RAG assistant on our Confluence in six weeks." How do you structure your answer, and what would you say?',
+  a: `**Summary:** Clarify first, then propose a phased plan, surface risks, and end with a clear ask. Never commit to six weeks without understanding the data, users, and security constraints.
+
+### Structure: Clarify → Plan → Risks → Ask
+
+1. **Clarify** — Ask about Confluence instance (Cloud or Data Center), document volume, who the users are, and what "ship" means (MVP vs full launch).
+2. **Plan** — Propose phases: discovery and indexing setup (week 1), RAG pipeline and basic UI (weeks 2–4), evaluation and security review (week 5), rollout and feedback (week 6).
+3. **Risks** — Hallucinated answers, permissions leakage (a user sees documents they should not), token cost, and index freshness.
+4. **Ask** — Request one Confluence admin for API access, a pilot group of 10–20 users, and a decision on success criteria before week 1.
+
+### Weak phrasing → Strong phrasing
+
+| Weak | Strong |
+|---|---|
+| I think we can do it in six weeks. | I would propose a six-week plan, but I need to clarify X and Y first to confirm feasibility. |
+| Just index everything. | I would start with a pilot space containing 500–1,000 documents to validate retrieval quality before expanding. |
+| The CTO wants this, so we do it. | I understand the CTO wants this in six weeks. Let me surface the trade-offs so we can decide scope together. |
+
+### Sample answer
+
+I would start by clarifying, not committing. I would ask whether the Confluence instance is Cloud or Data Center, how many documents we are indexing, who the end users are, and what success looks like in six weeks. Then I would propose a phased plan: week one for discovery and connector setup, weeks two to four for the RAG pipeline and a simple chat UI, week five for evaluation and a security review, and week six for rollout to a pilot group. I would surface three risks: hallucinated answers, permissions leakage where a user sees documents they should not, and token cost at scale. I would ask for one Confluence admin to grant API access, a pilot group of ten to twenty users, and agreed success criteria before we start. Six weeks is tight for production RAG, so I would treat it as an MVP with a go/no-go gate after week four.
+
+> Senior tip: Never say yes to a six-week deadline in the first ten minutes. Your job is to turn "ship it" into a scoped, risk-aware plan with a clear ask. CTOs respect engineers who say "here is what we can do, here is what we need, and here is the trade-off" more than those who over-promise.`,
+  follow: [
+    'How do you handle permissions so a user cannot retrieve documents they should not see?',
+    'What would you do if retrieval quality is poor after week four?',
+    'How do you estimate token cost before you have usage data?'
+  ],
+  tags: ['client-facing', 'discovery', 'rag', 'confluence', 'stakeholder-management', 'lead']
+},
+{
+  id: 'english-284',
+  topic: 'english',
+  level: 'lead',
+  lang: 'en',
+  q: 'A stakeholder challenges your RAG architecture and asks, "Why not just fine-tune a model instead of using RAG?" How do you respond, and what language do you use to disagree without being defensive?',
+  a: `**Summary:** Fine-tuning changes model weights; RAG retrieves documents at runtime. For Confluence, RAG is better because documents change daily, permissions must be respected, and you can cite sources. Disagree with data, not emotion, and offer to commit if the data supports fine-tuning.
+
+### Why RAG over fine-tuning for Confluence
+
+| Concern | RAG | Fine-tuning |
+|---|---|---|
+| Documents change daily | Re-index updated pages; fresh answers | Retraining needed for new content |
+| Permissions | Filter by user ACL at retrieval time | Hard to enforce per-user access |
+| Citations | Show source page and snippet | No source attribution |
+| Cost | Pay for retrieval + generation tokens | Pay for training and hosting |
+| Hallucination | Grounded in retrieved documents | Model can still invent facts |
+
+### Disagree-and-commit language
+
+| Instead of | Try |
+|---|---|
+| No, fine-tuning is wrong. | I would push back slightly on fine-tuning here. Confluence pages change every day, so RAG keeps answers fresh without retraining. |
+| You do not understand. | Help me understand your concern with fine-tuning so I can address it. |
+| We are doing RAG, period. | Let me share the data: retrieval latency, update frequency, and permission needs. If fine-tuning scores better on eval, I am happy to commit to it. |
+
+### Sample answer
+
+I would not start by defending RAG. I would first ask why fine-tuning appeals to them — is it latency, cost, or a belief that it is more accurate? Then I would share the trade-offs. Fine-tuning bakes knowledge into weights, which works for stable domains, but Confluence pages are created and edited daily. A fine-tuned model would go stale within days unless we retrain constantly, which is expensive and slow. RAG retrieves the current document at query time, so answers stay fresh, we can show the source page for trust, and we can enforce Confluence permissions so users only see what they are allowed to. I would propose we run a quick eval: build both a RAG baseline and a small fine-tuned model on a sample of Confluence data, measure accuracy and freshness, and commit to whichever wins. My recommendation is RAG for this use case, but I am open to the data changing my mind.
+
+> Senior tip: Disagree-and-commit means you argue with data, then fully support the decision once it is made. Never say "I told you so" if fine-tuning is chosen and underperforms. Instead, bring the eval results, update the plan, and execute.`,
+  follow: [
+    'When would fine-tuning actually be the right choice for a RAG-like system?',
+    'How do you measure whether RAG or fine-tuning gives better answers?',
+    'What happens to fine-tuning when Confluence permissions change?'
+  ],
+  tags: ['client-facing', 'architecture', 'rag', 'fine-tuning', 'disagree-and-commit', 'lead']
+},
+{
+  id: 'english-285',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'How do you explain AI limitations — hallucination, evaluation, and token cost — to a non-technical stakeholder who expects the RAG assistant to be 100% accurate?',
+  a: `**Summary:** Use analogies, not jargon. Hallucination is like a confident intern who sometimes invents facts. Evaluation is like grading homework with an answer key. Token cost is like paying by the word — every question and answer has a price. Set expectations: 80–90% accuracy with human review, not 100%.
+
+### Three limitations, plain English
+
+| Limitation | What it means | Analogy |
+|---|---|---|
+| Hallucination | The model states false things confidently | A capable intern who sometimes invents details |
+| Evaluation | You cannot know quality without testing | Grading homework with an answer key |
+| Token cost | You pay for every word processed | Paying by the word, for both question and answer |
+
+### Setting expectations
+
+- **Accuracy**: Aim for 80–90% with human review for high-stakes answers. 100% is not realistic with current LLMs.
+- **Freshness**: Answers reflect the last indexed document, not real-time Confluence unless you re-index continuously.
+- **Cost**: More users and longer documents mean higher token bills. Set a monthly budget and monitor it.
+
+### Sample answer
+
+Think of the RAG assistant like a very capable intern who has read all your Confluence pages. Most of the time they give good answers, but occasionally they will state something confidently that is not true — that is hallucination. We cannot promise 100% accuracy. What we can promise is 80 to 90% accuracy, with a human reviewing any answer that affects money, legal, or safety.
+
+To know how good it really is, we test it against a set of questions with known correct answers. That is evaluation. It tells us where the assistant struggles so we can improve it.
+
+Finally, there is a cost. Every question and every answer uses tokens, and tokens are billed by the word. If thousands of employees ask long questions every day, the bill adds up. We would set a monthly budget, track usage, and route expensive or sensitive questions to a human.
+
+My recommendation: launch as an internal pilot with 10–20 users, measure accuracy and cost, then decide whether to expand.
+
+> Senior tip: Do not say "the AI might hallucinate" and stop. Say what you will do about it: human review for high-stakes answers, citations so stakeholders can verify, and an eval set that you run weekly. Stakeholders buy into risk management, not perfection.`,
+  follow: [
+    'What accuracy threshold would you require before launching to all employees?',
+    'How do you build an eval set without labeled data?',
+    'What would you do if token cost exceeds the budget after launch?'
+  ],
+  tags: ['client-facing', 'ai-limitations', 'hallucination', 'evaluation', 'token-cost', 'senior']
+},
+{
+  id: 'english-286',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'You are demoing the RAG assistant to a client and it gives a wrong answer, or you need to tell them the launch is delayed by two weeks. How do you handle it?',
+  a: `**Summary:** Own it immediately, do not blame the model or the team, explain what happened in one sentence, share the plan and timeline, and offer a next step. Clients remember how you handle mistakes more than the mistake itself.
+
+### Structure: Own → Explain → Plan → Timeline → Next step
+
+| Step | What to do | What to say |
+|---|---|---|
+| Own | Apologize without deflection | I apologize — that answer was wrong, and that is on me. |
+| Explain | One sentence, no jargon | The model retrieved an outdated page and presented it as current. |
+| Plan | Concrete fix | I will re-index the affected space and add a freshness check. |
+| Timeline | Specific date | It will be ready by next Thursday, two weeks from today. |
+| Next step | Offer action | Let me show you the correct answer now, or schedule a follow-up demo. |
+
+### Weak phrasing → Strong phrasing
+
+| Weak | Strong |
+|---|---|
+| The model hallucinated. | The assistant gave an incorrect answer based on outdated data. |
+| It is not my fault. | I take responsibility for this. |
+| We will fix it soon. | I will have the fix deployed by Thursday, and I will confirm with you personally. |
+| Sorry about that. | I apologize for the confusion this causes. Here is what happens next. |
+
+### Sample answer
+
+If the assistant gives a wrong answer during a demo, I would not excuse it or blame the model. I would say: I apologize — that answer was incorrect, and that is on me. I would explain in one sentence what happened: the model retrieved an outdated Confluence page and presented it as current. Then I would give the plan: I will re-index the affected space, add a freshness check so stale pages are not served, and verify the answer before showing it again. I would give a specific timeline: the fix will be ready by next Thursday, two weeks from today, and I will confirm with you personally once it is deployed. I would also offer a next step: let me show you the correct answer now using the current document, or schedule a follow-up demo next week.
+
+The same approach works for bad news like a two-week delay. I would own the delay, explain the cause briefly — for example, the security review took longer than expected — share the revised plan, and commit to a new date. Clients do not expect perfection; they expect honesty and a clear path forward.
+
+> Senior tip: Never say "the AI did it" or "my teammate messed up." You are the face of the solution to the client. Own the problem, name the fix, give a date, and follow up. That is what builds trust.`,
+  follow: [
+    'What if the client asks for a refund or wants to cancel after a bad demo?',
+    'How do you decide how much technical detail to share when something goes wrong?',
+    'What do you do if the delay is caused by a dependency outside your control?'
+  ],
+  tags: ['client-facing', 'bad-news', 'demo', 'ownership', 'communication', 'senior']
 }
 );

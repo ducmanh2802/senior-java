@@ -1,6 +1,6 @@
 # T3002 — 4 câu tiếng Anh client-facing cho Forward-Deployed Engineer / AI Solution Architect
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-english.js`
 
@@ -25,3 +25,13 @@ Mỗi câu có `### Sample answer` 150–220 từ nói tự nhiên, bảng "Weak
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+
+Added 4 english client-facing questions (ids english-283 to english-286):
+- english-283 (lead): Discovery call — RAG assistant on Confluence in 6 weeks (clarify → plan → risks → ask, polite clarifying phrases)
+- english-284 (lead): Defend architecture — "Why not just fine-tune?" (disagree-and-commit, data-backed, soft phrasing)
+- english-285 (senior): AI limitations to non-technical stakeholder (hallucination, eval, token cost)
+- english-286 (senior): Demo error / bad news to client (ownership + plan + timeline)
+
+Each has `### Sample answer` (150–220 words), "Weak → Strong phrasing" table, `> Senior tip:`.
+node --check → OK, node scripts/build-light-index.js → OK, node scripts/validate.js → no errors in q-english.js (pre-existing errors in lessons-modern.js/lessons-concurrency.js unrelated to this change).
+Reviewed-by: kilo (T3002R)
