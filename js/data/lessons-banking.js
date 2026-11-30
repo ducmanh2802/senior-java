@@ -9565,5 +9565,722 @@ class Reconciler {
     ],
     related: ['banking-002', 'banking-016'],
     tags: ['reconciliation', 'multiset', 'duplicate', 'match', 'banking']
-  }
+  },
+{
+  id: 'lesson-banking-039',
+  track: 'banking', order: 39,
+  title: 'Sổ cái kép trong một giao dịch nguyên tử: batch nhiều bút toán, cân bằng từng cái và toàn bộ, rollback khi một phần fail',
+  level: 'senior',
+  minutes: 30,
+  goals: ['Giải thích vì sao một giao dịch nghiệp vụ phải ghi nhiều bút toán trong cùng một transaction DB', 'Kiểm tra cân bằng từng bút toán và tổng batch trước khi commit', 'Viết logic rollback khi một phần fail'],
+  body: `**Tóm tắt:** Một giao dịch nghiệp vụ (ví dụ mua hàng trả góp) tạo nhiều bút toán (Nợ tiền mặt, Có doanh thu, Có thuế phải nộp...). Tất cả phải cân bằng và commit cùng nhau; nếu một phần fail thì rollback toàn bộ.
+
+### Vì sao cần batch
+
+Một giao dịch kinh doanh thường ảnh hưởng nhiều tài khoản. Nếu ghi từng bút toán riêng lẻ và crash giữa chừng, sổ cái mất cân bằng (tổng Nợ != tổng Có) và khó khôi phục. Vì vậy mỗi giao dịch nghiệp vụ là một **batch** các bút toán, commit nguyên tử (all-or-nothing).
+
+### Nguyên tắc cân bằng hai cấp
+
+- Cấp bút toán: mỗi bút toán (entry) có tổng Nợ = tổng Có (double-entry).
+- Cấp batch: tổng Nợ của tất cả bút toán trong batch = tổng Có của tất cả (batch-level balance).
+
+Trước commit, kiểm tra cả hai cấp. Nếu bất kỳ cấp nào lệch, throw và rollback.
+
+### Double-entry: Nợ và Có phải luôn bằng nhau
+
+Mỗi bút toán kế toán tuân theo nguyên tắc sổ cái kép (double-entry): một giao dịch ảnh hưởng ít nhất hai tài khoản, một phía ghi Nợ, phía kia ghi Có. Tổng Nợ của bút toán phải bằng tổng Có. Ví dụ: bán hàng nhận tiền 1 triệu → ghi Nợ tài khoản "Tiền mặt" 1 triệu (tiền vào kho, tăng tài sản) và Có tài khoản "Doanh thu" 1 triệu (doanh thu tăng). Hai phía bằng nhau 1 triệu, bút toán cân bằng.
+
+Nếu một bút toán không cân bằng (ví dụ Nợ 1 triệu nhưng chỉ Có 900 nghìn), sổ cái sẽ bị lệch 100 nghìn và báo cáo tài chính sai. Do đó mỗi bút toán phải tự cân bằng trước khi được chấp nhận.
+
+### Vòng đời một batch bút toán
+
+Một batch là nhóm các bút toán thuộc cùng một giao dịch nghiệp vụ. Vòng đời:
+
+1. Nhận danh sách bút toán (mỗi bút toán có nhiều dòng Nợ/Có).
+2. Kiểm tra cấp bút toán: mỗi bút toán trong batch phải tự cân bằng (tổng Nợ = tổng Có).
+3. Kiểm tra cấp batch: tổng Nợ tất cả bút toán = tổng Có tất cả.
+4. Nếu cả hai cấp đều cân bằng → commit (ghi vào cơ sở dữ liệu, hoàn tác không được).
+5. Nếu bất kỳ cấp nào lệch → rollback (hoàn tác tất cả, sổ cái giữ nguyên trạng thái cũ).
+
+Bước 2 và 3 phải xảy ra TRƯỚC bước 4 hoặc 5. Nếu kiểm tra xen kẽ với ghi (ghi xong dòng này mới kiểm tra dòng kia), crash giữa chừng sẽ để sổ cái ở trạng thái nửa vời.
+
+### Lỗi hay gặp trên production
+
+- Ghi từng bút toán riêng lẻ, không wrap trong transaction: crash giữa chừng để một vài bút toán đã commit, sổ cái mất cân bằng và rất khó khôi phục.
+- Chỉ kiểm tra tổng batch, quên kiểm tra từng bút toán: một bút toán Nợ 1 triệu / Có 900 nghìn và một bút toán ngược lại có thể bù trừ làm tổng batch bằng nhau, nhưng mỗi bút toán đều sai.
+- Không có rollback: khi một phần fail, phần đã ghi vẫn còn, dẫn đến dữ liệu mâu thuẫn.
+- Dùng số thực (double) để lưu tiền: sai số làm tròn lũy thành chênh lệch vài đồng, sau nhiều triệu giao dịch thành số lớn. Phải dùng long (đơn vị đồng).
+
+### Ví dụ đời thực
+
+Hệ thống bán hàng ghi nhận giao dịch 10 triệu: Nợ tiền mặt 10tr, Có doanh thu 9tr, Có thuế GTGT 1tr. Nếu crash sau khi ghi Nợ tiền mặt nhưng chưa ghi Có, sổ cái lệch. Wrap trong DB transaction + kiểm tra cân bằng trước commit ngăn chặn.
+
+### Trả lời mẫu khi phỏng vấn
+
+Tôi wrap toàn bộ batch trong một DB transaction, kiểm tra cân bằng từng bút toán và toàn batch trước commit, và rollback nếu bất kỳ phần nào fail. Idempotency key ngăn ghi trùng khi retry.
+
+> Senior tip: luôn kiểm tra cân bằng ở DB level (constraint) chứ không chỉ ở app, vì app có thể bypass.`,
+  exercises: [{
+    title: 'Kiểm tra cân bằng batch bút toán',
+    prompt: 'Viết hàm {{isBalanced(entries)}} nhận danh sách bút toán (mỗi bút toán là danh sách các dòng Nợ/Có với số tiền), trả về true nếu mọi bút toán và toàn batch đều cân bằng (tổng Nợ = tổng Có).',
+    starter: 'class LedgerBatch {\n    static boolean isBalanced(List<List<int[]>> entries) {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+    tests: 'public class Main {\n    static int passed=0,total=0;\n    static void check(String n, boolean ok){total++;if(ok){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n);}\n    public static void main(String[] a){\n        List<List<int[]>> ok = List.of(List.of(new int[]{100,0},new int[]{0,100}), List.of(new int[]{50,0},new int[]{0,50}));\n        check("balanced batch", LedgerBatch.isBalanced(ok));\n        List<List<int[]>> bad = List.of(List.of(new int[]{100,0},new int[]{0,90}));\n        check("unbalanced entry", !LedgerBatch.isBalanced(bad));\n        List<List<int[]>> bad2 = List.of(List.of(new int[]{100,0},new int[]{0,100}), List.of(new int[]{50,0},new int[]{0,40}));\n        check("unbalanced batch", !LedgerBatch.isBalanced(bad2));\n        System.out.println("RESULT "+passed+"/"+total);\n    }\n}',
+    reference: 'class LedgerBatch {\n    static boolean isBalanced(List<List<int[]>> entries) {\n        long batchDebit=0, batchCredit=0;\n        for (List<int[]> e : entries) {\n            long d=0,c=0;\n            for (int[] line : e){ d+=line[0]; c+=line[1]; }\n            if (d!=c) return false;\n            batchDebit+=d; batchCredit+=c;\n        }\n        return batchDebit==batchCredit;\n    }\n}',
+    hints: ['Mỗi bút toán: tổng cột 0 (Nợ) phải bằng tổng cột 1 (Có).', 'Toàn batch: tổng Nợ tất cả = tổng Có tất cả.'],
+    explain: 'Kiểm tra cân bằng hai cấp: từng bút toán và toàn batch. Nếu lệch ở bất kỳ cấp nào, rollback.'
+  }],
+  check: [
+    { q: 'Tại sao cần transaction DB cho batch bút toán?', options: ['Để nhanh hơn', 'Để all-or-nothing', 'Để giảm lock', 'Để tăng throughput'], answer: 1, explain: 'Transaction đảm bảo tất cả bút toán commit cùng nhau hoặc rollback cùng nhau.' },
+    { q: 'Trong sổ cái kép, tổng Nợ và tổng Có của một bút toán chuẩn phải quan hệ thế nào?', options: ['Nợ lớn hơn Có', 'Nợ bằng Có', 'Có lớn hơn Nợ', 'Không bắt buộc bằng nhau'], answer: 1, explain: 'Đúng (B): double-entry yêu cầu tổng Nợ bằng tổng Có cho mỗi bút toán; nếu không bằng, bút toán sai và sổ cái sẽ lệch.' },
+    { q: 'Kiểm tra cân bằng xen kẽ với ghi dữ liệu thay vì kiểm tra toàn bộ trước khi commit có nguy cơ gì?', options: ['Không có nguy cơ', 'Crash giữa chừng để sổ cái ở trạng thái nửa vời', 'Chạy nhanh hơn', 'Giảm dùng bộ nhớ'], answer: 1, explain: 'Đúng (B): nếu kiểm tra và ghi xen kẽ, crash giữa chừng sẽ để một phần đã ghi, một phần chưa, sổ cái mất cân bằng và khó khôi phục.' }
+  ],
+  related: ['banking-005'],
+  tags: ['ledger', 'batch', 'atomic', 'banking']
+},
+{
+  id: 'lesson-banking-040',
+  track: 'banking', order: 40,
+  title: 'Đối soát streaming real-time: watermark, late arrival và re-match khi dữ liệu muộn',
+  level: 'lead',
+  minutes: 35,
+  goals: ['Giải thích watermark trong stream processing', 'Xử lý giao dịch đến muộn (late arrival)', 'Thiết kế re-match khi dữ liệu muộn đến'],
+  body: `**Tóm tắt:** Trong đối soát real-time, dữ liệu từ hai nguồn đến không đồng thời. Watermark đánh dấu "thời điểm đã xử lý đến đâu"; giao dịch đến muộn được đưa vào buffer và re-match sau.
+
+### Watermark là gì
+
+Watermark là một timestamp logic: "tôi đã thấy tất cả sự kiện có event-time <= watermark". Nó cho phép hệ thống biết khi nào có thể đóng một cửa sổ thời gian và xuất kết quả.
+
+### Event-time và processing-time
+
+Hai khái niệm cần phân biệt:
+- Event-time (thời điểm sự kiện): thời điểm giao dịch thực sự xảy ra, ghi trong bản ghi (ví dụ: giao dịch thanh toán lúc 23:55).
+- Processing-time (thời điểm xử lý): thời điểm hệ thống nhận và xử lý bản ghi đó (ví dụ: nhận lúc 00:10 do mạng chậm).
+
+Watermark dựa trên event-time, không phải processing-time. Điều này quan trọng vì dữ liệu streams thường đến lộn xộn, chậm trễ, hoặc không theo thứ tự.
+
+### Watermark tiến triển như thế nào
+
+Watermark là một giá trị timestamp không giảm theo thời gian. Hệ thống cập nhật watermark dựa trên event-time lớn nhất đã thấy (trừ đi một độ trễ cho phép). Ví dụ:
+- Thấy sự kiện event-time 10:00, 10:05, 10:10 → watermark có thể là 10:05 (đã trừ độ trễ).
+- Khi watermark đạt 10:10, hệ thống cho rằng "tất cả sự kiện có event-time <= 10:10 đều đã đến", nên có thể đóng cửa sổ 10:00–10:10 và xuất kết quả.
+
+Nếu một sự kiện có event-time 10:05 nhưng đến khi watermark đã là 10:10, nó đã "muộn" (late arrival) so với cửa sổ đã đóng.
+
+### Các cách xử lý late arrival
+
+- Drop (bỏ qua): không xử lý sự kiện muộn, chấp nhận mất dữ liệu. Dùng khi độ chính xác không quan trọng.
+- Side output (luồng phụ): đưa sự kiện muộn vào một luồng riêng để xử lý khác (ví dụ: gửi cảnh báo, lưu vào bảng xem lại).
+- Allowed lateness (độ trễ cho phép): giữ cửa sổ mở thêm một khoảng thời gian sau watermark để chờ sự kiện muộn. Nếu sự kiện đến trong khoảng này, vẫn được ghép vào cửa sổ; nếu quá khoảng, drop hoặc escalate.
+
+### Re-match khi dữ liệu muộn đến
+
+Khi một sự kiện muộn đến và cửa sổ liên quan vẫn mở (nhờ allowed lateness), hệ thống đối soát lại các break (không khớp) chưa giải quyết trong cửa sổ đó:
+- Nếu sự kiện muộn khớp với một break đã mở → đóng break, coi như đã khớp.
+- Nếu vẫn không khớp sau khi chờ đủ allowed lateness → escalate (gửi cảnh báo cho người vận hành điều tra thủ công).
+
+### Lỗi hay gặp trên production
+
+- Watermark quá chặt (độ trễ cho phép nhỏ): drop quá nhiều dữ liệu muộn, kết quả thiếu.
+- Watermark quá lỏng (độ trễ cho phép lớn): cửa sổ đóng muộn, kết quả xuất chậm, độ trễ cao.
+- Lẫn event-time và processing-time: watermark không chính xác, cửa sổ đóng sai thời điểm.
+- Không xử lý late arrival: báo cáo cuối ngày bị thiếu những giao dịch đến muộn do mạng.
+
+### Ví dụ đời thực
+
+Partner gửi file đối soát lúc 23:59 nhưng một giao dịch timestamp 23:55 bị delay network, đến 00:10. Watermark đã vượt 23:55, giao dịch là late. Allowed lateness 15 phút cho phép re-match; nếu vẫn chưa khớp sau 15 phút, escalate.
+
+### Trả lời mẫu khi phỏng vấn
+
+Tôi dùng watermark + allowed lateness để xử lý late arrival, side output cho các bản ghi rất muộn, và re-match định kỳ để đóng break. Trade-off giữa độ trễ và độ chính xác.
+
+> Senior tip: watermark quá chặt sẽ drop nhiều late data; quá lỏng sẽ delay kết quả. Tune theo SLA.`,
+  exercises: [{
+    title: 'Phân loại giao dịch theo watermark',
+    prompt: 'Viết hàm {{classify(events, watermark)}} trả về danh sách string: "on-time" nếu event-time <= watermark, "late" nếu > watermark nhưng <= watermark+allowedLateness, "dropped" nếu quá muộn.',
+    starter: 'class StreamRecon {\n    static List<String> classify(List<int[]> events, int watermark, int allowedLateness) {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+    tests: 'public class Main {\n    static int passed=0,total=0;\n    static void check(String n, boolean ok){total++;if(ok){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n);}\n    public static void main(String[] a){\n        List<int[]> ev = List.of(new int[]{10}, new int[]{25}, new int[]{40});\n        List<String> r = StreamRecon.classify(ev, 20, 10);\n        check("on-time", r.get(0).equals("on-time"));\n        check("late", r.get(1).equals("late"));\n        check("dropped", r.get(2).equals("dropped"));\n        System.out.println("RESULT "+passed+"/"+total);\n    }\n}',
+    reference: 'class StreamRecon {\n    static List<String> classify(List<int[]> events, int watermark, int allowedLateness) {\n        List<String> out = new ArrayList<>();\n        for (int[] e : events) {\n            int t = e[0];\n            if (t <= watermark) out.add("on-time");\n            else if (t <= watermark + allowedLateness) out.add("late");\n            else out.add("dropped");\n        }\n        return out;\n    }\n}',
+    hints: ['So sánh event-time với watermark và watermark+allowedLateness.'],
+    explain: 'Watermark phân chia on-time/late/dropped. Allowed lateness cho phép re-match cho late data.'
+  }],
+  check: [
+    { q: 'Watermark trong stream processing dùng để?', options: ['Giới hạn bộ nhớ', 'Đánh dấu tiến độ xử lý theo event-time', 'Tăng throughput', 'Giảm latency'], answer: 1, explain: 'Watermark cho biết đã xử lý đến event-time nào, dùng để đóng window.' },
+    { q: 'Event-time và processing-time khác nhau ra sao?', options: ['Giống nhau', 'Event-time là thời điểm giao dịch xảy ra, processing-time là thời điểm hệ thống nhận xử lý', 'Chỉ processing-time quan trọng', 'Chỉ event-time quan trọng'], answer: 1, explain: 'Đúng (B): event-time là thời điểm sự kiện thực sự xảy ra (ghi trong bản ghi), processing-time là thời điểm hệ thống nhận và xử lý bản ghi. Watermark dùng event-time.' },
+    { q: 'Allowed lateness trong watermark đóng vai trò gì?', options: ['Bỏ qua hết dữ liệu muộn', 'Giữ cửa sổ mở thêm một khoảng để chờ sự kiện muộn', 'Tăng tốc độ xử lý', 'Giảm dùng bộ nhớ'], answer: 1, explain: 'Đúng (B): allowed lateness cho phép cửa sổ vẫn mở thêm một khoảng sau watermark để sự kiện muộn vẫn được ghép vào; quá khoảng thì drop hoặc escalate.' }
+  ],
+  related: ['banking-002'],
+  tags: ['streaming', 'watermark', 'reconciliation', 'banking']
+  },
+  {
+    id: 'lesson-banking-041',
+    track: 'banking',
+    order: 41,
+    title: 'Sổ cái ví điện tử: tài khoản pooled (tổng cáp), tài khoản con khách hàng và kiểm tra tổng sổ cân bằng',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Hiểu mô hình ví điện tử: tiền khách nạp vào được pooled (tổng cáp) tại ngân hàng partner, mỗi khách có tài khoản con (sub-account) trong sổ của ví',
+      'Viết bút toán kế toán kép cho nạp, chuyển nội bộ và rút tiền; mỗi bút toán phải cân bằng (tổng Nợ bằng tổng Có)',
+      'Giữ bất biến: tiền trong pooled bằng tổng số dư mọi tài khoản con; tài khoản con không được số dư âm',
+      'Dùng txId làm khóa idempotency để yêu cầu gửi lại không nạp hay chuyển tiền hai lần'
+    ],
+    body: `**Tóm tắt:** Ví điện tử không mở một tài khoản ngân hàng riêng lẻ cho mỗi khách. Thay vào đó, nhà phát hành ví mở một tài khoản pooled (tổng cáp) tại ngân hàng partner: toàn bộ tiền khách nạp vào được pooled (tập trung) ở tài khoản này, và sổ của ví chỉ ghi mỗi khách có bao nhiêu trên tài khoản con (sub-account) của mình. Mỗi giao dịch (nạp tiền, chuyển giữa hai khách trong ví, rút tiền) là một bút toán kế toán kép: tổng Nợ phải bằng tổng Có, tài khoản con không được số dư âm, và tiền trong pooled phải luôn bằng tổng số tiền mọi tài khoản con. Yêu cầu gửi lại cùng txId chỉ được xử lý một lần (idempotency) để retry không nạp hay chuyển tiền hai lần.
+
+### Mô hình ví điện tử: pooled và tài khoản con
+
+**Ví điện tử (e-wallet)** là dịch vụ cho phép khách lưu tiền và thanh toán qua điện thoại. Thay vì mỗi khách có một tài khoản ngân hàng thật, nhà phát hành ví chọn mô hình **pooled account (tài khoản tổng cáp)**: mở một tài khoản duy nhất tại ngân hàng partner, toàn bộ tiền khách nạp vào được pooled ở tài khoản này. Tại sao: mở số tài khoản ngân hàng thực tế cho mỗi khách phức tạp và tốn kém; tài khoản pooled quản lý tập trung giúp vận hành linh hoạt. Mỗi khách thì có một **tài khoản con (sub-account)** trong sổ của ví, và số tiền khách thấy trên app là tổng bút toán của sub-account đó.
+
+Ví dụ: ví có khách Lan và Minh. Sổ có ba tài khoản: POOLED (tổng cáp tại ngân hàng partner), CUST/lan (tài khoản con của Lan), CUST/minh (tài khoản con của Minh).
+
+| Thời điểm | Giao dịch | Tien trong POOLED | CUST/lan | CUST/minh | Tong CUST | Kiem tra invariant |
+|---|---|---|---|---|---|---|
+| Ban dau | - | 0 | 0 | 0 | 0 | 0 = 0 OK |
+| Lan nap 1.000.000 | Dr POOLED 1tr / Cr CUST/lan 1tr | 1.000.000 | 1.000.000 | 0 | 1.000.000 | 1.000.000 = 1.000.000 OK |
+| Lan chuyen 300.000 cho Minh | Dr CUST/lan 300k / Cr CUST/minh 300k | 1.000.000 | 700.000 | 300.000 | 1.000.000 | 1.000.000 = 1.000.000 OK |
+| Minh rut 100.000 | Dr CUST/minh 100k / Cr POOLED 100k | 900.000 | 700.000 | 200.000 | 900.000 | 900.000 = 900.000 OK |
+
+**Nợ (Debit)** là phía tiền đi ra hoặc tăng tài sản; **Có (Credit)** là phía tiền vào. Ví dụ nạp tiền: tiền vào pooled, nên pooled ghi Nợ (tiền vào tài khoản assets của ví); đồng thời ví nợ Lan 1 triệu, nên CUST/lan ghi Có.
+
+Code luu so du theo quy uoc **Có trừ Nợ**. Voi tai khoan con khach, so du duong chinh la tien khach dang co trong vi. Voi POOLED, truong luu ngoc: tien thao con trong pooled bang -so du truong POOLED (vi tien nap vao pooled ghi No lam giam truong nay), va truong POOLED phai luon nho hon hoac bang 0.
+
+### Bút toán kép và kiem tra truoc khi ghi
+
+Moi bút toán phai co it nhat hai dong, moi dong amount duong, va tong No bang tong Co. Neu lech duoc 1 dong duong thi tu choi toan bo (IllegalArgumentException), khong ghi dong nao.
+
+Sau khi kiem tra can bang, he thong **mo phong** so du moi tung tai khoan trong mot Map tam (chua ghi vao so thuc):
+- Moi tai khoan con CUST/x: so du moi phai >= 0. Neu am thi tu choi (IllegalStateException): vi khong duoc de khach chi qua so tien co.
+- POOLED: tien thao bang -so du moi phai >= 0. Neu khong thi tu choi: pooled khong tien de rut.
+- Tai khoan khac: so du moi cung phai >= 0.
+
+Chi khi moi kiem tra pass, he thong moi ap dung vao so thuc va ghi txId. Day la **giao dịch nguyên tử (atomic)**: kiem tra xen ke voi ghi se de ra nua so khi dong thu hai bi loi.
+
+### txId: idempotency, khong nap hai lan
+
+Gateway hoac app co the gui lai yeu cau cung txId khi mang timeout (retry). txId la khoa duy nhat: da ghi roi thi no-op, tra false, khong them dong nao, khong cong tien. Khong co che chay nay thi mot nut bam doi hoac callback duoc gui lai hai lan la tien duoc nap/chuyen hai lan, that hai thuc.
+
+### Bat invariant tong so
+
+pooledCash() bang -balance(POOLED) la tien thao con trong tong cap. customerTotal() tong so du moi tai khoan CUST/x. Bat invariant bat buoc: pooledCash() == customerTotal(). Moi dong khach nap vao phai co chu la mot sub-account; chuyen noi bo giua hai khach khong dot pooled nen tong khong doi. Neu lech thi co loi so, phai tra sot va sua theo quy trinh, KHONG duoc tu cat chinh so du de lam cho so bang nhau (vi phep kiem toan).
+
+### Vi du dieu thuc
+
+Vi khoi dong, pooled bang 0.
+- 09:00 Lan nap 2.000.000 (txId N1): pooled 2tr, lan 2tr, tong CUST 2tr, invariant OK.
+- 09:30 Lan chuyen 500.000 cho Minh (txId T1): pooled khong doi 2tr, lan 1.5tr, minh 500k, tong 2tr OK.
+- 10:00 Minh rut 200.000 (txId W1): pooled 1.8tr, minh 300k, lan 1.5tr, tong 1.8tr OK.
+- 10:30 Minh co rut 500.000 (chi co 300k): bi tu choi, so du khong doi.
+- 11:00 Gateway gui lai nap 2tr cua Lan cung txId N1: no-op, tra false, lan van 2tr (khong nap hai lan).
+
+Cuoi gio: pooled 1.8tr = lan 1.5tr + minh 300k. So can bang, moi dong co chu.
+
+### Loi hay gap tren production
+1. Ghi bút toán mot chieu (vi chi Co khach khi nap quoc No pooled) → tong so lech, tien "sinh ra tu khong".
+2. Cho tai khoan con ve am → vi de khach chi qua so tien co, dan den pooled khong du thanh toan khi khach rut.
+3. Retry cung txId khong chen → nap/chuyen tien hai lan, that hai thuc.
+4. Tu cat chinh pooled de khop tong khach → phe va chung kiem toan, phai tra sot nguyen nhan thay thoi sua so.
+5. Dung so thuc (double) cho tien → sai so lam tron luỹ thanh lech so; dung long (don vi dong).
+
+### Lien he phong van
+
+**Cau hoi:** "Vi dien tu luu tien cua khach o dau, va tai sao tien trong tai khoan pooled phai bang tong tai khoan con?"
+
+**Tra loi mau:** Tien cua khach khong nam trong tai khoan ngan hang rieng let tung nguoi, ma duoc pooled (tap trung) trong mot tai khoan tong cap tai ngan hang partner. So cua vi chi can ghi moi khach co bao nhieu tren tai khoan con cua minh. Moi giao dich la bút toán ke toan kep: nap tien ghi No pooled va Co tai khoan con; chuyen noi bo chi ghi No/Co giua hai tai khoan con, pooled khong dot; rut tien thi giam pooled va giam tai khoan con. Như nay so tien thao trong pooled phai luon bang tong so tien moi tai khoan con — day la bat invariant tong so, dung de phat hien loi som. TxId lam khoa idempotency de yeu cau gui lai do timeout khong nap hay chuyen tien hai lan. Tat ca so tien luu duoi dang long (don vi dong), khong dung double.
+
+> Senior tip: Tren production, hay dat rang buoc UNIQUE tren txId o co so du lieu de hai yeu cau trung gui cung luc tren nhieu instance van chi ghi mot lan. Pool khong du tien va khach so du am phai bi chan cua vao, khong duoc de so ghi nua chun.
+`,
+    exercises: [{
+      title: 'WalletLedger: nap, chuyen noi bo, rut tien voi kiem tra can bang va so du am',
+      prompt: `Xây dựng class {{WalletLedger}} mô phỏng sổ của ví điện tử (Java thuần, JDK 17, không class public ngoài Main).
+
+{{WalletEntry}} gồm {{account}} (mã tài khoản, ví dụ {{POOLED}} hoặc {{CUST/lan}}), {{amount}} (long, luôn dương, đơn vị đồng) và {{debit}} ({{true}} = ghi Nợ, {{false}} = ghi Có).
+
+Quy tắc bắt buộc:
+1. {{post(String txId, List<WalletEntry> entries)}} trả {{boolean}}. Tổng Nợ phải bằng tổng Có; {{entries}} từ 2 dòng trở lên; mọi {{amount > 0}}; vi phạm ⇒ ném {{IllegalArgumentException}} và không ghi gì.
+2. Số dư theo quy ước Có trừ Nợ. Với CUST/x, số dư dương là tiền khách đang có trong ví. Với POOLED, tiền thật còn trong pooled = −balance(POOLED), và trường POOLED phải luôn <= 0.
+3. Áp dụng nguyên tử: tính số dư mới trong Map tạm; mỗi CUST/x phải >= 0, tiền thật pooled >= 0 (tức trường POOLED <= 0), tài khoản khác cũng >= 0; vi phạm ⇒ ném {{IllegalStateException}}, giao dịch thất bại hoàn toàn (không ghi nửa).
+4. {{txId}} đã ghi ⇒ no-op, trả {{false}}. Thành công ⇒ trả {{true}}.
+5. {{balance(account)}} trả số dư (tài khoản chưa có ⇒ 0). {{pooledCash()}} trả tiền thật trong pooled. {{customerTotal()}} tổng tiền mọi {{CUST/}}. {{invariantHolds()}} trả {{pooledCash() == customerTotal()}}. {{txCount()}} trả số giao dịch đã ghi (sổ chỉ tăng).`,
+      starter: `import java.util.*;
+
+class WalletEntry {
+    final String account;
+    final long amount;
+    final boolean debit;
+    WalletEntry(String account, long amount, boolean debit) {
+        this.account = account;
+        this.amount = amount;
+        this.debit = debit;
+    }
+}
+
+class WalletLedger {
+    private final Map<String, Long> bal = new HashMap<>();
+    private final Set<String> postedTx = new HashSet<>();
+    private int txCount;
+
+    boolean post(String txId, List<WalletEntry> entries) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long balance(String account) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long pooledCash() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long customerTotal() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean invariantHolds() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int txCount() {
+        return txCount;
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static boolean expect(Class<? extends Exception> type, Runnable r) {
+        try { r.run(); return false; }
+        catch (Exception ex) { return type.isInstance(ex); }
+    }
+    public static void main(String[] args) {
+        WalletLedger l = new WalletLedger();
+        check("nap tien", l.post("T1", List.of(
+            new WalletEntry("POOLED", 1_000_000, true),
+            new WalletEntry("CUST/lan", 1_000_000, false))), "");
+        check("lan co 1tr", l.balance("CUST/lan") == 1_000_000, "lan=" + l.balance("CUST/lan"));
+        check("pooled co 1tr", l.pooledCash() == 1_000_000, "pooled=" + l.pooledCash());
+        check("invariant sau nap", l.invariantHolds(), "");
+        check("txCount la 1", l.txCount() == 1, "txCount=" + l.txCount());
+        check("chuyen noi bo", l.post("T2", List.of(
+            new WalletEntry("CUST/lan", 300_000, true),
+            new WalletEntry("CUST/minh", 300_000, false))), "");
+        check("lan con 700k", l.balance("CUST/lan") == 700_000, "");
+        check("minh co 300k", l.balance("CUST/minh") == 300_000, "");
+        check("pooled khong doi", l.pooledCash() == 1_000_000, "");
+        check("invariant van dung", l.invariantHolds(), "");
+        check("rut tien", l.post("T3", List.of(
+            new WalletEntry("CUST/minh", 100_000, true),
+            new WalletEntry("POOLED", 100_000, false))), "");
+        check("minh con 200k", l.balance("CUST/minh") == 200_000, "");
+        check("pooled con 900k", l.pooledCash() == 900_000, "");
+        check("khong can bang", expect(IllegalArgumentException.class, () -> l.post("T4", List.of(
+            new WalletEntry("POOLED", 500_000, true),
+            new WalletEntry("CUST/lan", 300_000, false)))), "");
+        check("khong can bang khong ghi gi", l.balance("CUST/lan") == 700_000 && l.txCount() == 3, "");
+        check("rut qua han muc", expect(IllegalStateException.class, () -> l.post("T5", List.of(
+            new WalletEntry("CUST/lan", 800_000, true),
+            new WalletEntry("POOLED", 800_000, false)))), "");
+        check("lan van con 700k", l.balance("CUST/lan") == 700_000, "");
+        check("pooled van con 900k", l.pooledCash() == 900_000, "");
+        check("txId trung la no-op", !l.post("T1", List.of(
+            new WalletEntry("POOLED", 1_000_000, true),
+            new WalletEntry("CUST/lan", 1_000_000, false))), "");
+        check("txId trung khong cong tien", l.balance("CUST/lan") == 700_000 && l.txCount() == 3, "");
+        check("pooled khong du", expect(IllegalStateException.class, () -> l.post("T6", List.of(
+            new WalletEntry("CUST/minh", 1_000_000, true),
+            new WalletEntry("POOLED", 1_000_000, false)))), "");
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class WalletEntry {
+    final String account;
+    final long amount;
+    final boolean debit;
+    WalletEntry(String account, long amount, boolean debit) {
+        this.account = account;
+        this.amount = amount;
+        this.debit = debit;
+    }
+}
+
+class WalletLedger {
+    private final Map<String, Long> bal = new HashMap<>();   // Co - No
+    private final Set<String> postedTx = new HashSet<>();
+    private int txCount;
+
+    boolean post(String txId, List<WalletEntry> entries) {
+        if (txId == null || txId.isEmpty()) throw new IllegalArgumentException("txId rong");
+        if (postedTx.contains(txId)) return false;           // idempotency
+        if (entries == null || entries.size() < 2) throw new IllegalArgumentException("can it nhat 2 dong");
+        long deltaSum = 0;
+        Map<String, Long> tent = new LinkedHashMap<>();
+        for (WalletEntry e : entries) {
+            if (e.account == null || e.account.isEmpty()) throw new IllegalArgumentException("tai khoan rong");
+            if (e.amount <= 0) throw new IllegalArgumentException("so tien phai duong: " + e.amount);
+            long d = e.debit ? -e.amount : e.amount;         // Co - No
+            deltaSum += d;
+            tent.merge(e.account, d, Long::sum);
+        }
+        if (deltaSum != 0) throw new IllegalArgumentException("but toan khong can bang: No khong bang Co");
+        for (Map.Entry<String, Long> en : tent.entrySet()) { // kiem tra truoc khi ghi
+            String acc = en.getKey();
+            long nb = bal.getOrDefault(acc, 0L) + en.getValue();
+            if (acc.equals("POOLED")) {
+                if (nb > 0) throw new IllegalStateException("pooled khong du tien: " + nb);
+            } else if (nb < 0) {
+                throw new IllegalStateException("tai khoan bi am " + acc + ": " + nb);
+            }
+        }
+        for (Map.Entry<String, Long> en : tent.entrySet()) bal.merge(en.getKey(), en.getValue(), Long::sum);
+        postedTx.add(txId);
+        txCount++;
+        return true;
+    }
+
+    long balance(String account) { return bal.getOrDefault(account, 0L); }
+    long pooledCash() { return -bal.getOrDefault("POOLED", 0L); }
+    long customerTotal() {
+        long total = 0;
+        for (Map.Entry<String, Long> en : bal.entrySet())
+            if (en.getKey().startsWith("CUST/")) total += en.getValue();
+        return total;
+    }
+    boolean invariantHolds() { return pooledCash() == customerTotal(); }
+    int txCount() { return txCount; }
+}`,
+      hints: [
+        'Tính tổng chênh lệch (Có trừ Nợ) từng dòng; tổng phải bằng 0 mới được cân bằng.',
+        'Dùng Map tam để tính số dư mới, kiểm tra ràng buộc trước khi áp dụng vào sổ thực.',
+        'POOLED lưu ngược: trường POOLED <= 0, tiền thật bằng -trường POOLED.'
+      ],
+      explain: `Lời giải tham khảo lưu số dư theo quy convention Có trừ Nợ vào một HashMap. post() chạy ba bước: (1) validate và tính deltaSum — tổng phải bằng 0, nếu không ném IllegalArgumentException; (2) mô phỏng số dư mới trong Map tạm và kiểm tra ràng buộc: POOLED phải <= 0 (tiền thật = -trường >= 0), mọi tài khoản khác >= 0, nếu vi phạm ném IllegalStateException và không ghi nửa dòng; (3) áp dụng, ghi txId, tăng txCount. TxId đã xử lý → no-op trả false, ngăn nạp/chuyển tiền hai lần khi gateway retry. pooledCash() = -balance(POOLED), customerTotal() = tổng các tài khoản CUST/*, invariantHolds() kiểm tra hai số này bằng nhau — bất biến tổng sổ của ví điện tử. Số tiền dùng long, đơn vị đồng, tránh sai số làm tròn của double.`
+    }],
+    check: [{
+      q: 'Trong ví điện tử mô hình pooled, tiền của khách hàng nằm ở đâu theo sổ của ví?',
+      options: [
+        'Trong tài khoản ngân hàng riêng lẻ của từng khách',
+        'Trong tài khoản pooled (tổng cáp), mỗi khách có số tiền trên tài khoản con (sub-account)',
+        'Tiền không được lưu sổ, chỉ tính khi khách rút',
+        'Trong ví của nhân viên ngân hàng'
+      ],
+      answer: 1,
+      explain: 'Đúng (B): tiền thật pooled tại ngân hàng partner; sổ của ví chỉ ghi số tiền mỗi khách có trên sub-account (CUST/x). Sai (A): mô hình pooled không mở tài khoản riêng từng khách. Sai (C): sổ phải ghi mọi biến động. Sai (D): nhân viên không sở hữu tiền của khách.'
+    }, {
+      q: 'Lan nạp 1 triệu vào ví (Dr POOLED 1tr / Cr CUST/lan 1tr). Tổng Nợ và Có của bút toán này là thế nào?',
+      options: ['Nợ 1tr, Có 1tr, cân bằng', 'Nợ 1tr, Có 0', 'Nợ 0, Có 1tr', 'Nợ 2tr, Có 2tr'],
+      answer: 0,
+      explain: 'Đúng (A): một dòng Nợ 1 triệu (POOLED) và một dòng Có 1 triệu (CUST/lan), tổng Nợ = tổng Có = 1 triệu, bút toán cân bằng. Sai (B)(C): thiếu một phía. Sai (D): không bao giờ có hai dòng cùng chiều trong một bút toán chuẩn.'
+    }, {
+      q: 'Gửi lại yêu cầu nạp cùng txId sau khi đã ghi thành công (retry). Hệ thống phải làm gì?',
+      options: ['Cộng tiền vào khách lần nữa', 'Tra về kết quả cũ, không ghi thêm (no-op)', 'Ghi cả hai rồi đối soát sau', 'Hỏi khách có chắc chắn không'],
+      answer: 1,
+      explain: 'Đúng (B): txId là khóa idempotency; đã xử lý rồi trả false, không ghi thêm dòng, không cộng tiền — ngăn nap hai lần do retry/mạng timeout. Sai (A): tiền được cộng hai lần, thiệt hại thật. Sai (C): ghi lẫn sau đó khôi phục khó. Sai (D): idempotency xử lý tự động, không cần hỏi khách.'
+    }],
+    related: ['banking-001', 'banking-005'],
+    tags: ['ledger', 'wallet', 'pooled', 'double-entry', 'idempotency', 'banking']
+  },
+  {
+    id: 'lesson-banking-042',
+    track: 'banking',
+    order: 42,
+    title: 'Đối soát sổ bán lẻ (sub-ledger) với sổ tổng hợp (GL): chênh lệch theo ref, khoản chờ và báo cáo break',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Hiểu sổ tổng hợp (GL) và sổ bán lẻ (sub-ledger), và tại sao tổng sub-ledger phải bằng số dư tài khoản điều khiển trong GL',
+      'Viết thuật toán đối soát theo ref: tính tiền sạch, ghép khớp, phân loại MATCHED / AMOUNT_MISMATCH / GL_ONLY / SUB_ONLY / DUPLICATE_REF',
+      'Tính tiền chênh lệch (break) mỗi loại và đưa break vào khoản chờ (suspense) thay vì tự căn chỉnh số dư',
+      'Xử lý ref xuất hiện nhiều lần (tính tiền sạch) và đảm bảo kết quả xác định mỗi lần chạy'
+    ],
+    body: `**Tóm tắt:** Sổ tổng hợp (general ledger, GL) chỉ lưu số tiền tổng hợp trên mỗi tài khoản điều khiển (ví dụ tài khoản "Tiền gửi khách hàng" có số dư 1,5 tỷ), còn sổ bán lẻ (sub-ledger) lưu chi tiết từng khách hàng (Lan 100 triệu, Minh 300 triệu...). Mỗi ngày ngân hàng phải đối soát hai sổ: tổng số dư sub-ledger phải bằng số dư tài khoản điều khiển trong GL. Cảnh bản thân: hai bên có thể bằng về tổng số tiền nhưng sai từng khoản (thiếu ở giao dịch A, thừa ở giao dịch B) — tổng bằng không có nghĩa là sổ đúng. Bài viết thuật toán đối soát theo mã tham chiếu (ref): tính tiền sạch theo ref cho mỗi bên, ghép khớp, phân loại thành khớp / lệch số tiền / chỉ có ở một bên / trùng ref, tính số tiền chênh lệch (break) và đưa break vào khoản chờ (suspense) thay vì tự căn chỉnh số dư.
+
+### Sổ tổng hợp và sổ bán lẻ
+
+**Sổ tổng hợp (GL)** là sổ kế toán chung của ngân hàng: mỗi dòng bút toán ghi vào một mã tài khoản, có cột Nợ và cột Có. Tổng trên mỗi tài khoản tạo thành số dư tài khoản đó. Một số tài khoản là **tài khoản điều khiển (control account)**: số dư của nó bằng tổng số dư của một nhóm tài khoản chi tiết trong sổ bán lẻ. Ví dụ tài khoản GL "Tiền gửi khách hàng" phản ánh tổng tiền ngân hàng nợ mọi khách hàng.
+
+**Sổ bán lẻ (sub-ledger)** lưu chi tiết từng đối tượng: mỗi khách hàng có một tài khoản con với danh sách bút toán của chính khách đó. Tổng số dư tất cả tài khoản con phải bằng số dư tài khoản điều khiển trong GL.
+
+Ví dụ: GL tài khoản "Tiền gửi khách hàng" có Có 1.500.000.000 (tổng). Sub-ledger có ba khách: Lan 100.000.000, Minh 300.000.000, Hùng 1.100.000.000 → tổng 1.500.000.000 = GL. Sổ cân bằng.
+
+### Tại sao phải đối soát từng khoản theo ref
+
+Hai bên bằng về tổng số tiền KHÔNG có nghĩa mọi giao dịch đều khớp. Lỗi bù trừ: thiếu 1 triệu ở giao dịch A và thừa 1 triệu ở giao dịch B → tổng hai bên vẫn bằng, nhưng cả hai giao dịch A và B đều sai. Nếu chỉ đối soát tổng, sai sót này không bao giờ bị phát hiện. Do đó phải đối soát **từng giao dịch theo mã tham chiếu (ref)** duy nhất: mỗi giao dịch có một ref, hai bên tra cứu ref để thấy giao dịch đó có khớp số tiền hay không.
+
+### Cơ chế đối soát theo ref (bước chi tiết)
+
+1. **Tính tiền sạch theo ref cho mỗi bên**: với mỗi ref, cộng tất cả dòng Có và trừ tất cả dòng Nợ, thu được một con số sạch (net). Nhiều dòng cùng ref trên một bên được cộng vào một con số — điều này quan trọng vì một giao dịch lớn có thể được chia thành nhiều dòng bút toán.
+2. **Phát hiện ref trùng**: nếu cùng ref xuất hiện hơn một lần ở một bên (ví dụ đối tác gửi lại file do retry), đánh dấu **DUPLICATE_REF** — đây là lỗi hệ thống, không được bỏ qua và không được ghép khớp thường.
+3. **Ghép theo ref**: ref chỉ có ở GL ⇒ **GL_ONLY** (sổ chung ghi nhưng sổ chi tiết không có — thiếu chi tiết khách hàng). Ref chỉ có ở sub-ledger ⇒ **SUB_ONLY** (sổ chi tiết ghi nhưng chưa phân vào sổ chung). Ref có ở cả hai và net bằng nhau ⇒ **MATCHED**. Có ở cả hai nhưng net khác nhau ⇒ **AMOUNT_MISMATCH**, và số tiền chênh lệch (break) = netGL − netSub.
+4. **Báo cáo break**: mỗi break ghi ref, loại, số tiền hai bên và số tiền chênh lệch. Tổng rủi ro = tổng giá trị tuyệt đối mọi break.
+
+### Xử lý break: khoản chờ, không tự căn chỉnh
+
+Mọi break phải được đưa vào **khoản chờ (suspense account)** — một tài khoản nội bộ dùng để giữ tiền chưa phân loại — và người vận hành kiểm tra, xác định nguyên nhân (phí xử lý, làm tròn, mã tài khoản nhập sai, giao dịch timeout...) rồi điều chỉnh theo quy trình phê duyệt (maker-checker). Tuyệt đối không tự cộng/trừ số dư để làm cho hai sổ bằng nhau: đó là vi phạm kiểm toán và che giấu lỗi gốc.
+
+### Ví dụ đời thực
+
+Số liệu một ngày:
+- GL: R1 (Có 100.000.000, nạp tiền Lan), R2 (Nợ 50.000.000, phí), R3 (Có 200.000.000, nạp tiền Minh).
+- Sub-ledger: R1 (Có 100.000.000, Lan), R2 (Nợ 50.000.000, phí), R4 (Có 300.000.000, Minh — giao dịch này chỉ có ở sub), R5 (GL Có 100.000.000 nhưng sub Có 150.000.000 — lệch 50.000.000, có thể do phí chưa ghi đúng), R6 (GL có hai dòng cùng ref: 100.000.000 và 20.000.000 — trùng ref).
+
+Kết quả đối soát:
+- MATCHED: R1, R2 (2 giao dịch).
+- GL_ONLY: R3 (sổ chung ghi nạp Minh 200tr nhưng sổ chi tiết không có dòng Minh này).
+- SUB_ONLY: R4 (sổ chi tiết có Minh 300tr nhưng sổ chung không ghi).
+- AMOUNT_MISMATCH: R5, chênh lệch −50.000.000.
+- DUPLICATE_REF: R6 (trùng ref ở GL).
+- Tổng rủi ro break = 200tr + 300tr + 50tr + 20tr = 570.000.000 (giá trị tuyệt đối mọi chênh lệch: R3 200tr, R4 300tr, R5 50tr, R6 20tr).
+
+### Lỗi hay gặp trên production
+1. Dùng Map(ref → amount đơn) khi đối soát: ref trùng sẽ ghi đè dòng trước, mất dữ liệu và đếm sai số giao dịch khớp/lệch.
+2. Tự căn chỉnh số dư để làm cho hai sổ bằng nhau → phá bằng chứng kiểm toán và che giấu lỗi gốc.
+3. Không xử lý nhiều dòng cùng ref → tính tiền sạch sai, giao dịch lớn bị đánh lệch.
+4. Bỏ qua chênh lệch nhỏ (chỉ vài nghìn đồng) → lũy kỳ sau kỳ thành một khoản break lớn, báo cáo cuối tháng sai.
+
+### Trả lời mẫu khi phỏng vấn
+
+**Câu hỏi:** "Sổ bán lẻ và sổ tổng hợp phải đối soát thế nào, và tổng bằng nhau có đủ không?"
+
+**Trả lời mẫu:** Tôi đối soát theo mã tham chiếu (ref), không chỉ so sánh tổng số tiền. Tính tiền sạch theo ref cho mỗi bên (cộng Có, trừ Nợ, nhiều dòng cùng ref hợp nhất thành một con số), rồi ghép: chỉ có ở GL là GL_ONLY, chỉ có ở sub-ledger là SUB_ONLY, cùng ref và net bằng nhau là MATCHED, cùng ref nhưng khác net là AMOUNT_MISMATCH. Tổng bằng nhau không đủ vì lỗi bù trừ (thiếu ở A, thừa ở B) vẫn để tổng bằng nhưng mỗi giao dịch đều sai. Mọi break ghi vào khoản chờ (suspense) và được người vận hành tra soát, điều chỉnh theo quy trình phê duyệt, không bao giờ tự sửa số dư. Nếu ref xuất hiện trùng trên một bên (ví dụ file gửi lại do retry), đánh dấu DUPLICATE_REF và không ghép khớp trước khi rõ ràng.
+
+**Câu hỏi 2:** "Hai bên cùng ref nhưng số tiền khác nhau, xử lý ra sao?"
+
+**Trả lời mẫu 2:** Đây là AMOUNT_MISMATCH, cần điều tra: chênh lệch có thể do phí xử lý chưa ghi, làm tròn khác nhau, mã tài khoản nhầm, hoặc giao dịch timeout chỉ ghi ở một bên. Tính số tiền chênh lệch (break), đưa vào khoản chờ, báo cáo kế toán và quản lý rủi ro; chỉ điều chỉnh sổ sau khi xác định rõ nguyên nhân và có phê duyệt.
+
+> Senior tip: Luôn có báo cáo break lưu trữ dài hạn phục vụ kiểm toán, và có cảnh báo khi tỷ lệ giao dịch lệch vượt ngưỡng cho phép. Đối soát chỉ có ý nghĩa khi nó dẫn đến hành động sửa lỗi gốc, không chỉ khớp số trên báo cáo.
+`,
+    exercises: [{
+      title: 'GlSubLedgerReconciler: đối soát theo ref, phân loại break và báo cáo khoản chờ',
+      prompt: `Xây dựng class {{GlSubLedgerReconciler}} đối soát sổ bán lẻ với sổ tổng hợp (Java thuần, JDK 17, không class public ngoài Main).
+
+{{ReconEntry}} gồm {{ref}} (mã tham chiếu), {{party}} (mã tài khoản ở GL hoặc mã khách hàng ở sub-ledger, chỉ dùng mô tả), {{amount}} (long, luôn dương) và {{credit}} ({{true}} = Có, {{false}} = Nợ).
+{{BreakItem}} gồm {{ref}}, {{type}} ({{GL_ONLY}}, {{SUB_ONLY}}, {{AMOUNT_MISMATCH}}, {{DUPLICATE_REF}}), {{glNet}}, {{subNet}}, {{breakAmount}} (= glNet − subNet).
+{{ReconReport}} gồm các bộ đếm {{matched}}, {{glOnly}}, {{subOnly}}, {{mismatch}}, {{duplicate}}, tổng chênh lệch tuyệt đối {{totalBreakAbs}} và danh sách {{breaks}}.
+
+Method {{ReconReport reconcile(List<ReconEntry> gl, List<ReconEntry> sub)}}:
+- {{ref}} null/rỗng hoặc {{amount <= 0}} ⇒ ném {{IllegalArgumentException}}.
+- Tính tiền sạch theo ref cho mỗi bên (net = tổng Có − tổng Nợ).
+- Ref xuất hiện nhiều hơn một lần ở bất kỳ bên ⇒ loại {{DUPLICATE_REF}}, không được ghép khớp.
+- Ref chỉ có ở GL ⇒ {{GL_ONLY}}; chỉ có ở sub-ledger ⇒ {{SUB_ONLY}}; có ở cả hai và net bằng nhau ⇒ tăng {{matched}}; khác net ⇒ {{AMOUNT_MISMATCH}} với {{breakAmount = glNet − subNet}}.
+- Danh sách {{breaks}} chứa mọi break, sắp xếp theo ref tăng dần (để kết quả xác định). {{totalBreakAbs}} là tổng giá trị tuyệt đối mọi {{breakAmount}}.`,
+      starter: `import java.util.*;
+
+class ReconEntry {
+    final String ref;
+    final String party;
+    final long amount;
+    final boolean credit;
+    ReconEntry(String ref, String party, long amount, boolean credit) {
+        this.ref = ref;
+        this.party = party;
+        this.amount = amount;
+        this.credit = credit;
+    }
+}
+
+class BreakItem {
+    final String ref;
+    final String type;
+    final long glNet;
+    final long subNet;
+    final long breakAmount;
+    BreakItem(String ref, String type, long glNet, long subNet) {
+        this.ref = ref;
+        this.type = type;
+        this.glNet = glNet;
+        this.subNet = subNet;
+        this.breakAmount = glNet - subNet;
+    }
+}
+
+class ReconReport {
+    int matched;
+    int glOnly;
+    int subOnly;
+    int mismatch;
+    int duplicate;
+    long totalBreakAbs;
+    List<BreakItem> breaks = new ArrayList<>();
+}
+
+class GlSubLedgerReconciler {
+    ReconReport reconcile(List<ReconEntry> gl, List<ReconEntry> sub) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        GlSubLedgerReconciler r = new GlSubLedgerReconciler();
+        ReconReport a = r.reconcile(
+            List.of(new ReconEntry("R1", "ACCT", 100_000, true)),
+            List.of(new ReconEntry("R1", "CUST/lan", 100_000, true)));
+        check("T1 khop chinh xac", a.matched == 1 && a.breaks.isEmpty(), "matched=" + a.matched);
+        ReconReport b = r.reconcile(
+            List.of(new ReconEntry("R2", "ACCT", 100_000, true)),
+            List.of(new ReconEntry("R2", "CUST/minh", 150_000, true)));
+        check("T2 lech so tien", b.mismatch == 1 && b.breaks.get(0).breakAmount == -50_000, "break=" + b.breaks.get(0).breakAmount);
+        ReconReport c = r.reconcile(
+            List.of(new ReconEntry("R3", "ACCT", 50_000, true)),
+            List.of());
+        check("T3 chi co o GL", c.glOnly == 1 && c.breaks.get(0).breakAmount == 50_000, "");
+        ReconReport d = r.reconcile(
+            List.of(),
+            List.of(new ReconEntry("R4", "CUST/hung", 300_000, true)));
+        check("T4 chi co o sub", d.subOnly == 1 && d.breaks.get(0).breakAmount == -300_000, "");
+        ReconReport e = r.reconcile(
+            List.of(new ReconEntry("R5", "ACCT", 100_000, true), new ReconEntry("R5", "ACCT", 20_000, false)),
+            List.of(new ReconEntry("R5", "CUST/x", 100_000, true)));
+        check("T5 trung ref", e.duplicate == 1 && e.matched == 0, "");
+        ReconReport f = r.reconcile(
+            List.of(new ReconEntry("R1", "ACCT", 100_000, true),
+                    new ReconEntry("R2", "ACCT", 100_000, true),
+                    new ReconEntry("R3", "ACCT", 50_000, true),
+                    new ReconEntry("R5a", "ACCT", 100_000, true),
+                    new ReconEntry("R5a", "ACCT", 20_000, false)),
+            List.of(new ReconEntry("R1", "CUST/lan", 100_000, true),
+                    new ReconEntry("R2", "CUST/minh", 150_000, true),
+                    new ReconEntry("R4", "CUST/hung", 300_000, true),
+                    new ReconEntry("R5a", "CUST/x", 150_000, true)));
+        check("T6 matched", f.matched == 1, "");
+        check("T6 glOnly", f.glOnly == 1, "");
+        check("T6 subOnly", f.subOnly == 1, "");
+        check("T6 mismatch", f.mismatch == 1, "");
+        check("T6 duplicate", f.duplicate == 1, "");
+        check("T6 tong lech", f.totalBreakAbs == 470_000, "total=" + f.totalBreakAbs);
+        check("T6 thu tu breaks", f.breaks.size() == 4
+            && f.breaks.get(0).type.equals("AMOUNT_MISMATCH")
+            && f.breaks.get(1).type.equals("GL_ONLY")
+            && f.breaks.get(2).type.equals("SUB_ONLY")
+            && f.breaks.get(3).type.equals("DUPLICATE_REF"), "");
+        ReconReport g = r.reconcile(List.of(), List.of());
+        check("T7 rong", g.matched == 0 && g.glOnly == 0 && g.subOnly == 0 && g.mismatch == 0 && g.duplicate == 0 && g.breaks.isEmpty(), "");
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class ReconEntry {
+    final String ref;
+    final String party;
+    final long amount;
+    final boolean credit;
+    ReconEntry(String ref, String party, long amount, boolean credit) {
+        this.ref = ref;
+        this.party = party;
+        this.amount = amount;
+        this.credit = credit;
+    }
+}
+
+class BreakItem {
+    final String ref;
+    final String type;
+    final long glNet;
+    final long subNet;
+    final long breakAmount;
+    BreakItem(String ref, String type, long glNet, long subNet) {
+        this.ref = ref;
+        this.type = type;
+        this.glNet = glNet;
+        this.subNet = subNet;
+        this.breakAmount = glNet - subNet;
+    }
+}
+
+class ReconReport {
+    int matched;
+    int glOnly;
+    int subOnly;
+    int mismatch;
+    int duplicate;
+    long totalBreakAbs;
+    List<BreakItem> breaks = new ArrayList<>();
+}
+
+class GlSubLedgerReconciler {
+    ReconReport reconcile(List<ReconEntry> gl, List<ReconEntry> sub) {
+        if (gl == null || sub == null) throw new IllegalArgumentException("thieu danh sach");
+        Map<String, Long> glNet = new TreeMap<>();
+        Map<String, Long> subNet = new TreeMap<>();
+        Map<String, Integer> glCount = new HashMap<>();
+        Map<String, Integer> subCount = new HashMap<>();
+        for (ReconEntry e : gl) {
+            if (e.ref == null || e.ref.isEmpty()) throw new IllegalArgumentException("ref rong");
+            if (e.amount <= 0) throw new IllegalArgumentException("so tien phai duong");
+            glNet.merge(e.ref, e.credit ? e.amount : -e.amount, Long::sum);
+            glCount.merge(e.ref, 1, Integer::sum);
+        }
+        for (ReconEntry e : sub) {
+            if (e.ref == null || e.ref.isEmpty()) throw new IllegalArgumentException("ref rong");
+            if (e.amount <= 0) throw new IllegalArgumentException("so tien phai duong");
+            subNet.merge(e.ref, e.credit ? e.amount : -e.amount, Long::sum);
+            subCount.merge(e.ref, 1, Integer::sum);
+        }
+        ReconReport report = new ReconReport();
+        Set<String> allRefs = new TreeSet<>();
+        allRefs.addAll(glNet.keySet());
+        allRefs.addAll(subNet.keySet());
+        for (String ref : allRefs) {
+            long gv = glNet.getOrDefault(ref, 0L);
+            long sv = subNet.getOrDefault(ref, 0L);
+            boolean gDup = glCount.getOrDefault(ref, 0) > 1;
+            boolean sDup = subCount.getOrDefault(ref, 0) > 1;
+            if (gDup || sDup) {
+                report.duplicate++;
+                report.breaks.add(new BreakItem(ref, "DUPLICATE_REF", gv, sv));
+                report.totalBreakAbs += Math.abs(gv - sv);
+            } else if (glNet.get(ref) == null) {
+                report.subOnly++;
+                report.breaks.add(new BreakItem(ref, "SUB_ONLY", 0, sv));
+                report.totalBreakAbs += Math.abs(sv);
+            } else if (subNet.get(ref) == null) {
+                report.glOnly++;
+                report.breaks.add(new BreakItem(ref, "GL_ONLY", gv, 0));
+                report.totalBreakAbs += Math.abs(gv);
+            } else if (gv == sv) {
+                report.matched++;
+            } else {
+                report.mismatch++;
+                report.breaks.add(new BreakItem(ref, "AMOUNT_MISMATCH", gv, sv));
+                report.totalBreakAbs += Math.abs(gv - sv);
+            }
+        }
+        return report;
+    }
+}`,
+      hints: [
+        'Dùng TreeMap<String, Long> tính tiền sạch theo ref cho mỗi bên: net = tổng Có trừ tổng Nợ.',
+        'Ref xuất hiện nhiều hơn một lần ở một bên phải đánh dấu DUPLICATE_REF trước khi ghép, không được cộng vào matched.',
+        'Duyệt TreeSet hợp của tất cả ref để breaks có thứ tự tăng dần, kết quả xác định mỗi lần chạy.'
+      ],
+      explain: `Lời giải tham khảo dùng TreeMap<String, Long> lưu net theo ref cho mỗi bên (net = Tổng Có − Tổng Nợ), cùng HashMap đếm số lần xuất hiện của ref để phát hiện DUPLICATE_REF. Duyệt TreeSet hợp của tất cả ref: chỉ có ở GL → GL_ONLY, chỉ có ở sub → SUB_ONLY, cùng net → MATCHED, khác net → AMOUNT_MISMATCH với breakAmount = glNet − subN, trùng ref → DUPLICATE_REF không ghép khớp. Mọi break vào danh sách breaks (xếp theo ref tăng dần để xác định) và cộng |breakAmount| vào totalBreakAbs. Bài minh họa lý do tổng bằng không đủ (lỗi bù trừ), tại sao ref trùng phải báo thay vì ghi đè (Map(ref → amount đơn) mất dòng), và tại sao break phải vào khoản chờ (suspense) để người vận hành tra soát thay vì tự căn chỉnh số dư.`
+    }],
+    check: [{
+      q: 'Tong sub-ledger bang tai khoan dieu khien trong GL co co nghia moi giao dich deu khop?',
+      options: ['Co, tong bang la du', 'Khong, co the loi bu tru o tung giao dich', 'Chi khi khong co phi', 'Chi khi ref khac nhau'],
+      answer: 1,
+      explain: 'Đúng (B): lỗi bù trừ (thiếu ở A, thừa ở B) vẫn để tổng bằng nhưng mỗi giao dịch đều sai; phải đối soát từng khoản theo ref. Sai (A): tổng bằng không đủ. Sai (C)(D): phí và ref không quyết định việc tổng bằng có đủ hay không.'
+    }, {
+      q: 'Ref xuat hien hai lan mot ben trong cung lan doi soat, phan loai la gi?',
+      options: ['MATCHED', 'DUPLICATE_REF', 'AMOUNT_MISMATCH', 'SUB_ONLY'],
+      answer: 1,
+      explain: 'Đúng (B): cùng ref xuất hiện nhiều lần ở một bên (ví dụ file gửi lại do retry) là DUPLICATE_REF, lỗi hệ thống, không được ghép khớp thông thường. Sai (A): MATCHED yêu cầu cùng ref và net bằng nhau ở cả hai bên mà không trùng. Sai (C): AMOUNT_MISMATCH là cùng ref nhưng net khác nhau. Sai (D): SUB_ONLY là ref chỉ có ở sub-ledger.'
+    }, {
+      q: 'Chenh lech so tien cung ref (AMOUNT_MISMATCH) xu ly ra sao?',
+      options: ['Tu dong cong tru de hai so bang nhau', 'Ghi vao khoan cho (suspense), nhan vien tra sot va phe duyet dieu chinh', 'Bo qua neu lech duoi mot nghin dong', 'Xoa giao dich bi lech'],
+      answer: 1,
+      explain: 'Đúng (B): break ghi vào khoản chờ (suspense), nhân viên tra soát nguyên nhân (phi, làm tròn, mã sai, timeout...) và điều chỉnh theo quy trình phê duyệt. Sai (A): tự căn chỉnh là vi phạm kiểm toán, che giấu lỗi gốc. Sai (C): chênh lệch nhỏ lũy kỳ sau kỳ thành break lớn. Sai (D): xóa giao dịch là làm mất bằng chứng.'
+    }],
+    related: ['banking-002', 'banking-005'],
+    tags: ['reconciliation', 'gl', 'sub-ledger', 'break', 'banking']
+  },
 );
