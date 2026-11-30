@@ -15044,5 +15044,113 @@ Service xử lý file Excel: mỗi file 20 MB được đọc thành một list 
   ],
   tags: ['G1', 'Full GC', 'humongous object', 'evacuation failed', 'GC log', 'ZGC migration']
 },
+{
+  id: 'jvm-095',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Generational ZGC (JDK 21) bật thế nào, các flag quan trọng là gì, và làm sao biết nó đang hoạt động đúng thay vì allocation stall?',
+  a: `**Tóm tắt:** Generational ZGC (JDK 21) bật bằng {{-XX:+UseZGC -XX:+ZGenerational}}. Nó chia heap theo tuổi tác (young/old) để giảm chi phí dọn rác cho object ngắn sống, giữ pause dưới 1 ms. Theo dõi bằng GC log ({{-Xlog:gc*}}) và metric {{Allocation Stall}}; stall > 0 nghĩa allocation vượt khả năng GC.
+
+### Vì sao generational matters
+Object ngắn sống chiếm phần lớn; dọn chúng riêng (young) rẻ hơn dọn toàn heap.
+
+### Flag
+- {{-XX:+UseZGC}}
+- {{-XX:+ZGenerational}} (JDK 21+)
+- {{-XX:MaxGCPauseMillis}} không áp dụng cho ZGC (ZGC tự giữ < 1ms)
+- {{-Xlog:gc*:file=gc.log:time,uptime,level,tags}}
+
+### Theo dõi
+- {{ZGC: Allocation Stall}} trong log → nếu > 0, tăng heap hoặc giảm allocation rate.
+- CPU GC overhead.
+
+### Pitfall
+- ZGC tốn CPU; không bật khi CPU eo hẹp.
+- Một số native lib pinning.
+
+### Ví dụ đời thực
+Service p99 3ms với heap 8GB, allocation 500MB/s: bật Gen ZGC, pause <1ms, CPU GC 12%, stall 0.
+
+### Trả lời mẫu khi phỏng vấn
+Generational ZGC chia heap theo tuổi tác, dọn object trẻ rẻ hơn, pause <1ms. Bật bằng flag, theo dõi stall. Chỉ dùng khi p99 strict và CPU dư.
+
+> Senior tip: Luôn đo allocation stall và CPU GC overhead trước khi chuyển toàn bộ traffic.`,
+  follow: [
+    'Allocation stall xử lý thế nào?',
+    'Khi nào rollback về G1?',
+    'ZGC và virtual threads có xung đột không?'
+  ],
+  tags: ['ZGC', 'generational', 'JDK21', 'GC log', 'allocation stall']
+},
+{
+  id: 'jvm-096',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Pod Java OOMKilled dù heap chưa đầy: dùng NMT + jcmd để chẩn đoán native memory leak thế nào?',
+  a: `**Tóm tắt:** Heap chỉ là một phần RSS. Native memory (thread stack, direct buffer, metaspace, code cache, malloc arena) có thể làm RSS vượt limit container → OOMKilled. Dùng NMT ({{-XX:NativeMemoryTracking=detail}}) + {{jcmd <pid> VM.native_memory baseline/diff}} để tìm component phình.
+
+### Quy trình
+1. Bật NMT detail khi start.
+2. Chụp baseline: {{jcmd <pid> VM.native_memory baseline}}.
+3. Sau vài giờ: {{jcmd <pid> VM.native_memory detail.diff}}.
+4. Xem component nào tăng: Internal, Thread, Direct buffer...
+5. So với RSS: chênh lệch lớn → malloc arena (glibc).
+
+### Sửa
+- Thread stack: {{-Xss512k}}.
+- Direct buffer: {{-XX:MaxDirectMemorySize}}.
+- Metaspace: {{-XX:MaxMetaspaceSize}}.
+- MALLOC_ARENA_MAX=2.
+
+### Ví dụ đời thực
+Pod limit 4GB, heap 1.2GB, RSS 3.8GB. NMT diff cho thấy Thread tăng 1.5GB do thread leak (không shutdown executor). Fix: shutdown executor, Xss 512k. RSS xuống 2.2GB.
+
+### Trả lời mẫu khi phỏng vấn
+Heap không phải toàn bộ RSS. Dùng NMT baseline diff để tìm component native phình, sau đó giới hạn từng component và sửa leak.
+
+> Senior tip: Luôn bật NMT trên production (overhead ~5%) để debug OOMKilled nhanh.`,
+  follow: [
+    'NMT overhead là bao nhiêu?',
+    'Làm sao phân biệt malloc arena vs native leak?',
+    'Container limit nên set bao nhiêu so với heap?'
+  ],
+  tags: ['NMT', 'OOMKilled', 'native memory', 'jcmd', 'container']
+},
+{
+  id: 'jvm-097',
+  topic: 'jvm',
+  level: 'lead',
+  q: 'Dùng JFR để tìm allocation hotspot: continuous recording, event streaming, và cách tránh bẫy sampling?',
+  a: `**Tóm tắt:** Bật JFR continuous recording, xem event {{jdk.ObjectAllocationInNewTLAB}} / {{OutsideTLAB}}, aggregate theo stack trace. Dùng event streaming (JDK 16+) để bắt spike real-time. Tránh bẫy sampling của {{jdk.ObjectAllocationSample}} (throttle mặc định 150 mẫu/giây).
+
+### Quy trình
+1. Bật continuous: {{-XX:StartFlightRecording=settings=profile}}.
+2. Dump sau incident: {{jcmd <pid> JFR.dump}}.
+3. Mở JMC → Memory → Allocations.
+4. Top allocating class/method.
+5. Fix (reuse, pooling, escape) → đo lại allocation rate.
+
+### Event streaming
+- JDK 16+ {{jdk.jfr.consumer.EventStream}} đẩy event real-time.
+- Bắt spike mà continuous recording làm mượt.
+
+### Bẫy sampling
+- {{jdk.ObjectAllocationSample}} chỉ lấy mẫu, throttle 150/s → bỏ sót hot path nhỏ.
+- Dùng exact event (InNewTLAB/OutsideTLAB) cho chính xác.
+
+### Ví dụ đời thực
+Service p99 spike 8s. Continuous recording dump sau sự cố không thấy gì. Event streaming bắt được allocation vọt ở JSON serializer → fix pooling → p99 ổn.
+
+### Trả lời mẫu khi phỏng vấn
+JFR continuous recording + exact allocation event cho hotspot. Event streaming bắt spike real-time. Tránh sampling throttle.
+
+> Senior tip: Kết hợp JFR với async-profiler alloc để có flame graph chính xác.`,
+  follow: [
+    'JFR overhead là bao nhiêu?',
+    'Khi nào dùng async-profiler thay JFR?',
+    'Làm sao correlate JFR với GC log?'
+  ],
+  tags: ['JFR', 'allocation hotspot', 'event streaming', 'async-profiler']
+},
 );
 
