@@ -44,6 +44,9 @@
       'path.noLessons': 'Chặng này chưa có bài học.',
       'path.empty': 'Chưa có chặng nào',
       'path.emptyHint': 'Dữ liệu lộ trình đang được bổ sung.',
+      'path.videos': 'Video minh hoạ', 'path.reads': 'Đọc thêm',
+      'path.watch': '▶ Xem', 'path.closeVideo': '✕ Đóng', 'path.openYt': 'Mở YouTube ↗',
+      'path.watchAria': 'Xem video: {title}', 'path.closeAria': 'Đóng video: {title}', 'path.newTab': '(mở tab mới)',
     },
     en: {
       'path.title': 'Learning path',
@@ -81,6 +84,9 @@
       'path.noLessons': 'This stage has no lessons yet.',
       'path.empty': 'No stages yet',
       'path.emptyHint': 'Path data is being added.',
+      'path.videos': 'Explainer videos', 'path.reads': 'Further reading',
+      'path.watch': '▶ Watch', 'path.closeVideo': '✕ Close', 'path.openYt': 'Open on YouTube ↗',
+      'path.watchAria': 'Watch video: {title}', 'path.closeAria': 'Close video: {title}', 'path.newTab': '(opens in a new tab)',
     },
   });
 
@@ -200,6 +206,46 @@
     });
   }
 
+  // ---------- curated media (T3021): YouTube explainers + further reading ----------
+  /** 'https://www.youtube.com/watch?v=<id>[&t=Ns]' → { id, start } or null (only that format is embedded). */
+  function ytParse(url) {
+    const m = String(url || '').match(/^https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})(?:&t=(\d+)s)?$/);
+    return m ? { id: m[1], start: m[2] || '' } : null;
+  }
+
+  function videosHtml(x) {
+    const list = Array.isArray(x.s.videos) ? x.s.videos : [];
+    if (!list.length) return '';
+    const items = list.map(v => {
+      const p = ytParse(v.url);
+      const title = String(v.title || '');
+      const link = `<a class="path-vlink small" href="${esc(v.url || '')}" target="_blank" rel="noopener noreferrer"
+          aria-label="${esc(tr('openYt') + ' ' + title + ' ' + tr('newTab'))}">${esc(tr('openYt'))}</a>`;
+      const watch = p ? `<button type="button" class="btn sm primary" data-yt="${esc(p.id)}" data-yt-start="${esc(p.start)}"
+          data-yt-title="${esc(title)}" aria-expanded="false" aria-label="${esc(tr('watchAria', { title }))}">${esc(tr('watch'))}</button>` : '';
+      return `<li class="path-video">
+          <div class="path-vcard">
+            <div class="path-vinfo">
+              <b class="path-vtitle">${esc(title)}</b>
+              ${v.channel ? `<span class="path-vchannel muted small">${esc(v.channel)}</span>` : ''}
+              ${v.note ? `<span class="path-vnote small">${esc(v.note)}</span>` : ''}
+            </div>
+            <div class="path-vactions">${watch}${link}</div>
+          </div>
+          ${p ? '<div class="path-vframe" hidden></div>' : ''}
+        </li>`;
+    }).join('');
+    return `<div class="path-media"><h4 class="path-h">🎬 ${esc(tr('videos'))}</h4><ul class="path-videos">${items}</ul></div>`;
+  }
+
+  function readsHtml(x) {
+    const list = Array.isArray(x.s.reads) ? x.s.reads : [];
+    if (!list.length) return '';
+    const items = list.map(r => `<li><a href="${esc(r.url || '')}" target="_blank" rel="noopener noreferrer">${esc(r.title || r.url || '')}</a>
+        ${r.source ? `<span class="muted small">· ${esc(r.source)}</span>` : ''}</li>`).join('');
+    return `<div class="path-reads"><h4 class="path-h">📚 ${esc(tr('reads'))}</h4><ul class="path-list">${items}</ul></div>`;
+  }
+
   function bodyHtml(x) {
     const goal = x.s.goal ? `<div class="md path-goal">${App.md(x.s.goal)}</div>` : '';
     const project = x.s.project ? `<div class="path-project"><h4 class="path-h">🛠️ ${esc(tr('project'))}</h4>
@@ -207,7 +253,7 @@
     const topic = encodeURIComponent(flashTopic(x));
     const basicsList = (window.PATH_BASICS || {})[x.s.id] || [];
     const basics = basicsList.length ? `<div class="path-basics"><h4 class="path-h">📚 ${esc(tr('basics'))}</h4><ul class="path-list">${basicsList.map(b => `<li><a href="${esc(b.url)}" target="_blank" rel="noopener noreferrer">${esc(b.t)}</a> — ${esc(b.d)} <span class="muted small">(${esc(b.src)})</span></li>`).join('')}</ul></div>` : '';
-    return `${goal}${basics}${project}
+    return `${goal}${videosHtml(x)}${readsHtml(x)}${basics}${project}
       <div class="path-cols">
         <div class="path-block">${lessonsHtml(x)}</div>
         <div class="path-block">${questionsHtml(x)}</div>
@@ -315,7 +361,40 @@
         </section>
         <div class="path-timeline">${timeline}</div>`;
 
+      // one inline video at a time; the iframe exists only while open (no YouTube requests before a click)
+      let openBtn = null, openFrame = null;
+      function closeVideo() {
+        if (openFrame) { openFrame.innerHTML = ''; openFrame.hidden = true; openFrame = null; }
+        if (openBtn) {
+          openBtn.textContent = tr('watch');
+          openBtn.setAttribute('aria-expanded', 'false');
+          openBtn.setAttribute('aria-label', tr('watchAria', { title: openBtn.dataset.ytTitle || '' }));
+          openBtn = null;
+        }
+      }
+      function toggleVideo(btn) {
+        if (openBtn === btn) { closeVideo(); return; }
+        closeVideo();
+        const card = btn.closest('.path-video');
+        const fr = card && card.querySelector('.path-vframe');
+        if (!fr) return;
+        const id = btn.dataset.yt;
+        if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return;
+        const start = /^\d+$/.test(btn.dataset.ytStart || '') ? '&start=' + btn.dataset.ytStart : '';
+        fr.hidden = false;
+        fr.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${esc(id)}?autoplay=1&rel=0${start}"
+          title="${esc('YouTube: ' + (btn.dataset.ytTitle || ''))}" loading="lazy"
+          allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen
+          referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+        openFrame = fr; openBtn = btn;
+        btn.textContent = tr('closeVideo');
+        btn.setAttribute('aria-expanded', 'true');
+        btn.setAttribute('aria-label', tr('closeAria', { title: btn.dataset.ytTitle || '' }));
+      }
+
       function onClick(e) {
+        const yt = e.target.closest('[data-yt]');
+        if (yt && root.contains(yt)) { e.preventDefault(); toggleVideo(yt); return; }
         const peek = e.target.closest('[data-act="peek"]');
         if (!peek) return;
         e.preventDefault();                       // keep the click from toggling <details> twice
@@ -330,7 +409,10 @@
         const d = e.target;
         if (!d || !d.matches || !d.matches('details.path-stage')) return;
         if (d.open) { state.open[d.dataset.stage] = 1; delete state.closed[d.dataset.stage]; }
-        else { delete state.open[d.dataset.stage]; state.closed[d.dataset.stage] = 1; }
+        else {
+          delete state.open[d.dataset.stage]; state.closed[d.dataset.stage] = 1;
+          if (openFrame && d.contains(openFrame)) closeVideo();   // collapsing a stage stops its video
+        }
       }
       function onKey(e) {
         if (!/^[cC]$/.test(e.key)) return;
@@ -342,6 +424,8 @@
       root.addEventListener('toggle', onToggle, true);
       const offKey = App.onKey(onKey);
       return () => {
+        closeVideo();
+        root.querySelectorAll('.path-vframe iframe').forEach(f => f.remove());
         root.removeEventListener('click', onClick);
         root.removeEventListener('toggle', onToggle, true);
         offKey();

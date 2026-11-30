@@ -490,7 +490,7 @@ for (const s of pathStages) {
     const exists = pathStages.some(st => st.id === r);
     if (!exists) err(f, `${sid}: requires "${r}" không tồn tại trong window.PATH`);
   });
-  const allowed = new Set(['id', 'order', 'phase', 'title', 'weeks', 'goal', 'lessons', 'questions', 'quizTopics', 'requires']);
+  const allowed = new Set(['id', 'order', 'phase', 'title', 'weeks', 'goal', 'lessons', 'questions', 'quizTopics', 'requires', 'videos', 'reads']);
   Object.keys(s || {}).forEach(k => { if (!allowed.has(k)) err(f, `${sid}: field lạ "${k}"`); });
 }
 // order increasing
@@ -550,7 +550,7 @@ if (missingInPath.length) warn('path.js', `có ${missingInPath.length} bài họ
     else s.quizTopics.forEach(t => { if (!topicIds.has(t)) err(PATH_FILE, `${sid}: quizTopics "${t}" không tồn tại`); });
     if (!Array.isArray(s.requires)) err(PATH_FILE, `${sid}: requires phải là mảng`);
     else s.requires.forEach(r => { const st = pf.find(x => x.id === r); if (!st || st.order >= s.order) err(PATH_FILE, `${sid}: requires "${r}" phải là chặng đứng trước trong PATH_PLATFORM`); });
-    const allowed = new Set(['id', 'order', 'phase', 'title', 'weeks', 'goal', 'project', 'lessons', 'questions', 'quizTopics', 'requires']);
+    const allowed = new Set(['id', 'order', 'phase', 'title', 'weeks', 'goal', 'project', 'lessons', 'questions', 'quizTopics', 'requires', 'videos', 'reads']);
     Object.keys(s || {}).forEach(k => { if (!allowed.has(k)) err(PATH_FILE, `${sid}: field lạ "${k}"`); });
     ['goal', 'project'].forEach(k => checkMarkup(PATH_FILE, sid, k, s[k]));
   }
