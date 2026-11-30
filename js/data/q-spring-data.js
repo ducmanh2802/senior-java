@@ -21003,5 +21003,448 @@ Second-level cache của Hibernate chỉ xóa khỏi cache khi dữ liệu đư�
     'Vì sao không nên cache entity có quan hệ lazy trong L2?'
   ],
   tags: ['second-level cache', 'L2', 'CacheConcurrencyStrategy', 'stale data', 'Spring Cache', 'TTL', 'external write']
+},
+{
+  id: 'spring-122',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Bạn được giao viết một Spring Boot starter nội bộ dùng chung cho 20 service: bean được đăng ký mặc định, nhưng mỗi service có thể tắt hoặc thay thế bean đó. Hãy thiết kế auto-configuration, chọn các annotation @Conditional… phù hợp và chứng minh starter không bị ghi đè bean của service?',
+  a: `**Tóm tắt:** Starter nội bộ dùng chung cho 20 service nên chia làm hai artifact: module autoconfigure chứa {{@AutoConfiguration}} và {{@ConfigurationProperties}}, module starter chỉ là pom phụ thuộc vào autoconfigure. Mọi bean do starter đăng ký phải kèm {{@ConditionalOnMissingBean}} để service có thể tự định nghĩa bean thay thế; dùng {{@ConditionalOnClass}}/{{@ConditionalOnProperty}} để từng service bật/tắt tính năng. Sinh file {{spring-configuration-metadata.json}} bằng {{spring-boot-configuration-processor}} để IDE gợi ý thuộc tính, và viết test chứng minh khi service định nghĩa bean cùng kiểu thì starter nhường đường.
+
+### Cấu trúc starter
+~~~text
+acme-infra/
+  autoconfigure/          @AutoConfiguration, @ConfigurationProperties
+    META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
+    META-INF/spring-configuration-metadata.json   (sinh tự động)
+  starter/                chỉ pom, phụ thuộc autoconfigure (+ starter web tù chọn)
+~~~
+20 service chỉ khai báo {{acme-infra-starter}}.
+
+### Cơ chế từng bước
+1. Spring Boot đọc danh sách class trong {{AutoConfiguration.imports}} khi khởi động.
+2. Với mỗi auto-config, Spring kiểm tra điều kiện ở cấp lớp: {{@ConditionalOnClass}} (thư viện có trong classpath không — đọc bằng ASM, không nạp class), {{@ConditionalOnMissingBean}} (bean cùng kiểu đã được ai đó định nghĩa chưa), {{@ConditionalOnProperty}} (feature flag, dùng {{matchIfMissing = true}} để có giá trị mặc định).
+3. Chỉ khi mọi điều kiện khớp, các {{@Bean}} bên trong được đăng ký thành bean của {{ApplicationContext}}.
+4. Bean do chính service định nghĩa trong {{@Configuration}} của nó được xem là đã tồn tại, nên {{@ConditionalOnMissingBean}} sẽ fail và auto-config nhường đường.
+
+### Ví dụ auto-configuration
+~~~java
+@AutoConfiguration
+@ConditionalOnClass(name = "io.micrometer.core.instrument.MeterRegistry")
+@ConditionalOnProperty(name = "acme.metrics.enabled", matchIfMissing = true)
+@EnableConfigurationProperties(AcmeMetricsProperties.class)
+public class AcmeMetricsAutoConfiguration {
+
+    @Bean
+    @ConditionalOnMissingBean                // service tự định nghĩa MeterRegistryCustomizer thì starter không tạo
+    public MeterRegistryCustomizer<?> acmeDefaultCustomizer(AcmeMetricsProperties props) {
+        return registry -> registry.config().commonTags("env", props.getEnv());
+    }
+}
+~~~
+
+File đăng ký:
+~~~text
+META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
+com.acme.infra.metrics.AcmeMetricsAutoConfiguration
+~~~
+
+### Khi service muốn thay thế
+Service định nghĩa bean của mình:
+~~~java
+@Configuration
+public class PaymentConfig {
+    @Bean
+    public MeterRegistryCustomizer<?> paymentMetricsCustomizer() {
+        return registry -> registry.config().commonTags("service", "payment");
+    }
+}
+~~~
+Vì kiểu bean đã tồn tại, {{@ConditionalOnMissingBean}} trong auto-config fail, starter không tạo bean mặc định của mình. Service vẫn có thể inject {{AcmeMetricsProperties}} để đọc cấu hình chung.
+
+### Bảng so sánh
+| Quy tắc viết starter | Khi nào áp dụng | Lý do |
+|{{@ConditionalOnMissingBean}} trên mọi {{@Bean}}|Luôn|Ngăn starter ghi đè bean của service, tránh lỗi xung đột bean lúc start|
+|{{@ConditionalOnProperty}} với {{matchIfMissing = true}}|Tính năng có thể tắt|Mỗi service tự quyết định dùng hoặc không, mặc định là bật|
+|{{@ConditionalOnClass}} cấp lớp|Thư viện tùy chọn|Tránh {{ClassNotFoundException}} khi thư viện vắng mặt|
+|{{spring-configuration-metadata.json}}|Starter dùng chung|IDE gợi ý tên thuộc tính và mô tả cho 20 service|
+
+### Pitfall production
+- Đặt {{@ConditionalOnClass(X.class)}} trên method {{@Bean}}: khi X vắng mặt, Spring phải nạp class để đọc annotation ⇒ ném {{ClassNotFoundException}}/{{NoClassDefFoundError}}. An toàn hơn là để ở cấp lớp hoặc dùng {{name = "com.x.X"}} kiểu chuỗi.
+- Một bean chung (ví dụ {{ObjectMapper}} tùy chỉnh) được tất cả 20 service dùng ⇒ một service thay đổi ảnh hưởng hệ thống khác. Mỗi bean nên có tên riêng, hoặc để service tự tạo bean của mình.
+- Không viết test ⇒ xung đột bean chỉ phát hiện lúc chạy thực, sau khi deploy.
+
+### Ví dụ đời thực
+Hệ thống 20 service dùng starter emit metric lệnh gọi Redis. Ban đầu auto-config đặt {{@Bean}} {{RedisCustomClient}} mà không có {{@ConditionalOnMissingBean}}. Service đơn hàng cần client với timeout riêng ⇒ lỗi "Bean name acmeRedisClient already defined" và cả hệ thống không start được. Sửa: đổi tên bean mặc định thành {{acmeDefaultRedisClient}}, thêm {{@ConditionalOnMissingBean}}, và viết test khởi động context kèm {{@Bean}} của service để xác nhận chỉ có một bean kiểu đó và nó do service tạo. Kết quả: 20 service start bình thường, mỗi service chủ động chọn dùng mặc định hay tự định nghĩa.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia starter ra hai module: autoconfigure chứa {{@AutoConfiguration}} và {{@ConfigurationProperties}}, starter chỉ là pom phụ thuộc. Mọi bean đăng ký đều có {{@ConditionalOnMissingBean}} để service có thể tự định nghĩa bean thay thế, và dùng {{@ConditionalOnClass}}/{{@ConditionalOnProperty}} để mỗi service bật/tắt tính năng. Sinh {{spring-configuration-metadata.json}} để IDE gợi ý thuộc tính. Để chứng minh starter không bị ghi đè bean của service, tôi viết test khởi động {{ApplicationContext}} kèm {{@Bean}} tự định nghĩa của service và xác nhận context chỉ chứa một bean kiểu đó, do service cung cấp. Nếu service không định nghĩa, starter cung cấp giá trị mặc định an toàn."
+
+> Senior tip: starter nội bộ là API công khai của platform. Ba yêu cầu tối thiểu: mọi {{@Bean}} có {{@ConditionalOnMissingBean}}, mỗi property có mặc định hợp lý và được ghi vào {{spring-configuration-metadata.json}}, và có test chứng minh "service tự định nghĩa bean thì starter nhường đường". Với 20 service, ba điều này giúp nâng cấp starter mà không sợ xung đột bean.
+  `,
+  follow: [
+    'Làm sao biết auto-config của starter đã được nạp hay chưa, mà không cần bật --debug?',
+    'Tại sao {{@ConditionalOnClass(X.class)}} nên đặt ở cấp lớp thay vì trên method {{@Bean}}?',
+    'Nếu hai starter khác nhau cùng đăng ký bean cùng kiểu, Spring xử lý ra sao?'
+  ],
+  tags: ['starter', 'auto-configuration', 'ConditionalOnMissingBean', 'configuration-metadata', 'internal-platform']
+},
+{
+  id: 'spring-123',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Trong một hệ thống 20 service dùng chung starter nội bộ, bạn dùng {{@ConfigurationProperties}} bind cấu hình phức tạp: nested object, List<Map<String, Object>>, Duration, DataSize, và custom type (ví dụ URI template). Validation group cho profile dev/test/prod xử lý ra sao, và relaxed binding có cái bẫy nào khi bind từ environment variable?',
+  a: `**Tóm tắt:** {{@ConfigurationProperties}} bind type-safe từ property source (YAML, env var, CLI args) vào record/class. Với cấu hình phức tạp: **nested object** bind đệ quy, **collection/map** cần chú ý generic type erasure, **Duration/DataSize** dùng ISO-8601/chuỗi kích thước, **custom type** cần {{Converter<String, T>}}. Validation group tách rule theo profile. **Relaxed binding** từ env var có quy tắc riêng: {{acme.kafka.bootstrap-servers}} ↔ {{ACME_KAFKA_BOOTSTRAP_SERVERS}}, nhưng **Map/List** và **nested object** từ env var rất dễ sai.
+ 
+### Bind nested object và collection
+~~~java
+@ConfigurationProperties("platform.messaging.kafka")
+@Validated
+public record KafkaProperties(
+    @NotNull Bootstrap bootstrap,
+    @Size(min = 1) List<TopicConfig> topics,
+    Map<String, String> producerProps,
+    @DefaultValue("30s") Duration requestTimeout,
+    @DefaultValue("1MB") DataSize maxRequestSize
+) {
+    public record Bootstrap(
+        @NotBlank List<String> servers,
+        @Min(1) @Max(10) int retries
+    ) {}
+ 
+    public record TopicConfig(
+        @NotBlank String name,
+        int partitions,
+        short replicationFactor,
+        Map<String, String> configs
+    ) {}
+}
+~~~
+ 
+YAML tương ứng:
+~~~yaml
+platform:
+  messaging:
+    kafka:
+      bootstrap:
+        servers: "kafka-1:9092,kafka-2:9092"
+        retries: 3
+      topics:
+        - name: "orders"
+          partitions: 12
+          replication-factor: 3
+          configs:
+            cleanup.policy: "compact"
+      producer-props:
+        acks: "all"
+        enable.idempotence: "true"
+      request-timeout: "30s"
+      max-request-size: "1MB"
+~~~
+ 
+### Custom Converter cho type riêng
+Ví dụ bind URI template https://api.{region}.example.com/{version}:
+~~~java
+@ConfigurationProperties("platform.api")
+public record ApiProperties(
+    @NotNull UriTemplate baseUri,  // custom type
+    @NotBlank String apiKey
+) {}
+ 
+@Component
+public class UriTemplateConverter implements Converter<String, UriTemplate> {
+    @Override
+    public UriTemplate convert(String source) {
+        return UriTemplate.of(source);  // parse và validate template
+    }
+}
+ 
+// Đăng ký converter (Spring Boot 3 tự pick up Converter bean)
+~~~
+ 
+### Validation group theo profile
+~~~java
+public interface DevProfile {}
+public interface TestProfile {}
+public interface ProdProfile {}
+ 
+@ConfigurationProperties("platform.database")
+@Validated({ProdProfile.class})  // mặc định validate group Prod
+public record DatabaseProperties(
+    @NotBlank(groups = {DevProfile.class, TestProfile.class, ProdProfile.class}) String url,
+    @NotBlank(groups = {ProdProfile.class}) String username,  // dev/test có thể dùng default H2
+    @NotBlank(groups = {ProdProfile.class}) String password,
+    @Min(value = 10, groups = ProdProfile.class) @Min(value = 1, groups = {DevProfile.class, TestProfile.class}) int maxPoolSize
+) {}
+~~~
+ 
+Kích hoạt group qua {{@Profile}} hoặc property:
+~~~java
+@Configuration
+@Profile("prod")
+@Validated(ProdProfile.class)  // bật validation group Prod
+class ProdValidationConfig {}
+~~~
+ 
+Hoặc dùng {{spring.config.activate.on-profile}} trong YAML để bật group tương ứng.
+ 
+### Relaxed binding từ environment variable - cái bẫy
+Spring Boot bind env var theo quy tắc **relaxed binding**: kebab-case, snake_case, UPPER_SNAKE_CASE đều map về cùng property.
+ 
+| Property (YAML) | Env var hợp lệ |
+|---|---|
+| {{platform.messaging.kafka.bootstrap.servers}} | {{PLATFORM_MESSAGING_KAFKA_BOOTSTRAP_SERVERS}} |
+| {{platform.messaging.kafka.request-timeout}} | {{PLATFORM_MESSAGING_KAFKA_REQUEST_TIMEOUT}} |
+ 
+**Nhưng với Map/List/nested object từ env var thì KHÔNG khuyến khích**:
+- Map: {{PLATFORM_MESSAGING_KAFKA_PRODUCER_PROPS_ACKS=all}} {{PLATFORM_MESSAGING_KAFKA_PRODUCER_PROPS_ENABLE_IDEMPOTENCE=true}} → Spring bind được nhưng **rất dễ sai** (thiếu key, gõ sai tên).
+- List: không có cú pháp chuẩn cho list qua env var (Spring chỉ bind single value).
+- Nested object: phải flatten thành nhiều env var riêng lẻ.
+ 
+**Khuyến nghị**: Dùng env var **chỉ cho giá trị đơn giản** (string, number, boolean, Duration, DataSize). Cấu hình phức tạp (nested, Map, List) **chỉ qua file YAML/Config Server**.
+ 
+### Pitfall production
+- **Generic type erasure**: {{List<TopicConfig>}} mất thông tin generic lúc runtime → Spring bind thành {{List<Map>}} thay vì {{List<TopicConfig>}}. Cách khắc phục: dùng **record/class có constructor** (Spring bind qua constructor argument, giữ được type), hoặc {{@ConstructorBinding}} (Boot 2), hoặc custom {{JsonDeserializer}} nếu qua JSON.
+- **Validation group không kích hoạt**: quên {{@Validated(Group.class)}} trên config class hoặc không có {{@Profile}} kích hoạt → rule prod không chạy ở môi trường prod.
+- **Duration/DataSize parse fail**: giá trị không đúng format ISO-8601 ({{PT30S}} thay vì {{30s}}) hoặc kích thước ({{1048576}} thay vì {{1MB}}) → app fail start với message không rõ ràng. Nên bật log debug {{org.springframework.boot.context.properties}} khi debug.
+- **Env var override Map/List không đồng bộ**: dev set env var {{PLATFORM_MESSAGING_KAFKA_PRODUCER_PROPS_ACKS=all}} nhưng quên {{ENABLE_IDEMPOTENCE}} → config không hoàn chỉnh, behavior lạ.
+ 
+### Ví dụ đời thực
+Triệu chứng: service payment deploy lên staging (profile {{staging}}) nhưng dùng cấu hình pool size của {{dev}} (maxPoolSize=2) thay vì {{staging}} (cần 20). Kết quả: connection pool cạn, request timeout hàng loạt.
+ 
+Điều tra: {{DatabaseProperties}} có validation group {{DevProfile}} (min=1) và {{ProdProfile}} (min=10). Môi trường staging dùng profile {{staging}} nhưng **không có group {{StagingProfile}}**, nên Spring chỉ validate group {{Default}} (không có annotation group) → rule min=10 không áp dụng. Property {{maxPoolSize}} bind đúng giá trị 20 từ YAML, nhưng validation không bắt lỗi nên app start thành công.
+ 
+Nguyên nhân gốc: validation group gắn chặt vào profile name, nhưng profile {{staging}} không khớp group nào. Team nghĩ "không có group = không validate" mà quên group Default vẫn chạy.
+ 
+Cách xử lý: thêm interface {{StagingProfile}} extends {{ProdProfile}} (kế thừa rule), hoặc dùng {{@Validated(ProdProfile.class)}} mặc định cho mọi profile không phải dev/test. Cập nhật {{@Profile("!dev & !test")}} cho config validation prod.
+ 
+Kết quả: staging giờ validate rule prod, pool size 20 được enforce, không còn timeout do pool cạn.
+ 
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng @ConfigurationProperties bind type-safe vào record (immutable, constructor binding tự động từ Boot 3). Nested object bind đệ quy, List/Map cần record/class constructor để giữ generic type. Duration/DataSize dùng chuỗi ISO-8601/đơn vị kích thước. Custom type cần Converter<String,T> bean. Validation group tách rule dev/test/prod: interface marker cho mỗi profile, @Validated(Group.class) kích hoạt. Relaxed binding từ env var chỉ dùng cho giá trị đơn giản – Map/List/nested object từ env var rất dễ sai, tôi cấm trong coding convention. Pitfall hay gặp: generic type erasure làm List bind thành List<Map>, validation group không khớp profile, env var override Map thiếu key. Tôi bắt buộc config phức tạp chỉ qua YAML/Config Server, env var chỉ cho secret và toggle đơn giản."
+ 
+> Senior tip: hãy coi @ConfigurationProperties như **API contract** giữa app và môi trường. Mỗi property cần: (1) type rõ ràng, (2) validation bắt buộc cho giá trị critical, (3) default an toàn, (4) docs inline (JavaDoc trên field). Test bind: viết test dùng ApplicationContextRunner nạp property từ YAML/env var và assert object bind đúng.
+ 
+### Bảng mapping Duration/DataSize
+| Kiểu | Format YAML/env | Ví dụ |
+|---|---|---|
+| {{Duration}} | ISO-8601 ({{PT30S}}, {{PT5M}}, {{PT1H}}) hoặc Spring shorthand ({{30s}}, {{5m}}, {{1h}}) | {{30s}}, {{5m}}, {{1h}} |
+| {{DataSize}} | Số + đơn vị ({{B}}, {{KB}}, {{MB}}, {{GB}}, {{TB}}) | {{1MB}}, {{512KB}}, {{2GB}} |
+ 
+Lưu ý: {{DataSize}} parse case-insensitive, {{Duration}} shorthand chỉ hỗ trợ {{ns}}, {{us}}, {{ms}}, {{s}}, {{m}}, {{h}}, {{d}}.
+ 
+`,
+  follow: [
+    'Vì sao generic type erasure làm List<CustomRecord> bind thành List<Map>, và record constructor giải quyết được không?',
+    'Khi nào nên dùng @ConstructorBinding (Boot 2) so với record constructor binding (Boot 3)?'
+  ],
+  tags: ['ConfigurationProperties', 'validation', 'nested', 'Duration', 'DataSize', 'converter', 'relaxed-binding'],
+  refs: [
+    { type: 'doc', title: 'Spring Boot Configuration Properties', url: 'https://docs.spring.io/spring-boot/docs/current/reference/htmlsingle/#features.external-config.typesafe-configuration-properties' },
+    { type: 'doc', title: 'Jakarta Bean Validation Groups', url: 'https://jakarta.ee/specifications/bean-validation/3.0/jakarta-bean-validation-spec-3.0.html#validation-groups' }
+  ]
+},
+{
+  id: 'spring-124',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Bạn thiết kế observability platform cho 20 service Spring Boot 3 gửi metric về một Prometheus chung. Làm sao dùng Micrometer Observation API tạo custom observation cho business operation, gắn exemplars (trace ID) để nối metric-trace-log, dùng MeterFilter kiểm soát cardinality, và định nghĩa SLO-based alert (error budget burn rate) thay vì alert ngưỡng đơn giản?',
+  a: `**Tóm tắt:** Observability hiện đại không chỉ là metric/log/trace riêng lẻ mà là **liên kết ba trụ cột**. Micrometer **Observation API** (Boot 3.2+) thay thế Meter API thủ công: tự động đo latency, gắn trace ID làm **exemplar**, và cho phép custom attribute. **MeterFilter** chặn/rewrite tag gây high cardinality **tại nguồn** trước khi đẩy ra Prometheus. **SLO-based alert** dùng error budget burn rate (multi-window, multi-burn-rate) thay vì alert "error rate > 5%" – giảm false positive và phù hợp với SRE practice.
+ 
+### Observation API vs Meter API
+| Đặc điểm | Meter API (cũ) | Observation API (mới, Boot 3.2+) |
+|---|---|---|
+| Lập trình | Thủ công: {{registry.timer("name").record(() -> ...)}} | Declarative: {{Observation.createNotStarted(...).observe(() -> ...)}} |
+| Trace correlation | Phải tự gắn tag {{trace_id}} | **Tự động** gắn trace ID từ {{ObservationContext}} làm exemplar |
+| Attribute | Chỉ tag (low cardinality) | **Key-values** (high cardinality OK – chỉ lưu trong trace/exemplar, không phải metric tag) |
+| Context propagation | Không có | Tự động truyền qua thread ({{ContextSnapshot}}) và async boundary |
+ 
+### Tạo custom observation cho business operation
+~~~java
+@Component
+@RequiredArgsConstructor
+public class OrderService {
+ 
+    private final ObservationRegistry registry;
+    private final OrderRepository repo;
+    private final PaymentGateway payment;
+ 
+    public Order placeOrder(PlaceOrderCommand cmd) {
+        return Observation.createNotStarted(
+                "order.place",  // metric name: order.place.latency, order.place.duration
+                convention -> convention
+                    .addLowCardinality("customer_tier", cmd.customerTier())  // tag metric
+                    .addHighCardinality("order_id", cmd.orderId())           // chỉ vào exemplar/trace
+                    .addHighCardinality("payment_method", cmd.paymentMethod())
+            , registry)
+            .observe(() -> {
+                Order order = repo.save(new Order(cmd));
+                payment.charge(order.getPaymentInfo());
+                return order;
+            });
+    }
+}
+~~~
+ 
+**Quy ước đặt tên observation**: {{domain.operation}} (ví dụ: {{order.place}}, {{payment.charge}}, {{inventory.reserve}}). Spring Boot tự sinh metric:
+- {{domain.operation.latency}} (Timer) – percentile, count, sum
+- {{domain.operation.duration}} (DistributionSummary) – nếu không cần percentile
+- {{domain.operation.error}} (Counter) – tag {{error.type}}
+ 
+### Exemplars: nối metric ↔ trace
+Exemplar là **một điểm dữ liệu metric kèm trace ID**. Khi query Prometheus thấy spike latency, click exemplar → mở trace trong Tempo/Jaeger → xem chi tiết request đó.
+ 
+~~~java
+// Tự động nếu có Micrometer Tracing + ObservationRegistry
+// Metric sample sẽ có exemplar: {trace_id="abc123", span_id="def456"}
+ 
+// Custom exemplar (khi không dùng tracing auto):
+Observation.createNotStarted("order.place", registry)
+    .contextualName("Place Order")
+    .addHighCardinality("trace_id", TraceContext.current().getTraceId())
+    .observe(() -> { ... });
+~~~
+ 
+Yêu cầu: **Micrometer Tracing** + **ObservationRegistry** + **Tracer** (OpenTelemetry/Zipkin). Spring Boot 3.2+ tự cấu hình khi có {{spring-boot-starter-observation}} và {{micrometer-tracing-bridge-otel}}.
+ 
+### MeterFilter: kiểm soát cardinality TẠI NGUỒN
+Thay vì để Prometheus bị sập rồi mới lo, chặn tag high-cardinality **ngay trong Micrometer**:
+ 
+~~~java
+@Bean
+MeterFilter cardinalityGuard() {
+    return MeterFilter.deny(id -> {
+        // Chặn tag có giá trị không ổn định
+        if (id.getTag("user_id") != null) return true;
+        if (id.getTag("order_id") != null) return true;
+        if (id.getTag("session_id") != null) return true;
+        if (id.getTag("request_id") != null) return true;
+        return false;
+    });
+}
+ 
+@Bean
+MeterFilter renameAndNormalize() {
+    return MeterFilter.renameTag("http.status_code", "status")  // chuẩn hóa tên tag
+        .and(MeterFilter.replaceTagValues("status", v -> v.replaceAll("\\d{3}", "$0"))) // giữ nguyên
+        .and(MeterFilter.commonTags("service", "order-service", "env", "prod")); // tag chung
+}
+ 
+@Bean
+MeterFilter dropHighCardinalityUri() {
+    // Chỉ giữ URI pattern, không giữ path param
+    return MeterFilter.deny(id -> id.getName().startsWith("http.server.requests")
+        && id.getTag("uri") != null
+        && id.getTag("uri").matches(".*\\d+.*")); // URI có số -> drop
+}
+~~~
+ 
+**Chiến lược tag cho 20 service chung Prometheus**:
+1. **Common tags** (bắt buộc mọi metric): {{service}}, {{env}}, {{instance}} (pod name), {{version}} (build version).
+2. **Low cardinality tags** (cho metric): {{endpoint}} (pattern /api/orders/{id}), {{method}}, {{status}} (2xx/4xx/5xx), {{outcome}} (success/error), {{customer_tier}} (gold/silver/bronze).
+3. **High cardinality** (KHÔNG tag metric, chỉ vào observation attribute/exemplar): {{user_id}}, {{order_id}}, {{trace_id}}, {{session_id}}, {{request_id}}, {{correlation_id}}.
+ 
+### SLO-based Alert: Error Budget Burn Rate
+Thay vì alert "error rate > 5% trong 5 phút" (dễ false positive khi traffic thấp, hoặc miss khi traffic cao), dùng **error budget burn rate** (Google SRE workbook):
+ 
+**Khái niệm**:
+- SLO: {{p95 latency < 500ms}} và {{availability > 99.9%}} (error rate < 0.1%).
+- Error budget: {{100% - SLO}} = 0.1% error allowance trong 30 ngày.
+- Burn rate: tốc độ tiêu hao error budget so với dự kiến.
+ 
+**Multi-window, multi-burn-rate alert (PromQL)**:
+~~~promql
+# 1. Burn rate cao, cửa sổ ngắn (2% budget trong 1h) -> alert ngay (page)
+# Tốc độ lỗi thực tế > 14.4x tốc độ cho phép (2% / (0.1% * 1h/30d))
+sum(rate(http_server_requests_seconds_count{status=~"5..",service="order-service"}[5m]))
+/
+sum(rate(http_server_requests_seconds_count{service="order-service"}[5m]))
+> 0.0144
+ 
+# 2. Burn rate trung bình, cửa sổ dài (5% budget trong 6h) -> alert warning (ticket)
+sum(rate(http_server_requests_seconds_count{status=~"5..",service="order-service"}[1h]))
+/
+sum(rate(http_server_requests_seconds_count{service="order-service"}[1h]))
+> 0.006
+ 
+# 3. Latency SLO: p95 > 500ms trong 15p
+histogram_quantile(0.95, 
+  sum by (le, service) (rate(http_server_requests_seconds_bucket{service="order-service"}[5m]))
+) > 0.5
+~~~
+ 
+**Lợi ích**: 
+- Tự động scale theo traffic: traffic cao → cho phép nhiều error tuyệt đối hơn, traffic thấp → nhạy hơn.
+- Giảm alert fatigue: không page cho blip ngắn, không miss cho degradation kéo dài.
+ 
+### Pitfall production
+- **Observation attribute high cardinality bị đẩy thành metric tag**: một dev dùng {{convention.addLowCardinality("order_id", ...)}} → Prometheus sập. Code review bắt buộc check {{addLowCardinality}} vs {{addHighCardinality}}.
+- **MeterFilter deny quá chặt** chặn luôn tag cần thiết cho debugging (ví dụ {{endpoint}} pattern). Luôn có test {{MeterFilterVerify}}.
+- **Exemplar không hoạt động** vì thiếu {{micrometer-tracing}} dependency hoặc {{ObservationRegistry}} không shared. Kiểm tra metric có field {{exemplar}} trong {{/actuator/prometheus}}.
+- **SLO burn rate alert** cần dữ liệu đủ lâu (ít nhất 1h) để tính rate chính xác. Service mới deploy < 1h không nên bật alert này.
+- **20 service chung Prometheus** mà không có tag {{service}} → metric trộn lẫn, không biết service nào lỗi.
+ 
+### Ví dụ đời thực
+Triệu chứng: Prometheus dùng chung cho 20 service bị OOM restart mỗi 6 giờ. Metric series count từ 500k tăng vọt lên 4.2M trong 2 tuần sau khi team payment thêm feature mới.
+ 
+Điều tra: Prometheus TSDB {{head_chunks}} tăng liên tục. Truy vấn {{topk(20, count by (__name__, job))}} cho thấy metric {{http.server.requests}} từ service {{payment}} có 1.2M series. Label {{uri}} chứa toàn {{/api/payments/12345}}, {{/api/payments/12346}}... (order ID trong path). Team payment dùng {{WebMvcTagsProvider}} custom nhưng quên normalize URI.
+ 
+Nguyên gốc: Observation API tự sinh metric {{http.server.requests}} với tag {{uri}} raw. Không có MeterFilter chặn URI có số.
+ 
+Cách xử lý:
+1. Thêm {{MeterFilter.deny(uri chứa số)}} cho {{http.server.requests}}.
+2. Cấu hình {{WebMvcTagsProvider}} trả URI pattern (/api/payments/{id}).
+3. Bật {{management.prometheus.metrics.export.enable.http.server.requests=true}} (mặc định) nhưng override tags.
+4. Thêm test {{MeterFilterVerify}} đảm bảo metric sample không có tag {{uri}} raw.
+ 
+Kết quả: Series count giảm từ 4.2M xuống 180k, Prometheus ổn định không còn OOM, scrape latency từ 30s xuống 2s.
+ 
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế observability cho 20 service trên 3 trụ cột: Observation API, MeterFilter, SLO burn rate. Observation API thay thế Meter API thủ công: declarative, tự gắn trace ID làm exemplar, phân biệt low/high cardinality attribute. Metric name theo quy ước {{domain.operation.latency}}, tag low cardinality chỉ dùng {{service}}, {{env}}, {{endpoint(pattern)}}, {{status}}, {{outcome}}. High cardinality ({{user_id}}, {{order_id}}, {{trace_id}}) chỉ vào observation attribute/exemplar, KHÔNG bao giờ thành metric tag – enforce bằng MeterFilter.deny tại nguồn. Alert dùng error budget burn rate (multi-window: 5m/1h, burn rate 14.4x/6x) thay vì ngưỡng cố định, tự scale theo traffic. Pitfall lớn nhất là dev nhầm addLowCardinality cho order_id – tôi bắt code review check convention này và có test MeterFilterVerify."
+ 
+> Senior tip: hãy coi **cardinality là chi phí tiền thực**. Mỗi tag value mới = một time series = RAM + CPU + disk cho Prometheus. Trước khi thêm tag, hỏi: "Giá trị này có bao nhiêu trường hợp? Có ổn định không?". Nếu > 50 giá trị hoặc tăng theo user/request → KHÔNG tag metric, dùng observation attribute + exemplar. Prometheus khỏe là cả team ngủ ngon.
+ 
+### MeterFilter test example
+~~~java
+@Test
+void meterFilterDeniesHighCardinalityTags() {
+    MeterRegistry registry = PrometheusMeterRegistry.builder(PrometheusConfig.DEFAULT)
+        .meterFilter(cardinalityGuard())
+        .build();
+ 
+    Timer.builder("order.place")
+        .tag("order_id", "12345")  // high cardinality
+        .register(registry)
+        .record(() -> {});  //MeterFilter sẽ drop meter này hoàn toàn
+ 
+    assertThat(registry.getMeters()).isEmpty();
+}
+ 
+@Test
+void meterFilterAllowsLowCardinalityTags() {
+    MeterRegistry registry = PrometheusMeterRegistry.builder(PrometheusConfig.DEFAULT)
+        .meterFilter(cardinalityGuard())
+        .build();
+ 
+    Timer.builder("order.place")
+        .tag("customer_tier", "gold")  // low cardinality
+        .register(registry)
+        .record(() -> {});
+ 
+    assertThat(registry.getMeters()).hasSize(1);
+}
+~~~
+ 
+`,
+  follow: [
+    'Observation API khác Meter API ở điểm nào về context propagation qua @Async/@Transactional?',
+    'Làm sao tính error budget burn rate cho latency SLO (p95) khác với availability SLO (error rate)?'
+  ],
+  tags: ['observability', 'Observation', 'Micrometer', 'exemplar', 'MeterFilter', 'SLO', 'burn-rate', 'cardinality'],
+  refs: [
+    { type: 'doc', title: 'Micrometer Observation API', url: 'https://micrometer.io/docs/observation' },
+    { type: 'doc', title: 'Google SRE Workbook - Alerting on SLOs', url: 'https://sre.google/workbook/alerting/' },
+    { type: 'doc', title: 'Spring Boot 3.2 Observability', url: 'https://docs.spring.io/spring-boot/docs/current/reference/htmlsingle/#actuator.observation' }
+  ]
 }
 );
