@@ -2952,6 +2952,202 @@ Một hệ thống thương mại điện tử (Spring Boot 3, Hibernate 6, Post
 > Senior tip: ranh giới rõ: entity = class mutable theo id, value object = data class immutable theo giá trị. Khi Hibernate báo không khởi tạo được embeddable, kiểm access type và javaParameters trước khi thêm no-arg phá vỡ immutable.`,
   follow: ['Constructor binding của Hibernate 6 cần điều kiện gì ở bytecode?', 'Khi nào @JvmInline value class làm embeddable bị boxing?', 'Collection @Embeddable dùng equals/hashCode có tốn kém gì không?'],
   tags: ['data class', 'Embeddable', 'value object', 'Hibernate 6', 'JPA', 'constructor binding']
+},
+{
+  id: 'kotlin-054',
+  topic: 'kotlin',
+  level: 'senior',
+  q: 'Kotlin gọi Java method trả về kiểu nguyên thuỷ có hộp (Integer, Long, Boolean) mà không có chú thích nullability: vì sao NPE vẫn nổ dù bạn nghĩ đã "an toàn kiểu", và bạn xử lý ở ranh giới thế nào?',
+  a: `**Tóm tắt:** Java khai báo {{Integer getAge()}} không chú thích nullability thì Kotlin thấy kiểu nền tảng {{Int!}}. Khi bạn gán vào {{val age: Int = obj.age}}, compiler chèn lệnh **mở hộp** (unboxing, gọi {{intValue()}}); nếu Java trả {{null}} thì NPE nổ **ngay tại dòng gán**, không phải ở chỗ dùng. Hãy coi mọi kiểu nguyên thuỷ có hộp từ Java là {{Int?}}/{{Long?}}/{{Boolean?}} cho tới khi có chú thích đáng tin, rồi mới quy về kiểu không-null bằng giá trị mặc định tường minh.
+
+### Vì sao kiểu có hộp nguy hiểm khác String
+Trong Java, {{int}} là kiểu nguyên thuỷ (primitive) luôn có giá trị, còn {{Integer}} là **class bọc** (wrapper) và **có thể là null** — Java dev cố tình dùng {{Integer}} khi cần biểu diễn "chưa có dữ liệu". Kotlin ánh xạ {{Int}} (không-null) thành {{int}}, còn {{Int?}} thành {{java.lang.Integer}}. Khi gán một {{Int!}} vào {{Int}}, compiler phải mở hộp: lấy giá trị {{int}} từ object {{Integer}}. Nếu object là null, lệnh mở hộp ném NPE. Điểm khác biệt so với String: null String chỉ nổ khi bạn gọi phương thức; null {{Integer}} nổ ngay lúc **giải nén kiểu**, nên nó cắn ở ranh giới gán và dễ bị bỏ sót khi review.
+
+### Cơ chế mở hộp
+~~~java
+// Java: không chú thích nullability
+public Integer getAge() { return cache.get(name); } // có thể null nếu chưa có
+public int getQty() { return 5; }                   // primitive: không bao giờ null
+~~~
+~~~kotlin
+val age: Int = javaObj.age    // Int! -> compiler chèn intValue(); null => NPE tại dòng này
+val qty: Int = javaObj.qty    // an toàn: phía Java trả int thật
+val age2: Int? = javaObj.age  // đúng: coi là có thể null, không mở hộp
+val usable = javaObj.age ?: 0 // có giá trị mặc định khi null
+~~~
+Với {{Boolean!}} cũng vậy: gán vào {{Boolean}} non-null sẽ mở hộp {{booleanValue()}}. Với mảng, {{IntArray}} là mảng primitive, còn {{Array<Int?>}} mới chứa được phần tử null — trộn hai thứ này gây lỗi kiểu hoặc NPE.
+
+### Bảng ánh xạ kiểu
+| Java khai báo | Kotlin thấy | Có null được không | Cách dùng an toàn |
+|---|---|---|---|
+| {{int}} | {{Int}} | Không | Dùng trực tiếp |
+| {{Integer}} (không annotation) | {{Int!}} | Có thể | Gán vào {{Int?}} hoặc dùng {{?:}} |
+| {{Integer}} + {{@Nullable}} | {{Int?}} | Có | Xử lý null tường minh |
+| {{OptionalInt}} | {{OptionalInt!}} | Không (container) | {{orElse(0)}} rồi dùng |
+
+### Khi nào gặp nhiều
+- SDK Java cũ, client HTTP của đối tác, thư viện chưa migrate sang JSpecify.
+- {{Map<String, Integer>}} của Java: {{map.get(key)}} trả {{Integer!}}, thiếu key là null.
+- Kết quả JSON deserialize qua thư viện Java rồi trả sang Kotlin.
+- Giá trị đếm/thứ hạng/thờiouts có thể "chưa biết" — Java hay dùng wrapper để phân biệt với 0.
+
+### Pitfall production
+- Dùng {{!!}} không cứu được: {{obj.age!!}} vẫn mở hộp và nổ nếu null, chỉ đổi thông báo lỗi.
+- Cạm bẫy so sánh {{Integer}} bằng {{==}} là của **Java** (so tham chiếu, phụ thuộc cache -128..127); trong Kotlin {{==}} đã là so **giá trị** (gọi {{equals}}), chỉ {{===}} mới so tham chiếu — đừng dùng {{===}} khi muốn so giá trị số.
+- {{OptionalInt}} của Java: đừng gọi {{getAsInt()}} khi chưa chắc có giá trị; dùng {{orElse}}.
+- Đừng để kiểu {{Int!}} lan xuống domain; chuẩn hoá ở adapter.
+
+### Ví dụ đời thực
+Một hệ thống khách hàng thân thiết (Spring Boot 3, Kotlin) gọi CRM Java {{crmClient.getTier(customerId)}} trả {{Integer}} không chú thích. Khách **mới** chưa được phân hạng nên CRM trả null. Code viết {{val tier: Int = crmClient.getTier(id)}} để tính điểm.
+- **Triệu chứng:** đợt chạy chiến dịch, khoảng 19:00–19:40 có 2.300 lỗi {{NullPointerException}} tại {{LoyaltyService.kt:61}}, tỷ lệ 500 của {{POST /loyalty/points}} tăng từ 0,1% lên 5,2% (khoảng 1.400 request/giờ bị ảnh hưởng).
+- **Điều tra:** theo {{requestId}} trong log tập trung (ELK) thấy stack trace NPE tại dòng gán {{tier}}; metric Micrometer {{http_server_requests_seconds_count}} với {{status="500"}} trùng thời điểm. Dữ liệu khách mới cho thấy {{getTier}} trả null.
+- **Nguyên nhân gốc:** Kotlin coi {{Integer!}} là non-null khi gán vào {{Int}}, chèn lệnh mở hộp {{intValue()}}; CRM trả null cho khách mới → NPE tại ranh giới.
+- **Cách xử lý:** (1) đổi sang {{val tier: Int? = crmClient.getTier(id)}}; (2) logic tính điểm dùng {{tier ?: 0}} và hiển thị "Chưa phân hạng"; (3) thêm chú thích {{@Nullable}} phía CRM nếu sửa được; (4) contract test với fixture khách mới.
+- **Kết quả đo được:** sau deploy, NPE liên quan {{tier}} về 0 trong 14 ngày, tỷ lệ 500 của {{/loyalty/points}} trở lại 0,1%.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi Java khai báo Integer hay Boolean mà không có chú thích nullability, Kotlin thấy kiểu nền tảng như Int!, và lúc tôi gán vào biến Int không-null, compiler chèn lệnh mở hộp intValue; nếu Java trả null thì NPE nổ ngay tại dòng gán chứ không phải ở chỗ dùng. Điều này khác String: null Integer cắn lúc giải nén kiểu nên dễ bị bỏ sót khi review. Tôi xử lý bằng cách coi mọi kiểu nguyên thuỷ có hộp từ Java là nullable, gán vào Int? hoặc dùng elvis với giá trị mặc định, rồi mới quy về non-null tường minh. Tôi cũng thêm chú thích @Nullable phía Java khi sửa được, tránh !! vì nó không cứu được, và viết contract test với fixture giá trị null. Trong dự án khách hàng thân thiết, CRM trả null cho khách mới khiến 5% request loyalty lỗi 500; đổi sang Int? và mặc định 0 đã dứt điểm, NPE về 0 sau hai tuần theo dõi."
+> Senior tip: với kiểu nguyên thuỷ có hộp từ Java, mặc định là nullable cho tới khi có chú thích; chuẩn hoá ở adapter một lần bằng {{Int?}} hoặc {{?:}}, đừng để {{Int!}} lan xuống domain.`,
+  follow: ['Vì sao {{obj.age!!}} vẫn nổ NPE khi Java trả null?', '{{OptionalInt}} của Java khác {{Integer}} thế nào khi gọi từ Kotlin?', 'So sánh {{Integer}} bằng {{===}} trong Kotlin có gì sai?'],
+  tags: ['null safety', 'platform types', 'boxed primitives', 'unboxing', 'Java interop']
+},
+{
+  id: 'kotlin-055',
+  topic: 'kotlin',
+  level: 'lead',
+  q: 'Bạn bật {{spring.threads.virtual.enabled=true}} trong Spring Boot 3.2 nhưng throughput không tăng như kỳ vọng. Vì sao? Cờ này áp dụng cho những executor nào, và so với chuyển sang coroutine thì khác nhau ra sao?',
+  a: `**Tóm tắt:** Cờ {{spring.threads.virtual.enabled=true}} chỉ đổi **một số executor do Spring Boot tự cấu hình** (application task executor, {{@Async}}, bộ xử lý request của Tomcat) sang virtual thread; nó **không** đụng tới HikariCP connection pool, executor bạn tự tạo bằng {{Executors.newFixedThreadPool}}, {{ForkJoinPool.commonPool}}/{{parallelStream}}, hay Kafka listener. Nếu nút thắt là DB pool hoặc executor tự tạo, bật cờ không cải thiện gì. Coroutine thì phải sửa code nhưng cho structured concurrency và cancellation tự động.
+
+### Cờ này thực sự làm gì
+Từ Spring Boot 3.2, khi đặt {{spring.threads.virtual.enabled=true}}, các executor **được Spring Boot auto-configure** sẽ chạy mỗi task trên một virtual thread: application task executor (dùng cho {{@Async}} và một số tác vụ nền), và cơ chế nhận request của web server (Tomcat). Đây là thay đổi cấu hình, không phải rewrite code — nhưng phạm vi hẹp hơn nhiều người tưởng.
+
+### Những thứ KHÔNG bị cờ ảnh hưởng
+~~~text
+spring.threads.virtual.enabled=true
+~~~
+~~~java
+// 1) Executor tự tạo: vẫn là pool platform thread cố định
+ExecutorService pool = Executors.newFixedThreadPool(8);   // 8 thread, cờ không đổi
+
+// 2) parallelStream: dùng ForkJoinPool.commonPool, vẫn platform thread
+int n = list.parallelStream().map(x -> x * 2).count();
+
+// 3) HikariCP: connection pool có số connection cố định, mỗi connection gắn 1 thread
+//    pool 20 -> tối đa 20 truy vấn DB đồng thời, virtual thread không tăng con số này
+
+// 4) Kafka listener / @Scheduled với executor riêng: không tự chuyển
+~~~
+Điểm mấu chốt: virtual thread làm **rẻ chi phí chờ** (blocking I/O không giữ platform thread), nhưng **không** tạo thêm connection DB, không thêm lõi CPU, không tăng rate limit của dịch vụ bên ngoài.
+
+### Vì sao throughput không tăng
+- Nếu request chủ yếu **chờ DB connection**: pool 20 là trần cứng; 5.000 request đồng thời vẫn xếp hàng chờ 20 connection. Bật cờ chỉ đổi thread chờ, không đổi trần.
+- Nếu **CPU-bound**: virtual thread không thêm core; throughput bị chặn bởi số lõi.
+- Nếu nút thắt nằm trong **executor tự tạo** (ví dụ {{newFixedThreadPool(8)}}): cờ không áp dụng, vẫn nghẽn ở 8 thread.
+- Nếu có {{synchronized}} quanh I/O: virtual thread bị **pin** vào carrier thread (JDK 21–23), mất lợi ích.
+
+### Coroutine khác gì
+| Tiêu chí | Bật cờ virtual thread | Chuyển sang coroutine |
+|---|---|---|
+| Thay đổi code | Gần như không | Nhiều: suspend, dispatcher, có thể phải đổi sang R2DBC |
+| Phạm vi | Executor auto-configure | Toàn bộ đường đi nếu viết suspend |
+| Structured concurrency | Không có sẵn | Có (coroutineScope, cancellation) |
+| Nút thắt DB pool | Không giải quyết | Không giải quyết (vẫn cần bulkhead) |
+| Debug | Thread dump quen thuộc | Cần -Dkotlinx.coroutines.debug |
+
+Coroutine không phải "đường tắt" cho nút thắt tài nguyên: nó cũng bị chặn bởi DB pool. Lợi ích thật của coroutine là cancellation và tổ chức async, không phải "bật là nhanh".
+
+### Đo lường trước khi kết luận
+- {{jcmd <pid> Thread.print}} hoặc {{/actuator/threaddump}}: xem còn bao nhiêu platform thread, có {{VIRTUAL}} không.
+- JFR event {{jdk.VirtualThreadPinned}} để phát hiện pinning.
+- HikariCP metrics {{hikaricp.connections.active}}/{{pending}}: nếu pending cao, nút thắt là DB pool.
+- p95/p99 và throughput trước/sau, cùng một workload.
+
+### Pitfall production
+- Tưởng cờ = "mọi executor thành virtual"; thực tế chỉ auto-configure.
+- Bật cờ rồi quên tăng pool DB → throughput đứng yên, dễ kết luận sai là "virtual thread vô dụng".
+- {{synchronized}} quanh I/O gây pin; dùng {{ReentrantLock}}.
+- Trộn nửa coroutine nửa virtual thread trong cùng request làm debug khó.
+
+### Ví dụ đời thực
+Một API đặt hàng (Spring Boot 3.2, Kotlin, MVC + JDBC) bật {{spring.threads.virtual.enabled=true}} để xử lý burst. Trước: p99 700ms, Tomcat 200 thread. Sau khi bật: p99 vẫn ~690ms, throughput gần như không đổi.
+- **Điều tra:** {{hikaricp.connections.active}} chạm 20/20 liên tục, {{hikaricp.connections.pending}} trung bình 180; thread dump cho thấy request chờ lấy connection chứ không chờ thread. Một executor {{Executors.newFixedThreadPool(8)}} dùng cho gọi dịch vụ kho vẫn nghẽn ở 8.
+- **Nguyên nhân gốc:** nút thắt là DB pool 20 và executor tự tạo 8, không phải Tomcat thread; cờ virtual thread không đụng tới hai thứ này.
+- **Cách xử lý:** tăng HikariCP lên 50 (khớp capacity DB), thay executor cố định bằng virtual thread executor hoặc dùng {{@Async}} với cờ, thêm bulkhead {{Semaphore}} cho dịch vụ kho, đo lại.
+- **Kết quả đo được:** p99 về 240ms, throughput tăng 2,3 lần; nếu đã dùng coroutine thì cũng phải chỉnh pool tương tự, tức là lợi ích nằm ở capacity chứ không ở mô hình chạy.
+
+### Trả lời mẫu khi phỏng vấn
+"Cờ spring.threads.virtual.enabled chỉ chuyển các executor do Spring Boot tự cấu hình sang virtual thread, gồm application task executor, @Async và bộ nhận request của Tomcat; nó không đụng tới HikariCP, executor tôi tự tạo, parallelStream hay Kafka listener. Nên nếu nút thắt là DB pool 20 connection hay một executor cố định 8 thread, bật cờ không cải thiện throughput, và tôi từng gặp đúng ca này: p99 đứng yên vì pending connection cao, không phải thiếu thread. Coroutine cũng không giải quyết nút thắt tài nguyên; lợi ích của nó là structured concurrency và cancellation, đổi lại phải sửa nhiều code. Tôi luôn đo HikariCP active/pending, thread dump và JFR pinning trước khi kết luận, rồi tăng capacity đúng chỗ thay vì đổi mô hình chạy một cách mù quáng."
+> Senior tip: virtual thread làm rẻ chi phí chờ, không tạo thêm connection hay CPU; trước khi bật cờ, hãy xác định nút thắt là thread, connection pool hay CPU — con số pending của HikariCP thường nói rõ hơn mọi benchmark.`,
+  follow: ['Bạn xác định nút thắt là thread hay DB connection bằng metric nào?', 'spring.threads.virtual.enabled có áp dụng cho @Scheduled và Kafka listener không?', 'Coroutine có làm tăng throughput khi nút thắt là DB pool không?'],
+  tags: ['virtual thread', 'coroutine', 'Spring Boot 3', 'executor', 'HikariCP', 'throughput']
+},
+{
+  id: 'kotlin-056',
+  topic: 'kotlin',
+  level: 'senior',
+  q: 'Bạn dùng data class làm JPA entity và thấy {{@PrePersist}}/{{@PreUpdate}}, {{@CreatedDate}} không chạy đúng, hoặc thay đổi không được lưu. Vì sao, và bạn thiết kế entity Kotlin thế nào cho lifecycle và auditing hoạt động?',
+  a: `**Tóm tắt:** JPA lifecycle callback và auditing chỉ chạy trên entity **đang được quản lý (managed)** trong lúc flush. Data class là bất biến (các trường {{val}}) và rất hay bị {{copy()}}; {{copy()}} tạo ra instance **detached** (không được quản lý) nên callback không chạy và dirty checking bỏ qua. Trường audit kiểu {{val}} chỉ gán ở constructor, listener không ghi được giá trị mới. Hãy dùng class thường với {{var}} cho trường mà Hibernate/auditing cần ghi, mutate trên instance managed trong transaction, và đừng {{copy()}} entity.
+
+### Lifecycle callback và auditing hoạt động thế nào
+Hibernate gọi {{@PrePersist}} trước khi insert, {{@PreUpdate}} trước khi update, {{@PostLoad}} sau khi load — nhưng chỉ trên entity **managed** (đang nằm trong persistence context, do {{save}}/{{find}}/query trả về trong transaction). Spring Data JPA auditing dùng {{@EntityListeners(AuditingEntityListener.class)}} cùng {{@EnableJpaAuditing}} và các annotation {{@CreatedDate}}/{{@LastModifiedDate}}; listener **ghi giá trị vào trường** qua accessor trong lúc persist/update. Nếu trường là {{val}} (không có setter) hoặc instance là detached, việc ghi không xảy ra hoặc không được lưu.
+
+### Entity Kotlin an toàn cho lifecycle
+~~~kotlin
+@Entity
+@EntityListeners(AuditingEntityListener::class)   // bật auditing
+open class Invoice(
+    @Id @GeneratedValue var id: Long? = null
+) {
+    var status: String = "NEW"                    // var: Hibernate/auditing ghi được
+
+    @CreatedDate lateinit var created: Instant    // auditing set khi insert
+    @LastModifiedDate lateinit var updated: Instant
+
+    @PrePersist fun beforeInsert() { /* set giá trị mặc định trên chính entity này */ }
+    @PreUpdate fun beforeUpdate()   { /* chỉ chạy khi entity managed bị dirty */ }
+}
+~~~
+Điểm cốt lõi: callback và auditing cần **ghi** vào entity, nên các trường liên quan phải là {{var}} (có setter hoặc field ghi được), và thao tác phải diễn ra trên **instance managed** trong transaction.
+
+### Vì sao data class làm hỏng
+- {{val}} trong data class không có setter; listener/auditing không ghi được {{created}}/{{updated}} sau constructor.
+- {{copy()}} tạo instance **detached**; gọi {{save(copy)}} khiến Spring Data gọi {{merge}}, trả về một instance managed **khác**; bạn giữ bản gốc detached nên {{@PreUpdate}} không chạy và thay đổi không được flush.
+- {{merge}} semantics: với entity có id, {{save}} gọi {{merge}} (SELECT rồi copy state vào bản managed); data class immutable khiến bạn khó phân biệt instance nào managed.
+- {{toString}}/{{equals}} của data class còn có thể chạm lazy collection khi log trong callback.
+
+### Bảng managed vs detached
+| Tình huống | Callback {{@PreUpdate}} | Thay đổi có được lưu |
+|---|---|---|
+| Instance managed, đổi {{var}} trong transaction | Chạy | Có (dirty checking) |
+| Instance {{copy()}} detached, {{save}} | Không chạy trên bản gốc | Không (merge trả bản khác) |
+| Trường {{val}} + auditing | Listener không ghi được | Giá trị cũ/null |
+
+### Cách an toàn
+1. Entity là class thường {{open}}, không phải data class.
+2. Trường mutable và trường audit dùng {{var}}; {{@CreatedDate}}/{{@LastModifiedDate}} khai báo trên {{var}} (hoặc {{lateinit var}}).
+3. Đọc entity bằng {{findById}} trong transaction, mutate trực tiếp, để dirty checking và callback chạy; không {{copy()}}.
+4. Cần object bất biến để truyền đi thì map sang **DTO data class** riêng, không dùng chính entity.
+5. Bật {{@EnableJpaAuditing}} và {{@EntityListeners(AuditingEntityListener::class)}}; viết test kiểm tra {{updated}} đổi sau update.
+
+### Pitfall production
+- {{@LastModifiedDate}} trên {{val}} không bao giờ đổi → audit sai, khó truy vết.
+- {{copy()}} rồi {{save}} tạo bản ghi mới hoặc lost update; tưởng đã lưu nhưng không.
+- {{@PreUpdate}} không chạy trên detached → logic nghiệp vụ trong callback bị bỏ qua.
+- Quên {{@EnableJpaAuditing}} → annotation audit im lặng không có tác dụng.
+
+### Ví dụ đời thực
+Một hệ thống hoá đơn (Spring Boot 3, Hibernate 6, Kotlin) dùng {{data class Invoice(... @CreatedDate val created, @LastModifiedDate val updated, var status)}}.
+- **Triệu chứng:** khi chuyển trạng thái hoá đơn, {{updated}} không đổi, và khoảng 6% thay đổi trạng thái biến mất sau restart; log không có lỗi.
+- **Điều tra:** service viết {{val next = invoice.copy(status = "PAID"); repo.save(next)}}. {{copy()}} tạo instance detached; {{save}} gọi {{merge}} trả bản managed khác, bản gốc bị bỏ; {{@PreUpdate}}/auditing không chạy trên detached; {{val updated}} không ghi được.
+- **Nguyên nhân gốc:** data class immutable + {{copy()}} + {{val}} mâu thuẫn với lifecycle/auditing vốn cần ghi trên instance managed.
+- **Cách xử lý:** đổi sang class thường {{open}} với {{var status}} và {{lateinit var updated}}; đọc bằng {{findById}} trong transaction rồi gán {{status}} trực tiếp; bật {{@EnableJpaAuditing}}; DTO riêng cho API; test {{updated}} đổi sau update.
+- **Kết quả đo được:** {{updated}} cập nhật đúng 100%, không còn mất thay đổi sau restart, test lifecycle pass.
+
+### Trả lời mẫu khi phỏng vấn
+"Lifecycle callback và auditing chỉ chạy trên entity đang được quản lý trong lúc flush, và chúng cần ghi giá trị vào trường. Data class bất biến với các trường val, lại hay bị copy; copy tạo instance detached nên callback không chạy, dirty checking bỏ qua, còn merge trả về một bản managed khác khiến tôi giữ nhầm bản gốc. Trường audit kiểu val thì listener không ghi được. Tôi thiết kế entity là class thường open, các trường mutable và trường audit dùng var hoặc lateinit var, đọc entity trong transaction rồi mutate trực tiếp thay vì copy, và map sang DTO data class riêng khi cần bất biến. Tôi bật @EnableJpaAuditing và @EntityListeners, viết test kiểm tra updated đổi sau update. Trong dự án hoá đơn, copy rồi save làm 6% thay đổi biến mất và updated không đổi; chuyển sang class thường var đã dứt điểm, audit đúng 100%."
+> Senior tip: entity là identity object cần mutable, không phải value object; lifecycle và auditing chỉ đáng tin trên instance managed — đọc trong transaction rồi mutate, đừng copy, và để DTO data class lo phần bất biến.`,
+  follow: ['Vì sao {{save()}} trên instance detached lại gọi {{merge}} và trả instance khác?', 'Auditing cần những annotation và cấu hình nào để chạy?', 'Làm sao tách entity mutable và DTO bất biến mà không lặp code?'],
+  tags: ['data class', 'JPA', 'Hibernate', 'lifecycle', 'auditing', 'merge', 'detached']
 }
 
 );
