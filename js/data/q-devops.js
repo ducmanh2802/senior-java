@@ -20256,6 +20256,602 @@ ConfigMap cho config không nhạy cảm, Secret cho giá trị nhạy cảm nh�
     'Spring Cloud Kubernetes reload config khi ConfigMap thay đổi mà không restart Pod?'
   ],
   tags: ['Kubernetes', 'ConfigMap', 'Secret', 'External Secrets', 'Vault', 'Senior']
+},
+{
+  id: 'devops-228',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Monorepo Java 30 module đã cache .m2 và chỉ build module đổi mà CI vẫn 18 phút vì mỗi runner có cache riêng và test integration hay chập chờn. Bạn dùng remote build cache, chia shard test và quarantine test flaky thế nào để xuống dưới 10 phút mà pipeline vẫn đáng tin?',
+  a: `**Tóm tắt:** Cache cục bộ trên từng runner là "mỗi người một ngăn riêng": build nào không có sẵn cache thì tải lại từ đầu, nên cache hit thấp và CI không nhanh lên. Remote build cache (Gradle build cache node, Maven build cache qua Develocity, hoặc backend S3/Redis) biến cache thành **kho dùng chung**: một runner build xong, runner khác tải kết quả task thay vì chạy lại. Test integration chậm và flaky thì chia shard chạy song song trên nhiều job, và cách ly test chập chờn vào quarantine (chạy nhưng không chặn merge) kèm owner và hạn sửa. Kết quả: 25 phút xuống dưới 10 phút mà tín hiệu merge vẫn sạch.
+
+### Hiểu nhanh
+Hãy hình dung 30 đầu bếp (runner) mỗi người một bếp riêng (cache cục bộ). Món nào chưa nấu ở bếp mình thì phải đi chợ lại từ đầu (tải dependency, compile lại). Remote cache giống một **kho thành phẩm chung**: đầu bếp A nấu xong món X, đầu bếp B chỉ cần lấy món X đã nấu thay vì nấu lại. Test integration giống món phức tạp phải nướng 40 phút; thay vì một lò nướng tuần tự, bạn chia thành 4 mẻ (shard) nướng song song. Test flaky giống một cái cân lúc đúng lúc sai: bạn không thể tin nó, nên tạm để riêng (quarantine), vẫn ghi nhận nhưng không dùng nó để chặn cả bếp.
+
+### Thuật ngữ
+- **Local cache**: kho tạm trên chính runner; runner mới hoặc bị dọn là mất, build lại từ đầu.
+- **Remote build cache**: kho cache dùng chung qua mạng; task có cùng input (key) thì tải output thay vì thực thi lại.
+- **Cache key**: mã định danh một task, băm từ input (source, cấu hình, version thư viện); đổi input là đổi key.
+- **Build cache node (Gradle)**: máy chủ cache do Gradle/Develocity cung cấp, có thể đặt trên S3.
+- **Maven build cache**: extension cache kết quả module theo checksum, thường dùng backend S3.
+- **Shard test**: chia bộ test thành N phần chạy song song trên N job, gộp kết quả sau.
+- **Flaky test**: test lúc pass lúc fail dù code không đổi, thường do phụ thuộc thời gian, thứ tự, cổng, dữ liệu dùng chung.
+- **Quarantine**: danh sách test bị cách ly — vẫn chạy, vẫn log, nhưng không làm đỏ pipeline; có owner và ngày hết hạn.
+
+### Vì sao cache cục bộ không đủ
+Mỗi job CI thường chạy trên một runner sạch (ephemeral). Cache cục bộ chỉ được nếu runner giữ lại giữa các lần chạy; với autoscaling runner (AWS ASG, Kubernetes executor) thì runner mới liên tục, cache trắng. Hệ quả: cache hit 30–40%, mỗi build vẫn tải dependency và compile lại phần lớn. Remote cache giải quyết đúng chỗ này: output task được lưu tập trung, bất kỳ runner nào có cùng input đều tải về, nên cache hit vọt lên 80–90%.
+
+### Remote build cache hoạt động thế nào
+1. Một task (ví dụ compile module A) có input xác định: source, version thư viện, cấu hình.
+2. Hệ thống băm input thành key. Nếu kho chung đã có key đó, tải output (class đã compile) thay vì chạy lại.
+3. Nếu chưa có, thực thi rồi đẩy output lên kho chung cho lần sau.
+4. Vì sao an toàn: chỉ cache task **vô side-effect** (compile, test). Task ghi ra ngoài (deploy) không cache.
+
+### Shard test
+Chia bộ test theo thời gian chạy lịch sử (không chia đều mù quáng) để mỗi shard cân bằng khoảng 2–3 phút. Mỗi shard chạy trên một job riêng, gộp báo cáo cuối. Với Testcontainers, mỗi shard dựng DB container riêng để không giẫm dữ liệu.
+
+### Quarantine test flaky
+- Test flaky được đưa vào danh sách quarantine: vẫn chạy, kết quả ghi nhận, nhưng **không** chặn merge.
+- Mỗi test có owner và ngày hết hạn; quá hạn mà chưa sửa thì mở lại chặn merge (không cho nợ vô hạn).
+- Đo tỉ lệ flaky hằng tuần; mục tiêu giảm về 0, không phải "retry đến xanh".
+
+### Luồng CI với remote cache và shard (multi-side)
+~~~seq
+title: CI monorepo: remote cache + shard test + quarantine
+actors: Dev | Runner | Remote Cache | Shard Jobs | Merge Gate
+Dev -> Runner:push commit (đổi module A)
+Runner -> Remote Cache:hỏi key task compile A
+Remote Cache --> Runner:miss → tải dependency, compile
+Runner -> Remote Cache:đẩy output compile A lên kho chung
+Runner -> Shard Jobs:chia test thành 4 shard chạy song song
+Shard Jobs -> Shard Jobs:mỗi shard DB container riêng (Testcontainers)
+Shard Jobs --> Merge Gate:gộp kết quả, bỏ qua test trong quarantine
+Merge Gate -> Dev:pass → merge; fail → chặn
+~~~
+
+### Cấu hình minh hoạ
+~~~yaml
+# Gradle: remote build cache node + test shard
+gradle:
+  build-cache:
+    remote:
+      url: https://cache.ci.bank.local
+      enabled: true
+test-shard:
+  matrix: [1, 2, 3, 4]
+  script: ./gradlew test -Dshard=$SHARD -Dtotal=4
+quarantine:
+  file: flaky-tests.txt
+  owner: team-core
+  expires: 2026-12-31
+~~~
+
+### Bảng trade-off
+| Giải pháp | Lợi | Nhược điểm |
+|---|---|---|
+| Local cache | Đơn giản, không cần hạ tầng | Hit thấp với runner ephemeral |
+| Remote build cache | Hit cao, runner nào cũng dùng chung | Cần vận hành node, bảo mật cache |
+| Shard test | Giảm thời gian feedback tuyến tính theo số shard | Tốn runner, cần chia test thông minh |
+| Quarantine | Pipeline xanh, không kẹt vì test rác | Nợ kỹ thuật nếu không có hạn sửa |
+
+### Câu trả lời sai phổ biến
+- "Tăng CPU runner là đủ": nếu nghẽn ở tải dependency và test tuần tự thì CPU không cứu.
+- "Retry flaky đến xanh": dạy team bỏ qua tín hiệu, lỗi thật bị nuốt.
+- "Cache cả task deploy": deploy có side-effect, cache sẽ bỏ qua bước cần chạy.
+
+### Lỗi hay gặp
+- Cache key lẫn môi trường (prod vs test) làm tải nhầm output; key phải gồm cả loại task và cấu hình.
+- Shard chia đều mù quáng: một shard gánh toàn test nặng, các shard khác rảnh; chia theo thời gian lịch sử.
+- Test dùng chung DB giữa các shard: giẫm dữ liệu, flaky tăng; mỗi shard một DB container.
+- Quarantine không có ngày hết hạn: test rác nằm đó mãi, pipeline "xanh giả".
+
+### Ví dụ đời thực
+Triệu chứng: monorepo 30 module, đã cache .m2 và chỉ build module đổi, nhưng CI vẫn 18 phút; cache hit chỉ 38% vì runner autoscaling liên tục tạo mới, và 12% test integration chập chờn khiến pipeline đỏ 3/10 lần.
+
+Điều tra: runner là Kubernetes executor ephemeral, cache .m2 cục bộ mất mỗi job. Test integration chạy tuần tự 9 phút, nhiều test phụ thuộc thứ tự và cổng nên flaky. Không có quarantine nên mỗi lần flaky là cả team chờ retry.
+
+Nguyên nhân gốc: cache cục bộ không dùng chung được giữa runner ephemeral; test không chia shard; flaky không được cách ly.
+
+Cách xử lý: dựng Gradle remote build cache node trên S3, cấu hình cho mọi job; chia test thành 4 shard theo thời gian lịch sử, mỗi shard một Testcontainers DB; đưa 8 test flaky vào quarantine có owner team-core và hạn 31/12.
+
+Kết quả đo được: cache hit từ 38% lên 86%, thời gian build từ 18 phút xuống 7 phút (compile 3m nhờ cache, test 3m song song 4 shard, còn lại deploy). Tỉ lệ flaky giảm từ 12% xuống 1% sau 6 tuần; pipeline đỏ còn 1/20 lần.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi bắt đầu bằng đo: cache hit rate và thời gian từng job. Cache cục bộ trên runner ephemeral cho hit rất thấp vì runner mới liên tục, nên tôi chuyển sang remote build cache dùng chung (Gradle build cache node trên S3, hoặc Maven build cache qua Develocity) cho các task vô side-effect là compile và test; deploy không cache. Test integration chậm và flaky thì tôi chia shard theo thời gian chạy lịch sử, mỗi shard một job song song và một Testcontainers DB riêng để không giẫm dữ liệu. Test chập chờn tôi đưa vào quarantine: vẫn chạy, vẫn log, nhưng không chặn merge, kèm owner và ngày hết hạn để không thành nợ vô hạn. Đo chất lượng bằng tỉ lệ flaky hằng tuần, mục tiêu về 0 chứ không phải retry đến xanh. Thực tế sau khi áp dụng, cache hit từ 38% lên 86%, thời gian từ 18 phút xuống 7 phút, và tỉ lệ flaky giảm từ 12% xuống 1% sau sáu tuần. Trade-off là phải vận hành cache node và kỷ luật quarantine, nhưng đổi lại CI nhanh mà tín hiệu merge vẫn sạch.
+`,
+  follow: [
+    'Remote build cache bị kẻ tấn công đẩy output độc (cache poisoning): bạn bảo vệ thế nào?',
+    'Chia shard test theo thời gian lịch sử có nhược điểm gì khi test mới thêm liên tục?',
+    'Gradle configuration cache khác build cache thế nào, có giúp giảm thời gian không?'
+  ],
+  tags: ['CI', 'Monorepo', 'Gradle', 'Maven', 'Remote cache', 'Test sharding', 'Flaky']
+},
+{
+  id: 'devops-229',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Bạn là lead security của team 40 service. Mỗi lần quét image, Trivy báo hàng trăm CVE (cả OS lẫn jar), team thêm exception bừa để pipeline chạy tiếp, và gate bảo mật thành vô nghĩa. Bạn thiết kế quy trình triage CVE (phân tầng OS vs jar, reachability, VEX, vòng đời exception) và nhịp rebuild base image thế nào để vừa an toàn vừa không gây mệt mỏi?',
+  a: `**Tóm tắt:** Quét ra nhiều CVE không có nghĩa là phải xử lý hết: phần lớn nằm ở OS package không được nạp, hoặc ở code path không bao giờ chạy. Cách làm là **phân tầng** (CVE OS vs CVE dependency jar), **reachability analysis** (thư viện có lỗ hổng nhưng code có gọi tới đoạn đó không?), **VEX** (Vulnerability Exploitability eXchange — tài liệu nói rõ "không bị ảnh hưởng vì..."), và **vòng đời exception** có owner cộng ngày hết hạn. Base image rebuild định kỳ theo digest để vá CVE OS; dependency jar vá theo version. Gate chỉ chặn CVE thật sự khai thác được, nên vừa an toàn vừa không mệt.
+
+### Hiểu nhanh
+Scanner giống máy soi hành lý báo "có vật giống dao" cho mọi hành lý. Nếu chặn hết, cả sân bay tê liệt; nếu bỏ hết, kẻ xấu lọt. Cách đúng là **soi phân tầng**: dao trong hộp dụng cụ đã niêm phong (OS package không nạp) khác dao để lộ trong túi (jar có code chạy tới). Reachability giống hỏi "con dao này có nằm trong ngăn mà hành khách mở ra dùng không?". VEX giống tờ khai của hãng: "hành lý này không chứa vũ khí vì đã kiểm tra, lý do X". Exception có hạn giống giấy phép tạm: hết hạn phải gia hạn có người chịu trách nhiệm, không phải bỏ quên.
+
+### Thuật ngữ
+- **CVE / CVSS**: mã lỗ hổng công khai và điểm nghiêm trọng 0–10.
+- **Reachability analysis**: xác định ứng dụng có thực sự gọi tới code chứa lỗ hổng không.
+- **VEX**: tài liệu chuẩn (CycloneDX VEX, CSAF) khai báo một sản phẩm "không bị ảnh hưởng" hoặc "bị ảnh hưởng" kèm lý do.
+- **SBOM**: danh sách thành phần và version trong image; là đầu vào để đối chiếu CVE.
+- **Exception có vòng đời**: bản ghi bỏ qua một CVE, có lý do, owner, ngày hết hạn.
+- **Base image digest**: mã băm bất biến của image nền; pin theo digest để build tái lập.
+- **Renovate / Dependabot**: công cụ tự mở PR nâng version/digest theo lịch.
+
+### Vì sao "thêm exception bừa" làm gate vô nghĩa
+Khi mọi CVE đều được thêm ngoại lệ để pipeline xanh, gate không còn phân biệt được rủi ro thật với rủi ro ảo. Kẻ tấn công chỉ cần một CVE thật bị bỏ qua trong đống ngoại lệ là lọt. Exception không có owner và ngày hết hạn thì không ai revisit; danh sách phình to, và không ai dám xoá vì sợ vỡ pipeline. Đây là "alert fatigue" phiên bản bảo mật: quá nhiều cảnh báo không hành động được thì con người bỏ qua tất cả.
+
+### Phân tầng OS vs jar
+- **CVE OS** (glibc, openssl, zlib...): vá bằng cách rebuild image với base image mới hơn. Nếu code không gọi tới (ví dụ không dùng openssl của OS vì Java dùng JSSE), có thể VEX "không bị ảnh hưởng".
+- **CVE jar** (Log4j, Jackson, Spring...): vá bằng nâng version trong build. Reachability cho biết có gọi tới đoạn code đó không (ví dụ Log4j lookup chỉ nguy hiểm nếu log input do người dùng kiểm soát).
+- Vì sao tách: hai loại có cách sửa và nhịp vá khác nhau; trộn chung làm không ai biết nên làm gì.
+
+### Reachability
+Công cụ phân tích bytecode xem classpath có tham chiếu tới class/method chứa lỗ hổng không. Nếu không tham chiếu, rủi ro thực tế thấp dù version jar có CVE. Reachability không hoàn hảo (reflection, nạp động), nên dùng để **ưu tiên** chứ không phải để bỏ qua mù quáng.
+
+### VEX
+Với mỗi CVE, xuất một dòng VEX: sản phẩm X, CVE Y, trạng thái (not_affected / affected / fixed), lý do. Scanner hoặc kho SBOM (Dependency-Track) đọc VEX để không báo lại những CVE đã khai "không bị ảnh hưởng". Đây là cách chính thức để "chặn ồn" mà vẫn truy vết được.
+
+### Vòng đời exception
+| Trạng thái | Ý nghĩa |
+|---|---|
+| Mở | CVE có ngoại lệ, có owner, có ngày hết hạn |
+| Gia hạn | Hết hạn mà chưa vá: phải review lại, có người duyệt |
+| Đóng | Đã vá hoặc CVE không còn áp dụng |
+
+### Nhịp rebuild base image
+- Pin base image theo **digest**, không theo tag di động.
+- Renovate/Dependabot tự mở PR bump digest hằng tuần; CI build lại, scan, ký, promote.
+- Với CVE OS Critical có bản vá: rebuild gấp trong 24–48 giờ, không chờ lịch tuần.
+- Dependency jar: theo dõi SBOM tập trung (Dependency-Track), khi CVE mới công bố, tra SBOM để biết service nào dính trong vài phút.
+
+### Luồng triage (multi-side)
+~~~seq
+title: Triage CVE: phân tầng, reachability, VEX, exception
+actors: CI Scanner | SBOM Store | Security | Dev Team
+CI Scanner -> SBOM Store:đẩy SBOM + kết quả scan theo digest
+Security -> SBOM Store:đối chiếu CVE mới với SBOM 40 service
+SBOM Store --> Security:danh sách image/dịch vụ dính (OS vs jar)
+Security -> Security:reachability + VEX lọc "không bị ảnh hưởng"
+Security -> Dev Team:ticket CVE thật (affected, có bản vá)
+Dev Team -> CI Scanner:nâng version/digest, rebuild, scan lại
+CI Scanner --> SBOM Store:CVE đóng, exception hết hạn tự mở lại
+~~~
+
+### Cấu hình minh hoạ
+~~~yaml
+# Trivy: chỉ fail CVE Critical/High CÓ bản vá; exception có hạn
+trivy:
+  severity: CRITICAL,HIGH
+  ignore-unfixed: true
+  exit-code: 1
+exceptions:
+  file: cve-exceptions.yaml   # mỗi mục: id, reason, owner, expires
+  review: weekly
+base-image:
+  pin: digest
+  rebuild: weekly
+  auto-pr: renovate
+~~~
+
+### Bảng trade-off
+| Cách | Lợi | Nhược điểm |
+|---|---|---|
+| Chặn mọi CVE | An toàn tuyệt đối | Mệt mỏi, exception bừa, gate vô nghĩa |
+| Bỏ qua hết | Pipeline nhanh | Rủi ro thật lọt |
+| Phân tầng + reachability + VEX | Tập trung rủi ro thật | Cần công cụ và kỷ luật |
+| Exception có vòng đời | Truy vết, không nợ vô hạn | Phải review định kỳ |
+
+### Lỗi hay gặp
+- Exception không có ngày hết hạn: nợ bảo mật vĩnh viễn.
+- Reachability bỏ qua reflection/nạp động: kết luận "không ảnh hưởng" sai; dùng để ưu tiên, không để bỏ qua mù.
+- Chỉ scan lúc build, không quét lại image đang chạy: CVE mới công bố không ai biết service nào dính.
+- Pin base image theo tag latest: build không tái lập, không biết đang chạy digest nào.
+
+### Ví dụ đời thực
+Triệu chứng: 40 service, mỗi lần Trivy báo ~300 CVE, team thêm exception bừa, gate Critical không còn chặn gì. Khi một CVE Critical thật xuất hiện trong Jackson, không ai biết service nào dính vì không có SBOM tập trung.
+
+Điều tra: scan trộn OS và jar, không reachability, exception không owner/hạn. Không có SBOM lưu tập trung nên phải grep từng repo, mất gần một ngày.
+
+Nguyên nhân gốc: thiếu phân tầng và reachability, exception vô vòng đời, không có SBOM tập trung để đối chiếu nhanh.
+
+Cách xử lý: tách scan OS vs jar; thêm reachability để ưu tiên; xuất VEX cho các CVE "không bị ảnh hưởng"; exception bắt buộc owner + ngày hết hạn, review hằng tuần; pin base image theo digest, Renovate bump hằng tuần; SBOM đẩy về Dependency-Track.
+
+Kết quả đo được: số CVE phải xử lý giảm từ ~300 xuống ~18 (sau reachability + VEX); khi CVE mới công bố, danh sách service dính có trong 20 phút thay vì một ngày; 0 exception quá hạn; gate Critical chặn đúng 2 lần rebuild gấp trong quý.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không cố xử lý hết mọi CVE, vì phần lớn nằm ở OS package không nạp hoặc code path không chạy. Tôi phân tầng OS vs jar: CVE OS vá bằng rebuild base image theo digest, CVE jar vá bằng nâng version. Tôi thêm reachability analysis để biết ứng dụng có gọi tới đoạn code chứa lỗ hổng không, và xuất VEX để khai báo chính thức "không bị ảnh hưởng vì..." cho những CVE đã kiểm tra, nhờ đó scanner không báo lại. Exception bắt buộc có owner và ngày hết hạn, review hằng tuần, quá hạn thì mở lại chặn merge, để không thành nợ bảo mật vĩnh viễn. Base image pin theo digest, Renovate tự bump hằng tuần, còn CVE Critical có bản vá thì rebuild gấp trong 24–48 giờ. SBOM đẩy về kho tập trung để khi CVE mới công bố, tra ra service nào dính trong vài phút. Kết quả: số CVE phải xử lý giảm từ khoảng 300 xuống còn 18, thời gian xác định service bị ảnh hưởng từ một ngày xuống 20 phút, và gate Critical chặn đúng những lần cần chặn. Trade-off là cần công cụ reachability và kỷ luật exception, nhưng đổi lại bảo mật thật mà không mệt mỏi.
+`,
+  follow: [
+    'Reachability analysis không thấy do reflection: bạn xử lý rủi ro còn sót thế nào?',
+    'Một CVE Critical chưa có bản vá xuất hiện trong base image ngay trước giờ release: bạn quyết định ra sao?',
+    'VEX nên do ai phát hành và lưu ở đâu để scanner và auditor đều đọc được?'
+  ],
+  tags: ['Security', 'CVE', 'Trivy', 'SBOM', 'VEX', 'Reachability', 'Base image']
+},
+{
+  id: 'devops-230',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Một sự cố DB chậm làm cùng lúc: alert latency ở service, alert 5xx ở gateway, alert connection pool saturation, và alert consumer lag — bốn trang cho một sự cố. Bạn chọn 4 golden signals đo ở đâu để không nhân đôi cảnh báo, và viết alert không gây mệt mỏi thế nào?',
+  a: `**Tóm tắt:** Bốn golden signals kinh điển là **Latency, Traffic, Errors, Saturation**. Vấn đề không phải chọn tín hiệu nào, mà là **đo ở đâu**: nếu mỗi tầng (gateway, service, pool, consumer) đều đặt alert riêng cho cùng một sự cố, một root cause đẻ ra bốn trang. Cách sửa là đo mỗi tín hiệu ở **một điểm có thẩm quyền** (thường là biên hệ thống), dùng **grouping** để gom theo dịch vụ, **inhibition** để khi alert gốc cháy thì ẩn alert phái sinh, và chỉ page theo **triệu chứng người dùng** (burn rate), còn saturation/CPU là ticket.
+
+### Hiểu nhanh
+Bốn golden signals giống bốn câu hỏi về sức khoẻ: nhịp tim (latency), lượng vận động (traffic), số lần trượt chân (errors), và mức "sắp kiệt sức" (saturation). Nếu bạn hỏi cùng một câu ở bốn phòng khám khác nhau, một cơn bệnh sẽ cho ra bốn tờ kết luận. Cách đúng là chọn **một phòng khám chính** (điểm đo có thẩm quyền) cho mỗi câu, rồi khi bác sĩ chính báo bệnh thì tạm gác các phòng phụ (inhibition). Chỉ gọi cấp cứu (page) khi bệnh thật sự ảnh hưởng sinh hoạt (triệu chứng người dùng), còn "sắp kiệt sức" thì hẹn tái khám (ticket).
+
+### Thuật ngữ
+- **Golden signals**: bốn tín hiệu tối thiểu của Google SRE — Latency, Traffic, Errors, Saturation.
+- **Điểm đo (measurement point)**: nơi đặt metric — client, load balancer, service, dependency.
+- **Grouping**: gom nhiều alert cùng nhóm thành một thông báo.
+- **Inhibition**: luật "alert A cháy thì ẩn alert B" để một sự cố không đẻ nhiều trang.
+- **Burn rate**: tốc độ đốt error budget; cơ sở để page theo triệu chứng.
+- **Saturation**: mức sắp nghẽn của tài nguyên (pool pending, queue depth), tín hiệu sớm.
+
+### Bốn tín hiệu và đo ở đâu
+| Tín hiệu | Đo ở đâu (điểm có thẩm quyền) | Vì sao |
+|---|---|---|
+| Latency | Load balancer hoặc service biên | Phản ánh trải nghiệm người dùng, không phải nội bộ |
+| Traffic | Load balancer (request mỗi giây) | Đơn vị tải thật, dùng để phân biệt "lag do tải tăng" |
+| Errors | Load balancer (5xx trên tổng) | Triệu chứng người dùng thấy |
+| Saturation | Tài nguyên (pool pending, queue) | Tín hiệu sớm, nhưng là nguyên nhân, không phải triệu chứng |
+
+Nguyên tắc: **mỗi tín hiệu một điểm đo**. Nếu đo latency ở cả gateway lẫn service, một sự cố ở service làm cả hai cùng cháy; chọn gateway làm chuẩn, service chỉ để điều tra.
+
+### Vì sao một sự cố đẻ bốn trang
+Khi DB chậm: service latency tăng → alert service; gateway 5xx tăng → alert gateway; pool pending tăng → alert saturation; consumer không đọc kịp → lag tăng → alert consumer. Bốn alert, một root cause. Người on-call nhận bốn trang lúc 3 giờ sáng, không biết cái nào là gốc.
+
+### Cách chống nhân đôi
+1. **Grouping**: gom alert theo (dịch vụ, cluster) thành một thông báo.
+2. **Inhibition**: khi alert gốc (ví dụ saturation pool) đang cháy, ẩn các alert phái sinh (latency, 5xx) trong cùng cửa sổ.
+3. **Phân tầng page/ticket**: chỉ latency/5xx ở biên (triệu chứng) mới page theo burn rate; saturation, CPU, lag là ticket hoặc dashboard.
+4. **Một trang tổng hợp**: một sự cố = một incident, không phải bốn.
+
+### Cấu hình minh hoạ
+~~~yaml
+groups:
+  - name: payment-golden
+    rules:
+      - alert: PaymentHighErrorRate
+        expr: error_ratio:rate1h > (14.4 * 0.001) and error_ratio:rate5m > (14.4 * 0.001)
+        labels: { severity: page, service: payment }
+      - alert: PaymentPoolSaturation
+        expr: hikaricp_connections_pending > 10
+        labels: { severity: ticket, service: payment }
+# inhibition: saturation cháy thì ẩn latency/5xx phái sinh
+inhibit_rules:
+  - source_match: { alertname: PaymentPoolSaturation }
+    target_match_re: { alertname: Payment(HighErrorRate|Latency) }
+    equal: [service]
+~~~
+
+### Bảng trade-off
+| Cách | Lợi | Nhược điểm |
+|---|---|---|
+| Alert mọi tầng | Không bỏ sót | Nhân đôi, mệt mỏi |
+| Một điểm đo mỗi tín hiệu | Ít trùng, rõ gốc | Phải chọn đúng điểm |
+| Page theo saturation | Sớm | Saturation là nguyên nhân, dễ nhiễu |
+| Page theo triệu chứng (burn rate) | Đúng thứ người dùng thấy | Cần SLO và đủ traffic |
+
+### Lỗi hay gặp
+- Đo latency ở mọi tầng rồi page tất cả: một sự cố thành bốn trang.
+- Page theo CPU/saturation: kêu lúc cao điểm mà người dùng không bị gì.
+- Inhibition đặt sai chiều: ẩn mất alert gốc, chỉ còn alert phái sinh khó hiểu.
+- Không có grouping: mỗi Pod một trang khi cả Deployment lỗi.
+
+### Ví dụ đời thực
+Triệu chứng: 02:00 DB chậm, on-call nhận bốn trang trong 30 giây (service latency, gateway 5xx, pool pending, consumer lag), không biết xử lý cái nào trước; MTTD 3 phút nhưng MTTR 40 phút vì nhiễu.
+
+Điều tra: mỗi tầng đặt alert page riêng, không grouping, không inhibition. Cùng một root cause (DB chậm) kích hoạt cả bốn.
+
+Nguyên nhân gốc: đo và page ở mọi tầng thay vì một điểm có thẩm quyền; thiếu grouping và inhibition.
+
+Cách xử lý: chọn gateway làm điểm đo latency/5xx (triệu chứng), pool pending là saturation (ticket); thêm inhibition để saturation cháy thì ẩn latency/5xx phái sinh; grouping theo service; chỉ page theo burn rate trên lỗi biên.
+
+Kết quả đo được: một sự cố DB chậm chỉ còn một trang (gateway error burn rate), ba alert kia thành ticket/dashboard; số trang mỗi tuần giảm từ 40 xuống 6; MTTR từ 40 phút xuống 12 phút vì on-call không phải đoán gốc.
+
+### Trả lời mẫu khi phỏng vấn
+Bốn golden signals là latency, traffic, errors, saturation, nhưng vấn đề thật là đo ở đâu. Nếu mỗi tầng đều đặt alert cho cùng một tín hiệu, một sự cố sẽ đẻ ra nhiều trang; tôi từng gặp một ca DB chậm làm cháy bốn alert cùng lúc. Cách tôi sửa là mỗi tín hiệu đo ở một điểm có thẩm quyền: latency và 5xx đo ở gateway (biên hệ thống) vì đó là thứ người dùng cảm nhận, saturation đo ở tài nguyên như pool pending, còn traffic ở load balancer. Tôi dùng grouping để gom theo dịch vụ, và inhibition để khi alert gốc như pool saturation cháy thì ẩn các alert phái sinh latency/5xx trong cùng cửa sổ. Chỉ page theo triệu chứng người dùng qua burn rate; saturation, CPU, lag là ticket hoặc dashboard. Kết quả: một sự cố chỉ còn một trang, số trang mỗi tuần giảm từ 40 xuống 6, và MTTR giảm một nửa vì on-call không phải đoán root cause giữa bốn thông báo. Trade-off là phải chọn đúng điểm đo và cấu hình inhibition cẩn thận, nhưng đổi lại hết mệt mỏi mà không bỏ sót.
+`,
+  follow: [
+    'Inhibition đặt sai chiều có thể che mất sự cố thật: bạn kiểm thử cấu hình inhibition thế nào?',
+    'Service traffic rất thấp: burn rate trên 5xx dễ nhiễu, bạn thêm điều kiện gì?',
+    'Đo latency ở gateway nhưng gateway cũng có lỗi của chính nó: bạn tách SLI gateway khỏi SLI backend ra sao?'
+  ],
+  tags: ['Observability', 'Golden signals', 'Alerting', 'Inhibition', 'SLO', 'Saturation']
+},
+{
+  id: 'devops-231',
+  topic: 'devops',
+  level: 'senior',
+  q: 'CI monorepo Java 25 phút: test chỉ chiếm 6 phút, phần còn lại là build tool khởi động nguội, tải dependency và bị build lại ở mỗi job; "chỉ build module đổi" đôi khi làm đỏ main vì bỏ sót module phụ thuộc. Bạn dùng build-once, Maven Daemon/Gradle daemon, dependency lockfile và merge queue thế nào để xuống dưới 10 phút mà main luôn xanh?',
+  a: `**Tóm tắt:** Phần lớn thời gian CI không nằm ở test mà ở việc mỗi job tự build lại từ đầu: build tool khởi động nguội (JVM lạnh, chưa có daemon), tải dependency, rồi compile lần nữa. Cách sửa là **build-once-test-many**: build đúng một lần ra artifact (jar hoặc thư mục class) rồi mọi stage và mọi shard test dùng lại artifact đó; giữ **daemon** (mvnd, Gradle daemon) để JVM build không khởi động lại; **khoá phiên bản dependency** (lockfile cộng checksum) để không tải lại và cache key ổn định; và **merge queue** để chỉ hợp nhất khi toàn bộ check của đúng commit đó xanh, tránh main đỏ do "chỉ build module đổi" bỏ sót module phụ thuộc.
+
+### Hiểu nhanh
+Hãy tưởng tượng một nhà bếp (CI) phải nấu 20 món (job). Nếu mỗi món lại đi chợ (tải dependency), nhóm lửa lại từ đầu (JVM khởi động nguội), rồi mới nấu, thì phần lớn thời gian là đi chợ và nhóm lửa chứ không phải nấu. Build-once giống sơ chế một lần rồi chia phần: các đầu bếp khác chỉ việc nấu tiếp trên nguyên liệu đã sơ chế. Daemon giống bếp luôn để lửa liu riu: lần sau khỏi nhóm lại. Lockfile giống hoá đơn nguyên liệu cố định: không phải hỏi lại giá mỗi lần. Merge queue giống một cửa kiểm duyệt: chỉ cho món vào bàn (main) khi chính nó đã được nếm thử cùng các món khác, tránh cảnh một món ngon nhưng làm hỏng cả mâm.
+
+### Thuật ngữ
+- **Build tool cold start**: thời gian khởi động JVM của Maven/Gradle, nạp plugin, cấu hình project — thường 20–60 giây mỗi lần.
+- **Build-once-test-many**: build một lần ra artifact, các stage sau (test, scan, publish) dùng lại, không build lại.
+- **Maven Daemon (mvnd)**: tiến trình Maven chạy nền giữ JVM ấm, bỏ qua cold start; client gửi yêu cầu tới daemon.
+- **Gradle daemon / configuration cache**: daemon giữ JVM và trạng thái; configuration cache lưu kết quả cấu hình để lần sau không chạy lại.
+- **Lockfile / dependency verification**: danh sách khoá version và checksum của dependency; đảm bảo build tái lập và không tải lại.
+- **Affected build**: chỉ build module đổi và (tuỳ chọn) module phụ thuộc; nếu chỉ build module đổi mà bỏ module phụ thuộc thì main dễ đỏ.
+- **Merge queue**: hàng đợi hợp nhất; GitHub merge queue hoặc GitLab merge train chạy check trên đúng tổ hợp commit trước khi merge.
+
+### Vì sao CI chậm dù test nhanh
+Một pipeline thường có các job: build, unit test, integration test, scan, package. Nếu mỗi job độc lập và tự build, bạn build 4–5 lần cùng một commit. Với monorepo 40 module, mỗi lần build tốn compile cộng tải dependency. Cold start của Maven/Gradle cộng cấu hình project có thể 30–60 giây; nhân với số job là vài phút biến mất. Đây là "thời gian ẩn" không nằm trong test nhưng nằm trên đường găng (critical path — chuỗi việc quyết định tổng thời gian).
+
+### Build-once-test-many
+1. Một job build duy nhất: compile và package ra artifact (jar hoặc thư mục class), đẩy lên artifact store.
+2. Các job test tải artifact đó về, không build lại. Vì sao: bỏ 3–4 lần build trùng; đảm bảo test đúng thứ sẽ deploy, tránh "test xanh nhưng build deploy lại khác".
+3. Shard test dùng chung artifact, mỗi shard một DB container. Vì sao: song song mà không rebuild.
+
+### Giữ daemon ấm
+- mvnd: chạy một daemon Maven, các lần gọi sau nhanh hơn nhiều vì không khởi động JVM mới.
+- Gradle: bật daemon và configuration cache; trên CI ephemeral, dùng toolchain cache cộng build cache để bù.
+- Vì sao: cold start là chi phí cố định mỗi job; daemon khử nó.
+
+### Khoá dependency
+- Maven: dùng version cố định (không dùng dải version), cân nhắc plugin khoá; cache .m2 theo checksum của pom.
+- Gradle: dependency verification metadata cộng lockfile.
+- Vì sao: (1) build tái lập; (2) cache key ổn định, đổi version mới miss; (3) tránh tải lại khi không đổi.
+
+### Affected build đúng và merge queue
+- "Chỉ build module đổi" phải gồm cả module phụ thuộc: Maven dùng {{-pl <module> -am}} (also make) hoặc {{-amd}} (also make dependents); Gradle dùng task graph.
+- Nếu chỉ build module đổi mà bỏ module phụ thuộc, main đỏ vì module kia compile với API mới chưa cập nhật.
+- Merge queue: chạy check trên đúng tổ hợp (commit cộng các commit đang chờ) trước khi merge; tránh "PR của tôi xanh nhưng merge xong main đỏ vì hai PR tương tác".
+
+### Luồng build-once và merge queue (multi-side)
+~~~seq
+title: Build-once + merge queue cho monorepo
+actors: Dev | Build Job | Artifact Store | Test Shards | Merge Queue
+Dev -> Build Job:push PR (đổi payment-api)
+Build Job -> Build Job:mvnd build 1 lần (daemon ấm) + package
+Build Job -> Artifact Store:đẩy jar/class đã build
+Build Job -> Test Shards:kích hoạt 4 shard test
+Test Shards -> Artifact Store:tải artifact về (không build lại)
+Test Shards -> Test Shards:mỗi shard 1 DB container, chạy song song
+Test Shards --> Merge Queue:kết quả check của đúng commit
+Merge Queue -> Merge Queue:chạy lại check trên tổ hợp commit đang chờ
+Merge Queue -> Dev:pass → merge vào main; fail → chặn, không merge
+~~~
+
+### Lệnh minh hoạ
+~~~bash
+# Build 1 lần, gồm cả module phụ thuộc (-am) và module phụ thuộc ngược (-amd)
+./mvnw -q -pl payment-api -am -amd -DskipTests package
+# mvnd: daemon giữ JVM ấm, lần sau bỏ cold start
+mvnd -q -pl payment-api -am -amd -DskipTests package
+# Gradle: bật daemon + configuration cache + build cache
+./gradlew :payment-api:build --configuration-cache --build-cache
+~~~
+
+### Bảng trade-off
+| Cách | Lợi | Nhược điểm |
+|---|---|---|
+| Build lại mỗi job | Đơn giản, job độc lập | Tốn 3–5 lần build, chậm, dễ lệch artifact |
+| Build-once | Nhanh, test đúng artifact deploy | Cần artifact store, job phụ thuộc nhau |
+| Daemon (mvnd) | Khử cold start | Daemon chiếm RAM, cần cấu hình CI |
+| Lockfile | Tái lập, cache ổn định | Phải commit và bảo trì file khoá |
+| Merge queue | Main luôn xanh | Chờ lâu hơn, cần hạ tầng |
+
+### Câu trả lời sai phổ biến
+- "Chỉ cần chia shard là nhanh": nếu mỗi shard build lại thì song song bị lãng phí; phải build-once.
+- "Bỏ version dải (range) là đủ": còn phải lockfile cộng verification để cache hit và tái lập.
+- "Merge queue làm chậm": đúng một chút, nhưng đổi lại main không đỏ, cả team không mất thời gian sửa main.
+
+### Lỗi hay gặp
+- Affected build bỏ module phụ thuộc: main đỏ; dùng -am hoặc -amd.
+- Cache .m2 theo timestamp hoặc run id: hit 0 phần trăm; khoá theo checksum.
+- Daemon trên CI ephemeral: daemon không sống qua job; dùng mvnd hoặc cache toolchain.
+- Artifact không nhất quán giữa các shard: test xanh giả; build-once tránh.
+
+### Ví dụ đời thực
+Triệu chứng: monorepo 40 module, CI 25 phút. Đo breakdown: build 9 phút (4 job build lại), test 6 phút, còn lại scan và package; thỉnh thoảng main đỏ vì một PR đổi API module lõi mà chỉ build đúng module đó.
+
+Điều tra: mỗi job tự build; Maven cold start 40 giây nhân 4; .m2 cache theo run id nên miss; affected build chỉ dùng -pl mà thiếu -am.
+
+Nguyên nhân gốc: build lặp nhiều lần, cold start, affected thiếu module phụ thuộc, cache key sai.
+
+Cách xử lý: build-once ra artifact; dùng mvnd; lockfile cộng cache theo checksum; affected dùng -pl -am -amd; thêm merge queue.
+
+Kết quả đo được: build từ 9 xuống 2 phút (một lần build cộng daemon), tổng từ 25 xuống 7 phút; main đỏ do affected giảm còn 1/50 lần; cache hit 85 phần trăm.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi bắt đầu bằng đo thời gian từng stage, vì test thường không phải nút thắt. Ở monorepo 40 module, mỗi job tự build lại nên build chiếm phần lớn thời gian, cộng cold start của Maven. Tôi chuyển sang build-once: một job build ra artifact, mọi shard test tải về dùng lại, nhờ đó test đúng artifact sẽ deploy và không còn build trùng. Tôi dùng mvnd hoặc Gradle daemon để khử cold start, và lockfile cộng checksum để cache key ổn định, tránh tải lại dependency. Với "chỉ build module đổi", tôi luôn build cả module phụ thuộc bằng -am và -amd, vì nếu bỏ sót thì module gọi API mới sẽ làm đỏ main. Cuối cùng tôi thêm merge queue để check chạy trên đúng tổ hợp commit trước khi merge, tránh hai PR hợp lệ nhưng tương tác làm hỏng main. Kết quả thực tế: từ 25 xuống 7 phút, main đỏ giảm còn một phần năm mươi. Trade-off là phải vận hành artifact store và merge queue, nhưng đổi lại CI nhanh mà main luôn xanh.
+`,
+  follow: [
+    'Build-once nhưng các shard test cần schema DB khác nhau: bạn tách artifact và migration thế nào?',
+    'mvnd daemon trên runner ephemeral không sống qua job: bạn cache toolchain hay dùng daemon bền vững ra sao?',
+    'Merge queue chờ lâu khi nhiều PR dồn: bạn chỉnh số slot và speculative check thế nào để không nghẽn?'
+  ],
+  tags: ['CI', 'Monorepo', 'Maven', 'Gradle', 'mvnd', 'Build-once', 'Merge queue']
+},
+{
+  id: 'devops-232',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Image service đã nhỏ và an toàn (distroless, non-root, quét CVE) nhưng khi autoscaler thêm 50 Pod trên node mới, Pod nằm Pending 40–90 giây vì phải kéo image, registry lúc cao điểm nghẽn băng thông. Bạn thiết kế để vừa nhỏ/an toàn vừa scale nhanh thế nào?',
+  a: `**Tóm tắt:** Kéo image (pull) là chi phí ẩn khi scale: node mới chưa có image phải tải toàn bộ layer qua mạng, image 200 MB có thể mất 40–90 giây, và 50 Pod cùng lúc làm nghẽn registry. Cách sửa gồm nhiều lớp: giảm kích thước image (distroless, jlink, tách layer), **lazy loading** (SOCI hoặc eStargz — chạy khi layer còn đang tải thay vì chờ tải hết), **pre-pull** bằng DaemonSet hoặc image cache trên node, **registry cache/pull-through** gần node, và đặt **imagePullPolicy** đúng. An toàn (non-root, read-only, scan CVE) giữ nguyên.
+
+### Hiểu nhanh
+Container chạy cần image giống như mở tủ lạnh nấu ăn: nếu tủ (node) chưa có nguyên liệu (image), bạn phải đi chợ (pull) trước khi nấu. Đi chợ 200 MB mất cả phút; 50 người cùng đi một chợ (registry) thì xếp hàng. Lazy loading giống vừa đi chợ vừa nấu: lấy từng thứ về dùng ngay khi nó tới, không đợi đủ cả giỏ. Pre-pull giống nhờ người mang sẵn nguyên liệu tới tủ từ trước giờ cao điểm. Image nhỏ giống mang ít đồ hơn. An toàn (không có dao trong bếp, khoá tủ) không mâu thuẫn với nhanh.
+
+### Thuật ngữ
+- **Image pull**: tải các layer của image từ registry về node.
+- **Layer**: một lớp filesystem của image, tải theo digest, cache trên node.
+- **Lazy loading (SOCI/eStargz)**: nạp layer theo yêu cầu, container chạy khi layer còn đang tải; cần snapshotter hỗ trợ.
+- **Pre-pull / image cache**: tải sẵn image lên node trước khi cần (DaemonSet hoặc node image cache).
+- **Pull-through cache / registry mirror**: registry trung gian cache image gần node để giảm tải registry gốc.
+- **imagePullPolicy**: Always, IfNotPresent hoặc Never; quyết định có kiểm tra registry mỗi lần không.
+- **Distroless / jlink**: image chỉ có runtime tối thiểu; jlink tạo runtime Java chỉ gồm module cần.
+
+### Vì sao pull là nút thắt khi scale
+Node mới (scale-out) chưa có layer nào của image. Pod không thể chạy tới khi kubelet tải đủ layer. Với image 200 MB và băng thông giới hạn, mỗi Pod mất 40–90 giây; 50 Pod trên 10 node mới cùng kéo một lúc có thể vượt hạn mức băng thông registry hoặc bị throttling. Trong lúc chờ, Pod ở trạng thái Pending hoặc ContainerCreating, HPA tưởng chưa đủ capacity nên càng cố tạo thêm, tạo vòng xoáy.
+
+### Các lớp giảm thời gian
+1. Giảm kích thước: distroless cộng jlink runtime (chỉ module cần) cộng tách layer ít đổi. Vì sao: ít byte hơn thì pull nhanh hơn, và cache layer trên node dùng lại.
+2. Lazy loading: SOCI (AWS) hoặc eStargz cộng stargz-snapshotter. Vì sao: container chạy ngay, layer nạp theo trang khi truy cập; cold start của vùng không dùng không phải chờ.
+3. Pre-pull: DaemonSet kéo image sẵn lên mọi node, hoặc node image cache. Vì sao: lúc scale, node đã có layer.
+4. Registry cache/pull-through: registry nội bộ (Harbor hoặc ECR pull-through) gần node. Vì sao: giảm chặng và tải registry gốc.
+5. imagePullPolicy: IfNotPresent cho tag cố định; tránh Always gây kiểm tra registry mỗi lần khởi động lại. Vì sao: giảm request thừa.
+6. Scale node trước (cluster autoscaler headroom) hoặc pre-warm node. Vì sao: node sẵn sàng trước khi Pod cần.
+
+### Cấu hình minh hoạ
+~~~yaml
+spec:
+  template:
+    spec:
+      containers:
+      - name: payment
+        image: harbor.bank.local/payment@sha256:abc123   # pin digest, không dùng latest
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          readOnlyRootFilesystem: true
+          capabilities: { drop: ["ALL"] }
+# DaemonSet pre-pull: kéo image sẵn lên mọi node (pin digest)
+# node image cache + registry pull-through gần node
+~~~
+
+### Bảng trade-off
+| Cách | Lợi | Nhược điểm |
+|---|---|---|
+| Image nhỏ (distroless/jlink) | Pull nhanh, ít CVE | Khó debug, jlink phải cấu hình module |
+| Lazy loading (SOCI) | Chạy ngay, ẩn cold start | Cần snapshotter, layer đầu vẫn tải, không hợp mọi registry |
+| Pre-pull DaemonSet | Node luôn sẵn | Tốn băng thông nền, image cũ nếu không cập nhật |
+| Registry mirror | Giảm tải gốc | Vận hành thêm, đồng bộ |
+| imagePullPolicy IfNotPresent | Ít request thừa | Tag di động (latest) dễ lệch |
+
+### Câu trả lời sai phổ biến
+- "Chỉ cần image nhỏ là đủ": 50 Pod cùng kéo vẫn nghẽn; cần pre-pull cộng lazy loading.
+- "Bật Always cho chắc mới nhất": mỗi lần khởi động lại là một request registry, scale đông thì nghẽn.
+- "Lazy loading là miễn phí": layer đầu vẫn tải, và cần snapshotter tương thích.
+
+### Lỗi hay gặp
+- DaemonSet pre-pull dùng tag latest: node giữ image cũ, Pod chạy version cũ; pin digest.
+- SOCI không hỗ trợ registry hoặc codec nén: lazy loading không kích hoạt, tưởng có mà không.
+- Không đặt requests cho DaemonSet pre-pull: nó chiếm tài nguyên node.
+- imagePullPolicy Always với tag cố định: request thừa, registry chịu tải.
+
+### Ví dụ đời thực
+Triệu chứng: flash sale, HPA scale payment từ 6 lên 56 Pod; 50 Pod mới Pending 40–90 giây; p99 tăng vọt vì thiếu capacity; registry CPU cao.
+
+Điều tra: image 210 MB; node mới không có layer; 10 node mới cùng kéo; imagePullPolicy Always; không pre-pull.
+
+Nguyên nhân gốc: pull là đường găng khi scale; không lazy loading, không pre-pull, registry nghẽn.
+
+Cách xử lý: distroless cộng jlink giảm còn 45 MB; thêm SOCI lazy loading; DaemonSet pre-pull pin digest; registry pull-through; imagePullPolicy IfNotPresent; cluster autoscaler headroom.
+
+Kết quả đo được: Pod mới Ready từ 70 giây xuống 12 giây; p99 giữ dưới 150 ms; registry CPU giảm 60 phần trăm; scale 50 Pod không nghẽn.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi phân biệt "image nhỏ" với "scale nhanh", vì dù image 45 MB thì 50 Pod cùng kéo vẫn có thể nghẽn registry. Tôi giảm kích thước trước bằng distroless cộng jlink runtime chỉ gồm module cần, rồi tách layer ít đổi để cache trên node dùng lại. Tiếp theo tôi thêm lazy loading bằng SOCI hoặc eStargz để container chạy khi layer còn đang tải, thay vì chờ tải hết. Tôi cho DaemonSet pre-pull kéo image sẵn lên mọi node theo digest, đặt registry pull-through gần node, và dùng imagePullPolicy IfNotPresent với tag cố định để tránh request thừa. Về an toàn, tôi vẫn giữ non-root, read-only root filesystem, drop mọi capability và quét CVE; những thứ này không làm chậm pull. Tôi cũng chừa headroom cho cluster autoscaler để node sẵn sàng trước khi Pod cần. Kết quả thực tế: Pod mới Ready từ 70 giây xuống 12 giây, p99 giữ dưới 150 ms, registry CPU giảm 60 phần trăm. Trade-off là phải vận hành thêm snapshotter và DaemonSet pre-pull, nhưng đổi lại scale không còn nghẽn mà vẫn an toàn.
+`,
+  follow: [
+    'SOCI lazy loading không kích hoạt trên registry của bạn: bạn kiểm tra và xử lý thế nào?',
+    'DaemonSet pre-pull làm node chậm khởi động và tốn băng thông nền: bạn giới hạn ra sao?',
+    'Pin image theo digest nhưng cần cập nhật bản vá CVE: bạn luồng cập nhật digest thế nào để không lệch version?'
+  ],
+  tags: ['Container', 'Image pull', 'Distroless', 'Lazy loading', 'SOCI', 'Registry', 'Autoscaling']
+},
+{
+  id: 'devops-233',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Bạn là lead. Một sự cố P1 xảy ra nhưng alert Critical "đáng lẽ phải fire" lại im lặng, trong khi 180 alert khác kêu suốt ngày và không ai tin. Bạn thiết kế vòng đời alert (owner, review, xoá alert chết), kiểm chứng alert bằng game day và synthetic incident, và đo độ phủ alert theo SLO thế nào?',
+  a: `**Tóm tắt:** Alert không đáng tin vì hai lý do: (1) không ai kiểm chứng nó có fire khi sự cố thật xảy ra (blind spot — điểm mù), (2) không ai sở hữu và dọn dẹp nên alert chết và alert nhiễu tích tụ. Cách sửa: **vòng đời alert** (mỗi alert có owner, liên kết SLO, ngày review, xoá khi không còn hành động), **kiểm chứng định kỳ** bằng game day và synthetic incident (tạo sự cố giả có kiểm soát để xem alert có fire đúng không), và **đo độ phủ** (mỗi SLO có ít nhất một alert triệu chứng; mỗi page có runbook). Alert phải được kiểm thử như code.
+
+### Hiểu nhanh
+Alert giống báo cháy trong toà nhà. Nếu không ai bấm thử, không biết nó còn kêu hay pin đã chết; khi cháy thật, chuông im lặng. Nếu chuông kêu suốt ngày vì nướng bánh, người ta tháo pin. Vòng đời alert giống lịch bảo trì: mỗi chuông có người chịu trách nhiệm, có ngày kiểm tra, hỏng thì thay. Game day giống diễn tập cháy: đốt một đống rác giả (có kiểm soát) xem chuông có kêu đúng chỗ không. Đo độ phủ giống kiểm tra mỗi tầng có ít nhất một chuông khói và một bình chữa cháy.
+
+### Thuật ngữ
+- **Alert lifecycle**: vòng đời một alert từ tạo, sở hữu, review, tới xoá.
+- **Owner**: người hoặc team chịu trách nhiệm một alert; không có owner thì không ai sửa khi sai.
+- **Blind spot (điểm mù)**: loại sự cố không alert nào bắt được.
+- **Game day**: diễn tập có kiểm soát, tạo sự cố giả (tắt instance, bơm lỗi) để kiểm chứng người và hệ thống.
+- **Synthetic incident / synthetic probe**: request giả định kỳ (ví dụ gọi /health) để phát hiện lỗi trước user.
+- **Alert coverage (độ phủ)**: mức độ SLO hoặc loại lỗi nào có alert che.
+- **Runbook**: hướng dẫn xử lý khi alert fire; page không runbook là gánh nặng.
+- **Precision (độ chính xác)**: tỉ lệ alert dẫn tới hành động thật, bằng alert đúng chia tổng alert.
+
+### Vì sao alert im lặng khi P1
+Alert được viết cho một ngưỡng cụ thể (CPU trên 80 phần trăm trong 5 phút). Sự cố thật lại là một chuỗi: một consumer kẹt, lag tăng, nhưng alert chỉ nhìn CPU nên im. Không ai kiểm chứng nên không biết. Đây là blind spot: khoảng trống giữa "cái ta đo" và "cái user cảm nhận".
+
+### Vòng đời alert
+| Trạng thái | Ý nghĩa |
+|---|---|
+| Mới | Có alert, có owner, liên kết SLO, có runbook |
+| Review | Định kỳ (hàng quý) xem còn hành động không, còn đúng ngưỡng không |
+| Sửa | Alert sai (im khi lỗi, kêu khi không lỗi) thì sửa expr hoặc ngưỡng |
+| Xoá | Không còn giá trị hành động thì xoá, không để tích tụ |
+
+### Kiểm chứng bằng game day
+1. Chọn một SLO quan trọng (payment success 99.95 phần trăm).
+2. Tạo sự cố giả có kiểm soát: tắt 1 instance, bơm latency, làm đầy queue.
+3. Xem alert có fire trong bao lâu, đúng chỗ không, runbook có dùng được không.
+4. Ghi lại blind spot, sửa alert, lặp lại. Vì sao: alert chỉ đáng tin khi đã được bấm thử.
+
+### Đo độ phủ
+- Mỗi SLO có ít nhất một alert triệu chứng (burn rate). Vì sao: SLO là cam kết, alert phải bảo vệ cam kết.
+- Mỗi page có runbook và owner. Vì sao: page không runbook là noise.
+- Đo precision bằng alert có hành động chia tổng alert; mục tiêu tăng dần. Vì sao: alert không ai làm gì là rác.
+- Đo MTTD và MTTR theo loại sự cố; blind spot là sự cố có MTTD rất lớn.
+
+### Luồng vòng đời và kiểm chứng (multi-side)
+~~~seq
+title: Vòng đời và kiểm chứng alert
+actors: Lead | Owner Alert | Game Day | On-call | Alertmanager
+Lead -> Owner Alert:gán owner + SLO + runbook cho mỗi alert
+Game Day -> Game Day:tạo sự cố giả (tắt instance, bơm lỗi)
+Game Day -> Alertmanager:chờ alert fire
+Alertmanager --> On-call:page (đo thời gian + độ chính xác)
+On-call --> Lead:ghi nhận fire đúng/sai, blind spot
+Lead -> Owner Alert:sửa expr/ngưỡng hoặc xoá alert chết
+Owner Alert -> Alertmanager:cập nhật, review hàng quý
+~~~
+
+### Bảng trade-off
+| Cách | Lợi | Nhược điểm |
+|---|---|---|
+| Nhiều alert | Không bỏ sót | Nhiễu, không tin |
+| Alert theo SLO cộng coverage | Ít, đúng | Cần đo SLO, cần runbook |
+| Game day | Phát hiện blind spot | Tốn thời gian, cần môi trường an toàn |
+| Xoá alert chết | Giảm nhiễu | Cần kỷ luật review |
+
+### Lỗi hay gặp
+- Alert không owner: sai mà không ai sửa.
+- Không bao giờ game day: blind spot tồn tại tới lúc P1.
+- Đo precision sai (đếm alert đã tắt thay vì alert có hành động).
+- Page không runbook: on-call mò, MTTR tăng.
+- SLO không có alert: cam kết chỉ nằm trên giấy.
+
+### Ví dụ đời thực
+Triệu chứng: P1 lúc 2 giờ sáng, alert Critical im lặng; 180 alert kêu suốt ngày; on-call không tin alert.
+
+Điều tra: alert chỉ theo CPU và heap; không alert theo SLO; 6 tháng không game day; 70 phần trăm alert không runbook; precision 15 phần trăm.
+
+Nguyên nhân gốc: thiếu vòng đời, không kiểm chứng, alert theo nguyên nhân chứ không theo triệu chứng.
+
+Cách xử lý: gán owner cộng SLO cộng runbook; game day hàng quý; alert burn rate; xoá 100 alert chết; đo precision.
+
+Kết quả đo được: P1 được phát hiện sau 4 phút thay vì user báo sau 30 phút; alert mỗi tuần từ 180 xuống 40; precision từ 15 lên 70 phần trăm; 0 blind spot trên 3 SLO chính sau 2 game day.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi coi alert như code: phải có owner, có kiểm thử và có review. Trước hết tôi gán mỗi alert một owner, một SLO liên kết và một runbook; alert không runbook thì hạ xuống ticket. Sau đó tôi kiểm chứng bằng game day hàng quý: tạo sự cố giả có kiểm soát như tắt một instance hoặc bơm latency, rồi đo alert có fire đúng chỗ trong bao lâu và runbook có dùng được không; mỗi lần lại phát hiện blind spot và sửa. Tôi đo độ phủ bằng cách yêu cầu mỗi SLO có ít nhất một alert triệu chứng theo burn rate, và đo precision bằng tỉ lệ alert dẫn tới hành động thật, không đếm số alert đã tắt. Alert chết hoặc không ai hành động thì xoá, có ngày review. Sau khi áp dụng, P1 được phát hiện sau 4 phút thay vì 30 phút, alert mỗi tuần từ 180 xuống 40, precision từ 15 lên 70 phần trăm, và không còn blind spot trên ba SLO chính. Trade-off là game day tốn thời gian và cần môi trường an toàn, nhưng đổi lại alert được tin cậy.
+`,
+  follow: [
+    'Game day trên production thật thì rủi ro: bạn dựng môi trường staging giống production thế nào để diễn tập an toàn?',
+    'Một alert fire đúng nhưng on-call không có quyền sửa hệ thống: bạn thiết kế escalation và runbook ra sao?',
+    'SLO của bạn phụ thuộc API đối tác chỉ cam kết 99.5 phần trăm: bạn đo coverage và page thế nào để không đổ lỗi oan?'
+  ],
+  tags: ['Observability', 'Alerting', 'Alert lifecycle', 'Game day', 'SLO', 'Runbook', 'On-call']
 }
 );
 
