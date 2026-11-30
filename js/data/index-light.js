@@ -3998,6 +3998,8 @@ window.DATA_INDEX = {
     {"id":"sd-075","title":"Hệ thống log tập trung cho 200 dịch vụ"},
     {"id":"sd-076","title":"Chấm điểm tín dụng realtime: quyết định tái lập được để audit 5 năm, mã lý do từ chối và thang suy giảm khi nguồn ngoài lỗi"},
     {"id":"sd-077","title":"Livestream siêu sale: hàng chờ ảo (virtual waiting room), chống bot, tồn kho đa kho và đối soát thanh toán/COD khi chốt deal"},
+    {"id":"sd-080","title":"Hệ thống trả góp / BNPL: duyệt hạn mức 3 giây, lịch trả nợ, nhắc nợ, phạt trễ, đối soát đối tác"},
+    {"id":"sd-081","title":"He thong eKYC mo tai khoan online: CCCD + selfie + NFC, hang doi duyet thu cong, luu anh an toan, 50.000 ho so/ngay"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},

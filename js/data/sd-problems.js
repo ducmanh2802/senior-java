@@ -12158,4 +12158,289 @@ Một livestream 100k viewers mở bán 1.000 suất. Hệ thống cũ cho tất
   ],
   related: ['sd-052', 'design-005', 'design-028']
 }
+,{
+  id: 'sd-080',
+  title: 'Hệ thống trả góp / BNPL: duyệt hạn mức 3 giây, lịch trả nợ, nhắc nợ, phạt trễ, đối soát đối tác',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống trả góp BNPL (Buy Now Pay Later) cho công ty fintech. Yêu cầu: khách hàng đăng ký hạn mức trả góp, hệ thống duyệt trong 3 giây; sau đó mua hàng tại đối tác, hệ thống sinh lịch trả nợ hàng tháng (gốc + lãi); nhắc nợ trước hạn 3 ngày, áp phạt trễ sau 7 ngày; đối soát hàng ngày với đối tác (merchant và ngân hàng). Quy mô: 500.000 khách hàng, peak 1.000 yêu cầu duyệt hạn mức/giờ, 10.000 giao dịch trả góp/ngày. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ chức năng: đăng ký hạn mức, duyệt hạn mức (scoring + Credit Bureau), tạo giao dịch trả góp, sinh lịch trả, nhắc nợ, phạt trễ, đối soát đối tác. Phi chức năng: SLA duyệt dưới 3 giây, độ sẵn sàng 99.9%, không sai số tiền, idempotency, lưu trữ 5 năm. Hỏi rõ: Credit Bureau sync hay async, timeout bao lâu, fallback khi Bureau lỗi, lãi suất cố định hay thay đổi, phạt trễ tính theo ngày hay theo kỳ, đối soát với merchant theo hình thức gì. Chốt out-of-scope: vay nhà, vay xe, thẻ tín dụng, FX.` },
+    { name: 'Estimation', minutes: 5, guide: `Peak duyệt hạn mức: 1.000/giờ ~ 0.28/s, burst có thể 10x. Giao dịch: 10.000/ngày ~ 0.12/s. Mỗi giao dịch sinh lịch 6-12 khoản (trả 6-12 tháng) -> 60.000-120.000 dòng lịch/ngày. Lưu 5 năm: ~100-200 triệu dòng. Redis cho hạn mức và cache scoring: 500.000 khách x 1KB ~ 500 MB, đọc ghi nhiều. Bandwidth API nhỏ, không phải bottleneck. Bottlenech là DB ghi lịch trả và scheduler phạt trễ.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /credit-limit (idem_key), GET /credit-limit/{customerId}, POST /loan (idem_key), GET /schedule/{contractId}, POST /repayment/{scheduleId}/pay. State machine hợp đồng: PENDING -> ACTIVE -> PAID_OFF | DEFAULT | WRITE_OFF. Bảng: customer(id, name, score, created_at), credit_limit(id, customer_id, limit_minor, used_minor, status, updated_at, UNIQUE customer_id), loan_contract(id, customer_id, amount_minor, interest_rate, term_months, status, created_at), repayment_schedule(id, contract_id, due_date, principal_minor, interest_minor, total_minor, status, paid_at), repayment_transaction(id, schedule_id, amount_minor, paid_at, method, idem_key UNIQUE). Tiền lưu bằng số nguyên (minor unit, VND).` },
+    { name: 'High-level design', minutes: 15, guide: `Client -> API Gateway -> Credit Service (duyệt hạn mức) -> Scoring Engine -> Credit Bureau (async, timeout 2s, fallback quy tắc nội bộ). Transaction Service (tạo hợp đồng, ghi ledger) -> Schedule Service (sinh lịch trả) -> Notification Service (nhắc nợ, phạt). Outbox + Kafka cho sự kiện bất đồng bộ. Scheduler (DB polling/Quartz) chạy hàng ngày: sinh phạt trễ, gửi nhắc nợ. Reconciliation Service hàng ngày đối soát với merchant và ngân hàng. Redis cache hạn mức, available limit.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: idempotency key cho POST /credit-limit và POST /loan, tránh duyệt hai hạn mức hoặc tạo hai hợp đồng từ một yêu cầu. Scoring: rule-based (thu nhập, nợ đang có, lịch sử trả) + Credit Bureau; nếu Bureau chậm/lỗi thì fallback quy tắc bảo thủ (duyệt hạn mức thấp hơn). State machine: chỉ cho phép chuyển trạng thái hợp lệ (ACTIVE -> PAID_OFF khi trả hết, -> DEFAULT khi quá hạn > 30 ngày). Phạt trễ: công thức công khai, tính theo ngày quá hạn. Đối soát T+1: so sánh giao dịch trong hệ thống vs báo cáo merchant/ngân hàng, diff != 0 -> cảnh báo. Giám sát: tỷ lệ duyệt thành công, p99 latency duyệt, số hợp đồng DEFAULT, chênh lệch đối soát.` }
+  ],
+  rubric: [
+    'Làm rõ yêu cầu và SLA duyệt dưới 3 giây, chốt out-of-scope',
+    'Duyệt hạn mức: scoring + Credit Bureau, fallback khi Bureau timeout/lỗi',
+    'Idempotency key cho duyệt hạn mức và tạo hợp đồng, tránh xử lý hai lần',
+    'State machine hợp đồng (PENDING, ACTIVE, PAID_OFF, DEFAULT, WRITE_OFF) với chuyển trạng thái hợp lệ',
+    'Lịch trả nợ: sinh schedule gốc+lãi, tiền lưu bằng số nguyên (minor unit)',
+    'Nhắc nợ và phạt trễ: scheduler hàng ngày, công thức phạt công khai',
+    'Đối soát T+1 với merchant và ngân hàng, diff != 0 -> cảnh báo',
+    'Giám sát: tỷ lệ duyệt, latency duyệt, hợp đồng DEFAULT, chênh lệch đối soát'
+  ],
+  reference: `**Tóm tắt:** Hệ thống BNPL cần duyệt hạn mức dưới 3 giây bằng scoring kết hợp Credit Bureau (có fallback khi Bureau chậm), sinh lịch trả nợ gốc+lãi cho mỗi hợp đồng, nhắc nợ trước hạn và phạt trễ theo ngày, rồi đối soát hàng ngày với đối tác. Trái cột là idempotency key (không duyệt/trừ hai lần), state machine rõ ràng, tiền lưu bằng số nguyên, và reconciliation T+1 tìm sai lệch.
+
+### Yêu cầu và quy mô
+- 500.000 khách hàng, peak 1.000 yêu cầu duyệt hạn mức/giờ (~0.28/s), burst có thể cao hơn.
+- 10.000 giao dịch trả góp/ngày (~0.12/s).
+- SLA duyệt hạn mức dưới 3 giây, độ sẵn sàng 99.9%.
+- Mỗi giao dịch sinh lịch 6-12 khoản -> 60.000-120.000 dòng lịch/ngày, lưu 5 năm ~ 100-200 triệu dòng.
+
+### Ước lượng
+- Peak duyệt hạn mức 1.000/giờ, burst 10x. Cần rate limiter và circuit breaker gọi Credit Bureau.
+- Redis cache hạn mức + available limit: 500.000 x 1 KB ~ 500 MB, đọc ghi nhiều.
+- DB ghi lịch trả là bottleneck chính (100-200 triệu dòng 5 năm), cần partition theo tháng/năm.
+- Ghi ledger và sinh lịch trả phải cùng transaction hoặc outbox, không dual-write.
+
+### Luồng duyệt hạn mức
+1. Client gửi POST /credit-limit kèm idem_key.
+2. Credit Service kiểm tra Redis: nếu idem_key đã xử lý -> trả kết quả cũ (không duyệt lại).
+3. Gọi Scoring Engine: quy tắc nội bộ (thu nhập, nợ đang có) + Credit Bureau (async, timeout 2 giây).
+4. Nếu Bureau chậm/lỗi -> fallback quy tắc bảo thủ: duyệt hạn mức thấp hơn.
+5. Ghi hạn mức vào DB + Redis cache, trả kết quả cho client.
+
+~~~seq
+title: Duyet han muc BNPL co fallback va idempotency
+actors: Client | Credit Service | Scoring Engine | Credit Bureau | Redis | DB
+Client -> Credit Service: POST /credit-limit (idem_key)
+Credit Service -> Redis: kiem tra idem_key da xu ly chua
+Redis --> Credit Service: chua co / da co (tra ket qua cu)
+Credit Service -> Scoring Engine: tinh score (quy tac noi bo)
+Scoring Engine -> Credit Bureau: gui yeu cau (async, timeout 2s)
+Credit Bureau --> Scoring Engine: tra ket qua hoac loi/timeout
+Scoring Engine --> Credit Service: tra score + quyet duoc
+Credit Service -> DB: ghi han muc + cap nhat available limit
+Credit Service --> Client: tra ket qua duyet
+~~~
+
+### Mo hinh du lieu (SQL chinh)
+~~~sql
+CREATE TABLE customer (
+  id            BIGSERIAL PRIMARY KEY,
+  name          VARCHAR(100) NOT NULL,
+  monthly_income_minor BIGINT NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE credit_limit (
+  id            BIGSERIAL PRIMARY KEY,
+  customer_id   BIGINT NOT NULL UNIQUE,
+  limit_minor   BIGINT NOT NULL,
+  used_minor    BIGINT NOT NULL DEFAULT 0,
+  status        VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE loan_contract (
+  id             BIGSERIAL PRIMARY KEY,
+  customer_id    BIGINT NOT NULL,
+  amount_minor   BIGINT NOT NULL,
+  interest_rate  NUMERIC(5,4) NOT NULL,
+  term_months    INT NOT NULL,
+  status         VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE repayment_schedule (
+  id            BIGSERIAL PRIMARY KEY,
+  contract_id   BIGINT NOT NULL,
+  due_date      DATE NOT NULL,
+  principal_minor BIGINT NOT NULL,
+  interest_minor BIGINT NOT NULL,
+  total_minor   BIGINT NOT NULL,
+  status        VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  paid_at       TIMESTAMPTZ
+);
+CREATE TABLE repayment_transaction (
+  id           BIGSERIAL PRIMARY KEY,
+  schedule_id  BIGINT NOT NULL,
+  amount_minor BIGINT NOT NULL,
+  paid_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  method       VARCHAR(20) NOT NULL,
+  idem_key     VARCHAR(64) NOT NULL UNIQUE
+);
+~~~
+Tien luu bang so nguyen (minor unit, VND) de tranh loi sai so float. Moi trang thai hop dong chi cho phep chuyen sang trang thai hop le (vi du: ACTIVE -> PAID_OFF, ACTIVE -> DEFAULT, khong cho ACTIVE -> WRITE_OFF truc tiep).
+
+### Nhac no va phat tre
+Scheduler chay hang ngay (vi du 00:30): quet repayment_schedule co due_date hom nay va status = PENDING -> gui thong bao nhac no; quet schedule qua han > 7 ngay va chua tra -> tao phat tre (cong thuc: phat = total_minor x ty_le_phat x so_ngay_qua_han). Phat tre ghi vao bang rieng, khach hang thay cong khai truoc khi dong y.
+
+### Doi soat doi tac (Reconciliation)
+Hang ngay T+1: Reconciliation Service so sanh giao dich trong he thong (loan_contract, repayment_transaction) voi bao cao tu merchant va ngan hang. Neu diff != 0 (thieu don, so tien khac) -> tao canh bao MISMATCH, doi tuong CSKH xu ly. Doi soat dung outbox/Kafka de khong dual-write DB + he thong doi tac.
+
+### Failure modes
+| Suc co | Anh huong | Cach xu ly |
+|---|---|---|
+| Credit Bureau timeout/loi | Khong duoc duoc han muc | Fallback quy tac noi bo, duyet han muc thap hon, ghi log de xem lai sau |
+| Duyet hai lan do client retry | Khach nhan hai han muc | Idempotency key, kiem tra truoc khi ghi |
+| Scheduler phat tre khong chay | Khach khong bi phat, ton that | Giam sat scheduler, retry jobs, alert neu khong chay dung lich |
+| Merchant bao sai so tien | Chenh lech doi soat | T+1 diff != 0 -> canh bao, CSKH xu ly theo thu tu |
+| DB ghi lich tre bi lag | Khach khong thay lich dung | Partition theo thang, index due_date + status, doc tu replica neu can |
+
+### Giam sat
+- Ty le duyet han muc thanh cong / bi tu choi.
+- p99 latency duyet han muc (muc tieu < 3 giay).
+- So hop don DEFAULT, ty le phat tre thu duoc.
+- Chenh lech doi soat T+1 (diff = 0 la muc tieu).
+- Scheduler chay dung lich, so job that bai.
+
+### Vi du doi thuc
+Mot san thuong mai dien tu tich hop BNPL: 10.000 giao dich/ngay, moi giao dich tri gia trung binh 2 trieu VND, tra 6 thang. He thong cu khong co idempotency -> client retry khi mang cham tao 200 don trung, khach bi tinh lai hai lan. Nhom xu ly: them idempotency key (giam trung 100%), chuyen sang scheduler hang ngay cho nhac no/phat (khong con bo lot ngay phat), doi soat T+1 voi merchant phat hien chenh lech 0,5% do merchant bao muong -> chinh quy trinh bao cao. Ket qua: don trung = 0, ty le thu no dung han tang tu 85% len 96%, chenh lech doi soat < 0,1%.
+
+### Tra loi mau khi pham van
+"Toi thiet ke BNPL quanh hai quy tac: duyet nhanh duoi 3 giay va khong sai so tien. Duyet han muc dung scoring noi bo hop tro Credit Bureau, neu Bureau cham thi fallback quy tac ba thu duyet han muc thap hon. Moi yeu cau duyet va tao hop dong deu kem idempotency key de chong client retry. Tien luu bang so nguyen (minor unit) de tranh loi float. Lich tra no sinh goc+lai theo ky, scheduler hang ngay nhac no truoc han 3 ngay va phat tre sau 7 ngay voi cong thuc cong khai. Doi soat T+1 voi merchant va ngan hang, diff khac 0 thi canh bao CSKH xu ly. Toi giam sat ty le duyet, latency duyet, hop don DEFAULT va chenh lech doi soat."
+
+> Senior tip: BNPL la bai toan tin dung + ke toan, khong chi la API goi Bureau. Dieu quan tri nhat la idempotency (khong duyet hai han muc tu mot yeu cau) va reconciliation T+1 (phat hien sai som truoc khi loi lon). Phat tre phai cong khai cong thuc truoc khi khach ky hop dong, khong tinh phat 'tu tuy' sau nay. Va tien luon luu bang so nguyen, khong dung float/double cho tien, vi 0.1 + 0.2 != 0.3 se lam sai sach trong production."`,
+  followups: [
+    'Neu Credit Bureau tra loi cham hon 3 giay (vuot SLA duyet), ban xu ly ra sao ma khong lam he thong treo?',
+    'Khach tra truot mot phan so tien lon: ban tinh lai lich tra no (giam so ky hay giam tien moi ky) ra sao?',
+    'Doi soat T+1 phat hien merchant thieu 200 don: ban quy trinh xu ly va khoi phuc so lieu ra sao?',
+    'Lai suat thay doi moi thang: ban ap dung lai moi cho hop don cu hay chi hop don moi, ly do gi?'
+  ],
+  related: ['design-001']
+},
+{
+  id: 'sd-081',
+  title: 'He thong eKYC mo tai khoan online: CCCD + selfie + NFC, hang doi duyet thu cong, luu anh an toan, 50.000 ho so/ngay',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Ban thiet ke he thong eKYC mo tai khoan online cho ngan hang. Quy trinh: khach chup CCCD (mat truoc/sau), chup selfie, doc chip NFC cua CCCD (neu the co chip). He thong trich xuat thong tin qua OCR, so khop selfie voi anh CCCD (face matching), kiem tra liveness (nguoi that khong duoc anh/in video), xac thuc chip NFC (du lieu da ky so). Neu he thong khong chac chan -> dua vao hang doi duyet thu cong cua nhan vien. Luu anh/an toan: ma hoa, signed URL, phan quyen nghiêm ngat. Quy mo: 50.000 ho so/ngay. Ban co 45 phut.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Lam ro chuc nang: upload CCCD/selfie, doc NFC, OCR trich xuat, face matching, liveness detection, duyet tu hoac dua hang doi thu cong, luu anh an toan, xem ket qua duyet. Phi chuc nang: do chinh xac cao (giam sai biet/gia tri gia), bao mat anh CCCD, xu ly 50.000 ho so/ngay, SLA duyet tu dong duoi 5 phut. Hoi ro: CCCD co chip khong (NFC bat buoc hay tu chon), OCR dung thu vien nao, face matching ngưỡng bao nhieu, hang doi thu cong co bao nhieu nhan vien, luu anh bao lau (luat luu 5-7 nam). Chot out-of-scope: video KYC, goi censor co quan cong an, dong bo core banking (chi gui ket qua duyet).` },
+    { name: 'Estimation', minutes: 5, guide: `50.000 ho so/ngay ~ 0.58/s, burst sang/chieu co the 5x. Moi ho so: anh CCCD 2-3 MB x2, selfie 2-3 MB, du lieu NFC vay KB -> luu ~10-20 MB/ho so, 500GB-1TB/ngay, luu 7 nam ~ 2-3PB (can storage tiering/lifecycle). Face matching va OCR chay tren instance GPU/CPU, moi ho so 1-3 giay. Peak 5x = ~3 ho so/giay -> can 3-5 worker OCR + matching. Bandwidth upload anh: 50.000 x 10 MB / ngay ~ 58 MB/s trung binh, burst cao hon.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /kyc/start (tao ho so, idem_key), POST /kyc/{id}/documents (upload CCCD/selfie, signed URL), POST /kyc/{id}/nfc (du lieu chip), GET /kyc/{id}/result (ket qua duyet), GET /kyc/manual-queue (hang doi nhan vien), POST /kyc/manual-review (duyet/tu choi). Bang: kyc_application(id, customer_id, idem_key, status, overall_result, created_at), kyc_document(id, application_id, type, storage_path, file_hash, uploaded_at), kyc_check(id, application_id, type, result, confidence, detail, created_at), manual_review(id, application_id, reviewer_id, decision, note, reviewed_at). Trang thai ho so: PENDING, AUTO_APPROVED, AUTO_REJECTED, MANUAL_REVIEW, APPROVED, REJECTED.` },
+    { name: 'High-level design', minutes: 15, guide: `Client -> API Gateway -> Kyc Service (quan ly ho so, idempotency) -> Object Storage (anh CCCD/selfie, ma hoa, signed URL). OCR Worker trich xuat CCCD, Face Matching Worker so khop selfie vs CCCD, Liveness Worker kiem tra nguoi that, NFC Worker xac thuc chip (du lieu da ky so). Tong hop ket qua -> neu confidence cao -> AUTO_APPROVED/REJECTED; neu thap -> MANUAL_REVIEW. Nhan vien duyet qua bang manual_review. Ket qua gui Core Banking qua message queue (Kafka/RabbitMQ) hoac API. Orchestration dung state machine hoac saga, khong dual-write.` },
+    { name: 'Deep dive', minutes: 15, guide: `Dao sau: idempotency key cho tao ho so va gui ket qua duyet. NFC: du lieu chip da ky so, xac thuc chu ky cua cuoc CCCD de chong mao dan the. Liveness: yeu cau khach nhap mat/lac dau, khong chap nhan anh tinh/video phat lai (replay attack). Face matching: ngưỡng confidence (vi du > 0.85 khop, 0.6-0.85 dua manual, < 0.6 tu choi). Luu anh: ma hoa o rest (AES-256), signed URL het han, chi nhan vien duyet duoc xem anh, log truy xuat anh (audit trail). Hang doi thu cong: uu tien theo thoi gian cho, ghi ro nhan vien duyet. Giam sat: ty le tu dong duyet, ty le tu choi, do tre duyet tu dong, so ho so trong hang doi thu cong, that bai OCR/NFC.` }
+  ],
+  rubric: [
+    'Lam ro quy trinh eKYC (CCCD, selfie, NFC, OCR, face matching, liveness) va SLA',
+    'NFC xac thuc chip da ky so, chong mao dan the CCCD',
+    'Liveness detection cham chong anh tinh/video phat lai (replay attack)',
+    'Face matching ngưỡng ro rang: cao -> tu dong, trung binh -> manual, thap -> tu choi',
+    'Hang doi duyet thu cong: uu tien, ghi nhan vien duyet, audit trail',
+    'Luu anh an toan: ma hoa rest, signed URL, phan quyen, log truy xuat',
+    'Idempotency key cho tao ho so va gui ket qua duyet',
+    'Tong hop ket qua: tu dong duyet/tu choi hoac dua manual review',
+    'Giam sat: ty le tu dong, do tre, hang doi thu cong, that bai OCR/NFC'
+  ],
+  reference: `**Tom tats:** He thong eKYC thu CCCD + selfie + NFC, dung OCR trich xuat thong tin, face matching so khop anh, liveness kiem tra nguoi that, NFC xac thuc chip da ky so. Neu do tin cay cao -> duyet tu dong; neu thap -> dua hang doi nhan vien duyet. Anh duoc ma hoa, dung signed URL, phan quyen nghiêm ngat va log truy xuat. Tong hop ket qua qua state machine, gui Core Banking bat dong bo, idempotency chong xu ly hai lan.
+
+### Yeu cau va quy mo
+- 50.000 ho so/ngay (~0.58/s), burst sang/chieu 5x (~3 ho so/giay).
+- Moi ho so: anh CCCD 2 x 2-3 MB, selfie 2-3 MB -> ~10-20 MB/ho so, 500GB-1TB/ngay.
+- Luu 7 nam (luat ngan hang) -> 2-3PB, can storage tiering/lifecycle.
+- SLA duyet tu dong duoi 5 phut.
+
+### Uoc luong
+- Peak 3 ho so/giay -> 3-5 worker OCR + face matching + liveness.
+- OCR va face matching chay tren instance co GPU/CPU toi uu, moi ho so 1-3 giay.
+- Object Storage luu anh: ma hoa AES-256 o rest, signed URL het han (vi du 1 gio).
+- Luu tru 7 nam: chuyen sang storage tier leng (Glacier) sau 90 ngay.
+
+### Luong eKYC
+1. Khach POST /kyc/start (idem_key) -> tao ho so PENDING.
+2. Client upload CCCD/selfie -> Object Storage (ma hoa), tra signed URL tam thoi.
+3. OCR Worker doc CCCD -> trich xuat so CCCD, ho ten, ngay sinh, dia chi, ngay cap.
+4. Face Matching Worker so khop selfie voi anh CCCD -> tra confidence.
+5. Liveness Worker kiem tra selfie co phai nguoi that (nhap mat/lac dau) -> pass/fail.
+6. NFC Worker (neu co chip) doc du lieu chip -> xac thuc chu ky cuoc CCCD -> chong mao dan.
+7. Tong hop: confidence cao + liveness pass + NFC ok -> AUTO_APPROVED; trung binh -> MANUAL_REVIEW; thap/liveness fail -> AUTO_REJECTED.
+8. Nhan vien duyet MANUAL_REVIEW qua giao dien, ghi quyet dich + ghi chu.
+9. Gui ket qua Core Banking qua message queue (idempotency).
+
+~~~seq
+title: Luong eKYC tu dong va manual review
+actors: Khach | Kyc Service | Xac thuc | Object Storage | Nhan vien | Core Banking
+Khach -> Kyc Service: POST /kyc/start (idem_key)
+Khach -> Object Storage: upload CCCD + selfie
+Kyc Service -> Xac thuc: OCR, face matching, liveness, NFC
+Xac thuc --> Kyc Service: ket qua + confidence
+Kyc Service -> Kyc Service: tong hop (auto / manual / tu choi)
+Kyc Service -> Nhan vien: neu manual review (hang doi)
+Nhan vien --> Kyc Service: duyet/tu choi + ghi chu
+Kyc Service -> Core Banking: gui ket qua (idempotency)
+~~~
+
+### Mo hinh du lieu (SQL chinh)
+~~~sql
+CREATE TABLE kyc_application (
+  id            BIGSERIAL PRIMARY KEY,
+  customer_id   BIGINT NOT NULL,
+  idem_key      VARCHAR(64) NOT NULL UNIQUE,
+  status        VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  overall_result VARCHAR(20),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE kyc_document (
+  id           BIGSERIAL PRIMARY KEY,
+  application_id BIGINT NOT NULL,
+  type         VARCHAR(20) NOT NULL,
+  storage_path VARCHAR(500) NOT NULL,
+  file_hash    VARCHAR(64) NOT NULL,
+  uploaded_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE kyc_check (
+  id           BIGSERIAL PRIMARY KEY,
+  application_id BIGINT NOT NULL,
+  type         VARCHAR(20) NOT NULL,
+  result       VARCHAR(20) NOT NULL,
+  confidence   NUMERIC(3,2),
+  detail       TEXT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE manual_review (
+  id           BIGSERIAL PRIMARY KEY,
+  application_id BIGINT NOT NULL UNIQUE,
+  reviewer_id  BIGINT NOT NULL,
+  decision     VARCHAR(20) NOT NULL,
+  note         TEXT,
+  reviewed_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+~~~
+
+### Luu anh an toan
+- Ma hoa tat ca anh o rest (AES-256), key quan ly rieng (KMS/HSM).
+- Signed URL het han ngan (vi du 1 gio) de nhan vien xem, khong public URL vin vien.
+- Phan quyen: chi nhan vien trong nhom duyet KYC duoc xem anh; khach chi thay ket qua, khong thay anh CCCD cua nguoi khac.
+- Audit trail: log moi lan truy xuat anh (ai, khi nao, ung dung nao) de kiem tra bao mat.
+- Luu hash file (SHA-256) de phat hien anh bi thay doi sau khi upload.
+
+### Hang doi duyet thu cong
+- Hang doi uu tien theo thoi gian tao (FIFO), co the uu tien khach hang vang/uu tien.
+- Ghi ro reviewer_id, quyet dich, ghi chu, thoi gian duyet.
+- Nhan vien xem anh qua signed URL, co the tu choi neu anh mo/thieu thong tin.
+- Giao dien hien thi tong hop OCR, face matching confidence, liveness/NFC de nhan vien quyet dinh nhanh.
+
+### Failure modes
+| Suc co | Anh huong | Cach xu ly |
+|---|---|---|
+| OCR loi/khong doc duoc CCCD | Khong trich xuat thong tin | Gui manual review, khach chup lai anh sang hon |
+| Face matching confidence thap | Khong chac chan la cung nguoi | Dua manual review, nhan vien so sanh truc tiep |
+| Liveness fail (anh/video phat lai) | Nguy co mao dan | Tu choi tu dong, yeu cau chup selfie moi |
+| NFC loi/khong doc duoc chip | Khong xac thuc chip | Bo qua NFC, dung OCR + selfie (ru ro cao hon, dua manual) |
+| Object Storage loi | Khong upload/xem anh | Retry, multi-region storage, alert van hanh |
+| Core Banking khong nhan ket qua | Khach khong mo duoc tai khoan | Message queue co DLQ, retry, gui lai sau |
+
+### Giam sat
+- Ty le tu dong duyet / tu choi / manual review.
+- Do tre duyet tu dong (tu upload den ket qua, muc tieu < 5 phut).
+- So ho so trong hang doi thu cong, thoi gian cho trung binh.
+- That bai OCR / face matching / liveness / NFC.
+- So lan truy xuat anh (phat hien truy xuat that buong).
+
+### Vi du doi thuc
+Ngan hang so mo tai khoan online: 50.000 ho so/ngay, ban dau 60% tu dong duyet, 40% manual. Nhan vien manual qua tai, thoi gian cho 2 ngay. Nhom xu ly: (1) dieu chinh ngưỡng face matching (0.85 -> tu dong, 0.6-0.85 -> manual, < 0.6 -> tu choi) tang tu dong len 85%; (2) them liveness bat buoc (nhap mat) giam mao dan 90%; (3) NFC xac thuc chip CCCD cho the moi, han che giay phep gia; (4) luu anh ma hoa + signed URL, chi nhan vien duyet xem, log toan bo truy xuat. Ket qua: tu dong duyet 85%, manual cho duoi 4 gio, khong co su cong mao dan trong 6 thang, kiem tra bao mat thanh cong.
+
+### Tra loi mau khi pham van
+"Toi thiet ke eKYC quanh ba lop xac thuc: OCR trich xuat CCCD, face matching so khop selfie va liveness kiem tra nguoi that, NFC xac thuc chip da ky so cua CCCD. Moi ho so di qua pipeline: upload anh len storage ma hoa, OCR doc thong tin, face matching tra confidence, liveness cham chong anh phat lai, NFC xac thuc chu ky chip. Tong hop ket qua: confidence cao duyet tu dong, trung binh dua nhan vien duyet, thap tu choi. Anh duoc ma hoa, signed URL het han, phan quyen va log truy xuat cho bao mat. Hang doi thu cong FIFO, ghi ro nguoi duyet. Gui ket qua Core Banking qua message queue voi idempotency. Toi giam sat ty le tu dong, do tre, hang doi thu cong va that bai OCR/NFC."
+
+> Senior tip: eKYC la bai toan xac thuc danh tinh + bao mat anh, khong chi la chup anh gui server. Dieu quan tri nhat la liveness (cham chong anh/video phat lai) va NFC xac thuc chip da ky so (chong the gia). Anh CCCD la du lieu nhay cam: ma hoa, signed URL, phan quyen, log truy xuat — khong de anh cong khai hoac nhan vien bat ky cung xem duoc. Ngưỡng face matching phai dieu chinh lien tuc: qua cao thi khach bi tu choi nhieu, qua thap thi ru ro mao dan. Va idempotency la bat buoc de khong gui ket qua duyet hai lan sang core banking."`,
+  followups: [
+    'Neu khach khong co the CCCD co chip (NFC khong hoat dong), ban xu ly ra sao ma van dam bao bao mat?',
+    'Face matching nham lẫn hai nguoi cung hinh dang (doi sinh vien, me con): ban xu ly ra sao?',
+    'Hang doi manual review qua tai (hang nghin ho so cho): ban uu tien va mo rong ra sao?',
+    'Luat yeu cau luu anh CCCD 7 nam nhung khach yeu cau xoa anh (GDPR-like): ban xu lu xung dot nay ra sao?'
+  ],
+  related: ['design-001']
+}
 ];
