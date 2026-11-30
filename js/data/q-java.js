@@ -15048,6 +15048,232 @@ API public cho đối tác giới hạn 100 request/giây mỗi khách hàng đ�
     'Stream.toList() trả về danh sách có thể sửa không, và khi nào cần ArrayList thay thế?'
   ],
   tags: ['SequencedCollection', 'SequencedSet', 'SequencedMap', 'Java 21', 'rate limiter', 'senior']
+},
+{
+  id: 'modern-083',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Record dùng làm DTO và JPA projection (chỉ đọc), nhưng tại sao KHÔNG nên dùng record làm JPA entity? Entity và projection khác nhau ở điểm nào, và khi nào chọn cái nào?',
+  a: `**Tóm tắt:** Record rất hợp làm DTO (chuyển dữ liệu giữa các tầng) và JPA projection (truy vấn chỉ đọc), nhưng **không nên** dùng làm JPA entity: entity phải mutable, có id và được Hibernate quản lý trạng thái (dirty checking), còn record là immutable (component final), không có setter nên Hibernate không thể theo dõi thay đổi. Dùng record cho projection, dùng class entity cho ghi dữ liệu.
+
+### Thuật ngữ (giải thích lần đầu)
+- **JPA entity:** class được đánh dấu {{@Entity}}, đại diện cho một hàng trong bảng dữ liệu, có khóa chính {{@Id}}, Hibernate quản lý vòng đời và tự động lưu thay đổi (dirty checking).
+- **Projection:** truy vấn chỉ lấy những cột cần thiết và ánh xạ kết quả vào một đối tượng nhẹ (DTO/record) thay vì load toàn bộ entity.
+- **Constructor expression:** cú pháp JPQL {{SELECT new ...}} gọi constructor của đối tượng đích để tạo projection.
+- **Immutable (bất biến):** đối tượng không thể thay đổi trạng thái sau khi tạo; record component là {{final}}.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+1. **Entity và Hibernate quản lý trạng thái:** khi load một {{Order}} entity, Hibernate đưa vào persistence context (phạm vi quản lý), theo dõi mọi thay đổi field qua getter/setter. Khi flush hoặc commit, Hibernate so sánh trạng thái cũ/mới (dirty checking) và sinh câu {{UPDATE}} chỉ cho cột đã đổi. Điều này yêu cầu entity có **setter** hoặc field truy cập được, và có thể thay đổi sau khi tạo.
+2. **Record không phù hợp làm entity:** record component là {{final}}, không có setter. Hibernate 6+ **có thể** instantiate record qua canonical constructor (constructor có đủ các component), nhưng:
+   - Không thể gán giá trị field sau khi tạo (không có setter) ⇒ dirty checking không hoạt động, thay đổi không được flush ra DB.
+   - Không thể lazy load (proxy cần setter/field truy cập để populate liên tục).
+   - Trạng thái không đổi ⇒ mọi cập nhật entity bị bỏ qua im lặng hoặc ném exception khi merge/persist.
+   Kết quả: ứng dụng có thể khởi động bình thường, nhưng ghi dữ liệu thất bại hoặc thay đổi bị mất.
+3. **Projection dùng record rất hợp:** khi chỉ cần lấy vài cột (ví dụ id, khách hàng, tổng tiền) từ hàng triệu đơn hàng, projection record tránh load toàn bộ entity vào persistence context, giảm bộ nhớ và GC. Kết quả truy vấn là đối tượng chỉ đọc, **không được quản lý** persistence context ⇒ không thể gọi {{save()}} hay {{delete()}} trên nó.
+
+~~~java
+@Entity
+@Table(name = "orders")
+public class Order {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+    private String customer;
+    private BigDecimal totalAmount;
+    private LocalDateTime createdAt;
+    // getter/setter: Hibernate dùng để populate và theo dõi thay đổi
 }
+
+public record OrderSummary(Long id, String customer, BigDecimal totalAmount) {}
+
+// Repository: constructor expression, chỉ lấy 3 cột cần thiết
+@Query("SELECT new com.example.OrderSummary(o.id, o.customer, o.totalAmount) "
+     + "FROM Order o WHERE o.createdAt >= :from")
+List<OrderSummary> summarize(@Param("from") LocalDateTime from);
+~~~
+
+### Record projection vs entity
+| Tiêu chí | Record (DTO / projection) | Entity (class) |
+|---|---|---|
+| Mutable | Không (component final) | Có (setter, field thay đổi được) |
+| Quản lý bởi Hibernate persistence context | Không (chỉ đọc) | Có (dirty checking, flush sinh UPDATE) |
+| Có id / khóa chính | Không nhất thiết | Có {{@Id}} |
+| Ghi dữ liệu (save/delete) | Không thể | Có |
+| Phù hợp cho | Truy vấn báo cáo, DTO trả client | Tạo, sửa, xóa dữ liệu |
+
+### Pitfall production
+- **Dùng record làm {{@Entity}}:** Hibernate 6+ cho phép instantiate qua canonical constructor, nhưng dirty checking không hoạt động (component final, không setter). Khi flush/merge, thay đổi bị bỏ qua hoặc ném exception. Luôn dùng class bình thường cho entity.
+- **Projection record nên sửa dữ liệu:** đối tượng projection không được quản lý, gọi {{repository.save(summary)}} sẽ không cập nhật bảng hay ném lỗi không rõ nghĩa. Cần load entity rồi sửa nếu muốn ghi.
+- **Select N+1 với projection:** nếu projection truy xuất thêm relation bên trong, giữ ý join fetch để tránh truy vấn lặp.
+- **Record component tên phải khớp constructor expression:** thứ tự và kiểu trong {{new OrderSummary(...)}} phải khớp canonical constructor của record.
+
+### Ví dụ đời thực
+Báo cáo doanh thu theo tháng cho hệ thống có 2 triệu đơn hàng, mỗi đơn 30 cột. Ban đầu truy vấn {{SELECT o FROM Order o}} load toàn bộ entity vào persistence context: heap tăng tới 3,2 GB, Full GC mỗi 2 phút, trang báo cáo trả về sau 11 giây. Chuyển sang projection record {{OrderSummary}} chỉ lấy {{id}}, {{customer}}, {{totalAmount}} qua constructor expression: heap giảm xuống 1,1 GB, mất Full GC, trang trả về sau 1,2 giây. Dữ liệu chỉ dùng hiển thị, không cần sửa nên projection hợp lý.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng record cho DTO và JPA projection khi chỉ cần đọc dữ liệu, ví dụ báo cáo doanh thu lấy một vài cột từ hàng triệu bản ghi: projection tránh load toàn bộ entity vào persistence context, giảm bộ nhớ và GC rõ rệt. Tuy nhiên, tôi KHÔNG dùng record làm JPA entity. Entity phải mutable để Hibernate theo dõi thay đổi qua dirty checking và sinh câu UPDATE khi flush; record là immutable, component final, không có setter, nên Hibernate KHÔNG thể dirty-check — dù có thể instantiate qua canonical constructor, mọi thay đổi đều bị bỏ qua im lặng. Quy tắc của tôi: class entity cho tạo/sửa/xóa, record projection (constructor expression {{SELECT new ...}}) cho truy vấn chỉ đọc và DTO trả về client."
+
+> Senior tip: projection record chỉ đọc, đừng cố lưu nó; nếu cần sửa, hãy load entity bằng id rồi cập nhật. Với báo cáo phức tạp, kết hợp projection với join fetch để tránh N+1.`,
+
+  follow: [
+    'Vì sao Hibernate cần setter / constructor không tham số cho entity, còn record không cung cấp?',
+    'Projection record có thể gọi {{save()}} để cập nhật bảng không, tại sao?',
+    'Khi nào chọn entity thay vì projection record cho một truy vấn báo cáo?'
+  ],
+  tags: ['record', 'JPA', 'projection', 'entity', 'Hibernate 6', 'DTO', 'senior']
+},
+{
+  id: 'modern-084',
+  topic: 'modern',
+  level: 'lead',
+  q: 'Sealed interface + switch pattern (Java 21) xây dựng máy trạng thái xử lý đơn hàng: mỗi trạng thái là một record, switch quyết định hành động, guard when thêm điều kiện, và exhaustiveness bảo vệ khi sản phẩm thêm trạng thái mới.',
+  a: `**Tóm tắt:** Sealed interface niêm phong tập trạng thái đơn hàng (chờ xử lý, đóng gói, đang giao, đã giao, hủy, trả hàng), mỗi trạng thái là record mang dữ liệu riêng. Switch pattern matching (Java 21) deconstruct mỗi trạng thái và quyết định hành động nghiệp vụ (thông báo khách hàng, khoá kho, hoàn tiền,…); guard {{when}} thêm điều kiện (số tiền, thời gian). Compiler kiểm tra exhaustiveness: thêm trạng thái mới khiến mọi switch thiếu nhánh báo lỗi compile, bắt buộc xử lý trước khi deploy — hạn chế sai sót khi quy trình vận hành thay đổi.
+
+### Thuật ngữ (giải thích lần đầu)
+- **Sealed interface:** interface niêm phong, chỉ cho phép danh sách lớp/record trong {{permits}} implements; compiler biết toàn bộ loại có thể tại compile-time.
+- **Máy trạng thái (state machine):** mô hình đối tượng chuyển giữa một số trạng thái cố định, mỗi trạng thái cho phép các hành động khác nhau.
+- **Pattern matching switch:** switch vừa kiểm tra kiểu vừa gán biến component, ví dụ {{case Shipping s -> ...}}.
+- **Exhaustiveness:** switch phải xử lý mọi subtype của sealed; thiếu nhánh thì code không biên dịch.
+- **Guard {{when}}:** điều kiện bổ sung trong nhánh case, ví dụ {{case Cancelled c when c.refundAmount().compareTo(BigDecimal.ZERO) > 0 -> ...}}.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+1. **Mô hình trạng thái đơn hàng:** mỗi trạng thái là record với dữ liệu khác nhau: {{Pending}} (orderId, createdAt), {{Packing}} (orderId, warehouseId), {{Shipping}} (orderId, carrier, trackingNo), {{Delivered}} (orderId, deliveredAt), {{Cancelled}} (orderId, reason, refundAmount), {{Returned}} (orderId, returnReason, refundAmount).
+2. **Switch pattern quyết định hành động:**
+   - {{case Pending p ->}} kiểm tra kho, nếu hết hàng chuyển sang Cancelled.
+   - {{case Packing pk ->}} giao cho đơn vị vận chuyển, chuyển Shipping.
+   - {{case Shipping s when "EXPRESS".equals(s.carrier()) ->}} thông báo khách hàng dự kiến giao trong 24 giờ.
+   - {{case Delivered d ->}} gửi email cảm nghĩ, mở cửa sổ hoàn trả 30 ngày.
+   - {{case Cancelled c when c.refundAmount().compareTo(BigDecimal.ZERO) > 0 ->}} kích hoạt hoàn tiền, ghi nhật ký đối soát.
+   - {{case Returned r ->}} kiểm tra chất lượng sản phẩm trả về, nếu còn mới thì nhập lại kho.
+3. **Exhaustiveness bảo vệ refactor:** khi sản phẩm thêm trạng thái mới (ví dụ {{Lost}} đơn hàng thất lạc), compiler báo lỗi tại mọi switch chưa xử lý {{Lost}}. Équipe phải bổ sung xử lý cho tất cả trước khi deploy — biến "quên trạng thái mới" từ lỗi runtime thành lỗi compile.
+
+~~~java
+public sealed interface OrderStatus
+    permits Pending, Packing, Shipping, Delivered, Cancelled, Returned {}
+
+public record Pending(String orderId, LocalDateTime createdAt) implements OrderStatus {}
+public record Packing(String orderId, String warehouseId) implements OrderStatus {}
+public record Shipping(String orderId, String carrier, String trackingNo) implements OrderStatus {}
+public record Delivered(String orderId, LocalDateTime deliveredAt) implements OrderStatus {}
+public record Cancelled(String orderId, String reason, BigDecimal refundAmount) implements OrderStatus {}
+public record Returned(String orderId, String returnReason, BigDecimal refundAmount) implements OrderStatus {}
+
+public OrderAction handle(OrderStatus status) {
+    return switch (status) {
+        case Pending p -> checkInventory(p.orderId()) ? OrderAction.ALLOCATE : OrderAction.CANCEL;
+        case Packing pk -> OrderAction.HANDOFF_TO_CARRIER;
+        case Shipping s when "EXPRESS".equals(s.carrier()) -> OrderAction.NOTIFY_24H;
+        case Shipping s -> OrderAction.NOTIFY_STANDARD;
+        case Delivered d -> OrderAction.OPEN_RETURN_WINDOW;
+        case Cancelled c when c.refundAmount().compareTo(BigDecimal.ZERO) > 0 ->
+            OrderAction.REFUND_AND_RECONCILE;
+        case Cancelled c -> OrderAction.JUST_LOG;
+        case Returned r -> OrderAction.INSPECT_AND_RESTOCK;
+    };
+}
+~~~
+
+### Khi nào dùng / không dùng
+| Tình huống | Nên dùng | Ghi chú |
+|---|---|---|
+| Quy trình nghiệp vụ có số trạng thái cố định, mỗi trạng thái dữ liệu khác nhau | Sealed + record + switch | Exhaustive, an toàn khi thêm trạng thái |
+| Trạng thái thuần tuý, không mang dữ liệu | Enum | Đơn giản hơn |
+| Danh sách trạng thái mở, bên ngoài liên tục bổ sung | Không dùng sealed | Thêm subtype bắt buộc sửa mọi switch |
+
+### Pitfall production
+- **Dùng default trong switch sealed:** mất kiểm tra exhaustiveness, thêm trạng thái mới không bị compiler nhắc. Tránh default trừ khi throw fail-fast: {{default -> throw new IllegalStateException()}}.
+- **Guard when và null:** {{case Cancelled c when c.reason().equals(x)}} nếu {{c.reason}} null ném NPE; guard phải an toàn với null.
+- **Xử lý trạng thái rải rác ở nhiều service:** dễ bỏ sót khi thêm trạng thái. Gom xử lý tại một domain service duy nhất.
+- **Thêm trạng thái nhưng quên update switch ở module khác:** compiler chỉ bắt trong cùng module/build; nếu logic được chia sang service khác, dễ bỏ sót. Review toàn bộ switch trên OrderStatus khi thêm trạng thái.
+
+### Ví dụ đời thực
+Hệ thống đơn hàng xử lý 150.000 đơn/ngày. Ban đầu dùng enum {{Status}} và if-else rải rác ở 3 service. Khi thêm trạng thái {{RETURNED}}, một service quên cập nhật → đơn hàng trả hàng được xử lý như đơn mới giao, khách hàng không được hoàn tiền, khoảng 200 đơn bị ảnh hưởng trong ngày trước khi đối soát phát hiện. Refactor sang {{sealed interface OrderStatus}} với 6 record; thêm trạng thái mới compiler báo lỗi mọi switch, đội sửa hết trong một PR. Lỗi xử lý nhầm trạng thái sau refactor giảm xuống gần 0.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng sealed interface để niêm phong tập trạng thái đơn hàng (Pending, Packing, Shipping, Delivered, Cancelled, Returned), mỗi trạng thái là record mang dữ liệu của nó. Xử lý bằng switch pattern matching Java 21 kèm guard when: đơn hàng express thông báo 24 giờ, đơn đã hủy có số tiền hoàn tiền thì kích hoạt refund và đối soát, đơn trả hàng kiểm tra chất lượng rồi nhập lại kho. Lợi ích lớn là exhaustiveness: khi sản phẩm thêm trạng thái mới, ví dụ Lost, mọi switch thiếu nhánh sẽ lỗi biên dịch, buộc xử lý trước khi deploy — tránh việc quên cập nhật một nhánh gây sai sót production. Tôi gom toàn bộ xử lý trạng thái tại một domain service, tránh if-else rải rác ở nhiều chỗ. Kết quả thực tế: lỗi xử lý nhầm trạng thái giảm xuống gần 0."
+
+> Senior tip: sealed + record + pattern matching là 'algebraic data type' của Java: record là kiểu dữ liệu (product type), sealed là tổng các kiểu (sum type), pattern matching gom dữ liệu ra. Hợp lại, compiler làm reviewer khi domain tiến hóa.`,
+
+  follow: [
+    'Khi nào chọn enum thay vì sealed interface cho trạng thái đơn hàng?',
+    'Guard when nên dùng khi nào, và lưu ý null ra sao?',
+    'Vì sao không nên để default trong switch trên sealed interface?'
+  ],
+  tags: ['sealed', 'pattern-matching', 'switch', 'java21', 'state-machine', 'order', 'domain-model', 'lead']
+},
+{
+  id: 'modern-085',
+  topic: 'modern',
+  level: 'senior',
+  q: 'SequencedCollection và các API mới Java 21 trong lịch sử hành động admin + cache xem gần đây: lấy phần tử mới nhất, duyệt ngược mà không copia, và cache bỏ entry cũ nhất khi quá giới hạn.',
+  a: `**Tóm tắt:** SequencedCollection (Java 21) chuẩn hoá thao tác đầu/cuối cho collection có thứ tự: {{getFirst()}}, {{getLast()}}, {{addFirst()}}, {{addLast()}}, {{removeFirst()}}, {{removeLast()}}, {{reversed()}}. Cùng có {{SequencedSet}} (giữ thứ tự chèn, không trùng) và {{SequencedMap}} ({{firstEntry()}}, {{lastEntry()}}, {{pollFirstEntry()}}). Hữu ích cho lịch sử hành động admin và cache xem gần đây có giới hạn kích thước, nhưng HashSet/HashMap không thứ tự nên không áp dụng, và {{reversed()}} là view không phải bản sao.
+
+### Thuật ngữ (giải thích lần đầu)
+- **SequencedCollection:** collection có khái niệm phần tử đầu và cuối có thứ tự rõ ràng (List, Deque, LinkedHashSet, v.v.).
+- **Lịch sử hành động audit:** nhật ký các thao tác admin (ai, làm gì, khi nào) dùng để tra cứu và bảo mật.
+- **Cache xem gần đây (recent items cache):** lưu danh sách sản phẩm/trang khách hàng vừa xem, giới hạn số lượng, xoá mục cũ nhất khi quá giới hạn.
+- **View:** đối tượng nhìn vào dữ liệu của collection gốc, thay đổi gốc phản ánh ngay trong view, không tốn copia.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+1. **Lấy hành động admin mới nhất:** trước Java 21, List dùng {{get(size() - 1)}} (dễ sai {{IndexOutOfBoundsException}} nếu rỗng). Java 21: {{getLast()}} trên mọi {{SequencedCollection}}, ném {{NoSuchElementException}} nếu rỗng, nên kiểm tra {{isEmpty()}} trước.
+2. **Duyệt ngược lịch sử mà không copia:** {{reversed()}} trả view đảo ngược; stream {{actions.reversed().stream().limit(50)}} hiển thị 50 hành động gần nhất đầu tiên mà không tốn bộ nhớ copia. Thay đổi collection gốc phản ánh ngay trong view.
+3. **Lịch sử admin không trùng, giữ thứ tự:** {{LinkedHashSet}} là {{SequencedSet}}: thêm hành động duy trì thứ tự và không trùng; lấy hành động mới nhất qua {{getLast()}}.
+4. **Cache xem gần đây bounded:** {{LinkedHashMap}} là {{SequencedMap}}. Chế độ mặc định (insertion-order): {{firstEntry()}} trả entry **cũ nhất được chèn** (FIFO), dùng để xoá mục cũ nhất khi vượt giới hạn. Nếu cần **LRU thật** (least recently used), tạo map với {{accessOrder=true}} — lúc đó {{get}}/{{put}} sẽ di chuyển entry về cuối, và {{firstEntry()}} trả entry ít dùng nhất.
+
+~~~java
+// Lịch sử hành động admin: không trùng, giữ thứ tự, lấy mới nhất
+SequencedSet<String> audit = new LinkedHashSet<>();
+audit.addLast("ADMIN_CREATED_USER");
+audit.addLast("ADMIN_UPDATED_PRICE");
+String latest = audit.isEmpty() ? null : audit.getLast(); // ADMIN_UPDATED_PRICE
+List<String> latest50 = audit.reversed().stream().limit(50).toList();
+
+// Cache xem gần đây: tối đa 500 sản phẩm, xoá entry cũ nhất (FIFO) khi quá giới hạn
+// Dùng insertion-order (mặc định): firstEntry() = entry chèn sớm nhất
+LinkedHashMap<String, ProductView> recentViews = new LinkedHashMap<>();
+void viewProduct(String productId, ProductView view) {
+    recentViews.put(productId, view); // key mới thêm vào cuối; key đã có KHÔNG di chuyển
+    if (recentViews.size() > 500) {
+        Map.Entry<String, ProductView> oldest = recentViews.firstEntry(); // entry chèn sớm nhất (FIFO)
+        recentViews.remove(oldest.getKey());
+    }
+}
+
+// Nếu cần LRU thật (least recently used), dùng access-order:
+// LinkedHashMap<String, ProductView> lruCache = new LinkedHashMap<>(16, 0.75f, true);
+// lruCache.get(key) / put(key, value) sẽ di chuyển entry về cuối -> firstEntry() = ít dùng nhất
+~~~
+
+### Các API liên quan
+| API | Phiên bản | Dùng khi nào |
+|---|---|---|
+| {{getFirst()}}/{{getLast()}} | Java 21 | Lấy đầu/cuối collection có thứ tự |
+| {{reversed()}} | Java 21 | Duyệt ngược audit/lịch sử, view không copia |
+| {{LinkedHashSet}} (SequencedSet) | Java 21 | Dedupe và giữ thứ tự, lấy phần tử mới nhất |
+| {{LinkedHashMap}} (SequencedMap) | Java 21 | Cache bounded, lấy entry cũ nhất qua {{firstEntry()}} (insertion-order = FIFO; access-order = LRU) |
+| {{Stream.toList()}} | Java 16+ | Thu thập stream thành danh sách chỉ đọc |
+
+### Pitfall production
+- **{{HashSet}}/{{HashMap}} không thứ tự:** không implement {{SequencedCollection}}/{{SequencedMap}}, không có {{getFirst}}/{{getLast}}; cần {{LinkedHashSet}}/{{LinkedHashMap}}.
+- **{{reversed()}} là view:** sau khi duyệt xong nếu collection gốc bị sửa, view có thể thay đổi; cần snapshot an toàn hãy dùng {{List.copyOf(audit.reversed())}}.
+- **{{getFirst()}}/{{getLast()}} trên collection rỗng:** ném {{NoSuchElementException}}; kiểm tra {{isEmpty()}} trước.
+- **{{LinkedHashMap}} mặc định là insertion-order (FIFO):** {{put}} key đã có KHÔNG di chuyển entry. LRU cần {{new LinkedHashMap<>(16, 0.75f, true)}} (access-order) — lúc đó {{get}}/{{put}} mới di chuyển entry, {{firstEntry()}} mới là entry ít dùng nhất.
+- **{{Stream.toList()}} trả về danh sách bất biến:** không add/sort sau đó; cần sửa thì dùng {{collect(Collectors.toCollection(ArrayList::new))}}.
+
+### Ví dụ đời thực
+Bảng điều khiển admin cần tra cứu 50 hành động gần nhất của mỗi quản trị viên để bảo mật, hệ thống có hàng nghìn hành động/ngày. Ban đầu dùng {{ArrayList}} lưu hành động và {{Collections.reverse(list)}} mỗi lần tra cứu → copia list liên tục, GCPause tăng, độ trễ cao ở giờ cao điểm. Đổi sang {{LinkedHashSet}} (SequencedSet) lưu hành động admin, tra cứu 50 hành động gần nhất qua {{reversed().stream().limit(50)}} — view không copia, GCPause ổn định, độ trễ giảm từ 200ms xuống dưới 20ms. Cache xem gần đây dùng {{LinkedHashMap}} với giới hạn 500 entries, xoá entry cũ nhất qua {{firstEntry()}}, bộ nhớ cache điều khiển chặt chẽ.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng SequencedCollection của Java 21 để chuẩn hoá lấy phần tử đầu/cuối: getLast() thay vì get(size()-1), tránh lỗi IndexOutOfBounds khi rỗng. reversed() trả view đảo ngược, hữu ích để hiển thị lịch sử hành động admin mới nhất đầu tiên mà không copia bộ nhớ. Khi cần lịch sử không trùng nhưng giữ thứ tự, tôi chọn LinkedHashSet (SequencedSet); cần cache xem gần đây bounded, tôi dùng LinkedHashMap (SequencedMap) với firstEntry() để lấy và xoá entry cũ nhất khi vượt giới hạn. Lưu ý: LinkedHashMap mặc định là insertion-order (FIFO) — firstEntry() trả entry chèn sớm nhất; nếu cần LRU thật, phải bật access-order ({{new LinkedHashMap<>(16, 0.75f, true)}}). Cùng Stream.toList() (Java 16+) thu kết quả chỉ đọc. Pitfall: HashSet/HashMap không có thứ tự nên không áp dụng được; reversed là view (cần copy nếu muốn snapshot an toàn); getLast ném nếu rỗng nên kiểm tra isEmpty. Thực tế chuyển lịch sử admin từ ArrayList sang LinkedHashSet làm độ trễ giảm từ 200ms xuống dưới 20ms."
+
+> Senior tip: reversed() là view, không phải copia — tận dụng cho stream pipeline lớn; nếu truyền cho caller hoặc lưu lâu, hãy bao bọc List.copyOf() để tránh ảnh hưởng khi collection gốc thay đổi.`,
+
+  follow: [
+    'HashSet có phải SequencedCollection không, và chọn collection nào để có getFirst/getLast?',
+    'reversed() là view hay bản sao, và hệ quả là gì khi collection gốc thay đổi?',
+    'Stream.toList() trả về danh sách có thể sửa không, và khi nào cần ArrayList thay thế?'
+  ],
+  tags: ['SequencedCollection', 'SequencedSet', 'SequencedMap', 'Java 21', 'audit', 'cache', 'senior']
+},
 );
 
