@@ -11030,5 +11030,207 @@ Cách xử lý: (1) Thêm linter check partition key trong WHERE, rewrite query.
   ],
   tags: ['partitioning', 'RANGE', 'declarative partitioning', 'primary key', 'partition pruning', 'DETACH', 'retention', 'pg_partman', 'foreign key', 'trigger', 'FOR SHARE', 'unique constraint', 'cross-partition uniqueness', 'lock_timeout']
 }
-,
+ , 
+{
+  id: 'sql-131',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Báo cáo cần lấy "giao dịch mới nhất của mỗi tài khoản" và "số dư luỹ kế theo thời gian" trong cùng một query. Viết bằng window function thế nào và vì sao phải sort đúng thứ tự?',
+  a: `**Tóm tắt:** Dùng {{ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY created_at DESC)}} để lấy giao dịch mới nhất mỗi tài khoản, và {{SUM(amount) OVER (PARTITION BY account_id ORDER BY created_at ROWS UNBOUNDED PRECEDING)}} để tính số dư luỹ kế. Hai window khác nhau có thể đặt trong cùng SELECT; PostgreSQL thực thi sort riêng cho mỗi window.
+
+### Vì sao cần window function
+Cách cũ: correlated subquery {{SELECT ... WHERE created_at = (SELECT MAX(created_at) FROM t WHERE account_id = t.account_id)}}. Với 50 triệu dòng, correlated subquery chạy O(n^2) hoặc phải hash; window function làm một lần sort + scan, O(n log n).
+
+### ROW_NUMBER lấy giao dịch mới nhất mỗi tài khoản
+~~~sql
+WITH ranked AS (
+  SELECT t.*,
+         ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY created_at DESC, id DESC) AS rn
+  FROM transaction t
+)
+SELECT * FROM ranked WHERE rn = 1;
+~~~
+- {{PARTITION BY account_id}} chia dữ liệu thành nhóm theo tài khoản; mỗi nhóm sort riêng.
+- {{ORDER BY created_at DESC, id DESC}}: nếu hai giao dịch cùng timestamp, id là tie-breaker để kết quả deterministic.
+- Tie-breaker quan trọng vì không có nó, thứ tự bản ghi trùng timestamp không xác định → cùng query chạy hai lần có thể trả bản ghi khác.
+
+### SUM OVER số dư luỹ kế
+~~~sql
+SELECT account_id, created_at, amount,
+       SUM(amount) OVER (PARTITION BY account_id ORDER BY created_at ROWS UNBOUNDED PRECEDING) AS running_balance
+FROM transaction;
+~~~
+- {{ORDER BY created_at}} trong frame: default frame là {{RANGE UNBOUNDED PRECEDING TO CURRENT ROW}}, tức là cộng tất cả bản ghi có timestamp <= timestamp hiện tại (gồm cả bản ghi trùng timestamp) → số dư "nhảy" nếu nhiều giao dịch cùng thời điểm.
+- Dùng {{ROWS UNBOUNDED PRECEDING}} để cộng theo thứ tự dòng thực sự, mỗi dòng cộng đúng một lần.
+
+### Kết hợp cả hai trong một query
+~~~sql
+SELECT account_id, created_at, amount,
+  ROW_NUMBER() OVER w_latest AS rn,
+  SUM(amount) OVER w_running AS running_balance
+FROM transaction
+WINDOW w_latest AS (PARTITION BY account_id ORDER BY created_at DESC, id DESC),
+       w_running AS (PARTITION BY account_id ORDER BY created_at, id ROWS UNBOUNDED PRECEDING);
+~~~
+- PostgreSQL cho phép định nghĩa window một lần bằng mệnh đề {{WINDOW}} rồi tái sử dụng → plan gọn, tránh sort lặp.
+
+### Khi nào dùng / không dùng
+- Dùng khi cần ranking, running total, lag/lead, gap detection.
+- Không dùng khi chỉ cần aggregate đơn giản (GROUP BY nhanh hơn).
+- Window function không thể xuất hiện trong WHERE trực tiếp → phải bọc CTE/subquery.
+
+### Pitfall production
+- Sort lớn trên 50 triệu dòng: {{work_mem}} nhỏ → spill ra disk, chậm 10-100x. Tăng {{work_mem}} cho session hoặc dùng index hỗ trợ sort.
+- Partition pruning: nếu bảng partition theo tháng, query không có điều kiện partition key → quét mọi partition.
+- Index {{(account_id, created_at)}} giúp sort nhanh hơn và index-only scan nếu covering.
+
+### Ví dụ đời thực
+Bảng transaction 60 triệu dòng, report "số dư từng tài khoản mỗi ngày". Trước: correlated subquery chạy 4 phút. Sau: ROW_NUMBER + SUM OVER chạy 18 giây. Tăng {{work_mem}} từ 4MB lên 64MB → 6 giây.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng ROW_NUMBER với PARTITION BY account_id và ORDER BY created_at DESC, id DESC để lấy giao dịch mới nhất mỗi tài khoản; id là tie-breaker để kết quả deterministic. Số dư luỹ kế dùng SUM OVER với frame ROWS UNBOUNDED PRECEDING thay vì mặc định RANGE, vì RANGE cộng cả bản ghi trùng timestamp gây nhảy số. Hai window có thể định nghĩa lại bằng mệnh đề WINDOW để tránh sort lặp. Window function không thể dùng trực tiếp trong WHERE nên phải bọc CTE. Production pitfall: sort lớn spill disk nếu work_mem nhỏ, và query không có điều kiện partition key sẽ quét mọi partition. Index (account_id, created_at) giúp index-only scan và sort nhanh.
+
+> Senior tip: Luôn thêm tie-breaker (id) vào ORDER BY của window function và dùng ROWS thay vì RANGE cho running total; hai chi tiết nhỏ này tránh bug "số dư nhảy" và "kết quả không deterministic" trên production.
+`,
+  follow: ['Vì sao window function không thể xuất hiện trong WHERE và cách bọc CTE?', 'Khi nào nên dùng index để hỗ trợ sort của window function?', 'RANGE vs ROWS frame khác nhau thế nào khi có bản ghi trùng timestamp?'],
+  tags: ['window function', 'ROW_NUMBER', 'SUM OVER', 'running total', 'tie-breaker', 'ROWS vs RANGE']
+},
+{
+  id: 'sql-132',
+  topic: 'sql',
+  level: 'senior',
+  q: 'API danh sách giao dịch 50 triệu dòng hỗ trợ sắp xếp tuỳ chọn và lọc theo tài khoản + khoảng thời gian. So sánh OFFSET/LIMIT và keyset pagination, vì sao OFFSET chậm khi trang sâu và khi nào bắt buộc dùng OFFSET?',
+  a: `**Tóm tắt:** Keyset pagination (seek method) dùng điều kiện {{WHERE (created_at, id) < (last_created_at, last_id)}} để nhảy trực tiếp tới vị trí, O(log n) với index. OFFSET phải scan và bỏ qua N dòng đầu, O(n) theo độ sâu trang. Trên 50 triệu dòng, OFFSET 200.000 có thể chậm 5-20 giây; keyset pagination giữ < 50ms. OFFSET chỉ bắt buộc khi cần nhảy tới trang bất kỳ (page 47) hoặc sort tuỳ chọn không có cột monotonic.
+
+### Vì sao OFFSET chậm
+PostgreSQL thực thi: sort toàn bộ kết quả → scan và bỏ qua OFFSET dòng → trả LIMIT dòng. Chi phí = O(offset + limit) và phải sort nếu không có index phù hợp. Khi offset = 200.000, engine vẫn phải đọc và bỏ 200.000 dòng mỗi request → CPU + I/O tăng tuyến tính với độ sâu trang.
+
+### Keyset pagination (seek method)
+~~~sql
+-- Trang đầu
+SELECT id, account_id, amount, created_at
+FROM transaction
+WHERE account_id = ?
+  AND created_at >= ? AND created_at < ?
+ORDER BY created_at DESC, id DESC
+LIMIT 20;
+
+-- Trang tiếp: dùng cursor (last_created_at, last_id) từ trang trước
+SELECT id, account_id, amount, created_at
+FROM transaction
+WHERE account_id = ?
+  AND created_at >= ? AND created_at < ?
+  AND (created_at, id) < (?, ?)   -- tuple comparison
+ORDER BY created_at DESC, id DESC
+LIMIT 20;
+~~~
+- Index {{(account_id, created_at DESC, id DESC)}} cho phép index scan trực tiếp tới cursor → O(log n + limit).
+- Cursor phải bao gồm toàn bộ cột sort để deterministic.
+
+### So sánh
+| Tiêu chí | OFFSET/LIMIT | Keyset |
+|---|---|---|
+| Trang sâu | O(n) chậm | O(log n) nhanh |
+| Nhảy tới trang bất kỳ | Có | Không (chỉ next/prev) |
+| Sort tuỳ chọn | Dễ (ORDER BY bất kỳ) | Cần index cho từng sort |
+| Tổng số trang | Dễ tính (COUNT) | Khó (phải estimate) |
+| Consistency khi data thay đổi | Có thể skip/duplicate | Ổn định hơn |
+
+### Khi nào bắt buộc OFFSET
+- UI có "page 1..N" và người dùng nhảy arbitrary page.
+- Report cần tổng số bản ghi và trang thứ k.
+- Sort theo cột không monotonic (amount) → keyset khó vì cursor phải unique; vẫn làm được nhưng index phức tạp.
+- Tập dữ liệu nhỏ (< 1 triệu dòng) → OFFSET đủ nhanh.
+
+### Vì sao sort tuỳ chọn khó với keyset
+Nếu user chọn sort theo {{amount DESC}}, cursor phải là {{(amount, id)}} và cần index {{(account_id, amount DESC, id DESC)}}. Mỗi sort option = 1 index → chi phí storage và write. Compromise: chỉ hỗ trợ sort theo created_at (mặc định) và amount (index riêng), còn các sort khác dùng OFFSET với giới hạn depth.
+
+### Ví dụ đời thực
+API lịch sử giao dịch: 50 triệu dòng, page size 50. OFFSET 100.000 → 8 giây, CPU 100%. Chuyển keyset: 12ms. Nhưng product yêu cầu "nhảy tới trang 500" → giữ OFFSET cho deep link với cache Redis 30 giây cho count.
+
+### Pitfall production
+- Cursor bị tamper: client gửi cursor giả → có thể skip data. Validate cursor bằng HMAC hoặc chỉ cho next/prev.
+- Data thay đổi giữa các request: bản ghi mới chèn vào giữa → keyset có thể skip/duplicate. Dùng snapshot (REPEATABLE READ) hoặc chấp nhận eventual consistency.
+- Index covering: nếu SELECT thêm cột không có trong index → heap fetch, chậm hơn.
+
+### Trả lời mẫu khi phỏng vấn
+OFFSET phải scan và bỏ N dòng đầu, O(offset+limit); trên 50 triệu dòng, offset 200.000 chậm 5-20 giây. Keyset pagination dùng điều kiện tuple (created_at, id) < (cursor) với index phù hợp, O(log n). Cursor phải bao gồm toàn bộ cột sort để deterministic. Bắt buộc dùng OFFSET khi UI cần nhảy arbitrary page, report cần count, hoặc sort theo cột không monotonic. Pitfall: cursor tamper, data thay đổi giữa request, và index không covering. Compromise thực tế: keyset cho infinite scroll, OFFSET có cache cho deep link.
+
+> Senior tip: Thiết kế API phân trang theo "cursor opaque" (encode (created_at, id) bằng base64) thay vì để client thấy raw column; vừa bảo mật vừa cho phép đổi schema sau này.
+`,
+  follow: ['Vì sao index (account_id, created_at DESC, id DESC) giúp keyset pagination?', 'Làm sao validate cursor để tránh client tamper?', 'Khi data thay đổi giữa các request, keyset pagination có thể skip/duplicate bản ghi không?'],
+  tags: ['pagination', 'keyset', 'seek method', 'OFFSET', 'cursor', 'index', 'performance']
+},
+{
+  id: 'sql-133',
+  topic: 'sql',
+  level: 'lead',
+  q: 'Partition bảng transaction theo tháng trong PostgreSQL: lợi ích, cạm bẫy (unique key, query không có điều kiện partition, cross-partition join) và chiến lược maintenance (pg_partman, DETACH/ATTACH)?',
+  a: `**Tóm tắt:** Declarative partitioning (RANGE trên created_at) chia bảng lớn thành partition nhỏ → partition pruning giảm I/O, VACUUM/analyze nhanh hơn, retention dễ (DETACH + DROP), index nhỏ hơn. Cạm bẫy: primary key/unique phải bao gồm partition key; query không có điều kiện partition key → quét mọi partition; foreign key từ bảng khác tới partitioned table bị hạn chế; cross-partition join tốn kém. Maintenance dùng pg_partman để tự tạo partition và pg_cron để DETACH partition cũ.
+
+### Vì sao partition
+Bảng 2 tỷ dòng: VACUUM mất hàng giờ, index bloat, backup lâu, query full scan chậm. Partition theo tháng: mỗi partition ~ 50-100 triệu dòng, VACUUM nhanh, index nhỏ, có thể drop partition cũ thay vì DELETE (instant).
+
+### Declarative partitioning
+~~~sql
+CREATE TABLE transaction (
+  id BIGSERIAL,
+  account_id BIGINT NOT NULL,
+  amount NUMERIC(18,2) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (id, created_at)   -- PK phải bao gồm partition key
+) PARTITION BY RANGE (created_at);
+
+CREATE TABLE transaction_2026_01 PARTITION OF transaction
+  FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');
+CREATE TABLE transaction_2026_02 PARTITION OF transaction
+  FOR VALUES FROM ('2026-02-01') TO ('2026-03-01');
+~~~
+- {{PARTITION BY RANGE (created_at)}}: PostgreSQL tự route INSERT vào partition đúng theo giá trị.
+- Primary key phải bao gồm partition key (created_at) → global unique không được hỗ trợ trực tiếp.
+
+### Partition pruning
+~~~sql
+EXPLAIN SELECT * FROM transaction WHERE created_at >= '2026-01-01' AND created_at < '2026-02-01';
+~~~
+Plan chỉ scan partition_2026_01. Nếu query không có điều kiện created_at → quét mọi partition → chậm như bảng gốc. Đây là cạm bẫy số 1: developer viết {{WHERE account_id = ?}} mà quên khoảng thời gian → full scan.
+
+### Cạm bẫy unique key
+- Unique constraint phải bao gồm partition key: {{UNIQUE (id, created_at)}} OK, {{UNIQUE (id)}} không OK vì id có thể trùng giữa partition.
+- Nếu cần global unique (email, external_id), phải dùng sequence global + check constraint hoặc bảng riêng lưu unique key.
+- Foreign key: PostgreSQL 12+ cho phép FK **từ** partitioned table **tới** bảng thường (referencing regular table). FK **tới** partitioned table (từ bảng thường) **KHÔNG hỗ trợ** vì thiếu global unique index. FK giữa hai partitioned table cũng **KHÔNG hỗ trợ**.
+
+### Cross-partition join
+- Join giữa transaction (partitioned) và account (non-partitioned) → planner có thể partition-wise join nếu cả hai partition cùng key, nhưng thường không → hash join trên toàn bộ.
+- Partition-wise join yêu cầu cả hai bảng partition cùng scheme và GUC {{enable_partitionwise_join = on}}.
+- Query aggregate trên nhiều partition: planner có thể parallel scan từng partition.
+
+### Maintenance
+- Tạo partition trước: pg_partman tự tạo partition theo lịch (premake 3 tháng) và detach partition cũ.
+- Retention: {{CALL partman.run_maintenance_proc()}} hoặc cron job DETACH partition cũ → bảng nhỏ hơn, VACUUM nhanh.
+~~~sql
+ALTER TABLE transaction DETACH PARTITION transaction_2024_01 CONCURRENTLY;
+DROP TABLE transaction_2024_01;
+~~~
+- DETACH CONCURRENTLY (PG 14+) không lock bảng chính → zero downtime.
+- ATTACH partition cho data cũ: {{ALTER TABLE transaction ATTACH PARTITION ... FOR VALUES ...}} yêu cầu constraint check → có thể chậm trên partition lớn; dùng {{NOT VALID}} rồi VALIDATE sau.
+
+### Ví dụ đời thực
+Bảng transaction 2.4 tỷ dòng, query theo tháng: trước partition 45 giây (full scan), sau partition pruning 0.3 giây. VACUUM trước: 6 giờ; sau: 12 phút mỗi partition. Retention: drop partition cũ thay vì DELETE 100 triệu dòng (instant vs 2 giờ).
+
+### Pitfall production
+- Query không có điều kiện partition key → quét mọi partition (EXPLAIN để kiểm tra).
+- Unique key global không được hỗ trợ → phải thiết kế lại schema.
+- Too many partitions (> 1000) → planner overhead lớn, planning time tăng.
+- Default partition: nếu có partition default, pruning không loại bỏ được → partition pruning fail.
+- Foreign key và trigger trên partitioned table: trigger chạy trên từng partition, có thể chậm.
+
+### Trả lời mẫu khi phỏng vấn
+Partition theo RANGE(created_at) chia bảng lớn thành partition nhỏ, partition pruning giảm I/O khi query có điều kiện partition key, VACUUM nhanh, retention dễ bằng DETACH+DROP. Cạm bẫy: PK/unique phải bao gồm partition key nên global unique không được hỗ trợ trực tiếp; query không có điều kiện partition key quét mọi partition; foreign key và cross-partition join tốn kém. Maintenance dùng pg_partman tự tạo partition và DETACH partition cũ với CONCURRENTLY để zero downtime. Production pitfall: quá nhiều partition tăng planning time, default partition làm pruning fail, trigger chạy trên từng partition chậm. Luôn kiểm tra EXPLAIN để đảm bảo pruning hoạt động.
+
+> Senior tip: Luôn thêm điều kiện partition key vào mọi query nóng và kiểm tra EXPLAIN cho "Partitions selected"; nếu thấy "All" thì partition chưa pruning được — thường do implicit cast hoặc function trên cột partition.
+`,
+  follow: ['Vì sao primary key phải bao gồm partition key trong declarative partitioning?', 'Làm sao kiểm tra partition pruning có hoạt động trong EXPLAIN?', 'Khi nào nên dùng pg_partman thay vì tự viết cron job?'],
+  tags: ['partitioning', 'declarative partitioning', 'partition pruning', 'pg_partman', 'DETACH', 'unique constraint', 'maintenance']
+}
 );
