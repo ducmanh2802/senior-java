@@ -1,6 +1,6 @@
 # T2983 — AWS SAP-C03: 40 câu chủ đề mới vào aws-sap-6.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/aws-sap-6.js`
 
@@ -24,3 +24,20 @@ Chủ đề:
 - Xong: `Status: DONE`, Notes ghi id + phân bổ domain/chủ đề.
 
 ## Notes
+
+Đã thêm **40 câu** `sap-277` … `sap-316` (nối tiếp max cũ `sap-236`; file `aws-sap-6.js` trước đó bị lần chạy trước để lại 80 câu = 2 bộ trùng ý, đã giữ 1 bộ đúng chuẩn và xoá bộ trùng).
+
+Phân bổ:
+- **Generative AI / Bedrock (12 câu, domain sap-d1):** sap-277 AgentCore Gateway + Lambda tool (dữ liệu DB real-time, không fine-tune); sap-278 Bedrock Evaluation Jobs (RAG); sap-279 Guardrails + guardrailIdentifier (chặn PII/chủ đề cấm, model-agnostic); sap-280 AgentCore Runtime+Identity+Memory (multi-tenant, Cognito) [multi Choose three]; sap-281 AgentCore Identity token exchange (multi-agent, short-lived creds); sap-282 RAG vs fine-tune vs prompt (document Q&A); sap-283 Provisioned Throughput (chi phí, predictable); sap-284 X-Ray tracing cho Bedrock Agents; sap-285 Guardrails PII redaction (low latency); sap-286 text-to-SQL RAG + Evaluation Jobs; sap-287 Batch Inference (offline, cheapest); sap-288 data residency (KB + vector store + model cùng Region).
+- **Multi-account, Security & Governance (16 câu, domain sap-d2):** sap-289 SCP Region deny (NotAction global); sap-290 Tag Policy + SCP aws:RequestTag [multi]; sap-291 StackSets service-managed vs self-managed; sap-292 Multi-Region KMS key + rotation + key policy [multi Choose three]; sap-293 SCP deny kms:ScheduleKeyDeletion; sap-294 CloudHSM custom key store (FIPS 140-2 L3); sap-295 CloudTrail organization trail + data events [multi Choose two]; sap-296 S3 Access Points cross-account + KMS [multi]; sap-297 S3 Access Grants prefix cross-account; sap-298 Macie finding → EventBridge → Step Functions → S3 Batch Operations; sap-299 S3 data perimeter 2 SCP (PrincipalOrgID + ResourceOrgID) [multi]; sap-300 StackSets auto-deploy Config rule; sap-301 Config auto-remediation EBS encrypt; sap-302 Cost Categories + Tag Policies (chargeback) [multi]; sap-303 IAM Identity Center + SAML + SCIM; sap-304 RDS parameter groups qua StackSets (RAM không share được).
+- **Migration & Hybrid (12 câu, domain sap-d4):** sap-305 DataSync NFS→S3; sap-306 SCT + DMS (Oracle→Aurora PostgreSQL) [multi]; sap-307 Outposts (data residency + ultra-low latency); sap-308 DataSync SMB→S3; sap-309 modernize 3-tier (DataSync+DMS+Strangler Fig) [multi Choose three]; sap-310 Outposts disconnection (data plane vs control plane); sap-311 Snowball + DataSync (bandwidth/time); sap-312 DMS full load + CDC (SQL Server AG); sap-313 AWS Batch + Spot + FSx for Lustre (HPC bursty); sap-314 Transfer Family SFTP static IP + EIP + EFS [multi Choose three]; sap-315 Migration Hub Strategy Recommendations; sap-316 ECS Anywhere.
+
+Tỉ lệ: 10/40 câu multi (25%, gồm 6 "Choose two" + 4 "Choose three"); đáp án đơn rải đều A=8, B=8, C=7, D=7. Mỗi câu explain theo format **Tóm tắt:** → ### Vì sao … đúng → ### Vì sao các phương án khác sai → `> Exam tip:`; q/options tiếng Anh, explain tiếng Việt; chỉ dùng `services` + `refs` docs.aws.amazon.com.
+
+Nghiệm thu:
+- `node --check js/data/aws-sap-6.js` → OK.
+- `node scripts/check-aws.js` → `OK — 514 câu AWS.`
+- `node scripts/validate.js` → **file aws-sap-6.js không có lỗi/cảnh báo nào** (đã grep xác nhận 0 dòng chứa "aws-sap-6").
+
+BLOCKER (không thuộc file của task này): `node scripts/build-light-index.js` và `node scripts/validate.js` (toàn cục) hiện **fail vì lỗi cú pháp ở file của agent khác** — `js/data/q-java.js:15091` có backtick `List.copyOf()` trong template literal (bản HEAD commit vẫn tốt, đây là thay đổi chưa commit của agent khác). Ngoài ra còn lỗi ở `q-security.js`, `q-spring-data.js`, `quiz-autotest.js`, `bugs.js`, `lessons-*.js`, `path.js`. Theo luật sở hữu file (AGENTS.md mục 2.3) tôi KHÔNG sửa các file này. `index-light.js` cần chạy lại `build-light-index.js` sau khi q-java.js được sửa — integrator chạy lại khi build global. Không commit.
+Reviewed-by: verify-only (code/UI task)
