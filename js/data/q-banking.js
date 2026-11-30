@@ -8743,4 +8743,215 @@ Một ngân hàng số 500 triệu entry/ngày. Single-node ledger: ghi 50ms/ent
   ],
   tags: ['ledger', 'sharding', 'cross-shard', 'saga', 'merkle tree', 'immutable', 'hash chain', 'reconciliation', 'scale']
 },
+{
+  id: 'banking-120',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Tính lãi vay doanh nghiệp theo ngày (actual/365) khi khách trả nợ trước hạn giữa kỳ: xử lý ngày nghỉ, làm tròn và đối soát sổ cái như thế nào?',
+  a: `**Tóm tắt:** Dùng BigDecimal tính lãi theo số ngày thực tế (actual) chia cho 365, lãi vẫn sinh vào ngày cuối tuần và ngày nghỉ (không dời theo lịch ngân hàng), làm tròn HALF_UP một lần ở cuối kỳ; khi khách trả nợ trước hạn giữa kỳ thì dừng tính lãi đối với phần đã trả từ ngày thanh toán, tính lãi phần còn lại riêng và đối soát từng bút toán với General Ledger hàng ngày để không bị sai số.
+
+### Vì sao actual/365 và tính cả ngày nghỉ
+- Vay doanh nghiệp thường tính lãi theo lịch ngày thực tế (calendar day): tiền khách nợ vẫn sinh lãi vào cuối tuần và ngày lễ, không dời sang ngày làm việc khác.
+- Số ngày tính bằng ChronoUnit.DAYS.between(ngày bắt đầu, ngày kết thúc), ngày đầu không tính, ngày kết thúc tính — ghi rõ quy ước này trong hợp đồng và code.
+- Lãi = gốc × lãi suất năm × (số ngày thực tế / 365). Quy ước 365 hoặc 360 tùy sản phẩm, ghi rõ trong hợp đồng.
+
+### Làm tròn đúng cách
+- Tính toàn bộ kỳ với độ chính xác cao (scale 10), chỉ làm tròn một lần cuối cùng bằng RoundingMode.HALF_UP.
+- Không làm tròn từng ngày rồi cộng lại — sai số tích lũy rất lớn, đặc biệt với gốc lớn và nhiều ngày.
+- Tiền lãi nhỏ hơn 1 đồng tích lũy vào kỳ sau, không bị mất.
+
+### Trả nợ trước hạn giữa kỳ
+- Khi khách thanh toán một phần hoặc toàn bộ giữa kỳ, dừng tính lãi đối với phần đã trả tính từ ngày thanh toán.
+- Phần gốc còn lại tiếp tục sinh lãi đến ngày đến hạn mới hoặc lần thanh toán tiếp theo.
+- Mỗi lần thanh toán tạo một bút toán riêng: giảm gốc, thanh toán lãi đến ngày đó, ghi nhận lãi mới cho phần còn lại.
+- Lưu snapshot số dư gốc tại mỗi ngày để kiểm tra lại khi khách tranh chấp.
+
+### Code ví dụ
+~~~java
+public class LoanInterest {
+    public BigDecimal calc(BigDecimal principal, BigDecimal annualRate, LocalDate from, LocalDate to) {
+        long days = ChronoUnit.DAYS.between(from, to);
+        BigDecimal factor = new BigDecimal(days).divide(new BigDecimal(365), 10, RoundingMode.HALF_UP);
+        return principal.multiply(annualRate).multiply(factor).setScale(0, RoundingMode.HALF_UP);
+    }
+    public BigDecimal repayEarly(BigDecimal principal, BigDecimal paid, LocalDate repayDate) {
+        // trả nợ trước hạn: giảm gốc từ repayDate
+        return principal.subtract(paid);
+    }
+}
+~~~
+
+### Ví dụ đời thực
+Một doanh nghiệp vay 1.000.000.000 VND, lãi suất 12%/năm, tính từ 01/01 đến 31/01 (30 ngày): lãi = 1.000.000.000 × 0,12 × 30/365 = 98.630.136,9 VND → làm tròn 98.630.137 VND. Nếu khách trả nợ trước 500 triệu vào ngày 15/01, lãi đến ngày 15 tính trên 1 tỷ, từ ngày 16 đến 31 tính trên 500 triệu. Nếu dùng double thì sai vài nghìn đồng ở biên; nếu làm tròn từng ngày thì sai nhiều hơn. Đối soát hàng ngày với GL phát hiện 1 bút toán sai 200 đồng do dev nhập sai ngày thanh toán, khôi phục kịp trước khi báo cáo cuối ngày.
+
+### Lỗi hay gặp
+- Dùng double cho tiền → sai số chênh lệch đồng, không chấp nhận được trong sổ cái.
+- Làm tròn lãi từng ngày rồi cộng → sai số tích lũy lớn ở gốc lớn.
+- Không tính lãi vào cuối tuần/ngày lễ → lãi thiếu, sai với quy ước vay doanh nghiệp.
+- Không lưu snapshot số dư → không thể kiểm tra lại khi khách tranh chấp thanh toán giữa kỳ.
+- Không đối soát GL hàng ngày → sai số lan truyền vào báo cáo cuối tháng, khó truy cứu.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng BigDecimal cho mọi tính toán tiền, không dùng double. Lãi vay doanh nghiệp tính theo actual/365, số ngày thực tế bằng ChronoUnit, lãi vẫn sinh vào cuối tuần và ngày lễ, làm tròn HALF_UP một lần ở cuối kỳ. Khi khách trả nợ trước hạn giữa kỳ, tôi dừng tính lãi phần đã trả từ ngày thanh toán, phần còn lại tiếp tục sinh lãi, mỗi lần thanh toán tạo bút toán riêng và lưu snapshot số dư. Tôi đối soát từng bút toán với General Ledger hàng ngày để phát hiện sai sớm. Tôi viết unit test cho biên: ngày đầu/kết, năm nhuận, làm tròn .5, và so sánh với Excel của phòng kế toán."
+
+> Senior tip: Sai lầm phổ biến nhất là làm tròn lãi từng ngày rồi cộng lại — sai số tích lũy rất lớn. Luôn tính cả kỳ rồi làm tròn một lần. Và đừng quên đối soát GL hàng ngày: sai số nhỏ ở đầu kỳ lớn thành sai số lớn cuối tháng.
+
+### Cụm từ: actual/365 là tính lãi theo số ngày thực tế chia cho 365. BigDecimal là lớp Java tính số chính xác cho tiền. General Ledger là sổ cái tổng hợp. Snapshot là bản sao số dư tại một thời điểm.
+`,
+  follow: [
+    'Bạn xử lý thế nào khi ngày thanh toán rơi vào ngày cuối tuần hoặc ngày lễ?',
+    'Làm sao đảm bảo kết quả tính lãi khớp với sổ cái General Ledger?',
+    'Bạn lưu trữ và kiểm toán lịch sử tính lãi như thế nào?'
+  ],
+  tags: ['interest', 'loan', 'BigDecimal', 'actual/365', 'early repayment', 'GL reconciliation', 'banking'],
+},
+{
+  id: 'banking-121',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Ngân hàng thay đổi giờ cut-off giữa ngày (ví dụ từ 16:00 thành 17:00): xử lý giao dịch đã đến giữa hai giờ cut-off như thế nào, hiển thị cho khách và cảnh báo lực operation như thế nào?',
+  a: `**Tóm tắt:** Khi thay đổi giờ cut-off giữa ngày, giao dịch đã đến giữa giờ cut-off cũ và giờ cut-off mới cần được phân loại rõ: những giao dịch đã chốt trước giờ mới vẫn xử lý trong ngày, những giao dịch đến sau giờ mới chuyển sang ngày làm việc tiếp theo; hệ thống phải hiển thị trạng thái chính xác cho khách và gửi cảnh báo cho lực operation để xử lý giao dịch đang treo.
+
+### Vấn đề khi thay đổi cut-off giữa ngày
+- Cut-off là giờ chốt xử lý trong ngày. Nếu đổi cut-off từ 16:00 sang 17:00, thì giao dịch đến từ 16:00 đến 17:00 bị "kẹt" giữa hai giới hạn.
+- Nếu hệ thống còn dùng giờ cut-off cũ, giao dịch 16:30 sẽ bị đặt PENDING và chuyển sang ngày hôm sau — đúng theo quy định cũ nhưng sai quy định mới.
+- Nếu hệ thống dùng giờ cut-off mới nhưng core banking vẫn chốt tại 16:00, giao dịch 16:30 được hiển thị thành công nhưng core không xử lý được trong ngày → tiền không về, khách gọi hotline.
+- Phải đồng bộ giữa kênh số, middleware và core banking về giờ cut-off mới trước khi áp dụng.
+
+### Xử lý giao dịch giữa hai giờ cut-off
++- Giao dịch đến trước giờ cut-off cũ (trước 16:00): xử lý trong ngày.
++- Giao dịch đến giữa giờ cut-off cũ và mới (16:00–17:00): xử lý trong ngày theo quy định mới, hiển thị "đang xử lý" hoặc "thành công" nếu core đã nhận.
++- Giao dịch đến sau giờ cut-off mới (sau 17:00): đặt PENDING, lên lịch xử lý ngày làm việc tiếp theo, hiển thị ngày dự kiến về tiền.
++- Giao dịch đã nhận nhưng core chưa phản hồi trước khi cut-off đổi: đặt trạng thái UNKNOWN, lên lịch tra soát.
++- Ghi log thời gian nhận giao dịch và thời gian áp dụng cut-off mới để trace lại sau này.
+
+### Hiển thị cho khách
+- Không hiển thị "thành công" cho giao dịch chưa được core xác nhận.
+- Hiển thị trạng thái PENDING với ngày dự kiến xử lý cho giao dịch sau cut-off.
+- Gửi thông báo push/SMS khi trạng thái giao dịch thay đổi.
+- Nếu khách chuyển tiền vào thứ 6 sau cut-off mới, tiền về thứ 2 (bỏ qua cuối tuần và ngày lễ).
+
+### Cảnh báo lực operation
+- Gửi cảnh báo khi có giao dịch đang treo giữa hai giờ cut-off (đã nhận, chưa chốt core).
+- Dashboard hiển thị số lượng giao dịch PENDING/UNKNOWN theo từng khoảng thời gian.
+- Lực operation xử lý thủ công giao dịch treo sau khi core xác nhận hoặc theo quy trình đối soát.
+- Ghi nhật ký ai thay đổi cut-off, khi nào, lý do — để kiểm toán sau này.
+
+### Code ví dụ
+~~~java
+public class CutOffService {
+    public LocalDateTime effectiveCutOff(LocalDate date) {
+        // trả giờ cut-off hiệu lực tại ngày đó (có thể thay đổi giữa ngày)
+        return cutOffTable.getEffective(date);
+    }
+    public TransactionStatus classify(LocalDateTime received, LocalDateTime cutOffNew, LocalDateTime cutOffOld) {
+        if (received.isBefore(cutOffOld)) return PROCESS_TODAY;
+        if (received.isBefore(cutOffNew)) return BETWEEN_OLD_AND_NEW; // cần kiểm tra core
+        return PENDING_NEXT_DAY;
+    }
+}
+~~~
+
+### Ví dụ đời thực
+Một ngân hàng đổi cut-off chuyển tiền liên ngân hàng từ 16:00 thành 17:00 vào ngày thứ 4. Giao dịch đến lúc 16:30: nếu kênh số còn dùng giờ cũ, giao dịch bị PENDING và chuyển sang thứ 5 — khách phàn nàn tiền không về đúng hẹn. Sau khi đồng bộ giờ cut-off mới trên kênh số, middleware và core, giao dịch 16:30 được xử lý trong ngày thứ 4. Số cuộc gọi hotline về giao dịch chuyển tiền giảm 25% sau khi thêm thông báo "dự kiến về thứ 4" và trạng thái PENDING rõ ràng.
+
+### Lỗi hay gặp
+- Không đồng bộ giờ cut-off giữa kênh số, middleware và core → giao dịch bị xử lý sai ngày.
+- Hiển thị "thành công" cho giao dịch chưa được core xác nhận → khách gọi hotline khi không thấy tiền.
+- Không ghi log thời gian thay đổi cut-off → không thể trace lại giao dịch bị kẹt.
+- Không có cảnh báo lực operation → giao dịch treo không được xử lý kịp.
+- Quên bỏ qua cuối tuần và ngày lễ khi tính ngày làm việc kế tiếp → hiển thị ngày về sai.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi thay đổi giờ cut-off giữa ngày, tôi phân loại giao dịch theo thời gian nhận so với giờ cut-off mới: giao dịch trước giờ mới xử lý trong ngày, giao dịch sau giờ mới đặt PENDING và lên lịch ngày làm việc tiếp theo. Tôi đồng bộ giờ cut-off trên kênh số, middleware và core banking trước khi áp dụng, và hiển thị trạng thái chính xác cho khách — không báo thành công khi core chưa xác nhận. Tôi cũng gửi cảnh báo cho lực operation khi có giao dịch treo giữa hai giờ cut-off và ghi nhật ký ai thay đổi cut-off, khi nào, lý do để kiểm toán."
+
+> Senior tip: Thay đổi cut-off giữa ngày là rủi ro cao — phải đồng bộ toàn bộ hệ thống (kênh số, middleware, core) trước khi áp dụng, và phải có kế hoạch rollback nếu core không kịp nhận giờ mới. Không bao giờ hiển thị "thành công" cho giao dịch chưa được core xác nhận.
+
+### Cụm từ: cut-off là giờ chốt xử lý trong ngày. PENDING là trạng thái chờ xử lý. UNKNOWN là trạng thái không rõ kết quả. Ngày làm việc là ngày ngân hàng mở cửa xử lý giao dịch.
+`,
+  follow: [
+    'Bạn xử lý thế nào khi core banking chưa đồng bộ giờ cut-off mới?',
+    'Làm sao đảm bảo khách không bị hiểu lầm về thời gian tiền về?',
+    'Bạn ghi nhật ký thay đổi cut-off như thế nào để kiểm toán?'
+  ],
+  tags: ['cut-off', 'business day', 'pending', 'operation', 'banking'],
+},
+{
+  id: 'banking-122',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Core banking cũ không hỗ trợ idempotency key: middleware phải loại bỏ trùng lặp, xử lý trạng thái UNKNOWN và đối soát log gửi/nhận theo thời gian thực như thế nào, đồng thời ưu tiên throughput?',
+  a: `**Tóm tắt:** Khi core banking cũ không hỗ trợ idempotency key, middleware tự triển khai loại bỏ trùng lặp bằng unique constraint + hash nội dung yêu cầu, đặt trạng thái UNKNOWN khi timeout và tra soát tự động, đối soát log gửi vs log nhận theo thời gian thực để phát hiện giao dịch bị mất hoặc xử lý hai lần, và ưu tiên throughput bằng queue làm phẳng traffic cùng rate limit bảo vệ core.
+
+### Vì sao core cũ không có idempotency
+- Core banking cũ thường chỉ hỗ trợ protocol cũ (ISO 8583, MQ, SOAP) và không có khái niệm idempotency key.
+- Nếu gửi lại cùng yêu cầu hai lần, core có thể xử lý hai lần → trừ tiền khách hai lần.
+- Middleware phải tự đảm bảo idempotency ở lớp trung gian.
+
+### Loại bỏ trùng lặp (dedup)
+- Mỗi yêu cầu vào middleware gán request id duy nhất (UUID) và tính hash của nội dung yêu cầu (số tiền, mã giao dịch, thời gian).
+- Lưu request id + hash vào bảng dedup với unique constraint. Nếu gửi lại cùng request id, middleware trả kết quả cũ, không gửi lại core.
+- Hash nội dung giúp phát hiện yêu cầu có cùng id nhưng nội dung khác (lỗi lập trình) → từ chối và alert.
+- Lưu bản ghi dedup với TTL (ví dụ 24 giờ) để không làm đầy bảng.
+
+### Trạng thái UNKNOWN và tra soát
+- Khi gọi core timeout, middleware không biết giao dịch thành công hay thất bại → đặt trạng thái UNKNOWN.
+- Không được retry ngay mà không có idempotency — có thể xử lý hai lần.
+- Middleware lên lịch tra soát tự động (inquiry) để hỏi lại core về trạng thái giao dịch theo mã tham chiếu.
+- Sau khi tra soát có kết quả, cập nhật trạng thái và thông báo cho kênh số.
+
+### Đối soát log gửi/nhận theo thời gian thực
+- Middleware ghi log mỗi lần gửi yêu cầu đến core (send log) và mỗi lần nhận phản hồi (receive log), kèm mã giao dịch và thời gian.
+- Đối soát theo thời gian thực: mỗi bản ghi send log phải có bản ghi receive log tương ứng trong khoảng thời gian cho phép (ví dụ 5 giây).
+- Phát hiện giao dịch bị mất (send không có receive) hoặc xử lý hai lần (một send có nhiều receive) → alert ngay.
+- Lưu log vào Kafka hoặc database để truy cứu sau này.
+
+### Ưu tiên throughput
+- Core cũ có giới hạn TPS thấp (ví dụ 30–50 TPS).
+- Dùng queue làm phẳng traffic, tránh spike vào core.
+- Rate limit ở gateway để bảo vệ core (ví dụ 25 TPS).
+- Ưu tiên giao dịch thực (tiền gửi, tiền vay) trước giao dịch tra cứu số dư.
+- Giám sát độ trễ queue và TPS core, điều chỉnh rate limit khi cần.
+
+### Code ví dụ
+~~~java
+public class MiddlewareDedup {
+    public Result handle(Request req) {
+        String hash = sha256(req.getContent());
+        if (dedupTable.exists(req.getRequestId(), hash)) return dedupTable.getResult(req.getRequestId());
+        try {
+            Result r = coreClient.call(req, timeoutSeconds(3));
+            dedupTable.save(req.getRequestId(), hash, r);
+            return r;
+        } catch (TimeoutException e) {
+            return new Result(Status.UNKNOWN, req.getRequestId());
+        }
+    }
+}
+~~~
+
+### Ví dụ đời thực
+Một ngân hàng có core banking cũ xử lý tối đa 30 TPS. Trong giờ cao điểm, kênh số gửi 200 TPS → core quá tải, timeout hàng loạt. Sau khi thêm queue làm phẳng traffic, rate limit ở gateway (25 TPS), circuit breaker, dedup bằng unique constraint + hash và tra soát tự động, tỷ lệ timeout giảm từ 8% xuống 0,3%, và không còn trường hợp trừ tiền khách hai lần. Đối soát log gửi/nhận phát hiện 1 giao dịch bị mất do core reboot, được khôi phục trong vòng 2 phút.
+
+### Lỗi hay gặp
+- Retry ngay khi timeout mà không có idempotency → trừ tiền khách hai lần.
+- Không có unique constraint trên bảng dedup → bản ghi trùng lặp, không thể loại bỏ trùng lặp.
+- Không tra soát trạng thái UNKNOWN → giao dịch treo không rõ kết quả, khách gọi hotline.
+- Không đối soát log gửi/nhận → giao dịch bị mất không được phát hiện kịp.
+- Không rate limit core → core quá tải, toàn bộ hệ thống ngừng hoạt động.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi core cũ không hỗ trợ idempotency key, middleware tự triển khai loại bỏ trùng lặp bằng unique constraint + hash nội dung yêu cầu: mỗi request gán UUID và hash, lưu vào bảng dedup, gửi lại cùng request id thì trả kết quả cũ. Khi gọi core timeout, đặt trạng thái UNKNOWN và lên lịch tra soát tự động thay vì retry mà không biết kết quả. Middleware đối soát log gửi vs log nhận theo thời gian thực để phát hiện giao dịch bị mất hoặc xử lý hai lần. Để ưu tiên throughput, tôi dùng queue làm phẳng traffic, rate limit ở gateway và ưu tiên giao dịch tiền gửi/vay trước tra cứu số dư. Thực tế: core 30 TPS, giảm timeout từ 8% xuống 0,3%, không còn trừ tiền hai lần."
+
+> Senior tip: Không bao giờ retry ngay khi timeout mà không có idempotency — đây là nguyên nhân hàng đầu của lỗi trừ tiền khách hai lần. Luôn có unique constraint trên bảng dedup và cơ chế tra soát trước khi retry. Và đừng quên circuit breaker: khi core đang chết, tiếp tục gọi chỉ làm mọi thứ tệ hơn.
+
+### Cụm từ: idempotency là đảm bảo thực thi nhiều lần cho cùng kết quả. Unique constraint là ràng buộc duy nhất trong database. UNKNOWN là trạng thái không rõ kết quả giao dịch. TPS là transactions per second. Dedup là loại bỏ trùng lặp.
+`,
+  follow: [
+    'Bạn xử lý thế nào khi tra soát cũng timeout?',
+    'Làm sao đảm bảo request id không bị trùng giữa các hệ thống?',
+    'Bạn monitor và alert cho integration với core như thế nào?'
+  ],
+  tags: ['core banking', 'middleware', 'ESB', 'dedup', 'idempotency', 'UNKNOWN', 'reconciliation', 'throughput'],
+},
 );
