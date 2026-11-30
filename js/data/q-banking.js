@@ -8954,4 +8954,527 @@ Một ngân hàng có core banking cũ xử lý tối đa 30 TPS. Trong giờ ca
   ],
   tags: ['core banking', 'middleware', 'ESB', 'dedup', 'idempotency', 'UNKNOWN', 'reconciliation', 'throughput'],
 },
+{
+  id: 'banking-123',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Đối soát ba bên (three-way reconciliation): sub-ledger của core ↔ sổ cái kế toán GL ↔ file đối tác NAPAS khác gì đối soát hai bên, và vì sao tổng ba sổ khớp mà từng tài khoản vẫn lệch? Bạn thiết kế khóa khớp và xử lý break ba bên như thế nào?',
+  a: `**Tóm tắt:** Đối soát hai bên chỉ so sổ của mình với sổ đối tác. Đối soát ba bên thêm một tầng: {{sub-ledger}} (sổ chi tiết từng tài khoản khách trong core) phải khớp {{GL}} (sổ cái kế toán tổng hợp), và GL lại phải khớp file đối tác. Ba sổ có thể cùng khớp ở tổng nhưng lệch ở từng tài khoản, vì một sai lệch ở tài khoản A có thể bị bù trừ bởi sai lệch ngược ở tài khoản B — tổng vẫn đẹp. Vì vậy phải khớp theo từng khóa (mã giao dịch + tài khoản), không chỉ so tổng.
+### Ba sổ là gì (giải thích từ đầu)
+- **Sub-ledger**: sổ chi tiết trong core, mỗi dòng là một biến động của một tài khoản khách (ví dụ "khách A +1.000.000").
+- **GL (General Ledger)**: sổ cái kế toán tổng hợp, mỗi dòng là tổng của cả nhóm tài khoản (ví dụ "tài khoản 2030 tiền gửi tiết kiệm +1.000.000" là tổng của mọi khách).
+- **File đối tác**: file NAPAS/ngân hàng kia gửi, liệt kê từng giao dịch hai bên đã trao.
+Ví dụ đời thường: sub-ledger giống sổ chi tiết từng người trong một nhóm, GL giống bảng tổng của cả nhóm, file đối tác giống biên nhận của bên ngoài. Ba thứ phải nói cùng một câu chuyện.
+### Vì sao "tổng khớp" vẫn có thể sai
+Giả sử core báo tổng 500 triệu, GL 500 triệu, NAPAS 500 triệu — cả ba bằng nhau. Nhưng bên trong:
+- Tài khoản A: core ghi 100 triệu, GL ghi 90 triệu (thiếu 10 triệu).
+- Tài khoản B: core ghi 400 triệu, GL ghi 410 triệu (thừa 10 triệu).
+Tổng vẫn 500 triệu, nhưng từng tài khoản lệch 10 triệu. Nếu chỉ so tổng, bạn bỏ lọt. Đây là lý do đối soát ba bên bắt buộc phải khớp tới từng tài khoản, không dừng ở tổng.
+### Khóa khớp ba bên
+Không thể chỉ dùng một khóa. Cần khớp theo tầng:
+1. **Khóa chính**: mã tham chiếu duy nhất (RRN/UETR) + số tiền + business date — khớp 1-1 giữa ba sổ.
+2. **Khóa phụ trợ**: khi mã tham chiếu lệch định dạng, dùng (số tiền + tài khoản + khoảng thời gian) để khớp mờ, phải có người duyệt.
+3. **Khóa tổng hợp**: tổng theo nhóm tài khoản, dùng để phát hiện lệch bù trừ mà tầng 1 bỏ sót.
+### Quy trình ba bước
+~~~seq
+title: Doi soat ba ben sub-ledger - GL - doi tac
+actors: Core | GL | NAPAS | ReconJob
+Core -> ReconJob: sub-ledger ngay T (tung tai khoan)
+GL -> ReconJob: so cai tong hop ngay T
+NAPAS -> ReconJob: file giao dich ngay T
+ReconJob -> ReconJob: buoc 1: sub-ledger khop GL tung tai khoan
+ReconJob -> ReconJob: buoc 2: GL khop file doi tac tung giao dich
+ReconJob -> ReconJob: buoc 3: tong 3 so khop (phat hien bu tru)
+ReconJob --> Core: bao cao break theo tai khoan, khong chi tong
+~~~
+### Thiết kế dữ liệu tối thiểu
+~~~sql
+CREATE TABLE recon_three_way (
+  id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  business_date DATE        NOT NULL,
+  account_id    VARCHAR(32) NOT NULL,
+  sub_amount    NUMERIC(20,0),          -- so tien tu core
+  gl_amount     NUMERIC(20,0),          -- so tien tu GL
+  partner_amount NUMERIC(20,0),         -- so tien tu doi tac
+  ref_id        VARCHAR(64),            -- ma tham chieu dung de khop 1-1
+  break_type    VARCHAR(24),            -- SUB_GL / GL_PARTNER / AGGREGATE
+  status        VARCHAR(16) NOT NULL,   -- MATCH / BREAK_OPEN / RESOLVED
+  owner         VARCHAR(40),
+  sla_due_at    TIMESTAMPTZ
+);
+CREATE INDEX ix_recon_date ON recon_three_way (business_date, status);
+~~~
+### Xử lý break ba bên
+- **SUB_GL**: sub-ledger lệch GL → thường do job tổng hợp GL bỏ sót hoặc ghi trùng; chạy lại job GL cho tài khoản đó (idempotent theo business_date).
+- **GL_PARTNER**: GL lệch file đối tác → tra soát với đối tác, có thể do phí, tỷ giá, hoặc cut-off; tạo bút toán điều chỉnh append-only.
+- **AGGREGATE**: tổng ba sổ lệch nhưng từng tài khoản khớp → gần như luôn là lỗi ở bước tổng hợp, kiểm tra lại công thức tổng.
+Mọi break phải có {{owner}}, {{sla_due_at}}, và trạng thái; không được để treo.
+### Lỗi hay gặp
+- Chỉ so tổng ba sổ → bỏ lọt lệch bù trừ giữa tài khoản.
+- Khớp chỉ bằng số tiền → hai giao dịch cùng số tiền bị ghép nhầm.
+- Không chuẩn hóa múi giờ/định dạng ngày trước khi khớp → lệch ngày giả.
+- Break không có owner/SLA → treo nhiều ngày, khách khiếu nại trước khi phát hiện.
+- Điều chỉnh bằng cách sửa dòng cũ thay vì bút toán mới → mất dấu vết kiểm toán.
+### Ví dụ đời thực
+Một ngân hàng số chạy đối soát ba bên mỗi đêm. Một sáng, dashboard báo tổng ba sổ khớp 100% nhưng bộ phận rủi ro vẫn nhận 6 khiếu nại "số dư hiển thị sai". Điều tra bằng đối soát từng tài khoản (không so tổng): phát hiện 6 tài khoản có sub-ledger lệch GL 2 triệu mỗi tài khoản, nhưng bị 6 tài khoản khác lệch ngược 2 triệu bù lại, nên tổng vẫn khớp. Nguyên nhân gốc: job tổng hợp GL bỏ sót 6 bút toán nạp tiền và ghi trùng 6 bút toán phí, hai lỗi bù trừ nhau. Cách xử lý: chạy lại job GL idempotent cho đúng 12 tài khoản (6 thiếu, 6 thừa), tạo bút toán điều chỉnh append-only có maker-checker, thêm bước đối soát từng tài khoản (không chỉ tổng) vào pipeline, và gắn owner/SLA cho mọi break. Kết quả: 12 tài khoản về đúng, không còn khiếu nại, và các kỳ sau pipeline bắt được lệch bù trừ ngay trong đêm thay vì chờ khách báo.
+### Trả lời mẫu khi phỏng vấn
+"Đối soát hai bên chỉ so sổ mình với đối tác, còn đối soát ba bên thêm tầng GL: sub-ledger chi tiết từng tài khoản phải khớp GL tổng hợp, GL phải khớp file đối tác. Điểm mấu chốt là ba sổ có thể khớp ở tổng nhưng lệch ở từng tài khoản, vì một sai lệch ở tài khoản A bị bù trừ bởi sai lệch ngược ở B. Nên tôi không so tổng, mà khớp theo khóa chính là mã tham chiếu duy nhất cộng số tiền và business date, có khóa phụ trợ khớp mờ khi mã lệch định dạng, và một tầng tổng hợp để bắt lệch bù trừ. Break được phân loại SUB_GL, GL_PARTNER, AGGREGATE, mỗi break có owner và SLA. Mọi điều chỉnh là bút toán mới append-only có maker-checker. Thực tế tôi từng gặp tổng ba sổ khớp nhưng 12 tài khoản lệch bù trừ, xử lý bằng chạy lại job GL idempotent và thêm bước khớp từng tài khoản."
+> Senior tip: Trong phỏng vấn, câu chốt là "tổng khớp không có nghĩa là đúng" — hãy chủ động nói về lệch bù trừ giữa tài khoản, vì đó là thứ phân biệt người làm đối soát thật với người chỉ nhìn báo cáo tổng. Nhấn mạnh ba tầng khóa (chính, phụ trợ, tổng hợp) và việc mọi break phải có owner/SLA, mọi điều chỉnh là bút toán mới.
+> Cụm từ: Sub-ledger là sổ chi tiết từng tài khoản; GL là sổ cái tổng hợp; lệch bù trừ (offsetting break) là hai sai lệch ngược chiều nhau khiến tổng vẫn khớp.
+  `,
+  follow: [
+    'Ba sổ khớp tổng nhưng lệch từng tài khoản, bạn thiết kế bước nào để bắt được lệch bù trừ?',
+    'Khớp mờ (số tiền + thời gian) dễ ghép nhầm, bạn kiểm soát rủi ro đó ra sao?',
+    'Break SUB_GL lặp lại nhiều đêm, bạn làm gì để chặn tận gốc thay vì chạy lại job mãi?'
+  ],
+  tags: ['core', 'reconciliation', 'three-way', 'GL', 'sub-ledger', 'break', 'NAPAS']
+},
+{
+  id: 'banking-124',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Một giao dịch pending quá timeout, tra soát tự động không ra kết quả, phải xử lý thủ công: bạn thiết kế quy trình "break-glass" (mở khóa khẩn) với maker-checker, hoàn tiền cho khách, và tránh hoàn hai lần như thế nào?',
+  a: `**Tóm tắt:** Khi giao dịch treo {{PENDING_UNKNOWN}} quá hạn mà job tra soát tự động không chốt được, hệ thống phải chuyển sang xử lý thủ công có kiểm soát ("break-glass"): một nhân viên (maker) đề xuất hoàn tiền kèm bằng chứng, một người khác (checker) duyệt, hệ thống mới ghi bút toán hoàn. Chống hoàn hai lần bằng khóa idempotency của yêu cầu hoàn và ràng buộc duy nhất trên mã giao dịch gốc — dù có bao nhiêu lần bấm "hoàn", tiền chỉ về đúng một lần.
+### Break-glass là gì (giải thích từ đầu)
+Bình thường mọi thứ tự động. Nhưng có ngoại lệ hệ thống tự động không xử lý nổi (đối tác không phản hồi, dữ liệu mâu thuẫn). "Break-glass" là quy trình khẩn có người thật can thiệp, nhưng vẫn phải qua kiểm soát hai người để không ai tự ý hoàn tiền theo ý mình. Ví dụ đời thường: máy rút tiền tự động lỗi, nhân viên phải mở két bằng hai chìa khóa do hai người giữ.
+### Vì sao cần maker-checker ở bước này
+Hoàn tiền thủ công là thao tác nhạy cảm nhất: một người có thể hoàn tiền cho chính mình hoặc cho tài khoản giả. Nếu chỉ một người bấm là hoàn, đó là cửa gian lận. Bắt buộc:
+- Maker: điều tra, kết luận giao dịch thực sự thất bại, đính kèm bằng chứng (log đối tác, mã tra soát).
+- Checker: người khác, xem lại bằng chứng, duyệt hoặc từ chối.
+- Hệ thống: chỉ ghi bút toán khi có duyệt, và dùng đúng payload đã duyệt.
+### Luồng break-glass
+~~~seq
+title: Break-glass hoan tien giao dich treo
+actors: Maker | HeThong | Checker | Ledger
+Maker -> HeThong: tao yeu cau hoan tx=TX9 (kem bang chung)
+HeThong -> HeThong: luu status=PENDING_APPROVAL, maker_id=U1
+Checker -> HeThong: xem bang chung, kiem tra maker_id != checker_id
+Checker -> HeThong: APPROVE
+HeThong -> Ledger: ghi but toan hoan (idem_key=REFUND_TX9)
+Ledger --> HeThong: da ghi, tx hoan thanh cong
+HeThong --> Maker: da hoan, cap nhat trang thai goc = REVERSED
+~~~
+### Chống hoàn hai lần
+Đây là phần dễ sai nhất. Có ba nguồn gây hoàn trùng:
+1. Maker bấm "hoàn" nhiều lần.
+2. Checker duyệt nhiều lần.
+3. Job retry sau sự cố.
+Cách chặn: mỗi yêu cầu hoàn có {{idempotency_key}} suy ra từ mã giao dịch gốc (ví dụ {{REFUND_TX9}}), lưu unique constraint trên bảng bút toán. Lần đầu ghi thành công; các lần sau vi phạm ràng buộc → đọc và trả kết quả cũ, không ghi thêm.
+~~~sql
+CREATE TABLE refund_request (
+  id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  original_tx   VARCHAR(64) NOT NULL,
+  idem_key      VARCHAR(64) NOT NULL UNIQUE,   -- REFUND_<original_tx>, chong hoan 2 lan
+  amount        NUMERIC(20,0) NOT NULL,
+  status        VARCHAR(16) NOT NULL,          -- PENDING_APPROVAL / APPROVED / APPLIED / REJECTED
+  maker_id      VARCHAR(40) NOT NULL,
+  checker_id    VARCHAR(40),
+  evidence_json JSONB       NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL
+);
+~~~
+Khi ghi bút toán hoàn, dùng {{INSERT ... ON CONFLICT (idem_key) DO NOTHING}}; nếu không chèn được (đã có) thì bỏ qua, coi như đã hoàn.
+### Trạng thái giao dịch gốc
+Sau khi hoàn, giao dịch gốc chuyển sang {{REVERSED}} (không phải xóa). Nếu đối tác sau đó báo thành công (trường hợp timeout oan), phải chạy quy trình thu hồi ngược — nhưng đó là tình huống hiếm, xử lý riêng có maker-checker. Điểm chính: không bao giờ để một giao dịch vừa REVERSED vừa SUCCESS mà không có cảnh báo.
+### Lỗi hay gặp
+- Chỉ ẩn nút "hoàn" trên UI nhưng API không kiểm maker != checker → gọi API trực tiếp là vượt qua.
+- Không có idempotency key cho yêu cầu hoàn → bấm nhiều lần hoàn nhiều lần.
+- Hoàn tiền khi chưa có kết luận chắc chắn thất bại → đối tác đã xử lý thành công, hoàn oan.
+- Không đính kèm bằng chứng → checker duyệt mù, mất kiểm soát.
+- Áp dụng bằng cách đọc lại dữ liệu hiện tại thay vì payload đã duyệt → maker sửa sau duyệt.
+### Ví dụ đời thực
+Một ngân hàng số có 200 giao dịch treo quá 24 giờ do sự cố đối tác. Dev cũ cho phép nhân viên ops bấm "hoàn tiền" trực tiếp, không maker-checker, không idempotency. Một nhân viên bấm nút hoàn 3 lần cho cùng giao dịch (do mạng giật, tưởng chưa ăn), hệ thống hoàn 3 lần, thiệt hại 3x. Sau đó đối tác báo 1 trong 3 giao dịch thực ra đã thành công, nhưng tiền đã hoàn oan cho khách. Điều tra: không có ràng buộc duy nhất, không có người duyệt. Cách xử lý: (1) thêm bảng {{refund_request}} với {{idem_key}} unique suy ra từ mã gốc; (2) bắt buộc maker-checker ở API, kiểm {{maker_id != checker_id}}; (3) ghi bút toán hoàn bằng {{ON CONFLICT DO NOTHING}}; (4) đính kèm bằng chứng bắt buộc; (5) chạy script đối soát 200 giao dịch treo, hoàn đúng một lần cho các giao dịch xác nhận thất bại. Kết quả: 0 case hoàn trùng, 1 giao dịch hoàn oan được thu hồi qua quy trình có duyệt, audit trail đầy đủ.
+### Trả lời mẫu khi phỏng vấn
+"Khi giao dịch pending quá hạn mà tra soát tự động không chốt được, tôi chuyển sang quy trình break-glass có kiểm soát. Maker điều tra, kết luận giao dịch thực sự thất bại, đính kèm bằng chứng rồi tạo yêu cầu hoàn; checker là người khác xem lại và duyệt; hệ thống mới ghi bút toán hoàn. Chống hoàn hai lần bằng idempotency key suy ra từ mã giao dịch gốc, lưu unique constraint, ghi bút toán bằng ON CONFLICT DO NOTHING — dù bấm bao nhiêu lần tiền chỉ về một lần. API bắt buộc kiểm maker khác checker, không tin UI. Giao dịch gốc chuyển REVERSED chứ không xóa. Thực tế tôi từng gặp hoàn trùng 3 lần do không có idempotency và không maker-checker; sau khi bổ sung thì 0 case hoàn trùng, và audit trail cho phép truy vết mọi lần can thiệp."
+> Senior tip: Trả lời theo ba lớp: (1) nghiệp vụ — maker-checker bắt buộc, không tin UI; (2) dữ liệu — idempotency key unique + ON CONFLICT, payload bất biến; (3) trạng thái — REVERSED chứ không xóa, có cảnh báo nếu vừa REVERSED vừa SUCCESS. Nhấn mạnh "hoàn tiền thủ công là thao tác nhạy cảm nhất, phải hai người".
+> Cụm từ: Break-glass là quy trình khẩn có người can thiệp nhưng vẫn qua kiểm soát; REVERSED là trạng thái giao dịch đã bị đảo bút, không xóa; ON CONFLICT DO NOTHING là lệnh SQL bỏ qua nếu khóa đã tồn tại.
+  `,
+  follow: [
+    'Nếu checker chính là maker (do phân quyền sai), hệ thống chặn ở đâu để không hoàn oan?',
+    'Đối tác sau đó báo giao dịch gốc đã thành công, bạn thu hồi tiền đã hoàn như thế nào?',
+    'Break-glass lặp lại nhiều lần trong tháng, bạn làm gì để giảm số giao dịch treo phải xử lý tay?'
+  ],
+  tags: ['core', 'pending', 'timeout', 'break-glass', 'maker-checker', 'refund', 'idempotency']
+},
+{
+  id: 'banking-125',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Hạn mức ngày phải chính xác khi hệ thống chạy nhiều instance gateway song song: bạn thiết kế bộ đếm hai tầng (local + central) ra sao, chọn fail-open hay fail-closed khi Redis lỗi, và xử lý request "nằm giữa" lúc reset hạn mức nửa đêm thế nào?',
+  a: `**Tóm tắt:** Khi có nhiều instance gateway, mỗi instance tự đếm local sẽ vượt hạn mức vì không ai biết tổng. Giải pháp là bộ đếm hai tầng: mỗi instance giữ một phần hạn mức cục bộ (local shard) để chặn nhanh, còn bộ đếm tập trung (Redis) là nguồn sự thật để đối soát và chặn tuyệt đối. Khi Redis lỗi, ngân hàng thường chọn {{fail-closed}} (từ chối) cho giao dịch lớn vì an toàn hơn vượt hạn. Request lúc nửa đêm phải gắn {{business_date}} theo cut-off, không theo giờ máy chủ, để không "rơi" sang ngày mới sai.
+### Vì sao một instance không đủ
+Giả sử hạn mức 500 triệu/ngày, 4 instance gateway. Nếu mỗi instance giữ bộ đếm riêng 500 triệu, tổng có thể lên 2 tỷ — vượt gấp 4. Nếu chỉ dùng Redis tập trung cho mọi request, mỗi giao dịch phải gọi mạng → chậm và Redis thành nút cổ chai. Cần cách chia việc.
+### Bộ đếm hai tầng
+- **Tầng local (mỗi instance)**: trích một phần hạn mức, ví dụ 500 triệu / 4 = 125 triệu mỗi instance. Instance tự trừ trong phần của mình, không cần gọi mạng → nhanh.
+- **Tầng central (Redis)**: nguồn sự thật. Định kỳ (hoặc khi local cạn) instance xin thêm hạn mức từ Redis bằng lệnh nguyên tử.
+- Khi local của một instance cạn nhưng instance khác còn, instance xin thêm từ pool chung.
+~~~lua
+-- KEYS[1] = limit:{customer}:{biz_date}, ARGV[1] = so tien xin, ARGV[2] = han muc
+local used = tonumber(redis.call('GET', KEYS[1]) or '0')
+local amt  = tonumber(ARGV[1])
+local lim  = tonumber(ARGV[2])
+if used + amt <= lim then
+  redis.call('SET', KEYS[1], used + amt)
+  return amt            -- cap phat thanh cong
+else
+  return 0              -- khong du, tu choi
+end
+~~~
+Mỗi instance giữ {{local_used}} và {{local_quota}}. Khi {{local_used + amount > local_quota}}, nó gọi Lua xin thêm; nếu Redis trả 0 → từ chối.
+### Fail-open hay fail-closed
+- **Fail-open** (cho qua khi Redis lỗi): không chặn oan, nhưng có thể vượt hạn mức — rủi ro mất tiền/AML.
+- **Fail-closed** (từ chối khi Redis lỗi): không vượt hạn, nhưng chặn oan khách — mất doanh thu.
+Ngân hàng thường lai: giao dịch nhỏ (dưới ngưỡng) fail-open, giao dịch lớn hoặc nhạy cảm fail-closed. Quyết định phải là chính sách cấu hình, không hard-code.
+### Reset nửa đêm và request "nằm giữa"
+Vấn đề: request bắt đầu 23:59:59, hoàn tất 00:00:01. Nếu lấy ngày theo giờ máy chủ, request bị tính sang ngày mới → sai hạn mức.
+Cách đúng: gắn {{business_date}} theo {{cut-off}} tại thời điểm bắt đầu request, không theo thời điểm hoàn tất. Request trước cut-off thuộc ngày cũ dù hoàn tất sau nửa đêm.
+~~~java
+String bizDate = cutOffService.businessDateFor(request.receivedAt()); // theo cut-off, khong theo gio may chu
+int rows = jdbc.update("UPDATE daily_limit SET used = used + ? " +
+    "WHERE customer_id=? AND business_date=? AND used + ? <= limit",
+    amount, cid, bizDate, amount);
+if (rows == 0) throw new LimitExceededException(bizDate);
+~~~
+Khi sang ngày mới, bản ghi {{used=0}} tạo lười bằng {{INSERT ... ON CONFLICT DO NOTHING}}.
+### Lỗi hay gặp
+- Chỉ đếm local trên nhiều instance → vượt hạn gấp N lần.
+- Redis là nguồn sự thật duy nhất nhưng không có local → chậm, Redis chết là tê liệt.
+- Fail-open toàn bộ → vượt hạn mức, vi phạm AML.
+- Lấy ngày theo giờ máy chủ → request nửa đêm bị tính sai ngày.
+- Không có job đối soát local vs central → lệch tích lũy âm thầm.
+### Ví dụ đời thực
+Một ngân hàng số scale 6 instance gateway, hạn mức 500 triệu/ngày. Hệ thống cũ chỉ đếm local mỗi instance 500 triệu → tổng thực tế tới 3 tỷ, vượt 6 lần, bị AML cảnh báo. Chuyển sang hai tầng: mỗi instance 83 triệu local, xin thêm từ Redis Lua khi cạn. Trong giờ cao điểm, một instance cạn local, xin Redis, Lua trả về 0 (đã đủ 500 triệu) → từ chối đúng, không vượt. Một đêm Redis failover 30 giây, hệ thống fail-closed cho giao dịch trên 10 triệu (từ chối tạm), fail-open cho giao dịch nhỏ — 0 vượt hạn, 12 khách bị từ chối tạm được xử lý sau. Thêm job đối soát local vs central mỗi 5 phút, phát hiện 1 instance đếm lệch do bug, sửa trước khi thành sự cố. Kết quả: tổng dùng không vượt 500 triệu, AML hết cảnh báo, Redis chết không gây vượt hạn.
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng bộ đếm hai tầng: mỗi instance giữ một phần hạn mức local để chặn nhanh, Redis là nguồn sự thật bằng Lua script nguyên tử để chặn tuyệt đối; khi local cạn thì xin thêm từ pool chung. Khi Redis lỗi, tôi chọn fail-closed cho giao dịch lớn vì an toàn hơn vượt hạn, fail-open cho giao dịch nhỏ để không chặn oan — quyết định là chính sách cấu hình. Request lúc nửa đêm gắn business_date theo cut-off tại thời điểm bắt đầu, không theo giờ máy chủ, nên request trước cut-off thuộc ngày cũ dù hoàn tất sau 00:00. Sang ngày mới tạo bản ghi used=0 lười bằng ON CONFLICT. Có job đối soát local vs central định kỳ. Thực tế một ngân hàng 6 instance vượt hạn 6 lần do chỉ đếm local; sau khi chuyển hai tầng thì tổng không vượt, Redis failover không gây vượt hạn."
+> Senior tip: Câu hỏi phân biệt lead là "fail-open hay fail-closed" — hãy trả lời theo ngưỡng tiền, không cực đoan. Nhấn mạnh ba bất biến: (1) quyết định và trừ hạn mức phải nguyên tử ở tầng central, (2) business_date theo cut-off chứ không theo giờ máy chủ, (3) local chỉ là lớp đệm, central là nguồn sự thật, có đối soát.
+> Cụm từ: Local shard là phần hạn mức cục bộ mỗi instance; fail-closed là từ chối khi hệ thống lỗi (an toàn hơn vượt hạn); cut-off là mốc chốt ngày nghiệp vụ.
+  `,
+  follow: [
+    'Local shard và central pool lệch nhau (instance giữ quota nhưng không dùng), bạn thu hồi quota thừa thế nào?',
+    'Fail-closed chặn oan khách trong sự cố Redis, bạn giảm thiệt hại bằng cách nào?',
+    'Nếu hạn mức có nhiều loại cộng dồn (ngày + tháng + theo người nhận), hai tầng mở rộng ra sao?'
+  ],
+  tags: ['core', 'daily limit', 'concurrency', 'two-tier counter', 'Redis', 'fail-closed', 'cut-off', 'lead']
+},
+{
+  id: 'banking-126',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Sổ cái kép đa tiền tệ: tổng Nợ = tổng Có phải đúng theo từng loại tiền, không chỉ theo tổng quy đổi. Vì sao chỉ cân tổng VND là chưa đủ, và bạn thiết kế kiểm tra bất biến (invariant) liên tục + quy trình phục hồi khi lệch như thế nào?',
+  a: `**Tóm tắt:** Trong sổ cái kép, tổng Nợ phải bằng tổng Có. Nhưng khi có nhiều loại tiền, cân theo tổng quy đổi VND là chưa đủ: một tài khoản USD có thể lệch 100 USD nhưng bị tài khoản EUR lệch giá trị tương đương bù lại, tổng VND vẫn khớp. Vì vậy bất biến phải đúng {{theo từng loại tiền}}: với mỗi currency, tổng Nợ = tổng Có. Kiểm tra bất biến chạy liên tục (mỗi ngày EOD, hoặc streaming), và khi lệch thì đóng băng ghi, điều tra, phục hồi bằng bút toán đảo append-only.
+### Vì sao tổng VND khớp vẫn sai (giải thích từ đầu)
+Sổ cái ghi tiền theo nhiều loại: VND, USD, EUR. Nếu chỉ quy hết về VND rồi so tổng, bạn bỏ mất thông tin "tiền nào lệch". Ví dụ:
+- Tài khoản USD: Nợ 1.000 USD, Có 900 USD → lệch 100 USD.
+- Tài khoản EUR: Nợ 900 EUR, Có 1.000 EUR → lệch -100 EUR.
+Quy ra VND, 100 USD ≈ 2.5 triệu, 100 EUR ≈ 2.6 triệu — hai lệch này không nhất thiết triệt tiêu đúng, nhưng nếu tỷ giá và số tiền được chọn khéo, tổng VND có thể triệt tiêu. Dù triệt tiêu, sổ vẫn sai: một tài khoản thiếu 100 USD, một tài khoản thừa 100 EUR. Khi khách USD rút tiền, hệ thống tưởng đủ nhưng thực ra thiếu.
+### Bất biến theo từng loại tiền
+Với mỗi currency c, tổng các dòng Nợ của c phải bằng tổng các dòng Có của c. Đây là bất biến mạnh hơn "tổng VND". Kiểm tra:
+~~~sql
+-- Bao cao lech theo tung loai tien (phai tra ve 0 dong)
+SELECT currency,
+       SUM(CASE WHEN direction='DEBIT'  THEN amount ELSE -amount END) AS net
+FROM ledger_entries
+WHERE business_date = :d
+GROUP BY currency
+HAVING SUM(CASE WHEN direction='DEBIT' THEN amount ELSE -amount END) <> 0;
+~~~
+Nếu truy vấn trả về dòng nào, currency đó lệch. Không được có dòng nào.
+### Kiểm tra bất biến liên tục
+- **EOD**: chạy truy vấn trên sau khi chốt ngày, trước khi mở ngày mới. Nếu lệch → dừng, không chuyển ngày.
+- **Streaming (tùy chọn)**: mỗi bút toán ghi vào ledger, một consumer cộng dồn net theo currency trong Redis; nếu net ≠ 0 tại một thời điểm hợp lệ → alert ngay.
+- **Merkle/checksum**: dùng tổng băm theo currency để so nhanh giữa sub-ledger và GL (xem banking-119), nhưng vẫn phải về được kiểm tra từng đồng khi lệch.
+### Quy trình phục hồi khi lệch
+1. **Đóng băng ghi** cho currency bị lệch (không cho giao dịch mới của loại tiền đó) để không làm lệch nặng thêm.
+2. **Điều tra**: so sub-ledger vs GL theo currency, tìm bút toán thiếu/thừa.
+3. **Phục hồi bằng bút toán đảo append-only**: không sửa dòng cũ, ghi bút toán điều chỉnh để net về 0, có maker-checker.
+4. **Mở băng** sau khi net = 0 và có người duyệt.
+5. **Root cause**: tìm vì sao lệch (job bỏ sót, làm tròn, tỷ giá), sửa tận gốc.
+### Làm tròn và tỷ giá trong sổ đa tiền
+- Mỗi loại tiền có scale riêng (VND 0, USD 2). Bút toán ghi theo đơn vị nhỏ nhất của loại tiền đó.
+- Tỷ giá chỉ dùng để báo cáo quy đổi, không dùng để triệt tiêu trong sổ gốc. Sổ gốc phải cân theo từng currency trước, rồi mới quy đổi.
+- Nếu quy đổi ra VND lệch vài đồng do làm tròn, đó là chênh lệch tỷ giá (xem banking-019), ghi riêng, không được dùng nó để che lệch gốc.
+### Lỗi hay gặp
+- Chỉ kiểm tổng VND → bỏ lọt lệch từng currency bù trừ nhau.
+- Dùng tỷ giá để "cân" sổ gốc → sổ gốc sai, chỉ đẹp trên báo cáo.
+- Không đóng băng khi lệch → lệch lan sang giao dịch mới.
+- Sửa dòng cũ thay vì bút toán đảo → mất dấu vết, không phục hồi được.
+- Kiểm tra bất biến chỉ chạy tay khi có khiếu nại → phát hiện quá muộn.
+### Ví dụ đời thực
+Một ngân hàng đa tiền tệ chạy sổ cái kép. Hệ thống cũ chỉ kiểm tổng quy VND mỗi EOD, luôn báo "cân". Một ngày, khách USD rút 1.000 USD bị từ chối "không đủ số dư" dù sổ báo đủ. Điều tra theo từng currency: tài khoản USD net lệch -1.000 USD (thiếu), tài khoản EUR net lệch +tương đương (thừa), tổng VND triệt tiêu nên EOD không báo. Nguyên nhân gốc: job tổng hợp GL bỏ sót một bút toán nạp 1.000 USD và ghi trùng một bút toán EUR, hai lỗi bù trừ. Cách xử lý: đóng băng ghi USD, chạy truy vấn net theo currency tìm đúng bút toán thiếu, ghi bút toán đảo append-only có maker-checker cho USD và EUR, thêm bước kiểm net theo từng currency vào EOD (không chỉ tổng VND), và streaming check net theo currency. Kết quả: net mọi currency về 0, khách USD rút được, EOD sau đó bắt được lệch từng loại tiền ngay trong đêm.
+### Trả lời mẫu khi phỏng vấn
+"Sổ cái kép yêu cầu tổng Nợ bằng tổng Có, nhưng đa tiền tệ thì phải đúng theo từng loại tiền, không chỉ tổng quy VND — vì một tài khoản USD lệch có thể bị tài khoản EUR lệch ngược bù lại, tổng VND vẫn khớp nhưng sổ gốc sai. Nên tôi kiểm bất biến theo từng currency: với mỗi currency, tổng Nợ phải bằng tổng Có, bằng một truy vấn group by currency having net khác 0. Kiểm tra chạy EOD trước khi mở ngày mới, và tùy chọn streaming để alert sớm. Khi lệch, tôi đóng băng ghi currency đó, điều tra sub-ledger vs GL, phục hồi bằng bút toán đảo append-only có maker-checker, rồi mới mở băng và tìm root cause. Tỷ giá chỉ dùng để báo cáo, không dùng để triệt tiêu sổ gốc. Thực tế tôi từng gặp tổng VND khớp nhưng USD thiếu 1.000 còn EUR thừa tương đương; sau khi thêm kiểm net từng currency thì bắt được ngay trong đêm."
+> Senior tip: Câu chốt là "cân theo từng loại tiền, không chỉ tổng quy đổi" — đây là điểm phân biệt người hiểu sổ cái thật. Nhấn mạnh: tỷ giá chỉ để báo cáo, sổ gốc phải cân từng currency; khi lệch thì đóng băng + bút toán đảo append-only + maker-checker, không sửa dòng cũ.
+> Cụm từ: Invariant (bất biến) là điều kiện luôn phải đúng; net theo currency là tổng Nợ trừ tổng Có của một loại tiền, phải bằng 0; append-only là chỉ thêm bút toán mới, không sửa/xóa.
+  `,
+  follow: [
+    'Tổng VND khớp nhưng từng currency lệch bù trừ, bạn thiết kế truy vấn nào để bắt được?',
+    'Khi một currency lệch, vì sao phải đóng băng ghi currency đó trước khi điều tra?',
+    'Chênh lệch tỷ giá khi quy đổi ra VND khác gì với lệch gốc theo currency, xử lý mỗi loại ra sao?'
+  ],
+  tags: ['core', 'double-entry', 'ledger', 'multi-currency', 'invariant', 'reconciliation', 'append-only']
+  },
+  {
+  id: 'banking-127',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Khi đối soát cuối ngày với NAPAS hoặc ngân hàng đối tác, bạn thiết kế pipeline như thế nào: đối soát nội bộ (core vs sổ cái GL) trước, rồi đối soát đối tác sau, và lỗi ở bước nội bộ phải khắc phục trước khi sang bước ngoài?',
+  a: `**Tóm tắt:** Đối soát cuối ngày không chỉ là so sánh file của NAPAS với sổ của mình. Trước khi so với đối tác, tôi phải chốt xong bước nội bộ: sổ giao dịch chi tiết (core) phải khớp với sổ cái tổng hợp (GL) và sub-ledger. Nếu bước nội bộ chưa chuẩn, sai số sẽ lan sang bước đối tác và khiến tôi điều tra nhầm chỗ lỗi.
+### Hai bước đối soát và thứ tự
+Bước 1 — Nội bộ: so khớp từng giao dịch trong core với bản ghi hạch toán trong GL/sub-ledger theo mã tham chiếu duy nhất (ref_id). Mục tiêu: mỗi tiền ra/vào khách hàng có bút toán kế toán tương ứng, tổng Nợ = tổng Có trong ngày.
+Bước 2 — Ngoài: so khớp sổ của mình (đã chốt nội bộ) với file đối tác (NAPAS, correspondent bank) theo cùng ref_id, phát hiện break (chỉ bên mình, chỉ bên đối tác, lệch số tiền, lệch trạng thái).
+Quy tắc vàng: chỉ sang Bước 2 khi Bước 1 báo "không có lỗi chưa giải thích". Lệch ở Bước 1 phải khắc phục trước, nếu không tôi sẽ điều tra sai root cause — có khi lỗi nằm ở hạch toán nội bộ chứ không phải đối tác gửi sai.
+### Mã tham chiếu duy nhất làm khóa xuyên suốt
+Mỗi giao dịch sinh ref_id ngay khi tạo, đi cùng từ core → GL → file đối tác. Không dùng số tiền + thời gian để khớp (hai giao dịch cùng số tiền sẽ bị ghép nhầm). ref_id được lưu trong bảng hạch toán và file gửi đối tác, giúp truy vết end-to-end.
+~~~seq
+title: Doi soat phan cap noi bo truoc ngoai
+actors: CoreBank | SubLedger | GL | DoiTac
+CoreBank -> SubLedger: gui giao dich ngay T (ref_id)
+SubLedger -> GL: ghi but toan tung tai khoan
+GL --> SubLedger: da ghi, tong No = tong Co
+SubLedger --> CoreBank: buoc noi bo ket thuc khong lech
+CoreBank -> DoiTac: gui file dich soat ngay T (ref_id)
+DoiTac --> CoreBank: bao cao break (co lech)
+CoreBank -> CoreBank: xu ly break buoc ngoai
+~~~
+### Truy vấn từng bước
+Bước 1 (nội bộ):
+~~~sql
+-- So tong theo loai ngoai, sau do so tung tai khoan theo ref_id
+SELECT 'CORE' AS NGUON, SUM(amount) FROM core_tx WHERE biz_date = :d
+UNION ALL
+SELECT 'GL', SUM(amount) FROM gl_entries WHERE biz_date = :d AND tx_type IN (...);
+~~~
+Bước 2 (ngoài):
+~~~sql
+SELECT COALESCE(o.ref_id, t.ref_id) AS ref_id,
+       CASE WHEN o.ref_id IS NULL THEN 'ONLY_PARTNER'
+            WHEN t.ref_id IS NULL THEN 'ONLY_OURS'
+            WHEN o.amount <> t.amount THEN 'AMOUNT_MISMATCH'
+            ELSE 'MATCHED' END AS result
+FROM our_gl_day o FULL OUTER JOIN partner_day t ON o.ref_id = t.ref_id;
+~~~
+### Bảng trade-off: thứ tự đối soát
+| Thứ tự | Ưu điểm | Nhược điểm |
+| Nội bộ trước, ngoài sau | Sửa được lỗi hạch toán trước khi phàn n đối tác, không điều tra nhầm | Phải chờ bước nội bộ xong mới bắt đầu bước ngoài, tổng thời gian dài hơn một chút |
+| Chỉ đối soát ngoài, bỏ qua nội bộ | Nhanh, ít bước | Nếu sai do nội bộ, tôi sẽ trách sai đối tác, điều tra vô ích, tiền vẫn lệch |
+### Lỗi hay gặp
+- Chỉ đối soát với đối tác, không đối soát nội bộ trước: sai do hạch toán nội bộ bị nhầm là sai của đối tác.
+- Dùng số tiền + thời gian làm khóa khớp: ghép nhầm giao dịch cùng số tiền.
+- ref_id không ổn định (sinh lại mỗi lần gửi lại file): khớp bị trùng, thiếu.
+- Không chốt bước nội bộ (vẫn có giao dịch đang PENDING) mà đã so với đối tác: break rác, lãng thời gian điều tra.
+### Ví dụ đời thực
+Một ngân hàng đối soát với 3 ngân hàng đối tác qua NAPAS, khoảng 200.000 giao dịch/ngày. Một tối, bước ngoài báo 150 break. Đội dev chạy bước nội bộ trước và phát hiện 120 trong số đó là do hạch toán GL thiếu bút toán phí correspondent (một bút toán 50 triệu bị bỏ sót), không phải đối tác sai. Cách xử lý: khôi phục bút toán phí vào GL, chốt bước nội bộ (net = 0), rồi mới chạy bước ngoài — remaining 30 break thực sự là giao dịch đối tác chưa gửi file, chuyển sang tra soát outward. Kết quả: giảm 80% break rác, thời gian đối soát từ 4 giờ xuống 1 giờ, và nhóm vận hành không phải điều tra nhầm 120 vụ.
+### Trả lời mẫu khi phỏng vấn
+Khi đối soát cuối ngày với NAPAS hay ngân hàng đối tác, tôi không nhảy ngay sang so với đối tác. Tôi chạy hai bước theo thứ tự: bước nhất nội bộ so core với GL/sub-ledger theo ref_id duy nhất, đảm bảo mỗi giao dịch khách hàng có bút toán kế toán và tổng Nợ bằng tổng Có; bước thứ hai mới so sổ của mình đã chốt với file đối tác, phát hiện break. Chỉ sang bước ngoài khi bước nội bộ báo không còn lỗi chưa giải thích, nếu không tôi sẽ điều tra nhầm — lỗi có thể nằm ở hạch toán nội bộ chứ không phải đối tác. Mỗi giao dịch sinh ref_id ngay khi tạo, đi cùng toàn bộ luồng và lưu trong bảng hạch toán plus file gửi đối tác, không dùng số tiền + thời gian làm khóa để tránh ghép nhầm. Thực tế: một tối có 150 break với đối tác, bước nội bộ phát hiện 120 vụ là bút toán phí bị bỏ sót ở GL, khôi phục rồi mới xử lý 30 vụ thực sự do đối tác; thời gian đối soát giảm từ 4 giờ xuống 1 giờ và không còn điều tra nhầm.
+> Senior tip: Thứ tự đối soát là phân biệt senior: hãy khẳng định "đối soát nội bộ trước, đối tác sau", và bắt buộc ref_id duy nhất xuyên suốt ref_id → core → GL → đối tác. Nếu bước nội bộ chưa chốt, bước ngoài chỉ sinh break rác. Ngoài ra, hãy theo dõi tỷ lệ break theo giờ: vọt lên thường là dấu hiệu sớm nhất của sự cố phía đối tác, trước khi họ thông báo.
+  `,
+  follow: [
+    'Tại sao phải đối soát nội bộ (core vs GL) trước khi đối soát đối tác?',
+    'Mã tham chiếu duy nhất (ref_id) giúp khớp 1-1 với đối tác như thế nào, và phải lưu ở đâu?',
+    'Bước nội bộ báo có lỗi nhưng bạn đã gửi file đối tác thì xử lý ra sao?'
+  ],
+  tags: ['core', 'doi soat', 'internal', 'external', 'NAPAS', 'pipeline', 'ref id']
+},
+{
+  id: 'banking-128',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Giao dịch chuyển tiền nội bộ giữa hai tài khoản cùng ngân hàng bị treo (PENDING) vì dịch vụ giữa giây lỗi hoặc timeout, bạn thiết kế máy trạng thái và job xử lý ra sao để tiền không bị mất và khách không bị hold vĩnh viễn?',
+  a: `**Tóm tắt:** Timeout giữa hai dịch vụ nội bộ không có nghĩa là giao dịch thất bại — chỉ là "chưa biết kết quả". Tôi chuyển giao dịch sang trạng thái PENDING, tạm giữ số tiền (hold) trong số dư khả dụng, không tự động hoàn tiền và không cho khách gửi lại lệnh mới. Một job quét định kỳ các giao dịch PENDING quá hạn, tra soát lại trạng thái, và chỉ hoàn tiền khi có xác nhận thất bại hoặc quá thời gian leo thang.
+### Máy trạng thái giao dịch nội bộ
+~~~text
+[INIT] --gui lenh--> [SENT]
+[SENT] --thanh cong--> [SUCCESS] (ket thuc, ghi so)
+[SENT] --that bai--> [FAILED] (giai phong hold)
+[SENT] --timeout/loi giua day--> [PENDING] (tien duoc hold)
+[PENDING] --tra sot: thanh cong--> [SUCCESS] (chot tru tien)
+[PENDING] --tra sot: that bai--> [FAILED] (giai phong hold)
+[PENDING] --qua han, chua ro--> [MANUAL] (nguoi xu ly tay)
+[MANUAL] --xac nhan that bai--> [REVERSED] (but toan dao)
+~~~
+Ở PENDING, số tiền bị hold (tạm giữ khỏi available balance) để khách không chi tiêu hai lần, nhưng chưa trừ chính thức trên sổ cái.
+### Idempotency key và tra soát
+Mỗi giao dịch sinh idempotency key duy nhất (UUID) khi khách xác nhận, lưu cùng giao dịch. Job tra soát dùng cùng key để hỏi trạng thái; nếu dịch vụ giữa giây đã xử lý rồi, trả về kết quả cũ, không xử lý trùng. Không được tạo giao dịch mới khi retry — đó là cách nhanh nhất để tiền bị trừ hai lần.
+~~~seq
+title: Giao dich noi bi treo va job xu ly
+actors: App | SvA | SvB | Ledger
+App -> SvA: chuyen 2 trieu tu A sang B (idem_key=K1)
+SvA -> SvB: goi dich vu thu tu (idem_key=K1)
+SvB --> SvA: timeout mat phan hoi
+SvA -> SvA: trang thai PENDING, hold 2 trieu
+SvA --> App: thong bao dang xu ly, vui long cho
+SvA -> SvB: tra sot lai theo idem_key K1
+SvB --> SvA: thanh cong, da ghi so
+SvA -> Ledger: chot tru tien, giai phong hold
+SvA --> App: thong bao thanh cong
+~~~
+### Job quét PENDING quá hạn
+~~~java
+enum Status { INIT, SENT, PENDING, SUCCESS, FAILED, MANUAL, REVERSED }
+
+@Scheduled(fixedDelay = 300_000) // moi 5 phut
+void sweepPending() {
+    Instant cutoff = Instant.now().minusSeconds(3600); // treo qua 1 gio
+    List<Transfer> stuck = repo.findPendingOlderThan(cutoff);
+    for (Transfer t : stuck) {
+        var result = inquiryService.inquire(t.getIdempotencyKey());
+        if (result.isSuccess()) {
+            t.transitionTo(SUCCESS);
+            ledger.postDebit(t.getSourceAccount(), t.getAmount()); // chot tru
+            ledger.releaseHold(t.getSourceAccount(), t.getAmount());
+        } else if (result.isFailed()) {
+            t.transitionTo(FAILED);
+            ledger.releaseHold(t.getSourceAccount(), t.getAmount()); // tra ve kha dung
+        } else {
+            t.escalateToManual(); // chuyen nguoi xu ly tay
+        }
+        repo.save(t);
+        audit.log(t.getStatus(), t.getIdempotencyKey());
+    }
+}
+~~~
+### Bảng trade-off: xử lý timeout
+| Cách tiếp cận | Ưu điểm | Nhược điểm |
+| Coi timeout = thất bại, hoàn ngay | Nhanh, khách không chờ | Nếu bên kia đã thành công -> tiền đi hai lần, thiệt hại thật |
+| Giữ PENDING, tra soát, chỉ hoàn khi xác nhận thất bại | An toàn, không bị trừ hai lần | Khách phải chờ, cần job và nhân viên xử lý tay cho trường hợp treo dài |
+### Lỗi hay gặp
+- Coi timeout = FAILED và hoàn tiền ngay: nếu bên kia đã xử lý thành công, tiền được trừ hai lần (một lần gốc, một lần hoàn nhầm -> thực ra là giữ hai lần).
+- Cho khách bấm "Gửi lại" tạo giao dịch mới khi đang PENDING: sinh giao dịch trùng, tiền bị trừ hai lần.
+- Không lưu idempotency key: không tra soát được, không biết trạng thái thật.
+- Giữ PENDING vĩnh viễn không có TTL/giới hạn: tiền của khách bị hold mãi, không thể dùng.
+### Ví dụ đời thực
+Một ngân hàng số có 500.000 giao dịch nội bộ/ngày. Một buổi chiều, dịch vụ giữa giây SvB lỗi 10 phút, khoảng 3.000 giao dịch chuyển từ ví sang tài khoản thanh toán bị timeout. Hệ thống cũ coi timeout = thất bại và hoàn tiền ngay; sau đó SvB phát hiện 400 trong số đó thực tế đã ghi sổ thành công -> 400 khách nhận tiền hai lần, tổng thiệt hại tạm tính 200 triệu VND phải hoàn lại thủ công. Sau khi đổi sang thiết kế trên: 3.000 giao dịch chuyển PENDING, hold tiền, app thông báo "đang xử lý". Job quét mỗi 5 phút tra soát theo idempotency key; 2.500 vụ chốt thành công trong 30 phút, 500 vụ thất bại được hoàn hold, 0 trường hợp trừ hai lần. Các giao dịch còn treo sau 1 giờ chuyển MANUAL, nhân viên liên hệ SvB và chốt trong 2 giờ. Kết quả: 0 trừ tiền hai lần, thời gian hold trung bình dưới 30 phút.
+### Trả lời mẫu khi phỏng vấn
+Khi giao dịch nội bộ giữa hai dịch vụ bị timeout, tôi không coi đó là thất bại — chỉ là chưa biết kết quả. Tôi chuyển giao dịch sang PENDING, tạm giữ số tiền trong available balance để khách không chi tiêu hai lần, không tự động hoàn tiền và không cho khách gửi lại lệnh mới. Mỗi giao dịch có idempotency key duy nhất sinh khi khách xác nhận; một job quét định kỳ các giao dịch PENDING quá hạn, tra soát lại trạng thái bằng cùng key (nếu bên kia đã xử lý thì trả kết quả cũ, không xử lý trùng), và chỉ hoàn tiền khi có xác nhận thất bại hoặc sau thời gian leo thang. Giao dịch vẫn treo sau một giờ chuyển sang xử lý tay của nhân viên. Thực tế: sau sự cố dịch vụ giữa giây lỗi 10 phút, 3.000 giao dịch bị timeout được chuyển PENDING, 2.500 vụ chốt thành công trong 30 phút, 500 vụ hoàn hold, 0 trường hợp trừ tiền hai lần, thời gian hold trung bình dưới 30 phút.
+> Senior tip: Nguyên tắc cốt lõi là "timeout khác thất bại". Không bao giờ tự động hoàn hay cho tạo lệnh mới khi đang PENDING. Mọi giao dịch phải có idempotency key duy nhất đi cùng từ đầu đến cuối, và job quét PENDING phải có TTL plus con người xử lý tay cho trường hợp tratsoát vẫn không rõ. Tiền an toàn hơn trải nghiệm nhanh: thà để khách chờ hơn để trừ tiền hai lần.
+  `,
+  follow: [
+    'Tại sao không được coi timeout là thất bại và hoàn tiền ngay?',
+    'Idempotency key được lưu ở đâu và dùng làm gì trong job tra soát?',
+    'Giao dịch PENDING treo quá một giờ, bạn xử lý thế nào?'
+  ],
+  tags: ['core', 'timeout', 'pending', 'internal transfer', 'hold', 'idempotency']
+},
+{
+  id: 'banking-129',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Hạn mức giao dịch theo ngày có nhiều loại lồng nhau (tổng ngày + theo kênh + đối tượng thụ hướng mới), khi nhiều yêu cầu cùng lúc bạn đảm bảo không vượt hạn mức cho bất kỳ loại nào và vẫn hiệu năng?',
+  a: `**Tóm tắt:** Một khách hàng có thể cùng lúc có hạn mức tổng ngày (ví dụ 500 triệu), hạn mức theo kênh (chuyển tiền 200 triệu/ngày) và hạn mức đối tượng thụ hướng mới (50 triệu/ngày). Khi nhiều yêu cầu cùng gửi, mỗi yêu cầu đọc "đã dùng" của cùng một khách và cùng thấy còn đủ -> cùng chấp nhận -> vượt tất cả các hạn mức. Tôi giải quyết bằng cách kiểm tra và trừ tất cả các hạn mức liên quan trong một transaction cơ sở dữ liệu (check-and-reserve nguyên tử), reset theo ngày nghiệp vụ (business date), và giải phóng reserved khi giao dịch thất bại hoặc timeout.
+### Mô hình dữ liệu
+~~~text
+daily_limit_usage:
+  customer_id, business_date, limit_type (TOTAL / CHANNEL / NEW_BENEFICIARY)
+  limit_amount, used_amount, reserved_amount, version
+  PRIMARY KEY (customer_id, business_date, limit_type)
+~~~
+business_date lấy theo quy tắc cut-off (xem banking-006/028), không lấy ngày giờ server tùy tiện. Mỗi loại hạn mức là một dòng, nên một giao dịch thường đụng 2-3 dòng (tổng + kênh + thụ hướng mới).
+### Kiểm tra và giữ chỗ nguyên tử (check-and-reserve)
+Trong một transaction, tôi SELECT FOR UPDATE tất cả các dòng hạn mức của khách liên quan đến giao dịch, kiểm tra used_amount + reserved_amount + amount_moi <= limit_amount cho **tất cả** các loại. Nếu tất cả đều đủ -> cộng reserved_amount += amount_moi cho từng dòng, COMMIT. Nếu bất kỳ dòng nào không đủ -> rollback, từ chối giao dịch "vượt hạn mức". Vì khóa hết các dòng liên quan trong một transaction, hai yêu cầu cùng lúc không thể cùng thấy còn đủ.
+~~~java
+void reserve(String customerId, LocalDate bizDate, List<LimitType> types, BigDecimal amount) {
+    // 1. Khoa tat ca dong han muc lien quan trong 1 transaction
+    List<LimitRow> rows = repo.findForUpdate(customerId, bizDate, types);
+    // 2. Kiem tra tat ca: used + reserved + amount <= limit
+    for (LimitRow r : rows) {
+        if (r.getUsed().add(r.getReserved()).add(amount).compareTo(r.getLimit()) > 0) {
+            throw new LimitExceededException("Vuot han muc: " + r.getType());
+        }
+    }
+    // 3. Tang reserved cho tat ca, commit (hoan toan hoac hoan toan that bai)
+    for (LimitRow r : rows) r.setReserved(r.getReserved().add(amount));
+    repo.saveAll(rows);
+}
+~~~
+### Vòng đời reserved và reset ngày
+- Giao dịch PENDING: đã reserved. SUCCESS -> chuyển reserved thành used (hoặc xác nhận). FAILED/REVERSED/TIMEOUT xác nhận thất bại -> giảm lại reserved (trả về khả dụng).
+- PENDING treo quá hạn (xem banking-128) -> job giải phóng có kiểm soát, không để reserved kẹt vĩnh viễn.
+- Sang business_date mới: dòng ngày mới có used = 0 (tạo lazy khi giao dịch đầu tiên đến, INSERT ... ON CONFLICT DO NOTHING).
+- Idempotency: mỗi yêu cầu có idempotency key; retry cùng key trả kết quả cũ, không trừ hạn mức lần 2.
+### Bảng trade-off: atomic DB vs Redis Lua
+| Cách tiếp cận | Ưu điểm | Nhược điểm |
+| Atomic update trong DB (SELECT FOR UPDATE) | Nhất quán mạnh, không cần hạ tầng mới, đủ cho đa số trường hợp vì tranh chấp theo từng khách | Một khách "nóng" có thể thành điểm nghẽn (các giao dịch của khách đó xếp hàng) |
+| Redis Lua (INCRBY check-and-increment) | Rất nhanh, phù hợp traffic cực cao | Phức tạp hơn, cần đối soát về DB, phải định nghĩa fail-open hay fail-close khi Redis lỗi |
+### Lỗi hay gặp
+- Kiểm tra rồi hành động tách rời (đọc used ở ứng dụng, so sánh, mới UPDATE cộng thêm): race condition, vượt hạn mức chắc chắn khi tải cao.
+- Retry không idempotent: mỗi lần retry trừ thêm hạn mức, khách bị khóa oan.
+- Dùng ngày dương lịch thay vì business_date/cut-off: lệch với sổ sách, sai ngay thời điểm giao cắt ngày.
+- Reserve khi gửi nhưng quên trả lại khi FAILED/TIMEOUT: hạn mức bị kẹt, khách không thể giao dịch sau này.
+- Chọn Redis nhưng không đối soát về DB và không định nghĩa hành vi khi Redis lỗi: mất tiền hoặc chặn oan không kiểm soát.
+### Ví dụ đời thực
+Một ngân hàng số có 2 triệu khách, giờ cao điểm lương về đạt 8.000 TPS. Khách A có hạn mức tổng ngày 500 triệu, theo kênh 200 triệu, thụ hướng mới 50 triệu. Hai giao dịch 400 triệu cùng lúc qua kênh chuyển tiền đến thụ hướng mới. Code cũ đọc used = 0, thấy còn 500 triệu, cùng chấp nhận -> tổng 800 triệu vượt cả hai giới hạn kênh và thụ hướng mới. Sau khi áp dụng check-and-reserve nguyên tử: yêu cầu đầu tiên reserved 400 triệu trên cả 3 dòng, yêu cầu thứ hai thấy used + reserved + 400 triệu > 200 triệu (kênh) và > 50 triệu (thụ hướng mới) -> từ chối ngay. Kết quả: 0 trường hợp vượt hạn mức trong giờ cao điểm, throughput vẫn ổn 7.500 TPS vì tranh chấp chỉ xảy ra trong cùng một khách (ít khách có nhiều giao dịch đồng thời).
+### Trả lời mẫu khi phỏng vấn
+Khi có nhiều loại hạn mức lồng nhau (tổng ngày, theo kênh, theo thụ hướng mới) và nhiều yêu cầu đồng thời, tôi không dùng cách đọc rồi ghi ở ứng dụng vì đó chắc chắn gây race condition và vượt hạn. Thay vào đó, trong một transaction cơ sở dữ liệu, tôi SELECT FOR UPDATE tất cả các dòng hạn mức của khách liên quan, kiểm tra used + reserved + amount mới <= limit cho mọi loại, nếu đủ thì cộng reserved cho tất cả và commit; bất kỳ dòng nào không đủ thì rollback toàn bộ và từ chối. Hạn mức reset theo ngày nghiệp vụ (business date), không phải ngày dương lịch. Giao dịch PENDING đã reserved; SUCCESS chuyển reserved thành used, FAILED/TIMEOUT giải phóng reserved; retry cùng idempotency key không trừ hai lần. Thực tế: trong giờ cao điểm 8.000 TPS, hai giao dịch 400 triệu cùng lúc đến cùng khách bị chặn yêu cầu thứ hai ngay tại dòng kiểm tra, 0 vượt hạn mức, throughput vẫn ổn 7.500 TPS.
+> Senior tip: Trả lời lead cần cân bằng đúng nghiệp vụ và hiệu năng: hãy bắt đầu từ atomic check-and-reserve trong DB (đúng, đơn giản, đủ cho đa số vì tranh chấp theo từng khách), chỉ đưa Redis/Lua khi có số liệu chứng minh nút thắt. Ba bất biến: (1) quyết định chấp nhận và giữ chỗ hạn mức phải nguyên tử, (2) mọi bước có idempotency key, (3) mọi trạng thái trung gian (PENDING/reserved) đều có đường ra (commit hoặc release). Hỏi ngược: hạn mức tính theo ngày nghiệp vụ hay ngày lịch, và có loại hạn mức nào cộng dồn (tổng + theo kênh + theo thụ hướng mới) không — vì nó quyết định mô hình dữ liệu.
+  `,
+  follow: [
+    'Nếu một khách có nhiều loại hạn mức cộng dồn, bạn đảm bảo cập nhật tất cả nguyên tử thế nào?',
+    'Khi giao dịch bị timeout (PENDING), bạn giữ reserved bao lâu và cơ chế nào giải phóng an toàn không mở khe vượt hạn?',
+    'So sánh trade-off giữa atomic DB update và Redis Lua: ngưỡng nào thì chuyển giải pháp và bạn kiểm chứng ra sao?'
+  ],
+  tags: ['daily limit', 'concurrency', 'atomic', 'reserved', 'business date', 'idempotency']
+},
+{
+  id: 'banking-130',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Sổ cái kế toán kép: bạn thiết kế job kiểm tra bất invariant (invariant) tổng Nợ = tổng Có mỗi ngày nghiệp vụ như thế nào, phát hiện sai sớm, phục hồi khi lệch, và chỉ số theo dõi ra sao?',
+  a: `**Tóm tắt:** Trong sổ cái kế toán kép, mỗi giao dịch tạo ít nhất hai bút toán (Nợ và Có) và tổng Nợ phải bằng tổng Có. Tôi thiết kế một job chạy sau mỗi EOD để kiểm tra bất invariant này theo từng ngày nghiệp vụ: tổng Nợ của ngày phải bằng tổng Có của ngày, net = 0. Nếu lệch, job dừng, không chuyển ngày mới; lệch nhỏ được phục hồi bằng bút toán điều chỉnh append-only có maker-checker, lệch lớn leo thang cấp quản lý. Tôi cũng theo dõi chỉ số (số ngày lệch, mức lệch trung bình, thời gian khắc phục) để cải thiện quy trình.
+### Bất invariant tổng Nợ = tổng Có
+~~~sql
+-- Kiem tra bat invariant ngay nghiep vu : net phai bang 0
+SELECT business_date,
+       SUM(CASE WHEN direction = 'DEBIT'  THEN amount ELSE 0 END) AS tong_no,
+       SUM(CASE WHEN direction = 'CREDIT' THEN amount ELSE 0 END) AS tong_co,
+       SUM(CASE WHEN direction = 'DEBIT'  THEN amount ELSE -amount END) AS net
+FROM ledger_entries
+GROUP BY business_date
+HAVING SUM(CASE WHEN direction = 'DEBIT' THEN amount ELSE -amount END) <> 0;
+~~~
+Nếu truy vấn trả về dòng nào, ngày đó lệch -> không được có dòng nào. Kiểm tra phải đúng từng đồng (BigDecimal/số nguyên đơn vị nhỏ nhất), không được quy đổi thô.
+### Job kiểm tra bất invariant sau EOD
+~~~java
+record BalanceCheck(LocalDate bizDate, BigDecimal totalDebit, BigDecimal totalCredit, BigDecimal net, String status) {}
+
+@Scheduled(cron = "0 1 0 * * ?") // chay 0h01 sau EOD
+void checkInvariant() {
+    LocalDate d = yesterdayBusinessDate();
+    List<BalanceCheck> bad = ledgerRepo.findNetNonZero(d);
+    if (!bad.isEmpty()) {
+        alertService.send("LEDGER_IMBALANCE", "Ngay " + d + " lech: " + bad);
+        // khong chuyen sang ngay moi cho den khi net = 0
+        return;
+    }
+    // net = 0 -> chot ngay, mo ngay moi
+    eodService.closeDate(d);
+}
+~~~
+### Quy trình phục hồi khi lệch
+1. Lệch nhỏ (dưới ngưỡng, ví dụ dưới 10 triệu) và có nguyên nhân rõ (làm tròn, bút toán thiếu): ghi bút toán điều chỉnh append-only (không sửa dòng cũ), có maker-checker, net về 0, rồi chốt ngày.
+2. Lệch lớn hoặc nguyên nhân không rõ: dừng toàn bộ ghi sổ cho ngày đó, leo thang cấp quản lý/KPI, điều tra sub-ledger vs GL, tìm root cause trước khi phục hồi.
+3. Mở băng ngày chỉ khi net = 0 và có người duyệt.
+4. Ghi log toàn bộ quy trình vào audit trail (ai, khi nào, trước/sau, lý do).
+### Bảng trade-off: cách kiểm tra bất invariant
+| Cách tiếp cận | Ưu điểm | Nhược điểm |
+| Kiểm tra batch sau EOD | Đơn giản, chuẩn, không ảnh hưởng giao dịch trong ngày | Phát hiện sai muộn (sau đêm), sai số đã tích luỹ một ngày |
+| Kiểm tra streaming (mỗi bút toán ghi) | Phát hiện sai ngay, vài giây | Phức tạp, cần state/counter, có thể false positive do giao dịch chưa xong |
+| Kết hợp (batch EOD + streaming alert) | Phát hiện sớm và chuẩn hóa cuối ngày | Phải vận hành hai hệ thống |
+### Lỗi hay gặp
+- Chỉ kiểm tra tổng theo tháng/quý, không từng ngày: sai số lan dài, khó tìm root cause.
+- Sửa trực tiếp dòng sai trong ledger (UPDATE) thay vì bút toán điều chỉnh mới: mất dấu vết, không phục hồi được.
+- Không có alert khi lệch: phát hiện chỉ khi khách khiếu nại hoặc kiểm toán đến.
+- Chuyển sang ngày mới trước khi net = 0: số liệu ngày mới xây trên cơ sở sai, khôi phục rất khó.
+### Ví dụ đời thực
+Một ngân hàng có 2 triệu tài khoản, xử lý 500.000 giao dịch/ngày. Một tối, job kiểm tra bất invariant sau EOD phát hiện ngày T lệch 120 triệu (tổng Nợ khác tổng Có). Đội dev không chuyển ngày mới, dừng ghi sổ. Điều tra theo từng tài khoản phát hiện một job tính lãi bỏ sót 3 bút toán (tổng 120 triệu) do lỗi mạng ghi một phần. Cách xử lý: ghi 3 bút toán điều chỉnh append-only vào ledger ngày T (không sửa dòng cũ), có maker-checker duyệt, net về 0, rồi mới chốt ngày và mở ngày T+1. Bổ sung: alert ngay khi net ≠ 0, job kiểm tra bản ghi nửa đường (viết lại job tính lãi idempotent theo banking-028). Kết quả: ngày sau không còn lệch, chỉ số "số ngày lệch trong tháng" từ 2 xuống 0, thời gian khắc phục từ hàng giờ xuống dưới 30 phút.
+### Trả lời mẫu khi phỏng vấn
+Trong sổ cái kế toán kép, mỗi giao dịch tạo cặp Nợ/Có cân bằng, và tôi thiết kế job kiểm tra bất invariant tổng Nợ bằng tổng Có theo từng ngày nghiệp vụ sau mỗi EOD. Truy vấn group by business_date having net khác 0; nếu có dòng trả về, ngày đó lệch, tôi không chuyển sang ngày mới. Lệch nhỏ có nguyên nhân rõ (làm tròn, bút toán thiếu) tôi phục hồi bằng bút toán điều chỉnh append-only — không sửa dòng cũ — có maker-checker; lệch lớn hoặc nguyên nhân không rõ tôi dừng ghi sổ và leo thang cấp quản lý để tìm root cause trước khi phục hồi. Tôi cũng theo dõi chỉ số: số ngày lệch, mức lệch trung bình, thời gian khắc phục mục tiêu dưới 30 phút. Thực tế: một đêm job phát hiện lệch 120 triệu do job tính lãi ghi một phần; tôi ghi 3 bút toán điều chỉnh append-only, chốt khi net = 0, và chỉ số số ngày lệch trong tháng từ 2 xuống 0.
+> Senior tip: Câu chốt là "không chuyển ngày mới nếu net ≠ 0". Sổ cái kép không cho phép "tạm sai rồi sửa sau" — sai số hôm nay sẽ làm sai sổ ngày mai và rất khó khôi phục. Hãy luôn kiểm tra invariant theo từng ngày (không chỉ theo tháng/quý), có alert tự động, và phục hồi bằng bút toán mới append-only có người duyệt, không bao giờ sửa dòng cũ.
+  `,
+  follow: [
+    'Tại sao không được chuyển sang ngày mới trước khi net = 0?',
+    'Lệch nhỏ có nguyên nhân rõ bạn phục hồi ra sao mà không phá tính bất biến của sổ cái?',
+    'Chỉ số nào bạn theo dõi để biết hệ thống sổ cái đang ổn định?'
+  ],
+  tags: ['core', 'double-entry', 'ledger', 'trial balance', 'invariant', 'EOD', 'monitoring']
+},
 );
