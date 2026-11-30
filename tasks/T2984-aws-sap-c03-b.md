@@ -1,6 +1,6 @@
 # T2984 — AWS SAP-C03: 40 câu chủ đề mới vào aws-sap-7.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/aws-sap-7.js`
 
@@ -25,3 +25,4 @@ Chủ đề:
 - Xong: `Status: DONE`, Notes ghi id + phân bổ domain/chủ đề.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
