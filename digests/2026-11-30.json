@@ -1,0 +1,67 @@
+{
+  "date": "2026-11-30",
+  "intro": "Tuần này hệ sinh thái Spring ra loạt bản phát hành đáng chú ý: Spring Cloud 2026.0.0 trên nền Spring Boot 4.2.0, Spring Batch 6.1 giảm mạnh số query metadata và cách làm human-in-the-loop cho agent bằng Spring AI 2.1. Ngoài ra có phiên Inside Java về dùng AI agent để chẩn đoán lỗi bộ nhớ JVM và bài của Docker về giới hạn quyền cho coding agent.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Spring Cloud 2026.0.0 (Paddington): nền Spring Boot 4.2.0, Cloud Bus gộp vào Stream, nhiều bản vá bảo mật",
+      "title": "Spring Cloud 2026.0.0 (aka Paddington) Has Been Released",
+      "url": "https://spring.io/blog/2026/11/20/spring-cloud-2026-0-0-has-been-released",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring Cloud 2026.0.0 dựng trên Spring Boot 4.2.0, các module chính lên 5.1.0. Spring Cloud Bus không còn là project riêng mà nằm trong Spring Cloud Stream 5.1.0. Gateway MVC thêm WebSocket và LocalResponseCache filter, Config Server thêm OAuth 2 client và backend Google Cloud Storage. RSocket/gRPC của Function và reactive Kafka Binder của Stream bị deprecate. Bản phát hành kèm nhiều CVE đã vá (Config, Gateway, Eureka, Kubernetes, Stream).",
+      "why": "Nếu hệ thống dùng Gateway, Config Server, OpenFeign hay Eureka thì đây là train bạn sẽ phải nâng cấp cùng Boot 4.2; danh sách CVE và deprecation cho biết chỗ cần kiểm tra trước.",
+      "interview_q": "Công ty có 40 microservice dùng Spring Cloud Gateway và Config Server. Bạn lên kế hoạch nâng một release train mới (kèm CVE) như thế nào để giảm rủi ro?",
+      "related": ["spring-001", "microservices-001"],
+      "tags": ["spring-cloud", "release"]
+    },
+    {
+      "title_vi": "Spring Batch 6.1 GA: giảm số query metadata, @JobParameter, PageableItemReader",
+      "title": "Spring Batch 6.1 is now GA!",
+      "url": "https://spring.io/blog/2026/11/19/spring-batch-6-1-0-available-now",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring Batch 6.1 dựa trên Spring Framework 7.1.0 và Spring Data 2026.1.0. Điểm mới: annotation {{@JobParameter}} để inject job parameter, {{PageableItemReader}} an toàn kiểu, hỗ trợ JSON Lines cho {{FlatFileItemWriter}}. Về hiệu năng, {{findJobExecutions}} từ 1 + 3N query xuống còn 2 và restart job không còn tốn thêm theo số lần chạy trước. Có breaking change ở builder, Avro cần khai báo trusted type, Derby bị deprecate.",
+      "why": "Batch job nặng ở ngân hàng/fintech thường chậm vì bảng metadata phình to; việc cắt N+1 query ở JobRepository ảnh hưởng trực tiếp tới thời gian khởi động và restart job.",
+      "interview_q": "Job batch xử lý 5 triệu bản ghi bị chậm dần sau vài tháng vận hành. Bạn điều tra metadata của Spring Batch và chunk size như thế nào?",
+      "related": ["spring-002"],
+      "tags": ["spring-batch", "performance"]
+    },
+    {
+      "title_vi": "Spring AI 2.1: tool call cần phê duyệt của con người và có thể tiếp tục sau khi restart",
+      "title": "Human in the Loop with Spring AI 2.1: Tool Calls That Survive a Restart",
+      "url": "https://spring.io/blog/2026/11/24/spring-ai-tool-call-confirmation-park-resume",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring AI 2.1 cho đánh dấu tool cần xác nhận bằng {{@Tool(requiresConfirmation = true)}}: khi model gọi tool đó, vòng lặp tạm dừng và trả về một response thường. Ứng dụng lưu trạng thái (qua Session API và Session Extensions, bản 0.11.0 do community duy trì), sau đó resume bằng quyết định allow/deny cho từng call, kể cả ở một JVM khác. Tác giả lưu ý không có timeout cho turn đang chờ và phía ứng dụng phải tự kiểm tra quyền người duyệt, chống replay.",
+      "why": "Agent gọi tool chuyển tiền hay sửa dữ liệu cần cơ chế duyệt bền vững, không giữ state trong RAM; đây là pattern park/resume tương tự saga hoặc workflow chờ duyệt.",
+      "interview_q": "Thiết kế agent có thể gọi tool hoàn tiền nhưng phải được người duyệt, và phê duyệt có thể đến sau vài giờ. State lưu ở đâu, và bạn đảm bảo tool chạy đúng một lần như thế nào?",
+      "related": ["ai-001", "security-001"],
+      "tags": ["spring-ai", "agent"]
+    },
+    {
+      "title_vi": "Inside Java: dùng AI agent với LangChain4j để chẩn đoán lỗi bộ nhớ JVM",
+      "title": "Transforming JVM Memory Troubleshooting: AI Agents and LangChain4j in Action",
+      "url": "https://inside.java/2026/11/29/jvm-memory-debugging/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Đây là phần abstract của một phiên JavaOne do Poonam Parhar trình bày, chưa phải bài kỹ thuật đầy đủ. Phiên nói về thu thập dữ liệu chẩn đoán (heap dump, GC log, output Native Memory Tracking), rồi dùng AI agent xây bằng LangChain4j để phân tích, đối chiếu lỗi và đề xuất cách xử lý. Trang không đưa số liệu hay code nên cần xem video để biết mức hiệu quả thực tế.",
+      "why": "Điều tra OutOfMemoryError là kỹ năng senior phải có; bài cho thấy hướng tự động hoá bước đọc heap dump, GC log và NMT, nhưng vẫn cần bạn hiểu dữ liệu gốc để kiểm chứng kết luận của AI.",
+      "interview_q": "Service Java bị OOM lặp lại trên production. Bạn thu thập và đọc những dữ liệu nào (heap dump, GC log, NMT) để tìm nguyên nhân, và bạn tin AI ở mức nào khi phân tích chúng?",
+      "related": ["jvm-001", "jvm-002"],
+      "tags": ["jvm", "troubleshooting"]
+    },
+    {
+      "title_vi": "Docker: chứng minh guardrail của AI coding agent thực sự hoạt động (sandbox microVM, network, filesystem, MCP)",
+      "title": "Prove your AI agent guardrails work",
+      "url": "https://www.docker.com/blog/prove-your-ai-agent-guardrails-work/",
+      "source": "Docker Blog",
+      "category": "devops",
+      "summary": "Bài lập luận rằng coding agent cần quyền tối thiểu và kiểm chứng được. Docker Sandboxes chạy agent trong microVM, với bốn lớp kiểm soát: chính sách network (deny thắng allow), filesystem mount, credential do proxy trên host chèn vào nên secret không vào VM, và truy cập MCP qua gateway. Có demo dùng lệnh {{sbx}} để chặn mount thư mục log. Tác giả nói rõ audit log chỉ ghi quyết định governance, và một số sự cố nêu trong bài là lời khai của người dùng/nhà nghiên cứu.",
+      "why": "Dev Java ngày càng cho agent chạy lệnh trong repo có credential; nguyên tắc least privilege, secret không đi vào môi trường chạy và kiểm tra bằng test là phần của thiết kế bảo mật cho CI/CD.",
+      "interview_q": "Bạn cho phép coding agent chạy trong repo công ty. Bạn giới hạn network, filesystem và secret thế nào, và kiểm chứng rằng các giới hạn đó thực sự hoạt động?",
+      "related": ["security-002", "devops-001"],
+      "tags": ["docker", "security"]
+    }
+  ]
+}
