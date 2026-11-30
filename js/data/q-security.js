@@ -9062,5 +9062,303 @@ Orchestrator -> Slack: alert kem runbook
   ],
   tags: ['Secret Leak', 'Supply Chain', 'GitHub Secret Scanning', 'Gitleaks', 'TruffleHog', 'IRSA', 'Vault', 'Short-lived Credentials']
 },
+{
+  id: 'security-106',
+  topic: 'security',
+  level: 'senior',
+  q: 'Quản lý secret (DB password, API key) trong Spring Boot chạy trên Kubernetes/AWS: tích hợp AWS Secrets Manager, xoay vòng mật khẩu DB không downtime, và tránh leak secret qua env/log/crash dump.',
+  a: `**Tóm tắt:** Secret không được lưu trong code, image, biến môi trường hay ConfigMap — phải đọc từ kho tập trung có mã hoá, phân quyền và audit (AWS Secrets Manager / HashiCorp Vault). Ứng dụng lấy secret qua IAM role (IRSA trên EKS), cache ngắn, và đặc biệt xử lý xoay vòng credential DB bằng **dual-user (luân phiên)** kết hợp **AWS Secrets Manager JDBC driver** để app tự retry khi password đổi — không phụ thuộc vào HikariCP maxLifetime.
 
+### 1. Tại sao không dùng biến môi trường / ConfigMap
+- Env var lộ qua {{/proc/<pid>/environ}}, core dump, {{kubectl describe pod}}, Docker inspect, Actuator {{/env}}, log crash, child process.
+- ConfigMap Kubernetes lưu plaintext (base64 không phải mã hoá) trong etcd; ai có quyền đọc ConfigMap đều thấy secret.
+- Không có audit ai đọc secret, không có versioning, không xoay vòng tự động.
+
+### 2. Kiến trúc đúng: Secret Manager + IRSA
+- **AWS Secrets Manager**: mã hoá bằng KMS (CMK tùy chỉnh), ghi CloudTrail mỗi {{GetSecretValue}}, hỗ trợ rotation tự động qua Lambda.
+- **IRSA (IAM Roles for Service Accounts)**: Pod gắn Kubernetes ServiceAccount ánh xạ sang IAM Role — ứng dụng dùng AWS SDK mặc định, token OIDC (mặc định 1 giờ, cấu hình được lên tới 24h) tự đổi bởi kubelet, **không có access key tĩnh**.
+- **Spring Cloud AWS 3.x** import secret trực tiếp thành property:
+~~~yaml
+spring:
+  config:
+    import: aws-secretsmanager:prod/payments/db
+  cloud:
+    aws:
+      region:
+        static: ap-southeast-1
+~~~
+Secret JSON trong Secrets Manager (ví dụ {{username}}, {{password}}, {{host}}) tự map thành {{spring.datasource.*}}. Không dùng {{optional:}} cho secret bắt buộc — app phải fail-fast nếu không đọc được.
+
+### 3. Xoay vòng mật khẩu DB không downtime (dual-user + JDBC driver)
+Vấn đề: HikariCP tạo connection với password tại thời điểm tạo; connection pool không tự đọc lại secret. Khi Lambda rotation đổi password (single-user), password cũ chết ngay — mọi connection mới fail cho đến khi app restart hoặc reload DataSource.
+
+Giải pháp production-ready gồm 2 lớp:
+
+**Lớp 1: Dual-user rotation (luân phiên 2 user DB)**
+- Tạo 2 user: {{app_user}} và {{app_user_clone}} cùng quyền.
+- Lambda rotation: mỗi lần chỉ đổi password của user **đang không dùng**, rồi chuyển {{AWSCURRENT}} sang user đó. User cũ vẫn hoạt động đến lần rotation sau.
+- App có cả một chu kỳ rotation (30-90 ngày) để refresh connection pool — gần như zero downtime.
+
+**Lớp 2: AWS Secrets Manager JDBC Driver (tự retry khi auth fail)**
+- Driver {{aws-secretsmanager-jdbc}} bọc driver thật (PostgreSQL/MySQL). Khi đăng nhập DB fail vì sai password, nó tự gọi Secrets Manager lấy secret mới và retry.
+- Cấu hình:
+~~~yaml
+spring:
+  datasource:
+    url: jdbc-secretsmanager:postgresql://db:5432/app
+    username: prod/payments/db   # tên secret, không phải user thật
+    driver-class-name: com.amazonaws.secretsmanager.sql.AWSSecretsManagerPostgreSQLDriver
+~~~
+Kết hợp dual-user + driver tự refresh = app tự phục hồi < 30 giây khi rotation, không cần rolling restart.
+
+### 4. Tránh leak secret trong log / crash dump / actuator
+- **Log**: không log object chứa password/token; mask trong {{toString()}}. Redact field {{password}}, {{token}}, {{secret}} ở appender. Spring Boot {{server.error.include-stacktrace=never}} production.
+- **Actuator**: chỉ expose {{health,info}} (xem security-058). {{/env}} không được bật công khai.
+- **Crash dump / heap dump**: {{-XX:-HeapDumpOnOutOfMemoryError}} production; nếu cần dump, dùng công cụ có che secret (heapdump analyzer).
+- **Exception message**: không để URL/query param chứa token lọt vào message; validate và sanitize input sớm.
+- **Pre-commit / CI**: gitleaks, trufflehog chặn secret vào git; quét image container.
+
+### 5. Các secret khác cần rotation
+- JWT signing key: xoay theo {{kid}}, publish public key mới trước, giữ key cũ trong JWKS đến khi token cũ hết hạn.
+- API key đối tác: hỗ trợ **hai key song song** trong thời gian đối tác chuyển đổi.
+- Encryption key dữ liệu (PII): envelope encryption, xoay DEK, giữ KEK cũ để giải mã dữ liệu cũ (xem security-104).
+
+### 6. Vận hành và sự cố
+- Alert khi secret sắp quá hạn rotation hoặc rotation fail; theo dõi {{AWSCURRENT}} version age.
+- Diễn tập rotation trên staging trước, đo thời gian app phục hồi.
+- Không log giá trị secret, kể cả khi lỗi; che trong exception và actuator.
+- Quét secret trong git bằng gitleaks/trufflehog, chặn ở pre-commit và CI.
+- Multi-region: dùng replica secret, nhưng nhớ replica có thể trễ; không hard-code region.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Hệ thống thanh toán core ngân hàng (Spring Boot 3, PostgreSQL trên RDS, 12 microservice) sau khi rotation mật khẩu DB qua AWS Secrets Manager (chu kỳ 30 ngày, single-user rotation) gặp lỗi "FATAL: password authentication failed" trên 40% connection pool trong 20 phút. Các alert PagerDuty nổ liên tục, người dùng không thanh toán được.
+- **Điều tra**: CloudTrail xác nhận Lambda rotation chạy thành công lúc 02:00, {{AWSCURRENT}} đã chuyển sang version mới. Tuy nhiên HikariCP {{maxLifetime=30 phút}} (mặc định) vẫn tạo connection mới bằng mật khẩu đã cache; Spring Cloud AWS import secret lúc startup, không tự refresh. Env var {{SPRING_DATASOURCE_PASSWORD}} vẫn giữ giá trị cũ.
+- **Nguyên nhân gốc**: Ứng dụng đọc secret một lần lúc khởi động và cache vô hạn; HikariCP không biết secret đã đổi. {{optional:}} config khiến app dùng giá trị cache cũ thay vì fail-fast.
+- **Cách xử lý**: (1) Bật **alternating users** ({{app_user}} / {{app_user_clone}}) trong Lambda rotation. (2) Triển khai **AWS Secrets Manager JDBC driver** tự intercept lỗi authentication, fetch secret mới và retry. (3) Bỏ {{optional:}} cho secret bắt buộc, thêm health check đọc secret mỗi 5 phút.
+- **Kết quả đo được**: Lần rotation sau 0 connection fail, metrics HikariCP ổn định. Thử nghiệm chaos: kill pod ngẫu nhiên khi rotation, app tự phục hồi < 30 giây. MTTD từ 8 phút xuống < 1 phút nhờ alert {{hikaricp.connections.creation}} spike.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi dùng AWS Secrets Manager cho mật khẩu DB, em không chỉ cấu hình đọc secret lúc khởi động. Em luôn bật alternating users trong Lambda rotation để mật khẩu cũ vẫn hoạt động đến lần xoay kế tiếp, vì HikariCP không tự đọc lại secret. Em cũng triển khai AWS Secrets Manager JDBC driver: nó tự intercept lỗi authentication, fetch secret mới từ Secrets Manager và retry đăng nhập, nên app gần như zero downtime khi rotation. Em từng gặp sự cố production rotation thành công mà mọi connection mới của app đều dùng mật khẩu cũ trong 20 phút; sau khi bật alternating users và driver tự refresh, các lần rotation sau 0 lỗi connection."
+
+> Senior tip: sự cố production điển hình không phải "không đọc được secret" mà là **rotation thành công nhưng app vẫn dùng mật khẩu cũ** vài giờ sau đó. Hãy coi rotation là một thay đổi hạ tầng có test: chạy rotation ở staging, theo dõi tỉ lệ lỗi đăng nhập DB, và có runbook rollback. Nếu dùng RDS IAM auth thì đơn giản hơn nhiều — không còn password để xoay, chỉ cần cấp token ngắn hạn.
+`,
+  follow: [
+    'Vì sao HikariCP vẫn lỗi sau khi Secrets Manager đã rotation thành công?',
+    'RDS IAM database authentication thay thế password rotation như thế nào và có hạn chế gì?',
+    'Làm sao xoay JWT signing key mà người dùng không bị đăng xuất hàng loạt?'
+  ],
+  tags: ['AWS Secrets Manager', 'Rotation', 'Spring Boot', 'HikariCP', 'KMS', 'IRSA', 'Secret Zero']
+},
+{
+  id: 'security-107',
+  topic: 'security',
+  level: 'senior',
+  q: 'Chống brute force đăng nhập và OTP cho hệ thống ngân hàng: rate limit theo user/IP, lockout tăng dần (exponential backoff), CAPTCHA, device fingerprint, phát hiện credential stuffing. Cách implement production-ready với Redis?',
+  a: `**Tóm tắt:** Phòng thủ nhiều lớp: rate limit tại gateway (IP) + ở app (user, device, phone), lockout tăng dần thay vì khóa vĩnh viễn, CAPTCHA sau N lần fail, device fingerprint + behavioral analysis cho credential stuffing, OTP throttling theo số điện thoại. Dùng Redis với Lua script atomic cho counter phân tán.
+
+### 1. Hai tầng rate limiting
+| Tầng | Phạm vi | Algorithm | Config ví dụ |
+|---|---|---|---|
+| **Gateway/WAF** | IP, subnet, ASN | Token bucket | 100 req/min/IP, burst 20 |
+| **Application** | User, device, phone | Sliding window + exponential backoff | 5 fail → lock 15m, 10 fail → 1h, 20 fail → 24h |
+
+Gateway chặn volumetric attack, bot; app biết ngữ cảnh nghiệp vụ (sai mật khẩu 5 lần → lock account, không phải lock IP).
+
+### 2. Account Lockout — Exponential Backoff (không khóa vĩnh viễn)
+- Fail 1-4: không lock, chỉ rate limit.
+- Fail 5: lock 15 phút.
+- Fail 10: lock 1 giờ.
+- Fail 20: lock 24 giờ, yêu cầu MFA reset qua email/SMS.
+- Unlock: tự động sau timeout, hoặc admin unlock, hoặc user self-service qua link email.
+- **Quan trọng**: cửa sổ đếm (COUNT_WINDOW) phải DÀI hơn thời gian khóa lớn nhất (24h), nếu không counter reset sau mỗi lần khóa và không bao giờ leo lên mức khóa 1h/24h.
+
+### 3. CAPTCHA — Human Verification
+- Trigger: sau 3-5 lần fail, hoặc risk score cao (new device, new geo, VPN/Tor, IP reputation xấu).
+- Provider: **hCaptcha** (privacy-friendly), **reCAPTCHA v3** (invisible, score-based), **Turnstile** (Cloudflare).
+- Accessibility: cung cấp audio challenge, fallback cho screen reader.
+- Ngưỡng CAPTCHA/lockout đặt trong config động (feature flag, Spring Cloud Config) để chỉnh nhanh khi đang bị tấn công, không cần deploy.
+
+### 4. Credential Stuffing Detection
+- **Dữ liệu**: danh sách credential bị leak (Have I Been Pwned, internal breach DB).
+- **Kiểm tra**: registration/password change → check PwnedPasswords API (k-anonymity model, chỉ gửi 5 char đầu SHA-1).
+- **Behavioral**: device fingerprint (canvas, font, timezone, battery), IP reputation (AbuseIPDB), impossible travel (login từ 2 quốc gia trong 1h), user agent anomaly.
+- **Response**: force MFA, step-up authentication, notify user, temporary lock.
+
+~~~java
+// PwnedPasswords check (k-anonymity)
+public boolean isPwned(String password) {
+    String sha1 = sha1(password).toUpperCase();
+    String prefix = sha1.substring(0, 5);
+    String suffix = sha1.substring(5);
+    String response = webClient.get().uri("https://api.pwnedpasswords.com/range/" + prefix)
+        .retrieve().bodyToMono(String.class).block();
+    return Arrays.stream(response.split("\\r?\\n"))
+        .anyMatch(line -> line.startsWith(suffix + ":"));
+}
+~~~
+
+### 5. OTP Throttling (ngân hàng)
+- Giới hạn số OTP gửi mỗi SĐT: 3/giờ, 10/ngày.
+- OTP có TTL ngắn (3-5 phút), one-time, bind với transaction (amount, recipient).
+- Chống brute OTP: 3 lần sai → invalidate OTP, yêu cầu gửi mới; rate limit verify endpoint per IP+phone.
+- Không trả message phân biệt "OTP sai" vs "OTP hết hạn" (oracle).
+
+### 6. Distributed Rate Limit với Redis (Lua atomic)
+~~~java
+@Service
+@RequiredArgsConstructor
+public class LoginProtectionService {
+    private final RedisTemplate<String, String> redis;
+    private static final int MAX_ATTEMPTS = 5;
+    private static final Duration COUNT_WINDOW = Duration.ofHours(24);
+
+    // Lua script: INCR + EXPIRE atomic, trả về count sau khi tăng
+    private static final String INCR_SCRIPT = """
+        local current = redis.call('INCR', KEYS[1])
+        if current == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+        return current
+    """;
+
+    public void recordFailedAttempt(String username, String ip, String deviceId) {
+        // Đếm theo USER (botnet đổi IP liên tục, đếm theo IP vô hiệu)
+        Long userCount = redis.execute((RedisCallback<Long>) con -> {
+            return (Long) con.eval(INCR_SCRIPT, 1, "login:fail:user:" + username, String.valueOf(COUNT_WINDOW.toSeconds()));
+        });
+        // Đếm riêng theo IP (cho rate limit/CAPTCHA)
+        Long ipCount = redis.execute((RedisCallback<Long>) con -> {
+            return (Long) con.eval(INCR_SCRIPT, 1, "login:fail:ip:" + ip, String.valueOf(COUNT_WINDOW.toSeconds()));
+        });
+        // Đếm theo device (credential stuffing thường cùng device fingerprint)
+        Long deviceCount = redis.execute((RedisCallback<Long>) con -> {
+            return (Long) con.eval(INCR_SCRIPT, 1, "login:fail:device:" + deviceId, String.valueOf(COUNT_WINDOW.toSeconds()));
+        });
+
+        if (userCount >= MAX_ATTEMPTS) {
+            lockAccount(username, calculateLockDuration(userCount), userCount);
+        }
+    }
+
+    private Duration calculateLockDuration(long attempts) {
+        if (attempts >= 20) return Duration.ofHours(24);
+        if (attempts >= 10) return Duration.ofHours(1);
+        return Duration.ofMinutes(15);
+    }
+
+    private void lockAccount(String username, Duration duration, long attempts) {
+        redis.opsForValue().set("login:lock:" + username, "LOCKED", duration);
+        auditLog.warn("Account locked: user={}, duration={}, attempts={}", username, duration, attempts);
+    }
+
+    public boolean isLocked(String username) {
+        return Boolean.TRUE.equals(redis.hasKey("login:lock:" + username));
+    }
+}
+~~~
+
+### 7. Monitoring & Alerting
+- Metrics: {{login.failure.rate}}, {{login.lockout.count}}, {{captcha.challenge.rate}}, {{credential.stuffing.detected}}.
+- Alert: spike failure rate > 5x baseline, lockout > 100 accounts/15m, new geo login for admin.
+- Dashboard: real-time login heatmap (geo, device, outcome).
+
+### Ví dụ đời thực
+- **Triệu chứng**: Ứng dụng quản lý lương (Spring Boot, PostgreSQL, Redis) bị **credential stuffing**: kẻ tấn công thử 2 triệu cặp email/mật khẩu lộ từ trang khác, phân tán qua 40.000 IP, mỗi IP chỉ vài lần — rate limit theo IP (100 lần/phút) không bắt được. Khoảng 900 tài khoản bị chiếm trước khi phát hiện.
+- **Điều tra**: Xem counter trong Redis — botnet, mỗi IP chỉ thử 1-2 lần. Nhật ký cho thấy User-Agent giống nhau, truy cập nhiều tài khoản.
+- **Nguyên nhân gốc**: Chỉ giới hạn theo IP, không giới hạn theo tài khoản, không khóa tăng dần, không có CAPTCHA, không kiểm tra PwnedPasswords.
+- **Cách xử lý**: (1) Giới hạn theo tài khoản (cửa sổ trượt): 5 lần fail khóa 15 phút, 10 lần 1 giờ, 20 lần 24 giờ — exponential backoff. (2) Bật CAPTCHA sau 3-5 lần fail. (3) Khi đăng ký/đổi mật khẩu, đối chiếu PwnedPasswords. (4) Trả thông báo chung sai tên tài khoản hoặc mật khẩu cho cả hai trường hợp.
+- **Kết quả**: Số lần đăng nhập sai giảm hơn 90% trong 2 tuần; không ghi nhận đăng nhập thành công từ danh sách mật khẩu rò rỉ trong 60 ngày; điều chỉnh ngưỡng CAPTCHA qua cấu hình động.
+
+### Trả lời mẫu khi phỏng vấn
+"Em bảo vệ endpoint đăng nhập theo lớp: trước hết giới hạn số lần thử theo tài khoản, không chỉ theo IP, vì attacker dùng botnet với nhiều IP. Dùng cửa sổ trượt và khóa tăng dần: 5 lần sai khóa 15 phút, 10 lần 1 giờ, 20 lần 24 giờ, tránh khóa vĩnh viễn làm phiền người dùng hợp pháp. Sau 3-5 lần fail bật CAPTCHA để phân biệt người và máy. Khi đăng ký hoặc đổi mật khẩu, em đối chiếu với PwnedPasswords, dịch vụ công khai liệt kê mật khẩu đã rò rỉ, và luôn trả thông báo chung sai tên tài khoản hoặc mật khẩu để attacker không biết tên nào tồn tại. Theo dõi chỉ số số lần đăng nhập sai và số tài khoản bị khóa, thiết lập cảnh báo khi số liệu vọt lên ngưỡng, và để ngưỡng CAPTCHA/lockout trong cấu hình động để điều chỉnh nhanh khi đang bị tấn công mà không phải triển khai lại ứng dụng."
+
+> Senior tip: **Không chỉ rate limit IP** — attacker dùng botnet (nghìn IP). Rate limit per **user** là quan trọng hơn. Lockout phải có **exponential backoff** để không DoS legitimate user. Luôn check **PwnedPasswords** khi đăng ký/đổi pass (NIST SP 800-63B khuyến nghị). Để ngưỡng CAPTCHA/lockout trong config động để chỉnh nhanh khi đang bị tấn công, không cần deploy. Trả cùng một thông báo lỗi cho "sai user" và "sai mật khẩu" để chống dò username. Với ngân hàng: bắt buộc MFA cho mọi login, device registration (trusted device bypass CAPTCHA).
+`,
+  follow: [
+    'Rate limit sliding window vs fixed window vs token bucket — khác nhau như thế nào cho login?',
+    'Credential stuffing vs password spraying — khác nhau ở đâu, detect như thế nào?',
+    'Làm sao balance UX (ít friction) vs security (chống brute force) cho user hợp pháp?'
+  ],
+  tags: ['Brute Force', 'Rate Limiting', 'Account Lockout', 'CAPTCHA', 'Credential Stuffing', 'PwnedPasswords', 'Redis', 'MFA', 'OTP']
+},
+{
+  id: 'security-108',
+  topic: 'security',
+  level: 'lead',
+  q: 'Thiết kế audit log cho ngân hàng: đảm bảo đầy đủ, bất biến (tamper-evident), chống sửa/xoá và tra soát được khi kiểm toán. Kiến trúc storage (WORM, hash chain, external anchor), phân quyền tách biệt, và các điểm thất bại thực tế.',
+  a: `**Tóm tắt:** Audit log là **bằng chứng pháp lý**, không phải app log. Phải trả lời ai làm gì, khi nào, từ đâu, trên đối tượng nào, kết quả ra sao — và phải **append-only, chống sửa, đủ dài để tra soát**. Kiến trúc thực tế: ghi cùng transaction qua **outbox**, lưu Postgres partition theo tháng, chuỗi hash + neo định kỳ vào **WORM storage** (S3 Object Lock compliance mode), phân quyền tách biệt, và có job kiểm tra toàn vẹn định kỳ.
+
+### 1. Nội dung event (đủ cho forensic)
+- **Actor**: user id, loại chủ thể (user/service/admin), tenant, session id.
+- **Hành động**: mã sự kiện có version ({{TRANSFER_APPROVE_V1}}), kênh (mobile, API, batch).
+- **Đối tượng**: loại + id, **trước/sau** hoặc diff, hạn chế raw PII.
+- **Bối cảnh**: thời gian UTC, trace id, IP, device id, kết quả (success/deny/error), lý do từ chối.
+- **Toàn vẹn**: id tăng dần, hash bản ghi trước và hiện tại, chữ ký/neo theo lô.
+
+### 2. Ghi audit không được mất giao dịch (Outbox Pattern)
+- Trong **cùng transaction nghiệp vụ**, ghi event vào bảng {{audit_outbox}}; worker đọc và đẩy sang kho audit. Tránh dual-write (ghi DB rồi gọi Kafka) vì một trong hai có thể fail.
+- Với sự kiện rủi ro cao (chuyển tiền, đổi quyền), **fail-closed**: không ghi được audit thì không cho giao dịch thành công.
+- Ghi **intent log** trước hành động nhạy cảm và ghi kết quả sau; nếu crash giữa chừng vẫn biết đã có ý định.
+
+### 3. Bất biến và chống sửa (Tamper-Evident)
+- Bảng audit chỉ cấp quyền {{INSERT}} và {{SELECT}} cho app; **revoke UPDATE/DELETE**. Dùng role riêng, không dùng chung credential với app DB.
+- Partition theo tháng, detach partition cũ sang storage lạnh.
+- **Hash chain**: {{h_n = SHA-256(h_n-1 || canonical_json(event))}}. Sửa một bản ghi sẽ làm gãy toàn bộ chuỗi phía sau.
+- **Neo (anchor)**: định kỳ ký số root hash và đẩy lên S3 Object Lock (compliance mode) hoặc dịch vụ notarize độc lập; kẻ có quyền DB vẫn không sửa được bản neo.
+- Hash chain đòi hỏi **một writer tuần tự** (ví dụ một worker đọc outbox theo thứ tự rồi ghi): nhiều pod ghi song song sẽ cùng đọc một {{prev_hash}} và chuỗi bị rẽ nhánh.
+- Job định kỳ phát hiện hash mismatch, bản ghi thiếu so với outbox; alert ngay, không tự "sửa" dữ liệu. Đừng dựa vào gap của {{seq}}: sequence PostgreSQL vốn có gap khi transaction rollback, nên gap seq không chứng minh bị xoá — chuỗi hash mới là bằng chứng.
+
+~~~sql
+CREATE TABLE audit_event (
+    seq          BIGSERIAL PRIMARY KEY,
+    event_id     UUID NOT NULL UNIQUE,
+    occurred_at  TIMESTAMPTZ NOT NULL,
+    actor_id     TEXT,
+    tenant_id    TEXT,
+    action       TEXT NOT NULL,
+    object_type  TEXT NOT NULL,
+    object_id    TEXT,
+    outcome      TEXT NOT NULL,
+    payload      JSONB NOT NULL,
+    prev_hash    BYTEA NOT NULL,
+    hash         BYTEA NOT NULL
+);
+REVOKE ALL ON audit_event FROM PUBLIC;
+GRANT INSERT, SELECT ON audit_event TO app_role;   -- KHÔNG UPDATE/DELETE/TRUNCATE
+-- Owner của bảng là một role riêng (chỉ dùng cho migration, có phê duyệt),
+-- vì owner luôn sửa/xoá được bất kể GRANT
+~~~
+- Trên production nên {{PARTITION BY RANGE (occurred_at)}} theo tháng; lưu ý với bảng partition, PK/unique phải chứa cột phân vùng, ví dụ {{PRIMARY KEY (occurred_at, seq)}} và {{event_id}} unique cũng phải kèm {{occurred_at}}.
+
+### 4. Lưu trữ, retention và PII
+- Retention theo quy định nội bộ và NHNN; xác định thời hạn, legal hold và quy trình xoá. Với PII, che hoặc mã hoá số tài khoản, CCCD.
+- Không ghi mật khẩu, token, CVV, full PAN; audit log cũng là mục tiêu tấn công nên phải mã hoá at-rest. Mọi truy cập vào audit phải được log lại (audit the auditors), dùng break-glass có phê duyệt.
+
+### 5. Tra soát và vận hành
+- Index theo {{occurred_at}}, {{actor_id}}, {{object_id}}, {{trace_id}}; đồng bộ giờ bằng NTP/chrony và lưu UTC, vì lệch giờ làm bằng chứng mất giá trị.
+- Dashboard cần có: backlog outbox, tỉ lệ verify fail, độ trễ tới kho audit; và diễn tập restore từ cold storage để verify hash chain.
+
+### 6. Điểm thất bại thường gặp
+- Ghi audit bằng {{@Async}} rồi mất event khi pod bị kill — không có giao dịch bảo đảm.
+- Chỉ lưu "thành công", bỏ qua lần bị từ chối — kiểm toán cần cả deny để phát hiện dò quyền.
+- Retention ngắn hơn yêu cầu, hoặc xoá partition mà không kiểm tra legal hold.
+- Hash chain nhưng root hash nằm cùng DB — kẻ sửa DB sửa được cả neo.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Hệ thống chuyển tiền ngân hàng (core banking, 500TPS peak, PostgreSQL + Kafka) bị kiểm toán phát hiện thiếu log cho 1.200 giao dịch chuyển tiền trong tháng 3. Team dev xác nhận code có ghi audit nhưng log không có trong bảng. Đồng thời một admin DB từng chạy {{DELETE FROM audit_event WHERE occurred_at < '2024-01-01'}} để "dọn dẹp" mà không qua quy trình legal hold.
+- **Điều tra**: So sánh {{audit_outbox}} (bảng trung gian trong cùng transaction) với {{audit_event}} (kho audit cuối cùng): outbox có 1.200 record mà event thiếu. Worker đọc outbox đẩy sang event crash do OOM khi xử lý batch lớn, message bị nack nhưng không retry vì config {{maxAttempts=1}}. Việc xoá partition thẳng DB làm gãy hash chain: verify job báo mismatch tại seq 45.892, nhưng team không có alert cho verify fail nên không biết.
+- **Nguyên nhân gốc**: (1) Worker outbox không có retry/backoff, crash im lặng. (2) Hash chain verify job chạy 1 lần/ngày nhưng không alert khi mismatch. (3) Partition detach/xoá dùng role owner thay vì role app, bypass GRANT. (4) Thiếu legal hold check trước xoá dữ liệu.
+- **Cách xử lý**: (1) Worker outbox: thêm {{@Retryable}} với exponential backoff, dead-letter queue cho message fail sau 3 lần. (2) Verify job: chạy mỗi giờ, alert PagerDuty ngay khi hash mismatch hoặc seq gap > 100. (3) Revoke DELETE/TRUNCATE cho owner, chỉ cho phép qua stored procedure có audit parameter. (4) Legal hold flag trên partition, block xoá nếu flag=true.
+- **Kết quả đo được**: Verify job chạy hourly, alert < 5 phút khi mismatch. Worker retry xử lý 99.9% message, 0 event mất trong 60 ngày. Kiểm toán tháng sau: 0 finding audit log, hash chain intact từ seq 1 đến 2.4M.
+
+### Trả lời mẫu khi phỏng vấn
+"Em thiết kế audit log theo nguyên tắc bất biến: ghi vào outbox trong cùng transaction nghiệp vụ, worker đọc outbox đẩy sang kho audit append-only. Hash chain SHA-256 liên kết từng bản ghi, root hash neo định kỳ lên S3 Object Lock (WORM) nên kẻ có quyền DB cũng không sửa được. Em từng xử lý sự cố worker OOM làm mất 1.200 event: thêm retry với dead-letter queue, verify job hourly alert ngay khi hash mismatch, revoke DELETE cho owner. Kiểm toán sau đó 0 finding. Em nhấn mạnh audit log là bằng chứng pháp lý, không phải app log — phải log cả lần từ chối, đồng bộ giờ UTC, và có drill restore từ cold storage định kỳ."
+
+> Senior tip: câu hỏi kiểm toán khó nhất không phải "có log không" mà là **"chứng minh không ai sửa được log"**. Hash chain + WORM + tách quyền là bộ ba tối thiểu; hãy test bằng cách cố sửa một bản ghi trong môi trường staging và xem alert có nổ. Đừng biến audit thành nút thắt hiệu năng: outbox + partition giữ được throughput, còn fail-closed chỉ nên áp cho giao dịch tài chính và thay đổi quyền.
+`,
+  follow: [
+    'Vì sao không nên ghi audit trực tiếp vào Kafka trong cùng transaction nghiệp vụ?',
+    'Hash chain phát hiện sửa đổi nhưng làm sao chứng minh không bị xoá cả một đoạn ở cuối?',
+    'Retention nhiều năm xung đột với yêu cầu xoá dữ liệu cá nhân như thế nào?'
+  ],
+  tags: ['Audit Log', 'WORM', 'Hash Chain', 'Outbox', 'Banking', 'Compliance', 'PCI DSS', 'Immutable Storage', 'S3 Object Lock']
+},
 );
