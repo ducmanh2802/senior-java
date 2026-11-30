@@ -21864,5 +21864,222 @@ Hệ thống e-commerce 200k RPS, Redis Cluster 6 shard. Sự cố: 1 shard netw
     'Sentinel vs Cluster failover time khác nhau ra sao, và khi nào chọn cái nào?'
   ],
   tags: ['Redis', 'failover', 'fail-open', 'fail-closed', 'circuit breaker', 'Resilience4j', 'Lettuce', 'bulkhead', 'distributed lock', 'rate limit', 'session', 'advisory lock', 'chaos engineering']
+},
+{
+  id: 'jpa-106',
+  topic: 'jpa',
+  level: 'senior',
+  q: 'Import 1 triệu dòng vào bảng PostgreSQL đã có nhiều chỉ mục phụ và khóa ngoại: Hibernate batch_size giúp gì, tại sao chi phí thực tế lại nằm ở việc duy trì chỉ mục và kiểm tra khóa ngoại, và bạn tối ưu thế nào trên production?',
+  a: `**Tóm tắt:** Hibernate batch_size giúp gom nhiều câu INSERT thành một lần gọi executeBatch, giảm round-trip giữa ứng dụng và PostgreSQL. Nhưng mỗi INSERT vẫn phải cập nhật mọi chỉ mục phụ và kiểm tra khóa ngoại, nên với bảng lớn chi phí duy trì chỉ mục thường lớn hơn chi phí gọi mạng. Cách tối ưu: bật batch_size và order_inserts, dùng SEQUENCE với pooled optimizer để id đã biết trước khi insert, flush/clear theo lô để giải phóng persistence context; trên production tạm bỏ chỉ mục không thiết yếu, load vào bảng staging rồi chèn bằng một câu INSERT...SELECT, sau đó rebuild chỉ mục và chạy ANALYZE.
+
+### Cơ chế: mỗi INSERT vẫn duy trì toàn bộ chỉ mục
+Khi Hibernate thực thi một câu INSERT, PostgreSQL không chỉ ghi dòng mới vào bảng mà còn:
+1. Chèn giá trị khóa chính vào B-tree của chỉ mục chính (có thể gây tách trang nếu giá trị key ngẫu nhiên như UUID v4).
+2. Chèn giá trị vào từng chỉ mục phụ (index trên status, created_at, customer_id...): mỗi chỉ mục là một B-tree riêng, phải tìm vị trí chèn, có thể tách trang.
+3. Kiểm tra khóa ngoại: PostgreSQL tra bảng tham chiếu để xác nhận giá trị cha tồn tại; nếu bảng tham chiếu không có chỉ mục trên cột khóa, có thể quét toàn bộ bảng cho mỗi dòng con.
+4. Kiểm tra ràng buộc UNIQUE, CHECK và chạy trigger nếu có.
+Vì vậy 1 triệu INSERT nhân với (1 chỉ mục chính + 3 chỉ mục phụ + 2 khóa ngoại) có thể là hàng triệu thao tác duy trì cây B-tree, chi phí này không phụ thuộc Hibernate gom batch hay không.
+
+### Cấu hình Hibernate batch
+~~~yaml
+spring:
+  jpa:
+    properties:
+      hibernate.jdbc.batch_size: 100
+      hibernate.order_inserts: true      # gom INSERT cùng loại đứng liền nhau
+      hibernate.order_updates: true
+  datasource:
+    url: jdbc:postgresql://db:5432/app   # pgjdbc tự gom batch; reWriteBatchedInserts là cờ của MySQL, không có ở PostgreSQL
+~~~
+~~~java
+@Id
+@GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "tx_seq")
+@SequenceGenerator(name = "tx_seq", sequenceName = "tx_id_seq", allocationSize = 100)
+private Long id;
+~~~
+~~~java
+@Transactional
+public void importTransactions(List<TxRow> rows) {
+    int chunk = 500;                     // bội số của batch_size
+    for (int i = 0; i < rows.size(); i += chunk) {
+        List<TxRow> part = rows.subList(i, Math.min(i + chunk, rows.size()));
+        for (TxRow r : part) em.persist(mapper.toEntity(r));
+        em.flush();                      // đẩy batch xuống DB
+        em.clear();                      // giải phóng persistence context (snapshot + dirty check)
+    }
+}
+~~~
+Luôn flush trước clear; ngược lại thay đổi chưa đẩy xuống DB sẽ bị bỏ im lặng. Sau clear entity trở về trạng thái detached, không truy cập quan hệ lazy nữa.
+
+### Chiến lược production: giảm chi phí duy trì chỉ mục
+Với bảng đã lớn và có nhiều chỉ mục phụ, mỗi INSERT vẫn tốn chi phí duy trì cây B-tree và kiểm tra khóa ngoại, chi phí này không biến mất nhờ batch_size. Các bước chuẩn trên production:
+1. Tắt hoặc xóa các chỉ mục không thiết yếu trước khi load (giữ chỉ khóa chính và chỉ mục duy nhất bắt buộc).
+2. Load dữ liệu vào bảng staging (bảng tạm, không có chỉ mục) bằng Hibernate batch hoặc COPY.
+3. Chèn từ staging vào bảng chính bằng một câu INSERT...SELECT, database duy trì chỉ mục một lần cho toàn bộ tập chèn thay vì từng dòng.
+4. Rebuild các chỉ mục đã tắt và chạy ANALYZE để planner có thống kê mới.
+5. Chia thành các transaction ngắn (commit mỗi 50.000–100.000 dòng) để tránh WAL phình to và giữ khóa lâu.
+
+### Bảng trade-off
+| Cách làm | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Hibernate batch (batch_size + flush/clear) | Giữ lifecycle entity, cascade, đơn giản | Vẫn duy trì mỗi chỉ mục trên từng INSERT, chậm với bảng có nhiều chỉ mục |
+| Bỏ chỉ mục, staging, INSERT...SELECT | Duy trì chỉ mục một lần cho toàn bộ tập, nhanh nhất | Không có cascade/lifecycle, cần migration schema tạm, downtime nếu rebuild lâu |
+| Chia transaction ngắn | WAL không phình, khóa ngắn | Nếu job thất bại giữa chừng, phần đã commit không rollback được, cần idempotent |
+
+### Pitfall production
+- GenerationType.IDENTITY buộc Hibernate lấy id sau mỗi INSERT, làm tắt hoàn toàn batch insert; kiểm tra mọi @GeneratedValue trước khi bulk.
+- Gọi query JPQL trong vòng lặp insert gây auto-flush sớm, phá batch. Tránh đọc DB giữa vòng lặp; nạp dữ liệu tham chiếu vào Map trước.
+- batch_size quá lớn giữ nhiều statement đã prepare trong bộ nhớ; bắt đầu từ 50–200, tăng dần và đo.
+- Xóa chỉ mục trên bảng đang phục vụ giao dịch trực tiếp làm query đọc chậm; hãy làm trong cửa sổ bảo trì hoặc trên bảng standby.
+- Sau clear, entity detached; sửa entity cũ không ghi xuống DB được.
+
+### Ví dụ đời thực
+Hệ thống nhập 1 triệu lịch sử giao dịch thẻ tín dụng vào PostgreSQL 15 mỗi đêm. Ban đầu dùng Hibernate persist với IDENTITY, không flush/clear, bảng có 4 chỉ mục phụ và 2 khóa ngoại: job mất 52 phút, log SQL có 1 triệu INSERT riêng lẻ (batch size thực tế = 1), heap tăng gần 1.4 GB. Điều tra qua logger BatchingBatch thấy "Executing batch size: 1". Sửa sang SEQUENCE allocationSize 100 (sequence INCREMENT BY 100), bật batch_size 100 + order_inserts, flush/clear mỗi 500 dòng, commit mỗi 50.000 dòng; đồng thời tắt 2 chỉ mục phụ không dùng trong giờ nhập, load vào bảng staging rồi INSERT...SELECT, rebuild chỉ mục và ANALYZE. Kết quả: job còn 4 phút, heap ổn định dưới 300 MB, số statement từ 1 triệu xuống khoảng 11.000 batch, latency API giao dịch không bị ảnh hưởng trong giờ nhập.
+
+### Trả lời mẫu khi phỏng vấn
+"Với 1 triệu dòng, tôi tập trung hai trục: giảm số lần gọi DB và giữ persistence context nhỏ. Tôi dùng SEQUENCE với pooled optimizer, allocationSize khớp với INCREMENT BY của sequence, vì IDENTITY buộc Hibernate lấy id sau mỗi insert làm tắt batching. Bật hibernate.jdbc.batch_size khoảng 100 và order_inserts, rồi persist theo lô với flush/clear định kỳ để giải phóng bộ nhớ. Nhưng quan trọng hơn, khi bảng đã lớn và có nhiều chỉ mục phụ plus khóa ngoại, mỗi INSERT vẫn phải duy trì cây B-tree và kiểm tra khóa ngoại, chi phí này lớn hơn round-trip gọi mạng. Trên production tôi tạm bỏ chỉ mục không thiết yếu, load vào bảng staging rồi chèn bằng một câu INSERT...SELECT để database duy trì chỉ mục một lần cho toàn bộ tập, sau đó rebuild chỉ mục và chạy ANALYZE. Tôi cũng chia transaction ngắn để WAL không phình to, tránh chặn vacuum và làm chậm commit. Cuối cùng tôi đo bằng logger BatchingBatch hoặc generate_statistics: số batch phải gần tổng dòng chia batch_size, không phải 'batch size: 1' hay một triệu statement riêng lẻ."
+
+> Senior tip: đừng cải tiến chỉ ở phía ứng dụng. Với bulk insert lớn, hãy đo thời gian, kích thước chỉ mục, WAL và buffer pool hit rate trước và sau. Nếu bảng đã lớn và có nhiều chỉ mục phụ, tắt chỉ mục không thiết yếu, load vào bảng staging rồi chèn bằng INSERT...SELECT thường hiệu quả hơn nhiều so với chỉ bật batch_size.`,
+  follow: [
+    'Vì sao IDENTITY làm tắt hoàn toàn batch insert, và SEQUENCE + pooled optimizer giải quyết như thế nào?',
+    'Làm sao chứng minh Hibernate batching thật sự đang chạy thay vì chỉ là cấu hình?',
+    'Khi nào nên tắt chỉ mục phụ và dùng bảng staging thay vì Hibernate batch trực tiếp?'
+  ],
+  tags: ['batch insert', 'Hibernate 6', 'SEQUENCE', 'pooled optimizer', 'flush clear', 'secondary index', 'foreign key', 'staging table', 'PostgreSQL']
+},
+{
+  id: 'jpa-107',
+  topic: 'jpa',
+  level: 'senior',
+  q: 'Màn hình danh sách đơn hàng chỉ hiển thị 5 cột nhưng cần sắp xếp theo tên khách hàng ở bảng liên kết: trả DTO projection hay entity đầy đủ, và tại sao join one-to-many trong câu projection làm nhân bản dòng, ảnh hưởng phân trang như thế nào?',
+  a: `**Tóm tắt:** Màn hình danh sách đơn hàng chỉ hiển thị 5 cột nên trả DTO projection chứa đúng các cột cần thiết, giúp SQL chỉ SELECT ít cột, giảm I/O, mạng, heap và tránh LazyInitializationException. Nhưng nếu UI yêu cầu sắp xếp theo tên khách hàng (cột ở bảng liên kết), phải JOIN, và JOIN với quan hệ one-to-many làm nhân bản dòng đơn → dùng DISTINCT hoặc truy vấn con; DISTINCT ảnh hưởng đến ORDER BY và phân trang. DTO chỉ dùng để đọc, nếu người dùng bấm sửa thì load entity đầy đủ trong transaction riêng.
+
+### Cơ chế: DTO projection chỉ SELECT cột cần thiết
+Khi gọi repository.findAll() hay JPQL select o from Order o, Hibernate sinh SQL SELECT * từ bảng orders, tạo một entity hoàn chỉnh cho mỗi dòng, bao gồm mọi cột (ghi chú dài, danh sách sản phẩm dạng JSON...) dù giao diện chỉ hiển thị 5 cột. Càng nhiều cột, heap memory mỗi entity càng lớn; với phân trang 50 dòng/trang và hàng trăm request đồng thời, heap tăng nhanh và gây GC liên tục.
+
+DTO projection dùng constructor expression trong JPQL:
+~~~java
+public record OrderRow(Long id, String orderCode, Instant orderDate, String customerName, BigDecimal totalAmount, String status) {}
+
+@Query("""
+    select new com.acme.dto.OrderRow(
+      o.id, o.orderCode, o.orderDate, c.name, o.totalAmount, o.status
+    )
+    from Order o
+    join o.customer c
+""")
+List<OrderRow> findAllDto(Pageable pageable);
+~~~
+SQL sinh ra chỉ chọn 6 cột cần thiết thay vì SELECT *.
+
+### Sắp xếp theo cột bảng liên kết và bẫy nhân bản dòng
+Nếu màn hình yêu cầu sắp xếp theo tên khách hàng, câu SQL phải ORDER BY c.name. Với Order join Customer (nhiều-đến-một), mỗi đơn vẫn xuất hiện một dòng, không bị nhân bản. Nhưng nếu màn hình cũng cần hiển thị hoặc sắp xếp theo số sản phẩm, ta phải join thêm order.items (một-nhiều), mỗi đơn xuất hiện nhiều lần (mỗi sản phẩm một dòng) → kết quả bị nhân bản, tổng tiền bị tính nhầm và phân trang sai.
+
+Cách sửa:
+- Dùng DISTINCT trong JPQL để loại dòng trùng, nhưng DISTINCT phải đi kèm ORDER BY và có thể làm chậm hơn trên bảng lớn.
+- Hoặc tách thành hai truy vấn: truy vấn 1 lấy danh sách id đơn theo trang và sắp xếp, truy vấn 2 lấy chi tiết (tên khách hàng, tổng sản phẩm) theo danh sách id đã lấy, rồi ghép lại trong bộ nhớ. Cách này tránh tích Descartes và kiểm soát được số dòng.
+
+~~~java
+// Tránh: join one-to-many trong cùng câu projection làm nhân bản dòng
+@Query("select distinct new com.acme.dto.OrderRow(...) from Order o join o.customer c join o.items i order by c.name")
+~~~
+
+### Bảng trade-off
+| Cách làm | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Trả entity đầy đủ | Dễ ghi, dirty tracking tự động, truy cập quan hệ lazy | SELECT *, heap lớn, N+1 khi serialize, lộ field nhạy cảm |
+| Trả DTO projection | SELECT ít cột, heap nhỏ, an toàn ngoài transaction | Chỉ đọc, không lazy-load sau này, không dùng để sửa |
+| DTO + JOIN one-to-many | Có đủ dữ liệu liên kết trong một câu | Nhân bản dòng nếu không DISTINCT, tổng tiền sai, phân trang chậm |
+| DTO + hai truy vấn tách | Không nhân bản dòng, kiểm soát phân trang | Hai lần gọi DB, code phức tạp hơn |
+
+### Pitfall production
+- DTO là đối tượng tách rời (detached): không có dirty checking, không lazy-load được, gọi save trên DTO không ghi gì xuống DB. Nếu cần sửa, load entity bằng ID trong một transaction ngắn, sửa rồi commit.
+- Interface projection viết trên derived query (findByStatus) vẫn SELECT toàn bộ entity rồi map trong bộ nhớ, không giảm I/O DB. Muốn giảm thực sự cột, phải dùng @Query chọn đúng cột.
+- Page chạy thêm câu COUNT(*); trên bảng lớn câu đếm có thể chậm bằng câu chính. Dùng Slice khi chỉ cần biết còn trang tiếp, hoặc keyset pagination cho danh sách cuộn vô hạn.
+- ORDER BY theo cột bảng liên kết kết hợp phân trang cần chỉ mục phù hợp, khác trật tự quét chậm.
+
+### Ví dụ đời thực
+Màn hình "đơn hàng gần đây" hiển thị 50 đơn/trang, entity Order có 60 cột, mỗi đơn hiển thị mã đơn, ngày, tên khách hàng, tổng tiền, trạng thái. Ban đầu trả entity Order: mỗi trang 50 entity tốn khoảng 40 MB heap, với 200 request đồng thời heap spike lên 8 GB, GC liên tục. Điều tra qua heap dump thấy hầu hết bộ nhớ thuộc Order entity và collection sản phẩm lazy. Sửa sang OrderRow DTO chỉ 6 cột qua constructor expression: mỗi trang tốn dưới 1 MB. Kết quả heap ổn định 1.5 GB, thời gian trả trang giảm từ 2.5 giây xuống 300 miligiây, không còn LazyInitializationException khi giao diện gọi getter sau khi transaction kết thúc. Sau đó UI yêu cầu sắp xếp theo tên khách hàng, ta join bảng customer (nhiều-đến-một, không nhân bản) và ORDER BY tên khách hàng; khi yêu cầu thêm số sản phẩm thì join order.items làm nhân bản dòng, chuyển sang hai truy vấn tách, vấn đề giải quyết.
+
+### Trả lời mẫu khi phỏng vấn
+"Màn hình danh sách đọc nhiều, sửa ít, nên tôi trả DTO projection chỉ có những cột cần hiển thị thay vì entity đầy đủ. Entity đầy đủ sẽ SELECT tất cả cột, tạo mỗi dòng thành một entity nặng, và heap tăng nhanh – tôi từng thấy một trang tốn 40 MB, làm GC liên tục khi 200 request đồng thời. DTO constructor expression giúp SQL chỉ SELECT cột cần thiết, heap mỗi dòng nhỏ hơn nhiều, và tránh proxy lazy gây lỗi ngoài transaction. Nhược điểm là DTO là detached, không thể sửa trực tiếp; nếu cần sửa thì load entity bằng ID trong transaction riêng. Khi UI yêu cầu sắp xếp theo tên khách hàng ở bảng liên kết, tôi JOIN và ORDER BY; nếu đồng thời cần số sản phẩm từ quan hệ one-to-many, JOIN làm nhân bản dòng nên tôi dùng DISTINCT hoặc tách thành hai truy vấn để tránh tích Descartes. Luôn kèm phân trang, ưu tiên Slice để tránh câu COUNT(*) tốn kém."
+
+> Senior tip: projection DTO là công cụ đọc, không phải công cụ viết. Nguyên tắc là đọc bằng DTO tối thiểu, viết bằng entity đầy đủ trong transaction. Đừng cố gắng dùng một DTO vừa đọc vừa viết, vì DTO không được Hibernate theo dõi, sửa rồi gọi save sẽ không ghi gì xuống database.`,
+  follow: [
+    'Interface projection và constructor expression khác nhau ở chỗ nào, và khi nào chọn cái nào?',
+    'Vì sao join one-to-many trong câu projection làm nhân bản dòng, và bạn xử lý thế nào?',
+    'Khi màn hình danh sách sau này cần cho phép sửa trạng thái đơn, bạn xử lý thế nào?'
+  ],
+  tags: ['DTO', 'projection', 'constructor expression', 'record', 'join', 'distinct', 'pagination', 'heap memory', 'Spring Data JPA']
+},
+{
+  id: 'jpa-108',
+  topic: 'jpa',
+  level: 'lead',
+  q: 'Second-level cache của Hibernate: vùng cache (region) riêng mỗi entity, maxEntries/timeToLive/timeToIdle, L2 không cache collection theo mặc định, query cache lưu id và bị invalidate khi bất kỳ ghi nào vào bảng, khi nào bật L2 và khi nào chọn Spring Cache thay thế?',
+  a: `**Tóm tắt:** Second-level cache (L2) dùng chung giữa các session trong cùng một instance, lưu entity theo id; query cache lưu kết quả query dưới dạng danh sách id và bị invalidate khi bất kỳ ghi nào vào bảng. Chỉ nên bật L2 cho dữ liệu đọc nhiều, thay đổi hiếm, ít thay đổi bởi hệ thống khác; cấu hình vùng cache riêng cho mỗi entity (region), đặt maxEntries/timeToLive/timeToIdle để tránh bộ nhớ tăng không kiểm soát. L2 không cache collection trừ khi dùng @Cache trên collection; trong nhiều instance cần distributed cache hoặc tắt L2 dùng Spring Cache với TTL ngắn.
+
+### Cơ chế: L2 và query cache
+- L1 (persistence context) sống trong một Session, luôn bật, không chia sẻ.
+- L2 sống ở SessionFactory, dùng chung các session trong cùng một instance, lưu dữ liệu entity đã tách rời theo id.
+- Query cache lưu kết quả query (danh sách id) cùng timestamp "lần cập nhật bảng cuối". Bất kỳ ghi nào vào bảng qua Hibernate làm mọi kết quả query cache liên quan bảng đó hết hạn. Entity cache và query cache là hai vùng riêng; query cache chỉ có lợi khi entity tương ứng cũng nằm trong L2.
+
+~~~yaml
+spring:
+  jpa:
+    properties:
+      hibernate.cache.use_second_level_cache: true
+      hibernate.cache.region.factory_class: jcache
+~~~
+~~~java
+@Entity
+@Cache(usage = CacheConcurrencyStrategy.READ_ONLY, region = "category")
+public class Category { ... }
+
+@Entity
+@Cache(usage = CacheConcurrencyStrategy.READ_WRITE, region = "product")   // maxEntries/timeToLive đặt ở cấu hình cache provider (Ehcache/Caffeine), không phải thuộc tính @Cache
+public class Product { ... }
+~~~
+Việc tách region riêng cho mỗi entity tránh invalidation của entity A lan sang entity B (ví dụ cập nhật product không xóa cache category).
+
+### Khi nào nên / không nên bật L2
+Nên bật: dữ liệu danh mục (mã tiền tệ, mã thuế, đơn vị đo lường) thay đổi hiếm, đọc nhiều, một instance hoặc distributed cache có invalidation, chiến lược READ_ONLY.
+Không nên bật: dữ liệu thay đổi liên tục (số dư, trạng thái đơn hàng) vì invalidation liên tục làm overhead; multi-instance mà không có distributed cache vì mỗi instance có L2 riêng → dữ liệu cũ giữa các node; dữ liệu bị sửa bởi native SQL, JDBC, hoặc service khác cùng database vì Hibernate không biết → cache stale.
+
+L2 không cache collection theo mặc định. Nếu muốn cache danh sách sản phẩm của một đơn, phải đánh @Cache trên collection @OneToMany/@ManyToMany, nhưng collection cache ghi đè toàn bộ thay vì cập nhật từng phần, chi phí cao với collection lớn.
+
+### Query cache: lưu id, invalidate theo bảng
+Query cache không lưu toàn bộ entity, chỉ lưu danh sách id kết quả query. Khi có ghi vào bảng, Hibernate xóa hết query cache liên quan bảng đó. Bảng ghi thường xuyên → query cache gần như luôn miss, không nên bật query cache cho bảng ghi nhiều. Bulk update JPQL (@Modifying) invalidate query cache đúng bảng nhưng không evict entity cache region, nên entity cache vẫn trả dữ liệu cũ; native SQL ngoài Hibernate không invalidate gì cả.
+
+### Bảng trade-off
+| Chiến lược | Dữ liệu phù hợp | Chi phí invalidation |
+|---|---|---|
+| READ_ONLY | Dữ liệu thực sự không đổi (mã quốc gia, mã tiền tệ) | Không invalidate |
+| READ_WRITE | Đọc nhiều, sửa vừa phải | Dùng soft lock trong khi transaction chưa commit |
+| NONSTRICT_READ_WRITE | Chấp nhận đọc cũ vài giây, sửa hiếm | Không khóa, có khoảng thời gian đọc cũ |
+| TRANSACTIONAL | Cần nhất quán cao, môi trường JTA | Cần JTA/TransactionManagerLookup, ít dùng với Spring Boot |
+
+### Pitfall production
+- Multi-instance với L2 local (Ehcache/Caffeine qua JCache): instance A cập nhật, instance B vẫn đọc cache cũ → stale data. Sửa: dùng distributed cache (Hazelcast, Infinispan) hoặc tắt L2 dùng Spring Cache với TTL ngắn (1–5 phút).
+- Query cache trên bảng ghi thường xuyên: invalidate liên tục, overhead hơn lợi ích. Không bật.
+- Ghi từ native SQL, JDBC, hoặc service khác: Hibernate không invalidate L2 → stale data tới khi hết hạn. Dùng CacheMode.IGNORE cho transaction bulk load hoặc evict thủ công.
+- Collection cache lớn: ghi đè toàn bộ collection, chi phí cao; tránh cache collection lớn.
+- maxEntries/timeToLive không đặt: bộ nhớ cache tăng không kiểm soát, có thể OOM.
+
+### Ví dụ đời thực
+Hệ thống 8 pod Spring Boot, bật L2 cho bảng product price trên Caffeine local → pod A cập nhật giá, pod B vẫn trả giá cũ 5 phút. Điều tra: mỗi pod có L2 riêng, không có invalidation lan qua các pod. Sửa sang Spring Cache @Cacheable ở service, TTL 5 phút, backend Caffeine; khi cập nhật giá thì @CacheEvict xóa key tương ứng. Kết quả: dữ liệu giá nhất quán trong 5 phút trên mọi pod, latency p99 ổn định 15 ms, cache hit rate danh mục 99,9%.
+
+Ngoài đó, team bật L2 cho cả Category (1.200 bản ghi, ít thay đổi) và Product (2 triệu bản ghi, cập nhật thường xuyên) dùng chung region mặc định. Khi cập nhật giá sản phẩm, category region cũng bị xóa ngẫu nhiên, 15% request danh mục bị cache miss, query DB tăng 3 lần, latency p99 từ 12 ms lên 180 ms. Sửa: tách region riêng (region = "category", region = "product"), Category dùng READ_ONLY, Product dùng Spring Cache TTL 5 phút. Kết quả: hit rate category 99,9%, product 92%, latency p99 ổn định 15 ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bật second-level cache cho dữ liệu đọc nhiều, thay đổi hiếm (danh mục, cấu hình) và tắt hoặc dùng Spring Cache TTL ngắn cho dữ liệu thay đổi liên tục. L2 dùng chung các session trong cùng instance; nếu chạy nhiều pod, mỗi pod có L2 riêng nên cần distributed cache hoặc chấp nhận dữ liệu cũ trong khoảng TTL. Tôi cấu hình vùng cache riêng cho mỗi entity (region), đặt maxEntries và timeToLive để tránh bộ nhớ tăng không kiểm soát. Query cache chỉ lưu danh sách id và bị invalidate khi bất kỳ ghi nào vào bảng, nên không bật cho bảng ghi thường xuyên. L2 không cache collection theo mặc định; nếu cần cache collection phải đánh @Cache và chấp nhận chi phí ghi đè toàn bộ collection. Trong thực tế tôi thường chọn Spring Cache với Redis/Caffeine và TTL ngắn thay vì Hibernate L2, vì kiểm soát invalidation tốt hơn trong hệ thống nhiều instance."
+
+> Senior tip: trước khi bật L2, hãy hỏi "dữ liệu này có bị hệ thống khác hoặc native SQL sửa không?". Nếu có, L2 sẽ trả dữ liệu cũ và gây khó debug; hãy dùng Spring Cache với TTL ngắn hoặc evict thủ công sau mỗi lần ghi.`,
+  follow: [
+    'Sự khác biệt READ_WRITE và NONSTRICT_READ_WRITE là gì, và khi nào chấp nhận đọc dữ liệu cũ?',
+    'Làm sao xử lý stale data khi nhiều instance cùng đọc ghi cùng bảng?',
+    'Query cache và entity cache khác nhau ra sao, và khi nào không nên bật query cache?'
+  ],
+  tags: ['second-level cache', 'CacheConcurrencyStrategy', 'region', 'TTL', 'eviction', 'query cache', 'distributed cache', 'stale data', 'Hibernate 6']
 }
 );
