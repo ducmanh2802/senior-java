@@ -14503,4 +14503,152 @@ Hệ thống bán lẻ 500k hóa đơn/tháng. Cơ quan thuế nâng cấp API v
   tags: ['e-invoice', 'tax authority', 'retry', 'backoff', 'jitter', 'circuit breaker', 'dead letter queue', 'reconciliation', 'adapter pattern', 'idempotency', 'state machine', 'HSM', 'mTLS']
 }
 
+,
+{
+  id: 'architecture-090',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Team backend chỉ có 8 người, đang tranh luận có nên tách monolith thành microservices. Bạn phân tích thế nào và cho quyết định kèm số liệu?',
+  a: `**Tóm tắt:** Với team 8 người, mặc định nên giữ modular monolith; chỉ tách service khi có bằng chứng về bottleneck tổ chức hoặc scaling độc lập, và tách từng service một với strangler fig.
+
+### Vì sao team nhỏ không nên microservices mặc định
+
+Microservices đổi chi phí vận hành (deploy, monitoring, on-call) lấy khả năng scale độc lập và autonomy team. Với 8 người, chi phí đó lớn hơn lợi ích: mỗi service cần CI/CD, observability, contract testing, on-call rotation.
+
+### Khi nào tách
+
+- Một module deploy độc lập vì release cadence khác (ví dụ payments cần weekly, core cần daily).
+- Một module scale khác biệt lớn (search traffic gấp 100x core).
+- Boundary team rõ ràng (Conway's law): service = team ownership.
+
+### Số liệu để quyết định
+
+- Time to market: monolith hiện tại deploy time? (tham khảo: < 15 phút thường không cần tách).
+- Incident rate do coupling? (tham khảo: < 1/tháng thường chấp nhận được).
+- Team velocity: có bị block nhau không?
+
+### Bảng trade-off
+
+| Tiêu chí | Modular monolith | Microservices |
+|---|---|---|
+| Deploy | 1 artifact | N artifact |
+| Transaction | local ACID | saga/distributed |
+| Debug | 1 trace | distributed tracing |
+| Team autonomy | thấp | cao |
+
+### Pitfall
+
+Tách theo technical layer (controller service, db service) thay vì domain boundary → distributed monolith, tệ hơn monolith.
+
+### Ví dụ đời thực
+
+Team 8 người, monolith Spring Boot 1 artifact deploy 4 phút, 2 incident/tháng do schema coupling. Quyết định: giữ monolith, thêm ArchUnit rules enforce module boundaries, plan tách payments service sau 6 tháng khi team tăng lên 12.
+
+### Trả lời mẫu khi phỏng vấn
+
+Với team 8 người tôi mặc định modular monolith vì chi phí vận hành microservices lớn hơn lợi ích. Tôi chỉ tách khi có bằng chứng: release cadence khác, scale khác biệt, hoặc ownership team rõ. Khi tách, tách theo domain boundary, không theo technical layer, dùng strangler fig từng service một. Modular monolith với ArchUnit enforce boundaries cho autonomy đủ dùng và transaction ACID đơn giản. Microservices là optimization cho tổ chức lớn, không phải default.
+
+> Senior tip: Microservices là giải pháp cho vấn đề tổ chức, không phải vấn đề kỹ thuật. Nếu team < 10 người, monolith thường thắng.
+`,
+  follow: ['Conway\'s law áp dụng thế nào khi thiết kế service boundaries?', 'Làm sao enforce module boundaries trong monolith?', 'Khi nào strangler fig tốt hơn big bang rewrite?'],
+  tags: ['modular monolith', 'microservices', 'team size', 'conway', 'architecture decision']
+},
+{
+  id: 'architecture-091',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Bạn tách dần monolith bằng Strangler Fig cho module đơn hàng. Làm sao làm cho việc tách an toàn và có số liệu đo được?',
+  a: `**Tóm tắt:** Strangler Fig an toàn = facade routing + shadow traffic + canary + rollback criteria dựa trên metric, tách từng capability nhỏ, giữ DB sync qua CDC/outbox.
+
+### Cơ chế
+
+1. Đặt facade (API gateway/nginx) trước monolith.
+2. Implement service mới cho một capability nhỏ.
+3. Route shadow traffic (copy request) sang service mới, so sánh response.
+4. Canary: 1% → 10% → 50% → 100% traffic thật.
+5. Rollback criteria: error rate, latency p99, business metric (order success rate).
+
+### Số liệu cần đo
+
+- Parity: % response identical giữa monolith và service mới (tham khảo: ≥ 99.9%).
+- Latency p99 service mới vs monolith.
+- Error rate.
+- Business: orders created/min, payment success rate.
+
+### DB sync
+
+Không share DB. Dùng CDC (Debezium) hoặc outbox để sync. Service mới own DB; monolith read qua API hoặc event.
+
+### Pitfall
+
+- Big bang cutover → rollback khó.
+- Không có rollback criteria rõ → stuck.
+- Shared DB → coupling không tách được.
+
+### Ví dụ đời thực
+
+Module orders: shadow traffic 2 tuần, parity 99.97%. Canary 1%→100% trong 1 tuần. Rollback criteria: error rate > 0.5% hoặc p99 > 2x baseline. Kết quả: cutover thành công, 0 incident.
+
+### Trả lời mẫu khi phỏng vấn
+
+Tôi tách từng capability nhỏ, không big bang. Facade route traffic, shadow traffic so sánh response parity. Canary tăng dần với rollback criteria rõ ràng dựa trên error rate, latency p99 và business metric. DB không share, sync qua CDC/outbox. Mỗi bước có số liệu đo được và rollback plan. Nếu parity < 99.9% hoặc metric xấu, rollback ngay.
+
+> Senior tip: Shadow traffic + parity check là cách rẻ nhất để phát hiện bug logic trước khi user thấy.
+`,
+  follow: ['Shadow traffic khác canary thế nào?', 'Làm sao xử lý request có side effect trong shadow traffic?', 'Rollback criteria nên gồm những metric nào?'],
+  tags: ['strangler fig', 'migration', 'canary', 'shadow traffic', 'rollback']
+},
+{
+  id: 'architecture-092',
+  topic: 'architecture',
+  level: 'lead',
+  q: 'Bạn viết ADR (Architecture Decision Record) cho quyết định kiến trúc lớn. Cấu trúc, ví dụ và cách làm cho nó thực sự được dùng?',
+  a: `**Tóm tắt:** ADR = Title, Status, Context, Decision, Consequences, Alternatives. Viết ngắn, version-controlled, có review trigger và linked to code/PR.
+
+### Cấu trúc ADR
+
+- Title: số + mô tả ngắn.
+- Status: Proposed/Accepted/Deprecated/Superseded.
+- Context: vấn đề, forces, constraints.
+- Decision: quyết định + lý do.
+- Consequences: positive/negative/neutral.
+- Alternatives: đã xem xét, tại sao không chọn.
+- References: link PR, issue, benchmark.
+
+### Ví dụ
+
+ADR-0042: Use Kafka instead of RabbitMQ for order events.
+Context: order events cần replay, retention 7 ngày, throughput 5000/s.
+Decision: Kafka.
+Consequences: + replay, - operational complexity.
+Alternatives: RabbitMQ (no replay), SQS (vendor lock).
+
+### Làm cho ADR được dùng
+
+- Lưu trong repo (docs/adr/), review cùng PR.
+- Template bắt buộc trong PR checklist.
+- Review trigger: revisit khi context thay đổi (team size, traffic).
+- Link ADR trong code comment/README.
+- ADR nhẹ, không phải RFC dài.
+
+### Pitfall
+
+- ADR quá dài → không ai đọc.
+- Không có review trigger → stale.
+- Viết sau khi đã implement → rationalize, không decision.
+
+### Ví dụ đời thực
+
+Team 8 người, quyết định chọn Kafka. ADR 1 trang, review trong PR, link từ service README. Sau 6 tháng traffic tăng 10x, revisit ADR, kết luận vẫn Kafka. Không có incident do decision sai.
+
+### Trả lời mẫu khi phỏng vấn
+
+ADR là tài liệu ngắn ghi lại quyết định kiến trúc: context, decision, consequences, alternatives. Lưu trong repo, review cùng PR, có review trigger để revisit khi context thay đổi. Mục đích là shared understanding và tránh lặp lại tranh luận. ADR không phải RFC dài; nếu quá dài không ai đọc. Viết trước khi implement, không phải sau.
+
+> Senior tip: ADR tốt nhất là 1 trang, viết trước decision, có review trigger rõ ràng.
+`,
+  follow: ['ADR khác RFC thế nào?', 'Làm sao enforce ADR trong team?', 'Khi nào supersede một ADR?'],
+  tags: ['ADR', 'architecture decision record', 'documentation', 'decision']
+}
+
 );
