@@ -11656,4 +11656,111 @@ Trợ lý CSKH ngân hàng dùng model lớn cho mọi câu, chi phí 18.000 USD
   ],
   tags: ['cost', 'model cascade', 'routing', 'calibration', 'confidence', 'escalation', 'small model', 'FinOps']
 },
+{
+  id: 'ai-168',
+  topic: 'ai',
+  level: 'lead',
+  q: 'Hệ thống dùng nhiều nhà cung cấp LLM (OpenAI, Anthropic, Bedrock) để tránh phụ thuộc một nhà. Khi nhà chính bị lỗi hoặc chậm, bạn định tuyến sang nhà phụ như thế nào mà không làm gián đoạn người dùng, và xử lý khác biệt schema, giới hạn tốc độ, chi phí giữa các nhà ra sao?',
+  a: `**Tóm tắt:** Dùng nhiều nhà cung cấp LLM làm hệ bền trước khi một nhà bị nghẽn, lỗi API hoặc chậm đột ngột. Thiết kế lớp định tuyến trừu tượng hóa: nhận request chuẩn hóa, chọn nhà theo ưu tiên và circuit breaker per nhà, chuyển schema request/response của từng nhà về dạng chung, giữ session và dữ liệu ngữ cảnh khi chuyển nhà, và ghi log đủ để biết request cuối cùng đi đến nhà nào.
+
+### Cách định tuyến khi nhà chính gặp sự cố
+Mỗi nhà có circuit breaker riêng: đếm lỗi 5xx/timeout trong cửa sổ thời gian, khi vượt ngưỡng thì mở mạch (trả fallback hoặc chuyển ngay sang nhà kế tiếp) thay vì chờ timeout lần lượt. Ưu tiên nhà: nhà chính (chất lượng cao, chi phí cao) sau đó nhà phụ 1 rồi nhà phụ 2 (backup cuối cùng). Không đổi nhà giữa cuộc hội thoại trừ khi bắt buộc, vì mỗi nhà sinh văn phong khác nhau và có thể làm mất ngữ cảnh. Khi chuyển nhà giữa cuộc hội thoại, phải chuyển toàn bộ lịch sử tin nhắn đã chuẩn hóa sang nhà mới, vì mỗi nhà hiểu system prompt khác nhau. Giới hạn tốc độ của mỗi nhà theo riêng; khi nhà chính bị rate limit, chuyển sang nhà có quota còn trống thay vì đợi reset.
+
+Không nên chuyển nhà mỗi request vì làm mất tính nhất quán văn phong và khó gỡ lỗi. Chỉ chuyển khi nhà hiện tại thực sự không sẵn sàng (lỗi, chậm quá ngưỡng, hết quota).
+
+### Xử lý khác biệt schema và chi phí
+Mỗi nhà có schema request/response khác nhau (tên trường, cấu trúc message, streaming format). Lớp định tuyến phải mapping sang dạng chung bên trong hệ thống, gọi nhà tương ứng, rồi mapping lại về dạng chung trước khi trả cho người dùng. Không để hệ thống bên ngoài biết chi tiết nhà nào đang dùng.
+
+Chi phí mỗi nhà khác nhau (input, output, cached, reasoning token). Khi failover sang nhà phụ đắt hơn hoặc rẻ hơn, chi phí mỗi request thay đổi; phải tính toán lại theo nhà thực sự xử lý và gán đúng chi phí cho team/feature. Không dùng giá nhà chính để ước tính khi request thực tế đi đến nhà phụ.
+
+### Ví dụ đời thực
+Hệ thống chatbot CSKH 50.000 lượt mỗi ngày, nhà chính là Anthropic Claude. Một buổi sáng nhà này bị lỗi 503 kéo dài 8 phút, p95 latency của hệ thống từ 2 giây nhảy lên 15 giây vì cứ chờ timeout mỗi request. Sau khi thêm circuit breaker per nhà và failover sang Bedrock khi Claude mở mạch: trong 8 phút sự cố, 70 phần trăm lượt được Bedrock xử lý thành công, p95 lúc sự cố giảm từ 15 giây xuống 4 giây, 30 phần trăm lượt bị từ chối vì Bedrock cũng hết quota. Sau sự cố, thêm nhà thứ 3 OpenAI và quy định failover chỉ khi lỗi được xác nhận, không chuyển chỉ vì chậm hơi, để tránh failover liên tục làm hệ thống không ổn định. Đây là số liệu minh họa, không phải kết quả phổ quát.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế lớp định tuyến LLM đa nhà như một gateway: nhận request chuẩn hóa, chọn nhà theo ưu tiên và circuit breaker per nhà, mapping schema của từng nhà về dạng chung bên trong, rồi mapping lại về dạng chung khi trả về. Mỗi nhà có circuit breaker riêng, khi nhà chính mở mạch (lỗi 5xx/timeout vượt ngưỡng) chuyển ngay sang nhà kế tiếp thay vì chờ timeout lần lượt. Không đổi nhà giữa cuộc hội thoại trừ khi bắt buộc, vì mỗi nhà văn phong khác nhau và có thể làm mất ngữ cảnh; nếu phải chuyển, chuyển toàn bộ lịch sử đã chuẩn hóa sang nhà mới. Giới hạn tốc độ theo từng nhà, khi nhà chính hết quota chuyển sang nhà còn trống. Chi phí tính theo nhà thực sự xử lý, không dùng giá nhà chính để ước tính failover. Trong thực tế, Claude lỗi 503 8 phút, failover sang Bedrock giúp p95 từ 15 giây xuống 4 giây, 70 phần trăm lượt xử lý được. Sau sự cố thêm nhà thứ 3 và chỉ failover khi lỗi được xác nhận, không chuyển chỉ vì chậm hơi, để tránh hệ thống không ổn định.
+
+> Senior tip: Failover không phải chọn nhà ngẫu nhiên khi lỗi; phải có circuit breaker per nhà, mapping schema chuẩn hóa, và chỉ chuyển nhà khi nhà hiện tại thực sự không sẵn sàng. Không chuyển giữa cuộc hội thoại trừ khi bắt buộc, và tính chi phí theo nhà thực sự xử lý.`,
+  follow: [
+    'Bạn thiết kế circuit breaker per nhà như thế nào để không chuyển nhà quá thường xuyên?',
+    'Khi chuyển nhà giữa cuộc hội thoại, bạn xử lý lịch sử tin nhắn và systemPrompt khác nhau ra sao?',
+    'Bạn tính chi phí failover theo nhà nào, và cách nào để tránh nhà phụ đắt hơn làm hoá đơn vọt?'
+  ],
+  tags: ['LLM', 'multi-provider', 'failover', 'circuit-breaker', 'router', 'abstraction']
+},
+{
+  id: 'ai-169',
+  topic: 'ai',
+  level: 'senior',
+  q: 'Tìm kiếm vectơ trong RAG trả lời đúng các câu hỏi về nội dung tài liệu, nhưng trả sai câu hỏi về mối quan hệ như ai là người phê duyệt đơn hàng của khách hàng A hay tất cả hóa đơn của nhà cung cấp X. Bạn kết hợp đồ thị tri thức knowledge graph với vectơ như thế nào, và khi nào nên dùng GraphRAG thay vì vectơ thuần?',
+  a: `**Tóm tắt:** Vectơ tìm được tài liệu có nội dung tương đồng câu hỏi, nhưng kém với câu hỏi cần hiểu mối quan hệ giữa thực thể (ai phê duyệt cái gì, tất cả hóa đơn của nhà cung cấp nào). GraphRAG kết hợp vectơ (tìm tài liệu liên quan) với đồ thị tri thức (lưu thực thể và mối quan hệ, truy vấn bằng Cypher) để trả lời câu hỏi đa bậc liên quan, rồi kết hợp kết quả hai lớp đưa vào ngữ cảnh LLM.
+
+### Khi vectơ thuần không đủ
+Vectơ biểu diễn ý nghĩa đoạn văn, không lưu mối quan hệ có cấu trúc. Câu hỏi ai phê duyệt đơn hàng của khách hàng A cần biết thực thể khách hàng A liên kết đơn hàng liên kết người phê duyệt, một chu đa bậc trong đồ thị. Vectơ chỉ tìm đoạn văn chứa các từ khóa này, có thể bỏ lỡ nếu đoạn văn không nói rõ mối quan hệ hoặc ngôn ngữ cách diễn đạt khác.
+
+| Cách | Điểm mạnh | Điểm yếu | Phù hợp |
+|---|---|---|---|
+| Vectơ thuần | Tìm ý nghĩa, đồng ý, nội dung mô tả | Kém truy vấn quan hệ, đa bậc | Hỏi đáp nội dung tài liệu |
+| Đồ thị tri thức | Truy vấn quan hệ, đa bậc, thực thể rõ ràng | Xây dựng đồ thị tốn công, cần schema | Mối quan hệ thực thể, mạng lưới |
+| GraphRAG kết hợp | Cả ý nghĩa lẫn quan hệ | Phức tạp, phải duy trì hai hệ | Câu hỏi phức tạp liên quan |
+
+### Xây dựng GraphRAG
+1. Trích xuất thực thể và quan hệ: dùng LLM nhỏ đọc đoạn tài liệu, trích xuất thực thể (khách hàng, đơn hàng, nhà cung cấp, nhân viên) và mối quan hệ (phê duyệt, tạo, thuộc về) thành bộ ba subject, predicate, object. Lưu vào Neo4j hoặc đồ thị trong PostgreSQL (Apache AGE).
+2. Lưu vectơ cùng đoạn: mỗi đoạn vẫn có vectơ để tìm ý nghĩa, song song với đồ thị.
+3. Truy vấn hai lớp: câu hỏi tìm đoạn vectơ liên quan top-k và truy vấn đồ thị theo thực thể trong câu hỏi, ví dụ tìm khách hàng A sau đó đơn hàng sau đó người phê duyệt.
+4. Kết hợp: gộp đoạn vectơ và thực thể quan hệ từ đồ thị, loại trùng, lấy top-k đưa vào ngữ cảnh LLM. LLM trả lời dựa trên cả hai nguồn.
+
+### Khi nào dùng GraphRAG
+Dùng khi câu hỏi cần truy vấn quan hệ đa bậc, mạng lưới thực thể, hoặc tổng hợp theo thực thể (tất cả hóa đơn của X). Không dùng nếu chỉ hỏi nội dung tài liệu thuần túy; vectơ đủ và rẻ hơn. Không xây đồ thị toàn bộ hệ thống nếu chỉ có vài loại mối quan hệ; có thể bắt đầu bằng đồ thị nhỏ cho phần quan trọng nhất, vectơ cho phần còn lại.
+
+### Ví dụ đời thực
+Hệ thống hỗ trợ mua sắm nội bộ có 100.000 hóa đơn, 5.000 nhà cung cấp, 2.000 nhân viên phê duyệt. Vectơ thuần trả câu hỏi tất cả hóa đơn chưa phê duyệt của nhà cung cấp X đúng 52 phần trăm vì đoạn văn không liệt kê đầy đủ. Thêm GraphRAG: trích xuất thực thể quan hệ từ hóa đơn, truy vấn Cypher tìm hóa đơn thuộc nhà cung cấp X và trạng thái chưa phê duyệt. Kết quả recall trên câu hỏi quan hệ từ 52 phần trăm lên 89 phần trăm, latency tăng 180 ms (truy vấn đồ thị chạy song song vectơ). Đây là số liệu minh họa, phụ thuộc độ sạch dữ liệu và câu hỏi thực tế.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không thay thế vectơ bằng đồ thị, mà kết hợp cả hai. Vectơ tìm ý nghĩa đoạn văn, GraphRAG truy vấn mối quan hệ thực thể qua đồ thị tri thức. Khi xây dựng, tôi dùng LLM nhỏ trích xuất thực thể và quan hệ từ từng đoạn, lưu vào Neo4j hoặc PostgreSQL đồ thị, song song lưu vectơ của đoạn. Khi truy vấn, tôi chạy vectơ tìm top-k đoạn và truy vấn Cypher theo thực thể trong câu hỏi, gộp kết quả loại trùng đưa vào ngữ cảnh LLM. Dùng GraphRAG khi câu hỏi cần quan hệ đa bậc (ai phê duyệt cái gì, tất cả hóa đơn của nhà cung cấp nào), không dùng cho hỏi nội dung tài liệu thuần. Ví dụ thực tế: vectơ thuần trả câu hỏi quan hệ đúng 52 phần trăm, GraphRAG tăng lên 89 phần trăm với latency tăng 180 ms. Nguyên tắc: duy trì hai hệ tốn công, nên chỉ xây đồ thị cho phần quan hệ quan trọng nhất, vectơ cho phần còn lại.
+
+> Senior tip: Đồ thị tri thức không tự build từ vectơ; cần trích xuất thực thể quan hệ chính xác. Nếu dữ liệu nguồn sạch và quan hệ rõ ràng, GraphRAG mạnh mẽ; nếu quan hệ mơ hồ, vectơ giữ ổn định hơn. Bắt đầu nhỏ, chỉ đồ thị cho phần quan hệ quan trọng nhất.`,
+  follow: [
+    'Bạn trích xuất thực thể và quan hệ từ tài liệu như thế nào, và sai sót ở bước này ảnh hưởng GraphRAG ra sao?',
+    'Khi vectơ và đồ thị trả về thông tin mâu thuẫn, bạn quyết định tin nguồn nào?',
+    'Chi phí duy trì hai hệ vectơ và đồ thị có đáng lợi ích không, và bạn đo ra sao?'
+  ],
+  tags: ['RAG', 'GraphRAG', 'knowledge-graph', 'vector', 'Cypher', 'multi-hop', 'hybrid']
+},
+{
+  id: 'ai-170',
+  topic: 'ai',
+  level: 'senior',
+  q: 'Cuộc hội thoại agent càng dài, ngữ cảnh ngày càng lớn, làm chi phí tăng và model dễ quên thông tin ở đầu cuộc hội thoại (lost in the middle). Bạn quản lý lịch sử hội thoại như thế nào để vừa giữ ngữ cảnh quan trọng, vừa kiểm soát token và chi phí, và không làm agent quên yêu cầu ban đầu?',
+  a: `**Tóm tắt:** Lịch sử hội thoại dài làm tăng token đầu vào (đắt và chậm) và gây lost in the middle (model quên thông tin đầu). Quản lý bằng sliding window (giữ N tin nhắn gần nhất), tóm tắt đoạn lịch sử cũ thành bản tóm tắt ngắn chèn lại, giữ yêu cầu ban đầu và fact quan trọng (entity, trạng thái) trong một bảng fact riêng, rồi nén lịch sử trước khi gửi model. Không giữ toàn bộ lịch sử vô hạn.
+
+### Các kỹ thuật quản lý lịch sử
+1. Sliding window: chỉ gửi N tin nhắn gần nhất (ví dụ 10-20), tin nhắn cũ hơn bị loại hoặc tóm tắt. Đơn giản, kiểm soát token tốt, nhưng có thể mất fact quan trọng ở đầu.
+2. Tóm tắt đoạn lịch sử: sau mỗi K tin nhắn, gọi model nhỏ tóm tắt đoạn lịch sử vừa qua thành 2-3 câu (các yêu cầu, quyết định, fact đã khám phá), thay thế đoạn cũ bằng bản tóm tắt. Giảm token mạnh, giữ được cốt lõi.
+3. Bảng fact riêng: trích xuất fact quan trọng (mã đơn hàng, ngày giao dịch, trạng thái) vào bảng riêng, luôn gửi kèm mỗi lượt. Model không phải đọc toàn bộ lịch sử để nhớ fact.
+4. Ưu tiên tin nhắn hệ thống và yêu cầu ban đầu: system prompt và yêu cầu đầu tiên luôn giữ, không bao giờ cắt. Tin nhắn người dùng cũ cắt trước tin nhắn gần.
+
+| Kỹ thuật | Giảm token | Giữ ngữ cảnh | Phức tạp |
+|---|---|---|---|
+| Sliding window | Rất cao | Mất fact đầu | Thấp |
+| Tóm tắt đoạn lịch sử | Cao | Giữ cốt lõi | Trung bình |
+| Bảng fact | Trung bình | Giữ fact quan trọng | Trung bình |
+| Kết hợp cả ba | Cao nhất | Tốt nhất | Cao |
+
+### Không nên làm
+Không giữ toàn bộ lịch sử vô hạn: token tăng theo số lượt, chi phí vọt, p95 latency tăng. Không tóm tắt quá thẳng (mất chi tiết quan trọng như mã đơn, số tiền). Không cắt system prompt hoặc yêu cầu ban đầu: agent bỏ quên ràng buộc. Không gửi lịch sử thô cho model mỗi lượt khi cuộc hội thoại đã dài.
+
+### Ví dụ đời thực
+Hỗ trợ khách hàng agent xử lý trung bình 12 lượt mỗi cuộc, mỗi lượt 300 token, lịch sử đầy đủ 3.600 token mỗi lượt. Sau 20 lượt, lịch sử 6.000 token, chi phí mỗi lượt tăng gấp nhiều lần và agent bắt đầu quên yêu cầu ban đầu (mã đơn hàng). Thiết kế lại: sliding window 10 tin nhắn gần, bảng fact mã đơn ngày trạng thái, tóm tắt mỗi 5 lượt. Kết quả: token mỗi lượt từ 6.000 xuống khoảng 1.200 token (giảm 80 phần trăm), agent không còn quên mã đơn, chi phí mỗi cuộc giảm mạnh. Đây là số liệu minh họa, tùy model và độ dài tin nhắn thực.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi quản lý lịch sử hội thoại bằng kết hợp sliding window, tóm tắt đoạn lịch sử và bảng fact riêng. Chỉ gửi N tin nhắn gần nhất để kiểm soát token, sau mỗi K lượt gọi model nhỏ tóm tắt đoạn lịch sử cũ thành 2-3 câu thay thế đoạn thô, và trích xuất fact quan trọng (mã đơn hàng, ngày, trạng thái) vào bảng fact luôn gửi kèm. System prompt và yêu cầu ban đầu không bao giờ bị cắt. Không giữ toàn bộ lịch sử vô hạn vì token tăng theo số lượt và agent dễ quên thông tin đầu (lost in the middle). Ví dụ thực tế: 12 lượt mỗi cuộc, token mỗi lượt từ 6.000 xuống 1.200 (giảm 80 phần trăm) sau khi thêm sliding window, bảng fact và tóm tắt, agent không còn quên mã đơn, chi phí mỗi cuộc giảm mạnh. Nguyên tắc: nén lịch sử trước khi gửi model, giữ fact quan trọng riêng, và không bao giờ cắt yêu cầu ban đầu.
+
+> Senior tip: Tóm tắt lịch sử phải giữ fact quan trọng (mã đơn, số tiền, trạng thái), không chỉ cắt ngắn; nếu tóm tắt mất fact, agent vẫn sai dù ngữ cảnh ngắn.`,
+  follow: [
+    'Bạn quyết định khi nào tóm tắt đoạn lịch sử, và tóm tắt bằng model nhỏ hay rule?',
+    'Khi bảng fact và tin nhắn gần mâu thuẫn, agent tin nguồn nào?',
+    'Bạn đo token mỗi lượt và đặt ngưỡng nào để bắt đầu nén lịch sử?'
+  ],
+  tags: ['agent', 'memory', 'conversation', 'sliding-window', 'summarization', 'token', 'context-window']
+}
 );
