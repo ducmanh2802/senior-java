@@ -3801,6 +3801,8 @@ window.DATA_INDEX = {
     ["lab-sql-069","sql","Tìm tài liệu theo chủ HOẶC người chia sẻ: OR bọc lower() phá BitmapOr dù cả 2 cột đều có index","senior"],
     ["lab-sql-070","sql","Index trên phone không dùng vì so sánh varchar với tham số numeric (implicit cast)","senior"],
     ["lab-sql-071","sql","Deadlock giữa hai transaction cập nhật số dư theo thứ tự khác nhau","senior"],
+    ["lab-sql-072","sql","Massive UPDATE thay đổi phân bố dữ liệu, statistics cũ chọn Nested Loop sai","senior"],
+    ["lab-sql-073","sql","Logical replication slot giữ xmin chặn vacuum, n_dead_tup tăng 400% bảng phình","senior"],
     ["lab-incident-001","incident","Ngân hàng đối tác chậm, cả luồng thanh toán sập và khách bị trừ tiền hai lần","senior"],
     ["lab-incident-002","incident","Flash sale 12:00: retry không backoff biến 2,400 request thành 27,000 request mỗi giây","senior"],
     ["lab-incident-003","incident","Consumer hạch toán đứng hình: lag Kafka 1.6 triệu, rebalance liên tục","senior"],

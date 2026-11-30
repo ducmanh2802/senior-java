@@ -10204,6 +10204,234 @@ Log nêu pid 21014 chờ transaction 771001 của 21031, còn 21031 chờ 771002
 - Bắt lỗi deadlock (40P01) và retry toàn transaction giới hạn lần với backoff/jitter; không retry riêng câu lệnh sau khi transaction đã aborted.
 - Giữ transaction ngắn, index điều kiện UPDATE, theo dõi log_lock_waits và deadlock rate. Deadlock có thể xảy ra dù logic đúng; cần retry an toàn/idempotent.
 > Senior tip: Thứ tự khóa toàn hệ thống là hợp đồng; một code path đảo thứ tự đủ tạo deadlock hiếm khó tái hiện.`,rubric:['Dựng đúng chu trình 21014↔21031 theo transaction IDs','Nêu deadlock detector hủy transaction với 40P01','Đề xuất khóa theo thứ tự id cố định','Retry toàn transaction giới hạn và idempotent','Nêu monitoring và giảm transaction duration'],tags:['postgresql','deadlock','locking','transaction']},
+{
+  id: 'lab-sql-072',
+  category: 'sql',
+  title: 'Massive UPDATE thay đổi phân bố dữ liệu, statistics cũ chọn Nested Loop sai',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống quản trị kho **StockFlow** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{inventory_movement}} ghi log nhập/xuất kho: **28.400.000 dòng** (~7.2 GB heap + 3.1 GB index). Cột {{movement_type}} chỉ có 2 giá trị: {{'IN'}} (nhập) và {{'OUT'}} (xuất). Ban đầu tỉ lệ {{IN:OUT = 60:40}}. Cuối tháng 02/2026, nghiệp vụ thay đổi: 95% giao dịch là {{'OUT'}} (xuất kho cho đơn hàng), chỉ 5% là {{'IN'}}. Bảng có index {{idx_inv_mov_type}} trên {{movement_type}}.
+  **Triệu chứng (10/03/2026, 14:00).** Báo cáo "Tổng hợp xuất kho theo ngày" lọc {{WHERE movement_type = 'OUT'}} chạy **8.4 giây**, CPU RDS 92%. EXPLAIN ANALYZE cho thấy planner chọn **Nested Loop** với {{inventory_movement}} làm outer (ước lượng **1.200 rows**), thực tế trả **2.450.000 rows**. Statistics {{movement_type}} MCV cũ: {{IN 0.6, OUT 0.4}}, chưa phản ánh thực tế {{OUT 0.95}}. {{n_mod_since_analyze = 5.68M}} (20% bảng) đã vượt ngưỡng autoanalyze ({{50 + 0.1 * 28.4M ≈ 2.84M}}), nhưng 3 autovacuum worker đang bận VACUUM các bảng lớn khác nên analyze bị trì hoãn — stats chưa làm mới.
+  **Việc bạn có.** Ba artifact: EXPLAIN ANALYZE câu chậm, pg_stats movement_type, log autoanalyze. Hãy chỉ ra vì sao planner ước lượng sai, tại sao Nested Loop được chọn, và cách khắc phục.
+  **Điểm mới so với lab-sql-009/044/060:** Tập trung vào **massive UPDATE/INSERT thay đổi phân bố dữ liệu cực đoan (skew)** làm MCV/histogram lỗi thời, không phải bulk load partition mới.`,
+  artifacts: [
+    {
+      name: 'explain-report-slow.txt',
+      lang: 'text',
+      content: `-- 2026-03-10 14:05:12 +07, RDS stockflow-primary (PostgreSQL 15.6)
+stockflow=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT im.date, im.warehouse_id, p.name, SUM(im.qty) AS total_qty
+FROM inventory_movement im
+JOIN product p ON p.id = im.product_id
+WHERE im.movement_type = 'OUT'
+  AND im.date >= '2026-03-01'
+GROUP BY im.date, im.warehouse_id, p.name
+ORDER BY im.date DESC;
+                                                            QUERY PLAN
+--------------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop  (cost=1.12..48521.44 rows=1200 width=80) (actual time=0.041..8415.682 rows=2450000 loops=1)
+   Buffers: shared hit=5842104 read=12440
+   ->  Index Scan using idx_inv_mov_type on inventory_movement im  (cost=0.56..1245.12 rows=1200 width=48) (actual time=0.021..412.304 rows=2450000 loops=1)
+         Index Cond: ((movement_type = 'OUT'::text) AND (date >= '2026-03-01'::date))
+         Buffers: shared hit=18420 read=12440
+   ->  Index Scan using product_pkey on product p  (cost=0.56..39.32 rows=1 width=56) (actual time=0.006..0.006 rows=1 loops=2450000)
+         Index Cond: (id = im.product_id)
+         Buffers: shared hit=5823684
+ Planning Time: 2.145 ms
+ Execution Time: 8416.821 ms
+ -- Planner ước lượng 1200 rows (dựa trên MCV OUT=0.4 * total rows * date filter), thực tế 2.45M rows.
+ -- Nested Loop lặp 2.45M lần Index Scan product.`,
+    },
+    {
+      name: 'pg-stats-movement-type.txt',
+      lang: 'text',
+      content: `-- 2026-03-10 14:10:00 +07
+stockflow=# SELECT relname, n_live_tup, n_dead_tup, n_mod_since_analyze, last_analyze, last_autoanalyze
+FROM pg_stat_user_tables WHERE relname = 'inventory_movement';
+  relname           | n_live_tup | n_dead_tup | n_mod_since_analyze |     last_analyze     |     last_autoanalyze
+--------------------+------------+------------+---------------------+----------------------+----------------------
+ inventory_movement |  28400000  |    12450   |            5680000  | 2026-02-15 03:15:00  | 2026-02-15 03:15:00
+ -- n_mod_since_analyze = 5.68M (20% bảng), ngưỡng autoanalyze = 50 + 0.1 * 28.4M = 2.84M -> ĐÃ VƯỢT NGƯỠNG NHƯNG AUTOANALYZE CHƯA CHẠY (busy worker).
 
+stockflow=# SELECT attname, n_distinct, most_common_vals, most_common_freqs
+FROM pg_stats WHERE tablename = 'inventory_movement' AND attname = 'movement_type';
+  attname       | n_distinct |     most_common_vals     |    most_common_freqs
+----------------+------------+--------------------------+------------------------
+ movement_type  |          2 | {IN, OUT}                | {0.60, 0.40}
+ -- MCV CŨ: OUT = 0.4. THỰC TẾ SAU THÁNG 02: OUT = 0.95 (skew cực đoan).
+ -- Histogram movement_type: chỉ 2 giá trị, MCV chiếm 100%.
+ -- planner ước lượng selectivity OUT = 0.4, thực tế 0.95 -> lệch 2.375 lần.`,
+    },
+    {
+      name: 'autoanalyze-log.txt',
+      lang: 'text',
+      content: `-- 2026-03-10 14:12:00 +07
+-- log_autovacuum_min_duration = 0
+-- autovacuum_max_workers = 3, naptime = 1min
+-- 08:00-14:00: 3 autovacuum worker đang bận VACUUM inventory_batch (410 GB) và tracking_log (95 GB)
+-- 14:05: autoanalyze inventory_movement BẮT ĐẦU (worker rảnh).
+-- log: "automatic analyze of table \"public.inventory_movement\" index scans: 1 ... system usage: CPU: user: 1.84 s, system: 0.31 s, elapsed: 5.14 s"`,
+    },
+  ],
+  questions: [
+    'Tại sao planner ước lượng 1.200 rows cho movement_type = OUT mà thực tế 2.450.000? Giải thích dựa trên MCV cũ và sự thay đổi phân bố dữ liệu.',
+    'Tại sao autoanalyze đã vượt ngưỡng (n_mod_since_analyze > threshold) nhưng 3 worker busy làm autoanalyze trì hoãn? Điều này ảnh hưởng thế nào đến planner?',
+    'Sửa ngắn hạn (hôm nay) và dài hạn (tuần này): so sánh ANALYZE thủ công, giảm autovacuum_analyze_scale_factor, tăng autovacuum_max_workers, SET enable_nestloop=off workaround.',
+  ],
+  hints: [
+    'MCV cũ OUT=0.4, thực tế OUT=0.95 -> planner nhân 0.4 * date_filter_selectivity -> 1200 rows ước lượng. Thực tế 0.95 -> 2.45M rows.',
+    'Autoanalyze threshold đã vượt nhưng 3 worker busy VACUUM bảng lớn khác -> autoanalyze trì hoãn 6 tiếng. Planner dùng stats cũ suốt 6 tiếng -> Nested Loop sai.',
+    'Sửa: ANALYZE thủ công ngay; giảm scale_factor cho bảng này (0.01); tăng autovacuum_max_workers; workaround SET enable_nestloop=off.',
+  ],
+  answer: `**Tóm tắt:** Phân bố cột {{movement_type}} thay đổi cực đoan từ {{IN:OUT = 60:40}} sang {{5:95}} do thay đổi nghiệp vụ. Statistics MCV cũ ({{OUT=0.4}}) khiến planner ước lượng **1.200 rows** cho {{WHERE movement_type = 'OUT'}} và chọn **Nested Loop**. Thực tế có **2.450.000 rows** -> Nested Loop lặp 2.45M lần Index Scan product -> **8.4 giây**. Autoanalyze đã vượt ngưỡng nhưng 3 worker busy VACUUM bảng lớn khác -> trì hoãn 6 tiếng. Sửa: ANALYZE thủ công ngay; giảm {{autovacuum_analyze_scale_factor = 0.01}} cho bảng này; tăng {{autovacuum_max_workers}}; workaround {{SET enable_nestloop = off}}.
+### Nguyên nhân gốc, từng bước
+1. Tháng 02/2026 nghiệp vụ thay đổi: 95% giao dịch là {{OUT}} (xuất kho đơn hàng). {{n_mod_since_analyze = 5.68M}} (20% bảng) -> vượt ngưỡng autoanalyze {{2.84M}}.
+2. Nhưng 3 autovacuum worker đang busy VACUUM {{inventory_batch}} (410 GB) và {{tracking_log}} (95 GB) suốt buổi sáng -> autoanalyze {{inventory_movement}} bị trì hoãn đến 14:05.
+3. Từ 08:00-14:00 planner dùng stats cũ (MCV OUT=0.4) -> ước lượng 1.200 rows -> chọn Nested Loop.
+4. Thực tế OUT=0.95 -> 2.45M rows -> Nested Loop lặp 2.45M lần Index Scan product -> Heap Fetches 2.45M, 8.4 giây.
+5. 14:05 autoanalyze chạy xong -> stats mới MCV OUT=0.95 -> planner chọn Hash Join -> 1.2 giây.
+### Dẫn chứng
+- Artifact 1: {{Nested Loop rows=1200 ước lượng, actual rows=2450000, loops=2450000}}, {{Execution Time 8416 ms}}.
+- Artifact 2: MCV {{OUT=0.4}} (stale), thực tế OUT=0.95. {{n_mod_since_analyze=5.68M > threshold 2.84M}}.
+- Artifact 3: 3 worker busy VACUUM bảng lớn khác 08:00-14:00, autoanalyze trì hoãn 6 tiếng.
+### Cách sửa
+**Ngắn hạn (hôm nay):**
+- {{ANALYZE inventory_movement;}} (mất ~5 giây) -> planner cập nhật MCV OUT=0.95 -> chọn Hash Join, 1.2 giây.
+- Workaround: {{SET enable_nestloop = off;}} ép planner dùng Hash Join.
+**Dài hạn:**
+- Giảm {{autovacuum_analyze_scale_factor = 0.01}} cho bảng này (ngưỡng ~284k thay đổi).
+- Tăng {{autovacuum_max_workers}} nếu IO cho phép, hoặc tách worker chuyên cho bảng hot.
+- Cân nhắc {{ALTER TABLE inventory_movement ALTER COLUMN movement_type SET STATISTICS 500;}} để MCV chính xác hơn.
+- Monitoring: alert khi {{n_mod_since_analyze > 0.8 * threshold}} và {{last_autoanalyze > 2 giờ}}.
+> Senior tip: **Skew dữ liệu thay đổi đột ngột + autovacuum worker busy = "cửa sổ chết" 6 tiếng planner dùng stats sai**. Không phải lúc nào autoanalyze cũng kịp. Luôn có plan B: ANALYZE thủ công trong pipeline CDC/ETL sau khi nạp/ cập nhật dữ liệu lớn, và giảm scale_factor cho bảng hot.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: MCV cũ OUT=0.4 không phản ánh thực tế OUT=0.95 sau thay đổi nghiệp vụ, planner ước lượng 1200 rows chọn Nested Loop',
+    'Dẫn chứng đúng: MCV stale OUT=0.4 vs thực tế 0.95, n_mod_since_analyze 5.68M > threshold 2.84M, autoanalyze trì hoãn do worker busy',
+    'Giải thích đúng tại sao Nested Loop được chọn: cost model outer=1200 rẻ hơn Hash Join',
+    'Đề xuất sửa đúng: ANALYZE thủ công ngay, giảm scale_factor=0.01, tăng max_workers, workaround enable_nestloop=off',
+    'Có monitoring/phòng ngừa: alert n_mod_since_analyze > 80% threshold, last_autoanalyze > 2h, pipeline ANALYZE sau CDC',
+  ],
+  tags: ['postgresql','statistics','mcv','skew','nested-loop','hash-join','autovacuum','autoanalyze','business-change'],
+},
+{
+  id: 'lab-sql-073',
+  category: 'sql',
+  title: 'Logical replication slot giữ xmin chặn vacuum, n_dead_tup tăng 400% bảng phình',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống **OrderSync** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM) dùng **logical replication** đồng bộ đơn hàng sang Data Warehouse (Snowflake qua Debezium). Bảng {{orders}}: **19.600.000 dòng** (~5.8 GB heap + 2.1 GB index). Replication slot {{orders_slot}} (plugin pgoutput) tạo từ tháng 01/2026. Mỗi ngày ~15.000 đơn mới.
+  **Triệu chứng (12/03/2026, 10:00).** Bảng {{orders}} bloat nghiêm trọng: **n_dead_tup = 8.200.000** (42% bảng), heap size tăng 35% trong 3 tuần. Autovacuum chạy 8 lần/ngày nhưng **dead tuples không giảm**. pg_stat_progress_vacuum cho thấy vacuum scan toàn bảng nhưng **tuples removed = 0**. Không có long-running transaction (pg_stat_activity max xact_start 3 phút). pg_replication_slots cho thấy slot {{orders_slot}} **active = false** (Debezium connector down từ 28/02 do network partition), **confirmed_flush_lsn** đứng yên từ 28/02.
+  **Việc bạn có.** Ba artifact: pg_replication_slots, pg_stat_user_tables + pg_stat_progress_vacuum, log Debezium. Hãy tìm nguyên nhân vacuum không dọn dead tuple, và cách khắc phục.
+  **Điểm mới so với lab-sql-013/039/045/061:** Tập trung vào **logical replication slot giữ xmin** (không phải idle transaction, không phải prepared transaction) chặn vacuum. Slot inactive do Debezium down giữ xmin "đóng băng" vacuum.`,
+  artifacts: [
+    {
+      name: 'pg-replication-slots.txt',
+      lang: 'text',
+      content: `-- 2026-03-12 10:05:00 +07
+stockflow=# SELECT slot_name, plugin, slot_type, datoid, database, active, active_pid, xmin, catalog_xmin, restart_lsn, confirmed_flush_lsn
+FROM pg_replication_slots;
+   slot_name   | plugin  | slot_type | datoid | database | active | active_pid |      xmin      | catalog_xmin |  restart_lsn   | confirmed_flush_lsn
+---------------+---------+-----------+--------+----------+--------+------------+----------------+--------------+----------------+--------------------
+ orders_slot   | pgoutput| logical   |  16384 | stockflow| f      |            |     78451200   |    78451200    | 0/1A4F0000     | 0/1A4F0000
+ -- slot INACTIVE (f) do Debezium connector down từ 28/02.
+ -- xmin = 78451200 (transaction ID tại 28/02 14:22) - GIỮ CỨNG 12 NGÀY.
+ -- confirmed_flush_lsn = restart_lsn = 0/1A4F0000 (standing still từ 28/02).
+ -- active_pid = NULL (không có walsender process kết nối).`,
+    },
+    {
+      name: 'vacuum-progress-deadtuples.txt',
+      lang: 'text',
+      content: `-- 2026-03-12 10:08:00 +07
+stockflow=# SELECT relname, n_live_tup, n_dead_tup, last_vacuum, last_autovacuum
+FROM pg_stat_user_tables WHERE relname = 'orders';
+  relname | n_live_tup | n_dead_tup |    last_vacuum    |  last_autovacuum
+----------+------------+------------+-------------------+------------------
+ orders   |  19600000  |  8200000   | 2026-03-12 09:45  | 2026-03-12 09:45
+ -- n_dead_tup = 8.2M (42%), không giảm sau autovacuum.
+
+stockflow=# SELECT * FROM pg_stat_progress_vacuum;
+  pid  | datname | relid | phase        | heap_blks_total | heap_blks_scanned | heap_blks_vacuumed | index_vacuum_count | max_dead_tuples | num_dead_tuples
+ ------+---------+-------+--------------+-----------------+-------------------+--------------------+--------------------+-----------------+----------------
+  2214 | stockflow| 16420 | vacuuming heap|  410000         |  410000           |  410000            |        12          |     178000      |       0
+ -- vacuum scan hết 410k heap blocks, vacuumed 410k blocks, **num_dead_tuples = 0** (không dọn được tuple nào).
+ -- max_dead_tuples = 178k (maintenance_work_mem limit), nhưng thực tế 0 tuple xóa được.
+
+stockflow=# SELECT datname, datfrozenxid FROM pg_database WHERE datname = 'stockflow';
+  datname  | datfrozenxid
+-----------+--------------
+ stockflow | 67239200
+-- xid_counter hiện tại ≈ 79689200 -> datfrozenxid age ≈ 12.45M transaction (dưới ngưỡng autovacuum_freeze_max_age 200M -- không phải vấn đề chính).`,
+    },
+    {
+      name: 'debezium-log.txt',
+      lang: 'text',
+      content: `2026-02-28 14:22:11.112 INFO  [debezium-orders] i.d.connector.postgresql.PostgresqlConnectorTask :
+     Starting snapshot for slot 'orders_slot'...
+2026-02-28 14:22:15.445 INFO  [debezium-orders] i.d.c.p.PostgresqlSnapshotChangeEventSource :
+     Snapshot completed, transitioning to streaming...
+2026-02-28 14:22:18.112 ERROR  [debezium-orders] i.d.c.p.PostgresqlStreamingChangeEventSource :
+     Connection to PostgreSQL lost: org.postgresql.util.PSQLException: FATAL: terminating connection due to administrator command
+2026-02-28 14:22:18.113 WARN  [debezium-orders] i.d.connector.postgresql.PostgresqlConnectorTask :
+     Stopping connector due to error...
+2026-02-28 14:22:18.114 INFO  [debezium-orders] i.d.connector.postgresql.PostgresqlConnectorTask :
+     Connector stopped. Slot 'orders_slot' remains in PG.
+ -- Debezium connector down do network partition từ 28/02 14:22.
+ -- Slot orders_slot INACTIVE, xmin = 78451200 (tại 28/02) giữ nguyên.
+ -- Mọi tuple INSERT/UPDATE/DELETE sau 28/02 có xmin >= 78451200 -> vacuum không dọn.
+ -- Không có monitoring alert cho slot inactive + xmin age.`,
+    },
+  ],
+  questions: [
+    'Tại sao autovacuum scan toàn bảng nhưng num_dead_tuples = 0? Giải thích vai trò xmin của logical replication slot (catalog_xmin) chặn vacuum.',
+    'Slot orders_slot đã inactive 12 ngày (từ 28/02), xmin = 78451200. Tại sao vacuum không dọn tuple có xmin >= slot_xmin? Giải thích cơ chế xmin horizon.',
+    'Sửa ngắn hạn (hôm nay) và dài hạn (tuần này): so sánh DROP REPLICATION SLOT thủ công, pg_drop_replication_slot, restart Debezium connector, monitoring slot inactive + xmin age.',
+  ],
+  hints: [
+    'Logical replication slot giữ catalog_xmin (và xmin) để đảm bảo WAL chưa replicate không bị vacuum dọn. Vacuum chỉ dọn tuple có xmin < oldest active xmin (kể cả slot).',
+    'Slot inactive VẪN giữ xmin! PostgreSQL không tự drop slot khi inactive. Slot orders_slot xmin = 78451200 (28/02) -> mọi dead tuple sau 28/02 có xmin >= slot_xmin -> không dọn được.',
+    'Sửa ngắn hạn: pg_drop_replication_slot("orders_slot") (cần superuser) hoặc SELECT pg_drop_replication_slot...; sau đó VACUUM (ANALYZE) orders. Dài hạn: monitor slot inactive + xmin age (tính bằng transaction), auto-drop slot stale, Debezium slot.max.retries.',
+  ],
+  answer: `**Tóm tắt:** Logical replication slot {{orders_slot}} **inactive từ 28/02** (Debezium connector down do network partition) vẫn giữ **xmin = 78451200** (tại 28/02). **Autovacuum không thể dọn dead tuple** có xmin >= slot_xmin -> **n_dead_tup = 8.2M (42%)** không giảm, vacuum scan toàn bảng nhưng **tuples removed = 0**. Bảng phình 35% trong 3 tuần. Sửa: {{pg_drop_replication_slot('orders_slot')}} thủ công -> xmin giải phóng -> vacuum dọn dead tuple; dài hạn: monitor slot inactive + xmin age (tính bằng transaction), auto-cleanup, Debezium config slot.max.retries.
+### Nguyên nhân gốc, từng bước
+1. **28/02 14:22** Debezium connector down do network partition. Slot {{orders_slot}} chuyển sang **inactive (active = f)**, nhưng **xmin = 78451200** (transaction ID tại 28/02) **vẫn được giữ** bởi slot.
+2. Mọi **INSERT/UPDATE/DELETE** trên {{orders}} sau 28/02 nhận **xmin >= 78451200**.
+3. Autovacuum chạy: chỉ dọn tuple có **xmin < oldest active xmin** (kể cả logical slot). Vì slot giữ xmin cũ (78451200), **hết dead tuple sau 28/02 đều có xmin >= slot_xmin** -> **vacuum không dọn được tuple nào** (num_dead_tuples = 0).
+4. Dead tuple tích lũy: **n_dead_tup = 8.2M (42%)**, heap bloat 35%, autovacuum chạy 8 lần/ngày nhưng vô ích, tiêu tốn CPU/I/O.
+5. Slot {{confirmed_flush_lsn = restart_lsn}} đứng yên từ 28/02 -> Debezium không consume WAL.
+### Dẫn chứng
+- Artifact 1: Slot {{orders_slot}} **active = f**, **xmin = 78451200** (28/02), **confirmed_flush_lsn = restart_lsn** (standing still 12 ngày).
+- Artifact 2: {{n_dead_tup = 8.2M}}, **pg_stat_progress_vacuum: heap_blks_vacuumed = 410k, num_dead_tuples = 0** (scan hết nhưng không dọn được tuple nào).
+- Artifact 3: Debezium log: connector down 28/02 14:22, slot vẫn tồn tại, không có monitoring alert slot inactive + xmin age.
+### Cách sửa ngắn hạn (hôm nay)
+- **Drop replication slot thủ công** (cần superuser):
+~~~sql
+SELECT pg_drop_replication_slot('orders_slot');
+~~~
+Slot bị drop -> xmin giải phóng -> autovacuum lần sau dọn được dead tuples.
+- Nếu Debezium cần slot này: **restart Debezium connector** (sẽ tạo slot mới hoặc resume slot cũ nếu còn valid). Nhưng slot cũ xmin cũ vẫn giữ -> phải drop slot cũ trước.
+- Sau khi drop slot: chạy {{VACUUM (ANALYZE) orders;}} -> dead tuples được dọn, n_dead_tup về 0.
+### Cách sửa dài hạn
+- **Monitoring slot inactive + xmin age**: alert khi {{SELECT count(*) FROM pg_replication_slots WHERE active = false}} > 0 (mọi slot inactive > 1 giờ là incident); xmin age tính bằng transaction: xid hiện tại trừ xmin của slot.
+- **Auto-cleanup**: job cron 5 phút drop slot inactive > 1h (hoặc pg_cron).
+~~~sql
+SELECT pg_drop_replication_slot(slot_name)
+FROM pg_replication_slots
+WHERE active = false;
+~~~
+- **Debezium config**: {{slot.max.retries}}, {{slot.stream.params}}, {{heartbeat.interval.ms}} để detect lag sớm.
+- **Slot management**: không để slot inactive vô thời hạn. Dùng {{pg_replication_slot_advance}} để advance xmin nếu slot còn cần giữ.
+- **Monitoring**: alert khi {{pg_replication_slots.xmin}} age > 1h, hoặc {{confirmed_flush_lsn}} không tiến.
+### Phòng ngừa và monitoring
+- Alert: {{SELECT count(*) FROM pg_replication_slots WHERE active = false}} > 0 (slot inactive > 1 giờ = incident).
+- Dashboard: slot name, active, xmin age, confirmed_flush_lsn lag, restart_lsn lag.
+- Chaos test: kill Debezium connector, verify slot drop auto hoặc alert trong 5 phút.
+> Senior tip: **Logical replication slot inactive là "kẻ giết vacuum" thầm lặng**. Khác với idle transaction (dễ thấy trong pg_stat_activity), slot inactive KHÔNG xuất hiện trong pg_stat_activity, chỉ có trong pg_replication_slots. Nhiều team quên monitor slot. Quy tắc: **mọi replication slot inactive > 1h = incident**, phải drop hoặc resume ngay. Và nhớ: slot inactive VẪN giữ xmin - nó không tự giải phóng xmin khi inactive.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: logical replication slot inactive giữ xmin chặn vacuum dọn dead tuple (num_dead_tuples = 0)',
+    'Dẫn chứng đúng: artifact 1 slot inactive xmin 78451200 12 ngày, artifact 2 n_dead_tup 8.2M, vacuum num_dead_tuples=0, artifact 3 Debezium down 28/02',
+    'Giải thích đúng cơ chế: slot inactive vẫn giữ catalog_xmin/xmin, vacuum chỉ dọn tuple xmin < oldest active xmin (kể slot)',
+    'Đề xuất sửa đúng: pg_drop_replication_slot thủ công, restart Debezium, monitor slot inactive + xmin age, auto-cleanup job',
+    'Có monitoring/phòng ngừa: alert slot inactive + xmin age > 1h, auto-drop stale slot, Debezium config heartbeat/retries',
+  ],
+  tags: ['postgresql','replication','logical-replication','slot','xmin','vacuum','bloat','debezium','cdc'],
+},
 );
 
