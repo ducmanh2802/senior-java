@@ -7855,11 +7855,293 @@ Tôi bắt đầu Cost Explorer + tagging tìm top spender. Theo ROI: Reserved/S
 
 > Senior tip: Cost optimization không phải tắt máy; là engineering decision. Đo impact latency/error trước/sau, không cắt redundancy production path.
 `,
-  follow: [
+follow: [
     'Savings Plans và Reserved Instances khác nhau thế nào?',
     'Karpenter consolidation hoạt động thế nào và rủi ro?',
     'Làm sao đo ROI của một thay đổi cost optimization?'
   ],
   tags: ['cost optimization', 'Savings Plans', 'Graviton', 'Spot', 'right-size', 'VPC Endpoint', 'lead']
+},
+{
+  id: 'aws-114',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Team 6 người vận hành 12 service Spring Boot trên ECS Fargate x86. Bạn định chuyển sang Graviton (ARM) và bật Fargate Spot để giảm chi phí 30%. Bạn so sánh chi phí thật, hiệu năng, và rủi ro tương thích thư viện native (JNI) ra sao, và quy trình migrate an toàn thế nào?',
+  a: `**Tóm tắt:** Chuyển Spring Boot từ x86 sang Graviton trên Fargate thường giảm 15-20% chi phí compute và tăng throughput nhờ thiết kế ARM Neoverse. Fargate Spot giảm thêm 50-70% so với On-Demand cho workload chịu được interruption (batch, worker, dev). Rủi ro lớn nhất là thư viện native (JNI) không tương thích ARM: driver database, crypto, serialization. Quy trình migrate: kiểm tra classpath native, build multi-arch image, test trên Graviton Fargate staging, canary production, rollback nhanh. Kết hợp Graviton + Spot + Savings Plans cho baseline thường đạt giảm 30-40% tổng chi phí.
+ 
+### Thuật ngữ (giải thích từ gốc)
+- **Graviton**: dòng CPU ARM do AWS tự thiết kế (Neoverse N1/N2), chạy instance rẻ hơn và thường nhanh hơn x86 cùng cấp cho workload Java.
+- **Fargate Spot**: capacity dư của Fargate, giá giảm 50-70% nhưng có thể bị reclaim (thu hồi) với thông báo 2 phút; phù hợp workload stateless, checkpoint, hoặc retry.
+- **Multi-arch image**: Docker manifest chứa cả image linux/amd64 và linux/arm64; ECS tự kéo image phù hợp với architecture task.
+- **JNI (Java Native Interface)**: cầu nối giữa Java và thư viện C/C++; nếu thư viện chỉ compile x86 thì JVM ARM sẽ lỗi UnsatisfiedLinkError.
+- **Savings Plans**: cam kết chi tiêu compute mỗi giờ trong 1-3 năm đổi giảm giá 20-40%; áp dụng cho cả x86 và Graviton.
+- **Canary deployment**: triển khai phiên bản mới cho một phần nhỏ traffic, quan sát metric, mở rộng dần.
+ 
+### Cơ chế: vì sao Graviton rẻ và nhanh hơn với Java
+1. **Thiết kế Neoverse**: Graviton2 (Neoverse N1) và Graviton3 (Neoverse V1) tối ưu cho throughput per watt. Java 17+ có tối ưu ARM (string compaction, ZGC/Generational ZGC, vector API incubator).
+2. **Giá On-Demand**: Fargate Graviton rẻ khoảng 20% so với x86 cùng vCPU/memory (ví dụ 0.5 vCPU/1 GB: x86 ~$0.04048/giờ, Graviton ~$0.03238/giờ tại ap-southeast-1).
+3. **Hiệu năng thực tế**: Spring Boot startup thường nhanh 10-15% trên Graviton3 nhờ class data sharing (CDS) và ZGC; throughput request/giây tăng 10-25% tùy workload.
+4. **Fargate Spot**: cùng architecture, giá Spot khoảng 30-40% giá On-Demand Graviton. Task bị reclaim: ECS nhận tín hiệu SIGTERM, có 2 phút shutdown gracefully.
+ 
+### Rủi ro tương thích thư viện native (JNI) - danh sách kiểm tra
+| Thư viện phổ biến | Rủi ro ARM | Cách kiểm tra |
+|---|---|---|
+| PostgreSQL driver (pgjdbc) | Thấp - pure Java | Không vấn đề |
+| MySQL driver | Thấp - pure Java | Không vấn đề |
+| Netty (gRPC, reactor-netty) | Thấp - có ARM native | Test integration |
+| OpenSSL (Bouncy Castle, Conscrypt) | Trung bình | Kiểm tra bản có ARM native |
+| Snappy, LZ4, Zstd compression | Trung bình | Test serialization |
+| JDBC driver có native (Oracle, SQL Server) | Cao | Thường chỉ có x86; cần pure Java alternative |
+| JNA-based (libc, system call) | Cao | Kiểm tra bản ARM |
+| Image processing (ImageIO native) | Cao | Dùng pure Java (TwelveMonkeys) |
+ 
+### Quy trình migrate an toàn (canary, rollback)
+1. **Kiểm tra classpath**: quét {{mvn dependency:tree}} tìm artifact có classifier {{native}}, {{windows}}, {{linux-x86_64}}, hoặc {{jnilib}}.
+2. **Build multi-arch image**:
+   ~~~dockerfile
+   # Dockerfile multi-arch (buildx)
+   FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk AS build
+   # ... build jar
+   FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jre
+   COPY --from=build /app/target/*.jar app.jar
+   ENTRYPOINT ["java", "-XX:+UseZGC", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]
+   ~~~
+   Build: {{docker buildx build --platform linux/amd64,linux/arm64 -t repo/app:latest --push .}}
+3. **Staging Graviton**: tạo ECS service mới {{app-graviton}} trên Fargate Graviton (architecture: ARM64), cùng ALB target group với weight 0.
+4. **Canary**: chuyển 5% weight sang {{app-graviton}}, theo dõi p99, error rate, startup time, CPU/memory 30 phút.
+5. **Mở rộng**: 25% → 50% → 100%. Nếu có lỗi JNI, rollback ngay bằng weight 0.
+6. **Fargate Spot**: sau khi Graviton ổn định, tạo capacity provider {{FARGATE_SPOT}} cho workload batch/worker, baseline dùng Savings Plans Graviton.
+7. **Savings Plans**: mua Compute Savings Plans 1 năm cho phần baseline Graviton On-Demand sau 2 tuần quan sát.
+ 
+### Ước lượng chi phí (12 service, 30 task Fargate 0.5 vCPU/1 GB, ap-southeast-1)
+| Cấu hình | Compute/tháng | So với baseline x86 |
+|---|---|---|
+| x86 On-Demand | ~$450 | baseline |
+| Graviton On-Demand | ~$360 | -20% |
+| Graviton + Spot (50% workload) | ~$270 | -40% |
+| Graviton On-Demand + Savings Plans 1yr | ~$250 | -45% |
+| Graviton + Spot + Savings Plans | ~$180 | -60% |
+ 
+*Con số tham khảo; kiểm tra AWS Pricing Calculator.*
+ 
+### Ví dụ code: shutdown gracefully khi Spot reclaim (≤ 30 dòng)
+~~~java
+@SpringBootApplication
+public class PaymentWorker {
+    private static final AtomicBoolean shuttingDown = new AtomicBoolean(false);
+    public static void main(String[] args) {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            shuttingDown.set(true);
+            log.info("SIGTERM nhận được, dừng nhận job mới, chờ job đang chạy...");
+            // Chờ tối đa 110 giây (Spot có 120s grace period)
+            awaitRunningJobs(Duration.ofSeconds(110));
+        }));
+        SpringApplication.run(PaymentWorker.class, args);
+    }
+}
+~~~
+ 
+### Ví dụ đời thực
+Một công ty fintech chạy 12 service Spring Boot trên Fargate x86, hóa đơn compute ~$450/tháng. Đội phát hiện 8/12 service là worker/batch chịu được interruption. Quy trình: build multi-arch image, test staging Graviton 1 tuần (không lỗi JNI), canary production 5% → 100% trong 2 ngày. Kết quả: 12 service Graviton On-Demand compute giảm còn ~$360 (-20%). Chuyển 8 worker sang Fargate Spot (giảm 60% so với Graviton On-Demand), 4 API quan trọng giữ On-Demand + Savings Plans 1 năm. Tổng compute tháng sau ~$180 (-60%). Không sự cố JNI vì driver PostgreSQL và Netty đều có ARM native. Một service dùng thư viện image processing native (JAI) lỗi UnsatisfiedLinkError → chuyển sang TwelveMonkeys pure Java, deploy lại 30 phút.
+ 
+### Trả lời mẫu khi phỏng vấn
+Với 12 service Spring Boot trên Fargate x86, tôi chuyển sang Graviton ARM vì rẻ hơn 20% và thường nhanh hơn nhờ Neoverse V1, Java 17+ hỗ trợ tốt ZGC/CDS trên ARM. Rủi ro lớn là JNI: tôi quét classpath tìm native library, test staging Graviton 1 tuần, canary 5%→100%. 8/12 service là worker/batch nên tôi bật Fargate Spot (giảm 60% so với Graviton On-Demand) với shutdown hook 2 phút. 4 API critical giữ On-Demand + Savings Plans 1 năm. Kết quả compute giảm 60% từ $450 xuống $180/tháng. Kinh nghiệm: luôn build multi-arch image, test JNI trước, và dùng shutdown hook cho Spot.
+ 
+> Senior tip: đừng migrate tất cả service cùng lúc. Tách workload: API critical (On-Demand + Savings Plans), worker/batch (Spot). Luôn có shutdown hook xử lý SIGTERM trong 2 phút. Và kiểm tra {{mvn dependency:tree | grep -i native}} trước khi bắt đầu — một thư viện JNI thiếu ARM native có thể tốn cả ngày debug.`,
+ 
+  follow: [
+    'Làm sao build multi-arch Docker image không cần máy ARM?',
+    'Fargate Spot reclaim 2 phút, bạn thiết kế checkpoint cho job dài thế nào?',
+    'Savings Plans Compute khác EC2 Instance Savings Plans ra sao?'
+  ],
+  tags: ['ECS', 'Fargate', 'Graviton', 'ARM', 'Spot', 'Savings Plans', 'JNI', 'cost', 'migration', 'senior']
+},
+{
+  id: 'aws-115',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Bảng giao dịch thanh toán trên DynamoDB cần lưu 5 năm dữ liệu, truy vấn theo 3 pattern: (1) lịch sử giao dịch của một tài khoản theo thời gian, (2) đối soát merchant theo ngày, (3) tra cứu giao dịch đơn lẻ theo transactionId. Bạn thiết kế partition key, sort key, TTL, sparse GSI, và DynamoDB Streams + Kinesis cho audit trail thế nào?',
+  a: `**Tóm tắt:** Với 3 truy vấn chính, tôi chọn partition key = accountId (phân tán tốt theo user), sort key = createdAt#transactionId (range query theo thời gian trong một tài khoản). Tạo GSI1: pk=merchantId, sk=createdAt cho đối soát merchant (cẩn thận hot partition merchant lớn). GSI2 (sparse): pk=transactionId chỉ cho giao dịch cần tra cứu nhanh, projection KEYS_ONLY để tiết kiệm. Bật TTL = createdAt + 5 năm để xóa tự động dữ liệu cũ. DynamoDB Streams + Kinesis đẩy sự kiện ghi sang S3/OpenSearch cho audit trail, không ảnh hưởng latency ghi chính.
+ 
+### Thuật ngữ (giải thích từ gốc)
+- **TTL (Time To Live)**: thuộc tính timestamp (epoch seconds) trên item; DynamoDB xóa tự động item hết hạn, không tính WCU.
+- **Sparse GSI**: chỉ mục phụ chỉ chứa item có thuộc tính khóa GSI; item thiếu thuộc tính đó không xuất hiện trong GSI, tiết kiệm lưu trữ và WCU.
+- **Projection KEYS_ONLY**: GSI chỉ lưu partition key + sort key của bảng chính, không copy toàn bộ attribute; đọc cần fetch thêm từ bảng chính.
+- **DynamoDB Streams**: bắt sự kiện INSERT/MODIFY/REMOVE theo thứ tự, giữ 24h, tiêu thụ bằng Lambda/Kinesis.
+- **Kinesis Data Streams**: lưu sự kiện lâu dài (365 ngày), throughput cao, phù hợp audit trail cần truy vết đầy đủ.
+- **Idempotency key**: khóa duy nhất do client sinh, dùng attribute_not_exists để ghi một lần.
+ 
+### Thiết kế khóa chính và truy vấn
+| Truy vấn | Partition key | Sort key | GSI |
+|---|---|---|---|
+| (1) Lịch sử tài khoản | accountId | createdAt#txnId | Bảng chính |
+| (2) Đối soát merchant | merchantId | createdAt | GSI1 (pk=merchantId, sk=createdAt) |
+| (3) Tra cứu đơn lẻ | transactionId | — | GSI2 sparse (pk=transactionId) |
+ 
+### Xử lý hot partition merchant lớn
+Nếu một merchant chiếm >30% traffic (flash sale), GSI1 pk=merchantId sẽ nóng. Giải pháp:
+1. **Write sharding trên bảng chính**: pk = accountId#shard (0-9) thay vì accountId thuần, sk = createdAt#txnId. Ghi phân tán 10 shard, đọc scatter-gather 10 Query.
+2. **Tách merchant lớn**: tạo bảng riêng {{transactions_merchant_<id>}} với pk=createdAt, sk=txnId, hoặc dùng cache (DAX/ElastiCache) cho dashboard đối soát.
+3. **On-demand capacity** cho đợt flash sale ngắn, không cần thiết kế shard phức tạp vĩnh viễn.
+ 
+### TTL cho vòng đời 5 năm
+Item có attribute {{ttl}} = {{createdAt_epoch + 5*365*24*3600}}. DynamoDB xóa tự động (background, không đảm bảo đúng giờ nhưng thường trong 48h). Không tính WCU, giảm chi phí lưu trữ dữ liệu lạnh. Không cần job dọn dẹp thủ công.
+ 
+### Sparse GSI cho tra cứu transactionId
+Không phải giao dịch nào cũng cần tra cứu đơn lẻ. Tạo GSI2: pk=transactionId, **chỉ thêm attribute {{gsi2_pk}} vào item cần tra cứu** (ví dụ giao dịch high-value, disputed). Projection KEYS_ONLY. Khi tra cứu: Query GSI2 lấy pk/sk, sau đó GetItem bảng chính lấy chi tiết. Tiết kiệm 80-90% chi phí GSI so với projection ALL.
+ 
+### DynamoDB Streams + Kinesis cho audit trail
+1. Bật Stream trên bảng chính: {{NEW_AND_OLD_IMAGES}}.
+2. Lambda consumer đọc Stream, lọc loại bỏ attribute nhạy cảm (mật khẩu, CVV), đẩy sang Kinesis Data Streams (retention 365 ngày).
+3. Kinesis -> Firehose -> S3 (Parquet, partitioned by date) cho audit query bằng Athena.
+4. Kinesis -> OpenSearch cho tìm kiếm full-text giao dịch.
+5. Stream consumer có checkpoint (sequence number), retry với backoff, dead-letter queue cho sự kiện lỗi.
+ 
+### Ví dụ code: ghi có TTL, sparse GSI, idempotency (≤ 30 dòng)
+~~~java
+var item = Map.<String, AttributeValue>of(
+    "pk", AttributeValue.fromS("ACCOUNT#" + accountId),
+    "sk", AttributeValue.fromS("TXN#" + createdAt + "#" + transactionId),
+    "accountId", AttributeValue.fromS(accountId),
+    "merchantId", AttributeValue.fromS(merchantId),
+    "transactionId", AttributeValue.fromS(transactionId),
+    "amount", AttributeValue.fromN(String.valueOf(amount)),
+    "status", AttributeValue.fromS(status),
+    "createdAt", AttributeValue.fromS(createdAt),
+    "ttl", AttributeValue.fromN(String.valueOf(Instant.parse(createdAt).plus(5, ChronoUnit.YEARS).getEpochSecond())),
+    // Sparse GSI: chỉ set khi cần tra cứu đơn lẻ
+    "gsi2_pk", highValue ? AttributeValue.fromS(transactionId) : AttributeValue.fromNull(true)
+);
+
+// Idempotency: chỉ ghi nếu chưa có transactionId này
+PutItemRequest req = PutItemRequest.builder()
+    .tableName("transactions")
+    .item(item)
+    .conditionExpression("attribute_not_exists(transactionId)")
+    .build();
+ddb.putItem(req);
+~~~
+ 
+### Ví dụ đời thực
+Một ví điện tử 10 triệu user, 50k giao dịch/giây cao điểm. Thiết kế: pk=accountId, sk=createdAt#txnId. GSI1 merchantId (merchant lớn shard 10). GSI2 sparse transactionId cho 5% giao dịch high-value. TTL 5 năm. Streams -> Kinesis -> S3 Athena + OpenSearch. Kết quả: lưu trữ ổn định ~2 TB, chi phí GSI2 chỉ 10% so với ALL. Đợt flash sale merchant lớn: bật on-demand 2 giờ, không shard vĩnh viễn. Audit trail: compliance team truy vấn S3 Athena "tất cả giao dịch > 100 triệu VND tháng 3" trong 30 giây.
+ 
+### Trả lời mẫu khi phỏng vấn
+Với 3 truy vấn chính, tôi chọn pk=accountId, sk=createdAt#txnId cho lịch sử tài khoản. GSI1 pk=merchantId cho đối soát (merchant lớn shard 10 hoặc tách bảng). GSI2 sparse pk=transactionId projection KEYS_ONLY cho tra cứu đơn lẻ, chỉ set cho giao dịch high-value. TTL 5 năm xóa tự động dữ liệu cũ. DynamoDB Streams -> Kinesis -> S3 Athena/OpenSearch cho audit trail, không ảnh hưởng latency ghi. Idempotency key dùng attribute_not_exists(transactionId). Kinh nghiệm: thiết kế DynamoDB bắt đầu bằng danh sách truy vấn kèm tần suất, không bắt đầu bằng ERD. Sparse GSI + KEYS_ONLY tiết kiệm chi phí lớn cho tra cứu thưa.
+ 
+> Senior tip: TTL không xóa ngay lập tức (có thể trễ 48h) — đừng dùng cho logic nghiệp vụ "xóa ngay". Với audit trail, Streams -> Kinesis -> S3 Parquet + Athena là mẫu chuẩn: rẻ, scale, query được SQL. Luôn bật CloudWatch Contributor Insights để thấy hot key trước khi customer phàn nàn.`,
+ 
+  follow: [
+    'Sparse GSI projection KEYS_ONLY đọc cần fetch thêm từ bảng chính, latency như thế nào?',
+    'Kinesis Data Streams vs DynamoDB Streams trực tiếp cho audit trail khác ra sao?',
+    'Khi nào nên tách merchant lớn sang bảng riêng thay vì write sharding?'
+  ],
+  tags: ['DynamoDB', 'partition key', 'sort key', 'TTL', 'sparse GSI', 'Streams', 'Kinesis', 'audit', 'senior']
+},
+{
+  id: 'aws-116',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Hệ thống thanh toán cần active-passive hai vùng (ap-southeast-1 chính, ap-southeast-3 phụ) nhưng KHÔNG dùng Aurora Global Database. Bạn thiết kế multi-region active-passive dùng DynamoDB Global Tables, S3 Cross-Region Replication, và AWS Global Accelerator. So sánh RPO/RTO, chi phí, và độ phức tạp vận hành so với Aurora-based ra sao?',
+  a: `**Tóm tắt:** Không dùng Aurora, tôi thiết kế active-passive bằng DynamoDB Global Tables (multi-master, RPO gần 0, replication async <1s thường), S3 CRR cho file chứng từ, và AWS Global Accelerator cho failover DNS <30s. RPO thực tế ~1-2 giây (DDB replication lag), RTO ~2-5 phút (Global Accelerator endpoint health check + DDB promote logic). Chi phí vùng phụ thường +40-60% so với một vùng (DDB Global Tables rẽ hơn Aurora Global Database cho write-heavy, nhưng S3 CRR + Global Accelerator cộng thêm). Độ phức tạp: DDB conflict resolution (last-writer-wins) cần idempotency key thiết kế kỹ, không có switchover managed như Aurora.
+ 
+### Thuật ngữ (giải thích từ gốc)
+- **DynamoDB Global Tables**: multi-region, multi-master; mỗi region đều ghi được, replication async dựa trên Streams, conflict resolution last-writer-wins (LWW) theo timestamp.
+- **S3 Cross-Region Replication (CRR)**: sao chép object tự động sang bucket vùng khác, hỗ trợ replication time control (RTC) SLA 15 phút.
+- **AWS Global Accelerator**: Anycast IP tĩnh, health check endpoint, failover <30s, routing qua backbone AWS (không qua Internet công cộng).
+- **Last-writer-wins (LWW)**: conflict resolution mặc định của Global Tables; item có timestamp mới hơn thắng. Với thanh toán cần idempotency key để tránh ghi đè.
+- **Active-passive trên Global Tables**: logic ứng dụng chỉ ghi vào vùng chính; vùng phụ chỉ đọc và replicate. Khi failover, ứng dụng chuyển ghi sang vùng phụ.
+- **RPO/RTO thực tế**: DDB replication lag thường <1s (RPO), Global Accelerator failover ~30s + app reconnect ~1-2p (RTO).
+ 
+### Kiến trúc active-passive (DDB + S3 + Global Accelerator)
+~~~text
+Region chính (ap-southeast-1)                    Region phụ (ap-southeast-3)
++-------------------------+                      +-------------------------+
+| ALB -> ECS Fargate      |                      | ALB -> ECS Fargate      |
+|   (ghi + đọc DDB)       |                      |   (chỉ đọc DDB, standby)|
++-----------+-------------+                      +-----------+-------------+
+            |                                                |
+            v                                                v
++-------------------------+              REPLICATION         +-------------------------+
+| DynamoDB Global Tables  | <----------------------------> | DynamoDB Global Tables  |
+|   (multi-master)        |     async <1s typical          |   (multi-master)        |
++-------------------------+                                  +-------------------------+
+            |                                                |
+            v                                                v
++-------------------------+              CRR                 +-------------------------+
+| S3 bucket (chứng từ)    | -----------------------------> | S3 bucket (replica)     |
++-------------------------+                                  +-------------------------+
+ 
+Global Accelerator: 2 endpoint (ALB mỗi region), health check /actuator/health,
+failover tự động khi region chính unhealthy.
+~~~
+ 
+### Cơ chế failover từng bước
+1. **Phát hiện**: Global Accelerator health check (interval 10s, threshold 3) thấy endpoint vùng chính failed → chuyển traffic sang endpoint vùng phụ (~30s).
+2. **Ứng dụng**: ECS task vùng phụ nhận traffic, logic ghi chuyển từ {{region=primary}} sang {{region=secondary}}. DDB Global Tables cho phép ghi ở cả hai region.
+3. **Conflict resolution**: vì chỉ một region ghi tại một thời điểm (active-passive logic), không có conflict. Nếu có race condition (failover không sạch), LWW theo timestamp + idempotency key bảo vệ.
+4. **S3 CRR**: file chứng từ đã replicate liên tục; RTC SLA 15 phút (chi phí thêm) hoặc standard (vài phút đến giờ).
+5. **Failback**: khi vùng chính khôi phục, Global Accelerator health check pass → traffic về vùng chính. Ứng dụng chuyển logic ghi ngược lại. Không tự động failback ngay (chờ ổn định 10-15 phút).
+ 
+### So sánh với Aurora-based active-passive
+| Tiêu chí | DynamoDB Global Tables + S3 CRR + Global Accelerator | Aurora Global Database + Route 53 ARC |
+|---|---|---|
+| **RPO** | ~1-2s (DDB async replication) | <1s (storage-level sync) |
+| **RTO** | 2-5 phút (Global Accelerator + app reconnect) | 5-15 phút (promote DB + DNS TTL + scale) |
+| **Chi phí vùng phụ** | +40-60% (DDB Global Tables replication + S3 CRR + GA) | +30-50% (Aurora storage + instance standby + ARC) |
+| **Conflict resolution** | LWW + idempotency key (tự thiết kế) | Không có conflict (chỉ 1 writer) |
+| **Switchover managed** | Không (tự implement logic ghi vùng nào) | Có (Aurora managed switchover/failover) |
+| **Schema thay đổi** | DDL bất đồng bộ, cần backward compatible | DDL tập trung trên primary |
+| **Phù hợp khi** | Write-heavy, key-value access, cần RTO thấp | Relational, transaction phức tạp, ACID mạnh |
+ 
+### Chi phí ước lượng (tham khảo, write-heavy thanh toán)
+| Hạng mục | Một region | Active-passive DDB | Chênh |
+|---|---|---|---|
+| DynamoDB (On-Demand 5k WCU/30k RCU) | ~$600 | ~$1,000 (replication x2) | +$400 |
+| S3 CRR (1 TB/tháng, RTC) | ~$23 | ~$46 + $0.015/GB RTC | +$30 |
+| Global Accelerator (2 endpoint) | $0 | ~$50 (accelerator + health check) | +$50 |
+| ECS Fargate standby (2 task) | ~$430 | ~$500 | +$70 |
+| **Tổng** | ~$1,050 | ~$1,600 | **+~52%** |
+ 
+*Con số thay đổi theo traffic ghi, DDB On-Demand vs Provisioned, S3 volume.*
+ 
+### Idempotency key và conflict resolution (quant trọng)
+Với thanh toán, **mọi request ghi phải có idempotency key** (client sinh UUID, gửi kèm). Logic ghi:
+~~~java
+// Chỉ ghi nếu chưa có idempotency key này (tránh ghi đè LWW)
+var req = PutItemRequest.builder()
+    .tableName("payments")
+    .item(item.withString("idempotencyKey", idempotencyKey))
+    .conditionExpression("attribute_not_exists(idempotencyKey)")
+    .build();
+try {
+    ddb.putItem(req);
+} catch (ConditionalCheckFailedException e) {
+    // Đã xử lý, lấy kết quả cũ trả về
+    return getExistingPayment(idempotencyKey);
+}
+~~~
+Nếu failover xảy ra giữa chừng và client retry, region phụ nhận request, condition check pass (key chưa có ở region phụ do replication lag), ghi thành công. Region chính sau khi lên lại replicate item này về (LWW theo timestamp mới hơn). Kết quả: **một giao dịch chỉ ghi một lần**, không trừ tiền hai lần.
+ 
+### Lỗi hay gặp
+- **Quên idempotency key**: client retry khi failover → LWW ghi đè hoặc ghi hai lần → trừ tiền sai. Cách tránh: bắt buộc idempotency key trên mọi API ghi, condition check {{attribute_not_exists}}.
+- **Global Accelerator health check quá nhạy**: failover giả do blip mạng. Cách tránh: threshold 3, interval 10s, health check endpoint {{/actuator/health}} kiểm tra DB connectivity.
+- **S3 CRR không bật RTC**: replication mất giờ, audit trail thiếu file ở vùng phụ lúc failover. Cách tránh: bật Replication Time Control (RTC) cho bucket chứng từ.
+- **DDB Global Tables schema drift**: deploy DDL vùng chính xong quên deploy vùng phụ. Cách tránh: CI/CD deploy schema cùng lúc, backward compatible (chỉ thêm attribute, không xóa/sửa type).
+- **Không test failover**: RTO trên giấy 5 phút, thực tế 30 phút do app không handle endpoint change. Cách tránh: chaos engineering hàng quý, kill ALB endpoint vùng chính, đo RTO thật.
+ 
+### Ví dụ đời thực
+Một cổng thanh toán chọn DDB Global Tables vì write throughput 10k WCU/giây, schema đơn giản (key-value), và muốn RTO <5 phút. Thiết kế: DDB Global Tables ap-southeast-1/ap-southeast-3, S3 CRR RTC cho file KYC, Global Accelerator 2 endpoint ALB. Logic app: biến môi trường {{WRITE_REGION=primary}}, failover đổi sang {{secondary}}. Diễn tập failover quý: kill ALB primary, Global Accelerator chuyển ~35s, app nhận traffic vùng phụ, ghi DDB thành công nhờ idempotency key. RTO thực tế 2 phút 40 giây, RPO đo được 1.2 giây. Chi phí tăng 55% so với một vùng. Failback: chờ 15 phút ổn định, đổi {{WRITE_REGION=primary}}, Global Accelerator chuyển ngược. Không mất giao dịch, không trừ tiền trùng.
+ 
+### Trả lời mẫu khi phỏng vấn
+Không dùng Aurora, tôi thiết kế active-passive bằng DynamoDB Global Tables (multi-master, replication async <1s), S3 Cross-Region Replication cho file, và AWS Global Accelerator cho failover <30s. RPO ~1-2s, RTO ~2-5 phút. Chi phí vùng phụ +40-60%. Khác với Aurora: DDB không có switchover managed, cần tự implement logic ghi vùng nào; conflict resolution LWW + idempotency key bắt buộc trên mọi request ghi. Tôi dùng Global Accelerator thay vì Route 53 vì failover <30s không phụ thuộc DNS TTL. S3 CRR bật RTC cho file chứng từ. Luôn test failover hàng quý và bấm giờ RTO thật. Với thanh toán key-value, write-heavy, DDB Global Tables thường rẻ và nhanh hơn Aurora cho active-passive.
+ 
+> Senior tip: Global Tables LWW dùng timestamp attribute {{lastModified}} — hãy đảm bảo clock đồng bộ (NTP) và timestamp đủ độ phân giải (millisecond). Với thanh toán, **idempotency key + condition check attribute_not_exists** là lớp bảo vệ cuối cùng chống trừ tiền hai lần khi failover race condition. Đừng tin "multi-master = active-active" — logic active-passive phải ở tầng ứng dụng.`,
+ 
+  follow: [
+    'DynamoDB Global Tables conflict resolution LWW có thể gây mất cập nhật như thế nào, và idempotency key giải quyết được không?',
+    'Global Accelerator health check config thế nào để tránh failover giả do network blip?',
+    'Khi nào Aurora Global Database vẫn thắng DDB Global Tables cho active-passive thanh toán?'
+  ],
+  tags: ['multi-region', 'active-passive', 'DynamoDB Global Tables', 'S3 CRR', 'Global Accelerator', 'RPO', 'RTO', 'idempotency', 'lead']
 }
 );
