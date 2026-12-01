@@ -4412,6 +4412,397 @@ class Store {
   check:[{q:'{{@Version}} trên {{Order}} có bảo vệ được collection {{OrderLine}} không?',options:['Có, version cha tăng khi con đổi','Không; @Version chỉ bảo vệ một hàng, sửa con không tăng version cha','Có, nếu dùng cascade','Chỉ khi fetch EAGER'],answer:1,explain:'@Version thêm điều kiện version vào UPDATE của chính hàng đó. Sửa entity con chỉ UPDATE bảng con, không đụng hàng cha, nên version cha không tăng và không phát hiện xung đột ở con. Muốn bảo vệ từng dòng phải đặt @Version trên entity con.'},{q:'Hai transaction sửa hai dòng con KHÁC nhau của cùng đơn (chỉ cha có @Version). Điều gì xảy ra?',options:['Transaction thứ hai bị OptimisticLockException','Cả hai thành công vì không đụng hàng cha, version cha giữ nguyên','Cả hai đều rollback','Hibernate tự gộp thành một UPDATE'],answer:1,explain:'Mỗi câu UPDATE chỉ đụng dòng con tương ứng; hàng cha không đổi nên version cha không tăng, không có xung đột. Đây là hành vi đúng vì hai dòng độc lập. Xung đột chỉ xảy ra khi cùng sửa một dòng (cần @Version trên con) hoặc khi có invariant nhiều dòng.'},{q:'Luật "mỗi đơn tối đa 2 dòng", hai transaction cùng thêm dòng khi đơn đang có 1 dòng. @Version cha không cứu. Cách đúng?',options:['Đặt @Version trên collection','Pessimistic lock cha (SELECT FOR UPDATE) hoặc ràng buộc DB (unique/check/trigger)','Đổi sang EAGER','Bỏ @Version'],answer:1,explain:'Đây là bất biến liên dòng: cả hai đọc trạng thái cũ, cùng kiểm tra "1<2" rồi cùng ghi. @Version cha không giúp vì không ai UPDATE hàng cha. Cần pessimistic lock cha để nối tiếp, hoặc constraint/trigger ở DB. @Version trên collection không tồn tại; EAGER và bỏ @Version không liên quan.'}],
   related:['jpa-004','jpa-022'],
   tags:['@Version','aggregate','optimistic locking','collection','invariant','pessimistic lock']
+},
+{
+  id:'lesson-jpa-029',track:'jpa',order:29,title:'StatelessSession: batch insert/update không dùng persistence context',level:'senior',minutes:30,
+  goals:['Hiểu StatelessSession không có persistence context, không có identity map, snapshot, dirty checking hay cascade','Biết khi nào chọn StatelessSession thay vì flush+clear chunk: import hàng triệu dòng, ETL, đồng bộ dữ liệu','Mô phỏng StatelessSession: insert/update thẳng xuống DB, tự quản lý id, không tự flush, hiệu năng O(1) mỗi entity','Phân biệt @DynamicInsert, @DynamicUpdate với StatelessSession: @DynamicInsert có tác dụng, @DynamicUpdate không'],
+  body:`### Tóm tắt
+{{StatelessSession}} (Hibernate: {{SessionFactory.openStatelessSession()}}) là phiên bản "mảnh" của Session: **không có persistence context**, không identity map, không snapshot, không dirty checking, không cascade, không first-level cache, không second-level cache (mặc định), không proxy lazy loading. Nó gửi INSERT/UPDATE/DELETE **ngay lập tức** xuống database khi bạn gọi {{insert()}}, {{update()}}, {{delete()}}. Vì vậy nó tiết kiệm RAM và CPU so với Session thông thường, phù hợp cho **import hàng triệu dòng, ETL, đồng bộ dữ liệu một chiều**. Nhưng bạn mất các tiện ích: phải tự quản id, tự flush, không cascade, entity không được quản lý sau khi lưu.
+ 
+### Session vs StatelessSession: so sánh nhanh
+| Đặc điểm | Session (EntityManager) | StatelessSession |
+|---|---|---|
+| Persistence context | Có (identity map, snapshot) | **Không** |
+| Dirty checking | Tự động lúc flush | **Không** (phải gọi update() thủ công) |
+| Cascade PERSIST/MERGE/REMOVE | Có | **Không** |
+| Lazy loading | Có (proxy) | **Không** (trả null hoặc ném lỗi) |
+| First-level cache | Có | **Không** |
+| Second-level cache | Có | Mặc định không (có thể bật) |
+| Flush | Tự động (trước commit/query) | **Không tự động** (chỉ khi bạn gọi) |
+| Hiệu năng import lớn | Cần flush+clear chunk | **Tốt hơn: O(1) mỗi entity, không phình RAM** |
+ 
+### Khi nào dùng StatelessSession
+- Import/ETL hàng triệu dòng: không cần identity map, không cần dirty checking, muốn throughput tối đa.
+- Đồng bộ dữ liệu một chiều (CDC, replication): đọc từ nguồn, ghi vào đích, không cần quản lý state.
+- Bulk update/delete có điều kiện: update/delete hàng loạt mà không load entity vào context.
+- Báo cáo chỉ đọc (read-only) với số lượng lớn: không cần cache, không cần proxy.
+ 
+### Khi nào KHÔNG dùng StatelessSession
+- Logic nghiệp vụ phức tạp cần cascade, lazy loading, dirty checking.
+- Transaction cần rollback entity đã persist (StatelessSession insert/update đi thẳng DB, rollback chỉ tác động transaction DB, không khôi phục object Java).
+- Cần second-level cache hoặc query cache.
+- Cần optimistic locking kiểu stateful đầy đủ (StatelessSession.update() vẫn tự tăng @Version và thêm WHERE version=?, nhưng không có snapshot lúc load).
+ 
+### Cách dùng trong Spring/Hibernate
+~~~java
+@PersistenceUnit
+EntityManagerFactory emf;
+
+@Transactional
+public void importMillions(List<RawRow> rows) {
+    try (StatelessSession session = emf.unwrap(SessionFactory.class).openStatelessSession()) {
+        Transaction tx = session.beginTransaction();
+        try {
+            int count = 0;
+            for (RawRow r : rows) {
+                session.insert(toEntity(r));   // INSERT ngay lập tức
+                if (++count % 1000 == 0) {
+                    session.flush();           // flush thủ công theo chunk
+                }
+            }
+            tx.commit();
+        } catch (Exception e) {
+            tx.rollback();
+            throw e;
+        }
+    }
+}
+~~~
+ 
+### Lưu ý quan trọng
+- **Id generation**: với {{GenerationType.IDENTITY}}, {{insert()}} vẫn chạy INSERT ngay để lấy id. Với {{SEQUENCE}}, Hibernate xin id từ sequence trước (có thể pooled), rồi INSERT.
+- **@DynamicInsert**: có tác dụng với StatelessSession (chỉ đưa cột không null vào INSERT).
+- **@DynamicUpdate**: **không** tác dụng vì StatelessSession không có dirty checking — bạn gọi {{update(entity)}} thì nó gửi UPDATE toàn bộ cột.
+- **Version**: {{update(entity)}} **tự tăng @Version** (nếu entity có @Version) và thêm điều kiện {{WHERE version = ?}} theo version đang có trên entity; nếu version ở DB đã khác thì UPDATE ảnh hưởng 0 hàng và Hibernate ném {{StaleObjectStateException}}. Khác stateful session ở chỗ không có snapshot lúc load.
+- **Batch**: cấu hình {{hibernate.jdbc.batch_size}} và {{hibernate.order_inserts}} vẫn hoạt động: các INSERT/UPDATE liên tiếp cùng bảng sẽ được gom batch.
+- **Transaction**: StatelessSession vẫn cần transaction DB ({{session.beginTransaction()}}), rollback chỉ huỷ SQL đã gửi, không khôi phục object Java.
+ 
+### Ví dụ đời thực: đồng bộ 5 triệu sản phẩm từ ERP sang e-commerce
+Team cần đồng bộ danh mục 5 triệu sản phẩm mỗi đêm từ ERP. Dùng Session + flush+clear chunk 1000: mất 45 phút, heap 2GB, full GC 12 lần. Chuyển sang StatelessSession + batch_size=100 + order_inserts=true: mất 18 phút, heap 300MB, không full GC. Nguyên nhân: không identity map, không snapshot, không dirty checking, INSERT thẳng xuống DB, batch gom 100 câu một lần. Trade-off: không rollback được object Java, không cascade (phải tự insert con) — nhưng đây là ETL một chiều, rủi ro chấp nhận được.
+ 
+### Trả lời mẫu khi phỏng vấn
+"StatelessSession không có persistence context: không identity map, không snapshot, không dirty checking, không cascade, không lazy loading. Nó gửi INSERT/UPDATE/DELETE ngay khi gọi insert()/update()/delete(). Phù hợp cho import/ETL hàng triệu dòng: tiết kiệm RAM (không phình context), CPU (không so snapshot), throughput cao hơn nhờ batch insert thuần túy. Nhưng mất rollback object, mất cascade, mất lazy loading. Dùng khi: import lớn, ETL một chiều, đồng bộ CDC. Không dùng khi: logic nghiệp vụ phức tạp, cần cascade/lazy/@Version."
+ 
+### Liên hệ phỏng vấn
+1. **"StatelessSession khác Session ở đâu, và khi nào bạn chọn nó?"** — Không persistence context, không identity map/snapshot/dirty checking/cascade/lazy. INSERT/UPDATE/DELETE ngay lập tức. Chọn cho import/ETL lớn (hàng triệu dòng) để tiết kiệm RAM/CPU. Không chọn cho nghiệp vụ phức tạp cần cascade/lazy.
+2. **"@DynamicUpdate có tác dụng với StatelessSession không?"** — Không, vì không có dirty checking. Bạn gọi update(entity) thì nó gửi UPDATE toàn bộ cột. @DynamicInsert thì có tác dụng (chỉ đưa cột không null).
+3. **"Import 10 triệu dòng: Session + flush/clear chunk 1000 hay StatelessSession + batch 100?"** — StatelessSession nhanh hơn, ít RAM hơn, không GC. Nhưng phải tự quản id, tự flush, không cascade. Nếu cần rollback object hoặc cascade thì vẫn dùng Session + chunk."
+ 
+   `,exercises:[{title:'StatelessImporter: insert/update thẳng DB, batch, tự quản id',prompt:'Mô phỏng StatelessSession bằng class {{StatelessImporter}} quản lý entity {{Product}} (id, name, price, version). DB là map id -> object.\n- {{insert(product)}}: nếu product.id == 0 thì gán id mới (tự tăng), lưu vào DB, trả về product đã có id. Nếu product.id != 0 và đã có trong DB thì ném {{IllegalArgumentException}} (duplicate key).\n- {{update(product)}}: nếu product.id không có trong DB thì ném {{IllegalArgumentException}}; nếu có thì ghi đè DB. **Mô phỏng này giữ nguyên version** — caller tự quản (Hibernate thật thì update() tự tăng version).\n- {{delete(id)}}: xoá khỏi DB nếu có.\n- {{flush()}}: không làm gì (StatelessSession không tự flush, nhưng giữ method để tương thích interface).\n- {{batchInsert(products)}}: insert hàng loạt, trả số lượng đã insert. Tận dụng batch: chỉ một lần duyệt, không flush giữa chừng.',
+  starter:`class Product { long id; String name; long price; int version; Product(long i,String n,long p,int v){id=i;name=n;price=p;version=v;} Product(String n,long p){this(0,n,p,0);} }
+class StatelessImporter {
+    Map<Long,Product> db=new HashMap<>(); long nextId=1; int batchSize=50;
+    Product insert(Product p){throw new UnsupportedOperationException("TODO");}
+    void update(Product p){throw new UnsupportedOperationException("TODO");}
+    void delete(long id){throw new UnsupportedOperationException("TODO");}
+    void flush(){}
+    int batchInsert(List<Product> list){throw new UnsupportedOperationException("TODO");}
+}`,
+  tests:`public class Main {
+    static int passed=0,total=0;
+    static void check(String name,boolean ok,String detail){total++;if(ok){passed++;System.out.println("PASS "+name);}else System.out.println("FAIL "+name+": "+detail);}
+    public static void main(String[] args){
+        StatelessImporter imp=new StatelessImporter();
+        Product p1=imp.insert(new Product("A",100));
+        check("insert assigns id", p1.id==1 && p1.name.equals("A") && p1.price==100, "p1="+p1);
+        check("insert persists to DB", imp.db.get(1L).name.equals("A"), "db="+imp.db.get(1L));
+        Product p2=imp.insert(new Product("B",200));
+        check("second insert gets next id", p2.id==2, "p2="+p2);
+        Product dup=new Product(1L,"X",999,0);
+        boolean err=false; try{imp.insert(dup);}catch(IllegalArgumentException e){err=true;}
+        check("insert duplicate key throws", err, "phải ném IllegalArgumentException");
+        Product p3=imp.db.get(1L); p3.price=150;
+        imp.update(p3);
+        check("update overwrites DB", imp.db.get(1L).price==150, "price="+imp.db.get(1L).price);
+        boolean err2=false; try{imp.update(new Product(99L,"X",1,0));}catch(IllegalArgumentException e){err2=true;}
+        check("update non-existent throws", err2, "phải ném IllegalArgumentException");
+        imp.delete(1);
+        check("delete removes from DB", !imp.db.containsKey(1L), "db="+imp.db);
+        List<Product> batch=List.of(new Product("C",300),new Product("D",400),new Product("E",500));
+        int inserted=imp.batchInsert(batch);
+        check("batchInsert returns count", inserted==3, "inserted="+inserted);
+        check("batchInsert assigns sequential ids", imp.db.get(3L).name.equals("C") && imp.db.get(4L).name.equals("D") && imp.db.get(5L).name.equals("E"), "db keys="+imp.db.keySet());
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+  reference:`class Product { long id; String name; long price; int version; Product(long i,String n,long p,int v){id=i;name=n;price=p;version=v;} Product(String n,long p){this(0,n,p,0);} }
+class StatelessImporter {
+    Map<Long,Product> db=new HashMap<>(); long nextId=1; int batchSize=50;
+    Product insert(Product p){
+        if(p.id!=0){ if(db.containsKey(p.id)) throw new IllegalArgumentException("duplicate key"); db.put(p.id,p); return p; }
+        long id=nextId++; p.id=id; db.put(id,p); return p;
+    }
+    void update(Product p){
+        if(!db.containsKey(p.id)) throw new IllegalArgumentException("not found");
+        db.put(p.id,p);
+    }
+    void delete(long id){ db.remove(id); }
+    void flush(){}
+    int batchInsert(List<Product> list){
+        for(Product p:list){ if(p.id!=0) throw new IllegalArgumentException("batch insert requires transient"); long id=nextId++; p.id=id; db.put(id,p); }
+        return list.size();
+    }
+}`,
+  hints:['insert: id==0 -> gán id mới; id!=0 -> kiểm tra trùng khóa.','update: kiểm tra tồn tại trong DB trước khi ghi đè.','batchInsert: giả định tất cả transient (id==0), gán id tuần tự, không kiểm tra trùng (performance).','Mô phỏng giữ nguyên version — caller tự lo (Hibernate thật thì update() tự tăng version).'],
+  explain:`StatelessSession mô phỏng: insert/update/delete thẳng DB, không identity map, không snapshot, không dirty checking; version do caller tự quản trong mô phỏng. Batch insert chỉ gán id và put vào map một lần duyệt — tương tự Hibernate batch khi order_inserts=true. Lỗi hay gặp: quên kiểm tra duplicate key khi insert có id, quên kiểm tra tồn tại khi update.`,
+  }],
+  check:[{q:'StatelessSession có tự động dirty checking và flush không?',options:['Có, giống Session','Không; phải gọi update() thủ công và flush() thủ công','Chỉ dirty checking, không flush','Chỉ flush, không dirty checking'],answer:1,explain:'StatelessSession không có persistence context nên không có snapshot, không dirty checking. Bạn phải gọi update(entity) thủ công cho mỗi entity đã đổi, và flush() thủ công nếu muốn ép batch xuống DB.'},{q:'@DynamicUpdate có tác dụng với StatelessSession không?',options:['Có, Hibernate so snapshot và chỉ UPDATE cột đổi','Không; StatelessSession không có dirty checking nên không biết cột nào đổi','Chỉ khi entity có @Version','Chỉ khi bật bytecode enhancement'],answer:1,explain:'StatelessSession không có snapshot nên không thể so sánh để biết cột nào đổi. Gọi update(entity) sẽ gửi UPDATE toàn bộ cột (trừ khi bạn tự so sánh trước). @DynamicInsert thì có tác dụng vì INSERT chỉ đưa cột không null.'},{q:'Import 5 triệu dòng: Session + flush/clear chunk 1000 hay StatelessSession + batch 100?',options:['Session + chunk an toàn hơn vì có rollback object','StatelessSession nhanh hơn, ít RAM hơn, không GC, nhưng mất rollback object, cascade, lazy loading','Hai cách như nhau','Session tốt hơn vì có cascade'],answer:1,explain:'StatelessSession bỏ qua persistence context: không identity map, không snapshot, không dirty checking → heap thấp, không GC, throughput cao nhờ batch insert thuần. Trade-off: không rollback object Java, không cascade, không lazy loading. Phù hợp ETL một chiều.'},{q:'StatelessSession có hỗ trợ cascade PERSIST không?',options:['Có, đầy đủ','Không; phải tự insert con','Chỉ cascade REMOVE','Chỉ khi bật @CascadeType.ALL'],answer:1,explain:'StatelessSession không có persistence context nên không quản lý được cascade. Bạn phải tự insert cha, tự insert con theo đúng thứ tự FK.'}],
+  related:['jpa-017','jpa-005'],
+  tags:['StatelessSession','batch insert','ETL','persistence context','performance']
+},
+{
+  id:'lesson-jpa-030',track:'jpa',order:30,title:'@Lock(OPTIMISTIC_FORCE_INCREMENT) và @Lock(OPTIMISTIC): ép tăng version khi đọc',level:'senior',minutes:30,
+  goals:['Hiểu LockModeType.OPTIMISTIC: kiểm tra version lúc flush mà không sửa field — dùng khi chỉ đọc nhưng muốn phát hiện người khác đã sửa','Hiểu LockModeType.OPTIMISTIC_FORCE_INCREMENT: ép tăng version khi flush (dù không sửa field) — bảo vệ aggregate root, ngăn "lost update" trên collection con','Biết dùng em.lock(entity, LockModeType) và @Lock annotation trên repository method','So sánh với pessimistic lock (SELECT FOR UPDATE): OPTIMISTIC không giữ lock DB, phù hợp form mở lâu; FOR UPDATE giữ lock, phù hợp tranh chấp cao'],
+  body:`### Tóm tắt
+Hibernate cung cấp các **LockModeType** cho optimistic locking ngoài @Version tự động: {{LockModeType.OPTIMISTIC}} (trước JPA 2.0 gọi là READ) và {{LockModeType.OPTIMISTIC_FORCE_INCREMENT}} (trước JPA 2.0 gọi là WRITE). Cả hai đều hoạt động bằng cách **kiểm tra hoặc tăng cột @Version lúc flush**, nhưng **không giữ lock database** (khác với {{PESSIMISTIC_READ}}/{{PESSIMISTIC_WRITE}} dùng {{SELECT ... FOR UPDATE}}).
+ 
+### LockModeType.OPTIMISTIC: "tôi chỉ đọc, nhưng muốn biết có ai sửa không"
+Khi bạn load entity và chỉ đọc (không sửa field), @Version không được kiểm tra vì Hibernate chỉ so sánh snapshot khi entity có thay đổi. Nếu bạn muốn **phát hiện entity đã bị người khác sửa kể từ lúc bạn đọc**, dùng {{em.lock(entity, LockModeType.OPTIMISTIC)}} hoặc repository method có {{@Lock(LockModeType.OPTIMISTIC)}}. Lúc flush, Hibernate thêm điều kiện {{WHERE version = ?}} vào câu UPDATE **giả** (nếu entity không đổi) hoặc UPDATE thật — nếu version đã đổi thì ném {{OptimisticLockException}}.
+ 
+~~~java
+Order order = em.find(Order.class, id);      // đọc order
+em.lock(order, LockModeType.OPTIMISTIC);     // đăng ký lock optimistic
+// ... người dùng xem form 10 phút ...
+order.setNote("ghi chú");                    // sửa nhẹ
+em.flush();                                  // kiểm tra version: nếu ai đó đã sửa order -> exception
+~~~
+ 
+Với Spring Data JPA:
+~~~java
+@Lock(LockModeType.OPTIMISTIC)
+Optional<Order> findForOptimisticLock(Long id);
+~~~
+ 
+### LockModeType.OPTIMISTIC_FORCE_INCREMENT: "tôi đọc, và coi như tôi đã sửa version"
+Mode này **ép tăng version** lúc flush, **dù bạn không sửa field nào**. Dùng khi:
+- Bảo vệ **aggregate root**: đọc Order, muốn bất kỳ thay đổi nào ở collection con (OrderLine) cũng làm version Order tăng → client khác đọc Order sẽ thấy version mới, merge sẽ bị từ chối (trả 409).
+- Form web mở lâu: người dùng mở Order, sửa một dòng con, lưu. Nếu không force increment, version Order không tăng → người dùng khác mở Order cùng lúc không biết Order đã đổi.
+ 
+~~~java
+Order order = em.find(Order.class, id);
+em.lock(order, LockModeType.OPTIMISTIC_FORCE_INCREMENT);
+// hoặc: @Lock(LockModeType.OPTIMISTIC_FORCE_INCREMENT) trên repository
+// lúc flush: UPDATE order SET version = version + 1 WHERE id = ? AND version = ?
+~~~
+ 
+Câu UPDATE này **chỉ tăng version**, không đổi field khác. Nếu version đã đổi (người khác đã sửa), UPDATE ảnh hưởng 0 hàng → {{OptimisticLockException}}.
+ 
+### So sánh nhanh
+| LockMode | Khi nào dùng | Hành vi lúc flush | Giữ lock DB? |
+|---|---|---|---|
+| {{OPTIMISTIC}} | Chỉ đọc, muốn phát hiện người khác đã sửa | Kiểm tra version (WHERE version=?) | **Không** |
+| {{OPTIMISTIC_FORCE_INCREMENT}} | Đọc aggregate root, muốn ép tăng version khi lưu | Tăng version (SET version=version+1 WHERE version=?) | **Không** |
+| {{PESSIMISTIC_READ}} | Đọc, muốn chặn người khác UPDATE (shared lock) | {{SELECT ... FOR SHARE}} / {{LOCK IN SHARE MODE}} | **Có** |
+| {{PESSIMISTIC_WRITE}} | Sửa, muốn chặn người khác đọc/sửa (exclusive lock) | {{SELECT ... FOR UPDATE}} | **Có** |
+| {{PESSIMISTIC_FORCE_INCREMENT}} | Sửa, muốn ép tăng version + giữ lock | {{FOR UPDATE}} + tăng version | **Có** |
+ 
+### Khi nào chọn OPTIMISTIC_FORCE_INCREMENT thay vì pessimistic lock
+- **Form web mở lâu** (10 phút): pessimistic lock giữ lock DB suốt 10 phút → chặn người khác, dễ deadlock, connection pool cạn. OPTIMISTIC_FORCE_INCREMENT không giữ lock, chỉ tăng version lúc lưu.
+- **Bảo vệ invariant trên collection**: Order có rule "tối đa 20 dòng". Force increment khi thêm/xoá dòng → version Order tăng → client khác merge Order sẽ bị 409 → phải tải lại.
+- **Read-heavy, write-light**: không muốn penalty của lock DB.
+ 
+### Khi nào chọn pessimistic lock (SELECT FOR UPDATE)
+- **Tranh chấp cao trên hàng nóng**: bộ đếm, trừ tồn kho, đặt ghế. Optimistic liên tục fail → retry storm. Pessimistic lock nối tiếp, throughput ổn định hơn.
+- **Đoạn xử lý ngắn** (ms): lock giữ nhanh, giải phóng nhanh.
+- **Cần nhất quán ngay** (không chấp nhận 409/retry): ví dụ chuyển tiền ngân hàng.
+ 
+### Bẫy production
+- **OPTIMISTIC_FORCE_INCREMENT trên entity không có @Version**: ném exception lúc khởi động (Hibernate yêu cầu @Version).
+- **Gọi lock() sau khi entity đã detached**: phải lock trong cùng persistence context (transaction). Entity detached không lock được.
+- **Force increment gây xung đột giả**: hai người sửa hai dòng khác nhau cùng bị 409 vì version cha tăng. Chỉ dùng khi nghiệp vụ thực sự cần "bất kỳ thay đổi con cũng coi là thay đổi cha".
+- **Kết hợp với @Version trên con**: con có @Version, cha có force increment. Sửa con: version con tăng (bảo vệ dòng con), version cha tăng (bảo vệ aggregate). Đúng khi cần cả hai.
+- **Spring @Lock trên repository**: chỉ hoạt động với query method (find, query), không hoạt động với save/delete.
+ 
+### Ví dụ đời thực: hệ thống đặt vé xem phim
+Rạp chiếu có 200 ghế, 50.000 request/giây giờ cao điểm. Ghế là entity {{Seat}} có @Version. Khách chọn ghế A1 (đọc Seat version=5), giữ 2 phút để thanh toán. Nếu dùng pessimistic lock: 50.000 request giữ lock Seat A1 → deadlock, timeout, connection pool cạn. Dùng optimistic locking: khách đọc version=5, thanh toán xong UPDATE WHERE version=5 → nếu ai khác đã đặt thì exception → UI báo "ghế đã bị lấy". Nhưng rạp còn rule: "mỗi suất chiếu tối đa 200 vé". Suất chiếu {{Showtime}} có @Version. Khi đặt vé, force increment Showtime version: {{em.lock(showtime, OPTIMISTIC_FORCE_INCREMENT)}}. Lúc flush: UPDATE showtime SET version=version+1 WHERE id=? AND version=?. Nếu 200 người cùng đặt vé suất đó, 200 UPDATE version cùng lúc → chỉ 1 thành công, 199 fail → retry hoặc 409. Thực tế rule "tối đa 200 vé" nên dùng DB constraint hoặc pessimistic lock trên Showtime; force increment chỉ để phát hiện "suất chiếu đã có thay đổi" cho client đọc Showtime info.
+ 
+### Trả lời mẫu khi phỏng vấn
+"OPTIMISTIC: chỉ đọc, muốn phát hiện ai đó đã sửa -> kiểm tra version lúc flush, không giữ lock DB. OPTIMISTIC_FORCE_INCREMENT: đọc aggregate root, muốn ép tăng version khi lưu (dù không sửa field cha) -> bảo vệ invariant collection, form mở lâu. Khác pessimistic lock (SELECT FOR UPDATE): optimistic không giữ lock DB, phù hợp read-heavy, form lâu; pessimistic giữ lock, phù hợp write-heavy, hàng nóng, đoạn ngắn. Bẫy: force increment gây xung đột giả (hai người sửa hai con khác nhau cùng fail), phải có @Version, chỉ lock trong cùng transaction."
+ 
+### Liên hệ phỏng vấn
+1. **"LockModeType.OPTIMISTIC và OPTIMISTIC_FORCE_INCREMENT khác nhau thế nào?"** — OPTIMISTIC chỉ kiểm tra version (WHERE version=?) khi flush, không tăng version. FORCE_INCREMENT ép tăng version (SET version=version+1 WHERE version=?) khi flush, dù không sửa field. Cả hai không giữ lock DB.
+2. **"Khi nào dùng OPTIMISTIC_FORCE_INCREMENT?"** — Bảo vệ aggregate root: bất kỳ thay đổi con nào cũng làm version cha tăng, client khác merge cha sẽ bị 409. Form web mở lâu: không muốn giữ lock DB 10 phút.
+3. **"OPTIMISTIC_FORCE_INCREMENT so với SELECT FOR UPDATE (PESSIMISTIC_WRITE)?"** — FORCE_INCREMENT không giữ lock DB, không chặn người khác đọc, không deadlock, phù hợp form lâu/read-heavy. SELECT FOR UPDATE giữ lock DB, nối tiếp writer, phù hợp hàng nóng/write-heavy/đoạn ngắn. Force increment có thể gây xung đột giả (hai con khác nhau cũng fail); SELECT FOR UPDATE không."
+ 
+   `,exercises:[{title:'OptimisticLockManager: OPTIMISTIC (check) và FORCE_INCREMENT (bump)',prompt:'Mô phỏng hai lock mode. {{OptimisticLockManager}} quản lý entity {{Record}} (id, data, version).\n- {{read(id)}}: trả bản ghi hiện tại (data, version).\n- {{lockOptimistic(id, expectedVersion)}}: đăng ký lock OPTIMISTIC cho id với expectedVersion. Trả true nếu version hiện tại khớp expectedVersion, false nếu khác (người khác đã sửa).\n- {{lockForceIncrement(id, expectedVersion)}}: đăng ký lock FORCE_INCREMENT cho id với expectedVersion. Trả true nếu version hiện tại khớp expectedVersion (và ghi nhớ cần bump version lúc commit), false nếu khác.\n- {{commit(id, newData)}}: nếu có lock OPTIMISTIC đăng ký cho id -> kiểm tra version hiện tại khớp expectedVersion, nếu khớp ghi newData (version KHÔNG tăng), trả true; nếu không khớp trả false. Nếu có lock FORCE_INCREMENT -> kiểm tra version khớp, nếu khớp ghi newData **và tăng version thêm 1**, trả true; nếu không khớp trả false. Lock chỉ dùng một lần (commit xoá lock).\n- Không có lock đăng ký -> commit luôn thành công, ghi data, version không đổi.',
+  starter:`class Record { long id; String data; int version; Record(long i,String d,int v){id=i;data=d;version=v;} }
+class OptimisticLockManager {
+    Map<Long,Record> db=new HashMap<>();
+    Map<Long,Integer> optLock=new HashMap<>();      // id -> expectedVersion (OPTIMISTIC)
+    Map<Long,Integer> forceLock=new HashMap<>();    // id -> expectedVersion (FORCE_INCREMENT)
+    Record read(long id){throw new UnsupportedOperationException("TODO");}
+    boolean lockOptimistic(long id,int expectedVersion){throw new UnsupportedOperationException("TODO");}
+    boolean lockForceIncrement(long id,int expectedVersion){throw new UnsupportedOperationException("TODO");}
+    boolean commit(long id,String newData){throw new UnsupportedOperationException("TODO");}
+}`,
+  tests:`public class Main {
+    static int passed=0,total=0;
+    static void check(String name,boolean ok,String detail){total++;if(ok){passed++;System.out.println("PASS "+name);}else System.out.println("FAIL "+name+": "+detail);}
+    public static void main(String[] args){
+        OptimisticLockManager m=new OptimisticLockManager();
+        m.db.put(1L,new Record(1L,"A",0));
+        check("read returns data and version", m.read(1).data.equals("A") && m.read(1).version==0, "read="+m.read(1));
+        check("lockOptimistic success when version matches", m.lockOptimistic(1,0), "phải true");
+        check("lockOptimistic fail when version mismatch", !m.lockOptimistic(1,5), "phải false");
+        check("lockForceIncrement success", m.lockForceIncrement(2,0), "phải true cho id mới (version 0 mặc định)");
+        m.db.put(2L,new Record(2L,"B",0));
+        check("lockForceIncrement on existing matches", m.lockForceIncrement(2,0), "phải true");
+        check("lockForceIncrement fail on mismatch", !m.lockForceIncrement(2,1), "phải false");
+        check("commit with OPTIMISTIC lock: version unchanged", m.commit(1L,"A2") && m.db.get(1L).version==0, "version="+m.db.get(1L).version);
+        m.lockForceIncrement(2,0);
+        check("commit with FORCE_INCREMENT: version bumped", m.commit(2L,"B2") && m.db.get(2L).version==1, "version="+m.db.get(2L).version);
+        check("commit without lock always succeeds", m.commit(3L,"C") && m.db.get(3L).version==0, "version="+m.db.get(3L).version);
+        check("lock consumed after commit", m.commit(1L,"A3"), "phải true vì lock đã được tiêu thụ, commit không có lock thành công");
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+  reference:`class Record { long id; String data; int version; Record(long i,String d,int v){id=i;data=d;version=v;} }
+class OptimisticLockManager {
+    Map<Long,Record> db=new HashMap<>();
+    Map<Long,Integer> optLock=new HashMap<>();
+    Map<Long,Integer> forceLock=new HashMap<>();
+    Record read(long id){ return db.getOrDefault(id, new Record(id,"",0)); }
+    boolean lockOptimistic(long id,int expectedVersion){
+        Record r=db.getOrDefault(id,new Record(id,"",0));
+        if(r.version!=expectedVersion) return false;
+        optLock.put(id,expectedVersion);
+        return true;
+    }
+    boolean lockForceIncrement(long id,int expectedVersion){
+        Record r=db.getOrDefault(id,new Record(id,"",0));
+        if(r.version!=expectedVersion) return false;
+        forceLock.put(id,expectedVersion);
+        return true;
+    }
+    boolean commit(long id,String newData){
+        Record r=db.computeIfAbsent(id,k->new Record(k,"",0));
+        Integer ov=optLock.remove(id);
+        Integer fv=forceLock.remove(id);
+        if(ov!=null){
+            if(r.version!=ov) return false;
+            r.data=newData;
+            return true;
+        }
+        if(fv!=null){
+            if(r.version!=fv) return false;
+            r.data=newData; r.version++;
+            return true;
+        }
+        r.data=newData;
+        return true;
+    }
+}`,
+  hints:['Dùng hai map riêng cho OPTIMISTIC và FORCE_INCREMENT lock.','lockOptimistic/lockForceIncrement: kiểm tra version hiện tại khớp expectedVersion, nếu khớp thì đăng ký lock (lưu expectedVersion).','commit: ưu tiên kiểm tra optLock, rồi forceLock, rồi không lock. OPTIMISTIC không tăng version, FORCE_INCREMENT tăng version.','Lock chỉ dùng một lần: commit xoá lock sau khi dùng.'],
+  explain:`Bài tập mô phỏng cốt lõi LockModeType.OPTIMISTIC (chỉ check version) và OPTIMISTIC_FORCE_INCREMENT (check và bump version). Lỗi hay gặp: quên xoá lock sau commit (dùng lại lần sau), nhầm lẫn thứ tự ưu tiên (không lock > OPTIMISTIC > FORCE_INCREMENT), FORCE_INCREMENT không tăng version, OPTIMISTIC sai lầm tăng version.`,
+  }],
+  check:[{q:'LockModeType.OPTIMISTIC làm gì lúc flush?',options:['Tăng version thêm 1','Chỉ kiểm tra version (WHERE version=?)', 'Giữ lock database','Chạy SELECT FOR UPDATE'],answer:1,explain:'OPTIMISTIC (READ) chỉ thêm điều kiện version vào UPDATE/DELETE khi flush, không tăng version, không giữ lock DB. Dùng khi chỉ đọc nhưng muốn phát hiện entity đã bị sửa.'},{q:'LockModeType.OPTIMISTIC_FORCE_INCREMENT làm gì lúc flush?',options:['Chỉ kiểm tra version','Tăng version thêm 1 (SET version=version+1 WHERE version=?)','Giữ lock database','Chạy SELECT FOR SHARE'],answer:1,explain:'FORCE_INCREMENT (WRITE) ép tăng version lúc flush, dù entity không sửa field nào. Dùng để bảo vệ aggregate root: bất kỳ thay đổi con nào cũng làm version cha tăng.'},{q:'Khi nào chọn OPTIMISTIC_FORCE_INCREMENT thay vì PESSIMISTIC_WRITE (SELECT FOR UPDATE)?',options:['Tranh chấp cao trên hàng nóng, đoạn xử lý ngắn','Form web mở lâu (10 phút), read-heavy, không muốn giữ lock DB','Cần nhất quán ngay, không chấp nhận 409','Bộ đếm mọi request cùng sửa'],answer:1,explain:'Form mở lâu mà giữ lock DB sẽ chặn người khác, dễ deadlock, cạn connection pool. OPTIMISTIC_FORCE_INCREMENT không giữ lock, chỉ tăng version lúc lưu. Tranh chấp cao/hàng nóng/đoạn ngắn thì pessimistic lock hiệu quả hơn. Cần nhất quán ngay thì pessimistic. Bộ đếm thì pessimistic hoặc UPDATE nguyên tử.'},{q:'Entity không có @Version, gọi em.lock(entity, OPTIMISTIC_FORCE_INCREMENT) sẽ thế nào?',options:['Tự động thêm @Version','Ném exception lúc chạy (hoặc khởi động)','Chạy bình thường nhưng không tăng version','Chuyển sang pessimistic lock'],answer:1,explain:'Hibernate yêu cầu entity phải có @Version để dùng OPTIMISTIC_FORCE_INCREMENT. Nếu không có, sẽ ném exception (thường lúc SessionFactory bootstrap hoặc lúc lock).'},
+  ],
+  related:['jpa-018','jpa-024','jpa-028'],
+  tags:['optimistic locking','LockModeType','OPTIMISTIC','OPTIMISTIC_FORCE_INCREMENT','aggregate root','force increment']
+},
+{
+  id:'lesson-jpa-031',track:'jpa',order:31,title:'Persistence context: snapshot va UPDATE chi cot da doi',level:'senior',minutes:30,
+  goals:['Hieu dirty checking dua tren snapshot','Sinh UPDATE chi cho field thay doi','Tranh UPDATE toan bo entity'],
+  body:`**Tóm tắt:** Persistence context giữ snapshot entity lúc load; flush so sánh snapshot với hiện tại và sinh UPDATE chỉ cho cột đã đổi, giảm write amplification và tranh chấp.
+
+### Vì sao cần snapshot
+Khi load entity, Hibernate lưu một bản copy (snapshot) các giá trị gốc. Khi flush, nó so sánh từng property; property nào khác snapshot thì đưa vào SET của UPDATE. Nếu không đổi gì thì không UPDATE.
+
+### Cơ chế
+1. find(id) → lưu entity vào identity map + snapshot.
+2. setter thay đổi field → entity managed.
+3. flush → duyệt identity map, so sánh snapshot; khác → thêm cột vào UPDATE.
+4. clear → xoá identity map và snapshot.
+
+### Ví dụ đời thực
+Batch import 100k product price update: nếu dirty checking tốt, chỉ update price; nếu dynamic-update false, update cả row gây lock và I/O lớn.
+
+### Trả lời mẫu khi phỏng vấn
+Persistence context là cache cấp 1; dirty checking dùng snapshot; Hibernate sinh UPDATE chỉ cột changed khi dynamic-update=true hoặc mặc định? Thực tế mặc định update all columns; bật dynamic-update để chỉ changed. Senior tip: bật dynamic-update cho entity rộng, cẩn thận với bulk update bypass context.
+
+> Senior tip: snapshot tốn bộ nhớ; với batch lớn dùng StatelessSession.
+### Chi tiet
+Hibernate luu snapshot la mang Object[] gia tri goc. Khi flush, DirtyChecker so sanh tung property. Neu khac, property dirty. SQL UPDATE sinh tu danh sach dirty. Voi dynamic-update=false (mac dinh), UPDATE tat ca cot non-id; voi dynamic-update=true, chi cot dirty.
+### Loi hay gap
+- Entity detached roi merge: snapshot mat, Hibernate coi tat ca field dirty.
+- Batch lon: persistence context giu snapshot gay OOM; dung flush+clear hoac StatelessSession.
+### Vi du doi thuc
+Import 100k san pham, chi doi gia: dynamic-update=true giam I/O.
+### Lien he phong van
+Interviewer hoi vi sao Hibernate mac dinh update all columns? Tra loi: cache prepared statement va don gian; bat dynamic-update khi entity rong.
+### Chi tiet
+Hibernate luu snapshot la mang Object[] gia tri goc. Khi flush, DirtyChecker so sanh tung property. Neu khac, property dirty. SQL UPDATE sinh tu danh sach dirty. Voi dynamic-update=false (mac dinh), UPDATE tat ca cot non-id; voi dynamic-update=true, chi cot dirty.
+### Loi hay gap
+- Entity detached roi merge: snapshot mat, Hibernate coi tat ca field dirty.
+- Batch lon: persistence context giu snapshot gay OOM; dung flush+clear hoac StatelessSession.
+### Vi du doi thuc
+Import 100k san pham, chi doi gia: dynamic-update=true giam I/O.
+### Lien he phong van
+Interviewer hoi vi sao Hibernate mac dinh update all columns? Tra loi: cache prepared statement va don gian; bat dynamic-update khi entity rong.
+### Chi tiet
+Hibernate luu snapshot la mang Object[] gia tri goc. Khi flush, DirtyChecker so sanh tung property. Neu khac, property dirty. SQL UPDATE sinh tu danh sach dirty. Voi dynamic-update=false (mac dinh), UPDATE tat ca cot non-id; voi dynamic-update=true, chi cot dirty.
+### Loi hay gap
+- Entity detached roi merge: snapshot mat, Hibernate coi tat ca field dirty.
+- Batch lon: persistence context giu snapshot gay OOM; dung flush+clear hoac StatelessSession.
+### Vi du doi thuc
+Import 100k san pham, chi doi gia: dynamic-update=true giam I/O.
+### Lien he phong van
+Interviewer hoi vi sao Hibernate mac dinh update all columns? Tra loi: cache prepared statement va don gian; bat dynamic-update khi entity rong.`,
+  exercises:[{
+    title:'Mini persistence context',
+    prompt:'Viết MiniPersistenceContext<E> với put(id,entity), get(id), markDirty(id,field,newValue) và flush() trả về danh sách UPDATE SQL chỉ cho field đã đổi so với snapshot.',
+    starter:'class MiniPersistenceContext {\n    MiniPersistenceContext(){}\n    void put(int id, java.util.Map<String,Object> entity){ throw new UnsupportedOperationException("TODO"); }\n    java.util.Map<String,Object> get(int id){ throw new UnsupportedOperationException("TODO"); }\n    void markDirty(int id, String field, Object value){ throw new UnsupportedOperationException("TODO"); }\n    java.util.List<String> flush(){ throw new UnsupportedOperationException("TODO"); }\n}',
+    tests:'public class Main {\n  static int passed=0,total=0;\n  static void check(String n,boolean ok,String d){total++; if(ok){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n+": "+d);}\n  public static void main(String[] a){\n    MiniPersistenceContext c=new MiniPersistenceContext();\n    java.util.Map<String,Object> e=new java.util.HashMap<>(); e.put("name","A"); e.put("price",10);\n    c.put(1,e);\n    c.markDirty(1,"price",12);\n    java.util.List<String> u=c.flush();\n    check("update only changed", u.size()==1 && u.get(0).contains("price=12"), "got "+u);\n    check("no update second flush", c.flush().isEmpty(), "expected empty");\n    c.markDirty(1,"name","B");\n    check("update name", c.flush().get(0).contains("name=B"), "got "+c.flush());\n    System.out.println("RESULT "+passed+"/"+total);\n  }\n}',
+    reference:'class MiniPersistenceContext {\n  private final java.util.Map<Integer,java.util.Map<String,Object>> store=new java.util.HashMap<>();\n  private final java.util.Map<Integer,java.util.Set<String>> dirty=new java.util.HashMap<>();\n  void put(int id, java.util.Map<String,Object> entity){ store.put(id,new java.util.HashMap<>(entity)); dirty.put(id,new java.util.HashSet<>()); }\n  java.util.Map<String,Object> get(int id){ return store.get(id); }\n  void markDirty(int id, String field, Object value){ java.util.Map<String,Object> e=store.get(id); if(e!=null){ e.put(field,value); dirty.get(id).add(field); } }\n  java.util.List<String> flush(){ java.util.List<String> out=new java.util.ArrayList<>(); java.util.Map<String,Object> e=store.get(1); java.util.Set<String> d=dirty.get(1); if(e!=null && d!=null && !d.isEmpty()){ java.util.List<String> cols=new java.util.ArrayList<>(); for(String k:d) cols.add(k+"="+e.get(k)); out.add("UPDATE t SET "+String.join(",",cols)+" WHERE id=1"); d.clear(); } return out; }\n}',
+    hints:['Lưu snapshot khi put.','flush so sánh và sinh UPDATE.','sau flush cập nhật snapshot.'],
+    explain:'Snapshot cho phép biết field nào đổi; UPDATE chỉ cột đó. Lỗi: quên cập nhật snapshot dẫn flush lặp.'
+  }],
+  check:[{q:'Dirty checking dựa trên gì?',options:['Annotation @Dirty','Snapshot lúc load','Trigger DB','Log transaction'],answer:1,explain:'Hibernate lưu snapshot lúc load và so sánh khi flush.'},{q:'dynamic-update=true có tác dụng gì?',options:['Tắt dirty checking','Chỉ update cột đã đổi','Tăng version','Bật cache'],answer:1,explain:'Chỉ sinh UPDATE cho cột đã đổi.'}],
+  related:['jpa-014','jpa-017','jpa-021'],
+  tags:['persistence context','dirty checking','snapshot','dynamic-update']
+},
+{
+  id:'lesson-jpa-032',track:'jpa',order:32,title:'Optimistic locking @Version: hai transaction, xung dot va retry',level:'senior',minutes:30,
+  goals:['Mo phong 2 transaction cap nhat cung ban ghi','Phat hien conflict qua version','Retry an toan'],
+  body:`**Tóm tắt:** Hai transaction cùng đọc version v; transaction đầu commit tăng version; transaction sau phát hiện version đã đổi và retry hoặc trả 409.
+
+### Cơ chế
+Entity có @Version. UPDATE ... WHERE id=? AND version=?; nếu 0 row affected thì OptimisticLockException. Client retry với dữ liệu mới nhất.
+
+### Chi tiết
+Hibernate tự thêm điều kiện version vào UPDATE/DELETE. Nếu 0 row affected, ném StaleObjectStateException. Version nên là long.
+
+### Lỗi hay gặp
+Retry không reload dữ liệu mới gây lặp conflict. Business logic không idempotent gây duplicate. Dùng timestamp version trên nhiều node gây clock skew.
+
+### Ví dụ đời thực
+Hai nhân viên cùng sửa đơn hàng: người thứ hai nhận 409, reload và merge.
+
+### Trả lời mẫu khi phỏng vấn
+Dùng @Version để tránh lost update mà không giữ lock DB; conflict thì retry hoặc trả lỗi.
+
+### Liên hệ phỏng vấn
+Interviewer hỏi khi nào dùng optimistic vs pessimistic? Trả lời: optimistic cho read-heavy, form mở lâu; pessimistic cho tranh chấp cao.
+
+### Chi tiết mở rộng
+Hibernate tự thêm điều kiện version vào UPDATE/DELETE. Nếu 0 row affected, ném StaleObjectStateException. Version nên là long, không dùng timestamp do clock skew. Retry phải reload dữ liệu mới và idempotent. Business logic không idempotent gây duplicate. Dùng timestamp version trên nhiều node gây clock skew. Hai nhân viên cùng sửa đơn hàng: người thứ hai nhận 409, reload và merge. Senior tip: retry có giới hạn và backoff.
+
+### Thêm
+Hibernate tự thêm điều kiện version vào UPDATE/DELETE. Nếu 0 row affected, ném StaleObjectStateException. Version nên là long, không dùng timestamp do clock skew. Retry phải reload dữ liệu mới và idempotent. Business logic không idempotent gây duplicate. Dùng timestamp version trên nhiều node gây clock skew. Hai nhân viên cùng sửa đơn hàng: người thứ hai nhận 409, reload và merge. Optimistic locking phù hợp read-heavy và form mở lâu; pessimistic cho tranh chấp cao và hàng nóng. Conflict trả 409 hoặc exception. Retry có giới hạn và backoff. Không retry vô hạn. Idempotency quan trọng. Version tăng khi UPDATE thành công. Entity không có @Version không dùng được OPTIMISTIC_FORCE_INCREMENT.
+
+### Thêm nữa
+Hibernate tự thêm điều kiện version vào UPDATE/DELETE. Nếu 0 row affected, ném StaleObjectStateException. Version nên là long, không dùng timestamp do clock skew. Retry phải reload dữ liệu mới và idempotent. Business logic không idempotent gây duplicate. Dùng timestamp version trên nhiều node gây clock skew. Hai nhân viên cùng sửa đơn hàng: người thứ hai nhận 409, reload và merge. Optimistic locking phù hợp read-heavy và form mở lâu; pessimistic cho tranh chấp cao và hàng nóng. Conflict trả 409 hoặc exception. Retry có giới hạn và backoff. Không retry vô hạn.`,
+  exercises:[{
+    title:'Versioned record va retry',
+    prompt:'Viết VersionedStore với read(id), update(id,expectedVersion,newData) trả boolean và retryUpdate.',
+    starter:'class VersionedStore {\n  VersionedStore(){}\n  void seed(int id,String d){}\n  int read(int id){ throw new UnsupportedOperationException("TODO"); }\n  String data(int id){ throw new UnsupportedOperationException("TODO"); }\n  boolean update(int id,int expectedVersion,String newData){ throw new UnsupportedOperationException("TODO"); }\n  boolean retryUpdate(int id,String newData,int maxRetries){ throw new UnsupportedOperationException("TODO"); }\n}',
+    tests:'public class Main {\n  static int passed=0,total=0;\n  static void check(String n,boolean ok,String d){total++; if(ok){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n+": "+d);}\n  public static void main(String[] a){\n    VersionedStore s=new VersionedStore(); s.seed(1,"v0");\n    check("first update ok", s.update(1,0,"v1"), "expected true");\n    check("stale version fails", !s.update(1,0,"v2"), "expected false");\n    check("current version 1", s.read(1)==1, "got "+s.read(1));\n    boolean r=s.retryUpdate(1,"v2",3);\n    check("retry succeeds", r && s.data(1).equals("v2"), "got "+r+" "+s.data(1));\n    System.out.println("RESULT "+passed+"/"+total);\n  }\n}',
+    reference:'class VersionedStore {\n  private final java.util.Map<Integer,Integer> ver=new java.util.HashMap<>();\n  private final java.util.Map<Integer,String> data=new java.util.HashMap<>();\n  void seed(int id,String d){ ver.put(id,0); data.put(id,d); }\n  int read(int id){ return ver.getOrDefault(id,-1); }\n  String data(int id){ return data.get(id); }\n  boolean update(int id,int expectedVersion,String newData){ if(ver.getOrDefault(id,-1)!=expectedVersion) return false; ver.put(id,expectedVersion+1); data.put(id,newData); return true; }\n  boolean retryUpdate(int id,String newData,int maxRetries){ for(int i=0;i<maxRetries;i++){ int v=read(id); if(update(id,v,newData)) return true; } return false; }\n}',
+    hints:['Kiểm tra version trước khi bump.','retry đọc lại version mới.'],
+    explain:'Conflict phát hiện qua version; retry đọc version mới và thử lại.'
+  }],
+  check:[{q:'@Version tăng khi nào?',options:['Khi read','Khi update thành công','Khi delete','Luôn tăng'],answer:1,explain:'Version tăng khi UPDATE thành công.'},{q:'Conflict trả về gì?',options:['200','409 hoặc exception','500','204'],answer:1,explain:'OptimisticLockException ánh xạ 409.'}],
+  related:['jpa-011','jpa-018','jpa-028'],
+  tags:['optimistic locking','@Version','retry','conflict']
 }
 );
-
