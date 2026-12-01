@@ -6452,6 +6452,306 @@ Hàng rào tối thiểu (bất kể stack):
     'Làm sao thêm test vào app AI-generated đang khó test (phụ thuộc chặt) mà không rewrite toàn bộ?',
     'Bạn bàn giao cho team nội bộ founder để họ tự vận hành sau bạn gồm những tài liệu/buổi nào?'
   ],
-  tags: ['refactor', 'rewrite', 'technical-debt', 'ci', 'testing', 'lead']
+  tags: ['refactor', 'rewrite', 'technical-debt', 'ci', 'testing', 'lead'],
+},
+{
+  id: 'remote-067',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài, cần team ở múi giờ khác (ví dụ Châu Âu/Mỹ) review design doc (tài liệu thiết kế) trước khi triển khai tính năng mới. Bạn viết design doc và quy trình review bất đồng bộ (không cần họp realtime) như thế nào để team review kịp, không bỏ sót ý kiến, và chốt quyết định rõ ràng?',
+  a: `**Tóm tắt:** Design doc là tài liệu viết ra trước khi code, mô tả vấn đề, giải pháp và trade-off (đánh đổi) để đồng nghiệp xem xét. Với team làm remote lệch múi giờ, bạn không đợi họp chung mà gửi doc để mọi người đọc và comment khi thức dậy, sau đó chốt quyết định bằng văn bản. Mục tiêu là viết đủ ngữ cảnh, gắn hạn chót, tổng hợp ý kiến và ghi nhận quyết định vào doc/ticket để không bỏ sót.
+
+### 1. Vì sao cần viết design doc trước khi code
+- Cái gì: Design doc là bản mô tả ngắn (1–2 trang) về tính năng/service bạn sẽ xây.
+- Tại sao cần: Tránh code xong 2 tuần mới được ý kiến đổi hướng (tốn thời gian, dễ làm lại). Với remote, việc đổi hướng tốn thêm chi phí vì chờ người khác múi giờ trả lời.
+- Hoạt động thế nào: Bạn viết doc → gửi team review → họ comment → bạn tổng hợp → chốt quyết định → mới code.
+
+### 2. Cấu trúc design doc tối giản (tiếng Anh dùng được ngay)
+| Phần | Nội dung |
+|---|---|
+| Title / Author / Date / Status | Tên tính năng, ai viết, ngày, trạng thái (Draft / In Review / Approved) |
+| Context & Problem | Vấn đề giải quyết là gì, tại sao bây giờ, ảnh hưởng ai |
+| Goals / Non-goals | Trong phạm vi, ngoài phạm vi (rất quan trọng để tránh ôm đồm) |
+| Proposed approach | Thành phần chính, thay đổi API/DB, luồng dữ liệu |
+| Alternatives considered | Phương án A vs B, trade-off (độ phức tạp, hiệu năng, chi phí) |
+| Risks & mitigations | Điều gì có thể sai, cách phát hiện/xử lý |
+| Rollout & verification | Các bước triển khai, feature flag, metric/log kiểm tra thành công |
+| Open questions | Cần ai quyết định, vào khi nào |
+
+### 3. Quy trình review bất đồng bộ giữa múi giờ (~~~seq)
+~~~seq
+title: Review design doc bất đồng bộ giữa múi giờ
+actors: Author | RevA | RevB | Mgr
+Author -> RevA: Gửi link doc, ghi hạn chót comment
+RevA --> Author: Góp ý + đề xuất (đọc khi thức dậy)
+Author -> RevB: Gửi link doc, ghi hạn chót comment
+RevB --> Author: Góp ý + đề xuất
+Author -> Author: Tổng hợp ý kiến, cập nhật doc, nêu quyết định đề xuất
+Author -> Mgr: Xin xác nhận quyết định (phương án A/B)
+Mgr --> Author: Phê duyệt hoặc yêu cầu sửa
+Author -> Author: Đánh dấu doc Approved, ghi vào ticket
+note Author..Mgr: Ý kiến và quyết định ghi bằng văn bản, không dựa họp miệng
+~~~
+
+### 4. Viết để reviewer trả lời được 1 lần
+- Đủ ngữ cảnh: reviewer không phải hỏi lại 5 câu để hiểu.
+- Đề xuất mặc định: "Tôi đề xuất phương án A vì ..., nếu bạn không phản hồi trước [ngày/giờ UTC], tôi sẽ triển khai A."
+- Gắn hạn chót rõ (ghi cả hai múi giờ, ví dụ 2026-12-05 10:00 UTC / 17:00 VN).
+- Gom câu hỏi mở vào 1 phần "Open questions", mỗi câu nêu ai quyết định, vào khi nào.
+
+### 5. Bảng trade-off: review realtime vs bất đồng bộ
+| Tiêu chí | Họp realtime (sync) | Review văn bản (async) |
+|---|---|---|
+| Thời gian chờ | Phải tìm giờ chung, dễ chậm 1–2 ngày | Mỗi người đọc khi thức dậy, nhanh hơn |
+| Bản ghi | Dễ quên, phải viết tóm tắt sau | Có dấu vết trên doc/ticket |
+| Chất lượng ý kiến | Một số người im lặng | Mọi người có thời gian suy nghĩ |
+| Hạn chế | Khó với múi giờ lệch > 6 tiếng | Không thay thế được thảo luận mâu thuẫn sâu |
+
+Khi nào dùng: async cho tài liệu thiết kế, sửa nhẹ; sync (họp 15–30 phút) khi ý kiến mâu thuẫn cần lập tức đàm phán.
+
+### 6. Pitfall production
+- Để câu hỏi mở không có hạn chót → document treo mãi, không ai quyết định.
+- Quyết định miệng trong họp, không ghi vào doc → sau 1 tháng không ai nhớ lý do chọn phương án A.
+- Gửi doc dài 10 trang không có tóm tắt → reviewer bỏ qua.
+- Không ghi non-goals → scope trôi, sau này khách yêu cầu thêm tính năng "vì không có trong ngoài phạm vi".
+
+### Ví dụ đời thực
+**Tình huống:** Bạn làm remote cho công ty EU, team chính ở VN (UTC+7), reviewer ở Đức (UTC+1, lệch 6 tiếng). Bạn cần thêm tính năng "idempotency key" cho API thanh toán để tránh trừ tiền trùng khi khách retry.
+
+**Triệu chứng:** Ban đầu bạn gửi tin nhắn Slack "người nào review design này?" và chờ. Reviewer Đức đang ngủ khi bạn làm việc, câu hỏi của bạn chỉ được trả lời sáng hôm sau. Sau 3 lượt hỏi-trả lời, đã mất 2 ngày và vẫn chưa chốt phương án.
+
+**Điều tra:** Bạn thấy vấn đề là bạn gửi doc không có cấu trúc, không ghi hạn chót, và không nêu "phương án đề xuất + mặc định". Reviewer không biết phải comment cái gì, hay phải trả lời ngay.
+
+**Nguyên nhân gốc:** Thiếu quy trình async rõ: doc không đủ ngữ cảnh, không có hạn chót, không gom câu hỏi mở, quyết định dựa vào tin nhắn rải rác thay vì văn bản tập trung.
+
+**Cách xử lý:**
+1. Viết design doc theo cấu trúc 8 phần trên, tiêu đề rõ, phần "Open questions" nêu chính xác cần Đức xác nhận (idempotency key lưu Redis hay DB? TTL bao lâu?).
+2. Gửi link doc cho reviewer Đức và Manager, ghi hạn chót comment: "Vui lòng comment trước 2026-12-05 10:00 UTC (17:00 VN / 11:00 Đức). Nếu không phản hồi, tôi triển khai phương án A (lưu key trong DB, TTL 24h)."
+3. Sau khi nhận ý kiến, bạn tổng hợp vào phần "Decision" của doc, gắn tag reviewer, và chỉ code sau khi được phê duyệt.
+
+**Kết quả đo được:** Sau áp dụng, thời gian từ gửi doc đến chốt quyết định giảm từ ~2 ngày xuống ~6 giờ (trong cùng ngày làm việc chồng nhau). Số vòng hỏi-lại trên Slack giảm từ 3 xuống 0. Không còn trường hợp code xong mới được ý kiến đổi hướng. Trong 2 tháng sau, 4 design doc được duyệt bằng async review, 0 sự cố do hiểu sai thiết kế.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi làm remote và cần team múi giờ khác review design doc, tôi không chờ họp chung vì giờ làm việc không chồng. Tôi viết design doc ngắn (1–2 trang) gồm vấn đề, mục tiêu, ngoài phạm vi, giải pháp đề xuất, phương án đã xem xét và trade-off, rủi ro, cách triển khai, và phần câu hỏi mở nêu ai quyết định vào khi nào. Tôi gửi doc kèm hạn chót rõ (ghi cả hai múi giờ) và nêu phương án mặc định tôi sẽ triển khai nếu không có phản hồi. Mọi ý kiến và quyết định được ghi bằng văn bản trên doc/ticket. Nếu ý kiến mâu thuẫn sâu, tôi mới đề xuất họp ngắn 15–30 phút. Cách này giúp team review kịp khi thức dậy, không bỏ sót ý kiến, và quyết định có dấu vết. Trong thực tế, thời gian chốt quyết định giảm từ 2 ngày xuống vài giờ, và không còn code xong mới phải làm lại vì hiểu sai thiết kế."
+
+> Senior tip: design doc không phải để hiện diện mà để **ghi nhận quyết định**. Nếu một quyết định kỹ thuật quan trọng chỉ tồn tại trong đầu bạn hoặc trong tin nhắn Slack đã cuộn mất, nó không có giá trị cho team múi giờ khác. Luôn có phần "Open questions" + hạn chót + phần "Decision" cuối doc.`,
+  follow: [
+    'Bạn gửi design doc nhưng reviewer không comment trước hạn chót. Bạn xử lý thế nào (tự triển khai phương án mặc định hay chờ thêm)?',
+    'Hai reviewer ở 2 múi giờ khác nhau phản biện trực tiếp về phương án. Bạn định hướng và chốt quyết định ra sao mà không kéo dài?',
+    'Làm sao viết "Open questions" sao reviewer biết chính xác phải trả lời cái gì, không phải đọc cả doc để đoán?'
+  ],
+  tags: ['remote', 'design-doc', 'async', 'timezone', 'decision', 'communication', 'senior'],
+},
+{
+  id: 'remote-068',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Làm remote cho công ty nước ngoài, công việc của bạn bị chặn vì cần team khác (ví dụ DevOps cấp quyền truy cập, hay team Backend B sửa API) hoàn thành một phần. Bạn báo cáo tiến độ và xử lý tình trạng bị chặn như thế nào để dự án không trễ, manager vẫn nắm rõ tình trạng, và team kia không cảm thấy bị chấn chóc?',
+  a: `**Tóm tắt:** Khi bị chặn (blocked — không thể tiếp tục vì phụ thuộc người khác/thông tin khác), bạn không được im lặng đến ngày deadline. Thay vào đó, bạn vẫn báo cáo tiến độ thường xuyên theo mẫu Done / Doing / Blocker / Next, nêu rõ cần gì từ ai, hạn chót tác động, và escalate (đưa lên cấp quản lý) đúng cấp với lựa chọn + tác động khi quá hạn. Mục tiêu là trong suốt (transparency), giữ niềm tin, và không đổ lỗi team kia.
+
+### 1. Vì sao không được im lặng khi bị chặn
+- Cái gì: Báo cáo tiến độ khi bị chặn là tin nhắn ngắn gửi manager/team, thường xuyên (hàng ngày hoặc mỗi 2–3 ngày), nêu trạng thái thật.
+- Tại sao cần: Manager cần biết dự án có nguy cơ trễ sớm để điều chỉnh (giảm scope, dời hạn, hỗ trợ thêm). Nếu bạn im lặng, manager tưởng mọi thứ ổn đến ngày chót mới phát hiện trễ — chi phí sửa cao hơn nhiều.
+- Hoạt động thế nào: Mỗi báo cáo có 4 phần: đã làm (Done), đang làm (Doing), bị chặn (Blocker) + cần gì, kế hoạch (Next). Nếu có blocker, kèm đề xuất và ngày cần quyết định.
+
+### 2. Mẫu báo cáo hằng ngày khi bị chặn (tiếng Anh)
+~~~text
+Daily update - [Your Name] - [YYYY-MM-DD] (UTC+7)
+- Done: Xem lại API spec, viết unit test cho phần đã có quyền truy cập (commit abc123).
+- Doing: Chuẩn bị triển khai tính năng đặt lịch sau khi có quyền staging.
+- Blocked: Cần DevOps team cấp quyền truy cập staging (đã gửi yêu cầu ticket #123 vào [ngày]).
+- Needs from others: DevOps approve staging access. Nếu không nhận phản hồi trước [ngày/giờ UTC], tôi sẽ triển khai trên local và chỉ verify trên staging sau khi có quyền.
+- Next: Hoàn thành code local, sẵn sàng PR khi có quyền.
+- Link: PR #45 (draft), ticket #123
+~~~
+
+Quy tắc vàng: Khi có blocker, hãy đưa **lựa chọn mặc định có thời hạn** ("Tôi sẽ làm A nếu bạn không phản hồi trước [giờ UTC]") trừ khi quyết định rủi ro cao. Điều này giúp bạn không đứng chờ mà vẫn trong ý thức team kia.
+
+### 3. Quy trình xử lý khi chặn do team khác
+1. Tự tìm cách làm phần không bị chặn (code local, viết test, chuẩn bị dữ liệu mẫu) để không tốn hoàn toàn thời gian.
+2. Gửi yêu cầu làm rõ đủ ngữ cảnh: bối cảnh, đã thử gì, cần quyết định gì từ ai, lựa chọn đề xuất, hạn tác động.
+3. Nhắc nhẹ theo nhịp hợp lý (ví dụ sau 2, 5 ngày làm việc) nếu chưa phản hồi — không spam.
+4. Nếu quá hạn và ảnh hưởng deadline, escalate lên manager: nêu tác động, đưa 2–3 lựa chọn (giảm scope, dời hạn, đổi người xử lý), xin quyết định.
+
+### 4. Sơ đồ luồng xử lý chặn (~~~seq)
+~~~seq
+title: Xử lý bị chặn do team khác
+actors: You | OtherTeam | Mgr
+You -> OtherTeam: Yêu cầu quyền/API, đủ ngữ cảnh + hạn tác động
+OtherTeam --> You: (chưa phản hồi trong [x] ngày)
+You -> You: Làm phần không chặn, chuẩn bị local
+You -> OtherTeam: Nhắc nhẹ (ngày 2, ngày 5), kèm tác động nếu chậm hơn
+OtherTeam --> You: (vẫn chưa phản hồi, ảnh hưởng deadline)
+You -> Mgr: Escalate, nêu tác động + lựa chọn (giảm scope/dời hạn/đổi người)
+Mgr --> You: Quyết định (phê duyệt lựa chọn)
+You -> You: Thực hiện theo quyết định, cập nhật tiến độ
+note You..Mgr: Escalate đưa tác ảnh + lựa chọn để manager quyết định
+~~~
+
+### 5. Bảng khi nào tự xử lý vs khi nào escalate
+| Tình huống | Xử lý tự | Escalate manager |
+|---|---|---|
+| Chưa phản hồi 1–2 ngày, chưa ảnh hưởng deadline | Gửi yêu cầu, nhẹ nhắn, làm phần khác | Chưa |
+| Quá 3–5 ngày làm việc, ảnh hưởng mốc sắp tới | Đã nhắc 2 lần, vẫn chậm | Có — đưa lựa chọn + tác động |
+| Quyết định rủi ro cao (thay đổi DB chính, bảo mật) | Không tự quyết | Có ngay |
+| Team kia từ chối làm vì "không phải nhiệm vụ họ" | Góp ý lịch sự | Có — manager điều phối |
+
+### 6. Pitfall production
+- Im lặng đến ngày deadline, mới nói "đang chờ team khác" → manager bị bất ngờ, mất niềm tin.
+- Chỉ nói "team kia chưa làm" mà không nêu tác động và lựa chọn → manager không biết phải ra quyết định gì.
+- Gửi tin nhắn vague "I am blocked, any update?" không có bối cảnh → team kia không biết làm gì, phải hỏi lại, tốn thêm 1 vòng.
+- Công khai chỉ trích team kia trên kênh group → quan hệ xấu, khó hợp tác sau này.
+
+### Ví dụ đời thực
+**Tình huống:** Bạn làm remote cho công ty Mỹ (team DevOps ở Mỹ, bạn ở VN UTC+7). Tính năng đặt lịch mới cần quyền truy cập database staging do DevOps cấp, nhưng DevOps đang bận sprint của họ và chưa phản hồi yêu cầu của bạn trong 3 ngày.
+
+**Triệu chứng:** Bạn im lặng vì không muốn "gây áp lực" cho DevOps. Đến ngày hứa giao, manager hỏi tiến độ, bạn mới nói đang chặn do DevOps. Manager bị bất ngờ, dự án trễ 2 ngày, và DevOps cảm thấy bị chỉ trích vì bạn nêu trên kênh public.
+
+**Điều tra:** Bạn thấy vấn đề là (1) bạn không báo cáo tiến độ trong thời gian chờ, (2) yêu cầu ban đầu không đủ ngữ cảnh (chỉ nói "cấp quyền staging" không nói cần quyền gì, để làm gì, vào khi nào), (3) bạn không escalate kịp khi thấy ảnh hưởng deadline.
+
+**Nguyên nhân gốc:** Thiếu thói quen báo cáo tiến độ khi bị chặn và không có quy trình escalate rõ ràng, dẫn tới ẩn việc và đổ lỗi ngầm.
+
+**Cách xử lý:**
+1. Gửi báo cáo Done/Doing/Blocker/Next hàng ngày, nêu rõ "cần DevOps cấp quyền staging, ticket #123, cần trước [ngày/giờ UTC]".
+2. Làm phần không bị chặn: viết code local, unit test, chuẩn bị PR draft.
+3. Nhắc nhẹ DevOps vào ngày 2 và ngày 5, kèm tác động ("nếu không có quyền vào ngày X, tính năng đặt lịch sẽ trễ [Y] giờ").
+4. Nếu vẫn không phản hồi và ảnh hưởng deadline, gửi tin nhắn manager (không chỉ trích DevOps): nêu tác động, đưa 2 lựa chọn (a) DevOps ưu tiên cấp quyền vào ngày X, (b) giảm scope: triển khai tính năng đặt lịch cơ bản mà không cần staging, verify sau. Manager chọn (a).
+
+**Kết quả đo được:** Sau áp dụng, manager luôn nắm rõ tình trạng qua báo cáo hàng ngày, không còn bất ngờ về trễ hạn. Số lần bị chặn kéo dài > 3 ngày giảm từ 4/quý xuống 1/quý. Quan hệ với team DevOps vẫn tốt vì bạn không chỉ trích công khai, chỉ nêu tác ảnh và để manager điều phối.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi công việc bị chặn vì cần team khác, tôi không im lặng đến ngày deadline. Tôi vẫn gửi báo cáo tiến độ hàng ngày theo mẫu Done / Doing / Blocker / Next, nêu rõ cần gì từ ai, hạn chót tác động, và tôi làm phần không bị chặn (code local, viết test) để không tốn thời gian. Nếu team kia chưa phản hồi, tôi nhẹ nhắn nhắc theo nhịp hợp lý. Khi quá hạn và ảnh hưởng deadline, tôi escalate lên manager bằng văn bản: nêu tác động cụ thể và đưa 2–3 lựa chọn (giảm scope, dời hạn, đổi người xử lý) để manager quyết định — không phải đổ lỗi team kia. Cách này giúp manager không bị bất ngờ, dự án ít trễ hơn, và vẫn duy trì quan hệ tốt với team khác. Trong thực tế, số lần bị chặn kéo dài quá 3 ngày giảm rõ rệt sau khi áp dụng quy trình này."
+
+> Senior tip: Escalate không phải "báo cáo team kia làm sai", mà là **đưa ra tác ảnh và lựa chọn để manager quyết định**. Manager đánh giá cao dev biết tự giải quyết phần có thể, sớm cảnh báo khi có rủi ro, và không để vấn đề ngầm đến ngày chót.`,
+  follow: [
+    'Yêu cầu của bạn bị team khác bỏ vì "không phải nhiệm vụ họ". Bạn thương lượng và escalate ra sao mà vẫn giữ quan hệ?',
+    'Manager yêu cầu bạn tự Fix việc team kia nên làm (ví dụ tự sửa API của team B) để kịp hạn. Bạn đánh giá rủi ro và trả lời manager thế nào?',
+    'Làm sao ghi rõ "tác động" của việc bị chặn vào số (giờ, ngày, tác động kinh doanh) để manager dễ quyết định?'
+  ],
+  tags: ['remote', 'blocked', 'escalation', 'communication', 'progress-report', 'multi-team', 'senior'],
+},
+{
+  id: 'remote-069',
+  topic: 'remote',
+  level: 'lead',
+  q: 'Bạn là dev Java làm remote cho công ty nước ngoài, lần lượt on-call (trực kỹ thuật) theo giờ Việt Nam. Lúc 2 giờ sáng, hệ thống sinh lỗi (ví dụ API thanh toán timeout). Bạn xử lý sự cố như thế nào: nhận cảnh báo, khôi phục dịch vụ, giao tiếp stakeholder, viết postmortem, và bảo vệ sức khỏe/lịch on-call tiếp theo?',
+  a: `**Tóm tắt:** On-call là vai trò trực kỹ thuật chịu trách nhiệm xử lý sự cố production (hệ thống đang chạy cho khách thật) ngoài giờ hành chính. Khi sự cố xảy ra lúc 2 sáng giờ VN, ưu tiên đầu tiên là khôi phục dịch vụ (mitigate — làm giảm thiệt hại nhanh), sau đó điều tra nguyên nhân, giao tiếp stakeholder theo đúng kênh, và viết postmortem (báo cáo sự cố) để ngăn tái diễn. Đồng thời bạn phải bảo vệ sức khỏe và lịch on-call để không kiệt sức (burnout — cạn kiệt tinh thần/thể chất do quá tải kéo dài).
+
+### 1. On-call là gì và tại sao cần
+- Cái gì: On-call là người phụ trách nhận cảnh báo (alert) từ hệ thống quan sát (monitoring) và can thiệp sự cố production khi ngoài giờ hành chính.
+- Tại sao cần: Hệ thống production chạy 24/7, sự cố có thể xảy ra bất cứ lúc nào. Nếu không có người trực, sự cố lúc 2 sáng có thể chạy theo giờ làm việc của nước ngoài mà không ai xử lý → khách bị ảnh hưởng nhiều hơn, mất tiền/uy tín.
+- Hoạt động thế nào: Nhận cảnh báo → xác nhận (acknowledge) → đánh giá mức độ (severity) → khôi phục tạm → điều tra → khôi phục hoàn toàn → thông báo stakeholder → postmortem.
+
+### 2. Quy trình xử lý sự cố (6 bước)
+~~~text
+Bước 1 — Nhận cảnh báo: Alert từ công cụ quan sát (ví dụ Prometheus + Alertmanager, Sentry, PagerDuty) qua email/Slack/điện thoại. Xác nhận nhận được (ack) để hệ thống không nhắc tiếp và không chuyển sang người khác.
+Bước 2 — Đánh giá severity: P1 (không truy cập được hệ thống/làm mất tiền), P2 (tính năng quan trọng lỗi nhưng còn cách giải quyết tạm), P3 (lỗi nhẹ, có thể đợi sáng). P1/P2 cần xử lý ngay, P3 có thể để sáng.
+Bước 3 — Khôi phục tạm (mitigate): Rollback bản deploy gần nhất, tắt tính năng lỗi qua feature flag, hoặc khởi động lại service. Mục tiêu là dịch vụ chạy lại, chứ chưa phải tìm nguyên nhân sâu.
+Bước 4 — Thông báo stakeholder: Gửi tin nhắn ngắn cho engineering manager / product lead (qua Slack/Email đã thống nhất): gì xảy ra, ảnh hưởng gì, ETA khôi phục, thời gian cập nhật tiếp theo.
+Bước 5 — Điều tra nguyên nhân: Xem log (có correlation ID — mã định danh yêu cầu để nối các log lại), metric, và nếu cần tái hiện trên staging. Không sửa vội trên production mà chưa hiểu rõ.
+Bước 6 — Khôi phục hoàn toàn + postmortem: Áp dụng fix đúng, verify, viết báo cáo sự cố (timeline, nguyên nhân gốc, hành động ngăn tái diễn, chủ sở hữu, hạn hoàn thành).
+~~~
+
+### 3. Sơ đồ luồng xử lý sự cố (~~~seq)
+~~~seq
+title: Luồng xử lý sự cố production lúc 2 sáng giờ VN
+actors: Mon | OnCall | Stk
+Mon -> OnCall: Cảnh báo lỗi (API thanh toán timeout, p95 cao)
+OnCall -> OnCall: Xác nhận (ack), đánh giá severity
+OnCall -> OnCall: Khôi phục tạm (rollback/tắt tính năng)
+OnCall -> Stk: Thông báo ngắn (gì xảy ra, ảnh hưởng, ETA)
+OnCall -> OnCall: Điều tra log/metric, tìm nguyên nhân
+OnCall -> OnCall: Áp dụng fix, verify dịch vụ
+OnCall -> Stk: Thông báo khôi phục xong, gửi postmortem sau
+note OnCall..Stk: Thông báo kèm ETA, thời gian cập nhật tiếp theo
+~~~
+
+### 4. Giao tiếp stakeholder lúc 2 sáng (mẫu tiếng Anh)
+~~~text
+Hi [Manager Name], this is [Your Name] on on-call.
+Incident: Payment API timeout since ~02:00 VN time.
+Impact: ~30% checkout requests failing; estimated revenue impact [X USD/hour, ước tính].
+Status: Mitigated — rolled back deploy [version] at 02:25, error rate back to normal.
+ETA fix: Root cause being investigated, expect fix by [giờ].
+Next update: [giờ + múi giờ UTC/VN].
+~~~
+
+Quy tắc: Thông báo có ETA (thời gian dự kiến hoàn thành) và thời gian cập nhật tiếp theo, để stakeholder không phải gọi hỏi lại nửa đêm.
+
+### 5. Postmortem (báo cáo sự cố) — blameless (không trách lỗi cá nhân)
+| Phần | Nội dung |
+|---|---|
+| Timeline | Thời gian sự cố bắt đầu, phát hiện, khôi phục tạm, khôi phục hoàn toàn (ghi múi giờ UTC + VN) |
+| Tác ảnh | Số lượt bị ảnh hưởng, ước tính tiền/mất doanh thu |
+| Nguyên nhân gốc | Dòng sự cố dẫn đến lỗi (trích dẫn log/metric cụ thể) |
+| Hành động ngăn tái diễn | Task cụ thể, chủ sở hữu, hạn hoàn thành |
+| Rủi ro còn lại | Rủi ro vẫn còn sau khi đã giảm thiểu — phải truyền đạt rõ cho stakeholder |
+
+### 6. Bảo vệ sức khỏe & lịch on-call
+- Không on-call 2 tuần liên tiếp; luân phiên với thành viên khác.
+- Nếu không thể trực (ốm, có việc gia đình), cần handover (bàn giao) cho người thay trước.
+- Sau sự cố nửa đêm, hãy nghỉ bù hoặc làm ít hôm sau; không bắt buộc phải làm đầy ngày hôm sau.
+- Nếu on-call quá thường xuyên (> 1–2 sự cố/tuần), báo manager để xem xét hệ thống cảnh báo (alert quá nhạy → alert fatigue — người trực quay lặn vì quá nhiều thông báo không quan trọng).
+
+### Code Java: logging có cấu trúc hỗ trợ điều tra sự cố
+~~~java
+public class PaymentController {
+    private static final Logger log = LoggerFactory.getLogger(PaymentController.class);
+
+    public Response processPayment(PaymentRequest req, String correlationId) {
+        // correlationId gắn vào mọi log của cùng một yêu cầu để nối dấu vết khi điều tra
+        log.info("payment.start correlationId={} amount={} currency={}", correlationId, req.getAmount(), req.getCurrency());
+        try {
+            PaymentResult result = paymentService.charge(req);
+            log.info("payment.success correlationId={} transactionId={}", correlationId, result.getTransactionId());
+            return Response.ok(result);
+        } catch (Exception e) {
+            // log đầy đủ ngữ cảnh, KHÔNG log thẻ tín dụng/mật khẩu
+            log.error("payment.failed correlationId={} amount={} error={}", correlationId, req.getAmount(), e.getMessage(), e);
+            return Response.error("PAYMENT_ERROR", "Vui lòng thử lại sau hoặc liên hệ hỗ trợ");
+        }
+    }
+}
+~~~
+
+### 7. Pitfall production
+- Sửa vội trên production mà chưa hiểu rõ → làm hỏng thêm (ví dụ rollback sai version, xóa dữ liệu).
+- Không ghi log correlation ID → điều tra sự cố mất gấp đôi thời gian vì không nối được log.
+- Thông báo stakeholder chậm hoặc không có ETA → stakeholder hoảng, gọi liên tục, làm bạn phân tâm.
+- Không viết postmortem → sự cố tương tự lại xảy ra, bạn bị gọi khẩn cấp liên tục.
+- On-call lao đơn mình, không nghỉ bù → kiệt sức, sai lầm nhiều sau.
+
+### Ví dụ đời thực
+**Tình huống:** Bạn làm remote cho công ty fintech tại Mỹ, lần lượt on-call theo giờ VN. Lúc 2:00 sáng giờ VN, alert PagerDuty báo API thanh toán timeout, p95 latency từ 200ms lên 8s, error rate 25%.
+
+**Triệu chứng:** Khách ở Mỹ đang trong giờ làm việc (hôm trước ngày tại Mỹ) bị lỗi thanh toán. Bạn dậy, nhận alert, nhưng ban đầu không chắc severity và mất 30 phút tra cứu trước khi quyết định rollback.
+
+**Điều tra:** Bạn xác định: (1) deploy mới tại 01:40 đổi lại cách gọi gateway thanh toán, gây timeout. (2) Log không có correlation ID đúng nên khó nối dấu vết. (3) Bạn chưa có mẫu thông báo stakeholder, mất thời gian soạn tin nhắn.
+
+**Nguyên nhân gốc:** Thiếu runbook on-call (cứ làm thế nào), alert severity chưa rõ, log thiếu correlation ID, và không có mẫu giao tiếp sự cố.
+
+**Cách xử lý:**
+1. Xác nhận alert, đánh giá P2 (tính năng quan trọng lỗi nhưng có cách tạm).
+2. Rollback deploy quay lại version cũ tại 02:25, error rate quay lại bình thường.
+3. Gửi thông báo stakeholder theo mẫu: gì xảy ra, ảnh hưởng ~30% checkout, ETA fix, thời gian cập nhật tiếp theo.
+4. Điều tra log với correlation ID, tìm thấy root cause là gateway timeout chưa xử lý retry, áp dụng fix và verify.
+5. Viết postmortem: timeline, tác ảnh, nguyên nhân gốc, hành động (thêm retry với backoff, thêm correlation ID, viết runbook on-call).
+6. Báo manager, đề xuất nghỉ bù sáng hôm sau vì sự cố nửa đêm.
+
+**Kết quả đo được:** Dịch vụ khôi phục trong 45 phút (từ 02:00 đến 02:45). Stakeholder nhận thông báo ngay 02:10, không gọi thêm. Sau postmortem, sự cố tương tự không tái diễn trong 3 tháng. Bạn nghỉ bù ½ ngày và team cập nhật runbook on-call, alert severity rõ ràng.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi sự cố production xảy ra lúc 2 sáng giờ VN và tôi là người on-call, ưu tiên đầu tiên của tôi là khôi phục dịch vụ nhanh, không phải tìm nguyên nhân ngay. Tôi nhận alert, xác nhận (ack), đánh giá severity (P1/P2/P3), rồi khôi phục tạm bằng rollback hoặc tắt tính năng lỗi qua feature flag. Sau đó tôi thông báo stakeholder bằng tin nhắn ngắn kèm ETA và thời gian cập nhật tiếp theo, để họ không phải gọi hỏi lại. Tôi điều tra bằng log có correlation ID để nối dấu vết, áp dụng fix đúng, verify, rồi viết postmortem blameless (không trách cá nhân) gồm timeline, tác ảnh, nguyên nhân gốc và hành động ngăn tái diễn. Tôi cũng bảo vệ sức khỏe: không on-call 2 tuần liên tiếp, nghỉ bù sau sự cố nửa đêm, và nếu on-call quá nhiều sự cố tôi báo manager để xem xét quy trình cảnh báo. Cách này giúp dịch vụ hồi phục nhanh, stakeholder tin tưởng, và sự cố không tái diễn."
+
+> Senior tip: Sự cố production không phải lúc nào cũng cần "tìm nguyên nhân sâu ngay". Lúc 2 sáng, hãy khôi phục dịch vụ trước (rollback/tắt tính năng), điều tra sau. Và postmortem không phải để tìm kẻ lỗi — nó để xây hàng rào (test, runbook, alert rõ ràng) sao sự cố tương tự không gọi bạn nửa đêm lần nữa.`,
+  follow: [
+    'Alert báo lỗi nhưng bạn nghi ngờ là alert sai (false positive). Bạn xác nhận và xử lý ra sao mà không bỏ lỡ sự cố thật?',
+    'Sau sự cố, manager yêu cầu bạn viết postmortem nhưng team khác không chịu cung cấp log. Bạn điều phối để postmortem vẫn có giá trị ra sao?',
+    'Làm thế nào thiết kế runbook on-call để một thành viên khác có thể thay bạn trực khi bạn không thể, mà không phải hỏi bạn mỗi bước?'
+  ],
+  tags: ['remote', 'on-call', 'incident', 'production', 'postmortem', 'lead', 'communication'],
 }
 );
