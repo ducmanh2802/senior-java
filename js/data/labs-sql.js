@@ -10433,5 +10433,361 @@ WHERE active = false;
   ],
   tags: ['postgresql','replication','logical-replication','slot','xmin','vacuum','bloat','debezium','cdc'],
 },
+{
+  id: 'lab-sql-074',
+  category: 'sql',
+  title: 'ALTER TABLE thêm cột NOT NULL DEFAULT giờ cao điểm treo API: AccessExclusiveLock chặn hàng trăm query',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Sàn flash sale QuickBuy vận hành service {{order-payment}} (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{payment}} lưu lịch sử thanh toán: **26.800.000 dòng** (~8 GB heap + 3,5 GB index). Giờ cao điểm 10:00–12:00 hệ thống xử lý **2.000 giao dịch/giây**, mọi API đọc/ghi thanh toán đều đi qua bảng này.
+
+**Triệu chứng (14/03/2026, 10:15).** Dev deploy bản v3.21.0 kèm migration Flyway {{V72__add_refund_id_to_payment.sql}}:
+~~~sql
+ALTER TABLE payment ADD COLUMN refund_id varchar(36) NOT NULL DEFAULT '';
+~~~
+Trong vòng 90 giây, **toàn bộ** API thanh toán trả 504. CPU RDS chỉ **11%** (không phải quá tải CPU), connection pool cạn sạch, log tràn {{HikariPool-1 - Connection is not available, request timed out after 3000ms}}. DBA terminate migration lúc 10:17:30 thì hệ thống hồi phục trong 30 giây. Migration chạy lại lúc 02:00 (không còn tranh chấp lock) cùng câu SQL xong trong **vài ms** (metadata-only, không rewrite bảng) và thành công. Không ai đổi code giữa hai lần.
+
+**Việc bạn có.** Ba artifact: log Flyway, snapshot {{pg_stat_activity}} và {{pg_locks}} lúc 10:15:30, và script migration. Hãy tìm nguyên nhân gốc, dựng chuỗi chờ, và đề xuất cách chạy migration an toàn.`,
+  artifacts: [
+    {
+      name: 'flyway-migration.log',
+      lang: 'text',
+      content: `-- log server PostgreSQL 15.6 (RDS quickbuy-primary), timezone Asia/Ho_Chi_Minh
+-- log_lock_waits = on, deadlock_timeout = 1s
+2026-03-14 10:15:00.012 +07 [24117] LOG:  duration: 0.041 ms  execute S_1: BEGIN
+2026-03-14 10:15:00.015 +07 [24117] LOG:  duration: 0.038 ms  execute <unnamed>: ALTER TABLE payment ADD COLUMN refund_id varchar(36) NOT NULL DEFAULT ''
+2026-03-14 10:15:00.016 +07 [24117] LOG:  duration: 0.011 ms  execute <unnamed>: (chờ AccessExclusiveLock)
+2026-03-14 10:15:00.089 +07 [24118] LOG:  duration: 0.022 ms  execute S_1: BEGIN
+2026-03-14 10:15:00.091 +07 [24118] LOG:  duration: 0.031 ms  execute <unnamed>: SELECT id, amount, status FROM payment WHERE order_id = $1
+2026-03-14 10:15:00.092 +07 [24118] LOG:  duration: 0.009 ms  execute <unnamed>: (chờ lock)
+# ... (511 phiên đang xếp hàng chờ AccessExclusiveLock của migration)
+2026-03-14 10:15:08.001 +07 [24117] LOG:  duration: 7985.123 ms  execute <unnamed>: (ALTER TABLE hoàn tất)
+2026-03-14 10:15:08.002 +07 [24117] LOG:  duration: 0.040 ms  execute S_2: COMMIT
+-- migration chờ AccessExclusiveLock 7,9 giây, thực thi ALTER chỉ vài ms.`,
+    },
+    {
+      name: 'pg-locks-101530.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 10:15:30 +07, RDS quickbuy-primary
+quickbuy=# SELECT pid, state, wait_event_type, wait_event, now() - xact_start AS xact_age,
+   left(query, 60) AS query
+FROM pg_stat_activity WHERE pid IN (24117, 24118, 24119, 24120, 24121);
+  pid  | state  | wait_event_type | wait_event   | xact_age  | query
+ ------+--------+-----------------+--------------+-----------+------------------------------------------------------------
+  24117 | active | Lock            | relation     | 00:00:12  | ALTER TABLE payment ADD COLUMN refund_id varchar(36) NOT N
+  24118 | active | Lock            | relation     | 00:00:12  | SELECT id, amount, status FROM payment WHERE order_id =
+  24119 | active | Lock            | relation     | 00:00:12  | UPDATE payment SET status = $1 WHERE id = $2
+  24120 | active | Lock            | relation     | 00:00:12  | INSERT INTO payment (...) VALUES (...)
+  24121 | active | Lock            | relation     | 00:00:12  | SELECT count(*) FROM payment WHERE customer_id = $1
+-- tổng 512 backend chờ lock trên cùng relation, chỉ hiển thị 5 đầu
+-- wait_event_type = Lock: đang chờ cấp lock trên bảng payment, không phải đang chạy
+
+quickbuy=# SELECT state, wait_event_type, count(*) FROM pg_stat_activity
+WHERE datname='quickbuy' AND backend_type='client backend' GROUP BY 1, 2 ORDER BY 3 DESC;
+        state        | wait_event_type | count
+ ---------------------+-----------------+-------
+ active              | Lock            |   511
+ active              |                 |     1
+-- 511 phiên chờ lock (migration đang chờ AccessExclusiveLock) + 1 phiên (migration) = 512 backend
+
+quickbuy=# SELECT l.locktype, l.mode, l.granted, count(*) AS n
+FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+WHERE l.relation = 'payment'::regclass
+GROUP BY l.locktype, l.mode, l.granted ORDER BY n DESC;
+  locktype  |           mode           | granted |   n
+ ------------+--------------------------+---------+-----
+  relation   | AccessShareLock          | f       | 468
+  relation   | RowExclusiveLock         | f       |  43
+  relation   | AccessExclusiveLock      | f       |   1
+  relation   | AccessShareLock          | t       |   6
+  relation   | RowExclusiveLock         | t       |   2
+-- AccessShareLock granted = t (6) + RowExclusiveLock granted = t (2) = 8 phiên giữ lock trước migration
+-- AccessShareLock granted = f (468) + RowExclusiveLock granted = f (43) = 511 phiên đến sau đang xếp hàng
+-- AccessExclusiveLock granted = f (1) là migration đang chờ lock, chưa được cấp.
+-- Hàng đợi lock FIFO: mọi query đến sau migration đều xếp sau AccessExclusiveLock, dù chỉ cần AccessShareLock.
+-- pg_blocking_pids cho thấy mọi phiên bị chặn bởi migration (pid 24117).
+
+quickbuy=# SELECT name, setting, unit FROM pg_settings
+WHERE name IN ('lock_timeout','statement_timeout','idle_in_transaction_session_timeout');
+                 name                 | setting | unit
+ --------------------------------------+---------+-------
+ lock_timeout                         | 0       | ms
+ statement_timeout                    | 0       | ms
+-- lock_timeout = 0: migration chờ lock vô hạn; statement_timeout = 0: không câu nào bị tự ngắt.`,
+    },
+    {
+      name: 'migration-script.sql',
+      lang: 'sql',
+      content: `-- migration V72__add_refund_id_to_payment.sql (Flyway)
+-- Chạy tự động khi deploy qua Spring Boot lúc 10:15 (giờ cao điểm)
+ALTER TABLE payment
+  ADD COLUMN refund_id varchar(36) NOT NULL DEFAULT '';
+-- Sau đó dev định chạy:
+-- CREATE INDEX CONCURRENTLY idx_payment_refund_id ON payment (refund_id);
+-- ALTER TABLE payment ALTER COLUMN refund_id DROP DEFAULT;
+-- Mục đích: lưu mã hoàn tiền cho mỗi giao dịch.
+-- Bảng payment: 26.800.000 dòng, giờ cao điểm 2.000 req/s (70% đọc, 30% ghi).
+-- Dev nhận xét: "câu thêm cột nhỏ, không nên chậm" -> chạy trực tiếp trong giờ cao điểm.`,
+    },
+  ],
+  questions: [
+    'Vì sao migration ALTER TABLE thêm cột chưa chạy (pid 24117 granted = f) mà toàn bộ API đã timeout? Chỉ ra cơ chế "lock queue amplification" bằng dòng nào trong artifact.',
+    'Vì sao CPU chỉ 11% trong khi 511 phiên đang chờ? Đây là vấn đề CPU, I/O, hay lock?',
+    'Đề xuất cách migration an toàn trên bảng 26 triệu dòng: thêm cột nullable không default, backfill theo lô, thêm ràng buộc NOT NULL, tạo index CONCURRENTLY ngoài transaction, và đặt lock_timeout để migration tự bỏ cuộc.',
+  ],
+  hints: [
+    'Đọc snapshot pg_locks: migration AccessExclusiveLock granted = f (chưa có lock), 468 AccessShareLock và 43 RowExclusiveLock cũng granted = f — vì sao chúng không được phục vụ dù migration chưa chạy?',
+    'PostgreSQL xếp hàng lock theo thứ tự FIFO: một phiên chờ AccessExclusiveLock sẽ chặn mọi lock yếu hơn vào sau nó. Đây là "lock queue amplification".',
+    'ADD COLUMN NOT NULL DEFAULT trong PostgreSQL 11+ chỉ ghi metadata (không rewrite bảng), nhưng vẫn cần AccessExclusiveLock để sửa schema — và lock đó bị chặn bởi transaction chưa commit.',
+  ],
+  answer: `**Tóm tắt:** Migration {{ALTER TABLE payment ADD COLUMN refund_id varchar(36) NOT NULL DEFAULT ''}} cần **AccessExclusiveLock** trên bảng {{payment}}. Vì còn một transaction trước đó giữ AccessShareLock, migration phải chờ lock (granted = f). PostgreSQL xếp hàng lock theo **FIFO**: mọi câu SELECT/INSERT/UPDATE đến sau migration cũng phải xếp hàng **SAU nó**, dù chỉ cần AccessShareLock (SELECT) yếu hơn. Kết quả 511 phiên bị chặn, pool cạn, API trả 504 trong khi CPU chỉ 11% (các thread ngồi chờ, không tính CPU). Sửa ngắn hạn: terminate migration, đặt lock_timeout ngắn cho role migration, chạy migration ngoài giờ cao điểm. Sửa dài hạn: thêm cột nullable (không default, metadata, lock ngắn), backfill theo lô, thêm constraint NOT NULL bằng VALIDATE, tạo index CONCURRENTLY NGOÀI transaction (Flyway mặc định bọc transaction nên CONCURRENTLY sẽ lỗi), và luôn đặt lock_timeout cho migration.
+
+### Kiến thức nền: AccessExclusiveLock và hàng đợi lock FIFO
+PostgreSQL có nhiều mức lock trên bảng. AccessShareLock (SELECT) là yếu nhất, RowExclusiveLock (INSERT/UPDATE/DELETE), AccessExclusiveLock (ALTER TABLE, DROP, VACUUM FULL) là mạnh nhất — **không tương thích với bất kỳ lock nào khác**, kể cả AccessShareLock. Lock được cấp theo thứ tự FIFO: nếu một phiên đang chờ AccessExclusiveLock, mọi phiên mới (dù lock yếu hơn) phải xếp hàng sau nó. Đây là "lock queue amplification": một migration chờ lock có thể làm treo cả bảng dù chưa thực sự chạy.
+
+Ví dụ đời thường: nhiều khách đang vào cửa hàng (AccessShareLock). Một nhân viên muốn khoá cửa để sửa sang (AccessExclusiveLock) phải chờ khách cũ ra hết. Khi nhân viên đứng chờ ở cửa, khách mới cũng không được vào — phải xếp hàng sau nhân viên. Cửa hàng "đóng" dù nhân viên chưa làm gì.
+
+### Nguyên nhân gốc, từng bước
+1. 10:15:00 migration bắt đầu, xin AccessExclusiveLock trên {{payment}}.
+2. Một transaction cũ chưa commit giữ AccessShareLock → migration phải chờ, AccessExclusiveLock granted = f.
+3. Các câu SELECT/INSERT/UPDATE của ứng dụng đến sau đều phải xếp hàng SAU migration (FIFO), dù AccessShareLock tương thích với lock đã cấp trước đó.
+4. Kết quả: 511 phiên chờ lock, connection pool cạn, mỗi request timeout 3 giây → 504. CPU 11% vì thread ngồi chờ. Đây là blocking, không phải quá tải — thêm CPU hay thêm connection vô ích.
+5. Sau khi transaction cũ commit, migration có lock, ALTER TABLE chạy trong vài ms (PostgreSQL 11+ ADD COLUMN DEFAULT hằng số chỉ ghi metadata, không rewrite bảng), commit, hàng đợi xả trong vài giây.
+
+### Dẫn chứng
+- Artifact 1: log cho migration (pid 24117) (chờ AccessExclusiveLock) trong 7,9 giây trước khi hoàn tất; các câu SELECT/UPDATE ứng dụng cũng (chờ lock) ngay sau khi gửi.
+- Artifact 2: pg_locks cho migration AccessExclusiveLock granted = f (n = 1); AccessShareLock granted = f (n = 468), RowExclusiveLock granted = f (n = 43) — tổng 511 phiên đang xếp hàng; AccessShareLock granted = t (n = 6) là các phiên giữ lock trước migration; pg_blocking_pids cho thấy mọi phiên bị chặn bởi migration (pid 24117). CPU 11% xác nhận vấn đề là lock, không phải CPU/I/O.
+- Artifact 3: script migration chỉ thêm cột NOT NULL DEFAULT, dev chạy trực tiếp trong giờ cao điểm.
+
+### Cách sửa ngắn hạn (hôm nay)
+- Hủy migration đang treo: {{SELECT pg_cancel_backend(24117);}} (hoặc {{pg_terminate_backend}}). Lock nhả, hàng đợi giải phóng, ứng dụng hồi phục ngay. Flyway đánh dấu migration failed → chạy lại sau.
+- Đặt lock_timeout ngắn cho role migration (ví dụ 2 giây): {{SET lock_timeout = '2s';}} trước khi chạy ALTER. Nếu không có lock trong 2 giây, migration tự bỏ cuộc thay vì treo hệ thống.
+- Chạy migration ngoài giờ cao điểm (02:00–04:00) hoặc maintenance window; không deploy DDL trong giờ cao điểm.
+- Bảo vệ ứng dụng: đặt statement_timeout cho role ứng dụng (ví dụ 5 giây) để câu bị chặn không giữ connection mãi; retry với backoff ở gateway.
+
+### Cách sửa dài hạn (migration an toàn trên bảng lớn)
+Nguyên tắc: mỗi bước chỉ giữ lock ngắn, không giữ lock qua backfill.
+
+1. Thêm cột nullable, không default (lock ngắn, vài ms):
+   {{ALTER TABLE payment ADD COLUMN refund_id varchar(36);}}
+   PostgreSQL 11+ không rewrite bảng khi thêm cột nullable không default → lock chỉ vài ms. An toàn trong giờ cao điểm.
+
+2. Backfill theo lô (không lock lâu, chạy ngoài transaction lớn):
+   {{UPDATE payment SET refund_id = ... WHERE refund_id IS NULL AND id > :lastId LIMIT 10000;}}
+   Lặp cho đến hết. Mỗi lô commit riêng → không giữ lock lâu, không bloat WAL. Có thể chạy trong giờ cao điểm với throttle.
+
+3. Thêm constraint NOT NULL bằng VALIDATE (lock ngắn):
+   {{ALTER TABLE payment ADD CONSTRAINT payment_refund_id_not_null CHECK (refund_id IS NOT NULL) NOT VALID;}}
+   {{ALTER TABLE payment VALIDATE CONSTRAINT payment_refund_id_not_null;}}
+   NOT VALID chỉ thêm constraint mà không quét bảng (lock ngắn). VALIDATE CONSTRAINT quét bảng nhưng chỉ cần ShareUpdateExclusiveLock — không chặn SELECT/UPDATE.
+
+4. Đặt default ở tầng ứng dụng (không cần ALTER TABLE): code mới ghi refund_id. Hoặc {{ALTER TABLE payment ALTER COLUMN refund_id SET DEFAULT ''}} (chỉ sửa catalog, lock ngắn).
+
+5. Tạo index bằng {{CREATE INDEX CONCURRENTLY}} NGOÀI transaction:
+   {{CREATE INDEX CONCURRENTLY idx_payment_refund_id ON payment (refund_id);}}
+   CONCURRENTLY không giữ AccessExclusiveLock, không chặn đọc/ghi. **Không thể chạy trong transaction block** — Flyway mặc định bọc mỗi migration trong transaction, nên câu này phải chạy thủ công bằng psql, hoặc tách thành migration riêng với cấu hình executeInTransaction=false (xem lab-sql-056).
+
+### Lỗi hay gặp
+- Nghĩ "ADD COLUMN NOT NULL DEFAULT chỉ sửa metadata, chạy được trong giờ cao điểm": đúng là metadata-only, nhưng vẫn cần AccessExclusiveLock và bị chặn bởi transaction chưa commit → hàng đợi FIFO treo toàn bộ hệ thống.
+- Tạo index CONCURRENTLY trong migration Flyway: lỗi "CREATE INDEX CONCURRENTLY cannot run inside a transaction block" (lab-sql-056).
+- Kill migration rồi chạy lại ngay trong giờ cao điểm: lại treo.
+- Bọc CREATE INDEX CONCURRENTLY trong transaction: lỗi.
+
+### Trả lời mẫu khi phỏng vấn
+"Migration ALTER TABLE thêm cột refund_id NOT NULL DEFAULT cần AccessExclusiveLock. Một transaction cũ giữ AccessShareLock nên migration chờ lock. PostgreSQL xếp hàng lock FIFO làm mọi SELECT/INSERT/UPDATE đến sau cũng bị xếp sau migration dù chỉ cần AccessShareLock. Hết 511 phiên chờ lock, pool cạn, API trả 504, CPU 11% vì các thread ngồi chờ. Sau khi lock được cấp, ALTER TABLE chỉ mất vài ms (metadata-only, không rewrite bảng). Tôi sẽ đặt lock_timeout cho role migration, hủy migration đang treo, chạy migration ngoài giờ cao điểm, và dài hạn dùng pattern cột nullable → backfill theo lô → CHECK NOT VALID → VALIDATE → SET NOT NULL, tạo index CONCURRENTLY ngoài transaction, và luôn đặt lock_timeout."
+
+> Senior tip: "Migration nhỏ không nên chậm" là suy nghĩ nguy hiểm. Vấn đề không phải thời gian chạy ALTER mà là **lock**. PostgreSQL có thể thêm cột nullable trong vài ms, nhưng AccessExclusiveLock vẫn cần — và lock đó bị chặn bởi bất kỳ transaction nào chưa commit. Quy tắc vàng: **không bao giờ chạy DDL trong giờ cao điểm mà không có lock_timeout**. Và CREATE INDEX CONCURRENTLY không bao giờ được cho vào migration Flyway bọc transaction.
+
+### Phòng ngừa và monitoring
+- Bắt buộc lock_timeout cho mọi migration DDL.
+- Theo dõi {{pg_stat_activity}} với {{wait_event_type = 'Lock'}}; alert khi số phiên chờ lock > 50 hoặc thời gian chờ > 5 giây.
+- Cảnh báo khi có AccessExclusiveLock granted = f.
+- Test migration trên dữ liệu production-like (clone RDS) trước khi apply production.`,
+  rubric: [
+    'Chỉ đúng cơ chế lock queue amplification: migration chờ AccessExclusiveLock (granted = f) chặn 511 phiên SELECT/UPDATE sau nó vì PostgreSQL xếp hàng lock FIFO.',
+    'Dẫn chứng đúng từ artifact: pg_locks cho migration granted = f, 511 phiên chờ, pg_blocking_pids, CPU 11% xác nhận vấn đề là lock không phải CPU/I/O.',
+    'Giải thích đúng ADD COLUMN NOT NULL DEFAULT chỉ ghi metadata (PG 11+) nhưng vẫn cần AccessExclusiveLock và bị chặn bởi transaction chưa commit.',
+    'Đề xuất migration an toàn đúng: lock_timeout, terminate migration, chạy ngoài giờ cao điểm, pattern cột nullable → backfill theo lô → CHECK NOT VALID → VALIDATE → SET NOT NULL, CREATE INDEX CONCURRENTLY ngoài transaction.',
+    'Có monitoring/phòng ngừa: alert AccessExclusiveLock granted = f, lock_waits, quy tắc review migration, test trên clone production.',
+  ],
+  tags: ['postgresql','lock','migration','alter-table','access-exclusive-lock','fifo','concurrently'],
+},
+{
+  id: 'lab-sql-075',
+  category: 'sql',
+  title: 'Query OR giữa 2 cột quét toàn bảng dù có 2 index: BitmapOr không đẩy LIMIT vào mỗi nhánh, UNION ALL đẩy LIMIT vào mỗi Index Scan',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống vận chuyển FastShip vận hành service {{tracking-service}} (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{shipment_tracking}} lưu sự kiện vận đơn: **30.000.000 dòng** (~7 GB heap + 2,4 GB index). Hai index: {{idx_tracking_carrier}} trên {{carrier_id}} và {{idx_tracking_no}} trên {{tracking_no}}. Endpoint {{GET /api/v1/tracking/search?carrier=&no=}} cho phép tìm theo mã nhà vận chuyển HOẶC mã vận đơn (logic OR).
+
+**Triệu chứng (14/03/2026, 10:00).** p95 của endpoint nhảy từ 40 ms lên **3,5 giây**, CPU RDS từ 18% lên 89%. DBA chạy EXPLAIN ANALYZE: **Seq Scan toàn bảng 30 triệu dòng** với {{Filter (carrier_id = x OR tracking_no = y)}} dù cả 2 cột đều đã có index. Một dev đề xuất "tạo index composite {{(carrier_id, tracking_no)}}" — nhưng composite không giúp vì điều kiện là OR, không phải AND.
+
+**Việc bạn có.** Ba artifact: EXPLAIN ANALYZE câu OR, EXPLAIN ANALYZE câu viết lại bằng UNION ALL, schema + danh sách index. Hãy chỉ ra vì sao planner không dùng 2 index, và viết lại để LIMIT được đẩy vào mỗi nhánh, đo lại.`,
+  artifacts: [
+    {
+      name: 'explain-or-tracking.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 10:05:12 +07, RDS fastship-primary (PostgreSQL 15.6)
+fastship=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, carrier_id, tracking_no, status, updated_at
+FROM shipment_tracking
+WHERE carrier_id = 'CARRIER-88990'
+   OR tracking_no = 'TRK-20260314000142'
+LIMIT 50;
+                                                           QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=1241482.52..1241482.56 rows=50 width=80) (actual time=3482.112..3482.118 rows=50 loops=1)
+   Buffers: shared hit=742180 read=8421
+   ->  Seq Scan on shipment_tracking (cost=0.00..1239895.56 rows=2500000 width=80) (actual time=0.031..3480.902 rows=2499988 loops=1)
+         Filter: ((carrier_id = 'CARRIER-88990') OR (tracking_no = 'TRK-20260314000142'))
+         Rows Removed by Filter: 2499988
+         Buffers: shared hit=742180 read=8421
+ Planning Time: 0.284 ms
+ Execution Time: 3483.781 ms
+-- Planner ước lượng 2,5 triệu dòng khớp OR (khoảng 8% bảng) -> chọn Seq Scan thay BitmapOr.
+-- Thực tế chỉ 50 dòng khớp, nhưng Seq Scan phải đọc hết 30 triệu rồi mới LIMIT 50.`,
+    },
+    {
+      name: 'explain-union-all.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 10:12:45 +07, sau viết lại UNION ALL
+fastship=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, carrier_id, tracking_no, status, updated_at
+FROM (
+  (SELECT id, carrier_id, tracking_no, status, updated_at
+   FROM shipment_tracking
+   WHERE carrier_id = 'CARRIER-88990'
+   LIMIT 50)
+  UNION ALL
+  (SELECT id, carrier_id, tracking_no, status, updated_at
+   FROM shipment_tracking
+   WHERE tracking_no = 'TRK-20260314000142'
+   LIMIT 50)
+) m
+LIMIT 50;
+                                                           QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=24.18..24.20 rows=50 width=80) (actual time=0.412..0.415 rows=50 loops=1)
+   Buffers: shared hit=8 read=0
+   ->  Append  (cost=0.42..23.96 rows=100 width=80) (actual time=0.412..0.781 rows=100 loops=1)
+         ->  Limit  (cost=0.42..6.18 rows=50 width=80) (actual time=0.212..0.312 rows=50 loops=1)
+               ->  Index Scan using idx_tracking_carrier on shipment_tracking (cost=0.42..6.18 rows=50 width=80)
+                     Index Cond: (carrier_id = 'CARRIER-88990')
+         ->  Limit  (cost=0.42..6.18 rows=50 width=80) (actual time=0.202..0.301 rows=50 loops=1)
+               ->  Index Scan using idx_tracking_no on shipment_tracking (cost=0.42..6.18 rows=50 width=80)
+                     Index Cond: (tracking_no = 'TRK-20260314000142')
+ Planning Time: 0.284 ms
+ Execution Time: 0.918 ms
+-- Mỗi nhánh dùng đúng index của mình, LIMIT 50 đẩy vào mỗi Index Scan -> chỉ đọc 100 dòng rồi LIMIT 50. Nhanh ~3.800 lần.`,
+    },
+    {
+      name: 'schema-and-index.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 10:15:00 +07
+fastship=# \\d shipment_tracking
+                                    Table "public.shipment_tracking"
+   Column     |           Type           | ...
+  ------------+--------------------------+...
+   id         | bigint                   | not null
+   carrier_id | character varying(32)    | not null
+   tracking_no| character varying(64)    | not null
+   status     | character varying(16)    | not null
+   updated_at | timestamp with time zone | not null
+ Indexes:
+     "shipment_tracking_pkey" PRIMARY KEY, btree (id)
+     "idx_tracking_carrier" btree (carrier_id)
+     "idx_tracking_no" btree (tracking_no)
+
+fastship=# SELECT count(*) AS total_rows FROM shipment_tracking;
+ total_rows
+ ------------
+   30000000
+
+-- Thống kê câu query (pg_stat_statements):
+-- calls 452, total_exec_time 1.560.000 ms, mean 3.451 ms (câu OR chậm)
+
+-- Composite index (carrier_id, tracking_no) KHÔNG trợ giúp OR:
+--   chỉ hữu ích với WHERE carrier_id = ? AND tracking_no = ?.`,
+    },
+  ],
+  questions: [
+    'Vì sao câu WHERE carrier_id = x OR tracking_no = y không dùng được 2 index dù mỗi cột đều có index? Chỉ ra bằng dòng nào trong EXPLAIN.',
+    'Vì sao planner chọn Seq Scan (ước lượng 2,5 triệu dòng) thay vì BitmapOr, và tại sao LIMIT 50 không "đẩy" xuống BitmapOr?',
+    'Đề xuất viết lại bằng UNION ALL với LIMIT trong mỗi nhánh. Giải thích vì sao LIMIT có thể đẩy vào mỗi Index Scan của UNION ALL nhưng không đẩy vào BitmapOr, và cách xử lý đơn trùng.',
+  ],
+  hints: [
+    'Đọc dòng "Filter: ((carrier_id = ...) OR (tracking_no = ...))" và "Seq Scan on shipment_tracking" — xác nhận index bị bỏ qua, planner đọc tuần tự hết bảng.',
+    'BitmapOr gom TID từ nhiều index rồi đọc heap theo TID (random I/O); nó phải thu thập TID của TẤT CẢ dòng khớp trước khi có thể áp LIMIT, nên không đẩy LIMIT vào mỗi nhánh. UNION ALL tách nhánh, cho phép LIMIT đẩy vào mỗi Index Scan.',
+    'UNION ALL có thể trả dòng trùng nếu một vận đơn vừa khớp carrier vừa khớp tracking_no; dùng UNION (distinct) hoặc DISTINCT ON (id) để khử trùng. Composite index (carrier_id, tracking_no) không giúp vì điều kiện là OR, không phải AND.',
+  ],
+  answer: `**Tóm tắt:** Câu {{WHERE carrier_id = ? OR tracking_no = ? LIMIT 50}} chạy Seq Scan toàn bảng 30 triệu dòng (3,5 giây) vì planner ước lượng 2,5 triệu dòng khớp OR và kết luận Seq Scan rẻ hơn BitmapOr. LIMIT 50 không thể "đẩy" xuống BitmapOr vì BitmapOr phải thu thập TID của tất cả dòng khớp từ hai index mới đọc heap. Sửa bằng UNION ALL: mỗi nhánh dùng đúng index của mình và có LIMIT 50, PostgreSQL đẩy LIMIT vào mỗi Index Scan → chỉ đọc 100 dòng → 0,9 ms (nhanh ~3.800 lần). Index composite không giúp vì điều kiện là OR, không phải AND.
+
+### Kiến thức nền: BitmapOr và giới hạn của LIMIT
+Với điều kiện OR giữa nhiều cột, PostgreSQL có thể dùng BitmapOr: quét index của từng nhánh lấy danh sách TID (tuple id), gộp (OR) các danh sách, khử trùng, rồi đọc heap theo TID. BitmapOr có lợi chỉ khi tổng số dòng khớp **nhỏ** (selectivity cao). Nếu OR trả về nhiều dòng, chi phí random I/O từ index + đọc heap lớn hơn đọc tuần tự toàn bảng → planner chọn Seq Scan.
+
+Điểm mấu chốt: **BitmapOr không thể đẩy LIMIT vào mỗi nhánh**. Nó phải gom TID từ tất cả nhánh, rồi đọc heap. LIMIT nằm ở phía ngoài, nên dù chỉ cần 50 dòng, BitmapOr vẫn phải xử lý hàng triệu TID. Ngược lại, UNION ALL tách thành các truy vấn độc lập, mỗi nhánh có LIMIT riêng → PostgreSQL đẩy LIMIT vào mỗi Index Scan, chỉ đọc đúng 50 dòng mỗi nhánh.
+
+Ví dụ đời thường: bạn có 2 sổ tra cứu (theo mã nhà vận chuyển, theo mã vận đơn). Tìm "vận đơn của carrier A HOẶC mã TRK-...": với BitmapOr bạn phải tra cả hai sổ, gom tất cả mã vận đơn khớp, rồi mới lấy 50 cái đầu — dù chỉ cần 50. Với UNION ALL, bạn lấy 50 cái đầu từ mỗi sổ (mỗi sổ đã theo thứ tự), gộp 100 cái, lấy 50 cái đầu — nhanh hơn nhiều.
+
+### Nguyên nhân gốc, từng bước
+1. Bảng {{shipment_tracking}} 30 triệu dòng, hai index {{idx_tracking_carrier}} (carrier_id) và {{idx_tracking_no}} (tracking_no).
+2. Query {{WHERE carrier_id = 'CARRIER-88990' OR tracking_no = 'TRK-20260314000142' LIMIT 50}}.
+3. Planner ước lượng selectivity của OR cao (khoảng 2,5 triệu dòng / 30 triệu ≈ 8% bảng) → chi phí BitmapOr (random I/O đọc heap 2,5 triệu TID) cao hơn Seq Scan (đọc tuần tự 30 triệu dòng) → chọn Seq Scan.
+4. Seq Scan đọc 30 triệu dòng, lọc OR, giữ 50 dòng: {{Rows Removed by Filter: 2499988}}, {{Buffers: shared hit=742180 read=8421}}, {{Execution Time 3483 ms}}.
+5. Thực tế chỉ vài chục dòng khớp, nhưng Seq Scan vẫn phải đọc hết bảng trước khi LIMIT 50.
+
+### Dẫn chứng
+- Artifact 1: Seq Scan on {{shipment_tracking}}, Filter OR, {{Rows Removed by Filter: 2499988}}, {{Buffers: shared hit=742180 read=8421}}, {{Execution Time 3483.781 ms}}. Không có Index Cond, chỉ Filter — xác nhận index bị bỏ qua.
+- Artifact 2: UNION ALL với LIMIT trong mỗi nhánh, mỗi nhánh là Index Scan + Limit 50, Append 100 dòng, {{Execution Time 0.918 ms}}, {{Buffers: shared hit=8 read=0}} — nhanh ~3.800 lần.
+- Artifact 3: hai index {{idx_tracking_carrier}} và {{idx_tracking_no}} đã tồn tại; bảng 30 triệu dòng.
+
+### Cách sửa ngắn hạn (hôm nay)
+- Viết lại query bằng UNION ALL, mỗi nhánh có LIMIT 50 trong ngoặc đơn riêng:
+  ~~~sql
+  SELECT id, carrier_id, tracking_no, status, updated_at
+  FROM (
+    (SELECT id, carrier_id, tracking_no, status, updated_at
+     FROM shipment_tracking
+     WHERE carrier_id = :carrier
+     LIMIT 50)
+    UNION ALL
+    (SELECT id, carrier_id, tracking_no, status, updated_at
+     FROM shipment_tracking
+     WHERE tracking_no = :trackingNo
+     LIMIT 50)
+  ) m
+  LIMIT 50;
+  ~~~
+  Mỗi nhánh dùng Index Scan riêng, chỉ đọc 50 dòng. Nếu cần khử trùng (mã vận đơn vừa thuộc carrier vừa khớp tracking_no), dùng UNION (distinct) thay cho UNION ALL, hoặc {{DISTINCT ON (id)}} ở ngoài.
+- Nếu cần giữ câu SQL gốc: bắt buộc planner dùng BitmapOr bằng {{SET enable_bitmapscan}}? Không — đó chỉ tắt BitmapOr. Tốt hơn là UNION ALL.
+
+### Cách sửa dài hạn
+- Với tìm kiếm "A HOẶC B" trên bảng lớn, luôn viết UNION ALL với LIMIT trong mỗi nhánh; đừng để một Seq Scan/BitmapOr toàn cục xử lý hàng triệu dòng.
+- Chạy {{ANALYZE shipment_tracking}} định kỳ để planner có selectivity chính xác; nếu estimates sai lệch nhiều, cân nhắc extended statistics cho cặp {{(carrier_id, tracking_no)}}.
+- Index composite {{(carrier_id, tracking_no)}} không giúp OR; chỉ tạo nếu có query {{WHERE carrier_id = ? AND tracking_no = ?}}.
+- Theo dõi {{pg_stat_statements}}: query OR có {{mean_exec_time}} tăng vọt là dấu hiệu tập khớp phình to.
+
+### Lỗi hay gặp
+- Nghĩ "tạo composite index {{(carrier_id, tracking_no)}} sẽ giúp OR": composite chỉ giúp AND trên cùng bộ cột, không giúp OR.
+- Nghĩ "BitmapOr luôn nhanh hơn Seq Scan": BitmapOr chỉ tốt khi tổng số dòng khớp nhỏ; với selectivity cao, Seq Scan tuần tự nhanh hơn.
+- Dùng UNION ALL mà quên khử trùng: dòng khớp cả hai điều kiện sẽ xuất hiện hai lần.
+
+### Trả lời mẫu khi phỏng vấn
+"Câu tìm kiếm {{WHERE carrier_id = ? OR tracking_no = ? LIMIT 50}} chạy Seq Scan 30 triệu dòng, 3,5 giây, vì planner ước lượng 2,5 triệu dòng khớp OR và chọn Seq Scan rẻ hơn BitmapOr. LIMIT 50 không thể đẩy xuống BitmapOr vì BitmapOr phải gom TID từ cả hai index trước khi đọc heap. Tôi viết lại bằng UNION ALL: mỗi nhánh dùng đúng index của mình và có LIMIT 50, PostgreSQL đẩy LIMIT vào mỗi Index Scan, chỉ đọc 100 dòng rồi LIMIT 50 — từ 3,5 giây xuống 0,9 ms. Index composite không giúp vì điều kiện là OR. Dùng UNION (distinct) để khử trùng nếu cần."
+
+> Senior tip: **BitmapOr không thể đẩy LIMIT vào mỗi nhánh** — nó phải thu thập TID của tất cả dòng khớp mới đọc heap. Với OR trên bảng lớn, UNION ALL + LIMIT trong mỗi nhánh là pattern chuẩn: mỗi nhánh dùng index riêng, trả về N dòng, rồi mới trộn. Nhớ khử trùng nếu một dòng khớp cả hai nhánh. Và composite index không cứu được OR — chỉ AND.
+
+### Phòng ngừa và monitoring
+- Quy tắc review: tìm kiếm "A HOẶC B" trên bảng lớn phải viết UNION ALL với LIMIT mỗi nhánh, không để Seq Scan/BitmapOr toàn cục xử lý hàng triệu dòng.
+- Bật {{auto_explain}} ({{log_min_duration = 500}}, {{log_analyze = on}}); soi câu OR có Buffers lớn so với rows trả về.
+- Cảnh báo khi query OR có {{mean_exec_time}} > 1 giây trên bảng lớn.
+- Test hiệu năng với giá trị tham số hiếm và phổ biến — planner có thể chọn plan khác tùy tham số.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: planner ước lượng 2,5 triệu dòng khớp OR (khoảng 8% bảng) → chọn Seq Scan thay BitmapOr; dòng Filter OR và Seq Scan trong EXPLAIN là bằng chứng.',
+    'Dẫn chứng đúng: artifact 1 Seq Scan rows=2499988, Buffers 742180, Execution Time 3483 ms; artifact 2 UNION ALL mỗi nhánh Index Scan + Limit 50, Execution Time 0.918 ms, nhanh ~3.800 lần.',
+    'Giải thích đúng BitmapOr: gom TID từ nhiều index, không thể đẩy LIMIT vào mỗi nhánh, chỉ tốt khi tổng số dòng khớp nhỏ.',
+    'Đề xuất sửa đúng: UNION ALL với LIMIT 50 trong mỗi nhánh (ngoặc đơn riêng), UNION/DISTINCT ON để khử trùng, composite index không giúp OR.',
+    'Có monitoring/phòng ngừa: auto_explain, pg_stat_statements, quy tắc review UNION ALL cho tìm kiếm OR.',
+  ],
+  tags: ['postgresql','index','or-condition','bitmap-or','union-all','limit','seq-scan','explain'],
+},
 );
 
