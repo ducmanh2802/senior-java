@@ -11986,4 +11986,203 @@ class Service {
 
 > Senior tip: exceptionally cho fallback đơn giản; handle cho logic phức tạp.`
 }
+
+,
+{
+  id: 'qz-core-085',
+  topic: 'core',
+  q: 'Đoạn code sau in ra gì? public class Main { public static void main(String[] args) { String a = "x"; String b = "x"; System.out.println(a == b); } }',
+  options: ['true', 'false', 'Lỗi compile', 'Không xác định'],
+  answer: 0,
+  explain: `**Đáp án đúng: true.**
+
+### String pool
+- Literal "x" được intern vào string pool; a và b trỏ cùng object.
+- == so sánh tham chiếu; cùng literal nên true.
+
+### Tại sao các phương án sai
+- **false**: nhầm với new String("x").
+- **Lỗi compile**: hợp lệ.
+- **Không xác định**: xác định.
+
+> Senior tip: so sánh nội dung dùng equals; == chỉ khi intern hoặc cùng tham chiếu.`
+},
+{
+  id: 'qz-core-086',
+  topic: 'core',
+  q: 'Kết quả của đoạn code? Integer a = 100; Integer b = 100; System.out.println(a == b);',
+  options: ['true', 'false', 'Lỗi compile', 'NPE'],
+  answer: 0,
+  explain: `**Đáp án đúng: true.**
+
+### Integer cache
+- Autoboxing dùng Integer.valueOf; cache -128..127.
+- 100 trong cache nên cùng object, == true.
+
+### Tại sao các phương án sai
+- **false**: đúng cho giá trị ngoài cache (ví dụ 200).
+- **Lỗi compile**: hợp lệ.
+- **NPE**: không null.
+
+> Senior tip: không dùng == cho Integer; dùng equals hoặc unbox.`
+},
+{
+  id: 'qz-core-087',
+  topic: 'core',
+  multi: true,
+  q: 'Chọn 2 trường hợp equals/hashCode contract bị vi phạm. (Chọn 2)',
+  options: ['equals true nhưng hashCode khác', 'hashCode bằng nhau nhưng equals false', 'equals symmetric thất bại', 'hashCode luôn trả 1'],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: equals true nhưng hashCode khác; equals symmetric thất bại.**
+
+### Contract
+- equals true => hashCode bằng nhau.
+- equals phải symmetric, reflexive, transitive, consistent.
+- hashCode có thể collide cho object khác nhau (không vi phạm).
+
+### Tại sao các phương án sai
+- **hashCode bằng nhưng equals false**: cho phép collision.
+- **hashCode luôn 1**: hợp lệ (hiệu năng kém).
+
+> Senior tip: vi phạm contract làm HashMap/HashSet hoạt động sai.`
+},
+{
+  id: 'qz-core-088',
+  topic: 'core',
+  q: 'Checked exception bắt buộc xử lý tại compile time là loại nào?',
+  options: ['RuntimeException', 'Error', 'Exception (không phải RuntimeException)', 'Throwable'],
+  answer: 2,
+  explain: `**Đáp án đúng: Exception (không phải RuntimeException).**
+
+### Phân loại
+- Checked: Exception trừ RuntimeException và Error.
+- Unchecked: RuntimeException và Error.
+- Compiler buộc try/catch hoặc throws.
+
+### Tại sao các phương án sai
+- **RuntimeException**: unchecked.
+- **Error**: unchecked, thường không bắt.
+- **Throwable**: quá rộng.
+
+> Senior tip: API public nên cân nhắc checked vs unchecked theo recoverability.`
+},
+{
+  id: 'qz-core-089',
+  topic: 'core',
+  q: 'try-with-resources đóng resource theo thứ tự nào?',
+  options: ['Mở trước đóng trước', 'Mở sau đóng trước (LIFO)', 'Không xác định', 'Đóng song song'],
+  answer: 1,
+  explain: `**Đáp án đúng: mở sau đóng trước (LIFO).**
+
+### try-with-resources
+- Resource khai báo sau được đóng trước.
+- Nếu close ném exception, suppressed exception được attach.
+
+### Tại sao các phương án sai
+- **Mở trước đóng trước**: FIFO sai.
+- **Không xác định**: xác định.
+- **Song song**: không.
+
+> Senior tip: declare resource theo thứ tự phụ thuộc (outer sau inner).`
+},
+{
+  id: 'qz-core-090',
+  topic: 'core',
+  q: 'Generics bị xóa tại runtime (type erasure). Hệ quả nào đúng?',
+  options: ['Không thể new T()', 'List<String> và List<Integer> cùng class runtime', 'Cả hai đều đúng', 'Không có hệ quả'],
+  answer: 2,
+  explain: `**Đáp án đúng: cả hai đều đúng.**
+
+### Type erasure
+- T bị xóa thành bound (Object hoặc bound).
+- new T() không thể vì T không tồn tại runtime.
+- List<String>.class == List<Integer>.class.
+
+### Tại sao các phương án sai
+- **Chỉ một**: thiếu.
+- **Không có**: sai.
+
+> Senior tip: dùng Class<T> token hoặc factory khi cần instantiate.`
+},
+{
+  id: 'qz-core-091',
+  topic: 'core',
+  q: 'PECS: khi đọc từ collection, nên dùng wildcard nào?',
+  options: ['? extends T', '? super T', 'T', '?'],
+  answer: 0,
+  explain: `**Đáp án đúng: ? extends T.**
+
+### PECS
+- Producer Extends: đọc dùng extends.
+- Consumer Super: ghi dùng super.
+- extends cho phép đọc T, không cho ghi (trừ null).
+
+### Tại sao các phương án sai
+- **? super T**: cho ghi, đọc Object.
+- **T**: invariant, ít linh hoạt.
+- **?**: đọc Object.
+
+> Senior tip: API collections nên dùng wildcard để tăng reuse.`
+},
+{
+  id: 'qz-core-092',
+  topic: 'core',
+  q: 'final trên method có ý nghĩa gì?',
+  options: ['Không thể override', 'Không thể overload', 'Bắt buộc inline', 'Thread-safe'],
+  answer: 0,
+  explain: `**Đáp án đúng: không thể override.**
+
+### final method
+- Subclass không override được.
+- final class không subclass.
+- final variable không reassign.
+
+### Tại sao các phương án sai
+- **overload**: vẫn được.
+- **inline**: JVM có thể, không bắt buộc.
+- **thread-safe**: không tự động.
+
+> Senior tip: final method bảo vệ invariant, nhưng hạn chế extensibility.`
+},
+{
+  id: 'qz-core-093',
+  topic: 'core',
+  q: 'static field thuộc về cái gì?',
+  options: ['Instance', 'Class', 'Thread', 'JVM global'],
+  answer: 1,
+  explain: `**Đáp án đúng: class.**
+
+### static
+- Một bản cho mỗi class, chia sẻ giữa instance.
+- Truy cập qua ClassName.field.
+- Khởi tạo khi class load.
+
+### Tại sao các phương án sai
+- **instance**: mỗi object riêng.
+- **thread**: không thread-local mặc định.
+- **JVM global**: quá rộng (per classloader).
+
+> Senior tip: static mutable state gây concurrency bug; prefer dependency injection.`
+},
+{
+  id: 'qz-core-094',
+  topic: 'core',
+  q: 'Java truyền tham số theo cơ chế nào?',
+  options: ['Pass-by-reference', 'Pass-by-value', 'Pass-by-copy-on-write', 'Pass-by-name'],
+  answer: 1,
+  explain: `**Đáp án đúng: pass-by-value.**
+
+### Pass-by-value
+- Luôn truyền bản sao của giá trị (reference cũng là giá trị).
+- Thay đổi tham chiếu trong method không ảnh hưởng caller.
+- Mutate object qua reference thì caller thấy.
+
+### Tại sao các phương án sai
+- **reference**: Java không pass reference by reference.
+- **copy-on-write**: không.
+- **name**: không.
+
+> Senior tip: phân biệt thay đổi reference vs mutate object khi phỏng vấn.`
+}
+
 )
