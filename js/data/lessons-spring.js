@@ -736,6 +736,31 @@ Clock được truyền vào để ghi thời điểm deterministic trong test; 
    - Tra {{schemaHistory}} từ cuối lên tìm bản ghi cùng tên. Nếu tìm thấy và checksum khớp → **bỏ qua**. Nếu checksum khác → ghi bản ghi mới (chạy lại).
 6. **Kết thúc**: {{schemaHistory}} chứa toàn bộ lịch sử, bao gồm cả bản ghi bị bỏ qua (không ghi) và bản ghi mới.
 
+Tóm tắt sáu bước trên thành một sơ đồ quyết định:
+
+~~~flow
+title: MigrationRunner.applyAll() áp dụng thế nào
+dir: TB
+start[applyAll] --> split[Phân loại versioned / repeatable]
+split --> sort[Sắp versioned + repeatable theo tên]
+sort --> vfind{Có bản ghi cùng version?}
+vfind --> vcheck{Checksum khớp?}
+vcheck --> skip[Bỏ qua idempotent]
+vcheck --> bad[Ném checksum mismatch]
+vfind --> order{version nhỏ hơn maxApplied?}
+order --> strict{Chặn out-of-order?}
+strict --> reject[Ném out of order]
+strict --> apply[Ghi schemaHistory success]
+order --> apply
+skip --> rep{Có bản repeatable?}
+apply --> rep
+rep --> rcheck{Checksum đổi?}
+rcheck --> again[Ghi bản ghi mới]
+rcheck --> keep[Bỏ qua]
+again --> done[Hoàn tất]
+keep --> done
+~~~
+
 **Vì sao lại như vậy?** Tách versioned/repeatable rồi sắp xếp đảm bảo thứ tự bất biến bất kể thứ tự file trong filesystem. Kiểm tra checksum trước khi quyết định skip bảo vệ tính toàn vẹn: migration đã chạy trên production không được sửa lén. Out-of-order được chặn mặc định vì phá vỡ giả định "version lớn hơn = sau hơn".
 
 ### Lỗi hay gặp trên production
@@ -1796,15 +1821,21 @@ Lúc khởi động, Spring làm ba việc tách biệt với một bean có met
 2. **Bọc bằng proxy**: một {{BeanPostProcessor}} (nói gọn là "auto proxy creator" — bộ máy quét annotation rồi sinh proxy) thấy bean này có transaction annotation nên tạo proxy trỏ vào target.
 3. **Đưa proxy vào cache bean**: từ đây mọi {{@Autowired OrderService}} trong ứng dụng nhận **proxy**, không nhận target.
 
-~~~text
-   caller                PROXY (thứ bạn inject)          TARGET (instance bạn viết)
-     │  service.create()      │                              │
-     ├──────────────────────▶ │ TxInterceptor:               │
-     │                        │   begin tx                   │
-     │                        ├────────────────────────────▶ │ create(): ...
-     │                        │                              │   this.saveOther()  ✗
-     │                        │   ◀── return ────────────────┤   (đi trong nội bộ target,
-     │  ◀── return ────────── │ commit tx                    │    không quay lại proxy)
+Sơ đồ dưới đây cho thấy đường đi của một lời gọi bình thường so với lời gọi nội bộ:
+
+~~~flow
+title: Proxy chặn lời gọi ngoài, self-call bỏ qua proxy
+dir: TB
+caller[Caller] -> proxy[Proxy bean được inject]
+proxy -> advice[Advice: begin transaction]
+advice -> target[Target: method nghiệp vụ]
+target -> selfCall{this.otherMethod?}
+selfCall -> direct[Gọi thẳng target: không qua proxy]
+direct -> noAdvice[Advice KHÔNG chạy]
+selfCall -> ret[Return kết quả]
+ret -> advice
+advice -> commit[commit transaction]
+commit -> caller
 ~~~
 
 Chìa khoá: **{{this}} luôn là target**, mà advice nằm ở proxy. Target không biết mình đang được bọc, nên Java không có cách nào "tự nhảy" về proxy. Đây không phải lỗi của Spring — tài liệu chính thức coi đây là giới hạn hiển nhiên của mô hình proxy AOP.
@@ -2107,10 +2138,17 @@ Nâng cấp để gần Spring hơn: cho {{wrap}} hỗ trợ {{REQUIRES_NEW}} b�
 ### Vòng constructor: bài toán không có lời giải
 Vấn đề không phải Spring lười, mà là **logic**. Muốn chạy {{new A(b)}} thì phải có {{b}} **xong trước**; muốn có {{b}} xong trước thì phải chạy {{new B(a)}} — cần {{a}} đã xong. Không tồn tại điểm bắt đầu.
 
-~~~text
-getBean(A)  ->  new A(??)  cần B hoàn chỉnh
-                     getBean(B)  ->  new B(??)  cần A hoàn chỉnh
-                          getBean(A)  ->  A đang được tạo, chưa có gì để đưa   X
+Sơ đồ dưới đây mô tả vòng constructor không có điểm bắt đầu:
+
+~~~flow
+title: Vòng constructor không phá được
+dir: TB
+getA[getBean A] -> newA[new A cần B]
+newA -> getB[getBean B]
+getB -> newB[new B cần A]
+newB -> getA2[getBean A]
+getA2 -> stuck[A đang tạo dở: chưa có gì để đưa]
+stuck -> fail[Ném BeanCurrentlyInCreation]
 ~~~
 
 Ví dụ đời thường: hai người ký giấy cho nhau, ai cũng "chỉ ký sau khi thấy giấy kia đã ký". Field/setter injection thì khác: {{new A()}} không cần gì cả, tạo được ngay một object **có địa chỉ bộ nhớ** dù các field còn null. Java cho phép hai object tham chiếu lẫn nhau, chỉ cần địa chỉ đã tồn tại — đó là toàn bộ cơ chế phá vòng.
@@ -2422,25 +2460,22 @@ Filter là thành phần của Servlet specification (chuẩn của server web J
 ### FilterChainProxy và SecurityFilterChain
 Spring Security đăng ký một filter duy nhất tên {{DelegatingFilterProxy}} với Tomcat. Lớp này không tự xử lý bảo mật — nó tìm bean {{FilterChainProxy}} trong Spring context và ủy quyền hết cho nó. {{FilterChainProxy}} giữ danh sách nhiều {{SecurityFilterChain}}; mỗi chain gồm một đường dẫn khớp (ví dụ {{/api/**}}) và một danh sách filter đã xếp thứ tự. FilterChainProxy chọn chain **đầu tiên** có đường dẫn khớp request — giống danh sách quy tắc đọc từ trên xuống, quy tắc đầu tiên thắng. Bên trong chain được chọn, các filter chạy theo thứ tự cố định của Spring Security: filter xác thực chạy trước filter phân quyền, vì để biết bạn được vào hệ thống, nó phải biết bạn là ai trước.
 
-Browser
-  │
-  ▼
-Tomcat (Servlet container)
-  │
-  ▼
-DelegatingFilterProxy ──┐  (cầu nối sang Spring)
-  │                     │
-  ▼                     │
-FilterChainProxy        │
-  Chain A (order 1):    │
-    path /**            │
-    [SessionFilter, …]  │──▶ khớp /** → chạy chain A, chain B không đến lượt
-  Chain B (order 2):    │
-    path /api/**        │
-    [BearerTokenAuthFilter, AuthorizationFilter, …]
-  │
-  ▼
-Controller (nếu mọi filter đều cho qua)
+Sơ đồ dưới đây mô tả đường đi của một request qua các thành phần bảo mật:
+
+~~~flow
+title: Spring Security filter chain chọn chain và chạy filter
+dir: TB
+browser[Browser] -> tomcat[Tomcat Servlet container]
+tomcat -> dsp[DelegatingFilterProxy]
+dsp -> fcp[FilterChainProxy]
+fcp -> pick{Chain đầu tiên khớp path?}
+pick -> chainA[Chain A order 1 path /**]
+pick -> chainB[Chain B order 2 path /api/**]
+chainA -> filtersA[SessionFilter ...]
+chainB -> filtersB[BearerTokenAuth, AuthorizationFilter ...]
+filtersA -> controller[Controller nếu mọi filter cho qua]
+filtersB -> controller
+~~~
 
 ### Các filter quan trọng
 - {{BearerTokenAuthenticationFilter}}: đọc header {{Authorization: Bearer <token>}}. Token là chuỗi minh định danh tính (như chứng minh thư tạm thời). Thiếu header hoặc token sai → ném ngoại lệ xác thực. Filter này **xác thực**: trả lời "bạn là ai".
@@ -2969,15 +3004,17 @@ Một bean có thể có nhiều advisor: transaction, cache, rate limit, metric
 
 Quy tắc của Spring: advisor được sắp theo {{Ordered}} / {{@Order}}; giá trị **nhỏ hơn có độ ưu tiên cao hơn và nằm ngoài**. Chuỗi chạy từ ngoài vào trong:
 
-~~~text
-caller
-  → metrics (order 10)
-    → rate limit (order 50)
-      → transaction (order LOWEST_PRECEDENCE)
-        → target.save()
-      ← commit / rollback
-    ← rate limit trả về
-  ← metrics dừng đồng hồ
+Chuỗi advisor xếp theo {{@Order}} (số nhỏ nằm ngoài, chạy trước):
+
+~~~flow
+title: Advisor chạy ngoài vào trong theo @Order
+dir: TB
+caller[Caller] -> metrics[metrics order 10]
+metrics -> rate[rate limit order 50]
+rate -> tx[transaction LOWEST_PRECEDENCE]
+tx -> save[target.save]
+save -> commit[commit / rollback]
+commit -> caller
 ~~~
 
 Mỗi interceptor chỉ đi tiếp khi gọi {{proceed()}}. Nếu rate limit ném exception và **không** gọi {{proceed()}}, transaction bên trong chưa từng mở — đó là điều bạn muốn: request bị chặn thì đừng giữ connection. Nếu thứ tự ngược lại (transaction ngoài, rate limit trong), mỗi request bị chặn vẫn mở transaction, chiếm một connection Hikari trong lúc kiểm tra, và phải rollback.
@@ -3422,15 +3459,16 @@ Cả hai method nhận bean và trả về bean. Nếu trả về một object k
 
 Thứ tự đầy đủ của một singleton:
 
-~~~text
-tạo instance (constructor)
-  → inject dependency (AutowiredAnnotationBeanPostProcessor, ở giai đoạn populate)
-  → postProcessBeforeInitialization của mọi BPP (theo thứ tự)
-  → @PostConstruct
-  → afterPropertiesSet (InitializingBean)
-  → init-method
-  → postProcessAfterInitialization của mọi BPP (theo thứ tự)
-  → bean sẵn sàng
+~~~flow
+title: Thứ tự khởi tạo một singleton
+dir: TB
+ctor[tạo instance constructor] -> inject[inject dependency populate]
+inject -> before[BPP postProcessBeforeInitialization]
+before -> post[@PostConstruct]
+post -> afterProps[afterPropertiesSet InitializingBean]
+afterProps -> initMethod[init-method]
+initMethod -> after[BPP postProcessAfterInitialization]
+after -> ready[bean sẵn sàng]
 ~~~
 
 Hệ quả quan trọng: trong {{@PostConstruct}}, bean **chưa** được bọc proxy (proxy tạo ở bước sau). Vì vậy gọi {{this.method()}} có {{@Transactional}} từ {{@PostConstruct}} là self-call và không có transaction. Đây là cùng một cái bẫy đã gặp ở AOP, nhưng nhìn từ góc độ vòng đời.
@@ -3851,6 +3889,21 @@ class MiniContainer implements AutoCloseable {
 4. Sắp thứ tự các lớp còn lại: theo @AutoConfigureOrder (số nguyên) rồi theo đồ thị @AutoConfigureBefore/@AutoConfigureAfter.
 5. Đăng ký bean definition của từng lớp; lúc này @ConditionalOnMissingBean trên từng bean method mới chạy, và nó nhìn thấy cả bean bạn đã khai ở bước trước đó.
 
+Tóm tắt năm bước trên thành sơ đồ:
+
+~~~flow
+title: Đường đi auto-config lúc khởi động
+dir: TB
+app[@SpringBootApplication] -> selector[AutoConfigurationImportSelector]
+selector -> read[Đọc file AutoConfiguration.imports]
+read -> filter{Lớp bị @Conditional chặn?}
+filter -> order[Sắp thứ tự auto-config]
+order -> register[Đăng ký bean definition]
+register -> missing{@ConditionalOnMissingBean thấy bean bạn?}
+missing -> skip[Bỏ bean mặc định]
+missing -> keep[Giữ bean mặc định]
+~~~
+
 ### @Conditional: điều kiện boolean chạy một lần
 @Conditional nhận một class cài Condition với method matches(context, metadata), trả về true/false kèm lý do ghi vào báo cáo. Bốn điều kiện hay gặp:
 
@@ -4176,6 +4229,27 @@ Một service thường gọi service khác: {{OrderService.placeOrder()}} (tran
 3. REQUIRES_NEW: {{suspend}} resource hiện tại (giữ connection), {{doBegin}} lấy connection mới, setAutoCommit(false).
 4. NESTED: {{doBegin}} tạo savepoint trên connection hiện tại ({{Connection.setSavepoint()}}).
 5. Kết thúc: commit/rollback; NESTED rollback về savepoint; REQUIRES_NEW resume resource đã suspend và trả connection; mọi connection trả về pool.
+
+Ba propagation khác nhau ở cách dùng connection:
+
+~~~flow
+title: Ba propagation dùng connection ra sao
+dir: TB
+start[@Transactional gọi qua proxy] -> prop{Propagation?}
+prop -> req[REQUIRED]
+prop -> rn[REQUIRES_NEW]
+prop -> nest[NESTED]
+req -> reqJoin{Đã có transaction?}
+reqJoin -> sameConn[Dùng chung connection]
+reqJoin -> newConn[Tạo mới 1 connection]
+rn -> suspend[Suspend outer giữ connection]
+suspend -> secondConn[Mở connection thứ hai]
+nest -> savepoint[Tạo savepoint cùng connection]
+sameConn -> end[Commit / rollback trả connection]
+newConn -> end
+secondConn -> end
+savepoint -> end
+~~~
 
 ### Lỗi hay gặp trên production
 - **REQUIRES_NEW lạm dụng gây cạn pool**: mỗi transaction suspended giữ connection; T2 cần connection mới. Triệu chứng: request timeout chờ connection, log "Connection is not available". Cách sửa: chỉ dùng khi bắt buộc (audit/log phải sống sót), boundary ngắn, tránh gọi HTTP trong transaction.
