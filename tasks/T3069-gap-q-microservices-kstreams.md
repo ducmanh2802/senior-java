@@ -1,6 +1,6 @@
 # T3069 — 4 câu hỏi Senior Java (microservices) vào q-microservices.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-microservices.js`
 
@@ -32,3 +32,5 @@ Mỗi câu theo AGENTS.md mục 4 và 6: `**Tóm tắt:**` → cơ chế bên tr
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+Added microservices-144..147 (Kafka Streams: KStream/KTable/GlobalKTable, windowing, exactly-once, Streams vs Flink). Removed broken prior entries. Remaining validate errors are in q-concurrency-jvm.js (not owned).
+Reviewed-by: kilo (T3069R)

@@ -12053,5 +12053,147 @@ Trace gãy thường do sampling không nhất quán: mỗi service tự random 
   ],
   tags: ['opentelemetry', 'sampling', 'trace id ratio', 'baggage', 'Kafka', 'trace context', 'spring boot 3']
 },
+{
+  id: 'microservices-144',
+  topic: 'microservices',
+  level: 'mid',
+  q: 'Kafka Streams: phân biệt KStream, KTable và GlobalKTable. State store (RocksDB) và changelog topic dùng để làm gì? Vì sao co-partitioning bắt buộc khi join?',
+  a: `**Tóm tắt:** KStream là luồng sự kiện (mỗi record là một sự kiện mới); KTable là bảng trạng thái hiện tại theo key (upsert); GlobalKTable là bảng đầy đủ trên mọi instance. State store (RocksDB trên đĩa) lưu trạng thái trung gian, changelog topic là bản backup để khôi phục. Join giữa hai stream/table cùng key bắt buộc co-partitioning (cùng số partition và partitioner) để cùng key luôn về cùng task.
+
+### KStream vs KTable vs GlobalKTable
+
+- **KStream**: mỗi message là một sự kiện bất biến. Ví dụ click event, payment event. Aggregate trên KStream = đếm/sum theo window.
+- **KTable**: mỗi message là một bản ghi mới cho key (upsert). Ví dụ thông tin khách hàng theo userId. Aggregate trên KStream thường cho ra KTable (kết quả đếm).
+- **GlobalKTable**: toàn bộ dữ liệu của topic được nhân bản trên mọi instance (không partition theo key của ứng dụng). Dùng để lookup nhỏ (bảng tham chiếu) mà không cần co-partition.
+
+### State store & changelog
+
+Khi bạn làm aggregate, join, hoặc window, Kafka Streams cần lưu trạng thái giữa các record. Trạng thái đó nằm trong **state store** (mặc định RocksDB trên đĩa, có cache trong RAM). Để không mất trạng thái khi pod chết, mỗi state store có một **changelog topic** (topic Kafka compacted) ghi lại mọi thay đổi. Khi instance mới khởi động, nó đọc changelog để rebuild state. Đây là lý do Kafka Streams "stateful" nhưng vẫn fault-tolerant.
+
+### Co-partitioning
+
+Khi join hai KStream/KTable theo key, cùng một key phải được xử lý bởi cùng một task. Kafka Streams yêu cầu hai topic có cùng số partition và dùng cùng partitioner (thường là default theo key hash). Nếu không, join sẽ sai hoặc throw lỗi. Nếu topic nguồn không co-partition, dùng GlobalKTable để lookup (với chi phí RAM).
+
+### Ví dụ đời thực
+
+Hệ thống đếm số giao dịch theo tài khoản trong 5 phút. Input topic có 12 partition. Aggregate tạo KTable state store trên RocksDB (~4GB). Khi pod restart, rebuild state từ changelog topic mất ~90 giây; trong lúc đó consumer lag tăng. Standby replica (num.standby.replicas=1) giúp giảm thời gian xuống <5 giây.
+
+### Trả lời mẫu khi phỏng vấn
+
+Kafka Streams phân biệt ba khái niệm: KStream là luồng sự kiện bất biến, KTable là bảng trạng thái hiện tại theo key dạng upsert, GlobalKTable là bảng đầy đủ nhân bản trên mọi instance dùng cho lookup nhỏ. State store mặc định RocksDB lưu trạng thái giữa các record; changelog topic compacted là backup để rebuild khi pod chết, nên stateful nhưng fault-tolerant. Join theo key bắt buộc co-partitioning: cùng số partition và cùng partitioner để cùng key về cùng task; nếu không sẽ sai hoặc lỗi. Nếu topic nguồn không co-partition, dùng GlobalKTable với chi phí RAM. Standby replica giúp khôi phục state nhanh khi restart. Production pitfall: rebuild state từ changelog lâu gây lag; theo dõi consumer lag và dung lượng RocksDB.
+
+> Senior tip: Luôn set num.standby.replicas=1 cho stateful app quan trọng; rebuild từ changelog có thể mất phút và gây lag lớn. Theo dõi RocksDB disk và consumer lag.
+`,
+  follow: ['Co-partitioning là gì và cách kiểm tra?', 'State store recovery mất bao lâu?', 'Khi nào dùng GlobalKTable thay vì join?'],
+  tags: ['Kafka Streams', 'KStream', 'KTable', 'GlobalKTable', 'state store', 'RocksDB', 'changelog', 'co-partitioning']
+},
+{
+  id: 'microservices-145',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Windowing trong Kafka Streams: tumbling/hopping/session window theo event-time, grace period cho event đến muộn, và suppress() để chỉ phát kết quả cuối.',
+  a: `**Tóm tắt:** Kafka Streams hỗ trợ window theo event-time: tumbling (không chồng lấp), hopping (chồng lấp), session (theo khoảng im lặng). Grace period cho phép event đến muộn vẫn được tính vào window cũ. suppress() chỉ phát kết quả cuối cùng của window, tránh phát liên tục mỗi khi có record mới.
+
+### Các loại window
+
+- **Tumbling window**: các window cố định không chồng lấp (ví dụ mỗi 5 phút). Mỗi record thuộc đúng một window.
+- **Hopping window**: window có kích thước và bước nhảy; chồng lấp (ví dụ window 10 phút, bước 5 phút).
+- **Session window**: gom các record có khoảng cách thời gian nhỏ hơn inactivity gap; window kết thúc khi im lặng đủ lâu.
+
+### Event-time và grace period
+
+Kafka Streams dùng event-time (timestamp trong record) chứ không phải processing-time. Event có thể đến muộn (late arrival) do network. Grace period (mặc định 24h trong older versions, nay cấu hình qua grace()) cho phép event đến muộn vẫn được tính vào window cũ nếu còn trong grace. Sau grace, event bị drop (hoặc vào window mới tùy).
+
+### suppress()
+
+Mặc định aggregate phát kết quả mỗi khi có record mới (intermediate). suppress() chỉ phát khi window đóng (sau grace period), giảm tải downstream và cho kết quả cuối cùng. Có hai chế độ: emit final (chỉ cuối) và emit final on window close.
+
+### Ví dụ đời thực
+
+Đếm giao dịch theo tài khoản mỗi 5 phút tumbling. Event đến muộn 2 phút vẫn tính vào window cũ nhờ grace 5 phút. Dùng suppress() để chỉ gửi kết quả cuối cùng vào topic output, tránh duplicate cho downstream. Kết quả: output topic có 1 record/window thay vì N record.
+
+### Trả lời mẫu khi phỏng vấn
+
+Kafka Streams window theo event-time: tumbling không chồng lấp, hopping chồng lấp, session theo khoảng im lặng. Grace period cho phép event đến muộn vẫn tính vào window cũ; sau grace thì drop. suppress() chỉ phát kết quả cuối cùng khi window đóng, giảm tải downstream. Production pitfall: grace quá lớn gây state store phình to và delay kết quả; grace quá nhỏ làm mất event muộn. Chọn grace theo độ trễ thực tế của nguồn (ví dụ 2-5 phút).
+
+> Senior tip: Luôn set grace() rõ ràng theo SLA nguồn dữ liệu; mặc định có thể không phù hợp. Dùng suppress() để tránh phát intermediate flood downstream.
+`,
+  follow: ['Grace period ảnh hưởng state store thế nào?', 'Session window dùng khi nào?', 'suppress() vs không suppress trade-off?'],
+  tags: ['Kafka Streams', 'windowing', 'tumbling', 'hopping', 'session', 'event-time', 'grace period', 'suppress']
+},
+{
+  id: 'microservices-146',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Exactly-once trong Kafka Streams (processing.guarantee=exactly_once_v2): dựa trên transaction producer thế nào, chi phí, khi nào at_least_once + sink idempotent là đủ?',
+  a: `**Tóm tắt:** exactly_once_v2 dùng transaction producer của Kafka để atomic commit offset + output + state changelog trong một transaction. Chi phí: latency cao hơn, throughput thấp hơn, cần idempotent producer. Nhiều trường hợp at_least_once + sink idempotent (upsert theo key) là đủ và rẻ hơn.
+
+### Cơ chế
+
+Kafka Streams với processing.guarantee=exactly_once_v2 bọc mỗi lần xử lý trong transaction: đọc input, xử lý, ghi output, ghi state changelog, commit offset — tất cả atomic. Nếu crash giữa chừng, transaction bị abort, consumer offset không advance, instance mới replay từ offset cũ và rebuild state từ changelog. Transaction producer đảm bảo không duplicate output.
+
+### Chi phí
+
+- Latency tăng (commit transaction mỗi batch).
+- Throughput giảm (transaction overhead).
+- Cần broker hỗ trợ transaction (Kafka 0.11+).
+- State store recovery vẫn cần changelog.
+
+### Khi nào at_least_once + idempotent sink đủ
+
+Nếu sink hỗ trợ upsert/idempotent (ví dụ database upsert theo key, hoặc Kafka topic với key và downstream dedup), thì at_least_once + sink idempotent rẻ hơn và thường đủ. Exactly-once chỉ cần khi downstream không idempotent và duplicate gây sai (ví dụ gửi email, charge tiền).
+
+### Ví dụ đời thực
+
+Pipeline đếm giao dịch: output là count theo account. Dùng at_least_once + sink upsert theo (account, window) key là đủ, vì duplicate chỉ overwrite cùng giá trị. Nhưng pipeline gửi SMS cảnh báo gian lận: duplicate SMS gây khó chịu → dùng exactly_once_v2 hoặc dedup ở downstream.
+
+### Trả lời mẫu khi phỏng vấn
+
+Exactly-once v2 dùng transaction producer để atomic commit offset + output + state changelog. Chi phí latency và throughput. Nhiều trường hợp at_least_once + sink idempotent (upsert theo key) đủ và rẻ hơn. Exactly-once cần khi downstream không idempotent (gửi email, charge). Production pitfall: bật exactly-once mà không cần thiết làm chậm pipeline; test kỹ transaction timeout để tránh abort.
+
+> Senior tip: Mặc định at_least_once; chỉ bật exactly_once_v2 khi downstream không idempotent. Đo throughput trước/sau để justify.
+`,
+  follow: ['Transaction timeout cấu hình thế nào?', 'Idempotent producer là gì?', 'Khi nào downstream không idempotent?'],
+  tags: ['Kafka Streams', 'exactly-once', 'transaction', 'idempotent', 'at-least-once', 'processing.guarantee']
+},
+{
+  id: 'microservices-147',
+  topic: 'microservices',
+  level: 'lead',
+  q: '(lead) So sánh Kafka Streams vs Flink vs consumer tự viết cho bài toán đếm/gian lận real-time: rebalance và khôi phục state (standby replica), scale theo partition, vận hành.',
+  a: `**Tóm tắt:** Kafka Streams: library trong app, state store local + changelog, scale theo partition, vận hành đơn giản nhưng state recovery phụ thuộc changelog. Flink: cluster riêng, checkpoint/savepoint mạnh, state backend lớn, vận hành phức tạp hơn. Consumer tự viết: linh hoạt nhưng phải tự quản lý state, rebalance, recovery — thường không nên.
+
+### So sánh
+
+| Tiêu chí | Kafka Streams | Flink | Consumer tự viết |
+|---|---|---|---|
+| Mô hình | Library trong app JVM | Cluster riêng (JobManager/TaskManager) | Tự code |
+| State | RocksDB local + changelog | RocksDB/heap + checkpoint to storage | Tự quản lý |
+| Recovery | Rebuild từ changelog / standby | Restore từ checkpoint/savepoint | Tự implement |
+| Scale | Theo partition của input topic | Theo parallelism/slot | Tự |
+| Vận hành | Đơn giản (pod) | Phức tạp (cluster) | Rất phức tạp |
+| SQL/CEP | KSQL (riêng) | Table API/SQL, CEP built-in | Không |
+
+### Rebalance và khôi phục state
+
+Kafka Streams: khi partition reassign, instance mới rebuild state từ changelog (hoặc dùng standby replica để nhanh). Standby replica (num.standby.replicas) giữ bản sao state, giảm recovery time xuống giây. Flink: restore từ checkpoint (thường giây-phút), savepoint cho upgrade. Consumer tự viết: phải tự track offset + state, dễ bug.
+
+### Scale theo partition
+
+Cả Kafka Streams và Flink scale theo partition của input topic. Số task/parallelism ≤ số partition. Muốn scale hơn phải tăng partition (không giảm được). Consumer tự viết cũng vậy.
+
+### Ví dụ đời thực
+
+Fraud detection real-time: cần CEP (complex event processing) và state lớn → Flink. Đếm giao dịch đơn giản theo account → Kafka Streams đủ, vận hành rẻ. Consumer tự viết chỉ khi yêu cầu đặc biệt và team có capacity.
+
+### Trả lời mẫu khi phỏng vấn
+
+Với bài toán đếm/gian lận real-time, Kafka Streams phù hợp khi logic đơn giản, vận hành rẻ, scale theo partition, recovery qua changelog/standby. Flink phù hợp khi cần CEP, SQL, state lớn, checkpoint mạnh, nhưng vận hành cluster phức tạp. Consumer tự viết linh hoạt nhưng phải tự quản lý state/rebalance/recovery — thường không nên. Production pitfall: chọn Flink cho bài toán đơn giản gây overhead; chọn Kafka Streams cho CEP phức tạp gây code rối. Đánh giá theo complexity và team capacity.
+
+> Senior tip: Bắt đầu với Kafka Streams; chuyển sang Flink khi cần CEP/SQL/state lớn. Luôn scale partition trước khi scale instance.
+`,
+  follow: ['Standby replica cấu hình thế nào?', 'Flink checkpoint vs savepoint?', 'Khi nào consumer tự viết hợp lý?'],
+  tags: ['Kafka Streams', 'Flink', 'stream processing', 'rebalance', 'standby replica', 'checkpoint', 'scale', 'operations', 'fraud detection']
+},
 );
 
