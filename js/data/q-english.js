@@ -14890,5 +14890,358 @@ The same approach works for bad news like a two-week delay. I would own the dela
     'What do you do if the delay is caused by a dependency outside your control?'
   ],
   tags: ['client-facing', 'bad-news', 'demo', 'ownership', 'communication', 'senior']
+},
+{
+  id: 'english-287',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'A HashMap with ten million entries is using too much heap. Explain why it uses so much memory, and how would you reduce its footprint?',
+  a: `**Tóm tắt:** HashMap tốn bộ nhớ vì mỗi entry là một object Node riêng (khoảng 32 byte) cộng khóa và giá trị bị boxing, cộng mảng bucket chứa con trỏ, cộng khoảng 25% chỗ trống do load factor 0.75. Với 10 triệu entry, riêng cấu trúc (mảng bucket + node) đã ngốn khoảng 384 MB. Giảm bằng cách: đặt capacity ban đầu đúng để tránh resize, dùng map của thư viện ngoài (FastUtil, Trove) lưu khóa và giá trị nguyên thủy không boxing, hoặc thay bằng mảng phẳng nếu khóa là số nguyên liên tục.
+
+### Bộ nhớ của một HashMap đi đâu
+
+Một HashMap gồm ba phần, và cả ba đều tốn bộ nhớ:
+
+1. **Mảng bucket**: mảng các con trỏ tới Node. Với compressed oops (mặc định khi heap dưới 32 GB), mỗi con trỏ 4 byte. Mảng luôn có kích thước là lũy thừa của 2 và phải chứa ít nhất số entry chia 0.75, nên có khoảng 25% chỗ trống.
+2. **Mỗi entry là một object Node**: trong Java 8+ là class HashMap.Node, gồm header object (12 byte), hash (int 4 byte), con trỏ key, con trỏ value, con trỏ next — làm tròn lên 32 byte mỗi node. Đây là chi phí lớn nhất.
+3. **Khóa và giá trị bị boxing**: nếu khóa là Long, mỗi Long là một object 16 byte; nếu giá trị là Integer cũng vậy. 10 triệu Long đã là 160 MB.
+
+### Ví dụ tính toán với 10 triệu entry
+
+Giả sử khóa là Long, giá trị là Long, heap dùng compressed oops:
+
+- Mảng bucket: capacity phải là 16.777.216 (2 lũy thừa 24) để không resize, khoảng 64 MB.
+- Node: 10 triệu × 32 byte = 320 MB.
+- Khóa Long: 10 triệu × 16 byte = 160 MB.
+- Giá trị Long: 10 triệu × 16 byte = 160 MB.
+- Tổng cộng khoảng 704 MB, chưa tính object khác. Đây là lý do một HashMap trông có vẻ nhẹ lại làm đầy heap.
+
+### Vì sao resize làm đỉnh bộ nhớ tăng vọt
+
+Khi số entry vượt capacity × 0.75, HashMap nhân đôi mảng và rehash toàn bộ. Trong lúc resize, hệ thống cần cả mảng cũ và mảng mới cùng tồn tại, nên đỉnh bộ nhớ tăng vọt. Nếu bạn biết trước sẽ có 10 triệu entry mà vẫn dùng constructor mặc định (capacity 16), map sẽ resize khoảng 20 lần, mỗi lần tốn CPU và tạo đỉnh bộ nhớ.
+
+### Cách giảm bộ nhớ
+
+| Cách | Khi dùng | Mức giảm |
+|---|---|---|
+| Đặt capacity ban đầu | Luôn nên làm khi biết trước số lượng | Tránh resize, giảm đỉnh bộ nhớ |
+| FastUtil / Trove (open addressing) | Khóa và giá trị là số nguyên, cần tiết kiệm | Không có object Node, không boxing, giảm 3–5 lần |
+| Mảng phẳng (int hoặc long) | Khóa là số nguyên liên tục, không cần Map | Gần như không tốn thêm |
+| Tránh lưu giá trị null | Nhiều entry giá trị null | Dùng getOrDefault thay vì lưu null |
+
+### Code: đặt capacity đúng
+
+~~~java
+// 10 triệu entry, load factor 0.75 -> cần capacity >= 13.3 triệu
+// Lũy thừa của 2 gần nhất là 16.777.216
+int expected = 10_000_000;
+int capacity = (int) Math.ceil(expected / 0.75);
+Map<Long, Long> map = new HashMap<>(capacity); // không resize giữa chừng
+for (long i = 0; i < expected; i++) {
+    map.put(i, i * 2); // khóa và giá trị là Long, vẫn bị boxing
+}
+~~~
+
+### Pitfall trên production
+
+- Đặt capacity quá lớn: map giữ chỗ trống mãi, lãng phí bộ nhớ nếu chỉ dùng vài entry.
+- Dùng HashMap cho dữ liệu lớn dạng số nguyên: boxing ngốn bộ nhớ gấp nhiều lần, nên dùng FastUtil.
+- Không theo dõi heap sau khi đổi cấu trúc: cần đo bằng jcmd hoặc JFR trước và sau.
+- Quên rằng resize tạo đỉnh bộ nhớ: có thể gây OOM đúng lúc tải cao.
+
+### Ví dụ đời thực
+
+Một service tổng hợp dữ liệu theo mã giao dịch (long) dùng HashMap<Long, BigDecimal> chứa 12 triệu dòng. Heap tăng từ 2 GB lên 6 GB, full GC liên tục, p99 lên 900 ms. Điều tra bằng JFR: 70% heap là HashMap.Node và Long bị boxing. Đổi sang FastUtil Object2LongOpenHashMap (không object Node, giá trị long không boxing; khóa Long vẫn bị boxing) và đặt capacity ban đầu. Heap giảm từ 6 GB xuống 1,8 GB, full GC từ 12 lần/phút xuống 0, p99 về 120 ms. Kết quả đo được sau 24 giờ chạy.
+
+### Trả lời mẫu khi phỏng vấn
+
+A HashMap is heavier than it looks because every entry is a separate Node object, about thirty-two bytes, plus the key and value are boxed objects, plus the bucket array holds references and keeps roughly twenty-five percent empty because of the 0.75 load factor. For ten million Long entries that is about 384 megabytes just for the structure.
+
+The first thing I do is size the initial capacity so the map never resizes. For ten million entries at 0.75 load factor I would request a capacity of about sixteen million. Resizing doubles memory at the peak because the old and new arrays coexist.
+
+If the keys and values are primitive numbers, I would move to an open-addressing map like FastUtil, which stores primitive values directly with no Node objects and no boxing of values. (Keys still box unless both sides are primitive, e.g. Long2LongOpenHashMap.) In one case that took a six gigabyte heap down to under two.
+
+I always measure with a heap dump or JFR before and after, because the win is only real if the numbers back it up.
+
+### Useful phrases
+- heap footprint: dấu chân bộ nhớ trên heap
+- boxing: việc bọc giá trị nguyên thủy thành object
+- open addressing: kỹ thuật lưu phần tử ngay trong mảng, không cần object Node
+- load factor: ngưỡng tải trước khi gấp đôi bảng
+- resize: việc nhân đôi mảng bucket
+
+### Lỗi người Việt hay mắc
+- Nói HashMap chỉ tốn vài byte mỗi entry: thực tế mỗi Node khoảng 32 byte, chưa tính boxing.
+- Quên resize tạo đỉnh bộ nhớ: resize cần mảng cũ và mới cùng lúc.
+- Dùng HashMap cho số nguyên lớn: boxing ngốn gấp nhiều lần, nên dùng FastUtil.
+- Không nêu cách đo: senior phải nói jcmd, JFR, heap dump.
+- Phát âm heap: /hiːp/, không phải "hếp".
+
+> Senior tip: Khi được hỏi về bộ nhớ, đừng chỉ nói "dùng ít entry hơn". Hãy tính con số cụ thể (Node 32 byte, boxing 16 byte, mảng 4 byte mỗi con trỏ) và nêu giải pháp có số đo trước sau. Đó là điểm phân biệt senior với người chỉ thuộc lý thuyết.
+`,
+  follow: [
+    'How does compressed oops change the memory calculation, and when does it stop applying?',
+    'When would you keep a HashMap instead of switching to FastUtil?',
+    'How do you measure the real heap cost of a map in production?'
+  ],
+  tags: ['java', 'collections', 'hashmap', 'memory', 'performance']
+},
+{
+  id: 'english-288',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: "It is your new teammate's first day. In two minutes, describe the system architecture so they can ship a small change by the end of the week.",
+  a: `**Tóm tắt:** Với người mới, không mô tả theo lớp trừu tượng mà theo "để sửa X thì vào đâu". Bốn phần: hệ thống làm gì, request đi qua những service nào, code nằm ở đâu và chạy local thế nào, deploy ra sao và một cảnh báo. Kết bằng một việc nhỏ họ có thể làm ngay trong tuần.
+
+### Vì sao nói với người mới khác với nói với stakeholder
+
+Stakeholder cần câu chuyện và con số; người mới cần bản đồ hành động: "muốn sửa chỗ này thì mở file kia, chạy lệnh này, deploy bằng đường này". Mục tiêu là cuối tuần họ ship được một thay đổi nhỏ, không phải hiểu toàn bộ hệ thống.
+
+### Bốn phần, mỗi phần 30 giây
+
+1. Hệ thống làm gì: một câu, ví dụ cổng thanh toán nhận yêu cầu từ merchant, chuyển tới acquirer.
+2. Luồng request: request vào từ đâu, qua service nào, ghi dữ liệu ở đâu.
+3. Code và chạy local: repo nào, module nào, lệnh chạy, cấu hình cần.
+4. Deploy và cảnh báo: push vào đâu, CI chạy gì, một chỗ dễ làm sai.
+
+### Sơ đồ đơn giản (text)
+~~~text
+Client -> API Gateway -> Payment Service -> Kafka -> Orchestrator -> Acquirer
+                              |                              |
+                         PostgreSQL                      Webhook
+~~~
+
+### Bảng "muốn sửa X thì vào đâu"
+| Việc cần làm | Nơi cần vào | Ghi chú |
+|---|---|---|
+| Thêm trường thanh toán | Payment Service, DTO và entity | Nhớ migration |
+| Đổi logic định tuyến | Orchestrator | Có unit test sẵn |
+| Thêm webhook | Webhook module | Idempotent theo event id |
+| Sửa UI merchant | Frontend repo | Chạy npm run dev |
+
+### Pitfall trên production
+
+- Nói quá nhiều lớp khiến người mới choáng; hãy nói theo luồng và hành động.
+- Không nói cách chạy local: người mới mất cả ngày dựng môi trường.
+- Không cảnh báo chỗ dễ sai: ví dụ quên migration, quên idempotent.
+- Không kết bằng việc nhỏ cụ thể: người mới không biết bắt đầu từ đâu.
+
+### Ví dụ đời thực
+
+Một bạn junior ngày đầu được tôi mô tả kiến trúc trong 2 phút theo 4 phần trên, kèm bảng "muốn sửa X thì vào đâu". Bạn ấy chọn việc nhỏ: thêm một trường mới vào API thanh toán. Cuối tuần bạn ấy ship được, chỉ cần tôi review 15 phút. So với lần trước không có bản đồ này, một bạn khác mất 4 ngày mới chạy được service local. Dữ liệu: thời gian onboarding từ 4 ngày xuống 2 ngày, số câu hỏi lặp lại giảm rõ rệt.
+
+### Trả lời mẫu khi phỏng vấn
+
+Sure. The system is a payment gateway: a merchant calls our API to charge a customer, and we route the charge to an acquirer.
+
+The request flow is simple. It enters through the API gateway, hits the payment service, which writes a pending record to PostgreSQL and publishes an event to Kafka. Orchestration workers read that event and call the acquirer adapter. The result drives a webhook back to the merchant.
+
+For code: the payment service is the main repo, the orchestrator is a separate module. To run locally you start PostgreSQL with Docker, set the two environment files, and run the Spring Boot main class. The frontend is a separate Vue repo with npm run dev.
+
+Deploy is a push to the main branch; CI runs the tests and builds a Docker image, then it rolls out with a canary at ten percent.
+
+One warning: any new field needs a database migration, and the webhook must stay idempotent by event id.
+
+A good first task for you this week would be adding a small field to the payment DTO. It touches the whole path end to end, so you learn the flow safely.
+
+### Useful phrases
+- to ship a small change: để đưa ra một thay đổi nhỏ
+- the request flow is: luồng request là
+- to run locally: để chạy ở máy local
+- a good first task: một việc khởi đầu tốt
+- end to end: xuyên suốt từ đầu đến cuối
+- one warning: một cảnh báo
+
+### Lỗi người Việt hay mắc
+- Dùng "architecture" chung chung: người mới cần "đi đâu, sửa gì".
+- Không nói lệnh chạy local: hãy nói cụ thể npm run dev hoặc mvn spring-boot:run.
+- Nói "it depends" rồi dừng: hãy đưa một việc nhỏ làm ngay.
+- Quên cảnh báo migration: đây là lỗi người mới hay mắc.
+- Phát âm repository: /rɪˈpɒzɪtəri/, nhấn "PO".
+
+> Senior tip: Đo lường một buổi onboarding tốt bằng "người mới ship được gì trong tuần", không phải "mình đã giải thích bao nhiêu". Chuẩn bị sẵn một việc nhỏ an toàn (thêm field, sửa text) để họ đi hết luồng. Đó là cách một senior làm team mạnh lên.
+`,
+  follow: [
+    'What if the new teammate asks a question you cannot answer on the spot?',
+    'How do you decide which small task is safe for a first-day change?',
+    'How would you adjust this explanation for a fully remote teammate?'
+  ],
+  tags: ['architecture', 'onboarding', 'communication', 'mentoring']
+},
+{
+  id: 'english-289',
+  topic: 'english',
+  level: 'lead',
+  lang: 'en',
+  q: 'A deployment breaks production, but the release already ran a database migration that cannot be rolled back without losing data. What do you do?',
+  a: `**Tóm tắt:** Không rollback được vì migration đã đổi dữ liệu. Nguyên tắc: migration phải tương thích ngược (expand/contract) để rollback code vẫn chạy được với schema mới. Khi sự cố xảy ra: giảm thiệt hại bằng cách tắt tính năng hoặc fix-forward, giữ nguyên schema, sửa code cho khớp schema mới, deploy lại có canary. Bài học: tách migration khỏi code deploy, làm migration nhiều bước.
+
+### Vì sao không rollback được
+
+Rollback code chỉ đưa ứng dụng về phiên bản cũ, nhưng schema đã bị migration thay đổi (thêm cột NOT NULL, đổi kiểu, xóa cột). Phiên bản cũ không biết cột mới, hoặc đọc dữ liệu đã chuyển đổi sai. Nếu cưỡng ép rollback cả schema, bạn mất dữ liệu đã ghi sau migration. Đây là lý do migration phải thiết kế tương thích ngược ngay từ đầu.
+
+### Nguyên tắc expand/contract (nhiều bước)
+
+1. Expand: thêm cột mới dạng nullable hoặc có default, không xóa gì. Code cũ vẫn chạy.
+2. Migrate code: deploy code đọc và ghi cột mới. Lúc này rollback code vẫn an toàn vì cột cũ còn.
+3. Contract: sau nhiều ngày, khi chắc chắn không cần rollback, mới xóa cột cũ.
+
+### Xử lý khi sự cố xảy ra giữa chừng
+
+| Tình huống | Hành động | Vì sao |
+|---|---|---|
+| Code lỗi, schema tương thích | Fix-forward: sửa code, deploy lại | Rollback không cần, schema giữ nguyên |
+| Tính năng mới gây lỗi | Tắt feature flag | Không đụng schema, giảm thiệt hại ngay |
+| Schema đã đổi không tương thích | Giữ schema, sửa code cho khớp | Rollback schema sẽ mất dữ liệu |
+| Mất dữ liệu do migration sai | Khôi phục từ backup, làm lại migration đúng | Chỉ khi có backup và chấp nhận downtime |
+
+### Code: migration tương thích ngược (expand)
+
+~~~sql
+-- Bước 1 (expand): thêm cột nullable, không đụng dữ liệu cũ
+ALTER TABLE payment ADD COLUMN currency_code VARCHAR(3);
+
+-- Bước 2: deploy code đọc và ghi cả hai, rollback code vẫn an toàn
+-- Bước 3 (contract, sau nhiều ngày): chỉ khi không cần rollback
+-- ALTER TABLE payment DROP COLUMN legacy_currency;
+~~~
+
+### Pitfall trên production
+
+- Migration và code trong cùng một release: không tách được, rollback là mất dữ liệu.
+- Thêm cột NOT NULL có default trên bảng lớn: PG 11+ không ghi lại toàn bộ bảng với default hằng số, nhưng vẫn khóa riêng bảng (ACCESS EXCLUSIVE) khi thay đổi siêu dữ liệu — nên tách ra khỏi release code và làm ngoài giờ cao điểm.
+- Xóa cột ngay: không thể rollback code.
+- Không có backup trước migration: mất đường lùi cuối cùng.
+
+### Ví dụ đời thực
+
+Một release thứ Ba thêm cột NOT NULL vào bảng payment 40 triệu dòng và đổi logic tính phí. Ngay sau deploy, 25% giao dịch lỗi vì phiên bản cũ không khớp. Rollback schema sẽ mất 3 giờ dữ liệu. Tôi quyết định không rollback schema: giữ cột mới, tắt feature flag của logic tính phí, fix-forward bằng cách sửa code đọc cột mới, deploy canary 5% trong 10 phút. Sự cố kéo dài 18 phút, không mất dữ liệu. Sau đó replay 8.000 giao dịch lỗi từ Kafka. Bài học: tách migration theo expand/contract và không bao giờ thêm NOT NULL có default trên bảng lớn trong cùng release với code.
+
+### Trả lời mẫu khi phỏng vấn
+
+The key point is that you usually cannot roll back the database, only the code. If the release already ran a migration that changed the schema, rolling the app back may break it, and forcing the schema back would lose data.
+
+So my first move is still to reduce impact: flip the feature flag off if the new feature is the problem, or fix forward if the code is the issue. I keep the schema as is and make the code match the new schema.
+
+The real fix is prevention: I design migrations as expand and contract. Step one adds a nullable column so old code still runs. Step two deploys code that uses the new column, and at that point rolling back the code is safe because the old column is still there. Only days later, in a separate step, do I drop the old column.
+
+I also never combine a large NOT NULL migration with the code deploy, and I always take a backup before a migration so there is a last resort.
+
+In the incident I described, I kept the schema, turned the flag off, and shipped a forward fix with a five percent canary. We lost no data and recovered in eighteen minutes.
+
+### Useful phrases
+- you cannot roll back the database: bạn không thể rollback cơ sở dữ liệu
+- expand and contract: mở rộng rồi thu hẹp (migration nhiều bước)
+- fix forward: sửa tiến lên phía trước
+- keep the schema as is: giữ nguyên schema
+- a last resort: phương án cuối cùng
+- backward compatible: tương thích ngược
+
+### Lỗi người Việt hay mắc
+- Nói "rollback" chung chung: phải phân biệt rollback code và rollback schema.
+- Không biết expand/contract: đây là chốt điểm của câu này.
+- Nói "tắt tính năng" mà không nói tắt bằng feature flag.
+- Quên backup: senior luôn nhắc backup trước migration.
+- Phát âm migration: /maɪˈɡreɪʃən/, nhấn "GRAY".
+
+> Senior tip: Câu này kiểm tra bạn có hiểu "schema là tài sản không thể rollback tùy tiện". Hãy nói rõ expand/contract và "I kept the schema, turned the flag off, and fixed forward". Đó là câu trả lời của người đã từng cầm sự cố thật, không phải lý thuyết.
+`,
+  follow: [
+    'How do you make a migration backward compatible when the column must be NOT NULL?',
+    'What is your rule for when a backup restore is worth the downtime?',
+    'How do you coordinate expand and contract across multiple services?'
+  ],
+  tags: ['deployment', 'database', 'migration', 'incident', 'lead']
+},
+{
+  id: 'english-290',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'Tell me about a time you improved the tail latency, p99 or p999, of a system. The average looked fine, but a small group of users was always slow.',
+  a: `**Tóm tắt:** Trung bình che giấu phần đuôi: 99% request nhanh nhưng 1% chậm gấp chục lần. Cách làm: đo bằng histogram (p99, p999) theo từng endpoint và tenant, tìm nhóm chậm, xác định nguyên nhân (GC pause, khóa tranh chấp, cạn connection pool, cache miss, noisy neighbor), sửa, rồi đo lại p99. Nhấn mạnh bạn đo phần đuôi chứ không chỉ trung bình.
+
+### Vì sao trung bình đánh lừa
+
+Trung bình cộng gộp mọi request, nên một nhóm nhỏ rất chậm bị pha loãng. Ví dụ 99 request 50 ms và 1 request 5 giây: trung bình chỉ khoảng 100 ms, nhưng người dùng đó chờ 5 giây. Với hệ thống nhiều người dùng, p99 chậm nghĩa là cứ 100 request có 1 người chịu trải nghiệm tệ; ở quy mô triệu request, đó là rất nhiều người.
+
+### Các nguyên nhân thường gặp của đuôi chậm
+
+| Nguyên nhân | Dấu hiệu | Cách xác nhận |
+|---|---|---|
+| GC pause | Đột biến p99 theo chu kỳ | GC log, JFR |
+| Khóa tranh chấp | p99 cao khi tải cao | thread dump, async-profiler |
+| Cạn connection pool | Request chờ lấy kết nối | HikariCP metrics |
+| Cache miss | Nhóm tenant nhất định chậm | APM theo tenant |
+| Noisy neighbor | Một node chậm hơn hẳn | So sánh p99 từng instance |
+
+### Đo lường đúng cách
+
+Dùng histogram (ví dụ Micrometer, Prometheus) để lấy p99 và p999, gắn nhãn theo endpoint và tenant. Không dùng trung bình. Một request chậm 5 giây phải hiện ra ở p999 chứ không bị làm tròn mất.
+
+### Code: ghi latency vào histogram
+
+~~~java
+// Micrometer: ghi thời gian xử lý, Prometheus tính p99 và p999
+private final io.micrometer.core.instrument.MeterRegistry registry;
+
+public <T> T timed(String endpoint, Supplier<T> action) {
+    long start = System.nanoTime();
+    try {
+        return action.get();
+    } finally {
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        registry.timer("http.server.requests", "endpoint", endpoint)
+               .record(ms, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+}
+~~~
+
+### Pitfall trên production
+
+- Chỉ nhìn trung bình: p50 đẹp nhưng p99 thảm họa vẫn bị bỏ qua.
+- Không gắn nhãn tenant hoặc endpoint: không biết nhóm nào chậm.
+- Sửa theo cảm tính: phải xác nhận nguyên nhân bằng async-profiler, thread dump.
+- Không đo lại sau sửa: không biết đã cải thiện thật chưa.
+
+### Ví dụ đời thực
+
+Một API tìm kiếm có trung bình 80 ms, nhưng p99 1,2 giây, p999 4 giây. Khi gắn nhãn theo tenant, phát hiện 3% tenant lớn chậm gấp 10 lần do cache miss và một synchronized block trong lúc ghi log. async-profiler chỉ ra khóa tranh chấp ở một logger dùng chung. Sửa: đổi sang log async (logback AsyncAppender), tách cache theo tenant, thêm connection pool riêng cho tenant lớn. Kết quả: p99 từ 1,2 giây xuống 180 ms, p999 từ 4 giây xuống 600 ms, trung bình gần như không đổi (80 ms xuống 75 ms). Người dùng nhóm chậm hết phàn nàn sau 2 ngày.
+
+### Trả lời mẫu khi phỏng vấn
+
+The average hid the problem: it was around eighty milliseconds, but p99 was 1.2 seconds and p999 was four seconds. So a small group of users was always slow.
+
+I started by measuring the tail properly, a histogram with p99 and p999, labelled by endpoint and by tenant. That showed three percent of tenants, the large ones, were ten times slower.
+
+With async-profiler I found lock contention on a shared logger, and cache misses for those big tenants. The average never moved because those requests were a tiny fraction.
+
+I fixed it by switching to asynchronous logging, splitting the cache per tenant, and giving the large tenants their own connection pool. After the change p99 went from 1.2 seconds to 180 milliseconds and p999 from four seconds to 600 milliseconds. The average barely changed, which proves the point: I improved the experience of the slow minority, not the number on the dashboard.
+
+### Useful phrases
+- tail latency: độ trễ phần đuôi
+- the average hid the problem: trung bình che giấu vấn đề
+- labelled by tenant: gắn nhãn theo tenant
+- lock contention: tranh chấp khóa
+- the slow minority: nhóm thiểu số chậm
+- p99 and p999: phần trăm chín mươi chín và chín mươi chín phẩy chín
+
+### Lỗi người Việt hay mắc
+- Nói "p99" mà không giải thích: p99 nghĩa là 99% request nhanh hơn mức đó.
+- Chỉ dùng trung bình: senior phải nói p99, p999.
+- Không nêu cách đo: histogram, Micrometer, Prometheus.
+- Phát âm percentile: /pərˈsentaɪl/, nhấn "SEN".
+- Nhầm p99 với "1% lỗi": p99 là độ trễ, không phải tỷ lệ lỗi.
+
+> Senior tip: Khi nói về hiệu năng, luôn hỏi "trung bình hay đuôi?". Người dùng phàn nàn thường thuộc nhóm chậm, không phải trung bình. Chuẩn bị một câu chuyện có p99 trước và sau, kèm nguyên nhân đo được (GC, khóa, pool). Đó là dấu hiệu của senior thật sự.
+`,
+  follow: [
+    'How do you decide whether a slow tail is worth fixing versus the average being acceptable?',
+    'What tooling do you use to capture p999 in a high-throughput service?',
+    'How do you separate a noisy-neighbor problem from an application bug?'
+  ],
+  tags: ['performance', 'latency', 'observability', 'senior']
 }
 );
