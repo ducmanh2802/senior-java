@@ -1125,6 +1125,20 @@ BankAPI --> App: SUCCESS sau khi vận hành xác nhận
 
 Bảng gọn thành một quy tắc: **sự kiện đưa về đúng trạng thái hiện tại ⇒ no-op; sự kiện không có trong bảng ⇒ ném lỗi; mọi chuyển động thật ⇒ ghi một dòng lịch sử**.
 
+Vẽ cả bảng chuyển tiếp thành sơ đồ, ta thấy {{TIMEOUT}} và {{NEEDS_INQUIRY}} là hai "vùng chờ" không bao giờ tự chốt — chúng chỉ đi tiếp khi có thêm sự kiện:
+
+~~~flow
+title: Máy trạng thái một lệnh chuyển khoản
+dir: TB
+p[PENDING] -> s[SUCCESS]: SUCCESS
+p -> f[FAILED]: FAILED
+p -> t[TIMEOUT]: hết giờ chờ
+t -> i[NEEDS_INQUIRY]: SUCCESS về muộn
+t -> f: FAILED khẳng định
+i -> s: CONFIRM_SUCCESS
+i -> f: CONFIRM_FAILURE
+~~~
+
 ### Lỗi hay gặp trên production
 1. **Map TIMEOUT thành FAILED** để "cho sạch sẽ" ⇒ tiền được hoàn trong khi người nhận đã có tiền.
 2. **Không lưu lịch sử chuyển trạng thái** ⇒ khi khiếu nại, không chứng minh được app đã biết gì, lúc nào.
@@ -1709,14 +1723,15 @@ Số liệu để hình dung: hạn mức 100 triệu, khách đã chi 95 triệ
 
 ### Xem bằng sơ đồ xen kẽ
 
-~~~text
-Thread A (3tr)                Thread B (3tr)          spent (thực)
-  đọc spent = 95                                          95
-                              đọc spent = 95              95
-  95 + 3 <= 100  => OK                                    95
-                              95 + 3 <= 100 => OK         95
-  ghi spent = 98                                          98
-                              ghi spent = 98              101  <-- mất 1 lần cộng
+~~~seq
+title: Hai thread cùng đọc-ghi spent (race condition)
+actors: Thread A | Thread B | spent
+Thread A -> spent: đọc spent = 95
+Thread B -> spent: đọc spent = 95
+Thread A -> Thread A: 95 + 3 <= 100 => OK
+Thread B -> Thread B: 95 + 3 <= 100 => OK
+Thread A -> spent: ghi spent = 98
+Thread B -> spent: ghi spent = 98 (mất 1 lần cộng)
 ~~~
 
 Dòng cuối là bản chất của **race condition** (điều kiện tranh chấp): kết quả phụ thuộc vào thứ tự xen kẽ của các thread, mà thứ tự đó ta không kiểm soát được. Kết quả có thể **đúng** hàng nghìn lần rồi sai một lần — và lần sai đó là một khoản tiền mất trên production. Điều quan trọng: mỗi phép đọc và mỗi phép ghi riêng lẻ đều "đúng"; chỉ **tổ hợp** hai phép mới sai. Vì thế {{volatile}} hay {{synchronized}} bọc từng phép đọc/ghi **không** giải quyết được — cái cần khoá là **cả khối đọc + so + ghi**, không phải từng con số.
@@ -2203,6 +2218,20 @@ Hai điểm senior hay bị hỏi lại:
 
 Vì vậy: **checkpoint luôn là bước sau**, và checkpoint có thể mất mà không sao.
 
+Sơ đồ vòng lặp chunk dưới đây cho thấy thứ tự bắt buộc: commit dữ liệu trước, rồi mới ghi checkpoint, và checkpoint sau khi mất thì vòng lặp chỉ việc quay lại lấy tài khoản kế tiếp (chìa khoá (account, day) chặn ghi trùng):
+
+~~~flow
+title: Vòng lặp chunk của EOD (commit trước, checkpoint sau)
+dir: TB
+start[Bắt đầu ngày D] -> load[Lấy N tài khoản sau checkpoint]
+load -> more{Còn tài khoản?}
+more -> work[Mỗi tài khoản: accrue]: còn
+work -> commit[Commit cả chunk]
+commit -> cp[Ghi checkpoint = tài khoản cuối]
+cp -> load
+more -> done[Checkpoint = null, kết thúc]: hết
+~~~
+
 ### Tài khoản lỗi không được phép làm kẹt cả đoàn tàu
 
 Batch đụng dữ liệu bẩn mỗi đêm: số dư âm do bug, tài khoản đã tất toán, mã sản phẩm không còn. Nếu một {{IllegalArgumentException}} làm đứt cả vòng lặp, job đứng ở đúng tài khoản đó **mãi mãi** (checkpoint không đi tiếp được) — người ta gọi là **poisoned record**. Cách xử lý:
@@ -2611,6 +2640,18 @@ Hãy tưởng tượng Lan mua một chiếc áo 500.000đ tại cửa hàng Min
 | **EXPIRED** | Authorization hết hạn (thường 7 ngày) không được capture | Hệ thống (timer) | Không đổi | Tự đóng, release tiền |
 | **REFUNDED** | Merchant đồng ý hoàn tiền (giao dịch mới ngược chiều) | Merchant/Acquirer | Tăng (cardholder) / Giảm (merchant) | Không liên quan hold cũ |
 | **CHARGED_BACK** | Chủ thẻ tranh chấp, issuer lấy tiền lại từ merchant | Issuer (qua scheme) | Tăng (cardholder) / Giảm (merchant) | Không liên quan hold cũ |
+
+Sáu trạng thái trên nối thành một vòng đời có rẽ nhánh. Điểm cần nhớ: {{EXPIRED}} chỉ xảy ra khi **chưa** capture, còn {{REFUNDED}} và {{CHARGED_BACK}} chỉ xảy ra **sau** khi đã {{SETTLED}}:
+
+~~~flow
+title: Vòng đời một giao dịch thẻ
+dir: TB
+a[AUTHORIZED] -> c[CAPTURED]: capture
+a -> e[EXPIRED]: quá hạn, release hold
+c -> s[SETTLED]: clearing + T+1
+s -> r[REFUNDED]: refund
+s -> b[CHARGED_BACK]: chargeback
+~~~
 
 ### Vì sao refund KHÔNG phải "xóa authorization"
 
@@ -3582,13 +3623,20 @@ Giả sử Lan, 25 năm, sinh viên vừa tốt nghiệp, muốn mở tài kho�
 
 **Bước 6: Tạo CIF và mở tài khoản.** CIF (Customer Information File — mã hồ sơ khách hàng) hiểu đơn giản là "sổ hồ sơ" của khách tại ngân hàng, chứa mọi thông tin: CMND, địa chỉ, số điện thoại, lịch sử giao dịch. Một CIF có thể sở hữu nhiều tài khoản (tiết kiệm, giao dịch, thẻ…). Khi Lan hoàn thành sáu bước, hệ thống tạo CIF, rồi tạo tài khoản tiết kiệm, gán số tài khoản (ví dụ 1234567890) cho Lan. Lan nhận số tài khoản qua SMS và đăng ký Internet Banking.
 
-Luồng sáu bước dưới dạng sơ đồ thô:
+Luồng sáu bước dưới dạng sơ đồ:
 
-~~~text
-Nhập thông tin → Chụp CCCD → OCR trích xuất → Selfie/liveness → AML scan → Tạo CIF → Mở tài khoản
-     │              │            │             │          │        │          │
-     └──────────────┴────────────┴─────────────┴──────────┴────────┴────────┘
-                 thất bại ở bất kỳ bước nào → báo lỗi, cho sửa lại hoặc từ chối
+~~~flow
+title: Sáu bước eKYC mở tài khoản
+dir: LR
+n[Nhập thông tin] -> doc[Chụp CCCD]
+doc -> ocr[OCR trích xuất]
+ocr -> selfie[Selfie / liveness]
+selfie -> aml[AML scan]
+aml -> cif[Tạo CIF]
+cif -> acc[Mở tài khoản]
+doc -> fail[Từ chối / cho sửa]: giấy tờ sai
+selfie -> fail: liveness fail
+aml -> fail: AML không qua
 ~~~
 
 ### Máy trạng thái (state machine) của hồ sơ mở tài khoản
@@ -3607,11 +3655,15 @@ Năm trạng thái của OnboardingFlow (tên khớp với code trong bài tập
 
 Chuyển trạng thái:
 
-~~~text
-NEW --submitDoc(true)--> DOC_OK --submitSelfie(true)--> SELFIE_OK --runAml(true)--> DONE
-  |submitDoc(false)     |selfie fail (lần 3)          |AML fail (clear=false)
-  v                     v                               v
-FAILED <---------------+-------------------------------+
+~~~flow
+title: Máy trạng thái hồ sơ eKYC
+dir: TB
+new[NEW] -> doc[DOC_OK]: submitDoc(true)
+doc -> selfie[SELFIE_OK]: submitSelfie(true)
+selfie -> done[DONE]: runAml(true)
+new -> failed[FAILED]: submitDoc(false)
+doc -> failed: selfie fail (lần 3)
+selfie -> failed: AML fail
 ~~~
 
 Quy tắc vàng: một khi hồ sơ vào **DONE** hoặc **FAILED** (trạng thái cuối), bất kỳ thao tác tiếp theo đều **không làm thay đổi gì nữa**. Tính chất này gọi là **idempotent** — làm một thao tác nhiều lần vẫn cho kết quả giống hệt làm một lần. Ví dụ đời thường: nhấn nút "bật đèn" mười lần, đèn vẫn chỉ sáng, không sáng "mười lần hơn". Trong eKYC: mạng chậm, Lan bấm "Gửi giấy tờ" hai lần, hệ thống chỉ nhận một bản, không tạo hai hồ sơ trùng. Thực tế người ta dùng **idempotency key** — một mã duy nhất gắn với mỗi yêu cầu (ví dụ mã đăng ký) — để hệ thống nhận biết "yêu cầu này đã xử lý rồi" và bỏ qua bản trùng.
@@ -3774,6 +3826,18 @@ Mỗi rule cộng điểm; điểm cao thì rủi ro cao. **Chính sách quyết
 - {{score >= 5}} → **BLOCK** (từ chối thẳng — chỉ dành cho trường hợp gần như chắc chắn xấu)
 
 Vì sao có **ba** mức chứ không phải hai (cho qua / chặn)? Vì "chặn nhầm" quá đắt. **Step-up authentication** (bắt xác minh thêm đúng lúc, ví dụ OTP) là cách hạ chi phí false positive: Lan thật vẫn đi được, chỉ tốn vài giây; kẻ gian thì không có OTP nên dừng. BLOCK chỉ để dành cho điểm rất cao. Đây là ý mà interviewer muốn nghe: **ưu tiên challenge hơn block.**
+
+Chính sách quyết định biến một con điểm thành ba hành động như sau:
+
+~~~flow
+title: Từ điểm rủi ro tới quyết định
+dir: TB
+score[Điểm rủi ro] -> low{score dưới 3?}
+low -> allow[ALLOW: cho qua]: có
+low -> mid{score từ 3 đến 5?}: không
+mid -> challenge[CHALLENGE: bắt OTP]: có
+mid -> block[BLOCK: từ chối]: không
+~~~
 
 ### Trạng thái và chỗ có thể sai
 
@@ -4201,6 +4265,19 @@ Vì vậy nguyên tắc:
 - **Truy vấn trạng thái theo mã tham chiếu:** khi timeout, gọi thao tác tra cứu (query/inquiry) theo mã tham chiếu để biết lệnh đã SUCCESS, FAILED hay chưa thấy.
 - **Bảng trạng thái UNKNOWN:** nếu tra cứu vẫn không chắc (core chưa phản hồi rõ), lưu giao dịch ở trạng thái {{UNKNOWN}} (chưa kết luận) trong bảng theo dõi, không cộng/trừ tiền lần nữa, và có luồng xử lý lại/đối soát.
 - **Idempotency (tính lũy đẳng):** thực hiện cùng một yêu cầu (cùng mã tham chiếu) nhiều lần cho kết quả như thực hiện một lần — đây là chốt an toàn quan trọng nhất khi tích hợp core.
+
+Toàn bộ quyết định khi gọi core gói trong một sơ đồ: timeout **không** đi thẳng tới "thử lại", mà bắt buộc qua tra cứu trạng thái, và chỉ khi tra cứu vẫn không rõ mới rơi vào {{UNKNOWN}} để đối soát:
+
+~~~flow
+title: Gọi core bị timeout thì làm gì
+dir: TB
+call[Gọi core ghi bút toán] -> to{Timeout?}
+to -> ok[SUCCESS / FAILED]: có phản hồi
+to -> query[Tra cứu theo ref]: timeout
+query -> q2{Đã ghi sổ?}
+q2 -> ok: có
+q2 -> unk[UNKNOWN: chờ đối soát]: chưa rõ
+~~~
 
 ### Cửa sổ COB: giao dịch bị chặn/xếp hàng và store-and-forward
 
