@@ -1,6 +1,6 @@
 # T3037 — Vẽ sơ đồ `~~~flow` trực quan cho bài học track concurrency
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/lessons-concurrency.js`
 
@@ -20,3 +20,12 @@ Trong `js/data/lessons-concurrency.js`, chọn **5–8 bài** có kiến trúc /
 - Xong: `Status: DONE`, Notes ghi id bài + số sơ đồ đã thêm/thay.
 
 ## Notes
+- lesson-concurrency-006: 1 sơ đồ (thay ~~~text ASCII bang allOf)
+- lesson-concurrency-010: 1 so do (AQS ganh lock doc quyen)
+- lesson-concurrency-011: 1 so do (Treiber stack push bang CAS)
+- lesson-concurrency-012: 1 so do (Publish thieu hb -> object nua vo)
+- lesson-concurrency-013: 1 so do (Graceful shutdown pattern)
+- lesson-concurrency-021: 1 so do (Retry va DLQ quyet dinh)
+- lesson-concurrency-025: 1 so do (Bulkhead tryAcquire timeout va load shedding)
+Tong: 7 bai, 7 so do ~~~flow. node --check va build-light-index OK. validate.js: so do moi them khong loi; con lai 2 loi nhan flow cu lesson-004/005 (khong sua noi dung bai khac theo loi task) va loi lessons-spring.js (file khac agent, khong duoc sua).
+Reviewed-by: kilo (T3037R)

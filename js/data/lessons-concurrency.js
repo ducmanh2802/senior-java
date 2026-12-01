@@ -32,6 +32,15 @@ Có ba tầng có thể "giấu" lệnh ghi của thread B khỏi thread A:
 
 Java không bắt bạn hiểu từng loại CPU. Thay vào đó, **Java Memory Model** (JLS chương 17) đưa ra một hợp đồng: nếu hai thao tác có quan hệ **happens-before** thì kết quả của thao tác trước chắc chắn được thấy bởi thao tác sau. Không có quan hệ đó thì mọi kết quả đều hợp lệ, kể cả "không bao giờ thấy". Đó gọi là **data race**.
 
+~~~flow
+title: Ba tầng che giấu ghi nhớ (JIT, CPU, Reordering)
+dir: TB
+app[Thread A: đọc] --> jit[JIT hoisting: đọc 1 lần<br/>rồi cache]
+jit --> cpu[CPU: store buffer,<br/>cache riêng]
+cpu --> reorder[Ghi 2 biến,<br/>thread khác thấy ngược]
+reorder --> race[Data race:<br/>không có happens-before]
+~~~
+
 ### Các quy tắc happens-before cần thuộc
 | Quy tắc | Ý nghĩa thực tế |
 |---|---|
@@ -45,6 +54,17 @@ Java không bắt bạn hiểu từng loại CPU. Thay vào đó, **Java Memory 
 | Transitivity | A hb B và B hb C thì A hb C |
 
 Quy tắc **bắc cầu** là thứ làm mọi công cụ đồng bộ hoạt động. Ví dụ "piggyback" trên volatile:
+
+~~~flow
+title: Piggyback: volatile làm cổng cho biến thường
+dir: TB
+ta[Thread A: data = 42] --> ta2[Thread A: ready = true (volatile write)]
+ta2 --> hb1[(1) hb (2): program order]
+hb1 --> tb[Thread B: if (ready) đọc volatile]
+tb --> hb2[(2) hb (3): volatile write/read]
+hb2 --> hb3[(1) hb (4): transitivity qua (2)-(3)]
+hb3 --> tb2[Thread B: System.out.println(data) = 42]
+~~~
 
 ~~~java
 int data;                    // biến thường
@@ -505,6 +525,31 @@ try {
 
 Vì sao khoá theo thứ tự chặn được deadlock? Nếu mọi thread lấy khoá theo cùng một thứ tự toàn phần, thread giữ khoá có id lớn nhất trong vòng chờ sẽ không bao giờ phải chờ khoá có id nhỏ hơn, nên vòng tròn không thể khép lại. Cách khác: {{tryLock}} có timeout, thất bại thì nhả hết, chờ ngẫu nhiên rồi thử lại (phá "hold and wait"); cách này cần backoff ngẫu nhiên để tránh livelock.
 
+~~~flow
+title: Deadlock khi khoá theo thứ tự tham số
+dir: TB
+t1[Thread 1: transfer A→B] --> lockA1[khoá A (id=0)]
+lockA1 --> waitB1[chờ khoá B (id=1)]
+t2[Thread 2: transfer B→A] --> lockB2[khoá B (id=1)]
+lockB2 --> waitA2[chờ khoá A (id=0)]
+waitB1 --> deadlock{Deadlock!}
+waitA2 --> deadlock
+deadlock --> t1
+deadlock --> t2
+~~~
+
+~~~flow
+title: Khoá theo thứ tự id toàn cục phá vỡ vòng tròn
+dir: TB
+t1[Thread 1: transfer A→B] --> lockMin1[khoá min(0,1)=A]
+lockMin1 --> lockMax1[khoá max(0,1)=B]
+t2[Thread 2: transfer B→A] --> lockMin2[khoá min(0,1)=A]
+lockMin2 --> lockMax2[khoá max(0,1)=B]
+lockMin1 --> order[Thứ tự khoá: 0 → 1]
+lockMin2 --> order
+order --> noDeadlock[Không có vòng tròn]
+~~~
+
 ### Lỗi production hay gặp
 - **Gọi IO khi đang giữ khoá** (HTTP, DB, Kafka send): một request chậm làm mọi thread xếp hàng sau nó, thread pool cạn, cả service treo trông như deadlock.
 - {{synchronized}} trên {{String}} literal hay {{Integer}} boxed: hai đoạn code không liên quan dùng chung một object được intern/cache, nên khoá lẫn nhau.
@@ -793,6 +838,18 @@ ThreadPoolExecutor pool = new ThreadPoolExecutor(
 1. Số thread **< corePoolSize**: tạo thread mới với task này làm task đầu tiên, **kể cả khi các thread core khác đang rảnh**.
 2. Ngược lại: thử {{workQueue.offer(task)}}. Còn chỗ thì task vào hàng đợi.
 3. Hàng đợi đầy: nếu số thread **< maximumPoolSize** thì tạo thread mới chạy **ngay task này**; nếu đã đủ max thì gọi **RejectedExecutionHandler**.
+
+~~~flow
+title: ThreadPoolExecutor.execute() thuật toán core → queue → max → reject
+dir: TB
+submit[execute(task)] -> checkCore{threadCount < corePoolSize?}
+checkCore -> newCore[Tạo thread core mới<br/>chạy task ngay]: yes
+checkCore -> offerQueue[workQueue.offer(task)]: no
+offerQueue -> queued[Task vào hàng đợi]: success
+offerQueue -> checkMax{threadCount < maximumPoolSize?}: fail (queue đầy)
+checkMax -> newMax[Tạo thread vượt core<br/>chạy task ngay]: yes
+checkMax -> reject[Từ chối]: no
+~~~
 
 Hệ quả quan trọng:
 - Thread vượt core **chỉ được tạo khi hàng đợi đã đầy**. Với hàng đợi không giới hạn, {{maximumPoolSize}} vô nghĩa: pool không bao giờ vượt core, task chỉ chất đống trong RAM.
@@ -1158,6 +1215,19 @@ user.thenApplyAsync(User::name, cpuPool);   // luôn chuyển sang cpuPool
 | {{allOf(cfs...)}} | | Chờ N việc; trả về {{CompletableFuture<Void>}}, phải tự {{join()}} từng cái để lấy kết quả |
 | {{anyOf(cfs...)}} | | Việc nào xong trước (kể cả xong vì lỗi) |
 
+~~~flow
+title: thenApply vs thenCompose vs thenCombine vs allOf
+dir: TB
+start[CompletableFuture<T>] -> apply[thenApply: map<br/>f: T -> U<br/>CF<U>]
+start -> compose[thenCompose: flatMap<br/>f: T→CF<U>]
+start -> combine[thenCombine: zip<br/>f: (T,V)->U]
+start -> allOf[allOf: đợi hết<br/>CF<Void>+join()]
+apply -> note1[Dùng: biến đổi<br/>đồng bộ]
+compose -> note2[Dùng: bước sau<br/>bất đồng bộ]
+combine -> note3[Dùng: 2 việc<br/>độc lập]
+allOf -> note4[Dùng: chờ N việc<br/>join() lấy kết quả]
+~~~
+
 ~~~java
 CompletableFuture<Order> order = findUser(id)                     // CF<User>
     .thenCompose(u -> findCart(u.cartId()))                         // CF<Cart>, không lồng nhau
@@ -1405,6 +1475,20 @@ Bên trong:
 3. Khi virtual thread chạy, nó được **mount** lên một carrier: các frame của nó chạy trên stack của carrier.
 4. Khi nó gặp thao tác chặn đã được JDK viết lại cho virtual thread (đọc socket, {{Thread.sleep}}, {{BlockingQueue.take}}, {{ReentrantLock.lock}}, {{LockSupport.park}}...), JDK **unmount** nó: copy các frame cần thiết sang heap, trả carrier cho virtual thread khác. Khi dữ liệu về (socket sẵn sàng), virtual thread được đưa lại vào hàng đợi của scheduler và mount lên một carrier bất kỳ.
 
+~~~flow
+title: Virtual thread mount/unmount vòng đời
+dir: TB
+create[Tạo virtual thread<br/>object trên heap] --> schedule[Đưa vào hàng đợi<br/>ForkJoinPool]
+schedule --> mount[Mount lên carrier thread<br/>chạy frame]
+mount --> run[Chạy code Java<br/>tính toán, IO]
+run --> blocking{Thao tác chặn<br/>(IO, sleep, lock...)}
+blocking --> unmount[Unmount: copy frame<br/>trả carrier]: có
+unmount --> wait[Chờ dữ liệu<br/>trong hàng đợi scheduler]
+wait --> ready[Dữ liệu sẵn sàng<br/>socket ready]
+ready --> schedule
+blocking --> run: không
+~~~
+
 Vì stack được cấp phát trên heap, co giãn theo nhu cầu, một virtual thread đang chờ chỉ tốn vài trăm byte tới vài KB thay vì một vùng stack cố định.
 
 ### Pinning: khi virtual thread không unmount được
@@ -1413,6 +1497,19 @@ Virtual thread bị **pin** vào carrier (chặn luôn carrier) khi nó chặn t
 - Có frame native hoặc foreign function trên stack.
 
 Pin ngắn không sao. Pin lâu (gọi JDBC hoặc HTTP bên trong synchronized) làm mất carrier: với 8 carrier, 8 request bị pin là cả ứng dụng đứng, dù có hàng nghìn virtual thread đang sẵn sàng chạy. Cách xử lý trên JDK 21–23: thay {{synchronized}} bao quanh IO bằng {{ReentrantLock}}, nâng cấp thư viện (nhiều JDBC driver đã chuyển sang ReentrantLock), và chẩn đoán bằng JFR event {{jdk.VirtualThreadPinned}} hoặc cờ {{-Djdk.tracePinnedThreads=full}}.
+
+~~~flow
+title: Pinning: virtual thread bị kẹt trong synchronized
+dir: TB
+vt[Virtual thread<br/>gọi DB trong sync] --> mount2[Mount lên carrier<br/>chạy code Java]
+mount2 --> enterSync[Vào synchronized<br/>giữ monitor]
+enterSync --> blockingCall[Gọi JDBC/HTTP<br/>socket chặn]
+blockingCall --> pin[PINNED: không unmount<br/>gắn carrier]
+pin --> carrierStuck[Carrier chặn<br/>không phục vụ VT]
+carrierStuck --> appHang[app treo<br/>dù hàng nghìn VT rảnh]
+pin --> fix1[thay synchronized<br/>bằng ReentrantLock]
+pin --> fix2[JDK 24: unmount trong<br/>synchronized]
+~~~
 
 **JEP 491 (JDK 24)** cho phép virtual thread unmount ngay cả khi đang giữ hoặc chờ monitor của synchronized, nên lý do pinning phổ biến nhất biến mất; cờ {{jdk.tracePinnedThreads}} cũng bị gỡ bỏ. Pinning vẫn còn khi đi qua native code. Lưu ý: JDK 24 không phải bản LTS; bản LTS kế tiếp có thay đổi này là JDK 25.
 
@@ -1709,10 +1806,14 @@ Quy tắc để không bao giờ chọn sai: nhìn **kiểu trả về của hà
 - {{CompletableFuture.allOf(a, b, c)}}: chờ **tất cả**, trả về {{CompletableFuture<Void>}} — tức là "cái còi hiệu lệnh", không chứa kết quả. Muốn lấy kết quả phải {{join()}} từng future (lúc đó chúng đã xong nên {{join()}} không chặn).
 - {{anyOf(a, b, c)}}: xong khi **cái đầu tiên** xong, kể cả xong vì lỗi.
 
-~~~text
-  findUser   ─┐
-  findCart   ─┼─ allOf ──> thenApply(gộp 3 kết quả) ──> future cuối
-  findPromo  ─┘
+~~~flow
+title: allOf hop nhat 3 ket qua
+dir: TB
+fu[findUser] -> all[allOf]
+fc[findCart] -> all
+fp[findPromo] -> all
+all -> ta[thenApply gop ket qua]
+ta -> end[Future cuoi]
 ~~~
 
 ### Executor: đừng dùng cái mặc định
@@ -2009,13 +2110,15 @@ Bẫy số một của Semaphore: vé bị **rò**. Nếu {{release()}} không n
 ### Token bucket: tốc độ trung bình, cho phép burst
 Hình dung một cái bucket (xô) chứa tối đa {{capacity}} viên bi (token). Một vòi nhỏ rót {{refillPerSecond}} viên mỗi giây. Mỗi request lấy 1 viên; không còn viên thì bị từ chối ngay.
 
-~~~text
-          +-----------+
- refilling|  TOKENS   |  <--- moi giay them 100, tran 200 la dung
-   +100/s |           |
-          +-----------+
-                 |
-            tryAcquire(): con token -> lay 1, het -> tu choi
+~~~flow
+title: Token Bucket: refill lười và tryAcquire
+dir: TB
+start[tryAcquire()] --> refill[refill lười:<br/>elapsed × rate]
+refill --> check{tokens >= 1.0?}
+check -> grant[trừ 1 token]: yes
+check -> reject[trả false]: no
+grant --> done[Kết thúc]
+reject --> done
 ~~~
 
 - {{refillPerSecond}} = **tốc độ trung bình** được phép về lâu dài.
@@ -2051,14 +2154,18 @@ synchronized boolean allow() {
 
 So với **fixed window counter** (một bộ đếm cho mỗi ô giây, reset đúng giờ), sliding window tránh được cú sốc biên:
 
-~~~text
-fixed window, max 3 request moi giay:
-  giay 0: 3 request luc 0,90s -> du 3; bo dem reset luc 1,00s
-  giay 1: 3 request luc 1,05s -> lai du 3
-  => trong khoảng 0,90s -> 1,05s (0,15s) có 6 request = 40 req/s, trong khi limit là 3 req/s
+~~~flow
+title: Fixed window vs Sliding window biên giới
+dir: TB
+fixed[Fixed Window: max 3 req/giây] --> sec0[Giây 0: 3 req lúc 0.90s]
+fixed --> sec1[Giây 1: 3 req lúc 1.05s]
+sec0 --> burst[0.90s-1.05s: 6 req<br/>= 40 req/s!]
+sec1 --> burst
 
-sliding window, cung max 3:
-  3 request lúc 0,90s -> đến 1,05s vẫn đếm trong cửa sổ 1 giây => từ chối cả 3
+sliding[Sliding Window: max 3 req/1s trượt] --> sw0[3 req lúc 0.90s]
+sliding --> sw1[Đến 1.05s: vẫn trong<br/>cửa sổ 1 giây]
+sw0 --> reject[Từ chối 3 req<br/>vượt 3/1s]
+sw1 --> reject
 ~~~
 
 Nhược điểm: bộ nhớ tỉ lệ với số request trong cửa sổ (10.000 req/giây trong cửa sổ 1 phút là 600.000 timestamp). Người ta khắc phục bằng **sliding window counter** (chia cửa sổ thành vài ô nhỏ, mỗi ô chỉ giữ một số đếm, chấp nhận sai số) hoặc dùng **token bucket** khi chỉ cần xấp xỉ.
@@ -2454,6 +2561,21 @@ Trong Java, "cái khay" thread-safe đó là {{BlockingQueue}}. Nó an toàn cho
 - {{offer(e)}} / {{poll()}}: không chặn, trả {{false}}/null ngay nếu không làm được.
 - {{offer(e, timeout, unit)}} / {{poll(timeout, unit)}}: chặn tối đa đúng khoảng thời gian cho trước rồi bỏ.
 
+~~~flow
+title: Producer–Consumer với Bounded Queue: backpressure tự nhiên
+dir: TB
+producer[Producer] --> put[put(e)]
+consumer[Consumer] --> take[take()]
+put -> queue[(Bounded Queue<br/>ArrayBlockingQueue)]
+take -> queue
+queue -> blockP[chặn put]: đầy
+queue -> blockC[chặn take]: rỗng
+blockP --> queue
+blockC --> queue
+queue -> put: có chỗ
+queue -> take: có hàng
+~~~
+
 ### Vì sao bounded (có giới hạn) mới an toàn
 {{LinkedBlockingQueue}} tạo không truyền sức chứa có capacity = {{Integer.MAX_VALUE}}, nghĩa là gần như vô hạn. Nếu consumer chậm hơn producer một chút và bạn dùng queue vô hạn, bộ nhớ phình lên cho tới khi OOM — bài 3 (ThreadPoolExecutor) đã gặp đúng cái bẫy này với {{newFixedThreadPool}}. Queue **bounded** như {{new ArrayBlockingQueue<>(200)}} đổi vấn đề "chậm" thành "chậm một cách có kiểm soát": producer bị {{put}} chặn, chạy chậm lại đúng bằng tốc độ consumer, và bạn thấy áp lực ngay lập tức.
 
@@ -2692,6 +2814,25 @@ Vì sao bài deadlock/lock-ordering (bài 2) không nói tới cái này: ở đ
 // loader CHỈ chay mot lan cho mot key dang trong; cac thread khac cho va dung chung ket qua
 V value = map.computeIfAbsent(key, k -> loadFromDb(k));
 ~~~
+
+~~~flow
+title: computeIfAbsent single-flight: một key, một lần nạp
+dir: TB
+thread1[Thread 1] --> get1[get(key)]
+thread2[Thread 2] --> get2[get(key)]
+thread3[Thread 3] --> get3[get(key)]
+get1 --> cia[computeIfAbsent<br/>(key, loader)]
+get2 --> cia
+get3 --> cia
+cia --> check{key đã có<br/>trong map?}
+check -> winner[Thread 1 thắng khoá]: chưa
+check -> all: có rồi
+winner --> load[Gọi loader<br/>(DB, HTTP...)]
+load --> put[Lưu vào map<br/>mở khoá bucket]
+put --> all[Các thread<br/>nhận kết quả]
+all --> done[Trả về value]
+~~~
+
 Bên trong, khi một key đang trống, thread thắng sẽ khoá bucket và chạy hàm nạp; các thread khác chạm cùng bucket bị **chặn** cho đến khi hàm xong, rồi thấy key đã có nên không chạy nữa. Kết quả: mỗi key đúng **một** lần nạp, bất kể lịch đan xen — test loại này vì thế **xác định** (không flaky).
 
 > CẢNH BÁO kinh điển: {{computeIfAbsent}} **cấm** hàm nạp gọi lại chính map đó ({{map.remove}}, {{map.put}} cho cùng bucket). Java ném {{IllegalStateException}} hoặc gây **deadlock** (vì hàm nạp đang giữ khoá bucket mà lại sửa chính bucket đó). Nếu loader của bạn cần ghi cache phụ, dùng map riêng. loader cũng phải **nhanh**: nó giữ khoá bucket nên một loader chậm (HTTP/DB) làm mọi key cùng bucket đứng chờ — đây là lý do cache "block khi nạp" chỉ an toàn khi loader rẻ; loader đắt thì phải single-flight bằng {{Future}}/{{CompletableFuture}} (xem bài 4/6) hoặc chấp nhận một request dẫn đầu nạp, các request sau trả **giá trị cũ** cho tới khi có mới (stale-while-revalidate).
@@ -2900,6 +3041,21 @@ if (c == 0) {                        // lock đang rảnh
     }
 }
 // thất bại: vào hàng đợi, park() chờ, khi được unpark thử lại
+~~~
+
+~~~flow
+title: AQS ganh lock doc quyen
+dir: TB
+start[lock()] -> cas{state == 0?}
+cas -> owner[CAS 0->1, gan owner]: yes
+owner -> done[Vao critical section]
+cas -> wait[Vao hang doi, park]: no
+wait -> again[Unpark, thu lai]
+again -> cas
+done -> unlock[unlock: state--]
+unlock -> zero{state == 0?}
+zero -> unpark2[Unpark thread ke]: yes
+zero -> keep[Giu owner]: no
 ~~~
 
 **Reentrant (tái nhập)**: cùng một thread giữ lock có thể lock lại mà không tự chặn mình (ví dụ hàm A gọi hàm B, cả hai cùng cần lock). AQS kiểm tra: nếu owner là thread hiện tại thì {{state++}}. Khi unlock, {{state--}}; chỉ khi {{state == 0}} mới thực sự nhả lock và đánh thức thread kế.
@@ -3185,6 +3341,18 @@ Integer pop() {
         if (head.compareAndSet(old, next)) return old.value;
     }
 }
+~~~
+
+~~~flow
+title: Treiber stack push bang CAS
+dir: TB
+start[push(v)] -> read[Doc head = old]
+read -> new[Tao node: next = old]
+new -> cas{CAS head old -> node?}
+cas -> ok[Thanh cong, tra ve]: yes
+ok -> done[Xong]
+cas -> retry[That bai: head da doi]: no
+retry -> read
 ~~~
 
 Mỗi thao tác chỉ thành công khi {{head}} vẫn đúng như lúc quan sát — lạc quan với kiểm tra nguyên tử.
@@ -3540,6 +3708,18 @@ class Bad {
     }
 }
 ~~~
+
+~~~flow
+title: Publish thieu hb -> object "nua vo"
+dir: TB
+ta[Thread A: new Object()] -> write[Ghi field, ghi reference]
+write -> pub{Co hb den doc?}
+pub -> see[Thread B thay du lieu dung]: yes
+see -> ok[An toan]
+pub -> half[Thread B thay ref, field cu]: no
+half -> bad[Loi: object nua vo]
+~~~
+
 Thread đăng ký/listener có thể chạy **ngay** trong constructor, đọc {{x}} trước khi {{x = 42}} hoàn thành theo JMM. Sửa: dùng factory method, hoặc {{volatile Holder holder}} + gán sau constructor, hoặc {{CompletableFuture.supplyAsync(() -> new Holder(42))}}.
 
 ### Memory barrier: JIT chèn cái gì cho volatile/synchronized/final?
@@ -3890,6 +4070,16 @@ try {
     }
 }
 ~~~
+
+~~~flow
+title: Graceful shutdown pattern
+dir: TB
+start[shutdown()] -> await{awaitTermination xong?}
+await -> done[Hoan tat, pool dung]: yes
+await -> now[shutdownNow ngat con]: no
+now -> finish[Tra danh sach chua chay]
+~~~
+
 - {{shutdown()}}: từ chối task mới ({{execute}} ném {{RejectedExecutionException}}), task đã submit tiếp tục chạy.
 - {{awaitTermination(timeout)}}: chặn caller tới khi pool rỗng hoặc hết timeout. Trả {{true}} nếu xong hết, {{false}} nếu timeout.
 - {{shutdownNow()}}: cố gắng interrupt task đang chạy ({{Thread.interrupt()}}), trả về list task **chưa bao giờ chạy** (đang trong queue). Task đang chạy **không** tự dừng trừ khi tự kiểm tra {{Thread.interrupted()}}.
@@ -6654,6 +6844,20 @@ Sau N lần retry thất bại, task không nên retry mãi (vô hạn) vì:
 
 Task được chuyển sang DLQ: một danh sách (List) các task lỗi kèm lý do và số lần retry. Operator xem DLQ, sửa bug, rồi replay thủ công. Đây là mẫu chuẩn trong message queue (Kafka, RabbitMQ, SQS).
 
+~~~flow
+title: Retry va DLQ quyet dinh
+dir: TB
+start[Task that bai] -> trans{Loi transient?}
+trans -> retry{Con lai retry?}: yes
+trans -> dlq[Chuyen DLQ]: no
+retry -> wait[Backoff fixed/exponential]
+wait -> again[Thu lai task]
+again -> trans2{That lai?}
+trans2 -> retry: yes
+trans2 -> dlq: no
+dlq -> end[Operator replay]
+~~~
+
 ### Ví dụ đời thực
 Payment service xử lý thanh toán: task gọi payment gateway. Nếu gateway timeout -> retry 3 lần với exponential backoff (1s, 2s, 4s) + jitter. Sau 3 lần thất bại -> chuyển vào DLQ (bảng payments_failed). Alert gửi cho on-call. Operator kiểm tra, nếu gateway đã hồi phục thì replay; nếu là bug thì fix code rồi replay. Không bao giờ retry vô hạn.
 
@@ -6958,6 +7162,16 @@ class Gateway {
         try { return f.get(); } finally { sem.release(); }
     }
 }
+~~~
+
+~~~flow
+title: Bulkhead tryAcquire timeout va load shedding
+dir: TB
+start[Request den] -> try{tryAcquire trong timeout?}
+try -> run[Chay viec con]: yes
+try -> shed[Tra 503/fallback]: no
+run -> release[release() trong cuoi finally]
+release -> end[Tra ket qua]
 ~~~
 
 ### Load shedding vs queue
@@ -8107,6 +8321,18 @@ Test sẽ dùng CountDownLatch để các lời gọi bắt đầu cùng lúc, r
   body: `### Tóm tắt
 Khi chạy nhiều tác vụ song song để hoàn thành một công việc (ví dụ lấy giá từ ba đối tác rồi chọn giá nhỏ nhất), các tác vụ con phải được quản lý như một đơn vị duy nhất: khi công việc cha kết thúc thì mọi tác vụ con phải đã xong; nếu một con bị lỗi, các con còn lại phải bị hủy ngay để không lãng phí thread, kết nối và CPU. Nguyên tắc này gọi là structured concurrency (c song song có cấu trúc). Java 21 có API có sẵn (StructuredTaskScope), còn trên Java 17 ta làm tương đương bằng ExecutorService + Future + cancel(true).
 
+~~~flow
+title: Structured concurrency: fan-out hủy khi có lỗi
+dir: TB
+order[Đơn hàng] -> fan[Fan-out 3 API]
+fan -> inv[Kiểm tra kho]
+fan -> pay[Cổng thẻ]
+fan -> email[Gửi email]
+pay --> fail{Lỗi thẻ?}
+fail -> cancel[Hủy kho, email]: có
+fail -> ok[Trả kết quả]: không
+~~~
+
 ### Structured concurrency là gì - ví dụ đời thường
 Hãy hình dung một trưởng nhóm giao ba việc cho ba người, rồi ngồi chờ tại phòng họp. Luật structured concurrency: không ai rời phòng khi còn việc đang làm; một người báo lỗi thì trưởng nhóm gọi hai người kia dừng tay ngay, rồi thông báo lỗi cho cấp trên. Điều ngược lại là task mồ côi (orphan task): trưởng nhóm về mà ba người vẫn làm tiếp, có người sau khi biết leader về vẫn tiếp tục in kết quả lên bảng cho không ai xem. Task mồ côi gây rò thread, gây rò kết nối DB, và có thể ghi dữ liệu sau khi request đã trả lời lỗi.
 
@@ -8382,11 +8608,14 @@ Giả sử Semaphore có tổng 2 permit và đang có 2 request cùng tới. M�
 ### Vì sao treo: vòng chờ permit
 Vòng chờ trông như sau (mỗi mũi tên là "đang chờ"):
 
-~~~text
-Request 1: giữ permit #1  --chờ--> permit cho B
-Request 2: giữ permit #2  --chờ--> permit cho B
-Permit tự do: 0
-=> Không ai được cấp thêm, không ai nhả ra => deadlock
+~~~flow
+title: Self-deadlock: vòng chờ permit
+dir: TB
+r1[R1 giữ P#1] -> w1{Chờ permit cho B}
+r2[R2 giữ P#2] -> w2{Chờ permit cho B}
+w1 -> z{0 permit tự do}
+w2 -> z
+z -> d{Deadlock: không ai nhả}
 ~~~
 
 Điểm mấu chốt: permit bị giữ **trong lúc** thread block chờ một thứ khác. Block ở đây có thể là Future.get(), một request HTTP đồng bộ, hay chính Semaphore.acquire(). Chỉ cần "giữ tài nguyên trong lúc chờ tài nguyên khác" mà tài nguyên đó lại do nhóm cùng loại đang giữ, vòng tròn khép lại và không ai thoát. Đây không phải bug của Semaphore; Semaphore làm đúng việc của nó. Bug nằm ở **cách ta dùng**: giữ permit quá lâu và giữ trong lúc chờ.
@@ -8936,6 +9165,17 @@ Nếu bạn gửi 500 request tới đối tác cùng lúc mà không giới h�
 3. Sau khi gọi xong (kể cả khi lỗi), sem.release() trong khối finally để trả permit.
 4. Dùng CountDownLatch(n) với n = số tác vụ; mỗi tác vụ gọi latch.countDown() khi xong; luồng chính gọi latch.await() để chờ toàn bộ.
 
+~~~flow
+title: Semaphore: acquire → gọi đối tác → release
+dir: TB
+task[Tác vụ] -> acq{acquire(): còn permit?}
+acq -> call[Gọi đối tác]: có
+acq -> wait[Chờ permit]: không
+wait -> acq
+call -> rel{release() trong finally}
+rel -> done[Xong]
+~~~
+
 ### Ví dụ
 ~~~java
 Semaphore sem = new Semaphore(20);
@@ -9081,6 +9321,16 @@ Giả sử bạn có một API gateway nhận yêu cầu từ nhiều client. B�
 
 ### Rate limiting theo client (per-client)
 Mỗi client được cấp một Semaphore riêng, lưu trong ConcurrentHashMap<String, Semaphore>. Khi yêu cầu đến, lấy hoặc tạo Semaphore của client đó, gọi acquire() trên Semaphore đó. Quota của client A không chia sẻ với client B.
+
+~~~flow
+title: Rate limiting theo client: mỗi client Semaphore riêng
+dir: TB
+req[Yêu cầu] -> map[ConcurrentHashMap]
+map -> semA[Semaphore client A]: clientId=A
+map -> semB[Semaphore client B]: clientId=B
+semA -> allowA[Cho phép A]: acquire OK
+semB -> allowB[Cho phép B]: acquire OK
+~~~
 
 Ví dụ mã Java:
 ~~~java
@@ -9281,6 +9531,24 @@ Khi gọi nhiều dịch vụ downstream (user service, order service, inventory
 
 ### Structured concurrency cho aggregator
 Chạy tất cả tác vụ, mỗi tác vụ có timeout riêng. Nếu một tác vụ hết thời gian hoặc ném exception, hủy tác vụ đó và ghi lại lỗi, nhưng vẫn đợi các tác vụ còn lại. Cuối cùng trả về cả danh sách thành công và danh sách thất bại.
+
+~~~flow
+title: Aggregator: chạy tất cả, thu gom thành công/thất bại
+dir: TB
+client[Client] -> agg[Aggregator]
+agg -> user[User service]
+agg -> order[Order service]
+agg -> inv[Inventory service]
+user --> res1{Kết quả?}
+order --> res2{Kết quả?}
+inv --> res3{Kết quả?}
+res1 -> success[successes]: OK
+res1 -> fail[failures]: lỗi/timeout
+res2 -> success
+res2 -> fail
+res3 -> success
+res3 -> fail
+~~~
 
 Ví dụ mã Java:
 ~~~java
@@ -9817,6 +10085,20 @@ Orchestrator là "cha" quản lý vòng đời các "con" (các bước). Quy t�
 - Nếu một bước lỗi/timeout: cancel(true) các bước đang chạy (nếu có), chạy compensating actions của các bước **đã thành công** theo **thứ tự ngược**.
 - Compensating actions cũng có timeout, retry (exponential backoff), và ghi log đầy đủ để audit.
 - Saga kết thúc: SUCCESS (tất cả bước thành công) hoặc COMPENSATED (đã rollback) hoặc FAILED (compensating cũng fail → cần manual intervention).
+
+~~~flow
+title: Saga: chạy tuần tự, compensate ngược khi fail
+dir: TB
+start[Bắt đầu saga] -> step1[Bước 1: reserve kho]
+step1 -> step2[Bước 2: charge tiền]
+step2 -> step3{Bước 3: tạo đơn}
+step3 -> step4[Bước 4: gửi email]: thành công
+step3 -> comp2[Compensate Bước 2: refund]: lỗi
+comp2 -> comp1[Compensate Bước 1: release kho]
+comp1 -> endC[COMPENSATED]
+step4 -> endS[SUCCESS]
+~~~
+
 ### Code minh họa
 ~~~java
 class SagaOrchestrator {
@@ -10189,6 +10471,16 @@ Với {{new Semaphore(20)}} (mặc định non-fair), khi có một permit đư�
 
 ### Fair: ai chờ trước được trước, nhưng đắt hơn
 {{new Semaphore(20, true)}} bật chế độ công bằng: Semaphore giữ một **hàng đợi FIFO** (vào trước ra trước) các thread đang chờ và chỉ cấp permit cho thread đứng đầu hàng đợi. Không ai bị bỏ đói, nhưng throughput thường **thấp hơn** vì mỗi lần cấp phải đánh thức đúng thread đã chờ (park/unpark) thay vì để thread đang chạy tiếp. Quy tắc thực tế: mặc định non-fair; chỉ bật fair khi bạn **đo được** hiện tượng bỏ đói (một request chờ vượt ngưỡng) và chấp nhận đánh đổi throughput.
+
+~~~flow
+title: Semaphore: non-fair chen ngang vs fair FIFO
+dir: TB
+p[Permit trống] -> nf{Non-fair}
+nf -> moi[Thread mới tới]: có thể chen ngang
+nf -> cu[Thread chờ]: hoặc chờ lâu
+p -> fq[Fair: hàng đợi FIFO]
+fq -> dau[Thread đầu hàng]: lấy permit
+~~~
 
 ### Đo "đồng thời tối đa 20" bằng CountDownLatch
 {{CountDownLatch}} là "cái chốt đếm ngược": tạo với số n, mỗi thread xong gọi {{countDown()}}, ai gọi {{await()}} sẽ chờ tới khi đủ n. Để chứng minh Semaphore **không bao giờ cho quá 20** request chạy cùng lúc một cách tất định (không dựa vào may rủi thời gian), dùng mẹo giữ task ở trạng thái "đang chạy":
