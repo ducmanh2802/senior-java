@@ -99,6 +99,24 @@ for (int step = 1; step <= maxSteps; step++) {
 return stoppedAt(maxSteps);                          // không bao giờ lặp vô hạn
 ~~~
 
+Sơ đồ dưới đây vẽ toàn bộ vòng lặp thành một cây quyết định: mỗi nhánh rời khỏi {{stop_reason}} ứng với một hành động của backend, và nhánh {{tool_use}} quay lại gọi model cho tới khi hết lượt.
+
+~~~flow
+title: Vòng lặp agent rẽ nhánh theo stop_reason
+dir: TB
+start[Nhận prompt người dùng] -> call[Gọi model, gửi toàn bộ lịch sử]
+call -> add[Ghi message assistant nguyên văn]
+add -> sr{stop_reason là gì?}
+sr -> done[Trả lời cho người dùng]: end_turn
+sr -> run[Chạy mọi tool_use]: tool_use
+sr -> again[Gọi lại model, không thêm tool_result]: pause_turn
+sr -> cut[Báo câu trả lời bị cắt]: max_tokens
+run -> check{Còn lượt model?}
+check -> call: còn
+check -> stop[Dừng - max_steps]: hết
+again -> check
+~~~
+
 ### Pitfall trên production
 - **Tool chạy lâu**: đặt timeout cho từng tool (ví dụ 10 giây); hết giờ thì trả {{is_error}} "timeout" thay vì để request HTTP của người dùng treo.
 - **Tool có side effect** (chuyển tiền, gửi email): model có thể gọi lại cùng tool khi thấy lỗi. Hãy dùng idempotency key và với hành động nguy hiểm thì cần người dùng xác nhận trước khi chạy.
@@ -419,6 +437,23 @@ long backoffMillis(int n) {
 // Test: truyền Random có seed cố định (new Random(42)) → chuỗi thời gian chờ xác định, test được
 ~~~
 
+Toàn bộ quyết định sau một lỗi HTTP có thể vẽ thành cây quyết định dưới đây. Điểm mấu chốt: có {{retry-after}} thì tin server, không có thì tự tính backoff, và luôn kiểm tra ngân sách **trước khi** ngủ.
+
+~~~flow
+title: Quyết định retry sau khi gọi API lỗi
+dir: TB
+err[Nhận lỗi HTTP] -> cls{status retryable?}
+cls -> noretry[Không retry, ném lỗi ngay]: 400/401/403/404
+cls -> hasra{Có header retry-after?}: 429/5xx
+hasra -> waitra[Chờ đúng retry-after]: có
+hasra -> backoff[Tính backoff + full jitter]: không
+waitra -> budget{Tổng chờ ≤ ngân sách?}
+backoff -> budget
+budget -> sleep[Ngủ rồi thử lại]: có
+budget -> giveup[Bỏ cuộc, ném lỗi]: không
+sleep -> err
+~~~
+
 ### Ba giới hạn bắt buộc
 1. **Số lần retry tối đa** (ví dụ 3–5). Sau đó trả lỗi rõ ràng cho tầng trên.
 2. **Tổng thời gian chờ tối đa**. Request của người dùng thường có timeout 30–60 giây; nếu {{retry-after}} báo đợi 120 giây thì đừng đợi, hãy fail nhanh (hoặc đưa vào hàng đợi xử lý sau). Lần chờ nào làm tổng vượt ngân sách thì bỏ cuộc ngay, không ngủ vô ích.
@@ -713,6 +748,21 @@ Chiến lược phổ biến: luôn giữ **system prompt** và các lượt **m
 
 > Tóm tắt lượt cũ (gọi một model rẻ như Haiku để nén 30 lượt thành 300 token) giữ được ý chính, nhưng mỗi lần tóm tắt lại làm **thay đổi prefix** và phá cache. Thường nên tóm tắt theo đợt (ví dụ khi vượt 70% ngân sách) thay vì mỗi lượt.
 
+Sơ đồ dưới đây mô tả thuật toán cắt lịch sử: đi từ cuối về đầu theo **đơn vị**, và dừng hẳn ở đơn vị đầu tiên không vừa thay vì nhảy cóc.
+
+~~~flow
+title: Cắt lịch sử theo đơn vị
+dir: TB
+fit[fit history, budget] -> sys{system vượt budget?}
+sys -> err[Ném IllegalArgumentException]: có
+sys -> loop[Xét đơn vị từ cuối về đầu]: không
+loop -> unit{Đơn vị vừa budget?}
+unit -> keep[Giữ đơn vị, trừ token]: có
+keep -> loop
+unit -> stop[Dừng hẳn, không nhảy cóc]: không
+stop -> out[Trả system + các đơn vị đã giữ]
+~~~
+
 ### Prompt caching hoạt động thế nào
 Prompt caching cho phép API lưu lại **prefix** (phần đầu) của prompt đã xử lý. Lần gọi sau có **cùng prefix chính xác từng byte** thì phần đó được đọc từ cache: nhanh hơn và rẻ hơn nhiều. Prefix được xét theo thứ tự cố định: **tools → system → messages**. Bạn đánh dấu điểm kết thúc của phần cần cache bằng {{cache_control}} trên một content block:
 
@@ -734,6 +784,20 @@ Những điều cần nhớ:
 - Tối đa **4 breakpoint** {{cache_control}} trong một request. Với chatbot, thường đặt một breakpoint sau system/tài liệu và một breakpoint ở message cuối để các lượt sau đọc lại cả lịch sử từ cache.
 - Có **độ dài tối thiểu** để được cache (khoảng 1024 token trở lên, tuỳ model); prompt ngắn hơn sẽ không được cache dù có {{cache_control}}.
 - TTL mặc định **5 phút**, được làm mới mỗi lần cache hit. Có tuỳ chọn TTL 1 giờ với giá ghi cao hơn.
+
+Sơ đồ dưới đây tóm tắt cơ chế: prefix đi theo thứ tự tools → system → messages, breakpoint đặt ở cuối phần tĩnh; lần sau nếu prefix khớp thì đọc từ cache (rẻ), nếu không thì ghi mới (đắt hơn 25%).
+
+~~~flow
+title: Prompt caching - prefix và điểm đặt cache_control
+dir: TB
+req[Gửi request Messages] -> prefix[Tạo prefix tools → system → messages]
+prefix -> bp[Đặt cache_control cuối phần tĩnh]
+bp -> match{Prefix khớp cache?}
+match -> read[Đọc cache, rẻ 0.1x]: khớp
+match -> write[Ghi cache, 1.25x]: không
+read -> usage[Đọc cache_read_input_tokens]
+write -> usage
+~~~
 
 ### Đọc usage để biết cache có chạy không
 Response trả về {{usage}} với bốn con số:
@@ -1539,7 +1603,23 @@ agent cha                      subagent A (shipping)
    |-- delegate_task (ORD-99) ---->|
    |                             |-- ...
    |<-- tool_result ---------------|
-   |-- end_turn: tổng hợp cho user |
+    |-- end_turn: tổng hợp cho user |
+~~~
+
+Vòng lặp "giao việc → chờ kết quả → tổng hợp" dừng khi hàng đợi công việc trống; sơ đồ dưới đây vẽ rõ điểm dừng và cách xử lý công việc con lỗi.
+
+~~~flow
+title: Vòng lặp plan - delegate - aggregate
+dir: TB
+start[Kế hoạch + hàng đợi công việc] -> pick{Còn công việc?}
+pick -> done[Tổng hợp câu trả lời cuối]: hết
+pick -> del[Gọi delegate_task cho một việc]: còn
+del -> result{Kết quả delegate?}
+result -> agg[Ghi tóm tắt, xoá việc khỏi hàng đợi]: thành công
+result -> err[Ghi is_error, chọn kế hoạch dự phòng]: lỗi
+agg -> pick
+err -> pick
+done -> end[Trả lời người dùng]
 ~~~
 
 ### Khi nào dùng delegation và khi nào không
@@ -1830,7 +1910,23 @@ agent                            server
    |                             |
    |-- transfer(key=TX-100, 5tr) -->|  retry sau lỗi mạng
    |                             |-- key TX-100 đã tồn tại → trả kết quả cũ
-   |<-- thành công (không trừ lại) --|
+    |<-- thành công (không trừ lại) --|
+~~~
+
+Gate xác nhận là một cây quyết định chạy **trước** mỗi tool: chỉ đọc hoặc trong allowlist thì chạy ngay, có side effect chưa xác nhận thì dừng hỏi người dùng, còn idempotency key đã dùng thì từ chối.
+
+~~~flow
+title: Gate xác nhận trước khi chạy tool
+dir: TB
+call[ToolCall + confirmedByUser] -> key{Idempotency key đã dùng?}
+key -> deny[DENY, không chạy lại]: có
+key -> side{Tool có side effect?}: không
+side -> run[RUN, chạy ngay]: không
+side -> allow{Trong allowlist?}: có
+allow -> run: có
+allow -> confirm{Đã xác nhận?}: không
+confirm -> run: có
+confirm -> wait[WAIT, dừng hỏi người dùng]: không
 ~~~
 
 ### Lỗi hay gặp
@@ -2058,6 +2154,22 @@ Quy tắc chọn: cần thực hiện hành động → tool; cần đọc dữ 
 **Streamable HTTP:** server mở endpoint HTTP, client gọi qua HTTP (thường dùng streaming để nhận phản hồi liên tục). Ưu điểm: server có thể nằm ở đâu, nhiều client chia sẻ, dễ đặt sau cân bằng tải. Nhược điểm: cần bảo mật HTTP (mã thông báo, TLS), quản lý session và kết nối riêng.
 
 Ví dụ: công ty có tool kiểm tra tồn kho chạy trên máy kho hàng → stdio. Cùng công ty có API tra cứu đơn hàng để nhiều chi nhánh gọi → streamable HTTP.
+
+Mô hình host-client-server với hai loại transport có thể vẽ như sau: host chứa nhiều client, mỗi client giữ phiên 1-1 với một server; server stdio chạy cục bộ cùng host, server HTTP nằm ở máy khác.
+
+~~~flow
+title: Kiến trúc MCP - host, client, server
+dir: LR
+user((Người dùng)) -> host[Host - app AI]
+host -> c1[Client MCP 1]
+host -> c2[Client MCP 2]
+c1 -> s1[Server orders - stdio]
+c2 --> s2[Server notify - HTTP]
+s1 -> db1[(DB cục bộ)]
+s2 -> api[API trung tâm]
+group Cục bộ: host, c1, s1, db1
+group Từ xa: s2, api
+~~~
 
 ### Ví dụ đời thực
 
