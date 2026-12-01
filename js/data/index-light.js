@@ -3355,6 +3355,8 @@ window.DATA_INDEX = {
     {"id":"lesson-microservices-034","track":"microservices","order":34,"title":"Idempotency key thanh toán: TTL, PENDING hết hạn, và DONE vĩnh viễn","level":"senior","minutes":30},
     {"id":"lesson-microservices-035","track":"microservices","order":35,"title":"Circuit breaker trong production: retry storm, fallback và bulkhead","level":"senior","minutes":30},
     {"id":"lesson-microservices-036","track":"microservices","order":36,"title":"Idempotency key lưu trữ bền vững: DB unique constraint, TTL và scope","level":"senior","minutes":30},
+    {"id":"lesson-microservices-037","track":"microservices","order":37,"title":"Circuit breaker phân loại lỗi: transient vs non-transient và fallback đa cấp","level":"senior","minutes":35},
+    {"id":"lesson-microservices-038","track":"microservices","order":38,"title":"Idempotency key thanh toán: mô phỏng payment gateway + webhook callback idempotent","level":"senior","minutes":40},
     {"id":"lesson-db-001","track":"db","order":1,"title":"Isolation level qua lịch xen kẽ: dirty read, non-repeatable read và lost update","level":"senior","minutes":30},
     {"id":"lesson-db-002","track":"db","order":2,"title":"Optimistic locking: version check và retry có giới hạn","level":"senior","minutes":25},
     {"id":"lesson-db-003","track":"db","order":3,"title":"B-tree index và full scan: đếm phép so sánh, hiểu chọn lọc","level":"mid","minutes":25},

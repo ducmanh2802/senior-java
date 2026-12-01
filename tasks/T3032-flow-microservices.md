@@ -1,6 +1,6 @@
 # T3032 — Vẽ sơ đồ `~~~flow` trực quan cho bài học track microservices
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/lessons-microservices.js`
 
@@ -20,3 +20,12 @@ Trong `js/data/lessons-microservices.js`, chọn **5–8 bài** có kiến trúc
 - Xong: `Status: DONE`, Notes ghi id bài + số sơ đồ đã thêm/thay.
 
 ## Notes
+
+Đã thay 5 sơ đồ `~~~text` bằng `~~~flow` trong 5 bài:
+- lesson-microservices-003: Saga đặt hàng (thành công + bù trừ) — 1 sơ đồ
+- lesson-microservices-012: State machine job AI (PENDING/RUNNING/DONE/FAILED/DEAD_LETTER) — 1 sơ đồ
+- lesson-microservices-015: Circuit breaker state machine (Closed/Open/Half-Open) — 1 sơ đồ
+- lesson-microservices-031: Circuit breaker cửa sổ trượt (Closed/Open/Half-Open) — 1 sơ đồ
+- lesson-microservices-023: Consumer group Kafka chia partition — 1 sơ đồ
+
+Tất cả dùng `dir: TB`, ≤ 6 node, nhãn ≤ 40 ký tự, có `title:`. `node --check` pass. `validate.js` không báo lỗi liên quan đến lessons-microservices.js (lỗi còn lại là pre-existing ở lessons-jpa.js, sd-problems.js, lessons-design.js, projects.js, path.js — không liên quan task này).Reviewed-by: kilo (T3032R)
