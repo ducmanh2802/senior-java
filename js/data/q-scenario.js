@@ -12556,5 +12556,297 @@ public void onWebhook(Webhook w) {
     'Làm sao phát hiện đối tác gửi trùng hàng loạt để cảnh báo sớm?'
   ],
   tags: ['webhook', 'deduplication', 'idempotency', 'outbox', 'race-condition']
+},
+{
+  id: 'scenario-200',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'ERP và đối tác bên ngoài gửi đơn hàng vào WMS qua file CSV sẵn sàng hàng giờ, EDI và API REST. Dữ liệu đến bị trùng, thiếu mã SKU, số lượng âm, mã đơn trùng giữa các kênh. Bạn thiết kế lớp tiếp nhận thế nào để WMS không xử lý trùng đơn, không accept đơn lỗi lầm silently, và đối soát số lượng nhận thực tế với ASN (Advance Shipping Notice — thông báo giao hàng trước) của đối tác?',
+  a: `**Tóm tắt:** Xây dựng **anti-corruption layer** (ACL — lớp chống tổn hóa, đóng vai trò ngăn cách hệ thống bên ngoài với domain nội bộ) làm cổng vào duy nhất: chuẩn hóa dữ liệu, validate nghiệp vụ, deduplicate theo mã đơn + kênh, rồi đẩy vào hàng đợi xử lý. Đối soát nhận thực tế với ASN bằng **tolerance** (dung sai số lượng) và sinh sự kiện chênh lệch để người kho xử lý, không chặn đơn vào hệ thống.
+
+### Vì sao cần anti-corruption layer
+Dữ liệu từ ERP/đối tác không phải của bạn: mã SKU có thể khác định dạng, ngày tháng có múi giờ khác, đơn trùng qua file và API. Nếu để domain WMS trực tiếp đọc dữ liệu thô, lỗi bên ngoài tràn vào core và khó sửa sau này. ACL nhận dữ liệu thô, map sang model nội bộ, từ chối sớm các đơn không hợp lệ, và chỉ đưa dữ liệu sạch vào WMS.
+
+### Luồng tiếp nhận đơn
+1. **Nhận thô**: file CSV qua SFTP, EDI qua translator, API REST (JSON). Mỗi nguồn có adapter riêng chuyển sang định dạng trung gian chung.
+2. **Validate schema**: thiếu trường bắt buộc (mã đơn, SKU, số lượng), số lượng âm, ngày quá khứ hoặc không hợp lệ -> trả lỗi ngay, không nhận đơn.
+3. **Deduplicate**: khóa dedup = mã đơn + mã kênh (ví dụ DONHAP-001#API, DONHAP-001#FILE). Lưu vào bảng {{received_orders}} với unique constraint. Lần trùng bị từ chối, trả thông báo đã nhận trước.
+4. **Enqueue**: đẩy vào hàng đợi nội bộ (Kafka topic hoặc DB queue) để worker xử lý biến đổi đơn thành phiếu nhập kho.
+
+~~~sql
+CREATE TABLE received_orders (
+  order_id varchar(64) NOT NULL,
+  channel  varchar(32) NOT NULL,   -- API | FILE | EDI
+  source_payload jsonb NOT NULL,
+  received_at timestamptz NOT NULL DEFAULT now(),
+  status    varchar(16) NOT NULL DEFAULT 'RECEIVED',
+  PRIMARY KEY (order_id, channel)
+);
+-- INSERT ... ON CONFLICT (order_id, channel) DO NOTHING; rowsAffected=0 => trùng
+~~~
+
+### Đối soát nhận thực tế với ASN
+ASN là thông báo đối tác gửi trước khi hàng đến, ghi mã SKU và số lượng dự kiến. Khi nhân viên kho quét hàng nhập thực tế:
+- Số lượng thực == số lượng ASN: hoàn tất nhập.
+- Thực < ASN (ví dụ ASN 100, nhận 95): tạo sự kiện chênh lệch −5, trạng thái **partial receive**, tạo phiếu thiếu hàng để đối tác bù hoặc hoàn tiền.
+- Thực > ASN (ví dụ ASN 100, nhận 105): tạo sự kiện chênh lệch +5, giữ hàng trong khu vực **quarantine** (khu vực cách ly) chờ đối tác xác nhận, không cho xuất kho ngay.
+- Dung sai chấp nhận: ví dụ ±2% hoặc ±2 đơn vị, tùy loại hàng; vượt ngưỡng thì cần duyệt bởi người quản lý kho.
+
+### Idempotency và retry / DLQ
+- **Idempotent**: worker xử lý đơn dùng {{INSERT ... ON CONFLICT DO NOTHING}} hoặc cập nhật theo trạng thái, chạy lại nhiều lần không tạo đơn nhập kép.
+- **Retry**: lỗi tạm thời (mạng, DB quá tải) nên retry có backoff tăng dần, giới hạn số lần.
+- **DLQ** (Dead Letter Queue — hàng thư khử): đơn thất bại sau số lần retry tối đa chuyển vào DLQ, người vận hành xem lại thủ công. Không bao giờ bỏ lỡ đơn vì lỗi tạm thời.
+- **Không accept silently**: đơn lỗi schema phải được báo lại cho ERP/đối tác ngay (HTTP 400 cho API, báo cáo lỗi cho file/EDI), không chấp nhận rồi xử lý sau.
+
+### Bảng trade-off
+| Quyết định | Lợi | Rủi ro |
+|---|---|---|
+| ACL trước domain | domain WMS sạch, dễ sửa khi đối tác đổi định dạng | thêm một lớp chuyển đổi, phải duy trì |
+| Deduplicate theo đơn+kênh | không xử lý trùng đơn | nếu mã đơn trùng lẫn kênh sẽ bị từ chối sai |
+| Đối soát ASN với tolerance | nhận hàng linh hoạt, không chặn đơn do sai nhỏ | cần quy trình xử lý chênh lệch |
+| DLQ cho đơn lỗi | không mất đơn | cần người xem DLQ định kỳ |
+
+### Pitfall production
+- **Deduplicate chỉ theo mã đơn mà bỏ qua kênh**: đơn DONHAP-001 từ API và FILE sẽ bị coi là trùng, một đơn bị mất.
+- **Nhận đơn lỗi rồi sửa sau**: dữ liệu bẩn tràn vào WMS, báo cáo tồn kho sai, xuất kho bị lỗi.
+- **Không có DLQ**: đơn lỗi tạm thời bị vứt, đối tác không biết, doanh số mất.
+- **ASN bắt buộc khớp 100%**: đơn lẻ sai 1 cái chặn toàn bộ phiếu nhập, kho bị kẹt.
+
+### Ví dụ đời thực
+Hệ thống WMS nhận đơn từ 3 đối tác qua SFTP (file CSV), EDI và API. Tháng đầu có khoảng 5% đơn bị trùng do cùng một đơn gửi cả file lẫn API, và 2% đơn thiếu SKU được accept vào hệ thống làm tồn kho sai. Sau khi đưa ACL vào chạy: deduplicate theo (mã đơn, kênh) loại bỏ 100% đơn trùng, validate schema từ chối 2% đơn lỗi ngay tại cổng, DLQ giữ lại 0.3% đơn lỗi tạm thời để vận hành xử lý thủ công. Đối soát ASN với dung sai ±2% giúp nhận hàng nhanh hơn, chỉ 0.8% phiếu cần duyệt quản lý. Độ trễ từ khi nhận file đến khi đơn vào hàng đợi WMS giảm từ 15 phút xuống dưới 2 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ đặt một lớp anti-corruption layer làm cổng vào duy nhất cho tất cả đơn từ ERP và đối tác: file qua SFTP, EDI và API. Mỗi nguồn có adapter riêng chuyển sang định dạng chung, rồi validate schema — thiếu SKU, số lượng âm, ngày không hợp lệ bị từ chối ngay, không accept silently. Deduplicate theo mã đơn cộng kênh dùng unique constraint, tránh việc đơn cùng mã từ hai kênh bị coi là trùng nhầm. Đơn sạch được đẩy vào hàng đợi nội bộ để worker xử lý idempotent, lỗi tạm thời retry có backoff, fail quá giới hạn vào DLQ để vận hành xem thủ công. Về đối soát, ASN là thông báo hàng dự kiến; khi quét nhập thực tế tôi cho phép dung sai ví dụ ±2%, thực ít hơn tạo phiếu thiếu, thực nhiều hơn đưa hàng vào khu vực cách ly chờ đối tác xác nhận, không xuất kho ngay. Báo cáo chênh lệch được sinh ra để người kho xử lý thay vì chặn toàn bộ đơn. Tôi cũng luôn báo lỗi ngay cho đối tác thay vì nhận rồi xử lý sau."
+
+> Senior tip: anti-corruption layer không chỉ là validate JSON, mà là chỗ bạn bảo vệ domain WMS khỏi định dạng lạ của bên ngoài. Deduplicate phải có kênh, và DLQ là lưới an toàn cuối cùng — không có DLQ thì đơn lỗi tạm thời sẽ biến mất không dấu vết.`,
+  follow: [
+    'Nếu ERP gửi lại đơn đã sửa (mã đơn cũ, nội dung mới) bạn xử lý thế nào — coi là đơn mới hay cập nhật đơn cũ?',
+    'Dung sai ±2% đối soát ASN thì khi nào bạn từ chối toàn bộ phiếu nhập thay vì chỉ chênh lệch phần lẻ?',
+    'DLQ đang đầy hàng nghìn đơn, bạn ưu tiên xử lý đơn nào đầu tiên và theo tiêu chí gì?'
+  ],
+  tags: ['anti-corruption-layer', 'deduplication', 'ASN', 'idempotency', 'DLQ', 'WMS', 'ERP']
+},
+{
+  id: 'scenario-201',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Trong WMS, lệnh nhặt hàng (picking command) gửi xuống thiết bị cầm tay theo khu vực kho cần ưu tiên cao và TTL (thời gian sống) ngắn — nếu không nhặt kịp thì hủy lệnh. Cùng lúc, luồng tồn kho (inventory) cần replay và audit toàn bộ lịch sử thay đổi. Bạn so sánh Kafka và RabbitMQ cho hai luồng này, khi nào chọn cái nào, dùng cả hai được không, và đảm bảo ordering theo SKU/vị trí kho ra sao?',
+  a: `**Tóm tắt:** Kafka phù hợp với luồng tồn kho cần **replay, audit, thứ tự theo SKU/location** nhờ phân vùng (partition) và lưu lại lịch sử sự kiện; RabbitMQ phù hợp với lệnh nhặt cần **đưa nhanh, ưu tiên, TTL, hủy nếu quá hạn** nhờ hàng đợi có mức ưu tiên và thời gian sống thông điệp. Dùng cả hai: RabbitMQ cho lệnh nhặt real-time, Kafka cho sự kiện tồn kho và audit; nối qua một service trung gian nếu cần đồng bộ trạng thái.
+
+### Kafka — cho luồng tồn kho (replay + audit)
+- **Log append-only**: mỗi thay đổi tồn kho là một sự kiện ghi vào topic, không bao giờ sửa/xoá sự kiện cũ → có thể replay lại từ đầu để tính toán lại tồn kho tại bất kỳ thời điểm nào.
+- **Partition theo khóa**: dùng SKU hoặc mã vị trí kho làm khóa phân vùng, tất cả sự kiện cùng SKU/location đi cùng một partition → thứ tự được đảm bảo bên trong phân vùng.
+- **Offset và lưu trữ dài hạn**: consumer lưu vị trí đọc (offset), có thể quay lại đọc lại sự kiện cũ; Kafka lưu dữ liệu vài ngày hoặc hàng tuần theo cấu hình.
+- **Thích hợp audit**: người kiểm toán có thể xem lại lịch sử toàn bộ tăng/giảm tồn kho, ai thay đổi, lúc nào.
+
+### RabbitMQ — cho lệnh nhặt (ưu tiên + TTL)
+- **Hàng đợi ưu tiên**: lệnh nhặt khẩn cấp (ví dụ hàng xuất ngay) đặt vào hàng đợi có mức ưu tiên cao, được gửi xuống thiết bị cầm tay trước.
+- **TTL (time-to-live)**: thông điệp lệnh nhặt có thời gian sống, ví dụ 10 phút; nếu thiết bị cầm tay không nhặt kịp, thông điệp bị hủy tự động, không làm rối lệnh cũ.
+- **Xác nhận nhận (ack)**: thiết bị cầm tay gửi ack khi đã nhận lệnh, RabbitMQ mới xoá thông điệp; nếu thiết bị mất kết nối, thông điệp quay lại hàng đợi gửi cho thiết bị khác.
+- **Thích hợp real-time**: độ trễ thấp, phù hợp lệnh nhặt phải đi xuống ngay.
+
+### Khi nào chọn cái nào
+| Tiêu chí | Kafka | RabbitMQ |
+|---|---|---|
+| Cần replay lịch sử | có | không (thông điệp đã ack bị xoá) |
+| Cần audit toàn bộ lịch sử | có | không tối ưu |
+| Thứ tự theo SKU/location | có (partition) | không tự động |
+| ưu tiên thông điệp | không có native | có (xuất ưu tiên trước) |
+| TTL tự động hủy | không native | có |
+| Thông điệp nhỏ, real-time cao | có nhưng overkill | rất phù hợp |
+| Throughput lớn, rất nhiều sự kiện | rất tốt | tốt nhưng thấp hơn Kafka |
+
+### Dùng cả hai được không
+Được, và thường nên dùng cả hai trong WMS lớn:
+- **RabbitMQ**: lệnh nhặt xuống thiết bị cầm tay, xác nhận hàng đã nhặt, trạng thái đơn hàng thay đổi nhanh.
+- **Kafka**: sự kiện tồn kho tăng/giảm, lịch sử audit, báo cáo tồn kho theo thời gian.
+- **Nối lại**: một service đọc từ RabbitMQ (lệnh nhặt đã hoàn tất), ghi sự kiện tồn kho vào Kafka. Cần đảm bảo không xử lý trùng (idempotent) khi ghi từ RabbitMQ sang Kafka.
+
+### Ordering theo SKU/vị trí kho
+- Trong Kafka: gửi sự kiện tồn kho với **key = mã SKU + mã vị trí kho**, tất cả sự kiện cùng key vào cùng partition → consumer đọc theo thứ tự.
+- Trong RabbitMQ: không có ordering theo khóa tự động. Nếu cần thứ tự, dùng một hàng đợi riêng cho mỗi SKU/location (không thực tế khi nhiều SKU) hoặc sắp xếp lại ở consumer bằng timestamp + số thứ tự.
+- **Best practice**: lệnh tồn kho ghi vào Kafka keyed by SKU/location, consumer xử lý tuần tự trong mỗi partition. Lệnh nhặt real-time không cần ordering chặt chẽ theo SKU, cần ưu tiên và TTL nên dùng RabbitMQ.
+
+### Bảng trade-off
+| Quyết định | Lợi | Rủi ro |
+|---|---|---|
+| Kafka cho tồn kho | replay, audit, thứ tự theo SKU | độ trễ cao hơn RabbitMQ, vận hành phức tạp hơn |
+| RabbitMQ cho lệnh nhặt | ưu tiên, TTL, ack, độ trễ thấp | không replay, không audit lâu dài |
+| Dùng cả hai | mỗi công cụ cho đúng việc | phải vận hành hai hệ thống, cần nối dữ liệu |
+
+### Pitfall production
+- **Dùng RabbitMQ cho tồn kho rồi muốn replay**: đã xoá thông điệp sau ack, không replay được; phải lưu snapshot riêng hoặc chuyển sang Kafka.
+- **Dùng Kafka cho lệnh nhặt real-time**: không có TTL native, lệnh cũ vẫn nằm trong topic, consumer phải tự kiểm tra thời gian hết hạn.
+- **Không key Kafka theo SKU**: sự kiện cùng SKU đi các partition khác, consumer đọc không đúng thứ tự, tồn kho tính sai.
+- **Quên idempotent khi nối RabbitMQ → Kafka**: cùng sự kiện tồn kho được ghi hai lần do retry, tồn kho bị tăng kép.
+
+### Ví dụ đời thực
+WMS của doanh nghiệp bán lẻ có 5 kho, mỗi kho 100 thiết bị cầm tay. Lệnh nhặt xuống thiết bị qua RabbitMQ với hàng đợi ưu tiên và TTL 10 phút: lệnh khẩn (hàng xuất cùng ngày) được xử lý trước, lệnh quá TTL bị hủy và trả lại hàng đợi. Sự kiện tồn kho (nhập, xuất, điều chỉnh) ghi vào Kafka topic {{inventory.events}} keyed by {{SKU#location}}. Cuối tháng, kế toán replay toàn bộ topic Kafka từ đầu tháng để tính tồn kho tài chính và so sánh với sổ sách. Khi nối RabbitMQ → Kafka, consumer dùng idempotent key (mã lệnh nhặt + số thứ tự) để không ghi trùng sự kiện tồn kho. Kết quả: lệnh nhặt đi xuống thiết bị dưới 1 giây, tồn kho tài chính khớp 100% sau replay, không còn tình trạng tồn kho sai do ghi trùng.
+
+### Trả lời mẫu khi phỏng vấn
+"Trong WMS, tôi sẽ dùng RabbitMQ cho lệnh nhặt xuống thiết bị cầm tay và Kafka cho luồng tồn kho. Lệnh nhặt cần độ trễ thấp, ưu tiên cao cho đơn khẩn, và TTL để hủy lệnh nếu không nhặt kịp — RabbitMQ có hàng đợi ưu tiên và thời gian sống thông điệp native, rất phù hợp. Còn tồn kho cần replay và audit toàn bộ lịch sử, Kafka lưu log append-only, phân vùng theo SKU và vị trí kho để đảm bảo thứ tự, consumer có thể quay lại đọc sự kiện cũ. Tôi dùng cả hai: RabbitMQ cho lệnh nhặt real-time, Kafka cho sự kiện tồn kho và audit, có một service đọc từ RabbitMQ ghi vào Kafka theo cách idempotent. Để đảm bảo thứ tự tồn kho, tôi gửi sự kiện với key là SKU cộng mã vị trí kho, tất cả sự kiện cùng SKU vào cùng một partition. Nếu chỉ dùng một công cụ, tôi sẽ chọn Kafka cho tồn kho vì replay và audit là yêu cầu khó bỏ qua, còn lệnh nhặt có thể xử lý ở ứng dụng nếu cần."
+
+> Senior tip: không tìm cái công cụ "tốt nhất" cho mọi thứ, mà tìm cái công cụ đúng cho từng luồng dữ liệu. Lệnh nhặt cần nhanh và hết hạn, tồn kho cần nhớ lâu và theo thứ tự — dùng RabbitMQ và Kafka tương ứng, rồi nối chúng bằng service idempotent. Không dùng Kafka cho lệnh nhặt vì không có TTL native, không dùng RabbitMQ cho tồn kho vì không replay được sau khi ack.`,
+  follow: [
+    'Nếu thiết bị cầm tay mất kết nối trong khi đang xử lý lệnh, RabbitMQ làm sao không làm mất lệnh?',
+    'Partition Kafka theo SKU thì khi một SKU có quá nhiều sự kiện, phân vùng đó nóng (hot partition) — xử lý ra sao?',
+    'Khi nối RabbitMQ sang Kafka, consumer crash sau khi ghi Kafka nhưng trước khi ack RabbitMQ sẽ xảy ra gì, và bạn xử lý thế nào?'
+  ],
+  tags: ['Kafka', 'RabbitMQ', 'WMS', 'inventory', 'picking', 'TTL', 'ordering', 'partition']
+},
+{
+  id: 'scenario-202',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Hệ thống bán lẻ omnichannel có POS tại cửa hàng, website và kho trung tâm. Tồn kho được hiển thị lên website, khách đặt hàng online rồi lấy tại cửa hàng (click-and-collect), và POS bán trực tiếp tại quầy. Bạn thiết kế nguồn sự thật (source of truth) cho tồn kho thế nào, sự khác biệt giữa event sourcing và snapshot, độ trễ chấp nhận giữa các kênh, safety stock để tránh bán vượt (oversell), và POS làm việc offline rồi đồng bộ lại khi có mạng?',
+  a: `**Tóm tắt:** Tồn kho omnichannel có một **nguồn sự thật duy nhất** thường là DB trung tâm (hoặc kho trung tâm làm canonical), mỗi kênh (POS, website) giữ **local view** (bản sao tạm thời) và đồng bộ qua sự kiện. Event sourcing lưu mọi thay đổi tồn kho làm sự kiện, có thể replay để tính lại tồn kho; snapshot lưu số dư hiện tại, đọc nhanh hơn nhưng không có lịch sử chi tiết. Độ trễ giữa kênh nên dưới vài giây đến vài phút, tùy trường hợp. Safety stock là lượng tồn kho giữ lại không hiển thị lên website để đỡ tình huống tồn kho hệ thống sai mà đã bán. POS offline-first ghi giao dịch cục bộ, khi có mạng thì đẩy lên trung tâm và chờ xác nhận.
+
+### Nguồn sự thật (source of truth)
+- **DB trung tâm** (PostgreSQL/MySQL) là nơi lưu tồn kho chính thức của mỗi SKU tại mỗi kho/cửa hàng. Website đọc từ bảng này qua cache (Redis) để nhanh.
+- Mỗi kênh không tự định nghĩa tồn kho, chỉ gửi sự kiện (bán, nhập, trả hàng) về trung tâm, trung tâm cập nhật và phát lại sự kiện.
+- Tránh tình huống website và POS mỗi người có một con số khác nhau cho cùng một SKU.
+
+### Event sourcing vs snapshot
+| Đặc điểm | Event sourcing | Snapshot |
+|---|---|---|
+| Lưu gì | mỗi sự kiện thay đổi (bán -2, nhập +10, trả +1) | số dư hiện tại (ví dụ 98) |
+| Replay | có, tính lại tồn kho tại bất kỳ lúc nào | không, chỉ có hiện tại |
+| Audit | đầy đủ, ai thay đổi lúc nào | giới hạn |
+| Đọc nhanh | phải tổng hợp nhiều sự kiện | đọc trực tiếp, nhanh |
+| Dung lượng lớn theo thời gian | có | ít |
+- **Kết hợp hai**: dùng snapshot để đọc tồn kho nhanh, dùng event sourcing để audit và khôi phục khi cần. Lưu snapshot định kỳ (ví dụ mỗi giờ) và các sự kiện sau snapshot để tính lại nếu cần.
+
+### Độ trễ chấp nhận giữa các kênh
+- **Website ↔ trung tâm**: dưới 2–5 giây cho tồn kho hiển thị, khách không thấy chênh lệch lớn.
+- **POS ↔ trung tâm**: dưới 10 giây khi có mạng; nếu POS offline, giao dịch lưu cục bộ và đồng bộ khi có mạng (có thể vài phút đến vài giờ).
+- **Click-and-collect**: khách đặt online, tồn kho cần được khóa (reserve) ngay tại cửa hàng dưới 5 giây, không cho khách khác mua cùng sản phẩm trong lúc chờ khách đến lấy.
+
+### Safety stock để tránh oversell
+- **Safety stock** (tồn kho an toàn / buffer): lượng hàng không hiển thị lên website, ví dụ giữ lại 2–5 đơn vị mỗi SKU. Khi tồn kho thực tế giảm xuống mức safety stock, website hiển thị "hết hàng" hoặc "sắp hết" dù kho còn còn vài chiếc.
+- **Ý nghĩa**: hệ thống tồn kho có thể sai vài đơn vị do độ trễ đồng bộ, lỗi nhập, hàng hỏng. Safety stock đỡ rủi ro bán vượt (bán hàng không đủ giao cho khách).
+- **Ví dụ**: thực tế có 10 chiếc, safety stock 2, website chỉ hiển thị 8 chiếc. Nếu 8 khách mua đồng thời, còn 2 chiếc đỡ sai số hệ thống.
+
+### POS offline-first
+- POS tại cửa hàng cần bán được ngay cả khi mất mạng. Giao dịch bán được lưu vào **CSDL cục bộ** (SQLite/embedded) trên máy POS, in hóa đơn cho khách.
+- Khi có mạng lại, POS đẩy các giao dịch chờ lên trung tâm, trung tâm cập nhật tồn kho và gửi xác nhận lại.
+- Nếu trung tâm từ chối (ví dụ hàng đã hết do kênh khác bán), POS thông báo cho nhân viên và xử lý hoàn tiền/thay thế hàng cho khách.
+- Cần xử lý xung đột: cùng một SKU bán qua POS offline và website đồng thời, trung tâm quyết định đơn nào được nhận dựa trên thời gian giao dịch đến trung tâm.
+
+### Bảng trade-off
+| Quyết định | Lợi | Rủi ro |
+|---|---|---|
+| Nguồn sự thật duy nhất trung tâm | dữ liệu nhất quán, không phân mảnh | trung tâm ngừng hoạt động thì tất cả kênh bị ảnh hưởng |
+| Event sourcing + snapshot | audit đầy đủ, đọc nhanh | hệ thống phức tạp hơn, hai nơi dữ liệu |
+| Safety stock | tránh oversell, khách hài lòng hơn | hiển thị ít hàng hơn thực tế, có thể bỏ lỡ đơn hàng |
+| POS offline-first | bán được khi mất mạng, trải nghiệm khách tốt | rủi ro bán vượt, phải xử lý xung đột sau khi đồng bộ |
+
+### Pitfall production
+- **Không có nguồn sự thật duy nhất**: mỗi kênh tự tính tồn kho, số liệu khác nhau, bán vượt hoặc bán thiếu.
+- **Quên safety stock**: độ trễ đồng bộ vài giây đã đủ để hai khách mua cùng một chiếc cuối cùng, một đơn bị hủy và khách thất vọng.
+- **POS offline không xử lý xung đột**: sau khi đồng bộ, trung tâm từ chối vì hàng hết, nhưng POS đã in hóa đơn cho khách, phải xử lý bù đắp.
+- **Độ trễ đồng bộ quá lâu**: website hiển thị còn hàng nhưng thực tế đã hết, khách đặt hàng thì bị hủy.
+
+### Ví dụ doanh nghiệp bán lẻ omnichannel
+Hệ thống có 50 cửa hàng, mỗi cửa hàng một máy POS, website trung tâm và kho chứa hàng cho cả hệ thống. Tồn kho trung tâm lưu trong PostgreSQL, cache Redis với TTL 30 giây. Safety stock là 3 đơn vị mỗi SKU tại mỗi cửa hàng, không hiển thị lên website. POS có SQLite cục bộ, khi mất mạng vẫn bán được và ghi vào hàng chờ. Khi có mạng, đẩy giao dịch lên trung tâm dưới 10 giây. Một ngày cửa hàng A mất mạng 45 phút, bán được 120 giao dịch cục bộ. Khi kết nối lại, 2 giao dịch bán cùng một SKU cuối cùng mà website cũng bán được, trung tâm từ chối 1 đơn POS và gọi điện cho khách để bù. Sau sự cố, tăng safety stock từ 3 lên 5 và thêm cảnh báo khi tồn kho gần mức safety stock.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ thiết kế tồn kho omnichannel với nguồn sự thật duy nhất ở DB trung tâm, mỗi kênh POS và website chỉ là local view đồng bộ qua sự kiện. Để đọc nhanh, tôi dùng snapshot số dư hiện tại kèm cache Redis; để audit và khôi phục, tôi dùng event sourcing lưu mọi sự kiện tăng/giảm tồn kho, có thể replay nếu cần. Độ trễ giữa kênh tôi thiết lập dưới 5 giây cho website và dưới 10 giây cho POS khi có mạng. Safety stock là lượng tồn kho không hiển thị lên website, ví dụ 3–5 đơn vị mỗi SKU, để đỡ sai số hệ thống và tránh bán vượt. POS làm việc offline-first: khi mất mạng, bán hàng và lưu cục bộ, khi có mạng lại đẩy lên trung tâm và chờ xác nhận; nếu trung tâm từ chối vì hàng hết, tôi xử lý bù cho khách. Tôi cũng xử lý xung đột khi cùng một SKU được bán qua hai kênh đồng thời, trung tâm quyết định đơn nào được nhận theo thời gian đến."
+
+> Senior tip: nguồn sự thật duy nhất là điều quan trọng nhất, nhưng không có nghĩa là mỗi kênh phải đọc trực tiếp từ trung tâm — hãy cho mỗi kênh một local view và đồng bộ bất đồng bộ. Safety stock không phải tham số cố định, hãy theo dõi tỷ lệ đơn bị hủy do hết hàng và điều chỉnh theo từng SKU, đặc biệt những SKU bán chạy.`,
+  follow: [
+    'Khi POS offline bán hết cùng một SKU cuối cùng và website cũng bán, bạn quyết định đơn nào được nhận và thông báo cho khách thế nào?',
+    'Snapshot mỗi giờ thì nếu hệ thống lỗi giữa hai lần snapshot, bạn tính lại tồn kho thế nào?',
+    'Safety stock nên là số cố định hay tỷ lệ phần trăm tồn kho, và điều chỉnh theo SKU nào?'
+  ],
+  tags: ['omnichannel', 'source-of-truth', 'event-sourcing', 'snapshot', 'safety-stock', 'POS', 'offline-first', 'oversell']
+},
+{
+  id: 'scenario-203',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Bạn là Tech Lead của dự án WMS cho khách hàng nước ngoài. Khách yêu cầu các tính năng wave picking (nhặt theo đợt), FIFO/FEFO (hàng cũ/hàng hết hạn trước), cycle count (đếm tồn kho định kỳ). Bạn chuyển yêu cầu nghiệp vụ thành thiết kế kỹ thuật thế nào, áp dụng coding standard và code review ra sao, và khi khách tiếng Anh đưa yêu cầu mơ hồ bạn trao đổi như thế nào — kèm một vài mẫu câu tiếng Anh ngắn dùng trong trả lời mẫu?',
+  a: `**Tóm tắt:** Tech Lead không chỉ viết code, mà phải **dịch yêu cầu nghiệp vụ sang thiết kế kỹ thuật**: chia nhỏ tính năng, định nghĩa đầu vào/đầu ra, giới hạn và bài kiểm tra chấp nhận (acceptance criteria). Áp dụng coding standard (đặt tên, cấu trúc, xử lý lỗi, test) và code review theo checklist. Khi khách tiếng Anh đưa yêu cầu mơ hồ, hỏi làm rõ bằng câu ngắn, ghi lại sự đồng ý, và tránh gật đầu mà không hiểu. Kèm mẫu câu tiếng Anh thực tế dùng trong cuộc họp và email.
+
+### Từ yêu cầu nghiệp vụ sang thiết kế kỹ thuật
+
+**Wave picking** (nhặt theo đợt):
+- Nghiệp vụ: gom nhiều đơn hàng thành một "wave" (đợt), nhân viên kho nhặt tất cả hàng trong một chuyến đi, giảm thời gian di chuyển trong kho.
+- Thiết kế: bảng {{waves}} (id, trạng thái, thời gian tạo, nhân viên phụ trách), bảng {{wave_items}} (wave_id, đơn hàng, SKU, số lượng, vị trí kho, trạng thái nhặt). API tạo wave, thêm đơn vào wave, hoàn tất wave. Cân bằng tải: không để một wave quá lớn (giới hạn số đơn/số SKU), phân phối wave cho nhiều nhân viên.
+- Acceptance criteria: một wave có tối đa 50 đơn, nhân viên hoàn tất wave trong 30 phút, trạng thái wave chuyển từ OPEN → PICKING → COMPLETED.
+
+**FIFO/FEFO** (First-In-First-Out / First-Expired-First-Out):
+- Nghiệp vụ: nhặt hàng nhập trước trước (FIFO) hoặc hàng hết hạn sớm trước (FEFO) để giảm hàng hết hạn.
+- Thiết kế: mỗi phiếu nhập ghi {{received_at}} và {{expiry_date}}. Lệnh nhặt sắp xếp theo {{received_at}} (FIFO) hoặc {{expiry_date}} (FEFO), thêm index để truy vấn nhanh. Cho phép cửa hàng chọn chiến lược theo loại hàng (thực phẩm → FEFO, điện tử → FIFO).
+- Acceptance criteria: khi có nhiều lot cùng SKU, lệnh nhặt trả về lot sớm nhất hết hạn hoặc nhập sớm nhất, sai lệch không quá 1 lot.
+
+**Cycle count** (đếm tồn kho định kỳ):
+- Nghiệp vụ: đếm tồn kho thực tế theo chu kỳ (ví dụ mỗi tuần một nhóm SKU) thay vì dừng kho để đếm toàn bộ một lần một năm.
+- Thiết kế: bảng {{cycle_count_tasks}} (SKU, vị trí, tuần, trạng thái), nhân viên nhập số đếm thực tế, hệ thống so sánh với tồn kho hệ thống, chênh lệch vượt ngưỡng tạo phiếu điều chỉnh. Lịch tạo tự động, không đếm trùng cùng SKU trong một tuần.
+- Acceptance criteria: mỗi SKU được đếm ít nhất một lần trong 4 tuần, chênh lệch hơn 2% tạo yêu cầu kiểm tra, điều chỉnh tồn kho cần duyệt bởi quản lý.
+
+### Thiết kế tổng quát
+- Chia thành các microservice hoặc module rõ ràng: wave service, inventory service, cycle count service, giao tiếp qua sự kiện hoặc API nội bộ.
+- Mỗi tính năng có database schema riêng hoặc schema rõ ràng trong cùng DB, migration có version.
+- API REST chuẩn, response có mã lỗi và thông báo rõ ràng.
+- Logging, monitoring, cảnh báo cho từng thành phần.
+
+### Coding standard và code review
+**Coding standard** (tiêu chuẩn viết code, tất cả thành viên tuân thủ):
+- Đặt tên biến, phương thức, lớp rõ ràng bằng tiếng Anh (ví dụ {{createWave}}, {{processCycleCount}}, không dùng tên viết tắt khó hiểu).
+- Mỗi phương thức làm một việc, không quá 30–40 dòng.
+- Xử lý lỗi rõ ràng: không bắt Exception chung rồi bỏ qua, log lỗi với đủ thông tin.
+- Có unit test cho logic nghiệp vụ, coverage tối thiểu 80% cho code mới.
+- Không có hard-coded magic number, magic string; hằng số có tên.
+- Commit message rõ ràng, liên kết với ticket yêu cầu.
+
+**Code review** (đánh giá code của đồng nghiệp):
+- Checklist: logic đúng yêu cầu, có test, xử lý lỗi, bảo mật, hiệu năng (không truy vấn trong vòng lặp), tên biến rõ ràng.
+- Mỗi pull request ít nhất 1 người review, không tự merge code của mình.
+- Phản hồi review bằng tiếng Anh, khẳng định và constructive (xây dựng), không chỉ trích cá nhân.
+- Code chỉ được merge khi review duyệt và test tự động pass.
+
+### Trao đổi với khách tiếng Anh yêu cầu mơ hồ
+Khách nước ngoài thường nói chung chung (ví dụ "tôi muốn hệ thống nhặt hàng nhanh hơn", "tồn kho phải chính xác"). Tech Lead phải:
+- **Không gật đầu khi chưa hiểu**: hỏi lại bằng câu ngắn, ghi lại câu trả lời.
+- **Đưa giả thiết và xác nhận**: "Tôi hiểu bạn muốn..., đúng không?"
+- **Ghi lại acceptance criteria** bằng tiếng Anh, gửi khách xác nhận trước khi làm.
+- **Trường hợp mâu thuẫn**: nêu rõ ảnh hưởng đến thời gian/chi phí, để khách quyết định ưu tiên.
+
+**Mẫu câu tiếng Anh ngắn dùng trong họp/email:**
+- "Could you clarify what you mean by 'fast picking'? For example, how many orders per hour?"
+- "I understand you want real-time inventory. Do you mean under 5 seconds or under 1 minute?"
+- "Let me confirm the acceptance criteria: wave max 50 orders, completed within 30 minutes. Is that correct?"
+- "If we add FIFO/FEFO, it may require an extra index on expiry_date. Is this acceptable for the timeline?"
+- "Can we confirm this requirement in writing before we start development?"
+- "I need more details on cycle count frequency. Is it weekly per SKU or monthly per warehouse?"
+- "This change may delay the release by one week. Shall we prioritize it for this sprint or move to next?"
+
+### Bảng trade-off
+| Quyết định | Lợi | Rủi ro |
+|---|---|---|
+| Chia nhỏ tính năng, có acceptance criteria | khách và team hiểu chung, ít làm lại | mất thời gian thảo luận ban đầu |
+| Coding standard và code review | code nhất quán, ít lỗi, dễ bảo trì |Review mất thời gian, cần kỷ luật |
+| Hỏi làm rõ yêu cầu mơ hồ | tránh làm sai, khách hài lòng | khách có thể thấy chậm, phải kiên nhẫn |
+| Ghi lại yêu cầu bằng tiếng Anh | không sai sót sau này, có bằng chứng | phải viết tài liệu thêm |
+
+### Pitfall production
+- **Làm theo yêu cầu mơ hộ mà không hỏi làm rõ**: sau này khách nói "không phải tôi muốn", phải làm lại, mất thời gian và uy tín.
+- **Không có coding standard**: mỗi người viết theo kiểu khác, code khó đọc, lỗi dễ l ocurrió, onboard thành viên mới chậm.
+- **Code review chỉ xem cú pháp, không xem logic**: bỏ sót lỗi nghiệp vụ, sau này lỗi trên production.
+- **Không ghi lại acceptance criteria**: sau này tranh luận cái gì là "xong", khách yêu cầu thêm mà không trả thêm.
+
+### Ví dụ thực tế
+Dự án WMS cho khách bán lẻ Hoa Kỳ, khách yêu cầu "hệ thống nhặt hàng thông minh" mà không rõ ràng. Tôi họp với khách, hỏi làm rõ: wave picking là gom đơn hàng theo khu vực kho, mỗi wave tối đa 50 đơn; FIFO/FEFO cho thực phẩm và điện tử; cycle count mỗi tuần một nhóm SKU. Tôi ghi acceptance criteria bằng tiếng Anh, gửi khách xác nhận. Áp dụng coding standard (tên biến tiếng Anh, phương thức nhỏ, có test 80%), code review mỗi pull request. Kết quả: sau hai tháng, wave picking hoạt động ổn định, giảm thời gian nhặt từ 45 phút xuống 25 phút mỗi đợt, khách không yêu cầu làm lại tính năng nào vì yêu cầu đã được ghi rõ từ đầu.
+
+### Trả lời mẫu khi phỏng vấn
+"Vai trò Tech Lead của tôi không chỉ viết code mà là dịch yêu cầu nghiệp vụ thành thiết kế kỹ thuật. Với wave picking, tôi thiết kế bảng wave và wave_item, giới hạn mỗi wave tối đa 50 đơn, trạng thái chuyển từ OPEN sang COMPLETED. Với FIFO/FEFO, tôi lưu ngày nhập và ngày hết hạn của mỗi lot, sắp xếp lệnh nhặt theo ngày sớm nhất, cho cửa hàng chọn chiến lược theo loại hàng. Với cycle count, tôi tạo tác vụ đếm định kỳ theo tuần, so sánh số đếm thực tế với hệ thống, chênh lệch quá 2% tạo phiếu điều chỉnh cần duyệt. Tôi áp dụng coding standard: tên biến tiếng Anh rõ ràng, phương thức nhỏ, xử lý lỗi, có unit test coverage 80%; code review mỗi pull request, ít nhất một người khác duyệt trước khi merge. Khi khách tiếng Anh đưa yêu cầu mơ hồ, tôi không gật đầu mà không hiểu, tôi hỏi lại bằng câu ngắn, đưa giả thiết và xác nhận, ghi acceptance criteria bằng tiếng Anh trước khi làm. Mẫu câu tôi hay dùng: Could you clarify what you mean by fast picking? I understand you want real-time inventory — under 5 seconds or under 1 minute? Let me confirm the acceptance criteria. Nếu yêu cầu có thể ảnh hưởng tiến độ, tôi nêu rõ và để khách quyết định ưu tiên."
+
+> Senior tip: yêu cầu mơ hồ là nguồn lỗi lớn nhất, không phải code sai. Hãy dành thời gian hỏi làm rõ và ghi lại acceptance criteria bằng tiếng Anh trước khi viết code; sửa yêu cầu sau khi đã code tốn gấp mười lần so với sửa trên giấy.`,
+  follow: [
+    'Nếu khách muốn thêm tính năng giữa sprint, bạn đánh giá ảnh hưởng thế nào và nói với khách ra sao?',
+    'Code review chỉ phát hiện lỗi cú pháp, bạn làm sao phát hiện lỗi logic nghiệp vụ trong review?',
+    'Khi wave quá lớn làm hệ thống chậm, bạn chia nhỏ wave thế nào mà không ảnh hưởng nhân viên kho?'
+  ],
+  tags: ['tech-lead', 'wave-picking', 'FIFO-FEFO', 'cycle-count', 'coding-standard', 'code-review', 'communication', 'requirements']
 }
 );

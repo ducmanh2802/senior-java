@@ -1,6 +1,6 @@
 # T3081 — 4 câu tình huống Supply Chain / Retail / WMS cho Tech Lead & Backend
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-scenario.js`
 
@@ -28,3 +28,6 @@ Mỗi câu theo AGENTS.md mục 6 (`~~~seq` hoặc `~~~flow` cho luồng nhiều
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+
+Đã thêm 4 câu vào js/data/q-scenario.js: scenario-200 (senior, ERP/ASN tích hợp + ACL + DLQ), scenario-201 (senior, Kafka vs RabbitMQ WMS), scenario-202 (lead, omnichannel tồn kho POS/website/kho trung tâm), scenario-203 (lead, Tech Lead WMS khách nước ngoài: wave/FIFO-FEFO/cycle count + coding standard + giao tiếp tiếng Anh). validate.js OK, index-light.js đã rebuild.
+Reviewed-by: kilo (T3081R)
