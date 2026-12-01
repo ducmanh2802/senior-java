@@ -14571,6 +14571,303 @@ Hằng ngày tải sao kê bank, so khớp bank_ref. Dashboard mismatch.
 > Senior tip: đừng match chỉ theo amount; bắt buộc reference trong QR động và yêu cầu bank echo reference trong webhook.`,
   followups: ['Nếu bank không echo reference?','Retry webhook backoff?','Phát hiện gian lận refund?'],
   related: ['design-001', 'design-003']
+},
+{
+  id: 'sd-092',
+  title: 'Khảo sát thu thập tại hiện trường: offline-first, đồng bộ khi có mạng (1 triệu lượt/ngày)',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn thiết kế nền tảng **khảo sát thu thập dữ liệu tại hiện trường** (kiểu ODK / KoboToolbox / CommCare): hàng chục nghìn nhân viên (điều tra viên, y tế, kiểm lâm) dùng **app trên điện thoại Android** đi thực địa, nhiều nơi **không có sóng** trong nhiều giờ đến vài ngày. App phải tải sẵn form về máy, cho điền **offline hoàn toàn** (kèm ảnh, GPS, chữ ký, ghi âm), lưu trên máy, rồi **đồng bộ (sync) khi có mạng** (thường về tới trụ sở buổi tối). Quy mô: **1 triệu lượt trả lời mỗi ngày**, nhưng lưu lượng **dồn theo đợt** lúc mọi người sync cuối ngày; mỗi trả lời có thể kèm vài MB ảnh. Yêu cầu: không mất dữ liệu đã điền, không đếm trùng khi sync lại, chống gian lận (một người điền hộ hàng loạt), xuất báo cáo và bắn webhook khi dữ liệu đã về server. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: app tải form định nghĩa (có version) về máy, điền offline nhiều ngày, lưu bền trên thiết bị, sync theo lô khi có mạng, đính kèm media (ảnh/GPS/âm thanh), server khử trùng, chấm gian lận sau khi nhận, xuất báo cáo, webhook. Non-functional: 1 triệu lượt/ngày nhưng đỉnh dồn lúc sync; không mất dữ liệu đã điền (durability trên thiết bị); sync phải idempotent (mất mạng giữa chừng, gửi lại không nhân đôi); media lớn nên upload phải resumes được; p99 sync không quá vài giây. Hỏi: form có sửa giữa chiến dịch không (versioning), một thiết bị đổi điều tra viên không, có xoá dữ liệu từ xa (remote wipe) không, PII nhạy cảm không. Out-of-scope: phân tích văn bản bằng AI, thanh toán.` },
+    { name: 'Estimation', minutes: 5, guide: `1.000.000 lượt/ngày. Giả sử 50.000 điều tra viên, mỗi người ~20 lượt/ngày. Họ sync trong khung 18:00-22:00 (4 giờ = 14.400 giây): 1.000.000 / 14.400 ~ 69 lượt/s trung bình trong khung, đỉnh x5 ~ 350 lượt/s. Dữ liệu có cấu trúc: 1.000.000 x 2 KB = 2 GB/ngày. Media mới là gánh nặng: giả sử 1 ảnh / 5 lượt, ảnh ~2 MB => 200.000 ảnh x 2 MB = 400 GB/ngày. Kết luận: điểm nghẽn là **upload media** và **đợt sync dồn**, không phải ghi text; cần upload resumable, tách media khỏi response, khử trùng theo hash.` },
+    { name: 'API & data model', minutes: 5, guide: `API: GET /forms/assignments?device_id= (danh sách form + version), POST /sync/batch (đẩy một lô response + local_seq, có batch_id), POST /media/uploads (yêu cầu presigned PUT), POST /media/uploads/{id}/complete (xác nhận sha256), GET /reports, POST /webhooks. Dữ liệu: form_definition(id, version, schema jsonb, status), form_assignment(form_id, device_group, valid_from, valid_to), response(id UUID, form_id, form_version, device_id, local_seq, respondent_token, event_time, sync_time, status, dup_of), answer(response_id, question_id, value jsonb), media(id, response_id, kind, s3_key, sha256, size, status), sync_batch(device_id, batch_id, received, last_seq, received_at). UNIQUE(device_id, local_seq) để khử trùng; UNIQUE(device_id, batch_id) idempotent theo lô.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: App (Room/SQLite mã hoá, form version + hàng đợi sync) -> Sync gateway (nhận lô, xác thực thiết bị, tách media) -> Kafka (responses, partition theo device_id để giữ thứ tự) -> Processor (khử trùng theo device_id+local_seq, chấm gian lận deferred, xác minh media sha256) -> DB phân vùng + S3 media; outbox -> webhook; export batch. Giải thích vì sao sync theo lô + resumable, vì sao tách media khỏi response, vì sao khử trùng phải ở server chứ không tin app.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: durability trên thiết bị (ghi bền trước khi báo "đã lưu", không nhận khi chưa ghi xong); idempotency xuyên reinstall (device_id ổn định bằng khoá phần cứng, local_seq, hash nội dung); lệch giờ thiết bị (event_time so với sync_time, chống lùi); form version lệch (thiết bị dùng version cũ, chấp nhận kèm version hoặc từ chối và yêu cầu cập nhật); upload media resumable + khử trùng theo sha256; chống gian lận khi offline (không captcha realtime được, phải chấm điểm sau: tốc độ điền, trùng nội dung, GPS bất thường, fingerprint thiết bị); nén và kiểm soát băng thông; remote wipe; failure modes (sync đứt giữa chừng, thiết bị mất, trùng lô, media rác).` }
+  ],
+  rubric: [
+    'Hiểu đặc thù offline-first: app phải hoạt động không mạng nhiều ngày, dữ liệu nằm trên thiết bị trước khi lên server',
+    'Durability trên thiết bị: chỉ báo "đã lưu" sau khi ghi bền (Room/SQLite), tránh mất khi tắt máy giữa chừng',
+    'Đồng bộ theo lô + idempotent: UNIQUE(device_id, local_seq) và batch_id để gửi lại không nhân đôi',
+    'Định danh thiết bị ổn định (khoá phần cứng) để khử trùng xuyên reinstall, không tin app tự khai',
+    'Tách media khỏi response: upload resumable lên S3 bằng presigned URL, khử trùng theo sha256, xác nhận sha256 khi hoàn tất',
+    'Xử lý lệch giờ: event_time do thiết bị ghi, sync_time do server đóng dấu; sắp xếp và chống lùi theo device',
+    'Form có version: response gắn form_version; thiết bị dùng version cũ thì chấp nhận kèm cảnh báo hoặc từ chối',
+    'Chống gian lận deferred (chấm điểm sau khi nhận): tốc độ điền, trùng nội dung, GPS/fingerprint bất thường, quarantine',
+    'Xuất báo cáo và webhook bất đồng bộ sau khi dữ liệu về server; không làm chậm đường sync',
+    'Failure modes (sync đứt, mất thiết bị, media rác, đợt sync dồn) và giám sát tỉ lệ sync thành công, độ trễ, trùng'
+  ],
+  reference: `**Tóm tắt:** Khảo sát hiện trường là bài toán **offline-first**: dữ liệu được điền và lưu bền trên điện thoại khi không có mạng, rồi **đồng bộ theo lô** khi có sóng. Ba quyết định chính: (1) coi **thiết bị là nguồn tạm thời**, app ghi bền (Room/SQLite) trước khi báo "đã lưu", mất mạng không được làm mất dữ liệu; (2) sync phải **idempotent** bằng (device_id, local_seq) và batch_id, vì mạng chập chờn sẽ gửi lại; (3) **media tách khỏi response**, upload resumable lên object storage và khử trùng theo hash. Chống gian lận phải **chấm sau khi nhận** (offline không captcha realtime được). Đợt sync dồn cuối ngày là điểm nghẽn thật, không phải tổng lưu lượng ngày.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Offline-first:** thiết kế để app chạy bình thường khi không có mạng; mọi thao tác ghi vào bộ nhớ cục bộ trước, đồng bộ sau. Khác với app web luôn cần mạng.
+- **Đồng bộ theo lô (batch sync):** gom nhiều trả lời gửi một lần thay vì gửi từng cái, để tiết kiệm pin, băng thông và số lần bắt tay.
+- **Idempotent (thực hiện nhiều lần như một):** gửi lại cùng một lô nhiều lần vẫn chỉ tạo một bản ghi, nhờ khoá duy nhất.
+- **Presigned URL:** link tải lên tạm thời do server cấp, cho phép app upload thẳng lên object storage mà không qua server.
+- **sha256:** hàm băm sinh ra chuỗi 64 ký tự đại diện nội dung file; hai file giống nhau có cùng hash, dùng để phát hiện trùng.
+
+### Yêu cầu và quy mô
+- Hàng chục nghìn điều tra viên, app Android điền offline nhiều giờ đến vài ngày.
+- 1 triệu lượt trả lời/ngày, đỉnh dồn lúc sync cuối ngày; mỗi lượt có thể kèm vài MB ảnh.
+- Không mất dữ liệu đã điền; sync idempotent; chống gian lận; xuất báo cáo; webhook.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Sync trung bình trong khung 4 giờ | 1.000.000 / 14.400 | ~69 lượt/s |
+| Sync đỉnh (x5) | 69 x 5 | ~350 lượt/s |
+| Dữ liệu có cấu trúc/ngày | 1.000.000 x 2 KB | ~2 GB |
+| Ảnh/ngày (1 ảnh / 5 lượt) | 200.000 x 2 MB | ~400 GB |
+| Dung lượng mỗi thiết bị (20 lượt + ảnh) | 20 x 2 KB + 4 x 2 MB | ~8 MB |
+
+Kết luận: 350 lượt/s là nhỏ với DB; **400 GB ảnh/ngày** và **đợt dồn** mới là thách thức. Upload phải resumable, tách khỏi response, khử trùng theo hash để retry không nhân đôi.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE form_definition (
+  id       UUID PRIMARY KEY,
+  version  INT  NOT NULL,
+  schema   JSONB NOT NULL,
+  status   VARCHAR(12) NOT NULL,          -- DRAFT, PUBLISHED, CLOSED
+  UNIQUE (id, version)
+);
+CREATE TABLE response (
+  id                UUID PRIMARY KEY,
+  form_id           UUID NOT NULL,
+  form_version      INT  NOT NULL,
+  device_id         VARCHAR(64) NOT NULL, -- định danh thiết bị ổn định
+  local_seq         BIGINT NOT NULL,       -- số thứ tự tăng dần trên máy
+  respondent_token  VARCHAR(64),
+  event_time        TIMESTAMPTZ NOT NULL,  -- giờ thiết bị ghi
+  sync_time         TIMESTAMPTZ NOT NULL DEFAULT now(), -- giờ server nhận
+  status            VARCHAR(12) NOT NULL,  -- RECEIVED, QUARANTINED, DUP
+  dup_of            UUID,
+  UNIQUE (device_id, local_seq)
+);
+CREATE TABLE answer (
+  response_id  UUID NOT NULL,
+  question_id  VARCHAR(40) NOT NULL,
+  value        JSONB NOT NULL,
+  PRIMARY KEY (response_id, question_id)
+);
+CREATE TABLE media (
+  id           UUID PRIMARY KEY,
+  response_id  UUID NOT NULL,
+  kind         VARCHAR(10) NOT NULL,        -- PHOTO, AUDIO, SIGN
+  s3_key       VARCHAR(256),
+  sha256       CHAR(64),
+  size_bytes   BIGINT,
+  status       VARCHAR(12) NOT NULL,        -- PENDING, UPLOADED, VERIFIED
+  UNIQUE (sha256)
+);
+CREATE TABLE sync_batch (
+  device_id    VARCHAR(64) NOT NULL,
+  batch_id     UUID NOT NULL,
+  received     INT NOT NULL,
+  last_seq     BIGINT NOT NULL,
+  received_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (device_id, batch_id)
+);
+~~~
+response phân vùng theo sync_time; UNIQUE(device_id, local_seq) là chốt chống trùng; media khử trùng theo sha256.
+
+### Kiến trúc
+~~~text
+App Android (Room/SQLite mã hoá, form version + hàng đợi sync)
+   | 1. tải form theo assignment (có version)
+   | 2. điền offline, ghi bền, đánh local_seq tăng dần
+   | 3. khi có mạng: gom lô -> POST /sync/batch
+   v
+Sync gateway (xác thực thiết bị, tách media, nhận lô)
+   | responses -> Kafka (partition theo device_id)
+   | media     -> presigned S3 (resumable)
+   v
+Processor (khử trùng device_id+local_seq, chấm gian lận, xác minh sha256)
+   |-> DB (partition theo sync_time)   |-> S3 media
+   |-> outbox -> Webhook dispatcher
+   |-> Export worker -> CSV/Parquet -> presigned URL
+~~~
+
+~~~seq
+title: Đồng bộ một lô trả lời offline kèm ảnh
+actors: App | Sync gateway | Kafka | Processor | DB | S3
+App -> App: ghi bền response + media vào Room, local_seq++
+App -> Sync gateway: POST /sync/batch (batch_id, các response)
+Sync gateway -> DB: ghi sync_batch (idempotent theo batch_id)
+Sync gateway --> App: 202 (đã nhận lô)
+App -> S3: upload ảnh (presigned PUT, resumable)
+App -> Sync gateway: POST /media/complete (sha256)
+Sync gateway -> Kafka: produce responses (partition theo device_id)
+Kafka --> Processor: consume
+Processor -> DB: khử trùng (device_id, local_seq) rồi INSERT
+Processor -> S3: xác minh sha256 khớp
+Processor -> App: (tuỳ chọn) xác nhận đã chốt
+~~~
+
+- **Ghi bền trước khi báo "đã lưu":** app chỉ hiện "đã lưu" sau khi Room/SQLite commit; tắt máy giữa chừng không mất.
+- **Tách media:** response và ảnh đi hai đường; ảnh upload thẳng S3 bằng presigned URL, resumable khi mạng chập.
+- **Khử trùng ở server:** unique(device_id, local_seq) + batch_id; app không được tin, vì reinstall có thể reset local_seq.
+
+### Chống gian lận khi offline (deferred)
+- Offline không captcha realtime được, nên **chấm điểm sau khi nhận**: tốc độ điền (quá nhanh là nghi), trùng nội dung (hash câu trả lời giống hàng loạt), GPS lệch vùng, fingerprint thiết bị, số lượt/ngày bất thường.
+- Nghi ngờ thì **quarantine** (status = QUARANTINED), không xoá thẳng, để điều tra viên xác minh.
+- Một người điền hộ: giới hạn số lượt/thiết bị/ngày, cảnh báo khi vượt; đối chiếu respondent_token.
+
+### Lệch giờ và form version
+- **event_time** do thiết bị ghi (có thể sai giờ), **sync_time** do server đóng dấu; sắp xếp báo cáo theo sync_time, hiển thị event_time kèm cảnh báo nếu lệch quá ngưỡng.
+- **Form version:** response gắn form_version. Thiết bị dùng version cũ: chấp nhận kèm cờ "cũ" (để phân tích đúng) hoặc từ chối và yêu cầu tải version mới; không âm thầm đổi schema.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Mất mạng giữa lô | Không biết đã nhận chưa | batch_id idempotent, gửi lại an toàn |
+| App báo "đã lưu" nhưng chưa ghi bền | Mất dữ liệu khi tắt máy | Chỉ báo sau khi commit Room |
+| Reinstall reset local_seq | Trùng id | device_id ổn định + hash nội dung + respondent_token |
+| Upload ảnh đứt | Thiếu media | Resumable, xác nhận sha256, đánh dấu PENDING |
+| Sync dồn cuối ngày | Quá tải | Gateway scale ngang, hàng đợi, trải giờ sync |
+| Thiết bị mất | Rò PII | Mã hoá máy, remote wipe, không log PII |
+
+### Giám sát
+- Tỉ lệ sync thành công theo khung giờ, độ trễ event_time -> sync_time, số lô gửi lại, tỉ lệ khử trùng, kích thước hàng đợi sync, số media PENDING quá hạn, số response quarantine, dung lượng ảnh/ngày.
+
+### Ví dụ đời thực
+Một chương trình điều tra y tế 30.000 điều tra viên, mỗi người điền 20 phiếu/ngày. Ban đầu app gửi từng response kèm ảnh ngay khi có mạng, server ghi đồng bộ. Kết quả giờ sync 19:00: p99 45 giây, 8% lô thất bại do timeout, và 3% response bị đếm trùng vì điều tra viên bấm gửi lại. Nhóm sửa: (1) gom lô + batch_id idempotent; (2) tách ảnh upload resumable lên S3, xác nhận sha256; (3) khử trùng server theo (device_id, local_seq); (4) trải giờ sync theo nhóm. Sau sửa: p99 sync còn 6 giây, trùng về 0%, tỉ lệ sync thành công 99,6%, ảnh thiếu giảm còn 0,2%.
+
+### Trả lời mẫu khi phỏng vấn
+"Em thiết kế theo hướng offline-first: app Android lưu form version và trả lời vào Room mã hoá, chỉ báo 'đã lưu' sau khi ghi bền, nên mất mạng nhiều ngày vẫn không mất dữ liệu. Khi có sóng, app gom lô và đẩy qua sync gateway; mỗi response có (device_id, local_seq) và mỗi lô có batch_id, server khử trùng bằng unique constraint nên gửi lại không nhân đôi. Ảnh em tách khỏi response, upload resumable lên S3 bằng presigned URL rồi xác nhận sha256 để khử trùng theo hash. Vì offline không captcha realtime được, em chấm gian lận sau khi nhận: tốc độ điền, trùng nội dung, GPS và fingerprint, nghi thì quarantine. Đồng bộ theo sync_time do server đóng dấu, response gắn form_version để phân tích đúng. Báo cáo và webhook chạy async sau khi dữ liệu về server. Em giám sát tỉ lệ sync thành công, độ trễ, trùng và media PENDING; điểm nghẽn thật là đợt sync dồn cuối ngày và dung lượng ảnh, nên em scale gateway ngang và trải giờ sync."
+
+> Senior tip: với offline-first, "đã lưu" trên app là một lời hứa với người dùng ngoài thực địa — chỉ được nói sau khi ghi bền, vì họ không có mạng để gửi lại ngay. Và đừng bao giờ tin local_seq của app: reinstall hay đổi máy có thể reset, nên định danh thiết bị phải ổn định và khử trùng phải dựa trên (device_id, local_seq) cộng hash nội dung. Sai lầm đắt nhất là gửi từng response kèm ảnh đồng bộ — giờ sync dồn cuối ngày sẽ biến 350 lượt/s thành một cơn lũ timeout; batch + resumable + tách media là thứ giữ hệ thống sống.`,
+  followups: [
+    'Một điều tra viên mất điện thoại giữa chiến dịch: bạn khôi phục dữ liệu đã điền và chống rò PII thế nào?',
+    'Form bị sửa giữa chiến dịch (thêm câu hỏi bắt buộc): thiết bị đang dùng version cũ phải xử lý ra sao để không sai số liệu?',
+    'Cần bản đồ realtime các điểm đã khảo sát trong ngày: bạn tổng hợp vị trí và trạng thái sync thế nào cho nhẹ?',
+    'Một nhóm điều tra viên bị nghi điền khống ồ ạt: bạn điều tra và xử lý bằng dữ liệu nào, tránh oan?',
+    '200.000 điều tra viên và 10 triệu lượt/ngày: kiến trúc sync và S3 thay đổi ra sao?'
+  ],
+  related: ['design-028', 'design-067', 'design-070']
+},
+{
+  id: 'sd-093',
+  title: 'Log tập trung 200 service khi một service "bão log": bảo vệ pipeline, ưu tiên ERROR (góc production)',
+  kind: 'bigtech',
+  level: 'lead',
+  prompt: `Bạn vận hành **hệ thống log tập trung** cho 200 microservice trên Kubernetes (thu thập, hot 7 ngày, cold 30 ngày, tìm kiếm full-text + traceId, cảnh báo tỉ lệ lỗi, kiểm soát chi phí). Vấn đề lần này là **một service gặp "bão log"**: sau một lần deploy lỗi, payment-service rơi vào vòng lặp retry + crash-loop, mỗi giây ghi hàng chục nghìn dòng stacktrace, chiếm hơn nửa tổng lưu lượng và làm **hot store quá tải, ingest trễ hàng chục phút** — đúng lúc kỹ sư cần tìm log để xử lý sự cố thì lại không tìm được. Bạn được yêu cầu thiết kế lại đường log để **pipeline tự bảo vệ**: không bao giờ rớt log ERROR, giữ công bằng giữa các service (một service không được làm chết cả hệ), giảm tải có kiểm soát (load shedding) và vẫn biết mình đã bỏ bao nhiêu dòng. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: thu thập stdout JSON, hot/cold, full-text + traceId, cảnh báo tỉ lệ lỗi; và yêu cầu mới: chống bão log, ưu tiên ERROR, công bằng theo service, load shedding có đếm, giữ 100% cold. Non-functional: ERROR/WARN không được rớt; một service tối đa X% pipeline; hot store không sập khi một nguồn điên; chi phí không nổ. Hỏi: "bão log" do đâu (retry storm, exception log trong vòng lặp), ngưỡng công bằng, ai đặt policy theo service, có tách tenant không. Phân biệt load shedding (chủ động bỏ bớt) với mất log ngoài ý muốn.` },
+    { name: 'Estimation', minutes: 5, guide: `Bình thường 200 service x 50 dòng/s = 10.000 dòng/s, đỉnh x5 = 50.000 dòng/s. Bão log: payment-service 1.000 pod x 20 dòng/s stacktrace = 20.000 dòng/s chỉ từ một service, tức gấp ~2 lần tổng bình thường, hot store sized cho 50.000 dòng/s bị đẩy qua ngưỡng. Nếu không chặn, 20.000 dòng/giây x 300 byte = 6 MB/s rác tràn vào index. Giải pháp: token bucket theo service ở agent (ví dụ trần 500 dòng/s/service), ERROR/WARN đi thẳng không tính trần; phần vượt bị load shed và đếm. Index chỉ nhận phần đã lọc => hot store không quá tải.` },
+    { name: 'API & data model', minutes: 5, guide: `Không đổi API tìm kiếm: GET /search?q=&service=&level=&traceId=&from=&to=. Bổ sung chính sách và đếm: ingest_policy(service_id, max_lines_per_sec, priority_class, action OVERFLOW=DROP|QUEUE), drop_counter(service_id, window, dropped_lines, reason). Log entry vẫn (timestamp, service, namespace, pod, level, trace_id, message, fields). Cold vẫn 100% (Parquet) để điều tra và re-index. Giám sát thêm: drop theo service, ingest lag, tỉ lệ ERROR bị drop (phải = 0).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Pod stdout -> Agent (DaemonSet, token bucket theo service, ERROR bypass, buffer đĩa có trần) -> Kafka (partition theo service, topic riêng cho ERROR) -> Processor (ưu tiên ERROR, adaptive sampling INFO khi áp lực, load shed + drop_counter) -> Hot store; Cold sink 100%; Alert đọc luồng đầy đủ TRƯỚC khi shed. Giải thích vì sao chặn ở agent (gần nguồn, tiết kiệm băng thông), vì sao ERROR có topic/luồng riêng, vì sao cold 100% và alert trước shed.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: token bucket theo service và công bằng (một nguồn không chiếm hết); priority queue ERROR/WARN; adaptive sampling INFO theo áp lực (chỉ khi hot store chậm); buffer đĩa có trần + backpressure để không làm chết app; circuit breaker tới hot store; drop_counter để biết đã bỏ gì (không "mất âm thầm"); cold 100% + re-index; retry storm là lỗi ứng dụng cần fix gốc (đừng chỉ che); alert trên luồng đầy đủ; cardinality; failure modes (agent chết, Kafka lag, buffer tràn, ERROR dính token bucket, service không có traceId).` }
+  ],
+  rubric: [
+    'Nhận diện "bão log" là retry/crash-loop ở ứng dụng và có thể làm sập chính hệ thống observability khi cần nhất',
+    'Chặn gần nguồn: token bucket theo service ở agent, trần dòng/giây để một service không chiếm hết pipeline',
+    'Ưu tiên ERROR/WARN: đi luồng/topic riêng, không tính trần, đảm bảo tỉ lệ rớt ERROR = 0',
+    'Load shedding có kiểm soát + drop_counter: biết chính xác đã bỏ bao nhiêu dòng của service nào, không mất âm thầm',
+    'Adaptive sampling INFO chỉ khi hệ thống dưới áp lực, trở lại bình thường thì ghi đầy đủ',
+    'Buffer đĩa có trần + backpressure + circuit breaker để không làm chết ứng dụng và không sập hot store',
+    'Cold lưu 100% (Parquet) để điều tra và re-index; load shed chỉ ảnh hưởng hot index',
+    'Alert chạy trên luồng đầy đủ trước khi shed để không bỏ sót sự cố; tỉ lệ lỗi ERROR không bị che',
+    'Công bằng đa tenant: policy theo service/namespace, tránh noisy neighbor; cardinality thấp',
+    'Failure modes (agent chết, buffer tràn, Kafka lag, ERROR dính trần) và giám sát drop theo service, ingest lag'
+  ],
+  reference: `**Tóm tắt:** "Bão log" là khi một service (thường do retry/crash-loop) phát ra lượng log khổng lồ, làm **chính hệ thống log sập** đúng lúc cần nó. Bài học: pipeline phải **tự bảo vệ và công bằng**. Bốn lớp: (1) **token bucket theo service ở agent** để một nguồn không chiếm hết, ERROR/WARN **đi luồng riêng không tính trần**; (2) **load shedding có đếm** (drop_counter) để biết đã bỏ gì, không mất âm thầm; (3) **adaptive sampling INFO** chỉ khi quá tải; (4) **cold 100% + alert trước shed** để không bỏ sót bằng chứng. Quan trọng nhất: bão log là **lỗi ứng dụng**, phải fix gốc chứ không chỉ che.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Bão log (log storm):** một nguồn phát log với tốc độ gấp hàng chục lần bình thường, thường do lặp lỗi (retry) hoặc in stacktrace trong vòng lặp.
+- **Token bucket (xô token):** thuật toán giới hạn tốc độ: mỗi khoảng thời gian được cấp một số "token", mỗi dòng log tốn một token; hết token thì phải chờ hoặc bị bỏ. Giới hạn theo từng service.
+- **Load shedding (giảm tải chủ động):** khi quá tải, chủ động bỏ bớt dữ liệu kém quan trọng (INFO) để giữ hệ thống sống, thay vì để nó sập và mất hết.
+- **Backpressure (áp lực ngược):** khi hạ tầng bên dưới chậm, tín hiệu "chậm lại" lan ngược lên trên để không dồn ứ.
+- **Cardinality:** số giá trị khác nhau của một trường; để giá trị cao (userId) vào index làm nó nổ.
+
+### Yêu cầu và quy mô
+- 200 service, bình thường 10.000 dòng/s, đỉnh 50.000 dòng/s.
+- Một service bão log ~20.000 dòng/s; hot store không được sập; ERROR không được rớt.
+- Công bằng giữa service; load shedding có đếm; cold 100%; chi phí không nổ.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Bình thường | 200 x 50 | 10.000 dòng/s |
+| Đỉnh bình thường (x5) | 10.000 x 5 | 50.000 dòng/s |
+| Bão log một service | 1.000 pod x 20 | 20.000 dòng/s |
+| Băng thông rác nếu không chặn | 20.000 x 300 byte | ~6 MB/s |
+| Trần đề xuất mỗi service | cấu hình | 500 dòng/s |
+| ERROR/WARN | đi luồng riêng | không tính trần |
+
+Kết luận: 20.000 dòng/s từ một service gấp ~2 lần tổng bình thường; token bucket 500 dòng/s/service chặn ngay tại agent, phần vượt bị shed và đếm, hot store không quá tải.
+
+### Kiến trúc
+~~~text
+Pod (stdout JSON) -> Agent (DaemonSet, mỗi node)
+   |  token bucket theo service (trần 500 dòng/s)
+   |  ERROR/WARN -> luồng riêng (không tính trần)
+   |  buffer đĩa CÓ TRẦN + backpressure
+   v
+Kafka (log.raw partition theo service; log.error topic riêng)
+   |                         \
+   v                          v
+Processor (ưu tiên ERROR)   Alert engine (đọc luồng ĐẦY ĐỦ, trước shed)
+   |  adaptive sampling INFO khi áp lực
+   |  load shed + drop_counter(service, window, dropped)
+   v
+Hot store (OpenSearch/Loki, index)   Cold sink <- 100% (Parquet) -> S3
+~~~
+
+~~~seq
+title: Một service bão log, pipeline tự bảo vệ
+actors: Pod | Agent | Kafka | Processor | Hot store | Alert engine
+Pod -> Agent: phát 20.000 dòng/s (stacktrace)
+Agent -> Agent: token bucket 500/s/service, ERROR bypass
+Agent -> Kafka: 500 dòng/s INFO (phần vượt -> drop_counter)
+Agent -> Kafka: ERROR/WARN đẩy luồng riêng, không rớt
+Kafka --> Processor: consume (ưu tiên ERROR)
+Processor -> Hot store: ghi ERROR + INFO đã lọc
+Alert engine -> Hot store: đọc luồng đầy đủ tính tỉ lệ lỗi
+Processor -> Processor: hot store chậm -> adaptive sampling INFO
+~~~
+
+- **Chặn ở agent:** gần nguồn, tiết kiệm băng thông Kafka và hot store; ERROR không tính trần.
+- **Luồng ERROR riêng:** đảm bảo sự cố luôn ghi được, không bị INFO lấn.
+- **drop_counter:** mỗi lần shed, tăng bộ đếm theo (service, window, reason); dashboard hiện "đã bỏ N dòng" để không ai tưởng mất âm thầm.
+
+### Vì sao không chỉ "tăng hot store"
+- Bão log là **retry/crash-loop ở ứng dụng**: 20.000 dòng/s toàn stacktrace lặp. Tăng hot store chỉ là đốt tiền chữa triệu chứng; phải fix gốc (backoff, log một lần rồi tóm tắt, circuit breaker).
+- Trong lúc chờ fix, pipeline phải **tự bảo vệ** để observability không sập; đó là mục tiêu của token bucket + load shedding.
+
+### Công bằng và đa tenant
+- Chính sách theo service/namespace: mỗi service một trần; ERROR luôn ưu tiên.
+- Một service không được chiếm hết Kafka partition hay hot store; noisy neighbor bị chặn.
+- Không đưa giá trị cardinality cao vào index; traceId để trường riêng.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Agent chết trên node | Mất log tạm thời | DaemonSet chạy lại, buffer đĩa có trần giữ log |
+| Buffer đĩa tràn | Drop log | Backpressure, cảnh báo, ưu tiên ERROR |
+| ERROR dính token bucket | Rớt bằng chứng | ERROR/WARN bypass trần, topic riêng |
+| Kafka lag | Vào store trễ | Giám sát lag, scale consumer, shed sớm |
+| Hot store chậm | Ghi treo | Circuit breaker, adaptive sampling INFO |
+| Service không có traceId | Khó ghép | Fallback theo service + pod, cảnh báo thiếu traceId |
+
+### Giám sát
+- Drop theo service và reason, ingest lag, tỉ lệ ERROR bị drop (phải = 0), buffer đĩa theo node, kích thước hot/cold, số service vượt trần, tỉ lệ adaptive sampling, chi phí index.
+
+### Ví dụ đời thực
+Sau một lần deploy, payment-service rơi vào vòng lặp: gọi một API lỗi, bắt exception rồi log cả stacktrace, retry ngay không backoff. 1.000 pod cùng lúc tạo ~20.000 dòng/s, hot store CPU 100%, ingest lag 25 phút. Đúng lúc đó một sự cố khác xảy ra nhưng kỹ sư không tìm được log vì truy vấn timeout. Nhóm xử lý: (1) bật token bucket 500 dòng/s/service ở agent, ERROR bypass; (2) processor adaptive sampling INFO khi hot store chậm; (3) load shed INFO kèm drop_counter; (4) cold vẫn 100%; (5) fix gốc: thêm backoff + circuit breaker + log tóm tắt "đã lặp N lần". Kết quả: ingest lag về 3 giây, rớt 2,3 triệu dòng INFO nhưng **0 dòng ERROR**, và sự cố được điều tra trong 2 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Em coi bão log là một sự cố hạ tầng observability: một service retry/crash-loop phát log gấp hàng chục lần có thể làm sập chính hệ thống log. Em bảo vệ pipeline ở bốn lớp. Đầu tiên, token bucket theo service ngay tại agent, trần dòng/giây, nhưng ERROR/WARN đi luồng riêng không tính trần để không bao giờ rớt bằng chứng. Thứ hai, load shedding có đếm: phần vượt trần bị bỏ nhưng drop_counter ghi rõ đã bỏ bao nhiêu dòng của service nào, không mất âm thầm. Thứ ba, adaptive sampling INFO chỉ khi hot store dưới áp lực, bình thường thì ghi đủ. Thứ tư, cold vẫn 100% Parquet và alert chạy trên luồng đầy đủ trước khi shed, nên tỉ lệ lỗi không bị che. Quan trọng nhất, em luôn nhấn mạnh bão log là lỗi ứng dụng, phải fix gốc bằng backoff và circuit breaker, còn các lớp trên chỉ để observability sống sót trong lúc chờ fix. Em giám sát drop theo service, ingest lag và tỉ lệ ERROR bị rớt — chỉ số này phải luôn bằng 0."
+
+> Senior tip: trong log tập trung, câu hỏi production sắc nhất không phải "chọn ES hay Loki" mà là "khi một service phát điên, ai bảo vệ pipeline?". Câu trả lời non là "tăng capacity"; câu trả lời senior là "token bucket theo nguồn + ERROR đi luồng riêng + load shedding có đếm + cold 100%". Và đừng bao giờ để việc giảm tải trở thành mất log âm thầm: drop_counter và tỉ lệ ERROR bị rớt = 0 là hai con số phải hiện trên dashboard. Cuối cùng, bão log gần như luôn là bug retry — observability tốt giúp bạn thấy nhanh, nhưng chỉ fix gốc mới chấm dứt được.`,
+  followups: [
+    'Nếu chính agent trên node bị quá tải vì một pod bão log, bạn chặn ở đâu và tránh ảnh hưởng pod khác trên cùng node?',
+    'Bạn cần chứng minh với kiểm toán rằng không có ERROR nào bị rớt trong 30 ngày: bạn lưu và đối soát bằng chứng thế nào?',
+    'Một service cố tình gửi log quá trần liên tục: bạn phân biệt "lỗi thật" và "lạm dụng", xử lý ra sao?',
+    'Chi phí hot store vẫn tăng dù đã load shedding: bạn dùng thêm tiering hay sampling nào?',
+    '200 service tăng lên 2.000 service, mỗi service tự do cấu hình log: bạn giữ công bằng và chính sách tập trung thế nào?'
+  ],
+  related: ['design-019', 'design-069', 'design-070']
 }
 
 ];

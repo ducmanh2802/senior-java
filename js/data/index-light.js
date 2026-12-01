@@ -4103,6 +4103,8 @@ window.DATA_INDEX = {
     {"id":"sd-089","title":"QR thanh toán cho merchant (VietQR)"},
     {"id":"sd-090","title":"Chấm công nhà máy: dữ liệu offline và tính công ca đêm (góc production)"},
     {"id":"sd-091","title":"QR thanh toán merchant: webhook mất và reconciliation (góc production)"},
+    {"id":"sd-092","title":"Khảo sát thu thập tại hiện trường: offline-first, đồng bộ khi có mạng (1 triệu lượt/ngày)"},
+    {"id":"sd-093","title":"Log tập trung 200 service khi một service \"bão log\": bảo vệ pipeline, ưu tiên ERROR (góc production)"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
