@@ -1,6 +1,6 @@
 # T3049 — #/ckad: "Kinh nghiệm thi thật" + tài nguyên luyện + sơ đồ kiến trúc cluster
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/ckad.js`, `css/views/ckad.css`
 
@@ -24,3 +24,13 @@ Nghiệm thu: `node --check js/views/ckad.js`; script Node tạm với `scripts/
 Xong: `Status: DONE` + Notes.
 
 ## Notes
+
+Đã thêm 3 thẻ vào #/ckad (viewHome trong js/views/ckad.js), giữ nguyên toàn bộ nội dung hiện có (video nhúng, ô bài làm, Killercoda):
+
+- 🧭 Kinh nghiệm phòng thi: môi trường thi (mỗi câu terminal/SSH riêng → alias mất khi sang câu), khối alias kubectl, proctoring, lộ trình ôn, tiết kiệm (App.md).
+- 📚 Tài nguyên luyện thêm: 3 link đã kiểm tra `curl -sIL` đều 200 (github.com/TiPunchLabs/ckad-dojo, killer.sh, killercoda.com/playgrounds/scenario/kubernetes), mở tab mới rel=noopener (App.md chuyển `[text](url)` sang `<a target="_blank" rel="noopener">`).
+- 🧩 Ngoài phạm vi CKAD: 2 sơ đồ `~~~flow` (thành phần control plane + node dùng `group`; luồng kubectl apply → etcd → Deployment controller → ReplicaSet → scheduler → kubelet → runtime → status ngược) + giải thích từng thuật ngữ (Pod, node, cluster, control plane, etcd, kube-apiserver, kube-scheduler, kube-controller-manager, kubelet, container runtime, kube-proxy).
+
+css/views/ckad.css: không cần đổi (dùng `.card .md` và `.diagram` có sẵn trong base.css).
+
+verify: `node --check js/views/ckad.js` OK; render qua `scripts/browser-shim.js` có `<svg`, không `undefined`/`NaN`, đủ 3 thẻ; `node scripts/validate.js` → `OK — không có lỗi.` Cảnh báo `path.js` (bài học không trong PATH) là cảnh báo cũ, không liên quan và không do file này sở hữu → không sửa theo AGENTS.md mục 3.Reviewed-by: verify-only (code/UI task)

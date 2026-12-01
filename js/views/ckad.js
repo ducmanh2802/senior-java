@@ -88,6 +88,99 @@
   }
   const head = sub => '<section class="page-head"><h2>🚢 CKAD: Certified Kubernetes Application Developer</h2><p>' + sub + '</p></section>';
 
+  function examTipsCard() {
+    const md =
+      '### 🧭 Kinh nghiệm phòng thi (theo người vừa thi 12/2026)\n' +
+      '\n' +
+      '**Môi trường thi:** bạn làm trên remote desktop có sẵn VSCodium + terminal. Mỗi câu là một terminal/SSH riêng vào một cluster khác, nên alias/export gõ trong shell sẽ **mất khi sang câu mới**. Mẹo: đầu giờ mở một file text, soạn sẵn khối alias dưới rồi dán vào mỗi terminal mới; luôn chạy lệnh đổi context/ssh ghi ở đầu câu.\n' +
+      '\n' +
+      '~~~bash\n' +
+      'alias k=kubectl\n' +
+      'export do="--dry-run=client -o yaml"\n' +
+      'export now="--force --grace-period 0"\n' +
+      'source <(kubectl completion bash)\n' +
+      'complete -o default -F __start_kubectl k\n' +
+      '~~~\n' +
+      '\n' +
+      '**Proctoring (giam soát):** bàn trống (chỉ laptop + chuột), quay camera quanh phòng, trên và dưới bàn, chỉ vị trí đặt điện thoại; giữ mặt luôn trong khung hình (ngồi trượt xuống ghế sẽ bị nhắc); không đọc to đề.\n' +
+      '\n' +
+      '**Lộ trình ôn mẫu:** 1 khoá lý thuyết → lab nhiều (KodeKloud mạnh về lab) → mock (8–10 đề) → 2 phiên killer.sh đi kèm voucher thi để quen áp lực thời gian và giao diện.\n' +
+      '\n' +
+      '**Tiết kiệm:** phí thi cao; chờ đợt giảm giá của Linux Foundation (thường quanh Black Friday / Cyber Monday).\n' +
+      '\n' +
+      '> Senior tip: đề thật cho sẵn context cho từng bài. Luôn chạy {{kubectl config use-context}} ở đầu bài trước khi làm — sai context là mất trọn điểm bài đó.\n';
+    return '<div class="card md">' + App.md(md) + '</div>';
+  }
+
+  function resourcesCard() {
+    const md =
+      '### 📚 Tài nguyên luyện thêm\n' +
+      '\n' +
+      'Mở mỗi link ở tab mới. Dưới đây là nguồn đã kiểm tra trực tiếp:\n' +
+      '\n' +
+      '- [TiPunchLabs CKAD Dojo](https://github.com/TiPunchLabs/ckad-dojo) — 20 đề mock miễn phí sát format thi\n' +
+      '- [killer.sh](https://killer.sh) — simulator chính thức (2 phiên đi kèm khi mua kỳ thi)\n' +
+      '- [Killercoda Kubernetes playground](https://killercoda.com/playgrounds/scenario/kubernetes) — terminal Kubernetes miễn phí trên trình duyệt\n';
+    return '<div class="card md">' + App.md(md) + '</div>';
+  }
+
+  function archCard() {
+    const md =
+      '### 🧩 Ngoài phạm vi CKAD: vì sao Pod chạy được trên node?\n' +
+      '\n' +
+      'CKAD thi việc làm trên terminal, không thi nguyên lý bên trong cluster. Nhưng biết mỗi thành phần làm gì giúp bạn đọc lỗi nhanh hơn khi verify thất bại.\n' +
+      '\n' +
+      '**Pod** là đơn vị nhỏ nhất mà Kubernetes quản lý: một hoặc nhiều container chạy cùng nhau trên một node, chia sẻ địa chỉ IP và lưu trữ. **Node** là một máy (máy ảo hoặc máy chủ thực) chạy các Pod. Một **cluster** là tập hợp nhiều node, được một nhóm thành phần gọi là **control plane** (bộ điều khiển trung gian) quản lý.\n' +
+      '\n' +
+      '**etcd** là cơ sở dữ liệu nhỏ lưu toàn bộ trạng thái cluster (ví dụ: Deployment nào, bản muốn chạy bao nhiêu bản sao). **kube-apiserver** là cửa vào duy nhất: mọi lệnh kubectl và mọi thành phần khác đều nói chuyện với nó, nó ghi dữ liệu vào etcd. **kube-scheduler** quyết định Pod mới sẽ chạy trên node nào. **kube-controller-manager** chạy các controller, ví dụ Deployment controller theo dõi số bản sao mong muốn và tạo ReplicaSet (bản mẫu quản lý các Pod giống nhau).\n' +
+      '\n' +
+      'Ở phía node: **kubelet** là tác nhân chạy trên mỗi node, watch (theo dõi liên tục) apiserver để biết có Pod mới được gán cho node nó không; **container runtime** (ví dụ containerd) kéo image và chạy container thực sự; **kube-proxy** thiết lập quy tắc mạng trên node để các service đến Pod được định tuyến đúng.\n' +
+      '\n' +
+      '#### (a) Thành phần trong cluster\n' +
+      '\n' +
+      '~~~flow\n' +
+      'title: Các thành phần của một cluster Kubernetes\n' +
+      'dir: TB\n' +
+      'dev((Bạn)) -> api[kube-apiserver]: kubectl apply -f deploy.yaml\n' +
+      'api -> etcd[(etcd)]: lưu trạng thái\n' +
+      'api -> sch[kube-scheduler]: Pod cần đặt node\n' +
+      'sch -> node[Nodo worker]: gán Pod (binding)\n' +
+      'api -> cm[kube-controller-manager]: Deployment thay đổi\n' +
+      'cm -> depctl[Deployment controller]: tạo ReplicaSet\n' +
+      'depctl -> podctl[ReplicaSet controller]: tạo Pod\n' +
+      'podctl -> node: Pod đã gán\n' +
+      'node -> kubelet: watch thấy Pod mới\n' +
+      'kubelet -> cr[Container runtime]: kéo image, chạy container\n' +
+      'cr -> kubelet: container đang chạy\n' +
+      'kubelet -> api: ghi status ngược\n' +
+      'node -> proxy[kube-proxy]: quy tắc mạng\n' +
+      'group Control plane: api, etcd, sch, cm\n' +
+      'group Node worker: node, kubelet, cr, proxy\n' +
+      '~~~\n' +
+      '\n' +
+      '#### (b) Từ lệnh apply đến Pod chạy trên node\n' +
+      '\n' +
+      '~~~flow\n' +
+      'title: Từ lệnh apply đến Pod chạy trên node\n' +
+      'dir: TB\n' +
+      'cli[Bạn]: kubectl apply -f deploy.yaml\n' +
+      'cli -> api: POST /apis/apps/v1/deployments\n' +
+      'api -> etcd: ghi Deployment\n' +
+      'api -> depctl: sự kiện mới\n' +
+      'depctl -> rsctl: tạo ReplicaSet\n' +
+      'rsctl -> podctl: tạo Pod\n' +
+      'podctl -> sch: chờ gán node\n' +
+      'sch -> node: gán Pod (binding)\n' +
+      'node -> kubelet: watch thấy Pod mới\n' +
+      'kubelet -> cr: pull image, khởi tạo container\n' +
+      'cr -> kubelet: container chạy\n' +
+      'kubelet -> api: cập nhật status Pod\n' +
+      '~~~\n' +
+      '\n' +
+      'Những thành phần này nằm ngoài phạm vi CKAD, nhưng khi bạn làm lab và gặp lỗi như "PodPending" hoặc "CrashLoopBackOff", hình này là bản đồ để bạn tra cứu.\n';
+    return '<div class="card md">' + App.md(md) + '</div>';
+  }
+
   function viewHome() {
     const s = st();
     const ex = exams(), lb = labs();
@@ -112,7 +205,8 @@
         '> Senior tip: đề thật cho sẵn context cho từng bài. Luôn chạy lệnh {{kubectl config use-context}} ghi ở đầu bài trước khi làm, sai context là mất trọn điểm bài đó.') + '</div>' +
       stepsCard() + terminalCard() +
       '<div class="card"><h3>🎬 Video hướng dẫn</h3><ul class="ck-videos">' + VIDEOS.map(v => ytCard(vItem(v))).join('') + '</ul>' +
-      '<p class="small muted">Video theo từng chủ đề nằm trong mỗi module Lab.</p></div>';
+      '<p class="small muted">Video theo từng chủ đề nằm trong mỗi module Lab.</p></div>' +
+      examTipsCard() + resourcesCard() + archCard();
   }
 
   function viewExams() {
