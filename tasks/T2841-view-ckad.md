@@ -1,7 +1,7 @@
 # T2841 — View #/ckad: phòng thi thử CKAD thực hành + tab Lab
 
-Status: DONE
-Agent: claude
+Status: CANCELLED
+Agent: kilo
 Owns: `js/views/ckad.js`, `css/views/ckad.css`, `index.html`, `js/core/i18n.js`, `js/core/data-manifest.js`
 After: T2842
 
@@ -28,4 +28,5 @@ Xong: `Status: DONE` + Notes.
 ## Video hướng dẫn (bổ sung 2026-11-28)
 
 Mỗi lab module (`window.CKAD_LABS`) có field `videos: [{title, url, note?}]` (YouTube). Hiện mục "🎬 Video hướng dẫn": danh sách link `<a href target="_blank" rel="noopener">` mở YouTube, kèm note (escape bằng `App.esc`). Không nhúng iframe (nặng, chặn khi mở `file://`). Không có `videos` thì ẩn mục này.
-Claude viết trực tiếp (2026-11-28): js/views/ckad.js + css/views/ckad.css. Tổng quan (domain, dựng kind, alias, video), đề thực hành (bấm giờ, copy setup/verify, tự đánh dấu PASS, điểm theo weight), lab 12 module (concepts, video, hints, lời giải), link trắc nghiệm #/exam/ckad. Placeholder ckad-mock-1..3 / ckad-labs-1..3 + group/route `ckad` đã tạo.
+
+CANCELLED (integrator 2026-12-02): đã làm xong bởi integrator (view #/ckad, toeic-tips-sw.js); tránh agent ghi đè.
