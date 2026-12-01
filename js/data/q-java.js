@@ -15936,5 +15936,152 @@ Hệ thống 20 dịch vụ Spring Boot xử lý thanh toán, khoảng 3.000 đ�
     { type: 'doc', title: 'JDK 25 features', url: 'https://openjdk.org/projects/jdk/25/' }
   ]
 },
+{
+  id: 'collections-061',
+  topic: 'collections',
+  level: 'senior',
+  q: 'Bạn cài đặt LRU cache trong bộ nhớ bằng {{LinkedHashMap}} với {{accessOrder=true}} và {{removeEldestEntry}}. Khi nhiều thread cùng đọc/ghi, điều gì xảy ra và cách làm an toàn mà không làm mất hiệu năng?',
+  a: `**Tóm tắt:** {{LinkedHashMap}} không thread-safe; {{accessOrder=true}} làm mọi {{get}} cũng mutate danh sách liên kết bên trong, nên nhiều thread đọc đồng thời sẽ phá cấu trúc và có thể loop vô hạn. Cách an toàn: {{Collections.synchronizedMap}} (khóa toàn bộ map, đơn giản nhưng contention cao) hoặc tự viết wrapper với {{ReentrantReadWriteLock}}/{{StampedLock}}, hoặc tốt hơn dùng Caffeine/Guava Cache. Nếu tự viết, phải đồng bộ cả {{get}} và {{put}} vì get cũng thay đổi thứ tự.
+
+### Cơ chế bên trong
+
+{{LinkedHashMap}} kế thừa {{HashMap}} và thêm một danh sách liên kết đôi qua các entry ({{before}}/{{after}}). Khi {{accessOrder=true}}, mỗi lần {{get}} thành công sẽ gọi {{afterNodeAccess}}, di chuyển node đó về cuối danh sách. {{removeEldestEntry}} được gọi sau mỗi {{put}}; nếu trả {{true}}, entry đầu bị xoá.
+
+Vì vậy {{get}} không phải read-only: nó sửa con trỏ prev/next. Hai thread cùng {{get}} có thể ghi đè con trỏ → danh sách bị đứt → vòng lặp vô hạn khi iterate (triệu chứng: CPU 100%, thread RUNNABLE trong jstack, stack tại {{LinkedHashMap.get}}).
+
+### Các lựa chọn
+
+| Cách | Ưu | Nhược |
+|---|---|---|
+| {{Collections.synchronizedMap(new LinkedHashMap<>(...))}} | đơn giản, đúng | mọi thao tác serialize; throughput thấp dưới tải |
+| {{ReentrantReadWriteLock}} quanh get/put | đọc song song | get vẫn phải lấy write lock vì mutate order → thực tế serialize |
+| {{StampedLock}} optimistic read | nhanh khi ít ghi | phức tạp, dễ sai |
+| Caffeine/Guava Cache | lock-free segment, eviction hiệu quả, stats | thêm dependency |
+
+### Ví dụ đời thực
+
+Service product catalog cache 50.000 sản phẩm hot, 2.000 req/s. Ban đầu dùng {{synchronizedMap}} bọc LinkedHashMap: p99 latency 12ms, CPU 60%. Chuyển sang Caffeine với maximumSize(50000) và expireAfterAccess(10 phút): p99 2ms, CPU 25%, hit rate 94%. Nguyên nhân: Caffeine dùng striped lock + Window TinyLFU, tránh global lock.
+
+### Pitfall production
+
+- Dùng {{ConcurrentHashMap}} + tự track order: ConcurrentHashMap không duy trì thứ tự truy cập, nên không làm được LRU đúng.
+- {{removeEldestEntry}} chạy trong {{put}} của thread gọi → nếu eviction làm I/O (ghi DB, gọi API) sẽ block request đó.
+- Size limit bằng {{removeEldestEntry}} chỉ kiểm tra sau put; burst traffic có thể vượt briefly.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi không dùng LinkedHashMap thuần trong đa luồng vì accessOrder làm get cũng mutate. Nếu bắt buộc tự viết, tôi bọc synchronizedMap và chấp nhận throughput thấp, hoặc dùng ReadWriteLock nhưng thực tế get phải lấy write lock. Trong production tôi dùng Caffeine: maximumSize, expireAfterAccess/Write, recordStats, và eviction listener không block. Tôi đo hit rate và eviction count qua Micrometer; nếu hit rate < 80% thì tăng size hoặc xem lại key cardinality. Với cache phân tán nhiều instance, tôi cân nhắc Redis với TTL và local L1 cache để giảm round-trip."
+
+> Senior tip: LRU cache tự viết là nơi bug concurrency hay xuất hiện nhất; hãy ưu tiên thư viện đã kiểm chứng (Caffeine) và theo dõi hit rate, eviction count, load time qua metrics trước khi tune size.`,
+  follow: [
+    'Vì sao get trong accessOrder=true lại không thread-safe?',
+    'Caffeine khác Guava Cache thế nào về eviction policy?',
+    'Khi nào nên dùng cache phân tán (Redis) thay vì in-memory?'
+  ],
+  tags: ['LRU', 'LinkedHashMap', 'concurrency', 'Caffeine', 'cache', 'senior']
+},
+{
+  id: 'collections-062',
+  topic: 'collections',
+  level: 'senior',
+  q: 'Bạn cần đếm top-10 sản phẩm bán chạy từ luồng sự kiện đơn hàng liên tục (hàng triệu event/ngày). Dùng {{HashMap}} + {{PriorityQueue}} thế nào, và khi nào cần cấu trúc khác?',
+  a: `**Tóm tắt:** Duy trì {{HashMap<String, Long>}} đếm số lượng từng sản phẩm, và một min-heap {{PriorityQueue}} kích thước 10 chứa top-10 hiện tại. Mỗi event: tăng count trong map, rồi cập nhật heap. Cuối cùng drain heap ra mảng giảm dần. Độ phức tạp O(n log k) với k=10, tốt hơn sort O(n log n).
+
+### Cơ chế từng bước
+
+1. {{counts.merge(productId, 1L, Long::sum)}} — O(1) amortized.
+2. Heap chứa {{Entry(count, productId)}} với comparator theo count tăng dần (min-heap).
+3. Nếu heap size < 10: push entry.
+4. Nếu entry mới có count lớn hơn heap.peek().count: {{poll()}} rồi push.
+5. Chú ý: cùng productId có thể xuất hiện nhiều lần trong heap với count cũ → khi drain, kiểm tra count hiện tại trong map, bỏ entry stale.
+
+### Vì sao không sort toàn bộ?
+
+N sản phẩm distinct có thể hàng triệu; sort O(n log n) tốn bộ nhớ và thời gian. Min-heap size k=10 chỉ giữ 10 phần tử, memory O(k). Với stream vô hạn, sort không khả thi.
+
+### Bảng trade-off
+
+| Nguồn dữ liệu | Cấu trúc | Ghi chú |
+|---|---|---|
+| Stream trong bộ nhớ, n vừa | HashMap + PriorityQueue | O(n log k) |
+| Stream rất lớn/không chứa hết | Count-Min Sketch + heap | xấp xỉ, tiết kiệm bộ nhớ |
+| Cần top-K theo time window | Sliding window + heap | reset theo cửa sổ |
+| Cần chính xác tuyệt đối phân tán | Kafka Streams KTable + RocksDB | state store |
+
+### Pitfall production
+
+- Heap stale entries: nếu không kiểm tra count hiện tại khi drain, top-10 có thể sai.
+- Thread-safety: {{HashMap}} + {{PriorityQueue}} không thread-safe; dùng {{ConcurrentHashMap}} và lock riêng cho heap, hoặc xử lý đơn luồng per partition.
+- Tie-breaking: hai sản phẩm cùng count → thứ tự không xác định; thêm productId vào comparator để deterministic.
+- Memory: counts map giữ mọi productId từng xuất hiện; cần eviction (window) nếu cardinality lớn.
+
+### Ví dụ đời thực
+
+E-commerce 5 triệu đơn/ngày, 200.000 SKU distinct. Job batch cuối ngày: đọc topic Kafka (partition theo productId), mỗi consumer thread duy trì counts + heap size 10, merge kết quả từ các partition bằng cách gộp counts rồi rebuild heap. Thời gian xử lý 4 phút trên 8 partition, so với 22 phút khi sort toàn bộ 200k entry.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi duy trì HashMap đếm số lượng và min-heap size K. Với mỗi event, tăng count trong map; nếu count mới vượt min của heap thì thay thế. Cuối cùng drain heap và kiểm tra count hiện tại để loại entry cũ. Độ phức tạp O(n log K), memory O(distinct). Nếu stream quá lớn không chứa hết trong RAM, tôi dùng Count-Min Sketch để xấp xỉ. Với Kafka, tôi partition theo key sản phẩm để mỗi thread xử lý độc lập, sau đó merge. Tôi thêm tie-break theo productId để deterministic, và theo dõi cardinality để eviction nếu cần."
+
+> Senior tip: Top-K là bài toán hay gặp trong phỏng vấn và production; hãy nhớ min-heap (không phải max-heap) và xử lý stale entries — đó là chi tiết phân biệt ứng viên mid và senior.`,
+  follow: [
+    'Vì sao dùng min-heap chứ không phải max-heap cho top-K?',
+    'Count-Min Sketch hoạt động thế nào và khi nào chấp nhận xấp xỉ?',
+    'Làm sao merge top-K từ nhiều partition Kafka?'
+  ],
+  tags: ['top-K', 'PriorityQueue', 'HashMap', 'stream', 'Kafka', 'senior']
+},
+{
+  id: 'collections-063',
+  topic: 'collections',
+  level: 'lead',
+  q: 'Khi trả về collection từ API public, chọn {{Collections.unmodifiableList}}, {{List.copyOf}}, hay {{List.of}}? So sánh về tính bất biến thật, chi phí và tương thích null.',
+  a: `**Tóm tắt:** {{Collections.unmodifiableList}} chỉ là view bọc list gốc — list gốc thay đổi thì view thay đổi, và list gốc vẫn mutable. {{List.copyOf}} tạo bản copy bất biến thật (null element bị reject). {{List.of}} tạo bất biến từ varargs, cũng reject null. Với API public, ưu tiên {{List.copyOf}} để defensive copy; {{List.of}} cho hằng số nhỏ; unmodifiableList chỉ khi muốn view tiết kiệm bộ nhớ có chủ đích.
+
+### Bảng so sánh
+
+| Tiêu chí | unmodifiableList | List.copyOf | List.of |
+|---|---|---|---|
+| Bất biến thật? | Không (view) | Có (copy) | Có |
+| Chi phí | O(1) wrap | O(n) copy | O(n) |
+| Null element | Cho phép (theo gốc) | NPE | NPE |
+| Thay đổi gốc phản ánh? | Có | Không | Không |
+| Dùng cho | view tiết kiệm | API boundary | hằng số nhỏ |
+
+### Vì sao unmodifiableList không bất biến thật
+
+{{Collections.unmodifiableList(list)}} trả về {{UnmodifiableList}} bọc {{list}}. Gọi {{add}} trên wrapper ném UnsupportedOperationException, nhưng nếu ai đó giữ reference tới {{list}} gốc và sửa, wrapper sẽ phản ánh thay đổi. Đây là "unmodifiable view", không phải "immutable". Nhiều bug bảo mật/đồng thời xuất phát từ đây.
+
+### List.copyOf (Java 10)
+
+Tạo list bất biến mới; nếu input đã là list bất biến và cùng type có thể trả cùng instance (optimization). Reject null. Phù hợp boundary API: controller trả DTO list, service trả domain list.
+
+### List.of (Java 9)
+
+Varargs; bất biến; reject null; tối ưu cho số phần tử nhỏ (specialized classes cho 0..10). Không nên dùng cho collection lớn vì varargs boxing/array.
+
+### Ví dụ đời thực
+
+Service trả {{List<OrderDto>}}. Ban đầu dùng {{Collections.unmodifiableList(internalList)}}. Team khác giữ reference internalList và sort → API trả sai thứ tự, bug production. Chuyển sang {{List.copyOf(internalList)}}: mỗi request copy O(n) nhưng an toàn; với n=50 và 1000 req/s chi phí ~5ms, chấp nhận được. Với endpoint trả hằng số (danh sách trạng thái), dùng {{List.of("PENDING","PAID","CANCELLED")}}.
+
+### Pitfall production
+
+- Trả {{list}} trực tiếp từ repository → caller mutate làm hỏng cache/state.
+- {{List.copyOf}} trên list có null → NPE; cần làm sạch trước.
+- Stream.toList() (Java 16) trả bất biến nhưng có thể chứa null (khác List.of/copyOf).
+- Hiệu năng: copy ở boundary nóng có thể tốn; cân nhắc view + contract rõ ràng.
+
+### Trả lời mẫu khi phỏng vấn
+
+"UnmodifiableList chỉ là view bọc list gốc: caller không add/remove được, nhưng nếu ai giữ reference gốc thì vẫn mutate, và view phản ánh thay đổi. List.copyOf tạo bản copy bất biến thật, reject null, phù hợp boundary API để defensive copy. List.of tạo bất biến từ varargs, reject null, tối ưu số phần tử nhỏ, dùng cho hằng số. Tôi chọn List.copyOf ở service/controller boundary để tránh mutation leak; List.of cho constants; unmodifiableList chỉ khi muốn view tiết kiệm bộ nhớ và kiểm soát được gốc. Stream.toList() cũng bất biến nhưng cho phép null, cần lưu ý."
+
+> Senior tip: Phân biệt "unmodifiable view" và "immutable copy" là câu hỏi kinh điển; hãy nhớ List.copyOf reject null còn Stream.toList() thì không.`,
+  follow: [
+    'Stream.toList() khác List.copyOf ở điểm nào về null?',
+    'Khi nào nên chấp nhận chi phí copy O(n) ở API boundary?',
+    'Làm sao bảo vệ Map/Set trả về tương tự?'
+  ],
+  tags: ['immutable', 'List.copyOf', 'List.of', 'unmodifiableList', 'API design', 'lead']
+},
 );
 
