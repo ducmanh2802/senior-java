@@ -5,7 +5,7 @@
  * DATA_SHA to the content commit before every push. Local runs (localhost, file:) read the local files.
  */
 (function () {
-  window.DATA_SHA = '0489eb7302ea1722e7fa15fad1e2bcd3f8f2e357';
+  window.DATA_SHA = 'ff0bae4f8f34b08c9db9a8db6d3ea5a7e9da9e5b';
   const h = location.hostname;
   const local = location.protocol === 'file:' || h === 'localhost' || h === '127.0.0.1' || h === '';
   const cdn = host => 'https://' + host + '/gh/ducmanh2802/senior-java@' + window.DATA_SHA + '/';
