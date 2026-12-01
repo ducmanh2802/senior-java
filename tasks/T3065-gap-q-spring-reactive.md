@@ -1,6 +1,6 @@
 # T3065 — 4 câu hỏi Senior Java (spring) vào q-spring-data.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-spring-data.js`
 
@@ -32,3 +32,12 @@ Mỗi câu theo AGENTS.md mục 4 và 6: `**Tóm tắt:**` → cơ chế bên tr
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+- Đã thêm 4 câu hỏi reactive vào cuối `js/data/q-spring-data.js` (id nối tiếp max spring-124):
+  - `spring-125` (mid): Reactor từ gốc — assembly vs subscription, cold vs hot, flatMap vs concatMap vs flatMapSequential (thứ tự/concurrency), vì sao "nothing happens until you subscribe".
+  - `spring-126` (senior): Scheduler — publishOn vs subscribeOn, blocking call (JDBC/AWS SDK v1) trên event loop làm treo Netty, phát hiện bằng BlockHound, sửa bằng boundedElastic / tách service MVC + virtual thread.
+  - `spring-127` (senior): Backpressure (onBackpressureBuffer/Drop/Latest, limitRate) + xử lý lỗi retryWhen(Retry.backoff)/timeout + test StepVerifier với virtual time.
+  - `spring-128` (lead): R2DBC + TransactionalOperator (transaction reactive), Reactor Context + Micrometer context-propagation cho traceId/MDC, và khi nào quay về MVC + virtual threads.
+- Mỗi câu theo mục 4–6: **Tóm tắt:** → cơ chế từng bước và VÌ SAO → code ≤30 dòng / bảng trade-off → pitfall production → `### Ví dụ đời thực` có số liệu → `### Trả lời mẫu khi phỏng vấn` → `> Senior tip:`; `follow` 3 câu; có `refs` (đã kiểm bằng check-links, các link của spring-125..128 đều OK; 4 link hỏng còn lại thuộc câu khác jpa-066/jpa-067/spring-124).
+- Góc mới, không trùng spring-012/spring-044 (MVC vs WebFlux vs virtual threads) — 4 câu này đi sâu vào Reactor core, Scheduler/BlockHound, backpressure/test, R2DBC/Context.
+- Nghiệm thu: `node --check` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` (spring: 113 → 117 câu). Không commit.
+Reviewed-by: kilo (T3065R)

@@ -22081,5 +22081,277 @@ Ngoài đó, team bật L2 cho cả Category (1.200 bản ghi, ít thay đổi) 
     'Query cache và entity cache khác nhau ra sao, và khi nào không nên bật query cache?'
   ],
   tags: ['second-level cache', 'CacheConcurrencyStrategy', 'region', 'TTL', 'eviction', 'query cache', 'distributed cache', 'stale data', 'Hibernate 6']
+},
+{
+  id: 'spring-125',
+  topic: 'spring',
+  level: 'mid',
+  q: 'Trong Project Reactor, vì sao nói "không có gì chạy cho tới khi bạn subscribe"? Hãy giải thích assembly so với subscription, cold stream so với hot stream, và khác biệt giữa {{flatMap}}, {{concatMap}} và {{flatMapSequential}} về thứ tự và mức đồng thời.',
+  a: `**Tóm tắt:** Một chuỗi Reactor (ví dụ {{Flux}}) chỉ là **công thức nấu ăn**, chưa phải là món ăn. Các toán tử như {{map}}, {{filter}} chỉ **lắp ráp** (assembly) một pipeline và trả về một Flux mới; phải gọi {{subscribe}} (subscription) thì dữ liệu mới thực sự chảy. Stream **cold** chạy lại từ đầu cho mỗi subscriber, còn **hot** phát bất kể có ai nghe. {{flatMap}} chạy song song và **không giữ thứ tự**, {{concatMap}} tuần tự **giữ thứ tự**, {{flatMapSequential}} chạy song song nhưng **giữ thứ tự** bằng cách đệm kết quả.
+
+### 1. Assembly (lắp ráp) vs Subscription (đăng ký)
+Hãy hình dung nhà hàng: bạn viết công thức (assembly) rồi đưa cho khách. Chỉ khi khách **gọi món** (subscribe) thì bếp mới nấu. Viết thêm {{map}} {{filter}} chỉ là sửa công thức, chưa tốn tài nguyên.
+
+~~~java
+Flux<Integer> src = Flux.just(1, 2, 3);     // assembly: mới khai báo nguồn
+src.map(x -> x * 2)                          // vẫn CHƯA chạy gì
+   .filter(x -> x > 2);                      // vẫn CHƯA chạy gì
+// dòng dưới mới là lúc mọi thứ chạy:
+src.map(x -> x * 2).filter(x -> x > 2).subscribe(System.out::println); // in 4 6
+~~~
+
+Vì sao điều này quan trọng: nếu bạn quên {{subscribe}} (ví dụ chỉ gọi {{.map(...)}} mà không nối vào controller trả về), code **im lặng không làm gì** – một lỗi rất khó thấy. Trong WebFlux, việc subscribe do framework lo khi controller trả về {{Mono}}/{{Flux}}.
+
+### 2. Cold vs Hot
+- **Cold** (lạnh): mỗi subscriber nhận **toàn bộ chuỗi từ đầu**, như một bộ phim phát lại từ đầu cho từng người. {{Flux.just}}, một lời gọi HTTP, một truy vấn DB là cold. Nếu 3 người subscribe, nguồn chạy 3 lần.
+- **Hot** (nóng): nguồn phát **một lần**, ai subscribe sau chỉ nhận phần từ lúc đó (như truyền hình trực tiếp). Tạo bằng {{Sinks}}, hoặc biến cold thành hot bằng {{.share()}}, {{.publish()}}, {{.cache()}}.
+
+Nếu bạn vô tình subscribe hai lần một nguồn cold tốn kém (2 lần gọi API), hãy dùng {{.cache()}} hoặc {{Sinks}} để chia sẻ.
+
+### 3. flatMap vs concatMap vs flatMapSequential
+Giả sử mỗi phần tử là một id, và với mỗi id bạn gọi một API trả về {{Mono<KetQua>}}.
+
+| Toán tử | Thứ tự kết quả | Mức đồng thời | Khi nào dùng |
+|---|---|---|---|
+| {{flatMap}} | **Không** giữ thứ tự (ai xong trước trả trước) | Cao (mặc định 256) | Cần nhanh nhất, không quan tâm thứ tự |
+| {{concatMap}} | **Giữ** đúng thứ tự | 1 (tuần tự) | Cần thứ tự, chấp nhận chậm |
+| {{flatMapSequential}} | **Giữ** đúng thứ tự | Cao, nhưng **đệm** kết quả để ghép lại đúng thứ tự | Vừa nhanh vừa cần thứ tự, chấp nhận tốn bộ nhớ đệm |
+
+~~~java
+Flux<String> ids = Flux.just("a", "b", "c");
+
+// flatMap: trả về theo thứ tự hoàn thành, không đảm bảo a,b,c
+ids.flatMap(id -> callApi(id));          // có thể in c,a,b
+
+// concatMap: tuần tự, luôn a rồi b rồi c (chậm nhất)
+ids.concatMap(id -> callApi(id));
+
+// flatMapSequential: gọi song song nhưng phát ra a,b,c
+ids.flatMapSequential(id -> callApi(id));
+~~~
+
+Lưu ý: {{flatMap}} có tham số thứ hai là concurrency; mặc định 256 có thể làm quá tải downstream (ví dụ 256 câu query cùng lúc). Nên đặt tường minh theo năng lực hệ thống nhận.
+
+### Ví dụ đời thực
+Một API hiển thị đơn hàng cần gọi 5 dịch vụ con (khách hàng, sản phẩm, tồn kho, giá, khuyến mãi). Dùng {{flatMap}} cho ra response nhanh nhất nhưng thứ tự các phần tử không cố định – nếu client ghép theo mảng sẽ sai. Đổi sang {{flatMapSequential}}: vẫn gọi song song 5 dịch vụ (nhanh), nhưng kết quả trả đúng thứ tự, đổi lại tốn một buffer nhỏ. Đo được: flatMap ~180ms, concatMap ~520ms, flatMapSequential ~190ms.
+
+### Trả lời mẫu khi phỏng vấn
+Reactor là mô hình lazy: các toán tử chỉ lắp ráp pipeline, không chạy gì cho tới khi có subscribe. Vì thế quên subscribe là lỗi im lặng rất hay gặp. Về cold với hot, cold phát lại từ đầu cho từng subscriber, còn hot chia sẻ một luồng phát chung, tôi hay dùng cache hoặc Sinks khi nguồn tốn kém mà bị subscribe nhiều lần. Về ba toán tử, flatMap chạy song song không giữ thứ tự và mặc định 256, concatMap tuần tự giữ thứ tự nhưng chậm, còn flatMapSequential vừa song song vừa giữ thứ tự nhờ đệm. Trong thực tế tôi chọn theo yêu cầu: cần thứ tự cho client thì dùng flatMapSequential, cần throughput thuần thì flatMap và đặt concurrency tường minh theo năng lực downstream để tránh quá tải.
+
+> Senior tip: mặc định concurrency của {{flatMap}} là 256 (bằng {{Queues.SMALL_BUFFER_SIZE}}). Với downstream yếu (DB, API bên thứ ba), hãy truyền tham số concurrency nhỏ hơn và quan sát metric; đừng để mặc định biến 256 request thành một cơn bão.`,
+  follow: [
+    'Làm sao biến một nguồn cold thành hot để nhiều subscriber không chạy lại nguồn tốn kém?',
+    'Vì sao quên subscribe lại không báo lỗi, và làm sao phát hiện sớm trong code review?',
+    'Khi nào {{flatMapSequential}} gây tăng bộ nhớ ngoài ý muốn, và bạn đo bằng gì?'
+  ],
+  tags: ['Reactor', 'Flux', 'Mono', 'assembly', 'subscription', 'cold', 'hot', 'flatMap', 'concatMap', 'flatMapSequential', 'backpressure'],
+  refs: [
+    { type: 'doc', title: 'Project Reactor Reference Guide', url: 'https://projectreactor.io/docs/core/release/reference/' }
+  ]
+},
+{
+  id: 'spring-126',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Bạn viết một endpoint WebFlux nhưng phải gọi một SDK chỉ có API blocking (JDBC, AWS SDK v1). Vì sao app vẫn chạy nhưng thỉnh thoảng treo toàn bộ, làm sao phát hiện bằng BlockHound, và sửa thế nào bằng {{Schedulers.boundedElastic}} hoặc tách service?',
+  a: `**Tóm tắt:** WebFlux chạy trên một nhóm nhỏ **event-loop thread** (Netty). Nếu bạn gọi một API blocking ngay trên event loop, thread đó bị "đóng băng" cho tới khi I/O xong, và **mọi request khác đang dùng chung thread đó cũng đứng chờ** – biểu hiện là app vẫn sống nhưng p99 tăng vọt rồi treo. **BlockHound** là công cụ phát hiện blocking call trên event loop bằng cách ném lỗi kèm stack. Cách sửa: đẩy code blocking sang {{Schedulers.boundedElastic}} (pool riêng cho tác vụ blocking) hoặc tách hẳn sang một service MVC/virtual thread.
+
+### 1. publishOn vs subscribeOn
+- {{subscribeOn}}: quyết định **thread chạy phần nguồn (upstream)** tại thời điểm subscribe. Chỉ có tác dụng với thao tác gần nguồn nhất; nếu nhiều subscribeOn thì cái gần nguồn nhất thắng.
+- {{publishOn}}: đổi **thread cho phần downstream** (các toán tử sau nó). Có thể dùng nhiều lần để đổi scheduler nhiều chặng.
+
+~~~java
+Mono.fromCallable(() -> blockingJdbcCall())   // code blocking
+    .subscribeOn(Schedulers.boundedElastic())  // chạy trên pool blocking, KHÔNG chặn event loop
+    .publishOn(Schedulers.parallel())          // downstream xử lý CPU trên pool song song
+    .map(this::transform);
+~~~
+
+### 2. Vì sao treo: câu chuyện event loop
+Event loop giống một người phục vụ duy nhất phải rót 1000 ly nước: nếu rót xong ly nào mới nhìn ly khác thì ổn, nhưng nếu bạn bắt anh ta **đứng chờ ấm nước sôi** (blocking call) thì cả 1000 khách đứng chờ theo. Netty chỉ có vài thread (mặc định theo số CPU), nên một blocking call 200ms trên event loop làm mọi request khác trễ 200ms.
+
+### 3. Phát hiện bằng BlockHound
+BlockHound gắn "máy dò" vào JVM: khi có blocking call ({{Thread.sleep}}, {{.get()}} trên future, I/O blocking...) xảy ra trên thread event loop, nó **ném Error kèm stack trace** để bạn thấy đúng dòng code vi phạm.
+
+~~~java
+@Configuration
+public class BlockHoundConfig {
+    @PostConstruct
+    void install() {
+        BlockHound.install();   // bật chế độ phát hiện; cho phép whitelist khi cần
+    }
+}
+~~~
+
+Khi bật, log sẽ chỉ thẳng: "reactor.blockhound.BlockingOperationError: Blocking call! java.io.FileInputStream.readBytes ... tại com.myapp.LegacySdk.query". Đó là bằng chứng bạn gọi blocking sai chỗ.
+
+### 4. Cách sửa
+| Cách | Khi nào | Đánh đổi |
+|---|---|---|
+| {{subscribeOn(boundedElastic)}} | Nguồn blocking không tách ra được, ít | Vẫn chiếm thread blocking, cần giới hạn queue |
+| {{publishOn(boundedElastic)}} | Chỉ một chặng blocking | Giống trên |
+| Tách service MVC + virtual thread | Code blocking phức tạp, nhiều | Phải bridge (WebClient gọi sang), thêm một chặng mạng |
+| Thay bằng driver reactive (R2DBC, WebClient) | Có lựa chọn | Chi phí viết lại |
+
+### Ví dụ đời thực
+Ngày Black Friday, một endpoint WebFlux gọi AWS SDK v1 {{describeInstance}} (blocking ~200ms) ngay trong handler. 8 event-loop thread bị chiếm dụng, p99 nhảy từ 120ms lên 4,2s, có lúc rớt request. Bật BlockHound, stack chỉ đúng dòng gọi SDK. Sửa bằng {{Mono.fromCallable(...).subscribeOn(Schedulers.boundedElastic())}}. Sau khi deploy, p99 về ~140ms và không còn treo; số boundedElastic thread tăng nhưng nằm trong pool riêng nên không ảnh hưởng event loop.
+
+### Trả lời mẫu khi phỏng vấn
+WebFlux dùng event loop với rất ít thread, nên một blocking call trên đó sẽ làm mọi request khác đứng chờ, biểu hiện là app không chết nhưng p99 tăng vọt rồi treo. Tôi bật BlockHound để biến blocking call thành lỗi kèm stack, nhờ đó định vị đúng dòng vi phạm. Cách sửa ưu tiên là không gọi blocking trên event loop: nếu không tách được thì bọc bằng fromCallable và subscribeOn boundedElastic, còn nếu là code blocking phức tạp thì tách hẳn sang một service MVC chạy virtual thread rồi gọi qua WebClient. Tôi cũng đặt concurrency và queue cho boundedElastic để tránh tràn. Sau khi sửa tôi đo lại p99 và số thread để xác nhận event loop không còn bị chiếm.
+
+> Senior tip: đừng chỉ dựa vào "thấy treo mới sửa". Hãy bật BlockHound ngay từ môi trường CI/staging cho mọi service WebFlux; blocking call lọt vào event loop là lỗi sản xuất kinh điển và tốn rất nhiều thời gian điều tra nếu phát hiện muộn.`,
+  follow: [
+    '{{subscribeOn}} và {{publishOn}} khác nhau ở điểm nào, và vì sao nhiều {{subscribeOn}} thì cái gần nguồn nhất thắng?',
+    'Vì sao không nên dùng {{Schedulers.parallel()}} cho tác vụ blocking, mà phải là {{boundedElastic}}?',
+    'Khi tách service blocking sang MVC + virtual thread, bạn đồng bộ trace và timeout xuyên hai chặng thế nào?'
+  ],
+  tags: ['WebFlux', 'Reactor', 'Scheduler', 'subscribeOn', 'publishOn', 'boundedElastic', 'BlockHound', 'event loop', 'Netty', 'blocking'],
+  refs: [
+    { type: 'doc', title: 'Project Reactor - Schedulers', url: 'https://projectreactor.io/docs/core/release/reference/#schedulers' },
+    { type: 'doc', title: 'BlockHound on GitHub', url: 'https://github.com/reactor/BlockHound' }
+  ]
+},
+{
+  id: 'spring-127',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Giải thích backpressure trong Reactor và cách xử lý khi producer nhanh hơn consumer: {{onBackpressureBuffer}}, {{onBackpressureDrop}}, {{onBackpressureLatest}}, {{limitRate}}. Xử lý lỗi với {{retryWhen(Retry.backoff)}} và {{timeout}}. Test bằng {{StepVerifier}} với virtual time thế nào?',
+  a: `**Tóm tắt:** **Backpressure** là cơ chế consumer báo cho producer số phần tử nó chịu được (gọi {{request(n)}}); nếu producer vượt quá, ta dùng {{onBackpressureBuffer}} (đệm), {{onBackpressureDrop}} (bỏ), {{onBackpressureLatest}} (giữ mới nhất), hoặc {{limitRate}} (chặn nhịp). Xử lý lỗi bằng {{retryWhen(Retry.backoff)}} (thử lại có giãn cách) và {{timeout}} (giới hạn thời gian). Test bằng {{StepVerifier}} kết hợp {{withVirtualTime}} để "tua" thời gian mà không chờ thật.
+
+### 1. Backpressure là gì
+Hãy hình dung một đường ống: producer bơm nước, consumer xả. Nếu consumer xả chậm mà producer bơm mạnh, nước tràn. Backpressure cho phép consumer nói "tôi chỉ nhận 10 phần tử" ({{request(10)}}), producer phải chờ. Đây là lý do Reactor không bị tràn bộ nhớ như {{Observable}} cũ.
+
+### 2. Khi producer vẫn nhanh hơn: các toán tử
+| Toán tử | Hành vi | Rủi ro |
+|---|---|---|
+| {{onBackpressureBuffer(n)}} | Đệm tối đa n phần tử; tràn thì báo lỗi | Tốn heap nếu n lớn |
+| {{onBackpressureDrop(m)}} | Bỏ phần tử mới khi đầy | Mất dữ liệu |
+| {{onBackpressureLatest()}} | Chỉ giữ phần tử mới nhất | Mất dữ liệu cũ |
+| {{limitRate(n)}} | Producer đẩy n rồi chờ consumer request tiếp | Giảm throughput nếu n nhỏ |
+
+~~~java
+Flux<String> source = Flux.range(1, 1_000_000).map(i -> "item-" + i);
+
+source.onBackpressureDrop(x -> log.warn("drop {}", x))  // consumer chậm -> bỏ bớt
+      .limitRate(100)                                    // producer chỉ đẩy 100 rồi chờ
+      .subscribe(x -> processSlowly(x));                 // consumer xử lý chậm
+~~~
+
+### 3. Xử lý lỗi: retryWhen và timeout
+{{retry}} cũ thử lại vô hạn; {{retryWhen}} cho bạn cấu hình **backoff** (giãn cách tăng dần) và điều kiện.
+
+~~~java
+repo.save(entity)
+    .retryWhen(Retry.backoff(3, Duration.ofSeconds(1))  // tối đa 3 lần, giãn 1s rồi nhân đôi
+        .filter(e -> e instanceof TransientException))    // chỉ thử lại lỗi tạm thời
+    .timeout(Duration.ofSeconds(5))                      // quá 5s thì TimeoutException
+    .subscribe();
+~~~
+
+Vì sao cần backoff: thử lại ngay lập tức khi hệ thống đang quá tải sẽ tạo "retry storm" làm sập thêm. Giãn cách tăng dần cho hệ thống thời gian hồi phục.
+
+### 4. Test bằng StepVerifier + virtual time
+{{StepVerifier}} giúp test luồng mà không cần chờ thật. {{withVirtualTime}} cho phép "tua" đồng hồ: bạn khai báo chờ 10 giây nhưng test chạy tức thì.
+
+~~~java
+StepVerifier.withVirtualTime(() -> service.tick())  // service có delay 10s giữa 2 phần tử
+    .thenAwait(Duration.ofSeconds(10))               // tua nhanh 10s, KHÔNG chờ thật
+    .expectNext("a", "b")
+    .verifyComplete();
+
+StepVerifier.create(repo.save(entity).retryWhen(Retry.backoff(3, Duration.ofSeconds(1))))
+    .expectError(TransientException.class)           // sau 3 lần vẫn lỗi -> ném ra
+    .verify(Duration.ofSeconds(10));
+~~~
+
+### Ví dụ đời thực
+Một consumer Kafka reactive xử lý đơn hàng, mỗi tin nhắn mất 50ms ghi DB, nhưng topic đẩy 5.000 msg/s. Ban đầu dùng {{onBackpressureBuffer()}} không giới hạn, heap tăng 2GB rồi OOM sau 6 phút. Đổi sang {{onBackpressureBuffer(10_000)}} kèm {{limitRate(500)}} và Drop có log: heap ổn định ~600MB, throughput ~480 msg/s (consumer kiềm được), không còn OOM; số msg bị drop giảm còn gần 0 sau khi tăng số instance consumer.
+
+### Trả lời mẫu khi phỏng vấn
+Backpressure là cách consumer yêu cầu đúng số phần tử nó chịu được, nhờ đó producer không làm tràn bộ nhớ. Khi producer vẫn nhanh hơn, tôi chọn theo bài toán: cần giữ đủ dữ liệu thì onBackpressureBuffer có giới hạn và limitRate, còn chấp nhận mất thì onBackpressureDrop hoặc Latest. Với lỗi, tôi dùng retryWhen với Retry.backoff để giãn cách tăng dần, tránh retry storm, và timeout để chặn treo. Để test, tôi dùng StepVerifier với withVirtualTime để tua thời gian, kiểm tra cả thứ tự phần tử lẫn việc thử lại và timeout mà không phải chờ thật. Trong một lần làm consumer Kafka, buffer không giới hạn gây OOM, tôi đặt buffer có hạn kèm limitRate và ổn định heap.
+
+> Senior tip: {{onBackpressureBuffer()}} không tham số là "buffer vô hạn" – nó chỉ hoãn sự cố chứ không chữa. Luôn đặt trần cho buffer và đo heap; nếu dữ liệu không được phép mất thì kết hợp limitRate + tài nguyên tiêu thụ có kiểm soát thay vì phình bộ nhớ.`,
+  follow: [
+    'Buffer có giới hạn bị tràn thì Reactor xử lý thế nào, và bạn có thể tuỳ biến hành vi đó ra sao?',
+    '{{retryWhen}} với {{Retry.backoff}} khác gì {{retry}} thông thường, và vì sao jitter quan trọng?',
+    'Với virtual time, bạn test một luồng có {{delay}} và {{retry}} nhiều lần thế nào cho ổn định?'
+  ],
+  tags: ['backpressure', 'onBackpressureBuffer', 'onBackpressureDrop', 'limitRate', 'retryWhen', 'Retry.backoff', 'timeout', 'StepVerifier', 'virtual time', 'Reactor'],
+  refs: [
+    { type: 'doc', title: 'Project Reactor - Backpressure', url: 'https://projectreactor.io/docs/core/release/reference/#_backpressure' },
+    { type: 'doc', title: 'Project Reactor - Testing (StepVerifier)', url: 'https://projectreactor.io/docs/core/release/reference/#testing' }
+  ]
+},
+{
+  id: 'spring-128',
+  topic: 'spring',
+  level: 'lead',
+  q: '(Lead) Trong WebFlux + R2DBC, bạn quản lý transaction thế nào ({{TransactionalOperator}}), truyền traceId/MDC qua Reactor {{Context}} với Micrometer context-propagation ra sao, và khi nào bạn quyết định quay về Spring MVC + virtual threads?',
+  a: `**Tóm tắt:** Trong thế giới reactive không có ThreadLocal để "gửi kèm" dữ liệu, nên Spring dùng **Reactive Transaction Manager + {{TransactionalOperator}}** (hoặc {{@Transactional}} với R2DBC) để mở/đóng transaction theo luồng. Dữ liệu xuyên chuỗi (traceId, tenantId, MDC) đi qua **Reactor {{Context}}** – một map bất biến mà mỗi toán tử đọc được; **Micrometer context-propagation** bắc cầu giữa ThreadLocal và Context để log/tracing vẫn có traceId. Khi I/O chủ yếu là blocking (JPA/JDBC) hoặc team chưa quen reactive, quay về **MVC + virtual threads** thường là lựa chọn đúng.
+
+### 1. Transaction reactive với TransactionalOperator
+Trong MVC, {{@Transactional}} dựa vào ThreadLocal để biết transaction hiện tại. Reactive không có ThreadLocal, nên Spring cung cấp {{TransactionalOperator}}: bạn "gói" cả chuỗi trong một transaction.
+
+~~~java
+TransactionalOperator tx = TransactionalOperator.create(r2dbcTxManager);
+
+service.transfer(fromId, toId, amount)
+    .as(tx::transactional)   // toàn bộ chuỗi trên nằm trong 1 transaction
+    .subscribe(
+        v -> log.info("ok"),
+        e -> log.error("transfer failed", e));   // lỗi -> rollback
+~~~
+
+Spring Boot 3 cũng hỗ trợ {{@Transactional}} với R2DBC (ReactiveTransactionManager), nhưng phải đảm bảo chuỗi trả về được subscribe trong phạm vi proxy; nếu tách chuỗi rồi subscribe nơi khác, transaction dễ "mất". Với logic phức tạp, {{TransactionalOperator}} tường minh và dễ kiểm soát hơn.
+
+### 2. Context propagation: traceId và MDC
++{{Context}} là một {{Map}} bất biến đọc qua {{deferContextual}}. Để log vẫn in được traceId (vốn là ThreadLocal của SLF4J MDC), Reactor 3.5+ (Boot 3.2+) hỗ trợ **automatic context propagation** qua thư viện Micrometer context-propagation.
+
+~~~java
+@Configuration
+public class ReactorContextConfig {
+    @PostConstruct
+    void enableContextPropagation() {
+        Hooks.enableAutomaticContextPropagation();  // bật bắc cầu ThreadLocal <-> Reactor Context
+    }
+}
+
+Flux<String> withTenant = service.data()
+    .contextWrite(ctx -> ctx.put("tenantId", "acme"));  // ghi vào Context
+
+Mono<String> read = Mono.deferContextual(ctx ->           // đọc từ Context
+        Mono.just("tenant=" + ctx.get("tenantId")));
+~~~
+
+Khi có Micrometer Tracing, traceId/spanId được tự động đưa vào Context và áp ngược vào MDC khi log, nên log vẫn có traceId xuyên các chặng reactive.
+
+### 3. Khi nào quay về MVC + virtual threads
+| Tiêu chí | Chọn WebFlux + R2DBC | Chọn MVC + virtual threads |
+|---|---|---|
+| I/O chủ yếu | Non-blocking (R2DBC, WebClient, SSE) | Blocking (JPA/JDBC, SDK cũ) |
+| Mức đồng thời | Rất cao, ít thread | Cao (thread nhẹ, code blocking) |
+| Đội ngũ | Quen reactive, chịu được độ dốc | Muốn code đồng bộ, dễ debug |
+| Streaming | SSE/WebSocket, backpressure | Có (SseEmitter) nhưng kém tối ưu |
+
+Nguyên tắc: reactive chỉ có lợi khi **toàn bộ** chuỗi non-blocking. Nếu bạn vẫn dùng JPA trong handler, "WebFlux + JPA" là thiết kế sai; virtual threads cho bạn code blocking như cũ mà vẫn mở hàng chục nghìn kết nối.
+
+### Ví dụ đời thực
+Một hệ thống thanh toán dùng WebFlux + R2DBC, nhưng 30% logic kế toán phải gọi một hệ thống mainframe qua SDK blocking. Vì một nhánh blocking, cả pipeline reactive bị nghẽn và traceId mất trong log (MDC trống). Giải pháp: giữ nhánh chính bằng R2DBC + TransactionalOperator, còn đoạn gọi mainframe tách thành service MVC chạy virtual thread, bắc cầu bằng WebClient; bật context-propagation để traceId xuyên hai chặng. Kết quả: p99 từ 3,8s xuống 220ms, 100% log có traceId.
+
+### Trả lời mẫu khi phỏng vấn
+Reactive không có ThreadLocal nên transaction phải đi theo luồng: tôi dùng TransactionalOperator để gói cả chuỗi trong một transaction, hoặc @Transactional với R2DBC nhưng phải đảm bảo subscribe nằm trong phạm vi proxy. Dữ liệu như traceId hay tenantId đi qua Reactor Context, và với Boot 3.2+ tôi bật context-propagation để tự động bắc cầu sang MDC, nhờ đó log vẫn có traceId. Về lựa chọn kiến trúc, reactive chỉ thắng khi toàn bộ I/O non-blocking; nếu còn JPA hoặc SDK blocking, tôi chọn MVC trên virtual threads để viết code đồng bộ mà vẫn mở nhiều kết nối. Trong một hệ thống thanh toán, một nhánh mainframe blocking làm nghẽn cả pipeline, tôi tách nó sang service riêng và bắc cầu, p99 giảm từ 3,8s xuống 220ms.
+
+> Senior tip: trước khi chọn WebFlux, hãy vẽ hết các điểm I/O. Chỉ cần một mắt xích blocking (JPA, SDK cũ, thư viện chưa có bản reactive) là lợi thế biến mất; khi đó MVC + virtual threads (Boot 3.2+, {{spring.threads.virtual.enabled=true}}) thường là quyết định đúng và ít rủi ro hơn.`,
+  follow: [
+    'Vì sao {{@Transactional}} với R2DBC đôi khi không rollback như mong đợi, và làm sao kiểm soát chắc chắn?',
+    'Reactor {{Context}} khác ThreadLocal thế nào, và vì sao không thể tự động đồng bộ mọi ThreadLocal?',
+    'Khi bridge WebFlux sang service MVC blocking, bạn truyền traceId và đảm bảo timeout hai chiều ra sao?'
+  ],
+  tags: ['R2DBC', 'WebFlux', 'TransactionalOperator', 'ReactiveTransactionManager', 'Context', 'context-propagation', 'MDC', 'traceId', 'virtual threads', 'MVC'],
+  refs: [
+    { type: 'doc', title: 'Spring Framework - Web Reactive', url: 'https://docs.spring.io/spring-framework/reference/web-reactive.html' },
+    { type: 'doc', title: 'R2DBC - Reactive Relational Database Connectivity', url: 'https://r2dbc.io/' },
+    { type: 'doc', title: 'Micrometer context-propagation', url: 'https://github.com/micrometer-metrics/context-propagation' }
+  ]
 }
 );
