@@ -22354,4 +22354,571 @@ Reactive không có ThreadLocal nên transaction phải đi theo luồng: tôi d
     { type: 'doc', title: 'Micrometer context-propagation', url: 'https://github.com/micrometer-metrics/context-propagation' }
   ]
 }
+,
+{
+  id: 'spring-129',
+  topic: 'spring',
+  level: 'mid',
+  q: 'Spring TestContext cache lưu application context theo "khoá cấu hình" là gì? {{@MockitoBean}} (Boot 3.4+), {{@DirtiesContext}}, profile khác nhau ảnh hưởng thế nào đến số lần context khởi tạo, và cách đo/giảm số context trong test suite?',
+  a: `**Tóm tắt:** Spring TestContext **cache** application context theo một "khoá cấu hình" (context cache key) bao gồm: danh sách lớp cấu hình, profile đang active, property override, danh sách {{@MockitoBean}}/{{@MockitoSpyBean}}, initializer, và {{@ContextConfiguration}} attributes. Hai test class có **khóa giống hệt nhau** dùng chung một context; chỉ cần **khác một mock**, profile, hay property là Spring tạo context mới (5–20 giây/lần). {{@DirtiesContext}} buộc huỷ context sau test (hoặc sau class), ép lần sau phải tạo lại. Từ Spring Framework 6.2 / Boot 3.4, {{@MockBean}}/{{@SpyBean}} deprecated, thay bằng {{@MockitoBean}}/{{@MockitoSpyBean}} – hành vi cache key y hệt.
+
+### 1. Cái gì – Context cache key gồm những gì
+Khi Spring TestContext Framework nạp một test class, nó tính toán một **cache key** từ các thành phần sau:
+- **Locations/Classes**: các file XML, {{@Configuration}} class, hoặc {{@SpringBootConfiguration}} (thường là class main app).
+- **Active profiles**: profile được bật qua {{@ActiveProfiles}}, {{spring.profiles.active}}, hoặc {{@SpringBootTest(properties=...)}}.
+- **Property source**: property override từ {{@TestPropertySource}}, {{@SpringBootTest(properties=...)}}, {{@DynamicPropertySource}}.
+- **Mock beans**: danh sách {{@MockitoBean}} / {{@MockitoSpyBean}} (tên bean + kiểu). Mỗi tổ hợp mock khác nhau = key khác = context mới.
+- **Context initializers**: {{ApplicationContextInitializer}} tuỳ chỉnh.
+- **Parent context**: nếu có context cha (hiếm dùng).
+
+Nếu **tất cả** các yếu tố trên khớp với một context đã cache → **dùng chung**. Nếu khác **bất kỳ cái nào** → **tạo mới**.
+
+### 2. Vì sao {{@MockitoBean}} làm context nổ (context explosion)
+{{@MockitoBean}} khai báo mock **trên field hoặc method** trong test class. Spring thêm tên bean + kiểu vào cache key.
+Ví dụ: 3 test class đều dùng {{@SpringBootTest}} nhưng mock bean khác nhau:
+- TestA: {{@MockitoBean PaymentService}}
+- TestB: {{@MockitoBean PaymentService, @MockitoBean NotificationService}}
+- TestC: {{@MockitoBean OrderRepository}}
+
+→ 3 cache key khác nhau → 3 context riêng biệt. Mỗi context khởi tạo 10–15 giây → suite 900 test mất 20+ phút.
+
+### 3. {{@DirtiesContext}} – khi nào cần, khi nào hại
+| Mode | Hành vi | Dùng khi nào |
+|---|---|---|
+| {{AFTER_TEST}} (mặc định) | Huỷ context sau **mỗi test method** | Test sửa đổi state toàn cục (static, singleton, DB seed) không thể dọn dẹp bằng {{@AfterEach}}. |
+| {{AFTER_CLASS}} | Huỷ context sau **cả class** | Integration test dùng chung DB container, cần reset schema giữa các class. |
+| {{BEFORE_CLASS}} / {{BEFORE_TEST}} | Huỷ context **trước** khi chạy | Cực hiếm, chỉ khi test trước để lại rác không dọn được. |
+
+Lạm dụng {{@DirtiesContext}} là nguyên nhân #1 làm suite chậm: ép Spring tạo context mới cho test/class tiếp theo.
+
+### 4. Profile khác nhau → context khác nhau
+{{@ActiveProfiles("test")}} vs {{@ActiveProfiles("integration")}} → 2 cache key khác → 2 context. Nếu suite có 10 class test, 5 class dùng profile "test", 5 class dùng "integration" → 10 context thay vì 2 (nếu gom chung profile).
+
+### 5. Cách đo số lần context khởi tạo
+Bật log DEBUG cho {{org.springframework.test.context.cache}}:
+~~~yaml
+logging:
+  level:
+    org.springframework.test.context.cache: DEBUG
+~~~
+Log sẽ in: 'Spring test context cache: [key=..., size=..., maxSize=...]' và 'Loaded context for ...' mỗi lần tạo mới. Hoặc dùng Gradle/Maven test listener in số context.
+
+### 6. Chiến lược giảm context (giảm 80–90% thời gian)
+1. **Gom mock vào base class chung**: Tạo abstract class có **đầy đủ** {{@MockitoBean}} mà mọi test con có thể cần (mock tất cả service, repository, client). Test con không khai báo thêm mock → cùng key → dùng chung context.
+2. **Dùng {{@TestConfiguration}} thay vì {{@MockitoBean}} field**: Định nghĩa mock trong static inner class {{@TestConfiguration}} + {{@Bean}} – Spring coi như một cấu hình, dễ kiểm soát và tái dùng.
+3. **Ưu tiên slice test ({{@WebMvcTest}}, {{@DataJpaTest}})**: Chỉ nạp auto-config liên quan, context nhỏ, khởi tạo nhanh, cache key ngắn hơn.
+4. **Chuẩn hoá profile**: Chạy toàn bộ suite với **một** profile (ví dụ {{test}}), tránh {{@ActiveProfiles}} rải rác.
+5. **Tránh {{@DirtiesContext}}**: Dọn dữ liệu thủ công trong {{@AfterEach}} ({{repository.deleteAll()}}, {{@Transactional}} rollback, {{@Sql}} cleanup) thay vì nhờ Spring huỷ context.
+6. **Dùng {{@Nested}} class**: JUnit 5 {{@Nested}} class kế thừa context của class cha (nếu không ghi đè cấu hình) – tiết kiệm context cho test nhóm nhỏ.
+
+### 7. Code ví dụ: base class gom mock
+~~~java
+@SpringBootTest
+@ActiveProfiles("test")
+@TestPropertySource(properties = "app.scheduler.enabled=false")
+abstract class BaseIntegrationTest {
+    @MockitoBean PaymentService paymentService;
+    @MockitoBean NotificationService notificationService;
+    @MockitoBean OrderRepository orderRepository;
+    @MockitoBean ExternalApiClient externalApiClient;
+    // Test con KHÔNG thêm @MockitoBean nữa
+}
+
+class OrderServiceTest extends BaseIntegrationTest {
+    @Autowired OrderService orderService;
+    @Test void placeOrder() { /* dùng mock từ base */ }
+}
+
+class PaymentServiceTest extends BaseIntegrationTest {
+    @Autowired PaymentService paymentService;
+    @Test void charge() { /* dùng mock từ base */ }
+}
+~~~
+Hai class con dùng **chính xác cùng key** → 1 context cho cả hai.
+
+### 8. Bảng so sánh chiến lược
+| Chiến lược | Context tạo ra | Thời gian suite (ước lượng 900 test) | Khó khăn |
+|---|---|---|---|
+| Mỗi class mock riêng + {{@DirtiesContext}} | 50–100 | 20–30 phút | Dễ viết, nhưng chậm |
+| Base class gom mock, slice test, không {{@DirtiesContext}} | 3–7 | 4–7 phút | Cần discipline, refactor test cũ |
+
+### 9. Pitfall production (thực tế CI/CD)
+- **Flaky test do shared state**: Test A ghi vào static map, Test B đọc → pass khi chạy riêng, fail khi chạy suite. Nguyên nhân: context cache giữ singleton static, state lọt giữa test. Cách khắc phục: **không bao giờ** dùng static mutable state trong production code; test phải tự dọn state ({{@AfterEach}}).
+- **Testcontainers container riêng cho mỗi context**: Nếu mỗi context khởi tạo container PostgreSQL riêng (qua {{@DynamicPropertySource}} không dùng shared), CI sẽ khởi động hàng chục container → hết RAM, timeout. Dùng **shared container** (xem câu tiếp theo về {{@ServiceConnection}}).
+- **Boot 3.4 migration**: {{@MockBean}} → {{@MockitoBean}}. Nếu project mix hai annotation, cache key **khác nhau** (Boot tính key dựa trên annotation thực tế), dẫn đến context trùng lặp vô lý. Phải **search-replace toàn bộ** project một lần.
+
+### 10. Ví dụ đời thực
+Dự án 1200 test: 800 unit test (không Spring), 400 integration test. Integration test dùng {{@SpringBootTest}} lẻ tẻ, mỗi class mock 2–3 service khác nhau, 50 class có {{@DirtiesContext}}. Suite CI mất 28 phút. Log context cache cho thấy **97 lần** khởi tạo context.
+Team thực hiện:
+1. Tạo {{BaseIntegrationTest}} gom 12 {{@MockitoBean}} phổ biến.
+2. Chuyển 250 test controller sang {{@WebMvcTest}}, 100 test repository sang {{@DataJpaTest}} + Testcontainers shared.
+3. Xoá {{@DirtiesContext}} bằng {{@Transactional}} rollback + {{@AfterEach repository.deleteAll()}}.
+4. Chuẩn hoá profile {{test}} cho toàn bộ.
+Kết quả: Context khởi tạo **6 lần**, suite còn **6 phút 40 giây**. CI pipeline nhanh hơn 4x, chi phí build giảm 75%.
+
+### 11. Trả lời mẫu khi phỏng vấn
+"Spring TestContext cache application context theo khoá cấu hình: lớp cấu hình, profile, property, danh sách @MockitoBean, initializer. Hai test class khóa giống nhau dùng chung context; khác một mock, profile hay property là context mới – mất 10–20 giây mỗi lần. @MockitoBean (Boot 3.4+, thay @MockBean) thêm bean vào key, nên mock rải rác tạo ra context explosion. @DirtiesContext ép huỷ context, lạm dụng cũng làm chậm. Cách tôi tối ưu: tạo base class gom tất cả mock chung, ưu tiên slice test (@WebMvcTest, @DataJpaTest), chuẩn hoá một profile, tránh @DirtiesContext bằng cách dọn dữ liệu thủ công. Dự án trước tôi giảm từ 97 context xuống 6, suite từ 28 phút xuống dưới 7 phút."
+
+> Senior tip: **Đo trước khi tối ưu**. Bật {{logging.level.org.springframework.test.context.cache=DEBUG}} chạy suite một lần, ghi số lần "Loaded context". Mục tiêu: **context count ≤ số slice type + 1** (ví dụ: 1 context cho WebMvcTest, 1 cho DataJpaTest, 1 cho SpringBootTest smoke). Nếu vượt quá, có mock rải rác hoặc profile lẫn lộn. Hãy fix ở base class, không fix ở từng test con.
+
+### 12. Cơ chế bên trong: Spring tính cache key như thế nào
+Trong {{DefaultCacheAwareContextLoaderDelegate}}, Spring build key bằng:
+1. Thu thập {{MergedContextConfiguration}} từ test class (kết hợp class-level + method-level annotation).
+2. Tạo {{ContextCacheKey}} chứa: {{locations}}, {{classes}}, {{activeProfiles}}, {{propertySourceProperties}}, {{contextInitializers}}, {{parent}}, {{mockBeans}} (tên + kiểu), {{resourceBasePath}}.
+3. So sánh {{equals()}}/{{hashCode()}} với các key trong cache ({{ConcurrentReferenceHashMap}}).
+4. Nếu hit → trả context có sẵn (đã refresh). Nếu miss → tạo mới, refresh, put vào cache.
+Cache size mặc định 32 ({{spring.test.context.cache.maxSize}}), LRU eviction. Nếu suite lớn, có thể tăng: {{spring.test.context.cache.maxSize=64}}.
+
+---
+
+### Trả lời mẫu khi phỏng vấn (phiên bản ngắn 60 giây)
+"Spring cache context theo key: config class, profile, property, @MockitoBean. Khác một cái là context mới – tốn 10–20 giây. @MockitoBean (Boot 3.4) thay @MockBean, thêm mock vào key. @DirtiesContext ép xoá context. Tối ưu: base class gom mock chung, dùng slice test (@WebMvcTest, @DataJpaTest), một profile, không @DirtiesContext. Project trước tôi giảm 97 context xuống 6, suite 28 phút xuống 7 phút."
+
+> Senior tip: Luôn có **một integration test smoke** dùng @SpringBootTest **không mock** (hoặc mock tối thiểu) để verify wiring thật. Slice test mock service → không bắt được lỗi dependency injection sai, circular dependency, hay auto-config missing. Smoke test 1–2 cái là đủ, chạy cuối suite."
+
+### 13. Follow-up questions
+- Tại sao Spring không tự động merge mock từ class cha và class con thành một key?
+- Khi nào nên dùng @TestConfiguration static inner class thay vì @MockitoBean field?
+- Làm sao cấu hình Testcontainers container dùng chung (shared) cho nhiều test class để không khởi động lại DB mỗi context?
+`,
+  follow: [
+    'Tại sao Spring không tự động merge mock từ class cha và class con thành một key?',
+    'Khi nào nên dùng @TestConfiguration static inner class thay vì @MockitoBean field?',
+    'Làm sao cấu hình Testcontainers container dùng chung (shared) cho nhiều test class để không khởi động lại DB mỗi context?'
+  ],
+  tags: ['testing', 'TestContext', 'context cache', 'MockitoBean', 'DirtiesContext', 'MockBean', 'slice test', 'Spring Boot 3.4'],
+  refs: [
+    { type: 'doc', title: 'Spring Framework Reference: TestContext Framework', url: 'https://docs.spring.io/spring-framework/reference/testing/testcontext-framework.html' },
+    { type: 'doc', title: 'Spring Boot Reference: Testing', url: 'https://docs.spring.io/spring-boot/reference/testing.html' },
+    { type: 'doc', title: 'Spring Framework 6.2: @MockitoBean', url: 'https://docs.spring.io/spring-framework/reference/testing/mockito.html#testing-mockito-mockitobean' }
+  ]
+},
+{
+  id: 'spring-130',
+  topic: 'spring',
+  level: 'senior',
+  q: '{{@ServiceConnection}} (Boot 3.1+) kết hợp Testcontainers so với {{@DynamicPropertySource}} truyền thống khác nhau thế nào? Container dùng chung (shared container), chạy song song an toàn, và Testcontainers ở dev time (spring-boot-testcontainers, TestApplication) hoạt động ra sao?',
+  a: `**Tóm tắt:** {{@ServiceConnection}} (Spring Boot 3.1+) là abstraction **khai báo kết nối dịch vụ** (PostgreSQL, Kafka, Redis, MongoDB, LocalStack...) mà Spring tự hiểu cách cấu hình property cho bạn – không cần tự viết {{@DynamicPropertySource}} set {{spring.datasource.url}}, {{spring.kafka.bootstrap-servers}}, v.v. Khi kết hợp Testcontainers, {{@ServiceConnection}} cho phép **container dùng chung (shared)** giữa nhiều test class/profile, **chạy song song an toàn** (parallel-safe) nhờ cơ chế **reusable container** của Testcontainers, và từ Boot 3.2 có **spring-boot-testcontainers** module + **TestApplication** để bật Testcontainers ngay cả khi **chạy ứng dụng ở dev mode** ({{mvn spring-boot:run}}, IDE run) – không chỉ trong test.
+
+### 1. Trước Boot 3.1: {{@DynamicPropertySource}} – thủ công, dễ sai, container không shared
+Viết property thủ công cho mỗi dịch vụ:
+~~~java
+@DataJpaTest
+@Testcontainers
+class OrderRepositoryTest {
+    @Container static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("{{postgres:16}}")
+        .withReuse(true); // reusable container
+
+    @DynamicPropertySource
+    static void props(DynamicPropertyRegistry r) {
+        r.add("{{spring.datasource.url}}", pg::getJdbcUrl);
+        r.add("{{spring.datasource.username}}", pg::getUsername);
+        r.add("{{spring.datasource.password}}", pg::getPassword);
+        // Lặp lại cho Kafka, Redis, MongoDB... cực kỳ chán
+    }
+}
+~~~
+Vấn đề:
+- **Lặp code** cho từng dịch vụ, từng test class.
+- **Container không tự shared**: dù dùng {{.withReuse(true)}}, Testcontainers chỉ reuse **trong cùng JVM process**. Nếu fork JVM cho mỗi test class (Gradle {{maxParallelForks > 1}}, Surefire {{forkCount > 1}}), mỗi fork tự tạo container mới → chậm, tốn tài nguyên.
+- **Không có dev-mode**: Chỉ dùng được trong test, không thể {{mvn spring-boot:run}} với Testcontainers DB.
+
+### 2. {{@ServiceConnection}} – Spring tự cấu hình property cho bạn
+Chỉ cần khai báo container, Spring tự nạp property phù hợp:
+~~~java
+@DataJpaTest
+@Testcontainers
+class OrderRepositoryTest {
+    @Container
+    @ServiceConnection   // Spring đọc container type -> tự set spring.datasource.*
+    static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("{{postgres:16}}")
+        .withReuse(true);
+    // KHÔNG CẦN @DynamicPropertySource
+}
+~~~
+Spring Boot 3.1+ nhận diện container class ({{PostgreSQLContainer}}, {{KafkaContainer}}, {{RedisContainer}}, {{MongoDBContainer}}, {{LocalStackContainer}}, ...) và tự động đăng ký property tương ứng vào {{Environment}}.
+
+### 3. Container dùng chung (Shared Container) – reusable across test classes
+Testcontainers **reusable container** ({{.withReuse(true)}}) giữ container sống suốt JVM process, gắn label {{testcontainers-reuse-enabled=true}} + hash cấu hình image. Container được **khởi tạo một lần**, các test class sau dùng lại.
+
+**Quan trọng:** Để shared hoạt động song song (parallel), Testcontainers dùng **file lock** ({{.testcontainers/}} trong home) để đảm bảo chỉ một thread khởi tạo container. Các thread khác chờ (wait) cho đến khi container ready.
+
+| Cấu hình | Hành vi |
+|---|---|
+| {{.withReuse(true)}} + {{@ServiceConnection}} | Container shared trong 1 JVM process. Parallel test trong **cùng process** an toàn. |
+| Gradle {{maxParallelForks=1}} / Surefire {{forkCount=1}} | Toàn bộ suite chạy trong 1 JVM → container shared tối đa. |
+| Gradle {{maxParallelForks>1}} | Mỗi fork JVM riêng → **mỗi fork tự tạo container** (không shared cross-process). |
+
+**Best practice CI:** Chạy test **sequential ở cấp process** (forkCount=1) nhưng **parallel ở cấp thread** (JUnit {{parallel.mode=classes}} / {{methods}}). Container shared, thread pool dùng chung DB → nhanh nhất.
+
+### 4. Chạy song song an toàn (Parallel-safe execution)
+Với shared container + {{@ServiceConnection}}:
+- Mỗi test class lấy {{DataSource}} trỏ đến **cùng container**.
+- Transaction isolation: test dùng {{@Transactional}} rollback, hoặc {{@DirtiesContext}} + cleanup, hoặc {{@Sql}} truncate.
+- **Không cần** mỗi test class tự start container → tiết kiệm 10–30 giây khởi động DB mỗi class.
+
+Ví dụ parallel config (Gradle):
+~~~groovy
+test {
+    maxParallelForks = 1              // 1 JVM process -> container shared
+    minHeapSize = "512m"
+    maxHeapSize = "2g"
+    // JUnit Jupiter parallel execution
+    systemProperty "junit.jupiter.execution.parallel.enabled", "true"
+    systemProperty "junit.jupiter.execution.parallel.mode_default", "concurrent"
+    systemProperty "junit.jupiter.execution.parallel.config.strategy", "dynamic"
+    systemProperty "junit.jupiter.execution.parallel.config.dynamic.factor", "2"
+}
+~~~
+Kết quả: 200 test class dùng DB → container PostgreSQL chỉ start **1 lần** thay vì 200 lần.
+
+### 5. Testcontainers ở Dev Time: spring-boot-testcontainers + TestApplication
+Từ **Spring Boot 3.2**, module {{spring-boot-testcontainers}} cho phép **chạy ứng dụng dev với Testcontainers** mà không cần Docker Compose hay cài DB local.
+
+**Dependency:**
+~~~xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-testcontainers</artifactId>
+    <scope>test</scope>   <!-- hoặc compile nếu muốn dùng dev -->
+</dependency>
+~~~
+
+**TestApplication (Boot 3.2+):** Class main đặc biệt cho test/dev, tự động nạp Testcontainers configuration.
+~~~java
+// src/test/java/com/app/TestApplication.java
+@SpringBootApplication
+@TestApplication(properties = "spring.profiles.active=testcontainers")
+public class TestApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(TestApplication.class, args);
+    }
+}
+~~~
+
+**application-testcontainers.yml:**
+~~~yaml
+spring:
+  datasource:
+    url: jdbc:tc:postgresql:16:///testdb?reuse=true
+    # jdbc:tc:... là Testcontainers JDBC URL scheme – tự start container khi app khởi động
+~~~
+
+Khi chạy {{./mvnw spring-boot:run -Dspring-boot.run.mainClass=com.app.TestApplication}} (hoặc Run trong IDE), Spring Boot:
+1. Đọc {{jdbc:tc:postgresql:16:///testdb?reuse=true}}.
+2. Tự động start PostgreSQL container (Testcontainers).
+3. Ứng dụng chạy kết nối container đó – **giống hệt production**.
+4. Container reused ({{.withReuse(true)}} mặc định cho URL scheme {{tc:}}) → lần run sau không start lại.
+
+**Lợi ích dev time:**
+- Không cài PostgreSQL/Kafka/Redis local.
+- Mỗi dev chạy container riêng, không xung đột port.
+- CI dùng cùng config {{tc:}} URL → dev/prod parity tối đa.
+- Hot reload (Spring Boot DevTools) vẫn hoạt động: restart app không restart container.
+
+### 6. So sánh bảng
+| Đặc điểm | @DynamicPropertySource (cũ) | @ServiceConnection + Testcontainers (Boot 3.1+) | Dev Time (Boot 3.2+) |
+|---|---|---|---|
+| Code boilerplate | Nhiều (set từng property) | **0** (Spring tự hiểu container) | 0 (config YAML {{tc:}} URL) |
+| Container shared | Manual {{.withReuse(true)}} | Tự động khi {{.withReuse(true)}} | Tự động qua {{reuse=true}} |
+| Parallel test safe | Khó (fork JVM tách container) | **Dễ** (forkCount=1 + thread parallel) | Không áp dụng (dev single process) |
+| Dev mode (mvn spring-boot:run) | Không được | Không được | **Được** (TestApplication + tc: URL) |
+| Hỗ trợ dịch vụ | Tự viết cho mọi thứ | PostgreSQL, Kafka, Redis, Mongo, LocalStack, Elasticsearch, RabbitMQ, ... | Cùng danh sách |
+
+### 7. Code ví dụ hoàn chỉnh: Integration test shared container
+~~~java
+// Abstract base: container static, shared cho tất cả test class con
+@SpringBootTest
+@Testcontainers
+@ActiveProfiles("test")
+abstract class BaseSharedContainerTest {
+    @Container
+    @ServiceConnection
+    static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("{{postgres:16-alpine}}")
+        .withDatabaseName("testdb")
+        .withUsername("test")
+        .withPassword("test")
+        .withReuse(true);  // SHARED
+
+    @Container
+    @ServiceConnection
+    static KafkaContainer kafka = new KafkaContainer("{{apache/kafka:3.6}}")
+        .withReuse(true);
+
+    // Cleanup data giữa test, KHÔNG dùng @DirtiesContext
+    @Autowired DataSource dataSource;
+    @AfterEach void truncate() {
+        try (var conn = dataSource.getConnection();
+             var stmt = conn.createStatement()) {
+            stmt.execute("TRUNCATE TABLE orders, payments, customers RESTART IDENTITY CASCADE");
+        } catch (SQLException e) { throw new RuntimeException(e); }
+    }
+}
+
+// Test class con: KHÔNG khai báo container, KHÔNG @DynamicPropertySource
+class OrderServiceIntegrationTest extends BaseSharedContainerTest {
+    @Autowired OrderService orderService;
+    @Test void placeOrder_emitsKafkaEvent() { /* test dùng chung pg + kafka */ }
+}
+
+class PaymentServiceIntegrationTest extends BaseSharedContainerTest {
+    @Autowired PaymentService paymentService;
+    @Test void charge_card() { /* test dùng chung pg + kafka */ }
+}
+~~~
+Hai class con dùng **cùng container** {{pg}} và {{kafka}} – khởi động **1 lần** cho toàn bộ suite.
+
+### 8. Pitfall production (thực tế CI/CD)
+- **Fork JVM nhiều (forkCount > 1) → container không shared cross-process**: Mỗi fork tạo container riêng → CI chậm, tốn RAM. **Luôn set forkCount=1** cho module test dùng Testcontainers.
+- **Reuse container giữa branch CI**: Testcontainers reuse dựa trên label image hash. Nếu branch A dùng {{postgres:16}}, branch B dùng {{postgres:15}} → container khác. Nếu cùng image, container có thể shared giữa build concurrently → **race condition dữ liệu**. Giải pháp: cô lập CI (mỗi build runner riêng) hoặc tắt reuse trong CI ({{.withReuse(false)}}), chấp nhận start mới mỗi build.
+- **Container không dọn dẹp khi test crash**: Reusable container sống sau JVM exit. Nếu test crash giữa chừng, container vẫn chạy, port bị chiếm. Testcontainers có **Ryuk** (sidecar container dọn dẹp) – đảm bảo bật {{TESTCONTAINERS_RYUK_DISABLED=false}} (mặc định bật).
+- **Dev mode TestApplication + DevTools restart**: DevTools restart app context, **không restart container** (vì container gắn ở JVM process). Nếu Flyway migration thay đổi schema, dev restart app → migration chạy lại trên container cũ → OK. Nhưng nếu dev đổi image version ({{postgres:16}} → {{postgres:17}}), container cũ vẫn chạy → mismatch. Cách xử lý: {{docker stop $(docker ps -q --filter label=testcontainers-reuse-enabled=true)}} rồi run lại.
+- **Kubernetes CI (GitHub Actions, GitLab CI) không có Docker socket**: Testcontainers cần Docker daemon. GitHub Actions có sẵn ({{docker}} command), GitLab CI cần {{docker:dind}} service. Không dùng Testcontainers trong môi trường không có Docker.
+
+### 9. Ví dụ đời thực
+Team 8 dev, CI GitHub Actions. Trước: mỗi dev cài PostgreSQL local (version khác nhau), CI dùng service {{postgres:16}} nhưng test class mỗi cái tự {{@DynamicPropertySource}} set URL, {{forkCount=4}} → 4 container mỗi build. Build mất 12 phút, flaky do port conflict.
+Sau migration:
+1. Thêm {{spring-boot-testcontainers}}, viết {{TestApplication}} + {{tc:}} URL.
+2. Dev chạy {{./mvnw spring-boot:run -Dspring-boot.run.mainClass=TestApplication}} – không cài DB local, 100% parity.
+3. Test base class shared container, forkCount=1, JUnit parallel thread.
+4. CI: 1 container PostgreSQL + 1 Kafka cho toàn bộ suite.
+Kết quả: Build CI **4 phút 30 giây** (giảm 62%), dev onboarding **0 phút cài DB**, flaky test **0** liên quan DB.
+
+### 10. Trả lời mẫu khi phỏng vấn
+"@ServiceConnection (Boot 3.1+) là abstraction: bạn khai báo @Container @ServiceConnection PostgreSQLContainer, Spring tự set spring.datasource.url/username/password – không cần @DynamicPropertySource thủ công. Kết hợp .withReuse(true), container shared trong 1 JVM process. Để parallel an toàn: CI set forkCount=1 (1 process), JUnit parallel thread – container start 1 lần cho hàng trăm test class. Boot 3.2 thêm spring-boot-testcontainers + TestApplication + tc: URL scheme: dev chạy mvn spring-boot:run cũng dùng Testcontainers, không cài DB local, parity tuyệt đối. Pitfall: forkCount>1 làm container không shared cross-process, Ryuk dọn container khi crash, CI cần Docker daemon."
+
+> Senior tip: **Luôn dùng base class abstract cho shared container** – đừng để từng test class tự khai báo @Container. Viết cleanup data trong @AfterEach (truncate table) thay vì @DirtiesContext. Với Kafka, dùng @ServiceConnection KafkaContainer + EmbeddedKafka là thừa – Testcontainers KafkaContainer đủ mạnh, hỗ trợ transaction, compact topic,KRaft mode (Kafka 3.6+). Dev mode: commit TestApplication vào repo, dev mới clone -> run ngay, không đọc wiki cài đặt."
+
+### 11. Cơ chế bên trong: Spring Boot tự map container -> property như thế nào
+Trong {{org.springframework.boot.testcontainers.service.connection.*}}, Spring định nghĩa interface {{ServiceConnection<T>}} và các implementation cho từng loại container:
+- {{PostgreSQLServiceConnection}} -> set {{spring.datasource.url}}, {{username}}, {{password}}, {{driver-class-name}}.
+- {{KafkaServiceConnection}} -> set {{spring.kafka.bootstrap-servers}}, {{spring.kafka.properties.security.protocol}}.
+- {{RedisServiceConnection}} -> set {{spring.redis.url}} hoặc {{host}}/{{port}}.
+- {{MongoServiceConnection}} -> set {{spring.data.mongodb.uri}}.
+Khi context refresh, {{ServiceConnectionBeanFactoryPostProcessor}} duyệt bean {{@Container @ServiceConnection}}, nhận diện container class, delegate cho implementation tương ứng, đăng ký property vào {{ConfigurableEnvironment}} với độ ưu tiên cao (ghi đè config file). Vì là {{BeanFactoryPostProcessor}}, nó chạy **trước** khi DataSource/KafkaTemplate được tạo – property đã sẵn sàng.
+
+### 12. Follow-up questions
+- Làm sao cấu hình Testcontainers reusable container trong CI có nhiều build chạy song song trên cùng runner (tránh race condition)?
+- @ServiceConnection hỗ trợ dịch vụ tùy chỉnh (custom container) như thế nào?
+- Khi dev dùng TestApplication + tc: URL, làm sao override property cho một dev cụ thể (ví dụ dùng PostgreSQL local thay vì container)?
+`,
+  follow: [
+    'Làm sao cấu hình Testcontainers reusable container trong CI có nhiều build chạy song song trên cùng runner (tránh race condition)?',
+    '@ServiceConnection hỗ trợ dịch vụ tùy chỉnh (custom container) như thế nào?',
+    'Khi dev dùng TestApplication + tc: URL, làm sao override property cho một dev cụ thể (ví dụ dùng PostgreSQL local thay vì container)?'
+  ],
+  tags: ['testing', 'Testcontainers', 'ServiceConnection', 'DynamicPropertySource', 'shared container', 'parallel test', 'spring-boot-testcontainers', 'TestApplication', 'dev time', 'Boot 3.1', 'Boot 3.2'],
+  refs: [
+    { type: 'doc', title: 'Spring Boot Reference: Testcontainers Support', url: 'https://docs.spring.io/spring-boot/reference/testing/testcontainers.html' },
+    { type: 'doc', title: 'Spring Boot Reference: Service Connections', url: 'https://docs.spring.io/spring-boot/reference/testing/service-connections.html' },
+    { type: 'doc', title: 'Testcontainers Documentation: Reusable Containers', url: 'https://java.testcontainers.org/features/reusing/' }
+  ]
+},
+{
+  id: 'spring-131',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Test Spring Security web layer: {{@WebMvcTest}} + {{@WithMockUser}}, {{jwt()}} post-processor, test method security {{@PreAuthorize}}, và so sánh {{MockMvc}} vs {{WebTestClient}} vs {{TestRestTemplate}} – khi nào dùng cái nào?',
+  a: `**Tóm tắt:** Test bảo mật Spring Security web layer cần **mock authentication/authorization** chứ không start thực server. {{@WebMvcTest}} nạp slice Spring MVC + Security, cung cấp {{MockMvc}}. {{@WithMockUser}} tạo {{Authentication}} giả cho test method. Từ Spring Security 6.1 / Boot 3.1, **{{SecurityMockMvcRequestPostProcessors.jwt()}}** (viết tắt {{jwt()}}) tạo request có JWT {{Authentication}} (token không cần ký thật – Spring parse claim trong test). Test method security {{@PreAuthorize}}: dùng {{@WithMockUser(authorities=...)}} hoặc {{@WithAnonymousUser}}. So sánh 3 client: **MockMvc** (in-memory, nhanh, cho MVC), **WebTestClient** (cho WebFlux, có thể bind tới router function hoặc server thực), **TestRestTemplate** (HTTP client thật, dùng cho @SpringBootTest + embedded/server thực).
+
+### 1. {{@WebMvcTest}} – slice test cho Spring MVC + Security
+{{@WebMvcTest}} chỉ nạp auto-config liên quan web: {{DispatcherServlet}}, controller, {{HandlerMapping}}, {{HandlerAdapter}}, {{MessageConverter}}, **Security filter chain**, {{MockMvc}}. **Không nạp** service, repository, JPA, Kafka... Bean ngoài slice phải mock.
+~~~java
+@WebMvcTest(OrderController.class)
+@Import(SecurityConfig.class)  // nếu SecurityConfig ở package khác
+class OrderControllerTest {
+    @Autowired MockMvc mockMvc;
+    @MockitoBean OrderService orderService;  // mock service layer
+    @Test void getOrder_requiresAuth() throws Exception {
+        mockMvc.perform(get("/orders/1"))
+            .andExpect(status().isUnauthorized());  // 401
+    }
+}
+~~~
+
+### 2. {{@WithMockUser}} – authentication giả cho test method
+Tạo {{UsernamePasswordAuthenticationToken}} với username, roles, authorities – **không cần password, không cần login form**.
+~~~java
+@Test
+    @WithMockUser(username = "alice", roles = "USER")  // role -> authority "ROLE_USER"
+    void getOrder_asUser_ok() throws Exception {
+        given(orderService.find(1L)).willReturn(order);
+        mockMvc.perform(get("/orders/1"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(1));
+    }
+
+    @Test
+    @WithMockUser(username = "bob", authorities = "ORDER_READ")  // authority trực tiếp
+    void getOrder_withAuthority_ok() throws Exception { ... }
+~~~
+**Lưu ý:** {{roles}} tự thêm prefix {{ROLE_}}; {{authorities}} **không** thêm prefix – dùng cho permission fine-grained như {{ORDER_READ}}, {{ORDER_WRITE}}.
+
+### 3. {{jwt()}} post-processor – test OAuth2 Resource Server (JWT)
+Spring Security 6.1+ / Boot 3.1+ cung cấp {{SecurityMockMvcRequestPostProcessors.jwt()}} (static import {{jwt()}}) để **gắn JWT Authentication vào request MockMvc** – token **không cần ký thật**, Spring chỉ parse claim.
+~~~java
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+
+@Test
+void getOrder_withJwt_ok() throws Exception {
+    given(orderService.find(1L)).willReturn(order).
+    mockMvc.perform(get("/orders/1")
+            .with(jwt().jwt(j -> j
+                .subject("user-123")
+                .claim("scope", "order:read")
+                .claim("roles", List.of("USER", "ADMIN")))))
+        .andExpect(status().isOk());
+}
+~~~
+**Cơ chế:** {{jwt()}} tạo {{JwtAuthenticationToken}} với {{Jwt}} object built từ {{JwtBuilder}} – **không verify signature**, chỉ dùng claim để map authority ({{SCOPE_order:read}}, {{ROLE_USER}}...). Phù hợp test **authorization logic** ({{@PreAuthorize}}, {{@Secured}}, {{hasAuthority()}}) mà không cần JWKS, key rotation.
+
+**So sánh:**
+| Cách | Dùng khi nào | Ưu điểm | Nhược điểm |
+|---|---|---|---|
+| {{@WithMockUser}} | Test đơn giản, role-based | Ngắn, dễ đọc | Không test JWT claim, scope |
+| {{jwt()}} | OAuth2 Resource Server, scope/claim-based | Test claim thực tế, scope, custom claim | Chỉ dùng trong MockMvc request |
+| {{@WithAnonymousUser}} | Test public endpoint, login page | Rõ ràng intent | Chỉ cho anonymous |
+
+### 4. Test method security {{@PreAuthorize}}
+{{@PreAuthorize}} chạy ở **method level** (AOP proxy), không phải filter chain. Test cách 1: integration test với {{@SpringBootTest}} + service thật. Cách 2: unit test service mock – nhưng **không test Spring Security expression**. Cách 3 (khuyên dùng): **slice test + @WithMockUser/jwt()** test controller, service mock, expression được evaluate qua Security interceptor.
+
+Controller:
+~~~java
+@RestController
+@RequiredArgsConstructor
+public class OrderController {
+    private final OrderService orderService;
+    @GetMapping("/orders/{id}")
+    @PreAuthorize("hasAuthority('ORDER_READ') or @orderSecurity.isOwner(#id, authentication.name)")
+    public OrderDto get(@PathVariable Long id) { return orderService.findDto(id); }
+}
+~~~
+
+Test:
+~~~java
+@WebMvcTest(OrderController.class)
+@Import({SecurityConfig.class, OrderSecurity.class})  // import bean dùng trong SpEL
+class OrderControllerSecurityTest {
+    @Autowired MockMvc mockMvc.
+    @MockitoBean OrderService orderService.
+    @MockitoBean OrderSecurity orderSecurity;  // mock SpEL bean
+
+    @Test
+    @WithMockUser(authorities = "ORDER_READ")
+    void getOrder_withAuthority_ok() throws Exception {
+        given(orderService.findDto(1L)).willReturn(dto).
+        mockMvc.perform(get("/orders/1"))
+            .andExpect(status().isOk());
+    }
+
+    @Test
+    @WithMockUser(username = "alice", authorities = "USER")
+    void getOrder_owner_ok() throws Exception {
+        given(orderService.findDto(1L)).willReturn(dto).
+        given(orderSecurity.isOwner(1L, "alice")).willReturn(true).
+        mockMvc.perform(get("/orders/1"))
+            .andExpect(status().isOk());
+    }
+
+    @Test
+    @WithMockUser(username = "bob", authorities = "USER")
+    void getOrder_notOwner_forbidden() throws Exception {
+        given(orderSecurity.isOwner(1L, "bob")).willReturn(false).
+        mockMvc.perform(get("/orders/1"))
+            .andExpect(status().isForbidden());  // 403
+    }
+}
+~~~
+**Quan trọng:** Phải {{@Import}} các bean dùng trong SpEL ({{@orderSecurity}}) – nếu không, expression evaluation fail (bean not found).
+
+### 5. So sánh 3 client test: MockMvc vs WebTestClient vs TestRestTemplate
+| Client | Mô hình | Transport | Dùng cho | Ưu điểm | Nhược điểm |
+|---|---|---|---|---|---|
+| **MockMvc** | Spring MVC (blocking) | In-memory (mock {{DispatcherServlet}}) | {{@WebMvcTest}}, {{@SpringBootTest}} + {{@AutoConfigureMockMvc}} | **Nhanh nhất** (không khởi động server), API fluent, full access request/response, hỗ trợ Security post-processor ({{jwt()}}, {{csrf()}}, {{user()}}) | Chỉ cho Spring MVC, không test Netty/Undertow, không test HTTP/2, không test thực sự network stack |
+| **WebTestClient** | Spring WebFlux (reactive) | In-memory (bind to {{RouterFunction}} hoặc {{ApplicationContext}}) hoặc **real server** (bind to URL) | {{@WebFluxTest}}, {{@SpringBootTest}} + WebFlux | Hỗ trợ reactive stream ({{Flux}}/{{Mono}}), assertion fluents, có thể test **real server** (embedded Netty) | Chỉ cho WebFlux, API hơi khác MockMvc, in-memory mode không test filter chain đầy đủ |
+| **TestRestTemplate** | Blocking HTTP client | **Real HTTP** (embedded Tomcat/Jetty/Undertow hoặc external URL) | {{@SpringBootTest(webEnvironment = RANDOM_PORT/DEFINED_PORT)}} | Test **end-to-end** thật: filter chain, Tomcat valve, HTTP/2, SSL, cookie, redirect | **Chậm** (khởi động server), cần port, flaky do port conflict, không có Security post-processor tiện ích như {{jwt()}} |
+
+**Khi nào dùng cái nào:**
+- **Unit/slice test controller (MVC)**: {{MockMvc}} + {{@WebMvcTest}} – nhanh, cô lập, đầy đủ Security test support.
+- **Unit/slice test controller (WebFlux)**: {{WebTestClient}} + {{@WebFluxTest}}.
+- **Integration test full stack (MVC)**: {{TestRestTemplate}} + {{@SpringBootTest(webEnvironment = RANDOM_PORT)}} – ít test (smoke), verify wiring, SSL, filter chain thật.
+- **Integration test full stack (WebFlux)**: {{WebTestClient}} bind to {{localhost:port}} + {{@SpringBootTest(webEnvironment = RANDOM_PORT)}}.
+
+### 6. Code ví dụ: TestRestTemplate cho integration test JWT
+~~~java
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Testcontainers
+class OrderIntegrationTest {
+    @Container @ServiceConnection static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("{{postgres:16}}").withReuse(true).
+    @Autowired TestRestTemplate restTemplate;  // auto-config basic auth / bearer token support
+    @Value("\${local.server.port}") int port.
+
+    @Test void getOrder_withRealJwt_ok() {
+        // Tạo JWT thật (dùng nimbus-jose-jwt hoặc test helper)
+        String token = JwtTestHelper.generateToken("user-123", List.of("order:read")).
+        HttpHeaders headers = new HttpHeaders().
+        headers.setBearerAuth(token).
+        ResponseEntity<OrderDto> resp = restTemplate.exchange(
+            "/orders/1", HttpMethod.GET, new HttpEntity<>(headers), OrderDto.class).
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK).
+    }
+}
+~~~
+Dùng {{TestRestTemplate}} khi cần test **real JWT verification** (JWKS, key rotation), SSL, hoặc filter chain custom (CORS, rate limit).
+
+### 7. Pitfall production (thực tế)
+- **Quên @Import SecurityConfig / SpEL bean**: {{@WebMvcTest}} không scan {{@Component}} ngoài slice. SpEL expression {{@orderSecurity.isOwner(...)}} fail với {{NoSuchBeanDefinitionException}}. Luôn {{@Import}} bean dùng trong {{@PreAuthorize}}.
+- **MockMvc không nạp filter custom**: Nếu có {{FilterRegistrationBean}} custom (rate limit, request ID), {{@WebMvcTest}} **không** nạp nó mặc định. Dùng {{@AutoConfigureMockMvc(addFilters = true)}} hoặc {{@Import}} filter config.
+- **jwt() không verify signature**: Test pass nhưng production fail do key mismatch, algorithm sai (RS256 vs HS256), clock skew. Luôn có **1 integration test** dùng {{TestRestTemplate}} + real JWKS / key.
+- **@WithMockUser roles vs authorities nhầm lẫn**: {{roles="ADMIN"}} -> authority {{ROLE_ADMIN}}. {{authorities="ADMIN"}} -> authority {{ADMIN}} (không prefix). {{@PreAuthorize("hasRole('ADMIN')")}} kiểm tra {{ROLE_ADMIN}}; {{hasAuthority('ADMIN')}} kiểm tra {{ADMIN}}. Nhầm lẫn -> 403 lạ.
+- **TestRestTemplate + RANDOM_PORT parallel**: Fork JVM nhiều -> port conflict. CI: {{forkCount=1}} hoặc dùng {{TestRestTemplate}} binding fixed port (khó manage). Khuyên: integration test chạy sequential, slice test parallel.
+- **WebTestClient bind to real server**: Cần {{@SpringBootTest(webEnvironment = RANDOM_PORT)}} + {{WebTestClient.bindToServer().baseUrl("http://localhost:" + port).build()}}. Không dùng {{@WebFluxTest}} cho real server test.
+
+### 8. Bảng quyết định nhanh
+| Cần test gì | Client + Annotation |
+|---|---|
+| Controller logic, @PreAuthorize, @WithMockUser, jwt() | MockMvc + @WebMvcTest |
+| Controller WebFlux, reactive security | WebTestClient + @WebFluxTest |
+| Full stack: filter chain, SSL, real JWT verify, Tomcat valve | TestRestTemplate + @SpringBootTest(RANDOM_PORT) |
+| Full stack WebFlux: Netty, reactive filter | WebTestClient.bindToServer() + @SpringBootTest(RANDOM_PORT) |
+| Performance/load test | Không dùng 3 cái trên – dùng k6, JMeter, Gatling |
+
+### 9. Ví dụ đời thực
+E-commerce API: controller có {{@PreAuthorize("hasAuthority('ORDER_READ')")}}, service có {{@PreAuthorize("@orderSecurity.isOwner(#id, authentication.name)")}}. Team viết test:
+- 50 test {{@WebMvcTest}} + {{MockMvc}} + {{@WithMockUser}}/{{jwt()}} – chạy 30 giây.
+- 5 test {{@SpringBootTest(RANDOM_PORT)}} + {{TestRestTemplate}} + real JWT (nimbus-jose-jwt ký RS256) – chạy 2 phút.
+- 0 test {{WebTestClient}} (vì app MVC).
+CI: slice test parallel (forkCount=1, thread parallel), integration test sequential. Tổng suite 3 phút.
+Bug bị bắt: Dev thêm {{@PreAuthorize("hasRole('ADMIN')")}} cho endpoint admin nhưng quên {{ROLE_}} prefix trong authority mapping. Slice test {{@WithMockUser(roles="ADMIN")}} pass (Spring tự thêm {{ROLE_}}), nhưng real JWT từ Keycloak trả {{realm_access.roles=["admin"]}} (lowercase, không prefix) -> production 403. Integration test {{TestRestTemplate}} + real JWT **bắt được bug này**. Sửa: custom {{JwtAuthenticationConverter}} map {{realm_access.roles}} -> {{ROLE_ADMIN}}.
+
+### 10. Trả lời mẫu khi phỏng vấn
+"Test Spring Security web layer: @WebMvcTest nạp slice MVC + Security, cho MockMvc. @WithMockUser tạo authentication giả (role -> ROLE_*, authority trực tiếp). Từ Security 6.1/Boot 3.1 có jwt() post-processor gắn JWT Authentication vào request MockMvc – token không ký thật, chỉ parse claim để test scope/authority. @PreAuthorize test bằng @WithMockUser(authorities=...) hoặc jwt(), nhớ @Import bean SpEL. So sánh 3 client: MockMvc (in-memory, nhanh, cho MVC, có jwt()), WebTestClient (cho WebFlux, có thể bind real server), TestRestTemplate (real HTTP, cho full stack integration test, verify real JWT/SSL/filter chain). Slice test dùng MockMvc (nhiều, nhanh), integration test dùng TestRestTemplate (ít, smoke). Pitfall: quên @Import SpEL bean, jwt() không verify signature, roles vs authorities nhầm lẫn."
+
+> Senior tip: **Chiến lược test bảo mật 3 tầng**: (1) Slice test @WebMvcTest + MockMvc + @WithMockUser/jwt() – bao phủ 90% logic @PreAuthorize, hasAuthority, runs < 1 min. (2) Integration test @SpringBootTest(RANDOM_PORT) + TestRestTemplate + **real JWT ký thật** – verify JWKS, key rotation, clock skew, custom converter, runs 2–3 min. (3) Contract test (Pact/Schemathesis) – verify OAuth2 introspection endpoint, token revocation. Đừng chỉ test (1) – production sẽ sập ở chỗ signature verification, JWKS caching, token expiry. Luôn có test (2) cho luồng security critical."
+
+### 11. Cơ chế bên trong: jwt() post-processor hoạt động như thế nào
+{{SecurityMockMvcRequestPostProcessors.jwt()}} trả {{RequestPostProcessor}} implement {{postProcessRequest}}. Khi {{MockMvc.perform(request.with(jwt()))}}:
+1. Tạo {{MutableJwt}} via {{Jwt.withTokenValue("mock-token").header(...).claim(...).build()}}.
+2. Tạo {{JwtAuthenticationToken}} với {{Jwt}} đó + authorities map từ claim {{scope}} ({{SCOPE_*}}) và {{roles}} ({{ROLE_*}}).
+3. Set {{SecurityContextHolder.getContext().setAuthentication(token)}} cho **thread hiện tại** (MockMvc chạy cùng thread test).
+4. Request đi qua {{SecurityFilterChain}} -> {{Authentication}} đã có -> {{FilterSecurityInterceptor}} evaluate {{@PreAuthorize}} -> pass/fail.
+**Không** đi qua {{JwtDecoder}}, **không** verify signature, **không** check {{exp}}/{{nbf}} (trừ nếu tự set claim {{exp}} quá khứ). Đây là **test double** cho authentication, không phải integration test JWT.
+
+### 12. Follow-up questions
+- Làm sao test @PreAuthorize với SpEL phức tạp (ví dụ gọi repository trong expression) mà không cần start full context?
+- Khi nào nên dùng WebTestClient bind to real server thay vì TestRestTemplate cho MVC app?
+- Làm sao cấu hình TestRestTemplate tự động gắn JWT cho mọi request trong integration test (interceptor)?
+`,
+  follow: [
+    'Làm sao test @PreAuthorize với SpEL phức tạp (ví dụ gọi repository trong expression) mà không cần start full context?',
+    'Khi nào nên dùng WebTestClient bind to real server thay vì TestRestTemplate cho MVC app?',
+    'Làm sao cấu hình TestRestTemplate tự động gắn JWT cho mọi request trong integration test (interceptor)?'
+  ],
+  tags: ['testing', 'Spring Security', 'WebMvcTest', 'WithMockUser', 'jwt', 'MockMvc', 'WebTestClient', 'TestRestTemplate', 'PreAuthorize', 'OAuth2 Resource Server', 'method security'],
+  refs: [
+    { type: 'doc', title: 'Spring Security Reference: Test Support', url: 'https://docs.spring.io/spring-security/reference/servlet/test.html' },
+    { type: 'doc', title: 'Spring Boot Reference: Testing Spring MVC', url: 'https://docs.spring.io/spring-boot/reference/testing/spring-mvc.html' },
+    { type: 'doc', title: 'Spring Security 6.1: JWT Request Post Processor', url: 'https://docs.spring.io/spring-security/reference/servlet/test/mockmvc.html#test-mockmvc-jwt' }
+  ]
+}
 );
