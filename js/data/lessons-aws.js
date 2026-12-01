@@ -56,17 +56,14 @@ Mỗi lần code Java của bạn gọi AWS (đọc file S3, gửi message SQS�
 ### Thuật toán đánh giá: deny thắng tất cả
 Rút gọn cho trường hợp trong cùng một account:
 
-~~~text
-request (principal, action, resource)
-        |
-        v
- có statement Deny nào khớp?  --yes-->  EXPLICIT DENY (dừng, không gì cứu được)
-        | no
-        v
- có statement Allow nào khớp? --yes-->  ALLOW
-        | no
-        v
- IMPLICIT DENY (mặc định là cấm)
+~~~flow
+title: IAM Policy Evaluation Flow
+dir: TB
+req[Request: principal, action, resource] -> deny{Explicit Deny khớp?}
+deny -> explicit[EXPLICIT DENY]: yes
+deny -> allow{Allow khớp?}: no
+allow -> granted[ALLOW]: yes
+allow -> implicit[IMPLICIT DENY]: no
 ~~~
 
 - Mặc định **mọi thứ bị cấm** (implicit deny). Bạn phải Allow thì mới làm được.
@@ -309,12 +306,14 @@ Những điều consistency này **không** cho bạn:
 ### Upload/download đúng cách: đừng cho file chạy qua app
 Phản mẫu phổ biến: client upload file 200 MB lên Spring Boot, app đọc stream rồi PUT lên S3. App tốn băng thông, RAM, thread, và timeout của load balancer trở thành giới hạn kích thước file.
 
-~~~text
-Cách đúng (presigned URL):
- client --(1) xin URL upload--> Spring Boot (kiểm tra quyền, sinh key)
- client <--(2) presigned PUT URL (hết hạn sau 10 phút)--
- client --(3) PUT file trực tiếp--> S3
- S3 --(4) event ObjectCreated--> SQS/EventBridge --> worker xử lý (scan, thumbnail)
+~~~flow
+title: Presigned URL Upload Flow
+dir: LR
+client((Client)) -> api[Spring Boot]: 1. Xin URL upload
+api -> client: 2. Presigned PUT URL (hết hạn 10 phút)
+client -> s3[S3]: 3. PUT file trực tiếp
+s3 --> q[SQS]: 4. Event ObjectCreated
+q --> worker[Worker]: 5. Xử lý (scan, thumbnail)
 ~~~
 
 **Presigned URL** là URL có sẵn chữ ký SigV4 tạo bằng credentials của **app**. Ai cầm URL thì làm được đúng một thao tác (GET hoặc PUT) trên đúng một key, cho tới khi hết hạn. Việc ký diễn ra **hoàn toàn ở phía client SDK**, không gọi mạng tới AWS.
@@ -575,14 +574,20 @@ Khi service order gọi đồng bộ service email, email chậm thì order ch�
 ### Vòng đời một message SQS
 SQS **không đẩy** message cho bạn: consumer phải **poll** ({{ReceiveMessage}}). Điểm mấu chốt: nhận message **không xoá** nó.
 
-~~~text
- send --> [VISIBLE] --receive--> [IN-FLIGHT, ẩn trong visibility timeout]
-                                     |                     |
-                           consumer delete OK     hết timeout mà chưa delete
-                                     |                     |
-                                  (biến mất)        quay lại [VISIBLE], ReceiveCount + 1
-                                                          |
-                                         ReceiveCount vượt maxReceiveCount --> DLQ
+~~~flow
+title: SQS Message Lifecycle
+dir: TB
+send[Producer: SendMessage] -> visible[VISIBLE in Queue]
+visible -> receive[Consumer: ReceiveMessage]
+receive -> inflight[IN-FLIGHT (ẩn trong visibility timeout)]
+inflight -> delete{Consumer xử lý xong?}
+delete -> done[(Message biến mất)]: yes
+delete -> timeout{Hết visibility timeout?}: no
+timeout -> visible: yes
+timeout -> inflight: no
+visible -> dlq{ReceiveCount > maxReceiveCount?}
+dlq -> dlq_queue[DLQ]: yes
+dlq -> visible: no
 ~~~
 
 1. Consumer gọi {{ReceiveMessage}}, nhận tối đa 10 message, mỗi message có một **receipt handle** (dùng cho lần nhận này).
@@ -893,11 +898,17 @@ Ngoài đời còn thiếu: retention, delay queue, thứ tự không đảm b�
     'Tính "ngân sách kết nối" tới RDS/Aurora và biết khi nào cần RDS Proxy',
   ],
   body: `### Bốn lựa chọn compute, khác nhau ở chỗ ai quản lý cái gì
-~~~text
- Bạn quản lý nhiều  <------------------------------------------>  AWS quản lý nhiều
-   EC2 (VM)          EKS (Kubernetes)      ECS on Fargate          Lambda
-   OS, patch, AMI    cluster, node/        task definition,        chỉ code + cấu hình
-   scale VM          Fargate, manifest     service, scaling        scale theo request
+~~~flow
+title: AWS Compute Options: Management Responsibility
+dir: LR
+ec2[EC2] -> eks[EKS] -> ecs[ECS Fargate] -> lambda[Lambda]
+ec2 -> you1[Bạn: OS, patch, AMI, scale VM]
+eks -> you2[Bạn: manifest, Helm, operator]
+eks -> aws1[AWS: control plane, node group]
+ecs -> you3[Bạn: task definition, service]
+ecs -> aws2[AWS: task placement, scaling]
+lambda -> you4[Bạn: code + cấu hình]
+lambda -> aws3[AWS: mọi thứ khác, scale theo request]
 ~~~
 
 - **EC2**: máy ảo. Toàn quyền (chọn instance type, JVM flag, agent), rẻ nhất cho tải ổn định khi dùng Savings Plans/Reserved, nhưng bạn tự patch OS, tự dựng AMI, tự cấu hình Auto Scaling Group.
@@ -1127,17 +1138,21 @@ AWS thật còn tính trên metric tổng hợp theo chu kỳ, có instance warm
 
 Một **subnet nằm trong đúng một Availability Zone (AZ)**. Vì vậy trong thiết kế AWS, "subnet" không chỉ là chuyện IP mà còn là **đơn vị chịu lỗi**: hai subnet ở hai AZ thì sập một AZ không làm sập cả hệ thống.
 
-~~~text
-                              Internet
-                                 |
-                              [IGW]        internet gateway: cổng vào/ra công khai
-             public subnet 1a (10.0.1.0/24)      public subnet 1b (10.0.2.0/24)
-                    [ALB]                              [NAT gateway]
-                        |                                     |
-        private subnet 1a (10.0.10.0/24)   private subnet 1b (10.0.11.0/24)
-             [ECS task 1]   [ECS task 2]          [RDS replica]
-                        |
-                  [RDS primary]        subnet group của RDS cũng là subnet private
+~~~flow
+title: VPC Architecture with Public/Private Subnets
+dir: TB
+internet((Internet)) -> igw[Internet Gateway]
+igw -> alb[ALB (Public Subnet 1a)]
+igw -> nat[NAT Gateway (Public Subnet 1b)]
+alb -> app1[App Task (Private Subnet 1a)]
+alb -> app2[App Task (Private Subnet 1b)]
+app1 --> rds_primary[(RDS Primary)]
+app2 --> rds_replica[(RDS Replica)]
+app1 --> s3[S3 via Gateway Endpoint]
+app2 --> s3
+group vpc_1a: alb, app1
+group vpc_1b: nat, app2, rds_replica
+group vpc_db: rds_primary
 ~~~
 
 - **Public subnet** = có route {{0.0.0.0/0}} trỏ tới **IGW** và tài nguyên trong đó có **public IP**. Chỉ nên đặt thứ "phải nghe từ ngoài": ALB, bastion.
@@ -1148,15 +1163,15 @@ Một **subnet nằm trong đúng một Availability Zone (AZ)**. Vì vậy tron
 
 ### Đường đi thật của một request
 ~~~seq
-title: Client goi vao app trong private subnet
+title: Client calls app in private subnet
 actors: Client | ALB | App | RDS
-Client -> ALB: HTTPS 443 (vao public subnet qua IGW)
-ALB -> App: forward 8080 (SG app mo 8080 tu SG ALB)
-App -> RDS: SQL 5432 (SG db mo 5432 tu SG app)
+Client -> ALB: HTTPS 443 (into public subnet via IGW)
+ALB -> App: forward 8080 (SG app allows 8080 from ALB SG)
+App -> RDS: SQL 5432 (SG db allows 5432 from app SG)
 RDS --> App: result set
 App --> ALB: HTTP 200
 ALB --> Client: HTTP 200
-note App: app không có IP public, ra ngoài phải qua NAT hoặc endpoint
+note App: app has no public IP, egress via NAT or endpoint
 ~~~
 
 Chú ý cách tham chiếu khi viết rule SG: **SG cho phép theo SG khác**, không nhất thiết theo CIDR. Đặt ingress của RDS = "5432 từ security group của app" nghĩa là khi app scale thêm instance, bạn không phải sửa rule nào; ghi CIDR thì mỗi lần đổi dải subnet là một lần sửa.
@@ -1451,15 +1466,17 @@ Dữ liệu là **item** (một JSON nhỏ, tối đa **400 KB**) trong một **
 - chỉ **partition key** ({{pk}}), ví dụ bảng {{users}} với {{pk = email}}, hoặc
 - **{{pk}} + sort key ({{sk}})**, ví dụ {{pk = "customer#C42"}}, {{sk = "order#1730000000000"}}.
 
-~~~text
-  DynamoDB về mặt vật lý:  nhiều "partition" (bình chứa), mỗi bình chứa nhiều item
-
-     hash(pk) -->  [ partition P1 ]  [ P2 ]  [ P3 ] ... [ Pn ]
-                        |
-        items co cung pk nam CUNG MOT binh, sap theo sk:
-          customer#C42 | order#1730000000001
-          customer#C42 | order#1730000000002     <- cùng partition = đọc được bằng 1 Query
-          customer#C42 | profile
+~~~flow
+title: DynamoDB Partition Structure
+dir: TB
+pk[Partition Key: pk] -> hash[Hash Function]
+hash -> p1[Partition 1]
+hash -> p2[Partition 2]
+hash -> p3[Partition 3]
+hash -> pn[Partition N]
+p1 -> items1[Items cùng pk, sorted by SK]
+p2 -> items2[Items cùng pk, sorted by SK]
+p3 -> items3[Items cùng pk, sorted by SK]
 ~~~
 
 ### Partition key: chọn sai là không vá được
@@ -1497,15 +1514,15 @@ Thứ tự {{sk}} là **thứ tự byte (từ điển)**, không phải thứ t�
 Mẫu **khoá lạc quan (optimistic locking)**: mỗi item mang một {{version}}; đọc → sửa → ghi kèm điều kiện {{version}} không đổi, và ghi {{version + 1}}. Ai thua sẽ nhận {{ConditionalCheckFailedException}} và quyết định đọc lại/bỏ/merge. Không có khoá đang giữ, không có ai chết vì giữ lock — đúng tinh thần của một hệ phân tán.
 
 ~~~seq
-title: Hai worker cung tru ton kho version 7
+title: Two workers race to deduct inventory version 7
 actors: Worker A | Worker B | DynamoDB
 Worker A -> DynamoDB: GetItem sku-1 (version 7)
 Worker B -> DynamoDB: GetItem sku-1 (version 7)
-Worker A -> DynamoDB: PutItem version 8, dieu kien version = 7
-DynamoDB --> Worker A: OK, da tru 1
-Worker B -> DynamoDB: PutItem version 8, dieu kien version = 7
+Worker A -> DynamoDB: PutItem version 8, condition version = 7
+DynamoDB --> Worker A: OK, deducted 1
+Worker B -> DynamoDB: PutItem version 8, condition version = 7
 DynamoDB --> Worker B: ConditionalCheckFailedException
-note Worker B: doc lai (version 8) roi moi try lan 2
+note Worker B: read again (version 8) then retry
 ~~~
 
 Cần nhiều item/nhiều bảng cùng lúc thì dùng **TransactWriteItems** (tối đa 100 operation, hoặc check condition / put / update / delete): bảo đảm atomicity theo nghĩa all-or-nothing nhưng **tốn gấp đôi** và chậm hơn; đừng biến mọi nghiệp vụ thành transaction khi một conditional write trên một item là đủ.
@@ -1815,14 +1832,20 @@ SQS standard giao mỗi message **ít nhất một lần**: nếu mạng rớt h
 Khi worker gọi DeleteMessage, gói tin xác nhận có thể mất trên đường về SQS. SQS không biết worker đã xử lý xong hay chưa, nên lựa chọn an toàn là **giao lại message** sau khi visibility timeout hết hạn, thay vì mất message. Hệ quả: cùng một message có thể được giao hai lần (hoặc hơn), và thứ tự giao chỉ đảm bảo khi dùng FIFO. Bản chất: SQS ưu tiên **không mất message** hơn **không giao trùng message** — người nhận phải chịu được trùng, đó là lý do consumer phải idempotent.
 
 ### Vòng đời một message SQS
-~~~text
-Gửi message   Nhận (ẩn trong visibility timeout)   Xoá / hết hạn
-[Producer] --m1-> [SQS VISIBLE] --ReceiveMessage--> [Consumer IN-FLIGHT] --DeleteMessage--> [m1 mất]
-                                                             |                   ^
-                                                             |                   | hết timeout, chưa xóa
-                                                             v                   |
-                                                      [m1 quay lại VISIBLE] --+
-                                                             ReceiveCount + 1
+~~~flow
+title: SQS Standard Message Lifecycle
+dir: TB
+producer[Producer: SendMessage] -> visible[VISIBLE in Queue]
+visible -> receive[Consumer: ReceiveMessage]
+receive -> inflight[IN-FLIGHT (ẩn visibility timeout)]
+inflight -> process{Consumer xử lý?}
+process -> done[(Message biến mất)]: DeleteMessage OK
+process -> timeout{Hết visibility timeout?}: Crash/Slow
+timeout -> visible2[VISIBLE, ReceiveCount + 1]
+visible2 -> dlq_check{ReceiveCount > maxReceiveCount?}
+dlq_check -> dlq[Dead Letter Queue]: yes
+dlq_check -> visible3[VISIBLE (được giao lại)]: no
+visible3 -> receive
 ~~~
 1. Producer gửi message, trạng thái **VISIBLE**.
 2. Consumer gọi ReceiveMessage, nhận tối đa 10 message; mỗi message kèm **receipt handle** (mã tham chiếu đúng lần nhận này).
@@ -2214,16 +2237,18 @@ Một lần PUT object lên S3 được giới hạn 5 GB và buộc client gi�
 2. {{UploadPart}} từng phần kèm số phần (1–10.000) và dữ liệu; S3 trả ETag của phần trong header phản hồi.
 3. {{CompleteMultipartUpload}} gửi danh sách (số phần, ETag) → S3 ghép object theo thứ tự số phần.
 
-~~~text
-Client                      App                         S3
-  |----1. xin presigned URL part 1--->
-  |<--2. URL ký sẵn, hết hạn sau 10p--
-  |----3. PUT part 1 trực tiếp ------->
-  |                      |----4. PUT part 2 trực tiếp ---->
-  |                      |<--5. S3 trả ETag của phần ------
-  |----6. danh sách part + ETag ----->
-  |                      |--7. CompleteMultipartUpload --->
-  |                      |<--8. ETag object cuối ---------
+~~~flow
+title: S3 Multipart Upload Flow
+dir: LR
+client((Client)) -> app[App Server]: 1. Xin presigned URL part 1..N
+app -> client: 2. Presigned PUT URLs
+client -> s3[S3]: 3. PUT part 1 (song song)
+client -> s3: 4. PUT part 2 (song song)
+client -> s3: 5. PUT part N (song song)
+s3 -> client: 6. ETag từng part
+client -> app: 7. Danh sách part + ETag
+app -> s3: 8. CompleteMultipartUpload
+s3 -> app: 9. ETag object cuối (MD5-của-MD5 + "-N")
 ~~~
 
 ### ETag của object multipart KHÔNG phải MD5 của toàn bộ file
@@ -2627,6 +2652,23 @@ Nếu presigned URL hết hạn khi upload còn dở, client xin server một UR
 4. Client upload các part còn thiếu rồi CompleteMultipartUpload với danh sách part + ETag.
 5. Server (hoặc client) gọi AbortIncompleteMultipartUpload định kỳ để dọn part rác.
 
+~~~flow
+title: Presigned URL Multipart Upload with Resume
+dir: LR
+client((Client)) -> app[App Server]: 1. Xin presigned URLs (từng part)
+app -> client: 2. Presigned PUT URLs
+client -> s3[S3]: 3. PUT part 1..k (song song)
+s3 -> client: 4. ETag từng part
+client -> app: 5. Gọi ListParts (nếu resume)
+app -> s3: 6. ListParts
+s3 -> app: 7. Danh sách part đã có
+client -> s3: 8. PUT part k+1..N (chỉ part thiếu)
+client -> app: 9. Danh sách part + ETag
+app -> s3: 10. CompleteMultipartUpload
+s3 -> app: 11. ETag object cuối
+app --> lifecycle[Lifecycle: AbortIncompleteMPU]: dọn part rác
+~~~
+
 ### Ví dụ đời thực có số liệu
 Một app mobile cho upload video 2 GB. Ban đầu không resume: cứ rớt mạng ở phút thứ 3 là người dùng phải chọn lại file và upload từ đầu, tỷ lệ bỏ ngang 35%. Sau khi chuyển sang multipart + ListParts + presigned URL từng part: khi rớt ở part 12/40, app chỉ upload 28 part còn lại; tỷ lệ hoàn thành tăng lên 98%, thời gian upload trung bình giảm vì tận dụng song song. Server không còn nhận bytes nên không còn timeout 60 giây của load balancer.
 
@@ -2710,18 +2752,22 @@ Ngay cả khi SQS không giao trùng, chính bạn vẫn tạo ra trùng: consum
 - Thao tác tự nhiên idempotent ({{UPDATE ... WHERE status = 'PENDING'}}) hoặc truyền **idempotency key** cho bên nhận side effect.
 
 ### Sơ đồ vòng đời kết hợp
-~~~text
- send(body, delay=5s)        [CHỜ DELAY 5s] --hết delay--> [VISIBLE]
-       |                                                        |
-       |                                              receive --> [IN-FLIGHT, ẩn visibilityMs]
-       |                                                        |                 |
-       |                                              delete OK |   hết timeout    |
-       |                                                        v                 v
-       |                                                   (biến mất)   [VISIBLE], ReceiveCount+1
-       |                                                                          |
-       |                                              ReceiveCount > max --> [DLQ]
-       v
- processed_events (unique business id) -- chống xử lý trùng khi ReceiveCount tăng
+~~~flow
+title: SQS Delay + Visibility + DLQ Lifecycle
+dir: TB
+send[Producer: SendMessage(delay=N)] -> delay[CHỜ DELAY]
+delay -> visible[VISIBLE in Queue]
+visible -> receive[Consumer: ReceiveMessage]
+receive -> inflight[IN-FLIGHT (ẩn visibility timeout)]
+inflight -> process{Consumer xử lý?}
+process -> done[(Message biến mất)]: DeleteMessage OK
+process -> timeout{Hết visibility timeout?}: Crash/Slow
+timeout -> visible2[VISIBLE, ReceiveCount + 1]
+visible2 -> dlq_check{ReceiveCount > maxReceiveCount?}
+dlq_check -> dlq[Dead Letter Queue]: yes
+dlq_check -> visible3[VISIBLE (được giao lại)]: no
+visible3 -> receive
+processed[processed_events (unique id)] --> visible3: chống xử lý trùng
 ~~~
 
 ### Ví dụ đời thực có số liệu

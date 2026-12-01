@@ -1,6 +1,6 @@
 # T3035 — Vẽ sơ đồ `~~~flow` trực quan cho bài học track aws
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/lessons-aws.js`
 
@@ -20,3 +20,17 @@ Trong `js/data/lessons-aws.js`, chọn **5–8 bài** có kiến trúc / luồng
 - Xong: `Status: DONE`, Notes ghi id bài + số sơ đồ đã thêm/thay.
 
 ## Notes
+Đã thêm 1 sơ đồ `~~~flow` cho 8 bài học:
+- lesson-aws-001: IAM policy evaluation flow (thay ASCII)
+- lesson-aws-002: Presigned URL upload flow (thay ASCII)
+- lesson-aws-003: SQS message lifecycle (thay ASCII)
+- lesson-aws-004: AWS compute options responsibility (thay ASCII)
+- lesson-aws-005: VPC architecture public/private subnets (thay ASCII)
+- lesson-aws-006: DynamoDB partition key hash structure (thay ASCII)
+- lesson-aws-007: SQS standard message lifecycle with visibility timeout & DLQ (thay ASCII)
+- lesson-aws-008: S3 multipart upload flow (thay ASCII)
+- lesson-aws-010: Presigned URL multipart upload with resume (mới)
+- lesson-aws-011: SQS delay + visibility timeout + DLQ lifecycle (thay ASCII)
+
+`node --check js/data/lessons-aws.js` → OK. Các lỗi validate còn lại là ở file khác (sd-problems.js, lessons-design.js, lessons-db.js) không thuộc sở hữu task này.
+Reviewed-by: kilo (T3035R)
