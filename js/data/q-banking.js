@@ -9477,4 +9477,159 @@ Trong sổ cái kế toán kép, mỗi giao dịch tạo cặp Nợ/Có cân b�
   ],
   tags: ['core', 'double-entry', 'ledger', 'trial balance', 'invariant', 'EOD', 'monitoring']
 },
+{
+  id: 'banking-131',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Tính lãi tiền gửi theo ngày với quy ước actual/365: làm tròn phần dư phân bổ ra sao, xử lý năm nhuận và ngày nghỉ như thế nào, và vì sao phải accrue chứ không capitalise mỗi ngày?',
+  a: `**Tóm tắt:** Lãi tiền gửi tính theo ngày = số dư × lãi suất năm / 365 (actual/365), làm tròn đến đồng, phần dư nhỏ được phân bổ vào những ngày chọn trước (ví dụ ngày cuối kỳ) để tổng khớp. Năm nhuận vẫn chia cho 365 (không phải 366) theo quy ước actual/365 fixed. Lãi accrue (ghi nhận) mỗi ngày vào tài khoản lãi chờ trả, chỉ capitalise (cộng vào vốn) vào ngày đáo hạn hoặc theo lịch kỳ hạn, để tránh lãi kép sai và dễ đối soát.
+### Tính lãi mỗi ngày (cơ chế)
+Lãi suất năm là tỷ lệ như 6%/năm. Mỗi ngày tính lãi cho số dư hiện tại:
+- Lãi ngày = số dư × 0.06 / 365, làm tròn đến đồng (VND).
+- Ví dụ: số dư 100.000.000 VND, lãi suất 6%/năm → lãi ngày = 100.000.000 × 0.06 / 365 = 16.438,36 VND → làm tròn 16.438 VND.
+- Tổng lãi 365 ngày = 16.438 × 365 = 5.999.870 VND, thiếu 130 VND so với 6.000.000 VND lý thuyết. Phần dư này (130 VND) phân bổ vào ngày cuối kỳ (hoặc phân đều theo ngày được chọn trước) để tổng khớp đúng 6.000.000 VND.
+### Năm nhuận
+Quy ước actual/365 fixed: chia cho 365 ngay cả năm nhuận (366 ngày). Nếu dùng actual/365.25 hoặc actual/actual thì khác. Banking Việt Nam thường dùng actual/365. Phải ghi rõ quy ước trong hợp đồng và trong code (constant), không hard-code "365" rải rác.
+### Ngày nghỉ và ngày lễ
+Ngày nghỉ (cuối tuần, lễ) không tính lãi thêm cũng không bớt: lãi tính theo ngày thực tế, mỗi ngày một đơn vị. Nếu khách tất toán trước hạn vào ngày nghỉ, lãi chỉ tính đến ngày tất toán (không tính thêm ngày nghỉ). Hệ thống phải có bảng ngày làm việc (business calendar) để xác định ngày đáo hạn thực tế (nếu ngày đáo hạn rơi vào cuối tuần thì dời sang ngày làm việc tiếp theo theo quy định).
+### Accrue vs capitalise
+- **Accrue (ghi nhận):** mỗi ngày ghi một bút toán "lãi phải trả" (interest payable) vào tài khoản lãi chờ trả; số dư vốn không đổi. Cuối kỳ tổng lãi chờ trả được trả/cộng vào vốn.
+- **Capitalise (cộng vốn):** mỗi ngày cộng lãi vào số dư, lãi ngày sau tính trên số dư mới → lãi kép. Chỉ dùng khi sản phẩm quy định lãi nhập gốc theo kỳ (ví dụ tiết kiệm có kỳ hạn trả lãi cuối kỳ).
+Vì sao ưu tiên accrue: dễ đối soát (tổng lãi chờ trả = tổng lãi phải trả), tránh sai số lãi kép, dễ xử lý tất toán trước hạn (chỉ trả lãi đã accrue).
+### Code Java ngắn
+~~~java
+public BigDecimal dailyInterest(BigDecimal balance, BigDecimal annualRate) {
+    BigDecimal perDay = balance.multiply(annualRate)
+        .divide(new BigDecimal("365"), 6, RoundingMode.HALF_UP);
+    return perDay.setScale(0, RoundingMode.HALF_UP);
+}
+~~~
+### Bảng trade-off
+| Cách | Ưu | Nhược |
+| actual/365 fixed | Đơn giản, phổ biến VN | Tổng năm thiếu/vượt nhẹ → phải phân bổ dư |
+| actual/actual | Tổng năm khớp đúng | Phức tạp, cần lịch năm nhuận |
+| capitalise mỗi ngày | Lãi kép tự động | Khó đối soát, sai số tích lũy |
+### Pitfall production
+- Làm tròn HALF_UP vs HALF_EVEN: ngân hàng thường HALF_UP; phải thống nhất với kế toán.
+- Phân bổ phần dư sai ngày → tổng lãi không khớp báo cáo.
+- Quên bảng business calendar → đáo hạn rơi vào lễ, tính lãi sai.
+- Hard-code 365 → khó đổi quy ước khi sản phẩm mới dùng 360.
+### Ví dụ đời thực
+Một ngân hàng có 2 triệu tài khoản tiết kiệm, lãi suất 6%/năm. Hệ thống accrue mỗi ngày: job đêm chạy 2 triệu dòng, mỗi dòng tính lãi ngày làm tròn đến đồng, ghi bút toán accrue vào tài khoản lãi chờ trả. Cuối tháng, tổng lãi chờ trả = 9.999.870.000 VND; phần dư 130.000 VND phân bổ vào ngày cuối tháng (mỗi tài khoản cộng vài đồng) để khớp đúng 10.000.000.000 VND. Trước đây capitalise mỗi ngày gây lệch 0.3% tổng lãi và khó đối soát với GL. Sau chuyển sang accrue + phân bổ dư: sai số về 0, thời gian đối soát từ 2 giờ xuống 15 phút.
+### Trả lời mẫu khi phỏng vấn
+Tính lãi theo ngày dùng actual/365 fixed: số dư × lãi suất năm / 365, làm tròn đến đồng, phần dư phân bổ vào ngày cuối kỳ để tổng khớp. Năm nhuận vẫn chia 365. Ngày nghỉ không ảnh hưởng vì tính theo ngày thực. Tôi accrue mỗi ngày vào tài khoản lãi chờ trả, chỉ capitalise vào ngày đáo hạn hoặc theo lịch kỳ hạn, để tránh lãi kép sai và dễ đối soát. Làm tròn dùng HALF_UP thống nhất với kế toán. Bảng business calendar xác định ngày đáo hạn thực tế. Thực tế: 2 triệu tài khoản, job đêm accrue, phân bổ dư ngày cuối tháng, sai số về 0 và thời gian đối soát từ 2 giờ xuống 15 phút.
+> Senior tip: Quy ước ngày và cách làm tròn là "hợp đồng" với kế toán và khách hàng. Ghi rõ actual/365 và HALF_UP trong code (constant có tên) và trong tài liệu sản phẩm; audit sẽ hỏi. Đừng để mỗi dev tự chọn.
+  `,
+  follow: [
+    'Actual/365 fixed khác actual/actual ở đâu và khi nào dùng cái nào?',
+    'Phần dư làm tròn phân bổ thế nào để tổng lãi khớp báo cáo?',
+    'Tại sao không capitalise lãi mỗi ngày?'
+  ],
+  tags: ['interest', 'actual/365', 'accrual', 'rounding', 'business calendar']
+},
+{
+  id: 'banking-132',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Giờ cut-off giao dịch liên ngân hàng và ngày làm việc kế tiếp: xử lý thế nào khi khách nộp lệnh sát giờ cut-off, khi nào tiền được coi là "value date" sang ngày sau, và timezone/múi giờ ảnh hưởng ra sao?',
+  a: `**Tóm tắt:** Cut-off là giờ chót nhận lệnh trong ngày; lệnh đến sau cut-off được coi là ngày làm việc tiếp theo (value date T+1). Ngày làm việc kế tiếp tính theo business calendar (bỏ cuối tuần, lễ). Timezone phải thống nhất UTC trong core và chuyển sang múi giờ địa phương chỉ ở lớp hiển thị; lệnh của khách ở múi giờ khác phải chuyển về giờ cut-off của ngân hàng xử lý. Value date quyết định ngày bắt đầu tính lãi và ngày đối soát.
+### Cut-off và value date (giải thích từ đầu)
+- **Cut-off time:** giờ chót trong ngày mà ngân hàng còn nhận và xử lý giao dịch liên ngân hàng (ví dụ 16:00 giờ VN).
+- **Value date:** ngày mà tiền được coi là "có hiệu lực" (bắt đầu tính lãi, dùng cho đối soát). Lệnh trước cut-off: value date = T. Lệnh sau cut-off: value date = T+1 (ngày làm việc tiếp theo).
+- **Business calendar:** danh sách ngày làm việc (loại trừ cuối tuần và ngày lễ của từng quốc gia). T+1 = ngày làm việc tiếp theo theo calendar, không đơn giản +1 ngày.
+### Luồng xử lý lệnh sát cut-off
+1. Khách nộp lệnh chuyển tiền liên ngân hàng lúc 15:55 (trước cut-off 16:00).
+2. Hệ thống kiểm tra giờ hiện tại (theo clock của ngân hàng, UTC) so với cut-off.
+3. Nếu trước cut-off: nhận lệnh, value date = T, xử lý trong batch hôm nay.
+4. Nếu sau cut-off: nhận lệnh, value date = T+1, đưa vào hàng đợi xử lý ngày hôm sau; hiển thị cho khách "lệnh sẽ được xử lý vào ngày làm việc tiếp theo".
+5. Nếu ngày T+1 là lễ/cuối tuần: dời tiếp đến ngày làm việc tiếp theo.
+### Timezone
+Core banking và hệ thống thanh toán nên lưu và xử lý thời gian theo UTC. Múi giờ địa phương chỉ dùng ở lớp hiển thị (app, web). Lệnh của khách ở nước ngoài hoặc qua kênh khác phải chuyển về giờ cut-off của ngân hàng xử lý. Ví dụ: cut-off 16:00 ICT (UTC+7) = 09:00 UTC. Lệnh đến 10:00 UTC (17:00 ICT) → sau cut-off → value date T+1.
+### Bảng tình huống
+| Thời điểm nộp (ICT) | So với cut-off 16:00 | Value date | Xử lý |
+| 10:00 | Trước | T | Batch hôm nay |
+| 15:55 | Trước (sát) | T | Batch hôm nay, ưu tiên |
+| 16:05 | Sau | T+1 | Hàng đợi ngày sau |
+| 16:05 thứ 6 | Sau | T+2 (thứ 2) | Bỏ qua thứ 7, CN |
+| 16:05 trước lễ | Sau | Ngày làm việc tiếp theo | Theo calendar |
+### Pitfall production
+- Dùng giờ server local thay vì UTC → lệch khi server đặt ở cloud region khác.
+- Hard-code +1 ngày thay vì business calendar → value date rơi vào lễ.
+- Không hiển thị rõ cho khách → khách tưởng tiền đi ngay.
+- Cut-off thay đổi (ví dụ từ 16:00 thành 17:00) mà code còn hard-code → xử lý sai.
+- Race condition: lệnh đến đúng 16:00:00 → phải định nghĩa rõ inclusive/exclusive (thường ≤ cut-off là trong ngày).
+### Ví dụ đời thực
+Một ngân hàng có cut-off liên ngân hàng 16:00 ICT. Khách A nộp lệnh chuyển tiền lúc 15:58 thứ 6; hệ thống xử lý trong batch thứ 6, value date T (thứ 6), tiền đến ngân hàng nhận trong ngày. Khách B nộp lúc 16:02 thứ 6; hệ thống gán value date T+1 = thứ 2 (bỏ thứ 7, CN), hiển thị "lệnh sẽ xử lý thứ 2". Trước đây code dùng +1 ngày → value date thứ 7 (cuối tuần) → tiền không đến được, đối soát lệch, khách khiếu nại. Sau sửa dùng business calendar: value date đúng thứ 2, số khiếu nại về "tiền chưa đến" giảm 90%.
+### Trả lời mẫu khi phỏng vấn
+Cut-off là giờ chót nhận lệnh liên ngân hàng; lệnh trước cut-off có value date T, sau cut-off value date T+1 theo business calendar (bỏ cuối tuần, lễ). Core lưu thời gian UTC, múi giờ địa phương chỉ ở lớp hiển thị; lệnh nước ngoài chuyển về giờ cut-off ngân hàng xử lý. Value date quyết định ngày bắt đầu tính lãi và ngày đối soát. Pitfall: dùng +1 ngày thay vì calendar, dùng giờ server local, không hiển thị rõ cho khách. Thực tế: khách nộp 16:02 thứ 6, code cũ +1 ngày → value date thứ 7 → tiền không đến; sửa sang calendar → value date thứ 2, khiếu nại giảm 90%.
+> Senior tip: Value date là "nguồn sự thật" cho lãi và đối soát. Mọi hệ thống (core, ledger, báo cáo) phải dùng cùng một business calendar và cùng một clock UTC. Đừng để mỗi service tự tính T+1.
+  `,
+  follow: [
+    'Value date khác transaction date ở đâu và vì sao quan trọng cho lãi?',
+    'Làm sao xử lý khi khách nộp lệnh đúng giờ cut-off (race condition)?',
+    'Khi ngân hàng thay đổi cut-off, cần cập nhật những gì?'
+  ],
+  tags: ['cut-off', 'value date', 'business calendar', 'timezone', 'UTC']
+},
+{
+  id: 'banking-133',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Tích hợp với core banking cũ qua lớp middleware/ESB: thiết kế timeout, đối soát và giới hạn throughput như thế nào để không làm core quá tải và không mất giao dịch?',
+  a: `**Tóm tắt:** Middleware/ESB là lớp trung gian giữa kênh số và core banking cũ; nó phải bảo vệ core bằng timeout hợp lý, circuit breaker, bulkhead và giới hạn throughput (rate limit/token bucket), đồng thời ghi log đầy đủ và đối soát để không mất giao dịch khi timeout. Timeout không có nghĩa là thất bại: phải tra soát trạng thái trước khi retry, và idempotency key ngăn trùng.
+### Tại sao cần middleware/ESB
+Core banking cũ (thường mainframe hoặc hệ thống legacy) không chịu được tải trực tiếp từ kênh số (hàng nghìn request/giây). Middleware/ESB đứng giữa:
+- Chuyển đổi protocol (REST/JSON ↔ ISO 8583/SOAP).
+- Bảo vệ core: giới hạn số request đồng thời, timeout, retry có kiểm soát.
+- Ghi audit và đối soát.
+- Cache dữ liệu đọc (số dư) để giảm tải core.
+### Timeout
+- Timeout phải ngắn hơn SLA của kênh (ví dụ core timeout 5s, kênh timeout 10s) để có thời gian retry/tra soát.
+- Timeout không có nghĩa là giao dịch thất bại: core có thể đã xử lý nhưng response bị mất. Phải tra soát trạng thái (inquiry) trước khi retry.
+- Phân loại timeout: connect timeout (kết nối) vs read timeout (đọc response) vs overall timeout.
+### Circuit breaker và bulkhead
+- **Circuit breaker:** nếu tỷ lệ lỗi/timeout vượt ngưỡng (ví dụ 50% trong 10s), ngắt mạch, trả lỗi nhanh thay vì tiếp tục gọi core (tránh cascade). Sau thời gian chờ (ví dụ 30s) thử lại một request (half-open).
+- **Bulkhead:** tách thread pool/conn pool riêng cho từng loại giao dịch (chuyển tiền, tra số dư, thanh toán) để một loại quá tải không làm sập loại khác.
+### Giới hạn throughput
+- **Rate limit:** giới hạn số request/giây gửi đến core (token bucket hoặc leaky bucket), vượt → queue hoặc reject với 429.
+- **Conn pool:** giới hạn số connection đồng thời đến core (max pool size của middleware/ESB).
+- **Queue/backpressure:** khi core chậm, middleware queue request và trả 202 (accepted) cho khách, xử lý async; hoặc reject sớm với thông báo "hệ thống bận".
+### Đối soát và không mất giao dịch
+- Ghi mọi request vào audit log (request id, idempotency key, timestamp, payload hash) trước khi gọi core.
+- Khi timeout: tra soát trạng thái core qua inquiry API; nếu core đã xử lý → mark success; nếu chưa → retry (với idempotency key).
+- Reconciliation job cuối ngày so khớp audit log middleware với log core; phát hiện mất/thừa.
+- Idempotency key: mỗi giao dịch có key duy nhất; core kiểm tra key đã xử lý chưa → không xử lý lại.
+### Code Java ngắn (circuit breaker + timeout)
+~~~java
+CircuitBreakerConfig cb = CircuitBreakerConfig.custom()
+    .failureRateThreshold(50)
+    .waitDurationInOpenState(Duration.ofSeconds(30))
+    .slidingWindowSize(10).build();
+TimeLimiterConfig tl = TimeLimiterConfig.custom()
+    .timeoutDuration(Duration.ofSeconds(5)).build();
+~~~
+### Bảng trade-off
+| Cách xử lý khi core chậm | Ưu | Nhược |
+| Reject sớm (fail fast) | Bảo vệ core, phản hồi nhanh | Khách phải retry, UX kém |
+| Queue + async (202) | Không mất giao dịch, UX tốt | Phức tạp, khách không biết khi nào xong |
+| Retry tự động | Minh bạch cho khách | Rủi ro trùng nếu không idempotent |
+### Pitfall production
+- Timeout quá ngắn → false failure, tra soát nhiều.
+- Retry không idempotent → trừ tiền 2 lần.
+- Circuit breaker ngưỡng sai → ngắt mạch khi core chỉ chậm tạm thời.
+- Không có audit log → không biết giao dịch nào mất.
+- Conn pool quá lớn → core quá tải, sập.
+### Ví dụ đời thực
+Một ngân hàng có core T24 cũ, capacity 200 TPS. Kênh số peak 800 TPS. Middleware ban đầu gọi trực tiếp → core sập, toàn bộ kênh downtime 2 giờ. Sau thiết kế: rate limit 150 TPS đến core (để còn headroom), conn pool 50, timeout 5s, circuit breaker ngưỡng 50%/10s, bulkhead tách pool cho chuyển tiền và tra số dư. Khi core chậm: circuit breaker mở, kênh trả 503 "hệ thống bận, thử lại sau", audit log ghi đầy đủ, job tra soát reconcile. Kết quả: không còn sập core, downtime kênh giảm từ 2 giờ/tháng xuống 0, throughput kênh vẫn 800 TPS (phần vượt được queue + async trả 202).
+### Trả lời mẫu khi phỏng vấn
+Middleware/ESB bảo vệ core cũ bằng timeout ngắn hơn SLA kênh, circuit breaker, bulkhead và rate limit/token bucket. Timeout không có nghĩa là thất bại: tra soát trạng thái core qua inquiry trước khi retry, idempotency key ngăn trùng. Audit log ghi mọi request trước khi gọi core; reconciliation job cuối ngày so khớp. Khi core quá tải, circuit breaker mở, kênh trả 503 hoặc queue + async 202. Thực tế: core capacity 200 TPS, peak 800 TPS, middleware rate limit 150 TPS + bulkhead + circuit breaker → không còn sập core, downtime từ 2 giờ/tháng xuống 0.
+> Senior tip: Timeout là "câu hỏi", không phải "câu trả lời". Mỗi timeout phải đi kèm tra soát trạng thái và idempotency. Không có hai thứ này, retry sẽ gây mất tiền hoặc trùng tiền.
+  `,
+  follow: [
+    'Timeout không có nghĩa là giao dịch thất bại: bạn tra soát thế nào?',
+    'Circuit breaker khác retry ở đâu và khi nào dùng cái nào?',
+    'Làm sao đảm bảo không mất giao dịch khi middleware restart?'
+  ],
+  tags: ['middleware', 'ESB', 'core banking', 'timeout', 'circuit breaker', 'throughput', 'reconciliation']
+},
 );
