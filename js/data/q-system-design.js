@@ -14505,150 +14505,305 @@ Hệ thống bán lẻ 500k hóa đơn/tháng. Cơ quan thuế nâng cấp API v
 
 ,
 {
-  id: 'architecture-090',
-  topic: 'architecture',
+  id: 'design-092',
+  topic: 'design',
   level: 'senior',
-  q: 'Team backend chỉ có 8 người, đang tranh luận có nên tách monolith thành microservices. Bạn phân tích thế nào và cho quyết định kèm số liệu?',
-  a: `**Tóm tắt:** Với team 8 người, mặc định nên giữ modular monolith; chỉ tách service khi có bằng chứng về bottleneck tổ chức hoặc scaling độc lập, và tách từng service một với strangler fig.
+  q: 'Thiết kế hệ thống đặt lịch khám cho chuỗi 50 phòng khám: giữ slot trong bao lâu, hết hạn giữ chỗ thế nào, lịch bác sĩ ra sao?',
+  a: `**Tóm tắt:** Dùng trạng thái slot (FREE → HELD → BOOKED) với hold TTL 10 phút, idempotency key cho đặt lịch, và bảng doctor_schedule làm nguồn sự thật; hết hạn trả slot về FREE qua job nền, không cho hai người cùng giữ một slot.
 
-### Vì sao team nhỏ không nên microservices mặc định
+### Bài toán và ràng buộc
 
-Microservices đổi chi phí vận hành (deploy, monitoring, on-call) lấy khả năng scale độc lập và autonomy team. Với 8 người, chi phí đó lớn hơn lợi ích: mỗi service cần CI/CD, observability, contract testing, on-call rotation.
+50 phòng khám, mỗi ngày vài trăm slot. User chọn slot → giữ chỗ 10 phút để điền thông tin → thanh toán/xác nhận → BOOKED. Hai user không được cùng giữ slot. Bác sĩ có lịch nghỉ, ca trực thay đổi.
 
-### Khi nào tách
+### Mô hình dữ liệu
 
-- Một module deploy độc lập vì release cadence khác (ví dụ payments cần weekly, core cần daily).
-- Một module scale khác biệt lớn (search traffic gấp 100x core).
-- Boundary team rõ ràng (Conway's law): service = team ownership.
+~~~sql
+CREATE TABLE doctor_schedule (
+  doctor_id BIGINT,
+  clinic_id BIGINT,
+  slot_start TIMESTAMPTZ,
+  slot_end   TIMESTAMPTZ,
+  status     VARCHAR(10) CHECK (status IN ('FREE','HELD','BOOKED','BLOCKED')),
+  held_by    BIGINT,
+  held_until TIMESTAMPTZ,
+  booking_id BIGINT,
+  version    BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (doctor_id, slot_start)
+);
+~~~
 
-### Số liệu để quyết định
+- {{version}} cho optimistic locking: update chỉ thành công nếu version khớp.
+- {{held_until}} là thời điểm hết hạn giữ chỗ.
 
-- Time to market: monolith hiện tại deploy time? (tham khảo: < 15 phút thường không cần tách).
-- Incident rate do coupling? (tham khảo: < 1/tháng thường chấp nhận được).
-- Team velocity: có bị block nhau không?
+### Luồng đặt chỗ (hold)
+
+~~~seq
+title: Giữ chỗ slot
+actors: User | API | DB
+User -> API: chọn slot (doctor, time)
+API -> DB: UPDATE doctor_schedule SET status='HELD', held_by=:user, held_until=now()+10m, version=version+1 WHERE status='FREE' AND version=:v
+DB --> API: rows affected 0/1
+API -> User: 200 HELD (hoặc 409 đã bị người khác giữ)
+~~~
+
+Nếu {{rows affected = 0}} → slot đã bị giữ/đặt → trả 409 Conflict, frontend refresh.
+
+### Hết hạn giữ chỗ
+
+Job nền chạy mỗi phút:
+
+~~~sql
+UPDATE doctor_schedule
+SET status='FREE', held_by=NULL, held_until=NULL, version=version+1
+WHERE status='HELD' AND held_until < now();
+~~~
+
+Hoặc dùng Redis TTL + event: key {{hold:doctor:slot}} TTL 10 phút, khi expire publish event trả slot. DB vẫn là nguồn sự thật, Redis chỉ tăng tốc.
+
+### Xác nhận booking (idempotency)
+
+User gửi {{Idempotency-Key}} header. Server lưu key + kết quả trong 24h. Retry cùng key → trả kết quả cũ, không tạo booking thứ hai.
+
+~~~java
+@Transactional
+public Booking confirm(Long slotId, Long userId, String idemKey) {
+    // 1. kiểm tra idempotency
+    Optional<Booking> existing = bookingRepo.findByIdemKey(idemKey);
+    if (existing.isPresent()) return existing.get();
+    // 2. chuyển HELD → BOOKED
+    int n = scheduleRepo.book(slotId, userId, idemKey); // WHERE status='HELD' AND held_by=:userId
+    if (n == 0) throw new SlotNotHeldException();
+    // 3. tạo booking
+    return bookingRepo.save(new Booking(slotId, userId, idemKey));
+}
+~~~
+
+### Lịch bác sĩ
+
+- {{doctor_schedule}} sinh từ {{doctor_availability}} (giờ làm việc) + {{doctor_leave}} (nghỉ phép) mỗi tuần bởi batch job.
+- Thay đổi lịch (nghỉ đột xuất) → đánh dấu BLOCKED các slot chưa BOOKED; slot đã BOOKED → notify user để dời.
 
 ### Bảng trade-off
 
-| Tiêu chí | Modular monolith | Microservices |
+| Cách giữ slot | Ưu | Nhược |
 |---|---|---|
-| Deploy | 1 artifact | N artifact |
-| Transaction | local ACID | saga/distributed |
-| Debug | 1 trace | distributed tracing |
-| Team autonomy | thấp | cao |
+| DB optimistic lock | đơn giản, đúng | tranh chấp cao khi nhiều user |
+| Redis SETNX + TTL | nhanh, tự hết hạn | phải đồng bộ DB |
+| Distributed lock (Redisson) | linh hoạt | phức tạp |
 
-### Pitfall
+### Pitfall production
 
-Tách theo technical layer (controller service, db service) thay vì domain boundary → distributed monolith, tệ hơn monolith.
+- Job hết hạn chạy chậm → slot bị giữ quá lâu → dùng ShedLock hoặc Quartz cluster.
+- Timezone: lưu UTC, hiển thị theo clinic timezone.
+- Double booking do retry không idempotent → luôn dùng idempotency key.
+- Race giữa hold và job expire → version check đảm bảo.
 
 ### Ví dụ đời thực
 
-Team 8 người, monolith Spring Boot 1 artifact deploy 4 phút, 2 incident/tháng do schema coupling. Quyết định: giữ monolith, thêm ArchUnit rules enforce module boundaries, plan tách payments service sau 6 tháng khi team tăng lên 12.
+Phòng khám A có 20 slot/ngày. 2 user cùng click 09:00 → một người HELD, người kia 409. Người HELD không thanh toán trong 10 phút → job trả FREE → user thứ hai đặt được. Không có double booking.
 
 ### Trả lời mẫu khi phỏng vấn
 
-Với team 8 người tôi mặc định modular monolith vì chi phí vận hành microservices lớn hơn lợi ích. Tôi chỉ tách khi có bằng chứng: release cadence khác, scale khác biệt, hoặc ownership team rõ. Khi tách, tách theo domain boundary, không theo technical layer, dùng strangler fig từng service một. Modular monolith với ArchUnit enforce boundaries cho autonomy đủ dùng và transaction ACID đơn giản. Microservices là optimization cho tổ chức lớn, không phải default.
+Thiết kế đặt lịch: bảng doctor_schedule với trạng thái FREE/HELD/BOOKED và optimistic locking version. User giữ slot 10 phút; UPDATE WHERE status=FREE trả rows affected để biết thành công. Job nền hết hạn trả slot về FREE. Xác nhận dùng idempotency key để retry an toàn. Lịch bác sĩ sinh từ availability và leave. Timezone lưu UTC. Pitfall: job chậm, double booking do thiếu idempotency, race condition.
 
-> Senior tip: Microservices là giải pháp cho vấn đề tổ chức, không phải vấn đề kỹ thuật. Nếu team < 10 người, monolith thường thắng.
+> Senior tip: Nguồn sự thật là DB; cache/Redis chỉ hỗ trợ; idempotency key là bắt buộc cho mọi booking API.
 `,
-  follow: ['Conway\'s law áp dụng thế nào khi thiết kế service boundaries?', 'Làm sao enforce module boundaries trong monolith?', 'Khi nào strangler fig tốt hơn big bang rewrite?'],
-  tags: ['modular monolith', 'microservices', 'team size', 'conway', 'architecture decision']
+  follow: ['Làm sao xử lý overbooking có chủ đích (airline style)?', 'Khi bác sĩ nghỉ đột xuất xử lý slot đã đặt thế nào?', 'Dùng Kafka để notify thay đổi lịch có gì lợi?'],
+  tags: ['booking', 'scheduling', 'idempotency', 'optimistic locking', 'hold TTL']
 },
 {
-  id: 'architecture-091',
-  topic: 'architecture',
+  id: 'design-093',
+  topic: 'design',
   level: 'senior',
-  q: 'Bạn tách dần monolith bằng Strangler Fig cho module đơn hàng. Làm sao làm cho việc tách an toàn và có số liệu đo được?',
-  a: `**Tóm tắt:** Strangler Fig an toàn = facade routing + shadow traffic + canary + rollback criteria dựa trên metric, tách từng capability nhỏ, giữ DB sync qua CDC/outbox.
+  q: 'Import file Excel 500.000 dòng vào hệ thống mà không làm treo app hay DB — thiết kế thế nào?',
+  a: `**Tóm tắt:** Không đọc toàn bộ file vào memory; stream từng batch, validate trước, ghi batch vào DB với bulk insert, xử lý async qua job queue, báo tiến độ qua SSE/WebSocket, idempotency theo file hash.
 
-### Cơ chế
+### Vì sao cách làm ngây thơ bị treo
 
-1. Đặt facade (API gateway/nginx) trước monolith.
-2. Implement service mới cho một capability nhỏ.
-3. Route shadow traffic (copy request) sang service mới, so sánh response.
-4. Canary: 1% → 10% → 50% → 100% traffic thật.
-5. Rollback criteria: error rate, latency p99, business metric (order success rate).
+Đọc 500k dòng vào List → OOM (mỗi row ~1KB → 500MB). Insert từng dòng → 500k round-trip DB → timeout. Nếu lỗi ở dòng 400k → phải rollback toàn bộ.
 
-### Số liệu cần đo
+### Kiến trúc
 
-- Parity: % response identical giữa monolith và service mới (tham khảo: ≥ 99.9%).
-- Latency p99 service mới vs monolith.
-- Error rate.
-- Business: orders created/min, payment success rate.
+~~~flow
+title: Import pipeline
+dir: TB
+client[Client upload] -> api[Import API]
+api -> storage[(Object Storage S3)]
+api -> queue[(Job Queue)]
+worker[Import Worker] -> queue
+worker -> db[(PostgreSQL)]
+worker -> progress[(Progress store Redis)]
+client -> sse[SSE progress]
+~~~
 
-### DB sync
+### Bước 1: Upload
 
-Không share DB. Dùng CDC (Debezium) hoặc outbox để sync. Service mới own DB; monolith read qua API hoặc event.
+Client upload file lên S3 (presigned URL), gửi metadata (filename, size, checksum) → API tạo ImportJob(status=PENDING) → enqueue message {{jobId}}.
 
-### Pitfall
+### Bước 2: Worker stream xử lý
 
-- Big bang cutover → rollback khó.
-- Không có rollback criteria rõ → stuck.
-- Shared DB → coupling không tách được.
+~~~java
+// pseudo
+try (InputStream in = s3.get(key);
+     XlsxReader reader = new XlsxReader(in)) {   // streaming, không load hết
+    List<Row> batch = new ArrayList<>(1000);
+    for (Row r : reader) {
+        ValidationResult v = validator.validate(r);
+        if (!v.ok()) { errorRepo.save(new ImportError(jobId, r.rowNum, v.msg())); continue; }
+        batch.add(map(r));
+        if (batch.size() == 1000) { flush(batch); batch.clear(); }
+    }
+    flush(batch);
+}
+~~~
+
+- Dùng thư viện streaming để đọc từng dòng mà không giữ toàn bộ workbook trong memory: với POI là event model ({{XSSFReader}} + SAX {{SheetContentsHandler}}), hoặc thư viện FastExcel/EasyExcel. ({{SXSSF}} của POI là model để GHI, không dùng để đọc.)
+- Batch size 1000–5000; bulk insert qua {{JdbcTemplate.batchUpdate}} hoặc {{COPY}}.
+
+### Bước 3: Bulk insert PostgreSQL
+
+~~~sql
+COPY target_table(col1,col2,...) FROM STDIN WITH (FORMAT csv);
+~~~
+
+Hoặc JDBC batchUpdate với reWriteBatchedInserts (flag của PostgreSQL JDBC driver). Tắt index/constraint tạm thời nếu import lớn (cẩn thận).
+
+### Bước 4: Idempotency và retry
+
+- File hash (SHA-256) là idempotency key: cùng hash đã import thành công → trả kết quả cũ.
+- Worker retry với exponential backoff; lỗi từng dòng ghi vào {{import_errors}} để user tải về.
+- Job status: PENDING → RUNNING → COMPLETED / FAILED / PARTIAL.
+
+### Bước 5: Báo tiến độ
+
+Worker cập nhật Redis {{import:progress:jobId}} = {processed, total, errors}. Client subscribe SSE endpoint đọc Redis mỗi 1s.
+
+### Bảng trade-off
+
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Sync import trong request | đơn giản | timeout, OOM |
+| Async job + polling | robust | phức tạp hơn |
+| Chunked upload + parallel workers | nhanh | ordering, dedup |
+
+### Pitfall production
+
+- Memory leak do POI giữ workbook → dùng SXSSF và dispose.
+- DB connection pool cạn → giới hạn concurrency worker.
+- Partial failure không rõ → ghi chi tiết dòng lỗi.
+- File lớn upload timeout → presigned multipart upload.
+- Charset/encoding sai → validate UTF-8.
 
 ### Ví dụ đời thực
 
-Module orders: shadow traffic 2 tuần, parity 99.97%. Canary 1%→100% trong 1 tuần. Rollback criteria: error rate > 0.5% hoặc p99 > 2x baseline. Kết quả: cutover thành công, 0 incident.
+Import 500k khách hàng. Sync: OOM sau 2 phút. Async streaming: 5 phút, memory < 200MB, báo tiến độ, file lỗi 12 dòng trả về CSV. User không phải chờ treo trình duyệt.
 
 ### Trả lời mẫu khi phỏng vấn
 
-Tôi tách từng capability nhỏ, không big bang. Facade route traffic, shadow traffic so sánh response parity. Canary tăng dần với rollback criteria rõ ràng dựa trên error rate, latency p99 và business metric. DB không share, sync qua CDC/outbox. Mỗi bước có số liệu đo được và rollback plan. Nếu parity < 99.9% hoặc metric xấu, rollback ngay.
+Import lớn: upload S3, tạo job async. Worker stream file bằng POI SXSSF, validate từng dòng, batch 1000, bulk insert COPY. Idempotency theo file hash. Tiến độ qua Redis + SSE. Lỗi từng dòng ghi import_errors. Pitfall: OOM, connection pool, partial failure, encoding. So sánh sync vs async.
 
-> Senior tip: Shadow traffic + parity check là cách rẻ nhất để phát hiện bug logic trước khi user thấy.
+> Senior tip: Không bao giờ đọc toàn bộ file vào memory; luôn stream + batch + async job.
 `,
-  follow: ['Shadow traffic khác canary thế nào?', 'Làm sao xử lý request có side effect trong shadow traffic?', 'Rollback criteria nên gồm những metric nào?'],
-  tags: ['strangler fig', 'migration', 'canary', 'shadow traffic', 'rollback']
+  follow: ['Làm sao xử lý file Excel có nhiều sheet và formula?','Dùng Kafka hay RabbitMQ cho job queue?','Khi nào dùng COPY thay vì INSERT?'],
+  tags: ['import', 'excel', 'streaming', 'batch', 'async job', 'SSE']
 },
 {
-  id: 'architecture-092',
-  topic: 'architecture',
+  id: 'design-094',
+  topic: 'design',
   level: 'lead',
-  q: 'Bạn viết ADR (Architecture Decision Record) cho quyết định kiến trúc lớn. Cấu trúc, ví dụ và cách làm cho nó thực sự được dùng?',
-  a: `**Tóm tắt:** ADR = Title, Status, Context, Decision, Consequences, Alternatives. Viết ngắn, version-controlled, có review trigger và linked to code/PR.
+  q: 'Xuất hoá đơn điện tử gửi cơ quan thuế với retry và đối soát — thiết kế thế nào?',
+  a: `**Tóm tắt:** Outbox pattern: ghi hoá đơn + event trong cùng transaction, worker gửi sang thuế qua API có retry với exponential backoff và dead-letter, lưu response, đối soát định kỳ theo mã cơ quan thuế trả về.
 
-### Cấu trúc ADR
+### Bối cảnh
 
-- Title: số + mô tả ngắn.
-- Status: Proposed/Accepted/Deprecated/Superseded.
-- Context: vấn đề, forces, constraints.
-- Decision: quyết định + lý do.
-- Consequences: positive/negative/neutral.
-- Alternatives: đã xem xét, tại sao không chọn.
-- References: link PR, issue, benchmark.
+Hoá đơn điện tử (e-invoice) phải gửi sang cơ quan thuế (CQT) trong thời gian quy định. API thuế có thể chậm, lỗi, timeout. Không được mất hoá đơn, không được gửi trùng.
 
-### Ví dụ
+### Kiến trúc Outbox
 
-ADR-0042: Use Kafka instead of RabbitMQ for order events.
-Context: order events cần replay, retention 7 ngày, throughput 5000/s.
-Decision: Kafka.
-Consequences: + replay, - operational complexity.
-Alternatives: RabbitMQ (no replay), SQS (vendor lock).
+~~~flow
+title: E-invoice flow
+dir: TB
+app[App tạo hoá đơn] -> db[(DB: invoice + outbox_event)]
+outbox[Outbox publisher] -> db
+outbox -> kafka[(Kafka)]
+consumer[Invoice sender] -> kafka
+consumer -> taxAPI[CQT API]
+consumer -> db2[(DB: invoice_status)]
+recon[Reconciliation job] -> db2
+recon -> taxAPI
+~~~
 
-### Làm cho ADR được dùng
+### Bước 1: Tạo hoá đơn + outbox trong cùng transaction
 
-- Lưu trong repo (docs/adr/), review cùng PR.
-- Template bắt buộc trong PR checklist.
-- Review trigger: revisit khi context thay đổi (team size, traffic).
-- Link ADR trong code comment/README.
-- ADR nhẹ, không phải RFC dài.
+~~~java
+@Transactional
+public Invoice create(InvoiceReq req) {
+    Invoice inv = invoiceRepo.save(new Invoice(req));
+    outboxRepo.save(new OutboxEvent("INVOICE_CREATED", inv.id, toJson(inv)));
+    return inv;
+}
+~~~
 
-### Pitfall
+Đảm bảo: nếu transaction commit thì event chắc chắn có trong outbox.
 
-- ADR quá dài → không ai đọc.
-- Không có review trigger → stale.
-- Viết sau khi đã implement → rationalize, không decision.
+### Bước 2: Outbox publisher
+
+Job/polling đọc outbox chưa publish → publish Kafka → đánh dấu published. Dùng {{SELECT ... FOR UPDATE SKIP LOCKED}} để tránh tranh chấp.
+
+### Bước 3: Consumer gửi sang thuế
+
+~~~java
+@Retryable(maxAttempts=5, backoff=@Backoff(delay=2000, multiplier=2))
+public TaxResponse send(Invoice inv) {
+    return taxClient.submit(inv); // HTTP call
+}
+~~~
+
+- Retry exponential backoff: 2s, 4s, 8s, 16s (maxAttempts=5 gồm 1 lần gọi đầu + 4 lần retry).
+- Sau hết retry → dead-letter queue + alert, trạng thái INVOICE_FAILED.
+- Idempotency: gửi kèm mã hoá đơn (số hoá đơn) làm key; thuế trả về cùng mã → không tạo trùng.
+
+### Bước 4: Lưu response
+
+Lưu {{tax_code}} (mã CQT trả về), {{signed_xml}}, {{sent_at}}, {{status}}. Status: PENDING → SENT → ACCEPTED / REJECTED.
+
+### Bước 5: Đối soát (reconciliation)
+
+Job nightly:
+- Lấy danh sách hoá đơn SENT nhưng chưa có tax_code.
+- Query CQT API theo ngày/số hoá đơn.
+- Nếu CQT có → cập nhật ACCEPTED.
+- Nếu không có sau N ngày → alert + retry.
+- So sánh tổng số/tổng tiền giữa hệ thống và CQT.
+
+### Bảng trade-off
+
+| Cách gửi | Ưu | Nhược |
+|---|---|---|
+| Sync trong request | đơn giản | timeout, mất khi lỗi |
+| Outbox + async | robust, không mất | phức tạp, eventual consistency |
+| Batch file gửi thuế | throughput cao | độ trễ, format phức tạp |
+
+### Pitfall production
+
+- Gửi trùng do retry không idempotent → dùng số hoá đơn làm key.
+- API thuế thay đổi schema → version hoá client.
+- Clock skew giữa hệ thống và thuế → dùng thời gian thuế trả về.
+- Mất event nếu publish trước commit → outbox đảm bảo.
+- Dead-letter không xử lý → hoá đơn bị treo → alert + dashboard.
 
 ### Ví dụ đời thực
 
-Team 8 người, quyết định chọn Kafka. ADR 1 trang, review trong PR, link từ service README. Sau 6 tháng traffic tăng 10x, revisit ADR, kết luận vẫn Kafka. Không có incident do decision sai.
+10.000 hoá đơn/ngày. Sync: 2% lỗi timeout, phải đối soát thủ công. Outbox: 0 mất, retry tự động, đối soát nightly phát hiện 3 hoá đơn lệch do clock skew → sửa. Audit pass.
 
 ### Trả lời mẫu khi phỏng vấn
 
-ADR là tài liệu ngắn ghi lại quyết định kiến trúc: context, decision, consequences, alternatives. Lưu trong repo, review cùng PR, có review trigger để revisit khi context thay đổi. Mục đích là shared understanding và tránh lặp lại tranh luận. ADR không phải RFC dài; nếu quá dài không ai đọc. Viết trước khi implement, không phải sau.
+E-invoice: outbox pattern ghi hoá đơn + event cùng transaction. Publisher publish Kafka. Consumer retry exponential backoff gửi CQT, idempotency theo số hoá đơn. Lưu tax_code và status. Dead-letter cho lỗi không recover. Đối soát nightly query CQT, so sánh số lượng/tổng tiền. Pitfall: gửi trùng, schema thay đổi, clock skew, mất event. So sánh sync/async/batch.
 
-> Senior tip: ADR tốt nhất là 1 trang, viết trước decision, có review trigger rõ ràng.
+> Senior tip: Outbox + idempotency key là hai trụ cột để không mất và không trùng hoá đơn.
 `,
-  follow: ['ADR khác RFC thế nào?', 'Làm sao enforce ADR trong team?', 'Khi nào supersede một ADR?'],
-  tags: ['ADR', 'architecture decision record', 'documentation', 'decision']
+  follow: ['Outbox khác transactional messaging thế nào?', 'Làm sao xử lý schema evolution của API thuế?', 'Khi nào dùng batch file thay vì API?'],
+  tags: ['e-invoice', 'outbox', 'retry', 'reconciliation', 'idempotency', 'dead-letter']
 }
 
 );
