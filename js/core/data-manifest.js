@@ -50,7 +50,7 @@
       sdlc: ['sdlc.js'],                                      // #/sdlc end-to-end SDLC simulation (window.SDLC)
       bugs: ['bugs.js'],                                      // #/bugs bug hunt: buggy project code + tests (window.BUGS)
       toeic: ['toeic.js'],                                    // #/toeic TOEIC Speaking & Writing practice (window.TOEIC)
-      ckad: ['ckad-mock-1.js', 'ckad-mock-2.js', 'ckad-mock-3.js', 'ckad-labs-1.js', 'ckad-labs-2.js', 'ckad-labs-3.js'],   // #/ckad đề thực hành + lab CKAD (docs/CKAD-MOCK.md)
+      ckad: ['ckad-mock-1.js', 'ckad-mock-2.js', 'ckad-mock-3.js', 'ckad-mock-4.js', 'ckad-labs-1.js', 'ckad-labs-2.js', 'ckad-labs-3.js'],   // #/ckad đề thực hành + lab CKAD (docs/CKAD-MOCK.md)
       'toeic-lr': ['toeic-tips.js', 'toeic-tips-sw.js', 'toeic-lr-1a.js', 'toeic-lr-1b.js', 'toeic-lr-1c.js', 'toeic-lr-1d.js', 'toeic-lr-1e.js', 'toeic-lr-2a.js', 'toeic-lr-2b.js', 'toeic-lr-2c.js', 'toeic-lr-2d.js', 'toeic-lr-2e.js', 'toeic-lr-3a.js', 'toeic-lr-3b.js', 'toeic-lr-3c.js', 'toeic-lr-3d.js', 'toeic-lr-3e.js'],   // #/toeic tab L&R + tips (docs/TOEIC-LR.md)
       stars: ['star-stories.js'],                             // #/career mẫu câu chuyện STAR (window.STAR_STORIES)
       pathbasics: ['path-basics.js'],                         // #/path: kiến thức nền + link tài liệu cho từng chặng
@@ -89,7 +89,8 @@
       projects: ['projects', 'lessons', 'index', 'glossary'],
       career: ['index', 'companies', 'stars'],
       sdlc: ['sdlc'],
-      toeic: ['toeic'],
+      toeic: ['toeic', 'toeic-lr'],                          // #/toeic: Speaking & Writing + L&R tabs + tips (window.TOEIC, window.TOEIC_LR, window.TOEIC_TIPS)
+      toeiclr: ['toeic-lr'],                                  // #/toeiclr TOEIC Listening & Reading + tips 4 kỹ năng
       toeiclr: ['toeic-lr'],                                  // #/toeiclr TOEIC Listening & Reading + tips 4 kỹ năng
       ckad: ['ckad'],                                         // #/ckad tổng quan + đề thực hành + lab
       bugs: ['bugs', 'index', 'glossary'],                  // related-questions widget
