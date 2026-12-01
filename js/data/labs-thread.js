@@ -8105,8 +8105,7 @@ answer: `**Tóm tắt:** Servlet Filter log request/response body full JSON pret
     'Phòng ngừa: review cấm log body/pretty-print, static analysis, load test 2000 req/s, metric async queue remaining + GC pause.'
   ],
   tags: ['logging', 'log4j2', 'async-appender', 'rollingrandomaccessfile', 'servlet-filter', 'gc-pressure', 'allocation-rate', 'pretty-print', 'sampling']
-}
-,
+},
 {
   id: 'lab-thread-041',
   category: 'thread',
@@ -8811,5 +8810,379 @@ public class TransferService {
     'Phòng ngừa: code review cấm I/O trong synchronized, static analysis, load test slow downstream, observability lock wait time.'
   ],
   tags: ['synchronized', 'critical-section', 'blocking-io', 'thread-explosion', 'hikaricp', 'thread-starvation', 'lock-contention', 'idempotency', 'optimistic-locking', 'transfer', 'banking']
+},
+{
+  id: 'lab-thread-045',
+  category: 'thread',
+  title: 'parallelStream gọi HTTP làm nghẽn ForkJoinPool.commonPool',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **PayVN Report** (Spring Boot 3.4, Java 21) tổng hợp báo cáo giao dịch. Code dùng {{list.parallelStream().map(this::fetchDetail)}} để gọi downstream Report Service HTTP cho từng giao dịch. Pool mặc định là {{ForkJoinPool.commonPool}} với parallelism = số CPU - 1 = 7 trên pod 8 vCPU.
+
+**Triệu chứng:** Từ 10:15 ngày 05/11/2026, API reporting timeout hàng loạt. CPU pod ~15%, GC bình thường, downstream Report Service p99 tăng từ 80ms lên 4s. Thread dump cho thấy 7 worker của {{ForkJoinPool.commonPool}} đều RUNNABLE ở {{NioSocketImpl.timedRead}} chờ HTTP. Request khác (health check, actuator) cũng chậm vì cùng common pool.
+
+**Dữ liệu:** Thread dump lúc 10:17 và metric Micrometer.`,
+  artifacts: [
+    { name: 'jstack-commonpool.txt', lang: 'text', content: `2026-11-05 10:17:03
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"ForkJoinPool.commonPool-worker-1" #41 [12001] prio=5 os_prio=0 cpu=1820.12ms elapsed=412.33s tid=0x00007f1a100a1000 nid=12001 runnable  [0x00007f1a0f0f0000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/Native Method)
+        at vn.pay.report.ReportClient.fetchDetail(ReportClient.java:44)
+        at vn.pay.report.ReportService.lambda$build$1(ReportService.java:62)
+        at java.util.stream.ReferencePipeline$3$1.accept(java.base@21.0.4/ReferencePipeline.java:197)
+        at java.util.stream.ForEachOps$ForEachTask.compute(ForEachOps.java:290)
+        at java.util.concurrent.ForkJoinTask$AdaptedRunnableAction.exec(ForkJoinTask.java:1448)
+
+"ForkJoinPool.commonPool-worker-2" #42 [12002] prio=5 os_prio=0 cpu=1798.44ms elapsed=412.31s tid=0x00007f1a100a2000 nid=12002 runnable  [0x00007f1a0f1f1000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/Native Method)
+        at vn.pay.report.ReportClient.fetchDetail(ReportClient.java:44)
+        at vn.pay.report.ReportService.lambda$build$1(ReportService.java:62)
+
+"ForkJoinPool.commonPool-worker-3" #43 [12003] prio=5 os_prio=0 cpu=1810.02ms elapsed=412.29s tid=0x00007f1a100a3000 nid=12003 runnable  [0x00007f1a0f2f2000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/Native Method)
+        at vn.pay.report.ReportClient.fetchDetail(ReportClient.java:44)
+
+"ForkJoinPool.commonPool-worker-4" #44 [12004] prio=5 os_prio=0 cpu=1785.60ms elapsed=412.27s tid=0x00007f1a100a4000 nid=12004 runnable  [0x00007f1a0f3f3000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/Native Method)
+
+"ForkJoinPool.commonPool-worker-5" #45 [12005] prio=5 os_prio=0 cpu=1802.11ms elapsed=412.25s tid=0x00007f1a100a5000 nid=12005 runnable  [0x00007f1a0f4f4000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/Native Method)
+
+"ForkJoinPool.commonPool-worker-6" #46 [12006] prio=5 os_prio=0 cpu=1795.30ms elapsed=412.23s tid=0x00007f1a100a6000 nid=12006 runnable  [0x00007f1a0f5f5000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/Native Method)
+
+"ForkJoinPool.commonPool-worker-7" #47 [12007] prio=5 os_prio=0 cpu=1808.90ms elapsed=412.21s tid=0x00007f1a100a7000 nid=12007 runnable  [0x00007f1a0f6f6000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/Native Method)
+
+"http-nio-8080-exec-12" #38 [11988] prio=5 os_prio=0 cpu=4.10ms elapsed=412.10s tid=0x00007f1a10098000 nid=11988 waiting on condition  [0x00007f1a0eef0000]
+   java.lang.Thread.State: WAITING (parking)
+        at java.util.concurrent.ForkJoinPool.awaitQuiescence(ForkJoinPool.java:2900)
+        at java.util.stream.ReferencePipeline.collect(ReferencePipeline.java:686)
+        at vn.pay.report.ReportService.build(ReportService.java:64)
+        at vn.pay.report.ReportController.summary(ReportController.java:31)` }
+  ],
+  questions: [
+    'Vì sao 7 worker commonPool bị giữ ở timedRead và ảnh hưởng request khác?',
+    'parallelStream có nên dùng cho I/O không? Giải thích.',
+    'Sửa thế nào để không block common pool?'
+  ],
+  hints: [
+    'Common pool được dùng chung bởi nhiều thư viện (parallelStream, CompletableFuture mặc định).',
+    'I/O blocking trong worker pool làm starvation.',
+    'Dùng executor riêng cho I/O hoặc async non-blocking.'
+  ],
+  answer: `**Tóm tắt:** {{parallelStream}} mặc định chạy trên {{ForkJoinPool.commonPool}} dùng chung toàn JVM. Khi lambda bên trong gọi HTTP blocking, 7 worker bị giữ ở {{NioSocketImpl.timedRead}}. Common pool starving làm mọi tác vụ dùng pool (stream khác, CompletableFuture mặc định) chậm theo. CPU thấp vì thread đang chờ IO.
+
+### Nguyên nhân gốc
+{{list.parallelStream().map(this::fetchDetail)}} dùng commonPool. Downstream chậm → worker bị giữ. Không có bulkhead riêng.
+
+### Dẫn chứng
+- 7 thread {{ForkJoinPool.commonPool-worker-*}} RUNNABLE tại {{NioSocketImpl.timedRead}} ← {{ReportClient.fetchDetail}}.
+- {{http-nio-8080-exec-12}} WAITING ở {{ForkJoinPool.awaitQuiescence}} ← {{ReportService.build}}.
+
+### Cách sửa
+- Không dùng parallelStream cho I/O. Dùng {{ExecutorService}} riêng với số thread phù hợp và timeout.
+- Hoặc reactive WebClient với concurrency limit.
+- Giới hạn concurrency downstream (semaphore/bulkhead).
+
+### Phòng ngừa
+- Code review cấm I/O trong parallelStream.
+- Alert thread state commonPool.
+- Load test downstream chậm.
+
+> Senior tip: commonPool là tài nguyên dùng chung; bất kỳ I/O blocking nào cũng có thể làm starve toàn bộ JVM.`,
+  rubric: [
+    'Chỉ ra commonPool worker bị giữ ở HTTP read.',
+    'Giải thích ảnh hưởng lan rộng.',
+    'Đề xuất executor riêng / non-blocking.',
+    'Nêu phòng ngừa.'
+  ],
+  tags: ['parallelstream', 'forkjoinpool', 'io', 'starvation']
+},
+{
+  id: 'lab-thread-046',
+  category: 'thread',
+  title: 'Deadlock giữa hai transfer ngược chiều trên hai ReentrantLock',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **PayVN Transfer** dùng {{ReentrantLock}} thay vì synchronized cho chuyển tiền. Hai thread transfer ngược chiều trên cùng hai account. Thread dump báo deadlock.
+
+**Triệu chứng:** API transfer treo, CPU thấp.
+
+**Dữ liệu:** jstack.`,
+  artifacts: [
+    { name: 'jstack-reentrant.txt', lang: 'text', content: `2026-11-06 09:00:00
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"transfer-A" #41 [20001] prio=5 os_prio=0 cpu=120.50ms elapsed=300.12s tid=0x00007f2b100a1000 nid=20001 waiting for lock  [0x00007f2b0f0f0000]
+   java.lang.Thread.State: WAITING (on object monitor)
+        at java.util.concurrent.locks.ReentrantLock$Sync.lock(ReentrantLock.java:154)
+        at vn.pay.transfer.TransferService.transfer(TransferService.java:55)
+        - locked <0x000000076ab2d0a0> (a java.util.concurrent.locks.ReentrantLock)
+        - waiting to lock <0x000000076ab2d8f8> (a java.util.concurrent.locks.ReentrantLock)
+
+"transfer-B" #42 [20002] prio=5 os_prio=0 cpu=118.20ms elapsed=300.10s tid=0x00007f2b100a2000 nid=20002 waiting for lock  [0x00007f2b0f1f1000]
+   java.lang.Thread.State: WAITING (on object monitor)
+        at java.util.concurrent.locks.ReentrantLock$Sync.lock(ReentrantLock.java:154)
+        at vn.pay.transfer.TransferService.transfer(TransferService.java:55)
+        - locked <0x000000076ab2d8f8> (a java.util.concurrent.locks.ReentrantLock)
+        - waiting to lock <0x000000076ab2d0a0> (a java.util.concurrent.locks.ReentrantLock)
+
+Found one Java-level deadlock:
+=============================
+"transfer-A": waiting to lock monitor 0x00007f2b64004b00 (object 0x000000076ab2d8f8), held by "transfer-B"
+"transfer-B": waiting to lock monitor 0x00007f2b64004a80 (object 0x000000076ab2d0a0), held by "transfer-A"` }
+  ],
+  questions: [
+    'Nguyên nhân deadlock là gì?',
+    'Sửa thế nào?',
+    'Phòng ngừa?'
+  ],
+  hints: [
+    'Hai lock bị giữ/chờ đảo chiều.',
+    'Sắp xếp lock theo id.',
+    'Dùng tryLock với timeout.'
+  ],
+  answer: `**Tóm tắt:** Deadlock AB-BA do lock theo thứ tự tham số. Sửa bằng lock ordering theo id account hoặc tryLock timeout.
+
+### Nguyên nhân gốc
+Transfer lock account from rồi to theo chiều giao dịch. Hai giao dịch ngược chiều → chu trình chờ.
+
+### Dẫn chứng
+- transfer-A locked 0x...d0a0 waiting 0x...d8f8.
+- transfer-B locked 0x...d8f8 waiting 0x...d0a0.
+
+### Cách sửa
+- Lock theo thứ tự id tăng dần.
+- Hoặc tryLock với timeout + retry/backoff.
+- Ưu tiên DB SELECT FOR UPDATE ordered.
+
+### Phòng ngừa
+- Code review lock ordering.
+- Test hai chiều.
+- Alert thread WAITING.
+
+> Senior tip: Lock ordering là giải pháp đơn giản nhất; với nhiều instance nên lock ở DB.`,
+  rubric: [
+    'Chỉ ra deadlock AB-BA.',
+    'Nêu lock ordering hoặc tryLock.',
+    'Nêu phòng ngừa.'
+  ],
+  tags: ['deadlock', 'reentrantlock', 'lock-ordering']
+},
+{
+  id: 'lab-thread-047',
+  category: 'thread',
+  title: 'parallelStream truy vấn DB per-item làm commonPool và Hikari cùng cạn',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Statement** (Spring Boot 3.4, Java 21, Tomcat 200 thread, HikariCP pool=20, PostgreSQL 15) tạo sao kê tháng cho khách hàng. Code: {{transactions.parallelStream().map(tx -> detailRepo.findByTxId(tx.id))}} để "xử lý song song" ~5 000 giao dịch/request. Mỗi truy vấn ~40ms. Ngày thường 20 req/s p99 300ms. Lúc **09:10 ngày 30/11/2026** tải tăng 80 req/s. API trả 504, p99 20s. CPU pod 14%, PostgreSQL ~25% CPU, Hikari active=20 idle=0 pending=120. Thread dump: 7 worker {{ForkJoinPool.commonPool}} RUNNABLE tại {{SocketInputStream.socketRead0}} gọi DB; 180 {{http-nio-8080-exec-*}} WAITING tại {{ForkJoinPool.awaitQuiescence}}.
+
+**Dữ liệu:** jstack lúc 09:12, metric Hikari/Tomcat, code {{StatementService}}.`,
+  artifacts: [
+    {
+      name: 'jstack-statement-09-12.txt',
+      lang: 'text',
+      content: `2026-11-30 09:12:08
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"ForkJoinPool.commonPool-worker-1" #41 prio=5 os_prio=0 cpu=410.20ms elapsed=180.10s tid=0x00007f1a100a1000 nid=12001 runnable  [0x00007f1a0f0f0000]
+   java.lang.Thread.State: RUNNABLE
+         at java.net.SocketInputStream.socketRead0(java.base@21.0.4/Native Method)
+         at org.postgresql.core.PGStream.receiveChar(PGStream.java:389)
+         at vn.pay.statement.StatementService.lambda$build$1(StatementService.java:48)
+         at java.util.stream.ReferencePipeline$3$1.accept(java.base@21.0.4/ReferencePipeline.java:197)
+
+"ForkJoinPool.commonPool-worker-2" #42 prio=5 os_prio=0 cpu=398.10ms elapsed=180.08s tid=0x00007f1a100a2000 nid=12002 runnable  [0x00007f1a0f1f1000]
+   java.lang.Thread.State: RUNNABLE
+         at java.net.SocketInputStream.socketRead0(java.base@21.0.4/Native Method)
+         at vn.pay.statement.StatementService.lambda$build$1(StatementService.java:48)
+
+# worker-3..worker-7: TẤT CẢ RUNNABLE tại SocketInputStream.socketRead0, gọi detailRepo.findByTxId
+
+"http-nio-8080-exec-12" #38 prio=5 os_prio=0 cpu=4.10ms elapsed=179.90s tid=0x00007f1a10098000 nid=11988 waiting on condition  [0x00007f1a0eef0000]
+   java.lang.Thread.State: WAITING (parking)
+         at java.util.concurrent.ForkJoinPool.awaitQuiescence(ForkJoinPool.java:2900)
+         at java.util.stream.ReferencePipeline.collect(ReferencePipeline.java:686)
+         at vn.pay.statement.StatementService.build(StatementService.java:52)
+
+# exec-13..exec-190: TẤT CẢ WAITING tại awaitQuiescence chờ <0x00000000e0a1b2c0>
+
+JNI global refs: 42, weak refs: 0`
+    },
+    {
+      name: 'StatementService.java',
+      lang: 'java',
+      content: `@Service
+@RequiredArgsConstructor
+public class StatementService {
+    private final TransactionRepository txRepo;
+    private final DetailRepository detailRepo;
+
+    public List<StatementLine> build(String accountId, YearMonth ym) {
+        List<Transaction> txs = txRepo.findByAccountAndMonth(accountId, ym);
+        // BUG: parallelStream + query DB per item -> commonPool worker block I/O
+        return txs.parallelStream()
+            .map(tx -> {
+                Detail d = detailRepo.findByTxId(tx.getId()); // SELECT per item
+                return new StatementLine(tx, d);
+            })
+            .toList(); // awaitQuiescence giữ thread Tomcat
+    }
+}`
+    }
+  ],
+  questions: [
+    'Vì sao 7 worker commonPool bị giữ ở socketRead0 và ảnh hưởng request khác? Dẫn chứng từ dump.',
+    'parallelStream có nên dùng cho truy vấn DB per-item không? Vì sao?',
+    'Sửa thế nào để không block common pool và giảm tải DB? Nêu trade-off.'
+  ],
+  hints: [
+    'Common pool dùng chung toàn JVM; I/O blocking làm starvation. DB query per item còn gây N+1 và cạn Hikari.',
+    'Tomcat thread gọi collect() -> awaitQuiescence -> chờ commonPool xong, giữ thread 20s.',
+    'Dùng batch query (IN clause) hoặc executor riêng với concurrency limit; không dùng parallelStream cho I/O.'
+  ],
+  answer: `**Tóm tắt:** {{transactions.parallelStream()}} chạy trên {{ForkJoinPool.commonPool}} dùng chung toàn JVM. Mỗi item gọi {{detailRepo.findByTxId}} là I/O DB blocking, 7 worker bị giữ ở {{SocketInputStream.socketRead0}}. Tomcat thread gọi {{collect()}} -> {{awaitQuiescence}} park chờ commonPool, giữ thread 20s -> pool exhausted. CPU thấp vì workload I/O-bound.
+
+### Nguyên nhân gốc
+Code dùng parallelStream cho truy vấn DB per-item. Common pool parallelism=7, mỗi query 40ms -> throughput lý thuyết ~175 query/s, nhưng nhu cầu 80 req/s * 5000 item = 400k query/s. DB connection pool 20 cũng cạn. ForkJoinPool starvation lan sang mọi tác vụ dùng commonPool.
+
+### Dẫn chứng
+- Dump: 7 thread {{ForkJoinPool.commonPool-worker-*}} RUNNABLE tại {{SocketInputStream.socketRead0}} <- {{StatementService.lambda$build$1}} (dòng 48).
+- {{http-nio-8080-exec-12}} WAITING tại {{ForkJoinPool.awaitQuiescence}} <- {{StatementService.build}} (dòng 52).
+- Metric: Hikari active=20 idle=0 pending=120; CPU 14%.
+
+### Cách sửa
+**Ngắn hạn:** đổi {{parallelStream}} thành {{stream}} (sequential) để tránh commonPool; tăng timeout DB. **Dài hạn:** batch query {{WHERE tx_id IN (...)}} một lần, hoặc dùng executor riêng với pool size nhỏ + Semaphore giới hạn concurrency; cache detail. Nếu bắt buộc song song, dùng {{CompletableFuture.supplyAsync(task, dedicatedExecutor)}}.
+
+### Phòng ngừa
+- Code review cấm I/O (DB/HTTP) trong parallelStream.
+- Alert {{ForkJoinPool.commonPool}} worker state RUNNABLE/blocking.
+- Test tải downstream DB chậm.
+
+> Senior tip: parallelStream chỉ an toàn cho CPU-bound thuần. DB query per item là N+1 + starvation cùng lúc.`,
+  rubric: [
+    'Chỉ ra commonPool worker bị giữ ở DB read (socketRead0) và Tomcat thread chờ awaitQuiescence.',
+    'Giải thích parallelStream dùng chung commonPool, I/O blocking gây starvation lan rộng.',
+    'Đề xuất batch query và executor riêng, nêu trade-off.',
+    'Nêu phòng ngừa code review và monitoring.'
+  ],
+  tags: ['parallelstream', 'forkjoinpool', 'commonpool', 'database', 'n-plus-one', 'hikaricp', 'statement']
+},
+{
+  id: 'lab-thread-048',
+  category: 'thread',
+  title: 'Deadlock hai chiều giữa TransferService và RefundService trên monitor Account',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Wallet** (Spring Boot 3.4, Java 21) có hai luồng: chuyển tiền ({{TransferService.transfer(from,to,amount)}}) và hoàn tiền ({{RefundService.refund(to,from,amount)}}). Cả hai dùng {{synchronized}} trên object {{Account}} lấy từ {{ConcurrentHashMap<AccountId, Object>}}. Transfer khoá from rồi to; Refund khoá to rồi from (theo thứ tự tham số). Lúc **11:20 ngày 01/12/2026**, hai request cùng cặp ví A,B chạy song song: transfer A→B và refund B→A. API treo, CPU ~6%, không exception. Thread dump báo "Found one Java-level deadlock".
+
+**Dữ liệu:** jstack lúc 11:21.`,
+  artifacts: [
+    {
+      name: 'jstack-transfer-refund-deadlock.txt',
+      lang: 'text',
+      content: `2026-12-01 11:21:04
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"transfer-1" #41 prio=5 os_prio=0 cpu=42.10ms elapsed=120.40s tid=0x00007f2c8c1a1000 nid=0x1001 waiting for monitor entry  [0x00007f2c3d7f6000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+         at vn.pay.wallet.TransferService.transfer(TransferService.java:52)
+         - waiting to lock <0x000000076ab2d0a0> (a java.lang.Object)
+         - locked <0x000000076ab2d8f8> (a java.lang.Object)
+
+"refund-1" #42 prio=5 os_prio=0 cpu=39.80ms elapsed=120.38s tid=0x00007f2c8c1a2000 nid=0x1002 waiting for monitor entry  [0x00007f2c3d8f7000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+         at vn.pay.wallet.RefundService.refund(RefundService.java:41)
+         - waiting to lock <0x000000076ab2d8f8> (a java.lang.Object)
+         - locked <0x000000076ab2d0a0> (a java.lang.Object)
+
+Found one Java-level deadlock:
+=============================
+"transfer-1":
+  waiting to lock monitor 0x00007f2c64004b00 (object 0x000000076ab2d0a0, a java.lang.Object),
+  which is held by "refund-1"
+"refund-1":
+  waiting to lock monitor 0x00007f2c64004a80 (object 0x000000076ab2d8f8, a java.lang.Object),
+  which is held by "transfer-1"`
+    },
+    {
+      name: 'TransferService.java',
+      lang: 'java',
+      content: `@Service
+public class TransferService {
+    private final ConcurrentMap<String, Object> locks = new ConcurrentHashMap<>();
+    private Object lockOf(String id){ return locks.computeIfAbsent(id, k -> new Object()); }
+
+    @Transactional
+    public void transfer(String from, String to, long amount) {
+        Object fl = lockOf(from), tl = lockOf(to);
+        synchronized (fl) { synchronized (tl) { // from -> to
+            debit(from, amount); credit(to, amount);
+        } }
+    }
+}
+
+@Service
+public class RefundService {
+    private final ConcurrentMap<String, Object> locks = new ConcurrentHashMap<>();
+    private Object lockOf(String id){ return locks.computeIfAbsent(id, k -> new Object()); }
+
+    @Transactional
+    public void refund(String to, String from, long amount) {
+        Object tl = lockOf(to), fl = lockOf(from);
+        synchronized (tl) { synchronized (fl) { // to -> from (ngược!)
+            credit(to, amount); debit(from, amount);
+        } }
+    }
+}`
+    }
+  ],
+  questions: [
+    'Vì sao transfer-1 và refund-1 deadlock? Dẫn chứng địa chỉ lock.',
+    'Hai service dùng hai ConcurrentHashMap riêng — điều đó có liên quan không?',
+    'Sửa thế nào để không deadlock và vẫn nhất quán? Nêu trade-off.'
+  ],
+  hints: [
+    'transfer-1 locked 0x...d8f8 waiting 0x...d0a0; refund-1 locked 0x...d0a0 waiting 0x...d8f8 -> chu trình.',
+    'Hai map riêng làm lock object khác nhau, nhưng deadlock vẫn xảy ra vì thứ tự khoá ngược chiều; nên dùng một lock registry chung và lock theo id.',
+    'Lock ordering theo id tăng dần; hoặc khoá ở DB (SELECT FOR UPDATE order by id); hoặc optimistic locking.'
+  ],
+  answer: `**Tóm tắt:** Deadlock AB-BA giữa hai luồng nghiệp vụ ngược chiều. {{transfer-1}} giữ account A (0x...d8f8) chờ account B (0x...d0a0); {{refund-1}} giữ B chờ A. Hai ConcurrentHashMap riêng làm lock object khác nhau nhưng không ngăn deadlock vì thứ tự khoá phụ thuộc chiều giao dịch.
+
+### Nguyên nhân gốc
+Transfer khoá from→to, Refund khoá to→from. Khi hai request cùng cặp account chạy đồng thời, mỗi thread giữ một lock và chờ lock còn lại. JVM không phá deadlock tự động.
+
+### Dẫn chứng
+- Dump: transfer-1 {{- locked <0x000000076ab2d8f8>}}, {{- waiting to lock <0x000000076ab2d0a0>}}.
+- refund-1 {{- locked <0x000000076ab2d0a0>}}, {{- waiting to lock <0x000000076ab2d8f8>}}.
+- Mục {{Found one Java-level deadlock}} liệt kê chính xác hai thread và hai monitor.
+
+### Cách sửa
+Dùng một lock registry chung và hàm {{lockPair(a,b)}} sắp xếp id trước khi lock:
+~~~java
+Object first = lockOf(Math.min(a,b));
+Object second = lockOf(Math.max(a,b));
+synchronized (first) { synchronized (second) { ... } }
+~~~
+Hoặc đẩy khoá xuống DB: {{SELECT ... FOR UPDATE}} theo thứ tự id. Với đa pod, dùng distributed lock theo cặp id đã sắp hoặc optimistic locking ({{@Version}}) + retry.
+
+### Phòng ngừa
+- Code review: mọi chỗ lock hai account phải qua hàm chung, không tự lock theo tham số.
+- Test tải hai chiều trên cùng cặp account.
+- Alert thread BLOCKED > 60s.
+
+> Senior tip: Lock ordering phải phụ thuộc dữ liệu (id), không phụ thuộc nghiệp vụ (ai chuyển/hoàn). Hai map lock riêng là smell: registry chung + lockPair là chuẩn.`,
+  rubric: [
+    'Chỉ ra deadlock AB-BA giữa transfer-1 và refund-1, nêu đúng hai địa chỉ lock và chiều giữ/chờ.',
+    'Giải thích hai ConcurrentHashMap riêng không ngăn deadlock; thứ tự khoá phụ thuộc chiều giao dịch.',
+    'Đề xuất lock ordering theo id hoặc khoá DB/distributed lock/optimistic locking, nêu trade-off.',
+    'Nêu phòng ngừa code review và test hai chiều.'
+  ],
+  tags: ['deadlock', 'synchronized', 'lock-ordering', 'transfer', 'refund', 'monitor', 'wallet']
 }
 );
