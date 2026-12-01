@@ -4095,6 +4095,10 @@ window.DATA_INDEX = {
     {"id":"sd-085","title":"Hệ thống ứng dụng shipper offline-first và dự báo ETA realtime (ML + traffic)"},
     {"id":"sd-086","title":"Đặt phòng khách sạn đa kênh: đối soát tồn phòng với OTA và phục hồi overbooking (walk khách, bồi thường, hoàn tiền)"},
     {"id":"sd-087","title":"Quản lý kho và giao hàng chặng cuối: định tuyến/tách đơn đa kho (split-shipment), điều chuyển tồn kho và chống oversell đa kênh (ATP)"},
+    {"id":"sd-088","title":"Chấm công cho 20.000 công nhân nhà máy"},
+    {"id":"sd-089","title":"QR thanh toán cho merchant (VietQR)"},
+    {"id":"sd-090","title":"Chấm công nhà máy: dữ liệu offline và tính công ca đêm (góc production)"},
+    {"id":"sd-091","title":"QR thanh toán merchant: webhook mất và reconciliation (góc production)"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},

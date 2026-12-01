@@ -14386,4 +14386,191 @@ Sàn 60 kho, online và POS dùng chung kho nhưng ATP tính riêng từng kênh
   ],
   related: ['design-010', 'design-022', 'microservices-022']
 }
+,
+{
+  id: 'sd-088',
+  title: 'Chấm công cho 20.000 công nhân nhà máy',
+  kind: 'enterprise',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống chấm công cho nhà máy 20.000 công nhân, nhiều ca, máy chấm công offline/online, tính công theo ca, ca đêm qua ngày, khiếu nại. SLA dữ liệu trước 8 giờ sáng hôm sau. 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: punch in/out, shift, overtime, leave, payroll hours, dispute. Non-functional: 20.000 user, offline machines, deadline 8h, audit.` },
+    { name: 'Estimation', minutes: 5, guide: `40.000 punch/ngày (2 ca), rất nhỏ. Offline sync idempotent. Batch nightly.` },
+    { name: 'API & data model', minutes: 5, guide: `POST /punch, GET /attendance/{emp}. Tables punch, shift, attendance.` },
+    { name: 'High-level design', minutes: 15, guide: `Machine -> Gateway -> Attendance service -> DB. Batch job nightly. Dispute workflow.` },
+    { name: 'Deep dive', minutes: 15, guide: `Ca đêm qua ngày, offline sync, punch trùng/thiếu, tính công, khiếu nại, audit, failure modes.` }
+  ],
+  rubric: ['Offline sync idempotent','Ca qua nửa đêm','Tính công batch','Punch trùng/thiếu','Workflow khiếu nại','Audit trail','Failure modes'],
+  reference: `**Tóm tắt:** Chấm công nhà máy là bài toán đồng bộ offline + tính công theo ca. Máy lưu cục bộ khi mất mạng, sync idempotent khi có mạng; ca đêm gán theo cửa sổ thời gian; tính công batch đêm với deadline và workflow khiếu nại.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE punch (id BIGSERIAL PRIMARY KEY, employee_id BIGINT NOT NULL, machine_id VARCHAR(32) NOT NULL, punched_at TIMESTAMPTZ NOT NULL, type VARCHAR(8) NOT NULL CHECK (type IN ('IN','OUT')), UNIQUE (employee_id, machine_id, punched_at, type));
+CREATE TABLE shift (id BIGINT PRIMARY KEY, name VARCHAR(30) NOT NULL, start_time TIME NOT NULL, end_time TIME NOT NULL, crosses_midnight BOOLEAN NOT NULL);
+CREATE TABLE attendance (id BIGSERIAL PRIMARY KEY, employee_id BIGINT NOT NULL, work_date DATE NOT NULL, shift_id BIGINT NOT NULL, hours_worked NUMERIC(5,2) NOT NULL, overtime_hours NUMERIC(5,2) NOT NULL DEFAULT 0, status VARCHAR(20) NOT NULL, UNIQUE (employee_id, work_date, shift_id));
+~~~
+
+### Ca đêm qua ngày
+Ca đêm 22:00-06:00. Punch IN 22:10 ngày D, OUT 05:50 ngày D+1. Gán theo ca (shift_id) dựa trên lịch phân ca, không suy ra từ giờ punch.
+
+### Đồng bộ offline
+Máy lưu cục bộ với seq (device_id + sequence_number). Sync batch khi online; server idempotent theo (device_id, sequence_number). Punch trễ đánh dấu late_sync.
+
+### Tính công
+Job nightly 02:00. Ghép IN/OUT theo shift_id, tính giờ và overtime. Thiếu punch -> incomplete + alert.
+
+### Khiếu nại
+Employee dispute, supervisor approve/reject, adjustment ghi audit. Punch gốc bất biến.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Máy offline lâu | Punch trễ | Sync khi online, late_sync |
+| Punch trùng | Tính sai | Idempotent unique (device_id, seq) |
+| Thiếu punch | Incomplete | Alert, manual fix |
+
+> Senior tip: giữ punch gốc bất biến, chỉ thêm adjustment khi khiếu nại để audit và chứng minh.`,
+  followups: ['Nếu máy hỏng và chấm bằng app mobile?','Làm sao phát hiện buddy punching?','Thiết kế tính lương từ attendance?'],
+  related: ['design-004']
+}
+,
+{
+  id: 'sd-089',
+  title: 'QR thanh toán cho merchant (VietQR)',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống QR thanh toán cho merchant theo VietQR: sinh QR tĩnh/động, nhận webhook giao dịch, khớp đơn, xử lý chuyển thiếu/thừa. 100.000 merchant, peak 5.000 txn/phút, p99 khớp dưới 5 giây. 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: QR tĩnh/động, webhook, matching, thiếu/thừa, notify. Non-functional: throughput, latency, availability, audit.` },
+    { name: 'Estimation', minutes: 5, guide: `83/s. Webhook từ bank. Bottleneck webhook + matching.` },
+    { name: 'API & data model', minutes: 5, guide: `POST /qr/dynamic, POST /webhook/bank. Tables qr_code, payment, mismatch.` },
+    { name: 'High-level design', minutes: 15, guide: `Merchant -> QR service -> Bank. Bank -> Webhook receiver -> Matching engine -> Notify.` },
+    { name: 'Deep dive', minutes: 15, guide: `QR tĩnh vs động, matching, thiếu/thừa, idempotency webhook, reconciliation, failure modes.` }
+  ],
+  rubric: ['Phân biệt QR tĩnh/động','QR động amount+TTL','Webhook verify','Matching engine','Thiếu/thừa','Idempotency webhook','Reconciliation','Notify real-time','Failure modes','Audit trail'],
+  reference: `**Tóm tắt:** QR thanh toán merchant là bài toán matching webhook với đơn hàng. QR động chứa amount và reference; bank gửi webhook giao dịch; matching ghép theo amount + reference trong cửa sổ; thiếu/thừa giữ pending xử lý theo chính sách.
+
+### QR tĩnh vs động
+QR tĩnh chứa info merchant, khách nhập amount. QR động chứa amount, reference, TTL, khớp tự động.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE qr_code (id UUID PRIMARY KEY, merchant_id BIGINT NOT NULL, type VARCHAR(10) NOT NULL CHECK (type IN ('STATIC','DYNAMIC')), amount_minor BIGINT, reference VARCHAR(64), status VARCHAR(20) NOT NULL, expires_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE payment (id UUID PRIMARY KEY, qr_id UUID, merchant_id BIGINT NOT NULL, amount_minor BIGINT NOT NULL, bank_ref VARCHAR(64) NOT NULL, status VARCHAR(20) NOT NULL, received_at TIMESTAMPTZ NOT NULL, matched_at TIMESTAMPTZ, UNIQUE (bank_ref));
+CREATE TABLE mismatch (id BIGSERIAL PRIMARY KEY, payment_id UUID NOT NULL, reason VARCHAR(30) NOT NULL, resolved BOOLEAN NOT NULL DEFAULT false, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+~~~
+
+### Luồng
+1. Merchant tạo đơn -> QR động (amount, reference, TTL 15 phút).
+2. Khách quét, chuyển tiền với reference.
+3. Bank gửi webhook giao dịch.
+4. Receiver verify chữ ký, idempotent theo bank_ref.
+5. Matching tìm qr_code theo reference.
+6. Khớp -> mark MATCHED, notify merchant.
+7. Không khớp trong 5 phút -> DLQ reconciliation.
+
+### Xử lý thiếu/thừa
+Thiếu: payment < qr amount -> pending, notify, không confirm. Thừa: payment > qr amount -> pending, refund hoặc credit. Không có reference -> match theo amount+merchant+cửa sổ, ambiguous -> manual review.
+
+### Webhook idempotency
+Idempotent theo bank_ref. Verify HMAC. Race: webhook trước qr_code -> pending queue retry.
+
+### Reconciliation
+Hằng ngày tải sao kê bank, so khớp bank_ref. Dashboard mismatch.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Webhook mất | Không khớp | Reconciliation, polling bank |
+| Webhook trùng | Xử lý hai lần | Idempotent unique bank_ref |
+| Matching sai | Sai trạng thái | Strict reference, manual review |
+| Bank down | Không nhận | Queue, retry, alert |
+
+> Senior tip: đừng match chỉ theo amount. Bắt buộc reference trong QR động và yêu cầu bank echo reference trong webhook.`,
+  followups: ['Nếu bank không echo reference?','Retry webhook backoff?','Phát hiện gian lận refund?'],
+  related: ['design-001', 'design-003']
+},
+{
+  id: 'sd-090',
+  title: 'Chấm công nhà máy: dữ liệu offline và tính công ca đêm (góc production)',
+  kind: 'enterprise',
+  level: 'senior',
+  prompt: `Phiên bản production của bài chấm công: máy chấm công offline 6 giờ, dữ liệu trùng/delayed, tính công ca đêm qua ngày, khiếu nại điều chỉnh và audit. 20.000 công nhân, peak ~100 lượt/s lúc đổi ca. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ: offline store-forward, dedup, ordering, timezone, audit, idempotency.` },
+    { name: 'Estimation', minutes: 5, guide: `Peak ~100/s lúc đổi ca, trung bình ~10/s. Offline 6h -> tích lũy ~200k event/máy. Sync batch. Storage nhỏ.` },
+    { name: 'API & data model', minutes: 5, guide: `Event log append-only, dedup key device+seq+ts, shift assignment.` },
+    { name: 'High-level design', minutes: 15, guide: `Edge buffer -> sync gateway -> Kafka -> processing -> payroll DB.` },
+    { name: 'Deep dive', minutes: 15, guide: `Offline ordering, dedup, shift calc, dispute workflow, reconciliation.` }
+  ],
+  rubric: ['Offline store-forward','Dedup theo device+seq','Shift calculation crossing midnight','Dispute workflow','Audit trail','Reconciliation'],
+  reference: `**Tóm tắt:** Chấm công production xoay quanh dữ liệu offline: máy lưu event vào bộ nhớ, sync khi có mạng, server dedup và sắp xếp theo thời gian, tính công theo ca kể cả ca đêm qua ngày, và audit đầy đủ cho khiếu nại.
+
+### Offline và sync
+- Máy chấm công lưu event vào flash, sync khi có mạng với backoff.
+- Dedup theo (device_id, seq) hoặc (user, timestamp, direction).
+- Server sắp xếp theo event_time, không theo receive_time.
+
+### Tính công ca đêm
+- Ca đêm từ 22:00 đến 06:00 hôm sau; event qua ngày phải gán đúng ca.
+- Dùng shift template theo lịch phân ca, không suy ra từ giờ.
+
+### Khiếu nại và audit
+- Mọi điều chỉnh là reversal/new entry, không sửa trực tiếp.
+- Audit log actor, reason, timestamp.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Máy offline lâu | Punch trễ, mất dữ liệu | Store-forward, alert |
+| Event trùng | Tính sai công | Dedup |
+| Clock skew | Gán ca sai | NTP, server-side validation |
+
+> Senior tip: dữ liệu chấm công là append-only; mọi sửa sai phải là reversal để audit.`,
+  followups: ['Nếu máy mất điện hoàn toàn?','Làm sao xử lý clock skew?'],
+  related: ['design-004']
+},
+{
+  id: 'sd-091',
+  title: 'QR thanh toán merchant: webhook mất và reconciliation (góc production)',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Phiên bản production của QR thanh toán: webhook từ bank có thể mất/trùng, matching phải chính xác, xử lý chuyển thiếu/thừa và reconciliation hằng ngày. 100.000 merchant. 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: QR động, webhook, matching, thiếu/thừa, reconciliation. Non-functional: latency, availability.` },
+    { name: 'Estimation', minutes: 5, guide: `83/s, webhook retry, reconciliation batch.` },
+    { name: 'API & data model', minutes: 5, guide: `Payment intent, webhook event idempotent, match status.` },
+    { name: 'High-level design', minutes: 15, guide: `Merchant -> QR service -> bank webhook -> matcher -> reconciliation.` },
+    { name: 'Deep dive', minutes: 15, guide: `Idempotency, missing webhook, over/under payment, reconciliation, fraud.` }
+  ],
+  rubric: ['Idempotent webhook','Matching by reference','Under/over payment handling','Reconciliation daily','Failure modes'],
+  reference: `**Tóm tắt:** QR thanh toán production cần webhook idempotent, matching theo reference bắt buộc, xử lý chuyển thiếu/thừa bằng hold/manual review, và reconciliation hằng ngày với sao kê bank.
+
+### Webhook idempotency
+- Idempotent theo bank_ref/event_id; verify HMAC; retry backoff.
+- Webhook trước QR creation thì queue retry.
+
+### Matching
+- QR động bắt buộc reference; bank echo reference trong webhook.
+- Match amount + reference; không match chỉ amount.
+
+### Under/over payment
+- Under: giữ pending, nhắc khách chuyển thêm hoặc hủy sau timeout.
+- Over: hold excess, manual review hoặc auto refund.
+
+### Reconciliation
+- Hằng ngày tải sao kê bank, so khớp bank_ref; dashboard mismatch.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Webhook mất | Không khớp đơn | Reconciliation, polling bank |
+| Webhook trùng | Xử lý hai lần | Idempotent unique bank_ref |
+| Bank down | Không nhận webhook | Queue, retry, alert |
+
+> Senior tip: đừng match chỉ theo amount; bắt buộc reference trong QR động và yêu cầu bank echo reference trong webhook.`,
+  followups: ['Nếu bank không echo reference?','Retry webhook backoff?','Phát hiện gian lận refund?'],
+  related: ['design-001', 'design-003']
+}
+
 ];
