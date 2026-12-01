@@ -6111,5 +6111,235 @@ Cách đúng: con phát {{emit("clear")}}, cha bắt và tự cập nhật state
 Nếu cần chạy việc **trước** khi hiển thị (nạp dữ liệu để có trong HTML/SSR), đó là việc của async setup / onServerPrefetch, không phải onMounted.
 
 > Senior tip: nguyên tắc tách bạch: "async setup lo dữ liệu trước khi mount, onMounted lo việc cần DOM sau khi mount". Suspense chỉ thay đổi thời điểm mount, không đổi bản chất hook.`
+},
+{
+  id: 'qz-behavioral-050',
+  topic: 'behavioral',
+  q: 'Bạn được yêu cầu tham gia phỏng vấn một ứng viên vị trí Java mid làm cùng trong team. Đây là lần đầu bạn tham gia ở phía interviewer. Cách chuẩn bị và phỏng vấn hiệu quả nhất là gì?',
+  options: [
+    'Chuẩn bị sẵn 3–4 câu hỏi có cấu trúc (kinh nghiệm thực tế, giải quyết sự cố, làm việc nhóm), ghi chép câu trả lời, và cùng các interviewer khác so sánh sau phỏng vấn.',
+    'Đặt câu hỏi theo cảm hứng, ứng viên trả lời như thế nào thì đánh giá theo cảm nhận.',
+    'Để ứng viên tự giới thiệu, sau đó bạn giới thiệu công ty và công nghệ dùng cho cả buổi phỏng vấn.',
+    'Chỉ hỏi câu tricky về thuật toán vì đó là cách đánh giá khả năng code chính xác nhất.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Chuẩn bị sẵn 3–4 câu hỏi có cấu trúc...**
+
+### Vì sao đúng
+Phỏng vấn có cấu trúc nghĩa là mọi ứng viên được hỏi cùng tập câu hỏi, nên điểm số so sánh công bằng. Mỗi câu gắn với một tiêu chí rõ ràng (ví dụ: câu kinh nghiệm thực tế đánh giá giải quyết vấn đề, câu sự cố đánh giá sở hữu và giao tiếp). Ghi chép ngay sau mỗi câu trả lời để không nhớ nhầm hay bị ảnh hưởng bởi ấn tượng đầu tiên. Sau phỏng vấn, các interviewer cùng so sánh chứ không mỗi người tự quyết định. Đây là cách đánh giá ứng viên mid mà một senior có thể đóng góp.
+
+### Vì sao các phương án khác sai
+- **Theo cảm hứng / cảm nhận**: dễ bị ảnh hưởng bởi giọng điệu, ngoại hình hay sở thích chung thay vì năng lực thực tế. Hai ứng viên tương đương có thể được đánh giá rất khác nhau tùy ngày.
+- **Giới thiệu công ty cả buổi**: ứng viên không có cơ hội thể hiện năng lực, và bạn không thu thập bằng chứng để đánh giá. Phỏng vấn là hai chiều nhưng trọng tâm là đánh giá ứng viên.
+- **Chỉ hỏi thuật toán tricky**: khả năng giải bài toán trên bảng trắng không thể hiện việc viết code dễ bảo trì, làm việc trong team hay xử lý sự cố production — những thứ quan trọng với vị trí mid trở lên.
+
+> Senior tip: viết sẵn bảng chấm với 3–4 tiêu chí (kỹ năng, giao tiếp, sở hữu, phù hợp team) và cấp điểm 1–5 ngay sau mỗi câu. Đánh giá ngay còn tươi thì chính xác hơn đánh giá hôm sau.`
+},
+{
+  id: 'qz-behavioral-051',
+  topic: 'behavioral',
+  q: 'Bạn review pull request của lead kỹ thuật và thấy đoạn code có thể gây lỗi khi tải tăng đột biến (ví dụ: load toàn bộ bảng vào bộ nhớ). Cách phản hồi tốt nhất là gì?',
+  options: [
+    'Không bình luận gì vì lead có cấp cao hơn, để tránh bị coi là khiêu khích.',
+    'Sửa lại đoạn code của lead trực tiếp trên pull request và merge để nhanh.',
+    'Ghi nhận công đoạn lead đã làm, nêu lo ngại kèm lý do kỹ thuật và số liệu nếu có, gợi ý cách thay thế, rồi để lead quyết định cuối cùng.',
+    'Bình luận ngay rằng đoạn code này sai và yêu cầu làm lại ngay.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Ghi nhận công đoạn lead đã làm, nêu lo ngại kèm lý do kỹ thuật và số liệu nếu có, gợi ý cách thay thế, rồi để lead quyết định cuối cùng.**
+
+### Vì sao đúng
+Review code của người cấp trên (review up) cần tôn trọng nhưng vẫn phải nêu vấn đề kỹ thuật. Cách làm: (1) ghi nhận công việc lead đã làm để không phải phán xét người; (2) nêu lo ngại cụ thể với lý do (ví dụ: load toàn bộ bảng 1 triệu dòng có thể làm hết RAM, gây OutOfMemoryError) và số liệu nếu có; (3) gợi ý cách thay thế (ví dụ: phân trang, stream kết quả); (4) để lead quyết định cuối cùng vì họ nắm bối cảnh lớn hơn. Điều này vừa bảo vệ chất lượng hệ thống vừa giữ quan hệ làm việc tốt — đúng tư duy senior.
+
+### Vì sao các phương án khác sai
+- **Không bình luận gì**: che giấu lỗi tiềm ẩn. Cấp cao cũng có thể bỏ sót, và im lặng khi thấy lỗi là thiếu trách nhiệm với hệ thống và team.
+- **Sửa trực tiếp và merge**: bạn không được push code vào PR của người khác mà không đồng ý, đồng thời bypass review của chính lead. Đây là vi phạm quy trình và làm mất niềm tin.
+- **Bình luận ngay rằng sai và yêu cầu làm lại ngay**: giọng điệu phán xét người ("code của bạn sai") thay vì bàn vấn đề, dễ gây đối đầu. Yêu cầu "làm lại ngay" cũng không thảo luận trade-off.
+
+> Senior tip: cú pháp bình luận hữu ích: "Tôi thấy đoạn X có thể gây Y khi tải tăng. Nếu em thay bằng Z thì sẽ W. Anh nghĩ thế nào?" — bàn ý tưởng, không bàn người.`
+},
+{
+  id: 'qz-behavioral-052',
+  topic: 'behavioral',
+  multi: true,
+  q: 'Bạn cần thêm một tính năng nhỏ vào module legacy chưa có test tự động nào. Đâu là 2 việc nên làm? (Chọn 2)',
+  options: [
+    'Viết tính năng mới trực tiếp, không cần test vì module cũ cũng không có test.',
+    'Viết vài test đặc trưng cho hành vi hiện tại của module trước khi thay đổi, để dùng làm safety net.',
+    'Refactor toàn bộ module trước khi viết tính năng mới.',
+    'Viết test cho tính năng mới sau khi viết xong code, và chạy test trước khi commit.'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: (1) Viết vài test đặc trưng cho hành vi hiện tại của module trước khi thay đổi, để dùng làm safety net. (3) Viết test cho tính năng mới sau khi viết xong code, và chạy test trước khi commit.**
+
+### Vì sao đúng
+Module legacy không có test có nghĩa là bất kỳ thay đổi nào cũng là thử nghiệm mù quáng. Test đặc trưng (characterization test) ghi lại hành vi hiện tại của module (input → output) trước khi bạn động vào, nên sau khi sửa bạn chạy lại và biết ngay nếu hành vi cũ bị đổi (safety net). Viết test cho tính năng mới và chạy trước khi commit giúp bắt lỗi sớm, không để lỗi lênh láng vào production. Cách này cân bằng giữa chất lượng và thời gian — phù hợp với vị trí mid đến senior làm việc với code cũ.
+
+### Vì sao các phương án khác sai
+- **Viết tính năng mới trực tiếp, không test**: không có cách nào biết bạn đã phá vỡ tính năng cũ hay không. Module cũ không có test không phải lý do để bỏ qua test cho code mới.
+- **Refactor toàn bộ module trước**: refactor lớn không có test rất dễ gây hồi quy, tốn thời gian và làm trễ deadline. Senior không refactor "để sạch" mà refactor khi có safety net và mục tiêu rõ ràng.
+
+> Senior tip: quy tắc "test trước khi sửa". Với legacy code, hãy viết test khóa lại hành vi hiện tại (dù code xấu), sau đó mới thêm tính năng và test cho tính năng đó. Sạch sẽ code từng bước nhỏ, không phải big bang.`
+},
+{
+  id: 'qz-behavioral-053',
+  topic: 'behavioral',
+  q: 'Khách báo lỗi nghiêm trọng trên production và bạn cần hotfix ngay, nhưng team chưa có môi trường staging giống production. Cách xử lý an toàn nhất là gì?',
+  options: [
+    'Sửa code trên máy local rồi push trực tiếp lên nhánh production để kịp giờ.',
+    'Yêu cầu khách chờ tới tuần sau khi team đã dựng staging xong.',
+    'Sửa trực tiếp trên server production qua terminal để nhanh nhất.',
+    'Tạo nhánh hotfix, viết test tái hiện lỗi, kiểm tra kỹ trên local và qua bản build gần production nhất có thể, chuẩn bị kế hoạch rollback, rồi deploy và theo dõi sát sau đó.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Tạo nhánh hotfix, viết test tái hiện lỗi, kiểm tra kỹ trên local và qua bản build gần production nhất có thể, chuẩn bị kế hoạch rollback, rồi deploy và theo dõi sát sau đó.**
+
+### Vì sao đúng
+Hotfix vẫn phải tuân thủ quy trình cơ bản, chỉ cần rút ngắn: (1) nhánh riêng để không trộn lẫn với công việc đang phát triển; (2) test tái hiện lỗi để xác định bạn đã sửa đúng chỗ; (3) kiểm tra trên local và qua bản build gần production nhất có thể thay vì đoán mò; (4) kế hoạch rollback (làm sao quay lại phiên bản cũ nếu hotfix gây lỗi mới); (5) deploy rồi theo dõi sát metrics và log trong thời gian đầu. Không có staging thì cần cẩn thận gấp đôi, không phải bỏ qua quy trình.
+
+### Vì sao các phương án khác sai
+- **Push trực tiếp lên production**: không có test, không có review, không thể rollback dễ dàng. Một nhấn nháp là có thể gây sự cố lớn hơn lỗi gốc.
+- **Chờ staging xong**: lỗi nghiêm trọng ảnh hưởng khách hàng không thể chờ một tuần. SLA sự cố cao phải xử lý trong giờ, không phải theo lịch trình dựng môi trường.
+- **Sửa trực tiếp trên server**: gây configuration drift (server khác code repository), không có lịch sử thay đổi, dễ ghi đè nhau và rất khó kiểm toán.
+
+> Senior tip: hotfix đúng đắn = "nhanh nhưng không tuýp". Luôn có kế hoạch rollback trước khi nhấn deploy, và giữ khách hàng trong vòng thông báo (đã nhận lỗi, đang xử lý, dự kiến khôi phục lúc nào).`
+},
+{
+  id: 'qz-behavioral-054',
+  topic: 'behavioral',
+  q: 'Lần đầu bạn phụ trách on-call và vào lúc 23h nhận alert dịch vụ trả chậm. Bạn không chắc đây là sự cố thực hay chỉ là tremor nhẹ. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Xác nhận alert ngay, kiểm tra dashboard và log cơ bản, nếu xác định là sự cố thì giảm thiểu ngay (ví dụ: tắt tính năng bị lỗi hoặc restart service) và gọi người có kinh nghiệm / lead hỗ trợ, đồng thời ghi lại timeline sự việc.',
+    'Bỏ qua alert, chờ sáng hôm sau mới hỏi đồng nghiệp.',
+    'Restart tất cả các service hy vọng khỏi lỗi.',
+    'Gửi email cho cả team vào sáng hôm sau.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Xác nhận alert ngay, kiểm tra dashboard và log cơ bản, nếu xác định là sự cố thì giảm thiểu ngay...**
+
+### Vì sao đúng
+On-call nghĩa là bạn là người đầu tiên nhận vấn đề, không phải là người phải biết tất cả câu trả lời. Hành động đúng: (1) xác nhận (ack) alert ngay để hệ thống monitoring không chuyển sang người khác hay khẩn cấp hơn; (2) triage nhanh: xem dashboard, log, metrics gần đây để xác định sự cố thực hay cảnh báo nhầm; (3) nếu là sự cố, thực hiện giảm thiểu ngay — ví dụ tắt tính năng bị lỗi, restart service bị treo — để giảm thời gian khách hàng chịu ảnh hưởng; (4) gọi hỗ trợ (escalate) người có kinh nghiệm hoặc lead vì đây là lần đầu bạn on-call; (5) ghi lại timeline (khi nào nhận alert, khi nào bắt đầu xử lý, khi nào khôi phục) để postmortem sau này.
+
+### Vì sao các phương án khác sai
+- **Bỏ qua alert đến sáng**: sự cố sẽ kéo dài, khách hàng chịu thiệt hại thêm, và bạn bỏ lỡ golden hour để xử lý.
+- **Restart tất cả service**: restart mù quáng có thể làm mất bằng chứng trong log, làm nhầm lỗi, và gây downtime cho các service không lỗi. Chỉ restart khi bạn hiểu tác động.
+- **Gửi email sáng hôm sau**: sự cố cần xử lý ngay khi xảy ra, không phải báo cáo hôm sau.
+
+> Senior tip: nếu bạn không chắc, hãy gọi người có kinh nghiệm sớm hơn là chờ đến khi sự cố nặng nề. On-call không được đánh giá bởi việc bạn tự giải quyết mọi thứ, mà bằng việc bạn xử lý kịp thời và biết khi nào cần hỗ trợ.`
+},
+{
+  id: 'qz-behavioral-055',
+  topic: 'behavioral',
+  multi: true,
+  q: 'Khách hàng báo lỗi "trang không hiển thị dữ liệu" nhưng trên máy bạn và môi trường test chạy bình thường. Đâu là 2 việc nên làm? (Chọn 2)',
+  options: [
+    'Hỏi khách chụp màn hình, ghi rõ thời gian, tài khoản và hành động làm để tái hiện, đồng thời xem log production tương ứng.',
+    'Kết luận lỗi do máy khách hoặc mạng, không cần làm gì thêm.',
+    'Thêm logging / monitoring chi tiết hơn cho luồng đó và theo dõi nếu lỗi lại xảy ra.',
+    'Yêu cầu khách cài lại ứng dụng và thử lại.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: (0) Hỏi khách chụp màn hình, ghi rõ thời gian, tài khoản và hành động làm để tái hiện, đồng thời xem log production tương ứng. (2) Thêm logging / monitoring chi tiết hơn cho luồng đó và theo dõi nếu lỗi lại xảy ra.**
+
+### Vì sao đúng
+Lỗi trên máy khách nhưng không tái hiện trên máy phát triển thường là do dữ liệu cụ thể, môi trường, hoặc trường hợp cạnh mà bạn chưa biết. Bước đầu tiên là thu thập bối cảnh từ khách (thời gian, tài khoản, hành động, chụp màn hình) và tra cứu log production tương ứng — có thể thấy exception thực tế. Tiếp theo, cải thiện logging / monitoring cho luồng đó để nếu lỗi lại xảy ra, lần sau bạn có dữ liệu để điều tra thay vì đắn đo. Đây là tư duy điều tra sự cố hệ thống, không bảo vệ danh tự cá nhân.
+
+### Vì sao các phương án khác sai
+- **Kết luận do máy khách hoặc mạng**: đây là giả định không có bằng chứng. Nhiều lần "lỗi của khách" sau này lộ ra là lỗi hệ thống chỉ xảy ra với dữ liệu nhất định.
+- **Yêu cầu khách cài lại ứng dụng**: đây là biện pháp cuối cùng, không phải bước điều tra. Nếu lỗi nằm ở server hay dữ liệu, cài lại không giúp gì và làm khách mất thời gian.
+
+> Senior tip: khi không tái hiện được, hãy viết thêm test hoặc log dựa trên dữ liệu khách hàng (đã vô danh hoá) để tái hiện trường hợp đó. "Chạy được trên máy tôi" không phải là bằng chứng rằng hệ thống không lỗi.`
+},
+{
+  id: 'qz-behavioral-056',
+  topic: 'behavioral',
+  q: 'Bạn ước lượng tính năng X cần 3 tuần. Product manager ghi con số đó vào lộ trình và cam kết với khách là xong đúng 3 tuần. Bạn cho rằng đây là rủi ro. Cách phản hồi tốt nhất là gì?',
+  options: [
+    'Đồng ý cam kết 3 tuần vì bạn đã ước lượng, rồi làm thêm giờ để kịp.',
+    'Báo cho khách trực tiếp rằng manager cam kết sai.',
+    'Nói rõ đây là ước lượng (estimate) không phải cam kết (commitment), liệt kê các giả định và rủi ro (ví dụ: API đối tác chưa rõ, cần test hiệu năng), và đề xuất thêm buffer hoặc cắt phạm vi.',
+    'Làm im lặng để không làm manager khó xử.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Nói rõ đây là ước lượng (estimate) không phải cam kết (commitment), liệt kê các giả định và rủi ro (ví dụ: API đối tác chưa rõ, cần test hiệu năng), và đề xuất thêm buffer hoặc cắt phạm vi.**
+
+### Vì sao đúng
+Ước lượng (estimate) là con số dựa trên thông tin hiện tại và đi kèm các giả định; cam kết (commitment) là lời hứa sẽ giao đúng hạn. Bạn nên nói rõ sự khác biệt này với manager, liệt kê các giả định (API đối tác, môi trường, năng lực team) và rủi ro, rồi đề xuất biện pháp: thêm buffer (thời gian dự phòng) hoặc cắt phạm vi (giao bản đơn giản trước). Manager là người ra quyết định kinh doanh dựa trên trade-off minh bạch. Điều này vừa bảo vệ team khỏi deadline bất khả thi vừa giữ niềm tin với manager.
+
+### Vì sao các phương án khác sai
+- **Đồng ý cam kết và làm thêm giờ**: hero mode không bền vững, chất lượng giảm, và bạn đang hứa điều không kiểm soát được. Khi trễ, mất niềm tin.
+- **Báo cho khách trực tiếp**: vấn đề nằm trong team, không nên kéo khách vào xung đột nội bộ hay làm manager mất mặt trước khách.
+- **Làm im lặng**: rủi ro không biến mất vì không nói. Tin xấu đến sớm còn lựa chọn, tin xấu đến muộn chỉ còn hậu quả.
+
+> Senior tip: công thức báo rủi ro: "Dựa trên thông tin hiện tại, tính năng này cần 3 tuần assuming X và Y. Nếu X không đúng, thời gian có thể tăng thêm 1 tuần. Tôi đề xuất thêm buffer 3 ngày hoặc cắt chức năng Z." Manager đánh giá sự minh bạch này.`
+},
+{
+  id: 'qz-behavioral-057',
+  topic: 'behavioral',
+  q: 'Trong code review, đồng nghiệp nhiều lần nói code của bạn khó hiểu, đặt tên mơ hồ. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Xóa bình luận của đồng nghiệp và merge code của mình.',
+    'Bảo rằng code chạy đúng là quan trọng nhất, tên biến không ảnh hưởng.',
+    'Yêu cầu lead đánh giá lại toàn bộ code cũ của bạn.',
+    'Cảm ơn phản hồi, yêu cầu ví dụ cụ thể chỗ nào khó hiểu, học convention đặt tên / tách method, và áp dụng vào pull request sau.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Cảm ơn phản hồi, yêu cầu ví dụ cụ thể chỗ nào khó hiểu, học convention đặt tên / tách method, và áp dụng vào pull request sau.**
+
+### Vì sao đúng
+Code được đọc nhiều lần hơn được viết, nên tên biến mơ hồ, hàm dài, logic rối làm đồng nghiệp mất thời gian review và sợ sửa sau này. Cách xử lý trưởng thành: cảm ơn (cho thấy bạn mở cửa với phản hồi), yêu cầu ví dụ cụ thể (chỗ nào khó hiểu, tại sao), học convention đặt tên và tách method của team, rồi áp dụng vào pull request tiếp theo. Phản hồi về code là phản hồi về sản phẩm, không phải đánh giá giá trị con người.
+
+### Vì sao các phương án khác sai
+- **Xóa bình luận và merge**: che giấu vấn đề, đồng nghiệp không biết bạn đã hiểu, và code khó đọc vẫn lệch vào production. Lần sau họ sẽ còn giảm niềm tin vào code của bạn.
+- **Code chạy đúng là quan trọng nhất**: code chạy đúng nhưng không ai đọc được là nợ kỹ thuật. Trong team, maintainability (khả năng bảo trì) quan trọng bằng chức năng.
+- **Yêu cầu lead đánh giá lại toàn bộ code cũ**: overreaction, làm manager mất thời gian và không giải quyết nguyên nhân. Hãy cải thiện từ pull request tiếp theo đi.
+
+> Senior tip: đồng ý quy ước đặt tên và dùng linter / formatter trong CI. Khi cả team tuân thủ cùng chuẩn, code review tập trung vào logic thay vì tranh tên biến.`
+},
+{
+  id: 'qz-behavioral-058',
+  topic: 'behavioral',
+  multi: true,
+  q: 'Bạn phát hiện hệ thống đang ghi nhật ký chứa mật khẩu người dùng dạng plain text do một developer mới thêm log debug. Đâu là 2 việc cần làm ngay? (Chọn 2)',
+  options: [
+    'Xoá các dòng log chứa mật khẩu, sửa code không ghi thông tin nhạy cảm, và xoá / vô hiệu hoá bản log cũ nếu có thể.',
+    'Cảnh báo toàn công ty qua group chat chung để mọi người biết.',
+    'Báo ngay lead / đội bảo mật, đánh giá xem mật khẩu đã rò rỉ ra ngoài chưa, và thay đổi mật khẩu của tài khoản ảnh hưởng nếu cần.',
+    'Bỏ qua vì nhật ký chỉ những admin mới xem được.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: (0) Xoá các dòng log chứa mật khẩu, sửa code không ghi thông tin nhạy cảm, và xoá / vô hiệu hoá bản log cũ nếu có thể. (2) Báo ngay lead / đội bảo mật, đánh giá xem mật khẩu đã rò rỉ ra ngoài chưa, và thay đổi mật khẩu của tài khoản ảnh hưởng nếu cần.**
+
+### Vì sao đúng
+Mật khẩu ghi log dạng plain text là sự cố bảo mật (data exposure). Đầu tiên, dừng hemorrhage: xoá dòng log gây lỗi, sửa code để không ghi nhạy cảm, và xoá hoặc vô hiệu hoá bản log cũ chứa mật khẩu (bao gồm cả backup / server log nếu có quyền). Sau đó, báo ngay lead hoặc đội bảo mật để đánh giá rò rỉ: mật khẩu đã đi đến nơi nào (log shipping, dịch vụ log điện toán đám mây, team hỗ trợ) chưa, nếu có khả năng rò rỉ thì yêu cầu tài khoản ảnh hưởng đổi mật khẩu. Đây là xử lý sự cố bảo mật chuẩn, không cố xử lý một mình kín đáo.
+
+### Vì sao các phương án khác sai
+- **Cảnh báo toàn công ty qua group chat**: lan tin không kiểm soát, kẻ xấu có thể theo dõi channel đó. Bảo mật tuân thủ nguyên tắc need-to-know (chỉ cho người cần biết).
+- **Bỏ qua vì chỉ admin xem**: nhật ký vẫn có nhiều người truy cập (triển khai, hỗ trợ, dịch vụ log điện toán đám mây), và admin cũng có thể bị đánh cắp tài khoản. "Chỉ admin xem" không phải bằng chứng an toàn.
+
+> Senior tip: quy tắc vàng ghi log: không ghi mật khẩu, token, thẻ thanh toán, số CMND / CCCD. Nếu cần debug, hãy ghi mã người dùng (userId) đã vô danh hoá, không ghi nhạy cảm. Luôn xem lại log trước khi commit tính năng mới.`
+},
+{
+  id: 'qz-behavioral-059',
+  topic: 'behavioral',
+  q: 'Bạn mới tham gia dự án và không hiểu rõ quy trình kinh doanh (ví dụ: quy trình duyệt đơn hàng), nhưng sợ hỏi thì có vẻ không am hiểu. Cách làm tốt nhất là gì?',
+  options: [
+    'Dự đoán quy trình từ code cũ và xây dựng theo cách mình nghĩ.',
+    'Lập danh sách câu hỏi, hẹn giờ 30–45 phút với analyst, lead hoặc người dùng nghiệp vụ, ghi lại câu trả lời, rồi gửi bản tóm tắt ngắn để xác nhận lại.',
+    'Hỏi liên tục trong khi làm việc để không bỏ sót gì, làm gián đoạn đồng nghiệp nhiều lần.',
+    'Làm theo cách mình hiểu và hy vọng đúng, sửa sau nếu có người chỉ ra.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Lập danh sách câu hỏi, hẹn giờ 30–45 phút với analyst, lead hoặc người dùng nghiệp vụ, ghi lại câu trả lời, rồi gửi bản tóm tắt ngắn để xác nhận lại.**
+
+### Vì sao đúng
+Một senior không phải biết tất cả, mà là người biết cách tìm thông tin hiệu quả. Bạn nên chuẩn bị danh sách câu hỏi cụ thể (hạn chế hỏi những việc có thể đọc từ tài liệu), hẹn lịch một buổi ngắn 30–45 phút với người am hiểu domain (analyst, lead, hoặc người dùng nghiệp vụ), ghi chép và sau đó gửi bản tóm tắt ngắn để họ xác nhận lại ("tôi hiểu quy trình là X, đúng không?"). Cách này thể hiện chủ động, tôn trọng thời gian người khác, và tránh xây dựng sai hướng do hiểu lầm nghiệp vụ.
+
+### Vì sao các phương án khác sai
+- **Dự đoán từ code**: code cũ có thể đã lỗi thời, chưa thể hiện quy trình đầy đủ, hoặc có exception mà bạn không biết. Xây dựng sai nghiệp vụ là tốn công sửa lại nhiều nhất.
+- **Hỏi liên tục, gián đoạn nhiều lần**: làm teammates mất tập trung và bị choáng bởi lượng câu hỏi. Nhóm câu hỏi và hẹn lịch là chuyên nghiệp hơn.
+- **Làm theo cách mình hiểu và hy vọng đúng**: hy vọng không phải chiến thuật. Nếu sai, bạn phát hiện muộn và phải làm lại, đồng thời làm team mất niềm tin.
+
+> Senior tip: gửi bản tóm tắt nghiệp vụ sau buổi trao đổi là cách tốt nhất để cả bạn và người khác đều có ghi chép tham khảo, đồng thời phát hiện sớm sự hiểu sai khác nhau.`
 }
 );
