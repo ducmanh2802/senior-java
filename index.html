@@ -78,6 +78,7 @@
             <a href="#/freelance" data-route="freelance"><span data-i18n="nav.freelance">🚀 Freelance AI-agent</span><small data-i18n="navd.freelance">Lộ trình 3 tháng: Claude Code, Stripe Connect, Next.js, tiếng Anh</small></a>
             <a href="#/pricing" data-route="pricing"><span data-i18n="nav.pricing">💎 Bảng giá &amp; Pro</span><small data-i18n="navd.pricing">Gói Pro, gói phỏng vấn AI, thanh toán VietQR</small></a>
             <a href="#/news" data-route="news"><span data-i18n="nav.news">📰 Tin tức mỗi sáng</span><small data-i18n="navd.news">Bản tin Backend/DevOps/Cloud chọn lọc mỗi ngày</small></a>
+            <a href="#/invest" data-route="invest" data-admin-only hidden><span data-i18n="nav.invest">📈 Học đầu tư</span><small data-i18n="navd.invest">Tài chính cá nhân, chứng khoán, công cụ tính, nhật ký (chỉ admin)</small></a>
           </div>
         </details>
       </nav>
@@ -121,5 +122,25 @@
   <script src="js/core/news.js"></script>
   <script src="js/core/related.js"></script>
   <script src="js/core/answer.js"></script>
+  <!-- admin-only nav links ([data-admin-only], e.g. #/invest): shown only when profiles.role = 'admin'. UI gate only:
+       the route re-checks the role itself, and the data files stay public on the static site (docs/INVEST.md). -->
+  <script>
+    (function () {
+      'use strict';
+      var A = window.App && window.App.auth;
+      var seq = 0;
+      function show(on) {
+        document.querySelectorAll('[data-admin-only]').forEach(function (el) { el.hidden = !on; });
+      }
+      function check() {
+        var my = ++seq;
+        if (!A || !A.enabled || !A.user) { show(false); return; }
+        A.profile().then(function (p) { if (my === seq) show(!!p && p.role === 'admin'); })
+          .catch(function () { if (my === seq) show(false); });
+      }
+      if (A && A.onChange) A.onChange(check);
+      check();
+    })();
+  </script>
 </body>
 </html>

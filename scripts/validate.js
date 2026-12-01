@@ -692,6 +692,12 @@ for (const g of sandbox.window.GLOSSARY || []) {
   as.errors.forEach(m => err('assess', m));
 }
 
+// ---- Học đầu tư (#/invest, admin-only): js/data/invest.js, checked by scripts/check-invest.js (docs/INVEST.md) ----
+{
+  const inv = require('./check-invest.js')();
+  inv.errors.forEach(m => err('invest.js', m));
+}
+
 // ---- summary ----
 const Q = sandbox.window.QUESTIONS || [], Z = sandbox.window.QUIZ || [];
 console.log('Questions per topic:');

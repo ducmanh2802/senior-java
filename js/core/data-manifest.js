@@ -98,16 +98,23 @@
       freelance: ['freelance'],                               // window.FREELANCE_PLAN + window.FREELANCE_EN
       pricing: [],                                            // #/pricing bảng giá + thanh toán payOS (docs/PAYMENTS.md)
       upwork: ['upwork', 'index'],                            // related chips: tiêu đề chương/case + id câu hỏi ngân hàng
+      invest: [],                                             // #/invest (admin-only): the VIEW awaits App.need(['invest']) only AFTER the admin check
     },
     // Views are lazy too: route 'x' loads css/views/x.css + js/views/x.js on first visit (App.loadView).
     // index.html loads NO view file. Adding a view: add its name here (scripts/check-budget.js checks the files).
     views: ['dashboard', 'roadmap', 'bank', 'flash', 'quiz', 'exam', 'algo', 'mock', 'companies', 'labs', 'account',
-      'legal', 'interview', 'learn', 'path', 'assess', 'speak', 'news', 'sd', 'projects', 'career', 'aws', 'freelance', 'upwork', 'sdlc', 'jobs', 'bugs', 'toeic', 'toeiclr', 'ckad', 'pricing'],
+      'legal', 'interview', 'learn', 'path', 'assess', 'speak', 'news', 'sd', 'projects', 'career', 'aws', 'freelance', 'upwork', 'sdlc', 'jobs', 'bugs', 'toeic', 'toeiclr', 'ckad', 'pricing', 'invest'],
     // views prefetched at idle after the first render (nav targets most used first); the rest load on click
     prefetchViews: ['bank', 'flash', 'learn', 'quiz', 'roadmap', 'path', 'algo', 'mock'],
     // idle prefetch order after the first render (most likely next screens first)
     prefetch: ['index', 'questions', 'glossary', 'lessons', 'algos', 'quiz', 'exams', 'companies', 'sd', 'drills', 'labs', 'projects', 'sdlc', 'aws', 'bugs'],
   };
+  // Gated groups: loaded ONLY by an explicit App.need() from their own view (#/invest after the admin check), never by
+  // the idle prefetch. app.js prefetches Object.keys(groups), so these are defined NON-enumerable on M.groups:
+  // App.need/App.hasData still find them (groups[g]); allFiles() adds them via M.gated. This is a UI gate only — the
+  // file itself stays publicly downloadable on the static site/CDN (docs/INVEST.md).
+  M.gated = ['invest'];
+  Object.defineProperty(M.groups, 'invest', { value: ['invest.js'], enumerable: false });   // window.INVEST (Học đầu tư)
   /** Groups a resolved view needs: needsFor('legal', 'privacy') → routes['legal/privacy'] ?? routes.legal ?? [].
    *  bank/flash with a topicId also load the per-file group 'q:<file>' so the view renders full text for that topic. */
   M.needsFor = function (view, param) {
@@ -127,7 +134,7 @@
     const seen = Object.create(null);
     const out = [];
     M.eager.forEach(f => { if (!seen[f]) { seen[f] = 1; out.push(f); } });
-    Object.keys(M.groups).forEach(g => M.groups[g].forEach(f => { if (!seen[f]) { seen[f] = 1; out.push(f); } }));
+    Object.keys(M.groups).concat(M.gated || []).forEach(g => M.groups[g].forEach(f => { if (!seen[f]) { seen[f] = 1; out.push(f); } }));
     return out;
   };
   root.DATA_MANIFEST = M;

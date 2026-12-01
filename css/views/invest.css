@@ -1,0 +1,84 @@
+/* #/invest — Học đầu tư (admin-only). Every selector starts with .view-invest; colours only via base.css tokens. */
+.view-invest .invest-denied { text-align: center; padding: 40px 16px; }
+.view-invest .invest-denied h2 { margin: 0; font-size: var(--fs-lg); color: var(--muted); }
+.view-invest .invest-disclaimer { background: var(--warn-soft); color: var(--text); border-color: var(--warn); font-size: var(--fs-sm); padding: 10px 14px; margin-bottom: 12px; }
+.view-invest .invest-tabs { margin-bottom: 16px; }
+.view-invest .invest-tabs kbd { margin-left: 4px; }
+
+/* lessons list */
+.view-invest .invest-progress { margin-bottom: 16px; }
+.view-invest .invest-progress .row { justify-content: space-between; margin-bottom: 8px; }
+.view-invest .invest-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.view-invest .invest-mod { display: block; color: var(--text); text-decoration: none; transition: border-color .15s; }
+.view-invest .invest-mod:hover, .view-invest .invest-mod:focus-visible { border-color: var(--accent); }
+.view-invest .invest-mod.is-done { border-color: var(--ok); }
+.view-invest .invest-mod h3 { margin: 8px 0 6px; font-size: var(--fs-md); line-height: 1.4; }
+.view-invest .invest-mod-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: var(--fs-sm); }
+.view-invest .invest-mod-meta { font-size: var(--fs-xs); }
+.view-invest .invest-num { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: var(--fs-sm); }
+
+/* module */
+.view-invest .invest-article h2 { margin: 10px 0 12px; }
+.view-invest .invest-goals ul { margin: 6px 0 0; padding-left: 20px; }
+.view-invest .invest-goals, .view-invest .invest-body { margin-bottom: 16px; }
+.view-invest .invest-q { margin-bottom: 12px; }
+.view-invest .invest-q-head { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+.view-invest .invest-opts { display: grid; gap: 8px; margin-top: 8px; }
+.view-invest .invest-opt { text-align: left; justify-content: flex-start; white-space: normal; height: auto; min-height: var(--tap); }
+.view-invest .invest-opt.ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok); }
+.view-invest .invest-opt.bad { background: var(--bad-soft); color: var(--bad); border-color: var(--bad); }
+.view-invest .invest-explain { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.view-invest .invest-foot { margin: 16px 0; gap: 8px; }
+.view-invest .invest-pager { justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.view-invest .invest-pager .btn { max-width: 100%; white-space: normal; text-align: left; }
+
+/* tools */
+.view-invest .invest-tool { margin-bottom: 16px; }
+.view-invest .invest-tool h2 { margin: 0 0 4px; font-size: var(--fs-lg); }
+.view-invest .invest-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin: 10px 0; }
+.view-invest .invest-field { display: grid; gap: 4px; margin-bottom: 8px; }
+.view-invest .invest-field label { font-size: var(--fs-sm); color: var(--muted); }
+.view-invest .invest-field .input, .view-invest .invest-field .select, .view-invest .invest-field .textarea { width: 100%; }
+.view-invest .invest-result { margin: 8px 0 12px; }
+.view-invest .invest-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.view-invest .invest-stat { display: grid; gap: 2px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); }
+.view-invest .invest-stat span { font-size: var(--fs-xs); }
+.view-invest .invest-stat b { font-size: var(--fs-md); overflow-wrap: anywhere; }
+.view-invest .invest-stat.is-accent b { color: var(--accent); }
+.view-invest .invest-stat.is-ok b { color: var(--ok); }
+.view-invest .invest-stat.is-warn b { color: var(--warn); }
+.view-invest .invest-err { color: var(--bad); }
+.view-invest .invest-chart { width: 100%; height: 160px; display: block; background: var(--surface-2); border-radius: var(--radius-sm); }
+.view-invest .invest-chart .b-nom { fill: var(--accent-soft); stroke: var(--accent); stroke-width: .5; }
+.view-invest .invest-chart .b-real { fill: var(--accent); opacity: .75; }
+.view-invest .invest-chart .b-paid { fill: var(--text); }
+.view-invest .invest-legend { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: var(--fs-xs); margin: 6px 0 10px; }
+.view-invest .invest-legend span { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+.view-invest .invest-legend .lg-nom { background: var(--accent-soft); border: 1px solid var(--accent); }
+.view-invest .invest-legend .lg-real { background: var(--accent); }
+.view-invest .invest-legend .lg-paid { background: var(--text); height: 3px; }
+.view-invest .invest-table { overflow-x: auto; }
+.view-invest .invest-table table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.view-invest .invest-table th, .view-invest .invest-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+.view-invest .invest-table th:first-child, .view-invest .invest-table td:first-child { text-align: left; }
+.view-invest .invest-alloc { display: flex; height: 30px; border-radius: var(--radius-sm); overflow: hidden; margin-bottom: 10px; font-size: var(--fs-xs); font-weight: 700; }
+.view-invest .invest-alloc .seg { display: grid; place-items: center; min-width: 28px; }
+.view-invest .invest-alloc .seg-equity { background: var(--accent); color: var(--accent-text); }
+.view-invest .invest-alloc .seg-fixed { background: var(--info-soft); color: var(--info); }
+.view-invest .invest-alloc .seg-gold { background: var(--warn-soft); color: var(--warn); }
+
+/* journal */
+.view-invest .invest-jform { margin-bottom: 16px; }
+.view-invest .invest-jform h2 { margin: 0 0 4px; font-size: var(--fs-lg); }
+.view-invest .invest-entry { margin-bottom: 10px; }
+.view-invest .invest-entry-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
+.view-invest .invest-pre { white-space: pre-wrap; margin: 2px 0 8px; overflow-wrap: anywhere; }
+.view-invest .invest-entry .row { gap: 8px; }
+
+@media (max-width: 480px) {
+  .view-invest .invest-form, .view-invest .invest-stats { grid-template-columns: 1fr 1fr; }
+  .view-invest .invest-chart { height: 120px; }
+}
+@media (max-width: 380px) {
+  .view-invest .invest-form, .view-invest .invest-stats { grid-template-columns: 1fr; }
+}
