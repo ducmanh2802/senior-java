@@ -1,6 +1,6 @@
 # T3068 — 3 câu hỏi Senior Java (security) vào q-security.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-security.js`
 
@@ -31,3 +31,5 @@ Mỗi câu theo AGENTS.md mục 4 và 6: `**Tóm tắt:**` → cơ chế bên tr
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+Đã thêm 3 câu hỏi mới: security-109 (Method security Spring Security 6: @EnableMethodSecurity, @PreAuthorize, AuthorizationManager, @PostFilter, self-invocation), security-110 (Spring Authorization Server: khi nào tự host, endpoint, client/consent, JWK rotation, rủi ro vận hành), security-111 (Pattern BFF cho SPA: oauth2Login + session + token relay, CSRF, SameSite, logout lan truyền). File validation pass (lỗi q-concurrency-jvm.js và bugs.js là pre-existing, không liên quan task này).
+Reviewed-by: kilo (T3068R)

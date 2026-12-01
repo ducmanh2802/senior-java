@@ -9361,4 +9361,215 @@ GRANT INSERT, SELECT ON audit_event TO app_role;   -- KHÔNG UPDATE/DELETE/TRUNC
   ],
   tags: ['Audit Log', 'WORM', 'Hash Chain', 'Outbox', 'Banking', 'Compliance', 'PCI DSS', 'Immutable Storage', 'S3 Object Lock']
 },
+{
+  id: 'security-109',
+  topic: 'security',
+  level: 'senior',
+  q: 'Method security trong Spring Security 6: @EnableMethodSecurity bật @PreAuthorize/@PostAuthorize/@PostFilter; cách dùng bean tuỳ chỉnh trong SpEL (@authz.canView(#id)), AuthorizationManager thay AccessDecisionManager, @PostFilter tốn kém ra sao, và bẫy self-invocation qua proxy là gì?',
+  a: `**Tóm tắt:** Spring Security 6 dùng {{@EnableMethodSecurity}} để bật bảo vệ cấp phương thức (method security). {{@PreAuthorize}} kiểm tra trước khi chạy, {{@PostAuthorize}} sau khi có kết quả, {{@PostFilter}} lọc tập hợp trả về. SpEL có thể gọi bean ({{@authz.canView(#id)}}) nhưng khó test và có thể gây N+1. {{AuthorizationManager}} thay thế {{AccessDecisionManager}} cũ, cho phép.compose quyết định. {{@PostFilter}} load toàn bộ rồi mới lọc — dữ liệu lớn hãy lọc ở query. Gọi method nội bộ trong cùng bean ({{this.method()}}) bỏ qua proxy nên bỏ qua kiểm tra — đây là lỗi kinh điển.
+### 1. @EnableMethodSecurity và các annotation
+- {{@EnableMethodSecurity}} bật {{prePostEnabled=true}} mặc định, hỗ trợ {{@PreAuthorize}}, {{@PostAuthorize}}, {{@PreFilter}}, {{@PostFilter}}.
+- Method security là **AOP proxy**: chỉ lời gọi từ bên ngoài bean bị chặn. {{private}}, {{final}}, method trên class {{final}} không proxy được.
+- Nên đặt annotation ở **service layer** vì đó là biên giới nghiệp vụ; controller có thể bị bỏ qua bởi consumer nội bộ (message listener, scheduled job).
+### 2. SpEL gọi bean tuỳ chỉnh
+~~~java
+@Component("authz")
+@RequiredArgsConstructor
+public class AccountAuthorization {
+    private final AccountRepository repo;
+    public boolean canView(Long accountId, Authentication auth) {
+        String username = auth.getName();
+        return repo.existsByIdAndOwnerUsername(accountId, username);
+    }
+}
+
+@Service
+public class AccountService {
+    @PreAuthorize("@authz.canView(#accountId, authentication)")
+    public AccountView getAccount(Long accountId) { ... }
+}
+~~~
+- {{@authz.canView(#accountId, authentication)}}: SpEL gọi bean {{authz}}, truyền tham số và {{authentication}}.
+- Ưu: tái dùng logic, tập trung policy. Nhược: SpEL chậm hơn Java thuần, khó unit test bean izolated, dễ gây N+1 nếu bean gọi repo không cẩn thận.
+### 3. AuthorizationManager (Spring Security 6+)
+- {{AuthorizationManager<T>}} nhận {{Supplier<Authentication>}} và object, trả {{AuthorizationDecision}} (từ 6.4 có {{authorize}} trả {{AuthorizationResult}}).
+- Thay thế chuỗi {{AccessDecisionVoter}}/{{AccessDecisionManager}}; ưu điểm: type-safe, unit test được, compose tốt ({{and}}, {{or}}, {{noneOf}}).
+~~~java
+@Bean
+AuthorizationManager<MethodInvocation> methodAuthz(AccountAuthorization authz) {
+    return (authSupplier, invocation) -> {
+        Long accountId = (Long) invocation.getArguments()[0];
+        return new AuthorizationDecision(authz.canView(accountId, authSupplier.get()));
+    };
+}
+~~~
+### 4. @PostFilter: chi phí và khi nào dùng
+- {{@PostFilter("filterObject.ownerId == authentication.principal.id")}}: Spring load **toàn bộ collection** từ method, rồi lọc từng phần tử qua SpEL.
+- Với 10.000 bản ghi → load 10.000 object vào heap, chạy SpEL 10.000 lần → **OOM risk** và latency cao.
+- **Khuyên**: lọc ở query ({{WHERE owner_id = ?}}) hoặc pagination có điều kiện; {{@PostFilter}} chỉ dùng cho tập hợp nhỏ (< 100 phần tử) hoặc khi query phức tạp không thể push predicate xuống DB.
+### 5. Self-invocation (gọi nội bộ) — bẫy bỏ qua proxy
+~~~java
+@Service
+@RequiredArgsConstructor
+public class OrderService {
+    @PreAuthorize("hasRole('ADMIN')")
+    public void deleteOrder(Long id) { ... }
+
+    public void processAndDelete(Long id) {
+        // GỌI NỘI BỘ: this.deleteOrder(id) -> KHÔNG QUA PROXY -> @PreAuthorize BỎ QUA!
+        this.deleteOrder(id);
+    }
+}
+~~~
+- {{this.deleteOrder(id)}} chạy trực tiếp trên instance, không đi qua proxy AOP → security interceptor không chạy.
+- **Sửa**: tách method ra bean riêng, hoặc dùng {{AopContext.currentProxy()}} (cần {{exposeProxy=true}}), hoặc gọi qua bean inject ({{orderService.deleteOrder(id)}} từ controller/service khác).
+### Ví dụ đời thực
+- **Triệu chứng**: Hệ thống ngân hàng (Spring Boot 3, 8 microservice) cho phép nhân viên CSKH xem đơn hàng. Endpoint GET /api/orders/{id} có {{@PreAuthorize("@orderAuthz.canView(#id, authentication)")}}. Một ngày khách hàng A thấy được đơn của B. Log cho thấy request từ CSKH nhưng không bị chặn.
+- **Điều tra**: Bean {{OrderAuthz.canView}} gọi {{repo.existsByIdAndOwnerId(id, currentUserId)}}. Tuy nhiên method {{getOrder}} nằm trong cùng class {{OrderService}} với method {{internalGetOrder}} được scheduled job gọi. Scheduled job gọi {{this.internalGetOrder}} -> {{this.getOrder}} -> self-invocation bỏ qua {{@PreAuthorize}}. CSKH gọi API qua controller thì đúng (qua proxy), nhưng scheduled job bypass.
+- **Nguyên nhân gốc**: Self-invocation trong cùng bean bỏ qua AOP proxy; scheduled job không có {{SecurityContext}} nên {{authentication}} là null, logic {{canView}} trả false nhưng không được chạy.
+- **Cách xử lý**: (1) Tách {{getOrder}} ra {{OrderQueryService}} riêng, inject vào {{OrderService}} và scheduled job. (2) Scheduled job dựng {{Authentication}} thủ công trước khi gọi service. (3) Thêm test âm tính: scheduled job gọi method có {{@PreAuthorize}} phải bị chặn hoặc có context đúng.
+- **Kết quả đo được**: 100% test self-invocation pass; pentest không bypass được method security qua internal call.
+### Trả lời mẫu khi phỏng vấn
+"Em dùng @EnableMethodSecurity để bảo vệ tầng service. @PreAuthorize kiểm tra trước chạy, @PostAuthorize sau khi có kết quả (chỉ dùng cho read), @PostFilter lọc collection nhưng tốn kém vì load toàn bộ rồi mới lọc — em chỉ dùng cho tập hợp nhỏ, tập hợp lớn em lọc ở query. Em hay dùng bean tuỳ chỉnh trong SpEL (@authz.canView) để tập trung policy, nhưng nhớ là SpEL chậm và khó test hơn Java thuần. Quan trọng: method security là AOP proxy, nên gọi this.method() trong cùng class sẽ bypass kiểm tra — em từng gặp bug scheduled job gọi internal method bỏ qua @PreAuthorize. Cách sửa là tách bean hoặc inject proxy. AuthorizationManager trong Spring 6 thay AccessDecisionManager cũ, cho phép compose quyết định type-safe và test được."
+> Senior tip: **Đừng coi @PreAuthorize là bùa hộ mệnh**. Trong review tôi luôn hỏi "nếu bỏ annotation này thì dữ liệu có còn được bảo vệ bởi query không?" — lớp phòng thủ tốt nhất là **query có tenant + ownership**, annotation chỉ là lớp thứ hai. Trả 404 thay vì 403 khi tài nguyên thuộc tenant khác để tránh dò ID. Và nhớ rằng method security không bảo vệ code chạy trong cùng bean nếu gọi qua this.
+`,
+  follow: [
+    'Vì sao @PreAuthorize bị bỏ qua khi gọi method nội bộ trong cùng bean?',
+    'AuthorizationManager khác AccessDecisionManager cũ ở điểm nào?',
+    'Làm sao truyền SecurityContext sang @Async và scheduled job an toàn?'
+  ],
+  tags: ['Spring Security 6', 'Method Security', 'AuthorizationManager', '@PreAuthorize', '@PostFilter', 'Self-Invocation', 'AOP Proxy']
+},
+{
+  id: 'security-110',
+  topic: 'security',
+  level: 'senior',
+  q: 'Spring Authorization Server: khi nào nên tự host thay vì dùng Keycloak/Cognito/Auth0? Các endpoint chính (/.well-known/, /oauth2/authorize, /oauth2/token, /oauth2/jwks, /oauth2/introspect, /oauth2/revoke), cách lưu client/consent trong DB, xoay vòng JWK (key rotation), và rủi ro vận hành (operation burden) là gì?',
+  a: `**Tóm tắt:** Spring Authorization Server (SAS) là thư viện Spring chính thức xây Authorization Server (OAuth2/OIDC) chạy nhúng trong ứng dụng Java. **Chỉ tự host khi**: cần kiểm soát hoàn toàn data (luật dữ liệu Việt Nam yêu cầu data residency), tích hợp chặt logic nghiệp vụ tùy biến, hoặc chi phí SaaS (Auth0/Cognito) quá cao đối với lượng user lớn. **Trade-off**: phải tự lo HA, backup, rotation, patch CVE, monitoring, disaster recovery — gánh nặng vận hành lớn. Các endpoint cốt lõi: {{/.well-known/openid-configuration}} (discovery), {{/oauth2/authorize}}, {{/oauth2/token}}, {{/oauth2/jwks}}, {{/oauth2/introspect}}, {{/oauth2/revoke}}. Client/consent lưu trong {{JdbcRegisteredClientRepository}} (bảng {{oauth2_registered_client}}, {{oauth2_authorization_consent}}). JWK rotation: sinh key mới, thêm vào JWKS, chờ overlap TTL access token, rồi gỡ key cũ.
+### 1. Khi nào chọn tự host (SAS) vs SaaS (Keycloak/Auth0/Cognito)
+| Tiêu chí | Tự host (SAS) | SaaS (Keycloak/Auth0/Cognito) |
+|---|---|---|
+| Data residency | Kiểm soát tuyệt đối (on-prem/VPC riêng) | Phụ thuộc region nhà cung cấp |
+| Tùy biến logic | Mạnh: custom consent, policy, claim mapper | Giới hạn trong dashboard/API |
+| Vận hành (ops) | **Nặng**: HA, backup, upgrade, patch, DR | **Nhẹ**: managed service |
+| Chi phí | Infra + nhân sự DevOps | Theo MAU/active user (có thể đắt ở quy mô lớn) |
+| Time-to-market | Chậm (xây dựng, hardening) | Nhanh (config + tích hợp) |
+| Compliance (PCI DSS, NHNN) | Dễ kiểm soát audit trail | Cần đánh giá vendor (SOC2, ISO27001) |
+**Quy tắc**: team nhỏ, ít DevOps, time-to-market quan trọng → **SaaS**. Ngân hàng/core banking yêu cầu data on-prem, logic phức tạp, team DevOps mạnh → **tự host**.
+### 2. Endpoint chính (OAuth2/OIDC core)
+- {{GET /.well-known/openid-configuration}}: discovery document, trỏ tới {{authorization_endpoint}}, {{token_endpoint}}, {{jwks_uri}}, {{revocation_endpoint}}, {{introspection_endpoint}}, scopes, claims.
+- {{GET /oauth2/authorize}}: Authorization Code (+ PKCE) — user login/consent, trả {{code}}.
+- {{POST /oauth2/token}}: đổi {{code}} lấy token ({{authorization_code}}, {{refresh_token}}, {{client_credentials}}, {{urn:ietf:params:oauth:grant-type:token-exchange}}).
+- {{GET /oauth2/jwks}}: JSON Web Key Set — public keys để resource server verify JWT (có {{kid}}).
+- {{POST /oauth2/introspect}}: opaque token introspection (RFC 7662) — resource server gọi để check token.
+- {{POST /oauth2/revoke}}: thu hồi token (RFC 7009) — client gửi token + client_auth.
+### 3. Lưu client và consent
+- {{RegisteredClient}}: {{client_id}}, {{client_secret}} (băm BCrypt), {{redirect_uris}}, {{scopes}}, {{authorization_grant_types}}, {{client_authentication_method}} ({{none}}, {{client_secret_basic}}, {{private_key_jwt}}, {{tls_client_auth}}), {{require_proof_key}} (PKCE), {{token_settings}} (TTL, reuse refresh).
+- Lưu trong DB qua {{JdbcRegisteredClientRepository}}: bảng {{oauth2_registered_client}}, {{oauth2_client_settings}}, {{oauth2_token_settings}}.
+- Consent: {{oauth2_authorization_consent}} lưu {{registered_client_id}}, {{principal_name}}, {{authorities}} (scopes đã đồng ý). User có thể thu hồi consent qua UI.
+### 4. Xoay vòng JWK (Key Rotation) — không downtime
+1. Sinh cặp key mới (RSA/EC), gán {{kid}} mới (ví dụ {{key-2026-11}}).
+2. **Thêm public key mới vào JWKS** ({{/oauth2/jwks}}) — lúc này JWKS có **cả key cũ lẫn mới**.
+3. Bắt đầu ký access token mới bằng key mới ({{kid}} mới).
+4. **Chờ overlap**: giữ key cũ trong JWKS ít nhất = **max TTL access token** (ví dụ 15 phút) + buffer cache JWKS ở resource server (mặc định ~5 phút). Token cũ vẫn verify được bằng key cũ.
+5. Sau overlap, **gỡ key cũ khỏi JWKS**.
+6. Cấu hình resource server: {{NimbusJwtDecoder.withJwkSetUri(jwksUrl).build()}} tự fetch/cache JWKS; đặt TTL cache ngắn (5 phút) để nhanh nhận key mới.
+### 5. Rủi ro vận hành (Operation Burden)
+- **HA/DR**: SAS là stateful (luu consent, authorization code, token trong DB). Cần cluster DB (PostgreSQL HA), session replication cho authorization code flow, runbook failover.
+- **Backup/PITR**: DB consent/token cần backup định kỳ, point-in-time recovery.
+- **Patch CVE**: Spring Boot/SAS có bản vá bảo mật — phải upgrade, test, deploy định kỳ (khác SaaS vendor tự patch).
+- **Monitoring**: metric {{authorization_code_issued}}, {{token_issued}}, {{consent_given}}, {{jwks_fetch}}, error rate, latency p99. Alert khi {{/oauth2/token}} 5xx spike.
+- **Disaster Recovery**: RTO/RPO cho authorization server — nếu SAS down, user không login được, service-to-service (client_credentials) cũng fail.
+- **Key ceremony**: rotation master key (JWK) cần quy trình 2-3 người (M-of-N), audit trail.
+### Ví dụ đời thực
+- **Triệu chứng**: Ngân hàng dùng SAS (Spring Boot 3, PostgreSQL HA) cho 200k user. Lúc 02:00 rotation JWK tự động chạy, nhưng resource server (10 service) vẫn cache JWKS cũ 10 phút → 12% request 401 trong 8 phút. Cùng lúc, DB consent gặp deadlock khi user đồng loạt đồng ý scope mới → {{/oauth2/authorize}} timeout 30s.
+- **Điều tra**: Rotation script sinh key mới, ký token ngay, nhưng **gỡ key cũ khỏi JWKS ngay lập tức** (không overlap). Resource server cấu hình JWKS cache 10 phút (mặc định Nimbus cũ). Deadlock do index thiếu trên {{oauth2_authorization_consent(principal_name, registered_client_id)}}.
+- **Nguyên nhân gốc**: (1) Rotation script thiếu overlap TTL. (2) JWKS cache TTL quá dài ở resource server. (3) Thiếu index cho consent lookup.
+- **Cách xử lý**: (1) Sửa rotation: giữ key cũ trong JWKS ≥ access_token_ttl + jwks_cache_ttl + buffer (tổng ~20 phút). (2) Resource server: {{NimbusJwtDecoder.withJwkSetUri(uri).jwkSetCache(ttl(Duration.ofMinutes(5))).build()}}. (3) Thêm index {{CREATE INDEX ON oauth2_authorization_consent (principal_name, registered_client_id)}}. (4) Thêm metric {{jwks_key_count}}, {{rotation_overlap_remaining_seconds}}.
+- **Kết quả đo được**: Rotation sau đó 0 lỗi 401; consent latency p99 từ 800ms xuống 45ms; DR drill khôi phục SAS trong 12 phút (RTO 15 phút).
+### Trả lời mẫu khi phỏng vấn
+"Em chọn Spring Authorization Server khi ngân hàng yêu cầu data residency on-prem, logic consent/custom claim phức tạp, và có team DevOps đủ mạnh để vận hành HA/DR/backup/patch. Nếu team nhỏ, time-to-market quan trọng, em dùng Keycloak (self-hosted nhưng standalone) hoặc Auth0/Cognito. Các endpoint cốt lõi: discovery, authorize, token, jwks, introspect, revoke. Client/consent lưu JdbcRegisteredClientRepository. JWK rotation quan trọng nhất là **overlap**: thêm key mới vào JWKS, ký token mới, giữ key cũ ≥ TTL access token + cache JWKS, rồi mới gỡ. Rủi ro vận hành lớn: HA cho DB stateful, backup consent/token, patch CVE kịp thời, monitoring jwks/token error, key ceremony M-of-N. Em từng xử lý sự cố rotation gỡ key cũ sớm gây 12% 401; fix bằng overlap 20 phút và giảm JWKS cache xuống 5 phút."
+> Senior tip: **JWK rotation là điểm nghẽn rủi ro cao nhất** của SAS. Luôn test rotation trên staging với resource server thật, đo overlap time, và có runbook rollback (giữ key cũ trong JWKS lâu hơn). Nếu không có team DevOps 24/7, hãy dùng Keycloak (đã có HA/backup built-in) hoặc SaaS — đừng tự host SAS chỉ vì "muốn kiểm soát".
+`,
+  follow: [
+    'JWKS overlap thời gian bao nhiêu là an toàn, và cách tính công thức?',
+    'SAS lưu authorization code trong DB — làm sao HA cho bảng này khi scale nhiều pod?',
+    'Token exchange (RFC 8693) trong SAS cấu hình thế nào để service A gọi B thay mặt user?'
+  ],
+  tags: ['Spring Authorization Server', 'OAuth2', 'OIDC', 'JWK Rotation', 'Key Rotation', 'RegisteredClient', 'Consent', 'Operations']
+},
+{
+  id: 'security-111',
+  topic: 'security',
+  level: 'lead',
+  q: 'Pattern BFF (Backend-for-Frontend) cho SPA: oauth2Login + session phía server + token relay (Spring Cloud Gateway) so với SPA tự giữ access token trong memory/localStorage. So sánh CSRF, SameSite cookie, logout lan truyền (single logout), và khi nào chọn BFF?',
+  a: `**Tóm tắt:** **BFF (Backend-for-Frontend)** là backend nhẹ cùng origin với SPA, giữ access/refresh token ở server-side session, SPA chỉ nhận session cookie {{HttpOnly; Secure; SameSite=Lax}}. Token relay: BFF đính {{Authorization: Bearer <access_token>}} khi gọi downstream API (Spring Cloud Gateway filter hoặc {{WebClient}} interceptor). So với SPA giữ token: BFF **giảm bề mặt tấn công XSS** (token không ở JS), **CSRF protection bằng synchronizer token** (cookie {{XSRF-TOKEN}} + header {{X-XSRF-TOKEN}}), **logout lan truyền** qua session invalidation + token revocation. Trade-off: thêm hop network, stateful session tại BFF, cần sticky session hoặc shared session store (Redis).
+### 1. Hai kiến trúc so sánh
+| Đặc điểm | SPA giữ token (localStorage/memory) | BFF + Session Cookie |
+|---|---|---|
+| Token lưu ở | Browser (JS có thể đọc) | Server (Redis), cookie HttpOnly |
+| XSS risk | **Cao**: script độc đọc token | **Thấp**: token không ở JS |
+| CSRF risk | Không (Bearer header không auto-gửi) | **Có**: cookie auto-gửi → cần CSRF token |
+| Logout | Xoá token local + gọi revoke endpoint | Invalidate session + revoke token downstream |
+| Token relay | SPA tự đính header | BFF/Gateway đính header cho downstream |
+| Scalability | Stateless, dễ scale | Stateful session → cần Redis shared |
+| Latency | 1 hop (SPA → API) | 2 hop (SPA → BFF → API) |
+### 2. CSRF trong BFF (cookie session)
+- Cookie session {{JSESSIONID}} (hoặc {{SESSION}}) đặt {{HttpOnly; Secure; SameSite=Lax}}.
+- **SameSite=La**x chặn POST cross-site nhưng **không đủ** (subdomain takeover, GET side-effect, trình duyệt cũ).
+- **Synchronizer token**: BFF sinh CSRF token, lưu trong session, set cookie {{XSRF-TOKEN}} ({{HttpOnly=false}} để JS đọc), SPA gửi header {{X-XSRF-TOKEN}}.
+- Spring Security 6.4+: {{csrf.spa()}} tự cấu hình {{CookieCsrfTokenRepository.withHttpOnlyFalse()}} + {{SpaCsrfTokenRequestHandler}}.
+~~~java
+@Bean
+SecurityFilterChain bff(HttpSecurity http) throws Exception {
+    http.csrf(csrf -> csrf
+        .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
+        .csrfTokenRequestHandler(new SpaCsrfTokenRequestHandler()))
+        .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED));
+    return http.build();
+}
+~~~
+### 3. Token Relay (Spring Cloud Gateway)
+- Gateway đọc access token từ session ({{OAuth2AuthorizedClientRepository}}) và đính vào header downstream.
+~~~yaml
+spring:
+  cloud:
+    gateway:
+      routes:
+        - id: api
+          uri: https://api.internal
+          filters:
+            - TokenRelay=  # Spring Cloud Gateway OAuth2 filter
+            - RemoveRequestHeader=Cookie  # không forward session cookie
+      default-filters:
+        - TokenRelay=
+~~~
+- {{TokenRelay}} filter lấy {{OAuth2AuthorizedClient}} từ {{ServerOAuth2AuthorizedClientRepository}} (backed by session) và set {{Authorization: Bearer <token>}}.
+- Downstream resource server chỉ thấy Bearer token, không biết BFF/session.
+### 4. Logout lan truyền (Single Logout)
+1. User click "Đăng xuất" tại SPA → gọi {{POST /logout}} tại BFF.
+2. BFF: **invalidate session** (xoá session Redis), **revoke refresh token** tại Authorization Server ({{POST /oauth2/revoke}}), **xoá access token** khỏi {{OAuth2AuthorizedClientRepository}}.
+3. Nếu dùng OIDC RP-Initiated Logout: redirect user tới {{/logout?id_token_hint=...&post_logout_redirect_uri=...}} tại Auth Server để kill SSO session.
+4. Downstream API: access token đã revoke (nếu introspection) hoặc hết TTL ngắn (5-10 phút) → tự invalid.
+### 5. Khi nào chọn BFF?
+- **Chọn BFF khi**: ứng dụng ngân hàng/finance yêu cầu giảm XSS risk, team có khả năng vận hành Redis session, chấp nhận 1 hop latency thêm.
+- **Không chọn BFF khi**: team nhỏ, ít DevOps, ứng dụng public content (blog, e-commerce) mà XSS risk thấp, hoặc đã có WAF + CSP mạnh.
+- **Hybrid**: BFF cho nhạy cảm (payment, profile), SPA direct cho public (catalog, search).
+### Ví dụ đời thực
+- **Triệu chứng**: Ngân hàng mobile-web (SPA React + Spring Boot BFF + Gateway) bị báo cáo: user đổi mật khẩu ở web nhưng app mobile vẫn gọi API được 15 phút. Cùng lúc, pentest phát hiện XSS ở trang hỗ trợ (React) có thể đọc {{localStorage}} nếu token ở đó.
+- **Điều tra**: Kiến trúc cũ: SPA giữ access token trong {{localStorage}}, gọi API trực tiếp. Đổi mật khẩu chỉ revoke refresh token, access token TTL 15 phút vẫn hợp lệ. XSS tại trang hỗ trợ cho phép attacker lấy token.
+- **Nguyên nhân gốc**: Token ở client-side (XSS risk), không có logout lan truyền tức thì (chỉ revoke refresh), access token TTL dài.
+- **Cách xử lý**: (1) Chuyển sang BFF: access/refresh token lưu ở Redis session, SPA chỉ có cookie {{HttpOnly; SameSite=Lax}}. (2) Gateway {{TokenRelay}} đính Bearer token cho downstream. (3) Access token TTL 10 phút, refresh rotation + reuse detection. (4) Logout: invalidate session BFF + revoke token tại Auth Server + OIDC RP-initiated logout. (5) CSRF: {{csrf.spa()}} + {{X-XSRF-TOKEN}} header.
+- **Kết quả đo được**: Đổi mật khẩu → logout mọi thiết bị < 5 giây (session invalid + token revoke). XSS tại trang hỗ trợ không lấy được token (cookie HttpOnly). CSRF PoC 403 100%. Latency tăng ~12ms (BFF hop), chấp nhận được.
+### Trả lời mẫu khi phỏng vấn
+"Em so sánh hai cách: SPA giữ token trong memory/localStorage đơn giản, stateless, nhưng token dễ bị XSS lấy cắp và logout không tức thì. BFF giữ token ở server-side session (Redis), SPA chỉ có cookie HttpOnly SameSite=Lax — giảm XSS risk, logout tức thì bằng invalidate session + revoke token downstream. BFF dùng Spring Cloud Gateway TokenRelay để đính Bearer token khi gọi API nội bộ. CSRF trong BFF: cookie session + synchronizer token (XSRF-TOKEN cookie + X-XSRF-TOKEN header), Spring Security 6.4+ có csrf.spa() hỗ trợ sẵn. Logout lan truyền: BFF invalidate session, revoke refresh token tại Auth Server, OIDC RP-initiated logout kill SSO session. Em chọn BFF cho ngân hàng vì data sensitivity cao, team có Redis HA; ứng dụng public thì SPA direct đủ. Trade-off: BFF thêm 1 hop latency, stateful session cần Redis shared, nhưng đổi lấy security posture tốt hơn nhiều."
+> Senior tip: **BFF không miễn CSRF** — cookie session vẫn cần synchronizer token. Đừng để SameSite=Lax lull you into false security. TokenRelay ở Gateway phải strip Cookie header trước khi forward downstream (đừng leak session cookie ra microservice). Và nhớ: access token TTL ngắn (5-10 phút) là chìa khóa làm logout lan truyền hiệu quả — refresh token rotation xử lý phần còn lại.
+`,
+  follow: [
+    'BFF session stateful — làm sao scale horizontal mà không cần sticky session?',
+    'TokenRelay ở Spring Cloud Gateway khác gì với WebClient interceptor ở service level?',
+    'Khi BFF down, SPA xử lý graceful degradation thế nào (fallback UI, cache)?'
+  ],
+  tags: ['BFF', 'Backend for Frontend', 'Token Relay', 'Spring Cloud Gateway', 'CSRF', 'SameSite', 'Single Logout', 'OAuth2', 'Session']
+},
 );
