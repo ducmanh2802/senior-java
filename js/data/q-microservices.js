@@ -6135,7 +6135,7 @@ Sơ đồ cho thấy API chỉ làm hai việc: ghi job và trả 202. Mọi th�
 @PostMapping("/documents")
 ResponseEntity<JobAccepted> upload(@RequestBody UploadRequest req) {
   String jobId = jobService.create(req.documentId, "PENDING");
-  kafkaTemplate.send("doc-tasks", jobId, req);        // chỉ ghi message
+  kafkaTemplate.send("doc-tasks", jobId, jobId);      // chỉ ghi message, giá trị là jobId cho listener
   return ResponseEntity.accepted().body(new JobAccepted(jobId));
 }
 ~~~
@@ -12195,5 +12195,177 @@ Với bài toán đếm/gian lận real-time, Kafka Streams phù hợp khi logic
   follow: ['Standby replica cấu hình thế nào?', 'Flink checkpoint vs savepoint?', 'Khi nào consumer tự viết hợp lý?'],
   tags: ['Kafka Streams', 'Flink', 'stream processing', 'rebalance', 'standby replica', 'checkpoint', 'scale', 'operations', 'fraud detection']
 },
+{
+  id: 'microservices-148',
+  topic: 'microservices',
+  level: 'mid',
+  q: 'Spring Cloud Gateway dùng Route/Predicate/Filter như thế nào? So sánh bản reactive (WebFlux) với Gateway Server MVC và giải thích khi nào cần rate limit với Redis thay vì dùng AWS API Gateway/Kong.',
+  a: `**Tóm tắt:** Spring Cloud Gateway là một ứng dụng Spring Boot nhỏ đứng trước các service, đọc request và quyết định **route** (đi tới service nào) dựa trên **predicate** (điều kiện khớp URL/header/method), sau đó chạy chuỗi **filter** (sửa request/response, thêm header, rate limit…). Bản reactive chạy trên Netty/WebFlux, không chặn thread; bản Gateway Server MVC (Boot 3.2+) chạy trên servlet stack quen thuộc. Rate limit bằng Redis khi cần đếm request chung cho nhiều instance gateway; gateway của cloud (AWS API Gateway, Kong) phù hợp khi muốn quản lý tập trung ngoài cluster và không muốn tự vận hành.
+
+### 1. Ba khái niệm cốt lõi
+
+- **Route**: một ánh xạ từ điều kiện → URI đích ({{lb://order-service}} hoặc {{http://...}}).
+- **Predicate**: điều kiện để route được chọn ({{Path=/api/orders/**}}, {{Method=GET}}, {{Header=X-Tenant, .+}}). Nhiều predicate kết hợp bằng AND.
+- **Filter**: xử lý trước/sau khi gọi downstream ({{AddRequestHeader}}, {{RewritePath}}, {{RequestRateLimiter}}). Filter có thứ tự ({{Ordered}}).
+
+### 2. Reactive vs Gateway Server MVC
+
+| Tiêu chí | Reactive (WebFlux/Netty) | Gateway Server MVC (servlet) |
+|---|---|---|
+| Thread model | event loop, không chặn | thread-per-request |
+| Phù hợp | I/O nhiều, streaming, SSE | team quen Spring MVC, blocking lib |
+| Thư viện downstream | WebClient | RestClient/RestTemplate |
+| Hiệu năng cao tải | tốt hơn | đủ dùng cho đa số |
+
+Chọn MVC khi codebase/team đã quen servlet và không cần throughput cực cao; chọn reactive khi gateway là điểm nóng I/O.
+
+### 3. Rate limit với Redis
+
+{{RequestRateLimiter}} dùng token bucket trong Redis (key theo user/ip/tenant), hỗ trợ nhiều instance gateway chia sẻ cùng bộ đếm. Cấu hình:
+
+~~~yaml
+spring:
+  cloud:
+    gateway:
+      routes:
+      - id: orders
+        uri: lb://order-service
+        predicates:
+        - Path=/api/orders/**
+        filters:
+        - name: RequestRateLimiter
+          args:
+            redis-rate-limiter.replenishRate: 10
+            redis-rate-limiter.burstCapacity: 20
+            key-resolver: "#{@userKeyResolver}"
+~~~
+
+### 4. Khi nào dùng gateway của cloud
+
+- AWS API Gateway/Kong: quản lý tập trung nhiều cluster, cần WAF, quota theo API key, không muốn vận hành gateway. Chi phí theo request và vendor lock-in.
+- Spring Cloud Gateway: cần logic routing phức tạp theo domain, tích hợp Spring Security/OAuth2, chạy trong cluster, kiểm soát chi phí.
+
+### Ví dụ đời thực
+
+Hệ thống có 8 service trên Kubernetes, gateway reactive xử lý 4000 req/s, p99 12ms. Rate limit Redis token bucket theo tenant: tenant A bị giới hạn 100 req/s, trả 429 với header {{Retry-After}}. Khi traffic tăng gấp 3, gateway scale ngang 4 pod, Redis vẫn là nguồn đếm chung, không lệch.
+
+### Trả lời mẫu khi phỏng vấn
+
+Em đặt Spring Cloud Gateway làm cửa ngõ chung: TLS termination, JWT validation, routing theo path và rate limit. Route chọn bằng predicate, filter xử lý cross-cutting như thêm correlation id, rewrite path. Em chọn bản reactive vì gateway chủ yếu I/O và cần throughput cao; nếu team quen servlet và traffic vừa phải, Gateway Server MVC cũng hợp lý. Rate limit em làm bằng Redis token bucket để nhiều instance gateway chia sẻ bộ đếm, key theo tenant. So với AWS API Gateway hay Kong, gateway tự host cho phép logic routing và security tích hợp Spring, chi phí thấp hơn ở quy mô vừa; còn gateway của cloud phù hợp khi muốn quản lý tập trung, WAF và không muốn vận hành. Em tránh để nghiệp vụ trong gateway, chỉ cross-cutting, và luôn trả 429 kèm Retry-After.
+
+> Senior tip: gateway là điểm nghẽn và điểm chết chung; luôn có readiness/liveness, circuit breaker tới downstream, và không để filter chứa logic nghiệp vụ nặng (sẽ làm gateway chậm và coupling).`,
+  follow: [
+    'Gateway Server MVC (Boot 3.2+) khác gì bản reactive về thread model và thư viện HTTP client?',
+    'Làm sao implement rate limit theo tenant với nhiều instance gateway mà không lệch số đếm?',
+    'Khi nào nên dùng AWS API Gateway/Kong thay vì Spring Cloud Gateway?'
+  ],
+  tags: ['spring-cloud-gateway', 'webflux', 'rate-limit', 'redis', 'api-gateway']
+},
+{
+  id: 'microservices-149',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Cấu hình tập trung: Spring Cloud Config Server vs Kubernetes ConfigMap/Secret + spring.config.import, refresh (@RefreshScope, Spring Cloud Bus) và bẫy refresh bean đang giữ connection.',
+  a: `**Tóm tắt:** Cấu hình tập trung giúp nhiều service dùng chung một nguồn config có version. Spring Cloud Config Server đọc từ git, app lấy lúc boot qua {{spring.config.import}}. Trên Kubernetes, ConfigMap/Secret + {{spring.config.import:optional:configtree:...}} là đủ cho đa số. Refresh động bằng {{@RefreshScope}} hoặc Spring Cloud Bus (broadcast refresh event qua Kafka/RabbitMQ) tiện nhưng nguy hiểm với bean giữ connection (DataSource, Kafka producer): refresh có thể tạo lại bean giữa transaction.
+
+### 1. Hai mô hình
+
+- **Spring Cloud Config Server**: service trung tâm, config trong git theo profile/label, app gọi lúc boot. Lợi: version, review, audit; chi phí: thêm thành phần phải HA, phụ thuộc lúc boot.
+- **K8s ConfigMap/Secret + spring.config.import**: config nằm cùng cluster, mount file/env. Lợi: đơn giản, không thêm service; nhược: version theo manifest git, refresh cần restart hoặc watch.
+
+### 2. Refresh động
+
+- {{@RefreshScope}}: Spring tạo proxy, khi refresh thì destroy và tạo lại bean. Dùng cho bean nhẹ (timeout, feature flag).
+- Spring Cloud Bus: một service publish event {{RefreshRemoteApplicationEvent}} qua broker; tất cả instance lắng nghe và refresh. Tiện khi nhiều pod, tránh gọi từng pod.
+
+### 3. Bẫy refresh bean giữ connection
+
+Triệu chứng: refresh làm DataSource bị tạo lại giữa lúc đang có transaction → connection leak, query fail, hoặc Kafka producer reconnect → mất in-flight message. Nguyên nhân: {{@RefreshScope}} destroy bean ngay cả khi đang dùng.
+
+Cách tránh:
+- Chỉ {{@RefreshScope}} trên bean nhẹ (timeout, flag, thread pool size).
+- Bean giữ connection (DataSource, KafkaTemplate) không refresh; thay đổi credential thì dựa vào rotation của pool (Hikari supports credential rotation) hoặc rolling restart.
+- Với secret rotation, dùng External Secrets + rolling restart để trạng thái sạch.
+
+### 4. Best practice
+
+- Config thường (timeout, feature flag): refresh động OK.
+- Secret/connection: rolling restart, không refresh.
+- Config Server phải HA hoặc app cache config cục bộ; fail-fast hợp lý ({{spring.cloud.config.fail-fast}}) để không chặn boot vô hạn.
+
+### Ví dụ đời thực
+
+Hệ thống 12 service, feature flag rollout qua Spring Cloud Bus: publish event, 40 pod refresh trong 2s, không restart. Một lần dev đặt {{@RefreshScope}} trên DataSource để đổi password → refresh giữa transaction → 3 request fail với "connection closed". Fix: bỏ annotation khỏi DataSource, dùng rolling restart cho đổi credential. Sau đó 0 lỗi.
+
+### Trả lời mẫu khi phỏng vấn
+
+Em tách config theo 12-factor: cùng image, khác môi trường qua env. Trên Kubernetes em dùng ConfigMap cho giá trị thường và Secret/External Secrets cho mật khẩu, có mã hóa và rotation. Với nhiều Spring service cần quản trị tập trung, Spring Cloud Config đọc từ git theo profile, có lịch sử và review. Refresh động em chỉ dùng cho bean nhẹ như timeout, feature flag qua {{@RefreshScope}} hoặc Spring Cloud Bus broadcast qua broker để nhiều pod refresh cùng lúc. Em rất cẩn thận không đặt {{@RefreshScope}} trên bean giữ connection như DataSource hay Kafka producer, vì refresh có thể destroy giữa transaction gây leak và mất in-flight. Với secret/connection quan trọng, em dùng rolling restart để trạng thái sạch. Config Server phải HA hoặc app cache cục bộ và fail-fast hợp lý để không chặn khởi động.
+
+> Senior tip: config sai cũng gây outage như code sai; mọi thay đổi config đi qua PR, áp dần từng môi trường, có rollback, và không log secret.`,
+  follow: [
+    'Spring Cloud Bus broadcast refresh event qua broker nào và cách hoạt động?',
+    'Làm sao đảm bảo service vẫn boot được nếu Config Server tạm thời không khả dụng?',
+    '@RefreshScope trên bean giữ connection gây lỗi gì và cách tránh?'
+  ],
+  tags: ['spring-cloud-config', 'configmap', 'refreshscope', 'spring-cloud-bus', 'kubernetes']
+},
+{
+  id: 'microservices-150',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Service discovery và HTTP client: Eureka vs DNS của Kubernetes, client-side load balancing (Spring Cloud LoadBalancer), OpenFeign vs RestClient + HTTP interface (@HttpExchange) trong Spring Boot 3.',
+  a: `**Tóm tắt:** Service discovery trả lời "service X đang chạy ở đâu". Eureka là registry client-side (app tự đăng ký và tự chọn instance); trên Kubernetes, DNS (CoreDNS) + Service là đủ và đơn giản hơn. Client-side load balancing (Spring Cloud LoadBalancer) cho client tự chọn instance từ registry; server-side (kube-proxy) thì tập trung. HTTP client: OpenFeign khai báo interface; Spring Boot 3 thêm HTTP interface ({{@HttpExchange}}) chạy trên RestClient/WebClient, nhẹ hơn và không cần dependency Feign.
+
+### 1. Eureka vs DNS Kubernetes
+
+| Tiêu chí | Eureka | Kubernetes DNS/Service |
+|---|---|---|
+| Registry | app tự đăng ký instance | API server + CoreDNS |
+| Health | heartbeat + eviction | readiness probe |
+| Phù hợp | VM/bare-metal, multi-cluster | cluster Kubernetes |
+| Độ phức tạp | thêm thành phần | có sẵn |
+
+Trên K8s không cần Eureka: dùng Service (ClusterIP) + readiness probe; pod mới chỉ nhận traffic khi ready.
+
+### 2. Client-side load balancing
+
+Spring Cloud LoadBalancer: client lấy danh sách instance từ registry (Eureka hoặc Spring Cloud Kubernetes), tự chọn (round-robin/random) và retry khi instance chết. Linh hoạt (có thể sticky, weighted) nhưng mỗi client phải "thông minh". Server-side (kube-proxy iptables/IPVS) đơn giản, tập trung, nhưng cân bằng theo connection (với gRPC cần headless Service hoặc mesh để cân bằng theo request).
+
+### 3. OpenFeign vs RestClient + @HttpExchange
+
+- **OpenFeign**: khai báo interface với annotation ({{@FeignClient}}), runtime tạo proxy. Tiện, tích hợp circuit breaker/load balancer, nhưng thêm dependency và reflection overhead.
+- **HTTP interface (@HttpExchange, Boot 3)**: interface với {{@GetExchange}}/{{@PostExchange}}, được proxy bởi RestClient (sync) hoặc WebClient (reactive). Không cần Feign, nhẹ, type-safe, dễ test.
+
+~~~java
+public interface OrderClient {
+    @GetExchange("/orders/{id}")
+    Order getOrder(@PathVariable Long id);
+}
+// Đăng ký: HttpServiceProxyFactory.builderFor(RestClientAdapter.create(restClient)).build().createClient(OrderClient.class)
+~~~
+
+### 4. Khi nào chọn gì
+
+- Nhiều service Java trên K8s, gọi HTTP đồng bộ: RestClient + @HttpExchange, đơn giản và đủ.
+- Cần circuit breaker/retry/load balancing tự động: OpenFeign + Spring Cloud LoadBalancer, hoặc RestClient + Resilience4j thủ công.
+- gRPC: cân bằng theo request cần headless Service hoặc service mesh.
+
+### Ví dụ đời thực
+
+Hệ thống 6 service trên K8s, ban đầu dùng Eureka + OpenFeign: pod restart gây lệch registry, latency tăng. Chuyển sang Kubernetes Service + DNS, client dùng RestClient + @HttpExchange + Resilience4j retry. Kết quả: đơn giản hơn, p99 giảm từ 45ms xuống 28ms, không còn vấn đề registry lệch.
+
+### Trả lời mẫu khi phỏng vấn
+
+Em không chạy Eureka trên Kubernetes vì DNS + Service đã đủ: pod đăng ký qua readiness probe, CoreDNS resolve tên service. Client-side load balancing em dùng Spring Cloud LoadBalancer khi cần logic chọn instance (sticky, weighted); với gRPC em lưu ý kube-proxy cân bằng theo connection nên dùng headless Service hoặc mesh. HTTP client, em ưu tiên HTTP interface {{@HttpExchange}} trên RestClient trong Boot 3: khai báo interface type-safe, không thêm Feign, dễ test. OpenFeign vẫn hợp lý khi cần tích hợp load balancer và circuit breaker tự động. Em luôn thêm timeout, retry với backoff + jitter và circuit breaker cho mọi HTTP client, vì mặc định không có bảo vệ.
+
+> Senior tip: đừng để client HTTP không có timeout; một downstream chậm sẽ làm kẹt thread pool và kéo cả hệ thống xuống. Luôn đặt timeout rõ ràng và đo bằng metric.`,
+  follow: [
+    'Khi nào client-side load balancing tốt hơn server-side và ngược lại?',
+    'OpenFeign và HTTP interface (@HttpExchange) khác nhau về dependency, hiệu năng và cách test?',
+    'Với gRPC trên Kubernetes, vì sao kube-proxy không cân bằng tốt theo request và cách khắc phục?'
+  ],
+  tags: ['service-discovery', 'eureka', 'kubernetes-dns', 'spring-cloud-loadbalancer', 'openfeign', 'http-exchange']
+}
+
 );
 
