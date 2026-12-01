@@ -1,6 +1,6 @@
 # T3073 — 3 câu hỏi Senior Java (devops) vào q-devops.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-devops.js`
 
@@ -31,3 +31,8 @@ Mỗi câu theo AGENTS.md mục 4 và 6: `**Tóm tắt:**` → cơ chế bên tr
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+Đã thêm 3 câu hỏi mới: devops-237 (mid, xung đột version dependency Maven/Gradle + BOM), devops-238 (senior, multi-module Maven reactor + Gradle version catalog + Enforcer), devops-239 (senior, build nhanh/tái lập Gradle build cache + configuration cache + reproducible build + ký artifact).
+- `node --check js/data/q-devops.js` → OK
+- `node scripts/validate.js` → không lỗi cho devops-237/238/239 (các lỗi còn lại là pre-existing ở q-microservices.js, microservices-*, path.js, projects.js)
+- `node scripts/build-light-index.js` → THẤT BẠI do lỗi cú pháp pre-existing tại q-microservices.js:12172 (backtick trong `inactivityGap`), không liên quan đến file này. Không thể sinh lại index-light.js cho đến khi q-microservices.js được sửa.
+Reviewed-by: kilo (T3073R)

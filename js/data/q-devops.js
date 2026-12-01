@@ -21415,6 +21415,276 @@ Kết quả: Rotation 0 5xx (dual-user + maxLifetime), drift phát hiện < 30 p
     'SOPS với age key thay vì AWS KMS: trade-off về portability vs audit/cloud integration khi team dùng multi-cloud?'
   ],
   tags: ['External Secrets Operator', 'SOPS', 'Secret rotation', 'HikariCP', 'Drift detection', 'GitOps', 'Secrets Manager']
+},
+{
+  id: 'devops-237',
+  topic: 'devops',
+  level: 'mid',
+  q: 'Thư viện A dùng Spring 5.3, thư viện B dùng Spring 6.0, project của bạn dùng Spring 5.3. Build xong không báo lỗi nhưng runtime ném NoSuchMethodError khi gọi API mới của Spring 6. Bạn dùng Maven hoặc Gradle để tìm dependency nào bị chiếm phiên bản và sửa thế nào?',
+  a: `**Tóm tắt:** Maven dùng nearest-wins (version dependency gần root nhất thắng), Gradle dùng highest-wins (version cao nhất trên toàn graph). Khi hai thư viện transitive kéo cùng thư viện khác version, version không mong muốn wins → compile xong nhưng runtime NoSuchMethodError. Cách sửa: dùng BOM {{spring-boot-dependencies}} để khóa version chung, dùng {{dependencyManagement}} (Maven) hoặc {{platform()}} (Gradle) để can thiệp, và dùng {{mvn dependency:tree}} / {{gradle dependencyInsight}} để tìm nguồn xung đột.
+
+### Cơ chế từng bước và vì sao
+  1. Maven quét dependency theo thứ tự khai báo trong POM; nếu cùng thư viện xuất hiện ở nhiều lớp, Maven chọn version của dependency gần root nhất (nearest-wins), không nhất quán là cao nhất. Vì sao: đơn giản, dễ dự đoán nhưng dễ bỏ sót version cao hơn cần thiết.
+  2. Gradle quét toàn bộ dependency graph, chọn version cao nhất (highest-wins). Vì sao: Gradle chọn version mới hơn nhưng có thể kéo breaking change không mong muốn.
+  3. Transitive dependency: thư viện A khai báo library X version 1.0, thư viện B khai báo X version 2.0. Maven chọn theo độ gần root; Gradle chọn 2.0. Nếu code gọi API chỉ có trong X 2.0 nhưng Maven chọn 1.0 → NoSuchMethodError.
+  4. NoSuchMethodError: JVM không tìm thấy method khi chạy vì class được load từ version cũ, dù compile thời điểm có method. Vì sao: compile dùng version A, runtime load version B (hoặc ngược lại).
+
+### Tìm xung đột bằng lệnh
+  ~~~text
+  # Maven: xem cây dependency của một thư viện
+  mvn dependency:tree -Dincludes=org.springframework:spring-core
+  # Xem dependency được quản lý bởi BOM (verbose hiển thị version bị lược bỏ)
+  mvn dependency:tree -Dverbose
+  # Gradle: xem tại sao version này được chọn
+  gradle dependencies --configuration implementation
+  gradle dependencyInsight --dependency spring-core --configuration implementation
+  ~~~
+
+### Sửa bằng BOM và dependencyManagement / platform()
+  ~~~xml
+  <!-- Maven: BOM spring-boot-dependencies khóa version toàn bộ Spring -->
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-dependencies</artifactId>
+        <version>3.2.0</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+  <dependencies>
+    <!-- Không cần chỉ version, BOM đã cung cấp -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+  </dependencies>
+  ~~~
+  ~~~kotlin
+  // Gradle: platform() (BOM) can thiệp version, highest-wins vẫn áp dụng cho phiên bản không có trong BOM
+  dependencies {
+    implementation(platform("org.springframework.boot:spring-boot-dependencies:3.2.0"))
+    implementation("org.springframework.boot:spring-boot-starter-web")
+  }
+  ~~~
+
+### Bảng trade-off
+  | Cách | Lợi | Rủi |
+  |---|---|---|
+  | Maven nearest-wins | Dễ dự đoán theo độ gần root | Có thể chọn version thấp hơn cần thiết |
+  | Gradle highest-wins | Xuất ưu tiên version mới | Có thể kéo breaking change không mong muốn |
+  | BOM / dependencyManagement | Khóa version nhất quán mọi module | Phải cập nhật BOM khi nâng Spring |
+  | Can thiệp version cụ thể | Kiểm soát chính xác | Dễ làm vỡ transitive dependency khác |
+
+### Pitfall production
+  - Chỉ sửa ở module con mà quên module khác dùng version cũ → NoSuchMethodError chỉ xảy ra ở một số node.
+  - Dùng version range (1.0+) trong Maven: build mỗi lần có thể chọn version khác → không tái lập.
+  - Quên exclude transitive dependency cũ khi can thiệp: hai version cùng tồn tại trên classpath.
+  - NoSuchMethodError chỉ xuất hiện khi chạy đường dẫn code gọi method mới, không phát hiện lúc compile.
+
+### Ví dụ đời thực
+  Triệu chứng: Order service build xong, deploy staging, gọi endpoint thanh toán ném NoSuchMethodError: org.springframework.boot.SpringApplication.run.
+  Điều tra: mvn dependency:tree thấy spring-boot-starter-web kéo spring-core 5.3.x, nhưng library fraud-detection kéo spring-core 6.0.0. Maven nearest-wins chọn 5.3.x (gần root hơn). Code gọi API Spring 6 → fail.
+  Xử lý: thêm BOM spring-boot-dependencies 3.2.0 vào dependencyManagement, exclude spring-core cũ từ fraud-detection, rebuild.
+  Kết quả đo được: NoSuchMethodError mất 100 phần trăm, build ổn định trên 3 môi trường.
+
+### Trả lời mẫu khi phỏng vấn
+  Khi build xong nhưng runtime ném NoSuchMethodError, khả năng cao là dependency bị chiếm phiên bản do xung đột version giữa các thư viện transitive. Maven dùng nearest-wins: version dependency gần root nhất thắng, không nhất quán là version cao nhất. Gradle dùng highest-wins: chọn version cao nhất trên toàn dependency graph. Tôi dùng {{mvn dependency:tree}} hoặc {{gradle dependencyInsight}} để tìm thư viện nào kéo version không mong muốn, xem thêm {{-Dverbose}} để biết dependency nào bị lược bỏ. Để sửa, tôi thêm BOM {{spring-boot-dependencies}} vào {{dependencyManagement}} (Maven) hoặc {{platform()}} (Gradle) để khóa version Spring chung mọi nơi, exclude transitive dependency cũ nếu cần, rồi rebuild và kiểm tra lại dependency tree. Kết quả: classpath nhất quán, NoSuchMethodError biến mất, build ổn định trên mọi môi trường. Trade-off là BOM phải cập nhật khi nâng Spring, và exclude sai có thể làm vỡ transitive dependency khác.
+  `,
+  follow: [
+    'Maven nearest-wins và Gradle highest-wins: trường hợp nào chọn Maven, trường hợp nào chọn Gradle?',
+    'BOM spring-boot-dependencies chỉ quản lý version, không tự thêm dependency: bạn hiểu sai chỗ nào?',
+    'NoSuchMethodError và NoClassDefFoundError khác nhau thế nào, cả hai liên quan đến xung đột version không?'
+  ],
+  tags: ['Maven', 'Gradle', 'Dependency', 'BOM', 'NoSuchMethodError', 'Mid'],
+  refs: [
+    { type: 'doc', title: 'Maven Dependency Mechanism', url: 'https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html' },
+    { type: 'doc', title: 'Spring Boot BOM (spring-boot-dependencies)', url: 'https://docs.spring.io/spring-boot/docs/current/reference/html/using.html#using.build-systems.bom' },
+    { type: 'doc', title: 'Gradle Dependency Constraints and Platforms', url: 'https://docs.gradle.org/current/userguide/dependency_constraints.html' }
+  ]
+},
+{
+  id: 'devops-238',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Monorepo Java 40 module, mỗi module khai báo Spring version khác nhau, build toàn repo tốn 20 phút. Bạn so sánh Maven reactor + parent POM với Gradle version catalog (libs.versions.toml) + convention plugin, chỉ build module thay đổi, và dùng Maven Enforcer để chặn dependencyConvergence và bannedDependencies thế nào?',
+  a: `**Tóm tắt:** Maven reactor xây dựng toàn bộ module theo thứ tự phụ thuộc, parent POM quản lý version và dependency tập trung. Gradle dùng version catalog (libs.versions.toml) để khai báo version một lần, convention plugin chia sẻ cấu hình build giữa module. Chỉ build module thay đổi bằng -pl (Maven) hoặc project filter (Gradle), nhưng phải build cả module phụ thuộc (-am) để tránh main đỏ. Maven Enforcer rule dependencyConvergence chặn cùng dependency khác version, bannedDependencies chặn thư viện cấm. Kết quả: build nhanh hơn, version nhất quán, không có thư viện cấm leak vào production.
+
+### Maven reactor + parent POM
+  1. Reactor: Maven đọc tất cả module trong repo, xây dựng đồ thị phụ thuộc, build theo thứ tự (module A trước nếu B phụ thuộc A). Vì sao: đảm bảo module được compile trước khi module khác dùng.
+  2. Parent POM: khai báo {{dependencyManagement}}, version, plugin management tập trung; module con kế thừa, không cần khai báo version lại. Vì sao: version nhất quán, sửa một chỗ áp dụng hết.
+  3. Chỉ build module thay đổi: {{mvn -pl payment-api -am}} (also make: build payment-api và module nó phụ thuộc). Vì sao: bỏ qua module không liên quan, giảm thời gian build.
+  4. Rủi: nếu chỉ -pl mà thiếu -am, module gọi API mới sẽ compile lỗi hoặc main đỏ vì module phụ thuộc chưa cập nhật.
+
+### Gradle version catalog + convention plugin
+  1. Version catalog (libs.versions.toml): khai báo version và dependency một lần, tất cả module tham khảo. Vì sao: version nhất quán, nâng version chỉ sửa một dòng.
+  2. Convention plugin: plugin tùy chỉnh áp dụng cấu hình build chung (Java version, dependencies, plugin) cho mọi module. Vì sao: build.gradle của module gọn, không lặp lại cấu hình.
+  3. Chỉ build module thay đổi: {{./gradlew :payment-api:build --configuration-cache}}. Gradle tự tính toán module phụ thuộc qua task graph. Vì sao: nhanh, không cần chỉ định -am thủ công.
+  4. Rủi: convention plugin viết sai có thể làm hỏng tất cả module; cần test plugin trước khi áp dụng toàn repo.
+
+### Maven Enforcer: dependencyConvergence và bannedDependencies
+  ~~~xml
+  <plugin>
+    <groupId>org.apache.maven.plugins</groupId>
+    <artifactId>maven-enforcer-plugin</artifactId>
+    <version>3.3.0</version>
+    <executions>
+      <execution>
+        <id>enforce-convergence</id>
+        <goals><goal>enforce</goal></goals>
+        <configuration>
+          <rules>
+            <dependencyConvergence/>
+            <bannedDependencies>
+              <searchTransitive>true</searchTransitive>
+              <excludes>
+                <exclude>commons-logging:commons-logging</exclude>
+                <exclude>log4j:log4j:*:*:compile</exclude>
+              </excludes>
+            </bannedDependencies>
+          </rules>
+          <fail>true</fail>
+        </configuration>
+      </execution>
+    </executions>
+  </plugin>
+  ~~~
+  - dependencyConvergence: build fail nếu cùng dependency xuất hiện nhiều version trên classpath. Vì sao: chặn xung đột sớm, không chờ runtime NoSuchMethodError.
+  - bannedDependencies: build fail nếu thư viện cấm (cũ, có lỗ hổng) được dùng. Vì sao: bảo vệ supply chain, không để thư viện cũ leak vào production.
+
+### Bảng trade-off
+  | Cách | Lợi | Rủi |
+  |---|---|---|
+  | Maven reactor + parent POM | Chuẩn, dễ hiểu, version tập trung | Build chậm trên repo lớn, -pl -am dễ quên |
+  | Gradle version catalog | Version khai báo một lần, dễ nâng | Cần học Groovy/Kotlin DSL, convention plugin phức tạp |
+  | Convention plugin | Build.gradle gọn, cấu hình dùng lại | Lỗi plugin ảnh hưởng toàn repo |
+  | Chỉ build module thay đổi | Nhanh, không build toàn repo | Phải build module phụ thuộc, không thì main đỏ |
+  | Maven Enforcer | Chặn xung đột và thư viện cấm lúc build | Thêm thời gian build, cần config đúng |
+
+### Pitfall production
+  - Chỉ -pl không -am: module dùng API mới của module khác nhưng module kia chưa rebuild → compile lỗi hoặc main đỏ.
+  - Parent POM không cập nhật version: module mới dùng version cũ, không nhất quán.
+  - Version catalog không commit: mỗi developer dùng version khác → build không tái lập.
+  - Enforcer dependencyConvergence quá nghiêm: fail build vì version khác nhau mà thực sự không xung đột → cần exclude.
+  - BannedDependencies không quét transitive: thư viện cấm được kéo vào bởi thư viện khác, Enforcer không bắt được nếu searchTransitive=false.
+
+### Ví dụ đời thực
+  Triệu chứng: Monorepo 40 module, build toàn repo 20 phút, mỗi PR đổi một module vẫn build hết, main thỉnh thoảng đỏ vì một module dùng Spring 5.3 còn module khác dùng Spring 6.0.
+  Điều tra: không có parent POM tập trung, mỗi module khai báo version riêng; không dùng -am nên module phụ thuộc chưa cập nhật; không có Enforcer nên xung đột version không bị chặn.
+  Xử lý: tạo parent POM với {{dependencyManagement}} Spring 6.0, dùng {{mvn -pl module -am -amd}} để build module thay đổi và phụ thuộc, thêm Enforcer {{dependencyConvergence}} và {{bannedDependencies}} (commons-logging, log4j).
+  Kết quả đo được: build chỉ module thay đổi từ 20 xuống 4 phút, xung đột version giảm 100 phần trăm, không còn thư viện cấm trong artifact.
+
+### Trả lời mẫu khi phỏng vấn
+  Với monorepo 40 module, tôi không build toàn repo mỗi lần vì tốn 20 phút. Maven reactor xây dựng module theo thứ tự phụ thuộc, parent POM quản lý version và dependency tập trung qua {{dependencyManagement}}. Tôi dùng {{mvn -pl module -am -amd}} để chỉ build module thay đổi và module nó phụ thuộc, tránh main đỏ do module kia chưa cập nhật API. Với Gradle, tôi dùng version catalog {{libs.versions.toml}} để khai báo version một lần, convention plugin chia sẻ cấu hình build, và Gradle tự tính toán module phụ thuộc qua task graph. Tôi thêm Maven Enforcer {{dependencyConvergence}} để chặn cùng dependency khác version, {{bannedDependencies}} để chặn thư viện cấm như {{commons-logging}} và {{log4j}}. Kết quả: build chỉ module thay đổi từ 20 xuống 4 phút, xung đột version và thư viện cấm bị chặn lúc build, không chờ runtime. Trade-off là cần cấu hình Enforcer đúng và team phải quen với convention plugin.
+  `,
+  follow: [
+    'Maven -pl -am -amd: ba cờ này khác nhau thế nào, và khi nào cần dùng cả ba?',
+    'Gradle version catalog vs Maven parent POM: cách nào dễ maintain hơn cho team lớn?',
+    'Maven Enforcer dependencyConvergence fail build nhưng version khác không gây xung đột thực tế: bạn xử lý ra sao?'
+  ],
+  tags: ['Maven', 'Gradle', 'Multi-module', 'Reactor', 'Version catalog', 'Convention plugin', 'Enforcer', 'Senior'],
+  refs: [
+    { type: 'doc', title: 'Maven Guide to Multiple Modules', url: 'https://maven.apache.org/guides/mini/guide-multiple-modules.html' },
+    { type: 'doc', title: 'Gradle Dependency Management', url: 'https://docs.gradle.org/current/userguide/dependency_management.html' },
+    { type: 'doc', title: 'Maven Enforcer dependencyConvergence Rule', url: 'https://maven.apache.org/enforcer/enforcer-rules/dependencyConvergence.html' }
+  ]
+},
+{
+  id: 'devops-239',
+  topic: 'devops',
+  level: 'senior',
+  q: 'CI build Java chậm và không tái lập: mỗi job build lại từ đầu, dependency version không khóa, artifact trên hai build khác nhau. Bạn dùng Gradle build cache + configuration cache, Maven/Gradle wrapper, khoá version dependency, reproducible build (project.build.outputTimestamp), và ký/publish artifact thế nào để build nhanh và xác thực được nguồn gốc?',
+  a: `**Tóm tắt:** Build cache lưu output của task (compile, test) để job khác tải về thay vì chạy lại, configuration cache lưu kết quả cấu hình Gradle để bỏ qua bước cấu hình. Maven/Gradle wrapper đảm bảo mọi developer và CI dùng cùng phiên bản build tool. Khoá version dependency (lockfile, version cố định) đảm bảo build tái lập. Reproducible build ({{project.build.outputTimestamp}}) làm artifact giống hệt nhau trên hai build khác nhau. Ký artifact xác thực nguồn gốc, publish artifact vào repository quản lý version. Kết quả: build nhanh, tái lập được, artifacts có thể xác thực.
+
+### Build cache + configuration cache (Gradle)
+  1. Build cache: lưu output task (class đã compile, kết quả test) theo cache key (băm từ input: source, cấu hình, version thư viện). Job khác cùng input tải output thay vì chạy lại. Vì sao: bỏ qua compile trùng, giảm thời gian build 50–80 phần trăm.
+  2. Configuration cache: lưu kết quả cấu hình Gradle (các project, task, dependency) để lần sau không chạy lại script cấu hình. Vì sao: cấu hình project lớn có thể mất 10–30 giây, configuration cache bỏ qua bước này.
+  3. Chỉ cache task vô side-effect (compile, test). Task deploy, publish không cache vì có side-effect. Vì sao: cache deploy sẽ bỏ qua bước cần thực sự chạy.
+
+  ~~~kotlin
+  // Gradle: bật configuration cache và build cache
+  settings.gradle:
+  enableFeaturePreview("CONFIGURATION_CACHE")
+  
+  gradle.properties:
+  org.gradle.caching=true
+  org.gradle.unsafe.configuration-cache=true
+  ~~~
+
+### Maven/Gradle wrapper
+  - Wrapper (mvnw, gradlew) tải và dùng đúng phiên bản build tool đã commit trong repo. Vì sao: mọi developer và CI dùng cùng Maven/Gradle version, không có "trên máy tôi chạy được" do version build tool khác nhau.
+  - Commit wrapper.properties và jar wrapper vào Git. Vì sao: CI không cần cài Maven/Gradle trước, tự dùng wrapper.
+
+### Khoá version dependency
+  - Maven: dùng version cố định (không version range 1.0+), cân nhắc plugin dependency-lock. Cache .m2 theo checksum của pom, không theo timestamp. Vì sao: build tái lập, cache hit ổn định.
+  - Gradle: dependency verification metadata (gradle.enterprise) cộng lockfile. Vì sao: đảm bảo cùng dependency version và checksum mỗi lần build.
+
+### Reproducible build (project.build.outputTimestamp)
+  ~~~xml
+  <!-- Maven: outputTimestamp làm jar giống hệt nhau trên hai build -->
+  <properties>
+    <project.build.outputTimestamp>2026-01-15T10:30:00Z</project.build.outputTimestamp>
+  </properties>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration>
+          <useDefaultExcludes>true</useDefaultExcludes>
+          <outputTimestamp>\${project.build.outputTimestamp}</outputTimestamp>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+  ~~~
+  - Vì sao: artifact trên hai build khác nhau có checksum giống nhau (ít nhất về phần class), giúp xác thực artifact không bị thay đổi sau khi build.
+  - Giới hạn: timestamp cố định nên artifact không phản ánh thời gian build thực; dùng cho xác thực tính nhất quán, không dùng cho ghi nhận thời gian release.
+
+### Ký và publish artifact
+  - Ký artifact (GPG keys, hoặc sign bởi CI pipeline) để người tải về xác thực nguồn gốc và không bị thay đổi. Vì sao: bảo vệ supply chain, người dùng biết artifact từ bên nào.
+  - Publish artifact vào repository quản lý version (Nexus, Artifactory, Maven Central) với version rõ ràng. Vì sao: có thể rollback về version cũ, biết artifact nào đang chạy production.
+  - Kết hợp với SBOM (danh sách thành phần) để khi có CVE mới, tra ra artifact nào dùng library bị ảnh hưởng.
+
+### Bảng trade-off
+  | Cách | Lợi | Rủi |
+  |---|---|---|
+  | Build cache | Build nhanh 50–80 phần trăm | Cần vận hành cache node, bảo mật cache |
+  | Configuration cache | Bỏ qua cấu hình Gradle 10–30 giây | Không hoạt động với một số plugin động |
+  | Wrapper | Cùng phiên bản build tool mọi nơi | Wrapper jar phải commit vào Git |
+  | Khoá version dependency | Build tái lập, cache ổn định | Phải commit và bảo trì lockfile |
+  | Reproducible build | Artifact checksum giống nhau | Timestamp cố định không có thời gian release thực |
+  | Ký artifact | Xác thực nguồn gốc | Cần quản lý GPG key, quy trình ký |
+
+### Pitfall production
+  - Cache key lẫn môi trường (prod vs test): tải nhầm output, sai cấu hình. Key phải gồm loại task và cấu hình.
+  - Configuration cache không hoạt động với plugin đọc biến môi trường động: cấu hình bị lỗi hoặc cũ.
+  - Version range (1.0+) trong Maven: mỗi lần build có thể chọn version khác, không tái lập.
+  - Reproducible build với timestamp cố định: artifact không biết khi nào build, khó trace release.
+  - Ký artifact nhưng không kiểm tra chữ ký khi deploy: ký không có nghĩa nếu không ai xác thực.
+
+### Ví dụ đời thực
+  Triệu chứng: CI build Java 25 phút, mỗi job build lại từ đầu, artifact trên hai build khác checksum, team không biết artifact nào chạy production.
+  Điều tra: không có build cache, mỗi job tự compile; dependency version không khóa; không ký artifact; publish lên repository không quản lý version rõ ràng.
+  Xử lý: bật Gradle build cache + configuration cache, dùng gradlew wrapper, khóa version dependency, reproducible build outputTimestamp, ký artifact bằng GPG, publish lên Artifactory với version build number.
+  Kết quả đo được: build từ 25 xuống 7 phút, artifact checksum giống nhau 100 phần trăm trên hai build, có thể xác thực nguồn gốc artifact qua chữ ký.
+
+### Trả lời mẫu khi phỏng vấn
+  Tôi bắt đầu bằng đo thời gian từng stage, vì phần lớn thời gian CI không nằm ở test mà ở việc mỗi job tự build lại từ đầu. Tôi bật Gradle build cache để lưu output task compile và test, job khác cùng input tải về thay vì chạy lại, và configuration cache để bỏ qua bước cấu hình Gradle 10–30 giây. Tôi dùng Maven/Gradle wrapper để mọi developer và CI dùng cùng phiên bản build tool, và khóa version dependency (version cố định, không range) để build tái lập. Với reproducible build, tôi đặt {{project.build.outputTimestamp}} để artifact checksum giống nhau trên hai build khác nhau, giúp xác thực artifact không bị thay đổi. Cuối cùng tôi ký artifact bằng GPG và publish lên repository quản lý version (Nexus/Artifactory) với version rõ ràng, kết hợp SBOM để tra CVE khi có lỗ hổng mới. Kết quả: build từ 25 xuống 7 phút, artifact checksum giống 100 phần trăm, có thể xác thực nguồn gốc, và team biết artifact nào chạy production.
+  `,
+  follow: [
+    'Build cache bị kẻ tấn công đẩy output độc (cache poisoning): bạn bảo vệ thế nào?',
+    'Configuration cache không hoạt động với plugin đọc biến môi trường động: bạn cấu hình ra sao để vẫn dùng được?',
+    'Reproducible build với timestamp cố định: artifact không biết khi nào build, bạn trace release thế nào?'
+  ],
+  tags: ['Gradle', 'Maven', 'Build cache', 'Configuration cache', 'Wrapper', 'Reproducible build', 'Signing', 'Senior'],
+  refs: [
+    { type: 'doc', title: 'Gradle Build Cache', url: 'https://docs.gradle.org/current/userguide/build_cache.html' },
+    { type: 'doc', title: 'Gradle Configuration Cache', url: 'https://docs.gradle.org/current/userguide/configuration_cache.html' },
+    { type: 'doc', title: 'Maven Guide to Reproducible Builds', url: 'https://maven.apache.org/guides/mini/guide-reproducible-builds.html' }
+  ]
 }
 );
 
