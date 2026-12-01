@@ -5852,5 +5852,501 @@ class OutboxRelay {
     { q: 'Vì sao kiểm tra inbox rồi mới xử lý (check-then-act) hai bước riêng có thể sai?', options: ['Vì kiểm tra chậm', 'Hai luồng cùng nhận event trùng có thể cùng thấy "chưa có" rồi cùng xử lý; cần thao tác nguyên tử như Set.add / INSERT ON CONFLICT', 'Vì inbox không lưu được event_id', 'Vì event_id luôn null'], answer: 1, explain: 'Check-then-act không nguyên tử: hai luồng cùng đọc "chưa có" trước khi cùng ghi, dẫn tới xử lý hai lần. Dùng Set.add / putIfAbsent / INSERT ... ON CONFLICT DO NOTHING trả về "có phải lần đầu không" trong một thao tác nguyên tử.' },
     { q: 'Nếu inbox commit riêng rồi mới xử lý nghiệp vụ, khi nghiệp vụ fail thì điều gì xảy ra ở lần retry?', options: ['Retry xử lý lại bình thường', 'Retry thấy event_id đã có trong inbox nên bỏ qua, gây mất event', 'Inbox tự xóa bản ghi', 'Không ảnh hưởng'], answer: 1, explain: 'Nếu inbox đã commit mà nghiệp vụ fail, lần retry Kafka thấy inserted==0 (trùng) và bỏ qua -> mất event. Cách đúng: ghi inbox và xử lý nghiệp vụ trong cùng transaction; fail thì rollback cả inbox để retry xử lý lại.' },
   ], ['outbox-pattern', 'inbox-pattern', 'idempotent-consumer', 'effectively-once', 'at-least-once', 'event-driven']),
+    lesson('021', 21, 'Vector clock: phát hiện ghi song song trong hệ phân tán', 'senior', [
+      'Nói đúng được sự kiện này xảy ra trước sự kiện kia (happened-before) trong hệ thống nhiều máy',
+      'Phân biệt được hai ghi song song (concurrent) và biết khi nào phải trả cả hai version cho client merge',
+      'Viết được phương thức compare của vector clock và dùng nó trong put/get kiểu Dynamo giữ nhiều version song song',
+    ], `### Tại sao đồng hồ máy không đáng tin cậy
+
+Trong hệ thống chạy trên nhiều máy, mỗi máy có đồng hồ riêng. Do sai lệch đồng hồ (clock skew) do NTP chưa đồng bộ hoàn hảo và drift phần cứng, hai máy có thể có giờ khác nhau hàng trăm millisecond. Nếu dùng timestamp máy để sắp xếp sự kiện, kết quả có thể sai: sự kiện A xảy ra sau B theo thời gian thực nhưng timestamp của A lại nhỏ hơn vì đồng hồ của máy A chậm hơn.
+
+Ví dụ: hai nhánh ghi giá cổ phiếu cùng một mã, Singapore ghi 1.234,56 USD vào lúc thực tế 09:00:00.900 nhưng đồng hồ nhanh 200ms hiển thị 09:00:01.100; Frankfurt ghi 1.234,57 USD vào lúc thực tế 09:00:01.000 (đồng hồ đúng) hiển thị 09:00:01.000. LWW chọn Singapore vì timestamp 01.100 lớn hơn 01.000, nhưng giá 1.234,56 là giá CŨ (Frankfurt ghi sau theo thời gian thực). Giá trên dashboard bị sai.
+
+### Lamport clock: thứ tự logic, nhưng không phát hiện xung đột
+
+Lamport clock giải quyết bằng đồng hồ logic: mỗi tiến trình giữ một số nguyên, trước mỗi sự kiện nội bộ tăng 1, khi gửi message kèm theo timestamp, khi nhận thì L = max(L, t_nhận) + 1. Nếu A xảy ra trước B (happened-before) thì L(A) < L(B). Nhưng chiều ngược lại không đúng: hai sự kiện cùng giá trị Lamport có thể là concurrent (song song) hoặc một trong hai xảy ra trước. Lamport clock không phân biệt được hai trường hợp này.
+
+### Vector clock: phát hiện chính xác ghi song song
+
+Vector clock khắc phục nhược điểm của Lamport. Mỗi tiến trình Pi giữ một vector V có N phần tử (N là số tiến trình/replica), V[i] là số lần Pi đã xử lý sự kiện liên quan đến replica i.
+
+Quy tắc cập nhật:
+1. Pi trước mỗi sự kiện nội bộ: V[i]++.
+2. Pi gửi message kèm toàn bộ vector V.
+3. Pj nhận message: merge từng phần V[k] = max(V[k], V_nhận[k]), rồi V[j]++.
+
+So sánh hai vector clock V và W:
+- V xảy ra trước W (V < W) nếu mọi phần tử V[k] <= W[k] và ít nhất một phần tử V[k] < W[k].
+- V sau W (V > W) nếu mọi phần tử V[k] >= W[k] và ít nhất một phần tử V[k] > W[k].
+- V bằng W nếu mọi phần tử bằng nhau.
+- V và W concurrent (song song, không so sánh được) nếu tồn tại phần tử V[k] > W[k] và phần tử V[m] < W[m] (mỗi vector thắng ở ít nhất một phần tử).
+
+Concurrent write là tín hiệu mạnh: trong hệ kiểu Dynamo, khi đọc và thấy hai version không so sánh được (concurrent), hệ thống trả cả hai version cho client merge (ví dụ lấy giá trị lớn hơn, union, hoặc merge theo nghiệp vụ).
+
+~~~flow
+title: Cap nhat vector clock khi gui va nhan message
+dir: TB
+p1[Pi: su kien noi bo] -> v1[V cua Pi tang]
+v1 -> send[Gui message kem vector V]
+send -> p2[Pj: nhan message]
+p2 -> merge[Merge V bang max]
+merge -> v2[V cua Pj tang]
+v2 -> store[Luu version kem vector clock]
+~~~
+
+### Ví dụ: Dynamo-style key-value store
+
+Dynamo là key-value store phân tán, ưu tiên sẵn sàng (AP trong CAP). Dữ liệu được nhân bản N replica, mỗi ghi gắn một vector clock (node → counter). Khi đọc, nếu hai version từ các replica khác nhau không so sánh được (concurrent), hệ thống trả cả hai cho client giải quyết.
+
+Ví dụ: client ghi key "balance" lần 1 ở replica A (vector {A:1}), rồi ghi lần 2 ở replica B (vector {B:1}). Hai version {A:1} và {B:1} là concurrent (A thắng ở A, B thắng ở B). Read quorum trả cả hai. Client merge: lấy giá trị lớn hơn, ghi lại với vector clock mới là merge của hai vector ({A:1, B:1}), rồi tăng phần tử của node client đang ghi.
+
+~~~java
+class VectorClock {
+    final String node;
+    final Map<String, Integer> clock;
+
+    VectorClock(String node) {
+        this.node = node;
+        this.clock = new HashMap<>();
+    }
+
+    void tick() {
+        clock.merge(node, 1, Integer::sum);
+    }
+
+    void merge(VectorClock other) {
+        for (Map.Entry<String, Integer> e : other.clock.entrySet()) {
+            Integer oldV = clock.get(e.getKey());
+            if (oldV == null || e.getValue() > oldV) clock.put(e.getKey(), e.getValue());
+        }
+    }
+
+    String compare(VectorClock other) {
+        boolean thisLe = true, otherLe = true;
+        Set<String> all = new HashSet<>(clock.keySet());
+        all.addAll(other.clock.keySet());
+        for (String n : all) {
+            int a = clock.getOrDefault(n, 0);
+            int b = other.clock.getOrDefault(n, 0);
+            if (a > b) thisLe = false;
+            if (b > a) otherLe = false;
+        }
+        if (thisLe && otherLe) return "equal";
+        if (thisLe) return "before";
+        if (otherLe) return "after";
+        return "concurrent";
+    }
+}
+~~~
+
+### Ví dụ thực tế trên production
+
+Một hệ thống multi-region dùng last-write-wins theo timestamp máy để lưu giá cổ phiếu. Singapore và Frankfurt cùng ghi giá mã ABC. Singapore ghi trước theo thời gian thực nhưng đồng hồ nhanh hơn (+180ms) đẩy timestamp của nó vượt qua Frankfurt (ghi sau, đồng hồ đúng). LWW chọn giá Singapore vì timestamp lớn hơn — giá trên dashboard là giá cũ. Nhà đầu tư đặt bán theo giá mới, lệnh bị từ chối.
+
+Cách sửa: thay LWW bằng version vector hoặc logical clock để so sánh theo nhân quả. Hoặc partition theo mã cổ phiếu để một leader duy nhất quyết định thứ tự ghi. Ngoài ra, cấu hình NTP để offset dưới 50ms và cảnh báo khi lệch quá 100ms.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Trong hệ phân tán, không có đồng hồ toàn cục hoàn hảo. Đồng hồ máy bị clock skew do NTP và drift phần cứng, nên timestamp vật lý không đáng tin cậy để sắp xếp sự kiện giữa các node. Tôi dùng logical clock: Lamport timestamp cho thứ tự tương thích happens-before, nhưng Lamport không phân biệt được hai sự kiện concurrent. Khi cần phát hiện chính xác xung đột concurrent write, ví dụ trong hệ kiểu Dynamo, tôi dùng vector clock: mỗi replica giữ một vector, sự kiện nội bộ tăng phần tử của replica đó, gửi message kèm vector, nhận message merge bằng max rồi tăng phần tử của mình. So sánh hai vector: nếu tất cả phần tử của V <= W và có ít nhất một phần tử nhỏ hơn thì V xảy ra trước W; nếu mỗi vector thắng ở ít nhất một phần tử thì hai sự kiện là concurrent. Khi đọc và thấy hai version concurrent, tôi trả cả hai cho client merge, ví dụ lấy giá trị lớn hơn hoặc theo quy tắc nghiệp vụ. Trade-off là vector clock có thể lớn khi nhiều replica, nên trong thực tế cần pruning hoặc dùng dotted version vector. Với dữ liệu tiền, tôi không bao giờ dùng timestamp máy để quyết định giá trị mới nhất — luôn dùng transaction DB hoặc consensus."
+
+### Liên hệ phỏng vấn
+Interviewer có thể hỏi tiếp: vector clock grow unbounded khi có nhiều replica thì xử lý thế nào (pruning, dotted version vector, gom nhóm bằng node ID)? Sloppy quorum khác strict quorum thế nào? Khi nào dùng CRDT thay vì vector clock? Và tại sao last-write-wins theo timestamp máy là nguy hiểm trong eventual consistency.
+`,
+    {
+      title: 'Implement VectorClock.compare và put/get giữ nhiều version',
+      prompt: `Lớp {{VectorClock}} dưới đây chưa triển khai {{tick}}, {{merge}} và {{compare}}. Hãy triển khai đúng theo quy tắc vector clock:
+
+- {{tick()}}: tăng bộ đếm của chính node này lên 1.
+- {{merge(other)}}: cho mỗi phần tử trong clock của other, lấy max với giá trị hiện có (hoặc gán nếu chưa có).
+- {{compare(other)}}: trả về "before" nếu this xảy ra trước other, "after" nếu this xảy ra sau other, "equal" nếu bằng hệt, "concurrent" nếu song song (không so sánh được).
+
+Quy tắc so sánh: this <= other nếu mọi phần tử this <= corresponding phần tử other; this < other nếu this <= other và có ít nhất một phần tử nhỏ hơn; concurrent nếu mỗi vector có ít nhất một phần tử lớn hơn vector kia.
+
+Giả sử các node có tên khác nhau (A, B, C...), thiếu phần tử coi như giá trị 0.`,
+      starter: `import java.util.*;
+
+class VectorClock {
+    final String node;
+    final Map<String, Integer> clock;
+
+    VectorClock(String node) {
+        this.node = node;
+        this.clock = new HashMap<>();
+    }
+
+    void tick() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void merge(VectorClock other) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String compare(VectorClock other) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        VectorClock a = new VectorClock("A"); a.tick();
+        VectorClock b = new VectorClock("B"); b.tick();
+        VectorClock aEmpty = new VectorClock("A");
+
+        String r1 = a.compare(aEmpty);
+        check("cùng node: sau tick là 'after'", r1.equals("after"), r1);
+
+        String r2 = a.compare(b);
+        check("khác node không liên lạc: concurrent", r2.equals("concurrent"), r2);
+
+        VectorClock c = new VectorClock("C"); c.tick(); c.merge(a);
+        String r3 = c.compare(a);
+        check("sau merge: C sau A", r3.equals("after"), r3);
+        String r4 = a.compare(c);
+        check("sau merge: A trước C", r4.equals("before"), r4);
+
+        VectorClock d = new VectorClock("D"); d.tick();
+        VectorClock e = new VectorClock("D"); e.tick();
+        String r5 = d.compare(e);
+        check("cùng node cùng tick: equal", r5.equals("equal"), r5);
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class VectorClock {
+    final String node;
+    final Map<String, Integer> clock;
+
+    VectorClock(String node) {
+        this.node = node;
+        this.clock = new HashMap<>();
+    }
+
+    void tick() {
+        clock.merge(node, 1, Integer::sum);
+    }
+
+    void merge(VectorClock other) {
+        for (Map.Entry<String, Integer> e : other.clock.entrySet()) {
+            Integer oldV = clock.get(e.getKey());
+            if (oldV == null || e.getValue() > oldV) clock.put(e.getKey(), e.getValue());
+        }
+    }
+
+    String compare(VectorClock other) {
+        boolean thisLe = true, otherLe = true;
+        Set<String> all = new HashSet<>(clock.keySet());
+        all.addAll(other.clock.keySet());
+        for (String n : all) {
+            int a = clock.getOrDefault(n, 0);
+            int b = other.clock.getOrDefault(n, 0);
+            if (a > b) thisLe = false;
+            if (b > a) otherLe = false;
+        }
+        if (thisLe && otherLe) return "equal";
+        if (thisLe) return "before";
+        if (otherLe) return "after";
+        return "concurrent";
+    }
+}`,
+      hints: [
+        'tick: dùng clock.merge(node, 1, Integer::sum) để tăng hoặc gán 1 nếu chưa có.',
+        'merge: lặp từng entry của other.clock, lấy max với giá trị hiện có (hoặc gán nếu key chưa có).',
+        'compare: duyệt tất cả key của cả hai vector (union set), coi phần tử thiếu là 0, xác định thisLe và otherLe.',
+      ],
+      explain: `Vector clock là kiến thức cốt lõi của hệ kiểu Dynamo. Lỗi hay gặp: khi so sánh, quên xét tất cả key từ cả hai vector (chỉ so sánh key chung) dẫn kết quả sai khi một vector có key kia không có. Cách duyệt tất cả key của cả hai vector và coi phần tử thiếu là 0 là đúng. Khác với Lamport clock (một số nguyên), vector clock chứa đủ thông tin để phát hiện concurrent: mỗi vector thắng ở ít nhất một phần tử khác nhau. Trong production, vector clock có thể lớn khi nhiều replica, nên cần pruning hoặc dùng dotted version vector.`,
+    },
+    [
+      {
+        q: 'Vector clock so sánh V và W: tồn tại phần tử V[k] > W[k] và phần tử V[m] < W[m] thì kết quả là gì?',
+        options: ['V xảy ra trước W', 'V xảy ra sau W', 'V bằng W', 'V và W concurrent (song song)'],
+        answer: 3,
+        explain: 'Đây chính là định nghĩa của concurrent: mỗi vector có ít nhất một phần tử lớn hơn vector kia, nên không one vector <= vector kia. Không thể so sánh được → concurrent.',
+      },
+      {
+        q: 'Khi nhận message, vector clock của người nhận được cập nhật thế nào?',
+        options: ['Thay thế toàn bộ vector bằng vector kèm message', 'Merge từng phần tử bằng max, rồi tăng phần tử của chính mình', 'Chỉ tăng phần tử của chính mình, không đọc vector kèm message', 'Gộp hai vector bằng cộng từng phần tử'],
+        answer: 1,
+        explain: 'Quy tắc vector clock: merge = max từng phần tử, rồi tăng bộ đếm của người nhận. Thay thế toàn bộ mất thông tin factors của người gửi; cộng từng phần tử làm tăng quá nhanh và không phản ánh đúng nhân quả.',
+      },
+      {
+        q: 'Trong hệ kiểu Dynamo, khi đọc và thấy hai version không so sánh được (concurrent) thì hệ thống nên làm gì?',
+        options: ['Chọn version có timestamp lớn hơn', 'Trả cả hai version cho client merge', 'Bỏ qua version cũ, giữ version mới nhất', 'Yêu cầu client ghi lại cả hai'],
+        answer: 1,
+        explain: 'Hai version concurrent có nghĩa là hai ghi diễn ra song song, không có quan hệ nhân quả. Không có cách nào biết version nào "mới hơn" theo nhân quả, nên hệ thống trả cả hai và để client (hoặc nghiệp vụ) merge. Đây là cái chốt của eventual consistency trong Dynamo.',
+      },
+    ],
+    ['design-096']),
+    lesson('022', 22, 'URL frontier: hàng đợi URL cho web crawler với politeness và ưu tiên', 'mid', [
+      'Mô tả thành phần URL frontier trong web crawler: dedupe, normalize URL, politeness per host, hàng đợi ưu tiên',
+      'Viết được hàm next(nowMs) trả về URL có ưu tiên cao nhất trong các host đã đủ thời gian chờ',
+      'Hiểu biến traded-off giữa throughput và politeness: crawl quá nhanh một host bị chặn firewall',
+    ], `### URL frontier là gì
+
+URL frontier là thành phần trung tâm của web crawler: lưu các URL chưa thu thập, chọn URL tiếp theo cần crawl, đảm bảo không crawl lại URL đã xem và không spam một host quá nhiều. Với 1 tỷ trang/tháng (khoảng 400 trang/giây trung bình), frontier phải chịu tải lớn, dedupe hiệu quả và tuân politeness của từng host.
+
+### Chuẩn hóa URL (normalize)
+
+Trước khi đưa URL vào frontier, cần chuẩn hóa để cùng trang web không bị lưu dưới nhiều dạng:
+
+- Viết thường tên host: HTTP://Example.COM/Page → http://example.com/Page
+- Bỏ đoạn fragment (sau #): http://example.com/page#section → http://example.com/page
+- Bỏ cổng mặc định: http://example.com:80/ → http://example.com/, https://example.com:443/ → https://example.com/
+
+Path và query string giữ nguyên (không viết thường, không sắp xếp tham số) vì chúng có thể ảnh hưởng đến nội dung trả về.
+
+~~~java
+static String normalize(String url) {
+    String u = url.trim();
+    int frag = u.indexOf('#');
+    if (frag >= 0) u = u.substring(0, frag);
+    int schemeEnd = u.indexOf("://");
+    if (schemeEnd < 0) return u.toLowerCase();
+    String scheme = u.substring(0, schemeEnd).toLowerCase();
+    String rest = u.substring(schemeEnd + 3);
+    int slash = rest.indexOf('/');
+    String hostPart = (slash < 0) ? rest : rest.substring(0, slash);
+    String pathPart = (slash < 0) ? "" : rest.substring(slash);
+    int colon = hostPart.indexOf(':');
+    String host = hostPart;
+    String port = "";
+    if (colon >= 0) { host = hostPart.substring(0, colon); port = hostPart.substring(colon + 1); }
+    host = host.toLowerCase();
+    boolean defaultPort = (("http".equals(scheme) && "80".equals(port)) || ("https".equals(scheme) && "443".equals(port)));
+    StringBuilder sb = new StringBuilder();
+    sb.append(scheme).append("://").append(host);
+    if (!defaultPort && !port.isEmpty()) sb.append(":").append(port);
+    sb.append(pathPart);
+    return sb.toString();
+}
+~~~
+
+### Dedupe URL
+
+Dùng Bloom filter hoặc HashSet để kiểm tra URL đã xem. Với tỷ tỉ URL, Bloom filter saves RAM (khoảng 10 bit/URL, 1 tỷ URL ≈ 1.25 GB) với sai số nhỏ (false positive). Không dùng cho dedupe nội dung: hai URL khác nhau có thể trả về HTML giống nhau, cần simhash để phát hiện nội dung gần giống.
+
+### Politeness theo host
+
+Mỗi host chỉ được crawl một lần mỗi khoảng thời gian tối th delay (ví dụ 1 giây) và giới hạn số kết nối đồng thời (1-2). Crawler spam một host sẽ bị tường lửa chặn hoặc bị trả lời HTTP 429. Frontier theo dõi thời điểm crawl lần cuối của từng host; chỉ lấy URL từ host đã qua thời gian chờ.
+
+### Hàng đợi ưu tiên (front queue + back queue)
+
+Frontier chia thành hai lớp:
+- Front queue: URL ưu tiên cao (trang chủ, sitemap, trang có PageRank cao) được crawl trước.
+- Back queue: mỗi host một hàng đợi riêng; worker lấy round-robin qua các host để không spam một host.
+
+Worker chọn URL có ưu tiên cao nhất trong các host đã đủ thời gian chờ (politeness), crawl rồi cập nhật thời điểm crawl lần cuối của host đó.
+
+~~~flow
+title: Luong chon URL tu frontier
+dir: TB
+add[Them URL moi] -> norm[Chuan hoa URL]
+norm -> dedup{URL da xem?}
+dedup -> front[Front queue: uu tien cao]: co
+dedup -> back[Back queue: per host]: khong
+front -> next[Chon URL uu tien cao nhat]
+back -> next
+next -> polite{Host da du thoi gian cho?}
+polite -> crawl[Crawl URL]: co
+polite -> wait[Doi den luc du gio]: khong
+crawl -> update[Cap nhat thoi diem crawl cua host]
+~~~
+
+### Ví dụ: crawl 1 tỷ trang/tháng
+
+1 tỷ trang/tháng ≈ 400 trang/giây trung bình, peak cao hơn. Với 1000 worker, mỗi host delay 1 giây, có thể crawl khoảng 1000 host đồng thời. Bloom filter 10 tỷ URL ≈ 1,25 GB RAM. Simhash phát hiện khoảng 30% trang trùng nội dung. DNS cache hit 99% giúp giảm thời gian giải quyết tên miền.
+
+### Ví dụ thực tế trên production
+
+Một hệ thống crawl giá sàn thương mại điện tử từng bị nhà cung cấp chặn IP vì crawl 50 request/giây vào cùng một host, vượt quá giới hạn 5 request/giây trong robots.txt. Sau khi giảm xuống 1 request/giây mỗi host và thêm backoff khi nhận HTTP 429, taux thành công trở lại 98% và không còn IP bị chặn.
+
+### Trả lời mẫu khi phỏng vấn
+
+"URL frontier là bộ não của web crawler: nó quyết định crawl URL nào tiếp theo, khi nào, và với ưu tiên nào. Tôi chuẩn hóa URL trước khi đưa vào frontier: viết thường host, bỏ fragment, bỏ cổng mặc định (80 cho HTTP, 443 cho HTTPS) để cùng trang không bị lưu nhiều lần. Dedupe dùng Bloom filter để tiết kiệm bộ nhớ với tỷ tỉ URL. Politeness là yếu tố quan trọng nhất: mỗi host có độ trễ tối thiểu (ví dụ 1 giây) và số kết nối đồng thời giới hạn, nếu không crawler bị tường lửa chặn. Tôi chia frontier thành front queue (ưu tiên cao) và back queue (mỗi host một hàng đợi, lấy round-robin). Worker chọn URL ưu tiên cao nhất trong các host đã đủ thời gian chờ, crawl rồi cập nhật lastCrawl của host. Nếu cần crawl trang JavaScript-rendered (SPA), tôi dùng headless browser hoặc tìm API nội bộ của trang thay vì render toàn bộ trang."
+
+### Liên hệ phỏng vấn
+Interviewer có thể hỏi tiếp: crawl trang JavaScript-rendered (SPA) làm thế nào? Xử lý freshness: crawl lại trang nào trước? Làm sao tránh duplicate content penalty khi index vào search engine? Robots.txt thay đổi thì xử lý ra sao? DNS amplification là gì và phòng ngừa thế nào?
+`,
+    {
+      title: 'Implement Frontier.next(nowMs) với politeness per host',
+      prompt: `Lớp {{Frontier}} dưới đây chưa triển khai {{add}}, {{next}} và {{isSeen}}. Hãy triển khai:
+
+- {{add(url, host, priority, nowMs)}}: chuẩn hóa URL (viết thường host, bỏ fragment, bỏ cổng mặc định), kiểm tra dedupe, nếu chưa thấy thì thêm vào hàng đợi với priority và host.
+- {{next(nowMs)}}: trả về URL có priority cao nhất trong các host đã đủ thời gian chờ (lastCrawl[host] + POLITENESS_MS <= nowMs). Nếu không có URL nào được phép, trả về null. Sau khi trả về, cập nhật lastCrawl[host] = nowMs.
+- {{isSeen(url)}}: kiểm tra URL (sau chuẩn hóa) đã được thêm chưa.
+
+POLITENESS_MS = 1000 ms (1 giây). Host chưa từng crawl thì được phép ngay (lastCrawl chưa có → coi như 0).`,
+      starter: `import java.util.*;
+
+class Frontier {
+    void add(String url, String host, long priority, long nowMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String next(long nowMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean isSeen(String url) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        Frontier f = new Frontier();
+
+        f.add("http://Example.COM/page", "example.com", 10, 0);
+        String r1 = f.next(0);
+        check("next() trả về URL vừa thêm", "http://example.com/page".equals(r1), String.valueOf(r1));
+
+        f.add("http://example.com/other", "example.com", 20, 0);
+        String r2 = f.next(0);
+        check("cùng host chưa đủ thời gian chờ: null", r2 == null, String.valueOf(r2));
+
+        f.add("http://other.com/x", "other.com", 5, 0);
+        String r3 = f.next(0);
+        check("host khác: crawl ngay", "http://other.com/x".equals(r3), String.valueOf(r3));
+
+        f.add("http://example.com/page2", "example.com", 30, 500);
+        String r4 = f.next(500);
+        check("vẫn chưa đủ delay tại 500ms: null", r4 == null, String.valueOf(r4));
+        String r5 = f.next(1000);
+        check("đủ delay tại 1000ms: trả về page2", "http://example.com/page2".equals(r5), String.valueOf(r5));
+
+        Frontier g = new Frontier();
+        g.add("HTTP://Example.COM/page", "example.com", 1, 0);
+        check("isSeen sau khi add", g.isSeen("http://example.com/page"), String.valueOf(g.isSeen("http://example.com/page")));
+        g.add("http://example.com/page#section", "example.com", 2, 0);
+        String r6 = g.next(0);
+        check("URL trùng sau normalize không thêm lại", r6 != null, String.valueOf(r6));
+        String r7 = g.next(1000);
+        check("chỉ có 1 URL trong hàng đợi", r7 == null, String.valueOf(r7));
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Frontier {
+    private static final long POLITENESS_MS = 1000;
+    private final Set<String> seen = new HashSet<>();
+    private final List<Entry> queue = new ArrayList<>();
+    private final Map<String, Long> lastCrawl = new HashMap<>();
+
+    static String normalize(String url) {
+        String u = url.trim();
+        int frag = u.indexOf('#');
+        if (frag >= 0) u = u.substring(0, frag);
+        int schemeEnd = u.indexOf("://");
+        if (schemeEnd < 0) return u.toLowerCase();
+        String scheme = u.substring(0, schemeEnd).toLowerCase();
+        String rest = u.substring(schemeEnd + 3);
+        int slash = rest.indexOf('/');
+        String hostPart = (slash < 0) ? rest : rest.substring(0, slash);
+        String pathPart = (slash < 0) ? "" : rest.substring(slash);
+        int colon = hostPart.indexOf(':');
+        String host = hostPart;
+        String port = "";
+        if (colon >= 0) { host = hostPart.substring(0, colon); port = hostPart.substring(colon + 1); }
+        host = host.toLowerCase();
+        boolean defaultPort = (("http".equals(scheme) && "80".equals(port)) || ("https".equals(scheme) && "443".equals(port)));
+        StringBuilder sb = new StringBuilder();
+        sb.append(scheme).append("://").append(host);
+        if (!defaultPort && !port.isEmpty()) sb.append(":").append(port);
+        sb.append(pathPart);
+        return sb.toString();
+    }
+
+    void add(String url, String host, long priority, long nowMs) {
+        String norm = normalize(url);
+        if (seen.contains(norm)) return;
+        seen.add(norm);
+        String h = (host == null || host.isEmpty()) ? hostOf(norm) : host.toLowerCase();
+        queue.add(new Entry(norm, h, priority));
+    }
+
+    String next(long nowMs) {
+        int bestIdx = -1;
+        long bestPriority = Long.MIN_VALUE;
+        for (int i = 0; i < queue.size(); i++) {
+            Entry e = queue.get(i);
+            Long last = lastCrawl.get(e.host);
+            long earliest = (last == null) ? 0 : last + POLITENESS_MS;
+            if (earliest > nowMs) continue;
+            if (bestIdx < 0 || e.priority > bestPriority) {
+                bestIdx = i;
+                bestPriority = e.priority;
+            }
+        }
+        if (bestIdx < 0) return null;
+        Entry best = queue.remove(bestIdx);
+        lastCrawl.put(best.host, nowMs);
+        return best.url;
+    }
+
+    boolean isSeen(String url) {
+        return seen.contains(normalize(url));
+    }
+
+    static String hostOf(String norm) {
+        int schemeEnd = norm.indexOf("://");
+        if (schemeEnd < 0) return norm;
+        String rest = norm.substring(schemeEnd + 3);
+        int slash = rest.indexOf('/');
+        String hostPart = (slash < 0) ? rest : rest.substring(0, slash);
+        int colon = hostPart.indexOf(':');
+        return (colon < 0) ? hostPart : hostPart.substring(0, colon);
+    }
+}
+
+class Entry {
+    final String url;
+    final String host;
+    final long priority;
+    Entry(String url, String host, long priority) {
+        this.url = url; this.host = host; this.priority = priority;
+    }
+}`,
+      hints: [
+        'add: chuẩn hóa URL bằng normalize(), kiểm tra seen.contains trước khi thêm.',
+        'next: lặp hàng đợi, bỏ qua host chưa đủ thời gian chờ (lastCrawl[host] + POLITENESS_MS > nowMs), chọn priority cao nhất.',
+        'Sau khi trả về URL, cập nhật lastCrawl.put(host, nowMs) để host đó phải đợi thêm POLITENESS_MS.',
+      ],
+      explain: `URL frontier thể hiện trade-off giữa throughput và politeness: crawl nhanh thì nhiều trang nhưng dễ bị chặn. Lỗi hay gặp là quên chuẩn hóa URL (cùng trang lưu nhiều dạng), quên dedupe (crawl lại URL cũ), hoặc không theo dõi lastCrawl per host (spam một host). Trong thực tế, Bloom filter thay HashSet khi tỷ tỉ URL, và politeness delay đọc từ robots.txt của từng host thay vì hard-code 1 giây.`,
+    },
+    [
+      {
+        q: 'Mục đích chính của URL frontier trong web crawler là gì?',
+        options: ['Lưu trữ HTML của các trang đã crawl', 'Chọn URL tiếp theo cần crawl, dedupe và tuân politeness per host', 'Render JavaScript của trang web', 'Lưu chỉ mục tìm kiếm'],
+        answer: 1,
+        explain: 'URL frontier quản lý hàng đợi URL chưa crawl, chọn URL tiếp theo, tránh crawl lại URL đã xem (dedupe) và không spam một host (politeness). Lưu HTML và chỉ mục là vai trò của thành phần khác.',
+      },
+      {
+        q: 'Khi chuẩn hóa URL, điều nào sau đây KHÔNG được làm?',
+        options: ['Viết thường tên host', 'Bỏ đoạn fragment (sau #)', 'Bỏ cổng mặc định (80 cho HTTP, 443 cho HTTPS)', 'Viết thường toàn bộ path và query string'],
+        answer: 3,
+        explain: 'Chỉ viết thường host, bỏ fragment và bỏ cổng mặc định. Path và query string giữ nguyên vì chúng có thể ảnh hưởng đến nội dung server trả về (ví dụ /Page và /page có thể là hai trang khác nhau).',
+      },
+      {
+        q: 'Politeness per host có nghĩa là gì?',
+        options: ['Mỗi host chỉ được crawl một lần mỗi khoảng thời gian tối thiểu', 'Mỗi host chỉ được crawl một URL', 'Tất cả host được crawl cùng lúc', 'Chỉ crawl host có tên miền .com'],
+        answer: 0,
+        explain: 'Politeness per host giới hạn tần suất crawl của mỗi host (ví dụ 1 request/giây) và số kết nối đồng thời, tránh làm quá tải hoặc bị tường lửa chặn.',
+      },
+    ],
+    ['design-095'])
   );
 })();
