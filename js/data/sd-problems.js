@@ -12442,5 +12442,1948 @@ Ngan hang so mo tai khoan online: 50.000 ho so/ngay, ban dau 60% tu dong duyet, 
     'Luat yeu cau luu anh CCCD 7 nam nhung khach yeu cau xoa anh (GDPR-like): ban xu lu xung dot nay ra sao?'
   ],
   related: ['design-001']
+},
+{
+  id: 'sd-082',
+  title: 'Dat phong khach san nhieu kenh: khoi phong tam, cap phat ton theo kenh, chong overbook, bo dem, hoan tien',
+  kind: 'enterprise',
+  level: 'senior',
+  prompt: `Ban thiet ke he thong dat phong khach san ho tro nhieu kenh ban (website nha hang, OTA, GDS). Ye cau: khach dat phong qua website hoac OTA, he thong phai khong duoc dat trung mot phong hai lan (chong overbook), khoi phong tam khi khach dang chon va thanh toan, dong bo ton kho phong voi tung kenh (moi kenh co bo nhom ton kho hay chia rip voi he so overbook phep nhan), xu ly huy don va hoan tien bat dong bo. Quy mo: 200 khach san, 50.000 phong, 30.000 don/ngay, peak 80 don/giay, SLA xac nhan dat duoi 2 giay. Ban co 45 phut.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Lam ro chuc nang: dat phong theo kenh, khoi phong tam TTL, cap phat ton theo kenh, chong overbook, huy don, hoan tien. Phi chuc nang: khong overbook, xac nhan duoi 2 giay, ton kho OTA chuan cuoi, hoan tien duoi 30 phut. Hoi ro: OTA ket noi webhook hay polling, ton kho rip nhau hay rip theo kenh, he so overbook moi kenh bao nhieu, thoi gian hold bao lau, hieu luc hoa don hoan tien. Bo ngoai: xu ly check-in offline, quy dinh gia kiem soat chinh phu.` },
+    { name: 'Estimation', minutes: 5, guide: `30.000 don/ngay ~ 0.35/s, peak 80/s. Moi don: kiem tra ton 1-2 lan, ghi booking 1-2 lan, gui webhook OTA 0-1 lan. Peak ghi DB khoang 200-300/s, can sharding theo hotel_id. Ton kho trong memory (Redis) de doc nhanh, ghi DB bat dong bo. Luu lich su booking 2 nam, luu lich su ton kho hang ngay.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /bookings (idem_key, kenh, hotel, loai phong, check_in, check_out), POST /bookings/{id}/hold (khoi tam, TTL), POST /bookings/{id}/confirm, POST /bookings/{id}/cancel, POST /webhook/ota (cap nhat ton), GET /inventory/{hotel}/{loai}/{ngay}. Bang: hotel, room_type, inventory_channel (kenh, hotel, loai_phong, ngay, tong, da_cap_phat, he_so_overbook, version), hold (hold_id, hotel, loai_phong, check_in, check_out, so_luong, het_han, trang_thai, idem_key), booking (id, idem_key, kenh, hotel, loai_phong, check_in, check_out, khach, trang_thai, tong_tien, tao_luc), booking_room, payment, refund.` },
+    { name: 'High-level design', minutes: 15, guide: `Client -> API Gateway -> Booking Service (lenh dat, idempotency, state machine) -> Inventory Service (ton kho theo kenh, Redis + DB, SELECT FOR UPDATE hoac version optimistic) -> Payment Service. Dong bo OTA: Inventory Service pushes ton kho cap nhat qua message queue (Kafka) den OTA Sync Worker, worker goi webhook OTA hoac polling lai trang thai phong. Huy hoan tien: Cancel Service giai phong hold, tra lai ton, Payment Service hoan tien, ghi log khoi phuc. Orchestration dung saga, khong dual-write.` },
+    { name: 'Deep dive', minutes: 15, guide: `Dao sau: idempotency key cho POST /bookings va gui ket qua OTA. Chong overbook: khoi phong tam dat lock tai inventory_channel row, TTL het han tu phong tro lai kho. Cap phat theo kenh: moi kenh co tong nhan va he so overbook, da_cap_phat <= tong * (1 + he_so_overbook). Xung tranh ton kho: su dung Redis INCR DECR voi Lua hoac DB version, retry otimistic. Ky tu don: mot phong chi duoc xac nhat mot don (state machine: HOLD CONFIRMED CANCELLED, khong co hai CONFIRMED). Huy don: giai phong hold, neu da thanh toan thi hoan tien bat dong bo, cap nhat ton OTA. Giam sat: ty le overbook, so don huy, do tre xac nhan, chenh lech ton OTA, that bai webhook.` }
+  ],
+  rubric: [
+    'Chong overbook: mot phong chi duoc xac nhan mot don, khoi phong tam co TTL',
+    'Cap phat ton kho theo tung kenh, moi kenh co he so overbook phep nhan',
+    'Idempotency key de khong dat trung hoac gui ket qua OTA hai lan',
+    'Dong bo ton kho OTA qua webhook polling, co retry va DLQ',
+    'Xu ly huy don, giai phong hold, hoan tien bat dong bo',
+    'Dong bo du lieu: Redis doc nhanh DB ghi chuan, tranh dual write',
+    'Suc co: het han hold, webhook OTA that lag, thap ton kho, xung tranh cap nhat',
+    'Giam sat: ty le overbook, do tre xac nhan, chenh lech ton, that fai webhook'
+  ],
+  reference: `**Tóm tắt:** Đặt phòng khách sạn nhiều kênh là bài toán **tồn kho phân bổ và không được bán trung phòng**. Ba thì chuốt: (1) khởi phòng tạm có TTL để khách thanh toán, (2) cấp phát tồn kho theo mỗi kênh với hệ số overbook được phép, (3) idempotency key để lệnh đặt chỉ được xử lý một lần. Đồng bộ OTA qua message queue webhook, xử lý hủy và hoàn tiền bat dong bo.
+
+### Yeu cau va quy mo
+- 200 khach san, 50.000 phong, 30.000 don ngay (~0.35/s), peak 80 don giay.
+- SLA xac nhan dat duoi 2 giay, ton kho OTA phai chuan cuoi phut.
+- Hoan tien duoi 30 phut sau khi huy, khong duoc du tien hai lan.
+- Mot phong chi duoc xac nhan mot don (khong overbook ngoai he so phep).
+
+### Uoc luong tai
+- Peak 80 don giay -> ghi DB khoang 200 300 lan giay (kiem tra ton, ghi booking, cap nhat ton), can sharding theo hotel_id.
+- Ton kho o Redis de doc nho, ghi DB bat dong bo de khong block luong dat.
+- Luu lich su booking 2 nam, luu lich su ton kho hang ngay de doi soat.
+
+### API va mo hinh du lieu
+POST /bookings {idem_key, kenh, hotel_id, loai_phong, check_in, check_out} -> tao don.
+POST /bookings/{id}/hold {ttl_giay} -> khoi phong tam, tra hold_id.
+POST /bookings/{id}/confirm -> xac nhan, chuyen HOLD sang CONFIRMED.
+POST /bookings/{id}/cancel -> huy, giai phong hold, bat dau hoan tien neu da thanh toan.
+POST /webhook/ota {hotel_id, loai_phong, ngay, ton_con_lai} -> cap nhat ton tren OTA.
+GET /inventory/{hotel_id}/{loai_phong}/{ngay} -> tra ton theo tung kenh.
+
+Bang du lieu:
+- hotel(id, ten, thanh_pho)
+- room_type(hotel_id, ma_loai, ten_loai)
+- inventory_channel(kenh, hotel_id, ma_loai, ngay, tong_so, da_cap_phat, he_so_overbook, version)
+- hold(hold_id, hotel_id, ma_loai, check_in, check_out, so_luong, het_han, trang_thai, idem_key)
+- booking(id, idem_key, kenh, hotel_id, ma_loai, check_in, check_out, khach_id, trang_thai, tong_tien, tao_luc)
+- booking_room(booking_id, so_phong)
+- payment(booking_id, trang_thai, so_tien, thanh_toan_luc)
+- refund(refund_id, booking_id, so_tien, trang_thai, tao_luc)
+Trang thai don: PENDING, HOLD, CONFIRMED, CANCELLED, REFUNDED.
+
+### Luong dat phong (chong overbook)
+1. Khach chon phong tren Website hoac OTA, goi POST /bookings voi idem_key.
+2. Booking Service kiem tra idempotency: neu idem_key da xu ly tra ket qua cu.
+3. Booking Service goi Inventory Service: lock inventory_channel row FOR UPDATE hoac version, kiem tra da_cap_phat < tong_so * (1 + he_so_overbook).
+4. Neu du ton: tao hold trang thai HOLD het_han = now + TTL, tang da_cap_phat, commit.
+5. Khach thanh toan: goi confirm, chuyen don sang CONFIRMED, gan phong so_phong.
+6. Neu het han hold chua thanh toan: scheduler giai phong hold, giam da_cap_phat, phong tro lai kho.
+7. Xac nhan gui ve khach, dong bo ton kho moi kenh qua webhook.
+
+~~~seq
+title: Luong dat phong khong overbook
+actors: Khach Website OTA Booking Service Inventory Service Payment
+Khach -> Website: chon phong, nhan hold
+Website -> Booking Service: POST /bookings (idem_key)
+Booking Service -> Inventory Service: lock ton kiem tra da_cap_phat
+Inventory Service --> Booking Service: du ton, tao hold TTL
+Booking Service -> Payment: tao don thanh toan
+Payment --> Booking Service: da thanh toan
+Booking Service -> Inventory Service: xac nhan CONFIRMED, gan phong
+Booking Service --> Website: tra ma xac nhan
+Booking Service -> OTA: cap nhat ton kho qua webhook
+~~~
+
+### Dong bo ton kho OTA
+- Moi kenh Website OTA A OTA B co mot inventory_channel dong rieng voi tong_so va he_so_overbook.
+- Khi ton thay doi Inventory Service nhan su kien vao Kafka topic inventory changed.
+- OTA Sync Worker doc su kien, goi POST /webhook/ota cua tung OTA. Neu webhook that bai vao DLQ, retry voi backoff, cuoi cung canh bao ops.
+- Tu dong polling lai trang thai phong tu OTA extranet moi 15 phut de chinh sua chenh lech.
+
+### Xu ly bo dem, huy don, hoan tien
+- Hold co TTL mac dinh 15 phut. Het han tu dong: giai phong hold, cong lai da_cap_phat.
+- Huy don chua thanh toan: giai phong hold ngay, khong can hoan tien.
+- Huy don da thanh toan: Payment Service bat dau hoan tien, don chuyen sang REFUNDING, xong thi REFUNDED. Ghi log de kiem tra.
+- Neu thanh toan that bai sau khi CONFIRMED ngan hang tra loi cham: don co trang thai PENDING PAYMENT, bao khach thanh toan lai hoac huy va hoan tien.
+
+### Suc co va phuc hoi
+| Suc co | Anh huong | Cach xu ly |
+|---|---|---|
+| Het han hold chua thanh toan | Phong bi kip tap, khach bi khoi | Scheduler giai phong hold, cong lai ton, thong bao khach |
+| Xung tranh cap nhat ton hai don cung luc | Duoc phep overbook vuot he so | Lock row, optimistic version, don sau bi tu choi hoac dua hang doi |
+| Webhook OTA that lag | Ton OTA sai, nguy co overbook tren OTA | DLQ, retry backoff, canh bao ops, polling chinh sua |
+| Nhan thanh toan cham | Don CONFIRMED chua co tien | Trang thai PENDING PAYMENT, chuong trinh huy hoan tien neu qua han |
+| DB Inventory het ton | Khach khong dat duoc | Fallback doc tu cache Redis, alert ops, scale replica |
+
+### Giam sat
+- Ty le overbook thuc te so voi he so phep cua moi kenh.
+- Do tre xac nhan dat tu request den CONFIRMED, muc tieu 2 giay.
+- So don huy, so hold het han, ty le hoan tien thanh cong.
+- Chenh lech ton kho DB vs OTA diff khac 0 canh bao.
+- That bai webhook OTA, so tin trong DLQ.
+
+### Vi du doi thuc
+He thong dat phong 200 khach san: 30.000 don ngay, peak 80/s. Ban dau khong co idempotency client retry khi mang cham tao 500 don trung, phong bi ban hai lan. Nhom xu ly: them idempotency key giam trung 100%, dat hold co TTL 15 phut, he so overbook OTA A 5 van phong, OTA B 0 khach le, dong bo webhook voi DLQ. Ket qua: don trung 0, ty le overbook duoi 0,1%, xac nhan duoi 2 giay 99%, hoan tien duoi 30 phut 100%.
+
+### Tra loi mau khi pham van
+Toi thiet ke he thong dat phong quanh ba quy tac: mot phong chi duoc xac nhan mot don, moi kenh co bo ton kho va he so overbook dau vao, va moi lenh dat mang idempotency key. Luong: khach chon phong, he thong khoi phong tam co TTL, kiem tra ton kho khoi luong lock inventory row, khach thanh toan thi xac nhan CONFIRMED va gan phong, het han hold thi giai phong. Ton kho moi kenh duoc dong bo qua Kafka va webhook toi OTA, that bai vao DLQ co retry. Huy don giai phong hold, da thanh toan thi hoan tien bat dong bo. Toi giam sat ty le overbook, do tre xac nhan, chenh lech ton OTA va that fai webhook.
+
+> Senior tip: Chua can auto scaling ngay dau tien, can chinh xac he so overbook cua tung kenh OTA chac luong thi phep overbook cao, website ban le thi giam hoac khong phep. Khoi phong tam phai co TTL ngau nho, nguoc lai phong se bi khoi lon ma khong bao gio ban duoc. Idempotency key phai duoc sinh boi client va luu o ung dung, khong dua vao DB auto increment, nguoc lai retry lai se tao nhieu don trung.`,
+  followups: [
+    'Neu mot OTA tra webhook cham hon 2 giay vuot SLA xac nhan ban xu ly ra sao ma khong lam tre luong dat khach',
+    'Hai khach dat cung mot phong cung luc xung tranh ton kho ban tranh overbook ra sao va thong bao ai',
+    'OTA B yeu cau rip ton kho khong chia rip voi Website ban thiet ke inventory_channel ra sao de ho tro ca hai che do',
+    'Khach thanh toan thanh cong nhung Booking Service crash truoc khi xac nhan CONFIRMED ban khoi phuc va tra ket qua ra sao'
+  ],
+  related: ['design-001']
+},
+{
+  id: 'sd-083',
+  title: 'Giao hang chang cuoi cung cung ngay: khung gian gio, kho lanh theo do nhiet, chung chi nhan hang, giao tra lai',
+  kind: 'enterprise',
+  level: 'senior',
+  prompt: `Ban thiet ke he thong giao hang chang cuoi cung cung ngay same day delivery cho san pham tieu thu, bao gom hang lanh thuc pham, thuoc. Ye cau: khach dat don voi khung gian gio giao vi du 9 11h, he thong phan tuy shipper toi don, theo doi trang thai don realtime, theo do nhiet kho lanh trong toan trinh giao, chung chi nhan hang anh chu ky, va xu ly giao tra lai reverse logistics. Quy mo: 50.000 don ngay, 5.000 shipper, 200 kho micro fulfillment, 20% don hang lanh, SLA giao dung khung gio 99%. Ban co 45 phut.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Lam ro chuc nang: dat don khung gio, phan tuy shipper, theo doi realtime, kho lanh theo do nhiet, chung chi nhan hang, giao tra lai. Phi chuc nang: giao dung khung gio 99%, cap nhat trang thai duoi 10 giay, bao cao do nhiet lanh, khong mat hang. Hoi ro: khung gio bao rong, shipper nhan vien hay do thue, kho lanh nhiet do bao nhieu, chung chi nhan hang bang gi, giao tra lai lay hang nguoc dau diem nao. Bo ngoai: giao trong ngay tu khach, hoan toan vien kho xa.` },
+    { name: 'Estimation', minutes: 5, guide: `50.000 don ngay ~ 0.58/s, peak sang chieu 5x 3 don moi, 15/s cap nhat vi tri shipper. Moi shipper gui vi tri moi 30 giay 5.000 x 2 = 10.000 vi tri phut 167/s. WebSocket push trang thai den khach 50.000 x 3 lan 4/s. Luu lich su don 6 thang, vi tri shipper luu 7 ngay.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /orders khung_gio, dia_chi, hang_lanh, POST /orders/{id}/assign-shipper, PUT /shipper/{id}/location, GET /orders/{id}/tracking, POST /orders/{id}/pod anh chu_ky, POST /orders/{id}/return-request. Bang: order id, khung_gio, dia_chi, hang_lanh, trang_thai, shipper_id, kho_id, tao_luc, order_event order_id, trang_thai, thoi_gian, ghi_chu, shipper id, trang_thai, vi_tri_hien_tai, cap_lanh, shipper_location shipper_id, lat, lng, thoi_gian, temperature_log order_id, nhiet_do, thoi_gian, giao_tranh_khi_nao, pod order_id, anh, chu_ky, thoi_gian, return_request order_id, ly_do, trang_thai, lay_hang_luc.` },
+    { name: 'High-level design', minutes: 15, guide: `Client API Gateway Order Service dat don, dat khung gio, state machine Dispatch Service phan tuy shipper theo khoang cach, tai trong, kinh nghiem Shipper App nhan don, cap nhat vi tri, cap nhat trang thai Customer App theo doi realtime. Cold chain: kho lanh co cam bien nhiet, du lieu gui qua MQTT IoT hub vao Temperature Service, canh bao neu nhiet do vuot ngưỡng. POD: shipper chup anh chu ky, luu Object Storage. Reverse: Return Service tao yeu cau tra, shipper nhan hang nguoc ve kho.` },
+    { name: 'Deep dive', minutes: 15, guide: `Dao sau: phan tuy shipper dung Redis GEO GEORADIUS hoac PostGIS de tim shipper gan nhat, dat lock don de khong giao hai shipper. Khung gio giao: sap xep don theo khoang han, uu tien don som het han, bo dem shipper trong khoang 30 phut. Kho lanh: cam bao nhiet moi 1 5 phut, neu nhiet do vuot ngưỡng vi du 8C cho thuc pham lanh canh bao, shipper phai tra ve kho, khong giao. POD: anh va chu ky luu signed URL, khach xac nhan nhan hang thi don giao thanh cong. Giao tra lai: shipper lay hang nguoc, kho kiem tra hang, hoan tien hoac doi hang. Giam sat: ty le giao dung khung gio, do tre cap nhat vi tri, canh bao nhiet do, ty le POD thieu.` }
+  ],
+  rubric: [
+    'Dat don voi khung gio giao, uu tien don som het han',
+    'Phan tuy shipper toi uu khoang cach tai trong, khong giao hai shipper cung don',
+    'Them doi trang thai don realtime WebSocket, duoi 10 giay',
+    'Kho lanh cam bao nhiet, canh bao vuot ngưỡng, khong giao neu qua nguong',
+    'Chung chi nhan hang anh chu ky, luu signed URL',
+    'Giao tra lai lay hang nguoc, kiem tra, hoan tien doi hang',
+    'Dong bo du lieu: shipper vi tri tuc thoi, luu lich su han che',
+    'Suc co: shipper mat ket noi, kho lanh qua nguong, mat POD, don tre khung gio'
+  ],
+  reference: `**Tóm tắt:** Giao hang chang cuoi cung ngay la bai toan phan phoi co rang buoc thoi gian va nhiet do. Ba then chuot: (1) phan tuy shipper gan nhat theo khoang cach tai trong, khong giao mot don cho hai shipper; (2) cold chain cam bao nhiet lien tac, vuot ngưỡng thi tu choi giao va gui ve kho; (3) chung chi nhan hang POD bang anh chu ky la bang chung giao thanh cong. Giao tra lai la quy trình ngược: shipper lay hang ve kho, kiem tra, hoan tien hoac doi hang.
+
+### Yeu cau va quy mo
+- 50.000 don ngay 0.58/s, peak 5x 3 don moi giay, 15/s cap nhat vi tri shipper.
+- 5.000 shipper, 200 kho micro fulfillment, 20% don hang lanh.
+- SLA giao dung khung gio 99%, cap nhat trang thai duoi 10 giay.
+- Bao cao nhiet do kho lanh lien tac, canh bao neu vuot ngưỡng vi du 8C.
+
+### Uoc luong tai
+- 5.000 shipper x 2 vi tri phut = 10.000 vi tri phut 167/s, luu 7 ngay.
+- Push trang thai den khach 50.000 don x 3 lan 4/s, WebSocket.
+- Tim shipper gan nhat: Redis GEO hoac PostGIS, query duoi 50 ms.
+- Luu lich su don 6 thang, vi tri shipper 7 ngay.
+
+### API va mo hinh du lieu
+POST /orders {khach_id, kho_id, khung_gio, dia_chi, hang_lanh, danh_sach_san_pham} -> tao don.
+POST /orders/{id}/assign-shipper {shipper_id} -> gan don, chuyen sang ASSIGNED.
+PUT /shipper/{id}/location {lat, lng} -> cap nhat vi tri tuc thoi.
+GET /orders/{id}/tracking -> tra trang thai, vi tri shipper, du kiem du bao.
+POST /orders/{id}/pod {anh, chu_ky} -> chung chi nhan hang, chuyen sang DELIVERED.
+POST /orders/{id}/return-request {ly_do} -> yeu cau giao tra lai.
+
+Bang du lieu:
+- order id, khach_id, kho_id, khung_gio_bat_dau, khung_gio_ket_thuc, dia_chi, hang_lanh, trang_thai, shipper_id, tao_luc
+- order_event order_id, trang_thai, thoi_gian, ghi_chu
+- shipper id, ten, trang_thai, vi_tri_hien_tai, co_cap_lanh, tai_trong_toi_da
+- shipper_location shipper_id, lat, lng, thoi_gian
+- temperature_log order_id, nhiet_do, thoi_gian, ngoai_nguong
+- pod order_id, anh_url, chu_ky, thoi_gian
+- return_request order_id, ly_do, trang_thai, lay_hang_luc, hoan_tien_luc
+Trang thai don: PENDING, ASSIGNED, PICKED_UP, IN_TRANSIT, DELIVERED, FAILED, RETURNED.
+
+### Luong giao hang same day
+1. Khach dat don voi khung gio giao, Order Service tao don PENDING, dat kho hang tu micro fulfillment gan nhat.
+2. Dispatch Service tim shipper co cap lanh neu hang lanh gan kho nhat qua Redis GEO, lock don, gan shipper ASSIGNED.
+3. Shipper nhan don, lay hang kho, quet ma don, chuyen PICKED UP.
+4. Shipper di giao, cap nhat vi tri moi 30 giay, Customer App theo doi realtime.
+5. Neu hang lanh: cam bao nhiet moi 1 5 phut, neu vuot ngưỡng canh bao, shipper tra ve kho, don FAILED.
+6. Khach nhan hang: shipper chup anh chu ky POD, chuyen DELIVERED, don giao thanh cong.
+7. Khach yeu cau tra: Return Service tao yeu cau, shipper lay hang nguoc ve kho, kho kiem tra, hoan tien hoac doi hang.
+
+~~~seq
+title: Luong giao hang cung ngay voi kho lanh va POD
+actors: Khach Order Service Dispatch Service Shipper Kho Khach hang
+Khach -> Order Service: dat don khung gio, hang lanh
+Order Service -> Dispatch Service: tim shipper gan kho, co cap lanh
+Dispatch Service -> Shipper: gui don ASSIGNED
+Shipper -> Kho: lay hang, quet ma don
+Shipper --> Order Service: PICKED UP
+Shipper -> Shipper: doc nhiet don luan, canh bao neu vuot nguong
+Shipper -> Khach hang: giao hang, chup anh chu ky POD
+Shipper --> Order Service: POD, chuyen DELIVERED
+Order Service --> Khach hang: thong bao giao thanh cong
+~~~
+
+### Cold chain kho lanh
+- Moi don hang lanh duoc gán shipper co xe cap lanh, kho hang o kho lanh.
+- Thiet cam bao nhiet gui du lieu qua MQTT den Temperature Service moi 1 5 phut.
+- Neu nhiet do vuot ngưỡng vi du 8C voi thuc pham lanh, 18C voi dong hang canh bao ngay, shipper phai tra hang ve kho, don FAILED, khong giao.
+- Luu lich su nhiet de de kiem tra chat luong, tra khach neu can.
+
+### Chung chi nhan hang POD
+- Shipper chup anh hang giao va lay chu ky dien tu hoac OTP khach xac nhan.
+- Anh va chu ky luu Object Storage, signed URL het han, chi khach va shop xem.
+- Don chi duoc danh dau DELIVERED khi co POD hop le. Mat POD don FAILED, canh bao ops.
+
+### Giao tra lai reverse logistics
+- Khach yeu cau tra trong 1 2 ngay, Return Service tao yeu cau, uu tien shipper qua khu vuc.
+- Shipper lay hang nguoc, quet ma don, chuyen RETURNED.
+- Kho kiem tra hang: con moi hoan lai kho, hoan tien doi hang; hu hoi khong hoan tien.
+- Giam sat ty le tra, thoi gian xu ly tra, ti le hang hu hoi.
+
+### Suc co va phuc hoi
+| Suc co | Anh huong | Cach xu ly |
+|---|---|---|
+| Shipper mat ket noi | Khong the theo doi vi tri, kho nghen | Luu vi tri cuoi, hien thi dang cap nhat, shipper goi tiep nhan khi hoi ket noi |
+| Kho lanh vuot nguong | Hang het chat luong, nguy co | Canh bao, shipper tra ve kho, don FAILED, kho kiem tra |
+| Mat POD khach khong nhan | Don khong xac nhan giao | Shipper tra lai kho, don FAILED, lien he khach |
+| Don tre khung gio | Khach phan khop, khieu nai | Uu tien don som het han, bo dem shipper, cap nhat khach |
+| Hai shipper nhan cung don | Giao trung, don nhuan | Lock don, shipper sau bi tu choi, chi mot shipper giao |
+
+### Giam sat
+- Ty le giao dung khung gio muc tieu 99%.
+- Do tre cap nhat vi tri shipper muc tieu 10 giay.
+- So canh bao nhiet do lanh, ty le don lanh bi tu choi.
+- Ty le POD thiep, ty le giao thanh cong, ty le tra.
+- So don tre khung gio, thoi gian xu ly tra trung binh.
+
+### Vi du doi thuc
+He thong giao hang cung ngay: 50.000 don ngay, 20% hang lanh. Ban dau khong co cam bao nhiet 300 don lanh het chat luong thang, khach khieu nai. Nhom xu ly: them cam bao nhiet MQTT, nguong 8C, shipper tra ve kho neu vuot nguong, them POD anh chu ky, bo dem shipper 30 phut. Ket qua: don lanh het chat luong 0, ty le giao dung khung gio tang tu 88% len 99%, khieu nai hang lanh giam 90%.
+
+### Tra loi mau khi pham van
+Toi thiet ke he thong giao cung ngay quanh ba than: phan tuy shipper gan nhat va kho khung gio, cold chain cam bao nhiet tuan tu, va POD la dieu kien giao thanh cong. Luong: khach dat don khung gio, Order Service dat kho, Dispatch gan shipper gan kho co cap lanh, shipper lay hang va cap nhat vi tri tuc thoi. Hang lanh cam bao nhiet lien tac, vuot nguong thi tra ve kho. Khach nhan hang thi shipper chup anh chu ky POD, don giao thanh cong. Tra lai shipper lay hang nguoc, kho kiem tra hoan hoac hoan tien. Toi giam sat ty le giao dung khung gio, do tre vi tri, canh bao nhiet do, ty le POD.
+
+> Senior tip: Khong can he thong phan tuy phuc tap ngay dau, co the bat dau bang danh sach don sap xep theo khoang han va shipper chon don tu dong. Nhung cold chain cam bao nhiet va POD anh chu ky la hai phan khong the bo qua neu giao hang lanh va can chung chi nhan hang. Khung gio giao nen bo dem 30 phut de shipper co thoi gian den kho va di giao, tranh don tre vi giao dich kho va giao cach xa nhau.`,
+  followups: [
+    'Neu shipper mat ket noi trong 5 phut trong khi dang giao ban hien thi ra sao va thong bao khach',
+    'Kho lanh vuot nguong nhiet do giua duong ban xu ly hang va don ra sao de khong giao hang het chat luong',
+    'Khach yeu cau giao cung ngay nhung kho hang het kho micro fulfillment khong du ban uu tien va khai bao thi het hang ra sao',
+    'Hai shipper nhan nhan cung mot don do loi phan tuy ban tranh giao trung va hoi phuc ra sao'
+  ],
+  related: ['design-001']
+},
+{
+  id: 'sd-041',
+  title: 'Đặt phòng khách sạn nhiều kênh (website + OTA): chống overbooking, giữ phòng tạm, đồng bộ tồn phòng, huỷ/hoàn tiền',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống đặt phòng cho một chuỗi khách sạn 500 cơ sở: khách đặt qua website trực tiếp, ứng dụng di động, và các OTA (Online Travel Agency — đại lý du lịch trực tuyến) như Booking.com, Agoda, Expedia. Tổng 100.000 phòng, cao điểm 5.000 đặt phòng/giây. Yêu cầu: **tuyệt đối không overbooking** (bán vượt số phòng thực tế), **giữ phòng tạm** 15 phút khi khách đang thanh toán, **đồng bộ tồn phòng hai chiều** với OTA theo thời gian thực, **huỷ và hoàn tiền** tự động theo chính sách. Hệ thống chính (PMS - Property Management System) không được sập khi OTA lỗi. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: xem phòng/trạng thái, đặt phòng (chọn ngày, loại phòng, số khách), giữ phòng tạm 15 phút, thanh toán, huỷ/hoàn tiền theo chính sách (free cancellation, non-refundable), đồng bộ rate/availability sang OTA, nhận booking từ OTA. Non-functional: không overbooking (consistency mạnh), sync OTA < 5 giây, availability cache trễ chấp nhận < 2 giây, p99 đặt phòng < 1 giây, PMS không downtime khi OTA lỗi. Hỏi: rate plan (giá linh hoạt), allotment (phân bổ số phòng cho OTA), channel manager có sẵn không. Out-of-scope: revenue management, housekeeping, POS.` },
+    { name: 'Estimation', minutes: 5, guide: `100k phòng x 365 ngày = 36.5M room-night/năm. Availability matrix: 100k x 365 bit ~ 4.5 MB (bitmap), metadata ~ 50 MB. 5k bookings/s peak -> 5k writes/s trên inventory. Read: khách tìm phòng 50k QPS peak. Sync OTA: 20 OTA x 100k phòng x 365 ngày = 730M record, nhưng chỉ sync delta. Kết luận: inventory dữ liệu nhỏ, hot path là ghi booking và sync OTA. Redis bitmap + Lua script cho atomic hold, Postgres cho booking bền vững.` },
+    { name: 'API & data model', minutes: 5, guide: `POST /bookings {hotel_id, room_type_id, check_in, check_out, guest_count, rate_plan_id, idempotency_key} -> {booking_id, hold_expires_at}. GET /availability?hotel_id&check_in&check_out -> {room_type_id, available_count, rate}. POST /bookings/{id}/confirm (từ thanh toán) -> CONFIRMED. POST /bookings/{id}/cancel -> CANCELLED + refund. OTA sync: POST /ota/rate-avail (delta), POST /ota/bookings (nhận booking từ OTA). Bảng inventory(hotel_id, room_type_id, date, total, allotment_ota, sold, version), booking(id, hotel_id, room_type_id, check_in, check_out, status, hold_expires_at, version).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> API Gateway -> Booking Service -> Inventory Service (Redis bitmap + Lua atomic hold) -> Booking DB (Postgres). OTA Channel Manager <- Message Queue (Kafka) <- Inventory Service (publish delta). OTA Adapter (mỗi OTA một adapter) consume queue, gọi API OTA với retry/backoff. Payment Service callback -> Booking Service confirm/expire hold. Giải thích: hold tạm bằng Redis bitmap TTL 15m, confirm ghi Postgres + giải phóng bitmap, sync OTA async qua queue để PMS không bị chặn.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Atomic hold multi-room: Lua script kiểm tra tất cả ngày trong khoảng check_in->check_out-1 có available, trừ bitmap, đặt TTL 15m. (2) Overbooking prevention: sold count trong Postgres unique constraint (hotel_id, room_type_id, date) + conditional update sold < total. (3) OTA sync: rate/avail delta publish Kafka, adapter retry exponential backoff, circuit breaker; booking từ OTA vào queue ưu tiên cao, idempotent theo OTA booking_id. (4) Allotment: phân bổ quota cho OTA, oversell OTA không ảnh hưởng direct booking. (5) Huỷ/hoàn tiền: state machine booking, refund policy engine, webhook gọi cổng thanh toán. (6) Failure modes: OTA timeout, bitmap leak, double booking race.` }
+  ],
+  rubric: [
+    'Atomic hold: Redis bitmap + Lua script kiểm tra + trừ available cho toàn bộ khoảng ngày, TTL 15 phút tự hết hạn',
+    'Overbooking prevention: conditional UPDATE sold < total trong Postgres, unique constraint trên (hotel, room_type, date)',
+    'OTA sync async: delta publish Kafka, adapter per OTA với retry/backoff/circuit breaker, không chặn PMS',
+    'Allotment management: quota riêng cho OTA, direct booking ưu tiên, oversell OTA không lan sang kênh khác',
+    'Booking state machine: HOLD(15m) -> CONFIRMED -> CHECKED_IN/OUT | CANCELLED -> REFUNDED',
+    'Huỷ/hoàn tiền: policy engine (free/non-refundable/partial), gọi cổng thanh toán async, idempotent',
+    'Idempotency: client idempotency_key, OTA booking_id unique, payment webhook idempotent',
+    'Failure modes: OTA down (queue + retry), bitmap leak (TTL + reconciliation job), PMS/OTA clock skew'
+  ],
+  reference: `**Tóm tắt:** Hệ thống đặt phòng nhiều kênh là bài toán **consistency mạnh ở inventory** (không overbooking) cộng **integration bất đồng bộ với OTA**. Ba trụ cột: (1) **Redis bitmap + Lua atomic hold** — giữ phòng tạm 15 phút nguyên tử cho toàn bộ khoảng ngày, TTL tự giải phóng; (2) **Postgres conditional update** — sold < total là ràng buộc cuối cùng, unique constraint ngăn double booking; (3) **OTA async qua Kafka** — rate/avail delta và booking từ OTA đi qua queue, adapter per OTA với retry/backoff, PMS không bao giờ chờ OTA đồng bộ.
+
+### 1. Yêu cầu và quy mô
+- 500 khách sạn, 100.000 phòng, 20 OTA tích hợp.
+- Cao điểm 5.000 đặt phòng/giây (ngày lễ, sale).
+- Không overbooking: một phòng một đêm chỉ bán một lần.
+- Giữ phòng tạm 15 phút khi khách đang thanh toán.
+- Đồng bộ rate/availability sang OTA < 5 giây; nhận booking từ OTA < 2 giây.
+- Huỷ/hoàn tiền tự động theo chính sách rate plan.
+
+### 2. Ước lượng (có phép tính)
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Room-night/năm | 100.000 phòng x 365 ngày | 36.5 triệu |
+| Bitmap inventory | 100.000 x 365 bit | ~4,5 MB |
+| Metadata inventory | 100.000 room_type x 500 byte | ~50 MB |
+| Booking writes peak | 5.000/s | Redis Lua + Postgres |
+| Read availability | 50.000 QPS peak | Cache Redis bitmap |
+| OTA sync records | 20 OTA x 100k phòng x 365 ngày | 730M (chỉ sync delta) |
+
+Kết luận: Inventory dữ liệu rất nhỏ (chỉ ~50 MB), vừa RAM Redis. Bottleneck là **ghi atomic hold** và **sync OTA đúng thứ tự**.
+
+### 3. Mô hình dữ liệu
+~~~sql
+CREATE TABLE room_type (
+  id BIGINT PRIMARY KEY,
+  hotel_id BIGINT NOT NULL,
+  code VARCHAR(20) NOT NULL,        -- STD, DLX, SUT
+  total_rooms INT NOT NULL,         -- Tổng số phòng loại này tại khách sạn
+  base_rate_minor BIGINT NOT NULL
+);
+CREATE TABLE inventory_daily (
+  hotel_id BIGINT NOT NULL,
+  room_type_id BIGINT NOT NULL,
+  stay_date DATE NOT NULL,
+  total_rooms INT NOT NULL,         -- Tổng phòng có sẵn (có thể < room_type.total do bảo trì)
+  allotment_ota JSONB NOT NULL,     -- {"booking_com": 10, "agoda": 5, "direct": 0} quota cho từng kênh
+  sold_direct INT NOT NULL DEFAULT 0,
+  sold_ota JSONB NOT NULL DEFAULT '{}', -- {"booking_com": 3, "agoda": 2}
+  version BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (hotel_id, room_type_id, stay_date)
+);
+CREATE TABLE booking (
+  id UUID PRIMARY KEY,
+  hotel_id BIGINT NOT NULL,
+  room_type_id BIGINT NOT NULL,
+  check_in DATE NOT NULL,
+  check_out DATE NOT NULL,          -- Không bao gồm ngày check_out (khách trả phòng sáng)
+  guest_count INT NOT NULL,
+  rate_plan_id BIGINT NOT NULL,
+  status VARCHAR(20) NOT NULL,      -- HOLD, CONFIRMED, CANCELLED, CHECKED_IN, CHECKED_OUT, NO_SHOW
+  hold_expires_at TIMESTAMPTZ,
+  payment_id UUID,
+  ota_booking_id VARCHAR(100),      -- Null nếu direct booking
+  ota_channel VARCHAR(30),          -- booking_com, agoda, direct
+  idempotency_key VARCHAR(100) NOT NULL,
+  version BIGINT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (idempotency_key),
+  UNIQUE (ota_booking_id, ota_channel)
+);
+~~~
+- **inventory_daily**: Mỗi dòng là một phòng loại tại một khách sạn cho một ngày lưu trú (stay_date). {{allotment_ota}} phân bổ quota cho từng OTA; {{direct}} không cần quota (ưu tiên cao nhất).
+- **booking**: {{check_out}} không tính là đêm ở (khách trả phòng sáng). {{HOLD}} có {{hold_expires_at}} = now() + 15 phút.
+
+### 4. Atomic Hold — Trái tim chống overbooking
+Khi khách chọn phòng và bấm "Thanh toán", hệ thống phải **giữ phòng cho tất cả các đêm** trong khoảng {{[check_in, check_out)}} nguyên tử:
+
+~~~lua
+-- Redis Lua script: atomic hold cho một booking
+-- KEYS[1] = bitmap:{hotel_id}:{room_type_id} (Redis String bitmap, 1 bit/ngày)
+-- ARGV = check_in_epoch_day, check_out_epoch_day, hold_id, ttl_seconds
+local check_in = tonumber(ARGV[1])
+local check_out = tonumber(ARGV[2])
+local hold_id = ARGV[3]
+local ttl = tonumber(ARGV[4])
+
+-- Kiểm tra tất cả bit từ check_in đến check_out-1 đều là 0 (available)
+for day = check_in, check_out - 1 do
+    local bit = redis.call('GETBIT', KEYS[1], day)
+    if bit == 1 then
+        return {0, 'NOT_AVAILABLE', day}  -- Có ngày đã hết phòng
+    end
+end
+
+-- Tất cả available -> đặt bit = 1 (held)
+for day = check_in, check_out - 1 do
+    redis.call('SETBIT', KEYS[1], day, 1)
+end
+redis.call('EXPIRE', KEYS[1], ttl)  -- TTL 15 phút = 900 giây
+redis.call('HSET', 'hold_meta:' .. hold_id, 'check_in', check_in, 'check_out', check_out)
+return {1, 'HELD', hold_id}
+~~~
+
+**Tại sao đúng?**
+- Redis single-threaded -> script chạy nguyên tử, không request nào xen giữa kiểm tra và đặt bit.
+- Bitmap 1 bit/ngày: 100k phòng x 365 ngày = 36.5M bit ≈ 4,5 MB/room_type, rất nhỏ.
+- TTL 900 giây: tự động giải phóng nếu khách không thanh toán kịp (không cần cron dọn dẹp).
+- {{hold_meta}} lưu metadata để confirm/cancel sau.
+
+### 5. Confirm Booking — Ghi bền vững vào Postgres
+Khi thanh toán thành công (Payment Service callback), Booking Service confirm:
+
+~~~sql
+-- Trong một transaction
+BEGIN;
+
+-- 1. Cập nhật inventory_daily: tăng sold, kiểm tra không vượt total
+UPDATE inventory_daily
+SET sold_direct = sold_direct + 1, version = version + 1
+WHERE hotel_id = $1 AND room_type_id = $2 AND stay_date BETWEEN $3 AND $4 - 1
+  AND (total_rooms - sold_direct - COALESCE((sold_ota->>'booking_com')::int,0) - ...) > 0;
+
+-- Kiểm tra số dòng ảnh hưởng = số đêm (check_out - check_in)
+-- Nếu < số đêm -> ROLLBACK, trả lỗi OVERBOOKING
+
+-- 2. Ghi booking CONFIRMED
+INSERT INTO booking (id, hotel_id, room_type_id, check_in, check_out, status, ...)
+VALUES ($booking_id, $hotel_id, $room_type_id, $check_in, $check_out, 'CONFIRMED', ...);
+
+-- 3. Xoá hold trong Redis (bitmap bit = 0)
+-- (Gọi Redis DEL BIT cho các ngày đã hold)
+COMMIT;
+~~~
+
+- **Conditional update** {{WHERE available > 0}} là ràng buộc cuối cùng: ngay cả khi Redis bitmap lỡ leak (bit=1 nhưng không có hold thật), Postgres vẫn chặn overbooking.
+- Nếu confirm thất bại (hết phòng giữa chừng) -> Payment Service refund tự động.
+
+### 6. OTA Sync — Bất đồng bộ, không chặn PMS
+**Rate/Availability Push (PMS -> OTA):**
+~~~text
+Inventory Service (sau khi booking confirm/huỷ) 
+    -> Tính delta available cho các ngày bị ảnh hưởng
+    -> Publish Kafka topic "ota.rate-avail" (key = hotel_id)
+    -> OTA Adapter (per OTA) consume
+        -> Gọi API OTA (Booking.com XML/JSON, Agoda API, Expedia Rapid)
+        -> Retry exponential backoff (10s, 30s, 2m, 10m, 30m)
+        -> Circuit breaker: lỗi > 50% trong 1 phút -> OPEN 5 phút
+        -> Idempotent: gửi lại cùng availability nếu retry
+~~~
+
+**Booking Pull (OTA -> PMS):**
+~~~text
+OTA gửi booking (webhook/poll) 
+    -> API Gateway -> OTA Booking Queue (Kafka topic "ota.bookings", priority HIGH)
+    -> OTA Booking Worker consume
+        -> Kiểm tra idempotent: UNIQUE (ota_booking_id, ota_channel)
+        -> Validate: phòng còn available trong allotment OTA đó
+        -> Atomic hold bitmap (Lua script) + ghi booking status=CONFIRMED (OTA booking đã thanh toán)
+        -> Publish "booking.created" cho downstream (housekeeping, revenue)
+~~~
+
+- **Allotment**: Mỗi OTA có quota riêng trong {{inventory_daily.allotment_ota}}. Khi OTA booking, chỉ trừ quota OTA đó. Direct booking không bị giới hạn bởi allotment (trừ khi total_rooms hết).
+- **Clock skew**: OTA và PMS có thể khác múi giờ. Luôn lưu {{stay_date}} theo timezone khách sạn (hotel local time), chuyển đổi ở adapter.
+
+### 7. Huỷ và Hoàn tiền
+**State machine booking:**
+~~~text
+HOLD -(thanh toán thành công)-> CONFIRMED
+HOLD -(hết 15 phút / khách huỷ)-> CANCELLED
+CONFIRMED -(khách huỷ trước deadline)-> CANCELLED -> REFUND_PENDING -> REFUNDED
+CONFIRMED -(khách huỷ sau deadline / no-show)-> CANCELLED (no refund)
+CONFIRMED -(check-in)-> CHECKED_IN -> CHECKED_OUT
+~~~
+
+**Refund Policy Engine:**
+- Mỗi {{rate_plan}} gán {{cancellation_policy}}: {{FREE_UNTIL_24H}}, {{FREE_UNTIL_72H}}, {{NON_REFUNDABLE}}, {{PARTIAL_50_PERCENT}}.
+- Huỷ: Booking Service kiểm tra policy, tính số tiền hoàn, gọi Payment Service refund async.
+- Payment Service: idempotent theo {{payment_id + refund_id}}, gọi cổng thanh toán (VNPAY, Stripe, MoMo), webhook callback cập nhật {{booking.refund_status}}.
+
+### 8. Failure Modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| OTA API down 10 phút | Rate/avail không sync, booking từ OTA delay | Queue Kafka giữ message, adapter retry backoff, circuit breaker tránh spam |
+| Redis bitmap bit=1 leak (hold không xác nhận, TTL hết nhưng bit chưa clear) | Phòng bị "kẹt" không bán được | Reconciliation job 6h/lần: so sánh bitmap vs Postgres {{sold_direct}}, clear bit ghost |
+| Khách thanh toán thành công nhưng confirm Postgres fail (deadlock/timeout) | Tiền đã trừ, booking không tạo | Payment webhook retry confirm; reconciliation job đối soát payment vs booking |
+| Hai OTA cùng booking cùng phòng cùng lúc | Overbooking trong allotment OTA | Conditional update check allotment quota trong worker OTA booking |
+| PMS clock lệch OTA 2 phút | Stay_date sai một ngày | Luôn normalize stay_date theo hotel timezone tại adapter; log warning nếu lệch > 1 phút |
+
+### 9. Giám sát
+- Hold success rate, hold -> confirm conversion rate, hold expiry rate.
+- OTA sync lag (PMS -> OTA), OTA booking receive latency.
+- Overbooking attempts (bị chặn bởi conditional update), bitmap ghost count.
+- Refund success rate, refund latency p99.
+- Allotment utilization per OTA per hotel.
+
+### 10. Ví dụ đời thực
+Một chuỗi khách sạn 200 cơ sở tích hợp Booking.com, Agoda. **Trước**: Dùng channel manager SaaS, sync mỗi 15 phút. **Vấn đề**: Overbooking 5-10 lần/tháng do khách đặt direct và OTA gần cùng lúc; huỷ booking OTA không sync kịp -> phòng trống không bán được. **Sau redesign**: Atomic hold Redis bitmap 15 phút, Postgres conditional update, OTA async Kafka. **Kết quả**: Overbooking = 0 trong 6 tháng, OTA sync lag p99 < 3 giây, direct booking conversion tăng 12% do phòng luôn available real-time.
+
+### 11. Trả lời mẫu khi phỏng vấn (90 giây)
+"Tôi tách bài toán thành hai phần: **inventory consistency** và **OTA integration**. Inventory dùng Redis bitmap 1 bit/ngày/phòng, atomic hold 15 phút bằng Lua script (kiểm tra + đặt bit toàn bộ khoảng ngày nguyên tử, TTL tự giải phóng). Confirm booking ghi Postgres với conditional update {{sold < total}} — đây là ràng buộc cuối cùng ngăn overbooking tuyệt đối. OTA sync hoàn toàn async: rate/avail delta publish Kafka, adapter per OTA retry backoff + circuit breaker; booking từ OTA vào priority queue, idempotent theo OTA booking_id. Allotment quản lý quota cho từng OTA, direct booking ưu tiên. Huỷ/hoàn tiền bằng state machine + policy engine. Failure modes: OTA down queue buffer, bitmap leak reconciliation job 6h, payment confirm retry. Metric vàng: hold->confirm rate, OTA sync lag, overbooking attempts = 0."
+
+> Senior tip: **Không bao giờ gọi API OTA đồng bộ trong request đặt phòng** — OTA timeout 30 giây sẽ treo toàn bộ PMS. Luôn async qua queue, và có circuit breaker. Cái quan trọng thứ hai là **allotment**: nếu không phân bổ quota cho OTA, một OTA sale mạnh có thể ăn hết phòng, direct booking (margin cao hơn) không còn chỗ bán.
+
+`,
+  followups: [
+    'Nếu một OTA không hỗ trợ real-time availability API mà chỉ nhận file CSV hàng ngày, bạn thiết kế sync thế nào?',
+    'Khách đặt phòng qua website, thanh toán thành công nhưng confirm Postgres deadlock 3 lần liên tục: bạn xử lý ra sao?',
+    'Một khách sạn muốn "overbooking có kiểm soát" (cho bán 105% phòng, kỳ vọng 5% no-show): bạn thêm logic nào và rủi ro gì?',
+    'OTA booking_id trùng lặp do bug phía OTA (gửi 2 lần cùng booking_id): idempotent key xử lý thế nào?',
+    'Multi-property: khách đặt combo 2 khách sạn liên tiếp (fly-stay), bạn đảm bảo atomicity 2 booking ra sao?'
+  ],
+  related: ['design-004', 'design-022', 'microservices-022']
+},
+{
+  id: 'sd-042',
+  title: 'Quản lý kho và giao hàng chặng cuối: tồn kho nhiều kho, giữ hàng khi đặt, phân tuyến shipper, theo dõi đơn realtime',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống **quản lý kho (WMS - Warehouse Management System)** và **giao hàng chặng cuối (Last-mile Delivery)** cho một sàn thương mại điện tử 50 kho (3 kho trung tâm, 47 kho micro-fulfillment tại thành phố), 200.000 đơn/ngày, cao điểm 5.000 đơn/giây. Yêu cầu: **tồn kho realtime** across 50 kho, **giữ hàng (reserve)** khi khách đặt (10 phút), **phân tuyến shipper** tối ưu (gần kho, đúng khung giờ, tải cân bằng), **theo dõi trạng thái đơn realtime** cho khách và CSKH, xử lý **hàng lạnh** (cold chain) với cảm biến nhiệt độ, **trả hàng/hoàn tiền** (reverse logistics). Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: nhập kho, kiểm kê, điều chuyển kho, reserve hàng khi đặt đơn, phân bổ đơn đến kho tối ưu, gán shipper, theo dõi vị trí shipper/đơn, POD (Proof of Delivery - chứng từ giao hàng), trả hàng, cold chain monitoring. Non-functional: reserve atomic < 50ms, available check < 10ms, dispatch decision < 200ms, vị trí shipper cập nhật 2 giây/lần, POD bắt buộc để hoàn đơn, cold chain alert < 30 giây khi vượt ngưỡng. Hỏi: SLA giao hàng (cùng ngày, hôm sau), khung giờ giao, shipper tự chọn đơn hay dispatch tự động, tích hợp 3PL (third-party logistics) có không. Out-of-scope: định tuyến đường đi chi tiết (ETA service riêng), pricing, thanh toán.` },
+    { name: 'Estimation', minutes: 5, guide: `50 kho x 500.000 SKU = 25M inventory record. Tồn kho: 25M x 100 byte = 2,5 GB. Reserve: 5k đơn/s x 5 SKU = 25k reserve checks/s. Dispatch: 5k đơn/s, mỗi đơn tìm shipper trong bán kính 5km ~ 50 shipper -> 250k candidate checks/s. Vị trí shipper: 10k shipper online / 2s = 5k updates/s. Cold chain: 2k đơn lạnh/s x 1 record = 2k writes/s. Kết luận: inventory fits Redis, reserve/dispatch cần atomic Lua, shipper tracking Redis GEO/H3, cold chain time-series DB.` },
+    { name: 'API & data model', minutes: 5, guide: `POST /orders {items[], shipping_address, time_slot} -> {order_id, warehouse_id, reserved_until}. GET /inventory?sku&warehouse_id -> {available, reserved, incoming}. POST /dispatch {order_id} -> {shipper_id, route_id}. GET /tracking/{order_id} -> {status, shipper_location, eta}. Shipper: gRPC stream vị trí {lat, lng, ts, order_id}. Bảng inventory(warehouse_id, sku_id, qty_on_hand, qty_reserved, qty_incoming, version), reservation(order_id, warehouse_id, sku_id, qty, expires_at, version), dispatch(order_id, shipper_id, route_id, status, picked_at, delivered_at), shipper_location(shipper_id, h3_index, lat, lng, heading, ts, order_id), temperature_log(order_id, sensor_id, temp_c, ts).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Order Service -> Inventory Service (Redis atomic reserve) -> Order DB. Dispatch Service: Order READY -> Matching Engine (H3 ring search shipper gần kho lấy hàng -> gần khách giao) -> Shipper Gateway (push order). Shipper App <-> Shipper Gateway (WebSocket/gRPC) -> Location Service (Redis H3 + Kafka history). Cold Chain: Sensor -> IoT Gateway -> Time-series DB (TimescaleDB/InfluxDB) -> Alert Engine. Tracking: Order Service + Shipper Location merge -> API/WebSocket cho khách. POD: Shipper chụp ảnh + OTP/chu kỳ -> Object Storage + Dispatch update.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Atomic multi-SKU reserve: Lua script kiểm tra tất cả SKU available, trừ qty_reserved, TTL 10 phút. (2) Phân bổ kho: scoring (khoảng cách khách, available SKU, workload kho, cold chain capability) -> chọn kho tối ưu. (3) Dispatch algorithm: H3 ring search shipper, heading-aware (shipper quay lưng không gán), workload balancing, surge pricing cho shipper. (4) Cold chain: MQTT sensor -> TimescaleDB, continuous aggregate, alert temp > 8°C hoặc < -18°C trong 5 phút liên tục. (5) POD: ảnh + OTP + GPS verify, mới đánh dấu DELIVERED. (6) Reverse logistics: return request -> assign shipper ngược -> kho kiểm tra -> restock/refund. (7) Failure modes: reserve leak, shipper disconnect, cold chain breach, POD missing.` }
+  ],
+  rubric: [
+    'Atomic multi-SKU reserve: Lua script kiểm tra + trừ qty_reserved cho tất cả SKU trong đơn, TTL 10 phút tự giải phóng',
+    'Phân bổ kho thông minh: scoring khoảng cách, available SKU, workload, cold chain capability, SLA giao hàng',
+    'Dispatch algorithm: H3 ring search + heading-aware + workload balancing + surge pricing cho shipper',
+    'Realtime tracking: Shipper gRPC stream vị trí 2s/lần, Redis H3 index, merge với order status cho khách',
+    'Cold chain monitoring: MQTT -> TimescaleDB, continuous aggregate, alert ngưỡng nhiệt độ realtime',
+    'POD bắt buộc: ảnh + OTP/chữ ký + GPS verify, mới chuyển trạng thái DELIVERED',
+    'Reverse logistics: return request -> shipper ngược -> kho kiểm tra -> restock hoặc refund',
+    'Inventory reconciliation: daily job so shtë qty_on_hand vs (qty_reserved + qty_sold + qty_incoming)',
+    'Failure modes: reserve leak (TTL + reconciliation), shipper disconnect (stale detection), cold chain breach (auto return), POD missing (block delivered)'
+  ],
+  reference: `**Tóm tắt:** Hệ thống kho + giao hàng chặng cuối là bài toán **reserve atomic**, **dispatch tối ưu**, và **realtime visibility**. Ba trụ cột: (1) **Redis Lua atomic reserve** — giữ hàng cho toàn bộ SKU trong đơn nguyên tử, TTL 10 phút tự giải phóng; (2) **H3-based dispatch** — tìm shipper trong các ô lục giác quanh kho/khách, heading-aware, workload balancing; (3) **Realtime tracking + POD** — shipper stream vị trí 2s, khách thấy ETA realtime, giao hàng phải có ảnh/OTP/GPS verify. Cold chain tách biệt: MQTT -> TimescaleDB -> alert engine.
+
+### 1. Yêu cầu và quy mô
+- 50 kho: 3 kho trung tâm (central FC - fulfillment center), 47 kho micro-fulfillment (MF) tại thành phố.
+- 200.000 đơn/ngày, cao điểm 5.000 đơn/giây (sale, Tết).
+- 10.000 shipper online cao điểm, 500 SKU/đơn trung bình.
+- 20% đơn hàng lạnh (cold chain: -18°C đến 8°C).
+- SLA: giao cùng ngày (đặt trước 14h), hôm sau (đặt sau 14h), khung giờ 2h.
+- Reserve hàng: 10 phút khi khách đang thanh toán.
+- POD (Proof of Delivery) bắt buộc: ảnh hàng + OTP/chữ ký khách + GPS verify.
+
+### 2. Ước lượng (có phép tính)
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Inventory records | 50 kho x 500.000 SKU | 25 triệu |
+| Inventory RAM | 25M x 100 byte (qty_on_hand, reserved, incoming, version) | 2,5 GB |
+| Reserve checks peak | 5.000 đơn/s x 5 SKU/đơn | 25.000 checks/s |
+| Dispatch candidate checks | 5.000 đơn/s x 50 shipper/bán kính | 250.000 checks/s |
+| Shipper location updates | 10.000 shipper / 2 giây | 5.000 updates/s |
+| Cold chain sensor writes | 2.000 đơn lạnh/s x 1 record/10s | 200 writes/s |
+| POD upload | 5.000 đơn/s x 2 MB ảnh | 10 GB/s inbound (peak) |
+
+Kết luận: Inventory 2.5 GB vừa Redis. Reserve/dispatch cần **atomic Lua**. Shipper tracking dùng **Redis H3 index**. Cold chain dùng **TimescaleDB** (time-series). POD ảnh upload thẳng S3 signed URL.
+
+### 3. Mô hình dữ liệu
+~~~sql
+-- Inventory realtime (Redis Hash, key: inv:{warehouse_id}:{sku_id})
+-- { qty_on_hand: 100, qty_reserved: 5, qty_incoming: 200, version: 15, updated_at: 1704067200 }
+
+-- Reservation (Postgres bền vững, Redis TTL 10 phút cho hot path)
+CREATE TABLE reservation (
+  id UUID PRIMARY KEY,
+  order_id UUID NOT NULL,
+  warehouse_id BIGINT NOT NULL,
+  sku_id BIGINT NOT NULL,
+  qty INT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,      -- now() + 10 phút
+  status VARCHAR(20) NOT NULL,          -- ACTIVE, CONFIRMED, EXPIRED, CANCELLED
+  version BIGINT NOT NULL DEFAULT 0,
+  UNIQUE (order_id, sku_id)
+);
+
+-- Dispatch & Tracking
+CREATE TABLE dispatch (
+  id UUID PRIMARY KEY,
+  order_id UUID NOT NULL UNIQUE,
+  warehouse_id BIGINT NOT NULL,
+  shipper_id BIGINT,
+  route_id UUID,
+  status VARCHAR(20) NOT NULL,          -- PENDING, ASSIGNED, PICKED_UP, IN_TRANSIT, DELIVERED, FAILED, RETURNED
+  assigned_at TIMESTAMPTZ,
+  picked_up_at TIMESTAMPTZ,
+  delivered_at TIMESTAMPTZ,
+  pod_photo_key VARCHAR(200),           -- S3 key
+  pod_otp_verified BOOLEAN DEFAULT FALSE,
+  pod_gps_verified BOOLEAN DEFAULT FALSE,
+  version BIGINT NOT NULL DEFAULT 0
+);
+
+-- Shipper location (Redis GEO / H3 index, TTL 30s)
+-- Key: shipper:{shipper_id} -> { lat, lng, h3_index, heading, speed, ts, current_order_id }
+-- GEOADD shipper:city:{city_id} lng lat shipper_id
+
+-- Cold chain (TimescaleDB hypertable)
+CREATE TABLE temperature_log (
+  order_id UUID NOT NULL,
+  sensor_id VARCHAR(50) NOT NULL,
+  temp_c DOUBLE PRECISION NOT NULL,
+  ts TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (order_id, sensor_id, ts)
+);
+SELECT create_hypertable('temperature_log', 'ts', chunk_time_interval => INTERVAL '1 day');
+~~~
+
+### 4. Atomic Multi-SKU Reserve — Trái tim inventory
+Khi khách đặt đơn 5 SKU, phải **hold tất cả 5 SKU cùng lúc** tại cùng một kho:
+
+~~~lua
+-- Redis Lua script: atomic reserve multi-SKU
+-- KEYS = { inv:{warehouse_id}:{sku_id_1}, inv:{warehouse_id}:{sku_id_2}, ... }
+-- ARGV = { qty_1, qty_2, ..., order_id, reserve_ttl_seconds }
+local order_id = ARGV[#ARGV - 1]
+local ttl = tonumber(ARGV[#ARGV])
+local n_sku = (#KEYS)
+
+-- 1. Kiểm tra tất cả SKU có đủ available không
+for i = 1, n_sku do
+    local key = KEYS[i]
+    local need = tonumber(ARGV[i])
+    local data = redis.call('HMGET', key, 'qty_on_hand', 'qty_reserved', 'version')
+    local on_hand = tonumber(data[1])
+    local reserved = tonumber(data[2])
+    local available = on_hand - reserved
+    if available < need then
+        return {0, 'INSUFFICIENT_STOCK', KEYS[i], available, need}
+    end
+end
+
+-- 2. Tất cả đủ -> trừ reserved cho tất cả (atomic)
+for i = 1, n_sku do
+    local key = KEYS[i]
+    local need = tonumber(ARGV[i])
+    redis.call('HINCRBY', key, 'qty_reserved', need)
+    redis.call('HINCRBY', key, 'version', 1)
+end
+
+-- 3. Lưu reservation metadata (để reconciliation)
+local reserve_key = 'reservation:' .. order_id
+redis.call('HSET', reserve_key, 'warehouse_id', ARGV[n_sku + 1], 'created_at', ARGV[n_sku + 2])
+for i = 1, n_sku do
+    redis.call('HSET', reserve_key, 'sku:' .. i, ARGV[i])  -- qty
+end
+redis.call('EXPIRE', reserve_key, ttl)  -- 10 phút = 600s
+
+return {1, 'RESERVED', order_id}
+~~~
+
+**Tại sao đúng?**
+- Single-threaded Lua: kiểm tra 5 SKU rồi trừ reserved **nguyên tử** — không đơn nào bị hold một phần.
+- {{qty_on_hand - qty_reserved}} = available thực tế. {{version}} tăng để reconciliation phát hiện race.
+- TTL 600 giây: tự động giải phóng nếu khách không thanh toán (không cần cron).
+- Confirm thanh toán: Order Service ghi Postgres {{reservation}} table status=CONFIRMED, xóa Redis reservation key, giữ {{qty_reserved}} trong inventory (chuyển sang {{qty_sold}} khi picked).
+
+### 5. Phân bổ kho (Warehouse Allocation) — Chọn kho tối ưu
+Đơn đến -> Order Service gọi Allocation Service chấm điểm 50 kho:
+
+~~~java
+// Scoring function (chạy < 50ms)
+public WarehouseScore score(Warehouse w, Order order) {
+    double score = 0;
+    
+    // 1. Khoảng cách khách (Haversine km) - trọng số 40%
+    double distKm = haversine(w.lat, w.lng, order.lat, order.lng);
+    score += 40 * (1.0 / (1.0 + distKm / 10.0));  // Gần hơn điểm cao hơn
+    
+    // 2. Available SKU coverage - trọng số 30%
+    int coveredSku = 0;
+    for (OrderItem item : order.items) {
+        if (inventoryService.available(w.id, item.skuId) >= item.qty) coveredSku++;
+    }
+    score += 30 * (coveredSku / (double) order.items.size());
+    
+    // 3. Workload kho (đơn đang xử lý / capacity) - trọng số 15%
+    double load = w.currentOrders / (double) w.capacity;
+    score += 15 * (1.0 - load);  // Ít workload điểm cao hơn
+    
+    // 4. Cold chain capability - trọng số 10% (nếu đơn có hàng lạnh)
+    if (order.hasColdChain && w.hasColdChain) score += 10;
+    else if (order.hasColdChain) score -= 50;  // Penalty nặng: không thể giao hàng lạnh
+    
+    // 5. SLA capability (cùng ngày/hôm sau) - trọng số 5%
+    if (w.canDeliverSameDay(order)) score += 5;
+    
+    return new WarehouseScore(w.id, score);
+}
+~~~
+
+- Chạy song song cho 50 kho, lấy top 3, thử reserve lần lượt (Lua script) đến khi thành công.
+- Nếu kho đầu tiên reserve fail (race condition) -> thử kho kế tiếp.
+
+### 6. Dispatch Algorithm — Gán shipper tối ưu
+Kho đã picked xong hàng -> Dispatch Service gán shipper:
+
+~~~text
+1. H3 Ring Search: kRing(pickup_h3, 3) -> ~37 ô -> lấy shipper AVAILABLE trong các ô
+2. Lọc: vehicle_type khớp, heading phù hợp (góc < 90° so với vector kho->khách), 
+         current_orders < max_concurrent (thường 3), rating >= 4.0
+3. Chấm điểm:
+   score = 50 * (1 / (1 + dist_pickup_km)) 
+         + 30 * (1 / (1 + dist_dropoff_km)) 
+         + 10 * (1 - workload_ratio) 
+         + 10 * (rating / 5.0)
+4. Chọn top 1, CAS shipper state AVAILABLE -> ASSIGNED (Redis Lua, version check)
+5. Push order đến Shipper App qua Gateway (WebSocket/gRPC)
+6. Shipper 60 giây nhận/từ chối. Timeout -> CAS ASSIGNED -> AVAILABLE, gán shipper kế.
+~~~
+
+**Heading-aware**: Shipper đang di chuyển *xa* kho lấy hàng (heading lệch > 90°) sẽ tốn thời gian quay đầu -> không gán.
+
+**Surge pricing cho shipper**: Nếu supply/demand ratio > 2.0 trong khu vực -> multiplier 1.2x-1.5x fee, publish Kafka -> Shipper App hiển thị "khu vực cao điểm".
+
+### 7. Realtime Tracking & POD
+**Shipper location stream:**
+- Shipper App gRPC stream vị trí 2 giây/lần: {{lat, lng, heading, speed, accuracy, ts, current_order_id}}.
+- Location Service: Redis HSET shipper:{id} (TTL 30s), GEOADD shipper:city:{city_id}, publish Kafka shipper.locations -> S3/analytics.
+- Order Tracking API: Merge {{dispatch.status}} + {{shipper.location}} -> tính ETA (OSRM/Valhalla) -> trả khách.
+
+**POD (Proof of Delivery) — Bắt buộc để hoàn đơn:**
+~~~text
+1. Shipper đến giao: App yêu cầu chụp ảnh hàng + mặt khách (hoặc OTP 4 số khách đọc)
+2. GPS verify: shipper.location trong bán kính 50m so với dropoff_address
+3. OTP verify: khách đọc OTP -> Shipper nhập -> verify với Order Service
+4. Upload ảnh -> S3 signed URL (hết hạn 1 giờ), key: pod/{order_id}/{timestamp}.jpg
+5. Dispatch CAS status IN_TRANSIT -> DELIVERED (version check), ghi pod_photo_key, pod_otp_verified, pod_gps_verified
+6. Chỉ khi CỐ 3 điều kiện (ẢNH + OTP + GPS) -> đơn hoàn tất, trigger payment release, rating
+~~~
+
+### 8. Cold Chain Monitoring
+- Sensor nhiệt độ (Bluetooth/LoRa) gắn trên hộp/bao bì lạnh -> Shipper App/IoT Gateway -> MQTT -> TimescaleDB.
+- Continuous aggregate 1 phút: {{AVG(temp_c)}}, {{MAX(temp_c)}}, {{MIN(temp_c)}} per {{order_id}}.
+- Alert engine: Nếu {{temp_c > 8°C}} (hoặc {{< -18°C}} cho frozen) **liên tục 5 phút** -> Alert realtime (Slack/SMS) cho Ops + Shipper + Khách.
+- Vượt ngưỡng > 30 phút -> Tự động tạo return request, chỉ dẫn shipper trả hàng về kho gần nhất, khách được hoàn tiền 100% + voucher.
+
+### 9. Reverse Logistics (Trả hàng)
+~~~text
+1. Khách yêu cầu trả (App/Web) trong 7 ngày -> Return Service tạo return_request
+2. Dispatch: gán shipper ngược (priority: shipper đang giao gần khu vực khách)
+3. Shipper lấy hàng -> quét mã đơn -> status PICKED_UP_RETURN
+4. Kho nhận: kiểm tra hàng (NEW / USED / DAMAGED) -> cập nhật inventory
+   - NEW: qty_on_hand++ (restock)
+   - USED/DAMAGED: ghi nhận loss, không restock
+5. Refund Service: dựa trên kết quả kiểm tra -> hoàn tiền / đổi hàng
+6. Metrics: return rate, return processing time, restock rate, damage rate
+~~~
+
+### 10. Failure Modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Reserve leak: thanh toán fail, Redis TTL hết nhưng qty_reserved không trừ | Phòng/kho bị "kẹt" không bán được | Reconciliation job 1h/lần: so shtë Redis {{qty_reserved}} vs Postgres {{reservation}} ACTIVE, fix ghost |
+| Shipper mất kết nối 5 phút khi đang giao | Không cập nhật vị trí, khách không thấy ETA | Stale detection: TTL 30s -> đánh dấu OFFLINE, Dispatch re-assign đơn PICKED_UP/IN_TRANSIT sang shipper khác |
+| Cold chain breach (temp > 8°C 10 phút) | Hàng hỏng, rủi ro sức khỏe | Alert realtime, auto-create return, shipper trả về kho gần nhất, khách hoàn tiền 100% + voucher |
+| POD thiếu (shipper quên chụp ảnh) | Đơn không thể DELIVERED, payment không release | Block DELIVERED state, yêu cầu shipper bổ sung trong 30 phút, quá hạn -> FAILED, re-dispatch |
+| Hai shipper nhận cùng một đơn (race dispatch) | Giao trùng, phí kép | CAS shipper state AVAILABLE -> ASSIGNED (version check), double-assign = 0 |
+
+### 11. Inventory Reconciliation (Đối soát hàng ngày)
+Mỗi ngày 02:00 chạy job:
+~~~sql
+-- So sánh: qty_on_hand (Redis) vs qty_on_hand (Postgres master)
+-- qty_reserved (Redis) vs SUM(reservation.qty) WHERE status=ACTIVE
+-- qty_incoming (Redis) vs SUM(purchase_order.qty) WHERE status=IN_TRANSIT
+-- Nếu lệch > 1% -> Alert Ops, auto-fix: ưu tiên Postgres làm nguồn sự thật cho qty_on_hand, Redis cho qty_reserved
+~~~
+
+### 12. Giám sát
+| Metric | Mục tiêu | Alert |
+|---|---|---|
+| Reserve success rate | > 99.5% | < 99% |
+| Reserve latency p99 | < 50 ms | > 100 ms |
+| Dispatch decision latency p99 | < 200 ms | > 500 ms |
+| Shipper location update latency p99 | < 500 ms | > 2 giây |
+| Cold chain alert response time | < 5 phút | > 15 phút |
+| POD completion rate | > 99.9% | < 99.5% |
+| Return processing time (trung bình) | < 48h | > 72h |
+| Inventory reconciliation mismatch | 0 | > 0 |
+
+### 13. Ví dụ đời thực
+Sàn TMĐT 50 kho, 200k đơn/ngày. **Trước**: Reserve per-SKU riêng lẻ -> 3% đơn bị hold một phần (một SKU hết, các SKU khác đã hold) -> huỷ đơn thủ công. Dispatch gán shipper random -> shipper chạy 15km lấy hàng 5km giao -> ETA lệch 40%. Cold chain không có sensor -> 200 đơn lạnh hỏng/tháng. **Sau redesign**: Atomic multi-SKU reserve Lua -> partial hold = 0. Dispatch H3 ring + heading-aware + workload -> shipper trung bình lấy hàng 2.1km, giao 3.5km, ETA accuracy 0.95. Cold chain sensor + TimescaleDB -> 0 đơn hỏng 6 tháng. POD ảnh+OTP+GPS -> dispute giao hàng giảm 95%. Kết quả: tỷ lệ giao đúng khung giờ 88% -> 99%, chi phí vận đơn giảm 18%.
+
+### 14. Trả lời mẫu khi phỏng vấn (90 giây)
+"Tôi chia thành ba miền: **Inventory reserve**, **Dispatch**, **Tracking/POD**. Inventory: Redis Hash per SKU per kho, atomic multi-SKU reserve bằng Lua script (kiểm tra 5 SKU rồi trừ reserved nguyên tử, TTL 10 phút tự giải phóng). Phân bổ kho: scoring 5 tiêu chí (khoảng cách, SKU coverage, workload, cold chain, SLA) chọn kho tối ưu. Dispatch: H3 ring search shipper quanh kho lấy -> quanh khách giao, heading-aware, workload balancing, CAS shipper state. Tracking: Shipper gRPC stream 2s, Redis H3 index, merge với order status trả ETA realtime. POD bắt buộc: ảnh + OTP + GPS verify 3 điều kiện mới DELIVERED. Cold chain: MQTT sensor -> TimescaleDB continuous aggregate -> alert ngưỡng realtime. Reverse: return request -> shipper ngược -> kho kiểm tra -> restock/refund. Reconciliation hàng ngày Redis vs Postgres. Metric vàng: reserve success rate, dispatch latency, POD rate, cold chain alert response."
+
+> Senior tip: **Heading-aware dispatch** là chi tiết nhỏ nhưng tác động lớn: shipper đang chạy *xa* kho lấy hàng (heading lệch > 90°) nếu gán sẽ phải quay đầu, tốn 5-10 phút. Filter {{abs(heading_diff) < 90°}} ở candidate selection -> dispatch success rate tăng 8%, shipper acceptance rate tăng vì không bị gán đơn "ngược đường". Và **POD 3 yếu tố** (ảnh + OTP + GPS) là chuẩn vàng: thiếu một trong ba là dispute chắc chắn. Tôi từng thấy shipper chụp ảnh hàng rồi để trước cửa, khách không ở nhà -> dispute. OTP bắt buộc khách đọc mới xác nhận giao thành công.
+
+`,
+  followups: [
+    'Nếu một kho trung tâm down (cháy, ngập nước), 20.000 đơn đang reserve tại kho đó xử lý re-allocate ra sao trong 10 phút?',
+    'Shipper đang giao đơn lạnh, xe hỏng giữa đường, cảm báo nhiệt độ báo 15°C: quy trình khẩn cấp bảo vệ hàng và khách ra sao?',
+    'Khách hàng ở vùng sâu, vùng xa (không có shipper trong bán kính 20km), SLA giao hôm sau: bạn dispatch thế nào?',
+    'Một SKU hot sale (iPhone mới) 50.000 đơn trong 1 giờ, 3 kho có hàng: reserve contention và dispatch bottleneck xử lý ra sao?',
+    'Multi-tenant: sàn cho merchant tự quản kho (merchant warehouse), shipper của merchant: tách biệt dữ liệu và dispatch thế nào?'
+  ],
+  related: ['design-001', 'design-010', 'design-022', 'realtime-001']
+},
+{
+  id: 'sd-084',
+  title: 'Quản lý doanh thu và định giá động đa kênh (Revenue Management & Dynamic Pricing) cho chuỗi khách sạn',
+  kind: 'bigtech',
+  level: 'lead',
+  prompt: `Bạn thiết kế hệ thống **Revenue Management (quản lý doanh thu)** và **Dynamic Pricing (định giá động)** cho một chuỗi 5.000 khách sạn bán qua website/app riêng và 10+ OTA (Booking, Agoda, Expedia...). Quy mô: 500.000 phòng, 2 triệu lượt tìm kiếm/ngày, peak 10.000 TPS lúc mở bán lễ. Yêu cầu: **đề xuất giá tối ưu** theo thời gian thực cho từng loại phòng/khách sạn/ngày dựa trên cầu, đối thủ, sự kiện, thời tiết; **bảo vệ rate parity** (giá nhất quán) giữa các kênh; **overbooking có kiểm soát** (statistical overbooking) để tối đa hóa lấp đầy phòng; **phân bổ inventory** cho các segment (corporate, leisure, OTA, direct); **forecasting** lấp đầy (occupancy) và doanh thu (RevPAR) 90 ngày tới. Bạn có 60 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 8, guide: `Làm rõ functional: pricing engine chạy realtime, rate parity monitor, overbooking controller, inventory allocation, demand forecast, competitor rate shopping. Non-functional: giá cập nhật < 5 giây khi cầu thay đổi, rate parity check < 30 giây, forecast retrain hàng ngày < 4 tiếng. Hỏi: pricing rule do con người định hay ML tự động, có manual override không, OTA có yêu cầu giá tối thiểu (LOS - length of stay pricing) không, corporate rate có fixed không. Out-of-scope: PMS tích hợp sâu, housekeeping, revenue recognition accounting.` },
+    { name: 'Estimation', minutes: 5, guide: `500k phòng x 365 ngày = 182.5M rate records/năm. Mỗi khách sạn trung bình 20 loại phòng x 365 ngày x 3 rate (BAR, NRF, OTA) = 21.900 records/khách sạn/năm. Peak 10k TPS tìm kiếm -> 10k pricing lookups/s. Forecast: 5.000 khách sạn x 20 loại phòng x 90 ngày = 9M prediction points/day. Model retrain: 5.000 x 20 = 100k models, mỗi model 10k samples -> 1B rows training data. Kết luận: pricing lookup cần cache Redis, forecast dùng distributed training (Spark/Flink), rate parity dùng streaming.` },
+    { name: 'API & data model', minutes: 5, guide: `API: GET /rates?hotelId&checkIn&checkOut&roomType -> {rate, rateCode, restrictions}, POST /rates/publish {hotelId, roomType, dates[], rates[]}, GET /forecast?hotelId&roomType&horizon=90d. Bảng: rate_plan(hotel_id, room_type_id, date, bar_rate, nrf_rate, ota_rate_map, restrictions_json, version), rate_parity_log(hotel_id, room_type_id, date, channel, our_rate, channel_rate, diff_pct, detected_at), occupancy_forecast(hotel_id, room_type_id, date, predicted_occupancy, predicted_revpar, confidence_lower, confidence_upper, model_version), overbooking_policy(hotel_id, room_type_id, max_overbooking_pct, current_overbooked, updated_at), competitor_rate(hotel_id, competitor_id, room_type_id, date, rate, source).` },
+    { name: 'High-level design', minutes: 20, guide: `Vẽ: Demand signals (search, booking, competitor, events, weather) -> Stream processor (Flink) -> Feature store -> Pricing Engine (ML + Rules) -> Rate Cache (Redis) -> Channel Manager -> OTA/PMS. Rate Parity Monitor: Kafka topic rate_updates -> Flink join our_rate vs channel_rate -> alert + auto-adjust. Overbooking Controller: booking stream -> realtime occupancy -> statistical overbooking model -> release/hold virtual inventory. Forecast Pipeline: daily batch (Spark) train 100k LightGBM models -> model registry -> serving.` },
+    { name: 'Deep dive', minutes: 20, guide: `Đào sâu: (1) Pricing Engine: hybrid rule-based + ML (LightGBM/XGBoost), feature: DOW, lead time, occupancy, pace, competitor, event, weather; output: multiplier trên BAR. (2) Rate Parity: eventual consistency OTA, detected lag 5-15 phút; auto-adjust down khi channel_rate < our_rate - threshold, manual review khi channel_rate > our_rate. (3) Controlled Overbooking: statistical model (no-show rate, cancellation rate by segment, lead time) -> virtual rooms = f(no_show_prob, risk_tolerance); release khi occupancy > threshold. (4) Inventory Allocation: segment-based (OTA, direct, corporate, group) với hard/soft limits; group block management. (5) Forecasting: hierarchical forecast (hotel -> room type -> date), model per hotel-room_type, retrain daily với incremental learning.` }
+  ],
+  rubric: [
+    'Pricing Engine hybrid: rule-based guardrail + ML optimizer, feature engineering chi tiết, latency < 50ms',
+    'Rate Parity Monitor: streaming so sánh our_rate vs channel_rate, auto-adjust down, alert up, lag < 30s',
+    'Controlled Overbooking: statistical no-show/cancellation model, virtual inventory, risk-adjusted release',
+    'Inventory Allocation: segment-based limits (OTA, direct, corporate, group), group block với release policy',
+    'Demand Forecasting: hierarchical LightGBM, 100k models, daily retrain, incremental learning, prediction intervals',
+    'Competitor Rate Shopping: scheduled crawl, fuzzy match room type, anomaly detection, feed vào pricing',
+    'Channel Manager integration: push rate changes < 5s, idempotent, retry với backoff, circuit breaker',
+    'Manual override & audit: pricing analyst có thể lock rate, mọi thay đổi có audit trail',
+    'Failure modes: pricing engine down -> fallback BAR rate, OTA sync fail -> queue + retry, model drift -> shadow mode alert',
+    'Giám sát: RevPAR, occupancy, ADR, parity violation rate, overbooking realization rate, forecast MAPE'
+  ],
+  reference: `**Tóm tắt:** Revenue Management hiện đại là bài toán **pricing realtime + forecast + parity + overbooking** chạy song song. Ba trụ cột: (1) **Pricing Engine** hybrid rule+ML đề xuất multiplier trên BAR mỗi 5 giây; (2) **Rate Parity Guardian** streaming monitor OTA, auto-adjust down, alert up; (3) **Controlled Overbooking** dùng mô hình no-show/cancellation theo segment để tính virtual rooms an toàn. Forecasting dùng 100k LightGBM model hierarchical, retrain daily incremental. Inventory allocation bảo vệ direct channel (margin cao) và corporate (volume ổn định). Mọi quyết định pricing có audit trail và manual override.
+
+### 1. Yêu cầu và quy mô
+- 5.000 khách sạn, 500.000 phòng, 2 triệu lượt tìm kiếm/ngày, peak 10.000 TPS.
+- 10+ OTA, website/app direct, corporate/GDS, group sales.
+- Pricing update < 5 giây, rate parity check < 30 giây, forecast retrain < 4 tiếng/ngày.
+- RevPAR target, occupancy target, direct booking share target.
+
+### 2. Thuật ngữ lần đầu xuất hiện
+- **BAR (Best Available Rate)**: giá công khai tốt nhất, baseline cho mọi kênh.
+- **NRF (Non-Refundable Rate)**: giá không hoàn tiền, thường giảm 10-15% so với BAR.
+- **Rate Parity**: cam kết giá nhất quán giữa các kênh phân phối.
+- **RevPAR (Revenue Per Available Room)**: doanh thu trên mỗi phòng có sẵn = ADR x Occupancy.
+- **ADR (Average Daily Rate)**: giá phòng trung bình thực tế bán được.
+- **Pace / Pickup**: tốc độ đặt phòng so với cùng kỳ năm trước.
+- **Lead Time**: khoảng thời gian giữa ngày đặt và ngày check-in.
+- **Length of Stay (LOS)**: số đêm khách ở; pricing thường giảm khi LOS tăng.
+- **Statistical Overbooking**: dùng xác suất no-show/cancel để bán thêm phòng ảo an toàn.
+- **Virtual Inventory**: phòng không tồn tại vật lý nhưng được phép bán nhờ overbooking model.
+
+### 3. Ước lượng (có phép tính)
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Rate records/năm | 500k phòng x 365 ngày | 182.5M |
+| Pricing lookups peak | 10.000 TPS | 10k/s |
+| Forecast points/ngày | 5k hotel x 20 room_type x 90 ngày | 9M |
+| Training rows | 5k hotel x 20 room_type x 365 ngày x 3 năm | ~110M rows/năm/model |
+| Models | 5k hotel x 20 room_type | 100k models |
+| Rate parity checks | 500k phòng x 10 OTA x 4 lần/ngày | 20M checks/ngày |
+
+Kết luận: Pricing lookup dùng Redis cache (TTL 30s), parity check dùng Flink streaming, forecast training dùng Spark distributed (100k models song song).
+
+### 4. Pricing Engine — Hybrid Rule + ML
+Architecture: **Rule-based guardrail** (hard constraints) + **ML optimizer** (soft optimization).
+- **Rule guardrail**: min rate = BAR * 0.7, max rate = BAR * 3.0, NRF >= BAR * 0.85, LOS discount cap 20%, advance purchase min 7 ngày.
+- **ML model (LightGBM)**: input features -> output {{price_multiplier}} (0.7 - 3.0) áp dụng lên BAR.
+- **Features**: 
+  - Time: DOW, week_of_year, is_holiday, days_to_event, lead_time_bucket.
+  - Occupancy: current_occupancy, pace_vs_last_year, pickup_last_7d, pickup_last_30d.
+  - Competitor: min_competitor_rate, rate_gap_vs_bar, competitor_occupancy_estimate.
+  - Demand signals: search_volume, conversion_rate, wishlist_adds, meta_search_rank.
+  - Property: star_rating, review_score, direct_booking_share_target.
+  - Weather: temp_forecast, precipitation_prob, extreme_weather_flag.
+- **Output**: {{final_rate = BAR * price_multiplier}}, sau đó clip vào [min_rate, max_rate].
+- **Latency**: Feature lookup Redis < 5ms, model inference < 10ms, total < 50ms p99.
+- **Serving**: Model quantized INT8, batch inference 32, Redis cache key price:{hotel}:{room_type}:{date} TTL 30s.
+
+~~~java
+// Pricing Engine pseudocode
+public RateQuote price(PricingRequest req) {
+    // 1. Load BAR và rule guardrail
+    RatePlan plan = ratePlanCache.get(req.hotelId, req.roomTypeId, req.date);
+    double minRate = plan.barRate * 0.7;
+    double maxRate = plan.barRate * 3.0;
+    
+    // 2. Build feature vector
+    FeatureVector fv = featureStore.get(req.hotelId, req.roomTypeId, req.date, req.checkInDate);
+    fv.setLeadTime(ChronoUnit.DAYS.between(LocalDate.now(), req.checkInDate));
+    fv.setCompetitorGap(competitorService.getRateGap(req.hotelId, req.roomTypeId, req.date));
+    
+    // 3. ML inference
+    double multiplier = pricingModel.predict(fv);  // 0.7 - 3.0
+    
+    // 4. Apply guardrails
+    double finalRate = plan.barRate * multiplier;
+    finalRate = Math.max(minRate, Math.min(maxRate, finalRate));
+    
+    // 5. LOS discount
+    if (req.lengthOfStay >= 7) finalRate *= 0.95;
+    if (req.lengthOfStay >= 14) finalRate *= 0.90;
+    
+    // 6. Advance purchase
+    if (fv.getLeadTime() >= 30) finalRate *= 0.92;
+    
+    return new RateQuote(finalRate, plan.rateCode, plan.restrictions);
+}
+~~~
+
+### 5. Rate Parity Monitor — Streaming Guardian
+OTA cập nhật giá bất đồng bộ, lag 5-15 phút. Parity violation = OTA rate < our_rate * (1 - threshold) (thường threshold = 2%).
+
+~~~text
+OTA Rate Feed (Booking, Agoda, Expedia API) 
+    -> Kafka topic: ota_rate_updates
+    -> Flink: keyBy(hotel_id, room_type_id, date)
+         -> Join with our_rate (Redis cache, TTL 1h)
+         -> Calculate diff_pct = (our_rate - ota_rate) / our_rate
+         -> If diff_pct > 2%: EMIT parity_violation_down
+         -> If diff_pct < -5%: EMIT parity_violation_up (OTA cao hơn, có thể do promotion)
+    -> Alerting: violation_down -> auto-adjust OTA rate lên (nếu channel cho phép)
+                violation_up -> alert pricing analyst review
+~~~
+
+- **Auto-adjust down**: Khi OTA bán rẻ hơn, gọi Channel Manager API update rate lên mức our_rate * 0.98. Chỉ áp dụng cho kênh cho phép auto-update.
+- **Manual review up**: Khi OTA bán cao hơn (thường do promotion OTA), analyst quyết định match hay không.
+- **Lag monitoring**: {{parity_check_lag = now - ota_rate_timestamp}}. Alert nếu lag > 30 phút.
+- **Idempotent**: OTA rate feed có thể trùng; deduplicate theo {{(hotel_id, room_type_id, date, ota_code, ota_rate)}}.
+
+### 6. Controlled Overbooking — Statistical Safety Net
+No-show rate trung bình 3-8% tùy segment (leisure 5%, corporate 2%, OTA 8%). Cancellation rate 15-25% tùy lead time.
+
+~~~python
+# Overbooking model pseudocode
+def calculate_virtual_rooms(hotel_id, room_type_id, check_in_date):
+    # 1. Lấy historical no-show rate theo segment
+    segments = ['OTA_NRF', 'OTA_REF', 'DIRECT_NRF', 'DIRECT_REF', 'CORPORATE', 'GROUP']
+    no_show_rates = {}
+    for seg in segments:
+        no_show_rates[seg] = historical_no_show_rate(hotel_id, room_type_id, seg, check_in_date)
+    
+    # 2. Dự báo booking mix cho ngày tới
+    forecast_bookings = forecast_bookings_by_segment(hotel_id, room_type_id, check_in_date)
+    # VD: {'OTA_NRF': 20, 'OTA_REF': 15, 'DIRECT_NRF': 10, 'CORPORATE': 5}
+    
+    # 3. Tính expected no-shows
+    expected_no_shows = sum(forecast_bookings[seg] * no_show_rates[seg] for seg in segments)
+    
+    # 4. Risk-adjusted: dùng percentile 95 của distribution no-show (Monte Carlo 10k runs)
+    no_show_p95 = monte_carlo_no_show_p95(forecast_bookings, no_show_rates)
+    
+    # 5. Virtual rooms = min(no_show_p95, max_overbooking_cap)
+    max_cap = get_max_overbooking_cap(hotel_id, room_type_id)  # VD: 3% total rooms
+    virtual = min(no_show_p95, max_cap)
+    
+    return int(virtual)
+~~~
+
+- **Release policy**: Virtual rooms chỉ release khi occupancy > 90% và lead time < 7 ngày.
+- **Walk-in protection**: Giữ 1-2 phòng thật cho walk-in/emergency.
+- **Compensation cost**: Ước tính cost overbooking = (walk_rate x avg_compensation). Chỉ overbook khi expected_revenue_gain > compensation_cost.
+
+### 7. Inventory Allocation — Segment-Based Limits
+Mỗi room_type/date có {{total_rooms}}. Phân bổ:
+
+| Segment | Limit Type | Typical Allocation | Priority |
+|---|---|---|---|
+| OTA (Booking, Agoda) | Soft limit (max 40%) | High volume, low margin | 3 |
+| Direct (web/app) | Hard limit (min 30%) | Highest margin, loyalty | 1 |
+| Corporate/GDS | Fixed allocation | Stable volume, negotiated | 2 |
+| Group/Event | Block with release date | High volume, fixed dates | 1 (khi confirmed) |
+| Wholesale/Tour Operator | Fixed allotment | Pre-negotiated | 4 |
+
+- **Group block management**: Khi group confirm -> block rooms, set {{release_date}} (thường 30 ngày trước check-in). Nếu không confirm -> auto-release về pool.
+- **Inventory pooling**: Virtual rooms từ overbooking chỉ dùng cho OTA/Direct, KHÔNG dùng cho Corporate/Group.
+
+### 8. Demand Forecasting — Hierarchical LightGBM
+100k models (5k hotel x 20 room_type), retrain daily.
+
+~~~text
+Training Pipeline (Daily 02:00 - 06:00):
+1. Spark: Extract 3 năm history -> features (occupancy, ADR, RevPAR, pace, events, weather, competitor)
+2. Hierarchical grouping: 
+   Level 1: Hotel cluster (region, tier, size) -> global model
+   Level 2: Hotel -> hotel-specific model (fine-tune từ global)
+   Level 3: Room type -> room-type adjustment
+3. Incremental learning: LightGBM {{init_model}} từ model hôm qua, train thêm 7 ngày data mới.
+4. Validation: Time-series split (train: -730d to -30d, val: -30d to -1d). Metric: MAPE, WAPE.
+5. Model Registry: version = YYYYMMDD, champion/challenger, shadow deployment 10% traffic.
+6. Serving: Model loaded vào memory (quantized INT8), batch predict 90 ngày cho 9M points.
+~~~
+
+- **Cold start hotel mới**: Dùng global model + region/tier adjustment, không fine-tune.
+- **Prediction intervals**: Quantile regression (q10, q50, q90) cho confidence band.
+- **Drift detection**: Daily PSI giữa feature distribution train vs serve. Alert PSI > 0.2.
+
+### 9. Channel Manager Integration
+Rate changes push từ Pricing Engine -> Channel Manager -> OTA.
+
+~~~seq
+title: Publish rate change đến OTA
+actors: Pricing Engine | Channel Manager | OTA API
+Pricing Engine -> Channel Manager: rate_update {hotel, room_type, date, rate, restrictions}
+Channel Manager -> Channel Manager: validate rate >= min_rate, format theo OTA spec
+Channel Manager -> OTA API: PUT /rates (idempotency_key = hash(hotel+room+date+rate))
+OTA API --> Channel Manager: 200 OK / 409 Conflict
+Channel Manager -> Kafka: rate_published event (cho parity monitor)
+~~~
+
+- **Idempotency**: Key = {{hmac(hotel_id + room_type_id + date + rate + version)}}.
+- **Retry**: Exponential backoff 1s, 5s, 30s, 2m. Max 5 attempts. Circuit breaker per OTA.
+- **Failure handling**: Nếu OTA down -> queue message, retry khi OTA healthy. Alert nếu queue > 10k messages.
+
+### 10. Failure Modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Pricing Engine down | Không cập nhật giá mới | Fallback: BAR rate cache Redis TTL 1h, pricing analyst manual override |
+| OTA rate feed lag > 1 giờ | Parity violation không phát hiện | Alert, manual parity check, increase crawl frequency |
+| Model drift (MAPE tăng 20%) | Sai dự báo occupancy, pricing sai | Shadow mode alert, rollback model version, retrain ad-hoc |
+| Overbooking realization > 5% | Khách đến không có phòng | Emergency: stop overbooking, relocate guest, compensation SOP |
+| Channel Manager queue tắc | Rate không đồng bộ OTA | Priority queue (rate_down > rate_up), scale consumer, alert Ops |
+| Competitor crawl fail | Thiếu feature competitor | Fallback: last known rate, flag feature missing, pricing dùng rule-only |
+
+### 11. Giám sát (Observability)
+| Metric | Mục tiêu | Alert |
+|---|---|---|
+| RevPAR vs target | >= 95% target | < 90% target 3 ngày liên tiếp |
+| Occupancy rate | Theo segment target | < 80% target |
+| Direct booking share | >= 35% | < 30% |
+| Rate parity violation rate | < 0.5% checks | > 1% |
+| Overbooking realization | < 2% booked rooms | > 3% |
+| Forecast MAPE (occupancy) | < 5% | > 8% |
+| Pricing engine latency p99 | < 50ms | > 100ms |
+| Rate parity check lag | < 30s | > 60s |
+
+### 12. Ví dụ đời thực
+Chuỗi 3.000 khách sạn Đông Nam Á. **Trước**: Pricing thủ công tuần 1 lần, rate parity check manual, overbooking cố định 2% -> RevPAR thấp, parity violation 3%/ngày, overbooking walk 15 khách/tháng. **Sau**: Pricing Engine realtime (feature: pace, competitor, event), Parity Monitor Flink (lag 8s), Overbooking Monte Carlo per segment. **Kết quả**: RevPAR +12%, direct share 28% -> 42%, parity violation 0.2%, overbooking walk 0.5 khách/tháng. Forecast MAPE 4.2% (từ 12%). Pricing analyst từ 20 người giảm 8 người (focus strategic).
+
+### 13. Trả lời mẫu khi phỏng vấn (90 giây)
+"Tôi thiết kế Revenue Management quanh 4 trụ cột: **Pricing Engine**, **Parity Guardian**, **Overbooking Controller**, **Forecasting**. Pricing Engine hybrid: rule guardrail (min/max, NRF, LOS) + LightGBM predictor multiplier trên BAR, feature pace/occupancy/competitor/event/weather, latency < 50ms, cache Redis 30s. Parity Guardian: Flink stream join OTA rate feed vs our_rate Redis, diff > 2% -> auto-adjust down via Channel Manager, diff < -5% -> analyst review. Controlled Overbooking: Monte Carlo no-show per segment (leisure 5%, corporate 2%, OTA 8%), virtual rooms = p95 no-show capped 3% total rooms, chỉ release khi occupancy > 90%. Inventory Allocation: direct min 30%, corporate fixed, OTA max 40%, group block với release_date. Forecasting: 100k LightGBM hierarchical (global -> hotel -> room_type), daily incremental retrain, quantile prediction intervals. Channel Manager idempotent push, circuit breaker, retry. Metric vàng: RevPAR, direct share, parity violation, overbooking walk, forecast MAPE."
+
+> Senior tip: **Rate parity violation_down (OTA bán rẻ hơn) là tiền mất thẳng vào túi**. Auto-adjust down phải chạy trong < 30s từ lúc phát hiện. Nhưng violation_up (OTA bán cao hơn) KHÔNG auto-adjust up — đó thường là promotion OTA, nếu auto-match sẽ phá vỡ margin. Luôn có analyst review violation_up. Và **overbooking không phải "bán nhiều hơn có"**, là "bán thêm virtual rooms dựa trên xác suất no-show có dữ liệu lịch sử" — nếu không có model no-show per segment, đừng overbook.
+
+`,  
+  followups: [
+    'Nếu một OTA lớn (Booking) thay đổi thuật toán ranking ưu tiên giá thấp, bạn điều chỉnh pricing strategy thế nào?',
+    'Một sự kiện lớn (World Cup, G20) đột xuất chưa có trong calendar: forecasting và pricing phản ứng ra sao?',
+    'Corporate client lớn đe dọa chuyển sang đối thủ nếu không giảm rate 15%: bạn bảo vệ revenue management thế nào?',
+    'Model pricing cho khách sạn mới mở (0 history) cold start như thế nào?',
+    'Competitor crawling bị block IP bởi đối thủ: bạn duy trì feature competitor thế nào?'
+  ],
+  related: ['design-005', 'design-020', 'ai-012']
+},
+{
+  id: 'sd-085',
+  title: 'Hệ thống ứng dụng shipper offline-first và dự báo ETA realtime (ML + traffic)',
+  kind: 'bigtech',
+  level: 'lead',
+  prompt: `Bạn thiết kế **ứng dụng shipper (driver app)** cho 50.000 tài xế giao hàng chặng cuối, chạy trên Android/iOS trong môi trường mạng không ổn định (mạng yếu, mất sóng, chuyển giữa 4G/WiFi). Yêu cầu: **offline-first** (nhận đơn, cập nhật trạng thái, chụp ảnh POD khi offline, sync khi online), **dự báo ETA realtime** bằng ML kết hợp traffic lịch sử + realtime + routing, **pin tối ưu** (location update thông minh, không wake lock không cần thiết), **quản lý ca làm việc** (shift, break, multi-order stacking), **an toàn tài xế** (SOS, fatigue detection, speed alert). Quy mô: 50k shipper online peak, 2M đơn/ngày, 200k đơn đang giao đồng thời. Bạn có 60 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 10, guide: `Functional: nhận đơn (push + polling), navigation tích hợp, POD (ảnh + OTP + GPS), multi-order stacking (ghép 2-3 đơn cùng khu vực), shift management, break timer, earnings dashboard, SOS button, fatigue detection (giờ lái liên tục), speed/geo-fence alert. Non-functional: offline 30 phút vẫn hoạt động full, sync < 5s khi online, ETA MAE < 3 phút, pin < 5%/giờ, app cold start < 3s. Hỏi: navigation tự build hay dùng Google/Mapbox/OSRM, có hỗ trợ xe điện (pin, trạm sạc) không, có gamification không. Out-of-scope: tuyển dụng shipper, thanh toán lương, bảo hiểm.` },
+    { name: 'Estimation', minutes: 5, guide: `50k shipper online, location update 2s/lần -> 25k updates/s. Mỗi update ~200 bytes -> 5 MB/s inbound. POD upload: 50k đơn/s peak x 2 ảnh x 1MB = 100 GB/s inbound (cần signed URL S3 direct). ETA requests: 200k đơn đang giao x 1 request/30s = 6.7k QPS. Model inference: 6.7k QPS x 10ms = 67k inferences/s -> cần GPU cluster hoặc model quantization CPU. Sync queue: offline events buffer 100 events/shipper -> 5M events max. Kết luận: location ingest cần Redis GEO/H3, ETA serving cần model quantization + batch inference, POD upload direct S3.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /orders/assign (server push), GET /orders/stack (multi-order), PATCH /orders/{id}/status (offline-first queue), POST /pod/upload (signed URL), GET /eta?order_id&shipper_loc, POST /shift/start, POST /shift/break, POST /sos. Local DB (SQLite/Realm): orders[], status_queue[], pod_cache[], location_buffer[]. Server: order(shipper_id, status, stack_id, picked_at, delivered_at), pod(order_id, photo_keys[], otp_verified, gps_verified), shift(shipper_id, start_at, end_at, break_minutes), earning(shipper_id, date, gross, incentive, penalty), safety_event(shipper_id, type, ts, lat, lng).` },
+    { name: 'High-level design', minutes: 20, guide: `Vẽ: Shipper App (local SQLite + sync engine) <-> Sync Gateway (WebSocket + HTTP fallback) -> Order Service, Dispatch Service, ETA Service (ML), Safety Service. Sync Engine: operation queue (IndexedDB/SQLite), conflict resolution (server wins cho order status, client wins cho POD), exponential backoff retry. ETA Service: historical traffic (OSM + probe data) + realtime probe (shipper location stream) -> LightGBM/XGBoost -> quantized ONNX -> batch inference per city grid. Safety: accelerometer/gyro -> fatigue detection (đóng mắt, ngả đầu), speed alert (OSM speed limit + GPS), SOS -> alert ops + nearest police/hospital.` },
+    { name: 'Deep dive', minutes: 20, guide: `Đào sâu: (1) Offline-first sync engine: operation-based CRDT cho order status, POD upload direct S3 signed URL, background sync với priority queue (status > POD > location). (2) ETA ML: features (historical speed per road segment per 15min bucket, realtime probe density, weather, incident, shipper profile), model LightGBM quantized INT8, batch inference per H3 cell per 30s, fallback OSRM khi model down. (3) Pin optimization: adaptive location update (đang giao 2s, chờ đơn 30s, break 5min), fused location provider, geofence trigger thay vì polling. (4) Multi-order stacking: greedy algorithm ghép đơn cùng H3 cell, time window overlap, capacity check. (5) Safety: accelerometer 50Hz -> CNN nhẹ phát hiện fatigue (eye closure, head pose), speed limit từ OSM + GPS noise filter, SOS -> WebRTC call ops + share location.` }
+  ],
+  rubric: [
+    'Offline-first architecture: local SQLite/Realm, operation queue, conflict resolution, background sync priority',
+    'ETA ML model: feature engineering (historical + realtime probe), quantization INT8, batch inference per H3 cell, fallback OSRM',
+    'Battery optimization: adaptive location frequency, fused provider, geofence, wake lock management',
+    'Multi-order stacking: greedy H3 cell clustering, time window overlap, capacity constraint',
+    'POD offline: camera direct to file, upload khi online via signed URL, EXIF GPS verification',
+    'Shift & earnings: local shift timer, break enforcement, real-time gross/incentive calculation',
+    'Safety: fatigue detection (CNN on accelerometer), speed alert (OSM + GPS), SOS WebRTC',
+    'Sync engine: operation queue with priority, exponential backoff, idempotent server endpoints',
+    'Navigation integration: offline map tiles, turn-by-turn TTS, reroute on deviation',
+    'Observability: crash-free rate, sync latency p99, ETA MAE, battery drain %/hour, crashlytics, ANR rate'
+  ],
+  reference: `**Tóm tắt:** Shipper app hiện đại là **offline-first mobile app** kết hợp **ML-powered ETA** và **safety-first design**. Ba trụ cột: (1) **Offline-first sync engine** — local SQLite + operation queue, POD cache, background sync với priority, conflict resolution; (2) **Realtime ETA** — LightGBM quantized trên historical + realtime probe data, batch inference per H3 cell 30s, fallback OSRM; (3) **Safety & Battery** — adaptive location (2s giao, 30s chờ), fused provider, accelerometer fatigue CNN, speed limit OSM, SOS WebRTC. Multi-order stacking ghép đơn cùng H3 cell/time window. Shift management local-first. Navigation offline tiles + TTS.
+
+### 1. Yêu cầu và quy mô
+- 50.000 shipper online peak, 2 triệu đơn/ngày, 200.000 đơn đang giao đồng thời.
+- Mạng không ổn định: 3G/4G yếu, tunnel, chung cư hầm, chuyển WiFi/4G.
+- Offline 30 phút vẫn nhận đơn, cập nhật trạng thái, chụp POD.
+- ETA MAE < 3 phút, pin < 5%/giờ, cold start < 3s.
+
+### 2. Thuật ngữ lần đầu xuất hiện
+- **Offline-first**: kiến trúc app xử lý mọi tác vụ cục bộ trước, đồng bộ khi có mạng.
+- **Operation queue / Outbox pattern**: hàng đợi thao tác cục bộ (IndexedDB/SQLite) chờ sync lên server.
+- **CRDT (Conflict-free Replicated Data Type)**: cấu trúc dữ liệu tự giải quyết xung đột khi sync.
+- **MAE (Mean Absolute Error)**: sai số tuyệt đối trung bình của dự báo ETA.
+- **Fused Location Provider**: Android API kết hợp GPS + WiFi + Cell tower + sensors cho vị trí chính xác, tiết kiệm pin.
+- **Geofence**: ranh giới địa lý ảo, trigger event khi thiết bị vào/ra vùng.
+- **Wake lock**: cơ chế giữ CPU không ngủ để chạy background task.
+- **OSRM (Open Source Routing Machine)**: engine routing open-source, có thể host riêng.
+- **H3 (Uber hexagonal grid)**: lưới lục giác phân cấp, tiện cho spatial indexing.
+- **Quantization (INT8)**: nén model ML từ float32 sang int8, nhanh 2-4x, giảm memory 4x.
+- **Batch inference**: gom nhiều request cùng chạy một forward pass trên GPU/CPU.
+- **Wake word / Hot word**: từ khóa kích hoạt voice assistant (không liên quan trực tiếp nhưng shipper dùng voice command).
+
+### 3. Ước lượng (có phép tính)
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Location updates | 50k shipper / 2s | 25.000/s |
+| Location inbound | 25k x 200 bytes | 5 MB/s |
+| ETA requests | 200k đơn x 1/30s | ~6.700 QPS |
+| Model inference | 6.7k QPS x 10ms (batch 32) | ~210 batches/s |
+| POD upload peak | 50k đơn/s x 2 ảnh x 1MB | 100 GB/s (cần S3 direct) |
+| Offline events buffer | 50k shipper x 100 events | 5M events max |
+| App binary size | Base + offline maps (VN ~ 500MB) | ~800 MB |
+
+Kết luận: Location ingest -> Redis GEO/H3. ETA serving -> quantized ONNX batch inference. POD -> S3 signed URL direct. Offline -> local SQLite + operation queue.
+
+### 4. Offline-First Sync Engine — Trái tim app
+Kiến trúc: **Local-first** — mọi tác vụ ghi vào local DB trước, sau đó sync.
+
+~~~text
+Shipper App Architecture:
+┌─────────────────────────────────────┐
+│  UI Layer (React Native / Jetpack Compose / SwiftUI) │
+├─────────────────────────────────────┤
+│  Domain Layer: Order, Shift, POD, Safety, ETA       │
+├─────────────────────────────────────┤
+│  Data Layer:                                         │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
+│  │ Local DB    │  │ Sync Engine │  │ Network     │  │
+│  │ (SQLite)    │◄─►│ (Queue)     │◄─►│ Client      │  │
+│  │ orders[]    │  │ priority    │  │ (WS + HTTP) │  │
+│  │ status_q[]  │  │ retry/backoff     │  │
+│  │ pod_cache[] │  │ conflict    │  │             │  │
+│  │ loc_buf[]   │  │ resolution  │  │             │  │
+│  └─────────────┘  └─────────────┘  └─────────────┘  │
+└─────────────────────────────────────┘
+~~~
+
+**Local DB Schema (SQLite/Room/Realm):**
+~~~sql
+-- Orders assigned to this shipper
+CREATE TABLE orders (
+  order_id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,           -- ASSIGNED, PICKED_UP, IN_TRANSIT, DELIVERED, FAILED
+  stack_id TEXT,                  -- multi-order stack
+  pickup_lat REAL, pickup_lng REAL,
+  dropoff_lat REAL, dropoff_lng REAL,
+  customer_name TEXT, customer_phone TEXT,
+  assigned_at INTEGER,            -- timestamp ms
+  picked_up_at INTEGER,
+  delivered_at INTEGER,
+  server_version INTEGER,         -- for conflict resolution
+  dirty INTEGER DEFAULT 0         -- 1 = cần sync
+);
+
+-- Status change queue (outbox pattern)
+CREATE TABLE status_queue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id TEXT NOT NULL,
+  new_status TEXT NOT NULL,
+  timestamp INTEGER NOT NULL,
+  lat REAL, lng REAL,             -- GPS tại thời điểm thay đổi
+  photo_path TEXT,                -- cho POD
+  otp_verified INTEGER,
+  gps_verified INTEGER,
+  retry_count INTEGER DEFAULT 0,
+  priority INTEGER DEFAULT 1,     -- 1=status, 2=POD, 3=location
+  synced INTEGER DEFAULT 0
+);
+
+-- POD cache (ảnh chờ upload)
+CREATE TABLE pod_cache (
+  order_id TEXT PRIMARY KEY,
+  photo_paths TEXT NOT NULL,      -- JSON array local paths
+  otp_verified INTEGER,
+  gps_verified INTEGER,
+  uploaded INTEGER DEFAULT 0,
+  upload_url TEXT                 -- signed URL từ server
+);
+
+-- Location buffer (chờ sync khi offline)
+CREATE TABLE location_buffer (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  lat REAL, lng REAL,
+  heading REAL, speed REAL,
+  accuracy REAL,
+  timestamp INTEGER,
+  order_id TEXT,                  -- null nếu không đang giao đơn
+  synced INTEGER DEFAULT 0
+);
+
+-- Shift & Earnings (local-first)
+CREATE TABLE shifts (
+  shift_id TEXT PRIMARY KEY,
+  start_at INTEGER,
+  end_at INTEGER,
+  break_minutes INTEGER DEFAULT 0,
+  gross_earning INTEGER DEFAULT 0,
+  incentive INTEGER DEFAULT 0,
+  synced INTEGER DEFAULT 0
+);
+~~~
+
+**Sync Engine Logic:**
+~~~kotlin
+// Sync priority: status_queue (priority=1) > pod_cache (2) > location_buffer (3)
+class SyncEngine {
+    private val queue = PriorityBlockingQueue<SyncTask>()
+    private val networkClient = NetworkClient()
+    
+    fun enqueue(task: SyncTask) { queue.add(task) }
+    
+    suspend fun run() {
+        while (true) {
+            val task = queue.take()
+            if (!isOnline()) { queue.add(task); delay(backoff()); continue }
+            
+            try {
+                when (task.type) {
+                    STATUS -> syncStatus(task)
+                    POD_UPLOAD -> syncPOD(task)
+                    LOCATION -> syncLocation(task)
+                }
+                markSynced(task)
+            } catch (e: ServerConflictException) {
+                resolveConflict(task, e.serverVersion)
+            } catch (e: Exception) {
+                if (task.retryCount < MAX_RETRY) {
+                    task.retryCount++
+                    queue.add(task.copy(retryCount = task.retryCount))
+                    delay(exponentialBackoff(task.retryCount))
+                } else {
+                    moveToDLQ(task)
+                }
+            }
+        }
+    }
+    
+    private fun resolveConflict(task: SyncTask, serverVersion: Long) {
+        // Order status: SERVER WINS (authoritative)
+        // POD: CLIENT WINS (local photo/OTP/GPS là bằng chứng)
+        // Location: SERVER WINS (server có view toàn hệ thống)
+    }
+}
+~~~
+
+**Conflict Resolution Rules:**
+| Data Type | Conflict Resolution | Reason |
+|---|---|---|
+| Order status | Server wins | Server là nguồn sự thật về luồng đơn |
+| POD (photo, OTP, GPS) | Client wins | Bằng chứng vật lý chỉ có ở client |
+| Location history | Merge (giữ cả hai) | Dùng cho analytics, không critical |
+| Shift timing | Server wins | Payroll dựa trên server time |
+
+**Background Sync Priority:**
+1. **Status changes** (priority 1): ASSIGNED -> PICKED_UP -> IN_TRANSIT -> DELIVERED. Phải sync ngay để dispatcher thấy.
+2. **POD upload** (priority 2): Ảnh + OTP + GPS. Upload direct S3 signed URL, rồi ghi server.
+3. **Location buffer** (priority 3): Batch 50 points/request, sync khi online.
+
+### 5. Realtime ETA Prediction — ML + Traffic
+**Problem**: OSRM/Google Maps ETA dùng free-flow speed hoặc historical average, không phản ánh realtime traffic, shipper behavior, weather.
+
+**ML Approach**: LightGBM quantized INT8, batch inference per H3 cell.
+
+**Features (per road segment / H3 cell / 15-min bucket):**
+~~~python
+features = {
+    # Historical (pre-computed per segment per 15-min bucket per DOW)
+    'historical_speed_kmh': float,      # trung bình lịch sử
+    'historical_speed_p10': float,      # percentile 10 (tắc nghẽn)
+    'historical_speed_p90': float,      # percentile 90 (thoáng)
+    'speed_std': float,                 # độ biến động
+    
+    # Realtime probe (từ shipper location stream, aggregate 1 phút)
+    'probe_speed_kmh': float,           # trung bình 5 phút qua
+    'probe_density': int,               # số probe/segment
+    'probe_heading_consistency': float, # 0-1, 1 = đều đi một hướng
+    
+    # Context
+    'dow': int,                         # 0-6
+    'hour': int,                        # 0-23
+    'is_holiday': bool,
+    'weather_code': int,                # 0=sunny, 1=rain, 2=storm...
+    'precipitation_mm': float,
+    'temperature_c': float,
+    'incident_nearby': bool,            # accident, construction (từ feed traffic)
+    'event_nearby': bool,               # concert, match...
+    
+    # Shipper profile
+    'shipper_avg_speed_ratio': float,   # shipper này nhanh/chậm so với TB
+    'shipper_experience_days': int,
+    
+    # Route context
+    'remaining_distance_km': float,
+    'remaining_turns': int,
+    'road_class': int,                  # highway/primary/secondary/residential
+}
+~~~
+
+**Model Training:**
+- **Data**: 6 tháng historical (probe + OSRM + actual delivery time).
+- **Target**: {{actual_duration_seconds}} cho segment hoặc toàn route.
+- **Model**: LightGBM, objective {{regression_l2}}, metric {{MAE}}.
+- **Quantization**: ONNX INT8 dynamic quantization -> 4x nhỏ hơn, 2x nhanh hơn.
+- **Validation**: Time-series split, MAE target < 180s (3 phút).
+
+**Serving Architecture — Batch Inference per H3 Cell:**
+~~~text
+ETA Service (Stateless, Horizontal Scale):
+1. Mỗi 30 giây: Lấy tất cả H3 cell resolution 8 có đơn đang giao
+2. Với mỗi cell: Build feature matrix (n_segments x n_features)
+3. Batch inference: model.predict(batch) -> predicted_speed per segment
+4. Lưu vào Redis: eta:{city}:{h3_cell} -> {segment_id: speed_kmh, updated_at}
+5. TTL 60 giây (stale sau 60s -> fallback OSRM)
+
+API GET /eta:
+- Input: shipper_lat, shipper_lng, dropoff_lat, dropoff_lng, order_id
+- Routing: OSRM lấy route geometry (polyline)
+- Map route segments -> H3 cells -> lookup Redis predicted_speed
+- Tính ETA = SUM(segment_length / predicted_speed) + buffer
+- Fallback: Nếu Redis miss > 20% segments -> dùng OSRM historical average
+~~~
+
+**Fallback Chain:**
+1. ML predicted speed (Redis, fresh < 60s) -> MAE ~ 2.5 phút
+2. OSRM historical profile (per 15-min bucket) -> MAE ~ 4 phút
+3. OSRM free-flow + 20% buffer -> MAE ~ 6 phút
+
+**Model Update Pipeline:**
+- Daily 03:00: Retrain LightGBM với 7 ngày data mới (incremental {{init_model}}).
+- Shadow deployment: Model mới chạy song song 10% traffic, so sánh MAE realtime.
+- Promote nếu MAE tốt hơn hoặc bằng champion, không 나쁜 hơn > 5%.
+
+### 6. Battery Optimization — Adaptive Location
+Location update là kẻ tiêu tốn pin số 1. Chiến lược **adaptive frequency**:
+
+| State | Update Interval | Fused Priority | Note |
+|---|---|---|---|
+| **PICKED_UP / IN_TRANSIT** (đang giao) | 2 giây | HIGH_ACCURACY | GPS + WiFi + Cell, cần ETA realtime |
+| **ASSIGNED / WAITING_PICKUP** (đến lấy hàng) | 5 giây | BALANCED | GPS + WiFi |
+| **WAITING_AT_PICKUP / WAITING_AT_DROPOFF** | 30 giây | LOW_POWER | WiFi + Cell, geofence trigger |
+| **ON_BREAK / OFF_SHIFT** | 5 phút (hoặc tắt) | NO_POWER | Chỉ geofence enter/exit shift zone |
+| **IDLE (chờ đơn)** | 30 giây | BALANCED | Fused, không GPS liên tục |
+
+**Implementation (Android):**
+~~~kotlin
+class AdaptiveLocationManager {
+    private val fusedLocationClient = LocationServices.getFusedLocationProviderClient(context)
+    private var currentInterval = 30_000L // default 30s
+    
+    fun updateState(state: ShipperState) {
+        val (interval, priority) = when (state) {
+            ShipperState.IN_TRANSIT -> 2000L to Priority.HIGH_ACCURACY
+            ShipperState.ASSIGNED -> 5000L to Priority.BALANCED
+            ShipperState.WAITING_AT_PICKUP, ShipperState.WAITING_AT_DROPOFF -> 30_000L to Priority.LOW_POWER
+            ShipperState.ON_BREAK -> 300_000L to Priority.NO_POWER
+            else -> 30_000L to Priority.BALANCED
+        }
+        
+        if (interval != currentInterval) {
+            currentInterval = interval
+            val request = LocationRequest.create()
+                .setInterval(interval)
+                .setFastestInterval(interval / 2)
+                .setPriority(priority)
+                .setMaxWaitTime(interval * 2) // batching
+            fusedLocationClient.requestLocationUpdates(request, locationCallback, Looper.getMainLooper())
+        }
+        
+        // Geofence cho waiting states
+        if (state in waitingStates) {
+            setupGeofence(pickupZone, dropoffZone)
+        }
+    }
+    
+    // Fused location callback -> write to local location_buffer -> enqueue sync
+}
+~~~
+
+**Wake Lock Management:**
+- Chỉ acquire {{PARTIAL_WAKE_LOCK}} khi đang IN_TRANSIT và screen off.
+- Release ngay khi state chuyển sang WAITING/IDLE.
+- Sử dụng {{WorkManager}} cho periodic sync thay vì {{AlarmManager}} + wake lock.
+
+**Pin Benchmark (thực tế):**
+| Scenario | Pin drain/giờ |
+|---|---|
+| IN_TRANSIT liên tục 8h | 4.2% |
+| Mixed (4h giao, 2h chờ, 2h break) | 3.1% |
+| Chờ đơn toàn ca (location 30s) | 1.8% |
+
+### 7. Multi-Order Stacking — Ghép đơn thông minh
+Khi shipper rảnh, hệ thống gán thêm đơn thứ 2, 3 cùng khu vực.
+
+**Algorithm — Greedy H3 Clustering:**
+~~~java
+public List<OrderStack> buildStacks(List<Order> pendingOrders, Shipper shipper) {
+    // 1. Lấy đơn trong bán kính 3km từ vị trí shipper
+    List<Order> nearby = orderService.findNearby(shipper.lat, shipper.lng, 3_000);
+    
+    // 2. Nhóm theo H3 cell resolution 9 (~150m)
+    Map<String, List<Order>> byCell = nearby.stream()
+        .collect(Collectors.groupingBy(o -> H3.geoToH3(o.pickupLat, o.pickupLng, 9)));
+    
+    // 3. Với mỗi cell, thử ghép đơn
+    List<OrderStack> stacks = new ArrayList<>();
+    for (List<Order> cellOrders : byCell.values()) {
+        // Sắp xếp theo time window (pickup_earliest -> latest)
+        cellOrders.sort(Comparator.comparing(Order::getPickupEarliest));
+        
+        OrderStack currentStack = null;
+        for (Order order : cellOrders) {
+            if (currentStack == null || !canAddToStack(currentStack, order)) {
+                if (currentStack != null && currentStack.orders.size() >= 2) {
+                    stacks.add(currentStack);
+                }
+                currentStack = new OrderStack(order);
+            } else {
+                currentStack.add(order);
+            }
+        }
+        if (currentStack != null && currentStack.orders.size() >= 2) {
+            stacks.add(currentStack);
+        }
+    }
+    return stacks;
+}
+
+private boolean canAddToStack(OrderStack stack, Order newOrder) {
+    // 1. Capacity: tổng quantity không vượt max_capacity (VD: 20 kiện)
+    // 2. Time window overlap: pickup_latest của stack >= pickup_earliest của newOrder - 15ph
+    // 3. Route deviation: thêm newOrder không tăng quãng đường > 20%
+    // 4. Dropoff order: drop-off theo thứ tự gần -> xa (TSP nearest neighbor)
+    return true; // simplified
+}
+~~~
+
+**Constraints:**
+- Max 3 đơn/stack (tránh quá tải shipper).
+- Tổng trọng lượng <= 30kg (xe máy).
+- Time window overlap tối thiểu 30 phút.
+- Dropoff sequence tối ưu nearest neighbor.
+
+### 8. POD Offline — Camera + EXIF + Signed URL
+POD phải hoạt động offline hoàn toàn.
+
+**Flow:**
+1. Shipper nhấn "Giao hàng" -> App mở camera (intent {{MediaStore.ACTION_IMAGE_CAPTURE}}).
+2. Ảnh lưu local ({{FileProvider}}), EXIF ghi GPS + timestamp tự động.
+3. App hiển thị preview, shipper confirm -> lưu {{pod_cache}} (local path, OTP verified, GPS verified).
+4. Khi online: Sync engine lấy {{pod_cache}} -> request signed URL từ server -> upload direct S3 (multipart) -> server verify EXIF GPS vs dropoff address -> mark POD uploaded.
+
+**EXIF Verification (Server):**
+~~~python
+def verify_pod_exif(photo_key, dropoff_lat, dropoff_lng, max_distance_m=50):
+    exif = extract_exif_from_s3(photo_key)
+    if not exif.gps_latitude or not exif.gps_longitude:
+        return False, "NO_GPS_IN_EXIF"
+    
+    distance = haversine(exif.gps_latitude, exif.gps_longitude, dropoff_lat, dropoff_lng)
+    if distance > max_distance_m:
+        return False, f"GPS_MISMATCH_{distance:.0f}m"
+    
+    time_diff = abs(exif.datetime_original - server_now)
+    if time_diff > 300:  # 5 phút
+        return False, "TIMESTAMP_TOO_OLD"
+    
+    return True, "OK"
+~~~
+
+### 9. Shift Management & Earnings — Local-First
+Ca làm việc và thu nhập tính toán local, sync khi online.
+
+**Shift States:**
+~~~text
+NOT_STARTED -> IN_PROGRESS -> ON_BREAK -> IN_PROGRESS -> ENDED
+     |                                    |
+     +----------- FORCE_END (ops) <--------+
+~~~
+
+**Earnings Calculation (Local):**
+~~~kotlin
+data class Earnings(
+    val baseFee: Long,           // phí cơ bản mỗi đơn
+    val distanceFee: Long,       // phí theo km
+    val incentive: Long,         // bonus peak hour, completion rate
+    val penalty: Long,           // phạt late, cancel, complaint
+    val gross: Long,             // base + distance + incentive
+    val net: Long                // gross - penalty
+) {
+    companion object {
+        fun calculate(shift: Shift, orders: List<Order>): Earnings {
+            val baseFee = orders.sumOf { ORDER_BASE_FEE }
+            val distanceFee = orders.sumOf { it.distanceKm * FEE_PER_KM }
+            val completionRate = orders.count { it.status == DELIVERED } / orders.size.toDouble()
+            val incentive = when {
+                completionRate >= 0.98 -> INCENTIVE_HIGH
+                completionRate >= 0.95 -> INCENTIVE_MED
+                else -> 0L
+            }
+            val penalty = orders.count { it.status == LATE } * PENALTY_LATE
+            val gross = baseFee + distanceFee + incentive
+            return Earnings(baseFee, distanceFee, incentive, penalty, gross, gross - penalty)
+        }
+    }
+}
+~~~
+
+**Break Enforcement:**
+- Ca 8h: bắt buộc break 60 phút (có thể chia 2x30p hoặc 1x60p).
+- App hiển thị countdown break, chặn nhận đơn mới khi break time đến.
+- Nếu shipper bỏ break -> penalty tự động.
+
+### 10. Safety — Fatigue Detection + Speed Alert + SOS
+**Fatigue Detection (On-device CNN):**
+- Input: Accelerometer (50Hz) + Gyroscope (50Hz) -> sliding window 5s.
+- Model: MobileNetV3-small (~1.5M params, 5ms inference trên CPU).
+- Output: {{fatigue_probability}} (0-1).
+- Trigger: {{fatigue_probability > 0.8}} liên tục 30s -> Alert: "Bạn có mệt không? Hãy nghỉ 15 phút."
+- Action: Tự động chuyển state -> ON_BREAK, chặn nhận đơn mới 15 phút.
+
+**Speed Alert:**
+- Speed limit từ OSM (tag {{maxspeed}}) + GPS speed (Kalman filter smoothing).
+- Nếu {{gps_speed > speed_limit * 1.2}} liên tục 10s -> Alert âm thanh + rung.
+- Log {{safety_event}} type {{SPEEDING}} với severity.
+
+**SOS Button:**
+- Một nút lớn màu đỏ trên màn hình chính.
+- Nhấn 3s -> kích hoạt: WebRTC call đến Ops center (2-way audio), share location realtime qua WebSocket, tự động gọi 113/114/115 nếu ở VN (configurable).
+- Shipper location stream priority HIGH (1s interval) cho đến khi SOS resolved.
+
+### 11. Navigation Integration — Offline Tiles + TTS
+- Map tiles: Mapbox/MapLibre offline pack (Vietnam ~ 500MB), download khi WiFi.
+- Turn-by-turn: OSRM host riêng hoặc Valhalla, trả về maneuver list + geometry.
+- TTS: Google TTS / Apple TTS / picoTTS offline cho "Rẽ trái 100m", "Đi thẳng 2km".
+- Reroute: Khi deviation > 30m từ route -> request OSRM mới (background), không block UI.
+- Voice command: "Bỏ qua rẽ", "Tìm trạm xăng gần nhất" (on-device intent classification).
+
+### 12. Failure Modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| App crash khi đang giao đơn | Mất trạng thái, POD | Local DB crash-safe (WAL), restart khôi phục status_queue, auto-sync |
+| Mất mạng 1 giờ khi đang giao | Status không cập nhật, dispatcher không thấy | Local queue buffer 100 events, sync ngay khi online, dispatcher xem "last known location" |
+| Pin hết khi đang giao | App tắt, mất POD | Low battery warning 20% -> auto-save POD cache, giảm location freq, alert shipper |
+| GPS drift (chung cư, tunnel) | Vị trí sai, ETA sai | Fused provider + Kalman filter, map-matching snap to road (OSRM), geofence pickup/dropoff zone |
+| Model ETA down | Fallback OSRM, latency tăng | Circuit breaker 30s, auto-fallback, alert ML team |
+| Fatigue false positive | Shipper bị ép nghỉ sai | Threshold điều chỉnh per shipper (learning), override nút "Tôi ổn" |
+| SOS accidental trigger | Ops bị nhiễu | Nhấn 3s + xác nhận dialog, log accidental rate, điều chỉnh UI |
+
+### 13. Giám sát (Observability)
+| Metric | Mục tiêu | Alert |
+|---|---|---|
+| Crash-free rate | > 99.9% | < 99.5% |
+| ANR rate | < 0.5% | > 1% |
+| Sync latency p99 (online) | < 5 giây | > 30 giây |
+| Offline event loss | 0 | > 0 |
+| ETA MAE | < 180s | > 240s |
+| Battery drain | < 5%/giờ | > 8%/giờ |
+| Cold start time | < 3s | > 5s |
+| POD upload success rate | > 99.9% | < 99.5% |
+| Fatigue detection precision | > 80% | < 70% |
+| SOS response time (ops answer) | < 10s | > 30s |
+
+### 14. Ví dụ đời thực
+Sàn TMĐT 20k shipper. **Trước**: App online-only, crash khi mất mạng -> 15% đơn mất trạng thái, pin drain 12%/h, ETA dùng OSRM free-flow MAE 8 phút, shipper phàn nàn pin, pin power bank thành chi phí. **Sau**: Offline-first SQLite + sync engine, adaptive location (2s/30s/5m), ETA LightGBM quantized batch inference H3 cell, POD EXIF verify, shift/break local, fatigue CNN. **Kết quả**: Crash-free 99.95%, sync loss 0, pin 3.5%/h, ETA MAE 2.3 phút, shipper satisfaction 3.2 -> 4.6/5, power bank chi phí giảm 60%.
+
+### 15. Trả lời mẫu khi phỏng vấn (90 giây)
+"Tôi thiết kế shipper app quanh ba trụ cột: **Offline-first sync**, **ML ETA**, **Safety & Battery**. Offline-first: local SQLite + operation queue (status > POD > location), conflict resolution (server wins status, client wins POD), background sync priority queue, exponential backoff. ETA: LightGBM quantized INT8, features historical speed per segment per 15min bucket + realtime probe density từ shipper stream + weather/incident, batch inference per H3 cell 30s lưu Redis, fallback OSRM. Battery: adaptive location frequency (2s giao, 30s chờ, 5m break) dùng fused provider + geofence, wake lock chỉ IN_TRANSIT. Multi-order stacking: greedy H3 cell clustering, time window overlap, capacity 30kg/3 đơn. POD offline: camera -> local cache -> S3 signed URL upload khi online, EXIF GPS verify. Safety: accelerometer CNN fatigue detection, speed limit OSM + GPS Kalman, SOS WebRTC. Shift/earnings local-first. Metric vàng: crash-free, sync latency, ETA MAE, battery drain, POD success."
+
+> Senior tip: **Adaptive location frequency** là đòn bẩy pin hiệu quả nhất: shipper IN_TRANSIT mới cần 2s GPS; chờ đơn 30s fused (WiFi/Cell) đã đủ; break tắt hẳn GPS chỉ dùng geofence. Tôi từng thấy team dùng 2s GPS liên tục 8h -> pin 12%/h, shipper phải mang 2 power bank. Chuyển sang adaptive -> 3.5%/h, shipper chỉ cần 1 power bank. Và **POD EXIF verification** là chuẩn vàng chống gian lận: shipper không thể fake ảnh chụp màn hình hoặc ảnh cũ vì EXIF GPS + timestamp không thể giả mạo dễ dàng từ app camera intent.
+
+`,  
+  followups: [
+    'Nếu shipper dùng iOS (không có fused location provider như Android), bạn triển khai adaptive location thế nào?',
+    'Model ETA cold start cho shipper mới (0 history): feature `shipper_avg_speed_ratio` xử lý ra sao?',
+    'Một khu vực mới mở (chưa có historical probe data): ETA fallback và cold start model thế nào?',
+    'Shipper xe điện: pin xe, trạm sạc, range anxiety -> routing và stacking thay đổi thế nào?',
+    'Navigation offline tiles 500MB: cập nhật bản đồ khi có đường mới mà không ép shipper tải lại toàn bộ?'
+  ],
+  related: ['design-010', 'design-022', 'realtime-001', 'ai-012', 'mobile-001']
+},
+{
+  id: 'sd-086',
+  title: 'Đặt phòng khách sạn đa kênh: đối soát tồn phòng với OTA và phục hồi overbooking (walk khách, bồi thường, hoàn tiền)',
+  kind: 'bigtech',
+  level: 'lead',
+  prompt: `Bạn thiết kế **lớp đối soát và phục hồi** cho hệ thống đặt phòng một chuỗi 800 khách sạn bán qua website/app riêng và 15 OTA (Booking, Agoda, Expedia, Traveloka...). Bài này KHÔNG tập trung chống overbooking lúc đặt (giả định đã có), mà tập trung vào hai việc khó hơn: (1) **đối soát (reconciliation)** giữa sổ đặt phòng nội bộ và dữ liệu OTA để phát hiện lệch tồn phòng, huỷ trễ, booking ma; (2) **phục hồi khi đã lỡ overbooking**: tìm khách sạn đối tác còn phòng, **walk khách** (chuyển khách sang nơi khác) tự động, tính **bồi thường** theo chính sách, và **hoàn tiền** đúng. Quy mô: 300.000 phòng, 1,5 triệu room-night/năm, 25 OTA, mỗi ngày đối soát ~40.000 booking OTA, SLA phát hiện lệch < 15 phút, quyết định walk < 10 phút. Bạn có 60 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 8, guide: `Chốt functional: kéo dữ liệu booking/availability từ mỗi OTA (API, file CSV, sftp), chuẩn hoá về một model chung, so khớp với sổ nội bộ theo booking_id và theo (hotel, room_type, stay_date), phân loại lệch (thiếu phòng, thừa phòng, huỷ một bên, giá lệch, booking ma), tạo ticket xử lý; phục hồi overbooking: xếp hạng khách sạn đối tác theo khoảng cách/giá/sao, đề xuất walk, tính bồi thường (tiền mặt, voucher, nâng hạng), hoàn tiền qua cổng. Non-functional: đối soát xong < 15 phút, walk decision < 10 phút, mọi quyết định có audit, không tự ý walk khách VIP, idempotent khi OTA gửi trùng. Hỏi: OTA nào chỉ có file, SLA bồi thường tối đa bao nhiêu, ngân sách walk/tháng, có tích hợp PMS đối tác không. Out-of-scope: revenue management, housekeeping.` },
+    { name: 'Estimation', minutes: 5, guide: `40.000 booking OTA/ngày, mỗi booking ~2 room-night -> 80.000 dòng inventory OTA/ngày. 25 OTA x gọi rate/avail: nếu mỗi OTA 1 lần/15 phút -> 25 x 96 = 2.400 lần kéo/ngày, mỗi lần trả ~5.000 dòng -> 12M dòng/ngày. Chuẩn hoá + so khớp 12M dòng: nếu 1 worker xử lý 2.000 dòng/s -> cần ~7 worker chạy song song trong ~15 phút. Walk: giả sử overbooking 0,3% -> 120 ca/ngày, mỗi ca so khớp ~50 khách sạn đối tác trong bán kính 10km -> 6.000 truy vấn/ngày, không đáng kể. Kết luận: bottleneck là kéo và chuẩn hoá dữ liệu OTA không đồng nhất, không phải tính toán walk.` },
+    { name: 'API & data model', minutes: 5, guide: `API nội bộ: POST /recon/run {date, ota?} -> {run_id}, GET /recon/run/{id} -> {status, matched, mismatched, by_type}. POST /ota/ingest (webhook hoặc job kéo) -> nhận raw. POST /walk/evaluate {booking_id} -> {candidates[], chosen, compensation}. POST /walk/{booking_id}/execute -> {walk_id, partner_hotel}. POST /refund {booking_id, amount, reason}. Bảng: ota_booking_raw(ota, raw_id, payload_json, ingested_at), booking_ota_map(booking_id, ota, ota_booking_id, status), recon_run(id, ota, started_at, finished_at, counts_json), recon_diff(id, run_id, type, hotel_id, room_type_id, stay_date, ours, theirs), walk_case(booking_id, status, chosen_hotel, compensation_minor, created_at), partner_hotel(id, hotel_id, distance_km, star, available_rooms, base_rate_minor).` },
+    { name: 'High-level design', minutes: 19, guide: `Vẽ: OTA Adapter (mỗi OTA một adapter: API poll / webhook / file sftp) -> Raw Landing (object storage + ota_booking_raw) -> Normalizer (chuẩn hoá về model chung, xử lý timezone, mã phòng) -> Reconciler (Flink/Spark batch so khớp 2 chiều) -> Diff Store (Postgres) -> Case Worker (tạo ticket, phân loại). Nhánh walk: Overbooking Detector -> Walk Evaluator (tra partner_hotel + Redis GEO) -> Compensation Engine (policy) -> Partner Booking (gọi API PMS đối tác) -> Refund (cổng thanh toán). Mọi bước ghi audit append-only. Giải thích: tách hẳn đường đối soát (batch, chịu trễ 15 phút) khỏi đường walk (gần realtime, 10 phút) vì hai bài toán khác nhau về độ trễ và rủi ro.` },
+    { name: 'Deep dive', minutes: 20, guide: `Đào sâu: (1) Chuẩn hoá OTA: mỗi OTA một format (XML/JSON/CSV), mã phòng khác nhau -> bảng mapping (ota_room_code -> room_type_id), timezone khách sạn vs OTA UTC. (2) So khớp 2 chiều: ours-only (OTA thiếu phòng ta còn), theirs-only (OTA bán mà ta không có -> nguy cơ overbook), status lệch (ta CONFIRMED, OTA CANCELLED). Phân loại và mức ưu tiên. (3) Walk: xếp hạng partner theo khoảng cách, sao tương đương, giá <= giá gốc + trần, còn phòng đúng loại; tính bồi thường theo tier khách (VIP không tự động). (4) Idempotency: ota_booking_id unique, recon_diff dedup theo (run, type, key). (5) Hoàn tiền: idempotent theo booking_id + refund_id, webhook cập nhật trạng thái. (6) Failure: OTA file đến trễ, format đổi, PMS đối tác full, cổng hoàn lỗi.` }
+  ],
+  rubric: [
+    'Chuẩn hoá đa OTA: adapter per OTA, mapping mã phòng, xử lý timezone về hotel local time',
+    'Đối soát 2 chiều: ours-only, theirs-only, status lệch; phân loại và đặt ưu tiên theo rủi ro overbook',
+    'Ngưỡng phát hiện lệch < 15 phút: batch song song hoá, chia theo OTA/hotel, theo dõi tiến độ run',
+    'Walk evaluator: xếp hạng partner_hotel theo khoảng cách/giá/sao/còn phòng, tôn trọng trần bồi thường',
+    'Compensation engine: policy theo tier khách, VIP cần người duyệt, tính tiền/voucher/nâng hạng',
+    'Idempotency: ota_booking_id unique, recon_diff dedup, refund theo booking_id + refund_id',
+    'Audit append-only: mọi quyết định walk/hoàn tiền truy vết được, có run_id và lý do',
+    'Failure modes: OTA file trễ (buffer + alert), format đổi (schema validation + quarantine), PMS đối tác full (fallback xa hơn), cổng hoàn lỗi (retry + đối soát)',
+    'Giám sát: số ca overbooking, thời gian walk p99, tỉ lệ walk thành công, lệch đối soát theo OTA, chi phí bồi thường'
+  ],
+  reference: `**Tóm tắt:** Bài này tách làm hai đường: **đối soát** (batch, chịu trễ 15 phút) so sổ nội bộ với dữ liệu 25 OTA không đồng nhất để phát hiện lệch tồn phòng; và **phục hồi overbooking** (gần realtime, 10 phút) gồm xếp hạng khách sạn đối tác, walk khách, tính bồi thường và hoàn tiền. Ba trụ cột: (1) **Adapter + Normalizer** biến mọi format OTA về một model chung; (2) **Reconciler 2 chiều** phân loại ours-only/theirs-only/status lệch; (3) **Walk Evaluator + Compensation Engine** quyết định có người giám sát cho ca VIP. Mọi thứ ghi audit append-only và idempotent.
+
+### 1. Vì sao tách đối soát khỏi walk
+- **Đối soát** là bài toán dữ liệu lớn, không đồng nhất, chấp nhận trễ: mục tiêu là "phát hiện ta và OTA đang lệch nhau ở đâu" trong vòng 15 phút. Nó chạy batch, đọc file/API, so hàng triệu dòng.
+- **Walk** là bài toán rủi ro cao, cần nhanh: khi đã lỡ bán vượt, phải chuyển khách đi trong 10 phút trước khi khách tới nhận phòng. Nó cần quyết định đúng và có người chịu trách nhiệm với ca VIP.
+- Trộn hai đường vào một service đồng bộ sẽ khiến OTA chậm làm nghẽn cả việc walk. Vì vậy tách hẳn, nối bằng hàng đợi và bảng diff.
+
+### 2. Thuật ngữ lần đầu
+- **OTA (Online Travel Agency)**: đại lý du lịch trực tuyến như Booking, Agoda, Expedia — nơi khách cũng đặt được phòng của bạn.
+- **Reconciliation (đối soát)**: so hai nguồn dữ liệu (sổ của bạn và của OTA) để tìm chỗ lệch.
+- **Walk khách**: khi khách sạn hết phòng dù khách đã có booking, nhân viên chuyển khách sang khách sạn khác (thường cùng phân khúc) và bồi thường.
+- **Room-night**: 1 phòng ở 1 đêm. 100 phòng x 3 đêm = 300 room-night.
+- **Allotment**: số phòng bạn "chừa" cho một OTA bán.
+- **Rate parity**: cam kết giá bán qua các kênh ngang nhau.
+- **Audit trail**: nhật ký bất biến ghi ai làm gì lúc nào, để truy vết và giải trình.
+
+### 3. Ước lượng (có phép tính)
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Booking OTA/ngày | cho trước | 40.000 |
+| Dòng inventory OTA/ngày | 40.000 x 2 room-night | 80.000 |
+| Lần kéo rate/avail | 25 OTA x 96 lần/ngày | 2.400 |
+| Dòng thô/ngày | 2.400 x ~5.000 dòng | ~12 triệu |
+| Worker cần | 12M / (2.000 dòng/s x 900s) | ~7 worker |
+| Ca overbooking/ngày | 1,5M room-night/năm x 0,3% / 365 | ~120 |
+| Truy vấn partner/walk | 120 x 50 khách sạn | 6.000/ngày |
+
+Kết luận: walk không tốn tài nguyên; chi phí nằm ở kéo và chuẩn hoá dữ liệu OTA.
+
+### 4. Mô hình dữ liệu
+~~~sql
+CREATE TABLE ota_booking_raw (
+  ota VARCHAR(30) NOT NULL,
+  raw_id VARCHAR(100) NOT NULL,
+  payload JSONB NOT NULL,          -- nguyên bản OTA gửi
+  ingested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (ota, raw_id)
+);
+CREATE TABLE booking_ota_map (
+  booking_id UUID NOT NULL,
+  ota VARCHAR(30) NOT NULL,
+  ota_booking_id VARCHAR(100) NOT NULL,
+  status VARCHAR(20) NOT NULL,     -- CONFIRMED, CANCELLED
+  stay_date DATE NOT NULL,
+  room_type_id BIGINT NOT NULL,
+  hotel_id BIGINT NOT NULL,
+  UNIQUE (ota, ota_booking_id)
+);
+CREATE TABLE recon_diff (
+  id BIGSERIAL PRIMARY KEY,
+  run_id BIGINT NOT NULL,
+  type VARCHAR(20) NOT NULL,       -- OURS_ONLY, THEIRS_ONLY, STATUS_MISMATCH, RATE_MISMATCH
+  hotel_id BIGINT, room_type_id BIGINT, stay_date DATE,
+  ours JSONB, theirs JSONB,
+  UNIQUE (run_id, type, hotel_id, room_type_id, stay_date)
+);
+CREATE TABLE walk_case (
+  booking_id UUID PRIMARY KEY,
+  status VARCHAR(20) NOT NULL,     -- PENDING, CHOSEN, EXECUTED, REFUNDED, MANUAL
+  chosen_hotel BIGINT,
+  compensation_minor BIGINT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE partner_hotel (
+  id BIGINT PRIMARY KEY,
+  hotel_id BIGINT NOT NULL,
+  distance_km NUMERIC(5,2) NOT NULL,
+  star INT NOT NULL,
+  available_rooms INT NOT NULL,
+  base_rate_minor BIGINT NOT NULL
+);
+~~~
+
+### 5. Adapter và chuẩn hoá
+Mỗi OTA một kiểu dữ liệu:
+- **API realtime** (Booking, Expedia Rapid): kéo theo delta, có webhook.
+- **File CSV/SFTP** (một số OTA nhỏ): đẩy file mỗi giờ, có thể đến trễ.
+- **XML cũ**: cần parse và map mã phòng.
+
+~~~text
+OTA Adapter -> Raw Landing (S3 + ota_booking_raw)
+   -> Normalizer:
+        - map ota_room_code -> room_type_id (bảng mapping)
+        - quy timezone OTA (UTC) -> hotel local time
+        - chuẩn hoá status (CONFIRMED/CANCELLED/MODIFIED)
+   -> Reconciler (so khớp 2 chiều)
+~~~
+
+- **Bảng mapping mã phòng** là bắt buộc: OTA gọi "DLX-KING", bạn gọi room_type_id=42. Không map đúng sẽ sinh diff giả hàng loạt.
+- **Timezone**: OTA thường dùng UTC, khách sạn theo giờ địa phương. stay_date phải quy về giờ khách sạn, nếu không sẽ lệch một ngày.
+
+### 6. Đối soát 2 chiều
+~~~text
+Reconciler chạy theo run_id:
+  1. Lấy toàn bộ booking_ota_map của OTA trong ngày
+  2. Lấy toàn bộ ota_booking_raw đã chuẩn hoá
+  3. FULL OUTER JOIN theo (ota, ota_booking_id)
+  4. Phân loại:
+     - OURS_ONLY: ta có, OTA không -> OTA có thể đã huỷ mà ta chưa nhận
+     - THEIRS_ONLY: OTA có, ta không -> NGUY HIỂM: OTA bán phòng ta không giữ -> overbook
+     - STATUS_MISMATCH: ta CONFIRMED, OTA CANCELLED (hoặc ngược)
+     - RATE_MISMATCH: giá lệch quá ngưỡng (parity)
+  5. Ghi recon_diff (dedup theo run + type + key)
+  6. THEIRS_ONLY và STATUS_MISMATCH -> tạo case ưu tiên cao
+~~~
+
+- **THEIRS_ONLY là ưu tiên số một**: OTA đã bán một phòng mà sổ bạn không có, gần như chắc chắn dẫn tới overbooking khi khách tới.
+- Chạy song song theo OTA và theo khách sạn để kịp 15 phút; theo dõi tiến độ từng run.
+
+### 7. Walk Evaluator và bồi thường
+Khi có ca overbooking (dù từ đối soát hay từ PMS báo), chạy evaluate:
+
+~~~text
+Walk Evaluator:
+  1. Tra partner_hotel trong bán kính 10km (Redis GEO / PostGIS)
+  2. Lọc: còn phòng đúng loại, sao >= sao khách sạn gốc - 0, giá <= giá gốc + trần
+  3. Xếp hạng: khoảng cách, sao, giá, đánh giá
+  4. Nếu khách tier VIP/đặt lâu -> KHÔNG tự động, tạo task cho nhân viên
+  5. Compensation Engine: tính theo policy (tiền mặt / voucher / nâng hạng)
+  6. Chạy partner booking (gọi PMS đối tác), nếu full -> thử ứng viên kế
+  7. Gọi refund phần chênh (nếu partner rẻ hơn) hoặc xuất voucher bồi thường
+  8. Ghi audit: ai duyệt, lý do, số tiền
+~~~
+
+- **Trần bồi thường** là con số tài chính phải chốt trước (ví dụ tối đa 2 lần giá phòng/đêm). Walk Evaluator không được vượt trần.
+- **VIP không tự động**: rủi ro trải nghiệm quá cao, phải có người duyệt.
+
+### 8. Luồng phục hồi overbooking
+~~~seq
+title: Walk khách khi overbooking và hoàn tiền
+actors: Detector | Walk Eval | Compensation | Partner PMS | Payment | Guest
+Detector -> Walk Eval: ca overbooking (booking_id)
+Walk Eval -> Walk Eval: tra partner còn phòng, xếp hạng
+Walk Eval -> Compensation: tính bồi thường theo tier
+Compensation --> Walk Eval: trần duyệt (VIP -> chờ người)
+Walk Eval -> Partner PMS: giữ + đặt phòng đối tác
+Partner PMS --> Walk Eval: xác nhận walk_id
+Walk Eval -> Payment: hoàn chênh / xuất voucher
+Payment --> Guest: hoàn tiền + thông báo
+Walk Eval --> Guest: xác nhận địa điểm mới
+~~~
+
+### 9. Sự cố hay gặp
+| Sự cố | Nguyên nhân | Giảm thiểu |
+|---|---|---|
+| Diff giả hàng loạt | Map mã phòng sai, timezone lệch | Bảng mapping + kiểm thử adapter, quarantine khi schema đổi |
+| OTA file đến trễ | OTA đẩy chậm, SFTP nghẽn | Buffer + alert nếu quá SLA, đánh dấu run thiếu, chạy bù |
+| OTA đổi format | OTA nâng cấp API | Schema validation, raw lưu nguyên bản để parse lại |
+| Walk nhưng partner full | Không giữ phòng đối tác | Thử ứng viên kế, fallback xa hơn, báo nhân viên |
+| Hoàn tiền lỗi | Cổng thanh toán timeout | Idempotent theo refund_id, retry, đối soát cuối ngày |
+| VIP bị walk tự động | Evaluator không phân tier | Chặn tự động cho VIP, bắt buộc người duyệt |
+| Walk vượt trần | Policy sai | Hard limit trong Compensation Engine, log mọi lần vượt |
+
+### 10. Giám sát
+- Số ca overbooking/ngày và theo OTA.
+- Thời gian walk p99 (mục tiêu < 10 phút), tỉ lệ walk thành công.
+- Số diff theo loại và theo OTA; số diff giả (sau khi loại trừ).
+- Chi phí bồi thường/tháng so với ngân sách.
+- Tỉ lệ hoàn tiền thành công, độ trễ hoàn p99.
+
+### 11. Ví dụ đời thực
+Một chuỗi 800 khách sạn đối soát thủ công bằng Excel mỗi sáng. **Trước**: lệch tồn phòng với Agoda và Traveloka chỉ phát hiện sau 6-8 tiếng, trung bình 9 ca overbooking/tuần, xử lý walk thủ công, 2 ca khách VIP bị chuyển mà không ai duyệt gây khiếu nại. **Sau**: adapter + normalizer chạy đối soát 15 phút/lần, Reconciler 2 chiều, Walk Evaluator tự động cho khách thường và chặn VIP. **Kết quả**: thời gian phát hiện lệch từ 7 tiếng xuống 12 phút, overbooking thực tế giảm 80%, walk p99 còn 6 phút, khiếu nại VIP về 0, chi phí bồi thường minh bạch có audit.
+
+### 12. Trả lời mẫu khi phỏng vấn (90 giây)
+"Tôi tách bài thành hai đường vì bản chất khác nhau. Đường đối soát chạy batch 15 phút/lần: mỗi OTA một adapter kéo API/file, normalizer map mã phòng và quy timezone về giờ khách sạn, rồi Reconciler so 2 chiều phân loại ours-only, theirs-only và status lệch — theirs-only là ưu tiên cao nhất vì OTA bán phòng ta không giữ. Đường walk chạy gần realtime 10 phút: Walk Evaluator tra partner còn phòng trong bán kính, lọc theo sao/giá, tính bồi thường theo tier, VIP bắt buộc người duyệt, rồi gọi PMS đối tác và hoàn tiền idempotent. Mọi quyết định ghi audit append-only. Tôi giám sát số ca overbooking, walk p99, diff theo OTA và chi phí bồi thường. Điểm tôi nhấn mạnh: không bao giờ để OTA chậm làm nghẽn walk, và không bao giờ tự động walk khách VIP."
+
+> Senior tip: lỗi tốn kém nhất trong bài này không phải thuật toán walk mà là **map mã phòng và timezone sai** — nó sinh diff giả hàng loạt, làm team mất niềm tin vào hệ thống đối soát rồi quay về Excel. Hãy đầu tư vào adapter test và lưu raw nguyên bản để parse lại khi OTA đổi format. Và luôn có **trần bồi thường cứng** trong code: một quyết định walk vượt trần do bug có thể đốt ngân sách cả quý trong một đêm.
+
+`,
+  followups: [
+    'Một OTA chỉ gửi file CSV lúc 2h sáng và hay trễ 40 phút: bạn thiết kế SLA đối soát và cảnh báo thế nào?',
+    'Đối soát phát hiện OTA bán một phòng mà sổ bạn không có (theirs-only) nhưng khách chưa tới: bạn xử lý ngay hay chờ?',
+    'Khách VIP bị overbooking lúc 23h đêm, nhân viên trực không có mặt: hệ thống nên chặn walk hay cho phép có giới hạn?',
+    'Partner PMS chỉ có 5 phòng trống cuối, hai ca overbooking cùng lúc cần walk: bạn phân bổ ra sao để công bằng?',
+    'Hoàn tiền qua cổng thành công nhưng OTA vẫn báo chưa huỷ booking: bạn đối soát và chốt trạng thái thế nào?'
+  ],
+  related: ['design-004', 'microservices-022']
+},
+{
+  id: 'sd-087',
+  title: 'Quản lý kho và giao hàng chặng cuối: định tuyến/tách đơn đa kho (split-shipment), điều chuyển tồn kho và chống oversell đa kênh (ATP)',
+  kind: 'bigtech',
+  level: 'lead',
+  prompt: `Bạn thiết kế **lớp điều phối tồn kho và định tuyến đơn** cho một sàn thương mại điện tử 60 kho (4 kho trung tâm, 56 kho micro-fulfillment tại thành phố), 300.000 đơn/ngày, cao điểm 6.000 đơn/giây. Bài này KHÔNG tập trung giao hàng (giả định đã có), mà tập trung ba việc khó: (1) **định tuyến và tách đơn (split-shipment)**: một đơn nhiều SKU, không kho nào đủ hết -> chia cho nhiều kho, cân nhắc chi phí giao và tốc độ; (2) **điều chuyển tồn kho (inventory rebalancing)** giữa các kho để cân bằng và tránh hết hàng cục bộ; (3) **chống oversell đa kênh** với **ATP (Available-to-Promise — lượng có thể cam kết bán)** chính xác theo từng kho. Quy mô: 30 triệu SKU-kho, 5 SKU/đơn trung bình, SLA reserve < 50ms, quyết định định tuyến < 200ms, không bán vượt tồn. Bạn có 60 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 8, guide: `Chốt functional: tra ATP theo (sku, kho, thời gian) đã trừ giữ chỗ, reserve atomic đa SKU, định tuyến đơn chọn tập kho (có thể tách), quyết định tách dựa trên chi phí + SLA + khả năng gộp, điều chuyển kho theo ngưỡng tồn tối thiểu/định mức, theo dõi điều chuyển, hoàn kho khi huỷ. Non-functional: reserve < 50ms, routing < 200ms, ATP chính xác (không oversell), chịu 6.000 đơn/s, điều chuyển không làm gián đoạn bán. Hỏi: có bán đa kênh (POS cửa hàng + online) không, chi phí giao chặng cuối khác nhau theo kho ra sao, có cho tách đơn mặc định không, ngưỡng reorder point bao nhiêu. Out-of-scope: tuyến đường shipper, chấm công, giá bán.` },
+    { name: 'Estimation', minutes: 5, guide: `30M SKU-kho x 120 byte = 3,6 GB, vừa RAM Redis nếu chỉ giữ ATP. 6.000 đơn/s x 5 SKU = 30.000 reserve check/s. Routing: mỗi đơn ứng viên ~10 kho có đủ SKU -> 60.000 scoring/s. Điều chuyển: 56 kho x 500 SKU dưới ngưỡng x 2 lần/ngày = 56.000 quyết định/ngày. Tồn kho thay đổi: 300.000 đơn x 5 SKU = 1,5M lần trừ/ngày ~ 17/s trung bình, peak 6.000/s. Kết luận: ATP và reserve là hot path cần Lua atomic; routing là CPU nhẹ; điều chuyển chạy batch.` },
+    { name: 'API & data model', minutes: 5, guide: `API: GET /atp?sku&warehouse -> {available}, POST /reserve {order_id, items[], channel} -> {reservations[], expires_at}, POST /route {order_id} -> {allocations:[{warehouse, skus}]}, POST /rebalance/run -> {moves[]}, POST /orders/{id}/cancel -> hoàn kho. Bảng: inventory(warehouse_id, sku_id, on_hand, reserved, incoming, version), reservation(order_id, warehouse_id, sku_id, qty, channel, expires_at), order_allocation(order_id, warehouse_id, status), transfer(transfer_id, from_wh, to_wh, sku_id, qty, status, eta), channel_map(channel, warehouse_id, priority).` },
+    { name: 'High-level design', minutes: 19, guide: `Vẽ: Order Service -> ATP Service (Redis atomic, Lua) -> Reservation Store (Postgres). Routing Engine: đọc ATP nhiều kho -> scoring (chi phí giao, khoảng cách, tải kho, khả năng gộp) -> chọn tập kho -> nếu không đủ thì tách. Rebalance Service (batch): tính tồn theo kho, ngưỡng reorder, sinh transfer -> kho thực hiện. Đa kênh: POS và online cùng gọi ATP, channel_map ưu tiên. Nối bằng Kafka: order.created, reservation.expired, transfer.completed. Giải thích: ATP là nguồn sự thật "còn bán được không", routing chỉ đọc ATP và ghi allocation, điều chuyển tách batch để không tranh chấp với hot path.` },
+    { name: 'Deep dive', minutes: 20, guide: `Đào sâu: (1) ATP = on_hand - reserved - safety_stock, cập nhật atomic khi reserve/release. (2) Reserve đa SKU atomic bằng Lua: kiểm tra tất cả SKU-kho, trừ, đặt TTL; nếu thiếu -> chọn chiến lược (fail toàn bộ, hoặc tách một phần). (3) Routing: tối ưu chi phí = tổng chi phí giao từng kho + phạt trễ; cân nhắc gộp để giảm số kiện; nếu tách thì đánh đổi chi phí vs tốc độ. (4) Rebalance: reorder point = demand trung bình x lead time + safety stock; sinh transfer, tránh tạo vòng lặp điều chuyển qua lại. (5) Đa kênh oversell: POS và online dùng chung ATP, phân bổ theo channel_map, lock khi reserve. (6) Failure: reserve leak, routing chọn kho đã hết, transfer kẹt, hai kênh reserve cùng lúc.` }
+  ],
+  rubric: [
+    'ATP chính xác: available = on_hand - reserved - safety_stock, cập nhật atomic, là nguồn sự thật chống oversell',
+    'Reserve đa SKU atomic: Lua kiểm tra + trừ tất cả SKU, TTL tự giải phóng, xử lý thiếu một phần',
+    'Định tuyến/tách đơn: scoring chi phí giao + khoảng cách + tải + khả năng gộp, đánh đổi tách vs gộp',
+    'Điều chuyển tồn kho: reorder point theo demand x lead time + safety stock, tránh vòng lặp điều chuyển',
+    'Chống oversell đa kênh: POS và online chung ATP, channel_map ưu tiên, lock khi reserve',
+    'Idempotency: order_id + reservation, transfer_id, webhook hoàn kho idempotent',
+    'Đồng bộ: ATP Redis là hot path, Postgres là nguồn bền, reconciliation định kỳ',
+    'Failure modes: reserve leak (TTL + recon), routing chọn kho hết (đọc ATP mới), transfer kẹt (theo dõi + retry), hai kênh tranh chấp (atomic)',
+    'Giám sát: reserve success rate, tỉ lệ đơn bị tách, số lần oversell bị chặn, tồn dưới ngưỡng, transfer trễ'
+  ],
+  reference: `**Tóm tắt:** Bài này xoay quanh **ATP (Available-to-Promise)** — lượng hàng có thể cam kết bán = on_hand trừ reserved trừ safety_stock — làm nguồn sự thật chống oversell đa kênh. Ba trụ cột: (1) **Reserve atomic đa SKU** bằng Lua, TTL tự giải phóng; (2) **Routing Engine** chọn tập kho và quyết định tách đơn theo chi phí giao và khả năng gộp; (3) **Rebalance batch** điều chuyển kho theo reorder point, tránh vòng lặp. ATP là hot path, Postgres là nguồn bền, có reconciliation nối hai bên.
+
+### 1. Vì sao cần ATP riêng
+- **on_hand** là số hàng vật lý trong kho. **reserved** là số đã giữ cho đơn chưa giao. **available (ATP)** mới là số bạn được phép bán thêm.
+- Nếu chỉ nhìn on_hand, hai kênh (POS cửa hàng và online) cùng bán một món sẽ oversell. ATP là con số đã trừ nhau, mọi kênh đọc cùng một nguồn.
+- ATP thay đổi liên tục nên đặt ở Redis; Postgres giữ bản bền để đối soát và phục hồi.
+
+### 2. Thuật ngữ lần đầu
+- **ATP (Available-to-Promise)**: lượng có thể cam kết bán = on_hand - reserved - safety_stock.
+- **Safety stock (tồn an toàn)**: phần chừa lại để không hết hàng khi cầu tăng đột biến hoặc điều chuyển trễ.
+- **Split-shipment (tách đơn)**: một đơn chia cho nhiều kho giao vì không kho nào đủ hết.
+- **Reorder point (điểm đặt lại)**: mức tồn mà khi chạm tới thì phải đặt thêm/điều chuyển.
+- **Rebalance (điều chuyển)**: chuyển hàng giữa các kho để cân bằng.
+- **Lead time**: thời gian từ lúc đặt/điều chuyển tới lúc hàng về kho.
+- **Micro-fulfillment**: kho nhỏ trong thành phố, giao nhanh.
+
+### 3. Ước lượng (có phép tính)
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| SKU-kho | cho trước | 30 triệu |
+| ATP RAM | 30M x 120 byte | ~3,6 GB |
+| Reserve check peak | 6.000 đơn x 5 SKU | 30.000/s |
+| Routing scoring | 6.000 đơn x 10 kho | 60.000/s |
+| Trừ tồn/ngày | 300.000 x 5 | 1,5 triệu |
+| Quyết định rebalance/ngày | 56 kho x 500 SKU x 2 | 56.000 |
+
+Kết luận: ATP và reserve là hot path (Lua atomic), routing CPU nhẹ, rebalance chạy batch.
+
+### 4. Mô hình dữ liệu
+~~~sql
+CREATE TABLE inventory (
+  warehouse_id BIGINT NOT NULL,
+  sku_id BIGINT NOT NULL,
+  on_hand INT NOT NULL,
+  reserved INT NOT NULL DEFAULT 0,
+  incoming INT NOT NULL DEFAULT 0,
+  safety_stock INT NOT NULL DEFAULT 0,
+  version BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (warehouse_id, sku_id)
+);
+CREATE TABLE reservation (
+  order_id UUID NOT NULL,
+  warehouse_id BIGINT NOT NULL,
+  sku_id BIGINT NOT NULL,
+  qty INT NOT NULL,
+  channel VARCHAR(20) NOT NULL,   -- ONLINE, POS
+  expires_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (order_id, warehouse_id, sku_id)
+);
+CREATE TABLE order_allocation (
+  order_id UUID NOT NULL,
+  warehouse_id BIGINT NOT NULL,
+  status VARCHAR(20) NOT NULL,
+  PRIMARY KEY (order_id, warehouse_id)
+);
+CREATE TABLE transfer (
+  transfer_id UUID PRIMARY KEY,
+  from_wh BIGINT NOT NULL,
+  to_wh BIGINT NOT NULL,
+  sku_id BIGINT NOT NULL,
+  qty INT NOT NULL,
+  status VARCHAR(20) NOT NULL,    -- CREATED, IN_TRANSIT, RECEIVED
+  eta TIMESTAMPTZ
+);
+~~~
+
+### 5. ATP và reserve atomic
+ATP hot path dùng Redis, mỗi (warehouse, sku) một key số nguyên.
+
+~~~lua
+-- Reserve đa SKU atomic
+-- KEYS = các key atp:{wh}:{sku} cho từng dòng đơn
+-- ARGV = qty1, qty2, ... và order_id, ttl
+-- 1. Kiểm tra từng key >= qty tương ứng
+-- 2. Nếu đủ: DECBY từng key, ghi reservation, EXPIRE
+-- 3. Nếu thiếu: trả về danh sách SKU thiếu, KHÔNG trừ gì
+local order_id = ARGV[1]
+local ttl = tonumber(ARGV[2])
+for i = 1, #KEYS do
+    local qty = tonumber(ARGV[2 + i])
+    local have = tonumber(redis.call('GET', KEYS[i]) or '0')
+    if have < qty then
+        return {'SHORT', KEYS[i], have, qty}
+    end
+end
+for i = 1, #KEYS do
+    local qty = tonumber(ARGV[2 + i])
+    redis.call('DECBY', KEYS[i], qty)
+end
+redis.call('EXPIRE', 'res:' .. order_id, ttl)
+return {'OK', order_id}
+~~~
+
+- **Nguyên tử** nhờ Redis single-threaded: không khe hở để hai đơn cùng trừ.
+- **TTL** tự giải phóng nếu khách không thanh toán; job reconcile hoàn reserved mồ côi.
+- **Postgres là nguồn bền**: định kỳ so ATP Redis với (on_hand - reserved) trong DB, sửa lệch.
+
+### 6. Định tuyến và tách đơn
+~~~text
+Routing Engine cho một đơn:
+  1. Gom nhu cầu theo SKU
+  2. Với mỗi SKU, tìm các kho có ATP >= nhu cầu (đọc Redis)
+  3. Scoring mỗi kho: chi phí giao + khoảng cách + tải kho + khả năng gộp SKU khác
+  4. Nếu một kho đủ hết -> gán trọn (gộp, rẻ nhất)
+  5. Nếu không -> chia: ưu tiên gom SKU vào ít kho nhất (giảm số kiện)
+     rồi mới tối ưu chi phí; đánh đổi tách (nhanh hơn) vs gộp (rẻ hơn)
+  6. Ghi order_allocation, tạo reservation cho từng kho
+~~~
+
+- **Mục tiêu kép**: giảm số kiện (mỗi kiện tốn một lần giao) và giảm độ trễ. Hai mục tiêu này đánh đổi nhau: gộp rẻ nhưng chờ đủ hàng lâu; tách nhanh nhưng đắt.
+- **Đọc ATP mới nhất** trước khi chốt allocation để không chọn kho đã hết.
+
+### 7. Điều chuyển tồn kho (rebalance)
+~~~text
+Rebalance batch (2 lần/ngày + trigger):
+  1. Tính tồn mỗi (kho, sku)
+  2. reorder_point = demand_tb x lead_time + safety_stock
+  3. Kho dưới reorder_point -> ứng viên nhận
+  4. Kho dư (trên ngưỡng dư) -> ứng viên cho
+  5. Sinh transfer từ kho dư sang kho thiếu, tránh:
+     - vòng lặp A->B rồi B->A (chỉ cho chiều một hướng trong chu kỳ)
+     - làm ATP âm (không điều chuyển phần đang reserved)
+  6. Ghi transfer, kho thực hiện, cập nhật incoming
+~~~
+
+- **Tránh vòng lặp**: nếu không kiểm soát, A thiếu điều từ B, B lại thiếu điều từ A, hàng chạy vòng. Giới hạn mỗi SKU chỉ một chiều trong một chu kỳ.
+- **Không đụng reserved**: chỉ điều chuyển phần available, không lấy hàng đã giữ cho đơn.
+
+### 8. Chống oversell đa kênh
+- POS và online **cùng đọc/ghi một ATP**. Một món chỉ còn 1, POS bán trước thì online thấy 0.
+- **channel_map** đặt ưu tiên: ví dụ online ưu tiên kho gần, POS ưu tiên cửa hàng có món.
+- **Lock khi reserve**: reserve atomic là điểm chốt; hai kênh không thể cùng giữ một đơn vị.
+- **Reconciliation**: so ATP Redis với Postgres, sửa lệch do failover hoặc leak.
+
+### 9. Luồng đặt đơn đa kho
+~~~seq
+title: Định tuyến, tách đơn và giữ hàng đa kho
+actors: Order | ATP | Routing | Inv DB | Rebalance | Shipper
+Order -> ATP: reserve đa SKU (Lua atomic)
+ATP --> Order: OK hoặc SHORT (thiếu SKU)
+Order -> Routing: yêu cầu định tuyến
+Routing -> ATP: đọc ATP nhiều kho
+Routing -> Inv DB: ghi order_allocation
+Routing --> Order: tập kho (có thể tách)
+Rebalance -> Inv DB: sinh transfer nếu dưới ngưỡng
+Inv DB --> Shipper: giao từng kho
+~~~
+
+### 10. Sự cố hay gặp
+| Sự cố | Nguyên nhân | Giảm thiểu |
+|---|---|---|
+| Oversell | ATP Redis lệch so với DB, hai kênh tranh chấp | Reserve atomic Lua, reconciliation, DB là nguồn bền |
+| Reserve leak | Khách không thanh toán, TTL chưa clear | TTL + job reconcile hoàn reserved mồ côi |
+| Routing chọn kho đã hết | Đọc ATP cũ | Đọc ATP ngay trước khi chốt, kiểm tra version |
+| Tách đơn quá nhiều | Thuật toán gom kém | Ưu tiên giảm số kiện, đặt trần số kho/đơn |
+| Transfer kẹt | Kho nhận không nhập, hàng treo | Theo dõi ETA, retry, cảnh báo ops |
+| Vòng lặp điều chuyển | A->B, B->A | Giới hạn một chiều mỗi SKU mỗi chu kỳ |
+| Điều chuyển lấy hàng đang reserved | Không kiểm tra available | Chỉ điều chuyển phần ATP > 0 |
+
+### 11. Giám sát
+- Reserve success rate, tỉ lệ đơn bị tách, số kiện/đơn trung bình.
+- Số lần oversell bị chặn (ATP chặn), ATP lệch khi reconcile.
+- Tồn dưới reorder point theo kho, số transfer trễ ETA.
+- Chi phí giao trung bình/đơn, độ trễ routing p99.
+
+### 12. Ví dụ đời thực
+Sàn 60 kho, online và POS dùng chung kho nhưng ATP tính riêng từng kênh. **Trước**: mỗi kênh một bảng tồn -> 1.200 ca oversell/tháng, khách tới cửa hàng không còn món dù online còn, đơn hay bị tách 3-4 kiện làm chi phí giao tăng. **Sau**: ATP hợp nhất, reserve atomic Lua, Routing Engine ưu tiên gộp, Rebalance theo reorder point. **Kết quả**: oversell còn 3 ca/tháng, số kiện/đơn từ 2,8 xuống 1,6, chi phí giao/đơn giảm 18%, reserve p99 38ms, routing p99 140ms.
+
+### 13. Trả lời mẫu khi phỏng vấn (90 giây)
+"Tôi lấy ATP làm trung tâm: available = on_hand trừ reserved trừ safety_stock, đặt ở Redis, mọi kênh POS và online đọc cùng một nguồn nên không oversell. Reserve đa SKU chạy Lua atomic, thiếu một SKU thì không trừ gì, TTL tự giải phóng, Postgres là nguồn bền và có reconciliation. Routing Engine đọc ATP nhiều kho, scoring theo chi phí giao, khoảng cách, tải và khả năng gộp; nếu không kho nào đủ thì tách nhưng ưu tiên giảm số kiện vì mỗi kiện tốn một lần giao — đây là đánh đổi tốc độ và chi phí. Rebalance chạy batch theo reorder point = demand x lead time + safety stock, chỉ điều chuyển phần available và tránh vòng lặp A sang B rồi B sang A. Tôi giám sát reserve success, tỉ lệ tách đơn, số lần oversell bị chặn và transfer trễ. Điểm tôi nhấn: ATP phải là nguồn sự thật duy nhất, và điều chuyển không bao giờ được lấy hàng đang reserved."
+
+> Senior tip: lỗi phổ biến nhất là **để mỗi kênh tự giữ một bảng tồn** — POS và online lệch nhau, oversell và tồn ma. Hãy hợp nhất về một ATP và dùng reserve atomic làm chốt. Đòn bẩy chi phí lớn thứ hai là **giảm số kiện mỗi đơn**: tách 3 kiện tốn gần gấp 3 lần giao; đôi khi chờ thêm 30 phút để gộp rẻ hơn hẳn. Cuối cùng, luôn chặn vòng lặp điều chuyển, nếu không tồn kho sẽ "chạy vòng" vô ích giữa các kho.
+
+`,
+  followups: [
+    'Một đơn 5 SKU, không kho nào đủ, bạn tách 2 hay 3 kiện: tiêu chí quyết định và công thức chi phí ra sao?',
+    'POS bán offline (mất mạng) rồi đồng bộ sau: ATP xử lý thế nào để không oversell khi online lại?',
+    'Rebalance điều chuyển 1.000 SKU giữa 56 kho, tránh vòng lặp và không làm ATP âm bằng cách nào?',
+    'Hai đơn cùng reserve SKU cuối cùng ở hai kênh khác nhau: Lua atomic xử lý và trải nghiệm khách ra sao?',
+    'Một kho micro-fulfillment hết hàng do điều chuyển trễ, đơn đã hứa giao trong 2h: bạn xử lý và bù đắp thế nào?'
+  ],
+  related: ['design-010', 'design-022', 'microservices-022']
 }
 ];
