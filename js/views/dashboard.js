@@ -585,6 +585,25 @@
     '</section>';
   }
 
+  /** Compact card for #/assess (T3052): the saved personal plan's current week, or an invite to take the test. */
+  function assessCardHtml() {
+    const a = App.store.data.assess;
+    const plan = a && typeof a === 'object' && a.plan && Array.isArray(a.plan.weeks) && a.plan.weeks.length ? a.plan : null;
+    if (!plan) {
+      return '<section class="card db-assess"><div class="row" style="justify-content:space-between;gap:8px 16px;flex-wrap:wrap">' +
+        '<div><b>' + App.esc(App.t('assess.card.title')) + '</b><div class="small muted">' + App.esc(App.t('assess.card.text')) + '</div></div>' +
+        '<a class="btn primary sm" href="#/assess">' + App.esc(App.t('assess.card.cta')) + '</a></div></section>';
+    }
+    const total = plan.weeks.length;
+    const n = Math.max(1, Math.min(total, Math.floor((Date.now() - (plan.createdAt || Date.now())) / (7 * App.DAY)) + 1));
+    const items = (plan.weeks[n - 1].items || []).filter(it => it && it.k === 'lesson');
+    const done = items.filter(it => App.store.getStatus(it.id) === 'known').length;
+    return '<section class="card db-assess"><div class="row" style="justify-content:space-between;gap:8px 16px;flex-wrap:wrap">' +
+      '<div><b>' + App.esc(App.t('assess.card.plan', { n, total })) + '</b><div class="small muted">' +
+      App.esc(App.t('assess.card.planText', { company: plan.companyName || App.t('assess.card.general'), done, items: items.length })) + '</div></div>' +
+      '<a class="btn sm" href="#/assess">' + App.esc(App.t('assess.card.open')) + '</a></div></section>';
+  }
+
   // ---------- pieces ----------
   function ring(p) {
     const r = 52, c = 2 * Math.PI * r, off = c * (1 - Math.max(0, Math.min(100, p)) / 100);
@@ -964,6 +983,7 @@
           (focusModeOn() ? '' :
            ('<header class="db-compact-header">' + heroHtml(st, editing) + metricsHtml(st) + '</header>' +
             jobCardHtml() +
+            assessCardHtml() +
             missionHtml(pomo) +
             coreHtml() +
             details('week', tr('more.week')) +

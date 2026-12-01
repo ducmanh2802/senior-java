@@ -686,6 +686,12 @@ for (const g of sandbox.window.GLOSSARY || []) {
   aws.errors.forEach(m => err('aws', m));
 }
 
+// ---- Placement test config (#/assess): js/data/assess.js, checked by scripts/check-assess.js (docs/ASSESS.md) ----
+{
+  const as = require('./check-assess.js')();
+  as.errors.forEach(m => err('assess', m));
+}
+
 // ---- summary ----
 const Q = sandbox.window.QUESTIONS || [], Z = sandbox.window.QUIZ || [];
 console.log('Questions per topic:');

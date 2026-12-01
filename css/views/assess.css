@@ -1,0 +1,101 @@
+/* View "assess" (T3052): placement test → company → personal plan. Every selector starts with .view-assess. */
+.view-assess .as-steps { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 0; margin: 0 0 16px; }
+.view-assess .as-steps li { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--fs-sm); }
+.view-assess .as-step-n {
+  display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  border: 1px solid var(--border); background: var(--surface); font-weight: 700; font-size: var(--fs-xs);
+}
+.view-assess .as-steps li.is-done .as-step-n { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+.view-assess .as-steps li.is-active { color: var(--text); font-weight: 600; }
+.view-assess .as-steps li.is-active .as-step-n { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.view-assess .as-h2 { margin: 8px 0 12px; }
+.view-assess .card { margin-bottom: 14px; }
+.view-assess .as-actions { gap: 10px; flex-wrap: wrap; margin: 12px 0; }
+.view-assess .as-error { color: var(--bad); }
+.view-assess .as-warn { color: var(--warn); }
+.view-assess .as-ok { color: var(--ok); }
+
+/* step 1: profile */
+.view-assess .as-form-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); margin: 12px 0; }
+.view-assess .as-form-grid label { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-sm); font-weight: 600; }
+.view-assess .as-form-grid .input, .view-assess .as-form-grid .select { width: 100%; }
+
+/* step 2: test */
+.view-assess .as-test-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
+.view-assess .as-count { font-weight: 700; }
+.view-assess .as-timer { margin-left: auto; font-variant-numeric: tabular-nums; font-family: var(--mono); color: var(--muted); }
+.view-assess .as-timer.is-over { color: var(--warn); font-weight: 700; }
+.view-assess .as-overtime { margin: 8px 0 0; }
+.view-assess .as-q-text { margin-bottom: 12px; }
+.view-assess .as-opts { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 8px; }
+.view-assess .as-opt {
+  width: 100%; display: flex; align-items: flex-start; gap: 10px; text-align: left; cursor: pointer;
+  min-height: var(--tap, 44px); padding: 10px 12px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit;
+}
+.view-assess .as-opt:hover { border-color: var(--accent); }
+.view-assess .as-opt:focus-visible { outline: 2px solid var(--ring, var(--accent)); outline-offset: 2px; }
+.view-assess .as-opt.is-picked { border-color: var(--accent); background: var(--accent-soft); }
+.view-assess .as-opt-key {
+  flex: none; display: inline-grid; place-items: center; min-width: 26px; height: 26px; border-radius: 6px;
+  background: var(--surface-2); font-weight: 700; font-size: var(--fs-sm);
+}
+.view-assess .as-opt.is-picked .as-opt-key { background: var(--accent); color: var(--accent-text); }
+.view-assess .as-opt-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.view-assess .as-nav { gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+
+/* step 3: result */
+.view-assess .as-summary { display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: center; }
+.view-assess .as-score { text-align: center; min-width: 110px; }
+.view-assess .as-score-num { font-size: 2.6rem; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.view-assess .as-score-num.ok { color: var(--ok); } .view-assess .as-score-num.warn { color: var(--warn); } .view-assess .as-score-num.bad { color: var(--bad); }
+.view-assess .as-level { flex: 1; min-width: 200px; }
+.view-assess .as-level-v { font-size: var(--fs-xl); font-weight: 700; }
+.view-assess .as-bar-row { display: grid; grid-template-columns: minmax(120px, 230px) 1fr 36px; gap: 10px; align-items: center; margin: 8px 0; }
+.view-assess .as-bar-label { font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.view-assess .as-bar-val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.view-assess .as-sw { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.view-assess .as-list { margin: 6px 0 0; padding-left: 20px; }
+.view-assess .as-list li { margin: 4px 0; }
+.view-assess .as-review h3 { margin: 18px 0 10px; }
+.view-assess .as-rev summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.view-assess .as-rev-q { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.view-assess .as-rev-body { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 10px; }
+
+/* step 4: company */
+.view-assess .as-co-tools { gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+.view-assess .as-co-tools .input { flex: 1 1 200px; min-width: 0; }
+.view-assess .as-gaps ol { margin: 6px 0 14px; padding-left: 22px; }
+.view-assess .as-gaps li { margin: 4px 0; }
+.view-assess .as-co-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.view-assess .as-co {
+  display: flex; flex-direction: column; gap: 8px; align-items: flex-start; text-align: left; cursor: pointer;
+  margin: 0; font: inherit; color: var(--text); border: 1px solid var(--border);
+}
+.view-assess .as-co:hover { border-color: var(--accent); }
+.view-assess .as-co.is-on { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+.view-assess .as-co-name { font-weight: 700; }
+.view-assess .as-co-focus { gap: 4px; }
+.view-assess .as-co-focus .chip { font-size: var(--fs-xs); padding: 2px 8px; pointer-events: none; }
+
+/* step 5: plan */
+.view-assess .as-plan-sum { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; justify-content: space-between; }
+.view-assess .as-plan-sum p { margin: 0; flex: 1 1 260px; }
+.view-assess .as-week summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.view-assess .as-week.is-now { border-color: var(--accent); }
+.view-assess .as-week.is-over { border-style: dashed; }
+.view-assess .as-items { margin: 10px 0 0; padding-left: 4px; list-style: none; }
+.view-assess .as-items li { margin: 6px 0; overflow-wrap: anywhere; }
+.view-assess .as-items li.is-done a { color: var(--muted); text-decoration: line-through; }
+.view-assess .as-saved-head { margin-top: 6px; }
+.view-assess .as-saved-head .row { gap: 8px; flex-wrap: wrap; }
+.view-assess .as-last summary { cursor: pointer; }
+
+@media (max-width: 520px) {
+  .view-assess .as-bar-row { grid-template-columns: 1fr 36px; }
+  .view-assess .as-bar-row .progress { grid-column: 1 / -1; grid-row: 2; }
+  .view-assess .as-timer { margin-left: 0; }
+  .view-assess .as-actions .btn, .view-assess .as-nav .btn { flex: 1 1 auto; }
+  .view-assess .as-step-t { display: none; }
+  .view-assess .as-steps li.is-active .as-step-t { display: inline; }
+}

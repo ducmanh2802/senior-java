@@ -292,6 +292,19 @@
     </details>`;
   }
 
+  /** Small banner (T3052): link to the personal plan from #/assess, or invite to take the placement test. */
+  function assessBannerHtml() {
+    const a = App.store.data.assess;
+    const plan = a && typeof a === 'object' && a.plan && Array.isArray(a.plan.weeks) && a.plan.weeks.length ? a.plan : null;
+    let text, btn;
+    if (plan) {
+      const total = plan.weeks.length;
+      const n = Math.max(1, Math.min(total, Math.floor((Date.now() - (plan.createdAt || Date.now())) / (7 * App.DAY)) + 1));
+      text = App.t('assess.banner.plan', { n, total }); btn = App.t('assess.banner.open');
+    } else { text = App.t('assess.banner.test'); btn = App.t('assess.banner.take'); }
+    return `<p class="card small path-assess">🎯 ${esc(text)} <a class="btn sm${plan ? '' : ' primary'}" href="#/assess">${esc(btn)}</a></p>`;
+  }
+
   App.registerView('path', {
     get title() { return tr('title'); },
     render(root, params) {
@@ -345,6 +358,7 @@
           </div>
         </div>
         ${tracksHtml}
+        ${track === 'java' ? assessBannerHtml() : ''}
         <section class="card path-overall">
           <div class="path-ov-head">
             <b>${esc(tr('overall'))}</b>
