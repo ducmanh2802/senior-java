@@ -17,6 +17,17 @@
 ### Stream chạy lazy: nguồn → trung gian → cuối cùng
 Một Stream không lưu dữ liệu, nó chỉ mang một pipeline các thao tác. Khi gọi {{filter}} hay {{map}}, Stream chỉ **đăng ký** bước xử lý, chưa duyệt phần tử nào. Chỉ khi có **terminal operation** ({{collect}}, {{forEach}}, {{toList}}, {{count}}, {{anyMatch}}…) dữ liệu mới được kéo qua từng bước.
 
+Sơ đồ pipeline Stream sau:
+
+~~~flow
+title: Pipeline Stream: lazy den khi co terminal op
+src[Tap tin / danh sach] -> f[filter: dang ky buoc]
+f -> m[map: dang ky buoc]
+m -> t[toList(): terminal op]
+t -> chay[Chay theo chieu doc]
+chay -> nolist[Khong tao list trung gian]
+~~~
+
 ~~~java
 Stream<String> s = names.stream()
     .filter(n -> { System.out.println("loc " + n); return n.length() > 3; })
@@ -735,6 +746,20 @@ Chuỗi {{s}} không chứa thông tin múi giờ, nên phải gắn múi giờ 
 ### Cut-off ngân hàng
 Quy tắc ví dụ: giao dịch sau 16:00 **giờ Việt Nam** được ghi nhận vào ngày làm việc tiếp theo; thứ Bảy, Chủ Nhật không phải ngày làm việc. Luôn quy đổi về múi giờ của nghiệp vụ trước khi so sánh với giờ cut-off. Server thường chạy giờ UTC: 16:30 giờ VN là 09:30 UTC, nếu so sánh giờ UTC với 16:00 bạn sẽ kết luận sai là "trước cut-off". Thực tế còn phải trừ ngày lễ (Tết, 30/4…), thường lưu trong một bảng lịch nghỉ.
 
+Sơ đồ luồng tính ngày giá trị với cut-off:
+
+~~~flow
+title: Cut-off ngan hang: ngay gia tri theo gio VN
+txn[Giao dich (Instant, gio UTC)] -> vn[Quy doi sang Asia/Ho_Chi_Minh]
+vn -> cut{Sau 16:00 gio VN?}
+cut -> next[Ngay ke tiep]: co
+cut -> same[Ngay cung]: khong
+next -> wknd{Cuoi tuan?}
+same -> wknd
+wknd -> mon[Doi sang Thu Hai]: co
+wknd -> done[Ngay gia tri]: khong
+~~~
+
 ### Đừng gọi now() trực tiếp trong logic nghiệp vụ
 {{Instant.now()}} dùng đồng hồ hệ thống và **luôn trả UTC** (không phụ thuộc múi giờ máy chủ); {{LocalDate.now()}}/{{LocalDateTime.now()}} mới dùng múi giờ mặc định của máy chủ ({{ZoneId.systemDefault()}}), và múi giờ này có thể khác giữa máy dev và production. Hai cách làm đúng:
 - Nhận thời điểm làm tham số (như bài tập dưới đây nhận {{Instant}}), hoặc
@@ -909,6 +934,16 @@ Map<String, Optional<Order>> donLonNhatTheoThang = orders.stream()
 Map<String, Set<String>> khachTheoKenh = orders.stream()
     .collect(Collectors.groupingBy(Order::channel,
         Collectors.mapping(Order::customerId, Collectors.toCollection(TreeSet::new))));
+~~~
+
+Sơ đồ nhóm hai cấp khách hàng → tháng → tổng tiền:
+
+~~~flow
+title: Grouping hai cap: khach hang -> thang -> tong tien
+orders[Danh sach don hang] -> g1[groupingBy(customerId)]
+g1 -> g2[groupingBy(month)]
+g2 -> sum[summingDouble(amount)]
+sum -> ketqua[Map<khach, Map<thang, tong>>]
 ~~~
 
 Downstream hay dùng: {{counting}}, {{summingInt}}/{{summingLong}}/{{summingDouble}}, {{averagingDouble}}, {{mapping(f, downstream)}} (biến phần tử rồi gom), {{filtering(pred, downstream)}} (lọc rồi gom), {{minBy}}/{{maxBy}}, {{reducing}}, {{toCollection(factory)}}, {{joining(", ")}}, và {{groupingBy}} lồng (báo cáo nhiều cấp). Muốn nhóm bằng cấu trúc song song an toàn: {{groupingByConcurrent}}.
@@ -1860,6 +1895,15 @@ flatMap cho phép nối nhiều bước có thể fail mà không lồng if.
 - Exception: lỗi hệ thống, bug, điều kiện không thể xảy ra trong luồng bình thường.
 - Result: lỗi nghiệp vụ caller phải xử lý (validation, not found, conflict).
 
+Sơ đồ quyết định dùng exception hay Result:
+
+~~~flow
+title: Chon exception hay Result
+loi[Loi xay ra] -> kieu{Nguyen ngoat hay nghiep vu?}
+kieu -> ex[Exception: I/O, bug]: nguyen ngoat
+kieu -> result[Result<T, E>: loi nghiep vu]: nghiep vu
+~~~
+
 ### Ví dụ đời thực: chuyển tiền
 Một service chuyển tiền trả Result<Receipt, TransferError>. Caller xử lý Err (số dư không đủ, tài khoản bị khoá) ngay tại chỗ, không catch exception. Log/monitor vẫn dùng exception cho lỗi DB.
 
@@ -2098,6 +2142,19 @@ static <T, E> String render(Result<T, E> r) {
         case Transient(var c, var rt)  -> "TRANSIENT: " + c + (rt ? " (retry)" : "");
     };
 }
+~~~
+
+Sơ đồ switch pattern xử lý đủ mọi nhánh của Result:
+
+~~~flow
+title: Switch pattern tren Result: xu ly du tat ca nhanh
+result[Result<T, E>] -> ok{Ok?}
+ok -> okcase[Ok: tra gia tri]: co
+ok -> err{Loai that bai?}: khong
+err -> val[Validation: loi dau vao]
+err -> nf[NotFound: khong tim thay]
+err -> cf[Conflict: xung dot]
+err -> tr[Transient: loi tam thoi]
 ~~~
 
 Điểm quan trọng:
@@ -2368,6 +2425,17 @@ Map<String, CustomerStats> stats = orders.stream().collect(Collectors.groupingBy
             (cnt, sum, max) -> new CustomerStats(cnt, sum, max))    // gộp 3 chỉ số
 )));
 ~~~
+
+Sơ đồ gộp ba chỉ số trong một lượt duyệt bằng teeing lồng:
+
+~~~flow
+title: Bao cao theo khach: don, tong, lon nhat mot luot duyet
+orders[Danh sach don hang] -> g[groupingBy(customerId)]
+g -> t1[teeing: cnt + sum]
+t1 -> t2[teeing: (cnt,sum) + max]
+t2 -> stats[CustomerStats]
+~~~
+
 {{teeing}} chỉ gộp **hai** collector, nên ba chỉ số cần lồng: {{teeing(teeing(cnt, sum, pair), max, merge3)}}. {{collectingAndThen}} bên ngoài biến pair trung gian thành record cuối.
 
 ### Stream vs for: overhead thực tế (dữ liệu JMH trên JDK 21, Intel i7-12700H)
@@ -3005,6 +3073,18 @@ Map<String, Map<Boolean, AgingStats>> report = invoices.stream().collect(Collect
 ));
 ~~~
 
+Sơ đồ báo cáo nợ theo khách hàng, phân loại nợ/không nợ:
+
+~~~flow
+title: Bao cao no hoa don: khach -> no/khong no -> stats
+inv[Danh sach hoa don] -> g[groupingBy(customer)]
+g -> p[partitioningBy(overdue)]
+p -> no[Hoa don no: true]
+p -> khong[Hoa don chua no: false]
+no -> s[no: AgingStats]
+khong -> s2[khong: AgingStats]
+~~~
+
 - Cấp 1: {{groupingBy(Invoice::customer)}} nhóm hóa đơn theo khách.
 - Cấp 2: {{partitioningBy(Invoice::overdue)}} chia thành đơn nợ (true) và không nợ (false), **cả hai key luôn có mặt** trong map, kể cả khi nhóm rỗng.
 - Cấp 3: {{teeing}} gộp 3 chỉ số trong một lượt duyệt. Vì {{teeing}} chỉ nhận 2 collector, ta lồng: collector thứ 3 (maxBy) bọc trong teeing ngoài.
@@ -3474,6 +3554,17 @@ static <A, B, C> Check<C> combine(Check<A> a, Check<B> b, BiFunction<A, B, C> me
 - Pipeline đọc DB rồi mới tính (cần id từ bước trước): fail-fast — không có id thì không chạy bước sau được.
 - Thực tế hay trộn: dùng {{flatMap}} cho các bước phụ thuộc, và {{combine}} cho các nhóm field độc lập trong mỗi bước.
 
+Sơ đồ quyết định combine hay flatMap:
+
+~~~flow
+title: Chon combine hay flatMap
+buoc[Cac buoc kiem tra] -> dep{Doc lien quan nhau?}
+dep -> flat[flatMap: dung loi dau]: co
+dep -> ind{Field doc lap?}
+ind -> comb[combine: gop tat ca loi]: co
+ind -> flat2[flatMap: buoc sau can buoc truoc]: khong
+~~~
+
 ### Ví dụ đời thực
 Một trang checkout có sáu field. Trước đây backend ném {{MethodArgumentNotValidException}} cho lỗi đầu, client hiện một lỗi mỗi lần. Đo analytics: 40% người dùng bỏ form sau lần submit thứ hai. Sửa: gom tất cả lỗi field vào {{Invalid(List<String>)}} và trả HTTP 400 kèm mảng lỗi; client tô đỏ mọi field sai cùng lúc. Tỉ lệ hoàn tất tăng, số lần submit trung bình giảm từ 2,4 xuống 1,3. Lưu ý: lỗi kỹ thuật (DB timeout) vẫn ném exception, không nhét vào {{Invalid}}.
 
@@ -3869,3 +3960,4 @@ Lỗi hay gặp: dùng {{groupingBy}} rồi ép kiểu sang {{ConcurrentMap}} (n
   tags: ['Stream', 'reduce', 'collect', 'parallel', 'groupingByConcurrent'],
 },
 );
+;
