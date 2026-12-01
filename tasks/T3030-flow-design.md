@@ -1,6 +1,6 @@
 # T3030 — Vẽ sơ đồ `~~~flow` trực quan cho bài học track design
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/lessons-design.js`
 
@@ -20,3 +20,15 @@ Trong `js/data/lessons-design.js`, chọn **5–8 bài** có kiến trúc / lu�
 - Xong: `Status: DONE`, Notes ghi id bài + số sơ đồ đã thêm/thay.
 
 ## Notes
+Thêm/thay 8 sơ đồ `~~~flow` trong 8 bài (mỗi bài 1 sơ đồ, kèm câu dẫn trước):
+- lesson-design-002: cấu trúc LRU (HashMap + danh sách doubles) — mới
+- lesson-design-003: thay `~~~text` vòng hash bằng `~~~flow` tra cứu owner
+- lesson-design-006: thay `~~~text` vòng hash bằng `~~~flow` successor + wrap-around
+- lesson-design-008: thay `~~~text` quorum bằng `~~~flow` tập ghi/đọc giao nhau
+- lesson-design-011: pipeline định giá base → discount → tax → shipping — mới
+- lesson-design-015: thay ASCII art Payment Lifecycle bằng `~~~flow`
+- lesson-design-017: Saga orchestrator, bù theo thứ tự ngược — mới
+- lesson-design-020: Outbox + Inbox, xử lý đúng một lần — mới
+Tổng 8 sơ đồ, mỗi sơ đồ ≤ 8 node, nhãn ≤ 40 ký tự, id chỉ chữ/số/_.
+node --check OK. validate.js: không báo lỗi mới trong file sở hữu (lỗi còn lại: lessons-jpa.js, sd-problems.js, lesson-design-004 cũ, index-light cũ — file không sở hữu, đã lỗi trước khi bắt đầu task). build-light-index.js không chạy được do lỗi cú pháp trước đó trong lessons-jpa.js (không sở hữu).
+Reviewed-by: kilo (T3030R)

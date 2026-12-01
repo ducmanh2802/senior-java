@@ -17,6 +17,18 @@ Rate limiter giới hạn tốc độ nhận việc để một client, một te
 ### Token bucket từng bước
 Bucket có dung lượng C và số token hiện có T. Mỗi request cần một token. Thời gian trôi qua Δt tạo thêm r × Δt token, nhưng T bị chặn ở C. Request được nhận khi T ≥ 1, sau đó trừ một token. Ví dụ C=5, r=2 token/giây: sau khi để yên 2 giây có tối đa 5 token, nên cho phép burst 5 request; sau đó chỉ có thể tiếp tục trung bình 2 request/giây. Bucket không tích lũy vô hạn vì phần vượt C bị bỏ.
 
+~~~flow
+title: Token Bucket - Luồng xử lý request
+dir: TB
+req[Request đến] -> time[Tính elapsed = now - lastRefill]
+time -> refill[Nạp token: min(C, T + elapsed × rate)]
+refill -> check{T >= 1?}
+check -> allow[Cho phép: T = T - 1]: có
+check -> reject[Từ chối (429)]: không
+allow -> update[Cập nhật lastRefill = now]
+reject -> update
+~~~
+
 ~~~text
 T := min(C, T + elapsed × refillRate)
 if T >= cost: T := T - cost; allow
@@ -27,6 +39,16 @@ Thời gian phải là input để thuật toán xác định và kiểm thử �
 
 ### Sliding window log
 Lưu timestamp của từng request được nhận trong cửa sổ. Khi thời điểm t đến, bỏ các timestamp ≤ t-window, rồi nhận nếu số còn lại nhỏ hơn limit. Thuật toán diễn đạt đúng giới hạn cho mọi đoạn cửa sổ, nhưng bộ nhớ O(requests trong window) trên từng key và cleanup tốn công. Với tải lớn, sliding window counter chia cửa sổ thành bucket nhỏ để giảm bộ nhớ nhưng có sai số gần ranh giới. Fixed window (đếm theo từng phút tròn) rẻ nhất nhưng cho phép burst gần gấp đôi tại ranh giới hai cửa sổ: với giới hạn 100 request/phút, client gửi 100 request lúc 00:59 và 100 request lúc 01:00, cả hai cửa sổ đều hợp lệ, nhưng thực tế 200 request đã lọt qua trong 2 giây.
+
+~~~flow
+title: Sliding Window Log - Luồng xử lý request
+dir: TB
+req[Request đến] -> cleanup[Xoá timestamp ≤ now - window]
+cleanup -> count[Đếm số timestamp còn lại]
+count -> check{count < limit?}
+check -> allow[Cho phép: thêm now vào list]: có
+check -> reject[Từ chối (429)]: không
+~~~
 
 | Thuật toán | Burst | Bộ nhớ | Sai số |
 |---|---|---|---|
@@ -193,7 +215,19 @@ LFU loại key có tần suất thấp nhất. Một HashMap key→node cùng c�
 - Nếu key mới: tạo node, chèn vào bucket (head của linked list trong bucket), **và** chèn vào danh sách đôi toàn cục trước tail.
 - Gọi {{removeEldestEntry(eldest)}} — nếu trả true (khi {{size() > capacity}}), unlink {{head.after}} khỏi cả bucket list và danh sách đôi.
 
-**Tóm tắt**: Map lo tìm node O(1), danh sách đôi lo giữ thứ tự O(1). Hai cấu trúc **chia sẻ cùng một node object** nên cập nhật một chỗ đủ cho cả hai.
+**Tóm tắt**: Map lo tìm node O(1), danh sách đôi lo giữ thứ tự O(1). Hình sau minh hoạ cấu trúc LRU: HashMap tra node, danh sách doubles giữ thứ tự, hai cấu trúc chia sẻ cùng một Node.
+
+~~~flow
+title: LRU - HashMap tra node, danh sách doubles giữ thứ tự
+dir: TB
+map[HashMap: key → node] -> n[Node(key, value, prev, next)]
+n <-> list[Danh sách doubles: head <-> tail]
+list -> tail[tail = mới nhất (MRU)]
+list -> head[head = ít dùng nhất (LRU)]
+put[put mới vượt capacity] -> evict[Loại head: xoá khỏi list và map]
+~~~
+
+Hai cấu trúc **chia sẻ cùng một node object** nên cập nhật một chỗ đủ cho cả hai.
 
 ~~~java
 // Mini LRU skeleton (core ideas only)
@@ -310,10 +344,15 @@ Với N shard, cách {{hash(key) % N}} đơn giản nhưng thêm hoặc bớt m�
 ### Ring với virtual nodes
 Một physical node được đưa lên ring nhiều lần bằng các nhãn như {{nodeA#0}}…{{nodeA#V-1}}. Mỗi vnode có vị trí hash riêng. Khi tra key, chọn vnode có hash nhỏ nhất ≥ hash(key), nếu hết vòng thì quay về vị trí đầu. Virtual nodes giảm lệch tải do chỉ có vài điểm ngẫu nhiên, đồng thời cho phép node mạnh có nhiều vnode hơn. Chi phí là ring lớn hơn và cập nhật membership tốn O(V log(NV)) nếu dùng TreeMap.
 
-~~~text
-hash(key) = 73
-ring: 10 A#0 ---- 81 B#2 ---- 140 C#0
-key 73 → B#2 (điểm đầu tiên >= 73)
+Ví dụ tra cứu trên vòng hash: key đi theo chiều kim đồng hồ tới vnode đầu tiên có vị trí >= hash(key).
+
+~~~flow
+title: Consistent Hashing - Tìm owner của key trên hash ring
+dir: TB
+key[Key, hash = 73] -> find[Tìm vnode đầu tiên >= hash(key)]
+find -> succ[Vnode B#2 tại 81]
+succ -> owner[Owner = node B]
+ring[Vòng: 10 A#0, 81 B#2, 140 C#0] -> find
 ~~~
 
 Hash function cần phân phối tốt và ổn định giữa process. Java {{hashCode}} không phù hợp nếu không chuẩn hoá thuật toán/encoding, và không nên dùng identity. Production thường dùng hash 64/128 bit có seed/quy ước byte rõ ràng; collision phải được xử lý. Đừng dùng TreeMap comparator có thể coi hai điểm khác nhau là bằng nhau rồi làm mất vnode.
@@ -461,6 +500,15 @@ Khi dependency chậm/hỏng, request giữ thread và connection lâu hơn; que
 ### State machine
 CLOSED cho phép call và đếm lỗi trong một cửa sổ/chuỗi liên tiếp. Khi đạt threshold, chuyển OPEN, reject nhanh mà không gọi dependency. Sau wait duration, lần kiểm tra có thể chuyển HALF_OPEN. HALF_OPEN chỉ cho một số probe; probe thành công đủ ngưỡng thì đóng, lỗi thì mở lại. Phải định nghĩa rõ lỗi nào được tính: timeout/5xx thường tính, validation 4xx thường không; cancellation có thể cần xử lý riêng.
 
+~~~flow
+title: Circuit Breaker - State Machine
+dir: LR
+closed[CLOSED] --> open[OPEN]: failures >= threshold
+open --> half[HALF_OPEN]: now - openedAt >= waitMs
+half --> closed: enough probe successes
+half --> open: any counted failure
+~~~
+
 ~~~text
 CLOSED -- failures >= threshold --> OPEN
 OPEN -- now >= retryAt --> HALF_OPEN
@@ -497,6 +545,29 @@ Khi cooldown kết thúc, chỉ cho phép số probe cấu hình. Probe đang ch
 
 ### Cơ chế từng bước: breaker xử lý một cuộc gọi
 Để hiểu VÌ SAO ba trạng thái lại bảo vệ hệ thống, hãy đi lần lượt cuộc đời của một request gọi dependency qua breaker:
+
+~~~flow
+title: Circuit Breaker - Luồng xử lý một request
+dir: TB
+req[Request đến] -> allow[allow(now) kiểm tra state]
+allow -> state{State?}
+state -> closed[CLOSED: cho gọi dependency]: CLOSED
+state -> open[OPEN: now-openedAt < waitMs?]
+state -> half[HALF_OPEN: probeUsed?]
+open -> reject[Từ chối / fallback]: yes
+open -> half: no (chuyển HALF_OPEN)
+half -> reject: probeUsed = true
+half -> call[Cho 1 probe đi]: probeUsed = false
+closed -> call: gọi dependency
+call -> result{Kết quả?}
+result -> success[Thành công]: success
+result -> failure[Thất bại]: failure
+success -> closed2[CLOSED: reset failures=0]
+success -> half3[HALF_OPEN → CLOSED]
+failure -> closed3[CLOSED: failures++]
+failure -> open2[OPEN: openedAt=now]
+failure -> half4[HALF_OPEN → OPEN]
+~~~
 
 **Bước 1: {{allow(now)}} kiểm tra trạng thái**
 - CLOSED: cho gọi đi, sau khi kết thúc gọi ghi lại thành công hoặc thất bại.
@@ -781,10 +852,28 @@ int shard = Math.floorMod(orderId.hashCode(), SHARDS);   // 0..SHARDS-1
 ~~~
 Ưu: không cần bảng ánh xạ, phân phối đều khi key đa dạng, thao tác route O(1). Nhược: mất hoàn toàn **locality**, nên mọi query theo khoảng (theo thời gian, theo tiền tố, BETWEEN, LIMIT/OFFSET lớn) trở thành scatter-gather; và khi đổi SHARDS thì gần như mọi key đổi chỗ. Con số đo được: với 1200 key "user-0" tới "user-1199", tăng từ 4 lên 6 shard làm **802 key (66,8%)** đổi shard, vì {{h % 4}} và {{h % 6}} chỉ trùng nhau trên một phần các lớp đồng dư.
 
+~~~flow
+title: Hash-based Sharding - Luồng route request
+dir: TB
+req[Request có shard key] -> hash[Tính hash(shardKey)]
+hash -> mod[shard = hash % N]
+mod -> route[Route tới Shard {shard}]
+route -> exec[Thực thi query trên 1 shard]
+~~~
+
 Bẫy kinh điển: {{Math.abs(hash) % n}}. Với {{hash == Integer.MIN_VALUE}} thì {{Math.abs}} vẫn trả về số âm (số nguyên bù hai overflow) → IndexOutOfBounds. Luôn dùng {{Math.floorMod}}.
 
 ### Range-based
 Mỗi shard phụ trách một khoảng giá trị: shard 0 nhận id 0 tới 99 999 999, shard 1 nhận khoảng tiếp theo, lưu trong một **bảng ánh xạ** (shard directory). Ưu: giữ được locality, query "các đơn của tháng này" chỉ đụng một shard, và thêm shard mới thường chỉ là cắt thêm một khoảng mới ở đầu trên của dải, không phải di chuyển dữ liệu cũ. Nhược: skew — nếu dữ liệu tăng theo thời gian thì shard cuối luôn nóng; và bảng ánh xạ phải được quản lý có phiên bản, nếu không hai instance sẽ hiểu khác nhau về cùng một khoảng.
+
+~~~flow
+title: Range-based Sharding - Luồng route request
+dir: TB
+req[Request có shard key] -> dir[Tra shard directory]
+dir -> find[Tìm range chứa key]
+find -> route[Route tới Shard phụ trách range]
+route -> exec[Thực thi query tại chỗ]
+~~~
 
 | Tiêu chí | Hash | Range |
 |---|---|---|
@@ -949,11 +1038,18 @@ Với N node, gán {{owner = hash(key) % N}} rất đơn giản. Nhưng khi thê
 3. **Wrap-around** (quay vòng): nếu {{h}} lớn hơn vị trí của mọi vnode, owner là vnode có vị trí nhỏ nhất (quay về đầu vòng). Không có bước này, một phần key sẽ không có owner.
 4. **Từ vnode ra node vật lý**: vnode {{nodeB#7}} thuộc về node vật lý {{nodeB}}.
 
-~~~text
-Vòng hash (0..99, minh hoạ):
-  10: A#0      35: B#0      60: A#1      85: C#0
-key "cart-1" -> hash 22 -> successor là 35 (B#0) => owner B
-key "cart-9" -> hash 90 -> không có >=90 -> wrap về 10 (A#0) => owner A
+Ví dụ tra cứu trên vòng hash (0..99): key băm ra vị trí, tìm vnode đầu tiên >= vị trí đó theo chiều kim đồng hồ; nếu không có thì quay về đầu vòng.
+
+~~~flow
+title: Consistent Hashing - Tìm successor và quay vòng
+dir: TB
+k1[cart-1, băm 22] -> succ1[Tìm vnode >= 22: 35 (B#0)]
+succ1 -> o1[Chủ sở hữu = B]
+k2[cart-9, băm 90] -> wrap[Không có vnode >= 90: quay vòng]
+wrap -> first[Vnode nhỏ nhất: 10 (A#0)]
+first -> o2[Chủ sở hữu = A]
+ring[Vòng: 10 A#0, 35 B#0, 60 A#1, 85 C#0] -> succ1
+ring -> wrap
 ~~~
 
 ### Thêm và bớt node: vì sao movement cục bộ?
@@ -1090,10 +1186,17 @@ Ví dụ số liệu: N=3, W=2, R=2. Ghi "v=5" thành công trên replica {A,B} 
 
 Ngược lại N=3, W=1, R=1: ghi thành công chỉ trên A (v=5, ver 1), đọc từ C (v=0, ver 0) => stale read vì {{1+1 <= 3}} và hai tập {A}, {C} không giao nhau.
 
-~~~text
-N=3 (A,B,C), version tăng dần mỗi lần ghi
-W=2: ghi v=7 ver2 lên {A,B} OK, C còn ver1  -> đọc R=2 {B,C} thấy ver2,ver1 => chọn ver2 (mới)
-W=1,R=1: ghi v=7 ver2 lên {A} OK            -> đọc R=1 {C} thấy ver1 => CŨ (stale)
+Ví dụ số liệu với N=3 (replica A, B, C), version tăng dần mỗi lần ghi:
+
+~~~flow
+title: Quorum - Tập ghi và tập đọc phải giao nhau
+dir: TB
+w[Ghi W=2 lên {A, B}] -> inter[Giao nhau G ∩ D ≠ ∅]
+r[Đọc R=2 từ {B, C}] -> inter
+inter -> new[Chọn version cao nhất => dữ liệu mới]
+w2[Ghi W=1 lên {A}] -> stale[Không giao với {C}]
+r2[Đọc R=1 từ {C}] -> stale
+stale -> old[Đọc dữ liệu cũ (stale)]
 ~~~
 
 ### Trade-off khi chọn R, W
@@ -1332,6 +1435,17 @@ public class FeeCalculationService {
         return strategy.calculate(amount);
     }
 }
+~~~
+
+~~~flow
+title: Strategy + Factory - Luồng tính phí
+dir: TB
+req[Request: channel, amount] -> service[FeeCalculationService]
+service -> factory[FeeStrategyFactory.getStrategy(channel)]
+factory -> map[Map lookup: channelCode -> Strategy]
+map -> strategy[Trả về Strategy instance]
+strategy -> calc[strategy.calculate(amount)]
+calc -> result[Trả về fee]
 ~~~
 
 **VÌ SAO tra cứu Map tốt hơn duyệt List?**
@@ -2057,6 +2171,18 @@ Hệ thống thương mại điện tử thực tế thường có quy tắc đ�
 Giá cuối = (Giá cơ bản - Giảm giá) × (1 + Thuế) + Phí vận chuyển
             ↑                    ↑              ↑              ↑
          BasePriceStrategy   DiscountStrategy  TaxStrategy  ShippingStrategy
+~~~
+
+Pipeline chạy các bước theo thứ tự: output của bước này là input của bước kế tiếp.
+
+~~~flow
+title: Composite Pricing Pipeline - base -> discount -> tax -> shipping
+dir: LR
+ctx[PricingContext] -> base[BasePriceStep: giá gốc]
+base -> disc[DiscountStep: giảm %]
+disc -> tax[TaxStep: thuế %]
+tax -> ship[ShippingStep: phí ship]
+ship -> result[Giá cuối]
 ~~~
 
 Mỗi tầng có thể có nhiều biến thể: giảm giá theo % hoặc theo tiền cố định, thuế khác nhau theo vùng/khu vực, phí ship theo khoảng cách/đơn hàng/loại khách hàng. Nếu viết if-else cho mọi tổ hợp sẽ bùng nổ số case.
@@ -3586,25 +3712,15 @@ class NotificationDispatcher {
 
 Bài lesson-design-009 trình bày Strategy + Factory cho **tính phí** theo kênh. Thực tế, một phương thức thanh toán (payment method) cần toàn bộ vòng đời:
 
-~~~text
-Payment Lifecycle:
-┌─────────────┐   ┌─────────────┐   ┌─────────────┐   ┌─────────────┐   ┌─────────────┐
-│  VALIDATE   │──▶│  AUTHORIZE  │──▶│   CAPTURE   │──▶│   REFUND    │──▶│   QUERY     │
-│ (input check)│   │ (hold funds)│   │ (settle)    │   │ (return)    │   │ (status)    │
-└─────────────┘   └─────────────┘   └─────────────┘   └─────────────┘   └─────────────┘
-      │               │               │               │               │
-      ▼               ▼               ▼               ▼               ▼
-CARD: Luhn,    CARD: 3DS,      CARD: Capture   CARD: Partial/  CARD: Get
-      expiry,      auth code       transaction   full refund     transaction
-      brand                                       (reversal)      status
-WALLET: PIN/    WALLET:         WALLET:         WALLET:         WALLET:
-      OTP           pay URL         confirm         refund API      transaction
-BANK: Account   BANK:            BANK:           BANK:           BANK:
-      format        redirect        webhook         refund API      query API
-CRYPTO: Addr    CRYPTO:          CRYPTO:         CRYPTO:         CRYPTO:
-      format        sign tx         wait confirm    send back       scan blockchain
-BNPL: KYC       BNPL:            BNPL:           BNPL:           BNPL:
-      check         approve         capture         refund          installment
+Vòng đời thanh toán qua năm bước, mỗi bước có chi tiết khác nhau theo phương thức (thẻ, ví, chuyển khoản, crypto, BNPL):
+
+~~~flow
+title: Payment Lifecycle - Validate -> Authorize -> Capture -> Refund -> Query
+dir: LR
+val[VALIDATE: kiem tra the/tk/so tien] -> auth[AUTHORIZE: giu tien, chua tru]
+auth -> cap[CAPTURE: tru tien thuc (settlement)]
+cap -> ref[REFUND: hoan tien mot phan/toan bo]
+ref -> qry[QUERY: tra trang thai giao dich]
 ~~~
 
 Mỗi phương thức có:
@@ -4995,6 +5111,19 @@ Ví dụ nghiệp vụ đặt hàng gồm 3 bước:
 3. Nếu tất cả thành công → saga COMPLETED.
 Orchestrator lưu trạng thái saga (PENDING, COMPLETED_STEP_1, FAILED, COMPENSATING) vào database. Nếu orchestrator sập giữa chừng, sau khi khởi động lại nó đọc saga log và tiếp tục hoặc chạy bù các bước còn lại.
 
+Luồng orchestrator khi bước 2 thất bại: bù bước 1 rồi kết thúc FAILED; nếu tất cả thành công thì COMPLETED.
+
+~~~flow
+title: Saga Orchestrator - Bù theo thứ tự ngược lại khi bước thất bại
+dir: TB
+step1[Bước 1: Trừ tồn kho] -> step2[Bước 2: Thanh toán]
+step2 -> fail{Thất bại?}
+fail -> comp1[Bù bước 1: Hoàn tồn kho]: có
+fail -> step3[Bước 3: Giao hàng]: không
+comp1 -> done[Saga FAILED]
+step3 -> done2[Saga COMPLETED]
+~~~
+
 ### Ví dụ mã Java
 ~~~java
 class SagaOrchestrator {
@@ -5479,6 +5608,20 @@ Consumer nhận event kèm {{event_id}}. Trước khi xử lý nghiệp vụ, n�
 **Bước 4: Consumer dedup bằng inbox.** {{IdempotentConsumer.handle}} gọi {{inbox.tryInsert(eventId)}}; nếu false (đã có) thì return, không xử lý lại; nếu true thì ghi nhận đơn đã áp dụng.
 
 **Bước 5: Kết quả.** Dù broker giao event của đơn 2 hai lần, consumer chỉ áp dụng mỗi đơn một lần; inbox có đúng 3 bản ghi cho 3 đơn.
+
+Luồng Outbox + Inbox giúp không mất event và không xử lý trùng:
+
+~~~flow
+title: Outbox + Inbox - Ghi đơn, gửi event, xử lý đúng một lần
+dir: TB
+order[OrderService: lưu đơn + outbox] -> relay[Relay đọc unsent, gửi broker]
+relay -> broker[Broker: có thể giao lại (redelivery)]
+broker -> consumer[Consumer: tryInsert(eventId) vào inbox]
+consumer -> dup{eventId đã có?}
+dup -> skip[Bỏ qua - trùng]: có
+dup -> process[Xử lý nghiệp vụ]: không
+process -> inbox[Ghi inbox cùng transaction]
+~~~
 
 ~~~java
 void handle(String eventId, String aggregateId, String payload) {
