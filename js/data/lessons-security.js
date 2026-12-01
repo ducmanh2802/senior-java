@@ -780,6 +780,18 @@ private void refill(long nowMs) {
     lastRefillMs = nowMs;
 }
 ~~~
+~~~flow
+title: Token bucket - xử lý một request
+req[Request đến]
+refill[Nạp token, capped capacity]
+check{Đủ token?}
+allow[Cho qua, trừ token]
+deny[Từ chối, HTTP 429]
+req -> refill
+refill -> check
+check -> allow: đủ
+check --> deny: thiếu
+~~~
 
 Mỗi lần thử là O(1) và chỉ tính nạp khi có người gọi. Đây là lý do refill-on-demand phổ biến hơn việc giữ một timer nạp token cho từng bucket.
 
@@ -1729,6 +1741,25 @@ for (Role r : Role.values())
         assertEquals(EXPECTED.get(r + "/" + d), actual, r + " tren " + d);
     }
 ~~~
+~~~flow
+title: check(principal, resource, action) - luồng phân quyền
+start[Request đến]
+null{Thiếu thông tin?}
+tenant{Bạn cùng tenant?}
+matrix{Ma trận cho phép?}
+owner{Chủ sở hữu?}
+ok[Cho phép]
+reject[Từ chối]
+start -> null
+null --> reject: có
+null -> tenant: không
+tenant --> reject: khác
+tenant -> matrix: cùng
+matrix --> reject: không
+matrix -> owner: có
+owner --> reject: không
+owner -> ok: là chủ
+~~~
 
 ### Bẫy production
 - Kiểm quyền chỉ ở frontend (ẩn nút) mà API không kiểm → gọi thẳng API là qua.
@@ -2513,9 +2544,13 @@ Vì {{GCM}} hay dùng IV ngẫu nhiên, phải tính khả năng **va chạm** (
 ### Định dạng bản ghi và AAD
 Định dạng được dùng phổ biến (và là định dạng bài tập này yêu cầu):
 
-~~~text
-lo luu = "v" + phienBanKhoa + ":" + base64( IV(12 byte) + ciphertext + tag(16 byte) )
-ví dụ  = v2:Sjao9xkQ0m1QY3p0Y2V...
+~~~flow
+title: Định dạng bản mã AES-GCM
+prefix[v2: phiên bản khoá]
+iv[IV 12 byte, ngẫu nhiên, không lặp]
+ct[Ciphertext, dài bằng plaintext]
+tag[Tag 16 byte, xác thực]
+prefix -> iv -> ct -> tag
 ~~~
 
 | Mảnh | Ai đọc được | Ghi chú |
@@ -3513,6 +3548,29 @@ Viết theo đúng thứ tự và trả về **mã lỗi riêng cho từng bư�
 4. **Domain allowlist** (nếu có): so trên host đã chuẩn hoá; chỉ cho {{host == d}} hoặc {{host.endsWith("." + d)}}. Kiểm ở đây **trước** khi resolve, vì đây là filter rẻ nhất.
 5. **Resolve và kiểm tra từng địa chỉ**: không có bản ghi → fail; có bất kỳ địa chỉ nào rơi vào bảng dải ở trên → fail. Không chỉ kiểm IP đầu tiên.
 6. Khi gọi: timeout kết nối và timeout đọc, số redirect tối đa và kiểm lại mỗi redirect, giới hạn kích thước response, và **thông báo lỗi chung** cho người dùng ({{Connection refused to 10.0.0.5:5432}} trong response là một máy quét cổng miễn phí).
+
+~~~flow
+title: Quy trình kiểm tra URL (theo thứ tự)
+start[URL từ người dùng]
+parse{Parse URI OK?}
+scheme{Scheme trong allowlist?}
+host{Hostname hợp lệ?}
+domain{Trong domain allowlist?}
+resolve{Resolve và kiểm từng IP}
+ok[OK - cho gọi]
+reject[Từ chối, mã lỗi riêng]
+start -> parse
+parse --> reject: sai
+parse -> scheme
+scheme --> reject: sai
+scheme -> host
+host --> reject: sai
+host -> domain
+domain --> reject: không trong danh sách
+domain -> resolve
+resolve --> reject: IP nội bộ/link-local
+resolve -> ok: tất cả public
+~~~
 
 | Cách kiểm tra | Chặn được gì | Lọt qua bởi |
 |---|---|---|
@@ -5443,6 +5501,28 @@ Mỗi refresh token mang một {{jti}} (JWT ID) ngẫu nhiên, duy nhất. Serve
 - {{jti}} **không** còn là bản hiệu lực (đã bị xoay trước đó) → đây là **tái sử dụng**: có kẻ đang dùng lại token cũ. Server phản ứng bằng cách **thu hồi cả chuỗi** (đưa {{jti}} hiện tại vào danh sách thu hồi, xoá bản hiệu lực) và từ chối. Người dùng phải đăng nhập lại.
 - Không có bản hiệu lực nào (đã đăng xuất) → từ chối.
 
+~~~flow
+title: rotate(token) - xoay vòng và phát hiện tái sử dụng
+start[Token đến]
+parse{Parse + HS256 OK?}
+exp{Hết hạn?}
+active{Có bản hiệu lực?}
+match{jti khớp?}
+ok[Xoay vòng: cấp mới, huỷ cũ]
+reuse[Tái sử dụng: thu hồi cả chuỗi]
+reject[Từ chối]
+start -> parse
+parse --> reject: sai
+parse -> exp
+exp --> reject: hết hạn
+exp -> active
+active --> reject: không có
+active -> match
+match --> reuse: khác
+match -> ok: khớp
+reuse --> reject
+~~~
+
 Vì sao coi tái sử dụng là dấu hiệu bị trộm? Vì client thật luôn dùng token **mới nhất** nhận được; nếu một token cũ xuất hiện, chỉ có thể là kẻ trộm đã chụp nó trước đó và giờ mới dùng (hoặc client bị nhân đôi). Đây là khuyến nghị của OAuth 2.0 Security Best Current Practice.
 
 ### Thu hồi khi đăng xuất
@@ -5835,6 +5915,14 @@ PBEKeySpec spec = new PBEKeySpec(pepperedHex.toCharArray(), salt, ITERATIONS, 25
 SecretKeyFactory kf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
 byte[] hash = kf.generateSecret(spec).getEncoded();
 spec.clearPassword();
+~~~
+~~~flow
+title: Tính hash mật khẩu với pepper
+pw[Mật khẩu nhập vào]
+hmac{HMAC-SHA256(pepper, password)}
+pbkdf2{PBKDF2(peppered, salt, iterations)}
+store{Lưu: pbkdf2$iters$salt$hash}
+pw -> hmac -> pbkdf2 -> store
 ~~~
 
 Vì sao trộn pepper **trước** rồi mới PBKDF2? Vì PBKDF2 cần một đầu vào; pepper biến đầu vào đó thành thứ chỉ tính được khi có bí mật. Tính pepper **sau** PBKDF2 (HMAC trên hash) cũng là một dạng "peppering", nhưng trộn trước là quy ước phổ biến và giúp peppered là đầu vào duy nhất mà PBKDF2 tiêu thụ.
@@ -6497,6 +6585,24 @@ if (stored == null) stored = DUMMY_STORED;     // chay PBKDF2 that, ket qua bi b
 boolean ok = verify(password, stored);          // luon ton chi phi mot phep PBKDF2
 return stored != DUMMY_STORED && ok;            // user la khong co thi luon false
 ~~~
+~~~flow
+title: login(username, password) - dummy hash chống dò username
+start[Đăng nhập]
+stored{Lấy stored từ map}
+null{Username tồn tại?}
+useDummy{Dùng DUMMY_STORED}
+verify{verify hằng thời gian}
+ok[Đăng nhập thành công]
+fail[Từ chối]
+start -> stored
+stored -> null
+null --> useDummy: không
+null -> verify: có
+useDummy -> verify
+verify --> ok: đúng
+verify --> fail: sai
+useDummy --> fail: luôn false
+~~~
 
 Lưu ý: đây là **giảm nhẹ**, không phải chống tuyệt đối — mạng, GC, cache vẫn có thể tạo khác biệt nhỏ; nhưng bỏ dummy hash thì khác biệt lộ rõ (hàng trăm mili-giây).
 
@@ -6898,6 +7004,24 @@ Trong production, khóa ký JWT được xoay định kỳ. Token cũ ký bằng
 
 ### Cách làm
 Header chứa kid. Server tra map kid->key. Nếu kid không có trong map, từ chối. Không bao giờ tin kid mà không kiểm tra.
+
+~~~flow
+title: Verify JWT với kid - chọn khóa theo kid
+token[JWT đến]
+kid{Đọc kid từ header}
+map{Tra map kid -> key}
+found{Kid tồn tại?}
+verify{Ký HS256 hợp lệ?}
+ok[Verify thành công]
+reject[Từ chối]
+token -> kid
+kid -> map
+map -> found
+found --> reject: kid lạ
+found -> verify
+verify --> reject: chữ ký sai
+verify -> ok: hợp lệ
+~~~
 
 ### Bẫy production
 - Tin kid từ attacker: attacker gửi kid lạ và key tự chọn.
