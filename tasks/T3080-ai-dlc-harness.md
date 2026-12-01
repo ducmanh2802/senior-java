@@ -1,6 +1,6 @@
 # T3080 — 4 câu (ai): AI-DLC, Harness Engineering, Agent Guardrails, dùng coding agent cho modernization
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-ai.js`
 
@@ -27,3 +27,6 @@ Mỗi câu theo AGENTS.md mục 6 (`**Tóm tắt:**`, cơ chế VÌ SAO, ví d�
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+
+Added ai-171 (AI-DLC), ai-172 (harness engineering), ai-173 (agent guardrails), ai-174 (modernization). node --check OK. build-light-index.js fails on pre-existing q-microservices.js syntax error (unrelated to this task).
+Reviewed-by: kilo (T3080R)
