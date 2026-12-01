@@ -368,6 +368,17 @@ Top-k nghĩa là {{min(k, ranked.size())}} phần tử đầu. Một tài liệu
   goals: ['Hiểu vì sao phải che PII trước khi gửi LLM (pháp chế, data residency).','Nhận diện PII phổ biến ở Việt Nam: CCCD 12 số, SĐT, email, số thẻ (kiểm tra Luhn).','Cài đặt mask/unmask với placeholder và bảng ánh xạ.','Trả lời câu hỏi phỏng vấn về bảo vệ dữ liệu.'],
   body: `**Tóm tắt:** Trước khi gửi văn bản cho LLM, phải che (mask) dữ liệu cá nhân (PII) như số điện thoại, email, CCCD, số thẻ. LLM là dịch vụ ngoài, dữ liệu có thể được log hoặc dùng train; che PII giúp tuân thủ pháp chế và data residency, đồng thời có thể khôi phục (unmask) khi trả lời người dùng.
 
+~~~flow
+title: Che PII truoc khi gui LLM
+dir: TB
+text[Van ban nguoi dung] -> mask[Mask PII]
+mask -> llm[LLM]
+llm -> unmask[Unmask]
+unmask -> out[Tra loi]
+map[(Mapping placeholder)] -> mask
+map -> unmask
+~~~
+
 ### Cơ chế từng bước: từ văn bản gốc đến câu trả lời đã khôi phục
 Để hiểu rõ pipeline che/khôi phục, hãy đi từng bước — từ khi người dùng gõ câu hỏi đến khi họ nhận được câu trả lời có đúng số điện thoại của họ.
 
@@ -604,6 +615,18 @@ check: [
   goals: ['Hiểu RAG: retrieve rồi generate.','Chia tài liệu thành chunk, vector hoá bag-of-words, cosine similarity.','Lọc theo quyền truy cập.','Trả lời phỏng vấn về RAG.'],
   body: `**Tóm tắt:** RAG (Retrieval-Augmented Generation) là kỹ thuật: trước khi hỏi LLM, tìm các đoạn tài liệu liên quan (retrieve) rồi ghép vào prompt (augment) để model trả lời dựa trên dữ liệu riêng. Bài học này xây một RAG mini bằng Java thuần: chunk theo câu, bag-of-words, cosine similarity, top-k, lọc quyền.
 
+~~~flow
+title: RAG pipeline 7 buoc
+dir: TB
+q((Cau hoi)) -> embed[Embed query]
+embed -> retrieve[Retrieve top-k chunk]
+retrieve -> augment[Augment prompt + nguon]
+augment -> gen[LLM generate]
+gen -> validate[Validate citations]
+validate -> render[Render + nguon]
+vs[(Vector store)] -> retrieve: top-k
+~~~
+
 ### Cơ chế từng bước: từ câu hỏi đến câu trả lời có dẫn chứng
 Để thấy rõ RAG hoạt động thế nào, hãy đi từng bước từ khi người dùng gõ câu hỏi đến khi nhận câu trả lời có thể kiểm chứng được.
 
@@ -828,6 +851,18 @@ reference: `class MiniRag {
   level: 'lead', minutes: 45,
   goals: ['Kiểm tra output model (nhãn phải thuộc tập cho phép).','Fallback khi model trả rác.','Ước lượng token và chi phí.','Ngân sách theo ngày.','Chuyển cho người khi độ tin cậy thấp.'],
   body: `**Tóm tắt:** Đưa AI lên production cần guardrails: validate output, fallback, ước lượng token/chi phí, ngân sách theo ngày, và human-in-the-loop khi confidence thấp.
+
+~~~flow
+title: AI len production an toan
+dir: TB
+in[Input] -> guard[Guardrails]
+guard -> model[LLM]
+model -> validate[Validate output]
+validate -> ok{Hop le?}
+ok -> out[Tra loi]: co
+ok -> fallback[Fallback]: khong
+fallback -> human[Human review]
+~~~
 
 ### 1. Validate output
 - Model có thể trả rác. Kiểm tra nhãn thuộc tập cho phép; nếu sai → HUMAN_REVIEW.
@@ -1562,6 +1597,18 @@ Chú ý: điểm của cùng một tài liệu được tính nhiều lần nế
     'Log đủ để trả lời "tính năng này tốn bao nhiêu, chậm ở đâu, lỗi gì" mà không ghi prompt hay PII.',
   ],
   body: `**Tóm tắt:** Khi gọi LLM API từ service Java, bạn đang thêm một dependency **chậm** (vài giây tới hàng chục giây), **không tất định** (cùng input có thể ra output khác), **tính tiền theo token** và **có quota** (429). Chỉ "gọi HTTP và nếu lỗi thì thử lại" sẽ làm cạn thread pool, đốt tiền và trả kết quả sai. Bài này đi qua năm thứ phải thiết kế một cách có chủ đích: **ngân sách token**, **cắt lịch sử hội thoại**, **timeout**, **retry + circuit breaker + fallback**, và **log chi phí**.
+
+~~~flow
+title: Goi LLM API trong production
+dir: TB
+req[Request] -> cb{Circuit breaker?}
+cb -> call[Call LLM]: CLOSED
+cb -> fallback[Fallback]: OPEN
+call -> retry{Loi retryable?}
+retry -> call: retry + backoff
+retry -> ok[Response]: ok
+retry -> fallback: het retry
+~~~
 
 ### 1. Vì sao LLM khó hơn một service nội bộ
 | Chiều | Service nội bộ (order, CRM) | LLM API |
@@ -2348,6 +2395,17 @@ Ví dụ với {{maxAttempts = 3, baseDelayMs = 200, maxDelayMs = 30000}}: delay
   ],
   body: `**Tóm tắt:** AI agent trong ứng dụng thường không phải một model tự hành động: đó là một vòng lặp do chương trình của ta điều khiển. Model đề nghị gọi một tool (công cụ có tên và đầu vào), ứng dụng kiểm tra rồi thực thi tool, trả kết quả về cho model; vòng lặp dừng khi model trả lời cuối cùng hoặc ứng dụng chạm giới hạn bước/ngân sách. Vì vậy quyền truy cập, giới hạn và log nằm ở ứng dụng, không được giao cho lời văn của model.
 
+~~~flow
+title: Vong lap AI agent
+dir: TB
+user((User)) -> model[LLM chon tool]
+model -> tool{Co tool call?}
+tool -> exec[App thuc thi tool]: co
+exec -> model: ket qua
+tool -> final[Tra loi cuoi]: khong
+final -> user
+~~~
+
 ### 1. LLM, tool và agent khác nhau thế nào?
 **LLM** (Large Language Model, mô hình ngôn ngữ lớn) nhận văn bản và trả ra văn bản có cấu trúc. **Tool** là một hàm do ứng dụng cung cấp, chẳng hạn tra trạng thái hóa đơn trong database. **Agent loop** là vòng điều phối quyết định sẽ gọi model lại hay kết thúc. **Prompt** là nội dung hướng dẫn, câu hỏi và dữ liệu mà ứng dụng gửi cho model; **provider** là nhà cung cấp đang vận hành model và API, ví dụ Anthropic hoặc OpenAI. Hình dung model như nhân viên tổng đài biết yêu cầu cần tra cứu, còn agent loop là quy trình công ty: chỉ nhân viên có quyền mới được mở hệ thống và mọi lần tra cứu đều có giới hạn.
 
@@ -2649,6 +2707,18 @@ Test dùng kịch bản cố định thay vì gọi provider, nên không tốn 
     'Giải thích giới hạn của cache idempotency trong một JVM và cách chuyển sang lưu bền vững ở production.'
   ],
   body: `**Tóm tắt:** Tool là một API thật nằm sau lời gọi của model, nên rủi ro của nó giống một endpoint backend: input có thể sai, người gọi có thể không đủ quyền và request có thể bị gửi lặp. Thiết kế an toàn theo lớp: chỉ tìm trong tool đã đăng ký, kiểm tra schema/ý nghĩa input, kiểm tra quyền dựa trên danh tính đã xác thực, rồi mới thực thi; với thao tác ghi, dùng idempotency key để cùng một ý định không gây side effect hai lần. Idempotency key là mã do client tạo cho một ý định nghiệp vụ và gửi lại nguyên vẹn khi retry.
+
+~~~flow
+title: Tool call an toan
+dir: TB
+req[Tool request] -> schema[Validate schema]
+schema -> perm{Quyen?}
+perm -> idem{Idempotency key?}: cho phep
+perm -> deny[Tu choi]: khong
+idem -> exec[Thuc thi]: moi
+idem -> cached[Tra cache]: da co
+exec -> audit[(Audit log)]
+~~~
 
 ### 1. Vì sao mô tả tool trong prompt không phải biện pháp bảo vệ?
 Mô tả “input phải là mã hóa đơn” giúp model tạo request đúng định dạng hơn, nhưng prompt không phải validator và model không phải ranh giới bảo mật. Input vẫn có thể bị lỗi, bị cố ý thao túng qua prompt injection (nội dung không tin cậy tìm cách khiến model bỏ qua chỉ dẫn), hoặc đến từ client khác. Vì vậy server phải coi mọi trường do model gửi là input bên ngoài.
@@ -6186,6 +6256,17 @@ Chi dung JDK chuan.`,
     'Nối SSE ra trình duyệt bằng SseEmitter (Spring MVC) và Flux<ServerSentEvent> (WebFlux) ở mức minh hoạ.',
   ],
   body: `**Tóm tắt:** Đa số LLM trả lời theo kiểu **streaming**: thay vì đợi viết xong toàn bộ câu trả lời (có thể mất 5–30 giây), server giữ **mở** một kết nối HTTP và đẩy về client từng mẩu chữ (token) ngay khi model sinh ra. Định dạng phổ biến nhất là **SSE** (Server-Sent Events — "sự kiện đẩy từ server"): mỗi sự kiện gồm các dòng {{data: ...}}, có thể thêm dòng {{event: ...}}, và **một dòng trống** để báo "hết sự kiện này"; dòng bắt đầu bằng dấu hai chấm {{:}} là comment (thường để giữ kết nối sống). Client phải làm bốn việc rất dễ sai: (1) **cắt theo dòng** vì một mẩu dữ liệu từ mạng (chunk) có thể rơi vào giữa dòng; (2) **ghép các mẩu text** {{delta.content}} thành câu trả lời; (3) **ghép các mảnh JSON** của tool-call arguments vì chúng bị chia nhỏ; (4) bắt **{{stop_reason}} / {{[DONE]}}** và xử lý **lỗi giữa luồng**. Cái khó không phải gọi API mà là **đọc cho đúng khi dữ liệu về từng mẩu**.
+
+~~~flow
+title: Streaming LLM qua SSE
+dir: TB
+sse[SSE stream] -> parse[SseParser]
+parse -> assemble[StreamAssembler]
+assemble -> text[Text delta]
+assemble -> tool[Tool-call args]
+text -> ui[UI render]
+tool -> exec[Tool exec]
+~~~
 
 ### 1. Vì sao phải streaming
 Một câu trả lời 500 token nếu chờ viết xong mới gửi thì người dùng ngồi nhìn màn hình trống 10–30 giây — cảm giác "treo". Streaming đẩy token đầu tiên sau cỡ 300–800 ms, nên người dùng thấy chữ chạy ra ngay và cảm giác nhanh hơn nhiều lần, dù **tổng thời gian** không đổi. Đây là lý do mọi chatbot, autocomplete, "AI tóm tắt" đều bật streaming.

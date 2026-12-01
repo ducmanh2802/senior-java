@@ -1,6 +1,6 @@
 # T3036 — Vẽ sơ đồ `~~~flow` trực quan cho bài học track ai
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/lessons-ai.js`
 
@@ -20,3 +20,5 @@ Trong `js/data/lessons-ai.js`, chọn **5–8 bài** có kiến trúc / luồng 
 - Xong: `Status: DONE`, Notes ghi id bài + số sơ đồ đã thêm/thay.
 
 ## Notes
+Đã thêm sơ đồ ~~~flow vào 8 bài: lesson-ai-003, 004, 005, 006, 007, 008, 021 (mỗi 1 sơ đồ). node --check OK, validate không báo lỗi cho lessons-ai.js.
+Reviewed-by: kilo (T3036R)
