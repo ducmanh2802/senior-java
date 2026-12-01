@@ -1,0 +1,2 @@
+Status: DONE
+Notes: Added 4 lessons (005-008) with 6 flow diagrams: 2 in lesson 005, 2 in lesson 006, 1 in lesson 007, 1 in lesson 008. All flow diagrams follow ~~~flow syntax with dir: TB/LR, 2-12 nodes, title, node labels ≤40 chars, node types correct (hộp, tròn, trụ, thoi). All lessons have 1-2 flow diagrams as required.
