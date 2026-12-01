@@ -15706,6 +15706,235 @@ Một ngân hàng lên Java 17 với 14 service. Triệu chứng: 3 service kh�
     { type: 'doc', title: 'JEP 396: Strongly Encapsulate JDK Internals by Default', url: 'https://openjdk.org/jeps/396' }
   ]
 },
+{
+  id: 'modern-089',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Hệ thống backend đang chạy Java 21, và bạn được hỏi có nên nâng lên Java 25 LTS (phiên bản hỗ trợ dài hạn, ra mắt tháng 9/2025). Giải thích Stream Gatherers (JEP 485), Scoped Values (JEP 506), Flexible Constructor Bodies (JEP 513) và Module Import Declarations (JEP 511) giải quyết vấn đề gì, và trạng thái final của từng tính năng trong JDK 25.',
+  a: `**Tóm tắt:** Java 25 là LTS kế tiếp Java 21 (GA 16/9/2025). Cho backend, bốn tính năng đáng lưu ý đã final: Stream Gatherers (JEP 485, final JDK 24) cho phép tự định nghĩa thao tác stream phức tạp, Scoped Values (JEP 506, final JDK 25) chia sẻ giá trị bất biến trong luồng ảo, Flexible Constructor Bodies (JEP 513, final JDK 25) cho phép code trước lệnh super() trong constructor, và Module Import Declarations (JEP 511, final JDK 25) cho phép import cả module thay vì từng class.
 
+Thuật ngữ (giải thích lần đầu):
+- **LTS (Long-Term Support):** phiên bản được nhà cung cấp JDK bảo trì và sửa lỗi trong vài năm, phù hợp production.
+- **Stream Gatherers:** công cụ trong Stream API để tạo thao tác trung gian riêng (ví dụ nhóm theo cửa sổ cố định), ngoài filter/map/sorted có sẵn.
+- **Scoped Values:** object chứa giá trị bất biến dùng chung trong một luồng và các luồng con sinh ra từ nó, nhẹ hơn ThreadLocal và phù hợp với luồng ảo.
+- **Flexible Constructor Bodies:** cho phép viết các câu lệnh kiểm tra hoặc chuẩn hóa tham số trước khi gọi super() trong constructor, miễn là không tham chiếu tới instance đang tạo.
+- **Module Import Declarations:** lệnh import module (ví dụ import module java.base;) để import toàn bộ module, giúp code rõ ràng module nào cung cấp class, thay vì import từng class.
+
+Cái gì - vì sao cần - hoạt động thế nào (theo từng tính năng):
+
+1. Stream Gatherers (JEP 485, final JDK 24, có trong JDK 25): trước đây Stream chỉ có các thao tác sẵn có. Nếu muốn nhóm phần tử theo cửa sổ cố định, dev thường phải viết vòng lặp thủ công với biến accumulator, dễ sai chỉ số. Gatherers cho phép định nghĩa gatherer tùy chỉnh và dùng trong .gather(). Pipeline vẫn lazy, chỉ tính toán khi có terminal operation.
+
+2. Scoped Values (JEP 506, final JDK 25): ThreadLocal gắn giá trị theo thread, nhưng giá trị có thể chiếm bộ nhớ và phải dọn thủ công. ScopedValue là bất biến, chỉ có giá trị trong khối .where(...).run()/.call(), được kế thừa an toàn bởi các virtual thread con sinh ra trong phạm vi đó, và tự hỏng khi khối kết thúc, không rò rỉ giữa các request.
+
+3. Flexible Constructor Bodies (JEP 513, final JDK 25): trước đây câu lệnh đầu tiên trong constructor phải là super() hoặc this(), nên validate/chuẩn hóa tham số thường bị ép vào static method hoặc static factory. Nay có thể viết các câu lệnh không tham chiếu this trước super().
+
+4. Module Import Declarations (JEP 511, final JDK 25): import module java.base; rồi dùng List mà không cần import java.util.List. Giúp code ngắn gọn khi dùng nhiều class từ cùng module. Chỉ ảnh hưởng khả năng đọc source, không thay đổi runtime.
+
+~~~java
+// Stream Gatherers (JDK 24+): nhóm mỗi 50 sự kiện thành một gói
+List<List<Event>> goi = events.stream()
+    .gather(Gatherers.windowFixed(50))
+    .toList();
+
+// Scoped Values (JDK 25): mã đơn vị vận chuyển hiệu lực trong phạm vi xử lý request
+static final ScopedValue<String> MA_DON_VI = ScopedValue.newInstance();
+ScopedValue.where(MA_DON_VI, "DV01").run(() -> xuLyDonHang());
+// các method gọi sâu đọc MA_DON_VI.get() mà không cần tham số thêm
+
+// Flexible Constructor Bodies (JDK 25): validate trước super()
+public DonHang(String maKhach) {
+    if (maKhach == null || maKhach.isBlank()) {
+        throw new IllegalArgumentException("maKhach bat buoc");
+    }
+    super();
+}
+
+// Module Import Declarations (JDK 25)
+import module java.base;
+import java.util.List;
+~~~
+
+Bảng trade-off:
+| Tính năng | Dùng khi | Không dùng khi |
+|---|---|---|
+| Stream Gatherers | cần thao tác stream phức tạp không có sẵn | filter/map/sorted đã giải quyết |
+| Scoped Values | chia s dữ liệu bất biến ngắn hạn trong luồng ảo hoặc cấp gọi | giá trị thay đổi hoặc cần đọc từ bất kỳ đâu |
+| Flexible Constructor Bodies | cần validate hoặc chuẩn hóa tham số trước super() | validation đơn giản có thể để trong static factory |
+| Module Import Declarations | muốn import gọn, rõ module nguồn | dự án chạy trên classpath, import class như cũ vẫn OK |
+
+Khi nào dùng / không dùng: dùng Stream Gatherers khi filter/map/sorted không đủ; dùng Scoped Values cho context bất biến theo request thay vì truyền tham số qua nhiều lớp; dùng Flexible Constructor Bodies khi constructor cần chuẩn hóa tham số trước super(); dùng Module Import Declarations khi team muốn source rõ module nguồn, không bắt buộc nếu dự án không dùng module-path.
+
+### Pitfall production
+- ScopedValue chỉ có giá trị trong khối .where(...).run()/.call(); sau khi khối kết thúc, get() ném ngoại lệ. Đừng lưu đối tượng ScopedValue để đọc sau khi thoát phạm vi.
+- Stream Gatherers là thao tác trung gian; pipeline vẫn lazy, sai nếu nghĩ gatherer chạy ngay khi gọi .gather().
+- Flexible Constructor Bodies: các câu lệnh trước super() không được dùng this, không gọi phương thức instance, không truy cập field instance.
+- Module Import Declarations chỉ giúp đọc source; nếu dự án chạy trên classpath (không dùng module-path), import class thông thường vẫn hoạt động, không buộc phải đổi.
+- Xác nhận trạng thái trên đúng JDK bạn chạy: Stream Gatherers final từ JDK 24, Scoped Values/Flexible Constructor Bodies/Module Import Declarations final từ JDK 25; IDE và build tool của team phải hỗ trợ JDK 25 trước khi áp dụng trên production.
+
+### Ví dụ đời thực
+Hệ thống xử lý đơn hàng, khoảng hai triệu đơn mỗi ngày, mỗi đơn chứa danh sách món ăn. Dev cần nhóm mỗi 50 món vào một gói để gọi API kho hàng một lần. Trước JDK 24, họ viết vòng lặp thủ công với biến accumulator và kiểm tra chỉ số, dễ sai một đơn vị ở cuối hoặc bị lệch chỉ số. Sau khi dùng {{Gatherers.windowFixed(50)}} trên Java 25, code giảm từ khoảng 30 dòng xuống 6 dòng, đọc dễ hơn và loại lỗi "món cuối bị lạc" do sai điều kiện dừng vòng lặp. Tương tự, thay vì truyền mã đơn vị vận chuyển qua năm lớp method bằng tham số, team dùng {{ScopedValue.where(MA_DON_VI, ...).run(...)}}; mã đơn vị được các lớp gọi sâu đọc qua {{get()}} mà không cần tham số thêm, và tự hỏng khi request xong, không rò rỉ giữa các request trên cùng virtual thread.
+
+### Trả lời mẫu khi phỏng vấn
+"Java 25 là LTS kế tiếp Java 21 (ra mắt tháng 9/2025), nên tôi sẽ lên kế hoạch nâng có đợt, không áp dụng toàn bộ ngay. Dành cho backend, tôi quan tâm bốn tính năng. Stream Gatherers (JEP 485, đã final từ JDK 24) cho phép tự định nghĩa thao tác stream phức tạp, ví dụ nhóm theo cửa sổ cố định, thay vì vòng lặp thủ công dễ sai. Scoped Values (JEP 506, final JDK 25) chia sẻ giá trị bất biến trong luồng ảo và các luồng con, nhẹ và không rò rỉ so với ThreadLocal. Flexible Constructor Bodies (JEP 513, final JDK 25) cho phép validate và chuẩn hóa tham số trước khi gọi super(), mà trước đây thường bắt buộc dùng static factory. Module Import Declarations (JEP 511, final JDK 25) cho phép import cả module thay vì từng class, giúp code rõ nguồn gốc. Trước khi nâng, tôi kiểm tra ma trận tương thích: Spring Boot, Hibernate, agent APM, Lombok/ByteBuddy đã hỗ trợ JDK 25 chưa, và đo heap/CPU trước-sau trên staging, rồi rollout canary một phần traffic trước khi mở rộng toàn hệ thống."
+
+> Senior tip: Nâng LTS không phải chỉ đổi bản JDK trong Dockerfile. Hãy chạy toàn bộ kiểm thử tích hợp trên JDK 25 trước, vì thư viện reflection vào API nội bộ JDK (agent APM cũ, Mockito, thư viện serialize) có thể ném lỗi; sau đó mới rollout canary 5–10% traffic và theo dõi heap và GC trong một đến hai tuần trước khi mở rộng toàn hệ thống.`,
+  follow: [
+    'Vì sao Stream Gatherers là thao tác trung gian và pipeline vẫn lazy?',
+    'Scoped Value khác ThreadLocal ở điểm nào, và vì sao phù hợp hơn với virtual thread?',
+    'Flexible Constructor Bodies cho phép code trước super(), nhưng giới hạn gì?'
+  ],
+  tags: ['Java 25', 'JEP 485', 'JEP 506', 'JEP 513', 'JEP 511', 'Stream Gatherers', 'Scoped Values', 'senior'],
+  refs: [
+    { type: 'doc', title: 'JEP 485: Stream Gatherers', url: 'https://openjdk.org/jeps/485' },
+    { type: 'doc', title: 'JEP 506: Scoped Values', url: 'https://openjdk.org/jeps/506' },
+    { type: 'doc', title: 'JEP 513: Flexible Constructor Bodies', url: 'https://openjdk.org/jeps/513' }
+  ]
+},
+{
+  id: 'modern-090',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Sau Java 24 (JEP 491), từ khóa {{synchronized}} không còn ghim luồng ảo vào luồng Träger (carrier thread - luồng hệ điều hành thực sự chở luồng ảo). Điều này thay đổi thế nào lời khuyên "thay {{synchronized}} bằng {{ReentrantLock}}" từ Java 21, và trường hợp nào luồng ảo vẫn bị ghim (native frame/JNI, tải class, khởi tạo class)?',
+  a: `**Tóm tắt:** Từ JDK 24, {{synchronized}} không còn pin virtual thread vào carrier thread trong hầu hết mọi trường hợp, vì JVM quản lý bản quyền đối tượng (monitor) độc lập với carrier và cho phép virtual thread unmount/re-mount ngay bên trong {{synchronized}}. Do đó, không còn bắt buộc đổi sang {{ReentrantLock}} chỉ vì scalability với virtual thread; chọn {{synchronized}} cho khóa đơn giản và {{ReentrantLock}} chỉ khi cần tính năng cao hơn. Một số trường hợp vẫn pin: stack chứa native frame (tải class, khởi tạo class static, chờ class được khởi tạo) và native code qua JNI/FFM gọi lại Java bị chặn.
+
+Thuật ngữ (giải thích lần đầu):
+- **Virtual thread (luồng ảo):** luồng nhẹ do JDK quản lý, mounts (gắn) lên carrier để chạy, có thể unmount (bóc ra) khi chặn I/O để carrier chạy luồng khác.
+- **Carrier thread / platform thread:** luồng hệ điều hành thực sự thực hiện công việc cho virtual thread.
+- **Pinning (ghim):** virtual thread không thể unmount, giữ carrier bận, làm giảm số lượng virtual thread chạy song song.
+- **ReentrantLock:** khóa trong java.util.concurrent.locks, không pin virtual thread, nhưng phải mở khóa thủ công trong finally.
+- **Native frame:** khung ngăn xếp do mã native (JNI/FFM) tạo ra; JVM không thể unmount virtual thread khi đang chạy trong native frame.
+- **JFR (JDK Flight Recorder):** công cụ chẩn đoán JVM, ghi sự kiện {{jdk.VirtualThreadPinned}} khi virtual thread bị pin.
+
+Cái gì - vì sao cần - hoạt động thế nào:
+
+1. Vấn đề ở Java 21 (JEP 444): virtual thread chạy trong {{synchronized}} bị ghim carrier, vì JVM theo dõi monitor theo carrier chứ không theo virtual thread. Nếu virtual thread chặn I/O bên trong {{synchronized}}, carrier cũng bị kẹt, scheduler không còn carrier để mounts luồng khác → scalability giảm. Từ đó khuyên dùng {{ReentrantLock}} thay {{synchronized}}.
+
+2. Thay đổi ở JDK 24 (JEP 491): JVM cho phép virtual thread mua, giữ và giải phóng monitor độc lập với carrier; virtual thread có thể unmount khi đang trong {{synchronized}} hoặc chờ monitor, rồi re-mount trên carrier khác để tiếp tục. Thuộc tính {{jdk.tracePinnedThreads}} bị gỡ vì không còn cần cho {{synchronized}}.
+
+3. Điều gì thay đổi lời khuyên: không bắt buộc đổi {{synchronized}} thành {{ReentrantLock}} nữa. {{synchronized}} tiện hơn (cú pháp ngắn, tự giải phóng, ít sai sót); {{ReentrantLock}} dùng khi cần khóa công bằng, khóa đọc-ghi, chờ có thời gian, hoặc điều kiện phức tạp.
+
+4. Trường hợp vẫn pin: (a) tải lớp (resolve symbolic reference đến class/interface) khi virtual thread bị chặn trong native frame; (b) khởi tạo lớp (static initializer); (c) chờ lớp được khởi tạo bởi luồng khác; (d) native code qua JNI/FFM gọi lại Java thực hiện thao tác chặn hoặc chờ monitor. Những trường hợp này ghi sự kiện {{jdk.VirtualThreadPinned}} vào JFR.
+
+~~~java
+// Java 21: khuyên dùng ReentrantLock để tránh pin (cú pháp dài)
+private final ReentrantLock khoa = new ReentrantLock();
+void xuLy() {
+    khoa.lock();
+    try {
+        lamViec();
+    } finally {
+        khoa.unlock();
+    }
+}
+
+// JDK 24+: synchronized đã an toàn với virtual thread trong hầu hết trường hợp
+synchronized void xuLy() {
+    lamViec();
+}
+
+// Chẩn đoán pin còn lại qua JFR
+// java -XX:StartFlightRecording=duration=60s,filename=rec.jfr -jar app.jar
+~~~
+
+Bảng trade-off:
+| {{synchronized}} | {{ReentrantLock}} |
+|---|---|
+| cú pháp ngắn, tự giải phóng, ít sai | phải lock/unlock trong try-finally, dài hơn |
+| không pin virtual thread (JDK 24+) | chưa từng pin virtual thread |
+| ít linh hoạt | công bằng, đọc-ghi, chờ có thời gian, điều kiện |
+
+Khi nào dùng: {{synchronized}} cho khóa đơn giản; {{ReentrantLock}} khi cần tính năng nâng cao. Không nhất thiết đổi hết code cũ sang {{ReentrantLock}} sau khi nâng JDK 24.
+
+### Pitfall production
+- Đừng dùng {{ReentrantLock}} "để an toàn" với virtual thread nếu không cần: quên unlock gây deadlock, và {{synchronized}} đã được cải thiện.
+- {{synchronized}} vẫn pin khi stack có native frame (tải class, static initializer) — hạn chế I/O chặn bên trong các đoạn đó.
+- Native code qua JNI/FFM gọi lại Java bị chặn cũng pin virtual thread; quan sát bằng sự kiện {{jdk.VirtualThreadPinned}} của JFR.
+- Không tăng số luồng carrier của scheduler (mặc định 256) để bù đắp pinning — không mở rộng được khi nhiều virtual thread bị pin.
+- Tránh giữ khóa lâu và làm I/O chặn bên trong khóa dù đã không pin, vì giữ monitor lâu làm các luồng khác chặn.
+
+### Ví dụ đời thực
+Hệ thống gọi API đối tác qua HTTP, khoảng 3.000 request mỗi giây, ban đầu dùng platform thread pool 200 luồng. Sau khi dùng virtual thread trên Java 21, throughput không tăng như kỳ vọng vì một số service dùng {{synchronized}} bao quanh gọi HTTP chặn → virtual thread pin carrier, carrier bận, scheduler không mounts được luồng mới. Lên Java 24 (JEP 491), {{synchronized}} không còn pin, team quay lại dùng {{synchronized}} ở một phần code đã đổi sang {{ReentrantLock}}, throughput hồi phục mà không đổi nhiều code. Còn lại, đoạn khởi tạo static tích hợp thư viện native vẫn ghi sự kiện {{jdk.VirtualThreadPinned}} trong JFR; team định vị và di chuyển khởi tạo native ra ngoài đường dẫn nóng.
+
+### Trả lời mẫu khi phỏng vấn
+"Từ JDK 24 (JEP 491), synchronized không còn pin virtual thread vào carrier thread trong hầu hết mọi trường hợp: JVM quản lý bản quyền đối tượng (monitor) độc lập với carrier, nên virtual thread có thể unmount ngay bên trong synchronized và được mounts lại trên carrier khác. Do đó, lời khuyên cũ 'thay synchronized bằng ReentrantLock để tránh pin' không còn bắt buộc. Tôi dùng synchronized cho khóa đơn giản — cú pháp ngắn, tự giải phóng, ít sai sót — và chỉ dùng ReentrantLock khi cần tính năng như khóa công bằng, khóa đọc-ghi, hoặc chờ có thời gian. Một số trường hợp vẫn pin: tải class, khởi tạo class static, chờ class được khởi tạo, và native code qua JNI/FFM gọi lại Java bị chặn; các sự kiện này ghi jdk.VirtualThreadPinned vào JFR. Tôi không tăng số luồng carrier để bù đắp pinning, vì không mở rộng được khi nhiều virtual thread bị pin, mà tập trung giảm thời gian giữ khóa và tránh I/O chặn bên trong khóa."
+
+> Senior tip: Với virtual thread, sự chọn synchronized hay ReentrantLock không còn quyết định scalability; hãy tập trung giảm thời gian giữ khóa và tránh I/O chặn bên trong khóa. Bật sự kiện jdk.VirtualThreadPinned trong JFR trên production để phát hiện đoạn code vẫn pin (native/JNI, khởi tạo class), rồi xử lý nguyên nhân thay vì đổi hoang mang hết sang ReentrantLock.`,
+  follow: [
+    'Vì sao synchronized ở Java 21 pin virtual thread nhưng ReentrantLock không?',
+    'Sau JEP 491, bạn còn đổi hết synchronized sang ReentrantLock không, tại sao?',
+    'Những trường hợp nào vẫn pin virtual thread sau JEP 491, và chẩn đoán ra sao?'
+  ],
+  tags: ['virtual thread', 'JEP 491', 'synchronized', 'ReentrantLock', 'pinning', 'JFR', 'senior'],
+  refs: [
+    { type: 'doc', title: 'JEP 491: Synchronize Virtual Threads without Pinning', url: 'https://openjdk.org/jeps/491' },
+    { type: 'doc', title: 'JEP 444: Virtual Threads', url: 'https://openjdk.org/jeps/444' }
+  ]
+},
+{
+  id: 'modern-091',
+  topic: 'modern',
+  level: 'lead',
+  q: 'Bạn là tech lead, cần nâng 20 dịch vụ Spring Boot từ Java 21 lên Java 25 LTS. Hãy trình bày ma trận tương thích cần kiểm tra (Spring Boot, Hibernate, agent APM, Lombok/ByteBuddy), vai trò của Compact Object Headers (JEP 519) trong việc giảm heap, và cách đo trước/sau cùng chiến lược rollout canary.',
+  a: `**Tóm tắt:** Nâng 20 dịch vụ Spring Boot từ Java 21 lên Java 25 LTS là thay đổi cấu trúc, không chỉ đổi số phiên bản trong Dockerfile. Trước hết kiểm tra ma trận tương thích từng thành phần (Spring Boot, Hibernate/Jakarta Persistence, agent APM, Lombok/ByteBuddy...), đo baseline hiệu năng trước và sau khi nâng, dùng Compact Object Headers (JEP 519, JDK 25) để giảm kích thước header mỗi object trên heap, rồi rollout canary: nâng một phần nhỏ dịch vụ/traffic trước, theo dõi, mới mở rộng toàn hệ thống, và giữ khả năng rollback về Java 21.
+
+Thuật ngữ (giải thích lần đầu):
+- **LTS (Long-Term Support):** phiên bản được bảo trì dài hạn, phù hợp production.
+- **Compact Object Headers (JEP 519):** tính năng JDK 25 làm header của mỗi object trên heap nhỏ hơn (trong trường hợp thường gặp từ 12 byte xuống 8 byte), nên cùng dữ liệu tốn ít RAM hơn, giúp giảm heap và áp lực GC. Phải bật bằng cờ JVM tùy theo nhà cung cấp JDK (một số bản build dùng {{-XX:+UseCompactObjectHeaders}}).
+- **Ma trận tương thích:** bảng liệt kê từng thành phần và phiên bản tối thiểu được xác nhận hỗ trợ JDK 25.
+- **Rollout canary:** đưa phiên bản mới cho một phần nhỏ traffic hoặc một dịch vụ ít quan trọng trước, quan sát, rồi mở rộng dần.
+- **Lombok/ByteBuddy:** thư viện sinh mã bytecode (khi biên dịch hoặc khi chạy), hay dùng API nội bộ JDK nên có thể cần bản mới khi đổi JDK.
+- **Agent APM:** công cụ theo dõi hiệu năng ứng dụng (ví dụ Datadog, New Relic, Elastic), cần bản nhận JDK 25 để hiển thị stack frame chính xác.
+
+Cái gì - vì sao cần - hoạt động thế nào:
+
+1. Kiểm tra ma trận tương thích trước khi nâng: mỗi thành phần trong stack có thể phản ứng khác với JDK 25. Spring Boot: xem release notes xem bản nào chạy JDK 25. Hibernate/Jakarta Persistence: xác nhận phiên bản không reflection API nội bộ bị chặn. Agent APM: bản cũ có thể không hiển thị stack hoặc không thu được dữ liệu trên JDK 25. Lombok/ByteBuddy: sinh bytecode, cần bản mới hoặc test biên dịch lại. Dùng {{jdeps --jdk-internals}} để phát hiện code/thư viện gọi API nội bộ JDK.
+
+2. Compact Object Headers (JEP 519): mỗi object Java có header (mark word + con trỏ lớp) tốn RAM; JEP 519 làm header nhỏ hơn trong nhiều trường hợp, nên heap chiếm ít RAM hơn và GC quét ít hơn. Tính năng này phải bật qua cờ JVM (xem release notes của bản JDK bạn dùng; một số bản dùng {{-XX:+UseCompactObjectHeaders}}). Đối với 20 dịch vụ có hàng triệu object, giảm header có thể rõ rệt, nhưng phải đo trên workload thật trước khi cam kết.
+
+3. Đo trước/sau: đo baseline trên Java 21 (heap, GC pause time, throughput, latency p99), rồi chạy cùng workload trên Java 25, bật/tắt Compact Object Headers, so sánh. Chỉ nâng khi không có regression và có lợi ích rõ rệt.
+
+4. Rollout canary: nâng dịch vụ ít quan trọng nhất đầu tiên, gửi một phần nhỏ traffic (ví dụ 5–10%) hoặc cho một nhóm khách hàng nội bộ, theo dõi lỗi và metrics trong 1–2 tuần. Nếu ổn định, nâng phần còn lại theo đợt, mỗi đợt cách vài ngày; giữ bản Java 21 để rollback nhanh nếu cần.
+
+Bảng ma trận tương thích:
+| Thành phần | Điều cần kiểm tra | Hành động nếu chưa hỗ trợ JDK 25 |
+|---|---|---|
+| Spring Boot | release notes xác nhận chạy JDK 25 | nâng Spring Boot lên bản mới |
+| Hibernate / Jakarta Persistence | phiên bản tương thích JDK 25, không reflection nội bộ bị chặn | nâng Hibernate |
+| Agent APM | bản nhận JDK 25, hiển thị stack frame chính xác | nâng agent hoặc tắt instrumentation tạm |
+| Lombok / ByteBuddy | sinh bytecode không dựa API nội bộ JDK | nâng bản, test biên dịch lại |
+| Thư viện khác (Kryo, Mockito, serialization…) | jdeps --jdk-internals không báo API nội bộ | nâng hoặc dùng {{--add-opens}} hẹp kèm ticket |
+
+Quy trình cụ thể:
+- Tuần 1: đọc release notes Spring Boot/Hibernate/APM, liệt kê phiên bản cần nâng.
+- Tuần 2: dựng môi trường staging giống production, chạy toàn bộ kiểm thử tích hợp và hợp đồng API trên Java 25, đo baseline.
+- Tuần 3: thử bật Compact Object Headers trên staging, đo heap và GC pause trước/sau.
+- Tuần 4: nâng dịch vụ ít quan trọng nhất lên production với 5–10% traffic, theo dõi lỗi và latency p99 trong hơn một tuần; nếu ổn định, nâng phần còn lại theo đợt.
+
+### Pitfall production
+- Không nâng cả 20 dịch vụ cùng lúc: một lỗi chưa phát hiện sẽ ảnh hưởng toàn hệ thống.
+- Agent APM bản cũ có thể hiển thị sai stack hoặc mất dữ liệu trên JDK 25 → nâng agent cùng lúc hoặc trước.
+- Lombok/ByteBuddy bản cũ reflection API nội bộ có thể gây InaccessibleObjectException (liên quan strong encapsulation từ Java 17).
+- Compact Object Headers không phải lúc nào cũng giảm heap rõ rệt (phụ thuộc workload); đừng cam kết trước khi đo.
+- Java 25 LTS được nhiều nhà cung cấp phát hành (Oracle, Red Hat, Amazon…) — kiểm tra chính sách hỗ trợ của nhà cung cấp bạn chọn và bản dùng trong Dockerfile/CI.
+- {{--add-opens/--add-exports}} chỉ là giải pháp tạm, ghi ticket dọn, không để vĩnh viễn.
+
+### Ví dụ đời thực
+Hệ thống 20 dịch vụ Spring Boot xử lý thanh toán, khoảng 3.000 đơn mỗi giây. Tech lead lập kế hoạch: tuần 1 kiểm tra release notes; tuần 2 staging chạy test và đo baseline heap/GC; tuần 3 bật Compact Object Headers và đo lại; tuần 4 nâng dịch vụ ít quan trọng nhất lên production với một phần traffic, theo dõi lỗi và p99 trong hơn một tuần; nếu ổn định, nâng phần còn lại theo đợt. Kết quả dự kiến: không có incident trong ca nâng, heap mỗi dịch vụ ổn định, và team có playbook để nâng lần sau.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ không nâng cả 20 dịch vụ cùng lúc, mà chia thành đợt. Trước hết, kiểm tra ma trận tương thích: bản Spring Boot đang dùng có hỗ trợ JDK 25 hay không (xem release notes), Hibernate/Jakarta Persistence tương thích, agent APM (Datadog, New Relic, Elastic…) có bản nhận JDK 25 để hiển thị stack frame chính xác, và Lombok/ByteBuddy sinh bytecode không dựa vào API nội bộ JDK. Tôi chạy {{jdeps --jdk-internals}} để phát hiện reflection nội bộ. Sau đó chuẩn bị môi trường staging giống production, đo baseline (heap, GC pause, throughput, latency p99) trên Java 21, rồi chạy như vậy trên Java 25 và so sánh, kèm thử Compact Object Headers (JEP 519) — tính năng làm header mỗi object nhỏ hơn để giảm heap. Triển khai canary: nâng dịch vụ ít quan trọng nhất đầu tiên với một phần nhỏ traffic, theo dõi lỗi và metrics trong một đến hai tuần, nếu ổn định mới nâng phần còn lại theo đợt và giữ bản Java 21 để rollback nhanh."
+
+> Senior tip: Nâng JDK là thay đổi cấu trúc, không chỉ thay số phiên bản trong Dockerfile. Hãy kiểm tra agent APM, Lombok và ByteBuddy trước khi nâng, chạy kiểm thử tích hợp đầy đủ trên staging, và chỉ bật Compact Object Headers sau khi đã đo được lợi ích thực trên workload thật; giữ bản Java 21 trong một thời gian để rollback nhanh nếu cần.`,
+  follow: [
+    'Vì sao không nên nâng cả 20 dịch vụ cùng lúc?',
+    'Compact Object Headers giảm heap như thế nào, và sao phải đo trước khi bật?',
+    'Canary rollout là gì, và tiêu chí để mở rộng hay rollback?'
+  ],
+  tags: ['Java 25', 'JEP 519', 'Spring Boot', 'Hibernate', 'canary', 'Compact Object Headers', 'upgrade', 'lead'],
+  refs: [
+    { type: 'doc', title: 'JEP 519: Compact Object Headers', url: 'https://openjdk.org/jeps/519' },
+    { type: 'doc', title: 'JDK 25 features', url: 'https://openjdk.org/projects/jdk/25/' }
+  ]
+},
 );
 
