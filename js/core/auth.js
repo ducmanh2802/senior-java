@@ -140,6 +140,26 @@
       if (a[k] || b[k]) out[k] = ((a[k] && a[k].updatedAt) || 0) >= ((b[k] && b[k].updatedAt) || 0) ? a[k] || b[k] : b[k];
     });
 
+    // admin investing notes (#/invest): done union (earliest ts), journal union by id (newer updatedAt wins),
+    // answers/tools per key from the local copy over the remote one
+    if (a.invest || b.invest) {
+      const ia = a.invest || {}, ib = b.invest || {};
+      const done = Object.assign({}, ib.done);
+      Object.entries(ia.done || {}).forEach(([id, t]) => { done[id] = done[id] ? Math.min(done[id], t) : t; });
+      const by = new Map();
+      [].concat(ib.journal || [], ia.journal || []).forEach(x => {
+        if (!x || !x.id) return;
+        const cur = by.get(x.id);
+        if (!cur || (x.updatedAt || 0) >= (cur.updatedAt || 0)) by.set(x.id, x);
+      });
+      out.invest = Object.assign({}, ib, ia, {
+        done,
+        answers: Object.assign({}, ib.answers, ia.answers),
+        tools: Object.assign({}, ib.tools, ia.tools),
+        journal: [...by.values()].sort((p, q) => (q.updatedAt || 0) - (p.updatedAt || 0)),
+      });
+    }
+
     const ra = a.roadmap || {}, rb = b.roadmap || {};
     const starts = [ra.start, rb.start].filter(Boolean).sort();
     out.roadmap = { start: starts[0] || null, done: Object.assign({}, rb.done, ra.done) };
