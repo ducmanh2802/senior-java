@@ -1064,13 +1064,21 @@ Trong C, leak là vùng nhớ đã {{malloc}} mà không ai {{free}}: không cò
 
 GC không đọc được ý định của bạn. Nó chỉ trả lời câu hỏi "còn ai trỏ tới object này không?". Nếu một {{HashMap}} static còn trỏ tới 2 triệu order đã xử lý xong từ tuần trước, câu trả lời là "có", và 2 triệu order đó sống mãi, kéo theo mọi thứ chúng trỏ tới:
 
-~~~text
-GC root: static field OrderCache.MAP
-   └── HashMap                 shallow 48 B, retained 1.6 GB
-         └── Node[] table      4 194 304 slot
-               ├── Node → Order#1 → List<OrderLine> → Product ...
-               ├── Node → Order#2 → ...
-               └── ... 2 triệu Node, không ai đọc lại
+~~~flow
+title: Duong dan tu GC root den Order da xu ly xong
+dir: TB
+gcRoot[GC root static OrderCache MAP]
+map[HashMap shallow 48B retained 1.6GB]
+table[Node table 4M slot]
+node1[Node Order 1 List OrderLine Product]
+node2[Node Order 2 ...]
+more[2 trieu Node khong ai doc]
+gcRoot -> map
+map -> table
+table -> node1
+table -> node2
+table -> more
+group Ret bo nho: map, table, node1, node2, more
 ~~~
 
 ### Triệu chứng: đáy của heap đi lên
@@ -1827,16 +1835,17 @@ double p99 = pauses.get(k - 1) / 1000.0;
 | {{Pause Full}} {{700M->650M(1024M)}}, lần Full sau {{760M->710M(1024M)}} | leak: object sống tăng bậc thang | heap dump + MAT tìm retained set, đừng tuning GC |
 | {{To-space exhausted}}, {{Concurrent Mark Abort To-space Exhausted}} | marking không kịp tốc độ cấp phát | giảm IHOP, tăng heap, giảm object humongous |
 
-~~~text
-Live set đo sau mỗi Pause Full (MiB), heap cố định 1024 MiB
-
-  710 |                                                    *
-  650 |                          *              *
-  520 |              *
-  420 |      *
-      +-------------------------------------------------------------
-          Full GC 1   Full GC 2   Full GC 3   Full GC 4   ->  thời gian
-      (a) tăng bậc thang qua mỗi lần dọn sạch = LEAK, tăng heap chỉ dời ngày OOM
+~~~flow
+title: Live set tăng sau mỗi Full GC = dấu hiệu rò rỉ
+dir: TB
+fullGC[Pause Full]
+liveSet[Live set sau GC tăng bậc thang]
+heap[Heap cố định 1024 MiB]
+leak[LEAK: tăng heap chỉ dời ngày OOM]
+fullGC -> liveSet
+liveSet -> heap
+heap -> leak
+group Rò rỉ bộ nhớ: fullGC, liveSet, heap, leak
 ~~~
 
 > Senior tip: chỉ lấy live set **do Pause Full đo**. Young GC không quét old generation, nên trong {{512M->128M(1024M)}} của một Young pause, phần 128 MiB vẫn bao gồm cả old generation chưa được tính toán gì. Quy tắc thực dụng cho service: live set vượt khoảng 60% {{-Xmx}} thì không có cấu hình collector nào cứu được — đó là bài toán dung lượng hoặc bài toán code, không phải bài toán GC.
@@ -7073,13 +7082,19 @@ Một thread {{RUNNABLE}} **không** có nghĩa là nó đang ăn CPU ngay lúc 
 
 **3. Thuật toán O(n^2) hoặc boxing trên tập lớn.** Lồng hai vòng lặp trên danh sách 100k phần tử, hoặc cộng dồn {{Integer}} trong vòng lặp (mỗi lần tạo object mới). Dump: thread {{RUNNABLE}} ở vòng lặp, CPU cao, heap vẫn ổn định (nên không phải leak).
 
-~~~text
-top -H:   TID 4821  CPU 97%   <- thread OS nóng
-jstack:   "http-nio-8080-exec-7" nid=0x12d5 RUNNABLE
-            at com.app.regex.OrderValidator.match(OrderValidator.java:41)   <- frame nóng
-            at com.app.OrderController.create(OrderController.java:73)
-            ...
-Kết luận: thread exec-7 đang kẹt trong match() -> soi OrderValidator.java:41
+~~~flow
+title: Khớp thread nóng của OS với frame nóng trong jstack
+dir: TB
+top[top -H: TID 4821, CPU 97%]
+hex[Đổi TID sang hex: 0x12d5]
+jstack[Tìm nid=0x12d5 trong jstack]
+frame[Frame lap lai OrderValidator.match]
+fix[Sửa tại OrderValidator.java:41]
+top -> hex
+hex -> jstack
+jstack -> frame
+frame -> fix
+group Phân tích đốt CPU: top, hex, jstack, frame, fix
 ~~~
 
 ### Ví dụ đời thực
@@ -7380,18 +7395,23 @@ Vấn đề nằm ở chỗ: khi miss, nhiều lập trình viên viết đại 
 ### Vì sao null bị cache lại rò bộ nhớ
 Nhắc lại: một {{static Map}} (hoặc cache là field sống lâu) là **GC root** — mọi entry trong nó luôn reachable nên GC không bao giờ thu hồi. Khi bạn cache null cho mọi miss:
 
-~~~text
-static Map<String, Product> CACHE = new HashMap<>();
-get(key):
-  if (CACHE.containsKey(key)) return CACHE.get(key);   // null vẫn là "hit"
-  Product p = db.load(key);                            // null nếu không có
-  CACHE.put(key, p);                                   // <- cache cả null
-  return p;
-
-Bot quét 10 triệu URL rác trong 1 giờ:
-  CACHE có 10 triệu entry, value null, key là String rác
-  -> retained size tăng tuyến tính theo số request rác
-  -> live set sau GC đi lên đều -> OOM
+~~~flow
+title: Luồng negative caching cache cả null dẫn đến OOM
+dir: TB
+request[Request có key không tồn tại]
+check[Cache chứa key?]
+hit[Trả về giá trị cache]
+miss[Miss: db.load(key) trả null]
+put[cache.put(key, null) — cache cả null]
+entry[Entry null tích tụ, key cardinality cao]
+oom[Retained size tăng tuyến tính → OOM]
+request -> check
+check -> hit: có
+check -> miss: không
+miss -> put
+put -> entry
+entry -> oom
+group Luồng negative caching: request, check, hit, miss, put, entry, oom
 ~~~
 
 Số entry tăng theo **số lần miss khác key**, không theo số sản phẩm thật. Đây là dạng "cache không giới hạn" đội lốt: nhìn code tưởng có cache đàng hoàng, nhưng vì cache cả null nên cardinality là vô hạn.
@@ -7729,16 +7749,20 @@ Trong một block BLOCKED, bạn thường thấy hai dòng:
 
 Ví dụ dump thu gọn của 4 thread:
 
-~~~text
-"t1" ... BLOCKED
-   - waiting to lock <0x1001>
-   - locked <0x1002>
-"t2" ... BLOCKED
-   - waiting to lock <0x1002>
-   - locked <0x1001>
-"t3" ... RUNNABLE
-   - waiting to lock <0x1001>
-"main" ... RUNNABLE
+~~~flow
+title: Đồ thị chờ khoá — t1 ↔ t2 là deadlock, t3 chỉ bị tranh chấp
+dir: TB
+t1[t1: giữ 0x1002, chờ 0x1001]
+t2[t2: giữ 0x1001, chờ 0x1002]
+t3[t3: chờ 0x1001 (do t2 giữ)]
+l1[Khoá 0x1001]
+l2[Khoá 0x1002]
+t1 -> t2: chờ 0x1001 do t2 giữ
+t2 -> t1: chờ 0x1002 do t1 giữ
+t3 -> t2: chờ 0x1001 do t2 giữ
+t1 -> l2: giữ
+t2 -> l1: giữ
+group Deadlock: t1, t2
 ~~~
 
 Ở đây t1 giữ 0x1002 và chờ 0x1001, t2 giữ 0x1001 và chờ 0x1002 → hai thread khoá chặt nhau. t3 cũng chờ 0x1001 nhưng 0x1001 bị t2 giữ.
@@ -8428,6 +8452,23 @@ Dòng {{ConcurrentBag.borrow}} và {{HikariPool.getConnection}} là **dấu vân
 
 > **Từ mới:** {{park}} là trạng thái thread tự treo mình cho tới khi bị đánh thức, không đốt CPU. {{WAITING (parking)}} nghĩa là thread đang {{LockSupport.park}} — chờ vô hạn. Nếu pool có {{connectionTimeout}} (mặc định 30 giây), thread sẽ tỉnh dậy sau 30 giây và ném {{SQLTransientConnectionException: Connection is not available, request timed out after 30000ms}}.
 
+~~~flow
+title: Luồng pool cạn kết nối HikariCP
+dir: TB
+req[Request mới đến]
+getConn[HikariPool.getConnection]
+borrow[ConcurrentBag borrow khong co ket noi]
+park[Thread park: chờ kết nối được trả về]
+conn[Kết nối được trả về từ request khác]
+proceed[Tiếp tục xử lý request]
+req -> getConn
+getConn -> borrow
+borrow -> park
+park -> conn: có kết nối trả về
+conn -> proceed
+group Pool cạn: req, getConn, borrow, park, conn, proceed
+~~~
+
 ### Vì sao đây KHÔNG phải deadlock
 Deadlock monitor là **chu trình**: thread A giữ khoá L1 chờ L2, thread B giữ L2 chờ L1. JVM dò được chu trình này và in {{Found one Java-level deadlock}}. Còn pool cạn kết nối **không có chu trình**: các thread chỉ đơn thuần chờ một tài nguyên (kết nối) do pool quản lý; không thread nào "giữ" một kết nối rồi chờ một kết nối khác theo kiểu vòng tròn. Vì vậy dump **không** có dòng deadlock, và nếu bạn chỉ nhìn mục deadlock rồi kết luận "không có vấn đề" là sai.
 
@@ -9040,28 +9081,18 @@ Các phần quan trọng:
 ### Deadlock: circular wait trong thread dump
 JVM tự động phát hiện deadlock ở cuối dump (từ JDK 1.5). Ví dụ:
 
-~~~text
-Found one Java-level deadlock:
-=============================
-"Thread-A":
-  waiting to lock monitor 0x00007f8b12345678 (object 0x000000076abcd000, a java.lang.Object),
-  which is held by "Thread-B"
-"Thread-B":
-  waiting to lock monitor 0x00007f8b12345679 (object 0x000000076abcd010, a java.lang.Object),
-  which is held by "Thread-A"
-
-Java stack information for the threads listed above:
-===================================================
-"Thread-A":
-  at DeadlockDemo.methodA(DeadlockDemo.java:12)
-  - waiting to lock <0x000000076abcd000> (a java.lang.Object)
-  - locked <0x000000076abcd010> (a java.lang.Object)
-  at DeadlockDemo.main(DeadlockDemo.java:20)
-"Thread-B":
-  at DeadlockDemo.methodB(DeadlockDemo.java:18)
-  - waiting to lock <0x000000076abcd010> (a java.lang.Object)
-  - locked <0x000000076abcd000> (a java.lang.Object)
-  at DeadlockDemo.main(DeadlockDemo.java:21)
+~~~flow
+title: Circular wait — Thread-A và Thread-B giữ lock của nhau
+dir: TB
+ta[Thread-A: giữ L2, chờ L1]
+tb[Thread-B: giữ L1, chờ L2]
+l1[Khoá L1: 0x...000]
+l2[Khoá L2: 0x...010]
+ta -> tb: chờ L1 do Thread-B giữ
+tb -> ta: chờ L2 do Thread-A giữ
+ta -> l2: giữ L2
+tb -> l1: giữ L1
+group Deadlock: ta, tb
 ~~~
 
 Đọc hiểu:
