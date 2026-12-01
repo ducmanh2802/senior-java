@@ -15275,5 +15275,210 @@ Bảng điều khiển admin cần tra cứu 50 hành động gần nhất của
   ],
   tags: ['SequencedCollection', 'SequencedSet', 'SequencedMap', 'Java 21', 'audit', 'cache', 'senior']
 },
+{
+  id: 'core-092',
+  topic: 'core',
+  level: 'senior',
+  q: 'String trong Java 9+ lưu dữ liệu thế nào (Compact Strings), hashCode được cache ra sao, vì sao String immutable giúp thread-safety và hashing, và khi nào nên dùng StringBuilder/StringBuffer/concat?',
+  a: `**Tóm tắt:** Từ Java 9, String dùng byte[] + coder (LATIN1 hoặc UTF16) thay vì char[] để tiết kiệm bộ nhớ cho text Latin-1. hashCode được cache trong field hash (tính một lần). Immutability cho phép chia sẻ an toàn giữa thread và dùng làm key HashMap. StringBuilder cho mutable builder đơn thread; StringBuffer thread-safe nhưng chậm hơn; concat tạo object mới.
+
+### Compact Strings (Java 9)
+- Trước Java 9: char[] (UTF-16) cho mọi String -> lãng phí với text Latin-1.
+- Từ Java 9: byte[] value + byte coder (0 = LATIN1, 1 = UTF16). Nếu text chỉ Latin-1, lưu 1 byte/ký tự.
+- API công khai không đổi; JVM tự chọn coder.
+
+### hashCode caching
+- Field private int hash (mặc định 0). Lần đầu hashCode() tính và lưu; các lần sau trả cache.
+- Vì immutable, hash không bao giờ stale. Nếu mutable, hash sẽ sai sau khi thay đổi.
+
+### Immutability và thread-safety
+- String không có method thay đổi nội dung; mọi "thay đổi" tạo object mới.
+- Nhiều thread cùng đọc không cần lock; an toàn làm key HashMap/HashSet.
+- Security: class name, SQL, file path không bị alter sau khi validate (tránh TOCTOU).
+
+### StringBuilder vs StringBuffer vs concat
+- StringBuilder: mutable, không synchronized, dùng trong 1 thread (phổ biến).
+- StringBuffer: synchronized, thread-safe nhưng overhead; hiếm khi cần.
+- concat (+): trong loop dùng += tạo nhiều object -> dùng StringBuilder.
+- String.join, String.formatted cho trường hợp rõ ràng.
+
+### Mã ví dụ (dưới 30 dòng)
+~~~java
+public class StrDemo {
+    public static String build(int n) {
+        StringBuilder sb = new StringBuilder(n * 4);
+        for (int i = 0; i < n; i++) sb.append(i).append(',');
+        return sb.toString();
+    }
+    public static void main(String[] args) {
+        String s = "cafe";
+        System.out.println(s.hashCode());
+        System.out.println(s.hashCode());
+        String t = s + " au lait";
+        System.out.println(s);
+    }
+}
+~~~
+
+### Ví dụ đời thực
+Service build CSV 100k dòng dùng += trong loop: thời gian 4s, GC pressure cao, heap peak 1.2GB. Chuyển StringBuilder với capacity estimate: 0.3s, heap peak 120MB. Đồng thời key cache dùng String immutable -> không race condition khi nhiều thread đọc cache.
+
+### Trả lời mẫu khi phỏng vấn
+"String từ Java 9 dùng byte[] + coder để tiết kiệm bộ nhớ Latin-1. hashCode được cache một lần vì immutable. Immutability làm String thread-safe và an toàn làm key HashMap, tránh TOCTOU trong security. Khi build chuỗi trong loop, em dùng StringBuilder với capacity estimate; StringBuffer chỉ khi thật sự cần thread-safe; concat (+) cho biểu thức đơn giản. Không mutate String vì mọi thay đổi tạo object mới."
+
+> Senior tip: capacity estimate cho StringBuilder (new StringBuilder(expected)) tránh resize. Compact Strings bật mặc định; tắt bằng -XX:-CompactStrings chỉ khi profiling chứng minh cần (hiếm).`,
+  follow: [
+    'Compact Strings có thể tắt không và khi nào?',
+    'Vì sao String immutable an toàn làm key HashMap?',
+    'StringBuilder capacity estimate ảnh hưởng performance thế nào?'
+  ],
+  tags: ['String', 'compact-strings', 'immutability', 'hashCode', 'StringBuilder', 'thread-safety'],
+  refs: [
+    { type: 'doc', title: 'JEP 254: Compact Strings', url: 'https://openjdk.org/jeps/254' }
+  ]
+},
+{
+  id: 'core-093',
+  topic: 'core',
+  level: 'senior',
+  q: 'Checked vs unchecked exception: khi nào chọn loại nào, wrap exception và giữ cause (exception chaining), suppressed exceptions trong try-with-resources, và cách tránh nuốt exception (swallow) trên production?',
+  a: `**Tóm tắt:** Checked exception buộc caller handle (phục hồi được, ví dụ IOException). Unchecked cho lỗi lập trình/lỗi không phục hồi (NullPointerException, domain business error). Khi wrap qua tầng, luôn truyền cause gốc để giữ stack trace. try-with-resources tự thêm suppressed exception. Không bao giờ catch rồi bỏ qua (swallow) hoặc catch(Exception) rộng.
+
+### Checked vs unchecked
+- Checked: extends Exception (không phải RuntimeException). Compiler bắt buộc try/catch hoặc throws. Dùng khi caller có thể phục hồi (file not found, timeout retry).
+- Unchecked: extends RuntimeException. Dùng cho lỗi lập trình, precondition, domain business error (BusinessException).
+- Java 8+ stream/lambda không throw checked dễ -> nhiều API chuyển unchecked.
+
+### Exception chaining (wrap + keep cause)
+- Khi dịch SQLException -> DataAccessException, truyền cause: new DataAccessException(msg, sqlEx).
+- Giữ nguyên stack trace gốc để debug; không tạo exception mới mất cause.
+- getMessage nên thêm context (operation, entityId) nhưng không chứa secret.
+
+### Suppressed exceptions (try-with-resources)
+- Nếu close() ném exception trong khi try block cũng ném, close exception được add suppressed vào exception chính.
+- Throwable.getSuppressed() trả mảng suppressed. Log đầy đủ.
+- Dùng try-with-resources thay vì finally manual để không mất exception.
+
+### Tránh swallow
+- Không catch(Exception e) {} rỗng. Nếu không xử lý được, rethrow hoặc wrap.
+- Không log rồi throw lại cùng exception ở nhiều tầng (duplicate log). Log ở boundary.
+- catch cụ thể hơn catch chung; không catch Error/Throwable trừ framework boundary.
+
+### Mã ví dụ (dưới 30 dòng)
+~~~java
+public class ChainDemo {
+    public void load(long id) {
+        try (Connection c = ds.getConnection()) {
+            // ...
+        } catch (SQLException e) {
+            throw new DataAccessException("load user " + id, e);
+        }
+    }
+    static class R implements AutoCloseable {
+        public void close() { throw new RuntimeException("close-fail"); }
+    }
+    public static void main(String[] args) {
+        try (R r = new R()) { throw new RuntimeException("try-fail"); }
+        catch (RuntimeException e) {
+            System.out.println("main: " + e.getMessage());
+            for (Throwable s : e.getSuppressed()) System.out.println("suppressed: " + s.getMessage());
+        }
+    }
+}
+~~~
+
+### Ví dụ đời thực
+Repository catch SQLException và throw new RuntimeException(e.getMessage()) làm mất cause và stack trace gốc -> production debug khó. Sửa: throw new DataAccessException("findByEmail " + email, e). Sau đó global handler log cause đầy đủ, traceId trả client. Thời gian RCA giảm từ 2 ngày xuống 2 giờ.
+
+### Trả lời mẫu khi phỏng vấn
+"Checked dùng khi caller phục hồi được; unchecked cho lỗi lập trình và domain error. Khi wrap qua tầng, em luôn truyền cause gốc để giữ stack trace. try-with-resources tự thêm suppressed exception khi close fail, em log getSuppressed. Em tránh swallow bằng cách không catch rỗng, catch cụ thể, log ở boundary duy nhất. Checked trong stream/lambda khó dùng nên nhiều API chuyển unchecked, nhưng domain boundary vẫn rõ ràng."
+
+> Senior tip: Quy tắc vàng: không bao giờ mất cause. Nếu phải đổi type, dùng constructor (msg, cause). Log ở một boundary duy nhất để tránh duplicate và noise.`,
+  follow: [
+    'Suppressed exception khác cause như thế nào?',
+    'Khi nào nên dùng checked exception trong code hiện đại?',
+    'Cách log exception đúng ở boundary mà không duplicate?'
+  ],
+  tags: ['exception', 'checked', 'unchecked', 'chaining', 'suppressed', 'try-with-resources'],
+  refs: [
+    { type: 'doc', title: 'Java Tutorial: Exceptions', url: 'https://docs.oracle.com/javase/tutorial/essential/exceptions/' }
+  ]
+},
+{
+  id: 'core-094',
+  topic: 'core',
+  level: 'lead',
+  q: '(Lead) Wildcard trong generics: PECS (Producer Extends, Consumer Super), wildcard capture (helper method), unbounded wildcard <?>, và thiết kế API collection an toàn cho đọc/ghi trong service layer.',
+  a: `**Tóm tắt:** PECS: nguồn dữ liệu dùng ? extends T (producer), đích nhận dữ liệu dùng ? super T (consumer). Unbounded ? cho API chỉ đọc generic không quan tâm type. Wildcard capture: compiler không thể gán ? vào variable; dùng helper method private để "capture" type. Thiết kế API rõ ràng: read-only trả ? extends, sink nhận ? super, tránh mutability mơ hồ.
+
+### PECS chi tiết
+- Producer Extends: nếu method đọc từ collection, dùng Collection<? extends T>. Caller có thể truyền List<Integer> cho ? extends Number.
+- Consumer Super: nếu method ghi vào collection, dùng Collection<? super T>. Caller có thể truyền List<Object> cho ? super Integer.
+- Cả đọc và ghi: dùng T (invariant) để type safety.
+
+### Unbounded wildcard <?>
+- Dùng khi method chỉ dùng Object methods (size, isEmpty, clear) hoặc copy không quan tâm type.
+- List<?> không thể add (trừ null) vì compiler không biết type.
+- Phù hợp API generic utilities.
+
+### Wildcard capture (helper)
+- Problem: method swap(List<?> list) không thể get/set vì type unknown.
+- Solution: helper private <T> void swapHelper(List<T> list, int i, int j) capture T.
+- Compiler suy luận T từ argument. Pattern này dùng trong Collections.swap, Collections.copy.
+
+### Thiết kế API service layer
+- Read-only query: List<? extends Entity> hoặc Stream<? extends T>.
+- Sink/batch insert: void saveAll(Collection<? super T> target) hoặc List<T>.
+- Tránh trả mutable internal collection; trả List.copyOf hoặc unmodifiable.
+- Generic bound cho domain: <T extends Identifiable> để đảm bảo getId().
+
+### Mã ví dụ (dưới 30 dòng)
+~~~java
+import java.util.*;
+
+public class PecsDemo {
+    static double sum(Collection<? extends Number> src) {
+        double s = 0; for (Number n : src) s += n.doubleValue(); return s;
+    }
+    static <T> void copy(Collection<? extends T> src, Collection<? super T> dst) {
+        dst.addAll(src);
+    }
+    static void swap(List<?> list, int i, int j) {
+        swapHelper(list, i, j);
+    }
+    private static <T> void swapHelper(List<T> list, int i, int j) {
+        T tmp = list.get(i); list.set(i, list.get(j)); list.set(j, tmp);
+    }
+    public static void main(String[] args) {
+        List<Integer> a = List.of(1, 2, 3);
+        System.out.println(sum(a));
+        List<Number> b = new ArrayList<>();
+        copy(a, b);
+        System.out.println(b);
+        List<String> s = new ArrayList<>(List.of("x", "y"));
+        swap(s, 0, 1);
+        System.out.println(s);
+    }
+}
+~~~
+
+### Ví dụ đời thực
+API reporting: method exportRows(List<? extends Row> rows) cho phép caller truyền List<InvoiceRow> mà không cast. Method importRows(Collection<? super Row> target) cho phép target là List<Object> hoặc List<Row>. Wildcard capture dùng trong utility swapColumns. Kết quả: API linh hoạt, type-safe, không warning unchecked.
+
+### Trả lời mẫu khi phỏng vấn
+"PECS: producer dùng ? extends T, consumer dùng ? super T. Unbounded ? cho API chỉ đọc generic. Khi cần mutate element của List<?>, em dùng wildcard capture helper private <T> để compiler suy luận T. Trong service layer, em thiết kế read-only trả ? extends, sink nhận ? super, và không trả mutable internal collection. Generic bound <T extends ...> đảm bảo capability. Điều này giữ type safety và linh hoạt cho caller."
+
+> Senior tip: Nếu method vừa đọc vừa ghi cùng collection, đừng dùng wildcard; dùng T invariant. Wildcard capture là pattern chuẩn trong JDK (Collections.swap). Trả unmodifiable view để tránh caller mutate internal state.`,
+  follow: [
+    'Wildcard capture là gì và vì sao cần helper method?',
+    'Khi nào dùng unbounded ? thay vì ? extends Object?',
+    'PECS áp dụng thế nào cho Stream API?'
+  ],
+  tags: ['generics', 'PECS', 'wildcard', 'capture', 'API-design', 'lead'],
+  refs: [
+    { type: 'doc', title: 'Java Generics: Wildcards', url: 'https://docs.oracle.com/javase/tutorial/java/generics/wildcards.html' }
+  ]
+},
+
 );
 
