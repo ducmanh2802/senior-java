@@ -9571,5 +9571,104 @@ spring:
     'Khi BFF down, SPA xử lý graceful degradation thế nào (fallback UI, cache)?'
   ],
   tags: ['BFF', 'Backend for Frontend', 'Token Relay', 'Spring Cloud Gateway', 'CSRF', 'SameSite', 'Single Logout', 'OAuth2', 'Session']
+},{
+  id: 'security-112',
+  topic: 'security',
+  level: 'senior',
+  q: 'Back-office ngân hàng dùng maker-checker. Khi chính sách phân quyền thay đổi mỗi quý (ví dụ: giao dịch trên 5 tỷ cần 2 người duyệt, VIP cần compliance), bạn chọn RBAC tĩnh hay ABAC động, và làm sao audit được quyết định cho phép/từ chối?',
+  a: `**Tóm tắt:** RBAC đủ khi vai trò ổn định và ít chiều; ABAC (thuộc tính giao dịch + người dùng + ngữ cảnh) cần khi luật thay đổi thường xuyên hoặc phụ thuộc dữ liệu. Kết hợp: RBAC cho coarse-grained, ABAC/policy engine (OPA) cho fine-grained, ghi audit decision + input.
+
+### Vì sao không chỉ RBAC
+RBAC gán vai trò (Maker, Checker, Compliance). Luật "giao dịch > 5 tỷ cần 2 Checker" là luật về dữ liệu, không phải vai trò. Nếu hard-code if amount > 5e9 trong service, mỗi lần thay đổi phải deploy.
+
+### ABAC với OPA
+Open Policy Agent (OPA) là engine đánh giá policy Rego. Service gửi JSON input (user attributes, resource attributes, action, context). OPA trả allow/deny + lý do. Policy version được lưu trong Git, deploy qua CI.
+
+### Audit decision
+Ghi log: policy version, input hash, decision, latency. Không ghi PII đầy đủ vào audit log (chỉ hash). Dùng correlation id để truy vết.
+
+### Khi nào dùng gì
+- RBAC: CRUD cơ bản, ít thay đổi.
+- ABAC/OPA: luật nghiệp vụ phức tạp, nhiều chiều, thay đổi nhanh.
+
+### Pitfall
+- Policy quá lớn → latency cao; cache kết quả cho cùng input trong request.
+- Không version policy → không tái hiện quyết định cũ.
+
+### Ví dụ đời thực
+Ngân hàng có 120 luật phân quyền, thay đổi 3 lần/quý. Trước: 15 PR deploy/year. Sau OPA: policy hot-reload, 0 deploy, audit decision < 5ms.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng RBAC cho coarse-grained: vai trò Maker/Checker/Compliance. Nhưng luật như "giao dịch trên 5 tỷ cần 2 Checker" là về dữ liệu, không phải vai trò, nên tôi dùng ABAC với OPA. Service gửi input JSON (user, resource, action, context), OPA trả allow/deny + lý do. Policy lưu Git, version, hot-reload. Audit log ghi policy version, input hash, decision, latency, correlation id. Không ghi PII đầy đủ. Cache kết quả trong request để tránh latency. Khi luật thay đổi, chỉ sửa policy, không deploy service. Đây là cách tách biệt authorization khỏi code.
+
+> Senior tip: Authorization là business logic; đừng hard-code trong service nếu luật thay đổi thường xuyên.`,
+  follow: ['OPA Rego policy ví dụ cho maker-checker?', 'Làm sao test policy regression?', 'So sánh OPA với Spring Security ACL?'],
+  tags: ['ABAC', 'RBAC', 'OPA', 'Policy Engine', 'Audit', 'Maker-Checker']
 },
+{
+  id: 'security-113',
+  topic: 'security',
+  level: 'lead',
+  q: 'Bảo vệ PII ở mức kỹ thuật: bạn thiết kế envelope encryption per-customer, masking log, và xóa dữ liệu theo GDPR/right-to-be-forgotten mà không phá vỡ audit trail. Làm thế nào?',
+  a: `**Tóm tắt:** Mã hóa cột bằng DEK per-customer bọc bởi KEK trong KMS; log masking bằng Logback TurboFilter; xóa dữ liệu bằng crypto-shredding (xóa DEK) giữ audit hash.
+
+### Envelope encryption
+Mỗi customer có Data Encryption Key (DEK) riêng. DEK mã hóa cột PII (AES-256-GCM). DEK được mã hóa (wrap) bởi Key Encryption Key (KEK) trong AWS KMS. Lưu ciphertext DEK trong DB. Khi đọc, unwrap DEK qua KMS, decrypt cột.
+
+### Log masking
+Logback TurboFilter chặn PII trước khi ghi log. Dùng regex cho email, phone, CCCD. Hoặc structured logging với field tagged PII và filter theo tag.
+
+### GDPR deletion
+Crypto-shredding: xóa DEK của customer. Dữ liệu ciphertext còn lại nhưng không giải mã được. Audit trail giữ hash (SHA-256) của dữ liệu, không giữ plaintext. Legal hold: nếu cần audit, giữ DEK trong cold storage với access control.
+
+### Pitfall
+- DEK cache trong memory → risk leak; dùng short TTL.
+- Không rotate KEK → nếu leak, toàn bộ bị lộ; rotate KEK định kỳ.
+
+### Ví dụ đời thực
+Bank có 2M customer. Sau crypto-shredding, deletion request xử lý < 1s (chỉ xóa DEK). Audit giữ hash. Compliance chấp nhận.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế envelope encryption per-customer: DEK riêng cho mỗi customer, wrap bằng KEK trong KMS. Cột PII mã hóa AES-256-GCM. Log masking bằng Logback TurboFilter chặn PII trước khi ghi. GDPR deletion dùng crypto-shredding: xóa DEK, dữ liệu ciphertext vô dụng. Audit trail giữ hash SHA-256, không plaintext. Legal hold giữ DEK cold storage. Rotate KEK định kỳ. Đây là cách cân bằng privacy và audit.
+
+> Senior tip: Crypto-shredding là cách nhanh nhất để "xóa" dữ liệu mà không phá vỡ audit trail.`,
+  follow: ['KMS key rotation ảnh hưởng DEK thế nào?', 'Log masking có thể bypass qua exception stack trace?', 'Crypto-shredding vs hard delete?'],
+  tags: ['PII', 'Envelope Encryption', 'KMS', 'Log Masking', 'GDPR', 'Crypto-Shredding']
+},
+{
+  id: 'security-114',
+  topic: 'security',
+  level: 'lead',
+  q: 'Khi phát hiện API key bị commit lên GitHub public repo, bạn không chỉ revoke mà thiết kế quy trình tự động hóa toàn bộ: secret scanning, rotation, và postmortem. Làm thế nào?',
+  a: `**Tóm tắt:** Pre-commit hook (gitleaks) + GitHub Secret Scanning + push protection; khi leak: revoke ngay, rotate downstream, audit blast radius, postmortem blameless, và tự động hóa rotation qua secret manager.
+
+### Phát hiện sớm
+- Pre-commit hook chạy gitleaks/trufflehog trên local.
+- GitHub Secret Scanning + Push Protection chặn push secret.
+- CI scan toàn repo định kỳ.
+
+### Khi leak xảy ra
+1. Revoke key ngay (AWS IAM, DB user).
+2. Rotate: tạo key mới, update secret manager (Vault/AWS Secrets Manager), rolling restart service.
+3. Audit blast radius: CloudTrail/Audit log xem key đã dùng ở đâu, IP nào.
+4. Postmortem blameless: root cause (why secret in code?), action items (pre-commit, training).
+
+### Tự động hóa rotation
+Secret manager hỗ trợ rotation lambda. Service đọc secret từ env/secret manager, không hard-code. Rolling restart không downtime.
+
+### Pitfall
+- Revoke trước rotate → downtime; rotate trước revoke.
+- Không audit blast radius → không biết bị khai thác chưa.
+
+### Ví dụ đời thực
+Team leak AWS key. Pre-commit không có. GitHub scanning alert sau 2h. Attacker đã tạo EC2 miner. Sau incident: pre-commit + push protection + rotation lambda. 6 tháng sau leak khác bị chặn tại push.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế defense in depth: pre-commit gitleaks, GitHub push protection, CI scan. Khi leak: revoke ngay, rotate qua secret manager, audit blast radius qua CloudTrail, postmortem blameless. Tự động hóa rotation bằng lambda. Service chỉ đọc secret từ manager, không hard-code. Rotate trước revoke để tránh downtime. Đây là cách giảm MTTR và ngăn tái diễn.
+
+> Senior tip: Secret leak là khi, không phải nếu. Tự động hóa detection + rotation là bắt buộc.`,
+  follow: ['GitHub Push Protection hoạt động thế nào?', 'Làm sao rotate secret không downtime?', 'Postmortem blameless khác blameful thế nào?'],
+  tags: ['Secret Leak', 'Gitleaks', 'GitHub Secret Scanning', 'Rotation', 'Postmortem', 'Secret Manager']
+}
+
 );
