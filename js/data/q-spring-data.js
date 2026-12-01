@@ -22920,5 +22920,593 @@ Bug bị bắt: Dev thêm {{@PreAuthorize("hasRole('ADMIN')")}} cho endpoint adm
     { type: 'doc', title: 'Spring Boot Reference: Testing Spring MVC', url: 'https://docs.spring.io/spring-boot/reference/testing/spring-mvc.html' },
     { type: 'doc', title: 'Spring Security 6.1: JWT Request Post Processor', url: 'https://docs.spring.io/spring-security/reference/servlet/test/mockmvc.html#test-mockmvc-jwt' }
   ]
+},
+{
+  id: 'spring-132',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Spring Batch 5 xử lý một job chunk-oriented thế nào: JobRepository, JobInstance, JobExecution, StepExecution, ExecutionContext đóng vai trò gì, cơ chế restart bằng ExecutionContext chạy ra sao, và skip/retry policy cấu hình như nào? So sánh thay đổi từ Batch 4 (JobBuilder nhận JobRepository, không còn JobBuilderFactory).',
+  a: `**Tóm tắt:** Spring Batch 5 job chunk-oriented chạy qua: JobRepository lưu metadata (JobInstance, JobExecution, StepExecution), ExecutionContext giữ state để restart, skip/retry policy cho phép bỏ qua hoặc thử lại item lỗi. Batch 5 thay đổi lớn: JobBuilder/StepBuilder nhận JobRepository trong constructor, bỏ JobBuilderFactory/StepBuilderFactory, API fluent hơn và type-safe.
+ 
+### Kiến trúc job chunk-oriented
+Một job gồm các step; step chunk-oriented đọc (ItemReader), xử lý (ItemProcessor), ghi (ItemWriter) theo lô (chunk). Mỗi chunk chạy trong một transaction: reader đọc {{chunkSize}} item, processor biến đổi, writer ghi, sau đó commit. Nếu lỗi, rollback cả chunk (trừ khi skip/retry kích hoạt).
+ 
+### JobRepository và metadata
+JobRepository là **nguồn sự thật duy nhất** cho metadata job, được inject vào JobBuilder và StepBuilder. Nó lưu:
+- **JobInstance**: định danh logic của một job (job name + identifying parameters), đại diện cho "một lần chạy job với tham số này".
+- **JobExecution**: một lần cố gắng chạy JobInstance (có thể FAILED, COMPLETED, STARTED...). Mỗi lần restart tạo JobExecution mới cho cùng JobInstance.
+- **StepExecution**: một lần cố gắng chạy một step trong JobExecution.
+- **ExecutionContext**: map key-value lưu state của step/job (ví dụ: vị trí đọc file, cursor, số lượng đã xử lý). Dùng để **restart**: khi step fail, ExecutionContext được lưu; lần chạy sau, framework đọc ExecutionContext để tiếp tục từ nơi dừng.
+
+Hình dưới minh họa luồng tạo metadata và restart.
+ 
+~~~seq
+title: Spring Batch job restart luồng
+actors: App | JobRepository | Step
+App -> JobRepository: createJobExecution(JobInstance, params)
+JobRepository --> App: JobExecution (id=101, status=STARTED)
+App -> Step: execute(StepExecution)
+Step -> ItemReader: read() -> item
+Step -> ItemProcessor: process(item)
+Step -> ItemWriter: write(chunk)
+Step -> JobRepository: update StepExecution (commit count, ExecutionContext)
+Step --> App: StepExecution (status=COMPLETED)
+App -> JobRepository: update JobExecution (status=COMPLETED)
+note App..Step: Restart sau fail
+App -> JobRepository: createJobExecution(same JobInstance)
+JobRepository --> App: JobExecution (id=102, status=STARTED)
+App -> Step: execute(StepExecution) -- đọc ExecutionContext cũ
+Step -> ItemReader: open(ExecutionContext) -- khôi phục vị trí
+Step --> App: tiếp tục từ dòng 5001
+~~~
+ 
+### Restart bằng ExecutionContext
+Khi step fail, Spring Batch tự động lưu ExecutionContext của step đó (cập nhật vào BATCH_STEP_EXECUTION_CONTEXT). Lần restart:
+1. JobLauncher tạo JobExecution mới cho **cùng JobInstance** (identifying parameters giống nhau).
+2. StepExecution mới được tạo, framework gọi {{ItemReader.open(ExecutionContext)}} với context cũ.
+3. ItemReader (ví dụ FlatFileItemReader) đọc {{current.count}} từ context và {{seek}} đến vị trí đó.
+4. Xử lý tiếp từ item tiếp theo.
+
+**Quan trọng**: Chỉ restart được khi JobInstance đã tồn tại (cùng identifying params). Nếu params thay đổi, JobInstance mới được tạo → chạy từ đầu.
+ 
+### Skip và Retry policy
+- **Skip**: bỏ qua item gây exception, ghi vào skip listener, tiếp tục chunk. Cấu hình: {{faultTolerant().skip(MyException.class).skipLimit(10)}}. Skip limit áp dụng cho **cả step** (tổng số item skip).
+- **Retry**: thử lại item khi gặp transient exception. Cấu hình: {{retryLimit(3).retry(TransientException.class).backOffPolicy(ExponentialBackOffPolicy)}}. Retry diễn ra **bên trong transaction chunk**; nếu retry hết limit vẫn fail → rollback chunk (trừ khi skip cũng được cấu hình).
+- **Kết hợp**: {{faultTolerant().skip(ValidationException.class).retry(TransientException.class).retryLimit(3).skipLimit(100)}} — retry trước, nếu vẫn fail mới skip.
+
+### Thay đổi từ Batch 4 sang Batch 5
+| Batch 4 | Batch 5 |
+|---|---|
+| {{JobBuilderFactory.get("job").start(step)}} | {{new JobBuilder("job", jobRepository).start(step)}} |
+| {{StepBuilderFactory.get("step").chunk(...)}} | {{new StepBuilder("step", jobRepository).chunk(...)}} |
+| Factory bean tự động inject | Constructor inject JobRepository tường minh |
+| Cấu hình XML/Java config rời rạc | API fluent, type-safe, dễ test |
+
+Ví dụ Batch 5:
+~~~java
+@Bean
+Job importJob(JobRepository jobRepository, Step importStep) {
+    return new JobBuilder("importJob", jobRepository)
+        .start(importStep)
+        .build();
+}
+
+@Bean
+Step importStep(JobRepository jobRepository, PlatformTransactionManager tx,
+                ItemReader<Input> reader, ItemProcessor<Input, Output> processor,
+                ItemWriter<Output> writer) {
+    return new StepBuilder("importStep", jobRepository)
+        .<Input, Output>chunk(100, tx)
+        .reader(reader)
+        .processor(processor)
+        .writer(writer)
+        .faultTolerant()
+        .skip(ValidationException.class)
+        .skipLimit(100)
+        .retry(TransientException.class)
+        .retryLimit(3)
+        .build();
+}
+~~~
+
+### Pitfall production
+- **ExecutionContext quá lớn**: lưu toàn bộ object domain → serialize lớn, chậm, và có thể vượt giới hạn cột DB (BLOB/TEXT). Chỉ lưu state tối thiểu (offset, count, cursor).
+- **Skip limit đặt quá cao**: một file lỗi 10k dòng skip hết → job COMPLETED nhưng dữ liệu thiếu lẻ. Alert khi skip count > ngưỡng.
+- **Retry không idempotent**: gọi API ngoài trong processor + retry → tác dụng phụ nhân đôi. Chỉ retry operation idempotent hoặc dùng idempotency key.
+- **Identifying params không ổn định**: dùng timestamp trong params → mỗi lần chạy tạo JobInstance mới, không restart được. Dùng business key (file name, batch date).
+- **Transaction boundary**: chunk size lớn → transaction dài, lock DB lâu; chunk size nhỏ → overhead commit nhiều. Đo throughput để chọn.
+
+### Ví dụ đời thực
+Một ngân hàng import file CSV 2 triệu dòng giao dịch mỗi đêm. Job cấu hình chunk 500, skip limit 1000 cho ValidationException, retry 3 lần cho TransientDataAccessException. Đêm thứ 3, file có 1.200 dòng lỗi format (ValidationException). Job fail ở chunk 1500 với {{SkipLimitExceededException}}. ExecutionContext đã lưu {{current.count = 750000}}. Sửa: tăng skip limit lên 2000, restart job → job đọc ExecutionContext, {{FlatFileItemReader.open()}} seek đến dòng 750001, chạy tiếp và hoàn tất. Không cần đọc lại 750k dòng đầu. Thời gian restart: 8 phút thay vì 45 phút chạy từ đầu.
+
+### Trả lời mẫu khi phỏng vấn
+"Spring Batch 5 job chunk-oriented: JobRepository lưu JobInstance (logic), JobExecution (mỗi lần chạy), StepExecution, và ExecutionContext (state để restart). Step chunk-oriented đọc-process-ghi theo transaction. Restart: tạo JobExecution mới cho cùng JobInstance, framework gọi ItemReader.open(ExecutionContext) để khôi phục vị trí. Skip policy bỏ qua item lỗi (skipLimit tổng step), retry policy thử lại transient error (retryLimit trong transaction). Batch 5 thay JobBuilderFactory/StepBuilderFactory bằng constructor inject JobRepository vào JobBuilder/StepBuilder, API fluent type-safe. Pitfall: ExecutionContext to lớn, skip limit cao che mất dữ liệu, retry không idempotent, identifying params dùng timestamp làm mất restart. Kinh nghiệm: chỉ lưu offset/count trong ExecutionContext, alert skip count, dùng business key làm params."
+
+> Senior tip: **ExecutionContext chỉ lưu state phục hồi (offset, cursor, count), không lưu object domain**. Với {{FlatFileItemReader}}, nó tự lưu {{current.count}}; với {{JdbcPagingItemReader}}, lưu {{page}} và {{parameterValues}}. Nếu tự viết reader, implements {{ItemStream}} và chỉ serialize những gì cần để {{open()}} seek lại.
+
+### Ví dụ đời thực (bổ sung)
+Team xử lý báo cáo ngày: job đọc 5 file CSV, mỗi file một step, dùng {{Flow}} để chạy tuần tự. Step 3 (file lớn) fail do connection timeout lúc nửa đêm. ExecutionContext step 3 lưu {{current.count = 1,250,000}}. Sáng hôm sau, ops restart job với cùng tham số ngày. JobInstance đã tồn tại → tạo JobExecution mới. Step 1, 2 thấy status COMPLETED trong JobExecution cũ → **bỏ qua** ({{allowStartIfComplete=false}} mặc định). Step 3 restart từ dòng 1.25M, step 4, 5 chạy bình thường. Tổng thời gian 22 phút thay vì 1h10 nếu chạy lại từ đầu.
+
+### Trả lời mẫu khi phỏng vấn (bổ sung)
+"Batch 5 bỏ Factory pattern, JobBuilder/StepBuilder nhận JobRepository trong constructor. Điều này làm config rõ ràng hơn, dễ mock trong test (inject JobRepository mock), và tránh lỗi 'factory not initialized' khi dùng ngoài Spring context. Restart nhờ ExecutionContext: ItemReader implements ItemStream, open() đọc offset từ context. Skip/retry cấu hình ở step builder: skipLimit áp dụng cả step, retryLimit trong transaction chunk. Tôi luôn cảnh báo team: không để skip limit quá cao che mất data loss, và chỉ retry operation idempotent."
+
+> Senior tip: test restart bằng cách kill job giữa chừng (SIGTERM) trên staging, kiểm tra ExecutionContext trong DB và verify job chạy tiếp từ đúng vị trí. Đừng chỉ test happy path.
+
+### Follow-up
+- Vì sao ExecutionContext không nên serialize entity JPA?
+- Làm sao cấu hình skip listener để ghi item bị skip ra file riêng để audit?
+- Spring Batch 5 hỗ trợ reactive (WebFlux) như thế nào?
+
+`,
+  follow: [
+    'Vì sao ExecutionContext không nên serialize entity JPA?',
+    'Làm sao cấu hình skip listener để ghi item bị skip ra file riêng để audit?',
+    'Spring Batch 5 hỗ trợ reactive (WebFlux) như thế nào?'
+  ],
+  tags: ['Spring Batch', 'JobRepository', 'JobInstance', 'JobExecution', 'ExecutionContext', 'restart', 'skip', 'retry', 'Batch 5', 'chunk-oriented'],
+  refs: [
+    { type: 'doc', title: 'Spring Batch Reference Documentation', url: 'https://docs.spring.io/spring-batch/docs/current/reference/html/' },
+    { type: 'doc', title: 'Spring Batch 5.0 Migration Guide', url: 'https://github.com/spring-projects/spring-batch/wiki/Spring-Batch-5.0-Migration-Guide' }
+  ]
+},
+{
+  id: 'spring-133',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Scale Spring Batch: so sánh partitioning (local/remote), remote chunking, và multi-threaded step. ItemReader không thread-safe xử lý thế nào? Chạy batch qua Kubernetes Job so với scheduler (cron) khác nhau ra sao?',
+  a: `**Tóm tắt:** Ba pattern scale Spring Batch: **multi-threaded step** (dễ, trong JVM, thread-safe reader/writer), **partitioning** (chia dữ liệu thành partition, mỗi partition một step execution, có thể remote qua worker), **remote chunking** (master đọc, worker process/write qua messaging). ItemReader không thread-safe → dùng synchronized wrapper, partitioning, hoặc thread-local reader. Kubernetes Job phù hợp batch dài, có restart, resource isolation; scheduler (cron) đơn giản cho job ngắn, chạy định kỳ.
+
+### 1. Multi-threaded step
+Cấu hình {{taskExecutor}} cho step: {{stepBuilder.taskExecutor(executor).build()}}. Các thread cùng đọc từ **cùng một ItemReader**, cùng ghi vào **cùng một ItemWriter**.
+- **Yêu cầu**: ItemReader, ItemProcessor, ItemWriter phải **thread-safe**.
+- JdbcPagingItemReader / JdbcCursorItemReader **không thread-safe** (cursor dùng chung). FlatFileItemReader **không thread-safe**.
+- Writer: JdbcBatchItemWriter thread-safe nếu DataSource pool thread-safe; FlatFileItemWriter cần {{setTransactional(true)}} hoặc synchronized.
+
+Giải pháp cho reader không thread-safe:
+- **SynchronizedItemStreamReader**: bọc reader, đồng bộ {{read()}} và {{open/close/update}}. Dễ nhưng **bottleneck** ở reader.
+- **Partitioning**: mỗi thread/partition có reader riêng → không tranh chấp.
+- **Thread-local reader**: mỗi thread tự tạo reader instance (phức tạp).
+
+### 2. Partitioning
+Chia dữ liệu thành các partition độc lập (theo range ID, date, file split...). Mỗi partition chạy một StepExecution riêng (local thread pool hoặc remote worker).
+- **Master step** (partitioner) quyết định partition: implements {{Partitioner}} trả {{Map<String, ExecutionContext>}} (key = partition name, value = context chứa tham số cho partition, ví dụ {{minId}}, {{maxId}}).
+- **Worker step** nhận ExecutionContext, tự cấu hình reader/writer theo partition (ví dụ {{WHERE id BETWEEN :minId AND :maxId}}).
+- **Local partitioning**: master và worker cùng JVM, dùng {{TaskExecutorPartitionHandler}} + thread pool.
+- **Remote partitioning**: master gửi partition request qua messaging (JMS/Kafka/RabbitMQ) đến worker pod riêng; worker chạy step, gửi reply. Cần {{MessageChannelPartitionHandler}} + infrastructure.
+
+Hình dưới so sánh local vs remote partitioning.
+
+~~~seq
+title: Remote partitioning luồng
+actors: Master Job | Queue | Worker Pod 1 | Worker Pod 2
+Master Job -> Queue: PartitionRequest(partition1, minId=1, maxId=1M)
+Master Job -> Queue: PartitionRequest(partition2, minId=1M+1, maxId=2M)
+Queue --> Worker Pod 1: nhận partition1
+Queue --> Worker Pod 2: nhận partition2
+Worker Pod 1 -> DB: SELECT ... WHERE id BETWEEN 1 AND 1M
+Worker Pod 2 -> DB: SELECT ... WHERE id BETWEEN 1M+1 AND 2M
+Worker Pod 1 -> Queue: StepExecutionResponse(COMPLETED)
+Worker Pod 2 -> Queue: StepExecutionResponse(COMPLETED)
+Master Job -> JobRepository: aggregate StepExecution
+~~~
+
+### 3. Remote chunking
+Khác partitioning: **master chỉ đọc (ItemReader)**, gửi item qua queue đến **worker**; worker **process + write**. Master không chia dữ liệu trước, nó stream item.
+- Phù hợp khi **đọc rẻ, xử lý/ghi đắt** (ví dụ: đọc file, gọi API phức tạp, ghi DB).
+- Master dùng {{RemoteChunkHandlerFactoryBean}} + {{ChunkMessageChannelOperations}} gửi {{ChunkRequest}} (chứa list item) đến queue.
+- Worker dùng {{ChunkProcessorChunkHandler}} + {{ItemProcessor}}/{{ItemWriter}} xử lý chunk, trả {{ChunkResponse}}.
+- Cần messaging infrastructure (Kafka/RabbitMQ) và idempotent writer (vì chunk có thể retry).
+
+### So sánh ba pattern
+
+| Tiêu chí | Multi-threaded step | Partitioning (local) | Partitioning (remote) | Remote chunking |
+|---|---|---|---|---|
+| **Độ phức tạp** | Thấp | Trung bình | Cao | Cao |
+| **Thread-safe reader** | Bắt buộc | Không (reader riêng) | Không (reader riêng) | Chỉ master đọc |
+| **Scale out** | Giới hạn CPU JVM | Giới hạn CPU JVM | **Không giới hạn** (thêm worker pod) | **Không giới hạn** (thêm worker pod) |
+| **Phân phối dữ liệu** | Shared reader | Partitioner chia trước | Partitioner chia trước | Master stream item |
+| **Fault isolation** | Fail một thread -> fail step | Fail partition -> retry partition | Fail worker -> retry partition | Fail worker -> retry chunk |
+| **Use case** | CPU-bound, reader an toàn | I/O-bound, dữ liệu chia được range | Dữ liệu lớn, cần scale ngang | Đọc nhẹ, xử lý nặng |
+
+### ItemReader không thread-safe: xử lý thế nào?
+1. **Không dùng multi-threaded step** với reader không an toàn. Chuyển sang partitioning (local hoặc remote).
+2. Nếu buộc multi-threaded: dùng {{SynchronizedItemStreamReader}} (bọc reader, synchronized read/open/close/update). Chấp nhận throughput giảm do lock.
+3. Với {{JdbcPagingItemReader}}: mỗi thread có thể dùng reader riêng với parameter khác nhau → partitioning tự nhiên.
+4. Với {{FlatFileItemReader}}: chia file thành nhiều file nhỏ → partitioning; hoặc dùng {{MultiResourceItemReader}}Delegate pattern.
+
+### Kubernetes Job vs Scheduler (cron)
+
+| Khía cạnh | Kubernetes Job | Scheduler (Spring @Scheduled / Quartz / cron) |
+|---|---|---|
+| **Restart policy** | {{restartPolicy: OnFailure}} / {{Never}}; pod fail → Job controller tạo pod mới (giữ completed pod để debug) | Tự code retry / dùng framework scheduler; restart thường chạy lại từ đầu trừ khi app tự handle |
+| **Resource isolation** | Mỗi run = pod riêng, request/limit CPU/RAM riêng | Chạy chung JVM/app pod, tranh tài nguyên với traffic online |
+| **Parallelism** | {{parallelism}}, {{completions}} chạy nhiều pod song song | Phụ thuộc thread pool trong app |
+| **Observability** | Pod log, status, events trong K8s; dễ correlating | Log app, metric tự xây |
+| **Phù hợp** | Batch nặng, dài (>10p), cần resource guarantee, restart tự nhiên | Batch nhẹ, ngắn, chạy định kỳ đơn giản |
+
+Ví dụ K8s Job manifest cho Spring Batch partitioning worker:
+~~~yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: batch-import-worker
+spec:
+  parallelism: 4
+  completions: 4
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+      - name: worker
+        image: my-batch-app:1.0
+        env:
+        - name: SPRING_PROFILES_ACTIVE
+          value: "worker"
+        - name: PARTITION_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        resources:
+          requests: {memory: "1Gi", cpu: "500m"}
+          limits: {memory: "2Gi", cpu: "1000m"}
+      serviceAccountName: batch-worker
+~~~
+Worker profile config: {{spring.batch.job.enabled=false}} (không auto-run job), chỉ chạy step khi nhận message từ queue (partitioning) hoặc chunk (remote chunking).
+
+### Pitfall production
+- **Partitioning không cân bằng**: một partition 10x dữ liệu partition khác → worker chậm, toàn bộ job chờ. Chạy {{EXPLAIN}} hoặc sample count trước khi partition.
+- **Remote partitioning/chunking mất message**: queue không persistent, ack sớm → data loss. Dùng persistent queue, manual ack sau khi StepExecution hoàn tất.
+- **K8s Job cleanup**: completed pod không tự xóa → dùng {{ttlSecondsAfterFinished}} hoặc CronJob {{successfulJobsHistoryLimit}}.
+- **Database connection pool**: multi-threaded step + partitioning local cần pool size ≥ thread count. Remote worker mỗi pod cần pool riêng.
+- **Idempotency**: remote chunking retry chunk → writer phải idempotent (upsert, PK conflict handling).
+
+### Ví dụ đời thực
+Hệ thống điện tử thanh toán đối soát 50 triệu giao dịch/ngày. Job import file CSV 500MB từ đối tác.
+- **V1 (multi-threaded step + {{SynchronizedItemStreamReader}})**: 4 thread, reader lock tranh chấp, p99 45 phút, CPU 90%.
+- **V2 (local partitioning 10 partition theo range ID)**: 10 thread, reader riêng, p99 18 phút, CPU 60%.
+- **V3 (remote partitioning 10 worker pod K8s Job)**: master pod chỉ điều phối, 10 worker pod song song, p99 6 phút, CPU mỗi pod 40%. DB connection pool mỗi worker 20 connection.
+- **So với cron**: trước đây chạy qua {{@Scheduled}} trong app pod, giờ cao điểm batch tranh CPU với API → API p99 tăng 300ms. Chuyển sang K8s Job (triggered by Argo CronWorkflow) tách resource hoàn toàn → API ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+"Ba pattern scale Spring Batch: multi-threaded step (dễ, cùng JVM, reader/writer phải thread-safe), partitioning (chia dữ liệu thành partition, mỗi partition một step execution, có local thread pool hoặc remote worker pod), remote chunking (master đọc stream item, worker process+write). ItemReader không thread-safe: không dùng multi-threaded step, chuyển sang partitioning (mỗi partition reader riêng) hoặc bọc SynchronizedItemStreamReader (chấp nhận bottleneck). Kubernetes Job so với scheduler: Job tách resource (pod riêng, CPU/RAM limit), có restart policy tự nhiên, observability tốt, phù hợp batch nặng/dài; scheduler đơn giản cho job nhẹ/ngắn. Với 50M giao dịch/ngày, tôi dùng remote partitioning trên K8s Job: master điều phối, 10 worker pod song song, giảm từ 45p xuống 6p, không ảnh hưởng API online."
+
+> Senior tip: **Partitioning key quyết định thành bại**. Với bảng lớn, dùng {{NTILE()}} hoặc sample {{COUNT(*)}} theo range để partition đều. {{JdbcPagingItemReader}} + {{WHERE id BETWEEN :min AND :max}} là pattern chuẩn. Với file, chia file trước (split) rồi partition theo file. Luôn có metric {{partition.item.count}} để phát hiện lệch.
+
+### Follow-up
+- Làm sao partition dữ liệu đều khi không có ID liên tục (gap, delete)?
+- Remote chunking: làm sao đảm bảo exactly-once khi writer không idempotent?
+- Spring Batch 5 có thay đổi gì cho partitioning/remote chunking?
+
+`,
+  follow: [
+    'Làm sao partition dữ liệu đều khi không có ID liên tục (gap, delete)?',
+    'Remote chunking: làm sao đảm bảo exactly-once khi writer không idempotent?',
+    'Spring Batch 5 có thay đổi gì cho partitioning/remote chunking?'
+  ],
+  tags: ['Spring Batch', 'partitioning', 'remote chunking', 'multi-threaded step', 'scale', 'Kubernetes Job', 'scheduler', 'ItemReader', 'thread-safe'],
+  refs: [
+    { type: 'doc', title: 'Spring Batch Reference: Scaling and Parallel Processing', url: 'https://docs.spring.io/spring-batch/docs/current/reference/html/scalability.html' },
+    { type: 'doc', title: 'Kubernetes Jobs Documentation', url: 'https://kubernetes.io/docs/concepts/workloads/controllers/job/' }
+  ]
+},
+{
+  id: 'spring-134',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Spring Modulith kiểm tra module boundary thế nào: {{ApplicationModules.verify()}}, named interfaces, {{@ApplicationModuleTest}}, và generation documentation? Bạn áp dụng trong CI pipeline ra sao?',
+  a: `**Tóm tắt:** Spring Modulith giúp enforce kiến trúc modular monolith: {{ApplicationModules.verify()}} quét dependency giữa package, named interfaces ({{@NamedInterface}}) khai báo API công khai của module, {{@ApplicationModuleTest}} test module cô lập, và {{Documenter}} sinh diagram/module canvas. CI pipeline: chạy verify ở compile/test phase, publish diagramartifact, fail build nếu vi phạm boundary.
+
+### 1. Khái niệm module trong Modulith
+Module = một **package root** (ví dụ {{com.example.order}}, {{com.example.payment}}) chứa code nội bộ + **named interface** (package {{..api}} hoặc class annotated {{@NamedInterface}}) là **điểm truy cập công khai**. Module khác chỉ được phụ thuộc vào named interface, **không** được truy cập class nội bộ ({{internal}}, {{impl}}, {{repository}}...).
+
+Cấu trúc điển hình:
+~~~text
+com.example
+├── order
+│   ├── api              <-- named interface (public API)
+│   │   ├── OrderService.java
+│   │   └── OrderDto.java
+│   ├── internal         <-- private (không được module khác dùng)
+│   │   ├── OrderServiceImpl.java
+│   │   └── OrderRepository.java
+│   └── OrderModule.java (optional, @NamedInterface trên class này)
+├── payment
+│   ├── api
+│   └── internal
+└── inventory
+    ├── api
+    └── internal
+~~~
+
+### 2. {{ApplicationModules.verify()}} – kiểm tra boundary
+{{ApplicationModules}} đọc cấu trúc package, xây dựng dependency graph, và kiểm tra:
+- Module A chỉ dùng named interface của module B (không dùng class internal của B).
+- Không có **circular dependency** giữa module.
+- Named interface được định nghĩa rõ (có {{@NamedInterface}} hoặc package {{..api}}).
+
+Ví dụ test:
+~~~java
+@Test
+void moduleStructureComplies() {
+    ApplicationModules modules = ApplicationModules.of(Application.class);
+    modules.verify();  // ném exception nếu vi phạm
+}
+~~~
+Nếu {{payment.internal.PaymentRepository}} bị {{order.service}} import → verify fail với message chi tiết: {{Module 'order' uses 'payment.internal.PaymentRepository' which is not part of its API}}.
+
+### 3. Named interfaces ({{@NamedInterface}})
+Đánh dấu package hoặc class là **public API** của module. Module khác chỉ được import type từ named interface.
+- **Package-level**: đặt {{@NamedInterface}} trên {{package-info.java}} của package (thường tên {{api}} hoặc {{spi}}) → mọi type trong package đó là public API.
+- **Class-level**: {{@NamedInterface}} trên class/interface → chỉ type được annotate đó là public API (kèm type liên quan trong chữ ký method do {{propagate}} mặc định {{true}}).
+
+~~~java
+@NamedInterface
+package com.example.order.api;
+
+import org.springframework.modulith.NamedInterface;
+~~~
+Hoặc trên class:
+~~~java
+@NamedInterface
+public interface OrderService {
+    OrderDto placeOrder(OrderRequest request);
+}
+~~~
+
+### 4. {{@ApplicationModuleTest}} – test module cô lập
+Bootstrap chỉ **một module** (và dependency đã khai báo) thay vì toàn bộ ApplicationContext. Nhanh, tập trung test logic module, verify boundary tại runtime.
+~~~java
+{{@ApplicationModuleTest}}(ApplicationModuleTest.BootstrapMode.DIRECT_DEPENDENCIES)
+class OrderModuleTest {
+    @Autowired OrderService orderService;
+    @MockitoBean PaymentService paymentService;  // mock dependency module
+
+    @Test
+    void placeOrder_callsPayment() {
+        orderService.placeOrder(request);
+        verify(paymentService).charge(any());
+    }
+}
+~~~
+{{BootstrapMode}}:
+- {{DIRECT_DEPENDENCIES}} (mặc định): nạp module test + module nó phụ thuộc (theo named interface).
+- {{ALL_DEPENDENCIES}}: nạp toàn bộ dependency graph.
+- {{STANDALONE}}: chỉ module test (mock mọi dependency).
+
+### 5. Sinh tài liệu và diagram ({{Documenter}})
+{{Documenter}} xuất tài liệu module dưới dạng AsciiDoc, PlantUML, Mermaid, JSON. Hỗ trợ:
+- **Module canvas**: tổng quan module, interface, dependency.
+- **C4 context/container diagram**: hệ thống modular monolith.
+- **Dependency graph**: ai dùng ai.
+
+~~~java
+@Test
+void generateDocumentation() {
+    ApplicationModules modules = ApplicationModules.of(Application.class);
+    new Documenter(modules)
+        .writeModulesAsPlantUML()  // sinh file .puml
+        .writeIndividualModulesAsPlantUML();
+}
+~~~
+Output PlantUML có thể render thành ảnh trong CI (GitHub Actions, GitLab CI) và publish artifact.
+
+### 6. CI Pipeline tích hợp
+~~~yaml
+# .github/workflows/modulith.yml
+jobs:
+  modulith-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {java-version: '21', distribution: 'temurin'}
+      - name: Build & Verify
+        run: ./mvnw verify -DskipTests=false
+      - name: Generate Module Diagrams
+        run: ./mvnw test -Dtest=ModuleDocumentationTest
+      - name: Upload Diagrams
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulith-diagrams
+          path: target/modulith-docs/**/*.puml
+  # Optional: render PlantUML to PNG và comment PR
+  render-diagrams:
+    needs: modulith-verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: modulith-diagrams, path: diagrams}
+      - name: Render PlantUML
+        run: |
+          docker run --rm -v $PWD/diagrams:/data plantuml/plantuml /data/*.puml
+      - name: Comment PR with diagrams
+        uses: actions/github-script@v7
+        with:
+          script: |
+            // post PNG as PR comment
+~~~
+
+Trong {{pom.xml}}/{{build.gradle}} thêm dependency:
+~~~xml
+<dependency>
+  <groupId>org.springframework.modulith</groupId>
+  <artifactId>spring-modulith-starter</artifactId>
+  <version>1.3.x</version>
+  <scope>test</scope>
+</dependency>
+<!-- PlantUML cho doc -->
+<dependency>
+  <groupId>com.github.plantuml</groupId>
+  <artifactId>plantuml</artifactId>
+  <version>1.2024.x</version>
+  <scope>test</scope>
+</dependency>
+~~~
+
+### Pitfall production
+- **Quên {{@NamedInterface}}**: module không có named interface → verify coi mọi class là internal → module khác không dùng được gì. Luôn khai báo rõ API.
+- **Dùng reflection/@Autowired bypass compile-time**: Modulith verify chỉ check static import (bytecode/AnnotationProcessor). Reflection ({{Class.forName}}), {{@Autowired}} string-based, SpEL có thể bypass. Cần code review và ArchUnit bổ sung.
+- **Test {{@ApplicationModuleTest}} chậm hơn unit test**: vì start Spring context (dù nhỏ). Chỉ dùng cho integration test module; logic thuần dùng unit test thường.
+- **Sub-module**: Modulith không hỗ trợ nested module (module trong module). Phẳng hóa package hoặc tách module riêng.
+- **Generated diagram quá lớn**: project 50+ module → diagram khó đọc. Lọc bằng {{Documenter}} config hoặc chia bounded context.
+
+### Ví dụ đời thực
+Team phát triển hệ thống e-commerce modular monolith 8 module: {{catalog}}, {{order}}, {{payment}}, {{inventory}}, {{shipping}}, {{notification}}, {{user}}, {{analytics}}. Ban đầu dev tự do {{@Autowired}} cross-module → circular dependency {{order}} ↔ {{payment}} (order gọi payment.charge, payment gọi order.getOrderForRefund).
+Áp dụng Modulith:
+1. Định nghĩa named interface: {{order.api.OrderService}}, {{payment.api.PaymentService}}.
+2. Di chuyển class internal vào package {{internal}}, xóa import cross-module internal.
+3. Thêm test {{ApplicationModules.verify()}} vào CI.
+4. {{payment}} cần info order khi refund → đổi sang **event-driven**: {{payment}} publish {{PaymentRefundedEvent}}, {{order}} subscribe (Modulith event publication, xem câu tiếp theo).
+Kết quả: CI fail nhanh khi dev mới import internal class; diagram PlantUML auto-gen giúp architect review kiến trúc hàng tuần; onboarding dev mới đọc diagram hiểu module boundary trong 30 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Spring Modulith enforce modular monolith bằng 3 trụ cột: {{ApplicationModules.verify()}} check static dependency (module chỉ dùng named interface của module khác, không circular), {{@NamedInterface}} khai báo public API (package {{api}} hoặc class annotated), {{@ApplicationModuleTest}} test module cô lập với dependency mock. {{Documenter}} sinh PlantUML/Mermaid cho diagram kiến trúc, commit vào CI artifact. CI pipeline: chạy verify ở phase test, fail build nếu vi phạm; sinh diagram, render PNG, comment PR. Pitfall: verify chỉ check static import, reflection/@Autowired string bypass được → cần code review + ArchUnit. Named interface bắt buộc khai báo, không thì module thành 'đ'île' không ai dùng được. Sub-module không hỗ trợ → phẳng hóa package."
+
+> Senior tip: **Kết hợp Modulith + ArchUnit**: Modulith check module boundary (named interface), ArchUnit check layer rule (controller không gọi repository, service không dùng entity JPA trực tiếp). Hai công cụ bổ sung nhau, cùng chạy trong CI {{verify}} phase. Modulith 1.3+ hỗ trợ Spring Boot 3.2+, Java 21.
+
+### Follow-up
+- Spring Modulith event publication ({{@ApplicationModuleListener}}, bảng {{event_publication}}) hoạt động ra sao và khác gì custom outbox?
+- Làm sao migrate dự án lớn chưa có module sang Modulith từng bước?
+- Modulith hỗ trợ multi-module Maven/Gradle project thế nào?
+
+`,
+  follow: [
+    'Spring Modulith event publication ({{@ApplicationModuleListener}}, bảng {{event_publication}}) hoạt động ra sao và khác gì custom outbox?',
+    'Làm sao migrate dự án lớn chưa có module sang Modulith từng bước?',
+    'Modulith hỗ trợ multi-module Maven/Gradle project thế nào?'
+  ],
+  tags: ['Spring Modulith', 'ApplicationModules', 'verify', 'NamedInterface', 'ApplicationModuleTest', 'Documenter', 'modular monolith', 'architecture'],
+  refs: [
+    { type: 'doc', title: 'Spring Modulith Reference Documentation', url: 'https://docs.spring.io/spring-modulith/reference/' },
+    { type: 'doc', title: 'Spring Modulith GitHub', url: 'https://github.com/spring-projects/spring-modulith' }
+  ]
+},
+{
+  id: 'spring-135',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Spring Modulith Event Publication Registry ({{@ApplicationModuleListener}}, bảng {{event_publication}}, republish on failure) so với custom outbox pattern và Kafka transactional outbox: khác biệt, trade-off, và roadmap externalize events ra message broker?',
+  a: `**Tóm tắt:** Spring Modulith 1.2+ cung cấp **Event Publication Registry** built-in: {{@ApplicationModuleListener}} consume event, framework tự persist event vào bảng {{event_publication}} (trong cùng transaction nghiệp vụ), cơ chế republish lúc khởi động ({{PersistentApplicationEventMulticaster}}, bật bằng {{spring.modulith.events.republish-outstanding-events-on-restart}}) đọc event chưa hoàn tất và publish lại (retry). So với custom outbox (tự viết bảng + poller) và Kafka transactional outbox (Kafka transaction + producer), Modulith giải pháp **đơn giản, zero-dependency broker**, phù hợp modular monolith; externalize ra Kafka khi cần scale, multi-consumer, event replay, ordering guarantee.
+
+### 1. Modulith Event Publication Registry cơ chế
+- **Publish**: trong code nghiệp vụ, publish domain event (POJO) qua {{ApplicationEventPublisher}} hoặc Modulith {{EventPublisher}}. Framework intercept, **trong cùng transaction** insert row vào {{event_publication}} (serialized event, type, timestamp, completion status).
+- **Listener**: {{@ApplicationModuleListener}} trên method consume event. Framework đăng ký listener, khi event publish → listener được gọi **sau commit** (transactional event listener phase {{AFTER_COMMIT}}).
+- **Republish**: {{PersistentApplicationEventMulticaster}} ({{SmartInitializingSingleton}}) khi {{spring.modulith.events.republish-outstanding-events-on-restart=true}} sẽ query {{event_publication WHERE completion_date IS NULL}}, deserialize, publish lại qua {{ApplicationEventPublisher}}. Listener nhận lại, nếu xử lý thành công → cập nhật {{completion_date}}. Nếu fail → giữ NULL, lần sau retry. Muốn resubmit định kỳ lúc đang chạy, tự viết {{@Scheduled}} gọi {{IncompleteEventPublications.resubmitIncompletePublicationsOlderThan(...)}} (nhiều instance cần ShedLock).
+- **Schema bảng** (PostgreSQL ví dụ):
+~~~sql
+CREATE TABLE event_publication (
+    id UUID PRIMARY KEY,
+    listener_id VARCHAR(255) NOT NULL,      -- bean name của listener
+    event_type VARCHAR(255) NOT NULL,       -- FQN của event class
+    serialized_event TEXT NOT NULL,         -- serialized event (Jackson JSON)
+    publication_date TIMESTAMPTZ NOT NULL,
+    completion_date TIMESTAMPTZ,            -- NULL = chưa xử lý thành công
+    PRIMARY KEY (id)
+);
+CREATE INDEX idx_event_publication_uncompleted ON event_publication (publication_date) WHERE completion_date IS NULL;
+~~~
+
+### 2. So sánh ba cách
+
+| Tiêu chí | Modulith Event Publication Registry | Custom Outbox (tự viết) | Kafka Transactional Outbox |
+|---|---|---|---|
+| **Dependency** | Chỉ Spring Modulith (spring-boot-starter) | Tự viết bảng, poller, serializer | Spring for Apache Kafka, Kafka cluster |
+| **Transactionality** | Cùng transaction nghiệp vụ (JTA/local) | Cùng transaction (tự insert) | Kafka transaction (producer + consumer offset atomic) |
+| **Delivery guarantee** | At-least-once (retry cho đến khi success) | At-least-once (tự implement retry) | Exactly-once (Kafka transaction) |
+| **Ordering** | Theo publication_date (single thread publisher) | Tự implement | Per partition (key-based) |
+| **Replay** | Chỉ republishing unpublished | Tự implement | Native: consumer seek offset |
+| **Multi-consumer** | Một event → nhiều listener (Spring event) | Tự implement | Native: consumer group |
+| **Scalability** | Giới hạn DB connection, single publisher thread | Tùy implement | **High** (partition, consumer group) |
+| **Operational cost** | Thấp (chỉ DB) | Thấp (chỉ DB) | **Cao** (Kafka cluster, monitoring) |
+| **Phù hợp** | Modular monolith, team nhỏ, event nội bộ | Cần tùy biến sâu, không muốn dependency Modulith | Microservices, high throughput, event streaming, audit log |
+
+### 3. Modulith Event Publication vs Custom Outbox
+- **Modulith**: convention over configuration. Tự tạo schema (Flyway/Liquibase migration có sẵn), tự đăng ký publisher, retry khai báo bằng {{@RetryableApplicationModuleListener}} (thuộc tính {{attempts}}). **Ưu**: nhanh setup, tích hợp Spring event model, {{@ApplicationModuleListener}} declarative. **Nhược**: không có scheduler resubmit sẵn (tự viết {{@Scheduled}}), không có dead-letter queue built-in (cần custom listener handle poison pill).
+- **Custom outbox**: kiểm soát hoàn toàn: batch size poll, parallel publisher, DLQ, custom serializer (Avro/Protobuf), idempotency key. **Chi phí**: dev effort, maintain.
+
+### 4. Modulith vs Kafka Transactional Outbox
+Kafka transactional outbox (Spring Kafka {{KafkaTemplate.executeInTransaction}} hoặc {{TransactionalId}} + {{ChainedKafkaTransactionManager}}):
+- **Exactly-once**: producer gửi event + commit offset trong một Kafka transaction. Consumer đọc exactly-once ({{isolation.level=read_committed}}).
+- **Event streaming**: event lưu trong Kafka topic, reten nhiều ngày, replay bất kỳ lúc nào, nhiều consumer group độc lập.
+- **Ordering**: key-based partition đảm bảo ordering per aggregate.
+- **Yêu cầu**: Kafka cluster, schema registry ({{Avro}}/{{Protobuf}}), monitoring (lag, under-replicated), capacity planning.
+
+**Khi nào chọn Modulith registry**: modular monolith, event chủ yếu cho **internal module communication** (payment.publish → order.listen), throughput < 10k event/ngày, team không muốn vận hành Kafka.
+**Khi nào chọn Kafka**: microservices tách deploy, event cần **replay**, **audit log**, **multi-consumer**, throughput cao, ordering strict, polyglot consumer.
+
+### 5. Roadmap externalize events ra broker (Kafka/RabbitMQ)
+Khi modular monolith phát triển thành microservices hoặc cần event streaming capability:
+
+**Phase 1: Dual-write (Modulith + Kafka)**
+- Giữ Modulith registry cho internal listener (đảm bảo backward compatibility).
+- Thêm {{ApplicationListener}} bridge: khi Modulith publish event (internal listener nhận), bridge cũng {{kafkaTemplate.send(topic, event)}}.
+- Cấu hình idempotency key trên Kafka message (event ID).
+
+**Phase 2: Externalize publication (thay thế registry publisher)**
+- Bật externalization ({{spring.modulith.events.externalization.enabled=true}}) với một transport bean gửi event ra Kafka.
+- Viết custom {{EventPublicationRepository}} implementation: triển khai {{save(...)}} để gửi Kafka transactional thay vì insert DB.
+- Hoặc dùng Spring Cloud Stream / Kafka binder với {{outbox}} pattern.
+
+**Phase 3: Full Kafka event backbone**
+- Migration event consumer sang Kafka consumer ({{@KafkaListener}}).
+- Schema registry ({{Avro}}/{{Protobuf}}) cho event contract.
+- Consumer group, partition strategy, DLQ topic.
+- Event catalog ({{AsyncAPI}}/{{OpenAPI}}) cho governance.
+
+**Phase 4: CDC cho legacy data**
+- {{Debezium}} capture DB change (outbox table hoặc business table) → Kafka.
+- Dual-run với Modulith event cho một thời gian, rồi cutover.
+
+Hình dưới minh họa roadmap.
+
+~~~seq
+title: Roadmap externalize Modulith events to Kafka
+actors: App | DB | Kafka | Consumer
+App -> DB: Insert event (transactional)
+App -> Kafka: Bridge send (async, best-effort)
+note App..DB: Phase 1: Dual-write
+App -> Kafka: Transactional send (replace DB insert)
+DB --> App: Read-only / deprecated
+note App..Consumer: Phase 3: Full Kafka
+Kafka -> Consumer: @KafkaListener (consumer group)
+note App..DB: Phase 4: CDC
+DB -> Kafka: Capture change via CDC
+~~~
+
+### 6. Pitfall production
+- **Event schema evolution**: Modulith serialize event bằng Jackson ({{JSON}}). Thêm field mới → old event deserialize fail nếu listener cũ. **Giải pháp**: event versioning ({{eventType v1}}, {{eventType v2}}), hoặc dùng {{Avro}}/{{Protobuf}} từ đầu nếu dự định externalize.
+- **Republish storm**: một listener fail liên tục → publisher retry liên tục, log full, CPU cao. **Giải pháp**: circuit breaker trên listener, dead-letter handling (cập nhật {{completion_date}} với error flag, move to DLQ table), alert trên {{event_publication}} age > 1 giờ.
+- **Single publisher throughput**: resubmit lúc khởi động single-thread. Event spike 100k → backlog lớn. **Giải pháp**: dùng {{IncompleteEventPublications.resubmitIncompletePublications(ResubmissionOptions)}} (batch size, max in-flight) hoặc custom publisher đa luồng (cần xử lý ordering).
+- **Transaction boundary**: event publish trong transaction rollback → không insert {{event_publication}} → listener không bao giờ nhận. Đúng behavior. Nhưng nếu listener làm side-effect (gửi email) → cần outbox pattern cho side-effect riêng.
+
+### 7. Ví dụ đời thực
+Hệ thống fintech modular monolith 6 module: {{wallet}}, {{ledger}}, {{kyc}}, {{notification}}, {{reporting}}, {{audit}}. Dùng Modulith event publication 1 năm:
+- {{wallet}} publish {{WalletCreditedEvent}} → {{ledger}} listen (ghi sổ), {{notification}} listen (gửi email), {{audit}} listen (ghi log).
+- Volume: 50k event/ngày, resubmit định kỳ 5s/lần (batch 100) → xử lý kịp.
+- Sự cố: {{notification}} listener fail do SMTP timeout 3 ngày liên tục. {{event_publication}} tích lũy 150k row, {{completion_date}} NULL. Publisher retry liên tục, DB connection pool cạn. Khắc phục: thêm {{@RetryableTopic}}/{{CircuitBreaker}} cho listener, DLQ table cho poison pill, alert {{max(publication_date) WHERE completion_date IS NULL > 1 hour}}.
+- Quyết định tách {{notification}} thành microservice riêng → Phase 1 dual-write: bridge send {{WalletCreditedEvent}} đến Kafka topic {{wallet.events}}. Phase 2: {{notification}} service consume từ Kafka, Modulith registry chỉ giữ cho {{ledger}} + {{audit}} (internal). Phase 3: schema registry {{Avro}}, consumer group, DLQ topic.
+
+### Trả lời mẫu khi phỏng vấn
+"Spring Modulith Event Publication Registry: {{@ApplicationModuleListener}} consume event, framework persist event vào bảng {{event_publication}} trong cùng transaction nghiệp vụ, cơ chế republish lúc khởi động (retry). So với custom outbox: Modulith convention over configuration, setup nhanh, tích hợp Spring event, nhưng không có scheduler resubmit sẵn, resubmit lúc khởi động single-thread. So với Kafka transactional outbox: Kafka cho exactly-once, ordering per partition, replay, multi-consumer, streaming – nhưng cost vận hành cao, cần cluster. Roadmap externalize: Phase 1 dual-write (Modulith + Kafka bridge), Phase 2 replace publisher bằng Kafka transactional send, Phase 3 full Kafka backbone (schema registry, consumer group, DLQ), Phase 4 CDC cho legacy. Phân chia: internal module communication dùng Modulith registry (đơn giản, zero broker); cross-service/event streaming/replay/audit dùng Kafka."
+
+> Senior tip: **Đừng externalize sớm**. Modulith registry xử lý tốt internal event đến ~100k/ngày. Chỉ externalize khi: (1) cần replay event lịch sử, (2) consumer polyglot (non-Java), (3) throughput > Kafka threshold, (4) tách deploy microservice. Khi externalize, giữ event contract ({{Avro}}/{{Protobuf}}) từ đầu, versioning rõ ràng. Modulith 1.3+ hỗ trợ {{EventSerializer}} SPI để plug {{Avro}}/{{Protobuf}} thay Jackson {{JSON}}.
+
+### Follow-up
+- Làm sao cấu hình dead-letter handling cho Modulith event publication?
+- Spring Modulith hỗ trợ event ordering guarantee như thế nào?
+- Migration dual-write: làm sao tránh duplicate event khi bridge và registry cùng publish?
+
+`,
+  follow: [
+    'Làm sao cấu hình dead-letter handling cho Modulith event publication?',
+    'Spring Modulith hỗ trợ event ordering guarantee như thế nào?',
+    'Migration dual-write: làm sao tránh duplicate event khi bridge và registry cùng publish?'
+  ],
+  tags: ['Spring Modulith', 'Event Publication Registry', 'ApplicationModuleListener', 'event_publication', 'outbox pattern', 'Kafka', 'transactional outbox', 'modular monolith', 'microservices'],
+  refs: [
+    { type: 'doc', title: 'Spring Modulith Reference: Event Publication', url: 'https://docs.spring.io/spring-modulith/reference/events.html' },
+    { type: 'doc', title: 'Spring Kafka Reference: Transactions', url: 'https://docs.spring.io/spring-kafka/reference/kafka/transactions.html' }
+  ]
 }
 );
