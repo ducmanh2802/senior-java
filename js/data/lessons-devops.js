@@ -31,6 +31,17 @@ java -XX:MaxRAMPercentage=75.0 \\
 
 ### Bộ nhớ container đi đâu ngoài heap?
 Heap chỉ là một phần. Phần còn lại gồm: **metaspace** (metadata của class, thường 80–200MB với app Spring Boot), **code cache** (mã máy do JIT sinh ra; trần mặc định {{ReservedCodeCacheSize}} = 240MB, thực tế thường dùng 30–80MB), **thread stacks** (mỗi thread được *dành* 1MB địa chỉ trên Linux x64, nhưng RAM thật chỉ tốn theo phần stack thực sự dùng), **direct buffers** (Netty/NIO), và **native memory** của chính JVM/GC (GC của G1 tốn thêm vài % heap cho cấu trúc nội bộ). Nếu heap chiếm 75% thì 25% còn lại phải trả cho tất cả thứ đó — đặt {{MaxRAMPercentage}} quá cao (ví dụ 90) là công thức bị OOMKilled.
+~~~flow
+title: Bo nho container phan bo cho JVM
+dir: TB
+limit[Memory limit container] -> heap[Heap]: MaxRAMPercentage = P%
+limit -> remain[Du bo nho]: M - heap - R
+remain -> meta[Metaspace + code cache]: metadata + JIT
+remain -> stack[Thread stacks]: 1MB dia chi/thread
+remain -> direct[Direct buffers]: Netty/NIO
+remain -> native[Native memory GC]: cau truc G1
+~~~
+
 
 **Công thức sizing** mà bạn có thể trình bày khi phỏng vấn (M = memory limit MiB, P = MaxRAMPercentage, C = CPU quota tính bằng core, S = kích thước stack MiB, R = mức reserve cho metaspace + code cache + native, thường 128–256 MiB):
 
@@ -243,13 +254,16 @@ Vì bước 1 và 2 chạy song song, nếu app tắt ngay khi nhận SIGTERM th
 
 Trong lúc chờ, app phải: readiness trả **false** (để các Pod khác trong cùng Service nhận traffic mới), nhưng **không restart** và **vẫn phục vụ xong** request đã nhận. Đó chính là trạng thái **DRAINING** (đang rút). Tóm tắt state machine:
 
-~~~text
-STARTING --markReady()--> READY --beginDraining()--> DRAINING
-   |                        |                          |
-   | request bị từ chối    | nhận request bình thường | request MỚI bị từ chối
-   |                        |                          | request đang chạy → endRequest()
-   v                        v                          v
-                          DRAINING + inFlight == 0  →  process có thể tắt an toàn
+~~~flow
+title: State machine graceful shutdown: STARTING -> READY -> DRAINING
+dir: TB
+start[STARTING] -> ready[READY]: markReady()
+ready -> drain[DRAINING]: beginDraining()
+start -> blocked{chua READY}: request bi tu choi
+ready -> serving[nhan request]: binh thuong
+drain -> rejecting{request moi}: bi tu choi
+drain -> ending[inFlight == 0]: request cu chay xong
+ending -> stop[process tat an toan]
 ~~~
 
 Hai quy tắc bắt buộc của DRAINING:
@@ -490,6 +504,16 @@ Load balancer chia đều theo connection/request sẽ khiến **cùng một use
 bucket = floorMod(userId.hashCode(), 100)     // 0..99
 bucket < canaryPercent  →  version "canary"
 ngược lại               →  version "stable"
+~~~
+
+~~~flow
+title: Canary routing theo hash on dinh cua userId
+dir: LR
+gw[Gateway] -> hash{bucket = hash(userId) % 100}: tinh bucket
+hash -> canary[Phien ban canary]: bucket < canaryPercent
+hash -> stable[Phien ban stable]: nguc lai
+canary -> svc[Service]: service mesh
+stable -> svc
 ~~~
 
 Công thức của {{String.hashCode()}} được ghi rõ trong Javadoc của lớp String ({{s[0]×31^(n−1) + s[1]×31^(n−2) + … + s[n−1]}}), nên mọi JVM, mọi tiến trình, mọi lần restart đều tính ra **cùng một số** — khác với {{Object.hashCode()}} mặc định (identity hash) thay đổi mỗi lần chạy. Nhờ vậy mọi replica, mọi gateway tự quyết định route mà không cần session store chung. (Hệ thống thật thường dùng hash phân bố đều hơn như MurmurHash, cộng thêm "salt" theo tên experiment để mỗi đợt canary chọn một tập user khác nhau; ý tưởng giữ nguyên.) Tỉ lệ xấp xỉ {{canaryPercent}}% trên tập user đủ lớn; mỗi user riêng lẻ vẫn luôn về cùng một version — vừa chống "split session", vừa cho phép quan sát đúng tập user canary.
@@ -748,6 +772,18 @@ Nếu code nghiệp vụ gọi thẳng từng provider, logic "lỗi này có n�
 **RETRY — lỗi tạm thời, chờ một chút có thể thành công:**
 - {{429 Too Many Requests}} (chạm rate limit), {{503 Service Unavailable}} (provider quá tải/bảo trì), {{502}}/{{504}} (gateway lỗi hoặc timeout), lỗi mạng như connection reset, {{SocketTimeoutException}}.
 - Hành động: chờ rồi thử lại, **có giới hạn số lần**.
+
+~~~flow
+title: Adapter phân loại lỗi và quyết định retry
+dir: TB
+req[Gọi provider ngoài] -> adapter[Adapter dịch mã lỗi]: FINAL / RETRY
+adapter -> final{Loại lỗi}: FINAL
+adapter -> retry{Loại lỗi}: RETRY
+final -> stop[Dừng, báo lỗi]: không retry
+retry -> backoff[Exponential backoff + jitter]: thử lại có giới hạn
+backoff -> again[Gọi lại provider]: tối đa N lần
+again -> stop: hết lượt
+~~~
 
 **Trường hợp đặc biệt — 401 do token hết hạn:** không phải retry "mù". Phải **lấy token mới trước**, rồi thử lại **đúng một lần**; nếu vẫn 401 thì là lỗi cấu hình (FINAL). Trong bảng bên dưới, mã {{TOKEN_EXPIRED}} được xếp RETRY với ngầm định adapter đã refresh token trước khi ném lỗi lên.
 
@@ -1398,19 +1434,17 @@ Graceful shutdown chỉ đúng khi **ba tầng** cùng phối hợp. Hỏng mộ
 | Spring Boot / JVM | Ngừng nhận việc mới, chờ việc đang chạy, đóng tài nguyên theo thứ tự | {{server.shutdown}}, {{spring.lifecycle.timeout-per-shutdown-phase}}, {{spring.task.execution.shutdown.*}} |
 
 ### Dòng thời gian tắt một Pod (ví dụ có số)
-~~~text
-t=0s    Pod chuyển Terminating (rolling update / scale down / kubectl delete)
-        ├─ song song A: EndpointSlice gỡ Pod; kube-proxy, Ingress, ALB cập nhật sau 1-5s
-        │               (trong khoảng này request MỚI vẫn có thể tới Pod)
-        └─ song song B: kubelet chạy preStop "sleep 10"
-t=10s   preStop xong → kubelet gửi SIGTERM tới PID 1 của container
-        JVM chạy shutdown hook → Spring đóng ApplicationContext:
-          1. readiness = REFUSING_TRAFFIC
-          2. web server ngừng nhận kết nối mới, chờ request đang chạy  (≤ 20s)
-          3. các SmartLifecycle khác dừng: Kafka listener, scheduler…   (mỗi phase ≤ 20s)
-          4. destroy bean: executor chờ task, HikariCP đóng connection
-t≈25s   JVM thoát (exit code 143 = 128 + 15, tức là thoát do SIGTERM) → Pod biến mất
-t=60s   hạn chót terminationGracePeriodSeconds: còn sống thì SIGKILL (exit 137)
+~~~flow
+title: Dòng thời gian tắt một Pod (graceful shutdown)
+dir: TB
+t0[Pod Terminating t=0s] -> eps[EndpointSlice gỡ Pod]: song song
+t0 -> preStop[preStop sleep 10s]: song song
+preStop -> sig[SIGTERM t=10s]: kubelet gửi
+sig -> ready[readiness = REFUSING_TRAFFIC]: Spring đóng context
+ready -> web[web server chờ request cũ]: ≤ 20s
+web -> jvm[JVM thoát t≈25s]: exit 143
+t0 -> grace[terminationGracePeriodSeconds]: t=60s
+grace -> kill[SIGKILL exit 137]: còn sống
 ~~~
 
 Điểm then chốt: đồng hồ {{terminationGracePeriodSeconds}} bắt đầu chạy **từ t=0**, nghĩa là **tính cả thời gian preStop**. Nếu preStop vẫn chạy khi hết hạn, kubelet chỉ cho thêm một lần 2 giây rồi kill.
@@ -1795,15 +1829,13 @@ Kết luận của bài viết: có jitter tốt hơn hẳn không jitter; full 
 Với X = 20% và 100 request đều lỗi, mỗi request muốn retry 3 lần: không có budget là 300 retry, có budget chỉ khoảng 20 (+ dự trữ). Bài tập 2 kiểm tra đúng con số này.
 
 ### Circuit breaker: state machine
-~~~text
-            failure rate ≥ ngưỡng (khi đã có ≥ minimumNumberOfCalls kết quả)
-   CLOSED ─────────────────────────────────────────────────► OPEN
-     ▲                                                          │
-     │ các lượt thử thành công                                  │ hết waitDurationInOpenState,
-     │                                                          │ có call tiếp theo
-     │                                                          ▼
-     └────────────────────────────────────────────────── HALF_OPEN
-                              lượt thử lỗi ──────────► OPEN (đếm lại thời gian)
+~~~flow
+title: Circuit breaker: CLOSED -> OPEN -> HALF_OPEN
+dir: TB
+closed[CLOSED] -> open{OPEN}: tỷ lệ lỗi vượt ngưỡng
+open -> half{HALF_OPEN}: hết waitDuration, thử lại
+half -> closed[CLOSED]: thử thành công
+half -> open: thử lại lỗi
 ~~~
 
 - **CLOSED**: mọi call đi qua. Kết quả ghi vào **sliding window**: COUNT_BASED (N call gần nhất) hoặc TIME_BASED (các call trong N giây gần nhất). Failure rate chỉ được tính khi window đã có **ít nhất minimumNumberOfCalls** kết quả, để 1 lỗi trên 1 call không mở mạch. Kết quả cũ bị đẩy ra khỏi window, nên mạch phản ánh tình trạng **hiện tại** chứ không phải lịch sử từ lúc khởi động.
@@ -2526,7 +2558,7 @@ if (minReady <= 0) {
 rate(counter[5m]) = trung bình mỗi giây trong 5 phút. histogram_quantile(0.99, rate(bucket[5m])) = p99 latency.
 
 ### SLO và error budget
-SLO 99.9% → error budget 0.1%. Nếu tổng 1000 request, cho phép 1 lỗi. remaining = sloPercent/100 * total - errors.
+SLO 99.9% → error budget 0.1%. Nếu tổng 1000 request, cho phép 1 lỗi. remaining = (100 - sloPercent) / 100 * total - errors.
 
 ### Bẫy production
 - Dùng counter cho gauge (memory) → sai nghĩa.
@@ -4524,6 +4556,15 @@ class RuleEval {
 }
 ~~~
 
+~~~flow
+title: Trang thai alert Prometheus: inactive -> pending -> firing -> resolved
+dir: TB
+inactive[inactive] -> pending[pending]: breach bat dau
+pending -> firing[firing]: du for lien tuc
+pending -> inactive: khong du for
+firing -> resolved[resolved]: dieu kien sai
+~~~
+
 | Khái niệm | Mục đích | Ví dụ |
 |---|---|---|
 | {{for}} | Tránh nhiễu ngắn, chỉ báo khi sự cố kéo dài | {{for: 5m}} cho CPU cao |
@@ -5000,6 +5041,17 @@ Vì sao WaitForFirstConsumer? Provisioner chỉ tạo PV sau khi pod được l�
 | ReadWriteMany (RWX) | Nhiều node đọt ghi | Chia sẻ file giữa nhiều replica; cần storage hỗ trợ, EBS không hỗ trợ |
 
 **Tóm tắt:** PVC bind PV phù hợp (dung lượng ≥, access mode, storageClass); dynamic provisioning tạo PV khi thiếu; WaitForFirstConsumer chờ pod scheduled; reclaim Delete xoá, Retain giữ.
+
+~~~flow
+title: PVC tim PV, bind va dynamic provisioning
+dir: TB
+pvc[PVC yeu cau storage] -> find{Tim PV phu hop}: dung luong, access mode, storageClass
+find -> bind[Bind PV]: tim thay PV du nho
+find -> prov[Dynamic provisioner tao PV]: khong co PV san
+prov -> bind
+bind -> mount[Pod mount volume]: /data
+mount -> reclaim[Reclaim khi xoa PVC]: Delete / Retain
+~~~
 
 ### Ví dụ đời thực
 PVC 10Gi RWO storageClass gp3. Không có PV sẵn → dynamic provisioner tạo EBS volume 10Gi. Pod mount vào /data. Xoá PVC → volume bị xoá (Delete). Nếu cần giữ data → dùng Retain và backup thủ công.
