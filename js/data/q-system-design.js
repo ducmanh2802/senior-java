@@ -14947,4 +14947,124 @@ Metrics system: thu thập qua pull (Prometheus) hoặc push (OTLP). TSDB lưu t
   follow: ['Exemplar và trace link trong metrics thế nào?', 'Làm sao scale Prometheus (federation, Thanos, Cortex)?', 'SLO-based alerting khác threshold alerting thế nào?'],
   tags: ['metrics', 'prometheus', 'tsdb', 'cardinality', 'alerting', 'alertmanager', 'downsampling', 'retention']
 }
+
+,
+{
+  id: 'architecture-090',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Strategic DDD: context map la gi? Phan biet customer/supplier, conformist, anti-corruption layer, shared kernel, open host service/published language; Event Storming dung de tim boundary the nao?',
+  a: `**Tom tat:** Context map mo ta quan he giua cac bounded context; cac pattern nhu customer/supplier, conformist, ACL, shared kernel, OHS/published language giup quyet dinh cach tich hop va ai chiu trach nhiem thay doi.
+
+### Bounded context va ubiquitous language
+Moi bounded context (BC) co mot model nhat quan va mot ngon ngu chung (ubiquitous language) voi domain expert.
+
+### Cac pattern tich hop
+- **Customer/Supplier**: BC ha nguon phu thuoc BC thuong nguon.
+- **Conformist**: ha nguon chap nhan nguyen xi model cua thuong nguon.
+- **Anti-Corruption Layer (ACL)**: lop adapter/translator bao ve model noi bo khoi model ben ngoai.
+- **Shared Kernel**: hai BC chia se mot phan model/code.
+- **Open Host Service + Published Language**: BC cung cap API chuan voi dinh dang chung.
+
+### Event Storming
+Workshop voi domain expert: ghi event tren timeline, command, aggregate, policy, external system. Nhom event lien quan thanh aggregate, ranh gioi aggregate thanh BC.
+
+### Pitfall production
+- Shared kernel phinh to -> coupling ngam.
+- ACL bi bo qua -> model bi o nhiem.
+
+### Tra loi mau khi phong van
+Context map la ban do cac bounded context va quan he tich hop. Event Storming la workshop timeline voi domain expert de kham pha event, command, aggregate va boundary. Pitfall: shared kernel phinh to, ACL bi bo qua. Toi luon bat dau tu Event Storming va ve context map truoc khi code.
+
+> Senior tip: Context map la artifact song; cap nhat moi khi boundary thay doi.
+`,
+  follow: ['Lam sao xu ly khi mot BC can du lieu tu nhieu BC khac?', 'Strangler fig pattern ket hop voi DDD the nao?'],
+  tags: ['ddd', 'context-map', 'acl', 'event-storming']
+},
+{
+  id: 'architecture-091',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Aggregate voi JPA: mot transaction sua mot aggregate, tham chieu bang id thay vi @ManyToOne xuyen aggregate, optimistic locking o aggregate root, kich thuoc aggregate va hieu nang.',
+  a: `**Tom tat:** Mot transaction chi sua mot aggregate; aggregate khac tham chieu bang id; aggregate root mang @Version cho optimistic locking; aggregate nho, vua du invariant.
+
+### Quy tac mot transaction mot aggregate
+DDD: mot transaction chi thay doi mot aggregate. Neu can thay doi nhieu aggregate, dung domain event + eventual consistency.
+
+### Tham chieu bang id
+Khong dung @ManyToOne tu Order sang Customer neu thuoc aggregate khac. Luu customerId va truy van qua repository khi can.
+
+### Optimistic locking
+Aggregate root co field @Version (Long). Hibernate tu tang version; neu hai transaction cung sua, mot bi OptimisticLockException.
+
+### Kich thuoc aggregate
+Aggregate nen nho: chi chua nhung entity/value object can de bao ve invariant.
+
+### Code vi du
+~~~java
+@Entity
+public class Order {
+  @Id @GeneratedValue private Long id;
+  @Version private Long version;
+  @Embedded private CustomerId customerId;
+  @OneToMany(mappedBy="order", cascade=CascadeType.ALL, orphanRemoval=true)
+  private List<OrderItem> items = new ArrayList<>();
+  public void addItem(ProductId p, int qty) { items.add(new OrderItem(p, qty)); }
+}
+~~~
+
+### Pitfall production
+- @ManyToOne xuyen aggregate -> lazy loading trong view -> N+1.
+- Aggregate qua lon -> OptimisticLockException thuong xuyen.
+- Quen @Version -> lost update.
+
+### Tra loi mau khi phong van
+Aggregate la don vi consistency; mot transaction chi sua mot aggregate. Tham chieu aggregate khac bang id. Aggregate root mang @Version. Aggregate nen nho. Pitfall: aggregate lon gay contention, quen @Version gay lost update. Toi luon bat dau aggregate nho.
+
+> Senior tip: "One transaction, one aggregate" la quy tac vang.
+`,
+  follow: ['Khi nao dung pessimistic locking thay vi optimistic?', 'Lam sao xu ly conflict khi hai user cung sua aggregate?'],
+  tags: ['ddd', 'aggregate', 'jpa', 'optimistic-locking']
+},
+{
+  id: 'architecture-092',
+  topic: 'architecture',
+  level: 'lead',
+  q: '(lead) Domain event vs integration event: phat trong cung transaction (AbstractAggregateRoot/@DomainEvents), map sang integration event qua outbox, versioning; khi nao DDD la over-engineering?',
+  a: `**Tom tat:** Domain event la su kien trong cung BC, phat trong transaction qua @DomainEvents; integration event la su kien cross-BC/service, publish qua outbox sau commit; versioning schema de evolve. DDD la over-engineering khi domain don gian, team nho, thay doi it.
+
+### Domain event vs integration event
+- **Domain event**: xay ra trong mot BC, mang y nghia domain. Duoc publish trong cung transaction voi aggregate change.
+- **Integration event**: su kien cross-service/BC, dung de tich hop. Duoc publish sau commit, thuong qua outbox pattern.
+
+### Phat trong cung transaction (@DomainEvents)
+Spring Data: aggregate root implement @DomainEvents method tra ve collection event; framework publish sau save, trong transaction.
+
+### Map sang integration event qua outbox
+Sau commit, mot outbox table chua integration event. Mot relay doc outbox va publish len Kafka. Dam bao: aggregate change va outbox write cung transaction (atomic).
+
+### Versioning
+Integration event schema can versioning: them field optional, khong xoa field, dung schema registry. Version trong ten topic hoac event metadata.
+
+### Khi nao DDD la over-engineering
+- Domain don gian, CRUD chiem da so.
+- Team nho (< 5), thay doi requirement it.
+- Khong co domain expert, khong co ubiquitous language ro rang.
+- DDD dang gia: domain phuc tap, invariant nhieu, nhieu BC, team lon.
+
+### Pitfall production
+- Publish integration event truoc commit -> consumer thay data chua commit.
+- Khong versioning -> consumer break khi schema thay doi.
+- Event handler trong transaction lam transaction dai.
+- DDD ceremony cho CRUD don gian -> code phinh, velocity giam.
+
+### Tra loi mau khi phong van
+Domain event song trong BC, phat trong transaction; integration event cross-service, publish qua outbox sau commit. Versioning schema de evolve an toan. DDD la over-engineering khi domain don gian, team nho, thay doi it; dang gia khi invariant phuc tap, nhieu BC. Pitfall: publish truoc commit, thieu versioning, event handler lam transaction dai. Toi chon DDD theo do phuc tap domain.
+
+> Senior tip: Bat dau tu CRUD + modular monolith; chi refactor sang DDD khi pain point xuat hien. Premature DDD ton thoi gian hon premature optimization.
+`,
+  follow: ['Outbox pattern dam bao exactly-once the nao?', 'Schema registry va compatibility mode khac nhau the nao?'],
+  tags: ['ddd', 'domain-event', 'integration-event', 'outbox', 'versioning']
+}
+
 );
