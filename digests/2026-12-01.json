@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-01",
+  "intro": "Hôm nay nguồn tin chủ yếu là blog Spring, Inside Java và AWS What's New. Điểm nhấn: Spring AI 2.1 thay ChatMemory bằng Session API, JDK 28 đổi hành vi jlink --strip-debug, và AWS thêm các kiểm soát phòng ngừa lỗi khi deploy CloudFormation/CDK.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Spring AI 2.1: từ ChatMemory sang Session API, log sự kiện chỉ ghi thêm",
+      "title": "From ChatMemory to the Session API in Spring AI 2.1",
+      "url": "https://spring.io/blog/2026/11/30/spring-ai-chat-memory-to-session-api",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Session API thay thế {{ChatMemory}} trong Spring AI 2.1: hội thoại được ghi như một log {{SessionEvent}} chỉ append, gồm cả tool call và kết quả. Windowing hoặc compaction chỉ thay đổi view gửi cho model, không xoá lịch sử. {{ChatMemory}}, repository của nó và {{MessageChatMemoryAdvisor}} bị deprecate ở 2.1 và sẽ bị gỡ ở 3.0.0. Cần lưu ý: hội thoại cũ không tự migrate, system message không được lưu, session hết hạn sau 60 ngày mặc định và luôn cần session id.",
+      "why": "Nếu bạn đang làm chatbot/agent bằng Spring AI thì phải lên kế hoạch migrate trước 3.0. Cách thiết kế log bất biến cũng là bài học event sourcing áp dụng cho trạng thái agent.",
+      "interview_q": "Bạn thiết kế bộ nhớ hội thoại cho một agent chạy lâu như thế nào để vừa giới hạn context gửi model vừa không mất lịch sử?",
+      "related": ["ai-001", "spring-001"],
+      "tags": ["spring-ai", "agent"]
+    },
+    {
+      "title_vi": "JDK 28: jlink --strip-debug sẽ loại cả file debug symbol bên ngoài",
+      "title": "JDK 28: jlink strip-debug Plugin Filters External Debug Symbols - Quality Outreach Heads-up",
+      "url": "https://inside.java/2026/11/30/quality-heads-up/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Từ JDK 28, plugin {{strip-debug}} của jlink cũng loại các file debug symbol native bên ngoài (ví dụ {{.debuginfo}} trên Linux, {{.pdb}} trên Windows) khỏi image tạo ra. Trước đây chúng vẫn được copy vào. Chỉ ảnh hưởng khi module nguồn có file debug ngoài, như JDK build với {{--with-native-debug-symbols=external}}. Muốn giữ lại thì thay {{--strip-debug}} bằng {{--strip-java-debug-attributes --strip-native-debug-symbols=exclude-debuginfo-files}}.",
+      "why": "Team đóng gói runtime tuỳ biến bằng jlink cho container sẽ thấy image nhỏ hơn, nhưng mất symbol nếu cần phân tích crash native; nên kiểm tra khi thử bản early-access.",
+      "interview_q": "Bạn giảm kích thước Docker image cho một service Java như thế nào (jlink, base image, layer), và đánh đổi gì về khả năng debug?",
+      "related": ["jvm-001", "devops-001"],
+      "tags": ["jlink", "jdk28"]
+    },
+    {
+      "title_vi": "AWS CloudFormation và CDK thêm 88 proactive control chống lỗi mất dữ liệu khi deploy",
+      "title": "AWS CloudFormation and CDK expand AWS-managed proactive controls for data protection and business continuity",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/11/cloudformation-cdk-proactive-controls/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "AWS thêm 88 control do AWS quản lý cho CloudFormation và CDK, tập trung vào bảo vệ dữ liệu và tính liên tục. Một số control kiểm tra tài nguyên còn được dùng hay không: ví dụ template xoá một bảng DynamoDB còn traffic sẽ bị cảnh báo ngay ở change set preview. Mặc định bật ở chế độ Warn trong mọi account, có thể chuyển sang Fail để chặn deploy; áp dụng cho CDK và SAM, cấu hình hàng loạt qua StackSets. Không tính phí thêm, trừ các Region ở Trung Quốc.",
+      "why": "Dev backend thường deploy hạ tầng bằng IaC; lớp kiểm tra này giảm rủi ro xoá nhầm database hay queue đang chạy production.",
+      "interview_q": "Bạn bảo vệ database production khỏi bị xoá hoặc thay thế nhầm khi thay đổi template IaC bằng những lớp kiểm soát nào?",
+      "related": ["aws-001", "devops-002"],
+      "tags": ["cloudformation", "iac"]
+    },
+    {
+      "title_vi": "Amazon OpenSearch hỗ trợ vector search quy mô nghìn tỷ trong một domain",
+      "title": "Amazon OpenSearch Service now supports trillion-scale vector search with fast, accurate results",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/11/opensearch-trillion-scale-vectors/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "OpenSearch Service (3.9 trở lên, instance OI2) cho phép lưu và tìm kiếm vector ở quy mô nghìn tỷ trong một domain, với p90 dưới 25 ms cho dữ liệu hot và recall trên 90%. AWS nói chi phí trên mỗi vector thấp hơn hơn 40 lần so với cấu hình mặc định nhờ tiered storage, vector {{half_float}}, mã 1-bit kèm rescoring, và tìm kiếm tối ưu bộ nhớ. Có sẵn ở 12 Region.",
+      "why": "RAG và semantic search trong dịch vụ Java thường đụng giới hạn chi phí khi số vector lớn; các kỹ thuật nén và phân tầng này là phần cần hiểu khi chọn vector store.",
+      "interview_q": "Bạn thiết kế hệ thống semantic search cho hàng trăm triệu tài liệu như thế nào để cân bằng recall, latency và chi phí?",
+      "related": ["ai-002", "aws-002"],
+      "tags": ["opensearch", "vector-search"]
+    },
+    {
+      "title_vi": "AWS Certificate Manager ra gói Essentials và Pro: quản lý chứng chỉ tập trung toàn organization",
+      "title": "AWS Certificate Manager announces Essentials and Pro plans",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/11/aws-certificate-manager-essentials-pro-plans/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "ACM plans cho phép team bảo mật xem một danh sách chung các chứng chỉ public, private và imported của cả organization, và thao tác lên chứng chỉ ở account thành viên mà không phải đăng nhập từng account. Có thêm thông tin nơi chứng chỉ đang được dùng. Gói Pro bổ sung chứng chỉ phát hành trực tiếp từ AWS Private CA. Cần AWS Organizations, không có phí tối thiểu; bài không nêu mức giá cụ thể từng gói.",
+      "why": "Chứng chỉ hết hạn là nguyên nhân sự cố production quen thuộc; hiểu cách quản lý chứng chỉ tập trung giúp bạn trả lời tốt các câu hỏi vận hành và bảo mật.",
+      "interview_q": "Làm sao để không bao giờ bị sự cố do TLS certificate hết hạn trong một hệ thống nhiều microservice và nhiều account?",
+      "related": ["security-001", "aws-003"],
+      "tags": ["acm", "tls"]
+    },
+    {
+      "title_vi": "This Week in Spring 1/12: Spring AI 2.1 DecisionModel, BootUI 2.6 và nghiên cứu AI agent đọc bytecode thư viện JVM",
+      "title": "This Week in Spring - December 1st, 2026",
+      "url": "https://spring.io/blog/2026/12/01/this-week-in-spring-december-1st-2026",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Bản tổng hợp tuần của Josh Long nhắc Spring AI 2.1 (ChatClient, RAG, tool calling, session memory, MCP, observability) và API DecisionModel cho câu hỏi yes/no, lựa chọn hay chấm điểm kèm xác suất. BootUI 2.6.0 là console phát triển chạy local cho Spring Boot, không thu telemetry. Một nghiên cứu 99 lần chạy agent cho thấy agent thường đọc bytecode bằng {{javap}} khá rẻ; token tăng chủ yếu khi thiếu thông tin buộc phải thêm lượt.",
+      "why": "Cho biết hướng đi của hệ sinh thái Spring trong tuần và cách AI coding agent làm việc với thư viện JVM, hữu ích khi bạn dùng agent trong dự án Java.",
+      "interview_q": "Khi dùng AI coding agent trên codebase Spring lớn, bạn cung cấp ngữ cảnh và kiểm soát chất lượng đầu ra như thế nào?",
+      "related": ["spring-002", "ai-003"],
+      "tags": ["spring", "weekly"]
+    }
+  ]
+}

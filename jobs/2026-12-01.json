@@ -1,0 +1,253 @@
+{
+  "date": "2026-12-01",
+  "intro": "Hôm nay mạng chỉ cho truy cập một số trang tuyển dụng nên đa số tin lấy từ Joboko; cả 9 tin dưới đây đều đã đăng trong những ngày trước và tôi kiểm tra lại vẫn còn hạn (8 tin Hà Nội, 1 tin TP.HCM). VinFast Service, GPBank, CMC Global và GEM sắp hết hạn trong tuần này (3–8/12).",
+  "editor": "claude",
+  "items": [
+    {
+      "title": "Lập trình Java (Hệ sinh thái) – 7 vị trí",
+      "company": "Công ty CP Giải pháp Thanh toán Việt Nam (VNPAY)",
+      "url": "https://vn.joboko.com/viec-lam-lap-trinh-java-he-sinh-thai-xvi6854885",
+      "source": "Joboko",
+      "location": "Hà Nội (onsite, Láng Hạ)",
+      "level": "mid",
+      "salary": "Thoả thuận",
+      "skills": [
+        "Java",
+        "Spring",
+        "PostgreSQL",
+        "Redis",
+        "Kafka",
+        "Docker"
+      ],
+      "summary": "Khối Công nghệ, phòng Dịch vụ trực tuyến của VNPAY tuyển 7 lập trình Java cho hệ sinh thái thanh toán. Yêu cầu Java core vững, Spring, SQL/PL-SQL tốt kèm PostgreSQL và NoSQL (Redis, Elasticsearch, MongoDB), có RabbitMQ hoặc Kafka, Docker, đọc tài liệu kỹ thuật tiếng Anh và biết dùng công cụ AI trong công việc. Hạn nộp 25/12/2026. (vẫn mở)",
+      "prep": "Ôn Spring, tối ưu truy vấn và index PostgreSQL, caching với Redis, messaging (Kafka/RabbitMQ) và idempotency trong thanh toán. Chuẩn bị ví dụ dùng AI tool trong công việc.",
+      "topics": [
+        "spring",
+        "db",
+        "banking"
+      ],
+      "tags": [
+        "fintech"
+      ]
+    },
+    {
+      "title": "Trưởng nhóm Java Developer (Java Team Lead) (vẫn mở)",
+      "company": "Công ty CP Công nghệ Tinh Vân",
+      "url": "https://vn.joboko.com/viec-lam-truong-nhom-java-developer-xvi6839053",
+      "source": "Joboko",
+      "location": "Hà Nội (onsite, Cầu Giấy / Hoàn Kiếm)",
+      "level": "lead",
+      "salary": "Tới 28 triệu/tháng, thưởng dự án tới 14,5 tháng lương/năm",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "Microservices",
+        "Redis",
+        "Kafka",
+        "PostgreSQL"
+      ],
+      "summary": "Tuyển trưởng nhóm Java, cần ít nhất 4 năm backend và 2 năm làm team lead. Yêu cầu Spring Boot, cấu trúc dữ liệu và giải thuật, MySQL/PostgreSQL/MongoDB, REST, microservices, Redis, Kafka, Agile/Scrum; Docker/Kubernetes, cloud và kinh nghiệm tài chính-thanh toán là điểm cộng. Hạn nộp 13/12/2026.",
+      "prep": "Chuẩn bị câu chuyện dẫn dắt team (phân việc, code review, mentoring), thiết kế microservices và xử lý sự cố. Ôn Kafka và Redis ở mức kiến trúc.",
+      "topics": [
+        "microservices",
+        "behavioral",
+        "spring"
+      ],
+      "tags": [
+        "lead"
+      ]
+    },
+    {
+      "title": "Java Developer Lead (dự án số hoá chi nhánh) (vẫn mở)",
+      "company": "Công ty CP Công nghệ Alphaway",
+      "url": "https://vn.joboko.com/viec-lam-java-developer-lead-xvi6836335",
+      "source": "Joboko",
+      "location": "Hà Nội (Hai Bà Trưng / Cầu Giấy)",
+      "level": "lead",
+      "salary": "20–26 triệu",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "REST",
+        "Microservices",
+        "Oracle",
+        "MySQL"
+      ],
+      "summary": "Vị trí Java lead cho các dự án tài chính, ngân hàng, chứng khoán hoặc bảo hiểm. Yêu cầu từ 2 năm kinh nghiệm, Java core, Spring Boot, REST API, microservices, Oracle hoặc MySQL, Git và quy trình Agile; kinh nghiệm dự án tài chính được nêu là yêu cầu. Hạn nộp 12/12/2026.",
+      "prep": "Ôn nghiệp vụ ngân hàng/chứng khoán cơ bản, transaction và isolation level, thiết kế REST API, cách chia task và review code cho nhóm nhỏ.",
+      "topics": [
+        "spring",
+        "banking",
+        "db"
+      ],
+      "tags": [
+        "finance"
+      ]
+    },
+    {
+      "title": "Middle Java Developer (fullstack) (vẫn mở)",
+      "company": "Công ty CP Đầu tư Công nghệ và Thương mại Softdreams",
+      "url": "https://vn.joboko.com/viec-lam-middle-java-developer-fullstack-xvi6652043",
+      "source": "Joboko",
+      "location": "Hà Nội (Yên Hoà, Phạm Hùng)",
+      "level": "mid",
+      "salary": "Thoả thuận",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "Spring Data JPA",
+        "Hibernate",
+        "Microservices",
+        "Redis",
+        "Kafka"
+      ],
+      "summary": "Cần ít nhất 3 năm backend Java với Spring Boot/MVC/Data JPA/Hibernate/Security, SQL và tối ưu truy vấn, microservices, REST, JUnit và Mockito. Ưu tiên Redis, Kafka/RabbitMQ, MongoDB, Docker, Kubernetes, CI/CD và tracing. Hạn nộp 31/12/2026.",
+      "prep": "Ôn Hibernate (N+1, lazy loading, transaction), Spring Security, viết unit test với Mockito và các design pattern thường hỏi.",
+      "topics": [
+        "jpa",
+        "spring",
+        "testing"
+      ],
+      "tags": [
+        "product"
+      ]
+    },
+    {
+      "title": "Senior Java Developer (nền tảng dịch vụ xe điện) (vẫn mở)",
+      "company": "VinFast Service (Vingroup)",
+      "url": "https://vn.joboko.com/viec-lam-senior-java-developer-xvi6756957",
+      "source": "Joboko",
+      "location": "Hà Nội (Gia Lâm, Vinhomes Ocean Park)",
+      "level": "senior",
+      "salary": "Thoả thuận",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "Spring Cloud",
+        "Kafka",
+        "PostgreSQL",
+        "AWS",
+        "OAuth2"
+      ],
+      "summary": "Yêu cầu 4–10 năm kinh nghiệm: Spring Boot/Security/Cloud, thiết kế REST API, microservices, DDD và kiến trúc hướng sự kiện, Kafka hoặc MQTT, OAuth2/OIDC, SQL nâng cao, tích hợp CRM, SAP, cổng thanh toán và các dịch vụ AWS (EKS/ECS, Lambda, RDS, IoT Core). Hạn nộp 07/12/2026, gần hết hạn.",
+      "prep": "Ôn event-driven và DDD, OAuth2/OIDC, thiết kế schema và index PostgreSQL, vẽ sequence diagram cho tích hợp hệ thống. Ôn AWS cơ bản (EKS, API Gateway, RDS).",
+      "topics": [
+        "microservices",
+        "aws",
+        "security"
+      ],
+      "tags": [
+        "automotive"
+      ]
+    },
+    {
+      "title": "Java Developer (Expert) – ngân hàng (vẫn mở)",
+      "company": "Ngân hàng TM TNHH MTV Kỷ Nguyên Thịnh Vượng (GPBank)",
+      "url": "https://vn.joboko.com/viec-lam-java-developer-expert-xvi6752989",
+      "source": "Joboko",
+      "location": "Hà Nội (Hoàn Kiếm)",
+      "level": "lead",
+      "salary": "Thoả thuận",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "React",
+        "Microservices",
+        "MongoDB",
+        "Docker",
+        "AWS"
+      ],
+      "summary": "Vị trí chuyên gia cần hơn 8 năm full-stack, hơn 5 năm Java với Spring/Spring Boot và CSDL quan hệ hoặc NoSQL, giao diện React/Angular, thiết kế API-first, microservices theo DDD, hệ thống hướng sự kiện, CI/CD, Docker, cloud (ưu tiên AWS). Tiếng Anh bắt buộc, kinh nghiệm ngân hàng được ưu tiên. Hạn nộp 07/12/2026.",
+      "prep": "Chuẩn bị trình bày kiến trúc hệ thống ngân hàng bạn từng làm, DDD, event-driven, bảo mật API và CI/CD; luyện trả lời tiếng Anh.",
+      "topics": [
+        "architecture",
+        "banking",
+        "english"
+      ],
+      "tags": [
+        "bank"
+      ]
+    },
+    {
+      "title": "Java Developer (Middle – Senior) (vẫn mở)",
+      "company": "CMC Global",
+      "url": "https://vn.joboko.com/viec-lam-ha-noi-java-developer-middle-senior-xvi6721916",
+      "source": "Joboko",
+      "location": "Hà Nội (Hoàng Quốc Việt, Cầu Giấy)",
+      "level": "senior",
+      "salary": "Thoả thuận",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "REST",
+        "PostgreSQL",
+        "SQL Server",
+        "Kubernetes"
+      ],
+      "summary": "Cần từ 3 năm Java backend/fullstack với Java 8+, Spring Boot, REST, SQL Server hoặc PostgreSQL, tích hợp hệ thống, code review và mentoring, tiếng Anh tốt cho nhóm quốc tế. Ưu tiên biết công cụ AI hỗ trợ lập trình, cloud, CI/CD và Kubernetes. Hạn nộp 03/12/2026, sắp hết hạn.",
+      "prep": "Ôn Spring Boot, REST và tối ưu SQL, luyện giao tiếp tiếng Anh kỹ thuật, chuẩn bị ví dụ review code và hướng dẫn đồng đội.",
+      "topics": [
+        "spring",
+        "english",
+        "db"
+      ],
+      "tags": [
+        "outsource"
+      ]
+    },
+    {
+      "title": "Java Technical Lead (vẫn mở)",
+      "company": "GEM Careers",
+      "url": "https://vn.joboko.com/viec-lam-java-technical-lead-xvi6765576",
+      "source": "Joboko",
+      "location": "Hà Nội",
+      "level": "lead",
+      "salary": "Thoả thuận (phúc lợi ghi tối đa 55 triệu)",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "Microservices",
+        "Kafka",
+        "Redis",
+        "Kubernetes"
+      ],
+      "summary": "Tối thiểu 5 năm Java; Java 8/11/17+, Spring Boot, REST, microservices và hệ thống phân tán, SQL, OOP/SOLID, kinh nghiệm dẫn dắt kỹ thuật, tiếng Anh tốt để làm việc với khách hàng quốc tế. Ưu tiên ngân hàng/fintech, hệ thống giao dịch lớn, Kafka/RabbitMQ, Redis, Docker/Kubernetes, OAuth2 và monitoring. Hạn nộp 08/12/2026.",
+      "prep": "Ôn thiết kế hệ thống giao dịch khối lượng lớn, high availability, observability và OAuth2/OIDC; chuẩn bị ví dụ dẫn dắt kỹ thuật.",
+      "topics": [
+        "architecture",
+        "microservices",
+        "english"
+      ],
+      "tags": [
+        "lead"
+      ]
+    },
+    {
+      "title": "Senior Java Developer (vẫn mở)",
+      "company": "VORTECH SERVICE COMPANY LIMITED",
+      "url": "https://vn.joboko.com/viec-lam-senior-java-developer-xvi6839296",
+      "source": "Joboko",
+      "location": "TP.HCM (An Khánh, Trần Bạch Đằng)",
+      "level": "senior",
+      "salary": "Thoả thuận",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "JPA",
+        "PostgreSQL",
+        "REST",
+        "JUnit"
+      ],
+      "summary": "Cần từ 5 năm Java 8+, Spring Boot/MVC/Data, JPA/Hibernate, PostgreSQL hoặc MySQL, thiết kế REST API, Maven/Gradle, Git và unit test. Ưu tiên microservices, Docker/Kubernetes, cloud, Kafka/RabbitMQ, CI/CD và bảo mật backend (có nhắc game web quy mô lớn). Hạn nộp 13/12/2026.",
+      "prep": "Ôn JPA/Hibernate, design pattern, REST API design và kiểm thử đơn vị; chuẩn bị ví dụ về bảo mật và hiệu năng backend.",
+      "topics": [
+        "spring",
+        "jpa",
+        "testing"
+      ],
+      "tags": [
+        "gaming"
+      ]
+    }
+  ]
+}
