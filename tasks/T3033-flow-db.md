@@ -1,6 +1,7 @@
 # T3033 — Vẽ sơ đồ `~~~flow` trực quan cho bài học track db
 
-Status: TODO
+Status: DONE
+Notes: Thêm sơ đồ ~~~flow vào lesson-db-010 (B+ tree tra cứu) và lesson-db-011 (WAL luồng ghi); sửa nhãn flow quá dài ở lesson-db-009. lessons-db.js node --check OK; validate không còn lỗi liên quan bài db (lỗi còn lại thuộc sd-problems.js và index-light.js không thuộc task).
 Agent: kilo
 Owns: `js/data/lessons-db.js`
 
@@ -20,3 +21,4 @@ Trong `js/data/lessons-db.js`, chọn **5–8 bài** có kiến trúc / luồng 
 - Xong: `Status: DONE`, Notes ghi id bài + số sơ đồ đã thêm/thay.
 
 ## Notes
+Reviewed-by: kilo (T3033R)

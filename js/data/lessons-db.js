@@ -582,6 +582,28 @@ try (Connection c = dataSource.getConnection()) {
 
 Mô phỏng deterministic không cần thread thật: danh sách slot đang dùng cùng số lượng chờ, và timeout được biểu diễn bằng kết quả thất bại thay vì sleep. Mục tiêu là hiểu capacity, không dựng lại scheduling hay timeout clock của HikariCP.
 
+### Vòng đời connection trong pool
+
+~~~flow
+title: Vòng đời connection trong pool
+dir: TB
+app[App Thread] --> borrow[borrow: Semaphore.tryAcquire]
+borrow --> have{Slot rảnh?}
+have --> got[Got slot, trả Connection] : có
+have --> wait[Vào hàng đợi FIFO, chờ connectionTimeout] : không
+got --> use[Dùng connection: query/update/trans] : có
+use --> release[release: Semaphore.release]
+release --> wake{Có thread chờ?}
+wake --> next[Đánh thức thread đầu, trao slot] : có
+wake --> idle[Slot về rảnh] : không
+idle --> evict{Ngồi im > idleTimeout?}
+evict --> close[Đóng connection, nhường RAM cho DB] : có
+evict --> keep[Giữ trong pool] : không
+keep --> lifetime{maxLifetime vượt quá?}
+lifetime --> rotate[Đổi connection mới trước firewall cắt] : có
+lifetime --> keep2[Giữ tiếp] : không
+~~~
+
 ### PostgreSQL và giới hạn kết nối
 Pool phía ứng dụng bảo vệ latency bằng cách giới hạn concurrency tới DB. PostgreSQL có giới hạn connection ({{max_connections}}, thường mặc định 100) và mỗi connection là một backend process riêng tiêu thụ bộ nhớ; một pool quá lớn trên nhiều instance nhân tổng số connection lên rất nhanh. Cần tính tổng pool của mọi replica cộng tác vụ nền, admin và headroom. PgBouncer có thể multiplex một số workload theo transaction pooling, nhưng session state và prepared statement cần xem xét theo mode.
 
@@ -1143,6 +1165,24 @@ T1 <--- T2        (T2 chờ khoá mà T1 đang giữ)
 chu trình: T1 -> T2 -> T1
 ~~~
 
+### Cơ chế phát hiện và phá vỡ deadlock
+
+~~~flow
+title: Deadlock: phát hiện chu trình và phá vỡ
+dir: TB
+t1[T1: khoá A, chờ B] --> timeout1{Chờ > deadlock_timeout?}
+t2[T2: khoá B, chờ A] --> timeout2{Chờ > deadlock_timeout?}
+timeout1 --> build[Dựng wait-for graph] : có
+timeout2 --> build : có
+build --> cycle{Phát hiện chu trình?}
+cycle --> victim[Chọn nạn nhân: ít undo / chi phí thấp] : có
+cycle --> cont[Tiếp tục chờ] : không
+victim --> abort[Abort victim, rollback, trả 40P01]
+abort --> retry[App retry: BEGIN mới, đọc lại, tính lại]
+retry --> lockorder[Khoá theo thứ tự cố định: id nhỏ trước]
+lockorder --> safe[Không còn chu trình wait-for]
+~~~
+
 T1 không nhả A vì chưa commit; T2 không nhả B vì chưa commit; cả hai cứ chờ. Chờ thêm cũng không bao giờ tự hết, nên database phải cắt vòng: đây là deadlock, định nghĩa hình thức là **chu trình trong wait-for graph**.
 
 ### Database phát hiện và phá vòng thế nào
@@ -1404,6 +1444,18 @@ Gộp lại thành quy tắc nhìn thấy — và cũng là hàm {{visible(row, 
 > Một tuple nhìn thấy được **khi và chỉ khi**: xmin được coi là đã commit theo snapshot, **và** xmax KHÔNG được coi là đã commit theo snapshot (xmax = 0 luôn thoả vế sau).
 
 Vế đầu trả lời "phiên bản này đã tồn tại chưa", vế sau trả lời "đã bị thay thế chưa". Một transaction abort thì mọi phiên bản nó sinh ra vĩnh viễn vô hình với tất cả mọi người.
+
+### Quy trình quyết định visibility của một tuple
+
+~~~flow
+title: MVCC: Tuple có nhìn thấy được không?
+dir: TB
+check[Tuple: xmin, xmax] --> born{xmin đã commit theo snapshot?}
+born --> gone_check{xmax đã commit theo snapshot?} : có
+born --> invisible[KHÔNG nhìn thấy: chưa sinh ra] : không
+gone_check --> invisible2[KHÔNG nhìn thấy: đã bị thay thế] : có
+gone_check --> visible[NHÌN THẤY: đã sinh, chưa thay] : không
+~~~
 
 ### SQL và EXPLAIN PostgreSQL
 
@@ -1709,6 +1761,28 @@ note File du lieu: page chua hang 42 van la trang cu, chua bi ghi
 Backend -> File du lieu: checkpoint sau nay moi ghi page do
 ~~~
 
+### Luồng commit và khôi phục sau crash
+
+~~~flow
+title: WAL: commit path và crash recovery
+dir: TB
+start[Transaction bắt đầu] --> upd_wal[UPDATE: sửa buffer + ghi WAL (LSN)]
+upd_wal --> commit[Client gửi COMMIT]
+commit --> wal_fsync[Ghi COMMIT record + fsync WAL]
+wal_fsync --> ok[Trả OK cho client]
+ok --> dirty[Dirty page trong RAM]
+dirty --> cp[Checkpoint: flush dirty page]
+wal_fsync --> crash{Crash?}
+crash --> before[Trước fsync COMMIT] : trước
+crash --> after[Sau fsync COMMIT] : sau
+before --> lost[Transaction biến mất]
+after --> redo[Recovery: đọc WAL từ checkpoint]
+redo --> has_commit{Có COMMIT record?}
+has_commit --> apply[REDO: áp dụng vào page] : có
+has_commit --> skip[Bỏ qua: chưa commit] : không
+apply --> consistent[Dữ liệu nhất quán]
+~~~
+
 Record COMMIT mà fsync đã hoàn thành chính là **điểm không thể đảo ngược**. Mọi thứ khác — ghi trang, dọn tuple chết, cập nhật thống kê — xảy ra sau đó và đổ vỡ cũng không mất dữ liệu đã commit. Vì transaction chỉ phải chờ đúng một fsync, PostgreSQL gom nhiều transaction đang chờ vào cùng một lần fsync (**group commit**); đó là lý do throughput commit tăng mạnh khi tải vừa phải.
 
 ### Crash ở từng thời điểm thì sao
@@ -1957,6 +2031,16 @@ Tìm 26: 26 >= 17 và < 35 -> xuống lá giữa -> thấy 26.
 Range [10, 36]: xuống lá chứa 10, đi dọc next tới khi khóa > 36.
 ~~~
 
+~~~flow
+title: Tìm khóa 26 trong B+ tree
+dir: TB
+root[ Root: 17 | 35 ] -> mid{ 26 >= 17 và < 35? }
+mid -> left[ Lá: 5 | 9 | 12 ]: không
+mid -> center[ Lá: 17 | 26 ]: có
+mid -> right[ Lá: 35 | 40 | 48 ]: không
+center -> found[ Thấy 26 ]
+~~~
+
 ### Insert và tách node (split)
 Khi chèn khóa mới, luôn chèn vào **lá** đúng vị trí:
 1. Từ gốc đi xuống theo khóa phân cách để tìm lá đích.
@@ -1976,6 +2060,33 @@ promoteKey = 9;            // COPY 9 lên cha (lá vẫn giữ 9)
 
 ### Range scan
 Truy vấn {{WHERE id >= 10 AND id <= 36}}: (1) tìm lá chứa biên dưới (10); (2) duyệt entry theo thứ tự, hết lá đi theo {{next}}; (3) dừng khi khóa > biên trên (36). Chỉ tốn 1 lần đi xuống cây cộng số lá cần đọc, nên {{ORDER BY}} và range predicate được B-tree hỗ trợ tốt.
+
+### Luồng Insert/Split và Range Scan trong B+ tree
+
+~~~flow
+title: B+ tree: Insert, Split và Range Scan
+dir: TB
+insert[Insert key=26] --> find[Đi từ gốc xuống lá theo separator]
+find --> leaf[Lá đích: 17 26 hoặc tràn]
+leaf --> full{Lá tràn > m-1 khóa?}
+full --> split_leaf[Split lá: chia đôi, copy key lên cha] : có
+full --> done[Chèn xong] : không
+split_leaf --> parent_full{Node cha tràn?}
+parent_full --> split_int[Split nội bộ: promote key giữa] : có
+parent_full --> done : không
+split_int --> root_full{Gốc tràn?}
+root_full --> new_root[Tạo gốc mới, chiều cao +1] : có
+root_full --> done : không
+new_root --> done
+
+range[Range scan 10 36] --> find_lo[Tìm lá chứa 10: binary search từ gốc]
+find_lo --> scan[Duyệt entry trong lá]
+scan --> next{key <= 36?}
+next --> next_leaf[next pointer sang lá bên] : co het la
+next --> collect[Thu thập value] : co trong la
+next_leaf --> scan
+collect --> scan
+~~~
 
 ### Trong PostgreSQL thật (khác mô phỏng)
 PostgreSQL dùng B-tree (biến thể Lehman & Yao) làm index mặc định, page 8 KB:
@@ -2305,6 +2416,20 @@ Luồng đơn giản hoá (1 transaction):
   (trang dữ liệu A,B có thể còn trong buffer, flush sau - checkpoint)
 
 LSN = Log Sequence Number: số thứ tự tăng dần của record trong log.
+~~~
+
+~~~flow
+title: Luồng ghi transaction với WAL
+dir: TB
+b[ BEGIN ] -> s1[ SET balance=80 (A) ]
+s1 -> l1[ Ghi log record LSN=1 ]
+l1 -> s2[ SET balance=120 (B) ]
+s2 -> l2[ Ghi log record LSN=2 ]
+l2 -> c[ COMMIT ]
+c -> l3[ Ghi log COMMIT LSN=3 ]
+l3 -> f[ fsync log xuống đĩa ]
+f -> ok[ Báo client "commit OK" ]
+ok --> d[ Trang dữ liệu flush sau (checkpoint) ]: async
 ~~~
 
 ### Crash xảy ra ở đâu?
@@ -3105,12 +3230,17 @@ Cơ chế tra cứu từng bước (ví dụ {{WHERE email = 'a@x.com'}} trên i
 
 Vì sao chiều cao thấp? **Fanout** (số nhánh/con trỏ con trong một node) lớn: một page 8KB chứa hàng trăm khóa nên cây 3-4 tầng đã chỉ mục được hàng tỷ hàng (mỗi tầng là một page đọc tiềm năng). Đây là khác biệt cốt lõi với cây nhị phân trong RAM (mỗi node 1 khóa, fanout 2, cao ~30 tầng cho 1 tỷ).
 
-~~~text
-                 [root: 100 | 500]          (internal)
-                /        |        \\
-        [10|40|70]   [120|300]   [520|800]  (internal/leaf)
-           ...          ...          ...
-  leaf: (8,TID)-(10,TID)-(12,TID) <-> (40,TID)-...  (sibling chain)
+~~~flow
+title: Tra cứu trong B-tree index
+dir: TB
+root[ Root: 100 | 500 ] -> i1[ 10 | 40 | 70 ]
+root -> i2[ 120 | 300 ]
+root -> i3[ 520 | 800 ]
+i1 -> leaf1[ leaf: (8,TID)-(10,TID)-(12,TID) ]
+i2 -> leaf2[ leaf: (40,TID)-... ]
+i3 -> leaf3[ leaf: (520,TID)-... ]
+leaf1 <-> leaf2: sibling chain
+leaf2 <-> leaf3
 ~~~
 
 ### Covering index (INCLUDE) và index-only scan
@@ -3660,6 +3790,29 @@ API -> Redis: SET product:42 json EX 600
 API -> API: trả kết quả cho client
 ~~~
 
+### Sơ đồ luồng Cache-aside với TTL và LRU Eviction
+
+~~~flow
+title: Cache-aside: đọc, ghi, TTL, LRU eviction
+dir: TB
+req[Request] --> cache_get[Cache GET key]
+cache_get --> hit{Hit?}
+hit --> return[Trả value] : có
+hit --> db_query[DB Query] : không
+db_query --> db_resp[DB trả kết quả]
+db_resp --> cache_set[Cache SET key, value, EX TTL]
+cache_set --> return
+cache_set --> lru_check{Cache > capacity?}
+lru_check --> evict[Evict LRU: đuổi key lâu không dùng] : có
+lru_check --> ok[Giữ nguyên] : không
+evict --> ok
+return --> ttl_check{Entry hết hạn?}
+ttl_check --> expire[Hết hạn: lazy delete/active expiration] : có
+ttl_check --> keep_alive[Giữ tiếp] : không
+expire --> miss_next[Lần sau: miss -> nạp lại]
+expire --> mem_free[RAM được thu hồi]
+~~~
+
 1. Ứng dụng hỏi cache trước bằng key đã thống nhất.
 2. Miss thì ứng dụng đọc nguồn chính.
 3. Ghi kết quả vào cache **kèm TTL** để lần sau trúng.
@@ -4038,6 +4191,29 @@ Cache --> Thread B: đúng future đó
 Thread A -> Thread A: chạy loader một lần
 Thread A -> Cache: future.complete(value)
 Cache --> Thread B: join nhận cùng value
+~~~
+
+### Sơ đồ thuật toán Single-flight
+
+~~~flow
+title: Single-flight: gộp loader theo key
+dir: TB
+call[get(key, loader)] --> map_get[map.get(key)]
+map_get --> has_future{Future đã có?}
+has_future --> join[future.join(): chờ kết quả] : có
+has_future --> create[create CompletableFuture] : không
+create --> put[map.putIfAbsent(key, mine)]
+put --> winner{putIfAbsent trả null?}
+winner --> run[Thread thắng: chạy loader.apply(key)] : có (thread thắng)
+winner --> wait[Thread khác: nhận future, join] : không
+run --> success{Loader thành công?}
+success --> complete[future.complete(value)] : có
+success --> error[completeExceptionally + remove] : không
+complete --> cache[Future thành công làm cache entry]
+join --> result[Nhận value hoặc lỗi]
+wait --> result
+cache --> next_call[Lần gọi sau: thấy future done, lấy ngay]
+error --> retry[Lần sau: thử lại loader]
 ~~~
 
 ### Hoạt động từng bước
