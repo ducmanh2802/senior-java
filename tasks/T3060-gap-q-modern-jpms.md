@@ -1,6 +1,6 @@
 # T3060 — 3 câu hỏi Senior Java (modern) vào q-java.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-java.js`
 
@@ -31,3 +31,12 @@ Mỗi câu theo AGENTS.md mục 4 và 6: `**Tóm tắt:**` → cơ chế bên tr
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+- Đã thêm 3 câu (id nối tiếp lớn nhất topic là modern-085 → modern-086/087/088):
+  - modern-086 (senior): JPMS khi nâng cấp — module-info, exports vs opens, requires transitive/static, classpath vs module path, unnamed/automatic module, split package, vì sao Spring/Hibernate cần opens.
+  - modern-087 (senior): jdeps + jlink dựng custom runtime cho image Docker Spring Boot (fat jar chạy classpath), --add-modules, đo image trước/sau, bẫy thiếu module (jdk.crypto.ec, java.naming, java.instrument, jdk.unsupported).
+  - modern-088 (lead): strong encapsulation JDK 17 (JEP 403, gỡ --illegal-access), chẩn đoán InaccessibleObjectException, sửa đúng bằng nâng thư viện hoặc --add-opens hẹp (ALL-UNNAMED) thay vì mở toang java.base.
+- Góc mới, không trùng: các câu migrate/strong-encapsulation sẵn có (core-035, modern-030/038/046, core-094...) nói ở mức lộ trình; 3 câu này đi sâu JPMS internals, jlink runtime và chẩn đoán InaccessibleObjectException — phần ngân hàng gần như chưa có.
+- refs đã kiểm: `node scripts/check-links.mjs q-java.js` → Links 91 · hỏng 0 · cảnh báo 0.
+- Nghiệm thu: `node --check` OK; `node scripts/build-light-index.js`; `node scripts/validate.js` → OK — không có lỗi. Không commit.
+- Chỉ sửa file sở hữu `js/data/q-java.js` (chỉ THÊM, không đụng mục cũ).
+Reviewed-by: kilo (T3060R)

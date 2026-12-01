@@ -15479,6 +15479,233 @@ API reporting: method exportRows(List<? extends Row> rows) cho phép caller truy
     { type: 'doc', title: 'Java Generics: Wildcards', url: 'https://docs.oracle.com/javase/tutorial/java/generics/wildcards.html' }
   ]
 },
+{
+  id: 'modern-086',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Khi nâng cấp một dự án Spring Boot lớn, bạn có nên đưa code lên module system (JPMS) không? Giải thích module-info, exports vs opens, requires transitive/static, classpath vs module path, unnamed/automatic module, split package, và vì sao Spring/Hibernate cần opens cho reflection.',
+  a: `**Tóm tắt:** JPMS (Java Platform Module System - hệ thống module chính thức của Java 9) thêm một tầng đóng gói nằm trên cả package: mỗi module khai báo trong {{module-info.java}} những package nào {{exports}} (cho module khác truy cập kiểu) và {{opens}} (cho phép reflection). Phần lớn dự án Spring Boot chạy trên **classpath** (gồm unnamed module - module không tên) nên không cần module-info; chỉ khi lên **module path** (module có tên) mới phải khai báo, và khi đó Spring/Hibernate dùng reflection đọc field private nên bắt buộc {{opens}}. Split package (hai module cùng chứa một package trùng tên) là lỗi hay gặp nhất khi modularize.
+
+### Thuật ngữ (giải thích lần đầu)
+- **JPMS:** hệ thống module của Java từ Java 9, chia code thành các module có ranh giới rõ ràng.
+- **Module:** một nhóm package có tên, khai báo phụ thuộc và quyền truy cập; đóng gói thành một jar có {{module-info.class}}.
+- **{{module-info.java}}:** file đặc biệt nằm ở gốc source, mô tả {{requires}}, {{exports}}, {{opens}}.
+- **Classpath:** đường dẫn phẳng chứa các jar/class; mọi class đều "nhìn thấy" nhau.
+- **Module path:** đường dẫn chứa các module có tên; JVM kiểm tra {{requires}}/{{exports}} lúc biên dịch và chạy.
+- **Unnamed module (module không tên):** mọi thứ trên classpath; đọc được tất cả module và được mọi module đọc.
+- **Automatic module (module tự động):** một jar thường đặt trên module path; tên suy từ tên file; {{exports}} mọi package và đọc mọi module.
+- **Split package:** hai module khác nhau cùng chứa một package trùng tên, JVM báo lỗi.
+- **Reflection:** cơ chế đọc/gọi class, method, field lúc runtime; {{setAccessible(true)}} bỏ kiểm tra truy cập.
+- **{{exports}} vs {{opens}}:** exports mở package cho truy cập kiểu (compile-time và runtime); opens chỉ mở cho reflection (runtime), không cho truy cập kiểu.
+
+### Vì sao cần module - cơ chế bên trong
+1. Trước Java 9, classpath phẳng, không có cách nào nói "package này là API công khai, package kia là nội bộ". Một thư viện vô tình dùng class nội bộ của thư viện khác, đến khi nâng cấp là vỡ. Module giải quyết bằng **reliable configuration** (biết trước thiếu module nào) và **strong encapsulation** (chỉ package được export mới truy cập được).
+2. Ví dụ {{module-info.java}}:
+~~~java
+module com.example.bank {
+    requires java.sql;                       // dùng JDBC
+    requires transitive com.example.common;  // module khác require bank sẽ thấy common
+    requires static lombok;                  // chỉ cần lúc compile (annotation)
+    exports com.example.bank.api;            // package API cho module khác dùng
+    opens com.example.bank.dto;              // cho reflection (Spring/Jackson) vào DTO
+}
+~~~
+3. **exports vs opens:** nếu chỉ {{exports}}, module khác gọi được class/method public nhưng KHÔNG được {{setAccessible}} vào field private. {{opens}} mở package cho reflection mà không biến nó thành API chính thức. Spring (DI qua field), Hibernate (truy cập field), Jackson (deserialize) đều cần opens.
+4. **requires transitive:** nếu {{bank}} khai báo {{requires transitive common}} thì module nào {{requires bank}} tự động thấy {{common}} mà không phải khai báo lại. Dùng khi API của bạn trả về kiểu từ module kia (ví dụ method trả {{Money}} của common).
+5. **requires static:** phụ thuộc chỉ cần lúc biên dịch (ví dụ annotation của Lombok), lúc chạy không cần, nên module vẫn khởi động nếu thiếu.
+
+### Classpath vs module path
+- **Classpath (unnamed module):** không cần module-info; mọi jar đọc lẫn nhau; reflection vào JDK bị chặn từ Java 16/17. Fat jar của Spring Boot mặc định chạy kiểu này.
+- **Module path:** jar có module-info; JVM thực thi ranh giới; muốn dùng phải khai báo {{requires}}/{{exports}}.
+- **Automatic module:** jar cũ chưa có module-info nhưng đặt trên module path thì JVM coi là module tự động và export mọi package. Đây là cách migrate dần, đưa thư viện cũ lên module path mà chưa cần sửa.
+
+### Split package
+- Nếu thư viện A và B cùng chứa package {{com.example.util}} và cả hai là module (hoặc một module cộng unnamed), JVM hoặc javac báo lỗi split package.
+- Nguyên nhân hay gặp: một thư viện bị tách thành nhiều jar (api và impl) nhưng cùng package; hoặc code cũ để chung package.
+- Cách sửa: gộp vào một module, đổi tên package, hoặc để thư viện ở classpath (unnamed) thay vì module path.
+
+### Bảng trade-off
+| Phương án | Khi nào | Chi phí |
+|---|---|---|
+| Giữ classpath (unnamed) | Phần lớn dự án Spring Boot | Không đổi code; reflection vào JDK cần {{--add-opens}} khi lên 17+ |
+| Module path + automatic modules | Muốn kiểm soát phụ thuộc dần | Đặt jar lên module path, chưa cần module-info |
+| Module đầy đủ (module-info) | Thư viện/hệ thống lõi tự phát triển | Phải khai báo requires/exports/opens, tránh split package |
+
+### Pitfall production
+- **Quên opens cho DTO/entity:** Spring/Jackson/Hibernate ném {{InaccessibleObjectException}} hoặc không map được field.
+- **Split package từ thư viện cũ:** thêm một jar mới lên module path là vỡ build vì trùng package.
+- **Lombok/annotation processor:** dùng {{requires static}} để tránh lỗi lúc chạy.
+- **Fat jar Spring Boot:** chạy trên classpath, không có module-info; đừng cố ép module-info vào fat jar.
+
+### Ví dụ đời thực
+Một công ty fintech có service {{payment-core}} khoảng 180.000 dòng, 40 phụ thuộc. Khi lên Java 17, team thử đưa lên module path để "sạch". Lần build đầu: 12 lỗi split package từ 3 thư viện cũ (mỗi thư viện tách api/impl cùng package) và 27 lỗi {{InaccessibleObjectException}} lúc chạy vì DTO không {{opens}}. Sau 2 tuần: gộp 3 thư viện, thêm {{opens}} cho 5 package DTO, chuyển 6 thư viện chưa modular sang classpath (unnamed). Kết quả: build xanh, khởi động không lỗi, nhưng thời gian build tăng 8% do kiểm tra module. Team quyết định chỉ modularize phần lõi, giữ phần còn lại trên classpath.
+
+### Trả lời mẫu khi phỏng vấn
+"JPMS là hệ thống module của Java 9: mỗi module khai báo trong module-info những package exports, mở cho truy cập kiểu, và opens, mở cho reflection. Khác biệt cốt lõi so với classpath là strong encapsulation: chỉ package được export mới dùng được, nên thư viện không thể vô tình phụ thuộc class nội bộ của nhau. requires transitive để module khác thấy phụ thuộc gián tiếp, còn requires static cho phụ thuộc chỉ cần lúc compile như Lombok. Trong đa số dự án Spring Boot, fat jar chạy trên classpath, tức unnamed module, nên không cần module-info; nhưng khi lên module path, Spring và Hibernate dùng reflection đọc field private nên bắt buộc opens, nếu không sẽ InaccessibleObjectException. Automatic module giúp migrate dần: jar cũ đặt lên module path là export mọi package. Split package, tức hai module cùng chứa một package, là lỗi hay gặp nhất, thường do thư viện tách api/impl. Tôi thường chỉ modularize phần lõi và giữ phần còn lại trên classpath để tránh chi phí không cần thiết."
+
+> Senior tip: Đừng modularize "cho bằng bạn bằng bè". Với Spring Boot, classpath vẫn là mặc định hợp lý; chỉ lên module path khi bạn tự viết thư viện dùng chung và cần ranh giới thật. Nếu buộc dùng, luôn thêm {{opens}} cho package DTO/entity ngay từ đầu, vì quên nó là lỗi runtime khó đoán nhất.`,
+
+  follow: [
+    'exports và opens khác nhau thế nào, và vì sao Spring/Hibernate cần opens chứ không chỉ exports?',
+    'Automatic module và unnamed module khác nhau ra sao khi migrate một thư viện cũ lên module path?',
+    'Split package là gì, vì sao nó lỗi, và bạn xử lý thế nào khi gặp từ thư viện bên thứ ba?'
+  ],
+  tags: ['JPMS', 'module-info', 'exports', 'opens', 'split package', 'Spring', 'senior'],
+  refs: [
+    { type: 'doc', title: 'The Java Module System (Java Tutorials)', url: 'https://docs.oracle.com/javase/tutorial/java/javaOO/modules.html' }
+  ]
+},
+{
+  id: 'modern-087',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Bạn dùng jdeps và jlink như thế nào để dựng một custom runtime (runtime tự tạo) cho image Docker chạy Spring Boot, trong khi fat jar vẫn chạy trên classpath? --add-modules gồm những gì, đo kích thước image trước/sau ra sao, và bẫy thiếu module (jdk.crypto.ec, java.naming) là gì?',
+  a: `**Tóm tắt:** {{jdeps}} phân tích jar/class để biết code dùng module JDK nào; {{jlink}} ghép một tập module thành một runtime nhỏ gọn. Với Spring Boot fat jar chạy trên classpath, jdeps không tự suy ra hết nên thường phải liệt kê module bằng tay ({{--add-modules java.base,java.sql,java.naming,jdk.crypto.ec,...}}). Runtime jlink thường giảm image từ khoảng 480MB xuống khoảng 200MB, nhưng thiếu module (TLS mất {{jdk.crypto.ec}}, JNDI mất {{java.naming}}) gây lỗi lúc chạy chứ không lúc build.
+
+### Thuật ngữ (giải thích lần đầu)
+- **jdeps:** công cụ phân tích phụ thuộc, cho biết class/jar dùng package hay module JDK nào.
+- **jlink:** công cụ tạo runtime image (một JRE thu nhỏ) chỉ chứa các module bạn chọn.
+- **Custom runtime:** JRE tự tạo bằng jlink, thay cho JDK/JRE đầy đủ.
+- **{{--add-modules}}:** liệt kê các module đưa vào runtime.
+- **Fat jar:** jar "siêu béo" của Spring Boot chứa mọi thư viện, chạy bằng {{java -jar}}.
+- **{{jdk.crypto.ec}}:** module cung cấp thuật toán mật mã đường cong elliptic (EC) cho TLS hiện đại.
+- **{{java.naming}}:** module JNDI (tra cứu tài nguyên, datasource, LDAP).
+- **{{jdeps --print-module-deps}}:** in ra danh sách module mà một jar cần.
+
+### jdeps - cơ chế bên trong
+1. jdeps đọc bytecode, với mỗi class xem nó tham chiếu package nào, rồi map sang module JDK.
+2. Lệnh hay dùng:
+~~~bash
+# Xem module JDK mà một jar dùng, kể cả API nội bộ
+jdeps --jdk-internals --multi-release 17 app.jar
+# In danh sách module tối thiểu, dùng cho jlink
+jdeps --print-module-deps app.jar
+~~~
+3. Với fat jar Spring Boot: nó chạy trên classpath (unnamed module) nên jdeps trên fat jar cho kết quả "nhiều module" hoặc không đủ; thực tế hay chạy jdeps trên các thư viện con đã extract, hoặc liệt kê tay.
+
+### jlink - cơ chế bên trong
+1. jlink lấy danh sách module (luôn có java.base) và tạo runtime chỉ chứa chúng:
+~~~bash
+jlink --add-modules java.base,java.logging,java.sql,java.naming,java.management,jdk.crypto.ec --strip-debug --no-header-files --no-man-pages --compress=2 --output /opt/jdk-runtime
+~~~
+2. Dùng runtime đó để chạy app: {{/opt/jdk-runtime/bin/java -jar app.jar}}.
+3. Đo kích thước trước và sau:
+~~~bash
+du -sh /opt/jdk-runtime        # runtime jlink
+docker images app-jdk          # image dùng JDK đầy đủ
+docker images app-jlink        # image dùng runtime jlink
+~~~
+
+### Bảng trade-off
+| Phương án | Ưu | Nhược |
+|---|---|---|
+| Dùng JDK/JRE đầy đủ trong image | Đơn giản, không lo thiếu module | Image khoảng 450-500MB |
+| jlink runtime | Image khoảng 180-220MB, ít bề mặt tấn công | Phải liệt kê đúng module; thiếu module là lỗi runtime |
+| jlink + jdeps tự động | Cân bằng | Fat jar/classpath làm jdeps khó chính xác |
+
+### Bẫy thiếu module
+- **{{jdk.crypto.ec}}:** TLS handshake với server dùng chứng chỉ EC lỗi "no such algorithm" hoặc không bắt tay được. Rất hay gặp khi image chỉ có java.base.
+- **{{java.naming}}:** {{InitialContext}} lỗi khi lookup datasource hoặc JNDI.
+- **{{java.instrument}}:** agent (APM, profiler) không gắn được vào JVM.
+- **{{jdk.unsupported}}:** {{sun.misc.Unsafe}} không có, một số thư viện cũ lỗi.
+- **{{java.sql}}:** không có DriverManager và JDBC.
+
+### Pitfall production
+- Liệt kê thiếu module, service crash ngay request đầu chứ không phải lúc build.
+- Dùng jlink trên một phiên bản JDK khác với runtime mong muốn, gây mismatch class file.
+- Quên {{--strip-debug}} và {{--compress}} thì image không nhỏ như kỳ vọng.
+
+### Ví dụ đời thực
+Một team chạy 30 service Spring Boot trên base image {{eclipse-temurin:17-jre}} (image khoảng 470MB). Triệu chứng: registry tốn 1,2TB cho image, mỗi deploy kéo image mất 90 giây. Đội dùng {{jdeps --print-module-deps}} trên các jar con, ra danh sách 14 module; jlink tạo runtime 68MB. Image sau khi build (runtime cộng app) còn 195MB. Lần đầu một service báo lỗi TLS "Unsupported cipher" vì thiếu {{jdk.crypto.ec}}; thêm module là hết. Kết quả: image giảm 58%, thời gian kéo từ 90 giây xuống 28 giây, bề mặt tấn công nhỏ hơn.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng jdeps để biết code phụ thuộc module JDK nào, rồi jlink để tạo runtime chỉ chứa các module đó. Với Spring Boot fat jar chạy trên classpath, jdeps không suy ra đủ nên tôi thường chạy print-module-deps trên từng thư viện con, hoặc liệt kê tay các module cần: java.base, java.sql, java.naming, java.logging, java.management và jdk.crypto.ec cho TLS. jlink tạo runtime, tôi đo bằng du -sh và docker images trước sau; thực tế image giảm từ khoảng 470MB xuống 195MB. Bẫy hay gặp là thiếu module: jdk.crypto.ec làm TLS handshake lỗi, java.naming làm JNDI hay datasource lỗi, java.instrument làm agent không gắn được, và những lỗi này chỉ lộ lúc chạy request đầu chứ không lúc build. Vì vậy tôi luôn có smoke test cho TLS và datasource sau khi đổi base image, và pin phiên bản JDK để tránh mismatch."
+
+> Senior tip: Coi jlink là một phần của build có kiểm thử, không phải tối ưu suông. Danh sách module nên sinh từ jdeps cộng một danh sách "cứng" các module hay thiếu (jdk.crypto.ec, java.naming, java.instrument, jdk.unsupported) và kiểm bằng smoke test TLS + datasource; nếu không, bạn chỉ đổi một lỗi build thành một lỗi production.`,
+
+  follow: [
+    'Vì sao jdeps trên fat jar Spring Boot (chạy classpath) thường không đủ, và bạn lấy danh sách module bằng cách nào?',
+    'jdk.crypto.ec và java.naming thiếu thì triệu chứng là gì, và vì sao lỗi chỉ lộ lúc chạy?',
+    'Bạn làm sao để danh sách module không bị mục nát theo thời gian khi thêm thư viện mới?'
+  ],
+  tags: ['jdeps', 'jlink', 'custom runtime', 'Docker', 'jdk.crypto.ec', 'java.naming', 'Spring Boot', 'senior'],
+  refs: [
+    { type: 'doc', title: 'jlink (Java SE 17)', url: 'https://docs.oracle.com/en/java/javase/17/docs/specs/man/jlink.html' },
+    { type: 'doc', title: 'jdeps (Java SE 17)', url: 'https://docs.oracle.com/en/java/javase/17/docs/specs/man/jdeps.html' }
+  ]
+},
+{
+  id: 'modern-088',
+  topic: 'modern',
+  level: 'lead',
+  q: '(Lead) Strong encapsulation từ JDK 17 (JEP 403, cờ --illegal-access bị gỡ) ảnh hưởng thế nào khi lên Java 17/21? Bạn chẩn đoán InaccessibleObjectException ra sao, và sửa đúng bằng cách nâng thư viện hoặc --add-opens có phạm vi hẹp thay vì mở toang?',
+  a: `**Tóm tắt:** Từ Java 16 (JEP 396) strong encapsulation bật mặc định, và Java 17 (JEP 403) gỡ hẳn cờ {{--illegal-access}}; mọi truy cập reflection vào API nội bộ JDK ({{sun.*}}, các package không {{opens}}) ném {{InaccessibleObjectException}}. Chẩn đoán bằng cách đọc message (nêu rõ module/package bị chặn) cộng {{jdeps --jdk-internals}}; sửa đúng theo thứ tự: nâng thư viện, rồi {{--add-opens}} hẹp cho đúng package bằng {{ALL-UNNAMED}} kèm ticket, rồi {{--add-exports}}; tránh mở toang {{java.base}} hay cả module.
+
+### Thuật ngữ (giải thích lần đầu)
+- **Strong encapsulation (đóng gói mạnh):** JDK chỉ cho reflection vào package được {{opens}}; API nội bộ bị khoá.
+- **{{--illegal-access}}:** cờ cũ (Java 9-16) điều tiết mức cho phép truy cập; bị gỡ ở Java 17.
+- **{{InaccessibleObjectException}}:** lỗi ném khi {{setAccessible}} vào phần tử không được mở.
+- **{{--add-opens module/package=ALL-UNNAMED}}:** mở một package cho reflection từ module không tên (code của bạn).
+- **{{--add-exports}}:** mở package cho truy cập kiểu (compile-time) từ module khác.
+- **{{ALL-UNNAMED}}:** "mọi module không tên", tức code trên classpath.
+- **JEP 396 / JEP 403:** hai JEP siết encapsulation (16 bật mặc định, 17 gỡ cờ).
+
+### Dòng thời gian
+- Java 9: có encapsulation, nhưng {{--illegal-access=permit}} là mặc định (chỉ cảnh báo).
+- Java 16 (JEP 396): strong encapsulation mặc định; {{--illegal-access=permit}} vẫn tạm cho.
+- Java 17 (JEP 403): gỡ {{--illegal-access}}; không còn cách "cho phép" ngoài {{--add-opens}}/{{--add-exports}}.
+
+### Cơ chế lỗi bên trong
+1. Thư viện gọi {{Field.setAccessible(true)}} trên field private của một class JDK (ví dụ {{sun.nio.ch.FileChannelImpl}}).
+2. Nếu package đó không {{opens}} cho module của bạn, JVM ném {{InaccessibleObjectException}}.
+3. Message nêu rõ: "Unable to make ... accessible: module java.base does not opens ... to unnamed module".
+
+### Chẩn đoán
+1. Đọc stack trace và message để biết module/package bị chặn.
+2. Chạy {{jdeps --jdk-internals --multi-release 21 app.jar}} để liệt kê mọi chỗ dùng API nội bộ.
+3. Từ Java 16 trở xuống có thể dùng {{--illegal-access=debug}} để in chi tiết; từ 17 không còn cờ này, phải dựa vào message cộng jdeps.
+4. Phân biệt lỗi do thư viện (cần nâng) với lỗi do code của bạn (sửa code).
+
+### Sửa đúng - thứ tự ưu tiên
+1. **Nâng thư viện** lên bản hỗ trợ JDK mới (cách chính, bền vững).
+2. **{{--add-opens}} hẹp:** chỉ mở đúng package bị chặn, kèm ticket có hạn gỡ:
+~~~bash
+java --add-opens java.base/sun.nio.ch=ALL-UNNAMED -jar app.jar
+~~~
+3. **{{--add-exports}}** nếu chỉ cần truy cập kiểu (không {{setAccessible}}).
+4. **Tránh:** {{--add-opens java.base/ALL-UNNAMED}} (mở toang cả java.base) hoặc mở nhiều package cùng lúc, vì nó che lỗi khác và vỡ ở JDK sau.
+
+### Bảng trade-off
+| Cách sửa | Bền vững | Rủi ro |
+|---|---|---|
+| Nâng thư viện | Cao | Cần test tương thích |
+| {{--add-opens}} hẹp cộng ticket | Trung bình | Nợ kỹ thuật, phải dọn |
+| Mở toang {{java.base}} | Thấp | Che lỗi, vỡ JDK sau, bảo mật kém |
+
+### Pitfall production
+- Agent APM, Mockito, Kryo, CGLIB bản cũ reflection vào JDK gây lỗi lúc chạy.
+- Mở toang cho "hết lỗi" rồi không ai dọn, thành nợ kỹ thuật.
+- {{--add-opens}} chỉ đặt ở command line mà không vào Dockerfile/CI, nên môi trường production vẫn lỗi.
+
+### Ví dụ đời thực
+Một ngân hàng lên Java 17 với 14 service. Triệu chứng: 3 service khởi động lỗi {{InaccessibleObjectException}} từ Kryo (serialize) và một agent APM cũ. Điều tra: {{jdeps --jdk-internals}} chỉ ra Kryo dùng {{sun.nio.ch}}; message nêu package {{java.base/sun.nio.ch}}. Xử lý: nâng Kryo lên bản 5.x (hết 2 service), service còn lại thêm {{--add-opens java.base/sun.nio.ch=ALL-UNNAMED}} kèm ticket 2 tuần, và nâng agent APM. Kết quả: hết lỗi sau 3 sprint, không mở toang java.base, và một bài học: đưa {{--add-opens}} vào Dockerfile để production giống CI.
+
+### Trả lời mẫu khi phỏng vấn
+"Từ Java 16 strong encapsulation bật mặc định, và Java 17 gỡ hẳn cờ illegal-access, nên mọi reflection vào API nội bộ JDK ném InaccessibleObjectException. Khi gặp, tôi đọc message để biết module và package bị chặn, thường là java.base/sun.nio.ch hoặc java.util, rồi chạy jdeps --jdk-internals để liệt kê hết chỗ dùng API nội bộ. Cách sửa tôi ưu tiên theo thứ tự: nâng thư viện lên bản hỗ trợ JDK mới là bền nhất; nếu chưa có thì thêm add-opens hẹp đúng package đó gán ALL-UNNAMED kèm ticket có deadline để dọn; add-exports khi chỉ cần truy cập kiểu. Tôi tránh mở toang java.base hay gán nhiều package cùng lúc vì nó che các lỗi khác và sẽ vỡ ở JDK sau. Quan trọng là đưa add-opens vào Dockerfile và CI để production giống nhau, và luôn có smoke test cho TLS, datasource, serialize. Trong một lần migrate 14 service, nâng Kryo và agent APM giải quyết phần lớn, chỉ một service cần add-opens tạm."
+
+> Senior tip: Coi mỗi dòng {{--add-opens}} là một khoản nợ có lãi, không phải bản vá miễn phí. Ghi nó vào Dockerfile, gắn ticket có hạn, và đặt tiêu chí "gỡ được" khi thư viện lên bản mới; nếu không, đến bản JDK sau bạn sẽ mở toang cả java.base chỉ để chạy được, và đó là lúc security team gõ cửa.`,
+
+  follow: [
+    'Vì sao --add-opens hẹp tốt hơn mở toang java.base, và làm sao để không quên gỡ nó?',
+    'Bạn phân biệt thế nào lỗi do thư viện cần nâng với lỗi do code của bạn tự reflection?',
+    'Từ Java 17 không còn --illegal-access, bạn chẩn đoán InaccessibleObjectException bằng công cụ nào?'
+  ],
+  tags: ['strong encapsulation', 'JEP 403', 'InaccessibleObjectException', 'add-opens', 'Java 17', 'lead'],
+  refs: [
+    { type: 'doc', title: 'JEP 403: Strongly Encapsulate JDK Internals', url: 'https://openjdk.org/jeps/403' },
+    { type: 'doc', title: 'JEP 396: Strongly Encapsulate JDK Internals by Default', url: 'https://openjdk.org/jeps/396' }
+  ]
+},
 
 );
 
