@@ -12848,5 +12848,307 @@ Dự án WMS cho khách bán lẻ Hoa Kỳ, khách yêu cầu "hệ thống nh�
     'Khi wave quá lớn làm hệ thống chậm, bạn chia nhỏ wave thế nào mà không ảnh hưởng nhân viên kho?'
   ],
   tags: ['tech-lead', 'wave-picking', 'FIFO-FEFO', 'cycle-count', 'coding-standard', 'code-review', 'communication', 'requirements']
+},
+{
+  id: 'scenario-204',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Hệ thống multi-tenant (đa thuê bao) dùng chung một bảng orders 50 triệu dòng. Lúc 15:00 một kỹ sư chạy DELETE WHERE tenant_id = 123 (xoá nhầm dữ liệu của một tenant) thay vì WHERE tenant_id = 456. Bạn khôi phục dữ liệu tenant 123 thế nào mà không ảnh hưởng dữ liệu mới của các tenant khác, và giao tiếp ra sao?',
+  a: `**Tóm tắt:** Khác với xoá cả bảng, xoá một tenant trong multi-tenant **không thể restore đè lên production** vì đó sẽ xoá mất dữ liệu mới của 99 tenant khác. Giải pháp: PITR dựng instance phụ tới mốc trước 15:00, {{pg_dump --table=orders --where="tenant_id=123"}} chỉ dữ liệu tenant 123, nạp vào bảng tạm trên production, đối chiếu row count/checksum với replica/đối tác, rồi {{INSERT ... ON CONFLICT DO NOTHING}} merge ngược. Giao tiếp: xác định scope chỉ tenant 123, ETA theo dung lượng dữ liệu tenant đó.
+### Làm rõ yêu cầu
+- Xác nhận chính xác: **DELETE có WHERE tenant_id = 123** (xoá theo tenant) hay **DROP TABLE** (xoá cả bảng)? Scope ảnh hưởng bao nhiêu dòng, tenant nào?
+- Kiểm tra: có foreign key từ bảng khác trỏ vào orders (order_items, payments) không? Nếu có, xoá cascade hay restrict?
+- Thời điểm chính xác: log audit cho thấy lệnh chạy lúc 15:00:12, có múi giờ nào lệch không?
+- RPO/RTO mong đợi cho tenant này: tenant 123 có SLA khôi phục riêng không?
+### Tại sao KHÔNG restore cả bảng/DB
+Nếu bạn PITR restore toàn bộ DB tới 14:59 rồi promote làm primary, **mọi giao dịch của 99 tenant khác từ 15:00 đến giờ khôi phục sẽ mất** (có thể hàng nghìn đơn). Với multi-tenant, nguyên tắc là **restore sang instance phụ, lấy chỉ dữ liệu tenant bị mất, merge ngược**.
+### Cơ chế PITR cho multi-tenant (selective restore)
+PostgreSQL PITR khôi phục **toàn bộ cụm dữ liệu** (cụm = cluster = một instance PostgreSQL với nhiều database). Không thể PITR chỉ một bảng hay một tenant. Quy trình:
+1. **Dùng base backup + WAL archive** (đã có sẵn từ {{pg_basebackup}} + {{archive_command}} đẩy S3).
+2. **Dựng instance phụ** (VM/container riêng, cùng version PG), restore base backup, cấu hình {{recovery_target_time = '2026-11-29 14:59:30'}}, {{recovery_target_action = 'pause'}}.
+3. **Instance phụ lên được** ở trạng thái read-only tại mốc 14:59:30. Bây giờ tenant 123 còn nguyên vẹn.
+4. **Xuất chỉ dữ liệu tenant 123**:
+~~~bash
+pg_dump -h localhost -p 5433 -U postgres \
+  --table=orders \
+  --where="tenant_id = 123" \
+  --data-only --column-inserts \
+  -f /tmp/tenant_123_orders.sql
+~~~
+- {{--where}} lọc row tenant 123. {{--column-inserts}} an toàn hơn cho merge (có tên cột).
+- Nếu bảng lớn, dùng {{COPY}} thay {{INSERT}}: {{--format=custom}} + {{pg_restore --data-only --table=orders}}.
+5. **Nạp vào bảng tạm trên production**:
+~~~sql
+CREATE TEMP TABLE orders_tenant_123_restore (LIKE orders INCLUDING ALL);
+-- Nạp file SQL hoặc COPY vào bảng tạm
+~~~
+6. **Đối chiếu**: đếm dòng, checksum ({{md5(string_agg(...))}}), so với **read replica** (nếu replica chưa bị ảnh hưởng bởi DELETE) hoặc log CDC/Debezium.
+7. **Merge ngược**:
+~~~sql
+INSERT INTO orders (tenant_id, id, customer_id, amount, status, created_at, updated_at)
+SELECT tenant_id, id, customer_id, amount, status, created_at, updated_at
+FROM orders_tenant_123_restore r
+ON CONFLICT (id) DO NOTHING;  -- id là PK, tenant 123 không có id trùng với tenant khác
+~~~
+- {{ON CONFLICT DO NOTHING}} bỏ qua row đã tồn tại (dữ liệu mới ghi sau 15:00).
+- Nếu có FK cascade đã xoá order_items/payments, lặp lại quy trình cho các bảng con theo thứ tự cha → con.
+### Xác minh (verify trước khi mở traffic)
+- {{SELECT count(*) FROM orders WHERE tenant_id = 123}} so với số liệu trước sự cố (từ replica/CDC).
+- Chạy smoke test API của tenant 123: list orders, detail, tạo đơn mới.
+- Kiểm tra sequence {{orders_id_seq}} không bị lệch (DELETE không ảnh hưởng sequence, nhưng nếu có INSERT thủ công thì kiểm tra).
+### Giao tiếp (scope rõ ràng, không gây hoang mang)
+- **Nội bộ**: cập nhật 15 phút/lần. Nêu rõ: "Chỉ tenant 123 bị ảnh hưởng, 99 tenant khác hoạt động bình thường. Đang merge ngược dữ liệu tenant 123, ETA 20 phút."
+- **Tenant 123 (khách hàng)**: một kênh duy nhất (email/ticket). Nói trung thực: "Dữ liệu đơn hàng của quý khách lúc 15:00 bị xoá nhầm. Đang khôi phục từ backup, dự kiến xong 15:30. Dữ liệu mới sau 15:00 không bị ảnh hưởng." Không dùng thuật ngữ kỹ thuật sâu.
+- **Các tenant khác**: **KHÔNG thông báo** nếu không bị ảnh hưởng. Thông báo lan man gây mất uy tín.
+- **Sau sự cố**: post-mortem có quy trình review quyền xóa (two-person approval, thu quyền {{DELETE}} và chỉ cho xoá qua stored procedure bắt buộc {{WHERE tenant_id}}, hoặc trigger {{BEFORE DELETE}} chặn câu lệnh thiếu {{WHERE}}).
+### Trade-off & pitfall
+| Vấn đề | Rủi ro | Cách xử lý |
+|---|---|---|
+| Tenant 123 có dữ liệu mới sau 15:00 | Merge {{ON CONFLICT DO NOTHING}} giữ dữ liệu mới, dữ liệu cũ được khôi phục | Đúng, dữ liệu mới ưu tiên |
+| FK cascade xoá order_items | Phải restore cả bảng con | Lặp quy trình cho mỗi bảng con, theo thứ tự cha trước con |
+| Replica đã replay DELETE | Không dùng replica để đối chiếu | Dùng CDC log (Debezium) hoặc audit log application |
+| Base backup 12:00, WAL archive bị gián đoạn 14:00–14:30 | Mất dữ liệu 14:00–14:30 của tenant 123 | Đối soát với application log/CDC để bù thủ công phần thiếu |
+### Ví dụ đời thực
+Hệ thống SaaS multi-tenant 100 tenant, bảng orders 50 triệu dòng. 15:00 kỹ sư chạy {{DELETE FROM orders WHERE tenant_id = 123}} (quên {{AND status = 'CANCELLED'}}). Phát hiện 15:07 qua alert {{pg_stat_user_tables.n_tup_del}} spike. 15:10 dựng instance phụ từ base backup 12:00 + WAL archive S3, replay tới 14:59:30 (8 phút). {{pg_dump --where="tenant_id=123"}} ra 180k dòng (25MB). Nạp vào bảng tạm production, đối chiếu với CDC log Debezium: khớp 179.850 dòng, thiếu 150 dòng do WAL archive lag 30 giây. Bù 150 dòng từ CDC log thủ công. {{INSERT ... ON CONFLICT DO NOTHING}} merge 179.850 dòng, 0 conflict (vì tenant 123 không có đơn mới sau 15:00). Smoke test API tenant 123 pass. Mở traffic 15:28. Giao tiếp: tenant 123 nhận thông báo 15:15, cập nhật 15:30 xong. Các tenant khác không biết sự cố.
+### Trả lời mẫu khi phỏng vấn
+"Khi xoá nhầm dữ liệu một tenant trong multi-tenant, tôi tuyệt đối không restore đè lên production vì sẽ mất dữ liệu mới của các tenant khác. Tôi dùng PITR dựng instance phụ tới mốc ngay trước lệnh xoá, xuất chỉ dữ liệu tenant đó bằng pg_dump có mệnh đề WHERE, nạp vào bảng tạm trên production, đối chiếu với CDC log hoặc replica, rồi merge ngược bằng INSERT ON CONFLICT DO NOTHING. Điều này giữ nguyên dữ liệu mới của tenant đó (nếu có) và khôi phục dữ liệu cũ. Giao tiếp tôi tách biệt: tenant bị ảnh hưởng được báo chi tiết, các tenant khác không bị phiền toái. Cuối cùng post-mortem bổ sung safeguard: thu quyền {{DELETE}}, chỉ cho xoá qua stored procedure bắt buộc {{WHERE tenant_id}} và confirm hai người."
+### Cơ chế từng bước: pg_dump --where cho selective restore
+1. Instance phụ PITR lên ở 14:59:30 (read-only).
+2. {{pg_dump --table=orders --where="tenant_id = 123" --data-only --column-inserts}} → file SQL chỉ chứa row tenant 123.
+3. Trên production: {{CREATE TEMP TABLE orders_restore (LIKE orders INCLUDING ALL);}} → nạp file SQL.
+4. {{SELECT count(*), md5(string_agg(id::text, ',' ORDER BY id)) FROM orders_restore;}} → đối chiếu với CDC log.
+5. {{INSERT INTO orders SELECT * FROM orders_restore ON CONFLICT (id) DO NOTHING;}}
+6. Lặp cho order_items, payments (bảng con) theo thứ tự FK.
+7. Verify, smoke test, mở traffic.
+
+> Senior tip: multi-tenant PITR khác single-tenant ở chỗ **không được restore toàn bộ**. Luôn selective restore. Nếu không có WAL archive liên tục, RPO thực tế là base backup cuối (có thể mất 3h dữ liệu) — hãy setup WAL-G hoặc pgBackRest đẩy WAL liên tục sang S3, và test restore hằng quý.`,
+  follow: [
+    'Nếu tenant 123 có đơn mới được tạo sau 15:00 (trước khi phát hiện), ON CONFLICT DO NOTHING xử lý thế nào?',
+    'FK cascade đã xoá order_items, payments — bạn restore bảng con theo thứ tự nào và làm sao giữ referential integrity?',
+    'WAL archive bị gián đoạn 30 phút trước sự cố, mất dữ liệu tenant 123 trong khoảng đó — bạn bù từ đâu?'
+  ],
+  tags: ['multi-tenant', 'PITR', 'selective-restore', 'pg_dump', 'postgresql', 'incident', 'recovery']
+},
+{
+  id: 'scenario-205',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Sau deploy bản mới lúc 10:00, CPU service Java 17 tăng từ 30% lên 95% trên mọi pod, p99 từ 180ms lên 1.2s, throughput giảm 40%. GC log không có Full GC, heap sau GC ổn định, allocation rate bình thường. Thread dump cho thấy hầu hết thread http-nio đang RUNNABLE trong java.util.regex.Pattern.match. Bạn điều tra bằng JFR/async-profiler thế nào và sửa lỗi catastrophic backtracking?',
+  a: `**Tóm tắt:** CPU 95% + throughput giảm + thread dump tập trung ở {{Pattern.match}} = **catastrophic backtracking** (quay lùi tổn thương) trong regex mới thêm. Regex như {{(a+)+}} hoặc {{(.*)*}} trên input xấu khiến engine thử hàng triệu đường đi. Điều tra: {{async-profiler}} {{-e cpu}} flame graph cột rộng ở {{Pattern.match}} → JFR {{jdk.ExecutionSample}} xác nhận method nào gọi regex → đọc code regex + input thực tế → sửa thành possessive quantifier / atomic group / thay bằng parse thủ công.
+### Vì sao "CPU cao + throughput giảm + Pattern.match" = regex backtracking
+- **Code nóng bình thường**: method nghiệp vụ chiếm CPU, throughput giữ nguyên.
+- **Lock contention**: thread BLOCKED, wall-clock cao, cpu flame graph không thấy method nóng.
+- **Allocation rate cao**: GC thread chiếm CPU, {{async-profiler}} {{-e alloc}} thấy thủ phạm.
+- **Regex catastrophic backtracking**: thread RUNNABLE (đang chạy thực), CPU 100%, nhưng **progress gần như 0** vì engine đang thử tất cả hoán vị khớp. Throughput giảm vì mỗi request tốn giây thay vì ms.
+### Thuật ngữ
+- **Backtracking**: engine regex thử một nhánh, thất bại, quay lùi thử nhánh khác. Với pattern lồng quantifier {{(a+)+}} trên input {{aaaaX}}, số cách chia nhóm {{a}} tăng mũ.
+- **Catastrophic backtracking**: số bước backtracking tăng theo mũ độ dài input → CPU 100% cho một request.
+- **Possessive quantifier**: {{a++}} (Java) hoặc {{a*+}} — **không backtracking**, khớp tối đa rồi không nhường lại.
+- **Atomic group**: {{(?>...)}} — nhóm nguyên tử, không cho backtracking vào bên trong.
+### Điều tra bằng async-profiler (cpu) và JFR
+~~~bash
+# 1. async-profiler cpu flame graph (30-60s)
+./profiler.sh -e cpu -d 60 -f /tmp/cpu.html <pid>
+# Flame graph: cột rộng nhất là java.util.regex.Pattern.match, cha là method validate/parse của bạn.
+
+# 2. JFR: bật 60s, in ExecutionSample
+jcmd <pid> JFR.start name=regex duration=60s filename=/tmp/regex.jfr
+jfr print --events jdk.ExecutionSample /tmp/regex.jfr
+# Xem stack trace mẫu: Pattern.match → Matcher.find → YourValidator.validateXxx
+
+# 3. JFR: in RegexPatternCompile (nếu regex compile nhiều lần)
+jfr print --events jdk.RegexPatternCompile /tmp/regex.jfr
+~~~
+- Nếu flame graph cpu thấy {{Pattern.match}} chiếm 80%+ và stack trace đều qua **cùng một method validate** mới thêm → xác định thủ phạm.
+- Lấy input thực tế từ log (log input gây chậm) để reproduce cục bộ.
+### Phân tích regex gây backtracking
+Pattern hay gặp gây catastrophic:
+| Pattern sai | Vấn đề | Sửa |
+|---|---|---|
+| {{(a+)+}} | lồng quantifier, input {{aaaaX}} thử mọi cách chia nhóm {{a}} | {{a++}} (possessive) hoặc {{a+}} (nếu không cần lồng) |
+| {{(.*)*}} | {{.*}} khớp hết, {{*}} lồng lại thử mọi vị trí | {{.*}} hoặc {{.*?}} (lazy) tùy mục đích |
+| {{(\\w+\\s*)+}} | lồng {{+}} và {{*}} | {{\\w+(?:\\s+\\w+)*}} tách rõ |
+| {{^(a|aa)*$}} | ambiguous alternation | {{^a*$}} hoặc DFA-based regex (RE2) |
+
+Ví dụ code sai (validate mã đơn hàng cho phép ký tự đặc biệt):
+~~~java
+// SAI: catastrophic backtracking trên input "A-B-C-D-E-F-G-H-I-J-K-L-M-N-O-P-Q-R-S-T-U-V-W-X-Y-Z-"
+private static final Pattern ORDER_ID_PATTERN = Pattern.compile("^([A-Z0-9]+[-_]?)+$");
+
+public boolean isValidOrderId(String id) {
+    return ORDER_ID_PATTERN.matcher(id).matches();
+}
+~~~
+Input {{A-B-C-D-...-}} (26 nhóm) → engine thử 2^26 cách chia nhóm cho {{([A-Z0-9]+[-_]?)+}}.
+### Sửa (ba cách, ưu tiên thứ tự)
+1. **Possessive quantifier** (nhanh nhất, không đổi logic nhiều):
+~~~java
+// SỬA: thêm + sau quantifier bên trong để không backtracking
+private static final Pattern ORDER_ID_PATTERN = Pattern.compile("^([A-Z0-9]++[-_]?)+$");
+// Hoặc possessive toàn bộ nhóm (Java không hỗ trợ possessive group trực tiếp, dùng atomic group)
+private static final Pattern ORDER_ID_PATTERN = Pattern.compile("^(?>([A-Z0-9]+[-_]?))+$");
+~~~
+2. **Atomic group** {{(?>...)}} — nhóm nguyên tử, engine không backtrack vào bên trong:
+~~~java
+// SỬA: atomic group bao quanh phần lặp
+private static final Pattern ORDER_ID_PATTERN = Pattern.compile("^(?>[A-Z0-9]+[-_]?)+$");
+~~~
+3. **Thay regex bằng parse thủ công** (an toàn nhất, hiệu năng cao nhất, dễ đọc):
+~~~java
+public boolean isValidOrderId(String id) {
+    if (id == null || id.isEmpty()) return false;
+    for (int i = 0; i < id.length(); i++) {
+        char c = id.charAt(i);
+        if (!(Character.isLetterOrDigit(c) || c == '-' || c == '_')) return false;
+        // Kiểm tra không cho phép -_ liên tiếp nếu quy tắc yêu cầu
+        if ((c == '-' || c == '_') && i + 1 < id.length() && (id.charAt(i + 1) == '-' || id.charAt(i + 1) == '_')) return false;
+    }
+    return true;
+}
+~~~
+### Bảng trade-off
+| Cách sửa | Ưu | Nhược |
+|---|---|---|
+| Possessive quantifier {{++}} {{*+}} | Nhanh, ít đổi code, giữ regex | Chỉ sửa được quantifier đơn giản |
+| Atomic group {{(?>...)}} | Chặn backtracking vào nhóm | Java regex hỗ trợ, nhưng syntax ít người biết |
+| Parse thủ công (loop/charAt) | **Không bao giờ backtracking**, O(n) chắc chắn, dễ debug, dễ test | Code dài hơn, phải viết test kỹ |
+| Thư viện RE2 (Google) | DFA-based, không backtracking, an toàn | Thêm dependency, syntax khác PCRE một chút |
+
+### Pitfall production
+- **Regex compile trong loop**: {{Pattern.compile(regex).matcher(input)}} mỗi request → compile lại mỗi lần, tốn CPU. Luôn compile **một lần** ở static field.
+- **Input không kiểm soát độ dài**: user gửi string 100KB → regex O(n^2) hoặc backtracking nổ. Validate {{length <= MAX}} trước khi match.
+- **Log input gây chậm**: log câu lệnh log.info("Validating: {}", input) với input 100KB → I/O log cũng chậm. Chỉ log hash hoặc prefix.
+- **Test thiếu case backtracking**: unit test chỉ test case hợp lệ, thiếu case {{A-B-C-...-}} dài. Phải thêm test {{assertTimeout(Duration.ofMillis(10), () -> validator.isValid(longMaliciousInput))}}.
+### Ví dụ đời thực
+Service Java 17, 8 pod, deploy 10:00 thêm validation mã giảm giá (coupon code) cho phép dấu gạch ngang/gạch dưới. Regex mới: {{^([A-Z0-9]+[-_]?)+$}}. 10:05 CPU 95%, p99 1.2s, throughput giảm 40%. Thread dump: 120/160 thread {{http-nio}} RUNNABLE tại {{Pattern.match}}. {{async-profiler}} cpu flame graph: 85% {{Pattern.match}} → {{CouponValidator.validate}}. JFR ExecutionSample xác nhận. Reproduce cục bộ: input {{A-B-C-D-E-F-G-H-I-J-K-L-M-N-O-P-Q-R-S-T-U-V-W-X-Y-Z-}} (26 nhóm) mất 4.2 giây. Sửa: đổi sang parse thủ công (3 dòng code), thêm test timeout 10ms cho input 1000 ký tự. Deploy 10:20: CPU 32%, p99 190ms, throughput phục hồi. Thêm rule CI: mọi regex mới phải có test {{assertTimeout}} với input 1000 ký tự xấu.
+### Trả lời mẫu khi phỏng vấn
+"CPU tăng tới 95% mà GC log bình thường, heap ổn định, thread dump thấy hầu hết thread request RUNNABLE trong Pattern.match — đó là chữ ký của catastrophic backtracking trong regex mới. Tôi xác minh bằng async-profiler chế độ cpu: flame graph cột rộng nhất là Pattern.match, stack trace về method validate mới thêm. JFR ExecutionSample cùng chỉ về chỗ đó. Tôi lấy input thực tế từ access log, reproduce cục bộ thấy input có nhiều dấu phân cách làm regex {{(a+)+}} backtracking mũ. Sửa: ưu tiên viết lại parse thủ công dùng loop charAt (O(n) chắc chắn, không bao giờ backtracking), hoặc dùng atomic group {{(?>...)}} / possessive quantifier {{++}} nếu phải giữ regex. Thêm test assertTimeout cho input xấu 1000 ký tự, và CI gate chặn regex không có test backtracking."
+### Cơ chế từng bước: confirm catastrophic backtracking
+1. {{top -H -p <pid>}} → TID nào ăn CPU.
+2. {{jstack <pid>}} → TID đó (nid hex) stack trace: {{java.util.regex.Pattern.match}} → {{Matcher.find}} → {{YourValidator.validate}}.
+3. {{./profiler.sh -e cpu -d 30 -f cpu.html <pid>}} → flame graph cột rộng {{Pattern.match}}.
+4. {{jcmd <pid> JFR.start ...}} → {{jfr print --events jdk.ExecutionSample}} → confirm method validate.
+5. Từ access log lấy input gây chậm (thường dài, nhiều ký tự lặp). Reproduce: {{Pattern.compile(regex).matcher(input).matches()}} đo thời gian.
+6. Sửa regex → verify flame graph mất cột Pattern.match.
+
+> Senior tip: **"CPU 100% + RUNNABLE + Pattern.match = regex backtracking"**. Đừng tối ưu code khác. Mỗi regex production phải có: (1) compile static một lần, (2) validate độ dài input trước, (3) unit test {{assertTimeout(10ms)}} với input 1000 ký tự xấu. Tôi từng thấy một regex {{(.*)*}} trong code validate trên input 50KB làm đơ pod 30 giây — parse thủ công 5 dòng code giải quyết dứt điểm.`,
+  follow: [
+    'Possessive quantifier {{++}} và atomic group {{(?>...)}} khác nhau thế nào về ngữ nghĩa và khi nào dùng cái nào?',
+    'Nếu không thể sửa regex ngay (phụ thuộc thư viện), có workaround giảm thiệt hại tạm thời không?',
+    'Làm sao quét toàn codebase tìm regex có nguy cơ backtracking (lồng quantifier, alternation ambiguous) trước khi deploy?'
+  ],
+  tags: ['regex', 'catastrophic-backtracking', 'cpu', 'async-profiler', 'JFR', 'Pattern.match', 'performance', 'validation']
+},
+{
+  id: 'scenario-206',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Hệ thống nhận webhook từ đối tác qua Kafka topic {{partner-webhook}} (12 partition, 3 consumer group instance). Đối tác báo nhận webhook trùng 3 lần cho cùng một giao dịch. Điều tra: consumer dùng CooperativeStickyAssignor, xử lý batch 100 record, commit offset sau khi xử lý xong batch. Một rebalance xảy ra giữa chừng batch (instance mất mạng 5 giây), gây reprocess toàn bộ batch chưa commit. Bạn thiết kế exactly-once inbound webhook thế nào?',
+  a: `**Tóm tắt:** Webhook trùng do **Kafka consumer rebalance + batch processing + offset commit sau batch** — khi rebalance, partition bị revoke, consumer mới nhận partition và đọc từ offset cũ (chưa commit), reprocess record đã xử lý. Giải pháp exactly-once: **transactional outbox (inbound) + idempotent consumer + per-record offset commit (hoặc EOS exactly_once_v2)**. Kết hợp: consumer đọc record → kiểm tra dedup key trong DB (INSERT ON CONFLICT) → nếu mới thì ghi outbox + business logic trong **cùng một transaction DB** → commit offset **từng record** (hoặc dùng Kafka Transactions EOS).
+### Vì sao rebalance + batch + commit sau batch = trùng
+- Consumer config: {{max.poll.records=100}}, {{enable.auto.commit=false}}, commit offset thủ công **sau khi xử lý xong 100 record**.
+- Instance 1 đang xử lý record 1–100, vừa xong 70 record, chưa commit offset.
+- Instance 1 mất mạng 5 giây → heartbeat timeout → **rebalance** (CooperativeStickyAssignor revoke partition).
+- Instance 2 nhận partition, {{position()}} trả về offset cũ (vẫn là offset trước batch 1–100 vì instance 1 chưa commit).
+- Instance 2 đọc lại record 1–100 → xử lý lại → webhook trùng.
+- Đây **không** phải bug Kafka, là **thiết kế consumer không an toàn cho exactly-once**.
+### Thuật ngữ
+- **CooperativeStickyAssignor**: assignor Kafka 2.4+ giảm thiểu revoke bằng protocol hợp tác, nhưng vẫn revoke khi instance chết/timeout.
+- **Rebalance**: phân bổ partition lại giữa các instance trong consumer group.
+- **Offset commit**: lưu vị trí đã đọc. {{auto.commit}} nguy hiểm (commit trước khi xử lý xong). Thủ công commit sau batch có khe hở rebalance.
+- **Transactional outbox (inbound)**: ghi dedup key + event payload vào DB trong **cùng transaction** với logic nghiệp vụ.
+- **EOS (Exactly-Once Semantics) Kafka**: {{isolation.level=read_committed}} + producer {{transactional.id}} + {{sendOffsetsToTransaction}} — atomic write + offset commit.
+### Giải pháp exactly-once inbound webhook (3 lớp bảo vệ)
+#### Lớp 1: Idempotent consumer (bắt buộc, đơn giản nhất)
+Mỗi webhook có **business key ổn định** (ví dụ {{partner_order_id + event_type}}). Consumer:
+~~~java
+@Transactional
+public void process(ConsumerRecord<String, WebhookEvent> record) {
+    String dedupKey = record.value().businessKey(); // partner_order_id#event_type
+    // Cổng dedup nguyên tử: INSERT ... ON CONFLICT DO NOTHING
+    int inserted = dedupRepo.insertIfAbsent(dedupKey);
+    if (inserted == 0) {
+        log.info("Duplicate webhook skipped: {}", dedupKey);
+        return; // Đã xử lý, bỏ qua
+    }
+    // Logic nghiệp vụ: cập nhật đơn hàng, ghi ledger, phát event nội bộ...
+    orderService.handleWebhook(record.value());
+    // Ghi outbox nội bộ nếu cần.publishEvent(new OrderUpdatedEvent(...));
+}
+~~~
+- {{dedupRepo.insertIfAbsent}} = {{INSERT INTO webhook_seen(key) VALUES (?) ON CONFLICT DO NOTHING}} trả về rows affected.
+- **Quan trọng**: logic nghiệp vụ + ghi dedup phải trong **CÙNG MỘT TRANSACTION DB** (spring {{@Transactional}}). Nếu tách thì dual-write: ghi dedup xong crash → reprocess → trùng.
+#### Lớp 2: Per-record offset commit (giảm độ trùng, không loại bỏ hẳn)
+Thay vì commit sau batch 100, commit **từng record** sau khi transaction DB commit thành công:
+~~~java
+@KafkaListener(topics = "partner-webhook", groupId = "webhook-consumer")
+public void listen(ConsumerRecord<String, WebhookEvent> record, Acknowledgment ack) {
+    process(record); // @Transactional, bao gồm dedup + logic
+    ack.acknowledge(); // commit offset record này (sync, chờ broker ack)
+}
+~~~
+- Spring Kafka {{Acknowledgment.acknowledge()}} commit offset **chỉ record hiện tại** (đặt {{ContainerProperties.AckMode.RECORD}} cho container factory).
+- Nếu crash giữa record 70 và 71: record 1–70 đã commit offset, record 71+ sẽ reprocess. Lớp 1 (dedup) sẽ chặn record 1–70.
+- Trade-off: commit từng record chậm hơn (network round-trip), nhưng an toàn hơn. Với 10k msg/s, overhead ~1-2ms/record — chấp nhận được cho webhook.
+#### Lớp 3: Kafka Exactly-Once Semantics (EOS) — chuẩn chính thức
+Dùng Kafka Transactions để **atomic ghi outbox (hoặc topic nội bộ) + commit offset**:
+~~~java
+@Bean
+public KafkaTransactionManager<String, Object> ktm(ProducerFactory<String, Object> pf) {
+    KafkaTransactionManager<String, Object> tm = new KafkaTransactionManager<>(pf);
+    tm.setTransactionIdPrefix("webhook-tx-");
+    return tm;
+}
+
+@Transactional("ktm") // Kafka transaction
+public void processTx(ConsumerRecord<String, WebhookEvent> record) {
+    String dedupKey = record.value().businessKey();
+    int inserted = dedupRepo.insertIfAbsent(dedupKey);
+    if (inserted == 0) return;
+    orderService.handleWebhook(record.value());
+    // Ghi event nội bộ ra topic outbox (cùng transaction Kafka)
+    kafkaTemplate.send("internal.order-updated", record.key(), new OrderUpdatedEvent(...));
+    // Offset commit TỰ ĐỘNG được Kafka quản lý qua sendOffsetsToTransaction
+}
+~~~
+- Cần: {{producerFactory.transactionIdPrefix}}, {{kafkaTemplate.executeInTransaction}} hoặc {{@Transactional}} với {{KafkaTransactionManager}}.
+- Kafka đảm bảo: **hoặc cả ghi topic + commit offset thành công, hoặc cả hai rollback**. Không có trạng thái trung gian.
+- Consumer config: {{isolation.level=read_committed}} để chỉ đọc message đã commit transaction.
+### So sánh ba cách
+| Cách | Exactly-once? | Độ phức tạp | Throughput | Khi dùng |
+|---|---|---|---|---|
+| Idempotent consumer (dedup DB) | **Có** (logic level) | Thấp | Cao | **Mặc định cho mọi webhook** |
+| Per-record offset commit | Giảm trùng, không 100% | Thấp | Trung bình | Kết hợp với lớp 1 |
+| Kafka EOS (Transactions) | **Có** (broker level) | Cao | Giảm 10-20% | Cần exactly-once mạnh, không tin DB dedup |
+
+**Khuyên dùng**: Lớp 1 (idempotent consumer) **luôn luôn có**. Lớp 2 (per-record commit) thêm vào nếu throughput cho phép. Lớp 3 (EOS) chỉ khi business yêu cầu chính thức exactly-once và sẵn sàng chịu complexity.
+### Pitfall production
+- **Dedup key không ổn định**: dùng {{event_id}} do partner sinh → partner retry sinh UUID mới → dedup thất bại. Phải dùng **business key** ({{partner_order_id#event_type}}).
+- **Dedup table phình**: không dọn dẹp → bảng to, insert chậm. Job dọn record cũ hơn {{max(partner_retry_window) + buffer}} (ví dụ 7 ngày).
+- **Transactional outbox quên flush**: Spring {{@Transactional}} commit sau method return. Nếu crash giữa method return và DB commit thực tế (hiếm), có thể dual-write. Dùng {{TransactionSynchronizationManager}} callback hoặc Kafka EOS.
+- **EOS {{transactional.id}} trùng**: mỗi instance consumer phải có {{transactional.id}} duy nhất. Dùng prefix + instance ID.
+- **Rebalance storm**: {{max.poll.interval.ms}} quá nhỏ → rebalance liên tục. Đặt {{max.poll.interval.ms = 300000}} (5 phút) cho xử lý batch chậm.
+### Ví dụ đời thực
+Hệ thống nhận webhook ngân hàng qua Kafka 12 partition, 3 consumer. Deploy mới thêm batch processing 100 record + commit offset sau batch. 14:00 instance 1 GC pause 8 giây (> {{session.timeout.ms=6s}}) → rebalance → instance 2 reprocess batch 1–100. Đối tác báo 120 webhook trùng (1.2% traffic). Sửa: (1) thêm bảng {{webhook_seen}} PK {{business_key}}, consumer {{@Transactional}} insert dedup + logic cùng transaction; (2) đổi sang per-record offset commit ({{Acknowledgment.acknowledge()}} trong {{@KafkaListener}}); (3) config {{max.poll.interval.ms=300000}}, {{max.poll.records=50}}. Test chaos: kill -9 consumer giữa batch → reprocess bị chặn bởi dedup, 0 trùng. Deploy fix: 0 trùng trong 2 tuần, throughput 8k msg/s (giảm 5% do per-record commit, chấp nhận).
+### Trả lời mẫu khi phỏng vấn
+"Webhook trùng 3 lần do Kafka consumer rebalance xảy ra giữa lúc đang xử lý batch 100 record mà chưa commit offset. Instance chết, partition chuyển sang instance khác, instance mới đọc lại từ offset cũ và xử lý lại. Tôi giải quyết bằng ba lớp: (1) **Idempotent consumer bắt buộc** — mỗi webhook có business key ổn định ({{partner_order_id#event_type}}), consumer dùng {{INSERT ON CONFLICT DO NOTHING}} trong cùng transaction DB với logic nghiệp vụ, trùng thì bỏ qua. (2) **Per-record offset commit** — commit offset từng record sau khi transaction DB xong, giảm cửa sổ reprocess. (3) **Kafka EOS** (nếu cần chính thức) — dùng Kafka Transactions atomic ghi topic nội bộ + commit offset. Lớp 1 là quan trọng nhất, luôn luôn có; lớp 2, 3 thêm vào tùy yêu cầu. Dedup key phải là business key, không dùng event_id do partner sinh. Table dedup có job dọn dẹp theo window retry của partner."
+### Cơ chế từng bước: idempotent consumer + per-record commit
+1. Consumer {{@KafkaListener}} nhận {{ConsumerRecord}} + {{Acknowledgment ack}}.
+2. Gọi {{process(record)}} annotated {{@Transactional}}:
+   - {{dedupRepo.insertIfAbsent(businessKey)}} → {{INSERT ... ON CONFLICT DO NOTHING}}.
+   - Nếu {{rowsAffected == 0}} → return ngay (đã xử lý).
+   - Logic nghiệp vụ: cập nhật DB, ghi outbox nội bộ.
+   - Transaction commit (hoặc rollback nếu lỗi).
+3. Sau {{process()}} trả về không exception → {{ack.acknowledge()}} commit offset record này.
+4. Nếu crash giữa record N và N+1: record 1..N đã commit offset, N+1 sẽ reprocess → lớp 1 chặn.
+5. Dedup table: job dọn record {{created_at < now() - 7 days}} (partner retry window 3 ngày + buffer).
+
+> Senior tip: **Idempotent consumer là "vắc-xin" cho mọi webhook/Kafka consumer**. Không tin vào offset commit, không tin vào partner không retry, không tin vào không rebalance. Luôn có dedup table với business key ổn định, logic + dedup cùng transaction. Per-record commit và EOS là "bộ giáp" thêm, không thay thế vắc-xin. Và nhớ: business key phải do **nghiệp vụ định nghĩa**, không do partner sinh.`,
+  follow: [
+    'Kafka EOS ({{sendOffsetsToTransaction}}) khác per-record {{ack.acknowledge()}} ở đâu về độ an toàn và performance?',
+    'Nếu business key trùng cho hai sự kiện khác nhau (ví dụ cùng order_id, event_type nhưng payload khác), bạn xử lý dedup thế nào?',
+    'Consumer crash sau khi DB commit nhưng trước khi {{ack.acknowledge()}} — record sẽ reprocess, lớp 1 chặn. Nhưng nếu crash **trước** DB commit mà sau khi đã ghi outbox nội bộ (topic khác) thì sao?'
+  ],
+  tags: ['kafka', 'exactly-once', 'webhook', 'rebalance', 'idempotent', 'transactional-outbox', 'CooperativeStickyAssignor', 'EOS']
 }
 );
