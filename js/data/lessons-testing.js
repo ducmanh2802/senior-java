@@ -37,6 +37,21 @@ Có hai cách khẳng định một test:
 
 Sai lầm phổ biến là dùng interaction verification cho mọi thứ. Khi đó test biết quá nhiều về **cách** service làm việc. Bạn đổi từ hai lần {{save}} thành một lần {{saveAll}} — hành vi nghiệp vụ không đổi nhưng hàng chục test đỏ. Đây là **over-specification**, nguyên nhân số một khiến test cản trở refactor.
 
+### Sơ đồ chọn test double
+
+~~~flow
+title: Chọn test double theo mục đích
+dir: TB
+t[Test cần kiểm tra unit] -> dep{Collaborator thật?}
+dep -> real[Gọi collaborator thật]: nhanh deterministic
+dep -> double[Tạo test double]: chậm flaky
+double -> dummy[Lấp tham số]: dummy
+double -> stub[Trả dữ liệu định trước]: stub
+double -> spy[Ghi lại lời gọi]: spy
+double -> mock[Đặt kỳ vọng tương tác]: mock
+double -> fake[Thay cả cài đặt]: fake
+~~~
+
 ### Fake repository: thay cả một cài đặt
 Fake không phải "trả dữ liệu giả" đơn thuần. Nó cài đặt **cùng interface** với cài đặt thật, nhưng bằng cấu trúc dữ liệu đơn giản, và cố gắng giữ đúng ngữ nghĩa quan trọng:
 
