@@ -38,6 +38,18 @@ VehicleFactory (interface / abstract)
 
 Mỗi tầng có một danh sách chỗ; mỗi chỗ có trạng thái (available / occupied / reserved) và kích thước (small, medium, large). Xe phải khớp kích thước với chỗ. Khi xe vào, hệ thống tìm chỗ phù hợp ở tầng gần nhất (hoặc theo chiến lược điều phối), tạo ticket, tính phí qua Strategy.
 
+Sơ đồ dưới đây tóm tắt các bước từ lúc xe tới cổng đến khi đậu, kèm điểm rẽ nhánh khi hết chỗ:
+~~~flow
+title: Luồng một xe vào bãi đỗ
+dir: TB
+in[Xe tới cổng] -> floor{Tìm tầng gần nhất}
+floor -> spot{Còn chỗ khớp kích thước?}
+spot -> full[Báo hết chỗ]: không
+spot -> hold[Giữ chỗ, tạo Ticket]: có
+hold -> fee[Gọi Strategy.calculateFee]
+fee -> park[Đậu xe, chỗ = occupied]
+~~~
+
 ### Strategy cho tính phí
 PricingStrategy định nghĩa phương thức {{calculateFee(durationMinutes, vehicleType)}}. Mỗi chiến lược thực hiện công thức riêng. Khi thêm bảng giá ngày lễ, bạn viết một lớp mới kế thừa Strategy và đăng ký vào factory hoặc injector; các lớp tính phí cũ không bị sửa — đúng nguyên tắc Open/Closed (OCP).
 
@@ -254,6 +266,20 @@ Building
 Thay vì dùng một biến trạng thái và một câu lệnh {{if-else}} dài, mỗi trạng thái là một lớp thực hiện interface {{ElevatorState}}. Phương thức {{handleRequest}} hoặc {{tick}} được gọi theo trạng thái hiện tại. Khi chuyển trạng thái, đối tượng hiện tại gọi {{elevator.setState(new MovingUpState())}}. Điều này giữ nguyên Single Responsibility: mỗi lớp chỉ chịu trách nhiệm cho hành vi của một trạng thái.
 
 Điểm cốt lõi là **trạng thái sở hữu luật chuyển**. {{DoorOpenState}} biết rằng phải đếm đủ 3 tick trước khi đóng cửa; {{MovingUpState}} biết rằng mỗi tick chỉ được tăng một tầng và chỉ mở cửa khi đã tới đích. Nếu nhét các luật này vào một hàm {{tick}} khổng lồ, mỗi lần thêm trạng thái mới bạn phải sửa mọi nhánh if và rất dễ làm hỏng trạng thái cũ.
+
+Sơ đồ trạng thái dưới đây cho thấy mỗi trạng thái chỉ chuyển sang vài trạng thái kế tiếp, và vòng lặp {{DOOR_OPEN -> IDLE}} là nơi door tự đóng sau 3 tick:
+~~~flow
+title: Máy trạng thái thang máy
+dir: TB
+idle[IDLE] -> up{Có yêu cầu?}
+up -> movingUp[MOVING_UP]: có đích
+up -> idle: không có đích
+movingUp -> door[DOOR_OPEN]: tới tầng đích
+movingDown[MOVING_DOWN] -> door
+door -> idle: đủ 3 tick
+door -> movingUp: còn đích mới
+door -> movingDown: đổi chiều
+~~~
 
 ### Chiến lược điều phối
 Có nhiều chiến lược chọn thang cho một yêu cầu:
@@ -808,6 +834,20 @@ Nếu sản phẩm đã hết, trạng thái {{SELECTING_ITEM}} phải từ ch�
 
 Thứ tự kiểm tra quan trọng: **hết hàng → thiếu tiền → không trả được thừa → mới nhả hàng**. Nếu đảo thứ tự và trừ kho trước khi kiểm tra tiền lẻ, bạn sẽ rơi vào trạng thái không thể hoàn tác: hàng đã trừ nhưng giao dịch bị huỷ.
 
+Sơ đồ dưới đây vẽ đúng thứ tự ba chốt kiểm tra — chỉ khi cả ba đều "đạt" thì máy mới chuyển sang {{DISPENSING}} và nhả hàng:
+~~~flow
+title: Ba chốt kiểm tra trước khi nhả hàng
+dir: TB
+sel[Chọn sản phẩm] -> stock{Còn hàng?}
+stock -> out[Báo hết hàng]: không
+stock -> fund{Đủ tiền?}: có
+fund -> short[Báo thiếu tiền]: không
+fund -> change{Trả được thừa?}: có
+change -> refund[Hoàn tiền, huỷ giao dịch]: không
+change -> disp[Chuyển DISPENSING]: có
+disp -> give[Nhả hàng + trả thừa]
+~~~
+
 ### Trade-off
 | Cách tính tiền thừa | Ưu điểm | Nhược điểm | Khi nào dùng |
 |---|---|---|---|
@@ -1271,6 +1311,15 @@ BookingService (một instance cho một suất chiếu)
 **Bước 1 — hold:** service kiểm tra ghế là F, chuyển sang H, sinh holdId duy nhất và ghi expiresAt = giờ hiện tại + thời gian giữ cho phép (ví dụ 3 phút trong thực tế; trong test là 60 giây). **Bước 2 — confirm:** khách đã thanh toán; nếu hold còn hạn, ghế chuyển thành B và hold bị xoá khỏi bản ghi. Nhánh thứ ba là cancel(holdId) chủ động nhả ghế về F. Đây là mẫu reservation có hạn rất phổ biến: đặt bàn nhà hàng, giữ chỗ xe, giữ máy chủ theo giờ.
 
 Điểm mà interviewer hay đào: **expiresAt phải tính trên đồng hồ được tiêm vào (interface LongSupplier), không đọc đồng hồ hệ thống trực tiếp**. Nhờ vậy test có thể tua thời gian bằng một biến điều khiển, kết quả xác định 100%, không cần Thread.sleep. Trong production, service chạy một sweeper định kỳ quét các hold đã quá hạn để thu hồi ghế; trong bài tập ta dùng **lazy sweep**: trước mỗi thao tác ghi (hold, confirm, cancel, state), quét các hold đã hết hạn và nhả ghế trước khi xử lý. Hai cách bổ sung nhau: sweep nền cho gọn, sweep lazy chống quên.
+
+Sơ đồ trạng thái của một ghế dưới đây cho thấy ghế chỉ đi qua ba trạng thái {{F -> H -> B}}, và từ {{H}} có hai đường ra: {{confirm}} (thành {{B}}) hoặc {{cancel}}/hết hạn (về {{F}}); ghế {{B}} là trạng thái cuối, không nhận hold nữa:
+~~~flow
+title: Vòng đời một ghế trong suất chiếu
+dir: TB
+free[Ghế trống F] -> held[Đang giữ H]: hold
+held -> booked[Đã bán B]: confirm còn hạn
+held -> free: cancel / hết hạn
+~~~
 
 ### Chống đặt trùng khi nhiều thread cùng chọn một ghế
 Nếu hai thread cùng đọc state[i] == F rồi cùng ghi H, cả hai đều giữ được ghế và khách "đặt hai lần". Giải pháp tối thiểu: mọi phương thức ghi là **synchronized** trên cùng một monitor, bên trong là chuỗi **check-then-act**: kiểm tra trạng thái rồi thay đổi trạng thái trong cùng một khoá. Nhờ vậy không bao giờ có hai holdId trỏ vào một ghế. Khi hệ thống to lên, khoá theo từng suất chiếu (mỗi show một monitor) hoặc theo từng ghế; to hơn nữa thì dùng cấu trúc đồng thời có putIfAbsent để tránh khoá rộng. Câu để nói với interviewer: **khoá phải bọc cả phần kiểm tra và phần ghi** — khoá chỉ phần ghi thì race vẫn còn nguyên.
@@ -2037,6 +2086,17 @@ Mỗi lần {{log(level, message, timestamp)}} diễn ra theo một thứ tự c
 ### Format là Decorator, không nằm trong Logger
 Logger chỉ có hai việc: lọc và phát. Định dạng (thêm timestamp, che dữ liệu nhạy cảm) là từng lớp Decorator bọc quanh một Appender. Thứ tự bọc quyết định thứ tự xử lý: nếu bọc {{PiiMask}} bên ngoài và {{Timestamp}} bên trong thì **che số trước, thêm timestamp sau** — do đó số trong timestamp không bị che. Đây là lý do thứ tự bọc Decorator phải được nói rõ; trong phỏng vấn hãy vẽ luồng "record → PiiMask → Timestamp → appender". PiiMask che bằng cách thay từng chữ số thành dấu sao; message bị biến đổi nhưng level và timestamp giữ nguyên (record bất biến chỉ được thay bằng record mới, không được sửa record cũ).
 
+Sơ đồ pipeline dưới đây cho thấy record đi qua filter chain trước (mọi filter phải đồng ý), rồi mới tới chuỗi Decorator bọc appender:
+~~~flow
+title: Pipeline xử lý một record log
+dir: TB
+rec[Tạo LogRecord] -> filter{Mọi filter đồng ý?}
+filter -> drop[Bỏ record]: có filter từ chối
+filter -> mask[PiiMask che số]: qua hết
+mask -> ts[TimestampDecorator thêm ts]
+ts -> append[Appender ghi bản ghi]
+~~~
+
 ### Mở rộng không sửa code
 Test thêm một Appender tự viết và một filter tự viết — Logger không được sửa dòng nào. Đây là tín hiệu Open/Closed thứ hai của bài: pipeline mở bởi interface, chốt bởi danh sách đăng ký qua add. Trong sản phẩm thật, các appender xuất hiện theo cấu hình: Logback dùng XML hay YAML, Spring dùng bean; cùng nguyên tắc đó là một registry khi khởi động.
 
@@ -2686,15 +2746,15 @@ Consistent hashing (Karger và cộng sự, 1997; nổi tiếng qua Amazon Dynam
 3. **Đặt key lên vòng:** băm key → key có một vị trí trên vòng.
 4. **Quy tắc ánh xạ:** đi theo chiều kim đồng hồ từ vị trí của key, gặp **node đầu tiên** thì key thuộc node đó. (Nếu vượt quá điểm lớn nhất trên vòng thì quay về node nhỏ nhất — vòng "cuốn".)
 
-~~~text
-Các vị trí trên vòng, xếp theo chiều kim đồng hồ (từ nhỏ đến lớn, rồi cuốn về 0):
-
-0 ── k1(15) ── N_C(20) ── k2(30) ── N_B(90) ── k3(100) ── N_A(350) ── (quay về 0)
-
-k1(15)  -> gặp N_C(20)   => N_C
-k2(30)  -> gặp N_B(90)   => N_B
-k3(100) -> gặp N_A(350)  => N_A
-k4(400) -> vượt 350, đi tiếp qua 0 -> gặp N_C(20) => N_C   (cuốn vòng)
+Sơ đồ dưới đây mô phỏng các vị trí trên vòng (xếp theo chiều kim đồng hồ) và đường đi của mỗi key tới node kế tiếp; key {{k4}} vượt điểm lớn nhất nên "cuốn vòng" về đầu:
+~~~flow
+title: Ánh xạ key về node trên vòng băm
+dir: LR
+k1((k1 · 15)) -> nc[N_C · 20]: gặp đầu tiên
+k2((k2 · 30)) -> nb[N_B · 90]
+k3((k3 · 100)) -> na[N_A · 350]
+k4((k4 · 400)) -> nc: cuốn vòng qua 0
+group Vong bam: k1, k2, k3, k4, nc, nb, na
 ~~~
 
 ### Vì sao thêm/bớt node chỉ di chuyển ~1/N key
