@@ -14806,4 +14806,145 @@ E-invoice: outbox pattern ghi hoá đơn + event cùng transaction. Publisher pu
   tags: ['e-invoice', 'outbox', 'retry', 'reconciliation', 'idempotency', 'dead-letter']
 }
 
+,
+{
+  id: 'design-095',
+  topic: 'design',
+  level: 'senior',
+  q: 'Bạn thiết kế web crawler thu thập 1 tỷ trang/tháng: URL frontier ưu tiên + politeness theo host, dedupe URL/nội dung, robots.txt, DNS cache, crawler trap là gì?',
+  a: `**Tóm tắt:** Web crawler là chương trình tự động tải trang web theo đồ thị liên kết. Với 1 tỷ trang/tháng (~400 trang/giây), cần URL frontier (hàng đợi ưu tiên + politeness per host), dedupe URL (Bloom filter) và nội dung (simhash), tuân robots.txt, cache DNS, và chặn crawler trap (URL vô hạn).
+
+### URL frontier và politeness
+URL frontier là hàng đợi các URL cần crawl. Chia thành hai hàng đợi: **front queue** (ưu tiên theo PageRank, freshness) và **back queue** (mỗi host một queue riêng, worker lấy round-robin để không spam một host). Politeness: mỗi host có delay tối thiểu (ví dụ 1 giây) và giới hạn kết nối đồng thời (1-2). Worker chỉ lấy URL từ back queue của host đã qua delay.
+
+### Dedupe URL và nội dung
+- URL dedupe: Bloom filter (xác suất false positive nhỏ, bộ nhớ nhỏ) lưu URL đã thấy; nếu chưa có thì thêm và đẩy frontier. Bloom filter không xóa → dùng rolling Bloom hoặc Cuckoo filter nếu cần.
+- Content dedupe: simhash (fingerprint 64-bit) của nội dung; hai trang có Hamming distance ≤ 3 coi là trùng → bỏ. Simhash cho phép phát hiện near-duplicate (spam, mirror).
+
+### robots.txt và DNS cache
+- robots.txt: tải một lần/host, cache TTL 24h, parse rule User-agent/Disallow/Crawl-delay. Nếu không tuân → bị block/legal.
+- DNS cache: DNS lookup đắt và chậm; cache IP theo TTL của record (thường 300s-3600s) trong local cache (Guava/Caffeine) để tránh DNS storm.
+
+### Crawler trap
+URL sinh vô hạn: calendar (?date=...), facet filter, session id. Chống: giới hạn depth (max 10), giới hạn URL length (2048), blacklist pattern, dedupe theo normalized URL, và giới hạn số URL/host/ngày.
+
+### Ví dụ đời thực
+Hệ thống crawl 1 tỷ trang/tháng ≈ 385 QPS trung bình, peak 2000 QPS. 1000 worker, mỗi host delay 1s → ~1000 host crawl đồng thời. Bloom filter 10 tỷ URL ≈ 12 GB RAM (10 bit/URL). Simhash giảm 30% trang trùng. DNS cache hit 99%.
+
+### Trả lời mẫu khi phỏng vấn
+Thiết kế crawler: URL frontier gồm front queue ưu tiên và back queue per-host với politeness delay. Dedupe URL bằng Bloom filter, dedupe nội dung bằng simhash (Hamming ≤ 3). Tuân robots.txt cached 24h, DNS cached theo TTL. Chống crawler trap bằng max depth, max URL length, blacklist pattern, giới hạn URL/host. Lưu trữ HTML vào object storage (S3) và metadata vào DB (URL, hash, timestamp). Worker scale horizontal, coordinator điều phối host assignment. Pitfall: DNS amplification, robots.txt thay đổi, near-duplicate false positive, trap mới.
+
+> Senior tip: Politeness per-host quan trọng hơn throughput; một crawler spam host sẽ bị firewall và mất dữ liệu.
+`,
+  follow: ['Làm sao crawl trang JavaScript-rendered (SPA)?', 'Bạn xử lý freshness: crawl lại trang nào trước?', 'Làm sao tránh duplicate content penalty khi index vào search engine?'],
+  tags: ['web-crawler', 'url-frontier', 'bloom-filter', 'simhash', 'robots-txt', 'dns-cache', 'crawler-trap']
+},
+{
+  id: 'design-096',
+  topic: 'design',
+  level: 'lead',
+  q: 'Thiết kế key-value store phân tán kiểu Dynamo: consistent hashing, quorum N/R/W, vector clock, hinted handoff, anti-entropy Merkle tree, gossip.',
+  a: `**Tóm tắt:** Dynamo là KV store phân tán, ưu tiên availability (AP trong CAP). Dữ liệu phân tán qua consistent hashing (virtual node), nhân bản N bản, đọc/ghi theo quorum (R+W>N), giải xung đột bằng vector clock, phục hồi bằng hinted handoff và anti-entropy Merkle tree, phát hiện node qua gossip.
+
+### Consistent hashing + virtual node
+Hash key vào ring 0..2^128. Mỗi node sở hữu một cung; node tiếp theo trên ring là replica. Virtual node: mỗi physical node có nhiều token (ví dụ 256) để phân bố đều và dễ thêm/xóa node. Khi thêm node, chỉ di chuyển dữ liệu giữa node mới và predecessor → O(1/N) dữ liệu.
+
+### Quorum N/R/W
+N = số replica, R = số ACK đọc, W = số ACK ghi. Điều kiện R+W>N đảm bảo đọc thấy ghi mới nhất (intersection). Ví dụ N=3, R=2, W=2 → chịu 1 node chết. Tunable: W=1,R=3 cho write-heavy, W=3,R=1 cho read-heavy, W=2,R=2 cân bằng.
+
+### Vector clock
+Mỗi ghi gắn vector clock (node → counter). Khi đọc, nếu hai version không so sánh được (concurrent) → trả cả hai cho client giải (last-write-wins hoặc merge). Vector clock phát hiện concurrent write mà timestamp đơn không làm được.
+
+### Hinted handoff
+Nếu node đích chết, node khác lưu tạm với "hint" (node đích). Khi node đích sống lại, handoff dữ liệu về. Giữ availability khi node chết ngắn hạn.
+
+### Anti-entropy Merkle tree
+Node so sánh dữ liệu bằng Merkle tree (hash từng key range). Khác biệt ở leaf → chỉ sync phần khác. Chạy nền định kỳ để sửa replica drift.
+
+### Gossip
+Node phát hiện membership và failure qua gossip protocol (epidemic). Mỗi node gửi state cho random peer mỗi giây; sau O(log N) round mọi node biết. Failure detector đánh dấu node chết nếu không gossip trong T giây.
+
+### Ví dụ đời thực
+Cluster 6 node, N=3, R=2, W=2. Ghi 1000 key/s, latency p99 20ms. Node chết 1 giờ → hinted handoff giữ dữ liệu; khi sống lại sync 5 phút. Vector clock phát hiện 0.1% concurrent write → client merge.
+
+### Trả lời mẫu khi phỏng vấn
+Dynamo thiết kế: consistent hashing với virtual node để phân bố đều và scale. Quorum R+W>N cho tunable consistency. Vector clock giải xung đột concurrent write. Hinted handoff giữ availability khi node chết ngắn. Anti-entropy Merkle tree sửa drift nền. Gossip phát hiện membership/failure. Trade-off: availability cao, consistency eventual, complexity cao, vector clock grow unbounded (cần pruning). Pitfall: sloppy quorum, hinted handoff queue overflow, vector clock explosion.
+
+> Senior tip: Dynamo-style phù hợp write-heavy, tolerate eventual consistency; không phù hợp transaction đa key.
+`,
+  follow: ['Vector clock grow unbounded thì xử lý thế nào?', 'Sloppy quorum khác strict quorum thế nào?', 'Khi nào dùng CRDT thay vì vector clock?'],
+  tags: ['dynamo', 'consistent-hashing', 'quorum', 'vector-clock', 'hinted-handoff', 'merkle-tree', 'gossip']
+},
+{
+  id: 'design-097',
+  topic: 'design',
+  level: 'senior',
+  q: 'Thiết kế object storage kiểu S3: tách metadata và data, erasure coding vs replication 3x, multipart upload, versioning, garbage collection.',
+  a: `**Tóm tắt:** Object storage (S3) lưu object immutable theo key trong bucket. Tách metadata service (index) và data service (blob). Dữ liệu bền qua erasure coding (EC) hoặc replication 3x. Hỗ trợ multipart upload, versioning, và GC object bị xóa.
+
+### Tách metadata và data
+- Metadata service: lưu bucket, key, version, size, checksum, location (shard id). Dùng DB phân tán (Cassandra/DynamoDB) hoặc in-memory + persistent. Hot path read metadata → cache.
+- Data service: lưu bytes thực trên disk. Object immutable → ghi một lần, đọc nhiều. Write qua pipeline: client → gateway → data node (primary) → replica/EC shard.
+
+### Erasure coding vs replication 3x
+- Replication 3x: lưu 3 bản giống nhau. Độ bền cao, chi phí 3x, đọc nhanh (bất kỳ replica). Phù hợp hot data, object nhỏ.
+- Erasure coding: chia object thành k data shard + m parity shard (ví dụ 10+4). Chịu m shard chết, chi phí (k+m)/k ≈ 1.4x. Phù hợp cold data, object lớn. Trade-off: CPU encode/decode, rebuild chậm hơn, latency đọc cao hơn (cần k shard).
+
+### Multipart upload
+Object lớn (>100MB) chia thành part (5MB-5GB). Client upload song song từng part, server lưu part tạm. Complete multipart assemble thành object (atomic). Abort xóa part tạm. Hỗ trợ resume và parallelism.
+
+### Versioning
+Mỗi ghi tạo version mới (version id). DELETE tạo delete marker (soft delete). GET mặc định trả version mới nhất; có thể GET version cụ thể. Versioning cho phép recover và audit.
+
+### Garbage collection
+Object bị xóa (delete marker hoặc version cũ) không xóa ngay. GC scan metadata định kỳ, xóa data shard của object không còn reference. EC rebuild nếu shard chết. GC phải idempotent và không block read.
+
+### Ví dụ đời thực
+Bucket 10 PB, object trung bình 1MB. Metadata DB 10 tỷ row. EC 10+4 cho cold (chi phí 1.4x), replication 3x cho hot. Multipart upload 1000 part song song → throughput 10 Gbps. Versioning giữ 30 ngày. GC chạy nightly, giải phóng 5% capacity.
+
+### Trả lời mẫu khi phỏng vấn
+S3-style: tách metadata và data service. Metadata DB phân tán, data node lưu blob immutable. Dữ liệu bền qua EC (cold) hoặc replication 3x (hot). Multipart upload cho object lớn với resume. Versioning với delete marker. GC định kỳ xóa orphan shard. Pitfall: metadata hot spot, EC rebuild I/O, versioning storage blowup, consistency (read-after-write). So sánh EC vs replication theo chi phí/độ bền/latency.
+
+> Senior tip: Immutable object + versioning đơn giản hóa consistency; EC tiết kiệm chi phí nhưng rebuild là hidden cost.
+`,
+  follow: ['Read-after-write consistency trong S3 đạt được thế nào?', 'Làm sao xử lý hot key (một object đọc rất nhiều)?', 'EC rebuild khi node chết tốn bao nhiêu I/O?'],
+  tags: ['object-storage', 's3', 'erasure-coding', 'replication', 'multipart-upload', 'versioning', 'garbage-collection']
+},
+{
+  id: 'design-098',
+  topic: 'design',
+  level: 'lead',
+  q: 'Thiết kế hệ thống metrics + alerting: pull vs push, time-series DB (nén delta-of-delta, downsampling, retention), cardinality explosion, chống trùng cảnh báo.',
+  a: `**Tóm tắt:** Metrics system thu thập số liệu time-series (CPU, latency, QPS), lưu trong TSDB với nén delta-of-delta và downsampling, query cho dashboard/alert. Pull (Prometheus) vs push (StatsD/OTLP). Cardinality explosion là kẻ thù số 1. Alerting cần dedup và grouping để tránh spam.
+
+### Pull vs push
+- Pull (Prometheus): scraper định kỳ GET /metrics từ target. Ưu: target đơn giản, phát hiện target chết (scrape fail), control rate. Nhược: cần service discovery, không phù hợp short-lived job (cần Pushgateway).
+- Push (StatsD, OTLP): app gửi metric đến collector. Ưu: phù hợp batch/short-lived, firewall friendly. Nhược: collector phải scale, mất metric nếu collector chết.
+- Hybrid: app → OTLP collector → Prometheus remote write hoặc TSDB.
+
+### Time-series DB
+- Model: metric name + labels (tags) + timestamp + value.
+- Nén: delta-of-delta encoding cho timestamp (Gorilla paper), XOR encoding cho value → nén 10x.
+- Downsampling: dữ liệu thô giữ 15 ngày, sau đó aggregate (avg/max/p99) theo 5m/1h/1d. Tiết kiệm storage.
+- Retention: policy theo age; cold data chuyển object storage (Parquet) cho analytics.
+
+### Cardinality explosion
+Cardinality = số unique time series. Nếu label có high-cardinality (user_id, request_id) → hàng tỷ series → OOM, query chậm. Chống: không dùng high-cardinality làm label; dùng exemplar/trace để link. Thiết lập cardinality limit per metric và alert khi vượt.
+
+### Chống trùng cảnh báo
+- Alert rule: PromQL threshold + for duration (ví dụ error rate > 5% trong 5 phút).
+- Alertmanager: group alert theo (cluster, service), dedup cùng fingerprint, inhibit (nếu node down thì không alert pod), silence maintenance window, route theo severity → PagerDuty/Slack.
+- Chống trùng: fingerprint = hash(rule + labels); cùng fingerprint trong group window → một alert.
+
+### Ví dụ đời thực
+Hệ thống 1000 service, 10M series. Prometheus scrape 15s interval, retention 15d raw + 1y downsampled. Cardinality limit 100k series/metric. Alert: error rate 5% trong 5 phút → page on-call. Alertmanager group theo service → 1 page thay vì 100.
+
+### Trả lời mẫu khi phỏng vấn
+Metrics system: thu thập qua pull (Prometheus) hoặc push (OTLP). TSDB lưu time-series với nén delta-of-delta/XOR, downsampling và retention tier. Cardinality explosion tránh bằng không dùng high-cardinality label và đặt limit. Alerting: PromQL rule + for duration, Alertmanager group/dedup/inhibit/silence. Pitfall: cardinality blowup, alert fatigue, scrape timeout, clock skew. Trade-off pull vs push theo lifecycle và firewall.
+
+> Senior tip: Cardinality là kẻ thù số 1 của Prometheus; một label user_id có thể làm OOM cluster trong vài phút.
+`,
+  follow: ['Exemplar và trace link trong metrics thế nào?', 'Làm sao scale Prometheus (federation, Thanos, Cortex)?', 'SLO-based alerting khác threshold alerting thế nào?'],
+  tags: ['metrics', 'prometheus', 'tsdb', 'cardinality', 'alerting', 'alertmanager', 'downsampling', 'retention']
+}
 );

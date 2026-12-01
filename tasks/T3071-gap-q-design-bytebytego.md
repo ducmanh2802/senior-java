@@ -1,6 +1,6 @@
 # T3071 — 4 câu hỏi Senior Java (design) vào q-system-design.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-system-design.js`
 
@@ -32,3 +32,6 @@ Mỗi câu theo AGENTS.md mục 4 và 6: `**Tóm tắt:**` → cơ chế bên tr
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+
+Added design-095..design-098 (web crawler, Dynamo-style KV, S3-like object storage, metrics/alerting). node --check passes. build-light-index blocked by pre-existing syntax error in q-concurrency-jvm.js (not owned).
+Reviewed-by: kilo (T3071R)
