@@ -9961,5 +9961,839 @@ class BoundedLruCache<K, V> {
   ],
   related: ['jvm-001', 'jvm-013', 'jvm-021'],
   tags: ['memory leak', 'static cache', 'bounded LRU', 'LinkedHashMap', 'Caffeine', 'jcmd', 'jmap', 'heap dump', 'MAT', 'retained size'],
+},
+{
+  id: 'lesson-jvm-035',
+  track: 'jvm',
+  order: 35,
+  title: 'Phân tích thread dump cho ForkJoinPool / parallel stream: nhận diện common pool starvation và task rejection',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Hiểu cấu trúc thread dump của ForkJoinPool: tên thread {{ForkJoinPool.commonPool-worker-*}} và {{ForkJoinWorkerThread}}',
+    'Nhận diện common pool starvation: nhiều task submit nhưng worker thread bị chặn do I/O hoặc lock trong task',
+    'Phát hiện task rejection: khi queue đầy và pool không thể mở rộng (common pool fixed size), task bị {{RejectedExecutionException}}',
+    'Phân biệt work-stealing contention: worker thread {{RUNNABLE}} nhưng thực tế đang busy-wait hoặc spin trong {{ForkJoinPool.scan}} / {{ForkJoinPool.tryCompensate}}',
+    'Biết cách lấy dump nhiều lần để xác nhận starvation vs peak tạm thời, và khớp với metric {{ForkJoinPool.getQueuedTaskCount}} / {{getRunningThreadCount}}'
+  ],
+  body: `**Tóm tắt:** Từ Java 8, {{ForkJoinPool.commonPool()}} là ExecutorService mặc định cho parallel stream, {{CompletableFuture}}, và nhiều thư viện async. Khi task trong pool làm I/O chặn, giữ lock lâu, hoặc CPU-bound nặng, các worker thread bị chiếm dụng -> common pool starvation. Thread dump cho thấy các thread {{ForkJoinPool.commonPool-worker-*}} ở trạng thái {{RUNNABLE}} (đang chạy task) hoặc {{WAITING}} (đang park chờ task mới) nhưng queue task {{getQueuedTaskCount}} tăng không ngừng. Bài học này dạy cách đọc dump ForkJoinPool, đếm worker thread trạng thái, phát hiện starvation, task rejection, và work-stealing contention.
+### 1) ForkJoinPool common pool là gì
+{{ForkJoinPool.commonPool()}} là một pool **shared** toàn JVM (mặc định số thread = số core - 1). Nó được dùng bởi:
+- {{Collection.parallelStream()}}, {{Arrays.parallelSort()}}, {{Stream.parallel()}}
+- {{CompletableFuture.supplyAsync()}} / {{runAsync()}} không truyền executor
+- Thư viện như Reactor, RxJava (nếu không cấu hình scheduler riêng)
+Kích thước pool cố định ({{parallelism}} = core - 1), không tự mở rộng như {{ThreadPoolExecutor}}. Khi task chặn (blocking I/O, lock), worker đó không thể chạy task khác -> độ song song giảm.
+### 2) Thread dump của ForkJoinPool trông như thế nào
+~~~text
+"ForkJoinPool.commonPool-worker-1" #18 daemon prio=5 os_prio=0 cpu=1250.00ms elapsed=3600.00s tid=0x... nid=0x1b4c
+   java.lang.Thread.State: RUNNABLE
+        at java.util.concurrent.ForkJoinPool.scan(ForkJoinPool.java:1650)
+        at java.util.concurrent.ForkJoinPool.runWorker(ForkJoinPool.java:1594)
+        at java.util.concurrent.ForkJoinWorkerThread.run(ForkJoinWorkerThread.java:183)
+~~~
+| Đặc điểm | Giải thích |
+|---|---|
+| Tên thread | {{ForkJoinPool.commonPool-worker-*}} (hoặc tên custom pool: {{MyPool-worker-*}}) |
+| State | {{RUNNABLE}} khi đang chạy task hoặc scanning; {{WAITING}} khi park chờ task ({{ForkJoinPool.awaitWork}}) |
+| Stack frame | {{ForkJoinPool.runWorker}}, {{ForkJoinPool.scan}}, {{ForkJoinPool.tryCompensate}} là frames nội bộ pool |
+| cpu= | thời gian CPU thực tế thread này đã tiêu thụ; cao = task CPU-bound, thấp = task I/O-bound hoặc chờ |
+### 3) Common pool starvation - dấu hiệu trong dump
+**Starvation** xảy ra khi task submit vào pool nhưng không được chạy kịp vì worker thread bị chiếm dụng.
+Dấu hiệu trong thread dump:
+- Nhiều worker thread {{RUNNABLE}} nhưng stack frame **không phải code của bạn** mà là frames nội bộ {{ForkJoinPool.scan}}, {{ForkJoinPool.tryCompensate}}, {{ForkJoinPool.runWorker}} -> worker đang **spin/scan** tìm việc làm thay vì chạy task thực sự.
+- Worker thread {{RUNNABLE}} ở code của bạn **nhưng task đó làm blocking I/O** ({{socketRead0}}, {{jdbc}}, {{Thread.sleep}}), {{Thread.join}}, {{LockSupport.park}}, {{synchronized}} chờ lock -> worker bị chặn, không thể lấy task mới từ queue.
+- Worker thread {{WAITING}} (park trong {{ForkJoinPool.awaitWork}}) nhưng metric {{getQueuedTaskCount}} rất lớn -> queue đầy task chờ mà worker không nhặt được (có thể do worker khác đang bận).
+Ví dụ: 8 core machine -> common pool 7 worker. Submit 1000 task, mỗi task gọi DB query 200ms trong {{synchronized}}. 7 worker ngay lập tức bị chặn ở DB. 993 task chờ trong queue. Dump: 7 thread {{RUNNABLE}} trong {{socketRead0}}, queue task count = 993.
+### 4) Task rejection - khi pool từ chối task
+Common pool **không tự mở rộng** (khác {{ThreadPoolExecutor}}). Nếu queue nội bộ đầy ({{ForkJoinPool}} dùng work-stealing deque per worker, không có queue trung tâm chung), task mới submit có thể bị {{RejectedExecutionException}} (hiếm) hoặc chờ vô thời hạn trong {{ForkJoinPool.externalSubmit}}.
+Trong dump: worker thread {{RUNNABLE}} spin trong {{scan}} lâu, {{cpu}} tăng cao mà không tiến task -> pool đang bận rộn scan queue rỗng thay vì chạy task.
+### 5) Work-stealing contention
+ForkJoinPool dùng work-stealing: mỗi worker có deque riêng, worker rảnh lấy task từ deque của worker khác. Khi task rất nhỏ (fine-grained) hoặc rất nhiều worker tranh giành  cùng một task, chi phí steal trở nên đáng kể.
+Dấu hiệu trong dump: nhiều worker {{RUNNABLE}} liên tục trong {{ForkJoinPool.scan}} / {{ForkJoinPool.tryCompensate}} / {{ForkJoinPool.scan}} mà không thấy frame code nghiệp vụ. CPU cao nhưng throughput thấp.
+### 6) Quy trình chẩn đoán production
+1. **Metric trước**: {{pool.getQueuedTaskCount()}}, {{pool.getRunningThreadCount()}}, {{pool.getActiveThreadCount()}}. Nếu queued tăng, running không tăng -> starvation.
+2. **Chụp dump 3-5 lần** cách 2-5 giây: {{jcmd <pid> Thread.print}}.
+3. **Đếm worker thread**: lọc thread name chứa {{ForkJoinPool.commonPool-worker}}.
+4. **Phân loại state**:
+   - {{RUNNABLE}} ở code nghiệp vụ ({{at com.myapp...}}) -> task đang chạy tốt.
+   - {{RUNNABLE}} ở {{socketRead0}}, {{jdbc}}, {{Thread.sleep}}, {{park}}, {{synchronized}} -> task blocking, worker bị chặn.
+   - {{RUNNABLE}} ở {{ForkJoinPool.scan}}, {{runWorker}}, {{tryCompensate}} -> worker đang scan/steal, có thể starvation hoặc contention.
+   - {{WAITING}} ở {{ForkJoinPool.awaitWork}} -> worker rảnh chờ việc.
+5. **Khớp với metric**: nếu queued task count lớn mà số worker RUNNABLE ở code nghiệp vụ nhỏ -> starvation.
+6. **Sửa**:
+   - **Không bao giờ** blocking I/O / lock trong task chạy trên common pool. Dùng executor riêng cho blocking task.
+   - Nếu CPU-bound nặng, cân nhắc tách pool riêng để không đánh chiếm common pool.
+   - Task lớn -> chia nhỏ ({{fork}}) để work-stealing hiệu quả; task quá nhỏ -> gộp lại ({{batch}}) giảm steal overhead.
+### 7) Ví dụ đời thực
+Hệ thống xử lý log peak 50k events/giây, Java 17, 16 core -> common pool 15 worker. Code dùng {{list.parallelStream().forEach(event -> db.insert(event))}}. CPU pod 100%, latency nhảy từ 50ms lên 5s. Thread dump: 15 worker thread, 14 thread {{RUNNABLE}} trong {{socketRead0}} (DB insert), 1 thread {{RUNNABLE}} trong {{ForkJoinPool.scan}}. {{pool.getQueuedTaskCount()}} = 12,000. Nguyên nhân: blocking JDBC insert trong parallel stream chiếm hết worker common pool. Sửa: tách DB insert ra executor riêng ({{Executors.newFixedThreadPool(32)}}), parallel stream chỉ làm transform CPU-bound. Kết quả: common pool worker giải phóng, CPU 35%, latency 60ms.
+### 8) Trả lời mẫu khi phỏng vấn
+"Common pool starvation là khi task blocking I/O hoặc lock chạy trên ForkJoinPool.commonPool() chiếm dụng worker thread cố định (core-1), khiến task khác không được chạy. Trong thread dump, worker thread tên {{ForkJoinPool.commonPool-worker-*}} xuất hiện {{RUNNABLE}} ở {{socketRead0}}/{{jdbc}}/{{synchronized}} hoặc spin trong {{ForkJoinPool.scan}}. Metric {{getQueuedTaskCount}} tăng không ngừng. Sửa: không chạy blocking I/O trên common pool, tách executor riêng; task CPU-bound nặng tách pool riêng. Work-stealing contention: nhiều worker RUNNABLE ở {{scan}} không chạy code nghiệp vụ -> task quá nhỏ hoặc worker quá nhiều."
+### 9) Lỗi hay gặp
+- Chạy blocking I/O (DB, HTTP, file) trong parallel stream / CompletableFuture trên common pool.
+- Dùng {{Thread.sleep}} hoặc {{CountDownLatch.await}} trong task common pool.
+- Không theo dõi metric {{getQueuedTaskCount}} / {{getActiveThreadCount}}.
+- Cho rằng common pool tự mở rộng như ThreadPoolExecutor.
+### 10) Phòng ngừa
+- Mọi blocking task phải submit vào executor riêng ({{Executors.newFixedThreadPool}} hoặc {{ThreadPoolExecutor}}).
+- CPU-bound nặng: cân nhắc pool riêng với {{ForkJoinPool}} custom parallelism.
+- Giới hạn độ sâu đệ quy fork/join để tránh stack overflow.
+- Theo dõi metric pool: queued task, running thread, active thread, steal count.
+### Liên hệ phỏng vấn
+Interviewer hỏi: "Parallel stream chậm, CPU cao, thread dump thấy gì?", "Common pool khác ThreadPoolExecutor ở đâu?", "Work-stealing là gì, khi nào gây contention?". Trả lời: common pool fixed size, không mở rộng; blocking task chiếm worker -> starvation; dump thấy worker RUNNABLE ở I/O hoặc scan; tách executor riêng. Work-stealing contention khi task quá nhỏ hoặc worker quá nhiều.
+> Senior tip: **Đừng bao giờ** để blocking I/O chạm vào ForkJoinPool.commonPool(). Một {{db.query()}} trong parallel stream có thể làm treo toàn bộ ứng dụng dùng CompletableFuture. Luôn tách executor cho I/O.
+`,
+  exercises: [
+    {
+      title: 'ForkJoinDumpAnalyzer: phân tích dump common pool để đếm worker, phân loại state, tìm starvation',
+      prompt: `Cho một thread dump dạng text (kiểu JDK 17). Mỗi thread bắt đầu bằng dòng header không thụt lề mở đầu bằng dấu nháy kép, chứa tên thread. Các dòng sau thuộc entry đó cho đến header mới hoặc hết file. Viết class {{ForkJoinDumpAnalyzer}}:
+      1. {{countCommonPoolWorkers(dump)}}: trả về số thread có tên chứa {{"ForkJoinPool.commonPool-worker"}}.
+      2. {{workerStateCounts(dump)}}: map trạng thái -> số worker common pool ở trạng thái đó (chỉ 4 trạng thái: {{RUNNABLE}}, {{BLOCKED}}, {{WAITING}}, {{TIMED_WAITING}}; trạng thái khác bỏ qua).
+      3. {{blockingWorkerNames(dump)}}: danh sách tên worker common pool đang {{RUNNABLE}} nhưng frame trên cùng là **blocking I/O** (chứa {{socketRead0}}, {{socketWrite0}}, {{jdbc}}, {{Thread.sleep}}, {{LockSupport.park}}, {{Object.wait}}, hoặc {{synchronized}} stack). Sắp xếp tăng dần theo tên.
+      4. {{scanningWorkerNames(dump)}}: danh sách tên worker common pool đang {{RUNNABLE}} mà frame trên cùng chứa {{ForkJoinPool.scan}}, {{ForkJoinPool.runWorker}}, {{ForkJoinPool.tryCompensate}}, hoặc {{ForkJoinPool.awaitWork}} (worker đang scan/steal chứ không chạy code nghiệp vụ). Sắp xếp tăng dần.
+      5. {{starvationRisk(dump)}}: trả về true nếu **cả hai** điều kiện: (a) có ít nhất 1 blocking worker, VÀ (b) có worker nào {{WAITING}} ở {{ForkJoinPool.awaitWork}} (worker rảnh chờ việc) -> nghĩa là queue có task nhưng worker rảnh không nhặt được do worker khác bị chặn.
+      Chỉ dùng xử lý chuỗi, không regex.`,
+      starter: `import java.util.*;
+class ForkJoinDumpAnalyzer {
+    static int countCommonPoolWorkers(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static Map<String, Integer> workerStateCounts(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static List<String> blockingWorkerNames(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static List<String> scanningWorkerNames(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static boolean starvationRisk(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static String q(String s) { return "\\"" + s + "\\""; }
+    static String hdr(String name, String state) { return q(name) + " " + state; }
+    static String dump(String... lines) { return String.join("\\n", lines); }
+    static final String BLOCKING_IO = "    at java.net.SocketInputStream.socketRead0(Native Method)";
+    static final String SCAN = "    at java.util.concurrent.ForkJoinPool.scan(ForkJoinPool.java:1650)";
+    static final String AWAIT = "    at java.util.concurrent.ForkJoinPool.awaitWork(ForkJoinPool.java:1800)";
+    public static void main(String[] args) {
+        check("dem worker common pool", () -> {
+            String d = dump(
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                "    at com.app.Task.run(Task.java:10)",
+                hdr("ForkJoinPool.commonPool-worker-2", "WAITING"),
+                "    at java.util.concurrent.ForkJoinPool.awaitWork(ForkJoinPool.java:1800)",
+                hdr("main", "RUNNABLE"),
+                "    at com.app.Main.main(Main.java:5)"
+            );
+            eq(2, ForkJoinDumpAnalyzer.countCommonPoolWorkers(d));
+        });
+        check("phan loai state cua worker", () -> {
+            String d = dump(
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                "    at com.app.Task.run(Task.java:10)",
+                hdr("ForkJoinPool.commonPool-worker-2", "RUNNABLE"),
+                "    at java.net.SocketInputStream.socketRead0(Native Method)",
+                hdr("ForkJoinPool.commonPool-worker-3", "WAITING"),
+                "    at java.util.concurrent.ForkJoinPool.awaitWork(ForkJoinPool.java:1800)",
+                hdr("ForkJoinPool.commonPool-worker-4", "TIMED_WAITING"),
+                "    at java.lang.Thread.sleep(Native Method)"
+            );
+            Map<String, Integer> m = ForkJoinDumpAnalyzer.workerStateCounts(d);
+            eq(2, m.get("RUNNABLE"));
+            eq(1, m.get("WAITING"));
+            eq(1, m.get("TIMED_WAITING"));
+            eq(0, m.getOrDefault("BLOCKED", 0));
+        });
+        check("blocking worker: RUNNABLE nhung frame la socketRead0", () -> {
+            String d = dump(
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                BLOCKING_IO,
+                hdr("ForkJoinPool.commonPool-worker-2", "RUNNABLE"),
+                "    at com.app.Task.run(Task.java:10)",
+                hdr("ForkJoinPool.commonPool-worker-3", "BLOCKED"),
+                "    at java.lang.Object.wait(Native Method)"
+            );
+            List<String> b = ForkJoinDumpAnalyzer.blockingWorkerNames(d);
+            eq(List.of("ForkJoinPool.commonPool-worker-1"), b);
+        });
+        check("scanning worker: RUNNABLE nhung frame la ForkJoinPool.scan", () -> {
+            String d = dump(
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                SCAN,
+                hdr("ForkJoinPool.commonPool-worker-2", "RUNNABLE"),
+                "    at com.app.Task.run(Task.java:10)"
+            );
+            List<String> s = ForkJoinDumpAnalyzer.scanningWorkerNames(d);
+            eq(List.of("ForkJoinPool.commonPool-worker-1"), s);
+        });
+        check("starvationRisk: co blocking worker VA co worker awaitWork", () -> {
+            String d = dump(
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                BLOCKING_IO,
+                hdr("ForkJoinPool.commonPool-worker-2", "WAITING"),
+                AWAIT
+            );
+            eq(true, ForkJoinDumpAnalyzer.starvationRisk(d));
+        });
+        check("starvationRisk: chi co blocking worker ma khong co awaitWork -> false", () -> {
+            String d = dump(
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                BLOCKING_IO,
+                hdr("ForkJoinPool.commonPool-worker-2", "RUNNABLE"),
+                "    at com.app.Task.run(Task.java:10)"
+            );
+            eq(false, ForkJoinDumpAnalyzer.starvationRisk(d));
+        });
+        check("starvationRisk: chi co awaitWork ma khong co blocking -> false", () -> {
+            String d = dump(
+                hdr("ForkJoinPool.commonPool-worker-1", "WAITING"),
+                AWAIT,
+                hdr("ForkJoinPool.commonPool-worker-2", "WAITING"),
+                AWAIT
+            );
+            eq(false, ForkJoinDumpAnalyzer.starvationRisk(d));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+class ForkJoinDumpAnalyzer {
+    static final String[] BLOCKING_MARKERS = {
+        "socketRead0", "socketWrite0", "jdbc", "Thread.sleep",
+        "LockSupport.park", "Object.wait", "synchronized"
+    };
+    static final String[] SCAN_MARKERS = {
+        "ForkJoinPool.scan", "ForkJoinPool.runWorker",
+        "ForkJoinPool.tryCompensate", "ForkJoinPool.awaitWork"
+    };
+    static int countCommonPoolWorkers(String dump) {
+        if (dump == null) return 0;
+        int count = 0;
+        for (String line : dump.split("\\n")) {
+            if (line.contains("ForkJoinPool.commonPool-worker") && line.charAt(0) == '"') count++;
+        }
+        return count;
+    }
+    static String threadName(String header) {
+        int end = header.indexOf('"', 1);
+        return end > 0 ? header.substring(1, end) : null;
+    }
+    static boolean isCommonPool(String name) {
+        return name != null && name.contains("ForkJoinPool.commonPool-worker");
+    }
+    static String stateFromHeader(String header) {
+        int end = header.indexOf('"', 1);
+        String rest = end > 0 ? header.substring(end + 1).trim() : "";
+        for (String s : new String[]{"RUNNABLE", "BLOCKED", "WAITING", "TIMED_WAITING"}) {
+            if (rest.startsWith(s)) return s;
+        }
+        return null;
+    }
+    static Map<String, Integer> workerStateCounts(String dump) {
+        Map<String, Integer> m = new LinkedHashMap<>();
+        for (String s : new String[]{"RUNNABLE", "BLOCKED", "WAITING", "TIMED_WAITING"}) m.put(s, 0);
+        String current = null;
+        boolean counted = false;
+        for (String raw : dump.split("\\n")) {
+            String line = raw.replace("\\r", "");
+            if (line.length() > 0 && line.charAt(0) == '"') {
+                current = threadName(line);
+                counted = false;
+                String st = stateFromHeader(line);
+                if (isCommonPool(current) && st != null) { m.merge(st, 1, Integer::sum); counted = true; }
+                continue;
+            }
+            if (!isCommonPool(current) || counted) continue;
+            String t = line.trim();
+            if (t.startsWith("java.lang.Thread.State:")) {
+                String st = t.substring("java.lang.Thread.State:".length()).trim().split(" ")[0];
+                if (m.containsKey(st)) m.merge(st, 1, Integer::sum);
+                counted = true;
+            }
+        }
+        return m;
+    }
+    static List<String> blockingWorkerNames(String dump) {
+        List<String> out = new ArrayList<>();
+        String current = null;
+        String state = null;
+        String topFrame = null;
+        for (String raw : dump.split("\\n")) {
+            String line = raw.replace("\\r", "");
+            if (line.length() > 0 && line.charAt(0) == '"') {
+                if (isCommonPool(current) && "RUNNABLE".equals(state) && isBlocking(topFrame)) out.add(current);
+                current = threadName(line);
+                state = stateFromHeader(line);
+                topFrame = null;
+                continue;
+            }
+            if (!isCommonPool(current)) continue;
+            String t = line.trim();
+            if (state == null && t.startsWith("java.lang.Thread.State:")) {
+                state = t.substring("java.lang.Thread.State:".length()).trim().split(" ")[0];
+                continue;
+            }
+            if (t.startsWith("at ") && topFrame == null) topFrame = t;
+        }
+        if (isCommonPool(current) && "RUNNABLE".equals(state) && isBlocking(topFrame)) out.add(current);
+        Collections.sort(out);
+        return out;
+    }
+    static List<String> scanningWorkerNames(String dump) {
+        List<String> out = new ArrayList<>();
+        String current = null;
+        String state = null;
+        String topFrame = null;
+        for (String raw : dump.split("\\n")) {
+            String line = raw.replace("\\r", "");
+            if (line.length() > 0 && line.charAt(0) == '"') {
+                if (isCommonPool(current) && "RUNNABLE".equals(state) && isScanning(topFrame)) out.add(current);
+                current = threadName(line);
+                state = stateFromHeader(line);
+                topFrame = null;
+                continue;
+            }
+            if (!isCommonPool(current)) continue;
+            String t = line.trim();
+            if (state == null && t.startsWith("java.lang.Thread.State:")) {
+                state = t.substring("java.lang.Thread.State:".length()).trim().split(" ")[0];
+                continue;
+            }
+            if (t.startsWith("at ") && topFrame == null) topFrame = t;
+        }
+        if (isCommonPool(current) && "RUNNABLE".equals(state) && isScanning(topFrame)) out.add(current);
+        Collections.sort(out);
+        return out;
+    }
+    static boolean starvationRisk(String dump) {
+        boolean hasBlocking = false;
+        boolean hasAwait = false;
+        String current = null;
+        String state = null;
+        String topFrame = null;
+        for (String raw : dump.split("\\n")) {
+            String line = raw.replace("\\r", "");
+            if (line.length() > 0 && line.charAt(0) == '"') {
+                if (isCommonPool(current)) {
+                    if ("RUNNABLE".equals(state) && isBlocking(topFrame)) hasBlocking = true;
+                    if ("WAITING".equals(state) && topFrame != null && topFrame.contains("ForkJoinPool.awaitWork")) hasAwait = true;
+                }
+                current = threadName(line);
+                state = stateFromHeader(line);
+                topFrame = null;
+                continue;
+            }
+            if (!isCommonPool(current)) continue;
+            String t = line.trim();
+            if (state == null && t.startsWith("java.lang.Thread.State:")) {
+                state = t.substring("java.lang.Thread.State:".length()).trim().split(" ")[0];
+                continue;
+            }
+            if (t.startsWith("at ") && topFrame == null) topFrame = t;
+        }
+        if (isCommonPool(current)) {
+            if ("RUNNABLE".equals(state) && isBlocking(topFrame)) hasBlocking = true;
+            if ("WAITING".equals(state) && topFrame != null && topFrame.contains("ForkJoinPool.awaitWork")) hasAwait = true;
+        }
+        return hasBlocking && hasAwait;
+    }
+    private static boolean isBlocking(String frame) {
+        if (frame == null) return false;
+        for (String m : BLOCKING_MARKERS) if (frame.contains(m)) return true;
+        return false;
+    }
+    private static boolean isScanning(String frame) {
+        if (frame == null) return false;
+        for (String m : SCAN_MARKERS) if (frame.contains(m)) return true;
+        return false;
+    }
+}`,
+      hints: [
+        'Duyệt từng dòng, giữ biến {{current}} là tên thread entry hiện tại; header bắt đầu bằng dấu nháy kép ở cột 0.',
+        'Chỉ xử lý thread có tên chứa {{"ForkJoinPool.commonPool-worker"}}; các thread khác bỏ qua.',
+        'Frame trên cùng: dòng {{trim()}} bắt đầu bằng {{"at "}} đầu tiên trong entry. Dùng để phân loại blocking vs scanning.',
+        'Blocking markers: {{socketRead0}}, {{socketWrite0}}, {{jdbc}}, {{Thread.sleep}}, {{LockSupport.park}}, {{Object.wait}}, {{synchronized}} (xuất hiện trong stack trace khi chờ monitor).',
+        'Scanning markers: {{ForkJoinPool.scan}}, {{ForkJoinPool.runWorker}}, {{ForkJoinPool.tryCompensate}}, {{ForkJoinPool.awaitWork}}.',
+        '{{starvationRisk}}: true khi có blocking worker VÀ có worker {{WAITING}} ở {{ForkJoinPool.awaitWork}} (worker rảnh mà queue còn task).'
+      ],
+      explain: `{{countCommonPoolWorkers}}: đếm header thread chứa tên common pool worker.
+{{workerStateCounts}}: chỉ đếm 4 trạng thái chuẩn; lọc thread common pool trước rồi đọc dòng {{java.lang.Thread.State:}}.
+{{blockingWorkerNames}}: worker {{RUNNABLE}} nhưng frame trên cùng chứa từ khóa blocking I/O. Lưu ý: thread {{BLOCKED}} không tính (đó là chờ lock, không phải task blocking).
+{{scanningWorkerNames}}: worker {{RUNNABLE}} frame trên cùng là code nội bộ pool (scan, runWorker, tryCompensate, awaitWork) -> worker đang spin tìm việc.
+{{starvationRisk}}: starvation thực sự khi queue có task (có worker awaitWork = rảnh chờ việc) NHƯNG worker khác bị chặn bởi blocking I/O -> task không được nhặt. Điều kiện cần: có blocking worker VÀ có awaiting worker.
+Khi production thấy starvationRisk=true, hành động ngay: tách blocking task ra executor riêng, không được chạy DB/HTTP/sleep trên common pool.`
+    }
+  ],
+  check: [
+    {
+      q: 'ForkJoinPool.commonPool() khác ThreadPoolExecutor ở điểm nào quan trọng nhất?',
+      options: [
+        'commonPool dùng work-stealing, ThreadPoolExecutor không',
+        'commonPool KHÔNG tự mở rộng kích thước (fixed parallelism), ThreadPoolExecutor có thể mở rộng',
+        'commonPool chỉ chạy CPU-bound, ThreadPoolExecutor chỉ chạy I/O-bound',
+        'commonPool không có queue, ThreadPoolExecutor có queue'
+      ],
+      answer: 1,
+      explain: 'commonPool parallelism = core - 1, cố định, không mở rộng khi queue đầy. ThreadPoolExecutor có corePoolSize, maximumPoolSize, queue, có thể scale up/down. Đây là nguyên nhân chính gây starvation khi task blocking chiếm worker cố định.'
+    },
+    {
+      q: 'Trong thread dump, worker thread tên "ForkJoinPool.commonPool-worker-3" ở trạng thái RUNNABLE, frame trên cùng là "java.net.SocketInputStream.socketRead0". Điều này có nghĩa là gì?',
+      options: [
+        'Worker đang chạy task CPU-bound hiệu quả',
+        'Worker đang chờ lock (synchronized)',
+        'Task của worker đang làm blocking I/O (đọc socket/DB), worker bị chặn',
+        'Worker đang scan queue tìm việc (work-stealing)'
+      ],
+      answer: 2,
+      explain: 'socketRead0 là native call đọc socket (DB, HTTP). Worker RUNNABLE ở frame này nghĩa là task đang blocking I/O, worker không thể chạy task khác. Đây là dấu hiệu starvation.'
+    },
+    {
+      q: 'Worker thread RUNNABLE nhưng frame trên cùng là "java.util.concurrent.ForkJoinPool.scan". Worker đang làm gì?',
+      options: [
+        'Đang chạy task nghiệp vụ',
+        'Đang spin/scan deque của worker khác để steal task (work-stealing)',
+        'Đang chờ I/O',
+        'Đang bị deadlock'
+      ],
+      answer: 1,
+      explain: 'scan là code nội bộ pool: worker rảnh đang quét deque của worker khác để steal task. Nếu nhiều worker RUNNABLE ở scan mà không thấy frame nghiệp vụ -> work-stealing contention hoặc queue rỗng mà worker vẫn spin.'
+    },
+    {
+      q: 'Khi nào common pool starvationRisk = true theo bài học?',
+      options: [
+        'Khi mọi worker đều RUNNABLE ở code nghiệp vụ',
+        'Khi có worker blocking I/O VÀ có worker WAITING ở ForkJoinPool.awaitWork',
+        'Khi CPU 100%',
+        'Khi queue task count = 0'
+      ],
+      answer: 1,
+      explain: 'Starvation: queue có task (có worker awaitWork = rảnh chờ việc) NHƯNG worker khác bị chặn bởi blocking I/O -> task không được nhặt. Cần đủ 2 điều kiện: blocking worker + awaiting worker.'
+    }
+  ],
+  related: ['jvm-007', 'jvm-013', 'jvm-017', 'jvm-023', 'jvm-027'],
+  tags: ['thread dump', 'ForkJoinPool', 'common pool', 'parallel stream', 'starvation', 'work-stealing', 'CompletableFuture'],
+},
+{
+  id: 'lesson-jvm-036',
+  track: 'jvm',
+  order: 36,
+  title: 'Memory leak từ cache CompletableFuture: future chưa hoàn thành giữ object graph, và cache async loading unbounded',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Hiểu tại sao cache {{CompletableFuture<V>}} có thể leak: future chưa complete giữ tham chiếu đến object graph lớn (callback, context), hoặc future bị cancel nhưng entry vẫn ở cache',
+    'Nhận diện memory leak từ async loading cache: khi load function trả về future, cache lưu future thay vì value; dưới tải cao, hàng nghìn future chồng chất chờ hoàn thành, mỗi future giữ object graph lớn',
+    'Biết cách đo retained size của future cache: heap dump -> retained size của CompletableFuture (chứa {{result}}, {{stack}}, {{callbacks}}) lớn gấp nhiều lần value thực',
+    'Viết cache an toàn cho async: chỉ cache value đã complete, dùng {{thenApply}} / {{whenComplete}} để cập nhật cache sau khi future done, hoặc dùng Caffeine {{asyncCache}}',
+    'Phân biệt cache future (leak risk) với cache value (an toàn), và biết khi nào dùng {{Caffeine.asyncCache}} vs tự viết'
+  ],
+  body: `**Tóm tắt:** Cache dùng {{CompletableFuture<V>}} làm value là một lỗ hổng memory leak thường gặp nhưng ít được nhận ra: future chưa hoàn thành (pending) giữ tham chiếu đến toàn bộ **object graph** của computation (callback chain, context), và nếu future bị cancel/exception mà entry không bị xoá, future sống mãi trong cache. Dưới tải cao, hàng nghìn future pending chồng chất -> retained size bloat. Bài học này phân tích cơ chế leak của future cache, đo retained size thực tế, và hướng dẫn viết cache async an toàn (chỉ cache value đã complete, hoặc dùng Caffeine asyncCache).
+### 1) Tại sao CompletableFuture trong cache là nguy hiểm
+{{CompletableFuture}} không chỉ là một placeholder cho giá trị tương lai. Nó chứa:
+- **result**: giá trị khi complete (hoặc exception khi complete exceptionally).
+- **stack**: **không** phải stack trace — là danh sách liên kết (Treiber stack) các dependent action (callback) và signaller (thread đang {{join}}/{{get}}) đang chờ future; mỗi node giữ tham chiếu tới callback.
+- **callbacks**: các {{BiConsumer}}/{{Function}} đăng ký qua {{thenApply}}, {{thenAccept}}, {{whenComplete}}, {{exceptionally}}... nằm trong stack; mỗi callback có thể capture context lớn ({{HttpServletRequest}}, {{UserSession}}, {{TransactionContext}}...).
+- **trạng thái**: nằm ngay trong {{result}} ({{null}} = chưa complete, có giá trị = đã complete, object bọc exception = complete exceptionally/cancelled); không có field trạng thái riêng.
+Khi bạn lưu {{CompletableFuture}} vào cache **trước khi nó complete** (pattern "cache future để tránh duplicate loading"), future ở trạng thái pending sẽ retain mọi object mà callback chain capture. Nếu request bị cancel (client disconnect) mà future không bị remove khỏi cache, future và cả object graph của nó sống mãi.
+### 2) Pattern leak điển hình: async loading cache
+~~~java
+// Sai: cache future để tránh load trùng
+class AsyncCache<K, V> {
+    private final Map<K, CompletableFuture<V>> cache = new ConcurrentHashMap<>();
+    private final Function<K, CompletableFuture<V>> loader;
+    public V get(K key) {
+        return cache.computeIfAbsent(key, k -> loader.apply(k)).join(); // leak ở đây
+    }
+}
+~~~
+Vấn đề:
+1. **Future pending giữ callback chain**: {{loader.apply(k)}} trả về future đang chạy async. Future đó đăng ký callback để khi complete thì cập nhật cache, log, metric... Callback capture request context -> future retain context.
+2. **Duplicate request storm**: nếu 100 request cùng key đến lúc cache miss, {{computeIfAbsent}} chỉ gọi loader 1 lần (tốt), nhưng 99 request khác {{join()}} trên **cùng future**. Nếu future thất bại (exception), 99 request nhận exception, future complete exceptionally -> cache giữ future failed. Lần sau {{get}} nhận exception ngay mà không retry.
+3. **Future cancel không xoá cache**: client disconnect -> {{future.cancel(true)}} nhưng entry vẫn ở cache. Future cancelled retain stack + callbacks -> leak.
+4. **Exception cache poisoning**: future complete exceptionally -> cache giữ future failed. Mọi request sau nhận exception ngay, không bao giờ retry load.
+### 3) Đo retained size của future cache
+Heap dump (MAT) -> dominator tree -> tìm {{CompletableFuture}} instance. Retained size của một future pending có thể **10-100x** value thực tế vì:
+- {{result}} = null (chưa complete) -> không chiếm.
+- {{stack}} = danh sách liên kết các dependent action (callback) + signaller đang chờ; **không** phải stack trace.
+- {{callbacks}} = mỗi node trong stack là một callback (lambda) capture context.
+- Lambda capture context: {{HttpServletRequest}} (~50KB), {{UserSession}} (~20KB), {{TransactionContext}} (~10KB)... Tổng ~100KB/future.
+10.000 future pending = ~1GB retained size, trong khi value thực chỉ vài MB.
+### 4) Cache async an toàn: chỉ cache value đã complete
+Pattern đúng:
+~~~java
+// Đúng: chỉ cache value, không cache future
+class SafeAsyncCache<K, V> {
+    private final Map<K, V> cache = new ConcurrentHashMap<>();
+    private final Function<K, V> loader; // blocking loader, hoặc dùng CompletableFuture runAsync riêng
+    public V get(K key) {
+        V v = cache.get(key);
+        if (v != null) return v;
+        synchronized (cache) { // double-check
+            v = cache.get(key);
+            if (v != null) return v;
+            v = loader.apply(key); // blocking load
+            cache.put(key, v);
+            return v;
+        }
+    }
+}
+~~~
+Nếu cần async thực sự (non-blocking), dùng **Caffeine {{AsyncCache}}**:
+~~~java
+// Caffeine 3.x: asyncCache trả về CompletableFuture, quản lý lifecycle tự động
+AsyncCache<K, V> asyncCache = Caffeine.newBuilder()
+    .maximumSize(10_000)
+    .expireAfterWrite(10, TimeUnit.MINUTES)
+    .buildAsync((key, executor) -> CompletableFuture.supplyAsync(() -> loader.apply(key), executor)); // loader trả V, bọc thành future
+// Dùng:
+CompletableFuture<V> future = asyncCache.get(key); // future do Caffeine quản lý, an toàn
+~~~
+Caffeine asyncCache:
+- Chỉ cache **value đã complete** (future hoàn thành mới put vào map).
+- Future pending **không** lưu vào cache map; chỉ có một future pending cho mỗi key (dedup).
+- Tự động xoá future khi complete (value vào cache) hoặc exception (không cache, cho phép retry).
+- Hỗ trợ {{expireAfterWrite}}, {{maximumSize}}, {{weakKeys}}/{{weakValues}}, stats.
+### 5) Nếu tự viết async cache (không dùng Caffeine)
+Quy tắc an toàn:
+1. **Không bao giờ** put future pending vào cache map.
+2. Dùng một map phụ {{Map<K, CompletableFuture<V>> pending}} để dedup loading; khi future complete -> {{pending.remove(key)}}, {{cache.put(key, value)}}.
+3. Future complete exceptionally -> **xoá khỏi pending**, **không put vào cache** (cho phép retry lần sau).
+4. Future bị cancel -> xoá khỏi pending.
+5. Giới hạn kích thước {{pending}} map (max concurrent loads) để tránh thundering herd.
+~~~java
+class ManualAsyncCache<K, V> {
+    private final Map<K, V> cache = new ConcurrentHashMap<>();
+    private final Map<K, CompletableFuture<V>> pending = new ConcurrentHashMap<>();
+    private final Function<K, CompletableFuture<V>> loader;
+    private final int maxConcurrentLoads;
+    public CompletableFuture<V> getAsync(K key) {
+        V v = cache.get(key);
+        if (v != null) return CompletableFuture.completedFuture(v);
+        return pending.computeIfAbsent(key, k -> {
+            if (pending.size() >= maxConcurrentLoads) throw new RejectedExecutionException("too many loads");
+            CompletableFuture<V> f = loader.apply(k);
+            f.whenComplete((val, err) -> {
+                pending.remove(k, f);
+                if (err == null) cache.put(k, val);
+            });
+            return f;
+        });
+    }
+}
+~~~
+### 6) So sánh: cache future vs cache value
+| Đặc điểm | Cache Future (Pending) | Cache Value (Safe) / Caffeine AsyncCache |
+|---|---|---|
+| Retained size | Lớn (future + stack + callbacks + captured context) | Nhỏ (chỉ value) |
+| Exception handling | Cache future failed -> exception poisoning | Exception không cache, cho phép retry |
+| Cancel behavior | Future cancelled vẫn ở cache -> leak | Không có future pending trong cache |
+| Duplicate loading | {{computeIfAbsent}} dedup tốt | Caffeine dedup; manual cần pending map |
+| Memory safety | **RỘI RI** nếu không quản lý kỹ | **AN TOÀN** |
+### 7) Ví dụ đời thực
+Hệ thống recommend peak 20k req/s. Cache key = userId, value = danh sách recommendation. Loader gọi service gRPC async ({{CompletableFuture}}). Dùng pattern cache future: {{cache.computeIfAbsent(userId, k -> loader.apply(k))}}. Sau 1 giờ: heap 4 GB -> 8 GB, full GC 20s. Heap dump MAT: {{CompletableFuture}} retained 3.2 GB (15k instance, mỗi instance retained ~200 KB do callback capture {{UserProfile}}, {{RequestContext}}). Nguyên nhân: future pending giữ callback chain, request cancel (client timeout) future cancelled nhưng entry vẫn ở cache. Sửa: chuyển sang Caffeine {{AsyncCache}} ({{maximumSize=50_000}}, {{expireAfterWrite=5m}}). Kết quả: heap ổn định 1.5 GB, full GC biến mất, p99 120ms -> 35ms.
+### 8) Trả lời mẫu khi phỏng vấn
+"Cache CompletableFuture pending là leak vì future giữ stack trace, callbacks, và lambda capture context (request, session). Dưới tải cao, hàng nghìn future pending chồng chất -> retained size bloat. Exception trong future cũng bị cache -> poisoning. Sửa: chỉ cache value đã complete; dùng Caffeine AsyncCache (tự quản lý lifecycle, dedup, retry); nếu tự viết thì dùng pending map tách biệt, future complete thì move value vào cache, exception thì xoá pending cho retry. Không bao giờ để future pending trong cache chính."
+### 9) Lỗi hay gặp
+- Dùng {{ConcurrentHashMap.computeIfAbsent}} trả về future -> cache future pending.
+- Future complete exceptionally mà không xoá entry -> exception poisoning.
+- Client cancel request -> future.cancel() nhưng entry vẫn ở cache -> leak.
+- Không giới hạn số future pending đồng thời -> thundering herd OOM.
+- Lambda capture context lớn (request, session) trong callback future.
+### 10) Phòng ngừa
+- **Mặc định dùng Caffeine AsyncCache** cho mọi cache async.
+- Nếu tự viết: pending map tách biệt, future complete -> move value vào cache, exception -> xoá pending.
+- Giới hạn {{maxConcurrentLoads}} cho pending map.
+- Không capture context lớn trong callback future (truyền ID thay vì object).
+- Theo dõi metric: cache size, pending loads, load latency, exception rate.
+### Liên hệ phỏng vấn
+Interviewer hỏi: "Tại sao cache CompletableFuture leak?", "Caffeine AsyncCache khác Map<K, CompletableFuture> ở đâu?", "Exception trong future cached gây ra gì?". Trả lời: future pending giữ stack + callbacks + captured context -> retained size bloat; Caffeine chỉ cache value done, future pending không vào map, exception không cache cho retry; exception poisoning = mọi request sau nhận exception ngay không retry. Senior tip: Luôn ưu tiên Caffeine AsyncCache.
+> Senior tip: **Đừng bao giờ** cache {{CompletableFuture}} pending trong {{ConcurrentHashMap}}. Đó là leak chậm chốc, bùng nổ khi tải cao. Caffeine {{AsyncCache}} giải quyết đúng lifecycle: dedup loading, chỉ cache value done, exception không cache, hỗ trợ TTL/size limit/stats. Nếu project chưa dùng Caffeine, hãy thêm dependency ngay hôm nay.
+`,
+  exercises: [
+    {
+      title: 'FutureLeakDemo: mô phỏng leak cache CompletableFuture và cache an toàn chỉ lưu value',
+      prompt: `Viết hai class mô phỏng: {{LeakyFutureCache<K, V>}} (cache future pending - leak) và {{SafeAsyncCache<K, V>}} (chỉ cache value đã complete, dùng pending map tách biệt).
+      1. {{LeakyFutureCache<K, V>}}:
+         - Constructor nhận {{Function<K, CompletableFuture<V>> loader}}.
+         - {{CompletableFuture<V> get(K key)}}: dùng {{cache.computeIfAbsent(key, k -> loader.apply(k))}}; trả về future từ cache.
+         - {{long cacheSize()}}: số entry trong cache (future pending + done).
+         - {{long pendingCount()}}: số future chưa complete ({{!future.isDone()}}).
+         - {{long retainedEstimate()}}: ước tính retained size = pendingCount * 100_000 (giả sử mỗi future pending retain ~100KB context).
+      2. {{SafeAsyncCache<K, V>}}:
+         - Constructor nhận {{Function<K, CompletableFuture<V>> loader}}, {{int maxConcurrentLoads}}.
+         - {{CompletableFuture<V> getAsync(K key)}}:
+           * Nếu value đã có trong cache -> trả completed future.
+           * Nếu không, dùng {{pending.computeIfAbsent}} tạo future mới (kiểm tra {{pending.size() >= maxConcurrentLoads}} thì ném {{RejectedExecutionException}}).
+           * Future complete: {{pending.remove(key, future)}}; nếu success -> {{cache.put(key, value)}}; nếu exception -> **không put vào cache**, chỉ xoá pending (cho phép retry).
+           * Future cancel -> xoá pending.
+         - {{V getBlocking(K key)}}: {{getAsync(key).join()}} (dễ test).
+         - {{long cacheSize()}}, {{long pendingSize()}}.
+         - {{long loadSuccess()}}, {{long loadFailed()}}, {{long loadRejected()}}.
+      3. Cả hai class dùng {{static long nowMs}} để kiểm thử deterministic (mặc định {{System.currentTimeMillis()}}).`,
+      starter: `import java.util.concurrent.*;
+class LeakyFutureCache<K, V> {
+    private final Map<K, CompletableFuture<V>> cache = new ConcurrentHashMap<>();
+    private final Function<K, CompletableFuture<V>> loader;
+    LeakyFutureCache(Function<K, CompletableFuture<V>> loader) { this.loader = loader; }
+    CompletableFuture<V> get(K key) { throw new UnsupportedOperationException("TODO"); }
+    long cacheSize() { throw new UnsupportedOperationException("TODO"); }
+    long pendingCount() { throw new UnsupportedOperationException("TODO"); }
+    long retainedEstimate() { throw new UnsupportedOperationException("TODO"); }
+}
+class SafeAsyncCache<K, V> {
+    private final Map<K, V> cache = new ConcurrentHashMap<>();
+    private final Map<K, CompletableFuture<V>> pending = new ConcurrentHashMap<>();
+    private final Function<K, CompletableFuture<V>> loader;
+    private final int maxConcurrentLoads;
+    private long loadSuccess, loadFailed, loadRejected;
+    SafeAsyncCache(Function<K, CompletableFuture<V>> loader, int maxConcurrentLoads) {
+        this.loader = loader; this.maxConcurrentLoads = maxConcurrentLoads;
+    }
+    CompletableFuture<V> getAsync(K key) { throw new UnsupportedOperationException("TODO"); }
+    V getBlocking(K key) { throw new UnsupportedOperationException("TODO"); }
+    long cacheSize() { throw new UnsupportedOperationException("TODO"); }
+    long pendingSize() { throw new UnsupportedOperationException("TODO"); }
+    long loadSuccess() { throw new UnsupportedOperationException("TODO"); }
+    long loadFailed() { throw new UnsupportedOperationException("TODO"); }
+    long loadRejected() { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `import java.util.concurrent.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (expected instanceof Number && actual instanceof Number) {
+            if (((Number) expected).longValue() != ((Number) actual).longValue()) throw new AssertionError("expected " + expected + " got " + actual);
+            return;
+        }
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void expect(Class<? extends Throwable> type, Runnable r) {
+        try { r.run(); } catch (Throwable t) { if (type.isInstance(t)) return; throw new AssertionError("expected " + type.getSimpleName() + " got " + t); }
+        throw new AssertionError("expected " + type.getSimpleName() + " but nothing thrown");
+    }
+    static CompletableFuture<String> slowLoader(String key) {
+        return CompletableFuture.supplyAsync(() -> {
+            try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return "value-" + key;
+        });
+    }
+    static CompletableFuture<String> failingLoader(String key) {
+        return CompletableFuture.supplyAsync(() -> { throw new RuntimeException("load failed"); });
+    }
+    public static void main(String[] args) throws Exception {
+        check("LeakyFutureCache: future pending o trong cache", () -> {
+            LeakyFutureCache<String, String> c = new LeakyFutureCache<>(Main::slowLoader);
+            CompletableFuture<String> f1 = c.get("a");
+            eq(1, c.cacheSize());
+            eq(1, c.pendingCount());
+            eq(100_000L, c.retainedEstimate());
+            f1.join();
+            eq(0, c.pendingCount());
+            eq(1, c.cacheSize());
+        });
+        check("LeakyFutureCache: cung key chi load 1 lan (dedup)", () -> {
+            LeakyFutureCache<String, String> c = new LeakyFutureCache<>(Main::slowLoader);
+            CompletableFuture<String> f1 = c.get("x");
+            CompletableFuture<String> f2 = c.get("x");
+            eq(f1, f2);
+            eq(1, c.cacheSize());
+        });
+        check("SafeAsyncCache: value da complete duoc cache, future pending khong o trong cache", () -> {
+            SafeAsyncCache<String, String> c = new SafeAsyncCache<>(Main::slowLoader, 10);
+            CompletableFuture<String> f1 = c.getAsync("a");
+            eq(0, c.cacheSize());
+            eq(1, c.pendingSize());
+            String v = f1.join();
+            eq("value-a", v);
+            eq(1, c.cacheSize());
+            eq(0, c.pendingSize());
+            eq(1, c.loadSuccess());
+        });
+        check("SafeAsyncCache: cung key chi load 1 lan, cac goi sau tra value tu cache", () -> {
+            SafeAsyncCache<String, String> c = new SafeAsyncCache<>(Main::slowLoader, 10);
+            String v1 = c.getBlocking("b");
+            String v2 = c.getBlocking("b");
+            eq("value-b", v1);
+            eq("value-b", v2);
+            eq(1, c.loadSuccess());
+        });
+        check("SafeAsyncCache: exception khong cache, lan sau retry duoc", () -> {
+            SafeAsyncCache<String, String> c = new SafeAsyncCache<>(Main::failingLoader, 10);
+            try { c.getBlocking("fail"); } catch (CompletionException ignored) { }
+            eq(0, c.cacheSize());
+            eq(1, c.loadFailed());
+            // retry
+            try { c.getBlocking("fail"); } catch (CompletionException ignored) { }
+            eq(2, c.loadFailed());
+            eq(0, c.cacheSize());
+        });
+        check("SafeAsyncCache: cancel future -> xoá pending, cho phep retry", () -> {
+            SafeAsyncCache<String, String> c = new SafeAsyncCache<>(Main::slowLoader, 10);
+            CompletableFuture<String> f = c.getAsync("cancel-me");
+            f.cancel(true);
+            eq(0, c.pendingSize());
+            eq(0, c.cacheSize());
+            // retry
+            String v = c.getBlocking("cancel-me");
+            eq("value-cancel-me", v);
+            eq(1, c.loadSuccess());
+        });
+        check("SafeAsyncCache: maxConcurrentLoads gioi han so future pending", () -> {
+            SafeAsyncCache<String, String> c = new SafeAsyncCache<>(Main::slowLoader, 2);
+            c.getAsync("a");
+            c.getAsync("b");
+            expect(RejectedExecutionException.class, () -> c.getAsync("c"));
+            eq(1, c.loadRejected());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.concurrent.*;
+class LeakyFutureCache<K, V> {
+    private final Map<K, CompletableFuture<V>> cache = new ConcurrentHashMap<>();
+    private final Function<K, CompletableFuture<V>> loader;
+    LeakyFutureCache(Function<K, CompletableFuture<V>> loader) { this.loader = loader; }
+    CompletableFuture<V> get(K key) {
+        return cache.computeIfAbsent(key, k -> loader.apply(k));
+    }
+    long cacheSize() { return cache.size(); }
+    long pendingCount() {
+        long n = 0;
+        for (CompletableFuture<V> f : cache.values()) if (!f.isDone()) n++;
+        return n;
+    }
+    long retainedEstimate() { return pendingCount() * 100_000L; }
+}
+class SafeAsyncCache<K, V> {
+    private final Map<K, V> cache = new ConcurrentHashMap<>();
+    private final Map<K, CompletableFuture<V>> pending = new ConcurrentHashMap<>();
+    private final Function<K, CompletableFuture<V>> loader;
+    private final int maxConcurrentLoads;
+    private long loadSuccess, loadFailed, loadRejected;
+    SafeAsyncCache(Function<K, CompletableFuture<V>> loader, int maxConcurrentLoads) {
+        this.loader = loader; this.maxConcurrentLoads = maxConcurrentLoads;
+    }
+    CompletableFuture<V> getAsync(K key) {
+        V v = cache.get(key);
+        if (v != null) return CompletableFuture.completedFuture(v);
+        return pending.computeIfAbsent(key, k -> {
+            if (pending.size() >= maxConcurrentLoads) {
+                loadRejected++;
+                throw new RejectedExecutionException("max concurrent loads reached: " + maxConcurrentLoads);
+            }
+            CompletableFuture<V> source = loader.apply(k);
+            CompletableFuture<V> tracked = new CompletableFuture<>();
+            tracked.whenComplete((val, err) -> {
+                if (err != null) {
+                    pending.remove(k, tracked);
+                    source.cancel(true);
+                }
+            });
+            source.whenComplete((val, err) -> {
+                pending.remove(k, tracked);
+                if (err == null) {
+                    cache.put(k, val);
+                    loadSuccess++;
+                    tracked.complete(val);
+                } else {
+                    loadFailed++;
+                    tracked.completeExceptionally(err);
+                }
+            });
+            return tracked;
+        });
+    }
+    V getBlocking(K key) {
+        return getAsync(key).join();
+    }
+    long cacheSize() { return cache.size(); }
+    long pendingSize() { return pending.size(); }
+    long loadSuccess() { return loadSuccess; }
+    long loadFailed() { return loadFailed; }
+    long loadRejected() { return loadRejected; }
+}`,
+      hints: [
+        '{{LeakyFutureCache.get}}: chỉ cần {{cache.computeIfAbsent(key, k -> loader.apply(k))}}; future trả về có thể pending hoặc done.',
+        '{{pendingCount}}: duyệt {{cache.values()}}, đếm {{!f.isDone()}}.',
+        '{{SafeAsyncCache.getAsync}}: trước hết check {{cache.get(key)}} -> trả completed future. Sau đó {{pending.computeIfAbsent}}: check {{pending.size() >= maxConcurrentLoads}} -> ném {{RejectedExecutionException}}.',
+        'Tạo {{tracked}} = future mới trả cho caller; {{source = loader.apply(k)}} là future gốc. {{source.whenComplete}}: {{pending.remove(k, tracked)}}; {{err == null}} -> {{cache.put(k, val)}}, {{loadSuccess++}}, {{tracked.complete(val)}}; ngược lại {{loadFailed++}}, {{tracked.completeExceptionally(err)}} (không put vào cache).',
+        '{{getBlocking}}: {{getAsync(key).join()}} (CompletionException ném ra để test bắt).',
+        'Cancel: caller gọi {{tracked.cancel(true)}} -> {{tracked.whenComplete}} chạy -> {{pending.remove(k, tracked)}} + {{source.cancel(true)}} -> pendingSize = 0. Lần sau getAsync sẽ tạo future mới -> retry được.'
+      ],
+      explain: `{{LeakyFutureCache}} mô phỏng leak thực tế: {{computeIfAbsent}} trả về future pending, future đó giữ stack + callbacks + captured context. {{pendingCount}} > 0 nghĩa là có future pending trong cache -> retained size ước tính = pendingCount * 100KB. Dưới tải cao, pendingCount lớn -> OOM.
+{{SafeAsyncCache}} là pattern an toàn:
+1. **Cache chỉ value done**: {{cache}} map chỉ chứa value đã complete. Future pending **không** bao giờ vào {{cache}}.
+2. **Pending map tách biệt**: {{pending}} map chỉ dedup loading. Future complete (success hoặc exception) -> xoá khỏi pending.
+3. **Exception không cache**: future failed -> xoá pending, **không** put vào cache -> lần sau getAsync sẽ retry load.
+4. **Cancel an toàn**: future cancel -> complete exceptionally -> whenComplete chạy -> xoá pending -> retry được.
+5. **Giới hạn concurrency**: {{maxConcurrentLoads}} ngăn thundering herd.
+Trên production: **dùng Caffeine {{AsyncCache}}** ({{Caffeine.newBuilder().maximumSize(...).expireAfterWrite(...).buildAsync(loader)}}). Nó làm tất cả điều trên chuẩn hơn, có stats, TTL, weak keys, v.v. Bài tập này giúp bạn hiểu lifecycle để không tự viết sai khi không thể dùng Caffeine.`
+    }
+  ],
+  check: [
+    {
+      q: 'Tại sao cache CompletableFuture pending (chưa complete) gây memory leak?',
+      options: [
+        'Future pending chiếm nhiều heap vì chứa bytecode',
+        'Future pending giữ stack trace, callbacks, và lambda capture context (request, session) -> retained size bloat',
+        'Future pending không bao giờ complete',
+        'Future pending làm GC không chạy'
+      ],
+      answer: 1,
+      explain: 'CompletableFuture chứa: stack trace tạo future, danh sách callbacks (thenApply, whenComplete...), và lambda capture context (HttpServletRequest, UserSession...). Mỗi future pending có thể retain 100KB+. Hàng nghìn future = GB retained size.'
+    },
+    {
+      q: 'Trong pattern cache future leak, nếu future complete exceptionally (ném exception), điều gì xảy ra với các request sau cùng key?',
+      options: [
+        'Request sau sẽ retry load tự động',
+        'Request sau nhận exception ngay từ cache (exception poisoning), không bao giờ retry',
+        'Cache tự xoá entry failed',
+        'Cache ném RejectedExecutionException'
+      ],
+      answer: 1,
+      explain: 'Future complete exceptionally -> entry vẫn ở cache với future failed. {{computeIfAbsent}} trả future failed cho mọi request sau -> tất cả nhận exception ngay, không retry load. Đây gọi là exception poisoning.'
+    },
+    {
+      q: 'Caffeine AsyncCache khác Map<K, CompletableFuture<V>> ở điểm nào quan trọng nhất về memory safety?',
+      options: [
+        'Caffeine dùng ConcurrentHashMap, Map dùng HashMap',
+        'Caffeine CHỈ cache value đã complete; future pending KHÔNG vào cache map. Exception không cache -> cho phép retry',
+        'Caffeine nhanh hơn',
+        'Caffeine hỗ trợ TTL, Map không'
+      ],
+      answer: 1,
+      explain: 'Caffeine AsyncCache quản lý lifecycle: future pending chỉ dùng để dedup loading, KHÔNG lưu vào cache map. Chỉ value complete mới put vào cache. Exception -> không cache, cho phép retry. Map<K, CompletableFuture> lưu future pending -> leak + exception poisoning.'
+    },
+    {
+      q: 'Trong SafeAsyncCache pattern, khi future bị cancel (client disconnect), điều gì xảy ra?',
+      options: [
+        'Entry bị xoá khỏi cache, request sau retry load',
+        'Future vẫn ở cache, leak',
+        'Cache ném InterruptedException',
+        'Future complete normally với giá trị null'
+      ],
+      answer: 0,
+      explain: 'Future cancel -> complete exceptionally -> whenComplete callback chạy -> pending.remove(key, future) -> pendingSize = 0. Cache map không bị ảnh hưởng (chỉ chứa value done). Lần sau getAsync sẽ tạo future mới -> retry load được.'
+    }
+  ],
+  related: ['jvm-004', 'jvm-014', 'jvm-020', 'jvm-024', 'jvm-026'],
+  tags: ['memory leak', 'CompletableFuture', 'async cache', 'Caffeine', 'future', 'pending', 'retained size', 'exception poisoning', 'async loading']
 }
 );

@@ -3471,6 +3471,8 @@ window.DATA_INDEX = {
     {"id":"lesson-jvm-032","track":"jvm","order":32,"title":"Rò rỉ bộ nhớ qua hàng đợi công việc không giới hạn: đo độ dài hàng đợi và sửa bằng bounded queue + backpressure","level":"senior","minutes":35},
     {"id":"lesson-jvm-033","track":"jvm","order":33,"title":"Đọc thread dump: tìm deadlock và lock bị chờ nhiều nhất","level":"senior","minutes":35},
     {"id":"lesson-jvm-034","track":"jvm","order":34,"title":"Rò rỉ bộ nhớ cache static không giới hạn: đo bằng jcmd, sửa bằng bounded LRU","level":"senior","minutes":40},
+    {"id":"lesson-jvm-035","track":"jvm","order":35,"title":"Phân tích thread dump cho ForkJoinPool / parallel stream: nhận diện common pool starvation và task rejection","level":"senior","minutes":40},
+    {"id":"lesson-jvm-036","track":"jvm","order":36,"title":"Memory leak từ cache CompletableFuture: future chưa hoàn thành giữ object graph, và cache async loading unbounded","level":"senior","minutes":40},
     {"id":"lesson-sql-001","track":"sql","order":1,"title":"Join từ bên trong: nested loop, hash join, merge join và đếm phép so sánh","level":"senior","minutes":30},
     {"id":"lesson-sql-002","track":"sql","order":2,"title":"Offset và keyset pagination: vì sao trang càng xa càng chậm","level":"senior","minutes":25},
     {"id":"lesson-sql-003","track":"sql","order":3,"title":"Window function: ROW_NUMBER, RANK và running total, tự cài bằng Java","level":"senior","minutes":30},
