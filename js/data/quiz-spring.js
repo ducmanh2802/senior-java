@@ -11175,4 +11175,181 @@ PUT /users/42
 
 > Senior tip: 409 kèm body Problem Details giúp client hiển thị lỗi đúng ô (ví dụ gắn lỗi vào ô tên đăng nhập). Không dùng 400 "chung chung" cho mọi lỗi từ client, vì 400/409/422 nói cho client biết cách xử lý khác nhau (400 sửa cách gửi, 409 chọn giá trị khác, 422 sửa giá trị trường).`
 }
+,
+{
+  id: 'qz-spring-963',
+  topic: 'spring',
+  q: 'Self-invocation @Transactional: transaction mới?',
+  options: ['Có', 'Không, bypass proxy', 'Có nếu private', 'Có nếu REQUIRES_NEW'],
+  answer: 1,
+  explain: `**Đáp án đúng: không, bypass proxy.**
+
+### Vì sao đúng
+Self-invocation không qua proxy nên @Transactional bị bỏ qua.
+
+### Vì sao các phương án còn lại sai
+- **Có**: sai.
+- **private**: không intercept.
+- **REQUIRES_NEW**: vẫn bypass.
+
+> Senior tip: tách bean hoặc dùng TransactionTemplate.`
+},
+{
+  id: 'qz-spring-964',
+  topic: 'spring',
+  multi: true,
+  q: '@Transactional rollback checked exception? (Chọn 2)',
+  options: ['Mặc định chỉ RuntimeException', 'rollbackFor=Exception.class', 'Checked tự rollback', 'noRollbackFor', 'rollbackFor phải Error'],
+  answer: [0,1],
+  explain: `**Đáp án đúng: mặc định RuntimeException; rollbackFor checked.**
+
+### Vì sao đúng
+Checked không rollback trừ khi khai báo rollbackFor.
+
+### Vì sao các phương án còn lại sai
+- **Checked tự rollback**: sai.
+- **noRollbackFor**: ngược lại.
+- **phải Error**: sai.
+
+> Senior tip: khai báo rollbackFor rõ ràng.`
+},
+{
+  id: 'qz-spring-965',
+  topic: 'spring',
+  q: 'REQUIRES_NEW hành vi?',
+  options: ['Suspend + tạo mới', 'Tham gia hiện tại', 'Không tạo', 'Rollback cả ngoài'],
+  answer: 0,
+  explain: `**Đáp án đúng: suspend + tạo mới.**
+
+### Vì sao đúng
+REQUIRES_NEW tạo transaction độc lập.
+
+### Vì sao các phương án còn lại sai
+- **Tham gia**: REQUIRED.
+- **Không tạo**: NOT_SUPPORTED.
+- **Rollback cả ngoài**: sai.
+
+> Senior tip: audit log commit dù main fail.`
+},
+{
+  id: 'qz-spring-966',
+  topic: 'spring',
+  q: 'Prototype scope?',
+  options: ['Mỗi lần mới instance', 'Singleton', 'Chỉ getBean mới', '@Lazy quyết định'],
+  answer: 0,
+  explain: `**Đáp án đúng: mỗi lần mới instance.**
+
+### Vì sao đúng
+Prototype tạo instance mỗi request.
+
+### Vì sao các phương án còn lại sai
+- **Singleton**: default khác.
+- **Chỉ getBean**: inject cũng mới.
+- **@Lazy**: không quyết định scope.
+
+> Senior tip: dùng ObjectFactory/Provider.`
+},
+{
+  id: 'qz-spring-967',
+  topic: 'spring',
+  q: '@Async điều kiện?',
+  options: ['public + qua proxy', 'private', 'static', 'Không cần proxy'],
+  answer: 0,
+  explain: `**Đáp án đúng: public + qua proxy.**
+
+### Vì sao đúng
+@Async dựa AOP proxy.
+
+### Vì sao các phương án còn lại sai
+- **private/static**: không intercept.
+- **Không cần proxy**: sai.
+
+> Senior tip: enable @EnableAsync.`
+},
+{
+  id: 'qz-spring-968',
+  topic: 'spring',
+  multi: true,
+  q: 'Auto-config @ConditionalOnMissingBean? (Chọn 2)',
+  options: ['User bean ưu tiên', 'Chỉ tạo khi chưa có', 'Luôn override', 'Thứ tự không quan trọng', 'Exclude property'],
+  answer: [0,1],
+  explain: `**Đáp án đúng: user ưu tiên; chỉ tạo khi chưa có.**
+
+### Vì sao đúng
+@ConditionalOnMissingBean tránh ghi đè.
+
+### Vì sao các phương án còn lại sai
+- **Override**: sai.
+- **Thứ tự**: sai.
+
+> Senior tip: customize via Customizer.`
+},
+{
+  id: 'qz-spring-969',
+  topic: 'spring',
+  q: '@Profile active?',
+  options: ['Bean chỉ tạo khi active', 'Luôn tạo', 'Tạo nhưng không inject', '@Conditional'],
+  answer: 0,
+  explain: `**Đáp án đúng: chỉ tạo khi active.**
+
+### Vì sao đúng
+@Profile đăng ký bean khi profile active.
+
+### Vì sao các phương án còn lại sai
+- **Luôn tạo**: sai.
+- **Tạo nhưng không inject**: sai.
+
+> Senior tip: dùng @ActiveProfiles trong test.`
+},
+{
+  id: 'qz-spring-970',
+  topic: 'spring',
+  q: 'Bảo vệ Actuator?',
+  options: ['Security + expose cần thiết', 'Expose all public', 'Disable security', 'Chỉ management port'],
+  answer: 0,
+  explain: `**Đáp án đúng: security + expose cần thiết.**
+
+### Vì sao đúng
+Actuator có endpoint nhạy cảm.
+
+### Vì sao các phương án còn lại sai
+- **Expose all**: rò rỉ.
+- **Disable security**: nguy hiểm.
+
+> Senior tip: expose chỉ health/info/metrics.`
+},
+{
+  id: 'qz-spring-971',
+  topic: 'spring',
+  q: 'private method @Transactional?',
+  options: ['Không intercept', 'Có', 'Có nếu CGLIB', 'Có nếu JDK proxy'],
+  answer: 0,
+  explain: `**Đáp án đúng: không intercept.**
+
+### Vì sao đúng
+Proxy không intercept private.
+
+### Vì sao các phương án còn lại sai
+- **Có/CGLIB/JDK**: đều sai.
+
+> Senior tip: method transactional phải public.`
+},
+{
+  id: 'qz-spring-972',
+  topic: 'spring',
+  q: 'Self-invocation @Async?',
+  options: ['Chạy đồng bộ', 'Async', 'Ném exception', 'Phụ thuộc pool'],
+  answer: 0,
+  explain: `**Đáp án đúng: chạy đồng bộ.**
+
+### Vì sao đúng
+Bypass proxy nên @Async bỏ qua.
+
+### Vì sao các phương án còn lại sai
+- **Async**: sai.
+- **Exception**: không.
+
+> Senior tip: tách bean hoặc dùng event.`
+}
+
 );
