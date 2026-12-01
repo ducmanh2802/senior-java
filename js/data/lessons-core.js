@@ -328,6 +328,22 @@ final class Transfer {
 }
 ~~~
 
+Quy trinh tao snapshot an toan co hai chieu: sao chep khi nhan va sao chep khi tra.
+
+~~~flow
+title: Tao snapshot an toan khi nhan va tra ve
+dir: TB
+input[Caller gui List/Date] -> ctor[Constructor: copy ngay]
+ctor -> field[Luu field tro den ban sao]
+field -> getter[Getter: tra ban sao moi]
+getter -> out[Caller nhan ban sao]
+out -> safe[Khong con alias, chia an toan]
+ctor -> deep{Phan tu mutable?}
+deep -> deepCopy[Sao chep tung phan tu]: co
+deep -> shallow[List.copyOf du]: khong
+deepCopy -> field
+~~~
+
 ### Lỗi hay gặp trên production
 
 - **Chỉ copy khi nhận vào, quên copy khi trả ra**: triệu chứng là caller lấy getter rồi sửa {{Date}} hoặc danh sách, trường bên trong object bị thay đổi mà không qua constructor. Nguyên nhân: getter trả chính tham chiếu trường nội bộ. Cách sửa: getter trả bản sao mới, ví dụ {{new Date(created.getTime())}} hoặc {{List.copyOf(items)}}.
@@ -535,6 +551,19 @@ StringBuilder là một "buffer" (vùng nhớ đệm) có thể thay đổi nộ
 3. **Hoạt động thế nào**: {{append()}} ghi nội dung vào buffer, nếu buffer đầy thì tạo mảng mới gấp đôi và copy qua (gần như cách {{ArrayList}} grow). Cuối cùng gọi {{toString()}} tạo một String duy nhất từ nội dung buffer.
 4. **Ví dụ cụ thể**: nối 3 phần "A", "B", "C": buffer ban đầu trống → append "A" → "A" → append "B" → "AB" → append "C" → "ABC" → toString() tạo "ABC" một lần duy nhất.
 5. **Lỗi hay gặp**: dùng StringBuilder trong nhiều thread cùng lúc không an toàn (không thread-safe, tức không an toàn khi nhiều luồng cùng truy cập); nếu cần, dùng {{StringBuffer}} hoặc xử lý đồng bộ bên ngoài, nhưng đồng bộ từng thao tác không làm cả chuỗi nghiệp vụ atomic (thực hiện toàn bộ như một bước không thể tách).
+
+Khi goi {{append()}} trong vong lap, buffer hoat dong nhu sau:
+
+~~~flow
+title: StringBuilder noi chuoi trong vong lap
+dir: TB
+loop[Vong lap: append(part)] -> buf[Ghi vao buffer char]
+buf -> full{Buffer day?}
+full -> grow[Cap moi, gap doi, copy qua]: co
+full -> toString[Khong day, tiep tuc]: khong
+grow -> toString
+toString -> result[toString() tao String mot lan]
+~~~
 
 Ví dụ ngắn (không dùng trong nhiều thread):
 
@@ -942,6 +971,21 @@ String body = Attempts.retry(() -> client.fetch(orderId), 3, netTransient);
 - **Retry storm**: mọi instance retry cùng lúc khi DB chậm sẽ dồn tải ngược vào DB. Dùng exponential backoff có jitter, đặt trần số lần và tổng thời gian (deadline), kết hợp circuit breaker.
 - **Test deterministic**: đừng kiểm chứng retry bằng {{Thread.sleep}} hay đồng hồ. Đếm số lần {{action}} được gọi và kiểm tra danh sách lỗi — chạy 200 lần vẫn ra cùng kết quả.
 - **Gom lịch sử lỗi**: ném exception của lần cuối (message mô tả đúng lần fail mà người đọc quan tâm) và gắn các exception trước vào {{getSuppressed()}} theo thứ tự thời gian, để chỉ một dòng log cho thấy cả ba lần thử.
+
+Luong retry chi duoc chay khi loi thoa man {{retryOn}} va chua het luot:
+
+~~~flow
+title: Retry chi loi transient va co tran
+dir: TB
+call[Goi action] -> err{Co loi?}
+err -> success[Tra ket qua]: khong
+err -> classify{retryOn chap nhan?}
+classify -> stop[Dung, nem chinh loi do]: khong
+classify -> attempt{Lan cuoi?}: co
+attempt -> suppressed[Gom loi truoc, nem loi cuoi]: co
+attempt -> retry[Thu lai voi backoff]: khong
+retry -> call
+~~~
 
 ### Mapping lỗi domain ra thế giới ngoài
 | Lỗi | HTTP | Ghi chú |
@@ -1517,7 +1561,21 @@ Optional<Address> viaMap     = userOpt.map(u -> lookupAddress(u));  // Optional<
 Optional<Address> viaFlatMap = userOpt.flatMap(u -> lookupAddress(u)); // Optional<Address> — đúng
 ~~~
 
-Các hàm còn lại, và phiên bản Java có chúng:
+Mot chuoi map xu ly tung tung, tu dung khi gap gia tri trong:
+
+~~~flow
+title: Chuong trinh Optional thay cho null-check lon
+dir: TB
+start[Optional.ofNullable(id)] -> map1[map: user = users.get(k)]
+map1 -> map2[map: address = user.address()]
+map2 -> map3[map: city = address.city()]
+map3 -> filter[filter: city khong trong]
+filter -> result{Co gia tri?}
+result -> orElse[orElseGet/value]: co
+result -> empty[Optional.empty()]: khong
+~~~
+
+### Các hàm còn lại, và phiên bản Java có chúng:
 
 | Hàm | Làm gì | Có từ |
 |---|---|---|
@@ -1760,6 +1818,23 @@ final class OrderKey implements Comparable<OrderKey> {
         return first != 0 ? first : order.compareTo(k.order);
     }
 }
+~~~
+
+Hai cau truc duy tra khoa theo duong di khac nhau:
+
+~~~flow
+title: Hai duong tra cuu: HashMap va TreeMap
+dir: TB
+key[Khoa k] -> hash{HashMap: hashCode()}
+hash -> bucket[Chon bucket]
+bucket -> eq{Equals trong bucket?}
+eq -> found[Tim thay]: co
+eq -> notfound[Khong tra ve]: khong
+key -> cmp{TreeMap: compareTo()}
+cmp -> tree[Di xuat cay theo thu tu]
+tree -> zero{Ket qua 0?}
+zero -> dup[Da co, thay gia tri]: co
+zero -> insert[Them moi]: khong
 ~~~
 
 Ở đây mã tenant được xét trước; nếu giống nhau mới so mã đơn. Không dùng phép trừ để so số nguyên vì phép trừ có thể tràn và đảo thứ tự; dùng {{Integer.compare}} hoặc {{Long.compare}}. Với chuỗi, {{String.compareTo}} trả số âm, 0, hoặc số dương theo thứ tự từ điển; đừng phụ thuộc vào số âm/dương chính xác là bao nhiêu.
