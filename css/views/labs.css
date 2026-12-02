@@ -163,3 +163,7 @@
   .view-labs .lab-copy-line { opacity: .5; padding: 4px 8px; margin-right: 4px; }
   .view-labs .lab-line:hover .lab-copy-line { opacity: .8; }
 }
+/* T3160: "📘 Ôn lý thuyết" — bài học liên quan */
+.view-labs .lab-theory { margin: 14px 0 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.view-labs .lab-theory-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.view-labs .lab-theory-list a { display: block; padding: 6px 4px; min-height: 36px; overflow-wrap: anywhere; }

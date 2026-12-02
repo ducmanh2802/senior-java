@@ -308,7 +308,7 @@
     return _statsMemo[k];
   }
   function dueItems() {
-    if (_dueMemo == null) _dueMemo = App.dueItems();
+    if (_dueMemo == null) _dueMemo = App.dueItems({ kinds: ['question', 'algo'] });
     return _dueMemo;
   }
 

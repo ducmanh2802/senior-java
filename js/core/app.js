@@ -187,14 +187,77 @@
     const has = window.App && window.App.hasData ? window.App.hasData([LITE_GROUP[kind]]) : groupDone[LITE_GROUP[kind]];
     return (!idx || has) ? full() : idx[kind];
   }
-  /** Questions + algo problems due for spaced-repetition review today, most overdue first.
-   *  Full objects when the groups are loaded, light objects (id, topic…) otherwise — callers needing text await the group. */
-  function dueItems() {
+  /** Route of a reviewable item by kind: question → #/bank/<topic>, lesson → #/learn/<id>, lab → #/labs/<id>,
+   *  bug → #/bugs/<id>, algo → #/algo/<id>. */
+  function itemHref(kind, x) {
+    const e = encodeURIComponent;
+    if (kind === 'question') return '#/bank/' + e(x.topic || String(x.id || '').replace(/-\d+$/, ''));
+    return '#/' + ({ lesson: 'learn', lab: 'labs', bug: 'bugs', algo: 'algo' }[kind] || 'bank') + '/' + e(x.id);
+  }
+  /** Items due for spaced-repetition review today, most overdue first: questions, algos, lessons, labs, bugs
+   *  (setStatus schedules them all). Questions/algos keep their old shape — full objects when the group is loaded,
+   *  light objects (id, topic…) otherwise — each item is a shallow copy plus `kind` ('question'|'algo'|'lesson'|'lab'|'bug')
+   *  and `href`. Lessons come from the light index; labs/bugs use their group, else DATA_INDEX, else a bare
+   *  {id, title: id} (a due lab/bug is never dropped just because its group is not loaded).
+   *  opts.kinds: optional array to restrict the kinds returned. */
+  function dueItems(opts) {
     const today = startOfDay(Date.now()), prog = data.progress;
     const dueOf = x => { const p = prog[x.id]; return p && p.due ? p.due : null; };   // same rule as store.getDue
+    const want = opts && Array.isArray(opts.kinds) ? opts.kinds : null;
     const out = [];
-    [lite('questions'), lite('algos')].forEach(list => list.forEach(x => { const d = dueOf(x); if (d != null && d <= today) out.push(x); }));
-    return out.sort((a, b) => dueOf(a) - dueOf(b));
+    const add = (kind, x) => { if (!want || want.indexOf(kind) >= 0) out.push(Object.assign({}, x, { kind, href: itemHref(kind, x) })); };
+    const scan = (kind, list) => list.forEach(x => { const d = dueOf(x); if (d != null && d <= today) add(kind, x); });
+    if (!want || want.indexOf('question') >= 0) scan('question', lite('questions'));
+    if (!want || want.indexOf('algo') >= 0) scan('algo', lite('algos'));
+    if (!want || want.indexOf('lesson') >= 0) scan('lesson', lite('lessons'));
+    // labs / bugs: no lite() kind — index rows are [id, category, title, level] / [id, title, level, …]
+    const I = window.DATA_INDEX || {};
+    const rows = {
+      lab: (window.LABS && window.LABS.length) ? window.LABS : (I.labs || []).map(r => ({ id: r[0], category: r[1], title: r[2], level: r[3], __light: true })),
+      bug: (window.BUGS && window.BUGS.length) ? window.BUGS : (I.bugs || []).map(r => ({ id: r[0], title: r[1], level: r[2], __light: true })),
+    };
+    ['lab', 'bug'].forEach(kind => {
+      if (want && want.indexOf(kind) < 0) return;
+      const known = Object.create(null);
+      rows[kind].forEach(x => { known[x.id] = x; });
+      const loaded = rows[kind].length > 0;
+      Object.keys(prog).forEach(id => {
+        if (id.indexOf(kind + '-') !== 0 || id.indexOf('#') >= 0) return;
+        const d = prog[id] && prog[id].due;
+        if (d == null || d > today) return;
+        if (known[id]) add(kind, known[id]);
+        else if (!loaded) add(kind, { id, title: id, __light: true });   // no data at all: keep it, the page resolves it
+      });
+    });
+    return out.sort((a, b) => dueOf(a) - dueOf(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+  /** Kind of a content id by prefix: lesson-*, lab-*, bug-*, proj-*, algo-*, else question. */
+  function kindOf(id) {
+    const m = /^(lesson|lab|bug|proj|algo)-/.exec(String(id || ''));
+    return m ? (m[1] === 'proj' ? 'project' : m[1]) : 'question';
+  }
+  /** Cross-links of an id from window.RELATED (js/data/related-index.js, group 'related'), resolved to
+   *  [{id, kind, title, href, level?}] — titles from loaded data or the light index; [] when the group is not loaded.
+   *  kinds: optional array filter ('question'|'lesson'|'lab'|'bug'|'project'). */
+  function related(id, kinds) {
+    const R = window.RELATED;
+    const ids = R && Array.isArray(R[id]) ? R[id] : [];
+    const I = window.DATA_INDEX || {};
+    const find = (list, x) => { for (let i = 0; i < list.length; i++) if (list[i] && list[i].id === x) return list[i]; return null; };
+    const strip = s => String(s || '').replace(/\{\{|\}\}|\*\*/g, '');
+    return ids.map(x => {
+      const kind = kindOf(x);
+      if (kinds && kinds.indexOf(kind) < 0) return null;
+      let o = null;
+      if (kind === 'lesson') o = find(lite('lessons'), x);
+      else if (kind === 'lab') { o = find(window.LABS || [], x); if (!o) { const r = (I.labs || []).find(r => r[0] === x); if (r) o = { id: x, title: r[2], level: r[3] }; } }
+      else if (kind === 'bug') { o = find(window.BUGS || [], x); if (!o) { const r = (I.bugs || []).find(r => r[0] === x); if (r) o = { id: x, title: r[1], level: r[2] }; } }
+      else if (kind === 'project') o = find(window.PROJECTS || [], x);
+      else if (kind === 'question') { o = find(questions(), x) || find(lite('questions'), x); if (o) o = { id: x, title: o.q, level: o.level, topic: o.topic, lang: o.lang }; }
+      const title = strip(o && (o.title || o.q)) || x;
+      const href = kind === 'project' ? '#/projects/' + encodeURIComponent(x) : itemHref(kind, o || { id: x, topic: '' });
+      return { id: x, kind, title, href, level: o && o.level, topic: o && o.topic, lang: o && o.lang };
+    }).filter(Boolean);
   }
   // id -> topic map, rebuilt only when window.TOPICS changes (views call App.topic() inside list loops)
   let topicMap = null, topicSrc = null, topicLen = -1;
@@ -687,7 +750,7 @@
 
   window.App = {
     LEVELS, STATUS, store, esc, md, highlight, shuffle, onKey, fmtDate,
-    questions, quiz, algos, lessons, topics, dueItems, lite, lightIndex, dayKey, startOfDay, DAY, topic, filterQuestions, stats,
+    questions, quiz, algos, lessons, topics, dueItems, itemHref, kindOf, related, lite, lightIndex, dayKey, startOfDay, DAY, topic, filterQuestions, stats,
     registerView, navigate, route, need, hasData, loadView,
   };
 

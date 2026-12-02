@@ -186,3 +186,10 @@
   .view-bank .bank-toc-list { flex-direction: column; }
 }
 
+
+/* T3160: link chéo "📘 Học bài này" / "🧪 Luyện" cuối đáp án */
+.view-bank .bank-xlinks { margin-top: 14px; display: grid; gap: 8px; }
+.view-bank .bank-xgroup { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.view-bank .bank-xlabel { font-weight: 600; font-size: .92rem; color: var(--accent); white-space: nowrap; }
+.view-bank .bank-xlink { max-width: 100%; white-space: normal; text-align: left; text-decoration: none; overflow-wrap: anywhere; }
+.view-bank .bank-xlink .badge { flex: none; }

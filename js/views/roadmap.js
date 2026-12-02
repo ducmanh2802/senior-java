@@ -289,7 +289,7 @@
   }
   /* ---------- hôm nay ---------- */
   function dueHtml() {
-    const due = App.dueItems();
+    const due = App.dueItems({ kinds: ['question', 'algo'] });
     const q = due.filter(x => !/^algo-/.test(x.id));
     const a = due.filter(x => /^algo-/.test(x.id));
     const chips = [

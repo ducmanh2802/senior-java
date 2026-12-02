@@ -137,3 +137,20 @@
   .view-learn .ans-body { padding: 0 10px 8px; }
   .view-learn .ans-sec > summary { padding: 8px 10px; }
 }
+/* ---------- T3160: search + track chips on the TOC, related labs/bugs on a lesson ---------- */
+.view-learn .ln-search { display: grid; gap: 10px; margin-bottom: 16px; }
+.view-learn .ln-search-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.view-learn .ln-search-input { flex: 1 1 220px; min-width: 0; }
+.view-learn .ln-search-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.view-learn .ln-track-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.view-learn .ln-noresult { padding: 24px 12px; }
+.view-learn .ln-practice { margin-top: 16px; }
+.view-learn .ln-practice-list { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 2px; }
+.view-learn .ln-practice-list a { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 8px 10px; min-height: 40px; border-radius: var(--radius-sm); color: var(--text); }
+.view-learn .ln-practice-list a:hover { background: var(--surface-2); text-decoration: none; }
+.view-learn .ln-practice-list a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.view-learn .ln-practice-title { overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .view-learn .ln-practice-list a { grid-template-columns: auto 1fr; }
+  .view-learn .ln-practice-list a .muted { grid-column: 2; }
+}

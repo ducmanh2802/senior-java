@@ -62,3 +62,7 @@
   .view-bugs .ans-body { padding: 0 10px 8px; }
   .view-bugs .ans-sec > summary { padding: 8px 10px; }
 }
+
+/* T3160: "📘 Ôn lý thuyết" — bài học liên quan */
+.view-bugs .bg-theory-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.view-bugs .bg-theory-list a { display: block; padding: 6px 4px; min-height: 36px; overflow-wrap: anywhere; }

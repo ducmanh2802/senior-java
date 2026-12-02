@@ -28,6 +28,8 @@
       'bank.selfAssessLabel': 'Tự đánh giá:',
       'bank.gradeKnown': 'Đã thuộc', 'bank.gradeReview': 'Cần ôn', 'bank.gradeUnknown': 'Chưa biết',
       'bank.expandAll': 'Mở tất cả', 'bank.collapseAll': 'Thu gọn tất cả',
+      'bank.xLearn': '📘 Học bài này', 'bank.xPractice': '🧪 Luyện', 'bank.xAria': 'Bài học và bài luyện liên quan',
+      'bank.kind.lesson': 'Bài học', 'bank.kind.lab': 'Lab', 'bank.kind.bug': 'Bug', 'bank.kind.project': 'Dự án',
       'bank.moreBtn': 'Xem thêm (', 'bank.moreRemaining': ' câu còn lại)',
       'bank.countDisplay': '{n} câu hỏi đang hiển thị',
       'bank.emptyTitle': 'Không có câu hỏi nào khớp bộ lọc hiện tại.',
@@ -67,6 +69,8 @@
       'bank.selfAssessLabel': 'Self-assess:',
       'bank.gradeKnown': 'Known', 'bank.gradeReview': 'Review', 'bank.gradeUnknown': 'Don\'t know',
       'bank.expandAll': 'Open all', 'bank.collapseAll': 'Collapse all',
+      'bank.xLearn': '📘 Learn this', 'bank.xPractice': '🧪 Practice', 'bank.xAria': 'Related lessons and practice',
+      'bank.kind.lesson': 'Lesson', 'bank.kind.lab': 'Lab', 'bank.kind.bug': 'Bug', 'bank.kind.project': 'Project',
       'bank.moreBtn': 'Show more (', 'bank.moreRemaining': ' remaining)',
       'bank.countDisplay': '{n} questions shown',
       'bank.emptyTitle': 'No questions match the current filter.',
@@ -348,6 +352,26 @@
     return r.score >= 4 ? 'known' : r.score === 3 ? 'review' : 'unknown';
   }
 
+  /** Link chéo cuối đáp án: "📘 Học bài này" (bài học) + "🧪 Luyện" (lab/bug/dự án) từ window.RELATED
+   *  (js/data/related-index.js, nạp lười — rỗng cho tới khi nhóm 'related' tải xong, rồi fillXlinks() điền vào). */
+  function xlinksHtml(id) {
+    const items = App.related ? App.related(id) : [];
+    const link = it => '<a class="chip bank-xlink" href="' + esc(it.href) + '">' +
+      '<span class="badge">' + esc(App.t('bank.kind.' + it.kind)) + '</span> ' + esc(it.title) + '</a>';
+    const group = (key, list) => list.length ? '<div class="bank-xgroup"><span class="bank-xlabel">' + esc(App.t(key)) + '</span>' +
+      '<span class="chips">' + list.map(link).join('') + '</span></div>' : '';
+    const learn = items.filter(it => it.kind === 'lesson');
+    const prac = items.filter(it => it.kind === 'lab' || it.kind === 'bug' || it.kind === 'project');
+    return group('bank.xLearn', learn) + group('bank.xPractice', prac);
+  }
+  function fillXlinks() {
+    if (!rootEl) return;
+    rootEl.querySelectorAll('[data-xlinks]').forEach(el => {
+      el.innerHTML = xlinksHtml(el.dataset.xlinks);
+      el.hidden = !el.innerHTML;
+    });
+  }
+
   /** Thân câu hỏi khi đang mở (expanded). */
   function bodyHtml(q) {
     const follow = (q.follow || []).map(f => '<li>' + App.md(f) + '</li>').join('');
@@ -356,6 +380,7 @@
       practiceHtml(q) +
       answerHtml(q) +
       (follow ? '<div class="bank-follow"><h4>' + App.t('bank.followTitle') + '</h4><ul>' + follow + '</ul></div>' : '') +
+      (function () { const x = xlinksHtml(q.id); return '<nav class="bank-xlinks" data-xlinks="' + esc(q.id) + '" aria-label="' + esc(App.t('bank.xAria')) + '"' + (x ? '' : ' hidden') + '>' + x + '</nav>'; })() +
       '<div class="bank-grade">' +
         '<span class="small muted">' + App.t('bank.selfAssessLabel') + '</span>' +
         GRADES.map(g => '<button type="button" class="btn ' + g.cls + ' sm' +
@@ -1035,6 +1060,8 @@
 
       rootEl = document.getElementById('bankRoot');
       bindEvents();
+      // link chéo bài học/lab/bug: nạp lười nhóm 'related' (không chặn route), xong thì điền vào các câu đang mở
+      if (!window.RELATED && App.need) App.need(['related']).then(fillXlinks).catch(() => {});
       syncExpandButtons(all);
       keyCleanup = App.onKey(function (e) {
         if (!rootEl) return;

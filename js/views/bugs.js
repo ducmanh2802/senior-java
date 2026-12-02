@@ -9,6 +9,7 @@
   App.i18n.add({
     vi: {
       'bugs.title': 'Sửa bug thật',
+      'bugs.theoryTitle': '📘 Ôn lý thuyết', 'bugs.theoryHint': 'Bài học dạy khái niệm đằng sau bug này.',
       'bugs.subtitle': 'Code mô phỏng dự án thật đang có bug nghiêm trọng trên production. Đọc sự cố và log, tái hiện bằng test, sửa code, giải thích nguyên nhân gốc như khi phỏng vấn.',
       'bugs.how': 'Cách làm: đọc bối cảnh và artifact → bấm Chạy test để thấy bug (test đỏ) → sửa code trong editor → chạy lại đến khi xanh hết → viết phân tích nguyên nhân gốc để AI chấm → xem đáp án và cách làm trên production.',
       'bugs.all': 'Tất cả', 'bugs.solved': 'Đã sửa', 'bugs.unsolved': 'Chưa sửa',
@@ -33,6 +34,7 @@
     },
     en: {
       'bugs.title': 'Fix real bugs',
+      'bugs.theoryTitle': '📘 Review the theory', 'bugs.theoryHint': 'Lessons that teach the concepts behind this bug.',
       'bugs.subtitle': 'Code from realistic projects with serious production bugs. Read the incident and logs, reproduce with tests, fix the code, explain the root cause like in an interview.',
       'bugs.how': 'How: read the context and artifacts → Run tests to see the bug (red) → fix the code → run until all green → write a root-cause analysis for AI grading → compare with the reference and production advice.',
       'bugs.all': 'All', 'bugs.solved': 'Fixed', 'bugs.unsolved': 'Not fixed',
@@ -143,7 +145,17 @@
         <div class="card"><h2 class="bg-h">${esc(t('bugs.fix'))}</h2>${longAnswer(b.fix)}</div>
         <div class="card"><h2 class="bg-h">${esc(t('bugs.refCode'))}</h2><div class="md">${App.md('~~~java\n' + b.reference + '\n~~~')}</div></div>
       </section>
-      ${App.ui.relatedQuestions ? App.ui.relatedQuestions({ ids: b.related || [], tags: b.tags, limit: 4 }) : ''}`;
+      ${theoryHtml(b.id)}
+      ${App.ui.relatedQuestions ? App.ui.relatedQuestions({ ids: (b.related || []).concat(App.related ? App.related(b.id, ['question']).map(x => x.id).filter(x => (b.related || []).indexOf(x) < 0) : []), tags: b.tags, limit: 4 }) : ''}`;
+  }
+
+  /** "📘 Ôn lý thuyết": bài học liên quan từ window.RELATED (js/data/related-index.js). */
+  function theoryHtml(id) {
+    const ls = App.related ? App.related(id, ['lesson']) : [];
+    if (!ls.length) return '';
+    return `<nav class="card bg-theory" aria-label="${esc(t('bugs.theoryTitle'))}"><h2 class="bg-h">${esc(t('bugs.theoryTitle'))}</h2>
+      <p class="muted small">${esc(t('bugs.theoryHint'))}</p>
+      <ul class="bg-theory-list">${ls.map(x => `<li><a href="${esc(x.href)}">📖 ${esc(x.title)}</a></li>`).join('')}</ul></nav>`;
   }
 
   App.registerView('bugs', {

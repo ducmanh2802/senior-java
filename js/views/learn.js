@@ -11,6 +11,11 @@
     vi: {
       'learn.title': 'Bài học',
       'learn.subtitleDone': 'bài đã xong',
+      'learn.searchLabel': 'Tìm bài học', 'learn.searchPh': 'Tìm theo tiêu đề, mục tiêu, tag, track… (gõ không dấu cũng được)',
+      'learn.trackAll': 'Tất cả track', 'learn.trackAria': 'Lọc theo track',
+      'learn.resultCount': '{n}/{total} bài', 'learn.noResult': 'Không có bài học nào khớp. Thử từ khoá khác hoặc chọn "Tất cả track".',
+      'learn.searchKbd': '<kbd>/</kbd> tìm kiếm · <kbd>Esc</kbd> xoá',
+      'learn.practiceTitle': '🧪 Lab/bug liên quan', 'learn.kind.lab': 'Lab', 'learn.kind.bug': 'Bug', 'learn.kind.project': 'Dự án',
       'learn.subtitle': 'Học lại nền tảng theo lộ trình: lý thuyết có ví dụ, bài tập Java chạy test thật, câu kiểm tra nhanh.',
       'learn.emptyTitle': 'Chưa có bài học',
       'learn.emptyHint': 'Bài học đang được biên soạn.',
@@ -75,6 +80,11 @@
     en: {
       'learn.title': 'Lessons',
       'learn.subtitleDone': 'done',
+      'learn.searchLabel': 'Search lessons', 'learn.searchPh': 'Search title, goals, tags, track… (diacritics optional)',
+      'learn.trackAll': 'All tracks', 'learn.trackAria': 'Filter by track',
+      'learn.resultCount': '{n}/{total} lessons', 'learn.noResult': 'No lesson matches. Try another keyword or "All tracks".',
+      'learn.searchKbd': '<kbd>/</kbd> search · <kbd>Esc</kbd> clear',
+      'learn.practiceTitle': '🧪 Related labs/bugs', 'learn.kind.lab': 'Lab', 'learn.kind.bug': 'Bug', 'learn.kind.project': 'Project',
       'learn.subtitle': 'Rebuild fundamentals with guided theory, real Java test exercises, and quick checks.',
       'learn.emptyTitle': 'No lessons yet',
       'learn.emptyHint': 'Lessons are being compiled.',
@@ -149,41 +159,111 @@
   const STATE = { done: ['✅', App.t('learn.stateDone')], doing: ['🟡', App.t('learn.stateDoing')], new: ['○', App.t('learn.stateNew')] };
   const WIDE = () => (typeof window !== 'undefined' && window.innerWidth >= 720);
 
-  function tracks() {
+  function tracks(list) {
     const by = new Map();
-    App.lessons().forEach(l => { if (!by.has(l.track)) by.set(l.track, []); by.get(l.track).push(l); });
+    (list || App.lessons()).forEach(l => { if (!by.has(l.track)) by.set(l.track, []); by.get(l.track).push(l); });
     return [...by.entries()];
   }
 
-  // ---------- table of contents ----------
-  function toc(root) {
-    const all = App.lessons();
-    if (!all.length) {
-      root.innerHTML = '<div class="page-head"><h1>' + App.t('learn.title') + '</h1></div>' +
-        '<div class="empty"><h2>' + App.t('learn.emptyTitle') + '</h2><p>' + App.t('learn.emptyHint') + '</p>' +
-        '<p><a class="btn" href="#/bank">' + App.t('learn.emptyBank') + '</a></p></div>';
-      return;
+  // ---------- search (diacritic-insensitive) ----------
+  const fold = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+  const hayCache = new WeakMap();
+  function hay(l) {
+    let h = hayCache.get(l);
+    if (h == null) {
+      const t = App.topic(l.track);
+      h = fold([l.title, (l.goals || []).join(' '), (l.tags || []).join(' '), l.track, t && t.name].join(' ').replace(/\{\{|\}\}|\*\*/g, ''));
+      hayCache.set(l, h);
     }
-    const next = all.find(l => !isDone(l));
-    const done = all.filter(isDone).length;
-    root.innerHTML = `
-      <div class="page-head"><h1>${App.t('learn.title')}</h1>
-        <p class="muted">${App.t('learn.subtitle')} ${done}/${all.length} ${App.t('learn.subtitleDone')}</p></div>
-      ${next ? `<div class="card ln-next"><div><span class="muted small">${App.t('learn.continueLabel')}</span><div><b>${esc(next.title)}</b></div>
-        <span class="muted small">${esc(App.topic(next.track).name)} · ${App.t('learn.minutesUnit', {n: next.minutes})} · ${App.t('learn.exercisesUnit', {n: (next.exercises || []).length})}</span></div>
-        <a class="btn primary" href="#/learn/${esc(next.id)}">${App.t('learn.continueBtn')}</a></div>` : '<div class="card ln-next"><b>🎉 ' + App.t('learn.doneAll') + '</b></div>'}
-      ${tracks().map(([track, ls]) => {
-        const t = App.topic(track), d = ls.filter(isDone).length;
-        return `<section class="card ln-track">
-          <div class="ln-track-head"><h2>${esc(t.icon + ' ' + t.name)}</h2><span class="muted small">${d}/${ls.length}</span></div>
-          <div class="progress" aria-label="${App.t('learn.progressAria', {n: esc(t.name)})}"><i style="width:${Math.round(d / ls.length * 100)}%"></i></div>
+    return h;
+  }
+  /** Lessons matching every word of the query (accents ignored) and the track filter. */
+  function searchLessons(all, q, track) {
+    const words = fold(q).split(/\s+/).filter(Boolean);
+    return all.filter(l => (track === 'all' || l.track === track) && words.every(w => hay(l).indexOf(w) >= 0));
+  }
+  const TS = { q: '', track: 'all' };   // kept between visits of #/learn
+
+  // ---------- table of contents ----------
+  function trackSections(list) {
+    return tracks(list).map(([track, ls]) => {
+      const t = App.topic(track), all = App.lessons().filter(x => x.track === track), d = all.filter(isDone).length;
+      return `<section class="card ln-track">
+          <div class="ln-track-head"><h2>${esc(t.icon + ' ' + t.name)}</h2><span class="muted small">${d}/${all.length}</span></div>
+          <div class="progress" aria-label="${App.t('learn.progressAria', {n: esc(t.name)})}"><i style="width:${Math.round(d / Math.max(all.length, 1) * 100)}%"></i></div>
           <ol class="ln-list">${ls.map(l => {
             const s = STATE[state(l)];
             return `<li><a href="#/learn/${esc(l.id)}"><span class="ln-state" title="${s[1]}" aria-label="${s[1]}">${s[0]}</span>
               <span class="ln-title">${esc(l.title)}</span>
               <span class="muted small">${esc(App.LEVELS[l.level] || l.level)} · ${App.t('learn.minutesUnit', {n: l.minutes})} · ${App.t('learn.exercisesUnit', {n: (l.exercises || []).length})}</span></a></li>`;
           }).join('')}</ol></section>`;
-      }).join('')}`;
+    }).join('');
+  }
+  function toc(root) {
+    const all = App.lessons();
+    if (!all.length) {
+      root.innerHTML = '<div class="page-head"><h1>' + App.t('learn.title') + '</h1></div>' +
+        '<div class="empty"><h2>' + App.t('learn.emptyTitle') + '</h2><p>' + App.t('learn.emptyHint') + '</p>' +
+        '<p><a class="btn" href="#/bank">' + App.t('learn.emptyBank') + '</a></p></div>';
+      return () => {};
+    }
+    if (TS.track !== 'all' && !all.some(l => l.track === TS.track)) TS.track = 'all';
+    const next = all.find(l => !isDone(l));
+    const done = all.filter(isDone).length;
+    const chips = [['all', App.t('learn.trackAll')]].concat(tracks(all).map(([track]) => {
+      const t = App.topic(track);
+      return [track, (t.icon ? t.icon + ' ' : '') + t.name];
+    })).map(([id, label]) => `<button type="button" class="chip${TS.track === id ? ' active' : ''}" data-ln-track="${esc(id)}" aria-pressed="${TS.track === id}">${esc(label)}</button>`).join('');
+    root.innerHTML = `
+      <div class="page-head"><h1>${App.t('learn.title')}</h1>
+        <p class="muted">${App.t('learn.subtitle')} ${done}/${all.length} ${App.t('learn.subtitleDone')}</p></div>
+      ${next ? `<div class="card ln-next"><div><span class="muted small">${App.t('learn.continueLabel')}</span><div><b>${esc(next.title)}</b></div>
+        <span class="muted small">${esc(App.topic(next.track).name)} · ${App.t('learn.minutesUnit', {n: next.minutes})} · ${App.t('learn.exercisesUnit', {n: (next.exercises || []).length})}</span></div>
+        <a class="btn primary" href="#/learn/${esc(next.id)}">${App.t('learn.continueBtn')}</a></div>` : '<div class="card ln-next"><b>🎉 ' + App.t('learn.doneAll') + '</b></div>'}
+      <div class="card ln-search">
+        <div class="ln-search-row">
+          <input type="search" class="input ln-search-input" id="lnSearch" autocomplete="off" spellcheck="false"
+            aria-label="${esc(App.t('learn.searchLabel'))}" placeholder="${esc(App.t('learn.searchPh'))}" value="${esc(TS.q)}">
+          <span class="muted small ln-search-count" id="lnCount" aria-live="polite"></span>
+        </div>
+        <div class="chips ln-track-chips" role="group" aria-label="${esc(App.t('learn.trackAria'))}">${chips}</div>
+        <span class="muted small ln-search-kbd">${App.t('learn.searchKbd')}</span>
+      </div>
+      <div id="lnResults"></div>`;
+    const input = root.querySelector('#lnSearch'), out = root.querySelector('#lnResults'), count = root.querySelector('#lnCount');
+    function paint() {
+      const list = searchLessons(all, TS.q, TS.track);
+      count.textContent = App.t('learn.resultCount', { n: list.length, total: all.length });
+      out.innerHTML = list.length ? trackSections(list) : '<div class="empty ln-noresult"><p>' + esc(App.t('learn.noResult')) + '</p></div>';
+    }
+    paint();
+    let timer = 0;
+    const onInput = e => {
+      if (e.target !== input) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => { TS.q = input.value; paint(); }, 150);
+    };
+    const onClick = e => {
+      const chip = e.target.closest('[data-ln-track]');
+      if (!chip) return;
+      TS.track = chip.dataset.lnTrack;
+      root.querySelectorAll('[data-ln-track]').forEach(c => { const on = c === chip; c.classList.toggle('active', on); c.setAttribute('aria-pressed', String(on)); });
+      paint();
+    };
+    const onKeydown = e => {
+      if (e.target === input && e.key === 'Escape') { input.value = ''; TS.q = ''; clearTimeout(timer); paint(); input.blur(); }
+    };
+    const keyOff = App.onKey(e => { if (e.key === '/') { e.preventDefault(); input.focus(); input.select(); } });
+    root.addEventListener('input', onInput);
+    root.addEventListener('click', onClick);
+    root.addEventListener('keydown', onKeydown);
+    return () => {
+      clearTimeout(timer);
+      keyOff();
+      root.removeEventListener('input', onInput);
+      root.removeEventListener('click', onClick);
+      root.removeEventListener('keydown', onKeydown);
+    };
   }
 
   // ---------- lesson ----------
@@ -218,7 +298,14 @@
     const heads = lessonHeadings(l.body);
     const exCount = (l.exercises || []).length;
     const checkCount = (l.check || []).length;
-    const related = App.ui.relatedQuestions({ ids: l.related || [], topic: l.track, tags: l.tags, limit: 5 });
+    // câu hỏi: related của bài + link chéo từ window.RELATED (js/data/related-index.js); lab/bug/dự án: chỉ từ RELATED
+    const xl = App.related ? App.related(l.id) : [];
+    const qIds = (l.related || []).concat(xl.filter(x => x.kind === 'question').map(x => x.id)).filter((x, i, a) => a.indexOf(x) === i);
+    const related = App.ui.relatedQuestions({ ids: qIds, topic: l.track, tags: l.tags, limit: 5 });
+    const prac = xl.filter(x => x.kind === 'lab' || x.kind === 'bug' || x.kind === 'project');
+    const practiceHtml = prac.length ? `<section class="card ln-practice"><h2 class="ln-h">${esc(App.t('learn.practiceTitle'))}</h2>
+        <ul class="ln-practice-list">${prac.map(x => `<li><a href="${esc(x.href)}"><span class="badge">${esc(App.t('learn.kind.' + x.kind))}</span>
+          <span class="ln-practice-title">${esc(x.title)}</span>${x.level && App.LEVELS[x.level] ? `<span class="muted small">${esc(App.LEVELS[x.level])}</span>` : ''}</a></li>`).join('')}</ul></section>` : '';
     const pos = loadPos(l.id);
     const tocHtml = heads.length ? `
       <details class="ln-toc" ${WIDE() ? 'open' : ''}>
@@ -236,7 +323,7 @@
         <a class="btn sm" data-ln-jump="ln-theory" href="#ln-theory">${App.t('learn.jumpTheory')}</a>
         ${exCount ? `<a class="btn sm" data-ln-jump="ln-exercises" href="#ln-exercises">${App.t('learn.jumpExercises')} <span class="badge">${exCount}</span></a>` : ''}
         ${checkCount ? `<a class="btn sm" data-ln-jump="ln-check" href="#ln-check">${App.t('learn.jumpCheck')} <span class="badge">${checkCount}</span></a>` : ''}
-        ${related ? `<a class="btn sm" data-ln-jump="ln-related" href="#ln-related">${App.t('learn.jumpRelated')}</a>` : ''}
+        ${related || practiceHtml ? `<a class="btn sm" data-ln-jump="ln-related" href="#ln-related">${App.t('learn.jumpRelated')}</a>` : ''}
         <span class="muted small ln-kbd">${App.t('learn.kbdHint')}</span>
       </nav>
       <div class="ln-read">
@@ -258,7 +345,7 @@
         <div class="card ln-check" data-check="${i}"><div class="md">${App.md(c.q)}</div>
           <div class="ln-options">${c.options.map((o, j) => `<button type="button" class="btn ln-opt" data-opt="${j}">${esc(String.fromCharCode(65 + j))}. ${App.md(o).replace(/^<p>|<\/p>$/g, '')}</button>`).join('')}</div>
           <div class="ln-explain" aria-live="polite"></div></div>`).join('')}` : ''}
-      <div id="ln-related"${related ? '' : ' hidden'}>${related}</div>
+      <div id="ln-related"${related || practiceHtml ? '' : ' hidden'}>${related}${practiceHtml}</div>
       <div class="row ln-footer">
         ${prev ? `<a class="btn" href="#/learn/${esc(prev.id)}">← ${esc(prev.title)}</a>` : '<span></span>'}
         <button class="btn ${isDone(l) ? '' : 'primary'}" data-act="done">${isDone(l) ? App.t('learn.doneBtnDone') : App.t('learn.doneBtnNot')}</button>
@@ -294,7 +381,7 @@
           '<p><a class="btn primary" href="#/learn">' + App.t('learn.notFoundBack') + '</a></p></div>';
         return () => {};
       }
-      if (!l) { toc(root); return () => {}; }
+      if (!l) return toc(root);
       lesson(root, l);
 
       const runs = {};          // exercise index → last {run, parsed}

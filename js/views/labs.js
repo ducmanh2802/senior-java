@@ -5,6 +5,7 @@
   App.i18n.add({
     vi: {
       'labs.title': 'Debug lab',
+      'labs.theoryTitle': '📘 Ôn lý thuyết', 'labs.theoryHint': 'Bài học dạy khái niệm đằng sau sự cố này.',
       'labs.subtitle': 'Luyện chẩn đoán sự cố như Senior thật: đọc thread dump, GC log, query plan và log production.',
       'labs.emptyTitle': 'Chưa có bài debug lab',
       'labs.emptyHint': 'Kho bài đang được bổ sung (thread dump, GC log, SQL, sự cố production). Quay lại sau nhé.',
@@ -83,6 +84,7 @@
     },
     en: {
       'labs.title': 'Debug Lab',
+      'labs.theoryTitle': '📘 Review the theory', 'labs.theoryHint': 'Lessons that teach the concepts behind this incident.',
       'labs.subtitle': 'Practice senior-level incident diagnosis: thread dumps, GC logs, query plans, production logs.',
       'labs.emptyTitle': 'No debug lab exercises yet',
       'labs.emptyHint': 'Exercises are being added (thread dump, GC log, SQL, production incident). Check back later.',
@@ -452,7 +454,9 @@
             '</div>' +
             '<p class="small muted lab-self-note">' + App.t('labs.selfNote') + '</p>' +
           '</div>' +
+          theoryHtml(lab.id) +
           '<div class="lab-related">' + App.ui.relatedQuestions({
+            ids: App.related ? App.related(lab.id, ['question']).map(x => x.id) : [],
             topic: ({ thread: 'concurrency', gc: 'jvm', sql: 'sql', incident: 'microservices' })[lab.category] || '',
             tags: lab.tags,
             limit: 4,
@@ -789,6 +793,15 @@
   }
 
   // ------------------------------------------------------------------ register
+  /** "📘 Ôn lý thuyết": bài học liên quan từ window.RELATED (js/data/related-index.js). */
+  function theoryHtml(id) {
+    const ls = App.related ? App.related(id, ['lesson']) : [];
+    if (!ls.length) return '';
+    return '<nav class="lab-theory" aria-label="' + App.esc(App.t('labs.theoryTitle')) + '">' +
+      '<b>' + App.esc(App.t('labs.theoryTitle')) + '</b> <span class="small muted">' + App.esc(App.t('labs.theoryHint')) + '</span>' +
+      '<ul class="lab-theory-list">' + ls.map(x => '<li><a href="' + App.esc(x.href) + '">📖 ' + App.esc(x.title) + '</a></li>').join('') + '</ul></nav>';
+  }
+
   App.registerView('labs', {
     get title() { return App.t('labs.title'); },
     render(root, params) {

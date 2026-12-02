@@ -43,6 +43,10 @@ App.i18n.add({
       'flash.hint.weak': 'Chỉ luyện những câu bạn chưa thuộc (chưa biết / cần ôn / chưa học).',
       'flash.hint.bookmarked': 'Chỉ những câu bạn đã đánh dấu sao.',
       'flash.hint.all': 'Toàn bộ câu hỏi trong bộ, xáo trộn ngẫu nhiên.',
+      'flash.extraTitle': 'Bài học, lab, bug, thuật toán đến hạn ôn ({n})',
+      'flash.extraHint': 'Không lật thẻ được: mở trang để ôn lại (làm lại bài kiểm tra, chạy lại test), rồi đánh dấu đã thuộc ở đó.',
+      'flash.extraOverdue': 'quá hạn {n} ngày', 'flash.extraToday': 'đến hạn hôm nay', 'flash.extraOpen': 'Mở',
+      'flash.kind.lesson': 'Bài học', 'flash.kind.lab': 'Lab', 'flash.kind.bug': 'Bug', 'flash.kind.algo': 'Thuật toán',
   },
   en: {
     'flash.title': 'Flashcards',
@@ -84,6 +88,10 @@ App.i18n.add({
       'flash.hint.weak': 'Only practice questions you haven\'t learned (unknown / review / unseen).',
       'flash.hint.bookmarked': 'Only bookmarked questions.',
       'flash.hint.all': 'All questions in the set, randomly shuffled.',
+      'flash.extraTitle': 'Lessons, labs, bugs, algorithms due for review ({n})',
+      'flash.extraHint': 'These are not flashcards: open the page to review (redo the check, rerun the tests), then mark it known there.',
+      'flash.extraOverdue': '{n} days overdue', 'flash.extraToday': 'due today', 'flash.extraOpen': 'Open',
+      'flash.kind.lesson': 'Lesson', 'flash.kind.lab': 'Lab', 'flash.kind.bug': 'Bug', 'flash.kind.algo': 'Algorithm',
   },
 });
 
@@ -117,6 +125,7 @@ App.i18n.add({
     counts: { unknown: 0, review: 0, known: 0 },
     done: false,
     graded: {},      // id -> status đã chấm trong phiên
+    extras: [],      // chế độ "đến hạn": bài học / lab / bug / algo đến hạn (không lật được → thẻ link tới trang)
     timer: null,
     toastTimer: null,
   };
@@ -275,6 +284,33 @@ App.i18n.add({
 
 
 
+  /** Mục đến hạn không phải câu hỏi (App.dueItems: lesson/lab/bug/algo) — chỉ ở chế độ "đến hạn". */
+  function dueExtras() {
+    if (S.mode !== 'due' || !App.dueItems) return [];
+    try { return App.dueItems({ kinds: ['lesson', 'lab', 'bug', 'algo'] }); } catch (e) { return []; }
+  }
+
+  /** Danh sách thẻ link cho các mục đến hạn không phải câu hỏi. */
+  function extrasHtml() {
+    const list = S.mode === 'due' ? S.extras : [];
+    if (!list.length) return '';
+    const today = App.startOfDay(Date.now());
+    const items = list.slice(0, 30).map(x => {
+      const due = App.store.getDue(x.id);
+      const late = due != null ? Math.max(0, Math.round((today - due) / App.DAY)) : 0;
+      const title = x.title || x.id;
+      return '<li><a class="flash-extra-item" href="' + App.esc(x.href || '#/') + '">' +
+        '<span class="badge accent">' + App.esc(App.t('flash.kind.' + x.kind)) + '</span>' +
+        '<span class="flash-extra-title">' + App.esc(title) + '</span>' +
+        '<span class="small muted">' + App.esc(late ? App.t('flash.extraOverdue', { n: late }) : App.t('flash.extraToday')) + ' · ' +
+          App.esc(App.t('flash.extraOpen')) + ' →</span></a></li>';
+    }).join('');
+    return '<section class="card flash-extra" aria-labelledby="flashExtraTitle">' +
+      '<h2 id="flashExtraTitle" class="flash-extra-h">' + App.esc(App.t('flash.extraTitle', { n: list.length })) + '</h2>' +
+      '<p class="small muted">' + App.esc(App.t('flash.extraHint')) + '</p>' +
+      '<ul class="flash-extra-list">' + items + '</ul></section>';
+  }
+
   /** Thanh tiến độ + đếm số lần chấm trong phiên. */
   function progressHtml() {
     const total = S.deck.length || 1;
@@ -427,6 +463,7 @@ App.i18n.add({
   /** Dựng lại bộ bài từ chế độ/topic hiện tại và render lại toàn bộ view. */
   function rebuild(root) {
     S.deck = buildDeck();
+    S.extras = dueExtras();
     S.idx = 0;
     S.flipped = false;
     S.done = false;
@@ -550,6 +587,7 @@ App.i18n.add({
       '<div class="page-head"><div><h1>Flashcard</h1>' +
       '<p>Lật thẻ, tự chấm điểm — lịch ôn được lên tự động theo lặp lại ngắt quãng.</p></div></div>' +
       setupBar() +
+      extrasHtml() +
       '<div id="flashCardWrap" class="flash-wrap">' +
       '<div id="flashCardContent" class="flash-card-content">' + body + '</div>' +
       '<div id="flashSwipeHint" class="flash-swipe-hint" aria-hidden="true"></div>' +
@@ -608,10 +646,11 @@ App.i18n.add({
       } else {
         S.topic = 'all';
       }
-      if (S.mode === 'due' && App.questions().length &&
-        !App.questions().some(q => App.store.isDue(q.id))) {
-        // Không có câu đến hạn: mặc định sang chế độ thông minh để vẫn có bài ôn.
+      S.extras = dueExtras();
+      if (S.mode === 'due' && !S.extras.length && !pool().some(q => App.store.isDue(q.id))) {
+        // Không có câu/bài nào đến hạn: mặc định sang chế độ thông minh để vẫn có bài ôn.
         S.mode = 'smart';
+        S.extras = [];
       }
       S.deck = buildDeck();
       S.idx = 0;

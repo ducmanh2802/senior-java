@@ -81,3 +81,16 @@
   .view-flash .flash-card, .view-flash .flash-card.is-flipped { animation: none; }
 }
 
+
+/* T3160: mục đến hạn không phải câu hỏi (bài học / lab / bug / thuật toán) — thẻ link, không lật */
+.view-flash .flash-extra { margin-bottom: 16px; }
+.view-flash .flash-extra-h { margin: 0 0 4px; font-size: 1.05rem; }
+.view-flash .flash-extra-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.view-flash .flash-extra-item { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 10px 12px; min-height: 44px; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); }
+.view-flash .flash-extra-item:hover { background: var(--surface-2); text-decoration: none; }
+.view-flash .flash-extra-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.view-flash .flash-extra-title { overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .view-flash .flash-extra-item { grid-template-columns: auto 1fr; }
+  .view-flash .flash-extra-item .muted { grid-column: 1 / -1; }
+}

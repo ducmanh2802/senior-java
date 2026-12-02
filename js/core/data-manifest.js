@@ -20,6 +20,9 @@
     groups: {
       // GENERATED compact index of the heavy groups (scripts/build-light-index.js) for light routes; ~100 KB
       index: ['index-light.js'],
+      // GENERATED cross-links question ↔ lesson ↔ lab/bug/project (scripts/build-related-index.js), window.RELATED.
+      // Awaited by learn/labs/bugs; #/bank loads it lazily when an answer is opened (keeps the bank route light).
+      related: ['related-index.js'],
       questions: ['q-java.js', 'q-kotlin.js', 'q-concurrency-jvm.js', 'q-spring-data.js', 'q-sql.js', 'q-api.js',
         'q-security.js', 'q-microservices.js', 'q-system-design.js', 'q-scenario.js', 'q-banking.js', 'q-aws.js', 'q-ai.js',
         'q-claude.js', 'q-primer.js', 'q-devops.js', 'q-soft.js', 'q-english.js', 'q-autotest.js', 'q-remote.js', 'q-frontend.js'],
@@ -73,14 +76,14 @@
       algo: ['algos', 'glossary'],
       mock: ['questions', 'algos'],
       companies: ['companies', 'index'],                    // App.stats() (light index)
-      labs: ['labs', 'index', 'glossary'],                  // related-questions widget
+      labs: ['labs', 'index', 'glossary', 'related'],       // related-questions widget + 'Ôn lý thuyết' links
       account: ['index'],                                     // App.dueItems(), App.stats()
       legal: ['questions', 'quiz', 'algos'],                  // #/legal (= about page) shows counts
       'legal/about': ['questions', 'quiz', 'algos'],
       'legal/privacy': [],
       'legal/terms': [],
       interview: ['questions', 'companies'],                  // seeds from the bank + company presets
-      learn: ['lessons', 'index', 'glossary'],
+      learn: ['lessons', 'index', 'glossary', 'related'],
       path: ['lessons', 'index', 'glossary', 'pathbasics'],
       assess: ['index', 'companies', 'assess'],              // placement test: the view awaits 'quiz' on start (docs/ASSESS.md)
       speak: ['drills'],
@@ -93,7 +96,7 @@
       toeiclr: ['toeic-lr'],                                  // #/toeiclr TOEIC Listening & Reading + tips 4 kỹ năng
       toeiclr: ['toeic-lr'],                                  // #/toeiclr TOEIC Listening & Reading + tips 4 kỹ năng
       ckad: ['ckad'],                                         // #/ckad tổng quan + đề thực hành + lab
-      bugs: ['bugs', 'index', 'glossary'],                  // related-questions widget
+      bugs: ['bugs', 'index', 'glossary', 'related'],       // related-questions widget + 'Ôn lý thuyết' links
       'jobs/prep': ['questions', 'glossary'],               // #/jobs/prep/<jobId>: JD study plan + knowledge summary from the bank
       aws: ['aws'],                                           // window.AWS_PLAN + window.AWS_QUESTIONS
       freelance: ['freelance'],                               // window.FREELANCE_PLAN + window.FREELANCE_EN
@@ -108,7 +111,7 @@
     // views prefetched at idle after the first render (nav targets most used first); the rest load on click
     prefetchViews: ['bank', 'flash', 'learn', 'quiz', 'roadmap', 'path', 'algo', 'mock'],
     // idle prefetch order after the first render (most likely next screens first)
-    prefetch: ['index', 'questions', 'glossary', 'lessons', 'algos', 'quiz', 'exams', 'companies', 'sd', 'drills', 'labs', 'projects', 'sdlc', 'aws', 'bugs'],
+    prefetch: ['index', 'related', 'questions', 'glossary', 'lessons', 'algos', 'quiz', 'exams', 'companies', 'sd', 'drills', 'labs', 'projects', 'sdlc', 'aws', 'bugs'],
   };
   // Gated groups: loaded ONLY by an explicit App.need() from their own view (#/invest after the admin check), never by
   // the idle prefetch. app.js prefetches Object.keys(groups), so these are defined NON-enumerable on M.groups:
