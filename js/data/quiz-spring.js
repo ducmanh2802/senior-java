@@ -10421,16 +10421,8 @@ Relaxed binding map SPRING_PROFILES_ACTIVE -> spring.profiles.active. File appli
 
 ### Vì sao các phương án còn lại sai
 - **Luôn load profile file**: sai, chỉ load khi active.
-- **@Profile**: đúng về bean nhưng không nằm trong đáp án chọn? Actually @Profile đúng. Hmm. Need adjust. Let's set answer [0,2,3]? multi max? Could be 3. But request 1/4 multi choose 2. Let's change options to avoid extra. We'll keep 2 correct: env and override. Make @Profile option wording maybe "chỉ áp dụng cho @Component" wrong? Let's make option 3 false: "@Profile chỉ dùng cho @Bean method, không dùng class" (sai). And option 4: "Mặc định profile 'default' active" maybe true? Actually default profile active named 'default' if no active. Could be true. Let's adjust options.
-
-Options:
-1 env true
-2 profile file always load false
-3 override true
-4 @Profile chỉ cho method false
-5 mặc định không profile false (default profile active)
-
-answer [0,2]. Good.
+- **@Profile**: @Profile đúng về bean nhưng câu hỏi chỉ chọn 2 đáp án; @Profile dùng cho class @Configuration cũng đúng.
+- **Mặc định không có profile nào active**: sai, profile 'default' được active nếu không profile nào khác.
 `,
 },
 {
@@ -11925,6 +11917,758 @@ try (Connection conn = dataSource.getConnection()) {
 - **HikariCP tự đóng sau 30 giây**: HikariCP đóng connection uất (idleTimeout) nhưng connection đang được code check out mà không đóng không tự thu hồi theo mặc định (cần bật leak detection riêng và nó chỉ cảnh báo, không tự sửa an toàn).
 
 > Senior tip: bật HikariCP leak detection (leakDetectionThreshold, ví dụ 60000 ms) ở môi trường dev/staging để phát hiện đoạn code quên đóng qua log, nhưng đó chỉ là cảnh báo; sửa gốc vẫn là try-with-resources và không giữ connection lâu dài.`,
+},
+{
+  id: 'qz-api-076',
+  topic: 'api',
+  q: 'Client gửi {{PUT /users/123}} với body JSON hợp lệ, trường {{email}} trùng với user khác đang tồn tại. Theo RFC 9110, mã trạng thái nào diễn tả chính xác nhất tình huống này?',
+  options: [
+    '400 Bad Request vì email không hợp lệ',
+    '409 Conflict vì trạng thái resource hiện tại (email đã tồn tại) xung đột với yêu cầu',
+    '422 Unprocessable Content vì cú pháp đúng nhưng ngữ nghĩa trường sai',
+    '403 Forbidden vì client không có quyền dùng email đó'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 409 Conflict.**
+ 
+### Vì sao đúng
+RFC 9110 định nghĩa 409: request xung đột với **trạng thái hiện tại** của resource mục tiêu. Email đã bị user khác chiếm là trạng thái resource hiện tại, không phải lỗi cú pháp hay ngữ nghĩa trường (cú pháp email hợp lệ, chỉ bị trùng). Server nên trả 409 kèm body Problem Details (RFC 9457) để client biết chọn email khác.
+ 
+### Vì sao các phương án còn lại sai
+- **400 Bad Request**: dành cho request sai cú pháp (JSON vỡ, thiếu field bắt buộc). Email trùng không phải lỗi cú pháp.
+- **422 Unprocessable Content**: RFC 9110 dùng cho "server hiểu kiểu nội dung, cú pháp đúng, nhưng không xử lý được chỉ thị trong đó" — thường cho validation ngữ nghĩa như số lượng âm, ngày trong tương lai. Trùng khóa duy nhất là xung đột trạng thái, không phải ngữ nghĩa trường.
+- **403 Forbidden**: nghĩa là không có quyền truy cập resource, retry vô ích. Client có quyền tạo user, chỉ cần đổi email.
+ 
+### Phân biệt nhanh
+| Mã | Khi nào dùng | Ví dụ |
+|---|---|---|
+| 400 | Cú pháp request vỡ | JSON parse error, thiếu field required |
+| 422 | Cú pháp đúng, ngữ nghĩa sai | age = -5, startDate > endDate |
+| 409 | Xung đột với trạng thái DB | email trùng, version lạc hậu, xoá resource đang bị tham chiếu |
+ 
+> Senior tip: 409 kèm {{instance}} trỏ tới resource xung đột (ví dụ {{/users/456}} là user đang giữ email đó) giúp frontend gắn lỗi đúng ô. Không dùng 400 "chung chung" cho mọi lỗi client — 400/409/422 nói cho client cách xử lý khác nhau.`,
+},
+{
+  id: 'qz-api-077',
+  topic: 'api',
+  multi: true,
+  q: 'Về tính idempotent của PUT, PATCH, POST theo RFC 9110, phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'PUT idempotent vì gửi cùng body nhiều lần để lại cùng trạng thái resource (replace toàn bộ)',
+    'PATCH luôn idempotent vì chỉ cập nhật một phần',
+    'POST không idempotent; muốn retry an toàn phải dùng Idempotency-Key',
+    'PUT không idempotent nếu server tự sinh field như {{updatedAt}} thay đổi mỗi lần',
+    'PATCH dùng JSON Merge Patch (RFC 7396) là idempotent, dùng JSON Patch (RFC 6902) có thể không idempotent'
+  ],
+  answer: [0, 4],
+  explain: `**Đáp án đúng: PUT idempotent (replace toàn bộ); PATCH có thể không idempotent tuỳ format.**
+ 
+### Vì sao đúng
+- **PUT**: client gửi **toàn bộ representation** mới của resource. Gửi 10 lần cùng body → resource ở cùng trạng thái (trừ field server tự sinh như updatedAt, nhưng RFC coi đó là metadata không ảnh hưởng trạng thái nghiệp vụ). Do đó PUT idempotent.
+- **PATCH**: chỉ cập nhật một phần. RFC 5789 **không đảm bảo** PATCH idempotent.
+  - **JSON Merge Patch (RFC 7396)**: gửi object một phần, field null nghĩa là xoá. Gửi nhiều lần cho cùng kết quả → **idempotent**.
+  - **JSON Patch (RFC 6902)**: mảng các operation (add, remove, replace, move, copy, test). Operation {{"op": "add", "path": "/tags/-", "value": "x"}} thêm vào cuối mảng — chạy 2 lần thêm 2 phần tử → **không idempotent**. Operation {{"op": "replace", "path": "/count", "value": 5}} thì idempotent.
+ 
+### Vì sao các phương án còn lại sai
+- **PATCH luôn idempotent**: sai, chỉ Merge Patch mới idempotent; JSON Patch thường không.
+- **PUT không idempotent vì updatedAt**: RFC coi field do server sinh (timestamp, version) là metadata, không thay đổi "trạng thái dự định" của resource.
+- **POST không idempotent, cần Idempotency-Key**: đúng POST không idempotent, nhưng đây là nhận định, không phải đặc điểm của PUT/PATCH.
+ 
+> Senior tip: khi thiết kế API, hãy ghi chú rõ format PATCH (Merge Patch hay JSON Patch) trong tài liệu. Với JSON Patch, client phải tự đảm bảo idempotent (dùng replace thay vì add, hoặc kèm Idempotency-Key).`,
+},
+{
+  id: 'qz-api-078',
+  topic: 'api',
+  q: 'Server hỗ trợ ETag mạnh (strong ETag). Client gửi {{PUT /items/5}} kèm header {{If-Match: "v7"}} nhưng resource hiện tại có ETag {{"v8"}}. Theo RFC 9110, server trả mã nào?',
+  options: [
+    '409 Conflict',
+    '412 Precondition Failed',
+    '400 Bad Request',
+    '200 OK (bỏ qua If-Match vì ETag khác)'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 412 Precondition Failed.**
+ 
+### Vì sao đúng
+{{If-Match}} là **precondition** (điều kiện tiên quyết): "chỉ thực hiện request nếu ETag hiện tại khớp một trong các giá trị trong header". Không khớp → server **không** thực hiện request, trả {{412 Precondition Failed}} (RFC 9110, section 13.1.1). Mã này chuyên dùng cho thất bại điều kiện tiên quyết, khác 409 (xung đột nghiệp vụ) và 400 (lỗi cú pháp).
+ 
+### Vì sao các phương án còn lại sai
+- **409 Conflict**: dành cho xung đột trạng thái nghiệp vụ (email trùng, version lạc hậu do optimistic locking). 412 là "điều kiện client đặt không thỏa mãn lúc này".
+- **400 Bad Request**: request hợp lệ về cú pháp, chỉ không thỏa điều kiện If-Match.
+- **200 OK bỏ qua If-Match**: vi phạm nghiêm trọng RFC; If-Match là bắt buộc phải kiểm tra, không được bỏ qua.
+ 
+### Strong vs Weak ETag
+- **Strong ETag** ({{"v8"}}): thay đổi khi **bất kỳ byte nào** của representation đổi. Dùng cho {{If-Match}}, {{If-None-Match}}.
+- **Weak ETag** ({{W/"v8"}}): chỉ thay đổi khi **ngữ nghĩa** đổi (có thể byte khác nhưng ý nghĩa cùng). **Không được dùng cho If-Match** (chỉ dùng cho If-None-Match/GET caching), vì weak ETag không đảm bảo byte-for-byte identical.
+ 
+### Mẫu optimistic locking
+~~~text
+1. GET /items/5 -> ETag: "v7"
+2. Client sửa, PUT /items/5, If-Match: "v7"
+   - Nếu không ai sửa giữa chừng: 200 OK, ETag mới "v8"
+   - Nếu ai đó đã sửa: 412 Precondition Failed -> client GET lại, merge, retry
+~~~
+ 
+> Senior tip: luôn dùng strong ETag cho ghi (PUT/PATCH/DELETE kèm If-Match). Weak ETag chỉ cho caching GET. Nếu dùng {{@Version}} JPA, ETag có thể là version number; Spring MVC hỗ trợ {{ResponseEntity}} với {{ETag}} tự động qua {{ShallowEtagHeaderFilter}} hoặc {{ServletWebRequest.checkNotModified}}.`,
+},
+{
+  id: 'qz-api-079',
+  topic: 'api',
+  q: 'API {{GET /notifications}} dùng cursor pagination: response trả {{nextCursor}} mã hoá {{(created_at, id)}} của phần tử cuối. Client dùng cursor để lấy trang sau. Tình huống nào khiến cursor pagination **vẫn** trả kết quả trùng hoặc sót?',
+  options: [
+    'Có thông báo mới chèn vào đầu danh sách (created_at mới hơn)',
+    'Thứ tự sắp xếp thay đổi giữa hai lần gọi (ví dụ admin đổi mặc định từ created_at DESC sang priority DESC)',
+    'Một thông báo bị xoá sau khi client lấy trang 1',
+    'Client mã hoá sai cursor khi gửi request trang 2'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: thứ tự sắp xếp thay đổi giữa hai lần gọi.**
+ 
+### Vì sao đúng
+Cursor pagination định nghĩa trang theo **giá trị**: "các phần tử cũ hơn (theo thứ tự sắp xếp) của phần tử cuối đã thấy". Nó **giả định thứ tự sắp xếp cố định**. Nếu giữa trang 1 và trang 2, backend đổi {{ORDER BY}} (ví dụ từ {{created_at DESC}} sang {{priority DESC}}), thì điều kiện {{WHERE (sort_key, id) < (cursor_value)}} không còn khớp với thứ tự mới — kết quả có thể trùng, sót, hoặc lộn xộn.
+ 
+### Vì sao các phương án còn lại sai
+- **Thông báo mới chèn vào đầu**: cursor pagination **chịu được** chuyện này. Trang 2 lấy "cũ hơn phần tử cuối trang 1", phần tử mới chèn lên đầu không ảnh hưởng tập "cũ hơn".
+- **Phần tử bị xoá**: chỉ làm trang 2 thiếu đi phần tử đó (ít hơn 1 phần tử), không trùng/sót logic. Offset pagination mới bị sót nghiêm trọng khi xoá.
+- **Client mã hoá sai cursor**: lỗi client, không phải khuyết tật của cursor pagination.
+ 
+### Cách phòng ngừa
+- **Cursor opaque + ký HMAC**: server ký cursor, client không thể sửa. Nếu server đổi sort order, chữ ký vẫn khớp nhưng logic sai → nên **ghi sort order vào cursor** (ví dụ:
+~~~json
+{"sort": "created_at_desc", "after": "..."}
+~~~)
+và kiểm tra khi decode.
+- **Không bao giờ đổi sort order cho cùng một endpoint**; nếu cần sort khác, tạo endpoint mới (ví dụ {{/notifications?sort=priority}}).
+- **Cursor có TTL** (ví dụ 5 phút) để ép client refresh nếu sort order có thể đổi.
+ 
+> Senior tip: cursor pagination không hỗ trợ "nhảy tới trang 50" — đây là đánh đổi chấp nhận được cho feed/infinite scroll. Với admin cần nhảy trang, dùng offset + index covering.`,
+},
+{
+  id: 'qz-api-080',
+  topic: 'api',
+  multi: true,
+  q: 'Theo RFC 9457 (Problem Details), phát biểu nào đúng về thiết kế trường {{type}} và {{instance}}? (Chọn 2)',
+  options: [
+    '{{type}} là URI định danh **loại lỗi**; client nên phân nhánh xử lý dựa vào {{type}}, không parse {{title}}/{{detail}}',
+    '{{instance}} là URI định danh **lần xảy ra cụ thể** (có thể là request path + trace ID), giúp tra cứu log',
+    '{{type}} bắt buộc phải là URL http(s) trỏ tới tài liệu công khai',
+    '{{instance}} bắt buộc phải là absolute URL, không được dùng relative path',
+    'Khi không có {{type}}, client coi như {{"about:blank"}}; khi đó {{title}} trở thành định danh chính'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: type là định danh loại lỗi (client switch theo type); instance là URI lần xảy ra cụ thể.**
+ 
+### Vì sao đúng
+- **{{type}}**: URI xác định **loại** lỗi (ví dụ {{https://api.shop.vn/problems/insufficient-funds}}). Client nên {{switch (problem.type)}} để xử lý: hiển thị modal nạp tiền, retry, chuyển hướng... Không nên parse {{title}}/{{detail}} vì chúng dành cho người đọc, có thể được dịch (i18n). Mặc định thiếu type = {{"about:blank"}} (lỗi chung chung).
+- **{{instance}}**: URI xác định **lần xảy ra cụ thể** (ví dụ {{/payments/abc123?traceId=xyz}}). Giúp client hoặc support tra log, correlate request. Không bắt buộc absolute URL; relative path + query string cũng được.
+ 
+### Ví dụ đầy đủ
+~~~json
+{
+  "type": "https://api.shop.vn/problems/insufficient-funds",
+  "title": "Số dư không đủ",
+  "status": 422,
+  "detail": "Số dư 30.000 nhỏ hơn số tiền 50.000",
+  "instance": "/payments/abc123?traceId=7f9e",
+  "balance": 30000,
+  "required": 50000
+}
+~~~
+ 
+### Vì sao các phương án còn lại sai
+- **type bắt buộc URL công khai**: RFC chỉ yêu cầu URI (có thể URN, ví dụ {{urn:example:problems:insufficient-funds}}), không bắt buộc dereference được.
+- **instance bắt buộc absolute URL**: không, relative path chấp nhận được.
+- **Thiếu type thì title thành định danh**: sai, thiếu type = about:blank, title vẫn chỉ cho người đọc.
+ 
+> Senior tip: thiết kế type namespace rõ ràng (ví dụ:
+~~~text
+/problems/{domain}/{error-code}
+~~~
+). Đừng đưa stack trace hay SQL vào detail — log chúng kèm traceId, trả traceId cho client. Spring 6 {{ProblemDetail}} hỗ trợ {{setProperty}} cho extension member.`,
+},
+{
+  id: 'qz-api-081',
+  topic: 'api',
+  q: 'Endpoint cá nhân {{GET /me/profile}} cần: browser cache được nhưng **mỗi lần dùng phải revalidate** (có thể nhận 304), CDN/proxy dùng chung **không được lưu**. Kết hợp header nào **không** đạt yêu cầu?',
+  options: [
+    'Cache-Control: private, no-cache, must-revalidate + ETag',
+    'Cache-Control: private, max-age=0, must-revalidate + ETag',
+    'Cache-Control: no-store',
+    'Cache-Control: private, no-cache + ETag'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Cache-Control: no-store — không đạt yêu cầu "browser được giữ bản sao".**
+ 
+### Vì sao đúng
+Yêu cầu: browser **lưu được** bản cache (để tận dụng 304 Not Modified tiết kiệm băng thông), nhưng **bắt buộc revalidate** mỗi lần dùng; CDN/proxy **không được lưu**.
+ 
+- **no-store**: cấm lưu ở **bất kỳ đâu** (browser, CDN, proxy). Mỗi lần đều tải đầy đủ body, không có 304. Vi phạm "browser được giữ bản sao".
+ 
+### Các tổ hợp đạt yêu cầu
+| Header | Giải thích |
+|---|---|
+| {{private, no-cache, must-revalidate + ETag}} | private: chỉ browser lưu; no-cache: bắt buộc revalidate; must-revalidate: cấm dùng cache cũ khi server không liên lạc được; ETag cho 304. **Đạt hết**. |
+| {{private, max-age=0, must-revalidate + ETag}} | max-age=0 tương đương no-cache (RFC 9111), kèm must-revalidate + ETag. **Đạt hết**. |
+| {{private, no-cache + ETag}} | no-cache đã ngụ ý revalidate; must-revalidate thêm an toàn. **Đạt**. |
+ 
+### Vì sao các phương án khác đạt
+- {{private}} ngăn CDN/proxy dùng chung lưu.
+- {{no-cache}} / {{max-age=0}} bắt buộc revalidate (gửi If-None-Match).
+- {{must-revalidate}} ngăn dùng cache cũ khi server down (tránh phục vụ dữ liệu lỗi thời).
+- {{ETag}} cho phép 304 Not Modified (không tải body).
+ 
+> Senior tip: Spring Security mặc định thêm {{no-store, no-cache, must-revalidate}} cho response có Authorization. Muốn bật 304 cho endpoint cá nhân, phải chủ động ghi đè {{Cache-Control}} (ví dụ {{private, no-cache, must-revalidate}}) và sinh ETag. Đừng tin mặc định.`,
+},
+{
+  id: 'qz-api-082',
+  topic: 'api',
+  q: 'Hệ thống dùng JWT access token (TTL 15 phút) + refresh token lưu DB (có thể thu hồi). User đăng nhập thiết bị A, sau đó admin khoá tài khoản. Thiết bị A vẫn gọi API được bao lâu tối đa?',
+  options: [
+    'Ngay lập tức bị chặn, vì refresh token đã bị thu hồi',
+    'Tối đa 15 phút (TTL access token còn lại), sau đó refresh token bị từ chối',
+    'Vĩnh viễn, vì access token stateless không tra DB',
+    'Cho đến khi access token hết hạn, rồi refresh token mới bị từ chối — tổng cộng có thể lên tới 15 phút + thời gian refresh thành công trước khi khoá'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: tối đa 15 phút (TTL access token còn lại).**
+ 
+### Vì sao đúng
+- **Access token** (JWT stateless) được xác minh chỉ bằng chữ ký và {{exp}}, **không tra DB**. Nó vẫn hợp lệ cho đến khi hết hạn (15 phút).
+- **Refresh token** lưu DB, admin khoá tài khoản → thu hồi refresh token ngay. Khi access token hết hạn, thiết bị A dùng refresh token để xin token mới → server kiểm tra DB, thấy refresh token bị thu hồi → từ chối (401).
+- Do đó "cửa sổ lọt lưới" = **thời gian còn lại của access token** (≤ 15 phút). Không thể thu hồi access token đã phát trừ khi dùng denylist (thêm stateful, phức tạp).
+ 
+### Vì sao các phương án còn lại sai
+- **Ngay lập tức bị chặn**: access token không tra DB, server không biết tài khoản đã khoá.
+- **Vĩnh viễn**: access token có {{exp}}, sẽ hết hạn.
+- **15 phút + refresh thành công trước khi khoá**: admin khoá **trước** access token hết hạn, nên refresh token đã bị thu hồi khi thiết bị A thử refresh. Không có.refresh thành công sau khoá.
+ 
+### Các chiến lược giảm cửa sổ
+1. **Access token ngắn hơn** (5 phút) → cửa sổ ≤ 5 phút.
+2. **Denylist (blocklist) trong Redis** theo {{jti}} hoặc {{userId + issuedBefore}}: mỗi request access token nhạy cảm tra Redis → stateful, tốn latency, chỉ dùng cho endpoint quan trọng (chuyển tiền, đổi quyền).
+3. **Opaque token + introspection endpoint** (RFC 7662): token là random string, server tra DB/cache để validate — thu hồi tức thì nhưng mọi request đều tra DB.
+ 
+> Senior tip: stateless JWT có giá: không thu hồi tức thì. Thiết kế phải chấp nhận cửa sổ ≤ TTL access token, hoặc trả tiền stateful cho endpoint nhạy cảm. Không có "miễn phí" cả hai.`,
+},
+{
+  id: 'qz-api-083',
+  topic: 'api',
+  multi: true,
+  q: 'So sánh gRPC và REST cho giao tiếp nội bộ microservice (20k rps, cần latency thấp, hợp đồng chặt, có luồng server push cập nhật giá realtime). Phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'gRPC dùng HTTP/2 multiplex: một TCP connection phục vụ nhiều request song song, giảm chi phí connection so với HTTP/1.1',
+    'REST/JSON qua HTTP/1.1 với keep-alive đủ nhanh cho 20k rps, không cần gRPC',
+    'gRPC Protocol Buffers binary nhỏ gọn, parse nhanh hơn JSON; schema .proto là hợp đồng duy nhất, sinh stub cho client/server',
+    'gRPC streaming (server streaming) giải quyết luồng đẩy giá realtime tự nhiên, REST phải dùng SSE hoặc polling',
+    'Load balancer L4 (TCP) cân bằng gRPC tốt như REST vì connection HTTP/2 ngắn'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: gRPC HTTP/2 multiplex giảm chi phí connection; Protobuf binary + schema .proto là hợp đồng chặt; streaming cho realtime.**
+ 
+### Vì sao đúng
+- **HTTP/2 multiplex**: một TCP connection mang nhiều stream request/response đồng thời. 20k rps không cần mở hàng ngàn connection như HTTP/1.1 (dù keep-alive, HTTP/1.1 serial trên một connection). Giảm CPU/context-switch cho cả client và server.
+- **Protobuf**: binary, nhỏ hơn JSON 30–50%, parse nhanh hơn (không parse string, không allocation trung gian). File {{.proto}} là **single source of truth** — sinh code cho 10+ ngôn ngữ, quy tắc tiến hoá field number rõ ràng (không tái dùng số, optional/required rõ ràng).
+- **Streaming**: gRPC hỗ trợ server streaming, client streaming, bidirectional streaming built-in. Luồng đẩy giá realtime chỉ cần {{rpc SubscribePrices(Filter) returns (stream PriceUpdate)}} — không cần SSE, WebSocket, polling.
+ 
+### Vì sao các phương án còn lại sai
+- **REST/HTTP 1.1 keep-alive đủ nhanh**: keep-alive giúp tái dùng connection nhưng HTTP/1.1 vẫn **serial** trên một connection (pipelining ít dùng, head-of-line blocking). 20k rps cần nhiều connection → tốn resource, latency cao hơn gRPC.
+- **L4 LB cân bằng gRPC tốt**: **sai**. HTTP/2 connection sống lâu, L4 LB (round-robin TCP) sẽ dính connection vào một backend. Cần **L7 LB (Envoy, NGINX, HAProxy)** hiểu HTTP/2 để cân bằng theo stream, hoặc **client-side load balancing** (gRPC resolver).
+ 
+### Chi phí vận hành gRPC
+- L7 LB hoặc client-side LB bắt buộc.
+- Debug khó hơn curl (dùng {{grpcurl}}, {{buf}}).
+- Browser không gọi trực tiếp (cần gRPC-Web + proxy).
+- Deadline/timeout bắt buộc cho mọi call.
+ 
+> Senior tip: API public vẫn dùng REST/JSON (dễ onboard, cache, tooling). Nội bộ high-throughput + streaming → gRPC. Luôn đặt deadline ({{Context.WithTimeout}}) cho client gRPC để tránh treo vô hạn.`,
+},
+{
+  id: 'qz-api-084',
+  topic: 'api',
+  q: 'Webhook gửi sự kiện thanh toán: server ký HMAC-SHA256 trên {{timestamp + "." + rawBody}}, gửi chữ ký trong header {{X-Signature}}. Phía nhận phải kiểm tra gì để chống replay attack?',
+  options: [
+    'Chỉ so sánh chữ ký HMAC (constant-time) là đủ',
+    'So sánh chữ ký + kiểm tra timestamp lệch ≤ 5 phút + lưu event ID đã xử lý trong cửa sổ timestamp',
+    'Chỉ kiểm tra timestamp (chữ ký chỉ để xác thực nguồn)',
+    'Whitelist IP nguồn gửi webhook thay vì kiểm tra chữ ký'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: so sánh chữ ký HMAC constant-time + kiểm tra timestamp window + deduplication event ID.**
+ 
+### Vì sao đúng
+Chống replay cần **ba lớp** cùng lúc:
+1. **Xác thực nguồn & toàn vẹn**: HMAC-SHA256 trên {{timestamp.rawBody}} — chỉ sender và receiver biết secret. So sánh **constant-time** ({{MessageDigest.isEqual}}) để chống timing attack.
+2. **Chống replay qua thời gian**: timestamp nằm trong phần được ký. Receiver từ chối nếu {{|now - timestamp| > 5 phút}} (cửa sổ cho phép clock skew). Kẻ replay request cũ sẽ bị chặn vì timestamp quá cũ.
+3. **Chống replay trong cửa sổ**: Kẻ bắt request hợp lệ và replay **ngay trong 5 phút**. Cần lưu **event ID** (hoặc hash {{timestamp+body}}) đã xử lý trong Redis/set với TTL ≥ cửa sổ (ví dụ 10 phút). Request trùng event ID → từ chối.
+ 
+~~~java
+// Receiver
+String[] parts = signatureHeader.split("="); // "sha256=abc123"
+String timestamp = parts[0], sig = parts[1];
+if (Instant.now().minusSeconds(300).isAfter(Instant.parse(timestamp))) reject();
+String expected = hmacSha256(secret, timestamp + "." + rawBody);
+if (!MessageDigest.isEqual(expected, HexFormat.of().parseHex(sig))) reject();
+if (redis.setIfAbsent("webhook:" + eventId, "1", Duration.ofMinutes(10)) == false) reject(); // đã xử lý
+~~~
+ 
+### Vì sao các phương án còn lại sai
+- **Chỉ so sánh chữ ký**: không chống replay — request cũ chữ ký vẫn hợp lệ, timestamp vẫn trong window nếu attacker replay nhanh.
+- **Chỉ kiểm tra timestamp**: không xác thực được nguồn (ai cũng gửi được timestamp hợp lệ).
+- **Whitelist IP**: IP cloud thay đổi, có thể shared, không bảo vệ toàn vẹn body, không chống replay.
+ 
+> Senior tip: hỗ trợ **nhiều secret cùng lúc** (key rotation không downtime) — gửi kèm {{keyId}} trong header, receiver thử các secret đang active. Phía sender retry với exponential backoff + jitter; webhook bản chất là at-least-once, receiver phải xử lý idempotent.`,
+},
+{
+  id: 'qz-api-085',
+  topic: 'api',
+  multi: true,
+  q: 'Endpoint {{POST /orders}} tạo đơn hàng bất đồng bộ: server nhận request, validation qua, đẩy job vào queue, trả response ngay. Theo RFC 9110, tổ hợp status code + header nào **chuẩn nhất**? (Chọn 2)',
+  options: [
+    '202 Accepted + header Location trỏ tới resource job/status (ví dụ {{/jobs/abc123}})',
+    '201 Created + Location trỏ tới đơn hàng (đơn hàng đã tạo xong)',
+    '202 Accepted + header Retry-After gợi ý khi nào client nên poll job status',
+    '200 OK với body {{"status": "queued", "jobId": "abc123"}}',
+    '202 Accepted + header Content-Location trỏ tới kết quả cuối cùng (đơn hàng)'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: 202 Accepted + Location trỏ tới job/status; 202 Accepted + Retry-After gợi ý poll interval.**
+ 
+### Vì sao đúng
+- **202 Accepted** (RFC 9110, 15.3.3): request **đã được chấp nhận xử lý** nhưng **chưa hoàn tất**. Dùng cho tác vụ dài, async, batch. Không cam kết thành công.
+- **Location**: RFC khuyến nghị trả Location trỏ tới resource **theo dõi tiến trình** (job queue, status endpoint). Client GET Location để biết trạng thái.
+- **Retry-After**: gợi ý client khi nào nên poll lại (số giây hoặc HTTP-date). Giúp client không dội server.
+ 
+### Ví dụ response
+~~~http
+HTTP/1.1 202 Accepted
+Location: /jobs/abc123
+Retry-After: 5
+Content-Type: application/json
+
+{"jobId": "abc123", "status": "QUEUED", "estimatedCompletion": "2026-01-01T12:00:00Z"}
+~~~
+ 
+Client poll {{GET /jobs/abc123}}:
+- 200 OK + body job status (PROCESSING/DONE/FAILED)
+- Khi DONE: body có {{resultUrl}} trỏ tới resource kết quả ({{/orders/981}})
+ 
+### Vì sao các phương án còn lại sai
+- **201 Created**: dùng khi resource **đã tạo xong** (đơn hàng đã commit DB). Ở đây đơn hàng chưa tạo, chỉ có job.
+- **200 OK + body**: 200 nghĩa là xử lý xong thành công, vi phạm ngữ nghĩa "chưa xong". Cũng thiếu Location chuẩn cho client tự động theo dõi.
+- **Content-Location**: RFC 9110 dùng cho "URI của representation cụ thể trong response này", không dùng cho job tracking. Location là chuẩn cho 202.
+ 
+> Senior tip: 202 không nghĩa là "thành công" — job có thể fail sau. Client phải poll cho đến DONE/FAILED. Thiết kế job status endpoint trả {{resultUrl}} khi DONE để client chuyển sang GET resource thật.`,
+},
+{
+  id: 'qz-api-086',
+  topic: 'api',
+  q: 'Service dùng optimistic locking: entity {{Order}} có {{@Version Long version}}. Hai request {{PUT /orders/100}} cùng lúc đọc version 5, client A cập nhật trước, client B gửi sau. Theo RFC 9110, server nên trả mã nào cho request của B khi detect conflict?',
+  options: [
+    '400 Bad Request vì version không khớp',
+    '409 Conflict vì trạng thái resource hiện tại (version 6) xung đột với điều kiện của request (If-Match: 5)',
+    '412 Precondition Failed vì header If-Match không khớp',
+    '422 Unprocessable Content vì payload hợp lệ nhưng không áp dụng được'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: 412 Precondition Failed.**
+ 
+### Vì sao đúng
+Khi dùng optimistic locking, client gửi {{If-Match: "5"}} (header chuẩn RFC 9110) kèm request. Server so sánh version hiện tại (6) với giá trị trong If-Match (5), không khớp → trả **412 Precondition Failed**. Đây chính là ngữ nghĩa của 412: một hoặc nhiều precondition trong header request (If-Match, If-None-Match, If-Unmodified-Since...).evaluate thành false.
+ 
+RFC 9110 phân biệt rõ:
+- **409 Conflict**: request xung đột với **trạng thái hiện tại của resource** (ví dụ email đã tồn tại, xoá resource đang bị tham chiếu), thường **không** dùng header precondition.
+- **412 Precondition Failed**: client **tự đặt điều kiện** qua header (If-Match, If-None-Match) và điều kiện đó sai.
+- **422**: payload đúng cú pháp nhưng semantic error (validation), không liên quan đến precondition.
+ 
+### Code Spring
+~~~java
+@PutMapping("/orders/{id}")
+public ResponseEntity<OrderDto> update(@PathVariable Long id,
+        @RequestBody OrderRequest req,
+        @RequestHeader(name = "If-Match", required = false) String ifMatch) {
+    Order order = repo.findById(id).orElseThrow(() -> new NotFound());
+    if (ifMatch != null && !ifMatch.equals("\"" + order.getVersion() + "\"")) {
+        return ResponseEntity.status(HttpStatus.PRECONDITION_FAILED).build(); // 412
+    }
+    // cập nhật...
+}
+~~~
+ 
+### Vì sao các phương án còn lại sai
+- **400**: quá chung chung, không phản ánh được bản chất "precondition không thành công".
+- **409**: dành cho xung đột nghiệp vụ không dùng precondition header.
+- **422**: dùng cho validation nội dung body, không phải concurrency.
+ 
+> Senior tip: nhiều team dùng 409 cho mọi xung đột (kể cả optimistic lock) vì client cũ không hiểu 412. Nếu team thống nhất dùng 409, hãy ghi rõ trong API spec và trả kèm body ProblemDetail có {{type}} riêng để client phân biệt.`,
+},
+{
+  id: 'qz-api-087',
+  topic: 'api',
+  q: 'POST /payments không idempotent mặc định. Để client retry an toàn khi network timeout, team dùng header {{Idempotency-Key: "abc-123"}}. Server lưu key + response trong Redis TTL 24h. Phát biểu nào **sai** về pattern này?',
+  options: [
+    'Key phải do client sinh (UUID v4), không phải server',
+    'Server phải check key **trước** khi xử lý nghiệp vụ, tránh chạy hai lần',
+    'Response trả về cho request trùng key phải **y hệt** response lần đầu (status, header, body)',
+    'Nên lưu cả request body hash để phát hiện client gửi key cũ với payload khác'
+  ],
+  answer: 2,
+  explain: `**Đáp án sai: response cho request trùng key phải y hệt response lần đầu.**
+ 
+### Vì sao phương án này sai
+Khi nhận request trùng Idempotency-Key, server trả response **đã lưu** từ lần đầu. Nhưng **status code có thể khác** nếu request đầu đang xử lý (202 Accepted) và request sau đến khi đã xong (200 OK/201 Created). RFC và các gateway (Stripe, PayPal) khuyến nghị: trả response **mới nhất** (trạng thái hiện tại của operation), không bắt buộc y hệt byte-by-byte. Quan trọng là **không thực hiện side effect lần hai**.
+ 
+### Vì sao các phương án còn lại đúng
+- **Client sinh key**: server không biết intent của client; UUID v4 tránh va chạm.
+- **Check trước xử lý**: pattern "check-set" (GET key, nếu có thì trả cached, SETNX nếu chưa) phải atomic (Lua script Redis) để tránh race condition giữa hai request cùng key.
+- **Lưu request hash**: phát hiện "replay attack" — kẻ dùng key hợp lệ nhưng đổi payload. Nếu hash khác → trả 400/409 thay vì dùng cached response.
+ 
+### Lưu ý concurrency
+~~~lua
+-- Redis Lua script atomic check-and-set
+local key = KEYS[1]
+local bodyHash = ARGV[1]
+local ttl = ARGV[2]
+local existing = redis.call('GET', key)
+if existing then
+    local stored = cjson.decode(existing)
+    if stored.hash ~= bodyHash then return {409, "Key reused with different payload"} end
+    return {200, stored.response}
+end
+redis.call('SET', key, cjson.encode({hash=bodyHash, response=ARGV[3]}), 'EX', ttl)
+return {201, ARGV[3]}
+~~~
+ 
+> Senior tip: Idempotency-Key chỉ bảo vệ **một operation**. Nếu POST /payments gọi dịch vụ thứ ba (bank) không idempotent, bạn vẫn cần idempotency ở tầng đó. Đừng quên xóa key khi operation **fail vĩnh viễn** (không retry nữa) để client có thể dùng lại key cho lần thử sau.`,
+},
+{
+  id: 'qz-api-088',
+  topic: 'api',
+  multi: true,
+  q: 'API {{GET /products}} hỗ trợ ETag mạnh (strong ETag). Client có ETag {{"v123"}}. Phát biểu nào đúng về hành vi server khi client gửi các header sau? (Chọn 2)',
+  options: [
+    'GET /products kèm If-None-Match: "v123" → server trả 304 Not Modified nếu ETag hiện tại vẫn là "v123", không có body',
+    'GET /products kèm If-Match: "v123" → server trả 200 OK nếu ETag khớp, 412 nếu không khớp',
+    'PUT /products/1 kèm If-Match: "v123" → server chỉ cập nhật nếu ETag khớp, tránh lost update',
+    'GET /products kèm If-None-Match: * → server trả 304 nếu resource **tồn tại bất kỳ ETag nào**, 404 nếu chưa tồn tại',
+    'GET /products kèm If-Match: * → server luôn trả 200 vì * khớp mọi ETag'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: (1) If-None-Match trên GET cho 304; (3) If-Match trên PUT cho optimistic lock.**
+ 
+### Vì sao đúng
+- **If-None-Match: "v123" trên GET/HEAD**: semantic "chỉ gửi body nếu ETag **khác** giá trị này". Khớp → 304 Not Modified (không body, có header ETag mới). Không khớp → 200 OK + body mới.
+- **If-Match: "v123" trên PUT/PATCH/DELETE**: semantic "chỉ thực hiện nếu ETag **khớp** giá trị này". Khớp → xử lý bình thường. Không khớp → 412 Precondition Failed. Đây là cơ chế optimistic locking chuẩn.
+ 
+### Vì sao các phương án còn lại sai
+- **If-Match trên GET**: If-Match **không được định nghĩa** cho GET/HEAD (RFC 9110). Server nên bỏ qua hoặc trả 400/405. Đừng dùng If-Match để "chỉ đọc nếu khớp".
+- **If-None-Match: ***: ý nghĩa là "chỉ gửi nếu resource **chưa tồn tại**". Khớp (resource tồn tại) → 412 Precondition Failed. Không khớp (resource chưa tồn tại) → 200/404 tuỳ implement. **Không** trả 304.
+- **If-Match: ***: ý nghĩa "chỉ thực hiện nếu resource **tồn tại** (bất kỳ ETag nào)". Trên PUT/POST: resource tồn tại → xử lý; không tồn tại → 412. **Không** phải "khớp mọi ETag" trên GET.
+ 
+### Bảng tóm tắt
+| Header | Method | Khớp | Không khớp |
+|---|---|---|---|
+| If-None-Match: "etag" | GET/HEAD | 304 | 200 |
+| If-None-Match: * | GET/HEAD | 412 (tồn tại) | 200/404 (chưa tồn tại) |
+| If-Match: "etag" | PUT/PATCH/DELETE | 200/204 | 412 |
+| If-Match: * | PUT/PATCH/DELETE | 200/204 (tồn tại) | 412 (chưa tồn tại) |
+ 
+> Senior tip: ETag yếu (weak, có tiền tố {{W/}}) chỉ dùng cho **cache** (If-None-Match), **không** dùng cho If-Match (optimistic lock) vì weak ETag cho phép nội dung khác nhau nhưng "semantic equivalent". Chỉ strong ETag mới dùng cho If-Match.`,
+},
+{
+  id: 'qz-api-089',
+  topic: 'api',
+  q: 'Spring 6+ có {{ProblemDetail}} (RFC 9457). Trong {{@ControllerAdvice}}, bạn muốn trả lỗi validation {{@Valid}} (MethodArgumentNotValidException) theo format ProblemDetail kèm danh sách lỗi field. Cách nào đúng?',
+  options: [
+    'Bắt exception, tạo ProblemDetail thủ công, set {{detail}} là chuỗi nối tất cả message lỗi',
+    'Bật {{spring.mvc.problemdetails.enabled=true}}, Spring tự chuyển MethodArgumentNotValidException thành ProblemDetail có extension {{errors}} (mảng field/message)',
+    'Không thể dùng ProblemDetail cho validation error, phải tự viết {{@ExceptionHandler}} trả Map',
+    'Dùng {{ResponseEntity.status(422).body(new ProblemDetail())}} rỗng, frontend tự đọc header'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: bật spring.mvc.problemdetails.enabled=true, Spring tự xử lý.**
+ 
+### Vì sao đúng
+Từ Spring 6 (Boot 3), {{ProblemDetail}} là type chuẩn cho RFC 9457. Bật property:
+~~~yaml
+spring.mvc.problemdetails.enabled: true
+~~~
+Spring MVC sẽ tự bọc các exception phổ biến ({{MethodArgumentNotValidException}}, {{HttpMessageNotReadableException}}, {{MissingServletRequestParameterException}}...) thành ProblemDetail. Với validation error, ProblemDetail có:
+- {{status: 400}}
+- {{type: "about:blank"}}
+- {{title: "Bad Request"}}
+- **extension {{errors}}**: mảng object {{field}}, {{message}} (từ {{FieldError}}), ví dụ:
+~~~json
+{
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "Validation failed for 2 fields",
+  "errors": [
+    {"field": "email", "message": "must be a valid email"},
+    {"field": "age", "message": "must be >= 18"}
+  ]
+}
+~~~
+ 
+### Vì sao các phương án còn lại sai
+- **Tạo thủ công set detail là chuỗi**: mất cấu trúc machine-readable; frontend không gắn lỗi được từng field. Extension {{errors}} mới là cách chuẩn.
+- **Không thể dùng**: sai, Spring 6 hỗ trợ đầy đủ.
+- **ProblemDetail rỗng**: vi phạm RFC, client không có thông tin gì.
+ 
+### Tùy chỉnh
+~~~java
+@ControllerAdvice
+class GlobalHandler {
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    ProblemDetail handle(MethodArgumentNotValidException ex) {
+        ProblemDetail pd = ex.getBody(); // ProblemDetail đã tạo sẵn
+        pd.setProperty("traceId", tracer.currentSpan().context().traceId());
+        return pd;
+    }
+}
+~~~
+ 
+> Senior tip: {{spring.mvc.problemdetails.enabled=true}} cũng làm **tất cả** lỗi Spring MVC (404, 405, 415...) trả ProblemDetail. Nếu API public cần format khác, hãy tắt property này và tự viết {{@ExceptionHandler}} cho từng loại, hoặc dùng {{ErrorResponse}} (Spring 6.1+) để custom selector.`,
+},
+{
+  id: 'qz-api-090',
+  topic: 'api',
+  q: 'Endpoint công khai {{GET /api/v1/products}} trả danh sách sản phẩm, cache 5 phút. Team muốn: browser cache được, CDN cache được, nhưng **khi user bấm F5 (force reload) thì phải tải lại từ origin**. Header nào đạt yêu cầu?',
+  options: [
+    'Cache-Control: public, max-age=300',
+    'Cache-Control: public, max-age=300, must-revalidate',
+    'Cache-Control: public, max-age=300, no-cache',
+    'Cache-Control: public, max-age=300, stale-while-revalidate=60'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Cache-Control: public, max-age=300, must-revalidate.**
+ 
+### Vì sao đúng
+- {{public}}: cho phép CDN và browser cache.
+- {{max-age=300}}: fresh 5 phút, trong khoảng này cache trả trực tiếp **không hỏi origin**.
+- {{must-revalidate}}: **khi stale (hết 5 phút)**, cache **bắt buộc** hỏi origin (revalidate) trước khi trả. Quan trọng hơn: khi user bấm **force reload** (Ctrl+F5, Shift+F5), browser gửi {{Cache-Control: no-cache}} trong request, buộc cache revalidate ngay cả khi còn fresh. {{must-revalidate}} đảm bảo cache tuân thủ yêu cầu này và không trả stale response cho force reload.
+ 
+### Vì sao các phương án còn lại sai
+- **Chỉ max-age**: khi force reload, browser gửi {{Cache-Control: no-cache}} (hoặc {{Pragma: no-cache}}). RFC 9111 cho phép cache **bỏ qua** no-cache của request nếu response có {{must-revalidate}} **không** có. Không có must-revalidate, CDN/proxy có thể vẫn trả cached response cho force reload.
+- **no-cache**: có nghĩa là "luôn revalidate trước khi dùng", **bỏ qua max-age**. Mỗi request đều hỏi origin → mất lợi ích cache 5 phút.
+- **stale-while-revalidate**: cho phép trả stale response **ngay lập tức** trong 60s sau khi hết hạn, đồng thời nền revalidate. Force reload vẫn có thể nhận stale response trong cửa sổ này.
+ 
+### Chi tiết force reload
+| Hành động user | Header request browser gửi | Cache behavior (có must-revalidate) |
+|---|---|---|
+| Click link / Enter URL | (không header cache đặc biệt) | Trả cached nếu fresh |
+| F5 / Refresh | {{Cache-Control: max-age=0}} | Revalidate (hỏi origin) |
+| Ctrl+F5 / Shift+F5 | {{Cache-Control: no-cache}} | Revalidate (bắt buộc với must-revalidate) |
+ 
+> Senior tip: {{must-revalidate}} là "cam kết tuân thủ no-cache của client". Không có nó, cache có quyền trả stale cho force reload. Với API public, luôn thêm must-revalidate nếu muốn F5/Ctrl+F5 luôn thấy dữ liệu mới.`,
+},
+{
+  id: 'qz-api-091',
+  topic: 'api',
+  q: 'Hai service nội bộ giao tiếp gRPC. Service A gọi service B với deadline 2 giây. Service B xử lý 1.5 giây, rồi gọi service C (deadline kế thừa 0.5 giây). Service C xử lý 0.8 giây. Điều gì xảy ra?',
+  options: [
+    'Service C hoàn thành, trả về B, B hoàn thành, trả về A, tất cả thành công',
+    'Service C bị context deadline exceeded (0.5s), ném lỗi, B catch và retry, cuối cùng A thành công',
+    'Service C bị context deadline exceeded, ném lỗi lên B, B không catch → lỗi lan ngược lên A, A nhận DEADLINE_EXCEEDED',
+    'gRPC tự động gia hạn deadline cho B và C nên mọi thứ thành công'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: deadline lan truyền, service C bị timeout, lỗi lan ngược lên A.**
+ 
+### Vì sao đúng
+gRPC **deadline propagation** là cơ chế cốt lõi: client đặt deadline tuyệt đối (timestamp), truyền qua metadata {{grpc-timeout}} cho server. Server tính **remaining time** và tạo context con với deadline đó cho các lời gọi đi (outbound).
+ 
+Dòng thời gian:
+~~~text
+t=0:    A gọi B, deadline tuyệt đối = now+2s
+t=0:    B nhận, thấy remaining = 2s, tạo context con deadline = now+2s
+t=1.5s: B gọi C, truyền deadline tuyệt đối = now+2s (còn 0.5s)
+t=1.5s: C nhận, tạo context deadline = now+2s (còn 0.5s)
+t=2.3s: C chưa xong (cần 0.8s), context hết hạn → DEADLINE_EXCEEDED
+t=2.3s: B nhận lỗi từ C, nếu không catch → ném tiếp
+t=2.3s: A nhận DEADLINE_EXCEEDED từ B
+~~~
+ 
+### Vì sao các phương án còn lại sai
+- **Tất cả thành công**: deadline không tự gia hạn; 0.5s < 0.8s chắc chắn timeout.
+- **B catch và retry**: retry trong 0.5s còn lại không kịp; hơn nữa retry không tự động, code phải viết.
+- **gRPC tự gia hạn**: hoàn toàn sai, deadline chỉ **giảm**, không bao giờ tăng.
+ 
+### Code pattern an toàn
+~~~java
+// Service B
+public Price getPrice(String id) {
+    Context ctx = Context.current(); // deadline đã truyền từ A
+    // Có thể check remaining trước khi gọi C
+    if (ctx.getDeadline() != null && ctx.getDeadline().isBefore(Instant.now().plusSeconds(1))) {
+        throw Status.DEADLINE_EXCEEDED.withDescription("Không đủ thời gian gọi C").asRuntimeException();
+    }
+    return stubC.getPrice(id); // deadline tự truyền
+}
+~~~
+ 
+> Senior tip: **luôn đặt deadline cho mọi outbound call**. Không có deadline, một call chậm có thể treo thread vô hạn, cạn pool, gây cascade failure. Dùng {{Context.withDeadlineAfter}} (Java) hoặc {{context.WithTimeout}} (Go). Monitor metric {{grpc_server_handling_seconds}} và {{grpc_client_roundtrip_latency}} để điều chỉnh deadline hợp lý (p99 + margin).`,
+},
+{
+  id: 'qz-api-092',
+  topic: 'api',
+  multi: true,
+  q: 'API {{GET /orders}} dùng cursor pagination (keyset) với điều kiện {{WHERE created_at < ? AND id < ? ORDER BY created_at DESC, id DESC LIMIT 20}}. Phát biểu nào đúng về cursor này? (Chọn 2)',
+  options: [
+    'Cursor cần encode cả {{created_at}} và {{id}} để đảm bảo thứ tự ổn định khi nhiều order cùng created_at',
+    'Client có thể nhảy tới trang bất kỳ (ví dụ trang 50) bằng cách tính toán cursor trước',
+    'Khi có order mới chèn vào (created_at lớn hơn), các trang đã load **không bị lệch** (không lặp, không sót)',
+    'Filter thêm {{status = "PAID"}} trong query làm cursor không thể dùng lại, phải reset về trang đầu',
+    'Index {{(created_at DESC, id DESC)}} là tối ưu cho query này'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: cursor encode cả created_at + id; dữ liệu mới chèn lên đầu không làm lệch trang đã load; index composite (created_at DESC, id DESC) tối ưu.**
+ 
+### Vì sao đúng
+- **Encode cả created_at và id**: nhiều order có thể trùng {{created_at}} (cùng mili-giây). Chỉ dùng created_at làm cursor sẽ không phân biệt được, dẫn đến lặp hoặc sót. Id là tie-breaker duy nhất.
+- **Không lệch khi chèn dữ liệu mới**: cursor định nghĩa "phần tử cũ hơn (created_at, id) của phần tử cuối đã thấy". Order mới có created_at **lớn hơn** (mới hơn) nên nằm **trước** cursor, không ảnh hưởng tập kết quả "cũ hơn cursor". Đây là ưu điểm lớn so với offset pagination.
+- **Index {{(created_at DESC, id DESC)}}**: query dùng {{WHERE (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC}}. Index theo đúng thứ tự sắp xếp cho phép **index range scan ngược** (backward scan) lấy 20 dòng đầu tiên mà **không filesort**. Nếu index {{(created_at ASC, id ASC)}}, planner phải quét toàn bộ rồi sort.
+ 
+### Vì sao các phương án còn lại sai
+- **Nhảy tới trang 50**: cursor pagination **không hỗ trợ random access**. Cursor chỉ biết "tiếp theo" từ vị trí hiện tại. Muốn nhảy trang phải load tuần tự từ đầu hoặc dùng offset pagination cho tính năng đó.
+- **Filter status làm cursor không dùng lại**: **sai**. Filter chỉ thêm điều kiện {{AND status = ?}} vào WHERE. Cursor vẫn hoạt động bình thường (cursor vẫn là (created_at, id) của phần tử cuối trang trước). Chỉ khi **thay đổi thứ tự sắp xếp** hoặc **thêm/bớt cột trong ORDER BY** thì cursor mới phải reset.
+ 
+### Ví dụ cursor
+~~~json
+// Response trang 1
+{
+  "items": [...],
+  "nextCursor": "eyJjIjoiMjAyNi0wMS0xNVQxMDowMDowMFoiLCJpIjoiMTAwMSJ9"  // base64({created_at, id})
+}
+
+// Request trang 2
+GET /orders?limit=20&cursor=eyJjIjoiMjAyNi0wMS0xNVQxMDowMDowMFoiLCJpIjoiMTAwMSJ9
+~~~
+ 
+> Senior tip: cursor nên **opaque** (base64, có thể ký HMAC) để sau này đổi format mà không phá client. Với filter động, hãy encode cả filter vào cursor hoặc dùng cursor versioning để tránh client dùng cursor cũ với filter mới.`,
+},
+{
+  id: 'qz-api-093',
+  topic: 'api',
+  q: 'Công ty có API public v1 dùng URL versioning ({{/v1/...}}). Muốn ra v2 với breaking change (đổi tên field, xoá endpoint). Chiến lược chuyển tiếp nào **an toàn nhất** cho mobile app cũ (không update được ngay)?',
+  options: [
+    'Deploy v2 song song, giữ v1 không đổi; thêm header {{Sunset}} trên response v1 kèm ngày ngừng hỗ trợ; monitor traffic v1, chỉ tắt khi < 1%',
+    'Chuyển tất cả traffic sang v2 ngay, dùng API gateway rewrite request v1 thành v2',
+    'Giữ một codebase, dùng {{@RequestMapping("/v{version}/...")}} và {{if (version == 1) transformResponse()}}',
+    'Yêu cầu tất cả client cập nhật trong 2 tuần, sau đó xoá v1'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: deploy song song, header Sunset, monitor, tắt khi traffic v1 gần 0.**
+ 
+### Vì sao đúng
+Mobile app không tự update như web. Phiên bản cũ có thể sống **năm** (người dùng không bật auto-update, OS cũ không hỗ trợ app mới). Chiến lược "expand/contract" an toàn:
+1. **Expand**: thêm v2 mới, v1 giữ nguyên (codebase tách hoặc branch). Không sửa v1.
+2. **Communicate**: response v1 thêm header {{Sunset: Sat, 01 Jan 2027 00:00:00 GMT}}, {{Deprecation: true}}, {{Link: <https://api.example.com/v2/...>; rel="successor-version"}}. Client thấy header → log cảnh báo, team ưu tiên update.
+3. **Monitor**: dashboard traffic theo version (API gateway, logging). Chỉ lên kế hoạch tắt khi traffic v1 < ngưỡng (ví dụ 1%).
+4. **Contract**: khi tắt, trả {{410 Gone}} kèm ProblemDetail chỉ đường dẫn v2, không trả 404 (gây nhầm lẫn là bug).
+ 
+### Vì sao các phương án còn lại sai
+- **Gateway rewrite v1→v2**: breaking change nghĩa là **request/response khác nhau**. Rewrite không thể tự biến đổi payload đúng semantics (đổi tên field, xoá field, thay đổi validation). Sẽ gây bug lạ ở client cũ.
+- **Một codebase if/else**: phức tạp, dễ bug, coupling v1/v2, test khó, deploy rủi ro. Tách codebase (hoặc module) rõ ràng hơn.
+- **Yêu cầu update 2 tuần**: không thực tế với mobile. App store review mất ngày, user không update ngay, enterprise device quản lý chặt.
+ 
+### Header Sunset chuẩn (RFC 8594)
+~~~http
+HTTP/1.1 200 OK
+Deprecation: true
+Sunset: Sat, 01 Jan 2027 00:00:00 GMT
+Link: <https://api.example.com/v2/orders>; rel="successor-version"
+Link: <https://developer.example.com/changelog/v1-to-v2>; rel="deprecation"
+~~~
+ 
+> Senior tip: hãy **contract test** (Pact, Spring Cloud Contract) cho cả v1 và v2 trong CI. Mỗi lần sửa v1, test v1 phải pass; mỗi lần thêm v2, test v2 pass. Đừng tin "chạy thử là được".`,
+},
+{
+  id: 'qz-api-094',
+  topic: 'api',
+  multi: true,
+  q: 'Webhook server ký request bằng HMAC-SHA256 trên {{timestamp + "." + rawBody}}. Phía nhận dùng Java {{Mac}} verify. Phát biểu nào đúng về bảo mật implementation? (Chọn 2)',
+  options: [
+    'So sánh chữ ký bằng {{MessageDigest.isEqual(expected, received)}} để chống timing attack',
+    'Parse JSON body thành object, serialize lại (Jackson) rồi mới tính HMAC — an toàn hơn raw body',
+    'Lưu event ID (hoặc hash timestamp+body) trong Redis với TTL ≥ window timestamp để chống replay trong cửa sổ',
+    'Chỉ cần kiểm tra timestamp ≤ 5 phút, không cần lưu event ID vì attacker không đoán được secret',
+    'Dùng {{SecretKeySpec(secret, "HmacSHA256")}} với secret là chuỗi ASCII ngắn (8 ký tự) để dễ rotate'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: so sánh constant-time (MessageDigest.isEqual); lưu event ID trong Redis TTL ≥ window để chống replay.**
+ 
+### Vì sao đúng
+- **Constant-time compare**: {{Mac.doFinal}} trả byte[]. So sánh bằng {{==}} hoặc {{Arrays.equals}} dừng sớm khi khác byte đầu → attacker đoán được chữ ký từng byte qua timing side-channel. {{MessageDigest.isEqual}} (từ Java 9) hoặc {{java.security.MessageDigest.isEqual}} so sánh **toàn bộ mảng** trước khi trả kết quả, không rò rỉ thông tin qua thời gian.
+- **Lưu event ID chống replay**: timestamp window (5 phút) chỉ chặn request cũ. Kẻ bắt request hợp lệ và replay **ngay trong 5 phút** (timestamp vẫn hợp lệ, chữ ký hợp lệ) sẽ vượt qua nếu không có deduplication. Lưu {{eventId}} (hoặc {{SHA256(timestamp+body)}}) trong Redis {{SETNX}} TTL 10 phút → request trùng bị từ chối.
+ 
+### Vì sao các phương án còn lại sai
+- **Parse JSON rồi serialize lại**: **rất nguy hiểm**. Jackson có thể đổi thứ tự field, bỏ null, format số/số ngày khác → serialized body khác raw body → chữ ký không khớp. **Luôn tính HMAC trên raw body bytes** ({{request.getInputStream().readAllBytes()}}).
+- **Chỉ kiểm tra timestamp**: attacker replay trong window timestamp → bypass hoàn toàn. Secret chỉ bảo vệ toàn vẹn, không bảo vệ tính "mới" (freshness) trong window.
+- **Secret 8 ký tự ASCII**: HMAC-SHA256 cần secret **≥ 32 byte (256 bit)** entropy. 8 ký tự ASCII ≈ 52 bit, dễ brute-force offline nếu attacker có cặp (message, signature). Dùng secret random 32+ byte (base64/hex).
+ 
+### Code verify an toàn
+~~~java
+public boolean verify(String timestampHeader, String signatureHeader, byte[] rawBody) {
+    // 1. Parse timestamp, check window
+    Instant ts = Instant.parse(timestampHeader);
+    if (Duration.between(ts, Instant.now()).abs().compareTo(Duration.ofMinutes(5)) > 0) return false;
+ 
+    // 2. Tính HMAC trên raw body
+    Mac mac = Mac.getInstance("HmacSHA256");
+    mac.init(new SecretKeySpec(secretBytes, "HmacSHA256")); // secretBytes ≥ 32 byte
+    String expected = HexFormat.of().formatHex(mac.doFinal((timestampHeader + "." + new String(rawBody, UTF_8)).getBytes(UTF_8)));
+ 
+    // 3. Constant-time compare
+    byte[] expectedBytes = HexFormat.of().parseHex(expected);
+    byte[] receivedBytes = HexFormat.of().parseHex(signatureHeader.split("=")[1]);
+    if (!MessageDigest.isEqual(expectedBytes, receivedBytes)) return false;
+ 
+    // 4. Deduplication (Redis SETNX)
+    String eventId = sha256Hex(timestampHeader + "." + new String(rawBody, UTF_8));
+    return redis.setIfAbsent("webhook:" + eventId, "1", Duration.ofMinutes(10));
+}
+~~~
+ 
+> Senior tip: hỗ trợ **multi-secret** (key rotation không downtime): gửi {{keyId}} trong header, receiver thử lần lượt các secret active. Secret mới thêm vào set, secret cũ giữ thêm 24h sau khi không còn traffic dùng.`,
+},
+{
+  id: 'qz-api-095',
+  topic: 'api',
+  q: 'API gateway rate limit dùng **sliding window log** (lưu timestamp mỗi request) thay vì token bucket. Ưu điểm chính của sliding window log so với token bucket là gì?',
+  options: [
+    'Bộ nhớ O(1) bất kể traffic, phù hợp high-throughput',
+    'Độ chính xác tuyệt đối: không bao giờ cho vượt giới hạn trong bất kỳ cửa sổ thời gian nào',
+    'Hiệu năng tốt hơn token bucket vì không cần atomic operation',
+    'Dễ implement trên Redis hơn vì chỉ dùng INCR'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: độ chính xác tuyệt đối — không bao giờ cho vượt giới hạn trong bất kỳ cửa sổ nào.**
+ 
+### Vì sao đúng
+Sliding window log lưu **timestamp chính xác của mỗi request** (sorted set trong Redis). Khi request mới đến:
+1. Xoá timestamp cũ hơn {{now - window}}.
+2. Đếm số timestamp còn lại.
+3. Nếu {{count < limit}} → cho phép, thêm timestamp hiện tại.
+4. Ngay cả burst tại ranh cửa sổ (ví dụ 10 request ở cuối giây 59 + 10 request đầu giây 60) cũng bị chặn đúng vì cửa sổ trượt liên tục.
+ 
+Token bucket cho phép burst lên tới **bucket capacity**. Nếu bucket = 50, rate = 10/s, client im lặng 5s tích 50 token, dùng hết trong 1 giây → 50 request/giây (vượt 10/s trung bình). Sliding window log **không cho phép** điều này: trong bất kỳ cửa sổ 1 giây nào cũng tối đa 10 request.
+ 
+### Vì sao các phương án còn lại sai
+- **Bộ nhớ O(1)**: sai. Sliding window log tốn **O(N)** bộ nhớ (N = số request trong window). 10k rps × 60s = 600k timestamp/key. Token bucket chỉ lưu (token count, lastRefill) = O(1).
+- **Hiệu năng tốt hơn**: sai. Cần atomic read-trim-count-write (Lua script), chậm hơn token bucket (chỉ GET/SET vài key).
+- **Dùng INCR trên Redis**: INCR chỉ dùng cho fixed window counter. Sliding window log cần **Sorted Set (ZSET)**: {{ZREMRANGEBYSCORE}} xoá cũ, {{ZCARD}} đếm, {{ZADD}} thêm mới.
+ 
+### Khi nào dùng cái nào?
+| Yêu cầu | Chọn |
+|---|---|
+| High-throughput (10k+ rps), chấp nhận burst kiểm soát | Token bucket (Bucket4j, Envoy local rate limit) |
+| Cần **tuyệt đối không vượt limit** (billing, quota chính sách cứng) | Sliding window log |
+| Đơn giản, traffic thấp, fixed window chấp nhận được | Fixed window counter (Redis INCR + TTL) |
+ 
+### Hybrid thực tế
+Nhiều gateway dùng **token bucket cục bộ** (trong process, O(1), nhanh) cho path thông thường, chỉ fallback sang **sliding window log trên Redis** khi cục bộ gần hết quota hoặc cần chính xác tuyệt đối (tier enterprise).
+ 
+> Senior tip: sliding window log trên Redis có race condition nếu không dùng Lua script atomic. Luôn gom toàn bộ logic (trim, count, check, add) vào **một script Lua** chạy atomic trên Redis, không bao giờ đọc về client xử lý rồi ghi lại.`,
 },
 );
 
