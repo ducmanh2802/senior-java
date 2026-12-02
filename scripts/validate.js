@@ -700,6 +700,14 @@ for (const g of sandbox.window.GLOSSARY || []) {
   inv.errors.forEach(m => err('invest.js', m));
 }
 
+// ---- generated cross-links (js/data/related-index.js): stale = warning only (links still work, just miss new content) ----
+{
+  const RI = require('./build-related-index.js');
+  if (RI.current() !== RI.build(sandbox.window)) {
+    warns.push(`${RI.OUT_NAME}: đã cũ so với dữ liệu (câu hỏi, bài học, lab, bug, dự án). Chạy: ${RI.CMD}`);
+  }
+}
+
 // ---- summary ----
 const Q = sandbox.window.QUESTIONS || [], Z = sandbox.window.QUIZ || [];
 console.log('Questions per topic:');
