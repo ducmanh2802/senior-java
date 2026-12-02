@@ -11350,6 +11350,336 @@ Bypass proxy nên @Async bỏ qua.
 - **Exception**: không.
 
 > Senior tip: tách bean hoặc dùng event.`
-}
+},
+{
+  id: 'qz-testing-061',
+  topic: 'testing',
+  q: `Test có method với {{@RepeatedTest(5)}} (lặp 5 lần) và mỗi lần cần database sạch. Về vòng đời JUnit 5, phát biểu nào đúng?`,
+  options: [
+    'Mỗi lần lặp được coi như một test riêng: JUnit tạo instance test class mới, chạy {{@BeforeEach}} → test → {{@AfterEach}} cho mỗi lần (mặc định)',
+    '{{@RepeatedTest}} chỉ chạy 1 lần, 4 lần còn lại bị bỏ qua nếu không có {{@TestFactory}}',
+    '5 lần lặp chia sẻ cùng một instance test class, {{@BeforeEach}}/{{@AfterEach}} chỉ chạy 1 lần trước và sau toàn bộ',
+    '{{@RepeatedTest}} bắt buộc phải dùng kèm {{@ParameterizedTest}}, không thể dùng đơn lẻ'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: mỗi lần lặp là một test riêng, instance mới + {{@BeforeEach}}/{{@AfterEach}} chạy lại.**
 
+### Vì sao đúng
+{{@RepeatedTest(n)}} lặp lại cùng một test method n lần. Mặc định JUnit 5 dùng vòng đời {{PER_METHOD}}: mỗi lần lặp (repetition) được thực thi như một test method độc lập → JUnit tạo **instance mới** của class test, chạy {{@BeforeEach}} → chạy test → chạy {{@AfterEach}}. Nhờ vậy database/state bị làm bẩn ở lần này không lan sang lần khác. Có thể inject {{RepetitionInfo}} để biết số thứ tự lần lặp và tổng số.
+
+### Ví dụ số liệu
+~~~java
+@RepeatedTest(value = 5, name = "Lần {currentRepetition}/{totalRepetitions}")
+void testGoiApi() { ... } // chạy 5 lần, mỗi lần {{@BeforeEach}}/{{@AfterEach}} riêng
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Chạy 1 lần**: sai, {{@RepeatedTest}} chạy đủ n lần.
+- **Chia sẻ instance, {{@BeforeEach}} chạy 1 lần**: ngược lại, mặc định là instance mới mỗi lần. Chỉ khi dùng {{@TestInstance(Lifecycle.PER_CLASS)}} mới chia sẻ instance (xem câu qz-testing-046).
+- **Bắt buộc kèm {{@ParameterizedTest}}**: sai, dùng đơn lẻ hoàn toàn được. {{@ParameterizedTest}} chạy test với **input khác nhau**, {{@RepeatedTest}} chạy cùng input n lần (dùng kiểm tra ổn định, flaky, thời gian).
+
+> Senior tip: dùng {{@RepeatedTest}} khi cần phát hiện lỗi ngẫu nhiên (race condition, flaky test) hoặc kiểm tra hành vi dưới tải nhẹ; không lạm dụng để làm chậm suite.`,
+},
+{
+  id: 'qz-testing-062',
+  topic: 'testing',
+  q: `Test cần ghi file tạm (ví dụ xuất PDF, ghi log) rồi kiểm tra nội dung. Cách an toàn nhất để file không đụng nhau giữa các test và tự dọn dẹp sau khi xong?`,
+  options: [
+    'Ghi vào thư mục {{java.io.tmpdir}} của hệ thống, JVM tự xóa sau mỗi test',
+    '{{@TempDir}} (JUnit 5): JUnit cung cấp đường dẫn thư mục tách biệt cho mỗi test (hoặc class), tự xóa sạch khi test kết thúc',
+    'Tạo thư mục bằng {{Files.createTempDirectory}} trong {{@BeforeAll}}, không cần xóa lại',
+    'Ghi vào thư mục dự án (ví dụ {{target/test-output}}) để dễ kiểm tra sau khi chạy'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: @TempDir — thư mục tách biệt, tự dọn dẹp.**
+
+### Cái gì và vì sao cần
+{{@TempDir}} là annotation của JUnit 5 để tạo **thư mục tạm thời riêng** cho test. Test chỉ cần khai báo field {{Path}} gắn {{@TempDir}} (hoặc tham số của method/lifecycle callback), JUnit tạo thư mục, test ghi file vào đó, và JUnit **xóa toàn bộ thư mục sau khi test kết thúc** (dù pass hay fail). Mục đích: test đọc/ghi file mà không ô nhiễm máy phát triển, không đụng nhau giữa các test chạy song song, và không để rác sau khi chạy xong.
+
+### Hoạt động thế nào
+~~~java
+class ExportTest {
+    @TempDir Path tmpDir; // thư mục riêng cho mỗi test method
+
+    @Test
+    void xuatPdf() throws Exception {
+        Path file = tmpDir.resolve("report.pdf");
+        service.export(file);
+        assertTrue(Files.exists(file));
+    } // JUnit xóa tmpDir ở đây
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **java.io.tmpdir**: là thư mục chung của hệ thống, các test có thể đụng nhau (ghi đè file), và JVM **không tự xóa** file bạn tạo sau mỗi test.
+- **Files.createTempDirectory @BeforeAll không xóa**: để rác trong ổ cứng, và nếu tạo trong @BeforeAll thì cùng thư mục chia sẻ cho cả class.
+- **Thư mục dự án (target/...)**: ô nhiễm source control, khác nhau giữa môi trường dev và CI, dễ xóa nhầm source thật.
+
+> Senior tip: dùng @TempDir cho mọi test đọc/ghi file; tránh hard-code đường dẫn tuyệt đối (ví dụ C:/temp, /tmp) vì test sẽ hỏng trên hệ điều hành khác.`,
+},
+{
+  id: 'qz-testing-063',
+  topic: 'testing',
+  multi: true,
+  q: `Service có method {{tinhTien()}} gọi method {{tinhThue()}} cùng class. Bạn muốn test {{tinhTien()}} còn tính thuế được xử lý bằng giả. Phát biểu nào đúng về {{@Mock}} và {{@Spy}}? (Chọn 2)`,
+  options: [
+    '{{@Mock}} tạo đối tượng giả toàn bộ: method chưa stub trả giá trị mặc định (null, 0, false), không chạy code thật',
+    '{{@Spy}} bọc đối tượng thật: method không stub vẫn chạy code thật, chỉ những method bạn stub mới bị thay đổi hành vi',
+    '{{@Spy}} có thể stub mọi method kể cả private/final vì không dùng proxy',
+    '{{@Mock}} và {{@Spy}} hoàn toàn tương đương, dùng cái nào cũng được'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: @Mock tạo giả hoàn toàn; @Spy bọc object thật và chỉ override method bạn stub.**
+
+### Vì sao đúng
+- **{{@Mock}}**: Mockito tạo đối tượng giả cho class/interface. Mọi method chưa được stub ({{when(...)}}) trả **giá trị mặc định** của Java (null cho object, 0 cho số, false cho boolean) và **không chạy code thật** bên trong. Dùng khi muốn cách lệ hoàn toàn dependency (DB, API bên ngoài...).
+- **{{@Spy}}**: Mockito bọc một **object thật** (có thể gọi {{new OrderService()}}). Method bạn không stub vẫn chạy **code thật**; chỉ method bạn stub mới trả giá trị giả. Hợp khi muốn test một phần class thật, chỉ giả một vài method phức tạp (ví dụ gọi API thanh toán bên trong {{tinhTien()}}).
+
+### Ví dụ
+~~~java
+OrderService spy = Mockito.spy(new OrderService());
+Mockito.doReturn(1000).when(spy).tinhThue("HN"); // chỉ tinhThue bị giả, tinhTien vẫn chạy thật
+assertEquals(..., spy.tinhTien());
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Spy stub private/final**: sai, Spring/Mockito dùng proxy, **không intercept** private/final method (tương tự @Transactional trên private không chạy, xem qz-spring-934).
+- **Tương đương**: sai, mục đích khác: mock cách biệt hoàn toàn, spy giữ phần lớn code thật.
+
+> Senior tip: ưu tiên @Mock cho dependency ngoài lớp (repo, client). Chỉ dùng @Spy khi thật sự cần test một method gọi method khác cùng class và không thể tách ra bean riêng.`,
+},
+{
+  id: 'qz-testing-064',
+  topic: 'testing',
+  q: `Dùng {{MockitoExtension}} của JUnit 5, bạn stub {{repo.findById(1)}} nhưng trong test KHÔNG gọi repo. Khi chạy test bị lỗi gì, và cách sửa đúng là gì?`,
+  options: [
+    'Chạy bình thường, stub không được dùng không ảnh hưởng kết quả',
+    'Ném {{NoSuchElementException}} vì không tìm thấy stub',
+    'Ném {{UnnecessaryStubbingException}} vì MockitoExtension mặc định dùng {{STRICT_STUBS}}: stub không được dùng thì test fail',
+    'Bị bỏ qua test mà không báo lỗi gì'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: UnnecessaryStubbingException do Strict Stubbing (mặc định của MockitoExtension với JUnit 5).**
+
+### Cái gì và vì sao cần
+Khi dùng {{@ExtendWith(MockitoExtension.class)}} (hoặc {{@MockitoSettings}}) với JUnit 5, Mockito mặc định hoạt động ở chế độ **strict stubs**: mọi stub bạn viết phải được **dùng ít nhất một lần** trong test (qua verify hoặc tương tác thực tế). Nếu có stub không dùng → Mockito ném {{UnnecessaryStubbingException}} và test fail. Mục đích bắt lỗi test "stub rác": người viết thêm stub cho trường hợp không bao giờ xảy ra, làm test thiếu ý nghĩa và dễ bỏ sót case thật.
+
+### Cách sửa
+- Xóa stub không dùng, **hoặc**
+- Đánh dấu stub cho phép không dùng: {{Mockito.lenient().when(repo.findById(1)).thenReturn(...)}}
+~~~java
+lenient().when(repo.findById(1)).thenReturn(Optional.of(order));
+~~~
+Dùng {{lenient()}} khi stub đó là dữ liệu mặc định cho nhiều case, không bắt buộc phải dùng trong test cụ thể.
+
+### Vì sao các phương án còn lại sai
+- **Chạy bình thường**: đúng với Mockito mặc định (lenient), nhưng **không** đúng với MockitoExtension/JUnit 5 mặc định strict.
+- **NoSuchElementException**: không phải lỗi của Mockito trong trường hợp này.
+- **Bỏ qua lặng lẽ**: Mockito fail-fast, không bỏ qua.
+
+> Senior tip: strict stubbing là lưu ý tốt nhưng có thể làm test giòn nếu lạm dụng. Chỉ dùng {{lenient()}} cho stub thực sự không cần verify; mọi stub quan trọng vẫn nên được verify.`,
+},
+{
+  id: 'qz-testing-065',
+  topic: 'testing',
+  q: `Dùng Testcontainers PostgreSQL trong {{@SpringBootTest}} (Spring Boot 3.1+). Cách đơn giản nhất để Spring tự nạp connection string, không phải viết {{@DynamicPropertySource}}?`,
+  options: [
+    'Đặt {{spring.datasource.url}} trong {{application-test.yml}} trỏ tới localhost:5432',
+    'Thêm {{@ServiceConnection}} trên class test (cùng {{@Testcontainers}} + field {{@Container}}), Spring Boot tự lấy URL/tên/mật khẩu từ container',
+    'Chỉ cần field {{@Container}}, Spring Boot tự phát hiện container và cấu hình datasource',
+    'Phải viết {{@DynamicPropertySource}}, Spring Boot không có cách ngắn gọn hơn'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: @ServiceConnection tự ánh xạ connection string từ Testcontainers container.**
+
+### Cái gì và vì sao cần
+{{@ServiceConnection}} (Spring Boot 3.1+) nói với Spring: "container Testcontainers này cung cấp dịch vụ (DB, broker...), hãy tự lấy thông tin kết nối và gán vào {{spring.datasource.*}}". Bạn vẫn cần {{@Testcontainers}} trên class và field {{@Container}} (ví dụ {{PostgreSQLContainer}}) để khởi động/đóng container, nhưng **không cần** {{@DynamicPropertySource}} viết tay cho URL/user/password.
+
+### Hoạt động thế nào
+~~~java
+@Testcontainers
+@SpringBootTest
+@ServiceConnection
+class OrderRepositoryTest {
+    @Container
+    static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("postgres:16")
+        .withDatabaseName("test")
+        .withUsername("test")
+        .withPassword("test");
+    // Spring Boot tự cài spring.datasource.url/username/password từ pg
+}
+~~~
+
+Hỗ trợ nhiều dịch vụ: PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Kafka, RabbitMQ, Elasticsearch...
+
+### Vì sao các phương án còn lại sai
+- **application-test.yml localhost**: mất cách ly (isolation), test phụ thuộc DB máy dev, chạy song song bị xung đột cổng.
+- **Chỉ @Container**: container được quản lý vòng đời nhưng Spring chưa biết connection string, vẫn cần @DynamicPropertySource.
+- **Phải viết @DynamicPropertySource**: cách cũ (Spring Boot < 3.1), vẫn chạy được nhưng dài dòng hơn.
+
+> Senior tip: dùng @ServiceConnection cho ít boilerplate; kết hợp singleton container (xem câu qz-testing-047) khi nhiều class cùng cần DB để tiết kiệm thời gian khởi động.`,
+},
+{
+  id: 'qz-testing-066',
+  topic: 'testing',
+  multi: true,
+  q: `Mặc định JUnit 5 chạy các test method trong một class theo thứ tự nào, và cách nào để buộc thứ tự ổn định khi thực sự cần? (Chọn 2)`,
+  options: [
+    'JUnit khẳng định chạy theo thứ tự viết trong file (từ trên xuống dưới)',
+    'Mặc định thứ tự **không đảm bảo** (dựa trên reflection/JVM, deterministic trong cùng một phiên bản JVM nhưng có thể khác giữa các phiên bản JDK)',
+    'Đặt {{@Order(1)}}, {{@Order(2)}} lên method và {{@TestMethodOrder(MethodOrderer.OrderAnnotation.class)}} trên class',
+    'Phải dùng {{@TestMethodOrder(Random.class)}} để test không dính nhau'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: mặc định thứ tự không đảm bảo; bắt thứ tự bằng @TestMethodOrder(OrderAnnotation) + @Order.**
+
+### Cái gì và vì sao cần
+JUnit 5 không chạy test theo thứ tự bạn viết trong file. Mặc định dùng {{MethodOrderer.Default}}: thứ tự dựa trên reflection của JVM (deterministic trong cùng một phiên bản JVM nhưng **không được đảm bảo**), thường **không giống thứ tự viết** và có thể khác giữa các phiên bản JDK. Thiết kế này ép bạn viết test **độc lập**: mỗi test tự thiết lập dữ liệu, không dựa vào test trước chạy xong. Nếu test A tạo dữ liệu rồi test B dựa vào đó, test sẽ fail oan khi chạy lại hay chạy song song.
+
+### Cách bắt thứ tự (khi thực sự cần)
+~~~java
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class SeedTest {
+    @Order(1)
+    @Test
+    void taoDuLieuMau() { ... }
+
+    @Order(2)
+    @Test
+    void kiemTraDuLieu() { ... }
+}
+~~~
+Có sẵn {{MethodOrderer.Alphanumeric}} (theo tên method), {{MethodOrderer.OrderAnnotation}} (theo {{@Order}}), {{MethodOrderer.Random}} (ngẫu nhiên, dùng để phát hiện test dính nhau).
+
+### Vì sao các phương án còn lại sai
+- **Chạy theo thứ tự viết**: sai, JUnit không bảo đảm điều này.
+- **Phải dùng Random**: sai, Random là tuỳ chọn để kiểm tra độc lập, không phải bắt buộc. Nên giữ test độc lập thay vì ép thứ tự.
+
+> Senior tip: chỉ ép thứ tự khi không thể tránh (ví dụ seed dữ liệu rồi verify). Thứ tự xấu nhất là ép thứ tự khi không cần; viết test độc lập, mỗi test tự tạo/xóa dữ liệu của mình.`,
+},
+{
+  id: 'qz-testing-067',
+  topic: 'testing',
+  q: `Method {{void send()}} của client sẽ ném {{IOException}} khi mạng lỡ. Muốn stub mock ném exception khi gọi method **void**. Cách viết đúng?`,
+  options: [
+    '{{when(client.send()).thenThrow(new IOException());}} (void method, compile bình thường)',
+    '{{doThrow(new IOException.class).when(client).send();}}',
+    'Method void không thể stub exception, phải dùng @Mock mới ném được',
+    '{{doThrow(new IOException()).when(client).send();}}'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: doThrow(new IOException()).when(client).send().**
+
+### Cái gì và vì sao cần
+Mockito yêu cầu tham số trong {{when(...)}} là **kết quả của một lời gọi method**. Nhưng gọi method void không trả về kết quả → không compile. Do đó, để stub method void, Mockito cung cấp cú pháp khác: {{doThrow(n exception).when(mock).methodVoid()}}. Nó ném exception khi method đó được gọi trong test. Cùng kiểu: {{doNothing().when(mock).voidMethod()}} (làm gì cả), {{doAnswer(...).when(...)}} (trả lời tùy chỉnh).
+
+### Ví dụ
+~~~java
+doThrow(new IOException("mất mạng")).when(client).send();
+assertThrows(IOException.class, () -> client.send());
+~~~
+
+### Vì sao các phương án còn lại sai
+- **when(client.send())**: không compile vì {{send()}} là void, không có giá trị để đưa vào when.
+- **doThrow(new IOException.class)**: sai cú pháp — class literal phải viết {{IOException.class}} (không có {{new}}); {{new IOException.class}} không biên dịch được.
+- **Void không stub được**: sai, stub được bằng doThrow/doNothing/doAnswer.
+
+> Senior tip: method có giá trị trả về dùng {{when(...).thenThrow(...)}}; method void dùng {{doThrow(...).when(...)}}. Không trộn lẫn.`,
+},
+{
+  id: 'qz-testing-068',
+  topic: 'testing',
+  q: `Test tốn tài nguyên (khởi động container lớn) nên chỉ chạy khi developer bật thủ công bằng biến môi trường. Annotation JUnit 5 nào hợp lý nhất?`,
+  options: [
+    '{{@Test(enabled = false)}}: bỏ qua vĩnh viễn, không bật lại được',
+    '{{@DisabledIfEnvironmentVariable(named = "RUN_SLOW_TESTS", matches = "true")}}: test BỎ QUA khi biến = true, nên chỉ chạy khi biến khác true/không có — ngược lại mong muốn',
+    '{{@EnabledIfEnvironmentVariable(named = "RUN_SLOW_TESTS", matches = "true")}}: test CHỈ chạy khi biến môi trường bằng "true", còn lại bị skip',
+    '{{@Disabled}} chỉ dùng được cho class, không dùng cho method'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: @EnabledIfEnvironmentVariable — chỉ chạy khi biến môi trường khớp.**
+
+### Cái gì và vì sao cần
+JUnit 5 cung cấp các annotation chạy có điều kiện:
+- {{@Disabled}}: bỏ qua test (dùng cho method và class).
+- {{@EnabledIf}} / {{@DisabledIf}}: điều kiện theo biểu thức EL.
+- {{@EnabledIfEnvironmentVariable}} / {{@DisabledIfEnvironmentVariable}}: dựa trên biến môi trường.
+- {{@EnabledIfSystemProperty}} / {{@DisabledForJreRange}}...: dựa trên thuộc tính hệ thống, phiên bản JDK...
+
+Muốn test **chỉ chạy khi bật thủ công** → đặt biến môi trường (ví dụ {{RUN_SLOW_TESTS=true}}) rồi gắn {{@EnabledIfEnvironmentVariable(named = "RUN_SLOW_TESTS", matches = "true")}} trên method/class. Khi biến không có hoặc khác "true", JUnit skip test (không chạy, không báo fail).
+
+### Vì sao các phương án còn lại sai
+- **enabled = false**: bỏ qua vĩnh viễn, không có cách bật lại qua biến môi trường.
+- **@DisabledIfEnvironmentVariable ... matches = "true"**: nghĩa là **bỏ qua khi biến bằng true** — chính là ngược lại yêu cầu.
+- **@Disabled chỉ class**: sai, dùng được cả method lẫn class.
+
+> Senior tip: biến môi trường kiểm trên CI (ví dụ GitHub Actions) hoặc máy dev khi cần kiểm tra hiệu năng; test slow không được đưa vào suite chạy mỗi PR vì làm chậm phản hồi.`,
+},
+{
+  id: 'qz-testing-069',
+  topic: 'testing',
+  q: `Test method có {{@Transactional}} (Spring rollback transaction khi test xong). Bạn muốn dữ liệu test ghi vào DB **giữ lại** sau khi kết thúc (ví dụ seed dữ liệu tham khảo). Làm thế nào?`,
+  options: [
+    'Thêm {{@Rollback(false)}} (hoặc {{@Commit}} trên Spring Framework 5.2+/Boot 2.6+) → transaction commit thật, dữ liệu lưu lại trong DB',
+    '@Transactional test luôn rollback, không thể giữ dữ liệu sau test',
+    'Gọi {{em.clear()}} để dữ liệu được lưu vào DB thật',
+    'Dùng {{@BeforeEach}} tạo lại dữ liệu mỗi lần (không liên quan đến giữ dữ liệu)'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: @Rollback(false) hoặc @Commit để transaction commit thật.**
+
+### Cái gì và vì sao cần
+Khi test method dùng {{@Transactional}} (do Spring Test cung cấp), Spring mở transaction bao quanh test và **rollback** khi kết thúc → mục đích là test không để lại rác trong DB. Nhưng một số trường hợp bạn **muốn dữ liệu lưu lại** (ví dụ seed dữ liệu tham khảo, tạo user mẫu cho các test khác). Lúc đó:
+- {{@Rollback(false)}}: bảo Spring **không rollback** → transaction commit, dữ liệu còn trong DB.
+- {{@Commit}}: ghi rõ ý định commit, ý nghĩa tương tự.
+
+### Ví dụ
+~~~java
+@Test
+@Transactional
+@Rollback(false) // hoặc @Commit
+void seedDuLieuThamKhao() {
+    repo.save(new SanPham("iPhone 16", 25000000));
+} // sau test, hàng này vẫn nằm trong DB
+~~~
+
+### Cảnh báo
+Dữ liệu lưu lại có thể **ô nhiễm test khác** (test pollution): test B đọc DB thấy hàng của test A. Nên dọn dẹp trong {{@AfterEach}}, dùng database riêng, hoặc chỉ seed một lần trong container tests.
+
+### Vì sao các phương án còn lại sai
+- **Luôn rollback không thể giữ**: sai, @Rollback(false)/@Commit cho phép giữ.
+- **em.clear()**: chỉ xóa persistence context (cache L1), không ảnh hưởng transaction rollback của Spring Test.
+- **@BeforeEach**: tạo dữ liệu trước mỗi test nhưng vẫn bị rollback sau mỗi test.
+
+> Senior tip: dùng @Commit/@Rollback(false) liêmẫn, chỉ cho dữ liệu thực sự cần lưu (seed). Mọi test business vẫn nên rollback để suite chạy nhanh và độc lập.`,
+},
+{
+  id: 'qz-testing-070',
+  topic: 'testing',
+  q: `Test gọi REST API thật qua server nhúng ({{WebEnvironment.RANDOM_PORT}}). Library nào phù hợp nhất và lý do?`,
+  options: [
+    '{{WebTestClient}}: chỉ chạy được với WebFlux, không dùng được với Spring MVC',
+    '{{TestRestTemplate}} không hỗ trợ RANDOM_PORT, bắt buộc phải cổng cố định 8080',
+    'Cả hai giống hệt nhau, chọn tùy thích',
+    '{{TestRestTemplate}}: client đồng bộ (dựa trên RestTemplate), gọi HTTP thật, dùng được với MOCK, RANDOM_PORT và DEFINED_PORT — phù hợp Spring MVC'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: TestRestTemplate — client đồng bộ đơn giản cho gọi HTTP thật trong test Spring MVC.**
+
+### Cái gì và vì sao cần
+{{TestRestTemplate}} là wrapper xung quanh {{RestTemplate}}, do Spring Boot cung cấp để test API thật:
+- Dùng với {{@SpringBootTest(webEnvironment = RANDOM_PORT)}} (hoặc {{MOCK}}, {{DEFINED_PORT}}): nó lấy cổng thật của server nhúng và gửi HTTP request thật qua socket.
+- Phù hợp Stack servlet (Spring MVC), code đơn giản, đồng bộ.
+- Kết quả trả về {{ResponseEntity}} với status, header, body.
+
+{{WebTestClient}} là client reactive (non-blocking) của Spring: chạy được với WebFlux, và cũng chạy được với MVC thông qua {{MockMvc}} (chế độ MOCK). API phong cách fluent ({{.get().uri(...).exchange()}}), linh hoạt nhưng phức tạp hơn cho trường hợp chỉ cần gọi HTTP thật đơn giản.
+
+### Vì sao các phương án còn lại sai
+- **WebTestClient chỉ WebFlux**: sai, nó cũng hỗ trợ Spring MVC (qua MockMvc), nhưng không phải lựa chọn đơn giản nhất ở đây.
+- **TestRestTemplate không hỗ trợ RANDOM_PORT**: sai, RANDOM_PORT là trường hợp chính thức dùng TestRestTemplate (giúp tránh đụng cổng 8080 khi chạy song song).
+- **Giống hệt nhau**: khác API (đồng bộ vs reactive), khác mức độ cấu hình.
+
+> Senior tip: chọn TestRestTemplate khi chỉ cần gọi API thật và kiểm tra status/JSON đơn giản; chọn WebTestClient khi cần stream SSE, WebSocket, hoặc test reactive. Luôn dùng RANDOM_PORT trong CI để tránh xung đột cổng.`,
+},
 );
+
