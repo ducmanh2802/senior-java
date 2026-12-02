@@ -15,3 +15,4 @@ Người dùng: "sửa lại trang chủ cho hợp lý". Hiện có nhiều th�
 - Key i18n mới (vi+en) trong `js/core/i18n.js`, khối `// #/ dashboard (T3125)`; key cũ vẫn ở dashboard.js.
 - Kiểm tra: `node --check`; script Node tạm (browser-shim) render 4 trạng thái × vi/en + JD + chọn nguồn đã lưu: 122 check OK (nguồn đúng, không throw, không undefined/NaN/key thô, focus toggle, details toggle lazy + lưu trạng thái). `check-budget` OK (dashboard 975 KB / 1500). `validate.js`: không có lỗi mới từ các file này (lỗi hiện có: `q-ai.js` cú pháp, `index-light.js` cũ — của task khác).
 - **Cảnh báo pipeline:** id T3125 trùng với `tasks/T3125-auto-labs-thread.md` → guard trong `scripts/agent-cli.sh` (`owned_by` lấy file đầu tiên) coi 3 file này là "unowned" và đã revert 2 lần trong lúc làm. Cần commit sớm; nếu bị revert lại thì áp lại từ bản sao trong scratchpad của phiên Claude (apply.sh).
+Reviewed-by: verify-only (code/UI task)
