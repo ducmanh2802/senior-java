@@ -15065,6 +15065,258 @@ Domain event song trong BC, phat trong transaction; integration event cross-serv
 `,
   follow: ['Outbox pattern dam bao exactly-once the nao?', 'Schema registry va compatibility mode khac nhau the nao?'],
   tags: ['ddd', 'domain-event', 'integration-event', 'outbox', 'versioning']
+},
+{
+  id: 'architecture-093',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Hệ thống gọi 3 service downstream (tên khách hàng, đơn hàng, tồn kho) đồng bộ trong một request. Một service downstream bị chậm làm toàn bộ request server treo, luồng Request hết và hệ thống sập lan truyền. Giải thích circuit breaker, bulkhead và retry hoạt động từng bước, kèm code Java (Resilience4j) và khi nào dùng cái nào.',
+  a: `**Tóm tắt:** Khi gọi nhiều service downstream đồng bộ, một service chậm hoặc lỗi sẽ **lan truyền sự cố** (cascading failure): luồng request của hệ chủ bị chiếm hết, các request khác không thể xử lý dù downstream của chúng vẫn ổn. **Circuit breaker** ngắt gọi khi tỷ lệ lỗi vượt ngưỡng, cho downstream thời gian hồi phục; **Bulkhead** tách pool luồng/kết nối cho mỗi downstream nên một downstream hỏng không ảnh hưởng downstream khác; **Retry** với backoff lùi xử lý lỗi tạm thời (mạng giật). Ba pattern này dùng với nhau trong Resilience4j (Spring Boot 3) để hệ thống chịu lỗi được.
+
+### Cơ chế từng bước
+- **Circuit breaker:** trạng thái Closed (gọi bình thường, đếm lỗi) → Open (ngắt gọi ngay, trả fallback) khi lỗi vượt ngưỡng → Half-open (cho một vài gọi thử, nếu thành công quay Closed, nếu thất bại quay Open). Thời gian chờ trong Open gọi là wait duration.
+- **Bulkhead:** mỗi downstream được gán một pool luồng (ví dụ 10 luồng) và hàng đợi (ví dụ 5). Khi pool đầy, yêu cầu mới bị từ chối ngay thay vì chờ và chiếm luồng của hệ chủ.
+- **Retry:** gọi lại nếu lỗi thuộc danh sách retryable (SocketTimeout, ConnectException), không retry lỗi 4xx/5xx logic. Dùng exponential backoff (100ms, 200ms, 400ms...) tránh th participou vào service đang gặp sự cố.
+
+### Code Java (Resilience4j + Spring Boot 3)
+~~~java
+@Service
+public class OrderService {
+    private final CircuitBreaker cb;
+    private final Bulkhead bh;
+    private final Retry retry;
+
+    public OrderService(CircuitBreakerRegistry cbRegistry, BulkheadRegistry bhRegistry, RetryRegistry retryRegistry) {
+        this.cb = cbRegistry.circuitBreaker("inventory");
+        this.bh = bhRegistry.bulkhead("inventory");
+        this.retry = retryRegistry.retry("inventory");
+    }
+
+    public StockInfo getStock(String productId) {
+        Supplier<StockInfo> call = () -> inventoryClient.getStock(productId);
+        Supplier<StockInfo> decorated = Retry.decorateSupplier(retry, call);
+        decorated = Bulkhead.decorateSupplier(bh, decorated);
+        decorated = CircuitBreaker.decorateSupplier(cb, decorated);
+        try {
+            return Try.ofSupplier(decorated)
+                .recover(throwable -> fallbackStock(productId))
+                .get();
+        } catch (Exception e) {
+            return fallbackStock(productId);
+        }
+    }
+
+    private StockInfo fallbackStock(String productId) {
+        return new StockInfo(productId, 0, "fallback: kho tạm không xác định");
+    }
+}
+~~~
+Cấu hình ứng dụng (application.yml):
+~~~yaml
+resilience4j.circuitbreaker:
+  instances:
+    inventory:
+      slidingWindowSize: 10
+      failureRateThreshold: 50
+      waitDurationInOpenState: 30s
+      permittedNumberOfCallsInHalfOpenState: 3
+resilience4j.bulkhead:
+  instances:
+    inventory:
+      maxConcurrentCalls: 10
+      maxWaitDuration: 100ms
+resilience4j.retry:
+  instances:
+    inventory:
+      maxAttempts: 3
+      waitDuration: 100ms
+      enableExponentialBackoff: true
+      exponentialBackoffMultiplier: 2
+~~~
+
+### Bảng trade-off: chọn pattern nào
+| Pattern | Giải quyết | Khi dùng | Cạm bẫy |
+|---|---|---|---|
+| Circuit breaker | Ngắt gọi khi downstream lỗi liên tiếp | Downstream chậm/lỗi liên tục, cần bảo vệ hệ chủ | Không dùng cho gọi đơn lẻ không quan trọng |
+| Bulkhead | Cứu phần còn lại khi một downstream hỏng | Nhiều downstream khác nhau, mỗi satu cần giới hạn gọi đồng thời | Pool quá nhỏ → từ chối gọi hợp lệ |
+| Retry | Xử lý lỗi tạm thời (mạng giật) | Lỗi timeout, kết nối ngắn | Không retry thao tác không idempotent (đặt hàng, trừ tiền) |
+
+### Pitfall production
+- **Retry thao tác không idempotent:** gọi lại API đặt hàng có thể tạo đơn trùng; chỉ retry lệnh đọc hoặc có idempotency key.
+- **Circuit breaker mở quá lâu:** hệ downstream đã hồi phục nhưng hệ chủ vẫn ngắt gọi; cần half-open kiểm tra định kỳ.
+- **Bulkhead size sai:** pool quá lớn thì hệ chủ vẫn bị chiếm hết luồng; pool quá nhỏ thì từ chối gọi hợp lệ.
+- **Không giám sát:** metric circuit_breaker_state, bulkhead_available_concurrent_calls, retry_calls_total phải có dashboard và alert.
+
+### Ví dụ đời thực
+Hệ thống thanh toán gọi service kiểm tra gian lận (fraud) đồng bộ. Fraud service bị chậm p99 từ 50ms lên 5 giây do query chưa index. **Triệu chứng:** tất cả luồng request của hệ thanh toán bị chiếm, p99 thanh toán từ 200ms lên 10 giây, khách hàng không thể thanh toán. **Điều tra:** thread dump thấy hầu hết luồng đang BLOCKED chờ phản hồi fraud service; metric fraude_call_duration_seconds tăng vọt. **Nguyên nhân gốc:** không có circuit breaker hay bulkhead, gọi fraud chặn toàn bộ request. **Xử lý:** thêm circuit breaker (ngắt gọi sau 50% lỗi, fallback cho phép thanh toán mà không kiểm tra gian lận, ghi log cảnh báo), bulkhead (giới hạn 5 gọi đồng thời đến fraud), retry 2 lần với backoff. Sau khi fix index fraud, p99 fraud quay 60ms, circuit breaker về Closed, thanh toán không còn sập lan truyền. **Kết quả đo được:** p99 thanh toán từ 10 giây xuống 300ms; tỷ lệ lỗi thanh toán từ 12% xuống 0,1%.
+
+### Trả lời mẫu khi phỏng vấn
+Khi gọi nhiều service downstream đồng bộ, một service chậm sẽ chiếm hết luồng request và làm hệ chủ sập lan truyền. Tôi dùng ba pattern cùng lúc: circuit breaker ngắt gọi khi tỷ lệ lỗi vượt ngưỡng để downstream có thời gian hồi phục; bulkhead tách pool luồng cho mỗi downstream nên một downstream hỏng không ảnh hưởng các downstream khác; retry với backoff lùi xử lý lỗi mạng tạm thời. Code Java dùng Resilience4j: CircuitBreaker, Bulkhead, Retry stacked nhau, kèm fallback trả giá trị mặc định khi tất cả đều thất bại. Lưu ý quan trọng: không retry thao tác không idempotent như đặt hàng trừ tiền; chỉ retry lệnh đọc hoặc có idempotency key. Pitfall production là circuit breaker mở quá lâu, bulkhead size sai, và thiếu metric giám sát. Tôi từng xử lý sự cố fraud service chậm làm hệ thanh toán sập; sau thêm circuit breaker + bulkhead, p99 từ 10 giây xuống 300ms.
+
+> Senior tip: Circuit breaker không phải "tắt dịch vụ khi lỗi", mà là "cho dịch vụ lỗi thời gian để hồi phục, đồng thời hệ chủ vẫn phục vụ các tính năng không phụ thuộc vào dịch vụ đó". Fallback phải là giá trị an toàn, không phải crash hoặc chờ vô hạn.
+`,
+  follow: [
+    'Circuit breaker half-open state làm gì và tại sao cần permittedNumberOfCallsInHalfOpenState?',
+    'Bulkhead theo thread pool khác bulkhead theo semaphore (giới hạn số lượng gọi đồng thời) ở điểm nào?',
+    'Retry với exponential backoff có thể làm tình huống thêm tệ (retry storm) khi downstream đang quá tải; bạn xử lý thế nào?'
+  ],
+  tags: ['circuit-breaker', 'bulkhead', 'retry', 'resilience4j', 'cascading-failure', 'fallback']
+},
+{
+  id: 'architecture-094',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Hệ thống có đọc nhiều hơn ghi (read-heavy), bạn thêm read replica để phân tải nhưng gặp vấn đề đọc dữ liệu cũ (replication lag), kết nối DB hết pool và transaction chạy dài khóa replica. Thiết kế read/write splitting, tuning HikariCP và xử lý đọc sau ghi (read-your-writes) thế nào?',
+  a: `**Tóm tắt:** Read replica giảm tải đọc cho DB chính nhưng gây replication lag và complexity thêm routing đọc/ghi. Thiết kế cần: (1) routing read/write rõ ràng (DataSource routing hoặc annotation), (2) HikariCP tuning riêng cho primary và replica (pool size, timeout, validationQuery), (3) xử lý read-your-writes (đọc primary ngay sau ghi trong khoảng thời gian ngắn), (4) phát hiện và xử lý replication lag (ngừng route đọc replica nếu lag quá ngưỡng). Mỗi replica là một DataSource riêng trong Spring Boot.
+
+### Kiến trúc read/write splitting
+~~~text
+Client -> Spring service
+   -> @Write: DataSource primary (HikariCP primary)
+   -> @Read: DataSource replica (HikariCP replica, round-robin nếu nhiều replica)
+Replication: Primary binlog -> Replica (asynchronous, có lag)
+~~~
+
+### Routing DataSource (AbstractRoutingDataSource)
+~~~java
+public class RoutingDataSource extends AbstractRoutingDataSource {
+    @Override
+    protected Object determineCurrentLookupKey() {
+        return DataSourceRouter.get(); // ThreadLocal: "primary" hoặc "replica"
+    }
+}
+~~~
+Service dùng ThreadLocal để đánh dấu giao dịch là ghi hay đọc:
+~~~java
+@Transactional
+public void placeOrder(Order order) {
+    DataSourceRouter.set("primary");
+    orderRepository.save(order); // ghi primary
+    // ngay sau ghi, đọc order từ primary để đảm bảo read-your-writes
+    Order saved = orderRepository.findById(order.getId()); // vẫn primary
+    DataSourceRouter.clear();
+}
+
+@Transactional(readOnly = true)
+public List<Order> listOrders(String customerId) {
+    DataSourceRouter.set("replica");
+    return orderRepository.findByCustomer(customerId); // đọc replica
+    DataSourceRouter.clear();
+}
+~~~
+
+### HikariCP tuning (primary vs replica)
+| Tham số | Primary (ghi) | Replica (đọc) | Vì sao |
+|---|---|---|---|
+| maximumPoolSize | 10-20 | 15-30 | Replica chỉ đọc, có thể pool lớn hơn |
+| minimumIdle | 5-10 | 5-10 | Tránh khởi tạo kết nối quá thường xuyên |
+| connectionTimeout | 3000ms | 3000ms | Không chờ kết nối quá lâu |
+| idleTimeout | 600000ms | 600000ms | Đóng kết nối idle sau 10 phút |
+| maxLifetime | 1800000ms | 1800000ms | Tránh kết nối quá cũ bị DB đóng |
+| connectionTestQuery | SELECT 1 | SELECT 1 | Kiểm tra kết nối trước khi dùng |
+
+### Read-your-writes (đọc sau ghi)
+Vì replica asynchronous, ngay sau khi ghi primary, đọc replica có thể chưa thấy dữ liệu mới. Giải pháp:
+- Trong cùng transaction, đọc từ primary (như ví dụ placeOrder ở trên).
+- Nếu phải đọc replica sau ghi, chờ replica bắt kịp (poll primary_slot / pg_last_wal_replay_lsn()) hoặc đọc primary trong N giây sau ghi.
+- Dùng session token: client gửi version/timestamp của ghi gần nhất, replica đọc chỉ khi đã replay đến điểm đó.
+
+### Xử lý replication lag
+- Giám sát lag: PostgreSQL {{pg_stat_replication}} (write_lag, flush_lag, replay_lag); metric {{postgresql_replication_delay_seconds}}.
+- Nếu replica lag > ngưỡng (ví dụ 2 giây), tạm thời route đọc về primary hoặc trả lỗi "dữ liệu có thể chưa cập nhật".
+- Alert khi lag > 5 giây trong 5 phút.
+
+### Pitfall production
+- **Transaction chỉ đọc nhưng gắn primary:** tốn kết nối primary và chậm hơn; phải đánh dấu {{readOnly=true}} và route replica.
+- **Connection pool hết:** replica pool quá nhỏ hoặc transaction dài giữ kết nối; cần monitoring pool usage.
+- **Replication lag bị bỏ qua:** user đọc replica thấy dữ liệu cũ, phàn nàn "dữ liệu không đúng"; phải có cơ chế read-your-writes.
+- **Failover replica chết:** routing phải phát hiện replica không phản hồi và chuyển về primary tự động.
+
+### Ví dụ đời thực
+Hệ thống đặt vé xem phim (100k reads/s, 1k writes/s), primary p99 đọc 80ms, CPU 70%. Thêm 2 read replica, p99 đọc xuống 30ms, CPU primary xuống 40%. **Triệu chứng:** sau thêm replica, khách hàng than đặt vé xong nhưng vào lịch sử không thấy vé (read-your-writes fail); replica lag p99 tăng từ 200ms lên 3 giây do quá nhiều transaction đọc dài trên primary làm WAL gửi chậm. **Điều tra:** {{pg_stat_replication}} cho thấy {{replay_lag}} p99 = 3,1s; transaction đọc trên primary trung bình 2 giây (report ad-hoc), chặn WAL gửi. **Nguyên nhân gốc:** report ad-hoc chạy trên primary, làm chậm WAL replication; route đọc chưa xử lý read-your-writes. **Xử lý:** (1) Chuyển report ad-hoc sang replica hoặc data warehouse; (2) Đặt đặt vé transaction đọc primary ngay sau ghi; (3) Giám sát replica lag, nếu > 2s route đọc về primary; (4) HikariCP replica pool 20 kết nối, timeout 3 giây. **Kết quả đo được:** replica lag về dưới 500ms; không còn khiếu nại "không thấy vé sau khi đặt"; p99 đọc ổn định 35ms.
+
+### Trả lời mẫu khi phỏng vấn
+Read replica giúp phân tải đọc nhưng gây replication lag và cần routing đọc/ghi rõ ràng. Tôi thiết kế AbstractRoutingDataSource với ThreadLocal đánh dấu primary/replica, mỗi replica là một HikariCP pool riêng (primary ít kết nối hơn vì ghi, replica nhiều hơn vì chỉ đọc). Đối với read-your-writes, ngay sau khi ghi tôi đọc từ primary trong cùng transaction, hoặc chờ replica replay đến vị trí ghi. Replication lag được giám sát qua pg_stat_replication, vượt ngưỡng thì route về primary. Pitfall lớn là transaction chỉ đọc nhưng dùng primary, pool hết kết nối, và bỏ qua replication lag dẫn dữ liệu cũ. Tôi từng xử lý hệ thống đặt vé: report ad-hoc trên primary làm WAL chậm, replica lag 3 giây; chuyển report sang replica và thêm read-your-writes làm lag về dưới 500ms.
+
+> Senior tip: Read replica không phải miễn phí — replication lag là chi phí không viết trên giấy báo. Mọi tính năng cần dữ liệu mới nhất sau ghi phải được thiết kế read-your-writes ngay từ đầu, không sửa sau khi triển khai.
+`,
+  follow: [
+    'Replication lag là gì và PostgreSQL dùng WAL/LSN để đo lag thế nào?',
+    'HikariCP maximumPoolSize lớn hơn số kết nối tối đa DB cho phép sẽ xảy ra gì?',
+    'Khi replica chết, routing tự động chuyển về primary mà không cần restart ứng dụng thế nào?'
+  ],
+  tags: ['read-replica', 'read-write-splitting', 'hikaricp', 'read-your-writes', 'replication-lag', 'postgresql']
+},
+{
+  id: 'architecture-095',
+  topic: 'architecture',
+  level: 'lead',
+  q: '(lead) Triển khai phiên bản mới của dịch vụ không downtime và có thể rollback tức thì: so sánh blue-green, canary và rolling update; làm từng bước canary với feature flag và metric, ngưỡng rollback ra sao.',
+  a: `**Tóm tắt:** Triển khai không downtime cần Strategy phù hợp với rủi ro và hạ tầng có sẵn. **Blue-green:** hai môi trường giống hệt, chuyển traffic toàn bộ từ xanh sang vàng, rollback tức thì nhưng gấp đôi chi phí tài nguyên. **Canary:** gửi một phần traffic nhỏ lên phiên bản mới, tăng dần nếu metric ổn định, rollback nhanh nếu có sự cố. **Rolling update:** thay thế từng pod/instance, dễ dùng trên Kubernetes nhưng không có sự khác biệt lớn về version giữa các instance trong thời gian chuyển. Canary với feature flag cho kiểm soát chi tiết nhất.
+
+### So sánh ba chiến lược
+| Chiến lược | Cách hoạt động | Chi phí | Rollback | Khi nào dùng |
+|---|---|---|---|---|
+| Blue-green | Hai môi trường đầy đủ, chuyển toàn bộ traffic | Gấp đôi tài nguyên | Tức thì (đổi DNS/load balancer) | Thay đổi lớn, cần chắc chắn version mới ổn |
+| Canary | Gửi 1-5% traffic lên mới, tăng dần | Thêm ít tài nguyên | Nhanh (giảm phần trăm về 0) | Thay đổi nhỏ liên tục, kiểm tra metric thực tế |
+| Rolling update | Thay thế từng instance | Không thêm tài nguyên | Chậm hơn (phải chờ thay thế ngược) | Ứng dụng stateless trên Kubernetes, tolerate hỗn hợp version |
+
+### Canary từng bước (với feature flag + metric)
+~~~text
+1. Triển khai phiên bản mới bên cạnh cũ (song song).
+2. Bật feature flag cho 1% traffic đến phiên bản mới.
+3. Giám sát metric: error rate, latency p99, business metric (tỷ lệ chuyển đổi, doanh thu).
+4. Nếu ổn định 10-30 phút, tăng 5% → 25% → 50% → 100%.
+5. Nếu metric vượt ngưỡng rollback, giảm phần trăm về 0 và quay lại phiên bản cũ.
+6. Sau 100% ổn định, cũ có thể hạ cấp.
+~~~
+
+### Ngưỡng rollback (cần viết trước khi triển khai)
+| Metric | Ngưỡng rollback | Thời gian quan sát |
+|---|---|---|
+| Error rate (5xx) | > 1% | 5 phút |
+| Latency p99 | > 2x baseline hoặc > 1 giây | 10 phút |
+| Tỷ lệ chuyển đổi / doanh thu | Giảm > 5% so với baseline | 30 phút |
+| CPU/memory instance mới | > 85% | 15 phút |
+
+### Code Java: feature flag có phần trăm
+~~~java
+@Component
+public class CanaryRouter {
+    private final FeatureFlags flags;
+    private final ThreadLocalRandom random = ThreadLocalRandom.current();
+
+    public boolean useNewVersion(String userId) {
+        // hash userId để cùng user luôn thấy cùng phiên bản (sticky canary)
+        int bucket = Math.abs(userId.hashCode() % 100);
+        int pct = flags.percent("checkout.v2.rollout");
+        return bucket < pct;
+    }
+}
+~~~
+Ưu điểm hash userId: cùng khách hàng không bị nhảy giữa phiên bản mới/cũ giữa các request, tránh hiện tượng giỏ hàng trong phiên bản mới nhưng thanh toán trong phiên bản cũ.
+
+### Pitfall production
+- **Không có metric business:** chỉ giám sát error rate và latency, bỏ qua tỷ lệ chuyển đổi hoặc doanh thu có thể giảm dù hệ thống không lỗi.
+- **Canary không sticky:** cùng user bị nhảy giữa hai version dẫn trạng thái không nhất quán (giỏ hàng, phiên làm việc).
+- **Rollback chậm:** phải chạy script hay redeploy thay đổi chỉ đổi feature flag hoặc load balancer.
+- **Database schema không backward compatible:** phiên bản mới và cũ cùng dùng DB, schema thay đổi không tương thích ngược gây lỗi cho phiên bản cũ.
+- **Không hết phiên bản cũ:** session dài hạn trên instance cũ, rollback không sạch.
+
+### Ví dụ đời thực
+Hệ thống thanh toán (5000 giao dịch/giây) triển khai phiên bản xử lý refund mới. **Triệu chứng:** lần trước rolling update làm tỷ lệ lỗi refund tăng 3% vì bug edge case chỉ xuất hiện với lượng lớn giao dịch thực. **Điều tra:** không có canary, tất cả traffic chuyển sang mới cùng lúc; metric error_rate_refund tăng từ 0,1% lên 3,2% trong 10 phút. **Nguyên nhân gốc:** thiếu canary kiểm tra với traffic thực trước khi mở rộng; bug chỉ xảy ra khi refund cùng lúc với giao dịch mới. **Xử lý:** triển khai canary: 1% traffic sang mới trong 15 phút, metric error_rate_refund < 0,2%, p99 latency không tăng, rồi tăng 5→25→50→100. Ngưỡng rollback: error_rate_refund > 1% trong 5 phút. Sau canary 2 tuần, 100% traffic mới ổn định, không có sự cố. **Kết quả đo được:** không downtime, tỷ lệ lỗi refund giữ 0,1%, rollback chỉ cần đổi feature flag (vài giây) thay vì redeploy (vài phút).
+
+### Trả lời mẫu khi phỏng vấn
+Triển khai không downtime tôi lựa chọn theo rủi ro và hạ infra: blue-green cho thay đổi lớn cần rollback tức thì, canary cho thay đổi nhỏ liên tục muốn kiểm tra metric thực tế, rolling update cho ứng dụng stateless trên Kubernetes. Canary tôi triển khai với feature flag: hash userId để cùng khách hàng luôn thấy cùng phiên bản (sticky), bắt đầu 1% traffic, tăng dần 5→25→50→100, mỗi mức quan sát error rate, latency p99 và business metric (tỷ lệ chuyển đổi) trong 10-30 phút. Ngưỡng rollback được viết trước: error rate > 1% trong 5 phút, p99 hơn gấp 2 baseline, doanh thu giảm trên 5%. Rollback chỉ cần đổi feature flag, vài giây. Lưu ý quan trọng là schema DB phải backward compatible trong thời gian hai phiên bản cùng chạy, và cần bỏ qua session dài hạn trên instance cũ. Tôi từng triển khai xử lý refund mới bằng canary, không downtime và tỷ lệ lỗi giữ 0,1 phần trăm.
+
+> Senior tip: Canary không phải chỉ "gõ phần trăm traffic lên mới". Bước quan trọng nhất là viết ngưỡng rollback trước khi bắt đầu và giám sát business metric, không chỉ error rate hệ thống. Nếu không biết rollback khi nào, bạn đang triển khai mù.
+`,
+  follow: [
+    'Blue-green và canary khác nhau ở điểm nào về chi phí và độ phức tạp hạ tầng?',
+    'Schema database không backward compatible khi triển khai canary (hai version cùng dùng DB) xử lý thế nào?',
+    'Expand/contract pattern (mở rộng schema, thêm cột mới, xóa cột cũ sau) giúp deployment không downtime thế nào?'
+  ],
+  tags: ['canary', 'blue-green', 'rolling-update', 'deployment', 'feature-flag', 'zero-downtime']
 }
 
 );
