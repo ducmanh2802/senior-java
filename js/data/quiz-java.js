@@ -12762,5 +12762,245 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 - **D) thread mới mỗi call**: sai, dùng pool chung chứ không tạo thread mới.
 
 > Senior tip: không bao giờ chạy blocking I/O trên commonPool; tạo executor riêng (có hàng đợi giới hạn, đặt tên thread) và truyền vào các hàm *Async. Đây là lỗi production rất phổ biến khi dùng CompletableFuture.`
+},
+{
+  id: 'qz-jvm-078', topic: 'jvm',
+  q: `Service heap 4GB. GC log cho thấy GC chạy gần như liên tục, mỗi lần chỉ thu hồi vài MB, rồi ứng dụng ném {{java.lang.OutOfMemoryError: GC overhead limit exceeded}} (không phải "Java heap space"). Vì sao JVM ném lỗi này và xử lý thế nào?`,
+  options: [
+    `JVM không cấp phát được object nên ném "Java heap space"; hai lỗi là một, chỉ khác cách viết`,
+    `Metaspace đầy; cần tăng {{-XX:MaxMetaspaceSize}}`,
+    `JVM dành hơn 98% thời gian chạy GC nhưng mỗi lần thu hồi dưới 2% heap; đây là cơ chế fail-fast để tránh đốt CPU vô ích, thường do memory leak hoặc heap quá nhỏ — cần histogram/heap dump tìm gốc, không chỉ tăng {{-Xmx}}`,
+    `JIT biên dịch quá nhiều làm đầy code cache; tắt tiered compilation là hết`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: GC overhead limit exceeded — GC chạy quá nhiều mà thu hồi quá ít.**
+
+### Vì sao đúng
+- Khi JVM dành **hơn 98% thời gian** cho GC và mỗi lần chỉ giải phóng **dưới 2%** heap (ngưỡng chỉnh bằng {{-XX:GCTimeLimit}} và {{-XX:GCHeapFreeLimit}}), nó ném {{OutOfMemoryError: GC overhead limit exceeded}}. Đây là **fail-fast**: thà báo lỗi còn hơn để ứng dụng treo gần như 100% CPU trong GC mà vẫn không đủ bộ nhớ.
+- Bản chất gần với "Java heap space" (thiếu bộ nhớ heap) nhưng **thời điểm ném khác**: heap space ném khi **không cấp phát được** một object; overhead limit ném khi GC **chạy liên tục nhưng vô ích**. Cả hai thường cùng gốc: **memory leak** (object bị giữ) hoặc heap thực sự quá nhỏ.
+- Sửa đúng: {{jcmd <pid> GC.class_histogram}} 2 lần so sánh, heap dump + MAT tìm Path to GC Roots, sửa leak (cache không giới hạn, listener/static giữ object). Tăng {{-Xmx}} chỉ trì hoãn nếu là leak.
+
+### Vì sao các phương án còn lại sai
+- **0**: hai lỗi khác nhau về thời điểm và thông điệp; "Java heap space" không nói gì về tỷ lệ thời gian GC.
+- **1**: Metaspace là vùng native chứa metadata class, không liên quan GC overhead trên heap.
+- **3**: code cache đầy gây "CodeCache full" và JIT dừng compile, không phải GC overhead.
+
+> Senior tip: có thể tắt bằng {{-XX:-UseGCOverheadLimit}} nhưng chỉ đổi sang "Java heap space" muộn hơn; bản chất vẫn là thiếu bộ nhớ. Luôn bật {{-XX:+HeapDumpOnOutOfMemoryError}} để có bằng chứng khi sự cố xảy ra.`
+},
+{
+  id: 'qz-jvm-079', topic: 'jvm', multi: true,
+  q: `Về các loại OutOfMemoryError ít gặp, phát biểu nào **đúng**? (Chọn 2)`,
+  options: [
+    `"Compressed class space" được ném khi vùng nhớ đặc biệt chứa con trỏ tới class ({{-XX:CompressedClassSpaceSize}}, mặc định 1GB) đầy, dù Metaspace tổng vẫn còn chỗ — tăng CompressedClassSpaceSize hoặc giảm số class`,
+    `"Compressed class space" nằm trong heap Java, nên tăng {{-Xmx}} là hết`,
+    `"Requested array size exceeds VM limit" luôn do heap quá nhỏ, tăng {{-Xmx}} sẽ hết`,
+    `"Requested array size exceeds VM limit" nghĩa là mảng yêu cầu vượt giới hạn kích thước JVM cho phép (xấp xỉ Integer.MAX_VALUE phần tử), không phải do hết heap`,
+    `Cả hai lỗi trên chỉ xuất hiện khi dùng Serial GC`
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: Compressed class space và Requested array size exceeds VM limit.**
+
+### Vì sao đúng
+- **Compressed class space**: khi bật compressed class pointers (mặc định), HotSpot dành một vùng native riêng (mặc định 1GB, chỉnh bằng {{-XX:CompressedClassSpaceSize}}) để lưu con trỏ 4 byte tới metadata class. Vùng này có thể đầy **trước** khi Metaspace tổng đầy → {{OutOfMemoryError: Compressed class space}}. Xử lý: tăng CompressedClassSpaceSize (đổi lại tốn vùng native), hoặc giảm số class đã nạp (thường do ClassLoader leak).
+- **Requested array size exceeds VM limit**: JVM giới hạn kích thước một mảng (khoảng Integer.MAX_VALUE - vài phần tử); yêu cầu mảng lớn hơn → ném lỗi này ngay, **không phải** vì heap hết chỗ. Đây là lỗi logic/dữ liệu, không phải thiếu bộ nhớ.
+
+### Vì sao các phương án còn lại sai
+- **1**: Compressed class space là vùng native tách khỏi heap; tăng {{-Xmx}} không giúp.
+- **2**: Requested array size do vượt giới hạn kích thước mảng, không phải heap nhỏ.
+- **4**: Hai lỗi này độc lập với thuật toán GC, không riêng Serial GC.
+
+> Senior tip: đừng nhầm "Compressed class space" với "compressed oops": class space phụ thuộc số class/Metaspace, còn compressed oops phụ thuộc kích thước heap (ngưỡng ~32GB). Khi gặp "Compressed class space", kiểm tra {{-XX:CompressedClassSpaceSize}} và số class bằng {{jcmd <pid> VM.metaspace}}.`
+},
+{
+  id: 'qz-jvm-080', topic: 'jvm',
+  q: `Pod Kubernetes đặt memory limit 4Gi nhưng **không** đặt CPU limit; node có 64 core. JVM (JDK 17) thấy bao nhiêu processor và điều gì xảy ra?`,
+  options: [
+    `JVM luôn thấy đúng 1 processor vì ở trong container, nên chỉ tạo 1 thread GC`,
+    `Không có CPU quota nên JVM thấy cả 64 core của node: tạo rất nhiều thread GC/JIT và ForkJoinPool.commonPool lớn, tốn RAM/CPU và gây tranh chấp; nên đặt CPU limit hoặc {{-XX:ActiveProcessorCount}}`,
+    `JVM đọc memory limit 4Gi rồi suy ra 4 processor`,
+    `JVM không khởi động được nếu thiếu CPU limit`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: không có CPU quota → JVM thấy 64 core → quá nhiều thread.**
+
+### Vì sao đúng
+- Từ JDK 8u191/10, JVM container-aware: {{Runtime.availableProcessors()}} đọc **CPU quota** (cfs_quota/cfs_period) và **memory limit** từ cgroup. Nếu **chỉ** đặt memory limit mà **không** đặt CPU limit, JVM thấy toàn bộ core của node (64).
+- {{availableProcessors()}} quyết định kích thước mặc định của nhiều thứ: số thread GC ({{ParallelGCThreads}}/{{ConcGCThreads}}), số thread JIT compiler, và {{ForkJoinPool.commonPool()}} parallelism (≈ core − 1). 64 core → hàng chục thread GC cộng pool lớn → tốn thêm native memory (mỗi thread có stack riêng), CPU bận context-switch, và container dễ bị throttle.
+- Sửa: đặt {{resources.limits.cpu}} (ví dụ 2000m) để JVM thấy 2, hoặc ép {{-XX:ActiveProcessorCount=2}}. Lưu ý CPU limit dạng phân số (ví dụ 500m) làm {{availableProcessors()}} làm tròn lên 1.
+
+### Vì sao các phương án còn lại sai
+- **0**: JVM không "luôn thấy 1"; nó thấy theo cgroup, và không có CPU limit thì thấy hết node.
+- **2**: số processor không suy ra từ memory limit; CPU và memory là hai cgroup độc lập.
+- **3**: thiếu CPU limit không chặn JVM khởi động.
+
+> Senior tip: trong Kubernetes luôn đặt cả requests/limits cho CPU và memory. Nếu buộc chạy không có CPU limit, dùng {{-XX:ActiveProcessorCount}} để tránh JVM tạo hàng chục GC thread. Kiểm tra bằng {{jcmd <pid> VM.flags}} (ParallelGCThreads, ConcGCThreads) và {{Runtime.availableProcessors()}}.`
+},
+{
+  id: 'qz-jvm-081', topic: 'jvm',
+  q: `Service dùng {{ServiceLoader}} để nạp plugin qua interface {{PaymentPlugin}}. Chạy trong Spring Boot fat jar lồng nhau (loader phân cấp) thì {{ServiceLoader.load(PaymentPlugin.class)}} trả về rỗng, dù file {{META-INF/services}} có đúng. Nguyên nhân và cách sửa?`,
+  options: [
+    `ServiceLoader không đọc được META-INF/services trong jar lồng; phải giải nén jar ra`,
+    `ServiceLoader cần file cấu hình tên PaymentPlugin.class thay vì tên interface`,
+    `ServiceLoader chỉ chạy trên Java 8; cần nâng JDK`,
+    `ServiceLoader.load(Class) mặc định dùng {{Thread.currentThread().getContextClassLoader()}} (TCCL), mà TCCL trong môi trường loader phân cấp có thể không "thấy" classpath chứa plugin; sửa bằng {{ServiceLoader.load(PaymentPlugin.class, PaymentPlugin.class.getClassLoader())}} hoặc đặt đúng TCCL`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: ServiceLoader dùng context classloader (TCCL), không phải loader của class gọi.**
+
+### Vì sao đúng
+- {{ServiceLoader.load(X.class)}} một tham số dùng **thread context classloader** (TCCL) — classloader gắn với thread hiện tại, do container/framework đặt. Trong ứng dụng phẳng (flat classpath) TCCL trùng app loader nên chạy được. Trong môi trường phân cấp (app server, fat jar lồng, OSGi, Spring Boot LaunchedURLClassLoader), TCCL trỏ tới loader **cha** không chứa {{META-INF/services}} của plugin → không tìm thấy.
+- Cơ chế: ServiceLoader duyệt {{ClassLoader.getResources("META-INF/services/...")}} trên TCCL; nếu TCCL không thấy resource thì trả rỗng, dù class {{PaymentPlugin}} được nạp bởi một loader khác thấy plugin.
+- Sửa: truyền tường minh loader chứa plugin: {{ServiceLoader.load(PaymentPlugin.class, PaymentPlugin.class.getClassLoader())}}, hoặc gán TCCL trước khi gọi bằng {{Thread.currentThread().setContextClassLoader(pluginLoader)}}.
+
+### Vì sao các phương án còn lại sai
+- **0**: ServiceLoader đọc được jar lồng nếu dùng đúng loader (Spring Boot hỗ trợ); vấn đề là chọn loader, không phải giải nén.
+- **1**: tên file phải là **tên đầy đủ của interface** (ví dụ {{com.app.PaymentPlugin}}), không phải {{PaymentPlugin.class}}; nhưng đề đã nói file "có đúng" nên đây không phải nguyên nhân.
+- **2**: ServiceLoader có từ Java 6, chạy tốt trên JDK 17.
+
+> Senior tip: quy tắc khi dùng ServiceLoader/SPI trong môi trường phân cấp: cân nhắc truyền classloader tường minh thay vì dựa vào TCCL. Đây là lỗi kinh điển "chạy local được, lên container/framework lỗi", giống với JDBC {{DriverManager}} và JNDI.`
+},
+{
+  id: 'qz-jvm-082', topic: 'jvm', multi: true,
+  q: `Phân biệt {{ClassNotFoundException}} và {{NoClassDefFoundError}}. Phát biểu nào **đúng**? (Chọn 2)`,
+  options: [
+    `Hai lỗi giống hệt nhau, chỉ khác tên gọi giữa các phiên bản JDK`,
+    `ClassNotFoundException là checked exception, ném bởi API nạp class tường minh ({{Class.forName}}, {{ClassLoader.loadClass}}) khi không tìm thấy class`,
+    `ClassNotFoundException là Error không checked, phải dùng catch (Error)`,
+    `NoClassDefFoundError là Error (không checked), ném bởi JVM khi class có mặt lúc biên dịch nhưng thiếu lúc chạy, hoặc class đã khởi tạo thất bại ở lần trước (erroneous)`
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: ClassNotFoundException (checked, nạp tường minh) và NoClassDefFoundError (Error, linkage).**
+
+### Vì sao đúng
+- **ClassNotFoundException**: checked exception, ném khi bạn **chủ động** nạp class bằng {{Class.forName("...")}} hoặc {{ClassLoader.loadClass}} và không tìm thấy. Là checked nên compiler buộc bạn catch hoặc khai báo throws.
+- **NoClassDefFoundError**: là **Error** (con của {{LinkageError}}), không checked. Ném bởi JVM ở pha **linking** khi một class từng có lúc biên dịch nhưng **không tìm thấy lúc chạy** (thiếu jar trên classpath), hoặc khi class đó **đã khởi tạo thất bại trước đó** (trạng thái erroneous → lần sau ném NoClassDefFoundError, thường mất cause gốc).
+- Hệ quả: "thư viện có lúc build nhưng thiếu lúc chạy" → NoClassDefFoundError; "quên thêm jar" → có thể là ClassNotFoundException (nếu nạp tường minh) hoặc NoClassDefFoundError (nếu JVM tự nạp).
+
+### Vì sao các phương án còn lại sai
+- **0**: khác hẳn nhau: một là checked exception, một là Error; cơ chế ném cũng khác.
+- **2**: ClassNotFoundException là checked Exception, không phải Error.
+
+> Senior tip: khi thấy NoClassDefFoundError "Could not initialize class X", cause gốc là lần khởi tạo đầu thất bại (ExceptionInInitializerError) — hãy tìm log đầu tiên. Khi thấy NoClassDefFoundError thuần (không có "could not initialize"), thường là thiếu dependency lúc runtime; đối chiếu classpath giữa môi trường build và chạy.`
+},
+{
+  id: 'qz-jvm-083', topic: 'jvm',
+  q: `GC log (G1, heap 8GB) cho thấy sau mỗi Young GC, old gen tăng đều, và nhiều object chỉ sống vài giây đã bị đẩy lên old; Full GC xuất hiện sớm. Nguyên nhân khả dĩ nhất?`,
+  options: [
+    `Survivor space quá nhỏ so với lượng object sống sót: JVM "dynamic aging" đẩy object lên old trước khi đủ tuổi (premature promotion), làm old gen đầy nhanh; tăng {{-XX:SurvivorRatio}} / {{-XX:MaxTenuringThreshold}}, nhưng nếu live set thật sự lớn thì cần thêm heap`,
+    `Metaspace đầy; tăng {{-XX:MaxMetaspaceSize}}`,
+    `JIT deoptimize liên tục; tắt tiered compilation`,
+    `Direct buffer leak; giảm {{-XX:MaxDirectMemorySize}}`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: premature promotion do survivor quá nhỏ.**
+
+### Vì sao đúng
+- G1 (và GC thế hệ nói chung) có young gen = Eden + 2 Survivor. Object sống sót qua vài lần Young GC được đếm **tuổi (age)**; khi đủ {{-XX:MaxTenuringThreshold}} (mặc định 15) thì promote lên old.
+- Nếu **survivor quá nhỏ**, object sống sót không vừa → JVM dùng **dynamic aging**: tự tăng ngưỡng tuổi để promote sớm, hoặc promote thẳng khi survivor tràn. Hậu quả: object còn sống ngắn hạn bị đẩy lên old, old gen đầy nhanh, Mixed/Full GC dày.
+- Sửa: tăng không gian survivor (giảm {{-XX:SurvivorRatio}}, ví dụ từ mặc định 8 xuống 4–6) hoặc tăng MaxTenuringThreshold; nhưng nếu **live set thật sự lớn** (object sống lâu nhiều) thì đó là bản chất tải → cần thêm heap hoặc đổi GC (ZGC), không phải chỉnh survivor.
+
+### Vì sao các phương án còn lại sai
+- **1**: Metaspace là metadata class, không liên quan promotion object trên heap.
+- **2**: deopt gây giật tạm thời, không đẩy object lên old.
+- **3**: direct buffer nằm ngoài heap, không ảnh hưởng old gen.
+
+> Senior tip: đọc "đường đáy răng cưa" của old gen: nếu old gen sau GC tăng đều theo thời gian → leak hoặc live set lớn; nếu dao động quanh một mức → promotion bình thường. Đừng vội tăng MaxTenuringThreshold khi chưa loại trừ leak.`
+},
+{
+  id: 'qz-jvm-084', topic: 'jvm',
+  q: `GC log (G1) có dòng "to-space exhausted" / "Evacuation Failure" ngay trước một "Pause Full". Điều gì đang xảy ra và ưu tiên xử lý?`,
+  options: [
+    `G1 hết Metaspace; tăng {{-XX:MaxMetaspaceSize}}`,
+    `Young GC bình thường, Full GC là dọn rác định kỳ`,
+    `Khi evacuate (copy object sống) G1 không còn region trống để dời tới → evacuation thất bại → fallback Full GC; thường do heap quá đầy, concurrent marking khởi động quá muộn (IHOP cao) hoặc nhiều humongous; hạ {{-XX:InitiatingHeapOccupancyPercent}}, tăng heap, giảm allocation`,
+    `JIT không inline được; tăng ngưỡng inline`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: to-space exhausted — hết region trống khi evacuate.**
+
+### Vì sao đúng
+- G1 thu gom bằng cách **copy object sống** từ region nguồn sang region đích trống (evacuation). Nếu không còn region trống đủ chỗ (heap gần đầy, hoặc marking bắt đầu muộn nên old gen đầy rác chưa kịp dọn), G1 không hoàn tất evacuation → log "to-space exhausted" / "Evacuation Failure" → **Full GC** (dọn toàn bộ, STW lâu) như một fallback.
+- Nguyên nhân gốc hay gặp: (a) live set gần chạm heap; (b) {{-XX:InitiatingHeapOccupancyPercent}} (IHOP, mặc định 45) quá cao → concurrent marking khởi động khi heap đã quá đầy; (c) nhiều humongous object chiếm region liên tiếp.
+- Sửa: hạ IHOP (ví dụ 30–35) để marking sớm hơn, tăng heap, giảm allocation/humongous; nếu là leak thì phải fix gốc.
+
+### Vì sao các phương án còn lại sai
+- **0**: "to-space exhausted" là hết region heap, không phải Metaspace.
+- **1**: evacuation failure cộng Full GC là tín hiệu xấu, không phải định kỳ.
+- **3**: inline không liên quan evacuation.
+
+> Senior tip: "to-space exhausted" là một trong các nguyên nhân Full GC của G1 (cùng với IHOP quá cao và humongous allocation). Bật {{-Xlog:gc*}} để thấy chi tiết. ZGC ít gặp vấn đề này vì không copy theo kiểu region-evacuate trong STW.`
+},
+{
+  id: 'qz-jvm-085', topic: 'jvm',
+  q: `Bạn đặt {{-Xmx2g}} trong biến môi trường nhưng actuator cho thấy heap max khác. Muốn biết **flag thực tế** JVM đang dùng, lệnh {{jcmd}} nào?`,
+  options: [
+    `{{jcmd <pid> GC.heap_dump}} — ghi heap ra file rồi đọc`,
+    `{{jcmd <pid> VM.flags}} (flag JVM thực sự dùng sau khi ergonomics tính toán) và {{jcmd <pid> VM.command_line}} (dòng lệnh đầy đủ gồm cả option do biến môi trường chèn) để đối chiếu`,
+    `{{jcmd <pid> GC.class_histogram}} — liệt kê class theo số instance`,
+    `{{jcmd <pid> Thread.print}} — in thread dump`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: VM.flags và VM.command_line.**
+
+### Vì sao đúng
+- {{jcmd <pid> VM.flags}} in **toàn bộ flag JVM đang thực sự dùng** sau khi ergonomics tính toán ({{MaxHeapSize}}, {{UseG1GC}}, {{MaxRAMPercentage}}...), kể cả flag bạn không đặt tường minh. Đây là cách nhanh nhất để biết {{-Xmx2g}} có được áp dụng không.
+- {{jcmd <pid> VM.command_line}} in **dòng lệnh khởi động đầy đủ** (kể cả option do {{JAVA_TOOL_OPTIONS}} / {{JDK_JAVA_OPTIONS}} / {{_JAVA_OPTIONS}} chèn vào) — giúp thấy biến môi trường nào đã nạp và thứ tự ghi đè.
+- Thứ tự: các option từ {{_JAVA_OPTIONS}}, {{JAVA_TOOL_OPTIONS}} và {{JDK_JAVA_OPTIONS}} được chèn vào trước các option trên dòng lệnh; option trên dòng lệnh (đặt sau cùng) thường ghi đè. Vì vậy "đặt trong env" không phải lúc nào cũng hiệu lực — phải xem {{VM.command_line}}/{{VM.flags}}.
+
+### Vì sao các phương án còn lại sai
+- **0**: heap_dump chỉ chụp object, không cho biết flag.
+- **2**: class_histogram liệt kê class, không phải flag.
+- **3**: Thread.print in thread, không phải flag.
+
+> Senior tip: thói quen tốt: sau mỗi deploy chạy {{jcmd <pid> VM.flags}} để xác nhận đúng heap/GC/RAMPercentage; kết hợp {{VM.command_line}} để debug "sao env không có tác dụng". Đây là bước kiểm tra nhanh khi hành vi JVM không như cấu hình mong đợi.`
+},
+{
+  id: 'qz-jvm-086', topic: 'jvm', multi: true,
+  q: `Về tiered compilation của HotSpot (JDK 17), phát biểu nào **đúng**? (Chọn 2)`,
+  options: [
+    `Có 5 mức (0–4): interpreter (0), C1 không profiling (1), C1 profiling hạn chế (2), C1 profiling đầy đủ (3), C2 tối ưu sâu (4)`,
+    `Chỉ có 2 mức: interpreter và C2; C1 không tồn tại`,
+    `Mặc định bật tiered (mục tiêu mức 4); method nóng tăng dần mức, C2 dùng profile từ C1 để tối ưu (inline, escape analysis...)`,
+    `C2 chạy trước C1 để tối ưu sớm ngay khi khởi động`,
+    `-XX:TieredStopAtLevel=0 nghĩa là dừng ở C1 không profiling`
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: 5 mức 0–4 và tiered mặc định đi tới C2.**
+
+### Vì sao đúng
+- 5 mức: 0 = interpreter; 1 = C1 không profiling (cho method trivial, chạy nhanh); 2 = C1 + profiling hạn chế (đếm invocation/backedge); 3 = C1 + profiling đầy đủ; 4 = C2 tối ưu sâu dựa trên profile.
+- Mặc định **tiered** (mục tiêu mức 4): method bắt đầu ở 0, lên 1/2/3 khi đủ nóng, cuối cùng C2 (mức 4) biên dịch tối ưu (inlining, escape analysis, loop opts). Profile từ C1/C2 giúp C2 quyết định inline tốt.
+- Có thể giới hạn: {{-XX:TieredStopAtLevel=N}} (N=0 chỉ interpreter; N=1 dừng ở C1 không profiling; mặc định 4). {{-Xint}} tắt JIT hoàn toàn (chỉ interpreter).
+
+### Vì sao các phương án còn lại sai
+- **1**: có C1 (mức 1–3) và C2 (mức 4), không chỉ 2 mức.
+- **3**: C2 chạy **sau** khi method đủ nóng và có profile, không chạy trước.
+- **4**: {{TieredStopAtLevel=0}} nghĩa là **chỉ interpreter** (không C1); "C1 không profiling" là mức 1.
+
+> Senior tip: hiểu tiered giúp đọc log {{-XX:+PrintCompilation}} (mức 0–4) và giải thích warm-up: mức thấp chạy chậm những phút đầu. Khi cần startup nhanh có thể cân nhắc CDS/AppCDS, CRaC, hoặc GraalVM native image (đánh đổi peak throughput).`
+},
+{
+  id: 'qz-jvm-087', topic: 'jvm',
+  q: `Epsilon GC (Epsilon Garbage Collector) **không** thu gom rác. Khi nào dùng nó **hợp lý**?`,
+  options: [
+    `Cho service web chạy 24/7 nhiều năm`,
+    `Cho ứng dụng tạo rất nhiều object tạm mỗi request`,
+    `Để thay thế G1 khi heap hay đầy`,
+    `Cho chương trình cực ngắn hạn (serverless function thoát trước khi cần GC) hoặc đo hiệu năng allocation thuần (loại bỏ nhiễu do GC); không phù hợp service chạy lâu vì heap sẽ đầy và ném OutOfMemoryError`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: job cực ngắn hoặc đo allocation; không cho service chạy lâu.**
+
+### Vì sao đúng
+- Epsilon (JEP 318, thử nghiệm từ JDK 11) **chỉ cấp phát, không bao giờ thu hồi**. Vì không tốn CPU cho GC, nó cho throughput tối đa trong các trường hợp heap không kịp đầy.
+- Dùng hợp lý: (a) chương trình rất ngắn (CLI, serverless function xử lý xong thoát ngay) mà tổng allocation nhỏ hơn heap; (b) **đo hiệu năng allocation** — loại bỏ hoàn toàn chi phí và nhiễu của GC để đo code tạo bao nhiêu object; (c) thử nghiệm/so sánh.
+- Không hợp lý: service chạy lâu — heap đầy dần, không ai dọn → {{OutOfMemoryError: Java heap space}} nhanh chóng.
+
+### Vì sao các phương án còn lại sai
+- **0**: service 24/7 sẽ tràn heap vì không GC.
+- **1**: nhiều object tạm làm heap đầy cực nhanh.
+- **2**: heap hay đầy là do leak/thiếu bộ nhớ; Epsilon làm tệ hơn vì không dọn gì.
+
+> Senior tip: Epsilon là công cụ chẩn đoán/đo lường, không phải GC production. Muốn đo allocation rate thực tế, kết hợp Epsilon với JFR hoặc async-profiler {{-e alloc}}. Còn service thật luôn dùng G1/ZGC/Parallel.`
 }
 )
