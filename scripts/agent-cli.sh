@@ -55,7 +55,7 @@ case "$runner" in
   *) echo "unknown runner $runner"; exit 1 ;;
 esac
 code=$?
-owned_by() { local t; t=$(ls tasks/"$1"-*.md 2>/dev/null | head -1); [ -n "$t" ] && grep -m1 '^Owns:' "$t" | grep -o '`[^`]*`' | tr -d '`'; }
+owned_by() { local t; for t in tasks/"$1"-*.md; do [ -f "$t" ] && grep -m1 '^Owns:' "$t" | grep -o '`[^`]*`' | tr -d '`'; done; }   # all files with this id: two tasks may share an id
 keep=" $(owned_by "$id" | tr '\n' ' ') $file "
 for a in $(ls logs/claim 2>/dev/null) $(cat logs/review-*.lock 2>/dev/null | sed 's/$/R/'); do
   [ "$a" = "$id" ] || keep="$keep $(owned_by "$a" | tr '\n' ' ') "
