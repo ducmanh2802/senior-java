@@ -11126,5 +11126,322 @@ Sau khi đổi sang {{TreeMap}} và thêm retry 40P01 + idempotency key {{batchI
   ],
   tags: ['postgresql','deadlock','lock','hashmap','lock-ordering','retry','idempotency'],
 },
+{
+  id: 'lab-sql-078',
+  category: 'sql',
+  title: 'Tắt autovacuum cho bảng nóng để giảm tải: statistics đóng băng 2 tháng, planner ước 120 dòng, thực tế 1,8M',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Cổng thanh toán **PayGate** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 trên RDS, 16 vCPU / 128 GB RAM) lưu giao dịch vào bảng {{payment}}: **45.180.000 dòng** (~11 GB heap + 4,2 GB index). Mỗi tháng có khoảng 1,8 triệu giao dịch chuyển sang trạng thái {{PENDING_SETTLE}} (chờ đối soát cuối ngày). Bảng {{merchant}} chỉ 8.400 dòng.
+
+**Quyết định 2 tháng trước.** Tháng 07/2026, để "giảm tải IO cho RDS vào giờ cao điểm", một DBA đã chạy:
+~~~sql
+ALTER TABLE payment SET (autovacuum_enabled = false);
+~~~
+rồi quên bật lại. Từ đó autovacuum **không còn chạy** trên bảng {{payment}} — cả vacuum lẫn analyze.
+
+**Triệu chứng (28/09/2026, 10:00).** Báo cáo "Giao dịch chờ đối soát" gọi:
+~~~sql
+SELECT p.id, p.amount, p.status, m.name, m.plan
+FROM payment p
+JOIN merchant m ON m.id = p.merchant_id
+WHERE p.status = 'PENDING_SETTLE'
+  AND p.created_at >= '2026-09-01' AND p.created_at < '2026-10-01';
+~~~
+p95 nhảy từ 90 ms lên **12,4 giây**, CPU RDS 88%. EXPLAIN ANALYZE cho thấy planner chọn **Nested Loop** với ước lượng **120 rows**, thực tế **1.824.567 dòng**. Cùng câu đó chạy lại sau khi DBA ANALYZE thủ công: **0,6 giây**.
+
+**Việc bạn có.** Ba artifact: EXPLAIN ANALYZE câu chậm, thống kê bảng kèm reloptions, và log ứng dụng có ticket thay đổi. Hãy tìm vì sao statistics đóng băng, vì sao planner ước lượng sai, và sửa thế nào.`,
+  artifacts: [
+    {
+      name: 'explain-payment-slow.txt',
+      lang: 'text',
+      content: `-- 2026-09-28 10:02:11 +07, RDS paygate-primary (PostgreSQL 15.6)
+-- Query: bao cao "giao dich cho doi soat" thang 09/2026
+paygate=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT p.id, p.amount, p.status, m.name, m.plan
+FROM payment p
+JOIN merchant m ON m.id = p.merchant_id
+WHERE p.status = 'PENDING_SETTLE'
+  AND p.created_at >= '2026-09-01' AND p.created_at < '2026-10-01';
+                                                           QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop  (cost=0.57..1180.44 rows=120 width=72) (actual time=0.043..12408.771 rows=1824567 loops=1)
+   Buffers: shared hit=5210441 read=18220
+   ->  Index Scan using idx_payment_status_created on payment p  (cost=0.57..1180.44 rows=120 width=52) (actual time=0.031..3120.442 rows=1824567 loops=1)
+         Index Cond: ((status)::text = 'PENDING_SETTLE'::text AND created_at >= '2026-09-01' AND created_at < '2026-10-01')
+         Buffers: shared hit=2010441 read=18220
+   ->  Index Scan using merchant_pkey on merchant m  (cost=0.00..0.50 rows=1 width=20) (actual time=0.003..0.004 rows=1 loops=1824567)
+         Index Cond: (id = p.merchant_id)
+         Buffers: shared hit=3200000
+ Planning Time: 1.884 ms
+ Execution Time: 12409.512 ms
+(10 rows)
+-- rows uoc luong = 120, thuc te = 1824567 (lech khoang 15.000 lan).
+-- Nested Loop lap 1.824.567 lan Index Scan merchant => 12,4 giay.`,
+    },
+    {
+      name: 'pg-stat-user-tables.txt',
+      lang: 'text',
+      content: `-- 2026-09-28 10:03:40 +07
+paygate=# SELECT relname, n_live_tup, n_dead_tup, last_vacuum, last_autovacuum, last_analyze, last_autoanalyze
+FROM pg_stat_user_tables WHERE relname IN ('payment','merchant');
+   relname  | n_live_tup | n_dead_tup |     last_vacuum      |   last_autovacuum    |     last_analyze     |  last_autoanalyze
+------------+------------+------------+----------------------+----------------------+----------------------+---------------------
+ payment    |   45180000 |    9120000 | 2026-07-27 02:10:00  | 2026-07-27 02:10:00  | 2026-07-27 02:10:00  | 2026-07-27 02:10:00
+ merchant   |       8400 |         12 | 2026-09-20 03:00:00  | 2026-09-20 03:00:00  | 2026-09-20 03:00:00  | 2026-09-20 03:00:00
+-- payment: last_autovacuum VA last_autoanalyze deu la 27/07 (2 thang truoc); n_dead_tup = 9,12M (~20%).
+
+paygate=# SELECT relname, reltuples::bigint AS est_rows FROM pg_class WHERE relname IN ('payment','merchant');
+  relname  | est_rows
+-----------+-----------
+ payment   |  43200000
+ merchant  |      8400
+
+paygate=# SELECT relname, reloptions FROM pg_class WHERE relname = 'payment';
+  relname  |           reloptions
+-----------+---------------------------------
+ payment   | {autovacuum_enabled=false}
+-- reloptions xac nhan autovacuum bi TAT o cap bang (khong phai o cap instance).
+
+paygate=# SELECT attname, n_distinct, most_common_vals, most_common_freqs
+FROM pg_stats WHERE tablename = 'payment' AND attname = 'status';
+ attname | n_distinct |              most_common_vals                 |         most_common_freqs
+---------+------------+-----------------------------------------------+-------------------------------------
+ status  |          6 | {PAID,SETTLED,REFUNDED,FAILED,PENDING,REVERSED} | {0.712,0.151,0.061,0.041,0.029,0.006}
+-- MCV (chup tu 27/07) KHONG co PENDING_SETTLE: gia tri nay moi xuat hien sau 27/07.`,
+    },
+    {
+      name: 'app-payment-slow.log',
+      lang: 'text',
+      content: `2026-09-28 10:02:12.331 DEBUG [http-nio-8080-exec-41] o.h.SQL : select p.id,p.amount,p.status,m.name,m.plan from payment p join merchant m on m.id=p.merchant_id where p.status=? and p.created_at>=? and p.created_at<?
+2026-09-28 10:02:24.740 INFO  [http-nio-8080-exec-41] c.p.report.SettleReportController : GET /api/v1/reports/pending-settle?month=2026-09 -> 200 in 12411 ms (1824567 rows)
+-- Ticket CHG-2026-0714 (27/07/2026): "Tat autovacuum tren bang payment de giam IO gio cao diem. Se bat lai sau."
+--   KHONG co ticket bat lai; khong ai theo doi.
+-- Sau khi DBA chay ANALYZE payment luc 10:20, cung request tra ve trong 612 ms.
+-- Ghi chu: tu 27/07 den 28/09 khong co lan autoanalyze nao tren payment (reloptions tat).`,
+    },
+  ],
+  questions: [
+    'Vì sao statistics của {{payment}} đóng băng 2 tháng dù autovacuum vẫn bật ở mức instance? Chỉ ra bằng dòng nào trong artifact.',
+    'Vì sao planner ước lượng 120 dòng trong khi thực tế 1,8M, và vì sao nó chọn Nested Loop? Dẫn chứng rows và loops.',
+    'Bạn sửa thế nào trong ngày và dài hạn? Vì sao "tắt autovacuum cho bảng nóng" là quyết định sai, và tuning đúng ra sao để không phải tắt?',
+  ],
+  hints: [
+    'Đọc dòng reloptions {autovacuum_enabled=false} trong artifact 2: ở PostgreSQL, autovacuum_enabled = false ở cấp bảng tắt CẢ vacuum LẪN analyze cho bảng đó, không riêng vacuum.',
+    'So last_analyze = 27/07 với ngày hiện tại; rồi xem most_common_vals của cột status: không có PENDING_SETTLE, nên planner coi giá trị này gần như không tồn tại.',
+    'So rows=120 (ước lượng) với actual rows=1824567 và loops=1824567 ở node Index Scan merchant: đây là dấu hiệu ước lượng sai nhiều bậc.',
+  ],
+  answer: `**Tóm tắt:** Một DBA đã tắt autovacuum ở cấp bảng {{payment}} ({{ALTER TABLE payment SET (autovacuum_enabled = false)}}) để "giảm tải IO" và quên bật lại. Vì {{autovacuum_enabled = false}} tắt **cả vacuum lẫn analyze**, statistics của bảng đóng băng từ 27/07: trong MCV của cột {{status}} không có giá trị {{PENDING_SETTLE}} (giá trị mới xuất hiện sau 27/07), nên planner coi nó cực hiếm và ước lượng chỉ **120 dòng**, trong khi thực tế có **1.824.567 dòng**. Với ước lượng 120, planner chọn **Nested Loop** và lặp Index Scan bảng {{merchant}} **1,8 triệu lần** → **12,4 giây**. Sửa ngay: {{ALTER TABLE payment SET (autovacuum_enabled = true)}} rồi {{ANALYZE payment}} (nhanh, còn 0,6 giây). Dài hạn: **không bao giờ tắt autovacuum cho bảng nóng**; tuning đúng bằng {{autovacuum_analyze_scale_factor}} theo bảng.
+
+### Kiến thức nền: autovacuum làm HAI việc, không chỉ vacuum
+Nhiều người tưởng autovacuum chỉ "dọn rác" (dead tuple). Thực ra nó làm hai việc tách biệt:
+- **VACUUM**: dọn dead tuple, cập nhật visibility map, chống wraparound.
+- **ANALYZE**: lấy mẫu dữ liệu, cập nhật statistics ({{pg_statistic}}) mà planner dùng để ước lượng số dòng.
+
+Điểm mấu chốt: {{autovacuum_enabled = false}} ở cấp bảng tắt **cả hai**. Vì vậy khi ai đó "tắt autovacuum cho bảng nóng để giảm tải", họ vô tình **đóng băng luôn statistics** — và cái giá phải trả là planner bắt đầu đoán sai.
+
+Ví dụ đời thường: tắt autovacuum giống như ngừng cả việc dọn nhà lẫn việc cập nhật sổ ghi chép kho. Nhà bừa dần (bloat), mà sổ kho vẫn ghi số liệu cũ, nên ai nhìn sổ cũng đặt hàng sai.
+
+### Nguyên nhân gốc, từng bước
+1. **27/07/2026**: DBA chạy {{ALTER TABLE payment SET (autovacuum_enabled = false)}} (ticket CHG-2026-0714) để giảm IO giờ cao điểm. Không có ticket bật lại.
+2. Từ đó, trên bảng {{payment}}: {{last_autovacuum}} và {{last_autoanalyze}} đứng ở **27/07**; {{n_dead_tup}} tích lũy lên 9,12M (~20%).
+3. Sau 27/07, nghiệp vụ thêm trạng thái mới {{PENDING_SETTLE}}. Vì statistics không bao giờ được cập nhật, MCV của {{status}} vẫn chỉ có 6 giá trị cũ, **không có PENDING_SETTLE**.
+4. Khi câu báo cáo chạy, planner không thấy {{PENDING_SETTLE}} trong MCV và cũng không có histogram phù hợp (histogram cũng cũ), nên ước lượng selectivity cực nhỏ → **rows=120**.
+5. Với "120 dòng" ở vòng ngoài, Nested Loop là rẻ nhất trên giấy: quét {{merchant}} 8.400 dòng một lần cho 120 dòng. Planner chọn Nested Loop.
+6. Thực tế vòng ngoài trả **1.824.567 dòng**, nên Index Scan {{merchant}} chạy **1.824.567 lần** → 12,4 giây, đọc ~5,2 triệu buffer.
+7. **10:20** DBA chạy {{ANALYZE payment}} thủ công: MCV cập nhật, planner thấy PENDING_SETTLE thật sự phổ biến, đổi sang **Hash Join** (loops=1) → 0,6 giây.
+
+### Dẫn chứng
+- Artifact 1: **"Nested Loop ... rows=120 ... (actual ... rows=1824567 ...)"**, **"Index Scan using merchant_pkey ... loops=1824567"**, **"Execution Time: 12409.512 ms"**.
+- Artifact 2: {{last_autovacuum}} = {{last_autoanalyze}} = **2026-07-27** (2 tháng trước); {{reloptions}} = **{autovacuum_enabled=false}**; {{most_common_vals}} của status **không có PENDING_SETTLE**.
+- Artifact 3: ticket CHG-2026-0714 chỉ có "tắt", không có "bật lại"; sau ANALYZE thủ công request còn 612 ms.
+
+### Cách sửa ngắn hạn (trong ngày)
+~~~sql
+ALTER TABLE payment SET (autovacuum_enabled = true);
+ANALYZE payment;
+~~~
+- Bật lại autovacuum rồi ANALYZE ngay: planner có statistics mới, plan đổi sang Hash Join.
+- Nếu cần giảm IO thật, **không tắt autovacuum** mà giảm tần suất bằng ngưỡng: {{ALTER TABLE payment SET (autovacuum_analyze_scale_factor = 0.05, autovacuum_analyze_threshold = 5000);}} — vẫn tự analyze nhưng thưa hơn.
+- Chạy {{VACUUM (ANALYZE) payment}} một lần để dọn 9,12M dead tuple đang tồn (ngoài giờ cao điểm).
+
+### Cách sửa dài hạn
+- **Cấm tắt autovacuum ở cấp bảng** qua quy trình review; nếu một bảng "nóng" gây áp lực, xử lý bằng tuning chứ không tắt.
+- **Đặt ngưỡng riêng cho bảng lớn**: {{ALTER TABLE payment SET (autovacuum_analyze_scale_factor = 0.02, autovacuum_analyze_threshold = 10000);}} để analyze chạy thường xuyên mà không tốn quá nhiều.
+- **Monitoring**: alert khi {{last_autoanalyze}} của một bảng lớn cũ hơn 7 ngày, hoặc {{n_dead_tup / n_live_tup > 0,2}}; alert khi {{reloptions}} chứa {{autovacuum_enabled=false}}.
+- **Tách bảng nóng** theo partition/thời gian để mỗi lần analyze/vacuum chỉ chạm một phần nhỏ.
+
+### Lỗi hay gặp
+- Tưởng "tắt autovacuum chỉ tắt vacuum": sai, nó tắt cả analyze → statistics đóng băng.
+- "Chạy lại thì nhanh" rồi kết luận do DB lúc đó bận: thật ra do plan đã đổi sau ANALYZE.
+- Chỉ ANALYZE một lần rồi để đó: nếu không bật lại autovacuum, vài tuần sau statistics lại cũ.
+
+### Trả lời mẫu khi phỏng vấn
+"Một DBA đã tắt autovacuum ở cấp bảng payment để giảm IO và quên bật lại. Ở PostgreSQL, autovacuum_enabled=false tắt cả vacuum lẫn analyze, nên statistics đóng băng 2 tháng; trong MCV của status không có PENDING_SETTLE, planner ước lượng 120 dòng trong khi thực tế 1,8 triệu, chọn Nested Loop và lặp Index Scan merchant 1,8 triệu lần, 12,4 giây. Tôi xác nhận bằng reloptions autovacuum_enabled=false và last_analyze 27/07. Sửa: bật lại autovacuum rồi ANALYZE, plan đổi sang Hash Join còn 0,6 giây. Dài hạn tôi cấm tắt autovacuum, đặt ngưỡng analyze riêng cho bảng lớn, và alert khi last_autoanalyze cũ quá 7 ngày."
+
+> Senior tip: "Tắt autovacuum cho bảng nóng" là một trong những quyết định vận hành tệ nhất, vì nó **đóng băng luôn statistics** — bạn không chỉ mất vacuum mà còn làm planner mù dần. Nếu bảng nóng gây áp lực, hãy **tuning ngưỡng** (scale_factor, cost limit, số worker) chứ đừng tắt. Và luôn có alert cho {{last_autoanalyze}} của bảng lớn: statistics cũ không gây lỗi ngay, nó làm mọi câu query chậm dần trong âm thầm.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân gốc: autovacuum bị tắt ở cấp bảng (autovacuum_enabled=false) làm đóng băng cả vacuum lẫn analyze, statistics cũ 2 tháng',
+    'Dẫn chứng đúng: reloptions {autovacuum_enabled=false}, last_analyze/last_autoanalyze = 27/07, MCV status không có PENDING_SETTLE, rows=120 vs actual 1824567, loops=1824567, Execution 12409 ms',
+    'Giải thích đúng vì sao planner chọn Nested Loop (ước lượng 120 dòng nên inner index scan rẻ) và vì sao ANALYZE thủ công đổi sang Hash Join (0,6 s)',
+    'Đề xuất sửa đúng: bật lại autovacuum_enabled=true + ANALYZE, VACUUM dọn dead tuple, và biết vì sao tắt autovacuum là sai (tắt cả analyze)',
+    'Có phương án dài hạn và monitoring: cấm tắt autovacuum, đặt autovacuum_analyze_scale_factor/threshold riêng cho bảng lớn, alert last_autoanalyze cũ và n_dead_tup ratio',
+  ],
+  tags: ['postgresql','autovacuum','statistics','analyze','nested-loop','autovacuum-enabled','bloat'],
+},
+{
+  id: 'lab-sql-079',
+  category: 'sql',
+  title: 'Autovacuum chạy liên tục nhưng bị throttle bởi cost limit: n_dead_tup không về 0, bảng phình, query chậm dần',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Sàn thương mại điện tử **ShopV** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM, storage gp3 SSD). Bảng {{orders}} lưu đơn hàng: **60.000.000 dòng** (~12 GB heap + 5 GB index). Giờ cao điểm có khoảng **2.000 câu UPDATE/giây** chuyển trạng thái đơn (PENDING → CONFIRMED → SHIPPED...), mỗi UPDATE tạo một dead tuple. Autovacuum **vẫn bật và vẫn chạy**: {{last_autovacuum}} 1 phút trước, {{autovacuum_count}} 412 lần/ngày.
+
+**Triệu chứng (tháng 10/2026).** Bảng {{orders}} phình dần: heap tăng từ 8 GB lên 12 GB trong 3 tuần dù số dòng chỉ tăng 5%. {{n_dead_tup}} dao động quanh 6–7 triệu rồi lại tăng, **không bao giờ về gần 0**. p95 của câu {{SELECT ... WHERE id = ?}} tăng từ 6 ms lên **96 ms**; câu index-only scan theo {{status}} tăng từ 20 ms lên **481 ms**. CPU RDS 55%, I/O đọc tăng 30%.
+
+**Điều đã thử, không ăn.** {{VACUUM FULL}} (giải phóng tạm, 3 ngày sau bloat quay lại), tăng {{autovacuum_vacuum_scale_factor}} (không đổi, vì autovacuum đã chạy liên tục), thêm connection, restart DB.
+
+**Việc bạn có.** Ba artifact: {{pg_stat_user_tables}} kèm config vacuum, {{pg_stat_progress_vacuum}} của một lần autovacuum đang chạy kèm phép đo, và log ứng dụng. Hãy chỉ ra vì sao autovacuum chạy mà không dọn kịp, và sửa thế nào.`,
+  artifacts: [
+    {
+      name: 'pg-stat-user-tables.txt',
+      lang: 'text',
+      content: `-- 2026-10-25 14:10:00 +07, RDS shopv-primary (PostgreSQL 15.6)
+shopv=# SELECT relname, n_live_tup, n_dead_tup, last_vacuum, last_autovacuum, autovacuum_count
+FROM pg_stat_user_tables WHERE relname = 'orders';
+  relname | n_live_tup | n_dead_tup |     last_vacuum      |   last_autovacuum    | autovacuum_count
+----------+------------+------------+----------------------+----------------------+------------------
+ orders   |   60000000 |    6840000 | 2026-10-25 13:58:00  | 2026-10-25 14:09:00  |              412
+-- autovacuum CHAY (14:09, 412 lan/ngay) nhung n_dead_tup = 6,84M (~11%) khong ve 0.
+
+shopv=# SELECT name, setting, unit FROM pg_settings
+WHERE name IN ('autovacuum_vacuum_cost_delay','autovacuum_vacuum_cost_limit',
+               'vacuum_cost_page_hit','vacuum_cost_page_miss','vacuum_cost_page_dirty',
+               'autovacuum_max_workers','autovacuum_naptime');
+                  name                  | setting | unit
+----------------------------------------+---------+------
+ autovacuum_max_workers                 | 3       |
+ autovacuum_naptime                     | 60      | s
+ autovacuum_vacuum_cost_delay           | 2       | ms
+ autovacuum_vacuum_cost_limit           | 200     |
+ vacuum_cost_page_hit                   | 1       |
+ vacuum_cost_page_miss                  | 10      |
+ vacuum_cost_page_dirty                 | 20      |
+-- cost_delay = 2ms va cost_limit = 200: moi 2ms worker chi duoc lam 200 don vi cong,
+--   tuc toi da 100.000 don vi/giay. Trang dirty (20 don vi) => chi ~5.000 trang/giay.
+
+shopv=# SELECT relname, reloptions FROM pg_class WHERE relname = 'orders';
+ relname | reloptions
+---------+------------
+ orders  |            -- KHONG co reloption rieng: dang dung config global o tren.`,
+    },
+    {
+      name: 'pg-stat-progress-vacuum.txt',
+      lang: 'text',
+      content: `-- 2026-10-25 14:12:30 +07, trong luc autovacuum worker dang chay tren orders
+shopv=# SELECT pid, phase, heap_blks_total, heap_blks_scanned, heap_blks_vacuumed,
+        index_vacuum_count, num_dead_tuples
+FROM pg_stat_progress_vacuum;
+  pid  | phase             | heap_blks_total | heap_blks_scanned | heap_blks_vacuumed | index_vacuum_count | num_dead_tuples
+-------+-------------------+-----------------+-------------------+--------------------+--------------------+-----------------
+ 4821  | vacuuming indexes |         1500000 |           1500000  |            1500000 |                  6 |          162000
+-- Vacuum DANG go dead tuple: da quet xong heap (1.500.000 block), dang don 6 index,
+--   num_dead_tuples = 162000 (da go duoc 162k tuple trong luot nay).
+
+-- n_dead_tup cua orders chup 5 lan cach nhau 5 phut (autovacuum chay lien tuc):
+--   13:55 -> 6.910.000
+--   14:00 -> 6.880.000
+--   14:05 -> 6.950.000
+--   14:10 -> 6.840.000
+--   14:15 -> 7.020.000
+-- Dao dong quanh 6,9M, KHONG BAO GIO ve gan 0.
+
+-- Phep do toc do:
+--   Dead tuple sinh ra: 2.000 UPDATE/s x 60 = 120.000 dead tuple/phut.
+--   Mot luot autovacuum tren orders (bi throttle) keo dai ~18 phut, go ~2,0M dead tuple
+--     => ~1.850 dead tuple/s < 2.000 dead tuple/s sinh ra.
+--   Vi go cham hon sinh, n_dead_tup khong the ve 0, dao dong o muc cao.`,
+    },
+    {
+      name: 'app-order-slow.log',
+      lang: 'text',
+      content: `2026-10-25 14:05:11.220 DEBUG [http-nio-8080-exec-12] o.h.SQL : select o1_0.id,o1_0.status,o1_0.total,o1_0.created_at from orders o1_0 where o1_0.id=?
+2026-10-25 14:05:11.315 INFO  [http-nio-8080-exec-12] c.s.OrderController : GET /api/v1/orders/88213 -> 200 in 96 ms
+2026-10-25 14:06:02.884 DEBUG [http-nio-8080-exec-30] o.h.SQL : select o1_0.id,o1_0.status from orders o1_0 where o1_0.status=? order by o1_0.created_at desc fetch first 50 rows only
+2026-10-25 14:06:03.364 INFO  [http-nio-8080-exec-30] c.s.OrderController : GET /api/v1/orders?status=SHIPPED -> 200 in 481 ms
+-- p95 GET /orders/{id}: 6 ms (3 tuan truoc) -> 96 ms (hom nay).
+-- p95 GET /orders?status=: 20 ms -> 481 ms.
+-- Ghi chu: index-only scan theo status doc nhieu page hon vi visibility map khong kip
+--   cap nhat (dead tuple con nhieu), nen phai doc heap de kiem tra visibility.`,
+    },
+  ],
+  questions: [
+    'Autovacuum đang chạy (last_autovacuum 1 phút trước) và ĐANG gỡ dead tuple (progress vacuum cho thấy num_dead_tuples > 0) — vì sao {{n_dead_tup}} vẫn dao động 6–7 triệu? Dẫn chứng.',
+    'So sánh tốc độ gỡ dead tuple với tốc độ sinh dead tuple; vì sao {{VACUUM FULL}} và tăng {{autovacuum_vacuum_scale_factor}} không giải quyết được gốc?',
+    'Bạn sửa ngắn hạn và dài hạn thế nào? Giải thích vai trò của {{autovacuum_vacuum_cost_delay}} và {{autovacuum_vacuum_cost_limit}}, và cách giảm churn.',
+  ],
+  hints: [
+    'Tính dead tuple sinh ra mỗi phút: 2.000 UPDATE/s x 60 = 120.000. So với ~1.850 dead tuple/s (khoảng 111.000/phút) mà autovacuum gỡ được: gỡ chậm hơn sinh.',
+    'Đọc config: autovacuum_vacuum_cost_delay = 2ms, autovacuum_vacuum_cost_limit = 200. Đây là cơ chế throttle: vacuum bị làm chậm có chủ đích để không chiếm hết I/O.',
+    'Sửa theo bảng: ALTER TABLE orders SET (autovacuum_vacuum_cost_delay = 0, autovacuum_vacuum_cost_limit = 2000); hoặc tăng autovacuum_max_workers. VACUUM FULL chỉ thu hồi file tạm thời, không tăng tốc autovacuum.',
+  ],
+  answer: `**Tóm tắt:** Autovacuum **có chạy** và **có gỡ dead tuple** ({{pg_stat_progress_vacuum}} cho thấy num_dead_tuples = 162.000, phase = vacuuming indexes), nhưng nó bị **throttle** bởi {{autovacuum_vacuum_cost_delay = 2ms}} và {{autovacuum_vacuum_cost_limit = 200}}: mỗi 2ms worker chỉ được làm 200 đơn vị công, tương đương tối đa ~100.000 đơn vị/giây, và với trang dirty (20 đơn vị) chỉ khoảng **5.000 trang/giây** — quá chậm so với **2.000 UPDATE/giây** (120.000 dead tuple/phút). Vì tốc độ gỡ (~1.850 tuple/s) **thấp hơn** tốc độ sinh (2.000 tuple/s), {{n_dead_tup}} dao động quanh 6–7 triệu mà không về 0; bảng phình, visibility map không kịp cập nhật, index-only scan chậm dần. Sửa: nới cost limit / tắt cost delay cho bảng này ({{ALTER TABLE orders SET (autovacuum_vacuum_cost_delay = 0, autovacuum_vacuum_cost_limit = 2000)}}), tăng worker, và giảm churn (không UPDATE cột index, gộp batch).
+
+### Kiến thức nền: autovacuum bị "throttle" là gì
+Autovacuum chạy nền với mức ưu tiên thấp, và PostgreSQL **cố tình làm nó chậm lại** để không "đánh cắp" I/O của truy vấn người dùng. Cơ chế gọi là **cost-based vacuum delay**:
+- Mỗi khi vacuum đọc một trang, nó cộng "đơn vị công": {{vacuum_cost_page_hit = 1}}, {{vacuum_cost_page_miss = 10}}, {{vacuum_cost_page_dirty = 20}}.
+- Khi tổng công đạt {{autovacuum_vacuum_cost_limit}} (mặc định 200), worker **ngủ** {{autovacuum_vacuum_cost_delay}} (mặc định 2ms) rồi mới làm tiếp.
+
+Với cấu hình mặc định, worker chỉ làm 200 đơn vị mỗi 2ms = 100.000 đơn vị/giây. Nếu phần lớn trang là dirty (20 đơn vị), nó chỉ xử lý ~5.000 trang/giây. Trên bảng churn cao, ngần này **không đủ** để theo kịp dead tuple sinh ra.
+
+Ví dụ đời thường: một nhân viên dọn rác được yêu cầu "mỗi khi gom được 200 túi thì nghỉ 2 phút". Nếu rác sinh ra nhanh hơn tốc độ gom, đống rác ngày càng cao dù nhân viên vẫn làm việc liên tục.
+
+### Nguyên nhân gốc, từng bước
+1. Bảng {{orders}} nhận 2.000 UPDATE/giây → **2.000 dead tuple/giây** = 120.000/phút.
+2. Autovacuum chạy (naptime 60s, 3 worker), **không bị chặn** (không có long transaction, không có prepared xact, không có slot inactive).
+3. Nhưng cost delay = 2ms, cost limit = 200 → throughput tối đa ~5.000 trang/giây (trang dirty), tương đương ~1.850 dead tuple/giây.
+4. 1.850 < 2.000 → mỗi giây ròng **+150 dead tuple**; {{n_dead_tup}} dao động 6–7M, không về 0.
+5. Hệ quả: heap không được nén (dead tuple chiếm chỗ), file phình; visibility map không kịp đánh dấu trang all-visible → index-only scan phải đọc heap → câu {{WHERE status = ?}} chậm dần (20 ms → 481 ms).
+6. {{VACUUM FULL}} chỉ copy lại bảng và giải phóng file **một lần**; sau 3 ngày churn lại lấp đầy vì autovacuum vẫn bị throttle như cũ.
+
+### Dẫn chứng
+- Artifact 1: {{last_autovacuum}} = 14:09 (1 phút trước), {{autovacuum_count}} = 412/ngày → autovacuum **đang chạy**; {{n_dead_tup}} = 6,84M.
+- Artifact 1: {{autovacuum_vacuum_cost_delay = 2ms}}, {{autovacuum_vacuum_cost_limit = 200}}, {{vacuum_cost_page_dirty = 20}} → nguồn throttle.
+- Artifact 2: {{phase = vacuuming indexes}}, {{num_dead_tuples = 162000}} → worker **đang gỡ** tuple; 5 lần chụp {{n_dead_tup}} dao động 6,84–7,02M.
+- Artifact 2: tốc độ gỡ ~1.850/s < tốc độ sinh 2.000/s.
+- Artifact 3: p95 {{GET /orders/88213}} 6 → 96 ms, {{GET /orders?status=}} 20 → 481 ms; visibility map không kịp.
+
+### Cách sửa ngắn hạn (trong ngày)
+~~~sql
+ALTER TABLE orders SET (autovacuum_vacuum_cost_delay = 0, autovacuum_vacuum_cost_limit = 2000);
+~~~ (hoặc đặt ở mức instance nếu nhiều bảng cùng churn cao). Nới throttle để autovacuum gỡ nhanh hơn tốc độ sinh; theo dõi {{n_dead_tup}} giảm về gần 0 trong vài giờ. Có thể chạy thêm {{VACUUM (ANALYZE) orders}} ngoài giờ cao điểm để dọn phần tồn.
+
+### Cách sửa dài hạn
+- **Giảm churn**: tránh UPDATE các cột được index (mỗi UPDATE cột index làm dead tuple trong index); gộp nhiều thay đổi trạng thái thành một lần ghi; dùng bảng append-only cho lịch sử trạng thái thay vì UPDATE liên tục.
+- **Tăng năng lực vacuum**: {{autovacuum_max_workers}} phù hợp (mỗi bảng lớn một worker), {{maintenance_work_mem}} đủ lớn để chứa dead tuple của một lượt (giảm số lần quét index).
+- **Chia nhỏ bảng**: partition theo thời gian để mỗi lượt vacuum chỉ chạm một partition, giảm chi phí và tăng tốc.
+- **Giám sát**: dashboard {{n_dead_tup / n_live_tup}}, thời gian một lượt autovacuum, và {{pg_stat_progress_vacuum}} phase; alert khi ratio > 0,1 kéo dài.
+
+### Vì sao các cách đã thử không ăn
+- **{{VACUUM FULL}}**: chỉ giải phóng file một lần, không thay đổi tốc độ autovacuum; churn lấp lại sau vài ngày.
+- **Tăng {{autovacuum_vacuum_scale_factor}}** (giảm ngưỡng): autovacuum đã chạy liên tục, vấn đề là **tốc độ mỗi lượt**, không phải tần suất kích hoạt.
+- **Thêm connection / restart DB**: không liên quan; đây là bài toán throughput của vacuum.
+
+### Lỗi hay gặp
+- Tưởng "autovacuum chạy là đủ": chạy nhưng bị throttle vẫn không theo kịp churn.
+- Dùng VACUUM FULL như giải pháp lâu dài: tốn lock, không bền.
+- Chỉ nhìn {{n_dead_tup}} mà không xem {{pg_stat_progress_vacuum}} để biết worker có đang gỡ hay bị chặn (ở đây nó gỡ, chỉ là chậm).
+
+### Trả lời mẫu khi phỏng vấn
+"Autovacuum vẫn chạy và vẫn gỡ dead tuple, nhưng bị throttle bởi cost_delay = 2ms và cost_limit = 200, nên chỉ gỡ ~1.850 tuple/giây trong khi hệ thống sinh 2.000 tuple/giây; n_dead_tup dao động 6–7 triệu không về 0, bảng phình, visibility map không kịp nên index-only scan chậm dần. Tôi xác nhận bằng pg_stat_progress_vacuum (đang vacuuming indexes, num_dead_tuples > 0) và config cost. Sửa: nới cost delay/limit cho bảng (cost_delay=0, cost_limit=2000), tăng worker, giảm churn bằng cách không UPDATE cột index và gộp batch, chia partition. VACUUM FULL chỉ là giải pháp tạm."
+
+> Senior tip: "Autovacuum chạy" không đồng nghĩa "autovacuum đủ nhanh". Trên bảng churn cao, thủ phạm thường là **cost-based throttle** chứ không phải xmin holder. Quy tắc của tôi: với bảng có > 1.000 UPDATE/giây, đặt {{autovacuum_vacuum_cost_delay = 0}} (hoặc rất nhỏ) và {{autovacuum_vacuum_cost_limit}} cao cho riêng bảng đó, rồi theo dõi {{n_dead_tup}} có về gần 0 sau mỗi lượt không. Và nhớ:giảm churn (không UPDATE cột index, gộp batch) thường hiệu quả hơn mọi tinh chỉnh vacuum.`,
+  rubric: [
+    'Nhận ra autovacuum KHÔNG bị chặn (không xmin holder) mà bị throttle: đang chạy và đang gỡ tuple (progress vacuum num_dead_tuples > 0) nhưng n_dead_tup vẫn cao',
+    'Dẫn chứng đúng: last_autovacuum 14:09, autovacuum_count 412, n_dead_tup 6,84M dao động 6,8–7,0M; config cost_delay=2ms, cost_limit=200, page_dirty=20; so tốc độ gỡ ~1.850/s < sinh 2.000/s',
+    'Giải thích đúng cơ chế cost-based vacuum delay (cộng công theo trang, đạt limit thì ngủ cost_delay) và vì sao VACUUM FULL / tăng scale_factor không giải quyết gốc',
+    'Đề xuất sửa đúng: ALTER TABLE orders SET (autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_cost_limit=2000), tăng autovacuum_max_workers/maintenance_work_mem, giảm churn (không UPDATE cột index, gộp batch), partition',
+    'Có monitoring/phòng ngừa: dashboard n_dead_tup ratio, thời gian một lượt vacuum, pg_stat_progress_vacuum, alert ratio > 0,1 kéo dài',
+  ],
+  tags: ['postgresql','autovacuum','vacuum','bloat','cost-limit','cost-delay','churn','visibility-map'],
+},
 );
 

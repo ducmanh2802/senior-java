@@ -3959,6 +3959,8 @@ window.DATA_INDEX = {
     ["lab-sql-075","sql","Query OR giữa 2 cột quét toàn bảng dù có 2 index: BitmapOr không đẩy LIMIT vào mỗi nhánh, UNION ALL đẩy LIMIT vào mỗi Index Scan","senior"],
     ["lab-sql-076","sql","Index composite (branch_id, booking_date) bị bỏ vì ép kiểu ngầm date sang timestamp: Filter (booking_date)::timestamp = $1","senior"],
     ["lab-sql-077","sql","Deadlock khi job điều chỉnh số dư theo lô lặp HashMap: hai request cùng ví nhưng thứ tự khoá khác nhau","senior"],
+    ["lab-sql-078","sql","Tắt autovacuum cho bảng nóng để giảm tải: statistics đóng băng 2 tháng, planner ước 120 dòng, thực tế 1,8M","senior"],
+    ["lab-sql-079","sql","Autovacuum chạy liên tục nhưng bị throttle bởi cost limit: n_dead_tup không về 0, bảng phình, query chậm dần","senior"],
     ["lab-incident-001","incident","Ngân hàng đối tác chậm, cả luồng thanh toán sập và khách bị trừ tiền hai lần","senior"],
     ["lab-incident-002","incident","Flash sale 12:00: retry không backoff biến 2,400 request thành 27,000 request mỗi giây","senior"],
     ["lab-incident-003","incident","Consumer hạch toán đứng hình: lag Kafka 1.6 triệu, rebalance liên tục","senior"],
