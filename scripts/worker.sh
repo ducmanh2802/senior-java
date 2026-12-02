@@ -21,7 +21,9 @@ next_task() {
     case "$id" in *R) continue ;; esac                       # review tasks belong to autopilot
     [ -n "$ONLY" ] && ! echo " $ONLY $(tr "
 " " " < logs/only-extra 2>/dev/null) " | grep -q " $id " && continue   # logs/only-extra: ids added without restarting workers
-    [ -n "${SKIP:-}" ] && echo "$f" | grep -qE "$SKIP" && continue   # e.g. SKIP=-en- keeps content workers off translations
+    [ -n "${SKIP:-}" ] && echo "$f" | grep -qE "$SKIP" && continue
+    # AGENT_ONLY=claude: only tasks whose "Agent:" line names that agent (others: skip tasks reserved for claude)
+    if [ -n "${AGENT_ONLY:-}" ]; then grep -qi "^Agent: *${AGENT_ONLY}" "$f" || continue; elif grep -qi "^Agent: *claude" "$f"; then continue; fi   # e.g. SKIP=-en- keeps content workers off translations
     dep=$(grep -m1 '^After:' "$f" | awk '{print $2}')
     [ -n "$dep" ] && ! grep -q '^Status: DONE' tasks/"$dep"-*.md 2>/dev/null && continue
     # a chained task (same file as its dep) waits until autopilot has COMMITTED the dep (its task file is clean in git)

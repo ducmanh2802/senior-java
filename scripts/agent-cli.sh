@@ -43,6 +43,9 @@ run_agent() {
 }
 echo "[$(date +%T)] start $id ($runner) backup=$bak"
 case "$runner" in
+  # Claude Code (user's subscription): non-interactive, edits allowed, shell limited to read/check commands; when the
+  # usage limit is hit the task stays TODO and worker.sh retries after BACKOFF, i.e. it resumes after the reset by itself
+  claude) run_agent claude -p "$prompt" --permission-mode acceptEdits --allowedTools "Read" "Edit" "Write" "Glob" "Grep" "Bash(node:*)" "Bash(ls:*)" "Bash(grep:*)" "Bash(cat:*)" "Bash(head:*)" "Bash(tail:*)" "Bash(wc:*)" "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" "Bash(curl -sI:*)" --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(rm:*)" ;;
   kilo)   run_agent scripts/kilo-run.sh "$id" "$prompt" ;;   # falls back to other free kilo models when one hits its usage limit
   opencode) run_agent opencode run -m "${OPENCODE_MODEL:-opencode/deepseek-v4.1-flash-free}" --title "$id" "$prompt" ;;
   codex)  run_agent codex ${CODEX_ARGS:-} exec -s workspace-write --skip-git-repo-check "$prompt" ;;
