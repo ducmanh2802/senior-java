@@ -3309,6 +3309,8 @@ window.DATA_INDEX = {
     {"id":"lesson-core-012","track":"core","order":12,"title":"Exception đúng chuẩn: checked vs unchecked, wrap giữ cause, try-with-resources và suppressed","level":"senior","minutes":30},
     {"id":"lesson-core-013","track":"core","order":13,"title":"Generics PECS thực chiến: viết copy và max an toàn kiểu","level":"senior","minutes":30},
     {"id":"lesson-core-014","track":"core","order":14,"title":"BigDecimal, equals/compareTo nhất quán và Money record chuẩn hoá scale","level":"senior","minutes":30},
+    {"id":"lesson-core-015","track":"core","order":15,"title":"ResourceBundle fallback và MessageFormat: số ít/số nhiều, thay tham số","level":"senior","minutes":30},
+    {"id":"lesson-core-016","track":"core","order":16,"title":"Bug locale: toUpperCase với tiếng Thổ Nhĩ Kỳ và parse số theo locale","level":"senior","minutes":30},
     {"id":"lesson-modern-001","track":"modern","order":1,"title":"Stream: lazy evaluation, stateless/stateful và Collectors nhóm theo khách hàng, tháng","level":"senior","minutes":30},
     {"id":"lesson-modern-002","track":"modern","order":2,"title":"Optional trong API: orElse/orElseGet, tránh get()","level":"mid","minutes":25},
     {"id":"lesson-modern-003","track":"modern","order":3,"title":"Record, sealed interface và pattern matching (Java 21)","level":"lead","minutes":30},

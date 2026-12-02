@@ -2811,5 +2811,387 @@ HashSet kiem tra hashCode roi equals -> mot phan tu. TreeSet kiem tra compareTo,
     }
   ],
   tags: ['BigDecimal', 'Money', 'equals', 'hashCode', 'compareTo']
+},
+{
+  id: 'lesson-core-015', track: 'core', order: 15,
+  title: 'ResourceBundle fallback và MessageFormat: số ít/số nhiều, thay tham số', level: 'senior', minutes: 30,
+  goals: [
+    'Giải thích locale (ngôn ngữ + vùng) và vì sao giao diện phải dịch theo locale',
+    'Tự cài chuỗi lùi khoá vi_VN → vi → locale mặc định → base từ một Map giả, không đọc file',
+    'Dùng MessageFormat để thay tham số và chọn dạng số ít hay số nhiều bằng choice',
+    'Biết lỗi hay gặp khi thiếu bản dịch và khi mẫu câu bị vỡ cú pháp'
+  ],
+  body: `**Tóm tắt:** {{ResourceBundle}} là cơ chế của Java để dịch giao diện theo ngôn ngữ và vùng miền (gọi là {{locale}}). Khi một khoá không có trong bản dịch của locale hiện tại, Java tự lùi về các bản ít cụ thể hơn rồi về bản gốc (gọi là {{base}}). {{MessageFormat}} thay tham số vào mẫu câu và chọn được dạng số ít hay số nhiều. Bài này bạn sẽ tự cài chuỗi lùi khoá {{vi_VN}} → {{vi}} → locale mặc định → {{base}} từ một {{Map}} giả (không đọc file), rồi dùng {{MessageFormat}} để chèn số và chọn số ít/nhiều.
+
+### Locale là gì
+Một {{Locale}} là một mã gồm hai phần: **ngôn ngữ** (language, ví dụ {{vi}}, {{en}}) và **vùng** (country, ví dụ {{VN}}, {{US}}). Ghép lại ta có {{vi_VN}} (tiếng Việt của Việt Nam) hay {{en_US}} (tiếng Anh Mỹ). Cùng là tiếng Anh nhưng {{en_US}} và {{en_GB}} khác nhau ở cách viết ngày, tiền, chính tả. Vì vậy phần mềm nghiêm túc không dịch theo "ngôn ngữ" suông mà theo "ngôn ngữ + vùng".
+
+Vì sao cần? Một app bán hàng cho cả Việt Nam và Mỹ: cùng chữ "Free" nhưng Mỹ ghi "Free shipping", Việt Nam ghi "Miễn phí vận chuyển". Nếu bạn hardcode một chuỗi, người dùng nước ngoài đọc không hiểu. Locale cho phép chọn đúng bản dịch theo người dùng.
+
+### ResourceBundle và chuỗi lùi (fallback)
+{{ResourceBundle}} là một "túi" chứa các cặp khoá → mẫu câu cho một locale. Ví dụ bản {{vi}} có {{greeting = "Xin chào"}}, bản {{en}} có {{greeting = "Hello"}}. Khi cần dịch, Java không chỉ nhìn đúng locale yêu cầu mà thử lần lượt các locale **ít cụ thể hơn**, cuối cùng là bản {{base}} (không có phần vùng). Thứ tự điển hình:
+
+1. {{vi_VN}} (đúng ngôn ngữ + đúng vùng).
+2. {{vi}} (bỏ phần vùng).
+3. {{base}} — bản gốc không mang locale, là "lưới an toàn" cuối.
+
+Nếu tất cả đều không có khoá, Java ném {{MissingResourceException}}. Đây là hành vi bạn phải tự cài trong bài tập: nhận một {{Map}} giả (khoá ngoài là thẻ locale như {{vi_VN}}, {{vi}}, {{""}} cho base; khoá trong là tên khoá → mẫu câu), rồi duyệt đúng chuỗi trên.
+
+~~~flow
+title: Chuoi lui khi tim mot khoa
+dir: TB
+req[Locale yeu cau: vi_VN] -> vi[vi]
+vi --> base[Base]
+base -> found{Tim thay khoa?}
+found -> ret[Tra ve ban dich]: co
+found -> miss[Nem MissingResourceException]: khong
+~~~
+
+### Cơ chế từng bước của fallback
+Điều quan trọng: **khoá cụ thể của vùng phải thắng khoá chung của ngôn ngữ**. Nếu {{vi_VN}} có {{farewell = "Tạm biệt VN"}} còn {{vi}} chỉ có {{farewell = "Chào"}}, thì locale {{vi_VN}} phải nhận "Tạm biệt VN", không phải "Chào". Chuỗi lùi đảm bảo điều đó vì {{vi_VN}} được thử **trước** {{vi}}.
+
+1. **Sinh danh sách thẻ ứng viên**: từ locale yêu cầu, tạo thẻ đầy đủ ({{vi_VN}}), rồi thẻ chỉ ngôn ngữ ({{vi}}); sau đó thêm locale mặc định và thẻ ngôn ngữ của nó; cuối cùng thêm thẻ rỗng {{""}} (base). Bỏ các thẻ trùng để không thử hai lần.
+2. **Duyệt lần lượt**: với mỗi thẻ, mở {{Map}} con tương ứng; nếu có và chứa khoá thì trả về mẫu câu ngay.
+3. **Cạn ứng viên**: nếu không thẻ nào có khoá, ném {{MissingResourceException}} kèm tên khoá để caller biết thiếu bản dịch.
+
+Vì bài tập dùng {{Map}} giả nên không cần đọc file {{.properties}} thật; cơ chế logic y hệt {{ResourceBundle}} thật, chỉ khác nguồn dữ liệu.
+
+### MessageFormat: thay tham số
+{{MessageFormat}} nhận một **mẫu câu** có các chỗ trống đánh số {{0}}, {{1}}, {{2}}… và một danh sách tham số; nó thay số vào chỗ trống. Ví dụ mẫu Xin chào {0}, bạn có {1} tin nhắn với tham số "An" và 3 cho ra "Xin chào An, bạn có 3 tin nhắn".
+
+~~~java
+String pattern = "Xin chao {0}, ban co {1} tin nhan";
+System.out.println(MessageFormat.format(pattern, "An", 3));
+// Xin chao An, ban co 3 tin nhan
+~~~
+
+Lưu ý: {{MessageFormat}} coi dấu nháy đơn {{'}} là ký tự thoát. Nếu mẫu câu tiếng Pháp có {{l'eau}} thì phải viết {{l''eau}} nếu không chữ sau dấu nháy bị mất. Đây là lỗi rất hay gặp khi dịch.
+
+### Số ít và số nhiều bằng choice
+Tiếng Việt không chia số ít/nhiều, nhưng tiếng Anh có: "1 file" vs "5 files". {{MessageFormat}} hỗ trợ định dạng {{choice}}: {{0#...}} nghĩa là "khi giá trị bằng 0 thì in ...", {{1#...}} khi bằng 1, {{1<...}} nghĩa là "khi lớn hơn 1 thì in ...". Các nhánh cách nhau bằng dấu {{|}}.
+
+~~~java
+String pattern = "{0, choice, 0#khong co file|1#1 file|1<{0} files}";
+System.out.println(MessageFormat.format(pattern, 0)); // khong co file
+System.out.println(MessageFormat.format(pattern, 1)); // 1 file
+System.out.println(MessageFormat.format(pattern, 5)); // 5 files
+~~~
+
+Ở nhánh cuối 1<{0} files, {{<}} nghĩa là "lớn hơn 1", còn {{0}} bên trong được thay bằng số thật (5). Kết quả "5 files". Đây là cách chuẩn để một mẫu câu phục vụ cả số ít lẫn số nhiều mà không phải viết hai khoá riêng.
+
+### Ví dụ đời thực
+Một hệ thống gửi email thông báo có 3 ngôn ngữ. Bug: khách hàng ở Đức nhận email tiếng Việt vì team quên bản {{de}}. Chuỗi lùi đã cứu: không có {{de}} nên lùi về {{base}} (tiếng Anh), khách vẫn đọc được. Sau khi điều tra, team thêm bản {{de}} và một bài test tự động duyệt mọi locale yêu cầu để chắc chắn không rơi về base ngoài ý muốn. Kết quả: tỷ lệ khiếu nại "nhận sai ngôn ngữ" giảm từ 2% xuống 0.
+
+### Lỗi hay gặp trên production
+- **Quên bản dịch vùng, rơi về base âm thầm**: triệu chứng là khách {{vi_VN}} thấy chuỗi tiếng Anh xen giữa giao diện tiếng Việt. Nguyên nhân: thiếu khoá ở cả {{vi_VN}} và {{vi}}, lùi về base. Cách sửa: dùng locale yêu cầu hẹp hơn ({{vi}}) hoặc thêm bản vùng; viết test duyệt khoá.
+- **Mẫu câu vỡ cú pháp {{MessageFormat}}**: triệu chứng là log ném {{IllegalArgumentException}} khi format. Nguyên nhân: dấu ngoặc lồng sai, hoặc dấu | trong choice không đúng. Cách sửa: giữ mẫu câu trong một khoá, test riêng từng mẫu.
+- **Dùng {{+}} nối chuỗi thay {{MessageFormat}}**: triệu chứng là câu tiếng Anh "1 files" sai ngữ pháp. Nguyên nhân: không có cơ chế số ít/nhiều. Cách sửa: dùng choice.
+- **Quên thoát dấu nháy đơn**: triệu chứng là chữ sau dấu {{'}} biến mất trong bản dịch tiếng Pháp/Ý. Nguyên nhân: {{MessageFormat}} hiểu {{'}} là thoát. Cách sửa: nhân đôi {{''}}.
+
+### Senior tip:
+Đừng để thông điệp dịch nằm rải rác trong code. Gom mọi mẫu câu vào một nơi (bundle), đặt tên khoá theo ngữ cảnh ({{email.greeting}}), và viết một bài test nhỏ duyệt qua tất cả locale bạn hỗ trợ để phát hiện khoá thiếu trước khi lên production. Một khoá thiếu ở bản vùng hiếm khi làm sập app, nhưng làm mất niềm tin người dùng.
+
+### Liên hệ phỏng vấn
+- Vì sao phải thử {{vi}} trước {{base}} khi {{vi_VN}} thiếu khoá? → Vì {{vi}} là bản dịch đúng ngôn ngữ, gần nghĩa nhất; base chỉ là lưới an toàn cuối, thường là ngôn ngữ mặc định của lập trình viên.
+- {{MessageFormat}} khác gì nối chuỗi bằng {{+}}? → Nó thay tham số theo vị trí và hỗ trợ số ít/nhiều (choice), còn {{+}} chỉ nối thô, không biết ngữ pháp số.
+- Làm sao biết một locale thiếu bản dịch? → Chủ động duyệt mọi locale yêu cầu với một bộ khoá chuẩn (test), vì fallback về base không ném lỗi, chỉ âm thầm hiển thị sai ngôn ngữ.
+`,
+  exercises: [{
+    title: 'MiniBundle: fallback vi_VN → vi → default → base và MessageFormat choice',
+    prompt: `Cài lớp {{MiniBundle}} nhận một {{Map<String, Map<String, String>>>}}: khoá ngoài là thẻ locale ({{vi_VN}}, {{vi}}, {{""}} là base), khoá trong là tên khoá → mẫu câu.
+
+- {{get(key, requested, defaultLocale)}}: duyệt ứng viên theo thứ tự requested đầy đủ → requested chỉ ngôn ngữ → defaultLocale đầy đủ → ngôn ngữ của default → base ({{""}}); trả mẫu câu của thẻ đầu tiên chứa khoá; nếu không thẻ nào có thì ném {{MissingResourceException}}.
+- {{format(key, requested, defaultLocale, args...)}}: lấy mẫu câu bằng {{get}} rồi format bằng {{MessageFormat}} với args.
+
+Test dùng {{Map.of}} để dựng bundle giả, kiểm tra fallback, ghi đè vùng, và choice số ít/nhiều.`,
+    starter: `import java.util.Locale;
+import java.util.Map;
+
+class MiniBundle {
+    private final Map<String, Map<String, String>> bundles;
+    MiniBundle(Map<String, Map<String, String>> bundles) { this.bundles = bundles; }
+    String get(String key, Locale requested, Locale defaultLocale) { throw new UnsupportedOperationException("TODO"); }
+    String format(String key, Locale requested, Locale defaultLocale, Object... args) { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `import java.util.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object a, Object b) {
+        if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b);
+    }
+    public static void main(String[] z) {
+        Map<String, Map<String, String>> bundles = new HashMap<>();
+        bundles.put("", Map.of("greeting", "Hello", "msg", "{0, choice, 0#khong co file|1#1 file|1<{0} files}"));
+        bundles.put("vi", Map.of("greeting", "Xin chao"));
+        bundles.put("vi_VN", Map.of("farewell", "Tam biet VN"));
+        MiniBundle b = new MiniBundle(bundles);
+
+        check("vi_VN roi ve vi", () -> eq("Xin chao", b.get("greeting", new Locale("vi", "VN"), Locale.ROOT)));
+        check("locale la roi ve base", () -> eq("Hello", b.get("greeting", new Locale("fr", "FR"), Locale.ROOT)));
+        check("vi_VN ghi de vi", () -> eq("Tam biet VN", b.get("farewell", new Locale("vi", "VN"), Locale.ROOT)));
+        check("default dung truoc base", () -> {
+            Map<String, Map<String, String>> bb = new HashMap<>();
+            bb.put("", Map.of("k", "base"));
+            bb.put("de", Map.of("k", "deutsch"));
+            MiniBundle m = new MiniBundle(bb);
+            eq("deutsch", m.get("k", new Locale("fr", "FR"), Locale.GERMANY));
+        });
+        check("choice 0", () -> eq("khong co file", b.format("msg", Locale.ROOT, Locale.ROOT, 0)));
+        check("choice 1", () -> eq("1 file", b.format("msg", Locale.ROOT, Locale.ROOT, 1)));
+        check("choice nhieu", () -> eq("5 files", b.format("msg", Locale.ROOT, Locale.ROOT, 5)));
+        check("thieu khoa nem loi", () -> {
+            try { b.get("nope", Locale.ROOT, Locale.ROOT); throw new AssertionError("expected"); }
+            catch (MissingResourceException ok) { }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `import java.text.MessageFormat;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.MissingResourceException;
+
+class MiniBundle {
+    private final Map<String, Map<String, String>> bundles;
+    MiniBundle(Map<String, Map<String, String>> bundles) { this.bundles = bundles; }
+
+    String get(String key, Locale requested, Locale defaultLocale) {
+        for (String tag : candidateTags(requested, defaultLocale)) {
+            Map<String, String> b = bundles.get(tag);
+            if (b != null && b.containsKey(key)) return b.get(key);
+        }
+        throw new MissingResourceException(key, "MiniBundle", key);
+    }
+
+    String format(String key, Locale requested, Locale defaultLocale, Object... args) {
+        return MessageFormat.format(get(key, requested, defaultLocale), args);
+    }
+
+    static List<String> candidateTags(Locale requested, Locale defaultLocale) {
+        List<String> tags = new ArrayList<>();
+        if (requested != null) {
+            addTag(tags, requested);
+            if (!requested.getCountry().isEmpty()) addTag(tags, new Locale(requested.getLanguage()));
+        }
+        if (defaultLocale != null) {
+            addTag(tags, defaultLocale);
+            if (!defaultLocale.getCountry().isEmpty()) addTag(tags, new Locale(defaultLocale.getLanguage()));
+        }
+        if (!tags.contains("")) tags.add("");
+        return tags;
+    }
+
+    static void addTag(List<String> tags, Locale l) {
+        String tag = l.getCountry().isEmpty() ? l.getLanguage() : l.getLanguage() + "_" + l.getCountry();
+        if (!tags.contains(tag)) tags.add(tag);
+    }
+}`,
+    hints: [
+      'Sinh danh sách thẻ theo thứ tự: requested đầy đủ, requested chỉ ngôn ngữ, default đầy đủ, ngôn ngữ default, rồi base rỗng; bỏ thẻ trùng.',
+      'format dùng MessageFormat.format(mẫu, args); mẫu choice có dạng {0, choice, 0#...|1#...|1<...}.'
+    ],
+    explain: `Chuỗi lùi đảm bảo khoá của vùng (vi_VN) thắng khoá của ngôn ngữ (vi) vì vi_VN được thử trước. Khi cả vi_VN và vi đều thiếu, code lùi về default rồi base (thẻ rỗng). Nếu không thẻ nào chứa khoá, ném MissingResourceException để caller biết thiếu bản dịch.
+
+MessageFormat.format thay tham số theo vị trí và hỗ trợ choice: 0# khớp giá trị 0, 1# khớp 1, 1< khớp mọi giá trị lớn hơn 1. Nhờ vậy một mẫu câu duy nhất phục vụ cả số ít lẫn số nhiều. Lỗi hay gặp là quên thoát dấu nháy đơn (phải viết '') và viết sai cú pháp lồng ngoặc.`
+  }],
+  check: [
+    {
+      q: 'Trong chuỗi lùi của ResourceBundle, khi locale {{vi_VN}} thiếu một khoá, Java thử gì tiếp theo?',
+      options: ['Ném MissingResourceException ngay', 'Thử {{vi}} (bỏ phần vùng), rồi locale mặc định, cuối cùng base', 'Thử {{en}} trước rồi mới {{vi}}', 'Dùng thẳng base, bỏ qua {{vi}}'],
+      answer: 1,
+      explain: 'Đáp án B đúng: thứ tự lùi là locale đầy đủ → chỉ ngôn ngữ → locale mặc định → base, nên vi_VN thiếu thì thử vi trước. A sai: chỉ ném khi cạn mọi ứng viên. C sai: en không nằm trong chuỗi lùi của vi. D sai: base là lưới an toàn cuối, không bỏ qua vi.'
+    },
+    {
+      q: 'Mẫu {{MessageFormat}} choice "{0, choice, 0#khong|1#1 file|1<{0} files}" với tham số 5 in ra gì?',
+      options: ['0#khong', '1 file', '5 files', 'Ném IllegalArgumentException'],
+      answer: 2,
+      explain: 'Đáp án C đúng: 5 lớn hơn 1 nên khớp nhánh 1<, và {0} được thay bằng 5 → "5 files". A sai: 0# chỉ khớp giá trị 0. B sai: 1# chỉ khớp đúng 1. D sai: cú pháp hợp lệ nên không ném lỗi.'
+    },
+    {
+      q: 'Vì sao nên dùng {{MessageFormat}} thay vì nối chuỗi bằng {{+}} cho thông báo có số lượng?',
+      options: ['Vì MessageFormat nhanh hơn luôn', 'Vì MessageFormat hỗ trợ số ít/nhiều (choice) và thay tham số theo vị trí, còn + chỉ nối thô', 'Vì + không dùng được với số', 'Vì MessageFormat tự dịch sang mọi ngôn ngữ'],
+      answer: 1,
+      explain: 'Đáp án B đúng: MessageFormat có choice để chọn dạng số ít/nhiều và thay tham số theo vị trí; + chỉ nối chuỗi, không biết ngữ pháp số. A sai: không phải vấn đề tốc độ. C sai: + nối được với số. D sai: MessageFormat không tự dịch, chỉ format theo mẫu bạn cung cấp.'
+    },
+    {
+      q: 'Một mẫu tiếng Pháp {{l\'eau}} in ra bị mất chữ sau dấu nháy. Vì sao?',
+      options: ['Vì MessageFormat coi dấu nháy đơn là ký tự thoát, phải viết {{l\'\'eau}}', 'Vì chuỗi quá dài', 'Vì thiếu tham số', 'Vì locale không hỗ trợ tiếng Pháp'],
+      answer: 0,
+      explain: 'Đáp án A đúng: MessageFormat dùng dấu nháy đơn để thoát, nên l\'eau bị hiểu là l + phần thoát, chữ sau biến mất; phải nhân đôi thành l\'\'eau. B/C/D sai: không liên quan độ dài, tham số hay locale.'
+    }
+  ],
+  related: ['core-019', 'core-062'], tags: ['ResourceBundle', 'MessageFormat', 'Locale', 'i18n', 'ChoiceFormat']
+},
+{
+  id: 'lesson-core-016', track: 'core', order: 16,
+  title: 'Bug locale: toUpperCase với tiếng Thổ Nhĩ Kỳ và parse số theo locale', level: 'senior', minutes: 30,
+  goals: [
+    'Giải thích vì sao toUpperCase không có Locale gây sai ở tiếng Thổ Nhĩ Kỳ (chữ i/I có dấu)',
+    'Luôn dùng Locale.ROOT khi chuẩn hoá mã kỹ thuật (mã giao dịch, mã sản phẩm)',
+    'Parse số tiền theo locale chỉ định bằng NumberFormat và kiểm tra đã đọc hết chuỗi',
+    'Tránh so sánh chuỗi định dạng tiền/ngày giữa các JDK vì dữ liệu CLDR khác nhau'
+  ],
+  body: `**Tóm tắt:** {{toUpperCase()}} không tham số dùng locale mặc định của máy, nên ở Thổ Nhĩ Kỳ chữ {{i}} hoa thành {{İ}} (I có dấu) chứ không phải {{I}}. Chuẩn hoá mã kỹ thuật phải dùng {{toUpperCase(Locale.ROOT)}}. Khi đọc số tiền, dấu phân cách thập phân và nhóm phụ thuộc locale: {{1.234,5}} là 1234.5 ở Đức nhưng {{1,234.5}} mới đúng ở Mỹ. Bài này bạn viết hàm chuẩn hoá mã bằng {{Locale.ROOT}} và hàm parse số tiền theo locale chỉ định, có kiểm tra đã đọc hết chuỗi.
+
+### toUpperCase và cái bẫy Thổ Nhĩ Kỳ
+Trong tiếng Thổ Nhĩ Kỳ, chữ {{i}} thường có hai dạng: {{ı}} (không dấu) và {{i}} (có dấu), và chữ hoa của {{i}} là {{İ}} (I có dấu), còn chữ hoa của {{ı}} là {{I}}. Vì vậy nếu bạn gọi {{toUpperCase()}} không tham số trên một máy đặt locale Thổ Nhĩ Kỳ, chuỗi {{istanbul}} sẽ thành {{İSTANBUL}} chứ không phải {{ISTANBUL}}. Mã kỹ thuật của bạn ({{IST-2024}}) bỗng dưng sai.
+
+Vì sao lại có locale mặc định? {{toUpperCase()}} không tham số gọi {{Locale.getDefault()}} — locale của hệ điều hành. Khi phần mềm chạy trên máy người dùng, locale đó có thể là bất kỳ. Cùng một đoạn code, chạy ở Việt Nam ra {{ISTANBUL}}, chạy ở Thổ Nhĩ Kỳ ra {{İSTANBUL}}. Đây là bug "chạy máy tôi thì đúng".
+
+Cách sửa: luôn truyền {{Locale.ROOT}} (locale rỗng, trung lập) khi chuẩn hoá mã máy đọc: {{code.toUpperCase(Locale.ROOT)}}. {{Locale.ROOT}} không có quy tắc ngôn ngữ đặc biệt, nên {{i}} luôn hoa thành {{I}}.
+
+~~~java
+System.out.println("istanbul".toUpperCase());                 // ISTANBUL (may VN)
+System.out.println("istanbul".toUpperCase(new Locale("tr"))); // İSTANBUL (I co dau)
+System.out.println("istanbul".toUpperCase(Locale.ROOT));      // ISTANBUL (luon dung)
+~~~
+
+### Parse số theo locale
+Số tiền viết khác nhau theo vùng. Ở Đức và phần lớn châu Âu, dấu chấm là phân cách nhóm, dấu phẩy là thập phân: {{1.234,5}} nghĩa là 1234.5. Ở Mỹ, ngược lại: {{1,234.5}} mới là 1234.5, còn {{1.234,5}} bị hiểu là 1234.5? Không — ở Mỹ {{1.234,5}} là vô nghĩa hoặc 1.234 rồi phần ",5" thừa. Vì vậy khi app nhận chuỗi từ người dùng, phải biết locale của họ để parse đúng.
+
+{{NumberFormat.getInstance(locale)}} cho ra bộ format/parse theo locale. Dùng {{parse}} với {{ParsePosition}} để biết đã đọc tới đâu; nếu vị trí không tới hết chuỗi thì có ký tự rác (ví dụ {{12abc}}), phải báo lỗi chứ không im lặng bỏ qua.
+
+~~~java
+NumberFormat nf = NumberFormat.getInstance(Locale.GERMANY);
+ParsePosition pos = new ParsePosition(0);
+Number n = nf.parse("1.234,5", pos);   // 1234.5
+System.out.println(n + " / doc het: " + (pos.getIndex() == "1.234,5".length()));
+~~~
+
+### Vì sao test phải deterministic giữa JDK 17 và 21
+Dữ liệu locale (CLDR — bộ dữ liệu ngôn ngữ của Unicode) thay đổi giữa các bản JDK. Một số ký hiệu tiền tệ, tên tháng, định dạng ngày có thể khác nhau giữa JDK 17 và 21. Vì vậy bài test **không** so sánh chuỗi định dạng ngày/tiền đầy đủ, mà chỉ kiểm **giá trị số** sau khi parse, và ký hiệu lấy từ {{DecimalFormatSymbols}} hoặc mẫu tự đặt. Cách này ổn định qua mọi JDK.
+
+### Cơ chế từng bước của parse an toàn
+1. **Chọn NumberFormat theo locale**: {{NumberFormat.getInstance(locale)}} quyết định dấu thập phân và nhóm.
+2. **Parse có kiểm soát vị trí**: {{nf.parse(text, pos)}} trả về số và cập nhật {{pos}} tới chỉ số sau ký tự cuối đã đọc.
+3. **So vị trí với độ dài**: nếu {{pos.getIndex() != text.length()}} thì còn ký tự chưa đọc → ném {{IllegalArgumentException}}.
+4. **Trả giá trị số**: {{n.doubleValue()}} cho double, hoặc dùng BigDecimal nếu cần chính xác tiền (xem bài BigDecimal).
+
+### Ví dụ đời thực
+Một cổng thanh toán nhận file CSV từ đối tác Đức với cột số tiền {{1.234,5}}. Code cũ parse bằng {{Double.parseDouble}} (luôn hiểu chấm là thập phân) với {{1.234,5}} ném {{NumberFormatException}}, không đọc được 1234.5. Sau khi sửa dùng {{NumberFormat.getInstance(Locale.GERMANY)}} với kiểm tra đọc hết chuỗi, tiền khớp 100%, và một test tự động chặn hồi quy.
+
+### Lỗi hay gặp trên production
+- **{{toUpperCase()}} không Locale**: triệu chứng là mã {{ISTANBUL}} sai trên máy locale Thổ Nhĩ Kỳ. Nguyên nhân: dùng locale mặc định. Cách sửa: {{toUpperCase(Locale.ROOT)}}.
+- **{{Double.parseDouble}} cho tiền theo locale**: triệu chứng là {{1.234,5}} ném {{NumberFormatException}} (không đọc được theo chuẩn Mỹ). Nguyên nhân: parse luôn theo chuẩn Mỹ, chấm là dấu thập phân và phẩy không hợp lệ. Cách sửa: {{NumberFormat.getInstance(locale)}}.
+- **Bỏ qua ký tự rác**: triệu chứng là {{12abc}} thành 12. Nguyên nhân: không kiểm {{ParsePosition}}. Cách sửa: so {{pos.getIndex()}} với độ dài.
+- **So chuỗi tiền đã format giữa hai JDK**: triệu chứng là test đỏ khi lên JDK 21 dù logic đúng. Nguyên nhân: CLDR đổi ký hiệu. Cách sửa: chỉ so giá trị số.
+
+### Senior tip:
+Với mọi thao tác nhạy cảm locale (hoa/thường, so sánh, parse, format), hãy hỏi "locale nào?" và truyền tường minh. Mặc định dùng {{Locale.ROOT}} cho mã máy, dùng locale người dùng cho nội dung hiển thị. Ghi quy tắc này vào code review checklist; bug locale không nổ exception nên rất dễ lọt.
+
+### Liên hệ phỏng vấn
+- Vì sao {{toUpperCase()}} không tham số nguy hiểm? → Nó dùng locale mặc định của máy, ở Thổ Nhĩ Kỳ i hoa thành İ, làm sai mã kỹ thuật; phải dùng {{Locale.ROOT}}.
+- Parse {{1.234,5}} thế nào cho đúng? → Dùng {{NumberFormat.getInstance}} theo locale (Đức: . nhóm, , thập phân) và kiểm tra {{ParsePosition}} đã đọc hết chuỗi.
+- Vì sao không so chuỗi định dạng tiền giữa các JDK? → Dữ liệu CLDR đổi ký hiệu giữa các bản, nên chỉ so giá trị số để test ổn định.
+`,
+  exercises: [{
+    title: 'LocaleUtils: chuẩn hoá mã bằng Locale.ROOT và parse tiền theo locale',
+    prompt: `Cài lớp {{LocaleUtils}} với hai hàm:
+
+- {{normalizeCode(code)}}: trả về chữ hoa của code bằng {{toUpperCase(Locale.ROOT)}} (không dùng locale mặc định), ném {{NullPointerException}} nếu code null. Nhờ ROOT, {{istanbul}} luôn thành {{ISTANBUL}} dù máy ở locale nào.
+- {{parseAmount(text, locale)}}: parse text thành số bằng {{NumberFormat.getInstance(locale)}} với {{ParsePosition}}; nếu không đọc hết chuỗi (còn ký tự rác) thì ném {{IllegalArgumentException}}; ném {{NullPointerException}} nếu text hoặc locale null.
+
+Test dùng locale Đức và Mỹ (dấu phân cách cố định, ổn định giữa JDK 17/21) và chỉ so giá trị số.`,
+    starter: `import java.util.Locale;
+
+class LocaleUtils {
+    static String normalizeCode(String code) { throw new UnsupportedOperationException("TODO"); }
+    static double parseAmount(String text, Locale locale) { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `import java.util.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object a, Object b) {
+        if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b);
+    }
+    static void eqD(double a, double b) {
+        if (Math.abs(a - b) > 1e-6) throw new AssertionError(a + " != " + b);
+    }
+    public static void main(String[] z) {
+        check("ROOT hoa i thanh I", () -> eq("ISTANBUL", LocaleUtils.normalizeCode("istanbul")));
+        check("hoa chuoi tron", () -> eq("K-19ABC", LocaleUtils.normalizeCode("k-19abc")));
+        check("parse de 1.234,5", () -> eqD(1234.5, LocaleUtils.parseAmount("1.234,5", Locale.GERMANY)));
+        check("parse us 1,234.5", () -> eqD(1234.5, LocaleUtils.parseAmount("1,234.5", Locale.US)));
+        check("parse us nhom lon", () -> eqD(1234567.5, LocaleUtils.parseAmount("1,234,567.5", Locale.US)));
+        check("ki tu rac bi tu choi", () -> {
+            try { LocaleUtils.parseAmount("12abc", Locale.US); throw new AssertionError("expected"); }
+            catch (IllegalArgumentException ok) { }
+        });
+        check("null text nem NPE", () -> {
+            try { LocaleUtils.parseAmount(null, Locale.US); throw new AssertionError("expected"); }
+            catch (NullPointerException ok) { }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `import java.text.NumberFormat;
+import java.text.ParsePosition;
+import java.util.Locale;
+import java.util.Objects;
+
+class LocaleUtils {
+    static String normalizeCode(String code) {
+        Objects.requireNonNull(code, "code");
+        return code.toUpperCase(Locale.ROOT);
+    }
+    static double parseAmount(String text, Locale locale) {
+        Objects.requireNonNull(text, "text");
+        Objects.requireNonNull(locale, "locale");
+        NumberFormat nf = NumberFormat.getInstance(locale);
+        ParsePosition pos = new ParsePosition(0);
+        Number n = nf.parse(text, pos);
+        if (n == null || pos.getIndex() != text.length()) {
+            throw new IllegalArgumentException("khong parse duoc so tien: " + text);
+        }
+        return n.doubleValue();
+    }
+}`,
+    hints: [
+      'normalizeCode dùng code.toUpperCase(Locale.ROOT) để i luôn hoa thanh I, khong phu thuoc locale may.',
+      'parseAmount dung NumberFormat.getInstance(locale) roi parse(text, pos); so pos.getIndex() voi text.length() de phat hien ky tu rac.'
+    ],
+    explain: `toUpperCase khong tham so dung locale mac dinh, o Tho Nhi Ky i hoa thanh İ (I co dau) lam sai ma ky thuat; Locale.ROOT bo qua moi quy tac ngon ngu nen i luon thanh I.
+
+parseAmount dung NumberFormat theo locale: o Duc dau cham la nhom, dau phay la thap phan, nen 1.234,5 la 1234.5; o My thi nguoc lai. ParsePosition cho biet da doc toi dau; neu chua het chuoi thi co ky tu rac va phai nem IllegalArgument. Test chi so gia tri so vi du lieu CLDR (ky hieu dinh dang) khac nhau giua JDK 17 va 21.`
+  }],
+  check: [
+    {
+      q: 'Vì sao {{toUpperCase()}} không tham số có thể làm sai mã {{ISTANBUL}}?',
+      options: ['Vì máy locale Thổ Nhĩ Kỳ hoa i thành İ (I có dấu), nên phải dùng {{toUpperCase(Locale.ROOT)}}', 'Vì toUpperCase luôn sai với chữ Istanbul', 'Vì Java 17 bỏ toUpperCase', 'Vì chuỗi quá ngắn'],
+      answer: 0,
+      explain: 'Đáp án A đúng: toUpperCase không tham số dùng locale mặc định; ở Thổ Nhĩ Kỳ i hoa thành İ, làm mã sai; Locale.ROOT trung lập nên i luôn thành I. B/C/D sai: không phải lỗi cố hữu, không bị bỏ, không do độ dài.'
+    },
+    {
+      q: '{{NumberFormat.getInstance(Locale.GERMANY)}} parse {{1.234,5}} ra bao nhiêu?',
+      options: ['1.234', '1234.5', '1.2345', 'Ném lỗi'],
+      answer: 1,
+      explain: 'Đáp án B đúng: ở Đức dấu chấm là phân cách nhóm, dấu phẩy là thập phân, nên 1.234,5 = 1234.5. A sai: đó là hiểu nhầm dấu chấm là thập phân. C/D sai: parse hợp lệ, không ném lỗi.'
+    },
+    {
+      q: 'Khi parse {{12abc}} bằng NumberFormat, làm sao phát hiện có ký tự rác?',
+      options: ['Không cần, cứ lấy số 12', 'So {{ParsePosition.getIndex()}} với độ dài chuỗi, nếu nhỏ hơn thì có rác', 'Dùng Double.parseDouble', 'Bắt mọi exception rồi trả 0'],
+      answer: 1,
+      explain: 'Đáp án B đúng: parse dừng ở "12", pos.getIndex() = 2 < 5, nên còn "abc" là rác, phải báo lỗi. A sai: bỏ qua rác che lỗi dữ liệu. C sai: parseDouble cũng không phát hiện. D sai: trả 0 làm sai tiền âm thầm.'
+    },
+    {
+      q: 'Vì sao test không so sánh chuỗi tiền đã format đầy đủ giữa JDK 17 và 21?',
+      options: ['Vì dữ liệu CLDR (ký hiệu locale) khác nhau giữa các bản JDK, nên chỉ so giá trị số để ổn định', 'Vì chuỗi tiền luôn sai', 'Vì Java không format được tiền', 'Vì test không cần kiểm tra gì'],
+      answer: 0,
+      explain: 'Đáp án A đúng: CLDR thay đổi ký hiệu/định dạng giữa các JDK, so chuỗi sẽ đỏ oan; so giá trị số luôn ổn định. B/C/D sai: format được, và test vẫn phải kiểm tra giá trị.'
+    }
+  ],
+  related: ['core-019', 'core-062'], tags: ['Locale', 'toUpperCase', 'NumberFormat', 'ParsePosition', 'i18n']
 }
 );
