@@ -6696,66 +6696,66 @@ Dịch vụ trích xuất thông tin từ hóa đơn xử lý 100.000 yêu cầu
   id: 'ai-101',
   topic: 'ai',
   level: 'senior',
-  q: 'Luu luong ung dung LLM tang gap muoi lan, chi phi cung theo. Lam sao giam chi phi khong giam chat luong: routing model, cache, prompt ngan hon, batch, va gioi han theo tenant?',
-  a: `**Tóm tắt:** Khi luu luong tang gap muoi lan, chi phi LLM co the tang gap muoi va hon neu khong can thiep. Viec tiet kiem hieu qua nhat thong thu la giam so token khong can thiet, dung cache cho cau hoi lap lai, chon model nho cho tac vu don gian, xu ly batch cong viec khong khan cap, va gioi han chi phi theo moi khach hang. Nhen do truoc khi toi uu, neu khong hy sinh chat luong ma khong biet minh duoc bao nhieu.
+  q: 'Lưu lượng ứng dụng LLM tăng gấp mười lần, chi phí cũng theo. Làm sao giảm chi phí mà không giảm chất lượng: routing model, cache, prompt ngắn hơn, batch, và giới hạn theo tenant?',
+  a: `**Tóm tắt:** Khi lưu lượng tăng gấp mười lần, chi phí LLM có thể tăng gấp mười lần hoặc hơn nếu không can thiệp. Cách tiết kiệm hiệu quả nhất thường là giảm số token không cần thiết, dùng cache cho câu hỏi lặp lại, chọn model nhỏ cho tác vụ đơn giản, xử lý batch cho công việc không khẩn cấp, và giới hạn chi phí theo từng khách hàng. Hãy đo trước khi tối ưu, nếu không sẽ hy sinh chất lượng mà không biết mình được bao nhiêu.
 
-### Do truoc khi toi uu
-- **Cái gì**: thu thuat so lieu thuc the: so yeu cau moi ngay, so token dau vao/dau ra moi yeu cau, chi phi moi yeu cau, do tre p95, phan bo theo moi khach hang (tenant).
-- **Vì sao can**: khong biet phan nao tieu nhieu, nen khong biet cat o dau. Mot tinh nang it dung nhung prompt dai co the tieu nhieu hon tinh nang hay dung nhung prompt ngan.
-- **Hoat dong the nao**: moi yeu cau LLM ghi ma tenant, so token dau vao/dau ra, thoi gian va chi phi tuong tu. Xem bang tong hop hang ngay de tim phan lon chi phi.
+### Đo trước khi tối ưu
+- **Cái gì**: thu thập số liệu thực tế: số yêu cầu mỗi ngày, số token đầu vào/đầu ra mỗi yêu cầu, chi phí mỗi yêu cầu, độ trễ p95, phân bổ theo từng khách hàng (tenant).
+- **Vì sao cần**: không biết phần nào tốn nhiều thì không biết cắt ở đâu. Một tính năng ít dùng nhưng prompt dài có thể tốn nhiều hơn tính năng hay dùng nhưng prompt ngắn.
+- **Hoạt động thế nào**: mỗi yêu cầu LLM ghi mã tenant, số token đầu vào/đầu ra, thời gian và chi phí tương ứng. Xem bảng tổng hợp hằng ngày để tìm phần lớn chi phí.
 
-### Chon model theo moi buoc (model routing)
-- **Cái gì**: khong phai moi yeu cau deu can model lon va dat. Phan loai do kho truoc, chi gui yeu cau kho len model manh.
-- **Hoat dong the nao**: yeu cau don gian (phan loai email, trich xuat ma don hang) dung model nho/re; yeu cau phuc tap (tu van nhieu buoc, lap luan) dung model lon. Co the dung chinh model nho de phan loai muc do kho.
-- **Luu y**: sau khi doi model cho mot buoc, phai chay eval de dam bao chat luong khong tuot (xem cau ai-065, ai-099).
+### Chọn model theo mỗi bước (model routing)
+- **Cái gì**: không phải mọi yêu cầu đều cần model lớn và đắt. Phân loại độ khó trước, chỉ gửi yêu cầu khó lên model mạnh.
+- **Hoạt động thế nào**: yêu cầu đơn giản (phân loại email, trích xuất mã đơn hàng) dùng model nhỏ/rẻ; yêu cầu phức tạp (tư vấn nhiều bước, lập luận) dùng model lớn. Có thể dùng chính model nhỏ để phân loại mức độ khó.
+- **Lưu ý**: sau khi đổi model cho một bước, phải chạy eval để đảm bảo chất lượng không tụt (xem câu ai-065, ai-099).
 
-### Cache cau tra loi
-- **Cache chinh xac (exact cache)**: luu cau tra loi theo khoa la noi dung cau hoi + model + tham so. Cau hoi giong nhau nhan cau tra loi da co, khong goi LLM. Huu ich cho cau hoi thuong gap (FAQ).
-- **Cache ngữ nghĩa (semantic cache)**: dung embedding de tim cau hoi da tra loi gan nghia. Huu ich cho FAQ, nhung phai dat nguong do gong cao va thoi gian het han (TTL), neu khong se tra loi sai cho cau hoi gan gong nhung nghia khac.
-- Cache phai kem ma tenant de khach A khong nhan cau tra loi cua khach B.
+### Cache câu trả lời
+- **Cache chính xác (exact cache)**: lưu câu trả lời theo khóa là nội dung câu hỏi + model + tham số. Câu hỏi giống nhau nhận câu trả lời đã có, không gọi LLM. Hữu ích cho câu hỏi thường gặp (FAQ).
+- **Cache ngữ nghĩa (semantic cache)**: dùng embedding để tìm câu hỏi đã trả lời gần nghĩa. Hữu ích cho FAQ, nhưng phải đặt ngưỡng độ giống cao và thời gian hết hạn (TTL), nếu không sẽ trả lời sai cho câu hỏi gần giống nhưng nghĩa khác.
+- Cache phải kèm mã tenant để khách A không nhận câu trả lời của khách B.
 
-### Prompt ngan hon
-- Bo vi du few-shot khong con can, rut gion lenh he thong, chi lay doan tai lieu lien quan sau re-ranking (top 3-5 khong phai 20).
-- Gioi han so token dau ra (max_tokens) phu hop; dau ra dai la chi phi dat nhat.
-- Token la don vi van text sau khi may cat van ban; tieng Viet thong thu tieu nhieu token hon tieng Anh cung noi dung.
+### Prompt ngắn hơn
+- Bỏ ví dụ few-shot không còn cần, rút gọn lệnh hệ thống, chỉ lấy đoạn tài liệu liên quan sau re-ranking (top 3-5 chứ không phải 20).
+- Giới hạn số token đầu ra (max_tokens) hợp lý; đầu ra dài là chi phí đắt nhất.
+- Token là đơn vị văn bản sau khi máy cắt văn bản; tiếng Việt thường tốn nhiều token hơn tiếng Anh cùng nội dung.
 
-### Batch cho cong viec khong khan cap
-- **Batch API** (neu nha cung cap ho tro): gui nhieu yeu cau trong mot cuoc goi, re hon cuoc goi biet liet, nhung cham hon (ket qua sau vay phut den vay gio). Phu hop phan tich backlog, tom tat tai lieu cu.
-- Khong goi LLM trong vong lap xu ly tung ban ghi mot; gom thanh mot yeu cau co cau truc neu co the.
+### Batch cho công việc không khẩn cấp
+- **Batch API** (nếu nhà cung cấp hỗ trợ): gửi nhiều yêu cầu trong một lần gọi, rẻ hơn gọi lẻ từng cái, nhưng chậm hơn (kết quả sau vài phút đến vài giờ). Phù hợp phân tích backlog, tóm tắt tài liệu cũ.
+- Không gọi LLM trong vòng lặp xử lý từng bản ghi một; gom thành một yêu cầu có cấu trúc nếu có thể.
 
-### Gioi han theo tenant (quota)
+### Giới hạn theo tenant (quota)
 - Mỗi khách hàng có ngân sách chi phí hoặc token mỗi ngày/tháng; khi vượt, từ chối hoặc chuyển hạng chờ, không cho một khách dồn tải toàn bộ.
-- Canh bao khi chi phi dot bien (vi du mot khach mo ra 10 lan binh thuong).
+- Cảnh báo khi chi phí đột biến (ví dụ một khách mở ra 10 lần bình thường).
 
-### Bang uu tien toi uu tai gap muoi lan luu luong
-| Buoc | Tac dong den chi phi | Ru ro |
+### Bảng ưu tiên tối ưu khi gấp mười lần lưu lượng
+| Bước | Tác động đến chi phí | Rủi ro |
 |---|---|---|
-| Gioi han ngon ngu va dau ra | Cao | Thap |
-| Cache cau hoi lap lai | Cao voi FAQ | Thap |
-| Model nho cho tac vu don gian | Cao | Trung binh (chat luong) |
-| Batch cong viec khong khan cap | Cao cho tac vu nen | Không gấp |
-| Gioi han theo tenant | Cao khi co khach lon | Trung binh (trai nghiem) |
+| Giới hạn ngôn ngữ và đầu ra | Cao | Thấp |
+| Cache câu hỏi lặp lại | Cao với FAQ | Thấp |
+| Model nhỏ cho tác vụ đơn giản | Cao | Trung bình (chất lượng) |
+| Batch công việc không khẩn cấp | Cao cho tác vụ nền | Không gấp |
+| Giới hạn theo tenant | Cao khi có khách lớn | Trung bình (trải nghiệm) |
 
-### Loi hay gap
-- Toi uu model truoc khi do: khong biet minh da dich giao chat luong bao nhieu.
-- Cache khong kem ma tenant: khach A nhan cau tra loi cua khach B.
-- Semantic cache nguong qua thap: tra loi tu tin cho cau hoi khac nghia.
-- Gioi han max_tokens qua nho: cau tra loi bi cat giua cau hoac JSON hong.
-- Khong gioi han theo tenant: mot khach tao ra phan lon chi phi.
+### Lỗi hay gặp
+- Tối ưu model trước khi đo: không biết mình đã dịch chuyển chất lượng bao nhiêu.
+- Cache không kèm mã tenant: khách A nhận câu trả lời của khách B.
+- Semantic cache ngưỡng quá thấp: trả lời tự tin cho câu hỏi khác nghĩa.
+- Giới hạn max_tokens quá nhỏ: câu trả lời bị cắt giữa câu hoặc JSON hỏng.
+- Không giới hạn theo tenant: một khách tạo ra phần lớn chi phí.
 
-### Vi du doi thuc
-Ung dung chat bot noi bo tu 500 len 5.000 nguoi duoc moi ngay (tang gap muoi lan ve danh sach nguoi dung, nhung so cuoc tro chuyen tang gap muoi hai lan su dung nhieu hon). Chi phi LLM tuong tu tu 15.000.000 dong/thang len gan 200.000.000 dong neu khong thay doi. Doi ap dung: gioi han ngon ngu top 5 doan, cache cau hoi pho bien, dung model nho cho phan loai va model lon chi cho tu van phuc tap, va quota 200.000 token/khach/ngay. Ket qua duoc do: chi phi vao khoang 65.000.000 dong/thang (giam hon mot nua so voi du bao chua toi uu), ty le cau tra loi dung khong thay doi đánh giá trên bộ kiểm tra 1.000 cau. (So lieu minh hoa, tuong tu mo hinh va nha cung cap.)
+### Ví dụ đời thực
+Ứng dụng chat bot nội bộ từ 500 lên 5.000 người dùng mỗi ngày (tăng gấp mười lần về danh sách người dùng, nhưng số cuộc trò chuyện tăng gấp mười hai lần vì dùng nhiều hơn). Chi phí LLM tương tự từ 15.000.000 đồng/tháng lên gần 200.000.000 đồng nếu không thay đổi. Đội áp dụng: giới hạn ngôn ngữ top 5 đoạn, cache câu hỏi phổ biến, dùng model nhỏ cho phân loại và model lớn chỉ cho tư vấn phức tạp, và quota 200.000 token/khách/ngày. Kết quả đo được: chi phí vào khoảng 65.000.000 đồng/tháng (giảm hơn một nửa so với dự báo chưa tối ưu), tỷ lệ câu trả lời đúng không thay đổi đánh giá trên bộ kiểm tra 1.000 câu. (Số liệu minh họa, tương tự mô hình và nhà cung cấp.)
 
 ### Trả lời mẫu khi phỏng vấn
-"Em khuyen do truoc khi toi uu: xem chi phi theo tung khach hang va tung tinh nang de biet phan nao tieu nhieu nhat. Khi luu luong tang gap muoi lan, cac viec tiet kiem nho cung dan thanh lon. Em se ap dung theo thu tu: giam ngon ngu va gioi han dau ra, cache cau hoi lap lai, dung model nho cho tac vu don gian va model lon cho tac vu kho, xu ly cong viec khong khan cap bang batch, va dat gioi han chi phi theo tung khach hang. Moi thay doi model phai chay lai danh gia chat luong truoc. Trong vi du thuc them, viec nay giup chi phi tang gap muoi lan luu luong chi tang mot nua thay vi tang gap muoi, va chat luong van on dinh tren bo kiem tra."
+"Em khuyên đo trước khi tối ưu: xem chi phí theo từng khách hàng và từng tính năng để biết phần nào tốn nhiều nhất. Khi lưu lượng tăng gấp mười lần, các việc tiết kiệm nhỏ cũng dồn thành lớn. Em sẽ áp dụng theo thứ tự: giảm ngôn ngữ và giới hạn đầu ra, cache câu hỏi lặp lại, dùng model nhỏ cho tác vụ đơn giản và model lớn cho tác vụ khó, xử lý công việc không khẩn cấp bằng batch, và đặt giới hạn chi phí theo từng khách hàng. Mọi thay đổi model phải chạy lại đánh giá chất lượng trước. Trong ví dụ thực tế, việc này giúp chi phí khi lưu lượng tăng gấp mười lần chỉ tăng một nửa thay vì tăng gấp mười, và chất lượng vẫn ổn định trên bộ kiểm tra."
 
-> Senior tip: O quy mo lon, 60-80% chi phi LLM thuong nam o ngon ngu dai va dau ra dai. Cat hai cho nay thong thu hieu qua hon viec doi model, va ru ro thap hon.
+> Senior tip: Ở quy mô lớn, 60-80% chi phí LLM thường nằm ở ngôn ngữ dài và đầu ra dài. Cắt hai chỗ này thường hiệu quả hơn việc đổi model, và rủi ro thấp hơn.
 
 `,
   follow: [
-    'Vi sao nen do chi phi theo tung khach hang truoc khi toi uu?',
+    'Vì sao nên đo chi phí theo từng khách hàng trước khi tối ưu?',
     'Cache ngữ nghĩa có rủi ro gì và bạn đặt ngưỡng độ giống ra sao?',
-    'Khi luu luong tang gap muoi lan, buoc dau tien ban lam gi?'
+    'Khi lưu lượng tăng gấp mười lần, bước đầu tiên bạn làm gì?'
   ],
   tags: ['cost', 'latency', 'caching', 'model routing', 'quota']
 },
@@ -9631,53 +9631,53 @@ Tôi thiết kế vòng lặp human-in-the-loop gồm năm thành phần: phát 
   topic: 'ai',
   level: 'senior',
   q: 'Service Spring Boot dùng ChatClient của Spring AI để trích xuất lệnh bảo trì từ tin nhắn khách hàng thành Java record. Bạn khai báo record, gắn Bean Validation, gọi entity(), và xử lý trường model thiếu hoặc sai thông tin thế nào mà không làm sập ứng dụng?',
-  a: `**Tóm tắt:** ChatClient.prompt().user(...).call().entity(MaintenanceOrder.class) buoc model tra ve Java record theo schema JSON ma Spring AI sinh tu record. Spring AI chi chuyen doi JSON thanh record — no **KHONG** ep rang buoc Bean Validation (@NotNull, @NotBlank...). Ban phai bat ngoai chuyen doi khi model tra sai schema, va chay Validator cua Jakarta Validation sau khi nhan record de bat truong thieu hoac sai, roi chuyen thanh thong bao nghiep vu thay de de exception lan ra ngoai. Lệnh bảo trì có thể thiếu ngày, sai mã phòng ban, hoặc mô tả rỗng — tất cả phải được phát hiện và xử lý rõ ràng.
+  a: `**Tóm tắt:** ChatClient.prompt().user(...).call().entity(MaintenanceOrder.class) buộc model trả về Java record theo schema JSON mà Spring AI sinh từ record. Spring AI chỉ chuyển đổi JSON thành record — nó **KHÔNG** ép ràng buộc Bean Validation (@NotNull, @NotBlank...). Bạn phải bọc ngoại lệ chuyển đổi khi model trả sai schema, và chạy Validator của Jakarta Validation sau khi nhận record để bắt trường thiếu hoặc sai, rồi chuyển thành thông báo nghiệp vụ thay vì để ngoại lệ lan ra ngoài. Lệnh bảo trì có thể thiếu ngày, sai mã phòng ban, hoặc mô tả rỗng — tất cả phải được phát hiện và xử lý rõ ràng.
 
 ### Khai báo record và Bean Validation
 
-Record mô tả lệnh bảo trì với các trường bắt buộc và ràng buộc. Các annotation Bean Validation (@NotNull, @NotBlank, @PastOrPresent, @Size) ghi ràng buộc lên record, nhung Spring AI **KHONG** tu dong ep chung trong qua trinh deserialize. Spring AI chi chuyen doi JSON thanh record: truong thieu thanh null, sai kieu thanh loi chuyen doi. Ban phai chay Validator cua Jakarta Validation minh than sau khi .entity() tra ve, roi bat ConstraintViolationException minh khoi tao de thong bao truong nao loi.
+Record mô tả lệnh bảo trì với các trường bắt buộc và ràng buộc. Các annotation Bean Validation (@NotNull, @NotBlank, @PastOrPresent, @Size) ghi ràng buộc lên record, nhưng Spring AI **KHÔNG** tự động ép chúng trong quá trình deserialize. Spring AI chỉ chuyển đổi JSON thành record: trường thiếu thành null, sai kiểu thành lỗi chuyển đổi. Bạn phải chạy Validator của Jakarta Validation mình thân sau khi .entity() trả về, rồi bắt ConstraintViolationException mình khởi tạo để thông báo trường nào lỗi.
 
-Vi du: model tra ve {"department": "KTC"} (thieu scheduledDate). Spring AI chua tra exception (scheduledDate = null) cho den khi ban goi validator.validate(order). Vay moi lan xu ly, ban phai validate minh than truoc khi luu database.
+Ví dụ: model trả về {"department": "KTC"} (thiếu scheduledDate). Spring AI chưa trả exception (scheduledDate = null) cho đến khi bạn gọi validator.validate(order). Vậy mỗi lần xử lý, bạn phải validate mình thân trước khi lưu database.
 
 ~~~java
 public record MaintenanceOrder(
-    @NotBlank(message = "Ma phong ban khong duoc de trong")
+    @NotBlank(message = "Mã phòng ban không được để trống")
     String department,
-    @NotNull(message = "Ngay bao tri la bat buoc")
+    @NotNull(message = "Ngày bảo trì là bắt buộc")
     java.time.LocalDate scheduledDate,
-    @NotBlank(message = "Mo tai cong viec khong duoc de trong")
-    @Size(max = 500, message = "Mo tai qua dai")
+    @NotBlank(message = "Mô tả công việc không được để trống")
+    @Size(max = 500, message = "Mô tả quá dài")
     String description
 ) {}
 ~~~
 
-### Goi ChatClient.entity()
+### Gọi ChatClient.entity()
 
 ~~~java
 MaintenanceOrder order = chatClient.prompt()
-    .user("Trich xuat lenh bao tri tu: " + userMessage)
+    .user("Trích xuất lệnh bảo trì từ: " + userMessage)
     .call()
     .entity(MaintenanceOrder.class);
 ~~~
 
-Luu nguyen thu tu: **.call()** moi **.entity()** — .entity() la phuong thuc tren doi tuong tra ve cua .call(), khong phai noi truoc .call().
+Lưu nguyên thứ tự: **.call()** mới **.entity()** — .entity() là phương thức trên đối tượng trả về của .call(), không phải đứng trước .call().
 
-Neu model tra ve JSON khong khop schema, hoac JSON sai kieu, Spring AI nem ngoai chuyen doi khi .entity() chay. Bat ngoai nay o phia service va chuyen thanh thong bao nghiep vu. Khong can dan theo class ngoai cu the — bat Exception va doc ly do trong ex.getMessage() la du.
+Nếu model trả về JSON không khớp schema, hoặc JSON sai kiểu, Spring AI ném ngoại lệ chuyển đổi khi .entity() chạy. Bắt ngoại lệ này ở phía service và chuyển thành thông báo nghiệp vụ. Không cần dàn theo class ngoài cụ thể — bắt Exception và đọc lý do trong ex.getMessage() là đủ.
 
-### Xu ly thieu truong va sai du lieu
+### Xử lý thiếu trường và sai dữ liệu
 
-Khong bat exception chung chung. Phan biet:
+Không bắt exception chung chung. Phân biệt:
 
-- Loi parse (model khong tra JSON dung schema): thong bao nguoi dung cung cap lai thong tin ro rang hon.
-- Loi validation (truong thieu, sai dinh dang): liet ke truong nao bi loi va yeu cau bo sung.
-- Loi provider (timeout, 429, 503): retry co gioi han hoac chuyen sang xu ly thu cong.
+- Lỗi parse (model không trả JSON đúng schema): thông báo người dùng cung cấp lại thông tin rõ ràng hơn.
+- Lỗi validation (trường thiếu, sai định dạng): liệt kê trường nào bị lỗi và yêu cầu bổ sung.
+- Lỗi provider (timeout, 429, 503): retry có giới hạn hoặc chuyển sang xử lý thủ công.
 
 ~~~java
 public MaintenanceOrder extract(String input) {
     Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
     try {
         MaintenanceOrder order = chatClient.prompt()
-            .user("Trich xuat lenh bao tri tu: " + input)
+            .user("Trích xuất lệnh bảo trì từ: " + input)
             .call()
             .entity(MaintenanceOrder.class);
         Set<ConstraintViolation<MaintenanceOrder>> violations = validator.validate(order);
@@ -9685,34 +9685,34 @@ public MaintenanceOrder extract(String input) {
             String fields = violations.stream()
                 .map(v -> v.getPropertyPath() + ": " + v.getMessage())
                 .collect(Collectors.joining("; "));
-            throw new InvalidMaintenanceRequestException("Thong tin lenh bao tri chua day du hoac sai: " + fields);
+            throw new InvalidMaintenanceRequestException("Thông tin lệnh bảo trì chưa đầy đủ hoặc sai: " + fields);
         }
         return order;
     } catch (Exception ex) {
-        throw new InvalidMaintenanceRequestException("Model khong trich xuat duoc lenh bao tri. Vui long cung cap ngay va mo tai ro rang hon.", ex);
+        throw new InvalidMaintenanceRequestException("Model không trích xuất được lệnh bảo trì. Vui lòng cung cấp ngày và mô tả rõ ràng hơn.", ex);
     }
 }
 ~~~
 
-Khong de exception ngoi tran ra controller. Chuyen thanh loi nghiep vu co thong bao than thien, ghi log chi tiet cho lap trinh vien.
+Không để exception ngồi tràn ra controller. Chuyển thành lỗi nghiệp vụ có thông báo thân thiện, ghi log chi tiết cho lập trình viên.
 
-### Khong tien model hoan toan
+### Không tin model hoàn toàn
 
-Model co the tra ve ngay trong tuong lai, ma phong ban khong ton tai, hoac mo tai ngan hon mot tu. Bean Validation chi bat rang buoc khai bao; kiem tra nghiep vu (ma phong ban co thuc, ngay khong phai cuoi tuan) phai chay sau khi parse, truoc khi luu vao database.
+Model có thể trả về ngày trong tương lai, mã phòng ban không tồn tại, hoặc mô tả ngắn hơn một từ. Bean Validation chỉ bắt ràng buộc khai báo; kiểm tra nghiệp vụ (mã phòng ban có thật, ngày không phải cuối tuần) phải chạy sau khi parse, trước khi lưu vào database.
 
-### Vi du doi thuc
+### Ví dụ đời thực
 
-He thong tiep nhan yeu cau bao tri may san xuat, 200 tin nhan/ngay. Ban dau service parse JSON thu cong va bo qua truong sai, dan toi 8% lenh thieu ngay bao tri duoc tao voi ngay mac dinh hom nay, ky su den cham hoac sai ca. Them ChatClient.call().entity() voi cac rang buoc tren record, chay Validator minh than sau .entity() va bat loi truong thieu/sai. Ty le lenh thieu ngay giam xuong 0,3%, va thong bao loi cu the giup nguoi dung sua ngay trong cung phien. Day la so lieu minh hoa, can do tren he thong thuc.
+Hệ thống tiếp nhận yêu cầu bảo trì máy sản xuất, 200 tin nhắn/ngày. Ban đầu service parse JSON thủ công và bỏ qua trường sai, dẫn tới 8% lệnh thiếu ngày bảo trì được tạo với ngày mặc định hôm nay, kỹ sư đến chậm hoặc sai cả. Thêm ChatClient.call().entity() với các ràng buộc trên record, chạy Validator mình thân sau .entity() và bắt lỗi trường thiếu/sai. Tỷ lệ lệnh thiếu ngày giảm xuống 0,3%, và thông báo lỗi cụ thể giúp người dùng sửa ngay trong cùng phiên. Đây là số liệu minh họa, cần đo trên hệ thống thực.
 
-### Tra loi mau khi pham van
+### Trả lời mẫu khi phỏng vấn
 
-Toi dung ChatClient.call().entity() de bat model tra ve Java record co schema ro rang, ke Validator cua minh than de bat truong thieu hoac sai dinh dang ngay sau khi .entity(). Khi model tra ve JSON khong khop schema, Spring AI nem ngoai chuyen doi, toi bat va chuyen thanh thong bao nghiep vu ro rang: truong nao thieu, sai kieu gi, yeu cau nguoi dung bo sung. Toi khong de exception tran ra ngoai, va khong tien model ve ngay hoac ma phong ban — kiem tra nghiep vu tiep theo truoc khi luu. Neu provider loi hoac timeout, toi retry co gioi han hoac chuyen sang xu ly thu cong. Muc toi la khong bao gi tao lenh bao tri voi du lieu khong hop le, cung khong lam sap ung dung do loi cua model.
+Tôi dùng ChatClient.call().entity() để bắt model trả về Java record có schema rõ ràng, kèm Validator của mình thân để bắt trường thiếu hoặc sai định dạng ngay sau khi .entity(). Khi model trả về JSON không khớp schema, Spring AI ném ngoại lệ chuyển đổi, tôi bắt và chuyển thành thông báo nghiệp vụ rõ ràng: trường nào thiếu, sai kiểu gì, yêu cầu người dùng bổ sung. Tôi không để exception tràn ra ngoài, và không tin model về ngày hoặc mã phòng ban — kiểm tra nghiệp vụ tiếp theo trước khi lưu. Nếu provider lỗi hoặc timeout, tôi retry có giới hạn hoặc chuyển sang xử lý thủ công. Mục tiêu là không bao giờ tạo lệnh bảo trì với dữ liệu không hợp lệ, cũng không làm sập ứng dụng do lỗi của model.
 
-> Senior tip: Bean Validation bat sai khai bao, khong bat sai nghiep vu. Luon them kiem tra domain (ma phong ban ton tai, ngay khong trung nghi le) sau khi parse thanh cong truoc khi ghi vao database.`,
+> Senior tip: Bean Validation bắt sai khai báo, không bắt sai nghiệp vụ. Luôn thêm kiểm tra domain (mã phòng ban tồn tại, ngày không trùng nghỉ lễ) sau khi parse thành công trước khi ghi vào database.`,
   follow: [
-    'Ban xu ly truong hop model tra ve them truong khong co trong record ra sao?',
-    'Neu Bean Validation bi bo qua do cau hinh Spring AI, ban bao ve du lieu nhu the nao?',
-    'Khi model lien tra ve JSON sai schema cho cung mot dau vao, ban chuyen sang cach nao?'
+    'Bạn xử lý trường hợp model trả về thêm trường không có trong record ra sao?',
+    'Nếu Bean Validation bị bỏ qua do cấu hình Spring AI, bạn bảo vệ dữ liệu như thế nào?',
+    'Khi model liên trả về JSON sai schema cho cùng một đầu vào, bạn chuyển sang cách nào?'
   ],
   tags: ['spring-ai', 'chatclient', 'entity', 'bean-validation', 'structured-output']
 },
@@ -9720,70 +9720,70 @@ Toi dung ChatClient.call().entity() de bat model tra ve Java record co schema ro
   id: 'ai-145',
   topic: 'ai',
   level: 'senior',
-  q: 'Ban khai bao @Tool cho agent kiem tra ton kho hang hoa. Agent nhan ma don hang va co the truyen userId tu model. Tai sao ban khong duoc tin userId ma model dua vao tham so tool, va ban kiem tra quyen truy cap nhu the nao o server truoc khi goi repository?',
-  a: `**Tom tat:** userId trong tham so tool do model de xuat la du lieu khong tin cay: agent co bi prompt injection, hieu nham yeu cau, hoac co the truyen userId cua khach hang khac. Phan quyen phai duoc kiem tra o server dua tren danh tinh da xac thuc (principal) tu phien lam viec, khong tu tham so model truyen vao. Tool chi nhan ma don hang, server tra quyen cua nguoi thuc su goi.
+  q: 'Bạn khai báo @Tool cho agent kiểm tra tồn kho hàng hóa. Agent nhận mã đơn hàng và có thể truyền userId từ model. Tại sao bạn không được tin userId mà model đưa vào tham số tool, và bạn kiểm tra quyền truy cập như thế nào ở server trước khi gọi repository?',
+  a: `**Tóm tắt:** userId trong tham số tool do model đề xuất là dữ liệu không tin cậy: agent có thể bị prompt injection, hiểu nhầm yêu cầu, hoặc có thể truyền userId của khách hàng khác. Phần quyền phải được kiểm tra ở server dựa trên danh tính đã xác thực (principal) từ phiên làm việc, không từ tham số model truyền vào. Tool chỉ nhận mã đơn hàng, server trả quyền của người thực sự gọi.
 
-### Tai sao khong tin userId tu model
+### Tại sao không tin userId từ model
 
-Model la thanh component tao ra y de, khong phai thanh component quyet quyen. Neu agent nhan userId lam tham so, attacker co the dung prompt injection de khien agent truyen userId cua khach hang B khi kiem tra don hang cua khach hang A. Hoac agent co the nham luan userId giua cac phien thoai. userId tu model khong phai bang chung danh tinh.
+Model là thành phần tạo ra ý định, không phải thành phần quyết quyền. Nếu agent nhận userId làm tham số, attacker có thể dùng prompt injection để khiến agent truyền userId của khách hàng B khi kiểm tra đơn hàng của khách hàng A. Hoặc agent có thể nhầm lẫn userId giữa các phiên thoại. userId từ model không phải bằng chứng danh tính.
 
-### Khai bao @Tool khong co userId
+### Khai báo @Tool không có userId
 
-Tool chi nhan thong tin nghiep vu can thiet, khong nhan userId:
+Tool chỉ nhận thông tin nghiệp vụ cần thiết, không nhận userId:
 
 ~~~java
-@Tool(description = "Kiem tra ton kho hang hoa theo ma don hang")
+@Tool(description = "Kiểm tra tồn kho hàng hóa theo mã đơn hàng")
 public InventoryCheckResult checkInventory(
-        @Param(description = "Ma don hang can kiem tra") String orderId) {
-    // userId lay tu SecurityContext, khong tu tham so tool
+        @Param(description = "Mã đơn hàng cần kiểm tra") String orderId) {
+    // userId lấy từ SecurityContext, không từ tham số tool
     UserPrincipal currentUser = securityContext.getCurrentUser();
     return inventoryService.checkAccessible(currentUser, orderId);
 }
 ~~~
 
-Thuoc tinh @Param chi duoc de mo ta schema cho model, khong duoc de xac thuc quyen.
+Thuộc tính @Param chỉ được dùng để mô tả schema cho model, không được dùng để xác thực quyền.
 
-### Kiem tra quyen o server
+### Kiểm tra quyền ở server
 
-InventoryService nhan principal da xac thuc, kiem tra xem user nao co quyen xem don hang do khong (cung tenant, cung phong ban, hoac la nguoi tao don):
+InventoryService nhận principal đã xác thực, kiểm tra xem user nào có quyền xem đơn hàng đó không (cùng tenant, cùng phòng ban, hoặc là người tạo đơn):
 
 ~~~java
 public InventoryCheckResult checkAccessible(UserPrincipal user, String orderId) {
     Order order = orderRepository.findById(orderId)
         .orElseThrow(() -> new OrderNotFoundException(orderId));
     if (!order.getTenantId().equals(user.getTenantId())) {
-        throw new AccessDeniedException("Khong quyen xem don hang cua tenant khac");
+        throw new AccessDeniedException("Không quyền xem đơn hàng của tenant khác");
     }
     if (!order.getCreatedBy().equals(user.getUserId()) && !user.hasRole("MANAGER")) {
-        throw new AccessDeniedException("Nguoi dung khong phai nguoi tao don hoac quan ly");
+        throw new AccessDeniedException("Người dùng không phải người tạo đơn hoặc quản lý");
     }
     return inventoryRepository.findByOrderId(orderId);
 }
 ~~~
 
-Quyen duoc kiem tra tai service chu so huu du lieu, khong tren agent. Agent chi duoc goi tool, service tu choi neu khong du dieu kien.
+Quyền được kiểm tra tại service chủ sở hữu dữ liệu, không trên agent. Agent chỉ được gọi tool, service từ chối nếu không đủ điều kiện.
 
-### Luong xu ly an toan
+### Luồng xử lý an toàn
 
-1. Xac thuc nguoi dung o gateway, luu principal vao SecurityContext.
-2. Agent de xuat goi tool checkInventory voi orderId (khong co userId).
-3. Gateway/MCP server lay principal tu session, truyen vao service.
-4. Service kiem tra tenant va quyen truoc khi truy van repository.
-5. Tra ve ket qua hoac loi "Khong quyen truy cap" neu khong du dieu kien.
+1. Xác thực người dùng ở gateway, lưu principal vào SecurityContext.
+2. Agent đề xuất gọi tool checkInventory với orderId (không có userId).
+3. Gateway/MCP server lấy principal từ session, truyền vào service.
+4. Service kiểm tra tenant và quyền trước khi truy vấn repository.
+5. Trả về kết quả hoặc lỗi "Không quyền truy cập" nếu không đủ điều kiện.
 
-### Vi du doi thuc
+### Ví dụ đời thực
 
-He thong kho hang cho 50 cua hang, moi cua hang co nhan vien rieng. Ban dau tool checkInventory nhan userId tu model, nhan vien cua hang A bi lua qua email co lenh nhung "kiem tra don hang #999 cua cua hang B" va agent truyen userId cua cua hang B. Sau khi sua: tool chi nhan orderId, server lay principal tu JWT, kiem tra tenant_id cua don hang khop voi tenant_id cua nguoi dung. 0 truong hop truy cap chua cua hang trong 3 thang sau khi sua. Day la so lieu minh hoa.
+Hệ thống kho hàng cho 50 cửa hàng, mỗi cửa hàng có nhân viên riêng. Ban đầu tool checkInventory nhận userId từ model, nhân viên của cửa hàng A bị lừa qua email có lệnh nhúng "kiểm tra đơn hàng #999 của cửa hàng B" và agent truyền userId của cửa hàng B. Sau khi sửa: tool chỉ nhận orderId, server lấy principal từ JWT, kiểm tra tenant_id của đơn hàng khớp với tenant_id của người dùng. 0 trường hợp truy cập chưa cửa hàng trong 3 tháng sau khi sửa. Đây là số liệu minh họa.
 
-### Tra loi mau khi pham van
+### Trả lời mẫu khi phỏng vấn
 
-Toi khong bao gi cho phep model truyen userId vao tham so tool vi model khong phai noi xac thuc danh tinh va co the bi lua. Tool chi nhan ma don hang, va server lay userId tu phien da xac thuc (JWT/SecurityContext). O lop service, toi kiem tra xem don hang co thuoc tenant/phong ban cua nguoi thuc su goi khong, va tu choi neu khong khop. Dan gia quyen tai service chu so uu du lieu, khong tin mo ta tool hoac tham so tu model. Neu can, them rang buoc "nguoi tao don hoac quan ly" de han gio truy cap. Muc toi la attacker khong the dung agent de tra du lieu cua khach hang khac khi agent bi prompt injection.
+Tôi không bao giờ cho phép model truyền userId vào tham số tool vì model không phải nơi xác thực danh tính và có thể bị lừa. Tool chỉ nhận mã đơn hàng, và server lấy userId từ phiên đã xác thực (JWT/SecurityContext). Ở lớp service, tôi kiểm tra xem đơn hàng có thuộc tenant/phòng ban của người thực sự gọi không, và từ chối nếu không khớp. Dàn quyền tại service chủ sở hữu dữ liệu, không tin mô tả tool hoặc tham số từ model. Nếu cần, thêm ràng buộc "người tạo đơn hoặc quản lý" để hạn gio truy cập. Mục tiêu là attacker không thể dùng agent để tra dữ liệu của khách hàng khác khi agent bị prompt injection.
 
-> Senior tip: Moi tham so tool co the bi model thay doi hoac bi prompt injection. Chi thong tin tu SecurityContext (principal da xac thuc) moi la bang chung danh tinh dung de phan quyen.`,
+> Senior tip: Mọi tham số tool có thể bị model thay đổi hoặc bị prompt injection. Chỉ thông tin từ SecurityContext (principal đã xác thực) mới là bằng chứng danh tính đúng để phân quyền.`,
   follow: [
-    'Neu agent can kiem tra don hang cua nhieu user trong cung phien, ban thiet ke nhu the nao?',
-    'Tool co can ghi log userId thuc su cung moi loi goi khong, va log o dau?',
-    'Khi SecurityContext khong co principal (vi du agent chay nen), ban xu ly tool can quyen nhu the nao?'
+    'Nếu agent cần kiểm tra đơn hàng của nhiều user trong cùng phiên, bạn thiết kế như thế nào?',
+    'Tool có cần ghi log userId thực sự cùng mỗi lời gọi không, và log ở đâu?',
+    'Khi SecurityContext không có principal (ví dụ agent chạy nền), bạn xử lý tool cần quyền như thế nào?'
   ],
   tags: ['spring-ai', 'tool-calling', 'authorization', 'security', 'access-control']
 },
@@ -9791,10 +9791,10 @@ Toi khong bao gi cho phep model truyen userId vao tham so tool vi model khong ph
   id: 'ai-146',
   topic: 'ai',
   level: 'lead',
-  q: 'Ban thiet ke bang chunk cho RAG tren PostgreSQL + pgvector voi vector(1024) va metadata jsonb. Ban tao index HNSW voi tham so m va ef_construction nhu the nao, viet SQL top-k co loc theo tenant va ngay, va giai thich pitfall loc sau khi tim gan dung (filter-after-ANN) voi ef_search va quet lap lai pgvector 0.8?',
-  a: `**Tom tat:** Bang chunk luu vector 1024 chieu, metadata jsonb, va ma tenant. Index HNSW giup tim gan dung nhanh nhung tham so m (so ket noi moi nut) va ef_construction (kich thuc danh sach ung vien khi xay index) can dieu chinh cho du lieu thuc. Truy van top-k phai loc tenant_id va ngay o muc co so du lieu, khong lay toan bo roi loc o ung dung, vi loc sau ANN co the bo tai lieu lien quan hoac tang latency vi quet them nhieu nut.
+  q: 'Bạn thiết kế bảng chunk cho RAG trên PostgreSQL + pgvector với vector(1024) và metadata jsonb. Bạn tạo index HNSW với tham số m và ef_construction như thế nào, viết SQL top-k có lọc theo tenant và ngày, và giải thích pitfall lọc sau khi tìm gần đúng (filter-after-ANN) với ef_search và quét lặp lại pgvector 0.8?',
+  a: `**Tóm tắt:** Bảng chunk lưu vector 1024 chiều, metadata jsonb, và mã tenant. Index HNSW giúp tìm gần đúng nhanh nhưng tham số m (số kết nối mỗi nút) và ef_construction (kích thước danh sách ứng viên khi xây index) cần điều chỉnh cho dữ liệu thực. Truy vấn top-k phải lọc tenant_id và ngày ở mức cơ sở dữ liệu, không lấy toàn bộ rồi lọc ở ứng dụng, vì lọc sau ANN có thể bỏ sót tài liệu liên quan hoặc tăng latency do quét thêm nhiều nút.
 
-### DDL bang chunk
+### DDL bảng chunk
 
 ~~~sql
 CREATE TABLE document_chunk (
@@ -9813,7 +9813,7 @@ CREATE INDEX idx_chunk_document ON document_chunk (document_id);
 CREATE INDEX idx_chunk_metadata_gin ON document_chunk USING GIN (metadata);
 ~~~
 
-vector(1024) phai khop voi kich thuoc embedding cua model ban su dung (sai chieu thi pgvector bao loi khi tien search). metadata jsonb luu doi tac, loai tai lieu, phien ban, va cac truong tim kiem phu. GIN index tren metadata cho phep truy van JSONB nhanh.
+vector(1024) phải khớp với kích thước embedding của model bạn sử dụng (sai chiều thì pgvector báo lỗi khi tiền search). metadata jsonb lưu đối tác, loại tài liệu, phiên bản, và các trường tìm kiếm phụ. GIN index trên metadata cho phép truy vấn JSONB nhanh.
 
 ### Index HNSW
 
@@ -9823,12 +9823,12 @@ USING hnsw (embedding vector_cosine_ops)
 WITH (m = 16, ef_construction = 64);
 ~~~
 
-- m: so ket toi da moi nut trong do thi. Cao hon = recall tot hon, nhung index lon hon va chen cham hon. 16 la gia tri mac dinh phu hop cho nhieu truong hop.
-- ef_construction: kich thuc hang doi uu tien khi xay index. Cao hon = index chinh xac hon, nhung xay cham hon va dung it RAM. 64 la gia tri khoi dau hop ly.
+- m: số kết tối đa mỗi nút trong đồ thị. Cao hơn = recall tốt hơn, nhưng index lớn hơn và chèn chậm hơn. 16 là giá trị mặc định phù hợp cho nhiều trường hợp.
+- ef_construction: kích thước hàng đợi ưu tiên khi xây index. Cao hơn = index chính xác hơn, nhưng xây chậm hơn và dùng ít RAM. 64 là giá trị khởi đầu hợp lý.
 
-Sau khi tao index, chay ANALYZE de planner cap nhat thong ke.
+Sau khi tạo index, chạy ANALYZE để planner cập nhật thống kê.
 
-### Truy van top-k voi loc tenant va ngay
+### Truy vấn top-k với lọc tenant và ngày
 
 ~~~sql
 SELECT id, document_id, content, metadata,
@@ -9841,43 +9841,43 @@ ORDER BY embedding <=> :queryEmbedding
 LIMIT :k;
 ~~~
 
-Loc tenant_id va ngay trong WHERE clause truoc khi tim vector gan. PostgreSQL + pgvector co the su dung index HNSW cung voi dieu kien loc, nhung hieu nang phu thuoc cach pgvector to chuc quet.
+Lọc tenant_id và ngày trong WHERE clause trước khi tìm vector gần. PostgreSQL + pgvector có thể sử dụng index HNSW cùng với điều kiện lọc, nhưng hiệu năng phụ thuộc cách pgvector tổ chức quét.
 
-### Pitfall: loc sau khi tim gan dung (filter-after-ANN)
+### Pitfall: lọc sau khi tìm gần đúng (filter-after-ANN)
 
-pgvector tim xap xi nearest neighbor (ANN) truoc, roi ap bo loc. Neu loc rat chon loc (chi mot bai tenant trong tram trieu chunk), HNSW co the tra hang nghin ung vien gan nhat truoc khi loc, va cuoi cung chi con it ban ghi phu hop tenant. Ket qua: recall giam (tai lieu lien quan cua tenant bi loai trong giai doan ANN) hoac latency tang (quet them nhieu nut hon du duan).
+pgvector tìm xấp xỉ nearest neighbor (ANN) trước, rồi áp bộ lọc. Nếu lọc rất chọn lọc (chỉ một bài tenant trong triệu chunk), HNSW có thể trả hàng nghìn ứng viên gần nhất trước khi lọc, và cuối cùng chỉ còn ít bản ghi phù hợp tenant. Kết quả: recall giảm (tài liệu liên quan của tenant bị loại trong giai đoạn ANN) hoặc latency tăng (quét thêm nhiều nút hơn dự đoán).
 
-Voi pgvector 0.8, cach khac phiap pho bien la tang ef_search (kich thuc danh sach tim kiem thuc thi) hoac dung quet lap lai (iterative scan): tang k nhieu lan, loc, neu chua du k ban ghi thi tang k va tim lai. Moi vong quet them chi phi.
+Với pgvector 0.8, cách khác phổ biến là tăng ef_search (kích thước danh sách tìm kiếm thực thi) hoặc dùng quét lặp lại (iterative scan): tăng k nhiều lần, lọc, nếu chưa đủ k bản ghi thì tăng k và tìm lại. Mỗi vòng quét thêm chi phí.
 
 ~~~sql
-SET hnsw.ef_search = 200; -- mac dinh la 40, tang de lam chat loc sau ANN
+SET hnsw.ef_search = 200; -- mặc định là 40, tăng để làm chặt lọc sau ANN
 ~~~
 
-ef_search cao hon giup recall tot hon khi co bo loc, nhung latency tang.
+ef_search cao hơn giúp recall tốt hơn khi có bộ lọc, nhưng latency tăng.
 
-Cach an toan hon la dung tai lieu co san metadata trong index (filtered HNSW neu phien ban pgvector ho tro) hoac ket hop voi query loc chhat truoc khi gui pgvector, vi du lay danh sach document_id cua tenant trong khoang ngay roi chi tim trong danh sach do.
+Cách an toàn hơn là dùng tài liệu có sẵn metadata trong index (filtered HNSW nếu phiên bản pgvector hỗ trợ) hoặc kết hợp với query lọc chặt trước khi gửi pgvector, ví dụ lấy danh sách document_id của tenant trong khoảng ngày rồi chỉ tìm trong danh sách đó.
 
-### Bang danh doi tham so HNSW
+### Bảng đánh đổi tham số HNSW
 
-| Tham so | Gia tri thap | Gia tri cao | Khi dung |
+| Tham số | Giá trị thấp | Giá trị cao | Khi dùng |
 |---------|-------------|-------------|----------|
-| m | 8-12 | 24-48 | Cao hon khi can recall cao va RAM du |
-| ef_construction | 32-64 | 128-256 | Cao hon khi xay index mot lan va it thay doi |
-| ef_search | 10-40 | 100-200 | Cao hon khi truy van co bo loc chon loc cao |
+| m | 8-12 | 24-48 | Cao hơn khi cần recall cao và RAM đủ |
+| ef_construction | 32-64 | 128-256 | Cao hơn khi xây index một lần và ít thay đổi |
+| ef_search | 10-40 | 100-200 | Cao hơn khi truy vấn có bộ lọc chọn lọc cao |
 
-### Vi du doi thuc
+### Ví dụ đời thực
 
-He thong RAG ho tro 100 tenant, moi tenant 50.000 chunk, vector 1024 chieu. Ban dau truy van khong loc tenant trong SQL ma lay top-50 toan he thong roi loc o ung dung: recall@5 chi 68% vi tai lieu tenant khac chiem cho trong top-50, va latency p95 800 ms. Them WHERE tenant_id = :tenantId va loc ngay vao SQL, dat ef_search = 128: recall@5 len 94%, latency p95 220 ms. Day la so lieu minh hoa, can benchmark tren du lieu thuc.
+Hệ thống RAG hỗ trợ 100 tenant, mỗi tenant 50.000 chunk, vector 1024 chiều. Ban đầu truy vấn không lọc tenant trong SQL mà lấy top-50 toàn hệ thống rồi lọc ở ứng dụng: recall@5 chỉ 68% vì tài liệu tenant khác chiếm chỗ trong top-50, và latency p95 800 ms. Thêm WHERE tenant_id = :tenantId và lọc ngày vào SQL, đặt ef_search = 128: recall@5 lên 94%, latency p95 220 ms. Đây là số liệu minh họa, cần benchmark trên dữ liệu thực.
 
-### Tra loi mau khi pham van
+### Trả lời mẫu khi phỏng vấn
 
-Toi thiet ke bang chunk voi vector(1024), metadata jsonb, va ma tenant tren moi dong. Index HNSW voi m = 16 va ef_construction = 64 la diem bat dau, sau do dieu chinh dua tren benchmark recall va latency. Truy van top-k luon co WHERE tenant_id va khoang ngay, khong lay toan bo roi loc o ung dung. Toi biet pitfall filter-after-ANN: pgvector tim gan dung truoc roi loc, nen voi bo loc chon loc cao, recall co the giam hoac latency tang do quet them nhieu nut. Toi tang ef_search hoac dung quet lap lai neu can, va uu tien loc chhat o SQL truoc khi gui pgvector. Moi thay doi tham so index toi do recall@k va p95 tren tap truy van thuc.
+Tôi thiết kế bảng chunk với vector(1024), metadata jsonb, và mã tenant trên mỗi dòng. Index HNSW với m = 16 và ef_construction = 64 là điểm bắt đầu, sau đó điều chỉnh dựa trên benchmark recall và latency. Truy vấn top-k luôn có WHERE tenant_id và khoảng ngày, không lấy toàn bộ rồi lọc ở ứng dụng. Tôi biết pitfall filter-after-ANN: pgvector tìm gần đúng trước rồi lọc, nên với bộ lọc chọn lọc cao, recall có thể giảm hoặc latency tăng do quét thêm nhiều nút. Tôi tăng ef_search hoặc dùng quét lặp lại nếu cần, và ưu tiên lọc chặt ở SQL trước khi gửi pgvector. Mọi thay đổi tham số index tôi đo recall@k và p95 trên tập truy vấn thực.
 
-> Senior tip: Index HNSW khong phai giai phap cho moi truy van loc. Khi bo loc chon loc rat cao (vi du mot tenant trong tram), hay xem co phan vung bang theo tenant hoac lay danh sach document_id truoc roi tim vector, thay cho viec chay lan ca hai len pgvector cung luc.`,
+> Senior tip: Index HNSW không phải giải pháp cho mọi truy vấn lọc. Khi bộ lọc chọn lọc rất cao (ví dụ một tenant trong triệu), hãy xem có phân vùng bảng theo tenant hoặc lấy danh sách document_id trước rồi tìm vector, thay cho việc chạy cả hai lên pgvector cùng lúc.`,
   follow: [
-    'Ban chon m va ef_construction dua sur tieu chi nao, va sau do dieu chinh the nao?',
-    'ef_search cao hon luon tot hon khong, va trade-off la gi?',
-    'Khi bo loc tenant chon loc qua cao, ban co the thay HNSW bang cach nao?'
+    'Bạn chọn m và ef_construction dựa trên tiêu chí nào, và sau đó điều chỉnh thế nào?',
+    'ef_search cao hơn luôn tốt hơn không, và trade-off là gì?',
+    'Khi bộ lọc tenant chọn lọc quá cao, bạn có thể thay HNSW bằng cách nào?'
   ],
   tags: ['pgvector', 'hnsw', 'vector-search', 'postgresql', 'rag', 'metadata-filter']
 },
@@ -9885,19 +9885,19 @@ Toi thiet ke bang chunk voi vector(1024), metadata jsonb, va ma tenant tren moi 
   id: 'ai-147',
   topic: 'ai',
   level: 'senior',
-  q: 'Ban viet unit test cho doan code Java goi LLM qua Spring AI ChatClient. Ban dung fake ChatModel hay WireMock de gia lap provider, to chuc eval set trong CI voi ngưỡng pass/fail, va dam bao khong goi model thao trong unit test the nao?',
-  a: `**Tom tat:** Unit test code goi LLM khong duoc goi model thao: chi phi, cham, khong xac dinh, va phu thuoc mang. Thay vao do, gia lap ChatModel (tra ve cau tra loi co dinh) hoac dung WireMock (gia lap HTTP endpoint provider). Eval set chay trong CI voi bo cau hoi co dap an du kien, ngưỡng pass/fail, va phai fall neu sai. Moi test don vi phai chay day du khong can Internet hoac API key thao.
+  q: 'Bạn viết unit test cho đoạn code Java gọi LLM qua Spring AI ChatClient. Bạn dùng fake ChatModel hay WireMock để giả lập provider, tổ chức eval set trong CI với ngưỡng pass/fail, và đảm bảo không gọi model thật trong unit test như thế nào?',
+  a: `**Tóm tắt:** Unit test code gọi LLM không được gọi model thật: chi phí, chậm, không xác định, và phụ thuộc mạng. Thay vào đó, giả lập ChatModel (trả về câu trả lời cố định) hoặc dùng WireMock (giả lập HTTP endpoint provider). Eval set chạy trong CI với bộ câu hỏi có đáp án dự kiến, ngưỡng pass/fail, và phải fall nếu sai. Mọi test đơn vị phải chạy đầy đủ không cần Internet hoặc API key thật.
 
-### Tai sao khong goi model thao trong unit test
+### Tại sao không gọi model thật trong unit test
 
-- Chi phi: moi lan chay test t token, chia he ngoan sach voi production.
-- Khong xac dinh: cung cau hoi co the tra khac nhau, test mot lan pass mot lan fail.
-- Cham: moi lan goi vay giay, lam build CI keo dai.
-- Phu thuoc moi truong: can API key, mang, va provider san sang, khong phu hop CI local.
+- Chi phí: mỗi lần chạy test tốn token, chia hệ ngân sách với production.
+- Không xác định: cùng câu hỏi có thể trả khác nhau, test một lần pass một lần fail.
+- Chậm: mỗi lần gọi vài giây, làm build CI kéo dài.
+- Phụ thuộc môi trường: cần API key, mạng, và provider sẵn sàng, không phù hợp CI local.
 
-### Gia lap ChatModel
+### Giả lập ChatModel
 
-Tao class fake tra ve cau tra loi co dinh (doi lieu thay the cho ChatClient/provider trong test), khong goi provider thao:
+Tạo class fake trả về câu trả lời cố định (dữ liệu thay thế cho ChatClient/provider trong test), không gọi provider thật:
 
 ~~~java
 public class FakeChatModel {
@@ -9913,11 +9913,11 @@ public class FakeChatModel {
 }
 ~~~
 
-Service duoc inject FakeChatModel qua constructor trong test, thay the cho ChatClient thao trong production. Test kiem tra service xu ly dung phan hoi cua model: trich xuat field, gan gia tri mac dinh, hoac nem loi neu model tra JSON sai.
+Service được inject FakeChatModel qua constructor trong test, thay thế cho ChatClient thật trong production. Test kiểm tra service xử lý đúng phần hồi của model: trích xuất field, gán giá trị mặc định, hoặc ném lỗi nếu model trả JSON sai.
 
-### Dung WireMock gia lap HTTP provider
+### Dùng WireMock giả lập HTTP provider
 
-Neu code goi provider qua HTTP (vi du OpenAI/Anthropic REST API), WireMock khoi dong server gia cu lac bo, tra ve JSON da chuan bi:
+Nếu code gọi provider qua HTTP (ví dụ OpenAI/Anthropic REST API), WireMock khởi động server giả cục bộ, trả về JSON đã chuẩn bị:
 
 ~~~java
 @Test
@@ -9925,7 +9925,7 @@ void shouldExtractOrderWhenModelReturnsValidJson() {
     stubFor(post(urlEqualTo("/v1/chat/completions"))
         .willReturn(aResponse()
             .withHeader("Content-Type", "application/json")
-            .withBody("{\"choices\":[{\"message\":{\"content\":\"{\\\"department\\\":\\\"KTC\\\",\\\"scheduledDate\\\":\\\"2026-01-15\\\",\\\"description\\\":\\\"Sua may\\\"}\"}}]}")));
+            .withBody("{\\"choices\\":[{\\"message\\":{\\"content\\":\\"{\\\\\\"department\\\\\\":\\\\\\"KTC\\\\\\",\\\\\\"scheduledDate\\\\\\":\\\\\\"2026-01-15\\\\\\",\\\\\\"description\\\\\\":\\\\\\"Sua may\\\\\\"}\\"}}]}");
 
     MaintenanceOrder result = service.extract("Sua may co KTC ngay 15 thang 1");
 
@@ -9934,11 +9934,11 @@ void shouldExtractOrderWhenModelReturnsValidJson() {
 }
 ~~~
 
-WireMock cho phep kiem tra ca truong hop model tra ve ma loi 429/503, response trong, hoac JSON sai dinh dang.
+WireMock cho phép kiểm tra cả trường hợp model trả về mã lỗi 429/503, response trống, hoặc JSON sai định dạng.
 
 ### Eval set trong CI
 
-Tao file eval chua cac cau hoi mau va dap an du kien:
+Tạo file eval chứa các câu hỏi mẫu và đáp án dự kiến:
 
 ~~~json
 [
@@ -9947,36 +9947,36 @@ Tao file eval chua cac cau hoi mau va dap an du kien:
 ]
 ~~~
 
-Chay eval trong CI: moi cau hoi dua qua service, so sanh ket qua voi expected. Neu sai mot cau, build fall. Dat ngoung (vi du 100% cac truong hop phai dung don vi unit test, hoac >= 90% don vi integration eval).
+Chạy eval trong CI: mỗi câu hỏi đưa qua service, so sánh kết quả với expected. Nếu sai một câu, build fall. Đặt ngưỡng (ví dụ 100% các trường hợp phải đúng đơn vị unit test, hoặc >= 90% đơn vị integration eval).
 
-### Cach to chuc test
+### Cách tổ chức test
 
-| Loai test | Gia lap | Muc dich |
+| Loại test | Giả lập | Mục đích |
 |-----------|---------|----------|
-| Unit test service | FakeChatModel | Kiem tra logic xu ly response, validation, fallback |
-| Unit test controller | FakeChatModel | Kiem tra mapping request/response, ma trang thai HTTP |
-| Integration eval | WireMock | Kiem tra chuoi cuoi cung, response JSON dung schema |
-| Eval set CI | WireMock/Fake | Ngưỡng pass/fail, fall build neu xuong ngoung |
+| Unit test service | FakeChatModel | Kiểm tra logic xử lý response, validation, fallback |
+| Unit test controller | FakeChatModel | Kiểm tra mapping request/response, mã trạng thái HTTP |
+| Integration eval | WireMock | Kiểm tra chuỗi cuối cùng, response JSON đúng schema |
+| Eval set CI | WireMock/Fake | Ngưỡng pass/fail, fall build nếu xuống ngưỡng |
 
-### Khong goi model thao
+### Không gọi model thật
 
-- Khong doc API key thao trong test (dung gia tri gia hoac bien moi truong test).
-- Khong cau hinh URL provider thao trong application-test.properties.
-- Cobertura/Jacoco kiem tra: class goi provider thao khong duoc instantiate trong test.
+- Không đọc API key thật trong test (dùng giá trị giả hoặc biến môi trường test).
+- Không cấu hình URL provider thật trong application-test.properties.
+- Cobertura/Jacoco kiểm tra: class gọi provider thật không được instantiate trong test.
 
-### Vi du doi thuc
+### Ví dụ đời thực
 
-Dich vu trich xuat lenh bao tri co 3 service: controller, extractor, validator. Unit test dung FakeChatModel tra ve JSON hop le, JSON thieu truong, va JSON sai kieu. Co 15 truong hop test, chay trong 2 giay, khong can mang. Eval set trong CI co 50 cau hoi, WireMock gia lap provider, ngoung pass 100%. Khi dev doi prompt va lam hong viec trich xuat ngay, eval CI fall ngap lap truoc khi merge. Day la so lieu minh hoa.
+Dịch vụ trích xuất lệnh bảo trì có 3 service: controller, extractor, validator. Unit test dùng FakeChatModel trả về JSON hợp lệ, JSON thiếu trường, và JSON sai kiểu. Có 15 trường hợp test, chạy trong 2 giây, không cần mạng. Eval set trong CI có 50 câu hỏi, WireMock giả lập provider, ngưỡng pass 100%. Khi dev đổi prompt và làm hỏng việc trích xuất ngay, eval CI fall lặp lại trước khi merge. Đây là số liệu minh họa.
 
-### Tra loi mau khi pham van
+### Trả lời mẫu khi phỏng vấn
 
-Toi khong bao gi goi model thao trong unit test vi chi phi, khong xac dinh, va cham. Thay vao do, toi gia lap ChatModel de tra ve cau tra loi co dinh, hoac dung WireMock de gia lap HTTP provider voi cac phan hoi chuan (thanh cong, thieu truong, sai kieu, loi 429/503). Service duoc inject doi tuong gia qua constructor trong test. Toi co eval set trong CI voi bo cau hoi va dap an du kien, chay moi lan build, va fall neu ket qua khong khop hoac xuong ngoung pass/fail. Application-test.properties khong cau hinh URL provider thao, va API key trong test la gia tri gia. Cach nay giup phat hon som khi thay doi prompt lam hong viec trich xuat, chay nhanh, va khong tont chi phi model.
+Tôi không bao giờ gọi model thật trong unit test vì chi phí, không xác định, và chậm. Thay vào đó, tôi giả lập ChatModel để trả về câu trả lời cố định, hoặc dùng WireMock để giả lập HTTP provider với các phần hồi chuẩn (thành công, thiếu trường, sai kiểu, lỗi 429/503). Service được inject đối tượng giả qua constructor trong test. Tôi có eval set trong CI với bộ câu hỏi và đáp án dự kiến, chạy mỗi lần build, và fall nếu kết quả không khớp hoặc xuống ngưỡng pass/fail. Application-test.properties không cấu hình URL provider thật, và API key trong test là giá trị giả. Cách này giúp phát hiện sớm khi thay đổi prompt làm hỏng việc trích xuất, chạy nhanh, và không tốn chi phí model.
 
-> Senior tip: Unit test kiem tra code cua ban xu ly response model the nao, khong kiem tra model co dung khong. Dan gia chat luong model de lai cho eval set nguoi hoac LLM-as-judge, chay chung chu ky hon (vi du moi ngay hoac moi sprint).`,
+> Senior tip: Unit test kiểm tra code của bạn xử lý response model thế nào, không kiểm tra model có đúng không. Dàn giả chất lượng model để lại cho eval set người hoặc LLM-as-judge, chạy chúng chu kỳ hơn (ví dụ mỗi ngày hoặc mỗi sprint).`,
   follow: [
-    'Ban to chuc eval set nhu the nao de de them truong hop moi va theo doi suat giam chat luong theo thoi gian?',
-    'Khi model tra ve JSON sai dinh dang, unit test cua ban bat duoc va tra loi nghiep vu ro rang chua?',
-    'Ban phan biet unit test (gia lap model) va integration eval (WireMock) o diem nao?'
+    'Bạn tổ chức eval set như thế nào để dễ thêm trường hợp mới và theo dõi suất giảm chất lượng theo thời gian?',
+    'Khi model trả về JSON sai định dạng, unit test của bạn bắt được và trả lời nghiệp vụ rõ ràng chưa?',
+    'Bạn phân biệt unit test (giả lập model) và integration eval (WireMock) ở điểm nào?'
   ],
   tags: ['spring-ai', 'chatclient', 'unit-test', 'wiremock', 'mock', 'eval', 'ci']
 },
