@@ -27,7 +27,12 @@ const BUDGET_EAGER = 400 * 1024;    // views lazy since 2026-11-04 (was 1000 KB 
 // learn 14 MB, labs 5 MB, bugs/sd 3 MB, bank topic 4 MB, dashboard 1500 KB.
 const BUDGET_ROUTE_DATA = { quiz: 800 * 1024, exam: 800 * 1024, algo: 2048 * 1024, speak: 800 * 1024, news: 0,
   'legal/privacy': 0, 'legal/terms': 0, roadmap: 800 * 1024, account: 800 * 1024, bank: 800 * 1024,
-  learn: 14336 * 1024, labs: 5120 * 1024, bugs: 3072 * 1024, sd: 3072 * 1024 };
+  learn: 14336 * 1024, labs: 5120 * 1024, bugs: 3072 * 1024, sd: 3072 * 1024,
+  // 2026-12-02 (T3329, docs/AUDIT.md #12): these routes no longer await the whole bank. legal/about counts from the
+  // light index (was 29.6 MB), mock/interview/jobs-prep load q:<file> groups of the chosen topics after the user acts
+  // (were 23.1 / 22.4 / 22.5 MB), projects reads lesson titles from the index (was 11.9 MB). ~50% headroom.
+  mock: 800 * 1024, legal: 800 * 1024, 'legal/about': 800 * 1024, interview: 1200 * 1024, 'jobs/prep': 500 * 1024,
+  projects: 2560 * 1024 };
 // Landing page: eager shell + awaited data, total. The dashboard renders from the generated light index
 // (js/data/index-light.js, ~100 KB) instead of the ~6 MB of questions/lessons/algos it used to await.
 const BUDGET_ROUTE_TOTAL = { dashboard: 1500 * 1024 };   // 1200 → 700 KB when views went lazy (2026-11-04)
@@ -54,9 +59,11 @@ console.log('  ' + 'TOTAL'.padEnd(14) + kb(eager) + '   budget' + kb(BUDGET_EAGE
 
 const groupBytes = {};
 for (const [g, files] of Object.entries(M.groups)) groupBytes[g] = files.reduce((s, f) => s + size('js/data/' + f), 0);
-const allData = Object.values(groupBytes).reduce((a, b) => a + b, 0);
+// per-file groups (q:<file>, l:<file>) repeat files of 'questions' / 'lessons': not listed or summed twice
+const perFile = g => /^[ql]:/.test(g);
+const allData = Object.entries(groupBytes).filter(([g]) => !perFile(g)).reduce((a, [, b]) => a + b, 0);
 console.log('\nLazy data groups (App.need):');
-for (const [g, n] of Object.entries(groupBytes)) console.log('  ' + g.padEnd(14) + kb(n));
+for (const [g, n] of Object.entries(groupBytes)) if (!perFile(g)) console.log('  ' + g.padEnd(14) + kb(n));
 console.log('  ' + 'TOTAL'.padEnd(14) + kb(allData));
 
 // lazy views (manifest.views): js/views/<v>.js + css/views/<v>.css, loaded on the first visit of the route
@@ -98,6 +105,18 @@ TOPICS.forEach(function (t) {
   if (over) problems.push(`#/bank/${t.id}: ${kb(n).trim()} > budget 4 MB`);
 });
 console.log('  ' + 'max topic'.padEnd(16) + kb(maxTopic) + '  (' + maxTopicName + ')');
+// #/learn/<lessonId>: only that track's lesson file (l:<file>) + index + glossary + related (T3329)
+const LESSON_BUDGET = 3 * 1024 * 1024;
+let maxTrack = 0, maxTrackName = '';
+(M.groups.lessons || []).forEach(function (f) {
+  const gs = M.needsFor('learn', 'lesson-' + f.replace(/^lessons-|\.js$/g, '') + '-001');
+  const n = gs.reduce(function (s, g) { return s + (groupBytes[g] || 0); }, 0);
+  if (n > maxTrack) { maxTrack = n; maxTrackName = f; }
+  if (gs[0] !== 'l:' + f) problems.push('needsFor(learn, lesson of ' + f + ') does not use l:' + f);
+  if (n > LESSON_BUDGET) problems.push('#/learn/<' + f + '>: ' + kb(n).trim() + ' > budget 3 MB');
+});
+console.log('\nPer track: #/learn/<lessonId> (l:<file> + index + glossary + related):');
+console.log('  ' + 'max track'.padEnd(16) + kb(maxTrack) + ' (budget 3 MB)  (' + maxTrackName + ')');
 console.log('\nPer route: total incl. eager shell + the view itself:');
 for (const [r, b] of Object.entries(BUDGET_ROUTE_TOTAL)) {
   const n = eager + (viewBytes[r] || 0) + (M.routes[r] || []).reduce((s, g) => s + (groupBytes[g] || 0), 0);

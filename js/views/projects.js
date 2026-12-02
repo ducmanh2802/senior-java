@@ -134,7 +134,9 @@
   }
 
   function detail(root, p) {
-    const questions = App.lite('questions'), lessons = App.lessons();
+    // titles only: lessons come from the light index (the ~9 MB lessons group is not awaited by this route);
+    // question text loads below for just the topics of p.related (App.needTopics)
+    const questions = App.lite('questions'), lessons = App.lite('lessons');
     const checked = p.milestones.map((_, i) => App.store.getStatus(p.id + '#m' + i) === 'known');
     const percent = Math.round(checked.filter(Boolean).length / checked.length * 100);
     const answers = Array.isArray(p.interview.answers) ? p.interview.answers : [];
@@ -170,12 +172,27 @@
         const ansHtml = ans ? `<details class="pr-answer"><summary>${App.t('projects.interviewAnswer')} ${i + 1}</summary><div class="md">${App.md(ans)}</div></details>` : '';
         return `<li>${body}${ansHtml}</li>`;
       }).join('')}</ol></section>
-      ${p.related && p.related.length ? `<section class="card"><h2>${App.t('projects.relatedStudy')}</h2><ul>${p.related.map(id => {
-        const q = questions.find(x => x.id === id);
-        if (q) return `<li><a href="#/bank/${esc(q.topic)}">${App.md(q.q).replace(/^<p>|<\/p>$/g, '')}</a></li>`;
+      ${p.related && p.related.length ? `<section class="card" id="pr-related"><h2>${App.t('projects.relatedStudy')}</h2>${relatedList()}</section>` : ''}`;
+
+    // light question objects carry no text (only English ones do): show the id, then swap in the real question
+    // once the files of those topics have loaded
+    function relatedList() {
+      const full = App.questions();
+      return `<ul>${p.related.map(id => {
+        const q = full.find(x => x.id === id) || questions.find(x => x.id === id);
+        if (q) return `<li><a href="#/bank/${esc(q.topic)}">${q.q ? App.md(q.q).replace(/^<p>|<\/p>$/g, '') : esc(q.id)}</a></li>`;
         const l = lessons.find(x => x.id === id);
         return l ? `<li><a href="#/learn/${esc(l.id)}">${esc(l.title)}</a></li>` : '';
-      }).join('')}</ul></section>` : ''}`;
+      }).join('')}</ul>`;
+    }
+    let alive = true;
+    const relTopics = [...new Set((p.related || []).map(id => (questions.find(x => x.id === id) || {}).topic).filter(Boolean))];
+    if (relTopics.length && !App.hasTopics(relTopics)) {
+      App.needTopics(relTopics).then(() => {
+        const sec = alive && root.querySelector('#pr-related');
+        if (sec) sec.innerHTML = `<h2>${App.t('projects.relatedStudy')}</h2>${relatedList()}`;
+      });
+    }
 
     function updateProgress() {
       const boxes = [...root.querySelectorAll('[data-milestone]')];
@@ -214,7 +231,7 @@
     root.addEventListener('click', onScroll);
     root.addEventListener('click', onClick);
     root.addEventListener('change', onChange);
-    return () => { root.removeEventListener('click', onScroll); root.removeEventListener('click', onClick); root.removeEventListener('change', onChange); };
+    return () => { alive = false; root.removeEventListener('click', onScroll); root.removeEventListener('click', onClick); root.removeEventListener('change', onChange); };
   }
 
   App.registerView('projects', {

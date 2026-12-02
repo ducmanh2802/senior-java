@@ -520,6 +520,14 @@
     return Promise.all((groups || []).map(loadGroup)).then(() => undefined);
   }
   function hasData(groups) { return (groups || []).every(g => groupDone[g]); }
+  // App.needTopics(['sql', 'db']) → loads only the per-file groups (q:<file>) of those topics, not the whole bank.
+  // App.hasTopics(ids) → true when their full question text is already loaded (per-file groups or 'questions').
+  // Topics without a question file (or unknown ids) are skipped, so an empty list resolves at once.
+  function topicGroups(ids) {
+    return MANIFEST.topicGroups ? MANIFEST.topicGroups(ids, topics()) : ['questions'];
+  }
+  function needTopics(ids) { return need(topicGroups(ids)); }
+  function hasTopics(ids) { return !!groupDone.questions || hasData(topicGroups(ids)); }
 
   // ---------- lazy views: css/views/<v>.css + js/views/<v>.js on first visit ----------
   // Must run after DOMContentLoaded (a view script needs App.i18n/App.ai…); before that only preloadView().
@@ -751,7 +759,7 @@
   window.App = {
     LEVELS, STATUS, store, esc, md, highlight, shuffle, onKey, fmtDate,
     questions, quiz, algos, lessons, topics, dueItems, itemHref, kindOf, related, lite, lightIndex, dayKey, startOfDay, DAY, topic, filterQuestions, stats,
-    registerView, navigate, route, need, hasData, loadView,
+    registerView, navigate, route, need, hasData, needTopics, hasTopics, loadView,
   };
 
   // start downloading the landing route's data + view now, in parallel with the remaining core scripts

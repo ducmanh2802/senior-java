@@ -31,3 +31,32 @@ Số đo sau khi thay đổi (raw, KB, theo `node scripts/check-budget.js`):
 - #/bank/sql và #/flash/sql: 1440 KB — dưới ngân sách 2,5 MB.
 - Chủ đề lớn nhất: spring / jpa / db (q-spring-data.js): 2385 KB — dưới 2,5 MB.
 - Trước: toàn bộ nhóm questions ~16,8 MB raw cho mọi route bank/flash.
+
+## Dữ liệu theo route: legal, mock, interview, jobs/prep, projects, learn (T3329, 2026-12-02)
+
+Theo docs/AUDIT.md mục 12: nhiều route chờ cả ngân hàng câu hỏi (~22 MB raw) hoặc cả nhóm `lessons` (~9 MB) trước khi render, dù chỉ cần đếm số hoặc chỉ dùng vài chủ đề.
+
+- `App.needTopics(ids)` / `App.hasTopics(ids)` (js/core/app.js): chỉ nạp nhóm `q:<file>` của các topic được chọn (dựa trên `DATA_MANIFEST.topicGroups(ids)`), không nạp cả nhóm `questions`. `hasTopics` trả về true khi các file đó đã chạy, hoặc khi nhóm `questions` đã nạp đủ. Topic không có file hoặc id lạ thì bỏ qua.
+- `#/legal`, `#/legal/about`: đếm số câu, trắc nghiệm, thuật toán bằng `App.lite()` (route chỉ chờ `index`).
+- `#/mock`: màn thiết lập đếm và chọn câu trên light index (id/topic/level). Khi bấm **Bắt đầu**: `App.needTopics(topic của các câu đã chọn)` + nhóm `algos` nếu có vòng coding, rồi thay bằng object đầy đủ. Nút hiện "Đang tải câu hỏi…"; tải lỗi thì giữ màn thiết lập và báo lỗi; rời trang hoặc đổi thiết lập giữa chừng thì bỏ lượt tải cũ (`startGen`).
+- `#/interview`: route chờ `companies` + `index` (cho `App.stats()` trong phần JD). Seed được chọn sau `App.needTopics(topics (+ english))`, chỉ thử một lần, nên không lặp lại khi mạng lỗi.
+- `#/jobs/prep/<id>`: route chỉ chờ `glossary`. View hiện "Đang tải…", gọi `App.needTopics` cho các topic trọng tâm của việc rồi render kế hoạch. Mỗi bộ topic chỉ thử tải một lần (`prepTried`).
+- `#/projects`: không chờ `lessons` nữa. Tên bài học lấy từ light index. Câu hỏi liên quan lúc đầu hiện id, sau khi `App.needTopics` nạp xong file của topic đó thì đổi sang nội dung câu hỏi.
+- `#/learn/<lessonId>`: nhóm mới `l:<file>` cho mỗi file `lessons-<track>.js`. `needsFor('learn', 'lesson-<track>-NNN')` trả về `['l:lessons-<track>.js', 'index', 'glossary', 'related']`, vì trang bài học chỉ liệt kê và liên kết các bài cùng track. Trang danh sách `#/learn` vẫn chờ cả nhóm `lessons`.
+
+Số đo `node scripts/check-budget.js` (raw, dữ liệu chờ trước khi render):
+
+| Route | Trước | Sau | Ngân sách mới |
+|---|---|---|---|
+| `#/legal/about` | 29 619 KB | 544 KB | 800 KB |
+| `#/mock` | 23 139 KB | 544 KB | 800 KB |
+| `#/interview` | 22 438 KB | 782 KB | 1 200 KB |
+| `#/jobs/prep` | 22 471 KB | 271 KB | 500 KB |
+| `#/projects` | 11 916 KB | 1 663 KB | 2 560 KB |
+| `#/learn/<lessonId>` | 11 275 KB | ≤ 1 822 KB (track lớn nhất: banking) | 3 MB mỗi track |
+
+`check-budget.js` không còn cộng trùng các nhóm theo file (`q:*`, `l:*`) vào tổng dữ liệu lazy. Script cũng báo lỗi khi `needsFor('learn', <bài của track>)` không dùng `l:<file>`.
+
+### Chưa làm (cần sửa file ngoài task này)
+- `#/learn` (danh sách) và `#/path` vẫn chờ cả nhóm `lessons` (~11 MB). `js/views/learn.js` gọi `App.lessons()` để dựng mục lục, còn `js/views/path.js` đọc thẳng `window.LESSONS` (chỉ cần id/title/level/track). Muốn bỏ `lessons` khỏi hai route này thì hai view phải chuyển sang `App.lite('lessons')`, rồi đổi route trong manifest thành `['index', 'glossary', …]`.
+- Prefetch lúc rảnh (`prefetch`) vẫn nạp `questions` và `lessons` sau lần render đầu. Thay đổi trên chỉ bỏ việc **chờ** dữ liệu trước khi render; với Data Saver/2G thì prefetch dữ liệu đã tắt sẵn.

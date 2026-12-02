@@ -172,9 +172,10 @@
     '<p>Nếu app ngừng cung cấp tính năng trả phí, chủ site sẽ thông báo trước trên trang này và hoàn tiền phần thời gian Pro còn lại cho các gói đang còn hạn.</p>';
 
   function aboutBody() {
-    var nQ = App.questions().length;
-    var nQz = App.quiz().length;
-    var nA = App.algos().length;
+    // counts only: the light index (route group 'index') is enough, no need for the ~29 MB of full content
+    var nQ = App.lite('questions').length;
+    var nQz = App.lite('quiz').length;
+    var nA = App.lite('algos').length;
     var nT = App.topics().length;
     return '' +
       '<h2>App là gì, dành cho ai</h2>' +

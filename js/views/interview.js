@@ -27,6 +27,7 @@
       'interview.analyzeJd': 'Phân tích JD',
       'interview.startJd': 'Phỏng vấn theo JD này',
       'interview.start': 'Bắt đầu phỏng vấn',
+      'interview.loadingSeeds': 'Đang tải câu hỏi…',
       'interview.costHint': '1 phiên = 1 lượt phỏng vấn (Free 2 phiên/tuần, Pro 30 phiên/tháng, hoặc dùng phiên mua lẻ) · <a href="#/pricing">Bảng giá</a>',
       'interview.quotaExceeded': 'Bạn đã dùng hết lượt phỏng vấn AI: gói Free có 2 phiên/tuần (thứ 2 đến chủ nhật, giờ VN), gói Pro có 30 phiên/tháng. Nâng cấp Pro hoặc mua gói 5 phiên lẻ để tiếp tục.',
       'interview.quotaPricing': 'Xem bảng giá',
@@ -144,6 +145,7 @@
       'interview.analyzeJd': 'Analyze JD',
       'interview.startJd': 'Interview by this JD',
       'interview.start': 'Start interview',
+      'interview.loadingSeeds': 'Loading questions…',
       'interview.costHint': '1 session = 1 interview credit (Free 2 sessions/week, Pro 30 sessions/month, or a session pack) · <a href="#/pricing">Pricing</a>',
       'interview.quotaExceeded': 'You have used all your AI interview sessions: Free includes 2 sessions/week (Mon–Sun, Vietnam time), Pro includes 30 sessions/month. Upgrade to Pro or buy a 5-session pack to continue.',
       'interview.quotaPricing': 'See pricing',
@@ -443,10 +445,27 @@
         finally { const b = root.querySelector('[data-act="analyze-jd"]'); if (b) b.disabled = false; }
       }
 
-      function startFromJD() {
+      /** Seeds need the full text of the chosen topics only: load their question files (App.needTopics), not the
+       *  whole bank, then run fn. The start button shows a loading label meanwhile; leaving the view drops the start. */
+      let alive = true, loadingSeeds = false;
+      function withTopics(topics, fn) {
+        const ts = topics.concat(pref.lang === 'en' ? ['english'] : []);
+        if (App.hasTopics(ts)) { fn(); return; }
+        if (loadingSeeds) return;
+        loadingSeeds = true;
+        const b = root.querySelector('[data-act="start"],[data-act="start-jd"]');
+        if (b) { b.disabled = true; b.textContent = App.t('interview.loadingSeeds'); }
+        App.needTopics(ts).then(() => {
+          loadingSeeds = false;
+          if (alive) fn();
+        });
+      }
+
+      function startFromJD(loaded) {
         let r; try { r = JSON.parse(localStorage.getItem(JD_RESULT_KEY) || 'null'); } catch (e) { r = null; }
         if (!r) return;
         const topics = [...new Set((r.must_have || []).map(x => x.topic).filter(Boolean))];
+        if (!loaded && !App.hasTopics(topics.concat(pref.lang === 'en' ? ['english'] : []))) { withTopics(topics, () => startFromJD(true)); return; }
         const must = (r.must_have || []).map(x => x.skill).filter(Boolean);
         s = { config: { lang: pref.lang, level: App.LEVELS[r.level] ? r.level : 'senior', minutes: Number(pref.minutes), persona: pref.persona,
           focus: (r.company ? r.company + ' — ' : '') + (r.role || App.t('interview.defaultRole')) + ' (' + (r.domain || App.t('interview.unknownDomain')) + '): ' + must.join(', '),
@@ -455,11 +474,12 @@
         save(s); session(); next();
       }
 
-      function startNew() {
+      function startNew(loaded) {
         const companies = window.COMPANIES || [];
         const company = pref.mode === 'company' ? companies.find(c => c.id === pref.company) : null;
         const topics = company ? (company.focus || []) : pref.topics;
         if (!topics.length) { alert(App.t('interview.selectTopic')); return; }
+        if (!loaded && !App.hasTopics(topics.concat(pref.lang === 'en' ? ['english'] : []))) { withTopics(topics, () => startNew(true)); return; }
         const names = topics.map(t => App.topic(t).name).join(', ');
         s = {
           config: {
@@ -831,7 +851,7 @@ case 'handsfree': handsFree = !handsFree; session(); if (handsFree && !busy) lis
       if (tts.ok) speechSynthesis.getVoices();   // warm up the voice list (loads async in Chrome)
 
       setup();
-      return () => { stopAll(); cleanups.forEach(f => f()); };
+      return () => { alive = false; stopAll(); cleanups.forEach(f => f()); };
     },
   });
 })();

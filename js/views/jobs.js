@@ -100,6 +100,7 @@
       'jobs.prepQuiz': 'Quiz',
       'jobs.prepFlash': 'Flashcard',
       'jobs.prepNoQuestions': 'Chưa có câu hỏi cho phần này.',
+      'jobs.prepLoading': 'Đang tải câu hỏi của các chủ đề trọng tâm…',
       'jobs.prepToday': 'Hôm nay',
       'jobs.prepProgress': 'Tiến độ ôn',
       'jobs.prepProgressBadge': '{known}/{total} câu đã thuộc',
@@ -210,6 +211,7 @@
       'jobs.prepQuiz': 'Quiz',
       'jobs.prepFlash': 'Flashcards',
       'jobs.prepNoQuestions': 'No questions for this part yet.',
+      'jobs.prepLoading': 'Loading the questions of the focus topics…',
       'jobs.prepToday': 'Today',
       'jobs.prepProgress': 'Revision progress',
       'jobs.prepProgressBadge': '{known}/{total} questions known',
@@ -614,6 +616,7 @@
   // ---------------- actions ----------------
 
   let prepJobId = null;
+  const prepTried = {};   // topic ids joined → 'loading' | true (App.needTopics already ran once)
 
   function render() {
     if (!root) return;
@@ -834,6 +837,24 @@
     if (!j) {
       root.innerHTML = '<div class="page-head"><div><h1>🎯 ' + esc(tr('prepPageTitle')) + '</h1></div></div>' +
         '<div class="empty card"><p>' + esc(tr('prepNotFound')) + '</p><p><a class="btn" href="#/jobs/mine">' + esc(tr('prepBack')) + '</a></p></div>';
+      return;
+    }
+    // The plan and the knowledge summary need full question text, but only for the job's focus topics:
+    // load their question files (App.needTopics), not the whole ~22 MB bank. One try per topic set; if a file
+    // fails, render with what is loaded instead of retrying in a loop.
+    const ids = planTopics(j).map(t => t.id);
+    const key = ids.join(',');
+    if (App.needTopics && !App.hasTopics(ids) && prepTried[key] !== true) {
+      root.innerHTML = '<div class="page-head"><div><a class="link-btn" href="#/jobs/mine">' + esc(tr('prepBack')) + '</a>' +
+        '<h1>🎯 ' + esc(tr('prepPageTitle')) + '</h1></div></div>' +
+        '<p class="muted jb-state" role="status">' + esc(tr('prepLoading')) + '</p>';
+      if (!prepTried[key]) {
+        prepTried[key] = 'loading';
+        App.needTopics(ids).then(() => {
+          prepTried[key] = true;
+          if (alive && prepJobId === jobId) renderPrep(jobId);
+        });
+      }
       return;
     }
     const info = buildPlan(j);

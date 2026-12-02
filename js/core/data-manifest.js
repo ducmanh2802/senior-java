@@ -74,30 +74,33 @@
       quiz: ['index'],                                        // setup from the light index; the view awaits 'quiz' on start
       exam: ['index', 'exams'],                               // pick screen from the light index; the view awaits 'quiz' for the rest
       algo: ['algos', 'glossary'],
-      mock: ['questions', 'algos'],
+      // setup screen counts from the light index; on start the view loads only the q:<file> groups of the chosen
+      // questions (App.needTopics) + 'algos' when the coding round is on
+      mock: ['index'],
       companies: ['companies', 'index'],                    // App.stats() (light index)
       labs: ['labs', 'index', 'glossary', 'related'],       // related-questions widget + 'Ôn lý thuyết' links
       account: ['index'],                                     // App.dueItems(), App.stats()
-      legal: ['questions', 'quiz', 'algos'],                  // #/legal (= about page) shows counts
-      'legal/about': ['questions', 'quiz', 'algos'],
+      legal: ['index'],                                       // #/legal (= about page) counts from the light index
+      'legal/about': ['index'],
       'legal/privacy': [],
       'legal/terms': [],
-      interview: ['questions', 'companies'],                  // seeds from the bank + company presets
+      interview: ['companies', 'index'],                      // company presets + App.stats(); seeds: App.needTopics on start
       learn: ['lessons', 'index', 'glossary', 'related'],
       path: ['lessons', 'index', 'glossary', 'pathbasics'],
       assess: ['index', 'companies', 'assess'],              // placement test: the view awaits 'quiz' on start (docs/ASSESS.md)
       speak: ['drills'],
       news: [],
       sd: ['sd', 'index', 'glossary'],
-      projects: ['projects', 'lessons', 'index', 'glossary'],
+      projects: ['projects', 'index', 'glossary'],            // lesson/question titles from the light index
       career: ['index', 'companies', 'stars'],
       sdlc: ['sdlc'],
       toeic: ['toeic', 'toeic-lr'],                          // #/toeic: Speaking & Writing + L&R tabs + tips (window.TOEIC, window.TOEIC_LR, window.TOEIC_TIPS)
       toeiclr: ['toeic-lr'],                                  // #/toeiclr TOEIC Listening & Reading + tips 4 kỹ năng
-      toeiclr: ['toeic-lr'],                                  // #/toeiclr TOEIC Listening & Reading + tips 4 kỹ năng
       ckad: ['ckad'],                                         // #/ckad tổng quan + đề thực hành + lab
       bugs: ['bugs', 'index', 'glossary', 'related'],       // related-questions widget + 'Ôn lý thuyết' links
-      'jobs/prep': ['questions', 'glossary'],               // #/jobs/prep/<jobId>: JD study plan + knowledge summary from the bank
+      // #/jobs/prep/<jobId>: JD study plan + knowledge summary; the view loads the q:<file> groups of the job's
+      // focus topics itself (App.needTopics), so the route no longer waits for the whole bank
+      'jobs/prep': ['glossary'],
       aws: ['aws'],                                           // window.AWS_PLAN + window.AWS_QUESTIONS
       freelance: ['freelance'],                               // window.FREELANCE_PLAN + window.FREELANCE_EN
       pricing: [],                                            // #/pricing bảng giá + thanh toán payOS (docs/PAYMENTS.md)
@@ -117,6 +120,9 @@
   // the idle prefetch. app.js prefetches Object.keys(groups), so these are defined NON-enumerable on M.groups:
   // App.need/App.hasData still find them (groups[g]); allFiles() adds them via M.gated. This is a UI gate only — the
   // file itself stays publicly downloadable on the static site/CDN (docs/INVEST.md).
+  // Per-track lesson groups 'l:<file>' (e.g. l:lessons-sql.js), like q:<file>: #/learn/<lessonId> awaits only the
+  // file of that lesson's track (the lesson page lists and links lessons of the same track only).
+  M.groups.lessons.forEach(f => { M.groups['l:' + f] = [f]; });
   M.gated = ['invest'];
   Object.defineProperty(M.groups, 'invest', { value: ['invest.js'], enumerable: false });   // window.INVEST (Học đầu tư)
   /** Groups a resolved view needs: needsFor('legal', 'privacy') → routes['legal/privacy'] ?? routes.legal ?? [].
@@ -130,7 +136,26 @@
       if (t && t.file) return ['index', 'q:' + t.file];
       return ['index'];   // unknown topic id: fall back to the light list
     }
+    // #/learn/lesson-<track>-NNN → that track's lesson file only (the lesson list #/learn still needs every track)
+    if (view === 'learn' && param) {
+      const m = /^lesson-(.+)-\d+$/.exec(param);
+      const g = m ? 'l:lessons-' + m[1] + '.js' : null;
+      if (g && M.groups[g]) return [g, 'index', 'glossary', 'related'];
+    }
     return M.routes[view] || [];
+  };
+  /** Per-file question groups for a list of topic ids: topicGroups(['sql', 'db']) → ['q:q-sql.js', 'q:q-spring-data.js']
+   *  (deduped, topic order; unknown ids and topics without a file are skipped). Used by App.needTopics() so mock /
+   *  interview / jobs load only the files of the topics in play instead of the whole ~22 MB 'questions' group. */
+  M.topicGroups = function (ids, topicList) {
+    const topics = topicList || ((typeof window !== 'undefined' && Array.isArray(window.TOPICS)) ? window.TOPICS : []);
+    const out = [];
+    (ids || []).forEach(id => {
+      const t = topics.find(x => x.id === id);
+      const g = t && t.file ? 'q:' + t.file : null;
+      if (g && M.groups[g] && out.indexOf(g) < 0) out.push(g);
+    });
+    return out;
   };
   /** Every data file in load order: eager first, then groups in declaration order (deduped — a file can live in
    *  more than one group, e.g. q-sql.js is in both `questions` and `q:q-sql.js`). */

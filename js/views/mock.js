@@ -11,6 +11,11 @@
     },
   });
 
+  App.i18n.add({
+    vi: { 'mock.loadingData': 'Đang tải câu hỏi…', 'mock.loadFailed': 'Không tải được dữ liệu câu hỏi. Kiểm tra mạng rồi bấm Bắt đầu lại.' },
+    en: { 'mock.loadingData': 'Loading questions…', 'mock.loadFailed': 'Could not load the questions. Check your connection, then press Start again.' },
+  });
+
   const PRESETS = [
     { id: 'java', label: 'Java Backend Senior', topics: ['core', 'collections', 'concurrency', 'jvm', 'spring', 'jpa', 'db'], coding: false },
     { id: 'micro', label: 'Microservices & System Design', topics: ['microservices', 'design', 'architecture'], coding: false },
@@ -197,15 +202,17 @@
     return (neg ? '+' : '') + m + ':' + String(s).padStart(2, '0');
   }
 
+  // Setup and the pick run on the light index (id/topic/level is all they read); startSession() then loads only the
+  // question files of the chosen items (App.needTopics) + the algos group, and swaps in the full objects.
   function matchQuestions(topics, level) {
-    let list = App.questions();
+    let list = App.lite('questions');
     if (topics && topics.length) list = list.filter(q => topics.indexOf(q.topic) !== -1);
     if (level && level !== 'all') list = list.filter(q => q.level === level);
     return list;
   }
 
   function matchAlgos(diff) {
-    let list = App.algos();
+    let list = App.lite('algos');
     if (diff && diff !== 'all') list = list.filter(a => a.difficulty === diff);
     return list;
   }
@@ -235,6 +242,7 @@
   }
 
   function renderSetup(root) {
+    startGen++;
     const L = t();
     const allTopics = App.topics();
     const availQ = S.cfg.codingOnly ? [] : availableQuestions();
@@ -350,9 +358,37 @@
     return items;
   }
 
+  // bumped by every setup render and by the view cleanup: a load that finishes after the user changed the setup
+  // or left the route is dropped instead of starting a stale session
+  let startGen = 0;
+
+  /** Pick on light objects, load only the files those items live in, then start with the full objects. */
   function startSession(root) {
-    S.items = buildItems();
-    if (!S.items.length) { renderSetup(root); return; }
+    const picked = buildItems();
+    if (!picked.length) { renderSetup(root); return; }
+    const topics = [...new Set(picked.filter(x => x.kind === 'q').map(x => x.data.topic))];
+    const groups = picked.some(x => x.kind === 'algo') ? ['algos'] : [];
+    const gen = ++startGen;
+    const st = root.querySelector('#mockStart');
+    if (st) { st.disabled = true; st.textContent = App.t('mock.loadingData'); }
+    Promise.all([App.needTopics(topics), App.need(groups)]).then(() => {
+      if (gen !== startGen || S.phase !== 'setup') return;
+      const byId = new Map();
+      App.questions().forEach(q => byId.set(q.id, q));
+      App.algos().forEach(a => byId.set(a.id, a));
+      const items = picked.map(x => byId.has(x.data.id) ? { kind: x.kind, data: byId.get(x.data.id) } : null).filter(Boolean);
+      if (items.length < picked.length) {   // a data file failed to load: stay on setup and say so
+        renderSetup(root);
+        const w = root.querySelector('.mock-actions');
+        if (w) w.insertAdjacentHTML('afterend', '<p class="mock-warn" role="alert">' + App.esc(App.t('mock.loadFailed')) + '</p>');
+        return;
+      }
+      beginSession(root, items);
+    });
+  }
+
+  function beginSession(root, items) {
+    S.items = items;
     S.phase = 'session';
     S.idx = 0;
     S.notes = {};
@@ -1109,6 +1145,7 @@
       window.addEventListener('beforeunload', onBeforeUnload);
 
       return () => {
+        startGen++;
         stopTimer();
         stopRecording();
         if (S.keyCleanup) { S.keyCleanup(); S.keyCleanup = null; }
