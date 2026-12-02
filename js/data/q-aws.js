@@ -4467,27 +4467,27 @@ He thong don hang 200 don/gio => SQS standard, mot consumer xu ly tu dong. Click
   a: `**Tóm tắt:** DynamoDB băm partition key để quyết định dữ liệu nằm phân vùng nào; cùng một partition key bị truy cập nhiều tạo hot partition (phân vùng nóng); GSI tạo chỉ mục theo thuộc tính khác để truy xuất linh hoạt hơn; adaptive capacity tự mở rộng phân vùng nóng nhưng có giới hạn; AWS SDK v2 tự retry với exponential backoff (thời gian chờ tăng dần) và jitter (thêm thành phần ngẫu nhiên) để tránh nhiều client gửi lại cùng lúc sau khi dịch vụ khôi phục.
 
 ### Thuật ngữ
-- **Partition key (khoa phan vung)**: thuoc tinh duoc bam de xac dinh phan vung luu du lieu.
-- **Sort key (khoa sap xep)**: thuoc tinh sap xep doi tuong trong cung mot partition key.
-- **Partition (phan vung)**: khoi luu du lieu co dinh trong DynamoDB.
-- **Hot partition (phan vung no)**: mot phan vung duoc truyen xuat qua nhieu so voi cac phan vung khac, lam cham het bang.
-- **GSI (Global Secondary Index)**: chi muc thuoc cap toan cuc theo thuoc tinh khac partition key cua bang goc.
-- **Eventual consistency (doc duoc cuoi cung)**: doc GSI co the chua thay du lieu vua vi, can doi khoang mot giay phut.
-- **ProvisionedThroughputExceededException (vua gioi han throughput)**: ngoai le khi gap gioi han doc/ghi da dat truoc cua bang hoac partition.
-- **Exponential backoff (thoi gian cho tang luay)**: loi thuong lai voi khoang cach thoi gian dan dan.
-- **Jitter (phan tu ngau nhien)**: them so ngau nhien vao thoi gian cho de tranh nhieu client gui lai cung luc.
-- **Provisioned capacity (suc dung da dat)**: doc/ghi bang so luong ban dat truoc.
-- **On-demand (theo su dung)**: tra theo so luong doc/ghi thuc su, khong can dat truoc.
+- **Partition key (khóa phân vùng)**: thuộc tính được băm để xác định phân vùng lưu dữ liệu.
+- **Sort key (khóa sắp xếp)**: thuộc tính sắp xếp đối tượng trong cùng một partition key.
+- **Partition (phân vùng)**: khối lưu trữ có dung lượng cố định trong DynamoDB.
+- **Hot partition (phân vùng nóng)**: một phân vùng được truy cập vượt quá nhiều so với các phân vùng khác, làm chậm cả bảng.
+- **GSI (Global Secondary Index)**: chỉ mục thứ cấp toàn cục theo thuộc tính khác partition key của bảng gốc.
+- **Eventual consistency (đọc được cuối cùng)**: đọc GSI có thể chưa thấy dữ liệu vừa viết, cần chờ khoảng một giây.
+- **ProvisionedThroughputExceededException (vượt giới hạn throughput)**: ngoại lệ khi vượt giới hạn đọc/ghi đã đặt trước của bảng hoặc partition.
+- **Exponential backoff (thời gian chờ tăng lũy)**: lội thử lại với khoảng cách thời gian dần dần.
+- **Jitter (phần tử ngẫu nhiên)**: thêm số ngẫu nhiên vào thời gian chờ để tránh nhiều client gửi lại cùng lúc.
+- **Provisioned capacity (sức chứa đã đặt)**: đọc/ghi theo số lượng bạn đặt trước.
+- **On-demand (theo sử dụng)**: trả theo số lượng đọc/ghi thực sự, không cần đặt trước.
 
-### Co che buoc buoc
-1. Ghi du lieu: DynamoDB băm partition key (vi du ORDER#123) -> chon mot partition -> luu. Cung partition key luu cung phan vung.
-2. Doc qua partition key: nhanh, du lieu chinh xac.
-3. Tao GSI: chon mot thuoc tinh khac (vi du customerId) lam khoa chi muc; DynamoDB sao chep du lieu sang chi muc nay.
-4. Doc qua GSI: chi muc co partition key khac, nhung ket qua chi duoc dong bo cuoi cung (co the chua thay du lieu vua vi).
-5. Gap gioi han: SDK ngoai le ProvisionedThroughputExceededException, tu thu lai voi khoang cho tang dan va ngau nhien.
+### Cơ chế từng bước
+1. **Ghi dữ liệu:** DynamoDB băm partition key (ví dụ {{ORDER#123}}) → chọn một partition → lưu. Cùng partition key lưu cùng phân vùng.
+2. **Đọc qua partition key:** nhanh, dữ liệu chính xác.
+3. **Tạo GSI:** chọn một thuộc tính khác (ví dụ {{customerId}}) làm khóa chỉ mục; DynamoDB sao chép dữ liệu sang chỉ mục này.
+4. **Đọc qua GSI:** chỉ mục có partition key khác, nhưng kết quả chỉ được đồng bộ cuối cùng (có thể chưa thấy dữ liệu vừa viết).
+5. **Gặp giới hạn:** SDK ném ngoại lệ {{ProvisionedThroughputExceededException}}, tự thử lại với khoảng chờ tăng dần và ngẫu nhiên.
 
 ~~~java
-// DynamoDB qua AWS SDK v2: ghi va truy van GSI
+// DynamoDB qua AWS SDK v2: ghi và truy vấn GSI
 DynamoDbClient db = DynamoDbClient.create();
 String table = "DonHang";
 // Ghi: partition key = ORDER#<maDon>, sort key = META
@@ -4497,32 +4497,32 @@ item.put("SK", AttributeValue.fromS("META"));
 item.put("customerId", AttributeValue.fromS("c42"));
 item.put("amount", AttributeValue.fromN("150000"));
 db.putItem(b -> b.tableName(table).item(item));
-// Truy van don hang cua khach qua GSI (gsi1pk = CUSTOMER#<maKhach>)
+// Truy vấn đơn hàng của khách qua GSI (gsi1pk = CUSTOMER#<maKhach>)
 db.query(b -> b.tableName(table)
     .indexName("GSI1")
     .keyConditionExpression("gsi1pk = :v")
     .expressionAttributeValues(Map.of(":v", AttributeValue.fromS("CUSTOMER#c42"))));
 ~~~
 
-### Bang so sanh
-| Tham so | Dung khi nao | Luu y |
+### Bảng so sánh
+| Tham số | Dùng khi nào | Lưu ý |
 |---|---|---|
-| Partition key | Khoa chinh de phan bo du lieu | Phai phan bo dan, tranh mot khoa qua tai |
-| Sort key | Sap xep va lay nhieu dong cung partition | Cho truy van khoang (e.g. theo ngay) |
-| GSI | Tim kiem theo thuoc tinh khac partition key | Doc duoc cuoi cung, them chi phi ghi |
+| Partition key | Khóa chính để phân bố dữ liệu | Phải phân bố đều, tránh một khóa quá tải |
+| Sort key | Sắp xếp và lấy nhiều dòng cùng partition | Cho truy vấn khoảng (ví dụ theo ngày) |
+| GSI | Tìm kiếm theo thuộc tính khác partition key | Đọc được cuối cùng, thêm chi phí ghi |
 
-### Loi hay gap
-- **Partition key merchantId mot mot ban chung ban 80% don hang.** Trieu chung: hot partition, ProvisionedThroughputExceededException. Cach sua: them ma vung vao khoa (MERCHANT#m01#VN) hoac them so ngau nhien cuoi de chia tai.
-- **Khong co sort key.** Trieu chung: de lay don hang cua khach phai Scan toan bang, cham va dat. Cach sua: dung SK hoac GSI.
-- **Doc GSI ngay sau khi vi.** Trieu chung: ket qua chua co don hang vua them (doc duoc cuoi cung). Cach sua: doc lai sau khoang khoi, hoac doc bang goc neu can chinh xac.
+### Lỗi hay gặp
+- **Partition key {{merchantId}}, một mặt hàng bán 80% đơn hàng.** Triệu chứng: hot partition, {{ProvisionedThroughputExceededException}}. Cách sửa: thêm mã vùng vào khóa ({{MERCHANT#m01#VN}}) hoặc thêm số ngẫu nhiên cuối để chia tải.
+- **Không có sort key.** Triệu chứng: để lấy đơn hàng của khách phải Scan toàn bảng, chậm và đắt. Cách sửa: dùng SK hoặc GSI.
+- **Đọc GSI ngay sau khi viết.** Triệu chứng: kết quả chưa có đơn hàng vừa thêm (đọc được cuối cùng). Cách sửa: đọc lại sau khoảng chờ, hoặc đọc bảng gốc nếu cần chính xác 100%.
 
-### Vi du doi thuc
-He thong ghi 10.000 don hang/giay. Partition key orderId ngau nhien => tai phan bo dan, khong co hot partition. Neu partition key merchantId va mot ban chung ban 80% don hang => mot partition qua tai, cac ghi cua ban khac bi cham, SDK ngoai le ProvisionedThroughputExceededException. Sua: PK = MERCHANT#<maBan>#<maVung> (chia tung ban, tung vung) hoac them so ngau nhien 0-9 cuoi khoa; tai bang co the tang mot lan nua va qua khoi khoi.
+### Ví dụ đời thực
+Hệ thống ghi 10.000 đơn hàng/giây. Partition key {{orderId}} ngẫu nhiên ⇒ tải phân bố đều, không có hot partition. Nếu partition key {{merchantId}} và một mặt hàng bán 80% đơn hàng ⇒ một partition quá tải, các ghi của mặt hàng khác bị chậm, SDK ném {{ProvisionedThroughputExceededException}}. Sửa: PK = {{MERCHANT#<maMatHang>#<maVung>}} (chia từng mặt hàng, từng vùng) hoặc thêm số ngẫu nhiên 0-9 cuối khóa; tải bảng có thể tăng một lần nữa và quá khổ.
 
-### Tra loi mau khi pham van
-"Toi thiet lap bang DynamoDB bat dau tu cac truy van thuc te, chon partition key phan bo tai dan de tranh hot partition, va them sort key hoac GSI khi can truy van theo thuoc tinh khac. Neu gap loi vuot gioi han doc/ghi, toi kiem tra xem mot partition key co bi tai qua nhieu khong (hot partition) va chia khoa bang them ma vung hoac so ngau nhien cuoi. GSI minh chua chi muc theo ma khach hang, nhung nho rang doc GSI chi duoc dong bo cuoi cung nen khong doc ngay sau khi vi neu can chinh xac 100%. SDK Java tu thu lai voi khoang cho tang dan va ngau nhien, toi giu mac dinh va giiam suc truyen neu loi van lap lai."
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế bảng DynamoDB bắt đầu từ các truy vấn thực tế, chọn partition key phân bố tải đều để tránh hot partition, và thêm sort key hoặc GSI khi cần truy vấn theo thuộc tính khác. Nếu gặp lỗi vượt giới hạn đọc/ghi, tôi kiểm tra xem một partition key có bị tải quá nhiều không (hot partition) và chia khóa bằng thêm mã vùng hoặc số ngẫu nhiên cuối. GSI mình chỉ mục theo mã khách hàng, nhưng nhớ rằng đọc GSI chỉ được đồng bộ cuối cùng nên không đọc ngay sau khi viết nếu cần chính xác 100%. SDK Java tự thử lại với khoảng chờ tăng dần và ngẫu nhiên, tôi giữ mặc định và giảm sức truyền nếu lỗi vẫn lặp lại."
 
-> Senior tip: thiet lap bang quanh truy van thuc te khong phai mo hinh quan he; mot bang duy nhat (single-table) voi nhieu GSI thong thai hon nhieu bang nho, vi DynamoDB khong co join.
+> Senior tip: thiết kế bảng quanh truy vấn thực tế không phải mô hình quan hệ; một bảng duy nhất (single-table) với nhiều GSI thông thường hơn nhiều bảng nhỏ, vì DynamoDB không có join.
 `,
   follow: [
     'Hot partition là gì và DynamoDB phản ứng thế nào (adaptive capacity)?',
@@ -4539,41 +4539,41 @@ He thong ghi 10.000 don hang/giay. Partition key orderId ngau nhien => tai phan 
   a: `**Tóm tắt:** Cold start là chi phí tạo môi trường mới (microVM, máy ảo nhỏ) và khởi chạy code trước lần gọi đầu: tải class, khởi động JVM, chạy đoạn khởi tạo (Spring context, Hibernate, connection pool…). SnapStart chụp trạng thái JVM đã khởi tạo xong khi bạn xuất bản phiên bản, rồi khôi phục từ ảnh đó khi cần môi trường mới, bỏ qua phần khởi tạo. Chỉ có hiệu lực trên phiên bản/alias đã xuất bản, không áp cho $LATEST. Provisioned Concurrency giữ môi trường sẵn sàng trả lời ngay mà không cold start, nhưng bạn trả tiền cả khi không có request.
 
 ### Thuật ngữ
-- **Cold start (khoi dong lanh)**: lan dau goi khi chua co moi truong, phai tao moi truong moi, chua.
-- **Warm start (khoi dong am)**: goi vao moi truong dang co, chi chay handler, nhanh.
-- **Init phase (giao do khoi tao)**: chay static initializer, constructor handler, khoi dong framework truoc lan goi handler dau.
-- **MicroVM**: may ao cuc nho chay mot ham Lambda, moi luc chi xu ly mot request.
-- **SnapStart**: tinh nang chup anh JVM sau init khi xuat ban, khoi phuc tu anh khi can moi truong moi.
-- **CRaC (Coordinated Restore at Checkpoint)**: API cho phep code chay hook truoc khi chup anh va sau khi khoi phuc.
-- **Checkpoint / restore**: chup trang thai bo nho / khoi phuc trang thai tu anh.
-- **Provisioned Concurrency (dong thoi du tru)**: so moi luong luon duoc AWS giu san sang, tra phi du khi khong goi.
-- **$LATEST**: phien ban thao tac cua Lambda, SnapStart khong ap dung.
-- **Version / alias**: phien ban da xuat ban va ten tro toi phien ban, SnapStart chi ap dung chung chung.
-- **Connection pool reuse (tai su dung pool)**: giu client/pool giua cac lan goi de khong tao pool moi moi invocation.
+- **Cold start (khởi động lạnh)**: lần đầu gọi khi chưa có môi trường, phải tạo môi trường mới, chờ.
+- **Warm start (khởi động ấm)**: gọi vào môi trường đang có, chỉ chạy handler, nhanh.
+- **Init phase (giai đoạn khởi tạo)**: chạy static initializer, constructor handler, khởi động framework trước lần gọi handler đầu.
+- **MicroVM**: máy ảo cực nhỏ chạy một hàm Lambda, mỗi lúc chỉ xử lý một request.
+- **SnapStart**: tính năng chụp ảnh JVM sau init khi xuất bản, khôi phục từ ảnh khi cần môi trường mới.
+- **CRaC (Coordinated Restore at Checkpoint)**: API cho phép code chạy hook trước khi chụp ảnh và sau khi khôi phục.
+- **Checkpoint / restore**: chụp trạng thái bộ nhớ / khôi phục trạng thái từ ảnh.
+- **Provisioned Concurrency (đồng thời dự trữ)**: số môi trường luôn được AWS giữ sẵn sàng, trả phí dù khi không gọi.
+- **$LATEST**: phiên bản thảo tác của Lambda, SnapStart không áp dụng.
+- **Version / alias**: phiên bản đã xuất bản và tên trỏ tới phiên bản, SnapStart chỉ áp dụng cho chúng.
+- **Connection pool reuse (tái sử dụng pool)**: giữ client/pool giữa các lần gọi để không tạo pool mới mỗi invocation.
 
-### Co che buoc buoc
-**Thuong:**
-1. Request den nhung khong co moi truong trong => Lambda tao microVM moi.
-2. Tai code va khoi dong runtime Java. Chua vi JVM nap, xac minh class va chay thong dich truoc khi JIT toi uu.
-3. Chay init phase: constructor handler, Spring xay context, Hibernate doc metadata. Phan nay thap thu nhat, tinh bang giay.
-4. Goi handler. Cac request sau vao lai moi truong nay la warm start, chi con buoc 4.
+### Cơ chế từng bước
+**Thường:**
+1. Request đến nhưng không có môi trường trong ⇒ Lambda tạo microVM mới.
+2. Tải code và khởi động runtime Java. Vì JVM nạp, xác minh class và chạy thông dịch trước khi JIT tối ưu.
+3. Chạy init phase: constructor handler, Spring xây context, Hibernate đọc metadata. Phần này tốn thời gian nhất, tính bằng giây.
+4. Gọi handler. Các request sau vào lại môi trường này là warm start, chỉ còn bước 4.
 
-**Voi SnapStart:**
-1. Khi ban xuat ban version, Lambda chay init mot lan, goi beforeCheckpoint (CRaC), chup anh bo nho va trang thai microVM, ma hoa va luu cache. Phi init chi tra mot lan thay cho moi cold start.
-2. Can moi truong moi, Lambda khoi phuc tu anh thay cho buoc 2-3, roi goi afterRestore.
-3. Goi handler nhu binh thuong.
+**Với SnapStart:**
+1. Khi bạn xuất bản version, Lambda chạy init một lần, gọi {{beforeCheckpoint}} (CRaC), chụp ảnh bộ nhớ và trạng thái microVM, mã hóa và lưu cache. Phí init chỉ trả một lần thay cho mỗi cold start.
+2. Cần môi trường mới, Lambda khôi phục từ ảnh thay cho bước 2-3, rồi gọi {{afterRestore}}.
+3. Gọi handler như bình thường.
 
 ~~~java
-// Handler co khoi tao nhe va khoi tao tre de giam cold start
+// Handler có khởi tạo nhẹ và khởi tạo trễ để giảm cold start
 public class OrderHandler implements RequestHandler<OrderEvent, Response> {
-    // TRANH: khoi tai khoi khoi (Spring context, Hibernate, pool) o day
-    // No chay o moi lan cold start, lam tang init phase
+    // TRÁNH: khởi tạo nặng (Spring context, Hibernate, pool) ở đây
+    // Nó chạy ở mỗi lần cold start, làm tăng init phase
     private OrderRepository repo;
 
     @Override
     public Response handleRequest(OrderEvent event, Context ctx) {
         if (repo == null) {
-            // Khoi tao lan dau, cac lan goi su dung lai (warm start)
+            // Khởi tạo lần đầu, các lần gọi sau sử dụng lại (warm start)
             repo = new OrderRepository();
         }
         return repo.process(event);
@@ -4581,27 +4581,27 @@ public class OrderHandler implements RequestHandler<OrderEvent, Response> {
 }
 ~~~
 
-### Bang so sanh
-| Tieu chi | Cold start thuong | SnapStart | Provisioned Concurrency |
+### Bảng so sánh
+| Tiêu chí | Cold start thường | SnapStart | Provisioned Concurrency |
 |---|---|---|---|
-| Thoi gian | Nhieu giay (Java, Spring) | Duoi mot giay | Khoang 0-200 ms |
-| Chi phi | Chi tien khi goi | Chi tien khi goi | Tra tien ca khi khong goi |
-| Ap dung | Tat ca | Phien ban/alias da xuat ban | Alias chon truoc |
-| Dung khi nao | Tai thap, khong quan tam chua | Init qua 1 giay, dung version | Khong chap nhan duoc giay chua |
+| Thời gian | Nhiều giây (Java, Spring) | Dưới một giây | Khoảng 0-200 ms |
+| Chi phí | Chỉ tiền khi gọi | Chỉ tiền khi gọi | Trả tiền cả khi không gọi |
+| Áp dụng | Tất cả | Phiên bản/alias đã xuất bản | Alias chọn trước |
+| Dùng khi nào | Tải thấp, không quan tâm chờ | Init quá 1 giây, dùng version | Không chấp nhận được giây chờ |
 
-### Loi hay gap
-- **Khoi tao Spring context/Hibernate trong constructor.** Trieu chung: moi cold start chay lai toan bo, init 4-5 giay. Cach sua: khoi tao nhe, tai tre (lazy) trong handler nhu code tren.
-- **Mo ket noi CSDL o init.** Trieu chung: init qua thoi gian han cua Lambda. Cach sua: ket noi trong handler, hoac su dung RDS Proxy.
-- **Su dung $LATEST.** Trieu chung: ban bat SnapStart nhung khong co tac dung. Cach sua: goi qua version hoac alias da xuat ban.
-- **Moi invocation tao pool moi.** Trieu chung: het ket noi CSDL, loi too many connections. Cach sua: tao client/pool mot lan va tai su dung giua cac lan goi.
+### Lỗi hay gặp
+- **Khởi tạo Spring context/Hibernate trong constructor.** Triệu chứng: mỗi cold start chạy lại toàn bộ, init 4-5 giây. Cách sửa: khởi tạo nhẹ, tải trễ (lazy) trong handler như code trên.
+- **Mở kết nối CSDL ở init.** Triệu chứng: init quá thời gian hạn của Lambda. Cách sửa: kết nối trong handler, hoặc dùng RDS Proxy.
+- **Sử dụng $LATEST.** Triệu chứng: bạn bật SnapStart nhưng không có tác dụng. Cách sửa: gọi qua version hoặc alias đã xuất bản.
+- **Mỗi invocation tạo pool mới.** Triệu chứng: hết kết nối CSDL, lỗi too many connections. Cách sửa: tạo client/pool một lần và tái sử dụng giữa các lần gọi.
 
-### Vi du doi thuc
-Spring Boot 1 GB: cold start thuong 4-5 giay, SnapStart duoi 1 giay, Provisioned Concurrency khoang 0-200 ms nhung tra tien 24/7. He thong 10.000 goi/ngay, 20% la cold start => 2.000 lan cho giay moi ngay. Doi bat SnapStart va goi qua alias prod, cold start mat duoi 1 giay; chi them cho cac han che khong chap nhan cho.
+### Ví dụ đời thực
+Spring Boot 1 GB: cold start thường 4-5 giây, SnapStart dưới 1 giây, Provisioned Concurrency khoảng 0-200 ms nhưng trả tiền 24/7. Hệ thống 10.000 gọi/ngày, 20% là cold start ⇒ 2.000 lần chờ giây mỗi ngày. Đổi bật SnapStart và gọi qua alias prod, cold start mất dưới 1 giây; chỉ thêm Provisioned Concurrency cho các hạn chế không chấp nhận chờ.
 
-### Tra loi mau khi pham van
-"Cold start cua Java tren Lambda gom tao microVM, khoi dong JVM, tai class va chay init (Spring context, pool...), neu co Spring co the ranh 4-5 giay. SnapStart chup anh JVM sau init khi xuat ban version, khoi phuc tu anh can moi truong moi, thoi gian duoi mot giay, chi ap dung cho version/alias khong dung $LATEST. Provisioned Concurrency giu moi truong san sang tra loi ngay, nhung tra tien ca khi khong co request. Toi chon SnapStart khi init qua mot giay va da co version/alias; Provisioned Concurrency cho API khong chap nhan duoc giay chua. Ket noi CSDL dung RDS Proxy va tai su dung client giua cac lan goi de tranh het ket noi."
+### Trả lời mẫu khi phỏng vấn
+"Cold start của Java trên Lambda gồm tạo microVM, khởi động JVM, tải class và chạy init (Spring context, pool...), nếu có Spring có thể lên tới 4-5 giây. SnapStart chụp ảnh JVM sau init khi xuất bản version, khôi phục từ ảnh cần môi trường mới, thời gian dưới một giây, chỉ áp dụng cho version/alias không dùng $LATEST. Provisioned Concurrency giữ môi trường sẵn sàng trả lời ngay, nhưng trả tiền cả khi không có request. Tôi chọn SnapStart khi init quá một giây và đã có version/alias; Provisioned Concurrency cho API không chấp nhận được giây chờ. Kết nối CSDL dùng RDS Proxy và tái sử dụng client giữa các invocation để tránh hết kết nối."
 
-> Senior tip: chi bat SnapStart khi init qua mot giay va dung version/alias; Provisioned Concurrency cho traffic khong chap nhan cho; connection pool phai tai su dung giua cac invocation, khong tao moi moi lan.
+> Senior tip: chỉ bật SnapStart khi init quá một giây và dùng version/alias; Provisioned Concurrency cho traffic không chấp nhận chờ; connection pool phải tái sử dụng giữa các invocation, không tạo mới mỗi lần.
 `,
   follow: [
     'Vì sao SnapStart không áp dụng cho $LATEST?',
