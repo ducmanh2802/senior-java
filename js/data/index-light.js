@@ -3785,6 +3785,8 @@ window.DATA_INDEX = {
     ["lab-thread-046","thread","Deadlock giữa hai transfer ngược chiều trên hai ReentrantLock","senior"],
     ["lab-thread-047","thread","parallelStream truy vấn DB per-item làm commonPool và Hikari cùng cạn","senior"],
     ["lab-thread-048","thread","Deadlock hai chiều giữa TransferService và RefundService trên monitor Account","senior"],
+    ["lab-thread-049","thread","ThreadPoolTaskExecutor queueCapacity gần như vô hạn → pool không bao giờ vượt core, queue phình hàng triệu task → OOM heap","senior"],
+    ["lab-thread-050","thread","Bulkhead Semaphore không release trong finally khi provider timeout → permit rò rỉ, sau vài giờ acquire() chờ mãi, request treo dù downstream khỏe","senior"],
     ["lab-gc-001","gc","Export đối soát cuối ngày: humongous allocation đẩy G1 vào Full GC","senior"],
     ["lab-gc-002","gc","Heap của ví tăng đều mỗi ngày: hai lần class histogram lộ listener không được gỡ","senior"],
     ["lab-gc-003","gc","OutOfMemoryError: Metaspace sau khi thêm rule khuyến mãi bằng Groovy","senior"],

@@ -9184,5 +9184,433 @@ Hoặc đẩy khoá xuống DB: {{SELECT ... FOR UPDATE}} theo thứ tự id. V�
     'Nêu phòng ngừa code review và test hai chiều.'
   ],
   tags: ['deadlock', 'synchronized', 'lock-ordering', 'transfer', 'refund', 'monitor', 'wallet']
+},
+{
+  id: 'lab-thread-049',
+  category: 'thread',
+  title: 'ThreadPoolTaskExecutor queueCapacity gần như vô hạn → pool không bao giờ vượt core, queue phình hàng triệu task → OOM heap',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Notify** (Spring Boot 3.4, Java 21, 4 vCPU, heap {{--Xmx4g}}, Tomcat 200 thread) gửi thông báo đẩy (push/email/SMS) qua nhà cung cấp ngoài. Team dùng {{@Async}} với một {{ThreadPoolTaskExecutor}} khai báo như sau:
+
+~~~java
+@Bean
+public ThreadPoolTaskExecutor notifyExecutor() {
+    ThreadPoolTaskExecutor ex = new ThreadPoolTaskExecutor();
+    ex.setCorePoolSize(8);
+    ex.setMaxPoolSize(32);            // đặt max 32, nhưng...
+    ex.setQueueCapacity(1_000_000);   // ...queue gần như vô hạn
+    ex.setThreadNamePrefix("notif-exec-");
+    ex.initialize();
+    return ex;
+}
+~~~
+
+Mỗi task gọi HTTP tới nhà cung cấp ({{~120ms}}). Ngày thường 30 req/s, p99 ~200ms. Lúc **21:00 ngày 27/11/2026** chiến dịch khuyến mãi khiến lượng thông báo vọt lên **5 000 task/s**. Sau khoảng 90 giây, pod báo {{OutOfMemoryError: Java heap space}}, Full GC liên tục chiếm 1-2 giây mỗi lần, API {{/notify/send}} trả 503. CPU pod ~70%, nhà cung cấp ngoài khỏe (p99 130ms), DB rảnh.
+
+**Dữ liệu thu thập:** GC log (JDK 17 unified logging), {{jcmd 1 Thread.print}}, heap histogram {{jcmd 1 GC.class_histogram}} lúc 21:02.`,
+  artifacts: [
+    {
+      name: 'gc-notify-2026-11-27.log',
+      lang: 'text',
+      content: `[2026-11-27T21:00:45.123+0700][info][gc] GC(0) Pause Young (Normal) (G1 Evacuation Pause) 1024M->820M(4096M) 45.231ms
+[2026-11-27T21:00:58.640+0700][info][gc] GC(12) Pause Young (Normal) (G1 Evacuation Pause) 2210M->1980M(4096M) 88.104ms
+[2026-11-27T21:01:20.512+0700][info][gc] GC(31) Pause Young (Normal) (G1 Evacuation Pause) 3100M->2890M(4096M) 120.55ms
+[2026-11-27T21:01:55.001+0700][info][gc] GC(48) Pause Young (Normal) (G1 Evacuation Pause) 3600M->3500M(4096M) 210.44ms
+[2026-11-27T21:02:08.300+0700][info][gc] GC(61) Pause Full (Allocation Failure) 3902M->3903M(4096M) 1203.44ms
+[2026-11-27T21:02:09.600+0700][info][gc] GC(62) Pause Full (Allocation Failure) 3903M->3904M(4096M) 1250.10ms
+[2026-11-27T21:02:10.900+0700][erro][gc] GC(63) Pause Full (Allocation Failure) 3904M->3904M(4096M) 1301.22ms
+[2026-11-27T21:02:11.050+0700][info][gc] GC(63) Using 8 workers
+[2026-11-27T21:02:11.200+0700][info][gc] Memory: Heap 3904M/4096M, Metaspace 180M
+java.lang.OutOfMemoryError: Java heap space
+    at java.base/java.util.concurrent.LinkedBlockingQueue.offer(LinkedBlockingQueue.java:416)
+    at java.base/java.util.concurrent.ThreadPoolExecutor.execute(ThreadPoolExecutor.java:1371)
+    at org.springframework.core.task.TaskExecutorBuilder$ManagedTaskExecutor.execute(TaskExecutorBuilder.java:210)`
+    },
+    {
+      name: 'jstack-notify-21-02.txt',
+      lang: 'text',
+      content: `2026-11-27 21:02:12
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"notif-exec-1" #45 daemon prio=5 os_prio=0 cpu=8120.44ms elapsed=95.10s tid=0x00007f4a901a1000 nid=0x1001 runnable  [0x00007f4a8f7f6000]
+   java.lang.Thread.State: RUNNABLE
+        at java.net.SocketOutputStream.socketWrite0(java.base@21.0.4/Native Method)
+        at org.apache.hc.core5.http.impl.io.SessionOutputBufferImpl.writeLine(SessionOutputBufferImpl.java:140)
+        at vn.pay.notify.ProviderClient.send(ProviderClient.java:38)
+        at vn.pay.notify.NotificationService.lambda$send$0(NotificationService.java:22)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at java.lang.Thread.run(java.base@21.0.4/Thread.java:1583)
+
+"notif-exec-2" #46 daemon prio=5 os_prio=0 cpu=7990.10ms elapsed=95.08s tid=0x00007f4a901f4800 nid=0x1002 runnable  [0x00007f4a8f6f5000]
+   java.lang.Thread.State: RUNNABLE
+        at java.net.SocketOutputStream.socketWrite0(java.base@21.0.4/Native Method)
+        at vn.pay.notify.ProviderClient.send(ProviderClient.java:38)
+        at vn.pay.notify.NotificationService.lambda$send$0(NotificationService.java:22)
+
+... notif-exec-3 den notif-exec-8: TAT CA RUNNABLE tai socketWrite0 (dang gui HTTP) ...
+
+# CHI CO 8 thread notif-exec-* (core=8). KHONG co notif-exec-9..32 du maxPoolSize=32.
+# Ghi chu on-call: queue executor ~ 3.2 trieu task (xem heap histogram), heap 3904M/4096M.
+
+"http-nio-8080-exec-12" #30 daemon prio=5 os_prio=0 cpu=4.10ms elapsed=95.00s tid=0x00007f4a10098000 nid=0x2001 waiting on condition  [0x00007f4a8b0f6000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        at java.util.concurrent.LinkedTransferQueue$DualNode.await(java.base@21.0.4/LinkedTransferQueue.java:458)
+        at java.util.concurrent.LinkedTransferQueue.xSync(LinkedTransferQueue.java:194)
+        at java.util.concurrent.LinkedTransferQueue.get(LinkedTransferQueue.java:231)
+        at org.apache.tomcat.util.threads.TaskQueue.take(TaskQueue.java:48)
+        at java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:1075)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1140)
+        at org.apache.tomcat.util.threads.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:736)
+
+# http-nio-8080-exec-*: da so IDLE (WAITING tren TaskQueue.take) -> Tomcat khong phai nut that.
+# Worker submit @Async roi tra ve ngay; tac vu xep hang trong executor, khong chan Tomcat.`
+    },
+    {
+      name: 'heap-histogram-21-02.txt',
+      lang: 'text',
+      content: `num     #instances         #bytes  class name (module)
+-------------------------------------------------------
+  1:       3241887      103740384  java.util.concurrent.LinkedBlockingQueue$Node (java.base@21.0.4)
+  2:       3241887      103740384  vn.pay.notify.NotificationTask (app)
+  3:       3241887       51870192  [B (java.base@21.0.4)
+  4:       3241887       25935096  [Ljava.lang.String; (java.base@21.0.4)
+  5:             8            640  java.util.concurrent.ThreadPoolExecutor$Worker (java.base@21.0.4)
+  6:            32           1536  [Ljava.util.concurrent.ThreadPoolExecutor$Worker; (java.base@21.0.4)
+-------------------------------------------------------
+Tong: ~ 290 MB chi rieng cho 3.24 trieu Node + NotificationTask chua ke payload.
+So worker that su chay = 8 (num 5), mang worker chua 32 o cho trong (num 6).`
+    },
+    {
+      name: 'NotificationService.java',
+      lang: 'java',
+      content: `@Service
+@RequiredArgsConstructor
+public class NotificationService {
+    private final ProviderClient provider;
+    private final TaskExecutor notifyExecutor;   // ThreadPoolTaskExecutor (core=8, max=32, queue=1_000_000)
+
+    @Async("notifyExecutor")
+    public void send(NotificationTask task) {    // chay tren notif-exec-*
+        provider.send(task);                     // HTTP ~120ms
+    }
+
+    public void sendBatch(List<NotificationTask> tasks) {
+        for (NotificationTask t : tasks) {
+            send(t);   // submit vao executor roi tra ve ngay -> caller khong bi chan
+        }
+    }
+}`
+    }
+  ],
+  questions: [
+    'Vì sao executor chỉ có 8 thread {{notif-exec-1..8}} dù {{maxPoolSize=32}}? Giải thích theo đúng thuật toán {{ThreadPoolExecutor.execute}} (core → queue.offer → max → reject).',
+    'Vì sao lỗi là {{OutOfMemoryError: Java heap space}} chứ không phải {{unable to create new native thread}}? Dẫn chứng từ histogram.',
+    'Sửa thế nào (ngắn hạn + dài hạn)? So sánh {{queueCapacity}} hữu hạn + {{CallerRunsPolicy}} với {{AbortPolicy}} + trả 503 backpressure; nêu trade-off mất task và giữ task.'
+  ],
+  hints: [
+    'ThreadPoolExecutor chỉ tạo thread mới tới {{maxPoolSize}} KHI {{queue.offer()}} thất bại (queue đầy). Queue gần vô hạn → offer luôn thành công → không bao giờ chạm max → chỉ 8 core thread chạy, 5 000 task/s dồn vào queue.',
+    'Mỗi {{NotificationTask}} giữ tham chiếu payload; 3.24 triệu Node + Task trong {{LinkedBlockingQueue}} làm cạn heap → OOM. Đây là anti-pattern "unbounded queue".',
+    'Nhà cung cấp khỏe (p99 130ms) loại trừ nguyên nhân downstream; DB rảnh loại trừ Hikari; Tomcat exec idle loại trừ thread chặn. Nút thắt là backpressure của executor.'
+  ],
+  answer: `**Tóm tắt:** {{ThreadPoolTaskExecutor}} cấu hình {{corePoolSize=8}}, {{maxPoolSize=32}} nhưng {{queueCapacity=1_000_000}} (gần như vô hạn). Theo thuật toán {{ThreadPoolExecutor.execute}}, thread mới chỉ được tạo tới {{maxPoolSize}} **khi queue đã đầy**; vì queue gần như không bao giờ đầy, pool **không bao giờ vượt 8 thread**. Khi tải vọt lên 5 000 task/s, 8 worker không theo kịp, hàng triệu {{NotificationTask}} dồn vào {{LinkedBlockingQueue}} → heap cạn → {{OutOfMemoryError: Java heap space}} và Full GC liên tục.
+
+### Nguyên nhân gốc
+
+~~~java
+ex.setCorePoolSize(8);
+ex.setMaxPoolSize(32);            // vô nghĩa khi queue không đầy
+ex.setQueueCapacity(1_000_000);   // GỐC RỄ: queue gần vô hạn
+~~~
+
+Thuật toán {{ThreadPoolExecutor.execute}} (đơn giản hoá):
+1. Nếu số thread đang chạy < {{corePoolSize}} → tạo thread mới (tới 8).
+2. Ngược lại, thử {{queue.offer(task)}}. Nếu **thành công** → task nằm trong queue, **không** tạo thread mới.
+3. Chỉ khi {{offer}} **thất bại** (queue đầy) và số thread < {{maxPoolSize}} → mới tạo thread mới (tới 32).
+4. Nếu queue đầy và đã chạm max → {{RejectedExecutionException}}.
+
+Với {{queueCapacity=1_000_000}}, bước 2 gần như luôn thành công → bước 3 không bao giờ chạy → pool đứng yên ở 8 thread. Đây là lý do kinh điển: **"queue không giới hạn thì maxPoolSize vô dụng"**.
+
+### Dẫn chứng
+
+1. **Chỉ 8 worker**: jstack có {{notif-exec-1..8}} {{RUNNABLE}} tại {{SocketOutputStream.socketWrite0}} (đang gửi HTTP), **không có** {{notif-exec-9..32}}. Histogram: {{ThreadPoolExecutor$Worker}} instance = 8 (num 5), mảng worker 32 ô nhưng phần lớn trống (num 6).
+2. **Heap cạn vì queue**: histogram {{LinkedBlockingQueue$Node}} = 3 241 887 instance, {{NotificationTask}} = 3 241 887, payload {{[B}} = 3 241 887 → ~290 MB chỉ riêng queue.
+3. **GC log**: {{Pause Full (Allocation Failure)}} lặp lại 3902M→3904M(4096M) ~1.2-1.3s, kết thúc bằng {{java.lang.OutOfMemoryError: Java heap space}} tại {{LinkedBlockingQueue.offer}}.
+4. **Tomcat không phải nút thắt**: {{http-nio-8080-exec-12}} {{WAITING}} tại {{TaskQueue.take}} (idle) — caller submit {{@Async}} rồi trả về ngay.
+
+### Cách sửa
+
+**Ngắn hạn (giảm thiệt hại ngay):**
+- Đặt {{queueCapacity}} **hữu hạn** (ví dụ 200-500) để pool có cơ hội chạm {{maxPoolSize}}.
+- Đặt {{setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy())}} → khi queue đầy, thread gọi (Tomcat) tự chạy task → tạo backpressure tự nhiên, không OOM.
+- Giảm {{setQueueCapacity}} và thêm {{setKeepAliveSeconds}} để thread dư được thu hồi.
+
+**Dài hạn (root cause fix):**
+
+~~~java
+@Bean
+public ThreadPoolTaskExecutor notifyExecutor() {
+    ThreadPoolTaskExecutor ex = new ThreadPoolTaskExecutor();
+    ex.setCorePoolSize(8);
+    ex.setMaxPoolSize(32);
+    ex.setQueueCapacity(500);                       // HỮU HẠN
+    ex.setRejectedExecutionHandler(
+        new ThreadPoolExecutor.AbortPolicy());      // ném lỗi -> controller trả 503
+    ex.setThreadNamePrefix("notif-exec-");
+    ex.initialize();
+    return ex;
+}
+~~~
+
+- Với hàng loạt (5 000 task/s) → **không** dùng executor trong process: đẩy vào **Kafka topic**, consumer pool có bound + theo dõi độ trễ (lag), hoặc dùng hàng đợi có kiểm soát (SQS) với rate limit.
+- Tách loại thông báo (push/email/SMS) sang executor riêng để một loại chậm không làm cạn loại khác (bulkhead).
+
+**So sánh:**
+
+| Cách | Khi queue đầy | Mất task? | Ghi chú |
+|---|---|---|---|
+| queue vô hạn (hiện tại) | không bao giờ đầy | Không mất nhưng OOM | maxPoolSize vô dụng |
+| queue hữu hạn + CallerRuns | caller tự chạy | Không mất, chậm lại | backpressure, p99 tăng |
+| queue hữu hạn + Abort | ném, trả 503 | Có (chủ động từ chối) | bảo vệ hệ thống |
+| Kafka/SQS | lag tăng | Không (giữ trong broker) | thêm hạ tầng |
+
+### Phòng ngừa
+
+- **Code review**: CẤM {{queueCapacity}} vô hạn/rất lớn trên {{ThreadPoolTaskExecutor}}. Bắt buộc đặt {{maxPoolSize}} + queue hữu hạn + rejected handler rõ ràng.
+- **Static analysis**: rule cảnh báo {{setQueueCapacity(Integer.MAX_VALUE)}} hoặc không set queue mà set maxPoolSize.
+- **Load test**: bơm 5 000 task/s, đo {{executor.getQueue().size()}}, {{getActiveCount()}}, heap. Phải thấy pool scale tới max và queue không vượt bound.
+- **Observability**: metric {{executor_queue_remaining}}, {{executor_active}}, {{executor_pool_size}}, {{executor_rejected_total}}. Alert khi queue > 80% hoặc rejected > 0.
+- **Architecture**: khối lượng lớn → messaging (Kafka/SQS) thay vì @Async in-process.
+
+> Senior tip: "maxPoolSize cao" không bảo vệ bạn nếu queue không giới hạn — ThreadPoolExecutor chỉ scale khi queue đầy. Quy tắc: **queue hữu hạn + rejected policy rõ ràng** là bắt buộc; CallerRuns biến quá tải thành chậm dần (an toàn), Abort biến quá tải thành 503 (chủ động). Với 5 000 task/s, đừng dùng @Async trong process — dùng hàng đợi bên ngoài (Kafka/SQS) để có thể mở rộng consumer độc lập.`,
+  rubric: [
+    'Chỉ ra đúng: queueCapacity gần vô hạn → pool không bao giờ vượt core (8 thread) dù maxPoolSize=32, theo thuật toán execute (core → queue.offer → max → reject).',
+    'Giải thích OOM heap (không phải native thread): 3.24 triệu Node + NotificationTask trong LinkedBlockingQueue làm cạn 4GB heap; trích histogram và GC log Full GC 1.2s + OutOfMemoryError tại LinkedBlockingQueue.offer.',
+    'Trích dẫn artifact: jstack notif-exec-1..8 RUNNABLE socketWrite0, KHÔNG có notif-exec-9..32; http-nio idle tại TaskQueue.take; histogram Node=3 241 887, Worker=8.',
+    'Đề xuất sửa: queue hữu hạn + CallerRunsPolicy (backpressure) hoặc AbortPolicy + 503; dài hạn Kafka/SQS; nêu trade-off bảng mất task vs giữ task.',
+    'Phòng ngừa: code review cấm queue vô hạn, static analysis, load test 5 000 task/s, metric queue_remaining/active/rejected.'
+  ],
+  tags: ['thread-pool', 'ThreadPoolTaskExecutor', 'queue-capacity', 'backpressure', 'OutOfMemoryError', 'LinkedBlockingQueue', 'CallerRunsPolicy', 'AbortPolicy', 'async', 'spring-boot']
+},
+{
+  id: 'lab-thread-050',
+  category: 'thread',
+  title: 'Bulkhead Semaphore không release trong finally khi provider timeout → permit rò rỉ, sau vài giờ acquire() chờ mãi, request treo dù downstream khỏe',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Gateway** (Spring Boot 3.4, Java 21, Tomcat 200 thread) gọi cổng thanh toán ngoài qua {{PaymentClient}}. Để một nhà cung cấp chậm không làm cạn thread Tomcat, team dùng {{Semaphore(20)}} làm **bulkhead**: mỗi request phải {{acquire()}} 1 permit trước khi gọi, xong {{release()}}. Code:
+
+~~~java
+@Component
+public class PaymentClient {
+    private final Semaphore bulkhead = new Semaphore(20);
+    private final RestClient http;   // connect 1s, read 3s
+
+    public PayResult charge(Order order) {
+        try {
+            bulkhead.acquire();                 // lấy 1 permit
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+        // BUG: KHÔNG có finally -> nếu dòng dưới ném exception, permit KHÔNG được trả
+        return http.post().uri("/charge").body(order)
+                   .retrieve().body(PayResult.class);
+    }
+}
+~~~
+
+Ngày thường p99 ~150ms. Từ **08:00 ngày 29/11/2026**, nhà cung cấp thỉnh thoảng timeout (3s) → {{RestClientException}}. Sau khoảng 4 giờ, {{/pay/charge}} ngày càng nhiều request treo rồi 504, **dù nhà cung cấp đã trở lại bình thường** (p99 90ms). Thread dump lúc 12:10: hàng trăm {{http-nio-8080-exec-*}} {{WAITING (parking)}} tại {{Semaphore.acquire}}; **không thread nào** thực sự đang gọi HTTP provider. Metric: {{semaphore.available_permits=0}}, {{pending=180}}. Log không có exception mới (chỉ các timeout cũ lúc sáng).
+
+**Dữ liệu thu thập:** jstack lúc 12:10, metric Micrometer, đoạn code {{PaymentClient}}, log nhà cung cấp.`,
+  artifacts: [
+    {
+      name: 'jstack-gateway-12-10.txt',
+      lang: 'text',
+      content: `2026-11-29 12:10:05
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"http-nio-8080-exec-41" #179 daemon prio=5 os_prio=0 cpu=120.44ms elapsed=14210.10s tid=0x00007fb0a91e4000 nid=0x1401 waiting on condition  [0x00007fb03affd000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:371)
+        at java.util.concurrent.Semaphore.acquire(java.base@21.0.4/Semaphore.java:318)
+        at vn.pay.gateway.PaymentClient.charge(PaymentClient.java:22)
+        at vn.pay.gateway.CheckoutController.charge(CheckoutController.java:48)
+        ... (spring dispatch) ...
+
+"http-nio-8080-exec-97" #235 daemon prio=5 os_prio=0 cpu=98.20ms elapsed=14209.80s tid=0x00007fb0a9372000 nid=0x1501 waiting on condition  [0x00007fb0372fc000]
+   java.lang.Thread.State: WAITING (parking)
+        ... (giống exec-41, park tai Semaphore.acquire) ...
+        at vn.pay.gateway.CheckoutController.charge(CheckoutController.java:48)
+
+... (exec-12 den exec-200: TAT CA WAITING (parking) tai Semaphore.acquire) ...
+
+# KHONG co thread nao RUNNABLE tai SocketInputStream.socketRead0 -> KHONG ai dang goi provider.
+# semaphore.available_permits = 0, pending = 180 (xem metric).
+# Ghi chu on-call: 20 permit da bi giu vinh vien boi cac request da chet tu sang.`
+    },
+    {
+      name: 'PaymentClient.java',
+      lang: 'java',
+      content: `package vn.pay.gateway;
+
+import java.util.concurrent.Semaphore;
+import org.springframework.web.client.RestClient;
+
+@Component
+public class PaymentClient {
+    private final Semaphore bulkhead = new Semaphore(20);
+    private final RestClient http;   // connect 1s, read 3s
+
+    public PayResult charge(Order order) {
+        try {
+            bulkhead.acquire();                 // (1) lay permit
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+        // (2) BUG: khong co try/finally. Neu http... ném RestClientException (timeout 3s)
+        //     thi dong duoi KHONG chay -> permit KHONG bao gio duoc tra.
+        return http.post().uri("/charge").body(order)
+                   .retrieve().body(PayResult.class);
+        // (3) Khong co bulkhead.release() o bat ky dau.
+    }
+}`
+    },
+    {
+      name: 'metrics-gateway-12-10.txt',
+      lang: 'text',
+      content: `# /actuator/metrics (Micrometer)
+semaphore.available_permits{tag.bulkhead="payment"}   0.0
+semaphore.pending_threads{tag.bulkhead="payment"}     180
+semaphore.permits_total{tag.bulkhead="payment"}       20
+http_server_requests_seconds_count{uri="/pay/charge",status="200"}   12044
+http_server_requests_seconds_count{uri="/pay/charge",status="504"}   318
+http_server_requests_seconds_max{uri="/pay/charge"}                  30.0
+# Do tu phia gateway (RestClient):
+payment_provider_p99_seconds    0.090
+payment_provider_timeout_total  20
+# Tomcat:
+tomcat_threads_busy   190
+tomcat_threads_config_max  200`
+    },
+    {
+      name: 'provider-2026-11-29.log',
+      lang: 'text',
+      content: `2026-11-29 08:14:31 INFO  [provider] charge ok order=ORD-77001 latency=91ms
+2026-11-29 08:14:33 WARN  [provider] slow charge order=ORD-77120 latency=3001ms (client timeout)
+2026-11-29 08:15:02 WARN  [provider] slow charge order=ORD-77455 latency=2998ms (client timeout)
+2026-11-29 08:41:10 WARN  [provider] slow charge order=ORD-79002 latency=3002ms (client timeout)
+2026-11-29 11:58:44 INFO  [provider] charge ok order=ORD-88390 latency=88ms
+2026-11-29 12:10:01 INFO  [provider] charge ok order=ORD-88421 latency=88ms
+2026-11-29 12:10:02 INFO  [provider] charge ok order=ORD-88422 latency=91ms
+2026-11-29 12:10:03 INFO  [provider] charge ok order=ORD-88423 latency=90ms
+# Nha cung cap HOAN TOAN BINH THUONG tu 11:58 (p99 90ms). Khong con timeout moi.`
+    }
+  ],
+  questions: [
+    'Vì sao permit rò rỉ? Trace đúng nhánh exception ({{RestClientException}} khi timeout 3s) và chỉ ra {{release()}} bị bỏ qua.',
+    'Vì sao nhà cung cấp đã khỏe (p99 90ms) mà gateway vẫn treo? 20 permit bị ai giữ, và {{acquire()}} không timeout gây hậu quả gì?',
+    'Sửa thế nào: (a) {{try/finally}} {{release}}, (b) {{tryAcquire(timeout)}} + trả 503 khi hết permit, (c) dùng thư viện resilience (Resilience4j Bulkhead). Nêu trade-off.'
+  ],
+  hints: [
+    'Mỗi lần provider timeout ném {{RestClientException}}, dòng {{return}} không chạy, {{release()}} không bao giờ được gọi → mất 1 permit. 20 lần timeout rải rác trong 4 giờ → cạn sạch 20 permit.',
+    'jstack: http-nio {{WAITING}} tại {{Semaphore.acquire}} (không phải {{socketRead0}}) → không ai đang gọi provider → provider khỏe là đúng; nút thắt là bulkhead cạn, không phải downstream.',
+    '{{acquire()}} không timeout → chờ vĩnh viễn; nên dùng {{tryAcquire(2, SECONDS)}} và trả 503 khi hết permit, kết hợp {{finally}} để luôn trả permit.'
+  ],
+  answer: `**Tóm tắt:** {{PaymentClient}} dùng {{Semaphore(20)}} làm bulkhead nhưng gọi {{bulkhead.release()}} ở cuối method, **không** trong {{finally}}. Khi nhà cung cấp timeout (3s) ném {{RestClientException}}, dòng {{return}} không chạy → {{release()}} bị bỏ qua → **permit rò rỉ**. Sau 4 giờ, 20 permit bị giữ vĩnh viễn bởi các request đã chết; {{acquire()}} (không timeout) làm mọi request sau đó {{WAITING}} chờ mãi → 504, dù nhà cung cấp đã khỏe.
+
+### Nguyên nhân gốc
+
+~~~java
+bulkhead.acquire();                 // lấy permit
+return http.post()...retrieve()...; // ném RestClientException khi timeout
+// KHÔNG có finally -> permit không được trả
+~~~
+
+Chuỗi sự kiện:
+1. 08:14, 08:15, 08:41... nhà cung cấp timeout 3s → {{RestClientException}}.
+2. Mỗi exception làm {{return}} không chạy → {{release()}} không gọi → 1 permit mất.
+3. Sau ~20 lần timeout rải rác → {{availablePermits=0}}.
+4. Từ đó, mọi request {{charge}} đều {{acquire()}} trên semaphore 0 permit → {{WAITING (parking)}} vĩnh viễn (không timeout).
+5. Tomcat thread cạn (190/200 busy) → health check fail → 504.
+
+Điểm mấu chốt: **tài nguyên (permit) phải được trả trong {{finally}}**, vì {{finally}} chạy cả khi có exception. Đây là lỗi kinh điển khi dùng {{Semaphore}}/{{Lock}}/{{Connection}} thủ công.
+
+### Dẫn chứng
+
+1. **Không ai gọi provider**: jstack {{http-nio-8080-exec-41/97}} {{WAITING (parking)}} tại {{Semaphore.acquire}} ← {{PaymentClient.charge:22}}. Không có thread nào {{RUNNABLE}} tại {{SocketInputStream.socketRead0}} → provider không bị gọi.
+2. **Semaphore cạn**: metric {{semaphore.available_permits=0}}, {{pending=180}}, {{permits_total=20}}.
+3. **Provider khỏe**: log provider từ 11:58 p99 90ms, không còn timeout mới; metric {{payment_provider_p99_seconds=0.090}}, {{payment_provider_timeout_total=20}} (20 lần timeout cũ).
+4. **Tomcat cạn**: {{tomcat_threads_busy=190}}/{{config_max=200}}.
+
+### Cách sửa
+
+**Ngắn hạn (hotfix):** thêm {{finally}} để luôn trả permit:
+
+~~~java
+public PayResult charge(Order order) {
+    try {
+        bulkhead.acquire();
+    } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(e);
+    }
+    try {
+        return http.post().uri("/charge").body(order)
+                   .retrieve().body(PayResult.class);
+    } finally {
+        bulkhead.release();   // LUÔN trả permit, kể cả khi exception
+    }
+}
+~~~
+
+**Dài hạn (root cause fix):**
+
+1. Dùng {{tryAcquire(timeout)}} để không chờ vĩnh viễn, và trả 503 khi hết permit:
+
+~~~java
+public PayResult charge(Order order) {
+    boolean ok;
+    try { ok = bulkhead.tryAcquire(2, TimeUnit.SECONDS); }
+    catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
+    if (!ok) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "bulkhead full");
+    try {
+        return http.post().uri("/charge").body(order).retrieve().body(PayResult.class);
+    } finally {
+        bulkhead.release();
+    }
+}
+~~~
+
+2. Dùng **Resilience4j {{Bulkhead}}** (hoặc {{SemaphoreBulkhead}}) — thư viện tự quản lý acquire/release trong {{try/finally}}, có metric {{availableConcurrentCalls}}.
+3. Đặt timeout ngắn cho RestClient (connect 1s, read 2s) để permit không bị giữ lâu.
+
+**So sánh:**
+
+| Cách | Chờ khi hết permit | Trả 503? | Ghi chú |
+|---|---|---|---|
+| acquire() không timeout (hiện tại) | vĩnh viễn | Không | treo, rò rỉ nếu thiếu finally |
+| tryAcquire(timeout) + finally | tối đa timeout | Có | backpressure rõ ràng |
+| Resilience4j Bulkhead | theo cấu hình | Có | có metric, tự release |
+
+### Phòng ngừa
+
+- **Code review**: MỌI {{acquire()}}/{{lock()}}/{{getConnection()}} phải có {{release()}}/{{unlock()}}/{{close()}} trong {{finally}} (hoặc try-with-resources). CẤM {{release()}} ở cuối method không có {{finally}}.
+- **Static analysis**: SpotBugs {{UL_UNRELEASED_LOCK}}, Error Prone {{Semaphore}} rule; PMD {{LockResource}} / {{CloseResource}}.
+- **Load test**: inject timeout 3s từ provider (toxiproxy), chạy 30 phút, kiểm {{available_permits}} không giảm dần.
+- **Observability**: metric {{semaphore.available_permits}}, {{semaphore.pending_threads}}. Alert khi {{available_permits}} < 20% hoặc {{pending}} > 0 kéo dài.
+- **Architecture**: dùng thư viện resilience (Resilience4j) thay vì tự viết bulkhead bằng Semaphore.
+
+> Senior tip: Bulkhead là "hàng rào" bảo vệ, nhưng hàng rào tự hỏng nếu không đóng cổng sau khi xe qua. {{Semaphore}}/{{Lock}} phải luôn release trong {{finally}}. Với bulkhead, đừng dùng {{acquire()}} trần (chờ vĩnh viễn) — dùng {{tryAcquire(timeout)}} để quá tải biến thành 503 có kiểm soát thay vì treo cả pod. Và nhớ: nếu downstream đã khỏe mà hệ thống vẫn treo, hãy nghi ngờ **rò rỉ tài nguyên cục bộ** (permit, connection, lock) chứ không phải downstream.`,
+  rubric: [
+    'Chỉ ra đúng: release() không trong finally → khi RestClientException (timeout 3s) thì permit không trả → rò rỉ; 20 lần timeout làm cạn 20 permit.',
+    'Giải thích vì sao provider khỏe mà gateway treo: 20 permit bị giữ vĩnh viễn, acquire() không timeout → http-nio WAITING tại Semaphore.acquire; trích jstack (không có socketRead0) và metric available_permits=0 pending=180.',
+    'Trích dẫn artifact: jstack exec-41 WAITING Semaphore.acquire ← PaymentClient.charge:22; metric available_permits=0, pending=180, provider_p99=0.090; log provider p99 90ms không timeout mới.',
+    'Đề xuất sửa: try/finally release; tryAcquire(timeout)+503; Resilience4j Bulkhead; nêu trade-off bảng.',
+    'Phòng ngừa: code review cấm acquire không finally, static analysis UL_UNRELEASED_LOCK, load test inject timeout, metric available_permits/pending.'
+  ],
+  tags: ['semaphore', 'bulkhead', 'permit-leak', 'resource-leak', 'finally', 'tryAcquire', 'thread-starvation', 'resilience4j', 'timeout', 'payment']
 }
 );
