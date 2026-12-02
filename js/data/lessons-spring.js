@@ -5660,4 +5660,704 @@ Trên Spring thật, {{REQUIRES_NEW}} giữ **connection thứ hai** trong lúc 
     ],
     related: ['spring-002', 'spring-003', 'spring-028'], tags: ['@Transactional', 'AOP', 'proxy', 'JDK Proxy', 'CGLIB', 'self-invocation', 'REQUIRES_NEW'],
   },
+  {
+    id: 'lesson-spring-021', track: 'spring', order: 21,
+    title: 'Reactive Streams từ gốc: Publisher, Subscriber, Subscription và backpressure', level: 'senior', minutes: 45,
+    goals: [
+      'Mô tả Publisher, Subscriber, Subscription trong java.util.concurrent.Flow (JDK 9+) và vai trò của mỗi đối tượng',
+      'Giải thích request(n) chính là backpressure: Subscriber chủ động nhờ đúng số phần tử nó cần',
+      'Viết Publisher từ danh sách và operator map giữ demand đúng; onNext/onError/onComplete đúng một lần',
+      'Nêu liên hệ với Reactor (Mono/Flux) và khi nào nên dùng reactive trong Spring'
+    ],
+    body: `**Tóm tắt:** Reactive Streams là tiêu chuẩn xử lý luồng dữ liệu bất đồng bộ kèm backpressure: người nhận kêu đúng số phần tử nó sẵn sàng xử lý, người gửi không được vượt quá con số đó. Java 9 đưa ba giao diện này vào {{java.util.concurrent.Flow}} (Publisher, Subscriber, Subscription), và Reactor (Mono/Flux) cùng Spring WebFlux triển khai đúng hợp đồng đó. Bài phi tách từng phần từ gốc, rồi viết Publisher và operator map bằng Java thuần, chạy đồng bộ để kiểm tra tự động.
+
+### Reactive Streams giải quyết bài toán nào
+Ở hệ thống truyền thống, producer đẩy dữ liệu càng nhanh càng tốt; consumer chậm thì hàng đợi đệm lấp đầy, memory tăng, sau đó OOM. Ví dụ: API lấy một triệu dòng từ DB ghi vào Kafka, producer chạy 5000 msg/giây, consumer Kafka chỉ xử lý 800 msg/giây → chênh lệch 4200 msg/giây, mỗi msg 2 KB → memory tăng 8,4 MB/giây, trong 10 phút là gần 5 GB. Reactive Streams đảo ngược: consumer mới nói "tôi cần n phần tử", producer mới gửi n. Điều này gọi là backpressure (áp lực ngược): tốc độ tổng thể bị giới hạn bởi consumer chậm nhất, thay vì để memory cháy.
+
+### Ba giao diện trong java.util.concurrent.Flow
+JDK 9 thêm ba giao diện trong {{java.util.concurrent.Flow}} (không cần thư viện ngoài):
+
+1. {{Publisher<T>}}: có method {{subscribe(Subscriber)}}. Đại diện cho nguồn dữ liệu.
+2. {{Subscriber<T>}}: có {{onSubscribe(Subscription)}}, {{onNext(T)}}, {{onError(Throwable)}}, {{onComplete()}}. Đại diện cho người nhận.
+3. {{Subscription}}: đại diện cho liên kết giữa một publisher và một subscriber; có {{request(long n)}} và {{cancel()}}.
+
+Quan trọng: một {{Subscription}} chỉ phục vụ **một** subscriber. Nếu publisher không chấp nhận nhiều subscriber, lần đăng ký thứ hai phải báo lỗi.
+
+### Hợp đồng (contract) mà cả hai bên phải tuân
+- {{onSubscribe}} được gọi đúng một lần, trước mọi tín hiệu khác.
+- Sau khi subscriber gọi {{request(n)}}, publisher được phép gửi **tối đa n** tín hiệu {{onNext}}. Không được gửi quá n cho dù producer có dữ liệu sẵn.
+- {{onError}} và {{onComplete}} là tín hiệu kết thúc (terminal): sau đó không gửi thêm {{onNext}}, không gọi {{onComplete}} hay {{onError}} lần nữa.
+- {{request(n)}} với n <= 0 là lỗi: publisher phải báo {{onError(new IllegalArgumentException())}}.
+
+Ví dụ số liệu: danh sách 5 phần tử {{[10, 20, 30, 40, 50]}}. Subscriber gọi {{request(2)}} → publisher gửi {{onNext(10)}}, {{onNext(20)}}, dừng ngay cả khi còn 3 phần tử. Gọi thêm {{request(2)}} → {{onNext(30)}}, {{onNext(40)}}. Gọi {{request(10)}} → {{onNext(50)}} rồi {{onComplete()}}. Tổng số lần {{onNext}} bằng 5, {{onComplete}} đúng 1 lần.
+
+### Từ JDK Flow đến Reactor Mono/Flux
+Reactor ({{reactor-core}}) là thư viện reactive chính thức của Spring, gồm {{Mono<T>}} (0 hoặc 1 phần tử) và {{Flux<T>}} (0 đến nhiều phần tử). Cả hai tuân theo Reactive Streams:
+- {{Mono.just(5)}} là publisher; khi bạn {{.subscribe(subscriber)}}, Reactor gọi {{onSubscribe}} rồi {{onNext(5)}} và {{onComplete}}.
+- Backpressure truyền qua chuỗi: {{flux.map(...).filter(...)}} vẫn là publisher và subscriber đồng thời; {{request(n)}} của người cuối cùng luôi ngược lên publisher gốc.
+
+Spring WebFlux dùng Reactor ở controller ({{@GetMapping}} trả về {{Mono}}/{{Flux}}), R2DBC dùng reactive cho DB, Kafka consumer reactive dùng {{ReceiverOptions}}. Nhưng lưu ý: nếu phía sau vẫn là JDBC/JPA blocking, WebFlux không giúp gì — lệnh query chặn event loop, và lỗi phổ biến là bọc {{Mono.fromCallable(...)}} quên {{subscribeOn(Schedulers.boundedElastic())}}, khiến gọi DB chạy trực tiếp trên event loop (vài thread theo số nhân CPU), p99 tăng từ 180ms lên 4 giây dưới tải vừa phải.
+
+### Lỗi hay gặp
+- **Bỏ qua demand, gửi hết hàng**: publisher lặp {{list.forEach(sub::onNext)}} mà không xem {{request(n)}} → consumer ngập nước, memory OOM.
+- **Gọi {{onComplete}} hai lần hoặc gửi {{onNext}} sau {{onComplete}}**: subscriber Reactor sẽ ném hoặc bỏ qua, khó debug.
+- **Gọi {{request(n)}} từ nhiều thread cùng lúc**: demand cần xử lý an toàn (atomic hoặc khóa), ở bài tập ta chạy đồng bộ để kiểm tra tự động.
+- **Làm việc chặn trong publisher/operator**: {{Thread.sleep}} hay IO blocking trong {{onNext}} treo toàn bộ chuỗi reactive.
+
+### Liên hệ phỏng vấn
+1. **Backpressure có nghĩa là gì, và ai gọi {{request(n)}}?** — Subscriber (người nhận) gọi {{request(n)}} trên {{Subscription}} để cho biết đã sẵn sàng xử lý n phần tử; publisher không được vượt con số đó. Đây là "áp lực ngược" ngăn producer nhanh làm chậm consumer chết vì memory.
+2. **Reactor Mono/Flux khác publisher thuần Java 9 ở điểm nào?** — Tuân theo cùng hợp đồng Reactive Streams; Reactor thêm nhiều toán tử (map, filter, flatMap...) và scheduler ({{publishOn}}, {{subscribeOn}}) để chia luồng. Giao diện gốc là {{java.util.concurrent.Flow}}, Reactor triển khai nó.
+3. **Vì sao WebFlux + JPA thường là thiết kế sai?** — JPA/JDBC là blocking; chạy trên event loop của WebFlux chặn mọi request khác. Nên dùng R2DBC hoặc Spring MVC + virtual thread (Java 21) cho I/O blocking.
+
+> Senior tip: Reactive Streams không làm từng request nhanh hơn, nó giúp hệ thống phục vụ nhiều kết nối đồng thời với ít thread hơn, **và chỉ khi toàn bộ đường đi non-blocking**. Nếu équipe chưa quen reactive, MVC + virtual thread thường đạt cùng throughput với code dễ debug hơn.`,
+    exercises: [{
+      title: 'Publisher từ danh sách tuân theo backpressure (request n chính xác)',
+      prompt: `Viết {{ListPublisher}} — một {{Flow.Publisher<Integer>}} phát các phần tử của một danh sách, và {{ListSubscriber}} thu nhận kết quả để kiểm tra:
+- {{ListPublisher.subscribe(subscriber)}}: gọi {{subscriber.onSubscribe(new ListSubscription(...))}} đúng một lần. Nếu publisher đã có subscriber thì ném {{IllegalStateException}} (một publisher chỉ phục vụ một subscriber).
+- {{ListSubscription.request(long n)}}: nếu n <= 0 gọi {{subscriber.onError(new IllegalArgumentException("request phải lớn hơn 0"))}}; nếu không gửi tối đa n phần tử tiếp theo qua {{onNext}}; khi hết danh sách gọi {{onComplete()}} đúng một lần; sau khi kết thúc ({{onComplete}}/{{onError}}) bỏ qua mọi {{request}} sau đó.
+- {{ListSubscription.cancel()}}: đánh dấu kết thúc, không gửi thêm gì.
+Chạy đồng bộ: mọi lời gọi {{onNext}}/{{onComplete}}/{{onError}} xảy ra ngay trong luồng gọi {{request}}, không dùng thread hay sleep.`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+
+class ListPublisher implements Flow.Publisher<Integer> {
+    private final List<Integer> list;
+    private Flow.Subscriber<? super Integer> sub;
+    ListPublisher(List<Integer> list) { this.list = list; }
+    public void subscribe(Flow.Subscriber<? super Integer> s) { throw new UnsupportedOperationException("TODO"); }
+}
+
+class ListSubscription implements Flow.Subscription {
+    public void request(long n) { throw new UnsupportedOperationException("TODO"); }
+    public void cancel() { throw new UnsupportedOperationException("TODO"); }
+}
+
+class ListSubscriber implements Flow.Subscriber<Integer> {
+    final List<Integer> received = new ArrayList<>();
+    Flow.Subscription subscription;
+    Throwable error;
+    boolean completed;
+    int onSubscribeCount;
+    public void onSubscribe(Flow.Subscription s) { throw new UnsupportedOperationException("TODO"); }
+    public void onNext(Integer item) { throw new UnsupportedOperationException("TODO"); }
+    public void onError(Throwable t) { throw new UnsupportedOperationException("TODO"); }
+    public void onComplete() { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed=0, total=0;
+    static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS "+n); } catch(Throwable t) { System.out.println("FAIL "+n+": "+t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected "+b+" got "+a); }
+    public static void main(String[] args) {
+        List<Integer> list = List.of(10, 20, 30, 40, 50);
+        check("request 2 gui dung 2 phan tu, chua onComplete", () -> {
+            ListPublisher pub = new ListPublisher(list);
+            ListSubscriber sub = new ListSubscriber();
+            pub.subscribe(sub);
+            sub.subscription.request(2);
+            eq(List.of(10, 20), sub.received);
+            eq(false, sub.completed);
+            eq(null, sub.error);
+            eq(1, sub.onSubscribeCount);
+        });
+        check("tiep tuc request 2 nhan them 2 phan tu", () -> {
+            ListPublisher pub = new ListPublisher(list);
+            ListSubscriber sub = new ListSubscriber();
+            pub.subscribe(sub);
+            sub.subscription.request(2);
+            sub.subscription.request(2);
+            eq(List.of(10, 20, 30, 40), sub.received);
+            eq(false, sub.completed);
+        });
+        check("request lon nhan phan con lai roi onComplete dung mot lan", () -> {
+            ListPublisher pub = new ListPublisher(list);
+            ListSubscriber sub = new ListSubscriber();
+            pub.subscribe(sub);
+            sub.subscription.request(100);
+            eq(List.of(10, 20, 30, 40, 50), sub.received);
+            eq(true, sub.completed);
+            eq(null, sub.error);
+        });
+        check("request 0 bi bao loi va khong gui onNext", () -> {
+            ListPublisher pub = new ListPublisher(list);
+            ListSubscriber sub = new ListSubscriber();
+            pub.subscribe(sub);
+            sub.subscription.request(0);
+            eq(List.of(), sub.received);
+            eq(true, sub.error instanceof IllegalArgumentException);
+            eq(false, sub.completed);
+        });
+        check("mot publisher chi chap nhan mot subscriber", () -> {
+            ListPublisher pub = new ListPublisher(list);
+            ListSubscriber sub1 = new ListSubscriber();
+            ListSubscriber sub2 = new ListSubscriber();
+            pub.subscribe(sub1);
+            boolean loi = false;
+            try { pub.subscribe(sub2); } catch (IllegalStateException e) { loi = true; }
+            eq(true, loi);
+        });
+        check("sau onComplete bo qua request sau", () -> {
+            ListPublisher pub = new ListPublisher(list);
+            ListSubscriber sub = new ListSubscriber();
+            pub.subscribe(sub);
+            sub.subscription.request(100);
+            int before = sub.received.size();
+            sub.subscription.request(10);
+            eq(before, sub.received.size());
+            eq(true, sub.completed);
+        });
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+
+class ListPublisher implements Flow.Publisher<Integer> {
+    private final List<Integer> list;
+    private Flow.Subscriber<? super Integer> sub;
+    ListPublisher(List<Integer> list) { this.list = list; }
+    public void subscribe(Flow.Subscriber<? super Integer> s) {
+        if (sub != null) throw new IllegalStateException("một publisher chỉ phục vụ một subscriber");
+        sub = s;
+        sub.onSubscribe(new ListSubscription(list, s));
+    }
+    private class ListSubscription implements Flow.Subscription {
+        private final List<Integer> list;
+        private final Flow.Subscriber<? super Integer> sub;
+        private int index;
+        private boolean finished;
+        ListSubscription(List<Integer> list, Flow.Subscriber<? super Integer> sub) {
+            this.list = list;
+            this.sub = sub;
+        }
+        public void request(long n) {
+            if (finished) return;
+            if (n <= 0) { finished = true; sub.onError(new IllegalArgumentException("request phải lớn hơn 0")); return; }
+            int sent = 0;
+            while (sent < n && index < list.size()) {
+                sub.onNext(list.get(index));
+                index++;
+                sent++;
+            }
+            if (index == list.size()) { finished = true; sub.onComplete(); }
+        }
+        public void cancel() { finished = true; }
+    }
+}
+
+class ListSubscriber implements Flow.Subscriber<Integer> {
+    final List<Integer> received = new ArrayList<>();
+    Flow.Subscription subscription;
+    Throwable error;
+    boolean completed;
+    int onSubscribeCount;
+    public void onSubscribe(Flow.Subscription s) { this.subscription = s; onSubscribeCount++; }
+    public void onNext(Integer item) { received.add(item); }
+    public void onError(Throwable t) { this.error = t; }
+    public void onComplete() { this.completed = true; }
+}`,
+      hints: ['Giữ chỉ số phần tử tiếp theo cần gửi; mỗi lần request chỉ gửi tối đa n phần tử và dừng ngay khi hết danh sách.', 'Đánh dấu finished khi onComplete/onError đã được gọi để không gửi lại.', 'Lỗi request(n) không dương phải báo onError ngay, không coi là request 0 phần tử.'],
+      explain: `ListPublisher thể hiện thiết yếu của backpressure: nó không tự đẩy, mà chờ Subscriber kêu request(n). ListSubscription giữ chỉ số index và chỉ gửi tối đa n phần tử mỗi lần, sau đó dừng ngay cả khi danh sách còn phần tử — chính đó là cơ chế ngăn producer nhanh làm ngập consumer chậm. onComplete được gọi đúng một lần khi hết danh sách; finished cấm mọi tín hiệu sau đó, đúng quy tắc terminal của Reactive Streams. Chạy đồng bộ giúp kiểm tra tự động xác định: cùng input cùng output, không phải chờ thread hay timeout.`,
+    }, {
+      title: 'Operator map giu demand va ket thuc dung mot lan',
+      prompt: `Viết {{MapOperator}} — một operator đồng thời là {{Flow.Publisher<R>}} và {{Flow.Subscriber<T>}}:
+- Constructor {{MapOperator(upstream, mapper)}}: upstream là nguồn dữ liệu, mapper biến đổi mỗi phần tử.
+- {{subscribe(downstream)}}: đăng ký downstream, gọi {{downstream.onSubscribe(forward)}} rồi {{upstream.subscribe(this)}}; nếu đã có downstream thì ném {{IllegalStateException}}.
+- {{onSubscribe(subscription)}}: lưu subscription của upstream.
+- {{onNext(item)}}: biến đổi bằng mapper; nếu downstream đang có demand (da duoc request) thì gửi ngay và giảm demand; nếu không thì buffer lại, đợi request sau.
+- {{onError(err)}} / {{onComplete()}}: chuyen tiep cho downstream đúng một lần, sau đó bo qua tinh sau.
+- ForwardSubscription (class lop trong, trien khai {{Flow.Subscription}}): {{request(n)}} cong them n vao demand, yeu cau upstream gui n phan tu, roi bo dem dem; n <= 0 bao loi qua downstream.onError.
+Chạy đồng bộ, khong thread, khong sleep.`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+class ListPublisher implements Flow.Publisher<Integer> {
+    private final List<Integer> list;
+    private Flow.Subscriber<? super Integer> sub;
+    ListPublisher(List<Integer> list) { this.list = list; }
+    public void subscribe(Flow.Subscriber<? super Integer> s) {
+        if (sub != null) throw new IllegalStateException("một publisher chỉ phục vụ một subscriber");
+        sub = s;
+        sub.onSubscribe(new ListSubscription(list, s));
+    }
+    private class ListSubscription implements Flow.Subscription {
+        private final List<Integer> list;
+        private final Flow.Subscriber<? super Integer> sub;
+        private int index;
+        private boolean finished;
+        ListSubscription(List<Integer> list, Flow.Subscriber<? super Integer> sub) {
+            this.list = list;
+            this.sub = sub;
+        }
+        public void request(long n) {
+            if (finished) return;
+            if (n <= 0) { finished = true; sub.onError(new IllegalArgumentException("request phải lớn hơn 0")); return; }
+            int sent = 0;
+            while (sent < n && index < list.size()) {
+                sub.onNext(list.get(index));
+                index++;
+                sent++;
+            }
+            if (index == list.size()) { finished = true; sub.onComplete(); }
+        }
+        public void cancel() { finished = true; }
+    }
+}
+
+class ListSubscriber<T> implements Flow.Subscriber<T> {
+    final List<T> received = new ArrayList<>();
+    Flow.Subscription subscription;
+    Throwable error;
+    boolean completed;
+    int onSubscribeCount;
+    public void onSubscribe(Flow.Subscription s) { this.subscription = s; onSubscribeCount++; }
+    public void onNext(T item) { received.add(item); }
+    public void onError(Throwable t) { this.error = t; }
+    public void onComplete() { this.completed = true; }
+}
+
+class MapOperator<T, R> implements Flow.Publisher<R>, Flow.Subscriber<T> {
+    private final Flow.Publisher<? extends T> upstream;
+    private final Function<? super T, ? extends R> mapper;
+    private Flow.Subscriber<? super R> downstream;
+    private Flow.Subscription upstreamSubscription;
+    private long demand;
+    private final Queue<R> buffer = new ArrayDeque<>();
+    private boolean terminated;
+    private boolean completed;
+    MapOperator(Flow.Publisher<? extends T> upstream, Function<? super T, ? extends R> mapper) { this.upstream = upstream; this.mapper = mapper; }
+    public void subscribe(Flow.Subscriber<? super R> s) { throw new UnsupportedOperationException("TODO"); }
+    public void onSubscribe(Flow.Subscription s) { throw new UnsupportedOperationException("TODO"); }
+    public void onNext(T item) { throw new UnsupportedOperationException("TODO"); }
+    public void onError(Throwable err) { throw new UnsupportedOperationException("TODO"); }
+    public void onComplete() { throw new UnsupportedOperationException("TODO"); }
+    class ForwardSubscription implements Flow.Subscription {
+        public void request(long n) { throw new UnsupportedOperationException("TODO"); }
+        public void cancel() { throw new UnsupportedOperationException("TODO"); }
+    }
+}
+
+class ErrorPublisher<T> implements Flow.Publisher<T> {
+    private final Throwable err;
+    ErrorPublisher(Throwable err) { this.err = err; }
+    public void subscribe(Flow.Subscriber<? super T> s) { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed=0, total=0;
+    static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS "+n); } catch(Throwable t) { System.out.println("FAIL "+n+": "+t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected "+b+" got "+a); }
+    public static void main(String[] args) {
+        List<Integer> list = List.of(1, 2, 3, 4, 5);
+        check("map giu demand: request 2 chi nhan 2 phan tu da map", () -> {
+            ListPublisher upstream = new ListPublisher(list);
+            MapOperator<Integer, Integer> op = new MapOperator<>(upstream, t -> t * 10);
+            ListSubscriber<Integer> sub = new ListSubscriber();
+            op.subscribe(sub);
+            sub.subscription.request(2);
+            eq(List.of(10, 20), sub.received);
+            eq(false, sub.completed);
+            eq(null, sub.error);
+        });
+        check("tiep tuc request 2 nhan them 2 phan tu", () -> {
+            ListPublisher upstream = new ListPublisher(list);
+            MapOperator<Integer, Integer> op = new MapOperator<>(upstream, t -> t * 10);
+            ListSubscriber<Integer> sub = new ListSubscriber();
+            op.subscribe(sub);
+            sub.subscription.request(2);
+            sub.subscription.request(2);
+            eq(List.of(10, 20, 30, 40), sub.received);
+            eq(false, sub.completed);
+        });
+        check("request lon nhan con lai roi onComplete dung mot lan", () -> {
+            ListPublisher upstream = new ListPublisher(list);
+            MapOperator<Integer, Integer> op = new MapOperator<>(upstream, t -> t * 10);
+            ListSubscriber<Integer> sub = new ListSubscriber();
+            op.subscribe(sub);
+            sub.subscription.request(100);
+            eq(List.of(10, 20, 30, 40, 50), sub.received);
+            eq(true, sub.completed);
+            eq(null, sub.error);
+        });
+        check("loi tu upstream chuyen tiep xuong downstream dung mot lan", () -> {
+            IllegalStateException err = new IllegalStateException("db down");
+            ErrorPublisher<Integer> ep = new ErrorPublisher<>(err);
+            MapOperator<Integer, Integer> op = new MapOperator<>(ep, t -> t);
+            ListSubscriber<Integer> sub = new ListSubscriber();
+            op.subscribe(sub);
+            eq(List.of(), sub.received);
+            eq(true, sub.error == err);
+            eq(false, sub.completed);
+        });
+        check("request 0 tai forward subscription bao loi", () -> {
+            ListPublisher upstream = new ListPublisher(list);
+            MapOperator<Integer, Integer> op = new MapOperator<>(upstream, t -> t * 10);
+            ListSubscriber<Integer> sub = new ListSubscriber();
+            op.subscribe(sub);
+            sub.subscription.request(0);
+            eq(List.of(), sub.received);
+            eq(true, sub.error instanceof IllegalArgumentException);
+            eq(false, sub.completed);
+        });
+        check("khong chap nhan hai downstream", () -> {
+            ListPublisher upstream = new ListPublisher(list);
+            MapOperator<Integer, Integer> op = new MapOperator<>(upstream, t -> t);
+            ListSubscriber<Integer> sub1 = new ListSubscriber();
+            ListSubscriber<Integer> sub2 = new ListSubscriber();
+            op.subscribe(sub1);
+            boolean loi = false;
+            try { op.subscribe(sub2); } catch (IllegalStateException e) { loi = true; }
+            eq(true, loi);
+        });
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+class ListPublisher implements Flow.Publisher<Integer> {
+    private final List<Integer> list;
+    private Flow.Subscriber<? super Integer> sub;
+    ListPublisher(List<Integer> list) { this.list = list; }
+    public void subscribe(Flow.Subscriber<? super Integer> s) {
+        if (sub != null) throw new IllegalStateException("một publisher chỉ phục vụ một subscriber");
+        sub = s;
+        sub.onSubscribe(new ListSubscription(list, s));
+    }
+    private class ListSubscription implements Flow.Subscription {
+        private final List<Integer> list;
+        private final Flow.Subscriber<? super Integer> sub;
+        private int index;
+        private boolean finished;
+        ListSubscription(List<Integer> list, Flow.Subscriber<? super Integer> sub) {
+            this.list = list;
+            this.sub = sub;
+        }
+        public void request(long n) {
+            if (finished) return;
+            if (n <= 0) { finished = true; sub.onError(new IllegalArgumentException("request phải lớn hơn 0")); return; }
+            int sent = 0;
+            while (sent < n && index < list.size()) {
+                sub.onNext(list.get(index));
+                index++;
+                sent++;
+            }
+            if (index == list.size()) { finished = true; sub.onComplete(); }
+        }
+        public void cancel() { finished = true; }
+    }
+}
+
+class ListSubscriber<T> implements Flow.Subscriber<T> {
+    final List<T> received = new ArrayList<>();
+    Flow.Subscription subscription;
+    Throwable error;
+    boolean completed;
+    int onSubscribeCount;
+    public void onSubscribe(Flow.Subscription s) { this.subscription = s; onSubscribeCount++; }
+    public void onNext(T item) { received.add(item); }
+    public void onError(Throwable t) { this.error = t; }
+    public void onComplete() { this.completed = true; }
+}
+
+class MapOperator<T, R> implements Flow.Publisher<R>, Flow.Subscriber<T> {
+    private final Flow.Publisher<? extends T> upstream;
+    private final Function<? super T, ? extends R> mapper;
+    private Flow.Subscriber<? super R> downstream;
+    private Flow.Subscription upstreamSubscription;
+    private long demand;
+    private final Queue<R> buffer = new ArrayDeque<>();
+    private boolean terminated;
+    private boolean completed;
+    private boolean finished;
+    MapOperator(Flow.Publisher<? extends T> upstream, Function<? super T, ? extends R> mapper) {
+        this.upstream = upstream;
+        this.mapper = mapper;
+    }
+    public void subscribe(Flow.Subscriber<? super R> s) {
+        if (downstream != null) throw new IllegalStateException("một operator chỉ chấp nhận một Subscriber");
+        downstream = s;
+        ForwardSubscription forward = new ForwardSubscription();
+        downstream.onSubscribe(forward);
+        upstream.subscribe(this);
+    }
+    public void onSubscribe(Flow.Subscription s) { upstreamSubscription = s; }
+    public void onNext(T item) {
+        if (terminated) return;
+        R mapped = mapper.apply(item);
+        if (demand > 0) {
+            demand--;
+            downstream.onNext(mapped);
+        } else {
+            buffer.offer(mapped);
+        }
+    }
+    public void onError(Throwable err) {
+        if (terminated) return;
+        terminated = true;
+        finished = true;
+        downstream.onError(err);
+    }
+    public void onComplete() {
+        if (terminated) return;
+        terminated = true;
+        completed = true;
+        drain();
+    }
+    private void drain() {
+        while (demand > 0 && !buffer.isEmpty()) {
+            demand--;
+            downstream.onNext(buffer.poll());
+        }
+        if (completed && buffer.isEmpty() && !finished) {
+            finished = true;
+            downstream.onComplete();
+        }
+    }
+    class ForwardSubscription implements Flow.Subscription {
+        public void request(long n) {
+            if (finished) return;
+            if (n <= 0) { finished = true; downstream.onError(new IllegalArgumentException("request phải lớn hơn 0")); return; }
+            demand += n;
+            upstreamSubscription.request(n);
+            drain();
+        }
+        public void cancel() { finished = true; }
+    }
+}
+
+class ErrorPublisher<T> implements Flow.Publisher<T> {
+    private final Throwable err;
+    ErrorPublisher(Throwable err) { this.err = err; }
+    public void subscribe(Flow.Subscriber<? super T> s) {
+        Flow.Subscription noop = new Flow.Subscription() {
+            public void request(long n) { }
+            public void cancel() { }
+        };
+        s.onSubscribe(noop);
+        s.onError(err);
+    }
+}`,
+      hints: ['Dùng biến demand đếm số lượng downstream đã request và chưa được thỏa mãn.', 'onSubscribe của upstream phải lưu trước khi downstream có thể gọi request, nên gọi upstream.subscribe(this) sau khi đặt downstream.onSubscribe(forward).', 'Buffer chứa các phần tử đã map nhưng chưa có demand; drain được gọi trong onComplete và ở cuối request.', 'Khi đã kết thúc (finished) thì bỏ qua tất cả request/tín hiệu sau đó.'],
+      explain: `MapOperator thể hiện bài toán backpressure ở cấp operator: không bao giờ gửi nhiều hơn demand của downstream, và buffer các phần tử đã map nếu chưa có demand. Vì upstream (ListPublisher) chỉ gửi khi được request, ForwardSubscription.request(n) cộng demand và yêu cầu upstream gửi n, sau đó drain xuống downstream. Kết thúc (onComplete) chỉ chuyển tiếp khi buffer rỗng; nếu còn dữ liệu đệm thì chờ request tiếp theo — chứng minh operator tuân theo demand, không tự ý push hết hàng. Lỗi từ upstream và onComplete được chuyển tiếp đúng một lần nhờ cờ terminated/finished.`,
+    }],
+    check: [
+      { q: 'Trong java.util.concurrent.Flow, Subscriber gọi {{request(n)}} trên {{Subscription}} để làm gì?', options: ['Báo publisher đã sẵn sàng nhận n phần tử (backpressure)', 'Hủy kết nối với publisher', 'Bắt publisher gửi ngay n phần tử bất kể consumer xử lý kịp hay không', 'Yêu cầu publisher tăng tốc độ gửi'], answer: 0, explain: `request(n) là cách Subscriber nói publisher cho biết đã sẵn sàng xử lý n phần tử; publisher không được vượt con số đó. Đây chính là backpressure, không phải lệnh bắt publisher gửi hay cách hủy kết nối.` }, { q: 'Publisher đã gọi {{onComplete}}. Điều gì đúng về các tín hiệu sau đó?', options: ['Có thể gửi thêm {{onNext}} nếu publisher còn dữ liệu', 'Không được gửi thêm {{onNext}}/{{onError}}/{{onComplete}} nào nữa', 'Phải gửi {{onError}} ngay sau {{onComplete}}', 'Phải chờ Subscriber gọi {{request}} thêm trước khi {{onComplete}}'], answer: 1, explain: `{{onComplete}} và {{onError}} là tín hiệu terminal: sau khi gửi, publisher không được gửi thêm bất kỳ tín hiệu nào. Gọi lại là vi phạm hợp đồng Reactive Streams.` }, { q: 'Subscriber gọi {{request(0)}} hoặc {{request(-3)}}. Theo hợp đồng Reactive Streams điều gì xảy ra?', options: ['Publisher ignoring và chờ request sau', 'Publisher phải báo {{onError(new IllegalArgumentException())}}', 'Publisher gửi tất cả phần tử có sẵn', 'Publisher gửi {{onComplete}} ngay lập tức'], answer: 1, explain: `request(n) với n không dương là lỗi của Subscriber; publisher phải báo lỗi qua {{onError}} ngay, không được coi như request 0 phần tử hay gửi dữ liệu.` }, { q: 'Reactor {{Flux}} là Publisher lẫn Subscriber đồng thời khi dùng toán tử như {{map}}/{{filter}}. Điều này có ích gì?', options: ['Flux chạy nhanh hơn publisher thuần Java', 'Backpressure có thể truyền ngược từ người nhận cuối về nguồn dữ liệu qua từng toán tử', 'Toán tử {{map}} tự động tăng request lên gấp đôi', 'Flux không cần {{onSubscribe}}'], answer: 1, explain: `Mỗi toán tử trong chuỗi Reactor vừa là Publisher (đối với toán tử sau) vừa là Subscriber (đối với toán tử trước), nên {{request(n)}} của người cuối cùng luôi ngược lên nguồn gốc. Flux vẫn cần onSubscribe, và map không tự động đổi lượng request.` },
+    ],
+    related: ['spring-012'], tags: ['Reactive Streams', 'Flow', 'backpressure', 'Reactor', 'WebFlux']
+  },
+  {
+    id: 'lesson-spring-022', track: 'spring', order: 22,
+    title: 'Kiểm tra ranh giới module kiểu Spring Modulith: package internal và vòng phụ thuộc', level: 'senior', minutes: 50,
+    goals: [
+      'Mô tả cách chia code thành module trong đơn thể (modular monolith) và ranh giới package công/internal',
+      'Viết ModuleVerifier phát hiện truy cập vào package internal của module khác và vòng phụ thuộc giữa module',
+      'Nêu lợi ích và hạn chế của modular monolith so với microservice'
+    ],
+    body: `**Tóm tắt:** Modular monolith là đơn thể được chia thành các module có ranh giới rõ ràng, chạy trong một quá trình và một cơ sở dữ liệu, nhưng code bị cắt ranh giới chặt chẽ như microservice. Spring Modulith là thư viện hỗ trợ xác thực ranh giới này: package internal của module không được module khác truy cập, và không được có vòng phụ thuộc giữa module. Bài viết giải thích từ khái niệm module, đồ thị phụ thuộc class → package, rồi viết ModuleVerifier bằng Java thuần để phát hiện hai vi phạm này.
+
+### Vì sao chia module trong đơn thể
+Đơn thể không chia ranh giới: sau 2–3 năm, bốn mươi đến năm mươi dịch vụ nghiệp vụ trộn lẫn trong một package, mọi class gọi mọi class, thay đổi module này lại làm hỏng module khác (hiệu domino), nhân viên mới cần mấy tuần mới hiểu cấu trúc. Chia module (khachhang, dathang, thanh-toan, kho) trong cùng một ứng dụng Spring Boot giữ được ưu điểm đơn thể: triển khai một jar, một cơ sở dữ liệu, transaction giữa module đơn giản, refactor nhờ kiểm tra biên dịch thay vì viết contract HTTP — đồng thời giữ ranh giới rõ ràng để sau này tách module ra microservice khi thực sự cần.
+
+### Cách chia module theo package
+Module được định nghĩa bằng segment đầu tiên của tên package: {{khachhang.service.CustomerService}}, {{khachhang.internal.repository.CustomerRepository}}, {{dathang.service.OrderService}} → hai module: khachhang, dathang. Trong mỗi module:
+- Package gốc và {{*.service.*}}, {{*.api.*}}: **API công khai**, module khác được gọi trực tiếp.
+- {{*.internal.*}} (ví dụ {{khachhang.internal.repository}}): **internal**, chỉ được dùng trong chính module đó. Module khác truy cập vào đây là vi phạm ranh giới.
+
+Ví dụ đồ thị phụ thuộc class → package:
+{{dathang.service.OrderService}} ──uses──> {{khachhang.service.CustomerService}}   OK (API công khai)
+{{dathang.service.OrderService}} ──uses──> {{khachhang.internal.repository.CustomerRepository}}   VI PHAM (internal)
+
+Công cụ {{jdeps}} đi kèm JDK có thể xuất đồ thị dependency thực tế từ file {{.class}}; Spring Modulith tự xác thực điều này bằng ArchUnit.
+
+### Hai quy tắc xác thực ranh giới
+Quy tắc 1: class thuộc module A chỉ được tham chiếu class public của module B; tham chiếu class trong package {{*.internal.*}} của module B là vi phạm.
+Quy tắc 2: không được có vòng phụ thuộc giữa hai module (A cần B và B cần A). Vòng bên trong một module thì được (có thể tái cấu trúc sau), nhưng vòng giữa module là tín hiệu thiết kế sai: cần tách abstraction hoặc dùng sự kiện.
+
+Phát hiện vòng: xây dựng đồ thị module → module, rồi DFS với ba màu (chưa tham/đang đến/đã xong). Khi bắt được cạnh quay về nút đang trong đường đi → đã tìm thấy vòng.
+
+### Ví dụ thực tế
+Hệ thống ngân hàng: module {{khachhang}} (quản lý khách hàng), {{dathang}} (đặt hàng), {{thanh-toan}} (chuyển tiền). Ban đầu {{dathang.service.OrderService}} trực tiếp gọi {{khachhang.internal.repository.CustomerRepository}} để lấy địa chỉ — vi phạm internal: khi đội {{khachhang}} đổi bảng repository, {{dathang}} hỏng theo không ai nhận biết. Sửa: thêm {{khachhang.service.CustomerQueryService}} (API công khai) trả về DTO địa chỉ, {{dathang}} gọi qua service đó. Vòng phụ thuộc: {{thanh-toan}} cần gọi {{dathang}} để xác nhận đơn, và {{dathang}} gọi {{thanh-toan}} để cập nhật trạng thái → cycle; sửa bằng sự kiện: {{dathang}} công bố sự kiện {{Đơn Đã Tạo}}, {{thanh-toan}} lắng nghe, không gọi ngược.
+
+### Spring Modulith làm gì khác
+Thư viện {{spring-modulith}} (của Spring team) cung cấp:
+- {{@ApplicationModule}} đánh dấu package gốc của module.
+- Xác thực cấu trúc module khi khởi động (dùng ArchUnit): truy cập internal, vòng phụ thuộc, module phụ thuộc vào class không xuất bản.
+- Tự sinh tài liệu module (PlantUML/C4) và kiểm thử sự kiện công khai ({{ApplicationModuleTest}}).
+
+Lưu ý: {{spring-modulith}} là thư viện Java thứ ba (không phải Java tiêu chuẩn), ModuleVerifier trong bài viết viết lại bằng Java thuần để hiểu cơ chế, không phụ thuộc thư viện ngoài.
+
+### Liên hệ phỏng vấn
+1. **Modular monolith khác microservice ở điểm nào, và khi nào chọn cái nào?** — Cả hai chia ranh giới nghiệp vụ, nhưng modular monolith chạy trong một process, một database, gọi là method trực tiếp (strongly typed, không bị lỗi mạng); microservice chạy riêng, giao tiếp qua HTTP/message, chịu độ phức tạp triển khai và vận hành cao hơn. Chọn modular monolith khi đội nhỏ/trung bình, chưa có nhu cầu scale từng phần riêng lẻ; chuyển sang microservice khi cần scale độc lập, đội dự án tách biệt, hoặc công nghệ khác nhau.
+2. **Tại sao package internal lại quan trọng?** — Nếu không có internal, mọi class đều có thể gọi mọi class, ranh giới module chỉ tồn tại trên giấy; internal buộc caller phải đi qua API công khai, dễ theo dõi, dễ thay implementation bên trong mà không làm hỏng caller.
+3. **Phát hiện vòng phụ thuộc giữa module dùng cách nào?** — Xây dựng đồ thị module từ imported package/class, DFS ba màu, cạnh quay về nut đang xử lý là vòng.
+
+> Senior tip: Khi tách module, hãy bắt đầu từ module ít phụ thuộc nhất (ví dụ {{khachhang}} không phụ thuộc module nào) và di chuyển chính một module mỗi commit, chạy verify sau mỗi commit — không thể tách toàn bộ codebase trong một lần và kỳ vọng app vẫn chạy.`,
+    exercises: [{
+      title: 'ModuleVerifier xác thực ranh giới module kiểu Spring Modulith',
+      prompt: `Viết {{ModuleVerifier}} xác thực ranh giới module kiểu Spring Modulith bằng Java thuần:
+- {{ModuleNode(String fqcn, String... dependsOn)}}: fqcn là tên class đầy đủ (ví dụ {{dathang.service.OrderService}}), dependsOn là danh sách class nó tham chiếu.
+- Module của một class là segment đầu tiên của package ({{dathang}} trong {{dathang.service.OrderService}}).
+- Package internal là package chứa chuỗi {{.internal}} (ví dụ {{khachhang.internal.repository}}).
+- {{verify(List<ModuleNode>)}} trả về danh sách vi phạm, theo thứ tự:
+  1. Vi phạm truy cập package internal của module khác: class X tham chiếu class Y thuộc module khác và package của Y chứa {{.internal}}. Thông điệp: {{X truy cập package internal của module M qua Y}}.
+  2. Vòng phụ thuộc giữa module: sau tất cả vi phạm internal, thêm từng vòng phát hiện được. Thông điệp: {{VÒNG PHỤ THUỘC GIỮA MODULE: a → b → a}} (đường đi chuẩn: bắt đầu bởi tên nhỏ nhất, lặp lại tên đầu tiên ở cuối).
+- Class cùng module truy cập package internal của chính nó được phép. Class external (không có trong danh sách vào) được bỏ qua khi xây dựng đồ thị module.
+Đầu ra chuẩn để kiểm tra tự động: danh sách String, vi phạm internal theo thứ tự duyệt node, vòng xếp theo chữ cái.`,
+      starter: `import java.util.*;
+
+class ModuleNode {
+    final String fqcn;
+    final List<String> dependsOn;
+    ModuleNode(String fqcn, String... dependsOn) { throw new UnsupportedOperationException("TODO"); }
+}
+
+class ModuleVerifier {
+    List<String> verify(List<ModuleNode> modules) { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed=0, total=0;
+    static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS "+n); } catch(Throwable t) { System.out.println("FAIL "+n+": "+t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected "+b+" got "+a); }
+    public static void main(String[] args) {
+        ModuleVerifier v = new ModuleVerifier();
+        check("khong co vi pham", () -> {
+            List<ModuleNode> ms = List.of(
+                new ModuleNode("dathang.service.OrderService", "khachhang.service.CustomerService"),
+                new ModuleNode("khachhang.service.CustomerService")
+            );
+            eq(List.of(), v.verify(ms));
+        });
+        check("phat hien truy cap package internal cua module khac", () -> {
+            List<ModuleNode> ms = List.of(
+                new ModuleNode("dathang.service.OrderService", "khachhang.internal.repository.CustomerRepository"),
+                new ModuleNode("khachhang.internal.repository.CustomerRepository")
+            );
+            eq(List.of("dathang.service.OrderService truy cập package internal của module khachhang qua khachhang.internal.repository.CustomerRepository"), v.verify(ms));
+        });
+        check("truy cap internal cung module duoc phep", () -> {
+            List<ModuleNode> ms = List.of(
+                new ModuleNode("khachhang.service.CustomerService", "khachhang.internal.repository.CustomerRepository"),
+                new ModuleNode("khachhang.internal.repository.CustomerRepository")
+            );
+            eq(List.of(), v.verify(ms));
+        });
+        check("phat hien vong phu thuoc hai module", () -> {
+            List<ModuleNode> ms = List.of(
+                new ModuleNode("a.service.A", "b.service.B"),
+                new ModuleNode("b.service.B", "a.service.A")
+            );
+            eq(List.of("VÒNG PHỤ THUỘC GIỮA MODULE: a → b → a"), v.verify(ms));
+        });
+        check("nhieu loai vi pham cung luc", () -> {
+            List<ModuleNode> ms = List.of(
+                new ModuleNode("dathang.service.OrderService", "khachhang.internal.repository.CustomerRepository"),
+                new ModuleNode("a.service.A", "b.service.B"),
+                new ModuleNode("b.service.B", "a.service.A")
+            );
+            eq(List.of(
+                "dathang.service.OrderService truy cập package internal của module khachhang qua khachhang.internal.repository.CustomerRepository",
+                "VÒNG PHỤ THUỘC GIỮA MODULE: a → b → a"
+            ), v.verify(ms));
+        });
+        check("class external khong lam tao vong ao", () -> {
+            List<ModuleNode> ms = List.of(
+                new ModuleNode("a.service.A", "java.util.List"),
+                new ModuleNode("b.service.B", "a.service.A")
+            );
+            eq(List.of(), v.verify(ms));
+        });
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class ModuleNode {
+    final String fqcn;
+    final List<String> dependsOn;
+    ModuleNode(String fqcn, String... dependsOn) {
+        this.fqcn = fqcn;
+        this.dependsOn = dependsOn == null ? List.of() : List.of(dependsOn);
+    }
+}
+
+class ModuleVerifier {
+    private static String moduleOf(String fqcn) {
+        int d = fqcn.indexOf('.');
+        return d < 0 ? fqcn : fqcn.substring(0, d);
+    }
+    private static String packageOf(String fqcn) {
+        int d = fqcn.lastIndexOf('.');
+        return d < 0 ? "" : fqcn.substring(0, d);
+    }
+    private static boolean isInternal(String pkg) {
+        return pkg.contains(".internal");
+    }
+    List<String> verify(List<ModuleNode> modules) {
+        List<String> violations = new ArrayList<>();
+        Map<String, ModuleNode> byFqcn = new HashMap<>();
+        for (ModuleNode m : modules) byFqcn.put(m.fqcn, m);
+        for (ModuleNode m : modules) {
+            String srcModule = moduleOf(m.fqcn);
+            for (String dep : m.dependsOn) {
+                String depModule = moduleOf(dep);
+                String depPkg = packageOf(dep);
+                if (!depModule.equals(srcModule) && isInternal(depPkg)) {
+                    violations.add(m.fqcn + " truy cập package internal của module " + depModule + " qua " + dep);
+                }
+            }
+        }
+        Set<String> reported = new TreeSet<>();
+        Map<String, Set<String>> graph = new TreeMap<>();
+        for (ModuleNode m : modules) {
+            String mod = moduleOf(m.fqcn);
+            graph.computeIfAbsent(mod, k -> new TreeSet<>());
+            for (String dep : m.dependsOn) {
+                String dmod = moduleOf(dep);
+                if (!dmod.equals(mod)) graph.get(mod).add(dmod);
+            }
+        }
+        Map<String, Integer> color = new HashMap<>();
+        List<String> stack = new ArrayList<>();
+        for (String start : graph.keySet()) {
+            if (!color.containsKey(start)) dfs(start, graph, color, stack, reported);
+        }
+        for (String cycle : reported) violations.add("VÒNG PHỤ THUỘC GIỮA MODULE: " + cycle);
+        return violations;
+    }
+    private void dfs(String u, Map<String, Set<String>> graph, Map<String, Integer> color, List<String> stack, Set<String> reported) {
+        color.put(u, 1);
+        stack.add(u);
+        for (String v : graph.getOrDefault(u, Collections.emptySet())) {
+            Integer c = color.get(v);
+            if (c == null || c == 0) {
+                dfs(v, graph, color, stack, reported);
+            } else if (c == 1) {
+                int idx = stack.indexOf(v);
+                List<String> cyc = new ArrayList<>(stack.subList(idx, stack.size()));
+                reported.add(canonize(cyc));
+            }
+        }
+        stack.remove(stack.size() - 1);
+        color.put(u, 2);
+    }
+    private String canonize(List<String> cyc) {
+        int min = 0;
+        for (int i = 1; i < cyc.size(); i++) {
+            if (cyc.get(i).compareTo(cyc.get(min)) < 0) min = i;
+        }
+        List<String> rot = new ArrayList<>();
+        for (int i = 0; i < cyc.size(); i++) rot.add(cyc.get((min + i) % cyc.size()));
+        rot.add(rot.get(0));
+        return String.join(" → ", rot);
+    }
+}`,
+      hints: ['Module của class là đoạn trước dấu chấm đầu tiên của fqcn.', 'Internal access chỉ vi phạm khi module nguồn khác module đích và package đích chứa .internal.', 'Dùng DFS ba màu trên đồ thị module; cạnh quay về nút đang trong ngăn xếp là vòng.', 'Canonical hóa vòng bằng cách xoay để tên nhỏ nhất đứng đầu, rồi lặp tên đầu tiên ở cuối để thông điệp ổn định.'],
+      explain: `ModuleVerifier dém hai quy tắc ranh giới Spring Modulith ở mức tối giản. Module được xác định bằng segment đầu tiên của package (khachhang trong khachhang.service.CustomerService), nên việc so sánh module là so sánh tiền tố package — đơn giản và deterministic. Quy tắc internal: chỉ cấm khi module nguồn khác module đích và package đích chứa .internal; cùng module thì được phép, vì internal là ranh giới giữa module chứ không phải lần quy tắc riêng lẻ. Vòng phụ thuộc dùng DFS ba màu trên đồ thị module: nút đang trong ngăn xếp (GRAY) mà có cạnh quay về chính là vòng; canonical hóa đường đi (tên nhỏ nhất đầu tiên, lặp tên đầu ở cuối) giúp thông điệp ổn định bất kể thứ tự duyệt. Class external không có trong danh sách vào chỉ tạo cạnh ra ngoài đồ thị, không tạo vòng trong hệ thống mình.`,
+    }],
+    check: [
+      { q: 'Theo quy tắc module kiểu Spring Modulith, class trong module {{dathang}} có được gọi class trong package {{khachhang.internal.repository}} không?', options: ['Được, vì cùng một ứng dụng nên gọi mọi thứ được', 'Không: package internal của module khác là ranh giới không được truy cập', 'Được nếu thêm annotation {{@SuppressWarnings}}', 'Chỉ được khi class đó khai báo {{public}}'], answer: 1, explain: `Package internal chỉ được dùng trong chính module đó. Module khác truy cập vào class trong {{*.internal.*}} của module khác là vi phạm ranh giới, dù cùng ứng dụng và dù class công khai.` }, { q: 'Vòng phụ thuộc giữa hai module (A cần B và B cần A) xử lý ra sao?', options: ['Bỏ qua, Spring tự giải quyết khi khởi động', 'Tách abstraction, dùng sự kiện, hoặc tạo module chia sẻ; không để vòng chạy dài hạn', 'Tự động biến thành hai microservice riêng', 'Chỉ cần thêm {{@Lazy}} là hết'], answer: 1, explain: `Vòng giữa module là tín hiệu thiết kế sai: hai module không thể khởi tạo hoặc kiểm tra độc lập. Cách sửa thông thường là tách abstraction ra module thứ ba, dùng sự kiện (module A công bố, module B lắng nghe, không gọi ngược), hoặc tạo module chia sẻ. {{@Lazy}} chỉ che giấu vấn đề, không giải quyết ranh giới.` }, { q: 'Module trong modular monolith thường được định nghĩa như nào trong tên package?', options: ['Theo tên class đầu tiên trong package', 'Bằng segment đầu tiên của package (ví dụ {{khachhang}} trong {{khachhang.service.OrderService}})', 'Theo annotation {{@Module}} đặt trên class', 'Theo thư mục nguồn vật lý trên ổ đĩa'], answer: 1, explain: `Theo quy ước này, module là đoạn trước dấu chấm đầu tiên của fqcn, nên khachhang.service.CustomerService và khachhang.internal.repository.CustomerRepository cùng module khachhang, còn dathang.service.OrderService là module dathang. Annotation và thư mục vật lý không dùng để định nghĩa module theo cách này.` }, { q: 'Lợi ích lớn nhất của modular monolith so với microservice trong giai đoạn đầu dự án?', options: ['Triển khai nhanh hơn: một jar, một cơ sở dữ liệu, gọi method trực tiếp, refactor nhờ kiểm tra biên dịch', 'Có thể scale từng module riêng lẻ ngay từ đầu', 'Không cần thiết kế ranh giới giữa module', 'Mỗi module được phép dùng ngôn ngữ lập trình khác nhau'], answer: 1, explain: `Modular monolith giữ một process, một database, gọi method trực tiếp (có kiểu, không bị lỗi mạng), refactor an toàn nhờ biên dịch toàn ứng dụng. Microservice có thể scale độc lập nhưng chịu chi phí triển khai và vận hành cao hơn, nên mới chọn khi thực sự cần.` },
+    ],
+    related: ['spring-001'], tags: ['module', 'modular monolith', 'package internal', 'dependency', 'Spring Modulith']
+  }
 );
