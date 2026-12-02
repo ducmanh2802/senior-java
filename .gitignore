@@ -16,3 +16,31 @@ nul
 
 # local secrets (scripts/publish-digest.js reads SUPABASE_URL / SUPABASE_SECRET_KEY)
 .env.local
+
+# agent scratch files at repo root (AUDIT 2026-12): never commit these
+/*.txt
+/*.py
+/*.java
+/*.class
+/*.diff
+/tmp*
+/temp*
+/.tmp*
+/.scratch*/
+/.scratchpad/
+/test_*
+/check*.js
+/find*.js
+/fix*.js
+/extract*
+/trans*
+/_*
+/.q*
+/Users*
+/Publisher*
+/Tip*
+/Senior
+/C?*Users*
+/C?*temp*
+/D?*Senior*
+/D?*Temp*
