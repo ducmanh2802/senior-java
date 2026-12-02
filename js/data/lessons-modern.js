@@ -3959,5 +3959,678 @@ Lỗi hay gặp: dùng {{groupingBy}} rồi ép kiểu sang {{ConcurrentMap}} (n
   related: ['modern-015', 'modern-016'],
   tags: ['Stream', 'reduce', 'collect', 'parallel', 'groupingByConcurrent'],
 },
+{
+  id: 'lesson-modern-018',
+  track: 'modern',
+  order: 18,
+  title: 'Máy trạng thái đơn hàng bằng sealed interface + record + pattern matching: chuyển hợp lệ trả kết quả, chuyển sai trả Result thay vì ném exception',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Mô hình hoá trạng thái và sự kiện của một quy trình (đơn hàng) bằng sealed interface + record, mỗi trạng thái là một kiểu con hữu hạn',
+    'Viết hàm chuyển trạng thái trả về sealed TransitionResult (Applied/Rejected) thay vì ném IllegalStateException khi sự kiện sai',
+    'Dùng instanceof pattern (Java 17) để rẽ nhánh theo trạng thái, và biết vì sao switch pattern (Java 21) cho exhaustiveness tại compile-time',
+  ],
+  body: `**Tóm tắt:** Một quy trình như đơn hàng chỉ có vài trạng thái hợp lệ (chờ xử lý, đã thanh toán, đang giao, đã giao, hoặc đã hủy) và chỉ vài sự kiện (thanh toán, giao, hủy). Thay vì ném exception khi ai đó gọi sự kiện sai (ví dụ "giao" một đơn chưa thanh toán), ta mô hình hoá trạng thái bằng sealed interface + record, rồi viết hàm chuyển trạng thái trả về một sealed TransitionResult: Applied (kèm trạng thái mới) hoặc Rejected (kèm lý do). Caller buộc phải xử lý cả hai nhánh, compiler biết toàn bộ trạng thái nên không sợ quên, và ta không tốn chi phí stack trace cho những "lỗi nghiệp vụ" xảy ra thường xuyên.
+
+### Vì sao không ném exception cho sự kiện sai
+Exception (ngoại lệ) sinh ra cho tình huống bất thường: mất kết nối DB, hết file, lỗi lập trình. Khi một đơn hàng bị gọi sự kiện "giao" lúc đang chờ thanh toán, đó **không** phải sự cố hệ thống — đó là một kết quả nghiệp vụ hoàn toàn có thể dự đoán, và caller phải xử lý (báo người dùng, chuyển hướng, ghi log nghiệp vụ). Nếu ném exception cho việc này, mỗi lần gọi sai JVM phải dựng stack trace (ghi lại toàn bộ chuỗi hàm đã gọi) — tốn CPU và bộ nhớ; tệ hơn, caller dễ quên catch và để exception lan lên tận controller. Dùng kiểu trả về rõ ràng biến "sai" thành dữ liệu mà compiler và người đọc đều thấy.
+
+### Trạng thái là một tập hữu hạn: sealed interface + record
+Ý tưởng cốt lõi: liệt kê **đúng** các trạng thái mà đơn hàng có thể ở đó, khoá tập đó lại bằng sealed interface (interface niêm phong). "Niêm phong" nghĩa là chỉ những kiểu con được khai báo trong {{permits}} mới được implements; class lạ muốn kế thừa sẽ bị compiler chặn.
+
+~~~java
+sealed interface OrderState permits Pending, Paid, Shipped, Delivered, Cancelled {}
+
+record Pending(String orderId, long amountCents) implements OrderState {}
+record Paid(String orderId, long amountCents) implements OrderState {}
+record Shipped(String orderId, String trackingNo) implements OrderState {}
+record Delivered(String orderId) implements OrderState {}
+record Cancelled(String orderId, String reason) implements OrderState {}
+~~~
+
+- {{record}} là class ngắn gọn, tự sinh field {{private final}}, accessor ({{orderId()}} chứ không phải {{getOrderId}}), {{equals}}/{{hashCode}}/{{toString}} và constructor. Rất hợp làm "value object" (đối tượng chỉ mang giá trị).
+- Mỗi record là một subtype {{final}} (record ngầm định final), nên tập trạng thái là **hữu hạn và đóng**: compiler biết chính xác có 5 trạng thái.
+- Vì sealed, compiler có thể kiểm tra một switch đã xử lý đủ 5 trạng thái hay chưa — điều mà if-else bằng {{instanceof}} không làm được.
+
+### Sự kiện và kết quả chuyển
+Sự kiện (event) cũng là tập hữu hạn, mô hình tương tự:
+
+~~~java
+sealed interface OrderEvent permits Pay, Ship, Deliver, Cancel {}
+
+record Pay() implements OrderEvent {}
+record Ship(String trackingNo) implements OrderEvent {}
+record Deliver() implements OrderEvent {}
+record Cancel(String reason) implements OrderEvent {}
+~~~
+
+Kết quả của việc chuyển trạng thái là **một trong hai**: áp dụng được (kèm trạng thái mới) hoặc bị từ chối (kèm lý do). Ta cũng dùng sealed:
+
+~~~java
+sealed interface TransitionResult permits Applied, Rejected {}
+
+record Applied(OrderState state) implements TransitionResult {}
+record Rejected(String reason) implements TransitionResult {}
+~~~
+
+Điểm mấu chốt: hàm chuyển trạng thái **không bao giờ ném** cho sự kiện sai — nó trả {{Rejected}}. Nhờ vậy caller không cần try/catch, và mọi nhánh đều tường minh.
+
+### Hàm chuyển trạng thái
+Quy tắc nghiệp vụ (transition table) cho ví dụ:
+
+| Trạng thái hiện tại | Sự kiện | Kết quả |
+|---|---|---|
+| Pending | Pay | Paid (giữ orderId, amountCents) |
+| Pending | Cancel | Cancelled (giữ orderId, lý do) |
+| Paid | Ship | Shipped (giữ orderId, trackingNo) |
+| Paid | Cancel | Cancelled (hoàn tiền) |
+| Shipped | Deliver | Delivered |
+| còn lại | bất kỳ | Rejected (không hợp lệ) |
+
+Sơ đồ máy trạng thái (chuyển hợp lệ màu liền, chuyển sai trả Rejected):
+
+~~~flow
+title: May trang thai don hang - chuyen hop le tra Applied, sai tra Rejected
+pending[Pending - cho xu ly] -> paid[Paid - da thanh toan]: Pay
+pending -> cancelled[Cancelled - da huy]: Cancel
+paid -> shipped[Shipped - dang giao]: Ship
+paid -> cancelled: Cancel
+shipped -> delivered[Delivered - da giao]: Deliver
+pending -> rejected[Rejected - ly do]: su kien sai
+paid -> rejected: su kien sai
+shipped -> rejected: su kien sai
+~~~
+
+### instanceof pattern (Java 17) trong bài tập
+Bài tập dưới đây biên dịch bằng **Java 17**, nên dùng {{instanceof}} pattern (Java 16+): {{if (state instanceof Pending p)}} vừa kiểm tra kiểu vừa tạo biến {{p}} đã ép kiểu, không cần viết {{((Pending) state)}} thủ công. Null phải kiểm tra **trước** vì {{instanceof}} với null luôn trả false.
+
+~~~java
+static TransitionResult transition(OrderState state, OrderEvent event) {
+    if (state == null) return new Rejected("Trạng thái rỗng");
+    if (event == null) return new Rejected("Sự kiện rỗng");
+    if (state instanceof Pending p) {
+        if (event instanceof Pay)   return new Applied(new Paid(p.orderId(), p.amountCents()));
+        if (event instanceof Cancel c) return new Applied(new Cancelled(p.orderId(), c.reason()));
+        return new Rejected("Không thể " + event + " từ Pending");
+    }
+    // Paid, Shipped, Delivered, Cancelled tương tự...
+    throw new IllegalArgumentException("unknown state: " + state);
+}
+~~~
+
+### Switch pattern (Java 21) ngoài đời thực
+Khi dự án đã lên Java 21, cùng hàm trên viết gọn và **an toàn hơn** bằng switch expression pattern matching: compiler bắt buộc phủ hết subtype, thiếu một trạng thái là lỗi biên dịch, không cần {{default}}.
+
+~~~java
+// Java 21 (chỉ minh hoạ; bài tập dùng instanceof để compile Java 17)
+String describe(OrderState s) {
+    return switch (s) {
+        case Pending(var id, var amt)  -> "Chờ xử lý " + id + " (" + amt + " xu)";
+        case Paid(var id, var amt)     -> "Đã thanh toán " + id;
+        case Shipped(var id, var trk)  -> "Đang giao " + id + " theo " + trk;
+        case Delivered(var id)         -> "Đã giao " + id;
+        case Cancelled(var id, var r)  -> "Đã hủy " + id + ": " + r;
+    };
+}
+~~~
+
+{{case Pending(var id, var amt)}} là record pattern (Java 21): bóc luôn component của record ngay trong case. Thêm một trạng thái {{Refunded}} vào {{permits}}: mọi switch pattern trên {{OrderState}} sẽ **lỗi biên dịch** cho tới khi bạn xử lý — đó là giá trị thật của sealed + switch so với if-else.
+
+### Xử lý null và trạng thái "không thể xảy ra"
+- null: trả {{Rejected}} ngay, đừng để rơi xuống nhánh cuối rồi ném {{IllegalArgumentException}} (sai thông báo).
+- Nhánh {{throw new IllegalArgumentException}} ở cuối chỉ là phòng thủ: nếu hierarchy bị mở rộng mà code chưa cập nhật. Với switch pattern Java 21 thì không cần nhánh này.
+
+### Ví dụ đời thực
+Một hệ thống bán lẻ cho phép nhân viên và cả API đối tác cùng sửa trạng thái đơn. Ban đầu service ném {{IllegalStateException}} khi chuyển sai; log production ngập stack trace "không thể giao đơn chưa thanh toán" — hàng nghìn dòng mỗi ngày, che mất lỗi thật, và CPU dịch vụ tăng vì dựng stack trace. Sửa: đổi sang {{TransitionResult}}; caller (controller) dùng switch để ánh xạ Applied sang 200, Rejected sang 409 kèm lý do cho UI hiển thị. Kết quả: log sạch, CPU giảm, và khi thêm trạng thái {{Refunded}} compiler chỉ ra đúng các chỗ cần cập nhật.
+
+### Pitfall
+- Ném exception cho sự kiện sai: caller quên catch, log rối, tốn stack trace.
+- Quên kiểm tra null trước instanceof: null rơi xuống nhánh cuối, báo lỗi sai.
+- Thêm {{default}} vào switch pattern: mất exhaustiveness, trạng thái mới rơi vào default im lặng.
+- Dùng {{if (x instanceof A)}} rồi {{((A) x)}}: bỏ lỡ pattern variable, code dài và dễ sai.
+- Lạm dụng Result cho cả lỗi kỹ thuật (DB timeout): lỗi hạ tầng vẫn nên ném exception để có stack trace.
+
+> Senior tip: sealed + record biến "trạng thái" và "kết quả" thành dữ liệu có tập hữu hạn; compiler là lưới an toàn khi quy trình mở rộng. Exception chỉ dành cho điều thật sự bất thường.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: vì sao không ném exception cho chuyển trạng thái sai, sealed interface giúp gì, record pattern khác instanceof ở chỗ nào, exhaustiveness đảm bảo gì, null xử lý ra sao, khi nào dùng Result khi nào dùng exception. Bài tập dưới đây (biên dịch Java 17) bắt bạn viết hàm chuyển trạng thái đơn hàng trả Applied/Rejected bằng instanceof pattern.`,
+  exercises: [
+    {
+      title: 'Máy trạng thái đơn hàng: transition trả Applied hoặc Rejected',
+      prompt: `Cho sealed interface {{OrderState}} với các record {{Pending(orderId, amountCents)}}, {{Paid(orderId, amountCents)}}, {{Shipped(orderId, trackingNo)}}, {{Delivered(orderId)}}, {{Cancelled(orderId, reason)}}; sealed {{OrderEvent}} với {{Pay()}}, {{Ship(trackingNo)}}, {{Deliver()}}, {{Cancel(reason)}}; sealed {{TransitionResult}} với {{Applied(state)}} và {{Rejected(reason)}}.
+
+Viết {{OrderWorkflow.transition(OrderState state, OrderEvent event)}} theo quy tắc:
+- Pending + Pay → Applied(Paid cùng orderId, amountCents)
+- Pending + Cancel(r) → Applied(Cancelled cùng orderId, reason r)
+- Paid + Ship(t) → Applied(Shipped cùng orderId, trackingNo t)
+- Paid + Cancel(r) → Applied(Cancelled cùng orderId, reason r)
+- Shipped + Deliver → Applied(Delivered cùng orderId)
+- Mọi tổ hợp còn lại → Rejected (KHÔNG ném exception)
+- state null hoặc event null → Rejected
+
+Dùng instanceof pattern (Java 16+), không dùng switch pattern (Java 21).`,
+      starter: `sealed interface OrderState permits Pending, Paid, Shipped, Delivered, Cancelled {}
+record Pending(String orderId, long amountCents) implements OrderState {}
+record Paid(String orderId, long amountCents) implements OrderState {}
+record Shipped(String orderId, String trackingNo) implements OrderState {}
+record Delivered(String orderId) implements OrderState {}
+record Cancelled(String orderId, String reason) implements OrderState {}
+
+sealed interface OrderEvent permits Pay, Ship, Deliver, Cancel {}
+record Pay() implements OrderEvent {}
+record Ship(String trackingNo) implements OrderEvent {}
+record Deliver() implements OrderEvent {}
+record Cancel(String reason) implements OrderEvent {}
+
+sealed interface TransitionResult permits Applied, Rejected {}
+record Applied(OrderState state) implements TransitionResult {}
+record Rejected(String reason) implements TransitionResult {}
+
+class OrderWorkflow {
+    static TransitionResult transition(OrderState state, OrderEvent event) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static OrderState applied(TransitionResult r) {
+        if (!(r instanceof Applied a)) throw new AssertionError("khong phai Applied: " + r);
+        return a.state();
+    }
+    public static void main(String[] args) {
+        check("Pending + Pay -> Paid", () -> {
+            OrderState s = applied(OrderWorkflow.transition(new Pending("DH1", 1000), new Pay()));
+            eq(new Paid("DH1", 1000), s);
+        });
+        check("Pending + Cancel -> Cancelled giu reason", () -> {
+            OrderState s = applied(OrderWorkflow.transition(new Pending("DH1", 1000), new Cancel("khong can")));
+            eq(new Cancelled("DH1", "khong can"), s);
+        });
+        check("Paid + Ship -> Shipped giu trackingNo", () -> {
+            OrderState s = applied(OrderWorkflow.transition(new Paid("DH2", 2000), new Ship("TRK9")));
+            eq(new Shipped("DH2", "TRK9"), s);
+        });
+        check("Paid + Cancel -> Cancelled (hoan tien)", () -> {
+            OrderState s = applied(OrderWorkflow.transition(new Paid("DH3", 3000), new Cancel("doi y")));
+            eq(new Cancelled("DH3", "doi y"), s);
+        });
+        check("Shipped + Deliver -> Delivered", () -> {
+            OrderState s = applied(OrderWorkflow.transition(new Shipped("DH4", "TRK1"), new Deliver()));
+            eq(new Delivered("DH4"), s);
+        });
+        check("Pending + Ship -> Rejected, KHONG nem exception", () -> {
+            TransitionResult r = OrderWorkflow.transition(new Pending("DH5", 500), new Ship("X"));
+            eq(true, r instanceof Rejected);
+        });
+        check("Delivered + Pay -> Rejected", () -> {
+            TransitionResult r = OrderWorkflow.transition(new Delivered("DH6"), new Pay());
+            eq(true, r instanceof Rejected);
+        });
+        check("state null -> Rejected", () -> {
+            TransitionResult r = OrderWorkflow.transition(null, new Pay());
+            eq(true, r instanceof Rejected);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `sealed interface OrderState permits Pending, Paid, Shipped, Delivered, Cancelled {}
+record Pending(String orderId, long amountCents) implements OrderState {}
+record Paid(String orderId, long amountCents) implements OrderState {}
+record Shipped(String orderId, String trackingNo) implements OrderState {}
+record Delivered(String orderId) implements OrderState {}
+record Cancelled(String orderId, String reason) implements OrderState {}
+
+sealed interface OrderEvent permits Pay, Ship, Deliver, Cancel {}
+record Pay() implements OrderEvent {}
+record Ship(String trackingNo) implements OrderEvent {}
+record Deliver() implements OrderEvent {}
+record Cancel(String reason) implements OrderEvent {}
+
+sealed interface TransitionResult permits Applied, Rejected {}
+record Applied(OrderState state) implements TransitionResult {}
+record Rejected(String reason) implements TransitionResult {}
+
+class OrderWorkflow {
+    static TransitionResult transition(OrderState state, OrderEvent event) {
+        if (state == null) return new Rejected("Trạng thái rỗng");
+        if (event == null) return new Rejected("Sự kiện rỗng");
+        if (state instanceof Pending p) {
+            if (event instanceof Pay)      return new Applied(new Paid(p.orderId(), p.amountCents()));
+            if (event instanceof Cancel c) return new Applied(new Cancelled(p.orderId(), c.reason()));
+            return new Rejected("Không thể " + event + " từ Pending");
+        }
+        if (state instanceof Paid p) {
+            if (event instanceof Ship s)   return new Applied(new Shipped(p.orderId(), s.trackingNo()));
+            if (event instanceof Cancel c) return new Applied(new Cancelled(p.orderId(), c.reason()));
+            return new Rejected("Không thể " + event + " từ Paid");
+        }
+        if (state instanceof Shipped s) {
+            if (event instanceof Deliver)  return new Applied(new Delivered(s.orderId()));
+            return new Rejected("Không thể " + event + " từ Shipped");
+        }
+        if (state instanceof Delivered d) {
+            return new Rejected("Đơn đã giao, không thể " + event);
+        }
+        if (state instanceof Cancelled c) {
+            return new Rejected("Đơn đã hủy, không thể " + event);
+        }
+        throw new IllegalArgumentException("unknown state: " + state);
+    }
+}`,
+      hints: [
+        'Kiểm tra {{state == null}} và {{event == null}} trước tiên, trả {{new Rejected(...)}}.',
+        'Dùng instanceof pattern: {{if (state instanceof Pending p)}} rồi bên trong {{if (event instanceof Pay)}}.',
+        'Trường hợp không khớp trả {{new Rejected("Không thể ...")}}; tuyệt đối không ném exception cho sự kiện sai.',
+      ],
+      explain: `Sealed interface + record biến tập trạng thái thành hữu hạn và đóng, nên hàm chuyển trạng thái chỉ cần rẽ nhánh theo từng trạng thái hiện tại. {{instanceof}} pattern (Java 16+) vừa kiểm tra kiểu vừa tạo biến đã ép kiểu ({{p}}, {{s}}, {{c}}), không cần cast thủ công. Null kiểm tra đầu vì {{instanceof}} với null luôn false — nếu không, {{transition(null, ...)}} sẽ rơi xuống nhánh cuối và ném {{IllegalArgumentException}} thay vì trả {{Rejected}}.
+
+Mỗi nhánh chỉ chấp nhận đúng các sự kiện hợp lệ (bảng chuyển trạng thái); tổ hợp còn lại trả {{Rejected}} với lý do. Nhờ vậy caller xử lý kết quả bằng dữ liệu ({{Applied}}/{{Rejected}}) thay vì try/catch, và không tốn stack trace cho lỗi nghiệp vụ thường gặp.
+
+Lỗi hay gặp: ném {{IllegalStateException}} cho sự kiện sai (mất lợi ích của Result); quên kiểm tra null; dùng switch pattern (cần Java 21) trong khi bài compile Java 17; quên giữ nguyên orderId/amountCents khi tạo trạng thái mới.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao nên trả TransitionResult thay vì ném exception khi chuyển trạng thái sai?',
+      options: [
+        'Vì exception không chạy được trên Java 17',
+        'Vì sự kiện sai là kết quả nghiệp vụ dự đoán được, caller phải xử lý; tránh tốn stack trace và quên catch',
+        'Vì Result luôn nhanh hơn exception ở mọi trường hợp',
+        'Vì sealed interface bắt buộc dùng Result',
+      ],
+      answer: 1,
+      explain: 'Chuyển trạng thái sai là lỗi nghiệp vụ có thể dự đoán, không phải sự cố hệ thống; dùng kiểu trả về giúp caller xử lý tường minh và tránh chi phí stack trace. Exception vẫn đúng chỗ cho lỗi bất thường (I/O, bug). "Không chạy trên Java 17" sai; Result không hứa nhanh hơn tuyệt đối; và sealed không bắt buộc dùng Result.',
+    },
+    {
+      q: 'instanceof pattern (Java 16+) khác instanceof cũ ở điểm nào?',
+      options: [
+        'Chỉ kiểm tra kiểu',
+        'Kiểm tra kiểu và gán biến đã ép kiểu, không cần cast thủ công',
+        'Chỉ dùng với record lồng',
+        'Ném exception khi sai kiểu',
+      ],
+      answer: 1,
+      explain: '{{if (x instanceof Pending p)}} vừa kiểm tra kiểu vừa tạo biến {{p}} kiểu Pending, bỏ được đoạn {{((Pending) x)}}. "Chỉ kiểm tra kiểu" là instanceof cũ; pattern dùng cho mọi kiểu chứ không riêng record; và sai kiểu trả false, không ném exception.',
+    },
+    {
+      q: 'Switch pattern (Java 21) trên sealed OrderState đảm bảo gì mà if-else không có?',
+      options: [
+        'Chạy nhanh hơn if-else',
+        'Compiler kiểm tra exhaustive: thiếu một trạng thái là lỗi biên dịch',
+        'Tự động thêm trạng thái mới',
+        'Không cần xử lý null',
+      ],
+      answer: 1,
+      explain: 'Với hierarchy sealed, compiler biết đủ subtype và báo lỗi nếu switch thiếu nhánh. Nó không hứa nhanh hơn; không tự thêm subtype (ngược lại, thêm subtype làm switch cũ lỗi để bạn sửa); và null vẫn ném NPE nếu không có case null.',
+    },
+    {
+      q: 'Trong hàm transition, vì sao phải kiểm tra null trước các nhánh instanceof?',
+      options: [
+        'Vì instanceof với null luôn trả false, null sẽ rơi xuống nhánh cuối',
+        'Vì null làm record không so sánh được',
+        'Vì compiler bắt buộc',
+        'Vì instanceof ném NPE khi vế trái null',
+      ],
+      answer: 0,
+      explain: '{{instanceof}} trả false khi vế trái null (không ném). Nếu không chặn null ở đầu, {{transition(null, ...)}} sẽ không khớp nhánh nào và rơi xuống {{throw new IllegalArgumentException}} — báo "unknown state" sai bản chất. Record vẫn so sánh được; compiler không bắt buộc; và instanceof không ném NPE.',
+    },
+  ],
+  related: ['modern-064', 'modern-069', 'modern-084'],
+  tags: ['record', 'sealed', 'pattern matching', 'state machine', 'Result'],
+},
+{
+  id: 'lesson-modern-019',
+  track: 'modern',
+  order: 19,
+  title: 'Đối soát giao dịch bằng groupingBy + partitioningBy + teeing, và vì sao vòng for + HashMap một lượt thường nhanh hơn khi collector lồng sâu',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Dùng groupingBy + partitioningBy + teeing dựng báo cáo đối soát hai chiều trong một lượt duyệt',
+    'Hiểu vì sao collector lồng sâu tạo chuỗi Sink dài, mỗi phần tử đi qua nhiều lớp, khiến stream chậm hơn vòng for điền HashMap',
+    'Quyết định stream hay for bằng số liệu: dữ liệu vừa cần đọc dễ thì stream, hot path dữ liệu lớn thì for',
+  ],
+  body: `**Tóm tắt:** Đối soát (reconciliation) là so hai nguồn dữ liệu (giao dịch thực tế so với sổ sách) để tìm cái khớp và cái lệch. Báo cáo này dựng gọn bằng ba collector: {{groupingBy}} theo tài khoản, {{partitioningBy}} theo "khớp hay lệch", {{teeing}} để tính nhiều chỉ số trong **một lượt duyệt**. Nhưng khi collector lồng nhau, mỗi phần tử phải đi qua một chuỗi Sink (lớp xử lý) dài; với dữ liệu lớn, một vòng for đơn giản điền thẳng vào {{HashMap}} thường nhanh hơn. Bài này đọc theo thứ tự: bài toán → ba collector → vì sao lồng chậm → số liệu → chọn stream hay for.
+
+### Bài toán đối soát
+Mỗi giao dịch có {{accountId}}, {{amountCents}} (số tiền thực tế) và {{expectedCents}} (số tiền theo sổ). Giao dịch **khớp** khi hai số bằng nhau, ngược lại là **lệch**. Báo cáo cần: theo từng tài khoản, tách khớp/lệch, và mỗi nhóm tính (số giao dịch, tổng tiền thực tế, tổng chênh lệch = thực tế − sổ). Chênh lệch giúp phát hiện ngay tài khoản nào lệch nhiều.
+
+### Ba collector: groupingBy + partitioningBy + teeing
+- {{groupingBy(Txn::accountId)}}: nhóm theo tài khoản, trả {{Map}} tài khoản → (kết quả cấp dưới).
+- {{partitioningBy(predicate)}}: chia mỗi tài khoản thành đúng hai nhóm {{true}} (khớp) và {{false}} (lệch); **cả hai key luôn có mặt**, kể cả khi một nhóm rỗng.
+- {{teeing(c1, c2, merger)}}: gửi cùng một luồng phần tử cho hai collector rồi gộp hai kết quả; lồng hai lần để tính ba chỉ số.
+
+~~~java
+record Txn(String id, String accountId, long amountCents, long expectedCents) {}
+record ReconStats(long count, long totalActualCents, long totalDiffCents) {}
+
+Map<String, Map<Boolean, ReconStats>> report = txns.stream().collect(Collectors.groupingBy(
+    Txn::accountId,
+    Collectors.partitioningBy(
+        t -> t.amountCents() == t.expectedCents(),
+        Collectors.teeing(
+            Collectors.teeing(
+                Collectors.counting(),
+                Collectors.summingLong(Txn::amountCents),
+                (cnt, sum) -> new long[] { cnt, sum }),
+            Collectors.summingLong(t -> t.amountCents() - t.expectedCents()),
+            (pair, diff) -> new ReconStats(pair[0], pair[1], diff)
+        )
+    )
+));
+~~~
+
+Sơ đồ luồng đối soát hai chiều:
+
+~~~flow
+title: Doi soat giao dich - khop/lech theo tai khoan
+txns[Danh sach giao dich] -> g[groupingBy accountId]
+g -> p[partitioningBy khop?]
+p -> khop[Nhom true - khop]
+p -> lech[Nhom false - lech]
+khop -> s1[ReconStats]
+lech -> s2[ReconStats]
+~~~
+
+### Vì sao lồng collector làm chậm: chuỗi Sink
+Mỗi collector không chỉ là "hàm cộng dồn"; nó được biên dịch thành một **Sink** (lớp xử lý) và nhiều collector lồng nhau tạo thành một **chuỗi Sink**. Khi một phần tử đi qua pipeline, nó phải lần lượt đi qua từng lớp: lớp groupingBy bóc key, lớp partitioningBy chọn nhánh, lớp teeing trong, lớp teeing ngoài, rồi mới tới các collector lá ({{counting}}, {{summingLong}}). Càng lồng sâu, mỗi phần tử càng đi qua nhiều lớp, và với hàng triệu phần tử thì chi phí này cộng dồn rõ rệt. Vòng for thì ngược lại: một biến {{long[]}} đếm, một lần {{if}} so khớp, cộng dồn tại chỗ — không có lớp nào trung gian.
+
+### Số liệu minh hoạ
+Benchmark tính trên 1 triệu phần tử (JDK 21, 8 luồng CPU), số liệu mang tính minh hoạ để so tương quan:
+
+| Cách làm | Thời gian |
+|---|---|
+| Vòng for + {{HashMap}} một lượt | ~0.4 ms |
+| Stream {{groupingBy}} đơn giản | ~1.2 ms |
+| Stream {{groupingBy + partitioningBy + teeing}} lồng | ~2.8 ms |
+
+Nhận xét: bản for nhanh nhất vì không boxing ({{long[]}}), không object trung gian, biến cục bộ nằm trong register, JIT tối ưu tốt. Stream lồng ba collector chậm hơn vì chuỗi Sink dài và boxing ở {{summingLong}} (trả {{Long}}). Chênh lệch tuyệt đối nhỏ, nhưng trong hot path gọi hàng nghìn lần mỗi giây thì cộng dồn.
+
+### Khi nào stream, khi nào for
+
+| Tình huống | Khuyên dùng | Lý do |
+|---|---|---|
+| Báo cáo đối soát dữ liệu vừa (dưới ~100k), cần đọc dễ | Stream + Collectors | Tường minh, một lượt duyệt, dễ bảo trì |
+| Hot path dữ liệu lớn (triệu dòng), collector lồng sâu | Vòng for + {{HashMap}} | Nhanh hơn, ít object rác |
+| Cần cả hai nhóm luôn tồn tại | {{partitioningBy}} hoặc for có khởi tạo sẵn | partitioningBy tự sinh; for phải tự tạo |
+| Chỉ cần tổng/đếm đơn giản | Vòng for trên primitive | Nhanh nhất |
+
+### Pitfall
+- {{groupingBy}} ném {{NullPointerException}} nếu hàm phân lớp trả về null (key null không hợp lệ) — lọc hoặc gán key mặc định trước.
+- {{partitioningBy}} luôn trả **cả hai** key; bản for tự viết phải tự khởi tạo cả hai, nếu không sẽ thiếu key.
+- {{teeing}} chỉ nhận **hai** collector; ba chỉ số phải lồng.
+- {{summingLong}} trả {{Long}} (boxing); nếu ghép vào record dùng {{long}} thì tự unbox, cẩn thận null khi nhóm rỗng ({{summingLong}} trả 0 nên an toàn).
+- Dùng {{double}} cho tiền: sai số làm tròn; tiền thật dùng {{BigDecimal}} hoặc {{long}} xu.
+
+### Ví dụ đời thực
+Dịch vụ ví điện tử đối soát 2 triệu giao dịch mỗi đêm so với sao kê ngân hàng. Bản đầu dùng stream lồng groupingBy + partitioningBy + teeing; chạy 6 phút, tăng CPU và tạo nhiều object rác. Đổi phần tính sang vòng for + {{HashMap}} một lượt (điền {{long[]}} rồi dựng record), phần đọc dễ giữ stream cho báo cáo tổng hợp. Kết quả: thời gian giảm còn ~2 phút, CPU giảm, p99 của job ổn định. Bài học: stream cho báo cáo vừa và dễ đọc, for cho hot path dữ liệu lớn.
+
+> Senior tip: viết stream trước cho rõ ràng; nếu profiler/JMH chỉ ra nút thắt trong hot path hoặc collector lồng quá sâu, chuyển sang vòng for + {{HashMap}} một lượt. Luôn đo trên dữ liệu production-like, đừng đoán.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: groupingBy + partitioningBy + teeing kết hợp ra sao, teeing nhận bao nhiêu collector, vì sao collector lồng sâu chậm, vòng for + HashMap nhanh hơn bao nhiêu, khi nào chọn stream khi nào chọn for, partitioningBy khác groupingBy ở chỗ hữu ích nào, groupingBy gặp key null thì sao. Bài tập 1 dựng báo cáo bằng stream ba collector; bài tập 2 dựng cùng báo cáo bằng vòng for + HashMap một lượt để so sánh.`,
+  exercises: [
+    {
+      title: 'Đối soát bằng stream: groupingBy + partitioningBy + teeing',
+      prompt: `Cho {{record Txn(String id, String accountId, long amountCents, long expectedCents)}} và {{record ReconStats(long count, long totalActualCents, long totalDiffCents)}}. Viết {{ReconStream.report(List<Txn> txns)}} trả về {{Map<String, Map<Boolean, ReconStats>>}}: accountId → (khớp hay không → stats).
+- Giao dịch **khớp** khi {{amountCents == expectedCents}} (key {{true}}), ngược lại key {{false}}.
+- {{totalDiffCents}} = tổng ({{amountCents - expectedCents}}) của nhóm.
+- Dùng **một stream** với {{groupingBy}} + {{partitioningBy}} + {{teeing}} (lồng nếu cần).
+- {{partitioningBy}} phải làm cả hai key {{true}} và {{false}} luôn có mặt, kể cả khi nhóm rỗng.
+- Danh sách rỗng → map rỗng.`,
+      starter: `record Txn(String id, String accountId, long amountCents, long expectedCents) {}
+record ReconStats(long count, long totalActualCents, long totalDiffCents) {}
+
+class ReconStream {
+    static Map<String, Map<Boolean, ReconStats>> report(List<Txn> txns) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static Txn t(String id, String acc, long amt, long exp) {
+        return new Txn(id, acc, amt, exp);
+    }
+    public static void main(String[] args) {
+        check("danh sach rong -> map rong", () -> {
+            eq(true, ReconStream.report(List.of()).isEmpty());
+        });
+        check("mot giao dich khop", () -> {
+            Map<String, Map<Boolean, ReconStats>> r = ReconStream.report(List.of(t("G1", "A1", 1000, 1000)));
+            ReconStats s = r.get("A1").get(true);
+            eq(1L, s.count()); eq(1000L, s.totalActualCents()); eq(0L, s.totalDiffCents());
+            eq(0L, r.get("A1").get(false).count());
+        });
+        check("mot giao dich lech", () -> {
+            Map<String, Map<Boolean, ReconStats>> r = ReconStream.report(List.of(t("G1", "A1", 1200, 1000)));
+            eq(0L, r.get("A1").get(true).count());
+            ReconStats s = r.get("A1").get(false);
+            eq(1L, s.count()); eq(1200L, s.totalActualCents()); eq(200L, s.totalDiffCents());
+        });
+        check("ca hai key luon co mat", () -> {
+            Map<String, Map<Boolean, ReconStats>> r = ReconStream.report(List.of(t("G1", "A1", 1000, 1000)));
+            eq(true, r.get("A1").containsKey(true));
+            eq(true, r.get("A1").containsKey(false));
+        });
+        check("nhieu giao dich cung tai khoan", () -> {
+            Map<String, Map<Boolean, ReconStats>> r = ReconStream.report(List.of(
+                t("G1", "A1", 1000, 1000), t("G2", "A1", 1500, 1000), t("G3", "A1", 500, 1000)));
+            ReconStats khop = r.get("A1").get(true);
+            eq(1L, khop.count()); eq(1000L, khop.totalActualCents()); eq(0L, khop.totalDiffCents());
+            ReconStats lech = r.get("A1").get(false);
+            eq(2L, lech.count()); eq(2000L, lech.totalActualCents()); eq(500L + (-500L), lech.totalDiffCents());
+        });
+        check("nhieu tai khoan tach map", () -> {
+            Map<String, Map<Boolean, ReconStats>> r = ReconStream.report(List.of(
+                t("G1", "A1", 1000, 1000), t("G2", "A2", 2000, 1000)));
+            eq(2, r.size());
+            eq(1000L, r.get("A2").get(false).totalDiffCents());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `record Txn(String id, String accountId, long amountCents, long expectedCents) {}
+record ReconStats(long count, long totalActualCents, long totalDiffCents) {}
+
+class ReconStream {
+    static Map<String, Map<Boolean, ReconStats>> report(List<Txn> txns) {
+        return txns.stream().collect(Collectors.groupingBy(
+            Txn::accountId,
+            Collectors.partitioningBy(
+                t -> t.amountCents() == t.expectedCents(),
+                Collectors.teeing(
+                    Collectors.teeing(
+                        Collectors.counting(),
+                        Collectors.summingLong(Txn::amountCents),
+                        (cnt, sum) -> new long[] { cnt, sum }),
+                    Collectors.summingLong(t -> t.amountCents() - t.expectedCents()),
+                    (pair, diff) -> new ReconStats(pair[0], pair[1], diff)
+                )
+            )
+        ));
+    }
+}`,
+      hints: [
+        'Cấp ngoài: {{groupingBy(Txn::accountId, ...)}}; cấp giữa: {{partitioningBy(t -> t.amountCents() == t.expectedCents(), ...)}}.',
+        'teeing chỉ nhận 2 collector, nên 3 chỉ số phải lồng: {{teeing(teeing(counting(), summingLong(amount), (cnt,sum) -> ...), summingLong(diff), (pair,diff) -> ...)}}.',
+        '{{partitioningBy}} tự sinh cả hai key true/false; không cần getOrDefault.',
+      ],
+      explain: `Ba collector lồng nhau cho báo cáo đối soát **một lượt duyệt**: groupingBy chia theo tài khoản, partitioningBy chia khớp/lệch (luôn đủ hai key), teeing gộp ba chỉ số. Vì {{teeing}} chỉ nhận hai collector, lớp trong gộp {{counting}} và {{summingLong(amountCents)}} thành một {{long[]}} tạm; lớp ngoài gộp {{long[]}} đó với {{summingLong(amountCents - expectedCents)}} rồi dựng {{ReconStats}}.
+
+{{partitioningBy}} khác {{groupingBy}} theo predicate ở chỗ luôn có cả hai key, nên không sợ NPE khi nhóm rỗng. {{summingLong}} trả 0 cho nhóm rỗng nên {{totalDiffCents}} an toàn.
+
+Lỗi hay gặp: gọi {{teeing}} ba collector trực tiếp (không compile, phải lồng); quên {{partitioningBy}} làm mất key; dùng {{groupingBy}} với key null (ném NPE); dùng {{double}} cho tiền.`,
+    },
+    {
+      title: 'Đối soát bằng vòng for + HashMap một lượt (bản nhanh cho hot path)',
+      prompt: `Vẫn {{record Txn}} và {{record ReconStats}} như trên. Viết {{ReconFor.report(List<Txn> txns)}} trả về {{Map<String, Map<Boolean, ReconStats>>}} với cùng ý nghĩa:
+- Giao dịch khớp khi {{amountCents == expectedCents}} (key {{true}}), ngược lại {{false}}.
+- {{totalDiffCents}} = tổng ({{amountCents - expectedCents}}).
+- **Bắt buộc dùng vòng for** (không Stream), điền vào {{HashMap}} một lượt rồi dựng {{ReconStats}}.
+- Mỗi tài khoản phải có **cả hai key** {{true}} và {{false}} (khởi tạo sẵn), kể cả khi nhóm rỗng.
+- Danh sách rỗng → map rỗng.`,
+      starter: `record Txn(String id, String accountId, long amountCents, long expectedCents) {}
+record ReconStats(long count, long totalActualCents, long totalDiffCents) {}
+
+class ReconFor {
+    static Map<String, Map<Boolean, ReconStats>> report(List<Txn> txns) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static Txn t(String id, String acc, long amt, long exp) {
+        return new Txn(id, acc, amt, exp);
+    }
+    public static void main(String[] args) {
+        check("danh sach rong -> map rong", () -> {
+            eq(true, ReconFor.report(List.of()).isEmpty());
+        });
+        check("mot giao dich khop", () -> {
+            Map<String, Map<Boolean, ReconStats>> r = ReconFor.report(List.of(t("G1", "A1", 1000, 1000)));
+            ReconStats s = r.get("A1").get(true);
+            eq(1L, s.count()); eq(1000L, s.totalActualCents()); eq(0L, s.totalDiffCents());
+            eq(0L, r.get("A1").get(false).count());
+        });
+        check("mot giao dich lech", () -> {
+            Map<String, Map<Boolean, ReconStats>> r = ReconFor.report(List.of(t("G1", "A1", 1200, 1000)));
+            eq(0L, r.get("A1").get(true).count());
+            ReconStats s = r.get("A1").get(false);
+            eq(1L, s.count()); eq(1200L, s.totalActualCents()); eq(200L, s.totalDiffCents());
+        });
+        check("ca hai key luon co mat", () -> {
+            Map<String, Map<Boolean, ReconStats>> r = ReconFor.report(List.of(t("G1", "A1", 1000, 1000)));
+            eq(true, r.get("A1").containsKey(true));
+            eq(true, r.get("A1").containsKey(false));
+        });
+        check("nhieu giao dich cung tai khoan", () -> {
+            Map<String, Map<Boolean, ReconStats>> r = ReconFor.report(List.of(
+                t("G1", "A1", 1000, 1000), t("G2", "A1", 1500, 1000), t("G3", "A1", 500, 1000)));
+            ReconStats khop = r.get("A1").get(true);
+            eq(1L, khop.count()); eq(1000L, khop.totalActualCents());
+            ReconStats lech = r.get("A1").get(false);
+            eq(2L, lech.count()); eq(2000L, lech.totalActualCents()); eq(0L, lech.totalDiffCents());
+        });
+        check("nhieu tai khoan tach map", () -> {
+            Map<String, Map<Boolean, ReconStats>> r = ReconFor.report(List.of(
+                t("G1", "A1", 1000, 1000), t("G2", "A2", 2000, 1000)));
+            eq(2, r.size());
+            eq(1000L, r.get("A2").get(false).totalDiffCents());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `record Txn(String id, String accountId, long amountCents, long expectedCents) {}
+record ReconStats(long count, long totalActualCents, long totalDiffCents) {}
+
+class ReconFor {
+    static Map<String, Map<Boolean, ReconStats>> report(List<Txn> txns) {
+        Map<String, Map<Boolean, long[]>> acc = new HashMap<>();
+        for (Txn t : txns) {
+            Map<Boolean, long[]> inner = acc.computeIfAbsent(t.accountId(), k -> {
+                Map<Boolean, long[]> m = new HashMap<>();
+                m.put(true, new long[3]);   // count, totalActual, totalDiff
+                m.put(false, new long[3]);
+                return m;
+            });
+            boolean matched = t.amountCents() == t.expectedCents();
+            long[] s = inner.get(matched);
+            s[0]++;
+            s[1] += t.amountCents();
+            s[2] += t.amountCents() - t.expectedCents();
+        }
+        Map<String, Map<Boolean, ReconStats>> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<Boolean, long[]>> e : acc.entrySet()) {
+            Map<Boolean, ReconStats> inner = new LinkedHashMap<>();
+            for (Map.Entry<Boolean, long[]> e2 : e.getValue().entrySet()) {
+                long[] s = e2.getValue();
+                inner.put(e2.getKey(), new ReconStats(s[0], s[1], s[2]));
+            }
+            out.put(e.getKey(), inner);
+        }
+        return out;
+    }
+}`,
+      hints: [
+        'Dùng {{computeIfAbsent}} để tạo {{long[3]}} cho mỗi (tài khoản, matched); khởi tạo sẵn cả true và false.',
+        'Cộng dồn: {{s[0]++}} đếm, {{s[1] += amountCents}}, {{s[2] += amountCents - expectedCents}}.',
+        'Sau vòng for, chuyển {{long[]}} sang {{ReconStats}} (không dùng Stream).',
+      ],
+      explain: `Bản for điền thẳng vào {{HashMap}} một lượt: {{long[3]}} giữ (count, tổng thực tế, tổng chênh lệch), không boxing, không object trung gian, không chuỗi Sink. Vì yêu cầu cả hai key luôn có mặt, ta khởi tạo sẵn {{true}} và {{false}} cho mỗi tài khoản — đây là việc mà {{partitioningBy}} làm tự động, còn for phải tự làm.
+
+Sau khi gom, một vòng chuyển đổi (không phải hot path) dựng {{ReconStats}} bất biến. Toàn bộ không dùng Stream.
+
+Lỗi hay gặp: quên khởi tạo key {{false}} (thiếu key, khác partitioningBy); dùng {{getOrDefault}} sai; cộng {{double}} cho tiền; quên rằng {{long[]}} là mutable nên phải đọc giá trị sau khi đã cộng hết.`,
+    },
+  ],
+  check: [
+    {
+      q: '{{Collectors.teeing(c1, c2, merger)}} nhận bao nhiêu collector mỗi lần?',
+      options: ['1', '2', '3', 'Không giới hạn'],
+      answer: 1,
+      explain: 'teeing chỉ nhận đúng 2 collector. Ba chỉ số trở lên phải lồng teeing (collector thứ 3 bọc trong teeing ngoài) hoặc dùng collectingAndThen/custom collector.',
+    },
+    {
+      q: 'Điểm khác biệt hữu ích của partitioningBy so với groupingBy theo predicate?',
+      options: [
+        'Nhanh hơn',
+        'Chỉ chia được 3 nhóm',
+        'Luôn có cả key true và false trong map',
+        'Trả về List thay vì Map',
+      ],
+      answer: 2,
+      explain: 'partitioningBy luôn chứa cả hai khóa Boolean; nhóm không có phần tử vẫn có value (list rỗng hoặc 0 khi counting), nên không cần getOrDefault. Nó chỉ chia được đúng 2 nhóm.',
+    },
+    {
+      q: 'Vì sao collector lồng sâu (groupingBy + partitioningBy + teeing) thường chậm hơn vòng for + HashMap?',
+      options: [
+        'Vì stream không được phép dùng HashMap',
+        'Vì mỗi phần tử phải đi qua chuỗi Sink dài và có boxing, còn for điền thẳng một lượt',
+        'Vì teeing luôn sai kết quả',
+        'Vì vòng for không cần kiểm tra null',
+      ],
+      answer: 1,
+      explain: 'Collector lồng nhau tạo chuỗi Sink: mỗi phần tử đi qua nhiều lớp xử lý, cộng boxing ở các collector lá. Vòng for + HashMap điền thẳng, không object trung gian, biến cục bộ trong register. teeing cho kết quả đúng; stream vẫn dùng được HashMap; và kiểm tra null là việc của lập trình viên.',
+    },
+    {
+      q: '{{Collectors.groupingBy}} gặp hàm phân lớp trả về null thì làm gì?',
+      options: [
+        'Bỏ qua phần tử',
+        'Ném NullPointerException',
+        'Tự gán key rỗng',
+        'Đưa vào nhóm false',
+      ],
+      answer: 1,
+      explain: 'groupingBy yêu cầu key không null và ném NullPointerException nếu classifier trả null. Phải lọc hoặc gán key mặc định trước khi nhóm. "Đưa vào nhóm false" là hành vi của partitioningBy theo predicate, không phải groupingBy với key null.',
+    },
+  ],
+  related: ['modern-008', 'modern-016', 'modern-067'],
+  tags: ['Stream', 'Collectors', 'groupingBy', 'partitioningBy', 'teeing', 'performance', 'vong for'],
+},
 );
 ;
