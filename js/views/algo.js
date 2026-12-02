@@ -435,17 +435,27 @@
         if (editor.value !== submitted) return;
         lastRun = cache.run = run; cache.code = submitted;
         if (run.configured === false) {
-          runPanel.innerHTML = '<div class="run-box">' + App.t('algo.runNotConfigured') + '</div>';
-        } else {
-          lastParsed = cache.parsed = App.code.parse(run.stdout);
-          runPanel.innerHTML = App.ui.runResult(run, lastParsed);
+          lastRun = cache.run = null;
+          offline(null, submitted);
+          return;
         }
+        lastParsed = cache.parsed = App.code.parse(run.stdout);
+        runPanel.innerHTML = App.ui.runResult(run, lastParsed);
         cache.runHtml = runPanel.innerHTML;
-      } catch (e) { if (editor.value === submitted) runPanel.innerHTML = App.ui.error(e); }
+      } catch (e) { if (editor.value === submitted) offline(e, submitted); }
       finally {
         runBtn.disabled = false;
         runBtn.textContent = App.t('algo.runBtn');
       }
+    }
+
+    // server run unavailable (file://, not signed in, quota, runner down…): download Main.java + paste output
+    function offline(err, submitted) {
+      const note = err ? null : { message: App.t('algo.runNotConfigured') };
+      App.code.offline(runPanel, {
+        userCode: () => editor.value, tests: algo.tests, error: err || note,
+        onResult(run, parsed) { lastRun = cache.run = run; lastParsed = cache.parsed = parsed; cache.code = submitted; },
+      });
     }
 
     async function reviewCode() {

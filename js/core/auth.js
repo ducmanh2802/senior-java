@@ -327,7 +327,7 @@
       // T3003: interviews have their own weekly/monthly allowance (App.pay.plan()); Pro raises the daily limit to ≥ 40
       const pro = isPro(prof);
       const limit = pro ? Math.max(prof.ai_daily_limit || 0, PRO_AI_DAILY) : prof.ai_daily_limit;
-      return { used: byKind.grade + byKind.review + byKind.run, limit, byKind, plan: pro ? 'pro' : 'free' };
+      return { used: byKind.grade + byKind.review, limit, byKind, plan: pro ? 'pro' : 'free' };
     },
     /** Permanently deletes the account and all cloud data (server side). Local data is kept unless clearLocal. */
     async deleteAccount(opts) {

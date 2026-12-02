@@ -5,7 +5,8 @@
  *   SUPABASE_URL         accounts: project URL, e.g. https://xxxx.supabase.co
  *   SUPABASE_SECRET_KEY  accounts: secret (service_role) key — server only, never in js/config.js.
  *                        With both set, signed-in users call the API with their session token and each
- *                        call consumes one unit of their daily quota (profiles.ai_daily_limit).
+ *                        call consumes one unit of their daily quota (profiles.ai_daily_limit);
+ *                        /api/run has its own budget instead (RUN_LIMITS, consume_run_quota).
  *   APP_PASSCODE         owner/admin fallback — shared secret sent in x-app-passcode, no quota.
  *                        At least one of (Supabase, APP_PASSCODE) must be configured.
  *   ANTHROPIC_API_KEY  required for /api/grade
@@ -130,6 +131,56 @@ async function charge(res, user, kind) {
   return true;
 }
 
+// ---------- code runs (/api/run): own budget, NOT the AI quota (T3326) ----------
+/**
+ * Single source of truth for code-run limits (docs/PAYMENTS.md quotes these). Passed to the SQL function
+ * consume_run_quota (supabase/schema.sql), which records runs in ai_usage kind 'run' without touching
+ * ai_daily_limit. Passcode callers (owner) are not limited here; the per-IP guard() limit still applies.
+ */
+const RUN_LIMITS = Object.freeze({ freePerDay: 60, proPerDay: 300, perMinute: 10 });
+
+// Fallback burst limiter used only while the consume_run_quota migration has not been applied yet.
+const runHits = new Map();
+
+/**
+ * Take one code run for a signed-in user. Returns true to continue, false after sending the error response.
+ * Errors: 429 code 'run_quota_exceeded' (daily) or 'run_rate_limited' (burst, retry_after seconds).
+ */
+async function chargeRun(res, user) {
+  if (!user) return true;
+  let r;
+  try {
+    r = await supabase('/rest/v1/rpc/consume_run_quota', {
+      method: 'POST',
+      body: JSON.stringify({ p_user: user.id, p_daily_free: RUN_LIMITS.freePerDay, p_daily_pro: RUN_LIMITS.proPerDay, p_per_minute: RUN_LIMITS.perMinute }),
+    });
+  } catch (e) { console.error(e); send(res, 502, { error: 'Không kiểm tra được hạn mức chạy code, thử lại sau' }); return false; }
+  if (r.status === 404) {
+    // migration not applied yet (PGRST202 function not found): keep runs free of the AI quota, limit bursts in memory
+    console.warn('consume_run_quota missing: run supabase/schema.sql (T3326). Using in-memory burst limit only.');
+    if (rateLimited('run:' + user.id, RUN_LIMITS.perMinute, 60000)) return runLimited(res);
+    return true;
+  }
+  if (!r.ok) { console.error('consume_run_quota ' + r.status); send(res, 502, { error: 'Không kiểm tra được hạn mức chạy code, thử lại sau' }); return false; }
+  const used = Number(await r.json().catch(() => NaN));
+  if (!Number.isFinite(used)) { send(res, 502, { error: 'Không kiểm tra được hạn mức chạy code, thử lại sau' }); return false; }
+  if (used === -2) return runLimited(res);
+  if (used < 0) {
+    send(res, 429, {
+      error: 'Bạn đã chạy code hết ' + RUN_LIMITS.freePerDay + ' lần (Free) / ' + RUN_LIMITS.proPerDay + ' lần (Pro) của hôm nay. Bạn vẫn có thể tải Main.java về chạy trên máy, hoặc nâng cấp Pro.',
+      code: 'run_quota_exceeded', kind: 'run', limits: RUN_LIMITS,
+    });
+    return false;
+  }
+  return true;
+}
+
+function runLimited(res) {
+  res.setHeader('Retry-After', '60');
+  send(res, 429, { error: 'Chạy code quá nhanh (tối đa ' + RUN_LIMITS.perMinute + ' lần/phút). Đợi khoảng 1 phút rồi thử lại.', code: 'run_rate_limited', kind: 'run', retry_after: 60 });
+  return false;
+}
+
 // ---------- paid plans (payOS) ----------
 /**
  * Server-side price table (VND). The client only sends a product id; amount / days / credits come from here.
@@ -185,5 +236,5 @@ function str(v, max) {
   return String(v).slice(0, max);
 }
 
-module.exports = { send, guard, charge, str, supabase, supabaseConfigured, userFromToken, safeEqual,
+module.exports = { send, guard, charge, chargeRun, RUN_LIMITS, str, supabase, supabaseConfigured, userFromToken, safeEqual,
   PRODUCTS, payosConfigured, hmacHex, payosRequestSignature, payosDataSignature, verifyHmac };

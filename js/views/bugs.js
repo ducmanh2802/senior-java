@@ -186,17 +186,26 @@
         out.innerHTML = `<span class="ai-loading">${esc(t('bugs.running'))}</span>`;
         try {
           const r = await App.ai.run(App.code.assemble(editor.value, b.tests));
-          if (r.configured === false) { out.innerHTML = `<div class="ai-error">${esc(t('bugs.notConfigured'))}</div>`; return; }
+          if (r.configured === false) { offline({ message: t('bugs.notConfigured') }); return; }
           const parsed = App.code.parse(r.stdout);
-          lastRun = { run: r, parsed };
           out.innerHTML = App.ui.runResult(r, parsed);
-          if (parsed.allPassed && parsed.total) {
-            if (!solved(b)) { App.store.setStatus(b.id, 'known'); App.store.log('algo'); }
-            out.insertAdjacentHTML('beforeend', `<p class="bg-pass">${esc(t('bugs.pass'))}</p>`);
-            root.querySelector('.bg-solved').innerHTML = `<span class="badge ok">${esc(t('bugs.solvedBadge'))}</span>`;
-          }
-        } catch (e) { out.innerHTML = App.ui.error(e); }
+          ranTests(r, parsed, out);
+        } catch (e) { offline(e); }
         finally { btn.disabled = false; }
+      }
+
+      function ranTests(r, parsed, target) {
+        lastRun = { run: r, parsed };
+        if (parsed.allPassed && parsed.total) {
+          if (!solved(b)) { App.store.setStatus(b.id, 'known'); App.store.log('algo'); }
+          target.insertAdjacentHTML('beforeend', `<p class="bg-pass">${esc(t('bugs.pass'))}</p>`);
+          root.querySelector('.bg-solved').innerHTML = `<span class="badge ok">${esc(t('bugs.solvedBadge'))}</span>`;
+        }
+      }
+
+      // no server run (file://, not signed in, quota, runner down…): download Main.java, run locally, paste output
+      function offline(err) {
+        App.code.offline(out, { userCode: () => editor.value, tests: b.tests, error: err, onResult: (r, parsed, box) => ranTests(r, parsed, box) });
       }
 
       async function review() {

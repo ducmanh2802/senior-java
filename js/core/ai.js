@@ -55,6 +55,20 @@
       'ai.runResult.passed': '✅ {passed}/{total} test pass',
       'ai.runResult.failed': '❌ {passed}/{total} test pass',
       'ai.runResult.time': '{time}s · {mem} MB',
+      'ai.offline.title': '💻 Chạy test trên máy của bạn',
+      'ai.offline.why': 'Không chạy được trên server lúc này, bạn vẫn tự chấm được: tải file chương trình (code của bạn + bộ test), chạy bằng JDK trên máy rồi dán output vào đây.',
+      'ai.offline.download': '⬇️ Tải Main.java',
+      'ai.offline.step1': 'Cài JDK 17 trở lên (kiểm tra bằng {cmd}), lưu file vào một thư mục trống.',
+      'ai.offline.step2': 'Mở terminal ở thư mục đó và chạy:',
+      'ai.offline.step2b': 'JDK 18+ chạy thẳng file nguồn được:',
+      'ai.offline.ps': 'Windows PowerShell 5.1 không hỗ trợ {and}: chạy lần lượt hai lệnh hoặc thay bằng {semi}.',
+      'ai.offline.step3': 'Copy toàn bộ output (các dòng PASS / FAIL / RESULT) và dán vào ô dưới.',
+      'ai.offline.pasteLabel': 'Dán output vào đây',
+      'ai.offline.pastePh': 'Dán output vào đây, ví dụ:\nPASS basic\nFAIL empty: expected 0 but got 1\nRESULT 1/2',
+      'ai.offline.check': '✅ Chấm output',
+      'ai.offline.empty': 'Chưa có output để chấm. Dán kết quả chạy chương trình vào ô trên.',
+      'ai.offline.noCases': 'Không thấy dòng PASS / FAIL / RESULT nào. Hãy dán đúng output của lệnh java Main.',
+      'ai.offline.stale': 'Code trong editor đã đổi sau khi tải file: tải lại Main.java để chấm đúng code hiện tại.',
       'ai.speech.stats': '⏱ {seconds}s · 🗣 {words} từ · ⚡ {wpm} từ/phút ({pace}) · 💬 Từ đệm: {fillers}',
       'ai.speech.paceSlow': 'hơi chậm',
       'ai.speech.paceFast': 'hơi nhanh',
@@ -114,6 +128,20 @@
       'ai.runResult.passed': '✅ {passed}/{total} tests passed',
       'ai.runResult.failed': '❌ {passed}/{total} tests passed',
       'ai.runResult.time': '{time}s · {mem} MB',
+      'ai.offline.title': '💻 Run the tests on your machine',
+      'ai.offline.why': 'The server cannot run code right now, but you can still check yourself: download the program (your code + the tests), run it with a local JDK and paste the output here.',
+      'ai.offline.download': '⬇️ Download Main.java',
+      'ai.offline.step1': 'Install JDK 17 or newer (check with {cmd}) and save the file in an empty folder.',
+      'ai.offline.step2': 'Open a terminal in that folder and run:',
+      'ai.offline.step2b': 'JDK 18+ can run the source file directly:',
+      'ai.offline.ps': 'Windows PowerShell 5.1 does not support {and}: run the two commands one by one or use {semi}.',
+      'ai.offline.step3': 'Copy the whole output (the PASS / FAIL / RESULT lines) and paste it below.',
+      'ai.offline.pasteLabel': 'Paste output here',
+      'ai.offline.pastePh': 'Paste the output here, e.g.:\nPASS basic\nFAIL empty: expected 0 but got 1\nRESULT 1/2',
+      'ai.offline.check': '✅ Check output',
+      'ai.offline.empty': 'Nothing to check yet. Paste the program output above.',
+      'ai.offline.noCases': 'No PASS / FAIL / RESULT lines found. Paste the exact output of java Main.',
+      'ai.offline.stale': 'The editor code changed after you downloaded the file: download Main.java again to check the current code.',
       'ai.speech.stats': '⏱ {seconds}s · 🗣 {words} words · ⚡ {wpm} wpm ({pace}) · 💬 Fillers: {fillers}',
       'ai.speech.paceSlow': 'slow',
       'ai.speech.paceFast': 'fast',
@@ -336,6 +364,96 @@
       if (total == null) { total = cases.length; passed = cases.filter(c => c.ok).length; }
       return { cases, passed, total, allPassed: total > 0 && passed === total };
     },
+    /**
+     * Move the top-level Main class to the front so the file also works with the JDK single-file launcher
+     * ("java Main.java" runs the FIRST top-level class). javac + java Main work either way.
+     * Returns the source unchanged when Main is already first or cannot be located safely.
+     */
+    mainFirst(source) {
+      const src = String(source || '');
+      const lines = src.split('\n');
+      const from = lines.findIndex(l => /^\s*(public\s+)?(final\s+)?class\s+Main\b/.test(l));
+      if (from < 0) return src;
+      // braces outside string/char literals and // comments
+      const bare = l => l.replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/'(?:\\.|[^'\\])+'/g, "''").replace(/\/\/.*$/, '');
+      let depth = 0, to = -1, opened = false;
+      for (let k = from; k < lines.length; k++) {
+        const b = bare(lines[k]);
+        for (const ch of b) { if (ch === '{') { depth++; opened = true; } else if (ch === '}') depth--; }
+        if (opened && depth <= 0) { if (depth === 0 && b.trim().endsWith('}')) to = k; break; }
+      }
+      if (to < 0) return src;
+      let at = 0;   // after the import block that assemble() puts first
+      lines.forEach((l, k) => { if (k < from && /^import\s/.test(l.trim())) at = k + 1; });
+      const before = lines.slice(at, from);
+      if (!before.some(l => /\b(class|interface|record|enum)\s+\w+/.test(bare(l)))) return src;   // Main already first
+      const main = lines.slice(from, to + 1);
+      return lines.slice(0, at).concat([''], main, before, lines.slice(to + 1)).join('\n');
+    },
+    /** Save text as a file through a Blob link (works on file:// too). */
+    download(text, name) {
+      const blob = new Blob([String(text || '')], { type: 'text/x-java-source;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name || 'Main.java'; a.rel = 'noopener'; a.style.display = 'none';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
+    /** Turn pasted local output into the same shape as an App.ai.run() response + its parse(). */
+    fromPaste(text) {
+      const stdout = String(text || '').replace(/\r\n?/g, '\n');
+      const parsed = code.parse(stdout);
+      const compileErr = !parsed.cases.length && parsed.total === 0 && /(\berror:|\d+ errors?\s*$)/m.test(stdout);
+      const run = compileErr
+        ? { configured: true, status: 'Compilation Error', stdout: '', stderr: '', compile_output: stdout.slice(0, 6000), time: null, memory: null, offline: true }
+        : { configured: true, status: 'Local run', stdout, stderr: '', compile_output: '', time: null, memory: null, offline: true };
+      return { run, parsed };
+    },
+    /**
+     * Offline fallback when App.ai.run is unavailable (file://, no server, not signed in, quota, Wandbox down…).
+     * Renders into el: the error (if any), a "Download Main.java" button with the full runnable program
+     * (assemble(userCode, tests), Main first), the local commands, and a paste box. Checking pasted output
+     * renders App.ui.runResult inside the panel and calls onResult(run, parsed, box) so the view can mark progress.
+     * @param {HTMLElement} el
+     * @param {{userCode: string|function(): string, tests: string, error?: Error, onResult?: function}} opts
+     */
+    offline(el, opts) {
+      if (!el || !opts) return;
+      const getCode = typeof opts.userCode === 'function' ? opts.userCode : () => opts.userCode;
+      let downloaded = null;
+      const cmd = t => '<pre class="code"><code>' + esc(t) + '</code></pre>';
+      el.innerHTML = (opts.error ? ui.error(opts.error) : '') +
+        '<div class="run-box run-offline">' +
+          '<b>' + App.t('ai.offline.title') + '</b>' +
+          '<p class="small muted">' + App.t('ai.offline.why') + '</p>' +
+          '<p><button type="button" class="btn sm primary" data-off="dl">' + App.t('ai.offline.download') + '</button></p>' +
+          '<ol class="small">' +
+            '<li>' + App.t('ai.offline.step1', { cmd: '<code>java -version</code>' }) + '</li>' +
+            '<li>' + App.t('ai.offline.step2') + cmd('javac -encoding UTF-8 Main.java && java Main') +
+              App.t('ai.offline.step2b') + cmd('java Main.java') +
+              '<span class="muted">' + App.t('ai.offline.ps', { and: '<code>&amp;&amp;</code>', semi: '<code>;</code>' }) + '</span></li>' +
+            '<li>' + App.t('ai.offline.step3') + '</li>' +
+          '</ol>' +
+          '<textarea class="textarea" rows="6" spellcheck="false" data-off="out" aria-label="' + esc(App.t('ai.offline.pasteLabel')) + '" placeholder="' + esc(App.t('ai.offline.pastePh')) + '"></textarea>' +
+          '<p><button type="button" class="btn sm ok" data-off="check">' + App.t('ai.offline.check') + '</button></p>' +
+          '<div data-off="result" aria-live="polite"></div>' +
+        '</div>';
+      const q = k => el.querySelector('[data-off="' + k + '"]');
+      q('dl').addEventListener('click', () => {
+        downloaded = String(getCode() || '');
+        code.download(code.mainFirst(code.assemble(downloaded, opts.tests)), 'Main.java');
+      });
+      q('check').addEventListener('click', () => {
+        const box = q('result');
+        const text = q('out').value;
+        if (!text.trim()) { box.innerHTML = '<div class="ai-error">' + App.t('ai.offline.empty') + '</div>'; return; }
+        const r = code.fromPaste(text);
+        if (!r.run.compile_output && !r.parsed.total) { box.innerHTML = '<div class="ai-error">' + App.t('ai.offline.noCases') + '</div>'; return; }
+        const stale = downloaded != null && downloaded !== String(getCode() || '');
+        box.innerHTML = ui.runResult(r.run, r.parsed) + (stale ? '<p class="small muted">' + App.t('ai.offline.stale') + '</p>' : '');
+        if (typeof opts.onResult === 'function') opts.onResult(r.run, r.parsed, box);
+      });
+    },
   };
 
   // ---------- shared renderers ----------
@@ -408,7 +526,7 @@ const ui = {
       const code = e && e.code;
       const hint = code === 'no_passcode' || code === 'bad_passcode' ? ' <button type="button" class="link-btn" data-open-settings>' + App.t('ai.error.openSettings') + '</button>'
         : code === 'no_auth' || code === 'bad_token' ? ' <a class="link-btn" href="#/account">' + App.t('ai.error.signIn') + '</a>'
-        : code === 'quota_exceeded' ? ' <a class="link-btn" href="#/pricing">' + App.t('ai.error.upgrade') + '</a> · <a class="link-btn" href="#/account">' + App.t('ai.error.viewQuota') + '</a>' : '';
+        : code === 'quota_exceeded' || code === 'run_quota_exceeded' ? ' <a class="link-btn" href="#/pricing">' + App.t('ai.error.upgrade') + '</a> · <a class="link-btn" href="#/account">' + App.t('ai.error.viewQuota') + '</a>' : '';
       return '<div class="ai-error">' + App.t('ai.errorPrefix') + esc(e && e.message || App.t('ai.error.unknown')) + hint + '</div>';
     },
   };

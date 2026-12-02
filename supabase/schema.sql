@@ -333,3 +333,104 @@ with (security_invoker = true) as
   where u.user_id = auth.uid() and u.kind = 'interview';
 
 grant select on public.my_interview_usage to authenticated;
+
+-- ---------- T3326: code runs have their own budget, separate from the AI quota ----------
+-- Idempotent: safe to re-run. Limits are NOT hard-coded here: api/_lib.js RUN_LIMITS (single source of truth)
+-- passes them in. Runs are still recorded in ai_usage with kind 'run' (one row per user per day), so the
+-- account page can show them, but they no longer count toward ai_daily_limit.
+--   daily : free p_daily_free runs/day, pro p_daily_pro runs/day (Asia/Ho_Chi_Minh day)
+--   burst : at most p_per_minute runs per user in a fixed 60-second window (protects the Wandbox upstream)
+-- Returns the new daily run count, -1 when the daily run limit is reached, -2 when the burst limit is hit.
+
+-- per-user burst window (server-written only: RLS on, no policies)
+create table if not exists public.run_burst (
+  user_id      uuid primary key references auth.users (id) on delete cascade,
+  window_start timestamptz not null default now(),
+  count        integer not null default 0
+);
+alter table public.run_burst enable row level security;
+
+create or replace function public.consume_run_quota(p_user uuid, p_daily_free integer, p_daily_pro integer, p_per_minute integer)
+returns integer language plpgsql security definer set search_path = public as $$
+declare
+  v_prof  profiles%rowtype;
+  v_limit integer;
+  v_used  integer;
+  v_burst run_burst%rowtype;
+  v_day   date := (now() at time zone 'Asia/Ho_Chi_Minh')::date;
+begin
+  select * into v_prof from profiles where id = p_user for update;
+  if not found then return -1; end if;
+  v_limit := case when v_prof.plan_expires_at is not null and v_prof.plan_expires_at > now()
+                  then p_daily_pro else p_daily_free end;
+
+  select coalesce(sum(count), 0) into v_used from ai_usage
+   where user_id = p_user and day = v_day and kind = 'run';
+  if v_used >= v_limit then return -1; end if;
+
+  insert into run_burst (user_id, window_start, count) values (p_user, now(), 0)
+  on conflict (user_id) do nothing;
+  select * into v_burst from run_burst where user_id = p_user for update;
+  if v_burst.window_start <= now() - interval '60 seconds' then
+    update run_burst set window_start = now(), count = 1 where user_id = p_user;
+  elsif v_burst.count >= p_per_minute then
+    return -2;
+  else
+    update run_burst set count = count + 1 where user_id = p_user;
+  end if;
+
+  insert into ai_usage (user_id, day, kind, count) values (p_user, v_day, 'run', 1)
+  on conflict (user_id, day, kind) do update set count = ai_usage.count + 1;
+  return v_used + 1;
+end;
+$$;
+
+revoke all on function public.consume_run_quota(uuid, integer, integer, integer) from public, anon, authenticated;
+
+-- AI quota without runs (replaces the T3003 version above; same signature, so api/_lib.js consumeQuota is
+-- unchanged). Identical except the daily AI sum now excludes 'run' as well as 'interview'.
+-- Runs go through consume_run_quota; a legacy call with p_kind = 'run' is still recorded but no longer counted.
+create or replace function public.consume_ai_quota(p_user uuid, p_kind text)
+returns integer language plpgsql security definer set search_path = public as $$
+declare
+  v_prof  profiles%rowtype;
+  v_pro   boolean;
+  v_limit integer;
+  v_used  integer;
+  v_day   date := (now() at time zone 'Asia/Ho_Chi_Minh')::date;
+  v_from  date;
+begin
+  select * into v_prof from profiles where id = p_user for update;
+  if not found then return -1; end if;
+  v_pro := v_prof.plan_expires_at is not null and v_prof.plan_expires_at > now();
+
+  if p_kind = 'interview' then
+    if v_pro then
+      v_limit := 30; v_from := date_trunc('month', v_day)::date;
+    else
+      v_limit := 2;  v_from := date_trunc('week', v_day)::date;
+    end if;
+    select coalesce(sum(count), 0) into v_used from ai_usage
+     where user_id = p_user and kind = 'interview' and day >= v_from;
+    if v_used >= v_limit then
+      if v_prof.interview_credits > 0 and v_prof.interview_credits_expires_at is not null
+         and v_prof.interview_credits_expires_at > now() then
+        update profiles set interview_credits = interview_credits - 1 where id = p_user;
+      else
+        return -1;
+      end if;
+    end if;
+  else
+    v_limit := case when v_pro then greatest(v_prof.ai_daily_limit, 40) else v_prof.ai_daily_limit end;
+    select coalesce(sum(count), 0) into v_used from ai_usage
+     where user_id = p_user and day = v_day and kind not in ('interview', 'run');
+    if v_used >= v_limit then return -1; end if;
+  end if;
+
+  insert into ai_usage (user_id, day, kind, count) values (p_user, v_day, p_kind, 1)
+  on conflict (user_id, day, kind) do update set count = ai_usage.count + 1;
+  return v_used + 1;
+end;
+$$;
+
+revoke all on function public.consume_ai_quota(uuid, text) from public, anon, authenticated;

@@ -7,11 +7,13 @@
  * The browser assembles `source` from the user's code + the problem's test harness (see App.code.assemble).
  * Wandbox saves the code as prog.java, runs `javac prog.java`, then runs the first compiled class that has main(),
  * so `public` is stripped from Main (a public class would have to live in Main.java).
+ * Quota: signed-in users spend their own code-run budget (api/_lib.js RUN_LIMITS → SQL consume_run_quota),
+ * never the AI quota; passcode (owner) calls are unlimited apart from the per-IP limit in guard().
  * Env (optional): WANDBOX_URL (default https://wandbox.org), WANDBOX_COMPILER (default openjdk-jdk-21+35).
  */
 'use strict';
 
-const { send, guard, charge, str } = require('./_lib');
+const { send, guard, chargeRun, str } = require('./_lib');
 
 const RUNNER_URL = (process.env.RUNNER_URL || '').replace(/\/$/, '');
 const BASE = (process.env.WANDBOX_URL || 'https://wandbox.org').replace(/\/$/, '');
@@ -40,7 +42,7 @@ module.exports = async function handler(req, res) {
   if (!ctx) return;
   const source = str(ctx.body.source, 60000);
   if (!/public\s+(final\s+)?class\s+Main\b/.test(source)) return send(res, 400, { error: 'Thiếu public class Main' });
-  if (!(await charge(res, ctx.user, 'run'))) return;
+  if (!(await chargeRun(res, ctx.user))) return;   // own run budget (RUN_LIMITS), not the AI quota
 
   // 1) Own runner (runner/server.js on a free VM) when configured: fast and private. Any failure → Wandbox.
   if (RUNNER_URL && process.env.RUNNER_TOKEN) {

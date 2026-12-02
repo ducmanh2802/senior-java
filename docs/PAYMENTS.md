@@ -6,22 +6,33 @@ Tài liệu cho chủ sản phẩm: bật thanh toán, kiểm thử, và các l�
 
 | Mã `product` | Giá | Quyền lợi |
 |---|---|---|
-| (không mua) Free | 0đ | Toàn bộ nội dung; `ai_daily_limit` lượt AI/ngày (mặc định **3** cho tài khoản mới); **2 phiên phỏng vấn AI/tuần** (thứ 2 đến chủ nhật, giờ VN) |
+| (không mua) Free | 0đ | Toàn bộ nội dung; `ai_daily_limit` lượt AI/ngày (mặc định **3** cho tài khoản mới); **2 phiên phỏng vấn AI/tuần** (thứ 2 đến chủ nhật, giờ VN); **60 lần chạy code/ngày** (hạn mức riêng, không trừ lượt AI) |
 | `pro_1m` | 99.000đ | Pro 30 ngày |
 | `pro_3m` | 249.000đ | Pro 90 ngày |
 | `pro_12m` | 699.000đ | Pro 365 ngày |
 | `interview_5` | 49.000đ | +5 phiên phỏng vấn AI, hạn **90 ngày** kể từ lần mua gói phiên gần nhất |
 
-- **Pro** = `max(ai_daily_limit, 40)` lượt AI/ngày và **30 phiên phỏng vấn/tháng dương lịch**.
+- **Pro** = `max(ai_daily_limit, 40)` lượt AI/ngày, **30 phiên phỏng vấn/tháng dương lịch** và **300 lần chạy code/ngày**.
 - Mua Pro khi đang còn hạn thì **cộng dồn**: hạn mới = `max(now, hạn cũ) + số ngày`.
 - **Gói phiên**: chỉ bị trừ khi đã dùng hết lượt phỏng vấn của gói (tuần với Free, tháng với Pro). Mua thêm gói phiên thì số phiên còn hạn được cộng dồn và hạn của **toàn bộ** số phiên được đặt lại thành 90 ngày kể từ lần mua mới. Lý do chọn 90 ngày thay vì không hết hạn: giới hạn nghĩa vụ phải phục vụ vô thời hạn, và khớp với thông điệp "Không hết hạn trong 90 ngày" ở MONETIZE.md.
 - Giá hiển thị trên trang `#/pricing` lấy từ `App.pay.PRODUCTS` trong `js/core/auth.js`. Server **không** đọc giá này. Đổi giá thì sửa cả hai chỗ.
 - Phỏng vấn AI **không còn trừ** vào lượt AI hằng ngày: mỗi phiên tính 1 lượt của hạn mức phỏng vấn riêng.
+- **Chạy code** (nút Chạy test ở `#/algo`, bài tập `#/learn`, `#/bugs` → `/api/run`) **không trừ** lượt AI (T3326). Chạy code có hạn mức riêng, nguồn duy nhất là `api/_lib.js` → `RUN_LIMITS`, server truyền vào hàm SQL `consume_run_quota`:
+
+  | Gói | Chạy code/ngày (giờ VN) | Burst |
+  |---|---|---|
+  | Free | **60** | tối đa **10 lần/phút**/người |
+  | Pro | **300** | tối đa **10 lần/phút**/người |
+  | Mật mã (`APP_PASSCODE`, chủ site) | không giới hạn | giới hạn theo IP của `guard()` (10/phút) |
+
+  Lượt chạy vẫn ghi vào `ai_usage` với `kind = 'run'` (trang tài khoản đọc được), nhưng `consume_ai_quota` không cộng chúng vào `ai_daily_limit`. Hết lượt ngày → `429 {code: 'run_quota_exceeded'}`. Chạy quá nhanh → `429 {code: 'run_rate_limited', retry_after: 60}`. Chưa chạy migration T3326 (hàm chưa có) thì server vẫn cho chạy, chỉ giới hạn burst trong bộ nhớ của instance.
+  Khi không chạy được trên server (mở qua `file://`, chưa đăng nhập, hết lượt, máy chạy code lỗi), view hiện khung **Chạy test trên máy của bạn**: tải `Main.java` (code + bộ test), chạy `javac -encoding UTF-8 Main.java && java Main` (hoặc `java Main.java` với JDK 18+), rồi dán output để chấm PASS/FAIL ngay trong trang.
+  Đổi số: sửa `RUN_LIMITS` rồi deploy, không cần chạy lại SQL.
 
 ## 2. Các bước bật thanh toán
 
 1. **Tạo tài khoản payOS** tại https://my.payos.vn (đăng ký bằng CCCD), liên kết tài khoản ngân hàng nhận tiền, tạo một **kênh thanh toán**. Kênh cung cấp 3 khoá: Client ID, API Key, Checksum Key.
-2. **Chạy migration**: mở Supabase → SQL Editor, dán toàn bộ `supabase/schema.sql` rồi Run. File idempotent, chạy lại không hỏng dữ liệu. Phần mới nằm cuối file (`T3003`): thêm cột `plan`, `plan_expires_at`, `interview_credits`, `interview_credits_expires_at` vào `profiles`, tạo bảng `payments`, hàm `activate_plan`, thay `consume_ai_quota` và tạo view `my_interview_usage`.
+2. **Chạy migration**: mở Supabase → SQL Editor, dán toàn bộ `supabase/schema.sql` rồi Run. File idempotent, chạy lại không hỏng dữ liệu. Phần mới nằm cuối file (`T3003`): thêm cột `plan`, `plan_expires_at`, `interview_credits`, `interview_credits_expires_at` vào `profiles`, tạo bảng `payments`, hàm `activate_plan`, thay `consume_ai_quota` và tạo view `my_interview_usage`. Phần `T3326` (cuối file): bảng `run_burst`, hàm `consume_run_quota`, và bản `consume_ai_quota` mới không tính `run` vào lượt AI.
    - Tài khoản cũ giữ nguyên `ai_daily_limit` hiện tại (thường là 10). Muốn áp mức Free 3 lượt cho mọi người thì chạy thêm, một lần:
      ~~~sql
      update public.profiles set ai_daily_limit = 3 where role = 'user' and ai_daily_limit = 10;

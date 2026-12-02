@@ -440,21 +440,29 @@
         out.innerHTML = '<span class="ai-loading">' + App.t('learn.compilingMsg') + '</span>';
         try {
           const r = await App.ai.run(App.code.assemble(c.querySelector('.ln-editor').value, x.tests));
-          if (r.configured === false) {
-            out.innerHTML = '<div class="ai-error">' + App.t('learn.serverNotConfigured') + '</div>';
-            return;
-          }
+          if (r.configured === false) { offline(c, i, x, out, { message: App.t('learn.serverNotConfigured').replace(/<[^>]+>/g, '') }); return; }
           const parsed = App.code.parse(r.stdout);
-          runs[i] = { run: r, parsed };
           out.innerHTML = App.ui.runResult(r, parsed);
-          if (parsed.allPassed && parsed.total) {
-            if (App.store.getStatus(exId(l, i)) !== 'known') { App.store.setStatus(exId(l, i), 'known'); App.store.log('algo'); }
-            out.insertAdjacentHTML('beforeend', '<p class="ln-pass">' + App.t('learn.passMsg') + '</p>');
-            const head = c.querySelector('.ln-ex-head');
-            if (!head.querySelector('.badge')) head.insertAdjacentHTML('beforeend', '<span class="badge ok">' + App.t('learn.passedBadge') + '</span>');
-          }
-        } catch (e) { out.innerHTML = App.ui.error(e); }
+          ranTests(c, i, r, parsed, out);
+        } catch (e) { offline(c, i, x, out, e); }
         finally { btn.disabled = false; }
+      }
+
+      // no server run (file://, not signed in, quota, runner down…): download Main.java, run locally, paste output
+      function offline(c, i, x, out, err) {
+        App.code.offline(out, {
+          userCode: () => c.querySelector('.ln-editor').value, tests: x.tests, error: err,
+          onResult: (r, parsed, box) => ranTests(c, i, r, parsed, box),
+        });
+      }
+
+      function ranTests(c, i, r, parsed, out) {
+        runs[i] = { run: r, parsed };
+        if (!parsed.allPassed || !parsed.total) return;
+        if (App.store.getStatus(exId(l, i)) !== 'known') { App.store.setStatus(exId(l, i), 'known'); App.store.log('algo'); }
+        out.insertAdjacentHTML('beforeend', '<p class="ln-pass">' + App.t('learn.passMsg') + '</p>');
+        const head = c.querySelector('.ln-ex-head');
+        if (!head.querySelector('.badge')) head.insertAdjacentHTML('beforeend', '<span class="badge ok">' + App.t('learn.passedBadge') + '</span>');
       }
 
       async function review(c) {
