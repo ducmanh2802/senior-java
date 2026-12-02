@@ -10360,4 +10360,474 @@ class GlSubLedgerReconciler {
     related: ['banking-002', 'banking-005'],
     tags: ['reconciliation', 'gl', 'sub-ledger', 'break', 'banking']
   },
+  {
+    id: 'lesson-banking-043',
+    track: 'banking',
+    order: 43,
+    title: 'Định giá lại ngoại tệ (FX revaluation) và bút toán kế toán kép đa tiền tệ: tỷ giá chốt, unrealized P&L, tài khoản chênh lệch tỷ giá',
+    level: 'senior',
+    minutes: 40,
+    goals: [
+      'Giải thích vì sao tiền tệ khác VND phải định giá lại cuối kỳ theo tỷ giá chốt, và cách tính unrealized P&L từ chênh lệch tỷ giá',
+      'Hiểu khái niệm tài khoản gốc (base currency VND), tài khoản ngoại tệ, và tài khoản chênh lệch tỷ giá (FX gain/loss)',
+      'Viết FxRevaluation.revalue tạo bút toán đảo ngược cho P&L không thực hiện, và kiểm tra cân bằng đa tiền tệ',
+    ],
+    body: `**Tóm tắt:** Ngân hàng có tài khoản và khoản vay bằng ngoại tệ (USD, EUR...). Cuối mỗi kỳ kế toán, số dư ngoại tệ phải **định giá lại (revalue)** theo **tỷ giá chốt (closing rate)** của ngân hàng trung ương. Chênh lệch giữa giá gốc (historical rate) và giá chốt tạo ra **unrealized P&L** (lãi/lỗ chưa thực hiện) — ghi vào tài khoản **chênh lệch tỷ giá (FX gain/loss)** trên P&L. Bài này cài đặt quy trình tạo bút toán đảo ngược P&L không thực hiện, kiểm tra cân bằng **cả trong tiền tệ gốc lẫn tiền tệ quy đổi**, và dùng long đơn vị nhỏ nhất (VND đồng, USD cent) để tránh sai số làm tròn.
+
+### Vì sao phải định giá lại ngoại tệ
+**Tiền tệ gốc (base currency)** của ngân hàng tại Việt Nam là **VND**. Mọi báo cáo tài chính phải trình bày bằng VND. Khi ngân hàng nắm giữ tài khoản nostro tại nước ngoài (ví dụ USD 1 triệu tại JPMorgan New York) hoặc cho vay USD cho khách, số dư sổ cái ghi bằng **tiền tệ gốc của giao dịch** (USD) và **đồng thời** quy đổi ra VND theo **tỷ giá tại thời điểm ghi (historical rate)**. Nhưng tỷ giá thay đổi mỗi ngày — nếu không định giá lại, báo cáo tài chính sẽ sai lệch so với giá trị thực.
+Ví dụ: Tháng 1 ngân hàng nhận USD 10.000 từ khách, tỷ giá 24.000 VND/USD ⇒ ghi nhận 240.000.000 VND. Cuối tháng 2, tỷ giá lên 24.500. Nếu vẫn giữ số VND 240 triệu thì sổ cái thấp hơn giá trị thực 5 triệu VND. Định giá lại: quy đổi USD 10.000 × 24.500 = 245.000.000 VND, chênh 5 triệu ghi vào **FX gain** (lãi không thực hiện).
+
+### Các tài khoản tham gia
+- **Tài khoản ngoại tệ (FCY account)**: lưu số dư theo tiền tệ gốc, ví dụ {{USD/nostro}}, {{USD/loan}}. Số dư **không đổi** khi định giá lại.
+- **Tài khoản VND tương ứng (LCY shadow)**: lưu số dư quy đổi ra VND theo historical rate. Đây là tài khoản **được điều chỉnh** khi revalue.
+- **Tài khoản chênh lệch tỷ giá (FX gain/loss)**: {{SYS/fx-gain}} (lãi) hoặc {{SYS/fx-loss}} (lỗ) — trên P&L, ghi nhận chênh lệch không thực hiện.
+
+### Quy trình cuối kỳ
+1. Lấy danh sách tài khoản ngoại tệ có số dư khác 0.
+2. Với mỗi tài khoản: lấy **số dư tiền tệ gốc (FCY balance)** — số này không bao giờ thay đổi khi revalue.
+3. Tính **giá trị VND mới** = FCY balance × **tỷ giá chốt (closing rate)** của ngày chốt kỳ.
+4. So với **giá trị VND cũ** (số dư tài khoản LCY shadow). Chênh = mới - cũ.
+   - Chênh > 0 (tiền tệ gốc tăng giá) ⇒ ghi **Nợ LCY shadow, Có SYS/fx-gain**.
+   - Chênh < 0 (giảm giá) ⇒ ghi **Nợ SYS/fx-loss, Có LCY shadow**.
+5. **Quan trọng**: bút toán revalue **không đụng vào số dư FCY** — chỉ điều chỉnh LCY shadow và P&L. Số dư FCY chỉ thay đổi khi có giao dịch thực (nhận/trả tiền ngoại tệ).
+
+### Bút toán ví dụ
+Giả sử USD/nostro có FCY balance = 10.000 USD. Historical rate = 24.000. LCY shadow = 240.000.000 VND. Closing rate = 24.500.
+- VND mới = 10.000 × 24.500 = 245.000.000.
+- Chênh = +5.000.000 VND (lãi).
+- Bút toán REV1: Nợ USD/nostro-VND 5.000.000, Có SYS/fx-gain 5.000.000.
+Tổng Nợ = Tổng Có = 5.000.000 VND. Cân bằng.
+
+### Kiểm tra cân bằng đa tiền tệ
+Một bút toán revalue hợp lệ phải thỏa **hai điều kiện cân bằng**:
+1. **Cân bằng VND**: Tổng Nợ (VND) = Tổng Có (VND).
+2. **Cân bằng FCY**: Tổng Nợ (FCY) = Tổng Có (FCY) — trong revalue, các bút toán FCY thường bằng 0 vì không đụng FCY, nhưng nếu có giao dịch chuyển đổi tiền tệ (FX swap) thì phải cân bằng cả hai.
+
+### Lỗi hay gặp trên production
+1. **Sửa trực tiếp số dư VND**: không tạo bút toán, mất dấu vết kiểm toán, không có FX gain/loss để báo cáo.
+2. **Dùng double cho tỷ giá**: sai số làm tròn lũy thành chênh lớn. Phải dùng tỷ giá dạng số nguyên (ví dụ 24.500 lưu là 245000000 với 4 chữ số thập phân) và tính bằng long.
+3. **Quên đảo ngược đầu kỳ (reversal)**: P&L không thực hiện phải đảo đầu kỳ sau; nếu không, lãi/lỗ ảo bị cộng dồn sai.
+4. **Revalue tài khoản đã chốt**: kỳ đã chốt không được revalue nữa — phải chặn.
+5. **Tỷ giá chốt không thống nhất**: mỗi phòng dùng tỷ giá khác nhau ⇒ tổng không khớp. Phải có **một nguồn tỷ giá duy nhất** (central rate service).
+
+### Ví dụ đời thực
+Cuối quý 4 năm 2025, ngân hàng có vị thế USD 50 triệu (nostro + cho vay). Tỷ giá trung bình lịch sử 23.800, tỷ giá chốt 25.100. Chênh 1.300 × 50.000.000 = 65 tỷ VND lãi không thực hiện. Nếu không revalue, lợi nhuận trước thuế báo cáo thấp 65 tỷ so với thực tế, cổ đông phàn nàn. Sau revalue, P&L ghi nhận 65 tỷ FX gain, đầu kỳ sau đảo ngược (nếu tỷ giá không đổi thì FX gain/loss tiêu thụ lẫn nhau qua các kỳ).
+
+### Liên hệ phỏng vấn
+**Câu hỏi:** "Tiền tệ ngoại tệ trên sổ cái ngân hàng được định giá lại như thế nào, và chênh lệch ghi vào đâu?"
+**Cách trả lời:** Sổ cái ngân hàng dùng VND là tiền tệ gốc. Tài khoản ngoại tệ (FCY) giữ số dư theo tiền tệ gốc (USD, EUR...), song song có tài khoản VND shadow theo historical rate. Cuối kỳ, lấy FCY balance nhân với **tỷ giá chốt** ra VND mới, so với VND cũ: chênh > 0 ghi Nợ VND shadow, Có FX gain; chênh < 0 ghi Nợ FX loss, Có VND shadow. **Không bao giờ sửa số dư FCY**. Bút toán phải cân bằng VND, và đầu kỳ sau phải đảo ngược (reversal) để P&L chỉ phản ánh chênh lệch kỳ đó. Tỷ giá lưu dạng số nguyên (basis points) để tránh sai số double.
+> Senior tip: Luôn có reversal tự động đầu kỳ sau. Nếu không, FX gain kỳ này cộng dồn sang kỳ sau làm sai P&L. Và tỷ giá chốt phải lấy từ **một service trung tâm**, không được mỗi phòng tự query.`,
+    exercises: [
+      {
+        title: 'FxRevaluation.revalue: tạo bút toán revalue đa tiền tệ',
+        prompt: `Xây dựng class {{FxRevaluation}} tạo bút toán định giá lại ngoại tệ cuối kỳ (Java thuần, JDK 17, không class public ngoài Main).
+        {{FcyAccount}} gồm {{id}} (mã tài khoản, ví dụ {{USD/nostro}}), {{currency}} ({{USD}}, {{EUR}}...), {{fcyBalance}} (long, số dư tiền tệ gốc, đơn vị nhỏ nhất: USD cent), {{lcyBalance}} (long, số dư VND shadow, đơn vị đồng), {{historicalRate}} (long, tỷ giá historical × 10.000, ví dụ 24.000 ⇒ 240000000).
+        {{RateSnapshot}} gồm {{currency}}, {{closingRate}} (× 10.000).
+        {{RevalEntry}} bút toán tạo ra: {{account}}, {{currency}} ({{VND}} hoặc {{FCY}}), {{amount}} (long, đơn vị nhỏ nhất của currency đó), {{debit}}.
+        Method {{List<RevalEntry> revalue(List<FcyAccount> accounts, List<RateSnapshot> rates, String txId)}}:
+        - {{txId}} null/rỗng ⇒ {{IllegalArgumentException}}.
+        - Tỷ giá thiếu cho currency nào ⇒ {{IllegalArgumentException}}.
+        - Với mỗi account có fcyBalance ≠ 0: tính newLcy = fcyBalance × closingRate / 1000000 (làm tròn HALF_UP). diff = newLcy - lcyBalance.
+        - diff > 0: tạo entry Nợ {{account + "-VND"}} amount=diff, entry Có {{SYS/fx-gain}} amount=diff.
+        - diff < 0: tạo entry Nợ {{SYS/fx-loss}} amount=|diff|, entry Có {{account + "-VND"}} amount=|diff|.
+        - diff = 0: không tạo entry.
+        - Trả về danh sách entry (có thể rỗng). Mọi entry VND dùng đồng, FCY dùng cent.`,
+        starter: `import java.util.*;
+        import java.math.BigDecimal;
+        import java.math.RoundingMode;
+        
+        class FcyAccount {
+            final String id;
+            final String currency;
+            final long fcyBalance;
+            final long lcyBalance;
+            final long historicalRate;
+            FcyAccount(String id, String currency, long fcyBalance, long lcyBalance, long historicalRate) {
+                this.id = id; this.currency = currency; this.fcyBalance = fcyBalance;
+                this.lcyBalance = lcyBalance; this.historicalRate = historicalRate;
+            }
+        }
+        class RateSnapshot {
+            final String currency;
+            final long closingRate;  // rate * 10000
+            RateSnapshot(String currency, long closingRate) { this.currency = currency; this.closingRate = closingRate; }
+        }
+        class RevalEntry {
+            final String account;
+            final String currency;  // VND hoặc USD/EUR...
+            final long amount;
+            final boolean debit;
+            RevalEntry(String account, String currency, long amount, boolean debit) {
+                this.account = account; this.currency = currency; this.amount = amount; this.debit = debit;
+            }
+        }
+        class FxRevaluation {
+            static List<RevalEntry> revalue(List<FcyAccount> accounts, List<RateSnapshot> rates, String txId) {
+                throw new UnsupportedOperationException("TODO");
+            }
+        }`,
+        tests: `public class Main {
+            static int passed = 0, total = 0;
+            static void check(String name, boolean ok, String detail) {
+                total++;
+                if (ok) { passed++; System.out.println("PASS " + name); }
+                else System.out.println("FAIL " + name + ": " + detail);
+            }
+            static FcyAccount acc(String id, String ccy, long fcy, long lcy, long hist) { return new FcyAccount(id, ccy, fcy, lcy, hist); }
+            static RateSnapshot rate(String ccy, long r) { return new RateSnapshot(ccy, r); }
+            public static void main(String[] args) {
+                List<FcyAccount> accts = List.of(
+                    acc("USD/nostro", "USD", 1_000_000L, 240_000_000L, 240_000_000L),  // 10,000.00 USD = 1,000,000 cent
+                    acc("EUR/loan", "EUR", 500_000L, 130_000_000L, 260_000_000L)
+                );
+                List<RateSnapshot> rates = List.of(rate("USD", 245_000_000L), rate("EUR", 260_000_000L));
+                List<RevalEntry> e = FxRevaluation.revalue(accts, rates, "REV1");
+                check("usd gain 2 entries", e.stream().filter(x -> x.account.contains("USD/nostro") || x.account.equals("SYS/fx-gain")).count() == 2, "");
+                long usdDiff = e.stream().filter(x -> x.account.equals("USD/nostro-VND")).mapToLong(x -> x.amount).sum();
+                check("usd diff 5000000", usdDiff == 5_000_000L, "diff=" + usdDiff);
+                long fxGain = e.stream().filter(x -> x.account.equals("SYS/fx-gain")).mapToLong(x -> x.amount).sum();
+                check("fx gain 5000000", fxGain == 5_000_000L, "gain=" + fxGain);
+                check("eur gain", e.stream().anyMatch(x -> x.account.equals("SYS/fx-gain") && x.currency.equals("VND")), "");
+                check("balance vnd", e.stream().filter(x -> x.currency.equals("VND")).mapToLong(x -> x.debit ? -x.amount : x.amount).sum() == 0, "");
+                boolean threw = false;
+                try { FxRevaluation.revalue(accts, rates, ""); } catch (IllegalArgumentException ex) { threw = true; }
+                check("empty txId throws", threw, "");
+                threw = false;
+                try { FxRevaluation.revalue(accts, List.of(rate("USD", 245_000_000L)), "REV2"); } catch (IllegalArgumentException ex) { threw = true; }
+                check("missing rate throws", threw, "");
+                List<FcyAccount> zero = List.of(acc("USD/x", "USD", 0, 0, 240_000_000L));
+                List<RevalEntry> ez = FxRevaluation.revalue(zero, rates, "REV3");
+                check("zero balance no entry", ez.isEmpty(), "");
+                System.out.println("RESULT " + passed + "/" + total);
+            }
+        }`,
+        reference: `import java.util.*;
+        import java.math.BigDecimal;
+        import java.math.RoundingMode;
+        
+        class FcyAccount {
+            final String id;
+            final String currency;
+            final long fcyBalance;
+            final long lcyBalance;
+            final long historicalRate;
+            FcyAccount(String id, String currency, long fcyBalance, long lcyBalance, long historicalRate) {
+                this.id = id; this.currency = currency; this.fcyBalance = fcyBalance;
+                this.lcyBalance = lcyBalance; this.historicalRate = historicalRate;
+            }
+        }
+        class RateSnapshot {
+            final String currency;
+            final long closingRate;
+            RateSnapshot(String currency, long closingRate) { this.currency = currency; this.closingRate = closingRate; }
+        }
+        class RevalEntry {
+            final String account;
+            final String currency;
+            final long amount;
+            final boolean debit;
+            RevalEntry(String account, String currency, long amount, boolean debit) {
+                this.account = account; this.currency = currency; this.amount = amount; this.debit = debit;
+            }
+        }
+        class FxRevaluation {
+            static List<RevalEntry> revalue(List<FcyAccount> accounts, List<RateSnapshot> rates, String txId) {
+                if (txId == null || txId.isEmpty()) throw new IllegalArgumentException("txId rong");
+                Map<String, Long> rateMap = new HashMap<>();
+                for (RateSnapshot r : rates) rateMap.put(r.currency, r.closingRate);
+                List<RevalEntry> entries = new ArrayList<>();
+                for (FcyAccount a : accounts) {
+                    if (a.fcyBalance == 0) continue;
+                    Long closingRate = rateMap.get(a.currency);
+                    if (closingRate == null) throw new IllegalArgumentException("thieu ty gia cho " + a.currency);
+                    long newLcy = BigDecimal.valueOf(a.fcyBalance).multiply(BigDecimal.valueOf(closingRate))
+                        .divide(BigDecimal.valueOf(1000000), 0, RoundingMode.HALF_UP).longValue();
+                    long diff = newLcy - a.lcyBalance;
+                    if (diff == 0) continue;
+                    if (diff > 0) {
+                        entries.add(new RevalEntry(a.id + "-VND", "VND", diff, true));
+                        entries.add(new RevalEntry("SYS/fx-gain", "VND", diff, false));
+                    } else {
+                        long ad = -diff;
+                        entries.add(new RevalEntry("SYS/fx-loss", "VND", ad, true));
+                        entries.add(new RevalEntry(a.id + "-VND", "VND", ad, false));
+                    }
+                }
+                return entries;
+            }
+        }`,
+        hints: [
+          'Tỷ giá lưu × 10000 (basis points) để dùng long chính xác. fcyBalance ở đơn vị cent (chia 100 ra đơn vị chính). Tính newLcy = fcyBalance * closingRate / 1000000 với BigDecimal HALF_UP.',
+          'diff = newLcy - lcyBalance. diff > 0: Nợ VND shadow, Có fx-gain. diff < 0: Nợ fx-loss, Có VND shadow.',
+          'Chỉ tạo entry khi diff ≠ 0. Trả về list rỗng nếu không có chênh lệch nào.',
+        ],
+        explain: `Lời giải dùng BigDecimal cho phép nhân chia tỷ giá chính xác (HALF_UP). Mỗi tài khoản FCY tạo tối đa 2 entry VND (shadow + fx-gain/loss), không đụng FCY balance. Kiểm tra cân bằng: tổng Nợ VND = tổng Có VND vì mỗi cặp entry bằng nhau. Lỗi hay gặp: dùng double cho tỷ giá, quên chia 1000000 (fcyBalance ở cent, rate × 10000), hoặc sửa lcyBalance trực tiếp mà không tạo bút toán.`
+      }
+    ],
+    check: [
+      { q: 'Khi định giá lại tài khoản ngoại tệ cuối kỳ, số dư tiền tệ gốc (FCY balance) có thay đổi không?', options: ['Có, cập nhật theo tỷ giá mới', 'Không, FCY balance chỉ đổi khi có giao dịch thực nhận/trả tiền ngoại tệ', 'Chỉ đổi khi lãi', 'Chỉ đổi khi lỗ'], answer: 1, explain: 'Đúng (B): revalue chỉ điều chỉnh VND shadow và P&L (FX gain/loss). Số dư FCY (USD, EUR...) chỉ thay đổi khi có dòng tiền ngoại tệ thực tế. Sai (A): đó là nhầm lẫn giữa revalue và conversion.' },
+      { q: 'Chênh lệch tỷ giá tạo ra lãi (FX gain) khi nào?', options: ['Tiền tệ gốc giảm giá so với VND', 'Tiền tệ gốc tăng giá so với VND', 'Tỷ giá không đổi', 'Chỉ khi có giao dịch FX swap'], answer: 1, explain: 'Đúng (B): ví dụ USD lên từ 24.000 lên 24.500 ⇒ VND shadow tăng giá trị ⇒ ghi nhận FX gain. Sai (A): giảm giá là FX loss. Sai (C): không chênh thì không có gain/loss. Sai (D): FX swap là giao dịch khác.' },
+      { q: 'Tại sao tỷ giá lưu dạng số nguyên (× 10000) thay vì double?', options: ['Để đỡ bộ nhớ', 'Tránh sai số làm tròn nhị phân của double khi nhân chia tiền', 'Vì database không lưu double', 'Vì Java không có double'], answer: 1, explain: 'Đúng (B): double không biểu diễn chính xác 0.1, 0.01... Sai số lũy thành chênh lớn. Số nguyên basis points cho phép tính toán chính xác với BigDecimal. Sai (A): không phải lý do. Sai (C)(D): sai thực tế.' },
+      { q: 'Đầu kỳ sau revalue, bút toán reversal làm gì?', options: ['Xóa bút toán revalue', 'Đảo ngược FX gain/loss của kỳ trước để P&L chỉ phản ánh chênh kỳ hiện tại', 'Cộng thêm FX gain', 'Không cần reversal'], answer: 1, explain: 'Đúng (B): P&L không thực hiện (unrealized) phải đảo đầu kỳ sau; nếu không, lãi/lỗ ảo bị cộng dồn sai qua các kỳ. Sai (A): append-only không xóa. Sai (C): ngược lại. Sai (D): bắt buộc phải reversal.' }
+    ],
+    related: ['banking-005', 'banking-025'],
+    tags: ['fx', 'revaluation', 'double-entry', 'multi-currency', 'banking']
+  },
+  {
+    id: 'lesson-banking-044',
+    track: 'banking',
+    order: 44,
+    title: 'Đối soát giao dịch thẻ (card reconciliation): authorization, clearing, settlement, chargeback — khớp ba giai đoạn, xử lý partial capture và refund',
+    level: 'senior',
+    minutes: 40,
+    goals: [
+      'Phân biệt 3 giai đoạn thẻ: authorization (giữ hạn mức), clearing (trao đổi file), settlement (chuyển tiền thực) — và tại sao số tiền có thể khác nhau giữa các giai đoạn',
+      'Hiểu chargeback (khiếu nại) và refund (hoàn tiền chủ động) khác nhau như thế nào, và cách khớp ngược về authorization gốc',
+      'Viết CardReconciler.reconcile khớp 3 nguồn (auth, clearing, settlement) theo mã tham chiếu, phân loại matched / amount-mismatch / partial-capture / refund-only / chargeback / only-one-side',
+    ],
+    body: `**Tóm tắt:** Giao dịch thẻ (Visa, Mastercard, NAPAS...) trải qua **ba giai đoạn** riêng biệt: **Authorization (auth)** — ngân hàng phát hành giữ hạn mức trên tài khoản khách; **Clearing** — hai bên trao đổi file giao dịch để đối soát số tiền; **Settlement** — tiền thực chuyển qua tài khoản nostro/ngân hàng trung ương. Số tiền có thể khác nhau: auth 1.000.000đ, clearing 950.000đ (partial capture), settlement 945.000đ (trừ phí scheme). Bên cạnh đó có **refund** (thương nhân chủ động hoàn) và **chargeback** (khách khiếu nại qua scheme). Bài viết thuật toán khớp 3 nguồn theo mã tham chiếu (ref), xử lý partial capture, refund, chargeback, và đưa break vào khoản chờ.
+
+### Ba giai đoạn — khác nhau ở "giữ tiền" hay "chuyển tiền"
+1. **Authorization (auth)**: Khách gạt thẻ/POS/online. Ngân hàng phát hành (issuer) kiểm tra hạn mức, **giữ (block)** số tiền trên tài khoản khách. Trả về **auth code** (mã phê duyệt) và **số tiền auth**. Chưa có tiền chuyển. Hạn mức giữ thường hết hạn sau 7–30 ngày nếu không clearing.
+2. **Clearing**: Hàng ngày, acquirer (ngân hàng thu tiền cho thương nhân) gửi file clearing cho scheme (Visa/MC/NAPAS). Scheme route đến issuer. File clearing chứa: ref, số tiền clearing (có thể < auth do partial capture), mã thương nhân, ngày giao dịch. Issuer **so khớp** với auth gốc: cùng ref, số tiền khớp không?
+3. **Settlement**: Sau clearing, scheme tính net position và chuyển tiền thực qua tài khoản settlement (nostro/ngân hàng trung ương). Số tiền settlement = clearing − phí scheme (interchange fee, assessment fee...). Settlement thường T+1 hoặc T+2.
+
+### Tại sao số tiền khác nhau
+- **Partial capture**: Khách đặt phòng khách sạn auth 2.000.000đ, checkout thực tế 1.500.000đ ⇒ clearing 1.500.000đ. Phần chênh 500.000đ được release sau.
+- **Tip/gratuity**: Ăn uống auth 500.000đ, khách thêm tip 50.000đ ⇒ clearing 550.000đ (> auth, trong ngưỡng cho phép).
+- **Phí scheme**: Clearing 1.000.000đ, settlement 995.000đ (trừ 5.000đ interchange + assessment).
+- **FX conversion**: Giao dịch USD, auth USD 100 (tỷ giá 24.000 ⇒ 2.400.000 VND), clearing USD 100 (tỷ giá 24.200 ⇒ 2.420.000 VND).
+
+### Refund vs Chargeback
+| Đặc điểm | Refund | Chargeback |
+|---|---|---|
+| Người khởi tạo | Thương nhân (merchant) | Khách hàng (cardholder) qua issuer |
+| Lý do | Hàng lỗi, trả hàng, hủy dịch vụ | Gian lận, không nhận hàng, dịch vụ không như mô tả |
+| Luồng | Merchant → Acquirer → Scheme → Issuer → Khách | Issuer → Scheme → Acquirer → Merchant |
+| Thời hạn | Tuỳ chính sách merchant | Có deadline scheme (thường 120 ngày từ ngày giao dịch) |
+| Chi phí | Chỉ phí giao dịch | Phí chargeback (thường $15–$50) do merchant chịu |
+Cả hai đều tạo **credit** về tài khoản khách, nhưng chargeback có **reason code** và deadline nghiêm ngặt.
+
+### Khớp ba nguồn (auth, clearing, settlement)
+Mỗi giao dịch có **mã tham chiếu (ref / transaction id)** duy nhất do scheme cấp (thường là RRN — Retrieval Reference Number). Thuật toán:
+1. Gom nhóm mỗi nguồn theo ref: {{Map<ref, AuthRecord>}}, {{Map<ref, ClearingRecord>}}, {{Map<ref, SettlementRecord>}}.
+2. Duyệt union của tất cả ref. Với mỗi ref:
+   - **FULL_MATCH**: có cả 3, auth.amount ≈ clearing.amount ≈ settlement.amount + fees (trong ngưỡng).
+   - **PARTIAL_CAPTURE**: clearing.amount < auth.amount (chênh > tolerance). Phần chênh = auth - clearing ⇒ release hold.
+   - **AMOUNT_MISMATCH_CLEARING**: clearing.amount khác auth.amount ngoài ngưỡng cho phép (tip, FX).
+   - **SETTLEMENT_FEE_DIFF**: settlement.amount = clearing.amount - phí scheme (biết trước phí ⇒ matched).
+   - **REFUND**: có clearing/refund record ngược chiều, khớp với auth/clearing gốc.
+   - **CHARGEBACK**: có chargeback record, khớp với clearing gốc, có reason code.
+   - **ONLY_AUTH**: có auth nhưng không clearing (auth expire, hoặc merchant không capture).
+   - **ONLY_CLEARING**: có clearing nhưng không auth (force post, offline auth).
+   - **ONLY_SETTLEMENT**: settlement không có clearing đối ứng (hiếm, lỗi hệ thống).
+3. Mỗi break ghi: ref, loại, số tiền các nguồn, chênh lệch, suggested action.
+
+### Ví dụ đời thực
+Ngày 15/03: Khách mua sắm online 1.000.000đ. Auth 1.000.000đ (hold). Ngày 16/03: Merchant capture 800.000đ (partial — một món hết hàng). Clearing 800.000đ. Settlement 796.000đ (trừ 4.000đ phí). Khách khiếu nại 800.000đ ngày 20/03 (chargeback reason 13.1 "merchandise not received"). Issuer raise chargeback 800.000đ. Merchant tranh chấp (representment) ngày 25/03 với bằng chứng giao hàng. Issuer accept representment ⇒ chargeback reversed.
+Đối soát cuối tháng: Ref A123 — Auth 1.000.000, Clearing 800.000 (PARTIAL_CAPTURE, release 200.000), Settlement 796.000 (SETTLEMENT_FEE_DIFF 4.000), Chargeback 800.000 (CHARGEBACK), Representment 800.000 (REVERSAL). Tổng break = 200.000 + 4.000 + 800.000 + 800.000 = 1.804.000 cần tra soát.
+
+### Lỗi hay gặp trên production
+1. **Chỉ đối soát settlement**: bỏ qua auth/clearing ⇒ không phát hiện partial capture, force post, auth expire.
+2. **Không xử lý partial capture**: release hold không kịp ⇒ khách bị treo hạn mức sai.
+3. **Chargeback không khớp ngược về auth**: không biết chargeback ứng với giao dịch nào ⇒ không release hold, không điều chỉnh P&L đúng.
+4. **Phí scheme không tách riêng**: gộp vào settlement diff làm amount mismatch giả.
+5. **Refund không có ref gốc**: merchant refund không gửi ref giao dịch gốc ⇒ không khớp được, tiền "mất" ở giữa.
+
+### Liên hệ phỏng vấn
+**Câu hỏi:** "Giao dịch thẻ có 3 giai đoạn auth/clearing/settlement, bạn đối soát thế nào khi số tiền khác nhau?"
+**Cách trả lời:** Tôi khớp 3 nguồn theo **mã tham chiếu (ref/RRN)**. Tạo Map ref cho từng nguồn. Phân loại: FULL_MATCH (3 bên khớp trong ngưỡng), PARTIAL_CAPTURE (clearing < auth ⇒ release hold), AMOUNT_MISMATCH (chênh > ngưỡng do tip/FX), SETTLEMENT_FEE_DIFF (settlement = clearing - phí scheme, matched nếu biết phí), REFUND/CHARGEBACK (credit ngược, khớp ngược về clearing gốc), ONLY_AUTH/CLEARING/SETTLEMENT (thiếu một nguồn). Mọi break đưa vào khoản chờ (suspense), không tự căn chỉnh. Điểm senior: partial capture phải release hold kịp, chargeback phải có reason code và deadline, refund phải có ref gốc.
+> Senior tip: Luôn tách phí scheme ra khỏi settlement diff — nếu không, mọi giao dịch đều bị báo "amount mismatch" do phí 0,1–0,3%. Và auth expire (7–30 ngày không clearing) phải có job tự động release hold, không để khách bị treo hạn mức vô thời hạn.`,
+    exercises: [
+      {
+        title: 'CardReconciler.reconcile: khớp auth/clearing/settlement/refund/chargeback',
+        prompt: `Xây dựng class {{CardReconciler}} đối soát 3 nguồn giao dịch thẻ (Java thuần, JDK 17, không class public ngoài Main).
+        {{AuthRecord}}: {{ref}}, {{amount}} (long, VND), {{authCode}}.
+        {{ClearingRecord}}: {{ref}}, {{amount}}, {{merchantId}}, {{date}}.
+        {{SettlementRecord}}: {{ref}}, {{amount}}, {{fee}} (phí scheme, ≥ 0).
+        {{RefundRecord}}: {{ref}}, {{originalRef}} (ref giao dịch gốc), {{amount}}.
+        {{ChargebackRecord}}: {{ref}}, {{originalRef}}, {{amount}}, {{reasonCode}}.
+        {{BreakItem}}: {{ref}}, {{type}} ∈ {FULL_MATCH, PARTIAL_CAPTURE, AMOUNT_MISMATCH_CLEARING, SETTLEMENT_FEE_DIFF, REFUND, CHARGEBACK, ONLY_AUTH, ONLY_CLEARING, ONLY_SETTLEMENT}, {{authAmt}}, {{clearingAmt}}, {{settlementAmt}}, {{diff}} (chênh lệch chính), {{note}}.
+        Method {{List<BreakItem> reconcile(List<AuthRecord> auths, List<ClearingRecord> clearings, List<SettlementRecord> settlements, List<RefundRecord> refunds, List<ChargebackRecord> chargebacks, long tolerance)}}:
+        - tolerance: ngưỡng cho phép chênh lệch (ví dụ 10.000 VND).
+        - Phí scheme: settlement.amount + fee ≈ clearing.amount (trong tolerance) ⇒ SETTLEMENT_FEE_DIFF coi như matched.
+        - Partial capture: clearingAmt > 0 && clearingAmt < authAmt - tolerance ⇒ PARTIAL_CAPTURE, diff = authAmt - clearingAmt.
+        - Amount mismatch clearing: |clearingAmt - authAmt| > tolerance && clearingAmt > authAmt ⇒ AMOUNT_MISMATCH_CLEARING.
+        - Refund: tìm clearing/auth theo originalRef, ghi REFUND với diff = refundAmt.
+        - Chargeback: tương tự, ghi CHARGEBACK với diff = chargebackAmt, note chứa reasonCode.
+        - Chỉ có auth: ONLY_AUTH. Chỉ có clearing: ONLY_CLEARING. Chỉ có settlement: ONLY_SETTLEMENT.
+        - Trả về danh sách break, sắp xếp theo ref tăng dần.`,
+        starter: `import java.util.*;
+        
+        class AuthRecord { final String ref; final long amount; final String authCode;
+            AuthRecord(String ref, long amount, String authCode) { this.ref = ref; this.amount = amount; this.authCode = authCode; } }
+        class ClearingRecord { final String ref; final long amount; final String merchantId; final String date;
+            ClearingRecord(String ref, long amount, String merchantId, String date) { this.ref = ref; this.amount = amount; this.merchantId = merchantId; this.date = date; } }
+        class SettlementRecord { final String ref; final long amount; final long fee;
+            SettlementRecord(String ref, long amount, long fee) { this.ref = ref; this.amount = amount; this.fee = fee; } }
+        class RefundRecord { final String ref; final String originalRef; final long amount;
+            RefundRecord(String ref, String originalRef, long amount) { this.ref = ref; this.originalRef = originalRef; this.amount = amount; } }
+        class ChargebackRecord { final String ref; final String originalRef; final long amount; final String reasonCode;
+            ChargebackRecord(String ref, String originalRef, long amount, String reasonCode) { this.ref = ref; this.originalRef = originalRef; this.amount = amount; this.reasonCode = reasonCode; } }
+        class BreakItem {
+            final String ref; final String type; final long authAmt; final long clearingAmt; final long settlementAmt; final long diff; final String note;
+            BreakItem(String ref, String type, long authAmt, long clearingAmt, long settlementAmt, long diff, String note) {
+                this.ref = ref; this.type = type; this.authAmt = authAmt; this.clearingAmt = clearingAmt; this.settlementAmt = settlementAmt; this.diff = diff; this.note = note;
+            }
+        }
+        class CardReconciler {
+            static List<BreakItem> reconcile(List<AuthRecord> auths, List<ClearingRecord> clearings, List<SettlementRecord> settlements, List<RefundRecord> refunds, List<ChargebackRecord> chargebacks, long tolerance) {
+                throw new UnsupportedOperationException("TODO");
+            }
+        }`,
+        tests: `public class Main {
+            static int passed = 0, total = 0;
+            static void check(String name, boolean ok, String detail) {
+                total++;
+                if (ok) { passed++; System.out.println("PASS " + name); }
+                else System.out.println("FAIL " + name + ": " + detail);
+            }
+            static AuthRecord auth(String r, long a, String c) { return new AuthRecord(r, a, c); }
+            static ClearingRecord clr(String r, long a, String m, String d) { return new ClearingRecord(r, a, m, d); }
+            static SettlementRecord set(String r, long a, long f) { return new SettlementRecord(r, a, f); }
+            static RefundRecord ref(String r, String o, long a) { return new RefundRecord(r, o, a); }
+            static ChargebackRecord cb(String r, String o, long a, String rc) { return new ChargebackRecord(r, o, a, rc); }
+            public static void main(String[] args) {
+                CardReconciler rec = new CardReconciler();
+                List<BreakItem> b = rec.reconcile(
+                    List.of(auth("A1", 1_000_000, "AUTH1")),
+                    List.of(clr("A1", 1_000_000, "M1", "2026-03-15")),
+                    List.of(set("A1", 995_000, 5_000)),
+                    List.of(), List.of(), 10_000
+                );
+                check("full match fee diff", b.size() == 1 && b.get(0).type.equals("SETTLEMENT_FEE_DIFF") && b.get(0).diff == 0, "type=" + b.get(0).type + " diff=" + b.get(0).diff);
+                List<BreakItem> b2 = rec.reconcile(
+                    List.of(auth("A2", 1_000_000, "AUTH2")),
+                    List.of(clr("A2", 800_000, "M1", "2026-03-15")),
+                    List.of(set("A2", 796_000, 4_000)),
+                    List.of(), List.of(), 10_000
+                );
+                check("partial capture", b2.stream().anyMatch(x -> x.type.equals("PARTIAL_CAPTURE") && x.diff == 200_000), "breaks=" + b2);
+                check("settlement fee diff", b2.stream().anyMatch(x -> x.type.equals("SETTLEMENT_FEE_DIFF")), "");
+                List<BreakItem> b3 = rec.reconcile(
+                    List.of(auth("A3", 500_000, "AUTH3")),
+                    List.of(clr("A3", 550_000, "M1", "2026-03-15")),
+                    List.of(set("A3", 548_000, 2_000)),
+                    List.of(), List.of(), 10_000
+                );
+                check("amount mismatch clearing tip", b3.stream().anyMatch(x -> x.type.equals("AMOUNT_MISMATCH_CLEARING") && x.diff == 50_000), "");
+                List<BreakItem> b4 = rec.reconcile(
+                    List.of(auth("A4", 1_000_000, "AUTH4")),
+                    List.of(clr("A4", 1_000_000, "M1", "2026-03-15")),
+                    List.of(set("A4", 995_000, 5_000)),
+                    List.of(ref("R1", "A4", 300_000)), List.of(), 10_000
+                );
+                check("refund", b4.stream().anyMatch(x -> x.type.equals("REFUND") && x.diff == 300_000), "");
+                List<BreakItem> b5 = rec.reconcile(
+                    List.of(auth("A5", 1_000_000, "AUTH5")),
+                    List.of(clr("A5", 1_000_000, "M1", "2026-03-15")),
+                    List.of(set("A5", 995_000, 5_000)),
+                    List.of(), List.of(cb("CB1", "A5", 800_000, "13.1")), 10_000
+                );
+                check("chargeback", b5.stream().anyMatch(x -> x.type.equals("CHARGEBACK") && x.diff == 800_000 && x.note.contains("13.1")), "");
+                List<BreakItem> b6 = rec.reconcile(
+                    List.of(auth("A6", 500_000, "AUTH6")),
+                    List.of(), List.of(), List.of(), List.of(), 10_000
+                );
+                check("only auth", b6.size() == 1 && b6.get(0).type.equals("ONLY_AUTH"), "");
+                List<BreakItem> b7 = rec.reconcile(
+                    List.of(), List.of(clr("A7", 500_000, "M1", "2026-03-15")), List.of(), List.of(), List.of(), 10_000
+                );
+                check("only clearing", b7.size() == 1 && b7.get(0).type.equals("ONLY_CLEARING"), "");
+                System.out.println("RESULT " + passed + "/" + total);
+            }
+        }`,
+        reference: `import java.util.*;
+        
+        class AuthRecord { final String ref; final long amount; final String authCode;
+            AuthRecord(String ref, long amount, String authCode) { this.ref = ref; this.amount = amount; this.authCode = authCode; } }
+        class ClearingRecord { final String ref; final long amount; final String merchantId; final String date;
+            ClearingRecord(String ref, long amount, String merchantId, String date) { this.ref = ref; this.amount = amount; this.merchantId = merchantId; this.date = date; } }
+        class SettlementRecord { final String ref; final long amount; final long fee;
+            SettlementRecord(String ref, long amount, long fee) { this.ref = ref; this.amount = amount; this.fee = fee; } }
+        class RefundRecord { final String ref; final String originalRef; final long amount;
+            RefundRecord(String ref, String originalRef, long amount) { this.ref = ref; this.originalRef = originalRef; this.amount = amount; } }
+        class ChargebackRecord { final String ref; final String originalRef; final long amount; final String reasonCode;
+            ChargebackRecord(String ref, String originalRef, long amount, String reasonCode) { this.ref = ref; this.originalRef = originalRef; this.amount = amount; this.reasonCode = reasonCode; } }
+        class BreakItem {
+            final String ref; final String type; final long authAmt; final long clearingAmt; final long settlementAmt; final long diff; final String note;
+            BreakItem(String ref, String type, long authAmt, long clearingAmt, long settlementAmt, long diff, String note) {
+                this.ref = ref; this.type = type; this.authAmt = authAmt; this.clearingAmt = clearingAmt; this.settlementAmt = settlementAmt; this.diff = diff; this.note = note;
+            }
+        }
+        class CardReconciler {
+            static List<BreakItem> reconcile(List<AuthRecord> auths, List<ClearingRecord> clearings, List<SettlementRecord> settlements, List<RefundRecord> refunds, List<ChargebackRecord> chargebacks, long tolerance) {
+                Map<String, AuthRecord> aMap = new HashMap<>(); if (auths != null) for (AuthRecord a : auths) aMap.put(a.ref, a);
+                Map<String, ClearingRecord> cMap = new HashMap<>(); if (clearings != null) for (ClearingRecord c : clearings) cMap.put(c.ref, c);
+                Map<String, SettlementRecord> sMap = new HashMap<>(); if (settlements != null) for (SettlementRecord s : settlements) sMap.put(s.ref, s);
+                Map<String, RefundRecord> rMap = new HashMap<>(); if (refunds != null) for (RefundRecord r : refunds) rMap.put(r.originalRef, r);
+                Map<String, ChargebackRecord> cbMap = new HashMap<>(); if (chargebacks != null) for (ChargebackRecord cb : chargebacks) cbMap.put(cb.originalRef, cb);
+                Set<String> allRefs = new TreeSet<>(); allRefs.addAll(aMap.keySet()); allRefs.addAll(cMap.keySet()); allRefs.addAll(sMap.keySet());
+                List<BreakItem> breaks = new ArrayList<>();
+                for (String ref : allRefs) {
+                    AuthRecord a = aMap.get(ref);
+                    ClearingRecord c = cMap.get(ref);
+                    SettlementRecord s = sMap.get(ref);
+                    long aAmt = a != null ? a.amount : 0;
+                    long cAmt = c != null ? c.amount : 0;
+                    long sAmt = s != null ? s.amount : 0;
+                    long sFee = s != null ? s.fee : 0;
+                    if (a != null && c != null && s != null) {
+                        long settleDiff = Math.abs((sAmt + sFee) - cAmt);
+                        breaks.add(new BreakItem(ref, "SETTLEMENT_FEE_DIFF", aAmt, cAmt, sAmt, settleDiff, "settlement+fee vs clearing diff=" + settleDiff));
+                        if (Math.abs(cAmt - aAmt) > tolerance) {
+                            if (cAmt < aAmt - tolerance) {
+                                breaks.add(new BreakItem(ref, "PARTIAL_CAPTURE", aAmt, cAmt, sAmt, aAmt - cAmt, "clearing < auth"));
+                            } else {
+                                breaks.add(new BreakItem(ref, "AMOUNT_MISMATCH_CLEARING", aAmt, cAmt, sAmt, cAmt - aAmt, "clearing > auth (tip/FX)"));
+                            }
+                        }
+                    } else if (a != null && c != null) {
+                        if (Math.abs(cAmt - aAmt) <= tolerance) breaks.add(new BreakItem(ref, "FULL_MATCH", aAmt, cAmt, 0, 0, "auth=clearing, no settlement yet"));
+                        else if (cAmt < aAmt - tolerance) breaks.add(new BreakItem(ref, "PARTIAL_CAPTURE", aAmt, cAmt, 0, aAmt - cAmt, "partial capture, no settlement"));
+                        else breaks.add(new BreakItem(ref, "AMOUNT_MISMATCH_CLEARING", aAmt, cAmt, 0, cAmt - aAmt, "clearing > auth"));
+                    } else if (a != null) {
+                        breaks.add(new BreakItem(ref, "ONLY_AUTH", aAmt, 0, 0, aAmt, "auth only, no clearing"));
+                    } else if (c != null) {
+                        breaks.add(new BreakItem(ref, "ONLY_CLEARING", 0, cAmt, 0, cAmt, "clearing only (force post/offline)"));
+                    } else if (s != null) {
+                        breaks.add(new BreakItem(ref, "ONLY_SETTLEMENT", 0, 0, sAmt, sAmt, "settlement only"));
+                    }
+                    RefundRecord rf = rMap.get(ref);
+                    if (rf != null) {
+                        long base = c != null ? c.amount : (a != null ? a.amount : 0);
+                        breaks.add(new BreakItem(rf.ref, "REFUND", 0, 0, 0, rf.amount, "refund for " + ref + " base=" + base));
+                    }
+                    ChargebackRecord cb = cbMap.get(ref);
+                    if (cb != null) {
+                        breaks.add(new BreakItem(cb.ref, "CHARGEBACK", 0, 0, 0, cb.amount, "reason=" + cb.reasonCode + " for " + ref));
+                    }
+                }
+                return breaks;
+            }
+        }`,
+        hints: [
+          'Tạo Map<ref, Record> cho 5 nguồn. Duyệt TreeSet union của tất cả ref để kết quả xác định.',
+          'Ưu tiên kiểm tra FULL_MATCH (3 nguồn) trước, rồi PARTIAL_CAPTURE, AMOUNT_MISMATCH, SETTLEMENT_FEE_DIFF.',
+          'Refund và Chargeback dùng originalRef để gắn ngược về clearing/auth gốc. Chúng là record riêng với ref riêng.',
+          'Chỉ có auth/clearing/settlement đơn lẻ ⇒ ONLY_*.',
+        ],
+        explain: `Lời giải tham khảo dùng Map tra cứu O(1) cho 5 nguồn, duyệt TreeSet hợp ref để breaks có thứ tự xác định. Phân loại theo thứ tự ưu tiên: 3 nguồn (full/partial/mismatch/fee-diff), 2 nguồn (auth+clearing), 1 nguồn (only-*), rồi refund/chargeback gắn ngược via originalRef. Tolerance dùng để không báo mismatch giả do phí scheme hay làm tròn. Lỗi hay gặp: không tách phí scheme, không xử lý partial capture release hold, refund/chargeback không có originalRef.`
+      }
+    ],
+    check: [
+      { q: 'Khác biệt giữa Authorization và Clearing là gì?', options: ['Authorization chuyển tiền, Clearing giữ hạn mức', 'Authorization giữ hạn mức (block), Clearing trao đổi file để đối soát và xác nhận số tiền', 'Chúng giống nhau', 'Authorization là settlement'], answer: 1, explain: 'Đúng (B): Auth = issuer block hạn mức khách, trả auth code. Clearing = acquirer gửi file giao dịch cho scheme route về issuer đối soát. Sai (A): đảo ngược. Sai (C): khác nhau rõ. Sai (D): settlement mới chuyển tiền.' },
+      { q: 'Partial capture là gì và xử lý ra sao?', options: ['Clearing amount > auth amount, giữ thêm tiền', 'Clearing amount < auth amount, phần chênh release hold về tài khoản khách', 'Clearing = auth, không có chênh', 'Settlement > clearing'], answer: 1, explain: 'Đúng (B): ví dụ auth 1tr, clearing 800k ⇒ release 200k hold. Sai (A): đó là tip/FX (amount mismatch). Sai (C): full capture. Sai (D): settlement > clearing hiếm, thường settlement < clearing do phí.' },
+      { q: 'Chargeback khác Refund ở điểm cốt lõi nào?', options: ['Chargeback do merchant khởi tạo, Refund do khách khởi tạo', 'Chargeback do khách (qua issuer) khởi tạo, Refund do merchant khởi tạo', 'Cả hai do scheme khởi tạo', 'Khác nhau về số tiền'], answer: 1, explain: 'Đúng (B): Chargeback = khách khiếu nại qua issuer, có reason code, deadline, phí chargeback. Refund = merchant chủ động hoàn tiền. Sai (A): đảo ngược. Sai (C): không phải. Sai (D): không phải điểm cốt lõi.' },
+      { q: 'Tại sao phải tách phí scheme (interchange + assessment) ra khỏi settlement diff khi đối soát?', options: ['Vì phí luôn bằng 0', 'Nếu không tách, mọi giao dịch đều báo "amount mismatch" do phí 0.1–0.3% ⇒ noise che mất break thật', 'Vì phí không quan trọng', 'Vì settlement không bao giờ có phí'], answer: 1, explain: 'Đúng (B): settlement = clearing - phí scheme. Nếu so settlement vs clearing trực tiếp, chênh lệch luôn là phí ⇒ báo mismatch giả. Tách phí ra thì settlement+fee ≈ clearing ⇒ matched. Sai (A): phí không bằng 0. Sai (C)(D): phí có thật và quan trọng.' }
+    ],
+    related: ['banking-002', 'banking-024', 'banking-038'],
+    tags: ['card', 'reconciliation', 'authorization', 'clearing', 'settlement', 'chargeback', 'refund', 'banking']
+  },
 );

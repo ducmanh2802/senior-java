@@ -3775,6 +3775,8 @@ window.DATA_INDEX = {
     {"id":"lesson-banking-040","track":"banking","order":40,"title":"Đối soát streaming real-time: watermark, late arrival và re-match khi dữ liệu muộn","level":"lead","minutes":35},
     {"id":"lesson-banking-041","track":"banking","order":41,"title":"Sổ cái ví điện tử: tài khoản pooled (tổng cáp), tài khoản con khách hàng và kiểm tra tổng sổ cân bằng","level":"senior","minutes":35},
     {"id":"lesson-banking-042","track":"banking","order":42,"title":"Đối soát sổ bán lẻ (sub-ledger) với sổ tổng hợp (GL): chênh lệch theo ref, khoản chờ và báo cáo break","level":"senior","minutes":35},
+    {"id":"lesson-banking-043","track":"banking","order":43,"title":"Định giá lại ngoại tệ (FX revaluation) và bút toán kế toán kép đa tiền tệ: tỷ giá chốt, unrealized P&L, tài khoản chênh lệch tỷ giá","level":"senior","minutes":40},
+    {"id":"lesson-banking-044","track":"banking","order":44,"title":"Đối soát giao dịch thẻ (card reconciliation): authorization, clearing, settlement, chargeback — khớp ba giai đoạn, xử lý partial capture và refund","level":"senior","minutes":40},
     {"id":"lesson-autotest-001","track":"autotest","order":1,"title":"Automation test là gì, kim tự tháp test và kỹ thuật thiết kế ca kiểm thử","level":"mid","minutes":30},
     {"id":"lesson-autotest-002","track":"autotest","order":2,"title":"Locator: id, CSS, XPath, data-testid — và vì sao locator vỡ","level":"mid","minutes":30},
     {"id":"lesson-autotest-003","track":"autotest","order":3,"title":"Wait: implicit, explicit, fluent và auto-wait của Playwright","level":"mid","minutes":35},
