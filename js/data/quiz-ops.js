@@ -6456,6 +6456,254 @@ livenessProbe:
 { id: 'qz-aws-101', topic: 'aws', q: 'VPC endpoint (Gateway) cho S3 giúp gì?', options: ['Mã hóa traffic', 'Traffic S3 đi qua private AWS network, không qua internet/NAT', 'Tăng bandwidth S3', 'Giảm chi phí S3 storage'], answer: 1, explain: `**Tóm tắt:** Gateway endpoint giữ traffic trong AWS network.` },
 { id: 'qz-aws-102', topic: 'aws', q: 'CloudWatch alarm cho CPU > 80% liên tục 5 phút. Metric period và evaluation periods nên cấu hình thế nào?', options: ['Period 60s, evaluation periods 5, statistic Average', 'Period 300s, evaluation periods 1', 'Period 1s, evaluation periods 300', 'Period 60s, evaluation periods 1'], answer: 0, explain: `**Tóm tắt:** Period 60s x 5 evaluation periods.` },
 { id: 'qz-aws-103', topic: 'aws', multi: true, q: 'EventBridge phù hợp cho (Chọn 2)', options: ['Định tuyến event từ AWS service đến nhiều target', 'Fan-out SNS-style với filter rule', 'Stream xử lý real-time throughput cao (Kinesis)', 'Giao dịch exactly-once với FIFO', 'Lưu trữ message dài hạn'], answer: [0, 1], explain: `**Tóm tắt:** EventBridge là event bus.` },
+{
+  id: 'qz-aws-104', topic: 'aws',
+  q: 'Một consumer SQS nhận message rồi xử lý mất 45 giây, trong khi visibility timeout đặt mặc định 30 giây. Sau đó message bị xử lý hai lần. Nguyên nhân và cách xử lý đúng là gì?',
+  options: [
+    'SQS chỉ gửi lại message khi mọi consumer đã xử lý xong và báo cáo thành công',
+    'Standard queue tự động kéo dài visibility timeout theo thời gian xử lý, không cần cấu hình',
+    'Đặt visibility timeout lớn hơn thời gian xử lý tối đa (hoặc gọi ChangeMessageVisibility để gia hạn khi còn chạy) và viết handler idempotent để lần giao lại không gây hại',
+    'Chỉ cần dùng một consumer duy nhất thì message không bao giờ bị xử lý hai lần'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** SQS có cơ chế **at-least-once** (ít nhất một lần): khi consumer nhận message, message bị "ẩn" trong đúng visibility timeout; hết thời gian đó mà chưa bị xóa, SQS cho message hiện lại và consumer khác (hoặc chính nó) nhận lại. Xử lý 45 giây > 30 giây nên message bị giao lần hai.
+
+### Cơ chế visibility timeout
+- Mặc định 30 giây, cấu hình tối đa 12 giờ cho queue.
+- Trong lúc bị ẩn, message vẫn nằm trong queue nhưng không consumer nào thấy.
+- Nếu consumer xóa (DeleteMessage) trước khi hết hạn: message biến mất.
+- Nếu không xóa kịp: message hiện lại → giao lại (redelivery).
+
+### Cách xử lý đúng
+- Đặt visibility timeout **lớn hơn** thời gian xử lý trường hợp xấu nhất (ví dụ 2–3 lần p99), hoặc gọi {{ChangeMessageVisibility}} định kỳ để gia hạn khi job còn chạy.
+- Luôn viết consumer **idempotent** (dùng khóa như {{dedup id}} của message hoặc bản ghi DB đã xử lý) vì SQS **không** đảm bảo chỉ một lần; worker crash hay xử lý quá hạn đều có thể gây giao lại.
+
+### Vì sao các phương án còn lại sai
+- **SQS chờ mọi consumer báo cáo**: SQS không theo dõi "mọi consumer"; chỉ cần một lần nhận mà không xóa kịp là giao lại.
+- **Tự động kéo dài**: Standard queue **không** tự gia hạn; muốn gia hạn phải chủ động gọi API.
+- **Một consumer là đủ**: một consumer vẫn bị giao lại nếu nó crash hoặc xử lý quá timeout; đây không phải cách đảm bảo chỉ một lần.
+
+> Senior tip: quy tắc "visibility timeout > p99 xử lý, cộng handler idempotent" là bắt buộc với SQS. FIFO queue có deduplication id chống trùng trong 5 phút, nhưng đó là chống trùng **gửi**, không thay thế idempotent.`
+},
+{
+  id: 'qz-aws-105', topic: 'aws', multi: true,
+  q: 'Về Amazon Kinesis Data Streams, hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Dữ liệu chia theo shard; mỗi shard ghi tối đa 1 MB/s (hoặc 1000 record/s) và đọc 2 MB/s, nên partition key phải phân bổ đều để tránh một shard bị quá tải (hot shard)',
+    'Kinesis giữ dữ liệu tối đa 7 ngày và không thể kéo dài hơn',
+    'Enhanced fan-out cho mỗi consumer một luồng đọc riêng 2 MB/s; nếu không bật, nhiều consumer phải chia nhau 2 MB/s của mỗi shard',
+    'Đặt số shard càng ít càng tốt để giảm chi phí và tăng throughput',
+    'Để đảm bảo thứ tự toàn cục, cho mọi record dùng chung một partition key'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Kinesis chia dữ liệu theo **shard** với trần throughput cố định mỗi shard, và giữ record theo thời gian để **đọc lại (replay)**. Chọn partition key phân bổ đều là then chốt; enhanced fan-out tách băng thông đọc cho từng consumer.
+
+### Vì sao hai phát biểu đúng
+- **Phát biểu 1**: mỗi shard có trần ghi khoảng 1 MB/s hoặc 1000 record/s và trần đọc 2 MB/s. Nếu partition key dồn vào ít shard, shard đó vượt trần và bị {{ProvisionedThroughputExceededException}} — gọi là hot shard.
+- **Phát biểu 3**: enhanced fan-out cấp cho mỗi consumer một luồng đọc riêng (dedicated 2 MB/s mỗi shard). Không bật thì mọi consumer trên cùng shard **chia sẻ** 2 MB/s, dễ đói băng thông.
+
+### Vì sao các phương án còn lại sai
+- **Giữ tối đa 7 ngày**: mặc định 24 giờ, cấu hình kéo dài **tới 365 ngày**.
+- **Càng ít shard càng tốt**: ít shard làm trần throughput thấp, không scale được; số shard quyết định khả năng song song.
+- **Mọi record cùng partition key**: dồn hết vào một shard → hot shard, mất tính song song; cùng partition key chỉ đảm bảo thứ tự **trong** key đó.
+
+> Senior tip: partition key nên có độ phân tán cao (ví dụ {{orderId}} hoặc hash của nó). Theo dõi metric {{IncomingRecords}} và lỗi throughput theo shard; khi chạm trần thì tăng shard hoặc chuyển sang on-demand.`
+},
+{
+  id: 'qz-aws-106', topic: 'aws',
+  q: 'Bật SnapStart cho Lambda Java, nhưng mọi lần invoke trả về cùng một {{orderId}} (UUID sinh ở giai đoạn khởi tạo). Vì sao và sửa thế nào?',
+  options: [
+    'SnapStart chỉ hỗ trợ Python, không chạy được Java',
+    'Giá trị sinh ở giai đoạn init (UUID, timestamp, Random, AWS client) bị "đóng băng" trong snapshot và giống nhau ở mọi lần restore; hãy sinh chúng trong handler hoặc reset qua runtime hook beforeCheckpoint',
+    'SnapStart tự làm mới UUID ở mỗi lần invoke',
+    'SnapStart làm tăng cold start vì phải restore trạng thái'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** SnapStart chụp ảnh JVM **sau khi init** rồi khôi phục ảnh đó cho các lần invoke sau. Mọi thứ được tạo trong init (UUID, currentTimeMillis, Random, kết nối) trở thành **hằng số dùng chung**, nên bị lặp.
+
+### Cơ chế gây lỗi
+- Lambda chạy init một lần, SnapStart chụp snapshot tại thời điểm đó.
+- Các invoke sau **restore** nguyên trạng thái đã chụp: biến static, đối tượng đã tạo, seed Random... đều y hệt.
+- {{UUID.randomUUID()}} gọi trong init trả cùng một giá trị ở mọi lần restore → trùng orderId.
+
+### Cách sửa đúng
+- Sinh giá trị cần **duy nhất mỗi lần** bên trong {{handler}} (mỗi invoke), không phải trong init.
+- Với trạng thái cần làm mới trước mỗi snapshot, dùng runtime hook {{beforeCheckpoint}} (thư viện CRaC) để reset; tránh giữ kết nối mạng hay đồng hồ "cũ" trong snapshot.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ hỗ trợ Python**: SnapStart hỗ trợ Java (11/17/21) và một số runtime khác.
+- **Tự làm mới UUID**: SnapStart không can thiệp vào giá trị do code sinh ra.
+- **Làm tăng cold start**: ngược lại, SnapStart **giảm** cold start bằng cách bỏ qua phần init.
+
+> Senior tip: với SnapStart, coi init là "chỉ chạy một lần trên một máy ảo sẽ được nhân bản". Mọi giá trị phải duy nhất theo thời gian thực (UUID, timestamp, số thứ tự) phải sinh ở đường nóng của handler, không phải lúc khởi tạo.`
+},
+{
+  id: 'qz-aws-107', topic: 'aws',
+  q: 'Bạn cần vừa high availability (failover tự động) vừa muốn **tận dụng standby để đọc** bớt tải primary. Kiến trúc RDS nào đúng?',
+  options: [
+    'Multi-AZ DB instance cổ điển (1 standby): standby có thể đọc trực tiếp để giảm tải primary',
+    'Read replica: tự động failover khi primary hỏng',
+    'RDS Proxy đảm nhận việc failover thay cho Multi-AZ',
+    'Multi-AZ DB cluster: 1 writer + tối đa 2 standby **đọc được** ở các AZ khác nhau, có thể route read tới standby và failover nhanh hơn bản cổ điển'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Multi-AZ **cổ điển** chỉ có 1 standby **không đọc được**, mục đích duy nhất là failover. Multi-AZ **DB cluster** (bản mới) có 1 writer và tới 2 standby **đọc được** ở các AZ khác nhau, dùng storage kiểu cluster, cho phép chia tải đọc và failover nhanh hơn.
+
+### So sánh nhanh
+| | Multi-AZ instance (cổ điển) | Multi-AZ DB cluster |
+|---|---|---|
+| Số standby | 1, không đọc được | Tới 2, đọc được |
+| Chia tải đọc | Không | Có (route tới standby) |
+| Failover | Tự động | Tự động, thường nhanh hơn |
+| Storage | 2 bản (primary + standby) | 3 AZ, kiểu cluster |
+
+### Vì sao các phương án còn lại sai
+- **Standby cổ điển đọc được**: standby cổ điển là bản sao đồng bộ **không** phục vụ đọc.
+- **Read replica tự failover**: read replica là bản sao **bất đồng bộ**, **không** tự failover; muốn chuyển vai phải promote thủ công.
+- **RDS Proxy lo failover**: RDS Proxy chỉ là lớp connection pool và định tuyến, failover vẫn do Multi-AZ đảm nhiệm; Proxy giúp giảm thời gian app nhận kết nối mới chứ không thay thế cơ chế HA.
+
+> Senior tip: nếu chỉ cần HA thuần và không cần đọc thêm, Multi-AZ cổ điển đủ và rẻ hơn. Khi throughput đọc là nút thắt mà vẫn cần HA, Multi-AZ DB cluster (hoặc Aurora) là lựa chọn hợp lý; đừng nhầm read replica thành giải pháp HA.`
+},
+{
+  id: 'qz-aws-108', topic: 'aws', multi: true,
+  q: 'Về tính nhất quán của Amazon S3, hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'S3 có strong read-after-write cho PUT object mới và read-after-delete; nhưng khi nhiều request PUT đồng thời ghi đè cùng một key thì theo kiểu last-writer-wins, không có transaction',
+    'Sau khi PUT, LIST bucket ngay lập tức luôn thấy object mới, và S3 đảm bảo thứ tự giữa các thao tác trên nhiều object khác nhau',
+    'Tính nhất quán mạnh là theo **từng object**; S3 không cung cấp giao dịch đa object hay isolation giữa các lần ghi',
+    'Khi hai client ghi đè cùng key gần như đồng thời, S3 phát hiện xung đột và trả 409 cho một bên',
+    'Bật versioning khiến một GET trả về nhiều phiên bản cùng lúc'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** từ 2020 S3 có **strong read-after-write** cho object (và cả list), nhưng tính nhất quán là **per-object**, không có transaction/isolation đa object; ghi đè đồng thời theo last-writer-wins.
+
+### Vì sao hai phát biểu đúng
+- **Phát biểu 1**: PUT xong GET thấy ngay object mới; DELETE xong GET trả 404. Nhưng hai PUT cùng key song song thì bản ghi sau cùng thắng, S3 không sắp thứ tự theo "ý định".
+- **Phát biểu 3**: S3 nhất quán ở mức object; không có BEGIN/COMMIT nhiều object, không cách ly (isolation) như DB. Muốn nguyên tử đa object phải tự thiết kế (ví dụ manifest trỏ tới các object, hoặc dùng DynamoDB cho metadata).
+
+### Vì sao các phương án còn lại sai
+- **LIST + thứ tự đa object**: LIST cũng nhất quán mạnh, nhưng S3 **không** đảm bảo thứ tự giữa các thao tác trên nhiều object — mệnh đề sai ở phần thứ tự.
+- **Trả 409 khi ghi đè**: mặc định S3 last-writer-wins, không báo xung đột. (S3 có hỗ trợ {{If-Match}} theo ETag để chống ghi đè ngoài ý muốn, nhưng đó là tuỳ chọn, không phải mặc định.)
+- **Versioning trả nhiều bản**: GET chỉ trả một phiên bản (mới nhất) trừ khi bạn chỉ định {{versionId}}; chỉ {{list-object-versions}} mới thấy nhiều bản.
+
+> Senior tip: đừng dùng S3 làm nơi cần transaction đa object. Mẫu an toàn: ghi object dữ liệu + ghi metadata con trỏ (versionId/ETag) vào DynamoDB có điều kiện, để "commit" chỉ là một lần ghi metadata.`
+},
+{
+  id: 'qz-aws-109', topic: 'aws',
+  q: 'Một task ECS Fargate: ECS agent cần pull image từ ECR và đẩy log lên CloudWatch; code Java trong container cần gọi DynamoDB. Cấp quyền IAM thế nào cho đúng?',
+  options: [
+    'execution role cho ECS agent (pull image ECR, đẩy log CloudWatch, đọc secret khai báo trong task definition); task role cho code app gọi DynamoDB',
+    'Gắn mọi quyền vào task role, để execution role trống',
+    'Gắn mọi quyền vào execution role, app dùng chung role đó',
+    'Lưu access key trong biến môi trường của container cho cả hai nhu cầu'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** ECS tách **hai** role: **execution role** do ECS agent/Fargate dùng cho hạ tầng (pull image, log, đọc secret trong task def), **task role** do **code ứng dụng** trong container dùng để gọi AWS API.
+
+### Phân vai
+- **Execution role**: gắn {{AmazonECSTaskExecutionRolePolicy}} — ECR pull, CloudWatch Logs, SSM/Secrets Manager cho secret tham chiếu trong task definition.
+- **Task role**: policy tối thiểu cho đúng API app cần (ví dụ {{dynamodb:GetItem}} trên đúng bảng). App lấy credential tạm qua metadata endpoint, không cần access key.
+
+### Vì sao các phương án còn lại sai
+- **Mọi quyền vào task role, execution trống**: agent không pull được image và không ghi được log → task không khởi động.
+- **Mọi quyền vào execution role**: vi phạm least-privilege; code app không nên dùng role của hạ tầng, và app truy cập credential qua task role chứ không phải execution role.
+- **Access key trong biến môi trường**: credential dài hạn lộ trong image/log/task def; đúng chuẩn là role tạm thời.
+
+> Senior tip: task role và execution role là hai câu hỏi review khác nhau. Một task chạy được nhưng app {{AccessDenied}} trên DynamoDB gần như luôn do code dùng nhầm execution role hoặc task role thiếu policy.`
+},
+{
+  id: 'qz-aws-110', topic: 'aws',
+  q: 'Private subnet (không NAT) cần gọi S3 và SQS mà không ra internet. Chọn loại VPC endpoint nào cho đúng và tiết kiệm chi phí?',
+  options: [
+    'Cả S3 và SQS đều dùng Interface endpoint',
+    'Cả S3 và SQS đều dùng Gateway endpoint',
+    'S3 dùng Gateway endpoint (miễn phí, trỏ qua route table); SQS dùng Interface endpoint (PrivateLink, tạo ENI, tính phí theo giờ và dữ liệu)',
+    'VPC endpoint chỉ để mã hóa, không giúp tránh NAT'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** **Gateway endpoint** chỉ dành cho S3 và DynamoDB, **miễn phí**, hoạt động bằng route table. **Interface endpoint** (AWS PrivateLink) cho hầu hết dịch vụ còn lại (SQS, Secrets Manager, KMS, CloudWatch Logs...), tạo ENI trong subnet và **tính phí** theo giờ và dữ liệu.
+
+### Vì sao chọn như vậy
+- S3 + Gateway: thêm route {{vpce-...}} trỏ tới S3 trong route table của subnet; traffic đi trong mạng AWS, không qua NAT, không phí endpoint.
+- SQS + Interface: tạo ENI ở mỗi AZ, bật Private DNS để {{sqs.<region>.amazonaws.com}} trỏ về ENI; trả phí ENI nhưng đổi lại private hoàn toàn.
+
+### Vì sao các phương án còn lại sai
+- **Cả hai Interface**: S3 vẫn có interface endpoint, nhưng gateway rẻ hơn nhiều (miễn phí) → không tối ưu chi phí.
+- **Cả hai Gateway**: SQS **không** hỗ trợ gateway endpoint.
+- **Chỉ để mã hóa**: mục đích chính là **giữ traffic trong mạng AWS**, tránh NAT/internet; mã hóa là do TLS, không phải do endpoint.
+
+> Senior tip: gateway endpoint cho S3/DynamoDB gần như luôn rẻ hơn interface. Khi hoá đơn NAT cao, kiểm tra xem đã có gateway endpoint cho S3 chưa trước khi nghĩ tới interface.`
+},
+{
+  id: 'qz-aws-111', topic: 'aws', multi: true,
+  q: 'Về CloudWatch alarm, ba phát biểu nào đúng? (Chọn 3)',
+  options: [
+    'treatMissingData có thể đặt breaching, notBreaching, ignore hoặc missing; với metric không liên tục (ví dụ số lỗi), chọn sai giá trị này gây báo nhầm hoặc bỏ sót',
+    'CloudWatch alarm mặc định coi dữ liệu thiếu (missing) là breaching',
+    'Một alarm chỉ xét đúng một datapoint, không thể yêu cầu M trên N datapoints',
+    'Metric math cho phép đặt alarm trên biểu thức nhiều metric, ví dụ tỷ lệ lỗi = errors/requests',
+    'Composite alarm kết hợp nhiều alarm bằng điều kiện AND/OR để giảm tiếng ồn, chỉ báo khi tổ hợp xảy ra'
+  ],
+  answer: [0, 3, 4],
+  explain: `**Tóm tắt:** CloudWatch alarm xử lý được **dữ liệu thiếu** (treatMissingData), **M trên N datapoints**, **metric math** và **composite alarm** — đây là các công cụ chính để giảm báo nhầm.
+
+### Vì sao ba phát biểu đúng
+- **Phát biểu 1**: metric rời rạc (số lỗi 5xx) có lúc không có datapoint; {{treatMissingData=breaching}} coi trống là vi phạm, {{notBreaching}} coi là an toàn, {{missing}} giữ nguyên đánh giá cũ — ảnh hưởng trực tiếp tới báo động.
+- **Phát biểu 4**: {{errors / requests}} tạo metric ảo; alarm trên tỷ lệ lỗi ổn định hơn alarm trên số tuyệt đối khi traffic dao động mạnh.
+- **Phát biểu 5**: composite alarm dùng {{ALARM(...)}} và {{OK(...)}} để chỉ page khi nhiều điều kiện cùng đúng, giảm alert đơn lẻ gây nhiễu.
+
+### Vì sao các phương án còn lại sai
+- **Mặc định missing là breaching**: mặc định là {{missing}}, không phải breaching.
+- **Chỉ một datapoint**: alarm hỗ trợ {{Datapoints to alarm}} (M của N), rất dùng để tránh nhảy số một điểm rồi tắt.
+
+> Senior tip: với metric hiếm, đặt {{treatMissingData=notBreaching}} kèm {{Datapoints to alarm}} để tránh "im lặng rồi réo". Với ngưỡng tương đối (tỷ lệ), luôn dùng metric math thay vì số đếm thô.`
+},
+{
+  id: 'qz-aws-112', topic: 'aws',
+  q: 'Bạn sửa bug consumer rồi muốn **chạy lại** (replay) dữ liệu đã xử lý. So sánh SQS và Kinesis, phát biểu nào đúng?',
+  options: [
+    'SQS lưu message tối đa 14 ngày và cho replay tới 365 ngày',
+    'Kinesis Data Streams giữ record theo thời gian (mặc định 24 giờ, kéo dài tối đa 365 ngày) và cho nhiều consumer đọc lại cùng record; SQS xóa message khi consumer xóa nên không replay tự nhiên',
+    'Cả SQS và Kinesis đều xóa record ngay khi có consumer đọc lần đầu',
+    'SQS là lựa chọn tốt nhất để replay vì message không bao giờ bị xóa'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Kinesis lưu record **theo thời gian** và cho **đọc lại (replay)** nhiều lần bởi nhiều consumer — rất hợp khi cần chạy lại. SQS là **hàng đợi**: message bị xóa khi consumer xử lý xong, không có replay tự nhiên.
+
+### Khác biệt cốt lõi
+- **SQS**: retention mặc định 4 ngày, tối đa 14 ngày; message "biến mất" khi bị DeleteMessage. Muốn chạy lại phải tự lưu bản sao (outbox, event store).
+- **Kinesis**: retention mặc định 24 giờ, kéo dài tới 365 ngày; record **không** bị xóa khi đọc, nhiều consumer đọc lại độc lập theo chỉ số dòng (sequence number).
+
+### Vì sao các phương án còn lại sai
+- **SQS replay 365 ngày**: SQS tối đa 14 ngày, không có replay.
+- **Cả hai xóa khi đọc lần đầu**: SQS không xóa khi đọc (chỉ ẩn trong visibility timeout); Kinesis không xóa khi đọc.
+- **SQS tốt nhất để replay**: ngược lại, SQS không có replay; đây là điểm mạnh của Kinesis.
+
+> Senior tip: cần replay cộng nhiều consumer đọc độc lập thì chọn Kinesis (hoặc Kafka). Cần hàng đợi công việc, ack/xóa, retry thì chọn SQS. Nếu dùng SQS mà vẫn muốn replay, hãy ghi event ra một store riêng (S3 hoặc EventBridge archive).`
+},
+{
+  id: 'qz-aws-113', topic: 'aws',
+  q: 'Một EventBridge rule trỏ tới Lambda; một số event làm target lỗi và bị mất. Muốn không mất event và chạy lại sau khi sửa. Tính năng nào của EventBridge giải quyết?',
+  options: [
+    'EventBridge không có cơ chế lưu event lỗi, phải tự xây',
+    'Bắt buộc chuyển rule sang SNS fan-out mới lưu được event',
+    'Dùng SQS FIFO queue làm target duy nhất là đủ, không cần archive',
+    'Bật Archive cho event bus và cấu hình dead-letter queue cho target; event lỗi vào DLQ, archive cho phép replay lại các event đã đi qua bus'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** EventBridge có **archive** (lưu event đã đi qua bus để **replay**) và **dead-letter queue (DLQ)** cho target (SQS) chứa event gửi thất bại. Kết hợp hai thứ này giúp không mất event và chạy lại được.
+
+### Cơ chế
+- **Archive**: bật cho event bus, lọc theo event pattern, lưu event trong thời gian cấu hình; có thể {{StartReplay}} để gửi lại các event cũ tới bus, target sẽ xử lý lại.
+- **DLQ trên target**: nếu target (Lambda) trả lỗi sau các lần retry, event được đẩy vào SQS DLQ để điều tra và xử lý bù, thay vì biến mất.
+
+### Vì sao các phương án còn lại sai
+- **Không có cơ chế lưu**: sai, archive cộng DLQ là tính năng chính thức.
+- **Chuyển sang SNS**: SNS không lưu event để replay; đây không phải cách giải quyết.
+- **Chỉ SQS FIFO là đủ**: SQS FIFO không tự lưu event của EventBridge; vẫn cần archive để replay và DLQ để giữ event lỗi.
+
+> Senior tip: bật archive cho bus quan trọng (có SLA) và luôn đặt DLQ cho target. Khi replay, đảm bảo consumer idempotent vì event cũ có thể đã được xử lý một phần.`
+},
 { id: 'qz-ai-061', topic: 'ai',
   q: 'Trong RAG, bước chunking chia tài liệu dài thành các đoạn nhỏ trước khi embed. Làm sao chọn kích thước chunk phù hợp?',
   options: [
