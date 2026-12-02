@@ -3,7 +3,7 @@
 
 // ===================== core =====================
 {
-  id: 'qz-core-007', topic: 'core',
+  id: 'qz-core-007', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 static int f() {
@@ -40,7 +40,7 @@ System.out.println(f() + " " + g());
 > Senior tip: {{return}}/{{throw}} trong {{finally}} là lỗi dễ gặp làm mất exception gốc trên production (log thiếu stack trace, giao dịch tưởng thành công). Bật {{-Xlint:all -Werror}} hoặc rule Sonar/ErrorProne ({{FinallyThrows}}, {{ReturnFromFinallyBlock}}) để chặn ngay trong CI.`
 },
 {
-  id: 'qz-core-008', topic: 'core',
+  id: 'qz-core-008', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 String a = "hello";
@@ -71,7 +71,7 @@ System.out.println((a == b) + " " + (a == c) + " " + (a == d)
 > Senior tip: so sánh String bằng {{==}} rất dễ gây lỗi vì kết quả phụ thuộc vào {{final}} hay không, thời điểm biên dịch. Trong code thật luôn dùng {{equals}}. Câu này chỉ để hiểu cơ chế pool và constant folding.`
 },
 {
-  id: 'qz-core-009', topic: 'core',
+  id: 'qz-core-009', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 static void change(StringBuilder sb, int n, String s) {
@@ -105,7 +105,7 @@ System.out.println(sb + " " + n + " " + s);
 > Senior tip: bug hay gặp là cố "trả về" bằng cách gán lại tham số. Hãy coi tham số như {{final}} và trả kết quả qua {{return}} (hoặc sửa rõ ràng qua object thay đổi được mà bạn thiết kế).`
 },
 {
-  id: 'qz-core-010', topic: 'core',
+  id: 'qz-core-010', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 class Parent {
@@ -148,7 +148,7 @@ Gộp lại: A D + B C E F + B C E F = **A D B C E F B C E F**.
 > Senior tip: nếu constructor của lớp cha gọi một method bị lớp con ghi đè (override), method đó có thể chạy khi field của con chưa được gán → dễ ra {{null}}/0. Vì vậy tránh gọi method có thể override trong constructor.`
 },
 {
-  id: 'qz-core-011', topic: 'core',
+  id: 'qz-core-011', topic: 'core', level: 'senior',
   q: `Bạn lưu số tiền vào {{HashSet}} và {{TreeSet}}. Đoạn code sau in ra gì?
 ~~~java
 BigDecimal a = new BigDecimal("1.0");
@@ -182,7 +182,7 @@ System.out.println(a.equals(b) + " " + a.compareTo(b)
 > Senior tip: trong tiền tệ hãy chuẩn hóa scale trước khi so sánh/lưu (ví dụ {{setScale(2, RoundingMode.HALF_UP)}}) và thường dùng {{compareTo}} cho so sánh giá trị. Cẩn thận {{stripTrailingZeros()}} có thể làm scale thay đổi khó lường khi in/log.`
 },
 {
-  id: 'qz-core-012', topic: 'core',
+  id: 'qz-core-012', topic: 'core', level: 'mid',
   q: `Với các overload sau, đoạn code in ra gì?
 ~~~java
 static void m(long x)    { System.out.print("long "); }
@@ -221,7 +221,7 @@ Java chọn overload theo **ba pha** (JLS 15.12.2), ưu tiên pha trước:
 > Senior tip: bẫy thật: {{List<Integer>.remove(i)}} khi {{i}} là {{int}} sẽ gọi {{remove(int index)}} ở pha 1, không phải {{remove(Object)}} — dễ xoá nhầm phần tử. Cần xoá theo giá trị thì truyền {{Integer}} hoặc {{Integer.valueOf(i)}}.`
 },
 {
-  id: 'qz-core-013', topic: 'core', multi: true,
+  id: 'qz-core-013', topic: 'core', level: 'senior', multi: true,
   q: `Class cha khai báo {{public void load() throws IOException}}. Ở subclass, những khai báo override nào **biên dịch được**? (Chọn 2)`,
   options: [
     `public void load() throws Exception`,
@@ -251,7 +251,7 @@ Vì vậy: {{public void load()}} (bỏ throws) hợp lệ. {{public void load()
 > Senior tip: nhiều framework (Spring, JPA) ưu tiên unchecked exception để interface có thể mở rộng mà không phá mọi implementation. Khi thiết kế API public, cân nhắc kỹ vì thêm checked exception sau này là breaking change.`
 },
 {
-  id: 'qz-core-014', topic: 'core',
+  id: 'qz-core-014', topic: 'core', level: 'senior',
   q: `Bạn cần một method generic sao cho cả hai lời gọi {{copy(List<Integer> src, List<Number> dst)}} và {{copy(List<Double> src, List<Object> dst)}} đều biên dịch, và trong thân method đọc được phần tử từ {{src}} rồi {{add}} vào {{dst}}. Chữ ký nào đúng?`,
   options: [
     `static <T> void copy(List<T> src, List<T> dst)`,
@@ -277,7 +277,7 @@ Với {{copy(List<Integer> src, List<Number> dst)}}: compiler suy ra {{T = Integ
 > Senior tip: đặt wildcard ở **tham số** API để caller linh hoạt; tránh trả về kiểu wildcard. Xem {{Stream.flatMap}}, {{Comparator.comparing}} để quen PECS.`
 },
 {
-  id: 'qz-core-015', topic: 'core',
+  id: 'qz-core-015', topic: 'core', level: 'senior',
   q: `Class {{Point}} override {{equals}} nhưng **quên override {{hashCode}}**. Đoạn code sau thường in ra gì?
 ~~~java
 class Point {
@@ -315,7 +315,7 @@ Contract: {{a.equals(b)}} ⇒ {{a.hashCode() == b.hashCode()}}. Vi phạm làm m
 > Senior tip: dùng {{record}} cho value object để equals/hashCode được sinh tự động và luôn khớp nhau. Với class thường, sinh bằng IDE/Lombok và thêm test bằng EqualsVerifier. Bug này hay lộ ra trên production dưới dạng "cache hit rate 0%" hoặc "dedupe không chạy".`
 },
 {
-  id: 'qz-core-016', topic: 'core',
+  id: 'qz-core-016', topic: 'core', level: 'senior',
   q: `Class {{Cache}} (giữ vài trăm MB dữ liệu) tạo các object {{Entry}} là **non-static inner class**, rồi đẩy Entry vào một registry {{static}} sống suốt đời ứng dụng. Heap dump cho thấy hàng trăm instance {{Cache}} không được thu hồi dù code đã bỏ mọi tham chiếu tới chúng. Nguyên nhân khả dĩ nhất?`,
   options: [
     `Mỗi Entry giữ tham chiếu ngầm tới instance Cache bao ngoài (field this$0), registry static giữ Entry nên kéo theo cả Cache`,
@@ -341,7 +341,7 @@ Chỉ cần một Entry còn sống là cả Cache không được GC. Sửa: kh
 > Senior tip: anonymous class và lambda trong method instance có dùng {{this}} (hoặc field) cũng capture outer instance. Trong heap dump (Eclipse MAT), chạy "Path to GC Roots" trên object Cache sẽ thấy ngay {{this$0}}. Quy tắc Effective Java: nested class mặc định nên là {{static}} trừ khi thực sự cần outer instance.`
 },
 {
-  id: 'qz-core-017', topic: 'core', multi: true,
+  id: 'qz-core-017', topic: 'core', level: 'lead', multi: true,
   q: `Code review class sau, được tuyên bố là immutable. Những điểm nào khiến nó **không thực sự bất biến**? (Chọn 3)
 ~~~java
 public final class Order {
@@ -381,7 +381,7 @@ Immutable thật cần: class {{final}}, field {{private final}}, **defensive co
 > Senior tip: dùng {{record}} + {{List.copyOf}} trong compact constructor + kiểu thời gian {{java.time}} là cách nhanh nhất để có immutable thật. Nhớ rằng record chỉ bất biến **nông** (shallow): record chứa {{ArrayList}} vẫn bị sửa từ bên ngoài nếu không copy.`
 },
 {
-  id: 'qz-core-018', topic: 'core',
+  id: 'qz-core-018', topic: 'core', level: 'senior',
   q: `Job chạy lúc 02:30 hằng ngày theo {{ZoneId.of("America/New_York")}}. Ngày 2025-03-09 là ngày chuyển sang giờ mùa hè (đồng hồ nhảy từ 02:00 lên 03:00). Lời gọi sau trả về gì?
 ~~~java
 ZonedDateTime t = ZonedDateTime.of(
@@ -408,7 +408,7 @@ Với **overlap** (mùa thu, 01:30 xuất hiện hai lần), mặc định chọ
 > Senior tip: scheduler dùng giờ địa phương sẽ **chạy hai lần** hoặc **bỏ lỡ** job ở ngày đổi giờ (Spring {{@Scheduled(cron, zone)}} cũng phải xử lý chuyện này). Với job quan trọng (đối soát, tính lãi), lên lịch theo UTC hoặc chọn giờ ngoài khoảng 01:00–03:00. Lưu thời điểm trong DB dưới dạng {{Instant}}/{{timestamptz}}, chỉ quy đổi sang zone khi hiển thị.`
 },
 {
-  id: 'qz-core-019', topic: 'core',
+  id: 'qz-core-019', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 enum Status { NEW, PAID, SHIPPED }
@@ -439,7 +439,7 @@ System.out.println(m.keySet() + " " + Status.valueOf("PAID").ordinal());
 > Senior tip: **không bao giờ lưu {{ordinal()}} xuống DB** (JPA {{EnumType.ORDINAL}} là mặc định của {{@Enumerated}}!). Chỉ cần ai đó chèn hằng mới vào giữa enum là toàn bộ dữ liệu cũ bị hiểu sai nghĩa. Dùng {{@Enumerated(EnumType.STRING)}} hoặc một mã cố định do bạn định nghĩa kèm {{AttributeConverter}}.`
 },
 {
-  id: 'qz-core-020', topic: 'core', multi: true,
+  id: 'qz-core-020', topic: 'core', level: 'senior', multi: true,
   q: `Class {{C}} không biên dịch được vì xung đột default method. Những cách sửa nào hợp lệ? (Chọn 2)
 ~~~java
 interface A { default String hi() { return "A"; } }
@@ -472,7 +472,7 @@ Quy tắc giải xung đột default method:
 
 // ===================== collections =====================
 {
-  id: 'qz-collections-007', topic: 'collections',
+  id: 'qz-collections-007', topic: 'collections', level: 'mid',
   q: `Đoạn code sau cho kết quả gì?
 ~~~java
 List<Integer> list = new ArrayList<>(List.of(1, 2, 3, 4));
@@ -505,7 +505,7 @@ Diễn biến: sau khi trả về 3, {{cursor = 3}}. {{list.remove(x)}} xoá ph�
 > Senior tip: fail-fast là **best-effort**, Javadoc nói rõ không được dựa vào nó để đảm bảo đúng đắn. Code này "chạy được" trong test nhưng sẽ nổ CME khi dữ liệu đổi. Luôn dùng {{list.removeIf(...)}} hoặc {{Iterator.remove()}}.`
 },
 {
-  id: 'qz-collections-008', topic: 'collections',
+  id: 'qz-collections-008', topic: 'collections', level: 'mid',
   q: `Đoạn code sau cho kết quả gì?
 ~~~java
 String[] arr = {"a", "b", "c"};
@@ -538,7 +538,7 @@ l.add("d");
 > Senior tip: bẫy thứ hai là gọi {{Arrays.asList}} với một mảng {{int[]}} hai phần tử sẽ cho ra {{List<int[]>}} có **1 phần tử** (mảng primitive không được box). Cần list sửa được thì {{new ArrayList<>(Arrays.asList(arr))}}; cần list bất biến thì {{List.of(arr)}}.`
 },
 {
-  id: 'qz-collections-009', topic: 'collections',
+  id: 'qz-collections-009', topic: 'collections', level: 'mid',
   q: `Bạn biết trước sẽ nạp đúng 100.000 entry vào một {{HashMap}} và muốn **không xảy ra lần resize nào**, giữ load factor mặc định. Trên Java 21, cách khai báo nào đúng?`,
   options: [
     `new HashMap<>(100_000)`,
@@ -560,7 +560,7 @@ Tham số constructor {{HashMap(int)}} là **capacity của bảng**, không ph�
 > Senior tip: trước Java 19, Guava có {{Maps.newHashMapWithExpectedSize}}. Pre-size quan trọng khi map rất lớn hoặc tạo liên tục trong hot path; với map nhỏ, lợi ích không đáng kể. Đừng dùng {{loadFactor = 1.0}} để "tiết kiệm": chuỗi va chạm dài hơn, get chậm hơn.`
 },
 {
-  id: 'qz-collections-010', topic: 'collections',
+  id: 'qz-collections-010', topic: 'collections', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 record Emp(String name, int age) {}
@@ -591,7 +591,7 @@ System.out.println(s.size() + " " + s.contains(new Emp("Zed", 30)));
 > Senior tip: comparator nên **nhất quán với equals**; nếu sort theo trường không unique thì thêm tie-breaker: {{comparingInt(Emp::age).thenComparing(Emp::name)}}. Bug thật: dùng TreeSet để "khử trùng và sắp xếp" giao dịch theo thời gian, hai giao dịch cùng millisecond bị mất một cái mà không có lỗi nào.`
 },
 {
-  id: 'qz-collections-011', topic: 'collections',
+  id: 'qz-collections-011', topic: 'collections', level: 'senior',
   q: `Bạn dựng LRU cache dung lượng 2 bằng {{LinkedHashMap}}. Đoạn code sau in ra gì?
 ~~~java
 Map<String, Integer> lru = new LinkedHashMap<>(16, 0.75f, true) {
@@ -628,7 +628,7 @@ System.out.println(lru.keySet());
 > Senior tip: LinkedHashMap LRU **không thread-safe**, và ở chế độ access-order thì ngay cả {{get}} cũng là thao tác ghi (sửa liên kết), nên bọc {{synchronizedMap}} sẽ thành nút cổ chai. Production nên dùng Caffeine (W-TinyLFU, hit rate tốt hơn LRU, có TTL, metrics).`
 },
 {
-  id: 'qz-collections-012', topic: 'collections',
+  id: 'qz-collections-012', topic: 'collections', level: 'senior',
   q: `Cần lấy **top 100 sản phẩm bán chạy nhất** từ một luồng 50 triệu bản ghi (đọc tuần tự, không vừa bộ nhớ). Cách nào đúng và hiệu quả?`,
   options: [
     `PriorityQueue min-heap giữ tối đa 100 phần tử; vượt 100 thì poll() phần tử nhỏ nhất. Thời gian O(n log 100), bộ nhớ O(100)`,
@@ -658,7 +658,7 @@ Mỗi thao tác O(log K) → tổng O(n log K), bộ nhớ chỉ O(K). Có thể
 > Senior tip: ở quy mô phân tán (nhiều partition Kafka), mỗi node tính top-K cục bộ rồi merge K×N ứng viên. Nếu chấp nhận xấp xỉ với dữ liệu vô hạn, dùng Count-Min Sketch + heap (heavy hitters).`
 },
 {
-  id: 'qz-collections-013', topic: 'collections', multi: true,
+  id: 'qz-collections-013', topic: 'collections', level: 'senior', multi: true,
   q: `Cần xoá mọi đơn hàng có trạng thái {{CANCELLED}} khỏi một {{ArrayList<Order>}} (chỉ một thread truy cập). Những cách nào **đúng**? (Chọn 2)`,
   options: [
     `Duyệt for-each và gọi list.remove(o) khi gặp đơn CANCELLED`,
@@ -682,7 +682,7 @@ Mỗi thao tác O(log K) → tổng O(n log K), bộ nhớ chỉ O(K). Có thể
 > Senior tip: trong review, coi "sửa collection khi đang duyệt" là red flag. Nếu cần vừa lọc vừa giữ list gốc, tạo list mới bằng {{stream().filter(...).toList()}}. Với Map: {{map.entrySet().removeIf(e -> ...)}} hoặc {{map.values().removeIf(...)}}.`
 },
 {
-  id: 'qz-collections-014', topic: 'collections', multi: true,
+  id: 'qz-collections-014', topic: 'collections', level: 'senior', multi: true,
   q: `Code review thấy thuật toán DFS (single-thread) dùng {{Stack<Node>}}. Bạn đề xuất thay bằng {{ArrayDeque<Node>}}. Những lập luận nào **đúng**? (Chọn 2)`,
   options: [
     `Stack kế thừa Vector nên mọi method đều synchronized, tốn chi phí khoá vô ích; ArrayDeque không đồng bộ và nhanh hơn`,
@@ -706,7 +706,7 @@ Mỗi thao tác O(log K) → tổng O(n log K), bộ nhớ chỉ O(K). Có thể
 > Senior tip: tương tự, {{Vector}}, {{Hashtable}}, {{StringBuffer}} là di sản đồng bộ thô; trong code mới chọn bản không đồng bộ, và khi cần concurrency thì chọn cấu trúc trong {{java.util.concurrent}} được thiết kế cho việc đó.`
 },
 {
-  id: 'qz-collections-015', topic: 'collections',
+  id: 'qz-collections-015', topic: 'collections', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 List<String> src = new ArrayList<>(List.of("a", "b"));
@@ -736,7 +736,7 @@ System.out.println(view.size() + " " + copy.size());
 > Senior tip: khi trả collection từ API, {{unmodifiableList}} chỉ đủ nếu bạn kiểm soát list gốc; nếu list gốc nhận từ caller thì phải {{List.copyOf}}. Lưu ý {{List.copyOf}}/{{List.of}} **cấm null** (NPE, kể cả {{contains(null)}}), còn {{unmodifiableList}} chấp nhận null.`
 },
 {
-  id: 'qz-collections-016', topic: 'collections', multi: true,
+  id: 'qz-collections-016', topic: 'collections', level: 'senior', multi: true,
   q: `Dữ liệu đầu vào có thể chứa {{null}}. Những thao tác nào chạy **không ném exception**? (Chọn 3)`,
   options: [
     `new HashMap<String, Integer>().put(null, 1)`,
@@ -762,7 +762,7 @@ System.out.println(view.size() + " " + copy.size());
 > Senior tip: khi migrate {{HashMap}} sang {{ConcurrentHashMap}} để "sửa lỗi thread-safety", code cũ có {{put(k, null)}} sẽ nổ NPE trên production. Grep trước các chỗ put có thể null và dùng {{Optional}} hoặc sentinel object.`
 },
 {
-  id: 'qz-collections-017', topic: 'collections',
+  id: 'qz-collections-017', topic: 'collections', level: 'mid',
   q: `Service cần giữ **10 triệu id kiểu long** trong bộ nhớ để kiểm tra tồn tại (JVM 64-bit, compressed oops). Dùng {{HashSet<Long>}} tốn khoảng bao nhiêu heap, và lựa chọn tốt hơn là gì?`,
   options: [
     `Khoảng 80 MB vì mỗi long 8 byte, HashSet không tốn thêm đáng kể`,
@@ -790,7 +790,7 @@ Tổng ~62 byte × 10 triệu ≈ **600 MB**, gấp ~7 lần dữ liệu thật 
 > Senior tip: con số này hay xuất hiện trong heap dump: {{java.lang.Long}} và {{HashMap$Node}} đứng đầu histogram. Trước khi tăng {{-Xmx}}, hãy hỏi "có thể lưu primitive không?". Với tập id cần chia sẻ giữa nhiều instance thì cân nhắc Redis set hoặc Bloom filter (chấp nhận false positive).`
 },
 {
-  id: 'qz-collections-018', topic: 'collections',
+  id: 'qz-collections-018', topic: 'collections', level: 'senior',
   q: `Màn hình bảng xếp hạng cần sắp theo điểm giảm dần, người **chưa có điểm (null)** xếp cuối. Đoạn code sau in ra gì?
 ~~~java
 record P(String name, Integer score) {}
@@ -820,7 +820,7 @@ System.out.println(ps.stream().map(P::name).toList());
 > Senior tip: bẫy kinh điển là {{comparing(P::score).reversed().thenComparing(P::name)}} vs {{comparing(P::score, reverseOrder()).thenComparing(P::name)}}: {{reversed()}} đảo **toàn bộ chuỗi comparator phía trước nó**, dễ đảo nhầm tiêu chí phụ. {{List.sort}} dùng TimSort ổn định, nên sắp nhiều lần theo tiêu chí khác nhau vẫn giữ thứ tự tương đối của phần tử bằng nhau.`
 },
 {
-  id: 'qz-collections-019', topic: 'collections',
+  id: 'qz-collections-019', topic: 'collections', level: 'senior',
   q: `Unit test so sánh {{Set.of("a", "b", "c").toString()}} với chuỗi cố định {{"[a, b, c]"}}. Trên máy dev pass, trên CI lúc pass lúc fail dù không đổi code. Nguyên nhân?`,
   options: [
     `Set.of/Map.of cố ý xáo thứ tự duyệt bằng một salt ngẫu nhiên chọn mỗi lần khởi động JVM`,
@@ -842,7 +842,7 @@ Các immutable collection từ {{Set.of}}/{{Map.of}} (Java 9+) tính vị trí p
 > Senior tip: HashMap/HashSet thường cho thứ tự ổn định nên test "vô tình" pass, rồi gãy khi nâng JDK hoặc đổi capacity. Test nên so sánh theo ngữ nghĩa: {{assertEquals(Set.of(...), actual)}}, JSONAssert/AssertJ {{containsExactlyInAnyOrder}}; cần thứ tự thì dùng {{LinkedHashMap}}/{{TreeMap}} hoặc Jackson {{ORDER_MAP_ENTRIES_BY_KEYS}}.`
 },
 {
-  id: 'qz-collections-020', topic: 'collections',
+  id: 'qz-collections-020', topic: 'collections', level: 'senior',
   q: `Service đọc 1 triệu dòng vào {{ArrayList<Row>}}, rồi lưu {{bigList.subList(0, 10)}} vào một cache sống lâu để hiển thị "10 dòng mới nhất". Heap cứ tăng sau mỗi lần nạp. Nguyên nhân?`,
   options: [
     `subList copy 10 phần tử nhưng ArrayList gốc không bao giờ tự trimToSize`,
@@ -867,7 +867,7 @@ Sửa: {{cache.put(key, List.copyOf(bigList.subList(0, 10)))}} hoặc {{new Arra
 
 // ===================== modern =====================
 {
-  id: 'qz-modern-007', topic: 'modern',
+  id: 'qz-modern-007', topic: 'modern', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 Stream.of("a", "bb", "ccc", "dddd")
@@ -901,7 +901,7 @@ Sau đó {{ifPresent}} in {{r:BB}}.
 > Senior tip: đừng đặt side effect quan trọng (ghi log audit, cập nhật state) trong {{peek}}/{{map}}: số lần chạy phụ thuộc short-circuit và tối ưu của JDK. Ví dụ {{List.of(1,2,3).stream().peek(log::info).count()}} trên Java 9+ không in gì vì count tính thẳng từ size.`
 },
 {
-  id: 'qz-modern-008', topic: 'modern',
+  id: 'qz-modern-008', topic: 'modern', level: 'mid',
   q: `Record sau dùng compact constructor để chuẩn hoá dữ liệu. Đoạn code in ra gì?
 ~~~java
 record Range(int lo, int hi) {
@@ -933,7 +933,7 @@ Record sinh {{equals}} so sánh **từng component** → hai Range (1, 5) bằng
 > Senior tip: compact constructor là chỗ đặt validation và normalization ({{Objects.requireNonNull}}, {{List.copyOf}} cho component kiểu collection, trim chuỗi). Nhưng tránh hoán đổi âm thầm như ví dụ trong code nghiệp vụ: ném {{IllegalArgumentException}} thường rõ ràng hơn là "tự sửa" dữ liệu sai.`
 },
 {
-  id: 'qz-modern-009', topic: 'modern',
+  id: 'qz-modern-009', topic: 'modern', level: 'senior',
   q: `Module A khai báo {{sealed interface Payment permits Card, Wallet}}. Module B có {{switch}} pattern matching **exhaustive, không có default** trên Payment. Team thêm {{record Crypto}} vào danh sách permits, build và deploy lại A nhưng **không biên dịch lại B** (vẫn dùng jar cũ). Khi B nhận một Crypto lúc runtime (Java 21), điều gì xảy ra?`,
   options: [
     `B ném MatchException, vì compiler đã chèn một nhánh ngầm cho trường hợp không khớp`,
@@ -956,7 +956,7 @@ Nếu biên dịch lại B, compiler sẽ báo lỗi "the switch expression does
 > Senior tip: đó là lý do sealed hierarchy công khai qua ranh giới module/thư viện là một **cam kết API**: thêm subtype là breaking change với mọi consumer dùng switch exhaustive. Trong microservices, đừng chia sẻ sealed type qua thư viện chung nếu các service deploy độc lập; dùng DTO có trường type + default an toàn.`
 },
 {
-  id: 'qz-modern-010', topic: 'modern',
+  id: 'qz-modern-010', topic: 'modern', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 Optional<String> name = Optional.of("  ");
@@ -990,7 +990,7 @@ System.out.println("[" + r + "]");
 > Senior tip: phân biệt {{or}} (trả về Optional, dùng để nối nhiều nguồn: cache → DB → default) với {{orElse}}/{{orElseGet}} (trả về giá trị). Optional hợp làm **kiểu trả về**; không nên làm field của entity, tham số method hay phần tử collection.`
 },
 {
-  id: 'qz-modern-011', topic: 'modern',
+  id: 'qz-modern-011', topic: 'modern', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 record Order(String customer, int amount) {}
@@ -1019,7 +1019,7 @@ System.out.println(m);
 > Senior tip: downstream collector là chỗ tối ưu bộ nhớ: {{groupingBy(.., counting())}}, {{summingLong}}, {{mapping(Order::id, toSet())}}, {{maxBy}} tránh việc tạo List trung gian rồi mới tính. Với dữ liệu lớn từ DB, GROUP BY trong SQL vẫn rẻ hơn kéo cả bảng lên rồi groupingBy.`
 },
 {
-  id: 'qz-modern-012', topic: 'modern',
+  id: 'qz-modern-012', topic: 'modern', level: 'mid',
   q: `Đoạn code sau chạy thế nào (Java 17)?
 ~~~java
 List<String> a = Stream.of("x", null).toList();
@@ -1054,7 +1054,7 @@ a.add("y");
 > Senior tip: khi refactor hàng loạt {{collect(Collectors.toList())}} thành {{.toList()}} (IDE gợi ý), code phía sau nào gọi {{add}}/{{sort}}/{{removeIf}} trên kết quả sẽ nổ UOE **lúc runtime**. Rà soát hoặc dùng {{Collectors.toCollection(ArrayList::new)}} khi thật sự cần sửa.`
 },
 {
-  id: 'qz-modern-013', topic: 'modern', multi: true,
+  id: 'qz-modern-013', topic: 'modern', level: 'senior', multi: true,
   q: `Những đoạn code nào **biên dịch được**? (Chọn 2)`,
   options: [
     `int count = 0; list.forEach(x -> count++);`,
@@ -1078,7 +1078,7 @@ Lambda chỉ được dùng biến local **final hoặc effectively final** (kh�
 > Senior tip: mẹo {{int[]}} biên dịch được nhưng **không thread-safe** nếu stream/forEach chạy song song. Code muốn đếm thì dùng {{stream().filter(...).count()}} hoặc reduce, tránh side effect; AtomicInteger/LongAdder chỉ khi thực sự cần đếm từ nhiều thread.`
 },
 {
-  id: 'qz-modern-014', topic: 'modern',
+  id: 'qz-modern-014', topic: 'modern', level: 'mid',
   q: `Đoạn code sau (Java 17) cho kết quả gì?
 ~~~java
 static void print(Object o) {
@@ -1110,7 +1110,7 @@ Pattern variable có **flow scoping**: biến {{s}} có mặt ở mọi chỗ m�
 > Senior tip: dạng "guard clause" này giúp bỏ cast thủ công và giảm lồng if. Kết hợp với {{&&}}: {{if (o instanceof String s && !s.isBlank())}} hợp lệ, còn {{||}} thì không ({{s}} chưa chắc được gán). Trong {{equals}}: {{return o instanceof Point p && x == p.x && y == p.y;}}.`
 },
 {
-  id: 'qz-modern-015', topic: 'modern',
+  id: 'qz-modern-015', topic: 'modern', level: 'mid',
   q: `Đoạn code sau (Java 21) in ra gì?
 ~~~java
 List<Integer> list = new ArrayList<>(List.of(1, 2, 3));
@@ -1143,7 +1143,7 @@ Java 21 thêm **Sequenced Collections** (JEP 431): {{List}}, {{Deque}}, {{Linked
 > Senior tip: trước Java 21 phải viết {{list.get(list.size() - 1)}} hay {{deque.peekLast()}}, {{linkedHashMap.entrySet().iterator().next()}}… mỗi loại một kiểu. Khi nâng cấp, chú ý class tự viết implement List có sẵn method {{getFirst()}} khác kiểu trả về có thể không biên dịch được nữa.`
 },
 {
-  id: 'qz-modern-016', topic: 'modern', multi: true,
+  id: 'qz-modern-016', topic: 'modern', level: 'senior', multi: true,
   q: `Những phát biểu nào **đúng** về method sau (Java 21)? (Chọn 2)
 ~~~java
 static String classify(Object o) {
@@ -1178,7 +1178,7 @@ static String classify(Object o) {
 > Senior tip: thứ tự case với pattern là ngữ nghĩa, không chỉ là trình bày: đặt case cụ thể/guard trước, case tổng quát sau. Khi selector là sealed interface, **tránh default** để compiler bắt được khi thêm subtype mới.`
 },
 {
-  id: 'qz-modern-017', topic: 'modern',
+  id: 'qz-modern-017', topic: 'modern', level: 'mid',
   q: `Đoạn code sau cho kết quả gì?
 ~~~java
 Stream<String> s = names.stream().filter(n -> n.startsWith("A"));
@@ -1205,7 +1205,7 @@ Stream **chỉ dùng được một lần**: sau khi một terminal operation ({
 > Senior tip: cần dùng lại pipeline thì lưu {{Supplier<Stream<String>>}} và gọi {{get()}} mỗi lần, hoặc collect ra List một lần rồi tính {{size()}} từ list. Đừng trả {{Stream}} từ repository/service rồi để nhiều nơi tiêu thụ; và stream từ {{Files.lines}}/JPA {{getResultStream}} cần đóng bằng try-with-resources.`
 },
 {
-  id: 'qz-modern-018', topic: 'modern',
+  id: 'qz-modern-018', topic: 'modern', level: 'mid',
   q: `Bạn tính ngày đến hạn "sau 1 tháng" cho khoản vay giải ngân ngày 31/01/2024. Đoạn code sau in ra gì?
 ~~~java
 LocalDate d = LocalDate.of(2024, 1, 31);
@@ -1236,7 +1236,7 @@ Phép cộng tháng **không có tính kết hợp**: cộng 1 hai lần khác c
 > Senior tip: lịch trả nợ hằng tháng phải tính **từ ngày gốc**: {{start.plusMonths(k)}} cho kỳ thứ k, không cộng dồn từ kỳ trước, nếu không ngày đến hạn sẽ trôi dần (31 → 29 → 29…). Ghi rõ quy tắc này trong đặc tả nghiệp vụ và test với 31/01, 29/02, 30/11.`
 },
 {
-  id: 'qz-modern-019', topic: 'modern', multi: true,
+  id: 'qz-modern-019', topic: 'modern', level: 'lead', multi: true,
   q: `Bạn lập kế hoạch nâng 20 service từ Java 17 lên Java 21 (Spring Boot 3.2+). Những phát biểu nào **đúng**? (Chọn 3)`,
   options: [
     `Virtual threads là tính năng chính thức trong Java 21 (JEP 444); Spring Boot 3.2+ bật bằng spring.threads.virtual.enabled=true`,
@@ -1260,7 +1260,7 @@ Phép cộng tháng **không có tính kết hợp**: cộng 1 hai lần khác c
 > Senior tip: nâng LTS theo lộ trình: build bằng JDK mới với {{--release 17}} trước, chạy toàn bộ test, rồi đổi runtime, cuối cùng mới đổi {{--release 21}} và dùng tính năng mới. Kiểm tra các thư viện dùng bytecode (Lombok, Mockito/ByteBuddy, Jacoco, agent APM) vì chúng phải hỗ trợ class file version 65.`
 },
 {
-  id: 'qz-modern-020', topic: 'modern',
+  id: 'qz-modern-020', topic: 'modern', level: 'mid',
   q: `Đoạn code sau cho kết quả gì?
 ~~~java
 class Counter { int n; int next() { return ++n; } }
@@ -1297,7 +1297,7 @@ Nếu viết bằng lambda {{() -> c.next()}} thì lỗi biên dịch, vì lambd
 
 // ===================== concurrency =====================
 {
-  id: 'qz-concurrency-007', topic: 'concurrency',
+  id: 'qz-concurrency-007', topic: 'concurrency', level: 'senior',
   q: `Trên HotSpot, chương trình sau có thể hành xử thế nào?
 ~~~java
 static boolean stop = false;
@@ -1335,7 +1335,7 @@ Thread t quay mãi dù CPU cache đã có giá trị mới. Sửa: khai báo {{v
 > Senior tip: lỗi kiểu này thường chỉ xuất hiện trên production (JIT đã tối ưu) mà không tái hiện trong debug. Cờ dừng giữa thread luôn dùng volatile/Atomic, hoặc tốt hơn dùng cơ chế interrupt/{{ExecutorService.shutdownNow()}}.`
 },
 {
-  id: 'qz-concurrency-008', topic: 'concurrency',
+  id: 'qz-concurrency-008', topic: 'concurrency', level: 'mid',
   q: `{{new ThreadPoolExecutor(2, 4, 60, SECONDS, new ArrayBlockingQueue<>(10))}} (rejection policy mặc định). Gần như cùng lúc, bạn submit **20 task chạy rất lâu**. Kết quả?`,
   options: [
     `2 thread chạy, 10 task trong queue, 8 task bị từ chối vì chỉ tạo thêm thread khi queue rỗng`,
@@ -1361,7 +1361,7 @@ Thứ tự xử lý khi {{execute}} một task:
 > Senior tip: thứ tự "core → queue → max" ngược trực giác nhiều người. Với {{Executors.newFixedThreadPool}} (queue không giới hạn), maximumPoolSize vô nghĩa và queue có thể phình tới OOM. Production: queue có giới hạn, đặt tên thread qua ThreadFactory, dùng {{CallerRunsPolicy}} để tạo backpressure, và expose metrics (active, queue size, rejected).`
 },
 {
-  id: 'qz-concurrency-009', topic: 'concurrency',
+  id: 'qz-concurrency-009', topic: 'concurrency', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 CompletableFuture<Integer> f = CompletableFuture
@@ -1392,7 +1392,7 @@ System.out.println(f.join());
 > Senior tip: {{supplyAsync}} không truyền executor sẽ chạy trên {{ForkJoinPool.commonPool()}}; với I/O luôn truyền executor riêng. Dùng {{handle}}/{{whenComplete}} để log lỗi kèm context, và {{orTimeout}}/{{completeOnTimeout}} (Java 9) để không treo vô hạn khi gọi service ngoài.`
 },
 {
-  id: 'qz-concurrency-010', topic: 'concurrency',
+  id: 'qz-concurrency-010', topic: 'concurrency', level: 'senior',
   q: `Service Java 21 bật virtual threads. Một method bọc lời gọi JDBC chậm (200 ms) trong khối {{synchronized}}. Khi tải cao, throughput sụt mạnh, thread dump cho thấy tất cả carrier thread đều bận dù CPU thấp. Nguyên nhân và cách xử lý hợp lý nhất?`,
   options: [
     `Pinning: virtual thread block bên trong synchronized không unmount được khỏi carrier (Java 21–23); thay bằng ReentrantLock hoặc nâng lên Java 24+ (JEP 491)`,
@@ -1415,7 +1415,7 @@ Cách xử lý: thay {{synchronized}} quanh I/O bằng {{ReentrantLock}} (không
 > Senior tip: virtual thread không tăng giới hạn của tài nguyên phía sau: connection pool 20 kết nối vẫn chỉ cho 20 query song song. Hãy giữ pool hợp lý, đo bằng JFR, và nhớ ThreadLocal nặng trên hàng triệu virtual thread sẽ tốn bộ nhớ.`
 },
 {
-  id: 'qz-concurrency-011', topic: 'concurrency',
+  id: 'qz-concurrency-011', topic: 'concurrency', level: 'senior',
   q: `Vì sao cài đặt double-checked locking sau **bị lỗi** theo Java Memory Model?
 ~~~java
 class Config {
@@ -1453,7 +1453,7 @@ Sửa: khai báo {{private static volatile Config instance}} (ghi volatile happe
 > Senior tip: cách đơn giản và đúng nhất là **holder idiom** (một {{private static class Holder}} chứa {{static final Config I = new Config();}}): class init do JVM đảm bảo thread-safe và lazy. Trong Spring, bean singleton đã giải quyết việc này cho bạn.`
 },
 {
-  id: 'qz-concurrency-012', topic: 'concurrency',
+  id: 'qz-concurrency-012', topic: 'concurrency', level: 'senior',
   q: `Worker sau xử lý message từ queue. Khi gọi {{executor.shutdownNow()}}, worker **không dừng**. Vì sao và sửa thế nào?
 ~~~java
 while (true) {
@@ -1491,7 +1491,7 @@ while (true) {
 > Senior tip: quy tắc: hoặc **ném tiếp** InterruptedException, hoặc **khôi phục cờ**; không bao giờ nuốt. Pod Kubernetes không tắt được trong {{terminationGracePeriodSeconds}} rồi bị SIGKILL (mất message đang xử lý) thường do đúng lỗi này.`
 },
 {
-  id: 'qz-concurrency-013', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-013', topic: 'concurrency', level: 'senior', multi: true,
   q: `Biến đếm số request được **16 thread** cùng tăng, mỗi thread 1 triệu lần; chỉ đọc tổng sau khi mọi thread đã {{join()}}. Những cách nào cho **kết quả đúng** 16.000.000? (Chọn 3)`,
   options: [
     `volatile long count; mỗi thread gọi count++`,
@@ -1518,7 +1518,7 @@ while (true) {
 > Senior tip: metrics counter (Micrometer) dùng LongAdder-style vì ghi nhiều, đọc ít. Nhưng LongAdder không thay được AtomicLong khi cần giá trị chính xác **ngay sau mỗi lần tăng** (sinh id, rate limit). Và mọi giải pháp này chỉ đúng trong **một JVM**; nhiều instance thì cần DB/Redis INCR.`
 },
 {
-  id: 'qz-concurrency-014', topic: 'concurrency',
+  id: 'qz-concurrency-014', topic: 'concurrency', level: 'senior',
   q: `Cache dùng {{ConcurrentHashMap.computeIfAbsent(key, k -> callRemoteApi(k))}}, mỗi lần gọi API mất ~2 giây. Khi tải cao, cả những request với **key khác** (đã có sẵn trong map hoặc chưa) cũng bị chậm theo. Giải thích nào đúng nhất?`,
   options: [
     `ConcurrentHashMap khoá toàn bộ map trong suốt compute`,
@@ -1541,7 +1541,7 @@ Sửa: cache {{CompletableFuture}} ({{computeIfAbsent(k, x -> CompletableFuture.
 > Senior tip: thêm một bẫy: gọi {{computeIfAbsent}} **lồng** trên cùng map trong mapping function có thể ném {{IllegalStateException("Recursive update")}} hoặc treo. Không gọi I/O, không sửa chính map bên trong compute/merge.`
 },
 {
-  id: 'qz-concurrency-015', topic: 'concurrency',
+  id: 'qz-concurrency-015', topic: 'concurrency', level: 'senior',
   q: `Một endpoint dùng {{orders.parallelStream().map(this::callRemoteApi)}} (mỗi lời gọi I/O 200 ms). Khi 50 request đồng thời, **toàn bộ ứng dụng** chậm lại, kể cả các chỗ dùng {{CompletableFuture.supplyAsync(...)}} không truyền executor. Vì sao?`,
   options: [
     `Cả hai cùng dùng ForkJoinPool.commonPool (mặc định số core trừ 1 thread), các thread này bị chặn bởi I/O nên mọi tác vụ khác phải xếp hàng`,
@@ -1563,7 +1563,7 @@ Parallel stream và {{CompletableFuture.*Async}} không có executor đều ch�
 > Senior tip: quy tắc: parallel stream chỉ cho tính toán CPU trên dữ liệu lớn, không I/O. Với I/O: executor riêng có giới hạn (hoặc virtual threads trên Java 21) kèm timeout. Có thể chỉnh {{-Djava.util.concurrent.ForkJoinPool.common.parallelism}}, nhưng đó là chữa triệu chứng.`
 },
 {
-  id: 'qz-concurrency-016', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-016', topic: 'concurrency', level: 'lead', multi: true,
   q: `Team chuẩn bị chuyển service I/O-bound sang virtual threads (Java 21+). Những phát biểu nào **đúng**? (Chọn 3)`,
   options: [
     `Không nên pool virtual thread; tạo mới cho mỗi task, ví dụ Executors.newVirtualThreadPerTaskExecutor()`,
@@ -1587,7 +1587,7 @@ Parallel stream và {{CompletableFuture.*Async}} không có executor đều ch�
 > Senior tip: đo trước và sau bằng load test: lợi ích lớn nhất là code blocking đơn giản đạt throughput gần reactive. Theo dõi JFR {{jdk.VirtualThreadPinned}} và thư viện còn synchronized quanh I/O khi chạy Java 21.`
 },
 {
-  id: 'qz-concurrency-017', topic: 'concurrency',
+  id: 'qz-concurrency-017', topic: 'concurrency', level: 'senior',
   q: `Consumer sau thỉnh thoảng ném {{NoSuchElementException}} ở {{queue.remove()}} khi có nhiều consumer. Nguyên nhân?
 ~~~java
 synchronized (lock) {
@@ -1621,7 +1621,7 @@ Javadoc của {{Object.wait}} yêu cầu luôn dùng wait trong vòng lặp.
 > Senior tip: trong code mới, hầu như không cần tự viết wait/notify: dùng {{BlockingQueue.take()}}/{{poll(timeout)}} (đã xử lý đúng mọi trường hợp), hoặc {{ReentrantLock}} + {{Condition}} khi cần nhiều điều kiện chờ riêng (notFull/notEmpty).`
 },
 {
-  id: 'qz-concurrency-018', topic: 'concurrency',
+  id: 'qz-concurrency-018', topic: 'concurrency', level: 'senior',
   q: `Cấu hình feature flag được đọc khoảng 10.000 lần/giây từ nhiều thread, và chỉ thay đổi vài lần mỗi ngày (reload toàn bộ từ DB). Cách nào **đơn giản và hiệu quả nhất** để đọc luôn thấy bản nhất quán?`,
   options: [
     `Đặt synchronized trên mọi getter và method reload`,
@@ -1649,7 +1649,7 @@ boolean enabled(String f) { return current.flags().contains(f); }
 > Senior tip: đây là pattern dùng trong nhiều thư viện (routing table, config client). Nếu reload cần dựa trên bản cũ thì dùng {{AtomicReference.updateAndGet}}. Chỉ cân nhắc {{StampedLock}} optimistic read khi dữ liệu lớn không thể copy mỗi lần ghi.`
 },
 {
-  id: 'qz-concurrency-019', topic: 'concurrency',
+  id: 'qz-concurrency-019', topic: 'concurrency', level: 'senior',
   q: `Theo Java Memory Model, đoạn code sau in ra gì?
 ~~~java
 int[] data = new int[1];             // không volatile, không synchronized
@@ -1681,7 +1681,7 @@ Vì vậy sau join, main chắc chắn thấy {{data[0] = 42}}.
 > Senior tip: các cạnh happens-before hay dùng: unlock → lock cùng monitor, ghi volatile → đọc volatile, {{start}}, {{join}}, submit task vào executor → task chạy, task hoàn tất → {{Future.get()}} trả về, và đưa vào/lấy ra từ {{BlockingQueue}}. Code dùng các công cụ này không cần thêm volatile cho dữ liệu đi kèm.`
 },
 {
-  id: 'qz-concurrency-020', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-020', topic: 'concurrency', level: 'senior', multi: true,
   q: `Batch job đối soát chạy nhiều pha, mỗi pha có N worker. Bạn chọn công cụ đồng bộ. Những phát biểu nào **đúng**? (Chọn 2)`,
   options: [
     `CountDownLatch không reset được; đếm về 0 thì dùng xong, cần lượt mới phải tạo latch mới`,
@@ -1707,7 +1707,7 @@ Vì vậy sau join, main chắc chắn thấy {{data[0] = 42}}.
 
 // ===================== jvm =====================
 {
-  id: 'qz-jvm-007', topic: 'jvm',
+  id: 'qz-jvm-007', topic: 'jvm', level: 'senior',
   q: `Pod Kubernetes có memory limit 2 GiB, JVM chạy với {{-Xmx2g}}. Pod liên tục restart, trạng thái ghi {{OOMKilled}} (exit code 137), nhưng log ứng dụng **không có** OutOfMemoryError và heap used chỉ khoảng 1.5 GB. Nguyên nhân khả dĩ nhất?`,
   options: [
     `Tổng bộ nhớ process (heap + metaspace + thread stack + code cache + direct buffer + cấu trúc GC) vượt limit, kernel OOM killer giết process; nên đặt heap khoảng 70–75% limit`,
@@ -1730,7 +1730,7 @@ Sửa: {{-XX:MaxRAMPercentage=70..75}} (để lại headroom 25–30%), giới h
 > Senior tip: so sánh {{kubectl top pod}} (RSS) với heap used trong Grafana: chênh lệch vài trăm MB tới hơn 1 GB là bình thường. Baseline tốt: limit = request cho memory, heap 70–75%, và alert khi RSS > 90% limit.`
 },
 {
-  id: 'qz-jvm-008', topic: 'jvm',
+  id: 'qz-jvm-008', topic: 'jvm', level: 'senior',
   q: `App server chạy nhiều ứng dụng, mỗi lần **redeploy nóng** (không restart JVM) thì Metaspace tăng thêm, sau khoảng 10 lần thì gặp {{java.lang.OutOfMemoryError: Metaspace}}. Nguyên nhân khả dĩ nhất?`,
   options: [
     `Heap quá nhỏ; cần tăng -Xmx`,
@@ -1756,7 +1756,7 @@ Một class chỉ được unload khi **ClassLoader** đã load nó không còn 
 > Senior tip: chẩn đoán: {{jcmd <pid> VM.classloader_stats}}, heap dump → MAT "Duplicate Classes" và Path to GC Roots của ClassLoader cũ. Đặt {{-XX:MaxMetaspaceSize}} để lỗi lộ sớm thay vì ăn hết RAM. Đây là một lý do mô hình container "1 app/1 JVM, deploy = restart" thay thế redeploy nóng.`
 },
 {
-  id: 'qz-jvm-009', topic: 'jvm',
+  id: 'qz-jvm-009', topic: 'jvm', level: 'senior',
   q: `GC log (JDK 17, G1, {{-Xmx4g}}) của một service trong giờ cao điểm:
 ~~~text
 [120.512s][info][gc] GC(311) Pause Young (Normal) (G1 Evacuation Pause) 3890M->3850M(4096M) 45.123ms
@@ -1787,7 +1787,7 @@ Nhận định nào đúng nhất?`,
 > Senior tip: chỉ số quan trọng nhất trong GC log là **heap sau GC** theo thời gian (đường đáy răng cưa). Đường đáy dốc lên là leak; đường đáy phẳng nhưng cao thì cần thêm heap hoặc giảm dữ liệu giữ trong bộ nhớ. Bật luôn {{-XX:+HeapDumpOnOutOfMemoryError}} để có bằng chứng.`
 },
 {
-  id: 'qz-jvm-010', topic: 'jvm',
+  id: 'qz-jvm-010', topic: 'jvm', level: 'senior',
   q: `Đồng nghiệp viết benchmark bằng vòng {{for}} 1 triệu lần + {{System.nanoTime()}}, kết luận method A nhanh hơn B **100 lần** sau vài nghìn vòng đầu. Trên production không thấy khác biệt. Giải thích khả dĩ nhất?`,
   options: [
     `System.nanoTime không chính xác dưới mili giây trên Linux`,
@@ -1813,7 +1813,7 @@ Sau khi vòng lặp nóng, C2 biên dịch nó (qua **OSR**, on-stack replacemen
 > Senior tip: tối ưu hiệu năng luôn bắt đầu bằng **profiling production** (async-profiler, JFR) để tìm hot path thật, rồi mới viết microbenchmark JMH để so sánh phương án. Kết quả microbenchmark cũng cần kiểm chứng lại bằng load test end-to-end.`
 },
 {
-  id: 'qz-jvm-011', topic: 'jvm',
+  id: 'qz-jvm-011', topic: 'jvm', level: 'lead',
   q: `Team xây cache nội bộ ~2 GB bằng {{SoftReference}} vì "khi thiếu bộ nhớ GC sẽ tự dọn". Production thấy heap luôn gần đầy, GC chạy liên tục, latency xấu và khó dự đoán. Vì sao?`,
   options: [
     `SoftReference chỉ bị dọn khi heap chịu áp lực cao, nên heap luôn gần đầy và GC phải làm việc liên tục; cache không có chính sách eviction rõ ràng. Nên dùng cache giới hạn kích thước như Caffeine`,
@@ -1839,7 +1839,7 @@ Cache giới hạn kích thước/TTL (Caffeine {{maximumSize}}, {{expireAfterWr
 > Senior tip: WeakReference hợp cho metadata gắn với vòng đời object khác ({{WeakHashMap}} theo key). Với cache dữ liệu, luôn chọn eviction tường minh và theo dõi hit rate, eviction count qua metrics.`
 },
 {
-  id: 'qz-jvm-012', topic: 'jvm',
+  id: 'qz-jvm-012', topic: 'jvm', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 class Config {
@@ -1873,7 +1873,7 @@ System.out.print(Config.BOXED + " ");
 > Senior tip: inline hằng số có hệ quả thật: sửa {{MAX}} trong thư viện mà **không biên dịch lại** code gọi thì code gọi vẫn dùng giá trị cũ. Hằng số public trong thư viện chia sẻ nên là giá trị thật sự không đổi; giá trị cấu hình hãy đọc qua method.`
 },
 {
-  id: 'qz-jvm-013', topic: 'jvm',
+  id: 'qz-jvm-013', topic: 'jvm', level: 'senior',
   q: `Thuật toán đệ quy duyệt cây danh mục sâu tới 100.000 tầng (dữ liệu xấu) gây {{StackOverflowError}}. Cách xử lý nào **bền vững nhất**?`,
   options: [
     `Tăng -Xmx để có thêm bộ nhớ cho stack`,
@@ -1905,7 +1905,7 @@ Kèm theo nên kiểm tra **chu trình** (Set đã thăm) vì dữ liệu sâu b
 > Senior tip: đệ quy với đầu vào do người dùng/dữ liệu ngoài quyết định là lỗ hổng DoS (JSON lồng sâu, XML entity). Các parser hiện đại có giới hạn độ sâu (Jackson {{StreamReadConstraints.maxNestingDepth}}), hãy làm tương tự cho code của bạn.`
 },
 {
-  id: 'qz-jvm-014', topic: 'jvm',
+  id: 'qz-jvm-014', topic: 'jvm', level: 'senior',
   q: `Service yêu cầu p99 < 10 ms, heap 32 GB, Java 21. Với G1, GC pause thỉnh thoảng 150–300 ms. Lựa chọn hợp lý nhất?`,
   options: [
     `Chuyển sang Parallel GC vì throughput cao nhất`,
@@ -1928,7 +1928,7 @@ Trade-off: tốn CPU hơn cho GC đồng thời, throughput có thể thấp hơ
 > Senior tip: trước khi đổi GC, xác nhận latency thật sự do GC (so timestamp pause trong GC log với p99, JFR). Nhiều khi thủ phạm là time-to-safepoint, allocation quá nhiều, hay lock contention. Thay đổi GC theo từng canary, so sánh p99/p999, CPU và RSS.`
 },
 {
-  id: 'qz-jvm-015', topic: 'jvm', multi: true,
+  id: 'qz-jvm-015', topic: 'jvm', level: 'senior', multi: true,
   q: `Bạn soạn bộ JVM flags baseline cho service Spring Boot chạy Java 21 trong container. Những flag nào **hợp lý**? (Chọn 3)`,
   options: [
     `-XX:MaxRAMPercentage=75.0`,
@@ -1952,7 +1952,7 @@ Trade-off: tốn CPU hơn cho GC đồng thời, throughput có thể thấp hơ
 > Senior tip: thêm {{-XX:+ExitOnOutOfMemoryError}} để pod restart sạch thay vì chạy tiếp ở trạng thái hỏng, và đặt heap dump vào volume đủ dung lượng (dump bằng cỡ heap). Đọc lại cờ thực tế bằng {{jcmd <pid> VM.flags}} sau mỗi lần nâng JDK.`
 },
 {
-  id: 'qz-jvm-016', topic: 'jvm',
+  id: 'qz-jvm-016', topic: 'jvm', level: 'senior',
   q: `Sau mỗi lần deploy, p99 latency cao gấp 5–10 lần trong 2–3 phút đầu rồi tự giảm về bình thường. GC log bình thường. Nguyên nhân chính?`,
   options: [
     `Code còn chạy ở interpreter/C1 trước khi C2 biên dịch các hot path (tiered compilation), cộng thêm class loading và cache lạnh; giảm bằng warm-up traffic, CDS/AppCDS, hoặc CRaC`,
@@ -1975,7 +1975,7 @@ Giảm thiểu: gửi warm-up traffic trước khi readiness probe báo sẵn s�
 > Senior tip: rolling deploy cùng lúc nhiều pod lạnh có thể làm cả cluster chậm; dùng maxSurge nhỏ, slow start trên load balancer (ALB slow start mode) và readiness probe chỉ OK sau warm-up. Theo dõi JFR event Compilation/Deoptimization nếu latency dao động kéo dài.`
 },
 {
-  id: 'qz-jvm-017', topic: 'jvm',
+  id: 'qz-jvm-017', topic: 'jvm', level: 'mid',
   q: `Trong Eclipse MAT, một object {{HashMap}} có **shallow heap 48 byte** nhưng **retained heap 1.8 GB**. Ý nghĩa đúng là gì?`,
   options: [
     `Bản thân object HashMap chiếm 1.8 GB`,
@@ -1999,7 +1999,7 @@ Retained lớn = ứng viên số một cho leak. Bước tiếp: "Path to GC Ro
 > Senior tip: quy trình chuẩn: Leak Suspects report → Dominator Tree sắp theo retained → Path to GC Roots → đọc code nơi giữ tham chiếu. So sánh hai heap dump cách nhau vài giờ (histogram diff) để thấy class nào tăng đều. Heap dump chứa dữ liệu thật (PII, token), cần xử lý như dữ liệu nhạy cảm.`
 },
 {
-  id: 'qz-jvm-018', topic: 'jvm',
+  id: 'qz-jvm-018', topic: 'jvm', level: 'mid',
   q: `Service dùng Netty, chạy với {{-Xmx3g}}. RSS của process tăng dần tới 6 GB trong khi heap used chỉ khoảng 1 GB. Bước điều tra **hợp lý nhất** là gì?`,
   options: [
     `Lấy heap dump, vì mọi bộ nhớ của Java đều nằm trên heap`,
@@ -2027,7 +2027,7 @@ Với Netty, nghi phạm số một là **direct ByteBuffer** không được re
 > Senior tip: NMT tốn khoảng 5–10% hiệu năng ở mức summary; bật tạm khi điều tra. Đặt {{-XX:MaxDirectMemorySize}} để leak direct buffer lộ thành OutOfMemoryError rõ ràng thay vì bị OOMKilled âm thầm.`
 },
 {
-  id: 'qz-jvm-019', topic: 'jvm', multi: true,
+  id: 'qz-jvm-019', topic: 'jvm', level: 'senior', multi: true,
   q: `Khi phân tích "Path to GC Roots" trong heap dump, những thứ nào là **GC roots** trong HotSpot? (Chọn 3)`,
   options: [
     `Biến local và tham số trong stack frame của các thread đang sống`,
@@ -2055,7 +2055,7 @@ Vì đi từ roots chứ không đếm tham chiếu, các vòng tham chiếu (A 
 > Senior tip: leak thực tế gần như luôn bắt nguồn từ **static field** (cache, registry, listener list) hoặc **thread sống lâu** (ThreadLocal trong thread pool). Trong MAT, root type hiển thị cạnh đường dẫn ("System Class", "Thread", "JNI Global") giúp xác định nhanh loại.`
 },
 {
-  id: 'qz-jvm-020', topic: 'jvm',
+  id: 'qz-jvm-020', topic: 'jvm', level: 'senior',
   q: `GC log báo pause chỉ khoảng 5 ms, nhưng ứng dụng bị khựng gần 800 ms. Log {{-Xlog:safepoint}} có dòng:
 ~~~text
 Safepoint "G1CollectForAllocation", Time since last: 1803221340 ns, Reaching safepoint: 791204113 ns, Cleanup: 112034 ns, At safepoint: 5120771 ns, Total: 796436918 ns
@@ -2086,7 +2086,7 @@ Nguyên nhân hay gặp: vòng lặp đã được JIT tối ưu bỏ poll (JDK 
 
 // ===================== core =====================
 {
-  id: 'qz-core-021', topic: 'core',
+  id: 'qz-core-021', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 class Base {
@@ -2129,7 +2129,7 @@ b ──> object Derived: [name(Derived)="derived"] + [name(Base)="base"]
 > Senior tip: bug thật: hai tầng class cùng khai báo field {{id}}/{{version}}, code đọc {{parentRef.id}} nhận giá trị cũ dù subclass đã gán lại, hoặc object âm thầm mang hai bản field. Phòng bằng cách luôn để field {{private}} + getter (lúc đó không còn truy cập trực tiếp để mà nhầm), bật check {{FieldHidesSuperclass}} của ErrorProne/IDE. Cũng lưu ý: field bị giấu làm heap dump khó đọc vì MAT hiển thị hai entry trùng tên.`
 },
 {
-  id: 'qz-core-022', topic: 'core', multi: true,
+  id: 'qz-core-022', topic: 'core', level: 'lead', multi: true,
   q: `Class sau **không** biên dịch được. Những phát biểu nào **đúng**? (Chọn 2)
 ~~~java
 public class Repo {
@@ -2167,7 +2167,7 @@ Generics (thêm vào Java 5) được hiện thực bằng **type erasure**: com
 > Senior tip: các hệ quả của erasure hay bị hỏi tiếp: {{new T[10]}} không hợp lệ, không có {{List<String>.class}}, {{List<String>}} và {{List<Integer>}} có cùng {{getClass()}}, và một {{List}} raw chứa lẫn kiểu sẽ ném {{ClassCastException}} ở chỗ **đọc** chứ không phải chỗ **thêm** — loại bug "heap pollution" mất vài giờ để lần ra. Vì vậy quy ước team: không dùng raw type, bật {{-Xlint:unchecked}} và coi warning là error trong CI.`
 },
 {
-  id: 'qz-core-023', topic: 'core',
+  id: 'qz-core-023', topic: 'core', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 Map<String, Integer> count = new HashMap<>();
@@ -2203,7 +2203,7 @@ System.out.println(a + " " + b);
 }, 
 
 {
-  id: 'qz-core-024', topic: 'core',
+  id: 'qz-core-024', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì? ({{MILLIS}} là biến, không phải hằng)
 ~~~java
 int MILLIS = 1000;
@@ -2243,7 +2243,7 @@ wrap: 2.592.000.000 - 4.294.967.296 = -1.702.967.296   -> vừa khít vào int
 
 // ===================== collections =====================
 {
-  id: 'qz-collections-021', topic: 'collections',
+  id: 'qz-collections-021', topic: 'collections', level: 'senior',
   q: `Cache phụ trợ tra theo **instance object**: mỗi request tạo một {{Token}} mới, app ghi {{static final Map<Token, String> META = new HashMap<>();}} rồi {{META.put(token, meta)}}. Chỉ có đường thông mới gọi {{META.remove(token)}}; đường lỗi (exception) thì quên. Sau 6 giờ, heap dump cho thấy hàng triệu {{Token}} không ai dùng nhưng vẫn sống. Yêu cầu: entry phải **tự biến mất** khi object key không còn được tham chiếu ở nơi khác. Lựa chọn nào trong JDK đáp ứng yêu cầu này?`,
   options: [
     `IdentityHashMap, vì cache tra theo đúng instance nên so sánh bằng == là hợp lý`,
@@ -2275,7 +2275,7 @@ Hai giới hạn phải nói được khi phỏng vấn:
 > Senior tip: trong service thật, ưu tiên **Caffeine** (bound số entry + TTL + stats + {{weakKeys}}/{{weakValues}}) hơn {{WeakHashMap}}, vì {{WeakHashMap}} cho bạn đúng một cơ chế "không giữ object" còn dung lượng và hit-rate thì không kiểm soát được — và vì cleanup lazy nên {{size()}} của nó chỉ là con số ước lượng tại thời điểm gọi. Nếu vẫn muốn ở lại JDK: để cache là **instance field** có {{clear()}} theo vòng đời, đừng là {{static}}.`
 },
 {
-  id: 'qz-collections-022', topic: 'collections',
+  id: 'qz-collections-022', topic: 'collections', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 Map<String, Integer> hits = new HashMap<>();
@@ -2316,7 +2316,7 @@ Còn đúng một entry nên kết quả in ra không phụ thuộc thứ tự d
 > Senior tip: bộ đếm an toàn-đồng-thời gọn nhất là {{hits.merge(path, 1, Integer::sum)}}; với {{ConcurrentHashMap}} thao tác này atomic theo key, trong khi {{map.put(k, map.get(k) + 1)}} là read-modify-write và mất update khi có hai thread cùng tăng. Ở chiều ngược lại, nhánh 3 là một cái bẫy: lambda điều kiện trả {{null}} sẽ **xoá bản ghi** chứ không "giữ nguyên", nên nếu chỉ muốn xoá hãy gọi {{remove}} tường minh và đọc code review thật kỹ những {{merge}} có lambda phức tạp.`
 },
 {
-  id: 'qz-collections-023', topic: 'collections',
+  id: 'qz-collections-023', topic: 'collections', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 Comparator<Integer> ascending = (a, b) -> a - b;
@@ -2350,7 +2350,7 @@ System.out.println(ascending.compare(ids[0], ids[1]) < 0);
 > Senior tip: đây là lỗi kinh điển trong code review; luôn soi {{-}}/{{+}} trong lambda comparator, đặc biệt khi so sánh {{timestamp}}, {{id}}, {{amount}} (giá trị lớn). Test nên có cặp cố cực: {{Integer.MAX_VALUE}} với {{-1}}, {{Long.MIN_VALUE}} với {{1}}. Effective Java (Item 14) nêu đúng điều này: "tránh dùng phép trừ cho comparator".`
 },
 {
-  id: 'qz-collections-024', topic: 'collections', multi: true,
+  id: 'qz-collections-024', topic: 'collections', level: 'senior', multi: true,
   q: `Service đẩy audit event vào {{ArrayBlockingQueue}} dung lượng 10.000 (đang **đầy**). Producer chạy trên thread xử lý HTTP và **không được phép** block quá 200 ms. Những phát biểu nào **đúng**? (Chọn 2)`,
   options: [
     `offer(e) khi hàng đợi đầy sẽ chờ đến khi có chỗ trống rồi mới trả về true`,
@@ -2387,7 +2387,7 @@ put(e)        : chờ vô hạn tới khi có chỗ (Interruptible) |  take()   
 
 // ===================== modern =====================
 {
-  id: 'qz-modern-021', topic: 'modern',
+  id: 'qz-modern-021', topic: 'modern', level: 'senior',
   q: `Dữ liệu đọc từ file của khách hàng có khoảng trắng kiểu Unicode ở đầu dòng ({{\\u3000}} — IDEOGRAPHIC SPACE). Đoạn code sau in ra gì?
 ~~~java
 String raw = "\\u3000\\torder-42  ";
@@ -2431,7 +2431,7 @@ String normalize(String v) {
 Khi điều tra loại bug này, đừng in chuỗi — hãy in {{s.codePoints()}} để thấy mã thật của từng ký tự.`
 },
 {
-  id: 'qz-modern-022', topic: 'modern',
+  id: 'qz-modern-022', topic: 'modern', level: 'mid',
   q: `Đoạn code sau in ra gì? (Java 17)
 ~~~java
 String query = """
@@ -2472,7 +2472,7 @@ tổng            -> 21
 > Senior tip: hai thứ hay dùng kèm: {{stripTrailing()}} (Java 15) cắt toàn bộ khoảng trắng cuối chuỗi khi bạn không muốn xuống dòng thừa, và {{formatted(args)}} để tham số hoá template. Muốn **giữ** một dấu cách cuối dòng thì thêm {{\\s}} trước xuống dòng, vì trailing space mặc định bị loại. Với SQL trong text block: luôn giữ placeholder {{?}} và truyền giá trị qua {{PreparedStatement}}, tuyệt đối không nội suy biến người dùng vào chuỗi — text block không làm SQL injection khó hơn chút nào.`
 },
 {
-  id: 'qz-modern-023', topic: 'modern', multi: true,
+  id: 'qz-modern-023', topic: 'modern', level: 'senior', multi: true,
   q: `{{keyword}} có thể là {{null}} (user không nhập ô tìm kiếm). Những dòng nào **không** ném exception lúc chạy? (Chọn 3)
 ~~~java
 String keyword = request.param("q");            // có thể null
@@ -2508,7 +2508,7 @@ boolean has = Objects.nonNull(keyword);
 > Senior tip: ở ranh giới hệ thống (HTTP param, cột nullable, kết quả RPC) hãy đổi {{null}} thành {{Optional}} **một lần** rồi làm việc với {{Optional}}: {{Optional.ofNullable(v).map(...).orElse("")}} hoặc {{.orElseThrow(() -> new BadRequestException("thiếu q"))}}. Tránh ba anti-pattern: {{Optional.of}} với giá trị có thể null; {{Optional}} làm **tham số method** hoặc **field entity** (không {{Serializable}}, tốn object, không dùng được với JPA/DTO phổ biến); và {{ifPresent(x -> ...)}} rồi {{else throw}} — viết {{ifPresentOrElse}} hoặc {{orElseThrow}} rõ ràng hơn. {{Objects.requireNonNullElse(keyword, "")}} cũng là lựa chọn ngắn gọn khi bạn không cần Optional.`
 },
 {
-  id: 'qz-modern-024', topic: 'modern',
+  id: 'qz-modern-024', topic: 'modern', level: 'senior',
   q: `Đoạn code sau in ra gì? (Java 21)
 ~~~java
 Stream.iterate(1, x -> x < 8, x -> x * 2)
@@ -2545,7 +2545,7 @@ Vì {{forEach}} in {{x + " "}} nên kết quả thật là "{{1 2 4 }}" — có 
 
 // ===================== concurrency =====================
 {
-  id: 'qz-concurrency-021', topic: 'concurrency',
+  id: 'qz-concurrency-021', topic: 'concurrency', level: 'senior',
   q: `Ứng dụng khởi động 3 adapter song song rồi phải chờ cả 3 sẵn sàng mới nhận traffic. Một adapter thiếu cấu hình nên {{connect()}} ném exception. Điều gì xảy ra?
 ~~~java
 CountDownLatch ready = new CountDownLatch(3);
@@ -2598,7 +2598,7 @@ finally { ready.countDown(); }   // kể cả khi throw, kể cả khi return s�
 > Senior tip: hai quy tắc: (1) {{countDown()}} luôn nằm trong {{finally}}; (2) code khởi động không được có {{await()}} nào thiếu timeout — main thread treo làm app mãi không {{markReady()}}, readiness probe trên Kubernetes báo đỏ vĩnh viễn mà process vẫn "sống" nên không ai restart. Dấu hiệu khi debug: thread dump cho thấy main ở trạng thái WAITING trong {{CountDownLatch$Sync}}. Với bài toán "khởi động N thành phần", {{CompletableFuture.allOf(...)}} hoặc {{invokeAll(...)}} tốt hơn latch vì lấy được exception của **từng** task để báo lỗi cấu hình ngay lúc boot.`
 },
 {
-  id: 'qz-concurrency-022', topic: 'concurrency',
+  id: 'qz-concurrency-022', topic: 'concurrency', level: 'lead',
   q: `Job chạy mỗi 60 giây để dọn đơn hàng quá hạn. Lúc 03:00 DB trượt kết nối một lần và {{findExpired()}} ném exception; từ đó job **không bao giờ chạy nữa** và scheduler cũng không log gì. Vì sao?
 ~~~java
 ScheduledExecutorService ses = Executors.newSingleThreadScheduledExecutor();
@@ -2644,7 +2644,7 @@ Có thể biến nó thành wrapper dùng chung cho mọi job ({{Runnable guarde
 > Senior tip: so sánh để tránh nhầm: {{java.util.Timer}} còn tệ hơn — một exception trong {{TimerTask}} làm **chết cả Timer**, mọi task khác mất luôn; còn Spring {{@Scheduled}} mặc định bọc try/catch và log ERROR nên các lần sau vẫn chạy. Dấu hiệu nhận biết ngoài production: job "biến mất trong im lặng" — vì vậy mỗi job định kỳ phải có **heartbeat metric** ({{last_success_timestamp}}) và alert khi stale quá 2 lần period; hoặc soi JMX {{java.util.concurrent:type=ScheduledThreadPoolExecutor}} thấy {{CompletedTaskCount}} đứng yên. Đừng lấy {{sf.isDone()}} làm nhịp sống chính: sau khi lỗi thì future chuyển sang done thật, nhưng một job chỉ chạy chậm cũng dễ khiến bạn đọc nhầm cờ này.`
 },
 {
-  id: 'qz-concurrency-023', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-023', topic: 'concurrency', level: 'lead', multi: true,
   q: `Review một class dùng toàn {{synchronized}}. Những phát biểu nào **đúng**? (Chọn 3)
 ~~~java
 public class OrderService {
@@ -2682,7 +2682,7 @@ Mọi object Java đi kèm một **monitor**: một vé loại trừ lẫn nhau 
 > Senior tip: hai hệ quả thực chiến: (1) một {{synchronized}} bọc gọi RPC/DB có thể làm **treo cả pool thread** — mọi request khác queue lại phía sau, và vì không interrupt được nên {{ExecutorService.shutdownNow()}}, timeout của client, hay cancel request đều không cứu được; vì vậy chỉ giữ những dòng thật sự cần nằm trong monitor và không gọi ra ngoài (RPC, DB) trong đó. (2) Trong thread dump, deadlock kiểu này hiện ra là nhóm "waiting to lock" cùng một monitor mà chính holder cũng đang chờ lock khác — JVM in "Found one Java-level deadlock" cho monitor lẫn {{ReentrantLock}}, nhưng **không** phát hiện được deadlock "tự chờ" như upgrade read-lock sang write-lock.`
 },
 {
-  id: 'qz-concurrency-024', topic: 'concurrency',
+  id: 'qz-concurrency-024', topic: 'concurrency', level: 'lead',
   q: `Cache dùng {{ReentrantReadWriteLock}}. Hai thread cùng đọc và **cùng** thấy key chưa có. Điều gì xảy ra?
 ~~~java
 rw.readLock().lock();
@@ -2745,7 +2745,7 @@ Cách gọn hơn cho đúng bài toán "load-once theo key": bỏ hẳn lock, d�
 
 // ===================== jvm =====================
 {
-  id: 'qz-jvm-021', topic: 'jvm', multi: true,
+  id: 'qz-jvm-021', topic: 'jvm', level: 'lead', multi: true,
   q: `Property {{app.timeout}} không được truyền vào container nên {{parseInt}} ném exception. Hai endpoint của **cùng một JVM** đọc {{Config.TIMEOUT}} theo thứ tự, mỗi chỗ đều {{catch (Throwable t)}} rồi log tên class của exception. Những phát biểu nào **đúng**? (Chọn 3)
 ~~~java
 class Config {
@@ -2788,7 +2788,7 @@ JVMS định nghĩa *constant expression* (primitive/String, chỉ gồm hằng 
 > Senior tip: đây là nguồn của incident "endpoint thứ hai lỗi lạ hơn endpoint thứ nhất": stack trace thứ hai **mất cause**, người ta đi debug sai chỗ. Ba phòng ngừa: (1) đừng làm I/O (đọc file, gọi vault, parse config) trong {{<clinit>}} — hãy để nó trong một method {{init()}} gọi tường minh lúc boot để fail-fast và log đủ nguyên nhân; (2) nếu vẫn dùng static init, ở boot hãy "chạm" class và catch {{ExceptionInInitializerError}} rồi in {{getCause()}}; (3) nhớ initialization lock cũng có thể gây **deadlock** khi hai thread ở hai class khởi tạo chéo nhau (A đang chạy {{<clinit>}} cần B, B đang chạy {{<clinit>}} cần A); thread dump hiện {{BLOCKED}}, "waiting to lock" trên một {{java.lang.Class}} — dễ đọc nhầm thành lỗi khóa thông thường.`
 },
 {
-  id: 'qz-jvm-022', topic: 'jvm',
+  id: 'qz-jvm-022', topic: 'jvm', level: 'lead',
   q: `Bật sampling cấp phát (async-profiler {{-e alloc}} / JFR) trên một method **đang nóng** thì gần như không thấy object nào được tạo, dù code rõ ràng allocate mỗi lần gọi. Chạy lại với {{-Xint}} (chỉ interpreter) thì vòng nào cũng thấy {{Point}} mới. Giải thích khả dĩ nhất?
 ~~~java
 public double distance(Point p) {
@@ -2826,7 +2826,7 @@ Nếu không thoát, thì object thực chất chỉ là **tập hợp các giá
 > Senior tip: hai hệ quả thực dụng. (1) **Đừng viết object pool / tái chế object để "giảm GC"** cho object nhỏ, short-lived: {{new}} trong TLAB chỉ vài nano giây, young GC với object đã chết gần như miễn phí; pool thêm field giữ tham chiếu, dễ gây leak và còn **ngăn** scalar replacement vì object giờ sống lâu và chia sẻ. (2) Tối ưu này là **opportunistic**: thêm một dòng log có placeholder, đổi method thành lớn hơn, hay caller không inline được cũng làm cấp phát **quay lại** giữa hai build. Vì vậy khi tối ưu allocation, hãy đo allocation rate ({{jcmd PID GC.class_histogram}}, async-profiler {{-e alloc}}, JFR {{jdk.ObjectAllocationInNewTLAB}}) trên bản build thật, thay vì tin rằng "object nhỏ thì JVM tự lo". Lưu ý thêm: object **không** escape nhưng quá to, hoặc có field dạng array thay đổi động, cũng thường bị bỏ qua.`
 },
 {
-  id: 'qz-jvm-023', topic: 'jvm',
+  id: 'qz-jvm-023', topic: 'jvm', level: 'lead',
   q: `Service đọc nguyên file lên bộ nhớ: mỗi request cấp phát một {{byte[]}} khoảng 6 MB. Heap 8 GB, {{-XX:G1HeapRegionSize=4m}}. GC log có dòng {{Pause Young ... (G1 Humongous Allocation)}} và số humongous regions tăng đều, thỉnh thoảng {{Pause Full}}. Điều gì đang xảy ra?
 ~~~text
 [gc] GC(118) Pause Young (Mixed) (G1 Humongous Allocation) 6215M->5980M(8192M) 41.2ms
@@ -2865,7 +2865,7 @@ Vì vậy {{G1 Humongous Allocation}} xuất hiện thường xuyên = bạn đa
 > Senior tip: hai chi tiết hay bị hỏi tiếp. (1) Ngưỡng "một nửa region" giải thích vì sao cùng một mảng 6 MB có thể là humongous hoặc không tùy {{-XX:G1HeapRegionSize}} — luôn kiểm tra bằng {{jcmd}} với lệnh {{VM.flags}} hoặc nhìn dòng {{Humongous regions}} trong {{-Xlog:gc+heap}}. (2) {{MaxGCPauseMillis}} quá tham (ví dụ 20 ms) làm G1 thu nhỏ young gen để giữ pause, khiến object còn sống bị đẩy lên old sớm hơn và làm vấn đề thêm nặng; nếu workload của bạn cố tình nhiều object khổng lồ, ZGC (không có mô hình region-copy theo kiểu này và pause không tỉ lệ với heap) thường là lựa chọn hợp lý hơn, nhưng hãy đo allocation rate trước khi đổi GC.`
 },
 {
-  id: 'qz-jvm-024', topic: 'jvm',
+  id: 'qz-jvm-024', topic: 'jvm', level: 'lead',
   q: `Service Java 21 chạy với {{-Xmx31g}} rất ổn. Để "hết OOM", team nâng lên {{-Xmx48g}} trên cùng một node. Sau đó: RSS tăng **nhiều hơn** đúng tỉ lệ 48/31, throughput giảm khoảng 12–15%, trong khi GC log cho thấy số lần GC và lượng live data gần như không đổi. Nguyên nhân khả dĩ nhất?`,
   options: [
     `Trên 31 GB, G1 tự động chuyển sang thuật toán serial Full GC vì không đủ region để song song hóa`,
@@ -2905,7 +2905,7 @@ Hậu quả dây chuyền: heap "phình" hơn lượng live data thật, **nhi�
 > Senior tip: có hai "nén" độc lập hay bị nhầm: **compressed oops** phụ thuộc **kích thước heap**, còn **compressed class pointers** (tham chiếu tới {{Klass}}) phụ thuộc **Metaspace** (mặc định vùng 2 GB) và vẫn bật dù heap lớn. Vì vậy đừng trả lời phỏng vấn "tắt vì heap > 32 GB nên class pointer cũng tắt". Ngoài ra, đây là ví dụ điển hình của việc "tăng {{-Xmx}}" được coi là sửa lỗi mà không hiểu nguyên nhân: nếu live set thực tế 40 GB thì heap 48 GB chỉ mua thời gian, còn nếu live set 20 GB thì nên xem lại vì sao {{-Xmx31g}} báo OOM — thường do fragmentation, do humongous allocation, hoặc do off-heap chứ không phải do heap thiếu.`
 },
 {
-  id: 'qz-core-025', topic: 'core',
+  id: 'qz-core-025', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 String a = "java";
@@ -2930,7 +2930,7 @@ System.out.println((a == b) + " " + (a == c) + " " + (a.equals(b)));
 > Senior tip: {{intern()}} hữu ích khi đọc rất nhiều chuỗi từ file/network để giảm bộ nhớ và tăng tốc so sánh bằng {{==}}, nhưng gọi intern trên mọi chuỗi là tốn CPU và làm phình pool. Java 7+ pool nằm trên heap và bị GC, nên không còn leak như Java 6 (khi pool ở PermGen).`
 },
 {
-  id: 'qz-core-026', topic: 'core',
+  id: 'qz-core-026', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 String s = "a" + "b" + 1 + 2;
@@ -2952,7 +2952,7 @@ System.out.println(s + " " + ("ab" + (1 + 2)));
 > Senior tip: compiler gộp hằng số chuỗi lúc biên dịch (constant folding), nên {{"a" + "b" + "c"}} không tạo object trung gian. Với chuỗi build động trong vòng lặp, dùng {{StringBuilder}} hoặc {{String.join}}/{{Collectors.joining}}; từ Java 9 phép nối runtime dùng {{StringConcatFactory}} (invokedynamic) nên thường không cần tự tối ưu.`
 },
 {
-  id: 'qz-collections-025', topic: 'collections',
+  id: 'qz-collections-025', topic: 'collections', level: 'senior',
   q: `HashMap resize khi nào và chi phí ra sao?`,
   options: [
     `Khi size > capacity * loadFactor (mặc định 0.75); tạo bảng mới gấp đôi, rehash toàn bộ entry, O(n)`,
@@ -2974,7 +2974,7 @@ Mặc định capacity 16, load factor 0.75, threshold 12. Khi thêm phần tử
 > Senior tip: pre-size bằng {{HashMap.newHashMap(expectedSize)}} (Java 19+) để tránh resize. Treeify threshold 8 và untreeify 6; bucket chuyển cây khi chuỗi va chạm dài, giúp get từ O(n) về O(log n).`
 },
 {
-  id: 'qz-collections-026', topic: 'collections',
+  id: 'qz-collections-026', topic: 'collections', level: 'senior',
   q: `ConcurrentHashMap.putIfAbsent khác gì so với computeIfAbsent về locking?`,
   options: [
     `putIfAbsent không gọi mapping function nên không giữ lock bin trong lúc tính; computeIfAbsent giữ lock bin suốt function`,
@@ -2996,7 +2996,7 @@ Mặc định capacity 16, load factor 0.75, threshold 12. Khi thêm phần tử
 > Senior tip: để cache giá trị tốn kém, dùng {{computeIfAbsent(k, x -> CompletableFuture.supplyAsync(...))}} hoặc Caffeine AsyncLoadingCache để không block bin.`
 },
 {
-  id: 'qz-modern-025', topic: 'modern',
+  id: 'qz-modern-025', topic: 'modern', level: 'mid',
   q: `Record sau có những đặc điểm nào?
 ~~~java
 public record Money(String currency, long amount) { }
@@ -3021,7 +3021,7 @@ Record (Java 16) là **transparent carrier** cho dữ liệu bất biến: class
 > Senior tip: record phù hợp DTO/value object. Nhưng chỉ bất biến nông (shallow): record chứa List mutable vẫn bị sửa từ ngoài nếu không copy trong constructor.`
 },
 {
-  id: 'qz-modern-026', topic: 'modern',
+  id: 'qz-modern-026', topic: 'modern', level: 'mid',
   q: `Sealed interface Payment permits Card, Wallet. Khi nào switch exhaustive không cần default?`,
   options: [
     `Khi tất cả subtype đã được liệt kê và sealed hierarchy không thay đổi`,
@@ -3043,7 +3043,7 @@ Sealed (Java 17) giới hạn subtype. Compiler kiểm tra exhaustiveness tại 
 > Senior tip: sealed hierarchy public qua thư viện là cam kết API; thêm subtype là breaking change với consumer dùng switch exhaustive.`
 },
 {
-  id: 'qz-modern-027', topic: 'modern',
+  id: 'qz-modern-027', topic: 'modern', level: 'mid',
   q: `Pattern matching cho instanceof (Java 16) cho phép gì?`,
   options: [
     `Gán biến pattern trong scope luồng điều khiển mà không cần cast thủ công`,
@@ -3065,7 +3065,7 @@ Sealed (Java 17) giới hạn subtype. Compiler kiểm tra exhaustiveness tại 
 > Senior tip: viết {{return o instanceof Point p && x == p.x && y == p.y;}} trong equals rất gọn. Guarded pattern {{when}} chỉ dùng trong switch.`
 },
 {
-  id: 'qz-modern-028', topic: 'modern',
+  id: 'qz-modern-028', topic: 'modern', level: 'mid',
   q: `Sequenced Collections (Java 21) thêm method nào vào List/Deque?`,
   options: [
     `getFirst/getLast/addFirst/addLast/removeFirst/removeLast/reversed`,
@@ -3087,7 +3087,7 @@ JEP 431 thêm các method thống nhất cho collection có thứ tự. {{revers
 > Senior tip: trước Java 21 mỗi loại collection có cách khác nhau ({{get(size-1)}}, {{peekLast()}}). Khi nâng cấp, class tự viết implement List có method cùng tên khác kiểu trả về có thể không biên dịch.`
 },
 {
-  id: 'qz-concurrency-025', topic: 'concurrency',
+  id: 'qz-concurrency-025', topic: 'concurrency', level: 'mid',
   q: `Virtual thread trong Java 21 phù hợp nhất cho workload nào?`,
   options: [
     `I/O-bound: nhiều task chờ network/DB/file`,
@@ -3109,7 +3109,7 @@ Virtual thread rất rẻ và unmount khi block I/O, nên throughput tăng khi c
 > Senior tip: virtual thread không tăng giới hạn DB connection pool; giới hạn đồng thời đặt ở Semaphore/HikariCP.`
 },
 {
-  id: 'qz-concurrency-026', topic: 'concurrency',
+  id: 'qz-concurrency-026', topic: 'concurrency', level: 'mid',
   q: `CompletableFuture.exceptionally nhận exception như thế nào?`,
   options: [
     `Nhận CompletionException bọc exception gốc; thenApply bị bỏ qua`,
@@ -3131,7 +3131,7 @@ Stage phụ thuộc bị bỏ qua và truyền exception (bọc CompletionExcept
 > Senior tip: supplyAsync không truyền executor dùng commonPool; với I/O luôn truyền executor riêng và dùng orTimeout.`
 },
 {
-  id: 'qz-jvm-025', topic: 'jvm',
+  id: 'qz-jvm-025', topic: 'jvm', level: 'mid',
   q: `Một Spring Boot service chạy Java 21 trong container Kubernetes có memory limit 2 GiB, máy host có 64 GB RAM. Không đặt {{-Xmx}} hay cờ heap nào. Heap tối đa mặc định của JVM là bao nhiêu?`,
   options: [
     `Khoảng 16 GB (25% RAM của máy host), nên pod dễ bị OOMKilled`,
@@ -3163,7 +3163,7 @@ env:
 > Senior tip: 25% mặc định thường quá thấp cho service chỉ chạy một JVM; 60–75% là mức hay dùng. Nếu pod vẫn bị OOMKilled dù heap chưa đầy, hãy đo bộ nhớ ngoài heap bằng {{-XX:NativeMemoryTracking=summary}} và {{jcmd <pid> VM.native_memory}}.`
 },
 {
-  id: 'qz-jvm-026', topic: 'jvm',
+  id: 'qz-jvm-026', topic: 'jvm', level: 'mid',
   q: `Một ứng dụng nạp script Groovy và tạo dynamic proxy liên tục. Sau vài ngày nó chết với {{java.lang.OutOfMemoryError: Metaspace}} (có đặt {{-XX:MaxMetaspaceSize=512m}}), trong khi heap còn trống nhiều. Nguyên nhân gốc thường gặp nhất là gì?`,
   options: [
     `Heap quá nhỏ; tăng {{-Xmx}} sẽ hết lỗi`,
@@ -3190,7 +3190,7 @@ Metaspace (từ Java 8, thay cho PermGen) chứa **metadata của class** và n�
 > Senior tip: luôn đặt {{MaxMetaspaceSize}} (mặc định không giới hạn) để lỗi lộ ra sớm, thay vì để process ăn hết RAM rồi bị OOMKilled. Với Groovy, nên cache script đã compile thay vì compile lại mỗi lần chạy.`
 },
 {
-  id: 'qz-core-027', topic: 'core',
+  id: 'qz-core-027', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 List<Integer> a = new ArrayList<>(List.of(1,2,3));
@@ -3213,7 +3213,7 @@ subList là view, set ghi xuyên xuống list gốc. Index trong view tương �
 > Senior tip: lưu subList lâu dài giữ nguyên list gốc, gây memory leak; dùng List.copyOf.`
 },
 {
-  id: 'qz-modern-029', topic: 'modern',
+  id: 'qz-modern-029', topic: 'modern', level: 'mid',
   q: `Text block (Java 15) sau cho kết quả gì?
 ~~~java
 String s = """
@@ -3237,7 +3237,7 @@ Text block giữ newline; có hai dòng nội dung. Incidental whitespace bị l
 > Senior tip: text block rất hợp JSON/SQL trong test; dùng stripIndent/translateEscapes khi cần.`
 },
 {
-  id: 'qz-concurrency-027', topic: 'concurrency',
+  id: 'qz-concurrency-027', topic: 'concurrency', level: 'mid',
   q: `Khi nào nên dùng ReentrantLock thay vì synchronized?`,
   options: [
     `Khi cần tryLock timeout, lock fairness, hoặc lock quanh I/O với virtual thread`,
@@ -3259,7 +3259,7 @@ ReentrantLock hỗ trợ tryLock(timeout), lockInterruptibly, fairness, và khô
 > Senior tip: chọn synchronized mặc định; nâng lên ReentrantLock khi cần timeout/backpressure.`
 },
 {
-  id: 'qz-core-028', topic: 'core',
+  id: 'qz-core-028', topic: 'core', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 record Box(int v) {}
@@ -3289,7 +3289,7 @@ record tự sinh equals/hashCode dựa trên các component (ở đây là v), n
 > Senior tip: record là value object bất biến; dùng nó để tránh viết equals/hashCode thủ công và tránh lỗi contract.`
 },
 {
-  id: 'qz-collections-027', topic: 'collections',
+  id: 'qz-collections-027', topic: 'collections', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 Map<String, Integer> m = new HashMap<>();
@@ -3321,7 +3321,7 @@ System.out.println(m);
 > Senior tip: merge/computeIfAbsent/computeIfPresent là cách thay thế pattern "get rồi put" trong concurrent map; chúng nguyên tử trên ConcurrentHashMap.`
 },
 {
-  id: 'qz-concurrency-028', topic: 'concurrency',
+  id: 'qz-concurrency-028', topic: 'concurrency', level: 'senior',
   q: `Đoạn code sau có vấn đề gì?
 ~~~java
 CompletableFuture<Integer> f = CompletableFuture.supplyAsync(() -> {
@@ -3353,7 +3353,7 @@ System.out.println(f.join());
 > Senior tip: luôn lưu biến cho future đã nối chuỗi nếu cần xử lý exception, hoặc dùng whenComplete/handle để vừa log vừa trả giá trị. Nếu truyền executor riêng (ví dụ {{Executors.newFixedThreadPool}}) thì nhớ {{shutdown()}}: thread của pool đó không phải daemon, quên shutdown thì JVM không thoát.`
 },
 {
-  id: 'qz-jvm-027', topic: 'jvm',
+  id: 'qz-jvm-027', topic: 'jvm', level: 'senior',
   q: `Trong một mixed collection của G1, collection set (các region sẽ được dọn trong lần pause này) gồm những gì?`,
   options: [
     `Toàn bộ young region, cộng thêm một số old region được chọn theo thứ tự nhiều rác nhất trước, sao cho vừa với pause target`,
@@ -3375,7 +3375,7 @@ G1 chia heap thành các region cùng kích thước (1–32 MB). Mọi lần pa
 > Senior tip: các tham số {{G1MixedGCCountTarget}} và {{G1HeapWastePercent}} quyết định số lần mixed GC và lượng rác chấp nhận bỏ lại. Thấy Full GC trong log G1 thường nghĩa là marking bắt đầu quá muộn ({{InitiatingHeapOccupancyPercent}}) hoặc heap quá chật.`
 },
 {
-  id: 'qz-modern-030', topic: 'modern',
+  id: 'qz-modern-030', topic: 'modern', level: 'lead',
   q: `Team chuyển một service I/O-bound sang virtual thread (Java 21). Thực hành nào đúng? (Chọn 2)`,
   options: [
     `Không pool virtual thread: mỗi task một thread mới, ví dụ {{Executors.newVirtualThreadPerTaskExecutor()}}`,
@@ -3400,7 +3400,7 @@ G1 chia heap thành các region cùng kích thước (1–32 MB). Mọi lần pa
 > Senior tip: trên JDK 21–23, nhớ kiểm tra pinning ({{synchronized}} quanh I/O) bằng JFR event {{jdk.VirtualThreadPinned}} trước khi rollout.`
 },
 {
-  id: 'qz-collections-028', topic: 'collections',
+  id: 'qz-collections-028', topic: 'collections', level: 'senior',
   q: `Một class key có {{hashCode()}} viết lỗi, luôn trả về cùng một số. Một {{HashMap}} mới tạo (capacity mặc định 16) lần lượt nhận 9 key khác nhau của class này. Khi put key thứ 9, HashMap làm gì?`,
   options: [
     'Đổi bin đó thành red-black tree ngay, vì bin đã vượt 8 node',
@@ -3431,7 +3431,7 @@ Với hashCode hằng số, resize không giúp gì: mọi key vẫn cùng hash 
 > Senior tip: treeify là lưới an toàn chống hashCode tệ hoặc tấn công hash-flooding, không phải tính năng để dựa vào. Thấy CPU cao ở {{HashMap.getNode}} trong profile thì kiểm tra hashCode của key trước tiên.`
 },
 {
-  id: 'qz-concurrency-029', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-029', topic: 'concurrency', level: 'senior', multi: true,
   q: `Hai thread dùng chung object có {{int data}} (thường) và {{volatile boolean ready}}:
 ~~~java
 // Thread A
@@ -3469,7 +3469,7 @@ HB có tính bắc cầu, nên {{data = 42}} HB lần đọc {{data}} của B, v
 > Senior tip: các nguồn HB khác cũng hay gặp trong phỏng vấn: unlock một monitor HB lần lock sau trên cùng monitor; {{Thread.start()}} HB mọi lệnh trong thread mới; mọi lệnh trong thread HB lúc {{join()}} trả về. Busy-wait như ví dụ chỉ để minh hoạ; code thật dùng {{CountDownLatch}} hoặc {{CompletableFuture}}.`
 },
 {
-  id: 'qz-concurrency-030', topic: 'concurrency',
+  id: 'qz-concurrency-030', topic: 'concurrency', level: 'mid',
   q: `Hai thread, mỗi thread chạy {{count++}} 1000 lần trên field {{volatile int count}} (ban đầu 0). Sau khi cả hai {{join()}}, giá trị của {{count}} là gì?`,
   options: [
     'Có thể nhỏ hơn 2000, vì {{count++}} gồm đọc, cộng, ghi; volatile không làm ba bước đó thành nguyên tử',
@@ -3503,7 +3503,7 @@ Mỗi lần xen kẽ như vậy làm mất một lần tăng.
 > Senior tip: {{LongAdder}} chia bộ đếm thành nhiều cell để giảm tranh chấp CAS; dưới tải rất cao nó nhanh hơn {{AtomicLong}} nhiều lần, nhưng {{sum()}} không phải snapshot nguyên tử.`
 },
 {
-  id: 'qz-concurrency-031', topic: 'concurrency',
+  id: 'qz-concurrency-031', topic: 'concurrency', level: 'senior',
   q: `{{new ReentrantLock()}} (constructor không tham số). Thread T1 đang chờ trong hàng đợi của lock. Đúng lúc chủ lock vừa {{unlock()}}, thread T2 mới tới gọi {{lock()}}. Điều gì có thể xảy ra?`,
   options: [
     'T1 chắc chắn được lock trước, vì ReentrantLock mặc định là fair (FIFO)',
@@ -3527,7 +3527,7 @@ Vì sao mặc định lại non-fair? Đánh thức một thread đang park tố
 > Senior tip: fair lock thường chậm hơn nhiều dưới tải cao. Chỉ dùng khi có yêu cầu thật về công bằng (ví dụ không để request nào chờ quá lâu), và đo bằng benchmark trước khi đổi.`
 },
 {
-  id: 'qz-concurrency-032', topic: 'concurrency',
+  id: 'qz-concurrency-032', topic: 'concurrency', level: 'senior',
   q: `Service chạy **Java 21** dùng virtual thread cho mỗi request. Mỗi request gọi một method {{synchronized}}, trong đó có một truy vấn JDBC chặn khoảng 200 ms. Máy có 8 core. Dưới tải 5.000 request đồng thời, throughput rơi xuống chỉ khoảng 40 request/giây. Nguyên nhân và cách sửa?`,
   options: [
     'Virtual thread không chạy được JDBC, phải chuyển sang R2DBC',
@@ -3554,7 +3554,7 @@ Virtual thread chạy trên một pool nhỏ các **carrier thread** (mặc đ�
 > Senior tip: pool kết nối DB vẫn là giới hạn thật. 5.000 virtual thread cùng chờ một HikariCP 20 connection thì throughput vẫn bị giới hạn bởi 20 connection, nên phải chỉnh pool và timeout cho phù hợp.`
 },
 {
-  id: 'qz-jvm-028', topic: 'jvm',
+  id: 'qz-jvm-028', topic: 'jvm', level: 'senior',
   q: `GC log cho thấy một lần young GC chỉ tốn 5 ms, nhưng ứng dụng bị đứng gần 800 ms đúng thời điểm đó. Log {{-Xlog:safepoint}} báo phần "Reaching safepoint" khoảng 795 ms và "At safepoint" khoảng 5 ms. Giải thích hợp lý nhất?`,
   options: [
     'Time-to-safepoint dài: một thread chạy rất lâu mà không gặp điểm kiểm tra safepoint (ví dụ vòng lặp đếm lớn trong code đã JIT, hoặc copy mảng khổng lồ), mọi thread khác phải chờ nó',
@@ -3581,7 +3581,7 @@ Thủ phạm thường gặp là vòng lặp đếm ({{int i}}) rất dài: C2 t
 > Senior tip: khi latency spike không khớp với GC pause, hãy bật {{-Xlog:safepoint*}} hoặc xem các event safepoint trong JFR. Async-profiler ở chế độ wall-clock giúp tìm thread chậm tới safepoint.`
 },
 {
-  id: 'qz-jvm-029', topic: 'jvm',
+  id: 'qz-jvm-029', topic: 'jvm', level: 'senior',
   q: `Interface {{Shape}} lúc đầu chỉ có một implementation được load là {{Circle}}; method nóng {{total(List<Shape>)}} gọi {{shape.area()}} và đã được C2 compile. Vài phút sau, lần đầu tiên một {{Square}} xuất hiện. {{-XX:+PrintCompilation}} in ra "made not entrant" cho {{total}} và latency tăng vọt trong chốc lát. Chuyện gì đã xảy ra?`,
   options: [
     'GC di chuyển object Circle nên code đã compile không còn hợp lệ',
@@ -3606,7 +3606,7 @@ JIT tối ưu dựa trên những gì nó **quan sát** được, kèm theo các
 > Senior tip: đây là lý do benchmark phải warm-up với dữ liệu đa dạng như production (JMH), và vì sao call site **megamorphic** (từ 3 kiểu trở lên) không inline được. Ở đường code siêu nóng, giữ ít kiểu tại một call site giúp JIT tối ưu tốt hơn.`
 },
 {
-  id: 'qz-jvm-030', topic: 'jvm',
+  id: 'qz-jvm-030', topic: 'jvm', level: 'lead',
   q: `Service có heap 64 GB, SLA p99 latency 10 ms. Với G1, các mixed GC gây pause 80–150 ms. Dùng JDK 21. Lựa chọn nào hợp lý nhất?`,
   options: [
     'Giữ G1, đặt {{-XX:MaxGCPauseMillis=10}}; G1 sẽ đảm bảo không pause quá 10 ms',
@@ -3638,7 +3638,7 @@ Phiên bản: JDK 21 có Generational ZGC qua cờ {{-XX:+ZGenerational}}; JDK 2
 > Senior tip: trước khi đổi GC, kiểm tra xem pause có thật sự đến từ GC không (xem time-to-safepoint, allocation rate). Khi chuyển sang ZGC, theo dõi "Allocation Stall" trong log: đó là dấu hiệu heap quá chật.`
 },
 {
-  id: 'qz-jvm-031', topic: 'jvm',
+  id: 'qz-jvm-031', topic: 'jvm', level: 'senior',
   q: `Method nóng sau chạy hàng triệu lần mỗi giây, nhưng JFR gần như không ghi nhận allocation nào của {{Point}}:
 ~~~java
 double dist(int x1, int y1, int x2, int y2) {
@@ -3672,7 +3672,7 @@ C2 phân tích xem object có **thoát** khỏi method không: có được tr�
 > Senior tip: đừng phá thiết kế hướng đối tượng để "tránh new" khi chưa đo. Dùng JMH với {{-prof gc}} để xem số byte cấp phát mỗi lần gọi; nhiều object tạm thực tế không tốn gì nhờ escape analysis.`
 },
 {
-  id: 'qz-core-029', topic: 'core',
+  id: 'qz-core-029', topic: 'core', level: 'senior',
   q: `Class {{A}} có static initializer đọc {{B.X}}, class {{B}} có static initializer đọc {{A.Y}} (X, Y không phải hằng số compile-time). Thread 1 dùng A lần đầu, đúng lúc đó thread 2 dùng B lần đầu. Điều gì có thể xảy ra?`,
   options: [
     'Static initializer của mỗi class chạy hai lần, mỗi thread một lần',
@@ -3701,7 +3701,7 @@ Nếu chỉ có **một** thread, JVM cho phép thread đang khởi tạo A dùn
 > Senior tip: giữ static initializer đơn giản, không gọi chéo giữa các class. Idiom lazy holder (một static nested class {{Holder}} chứa {{static final X INSTANCE = new X();}}) dựa đúng vào đảm bảo khởi tạo một lần và thread-safe của JLS.`
 },
 {
-  id: 'qz-jvm-032', topic: 'jvm',
+  id: 'qz-jvm-032', topic: 'jvm', level: 'senior',
   q: `Heap dump của service parse JSON cho thấy khoảng 30% heap là các String có nội dung trùng nhau ("ACTIVE", "VN", tên thành phố…) và sống lâu. Bật {{-XX:+UseStringDeduplication}} thì điều gì xảy ra?`,
   options: [
     'Các String trùng nội dung được gộp thành cùng một object, nên {{a == b}} trả về true',
@@ -3725,7 +3725,7 @@ Một String gồm object String (header, hash, coder) và một mảng {{byte[]
 > Senior tip: dedup tốn thêm CPU nền và chỉ hiệu quả khi String sống lâu. Với dữ liệu tập giá trị nhỏ đã biết trước (status, mã nước), chuyển sang enum hoặc tự chuẩn hoá khi parse (Jackson có {{InternCache}} cho tên field) thường tiết kiệm hơn.`
 },
 {
-  id: 'qz-concurrency-033', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-033', topic: 'concurrency', level: 'lead', multi: true,
   q: `Class sau được thread A tạo rồi gán vào field dùng chung {{static Config current}} (field thường, không đồng bộ); thread B đọc {{current.timeout()}}:
 ~~~java
 class Config {
@@ -3760,7 +3760,7 @@ Không có quan hệ happens-before giữa A và B, nên compiler hoặc CPU đ�
 > Senior tip: các cách publish an toàn khác: gán trong static initializer, đặt vào collection thread-safe ({{ConcurrentHashMap}}, {{BlockingQueue}}), hoặc ghi và đọc trong cùng một khoá. Object immutable (mọi field final) là cách đơn giản nhất để khỏi phải nghĩ tới chuyện này.`
 },
 {
-  id: 'qz-collections-029', topic: 'collections',
+  id: 'qz-collections-029', topic: 'collections', level: 'lead',
   q: `Nhiều thread cùng dùng đoạn code sau để giới hạn cache dựa trên {{ConcurrentHashMap}} ở 1000 phần tử:
 ~~~java
 if (cache.size() < 1000) {
@@ -3797,7 +3797,7 @@ Thêm nữa, {{size()}} cộng một bộ đếm chia thành nhiều cell (giố
 > Senior tip: mọi quyết định kiểu "đọc rồi ghi" trên map dùng chung nên dùng thao tác nguyên tử có sẵn: {{putIfAbsent}}, {{computeIfAbsent}}, {{merge}}. Hàm truyền vào {{compute*}} phải ngắn, vì nó chạy trong lúc giữ khoá của bin.`
 },
 {
-  id: 'qz-jvm-033', topic: 'jvm',
+  id: 'qz-jvm-033', topic: 'jvm', level: 'mid',
   q: `Với Compact Strings (mặc định từ Java 9), String nào dưới đây được lưu với coder **UTF16** (2 byte cho mỗi ký tự)?`,
   options: [
     '"café"',
@@ -3828,7 +3828,7 @@ Từ Java 9 (JEP 254), String lưu ký tự trong {{byte[] value}} kèm field {{
 > Senior tip: khi ước lượng heap cho cache chứa nhiều text tiếng Việt, đừng tính theo số byte UTF-8 trong DB; trong JVM mỗi ký tự tốn 2 byte, cộng thêm khoảng 40 byte cho object String và header của mảng.`
 },
 {
-  id: 'qz-core-030', topic: 'core',
+  id: 'qz-core-030', topic: 'core', level: 'senior',
   q: `Để "tiết kiệm bộ nhớ", một service gọi {{userId.intern()}} cho mọi request (hàng triệu userId gần như không trùng nhau). Chạy trên Java 17. Đánh giá nào đúng nhất?`,
   options: [
     'Gây OutOfMemoryError: PermGen vì chuỗi intern nằm trong PermGen',
@@ -3855,7 +3855,7 @@ Lịch sử: từ Java 7, chuỗi intern nằm trên **heap** (trước đó ở
 > Senior tip: muốn giảm chuỗi trùng thì đo trước bằng heap dump (Eclipse MAT có báo cáo chuỗi trùng). Tập giá trị nhỏ thì dùng enum hoặc một map chuẩn hoá có giới hạn; chuỗi sống lâu và trùng nhiều thì bật {{-XX:+UseStringDeduplication}}. Kích thước bảng chỉnh bằng {{-XX:StringTableSize}} nếu thật sự phải intern nhiều.`
 },
 {
-  id: 'qz-primer-011', topic: 'primer',
+  id: 'qz-primer-011', topic: 'primer', level: 'senior',
   q: 'Một trang quản trị gọi {{GET /reports/generate?month=10}} để tạo báo cáo và gửi email cho quản lý. Browser đôi khi tải trước request này, khiến email gửi hai lần. Thiết kế nào đúng nhất?',
   options: [
     'Giữ GET và chỉ thêm header Cache-Control: no-cache để browser không tải trước',
@@ -3879,7 +3879,7 @@ Lịch sử: từ Java 7, chuỗi intern nằm trên **heap** (trước đó ở
 > Senior tip: thiết kế endpoint theo tác dụng nghiệp vụ, không theo việc frontend tình cờ gửi một lần. GET chỉ nên đọc; khi POST có thể bị retry, thiết kế thêm cơ chế chống tạo trùng phù hợp với nghiệp vụ.`
 },
 {
-  id: 'qz-primer-012', topic: 'primer', multi: true,
+  id: 'qz-primer-012', topic: 'primer', level: 'lead', multi: true,
   q: 'Java service ghi hai lần vào một TCP socket; server đọc dữ liệu qua {{InputStream}}. Hai phát biểu nào mô tả TCP chính xác? (Chọn 2)',
   options: [
     'TCP cung cấp luồng byte có thứ tự và truyền lại dữ liệu bị mất trong phạm vi kết nối còn hoạt động',
@@ -3906,7 +3906,7 @@ Ví dụ client ghi {{HELLO}} rồi {{WORLD}}. Server có thể đọc {{HELLOWO
 > Senior tip: khi đọc socket, luôn xử lý trường hợp read trả ít byte hơn mong đợi; đừng giả định một lần đọc lấy đủ một message.`
 },
 {
-  id: 'qz-primer-013', topic: 'primer',
+  id: 'qz-primer-013', topic: 'primer', level: 'mid',
   q: 'Một dịch vụ cần công bố địa chỉ để cả máy chỉ hỗ trợ IPv4 và máy hỗ trợ IPv6 đều tìm được. Loại DNS record nào mô tả đúng địa chỉ mỗi loại?',
   options: [
     'A cho IPv4 và AAAA cho IPv6',
@@ -3932,7 +3932,7 @@ Ví dụ client ghi {{HELLO}} rồi {{WORLD}}. Server có thể đọc {{HELLOWO
 > Senior tip: khi một số người dùng truy cập được còn số khác không, kiểm tra cả A và AAAA. Một IPv6 record sai có thể khiến client ưu tiên đường IPv6 lỗi dù IPv4 vẫn hoạt động.`
 },
 {
-  id: 'qz-primer-014', topic: 'primer',
+  id: 'qz-primer-014', topic: 'primer', level: 'mid',
   q: 'Bạn chỉ muốn đưa hai thay đổi trong một file lên commit, còn phần sửa dở khác trong cùng file chưa sẵn sàng. Cách làm nào cho phép chọn từng phần thay đổi?',
   options: [
     '{{git commit -a}} để Git tự chọn các dòng đã hoàn tất',
@@ -3961,7 +3961,7 @@ git commit -m "Handle order validation"
 > Senior tip: commit nhỏ, mỗi commit một mục đích giúp review và revert dễ hơn. Trước khi commit, xem cả {{git diff}} (chưa stage) lẫn {{git diff --cached}} (sẽ commit).`
 },
 {
-  id: 'qz-primer-015', topic: 'primer',
+  id: 'qz-primer-015', topic: 'primer', level: 'mid',
   q: 'Máy Linux báo gần hết dung lượng ổ đĩa. Bạn muốn biết filesystem nào đầy và riêng thư mục {{/var/log}} đang chiếm bao nhiêu. Cặp lệnh nào phù hợp?',
   options: [
     '{{du -h}} để xem filesystem đầy, {{df -h /var/log}} để xem kích thước thư mục',
@@ -3985,7 +3985,7 @@ git commit -m "Handle order validation"
 > Senior tip: nếu {{df}} báo đầy nhưng {{du}} không tìm thấy file lớn, kiểm tra file đã xoá nhưng còn được process mở, chẳng hạn bằng {{sudo lsof +L1}}.`
 },
 {
-  id: 'qz-primer-016', topic: 'primer', multi: true,
+  id: 'qz-primer-016', topic: 'primer', level: 'senior', multi: true,
   q: 'Một hàm xử lý mảng có kích thước {{n}}. Hai nhận định nào về độ phức tạp dưới đây đúng? (Chọn 2)',
   options: [
     'Hai vòng lặp lồng nhau, mỗi vòng chạy n lần, thường có thời gian O(n²)',
@@ -4014,7 +4014,7 @@ git commit -m "Handle order validation"
 > Senior tip: khi tối ưu API, xác định n thực tế trước. O(n²) có thể ổn với 20 phần tử nhưng thành khoảng một triệu cặp khi n là 1.000.`
 },
 {
-  id: 'qz-primer-017', topic: 'primer',
+  id: 'qz-primer-017', topic: 'primer', level: 'mid',
   q: 'Một endpoint cần tìm mã khách hàng trong một danh sách đã được sắp xếp gồm 1 triệu phần tử. Cách nào giảm số lần so sánh mà vẫn trả lời đúng?',
   options: [
     'Duyệt từ đầu tới cuối; vì danh sách đã sắp xếp nên thời gian luôn O(1)',
@@ -4039,7 +4039,7 @@ git commit -m "Handle order validation"
 > Senior tip: nếu danh sách thay đổi thường xuyên, chi phí giữ thứ tự hoặc tạo index cũng đáng tính; với dữ liệu trong database, index thường phù hợp hơn tự tải toàn bộ danh sách vào Java.`
 },
 {
-  id: 'qz-primer-018', topic: 'primer', multi: true,
+  id: 'qz-primer-018', topic: 'primer', level: 'lead', multi: true,
   q: 'Bạn cần thêm nhiều cách tính phí vận chuyển có thể thay đổi độc lập theo khách hàng. Hai cách thiết kế nào thể hiện tốt việc ưu tiên composition thay vì inheritance? (Chọn 2)',
   options: [
     'Tạo interface {{ShippingPolicy}} và truyền implementation phù hợp vào dịch vụ đặt hàng',
@@ -4066,7 +4066,7 @@ Ví dụ, {{OrderService}} nhận một {{ShippingPolicy}} và một bộ tính 
 > Senior tip: không cần cấm kế thừa. Dùng inheritance cho quan hệ "is-a" ổn định; ưu tiên composition khi hành vi cần hoán đổi hoặc kết hợp theo nhiều chiều.`
 },
 {
-  id: 'qz-primer-019', topic: 'primer',
+  id: 'qz-primer-019', topic: 'primer', level: 'senior',
   q: 'Một class {{BankAccount}} có field {{balance}}. Nhiều nơi trong ứng dụng đang sửa trực tiếp số dư và có nơi vô tình đặt số dư âm. Cách sửa nào áp dụng encapsulation tốt nhất?',
   options: [
     'Đổi balance thành public final để mọi code có thể đọc nhưng vẫn đổi được khi cần',
@@ -4091,7 +4091,7 @@ Thay vì cho mọi class gán {{balance}}, {{BankAccount}} có thể cung cấp 
 > Senior tip: với tiền, dùng kiểu chính xác như {{BigDecimal}} với quy tắc scale/rounding rõ ràng; đồng thời cập nhật số dư và ghi sổ giao dịch trong cùng transaction phù hợp.`
 },
 {
-  id: 'qz-primer-020', topic: 'primer',
+  id: 'qz-primer-020', topic: 'primer', level: 'senior',
   q: 'Một class {{InvoiceService}} vừa tính thuế, vừa dựng PDF, vừa gửi email. Mỗi lần đổi mẫu PDF đều làm team lo có thể ảnh hưởng phép tính thuế. Hướng refactor nào phù hợp nhất với SRP?',
   options: [
     'Tách phần tính thuế và phần dựng PDF thành trách nhiệm riêng; service điều phối chúng qua các collaborator',
@@ -4116,7 +4116,7 @@ Trong tình huống này, quy tắc thuế thay đổi theo chính sách tài ch
 > Senior tip: tìm dấu hiệu SRP qua lịch sử thay đổi và dependency: nếu một file thường xuyên bị sửa bởi hai nhóm vì hai mục tiêu khác nhau, đó là tín hiệu nên xem lại ranh giới.`
 },
 {
-  id: 'qz-primer-021', topic: 'primer',
+  id: 'qz-primer-021', topic: 'primer', level: 'senior',
   q: 'Một dịch vụ tính phí phụ thuộc trực tiếp vào class {{PostgresPaymentRepository}}. Khi muốn test hoặc chuyển sang kho dữ liệu khác, phải sửa cả logic nghiệp vụ. Cách nào áp dụng Dependency Inversion tốt nhất?',
   options: [
     'Đưa câu SQL vào {{PaymentService}} để bỏ qua dependency repository',
@@ -4141,7 +4141,7 @@ Ta định nghĩa {{PaymentRepository}} với các thao tác nghiệp vụ cần
 > Senior tip: đừng tạo interface cho mọi class một cách máy móc. Tạo abstraction tại ranh giới nơi có biến thể thực sự, như database, HTTP client hoặc hệ thống thanh toán ngoài.`
 },
 {
-  id: 'qz-primer-022', topic: 'primer',
+  id: 'qz-primer-022', topic: 'primer', level: 'senior',
   q: 'Một API Java tự ghép JSON bằng nối chuỗi để trả tên người dùng. Khi tên là {{An "Senior"}}, response không parse được. Cách sửa nào đúng và an toàn nhất?',
   options: [
     'Xoá mọi dấu ngoặc kép khỏi tên trước khi ghép để JSON luôn đơn giản',
@@ -4170,7 +4170,7 @@ Parser tưởng chuỗi kết thúc trước chữ Senior. Jackson trong Spring 
 > Senior tip: serialize và parse bằng thư viện chuẩn; sau khi tạo response, một test nên parse JSON lại và kiểm tra giá trị sau parse bằng đúng chuỗi đầu vào.`
 },
 {
-  id: 'qz-primer-023', topic: 'primer',
+  id: 'qz-primer-023', topic: 'primer', level: 'senior',
   q: 'Bạn cấu hình {{api.example.com}} làm bí danh của {{edge.vendor.net}}. Nhà cung cấp có thể đổi địa chỉ IP của edge mà không muốn bạn cập nhật IP thủ công. DNS record nào phù hợp nhất?',
   options: [
     'Tạo MX trỏ tới edge.vendor.net vì mọi bí danh đều là máy mail',
@@ -4195,7 +4195,7 @@ Parser tưởng chuỗi kết thúc trước chữ Senior. Jackson trong Spring 
 > Senior tip: DNS zone apex (tên gốc như example.com) có quy tắc riêng và thường không cho đặt CNAME chuẩn cùng các record bắt buộc khác; kiểm tra tính năng alias/ANAME của DNS provider khi cần trỏ apex.`
 },
 {
-  id: 'qz-primer-024', topic: 'primer', multi: true,
+  id: 'qz-primer-024', topic: 'primer', level: 'senior', multi: true,
   q: 'Bạn có ba commit riêng trên nhánh feature chưa chia sẻ với ai; nhánh main trên remote vừa tiến thêm. Hai phát biểu nào đúng về rebase và merge? (Chọn 2)',
   options: [
     'Sau khi fetch, rebase nhánh feature lên origin/main có thể phát lại ba commit trên nền mới để lịch sử tuyến tính hơn',
@@ -4222,7 +4222,7 @@ Parser tưởng chuỗi kết thúc trước chữ Senior. Jackson trong Spring 
 > Senior tip: quy ước thực tế: rebase commit local chưa chia sẻ để làm lịch sử gọn; merge hoặc quy trình đã thống nhất cho nhánh dùng chung. Không force-push nhánh protected.`
 },
 {
-  id: 'qz-primer-025', topic: 'primer', multi: true,
+  id: 'qz-primer-025', topic: 'primer', level: 'senior', multi: true,
   q: 'Một reverse proxy chuyển request tới backend. Hai tình huống nào thường tương ứng với HTTP 502 và 504? (Chọn 2)',
   options: [
     'Backend trả response hợp lệ trước hạn chờ; proxy ghi nhận 504 vì response đến quá sớm',
@@ -4249,7 +4249,7 @@ Parser tưởng chuỗi kết thúc trước chữ Senior. Jackson trong Spring 
 > Senior tip: khi thấy 502/504, so sánh log proxy với log backend theo cùng request id. Backend không có request thường gợi ý vấn đề kết nối/routing; backend ghi nhận xử lý lâu thường hướng tới timeout hoặc phụ thuộc chậm.`
 },
 {
-  id: 'qz-jvm-034', topic: 'jvm',
+  id: 'qz-jvm-034', topic: 'jvm', level: 'lead',
   q: 'Một service chạy trong container giới hạn 1GB RAM. Team không đặt {{-Xmx}} nhưng đặt {{-XX:MaxRAMPercentage=50}} (JDK 17). Ban đầu heap tối đa JVM có thể dùng xấp xỉ bao nhiêu, và vì sao nên dùng cờ phần trăm trong container?',
   options: [
     'Khoảng 500MB; cờ phần trăm dựa trên giới hạn bộ nhớ mà container cấp nên heap tự co giãn theo limit thay vì cố định số tuyệt đối',
@@ -4285,7 +4285,7 @@ Còn lại ~512m cho metaspace, ~1MB*threads cho stacks, direct buffers, code ca
 > Senior tip: đặt cả {{-XX:MaxRAMPercentage}} (heap) và {{-XX:InitialRAMPercentage}} hợp lý, đồng thời cân nhắc {{-XX:MaxMetaspaceSize}} và giám sát native memory ({{Native Memory Tracking}} nếu cần). Trong Kubernetes, luôn đặt {{resources.limits.memory}} và test dưới load; 50-75% cho heap là điểm khởi đầu phổ biến tùy workload.`
 },
 {
-  id: 'qz-jvm-035', topic: 'jvm',
+  id: 'qz-jvm-035', topic: 'jvm', level: 'lead',
   q: 'Sau khi deploy, service Java 17 bị chậm trong 2-3 phút đầu (latency p99 cao), sau đó ổn định. CPU tăng nhẹ lúc đầu. Bạn nghi ngờ do JIT (Just-In-Time compiler). Giải thích nào đúng nhất?',
   options: [
     'JIT biên dịch bytecode sang mã máy native khi method "nóng" chạy nhiều lần; giai đoạn warm-up có chi phí biên dịch nên ban đầu chậm hơn, sau đó nhanh nhờ code đã tối ưu',
@@ -4314,7 +4314,7 @@ Sau deploy rolling, pod mới nhận traffic: 2 phút đầu p99 800ms, sau đó
 > Senior tip: với service latency-sensitive, cân nhắc warm-up traffic (gửi request giả trước khi nhận traffic thật), dùng {{-XX:+TieredCompilation}} (mặc định bật ở server) để có C1 nhanh rồi C2 tối ưu, hoặc cân nhắc AOT (GraalVM native image) nếu phù hợp — đánh đổi startup nhanh vs peak throughput/khả năng tối ưu runtime.`
 },
 {
-  id: 'qz-jvm-036', topic: 'jvm', multi: true,
+  id: 'qz-jvm-036', topic: 'jvm', level: 'lead', multi: true,
   q: 'Application log báo {{java.lang.OutOfMemoryError: Java heap space}}. Bạn thu thập heap dump và thấy một {{HashMap}} cache tăng mãi không giảm. Những hành động nào hợp lý để xử lý gốc rễ? (Chọn 2)',
   options: [
     'Phân tích heap dump (ví dụ bằng Eclipse MAT) để tìm đường tham chiếu (GC root path) giữ {{HashMap}} sống, rồi sửa code: giới hạn kích thước/TTL hoặc dùng cache có eviction (Caffeine, Guava)',
@@ -4344,7 +4344,7 @@ Heap dump cho thấy {{com.app.UserCache.map}} (static) giữ 2 triệu entry, r
 > Senior tip: bật {{-XX:+HeapDumpOnOutOfMemoryError}} và {{-XX:HeapDumpPath=...}} trên production (đảm bảo đủ disk). Phân biệt {{heap space}} (object sống nhiều/leak) với {{GC overhead limit exceeded}} (GC chạy mãi nhưng thu hồi ít).`
 },
 {
-  id: 'qz-jvm-037', topic: 'jvm',
+  id: 'qz-jvm-037', topic: 'jvm', level: 'mid',
   q: 'Bạn xem GC log (Unified GC Logging, JDK 17) của ứng dụng dùng G1GC và thấy dòng dạng: {{[gc,pause] GC(45) Pause Young (Normal) (G1 Evacuation Pause) 512M->120M(1024M) 35.2ms}}. Thông tin nào đọc đúng từ dòng này?',
   options: [
     'Đây là pause thu gom vùng Young: heap dùng giảm từ ~512M xuống ~120M (heap tổng ~1024M), pause khoảng 35.2ms; "Evacuation" nghĩa là copy object sống sang region khác',
@@ -4379,7 +4379,7 @@ Pause Young ... 512M->120M(1024M) 35.2ms
 > Senior tip: bật log GC trong production với overhead thấp: {{-Xlog:gc*:file=gc.log:time,uptime,level,tags:filecount=5,filesize=20m}}. Theo dõi xu hướng: nếu sau Young GC heap vẫn cao và dần tiến tới Full GC/Concurrent Mark, cần điều tra allocation rate hoặc leak.`
 },
 {
-  id: 'qz-jvm-038', topic: 'jvm',
+  id: 'qz-jvm-038', topic: 'jvm', level: 'lead',
   q: 'Service xử lý giao dịch tài chính yêu cầu latency ổn định (p99 thấp), heap ~8GB, chạy JDK 17. Bạn cân nhắc giữa G1GC và ZGC. Lựa chọn và lý do nào phù hợp nhất?',
   options: [
     'ZGC thường cho pause rất ngắn (thường dưới vài ms, phần lớn concurrent) phù hợp latency-sensitive; G1GC là mặc định cân bằng tốt nhưng pause có thể lớn hơn khi heap lớn hoặc có nhiều vùng cần evacuate',
@@ -4412,7 +4412,7 @@ Pause Young ... 512M->120M(1024M) 35.2ms
 > Senior tip: luôn benchmark với workload thật (allocation rate, live set, số core). Bật GC log và so sánh p99/p999. ZGC đổi pause thấp lấy một phần throughput/CPU; G1GC dễ vận hành mặc định. Trên JDK 17, ZGC đã production-ready; trên JDK mới hơn có cải tiến generational ZGC.`
 },
 {
-  id: 'qz-jvm-039', topic: 'jvm', multi: true,
+  id: 'qz-jvm-039', topic: 'jvm', level: 'lead', multi: true,
   q: 'Bạn điều tra {{OutOfMemoryError: Metaspace}} trên service Spring Boot 3 (JDK 17) sau nhiều lần redeploy/reload trong môi trường dev. Nguyên nhân và cách xử lý nào hợp lý? (Chọn 2)',
   options: [
     'Metaspace lưu metadata của class (cấu trúc class, method...); nếu tạo class loader mới liên tục (ví dụ reload) và class loader không được GC, metadata tích lũy gây đầy Metaspace',
@@ -4442,7 +4442,7 @@ Dev dùng hot-reload nhiều lần, thấy số class tăng liên tục trong {{
 > Senior tip: đặt {{-XX:MaxMetaspaceSize}} hợp lý để fail-fast thay vì ăn hết RAM native. Tránh đăng ký driver/thread pool/static cache trong ClassLoader có vòng đời ngắn mà không dọn khi unload. Trên server production ít redeploy trong cùng JVM nên lỗi này hay gặp ở môi trường dev/app server cũ.`
 },
 {
-  id: 'qz-jvm-040', topic: 'jvm',
+  id: 'qz-jvm-040', topic: 'jvm', level: 'mid',
   q: 'Trong log startup của Java 17 bạn thấy {{[class,load] com.example.PaymentService source: file:/app/app.jar}}. Câu nào mô tả đúng vai trò của Class Loader và thứ tự ủy quyền (delegation) mặc định?',
   options: [
     'Class Loader nạp bytecode class vào JVM; theo mô hình delegation chuẩn, loader con thường hỏi loader cha trước (Bootstrap -> Platform/Extension -> Application) để tránh nạp trùng class lõi và đảm bảo nhất quán',
@@ -4472,7 +4472,7 @@ Dev dùng hot-reload nhiều lần, thấy số class tăng liên tục trong {{
 > Senior tip: hiểu delegation giúp debug lỗi kinh điển {{ClassNotFoundException}} vs {{NoClassDefFoundError}} và xung đột phiên bản thư viện (classpath hell). Trong ứng dụng server/module, có thể gặp loader tùy biến; dùng {{-verbose:class}} hoặc {{-Xlog:class+load}} (JDK 9+) để quan sát.`
 },
 {
-  id: 'qz-jvm-041', topic: 'jvm',
+  id: 'qz-jvm-041', topic: 'jvm', level: 'senior',
   q: 'Một ứng dụng Spring Boot được triển khai với cờ: {{java -XX:InitialRAMPercentage=50 -XX:MaxRAMPercentage=50 -XX:MinRAMPercentage=50 -jar app.jar}} trong container 2GB. Hành vi nào đúng nhất?',
   options: [
     'Initial/Max/Min cùng 50% sẽ khiến JVM cố gắng đặt heap ban đầu và tối đa gần ~1GB (ổn định kích thước heap, giảm resize), đổi lấy việc dùng nhiều bộ nhớ sớm hơn',
@@ -4501,7 +4501,7 @@ Dev dùng hot-reload nhiều lần, thấy số class tăng liên tục trong {{
 > Senior tip: heap cố định giúp tránh một số bất ngờ nhưng phải đảm bảo tổng (heap + metaspace + threads*stack + direct memory + overhead) nằm trong limit container. Nếu không chắc, để Initial thấp hơn Max cho JVM linh hoạt, nhưng luôn load-test và giám sát {{container_memory_working_set_bytes}} / OOMKilled.`
 },
 {
-  id: 'qz-jvm-042', topic: 'jvm', multi: true,
+  id: 'qz-jvm-042', topic: 'jvm', level: 'lead', multi: true,
   q: 'Production báo lỗi {{java.lang.OutOfMemoryError: unable to create native thread}} dù heap còn trống. Những nguyên nhân/thao tác kiểm tra nào hợp lý? (Chọn 2)',
   options: [
     'Mỗi thread Java cần bộ nhớ native cho stack (điều khiển bởi {{-Xss}}, ví dụ 1MB/thread); tạo quá nhiều thread có thể cạn RAM/native memory hoặc chạm giới hạn số thread của OS/container dù heap chưa đầy',
@@ -4530,7 +4530,7 @@ Dev dùng hot-reload nhiều lần, thấy số class tăng liên tục trong {{
 > Senior tip: luôn dùng thread pool có giới hạn ({{ExecutorService}} với bounded queue/pool hợp lý). Trong container, cân đối {{-Xmx}}, {{-Xss}}, số thread tối đa và memory limit. Công cụ: {{jcmd VM.native_memory}} (nếu bật NMT), {{/proc/<pid>/limits}}, {{pmap}} (Linux).`
 },
 {
-  id: 'qz-jvm-043', topic: 'jvm',
+  id: 'qz-jvm-043', topic: 'jvm', level: 'senior',
   q: 'Bạn cần chọn collector cho một batch job chạy ban đêm: quan trọng nhất là xử lý xong nhanh (throughput cao), có thể chấp nhận pause vài giây thỉnh thoảng, heap 4GB, JDK 17 trên máy 8 CPU. Lựa chọn nào thường hợp lý nhất?',
   options: [
     'G1GC (mặc định) hoặc Parallel GC; Parallel GC thường tối ưu throughput bằng cách dùng nhiều thread GC và chấp nhận pause dài hơn, phù hợp batch khi latency không quan trọng',
@@ -4555,7 +4555,7 @@ Dev dùng hot-reload nhiều lần, thấy số class tăng liên tục trong {{
 > Senior tip: chọn GC theo SLO: latency (ZGC/Shenandoah/G1 mục tiêu pause) vs throughput (Parallel). Với batch, đo thời gian hoàn thành job end-to-end. Đừng quên cấu hình heap đủ lớn để giảm tần suất GC nhưng tránh vượt RAM máy.`
 },
 {
-  id: 'qz-jvm-044', topic: 'jvm',
+  id: 'qz-jvm-044', topic: 'jvm', level: 'senior',
   q: 'Khi dịch {{javac Hello.java}} ra {{Hello.class}}, file .class chứa gì và JVM làm gì ở bước "bytecode verification"?',
   options: [
     'File .class chứa bytecode (mã trung gian) và metadata; bytecode verification kiểm tra bytecode an toàn/hợp lệ (kiểu, stack map, nhảy lệnh hợp lệ...) trước khi thực thi để bảo vệ JVM khỏi code lỗi hoặc độc hại',
@@ -4582,7 +4582,7 @@ Dev dùng hot-reload nhiều lần, thấy số class tăng liên tục trong {{
 > Senior tip: lỗi {{VerifyError}} thường gặp khi class được biên dịch/biến đổi không tương thích (instrumentation, mismatch version thư viện). Hiểu bytecode/verification giúp debug lỗi class loading khó và các vấn đề khi dùng agent APM/bytecode weaving.`
 },
 {
-  id: 'qz-jvm-045', topic: 'jvm',
+  id: 'qz-jvm-045', topic: 'jvm', level: 'senior',
   q: 'Service Java 17 trong container đôi khi bị Linux OOM Killer giết (exit code 137) nhưng trong log ứng dụng không thấy {{OutOfMemoryError}} của JVM. Tình huống nào giải thích hợp lý nhất?',
   options: [
     'Tiến trình vượt memory limit của container do bộ nhớ ngoài heap (native memory: thread stacks, direct buffers, metaspace, JNI...) tăng; kernel OOM Killer kết thúc process trước khi JVM kịp ném OutOfMemoryError trong heap',
@@ -4613,7 +4613,7 @@ Dev dùng hot-reload nhiều lần, thấy số class tăng liên tục trong {{
 > Senior tip: quy tắc thực hành: đặt {{-Xmx}} đủ nhỏ để chừa "headroom" cho non-heap (thường 25-40% limit tùy số thread, direct buffer, thư viện native). Giám sát {{container_memory_working_set_bytes}} và tỷ lệ OOMKilled. Tránh leak direct buffer (Netty, NIO) và giới hạn thread/connection pool.`
 },
 {
-  id: 'qz-collections-030', topic: 'collections',
+  id: 'qz-collections-030', topic: 'collections', level: 'senior',
   q: `Hệ thống cần tra cứu đơn hàng theo mã đơn {{orderId}} trong thời gian gần như không phụ thuộc số lượng đơn, đồng thời khi xuất báo cáo phải duyệt đơn theo thứ tự nhập hệ thống. Cấu trúc nào phù hợp nhất?`,
   options: [
     `HashMap<String, Order> — tra cứu nhanh nhưng thứ tự duyệt không xác định và có thể thay đổi sau khi resize.`,
@@ -4635,7 +4635,7 @@ HashMap băm key vào mảng bucket; thứ tự phần tử phụ thuộc hashCo
 > Senior tip: cần thread-safe và thứ tự chèn → bọc LinkedHashMap bằng Collections.synchronizedMap và luôn khóa chính wrapper khi duyệt. Cần thứ tự sắp xếp khóa đồng thời → {{ConcurrentSkipListMap}}. Cần LRU cache → LinkedHashMap(16, 0.75f, true) kèm override removeEldestEntry (không thread-safe, trên production hãy dùng Caffeine).`
 },
 {
-  id: 'qz-collections-031', topic: 'collections',
+  id: 'qz-collections-031', topic: 'collections', level: 'senior',
   q: `Làm sao sau khi put vào HashMap rồi sửa trường dùng trong hashCode/equals của key, sau đó get lại key đó?
 ~~~java
 class UserKey {
@@ -4679,7 +4679,7 @@ Khóa dùng cho HashMap/HashSet nên bất biến sau khi đưa vào, hoặc ít
 > Senior tip: bug này hay gặp khi object entity dùng làm key trong cache/map rồi sau khi cập nhật DB, trường id/code thay đổi: map "bị mất" entry và rò rỉ bộ nhớ (entry mồ côi không bao giờ remove). Dùng immutable record làm key, hoặc tra cứu bằng ID thô (String/Long) thay vì đối tượng domain.`
 },
 {
-  id: 'qz-collections-032', topic: 'collections',
+  id: 'qz-collections-032', topic: 'collections', level: 'senior',
   q: `Dùng for-each để xoá phần tử ở giữa danh sách, đoạn code sau in ra gì?
 ~~~java
 List<String> logs = new ArrayList<>(List.of("a", "b", "c", "d"));
@@ -4712,7 +4712,7 @@ Diễn biến: trả về "a", next() lấy "b"; logs.remove("b") xoá, modCount
 > Senior tip: fail-fast chỉ là cố gắng phát hiện (best-effort), Javadoc khuyên không dựa vào nó. Code đúng: logs.removeIf(s -> s.equals("b")) hoặc for (Iterator<String> it = logs.iterator(); it.hasNext();) { if (...) it.remove(); }. Tránh sửa list trực tiếp trong for-each.`
 },
 {
-  id: 'qz-collections-033', topic: 'collections',
+  id: 'qz-collections-033', topic: 'collections', level: 'senior',
   q: `TreeMap dùng comparator so sánh chỉ theo mã, trong khi equals so sánh cả mã và tên. Đoạn code sau in ra gì?
 ~~~java
 record Code(String ma, String ten) {}
@@ -4750,7 +4750,7 @@ Comparator dùng trong TreeMap/TreeSet nên nhất quán với equals: compare(a
 > Senior tip: khi sắp theo trường không duy nhất (ví dụ thời gian giao dịch), luôn thêm tie-breaker: comparingInt(Code::ma).thenComparing(Code::ten). Bug thật: dùng TreeSet khử trùng giao dịch theo timestamp, hai giao dịch cùng mili giây bị mất một cái mà không báo lỗi.`
 },
 {
-  id: 'qz-collections-034', topic: 'collections',
+  id: 'qz-collections-034', topic: 'collections', level: 'mid',
   q: `List.of tạo list bất biến. Đoạn code sau in ra gì?
 ~~~java
 List<String> list = List.of("a", "b");
@@ -4784,7 +4784,7 @@ List.of cũng cấm phần tử null: List.of("a", null) ném NullPointerExcepti
 > Senior tip: cần list sửa được → new ArrayList<>(List.of(...)). Trả collection từ API public: nếu caller có thể sửa list gốc, dùng List.copyOf (snapshot thật); Collections.unmodifiableList chỉ là view chỉ đọc, list gốc sửa thì view thay đổi theo.`
 },
 {
-  id: 'qz-collections-035', topic: 'collections',
+  id: 'qz-collections-035', topic: 'collections', level: 'senior',
   q: `Danh sách ArrayList 1 triệu phần tử, cần thường xuyên xoá phần tử theo chỉ số i và gọi contains. Phát biểu nào đúng về chi phí?`,
   options: [
     `remove(i) O(1) vì chỉ đánh dấu phần tử đó là xóa`,
@@ -4812,7 +4812,7 @@ Nếu xoá giữa danh sách rất nhiều và thứ tự không quan trọng, t
 > Senior tip: remove(Object o) (xoá theo giá trị) cũng O(n) vì phải tìm phần tử bằng equals trước rồi mới dồn mảng. Phân biệt rõ hai overload remove(int index) và remove(Object): truyền Integer vào List<Integer> sẽ gọi remove(Object) — xoá theo giá trị chứ không phải vị trí, đây là nguồn bug hay gặp.`
 },
 {
-  id: 'qz-collections-036', topic: 'collections', multi: true,
+  id: 'qz-collections-036', topic: 'collections', level: 'senior', multi: true,
   q: `(Chọn 2) Về độ phức tạp thao tác collection phổ biến, phát biểu nào đúng?`,
   options: [
     `ArrayList.get(i) O(1) vì truy cập trực tiếp qua mảng nội bộ`,
@@ -4836,7 +4836,7 @@ Nếu xoá giữa danh sách rất nhiều và thứ tự không quan trọng, t
 > Senior tip: phỏng vấn hay hỏi "khi nào chọn ArrayList vs LinkedList?" — đáp án thực tế: gần như luôn ArrayList (cache-friendly, O(1) random access), LinkedList chỉ khi thêm/xoá nhiều ở đầu hoặc cuối danh sách và không truy cập ngẫu nhiên. Với tra cứu theo khóa, dùng Map thay vì contains trên List.`
 },
 {
-  id: 'qz-collections-037', topic: 'collections',
+  id: 'qz-collections-037', topic: 'collections', level: 'mid',
   q: `HashMap cho phép mấy key null, hệ số tải mặc định bao nhiêu, và put key đã có làm gì?
 ~~~java
 Map<String, Integer> map = new HashMap<>();
@@ -4866,7 +4866,7 @@ Hệ số tải mặc định là 0.75. Khi size > capacity * 0.75, HashMap tạ
 > Senior tip: put null vào map dùng để đếm hoặc lưu trạng thái là bẫy: nếu sau đó gán int n = map.get(key) thì unboxing null ném NullPointerException. Dùng Integer và kiểm tra null tường minh, hoặc map.merge(k, 1, Integer::sum) (key chưa có sẽ gán giá trị mới, không bao giờ null).`
 },
 {
-  id: 'qz-collections-038', topic: 'collections',
+  id: 'qz-collections-038', topic: 'collections', level: 'senior',
   q: `Map<String, Integer> sync = Collections.synchronizedMap(new HashMap<>());
 sync.put("a", 1);
 Hai luồng cùng chạy, một luồng duyệt sync.keySet() bằng for-each không khóa wrapper, luồng khác gọi sync.put(...). Điều gì có thể xảy ra?`,
@@ -4898,7 +4898,7 @@ Trong khối này, đồng thời chặn các luồng khác sửa sync (tất c�
 > Senior tip: quy tắc: duyệt collection được bọc synchronizedMap/Hashtable/Vector phải synchronized trên chính đối tượng bọc trong toàn bộ thời gian duyệt. Tiện hơn là dùng {{ConcurrentHashMap}} (iterator weakly consistent, không ném ConcurrentModificationException) khi cần đồng thời.`
 },
 {
-  id: 'qz-collections-039', topic: 'collections', multi: true,
+  id: 'qz-collections-039', topic: 'collections', level: 'lead', multi: true,
   q: `(Chọn 2) Đoạn code nào sau đây ném ConcurrentModificationException khi chạy trên ArrayList?`,
   options: [
     `Dùng for-each, gọi list.remove(e) trong vòng lặp khi tìm thấy phần tử cần xoá`,
@@ -4922,7 +4922,7 @@ Trong khối này, đồng thời chặn các luồng khác sửa sync (tất c�
 > Senior tip: cần lọc và xoá trong cùng lúc → ưu tiên list.removeIf(predicate) (gọn, O(n) dồn một lần). Nếu cần cả phần tử xoá mà Iterator.remove() quá chậm trên ArrayList (dồn O(n) mỗi lần), hãy xây list mới bằng stream filter hoặc dùng cấu trúc phù hợp hơn.`
 },
 {
-  id: 'qz-collections-040', topic: 'collections',
+  id: 'qz-collections-040', topic: 'collections', level: 'senior',
   q: `Dùng đối tượng mutable làm key HashMap, sau khi put rồi sửa trường dùng trong hashCode/equals, sau đó remove key theo giá trị ban đầu?
 ~~~java
 class Key {
@@ -4963,7 +4963,7 @@ Entry mồ côi giữ mạnh cả key và value → không bị GC, rò rỉ b�
 > Senior tip: khóa trong HashMap/HashSet nên bất biến (record, String, Integer, Long…) và không bao giờ sửa trường tham gia hashCode/equals sau khi đưa vào map. Nách thiết kế: tra cứu bằng ID thô (String/Long) thay vì đối tượng domain có thể thay đổi.`
 },
 {
-  id: 'qz-collections-041', topic: 'collections', multi: true,
+  id: 'qz-collections-041', topic: 'collections', level: 'senior', multi: true,
   q: `(Chọn 2) Về List.of (Java 9+), phát biểu nào đúng?`,
   options: [
     `List.of(null) ném NullPointerException vì collection này không chấp nhận phần tử null`,
@@ -4988,7 +4988,7 @@ Bất biến là nóng: danh sách không được thay thành phần, nhưng n�
 > Senior tip: dùng List.of cho hằng số dữ liệu (cấu hình, danh sách mã trạng thái) để ngăn sửa nhầm và thể hiện ý định "không đụng". Cần list sửa được → new ArrayList<>(List.of(...)); cần snapshot an toàn từ list caller → List.copyOf.`
 },
 {
-  id: 'qz-collections-042', topic: 'collections',
+  id: 'qz-collections-042', topic: 'collections', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 TreeMap<Integer, String> m = new TreeMap<>();
@@ -5031,7 +5031,7 @@ Ghép lại: {{20 30 30 10}}.
 > Senior tip: khi cần "đơn hàng gần nhất trước/sau một mốc thời gian", {{floorEntry}}/{{ceilingEntry}} trả cả entry (key + value) và an toàn hơn tự get. Các view {{headMap}}/{{tailMap}}/{{subMap}} mặc định **không bao gồm** mốc (inclusive = false); muốn bao gồm thì dùng overload có tham số boolean.`
 },
 {
-  id: 'qz-collections-043', topic: 'collections',
+  id: 'qz-collections-043', topic: 'collections', level: 'lead',
   q: `Vì sao {{HashMap}} luôn có capacity là **luỹ thừa của 2** và dùng công thức {{h ^ (h >>> 16)}} trước khi lấy chỉ số bucket?`,
   options: [
     `Capacity luỹ thừa 2 nên (n-1) có toàn bit thấp bằng 1, cho phép index = (n-1) & hash (phép AND nhanh) thay cho phép chia lấy dư; spread h ^ (h >>> 16) trộn bit cao xuống bit thấp để giảm va chạm`,
@@ -5062,7 +5062,7 @@ Khi một bucket quá dài (≥ 8 node và table ≥ 64), HashMap chuyển bucke
 > Senior tip: đừng tự viết {{hashCode()}} trả về hằng số (mọi key dồn một bucket) — lúc đó dù có spread, mọi hash đều bằng nhau nên vẫn va chạm toàn bộ. Dùng {{Objects.hash(...)}} hoặc record tự sinh, và nhớ khóa phải bất biến.`
 },
 {
-  id: 'qz-collections-044', topic: 'collections',
+  id: 'qz-collections-044', topic: 'collections', level: 'senior',
   q: `Đoạn code sau chạy trên Java 17 cho kết quả gì?
 ~~~java
 Map<String, Integer> m = new ConcurrentHashMap<>();
@@ -5100,7 +5100,7 @@ Với giá trị tốn kém (gọi DB, RPC), dùng {{CompletableFuture}} + {{Asy
 > Senior tip: hàm truyền vào {{computeIfAbsent}}/{{compute}}/{{merge}} của {{ConcurrentHashMap}} chạy **trong lúc giữ khóa bin** — phải ngắn, không I/O, không gọi lại chính map, không ném checked exception. Đây là lỗi phỏng vấn kinh điển: "computeIfAbsent có an toàn không?" — an toàn khi hàm thuần và ngắn.`
 },
 {
-  id: 'qz-collections-045', topic: 'collections', multi: true,
+  id: 'qz-collections-045', topic: 'collections', level: 'senior', multi: true,
   q: `(Chọn 2) Về {{CopyOnWriteArrayList}} (mảng ghi-khi-sao-chép, Java 5), phát biểu nào đúng?`,
   options: [
     `iterator là snapshot tại thời điểm tạo: không ném ConcurrentModificationException và không thấy thay đổi xảy ra sau đó`,
@@ -5127,7 +5127,7 @@ Là một {{List}} an toàn đa luồng, nhưng theo chiến lược "đọc th�
 > Senior tip: trong production, nếu cần list an toàn đa luồng đọc/ghi xen kẽ, {{CopyOnWriteArrayList}} thường **tệ** vì mỗi lần ghi copy O(n); cân nhắc {{ConcurrentHashMap}} với key là phần tử, hoặc Caffeine, hoặc {{Collections.synchronizedList}} kèm khóa khi duyệt. CopyOnWrite chỉ thắng khi tỉ lệ đọc/ghi rất cao (như danh sách listener).`
 },
 {
-  id: 'qz-collections-046', topic: 'collections',
+  id: 'qz-collections-046', topic: 'collections', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 PriorityQueue<Integer> pq = new PriorityQueue<>();
@@ -5166,7 +5166,7 @@ Ghép lại: {{1 1 2}}.
 > Senior tip: PriorityQueue **không thread-safe**; cần đa luồng dùng {{PriorityBlockingQueue}}. Khi top-K với dữ liệu lớn, dùng min-heap kích thước K (giữ K phần tử lớn nhất) — xem bài "top 100 sản phẩm". Nếu hai phần tử "bằng nhau" theo comparator, PriorityQueue không đảm bảo thứ tự ổn định.`
 },
 {
-  id: 'qz-collections-047', topic: 'collections',
+  id: 'qz-collections-047', topic: 'collections', level: 'senior',
   q: `Đoạn code sau cho kết quả gì?
 ~~~java
 Map<String, Integer> src = new HashMap<>();
@@ -5201,7 +5201,7 @@ System.out.println(copy);
 > Senior tip: khi migrate từ {{unmodifiableMap}} sang {{Map.copyOf}} để "bất biến thật", hãy grep các chỗ value có thể null — production sẽ nổ NPE. Nếu buộc phải giữ null, dùng {{Collections.unmodifiableMap}} hoặc {{Optional}} thay cho null.`
 },
 {
-  id: 'qz-collections-048', topic: 'collections',
+  id: 'qz-collections-048', topic: 'collections', level: 'senior',
   q: `Về các bulk operation của {{ConcurrentHashMap}} ({{forEach}}, {{search}}, {{reduce}}, Java 8), phát biểu nào đúng?`,
   options: [
     `Chúng duyệt song song khi số phần tử vượt parallelismThreshold, dùng ForkJoinPool.commonPool; search trả phần tử khớp đầu tiên, reduce gộp kết quả, forEach áp dụng action`,
@@ -5229,7 +5229,7 @@ Từ Java 8, {{ConcurrentHashMap}} có nhóm method "duyệt và xử lý hàng 
 > Senior tip: đặt {{parallelismThreshold}} = 1 nếu muốn tận dụng song song tối đa, nhưng nhớ chúng dùng {{commonPool}} — đừng chạy việc nặng/blocking ở đó (sẽ làm nghẽn cả các CompletableFuture khác). Với việc cần snapshot nhất quán, hãy {{Map.copyOf}} trước rồi duyệt bản copy.`
 },
 {
-  id: 'qz-collections-049', topic: 'collections', multi: true,
+  id: 'qz-collections-049', topic: 'collections', level: 'senior', multi: true,
   q: `(Chọn 2) Về bộ nhớ và hiệu năng khi chọn {{ArrayList}} so với {{LinkedList}}, phát biểu nào đúng?`,
   options: [
     `LinkedList luôn nhanh hơn ArrayList khi chèn phần tử vào giữa danh sách`,
@@ -5257,7 +5257,7 @@ Từ Java 8, {{ConcurrentHashMap}} có nhóm method "duyệt và xử lý hàng 
 > Senior tip: trong 99% trường hợp, chọn {{ArrayList}}; LinkedList chỉ hợp khi thêm/xoá **liên tục ở hai đầu** (làm deque) và **không** truy cập ngẫu nhiên. Khi cần cả hai đầu nhanh, {{ArrayDeque}} thường tốt hơn LinkedList (mảng vòng, cache-friendly, không tạo node).`
 },
 {
-  id: 'qz-collections-050', topic: 'collections',
+  id: 'qz-collections-050', topic: 'collections', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 TreeMap<Integer, String> m = new TreeMap<>();
@@ -5298,7 +5298,7 @@ Nếu muốn bao gồm mốc, dùng {{headMap(3, true)}}. Các view {{subMap}}/{
 > Senior tip: view của TreeMap rất tiện để lấy "cửa sổ" dữ liệu (ví dụ đơn hàng trong [từ, đến)) mà không copy, nhưng phải cẩn thận: giữ view sống lâu sẽ giữ cả map gốc. Khi cần snapshot độc lập, bọc {{new TreeMap<>(m.headMap(k))}}.`
 },
 {
-  id: 'qz-collections-051', topic: 'collections', multi: true,
+  id: 'qz-collections-051', topic: 'collections', level: 'senior', multi: true,
   q: `(Chọn 2) Về {{EnumSet}} và {{EnumMap}} (dành cho khóa/phần tử là hằng enum), phát biểu nào đúng?`,
   options: [
     `EnumSet dùng hash table như HashSet nên có thể chứa phần tử của nhiều enum khác nhau`,
@@ -5325,7 +5325,7 @@ Khi dữ liệu phân loại theo một tập **hữu hạn, cố định** (mã
 > Senior tip: {{EnumSet.of(...)}} và {{EnumSet.range(from, to)}} rất tiện; {{EnumSet.allOf(Status.class)}} lấy tất cả. Đừng dùng {{EnumSet}} khi tập phần tử không phải enum (lúc đó dùng HashSet). EnumMap/EnumSet đều không thread-safe; cần đa luồng thì bọc {{Collections.synchronizedMap}} hoặc dùng bản copy.`
 },
 {
-  id: "qz-concurrency-034", topic: "concurrency",
+  id: "qz-concurrency-034", topic: "concurrency", level: "senior",
   q: `Đoạn code sau in ra gì (chạy trên Java 17)?
 ~~~java
 ExecutorService pool = Executors.newFixedThreadPool(2);
@@ -5367,7 +5367,7 @@ try {
 > Senior tip: luôn gọi {{pool.shutdown()}} (hoặc dùng try-with-resources: {{ExecutorService}} implements {{AutoCloseable}} từ Java 19) để tránh rò rỉ thread. Khi debug, log cả {{e}} lẫn {{e.getCause()}} vì message gốc thường nằm ở cause.`
 },
 {
-  id: "qz-concurrency-035", topic: "concurrency",
+  id: "qz-concurrency-035", topic: "concurrency", level: "senior",
   q: `Đoạn code sau có vấn đề gì?
 ~~~java
 public class Cache {
@@ -5412,7 +5412,7 @@ Lưu ý: hàm truyền vào {{computeIfAbsent}} của {{ConcurrentHashMap}} ch�
 > Senior tip: đừng dùng {{Collections.synchronizedMap(new HashMap<>())}} cho cache đọc nhiều: nó khóa toàn bộ map cho mọi thao tác. {{ConcurrentHashMap}} cho phép đọc song song và ghi tách theo bin, phù hợp workload đọc nhiều/ghi ít.`
 },
 {
-  id: "qz-concurrency-036", topic: "concurrency", multi: true,
+  id: "qz-concurrency-036", topic: "concurrency", level: "senior", multi: true,
   q: `Về {{ThreadLocal}} (biến cục bộ theo thread: mỗi thread có một bản sao riêng, Java 1.2), phát biểu nào đúng? (Chọn 2)`,
   options: [
     `Trong ứng dụng server dùng thread pool, nếu {{set}} giá trị rồi không {{remove}} sau khi xử lý xong request, request sau chạy trên cùng worker thread có thể đọc nhầm dữ liệu của request trước (rò rỉ dữ liệu giữa các user)`,
@@ -5445,7 +5445,7 @@ try {
 > Senior tip: pattern an toàn là {{set}} trong {{try}} và {{remove}} trong {{finally}} (hoặc dùng {{ScopedValue}} khi có thể). Nhiều framework (Spring {{RequestContextHolder}}, MDC của logging) dựa vào ThreadLocal — nếu bạn tự tạo thread/task, hãy truyền context tường minh thay vì trông chờ ThreadLocal.`
 },
 {
-  id: "qz-concurrency-037", topic: "concurrency",
+  id: "qz-concurrency-037", topic: "concurrency", level: "senior",
   q: `Đoạn code sau chạy, method {{doWork()}} ném {{IllegalStateException}}. Điều gì xảy ra với biến cờ {{failed}}?
 ~~~java
 boolean failed = false;
@@ -5494,7 +5494,7 @@ try { f.get(); } catch (ExecutionException e) { /* thất bại */ }
 > Senior tip: cách sạch nhất là để task **trả về kết quả** (hoặc ném exception) qua {{Callable}}/{{Future}}/{{CompletableFuture}} thay vì sửa biến bên ngoài. Tránh chia sẻ trạng thái mutable giữa các thread khi không cần thiết.`
 },
 {
-  id: "qz-concurrency-038", topic: "concurrency",
+  id: "qz-concurrency-038", topic: "concurrency", level: "senior",
   q: `Hai thread cùng thực thi đoạn code sau trên cùng một object {{lock}}:
 ~~~java
 synchronized (lock) {
@@ -5544,7 +5544,7 @@ synchronized (lock) {
 > Senior tip: trong code hiện đại, ưu tiên các công cụ mức cao như {{BlockingQueue}}, {{CountDownLatch}}, {{Semaphore}}, {{Condition}} thay vì tự viết {{wait/notify}} thủ công, vì dễ mắc lỗi (quên while, quên notifyAll, deadlock).`
 },
 {
-  id: "qz-concurrency-039", topic: "concurrency",
+  id: "qz-concurrency-039", topic: "concurrency", level: "senior",
   q: `Đoạn code sau dùng để kiểm tra và khởi tạo kết nối (lazy init) trong môi trường nhiều thread:
 ~~~java
 class ClientHolder {
@@ -5598,7 +5598,7 @@ Cách 2 dựa vào cơ chế class loader của JVM: class {{Holder}} chỉ đư
 > Senior tip: ưu tiên holder idiom hoặc {{enum}} singleton ({{enum}} được JVM đảm bảo chỉ có một instance) vì đơn giản và không dễ viết sai như double-checked locking.`
 },
 {
-  id: "qz-concurrency-040", topic: "concurrency", multi: true,
+  id: "qz-concurrency-040", topic: "concurrency", level: "senior", multi: true,
   q: `Về {{CompletableFuture}} (API bất đồng bộ có chuỗi bước xử lý, Java 8), phát biểu nào đúng? (Chọn 2)`,
   options: [
     `{{supplyAsync(task)}} không truyền executor sẽ chạy trên {{ForkJoinPool.commonPool()}} (pool dùng chung toàn JVM); nếu task thực hiện I/O chặn (gọi DB, HTTP) lâu, nó có thể chiếm hết thread của common pool và làm chậm các phần khác cũng dùng pool này (ví dụ parallel stream)`,
@@ -5628,7 +5628,7 @@ CompletableFuture.supplyAsync(() -> queryDb(), ioPool)
 > Senior tip: luôn gắn {{exceptionally}}/{{handle}} hoặc log trong {{whenComplete}} cho chuỗi async, nếu không exception có thể bị nuốt khi không ai {{join/get}}. Với tác vụ I/O, đặt tên và giới hạn thread của executor riêng ({{newFixedThreadPool}} hoặc virtual-thread executor) để quan sát và tránh quá tải tài nguyên phía sau.`
 },
 {
-  id: "qz-concurrency-041", topic: "concurrency",
+  id: "qz-concurrency-041", topic: "concurrency", level: "mid",
   q: `Đoạn code sau in ra gì?
 ~~~java
 Map<String, Integer> map = new ConcurrentHashMap<>();
@@ -5670,7 +5670,7 @@ map.computeIfPresent("a", (k, v) -> v > 10 ? v : null);
 > Senior tip: tận dụng hành vi này để viết logic "cập nhật hoặc xoá" nguyên tử trong một lần gọi {{compute}}. Nhưng nhớ rằng {{HashMap}} và {{ConcurrentHashMap}} khác nhau ở đây — khi đổi loại map, hãy kiểm tra lại logic trả null.`
 },
 {
-  id: "qz-concurrency-042", topic: "concurrency",
+  id: "qz-concurrency-042", topic: "concurrency", level: "senior",
   q: `Service xử lý mỗi request trên một virtual thread (Java 21, {{Executors.newVirtualThreadPerTaskExecutor()}}). Đoạn code nào có nguy cơ **pinned virtual thread** (kẹt carrier thread, làm giảm khả năng chịu tải) trên JDK 21?`,
   options: [
     `Gọi {{socket.read()}} (I/O chặn) bên ngoài mọi synchronized block`,
@@ -5704,7 +5704,7 @@ finally { lock.unlock(); }
 > Senior tip: kiểm tra pinning bằng JFR event {{jdk.VirtualThreadPinned}} hoặc {{-Djdk.tracePinnedThreads=full}} (JDK 21–23) trước khi đưa virtual thread lên production. Thư viện/driver cũ dùng {{synchronized}} quanh I/O là nguồn pinning phổ biến.`
 },
 {
-  id: "qz-concurrency-043", topic: "concurrency",
+  id: "qz-concurrency-043", topic: "concurrency", level: "mid",
   q: `{{AtomicInteger counter}} dùng chung (khởi tạo 0). 10 thread, mỗi thread chạy {{counter.incrementAndGet()}} đúng 1 lần. Kết quả nào chắc chắn đúng?`,
   options: [
     `Giá trị cuối là 10, và tập các giá trị trả về của 10 lần gọi là đúng {1,2,3,4,5,6,7,8,9,10} theo một thứ tự cố định giữa các thread`,
@@ -5734,7 +5734,7 @@ AtomicInteger c = new AtomicInteger(0);
 > Senior tip: khi nhiều thread cùng tăng một bộ đếm và bạn chỉ thỉnh thoảng đọc tổng (ví dụ metrics), {{LongAdder}} (Java 8) phân tán vào nhiều cell để giảm tranh chấp CAS, thường nhanh hơn {{AtomicLong}} dưới tải cao; đổi lại {{sum()}} không phải snapshot nguyên tử.`
 },
 {
-  id: "qz-concurrency-044", topic: "concurrency",
+  id: "qz-concurrency-044", topic: "concurrency", level: "senior",
   q: `{{CopyOnWriteArrayList}} (danh sách thread-safe bằng cách sao chép mảng khi ghi, Java 5) phù hợp nhất với tình huống nào?`,
   options: [
     `Danh sách đăng ký listener được đọc (duyệt để thông báo sự kiện) rất thường xuyên nhưng hiếm khi thêm/xoá listener`,
@@ -5764,7 +5764,7 @@ for (EventListener l : listeners) l.onEvent(e); // đọc nhiều, an toàn khi 
 > Senior tip: dấu hiệu phù hợp điển hình là danh sách observer/listener, danh sách cấu hình nạp một lần rồi đọc khắp nơi. Nếu tỉ lệ ghi không phải "rất hiếm", hãy đo benchmark hoặc chọn {{Collections.synchronizedList}}/{{ConcurrentHashMap}} tùy ngữ cảnh.`
 },
 {
-  id: "qz-concurrency-045", topic: "concurrency", multi: true,
+  id: "qz-concurrency-045", topic: "concurrency", level: "senior", multi: true,
   q: `Về {{ThreadPoolExecutor}} và cách chọn/tạo pool trong Java (Java 5+), phát biểu nào đúng? (Chọn 2)`,
   options: [
     `{{Executors.newFixedThreadPool(n)}} dùng {{LinkedBlockingQueue}} không giới hạn; nếu task đến nhanh hơn xử lý, hàng đợi phình vô hạn có thể gây {{OutOfMemoryError}}. {{Executors.newCachedThreadPool()}} thì tạo thread không giới hạn, cũng có thể cạn kiệt tài nguyên`,
@@ -5790,7 +5790,7 @@ for (EventListener l : listeners) l.onEvent(e); // đọc nhiều, an toàn khi 
 > Senior tip: trên production, ưu tiên tự tạo {{new ThreadPoolExecutor(core, max, keepAlive, unit, new ArrayBlockingQueue<>(bound), threadFactory, handler)}} với hàng đợi có giới hạn, đặt tên thread (dễ đọc log/thread dump), và giám sát kích thước queue/thread. Với tác vụ I/O chặn trên Java 21+, cân nhắc virtual-thread-per-task executor thay vì pool lớn.`
 },
 {
-  id: 'qz-core-031', topic: 'core',
+  id: 'qz-core-031', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì trên Java 17?
 ~~~java
 Integer a = 127;
@@ -5831,7 +5831,7 @@ Integer q = Integer.valueOf(128); // object mới khác
 > Senior tip: có thể mở rộng cận trên cache bằng {{-XX:AutoBoxCacheMax=<size>}} (chỉ tăng phía trên, cận dưới vẫn -128), nhưng đừng dựa vào hành vi này để viết logic {{==}} vì cấu hình khác nhau giữa môi trường.`
 },
 {
-  id: 'qz-core-032', topic: 'core',
+  id: 'qz-core-032', topic: 'core', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 String s1 = "java";
@@ -5876,7 +5876,7 @@ System.out.println(b.equals(c)); // true
 > Senior tip: từ Java 9, chuỗi bên trong dùng mã hóa compact (Latin-1 hoặc UTF-16) tiết kiệm bộ nhớ; nhưng tính bất biến và quy tắc pool/{{==}}/{{equals}} không đổi. Trên production, chuỗi key lặp lại từ DB/cấu hình thường được JVM tự tận dụng tốt, không cần tự {{intern}}.`
 },
 {
-  id: 'qz-core-033', topic: 'core', multi: true,
+  id: 'qz-core-033', topic: 'core', level: 'lead', multi: true,
   q: `(Chọn 2) Về overload resolution (chọn phương thức nạp chồng, quyết định lúc biên dịch) trong Java, đoạn code dưới in ra {{long,int}}. Phát biểu nào đúng?
 ~~~java
 class O {
@@ -5921,7 +5921,7 @@ m(5); // chọn m(long) vì widening ưu tiên hơn boxing
 > Senior tip: quy tắc 'đừng overload method có số tham số varargs tương tự nhau' (Effective Java) giúp tránh bẫy. Nếu buộc phải có, đặt tên khác nhau rõ nghĩa thay vì trông vào độ ưu tiên pha.`
 },
 {
-  id: 'qz-core-034', topic: 'core',
+  id: 'qz-core-034', topic: 'core', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 class P {
@@ -5975,7 +5975,7 @@ new A(); // in fxibct (field init và instance block theo thứ tự xuất hi�
 > Senior tip: trong Spring, constructor chỉ nên gán dependency; logic phụ thuộc bean đã sẵn sàng đặt ở {{@PostConstruct}} hoặc {{InitializingBean}}. Hiểu thứ tự khởi tạo Java thuần giúp giải thích vì sao tiêm field (field injection) chưa có giá trị bên trong constructor.`
 },
 {
-  id: 'qz-core-035', topic: 'core',
+  id: 'qz-core-035', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì?
 ~~~java
 static int test() {
@@ -6026,7 +6026,7 @@ static int demo2() {
 > Senior tip: trên production, 'nuốt exception' do {{return}} trong {{finally}} là một trong những bug khó điều tra nhất vì log mất nguyên nhân gốc. Dùng try-with-resources ({{AutoCloseable}}) thay cho tự đóng trong {{finally}} để vừa an toàn vừa không cần {{return}}.`
 },
 {
-  id: 'qz-core-036', topic: 'core',
+  id: 'qz-core-036', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì (Java 17)?
 ~~~java
 record Point(int x, int y) {}
@@ -6074,7 +6074,7 @@ int v = switch (2) { case 2 -> 20; default -> 0; }; // v = 20
 > Senior tip: record vẫn có thể có thành phần là object mutable (ví dụ mảng, {{List}} thường); {{equals}} so sánh tham chiếu/phần tử theo cách của thành phần đó, nên hãy dùng thành phần bất biến hoặc sao chép phòng thủ để giữ bất biến thực sự.`
 },
 {
-  id: 'qz-core-037', topic: 'core', multi: true,
+  id: 'qz-core-037', topic: 'core', level: 'senior', multi: true,
   q: `(Chọn 2) Về cách dùng {{Optional}} (Java 8, lớp bọc biểu thị "có thể có hoặc không có giá trị") đúng và sai, phát biểu nào đúng?`,
   options: [
     `Gọi {{optional.get()}} mà không kiểm tra trước có thể ném {{NoSuchElementException}}; nên dùng {{orElse}}, {{orElseGet}}, {{orElseThrow}} hoặc {{ifPresent}}`,
@@ -6108,7 +6108,7 @@ String upper = o.map(String::toUpperCase).orElse("NA");
 > Senior tip: {{Optional}} không thay thế mọi {{null}}. Đừng bọc rồi mở ngay ({{Optional.ofNullable(x).orElse(y)}} dài hơn {{x != null ? x : y}}) và đừng dùng {{Optional}} trong collection/stream theo cách làm phức tạp code; dùng khi API thể hiện rõ 'có thể không có kết quả' (ví dụ {{findById}}).`
 },
 {
-  id: 'qz-core-038', topic: 'core',
+  id: 'qz-core-038', topic: 'core', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 Integer a = 1000;
@@ -6150,7 +6150,7 @@ Integer m = null;
 > Senior tip: quy tắc an toàn: so sánh giá trị số thì dùng {{equals}} hoặc đưa về primitive tường minh ({{a.intValue() == b.intValue()}}) sau khi kiểm tra null. Tránh để wrapper {{null}} lọt vào biểu thức số học.`
 },
 {
-  id: 'qz-core-039', topic: 'core',
+  id: 'qz-core-039', topic: 'core', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 class A {
@@ -6201,7 +6201,7 @@ class X {
 > Senior tip: để gọi đúng overload mong muốn khi truyền null, ép kiểu tường minh: {{f((String) null)}}. Điều này cũng là cách an toàn khi API của bên thứ ba có nhiều overload.`
 },
 {
-  id: 'qz-core-040', topic: 'core',
+  id: 'qz-core-040', topic: 'core', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 String a = "ja" + "va";
@@ -6243,7 +6243,7 @@ String y = (x + "va").intern(); // ép vào/tra pool
 > Senior tip: từ Java 9+, trình biên dịch/JVM tối ưu nối chuỗi runtime bằng {{invokedynamic}} và {{StringConcatFactory}} (thay vì chuỗi {{StringBuilder}} thủ công trong bytecode), nhưng đối tượng kết quả vẫn là object mới, không tự intern.`
 },
 {
-  id: 'qz-core-041', topic: 'core',
+  id: 'qz-core-041', topic: 'core', level: 'mid',
   q: `Đoạn code sau in ra gì (Java 17)?
 ~~~java
 int x = 2;
@@ -6289,7 +6289,7 @@ String kind = switch (day) {
 > Senior tip: kết hợp switch expression với sealed class/interface và pattern matching (Java 17+ preview dần, ổn định hơn ở các bản mới) cho phép compiler kiểm tra bao phủ đầy đủ các kiểu con mà không cần {{default}}, rất hữu ích cho domain model.`
 },
 {
-  id: 'qz-core-042', topic: 'core', multi: true,
+  id: 'qz-core-042', topic: 'core', level: 'senior', multi: true,
   q: `(Chọn 2) Về {{Optional}} trong Java 8+, phát biểu nào đúng?`,
   options: [
     `{{Optional.ofNullable(null).orElse("x")}} trả về {{"x"}}`,
@@ -6329,7 +6329,7 @@ String v = Optional.<String>ofNullable(null)
  },
 
 // ===================== T2312: Java 17/21 features =====================
-{ id: 'qz-modern-031', topic: 'modern', multi: true,
+{ id: 'qz-modern-031', topic: 'modern', level: 'senior', multi: true,
   q: `Sealed interface {{Result}} permits {{Success}}, {{Failure}}. Switch expression nào exhaustive mà không cần default? (Chọn 2)`,
   options: [
     `switch (r) { case Success s -> ...; case Failure f -> ...; }`,
@@ -6370,7 +6370,7 @@ String handle(Result r) {
 > Senior tip: sealed hierarchy public qua module là cam kết API; thêm subtype là breaking change. Consumer dùng switch exhaustive sẽ không biên dịch được cho đến khi cập nhật.`
 },
 
-{ id: 'qz-modern-032', topic: 'modern',
+{ id: 'qz-modern-032', topic: 'modern', level: 'mid',
   q: `Record {{Range(int lo, int hi)}} dùng compact constructor hoán đổi nếu lo > hi. {{new Range(5, 1).equals(new Range(1, 5))}} trả về gì?`,
   options: [
     `true`,
@@ -6409,7 +6409,7 @@ System.out.println(r1); // Range[lo=1, hi=5]
 > Senior tip: compact constructor là nơi validate ({{Objects.requireNonNull}}, {{List.copyOf}} cho collection component). Tránh tự "sửa" dữ liệu đầu vào âm thầm trong production; ném exception rõ ràng hơn.`
 },
 
-{ id: 'qz-modern-033', topic: 'modern',
+{ id: 'qz-modern-033', topic: 'modern', level: 'mid',
   q: `Text block (Java 15) sau có bao nhiêu dòng và có newline cuối không?
 ~~~java
 String sql = """
@@ -6452,7 +6452,7 @@ System.out.println(s.endsWith("\n"));  // true (có newline cuối)
 > Senior tip: text block rất hợp JSON/SQL trong test; dùng {{stripIndent}}/{{translateEscapes}} khi cần.`
 },
 
-{ id: 'qz-modern-034', topic: 'modern', multi: true,
+{ id: 'qz-modern-034', topic: 'modern', level: 'senior', multi: true,
   q: `Virtual thread (Java 21) phù hợp nhất cho workload nào? (Chọn 2)`,
   options: [
     `I/O-bound: nhiều task chờ network/DB/file`,
@@ -6495,7 +6495,7 @@ for (Request req : requests) {
 > Senior tip: trên JDK 21-23, kiểm tra pinning (synchronized quanh I/O) bằng JFR {{jdk.VirtualThreadPinned}} trước khi rollout.`
 },
 
-{ id: 'qz-modern-035', topic: 'modern',
+{ id: 'qz-modern-035', topic: 'modern', level: 'senior',
   q: `Stream pipeline sau in ra gì?
 ~~~java
 List<Integer> nums = List.of(1, 2, 3, 4, 5);
@@ -6540,7 +6540,7 @@ r:30
 > Senior tip: {{count()}} trên nguồn biết size (List, array) từ Java 9 không kéo phần tử → peek không chạy.`
 },
 
-{ id: 'qz-modern-036', topic: 'modern', multi: true,
+{ id: 'qz-modern-036', topic: 'modern', level: 'senior', multi: true,
   q: `Cần gom {{List<Order>>}} theo {{customer}} thành {{Map<String, Long>}} đếm số đơn mỗi khách. Code nào đúng và hiệu quả? (Chọn 2)`,
   options: [
     `orders.stream().collect(Collectors.groupingBy(Order::customer, Collectors.counting()))`,
@@ -6583,7 +6583,7 @@ Map<String, Long> wrong = orders.stream().collect(
 > Senior tip: downstream collector là chỗ tối ưu bộ nhớ: counting(), summingLong, mapping(..., toSet()), maxBy... tránh List trung gian.`
 },
 
-{ id: 'qz-modern-037', topic: 'modern',
+{ id: 'qz-modern-037', topic: 'modern', level: 'senior',
   q: `Sequenced Collections (Java 21, JEP 431) thêm method nào vào {{List}}, {{Deque}}, {{LinkedHashSet}}?`,
   options: [
     `getFirst(), getLast(), addFirst(), addLast(), removeFirst(), removeLast(), reversed()`,
@@ -6619,7 +6619,7 @@ rev.addFirst("x");       // list thành ["z", "a", "b", "c", "y", "x"]
 > Senior tip: {{reversed()}} trả về view, không phải copy. Sửa view = sửa gốc.`
 },
 
-{ id: 'qz-modern-038', topic: 'modern', multi: true,
+{ id: 'qz-modern-038', topic: 'modern', level: 'senior', multi: true,
   q: `Optional chain: {{Optional.ofNullable(getName()).map(String::trim).filter(s -> !s.isBlank()).orElse("Guest")}}. Nếu {{getName()}} trả về {{null}}, kết quả là gì? (Chọn 2)`,
   options: [
     `Ném NullPointerException ở ofNullable`,
@@ -6655,7 +6655,7 @@ String name = Optional.ofNullable(getName())      // null -> Optional.empty()
 > Senior tip: tránh Optional làm field/tham số; dùng cho return type. {{orElseGet}} lazy hơn {{orElse}} khi default tốn kém.`
 },
 
-{ id: 'qz-modern-039', topic: 'modern',
+{ id: 'qz-modern-039', topic: 'modern', level: 'senior',
   q: `Record {{Money(String currency, long amount)}} chứa component {{List<String> tags}}. Hai instance {{Money("USD", 100, List.of("a"))}} và {{Money("USD", 100, List.of("a"))}} bằng nhau không?`,
   options: [
     `Có, vì List.of trả về list immutable và equals so sánh nội dung`,
@@ -6698,7 +6698,7 @@ TaggedMoney { tags = List.copyOf(tags); }
 > Senior tip: compact constructor dùng code block trên đảm bảo component immutable an toàn cho equals/hashCode.`
 },
 
-{ id: 'qz-modern-040', topic: 'modern', multi: true,
+{ id: 'qz-modern-040', topic: 'modern', level: 'senior', multi: true,
   q: `Stream {{Collectors.toMap}} với merge function {{(a,b) -> a}} (giữ giá trị cũ). Input: {{Stream.of("a", "b", "a")}} mapping {{s -> s.length()}}. Kết quả map có gì? (Chọn 2)`,
   options: [
     `{{a=1, b=1}}`,
@@ -6740,7 +6740,7 @@ Stream.of("a", "b", "a")
 > Senior tip: merge function KHÔNG chạy cho key lần đầu tiên; chỉ chạy từ lần trùng thứ 2 trở đi.`
 },
 
-{ id: 'qz-modern-041', topic: 'modern',
+{ id: 'qz-modern-041', topic: 'modern', level: 'mid',
   q: `Pattern matching cho switch (Java 21) cho phép guard pattern {{when}}. Đoạn code sau in ra gì?
 ~~~java
 Object obj = 150;
@@ -6790,7 +6790,7 @@ String classify(Number n) {
 > Senior tip: switch exhaustive trên sealed type không cần default — thêm subtype mới sẽ báo lỗi compile ngay chỗ switch, rất an toàn khi maintain.`
 },
 
-{ id: 'qz-modern-042', topic: 'modern', multi: true,
+{ id: 'qz-modern-042', topic: 'modern', level: 'senior', multi: true,
   q: `Virtual thread (JDK 21) gọi code có {{synchronized}} block bao quanh I/O. Cách nào KHÔNG gây pinning? (Chọn 2)`,
   options: [
     `Thay {{synchronized}} bằng {{ReentrantLock}}`,
@@ -6832,7 +6832,7 @@ synchronized (lock) { result = jdbc.query(sql); } // không pin nữa
 > Senior tip: thư viện/driver cũ dùng synchronized quanh I/O là nguồn pinning phổ biến. Kiểm tra driver JDBC, Netty, HTTP client phiên bản mới.`
 },
 
-{ id: 'qz-modern-043', topic: 'modern',
+{ id: 'qz-modern-043', topic: 'modern', level: 'mid',
   q: `Text block (Java 15) sau cho kết quả gì?
 ~~~java
 String s = """
@@ -6878,7 +6878,7 @@ String b = """
 > Senior tip: text block rất hợp JSON/SQL trong test; dùng stripIndent/translateEscapes khi cần.`
 },
 
-{ id: 'qz-modern-044', topic: 'modern', multi: true,
+{ id: 'qz-modern-044', topic: 'modern', level: 'senior', multi: true,
   q: `Optional chain: {{Optional.ofNullable(null).map(s -> s.toUpperCase()).orElse("DEFAULT")}}. Phát biểu nào đúng? (Chọn 2)`,
   options: [
     `Không ném NullPointerException`,
@@ -6916,7 +6916,7 @@ Optional.of(null).map(...); // NullPointerException tại of()
 > Senior tip: tránh Optional làm field/tham số; dùng cho return type. orElseGet lazy hơn orElse khi default tốn kém.`
 },
 
-{ id: 'qz-modern-045', topic: 'modern',
+{ id: 'qz-modern-045', topic: 'modern', level: 'mid',
   q: `Switch expression trên sealed type {{Result}} permits {{Success}}, {{Failure}}. Code nào exhaustive mà không cần default?`,
   options: [
     `switch (r) { case Success s -> ...; case Failure f -> ...; }`,
@@ -6957,7 +6957,7 @@ String handle(Result r) {
 > Senior tip: sealed hierarchy public qua module là cam kết API; thêm subtype là breaking change. Consumer dùng switch exhaustive sẽ không biên dịch được cho đến khi cập nhật.`
 },
 
-{ id: 'qz-modern-046', topic: 'modern', multi: true,
+{ id: 'qz-modern-046', topic: 'modern', level: 'senior', multi: true,
   q: `Record {{Point(int x, int y)}} dùng làm key {{HashMap}}. Hai instance {{Point(1, 2)}} và {{Point(1, 2)}} có bằng nhau theo equals/hashCode không? (Chọn 2)`,
   options: [
     `Có, record tự sinh equals/hashCode so sánh tất cả component`,
@@ -6996,7 +6996,7 @@ Point { x = Math.max(0, x); y = Math.max(0, y); }
 ~~~`
 },
 
-{ id: 'qz-modern-047', topic: 'modern',
+{ id: 'qz-modern-047', topic: 'modern', level: 'senior',
   q: `Stream API bẫy: {{List.of(1,2,3).stream().peek(System.out::print).count()}} trên Java 17 in ra gì?`,
   options: [
     `123`,
@@ -7031,7 +7031,7 @@ List.of(1,2,3).stream().peek(System.out::print).collect(Collectors.toList()); //
 > Senior tip: các terminal op không kéo phần tử: count() trên SIZED, findFirst() trên empty, anyMatch(false) v.v.`
 },
 
-{ id: 'qz-modern-048', topic: 'modern', multi: true,
+{ id: 'qz-modern-048', topic: 'modern', level: 'senior', multi: true,
   q: `Collectors.toMap với key trùng và không có merge function. Code nào an toàn? (Chọn 2)`,
   options: [
     `stream.collect(Collectors.toMap(Function.identity(), v -> v, (a,b) -> a))`,
@@ -7074,7 +7074,7 @@ Map<String, Integer> boom = items.stream()
 > Senior tip: toMap merge function chỉ chạy khi key TRÙNG; key đầu tiên không qua merge function.`
 },
 
-{ id: 'qz-modern-049', topic: 'modern',
+{ id: 'qz-modern-049', topic: 'modern', level: 'senior',
   q: `Record {{Range(int lo, int hi)}} có compact constructor normalize. {{new Range(5, 1).lo()}} trả về gì?
 ~~~java
 Range {
@@ -7117,7 +7117,7 @@ System.out.println(r.hi());  // 5
 > Senior tip: compact constructor là nơi validate ({{Objects.requireNonNull}}, {{List.copyOf}} cho collection component). Tránh tự "sửa" dữ liệu đầu vào âm thầm trong production; ném exception rõ ràng hơn.`
 },
 
-{ id: 'qz-modern-050', topic: 'modern', multi: true,
+{ id: 'qz-modern-050', topic: 'modern', level: 'senior', multi: true,
   q: `Sealed interface {{Shape}} permits {{Circle}}, {{Rectangle}}. Switch expression nào KHÔNG exhaustive? (Chọn 2)`,
   options: [
     `switch (s) { case Circle c -> ...; case Rectangle r -> ...; }`,
@@ -7160,7 +7160,7 @@ switch (s) { case Circle c -> ...; case Shape s -> ...; }
 > Senior tip: compiler báo lỗi "does not cover all possible input values" chính xác subtype nào bị thiếu — rất hữu ích khi maintain sealed hierarchy.`
 },
 {
-  id: 'qz-modern-051', topic: 'modern',
+  id: 'qz-modern-051', topic: 'modern', level: 'senior',
   q: `Record {{Point}} có component {{List<String> tags}}. Đoạn code sau in ra gì?
 ~~~java
 record Point(int x, int y, List<String> tags) {}
@@ -7200,7 +7200,7 @@ Sau khi copy, list trong record là bản snapshot bất biến ({{List.copyOf}}
 > Senior tip: record chỉ bất biến nông. Với component kiểu collection/array, **luôn defensive copy trong compact constructor** ({{List.copyOf}}, {{Arrays.copyOf}}, {{new ArrayList<>(...)}}). Bug thật: cache key là record chứa List, caller sửa list gốc → hashCode/equals của record thay đổi → cache miss hoặc corruption.`
 },
 {
-  id: 'qz-modern-052', topic: 'modern', multi: true,
+  id: 'qz-modern-052', topic: 'modern', level: 'lead', multi: true,
   q: `Sealed interface {{Expr}} permits {{Const}}, {{Add}}, {{Mul}}. Switch expression sau có ý nghĩa gì? (Chọn 2)
 ~~~java
 sealed interface Expr permits Const, Add, Mul {}
@@ -7238,7 +7238,7 @@ int eval(Expr e) {
 > Senior tip: sealed + pattern matching switch = "algebraic data type" nhẹ trong Java. Khi thêm operation mới (ví dụ {{toString}}, {{simplify}}), chỉ cần viết switch mới; compiler bảo đảm không quên subtype nào.`
 },
 {
-  id: 'qz-modern-053', topic: 'modern',
+  id: 'qz-modern-053', topic: 'modern', level: 'mid',
   q: `Đoạn code sau (Java 21) in ra gì?
 ~~~java
 Object obj = List.of(1, 2, 3);
@@ -7272,7 +7272,7 @@ Pattern matching cho switch (Java 21) đánh giá case **theo thứ tự** từ 
 > Senior tip: thứ tự case quan trọng: case cụ thể/guard trước, case chung sau. Với generic pattern, erasure nghĩa là {{List<Integer>}} và {{List<String>}} **không phân biệt được** lúc runtime — chỉ dùng khi logic không phụ thuộc element type.`
 },
 {
-  id: 'qz-modern-054', topic: 'modern',
+  id: 'qz-modern-054', topic: 'modern', level: 'senior',
   q: `Text block sau cho kết quả gì?
 ~~~java
 String sql = """
@@ -7317,7 +7317,7 @@ tổng                      -> 15+1+10+1+22+1+32+1 = 83
 > Senior tip: dùng {{stripIndent()}} nếu muốn tự loại indentation, {{translateEscapes()}} để xử lý {{\\n}}, {{\\t}}. Luôn dùng {{PreparedStatement}} cho SQL, không nội suy biến vào text block.`
 },
 {
-  id: 'qz-modern-055', topic: 'modern', multi: true,
+  id: 'qz-modern-055', topic: 'modern', level: 'senior', multi: true,
   q: `Biến {{var}} có thể dùng ở đâu? (Chọn 3)
 ~~~java
 var list = new ArrayList<String>();           // 1
@@ -7351,7 +7351,7 @@ var method = () -> "hi";                      // 5
 > Senior tip: {{var}} làm code gọn khi kiểu rõ từ vế phải ({{var map = new HashMap<>()}}). Tránh khi kiểu không rõ ({{var x = getData()}} — reviewer phải tìm định nghĩa getData). Không thay đổi ngữ nghĩa: {{var}} vẫn là static typing, chỉ compiler suy kiểu thay bạn.`
 },
 {
-  id: 'qz-modern-056', topic: 'modern',
+  id: 'qz-modern-056', topic: 'modern', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~java
 List<Integer> nums = List.of(1, 2, 3, 4, 5, 6);
@@ -7391,7 +7391,7 @@ System.out.println(result);
 > Senior tip: {{teeing}} tránh phải stream hai lần hoặc dùng {{collectAndThen}} phức tạp. Downstream thường dùng: {{filtering}}, {{mapping}}, {{groupingBy}}, {{partitioningBy}}, {{counting}}, {{summingInt}}. Merger nên là function thuần (không side effect).`
 },
 {
-  id: 'qz-modern-057', topic: 'modern',
+  id: 'qz-modern-057', topic: 'modern', level: 'mid',
   q: `Java 16 thêm {{Stream.toList()}} trả về list không sửa được. Code sau in ra gì?
 ~~~java
 List<String> a = Stream.of("x", "y").toList();
@@ -7431,7 +7431,7 @@ System.out.println(a.size() + " " + b.size() + " " + c.size());
 > Senior tip: refactor {{collect(Collectors.toList())}} → {{.toList()}} có thể **phá code** nếu downstream gọi {{add}}/{{sort}}/{{removeIf}}. Dùng {{Collectors.toCollection(ArrayList::new)}} khi thật sự cần list sửa được.`
 },
 {
-  id: 'qz-modern-058', topic: 'modern', multi: true,
+  id: 'qz-modern-058', topic: 'modern', level: 'lead', multi: true,
   q: `Which Optional usages are correct? (Choose 3)
 ~~~java
 Optional<String> opt = Optional.ofNullable(getName()); // may be null
@@ -7470,7 +7470,7 @@ if (opt.isPresent()) { String s = opt.get(); }
 > Senior tip: Optional designed as **return type**, not entity field, method parameter, or collection element. Avoid {{ifPresent(x -> ...)}} then {{else throw}} — write {{orElseThrow(() -> new BadRequestException("missing"))}} instead.`
 },
 {
-  id: 'qz-modern-059', topic: 'modern',
+  id: 'qz-modern-059', topic: 'modern', level: 'lead',
   q: `Service Java 21 dùng virtual thread cho mỗi request HTTP. Mỗi request gọi JDBC (blocking I/O 50 ms) trong khối {{synchronized}}. Máy 8 core, tải 10.000 request/giây. Throughput quan sát chỉ ~160 req/s. Nguyên nhân?
 ~~~java
 synchronized void handleRequest(Request req) {
@@ -7508,7 +7508,7 @@ Virtual thread chạy trên pool nhỏ **carrier thread** (mặc định = số 
 > Senior tip: connection pool vẫn là giới hạn thật. 10.000 virtual thread cùng chờ HikariCP 20 connection thì throughput vẫn bị giới hạn bởi 20 connection. Hãy chỉnh pool và timeout cho phù hợp.`
 },
 {
-  id: 'qz-modern-060', topic: 'modern', multi: true,
+  id: 'qz-modern-060', topic: 'modern', level: 'senior', multi: true,
   q: `Virtual thread (Java 21) — phát biểu nào đúng? (Chọn 3)
 ~~~java
 // A
@@ -7547,7 +7547,7 @@ Thread.startVirtualThread(() -> System.out.println(tl.get()));
 > Senior tip: trên JDK 21-23, luôn kiểm tra pinning ({{synchronized}} quanh I/O) bằng JFR {{jdk.VirtualThreadPinned}} trước khi rollout. ThreadLocal nặng trên hàng triệu virtual thread tốn bộ nhớ — JDK 25 có {{ScopedValue}} chính thức làm phương án thay thế.`
 },
 {
-  id: 'qz-kotlin-021', topic: 'kotlin',
+  id: 'qz-kotlin-021', topic: 'kotlin', level: 'mid',
   q: `Kotlin có toán tử safe call {{?.}} và Elvis {{?:}}. Đoạn sau in ra gì?
 ~~~kotlin
 fun doDaiMacDinh(s: String?): Int = s?.length ?: -1
@@ -7578,7 +7578,7 @@ fun main() {
 > Senior tip: safe call {{?.}} and Elvis {{?:}} often used together to provide safe default value. Avoid {{!!}} (not-null assertion) because it throws NullPointerException when value is actually null, crashing the app.`
 },
 {
-  id: 'qz-kotlin-022', topic: 'kotlin',
+  id: 'qz-kotlin-022', topic: 'kotlin', level: 'mid',
   q: `Data class sinh ra các hàm thành phần component1(), component2(), … để hỗ trợ gỡ r gói. Đoạn sau in ra gì?
 ~~~kotlin
 data class DonHang(val id: Long, val khachHang: String, val soTien: Double)
@@ -7613,7 +7613,7 @@ fun main() {
 > Senior tip: destructuring is based on parameter order in primary constructor, not variable names. If you later add or remove parameters, all destructuring sites may break — be careful when using with data classes as public API.`
 },
 {
-  id: 'qz-kotlin-023', topic: 'kotlin',
+  id: 'qz-kotlin-023', topic: 'kotlin', level: 'mid',
   q: `Kotlin cho phép khai báo hàm mở (extension function) cho kiểu có thể null. Đoạn sau in ra gì?
 ~~~kotlin
 fun String?.hoaInHoa(): String = this?.uppercase() ?: ""
@@ -7645,7 +7645,7 @@ fun main() {
 > Senior tip: extension functions on nullable types are very useful for utility functions that centralize null handling, making call sites cleaner without needing null checks before each use.`
 },
 {
-  id: 'qz-kotlin-024', topic: 'kotlin', multi: true,
+  id: 'qz-kotlin-024', topic: 'kotlin', level: 'senior', multi: true,
   q: `Kotlin có nhóm hàm xử lý phạm vi: let, apply, also, run. Những nhận định nào sau đây là đúng? (Chọn 2)`,
   options: [
     `let và run dùng tham số {{it}}, còn apply và also dùng receiver {{this}}`,
@@ -7679,7 +7679,7 @@ fun main() {
 > Senior tip: choose {{apply}} when you want to configure then return object (e.g., UI initialization, client configuration); choose {{let}} when you want to transform value or execute when not null. Avoid nesting too many scope functions making code hard to read.`
 },
 {
-  id: 'qz-kotlin-025', topic: 'kotlin',
+  id: 'qz-kotlin-025', topic: 'kotlin', level: 'mid',
   q: `Kotlin có kiểu khép kín (sealed class). Đoạn sau có vấn đề gì?
 ~~~kotlin
 sealed class KetQua
@@ -7713,7 +7713,7 @@ fun moTa(r: KetQua): String = when (r) {
 > Senior tip: avoid adding {{else ->}} branch "just to be safe" when {{when}} on sealed type; else branch disables compiler warning, and new subtype will silently fall into else without anyone knowing.`
 },
 {
-  id: 'qz-kotlin-026', topic: 'kotlin',
+  id: 'qz-kotlin-026', topic: 'kotlin', level: 'mid',
   q: `Coroutine có hai hàm tạo phổ biến: launch và async. Đoạn sau in ra gì, và sai lầm lớn nhất là gì?
 ~~~kotlin
 fun main() = runBlocking {
@@ -7745,7 +7745,7 @@ fun main() = runBlocking {
 > Senior tip: use {{launch}} when only care about side task (send email, log) and don't need result; use {{async}} when need value back. Always wrap in {{runBlocking}} or managed scope so errors don't get swallowed.`
 },
 {
-  id: 'qz-kotlin-027', topic: 'kotlin',
+  id: 'qz-kotlin-027', topic: 'kotlin', level: 'mid',
   q: `Kotlin gọi từ Java cũ thường gặp vấn đề tham số mặc định, vì Java không có tính năng này. Đoạn Kotlin sau dùng {{@JvmOverloads}}. Gọi từ Java như thế nào?
 ~~~kotlin
 @JvmOverloads
@@ -7774,7 +7774,7 @@ fun baoCao(tieuDe: String, ma: Int = 200, thongBao: String = "OK") { ... }
 > Senior tip: when exposing Kotlin API to legacy Java, write a Java test class calling public functions; fastest way to discover Java-unfriendly API (default parameters, top-level function names, checked exceptions...).`
 },
 {
-  id: 'qz-kotlin-028', topic: 'kotlin',
+  id: 'qz-kotlin-028', topic: 'kotlin', level: 'mid',
   q: `Toán tử {{!!}} trong Kotlin khẳng định giá trị không null. Đoạn sau xảy ra gì khi gọi {{kiemTra()}}?
 ~~~kotlin
 var ten: String? = null
@@ -7804,7 +7804,7 @@ fun kiemTra() {
 > Senior tip: avoid {{!!}} in production code unless you've proven value is never null; one misplaced {{!!}} is common cause of production crashes. Prefer {{?.}} + {{?:}} or {{if (ten != null)}} check.`
 },
 {
-  id: 'qz-kotlin-029', topic: 'kotlin', multi: true,
+  id: 'qz-kotlin-029', topic: 'kotlin', level: 'senior', multi: true,
   q: `Data class trong Kotlin có một số ràng buộc khi khai báo. Những nhận định nào sau đây là đúng? (Chọn 2)`,
   options: [
     `Data class phải có ít nhất một tham số trong constructor chính`,
@@ -7827,7 +7827,7 @@ fun kiemTra() {
 > Senior tip: only {{val}}/{{var}} properties in primary constructor participate in {{equals}}/{{hashCode}}. Properties declared in class body don't affect, and mutable collection inside can cause {{hashCode}} to change after putting in Map/Set — very dangerous.`
 },
 {
-  id: 'qz-kotlin-030', topic: 'kotlin',
+  id: 'qz-kotlin-030', topic: 'kotlin', level: 'mid',
   q: `Suspend function can only be called in coroutine context. What is the problem with the code below?
 ~~~kotlin
 suspend fun layDuLieu(): String {
@@ -7863,7 +7863,7 @@ fun main() {
 > Senior tip: when need to call suspend function from non-coroutine code (e.g., legacy main), use {{runBlocking}} to create coroutine and wait for result. Avoid {{runBlocking}} inside web app that already has coroutines because it blocks the thread.`
 },
 {
-  id: 'qz-concurrency-056', topic: 'concurrency',
+  id: 'qz-concurrency-056', topic: 'concurrency', level: 'lead',
   q: `Ứng dụng gọi API A lấy mã đơn hàng ({{CompletableFuture<String>}}), sau đó dùng mã đó gọi API B lấy hóa đơn ({{CompletableFuture<HoaDon>}}). Muốn cuối cùng nhận được {{CompletableFuture<HoaDon>}} chứ không phải {{CompletableFuture<CompletableFuture<HoaDon>>}}, nên dùng phương án nào?`,
   options: [
     `{{thenApply(ma -> goiApiB(ma))}} — biến đổi giá trị, nhưng nếu hàm trả về {{CompletableFuture}} thì kết quả sẽ lồng thành {{CompletableFuture<CompletableFuture<HoaDon>>}}`,
@@ -7890,7 +7890,7 @@ CompletableFuture<HoaDon> hd = ma.thenCompose(m -> apiB(m)); // không lồng l�
 > Senior tip: quy nhớ: transformation giá trị thường → {{thenApply}}; transformation trả về future khác → {{thenCompose}} (flatMap). Nếu chỉ muốn chạy hiệu ứng phụ sau khi xong (ghi log, cập nhật UI) → {{thenAccept}}/{{whenComplete}}.`
 },
 {
-  id: 'qz-concurrency-057', topic: 'concurrency',
+  id: 'qz-concurrency-057', topic: 'concurrency', level: 'senior',
   q: `Code sau chạy trên Java 17. Giai đoạn {{supplyAsync}} chạy trên executor riêng {{ex1}}. Giai đoạn {{thenApply(fn)}} không truyền executor. Hàm {{fn}} sẽ chạy trên luồng nào?
 ~~~java
 ExecutorService ex1 = Executors.newFixedThreadPool(2);
@@ -7918,7 +7918,7 @@ CompletableFuture lan truyền việc thực thi: bước trước xong trên lu
 > Senior tip: nếu callback gọi I/O chặn (DB, HTTP) và stage trước chạy trên commonPool, bạn sẽ chiếm pool chung. Hãy truyền executor riêng: {{thenApply(fn, ioExecutor)}} hoặc dùng virtual-thread executor cho I/O (Java 21+).`
 },
 {
-  id: 'qz-concurrency-058', topic: 'concurrency',
+  id: 'qz-concurrency-058', topic: 'concurrency', level: 'senior',
   q: `Thread công (worker) lặp đọc cờ {{boolean stopped}} để biết khi nào dừng, và nhiều thread tăng bộ đếm {{int requests}} cùng lúc. Cần đảm bảo (1) worker thấy {{stopped = true}} ngay, (2) bộ đếm không bị lost update, (3) ghi nhiều đọc thỉnh thì hiệu quả. Cách nào đúng và tối ưu nhất?`,
   options: [
     `{{volatile int requests}} và {{volatile boolean stopped}} — volatile làm cho {{requests++}} trở nên nguyên tử`,
@@ -7952,7 +7952,7 @@ class Stats {
 > Senior tip: biến đếm đọc hiếm, ghi nhiều → {{LongAdder}} (Java 8) thường tốt hơn {{AtomicInteger}} dưới tranh chấp cao. Cờ điều khiển vòng đời (dừng, refresh config) → {{volatile}} đủ, đừng thêm {{synchronized}} không cần.`
 },
 {
-  id: 'qz-concurrency-059', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-059', topic: 'concurrency', level: 'lead', multi: true,
   q: `Về deadlock (khóa kinh khốn: mỗi thread giữ một tài nguyên và chờ tài nguyên mà thread khác đang giữ, hai bên đều không tiến tới), những phát biểu nào đúng về nguyên nhân và cách phòng ngừa? (Chọn 2)`,
   options: [
     `Dùng {{Thread.stop()}} trên thread đang giữ khóa là cách an toàn để giải phóng khóa và phá deadlock`,
@@ -7974,7 +7974,7 @@ class Stats {
 > Senior tip: ngoài thứ tự khóa, hãy dùng {{tryLock(timeout)}} để không chờ vĩnh viễn, và giảm thời gian giữ khóa (không gọi I/O chặn bên trong khóa) để giảm độ sâu của chuỗi chờ.`
 },
 {
-  id: 'qz-concurrency-060', topic: 'concurrency',
+  id: 'qz-concurrency-060', topic: 'concurrency', level: 'mid',
   q: `Hai thread cùng gọi {{map.compute("khach-hang-1", (k, v) -> v == null ? 1 : v + 1)}} trên một {{ConcurrentHashMap}} ban đầu chưa có key này. Điều gì chắc chắn xảy ra sau khi cả hai xong?`,
   options: [
     `Kết quả cuối cùng là 2, vì {{compute}} trên cùng một key được thực hiện nguyên tử (mỗi bucket được khóa riêng), không bị lost update`,
@@ -8003,7 +8003,7 @@ map.compute("khach-hang-1", (k, v) -> v == null ? 1 : v + 1);
 > Senior tip: hàm remapping truyền vào {{compute}} không được gọi các method khác của cùng map (tránh deadlock reentrant) và không nên phụ thuộc vào trạng thái bên ngoài có thể thay đổi. Nếu hàm trả {{null}}, entry sẽ bị xoá (quy ước đặc biệt của {{ConcurrentHashMap}}).`
 },
 {
-  id: 'qz-concurrency-061', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-061', topic: 'concurrency', level: 'lead', multi: true,
   q: `Có 10 worker thread xử lý từng mảnh dữ liệu (shard), và luồng chính cần chờ tất cả xong mới tổng hợp kết quả. Ngoài ra, các worker phải cùng đạt một điểm kiểm soát trước khi bắt đầu pha 2, và chỉ cho phép tối đa 5 worker truy xuất CSDL cùng lúc. Những công cụ nào phù hợp? (Chọn 2)`,
   options: [
     `{{CountDownLatch(10)}}: luồng chính gọi {{await()}} chờ, mỗi worker gọi {{countDown()}} khi xong, đủ 10 thì luồng chính tiếp tục — phù hợp cho "chờ tất cả worker xong"`,
@@ -8025,7 +8025,7 @@ map.compute("khach-hang-1", (k, v) -> v == null ? 1 : v + 1);
 > Senior tip: CountDownLatch = "cổng cong" (đến đếm 0 thì mở, không đóng lại), CyclicBarrier = "điểm rendezvous" (đủ số người thì cùng qua, có thể dùng lại nhiều lần), Semaphore = "giấy phép" hạn số người cùng vào. Chọn theo mục đích, đừng lẫn.`
 },
 {
-  id: 'qz-concurrency-062', topic: 'concurrency',
+  id: 'qz-concurrency-062', topic: 'concurrency', level: 'senior',
   q: `Một endpoint gọi API đối tác chậm khoảng 200 ms và chiếm một luồng trong suốt thời gian chờ. Cần xử lý 1000 request mỗi giây. Theo quy tắc Little's Law (số luồng đồng thời = throughput × thời gian response), pool cần ít nhất bao nhiêu luồng?`,
   options: [
     `Số luồng không ảnh hưởng đến throughput, chỉ cần chỉnh hàng đợi lớn là đủ`,
@@ -8055,7 +8055,7 @@ ExecutorService ex2 = new ThreadPoolExecutor(200, 200, 0, TimeUnit.SECONDS,
 > Senior tip: trước khi đặt kích thước pool, hãy đo thời gian trung bình một request chiếm luồng (bao gồm chờ DB/API) và mục tiêu throughput; công thức trên cho con số ban đầu, sau đó điều chỉnh bằng load test và theo dõi kích thước hàng đợi cùng số task bị từ chối.`
 },
 {
-  id: 'qz-concurrency-063', topic: 'concurrency',
+  id: 'qz-concurrency-063', topic: 'concurrency', level: 'senior',
   q: `Nhiều thread cùng chạy đoạn code sau trên biến đếm dùng chung {{AtomicInteger counter}} (ban đầu 0). Có vấn đề gì không?
 ~~~java
 if (counter.get() == 0) {
@@ -8096,7 +8096,7 @@ synchronized (lock) {
 > Senior tip: khi thao tác phải đọc giá trị rồi quyết định ghi dựa trên giá trị đó, hãy ưu tiên các operation nguyên tử của java.util.concurrent.atomic ({{compareAndSet}}, {{getAndUpdate}}, {{accumulateAndGet}}). Nếu logic phức tạp hơn, dùng {{synchronized}} hoặc ReentrantLock kèm kiểm tra lại trạng thái bên trong khóa.`
 },
 {
-  id: 'qz-concurrency-064', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-064', topic: 'concurrency', level: 'senior', multi: true,
   q: `Về happens-before (quy tắc JVM đảm bảo ghi của thread này trước được nhìn thấy bởi thread kia sau), những phát biểu nào đúng? (Chọn 2)`,
   options: [
     `Việc tăng biến {{volatile int x}} bằng {{x++}} là nguyên tử nhờ volatile`,
@@ -8118,7 +8118,7 @@ synchronized (lock) {
 > Senior tip: publishes một đối tượng an toàn đa thread nhất là ghi tham chiếu vào biến volatile (hoặc khóa cuối cùng trong constructor), sau đó mọi thread đọc biến volatile sẽ thấy toàn bộ trạng thái đối tượng đã được khởi tạo. Đây là nền tảng của khái niệm "safe publication".`
 },
 {
-  id: 'qz-concurrency-065', topic: 'concurrency',
+  id: 'qz-concurrency-065', topic: 'concurrency', level: 'senior',
   q: `Worker loop sau dùng {{Thread.currentThread().isInterrupted()}} để biết khi nào dừng. Nếu công việc bên trong ném {{InterruptedException}} và được bắt nhưng **không gọi lại {{interrupt()}}**, điều gì xảy ra?`,
   options: [
     `Bắt {{InterruptedException}} mà không gọi lại {{interrupt()}} làm mất cờ interrupt → vòng lặp có thể không bao giờ dừng vì {{isInterrupted()}} trả về false`,
@@ -8149,7 +8149,7 @@ try {
 > Senior tip: luôn xử lý {{InterruptedException}} có ý nghĩa: đặt lại cờ bằng {{interrupt()}} hoặc lan truyền exception. Không bắt rồi im lặng (swallow), nếu không yêu cầu dừng của caller (shutdown, hủy request) sẽ bị bỏ qua và thread chạy mãi.`
 },
 {
-  id: 'qz-concurrency-066', topic: 'concurrency',
+  id: 'qz-concurrency-066', topic: 'concurrency', level: 'mid',
   q: `Hai thread cùng tăng biến đếm dùng chung {{int counter}} 10.000 lần mỗi thread. Ban đầu {{counter = 0}}. Sau khi cả hai xong, kết quả thường **không** đạt 20.000. Nguyên nhân và cách khắc phục nào đúng?`,
   options: [
     `Khai báo {{volatile int counter}} rồi {{counter++}} — volatile đảm bảo mọi thread thấy giá trị mới nhất nên ++ là nguyên tử`,
@@ -8180,7 +8180,7 @@ counter.incrementAndGet(); // nguyên tử, kết quả chắc chắn 20.000
 > Senior tip: cần tăng nhiều biến liên quan như một đơn vị (ví dụ đếm request và tổng bytes cùng lúc) thì {{AtomicInteger}} từng biến không đủ — phải dùng {{synchronized}} hoặc khóa để giữ tính nhất quán giữa các biến.`
 },
 {
-  id: 'qz-concurrency-067', topic: 'concurrency',
+  id: 'qz-concurrency-067', topic: 'concurrency', level: 'senior',
   q: `Thread A tạo một đối tượng, ghi các trường, rồi gán tham chiếu vào biến {{volatile}} {{published}}. Thread B đọc {{published}} != null rồi truy cập trường của đối tượng. Theo quy tắc happens-before, B chắc chắn thấy gì?`,
   options: [
     `Chỉ thấy tham chiếu không null; các trường trong đối tượng vẫn có thể là giá trị mặc định vì đối tượng được tạo trên thread khác`,
@@ -8214,7 +8214,7 @@ Quy tắc volatile: ghi volatile happens-before đến đọc volatile sau đó 
 > Senior tip: safe publication là nền tảng để đối tượng chia sẻ đa thread không bị thấy "bán thành" (trường chưa ghi, tham chiếu null…). Luôn khởi tạo xong đối tượng mới gán vào biến volatile, hoặc dùng các lớp trong {{java.util.concurrent}} đã tự xử lý.`
 },
 {
-  id: 'qz-concurrency-068', topic: 'concurrency',
+  id: 'qz-concurrency-068', topic: 'concurrency', level: 'mid',
   q: `Ứng dụng thực hiện công việc tính toán nặng (CPU-bound, mã hóa băm, không chặn I/O) trên máy 8 lõi. Kích thước luồng pool phù hợp nhất để đạt throughput cao nhất?`,
   options: [
     `8 luồng (gần bằng số lõi CPU, {{Runtime.getRuntime().availableProcessors()}})`,
@@ -8241,7 +8241,7 @@ Mỗi lõi CPU thực hiện tốt nhất một luồng tính toán tại một 
 > Senior tip: trước khi đặt kích thước pool, hãy phân loại task: CPU-bound (tính toán) → pool ≈ số lõi; I/O-bound (chờ DB, HTTP) → pool lớn hơn số lõi (dựa trên Little's Law) hoặc dùng virtual thread cho mỗi task (Java 21+).`
 },
 {
-  id: 'qz-concurrency-069', topic: 'concurrency',
+  id: 'qz-concurrency-069', topic: 'concurrency', level: 'mid',
   q: `Bước gọi API có thể thất bại, bạn muốn trả về giá trị mặc định "fallback" thay để ném exception. Code và phân tích nào đúng?`,
   options: [
     `{{exceptionally}} chỉ chạy khi bước trước thành công`,
@@ -8263,7 +8263,7 @@ Stage trước ném exception → {{exceptionally}} được invoke với Throwa
 > Senior tip: nếu muốn kiểm tra cả kết quả thành công và exception cùng lúc (ví dụ ghi log lỗi rồi vẫn trả fallback), dùng {{handle((res, ex) -> ex != null ? "fallback" : res)}}. Nếu chỉ muốn chạy hiệu ứng phụ dù thành công hay thất bại (gửi metric, dọn dẹp), dùng {{whenComplete}}.`
 },
 {
-  id: 'qz-concurrency-070', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-070', topic: 'concurrency', level: 'senior', multi: true,
   q: `Về phương án {{compute}} của {{ConcurrentHashMap}} (đối với key có hoặc chưa có), phát biểu nào đúng? (Chọn 2)`,
   options: [
     `Hai thread cùng gọi {{compute}} trên cùng một key được tuần tự hóa (khóa bucket chứa key), kết quả chắc chắn không bị lost update`,
@@ -8294,7 +8294,7 @@ map.compute("k", (key, oldValue) -> null); // entry "k" bị xoá
 > Senior tip: nếu cần cập nhật nhiều key như một đơn vị nguyên tử, {{ConcurrentHashMap}} không đủ — hãy dùng khóa ngoài hoặc cấu trúc khác; {{compute}} chỉ nguyên tử trên mỗi key riêng lẻ.`
 },
 {
-  id: 'qz-concurrency-071', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-071', topic: 'concurrency', level: 'lead', multi: true,
   q: `Về deadlock (hai hay nhiều thread chờ vĩnh viễn lẫn nhau), phát biểu nào đúng về nguyên nhân và phòng ngừa? (Chọn 2)`,
   options: [
     `Thread A giữ khóa X chờ khóa Y, đồng thời Thread B giữ khóa Y chờ khóa X → chuỗi chờ tròn (circular wait), có thể dẫn đến deadlock`,
@@ -8318,7 +8318,7 @@ map.compute("k", (key, oldValue) -> null); // entry "k" bị xoá
 > Senior tip: ngoài thứ tự khóa, hãy dùng {{tryLock(timeout)}} để không chờ vĩnh viễn, và giảm thời gian giữ khóa (không gọi I/O chặn bên trong khóa) để giảm rủi ro deadlock.`
 },
 {
-  id: 'qz-concurrency-072', topic: 'concurrency',
+  id: 'qz-concurrency-072', topic: 'concurrency', level: 'senior',
   q: `Virtual thread trên Java 21 chạy đoạn code bên trong khối {{synchronized}} thực hiện I/O chặn (ví dụ gọi API chậm). Điều gì xảy ra với luồng carrier?`,
   options: [
     `Virtual thread bị unmount, luồng carrier chạy virtual thread khác trong lúc chờ I/O`,
@@ -8340,7 +8340,7 @@ Khóa monitor {{synchronized}} yêu cầu virtual thread ở lại luồng carri
 > Senior tip: với virtual thread xử lý nhiều I/O chặn, hãy tránh giữ {{synchronized}} trong suốt thời gian chặn; ưu tiên {{ReentrantLock}} (không pin) hoặc cấu trúc {{java.util.concurrent}}. Chỉ pin trong khoảng thời gian ngắn, không bao giờ giữ khóa khi gọi HTTP/DB.`
 },
 {
-  id: 'qz-concurrency-073', topic: 'concurrency',
+  id: 'qz-concurrency-073', topic: 'concurrency', level: 'senior',
   q: `Lớp có hai method: {{synchronized static void a()}} và {{synchronized void b()}}. Thread 1 gọi {{a()}}, thread 2 gọi {{b()}} cùng lúc. Hai thread có chặn nhau không?`,
   options: [
     `Không chặn: method static khóa đối tượng {{Class}}, method instance khóa {{this}} (instance hiện tại), hai khóa khác nhau`,
@@ -8362,7 +8362,7 @@ Hai method sử dụng hai monitor khác nhau (Class object vs this), nên có t
 > Senior tip: nhầm lẫn khóa static và instance là nguyên nhân đằng sau nhiều lỗi "chia sẻ trạng thái static không được bảo vệ đúng" — state static nên dùng khóa trên Class (hoặc lớp wrapper chuyên dụng), không phải khóa this.`
 },
 {
-  id: 'qz-concurrency-074', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-074', topic: 'concurrency', level: 'senior', multi: true,
   q: `Về {{ExecutorService}}, phát biểu nào đúng? (Chọn 2)`,
   options: [
     `{{execute()}} trả về {{Future}} để caller lấy kết quả`,
@@ -8386,7 +8386,7 @@ Hai method sử dụng hai monitor khác nhau (Class object vs this), nên có t
 > Senior tip: chọn executor theo mục đích: single-thread khi cần thứ tự, fixed pool khi cần giới hạn số luồng đồng thời, cached/virtual-thread-per-task cho task ngắn hạn hoặc I/O chặn.`
 },
 {
-  id: 'qz-concurrency-075', topic: 'concurrency',
+  id: 'qz-concurrency-075', topic: 'concurrency', level: 'mid',
   q: `Dùng {{ExecutorService}} để chạy task ném exception. Sự khác biệt thực tế giữa {{execute(task)}} và {{submit(task)}} về cách báo lỗi là gì?`,
   options: [
     `{{execute()}} ném exception ngay trên luồng gọi, còn {{submit()}} swallow exception`,
@@ -8416,7 +8416,7 @@ f.get(); // ném ExecutionException, nguyên nhân là RuntimeException("boom")
 }
 ,
 {
-  id: 'qz-concurrency-076', topic: 'concurrency',
+  id: 'qz-concurrency-076', topic: 'concurrency', level: 'senior',
   q: `Bạn có ba lời gọi API bất đồng bộ trả về {{CompletableFuture<User>}} là {{f1}}, {{f2}}, {{f3}}. Muốn chờ cả ba xong rồi mới xử lý, và cuối cùng lấy được danh sách ba {{User}}. Cách nào đúng?
 ~~~java
 CompletableFuture<User> f1 = goiApi("A");
@@ -8449,7 +8449,7 @@ List<User> users = done.thenApply(v -> List.of(f1.join(), f2.join(), f3.join()))
 > Senior tip: nếu cần **gộp kết quả của 2 future** thành một, dùng {{thenCombine}} (hoặc {{thenAcceptBoth}}); từ 3 future trở lên, {{allOf}} + {{join}} từng cái là cách gọn và dễ đọc. Đừng gọi {{join}} trên từng future **trước** {{allOf}} nếu bạn muốn chúng chạy song song — hãy để {{allOf}} làm barrier.`
 },
 {
-  id: 'qz-concurrency-077', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-077', topic: 'concurrency', level: 'senior', multi: true,
   q: `Một bộ đếm được 16 thread tăng hàng triệu lần mỗi giây (ghi rất nhiều, thỉnh thoảng mới đọc để hiển thị lên màn hình). Những phát biểu nào đúng về việc chọn công cụ? (Chọn 2)`,
   options: [
     `{{LongAdder}} thường cho throughput cao hơn {{AtomicLong}} khi tranh chấp lớn, vì nó chia thành nhiều ô đếm (cell) theo thread rồi cộng dồn khi đọc; đổi lại {{sum()}}/{{longValue()}} chỉ là giá trị xấp xỉ tại thời điểm gọi`,
@@ -8471,7 +8471,7 @@ List<User> users = done.thenApply(v -> List.of(f1.join(), f2.join(), f3.join()))
 > Senior tip: chọn theo tải: ghi ít/đọc nhiều cần chính xác → {{AtomicLong}}; ghi cực nhiều, chỉ cần số liệu tổng để theo dõi (metrics, rate) → {{LongAdder}}. Đừng dùng {{LongAdder}} cho số dư tài khoản hay tồn kho, vì {{sum()}} có thể lệch so với thực tế tại một thời điểm.`
 },
 {
-  id: 'qz-concurrency-078', topic: 'concurrency',
+  id: 'qz-concurrency-078', topic: 'concurrency', level: 'senior',
   q: `Một hàng đợi đơn giản dùng {{wait}}/{{notify}}. Thread tiêu thụ chờ khi hàng đợi rỗng. Đoạn code sau có lỗi gì, và sửa thế nào?
 ~~~java
 synchronized (lock) {
@@ -8509,7 +8509,7 @@ Vòng {{while}} sau khi tỉnh dậy sẽ kiểm tra lại {{queue.isEmpty()}}; 
 > Senior tip: quy tắc vàng: {{while (điều-kiện-chưa-thỏa) wait();}}. Luôn {{notify}} trong khi giữ cùng một {{lock}} mà consumer dùng để {{wait}}, và chỉ {{notify}} khi thực sự có thay đổi trạng thái ({{notifyAll}} khi có nhiều điều kiện khác nhau).`
 },
 {
-  id: 'qz-concurrency-079', topic: 'concurrency',
+  id: 'qz-concurrency-079', topic: 'concurrency', level: 'senior',
   q: `Bạn nộp một task gọi API đối tác qua socket, đọc dữ liệu bằng {{InputStream.read()}} cổ điển (không bắt {{InterruptedException}}), vào một {{ExecutorService}}, rồi gọi {{future.cancel(true)}} khi task đang bị chặn trong {{read()}}. Điều gì xảy ra?`,
   options: [
     `{{cancel(true)}} luôn giải phóng thread ngay lập tức và tự đóng socket`,
@@ -8531,7 +8531,7 @@ Interrupt là **cờ**, không phải lệnh "giết thread". Code phải chủ 
 > Senior tip: với I/O có thể treo, hãy đặt timeout ({{socket.setSoTimeout}}, {{HttpClient}} timeout) và dùng try-with-resources để đóng kết nối; khi hủy, đóng hẳn nguồn I/O để thread thoát. Đừng dựa vào interrupt cho mọi loại chặn.`
 },
 {
-  id: 'qz-concurrency-080', topic: 'concurrency',
+  id: 'qz-concurrency-080', topic: 'concurrency', level: 'senior',
   q: `Một class có {{private volatile int[] counters = new int[8];}}. Nhiều thread cùng tăng {{counters[i]++}} cho các {{i}} khác nhau, một thread khác đọc để hiển thị. Nhận định nào đúng?`,
   options: [
     `{{volatile}} chỉ áp lên **tham chiếu** mảng (bản thân object mảng), không áp lên từng phần tử; {{counters[i]++}} vẫn là đọc-cộng-ghi không nguyên tử, không thread-safe → cần {{AtomicInteger[]}}/{{LongAdder[]}} hoặc {{synchronized}}`,
@@ -8553,7 +8553,7 @@ Muốn từng ô an toàn: dùng {{AtomicInteger[]}} (mỗi ô là một counter
 > Senior tip: đây là bẫy kinh điển khi "thêm volatile vào mảng" để mong thread-safe. Cần thread-safe từng ô: đổi sang mảng lớp nguyên tử, hoặc gom vào một object có khóa. Nếu chỉ cần công bố an toàn một mảng đã tạo xong (không sửa phần tử), {{volatile}} tham chiếu + khởi tạo đầy đủ trước khi gán là đủ.`
 },
 {
-  id: 'qz-concurrency-081', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-081', topic: 'concurrency', level: 'senior', multi: true,
   q: `Về {{BlockingQueue}} (hàng đợi an toàn đa luồng, có thể chờ khi đầy hoặc rỗng) trong {{java.util.concurrent}}, phát biểu nào đúng? (Chọn 2)`,
   options: [
     `{{LinkedBlockingQueue}} không truyền capacity sẽ tạo hàng đợi **không giới hạn** (dùng {{Integer.MAX_VALUE}}); nếu producer nhanh hơn consumer, hàng đợi phình to và có thể gây {{OutOfMemoryError}}`,
@@ -8575,7 +8575,7 @@ Muốn từng ô an toàn: dùng {{AtomicInteger[]}} (mỗi ô là một counter
 > Senior tip: luôn đặt capacity cho hàng đợi trong hệ thống thật (backpressure). Hàng đợi vô hạn biến quá tải thành "chậm dần + OOM" thay vì từ chối sớm; kết hợp {{CallerRunsPolicy}} hoặc hàng đợi có giới hạn để ép giảm tải về producer.`
 },
 {
-  id: 'qz-concurrency-082', topic: 'concurrency',
+  id: 'qz-concurrency-082', topic: 'concurrency', level: 'senior',
   q: `Bạn dùng {{StampedLock}} cho cấu trúc đọc nhiều ghi ít. Đoạn code nào dùng chế độ **optimistic read** đúng?`,
   options: [
     `long s = lock.optimisticRead(); đọc dữ liệu; lock.unlock(s);`,
@@ -8606,7 +8606,7 @@ if (!lock.validate(stamp)) {      // có writer xen vào -> đọc lại dưới
 > Senior tip: {{StampedLock}} không reentrant và không thay thế {{ReentrantReadWriteLock}} trong mọi tình huống; optimistic read hợp khi tỷ lệ đọc áp đảo và đoạn đọc ngắn. Luôn {{validate}} và luôn giải phóng đúng loại khóa ({{unlockRead}}/{{unlockWrite}}) trong {{finally}}.`
 },
 {
-  id: 'qz-concurrency-083', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-083', topic: 'concurrency', level: 'senior', multi: true,
   q: `Về đảm bảo bộ nhớ (happens-before) của field {{final}} trong Java Memory Model, phát biểu nào đúng? (Chọn 2)`,
   options: [
     `Ghi vào field final được "đóng băng" (freeze) ở cuối constructor; thread khác đọc qua một tham chiếu đã được công bố an toàn sẽ thấy đúng giá trị final đã khởi tạo, không cần thêm đồng bộ`,
@@ -8630,7 +8630,7 @@ if (!lock.validate(stamp)) {      // có writer xen vào -> đọc lại dưới
 > Senior tip: immutable class nên có **tất cả** field final và không cho {{this}} thoát trong constructor. Đây là lý do các framework cảnh báo khi bạn đăng ký listener/callback ngay trong constructor.`
 },
 {
-  id: 'qz-concurrency-084', topic: 'concurrency',
+  id: 'qz-concurrency-084', topic: 'concurrency', level: 'senior',
   q: `Nhóm bạn định "pool hóa" virtual thread: tạo một {{ThreadPoolExecutor}} với N virtual thread cố định rồi tái sử dụng chúng cho mọi request, thay vì tạo mới mỗi task. Vì sao đây là anti-pattern?`,
   options: [
     `Virtual thread không thể đưa vào {{ThreadPoolExecutor}}, code sẽ không biên dịch`,
@@ -8652,7 +8652,7 @@ Cách dùng khuyến nghị là {{Executors.newVirtualThreadPerTaskExecutor()}}:
 > Senior tip: virtual thread hợp cho I/O-bound số lượng lớn; CPU-bound vẫn nên giới hạn theo số lõi (dùng platform thread pool). Đừng tạo pool virtual thread cố định; hãy để runtime quản lý theo mô hình per-task.`
 },
 {
-  id: 'qz-concurrency-085', topic: 'concurrency',
+  id: 'qz-concurrency-085', topic: 'concurrency', level: 'senior',
   q: `Một {{Executors.newFixedThreadPool(4)}} (4 worker, hàng đợi không giới hạn). Mỗi "task cha" lại nộp "task con" vào **cùng pool đó** rồi gọi {{future.get()}} để chờ kết quả. Khi có đúng 4 task cha cùng chạy, điều gì xảy ra?`,
   options: [
     `Pool tự động mở rộng thêm thread để tránh kẹt`,
@@ -8680,7 +8680,7 @@ hàng đợi: [A', B', C', D']  (không ai lấy ra chạy)
 > Senior tip: đừng để task trong pool con của cùng pool rồi chặn chờ. Giải pháp: dùng pool riêng cho task con, hoặc dùng {{CompletableFuture}} không chặn (thenCompose/thenCombine), hoặc {{newVirtualThreadPerTaskExecutor}} (mỗi task một thread, không cạn). Đây là lỗi production rất hay gặp với "fan-out rồi join" trên pool nhỏ.`
 },
 {
-  id: 'qz-jvm-068', topic: 'jvm',
+  id: 'qz-jvm-068', topic: 'jvm', level: 'senior',
   q: `Service dùng {{ByteBuffer.allocateDirect(100_000_000)}} cho 100 MB direct buffer. Sau một thời gian, log báo {{java.lang.OutOfMemoryError: Direct buffer memory}} mặc dù heap còn trống 2 GB. Nguyên nhân và cách xử lý đúng?`,
   options: [
     'Direct buffer cấp phát ngoài heap (native memory), không bị quản lý bởi GC; cần đặt {{-XX:MaxDirectMemorySize}} để giới hạn và dùng cleaner/try-with-resources để giải phóng sớm',
@@ -8709,7 +8709,7 @@ hàng đợi: [A', B', C', D']  (không ai lấy ra chạy)
 }
 ,
 {
-  id: 'qz-jvm-069', topic: 'jvm',
+  id: 'qz-jvm-069', topic: 'jvm', level: 'lead',
   q: `Thread dump ({{jstack <pid>}}) của service bị treo cho thấy 50 thread {{http-nio-8080-exec-*}} đều ở trạng thái {{BLOCKED}}, chờ monitor của cùng một object {{java.util.HashMap}} (không phải ConcurrentHashMap). Dòng nào trong dump là manh mối quan trọng nhất để tìm nguyên nhân gốc?`,
   options: [
     'Dòng {{"http-nio-8080-exec-1" #25 daemon prio=5 ... waiting for monitor entry [0x...]}} — thread đầu tiên trong danh sách',
@@ -8745,7 +8745,7 @@ Thread giữ lock sẽ có:
 }
 ,
 {
-  id: 'qz-jvm-070', topic: 'jvm', multi: true,
+  id: 'qz-jvm-070', topic: 'jvm', level: 'lead', multi: true,
   q: `Bạn cần điều tra memory leak nghi ngờ. Những tổ hợp công cụ/vào lúc nào dùng là **hợp lý**? (Chọn 2)`,
   options: [
     '{{jcmd <pid> GC.class_histogram}} ngay khi service đang chạy bình thường: xem top class theo instance count/size, phát hiện class tăng bất thường',
@@ -8775,7 +8775,7 @@ Thread giữ lock sẽ có:
 }
 ,
 {
-  id: 'qz-jvm-071', topic: 'jvm',
+  id: 'qz-jvm-071', topic: 'jvm', level: 'senior',
   q: `Service Java 17 chạy trong Kubernetes (limit 4GB RAM). Bạn thấy {{kubectl top pod}} báo memory 3.8GB, nhưng heap used trong Grafana (Micrometer/JMX) chỉ 1.2GB. Phần chênh 2.6GB này chứa gì, và công cụ nào xem chi tiết nhất?`,
   options: [
     'Chỉ chứa Metaspace; xem bằng {{jcmd <pid> VM.metaspace}}',
@@ -8811,7 +8811,7 @@ Total: reserved=3800MB, committed=2600MB
 }
 ,
 {
-  id: 'qz-jvm-072', topic: 'jvm',
+  id: 'qz-jvm-072', topic: 'jvm', level: 'senior',
   q: `Log startup của service Java 17 trong container 2GB RAM:
 ~~~
 -XX:InitialRAMPercentage=50 -XX:MaxRAMPercentage=75 -XX:MinRAMPercentage=50
@@ -8853,7 +8853,7 @@ Container limit = 2048MB
 }
 ,
 {
-  id: 'qz-jvm-073', topic: 'jvm', multi: true,
+  id: 'qz-jvm-073', topic: 'jvm', level: 'lead', multi: true,
   q: `Về vùng nhớ **Stack** trong JVM, những phát biểu nào **đúng**? (Chọn 2)`,
   options: [
     'Mỗi thread có một stack riêng, lưu frame của method đang thực thi (local variable, operand stack, return address)',
@@ -8880,7 +8880,7 @@ Container limit = 2048MB
 }
 ,
 {
-  id: 'qz-jvm-074', topic: 'jvm',
+  id: 'qz-jvm-074', topic: 'jvm', level: 'senior',
   q: `GC log (JDK 17, G1, heap 8GB) cho thấy chuỗi sau:
 ~~~text
 [100.123s] GC(45) Pause Young (Normal) 2048M->1800M(8192M) 25ms
@@ -8918,7 +8918,7 @@ Container limit = 2048MB
 }
 ,
 {
-  id: 'qz-jvm-075', topic: 'jvm',
+  id: 'qz-jvm-075', topic: 'jvm', level: 'senior',
   q: `Team bật {{-XX:+UnlockDiagnosticVMOptions -XX:+LogCompilation}} để xem JIT inlining log. Log cho thấy method {{PaymentService.charge()}} **không được inline** với lý do "too big" (bytecode > {{InlineLargeMethodThreshold}} mặc định 350 bytecode). Cách nào **không** giúp method này được inline?`,
   options: [
     'Tăng {{-XX:InlineLargeMethodThreshold=100}} (hoặc {{-XX:MaxInlineSize}} cho method nhỏ)',
@@ -8946,7 +8946,7 @@ Container limit = 2048MB
 }
 ,
 {
-id: 'qz-jvm-076', topic: 'jvm',
+id: 'qz-jvm-076', topic: 'jvm', level: 'senior',
   q: `Safepoint log ({{-Xlog:safepoint}}) của service p99 50ms cho thấy:
 ~~~text
 Safepoint "no vm operation", Time since last: 1234567890 ns, Reaching safepoint: 890123456 ns, Cleanup: 12345 ns, At safepoint: 56789 ns, Total: 890202345 ns
@@ -8983,7 +8983,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 }
 ,
 {
-  id: 'qz-jvm-077', topic: 'jvm', multi: true,
+  id: 'qz-jvm-077', topic: 'jvm', level: 'lead', multi: true,
   q: `Cần theo dõi production Java 17: allocation rate, GC pause, CPU hot method, lock contention. Những tổ hợp công cụ/vào lúc nào **hợp lý**? (Chọn 3)`,
   options: [
     '{{jstat -gcutil <pid> 5s}} liên tục: allocation rate, GC count/pause, heap usage — overhead gần 0, dùng mọi lúc',
@@ -9013,7 +9013,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 }
 ,
 {
-  id: 'qz-jvm-058', topic: 'jvm', q: 'Trong JVM, vùng nhớ nào chứa object instance, vùng nào chứa metadata class, và thread nào có stack riêng?', options: ['Heap chứa object; Metaspace chứa metadata class; mỗi thread có stack riêng', 'Stack chứa object; Heap chứa metadata; Metaspace dùng chung thread', 'Metaspace chứa object; Heap chứa metadata; Direct memory là stack', 'Heap chứa metadata; Stack chứa object; Direct memory chứa class'], answer: 0, explain: `**Tóm tắt:** Heap chứa instance object; Metaspace (từ Java 8 thay PermGen) chứa metadata class; mỗi thread có JVM stack riêng cho frame method. Direct memory là bộ nhớ native ngoài heap, dùng cho NIO ByteBuffer.
+  id: 'qz-jvm-058', topic: 'jvm', level: 'mid', q: 'Trong JVM, vùng nhớ nào chứa object instance, vùng nào chứa metadata class, và thread nào có stack riêng?', options: ['Heap chứa object; Metaspace chứa metadata class; mỗi thread có stack riêng', 'Stack chứa object; Heap chứa metadata; Metaspace dùng chung thread', 'Metaspace chứa object; Heap chứa metadata; Direct memory là stack', 'Heap chứa metadata; Stack chứa object; Direct memory chứa class'], answer: 0, explain: `**Tóm tắt:** Heap chứa instance object; Metaspace (từ Java 8 thay PermGen) chứa metadata class; mỗi thread có JVM stack riêng cho frame method. Direct memory là bộ nhớ native ngoài heap, dùng cho NIO ByteBuffer.
 
 ### Vì sao các phương án còn lại sai
 - Stack không chứa object instance (chỉ chứa reference và primitive local).
@@ -9023,7 +9023,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: leak Metaspace thường do classloader không unload (hot deploy, proxy); leak direct memory do ByteBuffer.allocateDirect không release.`
 },
 {
-  id: 'qz-jvm-059', topic: 'jvm', multi: true, q: 'Chọn 2 phát biểu đúng về G1 GC và ZGC (JDK 17+). (Chọn 2)', options: ['G1 mặc định từ JDK 9, pause STW nhưng có thể tune target pause', 'ZGC pause < 10ms và concurrent, phù hợp latency-sensitive', 'ZGC throughput luôn cao hơn G1', 'G1 không có generational', 'ZGC hỗ trợ compressed oops (compressed references) như Shenandoah'], answer: [0, 1], explain: `**Tóm tắt:** G1 là default từ JDK 9, STW pause có thể tune qua MaxGCPauseMillis. ZGC pause rất thấp (<10ms), concurrent, phù hợp low-latency. ZGC throughput thường thấp hơn G1; G1 có generational; ZGC dùng colored pointers 64-bit nên **không** hỗ trợ compressed oops (Shenandoah thì có).
+  id: 'qz-jvm-059', topic: 'jvm', level: 'senior', multi: true, q: 'Chọn 2 phát biểu đúng về G1 GC và ZGC (JDK 17+). (Chọn 2)', options: ['G1 mặc định từ JDK 9, pause STW nhưng có thể tune target pause', 'ZGC pause < 10ms và concurrent, phù hợp latency-sensitive', 'ZGC throughput luôn cao hơn G1', 'G1 không có generational', 'ZGC hỗ trợ compressed oops (compressed references) như Shenandoah'], answer: [0, 1], explain: `**Tóm tắt:** G1 là default từ JDK 9, STW pause có thể tune qua MaxGCPauseMillis. ZGC pause rất thấp (<10ms), concurrent, phù hợp low-latency. ZGC throughput thường thấp hơn G1; G1 có generational; ZGC dùng colored pointers 64-bit nên **không** hỗ trợ compressed oops (Shenandoah thì có).
 
 ### Vì sao các phương án còn lại sai
 - ZGC throughput không luôn cao hơn G1 (thường thấp hơn).
@@ -9033,7 +9033,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: chọn GC theo SLA: throughput → G1/Parallel; latency p99 → ZGC; memory footprint → Serial/Shenandoah.`
 },
 {
-  id: 'qz-jvm-060', topic: 'jvm', q: 'Đọc GC log JDK 17 (G1): dòng "Pause Young (Normal) (G1 Evacuation Pause) 12M->8M(256M) 5.234ms" cho biết gì?', options: ['Heap trước GC 12MB, sau 8MB, capacity 256MB, pause 5.2ms', 'Heap leak 4MB', 'GC chạy 5 giây', 'Capacity là 12MB'], answer: 0, explain: `**Tóm tắt:** Format "X->Y(Z)" = heap used trước -> sau (capacity). Pause time là thời gian STW. 12M->8M(256M) 5.234ms = trước 12MB, sau 8MB, capacity 256MB, pause 5.2ms.
+  id: 'qz-jvm-060', topic: 'jvm', level: 'mid', q: 'Đọc GC log JDK 17 (G1): dòng "Pause Young (Normal) (G1 Evacuation Pause) 12M->8M(256M) 5.234ms" cho biết gì?', options: ['Heap trước GC 12MB, sau 8MB, capacity 256MB, pause 5.2ms', 'Heap leak 4MB', 'GC chạy 5 giây', 'Capacity là 12MB'], answer: 0, explain: `**Tóm tắt:** Format "X->Y(Z)" = heap used trước -> sau (capacity). Pause time là thời gian STW. 12M->8M(256M) 5.234ms = trước 12MB, sau 8MB, capacity 256MB, pause 5.2ms.
 
 ### Vì sao các phương án còn lại sai
 - 4MB reclaimed không phải leak.
@@ -9043,7 +9043,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: bật -Xlog:gc*:file=gc.log:time,uptime,level,tags với rotation; phân tích bằng GCViewer/VisualVM.`
 },
 {
-  id: 'qz-jvm-061', topic: 'jvm', q: 'Khi ứng dụng treo, lệnh nào đầu tiên nên chạy để lấy thread dump (JDK 17+)?', options: ['jcmd <pid> Thread.print', 'jmap -histo <pid>', 'jstack <pid> (deprecated? no)', 'jfr print'], answer: 0, explain: `**Tóm tắt:** JDK 9+ khuyến nghị dùng jcmd; jcmd <pid> Thread.print lấy thread dump. jstack vẫn hoạt động nhưng jcmd là unified tool. jmap dùng heap dump/histogram. JFR dùng profile.
+  id: 'qz-jvm-061', topic: 'jvm', level: 'mid', q: 'Khi ứng dụng treo, lệnh nào đầu tiên nên chạy để lấy thread dump (JDK 17+)?', options: ['jcmd <pid> Thread.print', 'jmap -histo <pid>', 'jstack <pid> (deprecated? no)', 'jfr print'], answer: 0, explain: `**Tóm tắt:** JDK 9+ khuyến nghị dùng jcmd; jcmd <pid> Thread.print lấy thread dump. jstack vẫn hoạt động nhưng jcmd là unified tool. jmap dùng heap dump/histogram. JFR dùng profile.
 
 ### Vì sao các phương án còn lại sai
 - jmap -histo cho object histogram, không thread dump.
@@ -9053,7 +9053,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: jcmd <pid> help liệt kê lệnh; Thread.print > file; kết hợp jcmd GC.heap_dump cho heap.`
 },
 {
-  id: 'qz-jvm-062', topic: 'jvm', multi: true, q: 'Chọn 2 loại OutOfMemoryError phổ biến và nguyên nhân thường gặp. (Chọn 2)', options: ['Java heap space: object không GC được/leak', 'Metaspace: class metadata quá nhiều (hot deploy/proxy)', 'StackOverflowError: recursion sâu', 'OutOfMemoryError: Direct buffer memory', 'GC overhead limit exceeded'], answer: [0, 1], explain: `**Tóm tắt:** Java heap space do leak/object retention; Metaspace do class metadata (proxy, hot deploy). Các loại khác cũng là OOM nhưng câu hỏi chọn 2 phổ biến nhất cho production service.
+  id: 'qz-jvm-062', topic: 'jvm', level: 'lead', multi: true, q: 'Chọn 2 loại OutOfMemoryError phổ biến và nguyên nhân thường gặp. (Chọn 2)', options: ['Java heap space: object không GC được/leak', 'Metaspace: class metadata quá nhiều (hot deploy/proxy)', 'StackOverflowError: recursion sâu', 'OutOfMemoryError: Direct buffer memory', 'GC overhead limit exceeded'], answer: [0, 1], explain: `**Tóm tắt:** Java heap space do leak/object retention; Metaspace do class metadata (proxy, hot deploy). Các loại khác cũng là OOM nhưng câu hỏi chọn 2 phổ biến nhất cho production service.
 
 ### Vì sao các phương án còn lại sai
 - StackOverflowError không phải OOM (khác exception).
@@ -9062,7 +9062,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: mỗi OOM có fix khác nhau; heap dump + MAT tìm dominator; Metaspace leak dùng -XX:+TraceClassLoading/Unloading.`
 },
 {
-  id: 'qz-jvm-063', topic: 'jvm', q: 'Trong container (Docker/K8s), flag nào giúp JVM tự tính heap theo container memory limit?', options: ['-XX:MaxRAMPercentage=75.0', '-Xmx512m cố định', '-XX:+UseContainerSupport (default JDK 10+)', 'cả A và C'], answer: 3, explain: `**Tóm tắt:** JDK 10+ UseContainerSupport mặc định; MaxRAMPercentage đặt % RAM container cho heap (thường 75%). Kết hợp cả hai: JVM đọc container limit và dùng 75% cho heap, phần còn lại cho off-heap/metaspaces/thread stack.
+  id: 'qz-jvm-063', topic: 'jvm', level: 'mid', q: 'Trong container (Docker/K8s), flag nào giúp JVM tự tính heap theo container memory limit?', options: ['-XX:MaxRAMPercentage=75.0', '-Xmx512m cố định', '-XX:+UseContainerSupport (default JDK 10+)', 'cả A và C'], answer: 3, explain: `**Tóm tắt:** JDK 10+ UseContainerSupport mặc định; MaxRAMPercentage đặt % RAM container cho heap (thường 75%). Kết hợp cả hai: JVM đọc container limit và dùng 75% cho heap, phần còn lại cho off-heap/metaspaces/thread stack.
 
 ### Vì sao các phương án còn lại sai
 - Chỉ -Xmx cố định không thích ứng limit.
@@ -9072,7 +9072,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: set MaxRAMPercentage=75 và để JVM tự tính; tránh -Xmx cứng trong K8s để autoscale memory.`
 },
 {
-  id: 'qz-jvm-064', topic: 'jvm', q: 'JIT warm-up là gì và vì sao latency p99 cao ở phút đầu production?', options: ['JVM biên dịch bytecode sang native dần qua C1/C2; chưa warm-up thì interpret chậm', 'GC chưa chạy', 'Class chưa load xong', 'Thread pool chưa tạo'], answer: 0, explain: `**Tóm tắt:** JVM bắt đầu interpret bytecode; sau ngưỡng (tiered compilation C1→C2) compile hot method sang native. Phút đầu chưa compile → chậm. Giải pháp: warm-up traffic, AOT (GraalVM native image), hoặc -XX:+TieredCompilation với profile.
+  id: 'qz-jvm-064', topic: 'jvm', level: 'mid', q: 'JIT warm-up là gì và vì sao latency p99 cao ở phút đầu production?', options: ['JVM biên dịch bytecode sang native dần qua C1/C2; chưa warm-up thì interpret chậm', 'GC chưa chạy', 'Class chưa load xong', 'Thread pool chưa tạo'], answer: 0, explain: `**Tóm tắt:** JVM bắt đầu interpret bytecode; sau ngưỡng (tiered compilation C1→C2) compile hot method sang native. Phút đầu chưa compile → chậm. Giải pháp: warm-up traffic, AOT (GraalVM native image), hoặc -XX:+TieredCompilation với profile.
 
 ### Vì sao các phương án còn lại sai
 - GC chạy từ đầu.
@@ -9082,7 +9082,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: đo latency theo thời gian; warm-up bằng synthetic load trước khi mở traffic; cân nhắc GraalVM native image cho cold start.`
 },
 {
-  id: 'qz-jvm-065', topic: 'jvm', q: 'Class loading trong JVM trải qua các bước nào (đúng thứ tự)?', options: ['Loading → Linking (verify/prepare/resolve) → Initialization', 'Initialization → Loading → Linking', 'Linking → Loading → Initialization', 'Loading → Initialization → Linking'], answer: 0, explain: `**Tóm tắt:** Classloader loading class file → linking (verify bytecode, prepare static, resolve symbolic refs) → initialization (chạy static initializer <clinit>). Thứ tự cố định.
+  id: 'qz-jvm-065', topic: 'jvm', level: 'mid', q: 'Class loading trong JVM trải qua các bước nào (đúng thứ tự)?', options: ['Loading → Linking (verify/prepare/resolve) → Initialization', 'Initialization → Loading → Linking', 'Linking → Loading → Initialization', 'Loading → Initialization → Linking'], answer: 0, explain: `**Tóm tắt:** Classloader loading class file → linking (verify bytecode, prepare static, resolve symbolic refs) → initialization (chạy static initializer <clinit>). Thứ tự cố định.
 
 ### Vì sao các phương án còn lại sai
 - Các thứ tự khác vi phạm spec.
@@ -9090,7 +9090,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: static init chạy khi class init; deadlock có thể xảy ra nếu static init lock classloader; tránh logic nặng trong static block.`
 },
 {
-  id: 'qz-jvm-066', topic: 'jvm', multi: true, q: 'Chọn 2 cách an toàn để dump heap production. (Chọn 2)', options: ['jcmd <pid> GC.heap_dump filename.hprof', 'jmap -dump:format=b,file=... <pid> (có thể pause)', 'kill -3 <pid> (thread dump, không heap)', ' kill -9 <pid>'], answer: [0, 1], explain: `**Tóm tắt:** jcmd GC.heap_dump và jmap -dump đều tạo heap dump; jcmd preferred, jmap có thể pause app. kill -3 thread dump; kill -9 kill process.
+  id: 'qz-jvm-066', topic: 'jvm', level: 'lead', multi: true, q: 'Chọn 2 cách an toàn để dump heap production. (Chọn 2)', options: ['jcmd <pid> GC.heap_dump filename.hprof', 'jmap -dump:format=b,file=... <pid> (có thể pause)', 'kill -3 <pid> (thread dump, không heap)', ' kill -9 <pid>'], answer: [0, 1], explain: `**Tóm tắt:** jcmd GC.heap_dump và jmap -dump đều tạo heap dump; jcmd preferred, jmap có thể pause app. kill -3 thread dump; kill -9 kill process.
 
 ### Vì sao các phương án còn lại sai
 - kill -3 chỉ thread dump.
@@ -9099,7 +9099,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: heap dump lớn, dump vào disk đủ chỗ; dùng -XX:+HeapDumpOnOutOfMemoryError để tự dump khi OOM.`
 },
 {
-  id: 'qz-jvm-067', topic: 'jvm', q: 'JFR (Java Flight Recorder) mặc định overhead khoảng bao nhiêu và có an toàn production không?', options: ['~1% overhead, an toàn production (default setting)', '~50% overhead, không production', '0% overhead', '~10% overhead chỉ staging'], answer: 0, explain: `**Tóm tắt:** JFR default setting overhead ~1%, an toàn production; profile setting overhead cao hơn (5-15%), dùng staging. JFR ghi event allocation, GC, lock, CPU sample.
+  id: 'qz-jvm-067', topic: 'jvm', level: 'mid', q: 'JFR (Java Flight Recorder) mặc định overhead khoảng bao nhiêu và có an toàn production không?', options: ['~1% overhead, an toàn production (default setting)', '~50% overhead, không production', '0% overhead', '~10% overhead chỉ staging'], answer: 0, explain: `**Tóm tắt:** JFR default setting overhead ~1%, an toàn production; profile setting overhead cao hơn (5-15%), dùng staging. JFR ghi event allocation, GC, lock, CPU sample.
 
 ### Vì sao các phương án còn lại sai
 - 50%/10% là profile/advanced.
@@ -9108,7 +9108,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: bật JFR default 30-60 phút khi sự cố, phân tích offline bằng JMC; không bật liên tục profile.`
 },
 {
-  id: 'qz-core-055', topic: 'core', q: 'Đoạn code sau in ra gì?\n~~~java\npublic class Main {\n  public static void main(String[] args) {\n    Integer a = 100, b = 100;\n    Integer c = 200, d = 200;\n    System.out.println(a == b);\n    System.out.println(c == d);\n  }\n}\n~~~\n(Chọn 1)', options: ['true, true', 'true, false', 'false, true', 'false, false'], answer: 1, explain: `**Tóm tắt:** Integer cache mặc định từ -128 đến 127, nên a==b true (cùng cached object); 200 ngoài cache, mỗi autobox tạo object mới, c==d false.
+  id: 'qz-core-055', topic: 'core', level: 'mid', q: 'Đoạn code sau in ra gì?\n~~~java\npublic class Main {\n  public static void main(String[] args) {\n    Integer a = 100, b = 100;\n    Integer c = 200, d = 200;\n    System.out.println(a == b);\n    System.out.println(c == d);\n  }\n}\n~~~\n(Chọn 1)', options: ['true, true', 'true, false', 'false, true', 'false, false'], answer: 1, explain: `**Tóm tắt:** Integer cache mặc định từ -128 đến 127, nên a==b true (cùng cached object); 200 ngoài cache, mỗi autobox tạo object mới, c==d false.
 
 ### Vì sao các phương án còn lại sai
 - true,true: sai vì 200 không cache (trừ khi -XX:AutoBoxCacheMax).
@@ -9117,7 +9117,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: so sánh Integer luôn dùng equals; == chỉ đúng trong cache range, là bug hay gặp.`
 },
 {
-  id: 'qz-core-056', topic: 'core', multi: true, q: 'Chọn 3 điều đúng về String trong Java. (Chọn 3)', options: ['String immutable, mọi thao tác trả String mới', 'String pool lưu literal ở heap (Java 7+)', '+ giữa String tạo StringBuilder và build String mới', 'substring() luôn copy toàn bộ underlying array'], answer: [0, 1, 2], explain: `**Tóm tắt:** String immutable nên mọi thao tác trả String mới; literal pool ở heap từ Java 7; phép + tạo String mới; substring JDK 7+ chỉ copy đúng range, không share mảng như JDK 6.
+  id: 'qz-core-056', topic: 'core', level: 'senior', multi: true, q: 'Chọn 3 điều đúng về String trong Java. (Chọn 3)', options: ['String immutable, mọi thao tác trả String mới', 'String pool lưu literal ở heap (Java 7+)', '+ giữa String tạo StringBuilder và build String mới', 'substring() luôn copy toàn bộ underlying array'], answer: [0, 1, 2], explain: `**Tóm tắt:** String immutable nên mọi thao tác trả String mới; literal pool ở heap từ Java 7; phép + tạo String mới; substring JDK 7+ chỉ copy đúng range, không share mảng như JDK 6.
 
 ### Vì sao phương án còn lại sai
 - substring() luôn copy toàn bộ underlying array: sai. JDK 6 share mảng con (dễ rò rỉ bộ nhớ), JDK 7+ chỉ copy đúng đoạn cần lấy chứ không copy toàn bộ mảng.
@@ -9125,7 +9125,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: concatenation trong loop dùng StringBuilder; String.concat trong hot path tạo rác.`
 },
 {
-  id: 'qz-core-057', topic: 'core', q: 'Phương thức equals/hashCode contract: nếu a.equals(b) true thì bắt buộc điều gì?', options: ['a.hashCode()==b.hashCode()', 'a.toString()==b.toString()', 'a.compareTo(b)==0', 'a.getClass()==b.getClass()'], answer: 0, explain: `**Tóm tắt:** equals true ⇒ hashCode bằng nhau (ngược lại không bắt buộc). Vi phạm contract làm HashMap/HashSet mất phần tử.
+  id: 'qz-core-057', topic: 'core', level: 'mid', q: 'Phương thức equals/hashCode contract: nếu a.equals(b) true thì bắt buộc điều gì?', options: ['a.hashCode()==b.hashCode()', 'a.toString()==b.toString()', 'a.compareTo(b)==0', 'a.getClass()==b.getClass()'], answer: 0, explain: `**Tóm tắt:** equals true ⇒ hashCode bằng nhau (ngược lại không bắt buộc). Vi phạm contract làm HashMap/HashSet mất phần tử.
 
 ### Vì sao các phương án còn lại sai
 - toString không liên quan contract.
@@ -9135,7 +9135,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: luôn override cả equals và hashCode cùng fields; dùng Objects.equals/hashCode.`
 },
 {
-  id: 'qz-core-058', topic: 'core', q: 'try-with-resources yêu cầu resource phải implement interface nào?', options: ['AutoCloseable (hoặc Closeable)', 'Serializable', 'Comparable', 'Iterable'], answer: 0, explain: `**Tóm tắt:** Resource phải implement AutoCloseable (Closeable extends AutoCloseable). close() được gọi tự động kể cả exception; exception suppressed nếu close ném.
+  id: 'qz-core-058', topic: 'core', level: 'mid', q: 'try-with-resources yêu cầu resource phải implement interface nào?', options: ['AutoCloseable (hoặc Closeable)', 'Serializable', 'Comparable', 'Iterable'], answer: 0, explain: `**Tóm tắt:** Resource phải implement AutoCloseable (Closeable extends AutoCloseable). close() được gọi tự động kể cả exception; exception suppressed nếu close ném.
 
 ### Vì sao các phương án còn lại sai
 - Serializable/Comparable/Iterable không liên quan close.
@@ -9143,7 +9143,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: prefer try-with-resources cho stream/connection; tránh leak.`
 },
 {
-  id: 'qz-core-059', topic: 'core', multi: true, q: 'Chọn 3 điều đúng về checked vs unchecked exception. (Chọn 3)', options: ['Checked extends Exception (không phải RuntimeException)', 'Unchecked extends RuntimeException', 'Checked bắt buộc catch/throws', 'Checked luôn là bug lập trình'], answer: [0, 1, 2], explain: `**Tóm tắt:** Checked là Exception con (không phải RuntimeException) và bắt buộc catch/throws; unchecked là RuntimeException (và Error), không bắt buộc xử lý. Checked thường là lỗi môi trường (IO, SQL); unchecked thường là bug logic.
+  id: 'qz-core-059', topic: 'core', level: 'senior', multi: true, q: 'Chọn 3 điều đúng về checked vs unchecked exception. (Chọn 3)', options: ['Checked extends Exception (không phải RuntimeException)', 'Unchecked extends RuntimeException', 'Checked bắt buộc catch/throws', 'Checked luôn là bug lập trình'], answer: [0, 1, 2], explain: `**Tóm tắt:** Checked là Exception con (không phải RuntimeException) và bắt buộc catch/throws; unchecked là RuntimeException (và Error), không bắt buộc xử lý. Checked thường là lỗi môi trường (IO, SQL); unchecked thường là bug logic.
 
 ### Vì sao phương án còn lại sai
 - Checked luôn là bug lập trình: sai, checked thường là lỗi bên ngoài (mất kết nối, sai cú pháp SQL) chứ không phải bug.
@@ -9151,7 +9151,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: không catch Exception chung; không dùng exception điều khiển luồng.`
 },
 {
-  id: 'qz-core-060', topic: 'core', q: 'Java pass-by-value: gọi method với object, method gán param = new Object() ảnh hưởng caller không?', options: ['Có, caller thấy object mới', 'Không, chỉ copy reference; gán param không đổi caller', 'Có nếu param final', 'Phụ thuộc JVM'], answer: 1, explain: `**Tóm tắt:** Java luôn pass-by-value: copy reference. Thay đổi trạng thái object qua reference thì caller thấy; gán param sang object khác không ảnh hưởng caller.
+  id: 'qz-core-060', topic: 'core', level: 'mid', q: 'Java pass-by-value: gọi method với object, method gán param = new Object() ảnh hưởng caller không?', options: ['Có, caller thấy object mới', 'Không, chỉ copy reference; gán param không đổi caller', 'Có nếu param final', 'Phụ thuộc JVM'], answer: 1, explain: `**Tóm tắt:** Java luôn pass-by-value: copy reference. Thay đổi trạng thái object qua reference thì caller thấy; gán param sang object khác không ảnh hưởng caller.
 
 ### Vì sao các phương án còn lại sai
 - final không đổi semantics.
@@ -9160,7 +9160,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: mutable shared object ⇒ race; prefer immutable.`
 },
 {
-  id: 'qz-core-061', topic: 'core', q: 'Generics erasure: tại runtime List<String> và List<Integer> có cùng class?', options: ['Có, cả hai là List (raw type erased)', 'Không, runtime giữ type param', 'Chỉ List<String> là List', 'Phụ thuộc compiler'], answer: 0, explain: `**Tóm tắt:** Type erasure: type param bị xoá lúc runtime; List<String> và List<Integer> đều là List; instanceof List<String> không hợp lệ compile.
+  id: 'qz-core-061', topic: 'core', level: 'mid', q: 'Generics erasure: tại runtime List<String> và List<Integer> có cùng class?', options: ['Có, cả hai là List (raw type erased)', 'Không, runtime giữ type param', 'Chỉ List<String> là List', 'Phụ thuộc compiler'], answer: 0, explain: `**Tóm tắt:** Type erasure: type param bị xoá lúc runtime; List<String> và List<Integer> đều là List; instanceof List<String> không hợp lệ compile.
 
 ### Vì sao các phương án còn lại sai
 - Runtime không giữ type param (trừ reflection getGeneric... trên field/method).
@@ -9169,7 +9169,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: bridge method sinh ra để polymorphism; array covariance khác generics invariance.`
 },
 {
-  id: 'qz-core-062', topic: 'core', q: 'PECS: producer extends, consumer super. Khi bạn CHỈ đọc từ collection (producer), wildcard nên là?', options: ['? extends T', '? super T', 'T', '?'], answer: 0, explain: `**Tóm tắt:** Producer (chỉ đọc) dùng ? extends T (covariant read); consumer (chỉ ghi) dùng ? super T (contravariant write).
+  id: 'qz-core-062', topic: 'core', level: 'mid', q: 'PECS: producer extends, consumer super. Khi bạn CHỈ đọc từ collection (producer), wildcard nên là?', options: ['? extends T', '? super T', 'T', '?'], answer: 0, explain: `**Tóm tắt:** Producer (chỉ đọc) dùng ? extends T (covariant read); consumer (chỉ ghi) dùng ? super T (contravariant write).
 
 ### Vì sao các phương án còn lại sai
 - ? super T cho write.
@@ -9179,7 +9179,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: Collections.copy(dest, src): dest ? super T, src ? extends T.`
 },
 {
-  id: 'qz-core-063', topic: 'core', q: 'final trên variable/method/class có nghĩa gì?', options: ['Variable: không reassign; method: không override; class: không subclass', 'Variable: immutable object; method: không overload; class: không instantiate', 'Variable: không thay đổi reference và object; method: final luôn static', 'final chỉ áp dụng class'], answer: 0, explain: `**Tóm tắt:** final variable không reassign (object bên trong có thể mutate nếu mutable); final method không override; final class không extends.
+  id: 'qz-core-063', topic: 'core', level: 'mid', q: 'final trên variable/method/class có nghĩa gì?', options: ['Variable: không reassign; method: không override; class: không subclass', 'Variable: immutable object; method: không overload; class: không instantiate', 'Variable: không thay đổi reference và object; method: final luôn static', 'final chỉ áp dụng class'], answer: 0, explain: `**Tóm tắt:** final variable không reassign (object bên trong có thể mutate nếu mutable); final method không override; final class không extends.
 
 ### Vì sao các phương án còn lại sai
 - final variable không làm object immutable.
@@ -9188,7 +9188,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: String final class; dùng final cho constants/static helpers.`
 },
 {
-  id: 'qz-core-064', topic: 'core', q: 'static method có thể truy cập instance field trực tiếp không?', options: ['Không, cần instance', 'Có, static có thể đọc mọi field', 'Có nếu field public', 'Phụ thuộc modifier'], answer: 0, explain: `**Tóm tắt:** static thuộc class, không có this; không truy cập instance field/method trực tiếp. Cần tạo instance hoặc truyền vào.
+  id: 'qz-core-064', topic: 'core', level: 'mid', q: 'static method có thể truy cập instance field trực tiếp không?', options: ['Không, cần instance', 'Có, static có thể đọc mọi field', 'Có nếu field public', 'Phụ thuộc modifier'], answer: 0, explain: `**Tóm tắt:** static thuộc class, không có this; không truy cập instance field/method trực tiếp. Cần tạo instance hoặc truyền vào.
 
 ### Vì sao các phương án còn lại sai
 - public không giúp static truy cập instance.
@@ -9197,7 +9197,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: static helper nên pure; tránh static mutable state (global).`
 },
 {
-  id: 'qz-kotlin-031', topic: 'kotlin',
+  id: 'qz-kotlin-031', topic: 'kotlin', level: 'mid',
   q: `Dịch vụ Java có method {{String layTen()}} (có thể trả null). Code Kotlin sau xảy ra gì?
 ~~~kotlin
 val ten: String = dichVu.layTen()
@@ -9225,7 +9225,7 @@ Trong ví dụ: {{dichVu.layTen()}} có kiểu platform {{String!}}. Gán cho {{
 > Senior tip: khi gọi Java từ Kotlin, hãy ép kiểu platform ngay lập tức bằng safe call và Elvis, ví dụ {{val ten: String = dichVu.layTen() ?: ""}} hoặc {{val ten: String? = dichVu.layTen()}}, để không để null trôi vào sâu trong logic nghiệp vụ và gây crash khó truy vết.`
 },
 {
-  id: 'qz-kotlin-032', topic: 'kotlin',
+  id: 'qz-kotlin-032', topic: 'kotlin', level: 'senior',
   q: `Data class chứa danh sách có thể thay đổi. Dùng {{copy()}} sao chép có vấn đề gì?
 ~~~kotlin
 data class DonHang(val id: Long, val danhSach: MutableList<String>)
@@ -9258,7 +9258,7 @@ Data class tự sinh method {{copy()}} tạo một đối tượng mới, gán l
 > Senior tip: data class chứa mutable collection rất nguy hiểm khi dùng trong Set/Map hoặc sao chép, vì {{hashCode}} có thể thay đổi sau khi đã đặt vào cấu trúc băm. Nên dùng {{List}} (immutable) trong data class, hoặc khi cần copy thì tự tạo danh sách mới: {{copy(danhSach = danhSach.toMutableList())}}.`
 },
 {
-  id: 'qz-kotlin-033', topic: 'kotlin',
+  id: 'qz-kotlin-033', topic: 'kotlin', level: 'senior',
   q: `Kotlin giải quyết hàm mở (extension function) theo kiểu nào, và thành viên của lớp có ưu tiên hơn hàm mở không?
 ~~~kotlin
 open class NhanVien {
@@ -9294,7 +9294,7 @@ Trong ví dụ, {{nv}} có kiểu khai báo {{NhanVien}}. Lớp {{NhanVien}} có
 > Senior tip: tránh khai báo hàm mở có cùng tên với thành viên, vì code sẽ khó đọc và dễ hiểu nhầm. Hàm mở thích hợp dùng để thêm chức năng cho kiểu bạn không sở hữu (ví dụ JDK, thư viện thứ ba), không để "ghi đè" thành viên.`
 },
 {
-  id: 'qz-kotlin-034', topic: 'kotlin', multi: true,
+  id: 'qz-kotlin-034', topic: 'kotlin', level: 'lead', multi: true,
   q: `Về nhóm hàm phạm vi (scope function) let, apply, also, run, nhận định nào sau đây đúng? (Chọn 2)`,
   options: [
     `apply và run dùng đối tượng làm receiver (this), còn let và also dùng đối tượng làm tham số lambda (it)`,
@@ -9322,7 +9322,7 @@ Vì vậy: {{apply}} và {{run}} dùng {{this}} để truy cập thành viên; {
 > Senior tip: chọn {{apply}} khi muốn cấu hình rồi trả đối tượng (ví dụ khởi tạo view, cấu hình client); chọn {{let}} khi muốn biến đổi giá trị hoặc thực hiện khi không null. Tránh lồng quá nhiều scope function khiến code khó đọc.`
 },
 {
-  id: 'qz-kotlin-035', topic: 'kotlin',
+  id: 'qz-kotlin-035', topic: 'kotlin', level: 'senior',
   q: `Dùng sealed class với when biểu thức không cần nhánh else khi đã xử lý đủ mọi subtype. Điều gì xảy ra sau này khi nhóm thêm một subtype mới vào sealed class?`,
   options: [
     `Không ảnh hưởng, khi chạy nếu subtype mới không khớp nào thì nhánh else (nếu có) sẽ nhận`,
@@ -9346,7 +9346,7 @@ Khi nhóm thêm subtype mới (ví dụ {{ChoPhep}} vào {{sealed class KetQua}}
 > Senior tip: tránh viết nhánh {{else ->}} "để chắc chắn" khi when trên sealed type, vì else sẽ làm subtype mới bị nuốt vào nhánh mặc định mà không ai nhận ra, mất đi lợi ích lớn nhất của sealed class là bảo vệ biên dịch.`
 },
 {
-  id: 'qz-kotlin-036', topic: 'kotlin',
+  id: 'qz-kotlin-036', topic: 'kotlin', level: 'senior',
   q: `Coroutine có Structured Concurrency: con coroutine thất bại trong coroutineScope sẽ ảnh hưởng thế nào đến các con khác?`,
   options: [
     `Các con khác tiếp tục chạy bình thường, chỉ con thất bại bị dừng`,
@@ -9373,7 +9373,7 @@ Ví dụ: có 2 con, con A thất bại sau 1 giây, con B đang chạy 10 giây
 > Senior tip: dùng {{coroutineScope}} khi các con phụ thuộc lẫn nhau (mất một con là toàn bộ thất bại); dùng {{supervisorScope}} khi các con độc lập (một con thất bại không nên hủy các con khác). Luôn xử lý exception ở cấp độ thích hợp để không để coroutine bị hủy im lặng.`
 },
 {
-  id: 'qz-kotlin-037', topic: 'kotlin', multi: true,
+  id: 'qz-kotlin-037', topic: 'kotlin', level: 'senior', multi: true,
   q: `Về launch và async trong coroutine, phát biểu nào đúng? (Chọn 2)`,
   options: [
     `launch dùng khi không cần kết quả, trả về Job dùng để hủy hoặc join sau đó`,
@@ -9395,7 +9395,7 @@ Ví dụ: có 2 con, con A thất bại sau 1 giây, con B đang chạy 10 giây
 > Senior tip: dùng {{launch}} khi chỉ cần tác vụ bên hiệu ứng và không cần kết quả; dùng {{async}} khi cần lấy giá trị trở lại. Luôn bao coroutine trong một scope quản lý (runBlocking, coroutineScope, ViewModel scope…) để lỗi không bị nuốt và coroutine không rò rỉ chạy mãi.`
 },
 {
-  id: 'qz-kotlin-038', topic: 'kotlin',
+  id: 'qz-kotlin-038', topic: 'kotlin', level: 'senior',
   q: `Kotlin class có companion object chứa method {{fun inThongTin()}}. Muốn code Java cũ gọi được trực tiếp là {{TenClass.inThongTin()}} (không phải {{TenClass.Companion.inThongTin()}}), phải dùng annotation gì trên method?`,
   options: [
     `@JvmStatic`,
@@ -9419,7 +9419,7 @@ Gắn {{@JvmStatic}} lên method trong companion object (hoặc trên method c�
 > Senior tip: khi đưa API Kotlin cho đội Java dùng, viết một class Java test gọi các method public; cách nhanh nhất để phát hiện API không thân thiện với Java (tham số mặc định, tên hàm cấp cao nhất, checked exception, property boolean…).`
 },
 {
-  id: 'qz-kotlin-039', topic: 'kotlin', multi: true,
+  id: 'qz-kotlin-039', topic: 'kotlin', level: 'senior', multi: true,
   q: `Kotlin gọi qua lại với Java, về hàm cấp cao nhất và kiểu platform, phát biểu nào đúng? (Chọn 2)`,
   options: [
     `Hàm cấp cao nhất (top-level) trong file {{DonHang.kt}} sinh ra class {{DonHangKt}} với method static, Java gọi được bằng {{DonHangKt.tenHam()}}`,
@@ -9443,7 +9443,7 @@ Gắn {{@JvmStatic}} lên method trong companion object (hoặc trên method c�
 > Senior tip: khi dùng lateinit, luôn kiểm tra {{::bien.isInitialized}} trước khi đọc, hoặc gán giá trị sớm trong constructor/khởi tạo, để tránh crash runtime. Với kiểu platform từ Java, ưu tiên gán vào kiểu có thể null (String?) và xử lý null rõ ràng ngay tại ranh giới gọi Java.`
 },
 {
-  id: 'qz-kotlin-040', topic: 'kotlin',
+  id: 'qz-kotlin-040', topic: 'kotlin', level: 'mid',
   q: `Khai báo {{lateinit var ten: String}} trong class nhưng chưa gán giá trị, rồi đọc {{ten}} sẽ xảy ra gì?`,
   options: [
     `Trả về null an toàn`,
@@ -9467,7 +9467,7 @@ Trước khi đọc, hãy kiểm tra {{::ten.isInitialized}} (trả về true/fa
 > Senior tip: dùng {{lateinit}} khi thực sự không thể gán ngay nhưng chắc chắn sẽ gán trước khi đọc. Nếu không chắc, dùng kiểu có thể null {{var ten: String? = null}} hoặc {{by lazy}} để an toàn hơn.`
 },
 {
-  id: 'qz-kotlin-041', topic: 'kotlin',
+  id: 'qz-kotlin-041', topic: 'kotlin', level: 'mid',
   q: `Kotlin có từ khóa {{by lazy}} để khởi tạo muộn. Đoạn sau in ra gì?
 ~~~kotlin
 val duLieu: String by lazy {
@@ -9501,7 +9501,7 @@ fun main() {
 > Senior tip: chỉ dùng {{by lazy}} khi giá trị thực sự cần muộn (lazy) và mục tiêu là tính toán một lần; nếu giá trị có thể null, có thể thích hợp hơn là {{var ten: String? = null}} hoặc {{lateinit}} kiểm tra bằng {{::ten.isInitialized}} trước khi đọc.`
 },
 {
-  id: 'qz-kotlin-042', topic: 'kotlin',
+  id: 'qz-kotlin-042', topic: 'kotlin', level: 'mid',
   q: `Kotlin sử dụng {{?.}} (safe call) và {{let}}. Đoạn sau có vấn đề gì?
 ~~~kotlin
 fun doDai(ten: String?): Int {
@@ -9530,7 +9530,7 @@ fun doDai(ten: String?): Int {
 > Senior tip: ưu tiên {{ten?.length ?: -1}} cho ngắn gọn; dùng {{ten?.let}} khi cần biến đổi giá trị sau khi kiểm tra không null.`
 },
 {
-  id: 'qz-kotlin-043', topic: 'kotlin',
+  id: 'qz-kotlin-043', topic: 'kotlin', level: 'senior',
   q: `Kotlin cho phép data class implements interface, nhưng có thể kế thừa class khác không?
 ~~~kotlin
 open class DichVu(val ten: String)
@@ -9557,7 +9557,7 @@ data class DonHang(val id: Long) : DichVu("giao hang")
 > Senior tip: nếu cần chia sẻ mã giữa các data class, hãy dùng interface hoặc delegation (by), không dùng kế thừa class.`
 },
 {
-  id: 'qz-kotlin-044', topic: 'kotlin',
+  id: 'qz-kotlin-044', topic: 'kotlin', level: 'mid',
   q: `Data class tự sinh {{toString()}}. Đoạn sau in ra gì?
 ~~~kotlin
 data class SanPham(val ma: String, val gia: Int)
@@ -9582,7 +9582,7 @@ println(SanPham("IP13", 15000000))
 - **[ma=IP13, gia=15000000]**: sai, không phải danh sách hay JSON.`
 },
 {
-  id: 'qz-kotlin-045', topic: 'kotlin', multi: true,
+  id: 'qz-kotlin-045', topic: 'kotlin', level: 'senior', multi: true,
   q: `Về sealed class, phát biểu nào sau đây là đúng? (Chọn 2)
 ~~~kotlin
 sealed class KetQua
@@ -9607,7 +9607,7 @@ object Loi : KetQua()
 - **Khi thêm subtype mới, các when đã xử lý đủ loại cũ không cần sửa**: sai, ngược lại: when ke toan chưa nhánh loại mới bị lỗi "when must be exhaustive", bắt buộc bổ sung.`
 },
 {
-  id: 'qz-kotlin-046', topic: 'kotlin',
+  id: 'qz-kotlin-046', topic: 'kotlin', level: 'mid',
   q: `Kotlin coroutine có {{runBlocking}} chặn block luồng gọi và chờ con coroutine. Đoạn sau in ra gì?
 ~~~kotlin
 fun main() = runBlocking {
@@ -9633,7 +9633,7 @@ fun main() = runBlocking {
 - **Treo vĩnh viễn**: sai, {{delay}} là hàm treo (release luồng), runBlocking chờ và kết thúc.`
 },
 {
-  id: 'qz-kotlin-047', topic: 'kotlin',
+  id: 'qz-kotlin-047', topic: 'kotlin', level: 'mid',
   q: `Kotlin coroutine có {{async}} và {{await()}}. Về đoạn sau, phát biểu nào đúng?
 ~~~kotlin
 val d = async { delay(100); 42 }
@@ -9656,7 +9656,7 @@ val d = async { delay(100); 42 }
 - **d có kiểu Job**: sai, {{launch}} mới trả {{Job}}.`
 },
 {
-  id: 'qz-kotlin-048', topic: 'kotlin', multi: true,
+  id: 'qz-kotlin-048', topic: 'kotlin', level: 'lead', multi: true,
   q: `Về structured concurrency, phát biểu nào sau đây là đúng? (Chọn 2)
 ~~~kotlin
 coroutineScope {
@@ -9682,7 +9682,7 @@ coroutineScope {
 - **async không cần await cũng nhận được giá trị**: sai, cần {{await()}} để lấy giá trị.`
 },
 {
-  id: 'qz-kotlin-049', topic: 'kotlin',
+  id: 'qz-kotlin-049', topic: 'kotlin', level: 'mid',
   q: `Kotlin gọi qua lại với Java, annotation {{@JvmName}} được dùng làm gì?
 ~~~kotlin
 @file:JvmName("DonHangUtils")
@@ -9706,7 +9706,7 @@ fun tong(a: Int, b: Int): Int = a + b
 - **Cần thêm {{@JvmStatic}}**: sai, {{@JvmStatic}} dùng cho method trong companion object, không cần cho hàm top-level.`
 },
 {
-  id: 'qz-kotlin-050', topic: 'kotlin',
+  id: 'qz-kotlin-050', topic: 'kotlin', level: 'mid',
   q: `Data class có tham số mặc định và phương thức {{copy()}}. Đoạn sau in ra gì?
 ~~~kotlin
 data class DonHang(val id: Long, val ten: String = "chua dat")
@@ -9732,7 +9732,7 @@ println(b.ten)
 - **Lỗi biên dịch vì copy bắt buộc truyền tất cả tham số**: sai, copy cho phép chọn bỏ tham số dùng tên (named argument).`
 },
 {
-  id: 'qz-core-065', topic: 'core',
+  id: 'qz-core-065', topic: 'core', level: 'senior',
   q: `Một {{HashMap<Employee, String>>}} dùng {{Employee}} làm khóa. Class {{Employee}} ghi đè {{equals}} và {{hashCode}} dựa trên trường {{id}}. Sau khi put một entry, code thay đổi {{employee.setId(999)}} (trường {{id}} dùng trong equals/hashCode). Điều gì xảy ra khi sau đó gọi {{map.get(employee)}}?`,
   options: [
     `Trả về value đúng, vì HashMap cập nhật tự động khi khóa mutate`,
@@ -9761,7 +9761,7 @@ m.get(e);          // hashCode=999 → bucket B → không thấy → null
 > Senior tip: **Khóa trong HashMap/HashSet phải immutable**. Nếu cần mutable, dùng wrapper hoặc copy key khi put, hoặc dùng {{IdentityHashMap}} (dùng ==). Tránh dùng entity JPA (có setter id) làm key trực tiếp.`
 },
 {
-  id: 'qz-core-066', topic: 'core',
+  id: 'qz-core-066', topic: 'core', level: 'senior',
   q: `Code sau chạy trên Java 17. Đoạn nào tạo ít object rác nhất khi nối 1000 chuỗi trong vòng lặp?`,
   options: [
     `{{String s = ""; for (int i=0; i<1000; i++) s += i;}} — trình biên dịch tự tối ưu thành StringBuilder`,
@@ -9780,7 +9780,7 @@ m.get(e);          // hashCode=999 → bucket B → không thấy → null
 > Senior tip: luôn dùng {{StringBuilder}} (hoặc {{StringBuffer}} nếu thread-safe) cho nối lặp. Từ Java 11, {{String.repeat}}, {{String.lines}}... tiện hơn nhưng builder vẫn linh hoạt nhất. Tránh {{+}} trong vòng lặp hot path.`
 },
 {
-  id: 'qz-core-067', topic: 'core',
+  id: 'qz-core-067', topic: 'core', level: 'senior',
   q: `Đoạn code sau ném exception gì khi chạy? (Java 17)
 ~~~java
 Integer a = 1000;
@@ -9808,7 +9808,7 @@ int c = a.intValue() + b.intValue(); // 2000
 > Senior tip: **Luôn kiểm tra null trước unboxing ngầm** (trong biểu thức số học, so sánh {{==}} với primitive, v.v.). Dùng {{Optional<Integer>}} hoặc {{Objects.requireNonNull}} tại ranh giới dữ liệu vào (DB, JSON, API) để tránh NPE lẻ tẻ ở dòng toán học.`
 },
 {
-  id: 'qz-core-068', topic: 'core', multi: true,
+  id: 'qz-core-068', topic: 'core', level: 'senior', multi: true,
   q: `Về checked/unchecked exception và try-with-resources, phát biểu nào đúng? (Chọn 2)`,
   options: [
     `Phương thức ném {{IOException}} (checked) bắt buộc khai báo {{throws IOException}} hoặc catch; phương thức ném {{RuntimeException}} không bắt buộc`,
@@ -9827,7 +9827,7 @@ int c = a.intValue() + b.intValue(); // 2000
 > Senior tip: luôn log {{e.getSuppressed()}} khi xử lý lỗi try-with-resources; trên production suppressed exception thường chứa manh mối gốc (ví dụ close connection thất bại do network, mà try block cũng fail do query timeout).`
 },
 {
-  id: 'qz-core-069', topic: 'core',
+  id: 'qz-core-069', topic: 'core', level: 'mid',
   q: `Hai resource {{R1}}, {{R2}} implement {{AutoCloseable}}. Khối try-with-resources ném exception từ try block và close() cũng ném exception:
 ~~~java
 try (R1 r1 = ...; R2 r2 = ...) {
@@ -9856,7 +9856,7 @@ Thứ tự thực thi:
 > Senior tip: khi debug, luôn in {{e.getSuppressed()}}. Trên log production, suppressed exception thường là "nguyên nhân gốc" (ví dụ DB connection leak, network reset khi close) mà exception chính chỉ là "triệu chứng" (query timeout).`
 },
 {
-  id: 'qz-core-070', topic: 'core',
+  id: 'qz-core-070', topic: 'core', level: 'senior',
   q: `Method generic sau có vấn đề gì? (Java 17)
 ~~~java
 public static <T> void addAll(List<T> dest, List<T> src) {
@@ -9886,7 +9886,7 @@ public static <T> void addAll(List<? super T> dest, List<? extends T> src) {
 > Senior tip: PECS: **Producer Extends, Consumer Super**. Collection đọc (src) → {{? extends T}}; collection ghi (dest) → {{? super T}}. Đây là pattern cốt lõi thiết kế API generic linh hoạt ({{Collections.copy}}, {{Stream}}, v.v.).`
 },
 {
-  id: 'qz-core-071', topic: 'core', multi: true,
+  id: 'qz-core-071', topic: 'core', level: 'senior', multi: true,
   q: `Về {{final}} và {{static}} trong Java 17, phát biểu nào đúng? (Chọn 2)`,
   options: [
     `Biến {{final}} tham chiếu object immutable ({{String}}, {{Integer}}) thì object thực sự không thể thay đổi; nhưng {{final List<String>>}} vẫn có thể {{add}} phần tử`,
@@ -9905,7 +9905,7 @@ public static <T> void addAll(List<? super T> dest, List<? extends T> src) {
 > Senior tip: hằng {{static final}} public là API contract — đổi giá trị phải rebuild **tất cả** module dependency. Dùng {{static final}} private hoặc method getter nếu có thể thay đổi.`
 },
 {
-  id: 'qz-core-072', topic: 'core',
+  id: 'qz-core-072', topic: 'core', level: 'senior',
   q: `Method {{void modify(List<String> list)}} nhận danh sách từ caller. Bên trong method: {{list = new ArrayList<>(); list.add("x");}}. Sau khi gọi, danh sách gốc của caller có thay đổi không?`,
   options: [
     `Có, vì Java pass-by-reference cho object`,
@@ -9931,7 +9931,7 @@ Chỉ khi **mutate** object qua reference ({{list.add}}, {{list.clear}}) thì ca
 > Senior tip: để method thay đổi danh sách caller, dùng **mutate** ({{list.clear(); list.addAll(newData)}}) hoặc trả về list mới ({{return new ArrayList<>(newData);}}). Tránh gán lại tham số — pattern này gây bug khó tìm vì caller không thấy thay đổi.`
 },
 {
-  id: 'qz-core-073', topic: 'core', multi: true,
+  id: 'qz-core-073', topic: 'core', level: 'senior', multi: true,
   q: `Về autoboxing/unboxing và cache, phát biểu nào đúng? (Chọn 2)`,
   options: [
     `{{Integer a = 127; Integer b = 127; a == b}} → {{true}} (cache -128..127)`,
@@ -9950,7 +9950,7 @@ Chỉ khi **mutate** object qua reference ({{list.add}}, {{list.clear}}) thì ca
 > Senior tip: quy tắc an toàn: **so sánh wrapper dùng {{equals}}**, không dùng {{==}}. Chỉ dùng {{==}} khi chắc chắn cả hai là primitive hoặc đã kiểm tra null và dùng primitive. Với Long, đừng tin cache — dùng {{equals}}.`
 },
 {
-  id: 'qz-core-074', topic: 'core',
+  id: 'qz-core-074', topic: 'core', level: 'mid',
   q: `Generic method {{<T> T pick(T a, T b)}} được gọi bằng {{pick("hello", 123)}}. Kiểu {{T}} suy ra là gì và kết quả compile thế nào? (Java 17)`,
   options: [
     `{{T = Object}}; compile thành công, trả về {{Object}}`,
@@ -9973,7 +9973,7 @@ Serializable & Comparable<?> res = pick("hello", 123); // compile OK
 > Senior tip: intersection type xuất hiện khi truyền nhiều đối số khác kiểu cho cùng một type parameter. Tránh dùng intersection type trong API public (khó đọc, không thể cast an toàn). Nếu cần, overload method hoặc dùng {{Object}} tường minh.`
 },
 {
-  id: 'qz-modern-061', topic: 'modern',
+  id: 'qz-modern-061', topic: 'modern', level: 'senior',
   q: `Record {{Address(String city, String district)}} và {{Person(String name, Address addr)}}. Dùng pattern matching cho switch (Java 21) để trích xuất tên thành phố từ {{Person}}. Code nào đúng?
 ~~~java
 record Address(String city, String district) {}
@@ -10009,7 +10009,7 @@ String city = switch (p) {
 > Senior tip: nested record pattern rất gọn cho domain model phức tạp (Order -> OrderLine -> Product). Compiler kiểm tra exhaustiveness nếu selector là sealed type.`
 },
 {
-  id: 'qz-modern-062', topic: 'modern', multi: true,
+  id: 'qz-modern-062', topic: 'modern', level: 'senior', multi: true,
   q: `Sealed interface {{Vehicle}} permits {{Car}}, {{Truck}}. Class {{Car}} là {{final}}, nhưng {{Truck}} **không final** (cho phép subclass). Những phát biểu nào đúng? (Chọn 2)
 ~~~java
 sealed interface Vehicle permits Car, Truck {}
@@ -10052,7 +10052,7 @@ String desc(Vehicle v) {
 > Senior tip: API công khai nên dùng {{final}} hoặc {{sealed}} cho permitted subtype; tránh {{non-sealed}} trừ khi thực sự cần mở rộng không kiểm soát.`
 },
 {
-  id: 'qz-modern-063', topic: 'modern',
+  id: 'qz-modern-063', topic: 'modern', level: 'senior',
   q: `Pattern matching cho switch (Java 21) với nested record pattern. Cho {{sealed interface Expr permits Const, Add}} và record {{Const(int value)}}, {{Add(Expr left, Expr right)}}. Switch nào tính đúng biểu thức {{1 + (2 + 3)}}?
 ~~~java
 sealed interface Expr permits Const, Add {}
@@ -10091,7 +10091,7 @@ int eval(Expr e) {
 > Senior tip: recursive pattern + sealed type = algebraic data type xử lý an toàn. Compiler báo lỗi nếu quên case nào.`
 },
 {
-  id: 'qz-modern-064', topic: 'modern',
+  id: 'qz-modern-064', topic: 'modern', level: 'senior',
   q: `Text block (Java 15) kết hợp {{formatted(Object... args)}} (Java 15) và escape sequence. Đoạn code sau in ra gì?
 ~~~java
 String template = """
@@ -10134,7 +10134,7 @@ String result = template.formatted("An", "LOGIN", new Date(1704067200000L), new 
 > Senior tip: text block + formatted() rất hợp cho log template, email template, code generation. Dùng {{stripIndent()}} nếu muốn bỏ incidental indentation trước khi format.`
 },
 {
-  id: 'qz-modern-065', topic: 'modern',
+  id: 'qz-modern-065', topic: 'modern', level: 'senior',
   q: `Khai báo {{var}} với generic type. Code nào dẫn tới **raw type warning** khi biên dịch?
 ~~~java
 // A
@@ -10165,7 +10165,7 @@ var map4 = Map.of("a", List.of(1, 2));
 > Senior tip: var + diamond operator là cặp đôi vàng. Tránh var với constructor không đối số hoặc raw type.`
 },
 {
-  id: 'qz-modern-066', topic: 'modern',
+  id: 'qz-modern-066', topic: 'modern', level: 'senior',
   q: `{{Collectors.partitioningBy}} chia stream thành 2 nhóm theo predicate. Code sau cho kết quả gì?
 ~~~java
 List<Integer> nums = List.of(1, 2, 3, 4, 5, 6);
@@ -10203,7 +10203,7 @@ Map<Boolean, Long> counts = nums.stream().collect(
 > Senior tip: partitioningBy tối ưu cho chia 2 nhóm (valid/invalid, pass/fail). Downstream collector mạnh: mapping, filtering, counting, toSet()... tránh tạo list trung gian.`
 },
 {
-  id: 'qz-modern-067', topic: 'modern',
+  id: 'qz-modern-067', topic: 'modern', level: 'senior',
   q: `Cần làm phẳng (flatten) {{List<List<Integer>>}} thành {{List<Integer>}}. Stream collector nào đúng và hiệu quả?
 ~~~java
 List<List<Integer>> nested = List.of(List.of(1, 2), List.of(3, 4), List.of(5));
@@ -10237,7 +10237,7 @@ Map<String, List<Integer>> byFirstDigit = nested.stream()
 > Senior tip: {{flatMapping}} cho phép compose: {{groupingBy(key, flatMapping(mapper, toList()))}} gom và làm phẳng trong một pass. Hiệu quả hơn stream().flatMap().collect(groupingBy()) khi cần cả grouping và flattening.`
 },
 {
-  id: 'qz-modern-068', topic: 'modern', multi: true,
+  id: 'qz-modern-068', topic: 'modern', level: 'senior', multi: true,
   q: `Optional {{flatMap}} vs {{map}} khi function trả về Optional. Code nào **không** dẫn tới {{Optional<Optional<String>>}}? (Chọn 2)
 ~~~java
 Optional<String> opt = Optional.of("hello");
@@ -10264,7 +10264,7 @@ Function<String, Optional<String>> toUpperOpt = s -> Optional.of(s.toUpperCase()
 > Senior tip: nếu đã có Optional<Optional<T>>, dùng {{flatMap(Function.identity())}} hoặc {{orElseThrow()}} để flatten.`
 },
 {
-  id: 'qz-modern-069', topic: 'modern',
+  id: 'qz-modern-069', topic: 'modern', level: 'senior',
   q: `StructuredTaskScope (Java 21 preview, JEP 453) cho phép chạy nhiều subtask song song và xử lý kết quả/lỗi tập trung. Code sau có vấn đề gì?
 ~~~java
 try (var scope = new StructuredTaskScope.ShutdownOnFailure()) {
@@ -10308,7 +10308,7 @@ try (var scope = new StructuredTaskScope.ShutdownOnFailure()) {
 > Senior tip: StructuredTaskScope (preview Java 21, chuẩn Java 24+) thay thế CompletableFuture.allOf() cho "fork-join có quản lý vòng đời". Policy: ShutdownOnFailure (fail fast), ShutdownOnSuccess (khi một task thành công).`
 },
 {
-  id: 'qz-modern-070', topic: 'modern', multi: true,
+  id: 'qz-modern-070', topic: 'modern', level: 'senior', multi: true,
   q: `Virtual thread (Java 21) và {{ThreadLocal}} / {{ScopedValue}} (JDK 25). Phát biểu nào đúng? (Chọn 2)
 ~~~java
 ThreadLocal<String> tl = new ThreadLocal<>();
@@ -10351,7 +10351,7 @@ ScopedValue.where(sv, "shared").run(() -> {
 > Senior tip: chuyển sang ScopedValue khi có JDK 25+. Trước đó, truyền context qua tham số method hoặc dùng StructuredTaskScope với custom context.`
 },
 {
-  id: 'qz-modern-071', topic: 'modern',
+  id: 'qz-modern-071', topic: 'modern', level: 'senior',
   q: `{{Collectors.teeing}} (Java 12) áp dụng HAI collector lên cùng một stream rồi gộp kết quả bằng một hàm thứ ba. Đoạn code sau in ra gì?
 ~~~java
 List<Integer> nums = List.of(2, 4, 6);
@@ -10392,7 +10392,7 @@ var mm = list.stream().collect(Collectors.teeing(
 > Senior tip: {{teeing}} rất hợp khi cần nhiều thống kê cùng lúc (min/max, sum/count, list + size) mà không muốn duyệt stream nhiều lần. Thường dùng kèm các collector trả {{Optional}} như {{minBy}}/{{maxBy}}.`
 },
 {
-  id: 'qz-modern-072', topic: 'modern',
+  id: 'qz-modern-072', topic: 'modern', level: 'senior',
   q: `{{Optional.orElse}} và {{orElseGet}} khác nhau ở chỗ nào về thời điểm tính toán? Cho đoạn code sau, {{getDefault()}} in ra chữ {{LOAD}} rồi trả về {{Optional}} rỗng. Chuỗi {{LOAD}} được in ra bao nhiêu lần?
 ~~~java
 Optional<String> opt = Optional.of("An");
@@ -10427,7 +10427,7 @@ String v2 = opt.orElseGet(this::getDefault); // 0ms khi opt có giá trị
 > Senior tip: mặc định dùng {{orElseGet}} cho giá trị mặc định "đắt", hoặc {{orElseThrow}} nếu thiếu giá trị là lỗi. {{orElse}} chỉ hợp với hằng số/chi phí thấp.`
 },
 {
-  id: 'qz-modern-073', topic: 'modern', multi: true,
+  id: 'qz-modern-073', topic: 'modern', level: 'senior', multi: true,
   q: `Từ khóa {{var}} (Java 10) chỉ dùng được cho **biến cục bộ**. Những khai báo nào **KHÔNG biên dịch được**? (Chọn 2)
 ~~~java
 // A
@@ -10471,7 +10471,7 @@ var list = new ArrayList<String>(); // OK
 > Senior tip: {{var}} chỉ để giảm lặp khi kiểu đã rõ ở vế phải (constructor generic dài). Không lạm dụng cho kiểu đơn giản như {{int}}, {{String}}.`
 },
 {
-  id: 'qz-modern-074', topic: 'modern',
+  id: 'qz-modern-074', topic: 'modern', level: 'mid',
   q: `Pattern matching cho switch (Java 21) cho phép {{case null}} để xử lý null an toàn. Đoạn code sau in ra gì?
 ~~~java
 String s = null;
@@ -10513,7 +10513,7 @@ String f(Object o) {
 > Senior tip: khi viết switch trên giá trị có thể null (request param, DB column), luôn thêm {{case null}} đầu tiên. Nếu dùng {{default}} thì đặt {{case null, default ->}} gộp chung.`
 },
 {
-  id: 'qz-modern-075', topic: 'modern',
+  id: 'qz-modern-075', topic: 'modern', level: 'senior',
   q: `{{takeWhile}} và {{dropWhile}} (Java 9) khác {{filter}}: chúng **dừng ngay** khi gặp phần tử đầu tiên không thỏa predicate. Cho danh sách sau, {{a}} là kết quả của {{takeWhile}}?
 ~~~java
 List<Integer> nums = List.of(1, 3, 5, 2, 4, 6);
@@ -10547,7 +10547,7 @@ nums.stream().filter(n -> n < 4).toList();    // [1, 3, 2]
 > Senior tip: {{takeWhile}}/{{dropWhile}} rất hợp xử lý list đã sắp xếp (ví dụ log theo thời gian tăng dần, lấy tới khi vượt ngưỡng). Trên stream unordered, hãy dùng {{filter}}.`
 },
 {
-  id: 'qz-modern-076', topic: 'modern',
+  id: 'qz-modern-076', topic: 'modern', level: 'senior',
   q: `Text block (Java 15) tự cắt **indentation ngoài lề** (incidental indentation) dựa trên mức thụt nhỏ nhất của mọi dòng không trống và dòng chứa dấu {{"""}} đóng. Đoạn code sau in ra gì? ({{\\\\n}} biểu thị ký tự xuống dòng)
 ~~~java
 String s = """
@@ -10586,7 +10586,7 @@ String s = """
 > Senior tip: đặt {{"""}} đóng cùng mức thụt với dòng nội dung ngoài cùng để kiểm soát chính xác indentation. Dùng {{stripIndent()}} khi cần chuẩn hoá thêm.`
 },
 {
-  id: 'qz-modern-077', topic: 'modern',
+  id: 'qz-modern-077', topic: 'modern', level: 'senior',
   q: `{{Stream.iterate}} có overload 3 tham số (Java 9): {{iterate(seed, hasNext, next)}}. Đoạn code sau cho kết quả gì?
 ~~~java
 List<Integer> r = Stream.iterate(1, n -> n < 5, n -> n + 1).toList();
@@ -10619,7 +10619,7 @@ Stream.iterate(1, n -> n < 5, n -> n + 1).toList(); // [1,2,3,4]
 > Senior tip: overload 3 tham số an toàn hơn hẳn (không lo vô hạn), thay thế được nhiều vòng {{for}} tính dãy. Tránh overload 2 tham số trong code không có {{limit}} rõ ràng.`
 },
 {
-  id: 'qz-modern-078', topic: 'modern', multi: true,
+  id: 'qz-modern-078', topic: 'modern', level: 'senior', multi: true,
   q: `Switch expression (Java 14+) dùng {{yield}} để trả giá trị từ một block. Những phát biểu nào đúng? (Chọn 2)
 ~~~java
 int n = 2;
@@ -10660,7 +10660,7 @@ int x = switch (n) {
 > Senior tip: arrow ({{->}}) gọn cho nhánh một dòng; block + {{yield}} khi cần tính toán nhiều bước. Không trộn {{yield}} với arrow expression.`
 },
 {
-  id: 'qz-modern-079', topic: 'modern',
+  id: 'qz-modern-079', topic: 'modern', level: 'senior',
   q: `{{Optional.stream()}} (Java 9) biến một Optional thành stream 0 hoặc 1 phần tử. Kết hợp với {{flatMap}} để lọc bỏ Optional rỗng. Đoạn code sau cho kết quả gì?
 ~~~java
 List<Optional<String>> list = List.of(
@@ -10696,7 +10696,7 @@ List<Integer> r = opts.stream().flatMap(Optional::stream).toList(); // [1, 3]
 > Senior tip: {{flatMap(Optional::stream)}} là idiom sạch để "lọc + unwrap" danh sách Optional trong một pipeline, thay cho filter + map thủ công.`
 },
 {
-  id: 'qz-modern-080', topic: 'modern', multi: true,
+  id: 'qz-modern-080', topic: 'modern', level: 'senior', multi: true,
   q: `{{Collectors.joining}} nối các phần tử CharSequence thành chuỗi. Cho {{Stream.of("a","b","c")}}. Những phát biểu nào đúng? (Chọn 2)
 ~~~java
 String s = Stream.of("a", "b", "c")
@@ -10732,7 +10732,7 @@ Stream.of(1,2,3).map(String::valueOf).collect(Collectors.joining("-")); // "1-2-
 > Senior tip: {{joining}} thay cho vòng lặp StringBuilder thủ công, vừa gọn vừa nhanh. Rất hợp tạo CSV, log message, URL query string.`
 },
 {
-  id: 'qz-core-075', topic: 'core', multi: true,
+  id: 'qz-core-075', topic: 'core', level: 'lead', multi: true,
   q: `Class {{Key}} dùng làm khóa {{HashMap}} có field {{id}} và {{name}}. Sau khi put, code thay đổi {{key.name}} (id giữ nguyên). Những phát biểu nào **đúng** về việc {{map.get(key)}} sau khi đổi? (Chọn 2)
 ~~~java
 class Key {
@@ -10774,7 +10774,7 @@ explain: `**Đáp án đúng: get trả về null (sai bucket), nhưng containsK
 > Senior tip: **key của HashMap/HashSet phải bất biến** sau khi put. Dùng record, hoặc defensive copy, hoặc không bao giờ thay đổi field tham gia equals/hashCode. Bug này trên production biểu hiện là "cache miss 100% sau deploy" hoặc "session mất ngẫu nhiên".`
 },
 {
-  id: 'qz-core-076', topic: 'core',
+  id: 'qz-core-076', topic: 'core', level: 'senior',
   q: `Đoạn code sau chạy trên Java 17 in ra gì?
 ~~~java
 String s1 = "hello";
@@ -10805,7 +10805,7 @@ explain: `**Đáp án đúng: false true false.**
 > Senior tip: {{intern()}} tốn chi phí (khóa toàn cục pool cũ, JVM 7+ dùng ConcurrentHashMap nhưng vẫn có contention). Chỉ dùng khi thực sự cần cân bằng bộ nhớ (ví dụ đọc file lớn nhiều từ trùng lặp). Tránh gọi intern trong hot path.`
 },
 {
-  id: 'qz-core-077', topic: 'core', multi: true,
+  id: 'qz-core-077', topic: 'core', level: 'lead', multi: true,
   q: `Về autoboxing/unboxing và cache của các wrapper type, những phát biểu nào **đúng**? (Chọn 3)
 ~~~java
 Integer a = 127;
@@ -10839,7 +10839,7 @@ explain: `**Đáp án đúng: a==b true, c==d false, e==f true.**
 > Senior tip: autoboxing trong vòng lặp nóng tạo rác lớn (mỗi lần {{Integer.valueOf}} hoặc unboxing). Dùng primitive ({{int}}, {{long}}) cho counter/accumulator; chỉ box khi cần lưu vào collection. {{LongAdder}}/{{DoubleAdder}} cho counter concurrent.`
 },
 {
-  id: 'qz-core-078', topic: 'core',
+  id: 'qz-core-078', topic: 'core', level: 'senior',
   q: `Method {{process()}} ném {{IOException}} (checked) và {{IllegalArgumentException}} (unchecked). Caller viết {{try-catch}} như sau. Khối {{catch}} nào **không bao giờ** được chạy?
 ~~~java
 void caller() {
@@ -10879,7 +10879,7 @@ catch (Throwable e) { ... }                 //(Error) cuối cùng
 > Senior tip: IDE (IntelliJ, Eclipse) cảnh báo "exception already caught" khi catch subclass sau superclass. Bật rule này trong CI. Thêm: multi-catch ({{catch (IOException | SQLException e)}}) chỉ dùng cho các exception **không có quan hệ cha-con**.`
 },
 {
-  id: 'qz-core-079', topic: 'core',
+  id: 'qz-core-079', topic: 'core', level: 'senior',
   q: `Đoạn code sau dùng try-with-resources với hai resource. Khi {{r1.close()}} ném {{IOException("close1")}} và {{r2.close()}} cũng ném {{IOException("close2")}}, {{main}} in ra gì?
 ~~~java
 static class R1 implements AutoCloseable {
@@ -10922,7 +10922,7 @@ explain: `**Đáp án đúng: body, sau đó suppressed close2 rồi close1.**
 > Senior tip: {{try-with-resources}} đảm bảo **mọi resource đều được close** dù body ném exception. Suppressed exception giúp debug: không mất thông tin lỗi close. Khi tự implement {{AutoCloseable}}, {{close()}} nên idempotent (gọi nhiều lần không hại) và không ném {{null}}.`
 },
 {
-  id: 'qz-core-080', topic: 'core', multi: true,
+  id: 'qz-core-080', topic: 'core', level: 'lead', multi: true,
   q: `Về type erasure và wildcard capture, những phát biểu nào **đúng**? (Chọn 2)
 ~~~java
 static void m1(List<?> list) { list.add(null); }           // A
@@ -10952,7 +10952,7 @@ explain: `**Đáp án đúng: A và C biên dịch được.**
 > Senior tip: wildcard capture là cơ chế compiler tạo một "giả định" kiểu cụ thể cho {{?}} trong scope method. {{List<?>}} ≠ {{List<Object>}}. Khi cần ghi, dùng {{List<? super T>}} (consumer) hoặc generic method {{<T>}}.`
 },
 {
-  id: 'qz-core-081', topic: 'core',
+  id: 'qz-core-081', topic: 'core', level: 'senior',
   q: `Class {{Parent}} và {{Child}} như sau. Đoạn code in ra gì?
 ~~~java
 class Parent {
@@ -10999,7 +10999,7 @@ Thứ tự: static P, static C, println "Child", instance p, Pc, c, Cc = **P C p
 > Senior tip: field static bị **shadowing** (Child.name che Parent.name), không phải override. {{Parent p = new Child(); p.name}} vẫn là "Parent". Tránh shadowing field static; dùng constant ({{static final}}) hoặc method static.`
 },
 {
-  id: 'qz-core-082', topic: 'core',
+  id: 'qz-core-082', topic: 'core', level: 'mid',
   q: `Method {{modify}} nhận {{int[] arr}} và {{Integer n}}. Sau gọi, giá trị tại {{main}} là gì?
 ~~~java
 static void modify(int[] arr, Integer n) {
@@ -11035,7 +11035,7 @@ explain: `**Đáp án đúng: 99 5.**
 > Senior tip: pass-by-value có nghĩa: **biến tham số là bản copy của giá trị** (primitive hoặc reference). Để "trả về" nhiều giá trị, dùng return (record, object, hoặc mảng) thay vì cố gán lại tham số.`
 },
 {
-  id: 'qz-core-083', topic: 'core', multi: true,
+  id: 'qz-core-083', topic: 'core', level: 'lead', multi: true,
   q: `Về {{final}} field và Java Memory Model, những phát biểu nào **đúng**? (Chọn 2)
 ~~~java
 class Holder {
@@ -11072,7 +11072,7 @@ JMM (JLS 17.5) **final field semantics**:
 > Senior tip: immutable object thực sự: tất cả field {{final}}, không có field mutable (collection, array, Date...). Dùng record + {{List.copyOf}} trong compact constructor.`
 },
 {
-  id: 'qz-core-084', topic: 'core',
+  id: 'qz-core-084', topic: 'core', level: 'senior',
   q: `Đoạn code sau dùng {{StringBuilder}} và {{String}} trong vòng lặp. Kết quả và lý do hiệu năng nào đúng?
 ~~~java
 String s = "";
@@ -11103,7 +11103,7 @@ explain: `**Đáp án đúng: cùng kết quả, nhưng s += tạo 10.000 object
 }
 ,
 {
-  id: 'qz-kotlin-051', topic: 'kotlin',
+  id: 'qz-kotlin-051', topic: 'kotlin', level: 'mid',
   q: `Kotlin smart cast chỉ hoạt động với {{val}} (bất biến) hoặc {{var}} cục bộ không bị gán lại giữa lúc kiểm tra và lúc dùng. Đoạn sau có vấn đề gì?
 ~~~kotlin
 var ten: String? = "Kotlin"
@@ -11153,7 +11153,7 @@ ten?.let { println(it.length) }
 ~~~`
 },
 {
-  id: 'qz-kotlin-052', topic: 'kotlin',
+  id: 'qz-kotlin-052', topic: 'kotlin', level: 'senior',
   q: `Data class sinh {{equals}} và {{hashCode}} chỉ dựa trên các property trong **constructor chính**. Đoạn sau in ra gì?
 ~~~kotlin
 data class NhanVien(val id: Long, val ten: String) {
@@ -11188,7 +11188,7 @@ Property khai báo trong class body ({{var phongBan}}) **không tham gia** equal
 > Senior tip: **Chỉ dùng {{val}}/{{var}} trong constructor** cho dữ liệu định danh. Property mutable trong body gây rủi ro: nếu object đã nằm trong {{HashSet}}/{{HashMap}} rồi sửa property trong body, {{hashCode}} không đổi (vì không tham gia) nên không phá vỡ cấu trúc băm — nhưng {{equals}} vẫn trả true cho hai object logic khác nhau (phongBan khác), gây nhầm lẫn. Nếu cần so sánh phongBan, đưa vào constructor hoặc tự override equals/hashCode.`
 },
 {
-  id: 'qz-kotlin-053', topic: 'kotlin',
+  id: 'qz-kotlin-053', topic: 'kotlin', level: 'mid',
   q: `Extension function có thể khai báo trên kiểu nullable ({{String?}}). Về extension **property**, phát biểu nào đúng?
 ~~~kotlin
 val String?.daoNguoc: String
@@ -11237,7 +11237,7 @@ var String?.lastChar: Char
 ~~~`
 },
 {
-  id: 'qz-kotlin-054', topic: 'kotlin',
+  id: 'qz-kotlin-054', topic: 'kotlin', level: 'senior',
   q: `Kotlin có {{takeIf}} và {{takeUnless}} để lọc giá trị ngay tại chỗ, thường kết hợp với {{?.}} và {{let}}. Đoạn sau in ra gì?
 ~~~kotlin
 fun laySo(): Int? = null
@@ -11280,7 +11280,7 @@ value.takeIf { it > 0 }?.let { process(it) } ?: defaultValue
 ~~~`
 },
 {
-  id: 'qz-kotlin-055', topic: 'kotlin',
+  id: 'qz-kotlin-055', topic: 'kotlin', level: 'senior',
   q: `Sealed interface (Kotlin 1.5+) cho phép hierarchy đa kế thừa. Khi dùng when exhaustive trên sealed interface, compiler yêu cầu gì?
 ~~~kotlin
 sealed interface HinhHoc
@@ -11314,7 +11314,7 @@ fun dienTich(h: HinhHoc): Double = when (h) {
 > Senior tip: dùng sealed interface khi cần hierarchy có đa kế thừa (ví dụ một class vừa là {{Serializable}} vừa là {{Comparable}} trong domain model). Vẫn áp dụng quy tắc: **không viết else** để compiler bảo vệ khi thêm subtype mới.`
 },
 {
-  id: 'qz-kotlin-056', topic: 'kotlin',
+  id: 'qz-kotlin-056', topic: 'kotlin', level: 'mid',
   q: `Coroutine {{withContext}} chuyển dispatcher trong coroutine. Đoạn sau chạy trên dispatcher nào?
 ~~~kotlin
 suspend fun layDuLieu(): String = withContext(Dispatchers.IO) {
@@ -11355,7 +11355,7 @@ suspend fun xuLy() = coroutineScope {
 > Senior tip: luôn dùng {{withContext(Dispatchers.IO)}} cho blocking I/O (JDBC, file, HTTP client đồng bộ) ngay cả khi đang ở {{Dispatchers.Default}}. Đừng dùng {{Dispatchers.IO}} cho CPU-bound, và đừng dùng {{Dispatchers.Default}} cho blocking I/O (sẽ làm cạn thread pool Default).`
 },
 {
-  id: 'qz-kotlin-057', topic: 'kotlin',
+  id: 'qz-kotlin-057', topic: 'kotlin', level: 'senior',
   q: `Coroutine {{SupervisorJob}} khác {{Job}} như thế nào khi một con coroutine thất bại?
 ~~~kotlin
 fun main() = runBlocking {
@@ -11394,7 +11394,7 @@ fun main() = runBlocking {
 > Senior tip: backend xử lý batch request song song → dùng {{supervisorScope}} hoặc {{SupervisorJob}} để một request lỗi không làm hủy request khác. Kết hợp {{CoroutineExceptionHandler}} để log lỗi từng con mà không phá scope.`
 },
 {
-  id: 'qz-kotlin-058', topic: 'kotlin',
+  id: 'qz-kotlin-058', topic: 'kotlin', level: 'senior',
   q: `Kotlin function không khai báo checked exception (như Java). Khi gọi từ Java, cách khai báo exception cho Java caller dùng annotation nào?
 ~~~kotlin
 // Kotlin
@@ -11425,7 +11425,7 @@ fun ghiFile(duLieu: String) {
 > Senior tip: khi viết library Kotlin cho Java dùng, **luôn thêm @Throws** cho các exception có thể ném (IO, SQL, custom checked exception). Viết test Java gọi function để xác thực signature bytecode đúng.`
 },
 {
-  id: 'qz-kotlin-059', topic: 'kotlin',
+  id: 'qz-kotlin-059', topic: 'kotlin', level: 'mid',
   q: `Data class có {{copy()}} cho phép tạo bản sao với một số property thay đổi. Khi constructor có **default parameter** và **vararg**, copy() hoạt động ra sao?
 ~~~kotlin
 data class DonHang(
@@ -11464,7 +11464,7 @@ val c = a.copy(tag = "moi")
 > Senior tip: copy() **không** xem default parameter. Nếu muốn reset property về default, phải truyền tường minh: {{copy(ten = "mac dinh")}}. Với vararg, nhớ dùng spread operator khi truyền mảng: {{copy(tag = *newTags)}}.`
 },
 {
-  id: 'qz-kotlin-060', topic: 'kotlin',
+  id: 'qz-kotlin-060', topic: 'kotlin', level: 'senior',
   q: `Kotlin {{companion object}} có thể implement interface. Khi gọi từ Java, method của interface trên companion object truy cập như thế nào?
 ~~~kotlin
 interface Logger {
@@ -11503,7 +11503,7 @@ class Service {
 ,
 {
   id: 'qz-collections-052',
-  topic: 'collections',
+  topic: 'collections', level: 'senior',
   q: 'Trong HashMap, khi một bucket có bao nhiêu node thì bucket chuyển từ danh sách liên kết sang cây đỏ-đen (treeify), và điều kiện nào còn phải thỏa?',
   options: [
     '7 node',
@@ -11528,7 +11528,7 @@ class Service {
 },
 {
   id: 'qz-collections-053',
-  topic: 'collections',
+  topic: 'collections', level: 'senior',
   q: 'Điều gì xảy ra khi gọi ConcurrentHashMap.put(key, null)?',
   options: [
     'Lưu null value thành công',
@@ -11553,7 +11553,7 @@ class Service {
 },
 {
   id: 'qz-collections-054',
-  topic: 'collections',
+  topic: 'collections', level: 'senior',
   q: 'Trong thực tế production, khi nào LinkedList có lợi thế độ phức tạp thuật toán so với ArrayList?',
   options: [
     'Chèn/xóa ở đầu danh sách với tần suất cao',
@@ -11577,7 +11577,7 @@ class Service {
 },
 {
   id: 'qz-collections-055',
-  topic: 'collections',
+  topic: 'collections', level: 'mid',
   q: 'TreeMap implement interface nào và cho phép thao tác gì đặc biệt so với HashMap?',
   options: [
     'NavigableMap — floorKey, ceilingKey, subMap',
@@ -11602,7 +11602,7 @@ class Service {
 },
 {
   id: 'qz-collections-056',
-  topic: 'collections',
+  topic: 'collections', level: 'mid',
   q: 'Điều gì xảy ra khi gọi List.of(1,2,3).add(4)?',
   options: [
     'Thêm thành công, list có 4 phần tử',
@@ -11627,7 +11627,7 @@ class Service {
 },
 {
   id: 'qz-collections-057',
-  topic: 'collections',
+  topic: 'collections', level: 'senior',
   q: 'Iterator của ArrayList ném ConcurrentModificationException trong trường hợp nào?',
   options: [
     'Khi duyệt list và đồng thời structural modify (add/remove) không qua iterator',
@@ -11651,7 +11651,7 @@ class Service {
 },
 {
   id: 'qz-collections-058',
-  topic: 'collections',
+  topic: 'collections', level: 'mid',
   q: 'PriorityQueue trong Java mặc định sắp xếp theo thứ tự nào?',
   options: [
     'FIFO (vào trước ra trước)',
@@ -11676,7 +11676,7 @@ class Service {
 },
 {
   id: 'qz-collections-059',
-  topic: 'collections',
+  topic: 'collections', level: 'mid',
   q: 'Trong HashMap, nếu key bị thay đổi (mutate) sau khi đã put vào map (key mutable), điều gì xảy ra?',
   options: [
     'Map tự cập nhật vị trí key',
@@ -11701,7 +11701,7 @@ class Service {
 },
 {
   id: 'qz-collections-060',
-  topic: 'collections',
+  topic: 'collections', level: 'lead',
   multi: true,
   q: 'ConcurrentHashMap.computeIfAbsent(key, fn) có những đặc điểm nào? (Chọn 2)',
   options: [
@@ -11726,7 +11726,7 @@ class Service {
 },
 {
   id: 'qz-collections-061',
-  topic: 'collections',
+  topic: 'collections', level: 'senior',
   q: 'Trong HashMap, khi resize (gấp đôi capacity), các entry được phân phối lại như thế nào?',
   options: [
     'Rehash toàn bộ bằng hashCode mới',
@@ -11750,7 +11750,7 @@ class Service {
 > Senior tip: resize tốn O(n) và có thể gây latency spike. Pre-size capacity cho map lớn: {{new HashMap<>(expectedSize*4/3)}}.`
 },
 {
-  id: 'qz-concurrency-086', topic: 'concurrency',
+  id: 'qz-concurrency-086', topic: 'concurrency', level: 'mid',
   q: 'Trong Java, câu nào đúng về từ khóa {{volatile}}?',
   options: [
     'volatile đảm bảo mutual exclusion như synchronized',
@@ -11774,7 +11774,7 @@ class Service {
 > Senior tip: dùng volatile cho flag trạng thái (running), dùng Atomic* cho counter, synchronized cho khối phức tạp.`
 },
 {
-  id: 'qz-concurrency-087', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-087', topic: 'concurrency', level: 'senior', multi: true,
   q: 'Happens-before trong Java Memory Model bao gồm những quan hệ nào? (Chọn 2)',
   options: [
     'Một unlock monitor happens-before mọi lock sau đó trên cùng monitor',
@@ -11798,7 +11798,7 @@ class Service {
 > Senior tip: nhớ 5 edge: program order, monitor, volatile, start/join, final.`
 },
 {
-  id: 'qz-concurrency-088', topic: 'concurrency',
+  id: 'qz-concurrency-088', topic: 'concurrency', level: 'mid',
   q: 'ExecutorService sizing: CPU-bound task nên đặt corePoolSize bằng gì?',
   options: [
     'Số CPU * 2',
@@ -11822,7 +11822,7 @@ class Service {
 > Senior tip: đo thực tế; pool size là trade-off giữa throughput và latency.`
 },
 {
-  id: 'qz-concurrency-089', topic: 'concurrency',
+  id: 'qz-concurrency-089', topic: 'concurrency', level: 'mid',
   q: 'CompletableFuture: khác biệt {{thenApply}} vs {{thenCompose}}?',
   options: [
     'thenApply cho async, thenCompose cho sync',
@@ -11846,7 +11846,7 @@ class Service {
 > Senior tip: callback nên non-blocking; thenCompose cho chain async calls.`
 },
 {
-  id: 'qz-concurrency-090', topic: 'concurrency',
+  id: 'qz-concurrency-090', topic: 'concurrency', level: 'mid',
   q: 'Trong CompletableFuture, callback mặc định (thenApply không *Async) chạy trên thread nào?',
   options: [
     'Luôn main thread',
@@ -11870,7 +11870,7 @@ class Service {
 > Senior tip: tránh block trong callback; chỉ định executor rõ ràng cho IO.`
 },
 {
-  id: 'qz-concurrency-091', topic: 'concurrency',
+  id: 'qz-concurrency-091', topic: 'concurrency', level: 'senior',
   q: 'ConcurrentHashMap.compute(key, (k,v)->...) có đặc điểm gì?',
   options: [
     'Lock toàn map trong khi compute',
@@ -11894,7 +11894,7 @@ class Service {
 > Senior tip: dùng compute/merge thay vì get+put để tránh race.`
 },
 {
-  id: 'qz-concurrency-092', topic: 'concurrency',
+  id: 'qz-concurrency-092', topic: 'concurrency', level: 'senior',
   q: 'Điều kiện nào dẫn đến deadlock?',
   options: [
     'Hai thread cùng chờ lock nhưng theo cùng thứ tự',
@@ -11917,7 +11917,7 @@ class Service {
 > Senior tip: tránh circular wait bằng lock ordering; dùng tryLock với timeout.`
 },
 {
-  id: 'qz-concurrency-093', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-093', topic: 'concurrency', level: 'senior', multi: true,
   q: 'Virtual threads (Java 21) bị "pinning" trong trường hợp nào? (Chọn 2)',
   options: [
     'Gọi synchronized block/method',
@@ -11941,7 +11941,7 @@ class Service {
 > Senior tip: với virtual threads, thay synchronized bằng ReentrantLock cho critical section dài.`
 },
 {
-  id: 'qz-concurrency-094', topic: 'concurrency',
+  id: 'qz-concurrency-094', topic: 'concurrency', level: 'mid',
   q: 'AtomicInteger.incrementAndGet() đảm bảo gì?',
   options: [
     'Chỉ visibility, không atomic',
@@ -11964,7 +11964,7 @@ class Service {
 > Senior tip: Atomic* cho counter; LongAdder cho high contention.`
 },
 {
-  id: 'qz-concurrency-095', topic: 'concurrency',
+  id: 'qz-concurrency-095', topic: 'concurrency', level: 'mid',
   q: 'exceptionally trong CompletableFuture dùng để làm gì?',
   options: [
     'Retry tự động 3 lần',
@@ -11990,7 +11990,7 @@ class Service {
 ,
 {
   id: 'qz-core-085',
-  topic: 'core',
+  topic: 'core', level: 'senior',
   q: 'Đoạn code sau in ra gì? public class Main { public static void main(String[] args) { String a = "x"; String b = "x"; System.out.println(a == b); } }',
   options: ['true', 'false', 'Lỗi compile', 'Không xác định'],
   answer: 0,
@@ -12009,7 +12009,7 @@ class Service {
 },
 {
   id: 'qz-core-086',
-  topic: 'core',
+  topic: 'core', level: 'mid',
   q: 'Kết quả của đoạn code? Integer a = 100; Integer b = 100; System.out.println(a == b);',
   options: ['true', 'false', 'Lỗi compile', 'NPE'],
   answer: 0,
@@ -12028,7 +12028,7 @@ class Service {
 },
 {
   id: 'qz-core-087',
-  topic: 'core',
+  topic: 'core', level: 'senior',
   multi: true,
   q: 'Chọn 2 trường hợp equals/hashCode contract bị vi phạm. (Chọn 2)',
   options: ['equals true nhưng hashCode khác', 'hashCode bằng nhau nhưng equals false', 'equals symmetric thất bại', 'hashCode luôn trả 1'],
@@ -12048,7 +12048,7 @@ class Service {
 },
 {
   id: 'qz-core-088',
-  topic: 'core',
+  topic: 'core', level: 'mid',
   q: 'Checked exception bắt buộc xử lý tại compile time là loại nào?',
   options: ['RuntimeException', 'Error', 'Exception (không phải RuntimeException)', 'Throwable'],
   answer: 2,
@@ -12068,7 +12068,7 @@ class Service {
 },
 {
   id: 'qz-core-089',
-  topic: 'core',
+  topic: 'core', level: 'mid',
   q: 'try-with-resources đóng resource theo thứ tự nào?',
   options: ['Mở trước đóng trước', 'Mở sau đóng trước (LIFO)', 'Không xác định', 'Đóng song song'],
   answer: 1,
@@ -12087,7 +12087,7 @@ class Service {
 },
 {
   id: 'qz-core-090',
-  topic: 'core',
+  topic: 'core', level: 'mid',
   q: 'Generics bị xóa tại runtime (type erasure). Hệ quả nào đúng?',
   options: ['Không thể new T()', 'List<String> và List<Integer> cùng class runtime', 'Cả hai đều đúng', 'Không có hệ quả'],
   answer: 2,
@@ -12106,7 +12106,7 @@ class Service {
 },
 {
   id: 'qz-core-091',
-  topic: 'core',
+  topic: 'core', level: 'mid',
   q: 'PECS: khi đọc từ collection, nên dùng wildcard nào?',
   options: ['? extends T', '? super T', 'T', '?'],
   answer: 0,
@@ -12126,7 +12126,7 @@ class Service {
 },
 {
   id: 'qz-core-092',
-  topic: 'core',
+  topic: 'core', level: 'mid',
   q: 'final trên method có ý nghĩa gì?',
   options: ['Không thể override', 'Không thể overload', 'Bắt buộc inline', 'Thread-safe'],
   answer: 0,
@@ -12146,7 +12146,7 @@ class Service {
 },
 {
   id: 'qz-core-093',
-  topic: 'core',
+  topic: 'core', level: 'mid',
   q: 'static field thuộc về cái gì?',
   options: ['Instance', 'Class', 'Thread', 'JVM global'],
   answer: 1,
@@ -12166,7 +12166,7 @@ class Service {
 },
 {
   id: 'qz-core-094',
-  topic: 'core',
+  topic: 'core', level: 'mid',
   q: 'Java truyền tham số theo cơ chế nào?',
   options: ['Pass-by-reference', 'Pass-by-value', 'Pass-by-copy-on-write', 'Pass-by-name'],
   answer: 1,
@@ -12185,7 +12185,7 @@ class Service {
 > Senior tip: phân biệt thay đổi reference vs mutate object khi phỏng vấn.`
 },
 {
-  id: 'qz-kotlin-061', topic: 'kotlin', multi: true,
+  id: 'qz-kotlin-061', topic: 'kotlin', level: 'senior', multi: true,
   q: `Kotlin gọi method Java getTen() không có annotation nullability. Kiểu này là "platform type" (String!). Những phát biểu nào đúng? (Chọn 2)
 ~~~kotlin
 // Java (không có @Nullable/@NotNull)
@@ -12217,7 +12217,7 @@ Kotlin gọi code Java không có annotation nullability → kiểu là **platfo
 > Senior tip: gọi Java từ Kotlin, tránh nhận platform type trực tiếp vào biến non-null; dùng {{val ten: String? = ...}} hoặc {{requireNotNull}} để xử lý null ngay đầu vào, tránh NPE xa nguồn gốc.`
 },
 {
-  id: 'qz-kotlin-062', topic: 'kotlin',
+  id: 'qz-kotlin-062', topic: 'kotlin', level: 'senior',
   q: `Extension function được giải quyết (resolve) khi nào, và ai thắng khi method thành viên và extension function cùng tên?
 ~~~kotlin
 open class NhanVien(val ten: String) {
@@ -12251,7 +12251,7 @@ fun main() {
 > Senior tip: extension function cần import để dùng; tránh đặt tên extension trùng với method thành viên để tránh gây nhầm lẫn cho team.`
 },
 {
-  id: 'qz-kotlin-063', topic: 'kotlin',
+  id: 'qz-kotlin-063', topic: 'kotlin', level: 'senior',
   q: `Scope function nào **trả về kết quả lambda** (không trả đối tượng gốc) **và** truyền đối tượng gốc dưới dạng tham số {{it}}?
 ~~~kotlin
 val s: String? = "Kotlin"
@@ -12288,7 +12288,7 @@ val kq = s?.let { it.length }
 > Senior tip: {{let}} thường kết hợp với {{?.}} để xử lý giá trị nullable ("thực hiện nếu không null"). {{apply}} dùng để cấu hình đối tượng ({{configure}}).`
 },
 {
-  id: 'qz-kotlin-064', topic: 'kotlin',
+  id: 'qz-kotlin-064', topic: 'kotlin', level: 'senior',
   q: `Đoạn code sau in ra gì?
 ~~~kotlin
 val sb = StringBuilder("abc")
@@ -12319,7 +12319,7 @@ println(sb)
 > Senior tip: {{also}} phù hợp khi muốn side effect (log, ghi audit) rồi tiếp tục chain; {{apply}} phù hợp khi cấu hình đối tượng trước khi trả về.`
 },
 {
-  id: 'qz-kotlin-065', topic: 'kotlin',
+  id: 'qz-kotlin-065', topic: 'kotlin', level: 'mid',
   q: `Sealed class và {{when}} exhaustive, phát biểu nào đúng?
 ~~~kotlin
 sealed class KetQua
@@ -12348,7 +12348,7 @@ data class ThatBai(val loi: String) : KetQua()
 > Senior tip: dùng sealed class cho hierarchy đơn kế thừa, cùng package. Viết {{when}} không có {{else}} để compiler báo khi thêm subtype mới — tránh nhớ nhánh mới.`
 },
 {
-  id: 'qz-kotlin-066', topic: 'kotlin', multi: true,
+  id: 'qz-kotlin-066', topic: 'kotlin', level: 'senior', multi: true,
   q: `Coroutine {{launch}} và {{async}} khác nhau như thế nào? (Chọn 2)
 ~~~kotlin
 val job = launch { ... }        // Job
@@ -12376,7 +12376,7 @@ val result = deferred.await()   // lấy kết quả
 > Senior tip: cần nhiều tác vụ song song và thu thập kết quả → {{async}} + {{awaitAll}}; chỉ cần chạy nền → {{launch}}.`
 },
 {
-  id: 'qz-kotlin-067', topic: 'kotlin',
+  id: 'qz-kotlin-067', topic: 'kotlin', level: 'senior',
   q: `Hàm {{suspend}} chỉ có thể được gọi từ đâu?
 ~~~kotlin
 suspend fun layDuLieu(): String { ... }
@@ -12405,7 +12405,7 @@ fun main() = runBlocking { layDuLieu() } // OK
 > Senior tip: muốn gọi suspend từ code không suspend → bọc trong {{runBlocking}} (chỉ dùng test/main, tránh dùng trong ứng dụng web vì block luồng).`
 },
 {
-  id: 'qz-kotlin-068', topic: 'kotlin',
+  id: 'qz-kotlin-068', topic: 'kotlin', level: 'mid',
   q: `Kotlin function có default parameter, gọi từ Java cần annotation nào để Java caller không phải truyền tất cả tham số?
 ~~~kotlin
 fun guiThongBao(nguoiNhan: String, noiDung: String = "mac dinh", von: Int = 0) { ... }
@@ -12432,7 +12432,7 @@ fun guiThongBao(nguoiNhan: String, noiDung: String = "mac dinh", von: Int = 0) {
 > Senior tip: dùng {{@JvmOverloads}} khi expose API Kotlin cho Java team. Lưu ý overload sinh ra có thể nhiều nếu nhiều default parameter.`
 },
 {
-  id: 'qz-kotlin-069', topic: 'kotlin',
+  id: 'qz-kotlin-069', topic: 'kotlin', level: 'mid',
   q: `{{@JvmField}} dùng để làm gì trên property Kotlin?
 ~~~kotlin
 class CauHinh {
@@ -12462,7 +12462,7 @@ class CauHinh {
 > Senior tip: {{@JvmField}} thích hợp cho hằng số cấu hình expose cho Java. Tránh dùng cho property cần logic getter/setter hoặc validation.`
 },
 {
-  id: 'qz-kotlin-070', topic: 'kotlin',
+  id: 'qz-kotlin-070', topic: 'kotlin', level: 'mid',
   q: `Nullable Boolean {{val co: Boolean? = null}}. Biểu thức {{co ?: false}} trả về gì, và tại sao không viết {{if (co)}}?
 ~~~kotlin
 val co: Boolean? = null
@@ -12493,7 +12493,7 @@ val ketQua = co ?: false
 > Senior tip: nullable Boolean dễ gây bug ("ba trạng thái": true/false/null). Ưu tiên {{Boolean}} non-null khi có thể; dùng {{Boolean?}} chỉ khi thực sự cần biểu thị "chưa biết/chưa chọn".`
 },
 {
-  id: 'qz-concurrency-096', topic: 'concurrency',
+  id: 'qz-concurrency-096', topic: 'concurrency', level: 'senior',
   q: 'Một thread gọi {{obj.wait()}} mà KHÔNG giữ monitor (intrinsic lock) của {{obj}} thì điều gì xảy ra?',
   options: [
     'wait() trả về ngay, không có lỗi',
@@ -12522,7 +12522,7 @@ synchronized (obj) {   // phải có dòng này
 > Senior tip: luôn {{wait()}} trong vòng {{while}} (không dùng {{if}}) để tránh "spurious wakeup" (thức giấc giả), và nhớ mọi {{wait/notify}} phải nằm trong {{synchronized}} cùng một monitor.`
 },
 {
-  id: 'qz-concurrency-097', topic: 'concurrency',
+  id: 'qz-concurrency-097', topic: 'concurrency', level: 'senior',
   q: 'Bạn dùng {{Executors.newFixedThreadPool(10)}} cho một API nhận request HTTP. Khi tải tăng vọt, điều gì xảy ra TRƯỚC TIÊN?',
   options: [
     'Hàng đợi nội bộ (LinkedBlockingQueue không giới hạn) phình to → heap đầy → OutOfMemoryError; pool gần như không bao giờ từ chối task',
@@ -12547,7 +12547,7 @@ synchronized (obj) {   // phải có dòng này
 > Senior tip: đừng dùng {{Executors.newFixedThreadPool}} cho traffic thật; tự dựng {{ThreadPoolExecutor}} với hàng đợi **có giới hạn** + {{CallerRunsPolicy}} hoặc AbortPolicy để quá tải thì từ chối sớm thay vì OOM.`
 },
 {
-  id: 'qz-concurrency-098', topic: 'concurrency',
+  id: 'qz-concurrency-098', topic: 'concurrency', level: 'mid',
   q: '{{CompletableFuture.join()}} khác {{CompletableFuture.get()}} ở điểm nào?',
   options: [
     'join() ném checked exception, get() ném unchecked exception',
@@ -12576,7 +12576,7 @@ String b = cf.get();           // phải try/catch ExecutionException, Interrupt
 > Senior tip: trong code Spring/lambda dùng {{join()}} cho gọn; khi cần phân biệt "bị interrupt" để khôi phục trạng thái interrupt thì dùng {{get()}} và bắt {{InterruptedException}}.`
 },
 {
-  id: 'qz-concurrency-099', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-099', topic: 'concurrency', level: 'lead', multi: true,
   q: 'Về câu lệnh {{map.put(k, map.get(k) + 1)}} trên một {{ConcurrentHashMap}} khi chạy đa luồng, câu nào ĐÚNG? (Chọn 2)',
   options: [
     'ConcurrentHashMap không thread-safe nên luôn mất dữ liệu',
@@ -12603,7 +12603,7 @@ map.compute(k, (key, v) -> v == null ? 1 : v + 1);
 > Senior tip: bất cứ khi nào cập nhật giá trị phụ thuộc giá trị cũ, dùng {{merge}}/{{compute}}/{{computeIfAbsent}} thay cho get+put; đây là câu hỏi phân biệt "thread-safe" với "atomic" rất hay gặp.`
 },
 {
-  id: 'qz-concurrency-100', topic: 'concurrency',
+  id: 'qz-concurrency-100', topic: 'concurrency', level: 'senior',
   q: 'Trong Double-Checked Locking (mẫu singleton), vì sao trường instance phải khai báo {{volatile}}?',
   options: [
     'Để tăng tốc độ đọc instance',
@@ -12628,7 +12628,7 @@ map.compute(k, (key, v) -> v == null ? 1 : v + 1);
 > Senior tip: Java 5 trờ đi DCL + volatile là an toàn; nhưng thường dùng static holder ({{static class Holder}}) hoặc enum singleton để khỏi phải nhớ volatile.`
 },
 {
-  id: 'qz-concurrency-101', topic: 'concurrency',
+  id: 'qz-concurrency-101', topic: 'concurrency', level: 'senior',
   q: 'Hai service cùng khoá 2 bảng tài khoản theo thứ tự khác nhau và nghi ngờ deadlock. Khi chụp {{jstack}}, dấu hiệu nào xác nhận deadlock?',
   options: [
     'Các thread ở trạng thái WAITING trên LinkedBlockingQueue',
@@ -12658,7 +12658,7 @@ map.compute(k, (key, v) -> v == null ? 1 : v + 1);
 > Senior tip: ngoài jstack, có thể dùng {{jcmd <pid> Thread.print}} (tương đương) hoặc {{ThreadMXBean.findDeadlockedThreads()}} trong code; phòng ngừa bằng **lock ordering** (luôn khoá theo cùng một thứ tự id tăng dần).`
 },
 {
-  id: 'qz-concurrency-102', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-102', topic: 'concurrency', level: 'senior', multi: true,
   q: 'Về virtual threads (Java 21), câu nào ĐÚNG? (Chọn 2)',
   options: [
     'Nên tạo một pool cố định gồm nhiều virtual threads để tái dùng như platform thread',
@@ -12684,7 +12684,7 @@ map.compute(k, (key, v) -> v == null ? 1 : v + 1);
 > Senior tip: virtual thread hợp với I/O-bound (gọi DB, HTTP, Kafka); với CPU-bound vẫn dùng platform thread pool sized theo số lõi.`
 },
 {
-  id: 'qz-concurrency-103', topic: 'concurrency',
+  id: 'qz-concurrency-103', topic: 'concurrency', level: 'senior',
   q: 'Bạn cần đếm số request của 200 thread cùng tăng một bộ đếm. Công cụ nào cho throughput cao nhất?',
   options: [
     'Một biến {{volatile long}} rồi {{counter++}}',
@@ -12714,7 +12714,7 @@ map.compute(k, (key, v) -> v == null ? 1 : v + 1);
 > Senior tip: LongAdder cho metric/counter tần suất cao (số request, số event); chỉ cần con số tổng cuối, không cần đọc realtime từng khoảnh khắc.`
 },
 {
-  id: 'qz-concurrency-104', topic: 'concurrency', multi: true,
+  id: 'qz-concurrency-104', topic: 'concurrency', level: 'senior', multi: true,
   q: 'Khi nào {{volatile}} KHÔNG đủ và bạn cần synchronized hoặc Atomic*? (Chọn 2)',
   options: [
     'Khi tăng bộ đếm bằng {{count++}} (read-modify-write)',
@@ -12737,7 +12737,7 @@ map.compute(k, (key, v) -> v == null ? 1 : v + 1);
 > Senior tip: quy tắc nhanh — volatile cho "một giá trị, một người ghi, nhiều người đọc" (flag); cần atomic khi có "đọc rồi mới ghi" hoặc nhiều biến phải nhất quán cùng nhau.`
 },
 {
-  id: 'qz-concurrency-105', topic: 'concurrency',
+  id: 'qz-concurrency-105', topic: 'concurrency', level: 'mid',
   q: 'Bạn gọi nhiều {{CompletableFuture.supplyAsync(() -> blockingIoCall())}} mà KHÔNG truyền executor. Rủi ro chính là gì?',
   options: [
     'Mọi call chạy tuần tự trên main thread',
@@ -12764,7 +12764,7 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 > Senior tip: không bao giờ chạy blocking I/O trên commonPool; tạo executor riêng (có hàng đợi giới hạn, đặt tên thread) và truyền vào các hàm *Async. Đây là lỗi production rất phổ biến khi dùng CompletableFuture.`
 },
 {
-  id: 'qz-jvm-078', topic: 'jvm',
+  id: 'qz-jvm-078', topic: 'jvm', level: 'senior',
   q: `Service heap 4GB. GC log cho thấy GC chạy gần như liên tục, mỗi lần chỉ thu hồi vài MB, rồi ứng dụng ném {{java.lang.OutOfMemoryError: GC overhead limit exceeded}} (không phải "Java heap space"). Vì sao JVM ném lỗi này và xử lý thế nào?`,
   options: [
     `JVM không cấp phát được object nên ném "Java heap space"; hai lỗi là một, chỉ khác cách viết`,
@@ -12788,7 +12788,7 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 > Senior tip: có thể tắt bằng {{-XX:-UseGCOverheadLimit}} nhưng chỉ đổi sang "Java heap space" muộn hơn; bản chất vẫn là thiếu bộ nhớ. Luôn bật {{-XX:+HeapDumpOnOutOfMemoryError}} để có bằng chứng khi sự cố xảy ra.`
 },
 {
-  id: 'qz-jvm-079', topic: 'jvm', multi: true,
+  id: 'qz-jvm-079', topic: 'jvm', level: 'lead', multi: true,
   q: `Về các loại OutOfMemoryError ít gặp, phát biểu nào **đúng**? (Chọn 2)`,
   options: [
     `"Compressed class space" được ném khi vùng nhớ đặc biệt chứa con trỏ tới class ({{-XX:CompressedClassSpaceSize}}, mặc định 1GB) đầy, dù Metaspace tổng vẫn còn chỗ — tăng CompressedClassSpaceSize hoặc giảm số class`,
@@ -12812,7 +12812,7 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 > Senior tip: đừng nhầm "Compressed class space" với "compressed oops": class space phụ thuộc số class/Metaspace, còn compressed oops phụ thuộc kích thước heap (ngưỡng ~32GB). Khi gặp "Compressed class space", kiểm tra {{-XX:CompressedClassSpaceSize}} và số class bằng {{jcmd <pid> VM.metaspace}}.`
 },
 {
-  id: 'qz-jvm-080', topic: 'jvm',
+  id: 'qz-jvm-080', topic: 'jvm', level: 'senior',
   q: `Pod Kubernetes đặt memory limit 4Gi nhưng **không** đặt CPU limit; node có 64 core. JVM (JDK 17) thấy bao nhiêu processor và điều gì xảy ra?`,
   options: [
     `JVM luôn thấy đúng 1 processor vì ở trong container, nên chỉ tạo 1 thread GC`,
@@ -12836,7 +12836,7 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 > Senior tip: trong Kubernetes luôn đặt cả requests/limits cho CPU và memory. Nếu buộc chạy không có CPU limit, dùng {{-XX:ActiveProcessorCount}} để tránh JVM tạo hàng chục GC thread. Kiểm tra bằng {{jcmd <pid> VM.flags}} (ParallelGCThreads, ConcGCThreads) và {{Runtime.availableProcessors()}}.`
 },
 {
-  id: 'qz-jvm-081', topic: 'jvm',
+  id: 'qz-jvm-081', topic: 'jvm', level: 'senior',
   q: `Service dùng {{ServiceLoader}} để nạp plugin qua interface {{PaymentPlugin}}. Chạy trong Spring Boot fat jar lồng nhau (loader phân cấp) thì {{ServiceLoader.load(PaymentPlugin.class)}} trả về rỗng, dù file {{META-INF/services}} có đúng. Nguyên nhân và cách sửa?`,
   options: [
     `ServiceLoader không đọc được META-INF/services trong jar lồng; phải giải nén jar ra`,
@@ -12860,7 +12860,7 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 > Senior tip: quy tắc khi dùng ServiceLoader/SPI trong môi trường phân cấp: cân nhắc truyền classloader tường minh thay vì dựa vào TCCL. Đây là lỗi kinh điển "chạy local được, lên container/framework lỗi", giống với JDBC {{DriverManager}} và JNDI.`
 },
 {
-  id: 'qz-jvm-082', topic: 'jvm', multi: true,
+  id: 'qz-jvm-082', topic: 'jvm', level: 'lead', multi: true,
   q: `Phân biệt {{ClassNotFoundException}} và {{NoClassDefFoundError}}. Phát biểu nào **đúng**? (Chọn 2)`,
   options: [
     `Hai lỗi giống hệt nhau, chỉ khác tên gọi giữa các phiên bản JDK`,
@@ -12883,7 +12883,7 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 > Senior tip: khi thấy NoClassDefFoundError "Could not initialize class X", cause gốc là lần khởi tạo đầu thất bại (ExceptionInInitializerError) — hãy tìm log đầu tiên. Khi thấy NoClassDefFoundError thuần (không có "could not initialize"), thường là thiếu dependency lúc runtime; đối chiếu classpath giữa môi trường build và chạy.`
 },
 {
-  id: 'qz-jvm-083', topic: 'jvm',
+  id: 'qz-jvm-083', topic: 'jvm', level: 'senior',
   q: `GC log (G1, heap 8GB) cho thấy sau mỗi Young GC, old gen tăng đều, và nhiều object chỉ sống vài giây đã bị đẩy lên old; Full GC xuất hiện sớm. Nguyên nhân khả dĩ nhất?`,
   options: [
     `Survivor space quá nhỏ so với lượng object sống sót: JVM "dynamic aging" đẩy object lên old trước khi đủ tuổi (premature promotion), làm old gen đầy nhanh; tăng {{-XX:SurvivorRatio}} / {{-XX:MaxTenuringThreshold}}, nhưng nếu live set thật sự lớn thì cần thêm heap`,
@@ -12907,7 +12907,7 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 > Senior tip: đọc "đường đáy răng cưa" của old gen: nếu old gen sau GC tăng đều theo thời gian → leak hoặc live set lớn; nếu dao động quanh một mức → promotion bình thường. Đừng vội tăng MaxTenuringThreshold khi chưa loại trừ leak.`
 },
 {
-  id: 'qz-jvm-084', topic: 'jvm',
+  id: 'qz-jvm-084', topic: 'jvm', level: 'senior',
   q: `GC log (G1) có dòng "to-space exhausted" / "Evacuation Failure" ngay trước một "Pause Full". Điều gì đang xảy ra và ưu tiên xử lý?`,
   options: [
     `G1 hết Metaspace; tăng {{-XX:MaxMetaspaceSize}}`,
@@ -12931,7 +12931,7 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 > Senior tip: "to-space exhausted" là một trong các nguyên nhân Full GC của G1 (cùng với IHOP quá cao và humongous allocation). Bật {{-Xlog:gc*}} để thấy chi tiết. ZGC ít gặp vấn đề này vì không copy theo kiểu region-evacuate trong STW.`
 },
 {
-  id: 'qz-jvm-085', topic: 'jvm',
+  id: 'qz-jvm-085', topic: 'jvm', level: 'mid',
   q: `Bạn đặt {{-Xmx2g}} trong biến môi trường nhưng actuator cho thấy heap max khác. Muốn biết **flag thực tế** JVM đang dùng, lệnh {{jcmd}} nào?`,
   options: [
     `{{jcmd <pid> GC.heap_dump}} — ghi heap ra file rồi đọc`,
@@ -12955,7 +12955,7 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 > Senior tip: thói quen tốt: sau mỗi deploy chạy {{jcmd <pid> VM.flags}} để xác nhận đúng heap/GC/RAMPercentage; kết hợp {{VM.command_line}} để debug "sao env không có tác dụng". Đây là bước kiểm tra nhanh khi hành vi JVM không như cấu hình mong đợi.`
 },
 {
-  id: 'qz-jvm-086', topic: 'jvm', multi: true,
+  id: 'qz-jvm-086', topic: 'jvm', level: 'senior', multi: true,
   q: `Về tiered compilation của HotSpot (JDK 17), phát biểu nào **đúng**? (Chọn 2)`,
   options: [
     `Có 5 mức (0–4): interpreter (0), C1 không profiling (1), C1 profiling hạn chế (2), C1 profiling đầy đủ (3), C2 tối ưu sâu (4)`,
@@ -12980,7 +12980,7 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 > Senior tip: hiểu tiered giúp đọc log {{-XX:+PrintCompilation}} (mức 0–4) và giải thích warm-up: mức thấp chạy chậm những phút đầu. Khi cần startup nhanh có thể cân nhắc CDS/AppCDS, CRaC, hoặc GraalVM native image (đánh đổi peak throughput).`
 },
 {
-  id: 'qz-jvm-087', topic: 'jvm',
+  id: 'qz-jvm-087', topic: 'jvm', level: 'senior',
   q: `Epsilon GC (Epsilon Garbage Collector) **không** thu gom rác. Khi nào dùng nó **hợp lý**?`,
   options: [
     `Cho service web chạy 24/7 nhiều năm`,
