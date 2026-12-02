@@ -7,7 +7,8 @@ App.i18n.add({
     'quiz.title': 'Trắc nghiệm',
     'quiz.subtitle': 'Chọn chủ đề và số câu, trả lời 4 lựa chọn rồi xem giải thích ngay.',
     'quiz.topicTitle': 'Chủ đề',
-    'quiz.topicHint': 'Bỏ chọn tất cả = làm toàn bộ câu trắc nghiệm.',
+    'quiz.topicHint': 'Bỏ chọn tất cả = làm toàn bộ câu trắc nghiệm (trừ câu luyện chứng chỉ Claude).',
+    'quiz.certNote': 'Câu luyện chứng chỉ Claude nằm ở <a href="#/exam/claude">#/exam</a> (hoặc chọn chip Claude ở trên).',
     'quiz.topicNone': 'Chưa có câu trắc nghiệm nào được thêm.',
     'quiz.topicAll': 'Tất cả',
     'quiz.countTitle': 'Số câu',
@@ -44,12 +45,17 @@ App.i18n.add({
     'quiz.quizWrongItem': '{i}. {q}',
     'quiz.quizScoreLabel': 'Điểm: <strong>{n}</strong>',
     'quiz.timerLabel': '{m}:{s}',
+    'quiz.examTitle': '📝 Thi thử bấm giờ',
+    'quiz.examText': 'Đề theo chủ đề (Java Core, Spring, System Design, DevOps & Cloud, chứng chỉ Claude): câu có trọng số, bấm giờ, đạt/trượt.',
+    'quiz.examAll': 'Chọn đề thi',
+    'quiz.examClaude': 'Chứng chỉ Claude (CCDV-F)',
   },
   en: {
     'quiz.title': 'Quiz',
     'quiz.subtitle': 'Select topics and number of questions, pick from 4 choices, then see explanations.',
     'quiz.topicTitle': 'Topics',
-    'quiz.topicHint': 'Deselect all = take the full quiz.',
+    'quiz.topicHint': 'Deselect all = take the full quiz (except Claude certification items).',
+    'quiz.certNote': 'Claude certification practice lives in <a href="#/exam/claude">#/exam</a> (or pick the Claude chip above).',
     'quiz.topicNone': 'No quiz questions added yet.',
     'quiz.topicAll': 'All',
     'quiz.countTitle': 'Questions',
@@ -133,13 +139,17 @@ App.i18n.add({
   /** Danh sách câu hỏi theo lựa chọn topic hiện tại. */
   // The setup screen reads the light index ({id, topic}); startQuiz awaits the full 'quiz' group, after which
   // App.lite('quiz') returns the full objects (docs/PERFORMANCE.md).
+  // Certification-only topics (js/data/exams.js): ~40% of all quiz items, so "all topics" leaves them out to keep
+  // the Java topics visible. They stay selectable as a chip and #/exam keeps using them.
+  const CERT_ONLY = ['claude'];
   function topicPool() {
     const all = App.lite('quiz');
-    if (!Q.topics.length) return all;
+    if (!Q.topics.length) return all.filter(q => CERT_ONLY.indexOf(q.topic) < 0);
     return all.filter(q => Q.topics.indexOf(q.topic) >= 0);
   }
-  // Optional difficulty filter (quiz `level`, AGENTS.md section 4). Light index objects carry no level, so the
-  // chips only appear once the full quiz group is loaded and some item of the chosen topics has a level.
+  // Optional difficulty filter (quiz `level`, AGENTS.md section 4). The light index carries `level` when an item has
+  // one ([id, topic, level]), so the chips show on the setup screen before the quiz group loads; they appear only
+  // when some item of the chosen topics has a level.
   const QUIZ_LEVELS = ['mid', 'senior', 'lead'];
   function levelsInPool() {
     const seen = {};
@@ -234,6 +244,8 @@ App.i18n.add({
         '<h3>' + App.t('quiz.topicTitle') + '</h3>' +
         '<p class="small muted">' + App.t('quiz.topicHint') + '</p>' +
         topicChips() +
+        (!Q.topics.length && App.lite('quiz').some(q => CERT_ONLY.indexOf(q.topic) >= 0)
+          ? '<p class="small muted quiz-cert-note">' + App.t('quiz.certNote') + '</p>' : '') +
         levelChips() +
         '<h3 class="quiz-h3">' + App.t('quiz.countTitle') + '</h3>' +
         (available ? countChips(available) : '<p class="muted small">' + App.t('quiz.countNone') + '</p>') +
@@ -574,7 +586,7 @@ App.i18n.add({
       Q.seconds = 0;
       Q.topics = [];
       viewGen++;
-      const available = App.lite('quiz').length;
+      const available = pool().length;
       Q.count = Math.min(10, available || 10);
       render(root);
       const off = App.onKey(onKeyDown);

@@ -41,8 +41,9 @@ function build(w) {
     sd: arr(w.SD_PROBLEMS).map(p => pick(p, ['id', 'title'])),
     drills: arr(w.DRILLS).map(d => pick(d, ['id', 'kind', 'q', 'term', 'example', 'en'])),
     companies: arr(w.COMPANIES).map(c => pick(c, ['id', 'name', 'focus'])),
-    // [id, topic]: #/quiz shows topic counts from this and loads the ~1.7 MB quiz group only when a session starts
-    quiz: arr(w.QUIZ).map(q => [q.id, q.topic]),
+    // [id, topic] or [id, topic, level] (level only when the item has one): #/quiz shows topic counts and the
+    // "Độ khó" chips from this and loads the ~1.7 MB quiz group only when a session starts
+    quiz: arr(w.QUIZ).map(q => q.level ? [q.id, q.topic, q.level] : [q.id, q.topic]),
     // ids of the ~400-question core set (tags include 'core'): dashboard plan / flash / mock prioritise these
     core: arr(w.QUESTIONS).filter(q => Array.isArray(q.tags) && q.tags.includes('core')).map(q => q.id),
   };
