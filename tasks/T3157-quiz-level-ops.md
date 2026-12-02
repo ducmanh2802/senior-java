@@ -1,6 +1,6 @@
 # T3157 — Gắn độ khó (level) cho mọi câu trắc nghiệm trong quiz-ops.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/quiz-ops.js`
 
@@ -32,3 +32,23 @@ Nhiệm vụ: gắn `level: 'mid' | 'senior' | 'lead'` cho **MỌI** câu trong 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số câu mid / senior / lead và các câu đã đổi so với gợi ý (vài ví dụ kèm lý do).
 
 ## Notes
+
+Đã gắn level cho toàn bộ 289/289 câu (không thêm/bớt câu, chỉ chạm field `level`).
+
+Phân bố cuối: **mid 101 (35%) · senior 154 (53%) · lead 34 (12%)**.
+So với mục tiêu 30/50/20: mid +5%, senior +3%, lead −8% — đều nằm trong biên ±10%.
+Lý do lead hơi thấp: file nghiêng về câu vận hành/sự cố cụ thể (devops/aws/security) vốn ở mức senior;
+nhiều câu "quyết định kiến trúc/chi phí/vận hành quy mô lớn" đã được nâng lên lead nhưng không đủ 20%.
+
+Ví dụ câu đã sửa so với gợi ý heuristic (giữ heuristic làm điểm khởi đầu, tự đọc rồi quyết):
+- qz-devops-010: gợi ý mid → **senior** (shell form vs exec form, PID 1, forward SIGTERM, graceful shutdown — phải hiểu cơ chế tín hiệu).
+- qz-devops-015: gợi ý senior → **lead** (CPU limit = CFS quota 100ms, throttle, quyết định bỏ CPU limit cho service latency-sensitive ở quy mô lớn).
+- qz-devops-024: gợi ý lead → **senior** (liveness vs readiness, sự cố restart dây chuyền khi DB failover — nhiều yếu tố tương tác).
+- qz-devops-026: gợi ý mid → **senior** (ndots/search domain, cơ chế resolver + tuning dnsConfig).
+- qz-devops-028: gợi ý mid → **senior** (Argo CD self-heal vs HPA, hai controller giành một field).
+- qz-aws-019: gợi ý senior → **lead** (quyết định thiết kế/chi phí ở quy mô tổ chức).
+- qz-primer-005: gợi ý lead → **mid** (kiến thức nền, một khái niệm).
+
+Nghiệm thu: `node --check` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`
+(các cảnh báo còn lại là pre-existing, thuộc topic khác, không liên quan quiz-ops).
+Reviewed-by: kilo (T3157R)
