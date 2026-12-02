@@ -16083,5 +16083,214 @@ Service trả {{List<OrderDto>}}. Ban đầu dùng {{Collections.unmodifiableLis
   ],
   tags: ['immutable', 'List.copyOf', 'List.of', 'unmodifiableList', 'API design', 'lead']
 },
+{
+  id: 'modern-092',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Bạn thiết kế đơn hàng trong Spring Boot 3 + Hibernate 6: tiền và địa chỉ dùng record làm @Embeddable nhúng vào entity, còn màn hình báo cáo dùng record projection. Giải thích khi nào dùng mỗi cách, và tại sao record KHÔNG dùng làm entity gốc.',
+  a: `**Tóm tắt:** Record rất hợp làm **@Embeddable** (value object như tiền, địa chỉ nhúng vào entity) và **projection** (truy vấn chỉ đọc lấy ít cột), nhưng KHÔNG dùng làm entity gốc: Hibernate cần trạng thái có thể thay đổi, setter, constructor không tham số và proxy subclass — record là final, component final, không có setter.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+- **Record là gì?** class **final**, bất biến theo khai báo: component thành field {{private final}}, accessor tên component ({{amount()}} không phải {{getAmount()}}), tự sinh {{equals()}}/{{hashCode()}}/{{toString()}} theo mọi component.
+- **Record làm @Embeddable (Hibernate 6.2+):** giá trị nhúng vào entity, Hibernate gọi canonical constructor để tạo. Ví dụ {{Money}} (số tiền + đơn vị tiền tệ) nhúng vào {{Order}}: immutability ngăn lỗi cộng tiền nhầm đơn vị, equals/hashCode theo giá trị giúp đối soát.
+- **Record làm projection:** truy vấn chỉ lấy cột cần thiết ({{SELECT new ...}} hoặc Spring Data constructor projection), không load toàn bộ entity vào persistence context, không dirty checking, chỉ đọc.
+- **Tại sao KHÔNG dùng record làm entity:** entity phải mutable (setter) để Hibernate theo dõi thay đổi qua dirty checking và sinh UPDATE; cần constructor không tham số để instantiate qua reflection; lazy loading cần proxy subclass (record là final, không subclass được); id tự sinh gán sau khi persist nhưng field final không gán lại được.
+
+Code minh hoạ:
+~~~java
+@Embeddable
+public record Money(BigDecimal amount, String currency) {
+    public Money {
+        Objects.requireNonNull(amount);
+        Objects.requireNonNull(currency);
+    }
+}
+
+@Embeddable
+public record Address(String street, String city, String country) {}
+
+@Entity
+@Table(name = "orders")
+public class Order {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Embedded
+    private Money totalAmount;      // giá trị nhúng, Hibernate gọi constructor record
+
+    @Embedded
+    private Address shippingAddress;
+
+    // getter/setter: Hibernate populate và theo dõi thay đổi
+}
+~~~
+
+### Bảng trade-off
+| Cách dùng | Record? | Lý do |
+|---|---|---|
+| @Embeddable value object (tiền, địa chỉ) | Có (Hibernate 6.2+) | Bất biến, equals theo giá trị, ngăn nhầm đơn vị. |
+| Projection đọc báo cáo (SELECT new) | Có | Chỉ fetch cột cần, ít bộ nhớ, không dirty checking. |
+| Entity gốc (@Entity) | Không | Thiếu setter, constructor rỗng, proxy; ghi dữ liệu bị bỏ qua. |
+| DTO trả về client | Có | Ngắn gọn, an toàn truyền qua tầng. |
+
+### Pitfall production
+- Component mutable ({{List}}) trong record không tự deep-copy: phải {{List.copyOf}} trong compact constructor.
+- Projection record chỉ đọc: gọi {{repository.save()}} trên nó không cập nhật bảng — cần load entity rồi sửa.
+- Embeddable record component null có thể gây {{NPE}} downstream; validate trong compact constructor.
+- {{equals()}} của record dùng mọi component: đừng để trường tính toán/cache vào record dùng làm khóa.
+
+### Ví dụ đời thực (production)
+Hệ thống xuất 500.000 hóa đơn/tháng. Ban đầu tiền lưu dưới hai cột riêng ({{amount}} BigDecimal, {{currency}} String) trong entity, dev dễ nhầm cộng tiền USD với VND → sai số đối soát khoảng 1.2 tỷ VND/tháng. Thay bằng record {{Money}} làm {{@Embeddable}}: kiểu an toàn, không thể nhầm đơn vị, equals theo giá trị. Màn hình báo cáo doanh thu: projection record (mã đơn, khách hàng, tổng) chỉ lấy 3 cột từ 500.000 hóa đơn thay vì load toàn bộ entity → heap giảm từ 2,8 GB xuống 1,0 GB, trang báo cáo từ 8 giây xuống 900 ms, Full GC biến mất. Quy tắc code review: entity dùng cho ghi và quản lý vòng đời, record dùng cho giá trị nhúng và đọc báo cáo.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng record làm @Embeddable cho giá trị như tiền và địa chỉ trong entity: bất biến, equals theo giá trị, ngăn lỗi cộng tiền nhầm đơn vị. Hibernate 6.2+ hỗ trợ record embeddable qua canonical constructor. Cho truy vấn báo cáo chỉ đọc, tôi dùng record projection (constructor expression {{SELECT new ...}}) chỉ fetch cột cần thiết, giảm bộ nhớ và GC — trên 500.000 hóa đơn, heap giảm hơn 60% và trang báo cáo từ 8 giây xuống dưới 1 giây. Nhưng tôi KHÔNG dùng record làm entity gốc: Hibernate cần mutable state, setter, constructor không tham số và proxy subclass cho lazy loading; record là final và component final phá tất cả yêu cầu này, dữ liệu thay đổi sẽ bị bỏ qua im lặng khi flush."
+
+> Senior tip: ranh giới rõ ràng: entity = mutable và theo dõi thay đổi; record/projection = immutable snapshot. Nên trộn lẫn sẽ sinh bug khó tìm. Với Hibernate 6.2, hãy dùng record embeddable cho giá trị nhúng, không cho root entity.`,
+  follow: [
+    'Hibernate 6.2 hỗ trợ record làm @Embeddable như thế nào?',
+    'Record projection có thể gọi save() để cập nhật bảng không?',
+    'Vì sao entity cần setter còn record không cung cấp?'
+  ],
+  tags: ['record', 'JPA', 'projection', 'Embeddable', 'Hibernate 6', 'DTO']
+},
+{
+  id: 'modern-093',
+  topic: 'modern',
+  level: 'lead',
+  q: 'Hệ thống đối soát cuối ngày nhận hàng ngàn kết quả thanh toán từ đối tác (thành công / thất bại / chờ xử lý / lỗi). Bạn thiết kế sealed interface + record + switch Java 21 xử lý kết quả này như thế nào, và cách tránh trừ tiền hai lần khi đối tác gửi thông báo trùng là gì?',
+  a: `**Tóm tắt:** sealed interface {{PaymentResult}} permits {{ThanhCong}}, {{ThatBai}}, {{ChoXuLy}}, {{Loi}}; mỗi record mang dữ liệu khác nhau. Switch pattern + guard {{when}} quyết định hành động (đối soát tự động, thông báo khách hàng, retry chỉ lỗi tạm thời, poll chờ xử lý); idempotency key + deduplicate tránh xử lý trùng thông báo từ đối tác; exhaustive bắt lỗi compile khi đối tác thêm mã kết quả mới.
+
+### Thuật ngữ (giải thích lần đầu)
+- **Sealed interface:** interface niên phong, chỉ cho phép danh sách class/record trong {{permits}} implements; compiler biết toàn bộ loại có thể tại compile-time.
+- **Pattern matching switch:** switch vừa kiểm tra kiểu/cấu trúc vừa gán biến component, ví dụ {{case ThanhCong t when ... -> ...}}.
+- **Exhaustiveness (đầy đủ):** switch bắt buộc xử lý mọi subtype; nếu thiếu, code không biên dịch được.
+- **Guard {{when}}:** điều kiện bổ sung trong nhánh case, ví dụ {{case ThatBai b when b.transientError() -> ...}}.
+- **Idempotency key:** mã duy nhất giúp xử lý cùng thông báo nhiều lần mà chỉ có tác dụng một lần.
+- **Deduplicate:** loại bỏ thông báo trùng trước khi xử lý.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+1. **Mô hình kết quả thanh toán:** mỗi kết quả là record mang dữ liệu khác nhau: {{ThanhCong}} có txnId, số tiền, thời gian thanh toán; {{ThatBai}} có lý do, mã đối tác, cờ lỗi tạm thời; {{ChoXuLy}} có thời gian poll lại; {{Loi}} có mã lỗi và thông điệp.
+2. **Switch pattern + guard when:** {{case ThanhCong t when số tiền lớn ->}} auto đối soát và ghi nhật ký kiểm tra; {{case ThatBai b when lỗi tạm thời ->}} retry kèm idempotency key; {{case ThatBai b ->}} thông báo khách hàng, không retry (lỗi do khách hàng); {{case ChoXuLy c ->}} lên lịch poll sau 30 giây; {{case Loi l ->}} cảnh báo vận hành.
+3. **Exhaustiveness:** đối tác thêm mã mới (ví dụ {{HoanTien}}) → thêm record vào {{permits}}, mọi switch không cover báo lỗi compile, bắt buộc cập nhật đúng chỗ trước khi deploy.
+4. **Tránh trừ hai lần:** trước khi cộng/trừ tiền, kiểm tra idempotency key trong tập đã xử lý; thông báo trùng từ đối tác chỉ được xử lý một lần.
+
+~~~java
+public sealed interface PaymentResult
+        permits ThanhCong, ThatBai, ChoXuLy, Loi {}
+
+public record ThanhCong(String txnId, BigDecimal amount, Instant paidAt) implements PaymentResult {}
+public record ThatBai(String txnId, String reason, String partnerCode, boolean transientError) implements PaymentResult {}
+public record ChoXuLy(String txnId, Instant pollAfter) implements PaymentResult {}
+public record Loi(String txnId, String errorCode, String message) implements PaymentResult {}
+
+public PaymentAction handle(PaymentResult result, Set<String> processed) {
+    return switch (result) {
+        case ThanhCong t when t.amount().compareTo(BigDecimal.valueOf(100_000_000)) >= 0 ->
+            PaymentAction.AUTO_RECONCILE_AND_AUDIT;
+        case ThanhCong t -> PaymentAction.RECORD_ONLY;
+        case ThatBai b when b.transientError() -> PaymentAction.RETRY_WITH_IDEMPOTENCY;
+        case ThatBai b -> PaymentAction.NOTIFY_CUSTOMER_NO_RETRY;
+        case ChoXuLy c -> PaymentAction.SCHEDULE_POLL;
+        case Loi l -> PaymentAction.ALERT_OPS;
+    };
+}
+// Nếu đối tác thêm mã mới (ví dụ HoanTien) -> thêm record vào permits,
+// mọi switch không cover báo lỗi compile, bắt buộc cập nhật trước deploy.
+~~~
+
+### Khi nào dùng / không dùng
+| Tình huống | Nên dùng | Ghi chú |
+|---|---|---|
+| Kết quả nghiệp vụ có số trạng thái cố định, mỗi trạng thái dữ liệu khác nhau | Sealed + record + switch | Exhaustive, an toàn refactor |
+| Trạng thái thuần tuý, không mang dữ liệu khác nhau | Enum | Đơn giản hơn |
+| Danh sách trạng thái mở, bên ngoài bổ sung liên tục | Không dùng sealed | Thêm subtype buộc sửa mọi switch |
+
+### Pitfall production
+- Dùng {{default}} trong switch sealed: mất kiểm tra exhaustiveness, thêm trạng thái mới không bị compiler nhắc -> nhánh mới bị bỏ ngầm. Tránh default trừ lý do rõ ràng.
+- Guard when sai hoặc bỏ qua null: {{case ThatBai b when b.partnerCode().equals(x)}} nếu {{partnerCode}} null -> NPE; guard phải an toàn với null (dùng {{Objects.equals}}).
+- Deserialize sealed trực tiếp từ JSON webhook: literal từ bên ngoài có thể không khớp tên subtype -> lỗi runtime; dùng DTO trung gian + map rõ ràng.
+- Chỉ retry lỗi tạm thời (timeout đối tác, bảo trì) và phải có idempotency key, nếu không có thể trừ tiền hai lần.
+- Thêm subtype mới nhưng quên một số switch: compiler bắt hết trong cùng module, nhưng logic xử lý rải rác ở nhiều service dễ bỏ sót. Gom xử lý tại một service domain.
+
+### Ví dụ đời thực (production)
+Đối soát cuối ngày khoảng 50.000 giao dịch. Ban đầu team dùng enum + chuỗi if-else rải rác, đối tác gửi thông báo trùng → trừ tiền hai lần khoảng 1.200 giao dịch trong một đợt, khiếu nại tăng. Sửa: refactor thành sealed interface + record + switch exhaustive; mỗi thông báo có idempotency key, kiểm tra tập đã xử lý trước khi cộng/trừ; chỉ retry lỗi tạm thời (timeout đối tác) với backoff. Kết quả: không còn trừ tiền hai lần, thêm mã kết quả mới từ đối tác compiler bắt mọi switch cập nhật trước deploy.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng sealed interface để niên phong tập kết quả thanh toán (ThanhCong, ThatBai, ChoXuLy, Loi), mỗi loại là record mang dữ liệu của nó. Xử lý bằng switch pattern matching Java 21 kèm guard when: đơn tiền lớn tự đối soát và kiểm tra, lỗi tạm thời như timeout đối tác retry kèm idempotency key, lỗi do khách hàng thông báo không retry, chờ xử lý lên lịch poll, lỗi hệ thống cảnh báo vận hành. Lợi ích lớn là exhaustiveness: đối tác thêm mã kết quả mới khiến mọi switch thiếu nhánh lỗi biên dịch, phải sửa trước khi deploy. Tránh trừ tiền hai lần bằng idempotency key — kiểm tra thông báo đã xử lý trước khi cộng/trừ, và dùng DTO trung gian cho JSON từ đối tác thay vì deserialize trực tiếp sealed domain. Kết quả thực tế: không còn trường hợp trừ tiền trùng sau khi đối tác gửi thông báo lặp."
+
+> Senior tip: sealed + switch biến 'quên case' từ lỗi runtime thành lỗi biên dịch - giá trị lớn nhất khi domain tiến hóa. Gom tất cả xử lý kết quả thanh toán tại một service domain, đừng để if-else rải rác ở nhiều chỗ. Không lạm dụng default vì nó tắt kiểm tra exhaustiveness.`,
+  follow: [
+    'Khi nào chọn enum thay vì sealed interface cho kết quả thanh toán?',
+    'Guard when nên dùng khi nào, và lưu ý null ra sao?',
+    'Vì sao không nên deserialize trực tiếp sealed domain từ JSON webhook của đối tác?'
+  ],
+  tags: ['sealed', 'record', 'pattern matching', 'switch', 'payment', 'domain model', 'lead']
+},
+{
+  id: 'modern-094',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Hàng đợi xử lý lại thanh toán thất bại: mỗi giờ có hàng trăm giao dịch lỗi cần retry. Bạn thiết kế hàng đợi bằng SequencedCollection Java 21 sao cho giao dịch lỗi mới nhất được xử lý trước, lấy phần tử tiếp theo xử lý, và giới hạn bộ nhớ (xoá phần tử cũ nhất khi vượt ngưỡng). Lưu ý gì khi vận hành production?',
+  a: `**Tóm tắt:** Dùng {{LinkedList}} (hoặc {{ArrayDeque}}) làm {{SequencedCollection}}: {{addFirst()}} chèn lỗi mới nhất lên đầu (xử lý trước), {{getFirst()}} lấy phần tử tiếp theo xử lý, {{removeLast()}} xoá lỗi cũ nhất khi vượt ngưỡng (ví dụ 50.000). Kiểm tra {{isEmpty()}} trước {{getFirst()}} tránh {{NoSuchElementException}}; {{reversed()}} là view duyệt ngược không copy để xuất báo cáo; không dùng {{HashSet}} vì không đảm bảo thứ tự.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+- **SequencedCollection là gì?** Interface Java 21 (JEP 431) extends {{Collection}}, chuẩn hoá thao tác đầu/cuối cho collection có thứ tự: {{getFirst()}}/{{getLast()}} lấy đầu/cuối (ném {{NoSuchElementException}} nếu rỗng), {{addFirst()}}/{{addLast()}} thêm đầu/cuối, {{removeFirst()}}/{{removeLast()}} xoá, {{reversed()}} trả về **view** đảo thứ tự (không copy, thay đổi gốc ảnh hưởng view và ngược lại).
+- **Vì sao cần:** Trước Java 21, {{ArrayList}} dùng {{get(0)}}, {{ArrayDeque}} dùng {{peekFirst()}}, {{LinkedHashSet}} không có cách lấy phần tử đầu/cuối trực tiếp → code generic cho "collection có thứ tự" phải {{instanceof}}/cast, dễ sai chỉ mục.
+- **Implementer chính:** {{List}}, {{ArrayList}}, {{LinkedList}}, {{Deque}}, {{ArrayDeque}}, {{LinkedHashSet}}, {{LinkedHashMap}}, {{TreeSet}}, {{TreeMap}}, {{CopyOnWriteArrayList}}. **Không implement:** {{HashSet}}, {{HashMap}}, {{ConcurrentHashMap}} (thứ tự không ổn định).
+
+~~~java
+class PaymentRetryQueue {
+    private final LinkedList<String> ids = new LinkedList<>();
+    private final int limit = 50_000;
+
+    void enqueue(String paymentId) {
+        ids.addFirst(paymentId);          // lỗi mới nhất lên đầu, xử lý trước
+        while (ids.size() > limit) {
+            ids.removeLast();             // lỗi cũ nhất bị xoá khi vượt bộ nhớ
+        }
+    }
+
+    String next() {                       // lấy phần tử tiếp theo để xử lý
+        if (ids.isEmpty()) return null;
+        return ids.getFirst();
+    }
+
+    void report() {                       // xuất báo cáo, cũ nhất trước
+        for (String id : ids.reversed()) { // view, không copy
+            System.out.println(id);
+        }
+    }
+}
+~~~
+
+### Bảng trade-off
+| Cách làm | Ưu điểm | Nhược điểm |
+|---|---|---|
+| ArrayList không giới hạn | Đơn giản, get(0) O(1) | Heap tăng không kiểm soát, spike lỗi dễ OOM |
+| SequencedCollection giới hạn | Bộ nhớ cố định, API thống nhất, reversed() view | addFirst/removeLast phụ thuộc implementation |
+| reversed() view | Duyệt ngược không cấp phát list mới | Là view: mutate gốc thì view thay đổi, và ngược lại |
+
+### Pitfall production
+- {{getFirst()}} ném {{NoSuchElementException}} nếu collection rỗng: kiểm tra {{isEmpty()}} trước hoặc dùng {{stream().findFirst()}}.
+- {{reversed()}} là **view**, không phải bản copy: sắp xếp/thay đổi view hoặc collection gốc sẽ ảnh hưởng bên kia; nếu trả ra ngoài, hãy copy: {{new ArrayList<>(ids.reversed())}}.
+- {{addFirst()}}/{{removeLast()}} là optional: đối collection bất biến ({{List.of}}) ném {{UnsupportedOperationException}}.
+- {{LinkedHashSet}}/{{SequencedSet}} không có index: không gọi {{get(i)}}.
+- Dùng iterator trên collection trong khi gọi addFirst/removeLast → {{ConcurrentModificationException}}.
+
+### Ví dụ đời thực (production)
+Hàng đợi retry thanh toán thất bại. Trước khi giới hạn: spike 500 lỗi/giờ → hàng đợi tăng lên 200.000 item, heap chiếm 800MB, GC liên tục làm chậm hệ thống. Điều tra: heap dump thấy LinkedList node occupies bộ nhớ lớn và không thu gom vì hàng đợi vẫn được tham chiếu. Sửa: giới hạn 50.000 với {{addFirst()}} + {{removeLast()}} → heap ổn định khoảng 60MB, {{getFirst()}} O(1) lấy lỗi mới nhất xử lý trước, {{reversed()}} xuất báo cáo cũ nhất trước không copy. Kết quả: GC giảm rõ rệt, không còn trường hợp hàng đợi bloating heap.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng LinkedList làm SequencedCollection: addFirst chèn giao dịch lỗi mới nhất lên đầu để xử lý trước, removeLast xoá lỗi cũ nhất khi vượt ngưỡng 50.000 để giới hạn bộ nhớ, getFirst lấy phần tử tiếp theo xử lý O(1), và reversed duyệt ngược bằng view khi xuất báo cáo, không cần cấp phát list mới. Trước Java 21, mỗi collection một kiểu: ArrayList get(0), ArrayDeque peekFirst, LinkedHashSet phải iterator().next() cho đầu và duyệt hết cho cuối, nên viết code chung rất khó. SequencedCollection thống nhất API này cho List, Deque, LinkedHashSet, LinkedHashMap, TreeSet, TreeMap; HashSet/HashMap không implement vì thứ tự không ổn định. Lưu ý getFirst ném exception nếu rỗng nên kiểm tra isEmpty; reversed là view nên mutate gốc ảnh hưởng view, nếu trả ra ngoài hãy copy; addFirst trên collection bất biến ném UnsupportedOperationException. Trong production, tôi từng thấy hàng đợi retry không giới hạn bloating heap đến 800MB, giới hạn 50.000 phần tử khắc phục triệt để."
+
+> Senior tip: dùng {{SequencedCollection}} làm tham số method thay vì {{List}}/{{Deque}} khi chỉ cần thao tác đầu/cuối — chấp nhận nhiều loại collection hơn. Nếu trả reversed() view ra ngoài caller, hãy copy để tránh caller vô tình mutate collection gốc; trong code review, tìm {{get(size() - 1)}} và thay bằng {{getLast()}}.`,
+  follow: [
+    'reversed() là view hay copy, và rủi ro gì khi trả về bên ngoài?',
+    'Vì sao HashSet/HashMap không implement SequencedCollection/SequencedMap?',
+    'getFirst() gọi trên collection rỗng sẽ xảy ra gì, phòng tránh thế nào?'
+  ],
+  tags: ['Java 21', 'SequencedCollection', 'LinkedList', 'collections', 'retry queue']
+},
 );
 
