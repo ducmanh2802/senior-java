@@ -11681,5 +11681,250 @@ Dữ liệu lưu lại có thể **ô nhiễm test khác** (test pollution): tes
 
 > Senior tip: chọn TestRestTemplate khi chỉ cần gọi API thật và kiểm tra status/JSON đơn giản; chọn WebTestClient khi cần stream SSE, WebSocket, hoặc test reactive. Luôn dùng RANDOM_PORT trong CI để tránh xung đột cổng.`,
 },
+{
+  id: 'qz-db-941',
+  topic: 'db',
+  q: `Transaction A ở mức READ COMMITTED đọc hàng đơn hàng id = 5, thấy trạng thái PENDING. Transaction B cập nhật hàng đó thành SHIPPED và commit. A đọc lại cùng hàng id = 5. A thấy gì?`,
+  options: [
+    'Vẫn thấy PENDING, vì READ COMMITTED cũng giữ snapshot trong suốt transaction',
+    'Thấy SHIPPED, vì mỗi câu lệnh trong READ COMMITTED lấy snapshot mới nhất đã commit tại thời điểm chạy',
+    'PostgreSQL báo serialization_failure và buột A phải retry',
+    'A bị tự động rollback vì dữ liệu đã đổi'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: A thấy SHIPPED, vì mỗi câu lệnh trong READ COMMITTED lấy snapshot mới nhất đã commit.**
+
+### Vì sao đúng
+READ COMMITTED là mức isolation mặc định của PostgreSQL. Ý tưởng: mỗi câu lệnh SQL nhìn thấy một snapshot (bức ảnh dữ liệu) chụp ở thời điểm câu lệnh bắt đầu, bao gồm tất cả thay đổi đã commit trước đó. Lần đọc đầu A thấy PENDING. Sau khi B commit SHIPPED, câu lệnh SELECT tiếp theo của A chụp snapshot mới → thấy SHIPPED. Hiện tượng này gọi là non-repeatable read (đọc lại không khớp) và là cho phép của READ COMMITTED theo tiêu chuẩn SQL.
+
+~~~sql
+BEGIN; -- A, READ COMMITTED (mặc định)
+SELECT status FROM orders WHERE id = 5; -- PENDING
+-- ở bên kia: B cập nhật thành SHIPPED rồi COMMIT
+SELECT status FROM orders WHERE id = 5; -- SHIPPED, snapshot mới
+COMMIT;
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Vẫn thấy PENDING**: đó là Repeatable Read (snapshot cố định cả transaction), không phải READ COMMITTED.
+- **serialization_failure**: lỗi này chỉ xảy ra ở mức SERIALIZABLE khi có xung đột ghi, không phải chỉ đọc ở READ COMMITTED.
+- **Tự động rollback**: PostgreSQL không rollback transaction của bạn chỉ vì dữ liệu bị transaction khác đổi.
+
+> Senior tip: READ COMMITTED phù hợp hầu hết giao diện người dùng, nhưng nếu business logic yêu cầu "đọc rồi tính toán rồi ghi dựa trên giá trị đã đọc" (ví dụ kiểm tra số dư trước khi trừ), READ COMMITTED không đủ — cần SELECT ... FOR UPDATE, câu UPDATE có điều kiện, hoặc mức isolation cao hơn kèm retry.`,
+},
+{
+  id: 'qz-db-942',
+  topic: 'db',
+  q: `Hai transaction T1 và T2 cùng mức SERIALIZABLE đều đọc số dư tài khoản id = 7 (100 USD), rồi cả hai cùng trừ 50 USD và commit. PostgreSQL xử lý thế nào?`,
+  options: [
+    'Cả hai commit thành công, số dư cuối là 0 USD (mỗi transaction trừ một lần)',
+    'PostgreSQL khóa dòng để T2 chờ T1, không bao giờ báo lỗi 40001',
+    'Một transaction bị PostgreSQL từ chối với mã SQLSTATE 40001, ứng dụng bắt lỗi và retry trong transaction MỚI',
+    'Mã 40001 chỉ xảy ra ở mức Read Committed'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Một transaction nhận SQLSTATE 40001, ứng dụng bắt lỗi và retry trong transaction mới.**
+
+### Vì sao đúng
+SERIALIZABLE của PostgreSQL dùng SSI (Serializable Snapshot Isolation): theo dõi các phụ thuộc đọc-ghi giữa transaction. Nếu hai transaction cùng đọc dữ liệu rồi cùng ghi (rủi ro lost update), PostgreSQL phát hiện xung đột và abort một trong hai với lỗi could not serialize access due to concurrent update, mã SQLSTATE 40001. Transaction còn lại commit bình thường. Ứng dụng phải bắt lỗi 40001 và làm lại toàn bộ thao tác trong một transaction mới — không được retry trong transaction cũ vì transaction cũ đã bị đánh dấu abort.
+
+### Vì sao các phương án còn lại sai
+- **Cả hai commit thành công**: nếu PostgreSQL để y hếp thì hai lượt trừ 50 đều ghi thành 50 (từ 100) thay vì 0 — lost update, vi phạm serializable.
+- **Khóa dòng không bao giờ báo 40001**: SSI không dùng pessimistic lock để chặn; nó cho chạy rồi phát hiện xung đột khi commit bằng lỗi 40001.
+- **40001 chỉ Read Committed**: ngược lại, 40001 đặc trưng của SERIALIZABLE (và Repeatable Read khi cập nhật dòng đã đổi); Read Committed đơn thuần không ngăn lost update.
+
+> Senior tip: khi dùng SERIALIZABLE hoặc Repeatable Read trên PostgreSQL, hãy bọc vòng retry ngoài method @Transactional (ví dụ Spring Retry quanh method), và giới hạn số lần thử để tránh vòng lặp vô hạn khi tranh chấp thực sự cao.`,
+},
+{
+  id: 'qz-db-943',
+  topic: 'db',
+  q: `Bảng orders sau một sự kiện flash sale có hàng triệu hàng bị UPDATE/DELETE, dung lượng bảng tăng gấp hai nhưng số hàng thực tế không đổi. DBA cần giải phóng trống về hệ điều hành. Phát biểu nào đúng?`,
+  options: [
+    'VACUUM thường ngay lập tức trả toàn bộ dung lượng về hệ điều hành',
+    'VACUUM FULL có thể chạy trực tuyến, bảng vẫn đọc ghi bình thường trong suốt quá trình',
+    'VACUUM FULL chỉ rebuild index, không động vào bảng dữ liệu',
+    'VACUUM thường đánh dấu hàng đã xóa để tái sử dụng lại trong bảng; VACUUM FULL viết lại toàn bộ bảng để trả dung lượng về hệ điều hành, nhưng cần khóa toàn bảng (ACCESS EXCLUSIVE) nên nên chạy trong cửa sổ bảo trì'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: VACUUM thường tái sử dụng không gian trong bảng; VACUUM FULL viết lại bảng để trả trống về hệ điều hành, nhưng khóa toàn bảng.**
+
+### Vì sao đúng
+PostgreSQL dùng MVCC: UPDATE/DELETE không xóa ngay hàng cũ, mà tạo phiên bản mới và đánh dấu hàng cũ là dead tuple. VACUUM thường quét bảng, đánh dấu khoảng trống của dead tuple để các INSERT sau này tái sử dụng, và cập nhật visibility map — nhưng **không trả dung lượng về hệ điều hành**. VACUUM FULL viết lại toàn bộ bảng và index vào tệp mới, rồi xóa tệp cũ, do đó trả trống về hệ điều hành. Làm vậy cần khóa ACCESS EXCLUSIVE trên bảng (không đọc được, không ghi được) trong toàn thời gian chạy, nên chỉ thực hiện trong cửa sổ bảo trì.
+
+### Vì sao các phương án còn lại sai
+- **VACUUM thường trả trống về hệ điều hành ngay**: sai, nó chỉ đánh dấu trống để tái sử dụng bên trong bảng.
+- **VACUUM FULL chạy trực tuyến, bảng vẫn đọc ghi bình thường**: sai, khóa toàn bảng nên bảng bị ngừng phục vụ trong lúc chạy.
+- **VACUUM FULL chỉ rebuild index**: sai, nó viết lại cả bảng dữ liệu.
+
+> Senior tip: nếu không thể ngừng bảng, có công cụ bên thứ ba (ví dụ pg_repack) viết lại bảng mà không giữ khóa lâu dài. Tránh để bảng bloat quá lâu vì ảnh hưởng hiệu năng quét và index-only scan.`,
+},
+{
+  id: 'qz-db-944',
+  topic: 'db',
+  multi: true,
+  q: `Bảng đơn hàng 50 triệu hàng có khóa chính id, cột created_at (thời gian tạo) và cột JSONB tags. Bạn thường chạy: (1) tìm đơn theo id và khoảng created_at, (2) tìm đơn có tag chứa urgent bằng toán tử JSONB containment, (3) quét đơn cũ theo created_at để lưu trữ. Loại index nào phù hợp? (Chọn 2)`,
+  options: [
+    'B-tree phù hợp cho khóa chính id và range scan trên created_at',
+    'JSONB containment (tags @> ["urgent"]) nên dùng GIN',
+    'BRIN là lựa chọn tốt nhất cho khóa chính id số nguyên tự tăng',
+    'GIN ghi nhanh hơn B-tree nên dùng GIN cho mọi cột để tìm kiếm linh hoạt'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: B-tree cho id và range; GIN cho JSONB containment.**
+
+### Vì sao đúng
+- **B-tree** là index mặc định, lưu giá trị đã sắp xếp. Phù hợp với khóa chính id (tìm bằng, duy nhất) và tìm kiếm khoảng (created_at BETWEEN ...), kể cả ORDER BY created_at.
+- **GIN** (Generalized Inverted Index) thiết kế cho dữ liệu có nhiều giá trị trong một ô: vector tìm kiếm toàn văn (tsvector) và JSONB với toán tử containment @> (tags chứa phần tử urgent). Một dòng JSONB có nhiều tag tạo nhiều entry trong GIN, nên truy vấn containment rất nhanh.
+
+### Vì sao các phương án còn lại sai
+- **BRIN cho khóa chính id**: BRIN lưu min/max của từng khối trang, hiệu quả khi dữ liệu có thứ tự vật lý (time-series insert theo thời gian), không dùng cho khóa chính tra cứu nhanh; B-tree mới đúng.
+- **GIN ghi nhanh hơn B-tree**: ngược lại, GIN chi phí ghi cao hơn rất nhiều (mỗi phần tử trong mảng hoặc JSONB đều cập nhật index), không nên dùng lạm dụng cho mọi cột.
+
+> Senior tip: trước khi chọn GIN hay BRIN, chạy EXPLAIN (ANALYZE, BUFFERS) trên query thực. GIN to và chậm ghi; BRIN cực nhỏ nhưng chỉ loại được khối trang khi dữ liệu có thứ tự. B-tree vẫn là default hợp lý cho hầu hết khóa tìm kiếm.`,
+},
+{
+  id: 'qz-db-945',
+  topic: 'db',
+  q: `DBA tạo partial index: CREATE INDEX ON orders (created_at) WHERE status = 'PENDING'. Câu query sau đây planner có thể sử dụng index này?`,
+  options: [
+    'Điều kiện WHERE của query có thể được chứng minh là khớp với điều kiện của index (ví dụ status bằng giá trị PENDING)',
+    'Mọi query lọc cột status đều dùng được partial index này',
+    'Partial index chỉ chứa một phần của cột, nên query phải SELECT đúng cột đó',
+    'Partial index tự động xóa khi không còn hàng nào thỏa điều kiện'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: chỉ khi điều kiện của query khớp (được chứng minh là thỏa) với điều kiện WHERE của index.**
+
+### Vì sao đúng
+Partial index chỉ lưu các hàng thỏa điều kiện của nó, ví dụ chỉ hàng status = PENDING. Khi lập kế hoạch, PostgreSQL phải chứng minh mọi hàng trả về bởi query đều nằm trong điều kiện của index. Nếu query viết WHERE status = PENDING AND created_at < ..., planner thấy điều kiện status khớp nên có thể dùng index. Nếu query viết WHERE status IN (PENDING, PROCESSING), planner không thể đảm bảo mỗi hàng đều PENDING, nên bỏ qua partial index (trừ khi viết lại query).
+
+### Vì sao các phương án còn lại sai
+- **Mọi query lọc status đều dùng**: sai, ví dụ status <> PENDING hoặc status IN (...) không khớp được predicate của index.
+- **Chỉ chứa một phần cột**: đó là covering index (INCLUDE) hoặc expression index, không phải partial. Partial là lọc các hàng, không phải cột.
+- **Tự động xóa**: không có cơ chế này; index vẫn tồn tại cho đến khi DROP INDEX.
+
+> Senior tip: partial index cực kỳ hiệu quả cho trạng thái hiếm (ví dụ chỉ 0,1% hàng là PENDING): index nhỏ, nằm trong RAM, và hàng ghi trạng thái khác không làm cập nhật index. Lưu ý query phải viết điều kiện khớp đúng với predicate đã khai báo.`,
+},
+{
+  id: 'qz-db-946',
+  topic: 'db',
+  q: `Index: CREATE INDEX ON orders (customer_id) INCLUDE (status). Query SELECT status FROM orders WHERE customer_id = ?. Khi nào PostgreSQL có thể làm index-only scan (không đọc bảng)?`,
+  options: [
+    'INCLUDE nghĩa là index chỉ chứa cột status, bỏ customer_id đi',
+    'Khi visibility map đánh dấu các trang là all-visible, PostgreSQL đọc toàn bộ cần từ index, chỉ nhịp heap cho các trang chưa all-visible; bảng ghi nhiều thì cần VACUUM thường xuyên',
+    'INCLUDE thay thế PRIMARY KEY',
+    'Index-only scan luôn nhanh hơn, bất kể bảng vừa ghi bao nhiêu hàng'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: khi visibility map cho biết trang all-visible, PostgreSQL đọc toàn bộ từ index, chỉ truy cập heap cho các trang chưa all-visible.**
+
+### Vì sao đúng
+INCLUDE thêm cột vào phần lá của index mà không tham gia sắp xếp. Query cần customer_id (tìm kiếm) và status (trả về) — hai cột đều nằm trong index. Nếu visibility map cho biết tất cả tuple trên trang heap đều visible (đã được VACUUM), PostgreSQL không cần truy cập heap, gọi là index-only scan, tránh đọc ngẫu nhiên bảng. Bảng có nhiều UPDATE/DELETE → visibility map lỗi thời → heap fetches cao → cần VACUUM thường xuyên (hoặc autovacuum mạnh hơn cho bảng đó).
+
+### Vì sao các phương án còn lại sai
+- **INCLUDE chỉ chứa status, bỏ customer_id**: customer_id là khóa index (trước INCLUDE), vẫn được lưu và dùng để tìm kiếm.
+- **INCLUDE thay thế PRIMARY KEY**: index bao gồm không ràng buộc duy nhất, không thay khóa chính.
+- **Luôn nhanh hơn bất kể ghi nhiều**: nếu visibility map lỗi thời, PostgreSQL vẫn phải đọc heap, index-only scan mất lợi ích; lại có chi phí bảo trì index lớn hơn khi ghi.
+
+> Senior tip: kiểm tra EXPLAIN (ANALYZE, BUFFERS), dòng Heap Fetches cho biết số lần vẫn phải đọc bảng. Heap Fetches cao nghĩa visibility map lạc hậu, cần chỉnh autovacuum cho bảng đó.`,
+},
+{
+  id: 'qz-db-947',
+  topic: 'db',
+  q: `Transaction T1 chạy SELECT * FROM orders WHERE id = 5 FOR UPDATE và chưa commit. Transaction T3 chạy cùng câu lệnh nhưng thêm NOWAIT. Điều gì xảy ra?`,
+  options: [
+    'FOR UPDATE khóa toàn bộ bảng, T3 phải chờ',
+    'NOWAIT khiến T3 chờ vô thời hạn cho đến khi T1 commit',
+    'FOR UPDATE khóa các hàng trả về cho đến khi T1 commit/rollback; NOWAIT báo lỗi ngay thay vì chờ',
+    'SELECT không bao giờ bị khóa, nên T3 đọc bình thường không bị ảnh hưởng'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: FOR UPDATE khóa hàng trả về đến hết transaction; NOWAIT báo lỗi ngay.**
+
+### Vì sao đúng
+SELECT ... FOR UPDATE lấy row-level lock (khoá hàng) trên các hàng query trả về, giữ đến khi transaction commit hoặc rollback. Transaction khác muốn UPDATE/DELETE hoặc cũng FOR UPDATE cùng hàng phải chờ. Nếu thêm FOR UPDATE NOWAIT, PostgreSQL không chờ: ngay lập tức báo lỗi could not obtain lock on row (mã 55P03), ứng dụng kịp quyết định retry hay bỏ qua. Đây là nền tảng của mẫu hàng đợi công việc (job queue) với SKIP LOCKED.
+
+### Vì sao các phương án còn lại sai
+- **Khóa toàn bộ bảng**: FOR UPDATE chỉ khoá các hàng mà câu SELECT trả về, không phải LOCK TABLE.
+- **NOWAIT chờ vô thời hạn**: ngược lại, NOWAIT là không chờ whatsoever; chờ mặc định (không có NOWAIT/SKIP LOCKED) thì mới chờ đến hết lock timeout.
+- **SELECT không bao giờ bị ảnh hưởng**: SELECT thông thường đọc snapshot (MVCC) không bị writer chặn, nhưng SELECT ... FOR UPDATE là lệnh ghi lock, nó phối hợp với các transaction ghi khác.
+
+> Senior tip: dùng FOR UPDATE SKIP LOCKED khi nhiều worker cùng lấy việc từ hàng đợi — mỗi worker bỏ qua hàng đang bị khác khoá và lấy hàng khác, tránh xếp hàng chờ một hàng duy nhất.`,
+},
+{
+  id: 'qz-db-948',
+  topic: 'db',
+  q: `Ứng dụng dùng pg_advisory_lock(12345) trên một kết nối từ HikariCP để đảm bảo chỉ một instance chạy job migration. Ứ dụng bị crash trước khi gọi unlock. Điều gì xảy ra với khóa đó, và cách an toàn hơn là gì?`,
+  options: [
+    'Advisory lock gắn với một hàng dữ liệu, mất khi hàng đó đổi',
+    'pg_advisory_lock tự giải phóng khi transaction commit',
+    'Advisory lock chỉ tồn tại trong một session, không chia sẻ giữa các instance ứng dụng',
+    'pg_advisory_lock là khóa ở mức session: nếu session kết thúc mà không unlock rõ ràng (app crash), khóa vẫn còn; dùng pg_advisory_xact_lock (mức transaction) tự giải phóng khi commit/rollback an toàn hơn cho job scheduler'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: session-level advisory lock vẫn còn nếu session không unlock rõ ràng; nên dùng transaction-level cho job scheduler.**
+
+### Vì sao đúng
+Advisory lock là khóa do ứng dụng tự quản lý trên một số nguyên (bigint), không gắn với hàng hay bảng nào. pg_advisory_lock(key) ở mức session: khóa giữ nguyên cho đến khi cùng session gọi pg_advisory_unlock(key) hoặc session ngắt kết nối. Nếu ứng dụng crash hoặc kết nối trả về pool mà quên unlock, khóa còn treo và các instance khác bị chặn (cho đến khi khởi động lại DB). pg_advisory_xact_lock(key) ở mức transaction: tự giải phóng khi transaction commit hoặc rollback, an toàn hơn cho mô hình job scheduler hay migration lock.
+
+### Vì sao các phương án còn lại sai
+- **Gắn với hàng dữ liệu**: advisory lock không liên quan hàng/bản ghi; SELECT FOR UPDATE mới khoá hàng.
+- **Tự giải phóng khi commit**: đúng với _xact_lock, không phải pg_advisory_lock mức session.
+- **Chỉ tồn tại trong một session, không chia sẻ**: advisory lock chính là cơ chế chia sẻ giữa các session/instance, đó mới là lý do dùng làm distributed lock trong một database.
+
+> Senior tip: advisory lock không tự hết hạn theo thời gian (trừ khi ngắt session), nên tránh dùng session-level trong mã ứng dụng có thể crash giữa chừng. Luôn có thời gian chờ hoặc dùng xact-lock, và theo dõi pg_locks để phát hiện khóa treo.`,
+},
+{
+  id: 'qz-db-949',
+  topic: 'db',
+  multi: true,
+  q: `Hệ thống chạy 3 pod, mỗi pod HikariCP maximumPoolSize = 30, PostgreSQL max_connections = 100. Phát biểu nào đúng về việc điều kích thước pool? (Chọn 2)`,
+  options: [
+    'Tổng connection của mọi pod (số pod × maximumPoolSize) phải còn dưới max_connections, trừ đi chỗ cho admin, monitoring và replication',
+    'maximumPoolSize càng lớn thì latency ứng dụng càng thấp, không có giới hạn trên',
+    'Theo dõi HikariCP metric connections_pending: nếu pending tăng cao trong khi CPU DB còn trống, có thể cần tăng pool; nếu pending cao kèm CPU DB 100%, pool đã quá lớn',
+    'Set maximumPoolSize bằng max_connections để tận dụng toàn bộ kết nối database'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: tổng pool của tất cả instâncias phải để chỗ cho max_connections; theo dõi pending cùng với CPU DB để điều chỉnh.**
+
+### Vì sao đúng
+Mỗi pod 30 kết nối, 3 pod = 90 kết nối đến một database cho phép tối đa 100. Cần trừ đi kết nối dành cho superuser (superuser_reserved_connections), admin, monitoring và các công cụ quản trị, nếu không các tác vụ vận hành bị từ chối kết nối. HikariCP đo connections_pending — số request đang chờ lấy kết nối từ pool. Nếu pending cao nhưng CPU database còn trống, pool nhỏ quá, có thể tăng. Nếu pending cao đồng thời CPU database 100%, pool đã quá lớn: hàng chục connection tranh CPU, lock, làm mọi query chậm. Giảm pool giúp request chờ ở phía ứng dụng (rẻ) thay vì chen nhau trong database (đắt).
+
+### Vì sao các phương án còn lại sai
+- **Càng lớn càng thấp latency**: chỉ đúng đến mức nào đó; quá lớn gây context switching và contention trên database, latency tăng.
+- **Set bằng max_connections**: cùng một database dùng cho nhiều ứng dụng và quản trị; chiếm hết sẽ chặn kết nối admin và có thể gây too many clients already.
+
+> Senior tip: công thức tham khảo HikariCP/PostgreSQL là connections = (số_core × 2) + số_disk, thường khoảng 10–20 cho một database đơn. Khi nhiều pod, chia quota cho từng pod và để chỗ trống. Nếu dùng PgBouncer ở chế độ transaction pooling, có thể để pool ứng dụng nhỏ hơn và để PgBouncer multiplex.`,
+},
+{
+  id: 'qz-db-950',
+  topic: 'db',
+  q: `Code xử lý database bằng JDBC thuần nhưng quên đóng Connection trong một nhánh xử lý lỗi. Sau một thời gian chạy, các request mới bị treo rồi báo timeout. Nguyên nhân gốc và cách sửa?`,
+  options: [
+    'Connection bị rò rỉ (không đóng) làm HikariCP cạn kiệt: maximumPoolSize hết, request mới chờ trong hàng pending rồi timeout; sửa bằng DataSource/HikariCP và try-with-resources, không lưu Connection vào biến tĩnh',
+    'Tăng maximumPoolSize lên cao là cách xử lý tốt nhất',
+    'Connection leak chỉ xảy ra khi database restart',
+    'HikariCP tự đóng connection sau 30 giây dù code chưa đóng'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: rò rỉ connection cạn kiệt pool, request mới chờ pending rồi timeout.**
+
+### Vì sao đúng
+Mỗi lần lấy Connection từ pool mà không đóng (thiếu try-with-resources hoặc finally: connection.close()), connection đó vẫn được tính là đang dùng cho đến khi ứng dụng khởi động lại. Sau một thời gian, số connection đang dùng đạt maximumPoolSize; mọi request mới phải chờ trong hàng đợi pool (connections_pending tăng) đến khi hết connectionTimeout (mặc định 30 giây) rồi báo timeout. Cách sửa: lấy Connection thông qua DataSource/HikariCP, luôn đóng trong try-with-resources, và không giữ Connection trong biến tĩnh hoặc class-level — mỗi đơn vị làm việc mở, dùng, đóng ngay.
+
+~~~java
+try (Connection conn = dataSource.getConnection()) {
+    // dùng conn
+} // tự động đóng, kể cả có exception
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Tăng maximumPoolSize cao**: bù lỡ rò rỉ, sau một thời gian tiếp theo vẫn cạn kiệt, đồng thời dễ làm quá tải database.
+- **Chỉ xảy ra khi database restart**: ngược lại, restart database mới làm kết nối treo bị đóng và pool reset, lỗi tạm thời biến mất mà nguyên nhân vẫn còn.
+- **HikariCP tự đóng sau 30 giây**: HikariCP đóng connection uất (idleTimeout) nhưng connection đang được code check out mà không đóng không tự thu hồi theo mặc định (cần bật leak detection riêng và nó chỉ cảnh báo, không tự sửa an toàn).
+
+> Senior tip: bật HikariCP leak detection (leakDetectionThreshold, ví dụ 60000 ms) ở môi trường dev/staging để phát hiện đoạn code quên đóng qua log, nhưng đó chỉ là cảnh báo; sửa gốc vẫn là try-with-resources và không giữ connection lâu dài.`,
+},
 );
 
