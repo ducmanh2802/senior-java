@@ -9613,4 +9613,328 @@ public PayResult charge(Order order) {
   ],
   tags: ['semaphore', 'bulkhead', 'permit-leak', 'resource-leak', 'finally', 'tryAcquire', 'thread-starvation', 'resilience4j', 'timeout', 'payment']
 }
+,
+{
+  id: 'lab-thread-051',
+  category: 'thread',
+  title: 'ThreadLocal không remove trong executor: context rò rỉ giữa request, heap tăng dần gây OOM',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Notify** (Spring Boot 3.2, Java 21, 4 pod, ThreadPoolTaskExecutor core=16 max=32) gửi thông báo đẩy qua nhà cung cấp ngoài. Team dùng {{ThreadLocal<String> requestIdHolder}} để truyền requestId qua chuỗi xử lý async để log MDC. Mỗi request gọi {{requestIdHolder.set(requestId)}} ở đầu filter, rồi các service @Async đọc {{requestIdHolder.get()}} ghi vào log. **Không bao giờ gọi {{requestIdHolder.remove()}}**.
+
+**Triệu chứng:** Sau 6-8 giờ chạy, heap pod tăng từ 1.2GB lên 3.8GB (Xmx=4GB), Full GC lặp lại mỗi 1-2 giây, sau đó {{OutOfMemoryError: Java heap space}}. Cùng lúc, log thông báo của request B lại chứa requestId của request A (context rò rỉ). Restart pod hồi phục nhưng sự cố tái diễn sau cùng khoảng thời gian.
+
+**Dữ liệu thu thập:** heap histogram (jcmd GC.class_histogram) lúc heap 3.5GB, GC log JDK 21, log ứng dụng có requestId, đoạn code filter.`,
+  artifacts: [
+    {
+      name: 'heap-histogram-notify.txt',
+      lang: 'text',
+      content: `2026-12-01 14:30:00
+jcmd 1 GC.class_histogram
+
+num     #instances         #bytes  class name
+----------------------------------------------
+  1:     12450000      597600000  java.util.concurrent.ThreadLocal$ThreadLocalMap$Entry
+  2:     12450000      498000000  java.lang.String
+  3:      8320000      332800000  vn.pay.notify.RequestContext
+  4:           16             640  java.util.concurrent.ThreadPoolExecutor$Worker
+
+ThreadLocal$ThreadLocalMap$Entry chiếm 597MB trong tổng 4GB heap. Mỗi entry là một requestId chưa remove từ ThreadLocal của 16 core thread, tích lũy qua hàng triệu request.`
+    },
+    {
+      name: 'gc-notify-oom.log',
+      lang: 'text',
+      content: `[2026-12-01T14:29:45.123+0700][info][gc] GC(120) Pause Young (Normal) (G1 Evacuation Pause) 2800M->2600M(4096M) 150.231ms
+[2026-12-01T14:29:58.640+0700][info][gc] GC(145) Pause Young (Normal) (G1 Evacuation Pause) 3400M->3200M(4096M) 210.104ms
+[2026-12-01T14:30:20.512+0700][info][gc] GC(168) Pause Full (Allocation Failure) 3900M->3902M(4096M) 1300.44ms
+[2026-12-01T14:30:22.000+0700][erro][gc] GC(169) Pause Full (Allocation Failure) 3902M->3903M(4096M) 1400.10ms
+java.lang.OutOfMemoryError: Java heap space
+    at java.base/java.lang.ThreadLocal$ThreadLocalMap.set(ThreadLocal.java:630)
+    at java.base/java.lang.ThreadLocal.set(ThreadLocal.java:141)
+    at vn.pay.notify.filter.RequestIdFilter.doFilter(RequestIdFilter.java:13)`
+    },
+    {
+      name: 'notify-context-log.txt',
+      lang: 'text',
+      content: `2026-12-01 14:28:01.123 [notif-exec-3] INFO  vn.pay.notify.NotificationService - [req-1001] gửi thông báo thành công
+2026-12-01 14:28:01.456 [notif-exec-7] INFO  vn.pay.notify.NotificationService - [req-1001] gọi nhà cung cấp OK
+2026-12-01 14:28:02.001 [notif-exec-2] INFO  vn.pay.notify.NotificationService - [req-1002] bắt đầu xử lý
+2026-12-01 14:28:02.345 [notif-exec-2] INFO  vn.pay.notify.NotificationService - [req-1001] <-- LỖI: requestId req-1001 xuất hiện trong xử lý req-1002 (context rò rỉ)
+2026-12-01 14:28:03.100 [notif-exec-5] INFO  vn.pay.notify.NotificationService - [req-1003] bắt đầu xử lý
+2026-12-01 14:28:03.440 [notif-exec-5] INFO  vn.pay.notify.NotificationService - [req-1002] <-- LỖI: requestId req-1002 xuất hiện trong xử lý req-1003`
+    },
+    {
+      name: 'RequestIdFilter.java',
+      lang: 'java',
+      content: `package vn.pay.notify.filter;
+
+import jakarta.servlet.*;
+import jakarta.servlet.http.*;
+import java.io.*;
+
+public class RequestIdFilter implements Filter {
+    private static final ThreadLocal<String> requestIdHolder = new ThreadLocal<>();
+
+    public static String getRequestId() {
+        return requestIdHolder.get();
+    }
+
+    @Override
+    public void doFilter(ServletRequest req, ServletResponse res, FilterChain chain) {
+        String requestId = ((HttpServletRequest) req).getHeader("X-Request-Id");
+        requestIdHolder.set(requestId);  // BUG: không remove sau khi xong
+        try {
+            chain.doFilter(req, res);
+        } finally {
+            // THIẾU: requestIdHolder.remove();
+        }
+    }
+}`
+    }
+  ],
+  questions: [
+    'Vì sao heap tăng dần dù requestId chỉ là chuỗi ngắn? ThreadLocal của 16 core thread chứa gì sau hàng triệu request?',
+    'Tại sao log của request B lại chứa requestId của request A? Chain nhân quả từ ThreadLocal tái sử dụng đến context rò rỉ.',
+    'Sửa thế nào để không rò rỉ context và không làm tăng heap? So sánh remove() trong finally vs truyền requestId qua tham số.'
+  ],
+  hints: [
+    'ThreadPoolTaskExecutor core=16 có 16 thread sống dài, được tái sử dụng cho mọi request. Mỗi request set một giá trị mới vào ThreadLocalMap của thread đó, giá trị cũ không bị xoá -> ThreadLocalMap của thread tích lũy.',
+    'Khi thread notif-exec-2 xong req-1001 rồi tiếp nhận req-1002, nếu code chỉ set khi requestId != null thì giá trị req-1001 còn dẫn -> req-1002 đọc được req-1001.',
+    'ThreadLocal.remove() phải gọi trong finally để đảm bảo luôn thực thi dù có exception. Hoặc tốt hơn: không dùng ThreadLocal, truyền requestId rõ ràng qua tham số method.'
+  ],
+  answer: `**Tóm tắt:** {{ThreadLocal<String> requestIdHolder}} được set ở đầu mỗi request nhưng **không bao giờ remove**. ThreadPoolTaskExecutor core=16 có 16 thread sống dài và tái sử dụng. Mỗi request set giá trị mới vào ThreadLocalMap của thread đó, giá trị cũ không bị xoá -> ThreadLocalMap của từng thread tích lũy hàng triệu entry -> heap tăng dần -> OOM. Đồng thời, khi thread cũ tiếp nhận request mới, giá trị ThreadLocal cũ còn dẫn -> context (requestId) của request trước rò rỉ vào request sau.
+
+### Nguyên nhân gốc
+
+~~~java
+// RequestIdFilter.java
+requestIdHolder.set(requestId);  // set ở đầu
+try {
+    chain.doFilter(req, res);
+} finally {
+    // THIẾU requestIdHolder.remove();  <-- GỐC RỄ
+}
+~~~
+
+ThreadLocal trong Java lưu giá trị trên **mỗi thread riêng biệt** (ThreadLocalMap trong đối tượng Thread). ThreadPoolTaskExecutor core threads không bị hủy sau mỗi task, chúng được tái sử dụng. Vì không gọi remove(), mỗi entry trong ThreadLocalMap tồn tại vĩnh viễn trên thread đó cho đến khi thread chết.
+
+Hai hậu quả:
+
+1. **Heap tăng dần**: 16 core thread × hàng triệu request × ~50 bytes/entry = hàng trăm MB chỉ riêng ThreadLocalMap.
+
+2. **Context rò rỉ**: thread notif-exec-2 xử lý xong req-1001 (requestId=req-1001), rồi nhận req-1002. Nếu code chỉ set khi có header, giá trị req-1001 còn dẫn -> req-1002 đọc được req-1001 -> log ghi nhầm.
+
+### Dẫn chứng
+
+- **Heap histogram:** {{java.util.concurrent.ThreadLocal$ThreadLocalMap$Entry}} = 12.45 triệu instance, 597MB (dòng 1 của histogram).
+- **GC log:** Full GC lặp lại (Allocation Failure), heap 3900M->3902M(4096M), kết thúc bằng {{OutOfMemoryError: Java heap space}} tại {{ThreadLocal.set}} (RequestIdFilter.java:13).
+- **Log context:** [req-1001] xuất hiện trong xử lý [req-1002] và [req-1003] (notify-context-log.txt dòng 4, 6) -> thread tái sử dụng mang context cũ.
+- **JDK tool:** ThreadLocal.set là nơi allocate mới khi set giá trị, confirms nguồn OOM.
+
+### Cách sửa
+
+**Sửa ngay (hotfix):** thêm {{requestIdHolder.remove()}} trong finally:
+
+~~~java
+public void doFilter(ServletRequest req, ServletResponse res, FilterChain chain) {
+    String requestId = ...;
+    requestIdHolder.set(requestId);
+    try {
+        chain.doFilter(req, res);
+    } finally {
+        requestIdHolder.remove();  // LUÔN remove, dù có exception
+    }
+}
+~~~
+
+**Dài hạn (khuyên dùng):** không dùng ThreadLocal để truyền context qua async. Truyền requestId rõ ràng qua tham số method hoặc dùng MDC với {{try/finally}}. Nếu phải dùng ThreadLocal, đặt quy tắc code review: **mọi set() phải đi kèm remove() trong finally**.
+
+### Phòng ngừa
+
+- **Code review:** CẤM gọi {{ThreadLocal.set()}} không có {{remove()}} trong cùng method/filter. Mọi async/ThreadLocal phải có finally remove.
+- **Static analysis:** SpotBugs rule {{ThreadLocal không được remove}}, custom rule détect set() không có remove().
+- **Observability:** metric heap usage, Full GC frequency; alert khi Full GC > 1 lần/phút hoặc heap > 80% Xmx.
+- **Test:** viết test tích hợp gửi 100k request, đo ThreadLocalMap size, phải ổn định không tăng dần.
+- **Architecture:** ưu tiên truyền context qua tham số (explicit) thay vì ThreadLocal implicit, dễ test và không rò rỉ.
+
+> Senior tip: ThreadLocal là "bom mập" trong thread pool: thread sống lâu, giá trị set rồi không remove -> rò rỉ cả memory lẫn logic (context của request A hiện lên request B). Luôn quy tắc: set trong try, remove trong finally. Hoặc tốt hơn, hãy bỏ ThreadLocal khi có thể truyền context rõ ràng qua tham số.`,
+  rubric: [
+    'Chỉ ra đúng: ThreadLocal.set() không remove() -> ThreadLocalMap của core thread tích lũy -> heap tăng -> OOM; context cũ rò rỉ vào request mới do thread tái sử dụng.',
+    'Trích dẫn artifact: histogram ThreadLocal$ThreadLocalMap$Entry 12.45 triệu/597MB; GC log Full GC Allocation Failure + OutOfMemoryError tại ThreadLocal.set; log [req-1001] xuất hiện trong xử lý [req-1002]/[req-1003].',
+    'Đề xuất sửa: requestIdHolder.remove() trong finally; hoặc truyền requestId qua tham số thay vì ThreadLocal; nêu lý do tại sao core thread tái sử dụng là vấn đề.',
+    'Phòng ngừa: code review cấm set không remove, static analysis, metric Full GC/heap, test 100k request đo ThreadLocalMap ổn định.'
+  ],
+  tags: ['threadlocal', 'memory-leak', 'oom', 'heap', 'context-leak', 'async', 'executor', 'thread-pool', 'spring-boot']
+},
+{
+  id: 'lab-thread-052',
+  category: 'thread',
+  title: 'InterruptedException bị nuốt: interrupt flag không được khôi phục, shutdown pod treo mãi, mất dữ liệu',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Payment** (Spring Boot 3.2, Java 21, 3 pod, ExecutorService xử lý thanh toán retry background) dùng {{ThreadPoolExecutor core=8 max=16 queue=100}}. Khi rolling update (k8s rollout), code gọi {{executor.shutdown()}} để ngừng nhận task mới, rồi {{executor.awaitTermination(60, TimeUnit.SECONDS)}} chờ task chạy xong. Nếu hết hạn, gọi {{executor.shutdownNow()}} để interrupt các worker còn sống. Nhưng worker task bắt {{InterruptedException}} (từ {{Thread.sleep}} hoặc {{BlockingQueue.take}}) và **không gọi {{Thread.currentThread().interrupt()}}** để khôi phục cờ ngắt.
+
+**Triệu chứng:** Khi rollout pod, {{awaitTermination(60s)}} **không bao giờ trả về** trong 60 giây, k8s gửi {{SIGKILL}} (force kill) sau grace period. Các thanh toán đang xử lý bị chặt giữa chừng -> mất dữ liệu, giao dịch ở trạng thái PENDING không xác định. Log pod trước khi chết: hàng trăm {{WARN ... luồng bị ngắt nhưng tiếp tục chạy}}. CPU pod thấp trong lúc chờ shutdown, không deadlock.
+
+**Dữ liệu thu thập:** jstack pod lúc đang chờ shutdown, log event k8s (TerminationGracePeriodExceeded), đoạn code worker task, log ứng dụng.`,
+  artifacts: [
+    {
+      name: 'jstack-payment-shutdown.txt',
+      lang: 'text',
+      content: `2026-12-01 15:10:30
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"payment-retry-1" #41 daemon prio=5 os_prio=0 cpu=420.10ms elapsed=950.10s tid=0x00007f4a901a1000 nid=0x1001 waiting on condition  [0x00007f4a8f7f6000]
+   java.lang.Thread.State: TIMED_WAITING (sleeping)
+        at java.lang.Thread.sleep(java.base@21.0.4/Native Method)
+        at vn.pay.payment.PaymentRetryWorker.run(PaymentRetryWorker.java:14)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:628)
+
+"payment-retry-2" #42 daemon prio=5 os_prio=0 cpu=398.10ms elapsed=950.08s tid=0x00007f4a901f4800 nid=0x1002 waiting on condition  [0x00007f4a8f6f5000]
+   java.lang.Thread.State: TIMED_WAITING (sleeping)
+        at java.lang.Thread.sleep(java.base@21.0.4/Native Method)
+        at vn.pay.payment.PaymentRetryWorker.run(PaymentRetryWorker.java:14)
+
+# payment-retry-1..8 TẤT CẢ TIMED_WAITING (sleeping) tại Thread.sleep (dòng 14)
+# Không thread nào bị interrupt (không có InterruptedException đang được ném ra)
+# Ghi chú on-call: executor.shutdown() đã gọi, awaitTermination(60s) chưa trả về sau 60s -> k8s SIGKILL pod`
+    },
+    {
+      name: 'k8s-event-shutdown.yaml',
+      lang: 'yaml',
+      content: `lastTransitionTime: "2026-12-01T15:11:35Z"
+message: 'Container payment-7d9f failed to stop within grace period of 60 seconds, killed with SIGKILL'
+reason: TerminationGracePeriodExceeded
+type: Warning
+---
+message: 'Pod payment-7d9f termination: graceful shutdown exceeded 60s, force-killed'
+reason: FailedTermination
+type: Warning`
+    },
+    {
+      name: 'PaymentRetryWorker.java',
+      lang: 'java',
+      content: `package vn.pay.payment;
+
+import java.util.concurrent.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class PaymentRetryWorker implements Runnable {
+    private static final Logger log = LoggerFactory.getLogger(PaymentRetryWorker.class);
+    private final PaymentService paymentService;
+
+    @Override
+    public void run() {
+        while (!Thread.currentThread().isInterrupted()) {
+            try {
+                Payment p = paymentService.nextPending(); // BlockingQueue.take()
+                paymentService.retry(p);
+                Thread.sleep(1000); // tránh spin
+            } catch (InterruptedException e) {
+                // BUG: nuốt InterruptedException, không khôi phục cờ ngắt
+                log.warn("Luồng bị ngắt, tiếp tục chạy", e);
+            } catch (Exception e) {
+                log.error("Lỗi xử lý thanh toán", e);
+            }
+        }
+    }
+}`
+    },
+    {
+      name: 'payment-app.log',
+      lang: 'text',
+      content: `2026-12-01 15:10:01 WARN  vn.pay.payment.PaymentRetryWorker - Luồng bị ngắt, tiếp tục chạy java.lang.InterruptedException: sleep interrupted
+2026-12-01 15:10:02 WARN  vn.pay.payment.PaymentRetryWorker - Luồng bị ngắt, tiếp tục chạy java.lang.InterruptedException: sleep interrupted
+2026-12-01 15:10:03 WARN  vn.pay.payment.PaymentRetryWorker - Luồng bị ngắt, tiếp tục chạy java.lang.InterruptedException: sleep interrupted
+2026-12-01 15:10:04 WARN  vn.pay.payment.PaymentRetryWorker - Luồng bị ngắt, tiếp tục chạy java.lang.InterruptedException: sleep interrupted
+# Hàng trăm dòng WARN tương tự, interrupt flag bị xóa, while (!isInterrupted()) vẫn true -> không bao giờ thoát`
+    }
+  ],
+  questions: [
+    'Vì sao awaitTermination(60s) không trả về dù executor.shutdown() đã gọi? Trace từ interrupt đến while (!isInterrupted()).',
+    'Tại sao việc nuốt InterruptedException (không gọi Thread.currentThread().interrupt()) gây treo shutdown?',
+    'Sửa thế nào để worker thoát ngay khi bị interrupt? So sánh Thread.currentThread().interrupt() vs throw lại exception.'
+  ],
+  hints: [
+    'executor.shutdown() chỉ ngừng nhận task mới, các worker đang chạy tiếp tục. awaitTermination() chờ worker thoát. Nếu hết hạn, shutdownNow() interrupt worker threads -> Thread.sleep ném InterruptedException -> nhưng catch block nuốt exception và không gọi interrupt() -> cờ ngắt bị xóa -> while (!isInterrupted()) vẫn true -> worker không thoát.',
+    'Jstack: payment-retry-1..8 TIMED_WAITING (sleeping) tại Thread.sleep (dòng 14), không thread nào ở trạng thái bị interrupt đang ném ra InterruptedException.',
+    'Khi caught InterruptedException, phải gọi Thread.currentThread().interrupt() để đặt lại cờ ngắt cho code bên ngoài (while loop) biết thread đã bị ngắt.'
+  ],
+  answer: `**Tóm tắt:** Worker task bắt {{InterruptedException}} từ {{Thread.sleep}} (hoặc {{BlockingQueue.take}}) nhưng **không gọi {{Thread.currentThread().interrupt()}}** để khôi phục cờ ngắt. Khi k8s rollout gọi {{executor.shutdown()}} rồi {{awaitTermination(60s)}}, hết hạn thì {{shutdownNow()}} interrupt worker threads, nhưng vì cờ ngắt bị xóa, vòng lặp {{while (!Thread.currentThread().isInterrupted())}} vẫn true, worker không bao giờ thoát -> awaitTermination hết hạn -> k8s gửi {{SIGKILL}} -> force kill pod -> mất dữ liệu thanh toán đang xử lý.
+
+### Nguyên nhân gốc
+
+~~~java
+// PaymentRetryWorker.java
+while (!Thread.currentThread().isInterrupted()) {
+    try {
+        Payment p = paymentService.nextPending(); // BlockingQueue.take()
+        paymentService.retry(p);
+        Thread.sleep(1000);
+    } catch (InterruptedException e) {
+        // BUG: nuốt exception, không khôi phục cờ ngắt
+        log.warn("Luồng bị ngắt, tiếp tục chạy", e);
+    }
+}
+~~~
+
+Cơ chế interrupt trong Java:
+
+1. {{Thread.interrupt()}} (hoặc {{executor.shutdownNow()}}) đặt cờ ngắt (= true) trên thread mục tiêu.
+
+2. Nếu thread đang nằm trong method gây chặn ({{Thread.sleep}}, {{Object.wait}}, {{BlockingQueue.take}}), JVM **xóa cờ ngắt** và ném {{InterruptedException}}.
+
+3. Nếu code bắt {{InterruptedException}} mà **không gọi {{Thread.currentThread().interrupt()}}**, cờ ngắt bị xóa vĩnh viễn. Code bên ngoài ({{while (!isInterrupted())}}) không biết thread đã bị ngắt -> tiếp tục chạy.
+
+### Dẫn chứng
+
+- **Jstack:** {{payment-retry-1..8}} {{TIMED_WAITING (sleeping)}} tại {{Thread.sleep}} (dòng 14). Không thread nào đang ném {{InterruptedException}} -> shutdown signal bị bỏ qua.
+- **K8s event:** {{TerminationGracePeriodExceeded}} -> pod bị {{SIGKILL}} sau 60s grace period (k8s-event-shutdown.yaml).
+- **Log:** hàng trăm dòng {{WARN ... Luồng bị ngắt, tiếp tục chạy}} (payment-app.log) -> interrupt exception được bắt nhưng cờ không được khôi phục.
+- **CPU thấp:** thread đang ch.sleep (không quay vòng), nhưng không thoát -> shutdown treo.
+
+### Cách sửa
+
+**Sửa ngay (hotfix):** khôi phục cờ ngắt trong catch block:
+
+~~~java
+} catch (InterruptedException e) {
+    Thread.currentThread().interrupt();  // KHÔI PHỤC cờ ngắt
+    throw new RuntimeException(e);       // hoặc return / break để thoát loop
+}
+~~~
+
+Hoặc đơn giản hơn, throw exception ra ngoài để loop kết thúc:
+
+~~~java
+} catch (InterruptedException e) {
+    Thread.currentThread().interrupt();
+    break;  // thoát while loop
+}
+~~~
+
+**Dài hạn (khuyên dùng):**
+
+- Quy tắc code review: **mọi catch (InterruptedException) phải gọi {{Thread.currentThread().interrupt()}}** hoặc ném exception ra ngoài. Cấm nuốt exception không xử lý.
+- Dùng {{try/finally}} để dọn tài nguyên khi bị interrupt.
+- Tránh pattern {{while (!isInterrupted())}} nếu có thể; dùng {{executor.shutdownNow()}} + {{awaitTermination()}} với timeout phù hợp.
+- Static analysis: Error Prone / SpotBugs rule cảnh báo catch InterruptedException không gọi interrupt().
+
+### Phòng ngừa
+
+- **Code review:** CẤM bắt {{InterruptedException}} không gọi {{Thread.currentThread().interrupt()}}. Mọi swallow exception phải có comment nêu rõ lý do.
+- **Static analysis:** rule détect catch block chỉ có log, không có interrupt() / throw / return / break.
+- **Observability:** metric pod termination time; alert khi pod bị SIGKILL do TerminationGracePeriodExceeded.
+- **Test:** viết test tích hợp mock shutdown, verify worker thoát trong < 5s sau khi interrupt.
+- **Chaos engineering:** inject interrupt vào worker, verify loop thoát đúng.
+
+> Senior tip: InterruptedException là cách JVM nói "thread này cần dừng ngay". Việc bắt exception rồi không gọi interrupt() (hoặc không ném ra ngoài) giống như tắt tiếng báo cháy: thread không biết mình đã bị yêu cầu dừng, tiếp tục chạy mãi, shutdown pod bị force-kill, mất dữ liệu. Luôn khôi phục cờ ngắt sau khi bắt InterruptedException.`,
+  rubric: [
+    'Chỉ ra đúng: InterruptedException bị nuốt (không gọi Thread.currentThread().interrupt()) -> cờ ngắt bị xóa -> while (!isInterrupted()) vẫn true -> worker không thoát -> awaitTermination hết hạn -> SIGKILL.',
+    'Trích dẫn artifact: jstack payment-retry-1..8 TIMED_WAITING tại Thread.sleep; k8s event TerminationGracePeriodExceeded/SIGKILL; log hàng trăm WARN "Luồng bị ngắt, tiếp tục chạy".',
+    'Đề xuất sửa: Thread.currentThread().interrupt() trong catch block, hoặc break/return để thoát loop; nêu quy tắc cấm nuốt InterruptedException.',
+    'Phòng ngừa: code review cấm nuốt exception, static analysis, metric pod termination, test shutdown graceful, chaos inject interrupt.'
+  ],
+  tags: ['interruptedexception', 'interrupt-flag', 'shutdown', 'graceful-shutdown', 'executor', 'thread-pool', 'k8s', 'sigkill', 'data-loss']
+}
 );
