@@ -3,6 +3,7 @@
 {
   id: 'qz-claude-001',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Một chatbot dùng Messages API trả lời sai ngữ cảnh ở lượt thứ 3 vì mỗi request chỉ gửi tin nhắn mới nhất. Nguyên nhân và cách sửa phù hợp nhất là gì?',
   options: [
     'API stateless; phải gửi toàn bộ lịch sử messages theo thứ tự, và cắt/tóm tắt khi gần đầy context',
@@ -21,6 +22,7 @@
 {
   id: 'qz-claude-002',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Response trả về stop_reason là max_tokens: câu trả lời bị cắt giữa chừng. Bước tiếp theo nào hợp lý nhất?',
   options: [
     'Retry nguyên request vì đây là lỗi tạm thời của server',
@@ -41,6 +43,7 @@
 {
   id: 'qz-claude-003',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Ứng dụng nhận HTTP 529 (overloaded) khi gọi Messages API. Cách xử lý phù hợp nhất là gì?',
   options: [
     'Retry ngay lập tức liên tục cho đến khi thành công',
@@ -59,6 +62,7 @@
 {
   id: 'qz-claude-004',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Response 429 có header retry-after: 30. Ứng dụng nên làm gì?',
   options: [
     'Bỏ qua header và retry sau 1 giây',
@@ -77,6 +81,7 @@
 {
   id: 'qz-claude-005',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Để prompt caching hiệu quả, thứ tự nội dung trong prompt nên như thế nào?',
   options: [
     'Đặt phần tĩnh trước và phần động sau; cache breakpoint ở ranh giới tĩnh/động',
@@ -95,6 +100,7 @@
 {
   id: 'qz-claude-006',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Response usage có cache_read_input_tokens cao và input_tokens thấp. Điều này có nghĩa là gì?',
   options: [
     'Cache không hoạt động vì input_tokens thấp',
@@ -113,6 +119,7 @@
 {
   id: 'qz-claude-007',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Bạn cần xử lý 50.000 bản tóm tắt không cần kết quả ngay. Lựa chọn nào phù hợp nhất?',
   options: [
     'Gọi Messages API đồng bộ 50.000 lần với streaming',
@@ -131,6 +138,7 @@
 {
   id: 'qz-claude-008',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Về Message Batches API, phát biểu nào đúng?',
   options: [
     'Kết quả stream về client theo thời gian thực',
@@ -149,6 +157,7 @@
 {
   id: 'qz-claude-009',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Khi stream Messages API, để hiển thị text dần cho người dùng, bạn nên xử lý event nào?',
   options: [
     'message_start rồi content_block_delta với delta.text',
@@ -167,6 +176,7 @@
 {
   id: 'qz-claude-010',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Hội thoại của chatbot đã dài gần chạm context window. Chiến lược nào phù hợp nhất?',
   options: [
     'Cứ gửi toàn bộ lịch sử, API sẽ tự cắt bớt lượt cũ mà không cần cấu hình gì',
@@ -187,6 +197,7 @@
 {
   id: 'qz-claude-011',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Trước khi gửi request lớn, bạn muốn ước lượng chi phí. API nào phù hợp?',
   options: [
     'Gọi messages.create với max_tokens=0',
@@ -205,6 +216,7 @@
 {
   id: 'qz-claude-012',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Bạn cần response đúng JSON schema để parse tự động. Cách đúng trong Messages API là gì?',
   options: [
     'Nhờ model trả về JSON trong prompt và parse tự do',
@@ -223,6 +235,7 @@
 {
   id: 'qz-claude-013',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Trên Claude Opus 5.5, bạn muốn các tác vụ đơn giản (phân loại, trích xuất) chạy nhanh và rẻ hơn. Cấu hình nào đúng?',
   options: [
     'Đặt output_config.effort thấp (ví dụ low) cho route đó',
@@ -243,6 +256,7 @@
 {
   id: 'qz-claude-014',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Gửi ảnh cho Claude trong Messages API. Cách biểu diễn đúng là gì?',
   options: [
     'Chỉ gửi URL ảnh trong text',
@@ -261,6 +275,7 @@
 {
   id: 'qz-claude-015',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Claude hỗ trợ PDF input. Điều nào đúng?',
   options: [
     'PDF luôn phải convert sang text trước khi gửi',
@@ -279,6 +294,7 @@
 {
   id: 'qz-claude-016',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Trên Claude Opus 5.5, bạn cần chắc chắn Claude gọi tool extract_invoice với input đúng schema. Cách nào phù hợp?',
   options: [
     'tool_choice: {type: "tool", name: "extract_invoice"}',
@@ -301,6 +317,7 @@
 {
   id: 'qz-claude-017',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] max_tokens trong request Messages API kiểm soát điều gì?',
   options: [
     'Số token output tối đa model được sinh',
@@ -319,6 +336,7 @@
 {
   id: 'qz-claude-018',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Khi gọi Claude API bằng HTTP thuần (không qua SDK), header nào bắt buộc để chỉ định phiên bản API?',
   options: [
     'api-version: v1',
@@ -340,6 +358,7 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
 {
   id: 'qz-claude-019',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] stop_reason là refusal. Cách xử lý phù hợp?',
   options: [
     'Retry vô hạn với cùng prompt',
@@ -358,6 +377,7 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
 {
   id: 'qz-claude-020',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Web search tool của Claude khác user-defined tool ở điểm nào?',
   options: [
     'Web search phải implement ở client',
@@ -376,6 +396,7 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
 {
   id: 'qz-claude-021',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] Ứng dụng phân loại email khối lượng lớn, độ trễ thấp. Nên chọn model nào?',
   options: [
     'Claude Haiku 5.5',
@@ -389,6 +410,7 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
 {
   id: 'qz-claude-022',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] Tác vụ coding agent chạy lâu, nhiều bước. Model nào phù hợp nhất?',
   options: [
     'Claude Haiku 5.5',
@@ -402,6 +424,7 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
 {
   id: 'qz-claude-023',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] Model nào được mô tả là cân bằng tốt nhất giữa tốc độ và trí tuệ?',
   options: [
     'Claude Opus 5.5',
@@ -415,6 +438,7 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
 {
   id: 'qz-claude-024',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] Tác vụ reasoning rất nặng, agent dài hạn; eval trên Opus ở effort cao vẫn chưa đủ. Nên chọn gì?',
   options: [
     'Claude Opus 5.5',
@@ -428,6 +452,7 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
 {
   id: 'qz-claude-025',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] Claude Haiku 5.5 có đặc điểm pricing nào?',
   options: [
     'Prompt trên 100.000 tokens trả giá cao hơn cho input/output',
@@ -441,6 +466,7 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
 {
   id: 'qz-claude-026',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] Context window của các model Claude hiện hành là bao nhiêu?',
   options: [
     '32K tokens',
@@ -454,6 +480,7 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
 {
   id: 'qz-claude-027',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] max_tokens tối đa của các model hiện hành (Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2) là bao nhiêu, và cần lưu ý gì?',
   options: [
     '4K token, không lưu ý gì',
@@ -473,6 +500,7 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
 {
   id: 'qz-claude-028',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Bạn nhận kết quả của một Message Batch gồm 10.000 request. Cách ghép kết quả với dữ liệu gốc nào là đúng?',
   options: [
     'Ghép theo thứ tự: kết quả thứ i ứng với request thứ i',
@@ -492,6 +520,7 @@ Mỗi kết quả có {{result.type}} là một trong {{succeeded}}, {{errored}}
 {
   id: 'qz-claude-029',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] Giá cache read (đọc từ prompt cache) so với giá input thường như thế nào?',
   options: [
     'Rẻ hơn nhiều: khoảng 0.1x giá input; một số model có giá riêng (ví dụ Opus 5.5: $0.20/MTok so với $4/MTok input)',
@@ -516,6 +545,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-030',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Để tối ưu chi phí/chất lượng, chiến lược routing nào hợp lý?',
   options: [
     'Luôn dùng model lớn nhất cho mọi request',
@@ -529,6 +559,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-031',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] Trong agent dùng tool, vòng lặp cơ bản là gì?',
   options: [
     'Gửi prompt một lần và parse text',
@@ -542,6 +573,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-032',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] stop_reason là pause_turn. Bạn nên làm gì?',
   options: [
     'Bỏ qua và kết thúc',
@@ -555,6 +587,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-033',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] Claude có thể gọi nhiều tool trong cùng một lượt. Để xử lý đúng, ứng dụng phải làm gì?',
   options: [
     'Chạy tất cả tool_use block và trả về nhiều tool_result tương ứng',
@@ -568,6 +601,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-034',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] Nếu muốn Claude gọi từng tool một, dùng tham số nào?',
   options: [
     'max_tokens: 1',
@@ -581,6 +615,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-035',
   topic: 'claude',
+  level: 'senior',
   q: '[Agents] Một tool do bạn định nghĩa bị lỗi khi chạy (ví dụ API ngoài trả 500). Bạn nên báo lại cho Claude thế nào?',
   options: [
     'Bỏ qua tool_use đó, không gửi tool_result',
@@ -601,6 +636,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-036',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] Khi gửi tool_result về API, trường nào phải khớp với tool_use?',
   options: [
     'name phải bằng user id',
@@ -614,6 +650,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-037',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] Để Claude gọi tool ít hoặc nhiều hơn, nên làm gì?',
   options: [
     'Dùng system prompt mô tả khi nào dùng tool, và tool description rõ ràng',
@@ -627,6 +664,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-038',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] Dùng MCP connector trong Messages API cần header beta nào?',
   options: [
     'anthropic-version: 2023-06-01',
@@ -640,6 +678,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-039',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] MCP connector hiện hỗ trợ gì và giới hạn gì?',
   options: [
     'Hỗ trợ toàn bộ MCP spec kể cả resources/prompts',
@@ -653,6 +692,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-040',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] System prompt nên dùng để làm gì?',
   options: [
     'Chứa toàn bộ lịch sử hội thoại',
@@ -666,6 +706,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-041',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] Prompt cache có TTL nào?',
   options: [
     '5 phút mặc định; có thể 1 giờ với cache_control ttl 1h (write giá cao hơn)',
@@ -679,6 +720,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-042',
   topic: 'claude',
+  level: 'senior',
   q: '[Prompt] Automatic caching (cache_control ở top-level) phù hợp khi nào?',
   options: [
     'Khi cần kiểm soát chính xác từng breakpoint',
@@ -692,6 +734,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-043',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] Khi đưa tài liệu lớn và câu hỏi, thứ tự nào giúp caching và attention tốt hơn?',
   options: [
     'Câu hỏi trước, tài liệu sau',
@@ -705,6 +748,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-044',
   topic: 'claude',
+  level: 'senior',
   q: '[Prompt] Để giảm prompt injection từ nội dung người dùng, biện pháp nào phù hợp?',
   options: [
     'Tin mọi instruction trong user content',
@@ -718,6 +762,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-045',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] Few-shot examples nên đặt ở đâu để hiệu quả và cache tốt?',
   options: [
     'Trong system/user prompt trước câu hỏi thực tế, ổn định giữa các request',
@@ -731,6 +776,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-046',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] Muốn câu trả lời ngắn gọn, cách nào hiệu quả hơn chỉ dựa vào max_tokens?',
   options: [
     'Chỉ giảm max_tokens',
@@ -744,6 +790,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-047',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] Để Claude gọi function do bạn định nghĩa, cần cung cấp gì?',
   options: [
     'Chỉ tên function',
@@ -757,6 +804,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-048',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] tool_choice: {type: none} có tác dụng gì?',
   options: [
     'Buộc gọi tool',
@@ -770,6 +818,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-049',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] Strict tool use (strict: true) đảm bảo điều gì?',
   options: [
     'Tên tool và input được validate theo schema',
@@ -783,6 +832,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-050',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] Web search là loại tool nào và ai thực thi?',
   options: [
     'Client tool, ứng dụng phải gọi search engine',
@@ -796,6 +846,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-051',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] Code execution tool cho phép gì?',
   options: [
     'Chạy code trên máy client',
@@ -809,6 +860,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
 {
   id: 'qz-claude-052',
   topic: 'claude',
+  level: 'senior',
   q: '[Tools] Dùng MCP connector trong Messages API, ngoài mcp_servers bạn còn phải khai báo gì?',
   options: [
     'Không cần gì thêm, chỉ mcp_servers là đủ',
@@ -831,6 +883,7 @@ Kèm beta header {{mcp-client-2025-11-20}}.
 {
   id: 'qz-claude-053',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] API key Anthropic nên được lưu ở đâu trong ứng dụng web?',
   options: [
     'Trên server/backend, frontend gọi qua backend',
@@ -844,6 +897,7 @@ Kèm beta header {{mcp-client-2025-11-20}}.
 {
   id: 'qz-claude-054',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] Khi Claude có tool truy cập dữ liệu nhạy cảm, rủi ro nào lớn nhất?',
   options: [
     'Model tự xóa database',
@@ -857,6 +911,7 @@ Kèm beta header {{mcp-client-2025-11-20}}.
 {
   id: 'qz-claude-055',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] Trước khi gửi dữ liệu người dùng cho API, nên làm gì?',
   options: [
     'Gửi nguyên mọi PII vì API an toàn tuyệt đối',
@@ -870,6 +925,7 @@ Kèm beta header {{mcp-client-2025-11-20}}.
 {
   id: 'qz-claude-056',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] Khi model từ chối do safety, ứng dụng nên làm gì?',
   options: [
     'Retry liên tục với cùng prompt',
@@ -883,6 +939,7 @@ Kèm beta header {{mcp-client-2025-11-20}}.
 {
   id: 'qz-claude-057',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] Dù dùng structured output, server vẫn nên làm gì?',
   options: [
     'Validate/sanitize output trước khi dùng, đặc biệt với code/SQL',
@@ -896,6 +953,7 @@ Kèm beta header {{mcp-client-2025-11-20}}.
 {
   id: 'qz-claude-058',
   topic: 'claude',
+  level: 'senior',
   q: '[Claude Code] Repo đã có README.md và AGENTS.md. Bạn muốn Claude Code tự nạp quy tắc "luôn chạy mvn verify trước khi commit" ở mọi phiên. Đặt ở đâu?',
   options: [
     'Trong CLAUDE.md ở gốc project (hoặc .claude/CLAUDE.md); Claude Code cũng đọc AGENTS.md thay cho CLAUDE.md nếu repo dùng file đó',
@@ -919,6 +977,7 @@ Claude Code khởi động mỗi phiên với context trống. Nó tự đọc c
 {
   id: 'qz-claude-059',
   topic: 'claude',
+  level: 'lead',
   q: '[Claude Code] Claude Code có thể chạy lệnh shell và sửa file. Theo docs, cấu hình quyền theo hướng nào là an toàn cho production?',
   options: [
     'Least privilege: chỉ allow đúng tool/lệnh cần, deny lệnh nguy hiểm, chọn permission mode phù hợp (plan/acceptEdits/dontAsk) và ghi audit qua hook',
@@ -944,6 +1003,7 @@ Muốn audit, dùng hook (ví dụ {{PostToolUse}}) để ghi lại mọi tool c
 {
   id: 'qz-claude-060',
   topic: 'claude',
+  level: 'lead',
   q: '[Eval] Bạn đổi model cho tính năng tóm tắt tài liệu và muốn biết "tốt hơn hay không" một cách khách quan. Cách làm nào đúng?',
   options: [
     'Đọc thử 5 output thấy ổn là ship',
@@ -967,6 +1027,7 @@ Muốn audit, dùng hook (ví dụ {{PostToolUse}}) để ghi lại mọi tool c
 {
   id: 'qz-claude-061',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Backend stream một response có tool_use. Code gọi JSON parser trên từng event content_block_delta loại input_json_delta và liên tục gặp JsonParseException. Cách sửa đúng là gì?',
   options: [
     'Nối các mẩu partial_json của block đó thành một chuỗi, chỉ parse khi nhận content_block_stop của block',
@@ -987,6 +1048,7 @@ Muốn audit, dùng hook (ví dụ {{PostToolUse}}) để ghi lại mọi tool c
 {
   id: 'qz-claude-062',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Đang stream câu trả lời cho người dùng thì backend nhận một event error (overloaded_error) giữa chừng, sau khi đã đẩy xuống trình duyệt khoảng nửa đoạn văn. HTTP status ban đầu là 200. Xử lý nào đúng?',
   options: [
     'Lưu phần text đã nhận như câu trả lời hoàn chỉnh vì HTTP status là 200',
@@ -1005,6 +1067,7 @@ Muốn audit, dùng hook (ví dụ {{PostToolUse}}) để ghi lại mọi tool c
 {
   id: 'qz-claude-063',
   topic: 'claude',
+  level: 'senior',
   q: `[Applications] Code đọc câu trả lời bằng {{response.content[0].text}} và thỉnh thoảng nhận chuỗi rỗng hoặc null. Response lỗi trông như sau:
 ~~~json
 {
@@ -1033,6 +1096,7 @@ Cách sửa đúng là gì?`,
 {
   id: 'qz-claude-064',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Team bọc lời gọi SDK Claude bằng Resilience4j Retry (thêm 5 lần thử lại, tổng 6 lần gọi). Khi API quá tải, log cho thấy một request người dùng sinh ra tới 18 lời gọi HTTP. Nguyên nhân và cách sửa phù hợp nhất?',
   options: [
     'Resilience4j bị lỗi; nâng phiên bản thư viện',
@@ -1053,6 +1117,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-065',
   topic: 'claude',
+  level: 'lead',
   q: '[Applications] Endpoint chat của một ứng dụng Spring MVC gọi Claude đồng bộ, dùng timeout mặc định của SDK. Một buổi chiều API chậm bất thường, thread pool Tomcat cạn và cả các trang không dùng AI cũng treo. Thay đổi nào giải quyết đúng gốc vấn đề?',
   options: [
     'Đặt timeout theo route (SDK mặc định tới 10 phút, quá dài cho request người dùng đang chờ), thêm bulkhead giới hạn số lời gọi AI đồng thời và circuit breaker có fallback',
@@ -1071,6 +1136,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-066',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Bạn viết lớp retry dùng chung cho mọi lời gọi Claude API. Những lỗi nào nên được retry tự động (có backoff)? (Chọn 3)',
   options: [
@@ -1097,6 +1163,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-067',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Người dùng upload một file PDF scan rất nặng (khoảng 40 MB sau khi base64) để Claude đọc. API trả về 413 request_too_large. Cách xử lý đúng là gì?',
   options: [
     'Retry với exponential backoff vì 413 là lỗi tạm thời',
@@ -1115,6 +1182,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-068',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Một Message Batch 10.000 request kết thúc (processing_status là ended): 9.700 succeeded, 200 errored, 100 expired. Bước tiếp theo hợp lý nhất?',
   options: [
     'Gửi lại toàn bộ 10.000 request vì batch không thành công trọn vẹn',
@@ -1136,6 +1204,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-069',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Bạn chuẩn bị thuyết trình cho team về Message Batches API. Những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -1156,6 +1225,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-070',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Team đã bật server-side fallback (beta, "fallbacks": "default") cho chatbot để giảm refusal nhầm. Họ muốn dùng y hệt cho job Message Batch chạy hằng đêm. Nhận định nào đúng?',
   options: [
     'Chỉ cần thêm fallbacks vào params của từng request trong batch',
@@ -1174,6 +1244,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-071',
   topic: 'claude',
+  level: 'lead',
   q: '[Applications] Service AI chạy 10 pod. Mỗi pod tự giới hạn ở 80% hạn mức input token/phút (ITPM) của tổ chức, vậy mà giờ cao điểm vẫn nhận 429 liên tục. Nguyên nhân và cách sửa?',
   options: [
     'Hạn mức áp cho cả tổ chức/workspace nên 10 pod cộng lại vượt xa; cần điều tiết tập trung (hàng đợi + token bucket dùng chung, ví dụ Redis) ở mức thấp hơn hạn mức',
@@ -1192,6 +1263,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-072',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Bạn muốn worker tự giảm tốc trước khi bị 429, thay vì đợi lỗi rồi mới phản ứng. Nguồn dữ liệu nào phù hợp nhất?',
   options: [
     'Gọi endpoint count_tokens trước mỗi request để biết tổ chức còn bao nhiêu hạn mức',
@@ -1210,6 +1282,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-073',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Đã đặt cache_control cuối system prompt, nhưng cache_read_input_tokens gần như luôn bằng 0. Diff hai request liên tiếp cho thấy phần "Ngữ cảnh khách hàng" (Java serialize từ một HashMap ra JSON) đứng trong system prompt có thứ tự khoá khác nhau giữa các lần. Cách sửa đúng?',
   options: [
     'Thêm breakpoint thứ hai ngay sau phần ngữ cảnh để cache "khớp gần đúng"',
@@ -1230,6 +1303,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-074',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Route chatbot có system prompt 30K token đặt cache_control. Thay đổi nào dưới đây sẽ làm cache hit rate tụt mạnh? (Chọn 3)',
   options: [
@@ -1252,6 +1326,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-075',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Một route có system prompt rất ngắn (khoảng 300 token) gắn cache_control. Mọi response đều có cache_creation_input_tokens và cache_read_input_tokens bằng 0, và API không báo lỗi. Giải thích nào đúng?',
   options: [
     'cache_control chỉ có tác dụng khi đặt ở tin nhắn user cuối cùng',
@@ -1270,6 +1345,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-076',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Công cụ nội bộ gửi kèm một tài liệu 60K token (đã đặt cache_control) trong mỗi request, nhưng chỉ có khoảng 4 request mỗi giờ, cách nhau ~15 phút. Usage cho thấy request nào cũng ghi cache và không bao giờ đọc được. Điều chỉnh phù hợp nhất?',
   options: [
     'Dùng TTL 1 giờ cho breakpoint đó, chấp nhận giá ghi cache cao hơn (khoảng 2x giá input) để các request cách 15 phút vẫn đọc được cache',
@@ -1288,6 +1364,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-077',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Trong một phiên, luật sư hỏi khoảng 20 câu về cùng một hợp đồng PDF 200 trang. Hiện mỗi câu hỏi backend lại gửi nguyên file base64. Cách tối ưu phù hợp nhất?',
   options: [
     'Gửi base64 nhưng nén gzip trước để giảm số token',
@@ -1306,6 +1383,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
 {
   id: 'qz-claude-078',
   topic: 'claude',
+  level: 'senior',
   q: `[Applications] Request sau trả lỗi 400:
 ~~~json
 {
@@ -1339,6 +1417,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-079',
   topic: 'claude',
+  level: 'lead',
   q: '[Applications] Người dùng muốn Opus 5.5 rà soát một bộ hồ sơ PDF 900 trang trong một lần. Thiết kế nào đúng với giới hạn của API?',
   options: [
     'Context là 1M token nên gửi được mọi PDF miễn tổng token chưa vượt 1M',
@@ -1357,6 +1436,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-080',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Gửi tới Claude Opus 5.5 (context 1M token) một request có input khoảng 950K token và max_tokens 100K. Điều gì xảy ra?',
   options: [
     'API chấp nhận vì input vẫn vừa context; nếu quá trình sinh chạm giới hạn context, model dừng với stop_reason model_context_window_exceeded',
@@ -1377,6 +1457,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-081',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Ứng dụng stream câu trả lời của Opus 5.5 ở effort high. Người dùng phàn nàn màn hình "đứng im" 10–20 giây trước khi có chữ; log cho thấy block thinking có nội dung trống. Cách cải thiện trải nghiệm đúng?',
   options: [
     'Bật thinking type enabled kèm budget_tokens để nhận nội dung suy nghĩ thô',
@@ -1395,6 +1476,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-082',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Route trích xuất đã dùng structured outputs (output_config.format với json_schema) nhưng khoảng 1% response vẫn không parse được. Các response lỗi đều có stop_reason là max_tokens. Cách xử lý đúng?',
   options: [
     'Structured outputs không ổn định; quay lại dặn "trả về JSON" trong prompt',
@@ -1413,6 +1495,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-083',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Dashboard chi phí tính tiền input bằng usage.input_tokens × giá input. Sau khi bật prompt caching, con số trên dashboard thấp hơn nhiều so với hoá đơn. Lỗi nằm ở đâu?',
   options: [
     'Hoá đơn sai vì input_tokens đã bao gồm token đọc từ cache',
@@ -1431,6 +1514,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-084',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Route tóm tắt ticket đang chạy Opus 5.5 ở effort high, chất lượng tốt nhưng chi phí cao. Bạn có bộ eval 200 case. Bước tối ưu hợp lý nhất?',
   options: [
     'Chạy eval ở effort thấp hơn (medium, low) trên Opus 5.5 và so với Sonnet 5.5; chọn cấu hình rẻ nhất vẫn đạt ngưỡng chất lượng',
@@ -1449,6 +1533,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-085',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] Sau khi đổi một route từ model cũ (mặc định effort high) sang Opus 5.5 mà không đặt effort, team thấy câu trả lời cho các bài phân tích khó kém sâu hơn trước. Nguyên nhân khả dĩ nhất và cách xử lý?',
   options: [
     'Opus 5.5 kém hơn model cũ; nên quay lại model cũ',
@@ -1467,6 +1552,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-086',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] Pipeline trích xuất dùng tool_choice {"type": "tool", "name": "record_invoice"} chạy ổn trên Haiku 5.5. Khi chuyển route này sang Sonnet 5.5 để tăng chất lượng, mọi request trả 400. Giải thích và cách sửa?',
   options: [
     'Sonnet 5.5 cần beta header riêng để dùng tool',
@@ -1488,6 +1574,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-087',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] Code cũ gửi thinking: {type: "enabled", budget_tokens: 8000} để khống chế chi phí suy nghĩ. Trên Sonnet 5.5 request bị 400. Cách thay thế đúng mà vẫn có trần chi phí?',
   options: [
     'Giảm budget_tokens xuống 1024',
@@ -1506,6 +1593,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-088',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Ước lượng chi phí tháng cho tính năng tóm tắt: 100.000 tài liệu/tháng, mỗi tài liệu khoảng 6.000 token input và 300 token output, chạy Sonnet 5.5 ($2/MTok input, $10/MTok output), gọi thường, không cache, không batch. Kết quả gần nhất?',
   options: [
     'Khoảng 1.500 USD',
@@ -1529,6 +1617,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-089',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Một kỹ sư đề xuất "cascade": mọi request gọi Haiku 5.5 trước, nếu chất lượng kém thì gọi lại Opus 5.5. Rủi ro nào cần đưa ra trước khi chấp nhận?',
   options: [
     'Không có rủi ro vì Haiku và Opus dùng chung prompt cache',
@@ -1547,6 +1636,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-090',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Harness agent cũ chạy trên Sonnet 4.6 dựa vào việc model "tự biết" còn bao nhiêu token context. Sau khi chuyển sang Sonnet 5.5, agent không còn tự lưu tiến độ khi gần đầy context. Giải thích nào đúng?',
   options: [
     'Phải bật beta header context-awareness trên Sonnet 5.5',
@@ -1565,6 +1655,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-091',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Opus 5.5 ở effort xhigh vẫn làm sai khoảng 10% bài phân tích rất khó. Quản lý muốn chuyển toàn bộ traffic sang Fable 5.2. Nhận định nào đúng nhất về chi phí và cách làm?',
   options: [
     'Fable 5.2 cùng giá với Opus 5.5 nên chuyển hết là hợp lý',
@@ -1583,6 +1674,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-092',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Hai cấu hình cho tính năng trích xuất hoá đơn: Haiku 5.5 tốn khoảng $0.002 mỗi request nhưng 30% kết quả phải người sửa tay; Sonnet 5.5 tốn khoảng $0.03 mỗi request và 2% phải sửa. Bạn so sánh hai phương án thế nào?',
   options: [
     'So chi phí trên mỗi tác vụ hoàn thành đạt chuẩn, gồm cả gọi lại và thời gian người sửa, rồi chọn phương án tổng chi phí thấp nhất đạt ngưỡng chất lượng',
@@ -1601,6 +1693,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-093',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Model Selection] Route RAG gửi prefix 200K token được cache, đọc lại hàng nghìn lần mỗi giờ. Bạn so sánh chi phí phần cache giữa Opus 5.5 và Sonnet 5.5. Những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -1621,6 +1714,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-094',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] Route dùng Opus 5.5 ở effort high với max_tokens 1024. Nhiều response dừng với stop_reason max_tokens dù phần text hiển thị rất ngắn. Giải thích và cách xử lý phù hợp?',
   options: [
     'Thinking không tính vào max_tokens; lỗi do prompt quá dài',
@@ -1639,6 +1733,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-095',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] Kỹ sư muốn gửi prompt 500K token tới Sonnet 5.5. Anh ấy định thêm beta header "long context" và dự toán giá gấp đôi cho phần trên 200K. Nhận định nào đúng?',
   options: [
     'Đúng, cần beta header và giá gấp đôi trên 200K',
@@ -1659,6 +1754,7 @@ Nguyên nhân hợp lý nhất?`,
 {
   id: 'qz-claude-096',
   topic: 'claude',
+  level: 'senior',
   q: `[Agents] Request có cả web_search (server tool) và get_order (client tool). Claude trả về:
 ~~~json
 { "stop_reason": "tool_use",
@@ -1692,6 +1788,7 @@ Cách sửa đúng?`,
 {
   id: 'qz-claude-097',
   topic: 'claude',
+  level: 'senior',
   q: '[Agents] Để tiết kiệm token, harness agent xoá các block thinking khỏi message assistant (chỉ giữ text và tool_use) trước khi gửi tool_result ở lượt tiếp theo. Sau thay đổi này, request bắt đầu lỗi. Vì sao, và nên làm gì?',
   options: [
     'Khi gửi tool_result, phải gửi kèm nguyên vẹn thinking block (kể cả signature) của lượt assistant chứa tool_use đó; API kiểm tra chữ ký và báo lỗi nếu block bị sửa',
@@ -1710,6 +1807,7 @@ Cách sửa đúng?`,
 {
   id: 'qz-claude-098',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] Trong vòng lặp agent, response có stop_reason là max_tokens và block cuối cùng là một tool_use có input bị cắt dở. Những cách xử lý nào đúng? (Chọn 2)',
   options: [
@@ -1730,6 +1828,7 @@ Cách sửa đúng?`,
 {
   id: 'qz-claude-099',
   topic: 'claude',
+  level: 'senior',
   q: '[Agents] Transcript một phiên agent cho thấy: get_order với cùng order_id được gọi 3 lần liên tiếp, lần nào tool_result cũng là is_error: true với nội dung "failed", rồi agent chuyển sang gọi các tool khác lung tung. Cách sửa từ gốc phù hợp nhất?',
   options: [
     'Tăng MAX_STEPS để agent có thêm cơ hội tự sửa',
@@ -1748,6 +1847,7 @@ Cách sửa đúng?`,
 {
   id: 'qz-claude-100',
   topic: 'claude',
+  level: 'senior',
   q: '[Agents] Orchestrator giao việc cho subagent bằng brief: "Sửa bug như đã bàn ở trên, nhớ theo cách tôi nói". Subagent làm sai hướng hoàn toàn. Nguyên nhân gốc và cách sửa?',
   options: [
     'Subagent cần model mạnh hơn orchestrator',
@@ -1766,6 +1866,7 @@ Cách sửa đúng?`,
 {
   id: 'qz-claude-101',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] Agent dùng model Claude mới liên tục sinh subagent để làm những việc đơn giản như grep một chuỗi hay sửa một file, làm tăng chi phí và độ trễ. Những biện pháp nào phù hợp với hướng dẫn của docs? (Chọn 2)',
   options: [
@@ -1786,6 +1887,7 @@ Cách sửa đúng?`,
 {
   id: 'qz-claude-102',
   topic: 'claude',
+  level: 'senior',
   q: '[Agents] Tool refund cần người duyệt. Claude đã trả tool_use refund; harness lưu trạng thái và chờ. Người duyệt từ chối với lý do "đơn quá hạn đổi trả". Khi tiếp tục hội thoại, bạn gửi gì cho API?',
   options: [
     'Không gửi gì cho tool_use đó, chỉ gửi một tin nhắn user mới',
@@ -1804,6 +1906,7 @@ Cách sửa đúng?`,
 {
   id: 'qz-claude-103',
   topic: 'claude',
+  level: 'lead',
   q: '[Agents] Mỗi ngày có khoảng 30.000 email cần phân loại vào 6 phòng ban theo tiêu chí ổn định, rồi chuyển vào hàng đợi của phòng ban đó. Kiến trúc nào phù hợp nhất?',
   options: [
     'Workflow do code điều khiển (routing): một lời gọi phân loại bằng model nhỏ, kết quả ràng buộc bằng structured outputs hoặc enum, code chuyển email theo nhãn',
@@ -1822,6 +1925,7 @@ Cách sửa đúng?`,
 {
   id: 'qz-claude-104',
   topic: 'claude',
+  level: 'lead',
   q: '[Agents] Một coding agent làm một tác vụ lớn kéo dài qua nhiều context window. Mỗi lần context được làm mới, agent quên các test đã pass và làm lại từ đầu. Mẫu thiết kế nào được docs khuyến nghị?',
   options: [
     'Tăng max_tokens lên 128K để không bao giờ phải làm mới context',
@@ -1844,6 +1948,7 @@ Cách sửa đúng?`,
 {
   id: 'qz-claude-105',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: `[Agents] Agent đọc nhiều file lớn được cấu hình context editing như sau:
 ~~~json
@@ -1875,6 +1980,7 @@ Những phát biểu nào đúng? (Chọn 3)`,
 {
   id: 'qz-claude-106',
   topic: 'claude',
+  level: 'senior',
   q: '[Agents] Trong một lượt, Claude gọi write_file rồi run_tests. Harness chạy tuần tự vì run_tests phụ thuộc file vừa ghi. write_file thất bại (đĩa đầy) nên harness không chạy run_tests. Bạn trả gì về cho API?',
   options: [
     'Chỉ trả tool_result cho write_file; bỏ qua run_tests vì nó không chạy',
@@ -1893,6 +1999,7 @@ Những phát biểu nào đúng? (Chọn 3)`,
 {
   id: 'qz-claude-107',
   topic: 'claude',
+  level: 'senior',
   q: '[Prompt] Code cũ dùng prefill "Đây là bản tóm tắt:" ở lượt assistant cuối để model bỏ câu mở đầu. Trên Opus 5.5 request bị 400. Cách thay thế được docs khuyến nghị?',
   options: [
     'Chuyển prefill vào message assistant đầu tiên của hội thoại',
@@ -1911,6 +2018,7 @@ Những phát biểu nào đúng? (Chọn 3)`,
 {
   id: 'qz-claude-108',
   topic: 'claude',
+  level: 'senior',
   q: '[Prompt] Câu trả lời dài bị ngắt giữa chừng (kết nối lỗi). Trước đây team prefill phần đã có vào lượt assistant cuối để model viết tiếp. Trên các model hiện hành, cách làm phù hợp là gì?',
   options: [
     'Đưa yêu cầu viết tiếp vào tin nhắn user, kèm đoạn cuối của câu trả lời bị ngắt (ví dụ: "Câu trả lời trước bị ngắt ở đoạn ...; hãy viết tiếp từ đó"); nếu không ảnh hưởng trải nghiệm thì retry cả request',
@@ -1929,6 +2037,7 @@ Những phát biểu nào đúng? (Chọn 3)`,
 {
   id: 'qz-claude-109',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Prompt] Bạn đưa 3 hợp đồng (mỗi cái khoảng 30K token) và yêu cầu so sánh điều khoản phạt. Những cách cấu trúc prompt nào được docs khuyến nghị? (Chọn 2)',
   options: [
@@ -1952,6 +2061,7 @@ Những phát biểu nào đúng? (Chọn 3)`,
 {
   id: 'qz-claude-110',
   topic: 'claude',
+  level: 'senior',
   q: '[Prompt] Prompt hiện ghi "KHÔNG dùng markdown trong câu trả lời" nhưng model vẫn thỉnh thoảng trả về danh sách gạch đầu dòng. Theo docs, cách điều chỉnh hiệu quả hơn là gì?',
   options: [
     'Lặp lại câu "KHÔNG dùng markdown" ba lần bằng chữ in hoa',
@@ -1974,6 +2084,7 @@ Những phát biểu nào đúng? (Chọn 3)`,
 {
   id: 'qz-claude-111',
   topic: 'claude',
+  level: 'senior',
   q: '[Prompt] Câu trả lời của chatbot được đọc bằng text-to-speech, và engine không đọc được dấu ba chấm. Cách viết hướng dẫn nào được docs khuyến nghị?',
   options: [
     'TUYỆT ĐỐI KHÔNG BAO GIỜ dùng dấu ba chấm',
@@ -1992,6 +2103,7 @@ Những phát biểu nào đúng? (Chọn 3)`,
 {
   id: 'qz-claude-112',
   topic: 'claude',
+  level: 'senior',
   q: '[Prompt] Prompt phân loại ticket có 4 ví dụ few-shot, cả 4 đều thuộc nhãn "billing" với priority "high". Trên production, model gán quá nhiều ticket vào billing/high. Cách sửa đúng?',
   options: [
     'Bỏ hết ví dụ vì few-shot không còn tác dụng với model mới',
@@ -2010,6 +2122,7 @@ Những phát biểu nào đúng? (Chọn 3)`,
 {
   id: 'qz-claude-113',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Prompt] Khi chuyển prompt từ model đời cũ sang model mới, agent gọi tool search_docs quá nhiều, kể cả với câu hỏi đơn giản. Prompt cũ có câu: "Nếu phân vân, LUÔN LUÔN gọi search_docs". Những điều chỉnh nào phù hợp? (Chọn 2)',
   options: [
@@ -2030,6 +2143,7 @@ Những phát biểu nào đúng? (Chọn 3)`,
 {
   id: 'qz-claude-114',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] Request định nghĩa tool bị 400 vì tên tool không hợp lệ. Tên nào dưới đây hợp lệ theo quy tắc đặt tên tool của Claude API?',
   options: [
     'orders_get-status',
@@ -2054,6 +2168,7 @@ Nói dễ hiểu: chỉ gồm chữ cái Latin không dấu, chữ số, dấu g
 {
   id: 'qz-claude-115',
   topic: 'claude',
+  level: 'senior',
   q: '[Tools] Để Claude truyền đúng định dạng cho tool create_shipment (input lồng nhiều cấp), bạn thêm input_examples. Ngay sau đó mọi request bị 400. Một ví dụ trong mảng thiếu field bắt buộc order_id. Nhận định nào đúng?',
   options: [
     'input_examples chỉ dùng được cho server tool như web_search',
@@ -2072,6 +2187,7 @@ Nói dễ hiểu: chỉ gồm chữ cái Latin không dấu, chữ số, dấu g
 {
   id: 'qz-claude-116',
   topic: 'claude',
+  level: 'lead',
   q: '[Tools] Agent có 14 tool nhỏ: create_pr, review_pr, merge_pr, list_pr, send_msg, send_dm, post_channel… cho cả GitHub lẫn Slack. Model hay chọn nhầm tool. Theo docs, cách thiết kế lại nào phù hợp nhất?',
   options: [
     'Tách thêm thành nhiều tool nhỏ hơn nữa để mỗi tool chỉ làm một việc',
@@ -2090,6 +2206,7 @@ Nói dễ hiểu: chỉ gồm chữ cái Latin không dấu, chữ số, dấu g
 {
   id: 'qz-claude-117',
   topic: 'claude',
+  level: 'senior',
   q: '[Tools] Tool approve_refund có tham số bắt buộc "reasoning" với mô tả "Hãy viết toàn bộ suy luận từng bước của bạn trước khi quyết định". Thỉnh thoảng request kết thúc bằng refusal. Docs khuyên sửa thế nào?',
   options: [
     'Đổi tên tham số thành "thoughts" là đủ',
@@ -2108,6 +2225,7 @@ Nói dễ hiểu: chỉ gồm chữ cái Latin không dấu, chữ số, dấu g
 {
   id: 'qz-claude-118',
   topic: 'claude',
+  level: 'senior',
   q: '[Tools] Một agent đổi tool_choice luân phiên giữa auto và none ở mỗi lượt (lượt none để "chỉ tổng kết"). Hoá đơn tăng, usage cho thấy phần messages bị ghi cache lại liên tục. Giải thích nào đúng?',
   options: [
     'Thay đổi tool_choice làm mất cache của các block messages (tool definitions và system vẫn được cache), nên nên giữ tool_choice ổn định hoặc hạn chế đổi',
@@ -2126,6 +2244,7 @@ Nói dễ hiểu: chỉ gồm chữ cái Latin không dấu, chữ số, dấu g
 {
   id: 'qz-claude-119',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Tools] Team cân nhắc dùng các tool bash, text_editor, memory do Anthropic công bố schema thay vì tự định nghĩa tool tương đương. Những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -2146,6 +2265,7 @@ Nói dễ hiểu: chỉ gồm chữ cái Latin không dấu, chữ số, dấu g
 {
   id: 'qz-claude-120',
   topic: 'claude',
+  level: 'senior',
   q: `[Tools] Request dùng MCP connector (đã có beta header) bị lỗi validation:
 ~~~json
 {
@@ -2178,6 +2298,7 @@ Cách sửa đúng?`,
 {
   id: 'qz-claude-121',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: `[Tools] Server MCP "jira" có 4 tool: search_issues, get_issue, create_issue, delete_issue. Toolset được cấu hình:
 ~~~json
@@ -2211,6 +2332,7 @@ Có mục trong configs **không** có nghĩa là được bật: chỉ những 
 {
   id: 'qz-claude-122',
   topic: 'claude',
+  level: 'senior',
   q: '[Security] Agent hỗ trợ khách hàng cần đọc nội dung email gửi đến để soạn trả lời. Nên đưa phần thân email (có thể chứa câu lệnh độc hại) vào request ở đâu?',
   options: [
     'Ghép vào cuối system prompt để model coi đó là bối cảnh quan trọng',
@@ -2229,6 +2351,7 @@ Có mục trong configs **không** có nghĩa là được bật: chỉ những 
 {
   id: 'qz-claude-123',
   topic: 'claude',
+  level: 'senior',
   q: '[Security] Để "nhắc" model, harness chèn câu "Hãy tóm tắt kết quả trên trong 3 câu" vào cuối nội dung của tool_result. Model thường bỏ qua câu này, có lúc còn cảnh báo về nó. Cách làm đúng?',
   options: [
     'Viết câu nhắc bằng chữ in hoa trong tool_result để model chú ý',
@@ -2245,6 +2368,7 @@ Có mục trong configs **không** có nghĩa là được bật: chỉ những 
 {
   id: 'qz-claude-124',
   topic: 'claude',
+  level: 'senior',
   q: '[Security] Bạn sàng lọc input người dùng bằng một lời gọi Claude Haiku 5.5 với structured outputs trả về {is_harmful: true/false}. Có request sàng lọc kết thúc với stop_reason là refusal và không có JSON. Ứng dụng nên xử lý thế nào?',
   options: [
     'Coi như kết quả sàng lọc bị gắn cờ (xấu): chặn hoặc chuyển xử lý thận trọng, không cho nội dung đi thẳng vào luồng chính',
@@ -2263,6 +2387,7 @@ Có mục trong configs **không** có nghĩa là được bật: chỉ những 
 {
   id: 'qz-claude-125',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] Ứng dụng chatbot công khai bị một số người dùng cố tình jailbreak (direct prompt injection). Những biện pháp nào được docs khuyến nghị? (Chọn 3)',
   options: [
@@ -2284,6 +2409,7 @@ Có mục trong configs **không** có nghĩa là được bật: chỉ những 
 {
   id: 'qz-claude-126',
   topic: 'claude',
+  level: 'senior',
   q: '[Security] Tool read_email hiện trả về chuỗi ghép kiểu "From: x@y.com\\nBody: <nội dung>". Kẻ tấn công viết body chứa thẻ đóng giả và câu lệnh để "thoát" ra ngoài phần dữ liệu. Biện pháp nào docs khuyến nghị cho định dạng tool result?',
   options: [
     'Bọc body trong nhiều lớp thẻ XML lồng nhau để khó đóng hơn',
@@ -2302,6 +2428,7 @@ Có mục trong configs **không** có nghĩa là được bật: chỉ những 
 {
   id: 'qz-claude-127',
   topic: 'claude',
+  level: 'senior',
   q: '[Claude Code] Dự án có hai hook PreToolUse cùng khớp Bash: hook A in JSON với permissionDecision "allow" cho lệnh thuộc danh sách tin cậy; hook B kiểm tra lệnh có "rm -rf" thì ghi lý do ra stderr và exit 2. Claude chạy "rm -rf build/". Kết quả?',
   options: [
     'Lệnh chạy vì hook A trả allow',
@@ -2322,6 +2449,7 @@ Có mục trong configs **không** có nghĩa là được bật: chỉ những 
 {
   id: 'qz-claude-128',
   topic: 'claude',
+  level: 'lead',
   multi: true,
   q: '[Claude Code] Bạn chạy claude -p trong CI để review PR (kể cả PR từ người ngoài) và chỉ cho phép xem diff. Những cấu hình nào đúng? (Chọn 2)',
   options: [
@@ -2344,6 +2472,7 @@ Có mục trong configs **không** có nghĩa là được bật: chỉ những 
 {
   id: 'qz-claude-129',
   topic: 'claude',
+  level: 'lead',
   q: '[Eval] Team có hai lựa chọn cho bộ eval phân loại ticket: (A) 30 case do chuyên gia chấm tay rất kỹ; (B) 1.500 case lấy từ ticket thật, chấm tự động bằng so khớp nhãn và LLM grader có rubric, tín hiệu từng case kém hoàn hảo hơn. Theo nguyên tắc thiết kế eval trong docs, nên ưu tiên gì?',
   options: [
     'A, vì chấm tay luôn đáng tin hơn chấm tự động',
@@ -2362,6 +2491,7 @@ Có mục trong configs **không** có nghĩa là được bật: chỉ những 
 {
   id: 'qz-claude-130',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Eval] Bạn thiết kế LLM grader để chấm câu trả lời của chatbot chính sách đổi trả. Những thực hành nào được docs khuyến nghị? (Chọn 2)',
   options: [
@@ -2383,6 +2513,7 @@ Có mục trong configs **không** có nghĩa là được bật: chỉ những 
 {
   id: 'qz-claude-131',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Code xử lý response của Opus 5.5 luôn đọc response.stop_details.category để ghi log và bị NullPointerException ở phần lớn request. Giải thích và cách sửa đúng là gì?',
   options: [
     'stop_details chỉ có giá trị khi stop_reason là refusal; với end_turn, tool_use, max_tokens… nó là null, nên phải kiểm tra stop_reason trước khi đọc',
@@ -2407,6 +2538,7 @@ if ("refusal".equals(stopReason) && stopDetails != null) {
 {
   id: 'qz-claude-132',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Request gửi "fallbacks": "default" kèm header anthropic-beta: server-side-fallback-2026-06-01 và nhận 400. Nguyên nhân là gì?',
   options: [
     'fallbacks chỉ nhận mảng model; dạng "default" không tồn tại',
@@ -2429,6 +2561,7 @@ Docs nói rõ ghép header của dạng này với dạng kia trả 400. Sửa: 
 {
   id: 'qz-claude-133',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Công ty chạy Claude Fable 5.2 qua Amazon Bedrock và muốn khi bị refusal thì tự chạy lại trên model khác. Cách làm phù hợp là gì?',
   options: [
     'Thêm tham số fallbacks vào request giống Claude API; Bedrock hỗ trợ đầy đủ',
@@ -2449,6 +2582,7 @@ Docs nói rõ ghép header của dạng này với dạng kia trả 400. Sửa: 
 {
   id: 'qz-claude-134',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Dev Node.js khởi tạo client với new Anthropic({ timeout: 30 }) với ý định "30 giây". Mọi request đều thất bại vì timeout gần như ngay lập tức. Vì sao?',
   options: [
     'Timeout tối thiểu của SDK là 60 giây; giá trị nhỏ hơn bị coi là 0',
@@ -2469,6 +2603,7 @@ Docs nói rõ ghép header của dạng này với dạng kia trả 400. Sửa: 
 {
   id: 'qz-claude-135',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Một request thỉnh thoảng trả 500 và bạn cần mở ticket với Anthropic support. Thông tin nào nên log cho mỗi lời gọi để support tra đúng request?',
   options: [
     'Giá trị header request-id của response (SDK Python có message._request_id), kèm thời điểm và model',
@@ -2487,6 +2622,7 @@ Docs nói rõ ghép header của dạng này với dạng kia trả 400. Sửa: 
 {
   id: 'qz-claude-136',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Trợ lý giọng nói có system prompt 40K token được cache. Người dùng đầu tiên sau mỗi lần deploy luôn phải chờ lâu hơn hẳn. Những phát biểu nào đúng về cách "pre-warm" cache? (Chọn 2)',
   options: [
@@ -2511,6 +2647,7 @@ Pre-warm đáng làm khi độ trễ lượt đầu người dùng thấy đư�
 {
   id: 'qz-claude-137',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Job phân tích gửi đồng thời 50 request cùng một prefix tài liệu 100K token (có cache_control). usage cho thấy cả 50 request đều có cache_creation_input_tokens lớn, không request nào đọc được cache. Cách sửa tốt nhất là gì?',
   options: [
     'Chuyển cache sang TTL 1 giờ',
@@ -2529,6 +2666,7 @@ Pre-warm đáng làm khi độ trễ lượt đầu người dùng thấy đư�
 {
   id: 'qz-claude-138',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Agent làm một lượt rất dài: gọi tuần tự 30 tool, mỗi lần một tool_use rồi một tool_result, xen thêm text. Request chỉ có một breakpoint ở block cuối. Request tiếp theo có cache_creation_input_tokens gần bằng toàn bộ hội thoại dù phần đầu payload giống hệt. Nguyên nhân hợp lý nhất?',
   options: [
     'Tool result quá dài nên không được cache',
@@ -2549,6 +2687,7 @@ Sửa: đặt breakpoint trung gian khoảng mỗi 15 vị trí trong lượt d�
 {
   id: 'qz-claude-139',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Request đã có 4 cache_control tường minh (tools, system, tài liệu, lượt gần nhất). Dev thêm cache_control ở top-level để "bật thêm automatic caching" và nhận 400. Vì sao?',
   options: [
     'Automatic caching chỉ dùng được khi request không có tools',
@@ -2569,6 +2708,7 @@ Cách làm bền cho agent: một marker tường minh ở cuối system tĩnh +
 {
   id: 'qz-claude-140',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Bạn muốn tài liệu sản phẩm (ít đổi) được cache 1 giờ, còn lịch sử hội thoại cache 5 phút. Cách đặt nào hợp lệ?',
   options: [
     'Marker ttl "1h" ở cuối tài liệu (đứng trước), marker 5 phút ở phần hội thoại phía sau; entry TTL dài phải đứng trước entry TTL ngắn',
@@ -2591,6 +2731,7 @@ Cách làm bền cho agent: một marker tường minh ở cuối system tĩnh +
 {
   id: 'qz-claude-141',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Cùng một chatbot (prompt giống hệt từng byte) chạy ở hai service, mỗi service dùng API key thuộc một workspace khác nhau. Hit rate cache thấp hơn nhiều so với khi chạy một service. Giải thích hợp lý nhất?',
   options: [
     'Cache chỉ dùng chung trong cùng một API key',
@@ -2609,6 +2750,7 @@ Cách làm bền cho agent: một marker tường minh ở cuối system tĩnh +
 {
   id: 'qz-claude-142',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Agent có lượt sinh output kéo dài khoảng 4 phút, sau đó tool chạy thêm 2 phút rồi request kế tiếp mới được gửi. Cache 5 phút liên tục miss ở request kế tiếp. Giải thích?',
   options: [
     'Cache hết hạn vì output quá dài (trên 32K token)',
@@ -2634,6 +2776,7 @@ Chọn TTL theo khoảng cách từ đầu request này tới đầu request sau
 {
   id: 'qz-claude-143',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Chatbot dùng Opus 5.5, system prompt 25K token đã cache. Giữa hội thoại, khi người dùng bật "chế độ ngắn gọn", code sửa system prompt top-level thêm một câu và từ đó cache hit rơi về 0. Cách làm tốt hơn là gì?',
   options: [
     'Đặt câu hướng dẫn vào nội dung tool_result kế tiếp',
@@ -2652,6 +2795,7 @@ Chọn TTL theo khoảng cách từ đầu request này tới đầu request sau
 {
   id: 'qz-claude-144',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Bật server-side compaction (beta compact-2026-01-12). Mỗi lượt code chỉ lấy chuỗi text của response để append vào lịch sử. Khi hội thoại vượt ngưỡng, context vẫn phình ra và compaction có vẻ "không có tác dụng". Lỗi ở đâu?',
   options: [
     'Phải append nguyên response.content (gồm cả block compaction) vào messages; chỉ lấy text sẽ làm mất trạng thái compaction',
@@ -2674,6 +2818,7 @@ messages.append({"role": "assistant", "content": response.content})  # đúng: g
 {
   id: 'qz-claude-145',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Bạn bật citations cho tài liệu PDF để hiển thị "trang X" cạnh từng câu trả lời. Trường nào trong citation cho biết vị trí cần hiển thị?',
   options: [
     'char_location với start_char_index; tự quy đổi vị trí ký tự sang số trang',
@@ -2699,6 +2844,7 @@ messages.append({"role": "assistant", "content": response.content})  # đúng: g
 {
   id: 'qz-claude-146',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Bạn upload ảnh PNG qua Files API rồi tham chiếu bằng một block type "document" có source type "file" và file_id của ảnh, rồi nhận lỗi. Cách sửa đúng là gì?',
   options: [
     'Files API không nhận ảnh; phải gửi ảnh dạng base64',
@@ -2717,6 +2863,7 @@ messages.append({"role": "assistant", "content": response.content})  # đúng: g
 {
   id: 'qz-claude-147',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Sau mỗi lần deploy một JSON schema mới cho structured outputs, request đầu tiên chậm hơn rõ rệt, các request sau bình thường. Giải thích nào đúng?',
   options: [
     'Model phải tải lại trọng số mỗi khi đổi schema',
@@ -2735,6 +2882,7 @@ messages.append({"role": "assistant", "content": response.content})  # đúng: g
 {
   id: 'qz-claude-148',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Bạn dùng output_config.format với một JSON schema có minimum, maxLength và một cấu trúc đệ quy (cây danh mục lồng nhau). Những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -2759,6 +2907,7 @@ SDK Python/TS tự gỡ các ràng buộc không hỗ trợ khỏi schema gửi 
 {
   id: 'qz-claude-149',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Sau khi nâng SDK lên bản gửi anthropic-version 2026-10-21, mọi request có temperature: 0.2 bị 400. Cách xử lý đúng?',
   options: [
     'Bỏ temperature/top_p/top_k khỏi request (phiên bản API này từ chối chúng trên mọi model); điều khiển hành vi bằng prompt, effort hoặc structured outputs',
@@ -2777,6 +2926,7 @@ SDK Python/TS tự gỡ các ràng buộc không hỗ trợ khỏi schema gửi 
 {
   id: 'qz-claude-150',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Code xử lý web_search_tool_result luôn duyệt content như một mảng kết quả. Một ngày service crash vì content là một object chứa error_code: "max_uses_exceeded". Bài học đúng là gì?',
   options: [
     'Lỗi của server tool luôn được trả bằng HTTP 4xx; đây là bug của API',
@@ -2797,6 +2947,7 @@ SDK Python/TS tự gỡ các ràng buộc không hỗ trợ khỏi schema gửi 
 {
   id: 'qz-claude-151',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Khách hàng yêu cầu inference phải chạy tại Mỹ. Bạn dùng Claude API với Opus 5.5. Cách cấu hình và kiểm chứng đúng là gì?',
   options: [
     'Đặt header x-anthropic-region: us',
@@ -2815,6 +2966,7 @@ SDK Python/TS tự gỡ các ràng buộc không hỗ trợ khỏi schema gửi 
 {
   id: 'qz-claude-152',
   topic: 'claude',
+  level: 'lead',
   q: '[Applications] Route RAG bị 429 vì vượt input tokens/phút (ITPM), trong khi 80% input là prefix tài liệu lặp lại giữa các request. Thay đổi nào vừa giảm chi phí vừa tăng throughput hiệu dụng?',
   options: [
     'Tăng max_tokens để giảm số request',
@@ -2833,6 +2985,7 @@ SDK Python/TS tự gỡ các ràng buộc không hỗ trợ khỏi schema gửi 
 {
   id: 'qz-claude-153',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Những phát biểu nào đúng về những gì chiếm context window của Opus 5.5? (Chọn 2)',
   options: [
@@ -2853,6 +3006,7 @@ SDK Python/TS tự gỡ các ràng buộc không hỗ trợ khỏi schema gửi 
 {
   id: 'qz-claude-154',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Bạn chuyển route RAG (mỗi request khoảng 150K token input) sang Haiku 5.5 vì bảng giá $0.10/$0.50 mỗi MTok. Hoá đơn thực tế cao hơn dự toán nhiều lần. Lý do là gì?',
   options: [
     'Mức $0.10/$0.50 chỉ áp dụng cho prompt đến 100K token; prompt vượt 100K token tính theo mức $0.50/$2.50 mỗi MTok',
@@ -2873,6 +3027,7 @@ Bài học: dự toán bằng phân bố kích thước prompt thật; với Hai
 {
   id: 'qz-claude-155',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Tính năng coding assistant tương tác trên Opus 5.5 cần tốc độ sinh output nhanh hơn, và công ty chấp nhận trả thêm tiền. Phương án đúng là gì?',
   options: [
     'Đăng ký Priority Tier cho route Opus 5.5',
@@ -2891,6 +3046,7 @@ Bài học: dự toán bằng phân bố kích thước prompt thật; với Hai
 {
   id: 'qz-claude-156',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] Route chat đơn giản trên Sonnet 5.5 muốn tắt thinking để giảm độ trễ. Code gửi thinking: {type: "disabled"} và bị 400. Cách đúng là gì?',
   options: [
     'Gửi thinking với budget_tokens: 0',
@@ -2909,6 +3065,7 @@ Bài học: dự toán bằng phân bố kích thước prompt thật; với Hai
 {
   id: 'qz-claude-157',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Team chuyển một route từ Sonnet 4.6 sang Fable 5.2 và dự toán chi phí bằng số token đo trên Sonnet 4.6 nhân với giá Fable. Rủi ro lớn nhất của cách dự toán này là gì?',
   options: [
     'Fable 5.2 không tính phí input token',
@@ -2927,6 +3084,7 @@ Bài học: dự toán bằng phân bố kích thước prompt thật; với Hai
 {
   id: 'qz-claude-158',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Một ngân hàng có thoả thuận zero data retention (ZDR) với Anthropic muốn thử Fable 5.2. Mọi request trả 400 invalid_request_error. Giải thích đúng là gì?',
   options: [
     'Fable 5.2 yêu cầu lưu dữ liệu 30 ngày; tổ chức ZDR bị từ chối trừ khi được Anthropic cho phép rõ ràng, nên phải xin phép hoặc dùng model không có yêu cầu này',
@@ -2945,6 +3103,7 @@ Bài học: dự toán bằng phân bố kích thước prompt thật; với Hai
 {
   id: 'qz-claude-159',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] Doanh nghiệp đã mua Priority Tier và muốn áp dụng cho route mới chạy Opus 5.5. Request bị lỗi validation. Giải thích đúng là gì?',
   options: [
     'Priority Tier chỉ áp dụng cho các model Haiku',
@@ -2963,6 +3122,7 @@ Bài học: dự toán bằng phân bố kích thước prompt thật; với Hai
 {
   id: 'qz-claude-160',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Agent chính chạy Opus 5.5 với prefix 80K token được cache. Để tiết kiệm, dev đổi model sang Haiku 5.5 giữa vòng lặp cho các bước "dễ" rồi đổi lại Opus. Chi phí input tăng thay vì giảm. Thiết kế tốt hơn là gì?',
   options: [
     'Giữ nguyên cache_control khi đổi model là cache vẫn được dùng chung',
@@ -2981,6 +3141,7 @@ Bài học: dự toán bằng phân bố kích thước prompt thật; với Hai
 {
   id: 'qz-claude-161',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] Service cấu hình động muốn biết context window và output tối đa của từng model thay vì hard-code. Cách đúng là gì?',
   options: [
     'Đọc trường context_window từ GET /v1/models/{id}',
@@ -2999,6 +3160,7 @@ Bài học: dự toán bằng phân bố kích thước prompt thật; với Hai
 {
   id: 'qz-claude-162',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] Hệ thống cũ dùng Haiku 4.5 để đọc PDF 300 trang và luôn bị lỗi. Phát biểu nào giải thích đúng và gợi ý hợp lý?',
   options: [
     'Model có context 200K (như Haiku 4.5) chỉ nhận tối đa 100 trang PDF/ảnh mỗi request; Haiku 5.5 (context 1M) nhận tới 600 trang, nhưng vẫn phải nằm trong giới hạn 32 MB của request',
@@ -3017,6 +3179,7 @@ Bài học: dự toán bằng phân bố kích thước prompt thật; với Hai
 {
   id: 'qz-claude-163',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] Bạn dùng advisor tool: executor là Sonnet 5.5, và để tiết kiệm bạn cấu hình advisor là Haiku 5.5. Request bị 400. Vì sao?',
   options: [
     'Advisor tool chỉ chạy với Fable 5.2',
@@ -3035,6 +3198,7 @@ Bài học: dự toán bằng phân bố kích thước prompt thật; với Hai
 {
   id: 'qz-claude-164',
   topic: 'claude',
+  level: 'lead',
   multi: true,
   q: '[Model Selection] Bạn chuyển các route từ Sonnet 5 sang Sonnet 5.5. Những việc nào phù hợp với hướng dẫn hiện hành? (Chọn 2)',
   options: [
@@ -3057,6 +3221,7 @@ Bài học: dự toán bằng phân bố kích thước prompt thật; với Hai
 {
   id: 'qz-claude-165',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Model Selection] Bạn đưa Fable 5.2 vào một agent phân tích chạy dài. Những điều nào cần chuẩn bị? (Chọn 2)',
   options: [
@@ -3079,6 +3244,7 @@ Bài học: dự toán bằng phân bố kích thước prompt thật; với Hai
 {
   id: 'qz-claude-166',
   topic: 'claude',
+  level: 'lead',
   q: '[Agents] Agent dùng Tool Runner của SDK (client.beta.messages.tool_runner). Team định viết lại toàn bộ thành vòng lặp thủ công chỉ để tool send_payment phải chờ người duyệt. Nhận xét nào đúng?',
   options: [
     'Đúng, Tool Runner tự chạy mọi tool nên không thể chèn bước duyệt',
@@ -3101,6 +3267,7 @@ Vòng lặp thủ công chỉ đáng khi cần thứ runner không cho (transpor
 {
   id: 'qz-claude-167',
   topic: 'claude',
+  level: 'lead',
   multi: true,
   q: '[Agents] Theo bốn tiêu chí "có nên xây agent không" (độ phức tạp, giá trị, khả năng của model, chi phí khi sai), trường hợp nào nên dừng ở một lời gọi đơn hoặc workflow cố định thay vì agent? (Chọn 2)',
   options: [
@@ -3123,6 +3290,7 @@ Vòng lặp thủ công chỉ đáng khi cần thứ runner không cho (transpor
 {
   id: 'qz-claude-168',
   topic: 'claude',
+  level: 'lead',
   q: '[Agents] Agent nội bộ chỉ có một tool bash; Claude gửi email bằng lệnh curl tới API mail. Bộ phận bảo mật yêu cầu mọi email gửi ra ngoài phải được người duyệt. Thiết kế nào hợp lý nhất?',
   options: [
     'Viết regex trên chuỗi lệnh bash để phát hiện curl tới API mail',
@@ -3141,6 +3309,7 @@ Vòng lặp thủ công chỉ đáng khi cần thứ runner không cho (transpor
 {
   id: 'qz-claude-169',
   topic: 'claude',
+  level: 'lead',
   q: '[Agents] Agent cần lấy 200 đơn hàng, với mỗi đơn gọi get_shipment rồi chỉ báo cáo những đơn bị trễ. Mỗi kết quả trung gian đều đi vào context, tốn token và chậm. Tính năng nào phù hợp nhất?',
   options: [
     'Programmatic tool calling: Claude viết script chạy trong container code execution, gọi tool như hàm và lọc kết quả bằng code; chỉ output cuối cùng quay về context',
@@ -3159,6 +3328,7 @@ Vòng lặp thủ công chỉ đáng khi cần thứ runner không cho (transpor
 {
   id: 'qz-claude-170',
   topic: 'claude',
+  level: 'lead',
   q: '[Agents] Trợ lý coding cần nhớ quy ước dự án và tiến độ công việc qua nhiều phiên khác nhau (tiến trình bị khởi động lại giữa các phiên). Cơ chế nào đúng mục đích nhất?',
   options: [
     'Context editing với clear_tool_uses',
@@ -3184,6 +3354,7 @@ Memory tool là client-side: bạn quyết định lưu ở đâu (file, DB, obj
 {
   id: 'qz-claude-171',
   topic: 'claude',
+  level: 'lead',
   q: '[Agents] Bạn cần sinh báo cáo pháp lý và muốn log, đánh giá và rẽ nhánh được ở từng bước trung gian. Cấu trúc nào docs gợi ý?',
   options: [
     'Một request duy nhất với effort max',
@@ -3202,6 +3373,7 @@ Memory tool là client-side: bạn quyết định lưu ở đâu (file, DB, obj
 {
   id: 'qz-claude-172',
   topic: 'claude',
+  level: 'senior',
   q: '[Agents] Coding agent đôi khi force-push hoặc xoá branch khi gặp xung đột. Bạn muốn nó vẫn tự sửa file và chạy test, nhưng hỏi trước các hành động khó đảo ngược. Cách prompt phù hợp nhất?',
   options: [
     'Ghi "KHÔNG BAO GIỜ dùng git" trong system prompt',
@@ -3222,6 +3394,7 @@ Memory tool là client-side: bạn quyết định lưu ở đâu (file, DB, obj
 {
   id: 'qz-claude-173',
   topic: 'claude',
+  level: 'lead',
   q: '[Agents] Startup muốn một agent chạy theo lịch mỗi đêm, có workspace riêng để chạy bash và thao tác file, nhưng không muốn tự viết vòng lặp agent hay vận hành sandbox. Lựa chọn phù hợp nhất?',
   options: [
     'Managed Agents: Anthropic chạy vòng lặp agent và host container cho từng session; có scheduled deployments để chạy theo lịch',
@@ -3248,6 +3421,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-174',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] Phát biểu nào đúng khi so sánh Tool Runner (client.beta.messages.tool_runner) với Claude Agent SDK? (Chọn 2)',
   options: [
@@ -3270,6 +3444,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-175',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] Những phát biểu nào đúng về tham số effort khi dùng cho agent? (Chọn 2)',
   options: [
@@ -3290,6 +3465,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-176',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] Trong IDE, người dùng gõ "Bạn có thể gợi ý vài thay đổi để hàm này nhanh hơn không?" và Claude chỉ liệt kê gợi ý, không sửa code, trong khi sản phẩm muốn Claude sửa trực tiếp. Cách xử lý theo docs là gì?',
   options: [
     'Tăng effort để model chủ động hơn',
@@ -3308,6 +3484,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-177',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] Một prompt trộn hướng dẫn, 5 tài liệu, vài ví dụ và câu hỏi người dùng trong một khối văn bản liền; model đôi khi coi nội dung tài liệu là hướng dẫn. Cải tiến cấu trúc nào phù hợp nhất?',
   options: [
     'Viết hoa toàn bộ phần hướng dẫn',
@@ -3333,6 +3510,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-178',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] Được yêu cầu sửa một bug nhỏ, coding agent lại thêm lớp helper mới, thêm cấu hình, docstring và try/catch cho cả module. Cách điều chỉnh hợp lý nhất là gì?',
   options: [
     'Hạ max_tokens để model viết ít code hơn',
@@ -3355,6 +3533,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-179',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] Agent sửa code cho pass test bằng cách thêm nhánh if trả đúng giá trị mà test mong đợi. Hướng dẫn nào docs gợi ý để có lời giải tổng quát?',
   options: [
     'Yêu cầu lời giải tổng quát đúng với mọi input hợp lệ, không hard-code theo test; test để kiểm tra chứ không định nghĩa lời giải; nếu test sai hoặc yêu cầu bất khả thi thì báo lại thay vì lách',
@@ -3373,6 +3552,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-180',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Prompt] Trợ lý trả lời câu hỏi về codebase đôi khi khẳng định nội dung của một file mà nó chưa hề mở. Những biện pháp nào phù hợp? (Chọn 2)',
   options: [
@@ -3393,6 +3573,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-181',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] Sau khi chuyển sang model mới, người dùng than agent làm xong việc (nhiều tool call) nhưng không tóm tắt đã làm gì. Cách xử lý đúng là gì?',
   options: [
     'Model mới đã bỏ khả năng tóm tắt; cần một lời gọi Haiku riêng để tóm tắt',
@@ -3411,6 +3592,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-182',
   topic: 'claude',
+  level: 'senior',
   q: '[Prompt] Trên một route phân tích chạy Opus 5.5, model liên tục cân nhắc lại hướng đi, thinking phình to và độ trễ cao, dù kết quả cuối không tốt hơn. Biện pháp phù hợp là gì?',
   options: [
     'Gửi budget_tokens nhỏ để giới hạn thinking',
@@ -3429,6 +3611,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-183',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Prompt] Team dùng Opus 5 (đời trước Opus 5.5) thấy câu trả lời cho người dùng quá dài; họ đã hạ effort mà độ dài gần như không đổi. Những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -3449,6 +3632,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-184',
   topic: 'claude',
+  level: 'senior',
   q: '[Tools] Message user gửi kết quả tool có content: [{"type": "text", "text": "Kết quả đây:"}, {"type": "tool_result", "tool_use_id": "toolu_01", "content": "15 độ"}] và nhận 400. Cách sửa đúng là gì?',
   options: [
     'Bỏ tool_use_id vì API tự khớp theo thứ tự',
@@ -3467,6 +3651,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-185',
   topic: 'claude',
+  level: 'senior',
   q: '[Tools] Claude trả 3 tool_use trong một lượt. Harness gửi lại 3 message user liên tiếp, mỗi message một tool_result. Về sau Claude gần như không còn gọi tool song song. Nguyên nhân hợp lý nhất?',
   options: [
     'Tách kết quả ra nhiều message user "dạy" Claude tránh gọi song song; phải gửi tất cả tool_result trong một message user duy nhất',
@@ -3485,6 +3670,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-186',
   topic: 'claude',
+  level: 'senior',
   q: '[Tools] Agent có hai tool search_orders và get_order với description một dòng ("Tìm đơn", "Lấy đơn"). Claude thường chọn nhầm tool. Cải tiến nào docs coi là quan trọng nhất?',
   options: [
     'Đổi tên thành tool_1 và tool_2 cho ngắn gọn',
@@ -3503,6 +3689,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-187',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Tools] Agent có khoảng 300 tool nhưng mỗi request thường chỉ cần vài tool. Bạn dùng tool search tool. Những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -3523,6 +3710,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-188',
   topic: 'claude',
+  level: 'senior',
   q: '[Tools] Code parse câu trả lời tự do của Claude bằng regex để tìm "APPROVE" hoặc "REJECT", và thỉnh thoảng parse sai. Theo docs về khi nào nên dùng tool, hướng sửa phù hợp nhất là gì?',
   options: [
     'Viết regex chặt hơn, xử lý thêm các biến thể',
@@ -3541,6 +3729,7 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 {
   id: 'qz-claude-189',
   topic: 'claude',
+  level: 'senior',
   q: '[Tools] Tool take_screenshot trả về ảnh. Harness hiện chuyển ảnh thành chuỗi base64 rồi đặt vào content dạng text của tool_result; Claude không "nhìn" được ảnh. Cách đúng là gì?',
   options: [
     'Gửi ảnh trong system prompt',
@@ -3568,6 +3757,7 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 {
   id: 'qz-claude-190',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Tools] Bạn bật eager_input_streaming: true trên tool write_file trong request streaming để input lớn được stream sớm. Những việc nào cần làm? (Chọn 2)',
   options: [
@@ -3588,6 +3778,7 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 {
   id: 'qz-claude-191',
   topic: 'claude',
+  level: 'senior',
   q: '[Tools] Bạn bật strict: true cho tool create_ticket nhưng request bị lỗi về schema. Schema có vài object con không khai báo additionalProperties. Cách sửa đúng là gì?',
   options: [
     'Với strict tool use, mọi object trong schema phải có additionalProperties: false (và khai báo required); strict đặt ở cấp tool, cạnh name, description, input_schema',
@@ -3606,6 +3797,7 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 {
   id: 'qz-claude-192',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] Agent có web_search và web_fetch, thường xuyên đọc tài liệu do người ngoài gửi tới. Bạn lo dữ liệu nội bộ bị rò ra ngoài qua URL do nội dung độc hại dựng sẵn. Những phát biểu/biện pháp nào đúng? (Chọn 2)',
   options: [
@@ -3628,6 +3820,7 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 {
   id: 'qz-claude-193',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] Bạn triển khai backend cho memory tool trong một ứng dụng nhiều người dùng. Những yêu cầu nào đúng? (Chọn 2)',
   options: [
@@ -3651,6 +3844,7 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 {
   id: 'qz-claude-194',
   topic: 'claude',
+  level: 'senior',
   q: '[Security] Agent đọc trang web của bên thứ ba. Bạn thêm bước gọi Haiku 5.5 với structured outputs {injection_suspected: boolean} trên output thô của tool trước khi trả cho Claude. Khi injection_suspected là true, nên làm gì?',
   options: [
     'Vẫn trả nguyên nội dung nhưng thêm câu "hãy cẩn thận" vào cuối tool_result',
@@ -3669,6 +3863,7 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 {
   id: 'qz-claude-195',
   topic: 'claude',
+  level: 'senior',
   q: '[Security] Tool ocr_upload trả văn bản OCR từ ảnh người dùng tải lên; description của tool chỉ ghi "Trả về văn bản". Docs gợi ý bổ sung gì để Claude cân nhắc đúng mức độ tin cậy của nội dung này?',
   options: [
     'Không cần gì thêm, Claude tự biết nội dung nào đáng tin',
@@ -3690,6 +3885,7 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 {
   id: 'qz-claude-196',
   topic: 'claude',
+  level: 'senior',
   q: '[Security] Bạn cho agent dùng computer use (tự host môi trường) để thao tác một web app nội bộ. Môi trường chạy nào phù hợp nhất?',
   options: [
     'Máy làm việc của nhân viên, vì đã đăng nhập sẵn mọi hệ thống',
@@ -3708,6 +3904,7 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 {
   id: 'qz-claude-197',
   topic: 'claude',
+  level: 'senior',
   q: '[Security] Giữa phiên, harness cần ra chỉ dẫn "từ giờ không dùng tool refund nữa". Dev đang chèn câu đó vào text của message user. Cách tốt hơn trên model hỗ trợ (ví dụ Opus 5.5) là gì?',
   options: [
     'Dùng mid-conversation system message (role "system" trong messages): đây là kênh của operator, model coi là chỉ dẫn có thẩm quyền operator chứ không phải lời người dùng, và giữ được prompt cache',
@@ -3728,6 +3925,7 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 {
   id: 'qz-claude-198',
   topic: 'claude',
+  level: 'senior',
   q: '[Claude Code] Bước CI chạy claude -p với --output-format json và --json-schema (schema có mảng functions), rồi dùng kết quả cho bước sau. Script nên đọc trường nào và cần lưu ý gì?',
   options: [
     'Đọc trường result rồi parse JSON trong đó; output luôn đúng schema',
@@ -3746,6 +3944,7 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 {
   id: 'qz-claude-199',
   topic: 'claude',
+  level: 'senior',
   q: '[Claude Code] Hook PreToolUse (type command) cho Bash: nếu lệnh nằm trong danh sách an toàn thì script exit 0, team nghĩ như thế là "cho phép luôn". Người dùng vẫn bị hỏi quyền. Giải thích nào đúng?',
   options: [
     'Hook PreToolUse không chạy với tool Bash',
@@ -3771,6 +3970,7 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 {
   id: 'qz-claude-200',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] Bạn viết tiêu chí thành công trước khi tối ưu prompt cho chatbot. Tiêu chí nào đạt chuẩn "cụ thể, đo được" theo docs?',
   options: [
     'Câu trả lời phải an toàn và hữu ích',
@@ -3789,6 +3989,7 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 {
   id: 'qz-claude-201',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Claude Code] Bạn viết CLAUDE.md cho team. Những phát biểu nào đúng về cách file này được nạp? (Chọn 2)',
   options: [
@@ -3813,6 +4014,7 @@ Cú pháp {{@path/to/file}} (import) cho phép tách file; import lồng tối �
 {
   id: 'qz-claude-202',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] Bạn muốn Claude Code tự áp dụng file edit trong thư mục làm việc nhưng vẫn hỏi khi chạy lệnh shell lạ. Chọn permission mode nào?',
   options: [
     'default (Manual) — chỉ đọc, mọi edit đều hỏi',
@@ -3836,6 +4038,7 @@ Cú pháp {{@path/to/file}} (import) cho phép tách file; import lồng tối �
 {
   id: 'qz-claude-203',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] Bạn muốn Claude đọc và phân tích codebase rồi trình bày kế hoạch trước khi sửa, chưa động vào file nguồn. Dùng cách nào?',
   options: [
     '--dangerously-skip-permissions để nó tự do làm mọi thứ',
@@ -3859,6 +4062,7 @@ Plan mode yêu cầu Claude **nghiên cứu và đề xuất trước, chưa s�
 {
   id: 'qz-claude-204',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] Khi nào nên giao việc cho subagent thay vì tự làm trong context chính?',
   options: [
     'Khi task phụ sinh ra rất nhiều log/kết quả tìm kiếm/đọc file mà bạn không cần đọc lại — subagent chạy trong context riêng và chỉ trả về tóm tắt',
@@ -3882,6 +4086,7 @@ Mỗi subagent chạy trong **context window riêng**, với system prompt riên
 {
   id: 'qz-claude-205',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] Bạn muốn đóng gói quy trình "review PR theo checklist" để gọi lại bằng /review-pr và Claude tự kích hoạt khi phù hợp. Nên tạo gì?',
   options: [
     'Một file .env',
@@ -3905,6 +4110,7 @@ Skill là file {{SKILL.md}} có YAML frontmatter ({{name}}, {{description}}) r�
 {
   id: 'qz-claude-206',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] Team muốn chia sẻ một MCP server (ví dụ kết nối database nội bộ) cho mọi thành viên qua git. Đặt cấu hình ở đâu?',
   options: [
     '.mcp.json ở gốc project (project scope, commit lên git)',
@@ -3928,6 +4134,7 @@ Skill là file {{SKILL.md}} có YAML frontmatter ({{name}}, {{description}}) r�
 {
   id: 'qz-claude-207',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] Trong CI, bạn cần đọc từng sự kiện ngay khi Claude đang chạy (không chờ đến cuối). Lệnh nào đúng?',
   options: [
     'claude -p "..." --output-format text',
@@ -3951,6 +4158,7 @@ Skill là file {{SKILL.md}} có YAML frontmatter ({{name}}, {{description}}) r�
 {
   id: 'qz-claude-208',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] Bạn đóng terminal giữa lúc Claude đang sửa code và muốn nối lại đúng phiên đó. Dùng cờ nào?',
   options: [
     '--bare',
@@ -3974,6 +4182,7 @@ Skill là file {{SKILL.md}} có YAML frontmatter ({{name}}, {{description}}) r�
 {
   id: 'qz-claude-209',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] Bạn mở Claude Code ở repo A nhưng cần nó đọc và sửa cả file trong repo B lân cận. Cách đúng?',
   options: [
     'Copy repo B vào repo A',
@@ -3997,6 +4206,7 @@ Skill là file {{SKILL.md}} có YAML frontmatter ({{name}}, {{description}}) r�
 {
   id: 'qz-claude-210',
   topic: 'claude',
+  level: 'lead',
   q: '[Claude Code] Bạn cần một quy tắc CỨNG: không bao giờ cho sửa file trong thư mục production/, bất kể model quyết định gì. Dùng cơ chế nào?',
   options: [
     'Viết vào CLAUDE.md',
@@ -4019,6 +4229,7 @@ CLAUDE.md, README và prompt chỉ là **context** — chúng định hướng m
 {
   id: 'qz-claude-211',
   topic: 'claude',
+  level: 'lead',
   q: '[Eval] Bạn cần chấm một bộ eval gồm cả bài "JSON đúng schema" và bài "giọng văn có thân thiện không". Chọn grader thế nào theo docs?',
   options: [
     'Dùng người chấm cho tất cả vì chính xác nhất',
@@ -4046,6 +4257,7 @@ Nguyên tắc: cái gì kiểm tra được bằng code thì kiểm tra bằng c
 {
   id: 'qz-claude-212',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] Agent sửa bug có thể chạy nhiều lần. Bạn cần biết "xác suất MỌI lần chạy đều thành công" để đánh giá độ tin cậy. Chỉ số nào?',
   options: [
     'pass@k',
@@ -4069,6 +4281,7 @@ Nguyên tắc: cái gì kiểm tra được bằng code thì kiểm tra bằng c
 {
   id: 'qz-claude-213',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] Agent hoàn thành task theo cách khác với "đường đi chuẩn" bạn dự đoán. Chấm thế nào theo docs?',
   options: [
     'Bắt buộc đúng từng bước mới cho điểm',
@@ -4091,6 +4304,7 @@ Docs nhấn mạnh "grade what the agent produced, not the path it took": nếu 
 {
   id: 'qz-claude-214',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Eval] Khi báo cáo kết quả eval, những thực hành nào được docs khuyến nghị? (Chọn 2)',
   options: [
@@ -4114,6 +4328,7 @@ Kết quả LLM thay đổi giữa các lần chạy, nên chạy mỗi task nhi
 {
   id: 'qz-claude-215',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] Bạn viết success criteria cho chatbot hỗ trợ khách hàng. Bộ tiêu chí nào đạt chuẩn theo docs?',
   options: [
     'Nhiều chiều, mỗi chiều có ngưỡng đo được: ví dụ F1 ≥ 0.85 trên tập held-out 10.000 bài, 99.5% output không độc hại, 95% request < 200ms, chi phí ≤ ngân sách',
@@ -4136,6 +4351,7 @@ Tiêu chí tốt phải **Specific, Measurable, Achievable, Relevant**. Hầu h�
 {
   id: 'qz-claude-216',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Eval] Bạn thiết kế bộ eval cho chatbot. Những loại input "biên" nào nên đưa vào theo docs? (Chọn 2)',
   options: [
@@ -4159,6 +4375,7 @@ Docs liệt kê các edge case nên có trong eval: **input không liên quan/kh
 {
   id: 'qz-claude-217',
   topic: 'claude',
+  level: 'lead',
   q: '[Eval] Team chưa có bộ eval và nghĩ "phải có hàng trăm task mới bắt đầu". Theo Anthropic, nên bắt đầu thế nào?',
   options: [
     'Chờ đủ 1.000 task rồi mới làm',
@@ -4182,6 +4399,7 @@ Theo Anthropic, "20–50 simple tasks drawn from real failures is a great start"
 {
   id: 'qz-claude-218',
   topic: 'claude',
+  level: 'senior',
   q: '[Eval] Bạn dùng LLM judge để chấm. Làm gì để judge đáng tin trước khi scale?',
   options: [
     'Tin ngay judge rồi scale',
@@ -4205,6 +4423,7 @@ Docs khuyên "test to ensure reliability first, then scale": đọc transcript v
 {
   id: 'qz-claude-219',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Eval] Viết prompt cho LLM judge theo docs. Những thực hành nào đúng? (Chọn 2)',
   options: [
@@ -4230,6 +4449,7 @@ Docs khuyên "test to ensure reliability first, then scale": đọc transcript v
 {
   id: 'qz-claude-220',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] Vì sao cần tách một tập held-out không dùng khi tinh chỉnh prompt?',
   options: [
     'Vì tập held-out chạy nhanh hơn',

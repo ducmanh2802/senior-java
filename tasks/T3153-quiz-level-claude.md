@@ -1,6 +1,6 @@
 # T3153 — Gắn độ khó (level) cho mọi câu trắc nghiệm trong quiz-claude.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/quiz-claude.js`
 
@@ -32,3 +32,21 @@ Nhiệm vụ: gắn `level: 'mid' | 'senior' | 'lead'` cho **MỌI** câu trong 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số câu mid / senior / lead và các câu đã đổi so với gợi ý (vài ví dụ kèm lý do).
 
 ## Notes
+
+Đã gắn `level` cho toàn bộ 220/220 câu (chỉ thêm/sửa field `level`, không đụng q/options/answer/explain, không thêm/xoá câu).
+
+Phân bố cuối: **mid 69 (31%) · senior 117 (53%) · lead 34 (16%)** — nằm trong khoảng mục tiêu 30/50/20 (±10%). Heuristic ban đầu cho 45/44/10 (quá nhiều mid, quá ít lead) vì nó chỉ đo độ dài + từ khoá; đã đọc từng câu và tự chấm lại.
+
+Nguyên tắc chấm: mid = một khái niệm/API/lệnh, đọc code ngắn; senior = cơ chế bên trong, debug/tuning, sự cố production, nhiều yếu tố tương tác, câu (Chọn N) khó; lead = quyết định kiến trúc/trade-off/chi phí/vận hành quy mô lớn/migration/rủi ro tổ chức.
+
+Ví dụ câu đã đổi so với gợi ý heuristic:
+- qz-claude-059 (least privilege + deny/ask/allow + audit cho production): senior → **lead** (quyết định kiến trúc bảo mật, vận hành).
+- qz-claude-060 (xây bộ eval có success criteria + regression): mid → **lead** (chiến lược đo lường, không phải định nghĩa).
+- qz-claude-065 (timeout theo route + bulkhead + circuit breaker): mid → **lead** (thiết kế chịu lỗi quy mô lớn).
+- qz-claude-170 (memory tool vs compaction vs context editing): mid → **lead** (chọn cơ chế quản lý context qua nhiều phiên).
+- qz-claude-021 (chọn Haiku cho phân loại khối lượng lớn): lead → **mid** (chỉ là chọn model theo một tiêu chí, không phải trade-off kiến trúc).
+- qz-claude-028 (ghép kết quả batch theo custom_id): mid → **senior** (cơ chế, thứ tự không đảm bảo — bẫy production).
+- qz-claude-114 (regex tên tool hợp lệ): giữ **mid** (một quy tắc cú pháp).
+
+Nghiệm thu: `node --check js/data/quiz-claude.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` (các cảnh báo còn lại là có sẵn từ trước, thuộc topic khác / related-index cũ, không liên quan file này). KHÔNG commit.
+Reviewed-by: kilo (T3153R)
