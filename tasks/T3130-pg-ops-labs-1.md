@@ -1,8 +1,10 @@
 # T3130 — PostgreSQL vận hành: 2 debug lab (sql) vào labs-sql.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/labs-sql.js`
+
+Notes: Đã thêm lab-sql-080 (PITR khôi phục DELETE thiếu WHERE, base backup + WAL archive + pg_waldump) và lab-sql-081 (replica lag 40p read-after-write, pg_stat_replication + synchronous commit) vào js/data/labs-sql.js, chèn trước dòng `);` cuối file. Đã chạy build-light-index.js, build-related-index.js, validate.js → OK.
 
 Track "PostgreSQL vận hành cho backend dev" (người dùng yêu cầu 12/2026): lab thực chiến về vận hành DB mà backend Senior phải xử lý được. Thêm **2 debug lab** vào `js/data/labs-sql.js` theo schema AGENTS.md mục 10 (`category: 'sql'`, id `lab-sql-NNN` nối tiếp lớn nhất), đọc các lab đã có để không trùng ý. Artifact phải **giống thật và tự nhất quán** (log PostgreSQL 15/16 đúng định dạng, `pg_stat_*` view thật, `EXPLAIN (ANALYZE, BUFFERS)`, output `patronictl list`, `pg_stat_replication`, cấu hình postgresql.conf…), timestamp/LSN/số liệu khớp giữa các artifact và `answer`.
 
@@ -22,3 +24,4 @@ Chủ đề:
 ## Nghiệm thu
 `node --check js/data/labs-sql.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → `OK — không có lỗi.` KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
+Reviewed-by: kilo (T3130R)

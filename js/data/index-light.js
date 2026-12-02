@@ -3973,6 +3973,8 @@ window.DATA_INDEX = {
     ["lab-sql-077","sql","Deadlock khi job điều chỉnh số dư theo lô lặp HashMap: hai request cùng ví nhưng thứ tự khoá khác nhau","senior"],
     ["lab-sql-078","sql","Tắt autovacuum cho bảng nóng để giảm tải: statistics đóng băng 2 tháng, planner ước 120 dòng, thực tế 1,8M","senior"],
     ["lab-sql-079","sql","Autovacuum chạy liên tục nhưng bị throttle bởi cost limit: n_dead_tup không về 0, bảng phình, query chậm dần","senior"],
+    ["lab-sql-080","sql","Sai lệnh DELETE thiếu WHERE xóa hàng trong bảng chính, khôi phục bằng PITR trước khi transaction commit","senior"],
+    ["lab-sql-081","sql","Replica lag 40 phan dam gia read-after-write: app doc tu replica nhan du lieu cu, khach khong thay don hang vua dat","senior"],
     ["lab-incident-001","incident","Ngân hàng đối tác chậm, cả luồng thanh toán sập và khách bị trừ tiền hai lần","senior"],
     ["lab-incident-002","incident","Flash sale 12:00: retry không backoff biến 2,400 request thành 27,000 request mỗi giây","senior"],
     ["lab-incident-003","incident","Consumer hạch toán đứng hình: lag Kafka 1.6 triệu, rebalance liên tục","senior"],

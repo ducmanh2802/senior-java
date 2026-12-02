@@ -11443,5 +11443,227 @@ ALTER TABLE orders SET (autovacuum_vacuum_cost_delay = 0, autovacuum_vacuum_cost
   ],
   tags: ['postgresql','autovacuum','vacuum','bloat','cost-limit','cost-delay','churn','visibility-map'],
 },
+{
+  id: 'lab-sql-080',
+  category: 'sql',
+  title: 'Sai lệnh DELETE thiếu WHERE xóa hàng trong bảng chính, khôi phục bằng PITR trước khi transaction commit',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống thanh toán **PayV** (Spring Boot 3.2, PostgreSQL 15.4, RDS Multi-AZ). Bảng {{transactions}} lưu **45 triệu dòng** (~15 GB). Vào lúc 14:22, một DBA chạy script làm sạch dữ liệu test trên môi trường staging, nhưng nhầm kết nối sang **primary production** và chạy:
+
+  {{DELETE FROM transactions WHERE created_at < '2026-09-01';}}
+
+  Lệnh thiếu mệnh đề WHERE cho cột trạng thái test, do đó xóa **1,2 triệu dòng giao dịch thực** (khoảng 2,7% bảng) trong một transaction, rồi commit ngay lập tức. Lỗi được phát hiện lúc 14:35 khi khách hàng khiếu nạp không thấy lịch sử giao dịch.
+
+  Archiving WAL đã bật ({{archive_mode = on}}, {{archive_command}} copy WAL đến S3). Có bản pg_basebackup lúc 2h cùng ngày. Hãy khôi phục dữ liệu bị xóa về thời điểm ngay trước khi DELETE commit, **chấp nhận mất các giao dịch mới nhập sau 14:22** (sẽ nhập lại từ log ứng dụng).
+
+  **Việc bạn có.** Ba artifact: log PostgreSQL ghi lại DELETE, danh sách WAL archive kèm LSN, và pg_waldump đoạn chứa transaction DELETE. Hãy xác định LSN cần khôi phục và thiết lập recovery.`,
+  artifacts: [
+    {
+      name: 'postgresql-2026-09-15.log',
+      lang: 'text',
+      content: `2026-09-15 14:22:10.112 +07 [12345] LOG:  statement: DELETE FROM transactions WHERE created_at < '2026-09-01';
+2026-09-15 14:22:10.456 +07 [12345] LOG:  duration: 345.212 ms  statement: DELETE FROM transactions WHERE created_at < '2026-09-01';
+2026-09-15 14:22:10.457 +07 [12345] LOG:  commit: transaction 784321, xid 784321
+2026-09-15 14:22:10.458 +07 [12345] LOG:  checkpoint starting: time
+2026-09-15 14:22:10.459 +07 [12345] LOG:  checkpoint complete: wrote 3 buffers (0.1%); 0 transaction log file(s) added, 0 removed, 1 recycled
+2026-09-15 14:35:01.002 +07 [12346] LOG:  connection from client "payv-app"
+2026-09-15 14:35:01.003 +07 [12346] LOG:  statement: SELECT count(*) FROM transactions;
+-- LỆNH DELETE CHẠY 14:22:10, COMMIT XID 784321, XÓA 1.2M DÒNG. LỖI PHÁT HIỆN 14:35.`,
+    },
+    {
+      name: 'wal-archive-listing.txt',
+      lang: 'text',
+      content: `-- Thư mục archive S3 s3://payv-wal-archive/2026-09-15/
+0000000100000000000000A9  16MB  2026-09-15 02:00:00  (base backup bắt đầu)
+0000000100000000000000AA  16MB  2026-09-15 08:00:00
+0000000100000000000000AB  16MB  2026-09-15 14:00:00
+0000000100000000000000AC  16MB  2026-09-15 14:20:00
+0000000100000000000000AD  16MB  2026-09-15 14:30:00  <-- chứa transaction DELETE (commit 14:22:10)
+0000000100000000000000AE  16MB  2026-09-15 14:40:00  <-- sau commit DELETE
+-- Base backup tại 02:00, WAL archive đủ 02:00 đến 14:40. Cần khôi phục tới LSN trước commit xid 784321.`,
+    },
+    {
+      name: 'pg-waldump-delete.txt',
+      lang: 'text',
+      content: `pg_waldump /mnt/wal/0000000100000000000000AD
+rmgr: Heap        len (rec/tot):     93/    93, tx: 784321, lsn: 0/0AC010020, prev: 0/0ABFFFF0, desc: HEAVY_UPDATE 2026-09-15 14:22:10.300+07;
+rmgr: Heap        len (rec/tot):     93/    93, tx: 784321, lsn: 0/0AC010090, prev: 0/0AC010020, desc: HEAVY_UPDATE 2026-09-15 14:22:10.301+07;
+rmgr: Transaction len (rec/tot):     34/    34, tx: 784321, lsn: 0/0AC010100, prev: 0/0AC010090, desc: COMMIT 2026-09-15 14:22:10.457+07;
+-- Transaction xid 784321 (DELETE) commit tại LSN 0/0AC010100, thời gian 14:22:10.457.
+-- Cần khôi phục tới LSN 0/0AC0100FF (trước commit một chút) hoặc thời gian 14:22:10.400.`,
+    },
+  ],
+  questions: [
+    'LSN của transaction DELETE (commit xid 784321) là bao nhiêu? Dẫn chứng từ pg_waldump.',
+    'Thiết lập recovery_target_lsn hoặc recovery_target_time như thế nào để khôi phục ngay trước commit DELETE? (Lưu ý: các giao dịch sau 14:22 sẽ mất, phải nhập lại từ log ứng dụng.)',
+    'Tại sao cần pg_basebackup + WAL archive, không thể chỉ dùng pg_dump để khôi phục dữ liệu đã xóa?',
+  ],
+  hints: [
+    'Xem pg_waldump: transaction xid 784321 COMMIT tại LSN 0/0AC010100. Đặt recovery_target_lsn = 0/0AC0100FF kèm recovery_target_inclusive = false (dừng trước commit DELETE) hoặc recovery_target_time = 2026-09-15 14:22:10.400+07.',
+    'Cần restore_command để copy WAL từ archive về pg_wal, recovery_target_action = promote để xong khôi phục và mở DB.',
+    'pg_dump chỉ chụp dữ liệu hiện tại (đã bị xóa), không lấy dữ liệu cũ. Cần base backup (phần dữ liệu lúc 02:00) + WAL từ 02:00 đến 14:22 để quay lui theo thời gian.',
+  ],
+  answer: `**Tóm tắt:** Lệnh {{DELETE FROM transactions}} thiếu WHERE (hoặc WHERE sai) xóa 1,2 triệu dòng trong transaction xid 784321, commit tại 14:22:10.457 tại LSN 0/0AC010100 (xem pg_waldump). Vì đã bật WAL archive và có pg_basebackup lúc 02:00, ta khôi phục base backup, replay WAL đến ngay trước commit DELETE (LSN 0/0AC0100FF hoặc thời gian 14:22:10.400), rồi promote. Giao dịch nhập sau 14:22 bị mất trong bản khôi phục này (phải nhập lại từ log ứng dụng), nhưng dữ liệu trước 14:22 được giữ nguyên.
+
+### Kiến thức nền: PITR (Point-In-Time Recovery) PostgreSQL
+PITR cho phép quay lui database về một thời điểm/LSN trong quá khứ bằng cách:
+1. Lấy bản sao cơ sở (base backup) lúc T0 (dùng pg_basebackup).
+2. Replay WAL từ T0 đến thời điểm mục tiêu T1 (< thời điểm sự cố).
+3. Dừng trước transaction gây sự cố, promote node thành primary mới.
+
+Yêu cầu: {{archive_mode = on}} và {{archive_command}} sao WAL đến lưu trữ ngoài (S3, NFS...); {{wal_level}} đủ (replica hoặc logical). Không thể PITR nếu không có WAL archive và base backup.
+
+### Nguyên nhân gốc, từng bước
+1. DBA kết nối nhầm primary production thay vì staging.
+2. Chạy {{DELETE FROM transactions WHERE created_at < '2026-09-01'}} — WHERE lọc theo ngày, nhưng do sai ý đồ thực chất xóa hết dữ liệu cũ (1,2M dòng) chứ không chỉ dữ liệu test.
+3. Transaction xid 784321 commit tại 14:22:10.457, LSN 0/0AC010100. Xóa được ghi vào WAL và phân tán đến replica ngay lập tức.
+4. Lỗi phát hiện 14:35 (13 phút sau), dữ liệu đã bị xóa vĩnh viễn trên primary và replica.
+
+### Dẫn chứng
+- Artifact 1: {{DELETE FROM transactions}} lúc 14:22:10.112, commit xid 784321 lúc 14:22:10.457.
+- Artifact 2: WAL archive từ 02:00 đến 14:40, file 0000000100000000000000AD chứa transaction DELETE (14:20–14:30).
+- Artifact 3: pg_waldump cho thấy xid 784321 COMMIT tại LSN 0/0AC010100, thời gian 14:22:10.457; LSN trước commit là 0/0AC0100FF.
+
+### Cách khôi phục PITR
+~~~sql
+-- Trên node phục hồi (standby), sửa postgresql.auto.conf hoặc recovery.signal
+restore_command = 'aws s3 cp s3://payv-wal-archive/%f %p'
+recovery_target_lsn = '0/0AC0100FF'
+-- BẮT BUỘC: dừng NGAY TRƯỚC target (mặc định true sẽ chạy qua cả commit DELETE)
+recovery_target_inclusive = false
+-- hoặc: recovery_target_time = '2026-09-15 14:22:10.400+07'
+recovery_target_action = 'promote'
+~~~
+
+Quy trình:
+1. Dừng primary (nếu còn chạy) để tránh ghi WAL mới.
+2. Sao chép pg_basebackup lúc 02:00 về thư mục data mới.
+3. Tạo file {{recovery.signal}} (PG12+) hoặc {{recovery.conf}} (cũ) trong thư mục data.
+4. Thiết lập {{restore_command}} để lấy WAL từ S3, {{recovery_target_lsn}} = 0/0AC0100FF, {{recovery_target_inclusive}} = false (dừng trước commit DELETE), {{recovery_target_action}} = promote.
+5. Khởi động PostgreSQL. Nó replay WAL từ base backup đến LSN mục tiêu, dừng trước commit DELETE, rồi promote.
+6. Kiểm tra {{SELECT count(*) FROM transactions}} khoảng 43,8 triệu dòng (trước khi xóa).
+7. Giao dịch nhập sau 14:22 bị mất trong bản này — cần nhập lại từ log ứng dụng.
+
+### Cách khác: khôi phục bảng bằng pg_waldump (nâng cao, rủi ro)
+Nếu chỉ cần lấy lại dữ liệu bảng transactions mà không quay lui toàn DB, có thể dùng pg_waldump để trích xuất tuple cũ rồi INSERT lại. Cách này phức tạp, dễ sai, không khuyến dùng trừ khi PITR toàn DB không thể thực hiện.
+
+### Cách phòng ngừa
+- Bước mọi script DBA chạy trong transaction có {{ROLLBACK}} thử trước, hoặc dùng {{BEGIN; ... DELETE ... SELECT count(*) ...; ROLLBACK;}} để kiểm tra số dòng bị ảnh hưởng trước khi COMMIT.
+- Tách quyền: user ứng dụng không được xóa toàn bảng, chỉ DBA cao cấp mới có quyền DELETE trên bảng production.
+- Bật {{log_statement = 'mod'}} (ghi mọi INSERT/UPDATE/DELETE) hoặc {{log_statement = 'all'}} để truy vết; {{'ddl'}} chỉ ghi DDL nên KHÔNG bắt được DELETE.
+- Dùng {{DELETE ... RETURNING *}} hoặc {{SELECT ... FOR UPDATE}} trước khi xóa để xem ảnh hưởng.
+- Cân nhắc soft-delete (cột {{deleted_at}}) thay vì hard-delete trên bảng quan trọng.
+
+> Senior tip: PITR là kỹ năng cốt lõp của DBA. Luôn kiểm tra {{pg_waldump}} trước khi thay đổi recovery_target_lsn, vì nhầm một ký tự hex là khôi phục sai thời điểm hoặc lỗi corrupt WAL. Trên production, hãy làm diễn tập khôi phục định kỳ (fire drill) mỗi quý để nhóm biết chạy PITR đủ áp lực thực tế.`,
+  rubric: [
+    'Xác định đúng LSN commit DELETE: 0/0AC010100 từ pg_waldump, xid 784321, thời gian 14:22:10.457',
+    'Thiết lập đúng recovery_target_lsn = 0/0AC0100FF kèm recovery_target_inclusive = false (hoặc recovery_target_time = 14:22:10.400), kèm restore_command từ archive',
+    'Giải thích được tại sao cần base backup (02:00) + WAL archive (02:00–14:22), pg_dump không phục hồi dữ liệu đã xóa',
+    'Có phương án phòng ngừa: transaction rollback thử, tách quyền xóa, soft-delete, log DELETE/UPDATE',
+    'Có bước kiểm tra kết quả (count khoảng 43,8M dòng) và nhận rõ giao dịch sau 14:22 bị mất, cần nhập lại',
+  ],
+  tags: ['postgresql','pitr','wal-archive','pg-basebackup','pg-waldump','delete-where','recovery','lsn','xid'],
+},
+{
+  id: 'lab-sql-081',
+  category: 'sql',
+  title: 'Replica lag 40 phan dam gia read-after-write: app doc tu replica nhan du lieu cu, khach khong thay don hang vua dat',
+  level: 'senior',
+  scenario: `**Bo canh.** Nen thang ban le **RetailX** (Spring Boot 3.1, PostgreSQL 15.2, primary 1 replica doc tren RDS). Primary ghi don hang, replica doc phuc vu truy van tra cuu don ({{GET /api/v1/orders/<id>}}). Va gio cao diem 19:00–21:00, replica bi **lag 40 phut** so voi primary. Khach hang dat don tren ung dung, roi ngay lap tuc tra cuu don tren trang "Don hang cua toi" — nhung trang hien thi "Khong tim thay don hang" vi replica chua replay duoc INSERT don moi.
+
+  **Trieu chung (2026-08-20).** {{pg_stat_replication}} tren primary cho thay {{replay_lag}} cua replica dat 40 phut, {{write_lag}} 5 giay, {{flush_lag}} 35 phut. {{pg_is_in_recovery()}} tren replica = true. App doc don tu replica qua connection pool read-only. Primary CPU 65%, replica CPU 85%, network giua primary-replica khong bi pag (no packet loss).
+
+  **Viec ban co.** Ba artifact: pg_stat_replication, patronictl list, va log ung dung ghi lai viec dat don roi doc lai khong thay. Hay xac nhan replica lag, giai thuc nguyen han, va sua ngan han/dai han de dam bao read-after-write consistency.`,
+  artifacts: [
+    {
+      name: 'pg-stat-replication.txt',
+      lang: 'text',
+      content: `retailx=# SELECT application_name, state, sync_state, sent_lsn, write_lsn, flush_lsn, replay_lsn,
+               write_lag, flush_lag, replay_lag
+FROM pg_stat_replication;
+   application_name  | state  | sync_state |  sent_lsn  |  write_lsn  |  flush_lsn  |  replay_lsn  | write_lag | flush_lag | replay_lag
+---------------------+--------+------------+------------+-------------+-------------+--------------+-----------+-----------+------------
+ retailx-replica-01  | streaming | async      | 0/1D9F1000 | 0/1D9F1000  | 0/1D9E0000  | 0/1D8E0000   | 00:00:05  | 00:35:00  | 00:40:00
+-- write_lag = 5s (WAL da gui den replica), flush_lag = 35p (WAL da flush nhung chua replay), replay_lag = 40p (replica chua ap dung duoc du lieu moi).
+-- Replica dang bi chan o viec replay WAL, cau len doc tu replica thay du lieu cu 40 phan.`,
+    },
+    {
+      name: 'patronictl-list.txt',
+      lang: 'text',
+      content: `-- 2026-08-20 19:45:00 +07, Patroni cluster retailx-ha
++ Cluster: retailx-ha (7144523) -- HA Manager: running
++ Members:
++  retailx-primary-01  -- Leader, listening on 5432, Node 1
++  retailx-replica-01  -- Standby replica, listening on 5432, Node 2, lag: 2400000000 bytes (40 min)
+-- Replica la standby replica theo Patroni nhung bi lag 40 phan, cac query read-only duoc route den replica qua HAProxy.`,
+    },
+    {
+      name: 'app-order-read-stale.log',
+      lang: 'text',
+      content: `2026-08-20 19:42:10.333 INFO  [http-nio-8080-exec-45] c.s.OrderController : POST /api/v1/orders -> order_id=998877, customer=55123 (ghi vao primary)
+2026-08-20 19:42:11.100 INFO  [http-nio-8080-exec-46] c.s.OrderController : GET /api/v1/orders/998877 -> 404 Not Found (doc tu replica, chua co order 998877)
+2026-08-20 19:42:11.100 WARN  [http-nio-8080-exec-46] c.s.OrderController : Read-after-write miss: order 998877 not found on replica 1s after insert
+-- Don hang 998877 duoc ghi vao primary 19:42:10, nhung 1s sau doc tu replica lay 404 vi replica lag 40p.`,
+    },
+  ],
+  questions: [
+    'Metric nao trong pg_stat_replication xac nhan replica lag 40 phan, va khi nao write_lag nhung flush_lag/replay_lag cao?',
+    'Sua ngan han de khach khong thay don cu (read-after-write) va sua dai han de giam replica lag.',
+  ],
+  hints: [
+    'replay_lag = 40p la chuan cong: replica chua ap dung WAL den primary. write_lag nho (5s) nghia WAL da gui xong, van de o ben replica (replay cham, thang luong, lock).',
+    'Ngan han: doc don vua viet tu primary (session read-write hoac route /orders/{id} den primary), hoac dung synchronous_commit = remote_apply + synchronous_standby_names de dam bao commit chuan xac nhan tu replica.',
+    'Dai han: kiem tra replica CPU/disk I/O, lam lon maintenance_work_mem, tranh query read-only danh hoc tran giao lap voi replay, xet partitioning hoac chi tiet luong WAL.',
+  ],
+  answer: `**Tom tat:** Replica retailx-replica-01 bi lag 40 phut ({{replay_lag}}) so voi primary, do Bottleneck o phia replay (WAL da gui/ghi xong nhung chua ap dung). Khi ung dung ghi don order 998877 vao primary roi doc ngay tren replica, replica chua co don do -> 404. Sua ngan han: doc du lieu vua ghi tu primary (hoac bat synchronous commit), dai han: toi uu replay replica (I/O, cpu, long-running read-only transaction, WAL size).
+
+### Kien thuc nen: Replication PostgreSQL va read-after-write
+PostgreSQL streaming replication: primary gui WAL den replica qua walsender, replica dung walreceiver nhan WAL roi apply. Co ba do tre:
+- {{write_lag}}: WAL da gui tu primary, da ghi vao OS cache cua replica (write_lsn).
+- {{flush_lag}}: WAL da flush ra o dia replica (flush_lsn).
+- {{replay_lag}}: WAL da duoc replay vao du lieu cua replica (replay_lsn), du lieu moi nhat ma replica thay.
+
+Khi {{write_lag}} nho nhung {{replay_lag}} lon, nghia la WAL da den replica nhung replica khong kiep apply (bi chan boi transaction read-only chay dai, lock, I/O cao, hoac CPU thieu).
+
+Read-after-write consistency: sau khi ghi tren primary, doc lai phai thay du lieu moi. Voi replica asynchronous, dieu nay khong duoc dam bao vi replica lag. Can doc tu primary hoac dung synchronous replication.
+
+### Nguyen han goc, tung buoc
+1. App ghi INSERT order 998877 vao primary 19:42:10, commit, WAL flush tren primary.
+2. Primary gui WAL den replica (write_lag 5s — nhanh).
+3. Replica nhan WAL nhung chua apply duoc (replay_lag 40 phut) — replica dang ban chay cac truy van read-only lau, hoac I/O o dia replica bi drao, hoac co transaction chi doc giu snapshot cu.
+4. App doc order 998877 tu replica 19:42:11, replica chua co du lieu -> 404.
+
+### Dan chung
+- Artifact 1: {{replay_lag = 00:40:00}}, {{write_lag = 00:00:05}}, {{flush_lag = 00:35:00}}. WAL da den replica (write_lsn = sent_lsn) nhung chua apply (replay_lsn cach xa).
+- Artifact 2: Patroni hien thi replica lag 2.4GB (40 phut), replica van o trang thai Standby (streaming).
+- Artifact 3: order 998877 ghi 19:42:10, doc 19:42:11 nhan 404.
+
+### Cach sua ngan han
+1. **Doc du lieu vua ghi tu primary:** Trong session vua ghi, dat connection chi doc tu primary (khong dung pool read-only cho truy van theo ID vua tao). Vi du Spring: dung @Transactional(readOnly = false) cho flow dat don va tra cuu ngay sau.
+2. **Synchronous commit (neu can dam bao chat chinh):**
+   {{synchronous_commit = remote_apply}} va {{synchronous_standby_names = 'retailx-replica-01'}}. Khi commit, primary cho replica xac nhan da apply -> chac chan doc lai tren replica thay du lieu. Trade-off: commit cham hon, phu thuoc replica.
+
+### Cach sua dai han
+- **Toi uu replica:** giam CPU/disk I/O tren replica, tranh truy van read-only chay dai giu snapshot (long-running transaction lam cham VACUUM va replay WAL). Tang {{maintenance_work_mem}} neu replica tu vacuum.
+- **Kiem tra lock:** replica co transaction read-only giu AccessShareLock lau tren bang nong lam cham replay khong?
+- **Gioi han WAL:** neu replica lag do WAL qua lon va khong kiep nhan, xem con {{wal_keep_size}} hoac slot replication.
+- **Kien truc:** dung connection pool tach read/write rong rang, endpoint tra cuu don sau khi dat doc tu primary; can nhac sharding/partitioning neu bang don qua lon.
+- **Giam sat:** alert khi {{replay_lag}} > 30s, dashboard pg_stat_replication va pg_replication_slots.
+
+### Cach da thu khong an
+- Restart replica: chi dung tam, replay tiep tuc cham neu nguyen han goc (query read-only dai, I/O) chua duoc sua.
+- Tang so replica: moi replica moi cung can replay WAL, khong giai quyet bottleneck replay cua replica hien tai.
+- Tang max_wal_senders: khong lien quan den toc do replay.
+
+> Senior tip: Replica lag khong phai do "network chua" trong thuong truong RDS cung AZ. Neu write_lag nho nhung replay_lag lon, thu pham nam o phia replica: truy van chi doc chay lau giu snapshot, I/O o dia drao, hoac transaction chi doc khong commit/holos lau. Luon do ca ba write_lag, flush_lag, replay_lag de dinh loc chinh xac. Va dung bao toi dam bao read-after-write tren replica asynchronous neu khong doc tu primary hoac bat synchronous commit.`,
+  rubric: [
+    'Xac nhan dung replay_lag = 40p, write_lag = 5s, flush_lag = 35p; giai thuc duoc write_lag nho nhung replay_lag cao nghia van de o ben replica (replay cham), khong phai network gui WAL',
+    'Phuong an ngan han: doc tu primary cho du lieu vua ghi, hoac synchronous_commit = remote_apply + synchronous_standby_names',
+    'Phuong an dai han: toi uu replay replica (CPU/IO, query read-only chay lau, lock, maintenance_work_mem), gian sat replay_lag > 30s',
+    'Giai thich read-after-write khong duoc dam bao tren replica async, can doc tu primary hoac sync commit',
+    'Co buoc kiem tra pg_stat_replication, pg_replication_slots, va cam buoc restart replica khong giai quyet goc',
+  ],
+  tags: ['postgresql','replication','replica-lag','replay-lag','read-after-write','synchronous-commit','pg-stat-replication','patroni'],
+},
 );
 
