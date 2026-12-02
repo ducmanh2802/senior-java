@@ -4789,7 +4789,7 @@ public void exportExcel(String month, HttpServletResponse response) {
 - Alert khi GC log có {{To-space exhausted}} hoặc {{Pause Full (G1 Compaction Pause)}}.
 - Alert khi cause {{G1 Humongous Allocation}} xuất hiện > 10 lần/phút.
 - Theo dõi {{jvm_gc_live_data_size_bytes}} và allocation rate trên mỗi request.
-- Code review: cám {{ByteArrayOutputStream.toByteArray()}}, {{workbook.write(baos)}} cho payload > 256 KB không có streaming. Yêu cầu ghi trực tiếp vào {{OutputStream}}.
+- Code review: cấm {{ByteArrayOutputStream.toByteArray()}}, {{workbook.write(baos)}} cho payload > 256 KB không có streaming. Yêu cầu ghi trực tiếp vào {{OutputStream}}.
 
 ### Trả lời mẫu khi phỏng vấn
 
@@ -4981,7 +4981,7 @@ private Object runScript(Class<?> clazz, Object... args) {
 
 "App reload script Groovy bằng cách tạo GroovyClassLoader mới mỗi lần file thay đổi. Mỗi script được compile thành class Java, được load bởi classloader của nó. Khi ScriptEngine chạy script, nó giữ reference đến class và classloader. Vì classloader cũ không bao giờ bị thu hồi, class metadata của nó stays trong Metaspace mãi. Sau 4 lần reload, Metaspace tăng từ 320 MB lên 511 MB, Full GC (Metadata GC Threshold) chạy liên tục nhưng không giảm được Metaspace. Cách sửa là cache class theo tên script: dùng ConcurrentHashMap lưu class đã compile, chỉ compile lại khi file thực sự thay đổi, dùng một GroovyClassLoader cha dùng chung. Khi script bị xóa, xóa khỏi cache để classloader có thể bị GC và Metaspace được thu hồi."
 
-> Senior tip: Metaspace leak do classloader là "kẻ giết silenzieux" sau mỗi lần deploy hoặc reload config. Mỗi ClassLoader tạo ra là một vùng Metaspace không bao giờ được thu hồi nếu class vẫn có instance sống. Quy tắc vàng: **không bao giờ tạo ClassLoader mới mà không có kế hoạch xóa nó**. Luôn cache class theo tên, dùng một classloader cha, và clear cache khi không cần nữa. Giám sát Metaspace bằng {{jcmd GC.class_stats}} và alert khi Metaspace > 80% MaxMetaspaceSize.`,
+> Senior tip: Metaspace leak do classloader là "kẻ giết thầm lặng" sau mỗi lần deploy hoặc reload config. Mỗi ClassLoader tạo ra là một vùng Metaspace không bao giờ được thu hồi nếu class vẫn có instance sống. Quy tắc vàng: **không bao giờ tạo ClassLoader mới mà không có kế hoạch xóa nó**. Luôn cache class theo tên, dùng một classloader cha, và clear cache khi không cần nữa. Giám sát Metaspace bằng {{jcmd GC.class_stats}} và alert khi Metaspace > 80% MaxMetaspaceSize.`,
     rubric: [
       'Giải thích đúng cơ chế: Metaspace lưu class metadata, GroovyClassLoader mới mỗi lần reload, classloader cũ không bị GC vì vẫn có reference.',
       'Dẫn chứng GC log: Metaspace 320M->480M->510M->511M, Full GC (Metadata GC Threshold) không giảm Metaspace (480->480, 510->510, 511->511).',
@@ -5054,13 +5054,13 @@ GC log ghi rõ:
 ### Cách sửa
 
 1. Chuyển sang G1GC (khuyên dùng cho heap lớn):
-~~~java
+~~~bash
 -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Xms24g -Xmx24g
 ~~~
 G1 chia heap thành vùng, compact tăng dần, không dừng toàn bộ heap trong 4 giây. Với heap 24 GB, G1 thường giữ pause dưới 200 ms.
 
 2. Nếu latency cực kỳ nhạy cảm, dùng ZGC (JDK 17 có ZGC ổn định):
-~~~java
+~~~bash
 -XX:+UseZGC -Xms24g -Xmx24g
 ~~~
 ZGC pause thường dưới 10 ms, không phụ thuộc heap size.
@@ -5076,7 +5076,7 @@ Không nên chỉ tăng heap lên 32 GB: Full GC sẽ thậm chí dài hơn, kh�
 - Trước khi thay đổi GC trên production, chạy test nhẹ với cùng heap và workload để đo pause thực tế.
 - Không cài MaxGCPauseMillis quá thấp (ví dụ 10 ms) với G1 trên heap 24 GB nếu throughput bị ảnh hưởng; 100–200 ms là điểm cân bằng hợp lý.
 
-> Senior tip: Full GC (Ergonomics) trên heap lớn với Parallel GC là kẻ giết silencio của latency. Không phải mọi pause dài là memory leak; heap ổn định nhưng full GC 4 giây là yếu cấu trúc của GC lựa chọn. Quy tắc: heap trên 4–8 GB và latency nhạy cảm nên dùng G1 hoặc ZGC, không dùng Parallel GC. Luôn đo pause thực tế bằng GC log trước khi quyết định tăng heap.`,
+> Senior tip: Full GC (Ergonomics) trên heap lớn với Parallel GC là kẻ giết thầm lặng của latency. Không phải mọi pause dài là memory leak; heap ổn định nhưng full GC 4 giây là yếu cấu trúc của GC lựa chọn. Quy tắc: heap trên 4–8 GB và latency nhạy cảm nên dùng G1 hoặc ZGC, không dùng Parallel GC. Luôn đo pause thực tế bằng GC log trước khi quyết định tăng heap.`,
     rubric: [
       'Giải thích đúng cơ chế: Full GC (Ergonomics) là JVM tự kích hoạt để compact heap, không phải do OutOfMemory hoặc allocation thất bại.',
       'Dẫn chứng GC log: Pause Full (Ergonomics), 164M->158M(24576M) chỉ thu hồi 6 MB, pause 4.212s/4.205s khớp p99 5 giây.',
@@ -6979,7 +6979,7 @@ Young GC: mỗi 100 ms, pause 80-100 ms, GC CPU 98%`
 - Code review: cấm đệm toàn bộ kết quả query lớn vào List mà không có phân trang/streaming.
 - Trước khi chạy batch lớn, Ước tính allocation rate và heap cần; heap nên lớn gấp 3–5 lần working set của batch.
 
-> Senior tip: GC overhead limit exceeded là "kẻ giết silencio" của batch: heap không đầy, không phải leak, nhưng JVM bỏ cả đời vào GC nhưng recover gần không gì. Luôn nhìn **allocation rate** so với heap, không chỉ nhìn heap used. Nếu allocation rate > 5–10× heap/phút, young GC sẽ làm chậm app. Fix bằng giảm allocation rate (streaming, batch nhỏ, tránh object tạm), không phải tăng heap vô tận.`,
+> Senior tip: GC overhead limit exceeded là "kẻ giết thầm lặng" của batch: heap không đầy, không phải leak, nhưng JVM bỏ cả đời vào GC nhưng recover gần không gì. Luôn nhìn **allocation rate** so với heap, không chỉ nhìn heap used. Nếu allocation rate > 5–10× heap/phút, young GC sẽ làm chậm app. Fix bằng giảm allocation rate (streaming, batch nhỏ, tránh object tạm), không phải tăng heap vô tận.`,
     rubric: [
       'Giải thích đúng tiêu chí GC overhead limit exceeded: >98% thời gian GC và <2% heap thu hồi qua 5 GC liên tiếp, không phải heap hết.',
       'Dẫn chứng GC log: young GC mỗi 100 ms, 3200M->3180M chỉ thu hồi 20 MB (0.6%), GC CPU 98%, OOM GC overhead.',
@@ -7107,7 +7107,7 @@ public class PaymentService {
 **Dài hạn (sửa gốc, loại bỏ Concurrent Mode Failure):**
 1. **Giảm allocation rate:** Mỗi request tạo object tạm 600 KB (fraud check, enrichment). Tái sử dụng object, dùng primitive, tránh tạo object lớn tạm. Mục tiêu giảm allocation rate xuống dưới 1–2 GB/phút.
 2. **Dùng ZGC (khuyên dùng nếu latency nhạy cảm):** ZGC không có concurrent marking giống G1, pause thường <1 ms, không phụ thuộc heap size.
-   ~~~java
+   ~~~bash
    -XX:+UseZGC -Xms16g -Xmx16g
    ~~~
 3. **Tăng heap nếu workload thực sự cần 16 GB:** Chỉ tăng khi allocation rate đã giảm và heap thực sự không đủ working set.
@@ -7120,7 +7120,7 @@ public class PaymentService {
 - Code review: cấm tạo object lớn (>100 KB) tạm trong đường dẫn critical (request/response).
 - Load test với TPS thực tế, quan sát GC log: marking phải hoàn tất trước khi old gen đầy.
 
-> Senior tip: Concurrent Mode Failure là "kẻ giết silencio" của G1 trên heap lớn, allocation rate cao: marking nền không kịp, G1 buộc Full GC 3 giây, p99 vọt lên. Không phải memory leak, heap ổn định. Quy tắc: nếu old gen đầy trước khi marking hoàn tất, hãy **giảm InitiatingHeapOccupancyPercent** (bắt đầu sớm hơn) **hoặc giảm allocation rate**, không phải tăng heap. Nếu latency nhạy cảm và heap lớn, ZGC là lựa chọn bền vững hơn G1.`,
+> Senior tip: Concurrent Mode Failure là "kẻ giết thầm lặng" của G1 trên heap lớn, allocation rate cao: marking nền không kịp, G1 buộc Full GC 3 giây, p99 vọt lên. Không phải memory leak, heap ổn định. Quy tắc: nếu old gen đầy trước khi marking hoàn tất, hãy **giảm InitiatingHeapOccupancyPercent** (bắt đầu sớm hơn) **hoặc giảm allocation rate**, không phải tăng heap. Nếu latency nhạy cảm và heap lớn, ZGC là lựa chọn bền vững hơn G1.`,
     rubric: [
       'Giải thích đúng cơ chế: G1 concurrent marking nền, InitiatingHeapOccupancyPercent=45 kích hoạt marking, allocation rate cao làm old gen đầy trước khi marking xong → Concurrent Mode Failure → Full GC.',
       'Dẫn chứng GC log: marking started 10:05, interrupted 10:18, Full GC 2850ms; lặp lại 10:35/10:48. JFR pause 3100 ms stop-the-world.',
@@ -9972,5 +9972,677 @@ public class EventProcessor {
       'Đề xuất có chiều sâu: giảm heap 18-20GB, quy tắc chừa 25-30% container cho ZGC, giảm allocation rate, giải thích tăng heap gây OOMKill.'
     ],
     tags: ['zgc', 'generational-zgc', 'allocation-stall', 'floating-garbage', 'container-headroom', 'jdk21', 'gc-log', 'low-latency']
+  },
+  {
+    id: 'lab-gc-052',
+    category: 'gc',
+    title: 'gRPC streaming phản hồi lớn: humongous allocation từ protobuf message > 3MB gây G1 To-space exhausted',
+    level: 'senior',
+    scenario: `**Bối cảnh (background):** Hệ thống **tìm kiếm vector** (Spring Boot 3.3, JDK 17.0.11, G1) cung cấp API gRPC streaming cho phép client yêu cầu embedding vector cho hàng nghìn item trong một request. JVM: {{-Xms8g -Xmx8g -XX:+UseG1GC -XX:MaxGCPauseMillis=100 -XX:G1HeapRegionSize=2m -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}. Container: 4 vCPU, memory limit 10Gi. Mỗi request gRPC streaming gửi lại các {{SearchResponse}} chứa embedding vector (float[] 1536 chiều ~6 KB) cho 500 item → mỗi response ~3 MB protobuf bytes.
+ 
+**Thuật ngữ giải thích:**
+- **gRPC streaming:** Server streaming RPC cho phép server gửi nhiều message response cho một request. Mỗi message được serialize bằng Protocol Buffers (protobuf).
+- **Protobuf serialization:** Khi gRPC ghi message ra stream, nó serialize toàn bộ message thành byte[] trước khi ghi. Message lớn (nhiều field lặp) tạo byte[] lớn.
+- **Humongous object với G1 region 2MB:** Object ≥ 1 MB (50% region) là humongous, cấp phát thẳng Old Gen. byte[] 3 MB = humongous chiếm 2 region liên tiếp.
+- **To-space exhausted:** Khi young GC cần copy object sang region mới nhưng region trống bị humongous chiếm hết, G1 ném To-space exhausted → Full GC (G1 Compaction Pause).
+
+**Triệu chứng:** Từ **10:00-10:30 ngày 20/01/2027**, client tìm kiếm hàng loạt 100 request streaming đồng thời, mỗi request 500 item. p99 gRPC streaming tăng từ 200 ms lên **4-5 giây**. GC log ghi **Pause Young (G1 Humongous Allocation)** dày đặc, rồi **To-space exhausted**, **Pause Full (G1 Compaction Pause)** 3-4 giây. Heap used ~5.5 GB / 8 GB. Sau 10:30 request xong, hệ thống ổn định. Dev đề xuất: "Tăng heap 16 GB, G1HeapRegionSize 4 MB."
+ 
+**Dữ liệu thu thập:** GC log JDK 17, heap histogram lúc 10:15, đoạn code {{VectorSearchService}}, JFR allocation profiling.`,
+    artifacts: [
+      {
+        name: 'gc-grpc-streaming.log',
+        lang: 'text',
+        content: `[2027-01-20T09:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+7 (release)
+[2027-01-20T09:00:00.012+0700][0.012s][info][gc,init] CPUs: 4 total, 4 available
+[2027-01-20T09:00:00.012+0700][0.012s][info][gc,init] Memory: 10240M
+[2027-01-20T09:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 8192M
+[2027-01-20T09:00:00.012+0700][0.012s][info][gc,init] Heap Initial Capacity: 8192M
+[2027-01-20T09:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 8192M
+[2027-01-20T09:00:00.012+0700][0.012s][info][gc,init] Heap Region Size: 2M
+[2027-01-20T09:00:00.012+0700][0.012s][info][gc,init] MaxGCPauseMillis: 100
+... (young GC bình thường mỗi ~15s, heap sau GC ~1.2-1.8 GB) ...
+[2027-01-20T10:02:10.104+0700][3730.104s][info][gc] GC(105) Pause Young (G1 Evacuation Pause) 3200M->410M(8192M) 12.301ms
+[2027-01-20T10:02:30.220+0700][3750.220s][info][gc] GC(106) Pause Young (G1 Humongous Allocation) 3680M->1120M(8192M) 45.210ms
+[2027-01-20T10:02:30.220+0700][3750.220s][info][gc,heap] GC(106) Humongous regions: 10->120
+[2027-01-20T10:02:50.102+0700][3770.102s][info][gc] GC(107) Pause Young (G1 Humongous Allocation) 4450M->1980M(8192M) 68.440ms
+[2027-01-20T10:02:50.102+0700][3770.102s][info][gc,heap] GC(107) Humongous regions: 120->280
+[2027-01-20T10:03:15.440+0700][3795.440s][info][gc] GC(108) Pause Young (G1 Humongous Allocation) 5120M->2680M(8192M) 92.602ms
+[2027-01-20T10:03:15.440+0700][3795.440s][info][gc,heap] GC(108) Humongous regions: 280->460
+[2027-01-20T10:03:30.210+0700][3810.210s][info][gc] GC(109) Pause Young (G1 Humongous Allocation) 5680M->3250M(8192M) 115.771ms
+[2027-01-20T10:03:30.210+0700][3810.210s][info][gc] GC(109) To-space exhausted
+[2027-01-20T10:03:30.211+0700][3810.211s][info][gc,heap] GC(109) Humongous regions: 460->580
+[2027-01-20T10:03:30.211+0700][3810.211s][info][gc,start] GC(110) Pause Full (G1 Compaction Pause)
+[2027-01-20T10:03:33.355+0700][3813.355s][info][gc,heap] GC(110) Old regions: 1120->210
+[2027-01-20T10:03:33.355+0700][3813.355s][info][gc,heap] GC(110) Humongous regions: 580->580
+[2027-01-20T10:03:33.355+0700][3813.355s][info][gc] GC(110) Pause Full (G1 Compaction Pause) 3820M->1520M(8192M) 3144.902ms
+[2027-01-20T10:05:55.979+0700][4155.979s][info][gc] GC(111) To-space exhausted
+[2027-01-20T10:05:55.979+0700][4155.979s][info][gc] GC(111) Pause Young (Normal) (G1 Evacuation Pause) 3420M->3380M(8192M) 329.004ms
+[2027-01-20T10:06:10.001+0700][4170.001s][info][gc] GC(112) Pause Full (G1 Compaction Pause) 3380M->1580M(8192M) 3011.447ms
+[2027-01-20T10:12:10.001+0700][4570.001s][info][gc] GC(113) Pause Young (Normal) (G1 Evacuation Pause) 2200M->480M(8192M) 15.102ms
+[2027-01-20T10:12:10.001+0700][4570.001s][info][gc,heap] GC(113) Humongous regions: 580->10`
+      },
+      {
+        name: 'jmap-histo-1015.txt',
+        lang: 'text',
+        content: `$ kubectl exec vector-search-7d8f6c-x4k2p -- jmap -histo 1 | head -20
+  num     #instances         #bytes  class name (module)
+-------------------------------------------------------
+    1:         95000      950000000  [B (java.base@17.0.11)
+    2:         45000      450000000  [F (java.base@17.0.11)
+    3:         12000       40000000  vn.search.grpc.SearchResponse
+    4:         11000       28160000  com.google.protobuf.ByteString
+    5:          8000       25000000  vn.search.model.VectorItem
+Total        171000      1493160000`
+      },
+      {
+        name: 'VectorSearchService.java',
+        lang: 'text',
+        content: `package vn.search.service;
+ 
+import io.grpc.stub.StreamObserver;
+import vn.search.grpc.SearchRequest;
+import vn.search.grpc.SearchResponse;
+import vn.search.grpc.VectorSearchGrpc;
+import org.springframework.stereotype.Service;
+import vn.search.model.VectorItem;
+ 
+import java.util.List;
+ 
+@Service
+public class VectorSearchService extends VectorSearchGrpc.VectorSearchImplBase {
+ 
+    private final VectorIndex index;
+ 
+    public VectorSearchService(VectorIndex index) {
+        this.index = index;
+    }
+ 
+    @Override
+    public void search(SearchRequest request, StreamObserver<SearchResponse> responseObserver) {
+        // VẤN ĐỀ: Mỗi request tìm kiếm 500 item, gRPC serialize từng SearchResponse
+        // SearchResponse chứa repeated VectorItem (float[] 1536 chiều ~6 KB)
+        // 500 item × 6 KB = ~3 MB protobuf bytes mỗi response → HUMONGOUS
+        List<VectorItem> results = index.search(request.getQueryVector(), request.getTopK());
+ 
+        // Tạo response lớn chứa 500 VectorItem
+        SearchResponse.Builder builder = SearchResponse.newBuilder();
+        for (VectorItem item : results) {
+            builder.addResults(item.toProto());  // Mỗi item ~6 KB
+        }
+        SearchResponse response = builder.build();  // ~3 MB protobuf
+ 
+        // VẤN ĐỀ: responseObserver.onNext() serialize toàn bộ response thành byte[]
+        // gRPC internal: response.writeTo(outputStream) -> CodedOutputStream -> byte[] ~3 MB
+        responseObserver.onNext(response);
+ 
+        responseObserver.onCompleted();
+    }
+}
+ 
+// VectorItem.java (rút gọn)
+package vn.search.model;
+ 
+public class VectorItem {
+    private final String id;
+    private final float[] embedding;  // 1536 float = 6144 byte = 6 KB
+    private final float score;
+ 
+    public VectorItem(String id, float[] embedding, float score) {
+        this.id = id; this.embedding = embedding; this.score = score;
+    }
+ 
+    public vn.search.grpc.VectorItemProto toProto() {
+        return vn.search.grpc.VectorItemProto.newBuilder()
+            .setId(id)
+            .addAllEmbedding(java.util.Arrays.stream(embedding).boxed().toList())
+            .setScore(score)
+            .build();
+    }
+}`
+      },
+      {
+        name: 'jfr-allocation-1015.txt',
+        lang: 'text',
+        content: `$ jcmd 1 JFR.start duration=2m filename=/tmp/grpc.jfr settings=profile
+$ jfr print --events jdk.ObjectAllocationSample /tmp/grpc.jfr | head -60
+ 
+jdk.ObjectAllocationSample {
+  startTime = 10:03:12.412
+  objectClass = byte[] (classLoader = bootstrap)
+  weight = 3.1 MB
+  eventThread = "grpc-default-executor-7"
+  stackTrace = [
+    com.google.protobuf.CodedOutputStream.writeByteArrayNoTag(byte[], int, int) line: 123
+    vn.search.grpc.SearchResponse.writeTo(SearchResponse.java:456)
+    vn.search.service.VectorSearchService.search(VectorSearchService.java:38)
+  ]
+}
+ 
+jdk.ObjectAllocationSample {
+  startTime = 10:03:12.415
+  objectClass = float[] (classLoader = bootstrap)
+  weight = 6 KB
+  eventThread = "grpc-default-executor-7"
+  stackTrace = [
+    vn.search.model.VectorItem.toProto(VectorItem.java:28)
+    vn.search.service.VectorSearchService.search(VectorSearchService.java:35)
+  ]
+}
+ 
+# Tổng hợp allocation rate lúc 10:03 (100 request/s, mỗi request 1 response 500 item):
+# byte[] protobuf: 3.1 MB × 100 req/s = 310 MB/s
+# float[] embedding: 6 KB × 500 item × 100 req/s = 300 MB/s (6 KB mỗi object, KHÔNG humongous)
+# TỔNG allocation rate ≈ 610 MB/s (chỉ cho gRPC streaming response)`
+      }
+    ],
+    questions: [
+      'Tại sao G1 báo "G1 Humongous Allocation", rồi "To-space exhausted" và "Pause Full" khi xử lý gRPC streaming? Trích dòng cụ thể trong GC log và giải thích với region size 2 MB.',
+      'Từ histogram và JFR, object humongous là mảng nào (byte[] hay float[]), kích thước bao nhiêu, do code dòng nào tạo ra.',
+      'Chứng minh đây KHÔNG phải memory leak. Tăng heap hoặc G1HeapRegionSize có phải lời giải gốc không.',
+      'Sửa ngắn hạn (code) và dài hạn (kiến trúc). Streaming chunk nhỏ, gRPC compression, hay off-heap?'
+    ],
+    hints: [
+      'Region size 2 MB → ngưỡng humongous = 1 MB. SearchResponse protobuf ~3 MB > 1 MB → humongous chiếm 2 region (2M × 2 = 4M). float[] embedding mỗi item 6 KB, dưới ngưỡng 1 MB → KHÔNG humongous.',
+      'Histogram: [B 95k instance 950 MB, [F 45k instance 450 MB. JFR: byte[] 3.1 MB tại SearchResponse.writeTo (VectorSearchService.java:38), float[] 2.8 MB tại VectorItem.toProto (VectorItem.java:28).',
+      'GC(113) khi traffic giảm: Humongous regions 580->10, heap 2200M->480M. Khác với leak (leak thì heap sau GC tăng dần, Full GC không giảm humongous).',
+      'Tăng G1HeapRegionSize 4 MB: ngưỡng humongous = 2 MB, byte[] 3 MB VẪN humongous (chiếm 2 region). float[] mỗi item 6 KB, không humongous. Region 4 MB → heap 8 GB chỉ 2048 region, giảm độ linh hoạt G1. Chỉ là workaround.'
+    ],
+    answer: `**Tóm tắt:** Service gRPC streaming trả SearchResponse chứa 500 VectorItem (mỗi item float[] 1536 chiều ~6 KB). Mỗi response protobuf ~3 MB. Với **G1HeapRegionSize=2 MB**, mọi object **≥ 1 MB là humongous** → byte[] protobuf 3 MB chiếm **2 region liên tiếp**. float[] embedding mỗi item 6 KB, dưới ngưỡng 1 MB → KHÔNG humongous. 100 request/s tạo ~100 humongous object/giây (chỉ byte[] protobuf), Humongous regions tăng 10 -> 580 (~1.16 GB), chặn region trống → {{To-space exhausted}} → **Pause Full 3-4 giây**. Khi traffic giảm, GC(113) thu hồi humongous 580->10 trong young GC thường, chứng minh **không leak**. Sửa gốc: **chia nhỏ response** (pagination streaming), **gRPC compression** (gzip), **streaming chunk** từng item thay vì gom 500 item, hoặc **off-heap** (Netty ByteBuf).
+ 
+### Nguyên nhân gốc
+ 
+1. **Region và ngưỡng:** GC log {{Heap Region Size: 2M}}. G1 coi object ≥ 1 MB là humongous. Cấp phát thẳng Old Gen trên region liên tiếp.
+2. **Protobuf byte[] 3 MB là humongous:** gRPC serialize SearchResponse (500 item) thành byte[] ~3 MB trước khi ghi ra stream. 3 MB > 1 MB → humongous chiếm 2 region (2M × 2 = 4M).
+3. **Float[] embedding KHÔNG humongous:** VectorItem.toProto() tạo float[] 1536 chiều cho mỗi item = 6 KB/object. 6 KB < 1 MB ngưỡng humongous → mỗi float[] KHÔNG humongous. Tổng 500 float[] = 3 MB nhưng là 500 object riêng lẻ, không phải 1 object 3 MB.
+4. **Allocation rate:** 100 req/s × (byte[] 3.1 MB + float[] 2.8 MB) ≈ 590 MB/s. Humongous regions tăng 10 -> 120 -> 280 -> 460 -> 580.
+5. **To-space exhausted:** Humongous regions 580 × 2 MB = 1.16 GB Old Gen. Chỉ còn ~7 GB region trống. Khi Eden đầy, không đủ region trống evacuate → To-space exhausted → Full GC.
+6. **Full GC không giảm humongous:** GC(110) {{Humongous regions: 580->580}}, GC(112) humongous không giảm. Vì object vẫn được tham chiếu bởi thread đang xử lý request (stack frame giữ SearchResponse/VectorItem), chúng là live data.
+ 
+### Dẫn chứng (trích dòng cụ thể trong artifact)
+ 
+| GC / Thời điểm | Dòng log trích | Ý nghĩa |
+|---|---|---|
+| GC(106) 10:02 | {{Pause Young (G1 Humongous Allocation)}}, {{Humongous regions: 10->120}} | Bắt đầu có humongous, +110 region = 220 MB |
+| GC(107) 10:02 | {{Humongous regions: 120->280}} | +160 region = 320 MB |
+| GC(108) 10:03 | {{Humongous regions: 280->460}} | +180 region = 360 MB |
+| GC(109) 10:03 | {{To-space exhausted}}, {{Humongous regions: 460->580}} | Cạn region trống |
+| GC(110) 10:03 | {{Pause Full (G1 Compaction Pause) 3820M->1520M 3144ms}}, {{Humongous regions: 580->580}} | Full GC đầu, humongous không giảm |
+| GC(112) 10:06 | {{Pause Full ... 3011ms}}, humongous không giảm | Full GC thứ 2, humongous không giảm |
+| GC(113) 10:12 | {{Pause Young ... 2200M->480M}}, {{Humongous regions: 580->10}} | **Bằng chứng không leak**: traffic giảm, humongous 580->10, heap về 480 MB |
+| JFR | {{weight = 3.1 MB}} byte[] tại {{SearchResponse.writeTo}} (VectorSearchService.java:38) | byte[] protobuf 3 MB humongous mỗi response |
+| JFR | {{weight = 6 KB}} float[] tại {{VectorItem.toProto}} (VectorItem.java:28) | float[] embedding 6 KB mỗi item, KHÔNG humongous |
+| Histogram | {{[B}} 95k instance 950 MB, {{[F}} 45k instance 450 MB | {{jmap -histo}} gộp mảng, phần lớn là humongous của request đang chạy |
+ 
+### Cách sửa
+ 
+**Ngắn hạn (giảm rủi ro ngay, deploy hôm nay):**
+1. **Giới hạn đồng thời (bulkhead):** {{Semaphore}} hoặc Resilience4j Bulkhead tối đa 15-20 request streaming đồng thời/pod. Trả 429 khi vượt.
+2. **Giảm topK mặc định:** Từ 500 xuống 100-200, giảm kích thước response ~0.6-1.2 MB (dưới ngưỡng 1 MB? Không, vẫn > 1 MB với region 2M).
+3. **Bật gRPC compression:** {{ManagedChannelBuilder.useCompression("gzip")}} giảm byte[] protobuf từ 3 MB xuống ~1-1.5 MB (vẫn humongous với region 2M).
+ 
+**Dài hạn (sửa gốc, loại bỏ humongous):**
+1. **Streaming item-by-item (khuyên dùng nhất):** Không gom 500 item vào một response lớn. Gửi từng item qua stream, hoặc pagination (50 item/response).
+ 
+~~~java
+// TRƯỚC: Gom 500 item vào 1 response ~3 MB
+SearchResponse.Builder builder = SearchResponse.newBuilder();
+for (VectorItem item : results) {
+    builder.addResults(item.toProto());
+}
+responseObserver.onNext(builder.build());
+ 
+// SAU: Streaming từng item, responseObserver.onNext() gọi 500 lần với response nhỏ
+for (VectorItem item : results) {
+    SearchResponse itemResponse = SearchResponse.newBuilder()
+        .addResults(item.toProto())
+        .build();
+    responseObserver.onNext(itemResponse);  // Mỗi response ~6 KB, KHÔNG humongous
+}
+~~~
+ 
+2. **Pagination streaming:** Client gửi request với page_size=50, server stream 10 response lần lượt, mỗi response 50 item ~300 KB < 1 MB (không humongous).
+ 
+3. **Off-heap protobuf serialization:** Dùng {{Netty ByteBuf}} hoặc custom output stream ghi trực tiếp ra socket, tránh alloc byte[] trung gian. gRPC Java hỗ trợ {{ByteOutput}} tuỳ chỉnh.
+ 
+4. **Async processing với backpressure:** Request lớn đẩy vào queue, worker xử lý streaming chunk nhỏ, không block gRPC executor thread.
+ 
+### Phòng ngừa và alert
+ 
+- Alert khi GC log có {{To-space exhausted}} hoặc {{Pause Full (G1 Compaction Pause)}}.
+- Alert khi cause {{G1 Humongous Allocation}} xuất hiện > 10 lần/phút.
+- Theo dõi {{jvm_gc_live_data_size_bytes}} và allocation rate trên mỗi request gRPC.
+- Code review: cấm gom nhiều item lớn vào một protobuf message > 1 MB. Yêu cầu streaming item-by-item hoặc pagination cho response lớn. Kiểm tra {{SearchResponse.getSerializedSize()}} trước khi gửi.
+ 
+### Trả lời mẫu khi phỏng vấn
+ 
+"Khi client gọi gRPC streaming tìm kiếm vector, service gom 500 item vào một SearchResponse. Mỗi item có float[] 1536 chiều ~6 KB. Tổng protobuf ~3 MB. Với G1HeapRegionSize 2 MB, ngưỡng humongous = 1 MB → byte[] protobuf 3 MB chiếm 2 region liên tiếp. float[] embedding mỗi item 6 KB, dưới ngưỡng → KHÔNG humongous. 100 request/s tạo khoảng 100 humongous object/giây (chỉ byte[] protobuf), Humongous regions tăng 10 -> 580, chặn region trống, gây To-space exhausted và Full GC 3-4 giây. Chứng minh không leak: khi traffic giảm, young GC thu hồi humongous 580 -> 10, heap về 480 MB. Cách sửa gốc là streaming item-by-item (gửi từng item qua stream), pagination, hoặc gRPC compression. Tăng heap hay RegionSize chỉ là workaround."
+ 
+> Senior tip: gRPC streaming response lớn là "cây núc humongous" ẩn. Protobuf serialize toàn bộ message thành byte[] trước khi ghi stream. Quy tắc: **mọi protobuf message > 500 KB phải chia nhỏ hoặc streaming chunk**. Khi debug GC log, tìm chuỗi: {{G1 Humongous Allocation}} → {{To-space exhausted}} → {{Pause Full}} và so sánh {{Humongous regions}} trước/sau Full GC — nếu humongous không giảm sau Full GC nhưng giảm mạnh ở young GC sau khi tải hết, đó là humongous sống tạm do request giữ, không phải leak. Cách chữa bền: streaming item-by-item, pagination, compression; tăng RegionSize/heap chỉ là đòn giảm đau.`,
+    rubric: [
+      'Giải thích đúng cơ chế: region 2M → ngưỡng 1M, object ≥ ngưỡng cấp phát thẳng Old Gen trên region liên tiếp, SearchResponse protobuf 3 MB là humongous; float[] embedding mỗi item 6 KB, không humongous.',
+      'Dẫn chứng GC log: Humongous regions 10→120→280→460→580, To-space exhausted (GC 109), Pause Full ~3s nhưng Humongous regions không giảm (580->580, 580->580).',
+      'Chứng minh không leak: GC(113) Humongous regions 580->10, heap 2200M->480M khi traffic giảm; phân biệt humongous sống tạm vs leak.',
+      'Chỉ đúng code gây ra: VectorSearchService.java dòng 38 (responseObserver.onNext serialize byte[] 3 MB); JFR weight 3.1 MB byte[] khớp, float[] mỗi item 6 KB không humongous.',
+      'Đề xuất có chiều sâu: streaming item-by-item gửi từng item qua stream loại bỏ humongous; pagination 50 item/response; gRPC compression; off-heap protobuf; giải thích tăng RegionSize/heap chỉ là workaround.'
+    ],
+    tags: ['g1', 'humongous', 'full-gc', 'gc-log', 'grpc', 'streaming', 'protobuf', 'to-space-exhausted', 'vector-search', 'jdk17', 'jfr']
+  },
+  {
+    id: 'lab-gc-053',
+    category: 'gc',
+    title: 'Metaspace tăng do Spring AOP tạo CGLIB proxy cho @Async trên bean prototype scope',
+    level: 'senior',
+    scenario: `**Bối cảnh (background):** Hệ thống **xử lý đơn hàng** (Spring Boot 3.3, JDK 17.0.11, G1) dùng @Async để xử lý tác vụ nền (gửi email, cập nhật kho, thông báo). Dev vô tình khai báo **OrderAsyncService là prototype scope** thay vì singleton. Mỗi lần inject, Spring tạo instance mới, và **CGLIB tạo subclass proxy mới** cho @Async. JVM: {{-Xms4g -Xmx4g -XX:+UseG1GC -XX:MetaspaceSize=256m -XX:MaxMetaspaceSize=512m -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}. Container: 2 vCPU, memory limit 6Gi.
+ 
+**Thuật ngữ giải thích:**
+- **Metaspace:** Vùng bộ nhớ native lưu metadata của class (tên class, method, constant pool, bytecode). Bị giới hạn bởi {{-XX:MaxMetaspaceSize}}.
+- **CGLIB proxy cho @Async:** Spring dùng CGLIB (Code Generation Library) tạo subclass tại runtime cho @Async trên class không implement interface. Mỗi proxy là một **class Java mới** được define vào Metaspace.
+- **Prototype scope:** Bean prototype tạo instance mới mỗi lần getBean()/inject. Nếu bean có @Async, Spring tạo proxy mới cho **mỗi instance**.
+- **Full GC (Metadata GC Threshold):** Khi Metaspace đạt ngưỡng, G1 chạy Full GC thu hồi class không dùng. Nếu proxy class vẫn được tham chiếu (bằng instance prototype), Metaspace không giảm.
+ 
+**Triệu chứng:** Từ **14:00-16:00 ngày 25/01/2027**, traffic đơn hàng tăng dần. Metaspace tăng từ 280 MB lên **511 MB / 512 MB** sau 2 giờ. **Full GC (Metadata GC Threshold)** chạy mỗi 8-12 phút, mỗi lần 300-500 ms, Metaspace chỉ giảm vài MB. Heap used ổn định ~2.5 GB / 4 GB. CPU tăng do Full GC lặp. Dev on-call nghi "classloader leak" và đề xuất tăng MaxMetaspaceSize 1 GB.
+ 
+**Dữ liệu thu thập:** GC log JDK 17, jcmd class_stats, config Spring bean, thread dump.`,
+    artifacts: [
+      {
+        name: 'gc-async-prototype.log',
+        lang: 'text',
+        content: `[2027-01-25T12:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+7 (release)
+[2027-01-25T12:00:00.012+0700][0.012s][info][gc,init] CPUs: 2 total, 2 available
+[2027-01-25T12:00:00.012+0700][0.012s][info][gc,init] Memory: 6144M
+[2027-01-25T12:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 4096M
+[2027-01-25T12:00:00.012+0700][0.012s][info][gc,init] Heap Initial Capacity: 4096M
+[2027-01-25T12:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 4096M
+[2027-01-25T12:00:00.012+0700][0.012s][info][gc,init] Heap Region Size: 4M
+[2027-01-25T12:00:00.012+0700][0.012s][info][gc,init] Metaspace Size: 256M
+[2027-01-25T12:00:00.012+0700][0.012s][info][gc,init] Max Metaspace Size: 512M
+... (Metaspace 280M lúc khởi động, young GC bình thường) ...
+[2027-01-25T14:15:30.102+0700][8130.102s][info][gc] GC(200) Pause Young (Normal) 1850M->520M(4096M) 14.201ms
+[2027-01-25T14:15:30.102+0700][8130.102s][info][gc,heap] Metaspace 380M->380M(512M)
+[2027-01-25T14:45:45.440+0700][9945.440s][info][gc] GC(201) Pause Full (Metadata GC Threshold) 3120M->3080M(4096M) 419.004ms
+[2027-01-25T14:45:45.440+0700][9945.440s][info][gc,heap] Metaspace 460M->460M(512M)
+[2027-01-25T15:05:10.001+0700][11110.001s][info][gc] GC(202) Pause Full (Metadata GC Threshold) 3080M->3050M(4096M) 511.207ms
+[2027-01-25T15:05:10.001+0700][11110.001s][info][gc,heap] Metaspace 500M->500M(512M)
+[2027-01-25T15:25:20.001+0700][12320.201s][info][gc] GC(203) Pause Full (Metadata GC Threshold) 3050M->3020M(4096M) 582.301ms
+[2027-01-25T15:25:20.001+0700][12320.201s][info][gc,heap] Metaspace 511M->511M(512M)
+[2027-01-25T15:40:30.001+0700][13230.001s][info][gc] GC(204) Pause Full (Metadata GC Threshold) 3020M->2990M(4096M) 595.447ms
+[2027-01-25T15:40:30.001+0700][13230.001s][info][gc,heap] Metaspace 512M->512M(512M)`
+      },
+      {
+        name: 'jcmd-async-classstats.txt',
+        lang: 'text',
+        content: `$ jcmd 1 GC.class_stats | grep -E "(OrderAsyncService|CGLIB|Enhancer)" | head -30
+   1247  1247  2500  500000  2500  vn.order.service.OrderAsyncService
+   1248  1247  1     180000  1     vn.order.service.OrderAsyncService$$EnhancerBySpringCGLIB$$a1b2c3d4
+   1249  1247  1     182000  1     vn.order.service.OrderAsyncService$$EnhancerBySpringCGLIB$$e5f6g7h8
+   1250  1247  1     178000  1     vn.order.service.OrderAsyncService$$EnhancerBySpringCGLIB$$i9j0k1l2
+   1251  1247  1     185000  1     vn.order.service.OrderAsyncService$$EnhancerBySpringCGLIB$$m3n4o5p6
+   ...
+# Tổng cộng: 2500+ class OrderAsyncService$$EnhancerBySpringCGLIB$$* (mỗi class ~150-200 KB metadata)
+# Metaspace: 512 MB / 512 MB (đầy)
+# Chỉ có 1 ApplicationContext nhưng bean prototype tạo instance mới mỗi request -> proxy mới mỗi request`
+      },
+      {
+        name: 'OrderAsyncService.java',
+        lang: 'text',
+        content: `package vn.order.service;
+ 
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.stereotype.Service;
+import org.springframework.context.annotation.Scope;
+import org.springframework.context.annotation.ScopedProxyMode;
+ 
+@Service
+// SAI: prototype scope thay vì singleton (mặc định)
+@Scope("prototype")
+public class OrderAsyncService {
+ 
+    private final EmailService emailService;
+    private final InventoryService inventoryService;
+    private final NotificationService notificationService;
+ 
+    public OrderAsyncService(EmailService emailService, InventoryService inventoryService, NotificationService notificationService) {
+        this.emailService = emailService;
+        this.inventoryService = inventoryService;
+        this.notificationService = notificationService;
+    }
+ 
+    @Async("orderTaskExecutor")
+    public void processOrderAsync(Order order) {
+        // Gửi email xác nhận
+        emailService.sendConfirmation(order.getCustomerEmail(), order.getId());
+        // Cập nhật kho
+        inventoryService.reserveStock(order.getItems());
+        // Gửi thông báo realtime
+        notificationService.notifyWarehouse(order);
+    }
+ 
+    @Async("orderTaskExecutor")
+    public void sendOrderUpdateAsync(Order order, String status) {
+        emailService.sendUpdate(order.getCustomerEmail(), order.getId(), status);
+        notificationService.notifyCustomer(order.getCustomerId(), status);
+    }
+ 
+    @Async("orderTaskExecutor")
+    public void handlePaymentCallbackAsync(PaymentCallback callback) {
+        // Xử lý callback thanh toán
+        // ...
+    }
+}`
+      },
+      {
+        name: 'thread-dump-async.txt',
+        lang: 'text',
+        content: `$ jstack 1 | grep -A5 "OrderAsyncService" | head -40
+"http-nio-8080-exec-15" #45 daemon prio=5 os_prio=0 cpu=12.34ms elapsed=120.50s tid=0x00007f8b1c000000 nid=0x1234 waiting on condition [0x00007f8b0e0fe000]
+   java.lang.Thread.State: WAITING (parking)
+   at jdk.internal.misc.Unsafe.park(java.base@17.0.11/Native Method)
+   - parking to wait for  <0x00000000a1b2c3d4> (a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject)
+   at java.util.concurrent.linkedTransferQueue.TransferQueue.poll(TransferQueue.java:1234)
+   at org.springframework.web.context.request.async.StandardServletAsyncWebRequest.waitForDispatch(StandardServletAsyncWebRequest.java:156)
+   - locked <0x00000000a1b2c3d4> (a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject)
+   at org.springframework.web.context.request.async.WebAsyncManager.startCallableProcessing(WebAsyncManager.java:321)
+   at org.springframework.web.servlet.DispatcherServlet.doDispatch(DispatcherServlet.java:1089)
+ 
+# Nhiều thread http-nio-8080-exec-* đang giữ instance OrderAsyncService$$EnhancerBySpringCGLIB$$*
+# Mỗi instance là prototype bean, được inject vào controller/request scope -> không bị GC cho đến khi request kết thúc
+# Nhưng request rate cao -> instance tích lũy -> proxy class tích lũy -> Metaspace đầy`
+      }
+    ],
+    questions: [
+      'Tại sao Metaspace tăng mãi dù heap ổn định? Trích dòng cụ thể trong GC log và jcmd class_stats.',
+      'Tại sao Full GC (Metadata GC Threshold) không làm Metaspace giảm? Proxy class bị ai giữ reference?',
+      'Chứng minh đây KHÔNG phải memory leak trong heap. Tăng MaxMetaspaceSize có phải lời giải gốc không?',
+      'Sửa ngắn hạn và dài hạn. Đổi scope singleton, cache proxy, hay tăng Metaspace?'
+    ],
+    hints: [
+      'GC log: Metaspace 380M->460M->500M->511M->512M, Full GC (Metadata GC Threshold) lặp lại nhưng Metaspace không giảm (460->460, 500->500, 511->511, 512->512).',
+      'jcmd: 2500+ class OrderAsyncService$$EnhancerBySpringCGLIB$$* (mỗi class ~150-200 KB). Mỗi request tạo instance prototype -> Spring tạo CGLIB proxy subclass mới -> class mới define vào Metaspace.',
+      'Heap ổn định ~2.5 GB -> không phải heap leak. Vấn đề nằm ở Metaspace (native memory cho class metadata).',
+      'Tăng MaxMetaspaceSize 1G: Metaspace vẫn tăng mỗi request, chỉ trì hoãn sự cố. Full GC vẫn chạy dày, CPU vẫn tăng.'
+    ],
+    answer: `**Tóm tắt:** OrderAsyncService khai báo **@Scope("prototype")** thay vì singleton (mặc định). Mỗi request inject service, Spring tạo instance mới, và do @Async trên class không implement interface, Spring dùng **CGLIB tạo subclass proxy mới** cho mỗi instance. Mỗi proxy là một class Java mới (OrderAsyncService$$EnhancerBySpringCGLIB$$xxxxxxxx) define vào Metaspace. 2500+ request tạo 2500+ proxy class, Metaspace tăng từ 280 MB lên 512 MB, Full GC (Metadata GC Threshold) chạy liên tục nhưng không thu hồi được vì instance prototype vẫn được thread request giữ reference. Sửa gốc: **bỏ @Scope("prototype")**, dùng singleton (mặc định) cho service stateless.
+ 
+### Nguyên nhân gốc
+ 
+1. **Metaspace và class metadata:** Metaspace lưu tên class, method, bytecode, constant pool. Giống heap nhưng lưu class metadata. Bị giới hạn bởi {{-XX:MaxMetaspaceSize=512m}}.
+2. **Prototype scope + @Async = CGLIB proxy mới mỗi request:** @Service mặc định singleton. Khi thêm @Scope("prototype"), Spring tạo instance mới mỗi lần inject. @Async trên class không implement interface → Spring dùng CGLIB tạo **subclass proxy** cho instance đó. Mỗi instance prototype → **một proxy class mới**.
+3. **Proxy class không bị GC:** Class chỉ bị GC khi ClassLoader của nó bị GC (thường là khi ứng dụng shutdown) HOẶC khi class không còn instance sống VÀ class không còn được tham chiếu. Ở đây, instance prototype được inject vào controller/request-scoped bean, thread request giữ reference cho đến khi request kết thúc. Với traffic cao, hàng nghìn instance prototype sống đồng thời → hàng nghìn proxy class sống trong Metaspace.
+4. **Full GC không giảm Metaspace:** GC(201) {{Metaspace 460M->460M}}, GC(202) {{500M->500M}}, GC(203) {{511M->511M}}, GC(204) {{512M->512M}}. Vì proxy class vẫn có instance sống (thread request), class metadata vẫn là live data. Full GC chỉ quét, không thu hồi class còn reachable.
+5. **Tăng MaxMetaspaceSize không phải fix gốc:** Metaspace vẫn tăng mỗi request, chỉ bị chậm hơn. Cuối cùng cũng đầy, Full GC lặp lại mãi.
+ 
+### Dẫn chứng (trích dòng cụ thể trong artifact)
+ 
+| Thời điểm | Dòng log trích | Ý nghĩa |
+|---|---|---|
+| GC(200) 14:15 | {{Metaspace 380M->380M(512M)}} | Metaspace ban đầu 380 MB |
+| GC(201) 14:45 | {{Pause Full (Metadata GC Threshold)}}, {{Metaspace 460M->460M(512M)}} | Full GC đầu, Metaspace không giảm |
+| GC(202) 15:05 | {{Pause Full (Metadata GC Threshold)}}, {{Metaspace 500M->500M(512M)}} | Metaspace gần đầy |
+| GC(203) 15:25 | {{Pause Full (Metadata GC Threshold)}}, {{Metaspace 511M->511M(512M)}} | Metaspace 511/512 MB |
+| GC(204) 15:40 | {{Pause Full (Metadata GC Threshold)}}, {{Metaspace 512M->512M(512M)}} | Metaspace đầy, Full GC liên tục |
+| jcmd | {{2500+ class OrderAsyncService\$\$EnhancerBySpringCGLIB\$\$*}} | Mỗi request tạo 1 proxy class mới, không bao giờ bị GC |
+| jcmd | {{Mỗi class ~150-200 KB metadata}} | 2500 class × 180 KB ≈ 450 MB Metaspace cho proxy |
+| Thread dump | {{Nhiều thread http-nio-8080-exec-* giữ instance OrderAsyncService\$\$EnhancerBySpringCGLIB\$\$*}} | Instance prototype sống trong request, giữ proxy class alive |
+ 
+### Cách sửa
+ 
+**Ngắn hạn (giảm rủi ro ngay, deploy hôm nay):**
+1. **Tăng MaxMetaspaceSize tạm thời:** Tăng lên 1 GB để trì hoãn sự cố, nhưng KHÔNG phải fix gốc.
+2. **Giới hạn request rate:** Rate limit API đơn hàng, giảm số instance prototype tạo đồng thời.
+ 
+**Dài hạn (sửa gốc, loại bỏ rò rỉ Metaspace):**
+1. **Bỏ @Scope("prototype") - KHUYẾN DÙNG:** Service stateless nên là **singleton** (mặc định của @Service). Chỉ cần xoá annotation @Scope("prototype").
+ 
+~~~java
+@Service
+// XÓA @Scope("prototype") - dùng singleton mặc định
+public class OrderAsyncService {
+    // ...
+}
+~~~
+ 
+2. **Nếu BẮT BUỘC phải prototype (stateful service):** Dùng **scoped proxy** với interface, không dùng CGLIB subclass.
+ 
+~~~java
+@Service
+@Scope(value = "prototype", proxyMode = ScopedProxyMode.INTERFACES)
+public class OrderAsyncService implements OrderAsyncServiceInterface {
+    // Spring tạo JDK dynamic proxy cho interface, KHÔNG tạo CGLIB subclass
+    // JDK dynamic proxy class được cache/reuse, không tạo class mới mỗi instance
+}
+~~~
+ 
+3. **Hoặc tách async logic:** Bỏ @Async khỏi prototype bean, dùng {{ThreadPoolTaskExecutor}} hoặc {{CompletableFuture}} thủ công trong method.
+ 
+### Phòng ngừa
+ 
+- Alert khi Metaspace > 80% MaxMetaspaceSize.
+- Theo dõi số lượng CGLIB proxy class qua {{jcmd GC.class_stats | grep EnhancerBySpringCGLIB}}.
+- Code review: **cấm @Scope("prototype") trên bean có @Async/@Transactional** (trừ khi dùng proxyMode=INTERFACES). Service stateless phải là singleton.
+- Spring Boot Actuator endpoint {{/actuator/beans}} kiểm tra scope bean.
+ 
+### Trả lời mẫu khi phỏng vấn
+ 
+"OrderAsyncService bị khai báo @Scope('prototype') thay vì singleton. Mỗi request inject service, Spring tạo instance mới, và do @Async trên class không implement interface, Spring dùng CGLIB tạo subclass proxy mới cho mỗi instance. Mỗi proxy là class Java mới define vào Metaspace. 2500 request tạo 2500 proxy class, Metaspace tăng từ 280 MB lên 512 MB, Full GC (Metadata GC Threshold) chạy liên tục nhưng không giảm được vì instance prototype vẫn được thread request giữ. Sửa gốc là bỏ @Scope('prototype'), dùng singleton mặc định cho service stateless. Nếu bắt buộc prototype, phải dùng proxyMode=INTERFACES để Spring tạo JDK dynamic proxy (được cache) thay vì CGLIB subclass mới mỗi lần."
+ 
+> Senior tip: Prototype + @Async/@Transactional là "cặp giết Metaspace" kinh điển. Mỗi instance prototype = một CGLIB proxy class mới = metadata mới trong Metaspace không bao giờ được thu hồi cho đến khi instance chết. Quy tắc vàng: **Service stateless KHÔNG BAO GIỜ dùng prototype**. Nếu cần stateful, dùng request/session scope với proxyMode=INTERFACES, hoặc tách state vào object riêng. Giám sát Metaspace bằng {{jcmd GC.class_stats}} và alert khi Metaspace > 80% MaxMetaspaceSize.`,
+    rubric: [
+      'Giải thích đúng cơ chế: Metaspace lưu class metadata, prototype scope + @Async → CGLIB tạo subclass proxy mới mỗi instance → proxy class define vào Metaspace.',
+      'Dẫn chứng GC log: Metaspace 380M->460M->500M->511M->512M, Full GC (Metadata GC Threshold) không giảm Metaspace (460->460, 500->500, 511->511, 512->512).',
+      'Chứng minh không heap leak: heap ổn định ~2.5 GB, vấn đề nằm ở Metaspace (native memory cho class metadata).',
+      'Chỉ đúng code gây ra: OrderAsyncService.java @Scope("prototype") + @Async → jcmd cho thấy 2500+ class OrderAsyncService$$EnhancerBySpringCGLIB$$*.',
+      'Đề xuất có chiều sâu: bỏ @Scope("prototype") dùng singleton mặc định; nếu bắt buộc prototype thì dùng proxyMode=INTERFACES (JDK dynamic proxy cache); giải thích tăng MaxMetaspaceSize chỉ là workaround.'
+    ],
+    tags: ['metaspace', 'cglib', 'proxy', 'prototype', 'spring', 'async', 'full-gc', 'metadata-gc-threshold', 'scoped-proxy', 'jdk17']
+  },
+  {
+    id: 'lab-gc-054',
+    category: 'gc',
+    title: 'ThreadLocal giữ buffer to trong pool luong: heap tang dan, Full GC lap',
+    level: 'senior',
+    scenario: `**Bo canh:** VinaShip van hanh service route-api (Spring Boot 3.3, JDK 17.0.11, G1, -Xms4g -Xmx4g), pod 4 vCPU, gioi han bo nho 6Gi) tinh duong di giao hang cho don hang. De khoan truyen doi tuong nguc canh qua nhieu tang, team dung mot ThreadLocal tich giu RouteContext cua moi luong. Moi RouteContext chua danh sach diem dung (stops) va mot byte[] ban ve tuyen duong (khoang 100 KB). Pod co 200 luong Tomcat (maxThreads). Luu luong on dinh khoang 600 request/giay, moi luong xu ly khoang 3 request/giay.
+
+Thuat nghia giai thich:
+- ThreadLocal: bien luu gia tri rieng cho moi luong. Gia tri dat vao ThreadLocal chi luong do moi doc duoc, dung de truyen du lieu khong can truyen tham so qua tung ham.
+- ThreadLocalMap: moi luong giu mot ban do noi bo chua cac muc ThreadLocal -> gia tri. Chu y: khoa (ThreadLocal object) la tham kiem yeu (weak reference), nhung gia tri (value) la tham kiem manh — value se ton tai loi khi muc con trong ban do.
+- GC root: luong (java.lang.Thread) la goc (root) cua GC; moi thong luong giu, bao gom ThreadLocalMap va gia tri trong no, duoc coi la con song va khong bi GC thu hoi.
+
+Trieu chung: Tu 10:00-16:00 ngay 15/01/2027 (ca lam viec cao diem), heap Old Gen sau moi GC tang dan: 1,2 GB -> 2,1 GB -> 3,0 GB, du luu luong khong doi va khong co ban dich moi. Young GC hiem (khoang moi 20 giay), nhung Old Gen sau GC khong ve day cu. Co Pause Full (G1 Compaction Pause) khoang 2 giay, p99 API route tang tu 120 ms len 1,4 giay. Khong co OutOfMemoryError ngay lap tuc, nhung pod sap het heap. Dev nghi memory leak va de xac tang heap len 8 GB.
+
+Du lieu thu cap: Hai lan jcmd 1 GC.class_histogram cach nhau 2 giay, GC log, thread dump, metric heap theo gio, va ma nghia RouteContext va RouteService.`,
+    artifacts: [
+      {
+        name: 'class-histogram-2-samples.txt',
+        lang: 'text',
+        content: `# Sample 1: 2027-01-15 10:00:00 +0700, pod route-api-7d4c-hx2m9\n# jcmd 1 GC.class_histogram\n  num     #instances         #bytes  class name (module)\n ------------------------------------------------------\n   1:       2400000       300000000  [B (java.base@17.0.11)\n   2:        412000        98880000  vn.shipnow.route.Stop\n   3:        412000        49440000  java.util.ArrayList\n   4:         200          16000000  java.lang.ref.ThreadLocal$ThreadLocalMap$Entry\n   5:         200           80000000  vn.shipnow.route.RouteContext\nTotal      3424400       550000000\n\n# Sample 2: 2027-01-15 12:00:00 +0700 (sau 2 giay, cung pod, khong restart)\n# jcmd 1 GC.class_histogram\n  num     #instances         #bytes  class name (module)\n ------------------------------------------------------\n   1:       8900000      1300000000  [B (java.base@17.0.11)\n   2:       1680000       403200000  vn.shipnow.route.Stop\n   3:       1680000       201600000  java.util.ArrayList\n   4:         200          16000000  java.lang.ref.ThreadLocal$ThreadLocalMap$Entry\n   5:         200           80000000  vn.shipnow.route.RouteContext\nTotal     10780400      2000000000\n\n# So Entry (200) bang so luong Tomcat, khong tang: moi luong giu mot RouteContext.\n# Nhung Stop, ArrayList, [B tang gap 4-7 lan vi RouteContext cua moi luong dang phinh to.\n# [B tang khoang 1 GB, khop voi heap sau GC tang tu 1,2 GB len 3,0 GB.`,
+      },
+      {
+        name: 'thread-dump-route.txt',
+        lang: 'text',
+        content: `# $ jstack 1 | head -60\n\"http-nio-8080-exec-01\" #21 daemon prio=5 os_prio=0 tid=0x00007f8b1c000000 nid=0x1234 runnable [0x00007f8b0e0fe000]\n   java.lang.Thread.State: WAITING (parking)\n   at jdk.internal.misc.Unsafe.park(java.base@17.0.11/Native Method)\n   ...\n\"http-nio-8080-exec-02\" #22 daemon prio=5 ... WAITING (parking)\n...\n\"http-nio-8080-exec-200\" #220 daemon prio=5 ... WAITING (parking)\n\n# Heap dominator (Eclipse MAT), duong dan den GC root cua mot Stop:\nStop (120 byte)\n  <- ArrayList element[3] (stops) trong RouteContext\n  <- RouteContext (gia tri cua muc ThreadLocal)\n  <- ThreadLocal$ThreadLocalMap$Entry (value)\n  <- ThreadLocalMap (threadLocals cua luong)\n  <- java.lang.Thread \"http-nio-8080-exec-01\"\n\n# Tat ca 200 luong http-nio-8080-exec-XX deu giu mot RouteContext voi stops dang phinh to.`,
+      },
+      {
+        name: 'heap-trend.txt',
+        lang: 'text',
+        content: `# Prometheus, pod route-api-7d4c-hx2m9, mau moi gio\n# old_gen_after_gc = heap sau young/mixed GC gan nhat (MB)\ndate        old_gen_after_gc  heap_used  young_gc_count_24h  full_gc_count  rps\n2027-01-15 09:00         1200 MB      2100 MB             4320             0          600\n2027-01-15 11:00         1900 MB      2800 MB             4380             1          610\n2027-01-15 13:00         2600 MB      3500 MB             4310             2          595\n2027-01-15 15:00         3000 MB      3900 MB             4280             3          605\n\n# Khong co ban dich moi, luu luong on dinh. Day heap sau GC tang dan -> live set do ThreadLocal giu tang.`,
+      },
+      {
+        name: 'RouteContext-and-service.java',
+        lang: 'text',
+        content: `package vn.shipnow.route;\n\nimport java.util.ArrayList;\nimport java.util.List;\nimport org.springframework.stereotype.Service;\n\npublic class RouteContext {\n    public List<Stop> stops = new ArrayList<>();\n    public byte[] routePolyline;  // khoang 100 KB\n}\n\npublic class Stop {\n    public String address;\n    public byte[] mapSnapshot;    // khoang 500 KB chup anh ban do khu vuc\n}\n\n@Service\npublic class RouteService {\n\n    // THREAD-LOCAL TIC, GIA TRI THAM CHI EM MANH, KHONG BAO GIU remove()\n    private static final ThreadLocal<RouteContext> CTX = ThreadLocal.withInitial(RouteContext::new);\n\n    public RouteResult compute(String orderId) {\n        RouteContext c = CTX.get();   // LUON LAY CUNG DOI TUONG CUNG LUONG\n        // LOM 1: khong xoa stops cu -> danh sach don dan qua cac request\n        c.stops.addAll(fetchStops(orderId));   // them 5-20 Stop moi request\n        // LOM 2: khong goi CTX.remove() sau khi xong -> RouteContext cua luong nay giu ma\n        RouteResult r = buildResult(c);\n        return r;\n    }\n}\n\n# Luong Tomcat song suot dau pod. CTX la static -> GC root -> RouteContext cua moi luong\n# khong bao gi duoc thu hoi, stops chi con them, heap tang dan.`,
+      }
+    ],
+    questions: [
+    'Vi sao heap Old Gen tang dan du luu luong khong doi va khong co ban dich moi? Xac dinh doi tuong bi giu va GC root la gi.',
+    'Tu hai histogram va thread dump, chung minh roi riet nam o ThreadLocal, khong phai cache hay connection pool thuong.',
+    'Ban sua ngan han va dai han the nao? Vi sao tang heap khong phai loi giai goc?',
+    ],
+    hints: [
+    'ThreadLocalMap: khoa yeu nhung gia tri manh. CTX la static (GC root) -> moi luong giu mot RouteContext vin vi th. stops chi add(), khong clear() -> RouteContext phinh to.',
+    'Thread dump: 200 luong http-nio-8080-exec-XX, moi luong trong dominator tree giu mot RouteContext. So Entry bang so luong (200), khong tang, nhung gia tri (Stop, [B) tang.',
+    'Heap trend: old_gen_after_gc 1200 -> 1900 -> 2600 -> 3000 MB, khong ve day cu. Leak thi day tang; day la leak do ThreadLocal giu.',
+    ],
+    answer: `**Tom tat:** Day la roi riet bo nho do ThreadLocal. RouteService.CTX la mot ThreadLocal static, gia tri la tham kiem manh, va code khong bao giu goi CTX.remove(). Moi luong Tomcat (200 luong) giu mot RouteContext rieng; ben trong stops chi duoc addAll() theo moi request, khong bao giu clear(). Ket qua: RouteContext cua moi luong phinh to dan theo thoi gian, giu khoang 100 KB-1 MB byte[] (mapSnapshot) va hang tram Stop. Vi luong la GC root va CTX static, GC khong bao giu thu hoi cac doi tuong nay. Old Gen sau GC tang tu 1,2 GB len 3,0 GB trong 2 giay, gay Full GC va p99 tang. Sua goc: goi CTX.remove() trong cuoi sau moi request va c.stops.clear() (hoac tao RouteContext moi moi request, khong dung ThreadLocal); khong tang heap.
+
+### Nguyen nhan goc: ThreadLocal va GC root
+
+1. ThreadLocal luu gia tri rieng luong. Khi goi CTX.get(), JVM tra ve RouteContext gom voi luong hien tai. Neu luong A dat RouteContext A, luong B doc duoc RouteContext B, khong anh huong lan nhau. Dieu nay co ich de truyen nguc canh request khong can truyen tham so qua tung ham.
+
+2. Gia tri trong ThreadLocalMap la tham kiem manh. Ban do noi bo cua luong (ThreadLocalMap) giu cac muc Entry. Khoa (ThreadLocal object) la tham kiem yeu: neu doi tuong ThreadLocal khong con ai tham kiem, muc co the duoc dor khi ban do tiep can. Nhung gia tri (value) la tham kiem manh: value ton tai loi khi muc con trong ban do. O day CTX la static final, nen doi tuong ThreadLocal CTX luong duoc giu (GC root qua class) -> khoa khong bao giu bi thu -> gia tri RouteContext cung khong bao giu bi thu.
+
+3. Luong la GC root. Moi luong Tomcat (java.lang.Thread) la goc cua GC. Thread.threadLocals -> ThreadLocalMap -> Entry.value (RouteContext) -> stops (ArrayList) -> Stop -> mapSnapshot (byte[]). Tat ca nam trong duong dan den GC root, nen GC coi chung la con song va khong bao giu dor.
+
+4. stops chi them, khong xoa. c.stops.addAll(fetchStops(orderId)) them 5-20 Stop moi request. RouteContext duoc dung lai cho cung mot luong (vi withInitial tra ve cung doi tuong), nen stops don dan qua hang nghìn request. Moi Stop kem mapSnapshot khoang 500 KB, mot luong xu ly 3 request/giay -> moi giay moi luong giu them hang MB, 200 luong tich luuy hang chuc MB moi phut.
+
+### Dan chung tu artifact
+
+| Chung cer | Gia tri / dong trich | Nghia |
+|---|---|---|
+| Histogram Sample 1 | ThreadLocal$ThreadLocalMap$Entry: 200 instance | Bang so luong Tomcat (200), moi luong mot muc |
+| Histogram Sample 2 | ThreadLocal$ThreadLocalMap$Entry: van 200 instance | So luong khong doi, roi riet khong phai do tao luong moi |
+| Histogram Sample 1 -> 2 | vn.shipnow.route.Stop: 412.000 -> 1.680.000; [B: 2,4 trieu -> 8,9 trieu | Du lieu trong RouteContext cua moi luong tang gap 4-7 lan |
+| Thread dump | 200 luong http-nio-8080-exec-XX, dominator: Thread -> ThreadLocalMap -> Entry -> RouteContext -> stops -> Stop -> [B | GC root la luong, giu RouteContext vin vi th |
+| Heap trend | old_gen_after_gc: 1200 -> 1900 -> 2600 -> 3000 MB, khong ve day cu | Live set tang do ThreadLocal giu, khong phai loi do luong |
+
+### Cach sua
+
+Ngan han (deploy ngay):
+1. Goi CTX.remove() trong cuoi sau moi request, de RouteContext cua luong co the duoc GC khi khong dung.
+2. Trong compute(), goi c.stops.clear() dau tien (hoac tao RouteContext moi) de khong don stop cu.
+
+~~~java
+public RouteResult compute(String orderId) {
+    RouteContext c = CTX.get();
+    try {
+        c.stops.clear();                              // khong don stops cu
+        c.stops.addAll(fetchStops(orderId));
+        c.routePolyline = encodePolyline(...);
+        return buildResult(c);
+    } finally {
+        CTX.remove();                                 // QUAN TRONG: giai phong nguc canh cua luong
+    }
+}
+~~~
+
+Dai han:
+- Tran dung ThreadLocal de giu doi tuong lon (byte[], danh sach) trong luong pool; coi no nhu bien cu local (tao moi, dung xong tha).
+- Gioi han maxThreads (Tomcat) de so ThreadLocal giu phai kiem soat.
+- Them code review: cam ThreadLocal.withInitial() giu gia tri lon neu khong co remove() tuong ung; yeu cuoi goi remove().
+
+### Phong ngua
+
+- Code review: cam gia tri lon (byte[], List, Bitmap) trong ThreadLocal tru khi co remove() ro rang.
+- Static analysis: tim ThreadLocal.withInitial va ThreadLocal.set khong co remove() cung pham vi.
+- Gian sat: alert khi old_gen_after_gc tang dan qua 2-3 lan lay mau trong luu luong on dinh; thread dump khi nghi leak, xem dominator tree cua java.lang.Thread.
+- Kiem thu: chay soak test nhieu giay voi luu luong thuc, quan sát histogram ThreadLocal$ThreadLocalMap$Entry va gia tri giu boi luong.
+
+> Senior tip: Roi riet ThreadLocal rat kho nhin tu heap dump don le vi doi tuong bi giu boi luong, khong phai bo map static thuong. Khi thay Old Gen sau GC tang dan, luu luong khong doi, hãy lay thread dump va xem dominator tree cua java.lang.Thread — neu thay ThreadLocalMap giu doi tuong lon, ban da tim roi riet. Luon coi ThreadLocal nhu bien to cuc cua luong: gi gi vao luong, luong giu ma den khi ban goi remove() hoac luong chet.`,
+    rubric: [
+    'Nhan xet duong roi riet ThreadLocal: gia tri la tham kiem manh, CTX static (GC root), luong la GC root, khong goi CTX.remove().',
+    'Dan chung: so Entry bang so luong (200) khong tang, nhung gia tri (Stop, [B, RouteContext) tang gap 4-7 lan giua hai histogram; thread dump cho thay Thread giu RouteContext qua ThreadLocalMap.',
+    'Giai thich duong GC root: java.lang.Thread -> ThreadLocalMap -> Entry.value -> RouteContext -> stops -> Stop -> [B, nen GC khong thu hoi.',
+    'De xuan sua: CTX.remove() trong cuoi, c.stops.clear() hoac tao RouteContext moi moi request; giai thich tang heap khong phai goc.',
+    'Phong ngua: code review cam gia tri lon trong ThreadLocal, static analysis, alert old_gen_after_gc tang dan, kiem thu soak.'
+    ],
+    tags: ['threadlocal', 'memory-leak', 'thread-pool', 'gc-root', 'old-gen', 'full-gc', 'jdk17', 'jcmd', 'thread-dump', 'heap-dump']
+  },
+  {
+    id: 'lab-gc-055',
+    category: 'gc',
+    title: 'String.intern()ID khach hang: StringTable tang ma, heap OOM du khong co cache',
+    level: 'senior',
+    scenario: `**Bo canh:** IDVerify van hanh service id-api (Spring Boot 3.3, JDK 17.0.11, G1, -Xms4g -Xmx4g), pod 2 vCPU, gioi han bo nho 4Gi) xac thuc danh tinh khach hang. De "tiet kiem bo nho", team goi string.intern() cho moi chuoi do khach cung cap (so CMND/CCCD, so dien thoai, email) truoc khi luu hoac so sanh. Hy nghia cac chuoi trung nhau chi luu mot ban. Luu luong on dinh khoang 2000 request/giay, moi request intern khoang 3 chuoi, trong do khoang 5% la chuoi moi chua duoc thay (ID khach hang moi, so dien thoai moi).
+
+Thuat nghia giai thich:
+- String.intern(): phuong thuc cua java.lang.String dua chuoi vao StringTable (bang noi bo cua JVM). Neu chuoi da co trong bang, tra ve ban da co; neu chua, dua chuoi moi vao bang va tra ve ban do. Muc dich: cac chuoi noi dung giong nhau dung chung mot doi tuong, de == so sanh nhanh va tiet kiem bo nho.
+- StringTable: bang bam noi bo cua JVM (khong phai doi tuong Java thuong), giu tham kiem manh den cac chuoi da intern. Moi bucket la mot day chuyen cac chuoi. Cac muc trong StringTable khong bao giu duoc xoa tuong cho den khi JVM tat.
+- GC root: StringTable la goc (root) cua GC; moi chuoi interned duoc StringTable giu la con song vin vi trong vong day JVM, khong bi GC thu hoi.
+
+Trieu chung: Tu ngay 10/02/2027 sau khi bat tinh nang intern(), heap Old Gen sau moi GC tang dan theo ngay: 1,2 GB -> 2,0 GB -> 2,9 GB trong 3 ngay, du luu luong va so khach hang hoat dong khong tang dot bien. Khong co Full GC lien truc ngay dau, nhung sau 3 ngay heap gan day, Pause Young dai dan (vi nhieu String/char[] phai quet), cuoi cung java.lang.OutOfMemoryError: Java heap space. Heap dump cho th java.lang.String va mang ky tu (byte[] compact string trong JDK 9+) chua phan lon. Dev nghi "cache rieng re" va de xac tang heap len 8 GB.
+
+Du lieu thu cap: Ba lan jcmd 1 GC.class_histogram (moi ngay mot lan), heap dump (Eclipse MAT), thread dump, metric heap theo ngay, va ma nghia IdService.`,
+    artifacts: [
+      {
+        name: 'class-histogram-3-days.txt',
+        lang: 'text',
+        content: `# Ngay 1: 2027-02-10 09:00 +0700, uptime 12h\n# jcmd 1 GC.class_histogram\n  num     #instances         #bytes  class name (module)\n ------------------------------------------------------\n   1:        950000        152000000  [B (java.base@17.0.11)\n   2:        950000         57000000  java.lang.String (java.base@17.0.11)\n   3:        120000         24000000  vn.idverify.model.CustomerId\n   4:         120000         14400000  java.lang.Long\nTotal      2120000        250000000\n\n# Ngay 2: 2027-02-11 09:00 +0700, uptime 36h\n  num     #instances         #bytes  class name (module)\n ------------------------------------------------------\n   1:       3200000        512000000  [B (java.base@17.0.11)\n   2:       3200000        192000000  java.lang.String (java.base@17.0.11)\n   3:        400000         80000000  vn.idverify.model.CustomerId\n   4:        400000         48000000  java.lang.Long\nTotal      4120000        850000000\n\n# Ngay 3: 2027-02-12 09:00 +0700, uptime 60h\n  num     #instances         #bytes  class name (module)\n ------------------------------------------------------\n   1:       5600000        896000000  [B (java.base@17.0.11)\n   2:       5600000        336000000  java.lang.String (java.base@17.0.11)\n   3:        700000        140000000  vn.idverify.model.CustomerId\n   4:        700000         84000000  java.lang.Long\nTotal      7020000       1500000000\n\n# java.lang.String va [B tang tuyen tinh moi ngay (950k -> 3,2 trieu -> 5,6 trieu),\n# khop voi so chuoi duy nhau duoc intern() moi ngay. Day dau hieu StringTable dang phinh.`,
+      },
+      {
+        name: 'heap-dump-mat.txt',
+        lang: 'text',
+        content: `# ========== MAT Histogram (ngay 3, truoc OOM) ==========\nclass name                                    | objects | shallow heap | retained heap\n ----------------------------------------------|---------|--------------|--------------\n java.lang.String                              | 5,600,000 | 336 MB       | 336 MB\n [B                                            | 5,600,000 | 896 MB       | 896 MB\n vn.idverify.model.CustomerId                  |   700,000 | 140 MB       | 140 MB\n\n# ========== MAT Dominator Tree (GC Root: StringTable) ==========\nStringTable (bang noi bo cua JVM)\n  <- java.lang.String \"KH-20270212-001456\" (interned)\n  <- java.lang.String \"0901234567\" (interned)\n  <- ... (5,6 trieu chuoi, moi chuoi duoc StringTable giu)\n\n# Ket luan: 5,6 trieu chuoi duy nhau duoc intern(), moi chuoi khoang 400 byte (String + mang ky tu),\n# khoang 2,3 GB giu boi StringTable. StringTable la GC root, khong bao giu xoa muc.`,
+      },
+      {
+        name: 'heap-trend.txt',
+        lang: 'text',
+        content: `# Prometheus, pod id-api-5f7b8c-n2m9q, mau moi ngay 09:00\n# old_gen_after_gc = heap sau young/mixed GC gan nhat (MB)\ndate        old_gen_after_gc  heap_used  full_gc_count  rps\n2027-02-10         1200 MB      2100 MB             0          2000\n2027-02-11         2000 MB      2900 MB             0          2010\n2027-02-12         2900 MB      3800 MB             0          1990\n\n# Day heap sau GC tang dan moi ngay (khoang 800 MB/ngay), khong ve day cu.\n# Luu luong on dinh (khoang 2000 rps), khong co ban dich moi. Tang dan theo ngay = StringTable tich luy chuoi duy nhau.`,
+      },
+      {
+        name: 'IdService.java',
+        lang: 'text',
+        content: `package vn.idverify.service;\n\nimport vn.idverify.model.CustomerId;\nimport org.springframework.stereotype.Service;\n\n@Service\npublic class IdService {\n\n    // THUAT TOAN: intern() moi chuoi khach cung cap, hy nghia tiet kiem bo nho\n    public CustomerId register(String idNumber, String phone, String email) {\n        // LOM: intern() chuoi do khach cung cap, moi chuoi moi dua vao StringTable ma ma\n        String id = idNumber.intern();      // StringTable giu ma neu chua co\n        String ph = phone.intern();         // StringTable giu ma neu chua co\n        String em = email.intern();         // StringTable giu ma neu chua co\n\n        CustomerId cid = new CustomerId(id, ph, em);\n        repository.save(cid);\n        return cid;\n    }\n}\n\n# StringTable la bang noi bo cua JVM, GC root, khong bao giu xoa muc interned.\n# Moi so CMND/dien thoai/email duy nhau duoc intern() = mot String + mang ky tu nam vin vi trong heap.\n# So khach hang moi moi ngay khong gioi han -> StringTable phinh to -> heap OOM.`,
+      }
+    ],
+    questions: [
+    'Vi sao heap tang dan moi ngay du luu luong khong doi? Xac dinh doi tuong bi giu va GC root.',
+    'Tu histogram 3 ngay va heap dump, chung minh roi riet nam o String.intern()/StringTable, khong phai cache ung dung.',
+    'Ban sua ngan han va dai han the nao? Vi sao tang heap khong phai loi giai goc?',
+    ],
+    hints: [
+    'StringTable la GC root cua JVM, giu tham kiem manh den moi chuoi da intern(), muc khong bao giu duoc xoa tu dong.',
+    'Histogram: java.lang.String va [B tang tuyen tinh moi ngay (950k -> 3,2 trieu -> 5,6 trieu), khop so chuoi duy nhau interned moi ngay.',
+    'Thread stack cua IdService.register goi idNumber.intern(), phone.intern(), email.intern() cho moi request; khong co cache ung dung nao xoa chuoi cu.',
+    ],
+    answer: `**Tom tat:** Day la roi riet bo nho do String.intern(). IdService.register() goi intern() cho moi chuoi do khach cung cap (so CMND, dien thoai, email). intern() dua chuoi vao StringTable - bang noi bo cua JVM, la GC root, giu tham kiem manh va khong bao giu xoa muc. Moi so CMND/dien thoai/email duy nhau duoc intern() mot lan thi nam vin vi trong heap (mot doi tuong String + mang ky tu). So khach hang moi moi ngay khong gioi han -> StringTable phinh to dan -> heap tang 800 MB/ngay -> OOM sau 3 ngay. Sua goc: KHONG intern() chuoi do khach cung cap/unbounded; chi intern() mot tu dien nho va co dinh (vi du ma trang thai); neu can tru xuat chuoi, dung Caffeine cache co maximumSize va TTL; khong tang heap.
+
+### Nguyen nhan goc: String.intern() va StringTable
+
+1. String.intern() la gi. Khi goi s.intern(), JVM tra cuu StringTable. Neu chuoi co noi dung giong s da nam trong bang, tra ve doi tuong String da co trong bang (de a.intern() == b.intern() khi noi dung giong). Neu chua co, JVM dua s vao bang va tra ve s. Muc dich la chia su doi tuong String cho cac chuoi noi dung giong nhau, giup so sanh bang == va tiet kiem bo nho khi co nhieu ban sao cua cung noi dung.
+
+2. StringTable la GC root, khong xoa muc. StringTable la cau truc noi bo cua JVM (khong phai doi tuong Java thuong), duoc coi la goc (root) cua GC. Moi chuoi duoc intern() duoc StringTable giu boi tham kiem manh. StringTable khong co co che eviction/TTL: mot khi chuoi vao bang, no ton tai den khi JVM tat. Vi sao intern() chuoi do khach cung cap (moi khach mot so CMND khac nhau) tuong duong them muc vao mot bang khong bao giu xoa - roi riet chinh nhung chac chan.
+
+3. Moi chuoi duy nhau = mot String + mot mang ky tu vin vi. Trong JDK 9+, String dung byte[] (compact string) thay vi char[]. Mot chuoi interned giu: doi tuong String (dau moi, khoang 24 byte) + mang byte[] chua noi dung (khoang kich thuoc chuoi). So CMND khoang 20 ky tu, dien thoai khoang 10, email khoang 30 -> moi request intern 3 chuoi -> khoa tram byte retained. Neu 5% request la chuoi moi (2000 rps x 5% x 3 truong = 300 chuoi duy nhau/giay) -> khoang 100 KB/s -> khoang 8,6 GB/ngay neu moi chuoi deu moi; thuc it hon nhung van tang hang tram MB moi ngay, khop voi heap tang 800 MB/ngay.
+
+4. GC khong giup. StringTable la GC root, nen cac chuoi interned luong duoc coi la con song. Young GC, Full GC deu khong thu hoi chung. Heap sau GC (day) tang dan moi ngay, day dau hieu kinh dien cua StringTable phinh.
+
+### Dan chung tu artifact
+
+| Chung cer | Gia tri / dong trich | Nghia |
+|---|---|---|
+| Histogram ngay 1->3 | java.lang.String: 950.000 -> 3.200.000 -> 5.600.000 instance | So chuoi interned tang tuyen tinh moi ngay |
+| Histogram ngay 1->3 | [B: 950.000 -> 3.200.000 -> 5.600.000 instance (mang ky tu cua String) | Moi String di kem mot mang ky tu, tang cung nhiep |
+| MAT Dominator | StringTable -> 5,6 trieu java.lang.String, retained khoang 2,3 GB | StringTable la GC root giu moi chuoi interned |
+| Heap trend | old_gen_after_gc: 1200 -> 2000 -> 2900 MB, tang khoang 800 MB/ngay, khong ve day cu | Live set do StringTable tang, khong phai loi do luong |
+| Code | IdService.register() goi idNumber.intern(), phone.intern(), email.intern() | Nguon intern() chuoi do khach cung cap |
+
+### Cach sua
+
+Ngan han (deploy ngay):
+1. Bo tat ca intern() cho chuoi do khach cung cap (idNumber, phone, email). Dung chuoi thuong, so sanh bang .equals().
+2. Neu vie can deduplication chuoi, dung Caffeine cache co maximumSize va expireAfterWrite, KHONG phai String.intern().
+3. Gioi han so chuoi duy nhau interned moi ngay (vi du chi intern ma trang thai, ma giao dich co dinh).
+
+Dai han:
+- Quy tuc code: chi intern() chuoi tu mot tap hop nho, co dinh, duoc kiem soat (vi du enum, ma trang thai, cau truc). KHONG intern() chuoi do khach nhap, chuoi tao tu ID ngau nhien, chuoi co cardinality cao.
+- Neu can tra cuu nhanh chuoi, dung Map<String, ...> hoac Caffeine co maximumSize + TTL, va xoa muc cu.
+- Code review: cam .intern() tren bien co the do khach cung cap hoac cardinality cao; kiem tra tung goi .intern().
+
+### Phong ngua
+
+- Code review: cam .intern() tru khi con thuc can va tu dien nho.
+- Static analysis: tim goi .intern() va danh gia nguon chuoi (do khach cung cap hay noi bo co dinh).
+- Gian sat: alert khi java.lang.String instance trong histogram tang dan qua nhieu lan lay mau; alert khi heap sau GC tang dan trong luu luong on dinh.
+- Kiem thu: chay soak test nhieu ngay voi du lieu moi moi request, quan sat histogram java.lang.String va heap sau GC.
+
+> Senior tip: String.intern() la "bat co co dien" cua JVM: nghe nhu viec tiet kiem bo nho, nhung StringTable la GC root khong bao giu xoa, nen intern() chuoi co cardinality cao (ID khach hang, ma giao dich, token) la roi riet chac chan. Quy tuc vang: chi intern() chuoi tu mot tap hop nho va co dinh; chuoi do nguoi dung nhap, intern() la viet ten moi khach vao mot bang khong bao giu xoa. Khi thay java.lang.String la top cua histogram va tang dan moi ngay, hãy kiem tra .intern() truoc khi danh heap.`,
+    rubric: [
+    'Nhan xet duong roi riet String.intern(): StringTable la GC root giu tham kiem manh, muc khong bao giu duoc xoa, chuoi duy nhau nam vin vi trong heap.',
+    'Dan chung: histogram 3 ngay cho th java.lang.String va [B tang tuyen tinh (950k -> 3,2 trieu -> 5,6 trieu) moi ngay; MAT cho th StringTable giu 5,6 trieu String; heap sau GC tang khoang 800 MB/ngay khong ve day cu.',
+    'Giai thich duong GC root: StringTable la goc cua GC, giu moi chuoi interned, nen Young GC/Full GC khong thu hoi duoc.',
+    'Chi duong code xay ra: IdService.register() goi intern() cho idNumber/phone/email do khach cung cap; khong co cache ung dung nao xoa chuoi cu.',
+    'De xuan sua: bo intern() chuoi unbounded, chi intern() tu dien nho co dinh, dung Caffeine co maximumSize/TTL neu can; giai thich tang heap khong phai goc.'
+    ],
+    tags: ['string-intern', 'stringtable', 'memory-leak', 'gc-root', 'heap', 'full-gc', 'jdk17', 'jcmd', 'mat', 'heap-dump']
   }
 )
