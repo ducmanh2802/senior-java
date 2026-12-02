@@ -3,7 +3,7 @@
 // qtool append point,
 {
   id: 'qz-ccaf-001',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A team wants Claude to follow shared repository conventions while each developer can also keep personal preferences. Which setup best separates those needs?',
   options: [
     'Put every instruction in each developer’s user-level CLAUDE.md and leave the repository without instructions',
@@ -23,7 +23,7 @@
 },
 {
   id: 'qz-ccaf-002',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A developer wants repository-specific notes that should not be shared with teammates, such as a local test endpoint and personal debugging preferences. Where should they put them?',
   options: [
     'In CLAUDE.local.md at the project root, keeping shared conventions in the normal project instructions',
@@ -46,7 +46,7 @@ Team hướng dẫn chạy test bằng lệnh chuẩn trong {{CLAUDE.md}}. Một
 },
 {
   id: 'qz-ccaf-003',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Claude Code Configuration] A security review finds “Never read production credentials” in CLAUDE.md, but Claude still attempts a tool call that could access a secret file. What is the strongest configuration change?',
   options: [
     'Repeat the sentence in every user message so the model sees it more often',
@@ -69,7 +69,7 @@ Team hướng dẫn chạy test bằng lệnh chuẩn trong {{CLAUDE.md}}. Một
 },
 {
   id: 'qz-ccaf-004',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A repository needs shared coding conventions and a separate set of instructions for one developer’s local checkout. Which two placements are appropriate? (Choose 2)',
   options: [
@@ -91,7 +91,7 @@ Team hướng dẫn chạy test bằng lệnh chuẩn trong {{CLAUDE.md}}. Một
 },
 {
   id: 'qz-ccaf-005',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Claude Code Configuration] A monorepo has different testing instructions for services/payments and services/catalog. How should the team avoid sending irrelevant instructions to every task?',
   options: [
     'Create separate user-level CLAUDE.md files and ask developers to switch accounts',
@@ -114,7 +114,7 @@ Team hướng dẫn chạy test bằng lệnh chuẩn trong {{CLAUDE.md}}. Một
 },
 {
   id: 'qz-ccaf-006',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A rule in .claude/rules/ is intended to apply only to database migration files, but Claude follows it while editing unrelated Java classes. What should the maintainer check first?',
   options: [
     'Whether the rule has a path scope that matches migration files rather than applying globally',
@@ -137,7 +137,7 @@ Glob là mẫu đường dẫn có ký tự đại diện, ví dụ {{**/migrati
 },
 {
   id: 'qz-ccaf-007',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A team puts a general rule file in .claude/rules/ without any path-specific metadata. Which expectation is safest?',
   options: [
     'The rule is ignored unless every developer invokes it as a slash command',
@@ -160,7 +160,7 @@ Rule “mọi endpoint mới phải có integration test” có thể để chun
 },
 {
   id: 'qz-ccaf-008',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A team wants one general project convention and one instruction set only for files under services/billing. Which two approaches best fit? (Choose 2)',
   options: [
@@ -185,7 +185,7 @@ Giữ {{CLAUDE.md}} ngắn với lệnh build chung, kiến trúc cấp cao và 
 },
 {
   id: 'qz-ccaf-009',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Claude Code Configuration] An enterprise-managed policy denies a tool, while a repository settings file adds that tool to an allow list. What should the platform team expect?',
   options: [
     'The project allow entry always wins because it is closest to the source file',
@@ -208,7 +208,7 @@ Giữ {{CLAUDE.md}} ngắn với lệnh build chung, kiến trúc cấp cao và 
 },
 {
   id: 'qz-ccaf-010',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] Developers need shared project permissions, but one developer also needs a personal local exception. Which settings layout is the clearest starting point?',
   options: [
     'Keep team settings in .claude/settings.json and local-only overrides in .claude/settings.local.json',
@@ -231,7 +231,7 @@ Không đặt token hay mật khẩu vào settings chỉ vì tệp có chữ “
 },
 {
   id: 'qz-ccaf-011',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Claude Code Configuration] A team wants Claude to run the test command automatically but must not grant arbitrary shell access. Which permission design is safer?',
   options: [
     'Allow every Bash command because the project is trusted',
@@ -254,7 +254,7 @@ Nếu quy trình chỉ cần {{npm test}}, hãy cho phép đúng pattern đã x�
 },
 {
   id: 'qz-ccaf-012',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A repository must reduce accidental exposure of local credentials while keeping ordinary development useful. Which two measures are appropriate? (Choose 2)',
   options: [
@@ -279,7 +279,7 @@ Xác định các đường truy cập: Read/Edit, shell, hooks và công cụ t
 },
 {
   id: 'qz-ccaf-013',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Claude Code Configuration] A deterministic formatter must run after Claude edits a matching source file, regardless of what the model remembers. Which mechanism best fits?',
   options: [
     'Add a paragraph in CLAUDE.md saying the formatter is mandatory',
@@ -302,7 +302,7 @@ Xác định các đường truy cập: Read/Edit, shell, hooks và công cụ t
 },
 {
   id: 'qz-ccaf-014',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Claude Code Configuration] A team’s deployment rule says “production release requires a change ticket,” but Claude sometimes forgets it despite reading CLAUDE.md. What is the best architectural response?',
   options: [
     'Move the requirement to a longer CLAUDE.md and assume that makes it mandatory',
@@ -325,7 +325,7 @@ Trước khi triển khai, pipeline gọi bước kiểm tra ticket tồn tại 
 },
 {
   id: 'qz-ccaf-015',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Claude Code Configuration] A hook that runs on every tool call is making a large project noticeably slower. What is the best first optimization?',
   options: [
     'Remove all hooks and rely entirely on model memory',
@@ -348,7 +348,7 @@ Trước khi triển khai, pipeline gọi bước kiểm tra ticket tồn tại 
 },
 {
   id: 'qz-ccaf-016',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A team adds a pre-tool guard and a post-edit check. Which two statements describe a sound hook design? (Choose 2)',
   options: [
@@ -373,7 +373,7 @@ Một hook post-edit chạy formatter trên file Java phù hợp, còn hook pre-
 },
 {
   id: 'qz-ccaf-017',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A product team wants an engineer to intentionally start a repeatable “prepare release notes” workflow, rather than have Claude launch it unexpectedly. What is the best fit?',
   options: [
     'Put the workflow in an enterprise permission deny rule',
@@ -396,7 +396,7 @@ Command/skill định nghĩa cách làm; permission và hook có thể giới h�
 },
 {
   id: 'qz-ccaf-018',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A team has a small custom slash command that has grown into a workflow needing reference documents and helper files. What is the best next design?',
   options: [
     'Copy the entire workflow into every developer’s user-level CLAUDE.md',
@@ -419,7 +419,7 @@ Skill release-notes có hướng dẫn định dạng, checklist và mẫu chang
 },
 {
   id: 'qz-ccaf-019',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A team wants a reusable skill for an occasional compliance workflow that must only start when a person explicitly requests it. Which two choices support that intent? (Choose 2)',
   options: [
@@ -444,7 +444,7 @@ Skill release-notes có hướng dẫn định dạng, checklist và mẫu chang
 },
 {
   id: 'qz-ccaf-020',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Claude Code Configuration] A new feature spans several services, and the team wants Claude to inspect the codebase and propose steps before editing files. Which workflow is most appropriate?',
   options: [
     'Use plan mode to investigate and outline the approach, review the plan, then proceed with implementation',
@@ -467,7 +467,7 @@ Trước khi đổi API giữa billing và catalog, kế hoạch nên nêu call 
 },
 {
   id: 'qz-ccaf-021',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A manager assumes that using plan mode guarantees Claude cannot make unsafe changes. What is the correct clarification?',
   options: [
     'Plan mode permanently disables every tool in all future sessions',
@@ -490,7 +490,7 @@ Kế hoạch đề xuất thêm migration có thể hợp lý nhưng vẫn sai v
 },
 {
   id: 'qz-ccaf-022',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Claude Code Configuration] A CI job needs one complete machine-readable response from a non-interactive Claude Code run, not a stream of intermediate events. Which invocation is the best fit?',
   options: [
     'Start the normal interactive terminal session and scrape whatever appears on screen',
@@ -513,7 +513,7 @@ Kế hoạch đề xuất thêm migration có thể hợp lý nhưng vẫn sai v
 },
 {
   id: 'qz-ccaf-023',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Claude Code Configuration] A CI script parses Claude’s JSON response and assumes every run contains the same result field, even when Claude refuses or the process fails. What should the script do?',
   options: [
     'Assume a zero-byte response means the model returned an empty but valid answer',
@@ -536,7 +536,7 @@ Nếu pipeline mong đợi danh sách finding, kiểm tra command thành công, 
 },
 {
   id: 'qz-ccaf-024',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A coding agent and an automated reviewer share one long session. The reviewer keeps repeating the agent’s earlier claims instead of independently examining the patch. What is the best change?',
   options: [
     'Run review in a separate, fresh session with the diff and review criteria as its context',
@@ -559,7 +559,7 @@ Reviewer nhận base/head diff, mục tiêu feature, tiêu chí lỗi nghiêm tr
 },
 {
   id: 'qz-ccaf-025',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Claude Code Configuration] An automated reviewer flags “possible SQL injection” but provides no file, line, input path, or reproduction. What should the pipeline do to reduce false positives?',
   options: [
     'Fail every build on any security-related phrase, regardless of evidence',
@@ -582,7 +582,7 @@ Reviewer tạo candidate finding; test, static analyzer hoặc engineer xác min
 },
 {
   id: 'qz-ccaf-026',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A team wants independent automated code review with fewer speculative findings. Which two practices best support that goal? (Choose 2)',
   options: [
@@ -607,7 +607,7 @@ Yêu cầu mỗi finding có vị trí, điều kiện tái hiện, tác động
 },
 {
   id: 'qz-ccaf-027',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A reviewer repeatedly reports style preferences as defects even though they are not part of the project standard. What is the best prompt/configuration adjustment?',
   options: [
     'Ask for every possible improvement, even if it is subjective',
@@ -630,7 +630,7 @@ Yêu cầu reviewer chỉ báo lỗi gây regression hoặc vi phạm security; 
 },
 {
   id: 'qz-ccaf-028',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] An automated review job reports the same pre-existing warning on every pull request because it scans the entire repository. What is the best adjustment?',
   options: [
     'Focus the reviewer on the pull request diff and enough surrounding context to judge the changed lines',
@@ -653,7 +653,7 @@ Diff-only cũng cần context: một dòng sửa có thể phụ thuộc caller 
 },
 {
   id: 'qz-ccaf-029',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A team wants CI to run Claude Code safely on untrusted pull requests while keeping review useful. Which two controls are strongest? (Choose 2)',
   options: [
@@ -678,7 +678,7 @@ Dùng runner ephemeral, tách permission của PR từ fork, không cho phép th
 },
 {
   id: 'qz-ccaf-030',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Claude Code Configuration] Developers report that Claude follows local personal preferences inconsistently across projects. Which change best makes a genuinely personal preference reusable without duplicating it in every repository?',
   options: [
     'Add it to each project’s CLAUDE.local.md and ask developers to copy the file manually',
@@ -701,7 +701,7 @@ User-level: cách người đó muốn làm việc. Project-level: cách reposit
 },
 {
   id: 'qz-ccaf-031',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A team opens a mature repository that has no Claude Code project guidance. They want a useful first draft without treating guessed conventions as policy. What should they do?',
   options: [
     'Copy the whole source tree into every developer’s user-level CLAUDE.md',
@@ -724,7 +724,7 @@ Hãy xem bản do {{/init}} tạo như ghi chú khởi đầu: xác minh từng 
 },
 {
   id: 'qz-ccaf-032',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A team wants every contributor to discover the same project MCP server, but the server also needs an access credential. Which two choices are appropriate? (Choose 2)',
   options: [
@@ -749,7 +749,7 @@ Repository có thể mô tả server dùng để tra cứu tài liệu nội b�
 },
 {
   id: 'qz-ccaf-033',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Claude Code Configuration] One engineer uses the same personal MCP server in several unrelated repositories. The rest of the team should not inherit that server. Which configuration scope best matches this need?',
   options: [
     'Project scope, committed into every repository',
@@ -772,7 +772,7 @@ Hãy hỏi ai cần cấu hình: một người qua nhiều repo thì user; mộ
 },
 {
   id: 'qz-ccaf-034',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A configured MCP server is listed in a project, but its tools are unavailable in the current Claude Code session. What is the most useful first diagnostic?',
   options: [
     'Repeat the user prompt until Claude guesses the missing tool name',
@@ -795,7 +795,7 @@ Kiểm tra lần lượt: file cấu hình có được nhận diện không, se
 },
 {
   id: 'qz-ccaf-035',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A developer proposes installing a third-party Claude Code plugin from an unfamiliar source because it promises useful shortcuts. What is the best configuration practice?',
   options: [
     'Review the source and requested capabilities, then install only through an approved source and scope',
@@ -818,7 +818,7 @@ Kiểm tra repository nguồn, nội dung cấu hình và lý do cần từng kh
 },
 {
   id: 'qz-ccaf-036',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Claude Code Configuration] A repository has a long architecture guide that should remain reusable from project instructions, but copying its full contents into CLAUDE.md creates duplication. Which approach best preserves one source of truth?',
   options: [
     'Paste another full copy into every developer’s user-level instructions',
@@ -841,7 +841,7 @@ Import giúp tránh trùng lặp, nhưng nội dung được đưa vào context 
 },
 {
   id: 'qz-ccaf-037',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] Claude Code seems unaware of a project instruction that should apply to the current work. Which first check provides the clearest evidence about the instruction files Claude Code knows about?',
   options: [
     'Ask the model to promise that it read every file in the repository',
@@ -864,7 +864,7 @@ Nếu file không xuất hiện, kiểm tra tên, vị trí và project đang m�
 },
 {
   id: 'qz-ccaf-038',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] An engineer opens a newly cloned repository from an unfamiliar contributor. It contains project instructions and executable automation. Which two actions best reduce configuration risk before normal use? (Choose 2)',
   options: [
@@ -889,7 +889,7 @@ Nếu file không xuất hiện, kiểm tra tên, vị trí và project đang m�
 },
 {
   id: 'qz-ccaf-039',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A monorepo needs special test instructions only when work is performed inside services/payments. The instructions should not clutter unrelated catalog work. Which placement best matches this boundary?',
   options: [
     'Add the payments commands to every developer’s global user instructions',
@@ -912,7 +912,7 @@ Nested {{CLAUDE.md}} có thể tổ chức hướng dẫn theo vị trí trong c
 },
 {
   id: 'qz-ccaf-040',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A company uses Claude Code in repositories and also calls the Claude Messages API from a Java service. The team expects project CLAUDE.md guidance to affect both automatically. Which two statements are correct? (Choose 2)',
   options: [
@@ -937,7 +937,7 @@ Nếu backend cần nguyên tắc trả lời giống với Claude Code, ứng d
 },
 {
   id: 'qz-ccaf-041',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Claude Code Configuration] Every contributor should receive the same formatter automation after a matching file edit. The team wants this behavior reviewed and versioned with the repository. Where should they keep the hook configuration?',
   options: [
     'In each developer’s shell history',
@@ -960,7 +960,7 @@ Review cả lệnh hook lẫn script được gọi, giới hạn quyền của 
 },
 {
   id: 'qz-ccaf-042',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A developer wants to learn what an unfamiliar Claude Code plugin adds before enabling it. Which built-in interaction is the most relevant starting point?',
   options: [
     'Use /plugin to inspect and manage Claude Code plugins, then review the source and requested capabilities',
@@ -983,7 +983,7 @@ Chỉ cài plugin từ nguồn được tin cậy/duyệt, xem thay đổi cấu
 },
 {
   id: 'qz-ccaf-043',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A team maintains both general project conventions and a detailed architecture reference that is relevant to most coding tasks. Which two practices keep the guidance maintainable without making it disappear from Claude Code context? (Choose 2)',
   options: [
@@ -1008,7 +1008,7 @@ Import giúp một nguồn sự thật, nhưng tài liệu nhập vào có thể
 },
 {
   id: 'qz-ccaf-044',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A developer has conflicting instructions in the project guide and a personal preference file. Before changing priorities, they want to confirm which files Claude Code has loaded. What should they do?',
   options: [
     'Add a deny permission for every instruction that seems unfamiliar',
@@ -1031,7 +1031,7 @@ Nếu một rule chung của team xung đột với sở thích cá nhân, xác 
 },
 {
   id: 'qz-ccaf-045',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A team moves a package-specific CLAUDE.md but developers report that its guidance no longer appears while working in that package. What should they verify first?',
   options: [
     'Whether the package path and working repository still place the file in the relevant directory hierarchy',
@@ -1054,7 +1054,7 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
 },
 {
   id: 'qz-ccaf-046',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Claude Code Configuration] A team uses Claude Code on a repository that contains production deployment scripts. Developers still need normal commands such as tests and builds. Which permission setup is the safest starting point?',
   options: [
     'Allow all shell commands silently because developers review Claude output afterward',
@@ -1074,7 +1074,7 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
 },
 {
   id: 'qz-ccaf-047',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Claude Code Configuration] In a long Claude Code session, the model starts forgetting instructions given at the beginning. What should the team do?',
   options: [
     'Keep repeating the same instructions in every message so the model cannot forget',
@@ -1094,7 +1094,7 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
 },
 {
   id: 'qz-ccaf-048',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Claude Code Configuration] A post-edit hook that runs a formatter sometimes fails due to an environment issue. The team wants edits to keep flowing. Which handling is safer?',
   options: [
     'Treat a hook error as success so edits are never blocked',
@@ -1114,7 +1114,7 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
 },
 {
   id: 'qz-ccaf-049',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] Two developers use separate Claude Code sessions to edit the same source file at the same time. What is the main risk and the best way to handle it?',
   options: [
     'Both sessions may overwrite each other; serialize work, review diffs, and communicate before editing shared files',
@@ -1134,7 +1134,7 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
 },
 {
   id: 'qz-ccaf-050',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Claude Code Configuration] A team wants Claude Code to spend more analysis effort on complex architecture changes but less on simple formatting tasks. Which guideline fits best?',
   options: [
     'Use maximum analysis effort for every task, simple or complex, so nothing is missed',
@@ -1154,7 +1154,7 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
 },
 {
   id: 'qz-ccaf-051',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A developer wants Claude Code to use an API key by pasting it into CLAUDE.md so the model can read it. Which practice is safer?',
   options: [
     'Paste the API key into CLAUDE.md because instruction files are only read by Claude Code',
@@ -1174,7 +1174,7 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
 },
 {
   id: 'qz-ccaf-052',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A CI job uses Claude Code to create a branch and push changes. Which two controls reduce risk the most? (Choose 2)',
   options: [
@@ -1194,7 +1194,7 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
 },
 {
   id: 'qz-ccaf-053',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] After an incident where Claude Code edited several files, the team wants to audit what actually happened. Which two actions help? (Choose 2)',
   options: [
@@ -1214,7 +1214,7 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
 },
 {
   id: 'qz-ccaf-054',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A CI job runs Claude Code non-interactively and needs an API credential. Which two choices are safer? (Choose 2)',
   options: [
@@ -1234,7 +1234,7 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
 },
 {
   id: 'qz-ccaf-055',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Claude Code Configuration] A team wants to add an MCP server that provides several tools, but not all tools are needed. Which two choices fit best? (Choose 2)',
   options: [
