@@ -5058,5 +5058,602 @@ Lỗi hay gặp:
     ],
     related: ['collections-004', 'collections-024', 'collections-029'],
     tags: ['Iterator', 'ConcurrentModificationException', 'modCount', 'fail-fast', 'snapshot', 'removeIf'],
+  },
+  {
+    id: 'lesson-collections-019',
+    track: 'collections',
+    order: 19,
+    title: 'Map view và danh sách cố kích thước: xoá qua entrySet/keySet, List.of và Arrays.asList',
+    level: 'mid',
+    minutes: 25,
+    goals: [
+      'Nêu được entrySet/keySet/values là view của map: sửa qua view ảnh hưởng ngay bản gốc',
+      'Biết dùng entrySet.removeIf và iterator.remove để xoá khi duyệt mà không ném ConcurrentModificationException',
+      'Phân biệt List.of/Arrays.asList (kích thước cố định) với ArrayList có thể thay đổi, và subMap ranh giới ném IllegalArgumentException',
+    ],
+    body: `### Map view: cửa sổ nhìn vào bản gốc
+Các method {{entrySet()}}, {{keySet()}} và {{values()}} của {{Map}} trả về **view** (cửa sổ) nhìn vào bản đồ gốc, không phải bản sao. Thêm/sửa/xoá qua view đều tác động ngay bản gốc, và ngược lại:
+
+- {{map.entrySet().removeIf(e -> e.getValue().isExpired())}}: xoá các entry thoả điều kiện, bản gốc bị thu nhỏ.
+- {{map.keySet().remove("user-1")}}: xoá entry có key "user-1" khỏi bản gốc.
+- {{map.values().removeIf(v -> v == null)}}: xoá entry có value null.
+- {{map.put("x", 1)}}: thêm/sửa trực tiếp trên bản gốc.
+
+~~~java
+Map<String, Integer> cart = new HashMap<>();
+cart.put("VCB", 10); cart.put("TCB", 20);
+cart.entrySet().removeIf(e -> e.getValue() < 15);   // xoá VCB khỏi cart gốc
+// cart bây giờ chỉ còn {TCB=20}
+cart.keySet().remove("TCB");                        // cart thành rỗng
+~~~
+
+**Bẫy quan trọng:** view không hỗ trợ thao tác sẽ làm thay đổi cấu trúc nếu bản gốc không hỗ trợ. Với {{Map.of}} hay {{Map.copyOf}} (bất biến), gọi {{entrySet().add}} ném {{UnsupportedOperationException}}. Với view của TreeMap, thêm key nằm ngoài ranh giới (qua {{subMap}}/{{headMap}}/{{tailMap}}) ném {{IllegalArgumentException}}.
+
+### Xoá khi duyệt mà không ném CME
+Vòng for-each kèm {{map.remove(key)}} ném {{ConcurrentModificationException}} vì iterator fail-fast phát hiện {{modCount}} đổi. Cách đúng:
+
+~~~java
+// SAI: ném ConcurrentModificationException
+for (String u : sessions.keySet()) {
+    if (inactive(u)) sessions.remove(u);
+}
+
+// ĐÚNG 1: entrySet.removeIf (ngắn gọn, JDK 8+)
+sessions.entrySet().removeIf(e -> inactive(e.getKey()));
+
+// ĐÚNG 2: iterator.remove (khi cần logic phức tạp hơn)
+Iterator<Map.Entry<String, Session>> it = sessions.entrySet().iterator();
+while (it.hasNext()) {
+    Map.Entry<String, Session> e = it.next();
+    if (inactive(e.getKey())) it.remove();
+}
+~~~
+
+{{removeIf}} và {{iterator.remove}} đều cập nhật {{expectedModCount}} của iterator nội bộ, nên không ném CME. Chú ý: {{keySet().removeIf}} cũng hoạt động tương tự.
+
+### Danh sách cố kích thước: List.of và Arrays.asList
+{{List.of(a, b, c)}} (Java 9+) và {{Arrays.asList(a, b, c)}} tạo danh sách **không thể thay đổi kích thước**:
+
+- {{List.of}}: bất biến hoàn toàn — {{add}}, {{remove}}, {{set}} đều ném {{UnsupportedOperationException}}, và cấm null.
+- {{Arrays.asList}}: không cho {{add}}/{{remove}} (ném {{UnsupportedOperationException}}), nhưng {{set}} được phép và thay đổi mảng gốc bọc bên trong. Còn cho null.
+
+~~~java
+List<String> fixed = List.of("a", "b");   // bất biến
+fixed.add("c");                           // UnsupportedOperationException
+fixed.set(0, "x");                        // UnsupportedOperationException
+
+List<String> fixed2 = Arrays.asList("a", "b");  // cố kích thước
+fixed2.set(0, "x");                         // OK: thay "a" thành "x", mảng gốc đổi theo
+fixed2.add("c");                          // UnsupportedOperationException
+~~~
+
+Không chộn trộn với {{new ArrayList<>(List.of(...))}}: đó là bản sao **có thể thay đổi**. Nếu cần danh sách chỉ đọc nhưng có thể wrapper lại, dùng {{Collections.unmodifiableList}} (chỉ chặn ghi qua view, bản gốc vẫn đổi được nếu còn tham chiếu) — khác {{List.of}} là bản sao thực sự.
+
+### subMap ranh giới
+TreeMap cung cấp {{subMap}}, {{headMap}}, {{tailMap}} dưới dạng view. Thêm key nằm ngoài khoảng được khai báo ném {{IllegalArgumentException}} ngay lập tức, bảo vệ tính toàn vẹn của khoảng:
+
+~~~java
+NavigableMap<Integer, String> byHour = new TreeMap<>();
+byHour.put(9, "sang"); byHour.put(12, "trua"); byHour.put(18, "chieu");
+NavigableMap<Integer, String> window = byHour.subMap(9, true, 18, false);   // [9, 18)
+window.put(20, "toi");   // IllegalArgumentException: 20 nằm ngoài [9, 18)
+~~~
+
+View vẫn là cửa sổ vào bản gốc: xoá qua {{window}} cũng xoá khỏi {{byHour}}.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "entrySet.removeIf có ảnh hưởng map gốc không?" (có, view là bản gốc), "List.of và Arrays.asList khác nhau ở chỗ nào?" (List.of bất biến hoàn toàn cấm null, Arrays.asList cố kích thước cho phép set và null), "Vòng for-each xóa phần tử map ném CME không?" (có, dùng removeIf/iterator.remove), và "subMap thêm key ngoài khoảng ra sao?" (IllegalArgumentException). Hai bài tập dưới đây bắt bạn thực hành view xoá và danh sách cố kích thước.`,
+    exercises: [
+      {
+        title: 'Cửa hàng chính sách cố kích thước bằng List.of',
+        prompt: `Viết {{FixedSizePolicyStore}} lưu danh sách chính sách ({{String}}) với kích thước cố định được xác định khi tạo:
+
+- Constructor nhận {{String... initial}} và lưu bằng {{List.of(initial)}} (bất biến, cố kích thước).
+- {{add(policy)}}: cố thêm chính sách. Vì danh sách cố kích thước, phải ném {{UnsupportedOperationException}}.
+- {{remove(policy)}}: cố xoá chính sách. Phải ném {{UnsupportedOperationException}}.
+- {{set(index, policy)}}: cố thay giá trị tại chỉ số. Phải ném {{UnsupportedOperationException}}.
+- {{list()}}: trả về danh sách gốc (bản tham chiếu đến {{List.of}} đã lưu).
+
+Starter đang dùng {{ArrayList}} sao chép (có thể thay đổi), nên các method ghi không ném exception — test sẽ thất bại.`,
+        starter: `class FixedSizePolicyStore {
+    private final List<String> policies;
+
+    FixedSizePolicyStore(String... initial) {
+        this.policies = new ArrayList<>(List.of(initial));   // SAO CHÉP MUTABLE: sai
+    }
+
+    boolean add(String policy) {
+        policies.add(policy);        // không ném, vi phạm cố kích thước
+        return true;
+    }
+
+    boolean remove(String policy) {
+        return policies.remove(policy);
+    }
+
+    String set(int index, String policy) {
+        return policies.set(index, policy);
+    }
+
+    List<String> list() {
+        return policies;
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void throwsUoe(Runnable r) {
+        try { r.run(); } catch (UnsupportedOperationException e) { return; }
+        throw new AssertionError("phải ném UnsupportedOperationException");
+    }
+    public static void main(String[] args) {
+        FixedSizePolicyStore store = new FixedSizePolicyStore("a", "b");
+        check("khoi tao luu danh sach ban dau", () -> eq(List.of("a", "b"), store.list()));
+        check("add nem UnsupportedOperationException", () -> throwsUoe(() -> store.add("c")));
+        check("danh sach khong doi sau add that bai", () -> eq(List.of("a", "b"), store.list()));
+        check("remove nem UnsupportedOperationException", () -> throwsUoe(() -> store.remove("a")));
+        check("set nem UnsupportedOperationException", () -> throwsUoe(() -> store.set(0, "x")));
+        check("store rong cung co kich thuoc co dinh", () -> {
+            FixedSizePolicyStore empty = new FixedSizePolicyStore();
+            throwsUoe(() -> empty.add("x"));
+            eq(List.of(), empty.list());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class FixedSizePolicyStore {
+    private final List<String> policies;
+
+    FixedSizePolicyStore(String... initial) {
+        this.policies = List.of(initial);   // bat bien, co kich thuoc co dinh
+    }
+
+    boolean add(String policy) {
+        return policies.add(policy);   // List.of nem UnsupportedOperationException
+    }
+
+    boolean remove(String policy) {
+        return policies.remove(policy); // List.of nem UnsupportedOperationException
+    }
+
+    String set(int index, String policy) {
+        return policies.set(index, policy); // List.of nem UnsupportedOperationException
+    }
+
+    List<String> list() {
+        return policies;
+    }
+}`,
+        hints: [
+          'Luu bang {{List.of(initial)}}: danh sach bat bien, {{add}}/{{remove}}/{{set}} tu nem {{UnsupportedOperationException}}.',
+          'Khong dung {{new ArrayList<>(...)}}: do la ban sao co the thay doi.',
+        ],
+        explain: `{{List.of}} tao danh sach bat bien: bat ky thao tac thay doi kich thuc hoac gan phan tu deu nem {{UnsupportedOperationException}}. Starter sai vi sao chep sang {{ArrayList}} (mutable), nen {{add}} thuc hien thanh cong va khong nem exception — vi pham yeu cau "co kich thuoc co dinh". Tham chieu tra ve boi {{list()}} van la danh sach {{List.of}} bat bien, caller khong the sua duoc.
+
+Loi hay gap: nghĩ {{Arrays.asList}} cung bat bien hoan toan. {{Arrays.asList}} cam {{add}}/{{remove}} nhung cho phep {{set}} va cam null (con {{List.of}} cam ca {{set}} va null).`,
+      },
+      {
+        title: 'Duyet phien het han qua Map view khong nem CME',
+        prompt: `Viet {{SessionCleanup}} duyet cac phien dang nhap het han tu {{Map<String, Set<String>>}} (userId → tap sessionId):
+
+- {{expireUsers(map, predicate)}}: xoá toan bo entry cua cac user thoa {{predicate}} bang {{entrySet().removeIf}}. Phai tac nguc ngay ban do goc (khong tao map moi).
+- {{expireSession(map, userId, sessionId)}}: xoá mot sessionId khoi tap cua user. Neu user khong con session nao thi xoá luon key user khoi ban goc (tranh rong rot bo nho).
+- {{remaining(map)}}: tra ve ban sao cua ban do hien tai ({{new HashMap<>(map)}}) de caller kiem tra.
+
+Starter dang tao ban moi roi tra ve, khong thay doi ban goc — test phat hien ban goc van giu cac entry het han.`,
+        starter: `class SessionCleanup {
+    boolean expireUsers(Map<String, Set<String>> map, Predicate<String> predicate) {
+        Map<String, Set<String>> copy = new HashMap<>(map);   // SAI: lam tren ban sao
+        copy.entrySet().removeIf(e -> predicate.test(e.getKey()));
+        return false;
+    }
+
+    boolean expireSession(Map<String, Set<String>> map, String userId, String sessionId) {
+        Set<String> sessions = map.get(userId);
+        if (sessions == null) return false;
+        boolean removed = sessions.remove(sessionId);
+        return removed;
+    }
+
+    Map<String, Set<String>> remaining(Map<String, Set<String>> map) {
+        return new HashMap<>(map);
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        SessionCleanup c = new SessionCleanup();
+        check("expireUsers tac dong ban goc", () -> {
+            Map<String, Set<String>> map = new HashMap<>();
+            map.put("u1", new HashSet<>(List.of("s1", "s2")));
+            map.put("u2", new HashSet<>(List.of("s3")));
+            c.expireUsers(map, u -> u.equals("u1"));
+            eq(false, map.containsKey("u1"));
+            eq(true, map.containsKey("u2"));
+            eq(1, map.size());
+        });
+        check("expireSession xoa session va key user khi rong", () -> {
+            Map<String, Set<String>> map = new HashMap<>();
+            map.put("u1", new HashSet<>(List.of("s1")));
+            eq(true, c.expireSession(map, "u1", "s1"));
+            eq(false, map.containsKey("u1"));
+            eq(0, map.size());
+        });
+        check("expireSession session khong ton tai", () -> {
+            Map<String, Set<String>> map = new HashMap<>();
+            map.put("u1", new HashSet<>(List.of("s1")));
+            eq(false, c.expireSession(map, "u1", "s999"));
+            eq(true, map.containsKey("u1"));
+        });
+        check("remaining la ban sao doc lap", () -> {
+            Map<String, Set<String>> map = new HashMap<>();
+            map.put("u1", new HashSet<>(List.of("s1")));
+            Map<String, Set<String>> snap = c.remaining(map);
+            map.put("u2", new HashSet<>(List.of("s2")));
+            eq(1, snap.size());
+            eq(2, map.size());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class SessionCleanup {
+    boolean expireUsers(Map<String, Set<String>> map, Predicate<String> predicate) {
+        return map.entrySet().removeIf(e -> predicate.test(e.getKey()));   // tac dong ban goc
+    }
+
+    boolean expireSession(Map<String, Set<String>> map, String userId, String sessionId) {
+        Set<String> sessions = map.get(userId);
+        if (sessions == null) return false;
+        boolean removed = sessions.remove(sessionId);
+        if (removed && sessions.isEmpty()) map.remove(userId);   // tranh set rong rot bo nho
+        return removed;
+    }
+
+    Map<String, Set<String>> remaining(Map<String, Set<String>> map) {
+        return new HashMap<>(map);   // ban sao doc lap
+    }
+}`,
+        hints: [
+          'Dung {{map.entrySet().removeIf(e -> predicate.test(e.getKey()))}}: view entrySet la ban goc, removeIf cap nhat ban do.',
+          'Sau xoa session, neu tap rong thi {{map.remove(userId)}} de khong de lai key mang set rong.',
+          '{{remaining}} phai tra {{new HashMap<>(map)}} (ban sao), khong tra thuc ban do goc.',
+        ],
+        explain: `{{entrySet()}} la view cua ban do goc: {{removeIf}} xoa entry truc tiep tren map, nen ban goc bi thu nho. Starter sai vi lam tren ban sao {{HashMap<>(map)}} roi tra false, ban goc khong doi. Luu nut iterator tren entrySet trong luc removeIf se nem CME, nen dung removeIf thay vi for-each kem remove. Việc xoá key user khi tap session rong tranh rot bo nho do so luong key khong kiem soat tang len.
+
+Loi hay gap: dung for-each tren {{keySet()}} roi {{map.remove}} nem {{ConcurrentModificationException}}. Dung {{entrySet().removeIf}} hoac {{iterator.remove}} la dung.`,
+      },
+    ],
+    check: [
+      {
+        q: '{{List.of("a", "b")}} sau do goi {{add("c")}}. Ket qua?',
+        options: ['["a", "b", "c"]', 'Nem {{UnsupportedOperationException}}', '["a", "b"] khong doi va khong nem', 'Loi bien dich'],
+        answer: 1,
+        explain: `{{List.of}} tao danh sach bat bien; {{add}} nem {{UnsupportedOperationException}} ngay. Danh sach khong doi.`,
+      },
+      {
+        q: '{{Arrays.asList("a", "b")}} sau do goi {{set(0, "x")}} roi {{add("c")}}. Ket qua?',
+        options: ['["x", "b"] roi nem {{UnsupportedOperationException}} tai add', '["a", "b", "c"]', 'Nem {{UnsupportedOperationException}} tai set', '["x", "b", "c"]'],
+        answer: 0,
+        explain: `{{Arrays.asList}} co kich thuoc co dinh: {{set}} duoc phep va thay mang goc, {{add}} nem {{UnsupportedOperationException}}. Ket qua ["x", "b"], add nem.`,
+      },
+      {
+        q: 'Vong lap {{for (String u : map.keySet()) if (old(u)) map.remove(u);}} tren {{HashMap}}. Dieu gi xay ra?',
+        options: ['Luon nem {{ConcurrentModificationException}}', 'Co the chay tron neu key bi xoa la phan tu cuoi cung duoc duyet, khong nem gi', 'Khong bao gi nem CME vi HashMap thread-safe', 'Bi xoa nua entry'],
+        answer: 1,
+        explain: `Kiem tra {{modCount}} nam trong {{next()}} cua iterator; neu khong con phan tu de buoc toi thi vong lap ket thuc binh thuong. Cach dung la {{keySet().removeIf}} hoac {{iterator.remove}}.`,
+      },
+      {
+        q: 'TreeMap {{subMap(9, true, 18, false)}} roi goi {{put(20, "x")}}. Ket qua?',
+        options: ['Them 20 thanh cong', 'Nem {{IllegalArgumentException}} vi 20 nam ngoai [9, 18)', 'Tu dich 20 ve 18', 'Nem {{ConcurrentModificationException}}'],
+        answer: 1,
+        explain: `subMap la view ranh gio [9, 18); them key ngoai khoang nem {{IllegalArgumentException}} ngay de bao ve toan van cua khoang.`,
+      },
+    ],
+    related: ['collections-004', 'collections-013', 'collections-001'],
+    tags: ['Map view', 'removeIf', 'List.of', 'Arrays.asList', 'subMap'],
+  },
+  {
+    id: 'lesson-collections-020',
+    track: 'collections',
+    order: 20,
+    title: 'WeakHashMap va IdentityHashMap: cache theo tham chieu yeu va so sanh danh tinh',
+    level: 'senior',
+    minutes: 25,
+    goals: [
+      'Giai thich duoc WeakHashMap key la WeakReference: entry bi mat khi key khong con strong reference, khong thread-safe',
+      'Biet IdentityHashMap dung == thay vi equals/hashCode, phu hop duyet do thi va proxy',
+      'Phan biet weak key va weak value, va tai sao WeakHashMap khong tu don ngay lap tuc',
+    ],
+    body: `### WeakHashMap: key la tham chieu yeu
+{{WeakHashMap}} la mot {{Map}} ma key duoc bo trong {{WeakReference}}. Khi mot key khong con strong reference o bat cu dau ngoai chinh map, GC se xoa weak reference => entry bi loai bo o lan truy cap ke tiep (hoac trong {{expungeStaleEntries}}).
+
+~~~java
+Map<Class<?>, Meta> cache = new WeakHashMap<>();
+Meta getMeta(Class<?> clazz) {
+    return cache.computeIfAbsent(clazz, Meta::new);
+}
+~~~
+
+- Entry: key goi trong {{WeakReference}}, value giu **strong reference**.
+- GC chi xoa key khi khong con strong reference khac. **Khong tu don ngay lap tuc**: entry cu the van duoc {{size()}} tinh cho den khi ban tin duoc don.
+- Value **khong** weak. Neu value giu strong reference ngươc ve key, key se khong bao gi bi GC (vong tham chieu strong).
+- {{null}} key va {{null}} value deu duoc phep.
+- Khong thread-safe.
+
+Use case dien hinh: luu metadata cho {{Class}} (vi du annotation, thong tin reflection). Khi {{ClassLoader}} unload class, key mat strong reference => entry tu bien mat, tranh rot bo nho metaspace.
+
+### IdentityHashMap: so sanh theo danh tinh
+{{IdentityHashMap}} dung {{==}} (danh tinh/object identity) thay vi {{equals}}/{{hashCode}} de dinh danh key. Hai object khac nhau du co noi dung giong het nhau van la hai key khac.
+
+~~~java
+Map<LabeledNode, String> byContent = new HashMap<>();
+byContent.put(new LabeledNode("A"), "mot");   // a1
+byContent.put(new LabeledNode("A"), "hai");   // a2 co equals bang a1 -> ghi de
+// byContent.size() == 1
+
+Map<LabeledNode, String> byIdentity = new IdentityHashMap<>();
+byIdentity.put(new LabeledNode("A"), "mot");
+byIdentity.put(new LabeledNode("A"), "hai");
+// byIdentity.size() == 2 (hai key khac nhau theo ==)
+~~~
+
+Use case: duyet do thi (tranh hai nut "bang theo noi dung" bi coi la mot), proxy, mock framework, va bat cu noi dau can phan biet object theo dia chi bo nho thay vi gia tri. Khong thread-safe.
+
+### Weak key vs weak value
+- WeakHashMap chi lam **key** yeu. Value con strong => neu value chua strong reference ngươc ve key, key khong bao gi bi GC.
+- Muon ca hai yeu thi can tu quan ly {{WeakReference}} cho value (vi du gia tri la {{WeakReference<Du lieu lon>}}).
+
+### Vi dieu thuc
+Mot container DI luu metadata Reflection cho hang nghin {{Class}}. Dung {{HashMap}} thi metadata ton vin viien cung container, ngay khi class da bi unload => rot bo nho metaspace. Dung {{WeakHashMap<Class<?>, Meta>>}} thi khi class khong con duoc dung o dau khac, entry tu bien mat o lan truy cap ke. Canh bao: neu {{Meta}} giu strong reference ngươc ve {{Class}}, key se khong bao gi bi thu gom — phai kiem tra ca hai chieu.
+
+### Tra loi mau khi pham van
+"WeakHashMap la map co key la weak reference: khi key khong con strong reference o noi khac, GC se xoa entry, rat hop cache metadata cho Class de tranh rot metaspace khi ClassLoader unload. Nhuoc diem la khong tu don ngay, size co the chua chinh xac, va value khong phai weak nen viec value giu strong ref ve key se chan GC. IdentityHashMap dung == thay vi equals/hashCode, dung can phan biet hai object co noi dung giong nhau, vi du duyet do thi. Ca hai khong thread-safe."
+
+> Senior tip: WeakHashMap giai thich rot bo nho do key, khong phai do value. Neu value la object lon va giu strong reference ngươc ve key, ban van rot bo nho — hiem kiem tra ca hai chieu hoac dung WeakReference cho value cung. IdentityHashMap chi dung khi thuc can so sanh theo dia chi, dung dung lam "HashMap nhanh hon" vi muc dich khac nhau.
+
+### Liet he pham van
+Cau hay hoi: "WeakHashMap tu xoa entry ngay khi key khong con duoc tham chieu khong?" (khong, chi khi GC chay va khi truy cap/expunge), "Value trong WeakHashMap co yeu khong?" (khong, chi key yeu), "IdentityHashMap khac HashMap o diem nao khi class da override equals?" (HashMap dung equals, IdentityHashMap dung ==, nen hai object noi dung giong nhau la 1 key trong HashMap nhung 2 key trong IdentityHashMap), "Ca hai co thread-safe khong?" (khong). Hai bai tap duoi day bat ban viet IdentityHashMap cho do thi va WeakHashMap cho cache co ban.`,
+    exercises: [
+      {
+        title: 'Duyet do thi bang IdentityHashMap de phan biet nut cung noi dung',
+        prompt: `Viet {{IdentityGraphTraversal}} dem so nut **khac nhau theo danh tinh** co the den duoc tu mot nut bat dau, trong mot do thi huong co cac nut {{LabeledNode}}:
+
+- {{LabeledNode}} co field {{label}} va override {{equals}}/{{hashCode}} theo {{label}} (hai nut cung nhan duoc HashMap coi la bang).
+- {{countReachable(Node start)}}: duyet BFS/DFS, dung {{IdentityHashMap<Node, Boolean>}} lam tap visited de **khong gop** hai nut khac nhau du cung {{label}}. Tra so nut da duyet (bao gom nut bat dau).
+- Do thi duoc mo ta bang {{Map<Node, List<Node>>}} (moi nut -> danh sach nut ke).
+
+Starter dung {{HashMap}} lam visited, nen hai nut cung nhan bi gop va sai so khi do thi co nhieu nut cung nhan.`,
+        starter: `class LabeledNode {
+    final String label;
+    LabeledNode(String label) { this.label = label; }
+    @Override public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof LabeledNode)) return false;
+        return label.equals(((LabeledNode) o).label);
+    }
+    @Override public int hashCode() { return label.hashCode(); }
+}
+
+class IdentityGraphTraversal {
+    private final Map<LabeledNode, List<LabeledNode>> graph;
+    IdentityGraphTraversal(Map<LabeledNode, List<LabeledNode>> graph) { this.graph = graph; }
+
+    int countReachable(LabeledNode start) {
+        Set<LabeledNode> visited = new HashSet<>();   // SAI: gop nut cung nhan
+        Deque<LabeledNode> stack = new ArrayDeque<>();
+        stack.push(start);
+        while (!stack.isEmpty()) {
+            LabeledNode n = stack.pop();
+            if (!visited.add(n)) continue;
+            List<LabeledNode> neighbors = graph.get(n);
+            if (neighbors != null) stack.addAll(neighbors);
+        }
+        return visited.size();
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        LabeledNode a1 = new LabeledNode("A");
+        LabeledNode a2 = new LabeledNode("A");  // cung noi dung, khac danh tinh
+        LabeledNode s = new LabeledNode("S");
+        Map<LabeledNode, List<LabeledNode>> graph = new HashMap<>();
+        graph.put(s, List.of(a1, a2));
+        graph.put(a1, List.of());
+        graph.put(a2, List.of());
+        IdentityGraphTraversal t = new IdentityGraphTraversal(graph);
+        check("cac nut cung nhan nhung khac danh tinh deu duoc dem", () -> eq(3, t.countReachable(s)));
+        check("tat ca nhan khac nhau van dem dung", () -> {
+            LabeledNode x = new LabeledNode("X");
+            LabeledNode y = new LabeledNode("Y");
+            Map<LabeledNode, List<LabeledNode>> g2 = new HashMap<>();
+            g2.put(x, List.of(y));
+            g2.put(y, List.of());
+            IdentityGraphTraversal t2 = new IdentityGraphTraversal(g2);
+            eq(2, t2.countReachable(x));
+        });
+        check("mot nut duy nhat tra 1", () -> {
+            LabeledNode solo = new LabeledNode("Solo");
+            Map<LabeledNode, List<LabeledNode>> g3 = new HashMap<>();
+            g3.put(solo, List.of());
+            IdentityGraphTraversal t3 = new IdentityGraphTraversal(g3);
+            eq(1, t3.countReachable(solo));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class LabeledNode {
+    final String label;
+    LabeledNode(String label) { this.label = label; }
+    @Override public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof LabeledNode)) return false;
+        return label.equals(((LabeledNode) o).label);
+    }
+    @Override public int hashCode() { return label.hashCode(); }
+}
+
+class IdentityGraphTraversal {
+    private final Map<LabeledNode, List<LabeledNode>> graph;
+    IdentityGraphTraversal(Map<LabeledNode, List<LabeledNode>> graph) { this.graph = graph; }
+
+    int countReachable(LabeledNode start) {
+        Set<LabeledNode> visited = Collections.newSetFromMap(new IdentityHashMap<LabeledNode, Boolean>());  // phan biet theo danh tinh
+        Deque<LabeledNode> stack = new ArrayDeque<>();
+        stack.push(start);
+        while (!stack.isEmpty()) {
+            LabeledNode n = stack.pop();
+            if (!visited.add(n)) continue;
+            List<LabeledNode> neighbors = graph.get(n);
+            if (neighbors != null) stack.addAll(neighbors);
+        }
+        return visited.size();
+    }
+}`,
+        hints: [
+          'Dung {{IdentityHashMap<LabeledNode, Boolean>}} lam tap visited de phan biet theo dia chi, khong gop nut cung nhan.',
+          'HashMap dung equals/hashCode, nen hai nut cung nhan bi coi la mot.',
+        ],
+        explain: `IdentityHashMap dung == (danh tinh) thay vi equals/hashCode, nen hai LabeledNode khac nhau cung nhan "A" van la hai key rieng biet. Starter dung HashMap, va vi LabeledNode override equals theo label, hai nut a1/a2 bi gop thanh mot — dem tra 2 thay vi 3. Deque la cau truc hang doi cho DFS, thuoc java.util.*.`,
+      },
+      {
+        title: 'Cache co ban bang WeakHashMap: null key, put/get/remove/size',
+        prompt: `Viet {{WeakRefCache<K, V>}} bao xung quanh {{WeakHashMap}}:
+
+- {{put(K k, V v)}}: luu cap gia tri.
+- {{get(K k)}}: tra gia tri, khong co thi tra null.
+- {{remove(K k)}}: xoá, tra true neu co key.
+- {{size()}}: so entry hien tai.
+- {{containsKey(K k)}}: kiem tra key.
+
+Starter tat ca method ném {{UnsupportedOperationException}}("TODO"), test se that bai.`,
+        starter: `class WeakRefCache<K, V> {
+    private final Map<K, V> cache = new WeakHashMap<>();
+
+    void put(K k, V v) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    V get(K k) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean remove(K k) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int size() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean containsKey(K k) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        WeakRefCache<String, String> c = new WeakRefCache<>();
+        check("khoa null duoc phep va lay duoc", () -> {
+            c.put(null, "root");   // WeakHashMap cho phep null key
+            eq("root", c.get(null));
+            eq(true, c.containsKey(null));
+            eq(1, c.size());
+        });
+        check("nhap va lay nhieu khoa", () -> {
+            c.put("a", "1"); c.put("b", "2");
+            eq(3, c.size());
+            eq("1", c.get("a"));
+            eq("2", c.get("b"));
+            eq(null, c.get("missing"));
+        });
+        check("xoa tra true va giam kich thuoc", () -> {
+            eq(true, c.remove("a"));
+            eq(2, c.size());
+            eq(null, c.get("a"));
+        });
+        check("xoa khoa khong co tra false", () -> eq(false, c.remove("missing")));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class WeakRefCache<K, V> {
+    private final Map<K, V> cache = new WeakHashMap<>();
+
+    void put(K k, V v) { cache.put(k, v); }
+    V get(K k) { return cache.get(k); }
+    boolean remove(K k) {
+        boolean had = cache.containsKey(k);   // kiem tra key truoc khi xoa
+        cache.remove(k);
+        return had;                            // true neu key ton tai, ke ca value null
+    }
+    int size() { return cache.size(); }
+    boolean containsKey(K k) { return cache.containsKey(k); }
+}`,
+        hints: [
+          'Luu bang {{new WeakHashMap<>()}}: chap nhan null key, put/get/remove/size truyen thang.',
+          'remove tra true neu key ton tai (dung containsKey truoc khi xoa, vi value co the la null).',
+        ],
+        explain: `WeakHashMap chap nhan null key (khac TreeMap thu tu tu nhien) va null value. Tat ca method thuc thao tac truc tiep tren map WeakHashMap nhu nhan thuong. Starter tat ca ném UnsupportedOperationException nen tat ca test that bai. Vi GC chi xoa entry khi key khong con strong reference, test khong dieu chinh GC va chi kiem tra row thao tac co ban (deterministic).`,
+      },
+    ],
+    check: [
+      {
+        q: 'WeakHashMap key khong con strong reference, entry bi xoa khi nao?',
+        options: ['Ngay lap tuc', 'Khi GC chay va khi truy cap/expungeStaleEntries', 'Khong bao gi', 'Khi value bi xoa'],
+        answer: 1,
+        explain: `WeakHashMap khong tu don ngay; entry bi xoa khi GC thu gom weak key va khi map tiep tuc truy cap hoac expungeStaleEntries.`,
+      },
+      {
+        q: 'IdentityHashMap voi hai object noi dung giong nhau nhung class da override equals?',
+        options: ['Coi la 1 key', 'Coi la 2 key vi dung ==', 'Loi bien dich', 'Coi la 1 key chi neu hashCode giong'],
+        answer: 1,
+        explain: `IdentityHashMap dung == (danh tinh), khong dung equals/hashCode, nen hai object khac nhau la 2 key.`,
+      },
+      {
+        q: 'Value trong WeakHashMap giu strong reference ngươc ve key thi sao?',
+        options: ['Key van bi GC', 'Key khong bao gi bi GC vi strong reference ngươc', 'Nem NullPointerException', 'Value tu chuyen thanh weak'],
+        answer: 1,
+        explain: `Chi key yeu; value strong giu key song ma, nen key khong bao gi duoc GC.`,
+      },
+      {
+        q: 'Ca WeakHashMap va IdentityHashMap co thread-safe khong?',
+        options: ['Co', 'Khong', 'Chi WeakHashMap', 'Chi IdentityHashMap'],
+        answer: 1,
+        explain: `Ca hai khong thread-safe.`,
+      },
+    ],
+    related: ['collections-012', 'collections-001'],
+    tags: ['WeakHashMap', 'IdentityHashMap', 'weak reference', 'cache', 'identity'],
   }
 );
