@@ -9669,6 +9669,211 @@ Tôi thiết kế defense in depth: pre-commit gitleaks, GitHub push protection,
 > Senior tip: Secret leak là khi, không phải nếu. Tự động hóa detection + rotation là bắt buộc.`,
   follow: ['GitHub Push Protection hoạt động thế nào?', 'Làm sao rotate secret không downtime?', 'Postmortem blameless khác blameful thế nào?'],
   tags: ['Secret Leak', 'Gitleaks', 'GitHub Secret Scanning', 'Rotation', 'Postmortem', 'Secret Manager']
-}
+},
+{
+  id: 'security-115',
+  topic: 'security',
+  level: 'senior',
+  q: 'Trong Spring Boot chạy trên AWS, bạn thay mật khẩu DB tĩnh bằng AWS IAM database authentication (RDS): app sinh token ngắn hạn 15 phút làm mật khẩu. Cơ chế bên trong, vì sao token sinh lúc khởi động lại hỏng sau 15 phút, và tích hợp HikariCP thế nào cho đúng?',
+  a: `**Tóm tắt:** **IAM database authentication** (xác thực DB bằng IAM) cho phép app dùng một **token ngắn hạn** (TTL mặc định 15 phút) do AWS ký thay cho mật khẩu; token phải được sinh **ngay lúc tạo kết nối vật lý**, không phải lúc khởi động. Vì token hết hạn sau 15 phút, nếu sinh một lần lúc boot thì khi pool tạo kết nối mới sau đó (scale-out, evict) sẽ dùng token cũ → lỗi "authentication failed".
 
+### 1. Vì sao cần bỏ mật khẩu tĩnh
+Mật khẩu DB tĩnh phải lưu ở đâu đó (biến môi trường, secret manager), phải xoay vòng định kỳ, và nếu lộ thì kẻ tấn công đăng nhập thẳng vào DB. IAM auth thay mật khẩu bằng **danh tính IAM**: mỗi kết nối mang một token do AWS ký, hết hạn nhanh, và mọi lần tạo kết nối đều để lại dấu vết trong AWS CloudTrail (dịch vụ ghi lại ai gọi API nào). Không còn "mật khẩu" để lộ.
+
+### 2. Token hoạt động thế nào (từng bước)
+1. Ứng dụng gọi API {{rds-db:connect}} (qua AWS SDK) với host, cổng, user DB.
+2. AWS kiểm tra **IAM policy** của app có quyền {{rds-db:connect}} trên đúng tài nguyên DB đó không.
+3. Nếu được, AWS trả một **token** là chuỗi đã ký (giống một URL có chữ ký), dùng làm **password** khi mở kết nối PostgreSQL/MySQL.
+4. RDS xác minh token do AWS ký và còn hạn → cho kết nối. Token chỉ dùng **lúc bắt tay**; kết nối vật lý đã mở vẫn sống tới {{maxLifetime}}.
+
+Điều kiện: user DB phải được cấp quyền IAM bằng {{GRANT rds_iam TO app_user;}} (PostgreSQL) và **bắt buộc TLS** ({{sslmode=verify-full}}).
+
+### 3. Bẫy "token sinh lúc khởi động"
+Nhiều người sinh token một lần rồi gán vào {{password}} của HikariConfig. Lúc boot token còn hạn nên chạy tốt. Nhưng HikariCP chỉ mở kết nối vật lý khi cần; sau 15 phút, khi pool mở rộng hoặc thay kết nối, nó dùng lại token cũ đã hết hạn → lỗi. Vì vậy token phải sinh **ngay trước mỗi lần tạo kết nối vật lý**.
+
+### 4. Cách làm đúng: AWS JDBC wrapper
+Cách gọn nhất ở production là dùng **aws-advanced-jdbc-wrapper** với plugin {{iam}}: nó tự sinh và làm mới token cho từng kết nối.
+~~~java
+// aws-advanced-jdbc-wrapper tự sinh & làm mới IAM token (plugin iam)
+HikariConfig hc = new HikariConfig();
+hc.setJdbcUrl("jdbc:aws-wrapper:postgresql://mydb.abc.us-east-1.rds.amazonaws.com:5432/app?sslmode=verify-full");
+hc.setUsername("app_user");                  // user DB đã GRANT rds_iam
+hc.addDataSourceProperty("wrapperPlugins", "iam");
+hc.setMaximumPoolSize(15);
+hc.setMaxLifetime(1500000);                  // 25 phút: kết nối sống < 1 chu kỳ token
+HikariDataSource ds = new HikariDataSource(hc);
+~~~
+Nếu không dùng wrapper, bạn phải tự sinh token mỗi lần tạo kết nối:
+~~~java
+RdsClient rds = RdsClient.create();
+// token TTL mặc định 15 phút; phải sinh NGAY LÚC tạo kết nối vật lý
+String token = rds.generateAuthenticationToken(b -> b.hostname(host).port(5432).username(dbUser));
+~~~
+
+### 5. Bảng trade-off
+| Tiêu chí | Mật khẩu tĩnh (Secrets Manager) | IAM database auth |
+|---|---|---|
+| Thứ phải bảo vệ | Mật khẩu (phải xoay) | Không có mật khẩu |
+| Hết hạn | Theo lịch xoay | 15 phút mỗi token |
+| Audit truy cập | Log của DB | CloudTrail (danh tính IAM) |
+| Điều kiện | Không cần TLS | Bắt buộc TLS |
+| Độ trễ tạo kết nối | Thấp | Thêm 1 lần gọi AWS (cache được) |
+| On-premise | Dùng được | Không (chỉ RDS/AWS) |
+
+### 6. Pitfall production
+- Sinh token một lần lúc boot → hỏng sau 15 phút (lỗi hay gặp nhất).
+- Quên {{sslmode=verify-full}} → RDS từ chối kết nối.
+- Lệch đồng hồ (clock skew) giữa app và AWS → token bị coi là chưa hợp lệ; bật NTP.
+- Dùng IAM auth cho engine hoặc region không hỗ trợ.
+
+### Ví dụ đời thực
+Ngân hàng chuyển từ mật khẩu DB tĩnh (xoay mỗi quý, từng lộ qua biến môi trường) sang IAM auth. Triệu chứng: sau 15 phút idle rồi scale thêm pod, pod mới báo "authentication failed". Điều tra: token được sinh một lần lúc boot. Xử lý: dùng wrapper plugin {{iam}}. Kết quả đo được: 0 mật khẩu trong config, CloudTrail cho biết từng kết nối thuộc workload nào, việc xoay vòng trở nên vô hình vì token tự làm mới.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng IAM database authentication để bỏ mật khẩu DB tĩnh. App gọi API rds-db:connect, AWS kiểm tra IAM policy rồi trả token đã ký, TTL 15 phút, dùng làm password. User DB phải GRANT rds_iam và kết nối bắt buộc TLS verify-full. Điểm mấu chốt: token chỉ dùng lúc bắt tay, nên phải sinh NGAY LÚC tạo kết nối vật lý — em từng gặp lỗi vì sinh token một lần lúc boot, chạy được 15 phút rồi scale-out là hỏng. Cách đúng là dùng aws-advanced-jdbc-wrapper với plugin iam, nó tự làm mới token cho mỗi kết nối, em chỉ cấu hình HikariCP bình thường với maxLifetime 25 phút. Trade-off: thêm một lần gọi AWS lúc tạo kết nối và bắt buộc TLS, nhưng đổi lại không còn mật khẩu để lộ hay phải xoay, và mọi kết nối đều có danh tính IAM trong CloudTrail. On-premise không dùng được vì chỉ có trên RDS."
+
+> Senior tip: Token chỉ sống 15 phút nhưng kết nối vật lý sống tới maxLifetime — đừng cố "làm mới token" cho kết nối đang mở, vô nghĩa. Hãy để pool tự mở kết nối mới với token mới. Và luôn bật verify-full: IAM auth không TLS là tự sát.`,
+  follow: [
+    'IAM auth khác gì với dùng Secrets Manager sinh mật khẩu rồi mount vào app? Khi nào chọn cái nào?',
+    'Nếu pool đặt maxLifetime dài hơn 15 phút thì có sao không, vì sao?',
+    'Làm sao giới hạn app chỉ đọc/ghi một schema cụ thể bằng IAM policy thay vì toàn DB?'
+  ],
+  tags: ['IAM Database Authentication', 'RDS', 'HikariCP', 'AWS', 'Secrets Manager', 'Token', 'TLS', 'CloudTrail']
+},
+{
+  id: 'security-116',
+  topic: 'security',
+  level: 'senior',
+  q: 'Hệ thống của bạn bị tấn công bằng cách bấm sai mật khẩu có chủ đích để KHÓA tài khoản của người dùng (account lockout DoS). Thiết kế lại chống brute-force sao cho vừa chặn kẻ tấn công vừa không cho phép khóa tài khoản người khác? So sánh hard lockout, progressive delay, CAPTCHA, và cách đếm số lần thử cho OTP.',
+  a: `**Tóm tắt:** **Hard lockout** (khóa cứng tài khoản sau N lần sai) chặn được brute-force nhưng mở ra **account lockout DoS**: kẻ tấn công chỉ cần biết username là khóa được tài khoản nạn nhân. Giải pháp: **progressive delay** (tăng độ trễ theo số lần sai) + **CAPTCHA** + **self-unlock qua email**, và với OTP thì đếm số lần thử **theo từng challenge** (sai 5 lần → vô hiệu OTP đó, buộc xin lại) thay vì khóa user.
+
+### 1. Account lockout DoS là gì
+"Khóa tài khoản" nghĩa là sau vài lần đăng nhập sai, hệ thống tạm chặn user đó. Ý tưởng tốt, nhưng nếu khóa **cứng** thì bất kỳ ai biết username (email, tên đăng nhập) đều gõ sai vài lần để khóa nạn nhân — đây là **từ chối dịch vụ** (DoS: làm dịch vụ không dùng được cho người thật). Với ngân hàng, kẻ xấu có thể khóa hàng loạt tài khoản VIP lúc 2 giờ sáng.
+
+### 2. Vì sao hard lockout nguy hiểm
+- Biết username là khóa được, mà username thường không bí mật.
+- Tấn công phân tán: mỗi IP gõ một lần → không IP nào chạm ngưỡng.
+- Đồng nghiệp/insider nghịch cũng khóa được.
+- Người dùng thật bị khóa → gọi tổng đài → tốn chi phí và mất niềm tin.
+
+### 3. Các lớp phòng thủ
+| Kỹ thuật | Chặn được | Nhược điểm |
+|---|---|---|
+| Hard lockout | Brute-force một máy | DoS, khóa oan |
+| Progressive delay | Brute-force, giảm DoS | Kéo dài vẫn khóa |
+| CAPTCHA sau ngưỡng | Bot tự động | Hơi phiền người thật |
+| MFA | Mật khẩu bị đoán | Thêm một bước |
+| Self-unlock (email) | Gỡ khóa oan | Cần email còn dùng được |
+
+Nguyên tắc: **không tiết lộ tài khoản có tồn tại hay không** (mọi thông báo giống nhau), và phản ứng bằng **thêm xác minh** (CAPTCHA, OTP email) chứ không chặn thẳng.
+
+### 4. Đếm số lần thử cho OTP
+OTP 6 số chỉ có 1.000.000 tổ hợp; nếu cho thử vô hạn theo user thì brute-force được. Nhưng khóa user lại thành DoS. Cách đúng: **đếm theo từng challenge** — mỗi OTP gửi ra có một bộ đếm riêng, sai 5 lần thì **vô hiệu OTP đó** và buộc xin mã mới (mã mới lại có bộ đếm mới). Kết hợp giới hạn tần suất xin OTP theo user và IP để chống SMS bombing.
+~~~java
+// đếm theo challengeId (mỗi OTP 1 bộ đếm), KHÔNG khóa user
+long attempt = redis.incr("otp:attempt:" + challengeId); // Redis tăng & trả về
+boolean allow = attempt <= 5;                            // sai 5 lần: chặn
+if (!allow) redis.del("otp:code:" + challengeId);        // vô hiệu OTP, buộc xin mã mới
+~~~
+
+### 5. Progressive delay
+Thêm trễ tăng dần theo cặp (username, IP): lần 1 chờ 1 giây, lần 2 chờ 2, 4, 8… (backoff lũy tiến). Người thật gõ sai vài lần vẫn vào được sau vài giây; bot bị chậm lại rõ rệt. Ngưỡng cao hơn thì bật CAPTCHA, cao nữa thì yêu cầu MFA.
+
+### 6. Pitfall production
+- Hard lockout → DoS (lỗi hay gặp).
+- Thông báo "sai mật khẩu" khác "tài khoản bị khóa" → lộ tài khoản tồn tại (account enumeration).
+- Khóa theo IP → trừng phạt cả mạng NAT/công ty dùng chung IP.
+- Không giám sát phân tán → không nhìn thấy tấn công botnet.
+
+### Ví dụ đời thực
+Ngân hàng khóa cứng sau 5 lần. Kẻ tấn công dò username VIP rồi bấm sai để khóa 2.000 tài khoản lúc 2 giờ sáng; tổng đài ngập cuộc gọi. Điều tra: khóa cứng, không phân biệt người thật với bot. Xử lý: progressive delay + CAPTCHA sau 3 lần + self-unlock qua link email + cảnh báo SOC khi nhiều IP cùng nhắm một user. Kết quả đo được: khóa oan giảm khoảng 95%, brute-force vẫn bị chặn (thử 1000 lần mất hàng giờ), cuộc gọi tổng đài giảm mạnh.
+
+### Trả lời mẫu khi phỏng vấn
+"Em không dùng khóa cứng vì nó thành account lockout DoS: biết username là khóa được nạn nhân. Em dùng progressive delay theo cặp username–IP, sau vài lần thì bật CAPTCHA, và cho self-unlock qua link email để giảm tải tổng đài. Thông báo lỗi luôn giống nhau để không lộ tài khoản tồn tại. Với OTP, em đếm số lần thử theo từng challenge: sai 5 lần thì vô hiệu mã đó và buộc xin lại, chứ không khóa user; thêm giới hạn tần suất xin OTP theo user và IP để chống SMS bombing. Em cũng giám sát pattern phân tán: nhiều IP cùng nhắm một tài khoản thì cảnh báo SOC. Trade-off: progressive delay và CAPTCHA làm người thật hơi phiền, nhưng đổi lại không ai khóa được tài khoản người khác và brute-force vẫn bị làm chậm đáng kể. Đây là bài toán cân bằng giữa bảo mật và tính sẵn sàng."
+
+> Senior tip: Khóa cứng tài khoản là tự bắn vào chân mình — nó biến bảo mật thành vũ khí DoS. Hãy khóa "yêu cầu xác minh thêm", đừng khóa "truy cập". Và đo cả hai chiều: số lần brute-force bị chặn và số người thật bị khóa oan; chỉ tối ưu một chiều là thiếu.`,
+  follow: [
+    'Làm sao phát hiện credential stuffing (dùng mật khẩu đã rò rỉ từ site khác) khác với brute-force thuần?',
+    'Progressive delay đặt ở gateway hay trong app thì khác nhau thế nào khi nhiều instance?',
+    'Self-unlock qua email có an toàn không, làm sao chống kẻ tấn công spam link mở khóa?'
+  ],
+  tags: ['Account Lockout DoS', 'Brute Force', 'Rate Limit', 'Progressive Delay', 'CAPTCHA', 'OTP', 'Credential Stuffing', 'Lockout']
+},
+{
+  id: 'security-117',
+  topic: 'security',
+  level: 'lead',
+  q: 'Audit log tài chính dùng hash chain tuyến tính thì mỗi lần kiểm tra một bản ghi phải đi hết chuỗi, và không chứng minh được log không bị viết lại lịch sử. Bạn thiết kế log minh bạch (transparency log) bằng Merkle tree: inclusion proof, consistency proof và neo ngoài (external anchor) hoạt động thế nào?',
+  a: `**Tóm tắt:** **Merkle tree** gom các bản ghi thành lá, băm từng cặp lên tới một **gốc** (root); **inclusion proof** chứng minh một bản ghi nằm trong log bằng O(log n) phép băm, **consistency proof** chứng minh root mới chỉ là phần mở rộng thêm vào của root cũ (không viết lại lịch sử). Neo **root đã ký** ra ngoài (S3 Object Lock WORM hoặc log công khai) để chặn split-view.
+
+### 1. Vì sao hash chain tuyến tính chưa đủ
+Hash chain (mỗi bản ghi băm kèm băm của bản ghi trước) rất khó sửa lén, nhưng để chứng minh "bản ghi X có trong log" phải băm lại từ đầu tới X — tốn O(n). Quan trọng hơn, nếu kẻ tấn công kiểm soát cả log, họ có thể **tính lại toàn bộ chuỗi** rồi đưa cho kiểm toán một lịch sử giả; bản thân chain không tự chứng minh "đây đúng là lịch sử cũ".
+
+### 2. Merkle tree hoạt động thế nào
+- Mỗi bản ghi audit → một **lá** = băm(bản ghi).
+- Mỗi cặp lá kề nhau → băm(băm_trái + băm_phải) = nút cha.
+- Lặp tới khi còn một nút: **Merkle root**.
+Một thay đổi nhỏ ở một lá làm root đổi hoàn toàn (hiệu ứng tuyết lở). Cây nhỏ minh hoạ:
+~~~text
+        Root
+       /    \
+     H01    H23
+    /  \   /  \
+  H0  H1  H2  H3
+(mỗi H là băm của một bản ghi)
+~~~
+
+### 3. Inclusion proof (chứng minh có mặt)
+Để chứng minh H1 có trong cây: đưa H0 và H23. Người kiểm tra tính H01 = băm(H0 + H1) rồi Root = băm(H01 + H23), so với root đã công bố. Khớp → H1 chắc chắn nằm trong log. Chỉ cần **log n** phép băm thay vì cả log.
+
+### 4. Consistency proof (chứng minh không viết lại)
+Khi log lớn thêm, root đổi. **Consistency proof** là một dãy băm ngắn chứng minh root mới là **mở rộng chỉ-thêm** của root cũ: mọi lá cũ giữ nguyên thứ tự, chỉ có lá mới nối vào. Kiểm toán so khớp → không ai sửa hay xoá lịch sử. Đây là điểm mạnh so với hash chain.
+
+### 5. Neo ngoài và chống split-view
+Root phải được **ký** (bằng khóa trong KMS/HSM) và **neo ra ngoài**: ghi vào S3 Object Lock (WORM — write once read many, không sửa được trong thời gian lưu), hoặc công bố lên log minh bạch công khai, hoặc để nhiều tổ chức cùng ký (witness co-sign). Nếu không neo, một operator có thể đưa root A cho kiểm toán và root B cho cơ quan quản lý (**split-view**). Witness co-sign và gossip giữa các bên chặn điều này.
+
+Luồng xuất bản và kiểm tra:
+~~~seq
+title: Xuất bản & kiểm tra audit log minh bạch
+actors: App | Log Builder | KMS | WORM Anchor | Auditor
+App -> Log Builder: gom bản ghi trong 1 phút
+Log Builder -> Log Builder: dựng Merkle tree, lấy root
+Log Builder -> KMS: xin ký root kèm size
+KMS --> Log Builder: trả chữ ký số
+Log Builder -> WORM Anchor: ghi root đã ký (S3 Object Lock)
+Auditor -> Log Builder: xin inclusion proof cho giao dịch X
+Log Builder --> Auditor: các băm nhánh kèm root
+Auditor -> WORM Anchor: đọc root đã neo để đối chiếu
+Auditor -> Auditor: tính lại root, so khớp
+~~~
+
+### 6. Bảng trade-off
+| Tiêu chí | Hash chain | Merkle + neo ngoài |
+|---|---|---|
+| Chứng minh 1 bản ghi | O(n) | O(log n) |
+| Chống viết lại lịch sử | Yếu (tính lại được) | Mạnh (consistency proof) |
+| Kích thước proof | Lớn | Nhỏ |
+| Độ phức tạp | Thấp | Trung bình |
+| Cần neo ngoài | Nên có | Bắt buộc |
+
+### 7. Pitfall production
+- Không neo ngoài → split-view.
+- Nhét PII thô vào lá → lộ dữ liệu; băm có muối (salt) trước khi làm lá.
+- Ký bằng một khóa duy nhất, không xoay → lộ khóa là mất tin cậy; xoay khóa và giữ root cũ kiểm chứng được.
+- Lệch múi giờ khi đóng lô → timestamp không nhất quán.
+
+### Ví dụ đời thực
+Ngân hàng ghi 40 triệu bản ghi audit mỗi ngày, đóng lô mỗi phút → 1.440 root/ngày, ký và neo vào S3 Object Lock. Kiểm toán chọn 200 giao dịch, mỗi cái xin inclusion proof, xác minh dưới 1 giây thay vì băm lại cả log (trước đây mất 2 ngày). Consistency proof giữa root hôm qua và hôm nay chứng minh không sửa lịch sử. Kết quả đo được: kiểm toán nhanh, chi phí lưu giảm, tuân thủ đạt.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng Merkle tree thay cho hash chain. Mỗi bản ghi là một lá, băm từng cặp lên tới root. Inclusion proof cho phép chứng minh một giao dịch có trong log bằng log n phép băm, thay vì đi hết chuỗi. Quan trọng hơn, consistency proof chứng minh root mới chỉ là phần mở rộng của root cũ, nên không ai viết lại lịch sử — điều hash chain không làm được. Root được ký bằng KMS và neo ra S3 Object Lock WORM, hoặc công bố công khai, để chống split-view; em cho nhiều bên witness cùng ký. Lá băm có muối để không lộ PII. Em đóng lô mỗi phút, ký root, kiểm toán chỉ cần proof cho từng giao dịch. Trade-off: phức tạp hơn hash chain và bắt buộc neo ngoài, nhưng đổi lại kiểm tra nhanh, chống sửa lịch sử và chống split-view. Đây là mô hình transparency log giống Certificate Transparency, rất hợp audit tài chính."
+
+> Senior tip: Điểm yếu chí tử của transparency log không phải cây Merkle mà là khâu neo và đồng thuận — nếu một mình bạn giữ root, bạn có thể bịa. Hãy để ít nhất hai bên độc lập cùng ký root, và công bố đủ để bên thứ ba gossip phát hiện split-view.`,
+  follow: [
+    'Làm sao xử lý PII trong lá khi vẫn cần inclusion proof (băm có muối, tách dữ liệu nhạy cảm)?',
+    'Witness co-sign hoạt động thế nào để chống split-view, và gossip giữa các bên ra sao?',
+    'Consistency proof tính thế nào giữa hai root ở hai thời điểm khác nhau?'
+  ],
+  tags: ['Merkle Tree', 'Transparency Log', 'Inclusion Proof', 'Consistency Proof', 'WORM', 'External Anchor', 'Audit Log', 'Split View']
+},
 );
