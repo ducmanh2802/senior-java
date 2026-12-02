@@ -12365,7 +12365,251 @@ Em không chạy Eureka trên Kubernetes vì DNS + Service đã đủ: pod đăn
     'Với gRPC trên Kubernetes, vì sao kube-proxy không cân bằng tốt theo request và cách khắc phục?'
   ],
   tags: ['service-discovery', 'eureka', 'kubernetes-dns', 'spring-cloud-loadbalancer', 'openfeign', 'http-exchange']
-}
+},
+{
+  id: 'microservices-151',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'App mobile ngân hàng cần màn hình tổng hợp gọi 4 backend (khách hàng, tài khoản, giao dịch gần đây, thông báo) với tổng SLO 800 ms. Bạn thiết kế BFF-mobile: chia ngân sách latency từng backend, làm gì khi một backend chậm hơn budget, dùng request collapsing cho nhiều request app cùng dữ liệu, đặt circuit breaker ở đâu, và canary BFF mới ra sao mà không làm ảnh hưởng khách?',
+  a: `**Tóm tắt:** BFF-mobile gộp 4 backend thành một response nhẹ cho app. Tổng SLO 800 ms chia thành ngân sách từng backend (ví dụ khách hàng 200 ms, tài khoản 250 ms, giao dịch 200 ms, thông báo 150 ms). Mọi cuộc gọi có timeout và circuit breaker riêng tại BFF. Khi tổng thời gian đã tiêu gần hết 800 ms, hủy các cuộc gọi còn lại và trả dữ liệu đã có (partial degradation). Request collapsing gộp nhiều request app cùng dữ liệu thành một gọi backend. Canary BFF: gateway định tuyến một phần traffic theo phiên bản app sang BFF mới, chỉ mở rộng khi lỗi và độ trễ về 0.
 
+### Hiểu nhanh
+BFF giống nhân viên tư vấn tại ngân hàng: khách (app) đến một chỗ, nhân viên hỏi từng phòng ban (backend), rồi trả một tờ tóm tắt duy nhất. Nếu phòng thông báo chậm, nhân viên vẫn trả phần khách hàng và tài khoản, ghi "thông báo chưa tải" thay để làm cả màn hình trắng. Ngân sách 800 ms giống hẹn giờ: vượt giờ thì trả phần có sẵn chứ không chờ mãi.
+
+### Thuật ngữ
+- **BFF (Backend For Frontend)**: backend nhỏ dành cho một loại client, gọi nhiều API backend rồi gộp thành response đúng màn hình.
+- **Fan-out**: một request của client làm BFF gọi nhiều backend cùng lúc để ghép dữ liệu.
+- **Partial degradation (trả phần)**: một backend lỗi, vẫn trả dữ liệu của các backend còn lại, đánh dấu trường bị lỗi là trống.
+- **Circuit breaker**: ngắt gọi khi backend liên tục lỗi, tránh chờ timeout mỗi lần.
+- **Ngân sách latency (timeout budget)**: thời gian tối đa dành cho mỗi backend sao cho tổng không vượt SLO.
+- **Request collapsing (gộp yêu cầu)**: nhiều request app cùng dữ liệu trong khoảng thời gian ngắn gộp thành một gọi backend.
+- **Canary**: thả một phần traffic sang bản mới để quan sát trước khi mở rộng.
+
+### Thiết kế từng bước
+1. **Chia ngân sách 800 ms**: khách hàng 200 ms, tài khoản 250 ms, giao dịch 200 ms, thông báo 150 ms. Mỗi backend có timeout riêng, không dùng một timeout lớn cho tất cả.
+2. **Gọi song song**: BFF gọi 4 backend bằng CompletableFuture, độ trễ bằng chậm nhất trong số các backend còn sống, không cộng dồn.
+3. **Hủy khi gần hết budget**: nếu đã tiêu 700 ms và các cuộc gọi còn lại chưa xong, hủy chúng (cancel) và trả dữ liệu đã có. Tránh một backend chậm chiếm toàn bộ thread BFF.
+4. **Fallback từng trường**: thông báo lỗi → trả mảng rỗng, màn hình vẫn hiển thị khách hàng và tài khoản.
+5. **Circuit breaker tại BFF**: một breaker cho mỗi backend (4 breaker), gateway chỉ làm rate limit theo khách hàng, không can thiệp vào logic từng backend.
+
+~~~seq
+title: BFF-mobile gọi 4 backend song song với ngân sách thời gian
+actors: App | Gateway | BFF-mobile | Backend
+App -> Gateway: GET /mobile/home (X-App-Version: 4.2)
+Gateway -> BFF-mobile: định tuyến theo phiên bản app
+BFF-mobile -> Backend: 4 cuộc gọi song song, timeout riêng
+Backend --> BFF-mobile: kết quả (thông báo lỗi -> fallback mảng rỗng)
+BFF-mobile --> Gateway: response gộp dưới 800 ms
+Gateway --> App: JSON duy nhất
+~~~
+
+~~~java
+public HomeDto load(String customerId, long deadlineMillis) {
+    long start = System.currentTimeMillis();
+    CompletableFuture<Customer> cfCustomer = CompletableFuture.supplyAsync(() -> customerClient.get(customerId), executor);
+    CompletableFuture<List<Account>> cfAccount = CompletableFuture.supplyAsync(() -> accountClient.list(customerId), executor);
+    CompletableFuture<List<Transaction>> cfTx = CompletableFuture.supplyAsync(() -> txClient.recent(customerId), executor);
+    CompletableFuture<List<Notification>> cfNoti = CompletableFuture.supplyAsync(() -> notiClient.unread(customerId), executor);
+    CompletableFuture<Void> all = CompletableFuture.allOf(cfCustomer, cfAccount, cfTx, cfNoti);
+    try {
+        all.orTimeout(deadlineMillis, TimeUnit.MILLISECONDS).join();
+    } catch (CompletionException e) {
+        if (e.getCause() instanceof TimeoutException) {
+            cfCustomer.cancel(true);
+            cfAccount.cancel(true);
+            cfTx.cancel(true);
+            cfNoti.cancel(true);
+        }
+    }
+    return new HomeDto(joinOrDefault(cfCustomer), joinOrDefault(cfAccount),
+        joinOrDefault(cfTx), joinOrDefault(cfNoti));
+}
+~~~
+
+### Canary BFF mới
+Gateway định tuyến theo header {{X-App-Version}} hoặc phần trăm: 5% traffic app phiên bản mới sang BFF-canary, 95% sang BFF-stable. So sánh lỗi và p99 hai bản cùng lúc; chỉ mở rộng 5% → 25% → 100% khi sai lệch về 0. Rollback là đổi route, không cần deploy lại app mobile.
+
+### Pitfall thực tế
+1. **Timeout mặc định vô hạn**: một backend treo làm toàn bộ màn hình chờ, thread BFF cạn. Luôn đặt timeout mỗi backend.
+2. **Một backend chậm làm trắng toàn bộ màn hình**: thiếu fallback từng trường. Luôn trả phần dữ liệu có sẵn.
+3. **Gateway và BFF cùng retry**: 3 lần ở gateway nhân 3 lần ở BFF = 9 lần gọi, biến sự cố nhỏ thành lớn. Retry chỉ ở một tầng.
+4. **Request collapsing gộp nhầm khách**: chỉ gộp request cùng customerId, không gộp qua khách khác.
+5. **Canary BFF không có metric riêng**: không biết bản mới chậm hơn bản cũ. Theo dõi p99 và lỗi của mỗi bản.
+
+### Ví dụ đời thực
+Một ngân hàng số màn hình tổng hợp gọi 4 backend tuần tự: p99 2,4 giây, payload 80 KB, khi thông báo-service chậm toàn bộ màn hình trắng. Sau BFF-mobile: gọi 4 backend song song, ngân sách 800 ms, timeout riêng, fallback thông báo trả mảng rỗng. Kết quả: p99 màn hình tổng hợp xuống 650 ms, payload từ 80 KB xuống 12 KB (giảm 85 %), màn hình không còn trắng khi một backend lỗi. Canary BFF v2: route 5% theo {{X-App-Version}}, so sánh 48 giờ, lỗi 0,1% tương đương bản cũ, rồi mở 25% và 100%. Khi một backend chạm 70% ngân sách, hủy các cuộc gọi còn lại và trả phần dữ liệu — tránh thread BFF bị chìm.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế BFF-mobile gộp 4 backend thành một response nhẹ cho app, chia ngân sách 800 ms thành timeout riêng cho mỗi backend, gọi song song bằng CompletableFuture, và hủy các cuộc gọi còn lại khi gần hết budget để trả phần dữ liệu đã có. Khi một backend chậm hơn ngân sách, BFF trả phần dữ liệu có sẵn và đánh dấu trường bị lỗi là trống. Mỗi backend có circuit breaker riêng tại BFF, fallback từng trường để một lỗi không làm trắng toàn bộ màn hình. Request collapsing gộp nhiều request app cùng customerId thành một gọi backend. Canary BFF mới qua gateway: route 5% traffic theo phiên bản app, mở rộng khi lỗi và độ trễ về 0, rollback là đổi route. Gateway chỉ làm xác thực và rate limit theo khách hàng, không chứa logic của từng backend.
+
+> Senior tip: BFF không phải nơi viết logic giảm giá hay tính điểm — nếu làm vậy trở thành monolith thứ hai. BFF chỉ tổng hợp, ánh xạ và lọc dữ liệu; logic kinh doanh ở backend, BFF do đội frontend sở hữu và deploy độc lập.`,
+  follow: [
+    'Ngân sách 800 ms chia cho 4 backend ra sao, và khi một backend chạm 70% budget bạn xử lý như thế nào?',
+    'Circuit breaker đặt ở BFF hay gateway, và tại sao không để cả hai cùng retry?',
+    'Canary BFF mới qua gateway định tuyến theo cái gì, và rollback làm gì nếu bản mới chậm hơn?'
+  ],
+  tags: ['BFF', 'API gateway', 'fan-out', 'circuit breaker', 'partial degradation', 'request collapsing', 'canary'],
+  refs: [
+    { type: 'doc', title: 'Backends for Frontends (Martin Fowler)', url: 'https://martinfowler.com/articles/backends-for-frontends.html' },
+    { type: 'doc', title: 'API Gateway pattern', url: 'https://microservices.io/patterns/apigateway.html' }
+  ]
+},
+{
+  id: 'microservices-152',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Nền tảng ngân hàng số có 15 service Java trên Kubernetes, chia làm 3 đội phát triển. Bảo mật yêu cầu mã hóa hai chiều mọi kết nối nội bộ (mTLS) và cần chuyển traffic canary theo header. Bạn đánh giá Istio service mesh đáng cài không: so sánh chi phí sidecar (RAM, latency mỗi nhảy, control plane) với Resilience4j + NetworkPolicy, khi nào cài, khi nào không, và lộ trình nếu quyết định cài.',
+  a: `**Tóm tắt:** Với 15 service Java, 3 đội, yêu cầu mTLS và canary theo header, Istio có thể đáng xem xét nhưng không nên cài toàn cụm ngay. Sidecar tốn khoảng 150-300 MB RAM mỗi pod và thêm 1-3 ms latency mỗi nhảy; control plane (istiod) cần đội SRE vận hành. Nếu chỉ cần định tuyến và lọc lưu lượng pod, Kubernetes Service + NetworkPolicy + Resilience4j đã đủ và rẻ hơn. Chỉ cài Istio khi bắt buộc mTLS mọi nơi mà không sửa code, cần canary theo header/cookie, hoặc sắp có nhiều ngôn ngữ. Nếu cài: thí điểm một namespace, mTLS PERMISSIVE trước, retry chỉ ở một tầng, giới hạn tài nguyên sidecar, mở rộng từng namespace.
+
+### Hiểu nhanh
+15 service như 15 căn nhà, 3 đội như 3 chủ nhà. Không mesh: mỗi căn tự khoá cửa, tự gọi điện cho nhau. Mesh: mỗi căn thêm nhân viên bảo vệ (sidecar) kiểm tra chìa khóa, mã hóa, ghi nhật ký cuộc gọi — nhưng phải trả lương nhân viên cho mỗi căn (RAM) và có phòng điều hành trung tâm (control plane). Với 15 căn và 3 chủ, đặt bảo vệ mỗi căn thường tốn hơn lợi ích trừ khi quy định bảo mật bắt buộc.
+
+### Thuật ngữ
+- **Service mesh**: lớp cơ sở hạ tầng xử lý liên lạc giữa các service (mã hóa, retry, timeout, đo lường).
+- **Sidecar**: container proxy chạy cùng pod, mọi traffic vào và ra pod đều đi qua nó.
+- **Control plane (istiod)**: phân phối cấu hình và chứng chỉ ngắn hạn xuống từng sidecar.
+- **Data plane**: tập hợp các sidecar thực sự chuyển tiếp và áp chính sách.
+- **mTLS (mã hóa hai chiều)**: hai sidecar xác thực lẫn nhau bằng chứng chỉ, không cần code Java xử lý TLS.
+- **PERMISSIVE / STRICT**: cho phép kết nối không mã hóa / bắt buộc mã hóa mọi kết nối nội bộ.
+- **VirtualService**: quy tắc Istio chuyển traffic (canary theo phần trăm hoặc theo header).
+- **NetworkPolicy**: quy tắc Kubernetes lọc pod nào được gọi pod nào.
+- **Sidecar crash loop**: sidecar khởi động lại liên tục, pod không sẵn sàng nhận traffic.
+
+### So sánh 3 lựa chọn
+| Lựa chọn | RAM thêm mỗi pod | Latency thêm mỗi nhảy | Phù hợp khi |
+|---|---|---|---|
+| Không mesh (K8s Service + NetworkPolicy + Resilience4j) | 0 | 0 | 15 service Java, 1-3 đội, chưa bắt buộc mTLS |
+| Istio sidecar full mesh | 150-300 MB | 1-3 ms | bắt buộc mTLS mọi nơi, canary theo header, nhiều ngôn ngữ |
+| Sidecar-less (Cilium eBPF / ambient mesh) | khoảng 10 MB agent | dưới 0,5 ms | cần mTLS mà không muốn sidecar mỗi pod |
+
+### Danh sách kiểm tra khi cân nhắc Istio
+- Bảo mật: mọi kết nối nội bộ phải mã hóa và có danh tính, không thể sửa code Java → mTLS mesh hữu ích.
+- Canary: cần chuyển traffic chính xác theo header (x-canary), cookie hoặc phần trăm.
+- Đội SRE/platform: có người vận hành control plane, debug cấu hình proxy.
+- Ngôn ngữ: nhiều ngôn ngữ (Java, Go, Node) không muốn thư viện resilience riêng cho mỗi ngôn ngữ.
+Nếu không đủ điều kiện trên: Resilience4j trong code cộng NetworkPolicy và Prometheus/Grafana là đủ.
+
+### Lộ trình áp dụng an toàn (nếu quyết định cài)
+1. Đo cơ sở: độ trễ p99, RAM/CPU mỗi pod, chi phí cluster mỗi tháng.
+2. Thí điểm namespace thanh toán (5 service), bật Istio PERMISSIVE hai tuần, đo chi phí thực (RAM, CPU, độ trễ thêm).
+3. Thử chuyển traffic canary 5% bằng VirtualService theo header.
+4. Chuyển mTLS sang STRICT sau khi quan sát một đến hai tuần và kiểm tra workload không có sidecar (cron job, batch).
+5. Chuẩn hóa retry chỉ ở một tầng (không retry cùng lúc ở gateway, mesh và ứng dụng).
+6. Mở rộng từng namespace, không triển khai toàn cụm một lần.
+
+### Cái gì hay hỏng trong production
+1. **Sidecar crash loop hoặc khởi động chậm**: pod không sẵn sàng, deployment bị treo. Cách tránh: đặt requests/limits cho sidecar, theo dõi trạng thái sidecar.
+2. **Retry chồng chéo**: gateway retry 3, mesh retry 3, ứng dụng retry 3 = 27 lần gọi, biến sự cố nhỏ thành lớn. Cách tránh: retry chỉ ở một tầng.
+3. **Chuyển mTLS sang STRICT sớm**: workload không có sidecar (cron job) bị từ chối kết nối. Cách tránh: PERMISSIVE trước, kiểm tra workload không có sidecar, mới STRICT.
+4. **Sidecar tranh tài nguyên với app Java**: đặt giới hạn tài nguyên cho sidecar, không để nó chiếm CPU/RAM của ứng dụng.
+
+### Ví dụ đời thực
+Nền tảng ngân hàng số 15 service Java, lưu lượng 4.000 yêu cầu mỗi giây giờ cao điểm. Kiểm tra bảo mật yêu cầu mã hóa mọi kết nối nội bộ. Thí điểm namespace thanh toán (5 service): mTLS PERMISSIVE một tuần rồi STRICT, timeout 800 ms và retry 1 lần chỉ cho lỗi kết nối. Kết quả: 100% traffic nội bộ namespace được mã hóa hai chiều, độ trễ p99 từ 420 ms lên 438 ms (tăng 18 ms, khoảng 4%), phát hiện 2 gọi không có timeout nhờ metric sidecar. Chi phí thêm: khoảng 300 MB RAM mỗi node cho sidecar, đội ops cần hai tuần học vận hành Istio. Nhóm không bật mesh toàn cụm ngay, mà mở rộng 3 namespace mỗi tháng và chỉ bật retry ở một tầng.
+
+### Trả lời mẫu khi phỏng vấn
+Với mười lăm service Java chia ba đội, tôi không cài toàn cụm mesh vì "có vẻ hiện đại". Istio thêm sidecar mỗi pod, tốn khoảng 150-300 megabyte RAM, thêm 1-3 mili-giây mỗi nhảy, và phải vận hành control plane. Chỉ đáng cài khi cần mã hóa hai chiều mọi nơi không sửa code, chuyển traffic theo header, hoặc nhiều ngôn ngữ. Nếu chỉ Java, ít service, Resilience4j trong code cộng NetworkPolicy là đủ và rẻ hơn. Nếu cài, tôi làm theo lộ trình: thí điểm một namespace, bật mTLS PERMISSIVE trước để quan sát, chuẩn hóa retry chỉ ở một tầng để tránh chồng chéo, định kích tài nguyên sidecar, rồi mới bắt buộc mã hóa và mở rộng từng namespace. Không bao giờ triển khai toàn cụm một lần. Kinh nghiệm: mesh là công cụ cho bảo mật zero-trust và chuyển traffic, không phải công cụ giảm chi phí. Mục tiêu là biết trước chi phí sidecar mỗi tháng so với chi phí sự cố khi không mesh.
+
+> Senior tip: Mesh xứng đáng khi chi phí của không mesh (sự cố mã hóa theo tay, chuyển traffic thủ công gây downtime, debug tracing khó) vượt quá chi phí sidecar mỗi tháng. Hãy viết ra con số: sự cố mỗi tháng, giờ debug — so với chi phí sidecar mỗi tháng. Không con số thì không cài.`,
+  follow: [
+    'Sidecar tốn bao nhiêu RAM mỗi pod và thêm bao nhiêu latency mỗi nhảy, bạn đo đâu biết vượt ngưỡng?',
+    'Khi gateway, mesh và ứng dụng đều cấu hình retry, bạn thiết lập retry chỉ ở một tầng ra sao?',
+    'mTLS STRICT làm hỏng cron job không có sidecar, bạn chuyển từ PERMISSIVE sang STRICT an toàn thế nào?'
+  ],
+  tags: ['Istio', 'service mesh', 'sidecar', 'mTLS', 'canary', 'NetworkPolicy', 'operations'],
+  refs: [
+    { type: 'doc', title: 'Istio documentation', url: 'https://istio.io/latest/docs/' },
+    { type: 'doc', title: 'Kubernetes NetworkPolicy', url: 'https://kubernetes.io/docs/concepts/services-networking/network-policies/' }
+  ]
+},
+{
+  id: 'microservices-153',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Hệ thống 10 service Spring Boot 3 gọi nhau qua HTTP và Kafka. Bạn triển khai OpenTelemetry + Micrometer Tracing: tạo span cho tác vụ kinh doanh (ví dụ đặt đơn hàng) gắn attribute orderId, traceId vào MDC để nối log, export OTLP về Jaeger, sampling head-based 10% kết hợp tail-based giữ trace lỗi; khi khách phàn nàn giao dịch chậm, tìm traceId theo mã giao dịch, xem span nào chiếm thời gian. Xử lý ra sao khi một service cũ không truyền traceparent (trace gãy, orphan span)?',
+  a: `**Tóm tắt:** Tracing gắn traceId duy nhất theo yêu cầu qua nhiều service; mỗi bước là span có traceId, spanId, parentSpanId nên backend nối thành cây thời gian. Trên Spring Boot 3, agent OpenTelemetry tự động instrument HTTP và Kafka (không cần sửa code nhiều), Micrometer Tracing tạo span thủ công cho tác vụ kinh doanh và gắn attribute (orderId) — dùng attribute, không phải tag, để tránh cardinality cao. traceId ghi vào MDC nên mọi dòng log cùng request tìm được. Export OTLP về Jaeger hoặc AWS X-Ray. Sampling: head-based 10% ở đầu, tail-based ở collector giữ 100% trace lỗi và latency cao. Nếu service cũ không truyền traceparent, trace gãy thành orphan span; dùng correlationId (orderId) trong payload để nối log.
+
+### Hiểu nhanh
+Mười phòng ban xử lý một đơn hàng, mỗi phòng dán tem traceId và ghi giờ nhận/xong trên tờ đơn. traceId giống số đơn hàng, span giống mỗi bước. Nếu một phòng quên dán tem, đơn bị mất vết giữa đường. MDC giống viết số đơn trên mỗi bản ghi nhật ký để sau này tra cứu toàn bộ nhật ký của một đơn.
+
+### Thuật ngữ
+- **Trace**: toàn bộ hành trình một yêu cầu qua nhiều service.
+- **Span**: một bước trong trace (gọi HTTP, xử lý Kafka, truy vấn cơ sở dữ liệu).
+- **traceId / spanId / parentSpanId**: mã yêu cầu, mã bước, mã bước cha.
+- **Trace context**: tập traceId, spanId, parentSpanId được truyền qua header.
+- **traceparent**: header chuẩn W3C mang trace context qua HTTP.
+- **OpenTelemetry Java agent**: proxy tự động instrument code HTTP, Kafka, JDBC (không cần sửa code nhiều).
+- **Micrometer Tracing**: tạo span trong Spring Boot, xuất ra định dạng OTLP.
+- **Attribute vs Tag**: attribute là thông tin chi tiết (orderId), tag dùng để vẽ biểu đồ; không đặt mã đơn làm tag thường vì cardinality cao.
+- **MDC**: Mapped Diagnostic Context, gắn traceId vào mọi dòng log.
+- **Head-based sampling**: quyết định giữ trace ngay ở đầu (ví dụ 10%).
+- **Tail-based sampling**: quyết định sau khi thấy toàn bộ trace, giữ trace lỗi và latency cao.
+- **Orphan span**: span không có cha, trace bị gãy.
+- **Correlation ID**: mã nghiệp vụ (orderId) trong payload để nối log khi trace gãy.
+
+### Triển khai từng bước
+1. Thêm agent OpenTelemetry Java và starter Micrometer Tracing, cấu hình exporter OTLP gửi về Jaeger Collector hoặc AWS X-Ray.
+2. Agent tự động tạo span cho HTTP server/client, Kafka produce/consume, JDBC, Redis.
+3. Tác vụ kinh doanh (ví dụ đặt đơn hàng): dùng ObservationRegistry tạo span, gắn orderId làm high-cardinality attribute.
+4. MDC.put("traceId", traceId) để mọi dòng log cùng request có mã tracer.
+5. Sampling: head-based 10%; OTel Collector tail_sampling giữ 100% trace có lỗi hoặc yêu cầu hơn 2 giây, bỏ phần còn lại.
+6. Kafka: producer ghi traceparent vào record header; consumer đọc header tạo child span cùng trace.
+
+~~~java
+Observation observation = Observation.createNotStarted("order.place", observationRegistry);
+observation.addHighCardinalityKeyValue(KeyValue.of("orderId", orderId));
+observation.start();
+try {
+    orderRepo.save(order);
+    kafkaTemplate.send("payments", orderId, event);
+    return order;
+} catch (Exception e) {
+    observation.error(e);
+    throw e;
+} finally {
+    observation.stop();
+}
+~~~
+
+~~~seq
+title: Trace qua HTTP và Kafka đến Jaeger
+actors: Khách hàng | Order API | Kafka | Payment Svc | Jaeger
+Khách hàng -> Order API: POST /orders (traceparent)
+Order API -> Kafka: publish, header traceparent + orderId
+Kafka --> Payment Svc: đọc header traceparent
+Payment Svc -> Jaeger: gửi span, cha là span Order API
+Order API -> Jaeger: gửi span có attribute orderId
+~~~
+
+### Tìm kiếm trace khi khách phàn nàn
+1. Khách cung cấp mã giao dịch (orderId) hoặc thời gian giao dịch; on-call tìm traceId trong log (traceId ở mọi dòng nhờ MDC) hoặc tìm trong Jaeger theo orderId.
+2. Mở trace trong Jaeger, xem danh sách span: gateway 80 ms, order service 300 ms, Kafka chờ 120 ms, payment service 2,9 giây.
+3. Span nào dài nhất là chỗ chậm. Xem tiếp lỗi hay retry trong span đó.
+4. Nếu trace gãy ở Kafka (không có header traceparent), chỉ thấy hai phần tách biệt. Dùng orderId trong payload để nối log của hai phần.
+
+### Lỗi hay gặp
+- **Mỗi service random sampling độc lập**: cha giữ, con bỏ, trace gãy thành hai mảnh riêng. Mọi service phải cùng quyết định sampling theo traceId (ParentBased kết hợp TraceIdRatioBased) và tôn trọng cờ sampled trong header traceparent.
+- **Đặt orderId làm tag thường**: trong triệu đơn, lưu trữ phình to. Dùng high-cardinality attribute chỉ để tìm kiếm, không vẽ biểu đồ theo từng đơn.
+- **Quên stop span**: span treo, không được gửi, trace không đầy đủ.
+- **Service cũ không có agent**: sinh trace mới (orphan span). Dùng correlationId orderId trong payload để nối log.
+- **TraceId không ở MDC**: grep log một giao dịch trung trong hàng triệu dòng.
+
+### Ví dụ đời thực
+Hệ thống 10 service, đặt đơn hàng 4 nhảy (gateway → order → Kafka thanh toán → payment). Khách phàn nàn đơn bị chậm 4,1 giây. On-call tìm trace theo orderId trong Jaeger: gateway 80 ms, order service 300 ms, Kafka chờ 120 ms, payment service 2,9 giây (bị khóa DB bảng hàng tồn kho). Sửa: tăng pool payment-service, thêm chỉ mục hàng tồn kho. Kết quả: p99 đặt đơn từ 4,1 giây xuống 1,1 giây, thời gian điều tra từ 25 phút xuống 3 phút.
+
+### Trả lời mẫu khi phỏng vấn
+Tracing gắn traceId duy nhất theo yêu cầu qua nhiều service; mỗi bước là span có traceId, spanId, parentSpanId nên backend nối thành cây thời gian. Trên Spring Boot 3, agent OpenTelemetry tự động instrument HTTP và Kafka, Micrometer Tracing tạo span thủ công cho tác vụ kinh doanh và gắn attribute orderId (không dùng làm tag để tránh cardinality cao). traceId ghi vào MDC để nối log. Xuất OTLP về Jaeger hoặc AWS X-Ray. Sampling head-based 10% ở đầu, tail-based ở collector giữ trace lỗi và latency cao. Nếu service cũ không truyền traceparent, trace gãy thành orphan span; dùng correlationId orderId trong payload để nối log. Khi khách phàn nàn, tìm trace theo mã giao dịch, xem span nào chiếm thời gian, khoan xuống dịch vụ chậm. Luôn kiểm tra header traceparent trong bản ghi Kafka và đảm bảo mọi service đường trung gian truyền context; thiếu một mắt xích là trace gãy đúng lúc cần điều tra nhất.
+
+> Senior tip: Trace chỉ hữu ích nếu mọi service truyền header không ngắt. Kiểm tra end-to-end bằng gửi một yêu cầu thử và xem Jaeger có một trace duy nhất không; orphan span do service cũ là điểm mù thường nhất.`,
+  follow: [
+    'Head-based và tail-based sampling khác nhau thế nào, và tail-based cần thành phần nào trong pipeline thu thập?',
+    'Làm sao để trace không bị gãy khi xử lý bất đồng bộ với @Async, thread pool riêng hoặc consumer Kafka?',
+    'Bạn liên kết trace với log và metric (ba trụ cột) như thế nào để khoan từ alert xuống nguyên nhân gốc?'
+  ],
+  tags: ['opentelemetry', 'micrometer tracing', 'spring boot 3', 'Kafka', 'trace context', 'tail-based sampling'],
+  refs: [
+    { type: 'doc', title: 'OpenTelemetry documentation', url: 'https://opentelemetry.io/docs/' },
+    { type: 'doc', title: 'Micrometer Tracing documentation', url: 'https://micrometer.io/docs/tracing' }
+  ]
+}
 );
 
