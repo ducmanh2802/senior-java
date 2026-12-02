@@ -11031,5 +11031,657 @@ Lỗi hay gặp:
     ],
     related: ['concurrency-004', 'concurrency-013', 'concurrency-030', 'concurrency-038'],
     tags: ['structured concurrency', 'ThreadLocal', 'context propagation', 'traceId', 'MDC', 'TaskDecorator', 'Java 17'],
+  },
+  {
+    id: 'lesson-concurrency-043',
+    track: 'concurrency',
+    order: 43,
+    title: 'Bulkhead hai tầng: trần chung 20 request song song + hạn mức riêng từng client, và thứ tự acquire quyết định có bỏ đói hay không',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Phân biệt bulkhead **một tầng** (mỗi đối tác một {{Semaphore}}) với bulkhead **hai tầng** (một trần {{global}} chung + hạn mức riêng từng client) và vì sao cần cả hai',
+      'Giải thích vì sao acquire **global trước, client sau** khiến một client flood giữ permit chung trong lúc chờ hạn mức riêng và **bỏ đói** client khác (vi phạm điều kiện hold-and-wait)',
+      'Viết {{TieredGate}} acquire **client trước rồi global**, release ngược lại trong {{finally}}, không rò permit khi body ném exception',
+      'Chứng minh một cách **tất định** bằng {{CountDownLatch}}: trần 20, hạn mức 5, một client flood không bỏ đói client khác, và hai đợt liên tiếp không rò permit',
+    ],
+    body: `### Tóm tắt
+{{Semaphore}} (bộ đếm giấy phép) chỉ cho tối đa N tác vụ cùng ở trong vùng nguy hiểm. Khi hệ thống gọi **nhiều đối tác** mà mỗi đối tác lại có **nhiều client** (nhiều tenant, nhiều nguồn), một trần chung là chưa đủ: cần **bulkhead hai tầng** — một {{Semaphore}} **chung** cho toàn bộ (đối tác chỉ chịu 20 request song song) cộng một {{Semaphore}} **riêng** cho từng client (mỗi client tối đa 5) để một client "phun" request không bỏ đói các client còn lại. Bài này chỉ ra một cái bẫy ít người để ý: **thứ tự acquire hai semaphore** quyết định hệ thống có bị bỏ đói hay không.
+
+### Vì sao cần hai tầng
+Đối tác (ví dụ cổng thanh toán) thường công bố một giới hạn **tổng** cho toàn bộ hệ thống của bạn: "tối đa 20 request song song". Nếu bạn chỉ đặt một {{Semaphore(20)}} chung, mọi client dùng chung 20 phiếu. Một client bị lỗi và gửi ồ ạt có thể chiếm hết 20 phiếu, khiến các client khác (đang khoẻ) không xin được phiếu — đó là **bỏ đói** (starvation). Ngược lại, nếu chỉ đặt hạn mức riêng cho từng client mà không có trần chung, tổng có thể vượt giới hạn đối tác (10 client × 5 = 50 > 20) và đối tác trả 429.
+
+Bulkhead hai tầng giải quyết cả hai: trần chung bảo vệ đối tác, hạn mức riêng bảo vệ client yếu khỏi client ồn ào.
+
+### Bulkhead hai tầng là gì
+- {{global}}: {{new Semaphore(20)}} — trần song song cho **mọi** lời gọi.
+- {{perClient}}: mỗi client một {{new Semaphore(5)}} — hạn mức riêng.
+- Mỗi tác vụ phải lấy **cả hai** phiếu (client + global) trước khi làm việc, và trả lại **cả hai** sau khi xong.
+
+### Bẫy: thứ tự acquire quyết định bỏ đói
+Có hai cách viết {{acquire}}: lấy global trước rồi client, hoặc lấy client trước rồi global. Khác biệt nhỏ nhưng hậu quả lớn.
+
+~~~text
+Global-first (SAI) — A flood 4 task, A limit 2, global 4:
+  A#1  giữ global + clientA  -> chạy
+  A#2  giữ global + clientA  -> chạy     (clientA: 0)
+  A#3  giữ global ... chờ clientA          <- giữ global trong lúc chờ
+  A#4  giữ global ... chờ clientA
+  => global còn 0; B xin global -> chờ  => B bị bỏ đói
+
+Client-first (ĐÚNG):
+  A#1  clientA + global -> chạy
+  A#2  clientA + global -> chạy     (clientA: 0)
+  A#3  chờ clientA (CHƯA giữ global)
+  A#4  chờ clientA (CHƯA giữ global)
+  => global còn 2; B: clientB + global -> chạy
+~~~
+
+Global-first vi phạm điều kiện **hold-and-wait** (giữ tài nguyên trong lúc chờ tài nguyên khác) trong bốn điều kiện deadlock: các task A giữ phiếu global trong khi đứng chờ phiếu clientA, nên B không còn phiếu global để xin. Client-first tránh được vì task **chưa giữ global** khi còn chờ client.
+
+### Vì sao client-first không gây deadlock
+Mỗi tác vụ chỉ cần **một** client. Khi mọi tác vụ đều lấy client trước rồi global, không tác vụ nào giữ global mà chờ một client khác; vòng chờ không thể khép lại. Nếu một tác vụ cần **hai** client, phải sắp thứ tự client theo tên tăng dần — cùng nguyên tắc khoá theo thứ tự ở bài 2.
+
+### Code minh hoạ
+~~~java
+class TieredGate {
+    private final Semaphore global;
+    private final Map<String, Semaphore> perClient;
+
+    void acquire(String client) throws InterruptedException {
+        Semaphore c = perClient.get(client);
+        c.acquire();                 // client TRƯỚC (không giữ global khi chờ)
+        try {
+            global.acquire();        // global SAU
+        } catch (InterruptedException ie) {
+            c.release();             // hỏng: trả lại client, đừng rò
+            throw ie;
+        }
+    }
+
+    void release(String client) {
+        global.release();            // trả ngược lại: global trước
+        perClient.get(client).release();
+    }
+}
+~~~
+
+### Bảng chọn cấu hình
+| Tình huống | Cấu hình |
+|---|---|
+| Một đối tác, một loại client | {{Semaphore(20)}} là đủ |
+| Nhiều client, đối tác giới hạn tổng | Hai tầng: global 20, mỗi client 5 |
+| Client không tin cậy (tenant) | Hạn mức riêng nhỏ cộng trần chung |
+| Cần công bằng giữa client | Hạn mức đều nhau, hoặc fair |
+
+### Lỗi production hay gặp
+- Global-first: một client lỗi phun request làm bỏ đói mọi client khác, trông như "đối tác chậm" nhưng thực ra là hàng chờ nội bộ.
+- Quên {{release}} trong {{finally}}: rò permit, sau N lỗi thì treo.
+- Hạn mức riêng đặt quá lớn (client 20, global 20): một client chiếm hết, mất tác dụng hạn mức.
+- Chỉ có 10 thread pool nhưng global 20: đồng thời thực tế là min(20, 10) = 10.
+
+### Ví dụ đời thực
+Cổng thanh toán cho phép 20 request song song. Bạn có 3 client: web, mobile, đối tác B2B. Đặt global 20, web 8, mobile 8, B2B 4. Một đợt B2B gửi ồ ạt đúng 4 task (đúng hạn mức), web và mobile vẫn còn 12 phiếu global. Nếu bạn viết global-first, hôm một client cấu hình sai hạn mức 20, global-first lập tức bỏ đói hai client kia; client-first thì không. Sau khi sửa thứ tự, p99 của web giảm từ 1.8s xuống 220ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Bulkhead hai tầng gồm một Semaphore chung cho trần song song của đối tác và một Semaphore riêng cho từng client để chống bỏ đói. Điểm quan trọng là thứ tự acquire: lấy client trước rồi global, vì nếu lấy global trước, một client flood sẽ giữ phiếu global trong lúc chờ hạn mức riêng và bỏ đói client khác — đúng điều kiện hold-and-wait. Release theo thứ tự ngược trong finally để không rò permit. Tôi chứng minh trần bằng CountDownLatch giữ task ở trạng thái đang chạy, và chạy hai đợt để bắt rò permit."
+
+> Senior tip: đừng đặt hạn mức client theo cảm giác; đo phân vị p99 của từng client rồi đặt hạn mức quanh đó, và luôn giám sát {{availablePermits()}} để phát hiện rò.
+
+### Liên hệ phỏng vấn
+Câu hay gặp: "một Semaphore(20) có đủ khi có nhiều client không?", "vì sao thứ tự acquire lại quan trọng?", "làm sao chứng minh không bỏ đói và không rò permit?". Trả lời ăn điểm: nêu hai tầng, chỉ ra bẫy global-first vi phạm hold-and-wait, mô tả client-first, và cách test tất định bằng CountDownLatch cùng hai đợt liên tiếp.`,
+    exercises: [
+      {
+        title: 'TieredGate: trần chung 20 + hạn mức 5 mỗi client, client-first, không rò permit qua hai đợt',
+        prompt: `Viết lớp {{TieredGate}} bọc hai tầng {{Semaphore}}: một trần chung {{globalLimit}} cho mọi lời gọi và một hạn mức riêng cho từng client.
+
+Chữ ký:
+- {{TieredGate(int globalLimit, Map<String, Integer> clientLimits)}}: {{globalLimit < 1}} hoặc bất kỳ hạn mức client nào {{< 1}} thì ném {{IllegalArgumentException}}.
+- {{void acquire(String client) throws InterruptedException}}: lấy permit của client **trước**, rồi permit chung; nếu bị interrupt khi chờ permit chung thì trả lại permit client rồi ném tiếp.
+- {{void release(String client)}}: trả permit chung **trước**, rồi permit client.
+- {{int availableGlobal()}}: số permit chung còn rảnh.
+- {{int availableClient(String client)}}: số permit của client còn rảnh.
+- client không tồn tại (ở {{acquire}}/{{release}}/{{availableClient}}): {{IllegalArgumentException}}.
+
+Test dùng {{CountDownLatch}} giữ task ở trạng thái đang chạy để chứng minh một cách tất định: trần 20, hạn mức 5, một client flood không bỏ đói client khác, và hai đợt liên tiếp không rò permit.`,
+        starter: `class TieredGate {
+    private final Semaphore global;
+    private final Map<String, Semaphore> perClient;
+
+    TieredGate(int globalLimit, Map<String, Integer> clientLimits) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void acquire(String client) throws InterruptedException {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void release(String client) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int availableGlobal() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int availableClient(String client) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    interface CheckBody { void run() throws Exception; }
+    static void check(String name, CheckBody r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void joinAll(List<Thread> ts) {
+        for (Thread t : ts) {
+            try { t.join(3000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            if (t.isAlive()) throw new AssertionError("thread " + t.getName() + " vẫn chạy sau 3s (deadlock / rò permit?)");
+        }
+    }
+    // n task cùng client: acquire rồi chặn trên release latch. Đợi đúng n task vào được.
+    static List<Thread> wave(TieredGate gate, String client, int n, CountDownLatch release) {
+        CountDownLatch started = new CountDownLatch(n);
+        List<Thread> ts = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            Thread t = new Thread(() -> {
+                try {
+                    gate.acquire(client);
+                    started.countDown();
+                    release.await();
+                    gate.release(client);
+                } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }, "w-" + client + "-" + i);
+            t.setDaemon(true);
+            ts.add(t);
+            t.start();
+        }
+        try {
+            if (!started.await(5, TimeUnit.SECONDS))
+                throw new AssertionError("chỉ " + (n - started.getCount()) + "/" + n + " task client " + client + " vào được");
+        } catch (InterruptedException e) { throw new AssertionError(e); }
+        return ts;
+    }
+    // task thử acquire rồi release ngay; trả về thread + latch báo đã acquire.
+    static Thread probe(TieredGate gate, String client, CountDownLatch acquired) {
+        Thread t = new Thread(() -> {
+            try { gate.acquire(client); acquired.countDown(); gate.release(client); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }, "probe-" + client);
+        t.setDaemon(true);
+        t.start();
+        return t;
+    }
+    public static void main(String[] args) {
+        check("global cap 20 enforced (client C limit 20)", () -> {
+            TieredGate gate = new TieredGate(20, Map.of("C", 20));
+            CountDownLatch release = new CountDownLatch(1);
+            List<Thread> all = new ArrayList<>();
+            all.addAll(wave(gate, "C", 20, release));
+            try {
+                eq(0, gate.availableGlobal());
+                eq(0, gate.availableClient("C"));
+                CountDownLatch acquired = new CountDownLatch(1);
+                all.add(probe(gate, "C", acquired));   // permit thứ 21 phải bị chặn
+                if (acquired.await(300, TimeUnit.MILLISECONDS))
+                    throw new AssertionError("permit thứ 21 được cấp: trần 20 bị vượt");
+            } finally { release.countDown(); joinAll(all); }
+            eq(20, gate.availableGlobal());
+            eq(20, gate.availableClient("C"));
+        });
+        check("per-client sub-limit 5 enforced, B still served", () -> {
+            TieredGate gate = new TieredGate(20, Map.of("A", 5, "B", 5));
+            CountDownLatch release = new CountDownLatch(1);
+            List<Thread> all = new ArrayList<>();
+            all.addAll(wave(gate, "A", 5, release));
+            try {
+                eq(15, gate.availableGlobal());
+                eq(0, gate.availableClient("A"));
+                CountDownLatch a2 = new CountDownLatch(1);
+                all.add(probe(gate, "A", a2));           // A đã đủ 5
+                if (a2.await(300, TimeUnit.MILLISECONDS))
+                    throw new AssertionError("client A vượt hạn mức 5");
+                CountDownLatch b1 = new CountDownLatch(1);
+                all.add(probe(gate, "B", b1));           // B vẫn còn 5, global còn 15
+                if (!b1.await(2, TimeUnit.SECONDS))
+                    throw new AssertionError("client B bị bỏ đói dù global còn trống");
+            } finally { release.countDown(); joinAll(all); }
+            eq(20, gate.availableGlobal());
+            eq(5, gate.availableClient("A"));
+            eq(5, gate.availableClient("B"));
+        });
+        check("flood of A does not starve B (acquire order matters)", () -> {
+            TieredGate gate = new TieredGate(4, Map.of("A", 2, "B", 2));
+            CountDownLatch release = new CountDownLatch(1);
+            CountDownLatch aStarted = new CountDownLatch(2);   // A limit 2: chỉ 2 vào được
+            List<Thread> all = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                Thread t = new Thread(() -> {
+                    try { gate.acquire("A"); aStarted.countDown(); release.await(); gate.release("A"); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                }, "A" + i);
+                t.setDaemon(true);
+                all.add(t);
+                t.start();
+            }
+            try {
+                if (!aStarted.await(5, TimeUnit.SECONDS)) throw new AssertionError("2 task A đầu chưa vào");
+                eq(2, gate.availableGlobal());             // 2 A đang giữ global, 2 A chờ clientA (chưa giữ global)
+                CountDownLatch b1 = new CountDownLatch(1);
+                all.add(probe(gate, "B", b1));
+                if (!b1.await(2, TimeUnit.SECONDS))
+                    throw new AssertionError("B bị bỏ đói: acquire global trước làm A flood giữ hết global");
+            } finally { release.countDown(); joinAll(all); }
+            eq(4, gate.availableGlobal());
+            eq(2, gate.availableClient("A"));
+            eq(2, gate.availableClient("B"));
+        });
+        check("two waves: no permit leak", () -> {
+            TieredGate gate = new TieredGate(6, Map.of("C", 6));
+            for (int w = 0; w < 2; w++) {
+                CountDownLatch release = new CountDownLatch(1);
+                List<Thread> ts = wave(gate, "C", 6, release);
+                release.countDown();
+                joinAll(ts);
+                eq(6, gate.availableGlobal());
+                eq(6, gate.availableClient("C"));
+            }
+        });
+        check("invalid config and unknown client throw IllegalArgumentException", () -> {
+            try { new TieredGate(0, Map.of()); throw new AssertionError("global 0 phải ném"); }
+            catch (IllegalArgumentException e) { }
+            try { new TieredGate(5, Map.of("A", 0)); throw new AssertionError("client 0 phải ném"); }
+            catch (IllegalArgumentException e) { }
+            TieredGate gate = new TieredGate(3, Map.of("A", 3));
+            try { gate.acquire("Z"); throw new AssertionError("client lạ phải ném"); }
+            catch (IllegalArgumentException e) { }
+            try { gate.release("Z"); throw new AssertionError("client lạ phải ném"); }
+            catch (IllegalArgumentException e) { }
+            try { gate.availableClient("Z"); throw new AssertionError("client lạ phải ném"); }
+            catch (IllegalArgumentException e) { }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class TieredGate {
+    private final Semaphore global;
+    private final Map<String, Semaphore> perClient;
+
+    TieredGate(int globalLimit, Map<String, Integer> clientLimits) {
+        if (globalLimit < 1) throw new IllegalArgumentException("globalLimit must be >= 1");
+        this.global = new Semaphore(globalLimit);
+        Map<String, Semaphore> m = new ConcurrentHashMap<>();
+        for (Map.Entry<String, Integer> e : clientLimits.entrySet()) {
+            if (e.getValue() < 1) throw new IllegalArgumentException("client " + e.getKey() + " limit must be >= 1");
+            m.put(e.getKey(), new Semaphore(e.getValue()));
+        }
+        this.perClient = m;
+    }
+
+    private Semaphore client(String c) {
+        Semaphore s = perClient.get(c);
+        if (s == null) throw new IllegalArgumentException("unknown client " + c);
+        return s;
+    }
+
+    void acquire(String client) throws InterruptedException {
+        Semaphore c = client(client);
+        c.acquire();                  // client TRƯỚC: chưa giữ global khi còn chờ client
+        try {
+            global.acquire();         // global SAU
+        } catch (InterruptedException ie) {
+            c.release();              // không lấy được global: nhả client, đừng rò
+            throw ie;
+        }
+    }
+
+    void release(String client) {
+        Semaphore c = client(client);
+        global.release();             // ngược thứ tự acquire: global trước
+        c.release();                  // rồi client
+    }
+
+    int availableGlobal() {
+        return global.availablePermits();
+    }
+
+    int availableClient(String client) {
+        return client(client).availablePermits();
+    }
+}`,
+        hints: [
+          'Trong constructor: kiểm tra {{globalLimit < 1}} và từng value {{< 1}}, tạo {{global}} và map {{ConcurrentHashMap}} các {{Semaphore}} client.',
+          '{{acquire}}: {{c.acquire()}} trước, rồi {{global.acquire()}} trong {{try}}; nếu {{global.acquire()}} bị interrupt thì {{c.release()}} rồi ném tiếp.',
+          '{{release}}: {{global.release()}} trước, {{perClient.get(client).release()}} sau (ngược thứ tự acquire).',
+          'Test flood: chỉ 2 task A đầu vào được (hạn mức 2); kiểm {{availableGlobal()}} còn 2, rồi một task B phải vào trong 2 giây — nếu không là bạn đã acquire global trước.',
+        ],
+        explain: `Điểm mấu chốt là **thứ tự acquire**. Lời giải lấy permit client trước rồi permit global, nên khi một client đã đủ hạn mức, các task thừa của nó đứng chờ client mà **không giữ** permit global; client khác vẫn xin được global. Nếu làm ngược lại (global trước), các task thừa giữ global trong lúc chờ client, tạo hold-and-wait và bỏ đói client khác — test "flood of A does not starve B" sẽ đỏ.
+
+{{release}} theo thứ tự ngược trong {{finally}} (hoặc sau acquire) để không rò permit; test "two waves" chạy hai đợt và kiểm {{availableGlobal()}} trở lại đúng 6, bắt được rò mà một đợt không thấy.
+
+Tính tất định đến từ {{CountDownLatch}}: các task acquire rồi dừng ở release latch, nên tại thời điểm kiểm tra, số permit bị giữ là chính xác, không phụ thuộc lịch thread.
+
+Lỗi hay gặp:
+- Global-first: bỏ đói chéo giữa client.
+- {{release}} thiếu {{finally}}: rò permit.
+- Hạn mức client đặt bằng global: một client chiếm hết.
+- Dùng {{acquire()}} vô hạn cho web: nên {{tryAcquire(timeout)}} rồi trả 429.`,
+      },
+    ],
+    check: [
+      {
+        q: 'Global 4, client A limit 2, client B limit 2. Bốn task A tới cùng lúc rồi một task B. Với acquire **global trước**, điều gì xảy ra?',
+        options: ['B vẫn chạy bình thường', 'Hai task A giữ global rồi chờ clientA (đã hết), B không còn global để xin nên bị bỏ đói', 'A vượt hạn mức 2', 'Ném ConcurrentModificationException'],
+        answer: 1,
+        explain: `Global-first: A#1, A#2 giữ global + clientA; A#3, A#4 giữ global rồi **chờ** clientA (đã 0). Lúc này global còn 0, B xin global phải chờ — bỏ đói. Đây là hold-and-wait. Client-first tránh được vì A#3, A#4 chờ clientA mà **chưa giữ** global.`,
+      },
+      {
+        q: 'Vì sao cần bulkhead hai tầng (global + per-client) thay vì chỉ một Semaphore(20)?',
+        options: ['Để nhanh hơn', 'Trần chung bảo vệ đối tác khỏi vượt 20 song song; hạn mức riêng chặn một client ồn ào chiếm hết, tránh bỏ đói client khác', 'Để dùng ít bộ nhớ hơn', 'Vì Semaphore(20) không giới hạn được'],
+        answer: 1,
+        explain: `Chỉ có global 20: một client lỗi phun 20 request chiếm hết, client khác đói. Chỉ có per-client: tổng 10×5=50 vượt trần đối tác. Hai tầng kết hợp: global bảo vệ đối tác, per-client bảo vệ client yếu.`,
+      },
+      {
+        q: 'Bạn quên đặt {{release(client)}} trong {{finally}}. Hậu quả khi body ném exception?',
+        options: ['Không sao', 'Rò permit: permit không được trả, lặp lại nhiều lần thì {{acquire}} chờ mãi và cả service treo', 'Semaphore tự reset', 'Ném NullPointerException'],
+        answer: 1,
+        explain: `Nếu {{release}} không nằm trong {{finally}} (hoặc không được gọi khi body ném), permit bị mất. Sau đủ số lỗi bằng tổng permit, không còn permit tự do và mọi {{acquire}} chờ vô hạn. Cách đúng: đặt {{release(client)}} trong khối {{finally}} của {{try}}.`,
+      },
+      {
+        q: 'Global đặt 20 nhưng thread pool chỉ có 10 thread. Số request chạy song song thực tế tối đa?',
+        options: ['20', '10, vì đồng thời thực tế = min(permit, thread) = 10', '30', 'Không giới hạn'],
+        answer: 1,
+        explain: `Chỉ 10 thread tồn tại nên tối đa 10 lời gọi cùng chạy, dù Semaphore cho tới 20 permit; 10 permit còn lại nằm rảnh. Muốn đạt 20 phải có ít nhất 20 thread (hoặc virtual thread với Semaphore giới hạn tài nguyên).`,
+      },
+    ],
+    related: ['concurrency-011', 'concurrency-012', 'concurrency-025', 'concurrency-032'],
+    tags: ['Semaphore', 'bulkhead', 'two-tier', 'starvation', 'hold-and-wait', 'acquire order', 'CountDownLatch'],
+  },
+  {
+    id: 'lesson-concurrency-044',
+    track: 'concurrency',
+    order: 44,
+    title: 'Structured concurrency lồng nhau (nested scopes): cha tạo con, con tạo cháu, một lỗi ở bất kỳ tầng nào phải unwind cả cây — mô phỏng trên Java 17 bằng pool riêng mỗi scope',
+    level: 'senior',
+    minutes: 40,
+    goals: [
+      'Hiểu structured concurrency mang tính **đệ quy**: một task con lại có thể là **cha** của một nhóm con khác; cha không kết thúc cho tới khi **cả cây** con đã xong hoặc đã bị hủy',
+      'Viết {{NestedScope.run(children, timeoutMs)}} tạo {{ExecutorService}} **riêng cho mỗi scope** (tránh pool starvation), {{get(timeout)}} từng con với deadline chung, lỗi/timeout thì {{cancel(true)}} mọi con còn lại và ném lên',
+      'Chứng minh lỗi ở **cháu** tự động lan lên cha và hủy các sibling; {{get(timeout)}} chặn cả scope không treo',
+      'Phân biệt với fan-out phẳng (bài 30/36) và với {{StructuredTaskScope}} của Java 21',
+    ],
+    body: `### Tóm tắt
+**Structured concurrency** (song song có cấu trúc) nói rằng một nhóm task con là **một đơn vị** dưới quyền task cha: cha không kết thúc tới khi mọi con đã xong hoặc đã bị hủy, và khi một con lỗi thì hủy các con còn lại. Điều hay bị bỏ sót: cấu trúc này **lồng nhau (nested)** — một task con lại có thể là **cha** của một nhóm con khác (cháu). Trên Java 21 có {{StructuredTaskScope}} hỗ trợ lồng trực tiếp; trên Java 17 ta mô phỏng bằng cách cho mỗi scope một {{ExecutorService}} riêng và dùng {{Future.get(timeout)}} cộng {{cancel(true)}}. Bài này làm rõ vì sao phải **pool riêng mỗi scope** và vì sao một lỗi ở **cháu** phải làm sập cả cây.
+
+### Vì sao lồng nhau
+Trong hệ thống thật, một request cha thường chia việc: gọi pricing (con), và pricing lại gọi nhiều nguồn giá (cháu); inventory (con) lại gọi nhiều kho (cháu). Nếu không có cấu trúc lồng, bạn phải viết tay việc "cháu lỗi thì con nào hủy, con nào chờ" — rất dễ sai và dễ để lại task mồ côi. Structured concurrency biến cả cây thành một đơn vị: cha chỉ nhận kết quả khi **cả cây** con đã xong; một lỗi bất kỳ đâu đó trong cây sẽ hủy các nhánh còn lại và ném lên.
+
+### Cấu trúc cây
+~~~text
+root scope (pool 3)
+|-- child0 (là một scope, pool 2)
+|   |-- grandchild0
+|   +-- grandchild1  <-- ném lỗi
+|-- child1
++-- child2
+
+grandchild1 lỗi:
+  child0.run() ném  ->  child0 (một Future của root) lỗi
+  -> root cancel child1, child2
+  -> root ném lỗi lên client
+~~~
+
+### Thuật toán run(children, timeoutMs)
+1. Nếu {{children}} rỗng: trả danh sách rỗng.
+2. Tạo một {{ExecutorService}} **riêng** có số thread bằng số con (mỗi scope một pool).
+3. {{submit}} mọi con, giữ danh sách {{Future}}.
+4. Tính {{deadline = now + timeoutMs}}. Với từng {{Future}}: còn lại {{rem = deadline - now}}; nếu {{rem <= 0}} ném {{TimeoutException}}; ngược lại {{f.get(rem, MILLISECONDS)}}.
+5. Nếu bất kỳ {{get}} nào ném (lỗi con hoặc timeout): {{cancel(true)}} **mọi** {{Future}} còn lại rồi ném tiếp.
+6. {{finally}}: {{pool.shutdownNow()}} để không rò thread.
+
+### Vì sao pool riêng mỗi scope (tránh pool starvation)
+Nếu mọi scope dùng **chung** một pool nhỏ, task cha chiếm thread rồi đứng chờ {{get}} con, mà con lại nằm trong hàng đợi cùng pool → cạn thread, treo (đúng bài "thread starvation deadlock"). Pool riêng cho mỗi scope làm cha và con không tranh nhau thread. Đổi lại, cây rất sâu tạo nhiều pool — đó là lý do Java 21 dùng virtual thread (mỗi task một virtual thread, không cần pool).
+
+### Code minh hoạ
+~~~java
+class NestedScope {
+    <T> List<T> run(List<Callable<T>> children, long timeoutMs) throws Exception {
+        if (children.isEmpty()) return new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(children.size());
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        List<Future<T>> fs = new ArrayList<>();
+        try {
+            for (Callable<T> c : children) fs.add(pool.submit(c));
+            List<T> out = new ArrayList<>();
+            for (Future<T> f : fs) {
+                long rem = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (rem <= 0) throw new TimeoutException("scope deadline");
+                out.add(f.get(rem, TimeUnit.MILLISECONDS));
+            }
+            return out;
+        } catch (Exception e) {
+            for (Future<T> f : fs) f.cancel(true);
+            throw e;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+}
+~~~
+
+### Bảng so sánh
+| Cách | Fan-out phẳng (bài 30/36) | Nested scope (bài này) |
+|---|---|---|
+| Cấu trúc | Một cấp con | Cây nhiều cấp |
+| Pool | Một pool chung | Mỗi scope một pool |
+| Lỗi lan | Hủy sibling cùng cấp | Hủy cả cây lên tới cha |
+| Java 21 | Không cần | {{StructuredTaskScope}} lồng nhau |
+
+### Lỗi production hay gặp
+- Dùng chung pool: cha chờ con trong cùng pool → starvation.
+- Không {{cancel(true)}} khi con lỗi: task mồ côi vẫn chạy, tốn connection.
+- {{get}} không timeout: một cháu treo làm cả cây treo.
+- Nuốt {{InterruptedException}} trong con: {{cancel(true)}} không dừng được nó (chỉ là yêu cầu), nên vẫn cần {{get(timeout)}} làm chốt cuối.
+
+### Ví dụ đời thực
+API tổng hợp báo giá: root gọi pricing và inventory song song; pricing lại gọi 3 nguồn giá (cháu). Một nguồn giá treo 8s. Nhờ nested scope, {{get(timeout)}} của pricing hết giờ 1.5s → hủy 2 nguồn còn lại → pricing ném → root hủy inventory → trả 503 cho client sau 1.6s thay vì 8s. Không còn task mồ côi đua nhau ghi kết quả.
+
+### Trả lời mẫu khi phỏng vấn
+"Structured concurrency lồng nhau nghĩa là mỗi task con có thể lại là một scope; cha chỉ xong khi cả cây xong. Trên Java 17 tôi cho mỗi scope một pool riêng để tránh cha–con tranh thread, submit mọi con, {{get(timeout)}} từng cái với deadline chung; khi một cái lỗi hoặc quá hạn thì {{cancel(true)}} mọi cái còn lại và ném lên, finally {{shutdownNow}}. Một lỗi ở cháu tự động lan lên vì mỗi cấp đều áp dụng cùng khuôn. Ở Java 21 thì {{StructuredTaskScope}} làm điều này sẵn."
+
+> Senior tip: {{cancel(true)}} chỉ là **yêu cầu** dừng; task không hợp tác vẫn chạy, nên luôn có {{get(timeout)}} làm chốt cứng cho cả cây.
+
+### Liên hệ phỏng vấn
+Câu hay gặp: "structured concurrency có lồng nhau không, làm trên Java 17 ra sao?", "vì sao mỗi scope cần pool riêng?", "một lỗi ở task cháu ảnh hưởng thế nào tới cha?". Trả lời ăn điểm: mô tả cây, pool riêng mỗi scope, deadline chung, cancel lan theo cấu trúc, và chốt {{get(timeout)}} cho task không hợp tác.`,
+    exercises: [
+      {
+        title: 'NestedScope: chạy cây task lồng nhau, lỗi ở cháu hủy cả cây, timeout chặn cả scope',
+        prompt: `Viết lớp {{NestedScope}} mô phỏng structured concurrency lồng nhau trên Java 17 (chỉ JDK chuẩn).
+
+Chữ ký:
+- {{<T> List<T> run(List<Callable<T>> children, long timeoutMs) throws Exception}}: chạy mọi {{children}} song song, trả kết quả **cùng thứ tự** với {{children}}.
+- {{children}} rỗng: trả danh sách rỗng.
+- Mỗi scope tạo {{ExecutorService}} **riêng** (số thread = số con) để tránh cha–con tranh thread.
+- Dùng {{deadline}} chung = {{timeoutMs}}; mỗi con {{get(remaining, MILLISECONDS)}}; {{remaining <= 0}} thì {{TimeoutException}}.
+- Một con ném lỗi hoặc quá {{deadline}}: {{cancel(true)}} mọi {{Future}} còn lại rồi ném tiếp (giữ nguyên exception gốc, đừng bọc lại).
+- {{finally}}: {{shutdownNow()}}.
+- Một task con có thể tự gọi {{run(...)}} cho các cháu (cùng một instance {{NestedScope}}); lỗi ở cháu phải lan lên cha.
+
+Test: phẳng, lồng, lỗi ở cháu hủy sibling, timeout chặn cả scope, rỗng, và timeout lồng.`,
+        starter: `import java.util.concurrent.*;
+
+class NestedScope {
+    <T> List<T> run(List<Callable<T>> children, long timeoutMs) throws Exception {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    interface CheckBody { void run() throws Exception; }
+    static void check(String name, CheckBody r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void awaitTrue(BooleanSupplier cond, long ms, String what) {
+        long end = System.nanoTime() + ms * 1_000_000L;
+        while (!cond.getAsBoolean()) {
+            if (System.nanoTime() > end) throw new AssertionError("timeout " + ms + "ms: " + what);
+            Thread.onSpinWait();
+        }
+    }
+    public static void main(String[] args) {
+        check("flat: all succeed, order preserved", () -> {
+            NestedScope s = new NestedScope();
+            List<Callable<Integer>> ch = List.of(() -> 1, () -> 2, () -> 3);
+            eq(List.of(1, 2, 3), s.run(ch, 2000));
+        });
+        check("nested: child spawns grandchildren and sums them", () -> {
+            NestedScope s = new NestedScope();
+            Callable<Integer> child = () -> {
+                List<Integer> g = s.run(List.of(() -> 10, () -> 20), 1000);
+                return g.get(0) + g.get(1);
+            };
+            eq(List.of(30, 5), s.run(List.of(child, () -> 5), 2000));
+        });
+        check("deep failure propagates and cancels siblings", () -> {
+            NestedScope s = new NestedScope();
+            CountDownLatch started = new CountDownLatch(2);      // 2 sibling
+            CountDownLatch release = new CountDownLatch(1);
+            AtomicBoolean sibInterrupted = new AtomicBoolean(false);
+            Callable<Integer> failing = () -> {
+                started.await();                                  // chờ 2 sibling vào
+                throw new IllegalStateException("deep boom");
+            };
+            Callable<Integer> sib = () -> {
+                started.countDown();
+                try { release.await(); } catch (InterruptedException e) { sibInterrupted.set(true); }
+                return 1;
+            };
+            try {
+                s.run(List.of(failing, sib, sib), 3000);
+                throw new AssertionError("phải ném ExecutionException");
+            } catch (ExecutionException e) {
+                if (!(e.getCause() instanceof IllegalStateException))
+                    throw new AssertionError("cause phải là IllegalStateException, là " + e.getCause());
+            } finally {
+                release.countDown();
+            }
+            awaitTrue(sibInterrupted::get, 2000, "sibling không nhận interrupt");
+        });
+        check("timeout bounds the whole scope (slow child)", () -> {
+            NestedScope s = new NestedScope();
+            long t0 = System.nanoTime();
+            try {
+                s.run(List.of(() -> { Thread.sleep(5000); return 1; }), 400);
+                throw new AssertionError("phải ném TimeoutException");
+            } catch (TimeoutException e) { }
+            long ms = (System.nanoTime() - t0) / 1_000_000L;
+            if (ms > 3000) throw new AssertionError("scope không bị chặn bởi timeout: " + ms + "ms");
+        });
+        check("empty children returns empty list", () -> {
+            NestedScope s = new NestedScope();
+            eq(List.of(), s.run(new ArrayList<>(), 100));
+        });
+        check("nested timeout in child propagates", () -> {
+            NestedScope s = new NestedScope();
+            Callable<Integer> child = () -> {
+                List<Callable<Integer>> g = List.of(() -> { Thread.sleep(5000); return 1; });
+                return s.run(g, 300).get(0);
+            };
+            long t0 = System.nanoTime();
+            try {
+                s.run(List.of(child), 2000);
+                throw new AssertionError("phải ném ExecutionException");
+            } catch (ExecutionException e) { }
+            long ms = (System.nanoTime() - t0) / 1_000_000L;
+            if (ms > 2500) throw new AssertionError("nested timeout không chặn: " + ms + "ms");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class NestedScope {
+    <T> List<T> run(List<Callable<T>> children, long timeoutMs) throws Exception {
+        if (children.isEmpty()) return new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(children.size(), r -> {
+            Thread t = new Thread(r, "scope-" + ThreadLocalRandom.current().nextInt(1_000_000));
+            t.setDaemon(true);
+            return t;
+        });
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        List<Future<T>> fs = new ArrayList<>(children.size());
+        try {
+            for (Callable<T> c : children) fs.add(pool.submit(c));
+            List<T> out = new ArrayList<>(fs.size());
+            for (Future<T> f : fs) {
+                long rem = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (rem <= 0) throw new TimeoutException("scope deadline exceeded");
+                out.add(f.get(rem, TimeUnit.MILLISECONDS));
+            }
+            return out;
+        } catch (Exception e) {
+            for (Future<T> f : fs) f.cancel(true);   // hủy mọi con còn lại
+            throw e;                                  // giữ nguyên exception gốc
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+}`,
+        hints: [
+          'Mỗi lần {{run}} tạo {{Executors.newFixedThreadPool(children.size())}} **riêng**; {{finally}} gọi {{pool.shutdownNow()}}.',
+          'Tính {{deadline}} một lần; mỗi vòng {{rem = deadline - now}}; {{rem <= 0}} thì {{TimeoutException}}; ngược lại {{f.get(rem, MILLISECONDS)}}.',
+          '{{catch (Exception e)}}: {{for (Future f : fs) f.cancel(true)}} rồi {{throw e}}; đừng bọc thành exception khác, để {{getCause()}} giữ lỗi gốc.',
+          'Con muốn lồng thì gọi {{scope.run(grandchildren, ...)}} trên **cùng** một instance {{NestedScope}}.',
+        ],
+        explain: `Tính lồng nhau đến từ việc {{run}} gọi lại chính nó: một {{Callable}} con có thể gọi {{scope.run(...)}} cho cháu, nên cây tự dựng. Mỗi cấp đều áp dụng cùng khuôn (submit, {{get(timeout)}}, {{cancel(true)}}, {{shutdownNow}}), nên lỗi ở cháu làm {{run}} của con ném, con là một {{Future}} của cha nên {{get}} của cha ném {{ExecutionException}}, và cha hủy các sibling — lan lên tận gốc.
+
+Pool riêng mỗi scope tránh starvation: nếu dùng chung pool, task cha chiếm thread rồi chờ {{get}} con đang nằm trong hàng đợi cùng pool. Test "nested" cho con chạy cháu trên pool riêng của nó.
+
+{{get(timeout)}} là chốt cứng: test "timeout" cho con {{Thread.sleep(5000)}} nhưng timeout 400ms, {{run}} vẫn trả về (ném {{TimeoutException}}) sau khoảng 400ms. {{cancel(true)}} chỉ là yêu cầu; nếu con nuốt {{InterruptedException}} thì vẫn có {{get(timeout)}} chặn.
+
+Lỗi hay gặp:
+- Dùng chung pool → deadlock.
+- {{catch}} rồi bọc lại exception khác → mất cause gốc, khó chẩn đoán.
+- Quên {{shutdownNow}} → rò thread.
+- {{get}} không timeout → cả cây treo.`,
+      },
+    ],
+    check: [
+      {
+        q: 'Trong nested scope, một task cháu ném lỗi. Điều gì xảy ra?',
+        options: ['Chỉ task cháu đó lỗi, các task khác vẫn chạy', 'Lỗi lan lên: {{run}} của con ném, cha hủy các sibling và ném lỗi lên client', 'Cha vẫn trả kết quả một phần', 'Không ảnh hưởng gì'],
+        answer: 1,
+        explain: `Mỗi cấp đều dùng cùng khuôn: {{get}} của con trên cháu ném {{ExecutionException}} → {{run}} của con {{cancel(true)}} các cháu còn lại rồi ném → con là một {{Future}} của cha nên {{get}} của cha ném → cha hủy sibling. Lỗi lan theo cấu trúc cây.`,
+      },
+      {
+        q: 'Vì sao mỗi scope nên có {{ExecutorService}} riêng thay vì dùng chung một pool nhỏ?',
+        options: ['Để nhanh hơn', 'Tránh pool starvation: task cha chiếm thread rồi chờ {{get}} con, mà con lại nằm trong hàng đợi cùng pool → cạn thread, treo', 'Để tiết kiệm bộ nhớ', 'Vì pool chung không hỗ trợ lồng'],
+        answer: 1,
+        explain: `Pool chung nhỏ: các task cha chiếm hết thread và đứng chờ con (đang xếp hàng cùng pool) → không còn thread chạy con → treo. Pool riêng mỗi scope (hoặc virtual thread ở Java 21) tách cha và con khỏi tranh thread.`,
+      },
+      {
+        q: '{{cancel(true)}} có luôn dừng được task con không?',
+        options: ['Có, luôn dừng ngay', 'Không: nó chỉ **yêu cầu** dừng (interrupt); task nuốt InterruptedException vẫn chạy, nên cần {{get(timeout)}} làm chốt', 'Chỉ dừng khi dùng fair lock', 'Chỉ dừng virtual thread'],
+        answer: 1,
+        explain: `{{cancel(true)}} gọi {{interrupt}} lên thread đang chạy; nếu task không kiểm tra cờ interrupt (hoặc nuốt {{InterruptedException}}) thì nó chạy tiếp. Vì vậy structured concurrency phải kết hợp {{get(timeout)}} để không treo vô hạn.`,
+      },
+      {
+        q: 'Trên Java 17, structured concurrency lồng nhau được mô phỏng bằng gì?',
+        options: ['{{StructuredTaskScope}}', '{{ExecutorService}} riêng mỗi scope + {{Future.get(timeout)}} + {{cancel(true)}} + {{shutdownNow}}', '{{CompletableFuture}} bắt buộc', '{{Thread.stop}}'],
+        answer: 1,
+        explain: `{{StructuredTaskScope}} chỉ có từ Java 21 (JEP 453). Trên Java 17, mỗi scope tạo {{ExecutorService}} riêng, submit con, {{get(timeout)}} với deadline chung, lỗi/timeout thì {{cancel(true)}} mọi con còn lại và {{shutdownNow}} trong finally.`,
+      },
+    ],
+    related: ['concurrency-005', 'concurrency-014', 'concurrency-031', 'concurrency-039'],
+    tags: ['structured concurrency', 'nested scopes', 'ExecutorService', 'Future timeout', 'cancel', 'pool starvation', 'Java 17'],
   }
 );
