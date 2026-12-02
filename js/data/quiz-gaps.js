@@ -6113,6 +6113,260 @@ Nếu cần chạy việc **trước** khi hiển thị (nạp dữ liệu để
 > Senior tip: nguyên tắc tách bạch: "async setup lo dữ liệu trước khi mount, onMounted lo việc cần DOM sau khi mount". Suspense chỉ thay đổi thời điểm mount, không đổi bản chất hook.`
 },
 {
+  id: 'qz-frontend-113',
+  topic: 'frontend',
+  q: 'Component Vue 3 dùng {{reactive}} cho trạng thái form. Sau khi gọi API lấy dữ liệu, bạn gán lại toàn bộ object: {{form = response.data}}. Template hiển thị không thay đổi. Nguyên nhân chính là gì?',
+  options: [
+    'response.data không phải reactive nên gán vào bị bỏ qua.',
+    'reactive không theo dõi việc gán lại biến, chỉ theo dõi mutate thuộc tính trên proxy gốc; template vẫn theo dõi proxy cũ.',
+    'reactive chỉ hoạt động với mảng, không dùng được với object form.',
+    'Phải dùng ref thay vì reactive để gán lại object được.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: reactive không theo dõi việc gán lại biến, chỉ theo dõi mutate thuộc tính trên proxy gốc; template vẫn theo dõi proxy cũ.**
+
+### Vì sao đúng
+{{reactive}} trả về một **Proxy** gắn liền với object ban đầu. Khi bạn viết:
+~~~js
+form = response.data
+~~~
+bạn gán biến {{form}} trỏ đến object **mới**, không phải mutate object bên trong proxy. Proxy cũ (cái template đang theo dõi) không thay đổi, nên template không re-render. Cách sửa: mutate thuộc tính trên proxy ({{form.ten = response.data.ten}}) hoặc dùng {{ref}} (gán {{form.value = ...}} thay đổi tham chiếu .value, ref sẽ trigger).
+
+### Vì sao các phương án khác sai
+- **response.data không phải reactive**: gán vào biến vẫn được, vấn đề là biến không phải proxy mà template theo dõi.
+- **reactive chỉ mảng**: reactive hoạt động với object và mảng.
+- **Phải dùng ref**: ref cũng được nhưng không bắt buộc; reactive có thể mutate thuộc tính để cập nhật.
+
+> Senior tip: với reactive, đừng gán lại toàn bộ object. Hãy mutate từng trường hoặc dùng ref nếu cần thay thế cả đối tượng.`
+},
+{
+  id: 'qz-frontend-114',
+  topic: 'frontend',
+  q: 'Bạn cần hiển thị tên user sau khi gọi API lấy theo id (async). Bạn viết {{computed(() => fetchUserName(id.value))}} nhưng tên không hiển thị và console không báo lỗi. Vì sao computed không dùng được cho async và cách làm đúng là gì?',
+  options: [
+    'computed hỗ trợ async nếu trả về Promise.resolve().',
+    'Phải thêm async trước computed getter.',
+    'computed chỉ chạy đồng bộ, getter phải trả ngay giá trị; dùng watch id.value, gọi fetch, gán ref riêng để hiển thị.',
+    'computed không được gọi fetch, chỉ dùng với dữ liệu đã có.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: computed chỉ chạy đồng bộ, getter phải trả ngay giá trị; dùng watch id.value, gọi fetch, gán ref riêng để hiển thị.**
+
+### Vì sao đúng
+Getter {{computed}} là **đồng bộ**, phải trả về giá trị ngay lập tức để Vue cache và hiển thị. {{fetchUserName()}} trả về {{Promise}}, computed chỉ cache đối tượng Promise (chưa resolve), template hiển thị rỗng hoặc [object Promise]. Computed không thể {{await}}.
+Cách đúng:
+~~~js
+const userName = ref('')
+watch(id, async (newId) => {
+  userName.value = await fetchUserName(newId)
+})
+~~~
+Template hiển thị {{userName}}.
+
+### Vì sao các phương án khác sai
+- **computed trả Promise.resolve()**: computed không async, trả Promise object chứ không phải giá trị đã resolve.
+- **async computed getter**: Vue không hỗ trợ async computed.
+- **computed không gọi fetch**: computed có thể gọi fetch nhưng kết quả Promise không hữu ích cho hiển thị.
+
+> Senior tip: cần dữ liệu async để hiển thị → dùng watch (hoặc composable async) ghi vào ref, rồi template ref đó. Computed chỉ dành cho giá trị tính toán đồng bộ từ state.`
+},
+{
+  id: 'qz-frontend-115',
+  topic: 'frontend',
+  q: 'Danh sách sản phẩm render bằng {{v-for}}. Bạn dùng {{:key="Math.random()"}} để mỗi phần tử có key duy nhất. Mỗi lần state cha thay đổi (list re-render), điều gì xảy ra và tại sao điều này ảnh hưởng hiệu năng?',
+  options: [
+    'Vue chỉ render lại phần tử đầu tiên, key random không ảnh hưởng.',
+    'Math.random() giúp Vue theo dõi tốt hơn, render nhanh hơn.',
+    'Key random không được phép, Vue báo lỗi biên dịch.',
+    'Vue tạo lại toàn bộ danh sách mỗi render vì key thay đổi, mất trạng thái input/form trong mỗi item và chậm.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Vue tạo lại toàn bộ danh sách mỗi render vì key thay đổi, mất trạng thái input/form trong mỗi item và chậm.**
+
+### Vì sao đúng
+Key phải **ổn định giữa các lần render** để Vue diff biết phần tử nào di chuyển, thêm, xóa. {{Math.random()}} sinh key mới mỗi render, nên Vue cho là toàn bộ phần tử mới: unmount các instance cũ, mount lại toàn bộ. Trạng thái input, focus, checkbox, animation trong mỗi item bị mất, và chi phí mount/unmount lớn.
+
+### Vì sao các phương án khác sai
+- **Chỉ render phần tử đầu tiên**: sai, key thay đổi toàn bộ khiến hết bị xóa tạo lại.
+- **Math.random() giúp theo dõi tốt hơn**: ngược lại, làm diff vô nghĩa.
+- **Key random báo lỗi biên dịch**: Vue cho phép, chỉ không hiệu quả.
+
+> Senior tip: dùng id ổn định (database id) làm key; tránh random hoặc index khi danh sách có thể reorder/thay đổi.`
+},
+{
+  id: 'qz-frontend-116',
+  topic: 'frontend',
+  q: 'Component cha {{Parent}} render component con {{Child}}. Cả hai đều đăng ký {{onMounted}} để thao tác DOM. Khi mount lần đầu, hook nào chạy trước?',
+  options: [
+    'onMounted của con chạy trước cha (Vue mount từ dưới lên: con xong rồi cha mới xong).',
+    'onMounted của cha chạy trước con.',
+    'Cả hai chạy cùng lúc, thứ tự không xác định.',
+    'Chỉ cha chạy, con không chạy vì con là child component.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: onMounted của con chạy trước cha (Vue mount từ dưới lên: con xong rồi cha mới xong).**
+
+### Vì sao đúng
+Khi Parent render, nó tạo vnode của Child. Vue mount component con trước (DOM của con được chèn vào), chạy {{onMounted}} của con, sau đó mới hoàn thành mount Parent và chạy {{onMounted}} của cha. Thứ tự là bottom-up.
+Do đó trong {{onMounted}} của cha, các ref trỏ vào phần tử DOM của con đã sẵn sàng, cha có thể đo kích thước/position của con nếu cần.
+
+### Vì sao các phương án khác sai
+- **Cha trước con**: ngược lại với cơ chế mount bottom-up của Vue.
+- **Cùng lúc, thứ tự không xác định**: lifecycle hook chạy theo thứ tự cố định, đồng bộ.
+- **Chỉ cha chạy**: component con cũng là component, onMounted vẫn chạy.
+
+> Senior tip: cần chờ cả cha và con xong render mới thao tác DOM → dùng {{nextTick()}} sau khi state thay đổi.`
+},
+{
+  id: 'qz-frontend-117',
+  topic: 'frontend',
+  q: 'Axios response interceptor tự refresh access token và **retry mọi request bị 401**, bao gồm cả {{POST /orders}} đặt hàng. Vì sao việc retry tự động request ghi dữ liệu là nguy hiểm và cách xử lý đúng là gì?',
+  options: [
+    'Retry mọi request vì refresh thành công thì request cũ chắc chắn thành công lần sau.',
+    'Chỉ retry idempotent (GET, HEAD, PUT/DELETE idempotent); với POST không an toàn (đơn trùng), báo lỗi cho người dùng chọn thử lại.',
+    'POST an toàn retry vì server tự chặn đơn trùng.',
+    'Không retry gì cả, reload trang khi 401.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: chỉ retry idempotent (GET, HEAD, PUT/DELETE idempotent); với POST không an toàn (đơn trùng), báo lỗi cho người dùng chọn thử lại.**
+
+### Vì sao đúng
+Request {{POST}} ghi dữ liệu (đặt hàng, trừ tiền) có thể đã được server xử lý xong trước khi nhận 401 (ví dụ đơn đã tạo nhưng phản hồi mất). Retry tự động sẽ gửi lại → tạo đơn/trừ tiền lần thứ hai. Các method idempotent như GET có thể retry an toàn.
+Cách đúng: interceptor kiểm tra method, chỉ auto-retry GET/idempotent; với POST/PUT/DELETE hiển thị lỗi và để người dùng chọn thử lại sau khi xác thực lại.
+
+### Vì sao các phương án khác sai
+- **Refresh thành công thì request cũ chắc thành công**: không, request ghi dữ liệu có thể đã thành công phía server.
+- **POST an toàn vì server chặn đơn trùng**: không phải server nào cũng có idempotency key, chặn trùng không đảm bảo.
+- **Không retry, reload trang**: UX kém, chỉ nên dùng cuối cùng khi refresh token cũng hết hạn.
+
+> Senior tip: kết hợp mẫu queue refresh (isRefreshing) nhưng bỏ qua auto-retry cho request không idempotent; người dùng phải xác nhận lại thao tác ghi dữ liệu.`
+},
+{
+  id: 'qz-frontend-118',
+  topic: 'frontend',
+  q: 'Vue (localhost:5173) gửi request cross-origin đến Spring Boot với header tùy chỉnh {{X-Request-ID}}. Preflight OPTIONS nhận 200 nhưng request thật bị trình duyệt chặn. Nguyên nhân có thể là gì?',
+  options: [
+    'Spring Boot không hỗ trợ header tùy chỉnh, phải dùng header chuẩn.',
+    'Preflight chỉ cần Access-Control-Allow-Origin, không cần Allow-Headers.',
+    'Phản hồi preflight thiếu Access-Control-Allow-Headers chứa X-Request-ID (và Authorization, Content-Type nếu dùng), nên trình duyệt chặn request thật.',
+    'Phải gửi cookie credentials mới gửi được header tùy chỉnh.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Phản hồi preflight thiếu Access-Control-Allow-Headers chứa X-Request-ID (và Authorization, Content-Type nếu dùng), nên trình duyệt chặn request thật.**
+
+### Vì sao đúng
+Preflight OPTIONS cho phép trình duyệt biết server chấp nhận những header nào. Phản hồi preflight phải liệt kê các header đó trong {{Access-Control-Allow-Headers}}. Nếu thiếu {{X-Request-ID}} (hoặc {{Authorization}}, {{Content-Type}}), trình duyệt không cho phép request thật gửi header đó, cho dù preflight HTTPStatus là 200.
+{{Access-Control-Max-Age}} cache preflight; sau khi đổi header cần chờ cache hết hoặc đổi URL/query để gửi preflight mới.
+
+### Vì sao các phương án khác sai
+- **Spring Boot không hỗ trợ header tùy chỉnh**: hỗ trợ, chỉ cần khai báo trong CORS config.
+- **Preflight chỉ cần Allow-Origin**: thiếu Allow-Headers khi dùng header ngoài danh sách đơn giản (safelist).
+- **Phải gửi cookie credentials**: credentials không liên quan đến việc cho phép header tùy chỉnh.
+
+> Senior tip: cấu hình CORS liệt kê rõ {{Access-Control-Allow-Headers: Authorization, Content-Type, X-Request-ID}}; cả preflight và request thật đều cần header này khớp.`
+},
+{
+  id: 'qz-frontend-119',
+  topic: 'frontend',
+  q: 'SPA Vue (history mode) deploy cùng Spring Boot. Fallback {{/** → forward:/index.html}} đã hoạt động cho route SPA, nhưng {{GET /actuator/health}} trả HTML index.html thay vì JSON, và {{/favicon.ico}} cũng bị forward. Cách sửa đúng là gì?',
+  options: [
+    'Xoá fallback, dùng hash mode (#/).',
+    'Thêm @ExceptionHandler trả JSON cho 404.',
+    'Tắt actuator và favicon.',
+    'Ưu tiên mapping /api/**, /actuator/**, static resources (/assets/**, /favicon.ico) trước fallback /** cho route SPA còn lại.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Ưu tiên mapping /api/**, /actuator/**, static resources (/assets/**, /favicon.ico) trước fallback /** cho route SPA còn lại.**
+
+### Vì sao đúng
+Fallback {{/**}} là catch-all, khớp mọi path. Nếu fallback có ưu tiên cao hơn mapping API/static, request như {{/actuator/health}} hoặc {{/favicon.ico}} sẽ bị forward về index.html (trả HTML) thay vì JSON hoặc file ảnh.
+Thứ tự đúng: (1) /api/** → RestController, (2) /actuator/**, (3) static resources, (4) fallback /** forward index.html với {{Ordered.LOWEST_PRECEDENCE}}.
+
+### Vì sao các phương án khác sai
+- **Xoá fallback, dùng hash mode**: tránh vấn đề nhưng URL kém, không phải sửa gốc rễ.
+- **@ExceptionHandler 404**: fallback forward index.html **trước** khi DispatcherServlet ném 404, nên ExceptionHandler không chạy.
+- **Tắt actuator và favicon**: không phải giải pháp, các endpoint đó vẫn cần hoạt động.
+
+> Senior tip: sau khi config fallback, hãy test {{/actuator/health}} trả JSON 200 và {{/favicon.ico}} không bị forward về index.html.`
+},
+{
+  id: 'qz-frontend-120',
+  topic: 'frontend',
+  multi: true,
+  q: 'Vue 3: {{ref}}, {{reactive}}, {{shallowRef}}. Hai phát biểu nào **đúng**? (Chọn 2)',
+  options: [
+    'ref bọc giá trị trong object có .value; trong template ref cấp cao nhất được unwrap tự động nên không cần .value.',
+    'reactive có thể gán lại toàn bộ object (state = {mới}) và template vẫn cập nhật.',
+    'shallowRef chỉ trigger re-render khi gán mới .value, không theo dõi mutation lồng sâu trong object.',
+    'reactive với primitive (reactive(0)) hoạt động bình thường.',
+    'shallowRef theo dõi mọi thay đổi lồng sâu như ref.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: ref bọc giá trị trong object có .value; trong template ref cấp cao nhất được unwrap tự động · shallowRef chỉ trigger re-render khi gán mới .value, không theo dõi mutation lồng sâu.**
+
+### Vì sao đúng
+- **ref**: tạo object có thuộc tính {{.value}}. Trong template, Vue tự độngunwrap ref cấp cao nhất, nên viết {{count}} là đủ; trong script dùng {{count.value}}.
+- **shallowRef**: chỉ theo dõi thay đổi tham chiếu của {{.value}}. Mutation bên trong object/array (push, gán property lồng) không trigger re-render.
+
+### Vì sao các phương án khác sai
+- **reactive gán lại toàn bộ**: gán lại {{state}} bằng object mới thay đổi biến, không mutate proxy, template không cập nhật.
+- **reactive(0)**: reactive yêu cầu object, primitive không được (dùng ref).
+- **shallowRef theo dõi l sâu**: đúng là ref (bọc proxy), không phải shallowRef.
+
+> Senior tip: script dùng .value, template không; reactive đừng gán lại toàn bộ object; shallowRef dùng cho object lớn chỉ thay thế toàn bộ.`
+},
+{
+  id: 'qz-frontend-121',
+  topic: 'frontend',
+  multi: true,
+  q: 'Vue 3 gọi API cross-origin đến Spring Boot gửi cookie HttpOnly (credentials: include). Hai cấu hình Spring Security/CORS nào **bắt buộc**? (Chọn 2)',
+  options: [
+    'Access-Control-Allow-Origin phải trả origin cụ thể (https://app.example.com), KHÔNG được wildcard (*) khi credentials=true.',
+    'Access-Control-Allow-Credentials: true phải có.',
+    'Tắt CSRF trong Spring Security để cookie được gửi.',
+    'Chỉ cần CORS, không cần Allow-Credentials vì cookie tự động gửi.'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: Access-Control-Allow-Origin phải trả origin cụ thể, KHÔNG được wildcard (*) khi credentials=true · Access-Control-Allow-Credentials: true phải có.**
+
+### Vì sao đúng
+Khi client gửi {{credentials: 'include'}} (cookie):
+- Phản hồi preflight KHÔNG được dùng wildcard {{Access-Control-Allow-Origin: *}}, phải echo origin chính xác (https://app.example.com).
+- Phải có header {{Access-Control-Allow-Credentials: true}} để trình duyệt cho phép gửi/nhận cookie.
+
+### Vì sao các phương án khác sai
+- **Tắt CSRF**: KHÔNG tắt CSRF khi dùng cookie; CSRF + SameSite mới bảo vệ cookie. Tắt CSRF là lỗ hổng.
+- **Không cần Allow-Credentials**: với credentials:include, trình duyệt bắt buộc header Allow-Credentials: true, nếu không chặn request.
+
+> Senior tip: cookie cross-site phải set Secure, HttpOnly, SameSite=None; CORS allowedOrigins phải khớp chính xác origin frontend (kể cả port dev).`
+},
+{
+  id: 'qz-frontend-122',
+  topic: 'frontend',
+  multi: true,
+  q: 'Vue 3: lifecycle và cleanup. Hai phát biểu nào **đúng**? (Chọn 2)',
+  options: [
+    'Mọi timer/setInterval tạo trong onMounted phải clearInterval trong onUnmounted, không thì tiếp tục chạy sau khi unmount.',
+    'onUnmounted chỉ chạy cleanup do dev viết; Vue không tự hủy fetch/axios.',
+    'fetch trong onMounted được Vue tự abort khi unmount, không cần AbortController.',
+    'onBeforeUnmount chạy sau router transition, sau khi component mới mount.',
+    'reactive object có thể gán lại toàn bộ (state = {mới}) và template vẫn cập nhật.'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: Mọi timer/setInterval tạo trong onMounted phải clearInterval trong onUnmounted, không thì tiếp tục chạy sau khi unmount · onUnmounted chỉ chạy cleanup do dev viết; Vue không tự hủy fetch/axios.**
+
+### Vì sao đúng
+- **setInterval/setTimeout**: do trình duyệt quản lý, độc lập component. Không clearInterval trong {{onUnmounted}} thì timer vẫn chạy, giữ closure, rò rỉ bộ nhớ và có thể setState trên component đã unmount.
+- **fetch/axios**: Vue không tự hủy request khi component unmount. onUnmounted chỉ chạy cleanup mà dev tự viết (AbortController.abort(), clearInterval, removeEventListener...).
+
+### Vì sao các phương án khác sai
+- **Vue tự abort fetch**: không có cơ chế này; dev phải tự AbortController.
+- **onBeforeUnmount sau router transition**: sai, nó chạy **trước** router transition (cleanup xong trước khi component mới mount).
+- **reactive gán lại toàn bộ**: gán lại {{state}} bằng object mới không mutate proxy, template không cập nhật (xem câu reactive/ref).
+
+> Senior tip: mọi async task/timer/websocket trong onMounted phải có cleanup trong onUnmounted (hoặc onBeforeUnmount).`
+},
+{
   id: 'qz-behavioral-050',
   topic: 'behavioral',
   q: 'Bạn được yêu cầu tham gia phỏng vấn một ứng viên vị trí Java mid làm cùng trong team. Đây là lần đầu bạn tham gia ở phía interviewer. Cách chuẩn bị và phỏng vấn hiệu quả nhất là gì?',
