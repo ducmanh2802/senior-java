@@ -1,6 +1,6 @@
 # T3150 — Gắn độ khó (level) cho mọi câu trắc nghiệm trong quiz-ccdv-1.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/quiz-ccdv-1.js`
 
@@ -32,3 +32,4 @@ Nhiệm vụ: gắn `level: 'mid' | 'senior' | 'lead'` cho **MỌI** câu trong 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số câu mid / senior / lead và các câu đã đổi so với gợi ý (vài ví dụ kèm lý do).
 
 ## Notes
+Reviewed-by: kilo (T3150R)

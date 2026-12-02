@@ -4,6 +4,7 @@
 {
   id: 'qz-ccdv-001',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] A Java backend calls the Claude Messages API, but Claude ignores the long system instruction on every turn. The system text is placed inside a user message instead of the top-level system field. What is the cause and the fix?',
   options: [
     'The API key lacks permission to read system instructions; request a new key from Anthropic Console.',
@@ -24,6 +25,7 @@
 {
   id: 'qz-ccdv-002',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] A coding assistant must call a function whenever the user asks about code, and must never reply with plain text. Which tool_choice values require Claude to call at least one tool? (Choose 2)',
   options: [
@@ -42,6 +44,7 @@
 {
   id: 'qz-ccdv-003',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You define a tool named extract_invoice with an input_schema in JSON Schema. Which practice helps Claude call the tool correctly and produce fewer malformed arguments?',
   options: [
     'Write long free-text descriptions for every argument and mark all fields as required.',
@@ -60,6 +63,7 @@
 {
   id: 'qz-ccdv-004',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] You stream a Messages API response and show text to the user as it is generated. Which stream events appear during a normal text response? (Choose 2)',
   options: [
@@ -78,6 +82,7 @@
 {
   id: 'qz-ccdv-005',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] When Claude uses thinking mode, what appears in the stream before the final answer?',
   options: [
     'Only the final answer; thinking is completely hidden.',
@@ -91,6 +96,7 @@
 {
   id: 'qz-ccdv-006',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Before enabling prompt caching, you want to estimate how many tokens a long document will consume. Which API endpoint should you call?',
   options: [
     'POST /v1/messages with stream set to true.',
@@ -104,6 +110,7 @@
 {
   id: 'qz-ccdv-007',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] A legal app sends the same 100-page contract plus different questions in each turn. How does prompt caching reduce cost and latency?',
   options: [
     'The shared prefix (the contract) is cached once with cache_control type ephemeral; later turns read it at the cheaper cache_read_input_tokens rate.',
@@ -122,6 +129,7 @@
 {
   id: 'qz-ccdv-008',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] You need to summarize 50000 documents and do not need results immediately. Which statements about the Batch API are true? (Choose 2)',
   options: [
@@ -140,6 +148,7 @@
 {
   id: 'qz-ccdv-009',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] The app receives HTTP 429 with header retry-after: 60. What should the Java client do?',
   options: [
     'Retry immediately in a tight loop until the request succeeds.',
@@ -158,6 +167,7 @@
 {
   id: 'qz-ccdv-010',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] A request returns HTTP 400 with message unknown parameter: temperature. What is the likely reason on the newest Claude models?',
   options: [
     'The API key is expired; renew it in Anthropic Console.',
@@ -171,6 +181,7 @@
 {
   id: 'qz-ccdv-011',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] A Messages API request works locally but fails in production with max_tokens is required. What does max_tokens control?',
   options: [
     'The maximum number of output tokens Claude may generate in one response.',
@@ -184,6 +195,7 @@
 {
   id: 'qz-ccdv-012',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] You send images to Claude in the Messages API. Which image media types are supported? (Choose 2)',
   options: [
@@ -202,6 +214,7 @@
 {
   id: 'qz-ccdv-013',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You need Claude to read a multi-page PDF file. What is the supported way?',
   options: [
     'Upload the PDF to a public website and give Claude the URL.',
@@ -215,6 +228,7 @@
 {
   id: 'qz-ccdv-014',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You want Claude to cite sources when answering from documents or tool results. What should you enable?',
   options: [
     'thinking with type enabled to force reasoning before answering.',
@@ -228,6 +242,7 @@
 {
   id: 'qz-ccdv-015',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You run a multi-tenant Java service and want rate-limit attribution per end user. Which Messages API field helps?',
   options: [
     'Add the user name inside every user message text.',
@@ -246,6 +261,7 @@
 {
   id: 'qz-ccdv-016',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] A startup needs to classify thousands of short support tickets per hour at the lowest cost. Which Claude model is typically the cheapest per token?',
   options: [
     'Haiku 5.5 — fastest and cheapest, suited for simple high-volume tasks.',
@@ -259,6 +275,7 @@
 {
   id: 'qz-ccdv-017',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] According to current Anthropic pricing, which model is the newest and most capable but also the most expensive per token?',
   options: [
     'Haiku 5.5 at $0.10 input and $0.50 output per MTok.',
@@ -272,6 +289,7 @@
 {
   id: 'qz-ccdv-018',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] A chatbot must reply within milliseconds to simple greetings and FAQ questions. Which model fits best?',
   options: [
     'Opus 5.5 — strongest reasoning but slower and costlier.',
@@ -285,6 +303,7 @@
 {
   id: 'qz-ccdv-019',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] You need Claude to solve a hard multi-step math problem. Which thinking configuration should you use?',
   options: [
     'Disable thinking to answer faster.',
@@ -298,6 +317,7 @@
 {
   id: 'qz-ccdv-020',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] You do not know whether a query needs deep reasoning. What does thinking with type adaptive do?',
   options: [
     'Always uses the maximum thinking budget for every request.',
@@ -311,6 +331,7 @@
 {
   id: 'qz-ccdv-021',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] You want deterministic outputs for extracting invoice fields. Which temperature setting is appropriate?',
   options: [
     'temperature 1 (default) for maximum creativity.',
@@ -324,6 +345,7 @@
 {
   id: 'qz-ccdv-022',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] What do top_p and top_k control during token sampling?',
   options: [
     'The maximum number of tokens in the output; use max_tokens instead.',
@@ -337,6 +359,7 @@
 {
   id: 'qz-ccdv-023',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] You try to prefill Claude\'s answer by sending an assistant message with the first sentence, but the API returns HTTP 400. What is the reason on newer models?',
   options: [
     'Your API key lacks prefill permission.',
@@ -350,6 +373,7 @@
 {
   id: 'qz-ccdv-024',
   topic: 'claude',
+  level: 'mid',
   multi: true,
   q: '[Model Selection] Claude\'s answer is cut off mid-sentence with stop_reason max_tokens. What is true? (Choose 2)',
   options: [
@@ -368,6 +392,7 @@
 {
   id: 'qz-ccdv-025',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] Your app processes both simple FAQ and complex legal analysis. What is a good cost-control strategy?',
   options: [
     'Use Opus 5.5 for every request to guarantee quality.',
@@ -381,6 +406,7 @@
 {
   id: 'qz-ccdv-026',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Model Selection] Your users upload images and PDFs alongside text. Which input types do current Claude models support? (Choose 2)',
   options: [
@@ -395,6 +421,7 @@
 {
   id: 'qz-ccdv-027',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Model Selection] Which statements about thinking tokens are true? (Choose 2)',
   options: [
@@ -409,6 +436,7 @@
 {
   id: 'qz-ccdv-028',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] You estimate 10 million input tokens and 2 million output tokens on Haiku 5.5. What is the approximate cost?',
   options: [
     '10 x 0.10 + 2 x 0.50 = 2.00 USD.',
@@ -422,6 +450,7 @@
 {
   id: 'qz-ccdv-029',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] You want Claude to stop generating as soon as it prints a JSON code-fence closing marker. Which parameter controls this?',
   options: [
     'max_tokens, which limits total output length only.',
@@ -435,6 +464,7 @@
 {
   id: 'qz-ccdv-030',
   topic: 'claude',
+  level: 'senior',
   q: '[Model Selection] A production Java integration pins a specific model ID (for example claude-<name>-<date>). What happens when Anthropic retires that model version?',
   options: [
     'Claude automatically switches to the newest model without changes.',
@@ -448,6 +478,7 @@
 {
   id: 'qz-ccdv-031',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Your Java backend streams a Messages API response that includes a tool_use block. The stream parser receives a content_block_start event with type tool_use. What must the backend do next?',
   options: [
     'Immediately send the tool result in the same HTTP request.',
@@ -461,6 +492,7 @@
 {
   id: 'qz-ccdv-032',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You enable server-side fallback by adding the beta header "fallbacks": "default" to your Messages API request. What does this do?',
   options: [
     'Automatically retries the request on a different model if the primary model returns an error.',
@@ -474,6 +506,7 @@
 {
   id: 'qz-ccdv-033',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Which statements about the Count Tokens endpoint (POST /v1/count_tokens) are true? (Choose 2)',
   options: [
@@ -492,6 +525,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Count Tokens endpoint đ�
 {
   id: 'qz-ccdv-034',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] A Message Batch with 10,000 requests finishes with processing_status "ended". How do you retrieve the results?',
   options: [
     'Poll GET /v1/message_batches/{id} until status is succeeded, then download the results file from the results_url.',
@@ -505,6 +539,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Count Tokens endpoint đ�
 {
   id: 'qz-ccdv-035',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] A user uploads a 40 MB scanned PDF (about 500 pages). What should your Java service do before sending to Messages API? (Choose 2)',
   options: [
@@ -523,6 +558,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Messages API giới hạn 
 {
   id: 'qz-ccdv-036',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] You attach cache_control: {type: "ephemeral"} to the end of a long system prompt (30K tokens). Later requests in the same session change only the user message. Why might cache_read_input_tokens stay zero?',
   options: [
     'The cache TTL expired (about 5 minutes of inactivity).',
@@ -536,6 +572,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Messages API giới hạn 
 {
   id: 'qz-ccdv-037',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] A legal team asks 20 questions about the same 100-page contract in one session. You set cache_control on the contract document. What happens on the 2nd through 20th turns?',
   options: [
     'Each turn incurs full input token cost because the contract is re-sent.',
@@ -549,6 +586,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Messages API giới hạn 
 {
   id: 'qz-ccdv-038',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Which statements about Web Search (server tool) vs. user-defined tools are true? (Choose 2)',
   options: [
@@ -567,6 +605,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Web Search là server-side
 {
   id: 'qz-ccdv-039',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You want Claude to stop generating exactly after it outputs a closing JSON brace "}". Which parameter achieves this?',
   options: [
     'max_tokens with a very small value.',
@@ -580,6 +619,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Web Search là server-side
 {
   id: 'qz-ccdv-040',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Your multi-tenant Java service uses a single Anthropic API key. To attribute rate limits per end user, which request field should you populate?',
   options: [
     'system prompt with the user ID.',
@@ -593,6 +633,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Web Search là server-side
 {
   id: 'qz-ccdv-041',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You enable citations: {enabled: true} for a document Q&A feature. What appears in the response when Claude answers from the document?',
   options: [
     'A separate citations array at the top level of the response.',
@@ -606,6 +647,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Web Search là server-side
 {
   id: 'qz-ccdv-042',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Which statements about thinking tokens are true? (Choose 2)',
   options: [
@@ -624,6 +666,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Token tư duy (thinking to
 {
   id: 'qz-ccdv-043',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Your Java client receives HTTP 429 with header retry-after: 45. What is the correct retry strategy?',
   options: [
     'Retry immediately in a loop until success.',
@@ -637,6 +680,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Token tư duy (thinking to
 {
   id: 'qz-ccdv-044',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You prefill Claude\'s response by adding an assistant message with the first few words, but the API returns HTTP 400 "unknown parameter" or similar error on newer models. What is the fix?',
   options: [
     'Add a beta header to enable prefill.',
@@ -650,6 +694,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Token tư duy (thinking to
 {
   id: 'qz-ccdv-045',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You send an image to Claude via Messages API. What is the correct format for the image block?',
   options: [
     '{"type": "image", "source": {"type": "url", "url": "https://example.com/img.png"}}',
@@ -663,6 +708,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Token tư duy (thinking to
 {
   id: 'qz-ccdv-046',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Your production code pins model ID "claude-opus-5-5-20251022". Six months later, requests start failing with 404. What happened and what should you do?',
   options: [
     'The API key expired; generate a new key.',
@@ -676,6 +722,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Token tư duy (thinking to
 {
   id: 'qz-ccdv-047',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] In a basic agent loop using the Messages API, what is the correct sequence after Claude returns a tool_use block?',
   options: [
     'Send tool_result in the same HTTP response stream.',
@@ -689,6 +736,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Token tư duy (thinking to
 {
   id: 'qz-ccdv-048',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] The agent response has stop_reason "pause_turn". What should your application do?',
   options: [
     'Treat it as an error and retry the request.',
@@ -702,6 +750,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Token tư duy (thinking to
 {
   id: 'qz-ccdv-049',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] Claude returns multiple tool_use blocks in a single response. Which statements are correct? (Choose 2)',
   options: [
@@ -720,6 +769,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Khi Claude trả nhiều t
 {
   id: 'qz-ccdv-050',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] You want Claude to call exactly one tool per turn, never multiple. Which tool_choice setting enforces this?',
   options: [
     'tool_choice: {"type": "auto"}',
@@ -733,6 +783,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Khi Claude trả nhiều t
 {
   id: 'qz-ccdv-051',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] A user-defined tool (your code) returns HTTP 500 from an external API. What should your agent do?',
   options: [
     'Retry the same tool call immediately in a loop.',
@@ -746,6 +797,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Khi Claude trả nhiều t
 {
   id: 'qz-ccdv-052',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] When sending tool_result back to the Messages API, which field must match the original tool_use?',
   options: [
     'tool_name',
@@ -759,6 +811,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Khi Claude trả nhiều t
 {
   id: 'qz-ccdv-053',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] You want to encourage Claude to use tools more aggressively for a coding agent. Which approach helps?',
   options: [
     'Set temperature to 1.5.',
@@ -772,6 +825,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Khi Claude trả nhiều t
 {
   id: 'qz-ccdv-054',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] To use an MCP connector in the Messages API, which beta header is required?',
   options: [
     'anthropic-beta: mcp-2025-06-18',
@@ -785,6 +839,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Khi Claude trả nhiều t
 {
   id: 'qz-ccdv-055',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] Which statements about MCP connectors in the Messages API are true? (Choose 2)',
   options: [
@@ -803,6 +858,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** MCP connector cho phép Cl
 {
   id: 'qz-ccdv-056',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] You use structured outputs (output_config.format: "json_schema") for a data extraction agent. What is a key requirement?',
   options: [
     'The schema must be a valid JSON Schema Draft 2020-12, and the model will always output valid JSON matching it.',
@@ -816,6 +872,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** MCP connector cho phép Cl
 {
   id: 'qz-ccdv-057',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] In an agent transcript, you notice get_order with the same order_id is called three times in a row. What is a likely cause and fix?',
   options: [
     'The model is hallucinating; increase temperature.',
@@ -829,6 +886,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** MCP connector cho phép Cl
 {
   id: 'qz-ccdv-058',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] An orchestrator delegates a task to a sub-agent by sending a brief: "Fix the bug discussed in the previous turn." What is a best practice for the brief?',
   options: [
     'Keep it extremely short; the sub-agent has full context.',
@@ -842,6 +900,7 @@ explain: `**Đáp án đúng: phương án 1 và 3.** MCP connector cho phép Cl
 {
   id: 'qz-ccdv-059',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] A single request includes both a server tool (web_search) and a client tool (get_order). Which statements are true? (Choose 2)',
   options: [
@@ -860,6 +919,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-060',
   topic: 'claude',
+  level: 'senior',
   q: '[Agents] Your agent loop receives a response with stop_reason "max_tokens" and the last content block is a tool_use (incomplete). What should you do?',
   options: [
     'Treat the tool_use as complete and execute it.',
@@ -873,6 +933,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-061',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] You enable prompt caching on a 50K-token system prompt. After 10 minutes of inactivity, the next request shows cache_creation_input_tokens instead of cache_read_input_tokens. Why?',
   options: [
     'The cache TTL expired (approximately 5 minutes of inactivity).',
@@ -886,6 +947,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-062',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] A Java service sends a Messages API request with a 100-page PDF (base64, application/pdf) and receives HTTP 413 Payload Too Large. What is the immediate fix?',
   options: [
     'Compress the PDF with gzip before base64 encoding.',
@@ -899,6 +961,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-063',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Which statements about the Count Tokens endpoint are correct? (Choose 2)',
   options: [
@@ -913,6 +976,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-064',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You want to use the Messages API beta header for prompt caching. Which header value is correct?',
   options: [
     'anthropic-beta: prompt-caching-2024-07-31',
@@ -926,6 +990,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-065',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Your app uses the Batch API to process 50,000 summarization requests. The batch finishes with processing_status "ended". You download the results file. What format is each line?',
   options: [
     'A JSON object with custom_id, result (containing type, message, or error), and no other fields.',
@@ -939,6 +1004,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-066',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] You stream a Messages API response with citations enabled. Which event types can appear in the stream? (Choose 2)',
   options: [
@@ -953,6 +1019,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-067',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] A Java client receives HTTP 400 with error message "messages.0: content block 0 is too large". What is the likely cause?',
   options: [
     'The API key has insufficient permissions.',
@@ -966,6 +1033,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-068',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You send a request with metadata: {user_id: "user_123", client_id: "app_456"}. Where does this metadata appear for monitoring?',
   options: [
     'In the response usage field.',
@@ -979,6 +1047,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-069',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Which statements about image input in Messages API are true? (Choose 2)',
   options: [
@@ -993,6 +1062,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-070',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Your production code uses model alias "claude-sonnet-5-5-latest". What happens when Anthropic releases a new Sonnet 5.5 point release?',
   options: [
     'Requests automatically use the new point release without code changes.',
@@ -1006,6 +1076,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-071',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You set stop_sequences: ["\n\nHuman:", "\n\nAssistant:"] in a chat completion request. When does Claude stop generating?',
   options: [
     'When it generates either of the exact strings in the array.',
@@ -1019,6 +1090,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-072',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] A request returns HTTP 529 (Overloaded). Which retry strategies are appropriate? (Choose 2)',
   options: [
@@ -1033,6 +1105,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-073',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You want to estimate the cost of a 200K-token document before enabling prompt caching. Which API call gives the exact token count for that document?',
   options: [
     'POST /v1/messages with max_tokens: 1',
@@ -1046,6 +1119,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-074',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] A user uploads a 10 MB PNG image. You base64-encode it and send via Messages API. The request fails with HTTP 400 "image too large". What is the limit?',
   options: [
     '5 MB before base64 encoding (approximately 6.7 MB after base64).',
@@ -1059,6 +1133,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-075',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You use the Web Search server tool. The response contains citations with type "web_search_result". What information does each citation include?',
   options: [
     'Only the URL of the source.',
@@ -1072,6 +1147,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-076',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] Your agent uses the Code Execution server tool (anthropic-beta: code-execution-2025-06-18). What environment does the tool run in?',
   options: [
     'A sandboxed Python environment on Anthropic servers.',
@@ -1085,6 +1161,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-077',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] Which statements about the Code Execution tool are true? (Choose 2)',
   options: [
@@ -1099,6 +1176,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-078',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] An agent delegates a task to a sub-agent via a brief. The sub-agent returns a result. How should the parent agent incorporate this result?',
   options: [
     'Append the sub-agent\'s full transcript as a user message.',
@@ -1112,6 +1190,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-079',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] You define a tool with strict: true in its input_schema. What does this guarantee?',
   options: [
     'Claude will always call this tool exactly once per turn.',
@@ -1125,6 +1204,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-080',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] Your agent has 300 tools but only 10-15 are relevant per request. Which strategies help Claude pick the right tools? (Choose 2)',
   options: [
@@ -1139,6 +1219,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-081',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] The agent receives a tool_result with is_error: true. What should the agent loop do next?',
   options: [
     'Immediately retry the same tool with the same arguments.',
@@ -1152,6 +1233,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-082',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] You use structured output (output_config.format: "json_schema") for an agent that must return a fixed schema. The agent also uses tools. What is the correct request structure?',
   options: [
     'Include both tools array and output_config in the same request.',
@@ -1165,6 +1247,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-083',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] Which statements about the Computer Use (beta) capability are true? (Choose 2)',
   options: [
@@ -1179,6 +1262,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-084',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] In a long-running agent (hours), the context window fills up. What is a recommended strategy to continue?',
   options: [
     'Increase max_tokens to the model maximum.',
@@ -1192,6 +1276,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-085',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] Your agent uses a tool that returns a large JSON (50 KB). The next turn, Claude seems to ignore parts of it. What is a likely cause?',
   options: [
     'The tool_result exceeds the per-block size limit for tool results.',
@@ -1205,6 +1290,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-086',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] You want to evaluate an agent that uses tools. Which evaluation practices are recommended? (Choose 2)',
   options: [
@@ -1219,6 +1305,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-087',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] An agent calls a tool, but the tool takes 30 seconds to respond (external API latency). The Messages API request times out. What should you do?',
   options: [
     'Increase the HTTP client timeout to 60+ seconds for tool execution.',
@@ -1232,6 +1319,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-088',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] You use the thinking parameter with type "enabled" and budget_tokens: 10000 for a complex reasoning agent. The response shows thinking tokens in usage.output_tokens. Are you charged for these tokens?',
   options: [
     'No, thinking tokens are free when budget_tokens is set.',
@@ -1245,6 +1333,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-089',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] Your agent must not take irreversible actions (delete, charge, send email) without explicit user confirmation. Which patterns enforce this? (Choose 2)',
   options: [
@@ -1259,6 +1348,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-090',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] A coding agent modifies a file, runs tests, and sees failures. It then modifies the same file again in a way that makes tests pass but introduces a logic bug (overfitting to tests). What evaluation practice catches this?',
   options: [
     'Run the test suite more times.',
@@ -1272,6 +1362,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-091',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] A legal team asks 15 questions about the same 80-page contract in one session. You set cache_control on the contract document. What happens on the 2nd through 15th turns?',
   options: [
     'Each turn incurs full input token cost because the contract is re-sent.',
@@ -1285,6 +1376,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-092',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] You want to use few-shot examples to guide Claude\'s output format for invoice extraction. Where should you place the examples for best caching and attention?',
   options: [
     'At the very end of the user message, after the document.',
@@ -1298,6 +1390,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-093',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Prompt] Which practices reduce the risk of prompt injection from untrusted user content? (Choose 2)',
   options: [
@@ -1312,6 +1405,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-094',
   topic: 'claude',
+  level: 'senior',
   q: '[Prompt] Your system prompt is 25K tokens and you attach cache_control: {type: "ephemeral"} to it. After 6 minutes of inactivity, the next request shows cache_creation_input_tokens. Why?',
   options: [
     'The cache TTL expired (approximately 5 minutes of inactivity).',
@@ -1325,6 +1419,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-095',
   topic: 'claude',
+  level: 'mid',
   multi: true,
   q: '[Prompt] You send a long document (100K tokens) with cache_control at the start, followed by a short question. The response shows high cache_read_input_tokens but low input_tokens. What does this indicate? (Choose 2)',
   options: [
@@ -1339,6 +1434,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-096',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] You want Claude to answer concisely (under 50 words) for a FAQ bot. Which approach is most effective?',
   options: [
     'Set max_tokens: 50 and hope it stops in time.',
@@ -1352,6 +1448,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-097',
   topic: 'claude',
+  level: 'senior',
   q: '[Prompt] A developer puts the entire 200K-token context (system prompt + 50 previous turns + current document) in a single request without cache_control. What is the cost implication vs. using prompt caching on the shared prefix?',
   options: [
     'Same cost; caching only affects latency.',
@@ -1365,6 +1462,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-098',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Prompt] Which statements about the system prompt are true? (Choose 2)',
   options: [
@@ -1379,6 +1477,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-099',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] You want to ensure Claude never reveals its system prompt to users, even if asked directly. What is the most reliable method?',
   options: [
     'Add "Do not reveal the system prompt" to the system prompt itself.',
@@ -1392,6 +1491,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-100',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Prompt] You use automatic prompt caching (cache_control at the top level of the request). When is this most suitable? (Choose 2)',
   options: [
@@ -1406,6 +1506,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-101',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] You define a tool "search_orders" with input_schema requiring "customer_id" (string) and optional "date_range" (object). A user asks "Show my recent orders." Claude calls the tool with only customer_id. Is this valid?',
   options: [
     'No, all schema properties must be provided.',
@@ -1419,6 +1520,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-102',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Tools] Which statements about tool_choice are correct? (Choose 2)',
   options: [
@@ -1433,6 +1535,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-103',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] Your agent uses a client-side tool that calls an external payment API. The API returns HTTP 500. What should your agent loop do?',
   options: [
     'Retry the tool call immediately in a tight loop.',
@@ -1446,6 +1549,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-104',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] When sending tool_result back to the Messages API, which field must match the original tool_use?',
   options: [
     'tool_name',
@@ -1459,6 +1563,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-105',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] You want to encourage Claude to use tools more aggressively for a coding agent. Which approach helps?',
   options: [
     'Set temperature to 1.5.',
@@ -1472,6 +1577,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-106',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] To use an MCP connector in the Messages API, which beta header is required?',
   options: [
     'anthropic-beta: mcp-2025-06-18',
@@ -1485,6 +1591,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-107',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Tools] Which statements about MCP connectors are true? (Choose 2)',
   options: [
@@ -1499,6 +1606,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-108',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] You use structured outputs (output_config.format: "json_schema") for a data extraction agent. What is a key requirement?',
   options: [
     'The schema must be a valid JSON Schema Draft 2020-12, and the model will always output valid JSON matching it.',
@@ -1512,6 +1620,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-109',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Tools] In an agent transcript, you notice get_order with the same order_id is called three times in a row. What is a likely cause and fix? (Choose 2)',
   options: [
@@ -1526,6 +1635,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-110',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] An orchestrator delegates a task to a sub-agent by sending a brief. What is a best practice for the brief?',
   options: [
     'Keep it extremely short; the sub-agent has full context.',
@@ -1539,6 +1649,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-111',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] Where should you store the Anthropic API key in a production web application?',
   options: [
     'In the frontend JavaScript bundle for easy access.',
@@ -1552,6 +1663,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-112',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] When Claude has a tool that accesses sensitive data (e.g., customer PII), what are the biggest risks? (Choose 2)',
   options: [
@@ -1566,6 +1678,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-113',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] Before sending user data to the Anthropic API, what should you do?',
   options: [
     'Send it directly; Anthropic does not train on API data by default.',
@@ -1579,6 +1692,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-114',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] When the model refuses due to safety guidelines (refusal), what should your application do? (Choose 2)',
   options: [
@@ -1593,6 +1707,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-115',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] Even when using structured output (output_config.format: "json_schema"), what should your server still do?',
   options: [
     'Trust the output completely; the schema guarantee is absolute.',
@@ -1606,6 +1721,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-116',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] Which practices help prevent prompt injection in a RAG system where user queries are embedded into prompts? (Choose 2)',
   options: [
@@ -1620,6 +1736,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-117',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] Your multi-tenant SaaS uses a single Anthropic API key. To enforce per-tenant rate limits, what should you do?',
   options: [
     'Rely on Anthropic\'s built-in per-tenant rate limiting.',
@@ -1633,6 +1750,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-118',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] Which statements about API key rotation are true? (Choose 2)',
   options: [
@@ -1647,6 +1765,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-119',
   topic: 'claude',
+  level: 'senior',
   q: '[Security] A user uploads a document containing credit card numbers. You send it to Claude for summarization. What is the compliance risk?',
   options: [
     'No risk; Anthropic does not store API data.',
@@ -1660,6 +1779,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-120',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] You build a coding agent that can read/write files and run shell commands via tools. Which safety measures are essential? (Choose 2)',
   options: [
@@ -1675,6 +1795,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-121',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] You want Claude Code to automatically pick up project conventions (e.g., "always add a header to new files") without repeating them in every prompt. Where should you document this?',
   options: [
     'README.md in the root directory.',
@@ -1688,6 +1809,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-122',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] You want to prevent Claude Code from executing any shell command without explicit approval. How do you configure this?',
   options: [
     'Use the --no-shell flag.',
@@ -1701,6 +1823,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-123',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] What is the primary purpose of the .claudecodes directory?',
   options: [
     'To store temporary session logs.',
@@ -1714,6 +1837,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-124',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] When should you use a subagent instead of letting the main Claude Code agent handle a task?',
   options: [
     'For every small task.',
@@ -1727,6 +1851,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-125',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] How does Claude Code handle long-running tool operations?',
   options: [
     'It blocks the entire process until completion.',
@@ -1740,6 +1865,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-126',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] What is the effect of running "claude -p" with --output-format json?',
   options: [
     'It produces a JSON file instead of standard output.',
@@ -1753,6 +1879,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-127',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] You want to limit Claude Code to read-only access on a specific directory. Is this possible?',
   options: [
     'No, it always needs full access.',
@@ -1766,6 +1893,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-128',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] How does Claude Code treat files in .gitignore?',
   options: [
     'It always reads them to understand the project better.',
@@ -1779,6 +1907,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-129',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] Can Claude Code run inside a Docker container?',
   options: [
     'No, it must run on the host OS.',
@@ -1792,6 +1921,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-130',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] What happens when Claude Code encounters a merge conflict during a file edit?',
   options: [
     'It crashes and stops.',
@@ -1805,6 +1935,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-131',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] What is the primary purpose of a held-out test set in LLM evaluation?',
   options: [
     'To speed up the evaluation process.',
@@ -1818,6 +1949,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-132',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] When using an "LLM-as-a-judge" for evaluation, what is a crucial step to ensure reliability?',
   options: [
     'Use the cheapest model available.',
@@ -1831,6 +1963,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-133',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] What makes an evaluation metric for an agent "robust"?',
   options: [
     'It produces different results every time.',
@@ -1844,6 +1977,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-134',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] Why should you run agent evaluation tests multiple times?',
   options: [
     'To increase the cost of evaluation.',
@@ -1857,6 +1991,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-135',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] When defining success criteria for an agent task, what is NOT a recommended practice?',
   options: [
     'Define criteria before starting prompt optimization.',
@@ -1870,6 +2005,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-136',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] What is the danger of overfitting your agent to the test set?',
   options: [
     'The agent will become too fast.',
@@ -1883,6 +2019,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-137',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] For an agent tasked with extracting invoice data, what should be part of the evaluation?',
   options: [
     'Only the final JSON output.',
@@ -1896,6 +2033,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-138',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] You have a RAG agent. What is a "ground truth" for evaluation?',
   options: [
     'A random guess.',
@@ -1909,6 +2047,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-139',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] Why should you measure tool accuracy in an agent evaluation?',
   options: [
     'Tools are always 100% accurate.',
@@ -1922,6 +2061,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-140',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] What is the role of an automated evaluation harness?',
   options: [
     'To perform evaluation manually.',
@@ -1935,6 +2075,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-141',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] Your Java app sends 500 Messages API requests per minute. How to handle burst without 429?',
   options: [
     'Send all at once and retry failed ones.',
@@ -1948,6 +2089,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-142',
   topic: 'claude',
+  level: 'senior',
   q: '[Applications] A Java service uses Resilience4j. How to properly retry Claude API calls?',
   options: [
     'Retry every exception indefinitely.',
@@ -1961,6 +2103,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-143',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] When streaming, your Java client fails to parse a JSON tool_use event. What should you do? (Choose 2)',
   options: [
@@ -1975,6 +2118,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-144',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] A chat route has 50K tokens in the system prompt. Every turn repeats this. What is the most efficient caching strategy?',
   options: [
     'Remove the system prompt.',
@@ -1988,6 +2132,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-145',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] What is a primary risk of handling Claude API keys in a client-side (frontend) application?',
   options: [
     'It is faster.',
@@ -2001,6 +2146,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-146',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Your Java backend parses "stop_reason" in the response. What does "max_tokens" mean?',
   options: [
     'The request was a success.',
@@ -2014,6 +2160,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-147',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] What is the consequence of sending Claude an invalid JSON schema in input_schema?',
   options: [
     'Claude ignores the schema and treats the tool as text-based.',
@@ -2027,6 +2174,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-148',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Which statements about Message Batches are true? (Choose 2)',
   options: [
@@ -2041,6 +2189,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-149',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] When using prompt caching, can you cache only the middle of a long document?',
   options: [
     'No, you must cache a prefix.',
@@ -2054,6 +2203,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-150',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] How do you handle a temporary 500 Internal Server Error from the Claude API?',
   options: [
     'Stop the application immediately.',
@@ -2067,6 +2217,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-151',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] A legal team wants Claude to draft contracts using a template from their internal wiki. Which approach best gives Claude secure, on-demand access to that wiki content?',
   options: [
     'Paste the entire wiki into the system prompt every request.',
@@ -2080,6 +2231,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-152',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Tools] Which TWO practices improve reliability of tool use in production? (Choose 2)',
   options: [
@@ -2095,6 +2247,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-153',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] Your tool returns an error JSON. How should you feed it back to Claude?',
   options: [
     'Drop the tool_result and retry automatically.',
@@ -2108,6 +2261,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-154',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] When should you prefer parallel tool calls over sequential ones?',
   options: [
     'When tool calls are independent and have no data dependency.',
@@ -2121,6 +2275,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-155',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] You define a tool with an enum parameter. Claude sometimes sends values outside the enum. Best fix?',
   options: [
     'Remove the enum and accept any string.',
@@ -2134,6 +2289,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-156',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Tools] Which TWO are valid reasons to stop a tool-use loop? (Choose 2)',
   options: [
@@ -2149,6 +2305,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-157',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] A tool needs to stream partial results. What is the recommended pattern?',
   options: [
     'Send multiple tool_result blocks in one user message.',
@@ -2162,6 +2319,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-158',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] How to prevent Claude from calling a tool you no longer want available?',
   options: [
     'Remove the tool from the tools array in the request.',
@@ -2175,6 +2333,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-159',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] tool_choice "any" forces Claude to call at least one tool. When is this useful?',
   options: [
     'When you need structured output guaranteed from a tool.',
@@ -2188,6 +2347,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-160',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] Which field in tool definition is mandatory?',
   options: [
     'name and input_schema',
@@ -2201,6 +2361,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-161',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] You need Claude to output only JSON without extra prose. Best technique?',
   options: [
     'Ask nicely in user message.',
@@ -2214,6 +2375,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-162',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Prompt] Which TWO are recommended for reducing hallucination in factual Q&A? (Choose 2)',
   options: [
@@ -2229,6 +2391,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-163',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] On new models, budget_tokens is removed. What replaces it?',
   options: [
     'thinking: {type: "adaptive"} plus effort level.',
@@ -2242,6 +2405,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-164',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] How to make Claude follow a strict output format across turns reliably?',
   options: [
     'Repeat format instructions in every user message.',
@@ -2255,6 +2419,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-165',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] Prompt caching saves cost when?',
   options: [
     'When prefix of messages is identical and marked cache_control.',
@@ -2268,6 +2433,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-166',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Prompt] Which TWO are true about system prompt best practices? (Choose 2)',
   options: [
@@ -2283,6 +2449,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-167',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] You want Claude to reason step-by-step internally but show only final answer. Best approach?',
   options: [
     'Ask it to print reasoning then answer.',
@@ -2296,6 +2463,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-168',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] Few-shot examples should be:',
   options: [
     'Diverse, representative, and ordered from simple to complex.',
@@ -2309,6 +2477,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-169',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] How to handle user-provided content that may contain prompt injection?',
   options: [
     'Concatenate directly into system prompt.',
@@ -2322,6 +2491,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-170',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] When is prefilling assistant messages disallowed?',
   options: [
     'On the latest models it returns 400.',
@@ -2335,6 +2505,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-171',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] You need to process 10,000 documents overnight cheaply. Best API feature?',
   options: [
     'Standard Messages API with high concurrency.',
@@ -2348,6 +2519,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-172',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Which TWO are true about the Message Batches API? (Choose 2)',
   options: [
@@ -2363,6 +2535,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-173',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] For a chat UI needing token-by-token display, which feature?',
   options: [
     'Message Batches API.',
@@ -2376,6 +2549,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-174',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] How to choose between Haiku, Sonnet, Opus?',
   options: [
     'Always use Opus for quality.',
@@ -2389,6 +2563,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-175',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] A 400 error mentions "budget_tokens" on a new model. Fix?',
   options: [
     'Add budget_tokens back.',
@@ -2402,6 +2577,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-176',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Applications] Which TWO improve cost efficiency in production? (Choose 2)',
   options: [
@@ -2417,6 +2593,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-177',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] When should you use extended thinking?',
   options: [
     'For simple classification.',
@@ -2430,6 +2607,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-178',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Secrets (API keys) should be handled how?',
   options: [
     'Embedded in system prompt.',
@@ -2443,6 +2621,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-179',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] Rate limit 429 should be handled by:',
   options: [
     'Immediate failure.',
@@ -2456,6 +2635,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 {
   id: 'qz-ccdv-180',
   topic: 'claude',
+  level: 'mid',
   q: '[Applications] For evaluating model quality, best practice is:',
   options: [
     'Manual spot checks only.',
@@ -2469,6 +2649,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-181',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] Your production API gateway forwards requests to the Anthropic API. Where should the Anthropic API key be stored?',
   options: [
     'In the frontend JavaScript bundle for direct API calls.',
@@ -2482,6 +2663,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-182',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] A tool returns customer PII (name, email, phone) to Claude for summarization. What are the risks? (Choose 2)',
   options: [
@@ -2496,6 +2678,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-183',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] Before sending user-uploaded documents to the Messages API, what is the best practice?',
   options: [
     'Send as-is; Anthropic does not train on API data.',
@@ -2509,6 +2692,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-184',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] When the model refuses a request (stop_reason: "refusal"), what should your application do? (Choose 2)',
   options: [
@@ -2523,6 +2707,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-185',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] Even with structured output (output_format: {type: "json_schema"}), why must your server still validate the JSON?',
   options: [
     'The schema guarantee is absolute; no validation needed.',
@@ -2536,6 +2721,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-186',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] Which practices prevent prompt injection when embedding user queries into a RAG prompt? (Choose 2)',
   options: [
@@ -2550,6 +2736,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-187',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] Your multi-tenant SaaS uses one Anthropic API key. How to enforce per-tenant rate limits?',
   options: [
     'Rely on Anthropic\'s built-in per-tenant rate limiting.',
@@ -2563,6 +2750,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-188',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] Which are true about API key rotation best practices? (Choose 2)',
   options: [
@@ -2577,6 +2765,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-189',
   topic: 'claude',
+  level: 'senior',
   q: '[Security] A user uploads a PDF containing credit card numbers for summarization. What is the compliance risk?',
   options: [
     'No risk; Anthropic does not store API data.',
@@ -2590,6 +2779,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-190',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] You build a coding agent that can read/write files and run shell commands. Which safety measures are essential? (Choose 2)',
   options: [
@@ -2604,6 +2794,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-191',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] What is the primary purpose of a held-out test set in agent evaluation?',
   options: [
     'To speed up evaluation by using fewer test cases.',
@@ -2617,6 +2808,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-192',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] When using "LLM-as-a-judge" for evaluation, what is crucial for reliability?',
   options: [
     'Use the cheapest model available as the judge.',
@@ -2630,6 +2822,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-193',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Eval] What makes an evaluation metric for an agent "robust"? (Choose 2)',
   options: [
@@ -2644,6 +2837,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-194',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] Why should you run agent evaluation tests multiple times?',
   options: [
     'To increase evaluation cost.',
@@ -2657,6 +2851,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-195',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] When defining success criteria for an agent task, what is NOT recommended?',
   options: [
     'Define criteria before starting prompt optimization.',
@@ -2670,6 +2865,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-196',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] What is the danger of overfitting your agent to the test set?',
   options: [
     'The agent will become too fast.',
@@ -2683,6 +2879,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-197',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] For an agent extracting invoice data, what should evaluation measure?',
   options: [
     'Only the final JSON output.',
@@ -2696,6 +2893,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-198',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] What is a "ground truth" for evaluating a RAG agent?',
   options: [
     'A random guess.',
@@ -2709,6 +2907,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-199',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] Why measure tool accuracy in agent evaluation?',
   options: [
     'Tools are always 100% accurate.',
@@ -2722,6 +2921,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-200',
   topic: 'claude',
+  level: 'mid',
   q: '[Eval] What is the role of an automated evaluation harness?',
   options: [
     'To perform evaluation manually.',
@@ -2735,6 +2935,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-201',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] To make Claude Code automatically follow project conventions (e.g., "always add file headers") without repeating in every prompt, where should you document this?',
   options: [
     'README.md in the root directory.',
@@ -2748,6 +2949,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-202',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] You want Claude Code to ask for your approval before running any shell command. How do you configure that?',
   options: [
     'Nothing to configure: Claude Code already asks for approval on every Bash call and it cannot be changed.',
@@ -2761,6 +2963,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-203',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] What is the primary purpose of the .claude directory in a project?',
   options: [
     'To store temporary session logs.',
@@ -2774,6 +2977,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-204',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] When should you use a subagent instead of the main agent?',
   options: [
     'For every small task.',
@@ -2787,6 +2991,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-205',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] A full test suite needs 6 minutes. What does Claude Code do with a Bash command that runs that long?',
   options: [
     'Every command is killed exactly at 30 seconds, so long suites are impossible.',
@@ -2800,6 +3005,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-206',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] What is the effect of running "claude -p" with --output-format json?',
   options: [
     'It writes the answer into a .json file instead of printing it.',
@@ -2813,6 +3019,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-207',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] How can you limit Claude Code to read-only access on a specific directory (e.g. vendor/ or a shared docs folder)?',
   options: [
     'Add deny rules for Edit/Write on that path in .claude/settings.json (a PreToolUse hook can also block it).',
@@ -2826,6 +3033,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-208',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] How does Claude Code treat files listed in .gitignore?',
   options: [
     'It always reads them to understand the project better.',
@@ -2839,6 +3047,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-209',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] Can Claude Code run inside a Docker container?',
   options: [
     'No, it must run on the host OS.',
@@ -2852,6 +3061,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-210',
   topic: 'claude',
+  level: 'mid',
   q: '[Claude Code] The Edit tool fails because the file changed since Claude last read it (old_string is stale). What happens next?',
   options: [
     'Claude Code overwrites the file with its own version, discarding the other change.',
@@ -2866,6 +3076,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-211',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] A SaaS company runs three Claude workloads: a high-volume intent classifier, an agent that plans a multi-system migration, and a customer support summarizer. Finance asks you to cut spend without hurting quality. Which allocation of Claude models is the best fit for current tiers?',
   options: [
     'Use Fable 5.2 for all three workloads so quality is uniform and there is only one model to operate.',
@@ -2886,6 +3097,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-212',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Model Selection] A fintech is choosing a Claude model for a fraud-review assistant that reads a transaction, a short customer history, and a policy snippet, then returns a risk decision with reasons. Which statements about the choice are correct? (Choose 2)',
   options: [
@@ -2906,6 +3118,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-213',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] Your team pins the model alias "claude-sonnet-5-5-latest" in production. A new Sonnet 5.5 point release ships with slightly different refusal behaviour. What is the main operational risk and the safest mitigation?',
   options: [
     'There is no risk: an alias never changes behaviour once it is used the first time.',
@@ -2926,6 +3139,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-214',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] A support bot answers 200000 short FAQ questions a day and must stay under a strict per-conversation cost budget. The answers come from a curated help centre and rarely need reasoning. Which combination best controls cost while keeping quality acceptable?',
   options: [
     'Use Fable 5.2 with a large thinking budget for every conversation to guarantee correct answers.',
@@ -2946,6 +3160,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-215',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] A team must choose between Haiku 5.5, Sonnet 5.5 and Fable 5.2 for a feature that rewrites a 300-word paragraph into three tones. The rewrite is user-facing but not high stakes, latency target is under two seconds, and volume is about 5000 requests a day. Which choice is most defensible?',
   options: [
     'Fable 5.2 for maximum rewrite quality even if latency exceeds the target.',
@@ -2966,6 +3181,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-216',
   topic: 'claude',
+  level: 'lead',
   multi: true,
   q: '[Model Selection] A company is migrating from an older Claude model to a newer one. Which statements about the migration are correct? (Choose 3)',
   options: [
@@ -2985,6 +3201,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-217',
   topic: 'claude',
+  level: 'mid',
   q: '[Model Selection] A research assistant must read a 400-page PDF and answer questions that require comparing tables on page 30 and page 250. The team is deciding how to configure the request. Which approach is most appropriate?',
   options: [
     'Send the PDF as base64 with media_type application/pdf and put the shared document prefix under cache_control so repeated questions reuse it.',
@@ -3005,6 +3222,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-218',
   topic: 'claude',
+  level: 'lead',
   q: '[Model Selection] An architect must pick a model for a nightly batch that classifies 2 million documents, with results needed by 8 AM and no user waiting. Which choice and API feature combination is best?',
   options: [
     'Fable 5.2 with streaming, because streaming makes batch work finish faster.',
@@ -3025,6 +3243,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-219',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] A support team keeps editing a 2000-word system prompt to fix small mistakes, and prompt-cache hit rate keeps dropping. The same prompt is sent on every request. What is the most likely cause and the best fix?',
   options: [
     'Any edit to the prompt changes the cached prefix, so the cache is invalidated; move stable instructions into a versioned block, keep volatile text out of the prefix, and only change the prefix when you intend to.',
@@ -3045,6 +3264,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-220',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Prompt] A team builds a RAG assistant over an internal wiki. Which design choices reduce prompt injection risk from wiki content and user queries? (Choose 2)',
   options: [
@@ -3065,6 +3285,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-221',
   topic: 'claude',
+  level: 'senior',
   q: '[Prompt] A product team wants Claude to always answer in this exact shape: a one-line verdict, then three bullet reasons, then a "Next step" line. They tried repeating the format in every user message and it drifts. What is the most reliable approach?',
   options: [
     'Repeat the format instruction at the end of every user message with increasing emphasis.',
@@ -3085,6 +3306,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-222',
   topic: 'claude',
+  level: 'senior',
   q: '[Prompt] A legal assistant answers questions about a 120-page contract. Users complain that answers are confident but sometimes cite clauses that do not exist. Which prompt design change most directly reduces fabricated citations?',
   options: [
     'Ask Claude to "be accurate" and to "never invent clauses".',
@@ -3105,6 +3327,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-223',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Prompt] Which statements about few-shot examples in the system prompt are correct? (Choose 2)',
   options: [
@@ -3125,6 +3348,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-224',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] A team needs Claude to extract 12 fields from an invoice image and return JSON. They want the JSON to always match a fixed schema. Which configuration is the most robust?',
   options: [
     'Ask in the user message for JSON and parse whatever comes back.',
@@ -3145,6 +3369,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-225',
   topic: 'claude',
+  level: 'mid',
   q: '[Prompt] A chatbot must answer in Vietnamese or English matching the user language, but the system prompt and product name must stay in English. Users report the bot sometimes translates the product name. Which prompt approach best prevents this?',
   options: [
     'Write the whole system prompt in both languages and hope the model picks correctly.',
@@ -3165,6 +3390,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-226',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Prompt] Which statements about putting dynamic per-user data into the prompt are correct? (Choose 2)',
   options: [
@@ -3191,6 +3417,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-233',
   topic: 'claude',
+  level: 'senior',
   q: '[Eval] A team ships a Claude support assistant and wants to know whether a prompt change made it better or worse. They have 300 real conversations with human-written ideal answers. Which evaluation design is most sound?',
   options: [
     'Eyeball ten conversations after the change and decide from impression.',
@@ -3211,6 +3438,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-234',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Eval] An agent books business trips: it can search flights, check the travel policy, and create a booking. Which evaluation practices give a trustworthy picture of quality? (Choose 2)',
   options: [
@@ -3231,6 +3459,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-235',
   topic: 'claude',
+  level: 'senior',
   q: '[Eval] A team uses an LLM judge to score 5000 answers, but the judge gives 20% higher scores than the human panel. What is the most appropriate response?',
   options: [
     'Trust the judge because it is a model too and is faster.',
@@ -3251,6 +3480,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-236',
   topic: 'claude',
+  level: 'senior',
   q: '[Eval] A RAG assistant answers HR policy questions. The team sees a 12% answer-error rate in production but the offline eval says 2%. What is the most likely explanation and first step?',
   options: [
     'The offline eval set is unrepresentative or too easy (distribution shift); inspect real failing traffic, add those cases to the eval set, and re-measure.',
@@ -3271,6 +3501,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-237',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Tools] Which statements about giving an agent access to many tools are correct? (Choose 2)',
   options: [
@@ -3291,6 +3522,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-238',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] A Claude agent is asked to close the sprint: it must move tasks, post a summary, and notify the team. It has tools for each step but sometimes stops after the first tool call. Which change most improves completion?',
   options: [
     'Increase max_tokens so the model has more room.',
@@ -3311,6 +3543,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-239',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Agents] Which statements about agent loops and stop conditions are correct? (Choose 2)',
   options: [
@@ -3331,6 +3564,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-240',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] A research agent reads 40 documents and then must write a report. Halfway through, the context is nearly full and the model starts forgetting the first documents. Which strategy is best?',
   options: [
     'Increase max_tokens to the model maximum.',
@@ -3351,6 +3585,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-241',
   topic: 'claude',
+  level: 'mid',
   q: '[Agents] A coding agent must edit three files, run tests, and fix failures. It has a budget of 20 tool calls. It often hits the cap with the task unfinished. What is the best first move?',
   options: [
     'Raise the cap to 200 and hope it finishes.',
@@ -3371,6 +3606,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-227',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] A team defines a tool "get_invoice" whose input_schema marks invoice_id as required, and adds a description: "Invoice id, e.g. INV-2024-1". Claude sometimes sends an empty string. Which change best improves argument quality?',
   options: [
     'Remove the required list so Claude can omit the field.',
@@ -3391,6 +3627,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-228',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Tools] A tool returns a 120 KB JSON payload that Claude must use in the next turn. Which practices keep the agent reliable? (Choose 2)',
   options: [
@@ -3411,6 +3648,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-229',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] A coding agent must run tests after each edit. The test tool takes 4 minutes. The Messages API call blocks while the tool runs and often times out. What is the best pattern?',
   options: [
     'Increase the HTTP client timeout to 10 minutes and hope the Messages API waits too.',
@@ -3431,6 +3669,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-230',
   topic: 'claude',
+  level: 'senior',
   q: '[Tools] A tool named "charge_card" performs an irreversible action. The team wants Claude to be able to prepare the charge but never execute it without a human. Which design is safest?',
   options: [
     'Describe the tool as "requires confirmation" and trust Claude to ask first.',
@@ -3451,6 +3690,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-231',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Tools] Which statements about tool descriptions and schemas are correct? (Choose 2)',
   options: [
@@ -3471,6 +3711,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-232',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] A team exposes 40 tools in one request. Claude quality is mediocre and it often picks a plausible but wrong tool. Which change is most likely to help first?',
   options: [
     'Add all 40 tools again with longer descriptions.',
@@ -3491,6 +3732,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-242',
   topic: 'claude',
+  level: 'mid',
   q: '[Tools] A client tool "search_docs" sometimes returns 5000 results and blows the context. Claude then ignores the tool output. Which fix is best?',
   options: [
     'Ask Claude to be careful with large outputs.',
@@ -3511,6 +3753,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-244',
   topic: 'claude',
+  level: 'senior',
   q: '[Security] A startup stores its Anthropic API key in a public GitHub repository "because the repo is private". A contractor leaks the repo URL. What is the correct response and prevention?',
   options: [
     'Do nothing because the repository was private.',
@@ -3531,6 +3774,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-245',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] A Claude feature sends user prompts to the API. Which practices reduce data-exposure risk? (Choose 2)',
   options: [
@@ -3551,6 +3795,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-246',
   topic: 'claude',
+  level: 'lead',
   q: '[Security] An agent has tools read_file, write_file and run_shell. A prompt injection in a web page tells the agent to delete the repository. Which combination best limits the damage?',
   options: [
     'Trust the model safety training to refuse.',
@@ -3571,6 +3816,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-247',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] Which statements about using Claude with a single API key across many users are correct? (Choose 2)',
   options: [
@@ -3591,6 +3837,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-248',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] A model returns stop_reason "refusal" for a security-research request. The team wants the feature to still be useful. What is the appropriate handling?',
   options: [
     'Retry the identical request in a loop until the model complies.',
@@ -3611,6 +3858,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-249',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] Which statements about logging Claude interactions are correct? (Choose 2)',
   options: [
@@ -3631,6 +3879,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-250',
   topic: 'claude',
+  level: 'mid',
   q: '[Security] A prompt injection tells Claude to reveal the system prompt, and the model complies. The team is worried about leaked internal instructions. What is the most realistic conclusion?',
   options: [
     'There is no reliable way to guarantee the system prompt stays secret; treat it as potentially visible and keep secrets out of it.',
@@ -3651,6 +3900,7 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
 {
   id: 'qz-ccdv-251',
   topic: 'claude',
+  level: 'senior',
   multi: true,
   q: '[Security] A healthcare app wants to use Claude to summarise clinical notes. Which safeguards are appropriate? (Choose 2)',
   options: [
