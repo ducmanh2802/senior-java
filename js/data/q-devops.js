@@ -21686,5 +21686,1096 @@ Kết quả: Rotation 0 5xx (dual-user + maxLifetime), drift phát hiện < 30 p
     { type: 'doc', title: 'Maven Guide to Reproducible Builds', url: 'https://maven.apache.org/guides/mini/guide-reproducible-builds.html' }
   ]
 }
-);
+,
+{
+  id: 'devops-240',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Monorepo Java 60 module, CI 35 phút (Gradle). Flaky test 8% làm job retry nhiều lần, remote cache hit rate 40%, test không chạy song song tối ưu, và không có test impact analysis. Bạn rút gọn CI xuống dưới 10 phút bằng: (a) flaky test quarantine + auto-retry policy, (b) Gradle Enterprise / Develocity remote build cache + configuration cache, (c) test distribution (sharding) và predictive test selection (chỉ chạy test liên quan thay đổi), (d) module-level parallel execution với --max-workers và fork options. Giải thích tại sao không chỉ bật parallel mà không đo dependency graph.',
+a: `
+**Tóm tắt:** CI chậm không chỉ vì build chậm — flaky test gây retry, cache miss làm compile lại, test chạy đầy đủ trên thay đổi nhỏ, và parallel execution không thông minh làm CPU tranh chấp. Giải pháp hệ thống: (1) **Quarantine flaky test** vào suite riêng, auto-retry 2 lần với exponential backoff, metric flakiness rate < 1%. (2) **Remote build cache** (Gradle Enterprise/Develocity) cho compile/test output, **configuration cache** bỏ qua bước cấu hình, cache key ổn định nhờ reproducible build. (3) **Predictive test selection** (test impact analysis): Gradle Enterprise / Maven Surefire reporter + dependency graph → chỉ chạy test transitive depend trên file thay đổi. (4) **Test distribution** sharding: chia test suite theo historical duration cân bằng thời gian, chạy song song trên nhiều agent. (5) **Module parallel** {{--max-workers}} + {{forkOptions}} JVM riêng cho test, tránh GC contention. Kết quả: 35p → 8p p95.
 
+### Hiểu nhanh
+CI giống dây chuyền lắp ráp. **Flaky test** giống ốc vít thỉnh thoảng bị lỏng — phải tháo lắp lại (retry) làm chậm cả dây chuyền. **Cache miss** giống mỗi lần lắp đều đúc lại bộ phận từ đầu. **Chạy full test** trên thay đổi 1 file giống kiểm tra toàn bộ xe hơi vì chỉ đổi gương chiếu hậu. **Parallel mù** giống đưa 10 công nhân vào 1 bàn làm việc — va chạm nhau (GC contention, CPU throttle). Giải pháp: ghim ốc lỏng riêng (quarantine), lưu bộ phận đã đúc (remote cache), chỉ kiểm tra bộ phận liên quan (predictive selection), chia công nhân vào các bàn riêng (sharding + fork JVM).
+
+### Thuật ngữ
+- **Flaky test**: test thỉnh thoảng pass, thỉnh thoảng fail trên cùng code/commit. Nguyên nhân: race condition, thời gian, state leak, external dependency.
+- **Quarantine**: tách flaky test ra suite riêng, không chặn merge, chạy định kỳ để theo dõi.
+- **Remote build cache**: lưu output task (class, test result) trên server chia sẻ (Develocity, S3, MinIO). Job khác cùng input tải về thay vì chạy lại.
+- **Configuration cache**: Gradle lưu kết quả cấu hình project (task graph, dependency) để bỏ qua bước cấu hình lần sau.
+- **Predictive test selection / Test impact analysis**: phân tích dependency graph (call graph, module graph) → chỉ chạy test thực sự có thể bị ảnh hưởng bởi file thay đổi.
+- **Test sharding / distribution**: chia một test suite lớn thành N shard cân bằng thời gian chạy, chạy song song trên nhiều agent.
+- **Fork options / JVM fork**: mỗi test worker chạy trong JVM riêng ({{forkEvery}}, {{maxParallelForks}}), tránh heap/GC contamination giữa test.
+- **Max workers**: số process worker Gradle chạy song song ({{--max-workers}} hoặc {{org.gradle.workers.max}}).
+
+### Vòng đời CI tối ưu
+~~~seq
+title: CI Pipeline tối ưu
+actors: Commit | Gradle Config Cache | Remote Build Cache | Test Selector | Shard 1..N | Quarantine
+Commit -> Gradle Config Cache:load cached config (skip configure phase)
+Gradle Config Cache -> Remote Build Cache:download compile/test output (cache hit)
+Remote Build Cache -> Test Selector:phân tích file thay đổi + dependency graph
+Test Selector -> Shard 1..N:chỉ test liên quan, chia theo duration history
+Shard 1..N -> Shard 1..N:chạy trong JVM fork riêng, maxParallelForks
+Quarantine -> Quarantine:chạy flaky test riêng, auto-retry 2x, không chặn merge
+~~~
+
+### 1. Flaky Test Quarantine + Auto-Retry
+~~~kotlin
+// build.gradle.kts (convention plugin)
+tasks.withType<Test> {
+    // Tách flaky test theo pattern hoặc annotation
+    val flakyTests = project.properties["flakyTests"]?.toString()?.split(",") ?: emptyList()
+    
+    // Suite chính: loại trừ flaky, fail fast
+    val main by configurations.creating
+    main.filter { it !in flakyTests }
+    
+    // Suite quarantine: chạy riêng, retry, không fail build
+    val quarantine by configurations.creating
+    quarantine.filter { it in flakyTests }
+    
+    // Auto-retry cho quarantine
+    retry {
+        maxRetries = 2
+        maxFailures = 10
+        filter { throwable -> throwable is AssertionError || throwable is TestTimeoutException }
+    }
+    
+    // Báo cáo flakiness rate
+    testReport {
+        events = setOf(TestReportEvent.PASSED, TestReportEvent.FAILED, TestReportEvent.SKIPPED)
+    }
+}
+~~~
+- **Phân loại**: test fail > 1% trong 30 ngày → quarantine. Dùng Gradle Enterprise Test Distribution hoặc custom script theo dõi.
+- **Auto-retry policy**: retry 2 lần với exponential backoff (10s, 30s). Chỉ retry assertion/timeout, KHÔNG retry compile error.
+- **Metric**: flakiness rate = flaky run / total run. Mục tiêu < 1%. Review hàng tuần, fix root cause (race, async, external) rồi đưa về suite chính.
+
+### 2. Remote Build Cache + Configuration Cache
+~~~properties
+# gradle.properties
+# Configuration cache: bỏ qua bước cấu hình (10-30s cho repo lớn)
+org.gradle.unsafe.configuration-cache=true
+org.gradle.configuration-cache.require=true  # fail nếu plugin không tương thích
+
+# Remote build cache (Develocity / S3 / MinIO)
+org.gradle.caching=true
+org.gradle.caching.remote=true
+org.gradle.caching.remote.url=https://cache.company.com/
+org.gradle.caching.remote.username=ci-user
+org.gradle.caching.remote.password=***       # từ secret manager
+
+# Cache key ổn định: reproducible build
+org.gradle.cache.push=true
+org.gradle.cache.pull=true
+~~~
+- **Configuration cache**: chỉ hoạt động khi tất cả plugin tương thích. Lợi: bỏ qua configure phase hoàn toàn.
+- **Remote cache**: cache hit rate mục tiêu > 80% cho compile, > 60% cho test. Cache key bao gồm: source hash, compiler args, dependency checksum, JDK version.
+- **Cache poisoning prevention**: signed artifact, read-only cache cho CI, write-only cho trusted pipeline.
+
+### 3. Predictive Test Selection (Test Impact Analysis)
+~~~kotlin
+// Gradle Enterprise predictive test selection (hoặc custom với Develocity API)
+gradleEnterprise {
+    predictiveTestSelection {
+        enabled = true
+        // Phân tích: file thay đổi → module ảnh hưởng → test transitive depend
+        // Chỉ chạy test có call graph chạm vào code thay đổi
+    }
+}
+
+// Hoặc Maven Surefire: test selection bằng dependency graph
+// mvn test -Dtest=!**/Flaky* -DfailIfNoTests=false -DtrimStackTrace=false
+// Kết hợp với maven-surefire-report-plugin + custom script phân tích git diff + module dependency
+~~~
+- **Cơ chế**: Git diff lấy file thay đổi → mapping file → module → test transitive dependency (call graph + module graph) → danh sách test cần chạy.
+- **Kết quả**: thay đổi 1 file service → chạy 50 test thay vì 5000 test (giảm 99%).
+- **An toàn**: Luôn chạy full test trên {{main}} branch nightly và pre-merge gate. PR chỉ chạy predictive selection.
+
+### 4. Test Sharding + Distribution
+~~~kotlin
+// Gradle Enterprise Test Distribution
+test {
+    useJUnitPlatform()
+    maxParallelForks = Runtime.getRuntime().availableProcessors() / 2
+    forkOptions {
+        jvmArgs = listOf("-Xmx512m", "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=50")
+    }
+    
+    // Test Distribution: chia shard theo historical duration
+    // Develocity tự động cân bằng: shard 1 = 15m, shard 2 = 14m, ...
+    // Mỗi shard chạy trên agent riêng
+}
+
+// Local sharding (không có Enterprise): chia manual theo package
+tasks.register<Test>("testShard1") {
+    include("com.company.module1.**", "com.company.module2.**")
+    maxParallelForks = 4
+}
+tasks.register<Test>("testShard2") {
+    include("com.company.module3.**", "com.company.module4.**")
+    maxParallelForks = 4
+}
+// CI chạy song song: ./gradlew testShard1 testShard2 --parallel
+~~~
+- **Historical duration**: Gradle Enterprise thu thập duration mỗi test class, chia shard cân bằng tổng thời gian (không phải cân bằng số test).
+- **Fork JVM**: mỗi fork JVM riêng (heap 512m-1g) tránh GC contention, classloader leak, static state pollution giữa test.
+- **Max parallel forks**: đặt = CPU cores / 2 để tránh oversubscription. Trên CI agent 16 core → 8 fork.
+
+### 5. Module-Level Parallel Execution
+~~~bash
+# Gradle: build song song module không phụ thuộc nhau
+./gradlew :payment-api:build :order-api:build :notification-api:build \
+  --max-workers=8 \
+  --parallel \
+  --configuration-cache \
+  --build-cache
+
+# Maven: reactor parallel (cần module độc lập)
+mvn -T 1C -pl payment-api,order-api,notification-api -am verify
+# -T 1C: 1 thread per CPU core
+# -am: also make (build dependency trước)
+~~~
+- **Dependency graph**: Gradle tự tính task graph, chạy song song task không phụ thuộc. Maven {{-T}} chạy song song module trong reactor.
+- **Không chỉ bật parallel**: nếu module A và B cùng phụ thuộc C, chạy parallel A+B mà C chưa xong → chờ. Phải hiểu graph để thiết kế module tách biệt.
+- **Fork JVM cho test**: {{forkOptions}} đảm bảo test module A không làm ô nhiễm heap/GC cho module B.
+
+### Bảng trade-off
+| Cách | Lợi | Rủi |
+|---|---|---|
+| Flaky quarantine | Main build ổn định, không chặn merge | Cần effort theo dõi, fix root cause |
+| Remote build cache | Compile/test nhanh 50-80% | Vận hành cache server, bảo mật |
+| Configuration cache | Bỏ qua configure 10-30s | Plugin không tương thích thì fail |
+| Predictive test selection | Chạy 1-5% test thay vì 100% | Có thể bỏ sót test (cần full nightly) |
+| Test sharding | Wall time giảm tuyến tính với agent | Cần nhiều agent CI, shard cân bằng khó |
+| Fork JVM test | Cách ly GC/heap/static state | Tốn RAM, startup JVM chậm hơn |
+| Module parallel | Build độc lập nhanh | Phải thiết kế module loose coupling |
+
+### Lỗi hay gặp
+- **Bật {{--parallel}} mà không đo dependency graph**: module chờ nhau, CPU idle, wall time không giảm.
+- **Cache hit rate thấp**: do timestamp trong generated code, non-deterministic resource, environment variable leak vào cache key.
+- **Predictive selection bỏ sót integration test**: test chạm DB/external không có call graph rõ → luôn include integration test suite.
+- **Fork JVM quá nhiều (maxParallelForks > CPU cores)**: GC thrashing, OOM, wall time tăng.
+- **Quarantine không review**: flaky test tích tụ, coverage giảm, bug thật bị miss.
+- **Remote cache không signed**: attacker đẩy malicious class vào cache → supply chain attack.
+
+### Ví dụ đời thực
+Triệu chứng: Monorepo 60 module, CI 35 phút p95. Flaky test 8% (400/5000 test) → retry 2-3 lần. Remote cache hit 40% (timestamp trong generated code). Chạy full 5000 test trên PR đổi 1 file. Parallel {{--max-workers=16}} trên agent 16 core → GC contention, p99 45 phút.
+
+Điều tra: (1) Không quarantine flaky, retry trong main suite làm queue CI tắc. (2) Generated code có timestamp → cache key khác mỗi build. (3) Không có test impact analysis. (4) Fork options mặc định, heap 4GB shared cho tất cả fork → GC pause 2s.
+
+Cách xử lý:
+- Quarantine 400 flaky test, auto-retry 2x, flakiness rate từ 8% xuống 0.5% sau 2 sprint fix root cause.
+- Reproducible build: {{project.build.outputTimestamp}} cố định, loại bỏ timestamp generated code → cache hit 85%.
+- Gradle Enterprise predictive test selection: PR đổi 1 file chạy 50 test (1%), full test nightly.
+- Test distribution 8 shard trên 8 agent (historical duration balancing), fork JVM 512m, maxParallelForks 4.
+- {{--max-workers=8}} (CPU 16 core / 2), configuration cache bật.
+
+Kết quả đo được: CI p95 từ 35 phút xuống 8 phút (PR nhỏ 3 phút, PR lớn 12 phút). Cache hit compile 92%, test 78%. Flaky test 0% chặn merge. 8 agent CI chi phí tăng 40% nhưng developer feedback loop từ 35p xuống 8p → tiết kiệm giờ người lớn hơn.
+
+### Trả lời mẫu khi phỏng vấn
+CI 35 phút không chấp nhận được. Tôi đo từng stage: compile 12p, test 20p (trong đó flaky retry 6p), overhead 3p. Giải pháp 5 tầng: (1) **Quarantine flaky** 400 test ra suite riêng, auto-retry 2x exponential backoff, metric flakiness < 1%, review hàng tuần fix root cause. (2) **Remote build cache** (Develocity) + **configuration cache** + reproducible build ({{outputTimestamp}} cố định) → cache hit compile 92%, test 78%, bỏ qua configure phase. (3) **Predictive test selection**: Git diff → dependency graph → chỉ chạy test transitive depend (50 test thay vì 5000), full test nightly. (4) **Test distribution 8 shard** cân bằng historical duration, mỗi shard chạy trên agent riêng, **fork JVM 512m** tránh GC contention. (5) **Module parallel** {{--max-workers=8}} (CPU/2), thiết kế module loose coupling. Kết quả: p95 35p → 8p, flaky 0% chặn merge, developer feedback loop nhanh 4x. Trade-off: cần Gradle Enterprise license, 8 agent CI, effort maintain quarantine và predictive selection, nhưng ROI rõ rệt qua velocity team.
+
+> Senior tip: Đừng chỉ bật {{--parallel}} và hy vọng nhanh. Hãy đo: compile time, test time, cache hit, flaky rate, GC pause. Mỗi con số chỉ ra bottleneck thực. Flaky test quarantine là quick win nhất (0 license, effort thấp, tác động lớn). Predictive test selection cần Gradle Enterprise nhưng ROI cao nhất cho monorepo lớn. Fork JVM test là bắt buộc cho Java — shared heap giữa test là nguyên nhân số 1 của flaky và GC pause.
+
+`,
+  follow: [
+    'Predictive test selection có thể bỏ sót test integration chạm DB (không có call graph): bạn xử lý ra sao?',
+    'Remote build cache trên S3/MinIO tự host: cache key gồm gì để tránh collision giữa branch/PR khác nhau?',
+    'Test sharding historical duration: test mới chưa có history thì chia ra sao? Và shard bị lệch (skew) thì xử lý thế nào?'
+  ],
+  tags: ['CI/CD', 'Gradle', 'Flaky test', 'Build cache', 'Configuration cache', 'Predictive test selection', 'Test sharding', 'Fork JVM', 'Senior']
+},
+{
+  id: 'devops-241',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Team cần image Java 21 Spring Boot 3.3: kích thước < 50MB, khởi động < 2s (cold), bảo mật (non-root, read-only, no-shell, SBOM, SLSA provenance, cosign ký), và có thể debug production khi cần (jcmd, jstack, heap dump) mà không cài thêm tool. Bạn thiết kế image dùng: (a) jlink custom JRE + CDS (Class Data Sharing) + AOT compilation, (b) distroless base (gcr.io/distroless/java21-debian12) + debug sidecar pattern, (c) SBOM (Syft) + SLSA provenance (SLSA Build Level 3) + cosign keyless signing, (d) multi-arch (amd64/arm64) build. Giải thích tại sao không dùng {{jpackage}} hay {{native-image}} cho trường hợp này.',
+  a: `
+**Tóm tắt:** Image < 50MB, cold start < 2s, bảo mật production-grade, có debug capability: dùng **jlink custom JRE** (chỉ module cần thiết, ~25MB) + **CDS** (AppCDS archive chia sẻ class metadata giữa process, giảm 30-50% startup) + **AOT compilation** (Spring AOT + GraalVM native-image-light hoặc Spring AOT processing) cho instant startup. Base **distroless java21-debian12** (non-root, read-only, no-shell, glibc tối thiểu). **Debug sidecar pattern**: Pod chính distroless, sidecar {{gcr.io/distroless/java21-debian12:debug}} (có jcmd, jstack, jmap, shell) share PID namespace + volume {{/tmp}} → {{kubectl debug}} attach sidecar, dùng jcmd trên PID 1. **SBOM** (Syft SPDX/JSON) + **SLSA Level 3 provenance** (build trên trusted builder, hermetic, reproducible) + **cosign keyless** (OIDC token, không quản lý private key). Multi-arch buildx. Không dùng {{jpackage}} (tạo installer, không phù hợp container) hay {{native-image}} (compile time 10-30p, closed-world assumption phá Spring proxy/AOP, reflection config maintenance gánh nặng) — Spring Boot 3.3 AOT + CDS cho startup < 2s đủ rồi.
+
+### Hiểu nhanh
+Image Java giống xe tải. **jlink** gỡ bỏ ghế chỗ ngồi không dùng (module java.sql, java.xml, jdk.javadoc...) → xe nhẹ hơn. **CDS** giống bản đồ đường đã in sẵn — tài xế không phải học đường mỗi lần xuất phát. **AOT** giống động cơ đã nắm sẵn bánh răng — bật chìa khóa là chạy ngay. **Distroless** giống cabin kín, không cửa sổ, không chìa khóa — kẻ xấu vào không thấy gì để tấn công. **Debug sidecar** giống xe cứu hộ đi kèm — xe chính hỏng, xe cứu hộ bám sát, kỹ sư leo qua cửa sổ sửa (share PID namespace) mà không cần mở cửa cabin chính. **SBOM + SLSA + cosign** giống giấy tờ xe + dấu vân tay nhà sản xuất — biết xe từ đâu, có gì bên trong, ai đã ký. **jpackage** giống làm xe thành container vận chuyển (installer) — không phải container chạy. **native-image** giống xe Formula 1 — nhanh nhưng bảo dưỡng đắt, không chở được hành khách lạ (reflection, dynamic proxy).
+
+### Thuật ngữ
+- **jlink**: công cụ tạo custom JRE chỉ chứa module ứng dụng cần ({{java --list-modules}}, {{jdeps}}).
+- **CDS (Class Data Sharing)**: JVM dump class metadata ra file archive ({{.jsa}}), process sau mmap file đó → bỏ qua load/verify class, startup nhanh 30-50%.
+- **AppCDS**: CDS cho application class (không chỉ JDK class). Spring Boot 3.2+ hỗ trợ {{spring-context-indexer}} + {{-Xshare:on}}.
+- **AOT (Ahead-of-Time) compilation**: compile Java bytecode thành machine code trước runtime. Spring AOT: generate functional bean registration, proxy bytecode ở build time.
+- **Distroless**: base image chỉ chứa runtime (glibc, libstdc++, ca-certificates, tzdata), KHÔNG có shell, package manager, package database. Non-root user mặc định.
+- **Debug sidecar**: container thứ 2 trong cùng Pod, image {{:debug}} (có tool), share {{pid: "container:app"}}, volume {{emptyDir}} → attach vào process 1 của app container.
+- **SBOM (Software Bill of Materials)**: danh sách thành phần (package, version, license, hash). Format: SPDX, CycloneDX. Tool: Syft, Trivy.
+- **SLSA (Supply-chain Levels for Software Artifacts)**: framework bảo vệ supply chain. Level 3: build hermetic, reproducible, provenance signed, source available.
+- **Cosign keyless signing**: ký artifact bằng OIDC token (GitHub Actions, GitLab CI, Google Cloud Build) → không lưu private key, verify bằng Fulcio/Root CA.
+- **Multi-arch**: build image cho {{linux/amd64}} và {{linux/arm64}} cùng manifest, {{docker buildx}} tự chọn đúng arch khi pull.
+
+### 1. jlink Custom JRE + CDS + AOT
+~~~dockerfile
+# Stage 1: Build custom JRE + CDS archive + AOT processed classes
+FROM eclipse-temurin:21-jdk AS jre-builder
+
+# Spring Boot 3.3 AOT processing
+WORKDIR /app
+COPY . .
+RUN ./gradlew clean bootBuildImage --no-daemon  # hoặc ./mvnw spring-boot:build-image -Paot
+
+# Tạo custom JRE với jlink (chỉ module cần thiết)
+# Phân tích module: jdeps --print-module-deps --class-path 'BOOT-INF/lib/*' BOOT-INF/classes
+RUN jlink \\
+    --add-modules java.base,java.logging,java.xml,java.sql,java.naming,java.management,java.security.jgss,java.instrument,jdk.unsupported,jdk.crypto.ec,jdk.localedata,jdk.zipfs \\
+    --strip-debug \\
+    --compress=2 \\
+    --no-header-files \\
+    --no-man-pages \\
+    --output /jre-minimal
+
+# Tạo CDS archive (AppCDS) cho application class
+# Cần chạy app một lần để ghi class list, rồi tạo archive
+RUN /jre-minimal/bin/java \\
+    -XX:ArchiveClassesAtExit=/app-cds.jsa \\
+    -XX:SharedArchiveFile=/app-cds.jsa \\
+    -cp /app/BOOT-INF/classes:/app/BOOT-INF/lib/* \\
+    org.springframework.boot.loader.launch.JarLauncher \\
+    --spring.aot.enabled=true \\
+    & sleep 5 && kill $!  # chạy tạm để generate class list
+
+# Tạo archive thực sự từ class list
+RUN /jre-minimal/bin/java \\
+    -Xshare:dump \\
+    -XX:SharedClassListFile=/app.classlist \\
+    -XX:SharedArchiveFile=/app-cds.jsa \\
+    --module-path /jre-minimal/lib/modules \\
+    --add-modules java.base,java.logging,java.xml,java.sql,java.naming,java.management,java.security.jgss,java.instrument,jdk.unsupported,jdk.crypto.ec,jdk.localedata,jdk.zipfs
+
+~~~
+- **Kích thước JRE**: ~25MB (vs 150MB full JDK). Module list lấy từ {{jdeps --print-module-deps}}.
+- **CDS archive**: {{/app-cds.jsa}} ~50-100MB, mount vào container runtime. Startup giảm 30-50% (Spring Boot 3.3 ~1.5s cold trên c5.large).
+- **AOT**: Spring Boot 3.3 {{spring-aot}} plugin generate {{ApplicationContextInitializer}} functional, proxy class ở build time. Kết hợp CDS → cold start < 2s.
+
+### 2. Distroless Base + Debug Sidecar Pattern
+~~~dockerfile
+# Stage 2: Runtime image (distroless)
+FROM gcr.io/distroless/java21-debian12:nonroot AS runtime
+
+COPY --from=jre-builder /jre-minimal /jre-minimal
+COPY --from=jre-builder /app-cds.jsa /app-cds.jsa
+COPY --from=builder /app/build/libs/app.jar /app.jar
+
+# Non-root user (distroless đã có user nonroot:65532)
+USER 65532:65532
+
+# Read-only root filesystem (Kubernetes securityContext readOnlyRootFilesystem: true)
+# /tmp writable cho CDS, heap dump
+VOLUME ["/tmp"]
+
+ENTRYPOINT ["/jre-minimal/bin/java"]
+CMD ["-XX:SharedArchiveFile=/app-cds.jsa", "-Xshare:on", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=70", "-jar", "/app.jar"]
+~~~
+~~~yaml
+# Kubernetes Deployment: Debug sidecar pattern
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-api
+spec:
+  template:
+    spec:
+      # shareProcessNamespace: true  # Kubernetes 1.17+ (mặc định false)
+      # Hoặc dùng ephemeral container (K8s 1.25+): kubectl debug -it --image=gcr.io/distroless/java21-debian12:debug --target=payment-api --share-processes
+      containers:
+      - name: payment-api
+        image: harbor.company.com/payment-api:1.2.0
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+          runAsUser: 65532
+          runAsGroup: 65532
+          runAsNonRoot: true
+        volumeMounts:
+        - name: tmp-volume
+          mountPath: /tmp
+        - name: cds-volume
+          mountPath: /app-cds.jsa
+          subPath: app-cds.jsa
+      # Sidecar debug (chạy khi cần, hoặc ephemeral container)
+      - name: debug-sidecar
+        image: gcr.io/distroless/java21-debian12:debug  # có jcmd, jstack, jmap, jhsdb, shell
+        securityContext:
+          runAsUser: 65532
+          runAsGroup: 65532
+        volumeMounts:
+        - name: tmp-volume
+          mountPath: /tmp
+        command: ["sleep", "infinity"]
+      volumes:
+      - name: tmp-volume
+        emptyDir: {}
+      - name: cds-volume
+        configMap:
+          name: payment-api-cds
+          items:
+          - key: app-cds.jsa
+            path: app-cds.jsa
+~~~
+- **Debug production**: {{kubectl debug -it payment-api-xxx --image=gcr.io/distroless/java21-debian12:debug --target=payment-api --share-processes}} → vào namespace PID của app container, chạy {{jcmd 1 VM.flags}}, {{jstack 1}}, {{jmap -dump:format=b,file=/tmp/heap.hprof 1}}.
+- **Không cài tool vào image chính**: distroless không có shell, jcmd. Sidecar {{:debug}} có đầy đủ tool JDK.
+- **Heap dump**: volume {{/tmp}} shared → heap dump viết ra {{/tmp/heap.hprof}}, sidecar copy ra hoặc {{kubectl cp}} lấy về.
+
+### 3. SBOM + SLSA Provenance + Cosign Keyless
+~~~yaml
+# .github/workflows/build.yml
+name: Build & Sign
+on: [push, workflow_dispatch]
+permissions:
+  id-token: write      # cho cosign keyless (OIDC)
+  contents: read
+  attestations: write  # cho SLSA provenance
+jobs:
+  build:
+    uses: ./.github/workflows/reusable-build.yml
+    secrets: inherit
+    with:
+      push: true
+  provenance:
+    needs: build
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v1.9.0
+    with:
+      base64-subjects: "\${{ needs.build.outputs.subjects }}"
+      provenance-name: "provenance.intoto.jsonl"
+  sign:
+    needs: [build, provenance]
+    runs-on: ubuntu-latest
+    steps:
+    - uses: sigstore/cosign-installer@v3
+    - name: Download artifact & SBOM
+      uses: actions/download-artifact@v4
+      with:
+        name: app-image
+    - name: Generate SBOM (Syft)
+      run: |
+        syft packages harbor.company.com/payment-api:\${{ github.sha }} -o spdx-json=sbom.spdx.json
+        syft packages harbor.company.com/payment-api:\${{ github.sha }} -o cyclonedx-json=sbom.cdx.json
+    - name: Cosign keyless sign + attach SBOM + provenance
+      env:
+        COSIGN_EXPERIMENTAL: "true"
+      run: |
+        cosign sign --yes \
+          --attachment sbom.spdx.json \
+          --attachment sbom.cdx.json \
+          --attachment provenance.intoto.jsonl \
+          harbor.company.com/payment-api:\${{ github.sha }}
+        cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+          --certificate-identity-regexp ".*" \
+          harbor.company.com/payment-api:\${{ github.sha }}
+~~~
+- **SBOM**: Syft quét image tạo SPDX + CycloneDX. Chứa: base image package, JRE module, Spring Boot jar dependency (từ {{BOOT-INF/lib}}), hash SHA256 mỗi layer.
+- **SLSA Level 3**: Build trên GitHub Actions (trusted builder), hermetic (không tải external lúc build), reproducible (cùng input → cùng output), provenance signed (intoto attestation).
+- **Cosign keyless**: Dùng OIDC token từ GitHub Actions ({{id-token: write}}), không có private key để lộ. Verify bằng public key từ Fulcio (sigstore CA).
+
+### 4. Multi-arch Build (amd64/arm64)
+~~~bash
+# Docker buildx multi-arch
+docker buildx create --name multiarch --use
+docker buildx build \
+  --platform linux/amd64,linux/arm64 \
+  --tag harbor.company.com/payment-api:\${VERSION} \
+  --push \
+  --provenance=true \
+  --sbom=true \
+  .
+
+# Hoặc GitHub Actions: docker/build-push-action@v5
+# with:
+#   platforms: linux/amd64,linux/arm64
+#   provenance: true
+#   sbom: true
+~~~
+- **Manifest list**: một tag trỏ tới 2 manifest (amd64, arm64). Kubernetes tự pull đúng arch.
+- **CDS archive per arch**: CDS file khác nhau giữa amd64/arm64 (class metadata khác). Build multi-arch phải tạo CDS riêng cho từng arch.
+
+### Tại sao KHÔNG dùng jpackage hay native-image
+| Yếu tố | jpackage | native-image (GraalVM) | jlink + CDS + Spring AOT |
+|---|---|---|---|
+| Mục đích | Tạo **installer** (exe, msi, dmg, deb, rpm) | Compile **ahead-of-time** thành native binary | Custom JRE + runtime optimization |
+| Phù hợp container | Không (tạo artifact cài đặt) | Có (static binary) | **Có (được thiết kế cho container)** |
+| Spring Boot hỗ trợ | Không | GraalVM native-image support (closed-world) | **Spring AOT 3.3+ native support** |
+| Reflection/Proxy | Không áp dụng | Phải config {{reflect-config.json}}, {{proxy-config.json}} thủ công | **Spring AOT tự generate proxy/functional bean** |
+| Thời gian build | N/A | 10-30 phút (compile lớn) | **2-5 phút (jlink + CDS dump)** |
+| Cold start | N/A | < 0.1s (instant) | **< 2s (đủ cho K8s rolling update)** |
+| Debug production | Khó (binary stripped) | Khó (native binary, cần gdb/lldb) | **Dễ (sidecar jcmd, jstack, heap dump)** |
+| Maintenance | N/A | Cao (mỗi dependency update config reflection) | **Thấp (Spring AOT tự động)** |
+
+**Kết luận**: Spring Boot 3.3 AOT + CDS + jlink cho startup < 2s, image ~45MB (JRE 25MB + CDS 50MB + app 15MB + distroless base 20MB ≈ 110MB nén, ~45MB nén gzip). Native-image chỉ hợp lý khi cần startup < 100ms (serverless cold start cực gắt) và team sẵn sàng maintain reflection config.
+
+### Bảng trade-off
+| Cách | Lợi | Rủi |
+|---|---|---|
+| jlink custom JRE | Image nhỏ, attack surface giảm | Phải maintain module list, jdeps có thể bỏ sót |
+| CDS (AppCDS) | Startup nhanh 30-50%, memory share giữa pod | Archive lớn (50-100MB), phải rebuild khi đổi dependency, multi-arch cần archive riêng |
+| Spring AOT | Build-time processing, startup nhanh, reflection tự động | Chỉ Spring 3.2+, một số library chưa tương thích |
+| Distroless base | Bảo mật cao, non-root, read-only, no-shell | Không debug trực tiếp, cần sidecar/ephemeral container |
+| Debug sidecar | Debug production không ảnh hưởng image chính | Sidecar tốn resource, cần share PID namespace |
+| SBOM + SLSA + cosign | Supply chain security, audit trail, compliance | CI phức tạp hơn, cần OIDC setup, verification step |
+| Multi-arch | Chạy được arm64 (Graviton, Apple Silicon) + amd64 | Build chậm 2x, CDS archive double, test 2 arch |
+
+### Lỗi hay gặp
+- **jdeps bỏ sót module**: app runtime ném {{NoClassDefFoundError}} module {{jdk.unsupported}} hoặc {{jdk.localedata}}. Chạy {{jdeps --print-module-deps}} trên fat jar, thêm module thủ công.
+- **CDS archive version mismatch**: JDK version build CDS khác JDK version runtime → {{-Xshare:on}} fail. Luôn dùng cùng base image (eclipse-temurin:21-jdk cho build, distroless:java21 cho runtime).
+- **AOT processing fail**: library dùng reflection không khai báo → Spring AOT skip bean. Chạy {{./gradlew springBootBuildImage -Paot}} xem log, thêm {{@ProxyHint}} hoặc {{@ReflectiveHint}}.
+- **Distroless read-only + CDS write**: CDS archive mount read-only, app cần ghi {{/tmp}} cho heap dump. Volume {{/tmp}} emptyDir writable.
+- **Cosign keyless verify fail**: OIDC issuer không khớp (GitHub Actions vs GitLab CI). Verify dùng {{--certificate-oidc-issuer}} đúng provider.
+- **Multi-arch CDS**: buildx chạy song song 2 arch, CDS archive ghi đè nhau. Build tách biệt per arch hoặc dùng {{BUILDKIT_INLINE_CACHE=1}} cache riêng.
+
+### Ví dụ đời thực
+Triệu chứng: Image payment-api 280MB (eclipse-temurin:21-jre), cold start 8s, root user, có shell, không SBOM, không signed. Security audit fail: CVE-2024-xxxx trong base image package, không provenance, không verify nguồn gốc.
+
+Điều tra: Base image đầy đủ Debian + JDK. Không CDS, không AOT. Build Dockerfile đơn giản {{FROM eclipse-temurin:21-jre COPY app.jar}}. Không multi-arch (arm64 node pull amd64 image → emulation chậm 10x).
+
+Cách xử lý:
+1. jlink custom JRE: module 12 → JRE 25MB.
+2. Spring AOT + CDS: cold start 1.6s (c5.large), CDS archive 68MB.
+3. Distroless java21-debian12: nonroot, read-only, no-shell, base 20MB.
+4. Multi-arch buildx: amd64/arm64, CDS archive riêng mỗi arch.
+5. SBOM Syft (SPDX + CycloneDX), SLSA Level 3 provenance (GitHub Actions), cosign keyless sign.
+6. Debug sidecar pattern cho production.
+
+Kết quả đo được: Image size 110MB (45MB gzipped), cold start 1.6s p99, 0 CVE critical/high (trivy scan), SLSA Level 3 provenance verified, cosign verify pass, debug production qua {{kubectl debug --share-processes}} 100% thành công, arm64 Graviton node pull native arm64 image (không emulation).
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế image production-grade theo 4 cột: (1) **Kích thước & startup**: jlink custom JRE 12 module (25MB) + Spring AOT processing + AppCDS archive (68MB) → cold start 1.6s, image ~110MB (45MB gzip). (2) **Bảo mật**: distroless java21-debian12 (non-root, read-only, no-shell, no package manager), SLSA Level 3 provenance (hermetic build, reproducible, signed attestation), SBOM Syft (SPDX/CycloneDX), cosign keyless signing (OIDC token, không private key). (3) **Debug capability**: debug sidecar pattern — Pod chính distroless, sidecar {{:debug}} image có jcmd/jstack/jmap, share PID namespace ({{kubectl debug --share-processes}}) → attach vào PID 1 lấy heap dump, thread dump không cài tool vào image chính. (4) **Multi-arch**: buildx amd64/arm64, CDS archive riêng mỗi arch. Tại sao không native-image: Spring Boot 3.3 AOT + CDS đã cho startup < 2s đủ cho K8s rolling update, native-image build 10-30p, maintain reflection config gánh nặng, debug production khó (cần gdb). jpackage là để làm installer, không phải container. Kết quả: image 45MB gzip, cold start 1.6s, 0 CVE critical, SLSA 3 verified, debug production 100% success.
+
+> Senior tip: CDS archive là "bán kính" — rebuild khi dependency đổi, và phải tạo riêng cho amd64/arm64. Đừng quên mount CDS qua ConfigMap (read-only) và volume {{/tmp}} emptyDir cho heap dump. Với distroless, {{readOnlyRootFilesystem: true}} trong securityContext là bắt buộc, nhưng CDS mmap cần file read-only là OK. Cosign keyless + SLSA provenance là chuẩn mực supply chain security 2024+ — nếu CI không hỗ trợ OIDC, hãy migration.
+
+`,
+  follow: [
+    'CDS archive 68MB mount qua ConfigMap: Kubernetes ConfigMap limit 1MB, bạn lưu CDS archive ở đâu?',
+    'Spring AOT + CDS: khi upgrade Spring Boot minor version (3.3.0 → 3.3.1), CDS archive có tái dùng được không?',
+    'Debug sidecar share PID namespace: trên EKS/GKE có bật shareProcessNamespace mặc định không, nếu không bật thì làm sao?'
+  ],
+  tags: ['Container', 'jlink', 'CDS', 'AOT', 'Distroless', 'Debug sidecar', 'SBOM', 'SLSA', 'Cosign', 'Multi-arch', 'Lead']
+},
+{
+  id: 'devops-242',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Hệ thống 50 service, team 8 người on-call quay vòng. Alert fatigue: 200 alert/ngày, precision 12%, MTTD 45 phút cho P1. Bạn thiết kế hệ thống alert 4 golden signals (latency, traffic, errors, saturation) **mở rộng cho JVM** (GC pause, heap usage, thread pool queue, safepoint count) + **correlation alert** (gộp alert liên quan thành 1 incident) + **adaptive threshold** (seasonal baseline) + **notification routing** (PagerDuty cho P1, Slack cho P2/P3, email daily digest cho noise) + **synthetic canary** (blackbox probe mỗi 30s) để giảm noise 80% và MTTD < 5 phút. Giải thích tại sao alert chỉ ngưỡng tĩnh trên CPU/memory là không đủ.',
+  a: `
+**Tóm tắt:** Alert fatigue xuất phát từ: alert ngưỡng tĩnh (CPU > 80%) không hiểu ngữ cảnh, thiếu golden signals thực sự quan trọng cho JVM (GC, heap, thread pool), mỗi sự cố sinh ra 20 alert riêng lẻ thay vì 1 incident, và notification gửi hết cho mọi người. Giải pháp: (1) **4 Golden Signals mở rộng JVM**: latency (p50/p99), traffic (RPS), errors (5xx rate), saturation (CPU, memory, **GC pause p99 > 500ms, heap old gen > 80%, thread pool queue > 100, safepoint count spike**). (2) **Correlation alert**: Alertmanager inhibition rules + grouping gộp alert cùng service/cùng nguyên nhân thành 1 incident (dedup 20→1). (3) **Adaptive threshold**: baseline seasonal (hourly/daily/weekly) từ Prometheus {{quantile_over_time}} + {{predict_linear}}, ngưỡng động = baseline + 3σ. (4) **Notification routing**: P1 (page PagerDuty, escalate 5p), P2 (Slack thread, acknowledge 15p), P3 (email daily digest), noise (log chỉ, không notify). (5) **Synthetic canary**: blackbox probe {{/health}}, {{/api/payment}} mỗi 30s từ 3 region, alert khi p99 > SLO hoặc error rate > 1%. Kết quả: alert/ngày 200→40, precision 12%→65%, MTTD P1 45p→4p.
+
+### Hiểu nhanh
+Alert như hệ thống báo cháy. **Golden signals** là 4 cảm biến cốt lõi: nhiệt độ (latency), khói (errors), người ra vào (traffic), áp suất (saturation). JVM thêm cảm biến: **GC pause** (đổ rác quá lâu), **heap old gen** (rác tích tụ), **thread pool queue** (việc chờ xử lý), **safepoint** (JVM dừng thế giới). **Correlation** giống trung tâm điều phối: 10 cảm biến kêu cùng lúc → 1 vụ cháy, không gọi 10 xe cứu hỏa. **Adaptive threshold** giống nhiệt độ báo động thay đổi theo mùa: ban ngày 30°C bình thường, ban đêm 30°C là nóng bất thường. **Notification routing** giống phân loại tin: cháy nhà (P1) → gọi 114 ngay, đèn hỏng (P2) → nhắn tin quản lý, rác cần dọn (P3) → ghi vào sổ cuối tuần. **Synthetic canary** giống tuần tra 24/7: dù không ai báo, cũng tự kiểm tra cửa ngõ.
+
+### Thuật ngữ
+- **4 Golden Signals (Google SRE)**: Latency, Traffic, Errors, Saturation. Chỉ đo 4 thứ này đủ hiểu health của service.
+- **JVM-specific signals**: Metric đặc thù JVM không có trong golden signals gốc: GC pause (G1/ZGC), heap usage (eden/survivor/old), thread pool (core/max/queue), safepoint (JVM stop-the-world), class loading, JIT compilation.
+- **Correlation alert / Alert grouping**: Gộp nhiều alert firing cùng lúc (cùng service, cùng label, cùng time window) thành 1 incident. Alertmanager: {{group_by}}, {{group_wait}}, {{group_interval}}, {{repeat_interval}}.
+- **Inhibition rules**: Alert A inhibit Alert B (ví dụ: {{ServiceDown}} inhibit {{HighLatency}} cho service đó — service down thì latency cao là tất nhiên).
+- **Adaptive threshold / Dynamic threshold**: Ngưỡng không cố định, tính từ baseline lịch sử (seasonal: giờ trong ngày, ngày trong tuần) + độ lệch chuẩn. Prometheus: {{quantile_over_time}}, {{avg_over_time}}, {{stddev_over_time}}, {{predict_linear}}.
+- **Notification routing**: Phân loại alert theo severity (P1/P2/P3) và gửi tới kênh khác nhau (PagerDuty, Slack, Email) với escalation policy khác nhau.
+- **Synthetic canary / Blackbox prober**: Request giả định kỳ từ bên ngoài (không qua load balancer nội bộ) kiểm tra end-to-end: DNS, TLS, LB, service, DB. Tool: Prometheus Blackbox Exporter, Grafana Synthetic Monitoring.
+- **Precision (độ chính xác)**: Alert dẫn tới hành động / Tổng alert fire. Mục tiêu > 50%.
+- **MTTD (Mean Time To Detect)**: Thời gian trung bình từ sự cố xảy ra đến alert fire.
+
+### 4 Golden Signals mở rộng cho JVM
+~~~promql
+# 1. Latency: p50, p99 request duration
+histogram_quantile(0.50, sum by (le, service) (rate(http_server_requests_seconds_bucket{service=~"$service"}[5m])))
+histogram_quantile(0.99, sum by (le, service) (rate(http_server_requests_seconds_bucket{service=~"$service"}[5m]))
+
+# 2. Traffic: RPS (request per second)
+sum by (service) (rate(http_server_requests_seconds_count{service=~"$service"}[1m]))
+
+# 3. Errors: 5xx rate
+sum by (service) (rate(http_server_requests_seconds_count{status=~"5..",service=~"$service"}[5m]))
+/ sum by (service) (rate(http_server_requests_seconds_count{service=~"$service"}[5m]))
+
+# 4. Saturation (cơ bản): CPU, Memory
+# CPU usage %
+sum by (service) (rate(container_cpu_usage_seconds_total{container=~"$service"}[5m])) / sum by (service) (container_spec_cpu_quota{container=~"$service"} / container_spec_cpu_period{container=~"$service"})
+# Memory usage %
+container_memory_working_set_bytes{container=~"$service"} / container_spec_memory_limit_bytes{container=~"$service"}
+
+# 5. Saturation (JVM mở rộng) - QUAN TRỌNG
+# GC pause p99 > 500ms (G1/ZGC)
+histogram_quantile(0.99, sum by (le, service) (rate(jvm_gc_pause_seconds_bucket{service=~"$service"}[5m]))) > 0.5
+
+# Heap old gen usage > 80%
+jvm_memory_used_bytes{area="heap",pool="old",service=~"$service"} / jvm_memory_max_bytes{area="heap",pool="old",service=~"$service"} > 0.8
+
+# Thread pool queue size > 100 (tomcat/undertow/jetty) - cần custom metric executor_queue_size
+# tomcat_threads_busy_threads{service=~"$service"} / tomcat_threads_config_max_threads{service=~"$service"} > 0.9
+# hoặc custom: executor_queue_size{service=~"$service"} > 100
+
+# Safepoint count spike (JVM stop-the-world quá nhiều) - cần JFR hoặc custom JMX config
+# rate(jvm_safepoint_count_total{service=~"$service"}[5m]) > 10  # metric không có sẵn trong Micrometer/JMX mặc định
+
+# Metaspace / Compressed Class Space > 90%
+jvm_memory_used_bytes{area="nonheap",pool="metaspace",service=~"$service"} / jvm_memory_max_bytes{area="nonheap",pool="metaspace",service=~"$service"} > 0.9
+~~~
+- **Tại sao cần JVM signals**: CPU/memory cao có thể do GC, thread pool exhausted, safepoint storm — không phải do traffic. Alert CPU > 80% không phân biệt được nguyên nhân. GC pause p99 > 500ms trực tiếp liên quan đến latency spike. Heap old gen > 80% dự báo OOM sớm hơn memory limit. Thread pool queue > 100 cho thấy backpressure trước khi reject request. Safepoint spike chỉ ra JVM stop-the-world quá nhiều (biased locking, bulk revoke, GC).
+
+### Correlation Alert (Alertmanager)
+~~~yaml
+# alertmanager.yml
+route:
+  group_by: ['alertname', 'service', 'cluster']  # gộp theo service
+  group_wait: 30s       # chờ 30s gom alert cùng nhóm
+  group_interval: 5m    # lặp lại notification sau 5m nếu vẫn firing
+  repeat_interval: 4h   # lặp lại sau 4h
+  receiver: 'default'
+  routes:
+  - match:
+      severity: 'critical'
+    receiver: 'pagerduty'
+    continue: true
+  - match:
+      severity: 'warning'
+    receiver: 'slack-warning'
+  - match:
+      severity: 'info'
+    receiver: 'email-digest'
+
+inhibit_rules:
+# ServiceDown inhibit tất cả alert khác của service đó
+- source_match:
+    alertname: 'ServiceDown'
+  target_match_re:
+    service: '(.+)'
+  equal: ['service', 'cluster']
+# HighGC pause inhibit HighLatency (GC là nguyên nhân, latency là triệu chứng)
+- source_match:
+    alertname: 'JVMHighGCPause'
+  target_match_re:
+    alertname: 'HighLatency|HighErrorRate'
+  equal: ['service', 'cluster']
+# DatabaseDown inhibit ServiceDown của service phụ thuộc DB
+- source_match:
+    alertname: 'DatabaseDown'
+  target_match_re:
+    service: 'payment|order|notification'
+  equal: ['cluster']
+
+receivers:
+- name: 'pagerduty'
+  pagerduty_configs:
+  - service_key: 'PAGERDUTY_KEY'
+    severity: 'critical'
+    details:
+      - key: 'runbook'
+        value: 'https://runbook.company.com/{{ .GroupLabels.service }}'
+- name: 'slack-warning'
+  slack_configs:
+  - api_url: 'SLACK_WEBHOOK'
+    channel: '#alerts-warning'
+    title: '⚠️ {{ .GroupLabels.alertname }} - {{ .GroupLabels.service }}'
+    text: '{{ range .Alerts }}{{ .Annotations.description }}{{ end }}'
+- name: 'email-digest'
+  email_configs:
+  - to: 'team@company.com'
+    send_resolved: true
+    headers:
+      - subject: 'Daily Alert Digest - {{ .GroupLabels.service }}'
+~~~
+- **group_by**: gộp alert cùng {{service}} + {{cluster}} → 1 notification cho 20 alert cùng service.
+- **inhibit_rules**: {{ServiceDown}} chặn {{HighLatency}}, {{HighErrorRate}} của service đó. {{JVMHighGCPause}} chặn {{HighLatency}} (GC là root cause, latency là symptom). Giảm noise 60-70%.
+- **severity routing**: {{critical}} → PagerDuty (page, escalate 5p), {{warning}} → Slack (ack 15p), {{info}} → email daily digest (không interrupt).
+
+### Adaptive Threshold (Prometheus)
+~~~promql
+# Baseline seasonal: trung bình theo giờ trong ngày, ngày trong tuần (tuần trước)
+# Latency p99 baseline
+avg_over_time(
+  histogram_quantile(0.99, sum by (le, service) (rate(http_server_requests_seconds_bucket{service="$service"}[5m])))
+  [1w:1h]  # 1 tuần, step 1 giờ
+) -> baseline_p99_latency
+
+# Độ lệch chuẩn
+stddev_over_time(
+  histogram_quantile(0.99, sum by (le, service) (rate(http_server_requests_seconds_bucket{service="$service"}[5m])))
+  [1w:1h]
+) -> stddev_p99_latency
+
+# Ngưỡng động: baseline + 3σ
+# Alert khi current > baseline + 3 * stddev
+# Prometheus recording rule (chạy mỗi 5p)
+groups:
+- name: adaptive-thresholds
+  interval: 5m
+  rules:
+  - record: service:latency:p99:baseline
+    expr: avg_over_time(service:latency:p99:5m[1w:1h])
+  - record: service:latency:p99:stddev
+    expr: stddev_over_time(service:latency:p99:5m[1w:1h])
+  - record: service:latency:p99:upper_bound
+    expr: service:latency:p99:baseline + 3 * service:latency:p99:stddev
+
+# Alert rule
+- alert: HighLatencyAdaptive
+  expr: service:latency:p99:5m > service:latency:p99:upper_bound
+  for: 2m
+  labels:
+    severity: critical
+  annotations:
+    summary: "Latency p99 {{ $value | humanizeDuration }} vượt ngưỡng động (baseline + 3σ)"
+    description: "Baseline: {{ service:latency:p99:baseline | humanizeDuration }}, Upper bound: {{ service:latency:p99:upper_bound | humanizeDuration }}"
+~~~
+- **Seasonal baseline**: traffic ban ngày cao, ban đêm thấp → ngưỡng tĩnh ban ngày báo động giả, ban đêm bỏ sót. Baseline theo giờ (1h step) trong 1 tuần capture pattern.
+- **3σ rule**: giả định phân phối chuẩn, 99.7% giá trị trong baseline ± 3σ. Vượt upper bound = bất thường thực sự.
+- **Predict linear**: {{predict_linear(metric[1h], 300)}} dự báo 5 phút tới, alert sớm trước khi vượt ngưỡng.
+
+### Notification Routing Matrix
+| Severity | Kênh | Escalation | Acknowledge | Auto-resolve | Ví dụ alert |
+|---|---|---|---|---|---|
+| **P1 Critical** | PagerDuty (SMS, Call, Push) | 5p → 10p → 20p → manager | Bắt buộc (5p) | Không | ServiceDown, JVMHighGCPause, HighErrorRateAdaptive, DatabaseDown |
+| **P2 Warning** | Slack thread (channel #alerts-warning) | 15p → 30p → 1h → lead | Khuyến khích (15p) | 1h | HighLatencyAdaptive (warning), ThreadPoolQueueHigh, HeapOldGenHigh |
+| **P3 Info** | Email daily digest (06:00) | Không | Không | 24h | LowTraffic, NewDeployment, ConfigChange |
+| **Noise** | Chỉ log (Loki/Elasticsearch) | Không | Không | Không | CPU > 80% (no inhibition), transient GC spike |
+
+### Synthetic Canary (Blackbox Prober)
+~~~yaml
+# blackbox.yml (Prometheus Blackbox Exporter)
+modules:
+  http_health:
+    prober: http
+    timeout: 10s
+    http:
+      valid_status_codes: [200]
+      method: GET
+      headers:
+        User-Agent: "Synthetic-Canary/1.0"
+      tls_config:
+        insecure_skip_verify: false
+  http_payment_api:
+    prober: http
+    timeout: 15s
+    http:
+      valid_status_codes: [200, 201]
+      method: POST
+      headers:
+        Content-Type: "application/json"
+        User-Agent: "Synthetic-Canary/1.0"
+      body: '{"amount": 10000, "currency": "VND"}'
+
+# prometheus.yml scrape config
+scrape_configs:
+- job_name: 'blackbox-canary'
+  metrics_path: /probe
+  params:
+    module: [http_health, http_payment_api]
+  static_configs:
+  - targets:
+    - https://api.company.com/actuator/health/liveness
+    - https://api.company.com/actuator/health/readiness
+    - https://api.company.com/api/v1/payment
+    labels:
+      service: 'payment-api'
+      env: 'prod'
+      region: 'ap-southeast-1'
+  - targets: [same targets]
+    labels:
+      region: 'us-east-1'
+  - targets: [same targets]
+    labels:
+      region: 'eu-west-1'
+  relabel_configs:
+  - source_labels: [__address__]
+    target_label: __param_target
+  - source_labels: [__param_module]
+    target_label: module
+  - target_label: __address__
+    replacement: blackbox-exporter:9115
+
+# Alert rule cho synthetic canary
+- alert: SyntheticCanaryFailed
+  expr: |
+    probe_success{job="blackbox-canary", service="payment-api"} == 0
+    or probe_http_duration_seconds{job="blackbox-canary", service="payment-api"} > 2
+    or probe_http_status_code{job="blackbox-canary", service="payment-api"} != 200
+  for: 1m
+  labels:
+    severity: critical
+  annotations:
+    summary: "Synthetic canary failed for {{ $labels.service }} in {{ $labels.region }}"
+    runbook: "https://runbook.company.com/synthetic-canary-failed"
+~~~
+- **3 region**: canary từ ap-southeast-1, us-east-1, eu-west-1 → phát hiện regional outage, DNS issue, CDN issue.
+- **End-to-end**: đi qua DNS, TLS, ALB, WAF, Service, DB → bắt được lỗi mà internal metric không thấy (ví dụ: ALB 502, WAF block, cert expired).
+- **Frequency 30s**: đủ mịn để MTTD < 1 phút cho blackbox failure.
+- **Multi-endpoint**: {{/health/liveness}} (infra), {{/health/readiness}} (app), {{/api/payment}} (business flow).
+
+### Bảng trade-off
+| Cách | Lợi | Rủi |
+|---|---|---|
+| JVM golden signals | Bắt được root cause JVM (GC, heap, thread) | Cần Micrometer + Prometheus JMX exporter setup |
+| Correlation + inhibition | Giảm noise 60-70%, 1 incident thay 20 alert | Cần thiết kế label nhất quán (service, cluster) |
+| Adaptive threshold | Ít false positive hơn ngưỡng tĩnh | Cần dữ liệu lịch sử 1-2 tuần, cold start baseline |
+| Notification routing | On-call không bị bombard, P1 luôn page | Cần định nghĩa rõ severity, runbook cho từng alert |
+| Synthetic canary | Phát hiện lỗi end-to-end (DNS, LB, cert) | Tốn chi phí probe, false positive nếu probe flaky |
+
+### Lỗi hay gặp
+- **Label không nhất quán**: service tên khác nhau giữa metric (payment-api vs payment_service) → correlation fail, inhibition fail. Chuẩn hoá label {{service}}, {{cluster}}, {{env}} mọi exporter.
+- **Adaptive threshold cold start**: deploy service mới không có baseline 1 tuần → alert không fire hoặc fire toàn false positive. Warm-up: dùng ngưỡng tĩnh 1 tuần đầu, rồi chuyển adaptive.
+- **Inhibition rule quá mạnh**: {{ServiceDown}} inhibit {{HighErrorRate}} nhưng {{HighErrorRate}} có thể là nguyên nhân *gây ra* ServiceDown (cascade). Chỉ inhibit khi chắc chắn symptom.
+- **Synthetic canary flaky**: probe timeout do network blip → alert P1 giả. {{for: 1m}} + multi-region consensus (2/3 region fail mới alert).
+- **Notification routing thiếu runbook**: PagerDuty page không có runbook link → on-call mò, MTTR tăng. Mọi alert P1/P2 bắt buộc có {{runbook}} annotation.
+- **JVM metric thiếu**: không cài Micrometer + JMX exporter → không có {{jvm_gc_pause_seconds}}, {{jvm_memory_used_bytes}}, {{executor_queue_size}} (custom).
+
+### Ví dụ đời thực
+Triệu chứng: 50 service, 8 on-call. Alert 200/ngày, precision 12% (chỉ 24 alert dẫn tới hành động). P1 MTTD 45 phút (alert firing nhưng bị chìm trong noise). On-call burnout, 3 người nghỉ trong 6 tháng.
+
+Điều tra: (1) Alert chỉ ngưỡng tĩnh CPU > 80%, Memory > 85% — không có JVM signal. (2) Mỗi sự cố sinh 15-20 alert (HighLatency, HighErrorRate, HighCPU, HighGC, ThreadPoolQueue, HeapOldGen) — không correlation. (3) Ngưỡng tĩnh: ban ngày traffic cao → CPU 85% bình thường, ban đêm traffic thấp → CPU 85% bất thường. (4) Tất cả alert gửi PagerDuty — on-call bị đập chuông liên tục. (5) Không synthetic canary — regional outage ALB 30 phút mới phát hiện qua user report.
+
+Cách xử lý:
+- Thêm JVM golden signals: GC pause p99, heap old gen, thread pool queue (custom executor_queue_size), GC pause p99 (Micrometer + JMX exporter).
+- Alertmanager correlation: {{group_by: [service, cluster]}}, {{inhibit_rules}}: ServiceDown inhibit symptom, JVMHighGCPause inhibit HighLatency.
+- Adaptive threshold: recording rule baseline + 3σ cho latency, error rate, GC pause (1 tuần lịch sử).
+- Notification routing: P1→PagerDuty (escalate 5p), P2→Slack (ack 15p), P3→email digest 06:00, noise→log only.
+- Synthetic canary: Blackbox exporter 3 region, 3 endpoint, 30s interval, multi-region consensus.
+
+Kết quả đo được: Alert/ngày 200 → 40 (-80%). Precision 12% → 65%. MTTD P1 45 phút → 4 phút. On-call burnout index (survey) từ 8.2/10 xuống 3.5/10. Regional ALB outage phát hiện 30s qua synthetic canary (trước user report 30 phút).
+
+### Trả lời mẫu khi phỏng vấn
+Alert fatigue không phải do alert nhiều, mà do alert **không thông minh**. Tôi thiết kế 5 tầng: (1) **JVM Golden Signals**: thêm GC pause p99, heap old gen, thread pool queue (custom executor_queue_size) vào 4 golden signals gốc — CPU/memory không đủ vì cao có thể do GC, thread exhausted. (2) **Correlation + Inhibition**: Alertmanager {{group_by [service, cluster]}}, {{inhibit_rules}}: ServiceDown chặn symptom, JVMHighGCPause chặn HighLatency — 20 alert gộp thành 1 incident. (3) **Adaptive Threshold**: baseline seasonal (1 tuần, hourly) + 3σ cho latency, error rate, GC pause — ngưỡng tĩnh ban ngày báo động giả, ban đêm bỏ sót. (4) **Notification Routing**: P1→PagerDuty (escalate 5p), P2→Slack (ack 15p), P3→email digest, noise→log only — on-call không bị bombard. (5) **Synthetic Canary**: Blackbox exporter 3 region, 30s, multi-endpoint (health + business API), consensus 2/3 region — phát hiện ALB/DNS/cert outage trước user. Kết quả: alert 200→40/ngày, precision 12→65%, MTTD P1 45p→4p, on-call burnout giảm 60%. Trade-off: cần Micrometer/JMX setup, label governance, 1 tuần baseline warm-up, synthetic probe cost, nhưng ROI qua velocity và retention on-call rất lớn.
+
+> Senior tip: Đừng alert trên **nguyên nhân** (CPU, memory) — hãy alert trên **triệu chứng người dùng cảm nhận** (latency, error rate) và **triệu chứng JVM báo trước** (GC pause, heap old gen, thread queue). Inhibition rule: {{root_cause inhibits symptom}} (GC pause inhibits latency). Adaptive threshold: 1 tuần dữ liệu tối thiểu, cold start dùng static threshold. Synthetic canary: end-to-end, multi-region, business flow — internal metric không thấy ALB 502, WAF block, cert expired. Và quan trọng nhất: **mỗi alert P1/P2 phải có runbook link** — page không runbook là noise.
+
+`,
+  follow: [
+    'Adaptive threshold baseline 1 tuần: service mới deploy (0 lịch sử) bạn xử lý ra sao? Và service có pattern thay đổi đột ngột (Black Friday) thì baseline lệch như thế nào?',
+    'Correlation inhibition: JVMHighGCPause inhibit HighLatency — nhưng nếu GC pause cao VÀ có memory leak (heap old gen tăng) thì inhibition có che mất memory leak alert không?',
+    'Synthetic canary consensus 2/3 region: region chính (ap-southeast-1) fail, 2 region phụ pass (do routing khác) — bạn detect regional outage thế nào?'
+  ],
+  tags: ['Observability', 'Alerting', 'Golden Signals', 'JVM', 'GC', 'Thread Pool', 'Correlation', 'Inhibition', 'Adaptive Threshold', 'Notification Routing', 'Synthetic Canary', 'Blackbox', 'Senior']
+}
+,
+  {
+    id: 'devops-243',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Monorepo Java 60 module, CI trung bình 25 phút mỗi pull request. Khi lập trình viên chỉ sửa một module, toàn bộ repository vẫn được build lại, cả 3000 thử nghiệm chạy tuần tự, và các giai đoạn kiểm tra (lint, thử nghiệm đơn vị, thử nghiệm tích hợp, quét bảo mật, đóng gói) chờ nhau theo thứ tự. Bạn thiết kế lại pipeline CI thế nào để rơi xuống dưới 10 phút, và vì sao không nên chỉ bật --parallel mà không đo đồ thị phụ thuộc module?',
+    a: `**Tóm tắt:** CI monorepo Java chậm vì build lại hết mọi module, chạy đầy đủ bộ test trên mỗi thay đổi nhỏ, và các giai đoạn chạy tuần tự. Giảm xuống dưới 10 phút bằng: chỉ build module bị ảnh hưởng qua {{git diff}} và đồ thị phụ thuộc module; cache Maven/Gradle theo hash file khóa thay vì theo nhánh; chia bộ test thành shard theo thời lượng lịch sử, chạy song song trên nhiều agent; chạy các giai đoạn CI song song; hủy lần chạy cũ khi commit mới trên cùng nhánh. Trade-off: cần nhiều agent CI và duy trì danh sách thử nghiệm flaky, nhưng vòng phản hồi developer rút gấp ba lần.
+
+### Hiểu nhanh
+Hãy hình dung một xưởng xe hơi có sáu mươi bộ phận lắp ráp. Nếu đổi một chiếc đèn hậu mà xưởng lắp lại toàn bộ xe từ đầu, mỗi xe mất mấy giờ. Cách đúng: chỉ lắp lại bộ phận đèn hậu và những bộ phận phụ thuộc vào nó, còn các bộ phận khác dùng thành phẩm đã lắp trước (cache). Nhiều công nhân làm việc song song trên các bàn làm việc riêng (shard), và kho phụ tùng (cache dependency) không phải nhập lại từ nhà ngoài mỗi sáng. Nếu đám đông công nhân vào cùng một bàn làm việc (--parallel mù quáng) thì họ va chạm nhau, chẳng nhanh hơn.
+
+### Thuật ngữ
+- **Monorepo**: nhiều module Java nằm trong một repository Git duy nhất.
+- **Module**: phần tách của dự án (ví dụ payment-api, order-api), có file build riêng (pom.xml hoặc build.gradle).
+- **{{git diff}}**: lệnh Git liệt kê tệp nào thay đổi giữa hai bản commit.
+- **Đồ thị phụ thuộc module**: ánh xạ module A phụ thuộc module B, để biết sửa module A thì phải kiểm tra module B.
+- **Cache key**: giá trị băm xác định bản cache còn hợp lệ; hash file khóa không đổi thì tái sử dụng cache.
+- **Shard**: một phần của bộ test được tách ra để chạy trên một agent CI riêng.
+- **Concurrency group**: chỉ một lần chạy CI được xử lý trên cùng một nhánh tại một thời điểm; commit mới hủy lần chạy cũ.
+- **Artifact**: sản phẩm build (jar, image) được tái sử dụng cho các module không thay đổi.
+
+### Cơ chế tối ưu CI
+1. Commit push lên nhánh tính năng → CI khởi tạo.
+2. Chạy {{git diff --name-only origin/main...HEAD}} (hoặc dùng GitHub API changed-files trong Actions) để biết tệp nào thay đổi.
+3. Ánh xạ tệp thay đổi sang module qua đồ thị phụ thuộc; chỉ build module đó và module nào phụ thuộc vào nó (ví dụ {{mvn -pl payment -am}}).
+4. Module không liên quan dùng artifact đã build từ lần trước.
+5. Cache thư mục ~/.m2 hoặc Gradle home với cache key = băm của pom.xml/build.gradle và file khóa. Hash không đổi → cache hit, không tải dependency lại.
+6. Chia bộ test đơn vị thành nhiều shard cân bằng theo thời lượng chạy lịch sử (ví dụ shard 1 = 15 phút, shard 2 = 14 phút), chạy mỗi shard trên một agent.
+7. Các giai đoạn CI (lint, đơn vị, tích hợp, quét bảo mật, đóng gói) chạy song song, không chờ thứ tự.
+8. Commit mới trên cùng nhánh hủy lần chạy CI cũ (concurrency group) để không xử lý mã lỗi thời.
+
+~~~seq
+title: CI tối ưu cho monorepo Java
+actors: Commit | Git | Mod A | Mod B | Shard | Reg
+Commit -> Git:push code, git diff
+Git -> Mod A:xác định module A bị ảnh hưởng
+Git -> Mod B:xác định module B phụ thuộc A
+Mod A -> Mod A:build + test đơn vị
+Mod B -> Mod B:build + test đơn vị
+Mod A -> Shard:chạy test liên quan A
+Mod B -> Shard:chạy test liên quan B
+Shard -> Reg:artifact cache, push nếu đổi
+~~~
+
+### Bảng trade-off
+| Cách làm | Lợi ích | Rủi ro |
+|---|---|---|
+| Chỉ build module thay đổi | CI ngắn gọn, ít tải bản dựng | Sai ánh xạ module → bỏ sót test cần chạy |
+| Cache theo hash file khóa | Cache hit cao, không tải dependency lại | File khóa thay đổi liên tục → cache miss |
+| Chia test shard | Thời gian giảm gần tuyến tính với agent | Cần nhiều agent; shard lệch kéo dài pipeline |
+| Các giai đoạn chạy song song | Tổng thời gian bằng giai đoạn chậm nhất | Lỗi ở giai đoạn muộn chỉ biết sau khi chạy xong |
+| Hủy chạy cũ khi commit mới | Không xử lý mã lỗi thời | Chỉ dùng cho kiểm tra pull request, không dùng cho triển khai sản xuất |
+
+### Khi nào áp dụng
+- Repository đơn chứa nhiều module Java (trên hai mươi module);
+- Thời gian CI trên 10 phút, nhiều pull request mỗi ngày;
+- Các module có phụ thuộc rõ ràng và build được riêng lẻ.
+
+### Lỗi hay gặp
+1. **Chỉ bật {{--parallel}} mà không đo đồ thị phụ thuộc**: module A và B cùng phụ thuộc module C, chạy song song A+B trong khi C chưa xong thì CPU chờ đợi, thời gian tổng không giảm. Cách tránh: vẽ đồ thị phụ thuộc, chỉ chạy song song module không phụ thuộc lẫn nhau.
+2. **Cache key chứa timestamp của mã tạo ra**: hash thay đổi mỗi bản dựng → cache miss, CI chẳng khác cold start. Cách tránh: cố định timestamp bản dựng hoặc loại bỏ timestamp khỏi mã tạo ra.
+3. **Shard không cân bằng theo thời lượng**: một shard có hai nghìn thử nghiệm ngắn, shard kia hai mươi thử nghiệm chạy 10 phút → pipeline chờ shard chậm. Cách tránh: chia shard theo tổng thời gian chạy lịch sử của từng lớp test, không theo số lượng.
+4. **Hủy chạy cũ trên pipeline triển khai sản xuất**: có thể dừng triển khai đang chạy. Cách tránh: chỉ dùng concurrency group cho kiểm tra pull request, không dùng cho triển khai sản xuất.
+5. **Thử nghiệm flaky tích tụ trong shard**: một thử nghiệm lỗi thỉnh thoảng làm toàn bộ shard fail. Cách tránh: tách flaky ra bộ riêng, auto-retry hai lần, sửa nguyên nhân hàng tuần.
+
+### Ví dụ đời thực
+Triệu chứng: một đơn vị tài chính có monorepo sáu mươi module Java, CI trung bình 25 phút mỗi pull request. Lập trình viên sửa một dòng trong module thanh toán, CI vẫn build lại sáu mươi module và chạy đầy đủ ba nghìn thử nghiệm tuần tự; giai đoạn kiểm tra chờ quét bảo mật xong mới đóng gói. Lập trình viên phải chờ nửa giờ mới biết kết quả.
+
+Điều tra: (1) mỗi bản dựng cold start tải lại khoảng bốn trăm MB dependency vì cache theo nhánh; (2) ba nghìn thử nghiệm chạy tuần tự trên một agent; (3) các giai đoạn kiểm tra chờ nhau theo thứ tự, tổng cộng 25 phút; (4) không có cơ chế tách thử nghiệm flaky, mỗi lần lỗi lại chạy lại toàn bộ.
+
+Nguyên nhân gốc: không tách biệt module bị ảnh hưởng, không cache theo file khóa, không chia shard thử nghiệm, và các giai đoạn chạy tuần tự.
+
+Cách xử lý:
+- Chỉ build module thanh toán và module phụ thuộc (khoảng năm module) qua {{mvn -pl payment -am}};
+- Cache ~/.m2 với khóa là băm pom.xml và file khóa Gradle;
+- Chia ba nghìn thử nghiệm thành tám shard theo thời lượng lịch sử, chạy trên tám agent;
+- Chạy lint, đơn vị, tích hợp, quét, đóng gói song song;
+- Thiết lập concurrency group cho nhánh tính năng.
+
+Kết quả đo được: CI p95 từ 25 phút xuống 7 phút (pull request nhỏ 3 phút, lớn 11 phút), tỷ lệ cache hit dependency 85%, số lần build toàn bộ repository giảm 90%. Vòng phản hồi lập trình viên rút từ 25 phút xuống 7 phút; chi phí agent CI tăng 40% nhưng tiết kiệm hàng trăm giờ người mỗi tháng.
+
+### Trả lời mẫu khi phỏng vấn
+CI 25 phút trên monorepo Java không thể chấp nhận được. Tôi đo từng giai đoạn: build 12 phút, thử nghiệm 10 phút (trong đó thử nghiệm flaky gây lại 4 phút), chi phí 3 phút. Giải pháp năm tầng: dùng {{git diff}} và đồ thị phụ thuộc module chỉ build module bị ảnh hưởng cùng module phụ thuộc (ví dụ {{mvn -pl module -am}}); cache Maven/Gradle với khóa là băm file pom.xml/build.gradle và file khóa, bản dựng tiếp theo tái sử dụng dependency; chia bộ test thành shard theo thời lượng chạy lịch sử, mỗi shard chạy trên một agent riêng; chạy các giai đoạn CI song song; hủy lần chạy cũ khi commit mới trên cùng nhánh. Kết quả p95 từ 25 phút xuống 7 phút, cache hit dependency 85%. Trade-off: cần nhiều agent CI và duy trì danh sách thử nghiệm flaky, nhưng vòng phản hồi rút gấp ba lần. Tôi cũng nhấn mạnh không nên bật --parallel mà không đo đồ thị phụ thuộc, vì module chờ nhau khiến CPU bỏ trong chỗ chờ và thời gian tổng không giảm.
+
+> Senior tip: luôn có bằng chứng số trước khi cải tiến: thời gian build, thời gian thử nghiệm, tỷ lệ cache hit, tỷ lệ thử nghiệm flaky, thời gian CPU chờ đợi. Mỗi con số chỉ ra nghẽn thực sự. Tách thử nghiệm flaky ra bộ riêng là thắng nhanh nhất — không cần mua công cụ, công sức thấp, tác động lớn. Phân phối test theo thời lượng lịch sử cho shard, không theo số lượng. Nếu dùng Gradle Enterprise, hãy bật predictive test selection cho monorepo lớn; nếu không, script {{git diff}} cộng với đồ thị phụ thuộc module đã mang phần lớn lợi ích.
+`,
+    follow: [
+      'Predictive test selection có thể bỏ sót thử nghiệm tích hợp chạm cơ sở dữ liệu (không có đồ thị gọi hàm): bạn xử lý ra sao?',
+      'Cache dependency trên kho lưu trữ tự host: khóa cache gồm gì để tránh va chạm giữa nhánh và pull request?',
+      'Test sharding theo thời lượng lịch sử: thử nghiệm mới chưa có lịch sử chia ra sao? Shard lệch (một shard chậm kéo toàn bộ pipeline) xử lý thế nào?'
+    ],
+    tags: ['CI/CD', 'Monorepo', 'Maven', 'Gradle', 'Cache dependency', 'Git diff', 'Test sharding', 'Concurrency group'],
+    refs: [
+      { type: 'doc', title: 'Maven guides', url: 'https://maven.apache.org/guides/' },
+      { type: 'doc', title: 'Gradle guides', url: 'https://gradle.org/guides/' }
+    ]
+  },
+  {
+    id: 'devops-244',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Image Spring Boot của team chạy dưới user root, dùng JDK đầy đủ khoảng 450 MB, có shell và chưa bao giờ được quét lỗ hổng. Sau khi dịch vụ bảo mật báo CVE Critical trong gói hệ điều hành của image base, team mất ba tuần mới build lại mọi image. Bạn chọn image base Java cho production và cấu hình container chạy an toàn thế nào? Khi image base bị CVE Critical, quy trình tự động từ phát hiện đến triển khai lại sản xuất chạy như thế nào, và làm sao đảm bảo image chạy trên sản xuất chính là image đã được quét?',
+    a: `**Tóm tắt:** Production chỉ cần JRE, không cần JDK (trình biên dịch javac và công cụ build). Chọn base image tối giản (distroless JRE hoặc JRE trên Debian cắt bớt gói hệ điều hành), chạy user non-root, hệ thống tệp chỉ đọc, từ chối đặc quyền kernel, không có shell. Image được quét lỗ hổng trong CI (Trivy chặn CVE Critical/Cao có bản vá), gắn theo digest bất biến (mã băm sha256), và promote cùng một digest qua môi trường. Base image được theo dõi tự động: Dependabot/Renovate mở PR nâng digest khi bản vá ra, CI rebuild, quét lại, và triển khai lại. Debug sản xuất không ssh vào container (không có shell) mà dùng Actuator hoặc container tạm kèm JDK.
+
+### Hiểu nhanh
+Image sản xuất giống thùng chứa hàng hóa: chỉ để những thứ thực sự cần (JRE và ứng dụng), không để công cụ thừa (shell, trình quản lý gói, compiler) mà kẻ tấn công có thể sử dụng sau khi chiếm container. Base image giống xe tải chứa hàng: nếu xe tải bị lỗi (CVE trong gói hệ điều hành), phải gọi recalls toàn bộ lixe dùng xe đó (rebuild mọi image) và đổi xe mới. Vì vậy việc chọn base image và quy trình vá base image quan trọng không kém việc viết mã ứng dụng.
+
+### Thuật ngữ
+- **Base image**: image nền tảng bắt đầu trong Dockerfile, chứa hệ điều hành tối thiểu và runtime.
+- **Multi-stage build**: nhiều lệnh {{FROM}} trong một Dockerfile; giai đoạn sau chỉ copy kết quả cần thiết từ giai đoạn trước.
+- **Layered jar**: jar Spring Boot kèm file {{layers.idx}} mô tả cách tách thành các lớp dependencies, spring-boot-loader, snapshot-dependencies, application.
+- **Non-root user**: user không phải root trong container, giảm nguy hiểm nếu container bị thoát ra host.
+- **Read-only root filesystem**: hệ thống tệp gốc của container không ghi được; ứng dụng chỉ ghi vào thư mục được kích hoạt (ví dụ {{/tmp}}).
+- **Drop capabilities**: từ chối đặc quyền kernel của container (ví dụ chặn thực thi tính năng quản trị).
+- **Digest (sha256)**: mã băm định danh duy nhất nội dung image; không thể thay đổi sau khi có, khác với tag có thể bị ghi đè.
+- **Immutable tag**: cấu hình registry cấm ghi đè một tag đã tồn tại.
+- **Trivy**: công cụ quét lỗ hổng (CVE) trong image container và hệ thống tệp.
+- **Dependabot / Renovate**: công cụ tự động mở PR nâng phiên bản dependency và image base khi bản mới ra.
+- **Ephemeral container**: container tạm gắn vào Pod đang chạy để debug (ví dụ {{kubectl debug}}).
+
+### Cơ chế xây image an toàn
+1. Giai đoạn build (JDK đầy đủ): build Spring Boot, tách layered jar bằng {{-Djarmode=tools}}.
+2. Giai đoạn chạy (distroless JRE): copy các lớp theo thứ tự ít thay đổi nhất trước (dependencies, loader, snapshot-dependencies, application), rồi jar ứng dụng.
+3. Chạy user non-root (ví dụ UID 65532), hệ thống tệp chỉ đọc, từ chối tất cả đặc quyền kernel, không có shell.
+4. CI: build image, quét bằng Trivy → thất bại nếu CVE Critical/Cao có bản vá; push gắn tag git SHA và ghi digest.
+5. Dependabot/Renovate theo dõi digest image base, mở PR nâng digest khi bản vá ra.
+6. Promote cùng digest qua DEV → SIT → PROD (build một lần, triển khai nhiều lần).
+7. Image base có CVE mới: quét định kỳ phát hiện → PR nâng digest → rebuild → quét lại → promote.
+8. Debug sản xuất: không ssh vào container (không shell) → dùng Actuator (thống kê luồng, heap dump) trên cổng quản trị, hoặc container tạm kèm JDK gắn vào Pod.
+
+~~~seq
+title: Chu kỳ bảo mật image base Java
+actors: Dev | CI | Tri | Dep | Reg | Prod
+Dev -> CI:push code
+CI -> Tri:quét image mới
+Tri -> CI:CVE Critical có bản vá
+CI -> Reg:push SHA + digest
+Dep -> CI:mở PR nâng base image
+CI -> Prod:promote cùng digest
+~~~
+
+~~~dockerfile
+# Giai đoạn build
+FROM eclipse-temurin:21-jdk AS build
+WORKDIR /src
+COPY pom.xml ./
+RUN --mount=type=cache,target=/root/.m2 ./mvnw -q dependency:go-offline
+COPY src src
+RUN ./mvnw -q package -DskipTests
+RUN java -Djarmode=tools -jar target/*.jar extract --layers --launcher --destination /out
+
+# Giai đoạn chạy: distroless, non-root, chỉ đọc
+FROM gcr.io/distroless/java21-debian12:nonroot
+WORKDIR /app
+COPY --from=build /out/dependencies/ ./
+COPY --from=build /out/spring-boot-loader/ ./
+COPY --from=build /out/snapshot-dependencies/ ./
+COPY --from=build /out/application/ ./
+USER 65532:65532
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=70", "org.springframework.boot.loader.launch.JarLauncher"]
+~~~
+
+~~~yaml
+securityContext:
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  capabilities:
+    drop: ["ALL"]
+~~~
+
+~~~yaml
+version: 2
+updates:
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      base-image:
+        patterns:
+          - "eclipse-temurin"
+          - "gcr.io/distroless"
+~~~
+
+### Bảng trade-off
+| Cách làm | Lợi ích | Rủi ro |
+|---|---|---|
+| Distroless JRE | Image nhỏ, ít CVE hệ điều hành, không có shell | Không debug trực tiếp, cần Actuator hoặc container tạm |
+| Non-root + chỉ đọc + drop đặc quyền | Giảm bề mặt tấn công, hạn chế thoát container | Ứng dụng cần ghi tệp phải dùng thư mục kích hoạt ({{/tmp}}) |
+| Quét Trivy trong CI | Chặn image có CVE Critical/Cao trước khi triển khai | CVE công bố sau khi build sẽ không bị phát hiện lúc đó |
+| Nâng base image tự động | Base image luôn có bản vá gần nhất | PR nâng digest liên tục cần review và tái thử nghiệm |
+| Digest bất biến | Triển khai chính xác, rollback chính xác | Không thể sửa lỗi hụt tag, phải build image mới |
+
+### Khi nào áp dụng
+- Image container chạy ứng dụng Java trên sản xuất;
+- Yêu cầu bảo mật và kiểm toán (PCI, bảo mật thông tin ngân hàng);
+- Cần rollback chính xác và rõ ràng image nào đang chạy.
+
+### Lỗi hay gặp
+1. **Chuyển sang distroless rồi mới phát hiện không có shell, jcmd, jstack đúng lúc cần lấy thread dump giữa sự cố**. Cách tránh: chuẩn bị Actuator (thống kê luồng, heap dump) trên cổng quản trị và quy trình container tạm kèm JDK trước khi sự cố.
+2. **Hệ thống tệp chỉ đọc nhưng ứng dụng ghi heap dump hoặc tệp log vào container**: Pod vượt giới hạn lưu tạm hoặc mất dữ liệu khi xóa container. Cách tránh: gắn thư mục {{/tmp}} hoặc viết tệp vào volum/object storage.
+3. **Chỉ quét CVE lúc build, không quét lại image đang chạy**: CVE công bố sau đó tồn tại trong tháng năm. Cách tránh: quét định kỳ image trong registry và container đang chạy.
+4. **Dùng tag {{latest}}**: không biết sản xuất chạy bản nào, rollback không chính xác. Cách tránh: gắn tag SHA/git, triển khai theo digest, registry cấm ghi đè tag.
+5. **Base image CVE không được vá kịp**: lỗ hổng hệ điều hành tồn tại dài lâu. Cách tránh: Dependabot/Renovate mở PR hàng tuần, nhóm bảo mật phê duyệt nhanh.
+
+### Ví dụ đời thực
+Triệu chứng: dịch vụ thanh toán Spring Boot dùng image {{eclipse-temurin:21-jdk}} khoảng 480 MB, chạy user root, có shell, chưa quét. Dịch vụ bảo mật báo CVE Critical trong gói hệ điều hành của image base; team mất ba tuần mới build lại mọi image. Mỗi khi scale-out, kéo image mất khoảng 45 giây trên node mới.
+
+Điều tra: lệnh {{docker history}} và {{syft}} thấy lớp JDK và nhiều gói apt chiếm phần lớn dung lượng; runtime thực tế chỉ cần chạy jar Spring Boot. Image không gắn digest, team không biết sản xuất chạy bản nào.
+
+Nguyên nhân gốc: dùng JDK đầy đủ cho production mang theo compiler và nhiều gói hệ điều hành không cần thiết; thiếu quy trình quét và vá base image định kỳ.
+
+Cách xử lý:
+1. Chuyển Dockerfile sang multi-stage: giai đoạn build dùng JDK đầy đủ tạo jar và tách lớp; giai đoạn chạy dùng distroless JRE.
+2. Bật Actuator trên cổng quản trị (thống kê luồng, heap dump) và quy trình {{kubectl debug}} với container tạm kèm JDK.
+3. Thêm Trivy vào CI: chặn CVE Critical/Cao có bản vá.
+4. Dependabot nâng digest base image hàng tuần; CI rebuild, quét lại, promote cùng digest.
+5. Registry cấm ghi đè tag (immutable tag).
+
+Kết quả đo được: kích thước image từ 480 MB xuống khoảng 145 MB, thời gian kéo khi scale-out từ 45 giây xuống 12 giây. Số CVE hệ điều hành giảm từ 62 xuống 3 (không còn Critical/Cao); số CVE thuộc thư viện jar giữ nguyên và được theo dõi riêng. Khi CVE mới trong base image được công bố, Dependabot mở PR tự động, CI rebuild và triển khai lại trong vòng hai giờ. Kiểm toán bảo mật pass vì biết chính xác image nào chạy trên sản xuất qua digest.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không dùng image JDK đầy đủ cho production vì nặng và mang công cụ, gói hệ điều hành không cần thiết, bề mặt lỗ hổng lớn. Với Spring Boot tôi dùng multi-stage: build bằng JDK đầy đủ, chạy bằng distroless JRE, user non-root, hệ thống tệp chỉ đọc, từ chối đặc quyền kernel, không shell. Image được quét Trivy trong CI (chặn CVE Critical/Cao có bản vá), gắn theo digest bất biến, promote cùng digest qua môi trường. Base image được theo dõi tự động: Dependabot mở PR nâng digest khi bản vá ra, CI rebuild và triển khai lại. Debug sản xuất dùng Actuator trên cổng quản trị hoặc container tạm kèm JDK, không ssh vào container. Trong thực tế, chuyển dịch vụ thanh toán sang image này giảm kích thước từ 480 MB xuống 145 MB, CVE hệ điều hành từ 62 xuống 3, và khi CVE mới xuất hiện, quy trình tự động hoàn tất trong hai giờ.
+
+> Senior tip: hãy chia thành hai con số khi nói chuyện với nhóm bảo mật: CVE của image base (giải quyết bằng chọn base image và rebuild định kỳ) và CVE của thư viện jar (giải quyết bằng nâng phiên bản thư viện). Đừng để ai nghĩ "đổi sang distroless là xong". Cứ mỗi tuần, Dependabot/Renovate nên mở PR nâng digest base image; nhóm bảo mật phê duyệt nhanh để CVE không tồn tại trong tháng năm.
+`,
+    follow: [
+      'Làm sao lấy thread dump từ container distroless khi không có shell và không có jcmd?',
+      'Vì sao một thư viện native chạy tốt trên Debian nhưng báo lỗi thiếu thư viện trên Alpine?',
+      'Registry cấm ghi đè tag (immutable tag): khi cần sửa lỗi hụt tag, bạn xử lý ra sao?'
+    ],
+    tags: ['Docker', 'Distroless', 'Non-root', 'CVE', 'Trivy', 'Digest', 'Dependabot', 'Supply chain'],
+    refs: [
+      { type: 'doc', title: 'Distroless base images', url: 'https://github.com/GoogleContainerTools/distroless' },
+      { type: 'doc', title: 'Trivy vulnerability scanner', url: 'https://trivy.dev/' }
+    ]
+  },
+  {
+    id: 'devops-245',
+    topic: 'devops',
+    level: 'lead',
+    q: 'Hệ thống có consumer Kafka xử lý hoá đơn và job settlement chạy mỗi nửa đêm. Hôm qua job settlement thất bại lặng lẽ, team chỉ biết khi khách hàng phàn nàn sáng hôm sau; consumer lag tăng lên 200.000 message mà không có cảnh báo. Bạn thiết kế cảnh báo cho xử lý nền thế nào, chọn bốn golden signals phù hợp, và làm sao không gây mệt mỏi cho on-call?',
+    a: `**Tóm tắt:** Cảnh báo xử lý nền (batch/Kafka consumer) khác cảnh báo API HTTP vì không có request/response trực tiếp. Điều chỉnh bốn golden signals: độ trễ xử lý (message chờ trong consumer lag), tỷ lệ lỗi (job thất bại), throughput (bản ghi xử lý mỗi phút), và saturation (consumer lag, hàng chờ thread pool, kết nối DB). Giảm mệt mỏi bằng inhibition rule (gộp cảnh báo liên quan thành một sự cố), routing theo mức độ (trang bị, Slack, email hàng ngày), runbook kèm mọi cảnh báo, và dead man's switch (cảnh báo khi job không chạy đúng lịch).
+
+### Hiểu nhanh
+API HTTP giống quầy thu ngân: khách đến, nhân viên phục vụ ngay, số liệu "khách đợi bao lâu" là ngay cả hiện tại. Xử lý nền giống kho bưu kỹ: hàng vào kho, nhân viên xử lý sau; số liệu quan trọng là "kho hàng đã đầy chưa" (consumer lag), "nhân viên xử lý bao nhiêu bản mỗi giờ" (throughput), "làm sai bao nhiêu bản" (tỷ lệ lỗi), và "kho không nhập hàng trong hai giờ thì gì" (dead man's switch). Nếu chỉ cảnh báo khi kho đã tràn, thì đã muộn.
+
+### Thuật ngữ
+- **Consumer lag**: số message trong chủ đề Kafka mà nhóm consumer chưa xử lý.
+- **Dead letter queue (DLQ)**: hàng đợi chứa message xử lý thất bại nhiều lần, để xử lý lại sau.
+- **Batch job**: công việc chạy theo lịch (ví dụ settlement nửa đêm), không có người dùng trực tiếp chờ.
+- **Dead man's switch**: cảnh báo khi một job không gửi tín hiệu "tôi vẫn chạy" đúng lịch.
+- **Saturation (độ bão hòa)**: mức tài nguyên (hàng chờ, kết nối, lag) gần tràn, dịch vụ sắp chậm hoặc thất bại.
+- **Throughput (luồng lượng)**: số bản ghi/message xử lý mỗi đơn vị thời gian.
+- **Inhibition rule (quy luật ức chế)**: cảnh báo A tắt cảnh báo B khi A là nguyên nhân của B (ví dụ consumer chết tắt tắt cảnh báo lag).
+- **Runbook**: sách hướng dẫn xử lý sự cố kèm mỗi cảnh báo.
+
+### Cơ chế cảnh báo
+1. Chọn bốn golden signals cho xử lý nền: độ trễ xử lý, tỷ lệ lỗi job, throughput, saturation.
+2. Viết quy tắc cảnh báo trên mỗi signal với ngưỡng có ý nghĩa (ví dụ **lag growth rate** > 10.000 message/phút hoặc **lag/throughput ratio** > 15 phút, tỷ lệ lỗi job trên 1%, độ trễ xử lý trên 15 phút).
+3. Áp dụng inhibition rule: consumerDown ức chế consumerLag (nếu consumer chết thì lag tăng là tất nhiên, không cần cảnh báo riêng).
+4. Routing theo mức độ: P1 trang bị ngay (lỗi thanh toán hàng lô), P2 Slack (khắc phục trong giờ làm việc), P3 email hàng ngày (thông tin, không can thiệp).
+5. Dead man's switch: job push timestamp heartbeat lên **Prometheus Pushgateway** (hoặc ghi vào Redis/DB) khi thành công; alert rule so sánh {{time() - last_heartbeat > 2 * schedule_interval}} → cảnh báo P2.
+6. Mọi cảnh báo P1/P2 kèm runbook (liên kết hướng dẫn khắc phục).
+
+~~~seq
+title: Cảnh báo xử lý nền Kafka
+actors: Nguon | Kafka | Cons | Alert | Ops
+Nguon -> Kafka:gửi message
+Kafka -> Cons:consumer lag tăng
+Cons -> Alert:lỗi job hoặc lag vượt ngưỡng
+Alert -> Ops:page P1
+~~~
+
+### Bảng trade-off
+| Cách làm | Lợi ích | Rủi ro |
+|---|---|---|
+| Cảnh báo theo consumer lag tuyệt đối | Biết kho hàng tràn bao nhiêu | Không tính throughput; lag bình thường khi mới khởi động |
+| Cảnh báo theo tỷ lệ lỗi job | Phát hiện job thất bại lặng lẽ | Sai báo nếu job cố ý thất bại và thử lại |
+| Dead man's switch | Phát hiện job không chạy đúng lịch | Bị ảnh hưởng bởi múi giờ, lịch chạy không chính xác |
+| Routing P1/P2/P3 | On-call không bị bom cảnh báo | Cần định nghĩa rõ mức độ và runbook cho mỗi cảnh báo |
+
+### Khi nào áp dụng
+- Hệ thống có consumer Kafka, worker hàng lô, job định kỳ (không có người dùng trực tiếp chờ);
+- Cần SLO cho xử lý nền (ví dụ hoá đơn phải xử lý trong 15 phút);
+- On-call đang nhận quá nhiều cảnh báo không liên quan.
+
+### Lỗi hay gặp
+1. **Chỉ cảnh báo khi consumer lag vượt ngưỡng cao, không theo dõi độ trễ xử lý**: lag tăng do dữ liệu nhiều, nhưng nếu xử lý vẫn kịp thì chưa nhất thiết là sự cố. Cách tránh: cảnh báo kết hợp lag và độ trễ xử lý.
+2. **Không có inhibition rule**: một sự cố (consumer chết) sinh ra mười cảnh báo (lag, timeout, lỗi job, JVM GC...) làm on-call bỏ lỡ cảnh báo quan trọng. Cách tránh: gộp cảnh báo cùng service và cùng nguyên nhân.
+3. **Job chạy thành công nhưng xử lý sai dữ liệu**: cảnh báo không thấy vì exit code là 0. Cách tránh: thêm số liệu nghiệp vụ (số hoá đơn thành công, số giao dịch thất bại) vào cảnh báo.
+4. **Dead man's switch bị ảnh hưởng bởi múi giờ hoặc lịch chạy thay đổi**: cảnh báo giả vào nửa đêm. Cách tránh: thiết lập múi giờ rõ ràng, chỉ cảnh báo sau hai lần lịch bỏ lỡ.
+5. **Consumer group rebalance liên tục làm consumer lag nhảy**: cảnh báo nhấp nháy. Cách tránh: thêm thời gian ổn định (for: 5 phút) trước khi cảnh báo.
+
+### Ví dụ đời thực
+Triệu chứng: hệ thống thanh toán có consumer Kafka xử lý hoá đơn (khoảng 100.000 message mỗi ngày) và job settlement chạy mỗi nửa đêm. Hôm qua job settlement thất bại lặng lẽ (sai cấu hình cơ sở dữ liệu), team chỉ biết khi khách hàng phàn nàn sáng hôm sau; consumer lag tăng lên 200.000 message mà không có cảnh báo.
+
+Điều tra: (1) không có cảnh báo trên việc job thất bại; (2) consumer lag chỉ cảnh báo khi vượt 1 triệu message (quá muộn); (3) không có heartbeat dead man's switch; (4) on-call nhận hơn 120 cảnh báo mỗi ngày trong xử lý nền, phần lớn không liên quan.
+
+Nguyên nhân gốc: thiếu golden signals cho xử lý nền, không có inhibition rule, không có dead man's switch, và routing cảnh báo không phân biệt mức độ.
+
+Cách xử lý:
+- Cảnh báo tỷ lệ lỗi job trên 1%, **lag growth rate > 10.000 msg/phút** hoặc **lag/throughput ratio > 15 phút**, độ trễ xử lý trên 15 phút;
+- Áp dụng inhibition rule (consumer chết ức chế cảnh báo lag);
+- Dead man's switch: job push heartbeat lên Pushgateway/Redis khi thành công, thiếu heartbeat > 2× lịch chạy → cảnh báo P2;
+- Routing: P1 trang bị, P2 Slack, P3 email hàng ngày;
+- Mọi cảnh báo P1/P2 kèm runbook.
+
+Kết quả đo được: phát hiện thất bại trong năm phút thay vì mười giờ, thời gian phát hiện (MTTD) từ mười giờ xuống năm phút, số cảnh báo xử lý nền từ 120 xuống 15 mỗi ngày, tỷ lệ cảnh báo dẫn đến hành động tăng từ 12% lên 65%.
+
+### Trả lời mẫu khi phỏng vấn
+Cảnh báo xử lý nền không thể sao chép từ cảnh báo API HTTP vì không có request/response trực tiếp. Tôi điều chỉnh bốn golden signals: độ trễ xử lý (message chờ trong consumer lag), tỷ lệ lỗi job, throughput (bản ghi mỗi phút), và saturation (consumer lag, hàng chờ thread pool, kết nối DB). Để không mệt mỏi on-call, tôi áp dụng inhibition rule (gộp cảnh báo liên quan thành một sự cố), routing theo mức độ (trang bị P1, Slack P2, email hàng ngày P3), và dead man's switch (cảnh báo khi job không chạy đúng lịch). Mỗi cảnh báo P1/P2 kèm runbook. Trong ví dụ settlement nửa đêm, sau khi áp dụng, thời gian phát hiện giảm từ mười giờ xuống năm phút và số cảnh báo từ 120 xuống 15 mỗi ngày. Tôi cũng nhấn mạnh phải có số liệu nghiệp vụ (số giao dịch thành công/thất bại) vì job có thể exit code 0 nhưng xử lý sai dữ liệu.
+
+> Senior tip: mức độ quan trọng của cảnh báo xử lý nền phải phù hợp với tác động kinh doanh, không phải với công nghệ. Job settlement thất bại là P1 dù chỉ ảnh hưởng một phần khách hàng; consumer lag nhẹ là P3. Luôn có số liệu nghiệp vụ kèm theo (số hoá đơn, số tiền) để on-call biết sự cố nặng nhẹ như thế nào, chứ không chỉ biết "lag tăng". Dead man's switch là mạng lưới cuối cùng cho job định kỳ — không có nó, team chỉ biết sự cố khi khách hàng phàn nàn sáng hôm sau.
+`,
+    follow: [
+      'Consumer lag growth rate cao nhưng throughput vẫn đủ xử lý: bạn cảnh báo ra sao để không sai báo?',
+      'Job settlement exit code 0 nhưng xử lý sai dữ liệu: số liệu nào giúp phát hiện kịp?',
+      'Dead man\'s switch thiếu heartbeat trong hai lần lịch: múi giờ và lịch chạy thay đổi có gây cảnh báo giả không, bạn xử lý ra sao?'
+    ],
+    tags: ['Kafka', 'Consumer lag', 'Batch job', 'Dead man switch', 'Golden signals', 'Alerting', 'On-call', 'Lead'],
+    refs: [
+      { type: 'doc', title: 'Prometheus documentation', url: 'https://prometheus.io/docs/prometheus/latest/' },
+      { type: 'doc', title: 'Apache Kafka documentation', url: 'https://kafka.apache.org/documentation/' }
+    ]
+  }
+);
