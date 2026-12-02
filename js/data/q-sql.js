@@ -11232,5 +11232,257 @@ Partition theo RANGE(created_at) chia bảng lớn thành partition nhỏ, parti
 `,
   follow: ['Vì sao primary key phải bao gồm partition key trong declarative partitioning?', 'Làm sao kiểm tra partition pruning có hoạt động trong EXPLAIN?', 'Khi nào nên dùng pg_partman thay vì tự viết cron job?'],
   tags: ['partitioning', 'declarative partitioning', 'partition pruning', 'pg_partman', 'DETACH', 'unique constraint', 'maintenance']
+},
+{
+  id: 'sql-134',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Trong window function, ba chế độ frame {{ROWS}} / {{RANGE}} / {{GROUPS}} khác nhau thế nào, và {{EXCLUDE}} dùng để làm gì? Cho ví dụ tính số dư luỹ kế và "trung bình 5 giao dịch gần nhất KHÔNG tính giao dịch hiện tại" trên bảng transaction. Vì sao frame mặc định hay gây sai số mà EXPLAIN không báo lỗi?',
+  a: `**Tóm tắt:** Frame (khung cửa sổ) quyết định "những dòng nào" mà hàm aggregate được phép nhìn thấy ở mỗi dòng. {{ROWS}} đếm theo **số dòng vật lý**, {{RANGE}} gộp các dòng **cùng giá trị ORDER BY** (peer rows) nên coi chúng như một vị trí, {{GROUPS}} đếm theo **nhóm giá trị trùng** (mỗi mốc giá trị là một nhóm). {{EXCLUDE}} loại bớt dòng khỏi frame: {{EXCLUDE CURRENT ROW}}, {{EXCLUDE GROUP}}, {{EXCLUDE TIES}}, {{EXCLUDE NO OTHERS}}. Bẫy kinh điển: khi có ORDER BY mà không ghi frame, mặc định là {{RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}} → nếu nhiều giao dịch cùng timestamp thì số dư luỹ kế bị cộng dồn nhiều lần, **sai im lặng** vì câu query vẫn chạy bình thường.
+
+### Hiểu nhanh (giải thích thuật ngữ từ đầu)
+- **Frame (khung cửa sổ)**: tập dòng "liên quan" tới dòng hiện tại. Ví dụ "10 dòng phía trước", "từ đầu bảng tới dòng này", "cả nhóm".
+- **Peer rows (dòng ngang hàng)**: những dòng có **cùng giá trị** ở cột ORDER BY. RANGE coi mọi peer là "cùng vị trí".
+- **ROWS**: đếm như đánh số ghế trong rạp hát — ghế 1, 2, 3, mỗi ghế một người.
+- **RANGE**: gom theo điểm số — ai cùng 8 điểm thì đứng cùng "bậc", không phân biệt người.
+- **GROUPS**: giống RANGE nhưng **đếm theo bậc điểm** — bậc 8 là nhóm 1, bậc 7 là nhóm 2, bất kể mỗi bậc có bao nhiêu người. Yêu cầu PostgreSQL 17+.
+- **EXCLUDE**: khi bạn muốn cộng cả nhóm nhưng **trừ chính dòng hiện tại** ra (ví dụ "trung bình của những người khác").
+
+### Cơ chế từng bước — vì sao mặc định hay sai
+1. Khi câu SELECT có {{ORDER BY}} mà không viết {{ROWS}}/{{RANGE}}, PostgreSQL tự dùng {{RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}}.
+2. RANGE kéo vào frame **mọi dòng có created_at <= hiện tại**, gồm cả các peer cùng timestamp.
+3. Nếu 3 giao dịch cùng giây, cả 3 cùng "nhìn thấy" nhau → tại thời điểm đó số dư bị cộng 3 lần.
+4. Sửa: ghi rõ {{ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}} → mỗi dòng cộng đúng một lần theo thứ tự vật lý, cộng thêm tie-break {{id}} để thứ tự xác định.
+
+### Ví dụ frame bằng số liệu
+~~~text
+account 7, sắp theo created_at ASC, id ASC
+id=98  t=09:00  amount=100
+id=99  t=10:00  amount=50
+id=100 t=10:00  amount=20   <- id 99 và 100 CÙNG timestamp 10:00
+
+ROWS  running: 100, 150, 170      (mỗi dòng cộng 1 lần, đúng)
+RANGE running: 100, 170, 170      (99 và 100 là peer -> cùng ra 170, SAI)
+~~~
+
+### 1. Số dư luỹ kế đúng (ROWS + tie-break)
+~~~sql
+SELECT id, created_at, amount,
+  SUM(amount) OVER (PARTITION BY account_id ORDER BY created_at, id
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance
+FROM transaction;
+~~~
+
+### 2. Trung bình 5 giao dịch gần nhất KHÔNG tính hiện tại
+Kết thúc frame ở {{1 PRECEDING}} để loại dòng hiện tại:
+~~~sql
+SELECT id, amount,
+  AVG(amount) OVER (PARTITION BY account_id ORDER BY created_at, id
+                    ROWS BETWEEN 5 PRECEDING AND 1 PRECEDING) AS avg_prev_5
+FROM transaction;
+~~~
+Cách tương đương dùng EXCLUDE (giữ phạm vi tới CURRENT ROW nhưng trừ chính nó):
+~~~sql
+AVG(amount) OVER (PARTITION BY account_id ORDER BY created_at, id
+                  ROWS BETWEEN 5 PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW)
+~~~
+
+### 3. GROUPS — đếm theo nhóm giá trị
+~~~sql
+-- Đếm số MỐC thời gian khác nhau đã xuất hiện (không phải số dòng)
+COUNT(*) OVER (PARTITION BY account_id ORDER BY created_at
+               GROUPS BETWEEN 3 PRECEDING AND CURRENT ROW) AS ts_marks_seen
+~~~
+{{GROUPS 3 PRECEDING}} nghĩa là 3 **nhóm giá trị** created_at trước, bất kể mỗi nhóm có 1 hay 100 dòng.
+
+### Bảng so sánh frame
+| Frame | Đơn vị đếm | Khi nào dùng |
+|---|---|---|
+| {{ROWS n PRECEDING}} | số dòng vật lý | trung bình N giao dịch, running total |
+| {{RANGE INTERVAL '10 min' PRECEDING}} | khoảng giá trị thời gian | cửa sổ 10 phút, 30 ngày (xử lý ngày thiếu) |
+| {{GROUPS n PRECEDING}} | số nhóm giá trị | "3 mốc thời gian gần nhất" |
+| {{EXCLUDE CURRENT ROW}} | loại dòng hiện tại | thống kê "trước khi có giao dịch này" |
+
+### Lỗi hay gặp
+- **Bỏ frame, dùng mặc định RANGE** → sai số dư khi trùng timestamp, không có lỗi SQL.
+- **Dùng ROWS cho cửa sổ thời gian** → "5 dòng" có thể trải 5 phút hoặc 5 tháng.
+- **EXCLUDE chỉ có từ PostgreSQL 11+**; MySQL không hỗ trợ EXCLUDE.
+- **GROUPS với ORDER BY NULL**: NULL tạo thành một nhóm riêng, dễ gây đếm lệch.
+- **Thiếu tie-break id**: peer rows kéo nhau, kết quả không xác định giữa hai lần chạy.
+
+### Ví dụ đời thực
+Hệ thống ví điện tử (PostgreSQL 15, bảng {{transaction}} 60 triệu dòng) chạy báo cáo số dư cuối ngày bằng {{SUM(amount) OVER (PARTITION BY account_id ORDER BY created_at)}} — không ghi frame. Khi cổng thanh toán retry một giao dịch, hai dòng cùng mili-giây xuất hiện; số dư cuối ngày của 214 tài khoản **lệch 1.200.000 VND** so với sổ ledger. EXPLAIN không báo gì (kết quả sai im lặng). Điều tra: so sánh từng dòng với ledger, thấy đúng các mốc có timestamp trùng. Sửa sang {{ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}} kèm {{ORDER BY created_at, id}}, đối soát lại: khớp ledger 100%, 0 sai lệch trong 30 ngày sau đó.
+
+### Trả lời mẫu khi phỏng vấn
+"Frame quyết định tập dòng mà hàm aggregate nhìn thấy. ROWS đếm theo số dòng vật lý, RANGE gộp các dòng cùng giá trị ORDER BY thành một vị trí, còn GROUPS đếm theo nhóm giá trị trùng. Mặc định khi có ORDER BY là RANGE UNBOUNDED PRECEDING AND CURRENT ROW, nên khi hai giao dịch cùng timestamp, số dư luỹ kế bị cộng dồn nhiều lần — sai im lặng, EXPLAIN không báo. Tôi luôn ghi rõ ROWS cho running balance và thêm tie-break id để kết quả xác định. Khi cần 'trung bình N giao dịch trước, không tính hiện tại', tôi dùng ROWS BETWEEN N PRECEDING AND 1 PRECEDING hoặc EXCLUDE CURRENT ROW. RANGE INTERVAL dùng cho cửa sổ thời gian vì tự xử lý ngày thiếu dữ liệu. EXCLUDE chỉ có PostgreSQL 11+. Trên production tôi từng sửa lệch số dư hơn một triệu đồng do dùng frame mặc định, và từ đó luôn đối soát với ledger."
+
+> Senior tip: interviewer hay hỏi "ROWS hay RANGE?" để xem bạn có hiểu peer rows. Câu trả lời an toàn: mặc định là RANGE, và mặc định đó là cái bẫy — luôn viết frame tường minh. Với tiền tệ, sai số do frame không nổ ra lỗi, chỉ lệch số dư, nên phải có job đối soát định kỳ với ledger.
+
+  `,
+
+  follow: [
+    'EXCLUDE GROUP và EXCLUDE TIES khác nhau thế nào khi có 3 dòng cùng timestamp?',
+    'GROUPS frame dùng được với ORDER BY kiểu text hoặc NULL không, và kết quả ra sao?',
+    'Làm sao tối ưu câu SUM OVER ROWS trên bảng 50 triệu dòng (index, work_mem, partition)?'
+  ],
+  tags: ['window function', 'frame clause', 'ROWS', 'RANGE', 'GROUPS', 'EXCLUDE', 'running balance', 'peer rows', 'PostgreSQL']
+},
+{
+  id: 'sql-135',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Keyset pagination không nhảy được tới trang tuỳ ý, nhưng product vẫn yêu cầu nút "đến trang 50" trên bảng 50 triệu dòng. Thiết kế cách hỗ trợ nhảy trang ngẫu nhiên mà vẫn nhanh: dùng bảng {{landmark}} (sparse index lưu khoá sort mỗi N dòng) kết hợp keyset. Giải thích cơ chế, chi phí maintenance, và trade-off so với OFFSET thuần và keyset thuần.',
+  a: `**Tóm tắt:** Tạo bảng {{txn_landmark}} lưu **khoá sort** (created_at, id) tại mỗi mốc 1000 dòng — một "index thưa" (sparse index) chỉ lưu 1/1000 dòng. Muốn tới trang 50 (dòng thứ ~1000), tra landmark của block gần nhất phía trước (1 index seek) rồi chạy keyset tiến thêm tối đa 1000 dòng. Chi phí nhảy trang thành {{O(block + page)}} thay vì {{O(offset)}} của OFFSET. Trade-off: thêm 1 bảng nhỏ + một job cập nhật landmark, đổi lại nhảy trang nhanh và vẫn dùng được index.
+
+### Hiểu nhanh
+- **Landmark (mốc đánh dấu)**: như cái bookmark "trang 1000 bắt đầu ở giao dịch (t=..., id=...)".
+- **Sparse index (index thưa)**: chỉ lưu 1/1000 dòng nên rất nhẹ, khác index đầy đủ lưu mọi dòng.
+- **OFFSET thuần**: phải đếm từ dòng đầu → càng sâu càng chậm.
+- **Keyset thuần**: chỉ next/prev → không nhảy được.
+- **Hybrid landmark + keyset**: landmark cho "nhảy gần đúng", keyset cho "đi nốt quãng còn lại".
+
+### Cơ chế từng bước
+1. Landmark lưu các dòng (block_no, created_at, id) trong đó id là id của **dòng đầu mỗi block 1000** (theo thứ tự created_at DESC, id DESC).
+2. Muốn trang 50, pageSize 20 → vị trí dòng đích = (50-1)*20 = 980. Block = 980 / 1000 = 0 → dùng landmark block 0, keyset tiến thêm 980 dòng. Nếu trang lớn hơn, chọn block lớn nhất mà <= vị trí đích.
+3. Chạy keyset từ mốc landmark: {{WHERE (created_at, id) < (lm.created_at, lm.id) ORDER BY created_at DESC, id DESC LIMIT skip + pageSize}} rồi bỏ {{skip}} dòng đầu ở ứng dụng (hoặc dùng OFFSET nhỏ trong block).
+4. Kết quả: 1 index seek vào landmark + đọc tối đa 1000 dòng → nhanh gần như trang đầu.
+
+### DDL bảng landmark
+~~~sql
+CREATE TABLE txn_landmark (
+  block_no   bigint PRIMARY KEY,
+  created_at timestamptz NOT NULL,
+  id         bigint NOT NULL
+);
+
+-- Nạp landmark theo lô (append-only, id tăng dần)
+WITH numbered AS (
+    SELECT created_at, id,
+           row_number() OVER (ORDER BY created_at DESC, id DESC) AS rn
+    FROM (SELECT created_at, id FROM transaction
+          ORDER BY created_at DESC, id DESC LIMIT 1000000) s
+)
+INSERT INTO txn_landmark (block_no, created_at, id)
+SELECT (rn - 1) / 1000, created_at, id
+FROM numbered
+WHERE (rn - 1) % 1000 = 0
+ON CONFLICT (block_no) DO NOTHING;
+~~~
+
+### Java minh hoạ (JdbcTemplate)
+~~~java
+List<Row> jumpTo(int page, int size) {
+  long target = (long) (page - 1) * size;          // vị trí dòng đích
+  long block  = target / 1000;                      // block landmark
+  long skip   = target % 1000;                       // offset nhỏ trong block
+  Landmark lm = jdbc.queryForObject(
+      "SELECT created_at, id FROM txn_landmark WHERE block_no = ?",
+      (rs, i) -> new Landmark(rs.getTimestamp(1), rs.getLong(2)), block);
+  return jdbc.query(
+      "SELECT id, amount, created_at FROM transaction " +
+      "WHERE (created_at, id) < (?, ?) " +
+      "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+      (rs, i) -> new Row(rs.getLong(1), rs.getLong(2), rs.getTimestamp(3)),
+      lm.createdAt, lm.id, size, skip);             // skip < 1000, rẻ
+}
+~~~
+
+### Trade-off
+| Cách | Nhảy trang tuỳ ý | Chi phí trang sâu | Maintenance |
+|---|---|---|---|
+| OFFSET | Có | {{O(offset)}} rất chậm | Không |
+| Keyset thuần | Không | {{O(log n)}} | Không |
+| Landmark + keyset | Gần đúng (lệch <= 1 block) | {{O(block + page)}} | Job cập nhật landmark |
+
+### Chi phí maintenance
+- Landmark của các block cũ **ổn định** (dữ liệu append-only), chỉ block mới nhất thay đổi → cập nhật landmark mỗi 15–60 phút là đủ.
+- Landmark lệch/lỗi (dòng đã archive) → validate, nếu mốc không tồn tại thì lùi về block gần nhất còn hiệu lực.
+- Chọn {{block}} = 1000: lớn hơn (100k) thì vẫn chậm; nhỏ hơn (10) thì bảng landmark phình to.
+
+### Lỗi hay gặp
+- **Landmark không có tie-break id** → hai dòng cùng timestamp, nhảy sai vị trí.
+- **Không validate landmark** khi dữ liệu cũ bị DETACH/archive → query rỗng, trang trắng.
+- **Dùng OFFSET lớn trong block** → mất hết lợi ích, quay về chậm như OFFSET.
+- **Cập nhật landmark toàn bảng mỗi lần** → tốn I/O; chỉ nên nạp phần dữ liệu mới.
+
+### Ví dụ đời thực
+Bảng {{transaction}} 50 triệu dòng, admin cần "đến trang 2.000". OFFSET bỏ 40.000 dòng mất **3,2 giây**, CPU DB 90% khi bot cào dữ liệu. Đội thêm bảng {{txn_landmark}} block 1000 và hàm {{jumpTo}}: tra landmark block ~2000 (1 index seek) + keyset 1000 dòng → **45 ms**. Job cập nhật landmark chạy mỗi 15 phút. Kết quả: CPU giờ cao điểm giảm 18%, không còn timeout trang sâu, mà vẫn giữ next/prev mượt.
+
+### Trả lời mẫu khi phỏng vấn
+"Keyset thuần không nhảy trang tuỳ ý, nên tôi dùng hybrid với bảng landmark — một sparse index lưu khoá sort (created_at, id) mỗi 1000 dòng. Muốn tới trang N, tôi tra landmark của block gần nhất phía trước bằng một index seek, rồi chạy keyset tiến thêm tối đa 1000 dòng. Chi phí thành O(block + page) thay vì O(offset), nên trang 2.000 trên 50 triệu dòng còn khoảng 45 ms thay vì 3 giây. Landmark của block cũ ổn định vì dữ liệu append-only, chỉ cần cập nhật block mới mỗi 15 phút. Trade-off là thêm một bảng nhỏ và một job maintenance, đổi lại vừa nhanh vừa dùng được index. Tôi luôn validate landmark khi dữ liệu bị archive và thêm tie-break id để không nhảy sai khi trùng timestamp."
+
+> Senior tip: landmark là cách "lén" mang random access vào keyset mà không phá tính ổn định. Khi phỏng vấn, hãy nói rõ nó **không cho nhảy chính xác tuyệt đối** — nếu product cần chính xác từng trang thì quay về OFFSET trên tập nhỏ hoặc materialized view; landmark dành cho "đến khoảng trang N" là đủ.
+
+  `,
+
+  follow: [
+    'Block size 1000 có phải luôn tối ưu không, và làm sao chọn block size theo tỉ lệ đọc/ghi?',
+    'Khi dữ liệu bị DETACH partition cũ, landmark trỏ tới id đã archive thì xử lý thế nào?',
+    'Landmark cập nhật đồng thời với backfill: làm sao tránh landmark cũ làm nhảy sai trang?'
+  ],
+  tags: ['keyset pagination', 'landmark', 'sparse index', 'OFFSET', 'random access', 'hybrid', 'PostgreSQL', 'performance']
+},
+{
+  id: 'sql-136',
+  topic: 'sql',
+  level: 'lead',
+  q: 'Bạn partition bảng transaction 2 tỷ dòng theo tháng (RANGE trên created_at) nhưng nhiều query nóng vẫn quét mọi partition. Hãy liệt kê các nguyên nhân khiến {{partition pruning}} thất bại (hàm hoặc ép kiểu trên cột partition, điều kiện {{OR}}, bind parameter với generic plan, sự tồn tại của {{DEFAULT}} partition, điều kiện nằm trong subquery/join), cách phát hiện bằng {{EXPLAIN}}, và cách phòng ngừa ở mức quy trình (linter bắt buộc partition key, viết lại query).',
+  a: `**Tóm tắt:** Pruning chỉ hoạt động khi planner **chứng minh được** điều kiện WHERE loại trừ trọn vẹn một partition. Thất bại phổ biến: (1) hàm/ép kiểu trên created_at ({{date_trunc}}, {{::date}}) khiến planner không prune; (2) {{OR}} nối nhánh không prune; (3) bind parameter ở {{generic plan}} khiến planner không biết giá trị; (4) tồn tại {{DEFAULT}} partition nên planner buộc xét; (5) điều kiện nằm trong subquery/join không pushdown. Phát hiện bằng {{EXPLAIN}}: dòng {{Partitions selected: All}} thay vì con số. Phòng ngừa: viết range literal trên cột thô, bỏ default partition, thêm linter bắt buộc partition key trong mọi query nóng.
+
+### Hiểu nhanh
+- **Partition pruning (lược bỏ phân vùng)**: planner bỏ qua các partition không thể chứa dòng kết quả. Giống "chỉ lật sổ tháng 3 thay vì lật cả 12 sổ".
+- **Generic plan (kế hoạch dùng chung)**: kế hoạch tái sử dụng cho mọi giá trị bind; planner không biết {{created_at = $1}} ứng với tháng nào nên không prune.
+- **Default partition (phân vùng mặc định)**: sổ "chưa phân loại" chứa dòng lạc; planner buộc phải xét vì dòng cần tìm có thể nằm đó.
+
+### Các nguyên nhân (cơ chế và vì sao)
+1. **Hàm trên cột partition**: {{WHERE date_trunc('month', created_at) = '2026-03-01'}}. Planner không prune vì phải tính hàm cho từng dòng. Sửa: {{created_at >= '2026-03-01' AND created_at < '2026-04-01'}}.
+2. **Ép kiểu (cast)**: {{created_at::date = '2026-03-01'}}. Cast phá khả năng prune. So sánh trực tiếp trên cột {{timestamptz}} thô.
+3. **Điều kiện OR**: {{WHERE created_at = X OR status = 'A'}}. Nhánh {{status}} không prune → quét mọi partition. Tách thành {{UNION ALL}} hai nhánh.
+4. **Bind + generic plan**: {{created_at = $1}} với plan generic → planner không prune. Dùng literal, hoặc tắt generic cho query đó.
+5. **Default partition**: nếu tồn tại, planner không loại được nó. Cân nhắc bỏ default, bắt buộc INSERT rơi đúng range.
+6. **Subquery / JOIN**: điều kiện partition nằm trong subquery hoặc điều kiện join không được pushdown xuống từng partition.
+
+### EXPLAIN phát hiện
+~~~text
+-- SAI: quét mọi partition
+Append (actual rows=...)
+  -> Seq Scan on transaction_2026_01 ...
+  -> Seq Scan on transaction_2026_02 ...
+  -> Seq Scan on transaction_2026_03 ...
+  (Partitions selected: All)
+
+-- ĐÚNG: chỉ 1 partition
+Append
+  -> Index Scan on transaction_2026_03 ...
+  (Partitions selected: 1 of 28)
+~~~
+
+### Phòng ngừa ở mức quy trình
+- **Linter rule**: mọi câu truy vấn vào {{transaction}} phải có range literal trên {{created_at}}; chặn {{date_trunc}}/{{::date}} trên cột partition.
+- **Bỏ default partition** nếu nghiệp vụ cho phép; nếu buộc phải có, giám sát số dòng trong default.
+- **Đưa điều kiện partition vào cả nhánh JOIN** để planner prune từng bên.
+- **Review EXPLAIN** trong CI cho các query nóng, fail nếu {{Partitions selected: All}}.
+
+### Lỗi hay gặp
+- **Viết {{WHERE created_at >= now() - interval '7 days'}}**: prune được, nhưng {{now()}} ổn định trong câu lệnh — OK; hãy tránh bọc hàm quanh cột.
+- **Dùng {{IN}} danh sách tháng**: prune được nếu literal; không prune nếu là subquery.
+- **Tin rằng partition tự prune**: luôn kiểm tra EXPLAIN, đừng suy đoán.
+
+### Ví dụ đời thực
+Fintech 2 tỷ giao dịch, 28 partition tháng. 30% query nóng dùng {{date_trunc('month', created_at)}} và một {{DEFAULT}} partition chứa 4 triệu dòng lạc → {{Partitions selected: All}}, p95 **12 giây**, CPU DB 100% giờ cao điểm. Điều tra bằng EXPLAIN thấy mọi query đều quét 28 partition. Xử lý: viết lại thành range literal {{created_at >= :from AND created_at < :to}}, chuyển 4 triệu dòng default về đúng partition rồi DROP default, thêm linter chặn hàm trên cột partition. Kết quả: prune còn 1 partition, p95 **180 ms**, planning time giảm 40%, CPU giờ cao điểm còn 35%.
+
+### Trả lời mẫu khi phỏng vấn
+"Partition pruning chỉ chạy khi planner chứng minh được điều kiện loại trừ cả partition. Trong thực tế nó thất bại vì năm lý do: hàm hoặc ép kiểu trên cột partition như date_trunc hay ::date; điều kiện OR có nhánh không prune; bind parameter ở generic plan; sự tồn tại của default partition; và điều kiện nằm trong subquery không pushdown. Tôi phát hiện bằng EXPLAIN — nếu thấy 'Partitions selected: All' thay vì một con số thì pruning đã hỏng. Phòng ngừa: viết range literal trên cột thô, bỏ default partition, đưa điều kiện partition vào cả hai nhánh join, và thêm linter trong CI bắt buộc mọi query nóng có partition key. Tôi từng sửa p95 từ 12 giây xuống 180 ms chỉ bằng cách viết lại date_trunc thành range literal và dọn default partition."
+
+> Senior tip: "partition xong vẫn chậm" gần như luôn là pruning thất bại, không phải do partition. Câu hỏi knockout là "làm sao bạn biết pruning chạy?" — đáp án: EXPLAIN, tìm dòng "Partitions selected". Và nhớ: default partition là con dao hai lưỡi, nó cứu INSERT lạc nhưng giết pruning.
+
+  `,
+
+  follow: [
+    'Vì sao now() trong điều kiện vẫn prune được còn date_trunc(created_at) thì không?',
+    'DEFAULT partition giúp INSERT không lỗi nhưng hại pruning: khi nào nên bỏ, khi nào nên giữ?',
+    'Làm sao viết linter/CI check bắt buộc partition key mà không chặn nhầm query admin?'
+  ],
+  tags: ['partitioning', 'partition pruning', 'EXPLAIN', 'generic plan', 'default partition', 'date_trunc', 'implicit cast', 'PostgreSQL', 'lead']
 }
 );
