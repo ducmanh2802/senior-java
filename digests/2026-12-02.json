@@ -1,0 +1,99 @@
+{
+  "date": "2026-12-02",
+  "editor": "claude",
+  "intro": "Hôm nay có buổi nhìn tổng thể lộ trình Java (Valhalla, Leyden, Loom…) từ Devoxx Belgium, thư viện streaming mới của Spring cho virtual thread, Spring Boot 4.2 vừa ra mắt và Docker VMM chính thức GA. Các bài AWS và Netflix không mở được nội dung nên tôi bỏ qua.",
+  "items": [
+    {
+      "title_vi": "Java Next: bức tranh các project Valhalla, Leyden, Babylon, Panama, Amber, Loom, Detroit",
+      "title": "Java Next - From Valhalla to Leyden, from Babylon to Panama, from Amber to Detroit",
+      "url": "https://inside.java/2026/12/01/devoxxbelgium-java-next/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Video Devoxx Belgium 2026 của Nicolai Parlog điểm qua các project lớn của OpenJDK. Theo trang giới thiệu, Amber, Leyden, Panama và Loom đã cải thiện đáng kể ngôn ngữ, API và runtime; Valhalla (vá \"vết nứt\" trong type system) và Babylon (đưa Java tới mô hình lập trình và phần cứng khác) mới bắt đầu. Detroit hướng tới tương tác đơn giản với Python và JavaScript. Trang không nêu JEP hay mốc phát hành cụ thể.",
+      "why": "Giúp dev Java Senior nắm hướng đi dài hạn của nền tảng (startup/warmup với Leyden, concurrency với Loom, hiệu năng với Valhalla) để trả lời câu hỏi về lộ trình công nghệ và quyết định nâng cấp JDK.",
+      "interview_q": "Bạn kỳ vọng project nào của OpenJDK (Loom, Leyden, Valhalla) sẽ thay đổi cách bạn thiết kế backend Java nhiều nhất, và vì sao?",
+      "related": [
+        "jvm-001",
+        "modern-001"
+      ],
+      "tags": [
+        "jdk",
+        "openjdk",
+        "loom"
+      ]
+    },
+    {
+      "title_vi": "Stream-Source: thư viện streaming dạng pull thân thiện với virtual thread",
+      "title": "Introducing Stream-Source: Virtual-Thread Friendly Data Streaming",
+      "url": "https://spring.io/blog/2026/12/01/stream-source-announcement",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Đội Spring giới thiệu Stream-Source, thư viện thử nghiệm không phụ thuộc Spring (chỉ cần JSpecify và SLF4J, nhắm Java 17). Thay vì callback kiểu push, người dùng kéo dữ liệu bằng vòng lặp blocking qua {{Source}} ({{receiveNext()}}/{{next()}}); {{Exchange}} và {{SourceTask}} nối producer với consumer qua hàng đợi có backpressure, mặc định dùng virtual thread trên Java 21+. Hiện là 0.8.0, dự kiến GA 1.0 vào tháng 5/2027.",
+      "why": "SSE, token LLM và phản hồi MCP đều là streaming; mô hình blocking trên virtual thread giữ code đơn giản hơn Reactive Streams, và Spring AI/MCP Java SDK dự định dùng nó cho API streaming.",
+      "interview_q": "So sánh streaming kiểu reactive (Flux) với vòng lặp blocking trên virtual thread: khi nào chọn cái nào, và backpressure được xử lý ra sao?",
+      "related": [
+        "concurrency-001",
+        "ai-001"
+      ],
+      "tags": [
+        "virtual-threads",
+        "streaming",
+        "spring"
+      ]
+    },
+    {
+      "title_vi": "Docker VMM chính thức GA trong Docker Desktop 4.101",
+      "title": "Announcing Docker VMM GA",
+      "url": "https://www.docker.com/blog/announcing-docker-vmm-ga/",
+      "source": "Docker Blog",
+      "category": "devops",
+      "summary": "Docker VMM, lớp ảo hoá do Docker tự phát triển cho Docker Desktop, GA ngày 1/12/2026 (Desktop 4.101) trên macOS, Windows (x86) và Linux, sẽ là mặc định cho bản cài mới. Docker công bố các tác vụ phổ biến nhanh khoảng gấp đôi, bộ nhớ được trả lại cho máy chủ khi container kết thúc, và VM cách ly đầy đủ trên mọi nền tảng. Bật tại Settings > General > Virtual Machine Options. Số liệu benchmark do chính Docker đo trên monorepo PostHog.",
+      "why": "Dev Java chạy Testcontainers, Postgres, Kafka cục bộ sẽ thấy khác biệt về I/O file chia sẻ và bộ nhớ khi build/test; đáng thử khi máy local chậm.",
+      "interview_q": "Bạn tối ưu môi trường dev/CI chạy Testcontainers (Postgres, Kafka) thế nào để test integration nhanh và ổn định?",
+      "related": [
+        "devops-001",
+        "testing-001"
+      ],
+      "tags": [
+        "docker",
+        "devex"
+      ]
+    },
+    {
+      "title_vi": "This Week in Spring (1/12/2026): Spring AI 2.1, BootUI 2.6 và bài học khi AI agent đọc thư viện JVM",
+      "title": "This Week in Spring - December 1st, 2026",
+      "url": "https://spring.io/blog/2026/12/01/this-week-in-spring-december-1st-2026",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Bản tin tuần của Spring nhắc Spring AI 2.1 (ChatClient, RAG, tool calling, session memory, MCP, observability và API DecisionModel trả lời có kiểu yes/no, lựa chọn hoặc điểm kèm xác suất) và BootUI 2.6.0, console dev cục bộ cho Spring Boot. Ngoài ra có nghiên cứu 99 lượt chạy agent cho thấy agent thường đọc bytecode bằng {{javap}} khá rẻ, và công thức thêm speech-to-text/text-to-speech cục bộ vào ứng dụng Spring.",
+      "why": "Cho biết hệ sinh thái Spring AI đang đi tới đâu (session memory, guardrails, model-as-a-judge) để bạn đánh giá khi đưa LLM vào backend Java.",
+      "interview_q": "Bạn sẽ thiết kế guardrail và đánh giá chất lượng (model-as-a-judge) cho một tính năng LLM trong service Spring Boot thế nào?",
+      "related": [
+        "ai-001",
+        "ai-002"
+      ],
+      "tags": [
+        "spring-ai",
+        "spring"
+      ]
+    },
+    {
+      "title_vi": "Podcast Spring Office Hours: tiệc ra mắt Spring Boot 4.2 cùng Phil Webb",
+      "title": "Spring Office Hours Podcast: S5E31 - Spring Boot 4.2 Release Party with Phil Webb",
+      "url": "https://spring.io/blog/2026/11/30/spring-office-hours-podcast-S5E31",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Dan Vega và DaShaun Carter mừng bản phát hành Spring Boot 4.2.0 cùng khách mời Phil Webb, đồng tác giả Spring Boot, dự kiến đi qua các tính năng mới nổi bật và trả lời câu hỏi trực tiếp. Trang chỉ liệt kê link tới thông báo phát hành, release notes 4.2, {{RestTestClient}} và video chuyển từ {{RestTemplate}} (đã deprecated), không mô tả chi tiết từng tính năng.",
+      "why": "Spring Boot 4.2.0 đã GA: team đang dùng Boot 3.x/4.x nên đọc release notes và lên kế hoạch nâng cấp, nhất là việc bỏ dần RestTemplate.",
+      "interview_q": "Bạn lên kế hoạch nâng cấp một hệ thống lớn lên Spring Boot phiên bản mới thế nào để giảm rủi ro (deprecation, test, rollout)?",
+      "related": [
+        "spring-001",
+        "spring-002"
+      ],
+      "tags": [
+        "spring-boot",
+        "upgrade"
+      ]
+    }
+  ]
+}
