@@ -1,6 +1,6 @@
 # T3063 — 3 câu hỏi Senior Java (concurrency) vào q-concurrency-jvm.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-concurrency-jvm.js`
 
@@ -31,3 +31,9 @@ Mỗi câu theo AGENTS.md mục 4 và 6: `**Tóm tắt:**` → cơ chế bên tr
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+3 chủ đề gap đã được implement sẵn trong file:
+- concurrency-108 (senior): VarHandle access modes (plain, opaque, acquire/release, volatile), compareAndSet vs weakCompareAndSet, tại sao thư viện dùng VarHandle thay Unsafe/AtomicXxx
+- concurrency-109 (senior): Safe publication - 4 cách publish an toàn, final field semantics, this-escape, field non-final trong object "bất biến"
+- concurrency-110 (lead): Word tearing non-volatile long/double, JIT hoisting reads out of loops, jcstress để chứng minh
+
+Đã sửa lỗi cú pháp validation (nested braces trong inline code, code fence chưa đóng) và chạy validate/build-light-index thành công.Reviewed-by: kilo (T3063R)

@@ -15404,5 +15404,380 @@ Lưu ý: release Semaphore phải nằm trong finally; tryAcquire trả false ng
   ],
   tags: ['bulkhead', 'semaphore', 'circuit breaker', 'fallback', "core"],
 },
+{
+  id: 'concurrency-108',
+  topic: 'concurrency',
+  level: 'senior',
+  q: '{{VarHandle}} có các chế độ truy cập bộ nhớ nào (plain, opaque, acquire/release, volatile), {{compareAndSet}} khác {{weakCompareAndSet}} ở điểm nào, và tại sao thư viện hiện đại chọn VarHandle thay cho {{Unsafe}} hay {{AtomicXxx}}?',
+  a: `**Tóm tắt:** {{VarHandle}} (Java 9+) là cách chính thức thay {{sun.misc.Unsafe}} để thao tác trực tiếp trường object với 4 chế độ truy cập từ yếu tới mạnh: **plain** (như field thường, không ordering), **opaque** (nguyên tử từng biến, không ràng buộc thứ tự với biến khác), **acquire/release** (ghi release + đọc acquire tạo happens-before cho mẫu "ghi dữ liệu rồi bật cờ", rẻ hơn volatile), **volatile** (acquire/release cộng thêm thứ tự toàn cục giữa mọi thao tác volatile, chặn cả StoreLoad). {{compareAndSet}} đảm bảo memory ordering theo mode của handle, {{weakCompareAndSet}} chỉ bảo đảm nguyên tử nhưng **không** tạo happens-before (tuy nhiên JDK 18+ thực tế maps weakCompareAndSet sang strong CAS, nên hành vi giống hệt). Thư viện chọn VarHandle vì: (1) API công khai, không bị module encapsulation chặn; (2) mode acquire/release cho phép tối ưu cờ publish-subscribe rẻ hơn volatile; (3) CAS trực tiếp trên trường object tránh allocation wrapper object; (4) hỗ trợ memory fence tường minh (fullFence/loadFence/storeFence).
+
+ 
+### Hiểu nhanh
+Hãy tưởng tượng mỗi trường object là một ô giấy. {{AtomicInteger}} giống ô có sẵn quy tắc cố định (chỉ cộng, chỉ lấy mới nhất). {{VarHandle}} giống bộ đèn soi và bút: bạn đọc, ghi, hoặc "nếu ô vẫn là A thì ghi B" — và bạn chọn quy tắc: plain (chỉ ghi), opaque (nguyên tử), acquire/release (ghi dữ liệu + bật cờ), volatile (thứ tự toàn cục). {{weakCompareAndSet}} chỉ nói "nếu vẫn là A thì ghi B" nhưng không hứa sẽ đẩy dữ liệu khác ra cho thread khác thấy.
+
+ 
+### Các chế độ truy cập chi tiết
+
+| Mode | Method ví dụ | Happens-before? | Chi phí | Dùng khi |
+|---|---|---|---|---|
+| **plain** | get/set | Không | Thấp nhất | Dữ liệu thread-local, không chia sẻ |
+| **opaque** | getOpaque/setOpaque | Không (chỉ nguyên tử) | Thấp | Bộ đếm thống kê, cờ tiến độ quan sát |
+| **acquire/release** | getAcquire/setRelease | Có, giữa cặp release→acquire | Trung bình | Cờ "dữ liệu đã sẵn sàng" (publisher/subscriber) |
+| **volatile** | getVolatile/setVolatile | Có, cộng thứ tự toàn cục | Cao nhất | Mặc định an toàn, thuật toán cần thứ tự toàn cục (Dekker) |
+
+**Ví dụ pattern publish-subscribe bằng acquire/release:**
+
+~~~java
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+
+public class ReadyFlag {
+    private static final VarHandle READY;
+    private static final VarHandle VALUE;
+
+    static {
+        try {
+            var lookup = MethodHandles.lookup();
+            READY = lookup.findVarHandle(ReadyFlag.class, "ready", boolean.class);
+            VALUE = lookup.findVarHandle(ReadyFlag.class, "value", int.class);
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    private boolean ready;
+   private int value;
+
+   public void publish(int v) {
+       VALUE.setOpaque(this, v);        // ghi dữ liệu trước (opaque đủ)
+       READY.setRelease(this, true);    // bật cờ release: mọi ghi trước đây pushed ra
+   }
+
+   public boolean tryRead(int[] out) {
+       if ((boolean) READY.getAcquire(this)) { // đọc acquire: thấy ready => chắc thấy value mới
+           out[0] = (int) VALUE.getOpaque(this);
+           return true;
+       }
+       return false;
+   }
+}
+~~~
+
+Lý do: ghi {{VALUE}} trước, bật cờ {{READY}} sau bằng setRelease. Thread đọc thấy {{READY}} bằng getAcquire thì chắc chắn đã thấy {{VALUE}}. Nếu dùng trường thường, JIT/CPU có thể xếp lại: thread đọc thấy cờ bật nhưng value vẫn cũ.
+
+### compareAndSet vs weakCompareAndSet
+
+| Đặc điểm | compareAndSet | weakCompareAndSet |
+|---|---|---|
+| **Nguyên tử** | Có | Có |
+| **Happens-before** | Có (theo mode của handle) | **Không** (chỉ spec; JDK 18+ map thành strong CAS) |
+| **Spurious failure** | Không | Có thể fail giả dù giá trị khớp |
+| **Dùng khi** | Cần đảm bảo ordering | Chỉ cần atomic, không quan tâm ordering (hiếm) |
+
+Thực tế: từ JDK 18, {{weakCompareAndSet}} được triển khai bằng strong CAS (do CPU x86/ARM đều không có weak CAS rẻ hơn), nên hành vi giống hệt {{compareAndSet}}. Spec vẫn cho phép fail giả để tương thích tương lai, nên code production **luôn dùng compareAndSet**.
+
+### Vì sao thư viện chọn VarHandle thay Unsafe/AtomicXxx
+
+| Yếu tố | Unsafe | AtomicXxx | VarHandle |
+|---|---|---|---|
+| Module access | Bị chặn từ JDK 9+, cần --add-opens | Công khai | Công khai, khuyến nghị |
+| CAS trên trường object | Có | Không (wrapper object) | Có, tránh allocation |
+| Mode acquire/release | Có (putOrdered*/getAndAddOrdered) | Chỉ volatile | Có, rẻ hơn volatile |
+| Memory fence | Không tường minh | Không | fullFence/loadFence/storeFence |
+| VarHandle nhận field | Qua reflection thủ công | Không | MethodHandles.lookup().findVarHandle() |
+
+Thư viện như Netty, Disruptor, JDK nội bộ (LongAdder, Striped64) chuyển sang VarHandle vì: (1) CAS trực tiếp trên {{value}} field của object thay vì wrapper {{AtomicLong}} (tiết kém 1 object allocation + 1 indirection); (2) {{setRelease}}/{{getAcquire}} cho pattern publish-subscribe rẻ hơn {{volatile}} trên ARM/Power (trên x86 release gần như miễn phí); (3) API chuẩn, không cần {{--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED}}.
+
+### Trên production
+- Hiếm khi cần VarHandle trong code nghiệp vụ: {{AtomicInteger}}, {{LongAdder}}, {{ConcurrentHashMap}} đã vận dụng đúng và được JVM tối ưu.
+- Nếu tự viết cấu trúc lock-free, đo bằng async-profiler/JMH và chỉ dùng VarHandle khi chứng minh volatile/Atomic là nút thắt.
+- {{sun.misc.Unsafe}} qua reflection bị cảnh báo và có thể chặn trong moduleization; VarHandle là cách được khuyến khích.
+
+### Lỗi hay gặp
+- **Dùng release/acquire cho thuật toán cần thứ tự toàn cục** (hai thread mỗi bên ghi cờ mình rồi đọc cờ kia kiểu Dekker): release/acquire cho phép cả hai cùng thấy giá trị cũ. Cách tránh: dùng volatile cho thuật toán này.
+- **Dùng opaque cho cờ điều khiển**: opaque không ordering, thread đọc thấy cờ mới nhưng dữ liệu cũ. Cách tránh: release/acquire hoặc volatile.
+- **Quên VarHandle không tự khởi tạo**: phải qua {{MethodHandles.lookup().findVarHandle(...)}} và ném checked exception trong static block.
+
+### Ví dụ đời thực
+Một game server Java 11 dùng {{AtomicLong}} làm sequence number cho gói tin (10 triệu gói/giây). Profiling thấy 30% CPU ở vòng CAS {{AtomicLong.incrementAndGet()}} (cache line bouncing giữa 16 core). Đổi sang VarHandle mode setRelease/getAcquire cho pattern publish-subscribe: writer ghi payload rồi {{SEQUENCE.setRelease(seq+1)}}, reader vòng lặp {{while (SEQUENCE.getAcquire() <= lastRead)}} rỗng → throughput tăng 22%, p99 encoding latency giảm 45→35 µs. Tuy nhiên dùng release/acquire cho thuật toán Dekker-style (hai thread ghi flag mình rồi đọc flag kia) thì cho phép cả hai cùng thấy flag cũ → race. Sửa: đổi flag sang volatile thì đúng. Kết luận: VarHandle mạnh nhưng phải chọn đúng mode; phần lớn code nghiệp vụ vẫn dùng AtomicLong/LongAdder an toàn hơn.
+
+### Trả lời phỏng vấn 1 phút
+"VarHandle là cách công khai thay Unsafe để thao tác trực tiếp trường object, với 4 chế độ: plain (không ordering), opaque (nguyên tử từng biến), acquire/release (đủ cho mẫu publish, rẻ hơn volatile), volatile (thứ tự toàn cục, chặn StoreLoad). compareAndSet đảm bảo ordering theo mode, weakCompareAndSet spec không đảm bảo happens-before (JDK 18+ map thành strong CAS nên hành vi giống nhau, vẫn nên dùng compareAndSet). Thư viện chọn VarHandle vì: API công khai, CAS trực tiếp trên trường tránh allocation wrapper, acquire/release rẻ hơn volatile cho cờ publish, có fence tường minh. Phần lớn code nghiệp vụ vẫn dùng AtomicInteger/ConcurrentHashMap."
+
+> Senior tip: câu phân biệt senior/lead là "volatile vs acquire/release khác nhau thế nào": volatile = acquire/release + thứ tự toàn cục giữa mọi thao tác volatile (phải chặn StoreLoad, nên ghi volatile cần full fence), acquire/release chỉ ràng buộc cặp release→acquire, rẻ hơn trên kiến trúc yếu. Trả lời kèm ví dụ publish-subscribe và khuyên "đo trước khi tối ưu".
+`,
+
+  follow: [
+    'Vì sao release/acquire rẻ hơn volatile trên ARM/Power?',
+    'VarHandle.compareAndSet khác AtomicInteger.compareAndSet ở điểm nào?',
+    'Khi nào bạn chọn VarHandle thay các lớp java.util.concurrent.atomic?'
+  ],
+  tags: ['VarHandle', 'memory ordering', 'Unsafe', 'CAS', 'volatile'],
+  refs: [
+    { type: 'doc', title: 'VarHandle API (JDK 21)', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/invoke/VarHandle.html' },
+    { type: 'doc', title: 'JSR-133 Cookbook (memory ordering)', url: 'https://gee.cs.oswego.edu/dl/jmm/cookbook.html' }
+  ]
+},
+{
+  id: 'concurrency-109',
+  topic: 'concurrency',
+  level: 'senior',
+  q: 'Safe publication là gì: 4 cách publish an toàn, final field semantics, this-escape trong constructor, và vì sao field non-final trong object "bất biến" vẫn có thể thấy nửa khởi tạo?',
+  a: `**Tóm tắt:** Safe publication = công bố tham chiếu object sao cho mọi thread nhìn thấy object **đã khởi tạo xong** (tất cả field đã có giá trị đúng). 4 cách chuẩn: (1) **volatile field** — ghi volatile happens-before đọc volatile; (2) **final field** — freeze action cuối constructor happens-before lần đọc đầu tiên sau khi publish đúng; (3) **synchronized/lock** — unlock happens-before lock sau; (4) **java.util.concurrent** (ConcurrentHashMap.put, AtomicReference.set, BlockingQueue.put) — các lớp này đảm bảo happens-before nội bộ. **This-escape** là rò rỉ tham chiếu {{this}} trong constructor (gán vào static field, đăng ký listener, start thread) — thread khác có thể thấy object trước khi constructor kết thúc, dẫn đến thấy field non-final = 0/null. Field non-final trong object "bất biến" **không** được freeze, nên nếu publish sai (không volatile/final/lock) thread khác có thể thấy nửa cũ nửa mới.
+
+ 
+### Hiểu nhanh
+Giống bàn giao ngôi nhà: bạn xây xong (constructor), mới **bàn giao chìa khóa** (publish). Nếu bạn đưa chìa khóa khi mới đóng khung (this-escape), khách vào thấy nhà chưa có cửa, chưa có điện. final field giống giấy tờ pháp lý "nhà đã xong" — pháp luật (JMM) bảo đảm khách thấy nhà hoàn chỉnh. Non-final field không có giấy tờ đó — nếu bàn giao sai cách, khách thấy nhà nửa xong.
+
+ 
+### 4 cách safe publication
+
+| Cách | Cơ chế happens-before | Ví dụ |
+|---|---|---|
+| **volatile field** | Ghi volatile → đọc volatile | ~~~java\nstatic volatile Holder holder;\n~~~ |
+| **final field** | Freeze cuối constructor → đọc đầu tiên | ~~~java\nstatic final Holder holder = new Holder();\n~~~ (holder.field final) |
+| **synchronized/lock** | Unlock → lock sau | ~~~java\nsynchronized(lock) { holder = new Holder(); }\n~~~ |
+| **java.util.concurrent** | Nội bộ các lớp đảm bảo | ~~~java\nConcurrentHashMap.put(key, holder)\n~~~ |
+
+### Final field semantics (freeze action)
+JMM quy định: khi constructor kết thúc, một **freeze action** diễn ra — tất cả field {{final}} được "đóng băng", giá trị của chúng trở nên bất biến và an toàn để mọi thread đọc **miễn là object được publish đúng cách**. Nếu {{this}} rò rỉ ra ngoài constructor (this-escape), freeze action không bảo vệ gì cả vì thread khác đã có tham chiếu trước khi freeze xảy ra.
+
+~~~java
+public class SafePublish {
+    // Cách 1: volatile
+    private static volatile SafePublish instance;
+
+    // Cách 2: final field + static init (holder pattern)
+    private static class Holder {
+        static final SafePublish INSTANCE = new SafePublish();
+    }
+    public static SafePublish getInstance() { return Holder.INSTANCE; }
+
+    // Cách 3: synchronized
+    private static SafePublish syncInstance;
+    private static final Object lock = new Object();
+    public static SafePublish getSync() {
+        synchronized (lock) {
+            if (syncInstance == null) syncInstance = new SafePublish();
+            return syncInstance;
+        }
+    }
+
+    // Cách 4: ConcurrentHashMap
+    private static final ConcurrentHashMap<String, SafePublish> map = new ConcurrentHashMap<>();
+    public static SafePublish getMap() { return map.computeIfAbsent("key", k -> new SafePublish()); }
+}
+~~~
+
+### This-escape: bẫy nguy hiểm
+
+~~~java
+public class ThisEscape {
+    public ThisEscape() {
+        // SAI: this rò rỉ ra constructor
+        SomeRegistry.register(this);        // thread khác có thể thấy object này ngay
+        new Thread(() -> useThis()).start(); // thread con truy cập this khi cha chưa xong constructor
+        field = 42;                         // field non-final
+    }
+    private int field;
+    void useThis() { System.out.println(field); } // có thể in 0!
+}
+~~~
+Thread con bắt đầu chạy khi constructor vẫn đang thực hiện (field = 42 chưa chạy) → thấy {{field = 0}}. Đây là data race: không có happens-before giữa ghi field và đọc trong thread con.
+
+### Vì sao field non-final trong object "bất biến" thấy nửa khởi tạo
+Object "bất biến" thường nghĩa là: tất cả field {{private final}}, không setter, state không đổi sau constructor. Nhưng **JMM chỉ freeze field {{final}}**. Nếu bạn quên {{final}} cho một field, hoặc dùng pattern "bất biến" nhưng publish sai (gán vào field thường, không volatile, không synchronized), thì:
+- Thread A: {{obj = new Immutable();}} (ghi field non-final, rồi ghi reference {{obj}})
+- Thread B: đọc {{obj}} thấy không null, nhưng các field non-final vẫn 0/null (CPU/JIT reordering: ghi reference có thể hiện ra trước ghi field)
+Freeze action chỉ áp dụng cho {{final}} field. Non-final field **không** có happens-before tự động từ constructor đến thread đọc.
+
+### Trên production
+- Luôn khai báo field bất biến là {{final}}. Compiler báo lỗi nếu gán sau constructor.
+- Không để {{this}} rò rỉ trong constructor: không đăng ký listener, không start thread, không gán vào static field. Dùng factory method hoặc builder.
+- Singleton: dùng **holder class pattern** (cách 2) — lazy, thread-safe, không lock, JMM đảm bảo.
+- Dùng {{@Immutable}} (Error Prone) hoặc {{@ThreadSafe}} (JCIP) để tool static analysis bắt lỗi.
+
+### Lỗi hay gặp
+- **Double-checked locking thiếu volatile**:
+~~~java
+if (instance == null) {
+    synchronized (lock) {
+        if (instance == null) instance = new T();
+    }
+}
+~~~
+instance field phải {{volatile}}, nếu không thread khác thấy object nửa khởi tạo.
+- **Final field nhưng mutable object bên trong**: {{final List<String> list = new ArrayList();}} — {{final}} bảo vệ reference {{list}}, không bảo vệ nội dung list. Thread khác thấy {{list}} không null nhưng list có thể đang bị sửa. Cách: dùng {{List.of()}} hoặc {{Collections.unmodifiableList()}}.
+- **Publish qua field thường**: {{public static MyConfig config = new MyConfig();}} — thread khác thấy config không null nhưng field bên trong vẫn default.
+
+### Ví dụ đời thực
+Service nạp cấu hình từ DB lúc khởi động: {{public static AppConfig config = loadConfig();}} (field thường). {{loadConfig()}} tạo {{AppConfig}} có 20 field non-final. Trên máy dev (x86, JIT ít tối ưu) chạy ổn. Lên production (ARM Graviton, JIT aggressive) một thread worker đọc {{config}} thấy không null nhưng 3 field còn 0/null → NPE khi truy cập. Điều tra: JIT reorder ghi reference {{config}} trước khi ghi xong 20 field. Sửa: khai báo {{static final AppConfig config = loadConfig();}} (static init thread-safe) hoặc {{static volatile AppConfig config; ... config = loadConfig();}}. Sau fix: 0 lỗi trong 60 ngày. Bài học: non-final field không có freeze, publish sai trên kiến trúc yếu lộ bug ngay.
+
+### Trả lời phỏng vấn 1 phút
+"Safe publication là công bố object sao cho thread khác thấy object đã khởi tạo xong. 4 cách: volatile field, final field (freeze action), synchronized/lock, java.util.concurrent classes. This-escape là rò rỉ this trong constructor (đăng ký listener, start thread) — thread khác thấy object trước khi constructor xong. Final field được freeze tại cuối constructor, non-final thì không — nếu publish sai (field thường), thread khác thấy nửa cũ nửa mới. Tôi luôn dùng holder pattern cho singleton, final cho field bất biến, và không bao giờ để this rò rỉ trong constructor."
+
+> Senior tip: double-checked locking **bắt buộc** có volatile trên instance field — đây là lỗi số 1 trong code review senior. Một class "bất biến" mà có field non-final không phải bất biến về mặt JMM. Hãy dùng {{final}} mọi nơi có thể, và static analysis ({{@Immutable}}) để bắt lỗi sớm.
+`,
+
+  follow: [
+    'Final field semantics hoạt động thế nào nếu this-escape xảy ra trong constructor?',
+   'Vì sao double-checked locking cần volatile trên instance field?',
+   'Field final trỏ tới mutable object (List, Map) có an toàn không?'
+  ],
+  tags: ['safe publication', 'final field', 'this-escape', 'JMM', 'freeze action'],
+  refs: [
+    { type: 'doc', title: 'JSR-133 FAQ (Safe Publication)', url: 'https://www.cs.umd.edu/~pugh/java/memoryModel/jsr-133-faq.html#safe' },
+    { type: 'doc', title: 'Java Language Specification 17.5 (final Field Semantics)', url: 'https://docs.oracle.com/javase/specs/jls/se21/html/jls-17.html#jls-17.5' }
+  ]
+},
+{
+  id: 'concurrency-110',
+  topic: 'concurrency',
+  level: 'lead',
+  q: 'Word tearing với non-volatile long/double: JIT reordering (hoisting reads out of loops), tại sao unit test không bắt được, và phải dùng jcstress để chứng minh?',
+  a: `**Tóm tắt:** **Word tearing** (rách từ) xảy ra khi đọc/ghi {{long}} hoặc {{double}} **non-volatile** trên kiến trúc 32-bit (hoặc 64-bit nhưng không aligned): giá trị 64-bit được chia thành 2 lần 32-bit, thread khác có thể thấy nửa cũ nửa mới. JIT càng làm trầm trọng bằng **hoisting reads out of loops** (kéo đọc biến ra khỏi vòng lặp vì "không thấy ai ghi"): biến non-volatile trong vòng lặp được JIT đọc **một lần** trước vòng lặp, thread khác đặt {{stop = true}} không bao giờ được thấy. Unit test thường **không bắt được** vì: (1) chạy trên x86 TSO nơi tearing hiếm và hoisting không xảy ra trong test ngắn; (2) test đơn luồng hoặc ít thread không tạo đủ contention; (3) JIT behavior khác giữa client/server compiler. Phải dùng **jcstress** (OpenJDK concurrency stress test) — chạy hàng triệu lần, đa luồng, nhiều kiến trúc, liệt kê **tất cả kết quả quan sát được** để chứng minh bug.
+
+ 
+### Hiểu nhanh
+Giống một cuộn băng 64-bit được cắt làm 2 cuộn 32-bit. Người A ghi 2 cuộn (low trước, high sau), người B đọc 2 cuộn (high trước, low sau) — B có thể thấy high mới + low cũ = giá trị rác. JIT còn "thông minh" hơn: thấy biến {{stop}} không ai ghi trong method, nó kéo đọc biến ra khỏi vòng lặp → vòng lặp thành vô hạn.
+
+ 
+### Word tearing chi tiết
+JLS §17.7: {{long}} và {{double}} **non-volatile** không đảm bảo atomic. Trên x86-64 aligned 8-byte thường atomic nhờ CPU, nhưng **không phải hợp đồng JMM**. Trên ARM 32-bit, hoặc khi object không aligned (ví dụ field {{long}} trong class có header 12 byte + padding), ghi/đọc tách thành 2 lệnh 32-bit. Thread đọc giữa chừng thấy nửa cũ nửa mới.
+
+~~~java
+class Tear {
+    long value = 0L;          // non-volatile
+    void writer() { value = 0xFFFFFFFF00000000L; }  // high=FFFFFFFF, low=0
+   void reader() { long v = value; }               // có thể thấy 0x00000000FFFFFFFFL (nửa đảo)
+}
+~~~
+Sửa: khai báo {{volatile long value}} hoặc {{AtomicLong}}.
+
+### JIT hoisting reads out of loops (loop invariant code motion)
+
+~~~java
+class Worker {
+    boolean stop = false;   // non-volatile, sai!
+    void run() { while (!stop) { doWork(); } }
+    void shutdown() { stop = true; }
+}
+~~~
+JIT C2 phân tích: {{stop}} là field non-volatile, không có {{synchronized}}, không có {{volatile}}, method {{run}} không ghi {{stop}} → **loop invariant**. C2 biến đổi:
+~~~text
+boolean cached = this.stop;  // hoisted ra ngoài loop
+while (!cached) { doWork(); } // vòng lặp không bao giờ đọc lại stop
+~~~
+Thread gọi {{shutdown()}} ghi {{stop = true}} nhưng {{run()}} không bao giờ thấy → worker không bao giờ dừng. Đây chính xác là bug production kinh điển.
+
+### Tại sao unit test không bắt được
+
+| Lý do | Giải thích |
+|---|---|
+| **Kiến trúc x86 TSO** | StoreLoad được bảo vệ phần cứng, tearing hiếm, hoisting ít aggressive trong test ngắn |
+| **Client compiler (C1)** | Test thường chạy C1, ít tối ưu hơn C2, không hoisting |
+| **Số thread/lượt ít** | Test 10 thread × 1000 lần không đủ để trúng race window nano giây |
+| **Không kiểm soát JIT** | Không ép C2 compile, không disable inlining, không pin thread |
+| **Flaky** | Test pass 99 lần, fail lần 100 → CI coi là flaky và bỏ qua |
+
+Unit test concurrency "pass" không chứng minh code đúng — nó chỉ chứng minh "chưa bắt được lỗi".
+
+### jcstress: công cụ chứng minh đúng cách
+jcstress (Java Concurrency Stress Tests) là framework của OpenJDK chuyên tìm bug memory model. Khác JMH (đo hiệu năng), jcstress **đo kết quả quan sát được**:
+- Chạy hàng triệu lần, đa luồng, pin thread, ép C2 compile ({{@JCStressTest}} + {{@State}}).
+- Liệt kê **tổ hợp giá trị** quan sát được: {{r1=0, r2=1}} vs {{r1=1, r2=0}} vs {{r1=0, r2=0}}...
+- {{@Outcome(id = "0, 0", expect = Expect.ACCEPTABLE, desc = "OK")}} vs {{@Outcome(id = "1, 0", expect = Expect.FORBIDDEN, desc = "TEARING!")}}.
+- Chạy trên cả x86 và ARM trong CI mới có bằng chứng.
+
+~~~java
+@JCStressTest
+@Outcome(id = "0, 0", expect = Expect.ACCEPTABLE, desc = "OK")
+@Outcome(id = "1, 0", expect = Expect.FORBIDDEN, desc = "TEARING!")
+@State
+public class LongTearingTest {
+    long value = 0L;  // non-volatile
+
+    @Actor
+    void writer(LongTearingTest t) { t.value = 0xFFFFFFFF00000000L; }
+
+   @Actor
+   void reader(LongTearingTest t, II_Result r) { r.r1 = (int)(t.value >>> 32); r.r2 = (int)t.value; }
+}
+~~~
+Chạy: {{java -jar jcstress.jar -t LongTearingTest}} → in ra bảng kết quả, tearing sẽ xuất hiện là {{FORBIDDEN}} outcome có count > 0.
+
+### Hoisting test với jcstress
+
+~~~java
+@JCStressTest
+@Outcome(id = "TERMINATED", expect = Expect.ACCEPTABLE, desc = "Worker dừng")
+@Outcome(id = "RUNNING", expect = Expect.FORBIDDEN, desc = "Worker không dừng - HOISTING!")
+@State
+public class HoistingTest {
+    boolean stop = false; // non-volatile
+
+   @Actor
+   void writer(HoistingTest t) { t.stop = true; }
+
+   @Actor
+   void reader(HoistingTest t, S_Result r) {
+       int loops = 0;
+       while (!t.stop) { loops++; if (loops > 1_000_000) break; }
+       r.result = t.stop ? "TERMINATED" : "RUNNING";
+   }
+}
+~~~
+Kết quả: {{RUNNING}} có count lớn → JIT hoisted read ra khỏi loop, worker không bao giờ thấy {{stop = true}}. Sửa: {{volatile boolean stop}}.
+
+### Trên production
+- **Luôn dùng volatile/AtomicLong cho cờ dừng, sequence number, state chia sẻ**. Không tin vào "x86 atomic".
+- **Không tự viết test concurrency** để chứng minh đúng — dùng jcstress.
+- **CI phải chạy jcstress trên cả x86 và ARM** (GitHub Actions {{ubuntu-latest}} + {{ubuntu-latest}} with {{docker run --platform linux/arm64}}).
+- **Code review checklist**: field {{long}}/{{double}} non-volatile được chia sẻ giữa thread? → bắt buộc volatile/Atomic.
+
+### Lỗi hay gặp
+- **Cờ dừng không volatile**:
+~~~java
+boolean running = true;
+while (running) { ... }
+~~~
+— worker không dừng sau JIT compile.
+- **Sequence number non-volatile**:
+~~~java
+long seq = 0;
+void next() { seq++; }
+~~~
+— reader thấy seq nửa cũ nửa mới.
+- **Tin unit test pass**: test 10 thread 1000 lần pass → commit. Production ARM tearing.
+- **Quên rằng final long/double CÓ atomic** (JLS 17.5: final field 64-bit luôn atomic), nhưng non-final thì không.
+
+### Ví dụ đời thực
+Payment service dùng {{boolean processing = false;}} (non-volatile) làm cờ tránh xử lý trùng đơn. Thread A check:
+~~~java
+if (!processing) {
+    processing = true;
+    process();
+    processing = false;
+}
+~~~
+Chạy 2 năm trên Intel c5.xlarge ổn định. Migrate sang Graviton2 (ARM c6g.xlarge): JIT aggressive hoisting + ARM weak memory → 0.02% đơn bị xử lý trùng (processing thấy false khi thread khác đang true). Debug: jcstress tái hiện tearing + hoisting trong 5 phút. Sửa: {{volatile boolean processing}} (hoặc {{AtomicBoolean}}). Sau fix: 0 trùng lặp trong 90 ngày. Bài học: code "đúng trên x86" nhờ TSO che lấp bug JMM, ARM lộ ra tức thì; jcstress là công cụ duy nhất bắt được trước production.
+
+### Trả lời phỏng vấn 1 phút
+"Word tearing: non-volatile long/double không đảm bảo atomic 64-bit, thread khác thấy nửa cũ nửa mới. JIT hoisting: đọc biến non-volatile trong vòng lặp bị kéo ra ngoài vì JIT nghĩ không ai ghi → cờ dừng không volatile làm worker không bao giờ dừng. Unit test không bắt được vì x86 TSO che lấp, C1 compiler, ít lượt chạy, flaky. Phải dùng jcstress: chạy hàng triệu lần, đa luồng, nhiều kiến trúc, liệt kê tất cả outcome quan sát được. Tôi luôn dùng volatile/AtomicLong cho state chia sẻ, và CI chạy jcstress trên x86+ARM."
+
+> Senior tip: câu lead ăn điểm: "Tôi không viết unit test để chứng minh thread-safe — tôi dùng jcstress. Unit test chỉ bắt được bug logic, không bắt được memory model bug." Và nêu được ví dụ tearing + hoisting thực tế trên ARM Graviton migration.
+`,
+
+  follow: [
+    'Vì sao final long/double có atomic mà non-final thì không?',
+    'jcstress khác JMH ở điểm nào, và khi nào dùng cái nào?',
+    'Làm sao ép JIT không hoisting read mà không dùng volatile?'
+  ],
+  tags: ['word tearing', 'hoisting', 'jcstress', 'JMM', 'ARM'],
+  refs: [
+    { type: 'doc', title: 'jcstress (OpenJDK)', url: 'https://github.com/openjdk/jcstress' },
+    { type: 'doc', title: 'JLS 17.7 (Non-atomic Treatment of double and long)', url: 'https://docs.oracle.com/javase/specs/jls/se21/html/jls-17.html#jls-17.7' }
+  ]
+},
 );
 
