@@ -1,6 +1,6 @@
 # T3143 — Gắn độ khó (level) cho mọi câu trắc nghiệm trong quiz-cca-3.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/quiz-cca-3.js`
 
@@ -32,3 +32,24 @@ Nhiệm vụ: gắn `level: 'mid' | 'senior' | 'lead'` cho **MỌI** câu trong 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số câu mid / senior / lead và các câu đã đổi so với gợi ý (vài ví dụ kèm lý do).
 
 ## Notes
+Phân bố: **15 mid (27%) · 30 senior (55%) · 10 lead (18%)** — trong ngưỡng ±10% so với mục tiêu 30/50/20.
+
+Các câu đã đổi so với gợi ý heuristic (23 câu):
+- 002, 019, 031, 032, 033, 035, 038, 039, 040: heuristic gợi ý senior → **mid** (kiến thức API/cơ bản: system param, temperature, max_tokens, top_p, stop_sequences, context window, sản phẩm Claude Code)
+- 003: heuristic gợi ý lead → **senior** (multi về ranh giới nhãn, không phải quyết định kiến trúc)
+- 005, 007, 010: heuristic gợi ý mid → **senior** (bảo mật production: prompt injection, business validation, citation verification)
+- 013: heuristic gợi ý mid → **senior** (phân tích trade-off effort/chi phí/lỗi trên production)
+- 014: heuristic gợi ý mid → **lead** (kế hoạch migration prefill → structured output)
+- 018: heuristic gợi ý lead → **senior** (đồng bộ policy/ví dụ, quy trình vận hành)
+- 021: heuristic gợi ý mid → **senior** (prompt maintenance, regression test)
+- 022: heuristic gợi ý lead → **senior** (kỹ thuật output limit vs prompt guidance)
+- 027: heuristic gợi ý mid → **senior** (validation loop + bounded retry pattern)
+- 037: heuristic gợi ý lead → **senior** (prompt caching ops)
+- 045: heuristic gợi ý lead → **senior** (rate limiting ops: retry/backoff, monitoring)
+- 048, 053: heuristic gợi ý lead → **senior** (cache với dynamic content, tách phần động ra user message)
+- 049: heuristic gợi ý mid → **lead** (quyết định kiến trúc: extended thinking vs latency SLA 200ms)
+- 051: heuristic gợi ý mid → **senior** (hiệu ứng recency trong few-shot, cần hiểu sâu hành vi model)
+- 052: heuristic gợi ý senior → **lead** (parallel tool calls: thiết kế kiến trúc latency)
+- 054: heuristic gợi ý lead → **lead** (giữ nguyên, quyết định bật extended thinking cho code review)
+
+Validation: `node --check`, `build-light-index`, `validate.js` → OK.Reviewed-by: kilo (T3143R)

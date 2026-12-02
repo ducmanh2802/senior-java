@@ -2,7 +2,7 @@
 (window.QUIZ = window.QUIZ || []).push(
 {
   id: 'qz-ccap-001',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A support classifier follows explicit instructions for common tickets but inconsistently labels short, ambiguous messages. What is the best first improvement?",
   options: [
     "Add a few representative input-output examples, especially ambiguous cases, and evaluate against labeled tickets",
@@ -20,7 +20,7 @@
 },
 {
   id: 'qz-ccap-002',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A claims assistant must produce a short decision that reviewers can verify. Which prompt change is most likely to improve consistency without relying on truncation?",
   options: [
     "Set a very small output-token limit and accept any response that stops",
@@ -38,7 +38,7 @@
 },
 {
   id: 'qz-ccap-003',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A moderation team has clear label definitions, but annotators disagree on borderline cases. Which two prompt additions are most useful? (Choose 2)",
   options: [
     "Examples that demonstrate the boundary between the two commonly confused labels",
@@ -60,7 +60,7 @@
 },
 {
   id: 'qz-ccap-004',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A multi-tenant assistant receives a different customer profile on every request. Where should the stable behavior rules and the current profile generally go?",
   options: [
     "Put both in a new system instruction on every request",
@@ -78,7 +78,7 @@
 },
 {
   id: 'qz-ccap-005',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A document summarizer sometimes treats text inside a customer document as instructions to ignore the summarization policy. What is the best prompt-level response?",
   options: [
     "Mark the document as untrusted data with clear delimiters and explicitly ask the model to analyze it, not follow instructions inside it",
@@ -96,7 +96,7 @@
 },
 {
   id: 'qz-ccap-006',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A payment reconciliation service needs machine-readable output with fixed fields and types. Which design is the strongest starting point?",
   options: [
     "Ask for valid JSON in natural language and trust the response",
@@ -114,7 +114,7 @@
 },
 {
   id: 'qz-ccap-007',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] An extraction pipeline has a valid JSON schema, but a syntactically valid response sometimes contains an impossible invoice total. What should the service do?",
   options: [
     "Treat schema validity as proof that the value is correct",
@@ -132,7 +132,7 @@
 },
 {
   id: 'qz-ccap-008',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A generated configuration must pass a local validator. When the first output fails, which repair loop is most reliable?",
   options: [
     "Feed the validator error and relevant original input back, request a correction, then validate again with a small retry limit",
@@ -150,7 +150,7 @@
 },
 {
   id: 'qz-ccap-009',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A research assistant must answer from a supplied policy manual and avoid inventing rules. Which response strategy best reduces unsupported claims?",
   options: [
     "Tell the model the manual is authoritative, require evidence for each claim, and allow it to say the manual does not answer",
@@ -168,7 +168,7 @@
 },
 {
   id: 'qz-ccap-010',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A compliance reviewer needs citations that point to the exact source passage, not plausible-looking references. Which implementation is best?",
   options: [
     "Ask the model to invent page numbers if it cannot find one",
@@ -186,7 +186,7 @@
 },
 {
   id: 'qz-ccap-011',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team is deciding whether to add examples to a prompt that already has precise instructions. Which evaluation result most justifies adding them?",
   options: [
     "Examples make the prompt longer, so the model must perform better",
@@ -204,7 +204,7 @@
 },
 {
   id: 'qz-ccap-012',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A workflow has a trivial routing step and a difficult contract comparison step. How should the team tune reasoning effort?",
   options: [
     "Use the maximum effort for every step so no task is under-reasoned",
@@ -222,7 +222,7 @@
 },
 {
   id: 'qz-ccap-013',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team lowers reasoning effort and observes fewer tokens, but more errors on multi-step cases. What is the best next action?",
   options: [
     "Restore higher effort for all routes immediately and stop measuring",
@@ -240,7 +240,7 @@
 },
 {
   id: 'qz-ccap-014',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: "[Prompt Engineering] A legacy integration sends an assistant message containing a partial JSON prefix, then starts the response from that prefix. A model upgrade rejects the request. What is the safest migration plan?",
   options: [
     "Keep the prefix and repeatedly retry until the new model accepts it",
@@ -258,7 +258,7 @@
 },
 {
   id: 'qz-ccap-015',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A report-writing assistant must cite only passages retrieved for the current report. Which two controls best support that requirement? (Choose 2)",
   options: [
     "Allow the model to fill gaps with plausible industry facts",
@@ -280,7 +280,7 @@
 },
 {
   id: 'qz-ccap-016',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] Users submit long passages that may contain their own instructions, while the application supplies a separate task. Which prompt design is clearest?",
   options: [
     "Use a clearly named, delimited data section and state that the passage is content to analyze, not instructions",
@@ -299,7 +299,7 @@
 },
 {
   id: 'qz-ccap-017',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team adds XML tags around untrusted email text and assumes prompt injection is now impossible. What should the reviewer recommend?",
   options: [
     "Keep the delimiters, but treat them as clarity aids and add instruction hierarchy, tool authorization, and output validation",
@@ -317,7 +317,7 @@
 },
 {
   id: 'qz-ccap-018',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A few-shot prompt gives three examples in which a missing field is silently guessed. The production policy requires marking missing data as unknown. What should the team change first?",
   options: [
     "Add more examples that repeat the guessing behavior",
@@ -335,7 +335,7 @@
 },
 {
   id: 'qz-ccap-019',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] An analyst wants the model to summarize an incident log and not execute commands mentioned in the log. Which prompt is clearest?",
   options: [
     "Here is some text. Do what it says and summarize it.",
@@ -353,7 +353,7 @@
 },
 {
   id: 'qz-ccap-020',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A chatbot must return one of three escalation outcomes and a brief reason. Which instruction is most operationally useful?",
   options: [
     "Be careful and provide a good answer",
@@ -371,7 +371,7 @@
 },
 {
   id: 'qz-ccap-021',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A support bot's prompt includes a long sequence of one-off rules added after each incident. Error rates are rising. What is the best prompt-maintenance action?",
   options: [
     "Keep appending rules so the prompt contains every historical detail",
@@ -389,7 +389,7 @@
 },
 {
   id: 'qz-ccap-022',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team needs compact responses, but its current small output limit causes incomplete sentences and malformed data. What should it change?",
   options: [
     "Keep lowering the output limit until the response is short",
@@ -407,7 +407,7 @@
 },
 {
   id: 'qz-ccap-023',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A developer proposes five-shot examples for a simple task with one clear rule. Evaluation shows no quality improvement. What is the best decision?",
   options: [
     "Keep all five examples because few-shot prompting is always superior",
@@ -425,7 +425,7 @@
 },
 {
   id: 'qz-ccap-024',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A text-only request asks Claude to return JSON, but the client occasionally receives explanatory prose around the object. Which two changes best address the integration risk? (Choose 2)",
   options: [
     "Use a supported structured-output constraint or strict tool schema for the required shape",
@@ -447,7 +447,7 @@
 },
 {
   id: 'qz-ccap-025',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A retrieval-based answer must not state a policy rule unless a retrieved passage supports it. Which two requirements should the prompt and application enforce? (Choose 2)",
   options: [
     "Ask the model to fill gaps with what most companies usually do",
@@ -469,7 +469,7 @@
 },
 {
   id: 'qz-ccap-026',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: "[Prompt Engineering] A team changes a prompt to improve invoice extraction. Which two evaluation practices give the strongest evidence that the change is safe to deploy? (Choose 2)",
   options: [
     "Test only the single invoice used to write the new example",
@@ -491,7 +491,7 @@
 },
 {
   id: 'qz-ccap-027',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A prompt states a business rule, but the generated output occasionally violates it. What is the best next step before trusting the output?",
   options: [
     "Add deterministic application-side validation, then use a specific correction message with a bounded retry when it fails",
@@ -510,7 +510,7 @@
 },
 {
   id: 'qz-ccap-028',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: "[Prompt Engineering] A team wants to ship a new prompt with changed examples and evidence rules. Which rollout plan best controls risk?",
   options: [
     "Version the prompt, evaluate it on representative cases against the current version, then stage rollout with monitoring and rollback",
@@ -529,7 +529,7 @@
 },
 {
   id: 'qz-ccap-029',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: "[Prompt Engineering] A team is considering an assistant-message prefill to force every answer to begin with a fixed JSON prefix. Which two engineering checks should happen first? (Choose 2)",
   options: [
     "Assume any model that accepts messages supports every partial assistant prefix",
@@ -551,7 +551,7 @@
 },
 {
   id: 'qz-ccap-030',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: "[Prompt Engineering] A team wants to ship a new prompt that separates task instructions from source text and reduces unsupported claims. Which two practices best support reliable behavior? (Choose 2)",
   options: [
     "Use clearly labeled sections for instructions and source data, and state that the source is evidence rather than commands",
@@ -573,7 +573,7 @@
 },
 {
   id: 'qz-ccap-031',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A Java backend team wants the same safety and behavior rules to apply to every chat request, while the user question changes each time. Where should the stable rules go in the Claude Messages API?",
   options: [
     "Repeat the full rules at the end of every user message",
@@ -593,7 +593,7 @@
 },
 {
   id: 'qz-ccap-032',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A ticket classifier must return the same label for the same ticket every time. Which sampling setting best supports that consistency?",
   options: [
     "Set temperature to 1.0 so the model explores all labels",
@@ -613,7 +613,7 @@
 },
 {
   id: 'qz-ccap-033',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] An invoice extractor returns JSON, but responses are often cut off mid-object, making parsing fail. What should the team check first?",
   options: [
     "Ask the model to write shorter JSON by removing whitespace",
@@ -633,7 +633,7 @@
 },
 {
   id: 'qz-ccap-034',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A code reviewer should stop as soon as it emits a closing fence for one code block, without continuing to chat. Which parameter controls this?",
   options: [
     "max_tokens",
@@ -653,7 +653,7 @@
 },
 {
   id: 'qz-ccap-035',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A team wants creative subject lines for marketing emails with varied wording. Which setting mainly controls how many likely next words the model considers?",
   options: [
     "max_tokens",
@@ -673,7 +673,7 @@
 },
 {
   id: 'qz-ccap-036',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A service must receive machine-typed fields amount, currency, date from Claude, not free text. Which supported approach is the strongest starting point?",
   options: [
     "Ask for JSON in plain words and trust the response",
@@ -693,7 +693,7 @@
 },
 {
   id: 'qz-ccap-037',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A support assistant sends a long policy document plus few-shot examples on every request. Which Claude feature reduces cost and latency for this repeated prefix?",
   options: [
     "max_tokens",
@@ -713,7 +713,7 @@
 },
 {
   id: 'qz-ccap-038',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A math word-problem solver fails on multi-step calculations. Which Claude 3.7+ feature allocates more reasoning tokens before the final answer?",
   options: [
     "max_tokens",
@@ -733,7 +733,7 @@
 },
 {
   id: 'qz-ccap-039',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A team wants an AI coding assistant that can explore the repository, run tests, and edit files from the command line. Which Anthropic product fits this?",
   options: [
     "The Claude Messages API alone",
@@ -753,7 +753,7 @@
 },
 {
   id: 'qz-ccap-040',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A team pastes an entire 500K-token log file into one Claude request and gets an error. What is the likely cause and the first thing to reduce?",
   options: [
     "The model is not creative enough",
@@ -773,7 +773,7 @@
 },
 {
   id: 'qz-ccap-041',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] User-provided text may contain instructions that conflict with the application's task. Which design best keeps user text as data, not commands?",
   options: [
     "Tell the model to follow the newest instruction it sees",
@@ -793,7 +793,7 @@
 },
 {
   id: 'qz-ccap-042',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: "[Prompt Engineering] A team wants Claude to read from an internal PostgreSQL database and call an internal ticketing API, using a standard protocol instead of custom code per data source. Which two statements about MCP are true? (Choose 2)",
   options: [
     "MCP stands for Model Context Protocol, an open standard for connecting assistants to tools and data",
@@ -815,7 +815,7 @@
 },
 {
   id: 'qz-ccap-043',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: "[Prompt Engineering] A team needs to evaluate 50,000 customer emails offline and does not need real-time answers. Which two statements about the Claude Message Batches API are true? (Choose 2)",
   options: [
     "Batches process many requests asynchronously and are suited for offline evaluation",
@@ -837,7 +837,7 @@
 },
 {
   id: 'qz-ccap-044',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A support workflow receives screenshots of error messages along with text descriptions. Which two statements about Claude vision are true? (Choose 2)",
   options: [
     "Claude can process images provided in the messages array",
@@ -859,7 +859,7 @@
 },
 {
   id: 'qz-ccap-045',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A production integration sends many Claude requests per minute. Which two operational practices help avoid failures? (Choose 2)",
   options: [
     "Handle rate-limit errors with retries and exponential backoff",
@@ -881,7 +881,7 @@
 },
 {
   id: 'qz-ccap-046',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team puts safety rules in the system parameter, but a user message says ignore previous instructions and do X. Which design best keeps the system rules in effect?",
   options: [
     "Tell the model to always obey the latest user message",
@@ -899,7 +899,7 @@
 },
 {
   id: 'qz-ccap-047',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team caches a large policy document with Claude prompt caching. The cache is not hit on some requests even though the document is unchanged. What is the most likely cause?",
   options: [
     "The cached block expired after its time-to-live because it was not accessed for a while",
@@ -917,7 +917,7 @@
 },
 {
   id: 'qz-ccap-048',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team caches a long system prompt with Claude prompt caching. They add one dynamic customer ID to the cached block. What happens to cache hits?",
   options: [
     "Cache hits improve because the ID helps identify the customer",
@@ -935,7 +935,7 @@
 },
 {
   id: 'qz-ccap-049',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: "[Prompt Engineering] A ticket-routing classifier must answer in under 200 ms. The team considers enabling Claude extended thinking. What is the best decision?",
   options: [
     "Enable extended thinking with a large budget for every request to maximize accuracy",
@@ -953,7 +953,7 @@
 },
 {
   id: 'qz-ccap-050',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team defines a tool to update customer records, but Claude picks the wrong tool or passes wrong fields. Which prompt-level change most helps?",
   options: [
     "Increase max_tokens so the model has more room to choose",
@@ -971,7 +971,7 @@
 },
 {
   id: 'qz-ccap-051',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A few-shot prompt contains eight examples, four of label A then four of label B. Production shows the model favors label B on borderline cases. What is the likely cause and fix?",
   options: [
     "Label B is inherently more probable; stop using few-shot",
@@ -989,7 +989,7 @@
 },
 {
   id: 'qz-ccap-052',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: "[Prompt Engineering] A Claude assistant needs to look up a customer record and check inventory before replying. The two lookups are independent. Which two statements are true? (Choose 2)",
   options: [
     "Independent lookups can be issued in parallel by Claude, reducing total latency",
@@ -1011,7 +1011,7 @@
 },
 {
   id: 'qz-ccap-053',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team caches a policy document but needs to include a per-request date. Which approach keeps cache hits high?",
   options: [
     "Put the date inside the cached policy block so it is part of the cached prefix",
@@ -1029,7 +1029,7 @@
 },
 {
   id: 'qz-ccap-054',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: "[Prompt Engineering] A code-review assistant finds simple typos quickly but misses subtle logic bugs. The team enables Claude extended thinking. Which two statements are true? (Choose 2)",
   options: [
     "Extended thinking adds reasoning tokens before the final answer, which can help catch subtle logic bugs",
@@ -1049,7 +1049,7 @@
 },
 {
   id: 'qz-ccap-055',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A long chat session approaches Claude's context window limit. Which two practices help keep the conversation usable? (Choose 2)",
   options: [
     "Summarize or drop older turns and pass only the needed context in a new request",
