@@ -12183,6 +12183,313 @@ class Service {
 - **name**: không.
 
 > Senior tip: phân biệt thay đổi reference vs mutate object khi phỏng vấn.`
-}
+},
+{
+  id: 'qz-kotlin-061', topic: 'kotlin', multi: true,
+  q: `Kotlin gọi method Java getTen() không có annotation nullability. Kiểu này là "platform type" (String!). Những phát biểu nào đúng? (Chọn 2)
+~~~kotlin
+// Java (không có @Nullable/@NotNull)
+public String getTen() { return ten; }
+// Kotlin
+val ten: String = javaService.getTen()
+~~~`,
+  options: [
+    `Kotlin tự coi platform type là non-nullable, nên ten.length luôn an toàn`,
+    `Có thể gọi ten.length như non-nullable; nếu Java trả null thì ném NullPointerException tại thời điểm truy cập (dấu chấm)`,
+    `Phải viết ten!!.length mới biên dịch được, gọi thẳng ten.length bị lỗi`,
+    `Kotlin coi platform type là nullable, nên ten.length lỗi biên dịch; bắt buộc ten?.length`,
+    `Platform type cho phép coi như nullable hoặc non-nullable tùy cách viết code`
+  ],
+  answer: [1, 4],
+  explain: `**Đáp án đúng: Có thể gọi ten.length như non-nullable; nếu null thì NPE tại truy cập; platform type cho phép chọn nullable hoặc non-nullable.**
 
+### Platform type (kiểu nền tảng)
+Kotlin gọi code Java không có annotation nullability → kiểu là **platform type** (String!), Kotlin không biết null hay không. Bạn **được tự chọn**:
+- Gọi {{ten.length}} như non-nullable: biên dịch được, nếu giá trị thực là null thì ném NPE khi truy cập (tại dấu chấm).
+- Gọi {{ten?.length}} như nullable: an toàn, trả null nếu ten null.
+- {{ten!!.length}}: ép non-null, ném NPE nếu null. **Không bắt buộc** phải dùng {{ten!!.length}}.
+
+### Tại sao các phương án sai
+- **A) tự coi là non-nullable, an toàn**: sai, không an toàn, có thể NPE runtime.
+- **C) phải dùng {{ten!!.length}}**: sai, {{ten!!.length}} là tuỳ chọn, không bắt buộc.
+- **D) coi là nullable, ten.length lỗi**: sai, platform type cho phép gọi thẳng như non-nullable.
+
+> Senior tip: gọi Java từ Kotlin, tránh nhận platform type trực tiếp vào biến non-null; dùng {{val ten: String? = ...}} hoặc {{requireNotNull}} để xử lý null ngay đầu vào, tránh NPE xa nguồn gốc.`
+},
+{
+  id: 'qz-kotlin-062', topic: 'kotlin',
+  q: `Extension function được giải quyết (resolve) khi nào, và ai thắng khi method thành viên và extension function cùng tên?
+~~~kotlin
+open class NhanVien(val ten: String) {
+    fun chao() = "chao tu thanh vien"
+}
+fun NhanVien.chao() = "chao tu extension"
+fun main() {
+    val nv: NhanVien = NhanVien("An")
+    println(nv.chao())
+}
+~~~`,
+  options: [
+    `Runtime, extension function thắng vì tính năng mới của Kotlin`,
+    `Lỗi biên dịch vì không được khai báo extension function trùng tên với method thành viên`,
+    `Biên dịch theo kiểu khai báo (declared type); method thành viên luôn thắng extension function cùng tên`,
+    `Runtime, tùy đối tượng thực tế là subclass nào`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Biên dịch theo kiểu khai báo; method thành viên luôn thắng extension function cùng tên.**
+
+### Extension function
+- Extension function **không phải thành viên** của class, là hàm top-level-static, được **resolve tĩnh tại biên dịch** theo kiểu khai báo của biến (không phải runtime type).
+- Khi method thành viên và extension function cùng tên, cùng signature → **method thành viên luôn được ưu tiên**. Extension function chỉ được gọi khi không có method thành viên phù hợp.
+- Trong ví dụ {{nv.chao()}} gọi method thành viên → in "chao tu thanh vien".
+
+### Tại sao các phương án sai
+- **A) Runtime, extension thắng**: sai, extension resolve tĩnh, và method thành viên thắng.
+- **B) Lỗi biên dịch trùng tên**: sai, Kotlin cho phép, chỉ method thành viên ưu tiên.
+- **D) Runtime tùy subclass**: sai, không phải dynamic dispatch.
+
+> Senior tip: extension function cần import để dùng; tránh đặt tên extension trùng với method thành viên để tránh gây nhầm lẫn cho team.`
+},
+{
+  id: 'qz-kotlin-063', topic: 'kotlin',
+  q: `Scope function nào **trả về kết quả lambda** (không trả đối tượng gốc) **và** truyền đối tượng gốc dưới dạng tham số {{it}}?
+~~~kotlin
+val s: String? = "Kotlin"
+val kq = s?.let { it.length }
+~~~`,
+  options: [
+    `apply`,
+    `also`,
+    `let`,
+    `run`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: {{let}} — trả về kết quả lambda, đối tượng gốc truyền qua {{it}}.**
+
+### Scope functions (bảng tra cứu)
+| Hàm | Đối tượng gốc truy cập qua | Trả về |
+|---|---|---|
+| {{let}} | {{it}} | kết quả lambda |
+| {{apply}} | {{this}} | đối tượng gốc |
+| {{also}} | {{it}} | đối tượng gốc |
+| {{run}} | {{this}} | kết quả lambda |
+
+Chỉ {{let}} đồng thời thỏa cả hai: dùng {{it}} **và** trả về kết quả lambda. Trong ví dụ:
+~~~kotlin
+val kq = s?.let { it.length }
+~~~
+→ {{kq}} là {{Int}} (độ dài), không phải {{String?}}.
+
+### Tại sao các phương án sai
+- **apply**: trả về đối tượng gốc, truy cập qua {{this}}.
+- **also**: dùng {{it}} nhưng trả về đối tượng gốc (dùng khi muốn thực hiện side effect rồi giữ đối tượng).
+- **run**: trả về kết quả lambda nhưng truy cập qua {{this}}.
+
+> Senior tip: {{let}} thường kết hợp với {{?.}} để xử lý giá trị nullable ("thực hiện nếu không null"). {{apply}} dùng để cấu hình đối tượng ({{configure}}).`
+},
+{
+  id: 'qz-kotlin-064', topic: 'kotlin',
+  q: `Đoạn code sau in ra gì?
+~~~kotlin
+val sb = StringBuilder("abc")
+    .also { it.append("x") }
+    .apply { append("y") }
+println(sb)
+~~~`,
+  options: [
+    `abcyx`,
+    `abc`,
+    `abcxy`,
+    `Lỗi biên dịch: also/apply không trả về đối tượng gốc`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: in "abcxy".**
+
+### also và apply
+- Cả hai đều **trả về đối tượng gốc (receiver)**, cho phép chain thêm method.
+- {{also}} nhận {{it}} và thêm "x" → {{sb}} thành "abcx", trả về {{sb}}.
+- .{{apply}} với {{append("y")}} dùng {{this}} ngầm (receiver là {{sb}}) → thêm "y" → "abcxy", trả về {{sb}}.
+- Cuối {{println(sb)}} in "abcxy".
+
+### Tại sao các phương án sai
+- **abcyx**: sai thứ tự, {{also}} chạy trước {{apply}}.
+- **abc**: bỏ qua cả hai phép append.
+- **Lỗi biên dịch**: sai, {{also}}/{{apply}} đều trả về receiver (StringBuilder), chain hợp lệ.
+
+> Senior tip: {{also}} phù hợp khi muốn side effect (log, ghi audit) rồi tiếp tục chain; {{apply}} phù hợp khi cấu hình đối tượng trước khi trả về.`
+},
+{
+  id: 'qz-kotlin-065', topic: 'kotlin',
+  q: `Sealed class và {{when}} exhaustive, phát biểu nào đúng?
+~~~kotlin
+sealed class KetQua
+data class ThanhCong(val giaTri: String) : KetQua()
+data class ThatBai(val loi: String) : KetQua()
+~~~`,
+  options: [
+    `Sealed class không hỗ trợ when exhaustive`,
+    `Không cần else nếu when đã xử lý hết subtype; mọi subtype của sealed class phải nằm cùng package (cùng module)`,
+    `Luôn bắt buộc else vì sealed class có thể có subtype ở package khác`,
+    `Tất cả subtype phải nằm cùng file với sealed class`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Không cần else nếu when đã xử lý hết subtype; subtype của sealed class phải cùng package.**
+
+### Sealed class vs sealed interface
+- {{sealed class}}: **mọi subtype phải được khai báo trong cùng package** (cùng module). Compiler biết tất cả subtype → {{when}} có thể exhaustive (không cần {{else}}) nếu cover hết.
+- {{sealed interface}} (Kotlin 1.5+): subtype chỉ cần cùng module (không bắt buộc cùng package), hỗ trợ đa kế thừa.
+- Nếu thêm subtype mới trong package, các {{when}} chưa cover sẽ lỗi biên dịch "when must be exhaustive" — đây là lợi ích bảo vệ khi mở rộng.
+
+### Tại sao các phương án sai
+- **A) không hỗ trợ exhaustive**: sai, sealed class hỗ trợ exhaustive {{when}}.
+- **C) luôn bắt buộc else**: sai, chỉ bắt buộc khi chưa cover hết subtype.
+- **D) cùng file**: sai, yêu cầu là cùng package, không bắt buộc cùng file.
+
+> Senior tip: dùng sealed class cho hierarchy đơn kế thừa, cùng package. Viết {{when}} không có {{else}} để compiler báo khi thêm subtype mới — tránh nhớ nhánh mới.`
+},
+{
+  id: 'qz-kotlin-066', topic: 'kotlin', multi: true,
+  q: `Coroutine {{launch}} và {{async}} khác nhau như thế nào? (Chọn 2)
+~~~kotlin
+val job = launch { ... }        // Job
+val deferred = async { ... }    // Deferred<T>
+val result = deferred.await()   // lấy kết quả
+~~~`,
+  options: [
+    `launch trả về Job, không có giá trị trả về trực tiếp`,
+    `async trả về Deferred<T>, dùng .await() để lấy kết quả (treo coroutine, không block luồng)`,
+    `async không thể bị cancel, chỉ launch mới cancel được`,
+    `await() block luồng nền giống Thread.join()`
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: launch trả về Job (không giá trị); async trả về Deferred<T>, dùng await() để lấy kết quả.**
+
+### launch vs async
+- {{launch}}: fire-and-forget, trả về {{Job}}, không có giá trị. Dùng cho tác vụ không cần kết quả.
+- {{async}}: trả về {{Deferred<T>}}, có thể {{.await()}} để lấy kết quả (suspend, không block luồng nền).
+- Cả hai đều có thể bị cancel qua Job/Deferred.
+
+### Tại sao các phương án sai
+- **C) async không thể cancel**: sai, Deferred có Job, có thể cancel.
+- **D) await() block luồng**: sai, {{await()}} là **suspend** (treo coroutine, buông luồng), không block thread như {{Thread.join()}}.
+
+> Senior tip: cần nhiều tác vụ song song và thu thập kết quả → {{async}} + {{awaitAll}}; chỉ cần chạy nền → {{launch}}.`
+},
+{
+  id: 'qz-kotlin-067', topic: 'kotlin',
+  q: `Hàm {{suspend}} chỉ có thể được gọi từ đâu?
+~~~kotlin
+suspend fun layDuLieu(): String { ... }
+fun main() = runBlocking { layDuLieu() } // OK
+// fun bao() { layDuLieu() } // LỖI: chỉ gọi suspend trong suspend/coroutine
+~~~`,
+  options: [
+    `Từ bất kỳ method thường nào (không cần coroutine)`,
+    `Chỉ từ main function của ứng dụng`,
+    `Chỉ từ hàm có đánh dấu @CoroutineApi`,
+    `Chỉ từ hàm suspend khác hoặc trong khối coroutine (launch/async/runBlocking/withContext)`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Chỉ từ hàm suspend khác hoặc trong khối coroutine (launch/async/runBlocking/withContext).**
+
+### suspend function
+- {{suspend}} hàm có thể **treo (suspend)** coroutine không block luồng, rồi tiếp tục sau.
+- Để gọi được, caller cũng phải nằm trong ngữ cảnh coroutine (khác suspend function, hoặc trong coroutine builder như {{runBlocking}}/{{launch}}/{{async}}/{{withContext}}).
+- Method thường (không suspend) **không thể gọi trực tiếp** hàm suspend.
+
+### Tại sao các phương án sai
+- **A) bất kỳ method thường nào**: sai, method thường không phải coroutine context.
+- **B) chỉ main**: sai, main thường không phải suspend (trừ khi dùng {{runBlocking}}).
+- **C) @CoroutineApi**: sai, annotation đó chỉ đánh dấu API coroutine, không ảnh hưởng quy tắc gọi.
+
+> Senior tip: muốn gọi suspend từ code không suspend → bọc trong {{runBlocking}} (chỉ dùng test/main, tránh dùng trong ứng dụng web vì block luồng).`
+},
+{
+  id: 'qz-kotlin-068', topic: 'kotlin',
+  q: `Kotlin function có default parameter, gọi từ Java cần annotation nào để Java caller không phải truyền tất cả tham số?
+~~~kotlin
+fun guiThongBao(nguoiNhan: String, noiDung: String = "mac dinh", von: Int = 0) { ... }
+~~~`,
+  options: [
+    `Chỉ dùng cho constructor, không dùng cho function`,
+    `Bắt buộc Java caller phải truyền tất cả tham số (không có default)`,
+    `Chuyển default parameter thành nullable trong Java`,
+    `@JvmOverloads sinh thêm các overload Java cho từng tham số có default`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: {{@JvmOverloads}} sinh overload Java cho từng tham số có default.**
+
+### {{@JvmOverloads}}
+- Java **không hỗ trợ default parameter**. Kotlin sinh thêm các overload Java, mỗi overload bỏ đi một tham số default từ cuối về phía trước.
+- Ví dụ {{guiThongBao(nguoiNhan, noiDung = "mac dinh", von = 0)}} → Java có overload {{(String)}}, {{(String, String)}}, {{(String, String, int)}}.
+- Gắn trên function hoặc constructor.
+
+### Tại sao các phương án sai
+- **A) chỉ constructor**: sai, dùng được trên function và constructor.
+- **B) bắt buộc truyền tất cả**: sai, đúng là ngược lại — {{@JvmOverloads}} giúp Java truyền ít tham số.
+- **D) chuyển default thành nullable**: sai, default parameter không liên quan nullable.
+
+> Senior tip: dùng {{@JvmOverloads}} khi expose API Kotlin cho Java team. Lưu ý overload sinh ra có thể nhiều nếu nhiều default parameter.`
+},
+{
+  id: 'qz-kotlin-069', topic: 'kotlin',
+  q: `{{@JvmField}} dùng để làm gì trên property Kotlin?
+~~~kotlin
+class CauHinh {
+    @JvmField
+    var ten: String = "mac dinh"
+}
+~~~`,
+  options: [
+    `Chỉ dùng cho property trong interface`,
+    `Làm property thành private trong Java`,
+    `Bắt buộc property phải là lateinit`,
+    `Làm property trông như field public của Java (không sinh getter/setter)`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Làm property trông như field public của Java, không sinh getter/setter.**
+
+### {{@JvmField}}
+- Kotlin property bình thường compile thành trường private + getter/setter (ví dụ {{getTen()}}/{{setTen()}}).
+- {{@JvmField}} bỏ qua getter/setter, expose thành **field public** của class Java, Java caller truy cập trực tiếp {{cauHinh.ten}}.
+- Yêu cầu: property phải có backing field, không phải {{open}}, không phải {{const}}, không delegate, không {{lateinit}}.
+
+### Tại sao các phương án sai
+- **A) chỉ interface**: sai, dùng được trên property class.
+- **B) thành private**: sai, ngược lại là public field.
+- **C) bắt buộc {{lateinit}}**: sai, {{lateinit}} không dùng với {{@JvmField}} (không có backing field cố định).
+
+> Senior tip: {{@JvmField}} thích hợp cho hằng số cấu hình expose cho Java. Tránh dùng cho property cần logic getter/setter hoặc validation.`
+},
+{
+  id: 'qz-kotlin-070', topic: 'kotlin',
+  q: `Nullable Boolean {{val co: Boolean? = null}}. Biểu thức {{co ?: false}} trả về gì, và tại sao không viết {{if (co)}}?
+~~~kotlin
+val co: Boolean? = null
+val ketQua = co ?: false
+// if (co) { ... } // LỖI biên dịch: Boolean? không phải Boolean
+~~~`,
+  options: [
+    `if (co) được Kotlin tự ép Boolean? về Boolean`,
+    `co ?: false trả về null; if (co) chạy được`,
+    `co ?: false lỗi biên dịch`,
+    `co ?: false trả về false; if (co) lỗi biên dịch vì Boolean? không phải Boolean`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: {{co ?: false}} trả về false; {{if (co)}} lỗi biên dịch vì Boolean? không phải Boolean.**
+
+### Elvis operator {{?:}}
+- {{co ?: false}}: nếu {{co}} null → trả {{false}}; nếu không null → trả giá trị {{co}}. Kiểu kết quả là {{Boolean}} (non-null).
+
+### {{if}} cần Boolean (non-null)
+- Điều kiện của {{if}} phải là kiểu {{Boolean}}. {{Boolean?}} **không phải** {{Boolean}} → {{if (co)}} lỗi biên dịch.
+- Viết đúng: {{if (co == true)}}, {{if (co != null && co)}}, hoặc {{if (co ?: false)}}.
+
+### Tại sao các phương án sai
+- **A) if tự ép**: sai, Kotlin không tự ép nullable sang non-null.
+- **B) trả về null / if chạy được**: sai, Elvis trả default khi null, và {{if (co)}} lỗi.
+- **C) Elvis lỗi biên dịch**: sai, {{co ?: false}} hợp lệ, kiểu {{Boolean}}.
+
+> Senior tip: nullable Boolean dễ gây bug ("ba trạng thái": true/false/null). Ưu tiên {{Boolean}} non-null khi có thể; dùng {{Boolean?}} chỉ khi thực sự cần biểu thị "chưa biết/chưa chọn".`
+}
 )
