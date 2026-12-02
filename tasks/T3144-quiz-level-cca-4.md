@@ -1,6 +1,6 @@
 # T3144 — Gắn độ khó (level) cho mọi câu trắc nghiệm trong quiz-cca-4.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/quiz-cca-4.js`
 
@@ -32,3 +32,11 @@ Nhiệm vụ: gắn `level: 'mid' | 'senior' | 'lead'` cho **MỌI** câu trong 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số câu mid / senior / lead và các câu đã đổi so với gợi ý (vài ví dụ kèm lý do).
 
 ## Notes
+Phân bố cuối: **mid 15 (29%) / senior 24 (47%) / lead 12 (24%)** — trong ngưỡng ±10% so với mục tiêu 30/50/20.
+
+Các câu đã điều chỉnh so với gợi ý heuristic (vài ví dụ):
+- 006, 011, 012, 030, 036: heuristic `senior` → thực tế `lead` (quyết định kiến trúc: executor enforcement, idempotency, prompt injection defense, pagination at scale, async job pattern)
+- 008, 020, 034, 044, 048: heuristic `mid` → thực tế `senior` (bảo mật sản phẩm: tool exposure boundary, prompt injection via web, dynamic tool list, DNS rebinding, output schema validation)
+- 010, 014, 015, 017, 023, 026, 028, 033, 047, 051: heuristic `senior`/`lead` → thực tế `mid` (kiến thức nền MCP: tool_result cơ bản, primitives mapping, stdio/HTTP transport, .mcp.json config, schema cơ bản, tool execution pattern, init protocol, sampling, disable_parallel_tool_use)
+- 013, 043: heuristic `lead`/`senior` → thực tế `senior`/`lead` (host architecture = senior; token passthrough/confused deputy = lead security architecture)
+Reviewed-by: kilo (T3144R)
