@@ -2897,60 +2897,60 @@ Mot ngan hang xu ly 300.000 chuyen tien/ngay. Buoi chieu, he thong tre nhien nhi
   id: 'banking-040',
   topic: 'banking',
   level: 'mid',
-  q: 'Khi doi tac thanh toan khong co API hoi trang thai, giao dich chuyen tien bi timeout lam gi, tien nguoi gui duoc giu bao lau, va khi nao hoan tien?',
+  q: 'Khi đối tác thanh toán không có API hỏi trạng thái, giao dịch chuyển tiền bị timeout thì làm gì, tiền người gửi được giữ bao lâu, và khi nào hoàn tiền?',
   a: `**Tóm tắt:** Timeout khi đối tác không phản hồi có nghĩa là "chưa biết kết quả", chứ không phải "thất bại". Khi đối tác chỉ gửi file đối soát hằng ngày (không có API hỏi trạng thái realtime), hệ thống phải chuyển giao dịch sang trạng thái chờ, giữ tạm tiền người gửi, không tự động hoàn tiền hay gửi lại lệnh, và chờ file đối soát hôm sau để chốt thành công hay thất bại. Giao dịch vẫn treo quá lâu phải được leo thang cho nhân viên tra soát ngoài hệ thống.
-### Thuat ngu: timeout, hold, file doi soat
-- Timeout (het thoi gian cho): gui lenh sang doi tac nhung khong nhan phan hop trong thoi gian cho phep (vi 10 giay).
-- Hold (tam giu tien): tien cua nguoi gui duoc da danh dau khong duoc dung, chua tru het khoi so du (xem chi tiet tai banking-031).
-- File doi soat: file CSV/XML cua doi tac gui hang ngay, chua danh sach giao dich va trang thai cua tung giao dich do dai xu ly.
-### May trang thai giao dich khi khong co API tra sot
+### Thuật ngữ: timeout, hold, file đối soát
+- **Timeout (hết thời gian chờ):** gửi lệnh sang đối tác nhưng không nhận phản hồi trong thời gian cho phép (ví dụ 10 giây).
+- **Hold (tạm giữ tiền):** tiền của người gửi được đánh dấu không được dùng, chưa trừ hết khỏi số dư (xem chi tiết tại banking-031).
+- **File đối soát:** file CSV/XML của đối tác gửi hằng ngày, chứa danh sách giao dịch và trạng thái của từng giao dịch do đối tác xử lý.
+### Máy trạng thái giao dịch khi không có API tra soát
 ~~~text
-[SENT] --nhan SUCCESS--> [THANH_CONG]
-[SENT] --nhan FAILED--> [THAT_BAI] -> hoan tien tam giu
-[SENT] --timeout/mang loi--> [CHO_DOI_FILE] -> tien duoc hold
-[CHO_DOI_FILE] --file doi soat co giao dich, thanh cong--> [THANH_CONG] -> ghi no chinh thuc
-[CHO_DOI_FILE] --file doi soat co giao dich, that bai/khong co--> [CAN_THUC_SOAT] -> nhan vien lien he doi tac
+[SENT] --nhận SUCCESS--> [THANH_CONG]
+[SENT] --nhận FAILED--> [THAT_BAI] -> hoàn tiền tạm giữ
+[SENT] --timeout/mạng lỗi--> [CHO_DOI_FILE] -> tiền được hold
+[CHO_DOI_FILE] --file đối soát có giao dịch, thành công--> [THANH_CONG] -> ghi nợ chính thức
+[CHO_DOI_FILE] --file đối soát có giao dịch, thất bại/không có--> [CAN_THUC_SOAT] -> nhân viên liên hệ đối tác
 ~~~
 
-Khi timeout, he thong khong bao loi ngay cho khach, ma thong bao "dang xu ly, vui long cho". Tien duoc hold (tam giu) de khach khong chi tieu nhieu lai.
-### Khong tu dong hoan ngay va khong tu dong gui lai
-Neu coi timeout = that bai va hoan tien ngay, truong hop doi tac da xu ly thanh cong nhung phan hoi bi mat se tien duoc hoan hai lan. Neu tu dong gui lai lenh moi, cung co nguy trac tien nhan duoc hai lan. Dung: dung lai, cho doi tac co thoi gian xu ly, chu ki file doi soat hinh thuc chot ket qua.
-### Giu hold bao lau
-Dat thoi gian toan cuc (TTL) cho hold, vi du 7 ngay. Mot job chay moi 4 gio quet cac giao dich CHO_DOI_FILE qua 48 gio chua co file doi soat: gui canh bao nhan vien, nhan vien lien he doi tac qua email/dien thoai de xac dinh trang thai. Chua co ket qua chinh thuc thi khong tu y hoan, vi tien van co the dang o doi tac.
-### Vi du so lieu
-Mot he thong xu ly 5.000 chuyen tien/ngay, khoang 0,5% bi timeout. File doi tac gui den luc 10:00 hom sau. Trong ca nghi, 25 giao dich bi timeout va file cua doi tac bi gui tre mot ngay vi ngay le. He thong hold tien cho 25 giao dich, khach thong bao dang xu ly. File den hom sau: 22 giao dich thanh cong (ghi no), 3 giao dich khong co trong file (lien he doi tac, xac nhan that bai, hoan tien). Ket qua: 0 truong hop tru tien hai lam, 0 tien duoc hold qua 7 ngay.
-### Code/SQL (yeu tuong)
+Khi timeout, hệ thống không báo lỗi ngay cho khách, mà thông báo "đang xử lý, vui lòng chờ". Tiền được hold (tạm giữ) để khách không chi tiêu nhầm lẫn.
+### Không tự động hoàn ngay và không tự động gửi lại
+Nếu coi timeout = thất bại và hoàn tiền ngay, trường hợp đối tác đã xử lý thành công nhưng phản hồi bị mất sẽ tiền được hoàn hai lần. Nếu tự động gửi lại lệnh mới, cũng có nguy cơ trả tiền người nhận được hai lần. Đúng: dừng lại, cho đối tác có thời gian xử lý, chu kỳ file đối soát hình thức chốt kết quả.
+### Giữ hold bao lâu
+Đặt thời gian toàn cục (TTL) cho hold, ví dụ 7 ngày. Một job chạy mỗi 4 giờ quét các giao dịch CHO_DOI_FILE quá 48 giờ chưa có file đối soát: gửi cảnh báo nhân viên, nhân viên liên hệ đối tác qua email/điện thoại để xác định trạng thái. Chưa có kết quả chính thức thì không tự ý hoàn, vì tiền vẫn có thể đang ở đối tác.
+### Ví dụ số liệu
+Một hệ thống xử lý 5.000 chuyển tiền/ngày, khoảng 0,5% bị timeout. File đối tác gửi đến lúc 10:00 hôm sau. Trong kỳ nghỉ, 25 giao dịch bị timeout và file của đối tác bị gửi trễ một ngày vì ngày lễ. Hệ thống hold tiền cho 25 giao dịch, khách thông báo đang xử lý. File đến hôm sau: 22 giao dịch thành công (ghi nợ), 3 giao dịch không có trong file (liên hệ đối tác, xác nhận thất bại, hoàn tiền). Kết quả: 0 trường hợp trừ tiền hai lần, 0 tiền được hold quá 7 ngày.
+### Code/SQL (ý tưởng)
 ~~~sql
 CREATE TABLE transfer_tx (
   id            BIGINT PRIMARY KEY,
-  partner_ref   VARCHAR(64) NOT NULL UNIQUE, -- ma tham chieu duy tien gui doi tac
+  partner_ref   VARCHAR(64) NOT NULL UNIQUE, -- mã tham chiếu duy nhất gửi đối tác
   status        VARCHAR(20) NOT NULL,        -- SENT / CHO_DOI_FILE / THANH_CONG / THAT_BAI
   amount        NUMERIC(20,0) NOT NULL,
   hold_amount   NUMERIC(20,0) NOT NULL,
   created_at    TIMESTAMPTZ NOT NULL
 );
--- job quet hold qua han
+-- job quét hold quá hạn
 SELECT id FROM transfer_tx
 WHERE status = 'CHO_DOI_FILE' AND created_at < now() - interval '48 hours';
 ~~~
-### Loi hay gap
-- Timeout xem that bai va hoan tien ngay -> tien co da o doi tac, hoan hai lan.
-- Cho khach bam gui lai khi giao dich dang treo -> tao giao dich moi, tien nhan duoc hai lan.
-- Khong luu ma tham chieu duy tien -> khong the tra sot khi file den.
-- Hold khong co thoi gian het han -> tien khach bi khoa vinh vien.
-- Tu y hoan tien sau N phut timeout chua xac dinh -> co the hoan nham khi doi tac da xu ly thanh cong.
+### Lỗi hay gặp
+- Coi timeout là thất bại và hoàn tiền ngay -> tiền có đã ở đối tác, hoàn hai lần.
+- Cho khách bấm gửi lại khi giao dịch đang treo -> tạo giao dịch mới, tiền nhận được hai lần.
+- Không lưu mã tham chiếu duy nhất -> không thể tra soát khi file đến.
+- Hold không có thời gian hết hạn -> tiền khách bị khóa vĩnh viễn.
+- Tự ý hoàn tiền sau N phút timeout chưa xác định -> có thể hoàn nhầm khi đối tác đã xử lý thành công.
 ### Ví dụ đời thực
-Mot van phong giao dich xu ly tien cho doanh nghiep. Mot ngay, 200 giao dich bi timeout vi he thong doi tac bi tre. Dev sai lam tu dong hoan tien cho het sau 30 phut, ket qua 15 giao dich thuc da thanh cong o doi tac, tien duoc hoan ve nguoi gui nhung nguoi nhan van du tien -> ngan hang mat 450 trieu, phai goi dien loi moi khach. Cach xu ly: dung hoan tu dong, chuyen sang trang thai cho, kiem file doi soat hom sau, chi hoan khi co xac nhan that bai hoac qua 7 ngay voi phe duyet nhan vien. Ket qua: thang sau khong con tru tien hai lam, khieu nai giam 90%.
+Một văn phòng giao dịch xử lý tiền cho doanh nghiệp. Một ngày, 200 giao dịch bị timeout vì hệ thống đối tác bị treo. Dev sai lầm tự động hoàn tiền cho hết sau 30 phút, kết quả 15 giao dịch thực đã thành công ở đối tác, tiền được hoàn về người gửi nhưng người nhận vẫn đủ tiền -> ngân hàng mất 450 triệu, phải gọi điện lỗi mỗi khách. Cách xử lý: dừng hoàn tự động, chuyển sang trạng thái chờ, kiểm file đối soát hôm sau, chỉ hoàn khi có xác nhận thất bại hoặc quá 7 ngày với phê duyệt nhân viên. Kết quả: tháng sau không còn trừ tiền hai lần, khiếu nại giảm 90%.
 ### Trả lời mẫu khi phỏng vấn
-"Khi giao dich sang doi tac bi timeout, em khong coi do la that bai — chi la chua biet ket qua. Giao dich chuyen sang trang thai cho, tien nguoi gui duoc giu tam (hold), ung dung thong bao khach "dang xu ly" va khong cho gui lai lenh moi. Vi doi tac chi gui file doi soat hang ngay, khong co API hoi trang thai, he thong cho file hom sau: giao dich trong file va thanh cong thi ghi no chinh thuc, trong file va that bai thi hoan tien tam giu, khong co trong file thi chuyen cho nhan vien lien he doi tac. Moi giao dich chi hoan tien khi co xac nhan that bai hoac sau thoi gian TTL (vi du 7 ngay) ke phe duyet nhan vien. Ma tham chieu duy tien duoc luu de doc soat chinh xac khi file den."
+"Khi giao dịch sang đối tác bị timeout, em không coi đó là thất bại — chỉ là chưa biết kết quả. Giao dịch chuyển sang trạng thái chờ, tiền người gửi được giữ tạm (hold), ứng dụng thông báo khách 'đang xử lý' và không cho gửi lại lệnh mới. Vì đối tác chỉ gửi file đối soát hàng ngày, không có API hỏi trạng thái, hệ thống chờ file hôm sau: giao dịch trong file và thành công thì ghi nợ chính thức, trong file và thất bại thì hoàn tiền tạm giữ, không có trong file thì chuyển cho nhân viên liên hệ đối tác. Mỗi giao dịch chỉ hoàn tiền khi có xác nhận thất bại hoặc sau thời gian TTL (ví dụ 7 ngày) kèm phê duyệt nhân viên. Mã tham chiếu duy nhất được lưu để đối soát chính xác khi file đến."
 
-> Senior tip: Tham lam hoan tien ngay khi timeout la sai nghia trong thanh toan. Tien an toan hon trinh tu nhanh: thà ba khach cho it nhat co het hon hoan/ghi trung sai. Luon co mot gioi han thoi gian cho hold va mot nguoi chi tra khi hold qua han.
+> Senior tip: Tham lam hoàn tiền ngay khi timeout là sai nghĩa trong thanh toán. Tiền an toàn hơn trình tự nhanh: thà bắt khách chờ ít nhất còn hơn hoàn/ghi trùng sai. Luôn có một giới hạn thời gian chờ hold và một người chịu trách khi hold quá hạn.
 
   `,
   follow: [
-    'Tai sao khong tu dong hoan tien ngay khi giao dich voi doi tac bi timeout?',
-    'File doi tac gui tre 2 ngay, he thong xu ly giao dich cho nhu the nao?',
-    'Nhan vien duoc phep hoan tien giao dich cho khi nao, can phan duyen khong?'
+    'Tại sao không tự động hoàn tiền ngay khi giao dịch với đối tác bị timeout?',
+    'File đối tác gửi trễ 2 ngày, hệ thống xử lý giao dịch chờ như thế nào?',
+    'Nhân viên được phép hoàn tiền giao dịch chờ khi nào, cần phê duyệt không?'
   ],
   tags: ['core', 'timeout', 'hold', 'doi tac', 'file doi soat', 'tra sot']
 },
