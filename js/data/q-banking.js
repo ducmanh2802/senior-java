@@ -9632,4 +9632,223 @@ Middleware/ESB bảo vệ core cũ bằng timeout ngắn hơn SLA kênh, circuit
   ],
   tags: ['middleware', 'ESB', 'core banking', 'timeout', 'circuit breaker', 'throughput', 'reconciliation']
 },
+{
+  id: 'banking-134',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Cuối ngày (EOD), ngân hàng phải đối soát dữ liệu giao dịch chuyển khoản liên ngân hàng với NAPAS và ngân hàng đối tác. Hệ thống nội bộ và NAPAS mỗi bên giữ một bản sao riêng, có thể lệch do timeout, phản hồi mất, hoặc sai số liệu. Bạn thiết kế quy trình đối soát ra sao, từ thu xuất dữ liệu đến xử lý lệch và audit?',
+  a: `**Tóm tắt:** Cuối ngày, ngân hàng phải đối soát dữ liệu giao dịch chuyển khoản liên ngân hàng với NAPAS và các ngân hàng đối tác. Mỗi bên giữ một bản sao riêng, có thể lệch do timeout, phản hồi mất, hoặc sai số liệu. Quy trình đúng: thu xuất báo cáo giao dịch từ hệ thống nội bộ và từ NAPAS/đối tác, so khớp theo mã tham chiếu duy nhất (transaction ID), phân loại lệch, xử lý tự động khi quy tắc rõ, đưa phần còn lại vào hàng đợi thủ công maker-checker, và lưu audit trail đầy đủ.
+### Thu xuất dữ liệu
+Hệ thống nội bộ xuất báo cáo tất cả giao dịch liên ngân hàng trong ngày (business_date T): transaction_id, ngân_hang_gửi, ngân_hang_nhận, số_tiền, loại_giao_dịch, thời_gian, trạng_thái, mã_phản_hồi. NAPAS/đối tác xuất báo cáo tương tự theo cùng ngày nghiệp vụ. Cả hai phải dùng cùng định dạng file (CSV hoặc XML theo mẫu NAPAS quy định) và cùng múi giờ để so khớp chính xác.
+### So khớp (Matching)
+Khóa so khớp là transaction_id (mã tham chiếu duy nhất được gắn khi gửi yêu cầu sang NAPAS). Dùng FULL OUTER JOIN giữa bảng giao dịch nội bộ và báo cáo NAPAS. Giao dịch có ở cả hai và trạng thái khớp là MATCH. Giao dịch chỉ có ở một bên hoặc trạng thái khác nhau là BREAK (lệch).
+### Phân loại lệch (Break classification)
+| Loại break | Mô tả | Mức độ | Xử lý |
+|---|---|---|---|
+| INTERNAL_ONLY | Giao dịch có trong hệ thống nội bộ, không có ở NAPAS | Nghiêm trọng | Tra soát log gửi sang NAPAS, xem có bị timeout hoặc response mất không |
+| NAPAS_ONLY | Giao dịch có ở NAPAS, không có trong hệ thống nội bộ | Trung bình | Kiểm tra xem hệ thống đã nhận phản hồi nhưng không ghi log không |
+| STATUS_MISMATCH | Cùng transaction_id, trạng thái khác nhau (ví dụ nội bộ PENDING, NAPAS SUCCESS) | Phổ biến | Cập nhật trạng thái nội bộ theo phản hồi NAPAS |
+| AMOUNT_MISMATCH | Cùng transaction_id, số tiền khác nhau | Rất nghiêm trọng | Tra soát ngay, có thể sai mapping trường số tiền |
+### Xử lý tự động
+Chỉ tự động xử lý khi quy tắc rõ ràng:
+- STATUS_MISMATCH: cập nhật trạng thái nội bộ theo phản hồi NAPAS, ghi chú lý do.
+- INTERNAL_ONLY do timeout: tra soát inquiry theo transaction_id, nếu NAPAS xác nhận thành công -> cập nhật SUCCESS.
+- Các break khác: đẩy vào hàng đợi thủ công.
+### Hàng đợi thủ công (Maker-Checker)
+Trạng thái: NEW -> INVESTIGATING -> PROPOSED -> APPROVED -> APPLIED / REJECTED.
+Maker tra soát bằng chứng (log, timestamp, transaction_id) và đề xuất bút toán điều chỉnh append-only. Checker (người khác) duyệt hoặc từ chối. Bắt buộc cho AMOUNT_MISMATCH và break trên 100 triệu VND.
+### Audit trail
+Mọi điều chỉnh phải có: correlation_id gắn với break case, before/after JSON, actor + role, timestamp đến mili-giây, IP address, và lưu append-only (không sửa/xóa).
+### Lỗi hay gặp
+- Chỉ so tổng số tiền cả ngày -> tổng khớp nhưng từng giao dịch lệch bù trừ nhau.
+- So khớp theo số tiền + thời gian thay vì transaction_id -> ghép nhầm giao dịch cùng số tiền.
+- Sửa trực tiếp số dư thay vì ghi bút toán điều chỉnh -> mất audit trail.
+- Không theo dõi tuổi break -> break tồn đọng hàng tháng.
+### Ví dụ đời thực
+Một ngân hàng số xử lý 50.000 giao dịch liên ngân hàng/ngày qua NAPAS. EOD phát hiện 12 break: 5 STATUS_MISMATCH (nội bộ PENDING, NAPAS SUCCESS), 4 INTERNAL_ONLY (timeout gửi sang NAPAS), 2 AMOUNT_MISMATCH (sai mapping phí), 1 NAPAS_ONLY. Xử lý tự động 9 break (cập nhật trạng thái và tra soát inquiry). 3 break còn lại vào queue: 2 AMOUNT_MISMATCH do sai cấu hình phí được maker đề xuất sửa và checker duyệt; 1 NAPAS_ONLY do hệ thống nhận phản hồi nhưng crash trước khi ghi log -> bổ sung log. Kết quả: EOD khớp 100%, 0 break tồn đọng > 1 ngày.
+### Trả lời mẫu khi phỏng vấn
+Quy trình đối soát EOD của tôi với NAPAS bắt đầu bằng việc thu xuất báo cáo giao dịch từ cả hệ thống nội bộ và NAPAS theo cùng business_date và múi giờ, đảm bảo dữ liệu so khớp được chính xác. Tôi dùng FULL OUTER JOIN theo transaction_id để phân loại break thành bốn loại: INTERNAL_ONLY, NAPAS_ONLY, STATUS_MISMATCH, và AMOUNT_MISMATCH. Xử lý tự động áp dụng cho STATUS_MISMATCH (cập nhật trạng thái theo phản hồi NAPAS) và INTERNAL_ONLY do timeout (tra soát inquiry, nếu NAPAS xác nhận thành công thì cập nhật SUCCESS). Phần break còn lại vào hàng đợi maker-checker: maker tra soát bằng chứng và đề xuất bút toán điều chỉnh append-only, checker là người khác duyệt hoặc từ chối, hệ thống ghi audit trail đầy đủ với correlation_id, before/after, actor và IP. Không bao giờ UPDATE số dư trực tiếp. Thực tế trên hệ thống 50.000 giao dịch/ngày, có 12 break/ngày, auto-resolve 75%, 0 break tồn đọng hơn một ngày.
+> Senior tip: So khớp phải theo transaction_id, không theo tổng số tiền. Tổng khớp có thể che được lỗi bù trừ (giao dịch A thiếu 10 triệu, giao dịch B thừa 10 triệu). Luôn lưu audit trail gắn correlation_id với break case để truy vết từ lệch đến bút toán điều chỉnh đến người phê duyệt.
+`,
+  follow: [
+    'Nếu NAPAS và hệ thống nội bộ dùng business_date khác nhau, đối soát ra sao?',
+    'Break do race condition (hai lần gửi cùng transaction_id) phát hiện và xử lý thế nào?',
+    'Ai có quyền duyệt điều chỉnh số tiền lớn, và cần mấy cấp duyệt?'
+  ],
+  tags: ['reconciliation', 'EOD', 'NAPAS', 'partner bank', 'transaction id', 'maker-checker', 'audit trail'],
+},
+{
+  id: 'banking-135',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Giao dịch bị timeout và treo trong trạng thái PENDING quá hạn (ví dụ 24h, 48h hoặc 7 ngày) sau khi tra soát vẫn không rõ kết quả. Tiền người gửi đang bị hold (tạm giữ) nhưng chưa chốt ledger. Bạn thiết kế quy trình xử lý giao dịch treo ra sao để không làm khách mất tiền và không gây trùng tiền?',
+  a: `**Tóm tắt:** Giao dịch bị timeout và treo trong trạng thái PENDING quá hạn sau khi tra soát vẫn không rõ kết quả. Tiền người gửi đang bị hold (tạm giữ khỏi available balance) nhưng chưa chốt ledger. Nếu để treo vĩnh viễn, khách không thể dùng tiền đó; nếu hoàn tiền muộn mà core đã xử lý thành công, sẽ gây trùng tiền. Cần chính sách TTL rõ ràng, job xử lý định kỳ, và quy trình leo thăng cho trường hợp không xác định.
+### Tại sao giao dịch treo
+Sau khi timeout, giao dịch chuyển sang PENDING_INQUIRY và tiền bị hold. Job inquiry chạy theo backoff (30s, 2p, 10p, 1h, 4p, 12p...) để hỏi core trạng thái. Nếu inquiry vẫn trả UNKNOWN sau nhiều lần, giao dịch treo vô thời hạn. Nguyên nhân: core không phản hồi, mạng gián đoạn, hoặc idempotency key không được core hỗ trợ.
+### Chính sách TTL (Time-To-Live)
+| Trạng thái | Thời gian chờ tối đa | Hành động khi quá hạn |
+|---|---|---|
+| PENDING_INQUIRY | 24 giờ | Leo thăng MANUAL_INVESTIGATION |
+| MANUAL_INVESTIGATION | 7 ngày | Reversal theo chính sách rủi ro hoặc giữ nguyên |
+### Job xử lý giao dịch treo
+Job chạy mỗi 15 phút:
+1. Quét PENDING_INQUIRY > 24h chưa inquiry thành công.
+2. Gửi cảnh báo Slack/Email cho team vận hành.
+3. Vận hành liên hệ core qua out-of-band (email/điện thoại) để xác nhận trạng thái.
+4. Nếu core xác nhận FAILED -> chạy reversal tự động (giải phóng hold, hoàn tiền).
+5. Nếu core xác nhận SUCCESS -> cập nhật SUCCESS, chốt trừ ledger.
+6. Nếu core không phản hồi sau 7 ngày -> leo thăng cấp quản lý, reversal theo chính sách rủi ro.
+### Không tự động hoàn tiền ngay
+Chỉ hoàn tiền khi có xác nhận FAILED từ core, hoặc sau quy trình MANUAL_INVESTIGATION kết luận thất bại. Không bao giờ hoàn tiền chỉ vì đã timeout quá N phút mà chưa inquiry, vì tiền có thể đã được core trừ thành công.
+### Thông báo khách
+- Giao dịch treo: app hiện "Đang xử lý, vui lòng đợi", không báo lỗi ngay.
+- Reversal thành công: push/SMS "Giao dịch thất bại, tiền đã hoàn về tài khoản".
+- Leo thăng: thông báo khách "Giao dịch đang được xử lý đặc biệt, team sẽ liên hệ lại".
+### Code: Job quét giao dịch treo
+~~~java
+@Scheduled(fixedDelay = 900_000) // moi 15 phut
+void scanStuckPending() {
+    var cutoff = Instant.now().minus(Duration.ofHours(24));
+    var stuck = repo.findPendingInquiryBefore(cutoff);
+    for (var tx : stuck) {
+        if (tx.isOverManualLimit()) { // > 7 ngay
+            escalateToManager(tx);
+        } else {
+            sendAlertToOps(tx);
+            var resp = coreClient.inquiry(tx.idempotencyKey());
+            if (resp.isSuccess()) { tx.transitionTo(SUCCESS); ledger.postDebit(tx.source(), tx.amount()); }
+            else if (resp.isFailed()) { tx.transitionTo(FAILED); ledger.releaseHold(tx.source(), tx.amount()); }
+            else { tx.transitionTo(MANUAL_INVESTIGATION); }
+            repo.save(tx);
+        }
+    }
+}
+~~~
+### Lỗi hay gặp
+- Không có TTL -> tiền bị hold vĩnh viễn, khách khiếu nại "tiền bị khóa".
+- Tự động hoàn tiền sau N phút timeout chưa inquiry -> trùng tiền nếu core đã thành công.
+- Không thông báo khách -> khách hoang mang, tổng đài quá tải.
+- Inquiry không idempotent -> core xử lý trùng khi retry.
+- Không có job xử lý định kỳ -> giao dịch treo không bao giờ được giải quyết.
+### Ví dụ đời thực
+Một ngân hàng số xử lý chuyển khoản nội bộ qua core. Giờ cao điểm lương, traffic tăng 3x. Khách chuyển 5 triệu lúc 21:00, timeout sau 30s. Hệ thống chuyển PENDING_INQUIRY, hold tiền, app hiện "Đang xử lý". Job inquiry chạy: lần 2 (sau 2 phút) core trả SUCCESS -> cập nhật SUCCESS, trừ tiền, thông báo khách. Giao dịch khác inquiry FAILED sau 24h -> reversal tự động, tiền hoàn về. 94% timeout chốt tự động trong 2h, 0 trường hợp trừ 2 lần. 6 giao dịch treo > 7 ngày được leo thăng quản lý và reversal theo chính sách.
+### Trả lời mẫu khi phỏng vấn
+Giao dịch treo PENDING quá hạn sau timeout là tình huống nguy hiểm: tiền đang bị hold nhưng chưa biết kết quả. Tôi thiết kế chính sách TTL: PENDING_INQUIRY chờ tối đa 24h thì leo thăng MANUAL_INVESTIGATION, chờ 7 ngày thì reversal theo chính sách rủi ro. Job chạy mỗi 15 phút quét giao dịch treo, tra soát inquiry qua idempotency key, nếu SUCCESS thì chốt trừ tiền, nếu FAILED thì reversal và giải phóng hold. Không bao giờ hoàn tiền chỉ vì timeout chưa inquiry. Thông báo khách rõ ràng ở mỗi trạng thái. Thực tế: 94% timeout chốt tự động trong 2h, 0 trường hợp trừ 2 lần, và 6 giao dịch treo quá 7 ngày được leo thăng quản lý.
+> Senior tip: Ba nguyên tắc: (1) Timeout không phải thất bại, phải tra soát trước khi kết luận. (2) Chỉ hoàn tiền khi có xác nhận FAILED hoặc sau MANUAL_INVESTIGATION. (3) Luôn có TTL và job xử lý định kỳ để giao dịch không treo vĩnh viễn. Hỏi interviewer: "Hệ thống của anh có job quét giao dịch treo định kỳ không?"
+`,
+  follow: [
+    'PENDING_INQUIRY treo 7 ngày, bạn reversal tự động hay cần phê duyệt?',
+    'Khi core xác nhận FAILED nhưng bạn đã chốt SUCCESS do inquiry trước báo sai, xử lý thế nào?',
+    'Làm sao đảm bảo job quét giao dịch treo không bị bỏ lỡ khi server restart?'
+  ],
+  tags: ['pending', 'timeout', 'inquiry', 'reversal', 'hold', 'TTL', 'core banking'],
+},
+{
+  id: 'banking-136',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Hạn mức giao dịch ngày (daily transaction limit) trên mỗi tài khoản: khi nhiều yêu cầu chuyển tiền đến cùng lúc (concurrent), làm sao đảm bảo tổng tiền gửi trong ngày không vượt quá hạn mức và không bị race condition?',
+  a: `**Tóm tắt:** Hạn mức giao dịch ngày là ràng buộc quan trọng trên mỗi tài khoản: tổng tiền gửi trong một ngày không được vượt quá ngưỡng (ví dụ 100 triệu VND). Khi nhiều yêu cầu đến cùng lúc (concurrent), nếu không khóa đúng, tổng tiền có thể vượt quá hạn mức vì mỗi yêu cầu đọc số tiền đã dùng trước khi yêu cầu khác chốt. Cần dùng locking (pessimistic hoặc optimistic), atomic increment, và kiểm tra hạn mức trong cùng transaction để đảm bảo chính xác.
+### Vấn đề race condition
+Hai yêu cầu gửi 60 triệu cùng lúc từ tài khoản có hạn mức 100 triệu, đã dùng 50 triệu. Yêu cầu A đọc used = 50 triệu, kiểm tra 50 + 60 = 110 > 100 -> từ chối. Yêu cầu B cũng đọc used = 50 triệu (trước khi A chốt), kiểm tra 50 + 60 = 110 > 100 -> từ chối. Cả hai đều từ chối là đúng. Nhưng nếu A đọc used = 50, B đọc used = 50, sau đó A chốt used = 110 (vượt hạn mức nhưng chưa kiểm tra lại), B chốt used = 170 -> vượt quá hạn mức 70 triệu. Đây là lỗi nghiêm trọng.
+### Giải pháp: Pessimistic locking
+Dùng SELECT ... FOR UPDATE để khóa hàng tài khoản khi đọc used amount. Chỉ một transaction có thể khóa tại một thời điểm. Các transaction khác phải chờ.
+~~~java
+@Transactional
+void transfer(String accountId, BigDecimal amount, LocalDate businessDate) {
+    var account = accountRepo.findByIdForUpdate(accountId); // SELECT ... FOR UPDATE
+    var usedToday = ledgerRepo.sumSentToday(accountId, businessDate);
+    if (usedToday.add(amount).compareTo(account.dailyLimit()) > 0) {
+        throw new DailyLimitExceededException();
+    }
+    ledgerRepo.insertDebitLine(accountId, amount, businessDate);
+    ledgerRepo.insertCreditLine(counterparty, amount, businessDate);
+}
+~~~
+### Giải pháp: Optimistic locking
+Dùng version column. Đọc used amount và version, kiểm tra hạn mức, khi chốt thì UPDATE ... WHERE version = oldVersion. Nếu bị thay đổi bởi transaction khác, ném lỗi và retry.
+### Kiểm tra hạn mức trong cùng transaction
+Phải kiểm tra hạn mức và ghi ledger trong cùng một transaction database. Không được kiểm tra hạn mức ở bước 1, rồi ghi ledger ở bước 2 (khác transaction), vì giữa hai bước có thể có giao dịch khác chốt.
+### Atomic increment
+Thay vì đọc used amount rồi tính toán, có thể dùng atomic increment trong SQL: UPDATE account SET used_today = used_today + ? WHERE id = ? AND used_today + ? <= daily_limit. Nếu 0 dòng bị ảnh hưởng -> vượt hạn mức.
+### Lỗi hay gặp
+- Kiểm tra hạn mức và ghi ledger trong hai transaction khác nhau -> race condition.
+- Đọc used amount không khóa (không FOR UPDATE) -> hai yêu cầu cùng đọc và cùng vượt hạn mức.
+- Không tính cả giao dịch pending/hold vào used amount -> khách có thể gửi nhiều giao dịch cùng lúc vượt hạn mức.
+- Không reset used amount đúng lúc (giữa ngày hay cuối ngày) -> hạn mức bị tính sai.
+- Dùng float/double cho số tiền -> sai số làm kiểm tra hạn mức không chính xác.
+### Ví dụ đời thực
+Một ngân hàng số hạn mức chuyển tiền ngày 100 triệu VND cho tài khoản thường. Giờ cao điểm (12h trưa), 5.000 yêu cầu gửi 20 triệu cùng lúc từ một tài khoản có used = 60 triệu. Ban đầu dùng đọc used amount không khóa -> cả 5.000 yêu cầu cùng đọc used = 60 triệu, cùng thấy 60 + 20 = 80 <= 100 nên cùng ghi sổ (tổng ~100.060 triệu > 100 triệu). Sau khi áp dụng SELECT ... FOR UPDATE + kiểm tra trong cùng transaction: chỉ 2 yêu cầu được phép (60 + 20 + 20 = 100 = hạn mức), 4.998 yêu cầu còn lại bị từ chối. Kết quả: 0 trường hợp vượt hạn mức, latency tăng 50ms do chờ khóa (chấp nhận được).
+### Trả lời mẫu khi phỏng vấn
+Hạn mức giao dịch ngày của tôi áp dụng pessimistic locking: SELECT ... FOR UPDATE khóa hàng tài khoản khi đọc used amount, kiểm tra used + amount <= daily_limit trong cùng transaction database, rồi ghi ledger lines. Ngoài ra dùng atomic increment SQL làm lớp bảo vệ thứ hai. Không kiểm tra hạn mức và ghi ledger ở hai transaction khác nhau. Tính cả giao dịch pending/hold vào used amount. Reset used amount đúng 0 giờ mỗi ngày. Dùng BigDecimal cho số tiền, không dùng float. Thực tế: 5.000 yêu cầu đồng thời, chỉ 2 yêu cầu được phép khi đạt hạn mức, 0 trường hợp vượt hạn mức, latency tăng 50ms do chờ khóa.
+> Senior tip: Hạn mức ngày phải được kiểm tra và ghi trong cùng một transaction database. Không bao giờ tách kiểm tra và ghi thành hai bước. Dùng pessimistic locking cho độ chính xác tuyệt đối, hoặc optimistic locking nếu muốn throughput cao hơn và chấp nhận retry. Luôn tính cả giao dịch pending vào used amount để khách không bypass hạn mức bằng nhiều yêu cầu đồng thời.
+`,
+  follow: [
+    'Nếu dùng optimistic locking, lượng retry cao khi nhiều yêu cầu cùng vào một tài khoản, xử lý thế nào?',
+    'Giao dịch pending/hold có tính vào used amount không, và khi nào giải phóng?',
+    'Hạn mức ngày reset lúc 0 giờ múi giờ nào, và khách đi du lịch quốc tế tính ra sao?'
+  ],
+  tags: ['daily limit', 'concurrency', 'pessimistic locking', 'race condition', 'transaction', 'BigDecimal'],
+},
+{
+  id: 'banking-137',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Sổ cái kép (double-entry ledger): mỗi giao dịch phải có tổng giá trị debit bằng tổng giá trị credit. Bạn thiết kế bảng ledger, ràng buộc tổng debit = tổng credit, và job kiểm tra toàn hệ thống cuối ngày ra sao?',
+  a: `**Tóm tắt:** Sổ cái kép là nguyên tắc nền tảng của core banking: mỗi giao dịch phải có tổng giá trị debit bằng tổng giá trị credit. Điều này đảm bảo sổ cái luôn cân bằng, phát hiện lỗi lập sổ, và tạo audit trail không thể giả mạo. Thiết kế ledger với bảng transaction_header và transaction_line, ràng buộc tổng debit = tổng credit ở mức transaction, và job kiểm tra toàn hệ thống cuối ngày.
+### Thiết kế bảng ledger
+Hai bảng chính:
+- transaction_header: transaction_id (unique), business_date, created_at, created_by, description, status (POSTED/PENDING).
+- transaction_line: line_id, transaction_id, account_id, currency, amount, type (DEBIT/CREDIT), description.
+Mỗi transaction_id trong header có một hoặc nhiều lines trong transaction_line. Tổng tất cả lines DEBIT phải bằng tổng tất cả lines CREDIT cho cùng một transaction_id.
+### Ràng buộc tổng debit = tổng credit
+Có hai lớp ràng buộc:
+1. Ứng dụng: Khi ghi giao dịch, tính tổng debit và tổng credit của tất cả lines. Nếu khác nhau, ném lỗi và không ghi.
+2. Cơ sở dữ liệu (tùy chọn): Check constraint hoặc trigger kiểm tra tổng debit = tổng credit khi INSERT/UPDATE transaction_line. Một số DB không hỗ trợ check constraint đa hàng, nên có thể dùng stored procedure hoặc kiểm tra ở ứng dụng.
+### Ledger không thể thay đổi (Append-only)
+Mỗi giao dịch là một bản ghi mới, không UPDATE hoặc DELETE dòng cũ. Để sửa sai, ghi bút toán điều chỉnh mới (reversal entry) với transaction_id mới, tham chiếu đến transaction_id gốc. Điều này tạo audit trail hoàn chỉnh.
+### Job kiểm tra toàn hệ thống cuối ngày
+Job chạy sau COB:
+1. Tính tổng debit và tổng credit của tất cả transaction_line theo business_date.
+2. So sánh: tổng debit phải bằng tổng credit (tolerance 0 VND).
+3. Nếu khác nhau, đưa vào exception queue, cảnh báo team vận hành.
+4. In ra báo cáo trial balance: mỗi tài khoản có tổng debit, tổng credit, và số dư (credit - debit).
+~~~java
+@Scheduled(cron = "0 30 2 * * *") // 02:30 sau COB
+void verifyLedgerBalance(LocalDate businessDate) {
+    var totals = ledgerRepo.sumDebitCreditByDate(businessDate);
+    if (totals.totalDebit().compareTo(totals.totalCredit()) != 0) {
+        throw new LedgerImbalanceException(totals.totalDebit(), totals.totalCredit());
+    }
+    var imbalanced = ledgerRepo.findImbalancedTransactions(businessDate);
+    if (!imbalanced.isEmpty()) {
+        throw new TransactionImbalanceException(imbalanced);
+    }
+}
+~~~
+### Báo cáo trial balance
+| account_id | total_debit | total_credit | balance |
+|---|---|---|---|
+| 1001 | 500.000.000 | 450.000.000 | -50.000.000 |
+| 1002 | 200.000.000 | 250.000.000 | 50.000.000 |
+Tổng tất cả total_debit phải bằng tổng tất cả total_credit.
+### Lỗi hay gặp
+- Ghi ledger mà không kiểm tra tổng debit = tổng credit -> sổ cái mất cân bằng.
+- UPDATE hoặc DELETE dòng ledger cũ -> mất audit trail, không thể truy vết.
+- Không kiểm tra từng transaction, chỉ kiểm tra tổng hệ thống -> lỗi tại transaction riêng bị che giấu.
+- Dùng float/double cho số tiền -> sai số làm tổng debit khác total credit do làm tròn.
+- Không có job kiểm tra cuối ngày -> lỗi tích lũy không bị phát hiện.
+### Ví dụ đời thực
+Một ngân hàng số xử lý 200.000 giao dịch/ngày. Mỗi giao dịch có 2-4 lines (ví dụ chuyển tiền: DEBIT tài khoản nguồn, CREDIT tài khoản trung gian, CREDIT tài khoản đích, DEBIT phí). Job kiểm tra cuối ngày chạy lúc 02:30 sau COB. Một ngày phát hiện 3 transaction có tổng debit khác tổng credit do lỗi code tính phí (phí được tính hai lần). Job đưa vào exception queue, team vận hành khắc phục bằng bút toán điều chỉnh append-only. Kết quả: sau khi fix, 0 transaction lệch, sổ cái cân bằng 100%.
+### Trả lời mẫu khi phỏng vấn
+Sổ cái kép của tôi thiết kế hai bảng: transaction_header và transaction_line. Mỗi transaction_id có một hoặc nhiều lines, tổng debit phải bằng tổng credit. Ràng buộc ở hai lớp: ứng dụng kiểm tra trước khi ghi, và cơ sở dữ liệu (trigger hoặc stored procedure) làm lớp bảo vệ. Ledger append-only, không UPDATE hoặc DELETE, sửa sai bằng bút toán điều chỉnh mới. Job kiểm tra cuối ngày sau COB tính tổng debit và tổng credit toàn hệ thống, phải bằng nhau (tolerance 0). Ngoài ra kiểm tra từng transaction để phát hiện lỗi chi tiết. Dùng BigDecimal, không dùng float. Thực tế: 200.000 giao dịch/ngày, 0 transaction lệch sau khi áp dụng ràng buộc hai lớp.
+> Senior tip: Sổ cái kép không chỉ là kiểm tra tổng debit = tổng credit ở mức hệ thống, mà phải kiểm tra ở mức từng transaction. Tổng hệ thống khớp có thể che lỗi bù trừ (transaction A debit nhiều 10 triệu, transaction B credit nhiều 10 triệu). Ledger phải append-only để có audit trail đầy đủ, và job kiểm tra cuối ngày là lớp bảo vệ cuối cùng.
+`,
+  follow: [
+    'Nếu phát hiện transaction mất cân bằng sau khi đã POSTED, xử lý thế nào mà không làm ảnh hưởng lịch sử?',
+    'Dùng check constraint của DB hay kiểm tra ở ứng dụng, ưu tiên cái nào và tại sao?',
+    'Trial balance của hệ thống có hàng triệu tài khoản, job kiểm tra cuối ngày chạy quá lâu, tối ưu thế nào?'
+  ],
+  tags: ['double-entry ledger', 'debit credit', 'core banking', 'append-only', 'trial balance', 'ledger imbalance'],
+},
 );
