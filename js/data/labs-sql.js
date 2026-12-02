@@ -10789,5 +10789,342 @@ Ví dụ đời thường: bạn có 2 sổ tra cứu (theo mã nhà vận chuy�
   ],
   tags: ['postgresql','index','or-condition','bitmap-or','union-all','limit','seq-scan','explain'],
 },
+{
+  id: 'lab-sql-076',
+  category: 'sql',
+  title: 'Index composite (branch_id, booking_date) bị bỏ vì ép kiểu ngầm date sang timestamp: Filter (booking_date)::timestamp = $1',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống đặt lịch khám **MediBook** chạy service {{appointment-api}} (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{appointment}} lưu lịch hẹn của 1.400 phòng khám: **22.418.904 dòng** (~5,6 GB heap + 1,9 GB index). Cột {{branch_id}} kiểu {{integer}}, cột {{booking_date}} kiểu {{date}} (chỉ ngày, không giờ). Index {{idx_appt_branch_date}} btree trên {{'(branch_id, booking_date)'}} được tạo từ 6 tháng trước để phục vụ màn hình "Lịch hẹn theo ngày của phòng khám".
+
+Màn hình đó gọi {{GET /api/v1/appointments?branchId=7&date=2026-03-14}}. Trong code Java, tham số ngày được khai báo là {{LocalDateTime}} (không phải {{LocalDate}}), nên Hibernate/pgjdbc bind tham số dưới kiểu {{timestamp}} (có cả phần giờ 00:00:00).
+
+**Triệu chứng (14/03/2026, 09:40).** p95 của endpoint nhảy từ 55 ms lên **3,1 giây**, CPU RDS từ 20% lên 87%. DBA chạy EXPLAIN ANALYZE và thấy **Seq Scan toàn bảng 22,4 triệu dòng** dù index composite {{idx_appt_branch_date}} đã tồn tại. Điểm khó hiểu: câu SQL nhìn rất "sạch", không hề viết cast, không viết hàm — chỉ là {{WHERE branch_id = ? AND booking_date = ?}}. Một dev đề xuất "tạo thêm index trên booking_date" — không ăn.
+
+**Việc bạn có.** Ba artifact: EXPLAIN ANALYZE câu thật, schema + danh sách index + {{pg_stat_statements}}, và log Hibernate. Hãy chỉ ra vì sao index composite bị bỏ, vì sao "không viết cast" mà vẫn bị ép kiểu, và sửa thế nào.`,
+  artifacts: [
+    {
+      name: 'explain-appointment.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 09:41:12 +07, psql tren RDS medibook-primary (PostgreSQL 15.6)
+medibook=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, branch_id, booking_date, patient_name, status
+FROM appointment
+WHERE branch_id = 7 AND booking_date = '2026-03-14 00:00:00'::timestamp;
+                                                              QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on appointment  (cost=0.00..482113.56 rows=1 width=64) (actual time=0.021..3118.442 rows=802 loops=1)
+   Filter: ((branch_id = 7) AND (booking_date)::timestamp without time zone = '2026-03-14 00:00:00'::timestamp without time zone))
+   Rows Removed by Filter: 22418102
+   Buffers: shared hit=712450 read=3120
+ Planning Time: 0.312 ms
+ Execution Time: 3121.447 ms
+(6 rows)
+
+Time: 3121.702 ms
+
+-- So sánh: cùng câu, bind tham số ngày dưới kiểu date (LocalDate):
+medibook=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, branch_id, booking_date, patient_name, status
+FROM appointment
+WHERE branch_id = 7 AND booking_date = '2026-03-14'::date;
+                                                              QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using idx_appt_branch_date on appointment  (cost=0.57..8.62 rows=802 width=64) (actual time=0.031..0.598 rows=802 loops=1)
+   Index Cond: ((branch_id = 7) AND (booking_date = '2026-03-14'::date))
+   Buffers: shared hit=214 read=3
+ Planning Time: 0.284 ms
+ Execution Time: 0.612 ms
+(6 rows)
+
+Time: 0.871 ms`,
+    },
+    {
+      name: 'schema-and-index.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 09:42:03 +07
+medibook=# \\d appointment
+                                        Table "public.appointment"
+    Column     |           Type           | Collation | Nullable |      Default
+---------------+--------------------------+-----------+----------+-------------------
+ id            | bigint                   |           | not null | nextval('...')
+ branch_id     | integer                  |           | not null |
+ booking_date  | date                     |           | not null |
+ patient_name  | character varying(128)   |           | not null |
+ status        | character varying(16)    |           | not null |
+ created_at    | timestamp with time zone |           | not null | now()
+Indexes:
+    "idx_appt_branch_date" btree (branch_id, booking_date)
+    "appointment_pkey" PRIMARY KEY, btree (id)
+
+medibook=# SELECT reltuples::bigint AS est_rows,
+                 pg_size_pretty(pg_relation_size('appointment')) AS heap,
+                 pg_size_pretty(pg_total_index_size('appointment')) AS idx
+FROM pg_class WHERE relname = 'appointment';
+  est_rows  |  heap   |  idx
+------------+---------+--------
+  22418904   | 5602 MB | 1887 MB
+
+-- Thống kê 5 phút quanh sự cố (pg_stat_statements):
+medibook=# SELECT calls, round(total_exec_time::numeric,1) AS total_ms,
+                 round(mean_exec_time::numeric,1) AS mean_ms, rows
+FROM pg_stat_statements
+WHERE query LIKE '%booking_date%'
+ORDER BY total_exec_time DESC LIMIT 2;
+  calls | total_ms  | mean_ms | rows
+--------+-----------+---------+------
+    486 | 1516224.0 |  3119.8 | 389736
+    902 |   41022.0 |    45.5 | 902
+-- 486 request * 3,1 giay = 1.516 giay CPU trong 300 giay -> ~5 vCPU chay lien tuc.`,
+    },
+    {
+      name: 'app-appointment-slow.log',
+      lang: 'text',
+      content: `2026-03-14 09:41:12.118 DEBUG [http-nio-8080-exec-14] o.h.SQL :
+    select a1_0.id,a1_0.branch_id,a1_0.booking_date,a1_0.patient_name,a1_0.status
+    from appointment a1_0
+    where a1_0.branch_id=? and a1_0.booking_date=?
+2026-03-14 09:41:12.121 TRACE [http-nio-8080-exec-14] o.h.type.descriptor.sql.BasicBinder :
+    binding parameter [1] as [INTEGER] - [7]
+    binding parameter [2] as [TIMESTAMP] - [2026-03-14 00:00:00.0]
+2026-03-14 09:41:15.239 INFO  [http-nio-8080-exec-14] c.m.a.AppointmentController :
+    GET /api/v1/appointments?branchId=7&date=2026-03-14 -> 200 in 3121 ms (802 rows)
+-- Ghi chu: entity Appointment khai bao
+--   private LocalDateTime bookingDate;   // SAI: cột là date, nên bind TIMESTAMP
+--   (đúng ra phải là LocalDate bookingDate)
+-- pattern: moi request mat ~3,1 giay, khong co request nao duoi 1 giay`,
+    },
+  ],
+  questions: [
+    'Vì sao index composite idx_appt_branch_date (branch_id, booking_date) không được dùng dù câu SQL không hề viết cast hay hàm? Chỉ ra chính xác dòng nào trong EXPLAIN chứng minh cột booking_date đã bị ép kiểu.',
+    'Vì sao "không viết cast" mà PostgreSQL vẫn ép kiểu ngầm? Giải thích cơ chế ép kiểu ngầm (implicit cast) date sang timestamp và vì sao nó phá index.',
+    'Bạn sửa thế nào (ngắn hạn và dài hạn) để câu query dùng lại index? Vì sao chỉ thêm index trên booking_date không giải quyết được, và vì sao branch_id đứng đầu không "cứu" được plan?',
+  ],
+  hints: [
+    'Đọc dòng "Filter: ((branch_id = 7) AND (booking_date)::timestamp without time zone = ...))": vế trái của booking_date là biểu thức (booking_date)::timestamp, không phải cột trần, nên index (branch_id, booking_date) không dùng được phần booking_date.',
+    'Câu SQL chỉ hiển thị WHERE booking_date = ? nhưng log Hibernate (artifact 3) cho thấy tham số bind kiểu TIMESTAMP. Khi so sánh date với timestamp, PostgreSQL tự động ép date thành timestamp (implicit cast) — dev không viết nhưng DB vẫn làm.',
+    'Sửa: khai báo entity là LocalDate (không phải LocalDateTime), hoặc bind tham số dạng date, hoặc ép kiểu ở vế tham số booking_date = :d::date. Chỉ thêm index trên booking_date vô ích vì cột vẫn bị cast; branch_id đứng đầu không cứu được vì nhánh 7 có quá nhiều dòng nên dùng mỗi prefix branch_id không đủ chọn lọc.',
+  ],
+  answer: `**Tóm tắt:** Câu query so sánh cột {{booking_date}} kiểu {{date}} với một tham số bind kiểu {{timestamp}} (do Java khai báo {{LocalDateTime}} thay vì {{LocalDate}}). PostgreSQL **tự động ép kiểu ngầm** cột {{booking_date}} thành {{timestamp}} để so sánh — dòng {{Filter: ... (booking_date)::timestamp without time zone = ...}} trong EXPLAIN là bằng chứng. Khi cột bị bọc ép kiểu, index composite {{idx_appt_branch_date}} không dùng được phần {{booking_date}} → planner chọn **Seq Scan 22,4 triệu dòng** (3,1 giây). Sửa: bind tham số đúng kiểu {{date}} (khai báo {{LocalDate}}), hoặc ép kiểu ở **vế tham số** {{booking_date = :d::date}}; câu còn 0,6 ms (nhanh ~5.000 lần).
+
+### Kiến thức nền: ép kiểu ngầm (implicit cast) là gì
+**Ép kiểu ngầm** là việc PostgreSQL **tự động** chuyển một giá trị sang kiểu khác để thực hiện phép so sánh, mà lập trình viên **không viết** trong câu SQL. Nó khác **ép kiểu tường minh** ({{::type}} hay {{CAST(...)}}) do dev chủ động viết.
+
+Ví dụ đời thường: bạn hỏi "cân nặng 70 có bằng 70 kg không?". Nếu một bên ghi "70" (không đơn vị) còn bên kia "70 kg", người ta tự hiểu "70" là "70 kg" để so — đó là ép kiểu ngầm. Máy tính cũng vậy: {{date}} và {{timestamp}} là hai kiểu khác nhau, PostgreSQL có sẵn "quy tắc" tự chuyển {{date}} → {{timestamp}} (vì {{timestamp}} chứa nhiều thông tin hơn, thêm phần giờ 00:00:00).
+
+Điểm mấu chốt: **index btree được xây trên giá trị gốc của cột** (ở đây là {{date}}). Khi câu WHERE biến vế trái thành biểu thức {{(booking_date)::timestamp}}, planner không còn "cột trần" để so với index nữa → index vô dụng, phải quét tuần tự.
+
+### Nguyên nhân gốc, từng bước
+1. Cột {{booking_date}} kiểu {{date}}, có index composite {{idx_appt_branch_date}} trên {{(branch_id, booking_date)}}.
+2. Entity Java khai báo {{private LocalDateTime bookingDate}} (sai — lẽ ra {{LocalDate}}). {{LocalDateTime}} có cả ngày và giờ.
+3. Hibernate/pgjdbc bind tham số này dưới kiểu {{timestamp}} (artifact 3: {{binding parameter [2] as [TIMESTAMP]}}).
+4. Câu SQL: {{WHERE branch_id = 7 AND booking_date = :d}}. Vế phải là {{timestamp}}, vế trái là {{date}}.
+5. PostgreSQL không có toán tử {{date = timestamp}} trực tiếp, nên áp dụng **ép kiểu ngầm**: chuyển {{booking_date}} (date) → {{timestamp}}. Điều kiện thực thi thành {{(booking_date)::timestamp = '2026-03-14 00:00:00'}}.
+6. Biểu thức {{(booking_date)::timestamp}} không còn là cột trần → phần {{booking_date}} của index composite không dùng được. Planner chỉ còn cách dùng prefix {{branch_id = 7}}, nhưng phòng khám 7 là phòng lớn (nhiều lịch hẹn), nên {{branch_id}} một mình không đủ chọn lọc → Seq Scan rẻ hơn.
+7. Seq Scan đọc hết 22.418.904 dòng, giữ 802 dòng khớp, loại 22.418.102: {{Rows Removed by Filter: 22418102}}, {{Buffers: shared hit=712450 read=3120}}, {{Execution Time: 3121.447 ms}}.
+
+### Dẫn chứng
+- Artifact 1, câu Seq Scan: **"Seq Scan on appointment"**, **"Filter: ((branch_id = 7) AND (booking_date)::timestamp without time zone = '2026-03-14 00:00:00'::timestamp without time zone))"**, **"Rows Removed by Filter: 22418102"**, **"Execution Time: 3121.447 ms"**. Dòng {{Filter}} cho thấy {{booking_date}} bị bọc {{(booking_date)::timestamp}} — không phải cột trần.
+- Artifact 1, câu Index Scan: **"Index Scan using idx_appt_branch_date"**, **"Index Cond: ((branch_id = 7) AND (booking_date = '2026-03-14'::date))"**, **"Buffers: shared hit=214 read=3"**, **"Execution Time: 0.612 ms"**. Cùng index, chỉ khác kiểu tham số — chênh 3121/0,6 ≈ **5.100 lần**.
+- Artifact 2: index {{idx_appt_branch_date}} btree trên {{(branch_id, booking_date)}} đã tồn tại; bảng 22.418.904 dòng.
+- Artifact 3: log binding {{parameter [2] as [TIMESTAMP]}} và ghi chú entity dùng {{LocalDateTime}} — nguồn gốc của ép kiểu ngầm.
+
+### Cách sửa ngắn hạn (hôm nay)
+- **Sửa kiểu tham số (khuyên dùng):** khai báo entity {{private LocalDate bookingDate}} (đúng với cột {{date}}). Hibernate bind kiểu {{date}}, không còn ép kiểu ngầm → index dùng lại ngay.
+- Nếu không sửa được entity: ép kiểu ở **vế tham số**: {{WHERE branch_id = :b AND booking_date = :d::date}} (hoặc {{CAST(:d AS date)}}). Cast đặt ở vế tham số chỉ cast một giá trị, không phá index.
+- Đặt {{statement_timeout}} cho role API (ví dụ 10 giây) để câu nặng không chạy tiếp khi client đã bỏ; thêm cache ngắn cho màn hình lịch hẹn.
+
+### Cách sửa dài hạn
+- **Chuẩn hoá kiểu ngày ở tầng API:** dùng {{LocalDate}} cho mọi cột {{date}}, {{LocalDateTime}}/{{OffsetDateTime}} cho cột {{timestamp}}/{{timestamptz}}. Thêm quy tắc review: kiểu Java phải khớp kiểu cột.
+- **Kiểm tra tự động:** bật {{logging.level.org.hibernate.type=TRACE}} ở staging để thấy kiểu bind; thêm bài test khẳng định câu query sinh ra có {{Index Cond}} (không phải {{Filter}}) trên bảng lớn.
+- **Không thêm index thừa:** index trên {{booking_date}} đơn lẻ không giúp vì cột vẫn bị cast; composite {{idx_appt_branch_date}} đã đúng, chỉ cần tham số đúng kiểu.
+- **Monitoring:** {{pg_stat_statements}} theo {{mean_exec_time}}; {{auto_explain}} ({{log_min_duration=500}}) để bắt plan Seq Scan trên bảng lớn.
+
+### Ví dụ đời thực
+Một phòng khám lớn (branch 7) có 1,9 triệu lịch hẹn. Sau khi đổi entity sang {{LocalDate}}, p95 của màn hình "Lịch hẹn theo ngày" giảm từ 3,1 giây xuống 0,6 ms; CPU RDS của giờ cao điểm 09:00–11:00 giảm từ 87% xuống 23%. Đo bằng {{pg_stat_statements}}: {{mean_exec_time}} của digest {{booking_date}} từ 3.119 ms còn 0,6 ms; số Seq Scan trên {{appointment}} (theo dõi qua {{auto_explain}}) về 0.
+
+### Trả lời mẫu khi phỏng vấn
+"Câu query WHERE branch_id = ? AND booking_date = ? nhìn không có cast, nhưng entity khai báo LocalDateTime nên tham số bind kiểu timestamp. PostgreSQL ép kiểu ngầm cột date thành timestamp, EXPLAIN hiện Filter (booking_date)::timestamp = ...; index composite (branch_id, booking_date) không dùng được phần booking_date nên Seq Scan 22,4 triệu dòng, 3,1 giây. Tôi sửa bằng cách khai báo LocalDate cho đúng cột date, hoặc ép kiểu ở vế tham số booking_date = :d::date; câu còn 0,6 ms. Thêm index trên booking_date vô ích vì cột vẫn bị cast. Dài hạn tôi chuẩn hoá kiểu ngày ở API và bật auto_explain để bắt Seq Scan sớm."
+
+> Senior tip: "Không viết cast" không có nghĩa là "không có cast". Ép kiểu ngầm (date↔timestamp, varchar↔bigint, enum↔text) là bẫy silent: câu SQL sạch mà plan vẫn xấu. Khi EXPLAIN vẫn Seq Scan dù đã có index, hãy đọc kỹ dòng {{Filter}}: nếu vế trái là {{cột::kiểu}} hoặc {{hàm(cột)}}, đó là ép kiểu/hàm ngầm. Quy tắc: **kiểu Java phải khớp kiểu cột**, và khi buộc phải cast thì cast ở **vế tham số**, không bao giờ ở vế cột.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: tham số bind kiểu timestamp (do LocalDate/LocalDateTime) khiến PostgreSQL ép kiểu ngầm cột date thành timestamp, dòng Filter (booking_date)::timestamp = ... là bằng chứng, index composite (branch_id, booking_date) mất phần booking_date → Seq Scan',
+    'Dẫn chứng đúng: Seq Scan + Filter (booking_date)::timestamp + Rows Removed 22.418.102 + Execution 3121 ms, so sánh Index Scan 0,6 ms khi bind kiểu date',
+    'Giải thích đúng cơ chế ép kiểu ngầm (implicit cast) date→timestamp, vì sao dev không viết cast mà DB vẫn làm, và vì sao cột bị bọc biểu thức thì btree trên cột gốc vô dụng',
+    'Đề xuất sửa đúng: khai báo LocalDate (đúng kiểu cột) hoặc ép kiểu ở vế tham số booking_date = :d::date; giải thích vì sao thêm index trên booking_date vô ích và vì sao prefix branch_id không cứu được plan',
+    'Có phòng ngừa/monitoring: chuẩn hoá kiểu ngày ở API, log TRACE kiểu bind ở staging, auto_explain bắt Seq Scan, pg_stat_statements theo mean_exec_time, quy tắc review kiểu Java khớp cột',
+  ],
+  tags: ['postgresql','index','implicit-cast','composite-index','date-timestamp','sargable','explain'],
+},
+{
+  id: 'lab-sql-077',
+  category: 'sql',
+  title: 'Deadlock khi job điều chỉnh số dư theo lô lặp HashMap: hai request cùng ví nhưng thứ tự khoá khác nhau',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Ví điện tử **PayV** chạy service {{ledger-adjustment}} (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 16.2 trên RDS, HikariCP 30 connection). Bảng {{wallet_balance}} lưu số dư từng ví (một dòng mỗi ví, primary key {{wallet_id}} uuid). Mỗi ngày có chương trình "điều chỉnh số dư theo lô" (ví dụ hoàn khuyến mãi, bù phí): client gửi một map {{walletId -> delta}} và service áp dụng từng dòng trong **một transaction**.
+
+**Triệu chứng (05/04/2026, 14:22).** Khoảng **0,6%** request điều chỉnh theo lô trả lỗi {{CannotAcquireLockException: deadlock detected}} (HTTP 500). Tỉ lệ thấp nên ban đầu không ai coi là sự cố, nhưng mỗi lần là một lệnh bù tiền thật bị rollback. Deadlock tập trung vào các lô có **tài khoản chồng nhau** (cùng chứa ví W1 và W2) nhưng thứ tự áp dụng khác nhau. HikariCP pool không cạn (waiting = 0), CPU RDS 9% — đây là tranh chấp khoá, không phải quá tải.
+
+**Điều đã thử, không ăn.** Tăng pool Hikari (vô ích, không phải cạn pool), tăng {{deadlock_timeout}} lên 5 giây (chỉ làm request chờ lâu hơn rồi vẫn deadlock). Một bạn đề xuất "cho chạy tuần tự từng lô" — làm giảm throughput 10 lần.
+
+**Việc bạn có.** Ba artifact: log deadlock PostgreSQL, snapshot {{pg_locks}} + {{pg_blocking_pids}}, và log ứng dụng kèm đoạn code. Hãy dựng wait-for cycle, chỉ ra vì sao thứ tự khoá khác nhau (dấu vết từ code), và đề xuất cách sửa.`,
+  artifacts: [
+    {
+      name: 'postgresql-deadlock.log',
+      lang: 'text',
+      content: `# log server PostgreSQL 16.2 (RDS payv-primary), log_line_prefix = '%m [%p] ', timezone = Asia/Ho_Chi_Minh
+# log_lock_waits = on, deadlock_timeout = 1s
+# xid: TX1 (pid 18422, batch B-77120) = 918244731, TX2 (pid 18423, batch B-77121) = 918244735
+2026-04-05 14:22:10.402 +07 [18422] LOG:  duration: 0.041 ms  execute S_1: BEGIN
+2026-04-05 14:22:10.405 +07 [18423] LOG:  duration: 0.038 ms  execute S_1: BEGIN
+2026-04-05 14:22:10.470 +07 [18422] LOG:  duration: 0.912 ms  execute <unnamed>: UPDATE wallet_balance SET balance = balance + $1, updated_at = now() WHERE wallet_id = $2
+2026-04-05 14:22:10.470 +07 [18422] DETAIL:  parameters: $1 = '50000.00', $2 = '9f3c1a44-6b2e-4f0a-9d21-7c5b8e2f1041'
+2026-04-05 14:22:10.481 +07 [18423] LOG:  duration: 0.877 ms  execute <unnamed>: UPDATE wallet_balance SET balance = balance + $1, updated_at = now() WHERE wallet_id = $2
+2026-04-05 14:22:10.481 +07 [18423] DETAIL:  parameters: $1 = '30000.00', $2 = 'b7f3c9e2-5d41-4a08-9c6b-1e2f3a4b5c6d'
+2026-04-05 14:22:11.489 +07 [18422] LOG:  process 18422 detected deadlock while waiting for ShareLock on transaction 918244735 after 1000.884 ms
+2026-04-05 14:22:11.489 +07 [18422] DETAIL:  Process holding the lock: 18423. Wait queue: .
+2026-04-05 14:22:11.489 +07 [18422] CONTEXT:  while updating tuple (0,15) in relation "wallet_balance"
+2026-04-05 14:22:11.489 +07 [18422] STATEMENT:  UPDATE wallet_balance SET balance = balance + $1, updated_at = now() WHERE wallet_id = $2
+2026-04-05 14:22:11.489 +07 [18422] ERROR:  deadlock detected
+2026-04-05 14:22:11.489 +07 [18422] DETAIL:  Process 18422 waits for ShareLock on transaction 918244735; blocked by process 18423.
+        Process 18423 waits for ShareLock on transaction 918244731; blocked by process 18422.
+        Process 18422: UPDATE wallet_balance SET balance = balance + $1, updated_at = now() WHERE wallet_id = $2
+        Process 18423: UPDATE wallet_balance SET balance = balance + $1, updated_at = now() WHERE wallet_id = $2
+2026-04-05 14:22:11.489 +07 [18422] HINT:  See server log for query details.
+2026-04-05 14:22:11.490 +07 [18422] LOG:  duration: 0.044 ms  execute S_2: ROLLBACK
+2026-04-05 14:22:11.491 +07 [18423] LOG:  duration: 997.214 ms  execute <unnamed>: UPDATE wallet_balance SET balance = balance + $1, updated_at = now() WHERE wallet_id = $2
+2026-04-05 14:22:11.491 +07 [18423] DETAIL:  parameters: $1 = '20000.00', $2 = '9f3c1a44-6b2e-4f0a-9d21-7c5b8e2f1041'
+2026-04-05 14:22:11.494 +07 [18423] LOG:  duration: 1.902 ms  execute S_3: COMMIT`,
+    },
+    {
+      name: 'pg-locks-snapshot.txt',
+      lang: 'text',
+      content: `-- 2026-04-05 14:22:11.200 +07, chụp từ RDS payv-primary (289 ms truoc khi detector bao deadlock luc 14:22:11.489)
+payv=# SELECT pid, state, wait_event_type, wait_event, now() - xact_start AS xact_age,
+       left(query, 60) AS query
+FROM pg_stat_activity WHERE pid IN (18422, 18423);
+  pid  | state  | wait_event_type |  wait_event   |    xact_age     |                          query
+-------+--------+-----------------+---------------+-----------------+---------------------------------------------------------
+ 18422 | active | Lock            | transactionid | 00:00:01.087    | UPDATE wallet_balance SET balance = balance + $1, updated
+ 18423 | active | Lock            | transactionid | 00:00:01.081    | UPDATE wallet_balance SET balance = balance + $1, updated
+
+payv=# SELECT l.pid, l.locktype, l.relation::regclass AS relation, l.mode, l.granted,
+       l.transactionid::text AS xid, l.page, l.tuple
+FROM pg_locks l WHERE l.pid IN (18422, 18423)
+ORDER BY l.pid, l.granted, l.locktype;
+  pid  |   locktype    |      relation     |       mode       | granted |    xid    | page | tuple
+-------+---------------+-------------------+------------------+---------+-----------+------+-------
+ 18422 | transactionid |                   | ShareLock        | f       | 918244735 |      |
+ 18422 | relation      | wallet_balance    | RowExclusiveLock | t       |           |      |
+ 18422 | transactionid |                   | ExclusiveLock    | t       | 918244731 |      |
+ 18422 | tuple         | wallet_balance    | ExclusiveLock    | t       |           |    0 |    15
+ 18422 | virtualxid    |                   | ExclusiveLock    | t       |           |      |
+ 18423 | transactionid |                   | ShareLock        | f       | 918244731 |      |
+ 18423 | relation      | wallet_balance    | RowExclusiveLock | t       |           |      |
+ 18423 | transactionid |                   | ExclusiveLock    | t       | 918244735 |      |
+ 18423 | tuple         | wallet_balance    | ExclusiveLock    | t       |           |    0 |    14
+ 18423 | virtualxid    |                   | ExclusiveLock    | t       |           |      |
+
+-- Tuple 0/14 la dong vi W1 (9f3c1a44) — TX1 da UPDATE, TX2 dang cho.
+-- Tuple 0/15 la dong vi W2 (b7f3c9e2) — TX2 da UPDATE, TX1 dang cho.
+-- Row lock that nam trong header tuple (xmax), KHONG hien trong pg_locks;
+--   chi thay tuple lock (ExclusiveLock, granted = t) la vi tri xep hang cho dong dang cho.
+
+payv=# SELECT pg_blocking_pids(18422) AS blocks_18422, pg_blocking_pids(18423) AS blocks_18423;
+ blocks_18422 | blocks_18423
+--------------+--------------
+ {18423}      | {18422}
+-- Vong cho 2 dinh: moi ben cho transaction cua ben kia.`,
+    },
+    {
+      name: 'app-adjustment-error.log',
+      lang: 'text',
+      content: `2026-04-05 14:22:10.402 INFO  [http-nio-8080-exec-14] c.v.l.adjustment.AdjustmentService : applyBatch start batchId=B-77120 entries=2 wallets=[9f3c1a44,b7f3c9e2]
+2026-04-05 14:22:10.405 INFO  [http-nio-8080-exec-25] c.v.l.adjustment.AdjustmentService : applyBatch start batchId=B-77121 entries=2 wallets=[b7f3c9e2,9f3c1a44]
+2026-04-05 14:22:11.492 ERROR [http-nio-8080-exec-14] c.v.l.adjustment.AdjustmentService : applyBatch failed batchId=B-77120
+org.springframework.dao.CannotAcquireLockException: could not execute statement [ERROR: deadlock detected
+  Detail: Process 18422 waits for ShareLock on transaction 918244735; blocked by process 18423.
+Process 18423 waits for ShareLock on transaction 918244731; blocked by process 18422.
+  Where: while updating tuple (0,15) in relation "wallet_balance"] [UPDATE wallet_balance SET balance = balance + ?, updated_at = now() WHERE wallet_id = ?]; SQL [UPDATE wallet_balance SET balance = balance + ?, updated_at = now() WHERE wallet_id = ?]
+	at org.springframework.orm.jpa.vendor.HibernateJpaDialect.convertHibernateAccessException(HibernateJpaDialect.java:271)
+	...
+	at com.vietpay.ledger.adjustment.AdjustmentService.applyBatch(AdjustmentService.java:97)
+2026-04-05 14:22:11.493 WARN  [http-nio-8080-exec-14] c.v.l.adjustment.AdjustmentRetryPolicy : no retry for this failure (retry only on OptimisticLockingFailureException), batchId=B-77120
+2026-04-05 14:22:11.498 INFO  [http-nio-8080-exec-25] c.v.l.adjustment.AdjustmentService : applyBatch ok batchId=B-77121 in 1093 ms
+-- Doan code (rút gọn) trong AdjustmentService.applyBatch:
+--   Map<UUID, BigDecimal> deltas = request.getDeltas();   // HashMap, KHONG thu tu
+--   deltas.forEach((walletId, delta) ->                 // thu tu la hash order
+--       repo.addBalance(walletId, delta));               // UPDATE tung dong
+-- Ghi chu: hai batch chong nhau deu chua W1,W2 nhung HashMap lap ra thu tu khac nhau
+--   (B-77120: W1 -> W2 ; B-77121: W2 -> W1) => deadlock.`,
+    },
+  ],
+  questions: [
+    'Dựng wait-for cycle giữa pid 18422 và 18423: mỗi bên đang giữ khoá dòng nào và chờ dòng nào? Dẫn chứng từ artifact (xid, tuple, wait_event).',
+    'Vì sao hai lô điều chỉnh lại khoá các ví theo thứ tự ngược nhau? Giải thích vai trò của HashMap trong đoạn code và vì sao đây là lỗi tầng thiết kế chứ không phải lỗi của PostgreSQL.',
+    'Bạn xử lý thế nào (ngắn hạn và dài hạn) để không còn deadlock, và vì sao chỉ tăng pool hay tăng deadlock_timeout không giải quyết được?',
+  ],
+  hints: [
+    'Đọc wait_event = transactionid và ShareLock granted = f trên xid của bên kia: 18422 chờ 918244735 (của 18423), 18423 chờ 918244731 (của 18422) — vòng chờ 2 đỉnh.',
+    'Hai batch cùng chứa ví W1 (9f3c1a44) và W2 (b7f3c9e2) nhưng code lặp HashMap deltas.forEach — thứ tự phần tử của HashMap là hash order, không cố định, nên B-77120 ra W1->W2 còn B-77121 ra W2->W1.',
+    'Sửa: sắp thứ tự khoá cố định theo wallet_id tăng dần (dùng TreeMap hoặc sorted stream) trước khi UPDATE; thêm retry bắt 40P01 với backoff + jitter; giữ transaction ngắn; idempotency key để retry an toàn.',
+  ],
+  answer: `**Tóm tắt:** Job điều chỉnh số dư theo lô nhận một {{Map<walletId, delta>}} kiểu {{HashMap}} rồi {{forEach}} áp dụng từng dòng trong một transaction. Vì thứ tự phần tử của {{HashMap}} là **hash order** (không cố định, phụ thuộc giá trị khoá), hai lô cùng chứa ví W1 và W2 lại khoá theo **thứ tự ngược nhau**: lô B-77120 khoá W1 rồi W2, lô B-77121 khoá W2 rồi W1 → tạo **wait-for cycle**. PostgreSQL phát hiện sau {{deadlock_timeout}} (1 giây) và abort một bên (SQLSTATE 40P01). Sửa: **khoá theo thứ tự id cố định** ({{TreeMap}} hoặc {{sorted}} theo {{wallet_id}}) trước khi UPDATE, kèm retry có backoff + jitter và idempotency key.
+
+### Kiến thức nền: deadlock và "thứ tự khoá"
+**Deadlock** (khối chờ chết) xảy ra khi hai (hoặc nhiều) transaction mỗi bên đang giữ một tài nguyên (lock) và chờ tài nguyên mà bên kia đang giữ, tạo thành một **chu trình (cycle)** trong wait-for graph. PostgreSQL chạy deadlock detector mỗi {{deadlock_timeout}} (mặc định 1 giây); khi thấy cycle, nó chọn một transaction làm **victim** (nạn nhân), rollback và trả lỗi {{SQLSTATE 40P01}} ({{deadlock_detected}}).
+
+**Row-level lock**: câu {{UPDATE ... WHERE wallet_id = X}} lấy exclusive lock trên dòng (tuple) đó, giữ đến hết transaction. Lock nằm trong header tuple ({{xmax}} = transaction id), không hiện trong {{pg_locks}}; phiên khác muốn UPDATE cùng dòng phải chờ {{ShareLock}} trên transaction id của phiên đang giữ — cái này hiện trong {{pg_locks}} với {{mode = ShareLock, granted = f}}.
+
+Vì sao "thứ tự khoá" quan trọng: nếu mọi transaction luôn khoá các dòng theo **cùng một thứ tự** (ví dụ {{wallet_id}} tăng dần), thì không thể có cycle — người đến trước luôn chiếm phần tử nhỏ nhất còn lại. Nếu thứ tự khác nhau (A→B và B→A), cycle xuất hiện.
+
+Ví dụ đời thường: hai người cùng lấy đồ trong một cặp ngăn tủ (W1, W2). Nếu ai cũng mở W1 trước rồi W2, không sao. Nhưng nếu người A mở W1 trước, người B mở W2 trước, rồi mỗi người với sang ngăn còn lại đang bị giữ — cả hai đứng chờ nhau.
+
+### Nguyên nhân gốc, từng bước
+1. Bảng {{wallet_balance}} có primary key {{wallet_id}}; mỗi ví một dòng.
+2. Service {{applyBatch}} nhận {{Map<UUID, BigDecimal> deltas}} từ request. Đây là {{HashMap}} (artifact 3).
+3. Code {{deltas.forEach((walletId, delta) -> repo.addBalance(...))}} — **lặp theo thứ tự phần tử của HashMap**, tức hash order, **không cố định**.
+4. Lô B-77120 có ví {W1, W2}, HashMap cho thứ tự **W1 → W2**: UPDATE W1 lúc 14:22:10.470 (giữ lock W1, tuple 0/14), rồi chờ W2.
+5. Lô B-77121 cũng có {W1, W2} nhưng HashMap cho thứ tự **W2 → W1**: UPDATE W2 lúc 14:22:10.481 (giữ lock W2, tuple 0/15), rồi chờ W1.
+6. Wait-for cycle: TX1 (18422) giữ W1 chờ W2; TX2 (18423) giữ W2 chờ W1. Không bên nào nhả.
+7. Sau 1 giây, detector chạy, chọn TX1 (pid 18422) làm victim, rollback; TX2 chạy tiếp UPDATE W1 rồi COMMIT.
+
+### Dẫn chứng
+- Artifact 1 (log server): **"ERROR: deadlock detected"** tại PID 18422, DETAIL **"Process 18422 waits for ShareLock on transaction 918244735; blocked by process 18423."** và **"Process 18423 waits for ShareLock on transaction 918244731; blocked by process 18422."** — hai cạnh của cycle. **"CONTEXT: while updating tuple (0,15) in relation wallet_balance"** chỉ dòng W2 đang tranh chấp. **"process 18422 detected deadlock ... after 1000.884 ms"** khớp {{deadlock_timeout = 1s}}. Sau đó TX2 UPDATE W1 ({{duration: 997.214 ms}}) rồi COMMIT.
+- Artifact 2 (pg_locks lúc 14:22:11.200, trước detector): cả hai pid {{wait_event_type = Lock}}, {{wait_event = transactionid}}; 18422 có {{ShareLock granted = f}} trên xid **918244735**, 18423 có {{ShareLock granted = f}} trên xid **918244731**. Tuple lock {{granted = t}} (18422 trên 0/15, 18423 trên 0/14) là vị trí xếp hàng. {{pg_blocking_pids(18422) = 18423}} và {{pg_blocking_pids(18423) = 18422}} — vòng chờ 2 đỉnh.
+- Artifact 3 (log ứng dụng): {{CannotAcquireLockException}} tại {{AdjustmentService.applyBatch(AdjustmentService.java:97)}}; {{no retry for this failure (retry only on OptimisticLockingFailureException)}} cho thấy deadlock **không được retry** nên lệnh bù tiền bị mất; đoạn code {{HashMap deltas}} + {{deltas.forEach}} là nguồn gốc thứ tự khoá khác nhau.
+
+### Cách sửa ngắn hạn (hôm nay)
+- **Sắp thứ tự khoá cố định** trước khi UPDATE: dùng {{new TreeMap<>(deltas)}} (UUID tự so sánh được) hoặc {{deltas.entrySet().stream().sorted(Map.Entry.comparingByKey())}}. Mọi lô luôn khoá theo {{wallet_id}} tăng dần → cycle không thể xảy ra.
+- **Retry đúng cách:** bắt lỗi SQLState **40P01** (Spring dịch thành {{CannotAcquireLockException}}) và retry **toàn bộ transaction** (retry bọc **ngoài** {{@Transactional}}) với exponential backoff + full jitter (50 → 100 → 200 ms, tối đa 3–5 lần). **Luôn kèm idempotency key** ({{batchId}}) để retry không cộng tiền hai lần.
+- **Rút ngắn transaction:** chỉ UPDATE số dư trong transaction; đọc request, tính toán, validate nằm ngoài.
+
+### Cách sửa dài hạn
+1. **Helper khoá tập trung:** viết {{LockHelper.applyInOrder(map)}} dùng {{TreeMap}}, cấm dev tự lặp map. Mọi chỗ cập nhật nhiều dòng phải qua helper.
+2. **Khoá theo thứ tự id tại mức DB:** {{SELECT wallet_id FROM wallet_balance WHERE wallet_id IN (...) ORDER BY wallet_id FOR UPDATE}} rồi UPDATE theo thứ tự đó — LockRows nằm sau Sort nên các dòng bị khoá theo thứ tự đã sắp.
+3. **Cập nhật atomic, không read-modify-write:** {{UPDATE ... SET balance = balance + :delta WHERE wallet_id = :w}} (một câu, không đọc trước) để rút ngắn thời gian giữ khoá.
+4. **Idempotency + ledger append-only:** ghi mỗi điều chỉnh vào bảng {{wallet_ledger}} (append-only) với {{batchId}} là khoá duy nhất; {{wallet_balance}} là projection. Retry an toàn, dễ đối soát.
+5. **Nếu không thể sắp thứ tự (logic phức tạp):** {{pg_advisory_xact_lock}} cho từng ví theo thứ tự id tăng dần ở đầu transaction.
+
+### Vì sao các cách "chữa triệu chứng" không ăn
+- **Tăng pool Hikari:** không phải cạn pool (waiting = 0); deadlock vẫn xảy ra vì cycle, không phải vì thiếu connection.
+- **Tăng {{deadlock_timeout}} lên 5 giây:** chỉ làm request chờ lâu hơn 5 giây rồi vẫn bị abort; detector chạy thưa hơn không làm cycle biến mất.
+- **Chạy tuần tự từng lô:** giảm throughput ~10 lần; deadlock là lỗi **tự hồi phục được** bằng thứ tự khoá + retry, không cần đánh đổi throughput.
+
+### Ví dụ đời thực
+Sau khi đổi sang {{TreeMap}} và thêm retry 40P01 + idempotency key {{batchId}}: tỉ lệ deadlock giảm từ 0,6% xuống ~0,01% (vài lần/tuần trên hơn 1 triệu lệnh, tự retry thành công); p99 của {{applyBatch}} từ 1,1 giây (khi gặp deadlock) xuống 180 ms; không còn lệnh bù tiền bị kẹt. Đo bằng {{pg_stat_database.deadlocks}} (alert khi tăng) và log {{log_lock_waits}}.
+
+### Trả lời mẫu khi phỏng vấn
+"Job điều chỉnh số dư lặp một HashMap deltas.forEach nên thứ tự khoá ví là hash order, không cố định. Hai lô cùng chứa W1 và W2 nhưng một lô khoá W1→W2, lô kia W2→W1, tạo wait-for cycle; PostgreSQL abort một bên với 40P01. Tôi sửa bằng cách khoá theo thứ tự wallet_id tăng dần (TreeMap hoặc sorted stream) trước khi UPDATE, thêm retry bắt 40P01 với backoff + jitter và idempotency key batchId, giữ transaction ngắn. Tăng pool hay tăng deadlock_timeout không giải quyết vì đây là cycle chứ không phải cạn pool. Dài hạn tôi gom logic vào helper LockHelper.applyInOrder và ghi ledger append-only để retry an toàn."
+
+> Senior tip: Deadlock không phải bug của PostgreSQL — nó là **cơ chế bảo vệ dữ liệu**. Mục tiêu không phải làm deadlock biến mất (bất khả thi trong hệ phân tán) mà làm nó **rẻ và tự hồi phục**: thứ tự khoá cố định để không có cycle, retry có backoff + jitter để lần sau thắng, idempotency key để retry không mất tiền. Và nhớ: **thứ tự khoá là hợp đồng của cả hệ thống** — một chỗ lặp HashMap thay vì sort đủ tạo deadlock hiếm, khó tái hiện.`,
+  rubric: [
+    'Dựng đúng wait-for cycle: TX1 (18422, xid 918244731) giữ W1 (tuple 0/14) chờ W2, TX2 (18423, xid 918244735) giữ W2 (tuple 0/15) chờ W1; dẫn wait_event = transactionid, ShareLock granted = f trên xid bên kia, pg_blocking_pids chéo nhau; 18422 là victim',
+    'Chỉ đúng nguyên nhân gốc ở tầng thiết kế: code lặp HashMap deltas.forEach nên thứ tự khoá là hash order, hai lô cùng ví nhưng thứ tự ngược nhau; không phải lỗi PostgreSQL',
+    'Đề xuất sửa đúng: khoá theo thứ tự wallet_id cố định (TreeMap/sorted stream, hoặc SELECT ... ORDER BY wallet_id FOR UPDATE), retry toàn transaction bắt 40P01 với backoff + jitter, idempotency key batchId, giữ transaction ngắn',
+    'Có phương án dài hạn: helper LockHelper.applyInOrder tập trung, cập nhật atomic không read-modify-write, ledger append-only + idempotency, advisory lock khi không sắp được thứ tự',
+    'Phản biện đúng tăng pool (không cạn pool) và tăng deadlock_timeout (chỉ chờ lâu hơn); có monitoring pg_stat_database.deadlocks, log_lock_waits, idempotency',
+  ],
+  tags: ['postgresql','deadlock','lock','hashmap','lock-ordering','retry','idempotency'],
+},
 );
 
