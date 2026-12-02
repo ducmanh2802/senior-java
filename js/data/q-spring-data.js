@@ -23508,5 +23508,202 @@ Hệ thống fintech modular monolith 6 module: {{wallet}}, {{ledger}}, {{kyc}},
     { type: 'doc', title: 'Spring Modulith Reference: Event Publication', url: 'https://docs.spring.io/spring-modulith/reference/events.html' },
     { type: 'doc', title: 'Spring Kafka Reference: Transactions', url: 'https://docs.spring.io/spring-kafka/reference/kafka/transactions.html' }
   ]
+},
+{
+  id: 'jpa-109',
+  topic: 'jpa',
+  level: 'senior',
+  q: 'Bạn bật {{hibernate.jdbc.batch_size = 100}} cho job nhập 1 triệu dòng bằng Hibernate 6 nhưng throughput vẫn thấp và {{pg_stat_activity}} cho thấy nhiều backend chờ trên quan hệ sequence. Vì sao để {{allocationSize}} mặc định (1) khiến sequence thành điểm nghẽn, {{CREATE SEQUENCE ... CACHE}} giúp gì, và hai lớp đệm {{allocationSize}} (Hibernate) với {{CACHE}} (PostgreSQL) khác nhau ra sao?',
+  a: `**Tóm tắt:** Batch insert chỉ gom được câu INSERT khi Hibernate biết id trước; nếu {{allocationSize}} để mặc định là 1, Hibernate phải gọi {{nextval}} trên sequence cho **mỗi dòng**, biến sequence thành điểm nối tiếp (mọi backend xếp hàng lấy khoá trên cùng một trang). {{CREATE SEQUENCE ... CACHE n}} cho mỗi backend giữ sẵn một khối n giá trị, các lần {{nextval}} kế tiếp chạy trong bộ nhớ, không mở khoá và không ghi WAL. {{allocationSize}} chia id ở tầng Hibernate (trong một process), còn {{CACHE}} chia giá trị ở tầng backend PostgreSQL — hai lớp độc lập, cùng mục tiêu giảm số lần chạm sequence.
+
+### Cơ chế từng bước
+1. {{nextval}} trong PostgreSQL đọc trang cuối của sequence, tăng giá trị, ghi WAL rồi trả về. Thao tác này **tuần tự hoá** trên cùng sequence: nhiều backend gọi cùng lúc phải xếp hàng.
+2. {{allocationSize = 1}} (mặc định) nghĩa là mỗi câu INSERT cần một id mới ⇒ một triệu dòng = một triệu lần {{nextval}}. {{batch_size}} 100 gom được câu INSERT nhưng id vẫn phải xin từng cái, nên nút thắt chỉ chuyển từ INSERT sang sequence.
+3. {{allocationSize = 100}} (pooled optimizer): Hibernate gọi {{nextval}} một lần, nhận một khối 100 id, tự chia trong bộ nhớ; 1 triệu dòng chỉ còn khoảng 10.000 lần {{nextval}}. Đây là lớp đệm thứ nhất, nằm trong JVM.
+4. {{CACHE 1000}}: mỗi backend (mỗi kết nối trong pool) xin trước một khối giá trị; các lần {{nextval}} kế tiếp chạy trên bộ nhớ của backend, không chạm sequence. Đây là lớp đệm thứ hai, nằm trong PostgreSQL. Với 8 pod × 20 connection = 160 backend, hai lớp cùng hoạt động thì số lần chạm sequence giảm hàng nghìn lần.
+5. {{nextval}} **không transactional**: rollback không trả lại số đã lấy, và phần CACHE chưa dùng sẽ mất khi backend đóng ⇒ id có "lỗ" (gap). Với khoá thay thế (surrogate key) thì chấp nhận được; nếu id phải liên tục (số phiếu, số hoá đơn) thì không dùng pooled/CACHE.
+
+### Cấu hình
+~~~sql
+-- INCREMENT BY khớp allocationSize; CACHE giảm số lần chạm sequence
+CREATE SEQUENCE tx_id_seq INCREMENT BY 100 CACHE 1000 START WITH 100;
+~~~
+~~~java
+@Id
+@GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "tx_seq")
+@SequenceGenerator(name = "tx_seq", sequenceName = "tx_id_seq", allocationSize = 100)
+private Long id;
+~~~
+Lưu ý: {{allocationSize = 100}} ở tầng Hibernate và {{INCREMENT BY 100}} ở DB phải khớp (xem câu về allocationSize). {{CACHE 1000}} độc lập với allocationSize, chỉ ảnh hưởng số lần backend chạm sequence.
+
+### Bảng trade-off
+| Cấu hình | Số lần nextval | Rủi ro |
+|---|---|---|
+| allocationSize 1, không CACHE | Rất nhiều (1/dòng) | Sequence nghẽn, throughput trần |
+| allocationSize 100, không CACHE | Ít (1/100 dòng) | Nhiều pod vẫn tranh chấp |
+| allocationSize 100 + CACHE 1000 | Rất ít | Id nhảy xa (gap lớn) |
+| IDENTITY | Không dùng sequence | Tắt batch insert |
+
+### Pitfall production
+- {{allocationSize}} mặc định 1 là lỗi phổ biến nhất: {{batch_size}} đã bật nhưng id vẫn xin từng dòng.
+- CACHE quá lớn cộng nhiều backend ⇒ id nhảy rất xa; nếu id là {{bigint}} và hệ thống ghi cực lớn thì tiến gần trần {{bigint}} nhanh hơn (hiếm nhưng cần tính).
+- {{currval}} và giá trị sequence không phản ánh giá trị thực đang dùng (mỗi backend giữ cache riêng) ⇒ đừng dựa vào sequence để "đọc số hiện tại".
+- Failover: standby không mang theo cache của backend; sequence trên standby chỉ ở mức WAL cuối, nên giá trị mà primary cũ đã phát từ cache có thể bị phát lại (trùng khoá) ⇒ {{setval}} sequence lên trên giá trị lớn nhất đã dùng trước khi mở lại traffic, không phải restart instance.
+- Nghiệp vụ cần id liên tục: tắt pooled/CACHE, chấp nhận chậm, hoặc sinh id ở tầng ứng dụng.
+
+### Ví dụ đời thực
+Hệ thống ghi log thiết bị 8 pod, mỗi pod pool 20 connection, giờ cao điểm 8.000 dòng/giây. Code để {{allocationSize}} mặc định 1: {{pg_stat_activity}} có hàng chục backend {{wait_event_type = Lock}} trên quan hệ {{tx_id_seq}}, throughput trần khoảng 9.000 dòng/giây, p99 insert 22 ms. Đổi sang {{allocationSize = 100}} (sequence {{INCREMENT BY 100}}) cộng {{CACHE 500}}: số lần chạm sequence giảm từ 8.000/giây xuống dưới 100/giây, p99 insert còn 3 ms, throughput lên khoảng 26.000 dòng/giây, CPU DB giảm 35%.
+
+### Trả lời mẫu khi phỏng vấn
+"Batch insert chỉ nhanh khi id đã biết trước. Nếu để allocationSize mặc định là 1, Hibernate gọi nextval cho từng dòng, nên dù batch_size = 100 thì nút thắt chỉ chuyển từ INSERT sang sequence: mọi backend xếp hàng lấy khoá trên cùng trang sequence. Tôi đặt allocationSize = 100 với pooled optimizer để Hibernate xin một khối id rồi tự chia trong bộ nhớ, giảm 100 lần số lần nextval; sequence trong DB phải có INCREMENT BY khớp allocationSize. Ngoài ra tôi dùng CREATE SEQUENCE ... CACHE để mỗi backend giữ sẵn một khối giá trị, các lần nextval kế tiếp chạy trên bộ nhớ, không ghi WAL. allocationSize là lớp đệm ở tầng Hibernate, CACHE là lớp đệm ở tầng backend PostgreSQL, hai lớp độc lập. Tôi luôn kiểm tra pg_stat_activity xem có wait Event Lock trên sequence không, và chấp nhận id có gap vì nextval không transactional — với khoá thay thế thì không sao, còn nếu id phải liên tục thì tôi không dùng pooled/CACHE."
+
+> Senior tip: khi batch "đã bật" mà vẫn chậm, hãy đo wait event: nếu pg_stat_activity dồn vào Lock trên quan hệ sequence, vấn đề là allocationSize/CACHE chứ không phải batch_size. Một dòng allocationSize = 1 âm thầm biến sequence thành nút thắt cổ chai dưới tải.
+
+`,
+  follow: [
+    'allocationSize và CACHE khác nhau ở tầng nào, và vì sao phải phân biệt khi tối ưu throughput insert?',
+    'Vì sao nextval không transactional, và gap id ảnh hưởng thế nào đến thiết kế khoá chính?',
+    'Khi nào sequence CACHE gây hại (id nhảy xa, currval sai), và bạn đo bằng cách nào?'
+  ],
+  tags: ['batch insert', 'Hibernate 6', 'sequence', 'allocationSize', 'CACHE', 'pooled optimizer', 'nextval', 'PostgreSQL', 'throughput']
+},
+{
+  id: 'jpa-110',
+  topic: 'jpa',
+  level: 'senior',
+  q: 'Màn hình "sản phẩm bán chạy" cần dữ liệu mà {{@Query}} JPQL constructor expression không diễn tả gọn: xếp hạng bằng {{ROW_NUMBER()}}, lọc theo cột tính từ trường {{JSONB}}, kèm CTE. Bạn vẫn muốn trả DTO projection — chọn native query + {{JdbcClient}}/{{Tuple}} hay interface projection, map sang record thế nào, và ảnh hưởng tới phân trang ({{countQuery}}) cùng trade-off so với JPQL?',
+  a: `**Tóm tắt:** JPQL constructor expression {{select new Dto(...)}} chỉ dịch được sang SQL chuẩn, không diễn tả gọn được window function, CTE hay hàm riêng của DB. Khi màn hình cần những thứ đó, vẫn giữ DTO projection nhưng viết native query rồi map sang record/interface projection bằng {{JdbcClient}} (Spring 6.1+) hoặc {{Tuple}}. Đổi lại, Spring Data không tự suy được {{countQuery}} cho native query phân trang, nên phải khai báo tường minh; native SQL cũng không portable giữa các DB.
+
+### Cơ chế từng bước
+1. JPQL constructor expression: Hibernate dịch {{select new Dto(o.id, o.code)}} thành SELECT đúng các cột đó. Ưu điểm là portable và kiểm tra lúc khởi động. Nhược điểm: cú pháp HQL hạn chế — window function và CTE có trong Hibernate 6 nhưng rườm rà, nhiều hàm DB ({{jsonb_extract_path}}, {{date_trunc}}) không có tương đương.
+2. Native query cộng interface projection: khai báo {{@Query(value = "...", nativeQuery = true)}} trả về interface có getter; Hibernate map theo alias cột.
+3. {{JdbcClient}}/{{JdbcTemplate}} cộng record: viết SQL thô, {{jdbcClient.sql(sql).query(OrderRow.class).list()}} map theo tên cột sang record. Kiểm soát tuyệt đối, không qua Hibernate.
+4. Phân trang: native query cộng {{Pageable}} thì Spring Data vẫn thêm LIMIT/OFFSET, nhưng **count query tự suy từ SQL native hay sai** (window function và CTE làm đếm sai) ⇒ phải khai báo {{countQuery}} đúng. {{Sort}} phải dùng tên cột thật (alias), không phải tên property.
+
+### Ví dụ JdbcClient
+~~~java
+public record RankRow(Long id, String code, long rnk, BigDecimal total) {}
+
+List<RankRow> topN(int n) {
+    String sql = """
+        with ranked as (
+          select o.id, o.code, o.total,
+                 row_number() over (order by o.total desc) as rnk
+          from orders o
+          where o.attributes ->> 'channel' = 'app'
+        )
+        select id, code, rnk, total from ranked where rnk <= ? order by rnk
+        """;
+    return jdbcClient.sql(sql).param(n).query(RankRow.class).list();
+}
+~~~
+Cột {{rnk}} trong record khớp alias {{rnk}}; {{attributes ->> 'channel'}} là cú pháp JSONB của PostgreSQL.
+
+### Interface projection trên native query
+~~~java
+public interface RankView {
+    Long getId();
+    String getCode();
+    long getRnk();
+}
+@Query(value = """
+    select o.id as id, o.code as code,
+           row_number() over (order by o.total desc) as rnk
+    from orders o
+    """,
+    countQuery = "select count(*) from orders o",
+    nativeQuery = true)
+List<RankView> topN(Pageable pageable);
+~~~
+
+### Bảng trade-off
+| Cách | Kiểm soát SQL | Portable | Phân trang count | Khi dùng |
+|---|---|---|---|---|
+| JPQL constructor | Trung bình | Có | Tự suy (đúng) | Query chuẩn, đơn giản |
+| Native + interface projection | Cao | Không | Phải khai báo countQuery | Cần hàm DB, ít cột |
+| JdbcClient + record | Cao nhất | Không | Tự lo (không có Page) | Báo cáo phức tạp, nhiều CTE |
+
+### Pitfall production
+- Native cộng {{Pageable}} mà quên {{countQuery}}: Spring Data cố tự đếm, với CTE/window function ra số trang sai hoặc câu đếm chạy rất chậm.
+- {{Sort}} theo tên property ({{"createdAt"}}) trên native query sẽ lỗi vì cột thật là {{created_at}}; phải dùng alias hoặc tên cột thật.
+- Map record theo tên cột: alias phải khớp field; thiếu cột hoặc sai kiểu ({{numeric}} so với {{double}}) ném lỗi lúc map.
+- Mất entity graph và lazy: phải tự JOIN mọi bảng cần; quên JOIN ⇒ thiếu cột.
+- SQL injection nếu nối chuỗi điều kiện; luôn dùng tham số {{?}}.
+- Test bằng H2 có thể khác cú pháp JSONB/window ⇒ dùng Testcontainers PostgreSQL.
+
+### Ví dụ đời thực
+Màn hình "sản phẩm bán chạy" cần top-200 theo doanh thu, xếp hạng {{ROW_NUMBER}}, lọc kênh từ cột {{JSONB attributes}}, kèm tên danh mục. Bản JPQL constructor: HQL không có toán tử {{->>}}, window function chạy được nhưng sinh 3 subquery lồng, 1,8 giây, vẫn phải load 2 triệu dòng để tính ở Java (heap 4 GB). Bản native cộng {{JdbcClient}} record: một câu SQL với CTE, {{row_number}} và {{attributes ->> 'channel'}}, 180 ms, heap dưới 100 MB, không entity nào được tạo.
+
+### Trả lời mẫu khi phỏng vấn
+"JPQL constructor expression chỉ dịch được sang SQL chuẩn, nên khi màn hình cần window function như ROW_NUMBER, CTE hay hàm riêng của PostgreSQL như JSONB ->>, tôi vẫn giữ DTO projection nhưng chuyển sang native query. Tôi dùng JdbcClient của Spring 6.1 map thẳng vào record theo tên cột, hoặc interface projection trên repository native. Điểm phải nhớ: native query cộng Pageable thì Spring Data không tự suy đúng count query, nên tôi khai báo countQuery tường minh; Sort phải dùng tên cột thật chứ không phải tên property. Đổi lại tôi mất tính portable giữa các DB và mất entity graph, phải tự JOIN. Tôi luôn dùng tham số để tránh SQL injection và test bằng Testcontainers PostgreSQL vì H2 khác cú pháp. Thực tế chuyển màn hình sản phẩm bán chạy từ JPQL load 2 triệu dòng (1,8 giây, heap 4 GB) sang một câu native với CTE (180 ms, heap dưới 100 MB)."
+
+> Senior tip: JPQL constructor cho query "bình thường", native cộng record cho query "có tính năng DB". Ranh giới rõ ràng giúp đồng đội biết khi nào rời JPA. Và với native query phân trang, countQuery không phải tuỳ chọn — nó là bắt buộc nếu không muốn số trang sai.
+
+`,
+  follow: [
+    'Native query + Pageable: vì sao count query tự suy hay sai, và bạn viết countQuery thế nào?',
+    'JdbcClient map record theo tên cột khác interface projection ở điểm nào, chọn cái nào khi nào?',
+    'Làm sao test native query dùng JSONB/window function mà không phụ thuộc H2?'
+  ],
+  tags: ['projection', 'DTO', 'native query', 'JdbcClient', 'Tuple', 'interface projection', 'countQuery', 'JSONB', 'window function', 'record']
+},
+{
+  id: 'jpa-111',
+  topic: 'jpa',
+  level: 'lead',
+  q: '(Lead) Bạn được yêu cầu chứng minh second-level cache của Hibernate thực sự giảm tải DB trước khi bật cho 20 service. Bạn đo bằng gì ({{CacheRegionStatistics}}: hit/miss/put/eviction), ngưỡng hit ratio nào là đủ, và vì sao chiến lược {{READ_WRITE}} có thể khiến 2LC chậm hơn không cache dưới tải ghi cao? Bạn quyết định thế nào?',
+  a: `**Tóm tắt:** Second-level cache (2LC) không miễn phí, phải đo bằng số liệu. Bật {{hibernate.generate_statistics}} (hoặc metrics của cache provider) rồi đọc {{CacheRegionStatistics}}: hitCount, missCount, putCount, evictionCount và hitRatio = hit/(hit+miss). Hit ratio thấp (thường dưới khoảng 80%) nghĩa là phần lớn request vẫn chạm DB mà còn tốn công kiểm tra cache ⇒ lỗ. {{READ_WRITE}} dùng "soft lock" ba pha (đánh dấu item, commit DB, cập nhật cache) nên mỗi lần ghi thêm thao tác; dưới tải ghi cao, 2LC có thể chậm hơn không cache. Quyết định dựa trên hit ratio, p99 latency và DB QPS đo trước/sau, không dựa trên cảm nhận.
+
+### Cơ chế đo lường
+1. {{hibernate.generate_statistics=true}} bật đếm, hoặc dùng {{Statistics}} của Ehcache/Caffeine.
+2. {{getSecondLevelCacheStatistics(region)}} trả về {{getHitCount}}, {{getMissCount}}, {{getPutCount}}, {{getEvictionCount}}, {{getElementCountInMemory}}, {{getHitRatio}}.
+3. Hit ratio = hit / (hit + miss). Kèm theo dõi {{evictionCount}}: eviction cao nghĩa là {{maxEntries}} quá nhỏ, cache "thrashing" (vào ra liên tục), hit ratio dễ ảo.
+4. Đo cả "stale incidents" (số lần trả dữ liệu cũ) — hit ratio cao nhưng dữ liệu sai thì vô nghĩa.
+
+### Chi phí ẩn của READ_WRITE
+- {{READ_ONLY}}: không invalidate, rẻ nhất, chỉ hợp dữ liệu bất biến.
+- {{READ_WRITE}}: khi cập nhật, Hibernate đặt "soft lock" (đánh dấu item đang được cập nhật) để node khác không đọc trạng thái nửa vời; sau khi transaction commit mới ghi giá trị mới vào cache và gỡ lock. Mỗi write thêm ít nhất một vòng xử lý; write-heavy ⇒ overhead lớn, dễ trượt.
+- {{NONSTRICT_READ_WRITE}}: không soft lock, chấp nhận cửa sổ đọc cũ vài giây — rẻ hơn READ_WRITE, hợp dữ liệu ghi hiếm.
+
+### Code đo
+~~~java
+Statistics s = sessionFactory.getStatistics();
+SecondLevelCacheStatistics c = s.getSecondLevelCacheStatistics("currency");
+long hit = c.getHitCount(), miss = c.getMissCount();
+double ratio = hit + miss == 0 ? 0 : (double) hit / (hit + miss);
+System.out.printf("hit=%d miss=%d ratio=%.2f evict=%d mem=%d%n",
+        hit, miss, ratio, c.getEvictionCount(), c.getElementCountInMemory());
+~~~
+
+### Bảng ngưỡng quyết định
+| Hit ratio | Đọc/ghi | Quyết định |
+|---|---|---|
+| Trên 95% | Đọc nhiều, ghi hiếm | Bật (READ_ONLY/NONSTRICT) |
+| 80–95% | Ghi vừa | Cân nhắc, đo p99 |
+| Dưới 80% | Bất kỳ | Thường tắt (overhead lớn hơn lợi ích) |
+| Cao nhưng stale | Ghi bởi hệ thống khác | Tắt hoặc distributed cache |
+
+### Pitfall production
+- {{generate_statistics}} tốn phí ⇒ chỉ bật ở staging/test; ở prod dùng metrics provider hoặc tắt.
+- Hit ratio "ảo" trên multi-instance: mỗi pod có L2 riêng, ratio mỗi pod có thể cao nhưng tổng thể vẫn nhiều miss; cần distributed cache (Hazelcast/Infinispan) hoặc Spring Cache TTL.
+- {{READ_WRITE}} cộng ghi nhiều: soft lock làm p99 tăng; phải đo trước/sau mới thấy.
+- Eviction cao: tăng {{maxEntries}} hoặc giảm TTL; nếu không, cache không bao giờ đủ "ấm".
+- Chỉ nhìn hit ratio mà bỏ qua stale: phải đo cả số lần trả dữ liệu cũ.
+
+### Ví dụ đời thực
+Nền tảng 20 service, team bật 2LC {{READ_WRITE}} cho bảng {{product}} (giá, 500 ghi/giây) trên Caffeine local. Đo 1 giờ: hit ratio 62%, eviction 18%, p99 đọc tăng 8 ms do soft lock, DB QPS không giảm (vì miss nhiều). Tắt 2LC cho {{product}}, chuyển sang Spring Cache {{@Cacheable}} TTL 60 giây cộng Redis: hit ratio 94%, p99 giảm 12 ms, DB QPS giảm 40%. Với {{currency}} (đọc 5.000/s, ghi 1 lần/ngày) giữ 2LC {{READ_ONLY}}: hit ratio 99,9%, DB QPS từ bảng currency gần 0.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không bật 2LC dựa trên cảm nhận mà đo trước. Tôi bật generate_statistics ở staging rồi đọc CacheRegionStatistics: hitCount, missCount, putCount, evictionCount và hit ratio. Hit ratio dưới khoảng 80% nghĩa là phần lớn request vẫn chạm DB mà còn tốn công kiểm tra cache, nên tôi tắt; trên 95% với dữ liệu đọc nhiều ghi hiếm thì mới đáng. Tôi cũng theo dõi eviction: eviction cao là maxEntries quá nhỏ, cache thrashing. Về chiến lược, READ_WRITE dùng soft lock ba pha nên mỗi lần ghi thêm thao tác, dưới tải ghi cao có thể chậm hơn không cache; tôi chuyển sang NONSTRICT_READ_WRITE hoặc Spring Cache TTL ngắn. Với 20 service chạy nhiều instance, L2 local cho hit ratio ảo, nên tôi dùng distributed cache hoặc Redis. Quyết định cuối cùng dựa trên ba con số đo trước/sau: hit ratio, p99 latency và DB QPS. Thực tế product hit ratio 62% nên tôi tắt 2LC, chuyển Spring Cache TTL 60 giây: hit 94%, p99 giảm 12 ms, DB QPS giảm 40%."
+
+> Senior tip: 2LC là công cụ phải trả giá bằng dữ liệu cũ và chi phí invalidation. Trước khi bật, trả lời được ba câu bằng số: hit ratio là bao nhiêu, dữ liệu cũ vài phút có hậu quả gì, và khi sự cố ai xóa cache bằng cách nào. Không đo được thì chưa bật.
+
+`,
+  follow: [
+    'CacheRegionStatistics cho biết những chỉ số nào, và eviction cao nói lên điều gì?',
+    'READ_WRITE soft lock khác NONSTRICT_READ_WRITE ở chi phí nào, chọn ra sao?',
+    'Vì sao hit ratio cao trên từng pod vẫn có thể là "ảo" trong hệ nhiều instance?'
+  ],
+  tags: ['second-level cache', 'CacheRegionStatistics', 'generate_statistics', 'hit ratio', 'READ_WRITE', 'soft lock', 'eviction', 'distributed cache', 'Hibernate 6']
 }
 );
