@@ -14868,6 +14868,365 @@ Sau một lần deploy, payment-service rơi vào vòng lặp: gọi một API l
     '200 service tăng lên 2.000 service, mỗi service tự do cấu hình log: bạn giữ công bằng và chính sách tập trung thế nào?'
   ],
   related: ['design-019', 'design-069', 'design-070']
+},
+{
+  id: 'sd-094',
+  title: 'Hệ thống trả góp / BNPL: duyệt hạn mức 3 giây, lịch trả nợ, nhắc nợ, phạt trễ, đối soát đối tác',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho một công ty **BNPL** (Buy Now Pay Later — mua trước trả sau: khách mua hàng ở cửa hàng/website, công ty trả tiền ngay cho người bán, còn khách trả dần theo tháng). Hệ thống phải: (1) **duyệt hạn mức trong 3 giây** ngay lúc khách bấm "trả góp" ở quầy thanh toán; (2) sinh **lịch trả nợ** chia đều theo tháng; (3) **nhắc nợ** trước và sau hạn; (4) tính **phạt trễ hạn** đúng từng ngày; (5) **đối soát với đối tác bán hàng** (merchant) mỗi ngày để quyết toán. Quy mô: 5 triệu người dùng cuối, 200.000 hồ sơ mua trả góp/ngày, peak 100 hồ sơ/giây, availability 99,95%, tiền phải chính xác tuyệt đối, audit 10 năm. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: đăng ký mua trả góp tại merchant, duyệt hạn mức, giải ngân cho merchant, lịch trả nợ, thu tiền định kỳ, nhắc nợ đa kênh, phạt trễ, tất toán sớm, đối soát/định mức với merchant. Non-functional: p99 duyệt dưới 3 giây, availability 99,95%, tiền đúng tuyệt đối, audit 10 năm, tuân thủ trần lãi suất theo luật. Hỏi rõ: duyệt dựa trên điểm tín dụng nội bộ hay gọi CIC (trung tâm tín dụng) — CIC timeout thì fallback ra sao; ai chịu rủi ro nợ xấu (công ty hay merchant); hoàn trả một phần có cho không; múi giờ tính phạt. Chốt out-of-scope: thẻ tín dụng, cho vay thế chấp.` },
+    { name: 'Estimation', minutes: 5, guide: `200.000 hồ sơ/ngày, trung bình ~2,3 hồ sơ/s, peak x40 ~ 100 hồ sơ/s. Mỗi hồ sơ duyệt phải < 3 giây nên không được gọi đồng bộ CIC không giới hạn; dùng cache điểm tín dụng + timeout cấu hình (ví dụ 800 ms--1,5 s). Lịch trả nợ: mỗi hồ sơ trung bình 6 kỳ => 1,2 triệu lịch trả nợ/ngày; đang hiệu lực ~36 triệu kỳ. Mỗi kỳ ~500 byte => ~18 GB dữ liệu lịch. Thu tiền: ~1,2 triệu giao dịch/ngày, mỗi giao dịch 2 bút toán ledger ~200 byte => ~480 MB/ngày, ~175 GB/năm. Đối soát merchant: file ngày vài chục nghìn dòng. Kết luận: DB lịch trả nợ + ledger là điểm nóng, cần partition theo tháng và index theo (hồ sơ, kỳ hạn).` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /installments (tạo hồ sơ + duyệt, có Idempotency-Key), GET /installments/{id}, GET /installments/{id}/schedule, POST /installments/{id}/pay, POST /installments/{id}/settle-early. State machine hồ sơ: APPROVED -> ACTIVE -> SETTLED | OVERDUE -> WRITTEN_OFF. Bảng: application(id, customer_id, merchant_id, order_id, amount, status), credit_limit(customer_id, limit, used), installment_plan(id, application_id, term_months), installment(plan_id, seq, due_date, amount, paid_amount, status), ledger_entry append-only, merchant_settlement(merchant_id, date, gross, fee, net, status), recon_line(order_id, our_amount, merchant_amount, diff). Unique(order_id) chống trùng.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: App khách/POS merchant -> API gateway -> Installment service -> Decision engine (gọi credit bureau có timeout + cache) -> Ledger DB (primary) + Outbox -> Kafka. Worker: collection (thu tiền định kỳ), dunning (nhắc nợ), late-fee job, settlement job, recon job. Notification service (SMS/Zalo/app). Vẽ ~~~seq cho luồng duyệt + giải ngân. Giải thích vì sao decision phải tách khỏi ghi ledger, vì sao dùng outbox, vì sao nhắc nợ/ phạt là job nền idempotent theo ngày.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) duyệt < 3 giây: rule engine + score cache, CIC timeout 800 ms (có thể cấu hình, fallback điểm nội bộ), idempotency; (2) lịch trả nợ sinh deterministic, xử lý tháng thiếu 31; (3) phạt trễ tính theo ngày, job chạy lại không cộng trùng (idempotent theo (plan_id, seq, fee_date)); (4) trạng thái OVERDUE và write-off; (5) đối soát merchant: thiếu/thừa/lệch tiền, settlement net = gross - fee; (6) failure modes: CIC down, cron chạy hai lần, nợ xấu tăng, merchant báo sai; (7) giám sát: tỉ lệ duyệt, overdue aging, recon mismatch.` }
+  ],
+  rubric: [
+    'Làm rõ quy mô, chốt out-of-scope và ai chịu rủi ro nợ xấu',
+    'Duyệt hạn mức p99 dưới 3 giây: rule engine + cache điểm, CIC có timeout và fallback, không chặn request',
+    'Idempotency key từ client, chống tạo hai hồ sơ khi POS retry',
+    'Lịch trả nợ sinh deterministic, xử lý đúng tháng thiếu ngày',
+    'Trạng thái hồ sơ rõ ràng: APPROVED/ACTIVE/OVERDUE/SETTLED/WRITTEN_OFF, chuyển có điều kiện',
+    'Phạt trễ và nhắc nợ là job nền idempotent theo ngày, chạy lại không cộng trùng',
+    'Ledger append-only double-entry, tiền lưu số nguyên đơn vị nhỏ nhất',
+    'Outbox thay vì dual-write DB + Kafka',
+    'Đối soát merchant hằng ngày: thiếu/thừa/lệch, net = gross - fee, dashboard mismatch',
+    'Failure modes (CIC down, cron trùng, nợ xấu) và giám sát overdue aging, recon mismatch'
+  ],
+  reference: `**Tóm tắt:** BNPL là bài toán **vừa nhanh vừa đúng tiền**: phải duyệt trong 3 giây (nên tách quyết định tín dụng khỏi ghi sổ, dùng cache điểm + timeout CIC), nhưng tiền và lịch trả nợ phải chính xác tuyệt đối (ledger append-only, job phạt/nhắc idempotent theo ngày). Đối soát với merchant là "sự thật thứ hai" — không có nó thì không biết ai nợ ai. Ba trụ: **quyết định nhanh có fallback**, **ghi tiền chậm mà chắc**, **đối soát hằng ngày**.
+
+### Giải thích thuật ngữ (đọc trước)
+- **BNPL (mua trước trả sau):** khách mua ngay, công ty trả tiền cho người bán ngay, khách trả dần theo tháng. Khác thẻ tín dụng ở chỗ gắn với một đơn hàng cụ thể.
+- **Hạn mức (credit limit):** số tiền tối đa một khách được mua trả góp. "Used" là phần đã dùng.
+- **CIC:** Trung tâm Thông tin Tín dụng — nơi lưu lịch sử vay nợ của khách; công ty gọi để biết khách có nợ xấu không.
+- **Ledger (sổ cái):** sổ ghi mọi bút toán tiền, chỉ thêm chứ không sửa; số dư là tổng hợp.
+- **Outbox:** bảng phụ cùng DB, ghi sự kiện trong cùng transaction rồi có worker đọc gửi Kafka, tránh ghi hai nơi cùng lúc.
+- **Idempotent (làm lại không đổi kết quả):** chạy job hai lần vẫn ra cùng kết quả, không cộng trùng tiền phạt.
+
+### Yêu cầu và quy mô
+- 5 triệu người dùng, 200.000 hồ sơ/ngày, peak 100 hồ sơ/s, duyệt p99 dưới 3 giây.
+- Tiền chính xác tuyệt đối, audit 10 năm, tuân thủ trần lãi/phạt theo luật.
+- Năm việc: duyệt hạn mức, lịch trả nợ, nhắc nợ, phạt trễ, đối soát merchant.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Hồ sơ trung bình | 200.000 / 86.400 | ~2,3 hồ sơ/s |
+| Hồ sơ peak | 2,3 x ~40 | ~100 hồ sơ/s |
+| Lịch trả nợ đang hiệu lực | 200.000 x 6 tháng | ~36 triệu kỳ |
+| Dữ liệu lịch | 36 triệu x 500 byte | ~18 GB |
+| Giao dịch thu tiền | 200.000 x 6 | ~1,2 triệu/ngày |
+| Ledger | 1,2 triệu x 2 x 200 byte | ~480 MB/ngày, ~175 GB/năm |
+
+Kết luận: điểm nóng là bảng lịch trả nợ và ledger; partition theo tháng, index theo (plan_id, seq) và (customer_id, due_date).
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE application (
+  id            UUID PRIMARY KEY,
+  customer_id   BIGINT NOT NULL,
+  merchant_id   BIGINT NOT NULL,
+  order_id      VARCHAR(64) NOT NULL,
+  amount_minor  BIGINT NOT NULL CHECK (amount_minor > 0),
+  status        VARCHAR(20) NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (order_id)
+);
+CREATE TABLE installment_plan (
+  id           UUID PRIMARY KEY,
+  application_id UUID NOT NULL,
+  term_months  INT NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE installment (
+  plan_id     UUID NOT NULL,
+  seq         INT  NOT NULL,
+  due_date    DATE NOT NULL,
+  amount_minor BIGINT NOT NULL,
+  paid_minor  BIGINT NOT NULL DEFAULT 0,
+  status      VARCHAR(20) NOT NULL,
+  PRIMARY KEY (plan_id, seq)
+);
+CREATE TABLE ledger_entry (
+  id           BIGSERIAL PRIMARY KEY,
+  txn_id       UUID NOT NULL,
+  account_id   BIGINT NOT NULL,
+  direction    CHAR(1) NOT NULL CHECK (direction IN ('D','C')),
+  amount_minor BIGINT NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE late_fee (
+  plan_id     UUID NOT NULL,
+  seq         INT NOT NULL,
+  fee_date    DATE NOT NULL,
+  amount_minor BIGINT NOT NULL,
+  PRIMARY KEY (plan_id, seq, fee_date)
+);
+~~~
+Tiền lưu số nguyên đơn vị nhỏ nhất (ví dụ đồng thì lưu số đồng). Ledger chỉ append; mỗi giao dịch ghi 2 dòng (debit + credit) cùng txn_id; sửa sai bằng bút toán đảo.
+
+### Lịch trả nợ sinh thế nào
+- Nợ gốc chia đều số kỳ, làm tròn phần dư vào kỳ cuối để tổng bằng đúng số tiền.
+- Due date = ngày mua + 30, +60...; nếu gặp tháng thiếu (31/2) thì lùi về ngày cuối tháng.
+- Sinh deterministic từ (application_id, term) để chạy lại không lệch.
+
+### Kiến trúc
+~~~text
+POS merchant / App khách -> API gateway -> Installment service
+                                   |  -> Decision engine -> Credit bureau (timeout 800ms) + điểm cache
+                                   |  -> Ledger DB (primary) + Outbox -> Kafka
+                                   v
+                          Worker: collection | dunning | late-fee | settlement | recon
+                                   |                                   |
+                          Notification (SMS/Zalo/app)        Merchant settlement + recon
+~~~
+
+~~~seq
+title: Duyệt hạn mức và giải ngân cho merchant
+actors: POS merchant | API | Installment service | Decision engine | Ledger DB | Kafka
+POS merchant -> API: POST /installments + Idempotency-Key
+API -> Installment service: tạo hồ sơ
+Installment service -> Decision engine: xin quyết định hạn mức
+Decision engine -> Decision engine: tra điểm cache, gọi CIC timeout 800ms
+Decision engine --> Installment service: APPROVED kèm hạn mức
+Installment service -> Ledger DB: ghi hồ sơ + giải ngân merchant + outbox (1 transaction)
+Ledger DB --> Installment service: OK
+Installment service -> Kafka: sự kiện qua outbox
+Installment service --> API: trả 201 kèm id + lịch trả nợ
+API --> POS merchant: duyệt xong dưới 3 giây
+~~~
+
+- Decision tách khỏi ghi ledger: nếu gọi CIC đồng bộ trong transaction sẽ chạm trần 3 giây và giữ khoá DB.
+- Outbox: ghi hồ sơ + ledger + outbox cùng transaction; worker gửi Kafka sau, tránh dual-write.
+- Nhắc nợ và phạt là job nền, chạy idempotent theo ngày.
+
+### Vì sao duyệt phải dưới 3 giây mà vẫn an toàn
+- POS đang chờ khách, quá 3 giây là mất đơn. Nên: tra điểm nội bộ đã cache trước, gọi CIC với timeout cấu hình (ví dụ 800 ms--1,5 s); CIC chậm thì quyết định theo điểm nội bộ và gắn cờ "chưa xác minh CIC" để job nền xác minh lại.
+- Idempotency-Key: POS retry khi timeout không được tạo hai hồ sơ.
+
+### Phạt trễ và nhắc nợ
+- Phạt: mỗi ngày quá hạn cộng một khoản theo luật (ví dụ 5%/năm trên số overdue, cộng phí cố định). Ghi vào bảng late_fee với khoá (plan_id, seq, fee_date) => chạy lại cùng ngày không cộng trùng.
+- Nhắc nợ theo mốc D-3, D-0, D+1, D+3, D+7 qua notification service; có giờ im lặng, giới hạn tần suất để không quấy rối.
+- Nợ quá X ngày Chuyển OVERDUE; quá Y ngày WRITTEN_OFF (xóa nợ khỏi sổ nhưng vẫn lưu vết).
+
+### Đối soát với merchant
+- Mỗi ngày merchant gửi file đơn hàng; hệ thống có bảng settlement: gross (tiền hàng), fee (phí BNPL), net = gross - fee.
+- Recon so theo order_id: có ở ta không có ở merchant (khách hủy?), có ở merchant không có ở ta (thiếu đơn), lệch số tiền (alert).
+- "Không lệch" cũng phải chứng minh: lưu kết quả recon và dashboard.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| CIC timeout | Duyệt chậm | Timeout 800 ms, fallback điểm nội bộ, xác minh lại sau |
+| POS retry | Hai hồ sơ | Idempotency-Key unique theo order_id |
+| Cron phạt chạy hai lần | Phạt trùng | Khoá (plan_id, seq, fee_date), idempotent |
+| Nợ xấu tăng | Lỗ | Giám sát overdue aging, siết rule, write-off có kiểm soát |
+| Merchant báo sai | Lệch tiền | Recon hằng ngày, dashboard mismatch, chặn settlement khi lệch |
+| Outbox relay chậm | Sự kiện trễ | Monitor lag, scale relay |
+
+### Giám sát
+- Tỉ lệ duyệt (approve/reject), p99 latency duyệt, overdue aging theo kỳ, tỉ lệ nợ xấu, recon mismatch count, số lần CIC timeout, DLQ size.
+
+### Ví dụ đời thực
+Một chuỗi điện máy bán trả góp. Ngày thường 200.000 hồ sơ, nhưng đợt sale peak 100 hồ sơ/s. CIC bắt đầu timeout 2 giây, p99 duyệt vọt lên 6 giây, POS treo, khách bỏ giỏ. Nhóm xử lý: (1) đặt timeout CIC 800 ms + fallback điểm nội bộ; (2) cache điểm khách trong Redis TTL 5 phút; (3) idempotency theo order_id. Sau đó p99 về 1,8 giây. Tối cuối ngày, recon phát hiện 312 đơn merchant báo có nhưng ta không có (webhook mất), và 40 đơn lệch 1.000 đồng do phí làm tròn. Nhóm chốt lại quy tắc làm tròn phí và thêm job kéo lại đơn thiếu. Kết quả: mismatch về 0 sau 3 ngày, không mất tiền khách.
+
+### Trả lời mẫu khi phỏng vấn
+"Em xem BNPL là bài toán hai mặt: duyệt phải nhanh dưới 3 giây vì khách đang đứng ở quầy, nhưng tiền phải đúng tuyệt đối. Em tách quyết định tín dụng khỏi ghi sổ: decision engine tra điểm cache trước, gọi CIC với timeout 800 ms, CIC chậm thì quyết định theo điểm nội bộ rồi cho job nền xác minh lại — không bao giờ giữ transaction mở trong lúc chờ CIC. Việc ghi tiền dùng ledger append-only và outbox để không dual-write. Lịch trả nợ sinh deterministic, phạt trễ là job idempotent theo ngày với khoá (plan, kỳ, ngày) nên cron chạy lại không cộng trùng. Nhắc nợ chia mốc và có giờ im lặng. Cuối cùng em luôn có đối soát merchant hằng ngày theo order_id, net bằng gross trừ phí, và dashboard mismatch — vì đó là sự thật thứ hai để biết ai nợ ai. Em giám sát overdue aging và tỉ lệ nợ xấu để siết rule kịp thời."
+
+> Senior tip: trong BNPL, lỗi đắt nhất không phải "duyệt chậm" mà là "phạt trùng" và "lệch đối soát". Một cron phạt không idempotent có thể trừ tiền khách hai lần và bạn sẽ mất khách vĩnh viễn. Luôn đặt khoá tự nhiên (plan, kỳ, ngày) cho mọi job tiền, và coi recon merchant là tính năng bắt buộc chứ không phải báo cáo hậu kỳ. Cuối cùng, tách quyết định khỏi ghi sổ là điều giữ được cả tốc độ lẫn độ đúng — đừng bao giờ gọi API ngoài trong transaction.`,
+  followups: [
+    'Nếu CIC sập hoàn toàn nhiều giờ, bạn duyệt theo hướng nào để vừa không chặn bán hàng vừa không cho nợ xấu tăng vọt?',
+    'Khách muốn tất toán sớm giữa kỳ: bạn tính lãi/phí ra sao và ledger ghi thế nào cho đúng?',
+    'Một merchant gửi trùng file đối soát hai lần trong ngày: bạn tránh nhập trùng settlement thế nào?',
+    'Tỉ lệ nợ xấu tăng gấp đôi sau một chiến dịch: bạn điều chỉnh rule engine và hạn mức ra sao mà không cần deploy gấp?',
+    'Nếu phải hỗ trợ trả góp 0% lãi cho một số merchant (merchant trả phí), mô hình ledger và đối soát thay đổi thế nào?'
+  ],
+  related: ['design-005', 'design-062', 'design-065', 'design-063']
+},
+{
+  id: 'sd-095',
+  title: 'Hệ thống eKYC mở tài khoản online: CCCD + selfie, chip NFC, hàng đợi duyệt thủ công, lưu ảnh an toàn',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho một ngân hàng số. Thiết kế hệ thống **eKYC** (electronic Know Your Customer — định danh khách hàng điện tử) để mở tài khoản online. Quy trình: khách chụp **mặt trước/mặt sau CCCD** (căn cước công dân), chụp **selfie**, đọc **chip NFC** trên thẻ (nếu điện thoại hỗ trợ), hệ thống **đối chiếu khuôn mặt** selfie với ảnh trong chip, **tự động duyệt/từ chối** hoặc đẩy vào **hàng đợi duyệt thủ công**, và **lưu ảnh an toàn** (mã hoá, phân quyền). Quy mô: 50.000 hồ sơ/ngày, peak 15 hồ sơ/giây, p95 xử lý tự động dưới 5 giây (không tính chờ người), ảnh/nhạy cảm phải bảo mật, audit 10 năm. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: thu CCCD 2 mặt (OCR), selfie + liveness (chống giả mạo), đọc chip NFC (eID), face match, chống trùng (dedup 1:N với khách cũ), risk scoring, decision tự động (approve/reject) hoặc đẩy manual review, dashboard duyệt thủ công, mở tài khoản sau khi duyệt. Non-functional: 50.000 hồ sơ/ngày, p95 auto dưới 5 giây, bảo mật ảnh (mã hoá at-rest, KMS, presigned URL, không public bucket), audit WORM 10 năm, trú dữ liệu (data residency). Hỏi: ngưỡng face match, tỉ lệ auto-approve kỳ vọng, SLA duyệt thủ công, điện thoại không hỗ trợ NFC thì sao, có dùng dữ liệu CIC để chặn nợ xấu không. Out-of-scope: ký hợp đồng điện tử, nạp tiền lần đầu.` },
+    { name: 'Estimation', minutes: 5, guide: `50.000/ngày ~ 0,58 hồ sơ/s, peak x25 ~ 15 hồ sơ/s. Mỗi hồ sơ ~4 ảnh (2 mặt CCCD + selfie + ảnh chip) + vài khung hình liveness, ~8 MB => 400 GB/ngày thô. Nén + lifecycle: hot 30 ngày trên S3 Standard, archive 10 năm trên Glacier (mã hoá). Auto-approve kỳ vọng 70%, manual 30% => 15.000 hồ sơ/ngày cần người duyệt; mỗi reviewer ~80 hồ sơ/ngày => ~190 reviewer (chia ca). Face match 1:N dedup: so với kho embedding vài chục triệu, dùng vector index (ANN). Kết luận: object storage + queue + worker là xương sống; manual queue là điểm nghẽn người, không phải máy.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /kyc/applications (tạo hồ sơ, trả upload URL), POST /kyc/applications/{id}/documents (gửi ảnh), POST /kyc/applications/{id}/nfc (gửi dữ liệu chip), POST /kyc/applications/{id}/selfie, GET /kyc/applications/{id} (trạng thái), POST /review/{caseId}/decision (reviewer). Bảng: applicant(id, status, risk_score), document(applicant_id, type, s3_key, ocr_json, nfc_hash), biometric(applicant_id, face_embedding, liveness_score, match_score), review_case(applicant_id, reason, priority, status, reviewer_id), decision(applicant_id, result, reason, decided_by, decided_at), audit_log append-only. Không lưu ảnh trong DB, chỉ S3 key + presigned URL.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: App khách -> API -> Intake service -> Object storage (S3, mã hoá) + Metadata DB -> Queue (SQS/Kafka) -> Verification workers (OCR, NFC verify, face match, liveness) -> Decision engine -> auto approve/reject hoặc Manual review queue -> Reviewer dashboard -> Core banking (mở tài khoản). Vẽ ~~~seq luồng eKYC. Giải thích vì sao tách upload khỏi xử lý (presigned URL, client gửi thẳng S3), vì sao dùng queue, vì sao ảnh mã hoá và presigned URL, vì sao manual queue có priority.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) đọc chip NFC: xác thực chip (passive authentication, PKI), chống thẻ giả; (2) liveness chống spoof (ảnh in, video, mặt nạ 3D); (3) face match 1:1 và dedup 1:N, chỉnh ngưỡng theo tỉ lệ false accept; (4) lưu ảnh an toàn: mã hoá envelope KMS, presigned URL ngắn hạn, bucket private, audit truy cập; (5) manual queue: ưu tiên theo rủi ro, SLA, chống bỏ sót; (6) failure modes: ảnh mờ, điện thoại không NFC, chip đọc lỗi, backlog manual, rò rỉ ảnh; (7) tuân thủ: WORM audit, data residency, xóa dữ liệu theo luật.` }
+  ],
+  rubric: [
+    'Làm rõ quy mô, tỉ lệ auto vs manual, SLA duyệt và data residency',
+    'Tách upload khỏi xử lý: client gửi thẳng S3 bằng presigned URL, giảm tải API',
+    'Queue + worker cho OCR/NFC/face match/liveness, quyết định độc lập, không chặn request',
+    'Đọc chip NFC có xác thực PKI, liveness chống spoof (ảnh in/video/mặt nạ)',
+    'Face match 1:1 và dedup 1:N bằng vector index (ANN), ngưỡng chỉnh theo false accept',
+    'Lưu ảnh an toàn: mã hoá at-rest (KMS/envelope), bucket private, presigned URL ngắn hạn, audit truy cập',
+    'Manual review queue có priority theo rủi ro và SLA, dashboard cho reviewer',
+    'Audit append-only WORM 10 năm, không sửa/xóa; quyết định có decided_by',
+    'Failure modes (ảnh mờ, không NFC, chip lỗi, backlog) và giám sát tỉ lệ auto, thời gian chờ manual',
+    'Tuân thủ: xóa dữ liệu theo luật, data residency, phân quyền tối thiểu'
+  ],
+  reference: `**Tóm tắt:** eKYC là bài toán **mở tài khoản mà không gặp mặt**, nên vừa phải tự động hoá tối đa (50.000 hồ sơ/ngày), vừa phải an toàn tuyệt đối với ảnh CCCD (mã hoá, presigned URL, không public). Xương sống: **client gửi thẳng ảnh lên object storage**, **queue + worker** chạy OCR/NFC/face match/liveness, **decision engine** tự duyệt phần chắc chắn và đẩy phần nghi ngờ vào **manual queue có ưu tiên**. Ba trụ: **upload an toàn**, **xử lý bất đồng bộ**, **con người chỉ duyệt phần máy không chắc**.
+
+### Giải thích thuật ngữ (đọc trước)
+- **eKYC:** định danh khách hàng qua internet, không cần ra quầy. Thay cho việc xuất trình CCCD trực tiếp.
+- **CCCD:** căn cước công dân — thẻ có 2 mặt và con chip NFC chứa thông tin + ảnh.
+- **NFC:** công nghệ đọc không dây tầm gần (như quẹt thẻ tàu điện). Đọc chip CCCD để lấy dữ liệu chống làm giả.
+- **OCR:** Optical Character Recognition — nhận chữ từ ảnh, đọc số CCCD, tên, ngày sinh.
+- **Liveness (kiểm tra sống):** xác minh người thật đang chụp, không phải ảnh in hay video quay sẵn.
+- **Face match:** so khớp khuôn mặt selfie với ảnh trong chip, ra điểm giống nhau 0..1.
+- **Presigned URL:** đường dẫn tải lên tạm thời do server cấp, client gửi thẳng file lên S3 mà không qua server.
+- **WORM:** Write Once Read Many — ghi một lần, không sửa không xoá, dùng cho audit.
+
+### Yêu cầu và quy mô
+- 50.000 hồ sơ/ngày, peak 15 hồ sơ/s, p95 auto dưới 5 giây.
+- Ảnh CCCD là dữ liệu nhạy cảm: mã hoá, phân quyền, audit 10 năm.
+- Tự duyệt phần chắc, đẩy phần nghi ngờ cho người; mở tài khoản sau duyệt.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Hồ sơ trung bình | 50.000 / 86.400 | ~0,58 hồ sơ/s |
+| Hồ sơ peak | 0,58 x ~25 | ~15 hồ sơ/s |
+| Ảnh thô | 50.000 x 8 MB | ~400 GB/ngày |
+| Auto-approve (70%) | 50.000 x 0,7 | 35.000/ngày |
+| Manual (30%) | 50.000 x 0,3 | 15.000/ngày |
+| Reviewer cần | 15.000 / 80 | ~190 reviewer (chia ca) |
+
+Kết luận: máy không phải điểm nghẽn; manual queue mới là nút cổ chai, cần priority và SLA.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE applicant (
+  id          UUID PRIMARY KEY,
+  status      VARCHAR(20) NOT NULL,
+  risk_score  INT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE document (
+  applicant_id UUID NOT NULL,
+  type        VARCHAR(20) NOT NULL,
+  s3_key      VARCHAR(255) NOT NULL,
+  ocr_json    JSONB,
+  nfc_hash    VARCHAR(64), -- SHA-256 hex của dữ liệu chip NFC
+  PRIMARY KEY (applicant_id, type)
+);
+CREATE TABLE biometric (
+  applicant_id   UUID PRIMARY KEY,
+  face_embedding VECTOR(512), -- yêu cầu extension pgvector
+  liveness_score NUMERIC,
+  match_score    NUMERIC
+);
+CREATE TABLE review_case (
+  id           UUID PRIMARY KEY,
+  applicant_id UUID NOT NULL,
+  reason       VARCHAR(50) NOT NULL,
+  priority     INT NOT NULL DEFAULT 3,
+  status       VARCHAR(20) NOT NULL,
+  reviewer_id  BIGINT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE audit_log (
+  id          BIGSERIAL PRIMARY KEY,
+  applicant_id UUID NOT NULL,
+  actor       VARCHAR(50) NOT NULL,
+  action      VARCHAR(50) NOT NULL,
+  detail      JSONB,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+~~~
+Ảnh chỉ nằm ở S3; DB giữ key + presigned URL. audit_log append-only, không UPDATE/DELETE.
+
+### Kiến trúc
+~~~text
+App khách -> API -> Intake service -> S3 (mã hoá, private) + Metadata DB
+                                |                  |
+                                v                  v
+                          Queue (SQS/Kafka)   audit_log (WORM)
+                                |
+                  +-------------+-------------+
+                  |             |             |
+            OCR worker   NFC verify    Face match/liveness
+                  |             |             |
+                  +-------------+-------------+
+                                v
+                       Decision engine
+                     /            |            \
+              auto approve   auto reject    manual queue (priority)
+                                                |
+                                        Reviewer dashboard
+                                                v
+                                        Core banking (mở tài khoản)
+~~~
+
+~~~seq
+title: Luồng eKYC mở tài khoản
+actors: App khách | API | S3 | Queue | Worker | Decision engine | Reviewer
+App khách -> API: POST /kyc/applications
+API --> App khách: trả id + presigned URL
+App khách -> S3: tải CCCD 2 mặt + selfie + dữ liệu chip
+App khách -> API: báo đã tải xong
+API -> Queue: đẩy job xác minh
+Queue --> Worker: consume
+Worker -> Worker: OCR, NFC verify, face match, liveness
+Worker --> Decision engine: kết quả + điểm
+Decision engine -> Decision engine: đủ tin cậy thì auto, không thì tạo case
+Decision engine -> Reviewer: đẩy manual queue theo priority
+Reviewer -> Reviewer: xem ảnh, quyết định
+Decision engine --> API: trạng thái cuối
+API --> App khách: duyệt/từ chối
+~~~
+
+- **Upload tách khỏi xử lý:** client gửi thẳng S3 bằng presigned URL => API không phải chuyển file lớn, scale theo client.
+- **Queue + worker:** xử lý nặng (OCR, face match) chạy nền, request trả ngay; worker scale ngang.
+- **Ảnh an toàn:** bucket private, mã hoá KMS, presigned URL TTL ngắn, mọi truy cập ghi audit.
+
+### Đọc chip NFC và liveness
+- Chip CCCD ký dữ liệu bằng khoá của cơ quan cấp; client đọc chip rồi gửi kèm chữ ký; server xác thực PKI (passive authentication) để biết chip thật, không phải thẻ in giả.
+- Liveness: yêu cầu khách quay đầu/cười theo ngẫu nhiên, phân tích texture + chuyển động để chặn ảnh in, video phát lại, mặt nạ 3D.
+- Nếu điện thoại không hỗ trợ NFC: cho phép bỏ qua chip nhưng hạ điểm tin cậy, đẩy manual review.
+
+### Face match và dedup
+- 1:1: so selfie với ảnh chip, ra match_score; trên ngưỡng thì đạt.
+- 1:N dedup: so với kho embedding khách cũ (vector index ANN) để chặn một người mở nhiều tài khoản.
+- Ngưỡng chỉnh theo false accept: nới thì gian lận lọt, siết thì nhiều hồ sơ bị đẩy manual (tốn người). Chọn theo chi phí hai loại sai.
+
+### Lưu ảnh an toàn
+- Mã hoá at-rest bằng KMS (envelope encryption), bucket private, không public.
+- Presigned URL TTL 5 phút; log mọi lần truy cập.
+- Data residency: lưu trong region theo luật; dữ liệu sinh trắc (face embedding, ảnh) xóa theo hạn quy định, audit log (ai truy cập khi nào) giữ đủ 10 năm.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Ảnh mờ, lỗi OCR | Không đọc được | Yêu cầu chụp lại, gợi ý khung hình |
+| Điện thoại không NFC | Thiếu chip | Cho bỏ qua, hạ điểm, đẩy manual |
+| Chip đọc lỗi | Thiếu dữ liệu | Thử lại, fallback OCR + manual |
+| Backlog manual | Chờ lâu | Priority theo rủi ro, thêm reviewer giờ cao điểm |
+| Rò rỉ ảnh | Vi phạm bảo mật | Bucket private, presigned TTL, audit, least privilege |
+| Worker chết | Hồ sơ treo | Queue retry, DLQ, monitor độ trễ |
+
+### Giám sát
+- Tỉ lệ auto-approve/reject/manual, p95 thời gian auto, thời gian chờ manual theo priority, tỉ lệ liveness fail, tỉ lệ NFC fail, số lần truy cập ảnh bất thường, kích thước backlog.
+
+### Ví dụ đời thực
+Một ngân hàng số mở app eKYC. Ngày 50.000 hồ sơ, 30% phải duyệt tay. Đợt ra mắt, ảnh CCCD bị rò rỉ vì một bucket để public do cấu hình sai; may là phát hiện qua audit truy cập. Nhóm xử lý: (1) bật block-public-access toàn bộ, mã hoá KMS; (2) presigned URL TTL 5 phút; (3) audit mọi truy cập. Sau đó backlog manual tăng gấp 3 do chiến dịch, thời gian chờ lên 2 ngày. Nhóm thêm reviewer theo ca và priority theo rủi ro, giảm còn 4 giờ. Kết quả: auto-approve 68%, không rò rỉ thêm, và hồ sơ nợ xấu (đối chiếu CIC) bị chặn ngay từ đầu.
+
+### Trả lời mẫu khi phỏng vấn
+"Em thiết kế eKYC theo ba lớp. Lớp một là thu thập an toàn: client xin presigned URL rồi gửi thẳng ảnh CCCD và selfie lên S3 mã hoá bằng KMS, bucket private, không bao giờ để ảnh đi qua API hay nằm DB. Lớp hai là xử lý bất đồng bộ: đẩy job vào queue, worker chạy OCR, xác thực chip NFC bằng PKI, liveness chống ảnh in và video, face match 1:1 và dedup 1:N bằng vector index. Lớp ba là quyết định: decision engine tự duyệt phần điểm cao, tự từ chối phần rõ ràng gian lận, còn phần nghi ngờ thì đẩy vào manual queue có ưu tiên theo rủi ro và SLA — vì con người mới là nút cổ chai, không phải máy. Em luôn nhấn mạnh bảo mật: presigned URL ngắn hạn, audit WORM 10 năm, data residency theo luật. Em giám sát tỉ lệ auto, thời gian chờ manual và mọi lần truy cập ảnh bất thường."
+
+> Senior tip: trong eKYC, câu hỏi production sắc nhất không phải "dùng model face match nào" mà là "ảnh CCCD của khách có bị rò rỉ không". Luôn mặc định bucket private + block-public-access, mã hoá KMS, presigned URL TTL ngắn và audit mọi truy cập — một cấu hình public sai là thảm hoạ pháp lý. Về vận hành, manual queue mới là điểm nghẽn thật: hãy phân priority theo rủi ro và đo thời gian chờ, đừng để hồ sơ tốt nằm chung hàng với hồ sơ gian lận. Cuối cùng, đọc chip NFC có PKI giúp chặn thẻ giả từ gốc, nhưng phải có đường fallback khi điện thoại không hỗ trợ, kèm hạ điểm tin cậy.`,
+  followups: [
+    'Nếu điện thoại khách không hỗ trợ NFC và ảnh chip không đọc được, bạn mở tài khoản theo hướng nào để vẫn an toàn?',
+    'Kẻ gian lận dùng ảnh in chất lượng cao và video deepfake: bạn phát hiện và chặn ở khâu nào?',
+    'Một nhân viên reviewer bị mua chuộc để duyệt hồ sơ giả: bạn thiết kế audit và phân quyền để phát hiện?',
+    'Backlog manual tăng gấp 5 trong chiến dịch: bạn mở rộng năng lực và giữ SLA thế nào?',
+    'Luật yêu cầu xóa dữ liệu sinh trắc sau 6 tháng nhưng audit giữ 10 năm: bạn tách dữ liệu ra sao cho đúng luật?'
+  ],
+  related: ['design-065', 'design-063']
 }
 
 ];

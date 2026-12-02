@@ -4182,6 +4182,8 @@ window.DATA_INDEX = {
     {"id":"sd-091","title":"QR thanh toán merchant: webhook mất và reconciliation (góc production)"},
     {"id":"sd-092","title":"Khảo sát thu thập tại hiện trường: offline-first, đồng bộ khi có mạng (1 triệu lượt/ngày)"},
     {"id":"sd-093","title":"Log tập trung 200 service khi một service \"bão log\": bảo vệ pipeline, ưu tiên ERROR (góc production)"},
+    {"id":"sd-094","title":"Hệ thống trả góp / BNPL: duyệt hạn mức 3 giây, lịch trả nợ, nhắc nợ, phạt trễ, đối soát đối tác"},
+    {"id":"sd-095","title":"Hệ thống eKYC mở tài khoản online: CCCD + selfie, chip NFC, hàng đợi duyệt thủ công, lưu ảnh an toàn"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
