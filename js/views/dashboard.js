@@ -1,5 +1,5 @@
-/* View "dashboard" (#/) — minimal, motivating home: mission hero, 3 metrics, today's mission, quick start.
-   Reads only the light index (App.lite / App.stats / App.dueItems), see docs/PERFORMANCE.md. */
+/* View "dashboard" (#/) — one primary "Hôm nay" card (source by priority: job prep → #/assess plan → JD plan → SRS + core set),
+   onboarding for new users, compact stats, shortcuts, collapsible details. Reads only the light index, see docs/PERFORMANCE.md. */
 (function () {
   'use strict';
 
@@ -554,196 +554,6 @@
     qs.forEach(q => { if (App.store.getStatus(q.id) === 'known') known++; });
     return { total: qs.length, known, pct: Math.round((known / qs.length) * 100) };
   }
-  function jobCardHtml() {
-    const list = qualifyingJobs();
-    if (!list.length) return '';
-    const j = pickJob(list);
-    const multi = list.length > 1;
-    const title = App.esc(j.title || tr('jobUntitled'));
-    const company = j.company ? ' @ ' + App.esc(j.company) : '';
-    const days = jobDaysLeft(j.deadline);
-    const daysHtml = days != null ? '<span class="db-job-days" aria-hidden="true">' + tr('jobDaysLeft', { n: days }) + '</span>' :
-      (j.prepDays ? '<span class="db-job-days" aria-hidden="true">' + tr('jobPlanLeft', { n: Math.max(0, Math.round(Number(j.prepDays) || 0)) }) + '</span>' : '');
-    const prepDays = Math.max(1, Math.min(30, Number(j.prepDays) || 0));
-    const doneMap = j.prepDone || {};
-    const doneCount = Object.keys(doneMap).filter(i => doneMap[i]).length;
-    const x = Math.min(prepDays, doneCount + 1);
-    const prog = jobProgress(j);
-    const pct = prog ? prog.pct : prepDays ? Math.round((doneCount / prepDays) * 100) : 0;
-    const dayLine = prepDays ? '<p class="db-job-day small" aria-hidden="true">' + tr('jobDayPlan', { x, y: prepDays }) + '</p>' : '';
-    const progHtml = prepDays
-      ? '<div class="progress db-job-bar"><i class="accent" style="width:' + pct + '%"></i></div>' +
-        '<p class="db-job-pct small" aria-hidden="true">' +
-        (prog ? tr('jobProgress', { p: pct, known: prog.known, total: prog.total }) : tr('jobProgressDays', { p: pct, done: doneCount, y: prepDays })) + '</p>'
-      : '';
-    const actions = '<a class="btn primary" href="#/jobs/prep/' + App.esc(String(j.id)) + '">' + tr('jobReviewToday') + '</a>' +
-      (multi ? '<a class="btn ghost sm" href="#/jobs/mine">' + tr('jobViewAll', { n: list.length }) + '</a>' : '');
-    return '<section class="card db-job-prep" aria-label="' + App.esc(tr('jobPrepLabel') + ': ' + title + company + (days != null ? ', ' + tr('jobDaysLeft', { n: days }) : '')) + '">' +
-      '<div class="db-job-head"><h2>🎯 ' + App.esc(tr('jobPrepLabel')) + ': ' + title + company + '</h2>' + daysHtml + '</div>' +
-      dayLine + progHtml +
-      '<div class="db-job-actions row">' + actions + '</div>' +
-    '</section>';
-  }
-
-  /** Compact card for #/assess (T3052): the saved personal plan's current week, or an invite to take the test. */
-  function assessCardHtml() {
-    const a = App.store.data.assess;
-    const plan = a && typeof a === 'object' && a.plan && Array.isArray(a.plan.weeks) && a.plan.weeks.length ? a.plan : null;
-    if (!plan) {
-      return '<section class="card db-assess"><div class="row" style="justify-content:space-between;gap:8px 16px;flex-wrap:wrap">' +
-        '<div><b>' + App.esc(App.t('assess.card.title')) + '</b><div class="small muted">' + App.esc(App.t('assess.card.text')) + '</div></div>' +
-        '<a class="btn primary sm" href="#/assess">' + App.esc(App.t('assess.card.cta')) + '</a></div></section>';
-    }
-    const total = plan.weeks.length;
-    const n = Math.max(1, Math.min(total, Math.floor((Date.now() - (plan.createdAt || Date.now())) / (7 * App.DAY)) + 1));
-    const items = (plan.weeks[n - 1].items || []).filter(it => it && it.k === 'lesson');
-    const done = items.filter(it => App.store.getStatus(it.id) === 'known').length;
-    return '<section class="card db-assess"><div class="row" style="justify-content:space-between;gap:8px 16px;flex-wrap:wrap">' +
-      '<div><b>' + App.esc(App.t('assess.card.plan', { n, total })) + '</b><div class="small muted">' +
-      App.esc(App.t('assess.card.planText', { company: plan.companyName || App.t('assess.card.general'), done, items: items.length })) + '</div></div>' +
-      '<a class="btn sm" href="#/assess">' + App.esc(App.t('assess.card.open')) + '</a></div></section>';
-  }
-
-  // ---------- pieces ----------
-  function ring(p) {
-    const r = 52, c = 2 * Math.PI * r, off = c * (1 - Math.max(0, Math.min(100, p)) / 100);
-    return '<svg class="db-ring" viewBox="0 0 120 120" role="img" aria-label="' + App.esc(tr('readyAria', { p })) + '">' +
-      '<defs><linearGradient id="dbRingGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" class="db-stop-a"/><stop offset="1" class="db-stop-b"/></linearGradient></defs>' +
-      '<circle class="db-ring-bg" cx="60" cy="60" r="' + r + '"/>' +
-      '<circle class="db-ring-fg" cx="60" cy="60" r="' + r + '" stroke-dasharray="' + c.toFixed(1) + '" stroke-dashoffset="' + off.toFixed(1) + '"/>' +
-      '<text class="db-ring-val" x="60" y="60">' + p + '%</text><text class="db-ring-lbl" x="60" y="80">' + App.esc(tr('ready')) + '</text></svg>';
-  }
-
-  /** Decorative illustration (inline SVG, colours from CSS tokens so it follows light/dark). */
-  function heroArt() {
-    return '<svg class="db-art" viewBox="0 0 260 210" aria-hidden="true" focusable="false">' +
-      '<path class="il-blob" d="M44 58C70 14 150 4 196 34s56 98 22 138-122 44-162 18S18 102 44 58z"/>' +
-      '<g class="il-float">' +
-        '<rect class="il-card" x="38" y="52" width="160" height="112" rx="14"/>' +
-        '<rect class="il-bar" x="38" y="52" width="160" height="24" rx="14"/><rect class="il-bar" x="38" y="64" width="160" height="12"/>' +
-        '<circle class="il-dot-r" cx="54" cy="64" r="4"/><circle class="il-dot-y" cx="67" cy="64" r="4"/><circle class="il-dot-g" cx="80" cy="64" r="4"/>' +
-        '<rect class="il-code-a" x="54" y="90" width="58" height="7" rx="3.5"/><rect class="il-code-m" x="118" y="90" width="40" height="7" rx="3.5"/>' +
-        '<rect class="il-code-m" x="66" y="104" width="34" height="7" rx="3.5"/><rect class="il-code-b" x="106" y="104" width="64" height="7" rx="3.5"/>' +
-        '<rect class="il-code-m" x="66" y="118" width="76" height="7" rx="3.5"/>' +
-        '<rect class="il-code-a" x="54" y="132" width="28" height="7" rx="3.5"/><rect class="il-code-m" x="88" y="132" width="50" height="7" rx="3.5"/>' +
-        '<rect class="il-cursor" x="144" y="131" width="3" height="10" rx="1.5"/>' +
-      '</g>' +
-      '<g class="il-float il-d1">' +
-        '<rect class="il-bubble" x="160" y="14" width="78" height="42" rx="14"/><path class="il-bubble" d="M178 54l-6 14 18-14z"/>' +
-        '<text class="il-bubble-txt" x="199" y="41">Why?</text>' +
-      '</g>' +
-      '<g class="il-float il-d2"><circle class="il-ok" cx="42" cy="164" r="20"/><path class="il-tick" d="M33 164l6 6 12-13"/></g>' +
-      '<g class="il-float il-d3"><circle class="il-ring" cx="218" cy="150" r="16"/><path class="il-tick-a" d="M218 140v10l7 5"/></g>' +
-      '<path class="il-spark" d="M120 22l3 8 8 3-8 3-3 8-3-8-8-3 8-3z"/>' +
-      '<path class="il-spark il-s2" d="M236 92l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/>' +
-      '<path class="il-spark il-s3" d="M18 104l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/>' +
-    '</svg>';
-  }
-
-  let quotePick = Math.random();
-
-  function heroHtml(st, editing) {
-    const h = new Date().getHours();
-    const hello = h < 11 ? tr('morning') : h < 18 ? tr('afternoon') : tr('evening');
-    const quotes = App.t('dash.quotes');
-    // random quote, picked once per visit (quotePick is reset in render) so re-renders do not flicker
-    const quote = Array.isArray(quotes) && quotes.length ? quotes[Math.floor(quotePick * quotes.length)] : '';
-    const readiness = pct(st.known, st.total);
-    let tier = 0;
-    TIERS.forEach((v, i) => { if (readiness >= v) tier = i; });
-    const next = tier < TIERS.length - 1 ? Math.max(1, Math.ceil(TIERS[tier + 1] / 100 * st.total) - st.known) : 0;
-    const g = goal();
-    let goalHtml;
-    if (g && !editing) {
-      const msg = g.days > 0
-        ? (g.plan.company ? tr('daysLeftAt', { n: g.days, company: App.esc(g.plan.company) }) : tr('daysLeft', { n: g.days }))
-        : g.days === 0 ? tr('today') : tr('passed');
-      goalHtml = '<div class="db-goal"><span class="db-goal-num" aria-hidden="true">' + (g.days > 0 ? g.days : '🎯') + '</span>' +
-        '<div><b>' + msg + '</b>' + (g.days > 0 ? '<div class="db-dim small">' + tr('perDay', { n: g.perDay }) + '</div>' : '') + '</div>' +
-        '<button type="button" class="btn ghost sm" data-goal-edit>' + tr('edit') + '</button></div>';
-    } else {
-      const p = App.store.data.interviewPlan || {};
-      const opts = App.lite('companies').map(c => '<option value="' + App.esc(c.name) + '"></option>').join('');
-      goalHtml = '<form class="db-goal-form" data-goal-form>' +
-        '<div class="db-goal-q"><b>' + tr('setDate') + '</b><span class="db-dim small">' + tr('setDateHint') + '</span></div>' +
-        '<input class="input" type="date" name="date" required aria-label="' + App.esc(tr('date')) + '" value="' + App.esc(p.deleted ? '' : p.date || '') + '">' +
-        '<input class="input" type="text" name="company" list="db-companies" placeholder="' + App.esc(tr('company')) + '" aria-label="' + App.esc(tr('company')) + '" value="' + App.esc(p.deleted ? '' : p.company || '') + '">' +
-        '<datalist id="db-companies">' + opts + '</datalist>' +
-        '<button type="submit" class="btn primary sm">' + tr('save') + '</button>' +
-        (g ? '<button type="button" class="btn ghost sm" data-goal-clear>' + tr('clear') + '</button>' : '') +
-      '</form>';
-    }
-    return '<section class="db-hero">' +
-      '<div class="db-hero-main">' +
-        '<p class="db-hello">' + hello + ' 👋</p>' +
-        '<h1 class="db-quote">' + App.esc(quote) + '</h1>' +
-        goalHtml +
-        '<p class="db-hint db-dim small"><kbd>N</kbd> ' + tr('start') + ' · ' + tr('changePlan') + '</p>' +
-      '</div>' +
-      '<div class="db-hero-art">' + heroArt() + '</div>' +
-      '<div class="db-hero-ring">' + ring(readiness) +
-        '<div class="db-tier"><span class="db-tier-name">' + tr('tier' + tier) + '</span>' +
-        (next ? '<span class="db-dim small">' + tr('nextTier', { n: next, tier: tr('tier' + (tier + 1)) }) + '</span>' : '') + '</div>' +
-      '</div>' +
-    '</section>';
-  }
-
-  function metricsHtml(st) {
-    const streak = App.store.streak();
-    const day = App.store.day() || {};
-    const mins = day.minutes || 0;
-    const minP = Math.min(100, pct(mins, GOAL_MIN));
-    return '<section class="db-metrics">' +
-      '<div class="db-metric db-m-fire"><span class="db-m-ico" aria-hidden="true">🔥</span><div><b class="db-m-num">' + streak + '</b>' +
-        '<span class="db-m-lbl">' + (streak ? tr('streak') : tr('streakZero')) + '</span></div></div>' +
-      '<div class="db-metric"><span class="db-m-ico" aria-hidden="true">⏱️</span><div class="db-m-grow"><b class="db-m-num">' + mins + '</b>' +
-        '<span class="db-m-lbl">' + tr('minutes') + ' · ' + tr('goal', { n: GOAL_MIN }) + '</span>' +
-        '<div class="progress db-m-bar"><i class="accent" style="width:' + minP + '%"></i></div></div></div>' +
-      '<div class="db-metric"><span class="db-m-ico" aria-hidden="true">✅</span><div><b class="db-m-num">' + st.known + '<small>/' + st.total + '</small></b>' +
-        '<span class="db-m-lbl">' + tr('known') + (day.known ? ' · <em class="db-up">' + tr('knownToday', { n: day.known }) + '</em>' : '') + '</span></div></div>' +
-    '</section>';
-  }
-
-  function pomoLabel(pomo) {
-    if (pomo.running) return tr('pomoPause');
-    return pomo.left === POMO || pomo.left <= 0 ? tr('pomoStart') : tr('pomoResume');
-  }
-  const POMO = 25 * 60;
-  const clock = s => String(Math.floor(Math.max(0, s) / 60)).padStart(2, '0') + ':' + String(Math.max(0, s) % 60).padStart(2, '0');
-
-  function missionHtml(pomo) {
-    const tp = ensurePlan(false);
-    const rows = (tp.items || []).map(it => ({ it, v: planItemView(it) })).filter(x => x.v);
-    const isDone = x => !!(tp.done && tp.done[itemKey(x.it)]);
-    const done = rows.filter(isDone).length;
-    const totalMin = rows.reduce((s, x) => s + (x.it.minutes || 0), 0);
-    const p = rows.length ? pct(done, rows.length) : 0;
-    const firstOpen = rows.findIndex(x => !isDone(x));
-    const list = rows.length ? '<ol class="db-tasks">' + rows.map((x, i) => {
-      const key = itemKey(x.it), d = isDone(x);
-      return '<li class="db-task' + (d ? ' is-done' : '') + (i === firstOpen ? ' is-next' : '') + '">' +
-        '<label class="db-check"><input type="checkbox" data-plan-done="' + App.esc(key) + '"' + (d ? ' checked' : '') +
-          ' aria-label="' + App.esc(tr('doneAria', { title: x.v.title })) + '"><span aria-hidden="true">' + App.esc(x.v.icon) + '</span></label>' +
-        '<a class="db-task-body" href="' + App.esc(x.v.href) + '"><b>' + App.esc(x.v.title) + '</b>' +
-          (x.v.sub ? '<span class="db-dim small"' + (x.v.lang ? ' lang="' + x.v.lang + '"' : '') + '>' + App.esc(x.v.sub) + '</span>' : '') + '</a>' +
-        '<span class="badge">' + tr('duration', { n: x.it.minutes || 0 }) + '</span>' +
-        (i === firstOpen ? '<a class="btn primary sm" href="' + App.esc(x.v.href) + '">' + tr('start') + ' <kbd>N</kbd></a>' : '') +
-      '</li>';
-    }).join('') + '</ol>' : '<p class="db-dim">' + tr('emptyPlan') + '</p>';
-    return '<section class="card db-mission">' +
-      '<div class="db-mission-head"><div><h2>🎯 ' + tr('missionTitle') + '</h2>' +
-        '<span class="db-dim small">' + tr('missionProgress', { done, total: rows.length, m: totalMin }) + '</span></div>' +
-        '<div class="db-pomo"><span class="db-pomo-time" data-pomo-time>' + clock(pomo.left) + '</span>' +
-          '<button type="button" class="btn sm" data-pomo-toggle>' + pomoLabel(pomo) + '</button>' +
-          '<button type="button" class="btn ghost sm" data-pomo-reset aria-label="' + App.esc(tr('pomoReset')) + '" title="' + App.esc(tr('pomoReset')) + '">↺</button>' +
-          '<button type="button" class="btn ghost sm" data-plan-change aria-label="' + App.esc(tr('changePlanAria')) + '">🔀 ' + tr('changePlan') + '</button></div>' +
-      '</div>' +
-      '<div class="progress db-mission-bar"><i class="accent" style="width:' + p + '%"></i></div>' +
-      '<p class="db-pomo-msg small" data-pomo-msg hidden>' + tr('pomoDone') + '</p>' +
-      list +
-      (rows.length && done === rows.length ? '<p class="db-celebrate">' + tr('missionDone') + '</p>' : '') +
-    '</section>';
-  }
 
   // ---------- career goal (role + USD rate) and the 4 area cards (Learn / Practice / Interview / Career) ----------
   const money = n => '$' + Math.round(n).toLocaleString('en-US');
@@ -816,23 +626,6 @@
     '</section>';
   }
 
-  /** Core-set card: progress over the ~400 core questions + how many new ones the daily plan adds. Hidden until tags exist. */
-  function coreHtml() {
-    const cs = coreStats();
-    if (!cs.total) return '';
-    const per = corePerDay();
-    const opts = [2, 3, 4, 5, 6, 8].map(n => '<option value="' + n + '"' + (n === per ? ' selected' : '') + '>' + n + '</option>').join('');
-    return '<section class="card db-core">' +
-      '<div class="db-core-head"><div><h2>' + tr('coreTitle') + '</h2>' +
-        '<span class="db-dim small">' + tr('coreProgress', { known: cs.known, total: cs.total }) + ' · ' +
-          (cs.due ? tr('coreDue', { n: cs.due }) : tr('coreDueNone')) + '</span></div>' +
-        '<label class="db-core-per small"><span>' + tr('corePerDay') + '</span>' +
-          '<select class="select" data-core-perday aria-label="' + App.esc(tr('corePerDay')) + '">' + opts + '</select></label></div>' +
-      '<div class="progress db-core-bar"><i class="accent" style="width:' + pct(cs.known, cs.total) + '%"></i></div>' +
-      '<p class="db-dim small">' + (cs.unseen ? tr('coreLeft', { n: cs.unseen }) : tr('coreAllSeen')) + '</p>' +
-    '</section>';
-  }
-
   /** Weekly report: last 7 days of the activity log + the 3 weakest topics (self-grades, low mock scores). */
   function weekHtml() {
     const sum = { days: 0, review: 0, known: 0, minutes: 0, quiz: 0, mock: 0 };
@@ -881,7 +674,7 @@
     const s = r.jdStart;
     if (s == null || s === '') return null;
     if (typeof s === 'number') return s;
-    if (typeof s === 'string') { if (/^\\d+$/.test(s)) return Number(s); const t = Date.parse(s); return isNaN(t) ? null : t; }
+    if (typeof s === 'string') { if (/^\d+$/.test(s)) return Number(s); const t = Date.parse(s); return isNaN(t) ? null : t; }
     return null;
   }
   function jdWeekNum() {
@@ -903,105 +696,370 @@
     App.store.save();
     App.route();
   }
-  function focusCardHtml() {
-    const r = App.store.data.roadmap || {};
-    const planJd = r.plan === 'jd' && window.JD_PLAN;
-    if (!planJd) {
-      return '<section class="card db-focus">' +
-        '<h2>Hôm nay học gì? (lộ trình theo JD, 20 tuần)</h2>' +
-        '<p class="db-dim small">Bật chế độ tập trung theo JD để biết mỗi ngày chỉ cần làm 3 việc.</p>' +
-        '<button type="button" class="btn primary" data-start-jd>Bắt đầu lộ trình theo JD (20 tuần)</button>' +
-      '</section>';
+
+  // ---------- interview goal box (moved from the old hero into the "Kế hoạch phỏng vấn" panel) ----------
+  function goalHtml(editing) {
+    const g = goal();
+    let inner;
+    if (g && !editing) {
+      const msg = g.days > 0
+        ? (g.plan.company ? tr('daysLeftAt', { n: g.days, company: App.esc(g.plan.company) }) : tr('daysLeft', { n: g.days }))
+        : g.days === 0 ? tr('today') : tr('passed');
+      inner = '<div class="db-goal"><span class="db-goal-num" aria-hidden="true">' + (g.days > 0 ? g.days : '🎯') + '</span>' +
+        '<div><b>' + msg + '</b>' + (g.days > 0 ? '<div class="db-dim small">' + tr('perDay', { n: g.perDay }) + '</div>' : '') + '</div>' +
+        '<button type="button" class="btn ghost sm" data-goal-edit>' + tr('edit') + '</button></div>';
+    } else {
+      const p = App.store.data.interviewPlan || {};
+      const opts = App.lite('companies').map(c => '<option value="' + App.esc(c.name) + '"></option>').join('');
+      inner = '<form class="db-goal-form" data-goal-form>' +
+        '<div class="db-goal-q"><b>' + tr('setDate') + '</b><span class="db-dim small">' + tr('setDateHint') + '</span></div>' +
+        '<input class="input" type="date" name="date" required aria-label="' + App.esc(tr('date')) + '" value="' + App.esc(p.deleted ? '' : p.date || '') + '">' +
+        '<input class="input" type="text" name="company" list="db-companies" placeholder="' + App.esc(tr('company')) + '" aria-label="' + App.esc(tr('company')) + '" value="' + App.esc(p.deleted ? '' : p.company || '') + '">' +
+        '<datalist id="db-companies">' + opts + '</datalist>' +
+        '<button type="submit" class="btn primary sm">' + tr('save') + '</button>' +
+        (g ? '<button type="button" class="btn ghost sm" data-goal-clear>' + tr('clear') + '</button>' : '') +
+      '</form>';
     }
-    const num = jdWeekNum();
-    const weeks = jdWeeks();
-    const w = weeks[num - 1] || {};
-    const title = w.title || '';
-    const topics = Array.isArray(w.topics) ? w.topics : [];
-    const topic0 = topics[0];
-    const dayKey = App.dayKey(Date.now());
-    const done = (App.store.data.focusDone && App.store.data.focusDone[dayKey]) || {};
+    return '<div class="db-goalbox">' + inner + '</div>';
+  }
+
+  // ---------- "Hôm nay" card: one source of today's tasks, chosen by priority ----------
+  // job (job prep / deadline) → assess (personal plan) → jd (20-week JD plan, when enabled) → srs (due + core set).
+  const SRC_KEY = 'dash.source';
+  const SOURCES = ['job', 'assess', 'jd', 'srs'];
+  const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* storage blocked */ } };
+  function assessPlan() {
+    const a = App.store.data.assess;
+    return a && typeof a === 'object' && a.plan && Array.isArray(a.plan.weeks) && a.plan.weeks.length ? a.plan : null;
+  }
+  function jdEnabled() { return (App.store.data.roadmap || {}).plan === 'jd' && !!window.JD_PLAN; }
+  function sourceAvailable(s) {
+    if (s === 'job') return qualifyingJobs().length > 0;
+    if (s === 'assess') return !!assessPlan();
+    if (s === 'jd') return jdEnabled();
+    return s === 'srs';
+  }
+  function autoSource() { return SOURCES.find(sourceAvailable) || 'srs'; }
+  function pickedSource() { const s = lsGet(SRC_KEY); return s && SOURCES.indexOf(s) >= 0 ? s : null; }
+  function currentSource() { const s = pickedSource(); return s && sourceAvailable(s) ? s : autoSource(); }
+  const topicName = id => { const tp = App.topic(id); return tp && tp.name ? tp.name : String(id || ''); };
+
+  /** Rows: {key, tick ('plan'|'focus'), icon, title, sub, lang, href, minutes, done}. */
+  function jobToday() {
+    const j = pickJob(qualifyingJobs());
+    const tp = ensurePlan(false);
+    const days = Math.max(3, Math.min(30, Number(j.prepDays) || 14));   // same clamp as #/jobs/prep
+    const studyDays = Math.max(1, days - 1);
+    const doneMap = j.prepDone || {};
+    let idx = 0;
+    while (idx < days - 1 && doneMap[idx]) idx++;
+    const mockDay = idx === days - 1;
+    const topics = jobPlanTopics(j);
+    const dayTopics = topics.filter((t, ti) => ti % studyDays === idx);
+    const left = jobDaysLeft(j.deadline);
+    const base = 'job:' + j.id + ':' + idx + ':';
+    const rows = [];
+    const add = (k, icon, title, sub, href, minutes) => rows.push({ key: base + k, tick: 'plan', icon, title, sub, href, minutes, done: !!tp.done[base + k] });
+    if (mockDay) add('mock', '🎙️', tr('jobInterview'), tr('jobMockSub'), '#/interview', 30);
+    else {
+      add('plan', '📋', dayTopics.length ? tr('jobDayTask', { x: idx + 1, topics: dayTopics.map(topicName).join(', ') }) : tr('jobDayGeneric', { x: idx + 1 }),
+        tr('jobPlanSub'), '#/jobs/prep/' + encodeURIComponent(String(j.id)), 20);
+      if (dayTopics[0]) {
+        add('flash', '🃏', tr('jobFlash', { t: topicName(dayTopics[0]) }), '', '#/flash/' + encodeURIComponent(dayTopics[0]), 15);
+        add('quiz', '✅', tr('jobQuiz', { t: topicName(dayTopics[0]) }), '', '#/quiz/' + encodeURIComponent(dayTopics[0]), 10);
+      }
+    }
+    const due = dueItems().filter(x => String(x.id).indexOf('algo-') !== 0).length;
+    if (due) add('review', '🔁', tr('itemReview'), tr('itemReviewSub', { n: Math.min(10, due) }), '#/flash/due', 15);
+    if (!mockDay && left != null && left <= 7) add('interview', '🎙️', tr('jobInterview'), tr('jobInterviewSub'), '#/interview', 30);
+    const title = (j.title || tr('jobUntitled')) + (j.company ? ' @ ' + j.company : '');
+    const chips = [];
+    if (left != null) chips.push(tr('jobDaysLeft', { n: left }));
+    if (j.prepDays) chips.push(tr('jobDayPlan', { x: Math.min(days, idx + 1), y: days }));
+    const prog = jobProgress(j);
+    return { rows: rows.slice(0, 5), head: tr('hJob', { job: title }), chips,
+      note: prog ? tr('jobProgress', { p: prog.pct, known: prog.known, total: prog.total }) : '',
+      more: qualifyingJobs().length > 1 ? { href: '#/jobs/mine', label: tr('jobViewAll', { n: qualifyingJobs().length }) } : null };
+  }
+
+  function assessToday() {
+    const plan = assessPlan(), tp = ensurePlan(false);
+    const total = plan.weeks.length;
+    const n = Math.max(1, Math.min(total, Math.floor((Date.now() - (plan.createdAt || Date.now())) / (7 * App.DAY)) + 1));
+    const all = (plan.weeks[n - 1].items || []).filter(it => it && it.k).map(it => {
+      const key = 'assess:' + n + ':' + it.k + ':' + (it.id || '');
+      const lesson = it.k === 'lesson';
+      const href = lesson ? '#/learn/' + encodeURIComponent(it.id) : it.k === 'questions' ? '#/bank/' + encodeURIComponent(it.id)
+        : it.k === 'review' ? '#/flash/' + encodeURIComponent(it.id) : '#/quiz';
+      const icon = lesson ? '📖' : it.k === 'questions' ? '📚' : it.k === 'review' ? '🃏' : '✅';
+      const title = lesson ? (it.t || it.id) : it.k === 'questions' ? tr('asQuestions', { t: it.t || '', n: it.n || 0 })
+        : it.k === 'review' ? tr('asReview', { t: it.t || '', n: it.n || 0 }) : tr('asQuiz', { t: it.t || '' });
+      return { key, tick: 'plan', icon, title, sub: lesson ? tr('asLessonSub') : '', href, minutes: Number(it.m) || 0,
+        done: !!tp.done[key] || (lesson && App.store.getStatus(it.id) === 'known') };
+    });
+    // today's slice: unfinished items in plan order (max 5); finished ones stay counted in the week progress
+    const open = all.filter(r => !r.done);
+    const rows = open.slice(0, 5);
+    if (!rows.length) rows.push.apply(rows, all.slice(-3));
+    const done = all.length - open.length;
+    return { rows, head: tr('hAssess', { n, total, company: plan.companyName || App.t('assess.card.general') }), chips: [],
+      week: { done, total: all.length },
+      more: { href: '#/assess', label: open.length > rows.length ? tr('moreInWeek', { n: open.length - rows.length }) + ' · ' + tr('openWeek') : tr('openWeek') } };
+  }
+
+  function jdToday() {
+    const num = jdWeekNum(), weeks = jdWeeks(), w = weeks[num - 1] || {};
+    const topic0 = (Array.isArray(w.topics) ? w.topics : [])[0];
+    const done = (App.store.data.focusDone && App.store.data.focusDone[App.dayKey(Date.now())]) || {};
     const due = dueItems().filter(x => String(x.id).indexOf('algo-') !== 0).slice(0, 10);
-    const task1Href = due.length ? '#/flash/due' : (topic0 ? '#/flash/' + encodeURIComponent(topic0) : '#/flash');
-    const task1Label = due.length ? 'Ôn 10 câu đến hạn' : 'Học 5 câu mới';
-    // lesson first not done in topic0
-    const lessons = App.lite('lessons').filter(l => l.track === topic0);
+    const lessons = topic0 ? App.lite('lessons').filter(l => l.track === topic0) : [];
     const lesson = lessons.find(l => App.store.getStatus(l.id) !== 'known') || lessons[0];
-    const task2Href = lesson ? '#/learn/' + encodeURIComponent(lesson.id) : (topic0 ? '#/bank/' + encodeURIComponent(topic0) : '#/bank');
-    const task2Label = lesson ? 'Học 1 bài: ' + lesson.title : 'Xem chủ đề tuần';
-    const isWeekend = (new Date().getDay() === 0 || new Date().getDay() === 6);
-    const task3Href = isWeekend ? '#/mock' : '#/algo';
-    const task3Label = isWeekend ? '1 buổi phỏng vấn thử' : '1 bài thuật toán';
-    const tasks = [
-      { key: 't1', label: task1Label, href: task1Href },
-      { key: 't2', label: task2Label, href: task2Href },
-      { key: 't3', label: task3Label, href: task3Href },
-    ];
-    const doneCount = tasks.filter(t => done[t.key]).length;
-    const rows = tasks.map(t => '<li class="db-focus-task' + (done[t.key] ? ' is-done' : '') + '">' +
-      '<label><input type="checkbox" data-focus-done="' + t.key + '"' + (done[t.key] ? ' checked' : '') + '> ' + App.esc(t.label) + '</label>' +
-      '<a class="btn sm" href="' + App.esc(t.href) + '">Mở</a></li>').join('');
-    return '<section class="card db-focus">' +
-      '<div class="db-focus-head"><h2>Hôm nay — Tuần ' + num + '/20 — ' + App.esc(title) + '</h2>' +
-        '<span class="badge ' + (doneCount === 3 ? 'ok' : 'accent') + '">' + doneCount + '/3 ✓ Xong hôm nay</span></div>' +
-      '<ul class="db-focus-list">' + rows + '</ul>' +
-      '<p class="db-dim small"><a href="#/roadmap/jd">Xem lộ trình đầy đủ</a></p>' +
+    const rows = [
+      { key: 't1', icon: due.length ? '🔁' : '🃏', title: due.length ? tr('jdReview') : tr('jdNew'),
+        href: due.length ? '#/flash/due' : (topic0 ? '#/flash/' + encodeURIComponent(topic0) : '#/flash'), minutes: 15 },
+      { key: 't2', icon: '📘', title: lesson ? tr('jdLesson', { t: lesson.title }) : tr('jdTopic'),
+        href: lesson ? '#/learn/' + encodeURIComponent(lesson.id) : (topic0 ? '#/bank/' + encodeURIComponent(topic0) : '#/bank'), minutes: lesson ? (lesson.minutes || 25) : 20 },
+      isWeekend() ? { key: 't3', icon: '🎯', title: tr('jdMock'), href: '#/mock', minutes: 30 }
+        : { key: 't3', icon: '🧩', title: tr('jdAlgo'), href: '#/algo', minutes: 30 },
+    ].map(r => Object.assign(r, { tick: 'focus', sub: '', done: !!done[r.key] }));
+    return { rows, head: tr('hJd', { n: num, total: weeks.length || 20, title: w.title || '' }), chips: [],
+      more: { href: '#/roadmap/jd', label: tr('jdFull') } };
+  }
+
+  function srsToday() {
+    const tp = ensurePlan(false);
+    const rows = (tp.items || []).map(it => ({ it, v: planItemView(it) })).filter(x => x.v).map(x => {
+      const key = itemKey(x.it);
+      return { key, tick: 'plan', icon: x.v.icon, title: x.v.title, sub: x.v.sub, lang: x.v.lang, href: x.v.href,
+        minutes: x.it.minutes || 0, done: !!(tp.done && tp.done[key]) };
+    });
+    return { rows, head: tr('hSrs'), chips: [], srs: true };
+  }
+
+  function todayData(src) {
+    if (src === 'job') return jobToday();
+    if (src === 'assess') return assessToday();
+    if (src === 'jd') return jdToday();
+    return srsToday();
+  }
+
+  function pomoLabel(pomo) {
+    if (pomo.running) return tr('pomoPause');
+    return pomo.left === POMO || pomo.left <= 0 ? tr('pomoStart') : tr('pomoResume');
+  }
+  const POMO = 25 * 60;
+  const clock = s => String(Math.floor(Math.max(0, s) / 60)).padStart(2, '0') + ':' + String(Math.max(0, s) % 60).padStart(2, '0');
+  let quotePick = Math.random();
+
+  function srcName(s) { return tr('src.' + s); }
+
+  function todayHtml(pomo, menuOpen) {
+    const src = currentSource();
+    const d = todayData(src);
+    const rows = d.rows;
+    const done = rows.filter(r => r.done).length;
+    const open = rows.filter(r => !r.done);
+    const mins = open.reduce((s, r) => s + (r.minutes || 0), 0);
+    const p = d.week ? pct(d.week.done, d.week.total) : pct(done, rows.length);
+    const first = open[0];
+    const h = new Date().getHours();
+    const hello = h < 11 ? tr('morning') : h < 18 ? tr('afternoon') : tr('evening');
+    const g = goal();
+    const countdown = g && g.days > 0 ? (g.plan.company ? tr('daysLeftAt', { n: g.days, company: App.esc(g.plan.company) }) : tr('daysLeft', { n: g.days })) : '';
+    const quotes = App.t('dash.quotes');
+    const quote = Array.isArray(quotes) && quotes.length ? quotes[Math.floor(quotePick * quotes.length)] : '';
+    const meta = d.week ? tr('weekMeta', { done: d.week.done, total: d.week.total, m: mins })
+      : tr('todayMeta', { done, total: rows.length, m: mins });
+
+    const list = rows.length ? '<ol class="db-tasks">' + rows.map(r => {
+      const isNext = first && r.key === first.key;
+      const attr = r.tick === 'focus' ? 'data-focus-done' : 'data-plan-done';
+      return '<li class="db-task' + (r.done ? ' is-done' : '') + (isNext ? ' is-next' : '') + '">' +
+        '<label class="db-check"><input type="checkbox" ' + attr + '="' + App.esc(r.key) + '"' + (r.done ? ' checked' : '') +
+          ' aria-label="' + App.esc(tr('doneAria', { title: r.title })) + '"><span aria-hidden="true">' + App.esc(r.icon) + '</span></label>' +
+        '<a class="db-task-body" href="' + App.esc(r.href) + '"><b>' + App.esc(r.title) + '</b>' +
+          (r.sub ? '<span class="db-dim small"' + (r.lang ? ' lang="' + App.esc(r.lang) + '"' : '') + '>' + App.esc(r.sub) + '</span>' : '') + '</a>' +
+        (r.minutes ? '<span class="badge">' + tr('duration', { n: r.minutes }) + '</span>' : '') +
+      '</li>';
+    }).join('') + '</ol>'
+      : '<div class="db-today-empty"><p class="db-dim">' + tr('emptyPlan') + ' ' + tr('emptyHint') + '</p>' +
+        '<div class="row"><a class="btn sm" href="#/assess">' + App.esc(App.t('assess.card.cta')) + '</a><a class="btn sm" href="#/path">' + tr('openPath') + '</a></div></div>';
+
+    const cta = first
+      ? '<a class="btn primary lg db-today-start" data-today-start href="' + App.esc(first.href) + '">' + tr('start') + ' <kbd>N</kbd></a>'
+      : '<a class="btn lg db-today-start" data-today-start href="' + (dueItems().length ? '#/flash/due' : '#/bank') + '">' + tr('doMore') + ' <kbd>N</kbd></a>';
+
+    const avail = SOURCES.filter(sourceAvailable);
+    const picked = pickedSource();
+    const chip = (val, label, active) => '<button type="button" class="chip' + (active ? ' active' : '') + '" data-src="' + val + '" aria-pressed="' + (active ? 'true' : 'false') + '">' + App.esc(label) + '</button>';
+    const menu = '<div class="db-src-menu chips" data-src-menu' + (menuOpen ? '' : ' hidden') + ' role="group" aria-label="' + App.esc(tr('srcChangeAria')) + '">' +
+      chip('auto', tr('srcAuto', { src: srcName(autoSource()) }), !picked || !sourceAvailable(picked)) +
+      avail.map(s => chip(s, srcName(s), picked === s && sourceAvailable(s))).join('') +
+      (!jdEnabled() && window.JD_PLAN ? '<button type="button" class="chip" data-start-jd>' + App.esc(tr('src.jdOff')) + '</button>' : '') +
+    '</div>';
+
+    let core = '';
+    if (d.srs) {
+      const cs = coreStats();
+      if (cs.total) {
+        const per = corePerDay();
+        const opts = [2, 3, 4, 5, 6, 8].map(n => '<option value="' + n + '"' + (n === per ? ' selected' : '') + '>' + n + '</option>').join('');
+        core = '<div class="db-core-line small"><span>' + tr('coreTitle') + ' ' + tr('coreProgress', { known: cs.known, total: cs.total }) + '</span>' +
+          '<label class="db-core-per"><span class="db-dim">' + tr('corePerDay') + '</span>' +
+          '<select class="select" data-core-perday aria-label="' + App.esc(tr('corePerDay')) + '">' + opts + '</select></label>' +
+          '<button type="button" class="btn ghost sm" data-plan-change aria-label="' + App.esc(tr('changePlanAria')) + '">🔀 ' + tr('changePlan') + '</button></div>';
+      }
+    }
+
+    return '<section class="card db-today" aria-labelledby="db-today-h">' +
+      '<div class="db-today-top">' +
+        '<div class="db-today-txt">' +
+          '<p class="db-hello">' + hello + ' 👋' + (countdown ? ' · <span class="db-countdown">' + countdown + '</span>' : '') + '</p>' +
+          '<h1 id="db-today-h"><span class="db-today-k">' + tr('todayTitle') + '</span> ' + App.esc(d.head) + '</h1>' +
+          ((d.chips && d.chips.length) ? '<div class="db-today-chips">' + d.chips.map(c => '<span class="badge accent">' + App.esc(c) + '</span>').join('') + '</div>' : '') +
+          '<p class="db-today-meta">' + App.esc(meta) + (d.note ? ' · ' + App.esc(d.note) : '') + '</p>' +
+        '</div>' +
+        '<div class="db-today-cta">' + cta + '</div>' +
+      '</div>' +
+      '<div class="progress db-today-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + p + '"><i class="accent" style="width:' + p + '%"></i></div>' +
+      list +
+      (rows.length && !open.length && !d.week ? '<p class="db-celebrate">' + tr('missionDone') + '</p>' : '') +
+      (d.more ? '<p class="db-today-more small"><a href="' + App.esc(d.more.href) + '">' + App.esc(d.more.label) + ' →</a></p>' : '') +
+      core +
+      '<div class="db-today-foot">' +
+        '<span class="db-src small"><span class="db-dim-i">' + tr('srcLabel') + ':</span> <b>' + App.esc(srcName(src)) + '</b> · ' +
+          '<button type="button" class="db-linkbtn" data-src-toggle aria-expanded="' + (menuOpen ? 'true' : 'false') + '" aria-label="' + App.esc(tr('srcChangeAria')) + '">' + tr('srcChange') + '</button></span>' +
+        '<div class="db-pomo"><span class="db-pomo-time" data-pomo-time>' + clock(pomo.left) + '</span>' +
+          '<button type="button" class="btn ghost sm" data-pomo-toggle>' + pomoLabel(pomo) + '</button>' +
+          '<button type="button" class="btn ghost sm" data-pomo-reset aria-label="' + App.esc(tr('pomoReset')) + '" title="' + App.esc(tr('pomoReset')) + '">↺</button></div>' +
+        '<button type="button" class="btn ghost sm db-focus-btn" data-focus-toggle aria-pressed="' + (focusModeOn() ? 'true' : 'false') + '">' +
+          (focusModeOn() ? tr('focusOn') : tr('focusOff')) + ' <kbd>F</kbd></button>' +
+      '</div>' +
+      menu +
+      '<p class="db-pomo-msg small" data-pomo-msg hidden>' + tr('pomoDone') + '</p>' +
+      (quote ? '<p class="db-quote">“' + App.esc(quote) + '”</p>' : '') +
     '</section>';
+  }
+
+  // ---------- new user: nothing studied, no assess, no job, no JD plan ----------
+  const ONBOARD_KEY = 'dash.onboarded';
+  function isNewUser() {
+    if (lsGet(ONBOARD_KEY) === '1') return false;
+    const d = App.store.data;
+    if (Object.keys(d.progress || {}).length) return false;
+    const daily = d.daily || {};
+    if (Object.keys(daily).some(k => { const x = daily[k] || {}; return (x.review || 0) + (x.known || 0) + (x.quiz || 0) + (x.mock || 0) + (x.algo || 0) > 0; })) return false;
+    const a = d.assess;
+    if (a && typeof a === 'object' && (a.plan || (Array.isArray(a.history) && a.history.length))) return false;
+    if ((d.jobs || []).some(j => j && !j.deleted)) return false;
+    if ((d.roadmap || {}).plan === 'jd') return false;
+    if ((d.quizHistory || []).length || (d.mockHistory || []).length) return false;
+    return true;
+  }
+  function onboardHtml() {
+    const step = (n, icon, title, sub, href) => '<li><a class="db-ob-step" href="' + href + '"><span class="db-ob-n" aria-hidden="true">' + n + '</span>' +
+      '<span class="db-ob-body"><b>' + icon + ' ' + title + '</b><span class="db-dim small">' + sub + '</span></span><span class="db-ob-go" aria-hidden="true">→</span></a></li>';
+    return '<section class="card db-today db-onboard" aria-labelledby="db-ob-h">' +
+      '<p class="db-hello">' + tr('obHello') + ' 👋</p>' +
+      '<h1 id="db-ob-h">' + tr('obTitle') + '</h1>' +
+      '<p class="db-dim">' + tr('obText') + '</p>' +
+      '<ol class="db-ob-steps">' +
+        step(1, '🎯', tr('ob1'), tr('ob1Sub'), '#/assess') +
+        step(2, '💼', tr('ob2'), tr('ob2Sub'), '#/jobs') +
+        step(3, '🗺️', tr('ob3'), tr('ob3Sub'), '#/path') +
+      '</ol>' +
+      '<div class="db-ob-actions"><a class="btn primary lg" data-today-start href="#/assess">' + tr('obStart') + ' <kbd>N</kbd></a>' +
+        '<a class="db-ob-skip" href="#/path" data-ob-skip>' + tr('obSkip') + '</a></div>' +
+    '</section>';
+  }
+
+  // ---------- compact stats row ----------
+  function statsHtml(st) {
+    const streak = App.store.streak();
+    const today = App.store.day() || {};
+    let week = 0;
+    for (let i = 0; i < 7; i++) week += (App.store.day(App.dayKey(Date.now() - i * DAY)) || {}).minutes || 0;
+    const due = dueItems().length;
+    const readiness = pct(st.known, st.total);
+    let tier = 0;
+    TIERS.forEach((v, i) => { if (readiness >= v) tier = i; });
+    const cell = (ico, num, lbl, extra, href) => (href ? '<a class="db-stat" href="' + href + '">' : '<div class="db-stat">') +
+      '<span class="db-stat-ico" aria-hidden="true">' + ico + '</span><span class="db-stat-txt"><b class="db-stat-num">' + num + '</b>' +
+      '<span class="db-stat-lbl">' + lbl + '</span>' + (extra ? '<span class="db-stat-x">' + extra + '</span>' : '') + '</span>' + (href ? '</a>' : '</div>');
+    return '<section class="db-stats" aria-label="' + App.esc(tr('statsAria')) + '">' +
+      cell('🔥', String(streak), streak ? tr('streak') : tr('streakZero'), '') +
+      cell('✅', st.known + '<small>/' + st.total + '</small>', tr('known'),
+        tr('tier' + tier) + (today.known ? ' · <em class="db-up">' + tr('knownToday', { n: today.known }) + '</em>' : '')) +
+      cell('🔁', String(due), tr('stDue'), '', due ? '#/flash/due' : '') +
+      cell('⏱️', String(week), tr('stWeek'), tr('stToday', { n: today.minutes || 0, g: GOAL_MIN })) +
+    '</section>';
+  }
+
+  // ---------- shortcuts: 8 most useful sections (labels reuse the nav i18n keys) ----------
+  const SHORTCUTS = [['bank', '#/bank'], ['flash', '#/flash'], ['quiz', '#/quiz'], ['algo', '#/algo'],
+    ['interview', '#/interview'], ['mock', '#/mock'], ['labs', '#/labs'], ['path', '#/path']];
+  function shortcutsHtml() {
+    return '<section class="db-short" aria-labelledby="db-short-h"><h2 id="db-short-h">' + tr('shortTitle') + '</h2>' +
+      '<div class="db-short-grid">' + SHORTCUTS.map(([k, href]) => {
+        const label = App.t('nav.' + k), desc = App.t('navd.' + k);
+        const m = /^(\S+)\s+(.*)$/.exec(label);   // nav labels start with an emoji: split it into the tile icon
+        const icon = m && !/[A-Za-zÀ-ỹ0-9]/.test(m[1]) ? m[1] : '•';
+        const name = m && icon !== '•' ? m[2] : label;
+        return '<a class="db-tile" href="' + href + '"><span class="db-tile-ico" aria-hidden="true">' + App.esc(icon) + '</span>' +
+          '<span class="db-tile-txt"><b>' + App.esc(name) + '</b>' + (desc !== 'navd.' + k ? '<span class="db-dim small">' + App.esc(desc) + '</span>' : '') + '</span></a>';
+      }).join('') + '</div></section>';
   }
 
   App.registerView('dashboard', {
     get title() { return App.t('dash.title'); },
     render(root) {
       quotePick = Math.random();
+      invalidateMemo();
       const pomo = { left: POMO, id: null, running: false };
-      let editing = false, editingCareer = false, loadErr = null;
+      let editing = false, editingCareer = false, menuOpen = false;
       const getDetails = (id) => {
-        if (id === 'plan') return careerHtml(editingCareer);
+        if (id === 'plan') return goalHtml(editing) + careerHtml(editingCareer);
         if (id === 'topics') return sectionsHtml();
         if (id === 'history') return bottomHtml();
         if (id === 'week') return weekHtml();
         return '';
       };
-      
+
       const paint = () => {
+        invalidateMemo();
         let body;
         try {
-          const st = stats();
-          const dOpen = (id) => localStorage.getItem('dash.open.' + id) === 'true';
+          const dOpen = (id) => lsGet('dash.open.' + id) === 'true';
           // Only build a panel's content when it is actually open: weekHtml/sectionsHtml/bottomHtml
           // each scan the whole bank, so computing them for closed <details> wasted the first paint.
           const details = (id, title) => {
             const open = dOpen(id);
-            return '<details class="dash-more" data-id="' + id + '" ' + (open ? 'open' : '') + '>' +
+            return '<details class="dash-more" data-id="' + id + '"' + (open ? ' open' : '') + '>' +
                 '<summary>' + App.esc(title) + '</summary><div data-lazy-content>' + (open ? getDetails(id) : '') + '</div></details>';
           };
-          
-          body = '<section class="db-focusbar">' +
-            '<button type="button" class="btn sm" data-focus-toggle>' + (focusModeOn() ? 'Chỉ hiện việc hôm nay: BẬT' : 'Chỉ hiện việc hôm nay: TẮT') + ' <kbd>f</kbd></button>' +
-          '</section>' +
-          focusCardHtml() +
-          (focusModeOn() ? '' :
-           ('<header class="db-compact-header">' + heroHtml(st, editing) + metricsHtml(st) + '</header>' +
-            jobCardHtml() +
-            assessCardHtml() +
-            missionHtml(pomo) +
-            coreHtml() +
-            details('week', tr('more.week')) +
-            details('plan', tr('more.plan')) +
-            details('topics', tr('more.topics')) +
-            details('history', tr('more.history'))));
-          
-          loadErr = null;
+          const fresh = isNewUser();
+          const focus = focusModeOn() && !fresh;
+          body = (fresh ? onboardHtml() : todayHtml(pomo, menuOpen)) +
+            (focus ? '' :
+              (fresh ? '' : statsHtml(stats())) +
+              shortcutsHtml() +
+              '<div class="db-more">' +
+                details('week', tr('more.week')) +
+                details('plan', tr('more.plan')) +
+                details('topics', tr('more.topics')) +
+                details('history', tr('more.history')) +
+              '</div>');
         } catch (e) {
-          loadErr = e;
           body = '<section class="card db-empty"><span class="db-empty-ico">⚠️</span><b>' + App.esc(App.t('app.error.render')) + '</b>' +
             '<span class="db-dim small">' + App.esc(e.message || String(e)) + '</span></section>';
         }
         root.innerHTML = body;
+        root.classList.toggle('db-focused', focusModeOn());
       };
-      const refreshCareer = () => {
-        const box = root.querySelector('.db-career');
-        if (box) box.outerHTML = careerHtml(editingCareer);
+      const refreshDetails = id => {
+        const box = root.querySelector('details.dash-more[data-id="' + id + '"] [data-lazy-content]');
+        if (box) { invalidateMemo(); box.innerHTML = getDetails(id); }
       };
       const paintPomo = () => {
         const time = root.querySelector('[data-pomo-time]');
@@ -1012,28 +1070,27 @@
         if (msg) msg.hidden = pomo.left > 0;
       };
       const stopPomo = () => { if (pomo.id) clearInterval(pomo.id); pomo.id = null; pomo.running = false; };
-      const refreshMission = () => {
-        const card = root.querySelector('.db-mission');
-        if (card) card.outerHTML = missionHtml(pomo);
+      const refreshToday = () => {
+        invalidateMemo();
+        const card = root.querySelector('.db-today');
+        if (card) card.outerHTML = todayHtml(pomo, menuOpen);
         paintPomo();
       };
-      const refreshHero = () => {
-        const hero = root.querySelector('.db-hero');
-        if (hero) hero.outerHTML = heroHtml(stats(), editing);
+      const toggleFocus = () => {
+        App.store.data.focusMode = !focusModeOn();
+        App.store.save();
+        paint();
+        paintPomo();
       };
       paint();
 
-      // Phím tắt: N = bắt đầu nhiệm vụ tiếp theo (nếu có)
-      const onKeyHandler = App.onKey(e => {
+      // Phím tắt: N = bắt đầu việc tiếp theo, F = chỉ hiện thẻ "Hôm nay"
+      const offKey = App.onKey(e => {
         if (e.key === 'n' || e.key === 'N') {
-          const next = root.querySelector('.db-task.is-next .btn');
+          const next = root.querySelector('[data-today-start]');
           if (next) next.click();
         }
-        if (e.key === 'f' || e.key === 'F') {
-          App.store.data.focusMode = !focusModeOn();
-          App.store.save();
-          paint();
-        }
+        if (e.key === 'f' || e.key === 'F') toggleFocus();
       });
 
       const onSubmit = e => {
@@ -1045,7 +1102,7 @@
           App.store.data.careerGoal = { role: String(v.get('role') || '').trim().slice(0, 80), now: num('now'), target: num('target'), updatedAt: Date.now() };
           App.store.save();
           editingCareer = false;
-          refreshCareer();
+          refreshDetails('plan');
           return;
         }
         const form = e.target.closest('[data-goal-form]');
@@ -1055,7 +1112,8 @@
         App.store.data.interviewPlan = { date: String(v.get('date') || ''), company: String(v.get('company') || '').trim(), round: (App.store.data.interviewPlan || {}).round || 'technical', updatedAt: Date.now() };
         App.store.save();
         editing = false;
-        refreshHero();
+        refreshDetails('plan');
+        refreshToday();   // countdown line in the Hôm nay card
       };
       const onChange = e => {
         const per = e.target.closest('[data-core-perday]');
@@ -1065,30 +1123,31 @@
           App.store.save();
           // rebuild today's plan with the new count, keeping what is already ticked
           ensurePlan(true);
-          refreshMission();
+          refreshToday();
           return;
         }
-        const cb2 = e.target.closest('[data-focus-done]');
-        if (cb2) {
-          const key = cb2.getAttribute('data-focus-done');
+        const fd = e.target.closest('[data-focus-done]');
+        if (fd) {
+          const key = fd.getAttribute('data-focus-done');
           const dayKey = App.dayKey(Date.now());
           App.store.data.focusDone = App.store.data.focusDone || {};
           App.store.data.focusDone[dayKey] = App.store.data.focusDone[dayKey] || {};
-          if (cb2.checked) App.store.data.focusDone[dayKey][key] = true; else delete App.store.data.focusDone[dayKey][key];
+          if (fd.checked) App.store.data.focusDone[dayKey][key] = true; else delete App.store.data.focusDone[dayKey][key];
           App.store.save();
-          const card = root.querySelector('.db-focus');
-          if (card) card.outerHTML = focusCardHtml();
+          refreshToday();
           return;
         }
+        const cb = e.target.closest('[data-plan-done]');
         if (!cb) return;
         const tp = ensurePlan(false), key = cb.getAttribute('data-plan-done');
         if (cb.checked) tp.done[key] = true; else delete tp.done[key];
         App.store.save();
-        refreshMission();
+        refreshToday();
       };
       const onClick = e => {
-        if (e.target.closest('[data-plan-change]')) { ensurePlan(true); refreshMission(); return; }
-        if (e.target.closest('[data-pomo-toggle]')) {
+        const t = e.target;
+        if (t.closest('[data-plan-change]')) { ensurePlan(true); refreshToday(); return; }
+        if (t.closest('[data-pomo-toggle]')) {
           if (pomo.running) stopPomo();
           else {
             if (pomo.left <= 0) pomo.left = POMO;
@@ -1098,29 +1157,37 @@
           paintPomo();
           return;
         }
-        if (e.target.closest('[data-pomo-reset]')) { stopPomo(); pomo.left = POMO; paintPomo(); return; }
-        if (e.target.closest('[data-goal-edit]')) { editing = true; refreshHero(); return; }
-        if (e.target.closest('[data-career-edit]')) { editingCareer = true; refreshCareer(); return; }
-        if (e.target.closest('[data-goal-clear]')) {
+        if (t.closest('[data-pomo-reset]')) { stopPomo(); pomo.left = POMO; paintPomo(); return; }
+        if (t.closest('[data-src-toggle]')) { menuOpen = !menuOpen; refreshToday(); return; }
+        const srcBtn = t.closest('[data-src]');
+        if (srcBtn) {
+          const s = srcBtn.getAttribute('data-src');
+          if (s === 'auto') { try { localStorage.removeItem(SRC_KEY); } catch (err) { /* storage blocked */ } } else lsSet(SRC_KEY, s);
+          menuOpen = false;
+          refreshToday();
+          return;
+        }
+        if (t.closest('[data-start-jd]')) { lsSet(SRC_KEY, 'jd'); startJdPlan(); return; }
+        if (t.closest('[data-ob-skip]')) { lsSet(ONBOARD_KEY, '1'); return; }   // the link still navigates to #/path
+        if (t.closest('[data-focus-toggle]')) { toggleFocus(); return; }
+        if (t.closest('[data-goal-edit]')) { editing = true; refreshDetails('plan'); return; }
+        if (t.closest('[data-career-edit]')) { editingCareer = true; refreshDetails('plan'); return; }
+        if (t.closest('[data-goal-clear]')) {
           App.store.data.interviewPlan = { deleted: true, updatedAt: Date.now() };   // marker so sync does not bring it back
           App.store.save();
           editing = false;
-          refreshHero();
-        }
-        
-        if (e.target.closest('[data-start-jd]')) { startJdPlan(); return; }
-        if (e.target.closest('[data-focus-toggle]')) {
-          App.store.data.focusMode = !focusModeOn();
-          App.store.save();
-          paint();
+          refreshDetails('plan');
+          refreshToday();
           return;
         }
-        if (details) {
-          const isOpen = details.open;
-          localStorage.setItem('dash.open.' + details.dataset.id, !isOpen);
-          if (!isOpen) { // switching to open, load content
-            const cont = details.querySelector('[data-lazy-content]');
-            if (cont) cont.innerHTML = getDetails(details.dataset.id);
+        // <details> panels: remember open/closed, build the content lazily on first open
+        const sum = t.closest('details.dash-more > summary');
+        if (sum) {
+          const det = sum.parentElement, willOpen = !det.open;
+          lsSet('dash.open.' + det.dataset.id, String(willOpen));
+          if (willOpen) {
+            const cont = det.querySelector('[data-lazy-content]');
+            if (cont && !cont.innerHTML) { invalidateMemo(); cont.innerHTML = getDetails(det.dataset.id); }
           }
         }
       };
@@ -1129,10 +1196,11 @@
       root.addEventListener('click', onClick);
       return () => {
         stopPomo();
+        root.classList.remove('db-focused');
         root.removeEventListener('submit', onSubmit);
         root.removeEventListener('change', onChange);
         root.removeEventListener('click', onClick);
-        onKeyHandler();
+        offKey();
       };
     },
   });

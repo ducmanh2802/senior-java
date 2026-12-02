@@ -173,6 +173,60 @@
     },
   });
 
+  // #/ dashboard (T3125): "Hôm nay" card, sources, onboarding, stats row, shortcuts. Older dash.* keys live in js/views/dashboard.js.
+  add({
+    vi: {
+      'dash.todayTitle': 'Hôm nay:', 'dash.srcLabel': 'Nguồn', 'dash.srcChange': 'Đổi', 'dash.srcChangeAria': 'Đổi nguồn kế hoạch hôm nay',
+      'dash.srcAuto': 'Tự động ({src})',
+      'dash.src.job': 'Công việc đang ứng tuyển', 'dash.src.assess': 'Lộ trình từ bài kiểm tra năng lực', 'dash.src.jd': 'Lộ trình theo JD 20 tuần',
+      'dash.src.jdOff': 'Bật lộ trình theo JD 20 tuần', 'dash.src.srs': 'Ôn đến hạn + bộ câu lõi',
+      'dash.hJob': 'ôn cho {job}', 'dash.hAssess': 'tuần {n}/{total} · {company}', 'dash.hJd': 'tuần {n}/{total} · {title}', 'dash.hSrs': 'ôn tập và học câu mới',
+      'dash.todayMeta': '{done}/{total} việc xong · còn ≈ {m} phút', 'dash.weekMeta': '{done}/{total} việc tuần này đã xong · hôm nay ≈ {m} phút',
+      'dash.doMore': 'Luyện thêm', 'dash.moreInWeek': '+{n} việc khác trong tuần', 'dash.openWeek': 'Xem cả tuần',
+      'dash.jobDayTask': 'Ngày {x}: {topics}', 'dash.jobDayGeneric': 'Kế hoạch ôn ngày {x}', 'dash.jobPlanSub': 'Mở kế hoạch ôn của công việc này',
+      'dash.jobFlash': 'Flashcard: {t}', 'dash.jobQuiz': 'Trắc nghiệm: {t}', 'dash.jobInterview': 'Phỏng vấn thử với AI',
+      'dash.jobInterviewSub': 'Sắp tới ngày phỏng vấn: luyện nói như buổi thật', 'dash.jobMockSub': 'Ngày cuối của kế hoạch: tổng duyệt',
+      'dash.asQuestions': 'Câu chốt chặng: {t} ({n} câu)', 'dash.asReview': 'Ôn flashcard: {t} ({n} câu)', 'dash.asQuiz': 'Trắc nghiệm: {t}', 'dash.asLessonSub': 'Bài học trong lộ trình',
+      'dash.jdReview': 'Ôn 10 câu đến hạn', 'dash.jdNew': 'Học 5 câu mới', 'dash.jdLesson': 'Học 1 bài: {t}', 'dash.jdTopic': 'Xem chủ đề tuần',
+      'dash.jdMock': '1 buổi phỏng vấn thử', 'dash.jdAlgo': '1 bài thuật toán', 'dash.jdFull': 'Xem lộ trình đầy đủ',
+      'dash.focusOn': 'Chỉ hiện việc hôm nay: BẬT', 'dash.focusOff': 'Chỉ hiện việc hôm nay: TẮT',
+      'dash.emptyHint': 'Làm bài kiểm tra năng lực hoặc mở lộ trình học để có việc cụ thể mỗi ngày.', 'dash.openPath': 'Mở lộ trình học',
+      'dash.obHello': 'Chào mừng bạn', 'dash.obTitle': 'Bắt đầu từ đâu?',
+      'dash.obText': 'Ba bước để có kế hoạch học của riêng bạn. Chưa có dữ liệu nào: các con số sẽ xuất hiện khi bạn bắt đầu học.',
+      'dash.ob1': 'Làm bài kiểm tra năng lực (20 phút)', 'dash.ob1Sub': 'Biết mình đang ở đâu, nhận lộ trình theo tuần',
+      'dash.ob2': 'Chọn công ty / dán JD', 'dash.ob2Sub': 'Ôn đúng những gì công ty đó hay hỏi',
+      'dash.ob3': 'Học theo lộ trình', 'dash.ob3Sub': 'Từng chặng, từ nền tảng tới Senior',
+      'dash.obStart': 'Bắt đầu bước 1', 'dash.obSkip': 'Bỏ qua, học tự do',
+      'dash.statsAria': 'Thống kê nhanh', 'dash.stDue': 'đến hạn ôn hôm nay', 'dash.stWeek': 'phút học tuần này', 'dash.stToday': 'hôm nay {n}/{g} phút',
+      'dash.shortTitle': 'Lối tắt',
+    },
+    en: {
+      'dash.todayTitle': 'Today:', 'dash.srcLabel': 'Source', 'dash.srcChange': 'Change', 'dash.srcChangeAria': 'Change the source of today’s plan',
+      'dash.srcAuto': 'Automatic ({src})',
+      'dash.src.job': 'Job you are applying for', 'dash.src.assess': 'Plan from your skill assessment', 'dash.src.jd': '20-week JD plan',
+      'dash.src.jdOff': 'Start the 20-week JD plan', 'dash.src.srs': 'Due reviews + core set',
+      'dash.hJob': 'prep for {job}', 'dash.hAssess': 'week {n}/{total} · {company}', 'dash.hJd': 'week {n}/{total} · {title}', 'dash.hSrs': 'review and learn new questions',
+      'dash.todayMeta': '{done}/{total} done · ≈ {m} min left', 'dash.weekMeta': '{done}/{total} done this week · ≈ {m} min today',
+      'dash.doMore': 'Practise more', 'dash.moreInWeek': '+{n} more this week', 'dash.openWeek': 'See the whole week',
+      'dash.jobDayTask': 'Day {x}: {topics}', 'dash.jobDayGeneric': 'Prep plan, day {x}', 'dash.jobPlanSub': 'Open this job’s prep plan',
+      'dash.jobFlash': 'Flashcards: {t}', 'dash.jobQuiz': 'Quiz: {t}', 'dash.jobInterview': 'AI mock interview',
+      'dash.jobInterviewSub': 'Interview is close: practise speaking like the real one', 'dash.jobMockSub': 'Last day of the plan: dress rehearsal',
+      'dash.asQuestions': 'Stage key questions: {t} ({n})', 'dash.asReview': 'Flashcard review: {t} ({n})', 'dash.asQuiz': 'Quiz: {t}', 'dash.asLessonSub': 'Lesson in your plan',
+      'dash.jdReview': 'Review 10 due questions', 'dash.jdNew': 'Learn 5 new questions', 'dash.jdLesson': 'One lesson: {t}', 'dash.jdTopic': 'See this week’s topic',
+      'dash.jdMock': 'One mock interview', 'dash.jdAlgo': 'One algorithm problem', 'dash.jdFull': 'See the full plan',
+      'dash.focusOn': 'Only today’s tasks: ON', 'dash.focusOff': 'Only today’s tasks: OFF',
+      'dash.emptyHint': 'Take the skill assessment or open the learning path to get concrete daily tasks.', 'dash.openPath': 'Open the learning path',
+      'dash.obHello': 'Welcome', 'dash.obTitle': 'Where to start?',
+      'dash.obText': 'Three steps to a study plan of your own. No data yet: the numbers appear once you start studying.',
+      'dash.ob1': 'Take the skill assessment (20 min)', 'dash.ob1Sub': 'See where you stand and get a week-by-week plan',
+      'dash.ob2': 'Pick a company / paste a JD', 'dash.ob2Sub': 'Study exactly what that company asks',
+      'dash.ob3': 'Follow the learning path', 'dash.ob3Sub': 'Stage by stage, from basics to Senior',
+      'dash.obStart': 'Start step 1', 'dash.obSkip': 'Skip, study freely',
+      'dash.statsAria': 'Quick stats', 'dash.stDue': 'due for review today', 'dash.stWeek': 'minutes this week', 'dash.stToday': 'today {n}/{g} min',
+      'dash.shortTitle': 'Shortcuts',
+    },
+  });
+
   // #/invest — Học đầu tư (admin-only view js/views/invest.js; content stays Vietnamese)
   add({
     vi: {
