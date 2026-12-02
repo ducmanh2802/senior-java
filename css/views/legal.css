@@ -27,3 +27,8 @@
   .view-legal .legal-doc { padding: 16px 16px 8px; }
   .view-legal .lg-tabs { margin-bottom: 12px; }
 }
+
+/* T3137: ngày hiệu lực, ghi chú bản mẫu, chỗ cần điền */
+.view-legal .lg-effective { color: var(--muted); font-size: .85rem; margin: -.2em 0 .6em; }
+.view-legal .lg-template { border-left-color: var(--warn); }
+.view-legal .lg-todo { background: var(--warn-soft); color: var(--warn); padding: 0 4px; border-radius: 4px; overflow-wrap: anywhere; }

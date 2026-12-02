@@ -27,7 +27,10 @@
       'interview.analyzeJd': 'Phân tích JD',
       'interview.startJd': 'Phỏng vấn theo JD này',
       'interview.start': 'Bắt đầu phỏng vấn',
-      'interview.costHint': '1 phiên = 1 lượt hạn mức',
+      'interview.costHint': '1 phiên = 1 lượt phỏng vấn (Free 2 phiên/tuần, Pro 30 phiên/tháng, hoặc dùng phiên mua lẻ) · <a href="#/pricing">Bảng giá</a>',
+      'interview.quotaExceeded': 'Bạn đã dùng hết lượt phỏng vấn AI: gói Free có 2 phiên/tuần (thứ 2 đến chủ nhật, giờ VN), gói Pro có 30 phiên/tháng. Nâng cấp Pro hoặc mua gói 5 phiên lẻ để tiếp tục.',
+      'interview.quotaPricing': 'Xem bảng giá',
+      'interview.quotaAccount': 'Xem lượt đã dùng',
       'interview.speechNotSupported': 'Trình duyệt này không nhận dạng giọng nói — bạn sẽ gõ câu trả lời (dùng Chrome/Edge để nói).',
       'interview.needLogin': 'Cần đăng nhập để dùng AI.',
       'interview.jdTooShort': 'JD cần có ít nhất 200 ký tự.',
@@ -141,7 +144,10 @@
       'interview.analyzeJd': 'Analyze JD',
       'interview.startJd': 'Interview by this JD',
       'interview.start': 'Start interview',
-      'interview.costHint': 'Each session costs 1 AI credit from your daily limit.',
+      'interview.costHint': '1 session = 1 interview credit (Free 2 sessions/week, Pro 30 sessions/month, or a session pack) · <a href="#/pricing">Pricing</a>',
+      'interview.quotaExceeded': 'You have used all your AI interview sessions: Free includes 2 sessions/week (Mon–Sun, Vietnam time), Pro includes 30 sessions/month. Upgrade to Pro or buy a 5-session pack to continue.',
+      'interview.quotaPricing': 'See pricing',
+      'interview.quotaAccount': 'View usage',
       'interview.speechNotSupported': 'Voice recognition is not supported in this browser — you will type your answers (use Chrome/Edge to speak).',
       'interview.needLogin': 'Sign in to use AI.',
       'interview.jdTooShort': 'JD must have at least 200 characters.',
@@ -244,6 +250,9 @@
   const SILENCE_MS = 2500;                // hands-free: send after this much silence
   const MAX_ANSWERS = 24;
   const esc = App.esc;
+  // quota_exceeded on the first turn: explain the interview allowance (not the daily AI quota) and link to pricing
+  const quotaError = () => '<div class="ai-error">' + esc(App.t('interview.quotaExceeded')) +
+    ' <a class="link-btn" href="#/pricing">' + esc(App.t('interview.quotaPricing')) + '</a> · <a class="link-btn" href="#/account">' + esc(App.t('interview.quotaAccount')) + '</a></div>';
   const INTENT = { question: 'interview.intent.question', follow_up: 'interview.intent.follow_up', clarify: 'interview.intent.clarify', hint: 'interview.intent.hint', wrap_up: 'interview.intent.wrap_up' };
   const SIGNAL = { strong_no: 'bad', no: 'bad', lean_no: 'warn', lean_yes: 'warn', yes: 'ok', strong_yes: 'ok' };
 
@@ -591,7 +600,7 @@ saveSession(s);
           });
         } catch (e) {
           setBusy(false);
-          status(App.ui.error(e) + (e.code === 'bad_session' || e.code === 'session_full' ? ' <button class="btn sm" data-act="end">' + App.t('interview.viewScore') + '</button>' : ''));
+          status((e && e.code === 'quota_exceeded' ? quotaError() : App.ui.error(e)) + (e.code === 'bad_session' || e.code === 'session_full' ? ' <button class="btn sm" data-act="end">' + App.t('interview.viewScore') + '</button>' : ''));
           if (!s.token && !s.transcript.length) { clear(); clearSession(); }
         }
       }

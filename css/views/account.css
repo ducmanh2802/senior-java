@@ -101,3 +101,23 @@
 .view-account .acc-pw-set { display: grid; gap: 10px; max-width: 420px; }
 .view-account .acc-pw-set .btn { justify-self: start; }
 .view-account .acc-recovery { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
+
+/* ---------- gói & thanh toán (T3137) ---------- */
+.view-account .acc-plan-head { align-items: center; gap: 8px; margin-bottom: 4px; }
+.view-account .acc-plan-head h2 { margin-bottom: 0; }
+.view-account .acc-plan-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); margin: 12px 0; }
+.view-account .acc-plan-item { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); min-width: 0; }
+.view-account .acc-plan-item dt { font-size: .82rem; color: var(--muted); margin: 0 0 2px; }
+.view-account .acc-plan-item dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.view-account .acc-plan-sub { font-size: 1rem; margin: 18px 0 8px; }
+.view-account .acc-orders-wrap { overflow-x: auto; }
+.view-account .acc-orders { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.view-account .acc-orders th,
+.view-account .acc-orders td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+.view-account .acc-orders th { color: var(--muted); font-weight: 600; font-size: .82rem; }
+.view-account .acc-orders .num { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 480px) {
+  .view-account .acc-plan-grid { grid-template-columns: 1fr; }
+  .view-account .acc-orders th,
+  .view-account .acc-orders td { padding: 6px 5px; font-size: .82rem; }
+}

@@ -103,6 +103,26 @@
       'acc.deleting': 'Đang xoá tài khoản…',
       'acc.deleteDone': 'Đã xoá tài khoản. Bạn có thể đăng nhập lại bất cứ lúc nào.',
       'acc.deleteFail': 'Không xoá được: {err}',
+      'acc.payTitle': 'Gói & thanh toán',
+      'acc.payFree': 'Free', 'acc.payPro': 'Pro',
+      'acc.payExpires': 'Hết hạn {date} (còn {n} ngày)',
+      'acc.payExpired': 'Gói Pro đã hết hạn {date}',
+      'acc.payFreeNote': 'Đang dùng gói miễn phí.',
+      'acc.payAi': 'Lượt AI hôm nay', 'acc.payAiVal': '{used} / {limit} lượt',
+      'acc.payIv': 'Phỏng vấn AI', 'acc.payIvWeek': '{used} / {limit} phiên tuần này', 'acc.payIvMonth': '{used} / {limit} phiên tháng này',
+      'acc.payIvLimitWeek': '{limit} phiên/tuần', 'acc.payIvLimitMonth': '{limit} phiên/tháng',
+      'acc.payCredits': 'Phiên mua lẻ', 'acc.payCreditsVal': '{n} phiên, hạn {date}', 'acc.payNoCredits': 'Không có',
+      'acc.payNoMigration': 'Máy chủ chưa bật gói trả phí, số liệu gói có thể chưa đầy đủ.',
+      'acc.payUpgrade': 'Nâng cấp Pro', 'acc.payRenew': 'Gia hạn / mua thêm',
+      'acc.payHistory': 'Lịch sử thanh toán',
+      'acc.payColDate': 'Ngày', 'acc.payColProduct': 'Gói', 'acc.payColAmount': 'Số tiền', 'acc.payColStatus': 'Trạng thái',
+      'acc.payNoOrders': 'Chưa có giao dịch nào.',
+      'acc.payOrdersOff': 'Thanh toán chưa được bật trên máy chủ này.',
+      'acc.payOrdersFail': 'Không tải được lịch sử thanh toán: {err}',
+      'acc.payLoadFail': 'Không tải được thông tin gói: {err}',
+      'acc.payStPending': 'Đang chờ', 'acc.payStPaid': 'Đã thanh toán', 'acc.payStFailed': 'Lỗi', 'acc.payStCancelled': 'Đã huỷ',
+      'acc.prod.pro_1m': 'Pro 1 tháng', 'acc.prod.pro_3m': 'Pro 3 tháng', 'acc.prod.pro_12m': 'Pro 12 tháng', 'acc.prod.interview_5': 'Gói 5 phiên phỏng vấn',
+      'acc.payRefund': 'Cần hoàn tiền hoặc thanh toán chưa được kích hoạt? Xem <a href="#/legal/terms">điều khoản thanh toán & hoàn tiền</a>.',
     },
     en: {
       'acc.title': 'Account',
@@ -204,6 +224,26 @@
       'acc.deleting': 'Deleting account…',
       'acc.deleteDone': 'Account deleted. You can sign in again at any time.',
       'acc.deleteFail': 'Deletion failed: {err}',
+      'acc.payTitle': 'Plan & billing',
+      'acc.payFree': 'Free', 'acc.payPro': 'Pro',
+      'acc.payExpires': 'Expires {date} ({n} days left)',
+      'acc.payExpired': 'Pro expired on {date}',
+      'acc.payFreeNote': 'You are on the free plan.',
+      'acc.payAi': 'AI turns today', 'acc.payAiVal': '{used} / {limit} turns',
+      'acc.payIv': 'AI interviews', 'acc.payIvWeek': '{used} / {limit} sessions this week', 'acc.payIvMonth': '{used} / {limit} sessions this month',
+      'acc.payIvLimitWeek': '{limit} sessions/week', 'acc.payIvLimitMonth': '{limit} sessions/month',
+      'acc.payCredits': 'Session pack', 'acc.payCreditsVal': '{n} sessions, valid until {date}', 'acc.payNoCredits': 'None',
+      'acc.payNoMigration': 'Paid plans are not enabled on this server yet; plan data may be incomplete.',
+      'acc.payUpgrade': 'Upgrade to Pro', 'acc.payRenew': 'Renew / buy more',
+      'acc.payHistory': 'Payment history',
+      'acc.payColDate': 'Date', 'acc.payColProduct': 'Plan', 'acc.payColAmount': 'Amount', 'acc.payColStatus': 'Status',
+      'acc.payNoOrders': 'No payments yet.',
+      'acc.payOrdersOff': 'Payments are not enabled on this server.',
+      'acc.payOrdersFail': 'Could not load payment history: {err}',
+      'acc.payLoadFail': 'Could not load plan details: {err}',
+      'acc.payStPending': 'Pending', 'acc.payStPaid': 'Paid', 'acc.payStFailed': 'Failed', 'acc.payStCancelled': 'Cancelled',
+      'acc.prod.pro_1m': 'Pro 1 month', 'acc.prod.pro_3m': 'Pro 3 months', 'acc.prod.pro_12m': 'Pro 12 months', 'acc.prod.interview_5': '5 interview sessions pack',
+      'acc.payRefund': 'Need a refund, or a payment was not activated? See the <a href="#/legal/terms">payment & refund terms</a>.',
     },
   });
 
@@ -480,7 +520,7 @@
       '</form>' +
       '<p class="small acc-msg" id="accNameMsg" role="status"></p>' +
     '</section>' +
-    syncHtml() + quotaHtml() + dataHtml() + dangerHtml();
+    syncHtml() + quotaHtml() + planHtml() + dataHtml() + dangerHtml();
   }
 
   /** Card trạng thái đồng bộ. */
@@ -519,6 +559,118 @@
         ' aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i style="width:0%"></i></div>' +
       '<div class="acc-quota-kinds" id="accQuotaKinds"><span class="small muted">' + tr('loadingKinds') + '</span></div>' +
     '</section>';
+  }
+
+  /** Card gói & thanh toán (T3137): số liệu nạp sau bằng App.pay.plan() / App.pay.orders(). */
+  function planHtml() {
+    return '<section class="card acc-card acc-plan" id="accPlan">' +
+      '<div class="row acc-plan-head"><h2>' + tr('payTitle') + '</h2><span class="spacer"></span>' +
+        '<span class="badge" id="accPlanBadge" hidden></span></div>' +
+      '<p class="small muted" id="accPlanExp">' + tr('loading') + '</p>' +
+      '<dl class="acc-plan-grid" id="accPlanGrid"></dl>' +
+      '<p class="small muted" id="accPlanNote" hidden></p>' +
+      '<div class="row acc-actions"><a class="btn primary" href="#/pricing" id="accPlanCta">' + tr('payUpgrade') + '</a></div>' +
+      '<h3 class="acc-plan-sub">' + tr('payHistory') + '</h3>' +
+      '<div id="accOrders"><span class="small muted">' + tr('loading') + '</span></div>' +
+      '<p class="small muted acc-note">' + tr('payRefund') + '</p>' +
+    '</section>';
+  }
+
+  const DAY_MS = 86400000;
+  const vnd = n => (Number(n) || 0).toLocaleString('vi-VN') + 'đ';
+  /** Ngày từ ms hoặc chuỗi ISO; không hợp lệ → '—'. */
+  function dateText(v) {
+    const ms = typeof v === 'number' ? v : Date.parse(v);
+    return Number.isFinite(ms) ? App.fmtDate(ms) : '—';
+  }
+  // trạng thái đơn → [khoá nhãn, class badge]
+  const ORDER_STATUS = { pending: ['payStPending', 'warn'], paid: ['payStPaid', 'ok'], failed: ['payStFailed', 'bad'], cancelled: ['payStCancelled', ''] };
+  function productName(id) {
+    const key = 'acc.prod.' + id;
+    const t = App.t(key);
+    return t && t !== key ? t : String(id || '—');
+  }
+  function planRow(label, value) {
+    return '<div class="acc-plan-item"><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>';
+  }
+  /** Lỗi do bảng / view / cột chưa có (migration T3003 chưa chạy trong Supabase). */
+  const isMissingSchema = e => /relation|does not exist|schema cache|column|could not find/i.test(String(e && e.message || ''));
+
+  function ordersHtml(list) {
+    if (!list.length) return '<p class="small muted">' + tr('payNoOrders') + '</p>';
+    return '<div class="acc-orders-wrap"><table class="acc-orders"><thead><tr>' +
+      '<th>' + tr('payColDate') + '</th><th>' + tr('payColProduct') + '</th><th class="num">' + tr('payColAmount') + '</th><th>' + tr('payColStatus') + '</th>' +
+      '</tr></thead><tbody>' + list.map(o => {
+        o = o || {};
+        const st = ORDER_STATUS[o.status] || [null, ''];
+        const label = st[0] ? tr(st[0]) : String(o.status || '—');
+        return '<tr><td>' + esc(dateText(o.paid_at || o.created_at)) + '</td>' +
+          '<td>' + esc(productName(o.product)) + '</td>' +
+          '<td class="num">' + esc(vnd(o.amount)) + '</td>' +
+          '<td><span class="badge' + (st[1] ? ' ' + st[1] : '') + '">' + esc(label) + '</span></td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+
+  /** Nạp gói hiện tại + lịch sử thanh toán. usageP: promise usageToday() dùng chung với card hạn mức. */
+  async function loadPlan(root, usageP) {
+    const pay = App.pay;
+    const badge = root.querySelector('#accPlanBadge');
+    const exp = root.querySelector('#accPlanExp');
+    const grid = root.querySelector('#accPlanGrid');
+    const note = root.querySelector('#accPlanNote');
+    const cta = root.querySelector('#accPlanCta');
+    const ordersBox = root.querySelector('#accOrders');
+    if (!pay || typeof pay.plan !== 'function') {
+      if (exp) exp.textContent = tr('payOrdersOff');
+      if (ordersBox) ordersBox.innerHTML = '';
+      return;
+    }
+    const settle = fn => Promise.resolve().then(fn).then(v => ({ v }), e => ({ e }));
+    const [planR, usageR, ordersR] = await Promise.all([
+      settle(() => pay.plan()),
+      settle(() => usageP),
+      settle(() => (typeof pay.orders === 'function' ? pay.orders(10) : [])),
+    ]);
+
+    if (planR.e || !planR.v) {
+      if (exp) exp.textContent = tr('payLoadFail', { err: errText(planR.e) });
+    } else {
+      const p = planR.v;
+      const pro = p.plan === 'pro';
+      if (badge) { badge.hidden = false; badge.textContent = pro ? tr('payPro') : tr('payFree'); badge.className = 'badge' + (pro ? ' accent' : ''); }
+      if (exp) {
+        const ms = p.expiresAt == null ? NaN : Number(p.expiresAt);
+        if (pro && Number.isFinite(ms)) exp.textContent = tr('payExpires', { date: dateText(ms), n: Math.max(0, Math.ceil((ms - Date.now()) / DAY_MS)) });
+        else if (!pro && Number.isFinite(ms)) exp.textContent = tr('payExpired', { date: dateText(ms) });
+        else exp.textContent = tr('payFreeNote');
+      }
+      if (cta) cta.textContent = pro ? tr('payRenew') : tr('payUpgrade');
+
+      const rows = [];
+      const u = usageR.e ? null : usageR.v;
+      const aiLimit = u && Number(u.limit) > 0 ? Number(u.limit) : Number(p.aiDaily) || 0;
+      if (u) rows.push(planRow(tr('payAi'), tr('payAiVal', { used: Number(u.used) || 0, limit: aiLimit || '∞' })));
+      else if (aiLimit) rows.push(planRow(tr('payAi'), tr('payAiVal', { used: '—', limit: aiLimit })));
+      const iv = p.interviews || {};
+      const ivLimit = Number(iv.limit) || 0;
+      const month = iv.per === 'month';
+      const ivUsed = iv.used == null ? NaN : Number(iv.used);
+      rows.push(planRow(tr('payIv'), Number.isFinite(ivUsed)
+        ? tr(month ? 'payIvMonth' : 'payIvWeek', { used: ivUsed, limit: ivLimit })
+        : tr(month ? 'payIvLimitMonth' : 'payIvLimitWeek', { limit: ivLimit })));
+      const credits = Number(p.credits) || 0;
+      rows.push(planRow(tr('payCredits'), credits > 0 ? tr('payCreditsVal', { n: credits, date: dateText(Number(p.creditsExpiresAt)) }) : tr('payNoCredits')));
+      if (grid) grid.innerHTML = rows.join('');
+      // used === null: view my_interview_usage chưa có → migration T3003 chưa chạy
+      if (note) { note.hidden = Number.isFinite(ivUsed); note.textContent = Number.isFinite(ivUsed) ? '' : tr('payNoMigration'); }
+    }
+
+    if (!ordersBox) return;
+    if (ordersR.e) {
+      ordersBox.innerHTML = '<p class="small muted">' + esc(isMissingSchema(ordersR.e) ? tr('payOrdersOff') : tr('payOrdersFail', { err: errText(ordersR.e) })) + '</p>';
+    } else {
+      ordersBox.innerHTML = ordersHtml(Array.isArray(ordersR.v) ? ordersR.v : []);
+    }
   }
 
   /** Card dữ liệu của tôi. */
@@ -605,13 +757,13 @@
   }
 
   /** Nạp hạn mức AI hôm nay và vẽ thanh tiến độ. */
-  async function loadUsage(root) {
+  async function loadUsage(root, usageP) {
     const num = root.querySelector('#accQuotaNum');
     const bar = root.querySelector('#accQuotaBar');
     const kinds = root.querySelector('#accQuotaKinds');
     const note = root.querySelector('#accQuotaNote');
     try {
-      const u = await auth.usageToday();
+      const u = await (usageP || auth.usageToday());
       if (!u) throw new Error(tr('quotaNoData'));
       const used = Number(u.used) || 0;
       const limit = Number(u.limit) || 0;
@@ -766,7 +918,10 @@
 
     // Số liệu từ server (hồ sơ + hạn mức) nạp sau khi vẽ.
     loadProfile(root);
-    loadUsage(root);
+    const usageP = Promise.resolve().then(() => auth.usageToday());
+    usageP.catch(() => {});   // each card shows the error itself
+    loadUsage(root, usageP);
+    loadPlan(root, usageP);
   }
 
   /** Xoá tài khoản — xác nhận 2 bước, bước 2 phải gõ đúng từ khoá. */

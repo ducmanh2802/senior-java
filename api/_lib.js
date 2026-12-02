@@ -15,6 +15,8 @@
  *   RUNNER_URL, RUNNER_TOKEN  optional — own Java runner (runner/README.md); /api/run uses it first, Wandbox as fallback
  *   PAYOS_CLIENT_ID, PAYOS_API_KEY, PAYOS_CHECKSUM_KEY  paid plans via payOS (docs/PAYMENTS.md); missing → /api/pay
  *                        answers 503 not_configured. APP_URL optional (https://your-domain) for payOS return/cancel URLs.
+ *   CRON_SECRET          Vercel cron auth ("Authorization: Bearer <CRON_SECRET>") for /api/cron-news and
+ *                        /api/pay-reconcile (pending payOS orders → activate_plan when a webhook was lost).
  */
 'use strict';
 

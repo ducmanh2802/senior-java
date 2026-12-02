@@ -35,6 +35,7 @@ Tài liệu cho chủ sản phẩm: bật thanh toán, kiểm thử, và các l�
    | `PAYOS_CHECKSUM_KEY` | có | Dùng để ký đơn và kiểm tra chữ ký webhook. **Bí mật.** |
    | `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | có (đã có sẵn) | Webhook ghi DB bằng service key |
    | `APP_URL` | nên đặt | Ví dụ `https://senior-java.vercel.app`. Dùng để dựng `returnUrl`/`cancelUrl`. Nếu bỏ trống, server lấy host của request |
+   | `CRON_SECRET` | nên đặt | Chuỗi ngẫu nhiên ≥ 16 ký tự (ví dụ `openssl rand -hex 32`). Vercel Cron tự gửi `Authorization: Bearer <CRON_SECRET>`; thiếu biến này thì job đối soát `/api/pay-reconcile` (và `/api/cron-news`) trả 503 và không chạy. **Bí mật** |
 
    Thiếu bất kỳ khoá payOS nào thì `POST /api/pay` trả `503 {code: 'not_configured'}` và trang `#/pricing` hiện "Thanh toán chưa mở". Mọi tính năng khác vẫn chạy.
 4. **Redeploy** để function nhận biến mới.
@@ -73,7 +74,55 @@ payOS ──trình duyệt──> GET /api/pay?r=paid&o=<orderCode>&code=00&… 
    ~~~
 5. Kiểm tra chữ ký không cần payOS: ví dụ trong tài liệu payOS (checksum key `1a54716c…7675`, đơn 123, 3000đ) phải ra chữ ký `412e915d2871504ed31be63c8f62a149a4410d34c4c42affc9006ef9917eaa03`; `payosDataSignature` trong `api/_lib.js` đã được kiểm với ví dụ này.
 
-Hoàn tiền (thủ công): chuyển khoản trả lại, rồi trong SQL Editor đặt `status='cancelled'` cho đơn và trừ `plan_expires_at` / `interview_credits` tương ứng.
+6. Đối soát (không cần payOS thật): `GET /api/pay-reconcile` không có header → 401; có `Authorization: Bearer <CRON_SECRET>` → `{ok, pending, checked, results}`. Trên Vercel: Project → Settings → Cron Jobs → `/api/pay-reconcile` → **Run** để chạy ngay.
+
+## 4b. Đối soát đơn `pending` (cron `api/pay-reconcile.js`)
+
+Phòng khi webhook bị mất (payOS lỗi, deploy đúng lúc, function timeout…).
+
+- Lịch: `vercel.json` → `crons`: `15 1 * * *` (01:15 UTC = 08:15 giờ VN, mỗi ngày). Gói **Hobby** của Vercel chỉ cho cron chạy tối đa 1 lần/ngày, biểu thức dày hơn làm **deploy thất bại**. Nếu project ở gói **Pro**, đổi thành `15 * * * *` (mỗi giờ).
+- Bảo vệ: bắt buộc `Authorization: Bearer <CRON_SECRET>` (so sánh constant-time). Thiếu `CRON_SECRET` → 503 `not_configured`; thiếu khoá payOS/Supabase → 503 `not_configured`; header sai → 401.
+- Mỗi lần chạy lấy tối đa 40 đơn `pending` tạo cách đây **từ 10 phút đến 48 giờ** (cũ nhất trước), gọi `GET https://api-merchant.payos.vn/v2/payment-requests/{orderCode}` (header `x-client-id`, `x-api-key`):
+
+  | payOS `data.status` | Hành động |
+  |---|---|
+  | `PAID`, `amount` = số tiền của đơn và `amountPaid` ≥ số tiền | RPC `activate_plan` (cùng hàm với webhook: atomic, idempotent; webhook đến cùng lúc thì một bên nhận `duplicate`) |
+  | `PAID` nhưng lệch số tiền | bỏ qua, ghi log mã đơn, đơn vẫn `pending` để người xử lý |
+  | `CANCELLED`, `EXPIRED` | đặt `status='cancelled'` (chỉ khi đơn còn `pending`) |
+  | `PENDING`, `PROCESSING`, `UNDERPAID`…, payOS/mạng lỗi | không đổi gì, lần chạy sau thử lại |
+
+- Tin phản hồi của payOS vì gọi thẳng tới payOS qua TLS bằng API key của mình; tài liệu payOS không mô tả cách kiểm chữ ký phản hồi của endpoint này nên không kiểm. Cột `raw` chỉ lưu `{source:'reconcile', status, amount, amountPaid, paymentLinkId, reference}`, không lưu `transactions[]` (có thông tin tài khoản người trả). Log chỉ có mã đơn và mã lỗi, không có khoá hay header.
+- Đơn quá 48 giờ vẫn `pending` sẽ không được đối soát tự động: tra trên my.payos.vn và xử lý tay (mục 5b).
+
+## 5b. Hoàn tiền (thủ công)
+
+Chính sách hiển thị ở `#/legal/terms` mục 7–8 (bản mẫu, chủ site rà soát; điền `SUPPORT_EMAIL` và đặt `TEMPLATE_REVIEWED = true` trong `js/views/legal.js`). Mặc định: hoàn toàn bộ trong 7 ngày nếu chưa dùng quá 10 lượt AI và chưa dùng phiên lẻ, hoặc lỗi kỹ thuật không khắc phục được trong 3 ngày làm việc, hoặc trừ tiền mà không kích hoạt được.
+
+1. Xác minh đơn (SQL Editor, thay `<order_code>`):
+   ~~~sql
+   select p.*, u.email from public.payments p join auth.users u on u.id = p.user_id where p.order_code = <order_code>;
+   -- lượt AI đã dùng từ khi thanh toán
+   select day, kind, count from public.ai_usage
+    where user_id = (select user_id from public.payments where order_code = <order_code>)
+      and day >= (select (paid_at at time zone 'Asia/Ho_Chi_Minh')::date from public.payments where order_code = <order_code>)
+    order by day;
+   ~~~
+2. Chuyển khoản trả lại đúng số tiền vào tài khoản đã thanh toán (xem giao dịch trên my.payos.vn / sao kê ngân hàng). payOS không có API hoàn tiền cho chuyển khoản VietQR.
+3. Đánh dấu đơn và thu hồi quyền lợi (một transaction; thay `<order_code>`):
+   ~~~sql
+   begin;
+   update public.payments set status = 'cancelled', raw = coalesce(raw, '{}'::jsonb) || jsonb_build_object('refunded_at', now())
+    where order_code = <order_code> and status = 'paid';
+   -- đơn Pro: trừ số ngày của đơn khỏi hạn Pro
+   update public.profiles pr set plan_expires_at = pr.plan_expires_at - make_interval(days => p.plan_days)
+     from public.payments p where p.order_code = <order_code> and p.plan_days > 0 and pr.id = p.user_id;
+   -- đơn gói phiên: trừ số phiên (không âm)
+   update public.profiles pr set interview_credits = greatest(0, pr.interview_credits - p.credits)
+     from public.payments p where p.order_code = <order_code> and p.credits > 0 and pr.id = p.user_id;
+   commit;
+   ~~~
+   Nếu `plan_expires_at` sau khi trừ ≤ `now()` thì tài khoản tự về Free (không cần sửa cột `plan`).
+4. Trả lời email người dùng, ghi lại mã đơn + ngày hoàn tiền.
 
 ## 5. Bảo mật
 
@@ -87,7 +136,6 @@ Hoàn tiền (thủ công): chuyển khoản trả lại, rồi trong SQL Editor
 
 ## 6. Việc còn để sau
 
-- Job đối soát (cron gọi `GET /v2/payment-requests/{orderCode}` cho đơn `pending` > 30 phút) phòng khi mất webhook. Hiện payOS tự retry webhook; nếu khách báo đã trả mà chưa kích hoạt, tra đơn trên my.payos.vn rồi gọi `select public.activate_plan(<order_code>, <amount>, '<reference>', null);` trong SQL Editor.
+- Khách báo đã trả mà chưa kích hoạt và đơn quá 48 giờ (ngoài cửa sổ đối soát): tra đơn trên my.payos.vn rồi gọi `select public.activate_plan(<order_code>, <amount>, '<reference>', null);` trong SQL Editor.
 - Chọn provider theo gói (`api/_claude.js`: Pro gọi Claude trước) và giới hạn số câu theo gói trong phỏng vấn (Free ≤ 12 câu, Pro ≤ 24) chưa làm; hiện mọi phiên tối đa 24 câu (`MAX_TURNS`).
-- `#/account` chưa hiện gói và lịch sử thanh toán (`js/views/account.js` không thuộc task này); dữ liệu đã có qua `App.pay.plan()` và `App.pay.orders()`.
-- Trang `#/legal` chưa có điều khoản thanh toán/hoàn tiền.
+- Đã làm (T3137): `#/account` có card "Gói & thanh toán" (gói, hạn, lượt AI hôm nay, lượt phỏng vấn tuần/tháng, phiên lẻ, lịch sử 10 đơn gần nhất); `#/legal` có mục thanh toán, hoàn tiền, bên xử lý dữ liệu (bản mẫu); cron đối soát.
