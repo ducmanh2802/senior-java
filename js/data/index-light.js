@@ -3417,6 +3417,8 @@ window.DATA_INDEX = {
     {"id":"lesson-jpa-030","track":"jpa","order":30,"title":"@Lock(OPTIMISTIC_FORCE_INCREMENT) và @Lock(OPTIMISTIC): ép tăng version khi đọc","level":"senior","minutes":30},
     {"id":"lesson-jpa-031","track":"jpa","order":31,"title":"Persistence context: snapshot va UPDATE chi cot da doi","level":"senior","minutes":30},
     {"id":"lesson-jpa-032","track":"jpa","order":32,"title":"Optimistic locking @Version: hai transaction, xung dot va retry","level":"senior","minutes":30},
+    {"id":"lesson-jpa-033","track":"jpa","order":33,"title":"Collection dirty checking, orphanRemoval và cascade","level":"senior","minutes":30},
+    {"id":"lesson-jpa-034","track":"jpa","order":34,"title":"Pessimistic locking: SELECT FOR UPDATE, deadlock và khi nào dùng thay vì @Version","level":"senior","minutes":30},
     {"id":"lesson-design-001","track":"design","order":1,"title":"Rate limiter: token bucket và sliding window log","level":"mid","minutes":30},
     {"id":"lesson-design-002","track":"design","order":2,"title":"Cache eviction: LRU và LFU","level":"mid","minutes":30},
     {"id":"lesson-design-003","track":"design","order":3,"title":"Consistent hashing và virtual nodes","level":"senior","minutes":30},

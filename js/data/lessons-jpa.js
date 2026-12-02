@@ -4804,5 +4804,662 @@ Hibernate tự thêm điều kiện version vào UPDATE/DELETE. Nếu 0 row affe
   check:[{q:'@Version tăng khi nào?',options:['Khi read','Khi update thành công','Khi delete','Luôn tăng'],answer:1,explain:'Version tăng khi UPDATE thành công.'},{q:'Conflict trả về gì?',options:['200','409 hoặc exception','500','204'],answer:1,explain:'OptimisticLockException ánh xạ 409.'}],
   related:['jpa-011','jpa-018','jpa-028'],
   tags:['optimistic locking','@Version','retry','conflict']
+},
+{
+  id:'lesson-jpa-033',track:'jpa',order:33,title:'Collection dirty checking, orphanRemoval và cascade',level:'senior',minutes:30,
+  goals:['Giải thích Hibernate theo dõi thay đổi @OneToMany như thế nào: snapshot collection, orphanRemoval, @OrderColumn','Biết cascade PERSIST/MERGE/REMOVE/ALL lan truyền thao tác từ cha xuống con như thế nào','Hiểu chi phí orphanRemoval: Hibernate phải tải cả collection lên để so sánh, và cách tránh bằng bulk delete','Viết helper add/remove giữ cho hai phía quan hệ hai chiều luôn khớp nhau'],
+  body:`### Hiểu nhanh: collection cũng được dirty checking
+Bài Persistence context đã nói về dirty checking trên field đơn giản (name, email). Collection {{@OneToMany}} cũng được theo dõi, nhưng phức tạp hơn: Hibernate lưu **snapshot của collection** (danh sách id/entity lúc load), và lúc flush so sánh collection hiện tại với snapshot để biết phần tử nào bị thêm, xoá, hoặc đổi thứ tự.
+ 
+Khi bạn gọi {{order.getLines().add(line)}}, Hibernate **không** chạy SQL ngay. Nó chỉ ghi nhận collection đã thay đổi (dirty). Đến lúc flush, Hibernate:
+1. So sánh snapshot cũ với collection mới.
+2. Phần tử có trong mới mà không có trong cũ -> INSERT (nếu cascade PERSIST) hoặc UPDATE FK (nếu entity đã tồn tại).
+3. Phần tử có trong cũ mà không có trong mới -> DELETE (nếu orphanRemoval=true) hoặc SET FK=NULL.
+4. Nếu có {{@OrderColumn}}, so sánh thứ tự -> UPDATE position cho các phần tử đổi chỗ.
+
+### Snapshot collection: bản sao tham chiếu
+Khi load {{Order}} kèm {{lines}}, Hibernate tạo snapshot lưu **danh sách tham chiếu** tới các {{Line}} managed. Collection trong persistence context là {{PersistentBag}} (hoặc {{PersistentSet}}/{{PersistentList}}), nó bọc collection thật và chặn các phép toán để theo dõi thay đổi.
+
+~~~java
+Order order = em.find(Order.class, 1L);   // load order + lines
+// snapshot = [line1, line2, line3] (tham chiếu tới managed instance)
+order.getLines().add(newLine);             // collection dirty
+// flush: INSERT newLine, UPDATE FK
+~~~
+
+Snapshot là bản sao **tham chiếu**, không phải deep copy. Nếu bạn sửa field của {{line1}} thì dirty checking trên entity {{Line}} sẽ phát hiện (bài trước), còn collection dirty checking chỉ quan tâm **danh sách có những entity nào**.
+
+### orphanRemoval: xóa con khi gỡ khỏi collection
+{{orphanRemoval = true}} trên {{@OneToMany}} nói với Hibernate: "nếu một entity con bị gỡ khỏi collection của cha, và không còn ai tham chiếu tới nó, hãy xóa nó khỏi database".
+
+~~~java
+@OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
+List<OrderLine> lines = new ArrayList<>();
+
+// trong service:
+order.getLines().remove(line);  // line bị gỡ -> orphan -> DELETE lúc flush
+~~~
+
+Khác với {{cascade = REMOVE}}: cascade REMOVE xóa con **khi xóa cha**; orphanRemoval xóa con **khi gỡ con khỏi collection**. Hai cái thường đi cùng nhau: REMOVE dọn khi xóa đơn, orphanRemoval dọn khi sửa đơn.
+
+### @OrderColumn: giữ thứ tự trong database
+Collection mặc định không có thứ tự bền vững ({{Bag}}). Muốn giữ thứ tự người dùng sắp xếp, thêm {{@OrderColumn(name = "position")}}:
+
+~~~java
+@OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
+@OrderColumn(name = "position")
+List<OrderLine> lines = new ArrayList<>();
+~~~
+
+Database có cột {{position}}. Khi bạn {{lines.add(1, newLine)}} (chèn giữa), flush sẽ:
+- INSERT newLine với position=1.
+- UPDATE position của line cũ từ 1->2, 2->3...
+
+Chi phí: mỗi lần sắp xếp lại có thể gây nhiều UPDATE position. Nếu không cần thứ tự, đừng dùng {{@OrderColumn}}.
+
+### Cascade: lan truyền thao tác từ cha xuống con
+| Cascade | Ý nghĩa | Khi nào dùng |
+|---|---|---|
+| {{PERSIST}} | persist cha thì persist con | {{@OneToMany}} của aggregate, dòng luôn đi cùng đơn |
+| {{MERGE}} | merge cha thì merge con | nhận DTO từ web, merge cha thì con cũng merge |
+| {{REMOVE}} | remove cha thì remove con | chỉ khi con không tồn tại độc lập |
+| {{ALL}} | gộp mọi loại | nên tránh, quá rộng |
+
+**{{cascade = REMOVE}} trên {{@ManyToOne}} là bug mất dữ liệu kinh điển.** {{@ManyToOne Customer customer}} trên Order chỉ có nghĩa "đơn thuộc về khách", nhưng Customer là dữ liệu dùng chung: thêm cascade REMOVE thì {{em.remove(order)}} xóa **luôn cả khách hàng**, trong khi khách còn bao đơn khác. Quy tắc: cascade REMOVE và orphanRemoval chỉ dành cho quan hệ "cha sở hữu con" (Order -> OrderLine). Liên kết trỏ tới dữ liệu dùng chung (Customer, Product, Catalog) thì không bao giờ cascade REMOVE.
+
+### Chi phí orphanRemoval: phải tải cả collection
+Để biết dòng nào thành orphan, Hibernate phải **tải cả collection** lên RAM và so với snapshot lưu lúc load. Gỡ 100.000 dòng theo cách này là đưa 100.000 row về RAM rồi so từng cái -> OOM hoặc rất chậm.
+
+Muốn nhanh: dùng bulk {{DELETE FROM order_line WHERE order_id = 1}}, nhưng nó bỏ qua persistence context (entity managed giữ giá trị cũ) và phải xóa con **trước** khi xóa cha nếu FK bắt buộc. Hoặc dùng {{@Modifying(clearAutomatically = true)}} JPQL rồi clear context.
+
+### Helper add/remove: giữ hai phía luôn khớp
+Quan hệ hai chiều: cha có {{@OneToMany(mappedBy = "order")}}, con có {{@ManyToOne @JoinColumn}} (owning side). Hibernate chỉ đọc FK từ owning side lúc flush. Thêm vào collection mà quên set owning side -> row con vẫn INSERT (nhờ cascade PERSIST) nhưng {{order_id}} mang null.
+
+Helper bắt buộc trên aggregate root:
+
+~~~java
+class Order {
+    @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
+    private final List<OrderLine> lines = new ArrayList<>();
+
+    public void addLine(OrderLine l) {
+        lines.add(l);
+        l.setOrder(this);       // luôn đổi CẢ HAI phía
+    }
+    public void removeLine(OrderLine l) {
+        lines.remove(l);
+        l.setOrder(null);       // để orphanRemoval nhìn thấy "không còn chủ"
+    }
+}
+~~~
+
+> Nếu muốn giữ bất biến của aggregate, đừng trả collection gốc từ getter. Trả {{List.copyOf(lines)}} hoặc {{Collections.unmodifiableList}}, và bắt mọi thay đổi đi qua addLine/removeLine.
+
+### Lỗi production hay gặp
+- **{{lines.clear()}} không xóa row** nếu thiếu {{orphanRemoval}}: Hibernate chỉ bỏ tham chiếu trong RAM, row con vẫn nằm lại database với FK cũ.
+- **Xóa con hàng loạt là N+1**: để biết dòng nào thành orphan, Hibernate tải cả collection lên so với snapshot. Dùng bulk DELETE cho hàng lớn.
+- **{{equals}}/{{hashCode}} dựa trên field nghiệp vụ**: collection là {{Set}}, đổi sku của một dòng khiến nó "không còn là phần tử đó", {{remove}} trả false và dòng không bị xóa. Chuẩn an toàn: so theo id, hoặc dùng {{List}} nếu thứ tự có nghĩa.
+- **{{cascade = ALL}} với quan hệ hai chiều** có thể gây vòng lặp merge vô hạn khi entity A và B cùng cascade sang nhau.
+- **Quên set owning side khi di chuyển con**: con nằm trong collection của cha mới nhưng FK vẫn chỉ cha cũ, vì bạn sửa phía inverse.
+
+### Cơ chế từng bước: từ add line đến flush
+Hiểu từng bước để thấy tại sao collection dirty checking cần snapshot và tại sao owning side quyết định FK:
+
+1. **Load**: Hibernate SELECT order và lines, đưa vào persistence context. Tạo snapshot collection = danh sách tham chiếu tới các Line managed.
+2. **Sửa collection**: gọi {{lines.add(newLine)}} hoặc {{lines.remove(oldLine)}}. Collection wrapper ({{PersistentBag}}) đánh dấu dirty, không chạy SQL.
+3. **Flush**: Hibernate so snapshot cũ với collection hiện tại:
+   - Phần tử mới (chưa có trong snapshot) -> nếu cascade PERSIST thì INSERT, rồi UPDATE FK từ owning side.
+   - Phần tử mất (có trong snapshot, không có trong hiện tại) -> nếu orphanRemoval thì DELETE, nếu không thì SET FK=NULL (hoặc giữ nguyên tuỳ mapping).
+   - Thứ tự đổi (có {{@OrderColumn}}) -> UPDATE position.
+4. **Sau flush**: cập nhật snapshot collection = collection hiện tại.
+
+### Ví dụ đời thực: đơn hàng 50.000 dòng bị xóa chậm
+Hệ thống điện tử cho phép khách hủy đơn hàng. Đơn lớn có 50.000 dòng. Code dùng {{order.getLines().clear()}} với {{orphanRemoval = true}}. Khi flush, Hibernate:
+1. SELECT tất cả 50.000 dòng để tải collection (vì snapshot cũ cần so sánh).
+2. So sánh 50.000 phần tử -> 50.000 DELETE.
+Kết quả: transaction chạy 4 phút, heap 3GB.
+
+Sửa: dùng bulk JPQL {{DELETE FROM OrderLine ol WHERE ol.order.id = :id}} kèm {{@Modifying(clearAutomatically = true)}}, sau đó {{em.remove(order)}}. Thời gian còn 2 giây. Lesson: orphanRemoval tiện cho sửa ít dòng, hàng lớn phải bulk.
+
+### Trả lời mẫu khi phỏng vấn
+"Collection @OneToMany cũng được dirty checking: Hibernate lưu snapshot collection lúc load, flush so sánh để biết phần tử nào thêm/xóa/sắp xếp. orphanRemoval=xóa con khi gỡ khỏi collection, cascade REMOVE=xóa con khi xóa cha. Chi phí orphanRemoval: phải tải cả collection lên RAM để so sánh, nên hàng lớn (50k dòng) phải dùng bulk DELETE. Quan trọng: helper addLine/removeLine phải set CẢ HAI phía (collection + owning side FK), nếu không con sẽ mồ côi (FK null)."
+
+### Liên hệ phỏng vấn
+1. **"orphanRemoval khác cascade REMOVE ở đâu?"** — orphanRemoval kích hoạt khi gỡ con khỏi collection (con không còn chủ -> xóa con). Cascade REMOVE kích hoạt khi xóa cha (xóa cha -> xóa theo con). orphanRemoval không khai báo được trên @ManyToMany.
+2. **"Tại sao thêm vào collection mà FK vẫn null?"** — Collection là inverse side (mappedBy), Hibernate chỉ đọc FK từ owning side (ManyToOne @JoinColumn) lúc flush. Phải có helper set cả hai phía.
+3. **"Khi nào orphanRemoval gây ra vấn đề hiệu năng?"** — Khi collection lớn (hàng chục ngàn dòng). Hibernate phải tải toàn bộ collection lên RAM để so với snapshot. Cách khắc phục: bulk JPQL DELETE kèm @Modifying(clearAutomatically=true) rồi clear context.`,
+  exercises:[{title:'Collection dirty checking: add, remove, reorder',prompt:`Mô phỏng dirty checking collection @OneToMany. {{Parent}} có danh sách {{Child}} (có {{id}} và {{name}}). Cài {{CollectionTracker}}:
+- {{load(parentId, children)}}: {{children}} là List<Child> theo thứ tự. Tạo managed parent, lưu snapshot collection = danh sách id Child theo thứ tự.
+- {{getChildren()}}: trả về list hiện tại (managed).
+- {{flush()}}: so snapshot cũ với list hiện tại, trả về danh sách action theo thứ tự:
+  - {{"INSERT child <id>"}} cho child mới (chưa có trong snapshot).
+  - {{"DELETE child <id>"}} cho child bị xóa (có trong snapshot, không có trong hiện tại).
+  - {{"MOVE child <id> to <index>"}} cho child đổi vị trí (cả hai list đều có, nhưng index khác nhau).
+  Sau flush, cập nhật snapshot = list hiện tại.
+- Entity Child được coi là "mới" nếu {{id}} chưa từng xuất hiện trong snapshot nào trước đó.`,
+  starter:`class Child {long id;String name;Child(long i,String n){id=i;name=n;}}
+class CollectionTracker {
+    CollectionTracker(long parentId, List<Child> children){throw new UnsupportedOperationException("TODO");}
+    List<Child> getChildren(){throw new UnsupportedOperationException("TODO");}
+    List<String> flush(){throw new UnsupportedOperationException("TODO");}
+}`,
+  tests:`public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        CollectionTracker t = new CollectionTracker(1, List.of(new Child(10, "A"), new Child(20, "B")));
+        check("initial flush empty", t.flush().isEmpty(), "flush=" + t.flush());
+        List<Child> kids = t.getChildren();
+        kids.add(new Child(30, "C"));
+        List<String> f1 = t.flush();
+        check("add at end", f1.equals(List.of("INSERT child 30")), "f1=" + f1);
+        List<String> f2 = t.flush();
+        check("second flush empty", f2.isEmpty(), "f2=" + f2);
+        kids.add(0, new Child(40, "D"));  // chen dau
+        List<String> f3 = t.flush();
+        check("add at front shifts others", f3.contains("INSERT child 40") && f3.stream().anyMatch(s -> s.startsWith("MOVE child")), "f3=" + f3);
+        kids.removeIf(c -> c.id == 20);   // xoa B
+        List<String> f4 = t.flush();
+        check("remove triggers DELETE", f4.contains("DELETE child 20"), "f4=" + f4);
+        // swap A and C
+        List<Child> kids2 = t.getChildren();  // [D, A, C]
+        Collections.swap(kids2, 1, 2);        // [D, C, A]
+        List<String> f5 = t.flush();
+        check("reorder triggers MOVE", f5.stream().filter(s -> s.startsWith("MOVE")).count() == 2, "f5=" + f5);
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference:`class Child {long id;String name;Child(long i,String n){id=i;name=n;}}
+class CollectionTracker {
+    long parentId;
+    List<Child> current;
+    List<Long> snapshotOrder;  // danh sach id theo thu tu luc load/flush gan nhat
+    Set<Long> everSeen = new HashSet<>();  // tat ca id da tung xuat hien
+    CollectionTracker(long parentId, List<Child> children) {
+        this.parentId = parentId;
+        this.current = new ArrayList<>(children);
+        this.snapshotOrder = children.stream().map(c -> c.id).collect(Collectors.toList());
+        for(Child c:children)everSeen.add(c.id);
+    }
+    List<Child> getChildren(){return current;}
+    List<String> flush(){
+        List<String> out = new ArrayList<>();
+        List<Long> nowOrder = current.stream().map(c -> c.id).collect(Collectors.toList());
+        // Xac dinh child moi (chua bao gio trong everSeen)
+        for(Child c:current)if(everSeen.add(c.id))out.add("INSERT child " + c.id);
+        // Xoa: id co trong snapshot ma khong co trong nowOrder
+        for(Long id: snapshotOrder) if(!nowOrder.contains(id)) out.add("DELETE child " + id);
+        // Move: id co ca hai, nhung vi tri khac
+        for(int i=0;i<nowOrder.size();i++){
+            Long id = nowOrder.get(i);
+            int oldIdx = snapshotOrder.indexOf(id);
+            if(oldIdx >= 0 && oldIdx != i) out.add("MOVE child " + id + " to " + i);
+        }
+        snapshotOrder = nowOrder;
+        return out;
+    }
+}`,
+  hints:['Giữ snapshotOrder (List<Long>) là thứ tự id lúc load/flush cuối.','everSeen (Set<Long>) để nhận biết child "mới" hoàn toàn vs child đã từng có rồi bị xóa sau đó thêm lại.','flush: duyệt nowOrder, so với snapshotOrder. INSERT cho child mới (everSeen.add trả true). DELETE cho id trong snapshotOrder mà không còn trong nowOrder. MOVE cho id có trong cả hai nhưng index khác.'],
+  explain:`Collection dirty checking so sánh toàn bộ danh sách (so sánh tham chiếu entity hoặc so id). Lỗi hay gặp:
+1. Không theo dõi "everSeen": child bị xóa rồi thêm lại coi là "mới" -> INSERT, nhưng thực tế có thể là cùng entity (nếu ứng dụng tạo Child mới với id cũ). Hibernate so theo instance managed.
+2. Quên cập nhật snapshotOrder sau flush -> flush sau lặp lại action.
+3. MOVE cần so sánh vị trí trong cả hai list, không chỉ tập hợp.`},
+  {title:'Helper addLine/removeLine giữ hai phía khớp',prompt:`Cho sẵn {{Order}} (có {{lines}} List<Line>) và {{Line}} (có {{order}} field trỏ về Order, owning side). Cài {{OrderHelper}}:
+- {{persist(order)}}: đăng ký order vào context (nếu chưa có).
+- {{addLine(order, line)}}: thêm line vào {{order.lines}} (nếu chưa có) VÀ gán {{line.order = order}}.
+- {{removeLine(order, line)}}: gỡ line khỏi {{order.lines}} VÀ đặt {{line.order = null}}.
+- {{remove(order)}}: đánh dấu order bị xóa (mô phỏng {{cascade = REMOVE}} truyền xuống lines).
+- {{flush()}}: trả danh sách SQL theo thứ tự: INSERT order (nếu order mới), INSERT line (cascade PERSIST), UPDATE FK (chỉ khi line.order == order đang duyệt), DELETE orphan (line bị removeLine và đã từng INSERT).
+- Order bị remove: DELETE line (theo thứ tự collection) rồi DELETE order.
+- Sau flush, trạng thái coi như đã đồng bộ, flush lại không lặp SQL.`,
+  starter:`class Order { long id; List<Line> lines = new ArrayList<>(); Order(long i) { id = i; } }
+class Line { long id; String sku; Order order; Line(long i, String s) { id = i; sku = s; } }
+class OrderHelper {
+    void persist(Order o) { throw new UnsupportedOperationException("TODO"); }
+    void addLine(Order o, Line l) { throw new UnsupportedOperationException("TODO"); }
+    void removeLine(Order o, Line l) { throw new UnsupportedOperationException("TODO"); }
+    void remove(Order o) { throw new UnsupportedOperationException("TODO"); }
+    List<String> flush() { throw new UnsupportedOperationException("TODO"); }
+}`,
+  tests:`public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        Order o1 = new Order(1);
+        OrderHelper h1 = new OrderHelper();
+        Line l1 = new Line(10, "A");
+        h1.addLine(o1, l1);
+        String[] want1 = { "INSERT INTO orders(id) VALUES(1)", "INSERT INTO order_line(id,sku) VALUES(10,'A')", "UPDATE order_line SET order_id=1 WHERE id=10" };
+        List<String> s1 = h1.flush();
+        check("owning side writes FK", Arrays.equals(want1, s1.toArray()), "sql = " + s1);
+        check("helper keeps both sides", l1.order == o1 && o1.lines.contains(l1), "thieu mot phia");
+        List<String> s2 = h1.flush();
+        check("flush twice clean", s2.isEmpty(), "sql = " + s2);
+        Order o2 = new Order(2);
+        OrderHelper h2 = new OrderHelper();
+        h2.persist(o2);
+        Line l2 = new Line(20, "B");
+        o2.lines.add(l2);  // chi them vao collection, KHONG set owning side
+        String[] want3 = { "INSERT INTO orders(id) VALUES(2)", "INSERT INTO order_line(id,sku) VALUES(20,'B')" };
+        List<String> s3 = h2.flush();
+        check("inverse-only add writes no FK", Arrays.equals(want3, s3.toArray()), "sql = " + s3);
+        Order p = new Order(3);
+        Order q = new Order(4);
+        OrderHelper h3 = new OrderHelper();
+        Line l3 = new Line(30, "C");
+        h3.addLine(p, l3);
+        h3.flush();
+        h3.addLine(q, l3);  // chuyen line sang order moi
+        String[] want4 = { "INSERT INTO orders(id) VALUES(4)", "UPDATE order_line SET order_id=4 WHERE id=30" };
+        List<String> s4 = h3.flush();
+        check("FK follows owning side", Arrays.equals(want4, s4.toArray()), "sql = " + s4);
+        Order r = new Order(5);
+        OrderHelper h4 = new OrderHelper();
+        Line l4 = new Line(50, "D");
+        h4.addLine(r, l4);
+        h4.flush();
+        h4.removeLine(r, l4);
+        String[] want5 = { "DELETE FROM order_line WHERE id=50" };
+        List<String> s5 = h4.flush();
+        check("orphanRemoval deletes child", Arrays.equals(want5, s5.toArray()), "sql = " + s5);
+        Order e = new Order(6);
+        OrderHelper h5 = new OrderHelper();
+        h5.addLine(e, new Line(60, "F"));
+        h5.addLine(e, new Line(61, "G"));
+        h5.flush();
+        h5.remove(e);
+        String[] want7 = { "DELETE FROM order_line WHERE id=60", "DELETE FROM order_line WHERE id=61", "DELETE FROM orders WHERE id=6" };
+        List<String> s7 = h5.flush();
+        check("cascade REMOVE deletes children then parent", Arrays.equals(want7, s7.toArray()), "sql = " + s7);
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference:`class Order { long id; List<Line> lines = new ArrayList<>(); Order(long i) { id = i; } }
+class Line { long id; String sku; Order order; Line(long i, String s) { id = i; sku = s; } }
+class OrderHelper {
+    Map<Long, Order> managed = new LinkedHashMap<>();
+    Set<Long> insOrder = new HashSet<>();
+    Set<Long> insLine = new HashSet<>();
+    Set<Long> orphans = new LinkedHashSet<>();
+    Set<Long> removed = new HashSet<>();
+    Map<Long, Long> fk = new HashMap<>();
+    void persist(Order o) { managed.putIfAbsent(o.id, o); }
+    void addLine(Order o, Line l) {
+        if (!o.lines.contains(l)) o.lines.add(l);
+        l.order = o;
+        if (!managed.containsKey(o.id)) managed.put(o.id, o);
+    }
+    void removeLine(Order o, Line l) { o.lines.remove(l); l.order = null; orphans.add(l.id); }
+    void remove(Order o) { removed.add(o.id); }
+    List<String> flush() {
+        List<String> out = new ArrayList<>();
+        for (Order o : new ArrayList<>(managed.values())) {
+            if (removed.contains(o.id)) {
+                for (Line l : new ArrayList<>(o.lines)) {
+                    if (l.order != o) continue;
+                    if (insLine.remove(l.id)) { out.add("DELETE FROM order_line WHERE id=" + l.id); fk.remove(l.id); }
+                    orphans.remove(l.id);
+                }
+                if (insOrder.remove(o.id)) out.add("DELETE FROM orders WHERE id=" + o.id);
+                managed.remove(o.id);
+                continue;
+            }
+            if (!managed.containsKey(o.id)) managed.put(o.id, o);
+            if (insOrder.add(o.id)) out.add("INSERT INTO orders(id) VALUES(" + o.id + ")");
+            for (Line l : o.lines) {
+                if (insLine.add(l.id)) out.add("INSERT INTO order_line(id,sku) VALUES(" + l.id + ",'" + l.sku + "')");
+                if (l.order == o && !Objects.equals(fk.put(l.id, o.id), o.id))
+                    out.add("UPDATE order_line SET order_id=" + o.id + " WHERE id=" + l.id);
+            }
+        }
+        for (Long id : new ArrayList<>(orphans)) {
+            if (insLine.remove(id)) { out.add("DELETE FROM order_line WHERE id=" + id); fk.remove(id); }
+            orphans.remove(id);
+        }
+        return out;
+    }
+}`,
+  hints:['Giữ ba tập đã ghi: insOrder, insLine, fk (lineId -> order_id đã ghi). Flush chỉ sinh SQL khi chúng thay đổi.','addLine: BẮT BUỘC gán line.order = order; test "inverse-only add writes no FK" kiểm tra chính điều này.','FK chỉ xét khi line.order == order đang duyệt. Dòng đã đổi cha thì cha mới sinh UPDATE.','Orphan (bị removeLine, đã INSERT) xử lý sau vòng duyệt order, nhớ xóa khỏi insLine để flush sau không lặp DELETE.','Order bị remove mà chưa INSERT thì không sinh DELETE.'],
+  explain:`Ba cơ chế tách bạch:
+- Cascade PERSIST: mọi line trong collection của order managed đều được INSERT, bất kể line.order trỏ đâu.
+- Owning side: UPDATE FK chỉ sinh khi line.order == order đang duyệt. Dòng "quên" set owning side có row nhưng FK null.
+- orphanRemoval: DELETE khi gỡ khỏi collection; cascade REMOVE: DELETE khi xóa cha.
+Lỗi hay gặp: so FK theo collection thay theo line.order; quên theo dõi "giá trị đã ghi" gây UPDATE lặp; xóa cha trước con vi phạm FK; sinh DELETE cho entity chưa INSERT.`}],
+  check:[{q:'Bạn gọi {{order.getLines().add(line)}} mà không gọi {{line.setOrder(order)}}, với {{cascade = PERSIST}}. Sau flush:',options:['Hibernate tự set owning side giúp bạn','Line được INSERT nhưng cột order_id vẫn null','Không có câu SQL nào cho bảng order_line','Hibernate ném lỗi lúc persist'],answer:1,explain:`Collection là phía inverse nên chỉ thêm vào đó không đủ để Hibernate biết FK. Cascade PERSIST vẫn lưu line (nó nằm trong graph được cascade), vì vậy line thành row mồ côi với order_id null. Muốn đúng phải set cả hai phía trong helper. Nếu không có cascade thì line ở state new và persist(order) mới báo lỗi "entity not persistent" — đó là trường hợp khác.`},{q:'{{@ManyToOne(cascade = CascadeType.REMOVE)}} trên field {{Order.customer}} gây ra điều gì khi {{em.remove(order)}}?',options:['Chỉ xóa dòng trong bảng orders','Xóa luôn cả Customer, dù khách còn đơn hàng khác','Bỏ liên kết và giữ Customer','Ném lỗi vì ManyToOne không hỗ trợ cascade'],answer:1,explain:`Customer là dữ liệu dùng chung. REMOVE cascades xuống nó nghĩa là mỗi lần hủy một đơn là mất một khách hàng (và các đơn khác của khách đó thành tham chiếu treo, hoặc bị chặn bởi FK). Đây là lỗi kinh điển gây mất dữ liệu. ManyToOne vẫn nhận cascade nên không có lỗi khai báo; không tồn tại chế độ "chỉ bỏ liên kết" — Hibernate gọi remove trên chính entity mà cascade trỏ tới.`},{q:'orphanRemoval và cascade REMOVE khác nhau ở điểm nào?',options:['orphanRemoval chạy khi entity con bị gỡ khỏi collection; REMOVE chạy khi entity cha bị remove','orphanRemoval chỉ dùng cho ManyToOne','Hai cái là một, chỉ khác tên','REMOVE xóa theo collection còn orphanRemoval xóa theo primary key'],answer:0,explain:`orphanRemoval kích hoạt khi liên kết bị cắt (gỡ khỏi collection, owning side đặt null) — tức "con không còn chủ thì chết". {{cascade = REMOVE}} kích hoạt khi bạn xóa cha. orphanRemoval không khai báo được trên {{@ManyToMany}}, và không áp dụng cho ManyToOne theo nghĩa sở hữu ở chiều ngược lại.`},{q:'Vì sao {{orphanRemoval = true}} trên collection 100.000 dòng gây chậm và OOM?',options:['Vì Hibernate sinh 100.000 câu DELETE riêng lẻ','Vì Hibernate phải tải cả 100.000 dòng lên RAM để so với snapshot','Vì database không hỗ trợ xóa hàng loạt','Vì cascade REMOVE chạy đệ quy'],answer:1,explain:`Để biết dòng nào thành orphan, Hibernate phải tải cả collection lên persistence context và so với snapshot lưu lúc load. 100.000 dòng -> heap phình, flush chậm. Cách khắc phục: bulk JPQL DELETE kèm @Modifying(clearAutomatically=true) rồi clear context.`}],tags:['collection dirty checking','orphanRemoval','cascade','owning side']
+},
+{
+  id:'lesson-jpa-034',track:'jpa',order:34,title:'Pessimistic locking: SELECT FOR UPDATE, deadlock và khi nào dùng thay vì @Version',level:'senior',minutes:30,
+  goals:['Giải thích pessimistic locking (SELECT ... FOR UPDATE) khóa hàng trong database, khác optimistic locking ở đâu','Hiểu các lock mode: PESSIMISTIC_READ, PESSIMISTIC_WRITE, PESSIMISTIC_FORCE_INCREMENT, OPTIMISTIC, OPTIMISTIC_FORCE_INCREMENT','Biết deadlock xảy ra như thế nào khi nhiều transaction khóa hàng theo thứ tự khác nhau, và cách phòng tránh','So sánh chọn pessimistic vs optimistic: tranh chấp cao/hàng nóng vs đọc nhiều ghi ít, timeout, retry'],
+  body:`### Hiểu nhanh: pessimistic locking giữ khóa trong database
+Optimistic locking (@Version) "tin tưởng" không ai xung đột, chỉ kiểm tra lúc ghi. Pessimistic locking (bi quan) **giữ khóa hàng ngay khi đọc**, ngăn người khác sửa hoặc đọc (tuỳ mode) cho đến khi transaction kết thúc. Trong JPA/Hibernate dùng qua {{LockModeType}} hoặc JPQL {{SELECT ... FOR UPDATE}}.
+
+Khi một transaction thực hiện {{SELECT ... FOR UPDATE}} trên một hàng, database đặt **exclusive lock (khóa độc quyền)** trên hàng đó. Transaction khác muốn UPDATE/DELETE hàng đó phải **chờ** cho đến khi transaction đầu commit hoặc rollback. Nếu chờ quá {{lock_timeout}} (cấu hình DB hoặc driver) thì ném {{LockTimeoutException}}.
+
+### Các LockModeType trong JPA
+| Lock Mode | SQL tương đương | Ý nghĩa | Dùng khi nào |
+|---|---|---|---|
+| {{PESSIMISTIC_WRITE}} | {{SELECT ... FOR UPDATE}} | Khóa độc quyền: chặn đọc/ghi của người khác (trừ SELECT thường không FOR UPDATE) | Sửa hàng nóng, tranh chấp cao, đoạn xử lý ngắn |
+| {{PESSIMISTIC_READ}} | {{SELECT ... FOR SHARE}} (PG) / {{LOCK IN SHARE MODE}} (MySQL) | Khóa chia sẻ: cho phép đọc, chặn ghi | Đọc dữ liệu để quyết định ghi sau, muốn chắc không ai sửa lúc đó |
+| {{PESSIMISTIC_FORCE_INCREMENT}} | FOR UPDATE + tăng version | Giống WRITE nhưng còn tăng @Version | Kết hợp optimistic+pessimistic, đảm bảo version tăng để invalid L2 cache |
+| {{OPTIMISTIC}} | (không khóa DB) | Chỉ kiểm tra @Version lúc flush | Đọc nhiều ghi ít, form mở lâu |
+| {{OPTIMISTIC_FORCE_INCREMENT}} | (không khóa DB) | Kiểm tra version và ép tăng version | Đọc entity để quyết định ghi logic nghiệp vụ, muốn version tăng |
+
+### Cách dùng trong Spring Data JPA
+~~~java
+@Lock(LockModeType.PESSIMISTIC_WRITE)
+@Query("SELECT p FROM Product p WHERE p.id = :id")
+Optional<Product> findForUpdate(@Param("id") Long id);
+
+// Hoặc dùng EntityManager trực tiếp:
+Product p = em.find(Product.class, id, LockModeType.PESSIMISTIC_WRITE);
+
+// Hoặc find rồi lock:
+Product p = em.find(Product.class, id);
+em.lock(p, LockModeType.PESSIMISTIC_WRITE);
+~~~
+
+### Deadlock: khi hai transaction khóa lẫn nhau
+Deadlock (chết chóc) xảy ra khi:
+- Transaction A khóa hàng 1, rồi muốn khóa hàng 2.
+- Transaction B khóa hàng 2, rồi muốn khóa hàng 1.
+Cả hai chờ nhau mãi. Database phát hiện deadlock (thường sau vài giây) và chọn một transaction làm **victim** (nạn nhân) -> rollback, ném exception.
+
+Ví dụ kinh điển: chuyển tiền giữa hai tài khoản.
+~~~java
+// Thread A: chuyển 100 từ acc 1 -> acc 2
+@Transactional
+void transferA() {
+    Account a1 = em.find(Account.class, 1L, LockModeType.PESSIMISTIC_WRITE);
+    Account a2 = em.find(Account.class, 2L, LockModeType.PESSIMISTIC_WRITE); // deadlock nếu B ngược lại
+    a1.setBalance(a1.getBalance() - 100);
+    a2.setBalance(a2.getBalance() + 100);
+}
+
+// Thread B: chuyển 50 từ acc 2 -> acc 1
+@Transactional
+void transferB() {
+    Account a2 = em.find(Account.class, 2L, LockModeType.PESSIMISTIC_WRITE);
+    Account a1 = em.find(Account.class, 1L, LockModeType.PESSIMISTIC_WRITE); // deadlock!
+    a2.setBalance(a2.getBalance() - 50);
+    a1.setBalance(a1.getBalance() + 50);
+}
+~~~
+
+### Phòng tránh deadlock
+1. **Luôn khóa theo thứ tự cố định**: ví dụ theo id tăng dần (khóa id nhỏ trước). Code trên phải sort danh sách id trước khi lock.
+2. **Giữ khóa ngắn nhất có thể**: logic giữa lock và commit càng ít càng tốt. Đừng gọi API ngoài, đừng tính toán phức tạp trong khi giữ khóa.
+3. **Timeout thấp**: cấu hình {{lock_timeout}} (PostgreSQL: {{SET lock_timeout = '5s'}}, MySQL: {{innodb_lock_wait_timeout}}) để deadlock victim được chọn nhanh hơn.
+4. **Retry với backoff**: bắt {{LockTimeoutException}} hoặc {{PessimisticLockException}}, retry transaction mới (giống optimistic retry).
+5. **Cân nhắc optimistic locking cho trường hợp này**: nếu tranh chấp không quá cao, @Version + retry nhẹ nhàng hơn, không deadlock.
+
+### Khi nào chọn pessimistic thay vì optimistic?
+| Tiêu chí | Optimistic (@Version) | Pessimistic (FOR UPDATE) |
+|---|---|---|
+| Tranh chấp | Hiếm, đọc nhiều ghi ít | Cao, hàng "nóng" (bộ đếm, đặt vé) |
+| Độ dài transaction | Dài (form web mở 10 phút) | Ngắn (xử lý xong commit ngay) |
+| Khóa DB | Không | Có (gây chờ, deadlock, timeout) |
+| Xử lý xung đột | Retry hoặc trả 409 | Chờ (block) hoặc timeout |
+| Side effect ngoài DB | Dễ retry (idempotency) | Khó retry vì đã giữ khóa |
+
+Quy tắc ngón tay cái:
+- **@Version**: form chỉnh sửa người dùng mở lâu, đọc nhiều ghi ít, xung đột hiếm.
+- **SELECT FOR UPDATE**: bộ đếm tồn kho, đặt vé xe/bus, hàng "nóng" bị hàng chục request/giây cùng sửa, logic xử lý ngắn (< 100ms).
+
+### Lock timeout và exception
+Khi transaction khác giữ khóa, transaction hiện tại bị **block** (chờ). Nếu quá {{lock_timeout}}:
+- PostgreSQL: ném {{PSQLException: ERROR: lock timeout}}.
+- MySQL: ném {{Lock wait timeout exceeded}}.
+- Hibernate bọc thành {{PessimisticLockException}} (subclass của {{LockException}}), Spring dịch thành {{CannotAcquireLockException}}.
+
+Khác với {{OptimisticLockException}}: pessimistic timeout là **chờ quá lâu**, optimistic conflict là **đã sửa xong nhưng version đã đổi**. Cả hai đều cần retry transaction mới.
+
+### PESSIMISTIC_FORCE_INCREMENT: kết hợp hai thế giới
+Dùng khi bạn muốn:
+1. Khóa hàng để chắc chắn không ai sửa lúc bạn đọc (pessimistic).
+2. Vẫn tăng @Version để invalid second-level cache và phát hiện conflict nếu có transaction khác dùng optimistic locking trên entity này.
+
+~~~java
+em.lock(product, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+// hoặc
+@Lock(LockModeType.PESSIMISTIC_FORCE_INCREMENT)
+Product findForUpdate(Long id);
+~~~
+SQL: {{SELECT ... FOR UPDATE}} + {{UPDATE product SET version = version + 1 WHERE id = ?}} (hoặc tăng version lúc flush).
+
+### Ví dụ đời thực: hệ thống giảm giá flash sale
+Flash sale 10.000 lượt mua cho 100 sản phẩm. Mỗi sản phẩm là một "hàng nóng": hàng chục request/giây cùng {{stock--}}.
+- Thử @Version: conflict rate 90%, retry liên tục, CPU 100%, response time nổ.
+- Chuyển sang {{UPDATE product SET stock = stock - 1 WHERE id = ? AND stock > 0}} (atomic update, không lock, không version) -> conflict rate 0%, response 5ms.
+- Nếu logic phức tạp (kiểm tra user đã mua, giới hạn mỗi người...): dùng {{SELECT ... FOR UPDATE}} trên hàng sản phẩm, xử lý nhanh trong 5ms, commit. Deadlock không xảy ra vì chỉ khóa **một hàng** mỗi transaction. Cấu hình lock_timeout=2s, retry 3 lần.
+
+Lesson: hàng nóng + logic đơn giản -> atomic update SQL. Hàng nóng + logic phức tạp -> pessimistic lock ngắn + timeout + retry. Đừng dùng @Version cho hàng nóng.
+
+### Cơ chế từng bước: từ SELECT FOR UPDATE đến commit
+Hiểu từng bước để thấy tại sao pessimistic lock giữ khóa DB và gây chờ:
+
+1. **SELECT ... FOR UPDATE**: transaction chạy câu SELECT kèm mệnh đề khóa. Database kiểm tra hàng đó có bị khóa bởi transaction khác không. Nếu chưa -> đặt exclusive lock, trả dữ liệu. Nếu có -> transaction hiện tại **block** (ngủ) cho đến khi transaction kia commit/rollback hoặc hết timeout.
+2. **Xử lý trong RAM**: transaction đọc dữ liệu, tính toán, sửa object managed. Khóa DB vẫn được giữ suốt thời gian này.
+3. **Flush**: Hibernate sinh UPDATE/DELETE. Vì đã giữ khóa, không transaction nào khác có thể can thiệp vào hàng này.
+4. **Commit**: transaction kết thúc, database giải phóng khóa. Transaction khác đang chờ bị đánh thức, tiếp tục chạy.
+
+Vì sao giữ khóa suốt transaction? Để đảm bảo **cô lập tuyệt đối**: dữ liệu bạn đọc không bao giờ bị ai khác sửa cho đến khi bạn xong. Chi phí: chờ, deadlock, connection pool bị chiếm.
+
+### Lỗi hay gặp trên production
+- **Giữ khóa quá lâu**: transaction SELECT FOR UPDATE -> gọi API thanh toán bên ngoài (2 giây) -> commit. Trong 2 giây, hàng đó bị khóa, request khác chờ -> connection pool cạn, API timeout. Sửa: chỉ lock khi đã sẵn sàng commit, hoặc dùng optimistic/atomic update.
+- **Deadlock do thứ tự khóa khác nhau**: service A lock order 1 rồi 2, service B lock order 2 rồi 1. Sửa: luôn sort id trước khi lock.
+- **Không cấu hình lock_timeout**: transaction chờ mãi (hoặc rất lâu) -> request treo, thread pool cạn. Luôn set lock_timeout ở DB hoặc driver.
+- **Retry pessimistic lock trong cùng transaction**: bắt exception rồi lock lại trong method @Transactional là sai (transaction đã rollback-only). Retry phải ở lớp ngoài, transaction mới mỗi lần.
+- **Dùng PESSIMISTIC_READ cho ghi**: PESSIMISTIC_READ (FOR SHARE) cho phép nhiều transaction đọc cùng lúc, nhưng khi một transaction muốn UPGRADE lên WRITE (để UPDATE) thì có thể deadlock với transaction đang giữ SHARE. Chỉ dùng PESSIMISTIC_READ khi thực sự chỉ đọc để quyết định.
+
+### Trả lời mẫu khi phỏng vấn
+"Optimistic locking (@Version) không giữ khóa DB, chỉ kiểm tra version lúc ghi, phù hợp đọc nhiều ghi ít, form mở lâu. Pessimistic locking (SELECT FOR UPDATE) giữ exclusive lock trong DB ngay khi đọc, phù hợp hàng nóng (bộ đếm, flash sale) tranh chấp cao, xử lý ngắn. Deadlock xảy ra khi hai transaction khóa hàng theo thứ tự ngược nhau; phòng bằng cách luôn lock theo thứ tự id cố định, timeout ngắn, retry transaction mới. @Version cho hàng nóng sẽ conflict liên tục, CPU 100%; nên dùng atomic UPDATE hoặc pessimistic lock ngắn."
+
+### Liên hệ phỏng vấn
+1. **"Pessimistic lock khác optimistic lock ở chỗ nào?"** — Pessimistic giữ khóa DB (SELECT FOR UPDATE) ngay khi đọc, chặn người khác sửa/xóa cho đến khi commit/rollback. Optimistic không giữ khóa, chỉ kiểm tra @Version lúc flush. Pessimistic gây chờ, deadlock, timeout; optimistic gây retry/409.
+2. **"Deadlock xảy ra khi nào và phòng như thế nào?"** — Khi T1 khóa A rồi muốn B, T2 khóa B rồi muốn A. Phòng: luôn khóa theo thứ tự id tăng dần, timeout thấp, giữ khóa ngắn, retry transaction mới.
+3. **"Khi nào dùng SELECT FOR UPDATE thay vì @Version?"** — Hàng nóng (bộ đếm, flash sale, đặt vé) tranh chấp cao, logic xử lý ngắn. @Version cho hàng này conflict liên tục, retry làm tải tăng. FOR UPDATE block request đến lượt, xử lý xong commit ngay.
+4. **"PESSIMISTIC_FORCE_INCREMENT dùng khi nào?"** — Khi muốn vừa khóa hàng (pessimistic) vừa tăng @Version để invalid L2 cache và phát hiện conflict nếu có transaction khác dùng optimistic trên entity này.
+5. **"Lock timeout gây ra exception gì, và retry như thế nào?"** — Ném {{PessimisticLockException}} (Hibernate) -> {{CannotAcquireLockException}} (Spring). Retry: mở transaction **mới**, lock lại, xử lý, giới hạn số lần, có backoff. Không retry trong cùng transaction (đã rollback-only).`,
+  exercises:[{title:'Mô phỏng SELECT FOR UPDATE với deadlock detection',prompt:`Mô phỏng database khóa hàng. {{LockManager}} quản lý lock trên các row (id kiểu long):
+- {{lockWrite(txnId, rowId, timeoutMs)}}: thử đặt exclusive lock cho transaction {{txnId}} trên {{rowId}}. Nếu row đang được lock bởi transaction khác -> chờ tối đa {{timeoutMs}}. Nếu hết timeout -> trả {{false}} (giả lập LockTimeoutException). Nếu row đang được lock bởi **cùng** {{txnId}} -> trả {{true}} (reentrant). Nếu row trống -> đặt lock, trả {{true}}.
+- {{unlock(txnId, rowId)}}: gỡ lock của {{txnId}} trên {{rowId}}.
+- {{unlockAll(txnId)}}: gỡ mọi lock của {{txnId}} (commit/rollback).
+- {{detectDeadlock(txnId, waitingForRowId)}}: trước khi chờ lock trên {{waitingForRowId}}, kiểm tra xem có tạo thành chu trình chờ không. Ví dụ: T1 giữ A chờ B, T2 giữ B chờ A -> deadlock. Trả {{true}} nếu phát hiện deadlock (giả lập DB chọn victim).`,
+  starter:`class LockManager {
+    LockManager(){}
+    boolean lockWrite(String txnId, long rowId, long timeoutMs){throw new UnsupportedOperationException("TODO");}
+    void unlock(String txnId, long rowId){throw new UnsupportedOperationException("TODO");}
+    void unlockAll(String txnId){throw new UnsupportedOperationException("TODO");}
+    boolean detectDeadlock(String txnId, long waitingForRowId){throw new UnsupportedOperationException("TODO");}
+}`,
+  tests:`public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        LockManager m = new LockManager();
+        check("first lock succeeds", m.lockWrite("T1", 1, 100), "T1 lock row 1");
+        check("second txn waits and times out", !m.lockWrite("T2", 1, 50), "T2 should timeout");
+        check("reentrant lock ok", m.lockWrite("T1", 1, 100), "T1 lock same row again");
+        m.unlockAll("T1");
+        check("after unlock, T2 can lock", m.lockWrite("T2", 1, 100), "T2 lock row 1");
+        m.unlockAll("T2");
+        // deadlock: T1 holds 1 waits 2, T2 holds 2 waits 1
+        m.lockWrite("T1", 1, 1000);
+        m.lockWrite("T2", 2, 1000);
+        m.lockWrite("T1", 2, 50);  // T1 waits for 2 (held by T2)
+        m.lockWrite("T2", 1, 50);  // T2 waits for 1 (held by T1)
+        check("T1 waiting for 2 detects deadlock with T2", m.detectDeadlock("T1", 2), "deadlock T1->2");
+        check("T2 waiting for 1 detects deadlock with T1", m.detectDeadlock("T2", 1), "deadlock T2->1");
+        m.unlockAll("T1"); m.unlockAll("T2");
+        // no deadlock: T1 holds 1 waits 2, T3 holds 3 waits 1 (no cycle)
+        m.lockWrite("T1", 1, 1000);
+        m.lockWrite("T3", 3, 1000);
+        check("no cycle T1->2, T3->1", !m.detectDeadlock("T1", 2), "no deadlock");
+        check("no cycle T3->1", !m.detectDeadlock("T3", 1), "no deadlock");
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference:`class LockManager {
+    Map<Long, String> rowOwner = new HashMap<>();           // rowId -> txnId holding lock
+    Map<String, Set<Long>> txnRows = new HashMap<>();       // txnId -> set of rowIds held
+    Map<String, Long> waitingFor = new HashMap<>();         // txnId -> rowId it's waiting for
+    boolean lockWrite(String txnId, long rowId, long timeoutMs) {
+        String owner = rowOwner.get(rowId);
+        if (owner == null) { rowOwner.put(rowId, txnId); txnRows.computeIfAbsent(txnId, k -> new HashSet<>()).add(rowId); return true; }
+        if (owner.equals(txnId)) return true;  // reentrant
+        waitingFor.put(txnId, rowId);
+        return false;  // timeout (simplified for test)
+    }
+    void unlock(String txnId, long rowId) {
+        if (txnId.equals(rowOwner.get(rowId))) {
+            rowOwner.remove(rowId);
+            txnRows.getOrDefault(txnId, Collections.emptySet()).remove(rowId);
+        }
+    }
+    void unlockAll(String txnId) {
+        for (Long rowId : txnRows.getOrDefault(txnId, Collections.emptySet())) rowOwner.remove(rowId);
+        txnRows.remove(txnId);
+        waitingFor.remove(txnId);
+    }
+    boolean detectDeadlock(String txnId, long waitingForRowId) {
+        // Simulate: txnId will wait for waitingForRowId
+        // Temporarily add this edge and check for cycle
+        String targetOwner = rowOwner.get(waitingForRowId);
+        if (targetOwner == null || targetOwner.equals(txnId)) return false;
+        // DFS from targetOwner following wait-for edges, including the simulated edge txnId -> waitingForRowId
+        Set<String> visited = new HashSet<>();
+        String curr = targetOwner;
+        while (curr != null && !visited.contains(curr)) {
+            if (curr.equals(txnId)) return true;  // cycle found
+            visited.add(curr);
+            Long waitingRow = waitingFor.get(curr);  // what row is curr waiting for?
+            if (waitingRow == null) {
+                // If curr is not waiting for anything, check if curr is the simulated waiter (txnId)
+                // This handles the case where targetOwner (T2) would wait for a row owned by txnId (T1)
+                // but we don't have that info yet. The cycle is: txnId -> waitingForRowId -> targetOwner -> ... -> txnId
+                break;
+            }
+            curr = rowOwner.get(waitingRow);  // who owns that row?
+        }
+        // Check direct 2-cycle: txnId waits for row owned by targetOwner, and targetOwner waits for row owned by txnId
+        Long targetWaitingRow = waitingFor.get(targetOwner);
+        if (targetWaitingRow != null) {
+            String ownerOfTargetWaitingRow = rowOwner.get(targetWaitingRow);
+            if (ownerOfTargetWaitingRow != null && ownerOfTargetWaitingRow.equals(txnId)) return true;
+        }
+        return false;
+    }
+}`,
+  hints:['rowOwner: rowId -> txnId đang giữ lock.','txnRows: txnId -> set rowId đang giữ (dùng cho unlockAll).','waitingFor: txnId -> rowId đang chờ (để detectDeadlock).','lockWrite: nếu row trống -> đặt lock; nếu cùng txn -> reentrant true; nếu txn khác -> ghi waitingFor và trả false (timeout).','detectDeadlock: xây dựng đồ thị wait-for: txnId đang chờ row X, chủ của X là txnY. Nếu từ txnY đi theo chuỗi chờ có quay về txnId -> deadlock.'],
+  explain:`Pessimistic lock trong DB là exclusive lock trên hàng. Transaction giữ lock cho đến commit/rollback. Deadlock là chu trình chờ: T1 giữ A chờ B, T2 giữ B chờ A. DB phát hiện bằng wait-for graph và chọn victim rollback. Mô phỏng đơn giản: rowOwner + waitingFor, detectDeadlock DFS tìm chu trình. Production: luôn lock theo thứ tự id cố định, timeout ngắn, retry transaction mới.`},
+  {title:'Retry pessimistic lock với backoff',prompt:`Mô phỏng transaction pessimistic lock với retry. {{PessimisticService}} có:
+- {{executeWithLock(id, work, maxRetries, baseDelayMs)}}: thử tối đa {{maxRetries}} lần. Mỗi lần:
+  1. Gọi {{lockManager.lockWrite(txnId, id, timeoutMs)}} với {{txnId = "txn-" + attempt}}.
+  2. Nếu lock thành công: chạy {{work.run()}} (có thể ném exception). Nếu work thành công -> {{unlockAll}} và trả kết quả. Nếu work fail -> {{unlockAll}} và retry (nếu còn lần).
+  3. Nếu lock thất bại (timeout): retry (nếu còn lần).
+  4. Giữa các lần retry: ngủ {{baseDelayMs * attempt}} ms (exponential backoff: lần 1 ngủ baseDelayMs, lần 2 ngủ 2*baseDelayMs...).
+- Hết retry mà chưa thành công -> ném {{IllegalStateException}}.
+- {{lockManager}} tiêm từ ngoài (để test có thể mock).`,
+  starter:`interface Work<T> { T run() throws Exception; }
+class LockManager {
+    boolean lockWrite(String txnId, long rowId, long timeoutMs){return true;}
+    void unlockAll(String txnId){}
+}
+class PessimisticService {
+    LockManager lockManager;
+    PessimisticService(LockManager lm){lockManager=lm;}
+    <T> T executeWithLock(long id, Work<T> work, int maxRetries, long baseDelayMs) throws Exception {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+  tests:`public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) throws Exception {
+        // Test 1: lock succeeds first try
+        LockManager lm1 = new LockManager() {
+            boolean lockWrite(String txnId, long rowId, long timeoutMs) { return true; }
+        };
+        PessimisticService s1 = new PessimisticService(lm1);
+        String r1 = s1.executeWithLock(1, () -> "ok", 3, 10);
+        check("success first try", "ok".equals(r1), "result = " + r1);
+        // Test 2: lock fails twice then succeeds
+        AtomicInteger attempts = new AtomicInteger();
+        LockManager lm2 = new LockManager() {
+            boolean lockWrite(String txnId, long rowId, long timeoutMs) {
+                return attempts.incrementAndGet() >= 3;
+            }
+        };
+        PessimisticService s2 = new PessimisticService(lm2);
+        String r2 = s2.executeWithLock(2, () -> "done", 5, 5);
+        check("retry lock until success", "done".equals(r2) && attempts.get() == 3, "attempts = " + attempts.get());
+        // Test 3: work fails, retries with new transaction
+        AtomicInteger workCalls = new AtomicInteger();
+        LockManager lm3 = new LockManager() { boolean lockWrite(String txnId, long rowId, long timeoutMs) { return true; } };
+        PessimisticService s3 = new PessimisticService(lm3);
+        boolean thrown = false;
+        try {
+            s3.executeWithLock(3, () -> { if (workCalls.incrementAndGet() < 2) throw new RuntimeException("fail"); return "ok"; }, 3, 1);
+        } catch (Exception e) { thrown = true; }
+        check("work fail retries", !thrown && workCalls.get() == 2, "workCalls = " + workCalls.get() + ", thrown = " + thrown);
+        // Test 4: max retries exceeded
+        LockManager lm4 = new LockManager() { boolean lockWrite(String txnId, long rowId, long timeoutMs) { return false; } };
+        PessimisticService s4 = new PessimisticService(lm4);
+        thrown = false;
+        try { s4.executeWithLock(4, () -> "x", 3, 1); } catch (IllegalStateException e) { thrown = true; }
+        check("max retries throws", thrown, "should throw IllegalStateException");
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference:`interface Work<T> { T run() throws Exception; }
+class LockManager {
+    boolean lockWrite(String txnId, long rowId, long timeoutMs){return true;}
+    void unlockAll(String txnId){}
+}
+class PessimisticService {
+    LockManager lockManager;
+    PessimisticService(LockManager lm){lockManager=lm;}
+    <T> T executeWithLock(long id, Work<T> work, int maxRetries, long baseDelayMs) throws Exception {
+        Exception lastEx = null;
+        for (int attempt = 1; attempt <= maxRetries; attempt++) {
+            String txnId = "txn-" + attempt;
+            if (lockManager.lockWrite(txnId, id, 100)) {
+                try {
+                    T result = work.run();
+                    lockManager.unlockAll(txnId);
+                    return result;
+                } catch (Exception e) {
+                    lockManager.unlockAll(txnId);
+                    lastEx = e;
+                }
+            } else {
+                lastEx = new IllegalStateException("lock timeout");
+            }
+            if (attempt < maxRetries) {
+                try { Thread.sleep(baseDelayMs * attempt); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new IllegalStateException("interrupted", ie); }
+            }
+        }
+        throw new IllegalStateException("max retries exceeded", lastEx);
+    }
+}`,
+  hints:['Mỗi lần thử là một transaction MỚI (txnId khác nhau).','Lock thành công -> chạy work; work thành công -> unlockAll -> return. Work fail -> unlockAll -> retry (nếu còn lần).','Lock thất bại (timeout) -> retry (nếu còn lần).','Backoff: ngủ baseDelayMs * attempt ms giữa các lần.','Hết retry -> ném IllegalStateException kèm lastEx.'],
+  explain:`Pessimistic lock retry khác optimistic retry ở chỗ: optimistic retry đọc version mới rồi áp dụng lại ý định; pessimistic retry là **thử lock lại** (vì conflict là do chờ lock timeout hoặc work fail). Cả hai đều yêu cầu transaction mới mỗi lần. Backoff exponential giúp giảm áp lực khi tranh chấp cao. Production: lock_timeout DB thấp (1-5s), maxRetries 3-5.`}],
+  check:[{q:'Pessimistic locking (SELECT FOR UPDATE) giữ khóa đến khi nào?',options:['Đến khi đọc xong dữ liệu','Đến khi transaction commit hoặc rollback','Đến khi flush','Đến khi gọi em.lock()'],answer:1,explain:`SELECT FOR UPDATE đặt exclusive lock trên hàng, lock được giữ suốt transaction cho đến commit hoặc rollback. Trong lúc đó transaction khác muốn UPDATE/DELETE hàng đó phải chờ (block).`},{q:'Deadlock xảy ra trong tình huống nào?',options:['Hai transaction cùng SELECT FOR UPDATE trên cùng một hàng','Transaction A khóa hàng 1 rồi muốn 2, Transaction B khóa hàng 2 rồi muốn 1','Một transaction lock quá nhiều hàng','Database không hỗ trợ row lock'],answer:1,explain:`Deadlock là chu trình chờ: T1 giữ A chờ B, T2 giữ B chờ A. Phòng tránh: luôn lock theo thứ tự id cố định (tăng dần), timeout ngắn, giữ khóa ngắn.`},{q:'Khi nào nên chọn pessimistic lock thay vì @Version?',options:['Form web người dùng mở 10 phút','Đọc nhiều ghi ít, xung đột hiếm','Hàng "nóng" tranh chấp cao (bộ đếm, flash sale), xử lý ngắn','Muốn tránh hoàn toàn deadlock'],answer:2,explain:`Hàng nóng tranh chấp cao làm @Version conflict liên tục, retry làm tải tăng. Pessimistic lock ngắn (vài ms) block request đến lượt, xử lý xong commit ngay. Form mở 10 phút thì optimistic hợp hơn (không giữ lock DB suốt 10 phút). Pessimistic lock vẫn CÓ THỂ gây deadlock chứ không tránh được.`},{q:'PESSIMISTIC_FORCE_INCREMENT làm gì thêm so với PESSIMISTIC_WRITE?',options:['Khóa nhẹ hơn','Tăng @Version để invalid L2 cache và phát hiện conflict với transaction optimistic','Tự động retry khi timeout','Cho phép đọc song song'],answer:1,explain:`PESSIMISTIC_FORCE_INCREMENT = FOR UPDATE + tăng version. Dùng khi muốn vừa khóa hàng (pessimistic) vừa tăng @Version để invalid second-level cache và phát hiện conflict nếu có transaction khác dùng @Version trên entity này.`}],tags:['pessimistic locking','SELECT FOR UPDATE','deadlock','LockModeType']
 }
 );
