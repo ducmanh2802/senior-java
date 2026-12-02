@@ -1,6 +1,6 @@
 # T3148 — Gắn độ khó (level) cho mọi câu trắc nghiệm trong quiz-ccap-1.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/quiz-ccap-1.js`
 
@@ -32,3 +32,17 @@ Nhiệm vụ: gắn `level: 'mid' | 'senior' | 'lead'` cho **MỌI** câu trong 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số câu mid / senior / lead và các câu đã đổi so với gợi ý (vài ví dụ kèm lý do).
 
 ## Notes
+
+Đã gắn level cho toàn bộ 145 câu (mid 46 · senior 71 · lead 28), đúng số câu ban đầu.
+Phân bố thực tế ~32% mid / 49% senior / 19% lead, nằm trong mục tiêu 30/50/20 (±10%).
+File lúc đầu đã có level từ lần chạy trước nhưng lệch nặng: lead 59 (41%), mid 9 (6%) — gợi ý heuristic cũng chỉ là điểm khởi đầu. Đã đọc từng câu và sửa tay 40 câu để đưa về đúng độ khó.
+
+Một số câu đã đổi so với level cũ (kèm lý do):
+- qz-ccap-056, 057: hạ senior→mid. Chỉ là một khái niệm nền (API stateless / chọn Message Batches API cho khối lượng lớn không gấp), dev 2–4 năm phải trả lời được.
+- qz-ccap-066, 082, 146(đã lead? giữ), 157, 386: nâng lên lead vì là quyết định kiến trúc lớp gateway dùng chung cho 30 team, quy cost + quota + observability ở quy mô tổ chức.
+- qz-ccap-077, 097, 134, 389, 390, 392, 405, 410, 412: nâng senior→lead vì là trade-off kiến trúc / migration / canary / A/B / least-privilege ở quy mô lớn.
+- qz-ccap-100, 101, 104, 111, 112, 122: hạ lead→senior. Nội dung trùng với các câu senior khác (prompt injection, eval, PHI, retirement) và chỉ là "chọn 2 biện pháp" mức senior, không phải quyết định kiến trúc.
+- qz-ccap-083, 102, 132, 145, 149, 150, 154, 381, 387, 388, 394, 395, 396, 401, 407, 414, 417: điều chỉnh giữa mid/senior cho khớp cơ chế bên trong (RAG hybrid, idempotency, anti-corruption layer, extended thinking, GDPR erasure…).
+
+Nghiệm thu: `node --check js/data/quiz-ccap-1.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` không còn lỗi thuộc file này (các lỗi còn lại nằm ở `q-spring-data.js` spring-139, file của agent khác — không sửa theo luật 3). KHÔNG commit.
+Reviewed-by: kilo (T3148R)

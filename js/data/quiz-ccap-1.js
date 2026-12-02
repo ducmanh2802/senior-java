@@ -3,7 +3,7 @@
 // qtool append point
 {
   id: 'qz-ccap-056',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Enterprise Integration] A bank is adding an AI assistant to its mobile app. The assistant must keep the last ten turns of each conversation, and a user must be able to resume a chat days later on a different device. The team plans to call the Messages API directly. What is the most appropriate design?',
   options: [
     'Keep the conversation in device memory so the user never has to send it to the bank',
@@ -26,7 +26,7 @@ Lưu tối thiểu: conversation_id, role, nội dung, thời điểm. Khi gửi
 },
 {
   id: 'qz-ccap-057',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Enterprise Integration] A document platform must label 2 million support tickets overnight. The labels are needed by the next morning, not in real time. The current design fires one Messages API call per ticket from a web server pool and keeps hitting rate limits. Which change best fits the workload?',
   options: [
     'Move the job to the Message Batches API and submit the work asynchronously for the lower-cost non-urgent path',
@@ -49,7 +49,7 @@ Batch vẫn cần: chia nhỏ lô để dễ thử lại, lưu mapping giữa k�
 },
 {
   id: 'qz-ccap-058',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Enterprise Integration] A tax advisory service sends the same 12,000-word excerpt of tax rules plus one short user question on every request, 40,000 times a day. The architect must cut cost and latency without changing the answers. Which change is most appropriate?',
   options: [
     'Randomise the order of the rule sections per request so the provider can find more reuse',
@@ -72,7 +72,7 @@ Nếu mỗi request có 12.000 từ tĩnh cộng 30 từ câu hỏi, phần tĩn
 },
 {
   id: 'qz-ccap-059',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Enterprise Integration] During a product launch, a customer portal sends Claude requests in bursts and starts receiving 429 responses with a retry-after header. Which two changes best protect users? (Choose 2)',
   options: [
@@ -97,7 +97,7 @@ Theo dõi tỉ lệ 429, độ trễ đuôi p95 và p99, độ sâu hàng đợi
 },
 {
   id: 'qz-ccap-060',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Enterprise Integration] A European healthcare group must keep patient data inside the EU. Legal approved Claude for a document summarisation feature but blocked calls that leave the region. Which integration approach best satisfies this constraint?',
   options: [
     'Call the Anthropic API directly from an EU office and shorten the timeout',
@@ -120,7 +120,7 @@ Xác nhận model bạn cần có mặt trên nền tảng đó ở region đó,
 },
 {
   id: 'qz-ccap-061',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Enterprise Integration] A payments team is embedding Claude into a new service. Developers need to test locally, CI runs integration tests, and production credentials must never leak. Which key strategy is best?',
   options: [
     'Use one production key everywhere, including the mobile client, to keep things simple',
@@ -143,7 +143,7 @@ Tách key theo môi trường và theo service, giới hạn quyền tối thi�
 },
 {
   id: 'qz-ccap-062',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Enterprise Integration] A summarisation service calls a large Claude model for every request. At peak time the API returns 529 overloaded for a growing share of calls, and the business still needs a summary. What is the best design?',
   options: [
     'Retry with backoff, then fall back to a smaller model in the same family, and degrade the output to a shorter summary rather than failing',
@@ -166,7 +166,7 @@ Cần một chính sách rõ: ngưỡng lỗi, số lần thử, model dự phò
 },
 {
   id: 'qz-ccap-063',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Enterprise Integration] An internal platform team wants to expose three capabilities to Claude through one MCP server: a searchable policy library, an action that opens a support ticket, and a reusable prompt for triaging incidents. Which mapping of MCP primitives is correct? (Choose 3)',
   options: [
@@ -190,7 +190,7 @@ Cần một chính sách rõ: ngưỡng lỗi, số lần thử, model dự phò
 },
 {
   id: 'qz-ccap-064',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Enterprise Integration] A claims system asks Claude to read 40 pages of documents per claim and then call three internal services. One request takes about 90 seconds, and the browser gives up. Which design fits?',
   options: [
     'Raise the browser timeout to five minutes and keep the call synchronous',
@@ -213,7 +213,7 @@ Job system cần: trạng thái rõ ràng gồm queued, running, done, failed; t
 },
 {
   id: 'qz-ccap-065',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Enterprise Integration] An assistant can issue refunds up to an approved limit. In testing the model once called the refund tool for a case that needed a human decision. Which two changes most directly reduce the risk? (Choose 2)',
   options: [
@@ -238,7 +238,7 @@ Tạo bộ tình huống có cả ca được phép và ca phải chuyển ngư�
 },
 {
   id: 'qz-ccap-066',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Enterprise Integration] Thirty product teams share one Claude integration. Finance wants cost per team, and the SRE team wants latency and error rates per endpoint. Which design best supports both?',
   options: [
     'Ask every team to self-report token counts from their own logs',
@@ -261,7 +261,7 @@ Bắt buộc: request id, caller, model, phiên bản prompt, token in và out, 
 },
 {
   id: 'qz-ccap-067',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Enterprise Integration] A retailer wants Claude to summarise customer emails. Some emails contain card numbers and national identity numbers, and the security team requires data minimisation. What should the architecture do?',
   options: [
     'Send the full email and trust the model to ignore sensitive values',
@@ -284,7 +284,7 @@ Bắt buộc: request id, caller, model, phiên bản prompt, token in và out, 
 },
 {
   id: 'qz-ccap-068',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Enterprise Integration] The system prompt of a support bot is edited almost weekly, and quality has been quietly degrading. Which practice best prevents silent regressions?',
   options: [
     'Keep prompts in version control, run a fixed evaluation set on every change, and promote only when quality metrics hold',
@@ -307,7 +307,7 @@ Mỗi prompt có: phiên bản, mô tả thay đổi, tập eval, ngưỡng đ�
 },
 {
   id: 'qz-ccap-069',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Enterprise Integration] A SaaS provider hosts 200 customer tenants on one Claude integration. No tenant may see data of another tenant, and one heavy tenant must not consume the whole shared quota. Which two measures are essential? (Choose 2)',
   options: [
@@ -332,7 +332,7 @@ Kiểm thử cách ly: mỗi tenant truy cập chéo phải bị từ chối; ki
 },
 {
   id: 'qz-ccap-070',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Enterprise Integration] A platform team is building one internal layer over Claude so product teams never call the provider API directly. Which responsibility belongs in that layer?',
   options: [
     'Hard-code one model name and one prompt template per product team',
@@ -355,7 +355,7 @@ Lớp chung nên ổn định và ít thay đổi, đó là hợp đồng nội 
 },
 {
   id: 'qz-ccap-071',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Solution Design] A company wants an assistant that answers employee questions from 4,000 internal policy documents that change monthly. A wrong answer is costly, answers must cite the exact passage, and the corpus does not fit in one prompt. Which design fits best?',
   options: [
     'Retrieve the relevant passages with citations, and send only those passages plus the question to Claude',
@@ -378,7 +378,7 @@ Chunk theo ranh giới ngữ nghĩa như mục và đoạn, kèm metadata gồm 
 },
 {
   id: 'qz-ccap-072',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Solution Design] A customer support assistant must answer in under two seconds for simple questions but also handle complex troubleshooting that needs reasoning. Quality on the complex cases is the priority. Which routing design is best?',
   options: [
     'Send everything to the largest model so quality is highest everywhere',
@@ -401,7 +401,7 @@ Dùng quy tắc rẻ trước như từ khoá, độ dài, lịch sử, hoặc d
 },
 {
   id: 'qz-ccap-073',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Solution Design] A team is about to launch a Claude feature that writes legal summaries, and they have no measurements yet. What should they build first?',
   options: [
     'A dashboard of token usage and latency',
@@ -424,7 +424,7 @@ Mỗi mẫu gồm đầu vào, tiêu chí chấm, điểm kỳ vọng. Chạy t�
 },
 {
   id: 'qz-ccap-074',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Solution Design] An agent extracts invoice fields by asking Claude to return JSON. About 4% of responses fail JSON parsing in production. Which change most improves reliability?',
   options: [
     'Increase temperature so answers are more diverse',
@@ -447,7 +447,7 @@ Mỗi mẫu gồm đầu vào, tiêu chí chấm, điểm kỳ vọng. Chạy t�
 },
 {
   id: 'qz-ccap-075',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Solution Design] A leadership team wants a Claude feature evaluated before launch and after each change. Which two practices give the most trustworthy signal? (Choose 2)',
   options: [
@@ -472,7 +472,7 @@ Chia tập eval theo nhóm tác vụ và mức độ khó; báo cáo theo từng
 },
 {
   id: 'qz-ccap-076',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Solution Design] A research assistant answers questions over 300-page PDFs. The first version pasted whole PDFs into the prompt and exceeded the context window, then summarising them lost key details. Which design best balances quality and cost?',
   options: [
     'Chunk the documents, retrieve the relevant chunks per question, and keep a short summary for orientation',
@@ -495,7 +495,7 @@ Chất lượng chunk ảnh hưởng trực tiếp: chunk quá nhỏ mất ngữ
 },
 {
   id: 'qz-ccap-077',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Solution Design] A workflow has Claude plan a migration, then four workers execute steps in parallel, then a reviewer checks the result. When should the team choose this orchestrator pattern instead of a single prompt?',
   options: [
     'When one prompt can already produce the final answer with no coordination',
@@ -518,7 +518,7 @@ Cần: chia được việc, có cách tổng hợp kết quả, và có cách p
 },
 {
   id: 'qz-ccap-078',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Solution Design] A public-facing assistant must not reveal internal documents or follow instructions hidden in fetched web pages. Which two defences are most effective? (Choose 2)',
   options: [
@@ -543,7 +543,7 @@ Lọc nội dung trả về, giới hạn tool nào được dùng theo ngữ c�
 },
 {
   id: 'qz-ccap-079',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Solution Design] An agent writes code and runs it to verify. Occasionally the generated code is destructive, for example it deletes a directory. Which approach best limits the blast radius?',
   options: [
     'Give the agent full machine access so it can fix anything it breaks',
@@ -566,7 +566,7 @@ Giới hạn: thư mục đọc/ghi, lệnh được phép, thời gian chạy, 
 },
 {
   id: 'qz-ccap-080',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Solution Design] A company wants to compare a new Claude model against the current one for a document-review task. Cost per request matters, but so does defect detection. Which evaluation approach is most defensible?',
   options: [
     'Ask the vendor which model is best and adopt it',
@@ -589,7 +589,7 @@ Chất lượng theo từng loại lỗi, tỉ lệ báo nhầm, chi phí mỗi 
 },
 {
   id: 'qz-ccap-081',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Solution Design] A long-running agent task keeps going out of context as it reads more files. Which two techniques best control context growth? (Choose 2)',
   options: [
@@ -614,7 +614,7 @@ Chia tác vụ thành giai đoạn; cuối mỗi giai đoạn ghi lại: mục t
 },
 {
   id: 'qz-ccap-082',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Solution Design] A team wants to add Claude to an existing order system. The integration must be observable, cost-controlled, and able to roll back a prompt change without a code deploy. Which design best meets all three?',
   options: [
     'Call the API from each service, store prompts in each repo, and rely on the provider dashboard for cost',
@@ -637,7 +637,7 @@ Tách prompt khỏi code, gắn phiên bản, có bước duyệt, có chỉ s�
 },
 {
   id: 'qz-ccap-083',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Solution Design] A model returns a confident answer that a customer then acts on, and the answer turns out wrong. The company wants to reduce this risk across all Claude features. What is the most systemic improvement?',
   options: [
     'Lower temperature globally so answers become more careful',
@@ -660,7 +660,7 @@ Tạo tập eval có câu trả lời đúng và sai đã gán nhãn; theo dõi 
 },
 {
   id: 'qz-ccap-084',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Solution Design] A support team wants an assistant that can look up orders, explain policy, and escalate to a human. Which two design choices keep the system safe and useful? (Choose 2)',
   options: [
@@ -685,7 +685,7 @@ Tạo tập eval có câu trả lời đúng và sai đã gán nhãn; theo dõi 
 },
 {
   id: 'qz-ccap-085',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Solution Design] An architecture review must decide how to integrate Claude across three business units that share data but have different compliance needs. Which recommendation is most defensible?',
   options: [
     'Let each unit build its own integration with no shared standard, to move fastest',
@@ -709,7 +709,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-086: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-086',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Eval & Optimization] A support team needs to reduce customer wait times. They analyze call logs and discover that 80% of queries are about password resets and order status. Which approach best optimizes resource allocation?',
   options: [
     'Hire more support staff to handle all queries 24/7',
@@ -723,7 +723,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-087: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-087',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Eval & Optimization] A company wants to measure Claude usage efficiency per department. The management team requests a dashboard showing cost per ticket resolved and average latency. Which metrics should be prioritized?',
   options: [
     'Total token count per month only',
@@ -737,7 +737,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-088: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-088',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Eval & Optimization] A support bot using Claude handles 10,000 monthly requests. After implementing prompt caching, the cost per request dropped from $0.50 to $0.20. What is the most likely reason?',
   options: [
     'The model was switched to a cheaper version',
@@ -751,7 +751,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-089: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-089',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Eval & Optimization] A team observes that 70% of Claude requests exceed 5 seconds latency. They suspect the system prompt is too long. Which action is most likely to reduce latency?',
   options: [
     'Increase max_tokens',
@@ -765,7 +765,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-090: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-090',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Eval & Optimization] A company plans to migrate from on-premise document storage to Claude. They need to ensure the migration plan includes cost estimation for the first year. Which factor has the BIGGEST impact on cost?',
   options: [
     'Number of documents in the repository',
@@ -779,7 +779,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-091: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-091',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Eval & Optimization] A Claude-powered assistant has a 40% failure rate when users ask for information not in the knowledge base. The team wants to improve this without expanding the document store. Which approach is most effective?',
   options: [
     'Lower the temperature to make the model more conservative',
@@ -793,7 +793,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-092: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-092',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Eval & Optimization] A team measures that Claude returns correct answers with citations 60% of the time. They want to improve to 80%+. Which single change would most help?',
   options: [
     'Remove all citations from the system prompt',
@@ -807,7 +807,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-093: [Governance & Risk], answer 1
 {
   id: 'qz-ccap-093',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Governance & Risk] A financial services company must ensure Claude does not expose sensitive data like account numbers in responses. Which is the BEST technical control?',
   options: [
     'Add a system prompt warning never to expose numbers',
@@ -821,7 +821,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-094: [Governance & Risk], answer 1
 {
   id: 'qz-ccap-094',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Governance & Risk] An healthcare provider wants to use Claude for summarizing patient records. Data must remain within compliant regions. Which integration approach satisfies this requirement?',
   options: [
     'Call Anthropic API directly from any region',
@@ -835,7 +835,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-095: [Governance & Risk], answer 1
 {
   id: 'qz-ccap-095',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Governance & Risk] Which information is most essential to log so that Claude interactions can be audited?',
   options: [
     'The model name and output length',
@@ -849,7 +849,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-096: [Governance & Risk], answer 1
 {
   id: 'qz-ccap-096',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Governance & Risk] Which practice most directly reduces the risk of prompt injection affecting tool use?',
   options: [
     'Lengthen the system prompt with warnings',
@@ -863,7 +863,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-097: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-097',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Eval & Optimization] A team wants to evaluate whether switching from Claude Opus to Sonnet reduces cost without quality loss. Which evaluation approach is most defensible?',
   options: [
     'Ask the vendor which model is best and adopt it',
@@ -877,7 +877,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-098: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-098',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Eval & Optimization] Which metric best detects a regression in Claude response quality after a prompt change?',
   options: [
     'Only token count and request latency',
@@ -891,7 +891,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-099: [Governance & Risk], answer 1
 {
   id: 'qz-ccap-099',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Governance & Risk] A system must prevent Claude from following hidden instructions in fetched web pages. Which defence is most effective?',
   options: [
     'Rely on the system prompt saying never follow external instructions',
@@ -905,7 +905,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-100: [Governance & Risk], multi: true, answer [1,2]
 {
   id: 'qz-ccap-100',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Governance & Risk] An assistant must not reveal internal document content even when users try prompt injection. Which two defences are most effective? (Choose 2)',
   options: [
@@ -920,7 +920,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-101: [Eval & Optimization], multi: true, answer [1,2]
 {
   id: 'qz-ccap-101',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Eval & Optimization] A leadership team wants a Claude feature evaluated before launch and after each change. Which two practices give the most trustworthy signal? (Choose 2)',
   options: [
@@ -935,7 +935,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-102: [Eval & Optimization], answer 3
 {
   id: 'qz-ccap-102',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Eval & Optimization] A company plans to implement prompt caching for frequently used system prompts. Approximately how much cost reduction can be expected on subsequent requests with identical prefixes?',
   options: [
     'Up to 10%',
@@ -949,7 +949,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-103: [Governance & Risk], answer 1
 {
   id: 'qz-ccap-103',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Governance & Risk] Which practice most directly reduces the risk of prompt injection affecting tool use?',
   options: [
     'Lengthen the system prompt with warnings',
@@ -963,7 +963,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-104: [Governance & Risk], multi: true, answer [1,3]
 {
   id: 'qz-ccap-104',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Governance & Risk] A healthcare AI assistant must prevent PHI (Protected Health Information) from being logged. Which two approaches best protect privacy? (Choose 2)',
   options: [
@@ -978,7 +978,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-105: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-105',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Eval & Optimization] A team observes that 80% of Claude requests complete in under 2 seconds, but the p95 latency is 8 seconds. What does this indicate?',
   options: [
     'The system is functioning normally, p95 is always higher than median',
@@ -992,7 +992,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-106: [Governance & Risk], answer 1
 {
   id: 'qz-ccap-106',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Governance & Risk] A financial regulation requires that all Claude interactions be auditable. Which single approach is sufficient?',
   options: [
     'Add a system prompt saying "be audit-friendly"',
@@ -1006,7 +1006,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-107: [Governance & Risk], answer 1
 {
   id: 'qz-ccap-107',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Governance & Risk] Which practice best ensures data minimisation when using Claude for document analysis?',
   options: [
     'Send all documents and let the model determine what is relevant',
@@ -1020,7 +1020,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-108: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-108',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Eval & Optimization] Which metric best shows whether Claude usage is efficient?',
   options: [
     'Only total token count',
@@ -1034,7 +1034,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-109: [Governance & Risk], answer 1
 {
   id: 'qz-ccap-109',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Governance & Risk] Which practice most reduces risk when using Claude with sensitive data?',
   options: [
     'Lengthen the system prompt with warnings',
@@ -1048,7 +1048,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-110: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-110',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Eval & Optimization] Which metric best indicates a regression after a prompt change?',
   options: [
     'Only token count and request latency',
@@ -1062,7 +1062,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-111: [Governance & Risk], multi: true, answer [1,2]
 {
   id: 'qz-ccap-111',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Governance & Risk] Which two defences best prevent prompt injection? (Choose 2)',
   options: [
@@ -1077,7 +1077,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-112: [Governance & Risk], multi: true, answer [1,3]
 {
   id: 'qz-ccap-112',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Governance & Risk] Which two approaches best protect PHI in healthcare AI? (Choose 2)',
   options: [
@@ -1092,7 +1092,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-113: [Governance & Risk], answer 1
 {
   id: 'qz-ccap-113',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Governance & Risk] Which approach best ensures Claude interactions are auditable?',
   options: [
     'Add system prompt saying "be audit-friendly"',
@@ -1106,7 +1106,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-114: [Eval & Optimization], answer 1
 {
   id: 'qz-ccap-114',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Eval & Optimization] Which metric best indicates system performance under load?',
   options: [
     'Only total token count',
@@ -1120,7 +1120,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 // qz-ccap-115: [Governance & Risk], answer 1
 {
   id: 'qz-ccap-115',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Governance & Risk] Which practice best ensures data minimisation when using Claude?',
   options: [
     'Send all documents and let model determine relevance',
@@ -1133,7 +1133,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-116',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Stakeholder & Lifecycle] A bank is building a Claude-powered assistant for loan officers. The credit team wants strict, rule-based answers, while relationship managers want conversational, flexible responses. The launch keeps slipping because the two groups cannot agree on the product requirements. What should the architect do first?',
   options: [
     'Run a requirements workshop with both stakeholders, document agreed success criteria, and phase the rollout',
@@ -1153,7 +1153,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-117',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Stakeholder & Lifecycle] A Claude-powered support assistant has been running in pilot with one customer segment for six weeks. Quality metrics are stable and support tickets handled by the assistant have dropped 20 percent. The product team wants to expand to all segments immediately. What is the safest next step?',
   options: [
     'Enable the assistant for all customers tomorrow since pilot metrics look good',
@@ -1173,7 +1173,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-118',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Stakeholder & Lifecycle] A company is rolling out a Claude-powered coding assistant to 200 developers. Some teams are excited, while others worry the tool will replace their jobs or leak code. Which two actions best support adoption? (Choose 2)',
   options: [
@@ -1195,7 +1195,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-119',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Stakeholder & Lifecycle] An architect must explain to non-technical executives why a Claude feature sometimes answers slowly and costs more than expected. Which explanation is most effective?',
   options: [
     'Show the raw API latency logs and token counts for every request',
@@ -1215,7 +1215,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-120',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Stakeholder & Lifecycle] A Claude-powered assistant has been live for three months. Support agents report that some answers are outdated compared to the latest policy documents. How should the team establish a feedback loop?',
   options: [
     'Wait for customers to complain before making any changes',
@@ -1235,7 +1235,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-121',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Stakeholder & Lifecycle] Before building a Claude feature for expense approval, a product team asks what success looks like. Which approach best defines success upfront?',
   options: [
     'Agree on measurable goals with stakeholders, such as approval time and error rate, before writing any code',
@@ -1255,7 +1255,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-122',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Stakeholder & Lifecycle] A company wants to retire an older Claude-powered feature that few customers use, but some enterprise customers still depend on it. Which two steps should the team take? (Choose 2)',
   options: [
@@ -1277,7 +1277,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-123',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Stakeholder & Lifecycle] An architect needs to convince leadership to fund a Claude-powered document-review feature. Which pitch is most persuasive?',
   options: [
     'Focus only on how advanced Claude is and list all its capabilities',
@@ -1297,7 +1297,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-124',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Stakeholder & Lifecycle] A Claude feature must satisfy legal, security, product, and engineering stakeholders with different concerns. Which approach best aligns them?',
   options: [
     'Let engineering decide everything because they build the system',
@@ -1317,7 +1317,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-125',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Stakeholder & Lifecycle] A Claude-powered assistant is launched, but end users keep asking basic questions the assistant should answer. What is the most likely missing piece?',
   options: [
     'The model is not smart enough and should be replaced',
@@ -1337,7 +1337,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-126',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Stakeholder & Lifecycle] Two departments want different behaviors from the same Claude assistant: finance wants cautious, policy-heavy answers, while sales wants quick, flexible answers. Which two approaches best handle this conflict? (Choose 2)',
   options: [
@@ -1359,7 +1359,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-127',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Stakeholder & Lifecycle] A Claude feature has been running in production for a year. How often should stakeholders review whether it still meets business needs?',
   options: [
     'Only when something breaks',
@@ -1379,7 +1379,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-128',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Stakeholder & Lifecycle] A project team built a Claude integration and is handing it over to the operations team. Which information is most important to transfer?',
   options: [
     'Only the source code and API key',
@@ -1399,7 +1399,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-129',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Stakeholder & Lifecycle] An enterprise has an account relationship with Anthropic and wants to optimize its Claude usage. Which stakeholder should lead the conversation about pricing, quotas, and support?',
   options: [
     'The individual developer who writes the most prompts',
@@ -1419,7 +1419,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-130',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Stakeholder & Lifecycle] A team is documenting a Claude feature for future stakeholders. Which two items should be included? (Choose 2)',
   options: [
@@ -1441,7 +1441,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-131',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Models & Context] A team needs to choose a Claude model for a customer-facing assistant that answers simple FAQ questions 24/7. Cost and speed matter more than deep reasoning. Which model class is the best fit?',
   options: [
     'The most capable model for every request, regardless of cost',
@@ -1461,7 +1461,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-132',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Models & Context] A legal assistant must answer questions across 5000-page case files that do not fit in one Claude prompt. Which design fits best?',
   options: [
     'Retrieve only the relevant passages for each question and send those plus the question to Claude',
@@ -1481,7 +1481,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-133',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Models & Context] A team wants Claude to return answers in a consistent format across many requests. Which two approaches reliably improve format consistency? (Choose 2)',
   options: [
@@ -1503,7 +1503,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-134',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Models & Context] A team upgrades to a new Claude model version and sees different output format for the same prompts. What should they do before adopting the new version?',
   options: [
     'Run an evaluation comparing old and new versions on the same inputs, then roll out gradually',
@@ -1523,7 +1523,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-135',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Models & Context] A team wants Claude to follow a specific tone and structure in every answer. Which approach is most reliable?',
   options: [
     'Ask the model to remember the tone in every conversation',
@@ -1543,7 +1543,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-136',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Models & Context] A Claude assistant needs to analyze images of receipts along with text questions. Which capability should the team use?',
   options: [
     'Ask users to type the receipt contents manually',
@@ -1563,7 +1563,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
 },
 {
   id: 'qz-ccap-137',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Models & Context] A market-research team must produce one report from 200 interview transcripts that together far exceed any single context window. Which two statements describe a sound approach? (Choose 2)',
   options: [
@@ -1588,7 +1588,7 @@ Tầng map nên chạy song song và lưu lại từng bản tóm tắt kèm mã
 },
 {
   id: 'qz-ccap-138',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Models & Context] A payments company calls Claude through a model identifier that always resolves to the newest release. After the provider quietly rolled out a new release, response formats shifted and two downstream parsers broke. What is the most appropriate fix?',
   options: [
     'Pin production traffic to a specific dated model version, and evaluate new releases in staging before switching',
@@ -1611,7 +1611,7 @@ Ghi rõ phiên bản model trong cấu hình có review, thêm kiểm tra địn
 },
 {
   id: 'qz-ccap-139',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Models & Context] A creative writing assistant needs varied, imaginative responses, while a data extraction assistant needs consistent, predictable output. Which setting helps differentiate them?',
   options: [
     'Use the same temperature for both assistants',
@@ -1631,7 +1631,7 @@ Ghi rõ phiên bản model trong cấu hình có review, thêm kiểm tra địn
 },
 {
   id: 'qz-ccap-140',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Models & Context] A team observes that most of their Claude cost comes from repeating the same long instructions in every request. Which change reduces cost most directly?',
   options: [
     'Switch to a cheaper model for every request',
@@ -1651,7 +1651,7 @@ Ghi rõ phiên bản model trong cấu hình có review, thêm kiểm tra địn
 },
 {
   id: 'qz-ccap-141',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Models & Context] A team must decide between fine-tuning a Claude model, using retrieval-augmented generation (RAG), or putting documents in the context window for a question-answering feature over internal documents. Which two statements are sound? (Choose 2)',
   options: [
@@ -1671,7 +1671,7 @@ Ghi rõ phiên bản model trong cấu hình có review, thêm kiểm tra địn
 },
 {
   id: 'qz-ccap-142',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Models & Context] A Claude agent needs to call internal APIs to look up customer orders. Which capability should be configured?',
   options: [
     'Ask users to call the API themselves and paste the result',
@@ -1691,7 +1691,7 @@ Ghi rõ phiên bản model trong cấu hình có review, thêm kiểm tra địn
 },
 {
   id: 'qz-ccap-143',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Models & Context] A company launches a Claude support assistant for Vietnamese customers, but the knowledge base is in English. Vietnamese answers read unnaturally and sometimes mistranslate product terms. Which two changes most improve answer quality? (Choose 2)',
   options: [
@@ -1716,7 +1716,7 @@ Lập bộ eval gồm câu hỏi thật từ khách hàng, chấm cả độ đ�
 },
 {
   id: 'qz-ccap-144',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Models & Context] A SaaS platform serves many tenants through one Claude integration. One tenant must not see another tenants documents in answers. Which design enforces this?',
   options: [
     'Send all tenants documents in one prompt and trust Claude to separate them',
@@ -1736,7 +1736,7 @@ Lập bộ eval gồm câu hỏi thật từ khách hàng, chấm cả độ đ�
 },
 {
   id: 'qz-ccap-145',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Models & Context] A RAG assistant over a product catalogue answers "What is the price of SKU-12345?" incorrectly. Vector search returns similar but wrong products, even though the exact SKU exists in the documents. Which improvement best addresses this?',
   options: [
     'Combine keyword search for exact identifiers with vector search, then merge the results (hybrid retrieval)',
@@ -1759,7 +1759,7 @@ Lập bộ eval gồm câu hỏi thật từ khách hàng, chấm cả độ đ�
 },
 {
   id: 'qz-ccap-146',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Operational Enablement] A company runs one Claude integration shared by five product teams. Finance wants to know how much each team spends on Claude, but the team only has the total monthly bill from the provider. Which change best supports per-team cost tracking?',
   options: [
     'Ask each team to estimate its own token usage from memory',
@@ -1790,7 +1790,7 @@ Ghi log toàn bộ nội dung request vào gateway làm log lớn, tốn lưu tr
 },
 {
   id: 'qz-ccap-147',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Operational Enablement] A document platform must label three million support tickets by next morning. The work is not needed in real time. The current design sends one synchronous Messages API call per ticket from a pool of web servers and keeps hitting rate limits. Which change best fits this workload?',
   options: [
     'Submit the work to the Message Batches API as an asynchronous batch for the lower-cost non-urgent path',
@@ -1822,7 +1822,7 @@ Batch vẫn cần xử lý idempotency (không xử lý trùng khi gửi lại m
 },
 {
   id: 'qz-ccap-148',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Operational Enablement] A customer-facing assistant answers simple FAQ questions twenty-four hours a day. Cost and speed matter more than deep reasoning. Which model class is the best fit?',
   options: [
     'The most capable model for every request, regardless of cost',
@@ -1853,7 +1853,7 @@ Chọn model lớn cho mọi tác vụ vì "an toàn hơn" là cách đắt đ�
 },
 {
   id: 'qz-ccap-149',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Operational Enablement] A summarisation service calls a large Claude model for every request. At peak time the API returns 529 overloaded for a growing share of calls, and the business still needs a summary. What is the best design?',
   options: [
     'Retry with backoff, then fall back to a smaller model in the same family, and degrade to a shorter summary rather than fail',
@@ -1886,7 +1886,7 @@ Thử lại ngay lập tức trong vòng lặp chặt chẽ sẽ làm tràn ng�
 },
 {
   id: 'qz-ccap-150',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Operational Enablement] A team is about to launch a Claude feature that writes policy summaries, and they have no measurements yet. What should they build first?',
   options: [
     'A dashboard of token usage and latency',
@@ -1917,7 +1917,7 @@ Chỉ theo dõi điểm trung bình che giấu việc chất lượng kém ở m
 },
 {
   id: 'qz-ccap-151',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Operational Enablement] A Claude-powered support assistant has run in pilot with one customer segment for six weeks. Quality metrics are stable. The product team wants to expand to all segments immediately. What is the safest next step?',
   options: [
     'Enable the assistant for all customers tomorrow since pilot metrics look good',
@@ -1948,7 +1948,7 @@ Không thiết lập ngưỡng dừng cho mỗi đợt: nếu tỉ lệ câu tr�
 },
 {
   id: 'qz-ccap-152',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Operational Enablement] A Claude assistant has been live for three months. Support agents report that some answers are outdated compared to the latest policy documents. How should the team establish a feedback loop?',
   options: [
     'Wait for customers to complain before making any changes',
@@ -1979,7 +1979,7 @@ Chỉ thu thập phản hồi mà không ai xem xét định kỳ thì nút thí
 },
 {
   id: 'qz-ccap-153',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Operational Enablement] A financial regulation requires that all Claude interactions be auditable. Which single approach is sufficient?',
   options: [
     'Add a system prompt saying "be audit-friendly"',
@@ -2011,7 +2011,7 @@ Chỉ ghi lại model name và độ dài output: hữu ích cho hiệu năng, n
 },
 {
   id: 'qz-ccap-154',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Operational Enablement] The system prompt of a support bot is edited almost weekly, and quality has been quietly degrading. Which practice best prevents silent regressions?',
   options: [
     'Keep prompts in version control, run a fixed evaluation set on every change, and promote only when quality metrics hold',
@@ -2042,7 +2042,7 @@ Prompt không có đánh giá giống như code không có test: bạn chỉ bi�
 },
 {
   id: 'qz-ccap-155',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Operational Enablement] A SaaS provider hosts two hundred customer tenants on one Claude integration. One heavy tenant sends ten times the average traffic and slows down everyone else. Which measure best protects the other tenants?',
   options: [
     'Use one API key for all tenants and add the tenant name to each prompt',
@@ -2073,7 +2073,7 @@ Không kiểm tra cách ly dữ liệu: mỗi khách hàng truy cập chéo ph�
 },
 {
   id: 'qz-ccap-156',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Operational Enablement] A project team built a Claude integration and is handing it over to the operations team. Which information is most important to transfer?',
   options: [
     'Only the source code and API key',
@@ -2104,7 +2104,7 @@ Chỉ chuyển giao mã nguồn mà không có runbook là giữ bí mật vận
 },
 {
   id: 'qz-ccap-157',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Operational Enablement] A platform team operates one Claude integration for thirty product teams. Finance wants to cut token spend, and SRE wants to stop one team from exhausting the shared quota. Which two measures help most? (Choose 2)',
   options: [
@@ -2138,7 +2138,7 @@ Tên team trong prompt không ngăn chặn việc dùng quá mức; chỉ có gi
 },
 {
   id: 'qz-ccap-158',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Operational Enablement] A Claude feature in production starts giving wrong answers that customers act on, right after a prompt change. Which two actions are most appropriate right away? (Choose 2)',
   options: [
@@ -2172,7 +2172,7 @@ Không giữ phiên bản prompt trước đó thì không thể quay lại nhan
 },
 {
   id: 'qz-ccap-159',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Operational Enablement] A Claude feature’s p95 latency jumps from two seconds to twelve seconds after a traffic increase, while most requests are still fast. Which two first actions are most useful? (Choose 2)',
   options: [
@@ -2205,7 +2205,7 @@ Chỉ xem trung bình toàn hệ thống che giấu việc một nhóm nhỏ yê
 },
 {
   id: 'qz-ccap-160',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Operational Enablement] A Claude agent can update customer records. A test showed it once attempted a write that needed a human decision. Which two changes most directly reduce the risk? (Choose 2)',
   options: [
@@ -2239,7 +2239,7 @@ Tin vào system prompt để ngăn chặn hành động nguy hiểm là hiểu l
 },
 {
   id: 'qz-ccap-381',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Enterprise Integration] A document platform processes 3 million invoices per month by publishing each one to a message queue; a worker calls Claude to extract fields and writes the result to the database. Occasionally a worker crashes after Claude returns but before the database write, so the message is redelivered and the invoice is processed twice. Which design best prevents duplicate side effects?',
   options: [
     'Increase the worker timeout so crashes are less likely',
@@ -2262,7 +2262,7 @@ Queue kiểu at-least-once (giao ít nhất một lần) luôn có thể giao l�
 },
 {
   id: 'qz-ccap-382',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Enterprise Integration] An order service emits an event for every order; a consumer calls Claude to classify the order and then charges a payment. The team needs exactly-once business effect even though the broker is at-least-once. Which two patterns best achieve this? (Choose 2)',
   options: [
@@ -2287,7 +2287,7 @@ Queue kiểu at-least-once (giao ít nhất một lần) luôn có thể giao l�
 },
 {
   id: 'qz-ccap-383',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Enterprise Integration] A bank runs on AWS and must call Claude from inside its VPC without exposing long-lived API keys and without sending traffic over the public internet. Which approach best meets these constraints?',
   options: [
     'Store the Anthropic API key in an environment variable and call the public endpoint',
@@ -2310,7 +2310,7 @@ IAM role cấp quyền tạm thời cho compute (không có secret dài hạn đ
 },
 {
   id: 'qz-ccap-384',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Enterprise Integration] A support app streams Claude responses to the browser, but the API gateway in front buffers the whole response before forwarding, so the user sees nothing for 20 seconds. Which change best restores token-by-token streaming?',
   options: [
     'Increase the gateway idle timeout',
@@ -2333,7 +2333,7 @@ Streaming chỉ có ý nghĩa khi từng chunk được đẩy ngay tới client
 },
 {
   id: 'qz-ccap-385',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Enterprise Integration] A media company must summarise 5 million archived articles by the end of the quarter. The work is not urgent and the main goal is the lowest cost. Which API is the best fit?',
   options: [
     'Messages API called synchronously in a tight loop',
@@ -2356,7 +2356,7 @@ Message Batches API (bó yêu cầu) nhận cả lô, xử lý nền và trả k
 },
 {
   id: 'qz-ccap-386',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Enterprise Integration] Thirty product teams share one Claude gateway. Finance needs cost per team and the platform team needs to enforce per-team quotas. Which two changes best enable this? (Choose 2)',
   options: [
@@ -2381,7 +2381,7 @@ Message Batches API (bó yêu cầu) nhận cả lô, xử lý nền và trả k
 },
 {
   id: 'qz-ccap-387',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Enterprise Integration] An ERP only speaks XML over SOAP, but a new Claude feature needs JSON in and JSON out. The team does not want to rewrite the ERP. Which pattern best isolates the mismatch?',
   options: [
     'Rewrite the ERP so it emits JSON',
@@ -2404,7 +2404,7 @@ Anti-corruption layer là lớp trung gian giữ cho mô hình của hệ thốn
 },
 {
   id: 'qz-ccap-388',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Enterprise Integration] A single user request triggers three independent Claude calls that the current code runs one after another, and p99 latency is 12 seconds. The three calls do not depend on each other. Which change most directly reduces latency?',
   options: [
     'Run the three calls in parallel and combine the results',
@@ -2427,7 +2427,7 @@ Nếu mỗi call mất khoảng 4 giây và chạy tuần tự thì tổng ~12 g
 },
 {
   id: 'qz-ccap-389',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Enterprise Integration] A platform team wants to send 5 percent of production traffic to a new model version while keeping 95 percent on the current one, and roll back instantly if the error rate rises. Where is the safest place to implement this split?',
   options: [
     'In the client application code of every product team',
@@ -2450,7 +2450,7 @@ Gateway là điểm điều khiển tập trung: đặt trọng số 5/95, theo 
 },
 {
   id: 'qz-ccap-390',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Enterprise Integration] A platform team is defining the contract that every product team must follow when calling the internal Claude gateway. Which three elements make the contract robust? (Choose 3)',
   options: [
@@ -2474,7 +2474,7 @@ Gateway là điểm điều khiển tập trung: đặt trọng số 5/95, theo 
 },
 {
   id: 'qz-ccap-391',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Solution Design] A multi-tenant SaaS stores documents of every tenant in one shared vector index. A tenant must never receive chunks that belong to another tenant. Which design best enforces isolation?',
   options: [
     'Rely on the model to ignore chunks of other tenants',
@@ -2497,7 +2497,7 @@ Cách ly phải được thực thi ở tầng dữ liệu, không phải bằng
 },
 {
   id: 'qz-ccap-392',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Solution Design] An agent must complete a five-step task that calls several tools. The team wants reliable completion without the agent looping forever. Which design is best?',
   options: [
     'Give the agent one giant prompt and no step limit',
@@ -2520,7 +2520,7 @@ Cách ly phải được thực thi ở tầng dữ liệu, không phải bằng
 },
 {
   id: 'qz-ccap-393',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Solution Design] A long-running agent keeps exceeding the context window as it reads files and keeps the full transcript. Which two techniques best keep it within budget? (Choose 2)',
   options: [
@@ -2545,7 +2545,7 @@ Cách ly phải được thực thi ở tầng dữ liệu, không phải bằng
 },
 {
   id: 'qz-ccap-394',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Solution Design] A RAG assistant gives outdated answers because the knowledge base is re-indexed only once a year while policies change every month. Which change best fixes the root cause?',
   options: [
     'Increase the number of retrieved chunks',
@@ -2568,7 +2568,7 @@ RAG chỉ tốt bằng kho dữ liệu của nó. Re-index theo sự kiện (khi
 },
 {
   id: 'qz-ccap-395',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Solution Design] A legal assistant must give answers with citations that a lawyer can verify in the source. Which design best ensures the citations are trustworthy?',
   options: [
     'Ask the model to invent plausible citation titles',
@@ -2591,7 +2591,7 @@ Citation đáng tin phải truy vết được về nguồn. Bằng cách giữ 
 },
 {
   id: 'qz-ccap-396',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Solution Design] A customer-facing assistant must stay useful when the primary Claude model is temporarily unavailable. Which design best provides graceful degradation?',
   options: [
     'Return a 500 error to every user',
@@ -2614,7 +2614,7 @@ Khi model chính lỗi, hệ thống vẫn phục vụ ở mức thấp hơn tha
 },
 {
   id: 'qz-ccap-397',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Solution Design] A domain assistant must reduce confident wrong answers. Which two design choices most directly help? (Choose 2)',
   options: [
@@ -2639,7 +2639,7 @@ Khi model chính lỗi, hệ thống vẫn phục vụ ở mức thấp hơn tha
 },
 {
   id: 'qz-ccap-398',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Solution Design] An assistant can approve refunds above a threshold. The company wants a human-in-the-loop for high-value actions. Which design is best?',
   options: [
     'Let the model approve any amount on its own',
@@ -2662,7 +2662,7 @@ Với hành động rủi ro cao, thêm bước người phê duyệt và log qu
 },
 {
   id: 'qz-ccap-399',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Eval & Optimization] A team is about to launch a Claude feature and has no quality measurements yet. What should they do first?',
   options: [
     'Launch to all users and rely on complaints',
@@ -2685,7 +2685,7 @@ Không đo thì không cải thiện. Golden set (bộ "vàng") đại diện + 
 },
 {
   id: 'qz-ccap-400',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Eval & Optimization] A team builds an automated eval that runs after every prompt change. Which two practices make the results trustworthy? (Choose 2)',
   options: [
@@ -2710,7 +2710,7 @@ Không đo thì không cải thiện. Golden set (bộ "vàng") đại diện + 
 },
 {
   id: 'qz-ccap-401',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Eval & Optimization] A team must estimate cost per request before launch. Each request sends about 1,000 input tokens and receives about 500 output tokens. What is the most reliable way to estimate?',
   options: [
     'Guess from the monthly bill',
@@ -2733,7 +2733,7 @@ Nhà cung cấp tính tiền theo token vào và token ra với đơn giá khác
 },
 {
   id: 'qz-ccap-402',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Eval & Optimization] A Claude feature has high p95 latency mainly because responses are long. Which lever most directly reduces latency without changing the model?',
   options: [
     'Cap max_tokens and stream the response so the user sees output early',
@@ -2756,7 +2756,7 @@ Nhà cung cấp tính tiền theo token vào và token ra với đơn giá khác
 },
 {
   id: 'qz-ccap-403',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Eval & Optimization] A team uses prompt caching with a 5-minute TTL. When does the cache-miss rate spike the most?',
   options: [
     'When the cached prefix changes, such as right after a deploy or when the prefix has high cardinality',
@@ -2779,7 +2779,7 @@ Prompt caching chỉ hit khi phần đầu (prefix) giống hệt và còn trong
 },
 {
   id: 'qz-ccap-404',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Eval & Optimization] Executives want metrics that reflect business value, not just model internals. Which two metrics best show value? (Choose 2)',
   options: [
@@ -2804,7 +2804,7 @@ Prompt caching chỉ hit khi phần đầu (prefix) giống hệt và còn trong
 },
 {
   id: 'qz-ccap-405',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Eval & Optimization] A team wants to A/B test a model change on a high-traffic feature. Which approach is valid?',
   options: [
     'Randomly split traffic, fix the eval and guardrail metrics in advance, and compare over a full business cycle',
@@ -2827,7 +2827,7 @@ Chia ngẫu nhiên loại thiên lệch, guardrail (metric bảo vệ như lỗi
 },
 {
   id: 'qz-ccap-406',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Eval & Optimization] Sixty percent of requests are simple FAQs and forty percent are complex analysis. The team wants lower cost with minimal quality loss. Which approach is best?',
   options: [
     'Use one large model for everything',
@@ -2850,7 +2850,7 @@ Chia ngẫu nhiên loại thiên lệch, guardrail (metric bảo vệ như lỗi
 },
 {
   id: 'qz-ccap-407',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Governance & Risk] A company stores customer documents in a vector index and sends them to Claude for a RAG assistant. A customer exercises a GDPR right-to-erasure request. Which action is most complete?',
   options: [
     'Delete only the chat history',
@@ -2873,7 +2873,7 @@ Quyền được xoá (right to erasure) bao trùm mọi bản sao và dữ li�
 },
 {
   id: 'qz-ccap-408',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Governance & Risk] An agent can call internal tools such as refund, update address, and read orders. Which two controls best enforce least privilege? (Choose 2)',
   options: [
@@ -2898,7 +2898,7 @@ Quyền được xoá (right to erasure) bao trùm mọi bản sao và dữ li�
 },
 {
   id: 'qz-ccap-409',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Governance & Risk] A regulator asks the company to reproduce exactly what a Claude-based decision did on a given day. Which record is most essential?',
   options: [
     'An immutable log of the exact prompt, model id and version, parameters, retrieved context, and output for each decision',
@@ -2921,7 +2921,7 @@ Quyền được xoá (right to erasure) bao trùm mọi bản sao và dữ li�
 },
 {
   id: 'qz-ccap-410',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Governance & Risk] A company worries that Claude outputs could leak secrets. Which control best reduces data exfiltration through outputs?',
   options: [
     'Put secrets into the prompt so the model can redact them itself',
@@ -2944,7 +2944,7 @@ Phòng thủ theo lớp: (1) không nạp secret vào prompt nên model không c
 },
 {
   id: 'qz-ccap-411',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Governance & Risk] A governance team wants a concise artefact describing the intended use, limitations, and evaluation results of a Claude model for reviewers. Which artefact is this?',
   options: [
     'A load-balancer configuration',
@@ -2967,7 +2967,7 @@ Phòng thủ theo lớp: (1) không nạp secret vào prompt nên model không c
 },
 {
   id: 'qz-ccap-412',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Governance & Risk] A company uses Claude for automated loan decisions. Which two safeguards are most important for such high-stakes decisions? (Choose 2)',
   options: [
@@ -2992,7 +2992,7 @@ Phòng thủ theo lớp: (1) không nạp secret vào prompt nên model không c
 },
 {
   id: 'qz-ccap-413',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Models & Context] A team needs Claude to return valid JSON on every call for downstream parsing. Which approach is most reliable?',
   options: [
     'Ask for JSON in the prompt and hope for the best',
@@ -3015,7 +3015,7 @@ Structured outputs (đầu ra có cấu trúc) / tool use ràng buộc output th
 },
 {
   id: 'qz-ccap-414',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Models & Context] When using the extended thinking feature on supported Claude models (e.g., Claude 3.7 Sonnet with thinking enabled), which sampling parameters become incompatible and return HTTP 400 if included in the same request?',
   options: [
     'temperature, top_p, top_k',
@@ -3038,7 +3038,7 @@ Extended thinking thay thế cơ chế lấy mẫu bằng budget tư duy. Khi th
 },
 {
   id: 'qz-ccap-415',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Models & Context] Regarding the 200K-token context window and up to 128K max output of current Claude models (e.g., Claude 3.5/3.7 Sonnet, Opus 4), which two statements are correct? (Choose 2)',
   options: [
@@ -3063,7 +3063,7 @@ Extended thinking thay thế cơ chế lấy mẫu bằng budget tư duy. Khi th
 },
 {
   id: 'qz-ccap-416',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Models & Context] A streaming call returns stop_reason max_tokens and the JSON is cut off mid-way. What is the best handling?',
   options: [
     'Treat the truncated output as final',
@@ -3086,7 +3086,7 @@ max_tokens báo output bị cắt giữa chừng, không phải model đã xong.
 },
 {
   id: 'qz-ccap-417',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Models & Context] A company must classify 10 million short support tickets per month into a fixed set of categories. Cost and throughput matter most. Which model is the best default choice?',
   options: [
     'A top-tier large model for every ticket',
@@ -3109,7 +3109,7 @@ Phân loại vào tập nhãn cố định là việc đơn giản, lặp nhiề
 },
 {
   id: 'qz-ccap-418',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   q: '[Models & Context] Prompt caching has a 5-minute TTL and charges a write premium over the base input price. Which statement about the cost trade-off is correct?',
   options: [
     'The cache write premium is always worth it regardless of reuse',
@@ -3132,7 +3132,7 @@ Ghi cache có phụ phí (write premium), và TTL là 5 phút cố định. Như
 },
 {
   id: 'qz-ccap-419',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Models & Context] Which two are good prompt-engineering practices for reliable Claude outputs? (Choose 2)',
   options: [
@@ -3157,7 +3157,7 @@ Ghi cache có phụ phí (write premium), và TTL là 5 phút cố định. Như
 },
 {
   id: 'qz-ccap-420',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Models & Context] A team wants Claude to read photographed receipts and extract totals together with a text question. Which capability enables this?',
   options: [
     'Convert the image to CSV first, then send only text',
