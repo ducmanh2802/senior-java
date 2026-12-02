@@ -3148,6 +3148,487 @@ Một hệ thống hoá đơn (Spring Boot 3, Hibernate 6, Kotlin) dùng {{data 
 > Senior tip: entity là identity object cần mutable, không phải value object; lifecycle và auditing chỉ đáng tin trên instance managed — đọc trong transaction rồi mutate, đừng copy, và để DTO data class lo phần bất biến.`,
   follow: ['Vì sao {{save()}} trên instance detached lại gọi {{merge}} và trả instance khác?', 'Auditing cần những annotation và cấu hình nào để chạy?', 'Làm sao tách entity mutable và DTO bất biến mà không lặp code?'],
   tags: ['data class', 'JPA', 'Hibernate', 'lifecycle', 'auditing', 'merge', 'detached']
+},
+{
+  id: 'kotlin-057', topic: 'kotlin', level: 'senior',
+  q: 'Bạn tích hợp thư viện Java trả về {{Stream<Optional<T>>}} hoặc dùng {{Optional}} làm kiểu trả về. Null safety của Kotlin có bảo vệ bạn không, và bạn chuyển đổi sang kiểu Kotlin an toàn ({{Sequence<T?>}}, {{List<T>}}) ra sao để tránh NPE và {{NoSuchElementException}}?',
+  a: `**Tóm tắt:** Kotlin null safety **không** tự động bảo vệ khi gọi Java Stream/Optional vì chúng là object thường, không phải kiểu ngôn ngữ. {{Optional<T>}} từ Java nhìn Kotlin như {{Optional<T!>!}} (platform type), {{Stream<T>}} là {{Stream<T!>!}}. Việc gọi {{opt.get()}} hoặc {{stream.findFirst().get()}} khi rỗng ném {{NoSuchElementException}}; {{opt.orElse(null)}} trả null nhưng kiểu vẫn là platform type. Hãy chuyển đổi ngay ở ranh giới: {{opt.toKotlinNullable()}}, {{stream.toList()}}, {{stream.map(Optional::get).filterNotNull()}}.
+ 
+### 1. Vì sao Kotlin null safety không áp dụng
+Trong Java, {{Optional}} và {{Stream}} là class thư viện, không có ngữ pháp đặc biệt. Kotlin compiler không hiểu semantics của chúng, chỉ thấy các method trả về platform type. Do đó:
+- {{Optional<String>}} từ Java → Kotlin thấy {{Optional<String!>!}}: có thể null container, phần tử có thể null.
+- {{Stream<String>}} từ Java → Kotlin thấy {{Stream<String!>!}}: stream có thể null, phần tử có thể null.
+- {{opt.isPresent()}} trả {{Boolean}} (primitive) an toàn, nhưng {{opt.get()}} trả {{String!}}.
+- {{stream.findFirst()}} trả {{Optional<String!>!}}; gọi {{.get()}} trên optional rỗng ném {{NoSuchElementException}}.
+ 
+### 2. Chuyển đổi an toàn ở ranh giới
+~~~kotlin
+// Extension helper cho Optional
+fun <T> Optional<T>.toKotlin(): T? = if (isPresent) get() else null
+ 
+// Optional đơn lẻ
+val name: String? = javaOpt.toKotlin()
+val safeName = name?.trim()
+ 
+// Optional trong Stream: lọc rỗng rồi lấy giá trị
+val names: List<String> = javaStream
+    .map { it.toKotlin() }     // Stream<String?> (có null cho optional rỗng)
+    .filterNotNull()           // loại null
+    .toList()                  // List<String> an toàn
+ 
+// findFirst an toàn
+val first: String? = javaStream
+    .map { it.toKotlin() }
+    .filterNotNull()
+    .firstOrNull()
+ 
+// orElse/orElseGet: chỉ dùng khi đã chắc chắn non-null sau chuyển đổi
+val fallback = javaOpt.toKotlin() ?: "default"
+~~~
+ 
+### 3. Các pattern cần tránh
+- {{opt.orElse(null)}}: trả null nhưng kiểu platform type {{String!}}; gán vào {{val s: String = opt.orElse(null)}} vẫn nổ NPE khi mở hộp.
+- {{opt.orElseThrow()}}: ném exception nếu rỗng; Kotlin không bắt buộc try-catch, dễ bị bỏ sót.
+- {{stream.findFirst().get()}}: hai lỗi có thể xảy ra — stream null, hoặc optional rỗng.
+- Truyền {{Optional}} thẳng vào domain: domain Kotlin nên dùng {{T?}} chứ không phải {{Optional<T>}}.
+ 
+### 4. Java {{OptionalInt}}/{{OptionalLong}}/{{OptionalDouble}}
+Chúng không phải generic {{Optional<T>}}, không có {{map}}/{{flatMap}}. Chuyển đổi:
+~~~kotlin
+val age: Int? = if (javaOptionalInt.isPresent) javaOptionalInt.getAsInt() else null
+// hoặc đơn giản:
+val age = javaOptionalInt.orElse(-1) // nếu -1 là sentinel hợp lệ
+~~~
+ 
+### 5. Pitfall production
+- Thư viện Java trả {{Stream}} null thay vì empty stream: thêm {{javaStream ?: Stream.empty()}} ở adapter.
+- {{Optional}} lồng nhau ({{Optional<Optional<T>>}}): dùng {{flatMap}} để làm phẳng một cấp.
+- {{Stream}} parallel từ Java: chuyển sang Kotlin {{Sequence}} hoặc {{List}} trước khi xử lý để tránh race condition trên shared state.
+- Gọi {{Optional.get()}} trong code Kotlin: static analysis (detekt) có rule cấm pattern này.
+ 
+### 6. Ví dụ đời thực
+Một service Kotlin gọi SDK Java của đối tác logistics: {{client.getTrackingEvents(orderId)}} trả {{Stream<Optional<TrackingEvent>>}}. Team viết:
+~~~kotlin
+val events = client.getTrackingEvents(orderId)
+    .map { it.get() }  // NPE khi optional rỗng
+    .filter { it.status == "DELIVERED" }
+    .toList()
+~~~
+- **Triệu chứng:** đợt cao điểm, 1.2% request ném {{NoSuchElementException}} tại {{it.get()}}. Log chỉ thấy stack trace trong service Kotlin, không thấy SDK trả gì.
+- **Điều tra:** bật debug log SDK, thấy một số carrier không cung cấp tracking event cho đơn vừa tạo → SDK trả {{Optional.empty()}} trong stream. Kotlin {{it.get()}} ném exception.
+- **Nguyên nhân gốc:** team tin Kotlin null safety bảo vệ, nhưng {{Optional}} là object thường, {{get()}} không bị compiler cấm.
+- **Cách xử lý:** viết extension {{Optional.toKotlin()}}, chuyển đổi ngay ở adapter: {{client.getTrackingEvents(orderId)?.map(Optional::toKotlin).filterNotNull().toList() ?? emptyList()}}. Thêm contract test với fixture stream chứa optional rỗng.
+- **Kết quả:** exception biến mất, dashboard tracking hiển thị "Chưa có sự kiện" thay vì 500.
+ 
+### 7. Trả lời mẫu khi phỏng vấn
+"Optional và Stream của Java là class thư viện, không phải kiểu ngôn ngữ, nên Kotlin compiler không hiểu semantics của chúng. Optional<String> từ Java là platform type Optional<String!>!, gọi get() khi rỗng ném NoSuchElementException, null safety Kotlin không can thiệp. Tôi xử lý bằng extension Optional.toKotlin() chuyển sang T? ngay ở ranh giới, dùng filterNotNull() cho stream, và không bao giờ gọi get() hay orElseThrow() trực tiếp trong domain. Domain Kotlin chỉ dùng T? và List<T>. Trong dự án logistics, SDK trả Stream<Optional<Event>> có optional rỗng cho đơn mới; map { it.get() } gây 1.2% request lỗi 500; chuyển sang toKotlin() + filterNotNull() đã dứt điểm."
+ 
+> Senior tip: coi Optional và Stream từ Java như "hộp đen" có thể chứa null hoặc rỗng; mở hộp một lần duy nhất ở adapter, chuyển sang T?/List<T>, và viết contract test cho cả trường hợp rỗng/null.`,
+ 
+  follow: ['Optional.orElse(null) khác orElseGet(null) ra sao khi Java trả null?', 'Bạn xử lý Stream từ Java có thể null thế nào?', 'Khi nào nên giữ Optional trong API Kotlin public cho Java caller?'],
+  tags: ['null safety', 'Optional', 'Stream', 'Java interop', 'platform types']
+},
+{
+  id: 'kotlin-058', topic: 'kotlin', level: 'lead',
+  q: 'Java 21+ giới thiệu StructuredTaskScope (preview) cho virtual thread: so sánh với coroutineScope/supervisorScope của Kotlin, và khi nào bạn chọn StructuredTaskScope thay vì coroutine trong codebase Spring Boot 3 lai Java/Kotlin?',
+  a: `**Tóm tắt:** StructuredTaskScope là API preview của Java (từ JDK 21, cần --enable-preview, chưa ổn định) mang structured concurrency cho virtual thread: scope cha chờ con, hủy cha thì hủy con, lỗi một con có thể hủy anh em (ShutdownOnFailure) hoặc tiếp tục (ShutdownOnSuccess). CoroutineScope của Kotlin cũng làm tương tự nhưng gắn với coroutine (suspend function), không phải thread. Chọn StructuredTaskScope khi codebase chủ yếu **Java blocking**, muốn dùng virtual thread mà **không** viết suspend; chọn coroutine khi đã dùng Kotlin/Flow và cần cancellation tự động, async/await, Flow.
+ 
+### 1. Hai mô hình structured concurrency
+| Tiêu chí | CoroutineScope (Kotlin) | StructuredTaskScope (Java) |
+|---|---|---|
+| Đơn vị chạy | Coroutine (continuation) | Virtual Thread (JVM thread) |
+| Cú pháp | {{coroutineScope + async}} | {{StructuredTaskScope.open + fork + join}} |
+| Hủy tác vụ | {{CancellationException}} qua continuation | {{Thread.interrupt()}} virtual thread |
+| Lỗi một con | Hủy anh em (coroutineScope) / cô lập (supervisorScope) | {{ShutdownOnFailure}} / {{ShutdownOnSuccess}} / tuỳ chỉnh |
+| Kết quả | {{Deferred<T>.await()}} | {{Subtask<T>.get()}} (ném exception nếu thất bại) |
+| Exception handling | try/catch quanh await | try/catch quanh join/get |
+| Interop | Kotlin-first, bridge CompletableFuture | Java-first, gọi được từ Kotlin qua interop |
+ 
+### 2. Cơ chế StructuredTaskScope
+~~~java
+// Java 21+ preview (cần --enable-preview)
+record Result(String user, List<Order> orders) {}
+ 
+try (var scope = StructuredTaskScope.open()) {  // ShutdownOnFailure mặc định
+    Subtask<String> userTask = scope.fork(() -> userClient.fetch(userId));
+    Subtask<List<Order>> ordersTask = scope.fork(() -> orderClient.recent(userId));
+    scope.join();           // chờ tất cả, ném exception nếu một task thất bại
+    scope.throwIfFailed();  // ném exception gốc nếu có
+    return new Result(userTask.get(), ordersTask.get());
+}
+~~~
+ 
+Với {{ShutdownOnSuccess}}: scope dừng ngay khi một task thành công, hữu ích cho racing (ví dụ thử nhiều cache server).
+ 
+### 3. Gọi từ Kotlin
+Kotlin có thể dùng StructuredTaskScope nhờ interop:
+~~~kotlin
+@OptIn(ExperimentalPreviewApi::class)
+suspend fun fetchDashboard(userId: String): Dashboard = withContext(Dispatchers.IO) {
+    StructuredTaskScope.open().use { scope ->
+        val user = scope.fork { userClient.fetch(userId) }
+        val orders = scope.fork { orderClient.recent(userId) }
+        scope.join()
+        scope.throwIfFailed()
+        Dashboard(user.get(), orders.get())
+    }
+}
+~~~
+Lưu ý: StructuredTaskScope **blocking** ({{join()}} chờ thread), nên gọi từ coroutine phải đẩy sang {{Dispatchers.IO}} hoặc virtual thread dispatcher. Không dùng trên {{Dispatchers.Default}}.
+ 
+### 4. Khi nào chọn cái nào
+**Chọn StructuredTaskScope khi:**
+- Codebase chủ yếu Java, dùng JDBC/RestTemplate blocking, muốn structured concurrency **không** rewrite sang suspend.
+- Team không rành coroutine, muốn API quen thuộc (try-with-resources, fork/join).
+- Cần racing pattern (ShutdownOnSuccess) cho fallback/cache.
+- Muốn virtual thread stack trace quen thuộc trong thread dump/JFR.
+ 
+**Chọn CoroutineScope khi:**
+- Codebase Kotlin, đã dùng Flow/suspend, cần cancellation tự động truyền xuống child.
+- Cần {{async}}/{{await}} kết hợp nhiều lời gọi suspend, {{select}}, {{Channel}}, {{Flow}}.
+- Cần {{supervisorScope}} cho widget độc lập (dashboard).
+- Testing với {{runTest}} (virtual time) quan trọng.
+ 
+### 5. Bẫy khi trộn
+- Gọi StructuredTaskScope.blocking từ coroutine trên {{Dispatchers.Default}} → starvation.
+- Coroutine child không tự hủy khi StructuredTaskScope scope cha hủy (hai hệ thống tách biệt).
+- Virtual thread fork trong StructuredTaskScope **không** kế thừa CoroutineContext (MDC, security) — phải tự bridge.
+- {{StructuredTaskScope}} preview API có thể đổi giữa các JDK; pin version và test upgrade.
+ 
+### 6. Pitfall production
+- Quên {{scope.throwIfFailed()}} sau {{join()}} → exception bị nuốt, task thất bại im lặng.
+- Dùng {{ShutdownOnFailure}} mặc định cho racing pattern (cần ShutdownOnSuccess).
+- Fork quá nhiều task (nghìn) mà không bulkhead → cạn virtual thread / carrier thread.
+- Exception trong task bị wrap thành {{ExecutionException}}; {{throwIfFailed()}} unwrap gốc.
+ 
+### 7. Ví dụ đời thực
+Một API gateway Spring Boot 3.2 (codebase Java 17, đang nâng JDK 21) gọi 3 service nội bộ song song. Team chưa muốn rewrite sang Kotlin coroutine.
+- **Trước:** dùng {{CompletableFuture.allOf()}} — exception handling rối, không có structured concurrency, leak task khi client ngắt kết nối.
+- **Chuyển sang StructuredTaskScope (JDK 21 preview):**
+~~~java
+@GetMapping("/dashboard/{userId}")
+public Dashboard get(@PathVariable String userId) {
+    try (var scope = StructuredTaskScope.<Object>open()) {
+        Subtask<User> u = scope.fork(() -> userClient.get(userId));
+        Subtask<List<Order>> o = scope.fork(() -> orderClient.recent(userId));
+        Subtask<Profile> p = scope.fork(() -> profileClient.get(userId));
+        scope.join();
+        scope.throwIfFailed();
+        return new Dashboard(u.get(), o.get(), p.get());
+    }
+}
+~~~
+- **Kết quả:** client ngắt kết nối → request scope thoát → virtual thread bị interrupt → 3 task con đều hủy → không leak connection/thread. p99 ổn định 300ms (trước 450ms do leak). Team không cần học coroutine, dùng try-with-resources quen thuộc.
+ 
+### 8. Trả lời mẫu khi phỏng vấn
+"StructuredTaskScope là API Java 21+ mang structured concurrency cho virtual thread: fork task, join chờ tất cả, throwIfFailed ném lỗi. CoroutineScope của Kotlin cũng làm tương tự nhưng gắn với coroutine (suspend), dùng CancellationException. Tôi chọn StructuredTaskScope khi codebase Java blocking, team không rành coroutine, muốn API try-with-resources quen thuộc và virtual thread stack trace dễ debug. Chọn coroutine khi đã dùng Kotlin/Flow, cần cancellation tự động, async/await, Flow, supervisorScope, và test runTest virtual time. Bẫy lớn: trộn hai hệ thống trong cùng request — coroutine child không hủy khi StructuredTaskScope scope cha thoát, và ngược lại. Luôn chọn một mô hình cho một ranh giới request."
+ 
+> Senior tip: StructuredTaskScope + virtual thread là lựa chọn thực dụng cho codebase Java legacy muốn structured concurrency mà không rewrite. Nhưng nếu team đã mạnh Kotlin, coroutine vẫn linh hoạt hơn nhờ Flow, Channel, select, và virtual time testing.`,
+ 
+  follow: ['StructuredTaskScope.throwIfFailed() unwrap exception như thế nào?', 'Bạn bulkhead (giới hạn concurrency) cho StructuredTaskScope thế nào?', 'Khi nào dùng ShutdownOnSuccess thay vì ShutdownOnFailure?'],
+  tags: ['StructuredTaskScope', 'virtual thread', 'coroutine', 'structured concurrency', 'Java 21', 'Spring Boot 3']
+},
+{
+  id: 'kotlin-059', topic: 'kotlin', level: 'senior',
+  q: 'Bạn dùng {{@JvmInline value class}} làm thành phần {{@EmbeddedId}} (composite key) hoặc {{@Id}} đơn lẻ cho JPA entity trong Hibernate 6. Các cạm bẫy boxing, equality, constructor binding và migration từ {{@IdClass}} là gì?',
+  a: `**Tóm tắt:** Value class ({{@JvmInline}}) cho JPA id/embedded id mang lại type safety compile-time (không lẫn {{UserId}} vào {{OrderId}}), nhưng ở runtime bị **boxing** khi vào generic/collection, Hibernate 6 cần **constructor binding** (một constructor, tên tham số trong bytecode qua {{javaParameters=true}}), và {{equals}}/{{hashCode}} của value class so sánh giá trị bên trong — đúng cho composite key. Migration từ {{@IdClass}} cần đổi mapping và query.
+ 
+### 1. Value class cho @Id đơn lẻ
+~~~kotlin
+@JvmInline value class UserId(val value: UUID)
+ 
+@Entity
+open class User(
+    @Id var id: UserId? = null,   // Hibernate 6 hỗ trợ value class id
+    var email: String
+)
+~~~
+- **Ưu:** {{UserId}} khác {{OrderId}} ở compile-time; constructor {{UserId(uuid)}} validate UUID format.
+- **Nhược:** Khi đưa vào {{List<UserId>}} hoặc {{Map<UserId, User>}} bị **boxing** (tạo object wrapper) → mất hiệu năng so với {{UUID}} thuần. Hibernate 6.2+ hỗ trợ tốt, nhưng phiên bản cũ có thể yêu cầu {{@Column(columnDefinition = "uuid")}}.
+- **Query:** JPQL {{select u from User u where u.id = :id}} binding parameter {{UserId}} hoạt động; native query cần cast.
+ 
+### 2. Value class cho @EmbeddedId (composite key)
+~~~kotlin
+@JvmInline value class BranchCode(val value: String)
+@JvmInline value class SequenceNo(val value: Long)
+ 
+@Embeddable
+data class TransactionId(          // data class immutable, constructor binding
+    @Column(name = "branch_code") val branchCode: BranchCode,
+    @Column(name = "seq_no") val sequenceNo: SequenceNo
+) {
+    // No-arg constructor cho Hibernate (nếu dùng field access)
+    private constructor() : this(BranchCode(""), SequenceNo(0))
+}
+ 
+@Entity
+@IdClass(TransactionId::class)    // hoặc @EmbeddedId trên field id
+open class Transaction(
+    @Id var branchCode: BranchCode? = null,
+    @Id var sequenceNo: SequenceNo? = null
+) {
+    var amount: BigDecimal = BigDecimal.ZERO
+    @Version var version: Long = 0
+ 
+    override fun equals(o: Any?) = o is Transaction && branchCode == o.branchCode && sequenceNo == o.sequenceNo
+    override fun hashCode() = 31 * branchCode.hashCode() + sequenceNo.hashCode()
+}
+~~~
+- **Constructor binding:** Hibernate 6 dùng constructor {{TransactionId(branchCode, sequenceNo)}}; cần {{javaParameters=true}} (Spring Boot Gradle plugin tự bật) để tên tham số vào bytecode.
+- **No-arg constructor:** Nếu Hibernate dùng field access ({{@Access(AccessType.FIELD)}}) cần no-arg; data class không thể có no-arg public → khai báo {{private constructor()}} với giá trị dummy.
+- **Equals/hashCode:** data class sinh so sánh {{branchCode}} và {{sequenceNo}} (giá trị value class) — đúng cho composite key bất biến.
+- **Boxing:** {{List<TransactionId>}} bị boxing; nếu path hiệu năng kryty, cân nhắc dùng {{@IdClass}} với component type nguyên thuỷ.
+ 
+### 3. Migration từ @IdClass sang value class
+Trước ({{@IdClass}} với type nguyên thuỷ):
+~~~kotlin
+@Entity
+@IdClass(TransactionId::class)
+open class Transaction(
+    @Id var branchCode: String? = null,
+    @Id var sequenceNo: Long? = null
+) { ... }
+ 
+data class TransactionId(val branchCode: String, val sequenceNo: Long) // data class component type nguyên thuỷ
+~~~
+Sau (value class):
+- Đổi component type thành value class → **thay đổi schema mapping** (column type không đổi, nhưng parameter binding đổi).
+- JPQL {{where t.branchCode = :code}} giờ binding {{BranchCode}} thay vì {{String}}.
+- Native query {{where branch_code = ?}} vẫn hoạt động, nhưng parameter binding từ Spring Data repository method cần đổi signature.
+- Cần chạy migration test toàn bộ repository method và query tùy chỉnh.
+ 
+### 4. Cạm bẫy production
+- **Boxing trong hot path:** {{Map<UserId, CacheEntry>}} với 100k entry → 100k wrapper object. Nếu quan trọng, dùng {{@IdClass}} với type nguyên thuỷ hoặc cache key là {{String}}/{{Long}}.
+- **Hibernate version:** Hibernate < 6.2 hỗ trợ value class id hạn chế; cần nâng cấp hoặc dùng {{AttributeConverter}}.
+- **Jackson serialization:** value class id serialize thành giá trị bên trong ({{"userId": "uuid-string"}}), deserialization cần {{@JsonCreator}} hoặc module Kotlin hỗ trợ.
+- **Schema generation:** {{hibernate.hbm2ddl.auto=create}} sinh column type đúng (UUID, VARCHAR, BIGINT), nhưng value class wrapper không ảnh hưởng DDL.
+- **equals/hashCode trong entity:** Entity dùng {{@IdClass(TransactionId::class)}} mà {{TransactionId}} là value class → entity equals/hashCode nên delegate sang id component (như ví dụ trên).
+ 
+### 5. Bảng so sánh lựa chọn id
+| Loại id | Type safety | Boxing | Hibernate support | Phù hợp |
+|---|---|---|---|---|
+| Nguyên thuỷ (Long, String) | Thấp | Không | Tuyệt vời | High-throughput, legacy |
+| {{@IdClass}} data class component nguyên thuỷ | Trung bình | Không | Tốt | Composite key, hiệu năng quan trọng |
+| {{@JvmInline value class}} | Cao | Có (generic/collection) | 6.2+ tốt | Type safety quan trọng, domain-driven |
+| {{@EmbeddedId}} data class value class | Cao | Có | 6.2+ tốt | Composite key muốn gom thành một object |
+ 
+### 6. Ví dụ đời thực
+Hệ thống ngân hàng (Spring Boot 3, Hibernate 6.4, PostgreSQL) migration {{TransactionId}} từ {{@IdClass(String, Long)}} sang value class {{BranchCode}}, {{SequenceNo}}.
+- **Mục đích:** ngăn chặn bug truyền nhầm {{branchCode}} vào chỗ {{sequenceNo}} (cùng kiểu String/Long trước đó).
+- **Triệu chứng migration:** 3 repository method custom {{@Query}} binding parameter sai kiểu (truyền {{String}} thay vì {{BranchCode}}), 2 native query cần cast.
+- **Cách xử lý:** (1) đổi signature repository method nhận value class; (2) thêm {{@JsonCreator}} cho value class để Jackson deserialize; (3) viết contract test cho mọi repository method; (4) benchmark {{Map<TransactionId, ...>}} thấy overhead ~15% allocation do boxing, chấp nhận vì bug type safety giảm 100%.
+- **Kết quả:** compile-time bắt được 4 chỗ truyền nhầm id trong codebase; runtime zero regression sau 2 tuần canary.
+ 
+### 7. Trả lời mẫu khi phỏng vấn
+"Value class với @JvmInline cho JPA id mang lại type safety compile-time: UserId không gán được cho OrderId. Nhưng bị boxing khi vào generic/collection, nên path hiệu năng kryty cần cân nhắc. Hibernate 6.2+ hỗ trợ value class id tốt qua constructor binding (cần javaParameters=true). Composite key dùng @EmbeddedId data class chứa value class: equals/hashCode đúng value semantics, cần private no-arg constructor cho field access. Migration từ @IdClass cần đổi repository signature, query binding, và test toàn bộ. Trong dự án ngân hàng, chuyển TransactionId sang value class bắt được 4 bug truyền nhầm id lúc compile, overhead boxing ~15% chấp nhận được."
+ 
+> Senior tip: bắt đầu value class id từ **aggregate root** quan trọng nhất (UserId, OrderId, TransactionId) nơi bug truyền nhầm tốn đắt; cho các entity phụ ít truy cập, nguyên thuỷ hoặc @IdClass vẫn ổn.`,
+ 
+  follow: ['Value class id với @GeneratedValue (UUID generator) cấu hình thế nào?', 'Hibernate AttributeConverter cho value class id khác @JvmInline ra sao?', 'Khi nào nên dùng @IdClass data class thay vì @EmbeddedId value class?'],
+  tags: ['value class', 'JPA', 'Hibernate', '@EmbeddedId', '@IdClass', 'composite key', '@JvmInline', 'boxing']
+},
+{
+  id: 'kotlin-060',
+  topic: 'kotlin',
+  level: 'senior',
+  q: 'Kotlin gọi Java method trả về mảng ({{T[]}}) hoặc nhận {{varargs}} mà không có chú thích nullability: phần tử mảng có thể null không, tính hiệp biến của mảng Java gây lỗi gì, và bạn xử lý ở ranh giới thế nào?',
+  a: `**Tóm tắt:** Mảng Java trả về là platform type {{Array<T!>!}}: compiler không biết chính mảng có null không và cũng không biết từng phần tử có null không, nên {{Array<String>}} từ Java vẫn có thể chứa phần tử null. Ngoài ra mảng Java **hiệp biến** (một {{String[]}} có thể coi là {{Object[]}}), nên gán phần tử sai kiểu vào mảng kiểu cha sẽ ném {{ArrayStoreException}} lúc chạy. Hãy coi phần tử là nullable, lọc hoặc sao chép ngay ở ranh giới, và đừng dựa vào tính hiệp biến của mảng.
+
+### Mảng Java là platform type
+Khi Java method khai báo {{String[] getTags()}} không có annotation, Kotlin thấy kiểu {{Array<String!>!}}: tham chiếu mảng có thể null (platform type), còn kiểu phần tử {{String}} được hiểu là non-null theo khai báo Java. Nhưng JVM không ép nullability của phần tử mảng: một mảng Java hoàn toàn có thể chứa phần tử null. Nếu Kotlin tin non-null rồi gọi {{it.trim()}} trên phần tử, NPE nổ tại chỗ dùng chứ không phải tại ranh giới — khó truy vết hơn nhiều so với kiểm tra ngay khi nhận mảng.
+
+### Vì sao mảng Java hiệp biến và gây ArrayStoreException
+Mảng Java giữ thông tin kiểu phần tử ở runtime (khác generic bị xóa kiểu — type erasure). Nhờ giữ kiểu thật, JVM kiểm tra được phần tử có hợp kiểu không. Ví dụ {{String[] s = new String[1]; Object[] o = s; o[0] = Integer.valueOf(1);}} biên dịch được (vì {{String[]}} là {{Object[]}}), nhưng lúc chạy ném {{ArrayStoreException}} vì Integer không phải String. Kotlin cũng cho phép gán {{Array<String>}} sang {{Array<Any>}} theo tính hiệp biến, nên mã trông an toàn nhưng vẫn có thể nổ khi lưu phần tử sai kiểu. Generic thì **không** hiệp biến: {{List<String>}} không gán được sang {{List<Any>}}.
+
+### Mã minh hoạ xử lý an toàn
+~~~kotlin
+// Java: String[] getTags() không có annotation nullability
+val raw: Array<String?> = javaClient.getTags()   // coi phần tử là nullable
+
+// Sai: tin non-null
+val n = raw[0].length             // NPE nếu phần tử đầu là null
+
+// Đúng: lọc null ngay ở ranh giới
+val tags: List<String> = javaClient.getTags()
+    .filterNotNull()
+    .map { it.trim() }
+
+// Varargs Java: void log(String... msgs) -> Kotlin thấy log(msgs: Array<String!>!)
+javaClient.log(*tags.toTypedArray())            // spread operator * để truyền mảng
+~~~
+
+### Varargs và mảng
+Java {{void log(String... msgs)}} nhìn từ Kotlin là {{log(msgs: Array<String!>!): Unit}}. Muốn truyền một mảng sẵn có phải dùng toán tử trải (spread) {{*arr}}; quên dấu {{*}} sẽ không biên dịch hoặc truyền sai đối số. Phần tử varargs cũng có thể null nếu phía Java không kiểm soát, nên đừng giả định mọi phần tử hợp lệ.
+
+### Bảng lựa chọn
+| Nhu cầu | Kiểu nên dùng |
+|---|---|
+| Danh sách thêm/bớt phần tử | {{List<T>}} của Kotlin |
+| Tương tác API Java cần mảng | {{Array<T?>}} ở ranh giới, lọc null |
+| Kích thước cố định, hiệu năng | {{Array<T>}} nhưng phải chặn null |
+| Truyền mảng vào varargs Java | {{*arr}} (spread) |
+
+### Pitfall production
+- {{Array<String>}} từ Java chứa null → NPE muộn trong domain.
+- Dựa vào hiệp biến mảng để "đọc/ghi linh hoạt" → {{ArrayStoreException}}.
+- Quên spread {{*}} khi gọi varargs → lỗi biên dịch hoặc truyền sai.
+- Mảng mutable từ Java có thể bị sửa sau khi truyền sang Kotlin; sao chép bằng {{.toList()}} nếu cần bất biến.
+
+### Ví dụ đời thực
+Một hệ thống đặt hàng (Spring Boot 3, Kotlin 1.9) gọi SDK Java {{client.getCouponCodes(orderId)}} trả {{String[]}} không annotation. Team viết {{codes.forEach}} rồi gọi {{it.uppercase()}} trên từng phần tử.
+- **Triệu chứng:** đợt khuyến mãi 09:00–09:40 có 860 lỗi {{NullPointerException}} tại CouponService.kt:51, tỷ lệ 500 API {{POST /checkout}} tăng từ 0,2% lên 3,1% (khoảng 700 đơn/giờ bị ảnh hưởng), dashboard doanh thu theo giờ giảm 10% so với cùng khung hôm trước.
+- **Điều tra:** tìm log theo {{requestId}} trong hệ thống log tập trung (ELK) thấy stack trace NPE khi {{it.uppercase()}} trên phần tử null; metric {{http_server_requests_seconds_count}} với label status="500" đỉnh cùng thời điểm; dữ liệu đơn "không áp mã" khiến SDK trả mảng có phần tử null.
+- **Nguyên nhân gốc:** Kotlin coi phần tử {{String}} là non-null theo khai báo Java, nhưng JVM không ép nullability của phần tử mảng; null đi sâu vào code Kotlin và nổ tại điểm dùng, không phải tại ranh giới.
+- **Cách xử lý:** (1) khai báo {{val codes: Array<String?> = client.getCouponCodes(id)}}; (2) tại adapter: {{codes.filterNotNull()}} rồi {{map}} gọi {{uppercase()}}; (3) thêm {{@Nullable}} type-use phía Java; (4) contract test với fixture mảng chứa phần tử null.
+- **Kết quả đo được:** sau deploy, NPE liên quan mã giảm về 0 trong 14 ngày theo dõi, tỷ lệ 500 của {{/checkout}} về 0,2%, dashboard doanh thu hoạt động bình thường.
+
+### Trả lời mẫu khi phỏng vấn
+"Mảng Java trả về là platform type: compiler không biết mảng có null không và cũng không biết từng phần tử có null không, nên Array<String> từ Java vẫn có thể chứa phần tử null, và NPE nổ ở chỗ dùng chứ không phải ranh giới. Ngoài ra mảng Java hiệp biến: String[] có thể coi là Object[], nên gán phần tử sai kiểu vào mảng kiểu cha sẽ ném ArrayStoreException lúc chạy — khác generic bị xóa kiểu. Tôi xử lý ngay ở ranh giới: coi phần tử là nullable, dùng filterNotNull hoặc mapNotNull để loại null, sao chép sang List Kotlin read-only trước khi vào domain, và không dựa vào tính hiệp biến của mảng. Với varargs Java, tôi dùng toán tử trải * để truyền mảng và nhớ phần tử varargs cũng có thể null. Tôi viết contract test với fixture mảng chứa null để bắt lỗi sớm. Trong dự án đặt hàng, SDK trả String[] có phần tử null cho đơn không áp mã, gây 3,1% request 500; lọc null ở adapter đã dứt điểm."
+> Senior tip: coi mọi mảng từ Java là có thể chứa phần tử null cho đến khi có chú thích type-use đáng tin và test thực tế; xử lý null ở adapter một lần, đừng để null lan vào domain.`,
+
+  follow: ['Tính hiệp biến của mảng Java khác generic invariant ở điểm nào?', 'Bạn truyền mảng Kotlin vào varargs Java thế nào cho đúng?', 'Khi nào nên đổi mảng Java sang List Kotlin thay vì giữ mảng?'],
+  tags: ['null safety', 'platform types', 'Java arrays', 'varargs', 'ArrayStoreException']
+},
+{
+  id: 'kotlin-061',
+  topic: 'kotlin',
+  level: 'lead',
+  q: 'Trong Spring Boot 3, bạn fan-out sang N downstream (DB, HTTP) bằng coroutine hoặc virtual thread. Hai mô hình giới hạn concurrency và giải phóng tài nguyên khi lỗi/hủy khác nhau thế nào, và bạn tính bulkhead ra sao?',
+  a: `**Tóm tắt:** Bulkhead (ngăn cách) là giới hạn số tác vụ được phép chạm một downstream, để một downstream chậm không làm cạn tài nguyên chung. Coroutine giới hạn bằng {{Semaphore}}/{{limitedParallelism}} và structured concurrency **tự hủy** các con khi scope cha hủy; virtual thread giới hạn bằng {{Semaphore}} quanh {{ExecutorService}} và phải **chủ động interrupt** + {{try-with-resources}} để nhả tài nguyên. Cả hai đều bị chặn bởi DB pool: hãy tính bulkhead từ công thức HikariCP {{connections = (số lõi × 2) + số đĩa quay}} thay vì để mặc định dispatcher quyết định.
+
+### 1. Vì sao cần bulkhead
+Nếu 500 request đồng thời cùng gọi một dịch vụ thanh toán chậm, và không giới hạn, mỗi request giữ một connection DB + một HTTP connection trong lúc chờ. Dịch vụ thanh toán chậm 5 giây → 500 connection bị giữ → DB pool cạn → mọi request khác (kể cả không liên quan) đứng chờ. Bulkhead đặt trần cho từng downstream: ví dụ tối đa 20 lời gọi song song tới thanh toán, phần dư xếp hàng nhanh hoặc bị từ chối sớm (fail fast), nhờ đó thảm họa khoanh vùng.
+
+### 2. Coroutine: giới hạn và hủy
+Coroutine dùng {{Semaphore}} hoặc {{limitedParallelism(n)}} để chặn số nhánh chạy song song; khi scope cha bị hủy (client ngắt, timeout), structured concurrency gửi {{CancellationException}} tới mọi con, và khối {{finally}} của chúng chạy để nhả permit/đóng tài nguyên. Lưu ý: cleanup bắt buộc nên bọc {{withContext(NonCancellable)}} vì scope đang hủy không cho suspend tiếp.
+~~~kotlin
+suspend fun <T> fanOut(items: List<T>): List<R> = coroutineScope {
+    val gate = Semaphore(20)                       // bulkhead 20 cho downstream
+    items.map { item ->
+        async {
+            gate.withPermit {                        // tự nhả khi xong hoặc hủy
+                try { call(item) }
+                finally { /* đóng tài nguyên nếu cần */ }
+            }
+        }
+    }.awaitAll()
+}
+~~~
+
+### 3. Virtual thread: giới hạn và dọn dẹp
+Virtual thread không có structured concurrency mặc định (trừ khi dùng {{StructuredTaskScope}}). Bạn tự đặt {{Semaphore}} quanh executor, và khi request kết thúc phải {{interrupt}} các virtual thread còn chạy + dùng {{try-with-resources}} để đóng connection/stream. Vì không có cơ chế hủy tự động, một blocking JDBC call không phản hồi interrupt sẽ chạy đến cùng và giữ connection — đây là điểm yếu chí mạng so với coroutine.
+~~~java
+var executor = Executors.newVirtualThreadPerTaskExecutor();
+var gate = new Semaphore(20);                        // bulkhead 20
+try (executor) {
+    for (Item it : items) {
+        executor.submit(() -> {
+            gate.acquire();
+            try { call(it); } finally { gate.release(); }
+        });
+    }
+}   // đóng executor: chờ hoặc interrupt các virtual thread còn lại
+~~~
+
+### 4. Tính bulkhead từ DB pool
+HikariCP khuyến nghị công thức kinh nghiệm: {{connections = (số lõi CPU × 2) + số đĩa quay hiệu dụng}}. Ví dụ máy 8 lõi, 1 đĩa SSD → {{8 × 2 + 1 = 17}} connection, làm tròn 17–20. Bulkhead cho nhánh gọi DB nên bằng đúng con số này (hoặc nhỏ hơn nếu nhiều service chia sẻ DB), không phải 64 (mặc định {{Dispatchers.IO}}) hay vài nghìn (virtual thread). Bulkhead cho HTTP thì tính từ rate limit và latency mục tiêu của downstream (Little's law: {{concurrency = throughput × latency}}).
+
+### 5. Bảng so sánh
+| Tiêu chí | Coroutine | Virtual thread |
+|---|---|---|
+| Giới hạn | {{Semaphore}}/{{limitedParallelism}} | {{Semaphore}} quanh executor |
+| Hủy khi scope/request kết thúc | Tự động (structured) | Thủ công (interrupt) |
+| Nhả permit | {{finally}} khi hủy | {{finally}} khi xong/interrupt |
+| Blocking không phản hồi hủy | Vẫn giữ thread tới cùng | Vẫn giữ connection tới cùng |
+| Tính bulkhead | Từ DB pool / rate limit | Từ DB pool / rate limit |
+
+### 6. Pitfall production
+- Để mặc định {{Dispatchers.IO}} (64) hoặc virtual thread (vô hạn) quyết định concurrency → cạn DB pool.
+- Coroutine bắt {{CancellationException}} rồi trả kết quả → permit không nhả, request đã hủy vẫn chạy.
+- Virtual thread blocking không phản hồi interrupt → connection rò rỉ cho tới khi query xong.
+- Tăng bulkhead mà không tăng DB pool → chỉ dời chỗ nghẽn.
+
+### 7. Ví dụ đời thực
+Một API tổng hợp hồ sơ (Spring Boot 3.2, Kotlin, coroutine) gọi 3 downstream song song, không bulkhead. Một ngày dịch vụ {{risk}} chậm từ 120ms lên 6 giây.
+- **Triệu chứng:** p95 từ 320ms lên 9 giây, {{hikaricp.connections.pending}} trung bình 240, {{hikaricp.connections.active}} chạm 20/20 liên tục; 4% request 503 do timeout.
+- **Điều tra:** thread dump cho thấy hàng trăm coroutine chờ connection; metric HikariCP active=20 pending=240; downstream {{risk}} là nút thắt giữ connection trong 6 giây.
+- **Nguyên nhân gốc:** không có bulkhead cho từng downstream; 500 request đồng thời cùng giữ 20 connection DB trong lúc chờ {{risk}}.
+- **Cách xử lý:** đặt {{Semaphore(20)}} cho client DB (khớp công thức 8 lõi → 17–20), {{Semaphore(10)}} cho {{risk}}, timeout 2 giây; tăng HikariCP lên 25; đo lại.
+- **Kết quả đo được:** p95 về 380ms, pending về dưới 5, {{risk}} chậm chỉ làm chậm nhánh của nó; không còn 503 dây chuyền. Nếu dùng virtual thread, vẫn phải đặt cùng bulkhead và thêm interrupt — lợi ích nằm ở capacity, không ở mô hình chạy.
+
+### Trả lời mẫu khi phỏng vấn
+"Bulkhead là trần concurrency cho từng downstream để một chỗ chậm không làm cạn tài nguyên chung. Coroutine giới hạn bằng Semaphore hoặc limitedParallelism, và structured concurrency tự hủy các con khi scope cha hủy, permit nhả trong finally — nên cleanup nên bọc NonCancellable. Virtual thread không có structured concurrency mặc định, tôi tự đặt Semaphore quanh executor và phải interrupt các thread còn lại khi request kết thúc; một blocking JDBC không phản hồi interrupt vẫn giữ connection tới cùng. Cả hai đều bị chặn bởi DB pool, nên tôi tính bulkhead từ công thức HikariCP connections = số lõi × 2 + số đĩa quay, ví dụ 8 lõi thành 17–20, chứ không để mặc định 64 của Dispatchers.IO quyết định. Với HTTP tôi dùng Little's law concurrency = throughput × latency. Trong dự án thật, thiếu bulkhead khiến một downstream chậm 6 giây làm pending connection lên 240 và 4% request 503; đặt bulkhead 20 cho DB và 10 cho downstream đã dứt điểm. Kết luận: mô hình chạy không thay thế capacity."
+> Senior tip: bulkhead là con số được review cùng capacity của downstream, không phải giá trị mặc định của dispatcher; 20 cho DB 20 connection thường ổn định hơn 64 thread IO tranh nhau vài connection.`,
+
+  follow: ['Little\'s law dùng để tính bulkhead HTTP thế nào?', 'Cleanup trong coroutine khi bị hủy cần lưu ý gì về NonCancellable?', 'Virtual thread blocking không phản hồi interrupt thì xử lý ra sao?'],
+  tags: ['coroutine', 'virtual thread', 'bulkhead', 'backpressure', 'HikariCP', 'Spring Boot 3']
+},
+{
+  id: 'kotlin-062',
+  topic: 'kotlin',
+  level: 'senior',
+  q: 'Bạn dùng {{data class}} làm JPA entity có quan hệ hai chiều {{@OneToMany}}/{{@ManyToOne}}. {{toString()}}/{{equals()}} sinh tự động gây {{StackOverflowError}} khi log, và {{PersistentSet}} dùng {{equals}}/{{hashCode}} của phần tử nên field mutable làm hỏng {{orphanRemoval}}. Vì sao và bạn thiết kế thế nào?',
+  a: `**Tóm tắt:** Data class sinh {{toString}}/{{equals}}/{{hashCode}} trên mọi property; với quan hệ hai chiều, {{toString}} của cha in con, {{toString}} của con in cha → đệ quy vô hạn → {{StackOverflowError}} khi log. {{equals}} cũng đệ quy qua collection hai chiều. Ngoài ra Hibernate dùng {{equals}}/{{hashCode}} của phần tử cho {{PersistentSet}} ({{@OneToMany Set}}), nên data class với field mutable làm {{hashCode}} đổi sau khi thêm/sửa → {{set.remove()}}/{{contains()}} hỏng, {{orphanRemoval}} không xoá được orphan hoặc thêm trùng. Hãy dùng class thường, {{toString}} chỉ in business key, {{equals}}/{{hashCode}} theo id/business key bất biến, và không đưa collection lazy vào.
+
+### 1. toString đệ quy
+Data class {{toString}} in tất cả property, kể cả collection. Với {{Order.items}} và {{Item.order}} trỏ lẫn nhau: {{order.toString()}} → in {{items}} → gọi {{item.toString()}} → in {{order}} → gọi lại {{order.toString()}} … vô hạn tới khi JVM ném {{StackOverflowError}}. Chỉ cần một dòng {{log.info("order=$order")}} trong transaction là đủ làm sập request.
+
+### 2. equals đệ quy và proxy
+Tương tự, {{equals}} của data class so sánh cả collection hai chiều → đệ quy. Thêm nữa, Hibernate tạo proxy subclass cho lazy loading; {{equals}} của data class dùng {{other is Order}} (đúng với proxy) nhưng {{canEqual}} sinh tự động kiểm tra kiểu chính xác, dễ cho kết quả bất đối xứng với proxy, làm {{Set}} hành xử sai.
+
+### 3. PersistentSet và orphanRemoval
+{{@OneToMany Set}} được Hibernate bọc bằng {{PersistentSet}} — một {{Set}} dùng {{equals}}/{{hashCode}} của phần tử để định vị. Nếu entity là data class và một field tham gia {{equals}} bị đổi (ví dụ {{status}}), {{hashCode}} đổi → {{set.remove(child)}} không tìm thấy child, {{orphanRemoval=true}} không xoá orphan; hoặc thêm cùng một child hai lần vì {{contains}} trả false. Đây là lỗi production kinh điển: orphan tích tụ, bảng con phình, khoá ngoại trỏ tới bản ghi "ma".
+
+### 4. Thiết kế an toàn
+~~~kotlin
+@Entity
+open class Order protected constructor() {
+    @Id @GeneratedValue var id: Long? = null
+    lateinit var code: String                       // business key bất biến
+    @OneToMany(mappedBy = "order", orphanRemoval = true)
+    var items: MutableList<Item> = mutableListOf()
+
+    override fun equals(o: Any?) =
+        this === o || (o is Order && code == o.code) // chỉ business key
+    override fun hashCode() = code.hashCode()
+    override fun toString() = "Order(code=$code)"    // KHÔNG in items
 }
 
+@Entity
+open class Item protected constructor() {
+    @Id @GeneratedValue var id: Long? = null
+    var name: String = ""
+    @ManyToOne(fetch = FetchType.LAZY) lateinit var order: Order  // không in trong toString
+    override fun toString() = "Item(name=$name)"     // KHÔNG in order
+}
+~~~
+
+### 5. Bảng so sánh
+| Cách | toString | equals/hashCode | Rủi ro |
+|---|---|---|---|
+| Data class entity | In mọi property | Mọi property | StackOverflow, orphan hỏng |
+| Class thường + business key | Chỉ business key | Business key bất biến | An toàn |
+| Class thường + id | Chỉ id | Theo id (xử lý null) | Entity mới chưa có identity |
+
+### 6. Pitfall production
+- {{log.info("$entity")}} trong transaction với quan hệ hai chiều → StackOverflowError.
+- Đổi field mutable tham gia equals → entity "mất" khỏi PersistentSet, orphanRemoval không xoá.
+- {{toString}} chạm collection lazy → LazyInitializationException khi log ngoài transaction.
+- {{equals}} dùng {{getClass()}} == → sai với proxy; dùng {{other is Order}} hoặc {{Hibernate.getClass}}.
+
+### 7. Ví dụ đời thực
+Một hệ thống bán hàng (Spring Boot 3, Hibernate 6, Kotlin) dùng {{data class Order(val id, val code, var status, val items: List<Item>)}} và {{data class Item(..., val order: Order)}}.
+- **Triệu chứng:** khi log đơn hàng lúc cao điểm, 2% request 500 với {{StackOverflowError}} (1024 stack frames); đồng thời bảng {{order_items}} phình 18% số orphan trong 1 tuần, {{orphanRemoval}} không xoá.
+- **Điềuva:** heap dump thấy chuỗi {{toString}} lặp {{Order->Item->Order}}; điều tra {{PersistentSet}} thấy {{status}} (field mutable) tham gia {{equals}} → sau khi đổi status, {{hashCode}} đổi, {{set.remove(item)}} trả false, orphan không bị xoá.
+- **Nguyên nhân gốc:** (1) data class {{toString}}/{{equals}} đệ quy qua quan hệ hai chiều; (2) field mutable {{status}} tham gia equals/hashCode làm hỏng định vị phần tử trong PersistentSet.
+- **Cách xử lý:** đổi sang class thường {{open}}, {{toString}} chỉ in {{code}}/{{name}}, {{equals}}/{{hashCode}} theo business key bất biến, {{@ManyToOne}} lazy và không in trong toString; thêm test persist → đổi status → xoá item → kiểm tra orphan biến mất.
+- **Kết quả đo được:** StackOverflowError về 0, orphan không còn tích tụ (kiểm tra đếm orphan = 0 sau 1 tuần), p95 endpoint ổn định dưới 220ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Data class sinh toString, equals, hashCode trên mọi property, nên với quan hệ hai chiều OneToMany/ManyToOne, toString của cha in con và con in cha → đệ quy vô hạn → StackOverflowError chỉ khi log. equals cũng đệ quy tương tự. Ngoài ra Hibernate bọc Set bằng PersistentSet, dùng equals/hashCode của phần tử để định vị; nếu entity là data class và một field mutable tham gia equals, đổi field làm hashCode đổi, set.remove/contains hỏng, orphanRemoval không xoá orphan hoặc thêm trùng. Tôi thiết kế entity là class thường open, toString chỉ in business key hoặc id, equals/hashCode theo business key bất biến, không đưa collection lazy vào, ManyToOne để lazy và không in trong toString. Tôi viết test persist rồi đổi field rồi xoá con để kiểm tra orphan biến mất. Trong dự án bán hàng, data class hai chiều gây 2% request 500 StackOverflow và orphan phình 18%; chuyển sang class thường đã dứt điểm cả hai."
+> Senior tip: entity là identity object cần mutable, không phải value object; tách DTO data class cho API, còn entity dùng class thường với toString/equals chỉ theo business key bất biến và không chạm quan hệ hai chiều.`,
+
+  follow: ['Vì sao equals dùng getClass() == lại sai với Hibernate proxy?', 'orphanRemoval=true khác @OneToMany(orphanRemoval) với clear() thế nào?', 'Làm sao test orphanRemoval hoạt động đúng?'],
+  tags: ['data class', 'JPA', 'Hibernate', 'toString', 'equals', 'hashCode', 'orphanRemoval', 'StackOverflowError']
+}
 );
