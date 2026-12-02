@@ -1,6 +1,6 @@
 # Kiểm tra năng lực đầu vào (`#/assess`)
 
-Task: T3052. Files: `js/views/assess.js`, `css/views/assess.css`, `js/data/assess.js` (config only),
+Task: T3052 (level mix: T3138). Files: `js/views/assess.js`, `css/views/assess.css`, `js/data/assess.js` (config only),
 `scripts/check-assess.js` (wired into `scripts/validate.js`). No AI call.
 
 ## Flow
@@ -29,18 +29,30 @@ plan (or inviting to take the test); the dashboard shows a compact card "Lộ tr
 - For each area: take items round-robin over `area.topics` until `area.count`; at most `maxMultiPerArea` "(Chọn N)"
   items per area; if still short, the same over `area.fallback`. An item is never used twice.
 - Options are shuffled with the same PRNG; the whole list is shuffled at the end (areas interleave).
-- Quiz items carry no level field today, so difficulty is not balanced. If a `level` field is ever added to quiz
-  items, mix it inside `take()`.
+- **Level mix** (T3138): quiz items may carry `level: 'mid'|'senior'|'lead'` (AGENTS.md §4; suggestions from
+  `node scripts/tag-quiz-level.js`). When some item of the area's `topics` has a level, `take()` fills the area's
+  slots from `ASSESS.levelMix` in order (`['mid', 'senior', 'lead', …]`: count 3 = 1 mid + 1 senior + 1 lead,
+  count 2 = 1 mid + 1 senior), each slot taking the first unused item of that level, rotating over the topics.
+  Slots with no item of that level are filled round-robin with **untagged** items first, then any remaining item;
+  the same then runs over `fallback` if still short. `maxMultiPerArea` still applies.
+- When no item of the area's topics has a level, selection is exactly the original round-robin: same seed, same
+  test (the level code consumes no random numbers).
 
 ## Scoring
 
 - Item credit: single answer = 1 if correct, else 0. Multi answer = `max(0, (right picks − wrong picks) / answers)`.
   Skipped = 0.
-- Area score = `round(100 × mean credit)` over that area's items.
+- Area score = `round(100 × Σ weight × credit / Σ weight)` over that area's items, weight from
+  `ASSESS.levelWeight` (`mid 1 · senior 1.5 · lead 2`), untagged items weigh 1 (so without levels it is the plain mean).
+- `levelAcc` = % credit on the senior-tagged and on the lead-tagged items, each kept only when at least
+  `levels.minLevelItems` (3) such items were asked.
 - Overall = weighted mean of area scores (`area.weight`, default 1; `arch` has 1.2).
 - Level estimate (thresholds in `ASSESS.levels`):
   - `lead` if overall ≥ `levels.lead` (78) **and** area `arch` ≥ `levels.leadArch` (70)
   - `senior` if overall ≥ `levels.senior` (58)
+  - Hard-item gate (only when `levelAcc` has the level): `lead` also needs `levelAcc.lead` ≥ `levels.leadItems` (50)
+    and `levelAcc.senior` ≥ `levels.seniorItems` (50); `senior` also needs `levelAcc.senior` ≥ `levels.seniorItems`.
+    A high score made of easy items therefore does not read as lead.
   - else `mid`
 - Strengths: area ≥ `strongAt` (75). Weaknesses: area < `weakBelow` (50).
 - The profile does not change the score; it is shown next to the estimate ("bạn tự đánh giá … · mục tiêu …").
@@ -81,8 +93,8 @@ areas use `plan.untestedScore` (50). With "chung", `gap = 100 − score`.
 
 ```json
 {
-  "history": [{ "at": 0, "seed": 0, "seconds": 0, "profile": {}, "answers": [{ "id": "qz-…", "area": "core", "picks": [2], "credit": 1 }],
-                "scores": { "core": 67 }, "overall": 61, "level": "senior", "company": "momo" }],
+  "history": [{ "at": 0, "seed": 0, "seconds": 0, "profile": {}, "answers": [{ "id": "qz-…", "area": "core", "level": "senior", "picks": [2], "credit": 1 }],
+                "scores": { "core": 67 }, "overall": 61, "level": "senior", "levelAcc": { "senior": 67, "lead": 33 }, "company": "momo" }],
   "plan": { "companyId": "momo", "companyName": "MoMo", "createdAt": 0, "profile": {}, "hours": 8, "timeline": 16,
             "totalMinutes": 0, "needHours": 0, "stages": [{ "id": "path-01", "mode": "full", "why": "", "score": 40, "inFocus": true, "rank": 0 }],
             "weeks": [{ "n": 1, "m": 470, "over": false, "items": [{ "k": "lesson|questions|review|quiz", "id": "…", "t": "title", "m": 25, "st": "path-01" }] }] },
@@ -91,11 +103,15 @@ areas use `plan.untestedScore` (50). With "chung", `gap = 100 − score`.
 ```
 
 History keeps the 10 newest attempts (newest first); `picks` are indexes into the item's original `options`.
+`answers[].level` and `levelAcc` exist only when the test had tagged items; re-planning from history passes the
+saved `levelAcc` to `summarize` so the level estimate stays the same.
 `company` of the newest entry is set when a plan is saved. Finishing a test also logs one `quiz` activity.
 
 ## Checks
 
 - `node scripts/check-assess.js` (also run by `scripts/validate.js`): area ids, topic/fallback ids exist, each area
-  has ≥ `count` quiz items, total 15–40 questions, thresholds ordered, plan settings in range, optional stages exist.
-- Pure helpers are exposed as `App.assess` (`buildTest`, `score`, `summarize`, `gaps`, `buildPlan`, `currentWeek`)
+  has ≥ `count` quiz items, total 15–40 questions, thresholds ordered, plan settings in range, optional stages exist,
+  `levelMix`/`levelWeight`/`levels.*Items` valid. Warnings (also shown by `validate.js`): no quiz item has a level
+  yet, or an area's `topics` have no senior- or no lead-tagged item (the mix cannot separate those levels there).
+- Pure helpers are exposed as `App.assess` (`buildTest`, `score`, `summarize`, `itemWeight`, `gaps`, `buildPlan`, `currentWeek`)
   for Node checks with `scripts/browser-shim.js`.

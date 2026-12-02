@@ -151,8 +151,9 @@ for (const z of sandbox.window.QUIZ || []) {
     if (!Number.isInteger(z.answer) || z.answer < 0 || z.answer > 3) err(f, `${id}: answer phải là 0..3`);
   }
   if (!z.explain) err(f, `${id}: thiếu explain`);
+  if (z.level !== undefined && !LEVELS.has(z.level)) err(f, `${id}: level chỉ được là mid|senior|lead hoặc không có`);
   checkMarkup(f, id, 'q', z.q); checkMarkup(f, id, 'explain', z.explain);
-  const allowed = new Set(['id', 'topic', 'q', 'options', 'answer', 'explain', 'multi', '__file']);
+  const allowed = new Set(['id', 'topic', 'level', 'q', 'options', 'answer', 'explain', 'multi', '__file']);
   Object.keys(z).forEach(k => { if (!allowed.has(k)) err(f, `${id}: field lạ "${k}"`); });
 }
 
@@ -690,6 +691,7 @@ for (const g of sandbox.window.GLOSSARY || []) {
 {
   const as = require('./check-assess.js')();
   as.errors.forEach(m => err('assess', m));
+  (as.warnings || []).forEach(m => warn('assess', m));
 }
 
 // ---- Học đầu tư (#/invest, admin-only): js/data/invest.js, checked by scripts/check-invest.js (docs/INVEST.md) ----

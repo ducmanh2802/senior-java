@@ -16,6 +16,11 @@ window.ASSESS = {
   version: 1,
   minutes: 20,               // suggested duration; the timer is shown but never stops the test
   maxMultiPerArea: 1,        // at most this many "(Chọn N)" items per area: keeps the test fast
+  // Quiz items may carry level mid|senior|lead (AGENTS.md section 4). When an area's pool has tagged items, its
+  // slots ask for these levels in order (count 3 → 1 mid + 1 senior + 1 lead); a slot with no item of that level
+  // is filled by any remaining item (untagged first come first). No tagged items → selection exactly as before.
+  levelMix: ['mid', 'senior', 'lead', 'senior', 'mid', 'senior'],
+  levelWeight: { mid: 1, senior: 1.5, lead: 2 },   // credit weight in the area score; untagged items weigh 1
   areas: [
     { id: 'core', name: 'Java core & Modern Java', en: 'Core & modern Java', icon: '☕', topics: ['core', 'modern'], fallback: ['primer'], count: 3 },
     { id: 'collections', name: 'Collections', en: 'Collections', icon: '🗂️', topics: ['collections'], fallback: ['core'], count: 3 },
@@ -30,9 +35,10 @@ window.ASSESS = {
   ],
   // Overall score = weighted mean of area scores (0–100). Level estimate (checked in this order):
   //   lead   : overall >= levels.lead   AND area 'arch' >= levels.leadArch
-  //   senior : overall >= levels.senior
+  //            AND (lead-tagged items answered >= levels.leadItems %, checked only when >= levels.minLevelItems were asked)
+  //   senior : overall >= levels.senior AND (senior-tagged items >= levels.seniorItems %, same minimum)
   //   mid    : otherwise
-  levels: { senior: 58, lead: 78, leadArch: 70 },
+  levels: { senior: 58, lead: 78, leadArch: 70, seniorItems: 50, leadItems: 50, minLevelItems: 3 },
   strongAt: 75,              // area >= strongAt  → "điểm mạnh"
   weakBelow: 50,             // area <  weakBelow → "cần cải thiện"
   plan: {

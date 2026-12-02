@@ -134,12 +134,16 @@
     });
     Object.keys(byTopic).forEach(t => { byTopic[t] = sshuffle(byTopic[t], r); });
     const used = new Set(), out = [];
+    const mix = Array.isArray(C.levelMix) && C.levelMix.length ? C.levelMix : ['mid', 'senior', 'lead'];
     C.areas.forEach(area => {
       const want = area.count || 3, maxMulti = C.maxMultiPerArea == null ? 1 : C.maxMultiPerArea;
       let multi = 0;
       const picked = [];
-      const take = topics => {
-        const queues = topics.map(t => (byTopic[t] || []).filter(q => !used.has(q.id)));
+      const accept = q => { if (q.multi === true) multi++; used.add(q.id); picked.push(q); };
+      const okMulti = q => !(q.multi === true && multi >= maxMulti);
+      // Round-robin over topics (the original selection). `filter` limits it to some items (tagged-level fill).
+      const roundRobin = (topics, filter) => {
+        const queues = topics.map(t => (byTopic[t] || []).filter(q => !used.has(q.id) && (!filter || filter(q))));
         let progress = true;
         while (picked.length < want && progress) {
           progress = false;
@@ -148,13 +152,29 @@
             while (qs.length) {
               const q = qs.shift();
               if (used.has(q.id)) continue;
-              if (q.multi === true && multi >= maxMulti) continue;
-              if (q.multi === true) multi++;
-              used.add(q.id); picked.push(q); progress = true;
+              if (!okMulti(q)) continue;
+              accept(q); progress = true;
               break;
             }
           }
         }
+      };
+      // Level mix (only when some item of these topics has a level): one slot per entry of levelMix, each filled
+      // with an item of that level, rotating over topics; unfilled slots take untagged items, then any item.
+      const take = topics => {
+        const tagged = topics.some(t => (byTopic[t] || []).some(q => LEVEL_IDS.indexOf(q.level) >= 0));
+        if (!tagged) { roundRobin(topics); return; }
+        let ti = 0;
+        mix.slice(0, want).forEach(lv => {
+          if (picked.length >= want) return;
+          for (let k = 0; k < topics.length; k++) {
+            const t = topics[(ti + k) % topics.length];
+            const q = (byTopic[t] || []).find(x => !used.has(x.id) && x.level === lv && okMulti(x));
+            if (q) { accept(q); ti = (ti + k + 1) % topics.length; return; }
+          }
+        });
+        if (picked.length < want) roundRobin(topics, q => LEVEL_IDS.indexOf(q.level) < 0);
+        if (picked.length < want) roundRobin(topics);
       };
       take(area.topics || []);
       if (picked.length < want) take(area.fallback || []);
@@ -177,27 +197,46 @@
     return Math.max(0, (right - (picks.length - right)) / item.answers.length);
   }
 
-  /** Area scores 0–100, weighted overall, level estimate, strengths/weaknesses. */
+  /** Weight of an item in its area score: by quiz level (levelWeight), untagged = 1. */
+  function itemWeight(q) {
+    const W = cfg().levelWeight || {};
+    return q && LEVEL_IDS.indexOf(q.level) >= 0 && W[q.level] > 0 ? W[q.level] : 1;
+  }
+  /** Area scores 0–100 (credit weighted by item level), weighted overall, level estimate, strengths/weaknesses.
+   *  levelAcc = % credit on the senior-/lead-tagged items, kept only when at least levels.minLevelItems were asked. */
   function score(items, picks) {
-    const sum = {}, cnt = {};
+    const sum = {}, cnt = {}, lvSum = {}, lvCnt = {};
     items.forEach((it, i) => {
-      sum[it.area] = (sum[it.area] || 0) + credit(it, picks[i]);
-      cnt[it.area] = (cnt[it.area] || 0) + 1;
+      const c = credit(it, picks[i]), w = itemWeight(it.q);
+      sum[it.area] = (sum[it.area] || 0) + w * c;
+      cnt[it.area] = (cnt[it.area] || 0) + w;
+      const lv = it.q && it.q.level;
+      if (LEVEL_IDS.indexOf(lv) >= 0) { lvSum[lv] = (lvSum[lv] || 0) + c; lvCnt[lv] = (lvCnt[lv] || 0) + 1; }
     });
     const scores = {};
     Object.keys(cnt).forEach(a => { scores[a] = Math.round((sum[a] / cnt[a]) * 100); });
-    return summarize(scores);
+    const L = cfg().levels || {}, minN = L.minLevelItems || 3;
+    let levelAcc = null;
+    ['senior', 'lead'].forEach(lv => {
+      if ((lvCnt[lv] || 0) >= minN) (levelAcc || (levelAcc = {}))[lv] = Math.round((lvSum[lv] / lvCnt[lv]) * 100);
+    });
+    return summarize(scores, levelAcc);
   }
-  function summarize(scores) {
+  function summarize(scores, levelAcc) {
     const C = cfg();
     let w = 0, tot = 0;
     C.areas.forEach(a => { if (scores[a.id] == null) return; const k = a.weight || 1; w += k; tot += k * scores[a.id]; });
     const overall = w ? Math.round(tot / w) : 0;
     const L = C.levels || {};
-    const level = overall >= L.lead && (scores.arch == null || scores.arch >= L.leadArch) ? 'lead' : overall >= L.senior ? 'senior' : 'mid';
+    // hard-item gate: only when the test had enough tagged items (levelAcc from score(), or saved in history)
+    const acc = levelAcc || {};
+    const passLead = acc.lead == null || acc.lead >= (L.leadItems == null ? 50 : L.leadItems);
+    const passSenior = acc.senior == null || acc.senior >= (L.seniorItems == null ? 50 : L.seniorItems);
+    const level = overall >= L.lead && (scores.arch == null || scores.arch >= L.leadArch) && passLead && passSenior ? 'lead'
+      : overall >= L.senior && passSenior ? 'senior' : 'mid';
     const tested = C.areas.filter(a => scores[a.id] != null);
     return {
-      scores, overall, level,
+      scores, overall, level, levelAcc: levelAcc || null,
       strengths: tested.filter(a => scores[a.id] >= C.strongAt).sort((x, y) => scores[y.id] - scores[x.id]).map(a => a.id),
       weaknesses: tested.filter(a => scores[a.id] < C.weakBelow).sort((x, y) => scores[x.id] - scores[y.id]).map(a => a.id),
     };
@@ -451,7 +490,8 @@
       const txt = list => list.map(k => mdInline(it.options[k].text)).join(' · ');
       return '<details class="card as-rev"><summary><span class="badge ' + (c >= 1 ? 'ok' : c > 0 ? 'warn' : 'bad') + '">' + (c >= 1 ? '✓' : c > 0 ? '½' : '✗') + '</span> ' +
         '<span class="as-rev-q">' + (i + 1) + '. ' + esc(String(it.q.q).replace(/\{\{|\}\}|\*\*/g, '').slice(0, 140)) + '</span>' +
-        (area ? ' <span class="badge">' + esc(areaName(area)) + '</span>' : '') + '</summary>' +
+        (area ? ' <span class="badge">' + esc(areaName(area)) + '</span>' : '') +
+        (LEVEL_IDS.indexOf(it.q.level) >= 0 ? ' <span class="badge">' + esc(levelLabel(it.q.level)) + '</span>' : '') + '</summary>' +
         '<div class="as-rev-body"><div class="md"' + (it.q.lang === 'en' ? ' lang="en"' : '') + '>' + App.md(it.q.q) + '</div>' +
         '<p class="small"><b>' + esc(tr('yourPick')) + '</b> ' + (picks.length ? txt(picks) : esc(tr('skipped'))) + '</p>' +
         '<p class="small"><b>' + esc(tr('correct')) + '</b> ' + txt(it.answers) + '</p>' +
@@ -589,11 +629,14 @@
     stopTimer();
     S.seconds = Math.floor((Date.now() - S.startedAt) / 1000);
     S.result = score(S.items, S.picks);
-    const answers = S.items.map((it, i) => ({ id: it.q.id, area: it.area,
-      picks: (S.picks[i] || []).map(k => it.options[k].orig), credit: Math.round(credit(it, S.picks[i]) * 100) / 100 }));
+    const answers = S.items.map((it, i) => Object.assign({ id: it.q.id, area: it.area,
+      picks: (S.picks[i] || []).map(k => it.options[k].orig), credit: Math.round(credit(it, S.picks[i]) * 100) / 100 },
+      LEVEL_IDS.indexOf(it.q.level) >= 0 ? { level: it.q.level } : {}));
     mutate(a => {
-      a.history.unshift({ at: Date.now(), seed: S.seed, seconds: S.seconds, profile: Object.assign({}, S.profile), answers,
-        scores: S.result.scores, overall: S.result.overall, level: S.result.level, company: '' });
+      const entry = { at: Date.now(), seed: S.seed, seconds: S.seconds, profile: Object.assign({}, S.profile), answers,
+        scores: S.result.scores, overall: S.result.overall, level: S.result.level, company: '' };
+      if (S.result.levelAcc) entry.levelAcc = S.result.levelAcc;
+      a.history.unshift(entry);
       a.history.length = Math.min(a.history.length, 10);
     });
     App.store.log('quiz');
@@ -633,7 +676,7 @@
   function fromSaved() {
     const last = lastTest(), plan = savedPlan();
     S.profile = Object.assign(defaultsProfile(), plan && plan.profile ? plan.profile : {}, last && last.profile ? last.profile : {});
-    S.result = summarize(last ? last.scores || {} : {});
+    S.result = summarize(last ? last.scores || {} : {}, last ? last.levelAcc || null : null);
     S.items = []; S.picks = [];
     S.companyId = plan ? plan.companyId || '' : '';
   }
@@ -716,5 +759,5 @@
     },
   });
 
-  App.assess = { rng, buildTest, credit, score, summarize, gaps, buildPlan, currentWeek, state: S };
+  App.assess = { rng, buildTest, credit, itemWeight, score, summarize, gaps, buildPlan, currentWeek, state: S };
 })();

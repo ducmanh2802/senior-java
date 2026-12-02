@@ -11,6 +11,7 @@ App.i18n.add({
     'quiz.topicNone': 'Chưa có câu trắc nghiệm nào được thêm.',
     'quiz.topicAll': 'Tất cả',
     'quiz.countTitle': 'Số câu',
+    'quiz.levelTitle': 'Độ khó',
     'quiz.countNone': 'Không có câu nào khớp chủ đề đã chọn.',
     'quiz.startBtn': 'Bắt đầu',
     'quiz.startDisabled': 'Bắt đầu',
@@ -52,6 +53,7 @@ App.i18n.add({
     'quiz.topicNone': 'No quiz questions added yet.',
     'quiz.topicAll': 'All',
     'quiz.countTitle': 'Questions',
+    'quiz.levelTitle': 'Difficulty',
     'quiz.countNone': 'No questions match the selected topics.',
     'quiz.startBtn': 'Start',
     'quiz.startDisabled': 'Start',
@@ -97,6 +99,7 @@ App.i18n.add({
   const Q = {
     phase: 'setup',        // setup | quiz | result
     topics: [],            // topic đã chọn (rỗng = tất cả)
+    level: '',             // độ khó đã chọn ('' = tất cả; chỉ hiện khi câu có field level)
     count: 10,
     list: [],              // câu hỏi của phiên (options đã xáo trộn)
     idx: 0,
@@ -130,10 +133,32 @@ App.i18n.add({
   /** Danh sách câu hỏi theo lựa chọn topic hiện tại. */
   // The setup screen reads the light index ({id, topic}); startQuiz awaits the full 'quiz' group, after which
   // App.lite('quiz') returns the full objects (docs/PERFORMANCE.md).
-  function pool() {
+  function topicPool() {
     const all = App.lite('quiz');
     if (!Q.topics.length) return all;
     return all.filter(q => Q.topics.indexOf(q.topic) >= 0);
+  }
+  // Optional difficulty filter (quiz `level`, AGENTS.md section 4). Light index objects carry no level, so the
+  // chips only appear once the full quiz group is loaded and some item of the chosen topics has a level.
+  const QUIZ_LEVELS = ['mid', 'senior', 'lead'];
+  function levelsInPool() {
+    const seen = {};
+    topicPool().forEach(q => { if (QUIZ_LEVELS.indexOf(q.level) >= 0) seen[q.level] = (seen[q.level] || 0) + 1; });
+    return seen;
+  }
+  function pool() {
+    const list = topicPool();
+    if (!Q.level || !levelsInPool()[Q.level]) return list;
+    return list.filter(q => q.level === Q.level);
+  }
+  function levelChips() {
+    const seen = levelsInPool();
+    if (!Object.keys(seen).length) return '';
+    const cur = seen[Q.level] ? Q.level : '';
+    const chip = (v, label, n) => '<button type="button" class="chip' + (cur === v ? ' active' : '') + '" data-qlevel="' + v + '">' +
+      App.esc(label) + (n != null ? ' <span class="badge">' + n + '</span>' : '') + '</button>';
+    return '<h3 class="quiz-h3">' + App.t('quiz.levelTitle') + '</h3><div class="chips">' + chip('', App.t('quiz.topicAll')) +
+      QUIZ_LEVELS.filter(l => seen[l]).map(l => chip(l, App.LEVELS[l] || l, seen[l])).join('') + '</div>';
   }
 
   /** Chuẩn bị câu hỏi: xáo trộn options và nhớ index đáp án đúng (multi: mảng index, tăng dần). */
@@ -209,6 +234,7 @@ App.i18n.add({
         '<h3>' + App.t('quiz.topicTitle') + '</h3>' +
         '<p class="small muted">' + App.t('quiz.topicHint') + '</p>' +
         topicChips() +
+        levelChips() +
         '<h3 class="quiz-h3">' + App.t('quiz.countTitle') + '</h3>' +
         (available ? countChips(available) : '<p class="muted small">' + App.t('quiz.countNone') + '</p>') +
         '<div class="quiz-actions">' +
@@ -487,6 +513,11 @@ App.i18n.add({
       }));
       root.querySelectorAll('[data-count]').forEach(b => b.addEventListener('click', () => {
         Q.count = Number(b.dataset.count);
+        render(root);
+      }));
+      root.querySelectorAll('[data-qlevel]').forEach(b => b.addEventListener('click', () => {
+        Q.level = b.dataset.qlevel;
+        Q.count = Math.min(Q.count, pool().length || 1);
         render(root);
       }));
       const start = document.getElementById('quizStart');
