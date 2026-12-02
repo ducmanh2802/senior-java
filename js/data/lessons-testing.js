@@ -8043,4 +8043,636 @@ class LateFeeCalculator {
   related: ['testing-002'],
   tags: ['Clock', 'late fee', 'LocalDate', 'timezone'],
 },
+{
+  id: 'lesson-testing-023',
+  track: 'testing',
+  order: 23,
+  title: 'Fake message broker: test consumer idempotent với redelivery (at-least-once) và đếm số lần giao',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giải thích được vì sao message queue (hàng đợi tin nhắn) hiện đại giao "ít nhất một lần" và vì sao consumer phải idempotent',
+    'Viết fake broker (in-memory) có publish, poll và redeliver để mô phỏng giao lại đúng một tin nhắn',
+    'Viết consumer idempotent khử trùng theo id và đếm số lần giao để test không áp dụng hai lần cùng một message',
+  ],
+  body: `**Tóm tắt:** Kafka, RabbitMQ và SQS đều giao tin nhắn theo kiểu **at-least-once** (ít nhất một lần): khi consumer chưa xác nhận kịp mà kết nối rớt, broker sẽ **giao lại** đúng tin nhắn đó, nên cùng một message có thể tới consumer hai lần. Nếu consumer không idempotent (idempotent — xử lý một lần hay nhiều lần cho cùng kết quả), bạn sẽ trừ tiền hai lần hoặc gửi hai email. Bài này dạy cách viết một **fake broker** trong bộ nhớ để chủ động tạo ra cảnh giao lại, và một consumer idempotent khử trùng theo id, kèm bộ đếm để test khẳng định "giao 4 lần nhưng chỉ áp dụng 3".
+
+### Vì sao cần fake broker
+**Message queue** (hàng đợi tin nhắn — nơi các service gửi và nhận message tách rời nhau) là một collaborator (đối tượng phụ thuộc) bên ngoài. Nếu test kết nối Kafka thật, test sẽ chậm, cần hạ tầng và **flaky** (chập chờn — lúc xanh lúc đỏ dù code không đổi). **Fake broker** là một cài đặt đơn giản bằng bộ nhớ, giữ đúng ngữ nghĩa quan trọng nhất: publish (đưa vào hàng đợi), poll (lấy ra theo thứ tự), và redeliver (đưa lại một message đã giao).
+
+### At-least-once và idempotency
+Hãy hình dung một tiệm bánh: khách đặt bánh, bạn làm bánh rồi mới dán nhãn "đã làm". Nếu điện tắt trước khi dán nhãn, khi có điện lại bạn không biết đơn đã làm chưa, nên **làm lại một lần nữa** cho chắc. Hệ thống phân tán cũng vậy: consumer nhận message, xử lý, rồi mới báo "đã nhận" (ack). Nếu ack không tới broker kịp, broker tưởng chưa ai nhận và **giao lại**. Kết quả: consumer thấy cùng một message hai lần.
+
+**Idempotent consumer** (consumer không đổi kết quả khi xử lý lặp) chống lại điều này bằng cách ghi nhớ **id message đã xử lý** vào một tập hợp (set). Lần đầu thấy id thì áp dụng; lần sau cùng id thì bỏ qua. Đây là lý do mọi message nên có một **idempotency key** (khoá định danh duy nhất cho một thao tác nghiệp vụ).
+
+### Fake broker tối giản
+Fake chỉ cần ba hành vi, và quan trọng là **đếm số lần poll** để test quan sát được:
+
+~~~java
+interface MessageHandler { void handle(Message m); }
+
+record Message(String id, String payload) {}
+
+class FakeBroker {
+    private final Deque<Message> queue = new ArrayDeque<>();
+    private int polls = 0;
+
+    void publish(Message m) { queue.addLast(m); }      // đưa vào cuối hàng đợi
+
+    void redeliver(Message m) { queue.addLast(m); }    // giao lại: mô phỏng at-least-once
+
+    Message poll() {
+        Message m = queue.pollFirst();                 // lấy theo thứ tự vào trước ra trước
+        if (m != null) polls++;                        // chỉ đếm lần lấy được message thật
+        return m;                                      // null nghĩa là hết hàng đợi
+    }
+
+    int size() { return queue.size(); }
+    int polls() { return polls; }
+}
+~~~
+
+Điểm mấu chốt: {{redeliver}} đưa lại đúng message cũ vào hàng đợi, y như broker thật khi không nhận được ack. Nhờ vậy test **chủ động** tạo ra tình huống trùng lặp thay vì phải chờ may rủi.
+
+### Consumer idempotent
+Consumer giữ một {{Set}} các id đã thấy và một danh sách các payload đã áp dụng:
+
+~~~java
+class IdempotentConsumer implements MessageHandler {
+    private final Set<String> seen = new HashSet<>();
+    private final List<String> applied = new ArrayList<>();
+    private int deliveries = 0;
+
+    @Override public void handle(Message m) {
+        deliveries++;                                  // đếm mọi lần được giao
+        if (seen.add(m.id())) {                        // add trả false nếu id đã có
+            applied.add(m.payload());                  // chỉ áp dụng khi id mới
+        }
+    }
+
+    int deliveries() { return deliveries; }
+    int appliedCount() { return applied.size(); }
+    List<String> applied() { return new ArrayList<>(applied); }
+}
+~~~
+
+{{seen.add(m.id())}} trả về {{false}} nếu id đã tồn tại, nên chỉ lần đầu id xuất hiện mới được áp dụng. {{deliveries}} vẫn tăng mỗi lần, giúp test phân biệt "số lần broker giao" với "số lần nghiệp vụ thật sự chạy".
+
+### Đi qua một kịch bản cụ thể
+Giả sử ba message {{m1, m2, m3}} và broker giao lại {{m2}} một lần:
+
+~~~text
+hang doi sau publish: m1, m2, m3
+redeliver(m2)        : m1, m2, m3, m2
+poll -> m1  deliveries=1  applied=[A]
+poll -> m2  deliveries=2  applied=[A, B]
+poll -> m3  deliveries=3  applied=[A, B, C]
+poll -> m2  deliveries=4  id m2 da thay -> KHONG ap dung
+=> applied=[A, B, C], deliveries=4, polls=4
+~~~
+
+Không có fake broker, bạn rất khó viết được test này một cách **xác định** (deterministic — cùng input luôn cho cùng kết quả): bạn sẽ phải cấu hình Kafka thật để giao lại đúng một message, điều gần như bất khả thi trong unit test.
+
+### Bảng so sánh các cách mô phỏng
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Fake broker in-memory | Nhanh, deterministic, chủ động redeliver | Không mô phỏng latency, partition, lỗi mạng |
+| Stub client | Đơn giản | Chỉ trả dữ liệu, không có trạng thái hàng đợi |
+| Testcontainers Kafka | Giống thật | Chậm 10–100x, cần Docker |
+| Mock (Mockito) | Verify lời gọi | Gắn chặt chi tiết, khó mô phỏng redelivery có trạng thái |
+
+Quy tắc thực dụng: logic consumer và idempotency — dùng fake; tương tác mạng thật, partition, consumer group — để integration test lo.
+
+### Bẫy production hay gặp
+- **Idempotency key không ổn định**: nếu id sinh lại mỗi lần retry (ví dụ dùng UUID ngẫu nhiên), khử trùng mất tác dụng. Key phải gắn với **thao tác nghiệp vụ** (orderId, paymentId), không phải với lần gửi.
+- **Bộ nhớ seen phình to vô hạn**: tập id đã xử lý phải có chính sách hết hạn (TTL) hoặc cất vào Redis/DB, nếu không consumer chạy vài tháng sẽ tràn bộ nhớ.
+- **Áp dụng trước, ghi id sau**: nếu service xử lý xong nhưng sập trước khi lưu id, lần giao lại sẽ áp dụng lần hai. Cần ghi id **cùng transaction** với thao tác nghiệp vụ (outbox pattern — ghi message và trạng thái trong một giao dịch).
+- **Fake lệch thật**: fake không có partition, không có thứ tự trên nhiều partition; đừng dùng fake để kết luận về ordering khi hệ thống dùng nhiều partition.
+
+> Senior tip: khi thiết kế consumer, luôn hỏi "message này tới hai lần thì sao?". Nếu câu trả lời là "không xử lý được", đó là bug tiềm ẩn. Đặt một test dùng fake broker redeliver đúng message nhạy cảm nhất (thanh toán, trừ tồn kho) — nó rẻ và bắt được đúng loại lỗi chỉ xuất hiện trên production khi mạng chập chờn.
+
+### Ví dụ đời thực: trừ tiền hai lần vì redelivery
+Một service ví điện tử trừ tiền khi nhận message {{payment.requested}}. Một hôm mạng giữa consumer và Kafka chập chờn: consumer xử lý xong (trừ tiền, ghi DB) nhưng ack không tới broker kịp trong 30 giây. Broker giao lại message, consumer trừ tiền **lần hai** — một khách bị trừ 2 triệu thay vì 1 triệu. Điều tra: consumer không có idempotency key, chỉ dựa vào "mỗi message một lần". Sau khi thêm bước ghi {{paymentId}} vào bảng {{processed_payments}} trong **cùng transaction** với việc trừ tiền, và thêm test fake broker redeliver, lỗi không tái hiện. Test khẳng định: giao 2 lần, chỉ 1 lần trừ tiền, {{deliveries=2}}, {{appliedCount=1}}.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi hỏi 'message queue giao tin nhắn thế nào và consumer phải làm gì', tôi nói: hầu hết broker hiện đại giao at-least-once — khi consumer chưa ack kịp mà kết nối rớt, broker giao lại, nên cùng một message có thể tới hai lần. Vì vậy consumer phải idempotent: tôi dùng một idempotency key là id nghiệp vụ của message, ghi vào một tập các id đã xử lý, và chỉ áp dụng khi id còn mới. Để test, tôi viết một fake broker trong bộ nhớ có publish, poll và redeliver, rồi chủ động redeliver đúng message nhạy cảm để khẳng định giao hai lần nhưng chỉ áp dụng một lần. Tôi cũng ghi id đã xử lý trong cùng transaction với thao tác nghiệp vụ để tránh sập giữa chừng, và đặt TTL cho tập id để không tràn bộ nhớ."
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "at-least-once khác exactly-once thế nào?", "consumer idempotent là gì, làm ra sao?", "xử lý duplicate message trong Kafka thế nào?". Câu trả lời tốt nêu rõ: broker giao ít nhất một lần nên duplicate là **bình thường**, consumer phải khử trùng theo idempotency key, ghi key cùng transaction với nghiệp vụ, và test bằng fake broker redeliver. Bài tập dưới đây bắt bạn tự viết fake broker và consumer idempotent, đếm số lần giao và số lần áp dụng.`,
+  exercises: [
+    {
+      title: 'Fake broker redeliver và consumer idempotent đếm số lần giao',
+      prompt: `Cho sẵn interface {{MessageHandler}}, record {{Message}} và {{OrderService}} không cần dùng. Hãy hoàn thiện hai class:
+
+**1. {{IdempotentConsumer}}** (implement {{MessageHandler}}):
+- {{handle(m)}}: tăng {{deliveries}} mỗi lần; nếu {{seen.add(m.id())}} trả true (id mới) thì thêm {{m.payload()}} vào {{applied}}.
+- {{deliveries()}}, {{appliedCount()}}, {{applied()}} (trả bản sao danh sách).
+
+**2. {{FakeBroker}}**:
+- {{publish(m)}}: thêm vào cuối hàng đợi.
+- {{redeliver(m)}}: thêm lại vào cuối hàng đợi (mô phỏng at-least-once).
+- {{poll()}}: lấy message đầu hàng đợi; nếu có thì tăng {{polls}} và trả về, hết thì trả {{null}}.
+- {{size()}}, {{polls()}}.
+
+Test sẽ tự viết vòng lặp {{while ((m = broker.poll()) != null) consumer.handle(m);}} để rút cạn hàng đợi, rồi kiểm tra: giao lại không làm áp dụng hai lần, và bộ đếm đúng.`,
+      starter: `interface MessageHandler { void handle(Message m); }
+
+record Message(String id, String payload) {}
+
+class IdempotentConsumer implements MessageHandler {
+    private final Set<String> seen = new HashSet<>();
+    private final List<String> applied = new ArrayList<>();
+    private int deliveries = 0;
+
+    @Override public void handle(Message m) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int deliveries() { throw new UnsupportedOperationException("TODO"); }
+    int appliedCount() { throw new UnsupportedOperationException("TODO"); }
+    List<String> applied() { throw new UnsupportedOperationException("TODO"); }
+}
+
+class FakeBroker {
+    private final Deque<Message> queue = new ArrayDeque<>();
+    private int polls = 0;
+
+    void publish(Message m) { throw new UnsupportedOperationException("TODO"); }
+
+    void redeliver(Message m) { throw new UnsupportedOperationException("TODO"); }
+
+    Message poll() { throw new UnsupportedOperationException("TODO"); }
+
+    int size() { throw new UnsupportedOperationException("TODO"); }
+    int polls() { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void drain(FakeBroker b, IdempotentConsumer c) {
+        Message m;
+        while ((m = b.poll()) != null) c.handle(m);
+    }
+    public static void main(String[] args) {
+        check("consumer applies each distinct id once and counts deliveries", () -> {
+            IdempotentConsumer c = new IdempotentConsumer();
+            c.handle(new Message("m1", "A"));
+            c.handle(new Message("m1", "A"));
+            c.handle(new Message("m2", "B"));
+            eq(Arrays.asList("A", "B"), c.applied());
+            eq(2, c.appliedCount());
+            eq(3, c.deliveries());
+        });
+        check("fake broker is FIFO and counts only real polls", () -> {
+            FakeBroker b = new FakeBroker();
+            b.publish(new Message("m1", "A"));
+            b.publish(new Message("m2", "B"));
+            eq(2, b.size());
+            eq("m1", b.poll().id());
+            eq("m2", b.poll().id());
+            eq(null, b.poll());
+            eq(0, b.size());
+            eq(2, b.polls());
+        });
+        check("at-least-once redelivery does not double-apply", () -> {
+            FakeBroker b = new FakeBroker();
+            IdempotentConsumer c = new IdempotentConsumer();
+            b.publish(new Message("m1", "A"));
+            b.publish(new Message("m2", "B"));
+            b.publish(new Message("m3", "C"));
+            b.redeliver(new Message("m2", "B"));
+            drain(b, c);
+            eq(Arrays.asList("A", "B", "C"), c.applied());
+            eq(3, c.appliedCount());
+            eq(4, c.deliveries());
+            eq(4, b.polls());
+        });
+        check("empty broker: drain does nothing", () -> {
+            FakeBroker b = new FakeBroker();
+            IdempotentConsumer c = new IdempotentConsumer();
+            drain(b, c);
+            eq(0, c.appliedCount());
+            eq(0, c.deliveries());
+            eq(0, b.polls());
+        });
+        check("same id with changed payload is still deduped by id", () -> {
+            IdempotentConsumer c = new IdempotentConsumer();
+            c.handle(new Message("m1", "A"));
+            c.handle(new Message("m1", "A2"));
+            eq(Arrays.asList("A"), c.applied());
+            eq(2, c.deliveries());
+        });
+        check("duplicate id published twice is applied once", () -> {
+            FakeBroker b = new FakeBroker();
+            IdempotentConsumer c = new IdempotentConsumer();
+            b.publish(new Message("dup", "X"));
+            b.publish(new Message("dup", "X"));
+            drain(b, c);
+            eq(1, c.appliedCount());
+            eq(2, c.deliveries());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface MessageHandler { void handle(Message m); }
+
+record Message(String id, String payload) {}
+
+class IdempotentConsumer implements MessageHandler {
+    private final Set<String> seen = new HashSet<>();
+    private final List<String> applied = new ArrayList<>();
+    private int deliveries = 0;
+
+    @Override public void handle(Message m) {
+        deliveries++;
+        if (seen.add(m.id())) {
+            applied.add(m.payload());
+        }
+    }
+
+    int deliveries() { return deliveries; }
+    int appliedCount() { return applied.size(); }
+    List<String> applied() { return new ArrayList<>(applied); }
+}
+
+class FakeBroker {
+    private final Deque<Message> queue = new ArrayDeque<>();
+    private int polls = 0;
+
+    void publish(Message m) { queue.addLast(m); }
+
+    void redeliver(Message m) { queue.addLast(m); }
+
+    Message poll() {
+        Message m = queue.pollFirst();
+        if (m != null) polls++;
+        return m;
+    }
+
+    int size() { return queue.size(); }
+    int polls() { return polls; }
+}`,
+      hints: [
+        'Fake broker dùng {{ArrayDeque}}: {{publish}} và {{redeliver}} đều {{queue.addLast(m)}}; {{poll}} dùng {{queue.pollFirst()}} và chỉ tăng {{polls}} khi trả về message khác {{null}}.',
+        'Consumer: {{deliveries++}} mỗi lần; {{if (seen.add(m.id())) applied.add(m.payload());}} — {{Set.add}} trả false nếu id đã có, nên id trùng không áp dụng lại.',
+        '{{applied()}} nên trả {{new ArrayList<>(applied)}} để test không sửa được danh sách nội bộ. Thứ tự áp dụng theo thứ tự id mới xuất hiện trong hàng đợi.',
+      ],
+      explain: `Bài này tách bạch **số lần broker giao** ({{deliveries}}, {{polls}}) với **số lần nghiệp vụ thật sự áp dụng** ({{appliedCount}}). Đó chính là mục tiêu của consumer idempotent: broker có thể giao lại (at-least-once), nhưng mỗi id chỉ được áp dụng một lần.
+
+Vì sao dùng fake chứ không mock: redeliver là hành vi **có trạng thái** (đưa lại đúng message cũ vào hàng đợi), mock không mô tả tốt; fake giữ đúng ngữ nghĩa hàng đợi và cho phép test tự viết vòng lặp rút cạn.
+
+Lỗi hay gặp:
+- Khử trùng theo {{payload}} thay vì {{id}}: hai message khác id nhưng cùng payload (ví dụ hai lần nạp 100 nghìn) sẽ bị gộp sai. Phải khử trùng theo id nghiệp vụ.
+- Dùng {{List.contains}} thay vì {{Set}}: đúng nhưng chậm O(n); với nhiều message nên dùng {{HashSet}}.
+- {{poll}} tăng {{polls}} cả khi trả {{null}}: làm số đếm sai lệch; chỉ đếm lần lấy được message thật.
+- Quên rằng {{applied()}} trả danh sách nội bộ: test vô tình {{clear()}} làm hỏng state; luôn trả bản sao.
+
+Trong hệ thống thật, bước ghi id đã xử lý phải nằm **cùng transaction** với thao tác nghiệp vụ (outbox pattern), nếu không sập giữa chừng vẫn áp dụng hai lần.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao message queue hiện đại thường giao "at-least-once" và consumer phải idempotent?',
+      options: [
+        'Vì broker muốn consumer xử lý chậm lại',
+        'Vì khi consumer chưa ack kịp mà kết nối rớt, broker giao lại; consumer phải khử trùng để không áp dụng hai lần',
+        'Vì message luôn được mã hoá hai lớp',
+        'Vì idempotency làm message đến nhanh hơn',
+      ],
+      answer: 1,
+      explain: `At-least-once nghĩa là broker bảo đảm message tới consumer ít nhất một lần, nhưng không chống được trường hợp ack thất lạc nên có thể giao lại. Consumer idempotent khử trùng theo id để "giao hai lần, áp dụng một lần". (A) sai vì giao lại không phải để làm chậm; (C) sai vì mã hoá không liên quan; (D) sai vì idempotency không làm nhanh hơn, nó chỉ đảm bảo đúng.`,
+    },
+    {
+      q: 'Idempotency key (khoá khử trùng) nên là gì?',
+      options: [
+        'Một UUID sinh ngẫu nhiên mỗi lần gửi',
+        'Thời điểm gửi message',
+        'Id nghiệp vụ ổn định của thao tác (ví dụ orderId, paymentId)',
+        'Địa chỉ IP của consumer',
+      ],
+      answer: 2,
+      explain: `Key phải gắn với **thao tác nghiệp vụ** và ổn định qua các lần retry, để lần giao lại vẫn nhận ra "đã xử lý". UUID ngẫu nhiên mỗi lần gửi làm mất khả năng khử trùng; thời điểm gửi và IP cũng không định danh được thao tác.`,
+    },
+    {
+      q: 'Trong bài, {{deliveries}} và {{appliedCount}} khác nhau vì điều gì?',
+      options: [
+        'Vì chúng luôn bằng nhau',
+        'Vì {{deliveries}} đếm mọi lần broker giao, còn {{appliedCount}} chỉ đếm id mới được áp dụng',
+        'Vì {{appliedCount}} đếm số message rỗng',
+        'Vì {{deliveries}} chỉ đếm message lỗi',
+      ],
+      answer: 1,
+      explain: `{{deliveries}} tăng mỗi lần consumer nhận message (gồm cả bản redeliver), còn {{appliedCount}} chỉ tăng khi id chưa từng thấy. Khi có redeliver, {{deliveries}} lớn hơn {{appliedCount}} — đó chính là bằng chứng consumer idempotent hoạt động đúng.`,
+    },
+  ],
+  related: ['testing-001', 'testing-008', 'testing-011'],
+  tags: ['test double', 'fake broker', 'message queue', 'Kafka', 'at-least-once', 'idempotent', 'redelivery'],
+},
+{
+  id: 'lesson-testing-024',
+  track: 'testing',
+  order: 24,
+  title: 'Clock.tick: làm tròn mốc thời gian để test rate limit theo phút và tránh lệch ở biên giây',
+  level: 'senior',
+  minutes: 25,
+  goals: [
+    'Hiểu vì sao code nhạy với độ phân giải thời gian (đếm theo giây/phút) cần làm tròn mốc, không dùng giờ thô',
+    'Dùng {{Clock.tick(base, duration)}} để tạo clock đã bị làm tròn xuống theo bước cố định',
+    'Viết rate bucket (xô đếm) theo cửa sổ phút/giây và test đúng biên mà không cần {{Thread.sleep}}',
+  ],
+  body: `**Tóm tắt:** Nhiều hệ thống đếm theo **cửa sổ thời gian** (rate limit 60 request/phút, cache đếm theo giây). Nếu code lấy giờ thô rồi tự chia, bạn dễ sai ở biên giây và test khó tái hiện. {{Clock.tick(base, duration)}} là một {{java.time.Clock}} đã bị **làm tròn xuống** theo bước {{duration}}: mọi mốc trong cùng một phút cho ra cùng một giá trị. Bài này dạy cách dùng {{Clock.tick}} (và clock giả có {{advance}}) để viết rate bucket theo phút/giây và test đúng biên trong vài mili giây.
+
+### Vấn đề: giờ thô và biên giây
+**Độ phân giải** (resolution — bước nhỏ nhất mà đồng hồ phân biệt được) là mấu chốt. Một rate limiter "60 request mỗi phút" thường cài bằng cách lấy epoch giây rồi chia cho 60 để ra **khoá cửa sổ** (bucket key). Nếu bạn lấy giờ thô (có cả mili giây) rồi làm tròn bằng số học tay, hai mốc {{10:00:05.100}} và {{10:00:05.900}} có thể rơi vào hai xô khác nhau vì phần lẻ, dù cùng một giây. Hậu quả: hành vi lúc đúng lúc sai, và test gần như không tái hiện được.
+
+### Clock.tick làm tròn thế nào
+JDK có sẵn {{Clock.tick(baseClock, duration)}}: nó bọc một clock khác và trả về mốc của clock nền **đã làm tròn xuống** theo bội số của {{duration}}. Ví dụ {{Clock.tick(base, Duration.ofMinutes(1))}} biến {{10:00:05}} thành {{10:00:00}}, {{10:00:59}} cũng thành {{10:00:00}}. Nhờ vậy, thay vì tự chia số giây, bạn để clock làm việc làm tròn:
+
+~~~java
+Instant base = Instant.parse("2026-01-01T10:00:05Z");
+Clock ticked = Clock.tick(Clock.fixed(base, ZoneOffset.UTC), Duration.ofMinutes(1));
+// ticked.instant() = 2026-01-01T10:00:00Z  (đã bỏ phần giây)
+~~~
+
+Điểm mạnh: cùng một clock đã tick, hai lời gọi {{instant()}} trong cùng một phút luôn cho cùng kết quả, nên logic đếm theo phút trở nên **xác định** (deterministic).
+
+### Rate bucket theo cửa sổ
+Một rate bucket đếm số lần {{hit}} trong cửa sổ hiện tại. Khoá xô là epoch giây chia cho số giây mỗi cửa sổ:
+
+~~~java
+class RateBucket {
+    private final Clock clock;
+    private final long bucketSeconds;
+    private final Map<Long, Long> counts = new HashMap<>();
+
+    RateBucket(Clock clock, Duration bucketSize) {
+        this.clock = clock;
+        this.bucketSeconds = bucketSize.getSeconds();
+    }
+
+    private long bucketKey() {
+        return clock.instant().getEpochSecond() / bucketSeconds;   // làm tròn xuống theo cửa sổ
+    }
+
+    void hit() { counts.merge(bucketKey(), 1L, Long::sum); }
+
+    long currentCount() { return counts.getOrDefault(bucketKey(), 0L); }
+
+    int activeBuckets() { return counts.size(); }
+}
+~~~
+
+{{getEpochSecond()}} bỏ phần lẻ, nên {{10:00:05.100}} và {{10:00:05.900}} cho cùng epoch giây, cùng xô. Chia cho {{bucketSeconds}} (60 cho phút, 1 cho giây) cho ra khoá cửa sổ. Khi clock tiến sang phút sau, {{bucketKey}} đổi, {{currentCount}} về 0, còn {{activeBuckets}} tăng — đúng như một rate limiter thật.
+
+### Test bằng clock giả có advance
+Để test nhiều bước trong một lần, dùng một clock giả cho phép tua thời gian (thay cho {{Thread.sleep}}):
+
+~~~java
+TestClock tc = new TestClock(Instant.parse("2026-01-01T10:00:05Z"));
+RateBucket rb = new RateBucket(tc, Duration.ofMinutes(1));
+rb.hit(); rb.hit(); rb.hit();
+eq(3, rb.currentCount());            // 10:00:05, cùng xô
+tc.advance(Duration.ofSeconds(50)); // 10:00:55, vẫn phút đó
+rb.hit(); rb.hit();
+eq(5, rb.currentCount());
+tc.advance(Duration.ofSeconds(5));  // 10:01:00, sang phút mới
+eq(0, rb.currentCount());            // xô mới, chưa có hit
+~~~
+
+Toàn bộ vòng đời "đầy cửa sổ rồi reset" chạy trong vài mili giây, không chờ thật, và cho cùng kết quả mọi lần chạy.
+
+### Bảng các loại clock theo mục đích
+| Clock | Dùng khi |
+|---|---|
+| {{Clock.systemUTC()}} | Production, mốc tuyệt đối |
+| {{Clock.fixed(instant, zone)}} | Test một mốc cố định |
+| {{Clock.offset(base, d)}} | Test "sau X" tương đối |
+| {{Clock.tick(base, d)}} | Test code nhạy độ phân giải (đếm theo giây/phút) |
+
+Lưu ý {{Clock.tick}} làm tròn **xuống**, không làm tròn gần nhất: {{10:00:59}} vẫn thuộc phút {{10:00}}. Đó là hành vi mong muốn cho rate limit theo phút.
+
+### Bẫy production hay gặp
+- **Tự chia số giây bằng số học tay**: dễ sai khi cửa sổ không phải 60 (ví dụ 90 giây), và bỏ qua mili giây. Dùng {{Clock.tick}} hoặc epoch giây cho rõ ràng.
+- **Làm tròn gần nhất thay vì xuống**: {{10:00:59}} bị đẩy sang {{10:01}}, rate limit reset sớm một phút. Luôn làm tròn xuống.
+- **Khoá xô bằng {{LocalDateTime}} theo timezone JVM**: server UTC, người dùng UTC+7 cho hai ngày khác nhau quanh nửa đêm. Dùng {{Instant}} (epoch) cho cửa sổ tuyệt đối.
+- **Không dọn xô cũ**: {{counts}} giữ mọi xô đã dùng, chạy lâu sẽ phình. Cần xoá xô cũ hơn cửa sổ, hoặc dùng cấu trúc vòng.
+- **Dùng {{Thread.sleep}} để "chờ" sang phút mới**: làm suite chậm và flaky. Dùng clock giả có {{advance}}.
+
+> Senior tip: mọi logic "đếm theo phút/giây" nên nhận {{Clock}} và làm tròn bằng {{Clock.tick}} hoặc epoch chia, không bao giờ giữ giờ thô rồi so sánh. Khi review, tìm chỗ {{getEpochSecond}} hoặc {{ChronoUnit}} — nếu thấy chia tay cho 60 mà không qua clock, đó là ứng viên flaky ở biên giây.
+
+### Ví dụ đời thực: rate limit reset sớm một phút
+Một API gateway giới hạn 60 request/phút. Code lấy {{LocalDateTime.now()}} rồi làm tròn phút bằng {{withMinute(0)}} nhưng quên phần giây khi so sánh, khiến ở đúng {{10:00:59}} hệ thống tưởng đã sang phút mới và cho thêm 60 request — một client lách được gấp đôi hạn mức trong một giây. Test không bắt được vì không có case ở biên giây. Sau khi đổi sang {{Clock.tick(clock, Duration.ofMinutes(1))}} và rate bucket theo epoch, test viết lại với clock giả: {{10:00:59}} vẫn tính vào phút {{10:00}}, {{10:01:00}} mới sang xô mới. Lỗi không tái hiện, và suite chạy dưới 50 mili giây.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi hỏi 'test code đếm theo phút thế nào', tôi nói: đầu tiên không dùng giờ thô rồi chia tay, vì sai ở biên giây. Tôi tiêm {{Clock}} và dùng {{Clock.tick(base, Duration.ofMinutes(1))}} để mọi mốc trong cùng một phút cho cùng giá trị, hoặc dùng epoch giây chia cho cửa sổ. Trong test, tôi dùng {{Clock.fixed}} cho một mốc và một clock giả có {{advance}} để tua thời gian, kiểm tra ba điểm: đầu phút, cuối phút ({{10:00:59}}), và sang phút mới ({{10:01:00}}). Làm tròn luôn xuống, không làm tròn gần nhất, và không bao giờ {{Thread.sleep}}."
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "{{Clock.tick}} khác {{Clock.offset}} thế nào?", "rate limit theo phút test ra sao mà không sleep?", "vì sao {{10:00:59}} không được reset sớm?". Câu trả lời tốt: dùng {{Clock.tick}} để làm tròn xuống theo cửa sổ, rate bucket theo epoch giây chia cửa sổ, test bằng clock giả có {{advance}} và phủ biên {{10:00:59}} và {{10:01:00}}. Bài tập dưới đây bắt bạn tự viết rate bucket theo phút/giây và test đúng biên.`,
+  exercises: [
+    {
+      title: 'RateBucket theo cửa sổ phút/giây với Clock, test bằng clock giả advance',
+      prompt: `Hoàn thiện class {{RateBucket}} nhận {{Clock}} và {{Duration}} kích thước cửa sổ:
+- {{bucketKey()}} (private): {{clock.instant().getEpochSecond() / bucketSeconds}} với {{bucketSeconds = bucketSize.getSeconds()}}.
+- {{hit()}}: tăng đếm của xô hiện tại lên 1.
+- {{currentCount()}}: trả đếm của xô hiện tại (0 nếu chưa có).
+- {{activeBuckets()}}: số xô đã từng có hit.
+
+Constructor đã lưu {{clock}} và {{bucketSeconds}}. Test sẽ dùng {{Clock.fixed}} và một {{TestClock}} (kế thừa {{Clock}}, có {{advance}}) để kiểm tra: hit trong cùng phút dồn vào một xô, sang phút mới reset, và cửa sổ 1 giây tách theo giây. {{Clock.tick}} cũng được kiểm tra riêng.`,
+      starter: `import java.time.*;
+
+class RateBucket {
+    private final Clock clock;
+    private final long bucketSeconds;
+    private final Map<Long, Long> counts = new HashMap<>();
+
+    RateBucket(Clock clock, Duration bucketSize) {
+        this.clock = clock;
+        this.bucketSeconds = bucketSize.getSeconds();
+    }
+
+    private long bucketKey() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void hit() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long currentCount() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int activeBuckets() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object e, Object a) {
+        if (!Objects.equals(e, a)) throw new AssertionError("expected " + e + " got " + a);
+    }
+    static class TestClock extends Clock {
+        private Instant now;
+        TestClock(Instant start) { this.now = start; }
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return this; }
+        @Override public Instant instant() { return now; }
+        void advance(Duration d) { this.now = this.now.plus(d); }
+    }
+    public static void main(String[] args) {
+        check("hits in the same minute accumulate in one bucket", () -> {
+            RateBucket rb = new RateBucket(new TestClock(Instant.parse("2026-01-01T10:00:05Z")), Duration.ofMinutes(1));
+            rb.hit(); rb.hit(); rb.hit();
+            eq(3L, rb.currentCount());
+            eq(1, rb.activeBuckets());
+        });
+        check("advancing within the minute keeps the bucket, crossing resets it", () -> {
+            TestClock tc = new TestClock(Instant.parse("2026-01-01T10:00:05Z"));
+            RateBucket rb = new RateBucket(tc, Duration.ofMinutes(1));
+            rb.hit(); rb.hit(); rb.hit();
+            tc.advance(Duration.ofSeconds(50));
+            rb.hit(); rb.hit();
+            eq(5L, rb.currentCount());
+            eq(1, rb.activeBuckets());
+            tc.advance(Duration.ofSeconds(5));
+            eq(0L, rb.currentCount());
+            eq(1, rb.activeBuckets());
+            rb.hit();
+            eq(1L, rb.currentCount());
+            eq(2, rb.activeBuckets());
+        });
+        check("per-second buckets split by the second", () -> {
+            TestClock tc = new TestClock(Instant.parse("2026-01-01T10:00:05.100Z"));
+            RateBucket rb = new RateBucket(tc, Duration.ofSeconds(1));
+            rb.hit();
+            tc.advance(Duration.ofMillis(800));
+            rb.hit();
+            eq(2L, rb.currentCount());
+            eq(1, rb.activeBuckets());
+            tc.advance(Duration.ofMillis(100));
+            eq(0L, rb.currentCount());
+            eq(1, rb.activeBuckets());
+            rb.hit();
+            eq(2, rb.activeBuckets());
+        });
+        check("Clock.tick truncates the instant to the bucket boundary", () -> {
+            Clock base = Clock.fixed(Instant.parse("2026-01-01T10:00:05Z"), ZoneOffset.UTC);
+            Clock ticked = Clock.tick(base, Duration.ofMinutes(1));
+            eq(base.instant().getEpochSecond() / 60 * 60, ticked.instant().getEpochSecond());
+        });
+        check("a fresh bucket has zero count and no active buckets", () -> {
+            RateBucket rb = new RateBucket(Clock.fixed(Instant.parse("2026-01-01T10:00:05Z"), ZoneOffset.UTC), Duration.ofMinutes(1));
+            eq(0L, rb.currentCount());
+            eq(0, rb.activeBuckets());
+        });
+        check("two instances do not share counts", () -> {
+            Clock c = Clock.fixed(Instant.parse("2026-01-01T10:00:05Z"), ZoneOffset.UTC);
+            RateBucket a = new RateBucket(c, Duration.ofMinutes(1));
+            RateBucket b = new RateBucket(c, Duration.ofMinutes(1));
+            a.hit();
+            eq(1L, a.currentCount());
+            eq(0L, b.currentCount());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.*;
+
+class RateBucket {
+    private final Clock clock;
+    private final long bucketSeconds;
+    private final Map<Long, Long> counts = new HashMap<>();
+
+    RateBucket(Clock clock, Duration bucketSize) {
+        this.clock = clock;
+        this.bucketSeconds = bucketSize.getSeconds();
+    }
+
+    private long bucketKey() {
+        return clock.instant().getEpochSecond() / bucketSeconds;
+    }
+
+    void hit() {
+        counts.merge(bucketKey(), 1L, Long::sum);
+    }
+
+    long currentCount() {
+        return counts.getOrDefault(bucketKey(), 0L);
+    }
+
+    int activeBuckets() {
+        return counts.size();
+    }
+}`,
+      hints: [
+        '{{bucketKey}} = {{clock.instant().getEpochSecond() / bucketSeconds}}. {{getEpochSecond}} đã bỏ phần mili giây, nên hai mốc trong cùng giây cho cùng khoá.',
+        '{{hit}} dùng {{counts.merge(bucketKey(), 1L, Long::sum)}}; {{currentCount}} dùng {{counts.getOrDefault(bucketKey(), 0L)}}; {{activeBuckets}} trả {{counts.size()}}.',
+        'Đừng làm tròn gần nhất: dùng phép chia nguyên (làm tròn xuống) để {{10:00:59}} vẫn thuộc phút {{10:00}}. Test dùng {{TestClock.advance}} thay cho {{Thread.sleep}}.',
+      ],
+      explain: `Khoá xô dựa trên epoch giây chia cho cửa sổ, nên **cùng cửa sổ cho cùng khoá** và {{currentCount}} tự reset khi clock sang cửa sổ mới. Đây là cách một rate limiter "đếm theo phút" hoạt động, và là lý do {{10:00:59}} không reset sớm: epoch giây của nó vẫn nằm trong cửa sổ phút {{10:00}}.
+
+{{Clock.tick}} làm đúng việc làm tròn xuống này ở tầng clock: {{Clock.tick(base, 60s)}} biến mọi mốc trong một phút về đầu phút. Test so sánh {{ticked.instant().getEpochSecond()}} với {{base.instant().getEpochSecond()/60*60}} để chứng minh.
+
+Lỗi hay gặp:
+- Làm tròn gần nhất thay vì xuống: {{10:00:59}} bị đẩy sang {{10:01}}, rate limit reset sớm.
+- Dùng giờ thô (có mili giây) làm khoá: hai mốc cùng giây rơi vào hai xô.
+- Dùng {{LocalDateTime}} theo timezone JVM: lệch ngày quanh nửa đêm; nên dùng {{Instant}}/epoch.
+- Không dọn xô cũ: {{counts}} phình theo thời gian; cần xoá xô cũ hơn cửa sổ.
+- Dùng {{Thread.sleep}} để chờ sang phút mới: chậm và flaky; dùng clock giả có {{advance}}.`,
+    },
+  ],
+  check: [
+    {
+      q: '{{Clock.tick(base, Duration.ofMinutes(1))}} làm gì với mốc {{10:00:59}}?',
+      options: [
+        'Làm tròn gần nhất thành {{10:01}}',
+        'Làm tròn xuống thành {{10:00}}',
+        'Giữ nguyên {{10:00:59}}',
+        'Ném exception vì có giây',
+      ],
+      answer: 1,
+      explain: `{{Clock.tick}} làm tròn **xuống** theo bội số của {{duration}}, nên {{10:00:59}} thành {{10:00}}. Nó không làm tròn gần nhất (A), không giữ nguyên (C), và không ném lỗi (D). Đây là hành vi mong muốn cho rate limit theo phút.`,
+    },
+    {
+      q: 'Vì sao rate bucket dùng epoch giây chia cửa sổ thay vì giờ thô?',
+      options: [
+        'Vì epoch giây bỏ phần mili giây, nên hai mốc trong cùng giây cho cùng khoá, tránh lệch ở biên giây',
+        'Vì epoch giây chạy nhanh hơn',
+        'Vì giờ thô không so sánh được',
+        'Vì epoch giây tự làm tròn gần nhất',
+      ],
+      answer: 0,
+      explain: `{{getEpochSecond}} bỏ phần lẻ, nên {{10:00:05.100}} và {{10:00:05.900}} cho cùng epoch giây, cùng xô. Giờ thô có mili giây dễ làm hai mốc cùng giây rơi vào hai xô. (B) sai vì không phải vấn đề tốc độ; (C) sai vì giờ thô so sánh được; (D) sai vì epoch giây không làm tròn gần nhất, phép chia mới làm tròn xuống.`,
+    },
+    {
+      q: 'Để test "đầy cửa sổ rồi reset" mà không dùng {{Thread.sleep}}, nên làm gì?',
+      options: [
+        'Gọi {{Thread.sleep(60000)}} cho chắc',
+        'Dùng một clock giả (kế thừa {{Clock}}) có method {{advance}} để tua thời gian tức thì',
+        'Sửa {{System.currentTimeMillis}}',
+        'Bỏ test vì không kiểm tra được',
+      ],
+      answer: 1,
+      explain: `Clock giả có {{advance}} cho phép tua thời gian ngay lập tức và giữ tính deterministic: cùng input luôn cho cùng kết quả. {{Thread.sleep}} làm suite chậm và flaky dưới tải CI; sửa đồng hồ hệ thống là không an toàn; bỏ test làm mất lưới an toàn ở biên.`,
+    },
+  ],
+  related: ['testing-002', 'testing-009', 'testing-016'],
+  tags: ['Clock.tick', 'clock resolution', 'rate limit', 'bucket', 'deterministic', 'time testing'],
+},
 );

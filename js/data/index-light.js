@@ -3589,6 +3589,8 @@ window.DATA_INDEX = {
     {"id":"lesson-testing-020","track":"testing","order":20,"title":"Test code phụ thuộc thời gian bằng Clock cố định: TTL cache, trượt hạn và mốc gia hạn","level":"senior","minutes":30},
     {"id":"lesson-testing-021","track":"testing","order":21,"title":"Spy ghi nhận tham số: kiểm tra tương tác mà không khóa vào thứ tự gọi","level":"senior","minutes":20},
     {"id":"lesson-testing-022","track":"testing","order":22,"title":"Clock.fixed: tính phí trễ hạn theo ngày lịch và biên tháng","level":"senior","minutes":20},
+    {"id":"lesson-testing-023","track":"testing","order":23,"title":"Fake message broker: test consumer idempotent với redelivery (at-least-once) và đếm số lần giao","level":"senior","minutes":30},
+    {"id":"lesson-testing-024","track":"testing","order":24,"title":"Clock.tick: làm tròn mốc thời gian để test rate limit theo phút và tránh lệch ở biên giây","level":"senior","minutes":25},
     {"id":"lesson-api-001","track":"api","order":1,"title":"HTTP từ bên trong: method an toàn, status code và header","level":"mid","minutes":25},
     {"id":"lesson-api-002","track":"api","order":2,"title":"Thiết kế REST resource, validation và lỗi chuẩn Problem Details","level":"mid","minutes":30},
     {"id":"lesson-api-003","track":"api","order":3,"title":"Idempotency key cho POST: chống trừ tiền hai lần","level":"senior","minutes":35},
