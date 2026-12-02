@@ -7724,7 +7724,7 @@ Tôi đặt service trong private subnet. NAT cho traffic internet thật, nhưn
 - Read replica promotion: phút đến giờ.
 
 ### Java app phải làm gì
-1. DNS TTL: JVM cache DNS mặc định forever. Set TTL ngắn (30-60s): -Dsun.net.inetaddr.ttl=30 hoặc security.properties networkaddress.cache.ttl=30.
+1. DNS TTL: JVM cache DNS mặc định forever. Set TTL ngắn (30-60s): Security.setProperty("networkaddress.cache.ttl", "30") trước lần resolve đầu tiên, hoặc networkaddress.cache.ttl=30 trong java.security.
 2. HikariCP: connectionTimeout=30000, validationTimeout=5000, maxLifetime=1800000, keepaliveTime=120000, connectionTestQuery=SELECT 1.
 3. Retry: Spring Retry / Resilience4j cho TransientDataAccessException.
 4. Circuit breaker tránh cascade.
@@ -8143,5 +8143,263 @@ Không dùng Aurora, tôi thiết kế active-passive bằng DynamoDB Global Tab
     'Khi nào Aurora Global Database vẫn thắng DDB Global Tables cho active-passive thanh toán?'
   ],
   tags: ['multi-region', 'active-passive', 'DynamoDB Global Tables', 'S3 CRR', 'Global Accelerator', 'RPO', 'RTO', 'idempotency', 'lead']
+},
+{
+  id: 'aws-117',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Một ngân hàng yêu cầu môi trường AWS của họ TUYỆT ĐỐI không có đường ra Internet (không NAT Gateway, không Internet Gateway cho subnet ứng dụng), nhưng ứng dụng Spring Boot vẫn phải gọi Secrets Manager, S3, CloudWatch và truy vấn core banking đặt trên on-premise. Bạn thiết kế VPC, DNS và kết nối hybrid thế nào?',
+  a: `**Tóm tắt:** Bỏ hoàn toàn NAT: mọi dịch vụ AWS gọi qua VPC Endpoint (Gateway cho S3, Interface/PrivateLink cho Secrets Manager, CloudWatch, ECR, STS, KMS) bật private DNS; core banking on-premise nối qua Direct Connect + Transit Gateway; DNS phân giải hai chiều bằng Route 53 Resolver (inbound cho on-prem gọi vào AWS, outbound cho AWS gọi tên on-prem). Không có egress đồng nghĩa không pull được image từ Docker Hub, không gọi API đối tác ngoài — những thứ đó phải đi qua một tài khoản "dmz" riêng có kiểm soát hoặc proxy bật TLS inspection. Đây là mô hình "zero-egress" mà nhiều ngân hàng dùng để đạt chuẩn PCI DSS và giảm bề mặt tấn công.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Egress (lối ra)**: traffic từ trong VPC đi ra ngoài (Internet hoặc mạng khác). "Zero egress" = không có lối ra Internet.
+- **Internet Gateway (IGW)**: cổng nối VPC với Internet công cộng; subnet có route 0.0.0.0/0 tới IGW là public.
+- **NAT Gateway**: thiết bị ở public subnet cho phép private subnet đi ra Internet một chiều (không nhận kết nối vào); tính phí theo giờ và theo GB.
+- **VPC Endpoint**: "cửa" riêng để chạm dịch vụ AWS mà không qua Internet. Gateway Endpoint (S3, DynamoDB) miễn phí, thêm route; Interface Endpoint (PrivateLink) là ENI có IP private trong subnet, tính giờ + GB.
+- **PrivateLink**: công nghệ đứng sau Interface Endpoint, cho phép gọi dịch vụ như thể nó nằm trong VPC của bạn.
+- **Direct Connect (DX)**: đường truyền vật lý thuê riêng từ datacenter công ty tới AWS, độ trễ thấp và ổn định hơn VPN qua Internet.
+- **Transit Gateway (TGW)**: "switch trung tâm" nối nhiều VPC và on-prem, thay cho VPC peering không transitive.
+- **Route 53 Resolver**: dịch vụ DNS của VPC; endpoint inbound/outbound cho phép VPC và on-prem phân giải tên của nhau (hybrid DNS).
+
+### Vì sao ngân hàng muốn zero egress
+1. **Bề mặt tấn công nhỏ**: không có IGW/NAT nghĩa là không có IP public, không bị quét cổng từ Internet. Kẻ tấn công không "nhìn thấy" subnet ứng dụng.
+2. **Kiểm soát dữ liệu**: dữ liệu khách hàng không có đường tự ý gửi ra ngoài; mọi kết nối ra ngoài đều phải qua điểm kiểm soát duy nhất (TLS inspection, DLP).
+3. **Tuân thủ**: PCI DSS và nhiều quy định ngân hàng yêu cầu mạng phân đoạn, không có đường ra Internet không cần thiết.
+
+### Cơ chế từng bước: một request của task ECS
+1. **Task đọc secret**: gọi hostname secretsmanager.ap-southeast-1.amazonaws.com → private DNS của Interface Endpoint trả IP private của ENI → traffic đi PrivateLink tới Secrets Manager, không ra Internet.
+2. **Task lưu file S3**: route table private có prefix-list S3 trỏ Gateway Endpoint → traffic đi backbone AWS.
+3. **Task ghi log**: Interface Endpoint CloudWatch Logs → log ship không qua NAT (vì không có NAT).
+4. **Task truy vấn core banking on-prem**: route tới TGW → Direct Connect → datacenter; tên on-prem (ví dụ cbs.bank.local) do Route 53 Resolver outbound phân giải.
+5. **On-prem gọi ngược vào AWS** (ví dụ core banking gọi API nội bộ): Route 53 Resolver inbound endpoint nhận truy vấn, trả IP private của ALB nội bộ (NLB/ALB internal).
+6. **Nguồn build/cập nhật**: không pull trực tiếp; image được đẩy vào ECR từ pipeline ở tài khoản build (có egress có kiểm soát), task chỉ pull từ ECR qua Interface Endpoint.
+
+### Sơ đồ luồng hybrid DNS
+~~~seq
+title: Task ECS zero-egress gọi dịch vụ AWS và core banking on-prem
+actors: Task ECS | Route 53 Resolver | PrivateLink | Transit Gateway | Core banking
+Task ECS -> Route 53 Resolver: phan giai secretsmanager... (private DNS)
+Route 53 Resolver --> Task ECS: tra IP private cua Interface Endpoint
+Task ECS -> PrivateLink: goi Secrets Manager qua mang noi bo AWS
+PrivateLink --> Task ECS: tra secret
+Task ECS -> Route 53 Resolver: phan giai cbs.bank.local
+Route 53 Resolver --> Task ECS: tra IP on-prem qua Resolver outbound
+Task ECS -> Transit Gateway: goi core banking (DX)
+Transit Gateway -> Core banking: truy van
+Core banking --> Task ECS: ket qua
+~~~
+
+### Cấu hình DNS hai chiều (điểm hay sai nhất)
+- **Outbound Resolver endpoint**: đặt trong 2 AZ, route table private trỏ 10.0.0.0/8 (on-prem) tới endpoint này; luật Resolver forwarding trỏ tới DNS server on-prem cho vùng cbs.bank.local.
+- **Inbound Resolver endpoint**: cho phép on-prem phân giải tên AWS nội bộ (ví dụ api-internal.bank.local trỏ ALB internal).
+- **Private hosted zone**: chứa record nội bộ (db.cluster-xxx, secretsmanager...) để private DNS của endpoint hoạt động.
+- **Vì sao quan trọng**: nếu thiếu forwarding rule, task gọi cbs.bank.local sẽ NXDOMAIN và fail — lỗi này giống hệt " sai mật khẩu DB" nếu chỉ nhìn log ứng dụng.
+
+### Bảng trade-off
+| Phương án | Egress Internet | Bảo mật | Vận hành | Khi dùng |
+|---|---|---|---|---|
+| NAT Gateway | Có (một chiều) | Trung bình | Đơn giản | Đa số app thường |
+| Zero egress + Endpoint + DX | Không | Rất cao | Phức tạp | Ngân hàng, PCI DSS |
+| Proxy egress có kiểm soát | Có, qua 1 điểm | Cao | Trung bình | Cần gọi đối tác ngoài |
+
+### Code Java: gọi secret không đổi (private DNS lo phần route)
+~~~java
+// SDK v2 tu dong dung hostname chuan; private DNS cua Interface Endpoint
+// tra ve IP private, traffic di PrivateLink khong ra Internet.
+SecretsManagerClient sm = SecretsManagerClient.builder()
+    .region(Region.AP_SOUTHEAST_1).build();
+String matKhau = sm.getSecretValue(b -> b.secretId("prod/bank/db"))
+    .secretString();                 // khong bao gio log ra console
+~~~
+
+### Pitfall production
+- **Quên Interface Endpoint cho ECR/STS/KMS**: task không pull được image hoặc không assume được role → lỗi "Unable to locate credentials" hoặc "pull access denied", trông như lỗi IAM nhưng thực ra là thiếu endpoint.
+- **Private DNS tắt**: SDK gọi hostname công khai → không resolve trong zero-egress → timeout. Phải bật "Enable private DNS name" cho Interface Endpoint.
+- **Route table thiếu prefix-list S3**: S3 request đi tìm IGW (không có) → treo.
+- **Direct Connect single point**: một DX không có backup → mất kết nối on-prem là mất core banking; cần 2 DX + VPN backup.
+- **Quên quota ENI**: mỗi Interface Endpoint tạo ENI; nhiều endpoint × nhiều AZ có thể chạm giới hạn ENI/vCPU.
+
+### Ví dụ đời thực
+Một ngân hàng 4 service Spring Boot trên ECS Fargate, yêu cầu zero egress. Ban đầu chỉ có private subnet + NAT "tạm cho nhanh". Audit phát hiện NAT là đường ra Internet không được phê duyệt → phải gỡ. Triệu chứng sau khi gỡ NAT: task không pull image, không đọc secret, API gọi core banking timeout. Điều tra: thiếu Interface Endpoint ECR/Secrets Manager/CloudWatch, thiếu Route 53 Resolver outbound cho cbs.bank.local, thiếu route tới TGW. Xử lý: thêm Gateway Endpoint S3, Interface Endpoint ECR/Secrets Manager/CloudWatch/STS/KMS bật private DNS, dựng Resolver inbound/outbound + forwarding rule, nối TGW qua 2 Direct Connect dự phòng. Kết quả: zero egress đạt chuẩn, task đọc secret và gọi core banking qua DX độ trễ 4 ms, không còn đường ra Internet; chi phí endpoint ~350 USD/tháng nhưng thay thế NAT ~600 USD/tháng và loại rủi ro tuân thủ.
+
+### Trả lời mẫu khi phỏng vấn
+Ngân hàng muốn zero egress nên tôi bỏ hẳn NAT và IGW cho subnet ứng dụng. Mọi dịch vụ AWS gọi qua VPC Endpoint: Gateway cho S3 miễn phí, Interface/PrivateLink cho Secrets Manager, CloudWatch, ECR, STS, KMS và bật private DNS để hostname chuẩn resolve về IP private. Core banking on-prem nối qua Direct Connect dự phòng và Transit Gateway; DNS hai chiều bằng Route 53 Resolver inbound/outbound kèm forwarding rule cho vùng on-prem. Những thứ buộc phải ra ngoài như pull image gốc hay gọi đối tác đi qua tài khoản build có egress kiểm soát, task production chỉ pull từ ECR. Pitfall hay gặp là thiếu endpoint ECR/STS làm task không khởi động được và trông giống lỗi IAM, hoặc tắt private DNS làm SDK gọi hostname công khai rồi timeout. Tôi luôn bật VPC Flow Logs để chứng minh không có traffic ra Internet và diễn tập mất một Direct Connect.
+
+> Senior tip: zero egress không có nghĩa là "không gọi được gì" — nó có nghĩa là mọi lối ra đều đi qua một cửa duy nhất bạn kiểm soát được. Hãy vẽ đủ 4 lớp: endpoint cho dịch vụ AWS, route cho S3, Resolver cho on-prem, và TGW/DX cho core banking; thiếu một lớp là một sự cố "không phân giải được tên" trông y như lỗi ứng dụng.`,
+  follow: [
+    'Route 53 Resolver inbound và outbound khác nhau thế nào, khi nào cần cái nào?',
+    'Vì sao Interface Endpoint cần ENI mỗi AZ và private DNS bật, còn Gateway Endpoint thì không?',
+    'Direct Connect có những loại traffic nào bị tính phí và làm sao giảm chi phí data transfer?'
+  ],
+  tags: ['VPC', 'zero egress', 'VPC Endpoint', 'PrivateLink', 'Direct Connect', 'Transit Gateway', 'Route 53 Resolver', 'PCI DSS', 'ngân hàng']
+},
+{
+  id: 'aws-118',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Hệ thống dùng Aurora PostgreSQL có 1 writer và 3 reader qua reader endpoint. Bạn thấy CPU 3 reader lệch nhau rõ rệt dù traffic đều. Vì sao reader endpoint không cân bằng tải như bạn nghĩ, HikariCP giữ kết nối ảnh hưởng thế nào, và bạn cấu hình read/write splitting ra sao cho đúng?',
+  a: `**Tóm tắt:** Reader endpoint của Aurora KHÔNG cân bằng theo từng query mà chỉ "round-robin theo mỗi kết nối mới": khi một client mở kết nối, endpoint trả về IP của một reader; client giữ kết nối đó (HikariCP) nên mọi query sau đó dồn vào đúng reader đó. Nếu mỗi task mở pool cố định và ít khi tạo kết nối mới, một số reader bị quá tải còn số khác nhàn. Cách sửa: dùng AWS Advanced JDBC Wrapper với plugin read/write splitting (nó tự đọc topology và chọn reader theo query), hoặc dùng nhiều pool/nhiều reader endpoint, hoặc giảm max-lifetime để pool tự làm mới và phân tán lại. Với dữ liệu cần đọc-sau-ghi (số dư vừa chuyển) phải route về writer.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Reader endpoint**: một hostname DNS trỏ tới TẤT CẢ reader; mỗi lần phân giải trả một IP reader theo round-robin. Nó không phải proxy, không theo dõi tải.
+- **Writer (cluster) endpoint**: hostname trỏ tới instance đang là writer; sau failover DNS đổi sang writer mới.
+- **Round-robin theo kết nối**: mỗi lần client tạo kết nối TCP mới, endpoint gán một reader khác; nhưng kết nối đã mở thì "cố định" vào reader đó cho tới khi đóng.
+- **HikariCP**: connection pool phía ứng dụng; giữ sẵn N kết nối mở để tái dùng, tránh tốn chi phí mở kết nối mỗi request.
+- **Read/write splitting**: tách câu đọc (SELECT) đi reader, câu ghi (INSERT/UPDATE) đi writer, do driver hoặc proxy quyết định.
+- **Topology**: danh sách instance (writer + readers) mà driver đọc từ chính database để biết endpoint nào là writer.
+- **Replica lag**: độ trễ dữ liệu từ writer sang reader; đọc từ reader có thể thấy dữ liệu cũ vài chục ms đến vài giây.
+
+### Cơ chế: vì sao lệch tải
+1. Task A khởi động, Hikari mở 10 kết nối tới reader endpoint. Mỗi kết nối được gán một reader (round-robin), giả sử cả 10 rơi vào reader-1 và reader-2.
+2. Task B, C cũng mở pool riêng, có thể rơi vào reader-2, reader-3.
+3. Kết nối đã mở thì không đổi reader. Nếu pool ít khi tạo kết nối mới (max-lifetime dài, tải ổn định), phân bố "đóng băng" → reader-1 nóng, reader-3 nhàn.
+4. Nếu scale thêm task, pool mới lại round-robin từ đầu → càng khó đoán.
+5. Hệ quả: một reader chạm CPU 90% trong khi hai reader kia 30%; đọc chậm cục bộ, p99 tăng, và bạn dễ kết luận sai là "Aurora yếu".
+
+### Bảng so sánh cách cân bằng
+| Cách | Cơ chế | Ưu | Nhược |
+|---|---|---|---|
+| Reader endpoint + Hikari mặc định | Round-robin theo kết nối | Không đổi code | Lệch tải, không theo query |
+| AWS Advanced JDBC Wrapper (read/write splitting) | Đọc topology, chọn reader theo từng query | Cân bằng tốt, tự failover | Thêm dependency, cấu hình |
+| RDS Proxy | Proxy gom kết nối, route | Giảm storm, cân bằng | Thêm chi phí, một hop |
+| Nhiều reader endpoint / pool nhỏ, max-lifetime ngắn | Pool tự làm mới, phân tán lại | Đơn giản | Không đảm bảo đều tức thời |
+
+### Cấu hình Hikari + wrapper (application.yml)
+~~~yaml
+spring:
+  datasource:
+    url: jdbc:aws-wrapper:postgresql://cluster-xxx.ap-southeast-1.rds.amazonaws.com:5432/bank
+    hikari:
+      maximum-pool-size: 10        # pool vua, nho de khong ap dat 1 reader
+      max-lifetime: 300000         # 5 phut, lam moi de phan tan lai
+      connection-timeout: 3000
+      keepalive-time: 30000
+# wrapper: doc topology, tach doc/ghi theo tung query
+aws:
+  readWriteSplitting:
+    enabled: true
+~~~
+
+### Code Java: đánh dấu đọc-sau-ghi phải về writer
+~~~java
+// SELECT doc tu reader; nhung doc ngay sau khi ghi (so du vua chuyen)
+// phai di writer de tranh replica lag.
+@Transactional(readOnly = true)
+public List<GiaoDich> lichSu(String tk) {
+    return repo.findByAccount(tk);          // reader ok
+}
+
+public SoDu soDuVuaChuyen(String tk) {
+    // doc tu writer: dung hint hoac @Transactional(readOnly=false)
+    return repo.findBalanceFromWriter(tk);  // tranh so du cu
+}
+~~~
+
+### Quy tắc đọc-sau-ghi (quan trọng với ngân hàng)
+- **Đọc từ writer**: số dư, lịch sử giao dịch vừa thực hiện, trạng thái đơn vừa đặt.
+- **Đọc từ reader**: báo cáo, danh mục, dữ liệu ít nhạy cảm thời điểm.
+- **Vì sao**: reader lag vài chục ms; nếu khách vừa chuyển tiền xong mở lại app mà đọc reader thấy số dư cũ → khiếu nại.
+
+### Pitfall production
+- **Tưởng reader endpoint cân bằng theo query**: thực tế theo kết nối → lệch tải. Đây là hiểu lầm phổ biến nhất.
+- **max-lifetime quá dài**: pool giữ kết nối cũ mãi → phân bố đóng băng, không bao giờ tái cân bằng.
+- **Đọc-sau-ghi từ reader**: số dư cũ, đơn "biến mất" vài chục ms.
+- **Không bật read/write splitting**: mọi query kể cả SELECT đi writer → writer quá tải, mất tác dụng của reader.
+- **Transaction readOnly nhưng vẫn ghi**: wrapper route sai hoặc lỗi "cannot execute INSERT in a read-only transaction".
+
+### Ví dụ đời thực
+Một ví điện tử dùng Aurora 1 writer + 3 reader (t4g.medium), traffic đều ~2.000 QPS đọc. Triệu chứng: reader-1 CPU 88%, reader-2 45%, reader-3 22%; p99 đọc tăng 180 ms dù DB tổng thể còn rảnh. Điều tra: mỗi 6 task ECS mở Hikari pool 20, max-lifetime 30 phút, ít tạo kết nối mới → round-robin ban đầu đóng băng vào reader-1/2; thỉnh thoảng khách khiếu nại số dư cũ sau khi chuyển. Xử lý: chuyển sang AWS Advanced JDBC Wrapper + read/write splitting, giảm max-lifetime còn 5 phút, pool 10/task, đánh dấu các API số dư đọc từ writer. Kết quả: CPU reader về 55/52/50, p99 đọc giảm còn 60 ms, không còn khiếu nại số dư cũ; writer CPU giảm 35% vì bớt SELECT.
+
+### Trả lời mẫu khi phỏng vấn
+Reader endpoint của Aurora chỉ round-robin theo mỗi kết nối mới, không theo từng query; HikariCP giữ kết nối nên phân bố bị đóng băng và reader lệch tải. Tôi xử lý bằng AWS Advanced JDBC Wrapper với plugin read/write splitting: nó đọc topology từ DB và route từng SELECT sang reader, câu ghi sang writer, đồng thời tự failover. Tôi giảm max-lifetime để pool tự làm mới và tái phân tán, giữ pool vừa phải để không dồn một reader. Với ngân hàng, tôi bắt buộc đọc-sau-ghi (số dư, giao dịch vừa thực hiện) đi writer để tránh replica lag, chỉ đọc reader cho báo cáo và dữ liệu ít nhạy cảm. Trong ví dụ thực, CPU reader từ 88/45/22 về khoảng 55/52/50 và p99 đọc giảm từ 180 ms còn 60 ms. Kinh nghiệm: đừng tin reader endpoint cân bằng theo query, và luôn đo ReplicaLag trước khi cho phép đọc từ reader.
+
+> Senior tip: reader endpoint là DNS round-robin, không phải load balancer. Nếu bạn thấy reader lệch tải, hãy kiểm tra max-lifetime và số kết nối đang mở trước khi nghi Aurora; và với tiền, "đọc gì cũng được" là sai — hãy phân loại rõ query nào đọc-sau-ghi thì về writer.`,
+  follow: [
+    'AWS Advanced JDBC Wrapper đọc topology thế nào và failover khác reader endpoint ra sao?',
+    'Làm sao đo ReplicaLag và đặt ngưỡng cảnh báo cho từng reader?',
+    'RDS Proxy có giải quyết lệch tải reader tốt hơn wrapper không, trade-off là gì?'
+  ],
+  tags: ['Aurora', 'reader endpoint', 'read/write splitting', 'HikariCP', 'replica lag', 'AWS JDBC Wrapper', 'PostgreSQL']
+},
+{
+  id: 'aws-119',
+  topic: 'aws',
+  level: 'lead',
+  q: '(Lead) Ngân sách AWS năm sau phụ thuộc vào danh mục cam kết Savings Plans và Reserved Instances hiện có. Bạn quản lý danh mục cam kết thế nào để tối ưu coverage và utilization, tránh bẫy "cam kết hết hạn gây tăng bill đột ngột" và "mua thừa thành lãng phí", và lập kế hoạch mua mới ra sao?',
+  a: `**Tóm tắt:** Cam kết (Savings Plans/RI) là "mua trước một mức chi tiêu compute theo giờ trong 1-3 năm để đổi giảm giá". Hai chỉ số phải theo dõi: coverage (phần chi tiêu compute được cam kết che) và utilization (phần cam kết thực sự dùng hết). Mục tiêu: utilization > 95% (dưới mức này là trả tiền cho thứ không dùng), coverage theo baseline (phần tải nền ổn định), không cam kết theo peak. Bẫy lớn nhất là "expiry cliff" — nhiều cam kết hết hạn cùng lúc làm bill nhảy; xử lý bằng laddering (rải ngày hết hạn) và mua bù trước 30-60 ngày. Quy trình: đo baseline p50 theo giờ, mua Compute Savings Plans cho phần nền, theo dõi dashboard coverage/utilization hàng tuần, review trước khi hết hạn.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Savings Plans (SP)**: cam kết chi tiêu compute theo giờ (ví dụ cam kết 10 USD/giờ) trong 1 hoặc 3 năm, đổi giảm giá ~20-40% cho EC2/Fargate/Lambda. Compute SP linh hoạt về instance family/region/OS.
+- **Reserved Instances (RI)**: cam kết mua một loại instance cụ thể (family + region + OS) trong 1-3 năm; rẻ hơn SP một chút nhưng kém linh hoạt.
+- **Coverage**: % chi tiêu compute eligible được cam kết che. Coverage 100% nghĩa là mọi giờ compute đều nằm trong cam kết.
+- **Utilization**: % giá trị cam kết thực sự được dùng. Utilization 80% nghĩa là 20% cam kết trả tiền mà không dùng → lãng phí.
+- **Baseline**: mức tải nền tối thiểu chạy đều 24/7 (p50 theo giờ), là phần nên cam kết.
+- **Expiry cliff (vách hết hạn)**: nhiều cam kết đáo hạn cùng ngày → bill tăng đột ngột vì mất giảm giá đồng loạt.
+- **Laddering**: rải ngày mua/đáo hạn để không bao giờ mất toàn bộ giảm giá cùng lúc.
+
+### Vì sao coverage và utilization quan trọng
+1. **Utilization thấp = lãng phí thuần**: cam kết 10 USD/giờ nhưng chỉ dùng 7 → trả 3 USD/giờ cho không khí. Đây là "mua thừa".
+2. **Coverage thấp = bỏ lỡ giảm giá**: tải nền ổn định nhưng không cam kết → trả full On-Demand. Đây là "mua thiếu".
+3. **Cam kết theo peak = bẫy**: mua theo đỉnh tải (chỉ xảy ra 2 giờ/ngày) → 22 giờ còn lại trả tiền cam kết không dùng → utilization tụt.
+4. **Vì sao không mua 3 năm cho tải chưa ổn định**: startup/ hệ mới đổi kiến trúc liên tục; cam kết 3 năm cứng nhắc. SP linh hoạt hơn RI.
+
+### Cơ chế từng bước: lập kế hoạch cam kết
+1. **Đo baseline**: Cost Explorer + Compute Optimizer, group by hour, lấy p50 chi tiêu compute eligible 30-60 ngày. Bỏ qua dev/staging co giãn.
+2. **Chọn loại**: Compute SP cho linh hoạt (đa kiến trúc, Fargate, Lambda); RI cho workload cố định, đã biết chính xác instance.
+3. **Chọn kỳ hạn**: baseline ổn định → 3 năm (giảm sâu hơn) cho phần lõi; phần còn nghi ngờ → 1 năm.
+4. **Mua theo laddering**: chia tổng cam kết thành 3-4 phần, đáo hạn rải 3-6 tháng một lần, tránh cliff.
+5. **Theo dõi**: dashboard coverage/utilization; cảnh báo khi utilization < 90% (mua thừa) hoặc coverage < 70% với baseline ổn định (mua thiếu).
+6. **Mua bù/điều chỉnh**: trước khi cam kết cũ hết hạn 30-60 ngày, đánh giá lại baseline và mua bù phần thiếu; nếu tải giảm, để cam kết cũ hết hạn tự nhiên (không gia hạn) thay vì mua thêm.
+
+### Bảng chỉ số và ngưỡng
+| Chỉ số | Ý nghĩa | Ngưỡng gợi ý | Hành động khi lệch |
+|---|---|---|---|
+| Utilization | % cam kết dùng | > 95% | < 90%: bán bớt (nếu RI marketplace) hoặc để hết hạn, không mua thêm |
+| Coverage | % compute được che | Theo baseline | Thấp + baseline ổn định: mua thêm SP |
+| Expiry trong 60 ngày | Rủi ro cliff | Rải đều | Tập trung 1 ngày: laddering lại |
+| On-Demand ratio | % tải không cam kết | = peak - baseline | Cao bất thường: kiểm tra scale/Spot |
+
+### Sơ đồ laddering (tránh vách hết hạn)
+~~~text
+Thang A (mua thang 1):  Tuần 0   -> hết hạn Tuần 52
+Thang B (mua thang 2):  Tuần 13  -> hết hạn Tuần 65
+Thang C (mua thang 3):  Tuần 26  -> hết hạn Tuần 78
+Thang D (mua thang 4):  Tuần 39  -> hết hạn Tuần 91
+=> Mỗi 13 tuần lại có một phần đáo hạn, rải đều, không có "cliff".
+~~~
+
+### Code/Script: trích baseline compute theo giờ (AWS CLI)
+~~~bash
+# Lấy chi tiêu compute theo giờ 30 ngay để tìm baseline p50
+aws ce get-cost-and-usage \
+  --time-period Start=2026-11-01,End=2026-12-01 \
+  --granularity HOURLY \
+  --metrics UnblendedCost \
+  --filter '{"Dimensions":{"Key":"SERVICE","Values":["Amazon Elastic Compute Cloud","AWS Fargate"]}}' \
+  --group-by Type=DIMENSION,Key=INSTANCE_TYPE
+# Sau đó tính p50 chi tiêu/gio bang script, mua Compute SP cho muc p50 do.
+~~~
+
+### Pitfall production
+- **Mua theo peak**: utilization rơi 40-60%, lãng phí. Chỉ cam kết baseline p50.
+- **Expiry cliff**: dồn hết vào 1 ngày → hôm sau bill +20-30%. Laddering.
+- **Không theo dõi utilization**: không ai biết cam kết thừa; mua thêm theo thói quen.
+- **RI cứng nhắc khi đổi kiến trúc**: chuyển x86→Graviton hoặc Fargate làm RI x86 thành thừa; Compute SP an toàn hơn.
+- **Quên dev/staging co giãn**: cam kết cho tải không cố định → utilization thấp.
+- **Bán RI không thanh khoản**: RI marketplace khó bán, coi như kẹt; vì thế SP linh hoạt hơn cho phần không chắc.
+
+### Ví dụ đời thực
+Một ngân hàng chi 60.000 USD/tháng compute (EKS + RDS + Fargate), trong đó 38.000 là baseline p50 ổn định. Ban đầu mua 3 năm RI x86 một lần cho toàn bộ baseline → 6 tháng sau chuyển 40% workload sang Graviton, utilization RI tụt còn 62% (lãng phí ~8.000 USD/tháng), đồng thời một lô RI khác đáo hạn cùng quý làm bill tháng đó +18%. Xử lý: dừng mua RI mới, chuyển phần linh hoạt sang Compute SP 1 năm, chia cam kết thành 4 thang đáo hạn rải 13 tuần, đặt dashboard coverage/utilization và cảnh báo utilization < 90%, mua bù trước 45 ngày. Kết quả sau 9 tháng: utilization 96%, coverage 82% baseline, không còn cliff, tổng chi phí compute giảm 27% so với On-Demand thuần mà không ảnh hưởng reliability.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi coi cam kết là một danh mục cần quản lý như tài chính, không phải mua một lần rồi quên. Hai chỉ số tôi theo dõi là coverage và utilization: utilization trên 95% để không trả tiền cho cam kết thừa, coverage bám baseline p50 chứ không theo peak. Tôi chọn Compute Savings Plans cho phần linh hoạt vì hệ còn đổi kiến trúc, RI chỉ cho workload cố định, và chia cam kết thành nhiều thang đáo hạn rải 3-6 tháng để tránh expiry cliff làm bill nhảy. Quy trình: đo baseline 30-60 ngày, mua theo laddering, dashboard coverage/utilization cập nhật hàng tuần, cảnh báo khi utilization dưới 90%, và mua bù trước 45-60 ngày. Trong ví dụ thực, chuyển từ RI x86 cứng sang Compute SP + laddering đưa utilization từ 62% lên 96% và cắt 27% chi phí compute. Kinh nghiệm: cam kết là công cụ, không phải mục tiêu; mục tiêu là utilization cao và không có vách hết hạn.
+
+> Senior tip: utilization là chỉ số quan trọng hơn coverage — cam kết 100% coverage nhưng utilization 60% còn tệ hơn coverage 70% utilization 98%. Và đừng bao giờ để toàn bộ cam kết đáo hạn cùng một ngày; laddering tốn thêm chút công sức nhưng tránh được cơn đau bill mà cả team phải giải thích với CFO.`,
+  follow: [
+    'Compute Savings Plans, EC2 Instance Savings Plans và RI khác nhau thế nào khi nào chọn cái nào?',
+    'Làm sao bán bớt RI dư trên RI Marketplace và rủi ro thanh khoản ra sao?',
+    'Bạn dựng dashboard coverage/utilization thế nào và cảnh báo ngưỡng nào?'
+  ],
+  tags: ['cost', 'Savings Plans', 'Reserved Instances', 'coverage', 'utilization', 'FinOps', 'laddering', 'lead']
 }
 );
