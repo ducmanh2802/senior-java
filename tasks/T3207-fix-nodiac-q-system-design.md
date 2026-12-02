@@ -1,6 +1,6 @@
 # T3207 — Viết lại câu không dấu trong q-system-design.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-system-design.js`
 
@@ -29,3 +29,7 @@ Chuẩn đáp án (AGENTS.md mục 6): `**Tóm tắt:**` (1–2 câu) → các m
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
+- Đã viết lại đầy đủ dấu và mở rộng đạt chuẩn 3000–5000 ký tự cho 3 id: architecture-090, architecture-091, architecture-092 (giữ nguyên id/topic/level/tags/code/thuật ngữ; bổ sung **Tóm tắt:**, bảng trade-off, code ví dụ, ### Ví dụ đời thực có số liệu, ### Trả lời mẫu khi phỏng vấn, > Senior tip:).
+- `node scripts/find-nodiac.js` sau khi sửa: 3 id trên không còn xuất hiện (các dòng còn lại thuộc id khác ngoài phạm vi task).
+- Nghiệm thu: `node --check` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` Không commit.
+Reviewed-by: kilo (T3207R)

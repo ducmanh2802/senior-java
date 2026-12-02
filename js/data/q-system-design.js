@@ -14953,117 +14953,178 @@ Metrics system: thu thập qua pull (Prometheus) hoặc push (OTLP). TSDB lưu t
   id: 'architecture-090',
   topic: 'architecture',
   level: 'senior',
-  q: 'Strategic DDD: context map la gi? Phan biet customer/supplier, conformist, anti-corruption layer, shared kernel, open host service/published language; Event Storming dung de tim boundary the nao?',
-  a: `**Tom tat:** Context map mo ta quan he giua cac bounded context; cac pattern nhu customer/supplier, conformist, ACL, shared kernel, OHS/published language giup quyet dinh cach tich hop va ai chiu trach nhiem thay doi.
+  q: 'Strategic DDD: context map là gì? Phân biệt customer/supplier, conformist, anti-corruption layer, shared kernel, open host service/published language; Event Storming dùng để tìm boundary thế nào?',
+  a: `**Tóm tắt:** Context map là "bản đồ" mô tả các bounded context (ranh giới nghiệp vụ) trong hệ thống và **quan hệ tích hợp** giữa chúng. Mỗi quan hệ được dán nhãn bằng một pattern: customer/supplier (bên dưới phụ thuộc bên trên), conformist (bên dưới chấp nhận nguyên xi model bên trên), anti-corruption layer (lớp bảo vệ model nội bộ), shared kernel (chia sẻ một phần model), open host service + published language (cung cấp API chuẩn). Event Storming là workshop dán giấy note trên một timeline với domain expert để khám phá event, command, aggregate rồi suy ra boundary.
 
-### Bounded context va ubiquitous language
-Moi bounded context (BC) co mot model nhat quan va mot ngon ngu chung (ubiquitous language) voi domain expert.
+### Bounded context và ubiquitous language
+Trước hết cần hiểu hai khái niệm nền. **Bounded context (BC)** là một ranh giới (ranh giới ở đây nghĩa là vùng phạm vi, không phải ranh giới vật lý) bên trong đó một mô hình nghiệp vụ nhất quán và có nghĩa. **Ubiquitous language** (ngôn ngữ chung) là bộ từ vựng mà cả lập trình viên lẫn domain expert (chuyên gia nghiệp vụ, ví dụ kế toán trưởng, giám đốc kho) cùng dùng, cùng hiểu một nghĩa. Ví dụ trong BC "Bán hàng", "đơn hàng" luôn nghĩa là một đơn đã chốt; sang BC "Vận chuyển" thì "đơn" lại là một lô hàng đang giao. Cùng một chữ nhưng nghĩa khác nhau, nên phải tách BC để mỗi vùng có ngôn ngữ riêng, tránh nhầm lẫn.
 
-### Cac pattern tich hop
-- **Customer/Supplier**: BC ha nguon phu thuoc BC thuong nguon.
-- **Conformist**: ha nguon chap nhan nguyen xi model cua thuong nguon.
-- **Anti-Corruption Layer (ACL)**: lop adapter/translator bao ve model noi bo khoi model ben ngoai.
-- **Shared Kernel**: hai BC chia se mot phan model/code.
-- **Open Host Service + Published Language**: BC cung cap API chuan voi dinh dang chung.
+### Các pattern tích hợp (và VÌ SAO cần)
+Khi hai BC phải nói chuyện với nhau, ta phải quyết định **ai chịu trách nhiệm thay đổi** và **model của ai có quyền áp đặt**. Context map dán nhãn quan hệ bằng các pattern sau:
+- **Customer/Supplier**: BC hạ nguồn (downstream, bên tiêu thụ dữ liệu) phụ thuộc BC thượng nguồn (upstream, bên tạo dữ liệu). Upstream còn dư địa (capacity) để phục vụ nhu cầu downstream. Dùng khi upstream chủ động và có nguồn lực.
+- **Conformist**: hạ nguồn chấp nhận **nguyên xi** model của thượng nguồn, không đòi hỏi gì. Tốn ít công sức nhưng bị trói vào model của upstream. Dùng khi upstream quá lớn/không thể thương lượng (ví dụ tích hợp API của một ông lớn).
+- **Anti-Corruption Layer (ACL)**: một lớp adapter/phiên dịch đứng giữa, bảo vệ model nội bộ khỏi bị "nhiễm bẩn" bởi model bên ngoài. Bên ngoài đổi thì chỉ sửa lớp này, model lõi không phải sửa. Đây là pattern quan trọng nhất khi tích hợp hệ thống cũ hoặc bên thứ ba.
+- **Shared Kernel**: hai BC **chia sẻ** một phần model/code chung. Tiện nhưng tạo coupling ngầm (sửa chung một chỗ, cả hai bên ảnh hưởng), nên phải giữ phần chia sẻ thật nhỏ và ổn định.
+- **Open Host Service (OHS) + Published Language**: BC cung cấp một API/service công khai ổn định với một định dạng chung (published language) mà nhiều consumer dùng được. Dùng khi một upstream phục vụ nhiều downstream.
 
-### Event Storming
-Workshop voi domain expert: ghi event tren timeline, command, aggregate, policy, external system. Nhom event lien quan thanh aggregate, ranh gioi aggregate thanh BC.
+### Event Storming để tìm boundary
+Event Storming là workshop (buổi làm việc nhóm) với domain expert: trải một **timeline** (trục thời gian) rồi dán các **domain event** (sự việc đã xảy ra trong quá khứ, động từ chia quá khứ, ví dụ "Đơn hàng đã đặt"). Sau đó bổ sung **command** (lệnh gây ra event), **aggregate** (cụm đối tượng phải nhất quán cùng nhau), **policy** (quy tắc phản ứng: khi event X thì làm Y), và **external system** (hệ thống ngoài). Khi nhóm các event liên quan lại và thấy chúng thuộc cùng một ngôn ngữ, ranh giới của cụm aggregate đó gợi ý một BC. Nơi ngôn ngữ bắt đầu "lệch nghĩa" chính là nơi nên cắt boundary.
 
-### Pitfall production
-- Shared kernel phinh to -> coupling ngam.
-- ACL bi bo qua -> model bi o nhiem.
+### Ví dụ code: ACL trong Java
+~~~java
+// Model nội bộ của BC Đơn hàng - sạch, theo ngôn ngữ của ta
+public record Order(Long id, Money total, OrderStatus status) {}
 
-### Tra loi mau khi phong van
-Context map la ban do cac bounded context va quan he tich hop. Event Storming la workshop timeline voi domain expert de kham pha event, command, aggregate va boundary. Pitfall: shared kernel phinh to, ACL bi bo qua. Toi luon bat dau tu Event Storming va ve context map truoc khi code.
+// ACL: dịch model rác của hệ thống cũ sang model sạch
+@Service
+public class LegacyOrderAcl {
+  private final LegacyClient legacy; // client gọi hệ thống cũ
+  public Order toDomain(LegacyOrderDto dto) {
+    // Legacy dùng "amount" kiểu double, ta đổi sang Money an toàn
+    return new Order(dto.orderId(), Money.of(dto.amount()), OrderStatus.from(dto.state()));
+  }
+}
+~~~
 
-> Senior tip: Context map la artifact song; cap nhat moi khi boundary thay doi.
-`,
-  follow: ['Lam sao xu ly khi mot BC can du lieu tu nhieu BC khac?', 'Strangler fig pattern ket hop voi DDD the nao?'],
+### Bảng trade-off các pattern
+| Pattern | Chi phí tích hợp | Mức bảo vệ model | Khi nào dùng |
+|---|---|---|---|
+| Customer/Supplier | Trung bình | Thấp | Upstream chủ động, cùng tổ chức |
+| Conformist | Thấp | Rất thấp | Upstream quá lớn, không thương lượng |
+| ACL | Cao (phải viết lớp dịch) | Cao | Tích hợp hệ thống cũ/bên thứ ba |
+| Shared Kernel | Thấp ban đầu, cao về sau | Thấp | Hai BC chia sẻ phần lõi ổn định |
+| OHS + Published Language | Cao (thiết kế API) | Trung bình | Một upstream phục vụ nhiều downstream |
+
+### Pitfall thực tế trên production
+- **Shared Kernel phình to**: ban đầu chia sẻ 2 class, sau 6 tháng thành 200 class dùng chung, mọi thay đổi đều phải họp, velocity giảm.
+- **ACL bị bỏ qua**: vì "tiện" nên gọi thẳng client bên thứ ba trong service, model nội bộ bị nhiễm, khi bên thứ ba đổi API thì lan ra khắp nơi.
+- **Không có domain expert**: Event Storming biến thành họp của riêng dev, boundary vẽ ra sai nghiệp vụ.
+
+### Ví dụ đời thực
+Một sàn thương mại điện tử tích hợp hệ thống kho (WMS) của bên thứ ba qua API. Ban đầu team gọi thẳng DTO của WMS trong service Đơn hàng. Sau 3 tháng WMS đổi phiên bản API (đổi tên field, đổi kiểu), lỗi lan ra 14 service, mất 2 tuần sửa. Họ refactor: viết một ACL dịch DTO của WMS sang model nội bộ, context map ghi quan hệ là "Conformist + ACL". Lần sau WMS đổi API, chỉ sửa một lớp ACL, 0 service khác bị ảnh hưởng, thời gian xử lý sự cố giảm từ 2 tuần xuống 1 ngày.
+
+### Trả lời mẫu khi phỏng vấn
+Context map là bản đồ các bounded context và quan hệ tích hợp giữa chúng. Mỗi quan hệ được dán nhãn bằng một pattern. Customer/supplier là bên dưới phụ thuộc bên trên và bên trên còn dư địa phục vụ. Conformist là bên dưới chấp nhận nguyên xi model bên trên, ít tốn công nhưng bị trói. Anti-corruption layer là lớp phiên dịch bảo vệ model nội bộ khỏi model bên ngoài, rất hợp khi tích hợp hệ thống cũ. Shared Kernel là chia sẻ một phần model, tiện nhưng dễ coupling ngầm nên phải giữ nhỏ. Open host service cộng published language là upstream cung cấp API chuẩn cho nhiều downstream. Để tìm boundary tôi dùng Event Storming: trải timeline với domain expert, dán event, command, aggregate, rồi nhóm theo ngôn ngữ; chỗ ngôn ngữ lệch nghĩa chính là chỗ cắt. Pitfall hay gặp là shared kernel phình to và ACL bị bỏ qua. Tôi luôn bắt đầu từ Event Storming và vẽ context map trước khi code.
+
+> Senior tip: Context map là artifact sống; hãy cập nhật nó mỗi khi boundary thay đổi, và dán nhãn quan hệ bằng đúng pattern thay vì vẽ mũi tên chung chung. Một context map lỗi thời còn tệ hơn không có, vì nó khiến cả team hiểu sai phụ thuộc.`,
+  follow: ['Làm sao xử lý khi một BC cần dữ liệu từ nhiều BC khác?', 'Strangler fig pattern kết hợp với DDD thế nào?'],
   tags: ['ddd', 'context-map', 'acl', 'event-storming']
 },
 {
   id: 'architecture-091',
   topic: 'architecture',
   level: 'senior',
-  q: 'Aggregate voi JPA: mot transaction sua mot aggregate, tham chieu bang id thay vi @ManyToOne xuyen aggregate, optimistic locking o aggregate root, kich thuoc aggregate va hieu nang.',
-  a: `**Tom tat:** Mot transaction chi sua mot aggregate; aggregate khac tham chieu bang id; aggregate root mang @Version cho optimistic locking; aggregate nho, vua du invariant.
+  q: 'Aggregate với JPA: một transaction sửa một aggregate, tham chiếu bằng id thay vì @ManyToOne xuyên aggregate, optimistic locking ở aggregate root, kích thước aggregate và hiệu năng.',
+  a: `**Tóm tắt:** Trong DDD, một transaction chỉ sửa **một** aggregate (cụm đối tượng phải nhất quán cùng nhau). Aggregate khác thì tham chiếu bằng **id** thay vì @ManyToOne xuyên aggregate; aggregate root mang @Version để **optimistic locking** (kiểm tra xung đột khi ghi); aggregate nên nhỏ, vừa đủ bảo vệ invariant (bất biến nghiệp vụ) để tránh tranh chấp và tăng hiệu năng.
 
-### Quy tac mot transaction mot aggregate
-DDD: mot transaction chi thay doi mot aggregate. Neu can thay doi nhieu aggregate, dung domain event + eventual consistency.
+### Quy tắc một transaction một aggregate
+**Aggregate** là một cụm đối tượng được coi là một đơn vị nhất quán: mọi thay đổi phải đi qua **aggregate root** (đối tượng gốc). **Invariant** là quy tắc nghiệp vụ luôn phải đúng (ví dụ "tổng tiền đơn = tổng các dòng"). DDD đặt quy tắc: một transaction chỉ thay đổi một aggregate. Nếu cần đổi nhiều aggregate, dùng **domain event** (sự kiện nội bộ) cộng **eventual consistency** (nhất quán sau, nghĩa là hệ thống sẽ đồng bộ trong một khoảng thời gian ngắn chứ không tức thì). VÌ SAO: giới hạn một aggregate giữ cho transaction ngắn, dễ suy luận, giảm khóa và tranh chấp.
 
-### Tham chieu bang id
-Khong dung @ManyToOne tu Order sang Customer neu thuoc aggregate khac. Luu customerId va truy van qua repository khi can.
+### Tham chiếu bằng id
+Không dùng @ManyToOne từ Order sang Customer nếu chúng thuộc hai aggregate khác nhau. Thay vào đó lưu customerId và truy vấn qua repository khi cần. VÌ SAO: @ManyToOne xuyên aggregate kéo theo lazy loading (tải trễ) trong view, dễ sinh N+1 (một truy vấn cộng N truy vấn con) và vô tình biến hai aggregate thành một khối phải nhất quán, phá vỡ ranh giới.
 
 ### Optimistic locking
-Aggregate root co field @Version (Long). Hibernate tu tang version; neu hai transaction cung sua, mot bi OptimisticLockException.
+Aggregate root có field @Version (Long). Hibernate (bản ORM của Java) tự tăng version mỗi lần cập nhật; nếu hai transaction cùng sửa một hàng, một transaction sẽ nhận OptimisticLockException khi commit. VÌ SAO: optimistic locking (khóa lạc quan) giả định xung đột hiếm, không giữ khóa, chỉ kiểm tra version lúc ghi, nên thông lượng cao hơn pessimistic locking (khóa bi quan, giữ khóa suốt transaction).
 
-### Kich thuoc aggregate
-Aggregate nen nho: chi chua nhung entity/value object can de bao ve invariant.
+### Kích thước aggregate
+Aggregate nên nhỏ: chỉ chứa những entity/value object cần để bảo vệ invariant. VÌ SAO: aggregate càng lớn thì càng nhiều người tranh sửa cùng lúc, OptimisticLockException càng thường xuyên, transaction càng dài.
 
-### Code vi du
+### Code ví dụ
 ~~~java
 @Entity
 public class Order {
   @Id @GeneratedValue private Long id;
-  @Version private Long version;
-  @Embedded private CustomerId customerId;
+  @Version private Long version; // Hibernate tự tăng, phát hiện xung đột
+  @Embedded private CustomerId customerId; // tham chiếu bằng id, không @ManyToOne
   @OneToMany(mappedBy="order", cascade=CascadeType.ALL, orphanRemoval=true)
   private List<OrderItem> items = new ArrayList<>();
   public void addItem(ProductId p, int qty) { items.add(new OrderItem(p, qty)); }
 }
 ~~~
 
+### Bảng trade-off locking
+| Cơ chế | Giữ khóa | Thông lượng | Khi nào dùng |
+|---|---|---|---|
+| Optimistic (@Version) | Không | Cao | Xung đột hiếm, đọc nhiều ghi ít |
+| Pessimistic (SELECT FOR UPDATE) | Có, suốt transaction | Thấp | Xung đột cao, invariant chặt |
+
 ### Pitfall production
-- @ManyToOne xuyen aggregate -> lazy loading trong view -> N+1.
-- Aggregate qua lon -> OptimisticLockException thuong xuyen.
-- Quen @Version -> lost update.
+- @ManyToOne xuyên aggregate -> lazy loading trong view -> N+1.
+- Aggregate quá lớn -> OptimisticLockException thường xuyên, người dùng bấm Lưu báo lỗi liên tục.
+- Quên @Version -> lost update (ghi đè âm thầm, mất dữ liệu của người khác).
 
-### Tra loi mau khi phong van
-Aggregate la don vi consistency; mot transaction chi sua mot aggregate. Tham chieu aggregate khac bang id. Aggregate root mang @Version. Aggregate nen nho. Pitfall: aggregate lon gay contention, quen @Version gay lost update. Toi luon bat dau aggregate nho.
+### Ví dụ đời thực
+Một hệ thống bán vé: aggregate Đặt chỗ quá lớn (chứa cả danh sách khách, thanh toán, điểm thưởng). Giờ cao điểm, 300 người cùng giữ chỗ một suất, OptimisticLockException chiếm 40% request, tỷ lệ đặt thành công chỉ 60%. Team tách thành aggregate nhỏ (Đặt chỗ chỉ chứa ghế + trạng thái), chuyển phần thanh toán sang domain event. Sau 1 tuần, xung đột giảm còn 5%, tỷ lệ đặt thành công lên 98%, p99 giảm từ 1.8s xuống 400ms.
 
-> Senior tip: "One transaction, one aggregate" la quy tac vang.
-`,
-  follow: ['Khi nao dung pessimistic locking thay vi optimistic?', 'Lam sao xu ly conflict khi hai user cung sua aggregate?'],
+### Trả lời mẫu khi phỏng vấn
+Aggregate là đơn vị nhất quán, nên một transaction chỉ sửa một aggregate; cần đổi nhiều aggregate thì dùng domain event cộng nhất quán sau. Tôi tham chiếu aggregate khác bằng id chứ không dùng @ManyToOne xuyên aggregate, vì @ManyToOne dễ sinh lazy loading và N+1, lại vô tình trói hai aggregate vào cùng một khối nhất quán. Aggregate root mang @Version để optimistic locking: Hibernate tự tăng version và ném OptimisticLockException khi hai transaction cùng sửa, giúp thông lượng cao hơn khóa bi quan. Aggregate nên nhỏ, vừa đủ bảo vệ invariant, vì aggregate lớn gây tranh chấp và exception thường xuyên. Pitfall hay gặp là aggregate quá lớn gây contention, và quên @Version gây lost update. Tôi luôn bắt đầu bằng aggregate nhỏ rồi tách theo tần suất thay đổi.
+
+> Senior tip: "One transaction, one aggregate" là quy tắc vàng, nhưng đừng biến nó thành cực đoan: đôi khi một transaction ngắn sửa hai aggregate nhỏ còn tốt hơn một chuỗi event phức tạp. Hãy đo bằng số OptimisticLockException thực tế trước khi quyết định tách.`,
+  follow: ['Khi nào dùng pessimistic locking thay vì optimistic?', 'Làm sao xử lý conflict khi hai user cùng sửa aggregate?'],
   tags: ['ddd', 'aggregate', 'jpa', 'optimistic-locking']
 },
 {
   id: 'architecture-092',
   topic: 'architecture',
   level: 'lead',
-  q: '(lead) Domain event vs integration event: phat trong cung transaction (AbstractAggregateRoot/@DomainEvents), map sang integration event qua outbox, versioning; khi nao DDD la over-engineering?',
-  a: `**Tom tat:** Domain event la su kien trong cung BC, phat trong transaction qua @DomainEvents; integration event la su kien cross-BC/service, publish qua outbox sau commit; versioning schema de evolve. DDD la over-engineering khi domain don gian, team nho, thay doi it.
+  q: '(lead) Domain event vs integration event: phát trong cùng transaction (AbstractAggregateRoot/@DomainEvents), map sang integration event qua outbox, versioning; khi nào DDD là over-engineering?',
+  a: `**Tóm tắt:** **Domain event** là sự kiện có ý nghĩa nghiệp vụ xảy ra **bên trong** một bounded context, được phát trong cùng transaction với thay đổi aggregate qua @DomainEvents. **Integration event** là sự kiện **cross-BC/service** dùng để tích hợp, được publish **sau commit** qua **outbox pattern** (ghi event vào một bảng outbox cùng transaction rồi một relay đọc và đẩy lên Kafka). **Versioning** schema giúp event tiến hóa an toàn. DDD là **over-engineering** (làm quá phức tạp so với nhu cầu) khi domain đơn giản, team nhỏ, ít thay đổi.
 
 ### Domain event vs integration event
-- **Domain event**: xay ra trong mot BC, mang y nghia domain. Duoc publish trong cung transaction voi aggregate change.
-- **Integration event**: su kien cross-service/BC, dung de tich hop. Duoc publish sau commit, thuong qua outbox pattern.
+- **Domain event**: xảy ra trong một BC, mang ý nghĩa domain (ví dụ "Đơn hàng đã đặt"). Được publish trong cùng transaction với thay đổi aggregate, để các handler nội bộ phản ứng (gửi email, cộng điểm thưởng).
+- **Integration event**: sự kiện cross-service/BC, dùng để tích hợp. Được publish **sau commit**, thường qua outbox pattern, để hệ thống khác biết mà không phụ thuộc transaction của nhau.
 
-### Phat trong cung transaction (@DomainEvents)
-Spring Data: aggregate root implement @DomainEvents method tra ve collection event; framework publish sau save, trong transaction.
+### Phát trong cùng transaction (@DomainEvents)
+Spring Data: aggregate root expose một method đánh dấu @DomainEvents trả về collection event; framework publish sau khi save, **trong** transaction. VÌ SAO: giữ cho sự kiện và thay đổi dữ liệu là một khối nhất quán, không có kẽ hở "đã lưu data nhưng chưa phát event".
 
 ### Map sang integration event qua outbox
-Sau commit, mot outbox table chua integration event. Mot relay doc outbox va publish len Kafka. Dam bao: aggregate change va outbox write cung transaction (atomic).
+Sau commit, một bảng **outbox** chứa integration event. Một **relay** (tiến trình nền) đọc outbox và publish lên Kafka. Đảm bảo: thay đổi aggregate và ghi outbox **cùng transaction** (atomic, nghĩa là cả hai cùng thành công hoặc cùng thất bại). VÌ SAO: nếu publish trực tiếp lên Kafka trong transaction, consumer có thể nhận event khi data chưa commit (race), hoặc commit xong nhưng publish lỗi làm mất event. Outbox biến "publish" thành một insert DB nằm chung transaction với data.
 
 ### Versioning
-Integration event schema can versioning: them field optional, khong xoa field, dung schema registry. Version trong ten topic hoac event metadata.
+Integration event schema cần versioning: thêm field optional, không xóa field, dùng **schema registry** (kho lưu schema, ví dụ Confluent Schema Registry). Version nằm trong tên topic hoặc event metadata. VÌ SAO: consumer cũ và producer mới chạy song song lúc deploy; nếu schema đổi phá vỡ (xóa/đổi kiểu field) thì consumer cũ crash.
 
-### Khi nao DDD la over-engineering
-- Domain don gian, CRUD chiem da so.
-- Team nho (< 5), thay doi requirement it.
-- Khong co domain expert, khong co ubiquitous language ro rang.
-- DDD dang gia: domain phuc tap, invariant nhieu, nhieu BC, team lon.
+### Khi nào DDD là over-engineering
+- Domain đơn giản, CRUD (tạo/xem/sửa/xóa) chiếm đa số.
+- Team nhỏ (dưới 5 người), ít thay đổi requirement.
+- Không có domain expert, không có ubiquitous language rõ ràng.
+- DDD đáng giá (đáng đầu tư) khi: domain phức tạp, nhiều invariant, nhiều BC, team lớn.
+
+### Code ví dụ: outbox cùng transaction
+~~~java
+@Service
+public class OrderService {
+  private final OrderRepository orders;
+  private final OutboxRepository outbox;
+  @Transactional // data + outbox cùng một transaction
+  public void place(Order order) {
+    orders.save(order);
+    outbox.add(new OutboxEvent("OrderPlaced", order.id())); // atomic với save
+  }
+}
+// Relay chạy nền: đọc outbox -> publish Kafka -> đánh dấu đã gửi
+~~~
+
+### Bảng trade-off
+| Cách publish | Độ trễ | An toàn | Độ phức tạp |
+|---|---|---|---|
+| Publish trực tiếp trong transaction | Thấp | Thấp (race/mất) | Thấp |
+| Outbox + relay | Trung bình (ms) | Cao (at-least-once) | Trung bình |
+| CDC (Debezium đọc log DB) | Thấp | Cao | Cao (vận hành) |
 
 ### Pitfall production
-- Publish integration event truoc commit -> consumer thay data chua commit.
-- Khong versioning -> consumer break khi schema thay doi.
-- Event handler trong transaction lam transaction dai.
-- DDD ceremony cho CRUD don gian -> code phinh, velocity giam.
+- Publish integration event **trước** commit -> consumer thấy data chưa commit.
+- Không versioning -> consumer break khi schema đổi.
+- Event handler nặng chạy trong transaction -> transaction dài, giữ khóa lâu.
+- DDD ceremony (nghi thức) cho CRUD đơn giản -> code phình, velocity giảm.
 
-### Tra loi mau khi phong van
-Domain event song trong BC, phat trong transaction; integration event cross-service, publish qua outbox sau commit. Versioning schema de evolve an toan. DDD la over-engineering khi domain don gian, team nho, thay doi it; dang gia khi invariant phuc tap, nhieu BC. Pitfall: publish truoc commit, thieu versioning, event handler lam transaction dai. Toi chon DDD theo do phuc tap domain.
+### Ví dụ đời thực
+Một hệ thống ví điện tử: khi chuyển tiền, service phát integration event "MoneyTransferred" trực tiếp lên Kafka ngay trong transaction. Lúc deploy, 0.3% event tới consumer trước khi DB commit, consumer đọc số dư cũ và tính sai, phải đối soát 2 ngày. Họ chuyển sang outbox: ghi event vào bảng outbox cùng transaction với bút toán, relay đẩy lên Kafka. Sai lệch về 0, đối soát hằng ngày không còn chênh. Đồng thời thêm schema version vào field metadata, lần đổi schema sau consumer cũ không crash, deploy không downtime.
 
-> Senior tip: Bat dau tu CRUD + modular monolith; chi refactor sang DDD khi pain point xuat hien. Premature DDD ton thoi gian hon premature optimization.
-`,
-  follow: ['Outbox pattern dam bao exactly-once the nao?', 'Schema registry va compatibility mode khac nhau the nao?'],
+### Trả lời mẫu khi phỏng vấn
+Domain event sống trong một bounded context và được phát trong cùng transaction với thay đổi aggregate qua @DomainEvents, để handler nội bộ phản ứng mà không có kẽ hở. Integration event là cross-service, tôi publish sau commit qua outbox pattern: ghi event vào bảng outbox cùng transaction với data, rồi một relay đọc và đẩy lên Kafka, đảm bảo atomic và at-least-once. Versioning schema rất quan trọng: thêm field optional, không xóa field, dùng schema registry để consumer cũ không crash khi deploy. DDD là over-engineering khi domain đơn giản, CRUD chiếm đa số, team nhỏ, không có domain expert; nó đáng giá khi invariant phức tạp và nhiều bounded context. Pitfall hay gặp là publish trước commit, thiếu versioning, và handler nặng làm transaction dài. Tôi chọn DDD theo mức độ phức tạp của domain, thường bắt đầu từ CRUD cộng modular monolith.
+
+> Senior tip: Bắt đầu từ CRUD cộng modular monolith; chỉ refactor sang DDD khi pain point (điểm đau) xuất hiện thật. Premature DDD tốn thời gian hơn premature optimization, vì nó kéo theo ceremony, nhiều lớp trừu tượng và chi phí đào tạo cả team.`,
+  follow: ['Outbox pattern đảm bảo exactly-once thế nào?', 'Schema registry và compatibility mode khác nhau thế nào?'],
   tags: ['ddd', 'domain-event', 'integration-event', 'outbox', 'versioning']
 },
 {
