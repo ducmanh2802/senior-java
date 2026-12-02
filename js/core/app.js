@@ -660,7 +660,7 @@
   // Section of the current route = its nav group (index.html). Sets body[data-group] (per-group colour palette in
   // base.css) and fills the shared header strip #secbar: "group › page — one-line description", read from the nav
   // markup so it follows the menu and the current language. Lives outside <main>, so views never overwrite it.
-  const SECTION = { study: ['learn', '📖'], practice: ['practice', '💪'], interviewGroup: ['interview', '🎤'], careerGroup: ['career', '💼'] };
+  const SECTION = { study: ['learn', '📖'], practice: ['practice', '💪'], interviewGroup: ['interview', '🎤'], careerGroup: ['career', '💼'], certGroup: ['practice', '🏅'] };
   function updateSection(name) {
     const link = document.querySelector('.nav a[data-route="' + name + '"]');
     const sum = link && link.closest('.nav-group') && link.closest('.nav-group').querySelector('summary');

@@ -5863,8 +5863,8 @@ public final class TokenBucket {
             eq("refilled", true, b.tryAcquire(10));
         });
         runSteps("capacity cap", () -> {
-            TokenBucket b = new TokenBucket(2, 10000);
-            sleep(40);
+            TokenBucket b = new TokenBucket(2, 50); // 20 ms per token: the 3rd call can't be refilled in time even on a slow CI
+            sleep(100);
             eq("two", true, b.tryAcquire(2));
             eq("third", false, b.tryAcquire(1));
         });
