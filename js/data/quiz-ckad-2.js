@@ -3,7 +3,7 @@
 (window.QUIZ = window.QUIZ || []).push(
 {
   id: 'qz-ckad-041',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[Deployment] Bạn cần liệt kê MỌI Helm release trên TẤT CẢ namespace của cluster. Lệnh nào đúng?',
   options: ['helm list namespaces', 'kubectl get helmreleases -A', 'helm list -A', 'helm ls --all-namespaces=false'],
   answer: 2,
@@ -18,7 +18,7 @@
 },
 {
   id: 'qz-ckad-042',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[Deployment] Bạn muốn một lệnh vừa cài mới (nếu chưa có) vừa nâng cấp (nếu đã có) Helm release, kèm file values. Lệnh nào?',
   options: ['helm install --upgrade myrel ./chart', 'helm upgrade --install myrel ./chart -f values.yaml', 'helm upgrade myrel ./chart --force-create', 'helm apply myrel ./chart'],
   answer: 1,
@@ -33,7 +33,7 @@
 },
 {
   id: 'qz-ckad-043',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[Deployment] Bạn muốn xem YAML mà chart sẽ sinh ra (render template) mà KHÔNG cài gì lên cluster. Lệnh nào?',
   options: ['helm install --dry-run=client', 'helm show chart ./chart', 'helm lint --render', 'helm template myrel ./chart'],
   answer: 3,
@@ -48,7 +48,7 @@
 },
 {
   id: 'qz-ckad-044',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   multi: true,
   q: '[Deployment] Khi gỡ một Helm release, hai phát biểu nào ĐÚNG? (Chọn 2)',
   options: ['helm uninstall myrel sẽ xoá luôn namespace chứa nó', 'helm uninstall --keep-history myrel giữ lại lịch sử release (trạng thái uninstalled)', 'helm uninstall myrel mặc định xoá cả tài nguyên do chart tạo lẫn lịch sử', 'helm delete là lệnh khác hoàn toàn, không liên quan uninstall'],
@@ -61,7 +61,7 @@
 },
 {
   id: 'qz-ckad-045',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[Deployment] Trong Kustomize overlay, bạn cần thêm tiền tố "prod-" vào tên MỌI resource. Khai báo nào trong kustomization.yaml?',
   options: ['namePrefix: prod-', 'prefix: prod-', 'nameSuffix: prod-', 'commonPrefix: prod-'],
   answer: 0,
@@ -76,7 +76,7 @@
 },
 {
   id: 'qz-ckad-046',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[Deployment] Bạn muốn Kustomize tự tạo một ConfigMap từ file app.properties (mỗi dòng KEY=VALUE). Khai báo nào đúng?',
   options: ['configMapGenerator: [{name: app-config, literals: [app.properties]}]', 'resources: [app.properties]', 'configMapGenerator: [{name: app-config, files: [app.properties]}]', 'patches: [{configMap: app-config}]'],
   answer: 2,
@@ -91,7 +91,7 @@
 },
 {
   id: 'qz-ckad-047',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   q: '[Deployment] Bạn cần vá một danh sách container trong Deployment, MERGE theo tên container (không ghi đè cả list). Dùng kiểu patch nào?',
   options: ['patches kiểu JSONPatch add /spec/template/spec/containers/0', 'patchesStrategicMerge (merge theo merge key name của container)', 'images transformer', 'replacements'],
   answer: 1,
@@ -106,7 +106,7 @@
 },
 {
   id: 'qz-ckad-048',
-  topic: 'devops',
+  topic: 'devops', level: 'lead',
   q: '[Deployment] Bạn muốn ghi chú LÝ DO thay đổi để xem lại trong rollout history. Annotation nào?',
   options: ['kubernetes.io/change-reason', 'deployment.kubernetes.io/revision', 'kubectl.kubernetes.io/last-applied', 'kubernetes.io/change-cause: "tăng replicas lên 5"'],
   answer: 3,
@@ -121,7 +121,7 @@
 },
 {
   id: 'qz-ckad-049',
-  topic: 'devops',
+  topic: 'devops', level: 'lead',
   q: '[Design & Build] Hai container trong cùng Pod cần NHÌN THẤY tiến trình của nhau (ví dụ để debug). Field nào ở cấp Pod?',
   options: ['spec.processSharing: true', 'spec.shareProcessNamespace: true', 'container.shareProcess: true', 'spec.hostPID: true'],
   answer: 1,
@@ -136,7 +136,7 @@
 },
 {
   id: 'qz-ckad-050',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[Design & Build] Bạn cần một volume tạm dạng tmpfs (nằm trong RAM, không ghi xuống đĩa) để mount vào /tmp. Cấu hình volume nào?',
   options: ['volumes: [{name: tmp, emptyDir: {sizeLimit: 1Gi}}]', 'volumes: [{name: tmp, hostPath: {path: /tmp}}]', 'volumes: [{name: tmp, configMap: {}}]', 'volumes: [{name: tmp, emptyDir: {medium: Memory}}]'],
   answer: 3,
@@ -151,7 +151,7 @@
 },
 {
   id: 'qz-ckad-051',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[Design & Build] Bạn muốn đưa TÊN NODE (nơi pod đang chạy) vào một biến môi trường. Dùng fieldPath nào?',
   options: ['valueFrom.fieldRef.fieldPath: spec.nodeName', 'valueFrom.fieldRef.fieldPath: metadata.name', 'valueFrom.configMapKeyRef', 'valueFrom.resourceFieldRef'],
   answer: 0,
@@ -166,7 +166,7 @@
 },
 {
   id: 'qz-ckad-052',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   multi: true,
   q: '[Design & Build] Về init container, hai phát biểu nào ĐÚNG? (Chọn 2)',
   options: ['Init container chạy tuần tự theo thứ tự khai báo, xong cái này mới tới cái sau', 'Init container chạy song song với container chính', 'Nếu một init container thất bại, kubelet khởi động lại Pod theo restartPolicy', 'Init container luôn có restartPolicy: Always'],
@@ -181,7 +181,7 @@
 },
 {
   id: 'qz-ckad-053',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   q: '[Design & Build] Bạn mount một Secret thành file và muốn mọi file chỉ có chủ sở hữu đọc/ghi (0400). Field nào đặt quyền mặc định cho các file trong volume?',
   options: ['readOnly: true', 'mode: 0400', 'defaultMode: 0400', 'fileMode: 0400'],
   answer: 2,
@@ -196,7 +196,7 @@
 },
 {
   id: 'qz-ckad-054',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   q: '[Design & Build] Bạn muốn Pod đạt QoS class Guaranteed (ưu tiên cao nhất, ít bị evict). Điều kiện nào?',
   options: ['Chỉ cần đặt limits', 'Mọi container đặt requests = limits cho CẢ cpu và memory', 'Đặt requests > limits', 'Không đặt resources'],
   answer: 1,
@@ -211,7 +211,7 @@
 },
 {
   id: 'qz-ckad-055',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   multi: true,
   q: '[Design & Build] Nạp biến môi trường từ một ConfigMap (KHÔNG phải Secret), hai cách nào đúng? (Chọn 2)',
   options: ['volumeMounts nạp ConfigMap thành biến môi trường', 'env với valueFrom.configMapKeyRef cho từng biến', 'envFrom.secretRef nạp từ Secret', 'envFrom.configMapRef nạp toàn bộ key thành biến'],
@@ -226,7 +226,7 @@
 },
 {
   id: 'qz-ckad-056',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   q: '[Design & Build] imagePullPolicy Always và IfNotPresent khác nhau thế nào?',
   options: ['Always: chỉ pull khi tag đổi', 'IfNotPresent: pull lại mỗi lần pod khởi động', 'Cả hai luôn pull image', 'IfNotPresent: chỉ pull khi node chưa có image; Always: pull mỗi lần tạo container'],
   answer: 3,
@@ -243,7 +243,7 @@
 (window.QUIZ = window.QUIZ || []).push(
 {
   id: 'qz-ckad-057',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[Observability] Bạn cần xem log của TẤT CẢ pod có label app=api, kèm tên pod trước mỗi dòng. Lệnh nào?',
   options: ['kubectl logs -l app=api --prefix', 'kubectl logs app=api', 'kubectl get logs -l app=api', 'kubectl logs --selector api'],
   answer: 0,
@@ -258,7 +258,7 @@
 },
 {
   id: 'qz-ckad-058',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   q: '[Observability] Bạn muốn liệt kê event trong namespace, sắp xếp theo thời gian. Lệnh nào?',
   options: ['kubectl get events --order=asc', 'kubectl describe events', 'kubectl get events --sort-by=.metadata.creationTimestamp', 'kubectl logs events'],
   answer: 2,
@@ -273,7 +273,7 @@
 },
 {
   id: 'qz-ckad-059',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   multi: true,
   q: '[Observability] Startup probe chỉ chạy lúc khởi động. Hai phát biểu nào ĐÚNG? (Chọn 2)',
   options: ['Trong khi startup probe chạy, liveness và readiness bị tạm vô hiệu', 'Startup probe thay thế hoàn toàn readiness vĩnh viễn', 'Startup probe chỉ hỗ trợ TCP', 'Thời gian tối đa cho khởi động = failureThreshold × periodSeconds'],
@@ -288,7 +288,7 @@
 },
 {
   id: 'qz-ckad-060',
-  topic: 'devops',
+  topic: 'devops', level: 'lead',
   q: '[Observability] Bạn muốn gắn một container tạm (busybox) vào một pod đang chạy để debug, KHÔNG restart pod. Lệnh nào?',
   options: ['kubectl exec -it mypod -- sh', 'kubectl debug -it mypod --image=busybox --target=mycontainer', 'kubectl attach mypod -c mycontainer', 'kubectl debug node/mynode'],
   answer: 1,
@@ -303,7 +303,7 @@
 },
 {
   id: 'qz-ckad-061',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[Observability] Bạn nghi một apiVersion cũ đã bị loại bỏ. Lệnh nào liệt kê tài nguyên kèm phiên bản API ưu tiên để đối chiếu?',
   options: ['kubectl version --api', 'kubectl get --all', 'kubectl explain --deprecated', 'kubectl api-resources'],
   answer: 3,
@@ -318,7 +318,7 @@
 },
 {
   id: 'qz-ckad-062',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   q: '[Observability] Bạn muốn readiness probe bắt đầu kiểm tra SAU 5 giây, rồi mỗi 3 giây một lần. Cấu hình nào?',
   options: ['initialDelaySeconds: 5, periodSeconds: 3', 'timeoutSeconds: 5, periodSeconds: 3', 'initialDelaySeconds: 3, periodSeconds: 5', 'delaySeconds: 5, intervalSeconds: 3'],
   answer: 0,
@@ -335,7 +335,7 @@
 (window.QUIZ = window.QUIZ || []).push(
 {
   id: 'qz-ckad-063',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   q: '[Config & Security] Bạn cần ResourceQuota giới hạn tổng requests.cpu của namespace là 4 CPU. Khai báo nào đúng?',
   options: ['hard: {requests.cpu: 4}', 'limits: {cpu: "4"}', 'hard: {requests.cpu: "4"}', 'spec.quota: 4'],
   answer: 2,
@@ -360,7 +360,7 @@ spec:
 },
 {
   id: 'qz-ckad-064',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   multi: true,
   q: '[Config & Security] Về LimitRange trong một namespace, hai phát biểu nào ĐÚNG? (Chọn 2)',
   options: ['LimitRange giới hạn tổng tài nguyên cả namespace (thay cho ResourceQuota)', 'defaultRequest/default đặt giá trị mặc định cho container không khai báo resources', 'max/min chặn giá trị requests/limits của MỖI container', 'LimitRange bắt buộc mọi pod phải đặt limits'],
@@ -375,7 +375,7 @@ spec:
 },
 {
   id: 'qz-ckad-065',
-  topic: 'devops',
+  topic: 'devops', level: 'lead',
   q: '[Config & Security] Bạn muốn CHẶN container tự nâng quyền (ví dụ qua binary setuid). Field SecurityContext nào?',
   options: ['privileged: false', 'allowPrivilegeEscalation: false', 'noNewPrivileges: true', 'capabilities.drop: [ALL]'],
   answer: 1,
@@ -390,7 +390,7 @@ spec:
 },
 {
   id: 'qz-ckad-066',
-  topic: 'devops',
+  topic: 'devops', level: 'lead',
   q: '[Config & Security] Bạn chạy non-root nhưng app cần bind cổng 80 (quyền đặc quyền <1024). Thêm capability nào và bỏ gì?',
   options: ['add: [NET_ADMIN]', 'privileged: true', 'drop: [CHOWN]', 'drop: [ALL], add: [NET_BIND_SERVICE]'],
   answer: 3,
@@ -405,7 +405,7 @@ spec:
 },
 {
   id: 'qz-ckad-067',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   q: '[Config & Security] Bạn muốn filesystem gốc của container CHỈ ĐỌC, nhưng app vẫn cần ghi vào /tmp. Cấu hình nào?',
   options: ['securityContext.readOnlyRootFilesystem: true + volume emptyDir mount vào /tmp', 'readOnlyRootFilesystem: false', 'mount /tmp từ hostPath', 'privileged: true'],
   answer: 0,
@@ -420,7 +420,7 @@ spec:
 },
 {
   id: 'qz-ckad-068',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   multi: true,
   q: '[Config & Security] Về RBAC cơ bản, hai phát biểu nào ĐÚNG? (Chọn 2)',
   options: ['RoleBinding gắn quyền (Role hoặc ClusterRole) cho subject trong MỘT namespace', 'Role chỉ áp dụng ở phạm vi toàn cluster', 'ServiceAccount không thể là subject của RoleBinding', 'ClusterRoleBinding gắn ClusterRole cho subject trên TOÀN cluster'],
@@ -435,7 +435,7 @@ spec:
 },
 {
   id: 'qz-ckad-069',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[Config & Security] Tạo một ServiceAccount tên api trong namespace team-a. Lệnh nào?',
   options: ['kubectl create serviceaccount api/team-a', 'kubectl get serviceaccounts api -n team-a', 'kubectl create serviceaccount api -n team-a', 'kubectl run api --serviceaccount'],
   answer: 2,
@@ -450,7 +450,7 @@ spec:
 },
 {
   id: 'qz-ckad-070',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[Config & Security] Tạo Secret chứa credential để pull image từ private registry. Loại Secret và lệnh nào?',
   options: ['kubectl create secret generic regcred --from-literal=...', 'kubectl create secret docker-registry regcred --docker-server=... --docker-username=... --docker-password=...', 'kubectl create secret tls regcred --cert=... --key=...', 'kubectl create secret registry regcred ...'],
   answer: 1,
@@ -465,7 +465,7 @@ spec:
 },
 {
   id: 'qz-ckad-071',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[Config & Security] Bạn muốn TẮT tự động mount token cho MỌI pod dùng ServiceAccount default trong namespace. Đặt ở đâu?',
   options: ['automount: false trên Node', 'chỉ đặt trên từng container', 'không thể tắt ở cấp ServiceAccount', 'automountServiceAccountToken: false trên ServiceAccount'],
   answer: 3,
@@ -480,7 +480,7 @@ spec:
 },
 {
   id: 'qz-ckad-072',
-  topic: 'devops',
+  topic: 'devops', level: 'lead',
   q: '[Config & Security] Đặt {{immutable: true}} cho một Secret. Hệ quả là gì?',
   options: ['Không sửa được Secret; muốn đổi phải tạo Secret mới và cập nhật pod', 'Secret tự động mã hoá nội dung', 'Pod không mount được Secret', 'Secret bị xoá khi pod bị xoá'],
   answer: 0,
@@ -497,7 +497,7 @@ spec:
 (window.QUIZ = window.QUIZ || []).push(
 {
   id: 'qz-ckad-073',
-  topic: 'devops',
+  topic: 'devops', level: 'lead',
   q: '[App Networking] Bạn muốn Service KHÔNG có IP ảo (VIP), để DNS trả về IP của TỪNG pod. Cấu hình nào?',
   options: ['spec.type: ExternalName', 'spec.clusterIP: 0.0.0.0', 'spec.clusterIP: None', 'spec.selector: null'],
   answer: 2,
@@ -512,7 +512,7 @@ spec:
 },
 {
   id: 'qz-ckad-074',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   multi: true,
   q: '[App Networking] Về Service và container, hai phát biểu nào ĐÚNG? (Chọn 2)',
   options: ['port phải luôn bằng targetPort', 'targetPort là cổng NodePort', 'port là cổng Service nhận, targetPort là cổng trên container', 'targetPort có thể là TÊN cổng đã khai báo trong container'],
@@ -527,7 +527,7 @@ spec:
 },
 {
   id: 'qz-ckad-075',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   q: '[App Networking] Bạn cần Ingress route theo HOST: app.example.com về service web, các host khác dùng default. Khai báo nào đúng?',
   options: ['spec.rules: [{host: "*", http: {paths: [...]}}]', 'spec.rules: [{host: app.example.com, http: {paths: [...]}}]', 'spec.defaultBackend: web', 'spec.tls: [{hosts: [app.example.com]}]'],
   answer: 1,
@@ -542,7 +542,7 @@ spec:
 },
 {
   id: 'qz-ckad-076',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   q: '[App Networking] Bạn muốn Ingress CHỈ khớp đúng đường dẫn /api/status, KHÔNG khớp /api/status/xyz. pathType nào?',
   options: ['Prefix', 'ImplementationSpecific', 'Regex', 'Exact'],
   answer: 3,
@@ -557,7 +557,7 @@ spec:
 },
 {
   id: 'qz-ckad-077',
-  topic: 'devops',
+  topic: 'devops', level: 'lead',
   q: '[App Networking] Bạn muốn CHẶN MỌI ingress tới TẤT CẢ pod trong namespace (default deny). Cấu hình NetworkPolicy nào?',
   options: ['podSelector: {} + policyTypes: [Ingress], không có ingress.from', 'podSelector rỗng + có ingress.from rỗng', 'policyTypes: [Egress]', 'namespaceSelector: {}'],
   answer: 0,
@@ -579,7 +579,7 @@ spec:
 },
 {
   id: 'qz-ckad-078',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   multi: true,
   q: '[App Networking] Bạn cho phép pod backend nhận traffic TỪ pod frontend CÙNG namespace. Hai khai báo nào đúng? (Chọn 2)',
   options: ['ingress.from có podSelector match frontend', 'policyTypes chứa Ingress', 'ingress.from dùng namespaceSelector match tất cả namespace', 'policyTypes chứa Egress'],
@@ -594,7 +594,7 @@ spec:
 },
 {
   id: 'qz-ckad-079',
-  topic: 'devops',
+  topic: 'devops', level: 'senior',
   q: '[App Networking] Bạn dùng storageClass local-path, tạo PVC 1Gi rồi mount vào pod. Thành phần nào tạo volume thực tế?',
   options: ['phải tạo PV thủ công trước', 'hostPath khai báo trực tiếp trong pod', 'PVC yêu cầu storageClass local-path; PV được cấp phát ĐỘNG (dynamic provisioning)', 'emptyDir'],
   answer: 2,
@@ -609,7 +609,7 @@ spec:
 },
 {
   id: 'qz-ckad-080',
-  topic: 'devops',
+  topic: 'devops', level: 'mid',
   q: '[App Networking] Một operator đã cài CRD tên "widgets.example.com". Liệt kê các custom resource widget. Lệnh nào?',
   options: ['kubectl get crd widgets', 'kubectl get widgets.example.com', 'kubectl get customresources', 'kubectl api-resources --namespaced=false'],
   answer: 1,

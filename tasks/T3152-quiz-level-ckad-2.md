@@ -1,6 +1,6 @@
 # T3152 — Gắn độ khó (level) cho mọi câu trắc nghiệm trong quiz-ckad-2.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/quiz-ckad-2.js`
 
@@ -32,3 +32,13 @@ Nhiệm vụ: gắn `level: 'mid' | 'senior' | 'lead'` cho **MỌI** câu trong 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số câu mid / senior / lead và các câu đã đổi so với gợi ý (vài ví dụ kèm lý do).
 
 ## Notes
+
+Đã gắn `level` cho đầy đủ 40 câu (topic devops), kiểm tra: `node --check` OK, `node scripts/build-light-index.js` OK, `node scripts/validate.js` → OK. Không commit.
+
+Phân bố cuối: **mid 13 (32.5%) · senior 19 (47.5%) · lead 8 (20%)** — trong khoảng ±10% mục tiêu 30/50/20. Lý do lệch về mid: file toàn câu lệnh/Khái niệm K8s đơn lẻ, dev Java mới tiếp xúc K8s nên phần lớn là mid.
+
+Điều chỉnh so với gợi ý heuristic (heuristic: mid 36 · senior 4 · lead 0):
+- Thành senior (câu "Chọn N" khó + cơ chế vận hành): 044, 047, 052, 053, 054, 055, 056, 058, 059, 062, 063, 064, 067, 068, 074, 075, 076, 078, 079.
+- Thành lead (theo precedent quiz-ckad-1.js: bảo mật, rollout, debug, NetworkPolicy): 048 (change-cause/rollout history), 049 (PID namespace), 060 (ephemeral container debug), 065 (allowPrivilegeEscalation), 066 (capabilities least-privilege), 072 (immutable Secret), 073 (headless Service), 077 (NetworkPolicy default deny).
+- Giữ mid: 13 câu lệnh/khái niệm đơn lẻ (041, 042, 043, 045, 046, 050, 051, 057, 061, 069, 070, 071, 080).
+Reviewed-by: kilo (T3152R)
