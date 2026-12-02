@@ -349,6 +349,13 @@
     return best;
   }
 
+  /** Tab bar of the merged "Thi thử" menu family (T3328, .view-tabs in base.css), shown on the exam picker only. */
+  const CERT_TABS = [['exam', 'nav.sub.exam'], ['ckad', 'nav.sub.ckad'], ['aws', 'nav.sub.aws']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + App.esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + App.esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
+
   function pickHtml() {
     const list = exams();
     const cards = list.map((ex, i) => {
@@ -371,7 +378,7 @@
         '</div></li>';
     }).join('');
     const keys = list.length ? '<kbd>1</kbd>' + (list.length > 1 ? '–<kbd>' + Math.min(9, list.length) + '</kbd>' : '') : '';
-    return '<div class="page-head"><div><h1>' + t('exam.pickTitle') + '</h1><p>' + t('exam.pickSub') + '</p>' +
+    return viewTabsHtml('nav.exam', CERT_TABS, 'exam') + '<div class="page-head"><div><h1>' + t('exam.pickTitle') + '</h1><p>' + t('exam.pickSub') + '</p>' +
       (keys ? '<p class="small muted">' + t('exam.pickKeys', { keys: keys }) + '</p>' : '') + '</div></div>' +
       (cards ? '<ul class="exam-pick">' + cards + '</ul>' : '<p class="empty">' + t('exam.none') + '</p>');
   }

@@ -250,7 +250,7 @@
     const ccChips = CODING_COUNTS.map(n => chip(String(n), S.cfg.codingCount === n, 'data-ccount="' + n + '"')).join('');
     const diffChips = DIFFS.map(d => chip(d, S.cfg.codingDiff === d, 'data-cdiff="' + d + '"')).join('');
 
-    root.innerHTML =
+    root.innerHTML = viewTabsHtml('nav.mock', IV_TABS, 'mock') +
       '<div class="page-head"><div><h1>' + App.esc(App.t('mock.setup')) + '</h1><p>' + App.esc(App.t('mock.subtitle')) + '</p></div></div>' +
       '<div class="mock-setup stack">' +
         '<section class="card"><h3>' + App.esc(App.t('mock.preset')) + '</h3><div class="chips">' + presetChips + '</div></section>' +
@@ -1084,6 +1084,13 @@
   }
 
   // ---------- register ----------
+  /** Tab bar shared by the merged menu family (T3328, .view-tabs in base.css): every tab is a plain route link. */
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + App.esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + App.esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
+  const IV_TABS = [['mock', 'nav.sub.mock'], ['interview', 'nav.interview'], ['speak', 'nav.speak']];
+
   App.registerView('mock', {
     get title() { return App.t('mock.setup'); },
     render(root, params) {

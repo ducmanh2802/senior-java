@@ -691,6 +691,13 @@
   }
 
   /* ---------- render ---------- */
+  /** Tab bar shared with #/path (T3328 merged menu family, .view-tabs in base.css): plain route links. */
+  const PLAN_TABS = [['path', 'nav.sub.path'], ['roadmap', 'nav.sub.roadmap']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
+
   App.registerView('roadmap', {
     get title() { return App.t('rm.title'); },
     render(root, params) {
@@ -705,6 +712,7 @@
         }
       }
       root.innerHTML = `
+        ${viewTabsHtml('nav.path', PLAN_TABS, 'roadmap')}
         ${planChipsHtml()}
         ${headerHtml()}
         <div class="stack">

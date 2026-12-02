@@ -305,6 +305,13 @@
     return `<p class="card small path-assess">🎯 ${esc(text)} <a class="btn sm${plan ? '' : ' primary'}" href="#/assess">${esc(btn)}</a></p>`;
   }
 
+  /** Tab bar shared with #/roadmap (T3328 merged menu family, .view-tabs in base.css): plain route links. */
+  const PLAN_TABS = [['path', 'nav.sub.path'], ['roadmap', 'nav.sub.roadmap']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
+
   App.registerView('path', {
     get title() { return tr('title'); },
     render(root, params) {
@@ -318,7 +325,7 @@
         </nav>`;
       const info = allInfo();
       if (!info.list.length) {
-        root.innerHTML = `<div class="page-head"><h1>${esc(heading)}</h1></div>${tracksHtml}
+        root.innerHTML = `${viewTabsHtml('nav.path', PLAN_TABS, 'path')}<div class="page-head"><h1>${esc(heading)}</h1></div>${tracksHtml}
           <div class="empty"><h2>${esc(tr('empty'))}</h2><p>${esc(tr('emptyHint'))}</p></div>`;
         return () => {};
       }
@@ -351,6 +358,7 @@
         </section>`).join('');
 
       root.innerHTML = `
+        ${viewTabsHtml('nav.path', PLAN_TABS, 'path')}
         <div class="page-head">
           <div>
             <h1>${esc(heading)}</h1>

@@ -261,13 +261,20 @@
     renderList(root);
   }
 
+  /** Tab bar of the merged "Debug & sửa bug" menu family (T3328, .view-tabs in base.css): plain route links. */
+  const DEBUG_TABS = [['labs', 'nav.sub.labs'], ['bugs', 'nav.sub.bugs']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + App.esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + App.esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
+
   function renderList(root) {
     const all = labs();
     const list = filtered();
 
     if (!all.length) {
       if (listHandler) { root.removeEventListener('click', listHandler); listHandler = null; }
-      root.innerHTML =
+      root.innerHTML = viewTabsHtml('nav.debug', DEBUG_TABS, 'labs') +
         '<div class="page-head"><div><h1>' + App.t('labs.title') + '</h1>' +
           '<p>' + App.t('labs.subtitle') + '</p></div></div>' +
         '<div class="empty"><h2>' + App.t('labs.emptyTitle') + '</h2>' +
@@ -288,7 +295,7 @@
         '</a>';
     }).join('');
 
-    root.innerHTML =
+    root.innerHTML = viewTabsHtml('nav.debug', DEBUG_TABS, 'labs') +
       '<div class="page-head">' +
         '<div><h1>' + App.t('labs.title') + '</h1>' +
           '<p>' + App.t('labs.subtitle') + '</p></div>' +

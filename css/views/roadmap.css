@@ -89,7 +89,9 @@
 .view-roadmap .rm-day-grid { display: grid; gap: 6px 14px; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); font-size: .9rem; }
 .view-roadmap .rm-day-note { margin: 10px 0 0; font-size: .9rem; white-space: pre-wrap; }
 .view-roadmap .rm-note-form { margin: 16px 0 4px; display: grid; gap: 10px; }
-.view-roadmap .rm-table-scroll { overflow-x: auto; }
+.view-roadmap .rm-table-scroll { overflow-x: auto; max-width: 100%; }
+/* 360px (AUDIT #24): cards/grid items may shrink below the table's min-width, so only the wrapper scrolls */
+.view-roadmap .card, .view-roadmap .stack > * { min-width: 0; max-width: 100%; }
 .view-roadmap .rm-table { border-collapse: collapse; width: 100%; font-size: .88rem; min-width: 520px; }
 .view-roadmap .rm-table th, .view-roadmap .rm-table td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
 .view-roadmap .rm-table th { background: var(--surface-2); white-space: nowrap; }
@@ -136,4 +138,7 @@
   .view-roadmap .rm-week-title { flex: 1 1 100%; order: 3; font-size: .95rem; }
   .view-roadmap .rm-date-field { flex: 1 1 100%; }
   .view-roadmap .rm-start .btn { flex: 1 1 auto; }
+}
+@media (max-width: 480px) {
+  .view-roadmap .rm-table { min-width: 420px; }
 }
