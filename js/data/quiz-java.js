@@ -12491,5 +12491,276 @@ val ketQua = co ?: false
 - **C) Elvis lỗi biên dịch**: sai, {{co ?: false}} hợp lệ, kiểu {{Boolean}}.
 
 > Senior tip: nullable Boolean dễ gây bug ("ba trạng thái": true/false/null). Ưu tiên {{Boolean}} non-null khi có thể; dùng {{Boolean?}} chỉ khi thực sự cần biểu thị "chưa biết/chưa chọn".`
+},
+{
+  id: 'qz-concurrency-096', topic: 'concurrency',
+  q: 'Một thread gọi {{obj.wait()}} mà KHÔNG giữ monitor (intrinsic lock) của {{obj}} thì điều gì xảy ra?',
+  options: [
+    'wait() trả về ngay, không có lỗi',
+    'Ném InterruptedException',
+    'Ném IllegalMonitorStateException',
+    'Thread bị block vĩnh viễn và không báo lỗi'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: ném IllegalMonitorStateException.**
+
+### Vì sao cần giữ lock mới được wait
+- {{wait()}} và {{notify()/notifyAll()}} chỉ hoạt động trên **monitor** (intrinsic lock) của object. Monitor là "cái khoá" gắn với mỗi object, thread phải {{synchronized (obj)}} mới sở hữu nó.
+- Lý do sâu xa: {{wait()}} phải làm một việc "nguyên tử" phức tạp — **nhả lock ra để thread khác vào, rồi ngủ; khi được đánh thức thì khoá lại lock**. Nếu không giữ lock từ đầu thì không có gì để nhả và tái chiếm, trạng thái sẽ hỏng. Vì vậy JVM kiểm tra: nếu thread hiện tại không sở hữu monitor của {{obj}}, nó ném ngay {{IllegalMonitorStateException}}.
+- Ví dụ đúng:
+~~~java
+synchronized (obj) {   // phải có dòng này
+    while (!condition) obj.wait();   // nhả lock, chờ notify
+}
+~~~
+
+### Tại sao các phương án sai
+- **A) trả về ngay**: sai, JVM chặn bằng exception chứ không âm thầm bỏ qua.
+- **B) InterruptedException**: chỉ ném khi thread đang {{wait()}} hợp lệ mà bị interrupt, không phải lỗi "thiếu lock".
+- **D) block vĩnh viễn**: sai, nó ném exception **tức thì**, không treo.
+
+> Senior tip: luôn {{wait()}} trong vòng {{while}} (không dùng {{if}}) để tránh "spurious wakeup" (thức giấc giả), và nhớ mọi {{wait/notify}} phải nằm trong {{synchronized}} cùng một monitor.`
+},
+{
+  id: 'qz-concurrency-097', topic: 'concurrency',
+  q: 'Bạn dùng {{Executors.newFixedThreadPool(10)}} cho một API nhận request HTTP. Khi tải tăng vọt, điều gì xảy ra TRƯỚC TIÊN?',
+  options: [
+    'Hàng đợi nội bộ (LinkedBlockingQueue không giới hạn) phình to → heap đầy → OutOfMemoryError; pool gần như không bao giờ từ chối task',
+    'Pool ném RejectedExecutionException ngay khi cả 10 thread đang bận',
+    'Pool tự động tăng số thread lên 20 rồi 40',
+    'Request bị huỷ và trả về HTTP 503'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: hàng đợi không giới hạn phình to → OutOfMemoryError.**
+
+### Cơ chế bên trong newFixedThreadPool
+- {{newFixedThreadPool(10)}} tạo một {{ThreadPoolExecutor}} với 10 thread cố định và **hàng đợi là {{LinkedBlockingQueue}} không giới hạn** (capacity = Integer.MAX_VALUE).
+- Luồng xử lý task của pool: nếu có thread rảnh thì giao ngay; nếu không, **xếp task vào hàng đợi**. Chỉ khi hàng đợi đầy thì pool mới tạo thêm thread (đã chạm max) rồi mới từ chối.
+- Vì hàng đợi ở đây **không bao giờ đầy**, nên: pool không tạo thêm thread (đã = 10), không bao giờ từ chối, và task cứ dồn vào queue. Dưới tải cao, queue ngốn dần heap → GC không giải phóng được → {{OutOfMemoryError: Java heap space}}.
+- Đây là "cái bẫy" kinh điển: fixed pool trông an toàn nhưng lại là nguồn OOM phổ biến nhất trên production.
+
+### Tại sao các phương án sai
+- **B) RejectedExecutionException ngay**: chỉ đúng khi dùng hàng đợi **có giới hạn** (ví dụ {{ThreadPoolExecutor}} với {{ArrayBlockingQueue}} + chính sách AbortPolicy). Với queue không giới hạn thì gần như không xảy ra.
+- **C) tự tăng thread**: {{newFixedThreadPool}} có max = core = 10, không tự tăng. (Chỉ {{newCachedThreadPool}} mới tăng theo nhu cầu.)
+- **D) huỷ request / 503**: pool không tự trả 503; request vẫn "nhận" nhưng nằm chờ trong queue.
+
+> Senior tip: đừng dùng {{Executors.newFixedThreadPool}} cho traffic thật; tự dựng {{ThreadPoolExecutor}} với hàng đợi **có giới hạn** + {{CallerRunsPolicy}} hoặc AbortPolicy để quá tải thì từ chối sớm thay vì OOM.`
+},
+{
+  id: 'qz-concurrency-098', topic: 'concurrency',
+  q: '{{CompletableFuture.join()}} khác {{CompletableFuture.get()}} ở điểm nào?',
+  options: [
+    'join() ném checked exception, get() ném unchecked exception',
+    'join() chạy trên main thread, get() chạy trên worker thread',
+    'join() chỉ dùng cho stage async, get() chỉ dùng cho stage sync',
+    'join() ném CompletionException (unchecked) khi lỗi, get() ném ExecutionException (checked) và InterruptedException'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: join() ném CompletionException (unchecked); get() ném ExecutionException + InterruptedException (checked).**
+
+### Cùng bản chất, khác cách báo lỗi
+- Cả hai đều **chặn thread hiện tại cho tới khi stage hoàn thành** rồi trả kết quả. Khác biệt nằm ở **kiểu exception** khi stage thất bại.
+- {{join()}}: nếu upstream lỗi, nó bọc trong {{CompletionException}} (kiểu unchecked) → không phải khai báo {{throws}}, gọn khi viết code.
+- {{get()}}: ném {{ExecutionException}} (bọc lỗi gốc) và {{InterruptedException}} (khi bị interrupt lúc chờ) — đều là **checked** → bắt buộc {{try/catch}} hoặc {{throws}}.
+- Ví dụ:
+~~~java
+String a = cf.join();          // không cần try/catch checked
+String b = cf.get();           // phải try/catch ExecutionException, InterruptedException
+~~~
+
+### Tại sao các phương án sai
+- **A) ngược lại**: join là unchecked, get là checked — mô tả bị đảo.
+- **B) main vs worker**: cả hai chạy trên **thread đang gọi**, không đổi thread.
+- **C) async vs sync**: không liên quan; cả hai dùng được cho mọi stage.
+
+> Senior tip: trong code Spring/lambda dùng {{join()}} cho gọn; khi cần phân biệt "bị interrupt" để khôi phục trạng thái interrupt thì dùng {{get()}} và bắt {{InterruptedException}}.`
+},
+{
+  id: 'qz-concurrency-099', topic: 'concurrency', multi: true,
+  q: 'Về câu lệnh {{map.put(k, map.get(k) + 1)}} trên một {{ConcurrentHashMap}} khi chạy đa luồng, câu nào ĐÚNG? (Chọn 2)',
+  options: [
+    'ConcurrentHashMap không thread-safe nên luôn mất dữ liệu',
+    'get rồi put là hai thao tác tách biệt; kết hợp lại không atomic nên bị race lost update',
+    'ConcurrentHashMap khoá toàn bộ map ở mỗi lần get/put',
+    'Nên dùng merge hoặc compute để cập nhật atomic, tránh get+put riêng lẻ'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: (B) get+put không atomic gây lost update; (D) nên dùng merge/compute.**
+
+### Vì sao từng thao tác thread-safe mà kết hợp vẫn sai
+- {{ConcurrentHashMap}} đảm bảo **mỗi** thao tác {{get}} hay {{put}} riêng lẻ là thread-safe. Nhưng {{map.put(k, map.get(k)+1)}} là **ba bước**: đọc v, cộng 1, ghi v mới.
+- Hai thread cùng đọc v = 5, cùng tính 6, cùng ghi 6 → một lần tăng bị mất (lost update). Đây là lỗi "read-modify-write" kinh điển, dù map là concurrent.
+- Cách đúng là gộp thành một thao tác atomic:
+~~~java
+map.merge(k, 1, Integer::sum);          // v null -> 1, ngược lại cộng dồn
+map.compute(k, (key, v) -> v == null ? 1 : v + 1);
+~~~
+
+### Tại sao các phương án sai
+- **A) không thread-safe**: sai, CHM là thread-safe; vấn đề là **tính atomic của tổ hợp**, không phải của từng op.
+- **C) khoá toàn map**: sai, CHM khoá theo **bin (bucket)** chứ không toàn map (đó là {{Hashtable}}/{{synchronizedMap}}).
+
+> Senior tip: bất cứ khi nào cập nhật giá trị phụ thuộc giá trị cũ, dùng {{merge}}/{{compute}}/{{computeIfAbsent}} thay cho get+put; đây là câu hỏi phân biệt "thread-safe" với "atomic" rất hay gặp.`
+},
+{
+  id: 'qz-concurrency-100', topic: 'concurrency',
+  q: 'Trong Double-Checked Locking (mẫu singleton), vì sao trường instance phải khai báo {{volatile}}?',
+  options: [
+    'Để tăng tốc độ đọc instance',
+    'Vì thiếu volatile, thread khác có thể thấy object chưa khởi tạo xong (partially constructed) do compiler/CPU sắp xếp lại lệnh (reorder)',
+    'Vì volatile giúp tiết kiệm bộ nhớ',
+    'Vì không có volatile sẽ deadlock'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: thiếu volatile → object partially constructed bị lộ ra do reorder.**
+
+### Double-Checked Locking là gì
+- Singleton tạo trễ: kiểm tra {{if (instance == null)}} (lần 1, không lock), nếu null mới vào {{synchronized}} rồi kiểm tra lại (lần 2) rồi {{instance = new Singleton()}}.
+- Vấn đề: {{instance = new Singleton()}} **không phải một bước nguyên tử**. Nó gồm: (1) cấp phát bộ nhớ, (2) chạy constructor, (3) gán địa chỉ vào biến {{instance}}. Compiler/CPU có thể **đổi thứ tự** (2) và (3).
+- Nếu reorder xảy ra: thread A gán {{instance}} (bước 3) trước khi constructor xong (bước 2). Thread B thấy {{instance != null}} ở lần kiểm tra thứ nhất → dùng luôn object **chưa khởi tạo đầy đủ** → lỗi tinh vi, rất khó tái hiện.
+- {{volatile}} tạo happens-before: việc ghi {{instance}} (kể cả constructor) happens-before mọi lần đọc → cấm reorder ở đây, an toàn.
+
+### Tại sao các phương án sai
+- **A) tăng tốc đọc**: volatile thường **chậm hơn** (flush cache), không phải để nhanh.
+- **C) tiết kiệm bộ nhớ**: không liên quan.
+- **D) deadlock**: thiếu volatile gây object hỏng, không phải deadlock.
+
+> Senior tip: Java 5 trờ đi DCL + volatile là an toàn; nhưng thường dùng static holder ({{static class Holder}}) hoặc enum singleton để khỏi phải nhớ volatile.`
+},
+{
+  id: 'qz-concurrency-101', topic: 'concurrency',
+  q: 'Hai service cùng khoá 2 bảng tài khoản theo thứ tự khác nhau và nghi ngờ deadlock. Khi chụp {{jstack}}, dấu hiệu nào xác nhận deadlock?',
+  options: [
+    'Các thread ở trạng thái WAITING trên LinkedBlockingQueue',
+    'Một thread duy nhất giữ cả hai lock',
+    'JVM tự in "Found one Java-level deadlock" kèm danh sách "waiting to lock" và "locked" của từng thread',
+    'Log GC báo overhead cao'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: jstack tự phát hiện và in "Found one Java-level deadlock".**
+
+### jstack làm gì
+- {{jstack <pid>}} (JDK tool) chụp toàn bộ stack của mọi thread tại một thời điểm, kèm trạng thái lock.
+- Với deadlock giữa các monitor, JVM đủ thông tin để **tự phân tích**: nó in một khối "Found one Java-level deadlock:" rồi liệt kê dạng:
+~~~text
+"thread-1" waiting to lock monitor 0x... (object 0x..., a Account),
+  which is held by "thread-2"
+"thread-2" waiting to lock monitor 0x... (object 0x..., a Account),
+  which is held by "thread-1"
+~~~
+- Hai thread mỗi bên giữ một lock và chờ lock bên kia → vòng tròn chờ (circular wait) → deadlock.
+
+### Tại sao các phương án sai
+- **A) WAITING trên queue**: đó là thread pool bình thường đang chờ việc, không phải deadlock.
+- **B) một thread giữ hai lock**: đó là giữ 2 lock tuần tự, không có vòng chờ nên không deadlock.
+- **D) GC overhead**: là vấn đề bộ nhớ/GC, không phải khoá.
+
+> Senior tip: ngoài jstack, có thể dùng {{jcmd <pid> Thread.print}} (tương đương) hoặc {{ThreadMXBean.findDeadlockedThreads()}} trong code; phòng ngừa bằng **lock ordering** (luôn khoá theo cùng một thứ tự id tăng dần).`
+},
+{
+  id: 'qz-concurrency-102', topic: 'concurrency', multi: true,
+  q: 'Về virtual threads (Java 21), câu nào ĐÚNG? (Chọn 2)',
+  options: [
+    'Nên tạo một pool cố định gồm nhiều virtual threads để tái dùng như platform thread',
+    'Không nên dùng virtual threads cho bài toán CPU-bound vì chúng không làm tăng số lõi CPU',
+    'Nên tạo một virtual thread riêng cho mỗi task (per-task), không pooling',
+    'Virtual threads luôn nhanh hơn platform thread trong mọi loại tải'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: (B) không giúp CPU-bound; (C) dùng per-task, không pool.**
+
+### Virtual thread là gì
+- Virtual thread (JEP 444) là thread "mỏng" do JVM quản lý, không gắn cứng 1-1 với OS thread. Khi nó gặp thao tác chặn (I/O, sleep), JVM **tháo (unmount)** nó khỏi carrier thread để thread khác chạy → hàng nghìn virtual thread song song mà không tốn tài nguyên OS.
+- Vì rẻ, khuyến nghị chính thức là **mỗi task một virtual thread**, không tái dùng qua pool (khác hẳn platform thread).
+
+### Tại sao (B) và (C) đúng
+- **(B)**: CPU-bound đã dùng hết lõi; virtual thread chỉ tối ưu **thời gian chờ (blocking)**, không tạo thêm lõi → không tăng throughput tính toán.
+- **(C)**: pooling virtual thread là phản tác dụng (mất lợi thế chi phí thấp, dễ lỗi state bẩn); hãy để mỗi request một virtual thread.
+
+### Tại sao các phương án sai
+- **A) pool virtual thread**: sai, đi ngược khuyến nghị per-task.
+- **D) luôn nhanh hơn**: sai, CPU-bound không nhanh hơn; lợi ích nằm ở khả năng mở rộng khi có nhiều blocking.
+
+> Senior tip: virtual thread hợp với I/O-bound (gọi DB, HTTP, Kafka); với CPU-bound vẫn dùng platform thread pool sized theo số lõi.`
+},
+{
+  id: 'qz-concurrency-103', topic: 'concurrency',
+  q: 'Bạn cần đếm số request của 200 thread cùng tăng một bộ đếm. Công cụ nào cho throughput cao nhất?',
+  options: [
+    'Một biến {{volatile long}} rồi {{counter++}}',
+    'AtomicLong',
+    'synchronized block quanh bộ đếm',
+    'LongAdder'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: LongAdder.**
+
+### Vì sao LongAdder nhanh nhất khi tranh chấp cao
+- {{volatile long}} + {{++}}: {{++}} không atomic → **mất số** (sai kết quả), loại đầu tiên.
+- {{AtomicLong}}: dùng CAS (compare-and-set). Khi 200 thread cùng ghi một ô, CAS thất bại liên tục phải **retry** → tốn CPU, throughput giảm mạnh (hiện tượng "CAS contention").
+- {{synchronized}}: **serialize** mọi lần tăng → chỉ một thread vào tại một thời điểm, nghẽn cổ chai.
+- {{LongAdder}}: chia bộ đếm thành nhiều **cell** (mảng), mỗi thread ghi vào cell riêng (theo hash) → giảm tranh chấp; khi cần đọc {{sum()}} mới gộp. Ghi song song gần như không đụng nhau → nhanh nhất khi contention cao.
+
+### Khi nào chọn cái nào
+- Contention thấp: {{AtomicLong}} gọn và đủ.
+- Contention cao (nhiều thread ghi): {{LongAdder}}.
+- Cần đọc giá trị chính xác liên tục: cân nhắc, vì {{sum()}} chỉ là ảnh chụp nhất thời.
+
+### Tại sao các phương án sai
+- **A**: sai kết quả (không atomic).
+- **B**: đúng nhưng chậm hơn LongAdder khi tranh chấp cao.
+- **C**: đúng nhưng serialize, chậm nhất trong nhóm đúng.
+
+> Senior tip: LongAdder cho metric/counter tần suất cao (số request, số event); chỉ cần con số tổng cuối, không cần đọc realtime từng khoảnh khắc.`
+},
+{
+  id: 'qz-concurrency-104', topic: 'concurrency', multi: true,
+  q: 'Khi nào {{volatile}} KHÔNG đủ và bạn cần synchronized hoặc Atomic*? (Chọn 2)',
+  options: [
+    'Khi tăng bộ đếm bằng {{count++}} (read-modify-write)',
+    'Khi dùng một cờ {{volatile boolean running}} để báo thread dừng',
+    'Khi cần kiểm tra-rồi-hành-động (check-then-act) trên trạng thái dùng chung',
+    'Khi chỉ cần đảm bảo visibility của một giá trị đơn được ghi một lần'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: (A) count++ và (C) check-then-act.**
+
+### volatile làm được gì và không làm được gì
+- volatile đảm bảo **visibility** (mọi thread thấy giá trị mới nhất) và **ordering** (happens-before), nhưng **không đảm bảo atomicity** cho các thao tác gồm nhiều bước.
+- **(A) {{count++}}**: là 3 bước đọc–cộng–ghi; hai thread có thể đọc cùng giá trị → mất số. Cần {{AtomicInteger}} hoặc {{synchronized}}.
+- **(C) check-then-act**: ví dụ {{if (!map.containsKey(k)) map.put(k, v);}} — giữa "kiểm tra" và "hành động" thread khác chen vào → sai. Cần {{computeIfAbsent}}/lock.
+
+### Tại sao các phương án sai (chọn nhầm)
+- **(B) cờ dừng {{volatile boolean running}}**: đây chính là **trường hợp volatile ĐỦ** — một cờ boolean, ghi/đọc đơn giản, chỉ cần visibility. Không cần lock.
+- **(D) visibility một giá trị ghi một lần**: cũng là việc volatile làm tốt → không cần thêm.
+
+> Senior tip: quy tắc nhanh — volatile cho "một giá trị, một người ghi, nhiều người đọc" (flag); cần atomic khi có "đọc rồi mới ghi" hoặc nhiều biến phải nhất quán cùng nhau.`
+},
+{
+  id: 'qz-concurrency-105', topic: 'concurrency',
+  q: 'Bạn gọi nhiều {{CompletableFuture.supplyAsync(() -> blockingIoCall())}} mà KHÔNG truyền executor. Rủi ro chính là gì?',
+  options: [
+    'Mọi call chạy tuần tự trên main thread',
+    'Chúng chạy trên ForkJoinPool.commonPool dùng chung; các call blocking làm cạn kiệt pool, ảnh hưởng cả tác vụ khác (parallel stream...)',
+    'Ném RejectedExecutionException',
+    'Tự động tạo một thread mới cho mỗi call'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: dùng chung ForkJoinPool.commonPool → blocking làm cạn kiệt pool.**
+
+### Cơ chế
+- {{supplyAsync(fn)}} không có executor sẽ dùng {{ForkJoinPool.commonPool()}} — một pool **dùng chung toàn JVM**, kích thước mặc định ≈ số CPU − 1.
+- Pool này được thiết kế cho tác vụ **CPU-bound ngắn, không chặn**. Khi bạn nhét các call **blocking I/O** vào, các thread worker bị "treo" chờ I/O → hết worker → mọi tác vụ khác trên commonPool (kể cả {{parallelStream}} của bạn và của thư viện khác) bị **đói (starvation)**, cả app chậm theo.
+- Cách đúng: truyền executor riêng phù hợp I/O:
+~~~java
+CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
+~~~
+
+### Tại sao các phương án sai
+- **A) tuần tự trên main**: sai, supplyAsync luôn chạy async trên pool, không phải main.
+- **C) RejectedExecutionException**: commonPool không từ chối kiểu này.
+- **D) thread mới mỗi call**: sai, dùng pool chung chứ không tạo thread mới.
+
+> Senior tip: không bao giờ chạy blocking I/O trên commonPool; tạo executor riêng (có hàng đợi giới hạn, đặt tên thread) và truyền vào các hàm *Async. Đây là lỗi production rất phổ biến khi dùng CompletableFuture.`
 }
 )
