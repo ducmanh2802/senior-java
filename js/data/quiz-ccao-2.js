@@ -3,7 +3,7 @@
 // qtool append point
 {
   id: 'qz-ccao-106',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Output Evaluation] A team asks Claude to turn three department figures into a budget table. The rows match the source numbers, but the total at the bottom is 5 percent higher than the rows added together. What is the most useful evaluation step before the table is used?",
   options: [
     "Keep the total as the headline figure and treat the row values as supporting detail",
@@ -26,7 +26,7 @@ Cộng lại ba dòng; nếu lệch, yêu cầu Claude giải thích từng bư�
 },
 {
   id: 'qz-ccao-107',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Output Evaluation] Claude translates a safety notice from English into Vietnamese. The Vietnamese reads smoothly, but one sentence can be read as 'may do this' instead of 'must do this'. Which check is most likely to catch this kind of meaning error?",
   options: [
     "Ask Claude to translate the Vietnamese version back into English, then compare each sentence with the original",
@@ -49,7 +49,7 @@ Dịch ngược câu quan trọng nhất (nghĩa vụ, thời hạn, điều ki�
 },
 {
   id: 'qz-ccao-108',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: "[Output Evaluation] A team creates about 120 Claude-generated customer replies every week and cannot review all of them. Which two sampling approaches give the most useful picture of quality? (Choose 2)",
   options: [
@@ -74,7 +74,7 @@ Chia tổng theo tuần, agent và loại việc; bốc ngẫu nhiên trong từ
 },
 {
   id: 'qz-ccao-109',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Output Evaluation] A team uses Claude to score two draft answers against a rubric. In testing, it almost always prefers the longer answer, even when the longer one only adds filler. What is the most appropriate response?",
   options: [
     "Stop using model-based scoring, because a biased judge can never be trusted",
@@ -97,7 +97,7 @@ Chọn khoảng 30 cặp có điểm người thật; đo mức đồng thuận;
 },
 {
   id: 'qz-ccao-110',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Output Evaluation] Two Claude drafts answer the same market question. Draft A is polished and gives a precise 34 percent figure with no source. Draft B is rougher, gives a range, and names the two reports it used. Which is the better basis for a client slide, and why?",
   options: [
     "Draft A, because a precise number is more persuasive in a client slide",
@@ -120,7 +120,7 @@ Mở hai báo cáo mà B dẫn; xác nhận số liệu; nếu vẫn muốn dùn
 },
 {
   id: 'qz-ccao-111',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: "[Output Evaluation] A user asks Claude for exactly five bullet points, each under two lines, with no introduction. The answer is factually accurate but has nine bullets and a two-paragraph introduction. Which two statements about evaluating this output are correct? (Choose 2)",
   options: [
@@ -145,7 +145,7 @@ Chạy hai checklist riêng: (1) đối chiếu dữ kiện, (2) đối chiếu 
 },
 {
   id: 'qz-ccao-112',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Output Evaluation] An operations analyst is not a programmer. Claude gives a spreadsheet formula for a discount, and the first result looks plausible. What is the most reliable way to check the formula before applying it to 4,000 rows?",
   options: [
     "Apply it to all rows and see whether the totals look reasonable",
@@ -168,7 +168,7 @@ Nhân bản sheet; chọn 5 dòng đại diện; tính tay; dán công thức; s
 },
 {
   id: 'qz-ccao-113',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Output Evaluation] Claude summarizes a 20-page services contract for a project manager. The summary reads well, but the manager later notices it never mentions the termination-notice period. What does this reveal about how the summary was evaluated?",
   options: [
     "It was judged mainly on readability, when it also needed a coverage check against the contract's key clauses",
@@ -191,7 +191,7 @@ Lập checklist 6–8 mục bắt buộc; đánh dấu có/không trong bản t�
 },
 {
   id: 'qz-ccao-114',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: "[Output Evaluation] Two reviewers rate the same Claude draft very differently: one says it is ready to send, the other says it needs a full rewrite. Which two actions best resolve the disagreement? (Choose 2)",
   options: [
@@ -216,7 +216,7 @@ Cùng mở rubric; mỗi người đánh dấu câu làm bằng chứng; lập 5
 },
 {
   id: 'qz-ccao-115',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Output Evaluation] Claude recommends changing a supplier's payment terms and supports it with two clear charts. The charts are easy to read, but the underlying numbers were typed in by the same person who asked the question. What should the evaluation focus on first?",
   options: [
     "Whether the recommendation is easy to understand",
@@ -239,7 +239,7 @@ Chọn ngẫu nhiên 5 dòng trong dữ liệu, đối chiếu với hóa đơn 
 },
 {
   id: 'qz-ccao-116',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Output Evaluation] A Claude-written market summary says: 'Our CEO said last quarter that margins would recover.' The quote is fluent and specific, but you cannot find it in any transcript or recording. What is the correct handling?",
   options: [
     "Keep the quote, because Claude rarely invents direct quotations",
@@ -262,7 +262,7 @@ Tìm trong email, biên bản họp, thông cáo; nếu có, trích đúng nguy�
 },
 {
   id: 'qz-ccao-117',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Output Evaluation] A team changes the prompt for a recurring report. The new version looks better on the three examples they tried. What is the most useful check before rolling it out to 30 users?",
   options: [
     "Run the old and new prompts on a fixed set of past inputs and score both against the same rubric",
@@ -285,7 +285,7 @@ Chọn 15–20 ca đã có kết quả tốt; chạy song song hai prompt; chấ
 },
 {
   id: 'qz-ccao-118',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Output Evaluation] For a leadership deck, Claude produces two openings. One is generic: it cannot be wrong, but it says little. The other makes three specific claims that are useful but need checking. What is the best evaluation decision?",
   options: [
     "Use the generic one, because an opening that cannot be wrong is the safest choice",
@@ -308,7 +308,7 @@ Chọn 15–20 ca đã có kết quả tốt; chạy song song hai prompt; chấ
 },
 {
   id: 'qz-ccao-119',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: "[Output Evaluation] A team wants to know whether Claude's answers are actually getting better over a quarter. Which two measurements are most useful? (Choose 2)",
   options: [
@@ -333,7 +333,7 @@ Chốt 15–20 việc đại diện; mỗi tháng chạy lại; chấm cùng rub
 },
 {
   id: 'qz-ccao-120',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Output Evaluation] Claude explains a refund policy accurately, but the user needed to know whether one specific purchase qualifies. The explanation is correct and still does not answer the question. How should the output be evaluated?",
   options: [
     "Accept it, because accuracy is the only thing that matters",
@@ -356,7 +356,7 @@ Khi đánh giá, ghi hai dòng: "nội dung đúng?" và "trả lời đúng câ
 },
 {
   id: 'qz-ccao-121',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A team wants Claude to classify incoming support tickets and route them automatically, with no person checking each result. What is the most appropriate step before going fully live?",
   options: [
     "Go fully live immediately, because classification is low-risk",
@@ -379,7 +379,7 @@ Chọn 2–3 loại vé phổ biến; bật chế độ gợi ý; đo tỷ lệ 
 },
 {
   id: 'qz-ccao-122',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A finance team handles about 500 supplier invoices each night and wants Claude to extract totals and dates. Pasting each invoice into a chat is far too slow. What is the most suitable integration approach?",
   options: [
     "Call the Claude API from their existing batch job, with validation rules and a queue for items that need a person",
@@ -402,7 +402,7 @@ Chạy lô nhỏ 20 hóa đơn; đối chiếu kết quả với kiểm tra th�
 },
 {
   id: 'qz-ccao-123',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A consultant drafts a proposal with Claude, then a designer edits it in a shared document. Months later the team must show which parts came from Claude and who changed them. Which workflow detail makes that possible?",
   options: [
     "Keeping the Claude chat open in a browser tab",
@@ -425,7 +425,7 @@ Trong quy trình, lưu prompt và bản nháp vào cùng thư mục dự án; b�
 },
 {
   id: 'qz-ccao-124',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: "[Workflow Integration] A workflow has two Claude steps: first summarize a long report, then extract action items from that summary. Which two practices best reduce the risk of errors piling up? (Choose 2)",
   options: [
@@ -450,7 +450,7 @@ Bước 1: yêu cầu bản tóm tắt theo checklist; người xác nhận. Bư
 },
 {
   id: 'qz-ccao-125',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A company is choosing how to connect Claude to its document store. Which question matters most for a legal team that handles client contracts?",
   options: [
     "Does the interface have a dark mode?",
@@ -473,7 +473,7 @@ Lập danh sách câu hỏi: lưu trữ, huấn luyện, vị trí dữ liệu, 
 },
 {
   id: 'qz-ccao-126',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Workflow Integration] An HR team sets up Claude to answer employee questions from the staff handbook. What should the workflow include for the case where Claude cannot find the answer?",
   options: [
     "Let Claude answer from general knowledge so every employee gets a reply",
@@ -496,7 +496,7 @@ Cấu hình câu trả lời mặc định: "Chưa có trong sổ tay" + liên k
 },
 {
   id: 'qz-ccao-127',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A support team drafts replies with Claude and agents edit them before sending. Which measure best shows whether the drafts are reducing work rather than adding to it?",
   options: [
     "The number of chats opened each week",
@@ -519,7 +519,7 @@ Cấu hình câu trả lời mặc định: "Chưa có trong sổ tay" + liên k
 },
 {
   id: 'qz-ccao-128',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A company wants to launch a Claude onboarding assistant that answers new-hire questions from internal policies. What content choice most affects whether the assistant is trustworthy?",
   options: [
     "Loading a large number of unrelated documents, to give Claude more to work with",
@@ -542,7 +542,7 @@ Chọn 10–15 tài liệu cốt lõi; gán chủ sở hữu và ngày cập nh�
 },
 {
   id: 'qz-ccao-129',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: "[Workflow Integration] A back-office team handles contracts, invoices, and internal memos all day. Which two are appropriate ways to integrate Claude into this work? (Choose 2)",
   options: [
@@ -567,7 +567,7 @@ Chọn việc có đầu ra kiểm tra được; luôn kèm bước đối chi�
 },
 {
   id: 'qz-ccao-130',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Workflow Integration] A workflow asks Claude to summarize a weekly report, but some weeks the source file is missing or empty. What is the best design?",
   options: [
     "Let Claude fill the gap with plausible content so the report always ships on time",
@@ -590,7 +590,7 @@ Thêm bước kiểm tra file tồn tại và không rỗng; nếu lỗi, gửi 
 },
 {
   id: 'qz-ccao-131',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A manager must show whether a Claude-assisted reporting workflow is worth its cost. Which comparison is most credible?",
   options: [
     "Ask the team whether they feel faster",
@@ -613,7 +613,7 @@ Chọn 4–6 báo cáo tương đương; ghi giờ trước/sau; đếm số vò
 },
 {
   id: 'qz-ccao-132',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A shared prompt for a weekly report is improved, but half the team keeps using the old version from their own notes. What is the best integration practice?",
   options: [
     "Keep the prompt in one shared, documented place and tell users to stop keeping local copies",
@@ -636,7 +636,7 @@ Chọn 4–6 báo cáo tương đương; ghi giờ trước/sau; đếm số vò
 },
 {
   id: 'qz-ccao-133',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: "[Workflow Integration] A developer team wants Claude to work across their code repository, run tests, and iterate on failures. Which two practices best fit this kind of agentic workflow? (Choose 2)",
   options: [
@@ -661,7 +661,7 @@ Tạo branch; yêu cầu chạy test sau mỗi thay đổi và in kết quả; n
 },
 {
   id: 'qz-ccao-134',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A team's weekly report task is identical every week: same inputs, same format, same audience. Which workflow design is most maintainable?",
   options: [
     "Store the instructions, format, and reference inputs once in a reusable Project",
@@ -684,7 +684,7 @@ Tạo Project với một trang hướng dẫn, một file định dạng mẫu,
 },
 {
   id: 'qz-ccao-135',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A team wants Claude to read files from a shared drive and also write summaries back into that drive. What should the review cover before write access is enabled?",
   options: [
     "Only whether the feature is available on the current plan",
@@ -707,7 +707,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-136',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Responsible Use] A marketing team uses Claude to draft product descriptions that include health claims about a supplement. Which practice best reduces the risk of misleading customers?",
   options: [
     "Publish Claude's draft unchanged because it sounds professional",
@@ -725,7 +725,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-137',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Prompting Basics] A user wants Claude to summarize a 40-page contract into bullet points for a non-lawyer. Which prompt is most effective?",
   options: [
     "Summarize this.",
@@ -744,7 +744,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 ,
 {
   id: 'qz-ccao-138',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: "[Responsible Use] A company deploys Claude to answer customer emails. Which TWO controls best protect customer data? (Choose 2)",
   options: [
@@ -764,7 +764,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-139',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Product Selection] A content team needs to create long-form blog posts with consistent brand voice and wants to reuse research documents across multiple writing sessions. Which Claude interface is the best fit?',
   options: [
     'Claude.ai free chat for each post',
@@ -781,7 +781,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-140',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Product Selection] A software engineer wants to refactor a large TypeScript codebase, run tests after each change, and iterate based on test failures. Which product should they use?',
   options: [
     'Claude.ai web chat',
@@ -798,7 +798,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-141',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Product Selection] A small business owner with no coding skills wants to ask questions about their uploaded PDF catalogs and get answers with citations. Which product requires the least setup?',
   options: [
     'Build a RAG pipeline with the API',
@@ -815,7 +815,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-142',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Product Selection] A team needs to analyze customer feedback spread across 200 support tickets. They want to upload all tickets once, then run multiple analyses (sentiment, common issues, feature requests) over several days. Which TWO products support this workflow? (Choose 2)',
   options: [
@@ -834,7 +834,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-143',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Product Selection] A data analyst wants to use Claude to write SQL queries against their company database. They need to run the queries and see results immediately. Which product is appropriate?',
   options: [
     'Claude.ai chat with database schema pasted in',
@@ -851,7 +851,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-144',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Product Selection] A marketing team of five people wants to collaboratively refine prompts for ad copy, share successful prompts, and maintain a library of approved prompts. Which product feature best supports this?',
   options: [
     'Individual Claude.ai chats with personal prompt notes',
@@ -868,7 +868,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-145',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Product Selection] A customer support lead wants to deploy an AI assistant that reads the internal knowledge base and answers agent questions in real time during live chats. The assistant must not store conversation data. Which deployment approach is most suitable?',
   options: [
     'Projects on Claude.ai with the knowledge base uploaded',
@@ -885,7 +885,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-146',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Product Selection] An enterprise needs to give 200 employees access to Claude for general productivity (writing, summarizing, coding help). They want centralized billing, admin controls, and the ability to enforce data handling policies. Which TWO plans/features should they evaluate? (Choose 2)',
   options: [
@@ -904,7 +904,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-147',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Product Selection] A researcher needs to analyze 50 academic papers (PDFs, 20-40 pages each) and extract methodology, findings, and limitations into a structured table. They will iterate on the extraction criteria over several sessions. Which product is the best fit?',
   options: [
     'Claude.ai free chat, uploading 5 papers per session',
@@ -921,7 +921,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-148',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Product Selection] A developer wants to use Claude to generate boilerplate code for a new React component library, then iterate on the designs with visual feedback. They prefer working in their IDE. Which product integrates best?',
   options: [
     'Claude.ai web chat, copy-paste code to IDE',
@@ -938,7 +938,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-149',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Product Selection] A legal team needs to review contracts for specific clauses (indemnification, termination, liability cap) across 100+ documents. They want to upload once, run multiple reviews, and export findings. Which product supports this best?',
   options: [
     'Claude.ai chat, pasting one contract at a time',
@@ -955,7 +955,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-150',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Product Selection] A startup is choosing between Projects and API for their internal knowledge assistant. Which TWO factors favor choosing the API? (Choose 2)',
   options: [
@@ -974,7 +974,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-151',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Product Selection] A financial analyst needs to build a monthly reporting workflow: pull data from CSV exports, compute metrics, generate narrative summaries, and output formatted slides. They want to run this end-to-end with minimal manual steps. Which product is the best fit?',
   options: [
     'Claude.ai chat with CSV pasted each month',
@@ -991,7 +991,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-152',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Product Selection] A teacher wants to create a study assistant for students: upload the syllabus and readings, let students ask questions, and see which source each answer comes from. The teacher is not technical. Which product should they use?',
   options: [
     'Build a RAG app with the API',
@@ -1008,7 +1008,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-153',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Product Selection] A security team needs to audit all Claude usage across the organization: who asked what, what data was sent, and what was returned. Which plan provides the necessary audit logs?',
   options: [
     'Free tier',
@@ -1024,7 +1024,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-154',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Knowledge Config] A product manager is evaluating whether to use Projects or the API for a new feature that lets users chat with their own uploaded documents. Which TWO statements are true? (Choose 2)',
   options: [
@@ -1043,7 +1043,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-155',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Knowledge Config] A Project knowledge base contains 50 PDFs. A user asks a question that requires synthesizing information from three different documents. How does the knowledge base retrieval work by default?',
   options: [
     'It reads all 50 PDFs in full and then answers',
@@ -1060,7 +1060,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-156',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Knowledge Config] A team uploads a 200-page technical manual to a Project. They notice Claude sometimes misses details in the middle of long chapters. Which configuration change is most likely to help?',
   options: [
     'Increase the temperature to make answers more creative',
@@ -1077,7 +1077,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-157',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Knowledge Config] A Project contains outdated policy documents mixed with current ones. Users get answers citing old policies. Which TWO actions best fix this? (Choose 2)',
   options: [
@@ -1096,7 +1096,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-158',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Knowledge Config] A user wants Claude to answer questions based ONLY on the uploaded knowledge base, not its general training knowledge. Which custom instruction is most effective?',
   options: [
     '"Be helpful and accurate"',
@@ -1113,7 +1113,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-159',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Knowledge Config] A team uploads a mix of English and Vietnamese documents to a Project. A user asks in Vietnamese but gets an answer citing only English chunks. What is the most likely cause?',
   options: [
     'The knowledge base only indexes English documents',
@@ -1130,7 +1130,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-160',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: '[Knowledge Config] A Project knowledge base returns irrelevant chunks for a specific technical query. Which TWO adjustments can improve retrieval precision? (Choose 2)',
   options: [
@@ -1149,7 +1149,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-161',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: '[Knowledge Config] A user adds a new PDF to an existing Project knowledge base. When does the new document become searchable?',
   options: [
     'Immediately after upload',
@@ -1166,7 +1166,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-162',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Knowledge Config] A Project custom instruction says: "Always cite the document name and page number." The user asks a question, and the answer cites "Document.pdf, page 5" but that page does not contain the cited information. What is the most likely explanation?',
   options: [
     'The knowledge base retrieval returned a wrong chunk',
@@ -1183,7 +1183,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-163',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Knowledge Config] A team wants to improve answer quality for a Project that handles technical troubleshooting. Which TWO knowledge base practices are most effective? (Choose 2)',
   options: [
@@ -1202,7 +1202,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-164',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Knowledge Config] A user notices that a Project answer includes a correct fact but cites the wrong document (the fact is in Document A, but citation says Document B). What should they do first?',
   options: [
     'Report it as a platform bug',
@@ -1219,7 +1219,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-165',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Knowledge Config] A Project contains 100 documents. The team wants to restrict certain sensitive documents so only managers can access answers derived from them. How can this be achieved within Projects?',
   options: [
     'Add a password to sensitive documents before uploading',
@@ -1236,7 +1236,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-166',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Knowledge Config] A user wants to optimize a knowledge base for a FAQ bot: short questions, precise answers, low latency. Which TWO configurations help? (Choose 2)',
   options: [
@@ -1255,7 +1255,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-167',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: '[Knowledge Config] A team updates a policy document in their Project knowledge base (deletes old version, uploads new version). A user asks about the policy immediately after. What determines whether the answer reflects the new version?',
   options: [
     'Whether the user clears their browser cache',
@@ -1272,7 +1272,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-168',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: '[Knowledge Config] A Project is used for contract review. The team wants answers to always include the specific clause section (e.g., "Section 7.2") when citing. Which TWO approaches work together? (Choose 2)',
   options: [
@@ -1291,7 +1291,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-169',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Troubleshooting] A user asks Claude in English, but Claude keeps replying in Vietnamese. The user has not set any language preference. What is the most effective first step?",
   options: [
     "Start every message with 'Reply in English'",
@@ -1310,7 +1310,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-170',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Troubleshooting] Claude gives a different answer to the same question in two separate chats. What is the most likely reason?",
   options: [
     "Claude changes its mind randomly like a person",
@@ -1329,7 +1329,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-171',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   multi: true,
   q: "[Troubleshooting] A user pastes a long document and asks a specific question, but Claude's answer mentions facts that are not in the document. Which two actions best handle this? (Choose 2)",
   options: [
@@ -1348,7 +1348,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-172',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Troubleshooting] Claude's reply stops in the middle of a sentence. What is the most practical next step?",
   options: [
     "Rewrite the whole request from scratch",
@@ -1367,7 +1367,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-173',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Troubleshooting] A user keeps correcting Claude's spelling of a client's name, but Claude keeps misspelling it in the same chat. What is the best fix?",
   options: [
     "Keep correcting it every time, forever",
@@ -1386,7 +1386,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-174',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: "[Troubleshooting] A team connected Claude to a cloud drive, but Claude says it cannot find a specific file that the team knows exists. Which two checks are most appropriate? (Choose 2)",
   options: [
@@ -1405,7 +1405,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-175',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Troubleshooting] Claude keeps using a technical term the team does not use, even after being told once to stop. What is the most reliable fix?",
   options: [
     "Hope Claude remembers next time",
@@ -1424,7 +1424,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-176',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Troubleshooting] Claude is much slower than usual and some requests time out. What is the most sensible first change?",
   options: [
     "Paste even more context so Claude has everything",
@@ -1443,7 +1443,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-177',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: "[Troubleshooting] Claude refuses to answer a question that seems harmless and within policy. Which two responses are most appropriate? (Choose 2)",
   options: [
@@ -1462,7 +1462,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-178',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Troubleshooting] Claude's answer sounds very confident, but the user knows one stated fact is wrong. What should the user conclude?",
   options: [
     "Confidence means the fact has been checked against a database",
@@ -1481,7 +1481,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-179',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Troubleshooting] A user uploads a file, asks several questions, and later Claude seems to have forgotten details from the file. What is the most likely explanation?",
   options: [
     "Claude deletes files after each question",
@@ -1500,7 +1500,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-180',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Troubleshooting] Claude keeps suggesting a feature that does not exist in the user's software. What is the best way to handle this?",
   options: [
     "Follow the suggestion because Claude knows all software",
@@ -1519,7 +1519,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-181',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Troubleshooting] A user asks Claude to 'be brief,' but Claude still writes long answers. What is the most effective adjustment?",
   options: [
     "Keep saying 'be brief' in every message",
@@ -1538,7 +1538,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-182',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Troubleshooting] Claude gives a calculation that looks right, but the user will use the number in a budget. What is the safest step?",
   options: [
     "Use the number directly because Claude is good at math",
@@ -1557,7 +1557,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-183',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Troubleshooting] After a mistake, Claude keeps apologizing and refuses to continue the task. What is the best next step?",
   options: [
     "Keep apologizing back to Claude",
@@ -1576,7 +1576,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-184',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: "[Output Evaluation] A team must choose between two Claude drafts of a client email. Draft A covers more points but states one figure that cannot be verified. Draft B covers fewer points but every figure can be traced to a source. Which two evaluation points matter most? (Choose 2)",
   options: [
@@ -1595,7 +1595,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-185',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude summarizes a meeting and lists three decisions. The user remembers only two decisions from the meeting. What is the best way to evaluate the summary?",
   options: [
     "Accept the third decision because Claude was present in the meeting",
@@ -1614,7 +1614,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-186',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude's answer includes a quote attributed to a company executive, but no one can find the source. What is the correct handling?",
   options: [
     "Keep the quote because it sounds authentic",
@@ -1633,7 +1633,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-187',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: "[Output Evaluation] A reviewer must check Claude's step-by-step solution to a multi-step problem. Which two practices are most effective? (Choose 2)",
   options: [
@@ -1652,7 +1652,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-188',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude writes a customer reply and includes a medical disclaimer at the end. The user plans to remove the disclaimer to make the reply shorter. What is the best evaluation?",
   options: [
     "The disclaimer is optional decoration and can be removed",
@@ -1671,7 +1671,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-189',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude uses two different names for the same software feature across a long document. What is the best evaluation?",
   options: [
     "This is normal and does not matter",
@@ -1690,7 +1690,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-190',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: "[Output Evaluation] A team evaluates Claude's answer to a regulatory question. Which two signs show the answer needs closer checking? (Choose 2)",
   options: [
@@ -1709,7 +1709,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-191',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude offers to write a script that will edit files on the user's computer. The user will run it. What is the safest evaluation?",
   options: [
     "Run it immediately because Claude wrote it",
@@ -1728,7 +1728,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-192',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Output Evaluation] A Claude translation uses a different term for the same concept in two documents for the same client. What should the evaluation focus on?",
   options: [
     "Terminology consistency with the client's preferred glossary",
@@ -1747,7 +1747,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-193',
-  topic: 'claude',
+  topic: 'claude', level: 'lead',
   multi: true,
   q: "[Output Evaluation] Claude produces a chart and an accompanying summary. The summary states a percentage that does not match the chart. Which two steps are most appropriate? (Choose 2)",
   options: [
@@ -1766,7 +1766,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-194',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Output Evaluation] Claude's output is mostly correct but has two small errors. The user needs to send it to a client. What is the best approach?",
   options: [
     "Send it as is because it is mostly correct",
@@ -1785,7 +1785,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-195',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude answers a question by referring to 'the document you uploaded,' but the user uploaded no document. What is the best evaluation?",
   options: [
     "Accept the answer because Claude probably knows the document",
@@ -1804,7 +1804,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-196',
-  topic: 'claude',
+  topic: 'claude', level: 'senior',
   q: "[Output Evaluation] Two Claude answers to the same question conflict on an important fact. What should the evaluator do?",
   options: [
     "Pick the answer that sounds more confident",
@@ -1823,7 +1823,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-197',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude writes a report that includes a section clearly copied from a website without saying where it came from. What is the best evaluation?",
   options: [
     "It is fine because it is accurate",
@@ -1842,7 +1842,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: 'qz-ccao-198',
-  topic: 'claude',
+  topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude's answer is correct but hard to read because it is one long paragraph. The audience needs to scan it quickly. What is the best evaluation?",
   options: [
     "Correctness is the only thing that matters, so keep it",
@@ -1861,7 +1861,7 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
 },
 {
   id: "qz-ccao-199",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] A marketing manager wants Claude to write a launch announcement that says the new product is 'clinically proven to reduce stress by 40%'. The team has one small internal survey and no clinical study. Which approach is most appropriate?",
   options: [
     "Let Claude write the claim, because the product is a wellness tool rather than a medicine",
@@ -1884,7 +1884,7 @@ Tách hai việc: (1) bằng chứng đang có là gì (ai làm, bao nhiêu ngư
 },
 {
   id: "qz-ccao-200",
-  topic: "claude",
+  topic: "claude", level: "senior",
   multi: true,
   q: "[Responsible Use] A clinic is considering Claude for two jobs. Which two uses are appropriate for Claude to draft or organise, with a qualified person making the final call? (Choose 2)",
   options: [
@@ -1909,7 +1909,7 @@ Chọn việc có đầu ra kiểm chứng được (bản nháp, bảng tổng 
 },
 {
   id: "qz-ccao-201",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] A consultant wants to check a public company's last four quarterly revenue figures before putting them in a client deck. What is the most reliable approach?",
   options: [
     "Look the figures up in the company's published quarterly results or annual report, then compare",
@@ -1932,7 +1932,7 @@ Ghi lại từng con số kèm tài liệu nguồn và kỳ báo cáo; nếu kh�
 },
 {
   id: "qz-ccao-202",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] An operations manager wants every supplier invoice to be approved automatically by Claude, with nobody checking the result. The system would also pay the invoice. What is the main problem with this design?",
   options: [
     "It is fine, because invoice totals are simple numbers that Claude handles well",
@@ -1955,7 +1955,7 @@ Giữ người phê duyệt; dùng Claude để rút trích dữ liệu và đá
 },
 {
   id: "qz-ccao-203",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Responsible Use] A manager is writing the AI section of the team handbook. Which two rules best protect confidential project information? (Choose 2)",
   options: [
@@ -1980,7 +1980,7 @@ Viết vào handbook: (1) chỉ dùng workspace công ty; (2) phân loại dữ 
 },
 {
   id: "qz-ccao-204",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Responsible Use] A student pastes a textbook chapter into Claude and asks it to write a graded essay for them, then submits the essay under their own name. Which statement best describes the problem?",
   options: [
     "None, because the student read the chapter first",
@@ -2003,7 +2003,7 @@ Dùng Claude để học: yêu cầu giải thích, gợi ý dàn ý, đặt câ
 },
 {
   id: "qz-ccao-205",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Responsible Use] An employee wants to connect Claude to the company's shared drive so it can read project files. Which question matters most before enabling that connection?",
   options: [
     "Does the connection work on the employee's phone as well as their laptop?",
@@ -2026,7 +2026,7 @@ Chọn một thư mục dự án riêng; dùng tài khoản công ty với quy�
 },
 {
   id: "qz-ccao-206",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Responsible Use] A team wants to use Claude to screen written applications for an internship programme. Which two statements are true about doing this responsibly? (Choose 2)",
   options: [
@@ -2051,7 +2051,7 @@ Dùng Claude để tóm tắt và đánh dấu hồ sơ phù hợp; người tuy
 },
 {
   id: "qz-ccao-207",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] A developer pastes a company config file into a personal Claude account because it is quicker. The file contains database connection strings. What is the most accurate assessment?",
   options: [
     "It is fine, because the file is only being used for debugging and not shared publicly",
@@ -2074,7 +2074,7 @@ Dùng tài khoản và workspace do công ty cung cấp; nếu chưa có, gửi 
 },
 {
   id: "qz-ccao-208",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Responsible Use] A team is choosing a Claude plan for a department that handles personal customer data. Which two checks matter most before they start uploading files? (Choose 2)",
   options: [
@@ -2099,7 +2099,7 @@ Lập danh sách câu hỏi gửi cho nhà cung cấp: quản trị, lưu trữ,
 },
 {
   id: "qz-ccao-209",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Responsible Use] A marketing team uses Claude to write social posts, and the drafts sometimes copy a competitor's slogan almost word for word. What is the most responsible response?",
   options: [
     "Publish them, since slogans are short and hard to own",
@@ -2122,7 +2122,7 @@ Tìm kiếm nhanh câu slogan trên internet; nếu trùng, yêu cầu Claude vi
 },
 {
   id: "qz-ccao-210",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Responsible Use] An employee discovers that a colleague has been pasting confidential client documents into a personal Claude account for months. What is the most appropriate response?",
   options: [
     "Mention it to the colleague as a friendly reminder and assume they have it under control",
@@ -2145,7 +2145,7 @@ Thông báo cho quản lý trực tiếp hoặc bộ phận an toàn thông tin;
 },
 {
   id: "qz-ccao-211",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Responsible Use] A team feeds Claude several months of chat logs to build a summary of recurring support problems. Some logs contain customer phone numbers. What is the most responsible approach?",
   options: [
     "Paste everything and trust Claude's built-in safety filters to automatically redact personal information.",
@@ -2168,7 +2168,7 @@ Trước khi phân tích, lọc các cột định danh bằng công cụ hoặc
 },
 {
   id: "qz-ccao-212",
-  topic: "claude",
+  topic: "claude", level: "senior",
   multi: true,
   q: "[Responsible Use] A company is writing guidance on when employees should ask a qualified person instead of relying on Claude's answer. Which two situations clearly need that escalation? (Choose 2)",
   options: [
@@ -2193,7 +2193,7 @@ Trong hướng dẫn, liệt kê các nhóm việc cần chuyên gia: thuế, ph
 },
 {
   id: "qz-ccao-213",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Responsible Use] A team publishes a report on its website and adds a small line at the end: 'Some sections were drafted with AI assistance.' What is the main benefit of this disclosure?",
   options: [
     "It legally indemnifies the publisher from any inaccuracies caused by the AI.",
@@ -2216,7 +2216,7 @@ Ghi rõ mức độ tham gia nếu có thể (ví dụ "bản nháp đầu tiên
 },
 {
   id: "qz-ccao-214",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Prompting Basics] A client asks: 'We have three proposals on the table. Which one should we choose?' The analyst wants Claude to compare them, not guess. Which prompt is most likely to give a defensible comparison?",
   options: [
     "Choose the proposal with the best formatting and tone, as these indicate professionalism.",
@@ -2239,7 +2239,7 @@ Trước khi hỏi, viết ra 3–5 tiêu chí quan trọng với khách hàng n
 },
 {
   id: "qz-ccao-215",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Prompting Basics] A user needs to turn a 30-page research report into a board-ready pack of 8 slides. Which two prompt designs are most likely to produce a usable result? (Choose 2)",
   options: [
@@ -2264,7 +2264,7 @@ Bước 1: yêu cầu bảng gồm phát hiện chính, số liệu, nguồn tra
 },
 {
   id: "qz-ccao-216",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Prompting Basics] A prompt asks Claude to analyse last quarter's sales data and produce conclusions, but the answer mixes facts from the data with the model's own guesses. Which change best separates analysis from invention?",
   options: [
     "Tell Claude to use only the numbers in the attached data, mark any gap as [not in data], and keep assumptions in a separate section",
@@ -2287,7 +2287,7 @@ Prompt mẫu: "Chỉ dùng số trong file đính kèm. Mỗi số phải kèm t
 },
 {
   id: "qz-ccao-217",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Prompting Basics] A user asks Claude to 'brainstorm names for a new product'. Claude returns 40 names. The user needs 8 names that fit a specific market. What change is most likely to help?",
   options: [
     "Ask for 50 names to maximize the chance that one of them is perfect.",
@@ -2310,7 +2310,7 @@ Viết brief 3–4 dòng trước khi brainstorm; yêu cầu mỗi tên kèm m�
 },
 {
   id: "qz-ccao-218",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] A user wants Claude to extract every date mentioned in a 20-page contract into a table, with the clause number. Claude returns a table with dates but no clause numbers. What is the best next message?",
   options: [
     "Send the same prompt again with the word 'please' added.",
@@ -2333,7 +2333,7 @@ Mô tả đầu ra bằng cấu trúc: "Bảng 3 cột: Ngày | Điều khoản 
 },
 {
   id: "qz-ccao-219",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Prompting Basics] A user has a prompt that produces good drafts for emails, but the drafts are sometimes too formal for a casual team. Which two changes are most likely to help without breaking what already works? (Choose 2)",
   options: [
@@ -2358,7 +2358,7 @@ Thêm một dòng "Ví dụ giọng điệu:" kèm 2–3 câu thật; thêm mộ
 },
 {
   id: "qz-ccao-220",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] A user asks Claude to write a short product description and says 'keep it under 100 words'. The first draft is 140 words. What is the most useful adjustment?",
   options: [
     "Ask for a much shorter answer, such as 20 words, to guarantee it lands under 100",
@@ -2381,7 +2381,7 @@ Viết ràng buộc thành các đơn vị nhỏ; sau khi nhận bản nháp, đ
 },
 {
   id: "qz-ccao-221",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Prompting Basics] A user wants Claude to write a job advertisement and gives the role title only. The result is generic and could fit any company. What single change would most improve it?",
   options: [
     "Ask Claude to make the advertisement more exciting and engaging for candidates.",
@@ -2404,7 +2404,7 @@ Chuẩn bị 5 gạch đầu dòng: 3 kỹ năng bắt buộc, 1 câu về nhóm
 },
 {
   id: "qz-ccao-222",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] A manager asks Claude to 'review this report and tell me what is wrong'. Claude returns a long list of everything, including style preferences. What is the most useful follow-up?",
   options: [
     "Ask for the review to be sorted by sentence length, from longest to shortest.",
@@ -2427,7 +2427,7 @@ Prompt mẫu: "Chỉ nêu lỗi sự thật hoặc logic. Xếp theo mức nghi�
 },
 {
   id: "qz-ccao-223",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Prompting Basics] A prompt for a weekly report says: 'Write a detailed report about the project.' The output is long but unusable. Which two changes most directly address this? (Choose 2)",
   options: [
@@ -2452,7 +2452,7 @@ Viết prompt theo mẫu: người đọc, quyết định, 3–5 phần với n
 },
 {
   id: "qz-ccao-224",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] A user gives Claude a long prompt with ten separate requests in it. The output handles three of them well and ignores the rest. What is the most effective fix?",
   options: [
     "Repeat the prompt twice in the same message",
@@ -2475,7 +2475,7 @@ Viết prompt theo mẫu: người đọc, quyết định, 3–5 phần với n
 },
 {
   id: "qz-ccao-225",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Prompting Basics] A user has a prompt that works well for summarising reports, and now wants the same prompt to work for comparing two suppliers. Which two changes are most appropriate? (Choose 2)",
   options: [
@@ -2500,7 +2500,7 @@ Viết lại prompt so sánh: động từ "compare", 4–5 tiêu chí, yêu c�
 },
 {
   id: "qz-ccao-226",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] A user wants a Claude prompt to answer questions about a company policy document. They paste the policy and add: 'Answer any question about our policies.' What is the most useful addition?",
   options: [
     "Add: 'Be as detailed as possible in every answer.'",
@@ -2523,7 +2523,7 @@ Prompt mẫu: "Chỉ dùng tài liệu dưới đây. Mỗi câu trả lời ph�
 },
 {
   id: "qz-ccao-227",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] A user asks Claude to translate a technical paragraph into Vietnamese, and the translation is accurate but hard for the target readers to follow. What is the best follow-up?",
   options: [
     "Ask for the translation to be shorter",
@@ -2546,7 +2546,7 @@ Mô tả người đọc: "kỹ thuật viên mới, chưa biết thuật ngữ 
 },
 {
   id: "qz-ccao-228",
-  topic: "claude",
+  topic: "claude", level: "senior",
   multi: true,
   q: "[Prompting Basics] A user wants Claude to help prepare for a difficult conversation with a supplier about late deliveries. Which two prompt designs are most useful? (Choose 2)",
   options: [
@@ -2571,7 +2571,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-229",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] A consultant is summarizing customer support transcripts. What is the most important first step before uploading this data to Claude?",
   options: [
     "Ask Claude if the data is safe.",
@@ -2584,7 +2584,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-230",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] Claude generates a response that includes a historical date which feels wrong. What should you do?",
   options: [
     "Assume it is correct because Claude is a state-of-the-art model.",
@@ -2597,7 +2597,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-231",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Responsible Use] You are responsible for overseeing Claude's output in your team's workflow. Which two actions are essential for responsible oversight? (Choose 2)",
   options: [
@@ -2612,7 +2612,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-232",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Responsible Use] Claude's output shows bias in how it describes job candidates based on their background. What should you do?",
   options: [
     "Ignore it, as AI models are naturally neutral.",
@@ -2625,7 +2625,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-233",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] What is the most dangerous risk of sharing sensitive API keys or passwords in a prompt?",
   options: [
     "It makes Claude answer slightly slower.",
@@ -2638,7 +2638,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-234",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] A company is using Claude for internal decisions. How do they best ensure transparency?",
   options: [
     "Keep Claude's use a secret from employees.",
@@ -2651,7 +2651,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-235",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] A team is considering using Claude for legal document analysis. What is a key compliance concern?",
   options: [
     "Whether Claude uses a specific font.",
@@ -2664,7 +2664,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-236",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] Claude generates an output that contains potentially harmful content. What is the appropriate response?",
   options: [
     "Share it on social media.",
@@ -2677,7 +2677,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-237",
-  topic: "claude",
+  topic: "claude", level: "senior",
   multi: true,
   q: "[Responsible Use] A company wants to protect data in Claude Projects. Which two practices are best? (Choose 2)",
   options: [
@@ -2692,7 +2692,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-238",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Responsible Use] A team lead is evaluating the impact of Claude on brand reputation. What is the most critical risk?",
   options: [
     "Claude might use too many colors in its output.",
@@ -2705,7 +2705,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-239",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] A company has a policy that prohibits sharing proprietary code with AI. What is the correct action?",
   options: [
     "Share only part of the code.",
@@ -2718,7 +2718,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-240",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] You want to use Claude to generate meeting minutes that include participants' names and private discussions. What is the best practice?",
   options: [
     "Upload the raw recordings directly without editing.",
@@ -2731,7 +2731,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-241",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] What should you do if you notice Claude consistently providing incorrect information on a specific topic important to your work?",
   options: [
     "Continue using it and hope it improves by itself.",
@@ -2744,7 +2744,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-242",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] A new AI regulation requires human-in-the-loop for decisions affecting customer credit. How does this apply to using Claude?",
   options: [
     "Claude can make all credit decisions automatically.",
@@ -2757,7 +2757,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-243",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Responsible Use] What is a good way to handle sensitive data when you only need Claude to perform a generic analysis?",
   options: [
     "Upload all raw sensitive data anyway.",
@@ -2770,7 +2770,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-244",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] You want Claude to act as a project manager to create a timeline. What is the most effective prompt start?",
   options: [
     "Make a timeline.",
@@ -2783,7 +2783,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-245",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] You give Claude a task, and the output is too generic. What is the best improvement?",
   options: [
     "Ask it to 'be better'.",
@@ -2796,7 +2796,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-246",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] Claude is answering too much irrelevant info. How do you fix this?",
   options: [
     "Ask it to 'be quiet'.",
@@ -2809,7 +2809,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-247",
-  topic: "claude",
+  topic: "claude", level: "senior",
   multi: true,
   q: "[Prompting Basics] Which two practices help Claude follow a complex instruction? (Choose 2)",
   options: [
@@ -2824,7 +2824,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-248",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] You want Claude to provide feedback on your draft. What will likely get the best feedback?",
   options: [
     "Just say 'Review this.'",
@@ -2837,7 +2837,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-249",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] You want to use Claude for a repeating task, but it keeps forgetting the formatting rules. What is the most effective solution?",
   options: [
     "Resend the rules every time in the prompt, or create a 'Project' with custom instructions that include these rules.",
@@ -2850,7 +2850,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-250",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] Claude gives a response that is grammatically correct but factually hallucinated. How should you adjust your prompt?",
   options: [
     "Ask it to be 'more creative'.",
@@ -2863,7 +2863,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-251",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Prompting Basics] Which two prompt elements help Claude generate more reliable, less hallucinated output? (Choose 2)",
   options: [
@@ -2878,7 +2878,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-252",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] You want Claude to analyze data in a CSV file. What is the best prompt approach?",
   options: [
     "Just upload the file and say nothing.",
@@ -2891,7 +2891,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-253",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] When Claude returns an output that is logically sound but too long, what is the best modification?",
   options: [
     "Ask it to 'be short'.",
@@ -2904,7 +2904,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-254",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] You find that Claude is consistently ignoring one specific constraint in a long prompt. What should you do?",
   options: [
     "Keep repeating the prompt until it works.",
@@ -2917,7 +2917,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-255",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Prompting Basics] Which two techniques help Claude maintain consistency over a long, multi-part task? (Choose 2)",
   options: [
@@ -2932,7 +2932,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-256",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] A user wants Claude to write a technical blog post. What is the most robust prompt structure?",
   options: [
     "Just 'Write a blog post.'",
@@ -2945,7 +2945,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-257",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] When asked to categorize a list of feedback, Claude misinterprets the categories. What is the best fix?",
   options: [
     "Assume it's impossible.",
@@ -2958,7 +2958,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-258",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Prompting Basics] A user wants to use Claude to help brainstorm product features, but Claude is being too 'safe' and uninspired. How can they prompt differently?",
   options: [
     "Ask Claude to be 'safer'.",
@@ -2971,7 +2971,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-913",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Workflow Integration] A team wants Claude to read free-text customer orders and pull out the shipping address into a structured field. Some orders are messy, and a wrong address means a parcel goes to the wrong person. How should the workflow treat low-confidence results?",
   options: [
     "Ship every order automatically, because Claude is usually right",
@@ -2994,7 +2994,7 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
 },
 {
   id: "qz-ccao-914",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Workflow Integration] A company runs the same Claude translation workflow for 12 markets. They want to expand from 2 pilot markets to all 12. What is the most sensible rollout?",
   options: [
     "Switch all 12 markets on at once to save management time",
@@ -3017,7 +3017,7 @@ Liệt kê thị trường theo mức rủi ro; mỗi đợt thêm 2–3 nước
 },
 {
   id: "qz-ccao-915",
-  topic: "claude",
+  topic: "claude", level: "senior",
   multi: true,
   q: "[Workflow Integration] A bank is adding a Claude step to its loan application process to summarise documents and flag missing information. Which TWO controls are essential before going live? (Choose 2)",
   options: [
@@ -3042,7 +3042,7 @@ Claude làm bản tóm tắt và đánh dấu mục còn thiếu; người có t
 },
 {
   id: "qz-ccao-916",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Workflow Integration] A team wants a Claude bot to read a shared chat channel and post a daily summary of decisions. What should they check first about the bot's access?",
   options: [
     "Whether the bot's name is easy to remember",
@@ -3065,7 +3065,7 @@ Tạo một kênh riêng chỉ chứa thông tin cần tóm tắt; cấp bot quy
 },
 {
   id: "qz-ccao-917",
-  topic: "claude",
+  topic: "claude", level: "lead",
   q: "[Workflow Integration] A company wants to tag the sentiment of one million old support tickets from last year. The result is not needed immediately. Which integration style fits best?",
   options: [
     "A batch job that sends records in bulk and collects results later",
@@ -3088,7 +3088,7 @@ Chọn cơ chế batch; chia lô nhỏ để chạy thử; đối chiếu kết 
 },
 {
   id: "qz-ccao-918",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Workflow Integration] A workflow asks Claude for a JSON object, then a downstream system reads it automatically. Sometimes the reply is not valid JSON and the next step crashes. What is the best safeguard?",
   options: [
     "Trust the model and remove the downstream validation",
@@ -3111,7 +3111,7 @@ Chọn cơ chế batch; chia lô nhỏ để chạy thử; đối chiếu kết 
 },
 {
   id: "qz-ccao-919",
-  topic: "claude",
+  topic: "claude", level: "senior",
   multi: true,
   q: "[Workflow Integration] A company has launched a Claude-assisted email drafting feature and wants to know if it helps or hurts. Which TWO metrics are most useful? (Choose 2)",
   options: [
@@ -3136,7 +3136,7 @@ Chọn cơ chế batch; chia lô nhỏ để chạy thử; đối chiếu kết 
 },
 {
   id: "qz-ccao-920",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Workflow Integration] A nightly Claude workflow's token usage suddenly triples, raising the bill. What is the most sensible first step?",
   options: [
     "Switch to the most expensive model to improve quality",
@@ -3159,7 +3159,7 @@ Bật thống kê token theo bước; tìm bước chiếm phần lớn; rút g�
 },
 {
   id: "qz-ccao-921",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Workflow Integration] A healthcare workflow must not send patient notes to any model that keeps or trains on the data. Which integration choice best respects that rule?",
   options: [
     "Use a free consumer chat account because it is convenient",
@@ -3182,7 +3182,7 @@ Làm việc với pháp chế để ký DPA; chọn kênh có điều khoản no
 },
 {
   id: "qz-ccao-922",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Workflow Integration] A team is deciding where to place human checkpoints in a Claude-assisted workflow. Which TWO are the strongest candidates for a required human review? (Choose 2)",
   options: [
@@ -3207,7 +3207,7 @@ Lập danh sách hành động theo mức hậu quả; đặt chốt người ch
 },
 {
   id: "qz-ccao-923",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Product Selection] A freelance consultant travels a lot and, on a tablet, wants to ask questions about a handful of PDF reports and get answers with citations. They do not code. Which option needs the least setup?",
   options: [
     "Projects on Claude.ai with the PDFs uploaded",
@@ -3230,7 +3230,7 @@ Tạo một project; tải PDF; viết custom instruction ngắn (ví dụ "ch�
 },
 {
   id: "qz-ccao-924",
-  topic: "claude",
+  topic: "claude", level: "lead",
   q: "[Product Selection] A 5,000-person company needs single sign-on, automated user provisioning, admin controls, and audit logs for Claude. Which plan fits?",
   options: [
     "Free tier with a shared login",
@@ -3253,7 +3253,7 @@ Làm việc với bộ phận mua sắm/pháp chế; yêu cầu SSO, SCIM, audit
 },
 {
   id: "qz-ccao-925",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Product Selection] A company is choosing between the Team plan and the Enterprise plan for Claude. Which TWO needs clearly point to Enterprise? (Choose 2)",
   options: [
@@ -3276,7 +3276,7 @@ Liệt kê yêu cầu bắt buộc (bảo mật, tuân thủ, quản trị); đ�
 },
 {
   id: "qz-ccao-926",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Product Selection] A startup wants to ship a customer-facing support chatbot in two weeks, with per-user conversation isolation and a custom look inside their own web app. Which is the best fit?",
   options: [
     "Projects on Claude.ai, shared with all users",
@@ -3299,7 +3299,7 @@ Thiết kế backend: mỗi user một phiên; lưu/lọc hội thoại theo use
 },
 {
   id: "qz-ccao-927",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Product Selection] A data team wants Claude to read a warehouse schema, write SQL, run it against the database, see the results, and iterate on a dbt model. Which option fits this loop?",
   options: [
     "Claude.ai web chat with the schema pasted in",
@@ -3322,7 +3322,7 @@ Dùng MCP server cấu hình quyền đọc tối thiểu; chạy thử trên sc
 },
 {
   id: "qz-ccao-928",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Product Selection] A non-technical operations analyst must produce the same weekly report every week from a shared folder of files, in a fixed format. Which option is the most maintainable?",
   options: [
     "A Project with the format, instructions, and reference files stored once",
@@ -3345,7 +3345,7 @@ Tạo Project với một trang hướng dẫn, một file định dạng mẫu,
 },
 {
   id: "qz-ccao-929",
-  topic: "claude",
+  topic: "claude", level: "senior",
   multi: true,
   q: "[Product Selection] Which TWO tasks are a natural fit for Claude Code rather than a chat window? (Choose 2)",
   options: [
@@ -3368,7 +3368,7 @@ Với việc code: giao cho Claude Code trên một nhánh riêng, yêu cầu ch
 },
 {
   id: "qz-ccao-930",
-  topic: "claude",
+  topic: "claude", level: "lead",
   q: "[Product Selection] An enterprise in the EU must keep all data within approved regions and sign a data processing agreement before using Claude. Which is the most appropriate choice?",
   options: [
     "A free consumer account, since the data is not sensitive",
@@ -3391,7 +3391,7 @@ Chọn gói doanh nghiệp có DPA và cam kết residency; cho pháp chế revi
 },
 {
   id: "qz-ccao-931",
-  topic: "claude",
+  topic: "claude", level: "lead",
   q: "[Product Selection] A team is building a high-volume feature that classifies short incoming messages into a few categories, plus a smaller set of hard cases that need deeper reasoning. What model strategy fits best?",
   options: [
     "Use the single most powerful model for every message to maximize quality",
@@ -3414,7 +3414,7 @@ Chọn gói doanh nghiệp có DPA và cam kết residency; cho pháp chế revi
 },
 {
   id: "qz-ccao-932",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Product Selection] A five-person team wants a shared library of approved prompts and consistent instructions for everyone, with the least setup and no coding. Which is the best fit?",
   options: [
     "Individual free chats, each person keeping their own notes",
@@ -3437,7 +3437,7 @@ Mua Team plan; tạo Project chung; đưa prompt mẫu và hướng dẫn vào; 
 },
 {
   id: "qz-ccao-933",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Knowledge Config] A Project's custom instructions have grown into a long list that sometimes contradicts itself, and answer quality is dropping. What is the most effective fix?",
   options: [
     "Consolidate the instructions into a short, prioritised set with no contradictions",
@@ -3460,7 +3460,7 @@ Mua Team plan; tạo Project chung; đưa prompt mẫu và hướng dẫn vào; 
 },
 {
   id: "qz-ccao-934",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Knowledge Config] Users ask for page numbers in citations, but the knowledge base chunks often do not include a page number, so citations are vague. What is the most useful first improvement?",
   options: [
     "Increase the temperature so citations become more specific",
@@ -3483,7 +3483,7 @@ Bổ sung heading/đánh số mục trước khi upload; viết instruction trí
 },
 {
   id: "qz-ccao-935",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Knowledge Config] A team wants fewer fabricated citations from a Project (citations that point to text the documents do not contain). Which TWO changes help most? (Choose 2)",
   options: [
@@ -3508,7 +3508,7 @@ Thêm bước "trích nguyên văn câu hỗ trợ"; rà và gộp tài liệu t
 },
 {
   id: "qz-ccao-936",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Knowledge Config] A team uploads PDFs that are mostly scanned images (photos of pages) to a Project, but Claude cannot find answers that are clearly in those pages. What is the most likely cause and fix?",
   options: [
     "The knowledge base only works with English documents",
@@ -3531,7 +3531,7 @@ Chuyển sang PDF có text hoặc chạy OCR trước khi upload; kiểm tra th�
 },
 {
   id: "qz-ccao-937",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Knowledge Config] A user wants a rule to apply to every chat in a project without retyping it each time. Which statement about custom instructions is correct?",
   options: [
     "Custom instructions apply to all chats in the project and are the right place for stable rules",
@@ -3554,7 +3554,7 @@ Chuyển sang PDF có text hoặc chạy OCR trước khi upload; kiểm tra th�
 },
 {
   id: "qz-ccao-938",
-  topic: "claude",
+  topic: "claude", level: "senior",
   multi: true,
   q: "[Knowledge Config] A Project knowledge base is two years old and answers are drifting out of date. Which TWO practices keep it healthy over time? (Choose 2)",
   options: [
@@ -3577,7 +3577,7 @@ Gán chủ sở hữu; đặt lịch rà soát (ví dụ mỗi quý); khi thêm 
 },
 {
   id: "qz-ccao-939",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Knowledge Config] A user asks a question whose answer requires combining an organisation chart from one document and a budget figure from another. How does retrieval typically handle this, and what should the user check?",
   options: [
     "It reads only the first document, so the answer must be incomplete",
@@ -3600,7 +3600,7 @@ Nếu câu trả lời thiếu một nguồn, hỏi lại rõ "dùng cả tài l
 },
 {
   id: "qz-ccao-940",
-  topic: "claude",
+  topic: "claude", level: "senior",
   q: "[Knowledge Config] Even though a custom instruction says 'use only the knowledge base', the model sometimes answers from its general training knowledge. What is the most effective response?",
   options: [
     "Delete the custom instruction, since it clearly does not work",
@@ -3623,7 +3623,7 @@ Viết lại instruction theo mẫu "chỉ dùng KB; nếu thiếu, nói không 
 },
 {
   id: "qz-ccao-941",
-  topic: "claude",
+  topic: "claude", level: "lead",
   multi: true,
   q: "[Knowledge Config] A team wants to know whether their Project knowledge base is actually good. Which TWO measurements are most useful? (Choose 2)",
   options: [
@@ -3646,7 +3646,7 @@ Chốt 15–20 câu đại diện kèm đáp án đúng; mỗi lần đổi cấ
 },
 {
   id: "qz-ccao-942",
-  topic: "claude",
+  topic: "claude", level: "mid",
   q: "[Knowledge Config] A Project serves two product versions, and users complain that answers blend features from both versions. What is the most effective structural fix within Projects?",
   options: [
     "Add a custom instruction asking the model to guess which version the user means",
