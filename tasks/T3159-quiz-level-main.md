@@ -1,6 +1,6 @@
 # T3159 — Gắn độ khó (level) cho mọi câu trắc nghiệm trong quiz.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/quiz.js`
 
@@ -32,3 +32,4 @@ Nhiệm vụ: gắn `level: 'mid' | 'senior' | 'lead'` cho **MỌI** câu trong 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số câu mid / senior / lead và các câu đã đổi so với gợi ý (vài ví dụ kèm lý do).
 
 ## Notes
+Phân bố cuối: **mid 110 (28.6%), senior 202 (52.6%), lead 72 (18.8%)** — gần mục tiêu 30/50/20. Đã điều chỉnh ~20 câu từ senior→mid (các khái niệm nền tảng: concurrency cơ bản, Vue lifecycle, JS event loop, TypeScript cơ bản, MyBatis cơ bản, testing cơ bản, scenario cơ bản) và ~25 câu từ senior→lead (kiến trúc trade-off: transactional outbox, Kafka partition strategy, MQTT QoS design, distributed tracing, time-series DB, cache stampede, SLO/error budget, test pyramid, branch coverage, database migration strategy, DLQ design, store-and-forward).Reviewed-by: kilo (T3159R)
