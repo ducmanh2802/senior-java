@@ -22777,5 +22777,324 @@ Cảnh báo xử lý nền không thể sao chép từ cảnh báo API HTTP vì 
       { type: 'doc', title: 'Prometheus documentation', url: 'https://prometheus.io/docs/prometheus/latest/' },
       { type: 'doc', title: 'Apache Kafka documentation', url: 'https://kafka.apache.org/documentation/' }
     ]
+  },
+  {
+    id: 'devops-246',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Service Spring Boot chạy cùng sidecar (Istio Envoy hoặc Cloud SQL Auth proxy). Mỗi lần rollout vẫn có 502/503 dù đã bật graceful shutdown và preStop. Vì sao sidecar phá thứ tự tắt, và native sidecar containers (Kubernetes 1.29+, restartPolicy: Always) giải quyết thế nào? Bạn cấu hình preStop, terminationGracePeriodSeconds và thứ tự shutdown ra sao?',
+    a: `**Tóm tắt:** Sidecar là container phụ chạy cùng Pod (Envoy của service mesh, Cloud SQL Auth proxy, Vault agent...). Khi Pod bị xoá, kubelet gửi SIGTERM cho **mọi** container **cùng lúc**; Envoy tắt listener và thoát **trước** khi app kịp drain, nên request đang chạy bị cắt thành 502/503. Native sidecar (init container có restartPolicy: Always, Kubernetes 1.29+) khởi động **trước** app và tắt **sau cùng**, nên app drain xong thì proxy mới thoát. Kết hợp preStop sleep cho app, holdApplicationUntilProxyStarts cho lúc khởi động, và terminationGracePeriodSeconds đủ lớn.
+
+### 1. Vì sao sidecar phá graceful shutdown
+
+Nhắc lại graceful shutdown của Spring Boot: khi nhận SIGTERM, Tomcat ngừng nhận request mới, chờ request đang xử lý xong (tối đa timeout-per-shutdown-phase), rồi đóng pool, consumer, thread. Nhưng Pod có 2 container thì kubelet gửi SIGTERM cho **cả app và Envoy** ở cùng một thời điểm. Hậu quả:
+
+- Envoy drain và thoát ngay → listener 15006/15001 đóng → request mà Envoy đang chuyển tiếp cho app bị cắt giữa chừng.
+- Với lưu lượng đi ra (app gọi DB qua proxy), proxy chết trước → app không mở được kết nối mới trong lúc drain → request đang chạy fail.
+- Pod bị gỡ khỏi Service endpoints nhưng endpoint propagate chậm; trong "khe" đó traffic vẫn tới, app đang tắt.
+
+~~~seq
+title: Shutdown khi sidecar tắt cùng lúc (lỗi)
+actors: Kubelet | Envoy | App
+Kubelet -> Envoy: SIGTERM
+Kubelet -> App: SIGTERM (cùng lúc)
+Envoy -> Envoy: đóng listener, thoát
+App -> App: đang drain request
+note Envoy..App: request đang chạy bị cắt (502)
+~~~
+
+### 2. Native sidecar giải quyết thế nào
+
+Từ Kubernetes 1.29, một init container khai báo restartPolicy: Always sẽ chạy như "sidecar nội tại": nó được khởi động **theo thứ tự** trước các container chính, và chỉ bị tắt **sau khi mọi container chính đã thoát**. Nhờ vậy:
+
+- Lúc khởi động: proxy sẵn sàng trước → app không bị "connection refused" khi gọi DB qua proxy (thay cho annotation holdApplicationUntilProxyStarts của Istio).
+- Lúc tắt: app nhận SIGTERM, drain request qua proxy (proxy còn sống), app thoát, **rồi** kubelet mới gửi SIGTERM cho proxy.
+
+~~~seq
+title: Shutdown với native sidecar (đúng)
+actors: Kubelet | App | Proxy
+Kubelet -> App: SIGTERM (sau khi endpoint bị gỡ)
+App -> App: drain request, đóng pool (graceful)
+App --> Kubelet: thoát (exit 0)
+Kubelet -> Proxy: SIGTERM (chỉ sau khi App thoát)
+Proxy -> Proxy: drain kết nối còn lại rồi thoát
+~~~
+
+### 3. Cấu hình
+
+~~~yaml
+spec:
+  template:
+    spec:
+      terminationGracePeriodSeconds: 60   # >= preStop + drain + dư
+      initContainers:
+      - name: cloud-sql-proxy            # native sidecar: tắt sau app
+        restartPolicy: Always
+        image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2
+        args: ["--port=5432", "PROJECT:REGION:INSTANCE"]
+      containers:
+      - name: app
+        image: harbor.company.com/payment-api:1.2.0
+        lifecycle:
+          preStop:
+            exec:
+              command: ["sh", "-c", "sleep 10"]   # chờ endpoint propagate
+        env:
+        - name: JAVA_TOOL_OPTIONS
+          value: "-XX:MaxRAMPercentage=70"
+~~~
+
+- preStop sleep 10s đặt trên **app**, không đặt trên sidecar: mục đích là chờ kube-proxy/Ingress gỡ endpoint trước khi app ngừng nhận.
+- terminationGracePeriodSeconds phải **lớn hơn** tổng: preStop (10s) + graceful shutdown (30s) + buffer. Nếu nhỏ hơn, app bị SIGKILL giữa chừng, request mất.
+- Với Istio dùng native sidecar, bỏ annotation holdApplicationUntilProxyStarts (không còn cần); vẫn giữ EXIT_ON_ZERO_DURATION để proxy thoát khi app thoát.
+
+### 4. Bảng trade-off
+
+| Cách làm | Lợi ích | Rủi ro |
+|---|---|---|
+| 2 container thường (classic sidecar) | Đơn giản, chạy mọi K8s | Tắt đồng thời → 502/503 khi rollout |
+| Native sidecar (restartPolicy: Always) | Tắt sau app, đúng thứ tự | Cần K8s 1.29+; image sidecar phải hỗ trợ |
+| preStop exec sleep trên app | Chờ endpoint gỡ, giảm 502 | Distroless không có sh → phải dùng httpGet |
+| holdApplicationUntilProxyStarts | Bảo đảm proxy sẵn sàng lúc boot | Chỉ giải quyết startup, không giải quyết shutdown |
+
+### 5. Lỗi hay gặp
+
+1. **terminationGracePeriodSeconds nhỏ hơn tổng drain**: đặt 30s trong khi preStop 10s + shutdown 30s → SIGKILL, request đang chạy bị cắt. Cách tránh: đặt 60s, đo thời gian drain thật.
+2. **preStop đặt nhầm lên sidecar**: sidecar sleep không giúp gì; phải đặt trên app để chờ endpoint gỡ.
+3. **Distroless app không có sh**: preStop exec ["sh","-c","sleep 10"] fail. Cách tránh: dùng httpGet tới /internal/drain, hoặc sleep action (K8s 1.30+), hoặc image có shell.
+4. **Sidecar không có health check**: với classic sidecar, app Ready trước proxy → nhận traffic khi proxy chưa sẵn sàng. Cách tránh: dùng native sidecar để proxy Ready trước.
+5. **Trộn native sidecar và annotation Istio cũ**: hai cơ chế startup xung đột, Pod treo. Cách tránh: chọn một cơ chế, bỏ cái còn lại.
+
+### Ví dụ đời thực
+
+Triệu chứng: service thanh toán 8 Pod, mỗi Pod có Istio Envoy sidecar. Mỗi rolling update có ~3% request 502 trong 20 giây đầu, dù đã bật server.shutdown=graceful và preStop. Điều tra: kubelet gửi SIGTERM cho cả app và istio-proxy cùng lúc; Envoy thoát sau 2 giây, app còn drain 25 giây → request trong 23 giây đó mất listener. Cách xử lý: chuyển istio-proxy sang native sidecar (restartPolicy: Always), preStop sleep 10s trên app, terminationGracePeriodSeconds 60. Kết quả: 8 Pod rollout trong 100 giây, 0 request 502, p99 không đổi; khởi động cũng hết "connection refused" khi app gọi DB lúc boot.
+
+### Trả lời mẫu khi phỏng vấn
+
+Sidecar là container phụ như Envoy của service mesh hay Cloud SQL proxy. Vấn đề là khi Pod bị xoá, kubelet gửi SIGTERM cho mọi container cùng lúc, nên Envoy tắt listener và thoát trước khi app kịp drain, request đang chạy thành 502. Em dùng native sidecar của Kubernetes 1.29 trở lên: khai báo init container có restartPolicy Always, nó khởi động trước app và tắt sau cùng, nên app drain xong proxy mới thoát. preStop sleep 10 giây đặt trên app để chờ endpoint được gỡ khỏi Service, terminationGracePeriodSeconds đặt 60 giây, lớn hơn tổng preStop cộng graceful shutdown. Với distroless không có shell thì em dùng httpGet tới endpoint drain thay cho exec sleep. Sau khi chuyển sang native sidecar, rollout 8 Pod 0 request 502, và lúc boot app không còn connection refused khi gọi DB qua proxy. Pitfall lớn nhất là terminationGracePeriodSeconds đặt quá nhỏ khiến app bị SIGKILL giữa chừng.
+
+> Senior tip: Thứ tự đúng là "proxy sẵn sàng trước, app tắt trước, proxy tắt sau". Luôn đo thời gian drain thật rồi đặt terminationGracePeriodSeconds = preStop + drain + buffer; đừng copy con số 30s mặc định. Với mesh, kiểm tra cả hai chiều: vào (Envoy → app) và ra (app → DB qua proxy) — proxy chết sớm làm hỏng cả hai.`,
+    follow: [
+      'Native sidecar 1.29 vs annotation holdApplicationUntilProxyStarts của Istio: khác nhau ở shutdown thế nào, khi nào dùng cái nào?',
+      'App distroless không có shell: preStop nên dùng httpGet tới endpoint drain hay sleep action, trade-off ra sao?',
+      'terminationGracePeriodSeconds nên đo bằng cách nào để không cắt request dài (upload, batch) khi scale down?'
+    ],
+    tags: ['Kubernetes', 'Sidecar', 'Native sidecar', 'Istio', 'Envoy', 'Graceful shutdown', 'preStop', '502']
+  },
+  {
+    id: 'devops-247',
+    topic: 'devops',
+    level: 'lead',
+    q: 'Canary của bạn pass mọi AnalysisTemplate ở 5% → 25% → 50% → 100% rồi promote, nhưng 30–90 phút sau khi lên 100% mới nổ (rò rỉ kết nối HikariCP, memory leak, cache bẩn) và lúc đó bản cũ đã bị xoá nên không rollback được. Vì sao canary bỏ sót lỗi phụ thuộc tải và thời gian, và bạn thiết kế post-promote monitoring (bake time) kèm tự động rollback sau promote như thế nào?',
+    a: `**Tóm tắt:** Canary cổ điển chỉ đo trong lúc tăng weight; khi lên 100% thì analysis dừng và ReplicaSet cũ bị scale về 0, nên mất cả khả năng so sánh lẫn rollback. Lỗi phụ thuộc tải và thời gian (connection leak, heap leak, cache churn) chỉ lộ sau 30–120 phút ở tải đầy đủ. Giải pháp: giữ bản cũ bằng rollbackWindow và scaleDownDelaySeconds, chạy postPromotionAnalysis (Argo Rollouts) tiếp tục so sánh bản mới với bản cũ trong "bake time", đo cả metric tài nguyên (hikaricp active, heap, fd) chứ không chỉ 5xx, và tự động abort để scale bản cũ lên khi burn-rate vượt ngưỡng sau promote.
+
+### 1. Vì sao canary bỏ sót
+
+- **Cửa sổ đo quá ngắn**: 5–10 phút mỗi bước không đủ cho rò rỉ tuyến tính (mỗi phút +N kết nối). Ở phút 5 pool còn 20/200, ở phút 60 đã 200/200 → chỉ ở tải đầy đủ và thời gian dài mới chạm trần.
+- **Tải 5% chưa chạm trần**: bug saturation (pool cạn, thread pool đầy, queue dài) chỉ xuất hiện khi gần 100% tải; ở 5% hệ thống còn dư tài nguyên nên metric xanh.
+- **Metric chỉ đo HTTP**: rò rỉ là tài nguyên (heap, file descriptor, kết nối DB), không phải 5xx — nhìn dashboard HTTP không thấy.
+- **Sau promote mất baseline**: ReplicaSet cũ bị xoá, không còn gì để so sánh; không thể tự quyết định rollback.
+
+### 2. Bake time và post-promote analysis
+
+"Bake time" là khoảng thời gian giữ bản mới chạy ở 100% **cạnh bản cũ** để quan sát dài. Argo Rollouts hỗ trợ postPromotionAnalysis: analysis chạy **sau khi** rollout đã lên 100%, dùng cùng AnalysisTemplate nhưng cửa sổ dài hơn (1h) và metric tài nguyên. Kết hợp:
+
+- **rollbackWindow.revisions**: luôn giữ vài ReplicaSet cũ để undo nhanh.
+- **scaleDownDelaySeconds**: giữ Pod canary/cũ một lúc trước khi xoá, còn metric debug.
+- **postPromotionAnalysis**: nếu fail → abort → scale bản cũ lên, bản mới về 0.
+
+~~~yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: payment-api
+spec:
+  replicas: 10
+  strategy:
+    canary:
+      canaryService: payment-canary
+      stableService: payment-stable
+      scaleDownDelaySeconds: 1800      # giữ bản cũ 30 phút sau promote
+      rollbackWindow:
+        revisions: 3                   # luôn còn 3 bản để rollback
+      steps:
+      - setWeight: 5
+      - pause: { duration: 10m }
+      - setWeight: 25
+      - pause: { duration: 10m }
+      - setWeight: 50
+      - pause: { duration: 10m }
+      postPromotionAnalysis:            # chạy SAU khi lên 100%
+        templates:
+        - templateName: bake-slo
+~~~
+
+### 3. AnalysisTemplate cho bake time
+
+~~~yaml
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: bake-slo
+spec:
+  metrics:
+  - name: error-burn-1h
+    interval: 5m
+    failureLimit: 2
+    successCondition: result[0] < 14.4   # burn rate 1h < 14.4
+    provider:
+      prometheus:
+        query: |
+          sum(rate(http_requests_total{app="payment",version="canary",status=~"5.."}[1h]))
+          / sum(rate(http_requests_total{app="payment",version="canary"}[1h])) / 0.001
+  - name: hikari-active
+    interval: 5m
+    failureLimit: 3
+    successCondition: result[0] < 150    # pool không cạn dần
+    provider:
+      prometheus:
+        query: |
+          max(hikaricp_connections_active{app="payment",version="canary"})
+  - name: heap-used-mb
+    interval: 5m
+    failureLimit: 3
+    successCondition: result[0] < 1500   # heap không tăng đơn điệu
+    provider:
+      prometheus:
+        query: |
+          max(jvm_memory_used_bytes{app="payment",version="canary",area="heap"}) / 1048576
+~~~
+
+- hikaricp_connections_active và jvm_memory_used_bytes là metric Micrometer thật; "tăng đơn điệu" là dấu hiệu rò rỉ, nên đặt ngưỡng tuyệt đối theo trần pool/heap.
+- Cửa sổ 1h bắt được rò rỉ tuyến tính mà cửa sổ 5 phút bỏ sót.
+
+### 4. Bảng trade-off
+
+| Cách làm | Lợi ích | Rủi ro |
+|---|---|---|
+| Chỉ canary tới 100% rồi xoá bản cũ | Nhanh, đơn giản | Bỏ sót lỗi tải/thời gian; không rollback được |
+| Bake time + post-promote analysis | Bắt rò rỉ, tự rollback sau promote | Giữ bản cũ lâu → tốn tài nguyên; rollout chậm hơn |
+| Chỉ đo 5xx/p99 | Ít nhiễu | Không thấy rò rỉ tài nguyên |
+| Đo thêm hikari/heap/fd | Bắt saturation, leak | Cần metric tài nguyên + ngưỡng đúng trần |
+
+### 5. Lỗi hay gặp
+
+1. **Xoá bản cũ ngay sau promote**: không còn baseline, không rollback được. Cách tránh: rollbackWindow + scaleDownDelaySeconds đủ dài (>= thời gian bake).
+2. **Bake time quá ngắn**: 10 phút không đủ cho rò rỉ tuyến tính. Cách tránh: đặt theo tốc độ rò rỉ đo được, thường 30–60 phút.
+3. **Chỉ đo HTTP**: rò rỉ là tài nguyên. Cách tránh: thêm hikaricp active, heap, fd vào analysis.
+4. **Ngưỡng metric sai**: đặt hikari < 1000 trong khi pool chỉ 200 → không bao giờ fail. Cách tránh: đặt theo trần thật (pool max, heap max).
+5. **Không diễn tập abort sau promote**: đường rollback hỏng mà không biết. Cách tránh: game day, cố tình inject lỗi để xác nhận post-promote analysis abort và scale bản cũ lên.
+
+### Ví dụ đời thực
+
+Triệu chứng: service thanh toán 10 Pod, canary 5%→25%→50%→100% pass hết trong 40 phút, promote xong. Sau 45 phút ở 100%, p99 tăng từ 180ms lên 900ms, một số Pod OOMKilled; bản cũ đã bị xoá nên không rollback được, phải fix-forward gấp. Điều tra: bản mới có connection leak (một nhánh không đóng PreparedStatement), hikaricp active tăng đều 20→200 trong 50 phút; ở 5% tải pool chưa cạn nên analysis xanh. Cách xử lý: bật postPromotionAnalysis với cửa sổ 1h đo hikaricp active < 150 và heap < 1500MB, rollbackWindow 3, scaleDownDelaySeconds 1800. Lần deploy sau: ở phút 50 hikari active chạm 150 → analysis fail → tự abort, scale bản cũ lên, 0 phút downtime. Kết quả: 0 sự cố sau promote, MTTR từ 40 phút (fix-forward) xuống 2 phút (auto rollback).
+
+### Trả lời mẫu khi phỏng vấn
+
+Canary cổ điển chỉ đo trong lúc tăng weight, nên bỏ sót lỗi phụ thuộc tải và thời gian như rò rỉ kết nối hay memory leak — ở 5% tải pool chưa cạn, 10 phút chưa đủ cho rò rỉ tuyến tính. Khi lên 100% thì analysis dừng và bản cũ bị xoá, mất luôn baseline để rollback. Em thiết kế bake time: giữ bản cũ bằng rollbackWindow và scaleDownDelaySeconds, rồi chạy postPromotionAnalysis của Argo Rollouts sau khi lên 100%, cửa sổ 1 giờ, đo cả metric tài nguyên như hikaricp active và heap chứ không chỉ 5xx. Nếu burn-rate hoặc pool chạm ngưỡng thì tự abort và scale bản cũ lên. Ngưỡng đặt theo trần thật của pool và heap. Em luôn diễn tập abort sau promote để chắc đường rollback chạy. Trong ví dụ connection leak, post-promote analysis bắt ở phút 50 và tự rollback trong 2 phút thay vì fix-forward 40 phút. Trade-off là giữ bản cũ lâu hơn và rollout chậm hơn, nhưng đổi lại là an toàn.
+
+> Senior tip: Canary kết thúc ở 100% không phải là "đã an toàn" — đó là lúc bắt đầu bake time. Với service có pool/heap hữu hạn, luôn đo hikaricp active và heap sau promote trong ít nhất một chu kỳ rò rỉ; và giữ bản cũ đủ lâu để máy tự rollback, đừng để con người fix-forward lúc 2 giờ sáng.`,
+    follow: [
+      'Bake time nên dài bao lâu và đo bằng cách nào để không giữ bản cũ quá lâu gây tốn tài nguyên?',
+      'Post-promote analysis fail thì Argo Rollouts abort có gây downtime không, traffic chuyển về bản cũ ra sao?',
+      'Lỗi chỉ xuất hiện ở đúng giờ cao điểm (không phải tải trung bình): canary bake time có bắt được không, cần thêm gì?'
+    ],
+    tags: ['Canary', 'Argo Rollouts', 'Post-promote', 'Bake time', 'SLO', 'Auto-rollback', 'Connection leak', 'Lead']
+  },
+  {
+    id: 'devops-248',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Bạn đổi ConfigMap (thêm feature flag, đổi timeout) rồi rollout service Spring Boot 10 replica. Vì sao trong lúc rolling update một số Pod chạy config mới, số khác config cũ, và có Pod đọc secret rỗng? Bạn thiết kế quản lý cấu hình nhiều môi trường (DEV/SIT/UAT/PROD) không lộ secret mà vẫn nhất quán và rollback được: immutable ConfigMap/Secret, checksum annotation, spring.config.import và thứ tự nạp.',
+    a: `**Tóm tắt:** ConfigMap/Secret mount dạng file được kubelet cập nhật **trễ và không đồng bộ** với vòng đời Pod; biến môi trường thì **đóng băng** lúc Pod start. Khi sửa config tại chỗ giữa lúc rolling update, Pod cũ (env cũ) và Pod mới (env mới) chạy song song, lại thêm độ trễ sync → "config drift". Giải pháp: config **bất biến** (immutable: true) đánh version, gắn **checksum** vào pod template để mỗi thay đổi là một rollout **nguyên tử**, nạp bằng spring.config.import configtree, secret mount dạng file kèm RBAC, và promote config qua từng môi trường như một artifact.
+
+### 1. Vì sao config drift
+
+- **Biến môi trường (envFrom)**: giá trị được chốt lúc container start; sửa ConfigMap **không** đổi env của Pod đang chạy → Pod cũ giữ giá trị cũ tới khi restart.
+- **Mount dạng file (ConfigMap/Secret volume)**: kubelet đồng bộ định kỳ (mặc định khoảng 1 phút, có thể trễ hơn) và **khác node khác thời điểm** → Pod đọc rải rác; app không tự reload nên giữ giá trị cũ trong bộ nhớ.
+- **Rolling update trộn version**: ReplicaSet cũ (env cũ) và ReplicaSet mới (env mới) chạy cùng lúc → hai cấu hình song song, hành vi không nhất quán (p99 dao động, flag bật/tắt xen kẽ).
+- **Secret chưa mount xong**: app đọc lúc start, file secret chưa có → null/rỗng → lỗi runtime (mật khẩu rỗng, pool không kết nối).
+
+### 2. Immutable + versioned config
+
+- Đặt immutable: true cho ConfigMap/Secret: không sửa tại chỗ được; muốn đổi phải tạo object **mới tên mới** (ví dụ orders-config-v2). Nhờ vậy một "release" = image digest + config version cố định.
+- Gắn checksum vào pod template annotation: {{checksum/config: <sha256>}}. Khi checksum đổi → template đổi → rollout nguyên tử: mọi Pod mới đều đọc config mới, Pod cũ bị thay hết, không còn drift.
+- Secret cũng immutable + mount dạng file; app đọc bằng spring.config.import.
+
+~~~yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders-config-v2
+immutable: true
+data:
+  payment.timeout-ms: "2000"
+  feature.new-pricing: "true"
+---
+# Deployment template
+spec:
+  template:
+    metadata:
+      annotations:
+        checksum/config: "b3f1c9..."   # đổi checksum = rollout nguyên tử
+    spec:
+      containers:
+      - name: app
+        envFrom:
+        - configMapRef:
+            name: orders-config-v2
+        volumeMounts:
+        - name: secrets
+          mountPath: /etc/secrets
+          readOnly: true
+      volumes:
+      - name: secrets
+        secret:
+          secretName: orders-secret-v2
+~~~
+
+### 3. Nạp config trong Spring Boot và thứ tự ưu tiên
+
+~~~properties
+# Mỗi file trong /etc/secrets thành một property (password, token)
+spring.config.import=optional:configtree:/etc/secrets/
+# Fail-fast nếu thiếu config bắt buộc
+spring.config.import=classpath:/config/base.yml,optional:configtree:/etc/secrets/
+~~~
+
+Thứ tự ưu tiên (cao → thấp) trong Spring Boot: tham số dòng lệnh > biến môi trường (SPRING_*) > configtree/env > application-{profile} > application.yml trong jar. Vì biến môi trường **đè** file mount, nếu vô tình đặt cùng tên env và file, giá trị file bị che → đây là bẫy "sửa file mà không ăn thua".
+
+### 4. Bảng trade-off
+
+| Cách làm | Lợi ích | Rủi ro |
+|---|---|---|
+| Sửa ConfigMap tại chỗ | Nhanh, không đổi tên | Drift khi rolling; env cũ không đổi |
+| Immutable + version + checksum | Rollout nguyên tử, nhất quán, rollback dễ | Phải đổi tên object mỗi lần; quản lý version |
+| Secret env var | Đơn giản | Lộ qua /proc, log, crash dump |
+| Secret mount file + configtree | Không lộ env, hỗ trợ rotation file | App phải reload; cần RBAC |
+
+### 5. Lỗi hay gặp
+
+1. **Sửa ConfigMap tại chỗ giữa rolling update**: Pod trộn config. Cách tránh: immutable + checksum, mỗi thay đổi là rollout.
+2. **Env và file cùng tên**: env đè file, sửa file không ăn thua. Cách tránh: secret chỉ qua file, không đặt env cùng tên.
+3. **Secret chưa mount, app đọc rỗng**: app start trước khi file có. Cách tránh: dùng subPath + initContainer chờ, hoặc configtree optional + fail-fast khi thiếu.
+4. **Không promote config qua môi trường**: DEV sửa tay, PROD quên → lệch. Cách tránh: config version đi cùng image qua DEV→SIT→UAT→PROD, secret qua ESO per env.
+5. **Secret commit git**: leak vĩnh viễn. Cách tránh: nguồn sự thật là Secrets Manager/Vault, ESO đồng bộ, gitleaks trong CI.
+
+### Ví dụ đời thực
+
+Triệu chứng: service đơn hàng 10 Pod, team đổi timeout trong ConfigMap từ 30s xuống 2s rồi rollout. Trong lúc rollout, 3 Pod đọc timeout 2s, 7 Pod vẫn 30s; p99 dao động thất thường, vài request timeout sớm. Điều tra: envFrom chốt lúc start, Pod cũ giữ 30s; ConfigMap sửa tại chỗ không kích hoạt rollout cho Pod cũ. Cách xử lý: chuyển sang ConfigMap immutable đánh version orders-config-v2, gắn checksum/config vào template, secret mount file đọc bằng configtree, promote config cùng image qua 4 môi trường. Kết quả: rollout nguyên tử 10 Pod cùng timeout 2s, 0 dao động; rollback chỉ cần revert checksum về version cũ, 0 secret trong git.
+
+### Trả lời mẫu khi phỏng vấn
+
+Config drift xảy ra vì env var chốt lúc Pod start còn file mount thì kubelet đồng bộ trễ và khác node khác thời điểm; khi sửa ConfigMap tại chỗ giữa rolling update, Pod cũ và mới chạy hai cấu hình song song. Em dùng ConfigMap và Secret bất biến, đánh version, gắn checksum vào pod template để mỗi thay đổi là một rollout nguyên tử — mọi Pod mới đọc config mới, Pod cũ bị thay, không còn trộn. App nạp secret dạng file bằng spring.config.import configtree, không dùng env cho secret vì env lộ qua /proc và log. Em để fail-fast khi thiếu config bắt buộc, và không đặt env cùng tên với file vì env sẽ đè file. Config version đi cùng image digest qua DEV, SIT, UAT, PROD; secret đồng bộ từ Secrets Manager qua External Secrets Operator theo từng môi trường, không bao giờ commit git. Sau khi đổi, 10 Pod cùng timeout, rollback chỉ là revert checksum, 0 secret trong git. Pitfall lớn nhất là sửa ConfigMap tại chỗ và để env che file.
+
+> Senior tip: Coi cấu hình là một phần của bản phát hành, không phải thứ sửa lén trên cluster. Immutable + checksum biến "đổi config" thành "deploy lại có kiểm soát" và rollback = revert một dòng. Và nhớ: biến môi trường luôn đè file mount — nếu secret "không ăn thua" thì kiểm tra xem có env cùng tên đang che nó không.`,
+    follow: [
+      'ConfigMap immutable thì rotation secret không downtime thế nào, app reload ra sao khi file đổi?',
+      'Thứ tự ưu tiên env vs configtree vs application.yml: một giá trị bị che, bạn debug bằng cách nào?',
+      'Promote config qua 4 môi trường mà không lộ secret: dùng Kustomize overlay, Helm values hay ESO per env, trade-off?'
+    ],
+    tags: ['Kubernetes', 'ConfigMap', 'Secret', 'Immutable', 'Config drift', 'Spring Boot', 'configtree', 'GitOps']
   }
 );
