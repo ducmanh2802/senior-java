@@ -144,7 +144,7 @@ Người đọc là dev Java 4–8 năm kinh nghiệm chuẩn bị phỏng vấn
   - Độ dài khoảng **3000–5000 ký tự** (câu system design / tình huống có thể dài hơn). Validator cảnh báo đáp án dưới 1500 ký tự.
 - Câu trắc nghiệm: `explain` giải thích vì sao đáp án đúng **và vì sao từng phương án sai** là sai.
 - Kết thúc bằng một `> Senior tip:` thể hiện góc nhìn kinh nghiệm thực tế: số liệu, tuning, case thật.
-- Nội dung phải **đúng kỹ thuật** với Java 17/21, Spring Boot 3.x, Hibernate 6 và AWS hiện hành. Không bịa API.
+- Nội dung phải **đúng kỹ thuật** với Java 17/21, Spring Boot 3.x và 4.x (Spring Framework 6.x/7.x — ghi rõ phiên bản khi hành vi khác nhau), Hibernate 6/7 và AWS hiện hành. Không bịa API.
   Gặp chỗ không chắc thì viết ít lại nhưng đúng.
 - Câu hỏi phải theo phong cách phỏng vấn thật ("Bạn sẽ xử lý … thế nào?", "So sánh … khi nào chọn cái nào?"),
   không hỏi định nghĩa suông.

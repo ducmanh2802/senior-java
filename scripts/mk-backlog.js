@@ -169,7 +169,7 @@ const RULES = file => `## Luật
 - **BẮT BUỘC viết tiếng Việt CÓ DẤU đầy đủ** (Tóm tắt, không, nguyên nhân…). Nội dung không dấu sẽ bị trả lại.
 - **Chỉ THÊM** vào file sở hữu (qtool append hoặc chèn trước dòng \`);\` cuối file); không sửa mục đã có, không sửa file khác. Đếm id trước/sau để chắc không làm mất mục của người khác.
 - Không backtick, không \`\${\` trong nội dung template literal.
-- **Kiến thức phải ĐÚNG**: Java 17/21, Spring Boot 3.x, Hibernate 6, PostgreSQL 15+, HikariCP, Kafka 3.x, AWS hiện hành, JDK tools (jstack, jcmd, JFR, GC log JDK 17+). Không bịa flag, API, metric. Không chắc thì viết ở mức nguyên lý.
+- **Kiến thức phải ĐÚNG**: Java 17/21, Spring Boot 3.x và 4.x (ghi rõ phiên bản khi khác nhau), Hibernate 6/7, PostgreSQL 15+, HikariCP, Kafka 3.x, AWS hiện hành, JDK tools (jstack, jcmd, JFR, GC log JDK 17+). Không bịa flag, API, metric. Không chắc thì viết ở mức nguyên lý.
 - Người đọc: dev Java ~4 năm, hổng nền tảng, chuẩn bị phỏng vấn Senior: giải thích **từ gốc, từng bước, VÌ SAO**, ví dụ cụ thể, số liệu khớp nhau.
 - Nếu một ý trong chủ đề đã có trong file thì chọn góc khác gần nhất chưa có, ghi vào Notes.`;
 
@@ -178,7 +178,12 @@ const ACCEPT = (file, extra) => `## Nghiệm thu
 Xong: sửa dòng \`Status:\` đầu file thành \`Status: DONE\`, Notes ghi id đã thêm.`;
 
 function build(t, round) {
-  const again = round > 0 ? `\n\n> Vòng ${round + 1} của chủ đề này: các ý trên có thể đã được viết ở vòng trước — đọc file và chọn góc **chưa có** (tình huống khác, mức sâu hơn, lỗi production khác).` : '';
+  // subjects already over-covered (CONTENT-GAPS.md / AUDIT 2026-12): never ask for more of them
+  const SATURATED = 'circuit breaker, idempotency key, Semaphore, structured concurrency, Redis distributed lock, token bucket rate limit, cache stampede';
+  const satNote = `
+
+> **Không viết thêm** về các chủ đề đã có quá nhiều bài/câu: ${SATURATED}. Nếu ý được giao trùng các chủ đề này, chọn góc khác hẳn và ghi vào Notes.`;
+  const again = (round > 0 ? `\n\n> Vòng ${round + 1} của chủ đề này: các ý trên có thể đã được viết ở vòng trước — đọc file và chọn góc **chưa có** (tình huống khác, mức sâu hơn, lỗi production khác).` : '') + satNote;
   let file, title, body, extra = '', slug;
   if (t.kind === 'q') {
     file = QFILE[t.topic]; slug = 'auto-q-' + t.topic;
