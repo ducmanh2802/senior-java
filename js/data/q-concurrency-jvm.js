@@ -15779,5 +15779,248 @@ Chạy 2 năm trên Intel c5.xlarge ổn định. Migrate sang Graviton2 (ARM c6
     { type: 'doc', title: 'JLS 17.7 (Non-atomic Treatment of double and long)', url: 'https://docs.oracle.com/javase/specs/jls/se21/html/jls-17.html#jls-17.7' }
   ]
 },
+{
+  id: 'jvm-098',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Ứng dụng Spring Boot 3.3 chạy trên JDK 21/24, tôi muốn dùng AOT cache để rút ngắn thời gian khởi động. Hãy trình bày quy trình tạo archive (training run, giải nén jar, {{-XX:SharedArchiveFile}}), AOT cache của JDK 24 (JEP 483) và JDK 25 sắp tới (JEP 514, 515) lưu cái gì khác với CDS cổ điển, vì sao archive phải tạo với cùng JDK và classpath, và số liệu startup trước/sau thường như thế nào?',
+  a: `**Tóm tắt:** CDS (Class Data Sharing) lưu sẵn class đã parse vào một archive (.jsa), JVM nạp archive nhanh hơn nhiều so với đọc từng file .class. Từ JDK 24 (JEP 483) AOT cache mở rộng CDS: lưu class đã được load và link sẵn (chưa chỉ parse), và JDK 25 sắp tới (JEP 514, JEP 515) quy trình tạo gọn hơn ({{-XX:AOTCacheOutput}}, một bước thay vì hai) và lưu thêm method profile để JIT có dữ liệu warm-up ngay từ đầu. Trên Spring Boot 3.3+, quy trình CDS thực tế: giải nén jar bằng {{java -Djarmode=tools -jar app.jar extract}}, chạy training run với {{-Dspring.context.exit=onRefresh}} để ứng dụng khởi động xong thì thoát và ghi archive ({{-XX:ArchiveClassesAtExit=/app/app-cds.jsa}}), rồi chạy production với {{-XX:SharedArchiveFile=/app/app-cds.jsa}}. Archive chỉ dùng được với đúng bản JDK, cùng kiến trúc phần cứng/hệ điều hành và classpath nhất quán; lệch thì JVM bỏ qua archive (chỉ in cảnh báo, không lỗi), nên phải tạo archive trong chính bước build Docker image. Startup thường giảm vài chục phần trăm, ví dụ service Spring Boot trung bình trên container 2 vCPU: từ 12 giây xuống khoảng 5 giây.
+
+### Thuật ngữ
+- **CDS / AppCDS**: lưu metadata class đã parse vào archive, ánh xạ trực tiếp vào bộ nhớ khi khởi động.
+- **AOT cache (JEP 483, JDK 24)**: cache chứa class đã được load và link sẵn, không chỉ parse.
+- **JEP 514 (JDK 25 sắp tới)**: {{-XX:AOTCacheOutput}}, tạo archive trong một lệnh thay vì hai bước record/create.
+- **JEP 515 (JDK 25 sắp tới)**: lưu method profile vào AOT cache, giúp JIT tối ưu sớm hơn, giảm thêm thời gian warm-up.
+- **Training run**: lần chạy đầu để ghi lại các class ứng dụng load và link.
+- **Classpath nhất quán**: tất cả lần chạy phải có cùng danh sách jar; nếu không, JVM bỏ qua cache.
+
+### Quy trình tạo và dùng archive (từng bước)
+
+1. **Giải nén jar**: {{java -Djarmode=tools -jar app.jar extract}} ra thư mục build, ra được thư mục {{application}}, {{lib}}, {{resources}}... Spring Boot 3.x hỗ trợ sẵn.
+2. **Training run**: chạy ứng dụng một lần đại diện cho production (khởi động xong các bean chính, tránh test suite lớn), dùng {{-Dspring.context.exit=onRefresh}} (Spring Boot 3.3+) để ứng dụng khởi động xong thì tự thoát, đồng thời ghi archive: {{-XX:ArchiveClassesAtExit=/app/app-cds.jsa}}. Từ JDK 25 sắp tới có thể dùng {{-XX:AOTCacheOutput=/app/app.aot}} cho quy trình gọn hơn.
+3. **Kiểm tra archive đã dùng**: bật {{-Xlog:cds=info}}, xem log ghi archive được nạp. Nếu archive không khớp, JVM in cảnh báo và bỏ qua.
+4. **Chạy production**: thêm {{-XX:SharedArchiveFile=/app/app-cds.jsa}} (CDS) hoặc {{-XX:AOTCache=/app/app.aot}} (AOT cache; JDK 24 bật mặc định khi chỉ định file, JDK 25 sắp tới có thể thêm {{-XX:AOTMode=on}} để bắt buộc cache phải tồn tại) vào tùy chọn JDK.
+
+~~~text
+# Tham khảo startup (tuỳ ứng dụng)
+JVM thường (không CDS):          ~ 12,0 s
+CDS / AppCDS (JDK 17+):          ~ 7,5 s  (giảm khoảng 37 %)
+AOT cache JDK 24/25 (JEP 483/514): ~ 5,5 s  (giảm khoảng 54 %)
+~~~
+
+### Cơ chế bên trong (CDS vs AOT cache)
+
+| Đặc điểm | CDS cổ điển | AOT cache JDK 24/25 |
+|---|---|---|
+| Lưu gì | Class đã parse (metadata) | Class đã load và link sẵn |
+| Method profile | Không | Có (JDK 25 sắp tới, JEP 515) |
+| Giảm startup | Vài chục phần trăm | Vài chục phần trăm, thêm giảm warm-up |
+| Flag tạo | -XX:ArchiveClassesAtExit | -XX:AOTMode=record/create, JDK 25 sắp tới: -XX:AOTCacheOutput |
+| Flag dùng | -XX:SharedArchiveFile | -XX:AOTCache (JDK 25 sắp tới: tuỳ chọn -XX:AOTMode=on) |
+| Thay đổi code | Không | Không |
+
+Vì sao phải cùng JDK + classpath: archive chứa biểu diễn nội bộ của class (constant pool, vtable, offsets...) ràng buộc với bản JDK tạo ra và thứ tự class được load. Nếu bản JDK khác (ví dụ tạo trên JDK 21, chạy trên JDK 25) hoặc classpath thay đổi (thêm/cập nhật library), JVM phát hiện không khớp → bỏ qua archive, in cảnh báo, chạy như thường. Quy tắc: tạo archive trong chính image Docker dùng để triển khai, cùng JDK và cùng tập jar.
+
+### Lỗi hay gặp
+
+- **Tạo archive trên máy dev rồi copy sang image**: JDK hoặc classpath lệch (thêm thư viện mới) → JVM bỏ qua archive, startup chẳng nhanh hơn chút nào. Cách tránh: tạo archive trong bước build Docker, kiểm tra log {{-Xlog:cds=info}}.
+- **Archive cũ sau khi nâng thư viện**: classpath thay đổi nhưng vẫn dùng archive cũ → JVM bỏ qua hoặc dùng class cũ, dẫn hành vi không đồng bộ. Cách tránh: sinh archive lại mỗi lần build.
+- **Làm training run bằng test suite lớn**: cache phình với class không dùng trong production, lãng bộ nhớ. Cách tránh: training run mô phỏng production (smoke test), không chạy toàn bộ suite.
+- **Spring AOT (native) + CDS**: là hai cơ chế khác nhau; Spring AOT đóng băng profile lúc build native image, CDS thì không. Cách tránh: không nhầm lẫn hai khái niệm; nếu dùng native image thì build riêng cho từng profile, CDS dùng bình thường.
+
+### Ví dụ đời thực
+
+Service Spring Boot 3.3 xử lý thanh toán trên EKS (pod 2 vCPU, 4 GB, JDK 24) gặp p99 tăng vọt từ 50 ms lên 800 ms trong 3 phút đầu sau mỗi deploy rolling update. Nguyên nhân: pod nhận sẵn sàng ngay sau khi liveness probe pass, nhưng JIT chưa biên dịch hot path (tính phí, kiểm tra rủi ro), và load hàng chục nghìn class chiếm phần lớn startup. Điều tra: Actuator endpoint {{/actuator/startup}} (BufferingApplicationStartup) cho thấy class loading và bean initialization chiếm 60 % thời gian khởi động. Sửa: (1) thêm AppCDS vào Dockerfile: giai đoạn build chạy {{java -Dspring.context.exit=onRefresh -XX:ArchiveClassesAtExit=/app/app.jsa -jar app.jar}}, giai đoạn runtime dùng {{-XX:SharedArchiveFile=/app/app.jsa}}; (2) readiness probe delay 30 giây và chạy warm-up script 2.000 request giả trước khi nhận traffic. Kết quả: startup giảm từ 12 s xuống 4,5 s, p99 sau deploy chỉ 60 ms (trước 800 ms), 0 lỗi rolling update trong 30 ngày. Thử AOT cache JDK 24 ({{-XX:AOTMode=record/create}}): startup 3,8 s (giảm thêm so với AppCDS) nhưng cache lên 150 MB và duy trì archive cho mỗi phiên bản JDK là nợ vận hành mới; team quyết định giữ AppCDS vì đủ yêu cầu và đơn giản hơn.
+
+### Trả lời mẫu khi phỏng vấn
+
+"CDS lưu class đã parse vào archive để JVM nạp nhanh hơn, gần như không đổi code, giảm vài chục phần trăm startup. Từ JDK 24, AOT cache (JEP 483) lưu class đã load và link sẵn; JDK 25 sắp tới (JEP 514) tạo cache bằng một lệnh {{-XX:AOTCacheOutput}} và (JEP 515) lưu method profile giúp JIT warm-up nhanh hơn. Tôi làm training run đại diện cho production, sinh archive trong chính bước build Docker, rồi chạy với {{-XX:SharedArchiveFile}} (CDS) hoặc {{-XX:AOTCache}} (AOT cache). Archive chỉ dùng được với cùng JDK, cùng kiến trúc và classpath nhất quán — lệch thì JVM bỏ qua, nên tôi không bao giờ copy archive từ máy dev sang image. Trên Spring Boot 3.3 tôi dùng AppCDS + warm-up script trước readiness probe: ví dụ startup giảm từ 12 s xuống 4,5 s, p99 sau deploy 60 ms thay vì 800 ms."
+
+> Senior tip: trước khi tối ưu startup, hãy đo bằng Actuator startup endpoint hoặc log thời gian từng giai đoạn: nhiều khi chỉ một bean gọi mạng lúc khởi động chiếm nửa thời gian, và AppCDS không giúp bean đó nếu bean load class động sau khi archive tạo. CDS/AOT cache là công cụ đầu tư ít rủi ro nhất, nhưng hãy đo trước khi quyết định thêm độ phức tạp vào Docker build.
+`,
+  follow: [
+    'Vì sao JVM bỏ qua archive nếu classpath thay đổi ngay ngắn ngủi?',
+    'JEP 514 (-XX:AOTCacheOutput) khác quy trình CDS cổ điển ở điểm nào?',
+    'AOT cache JDK 25 giúp warm-up JIT nhanh hơn nhờ cái gì?'
+  ],
+  tags: ['CDS', 'AppCDS', 'AOT cache', 'JDK 24', 'Spring Boot 3.3', 'startup'],
+  refs: [
+    { type: 'doc', title: 'JEP 483: Ahead-of-Time Class Loading & Linking', url: 'https://openjdk.org/jeps/483' },
+    { type: 'doc', title: 'JEP 514: Ahead-of-Time Command-Line Ergonomics', url: 'https://openjdk.org/jeps/514' },
+    { type: 'doc', title: 'JEP 515: Ahead-of-Time Method Profiling', url: 'https://openjdk.org/jeps/515' }
+  ]
+},
+{
+  id: 'jvm-099',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Spring Boot 3.3 dùng Spring AOT để chuẩn bị GraalVM native image. Hãy giải thích mô hình closed-world, tại sao reflection, dynamic proxy và nạp resource động phải được khai báo trước (RuntimeHints, {{@RegisterReflectionForBinding}}), vì sao {{@Profile}} và {{@ConditionalOnProperty}} bị "đóng băng" lúc build, làm sao kiểm thử bằng {{nativeTest}}, và khi nào KHÔNG đáng chuyển sang native image?',
+  a: `**Tóm tắt:** Native image biên dịch AOT theo mô hình closed-world: phân tích tĩnh từ hàm main, chỉ đưa code "đạt được" (reachable) vào binary, khởi động hàng chục mili giây và dùng ít RAM vì không cần JVM, metaspace hay JIT. Đổi lại: mọi reflection, dynamic proxy, nạp resource và serialization động phải được khai báo trước qua reachability metadata; Spring AOT sinh phần lớn hint, nhưng thư viện ít phổ biến vẫn phải tự khai báo. {{@Profile}} và {{@ConditionalOnProperty}} được đánh giá lúc build, nên không thể đổi profile hay tập bean khi chạy như trên JVM. {{nativeTest}} của Spring Boot chạy kiểm thử trực tiếp trên binary native để phát hiện sớm lỗi reflection/sai lệch chỉ trùng. Chỉ chuyển khi khởi động/RAM thực sự là nút thắt; với service chạy lâu cần throughput đỉnh, giữ JVM.
+
+### Thuật ngữ
+- **Native image / GraalVM**: binary gốc sinh từ Java bằng biên dịch AOT, không cần JVM lúc chạy.
+- **Closed-world**: giả định mọi class, method, resource dùng trong chương trình phải biết trước lúc build.
+- **Reachability metadata**: danh sách class, phương án reflection, resource, proxy được phép dùng trong bản native.
+- **RuntimeHints**: API Spring đăng ký metadata cho native image (ví dụ class reflection, dynamic proxy).
+- **@RegisterReflectionForBinding**: annotation Spring đăng ký class dùng reflection qua data binding vào metadata.
+- **Spring AOT**: build step sinh mã Java cho bean definition, proxy và configuration metadata thay vì dùng reflection lúc chạy.
+- **nativeTest**: kiểm thử Spring Boot chạy trên bản native image (task Gradle/Maven hoặc annotation).
+
+### Cơ chế (từng bước)
+
+1. **Build AOT**: goal {{process-aot}} của {{spring-boot-maven-plugin}} sinh mã Java cho bean definition, proxy và configuration metadata lúc build.
+2. **Native-image**: GraalVM phân tích tĩnh từ hàm main, đánh dấu class/method/resource reachable, bỏ code không dùng, sinh binary native.
+3. **Reflection động**: class dùng reflection (Hibernate, JSON, Proxy) không bị phân tích tĩnh thấy → phải khai báo trong RuntimeHints (ví dụ {{@RegisterReflectionForBinding}} cho class dùng reflection qua data binding, hoặc registrar implements {{RuntimeHintsRegistrar}}), nếu không runtime ném {{ClassNotFoundException}}/{{NoSuchMethodException}} hoặc thiếu resource.
+4. **{{@Profile}} và {{@ConditionalOnProperty}}**: điều kiện được đánh giá theo profile lúc build; bean không đủ điều kiện bị loại vĩnh viễn khỏi binary. Đổi profile lúc chạy không có hiệu lực (không giống JVM).
+5. **Kiểm thử**: {{nativeTest}} khởi chạy kiểm thử trên bản native, phát hiện sớm lỗi reflection, resource thiếu, chỉ trùng class.
+
+~~~java
+// Ví dụ đăng ký RuntimeHints cho native image (Spring Framework 6)
+import org.springframework.aot.hint.RuntimeHints;
+import org.springframework.aot.hint.RuntimeHintsRegistrar;
+import org.springframework.aot.hint.predicate.HintsPredicates;
+
+public class MyHints implements RuntimeHintsRegistrar {
+    @Override
+    public void registerHints(RuntimeHints hints, ClassLoader classLoader) {
+        // Cho phép reflection trên tất cả class DTO dùng bởi JSON/XML
+        hints.reflection().registerType(HintsPredicates.onPackage("com.app.dto"));
+        // Cho phép dynamic proxy cho interface đã biết
+        hints.proxies().registerJdkProxy(PaymentService.class);
+    }
+}
+~~~
+
+### Bảng đánh đổi (JVM vs native image)
+
+| Khía cạnh | JVM (HotSpot, JIT) | GraalVM Native Image (AOT) |
+|---|---|---|
+| Biên dịch | Thông dịch → profile → JIT lúc chạy | Phân tích tĩnh, biên dịch lúc build |
+| Giả định | Open-world: nạp class mới được | Closed-world: mọi code reachable phải biết lúc build |
+| Khởi động | Giây (cần warm-up JIT) | Hàng chục mili giây (không warm-up) |
+| Throughput đỉnh | Cao sau warm-up | Thường thấp hơn JIT |
+| RSS | Trung bình–cao | Thấp hơn (không metaspace/JIT) |
+| Build | Nhanh (jar) | Chậm (7–10 phút, 6–8 GB RAM) |
+| Reflection/dynamic | Hỗ trợ tự nhiên | Phải khai báo metadata trước |
+
+### Khi nào KHÔNG đáng làm
+
+- Service chạy lâu, throughput đợi/latency ổn định sau warm-up là ưu tiên → giữ JVM.
+- Phụ thuộc thư viện dùng reflection sâu, bytecode weaving, JVMTI, classloader động, khó khai báo hết metadata → giữ JVM (ví dụ thư viện PDF/reflection gặp lỗi nativeTest).
+- Đội chưa sẵn sàng vận hành metadata, build pipeline native và khác biệt runtime (debug, profiling khác JVM).
+- Chỉ cần startup nhanh một chút: CDS/AppCDS rẻ hơn, đủ cho rolling update trên K8s.
+
+### Lỗi hay gặp
+
+- **Thiếu metadata reflection**: runtime ném {{ClassNotFoundException}} hoặc thiếu resource, chỉ lộ muộn khi chạy native. Cách tránh: chạy {{nativeTest}} trong CI, dùng agent thu hint khi chạy trên JVM, kiểm tra thư viện sớm.
+- **Đổi profile lúc chạy sau khi build AOT**: bean bị loại ở build không hiện ra. Cách tránh: build riêng cho từng cấu hình, hoặc không dùng AOT trên JVM.
+- **Native build chậm làm chậm CI**: cách tránh: cache build, chỉ build native cho release artifact, chạy kiểm thử chính trên JVM.
+- **Debug/profiling khác JVM**: không có JFR đầy đủ như HotSpot. Cách tránh: giữ một số service trên JVM để chẩn đoán, hoặc dùng công cụ observability GraalVM hỗ trợ.
+
+### Ví dụ đời thực (đánh đổi "không đáng làm" rõ ràng)
+
+Một công cụ CLI xuất báo cáo nội bộ chạy 2 lần/ngày, đóng gói như jar. Bản jar khởi động 4 giây; bản native khởi động 0,2 giây nhưng build mất 10 phút và 8 GB RAM trên CI, và thư viện xuất Excel dùng reflection động sâu mà nhóm không kịp khai báo hết metadata → {{nativeTest}} thất bại. Nhóm tính toán: công cụ chạy 2 lần/ngày, tiết kiệm 3,8 giây/lần (khoảng 7,6 giây/ngày), chi phí là build CI lâu hơn gần 10 phút mỗi release và nợ duy trì metadata. Quyết định: **giữ jar**, dùng AppCDS + lazy initialization cắt startup xuống 2 giây, chấp nhận 4 giây vì tần suất chạy thấp.
+
+Ngược lại, hàm xử lý ảnh trên serverless (scale-to-zero, burst 5.000 sự kiện/giờ) chuyển native: khởi động 0,1 giây, RSS 180 MB (giảm từ 720 MB), p99 cao hơn 27 % so với JIT nhưng không phải nút thắt (giới hạn là I/O xử lý ảnh). Nhóm chỉ chuyển nhóm hàm này, giữ các service lõi trên JVM để tận dụng JIT, JFR và quy trình chẩn đoán quen thuộc.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Native image biên dịch AOT theo mô hình closed-world: mọi code, reflection, dynamic proxy phải được biết và khai báo lúc build, đổi lại khởi động hàng chục mili giây và dùng ít RAM vì không cần JVM, metaspace hay JIT. Spring AOT sinh phần lớn reachability metadata (RuntimeHints, ví dụ {{@RegisterReflectionForBinding}}), nhưng {{@Profile}} và {{@ConditionalOnProperty}} được đánh giá lúc build nên bị đóng băng — không đổi profile được khi chạy. {{nativeTest}} của Spring Boot kiểm tra bản native ngay trong CI. So với JVM, đánh đổi là throughput đỉnh thường thấp hơn, build lâu và tốn RAM, debug khác. Tôi chỉ chuyển native cho workload cần scale-to-zero/hàm serverless hoặc CLI ngắn; giữ JVM cho service chạy lâu cần throughput đỉnh, JFR, hoặc thư viện reflection khó khai báo. Ví dụ công cụ CLI xuất báo cáo chạy 2 lần/ngày: native tiết kiệm 3,8 giây/lần nhưng build lâu 10 phút và thư viện Excel lỗi metadata → tôi giữ jar + AppCDS. Luôn đo startup, p99 và throughput dưới tải thật trước khi quyết định."
+
+> Senior tip: Native image là công cụ tối ưu phân phối (startup, footprint), không phải thuốc tăng tốc vạn năng. Hãy bắt đầu từ bài toán vận hành (cold start, mật độ pod, chi phí RAM) và đo bằng số liệu của chính service; nếu CDS đã đủ cho rolling update, đừng thêm nợ vận hành của native image chỉ vì "nghe hiện đại".
+`,
+  follow: [
+    'Vì sao {{@Profile}} và {{@ConditionalOnProperty}} bị đóng băng khi dùng Spring AOT?',
+    '{{nativeTest}} phát hiện lỗi gì mà kiểm thử trên JVM không phát hiện?',
+    'Khi nào bạn KHÔNG chọn native image cho một service Spring Boot?'
+  ],
+  tags: ['Spring AOT', 'GraalVM', 'native image', 'closed-world', 'RuntimeHints', 'nativeTest', 'Spring Boot 3.3'],
+  refs: [
+    { type: 'doc', title: 'Spring Boot — Build a Native Image', url: 'https://docs.spring.io/spring-boot/reference/html/native-image.html' },
+    { type: 'doc', title: 'GraalVM — Native Image Reference', url: 'https://www.graalvm.org/latest/reference-manual/native-image/' }
+  ]
+},
+{
+  id: 'jvm-100',
+  topic: 'jvm',
+  level: 'lead',
+  q: 'Đội mình triển khai ba loại workload khác nhau: API REST chạy lâu trên EKS, hàm serverless scale-to-zero, và CLI/job ngắn chạy định kỳ. Hãy so sánh JIT + CDS/AOT cache, CRaC và GraalVM native image theo thời gian khởi động, RSS, throughput đỉnh, chi phí build và độ phức vận hành, rồi chọn phương án cho từng workload kèm lý do (có bảng số liệu).',
+  a: `**Tóm tắt:** Không có giải pháp tối ưu cho tất cả workload. JIT + CDS/AOT cache: khởi động trung bình (vài giây), RSS trung bình, throughput đỉnh cao, build nhanh, vận hành quen thuộc → API chạy lâu. CRaC (Coordinated Restore at Checkpoint): chụp snapshot JVM đã warm-up, restore trong vài trăm mili giây, giữ được JIT profile, nhưng cần JDK hỗ trợ CRaC (Azul Zulu, BellSoft Liberica…), Linux + CRIU, hook đóng/mở kết nối ({{org.crac.Resource}}), snapshot chứa secret/token → bảo vệ như dữ liệu nhạy cảm → hợp serverless nếu nền tảng hỗ trợ. Native image: khởi động khoảng 50–200 mili giây, RSS thấp, build lâu và nhiều RAM, throughput đỉnh thường thấp hơn JIT, closed-world → hợp CLI/job ngắn và hàm serverless không cần peak throughput. Chọn theo workload: API lâu → JIT + CDS/AOT cache; Lambda scale-to-zero → native image (hoặc CRaC nếu được hỗ trợ); CLI ngắn → native image nếu thư viện tương thích, không thì jar + CDS.
+
+### Thuật ngữ
+- **JIT**: biên dịch lúc chạy (bytecode → mã máy khi chương trình chạy).
+- **CDS / AOT cache**: lưu class đã load/link sẵn vào archive/cache, cắt phần load class khi khởi động (JEP 483, JEP 514/515 cho JDK 25 sắp tới).
+- **CRaC**: Coordinated Restore at Checkpoint — chụp trạng thái JVM đã chạy, restore nhanh sau đó.
+- **CRIU**: công cụ Linux tạo/phục hồi snapshot process (nền tảng của CRaC).
+- **org.crac.Resource**: interface để đóng socket/connection pool trước checkpoint và mở lại sau restore.
+- **Scale-to-zero / cold start**: tắt instance khi không có tải, khởi động lại khi có request; thời gian từ lúc khởi động đến lần đầu xử lý request.
+- **RSS**: Resident Set Size — bộ nhớ thực tế process chiếm trong RAM.
+- **Throughput đỉnh**: số request tối đa process xử lý được sau khi ổn định.
+- **Closed-world**: mọi code dùng trong chương trình phải biết trước lúc build.
+
+### Cơ chế từng phương án (ngắn gọn)
+
+1. **JIT + CDS/AOT cache**: JVM load class, JIT biên dịch hot path khi chạy; CDS/AOT cache lưu class đã load/link và method profile, cắt phần load class. Không đổi code, build như thường.
+2. **CRaC**: chạy ứng dụng một lần đến warm-up, chụp snapshot toàn bộ heap/thread (checkpoint), restore snapshot khi cần → bắt đầu từ trạng thái đã warm. Cần viết {{org.crac.Resource}} để đóng socket/connection pool trước checkpoint và mở lại sau restore. Snapshot chứa secret → bảo vệ như dữ liệu nhạy cảm.
+3. **Native image**: GraalVM phân tích tĩnh từ hàm main, chỉ giữ code reachable, sinh binary không cần JVM. Không có metaspace/JIT, reflection phải khai báo metadata.
+
+### Bảng so sánh
+
+| Tiêu chí | JIT + CDS/AOT cache | CRaC | Native image |
+|---|---|---|---|
+| Khởi động | 2–6 s (giảm vài chục % so với thường) | 0,1–0,3 s restore | 0,05–0,2 s |
+| RSS | Trung bình (~0,7–1,5 GB/service) | Giống JVM đã warm | Thấp (~0,1–0,4 GB) |
+| Throughput đỉnh | Cao (JIT tối ưu profile thật) | Cao (giữ profile warm) | Thường thấp hơn JIT |
+| Chi phí build | Nhanh (jar) | Nhanh, snapshot lớn | Chậm (7–10 phút, 6–8 GB RAM) |
+| Vận hành | Quen thuộc | Cần JDK CRaC, CRIU/Linux, hook Resource | Metadata reflection, khác JVM |
+| Thay đổi cấu hình lúc chạy | Toàn đủ | Giới hạn (snapshot khóa trạng thái) | Không (closed-world) |
+| Phù hợp nhất | API chạy lâu, rolling update | Serverless nếu nền tảng hỗ trợ | CLI, job ngắn, scale-to-zero |
+
+### Quyết định theo workload
+
+| Workload | Đặc điểm | Lựa chọn | Lý do (số liệu tham khảo) |
+|---|---|---|---|
+| API REST chạy lâu trên EKS | Traffic ổn định 24/7, rolling update, p99 nhạy | JIT + CDS/AOT cache | Startup 12 s → 4,5 s (AppCDS), throughput đỉnh cao nhất, JFR chẩn đoán, không đổi pipeline. Readiness probe + warm-up script xử lý p99 sau deploy. |
+| Hàm serverless scale-to-zero | Burst không dự đoán, cold start là SLO, chạy ngắn | Native image (hoặc CRaC nếu nền tảng hỗ trợ) | Khởi động 0,1 s vs 4 s jar, RSS 180 MB vs 720 MB, giảm chi phí ngay cả khi idle. |
+| CLI/job ngắn chạy định kỳ | Chạy 1–2 lần/ngày, mỗi lần vài phút | Native image (nếu thư viện tương thích) hoặc jar + CDS | Jar khởi động 4 s nhưng chỉ chạy 2 lần/ngày → tiết kiệm không đáng so với build native 10 phút; nếu gặp thư viện reflection khó khai báo, giữ jar + CDS (ví dụ cắt 4 s xuống 2 s). |
+
+Ví dụ số liên quan trong cùng một công ty: dịch vụ đơn hàng EKS dùng JIT + CDS (startup 4,5 s, RSS 700 MB, p99 60 ms sau deploy), hàm xử lý ảnh dùng native image (khởi động 0,1 s, RSS 120 MB), công cụ di chuyển dữ liệu chạy tuần giữ jar + CDS (startup 2 s, không xứng đáng build native).
+
+### Lỗi hay gặp
+
+- **Chọn native image cho service chạy lâu**: throughput đỉnh giảm, build CI chậm, lỗi reflection runtime. Cách tránh: chỉ native khi startup/RAM là nút thắt thật.
+- **CRaC snapshot giữ connection DB cũ**: sau restore mọi query lỗi. Cách tránh: implement {{org.crac.Resource}} hoặc dùng tích hợp lifecycle của Spring Framework 6.1+/Boot 3.2+.
+- **Tạo CDS archive trên máy dev rồi copy sang image**: JDK/classpath lệch → JVM bỏ qua. Cách tránh: sinh archive trong build Docker.
+- **Chọn CRaC trên K8s không hỗ trợ CRIU**: restore thất bại. Cách tránh: kiểm thử restore trên môi trường đích trước khi đưa production.
+- **Không đo trước khi chọn**: chọn vì "nghe hiện đại" thay vì số liệu cold start/RSS/throughput của chính service.
+
+### Ví dụ đời thực
+
+Một nền tảng thương mại điện tử chạy 3 loại workload trên cùng đám mây:
+- **API đơn hàng** (EKS, 2 vCPU, 4 GB, JDK 21, traffic ổn định): dùng JIT + AppCDS. Startup 12 s → 4,5 s, RSS 700 MB, p99 sau deploy 60 ms (trước 800 ms do JIT chưa warm), readiness probe 30 giây + warm-up 2.000 request giả. Build bình thường 45 s.
+- **Hàm xử lý ảnh** (serverless, scale-to-zero): native image. Khởi động 0,1 s, RSS 120 MB, cold start không còn là lý do HPA chậm; p99 cao hơn 27 % so với JIT nhưng không phải nút thắt (giới hạn là I/O xử lý ảnh). Build native 7 phút, 6 GB RAM, chỉ build cho release.
+- **Công cụ di chuyển dữ liệu** (chạy 2 lần/ngày, 10 phút/lần): giữ jar + CDS. Startup 4 s → 2 s, không xứng đáng chấp nhận build native 10 phút và metadata reflection cho mỗi release.
+
+Kết quả: p99 API ổn sau deploy, chi phí hàm serverless giảm khoảng 40 % (RSS thấp hơn), team không chi thời gian duy trì native cho công cụ chạy hiếm. Nếu sau này traffic hàm serverless tăng và JIT throughput đỉnh trở thành nút thắt, nhóm sẽ xem xét CRaC (giữ JIT warm) thay vì native.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Không có một phương án tối ưu cho tất cả. Với API chạy lâu trên EKS, tôi chọn JIT + CDS/AOT cache: startup giảm vài chục phần trăm (ví dụ 12 s xuống 4,5 s), throughput đỉnh cao nhất, build nhanh, vận hành quen thuộc, kèm readiness probe và warm-up script để p99 không nhảy sau deploy. Với hàm serverless scale-to-zero, cold start là SLO nên tôi dùng native image (khởi động 0,1 s, RSS thấp hơn gấp mấy lần) hoặc CRaC nếu nền tảng hỗ trợ checkpoint/restore. Với CLI/job ngắn chạy hiếm, việc khởi động 4 giây của jar không xứng đáng chi phí build native 10 phút và duy trì metadata reflection — tôi giữ jar + CDS. Quyết định của tôi luôn đi kèm số liệu: startup, RSS, p99, throughput đỉnh và chi phí build của chính service, không chọn vì "nghe hiện đại".
+
+> Senior tip: nhiều đội chọn native image cho toàn bộ hệ thống sau đó mới phát hiện thư viện quan trọng dùng reflection sâu không khai báo được, hay throughput đỉnh sụp trên service chạy lâu. Tôi yêu cầu mỗi nhóm workload trả lời ba câu trước khi quyết định: cold start có ảnh hưởng SLO không? Throughput đỉnh có phải nút thắt không? Đội có tài nguyên duy trì metadata và build native không? Nếu câu trả lời là "không chắc", hãy giữ JVM + CDS và đo lại.
+`,
+  follow: [
+    'Vì sao CRaC cần hook đóng/mở kết nối ({{org.crac.Resource}}) trước khi chụp snapshot?',
+    'Native image có RSS thấp nhưng throughput đỉnh thấp hơn JIT — lý do kỹ thuật là gì?',
+    'CDS archive tạo trên JDK 21 có chạy được trên JDK 24 không? Tại sao?'
+  ],
+  tags: ['CDS', 'AOT cache', 'CRaC', 'native image', 'JIT', 'startup', 'workload', 'decision', 'Spring Boot 3.3'],
+  refs: [
+    { type: 'doc', title: 'JEP 483: Ahead-of-Time Class Loading & Linking', url: 'https://openjdk.org/jeps/483' },
+    { type: 'doc', title: 'JEP 514: Ahead-of-Time Command-Line Ergonomics', url: 'https://openjdk.org/jeps/514' },
+    { type: 'doc', title: 'OpenJDK CRaC project', url: 'https://openjdk.org/projects/crac' }
+  ]
+}
+,
 );
 
