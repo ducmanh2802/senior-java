@@ -163,6 +163,13 @@
   const MOCK_KEY = 'sjp.aws.mock';
   const MOCKS_MAX = 20;
 
+  // Thanh tab chung cho gia đình "Thi thử" (T3328): exam · ckad · aws
+  const EXAM_TABS = [['exam', 'nav.exam'], ['ckad', 'nav.ckad'], ['aws', 'nav.aws']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
+
   // ---------- data ----------
   const plan = () => (window.AWS_PLAN && Array.isArray(window.AWS_PLAN.exams) ? window.AWS_PLAN : { exams: [], weeks: [] });
   const weeks = () => plan().weeks || [];
@@ -604,7 +611,7 @@
     else if (tab === 'mock') { loadMock(); body = M ? mockHtml() : R ? resultHtml() : mockSetupHtml(); }
     else if (tab === 'labs') body = curParams && curParams[1] ? labDetailHtml(curParams[1]) : labsListHtml();
     else body = overviewHtml();
-    rootEl.innerHTML = '<div class="page-head"><div><h1>' + t('heading') + '</h1><p>' + t('sub') + '</p></div></div>' + tabsHtml() + body;
+    rootEl.innerHTML = viewTabsHtml('nav.exam', EXAM_TABS, 'aws') + '<div class="page-head"><div><h1>' + t('heading') + '</h1><p>' + t('sub') + '</p></div></div>' + tabsHtml() + body;
   }
 
   // ---------- events ----------

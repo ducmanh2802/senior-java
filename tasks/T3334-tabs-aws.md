@@ -1,6 +1,6 @@
 # T3334 — Thanh tab chung cho #/aws (menu đã gộp)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/aws.js`
 
@@ -16,3 +16,4 @@ Menu vừa gộp (T3328): các route cùng "gia đình" hiển thị chung một
 Xong: `Status: DONE` + Notes.
 
 ## Notes
+Added `EXAM_TABS` constant and `viewTabsHtml` function to `js/views/aws.js` (following the pattern from `js/views/labs.js`). Modified `render()` to prepend the family tab bar with `aria-label="nav.exam"` (the "Thi thử" group). All three tab keys (`nav.exam`, `nav.ckad`, `nav.aws`) exist in i18n.js. The `aws` tab correctly receives `class="active" aria-current="page"`. Syntax check passes, validation passes (no new errors).Reviewed-by: verify-only (code/UI task)
