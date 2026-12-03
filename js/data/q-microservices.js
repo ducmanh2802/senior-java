@@ -11346,86 +11346,93 @@ Trace bị đứt khi context không được truyền qua biên bất đồng b
   id: 'microservices-135',
   topic: 'microservices',
   level: 'senior',
-  q: 'Ngân hàng có app mobile (3 triệu người dùng) và web (dashboard nhân viên). Gateway đã xử lý xác thực và định tuyến. Bạn cần quyết định: chỉ để gateway route thẳng sang backend, hay thêm BFF (Backend For Frontend) riêng cho mobile và web? Giải thích vai trò khác nhau, khi nào gateway alone đủ, khi nào cần BFF, thiết kế BFF-mobile và BFF-web, và vì sao mobile không thể bắt đầu cập nhật ảnh hưởng versioning ra sao.',
-  a: `**Tóm tắt:** API Gateway là cổng vào duy nhất ở ranh giới hệ thống: xác thực JWT, giới hạn số yêu cầu, mã hóa TLS và định tuyến theo đường dẫn. BFF là backend riêng cho từng loại giao diện, gọi nhiều API backend rồi gộp thành một response có đúng hình dạng màn hình đó. Gateway alone đủ khi tất cả loại client cần cùng dữ liệu và API backend đã sạch; cần BFF khi mobile cần payload nhỏ, web cần dữ liệu phong phú, hoặc ứng dụng cũ không thể nâng cấp ngay. Vì app store review mất khoảng hai tuần và không thể bắt đầu cập nhật người dùng, BFF-mobile phải giữ API cũ chạy song song ít nhất ba đến sáu tháng, chỉ thay đổi kiểu thêm mới (additive).
+  q: 'Hệ thống 12 service Java gọi nhau nội bộ đang dùng REST/JSON qua HTTP/1.1 và gặp chi phí serialize lớn cùng độ trễ cao ở luồng gọi dày. Bạn đánh giá chuyển sang **gRPC (protobuf + HTTP/2)** cho giao tiếp nội bộ: giải thích cơ chế bên trong (HTTP/2 multiplexing, protobuf wire format, deadline lan truyền, client-side load balancing, bốn kiểu streaming), quy tắc **schema evolution** của protobuf để không phá vỡ consumer cũ, và khi nào KHÔNG nên dùng gRPC?',
+  a: `**Tóm tắt:** gRPC là khung gọi RPC (remote procedure call — gọi hàm trên máy khác như gọi hàm nội bộ) dùng protobuf (định dạng nhị phân gọn) trên HTTP/2 (phiên bản HTTP chạy được nhiều request song song trên một kết nối). Nó nhanh và nhỏ hơn REST/JSON, hợp cho gọi nội bộ dày; nhưng đòi hỏi công cụ, khó debug bằng curl, và không hợp khi client là trình duyệt hoặc cần cache HTTP. Quy tắc sống còn là **schema evolution**: chỉ thêm trường mới, không đổi số hiệu trường (field number) cũ, vì consumer cũ bỏ qua trường lạ.
 
 ### Hiểu nhanh
-Tiệm bánh có một cửa kính tiếp nhận tất cả khách, kiểm tra vé và chỉ vào phòng làm bánh thích hợp — đó là gateway. BFF giống nhân viên hỗ trợ riêng cho từng loại khách: nhân viên hỗ trợ khách mang đi gói gọn món, nhân viên hỗ trợ khách ăn tại quán mang bài trình bày đầy đủ. Mỗi nhân viên chỉ phục vụ một loại khách, không trộn lẫn.
+REST/JSON giống gửi thư tay: mỗi lá thư (request) mở một kết nối mới, chữ viết dài dòng (JSON). gRPC giống nói điện thoại trên một đường dây luôn mở (HTTP/2): nhiều cuộc nói chen nhau (multiplexing) mà không cần mở dây mới, và dùng mật mã nén (protobuf) nên ngắn gọn.
 
 ### Thuật ngữ
-- **API Gateway**: cổng vào duy nhất, làm xác thực, giới hạn số yêu cầu, định tuyến.
-- **BFF (Backend For Frontend)**: backend riêng cho một loại client, tổng hợp và lọc dữ liệu từ nhiều API backend.
-- **Fan-out**: gọi nhiều backend song song rồi gộp kết quả.
-- **Payload shaping**: cắt bớt trường không cần để giảm kích thước response.
-- **Partial degradation**: lỗi một backend chỉ làm mất một phần màn hình, không làm trắng toàn bộ.
-- **Additive change**: chỉ thêm trường mới, không đổi ý nghĩa trường cũ.
-- **Contract testing**: kiểm tra BFF và client thống nhất về hình dạng request/response.
+- **gRPC**: khung RPC hiệu năng cao của Google, hợp đồng định nghĩa bằng file .proto.
+- **protobuf**: định dạng tuần tự hoá nhị phân theo số hiệu trường, không phải chữ như JSON.
+- **HTTP/2**: giao thức truyền tải, một kết nối TCP mang nhiều luồng (stream) song song.
+- **Multiplexing**: nhiều request/response chạy chồng trên cùng kết nối, không tuần tự.
+- **Deadline**: hạn chót tuyệt đối của một request, truyền dọc chuỗi gọi để cả cây cùng dừng đúng lúc.
+- **Client-side load balancing**: client tự chọn backend trong danh sách, không qua proxy.
+- **Streaming**: server/client gửi liên tục nhiều message trên một RPC.
 
-### Khi nào gateway alone đủ, khi nào cần BFF
-| Tình huống | Chọn | Lý do |
-|---|---|---|
-| Mobile và web cần dữ liệu khác nhau | BFF | Mobile payload gọn, web dashboard phong phú, gộp theo từng màn hình |
-| Tất cả client dùng chung API, backend đã sạch | Gateway alone | Không cần BFF, route thẳng, giảm tầng cơ sở hạ tầng |
-| Mobile không thể bắt đầu cập nhật (app store hai tuần) | BFF-mobile | Giữ nhiều phiên bản API cũ song song, chỉ thay đổi thêm mới |
-| Cần xác thực và giới hạn số yêu cầu tập trung | Gateway | Làm một lần ở ranh giới, tránh mỗi BFF tự lặp lại |
+### Cơ chế HTTP/2 multiplexing từng bước
+1. Client mở một kết nối HTTP/2 tới server, không đóng sau mỗi request.
+2. Mỗi request là một stream có id riêng; nhiều stream dùng chung kết nối, không chặn nhau (khác HTTP/1.1 phải xếp hàng).
+3. Header nén bằng HPACK nên lặp lại header giữa các call rất rẻ.
+4. Nhờ vậy một service gọi 1000 lần/giây chỉ cần vài kết nối, không phải pool lớn như HTTP/1.1.
 
-### Thiết kế BFF-mobile và BFF-web
-1. Gateway xác thực JWT, định tuyến theo header {{X-App-Version}} hoặc path {{/api/mobile/*}} sang BFF-mobile và {{/api/web/*}} sang BFF-web.
-2. Mỗi BFF gọi các backend song song bằng {{CompletableFuture.allOf}}, mỗi backend có timeout và circuit breaker riêng, lỗi một dịch vụ fallback theo từng trường (khuyến mãi lỗi → mảng rỗng, màn hình còn hiển thị đơn hàng).
-3. Payload shaping: BFF-mobile trả DTO chỉ chứa trường cần hiển thị (id, tên, giá, ảnh nhỏ), không trả toàn bộ đối tượng backend; giảm response từ khoảng 80 KB xuống 12 KB.
-4. BFF chỉ tổng hợp, ánh xạ và lọc, không chứa logic giảm giá hay tính điểm (tránh trở thành monolith thứ hai).
-5. Versioning: BFF-mobile giữ các phiên bản cũ chạy song song ({{/api/v1/mobile/*}} và {{/api/v2/mobile/*}}), gateway định tuyến theo {{X-App-Version}}; chỉ thêm trường mới, không sửa ý nghĩa trường cũ; đánh dấu trường cũ dùng header {{Deprecation}} và {{Sunset}} (RFC 8594).
+### Protobuf wire format và schema evolution
+Mỗi trường có một số hiệu (field number) cố định; trên dây chỉ ghi số hiệu + giá trị, không ghi tên. Vì thế:
+- **Thêm trường mới**: an toàn, consumer cũ bỏ qua.
+- **Xoá trường**: đánh dấu {{reserved}} để không ai tái dùng số cũ.
+- **Đổi kiểu/đổi số hiệu**: phá vỡ tương thích, phải tạo trường mới.
+- Trường {{optional}} giúp phân biệt "không có" với "mặc định".
 
-~~~seq
-title: BFF-mobile định tuyến theo phiên bản app
-actors: Mobile | Gateway | BFF-mobile | Order | Promotion
-Mobile -> Gateway: GET /home (X-App-Version: 4.1)
-Gateway -> BFF-mobile: định tuyến theo phiên bản
-BFF-mobile -> Order: GET đơn hàng gần nhất
-BFF-mobile -> Promotion: GET khuyến mãi
-Order --> BFF-mobile: 200 + đơn hàng
-Promotion --> BFF-mobile: fallback mảng rỗng
-BFF-mobile --> Gateway: response gộp, payload gọn
-Gateway --> Mobile: 200
-~~~
+### Deadline lan truyền
+Mỗi RPC mang một deadline tuyệt đối (ví dụ còn 800 ms). Khi service A gọi B, deadline còn lại được truyền theo; B thấy hết giờ thì dừng, không làm việc vô ích. Đây là lý do gRPC tránh "dồn dập" khi chuỗi gọi dài.
 
+### Bốn kiểu streaming
+- **Unary**: một request, một response (giống REST).
+- **Server streaming**: một request, nhiều response (ví dụ tiến độ).
+- **Client streaming**: nhiều request, một response (ví dụ upload).
+- **Bidirectional**: cả hai gửi liên tục (chat, đồng bộ realtime).
+
+### Ví dụ code (Java, grpc-java)
 ~~~java
-public class HomeBff {
-  private final OrderClient orders;
-  private final PromotionClient promos;
-  public HomeDto load(String customerId) {
-      var orderFuture = CompletableFuture.supplyAsync(() -> orders.recent(customerId));
-      var promoFuture = CompletableFuture.supplyAsync(() -> promos.forCustomer(customerId)
-          .exceptionally(ex -> List.of())); // khuyến mãi lỗi: trả mảng rỗng, không làm hỏng màn hình
-      CompletableFuture.allOf(orderFuture, promoFuture).join(); // chờ song song, độ trễ bằng chậm nhất
-      return new HomeDto(orderFuture.join(), promoFuture.join());
+// 1) Định nghĩa .proto: service Order { rpc GetOrder (GetReq) returns (Order); }
+// 2) Server
+public class OrderServer extends OrderGrpc.OrderImplBase {
+  public void getOrder(GetReq req, StreamObserver<Order> out) {
+    out.onNext(Order.newBuilder().setId(req.getId()).setTotal(99).build());
+    out.onCompleted();                       // báo kết thúc stream
   }
 }
+// 3) Client: tự chọn backend round-robin, deadline 800ms
+var channel = ManagedChannelBuilder.forTarget("dns:///order:9090")
+    .defaultLoadBalancingPolicy("round_robin").build();
+var stub = OrderGrpc.newBlockingStub(channel)
+    .withDeadlineAfter(800, TimeUnit.MILLISECONDS); // hết giờ: UNAVAILABLE/DEADLINE
 ~~~
 
+### Bảng trade-off
+| Tiêu chí | REST/JSON (HTTP/1.1) | gRPC (HTTP/2 + protobuf) |
+|---|---|---|
+| Kích thước payload | Lớn (chữ) | Nhỏ (nhị phân) |
+| Độ trễ ở luồng dày | Cao (xếp hàng kết nối) | Thấp (multiplexing) |
+| Debug bằng curl | Dễ | Khó (cần grpcurl) |
+| Client trình duyệt | Hợp | Không hợp trực tiếp |
+| Cache/compression HTTP | Có sẵn | Phải tự làm |
+| Hợp đồng | OpenAPI | file .proto, sinh code |
+
 ### Pitfall thực tế trên production
-1. **BFF chứa logic nghiệp vụ** (giảm giá, tính điểm): trở thành monolith thứ hai, frontend phải chờ BFF deploy để đổi quy tắc kinh doanh. Cách tránh: BFF chỉ tổng hợp, ánh xạ và lọc.
-2. **Gọi tuần sang thay vì song song**: 5 backend × 200 ms = 1 giây chờ. Cách tránh: {{CompletableFuture.allOf}}, độ trễ bằng chậm nhất không cộng dồn.
-3. **Một downstream lỗi làm trắng toàn bộ màn hình**: khuyến mãi-service chậm làm trang chủ trắng. Cách tránh: timeout + fallback riêng cho từng trường, giảm sút có kiểm soát.
-4. **Gateway và BFF cùng retry**: 3 × 3 = 9 lần gọi cho một yêu cầu gốc, chậm downstream thêm. Cách tránh: retry chỉ ở một tầng.
-5. **BFF-mobile quên hỗ trợ phiên bản cũ**: app store review hai tuần, người dùng không cập nhật ngay → API cũ phải giữ ít nhất 3-6 tháng.
+- **Dùng gRPC cho trình duyệt**: browser không nói HTTP/2 gRPC thuần; phải có grpc-web + proxy, thêm tầng phức tạp.
+- **Không đặt deadline**: một call treo làm kẹt cả chuỗi; luôn đặt deadline và truyền tiếp.
+- **Đổi field number**: làm hỏng consumer cũ âm thầm; dùng {{reserved}} khi xoá.
+- **Bỏ qua nén/message lớn**: protobuf vẫn có thể lớn nếu lồng sâu; đặt giới hạn kích thước.
+- **Client-side LB không có health check**: chọn nhầm backend chết; cần kết hợp health checking.
 
 ### Ví dụ đời thực
-Một ngân hàng số có màn hình chủ cần dữ liệu từ 5 service backend. Ban đầu app mobile gọi trực tiếp 5 API: 5 lượt đi lại mạng, payload 80 KB, tải trang 2,5 giây; khi khuyến mãi-service chậm toàn bộ trang trắng. Sau khi đưa BFF-mobile: gọi 5 service song song, timeout 400 ms mỗi service, fallback khuyến mãi lỗi trả mảng rỗng, DTO chỉ trả trường cần hiển thị. Kết quả: tải trang từ 2,5 giây xuống 700 ms, payload từ 80 KB xuống 12 KB (giảm 85 %), khi khuyến mãi-service lỗi thì phần khuyến mãi trống còn màn hình vẫn hiển thị đơn hàng và thông tin khách hàng. BFF-mobile do đội mobile sở hữu và deploy độc lập. Versioning: giữ API v1 cho ứng dụng 4.0 và cũ hơn trong 4 tháng sau khi ra v2, không có breaking change.
+Một nền tảng thương mại 12 service Java, gọi nội bộ 8.000 request/giây giờ cao điểm. Trước (REST/JSON HTTP/1.1): p95 nội bộ 180 ms, CPU serialize chiếm 22% lõi, pool kết nối 200 mỗi service hay cạn. Sau khi chuyển các luồng dày sang gRPC/protobuf trên HTTP/2: p95 còn 70 ms, CPU serialize còn 6%, số kết nối giảm từ 200 xuống 8 mỗi service nhờ multiplexing. Deadline 800 ms lan truyền giúp bỏ 30% công việc vô ích khi downstream chậm. Chi phí: thêm bước sinh code từ .proto trong CI, dùng grpcurl để debug, và giữ REST cho endpoint công khai.
 
 ### Trả lời mẫu khi phỏng vấn
-"API Gateway là cổng vào duy nhất: xác thực JWT, giới hạn số yêu cầu, định tuyến theo đường dẫn. BFF là backend riêng cho từng loại giao diện, gọi nhiều backend rồi gộp thành response đúng màn hình. Tôi chỉ dùng gateway alone khi mọi client cần cùng dữ liệu và API backend đã sạch; cần BFF khi mobile cần payload nhỏ, web cần dữ liệu phong phú, hoặc ứng dụng cũ không thể cập nhật ngay. Thiết kế của tôi: gateway xác thực và định tuyến theo phiên bản ứng dụng; mỗi BFF gọi backend song song với timeout và circuit breaker riêng, lỗi một dịch vụ chỉ làm mất một phần màn hình, payload cắt gọt cho từng loại client. BFF chỉ tổng hợp và lọc dữ liệu, không chứa logic kinh doanh. Vì app store review mất hai tuần, BFF-mobile phải giữ API cũ chạy song song ít nhất ba đến sáu tháng, chỉ thay đổi kiểu thêm mới. Kinh nghiệm: retry chỉ ở một tầng, không để gateway và BFF cùng retry, và BFF do đội frontend sở hữu, deploy độc lập."
-> Senior tip: BFF do đội frontend sở hữu và deploy độc lập; nếu BFF viết mã giảm giá hay tính điểm, đã trở thành monolith thứ hai — hãy dọn sạch ngay.`,
+Tôi chọn gRPC cho giao tiếp nội bộ dày vì protobuf nhỏ và HTTP/2 multiplexing cho độ trễ thấp mà không cần pool kết nối lớn. Hợp đồng nằm trong file .proto, CI sinh code client/server nên không lệch kiểu. Về schema evolution, tôi chỉ thêm trường mới, không đổi số hiệu trường cũ, xoá thì đánh dấu reserved, vì trên dây chỉ có số hiệu nên đổi số là phá consumer cũ. Tôi luôn đặt deadline và truyền nó dọc chuỗi gọi để cả cây dừng đúng lúc, tránh dồn việc vô ích. Client-side load balancing round-robin kết hợp health checking để không chọn backend chết. Tôi không dùng gRPC cho trình duyệt vì cần grpc-web và proxy; endpoint công khai vẫn REST để dễ cache và debug bằng curl. Bốn kiểu streaming giúp tôi chọn đúng: server streaming cho tiến độ, bidirectional cho đồng bộ realtime. Kinh nghiệm: lợi ích lớn nhất là CPU và độ trễ ở luồng dày, còn chi phí là công cụ debug và kỷ luật schema.
 
-
+> Senior tip: Đừng chuyển toàn bộ sang gRPC vì "hiện đại". Đo trước: nếu p95 nội bộ dưới 100 ms và CPU serialize thấp, REST đủ. gRPC xứng đáng khi luồng gọi dày (hàng nghìn request/giây) và bạn cần deadline lan truyền. Luôn giữ schema evolution trong CI, đừng để số hiệu trường bị tái dùng.`,
   follow: [
-    'BFF-mobile và BFF-web dùng chung mã nguồn hay tách riêng, tại sao?',
-    'Timeout của từng backend trong BFF nên nhỏ hơn tổng thời gian chờ của mobile bao nhiêu phần trăm, và vì sao?',
-    'Không thể bắt đầu cập nhật mobile, bạn giữ API cũ bao lâu và dùng header nào để định tuyến phiên bản?'
+    'Deadline lan truyền: nếu service A đặt deadline 800 ms nhưng B đã chạy 700 ms, phần còn lại nên tính thế nào và ai chịu trách nhiệm cắt request?',
+    'Protobuf evolution: một trường đã xoá và đánh dấu reserved, sáu tháng sau có người muốn dùng lại số đó, bạn xử lý ra sao để không phá dữ liệu cũ?',
+    'Client-side load balancing round-robin gặp backend chậm dần, vì sao round-robin vẫn gửi request đều và cách phát hiện loại trừ backend đó?'
   ],
-  tags: ['API gateway', 'BFF', 'mobile', 'web', 'versioning', 'partial degradation'],
+  tags: ['gRPC', 'protobuf', 'HTTP/2', 'deadline', 'streaming', 'schema evolution', 'load balancing'],
   refs: [
-    { type: 'doc', title: 'Backends for Frontends (Martin Fowler)', url: 'https://martinfowler.com/articles/backends-for-frontends.html' }
+    { type: 'doc', title: 'gRPC Documentation', url: 'https://grpc.io/docs/' },
+    { type: 'doc', title: 'Protocol Buffers: Updating a Message Type', url: 'https://protobuf.dev/programming-guides/proto3/#updating' }
   ]
 },
 {
@@ -11508,327 +11515,381 @@ Nền tảng ngân hàng số có 15 service Java trên Kubernetes, lưu lượn
   id: 'microservices-137',
   topic: 'microservices',
   level: 'senior',
-  q: 'Hệ thống Spring Boot 3 có nhiều service gọi nhau qua HTTP và Kafka. Bạn thiết lập OpenTelemetry và Micrometer Tracing thế nào để trace không bị gãy ở ranh giới bất đồng bộ (header Kafka, @Async, thread pool), và dùng tail-based sampling để giữ trace lỗi và latency cao mà không tốn quá nhiều storage?',
-  a: `**Tóm tắt:** Distributed tracing gắn mã định danh duy nhất (traceId) theo một yêu cầu khi đi qua nhiều service; mỗi bước là một span, các span cùng một trace được nối bằng trace context (traceId, spanId, parentSpanId). Trace hay bị gãy ở ranh giới bất đồng bộ: header Kafka không mang context, @Async hoặc thread pool tự tạo mất span cha, batch listener của Spring Kafka tạo span mới cho mỗi lô. Sửa bằng truyền traceparent qua header Kafka, decorator executor để truyền context, đặt correlationId vào payload làm dự phòng, và tail-based sampling giữ trace lỗi.
+  q: 'API danh sách đơn hàng của bạn có hàng chục triệu bản ghi. Client than phiền trang sâu (offset lớn) ngày càng chậm, và dữ liệu bị lặp hoặc thiếu khi có bản ghi mới chèn giữa các lần tải. Bạn so sánh **offset/limit** với **cursor/keyset (seek) pagination**, giải thích vì sao offset lớn chậm, thiết kế cursor ổn định (sort key + tie-breaker, cursor mờ opaque), và khi nào vẫn chấp nhận offset?',
+  a: `**Tóm tắt:** Offset/limit phân trang bằng cách bỏ qua N dòng đầu rồi lấy M dòng, nên trang càng sâu (offset lớn) database càng phải quét và bỏ nhiều, rất chậm. Keyset (cursor/seek) phân trang bằng "lấy các dòng đứng sau vị trí lần trước" theo một khóa sắp xếp, nên luôn đi tiếp từ chỗ dừng, nhanh và ổn định. Cursor nên là chuỗi mờ (opaque) chứa sort key + tie-breaker để chống lặp/thiếu khi dữ liệu chèn giữa chừng. Vẫn dùng offset khi cần nhảy tới trang bất kỳ và dữ liệu gần như tĩnh.
 
 ### Hiểu nhanh
-Hàng hóa đi qua mười kho, mỗi kho dán tem mã vận đơn trên bao-hàng. Nếu một kho quên dán tem, quản kho không biết hàng đã đi đường nào. Tracing giống việc dán tem traceId trên mỗi yêu cầu, mỗi kho (service) ghi lại khi nhận và khi chuyển tiếp.
+Offset giống đọc sách rồi đếm "bỏ 5000 trang đầu, đọc trang 5001": càng về sau càng mất công đếm. Keyset giống đánh dấu "tôi dừng ở dòng có id=9999", lần sau đọc tiếp từ ngay sau dấu đó, không cần đếm lại từ đầu.
 
 ### Thuật ngữ
-- **Trace**: toàn bộ hành trình một yêu cầu qua nhiều service.
-- **Span**: một bước trong trace (gọi HTTP, xử lý Kafka, truy vấn cơ sở dữ liệu).
-- **traceId / spanId / parentSpanId**: mã yêu cầu, mã bước, mã bước cha.
-- **Trace context**: tập traceId, spanId, parentSpanId được truyền qua header.
-- **traceparent**: header chuẩn W3C mang trace context qua HTTP.
-- **Propagator**: cơ chế đọc và ghi trace context vào header.
-- **OpenTelemetry Java agent**: proxy tự động instrument code (không cần sửa code nhiều).
-- **Micrometer Tracing**: tạo span trong Spring Boot, xuất ra theo định dạng OTLP.
-- **Orphan span**: span không có cha, trace bị gãy.
-- **Correlation ID**: mã nghiệp vụ (orderId) ghi vào payload để nối log khi trace gãy.
-- **Tail-based sampling**: quyết định giữ trace sau khi thấy toàn bộ trace (lỗi hoặc latency cao giữ 100 %).
+- **Pagination (phân trang)**: chia danh sách lớn thành từng trang nhỏ.
+- **Offset/limit**: bỏ qua offset dòng, lấy limit dòng (cú pháp SQL {{LIMIT M OFFSET N}}).
+- **Keyset / seek**: lấy dòng có khóa lớn hơn (hoặc nhỏ hơn) giá trị lần trước.
+- **Sort key**: cột dùng để sắp xếp và làm mốc phân trang (thường id hoặc created_at).
+- **Tie-breaker**: cột phụ (id) để phá vỡ trùng lặp khi sort key bằng nhau.
+- **Opaque cursor**: con trỏ dạng chuỗi đã mã hoá, client không hiểu bên trong.
 
-### Cơ chế truyền context qua HTTP và Kafka
-1. HTTP: client đã instrument (RestTemplate hoặc WebClient) tự chèn header traceparent; service nhận đọc header và tạo span con với parentSpanId.
-2. Kafka: producer ghi trace context vào record header (traceparent) khi publish; consumer đọc header và tạo span tiếp tục. Nếu không truyền, luồng bất đồng bộ bị gãy thành các trace riêng lẻ.
-3. @Async và thread pool: executor không truyền context → span mới không có cha; dùng ContextPropagatingTaskDecorator hoặc ContextSnapshot.wrap().
-4. Reactor WebFlux: dùng contextWrite đặt Span vào Reactor Context, không đọc ThreadLocal.
+### Vì sao offset lớn chậm (cơ chế DB)
+1. {{OFFSET 1000000 LIMIT 20}} khiến database phải duyệt 1.000.020 dòng ở cây chỉ mục/bảng rồi bỏ 1 triệu dòng đầu.
+2. Thời gian tăng tuyến tính theo offset; trang cuối của bảng 50 triệu dòng có thể mất vài giây.
+3. Nếu ORDER BY không khớp chỉ mục, DB còn phải sort toàn bộ tập kết quả trước khi bỏ.
 
-### Vị trí trace hay gãy và cách sửa
-| Vị trí | Nguyên nhân gãy | Cách sửa |
-|---|---|---|
-| Kafka producer không ghi header | client chưa instrument | KafkaTemplate đã instrument tự động; client thủ công phải thêm header traceparent |
-| Kafka consumer | không đọc header | cấu hình OTel Kafka instrumentation, đọc traceparent từ record header |
-| @Async và thread pool tự tạo | context không theo thread | ContextPropagatingTaskDecorator hoặc ContextSnapshot.wrap() |
-| Batch listener Spring Kafka | một span cho cả lô, mất cha trên mỗi bản ghi | xử lý từng bản ghi và tạo span con, hoặc dùng correlationId |
-| Reactor tự tạo Mono/Flux | quên contextWrite | luôn .contextWrite(Context.of(Span.class, Span.current())) ở biên bất đồng bộ |
+### Keyset hoạt động thế nào
+1. Sắp xếp theo (created_at DESC, id DESC).
+2. Lần đầu: {{WHERE ... ORDER BY created_at DESC, id DESC LIMIT 20}}.
+3. Lần sau: {{WHERE (created_at, id) < (:last_created_at, :last_id) ORDER BY ... LIMIT 20}}.
+4. DB dùng chỉ mục (created_at, id) để nhảy thẳng tới mốc, không quét lại.
+5. Luôn nhanh như trang đầu, bất kể sâu.
 
-**Correlation ID dự phòng:** nếu header traceparent bị mất, mỗi event mang orderId; log in traceId và orderId vào MDC để nối log với trace.
+### Thiết kế cursor ổn định
+- Cursor chứa cả sort key và tie-breaker (id) để không lặp/thiếu khi created_at trùng.
+- Mã hoá opaque (Base64 + ký) để client không tự chế cursor và không lộ id nội bộ.
+- Kèm hướng (next/prev) và kích thước trang trong cursor nếu cần.
 
-**Sampling:** head-based quyết định ngay ở đầu (ví dụ 10 %); tail-based buffer span ở collector, giữ 100 % trace có lỗi hoặc latency cao, còn lại 10 %. Cần collector hỗ trợ tail_sampling (OTel Collector). Trade-off: tail-based cần bộ nhớ lớn hơn nhưng giữ trace 'đáng tiền'.
-
+### Ví dụ code (Spring Data, keyset)
 ~~~java
-// Producer (KafkaTemplate đã instrument: header traceparent tự động ghi)
-kafkaTemplate.send("order.created", orderId, event);
-// Consumer thủ công: đọc header và nối span
-for (var header : record.headers()) {
-    if ("traceparent".equals(header.key())) {
-        var context = propagator.extract(Context.current(), new String(header.value()), getter);
-        var span = tracer.spanBuilder("consume-order").setParent(context).startSpan();
-    }
+// entity có index (created_at, id)
+public List<Order> next(Instant lastCreated, Long lastId, int size) {
+    return repo.findAfter(lastCreated, lastId, PageRequest.of(0, size));
 }
+// @Query: SELECT o FROM Order o
+//   WHERE (:lastCreated IS NULL OR (o.createdAt, o.id) < (:lastCreated, :lastId))
+//   ORDER BY o.createdAt DESC, o.id DESC
+// Cursor trả về: opaque(Base64(lastCreated|lastId))
 ~~~
 
-~~~seq
-title: Trace context qua HTTP và Kafka
-actors: Client | Order API | Kafka | Payment Worker
-Client -> Order API: POST /orders (traceparent)
-Order API -> Kafka: publish, thêm header traceparent
-Kafka --> Payment Worker: consume, đọc header traceparent
-Payment Worker -> Payment Worker: tạo span con
-~~~
+### Bảng trade-off
+| Tiêu chí | Offset/limit | Keyset (cursor) |
+|---|---|---|
+| Tốc độ trang sâu | Rất chậm | Nhanh, không đổi |
+| Nhảy tới trang bất kỳ | Có | Không (chỉ next/prev) |
+| Ổn định khi chèn/xoá | Lặp/thiếu | Ổn định |
+| Khó hiện thực | Dễ | Vừa (cần sort key + opaque) |
+| Hợp với | Dữ liệu tĩnh, ít trang | Dữ liệu lớn, đọc nhiều |
+
+### Pitfall thực tế trên production
+- **Sort key không duy nhất**: chỉ dùng created_at dễ lặp/thiếu; phải thêm id làm tie-breaker.
+- **Cursor đoán được**: cursor lộ id nội bộ, client chế cursor giả; dùng opaque + ký.
+- **Đổi sort key giữa chừng**: client giữ cursor cũ, sort key đổi làm sai trang; version hoá cursor.
+- **Vẫn dùng offset cho bảng khổng lồ**: trang sâu timeout; chuyển keyset cho luồng cuộn vô hạn.
+- **Không có chỉ mục (sort, id)**: keyset vẫn chậm; tạo chỉ mục phủ đúng thứ tự.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán có 4 nhảy (gateway → payment → Kafka topic fraud → fraud-service → core-banking). Trước trace gãy ở Kafka consumer: fraud-service tạo trace riêng, không liên kết với payment. Khách báo thanh toán mất 5,2 giây, đội grep log 30 phút. Sau bật OTel, truyền traceparent qua HTTP và Kafka header, decorator @Async, tail-based sampling (giữ 100 % lỗi và yêu cầu > 2 giây, còn lại 10 %): trace liên tục từ gateway tới fraud-service, MDC in traceId. Một tối p99 tăng 5 giây: truy vấn trace chậm thấy span fraud.rules chiếm 3,8 giây do quy tắc gian lận gọi API bên ngoài chậm. Tăng pool fraud-service 8 lên 24, đặt queue capacity 100; p99 về 900 ms. Thời gian điều tra từ 30 phút xuống 3 phút.
+Một sàn thương mại có bảng order 60 triệu dòng, API trả 20 dòng/trang. Trước (offset): trang 1 nhanh 40 ms, trang 5000 (offset 100.000) mất 1,8 giây, và khi có đơn mới chèn giữa hai lần tải thì đơn cũ biến mất (thiếu) hoặc lặp. Sau khi chuyển keyset theo (created_at DESC, id DESC) với cursor opaque: mọi trang về 45 ms, không lặp/thiếu khi chèn đơn mới. Tạo chỉ mục (created_at, id) giảm quét. Kết quả: p95 từ 1,8 giây xuống 45 ms ở trang sâu, khiếu nại "mất đơn" về 0. Chi phí: bỏ nút "nhảy tới trang 5000", thay bằng cuộn vô hạn next/prev.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tracing gắn mã traceId theo yêu cầu đi qua nhiều service; mỗi bước tạo span có spanId và parentSpanId nên backend nối thành cây thời gian. Tôi truyền trace context qua header HTTP traceparent và qua header của bản ghi Kafka, vì luồng bất đồng bộ không truyền thì trace gãy thành các mảnh riêng lẻ. Ở @Async và thread pool tự tạo, tôi dùng decorator để truyền context; trong Reactor, luôn contextWrite Span vào Reactor Context. Nếu header bị mất, tôi đặt correlationId (orderId) vào payload và in traceId vào log MDC để nối log với trace. Về sampling, tôi không giữ 100 % ở lưu lượng lớn mà dùng head-based kết hợp tail-based giữ trace lỗi và yêu cầu chậm. Khi điều tra, tôi lọc trace chậm, nhìn span nào chiếm thời gian, rồi khoan xuống dịch vụ chậm. Lưu ý: kiểm tra header traceparent trong bản ghi Kafka và đảm bảo mọi executor đều truyền context; thiếu một mắt xích là trace gãy đúng lúc cần điều tra nhất."
-> Senior tip: Kiểm tra header traceparent trong bản ghi Kafka bằng consumer thủ công và đảm bảo mọi executor (bao gồm @Async và thread pool tự tạo) đều truyền context; thiếu một mắt xích là trace bị gãy đúng lúc cần điều tra nhất. Theo dõi chi phí sampling bằng dữ liệu thật trước khi hạ tỷ lệ giữ trace.`,
+Tôi dùng offset/limit khi dữ liệu nhỏ và cần nhảy trang bất kỳ, vì nó đơn giản. Nhưng với bảng hàng chục triệu dòng, offset lớn buộc database quét và bỏ N dòng nên trang sâu rất chậm, chưa kể chèn/xoá giữa chừng làm lặp hoặc thiếu. Tôi chuyển sang keyset: sắp theo một khóa duy nhất như (created_at, id), mỗi lần lấy các dòng đứng sau mốc lần trước, nên DB nhảy thẳng bằng chỉ mục và luôn nhanh như trang đầu. Cursor tôi làm opaque, mã hoá cả sort key và id làm tie-breaker để chống trùng và không lộ id nội bộ. Đổi lại, keyset không nhảy được tới trang bất kỳ, chỉ next/prev, nên hợp với cuộn vô hạn hơn. Tôi luôn tạo chỉ mục phủ đúng thứ tự sắp xếp. Kinh nghiệm: tie-breaker id là bắt buộc, cursor phải opaque và có version, và đừng dùng offset cho luồng đọc lớn.
 
-
+> Senior tip: Trang sâu chậm là lỗi thiết kế, không phải "DB yếu". Nếu sản phẩm cần cuộn vô hạn, chọn keyset ngay từ đầu. Luôn có tie-breaker id và chỉ mục (sort, id); cursor opaque để không lộ nội bộ và không bị chế.`,
   follow: [
-    'Head-based và tail-based sampling khác nhau thế nào, và tail-based cần thành phần nào trong pipeline thu thập?',
-    'Làm sao để trace không bị gãy khi xử lý bất đồng bộ với @Async, thread pool riêng hoặc consumer Kafka?',
-    'Bạn liên kết trace với log và metric (ba trụ cột) như thế nào để khoan từ alert xuống nguyên nhân gốc?'
+    'Keyset với nhiều bộ lọc động (trạng thái, khoảng giá): sort key và cursor nên thiết kế thế nào để vẫn dùng được chỉ mục?',
+    'Cursor opaque: bạn ký cursor bằng khóa gì, xoay khóa khi nào, và client giữ cursor cũ sau khi xoay khóa thì xử lý ra sao?',
+    'Khi client cần nhảy tới trang bất kỳ trên bảng lớn, bạn có cách nào approximates (ví dụ bookmark theo khoảng) mà không dùng offset thuần?'
   ],
-  tags: ['opentelemetry', 'micrometer tracing', 'spring boot 3', 'Kafka', 'trace context', 'tail-based sampling'],
+  tags: ['pagination', 'keyset', 'cursor', 'offset', 'seek', 'database index', 'API design'],
   refs: [
-    { type: 'doc', title: 'OpenTelemetry documentation', url: 'https://opentelemetry.io/docs/' }
+    { type: 'doc', title: 'Use the Index, Luke: No Offset', url: 'https://use-the-index-luke.com/no-offset' },
+    { type: 'doc', title: 'PostgreSQL Documentation: Indexes', url: 'https://www.postgresql.org/docs/current/indexes.html' }
   ]
 },
 {
   id: 'microservices-138',
   topic: 'microservices',
   level: 'senior',
-  q: 'Ngân hàng có app mobile (3 triệu người dùng) và web (dashboard nhân viên). Gateway đã xử lý xác thực và định tuyến. Bạn cần quyết định: chỉ để gateway route thẳng sang backend, hay thêm BFF (Backend For Frontend) riêng cho mobile và web? Giải thích vai trò khác nhau, khi nào gateway alone đủ, khi nào cần BFF, thiết kế BFF-mobile và BFF-web, và vì sao mobile không thể bắt đầu cập nhật ảnh hưởng versioning ra sao.',
-  a: `**Tóm tắt:** API Gateway là cổng vào duy nhất ở ranh giới hệ thống: xác thực JWT, giới hạn số yêu cầu, mã hóa TLS và định tuyến theo đường dẫn. BFF là backend riêng cho từng loại giao diện, gọi nhiều API backend rồi gộp thành một response có đúng hình dạng màn hình đó. Gateway alone đủ khi tất cả loại client cần cùng dữ liệu và API backend đã sạch; cần BFF khi mobile cần payload nhỏ, web cần dữ liệu phong phú, hoặc ứng dụng cũ không thể nâng cấp ngay. Vì app store review mất khoảng hai tuần và không thể bắt đầu cập nhật người dùng, BFF-mobile phải giữ API cũ chạy song song ít nhất ba đến sáu tháng, chỉ thay đổi kiểu thêm mới (additive).
+  q: 'Frontend (web + mobile) than phiền phải gọi nhiều endpoint REST rồi tự ghép dữ liệu, và hay bị over-fetch (lấy thừa) hoặc under-fetch (thiếu). Team đề xuất **GraphQL BFF**. Bạn giải thích GraphQL hoạt động thế nào (schema, query, resolver), vì sao **N+1** xuất hiện và **DataLoader** giải quyết ra sao, dùng **persisted queries** kết hợp **query cost analysis** để chặn lạm dụng, và khi nào GraphQL BFF là lựa chọn tệ so với REST BFF?',
+  a: `**Tóm tắt:** GraphQL là ngôn ngữ truy vấn do client viết: client khai báo đúng các trường cần, server trả đúng hình dạng đó qua một endpoint duy nhất, nên hết over/under-fetch. Server thực thi bằng resolver (hàm lấy dữ liệu cho từng trường); nếu mỗi trường lại gọi DB riêng thì sinh N+1 (một query cha kéo N query con). **DataLoader** gom các lời gọi trong cùng một request rồi gộp thành một truy vấn. **Persisted queries** chỉ cho phép query đã đăng ký (chống client gửi query lạ), còn **query cost analysis** chặn query quá sâu/phức tạp. GraphQL BFF tệ khi chỉ có vài màn hình và dữ liệu ổn định — REST BFF đơn giản hơn.
 
 ### Hiểu nhanh
-Tiệm bánh có một cửa kính tiếp nhận tất cả khách, kiểm tra vé và chỉ vào phòng làm bánh thích hợp — đó là gateway. BFF giống nhân viên hỗ trợ riêng cho từng loại khách: nhân viên hỗ trợ khách mang đi gói gọn món, nhân viên hỗ trợ khách ăn tại quán mang bài trình bày đầy đủ. Mỗi nhân viên chỉ phục vụ một loại khách, không trộn lẫn.
+REST BFF giống đầu bếp nấu sẵn món cố định; khách muốn ít hành thì phải nhờ bếp nấu lại. GraphQL giống buffet: khách tự gắp đúng món mình ăn, nhưng nếu mỗi món lại chạy xuống kho lấy một lần thì một mâm 50 món là 50 chuyến (N+1). DataLoader giống gom hết yêu cầu rồi một chuyến xe chở tất cả.
 
 ### Thuật ngữ
-- **API Gateway**: cổng vào duy nhất, làm xác thực, giới hạn số yêu cầu, định tuyến.
-- **BFF (Backend For Frontend)**: backend riêng cho một loại client, tổng hợp và lọc dữ liệu từ nhiều API backend.
-- **Fan-out**: gọi nhiều backend song song rồi gộp kết quả.
-- **Payload shaping**: cắt bớt trường không cần để giảm kích thước response.
-- **Partial degradation**: lỗi một backend chỉ làm mất một phần màn hình, không làm trắng toàn bộ.
-- **Additive change**: chỉ thêm trường mới, không đổi ý nghĩa trường cũ.
-- **Contract testing**: kiểm tra BFF và client thống nhất về hình dạng request/response.
+- **Schema**: hợp đồng kiểu dữ liệu và các truy vấn/mutation server hỗ trợ.
+- **Query**: yêu cầu đọc dữ liệu do client viết, chọn trường cụ thể.
+- **Resolver**: hàm lấy dữ liệu cho một trường trong schema.
+- **N+1**: một truy vấn cha gây N truy vấn con, thường vì resolver gọi DB từng phần tử.
+- **DataLoader**: thư viện gom (batch) và cache các lời gọi trong một request.
+- **Persisted query (APQ)**: client gửi hash của query, server tra query đã duyệt.
+- **Query cost analysis**: ước lượng độ phức tạp/độ sâu để từ chối query quá nặng.
 
-### Khi nào gateway alone đủ, khi nào cần BFF
-| Tình huống | Chọn | Lý do |
-|---|---|---|
-| Mobile và web cần dữ liệu khác nhau | BFF | Mobile payload gọn, web dashboard phong phú, gộp theo từng màn hình |
-| Tất cả client dùng chung API, backend đã sạch | Gateway alone | Không cần BFF, route thẳng, giảm tầng cơ sở hạ tầng |
-| Mobile không thể bắt đầu cập nhật (app store hai tuần) | BFF-mobile | Giữ nhiều phiên bản API cũ song song, chỉ thay đổi thêm mới |
-| Cần xác thực và giới hạn số yêu cầu tập trung | Gateway | Làm một lần ở ranh giới, tránh mỗi BFF tự lặp lại |
-
-### Thiết kế BFF-mobile và BFF-web
-1. Gateway xác thực JWT, định tuyến theo header {{X-App-Version}} hoặc path {{/api/mobile/*}} sang BFF-mobile và {{/api/web/*}} sang BFF-web.
-2. Mỗi BFF gọi các backend song song bằng {{CompletableFuture.allOf}}, mỗi backend có timeout và circuit breaker riêng, lỗi một dịch vụ fallback theo từng trường (khuyến mãi lỗi → mảng rỗng, màn hình còn hiển thị đơn hàng).
-3. Payload shaping: BFF-mobile trả DTO chỉ chứa trường cần hiển thị (id, tên, giá, ảnh nhỏ), không trả toàn bộ đối tượng backend; giảm response từ khoảng 80 KB xuống 12 KB.
-4. BFF chỉ tổng hợp, ánh xạ và lọc, không chứa logic giảm giá hay tính điểm (tránh trở thành monolith thứ hai).
-5. Versioning: BFF-mobile giữ các phiên bản cũ chạy song song ({{/api/v1/mobile/*}} và {{/api/v2/mobile/*}}), gateway định tuyến theo {{X-App-Version}}; chỉ thêm trường mới, không sửa ý nghĩa trường cũ; đánh dấu trường cũ dùng header {{Deprecation}} và {{Sunset}} (RFC 8594).
-
-~~~seq
-title: BFF-mobile định tuyến theo phiên bản app
-actors: Mobile | Gateway | BFF-mobile | Order | Promotion
-Mobile -> Gateway: GET /home (X-App-Version: 4.1)
-Gateway -> BFF-mobile: định tuyến theo phiên bản
-BFF-mobile -> Order: GET đơn hàng gần nhất
-BFF-mobile -> Promotion: GET khuyến mãi
-Order --> BFF-mobile: 200 + đơn hàng
-Promotion --> BFF-mobile: fallback mảng rỗng
-BFF-mobile --> Gateway: response gộp, payload gọn
-Gateway --> Mobile: 200
+### Cơ chế resolver và vì sao N+1
+1. Client gửi query lồng (orders chứa items, mỗi item chứa product):
+~~~graphql
+orders { items { product { name } } }
 ~~~
+2. Resolver {{orders}} trả 20 đơn; với mỗi đơn, resolver {{items}} chạy; mỗi item lại gọi {{product}}.
+3. 20 đơn × 5 item = 100 lần gọi product → 100 query DB (N+1).
+4. DataLoader gom 100 lời gọi {{load(productId)}} trong cùng tick, gộp thành một {{findAllById(ids)}}.
 
+### DataLoader gom batch (Java, Spring for GraphQL)
 ~~~java
-public class HomeBff {
-  private final OrderClient orders;
-  private final PromotionClient promos;
-  public HomeDto load(String customerId) {
-      var orderFuture = CompletableFuture.supplyAsync(() -> orders.recent(customerId));
-      var promoFuture = CompletableFuture.supplyAsync(() -> promos.forCustomer(customerId)
-          .exceptionally(ex -> List.of())); // khuyến mãi lỗi: trả mảng rỗng, không làm hỏng màn hình
-      CompletableFuture.allOf(orderFuture, promoFuture).join(); // chờ song song, độ trễ bằng chậm nhất
-      return new HomeDto(orderFuture.join(), promoFuture.join());
+@Component
+class ProductLoader {
+  ProductLoader(ProductRepository repo, DataLoaderRegistry reg) {
+    var loader = DataLoader.newMappedDataLoader(
+        ids -> CompletableFuture.supplyAsync(() ->
+            repo.findAllById(ids).stream()
+                .collect(Collectors.toMap(Product::getId, Function.identity()))),
+        id -> id);      // gom N id -> 1 query
+    reg.registerDataLoader("productLoader", loader);
   }
+}
+// Resolver dùng chung loader trong cùng request:
+@SchemaMapping
+CompletableFuture<Product> product(OrderItem it, @Argument String id) {
+  return dataLoaderRegistry.getDataLoader("productLoader").load(id);
 }
 ~~~
 
+### Persisted queries và query cost
+- **Persisted queries**: client gửi {{hash}} (SHA-256 của query), server chỉ chạy query đã lưu; chặn query lạ và giảm kích thước request.
+- **Query cost analysis**: gán trọng số mỗi trường, cộng dồn theo độ sâu; vượt ngưỡng thì từ chối (HTTP 400) trước khi chạm DB.
+- Kết hợp: APQ chống lạm dụng kiểu mới, cost chặn query hợp lệ nhưng quá nặng.
+
+### Bảng trade-off
+| Tiêu chí | REST BFF | GraphQL BFF |
+|---|---|---|
+| Over/under-fetch | Thường gặp | Hết (client chọn trường) |
+| Số endpoint | Nhiều | Một |
+| Học và vận hành | Dễ | Cần học schema, resolver |
+| Chống lạm dụng | Dễ (endpoint cố định) | Cần APQ + cost |
+| N+1 | Không | Có, phải DataLoader |
+| Cache HTTP | Dễ | Khó (POST một endpoint) |
+| Hợp với | Ít màn hình, dữ liệu ổn định | Nhiều frontend, dữ liệu phức tạp |
+
 ### Pitfall thực tế trên production
-1. **BFF chứa logic nghiệp vụ** (giảm giá, tính điểm): trở thành monolith thứ hai, frontend phải chờ BFF deploy để đổi quy tắc kinh doanh. Cách tránh: BFF chỉ tổng hợp, ánh xạ và lọc.
-2. **Gọi tuần sang thay vì song song**: 5 backend × 200 ms = 1 giây chờ. Cách tránh: {{CompletableFuture.allOf}}, độ trễ bằng chậm nhất không cộng dồn.
-3. **Một downstream lỗi làm trắng toàn bộ màn hình**: khuyến mãi-service chậm làm trang chủ trắng. Cách tránh: timeout + fallback riêng cho từng trường, giảm sút có kiểm soát.
-4. **Gateway và BFF cùng retry**: 3 × 3 = 9 lần gọi cho một yêu cầu gốc, chậm downstream thêm. Cách tránh: retry chỉ ở một tầng.
-5. **BFF-mobile quên hỗ trợ phiên bản cũ**: app store review hai tuần, người dùng không cập nhật ngay → API cũ phải giữ ít nhất 3-6 tháng.
+- **Quên DataLoader**: N+1 làm DB quá tải khi chỉ vài client; bắt buộc dùng batch cho mọi quan hệ lồng.
+- **Query quá sâu**: một query đệ quy 10 tầng join 8 bảng làm DB đứng; đặt max depth + cost limit.
+- **Không persisted query**: client gửi query tuỳ ý, khó cache và dễ bị khai thác; dùng APQ.
+- **Cache DataLoader per-request**: không thay thế cache Redis cho dữ liệu dùng chung; tách vai trò.
+- **Federation composition fail**: subgraph đổi schema phá vỡ; chạy kiểm tra compose trong CI.
 
 ### Ví dụ đời thực
-Một ngân hàng số có màn hình chủ cần dữ liệu từ 5 service backend. Ban đầu app mobile gọi trực tiếp 5 API: 5 lượt đi lại mạng, payload 80 KB, tải trang 2,5 giây; khi khuyến mãi-service chậm toàn bộ trang trắng. Sau khi đưa BFF-mobile: gọi 5 service song song, timeout 400 ms mỗi service, fallback khuyến mãi lỗi trả mảng rỗng, DTO chỉ trả trường cần hiển thị. Kết quả: tải trang từ 2,5 giây xuống 700 ms, payload từ 80 KB xuống 12 KB (giảm 85 %), khi khuyến mãi-service lỗi thì phần khuyến mãi trống còn màn hình vẫn hiển thị đơn hàng và thông tin khách hàng. BFF-mobile do đội mobile sở hữu và deploy độc lập. Versioning: giữ API v1 cho ứng dụng 4.0 và cũ hơn trong 4 tháng sau khi ra v2, không có breaking change.
+Một app du lịch có web, iOS, Android. Trước (REST BFF): mỗi màn hình cần 3-5 endpoint, frontend chờ backend thêm endpoint 3-5 ngày; màn hình "chi tiết chuyến" over-fetch 40% dữ liệu không dùng. Sau GraphQL BFF: frontend tự viết query, DataLoader gộp N+1 (một màn hình từ 120 query xuống 6), APQ map 15 endpoint cũ, cost limit chặn query sâu. Kết quả: thời gian thêm màn hình từ 5 ngày xuống 4 giờ, payload màn hình chi tiết giảm 40%, p95 từ 620 ms xuống 380 ms. Chi phí: thêm 2 replica gateway, CI kiểm tra compose, đội frontend học schema.
 
 ### Trả lời mẫu khi phỏng vấn
-"API Gateway là cổng vào duy nhất: xác thực JWT, giới hạn số yêu cầu, định tuyến theo đường dẫn. BFF là backend riêng cho từng loại giao diện, gọi nhiều backend rồi gộp thành response đúng màn hình. Tôi chỉ dùng gateway alone khi mọi client cần cùng dữ liệu và API backend đã sạch; cần BFF khi mobile cần payload nhỏ, web cần dữ liệu phong phú, hoặc ứng dụng cũ không thể cập nhật ngay. Thiết kế của tôi: gateway xác thực và định tuyến theo phiên bản ứng dụng; mỗi BFF gọi backend song song với timeout và circuit breaker riêng, lỗi một dịch vụ chỉ làm mất một phần màn hình, payload cắt gọt cho từng loại client. BFF chỉ tổng hợp và lọc dữ liệu, không chứa logic kinh doanh. Vì app store review mất hai tuần, BFF-mobile phải giữ API cũ chạy song song ít nhất ba đến sáu tháng, chỉ thay đổi kiểu thêm mới. Kinh nghiệm: retry chỉ ở một tầng, không để gateway và BFF cùng retry, và BFF do đội frontend sở hữu, deploy độc lập."
+GraphQL cho client viết query chọn đúng trường, nên hết over/under-fetch; server thực thi bằng resolver. Rủi ro lớn nhất là N+1: resolver mỗi phần tử gọi DB một lần. Tôi bắt buộc dùng DataLoader để gom mọi lời gọi trong cùng request thành một truy vấn, và cache per-request. Để chống lạm dụng, tôi dùng persisted queries: client gửi hash, server chỉ chạy query đã duyệt, nên không nhận query lạ và request nhỏ. Tôi thêm query cost analysis để từ chối query quá sâu hoặc phức tạp trước khi chạm DB, tránh một query làm sập database. Tôi vẫn dùng REST BFF khi chỉ có vài màn hình và dữ liệu ổn định, vì GraphQL thêm chi phí học schema và vận hành. Về cache, tôi dùng Redis cho dữ liệu chung, còn DataLoader chỉ lo batch trong request. Kinh nghiệm: DataLoader là bắt buộc chứ không tuỳ chọn, APQ và cost limit phải có từ đầu, và kiểm tra federation composition trong CI.
 
-  > Senior tip: BFF do đội frontend sở hữu và deploy độc lập; nếu BFF viết mã giảm giá hay tính điểm, đã trở thành monolith thứ hai — hãy dọn sạch ngay.
-`,
-
+> Senior tip: Đừng chọn GraphQL vì "frontend muốn tự chủ" nếu chỉ có 2-3 màn hình. GraphQL xứng đáng khi nhiều frontend và dữ liệu phức tạp. DataLoader, persisted queries và cost limit là ba thứ bắt buộc cho production, không phải tuỳ chọn.`,
   follow: [
-    'BFF-mobile và BFF-web dùng chung mã nguồn hay tách riêng, tại sao?',
-    'Timeout của từng backend trong BFF nên nhỏ hơn tổng thời gian chờ của mobile bao nhiêu phần trăm, và vì sao?',
-    'Không thể bắt đầu cập nhật mobile, bạn giữ API cũ bao lâu và dùng header nào để định tuyến phiên bản?'
+    'DataLoader cache per-request: nếu một request HTTP chứa nhiều GraphQL query (batch), các query đó dùng chung cache DataLoader hay tách, và vì sao?',
+    'Persisted query: client gửi hash nhưng server chưa có (query mới), bạn fallback thế nào mà không mở cửa cho query tuỳ ý?',
+    'Query cost analysis: bạn gán trọng số và ngưỡng ra sao để chặn query tấn công mà không chặn nhầm query hợp lệ của frontend?'
   ],
-  tags: ['API gateway', 'BFF', 'mobile', 'web', 'versioning', 'partial degradation'],
+  tags: ['GraphQL', 'BFF', 'DataLoader', 'N+1', 'persisted queries', 'query cost', 'schema'],
   refs: [
-    { type: 'doc', title: 'Backends for Frontends (Martin Fowler)', url: 'https://martinfowler.com/articles/backends-for-frontends.html' }
+    { type: 'doc', title: 'GraphQL Documentation', url: 'https://graphql.org/learn/' },
+    { type: 'doc', title: 'DataLoader (GitHub)', url: 'https://github.com/graphql/dataloader' }
   ]
 },
 {
   id: 'microservices-139',
   topic: 'microservices',
   level: 'lead',
-  q: 'Hệ thống 15 service Java trên Kubernetes. Team muốn cài Istio service mesh để mã hóa kết nối nội bộ và chuyển traffic canary. Bạn đánh giá Istio đáng cài không, chi phí thực là gì, sidecar vs không sidecar ra sao, và lộ trình áp dụng an toàn nếu quyết định cài.',
-  a: `**Tóm tắt:** Với 15 service, Istio không tự động giảm chi phí; nó thêm sidecar mỗi pod (khoảng 150–300 MB RAM) và control plane cần vận hành. Chỉ đáng cài khi bắt buộc mã hóa hai chiều nội bộ không sửa code, cần chuyển traffic canary theo header/cookie, hoặc có nhiều ngôn ngữ. Nếu chỉ Java, ít service, Resilience4j trong code cộng NetworkPolicy lọc lưu lượng là đủ và rẻ hơn. Vận hành mesh an toàn: bật mTLS chế độ PERMISSIVE trước, quan sát một đến hai tuần, mới chuyển sang STRICT; retry chỉ ở một tầng để tránh chồng chéo; sidecar cần giới hạn tài nguyên và theo dõi crash loop.
+  q: 'Hệ thống 20 service Java/Go trên Kubernetes đã cài Istio. Bạn thiết kế **zero-trust** (không tin bất kỳ kết nối nào mặc định) ở tầng L7: **PeerAuthentication** (mTLS STRICT/PERMISSIVE), **RequestAuthentication** (validate JWT tại sidecar), **AuthorizationPolicy** (RBAC theo claim, header, path, SPIFFE principal) và **certificate rotation** tự động. Giải thích cách debug khi sidecar trả 403 (RBAC) khác 503 (upstream) ra sao, và lộ trình nâng cấp control plane không downtime?',
+  a: `**Tóm tắt:** Zero-trust với Istio gồm bốn lớp: PeerAuthentication bật mTLS (mã hoá hai chiều, mỗi bên xác thực bằng chứng chỉ), RequestAuthentication validate JWT ngay tại sidecar, AuthorizationPolicy làm tường lửa L7 theo claim/header/path/SPIFFE, và Istio CA tự xoay chứng chỉ ngắn hạn. Debug: 403 là policy từ chối (log RBAC access denied), 503 là upstream không sẵn sàng (no healthy upstream). Nâng cấp control plane không downtime bằng cơ chế revision: cài istiod mới song song, dán nhãn namespace chuyển dần, rollback bằng gỡ nhãn.
 
 ### Hiểu nhanh
-Khách sạn có mười lăm phòng (mười lăm service). Không có mesh: mỗi phòng tự gọi điện thoại cho nhau, mỗi máy chủ tự mã hóa và tự xử lý lỗi. Có mesh: mỗi phòng thêm một máy trạm tổng đài (sidecar) nhận hết cuộc gọi vào và ra, mã hóa, đếm cuộc gọi, nhưng phải trả tiền máy trạm mỗi phòng và tuyển nhân viên quản lý tổng đài (control plane).
+Khách sạn 20 phòng (service). Zero-trust: mỗi khách phải có thẻ từ (chứng chỉ mTLS) do tổng đài (Istio CA) cấp; mỗi lần mở cửa (request), bảo vệ (sidecar) kiểm tra thẻ và quyền (AuthorizationPolicy). Tổng đài đổi thẻ định kỳ (rotation) không cần khách làm gì. Nâng cấp tổng đài: đưa tổng đài mới chạy song song, chuyển từng tầng (namespace) sang.
 
 ### Thuật ngữ
-- **Service mesh**: lớp cơ sở hạ tầng xử lý liên lạc giữa các service (mã hóa, retry, timeout, đo lường).
-- **Sidecar**: container proxy chạy cùng pod, mọi traffic vào và ra pod đều đi qua nó.
-- **Control plane (istiod)**: phân phối cấu hình và chứng chỉ ngắn hạn xuống từng sidecar.
-- **Data plane**: tập hợp các sidecar thực sự chuyển tiếp và áp chính sách.
-- **mTLS (mã hóa hai chiều)**: hai sidecar xác thực lẫn nhau bằng chứng chỉ, không cần code Java xử lý TLS.
-- **PERMISSIVE / STRICT**: cho phép kết nối không mã hóa / bắt buộc mã hóa mọi kết nối nội bộ.
-- **VirtualService**: quy tắc chuyển traffic (canary theo phần trăm hoặc theo header).
-- **Sidecar crash loop**: sidecar khởi động lại liên tục, pod không sẵn sàng nhận traffic.
-- **Headless service**: service Kubernetes không có IP duy nhất, mỗi pod có IP riêng.
+- **PeerAuthentication**: cấu hình mTLS mức mesh/namespace/workload ({{STRICT}}, {{PERMISSIVE}}, {{DISABLE}}).
+- **RequestAuthentication**: cách validate JWT (issuer, audiences, jwksUri) tại sidecar.
+- **AuthorizationPolicy**: chính sách cho/từ chối request ở L7 ({{request.auth.claims}}, {{request.headers}}, {{request.path}}, {{request.method}}).
+- **Principal (chủ thể)**: danh tính request sau authenticate ({{source.principal}} từ mTLS hoặc {{request.auth.principal}} từ JWT).
+- **SPIFFE ID**: định danh workload chuẩn, ví dụ {{spiffe://cluster.local/ns/prod/sa/order-service}}.
+- **mTLS rotation**: Istio CA cấp chứng chỉ ngắn hạn (mặc định 24h), sidecar tự reload.
+- **istiod revision**: phiên bản control plane ({{1-20-0}}, {{1-21-0}}), cho chạy nhiều revision song song.
 
-### Cơ chế sidecar từng bước
-1. Gọi service A: iptables hoặc eBPF trong pod A chuyển request sang sidecar Envoy của A.
-2. Sidecar A kết thúc mã hóa mTLS, kiểm tra chính sách, chọn service B (cân bằng tải), mã hóa gửi sang sidecar B.
-3. Sidecar B giải mã và chuyển tiếp tới ứng dụng B. Ứng dụng B không biết proxy tồn tại.
-4. Control plane istiod gửi cấu hình và chứng chỉ cho mỗi sidecar.
-5. Nếu sidecar B crash, ứng dụng B vẫn chạy nhưng không nhận traffic mới cho đến khi sidecar khởi động lại.
+### Bốn lớp cấu hình
 
-### Khi nào đáng cài với 15 service (danh sách kiểm tra)
-- Yêu cầu bảo mật: mọi kết nối nội bộ phải mã hóa và có danh tính, không thể sửa code Java → mTLS của mesh hữu ích.
-- Cần chuyển traffic canary chính xác theo header, cookie hoặc phần trăm.
-- Có nhiều ngôn ngữ (Java, Go, Node) không muốn thư viện resilience riêng cho mỗi ngôn ngữ.
-- Có đội SRE hoặc platform vận hành control plane, debug cấu hình proxy.
-Nếu không đủ điều kiện trên: Resilience4j trong code cộng NetworkPolicy lọc lưu lượng và Prometheus/Grafana là đủ.
+**1. PeerAuthentication (mTLS)**
+~~~yaml
+apiVersion: security.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: istio-system
+spec:
+  mtls:
+    mode: STRICT
+~~~
+- {{STRICT}}: mọi kết nối nội bộ phải mTLS.
+- {{PERMISSIVE}}: chấp nhận cả plaintext (dùng khi migration).
+- Workload-level override bằng {{selector.matchLabels}}.
 
-### Sidecar so với không sidecar (bảng)
-| Tiêu chí | Istio sidecar | Cilium eBPF không sidecar | Không mesh (Resilience4j + NetworkPolicy) |
-|---|---|---|---|
-| RAM thêm mỗi pod | 150–300 MB | khoảng 10 MB agent chạy trong kernel | 0 |
-| Độ trễ thêm | 1–3 ms mỗi nhảy | dưới 0,5 ms (kernel) | 0 |
-| Chính sách L7 (header, JWT) | Có | Hạn chế (cần Envoy riêng) | Không |
-| Vận hành | Control plane phức tạp | Kernel mới, eBPF khó debug | Đơn giản |
+**2. RequestAuthentication (JWT tại proxy)**
+~~~yaml
+apiVersion: security.istio.io/v1beta1
+kind: RequestAuthentication
+metadata:
+  name: jwt-validation
+  namespace: production
+spec:
+  selector:
+    matchLabels:
+      app: order-service
+  jwtRules:
+  - issuer: "https://keycloak.example.com/realms/prod"
+    audiences: ["order-api"]
+    jwksUri: "https://keycloak.example.com/realms/prod/protocol/openid-connect/certs"
+    forwardOriginalToken: true
+~~~
+- Sidecar validate JWT trước khi forward; app không cần validate lại.
+- {{forwardOriginalToken: true}} để app vẫn có token nếu cần claim.
 
-### Cái gì hay hỏng trong production
-1. **Sidecar crash loop hoặc khởi động chậm**: pod không sẵn sàng, progressDeadline exceeded, deployment bị treo. Cách tránh: đặt requests/limits cho sidecar, theo dõi trạng thái sidecar.
-2. **Headless service**: sidecar cần DNS chính xác; nếu pod đổi IP, sidecar cũ giữ kết nối cũ. Cách tránh: kiểm tra DNS và kết nối lâu dài.
-3. **Retry chồng chéo**: gateway retry 3, mesh retry 3, ứng dụng retry 3 = 27 lần gọi, biến sự cố nhỏ thành lớn. Cách tránh: retry chỉ ở một tầng.
-4. **Chuyển mTLS sang STRICT sớm**: workload không có sidecar (cron job, batch) bị từ chối kết nối. Cách tránh: PERMISSIVE trước, kiểm tra workload không có sidecar, mới STRICT.
-5. **Sidecar tranh tài nguyên với app Java**: đặt giới hạn tài nguyên cho sidecar, không để nó chiếm CPU/RAM của ứng dụng.
+**3. AuthorizationPolicy (RBAC L7)**
+~~~yaml
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: order-admin-only
+  namespace: production
+spec:
+  selector:
+    matchLabels:
+      app: order-service
+  rules:
+  - to:
+    - operation:
+        paths: ["/api/orders/*"]
+        methods: ["POST", "PUT", "DELETE"]
+    when:
+    - key: request.auth.claims[role]
+      values: ["admin"]
+    - key: source.principal
+      values: ["spiffe://cluster.local/ns/production/sa/order-service"]
+~~~
+- {{source.principal}}: SPIFFE ID của caller (từ mTLS).
+- {{request.auth.claims[...]}}: claim từ JWT đã validate.
+- Mặc định {{ALLOW}}; {{DENY}} ({{action: DENY}}) ưu tiên cao hơn.
 
-### Lộ trình áp dụng an toàn
-1. Đo cơ sở: độ trễ p99, RAM/CPU mỗi pod, chi phí cluster mỗi tháng.
-2. Thí điểm một namespace thí điểm (3–5 service), bật Istio PERMISSIVE hai tuần, đo chi phí thực (RAM, CPU, độ trễ thêm).
-3. Thử chuyển traffic canary 5 % bằng VirtualService.
-4. Chuyển mTLS sang STRICT sau khi quan sát một đến hai tuần và kiểm tra workload không có sidecar.
-5. Chuẩn hóa retry chỉ ở một tầng (không retry cùng lúc ở gateway và mesh).
-6. Mở rộng từng namespace, không triển khai toàn cụm một lần.
+**4. Certificate rotation**
+- Istio CA (istiod) cấp cert ngắn hạn (mặc định 24h).
+- Sidecar tự renew trước khi hết hạn (mặc định 50% TTL), không restart pod.
+- Xem cert: {{istioctl pc secret <pod> -n <ns> -o json}}.
+
+### Debug 403 (RBAC) khác 503 (upstream)
+| Mã | Nguyên nhân | Cách kiểm tra |
+|---|---|---|
+| **403** | AuthorizationPolicy {{DENY}} hoặc không khớp {{ALLOW}} | {{kubectl logs <pod> -c istio-proxy}} → RBAC: access denied |
+| **401** | JWT thiếu, hết hạn, sai issuer/audience | Log: JWT validation failed |
+| **503** | Upstream không sẵn sàng (endpoint không ready, circuit breaker) | Log: upstream connect error / no healthy upstream |
+| **504** | Timeout ({{connectTimeout}}, {{idleTimeout}}) | Log: upstream request timeout |
+
+Quy trình: {{istioctl analyze}} (kiểm tra config) → {{istioctl x authz check <pod> -n <ns>}} (mô phỏng request, xem policy nào khớp) → bật access log JSON qua resource {{Telemetry}}.
+
+### Nâng cấp control plane không downtime (revision)
+1. Cài revision mới song song: {{istioctl install --revision=1-21-0 -y}} (giữ {{1-20-0}}).
+2. Kiểm tra: {{istioctl verify-install --revision=1-21-0}}.
+3. Chuyển namespace canary: dán nhãn {{istio.io/rev=1-21-0}} cho 1-2 namespace ít rủi ro; sidecar restart nối vào istiod mới.
+4. Quan sát 1-2 tuần: p99, error rate, sidecar restart, cert rotation.
+5. Mở rộng dần theo batch 3-5 namespace.
+6. Rollback nhanh: gỡ nhãn → sidecar nối về revision cũ.
+7. Dọn dẹp revision cũ khi mọi namespace đã chuyển.
+
+### Pitfall thực tế trên production
+- **DENY không như mong đợi**: {{DENY}} ưu tiên cao hơn {{ALLOW}}; test bằng {{istioctl x authz check}} trước deploy.
+- **Double JWT validation** (mesh và app cùng validate) tốn CPU; mesh validate, app tin header.
+- **mTLS STRICT chặn workload không sidecar** (cronjob, VM); dùng {{PeerAuthentication}} workload-level {{PERMISSIVE}}.
+- **Sidecar memory leak khi config lớn**; dùng resource {{Sidecar}} giới hạn config push.
+- **Revision upgrade: sidecar không restart** nếu namespace không có nhãn {{istio.io/rev}}; luôn dán nhãn hoặc dùng {{istioctl tag set default}}.
 
 ### Ví dụ đời thực
-Nền tảng ngân hàng số có 15 service Java trên Kubernetes, lưu lượng 4.000 yêu cầu mỗi giây giờ cao điểm. Sau kiểm tra bảo mật, yêu cầu mã hóa mọi kết nối nội bộ. Thí điểm Istio namespace thanh toán (5 service): mTLS PERMISSIVE một tuần rồi STRICT, cấu hình timeout 800 ms và retry 1 lần chỉ cho lỗi kết nối. Kết quả: 100 % traffic nội bộ namespace được mã hóa hai chiều, độ trễ p99 từ 420 ms lên 438 ms (tăng 18 ms, khoảng 4 %), phát hiện 2 gọi không có timeout nhờ metric sidecar. Chi phí thêm: khoảng 300 MB RAM mỗi node cho sidecar, đội ops cần hai tuần học vận hành Istio. Nhóm không bật mesh toàn cụm ngay, mà mở rộng 3 namespace mỗi tháng và chỉ bật retry ở một tầng.
+Fintech 20 service (Java 15, Go 5) trên EKS, Istio 1.20. Yêu cầu zero-trust: mọi kết nối mTLS, JWT validate tại mesh, RBAC theo role. Cấu hình: mesh-wide {{PeerAuthentication STRICT}}, {{RequestAuthentication}} per-namespace (Keycloak), {{AuthorizationPolicy}} cho {{order-service}} gọi {{payment-service}} chỉ khi JWT có {{role=admin}} và đúng SPIFFE. Một deploy {{payment-service}} trả 403 cho {{order-service}}: {{istioctl x authz check}} cho thấy policy thiếu SPIFFE của service-account mới (đổi tên sa). Sửa policy, deploy lại. Nâng cấp 1.20 → 1.21: cài revision {{1-21-0}}, canary {{staging}} 2 tuần, {{production}} batch 4 namespace/tuần. Kết quả: 0 downtime, cert rotation 24h tự động, sidecar memory ổn định ~180 MB.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với mười lăm service Java, tôi không cài mesh vì 'có vẻ hiện đại'. Istio thêm sidecar mỗi pod, tốn khoảng 150–300 megabyte RAM, và phải vận hành control plane. Chỉ đáng cài khi cần mã hóa hai chiều mọi nơi không sửa code, chuyển traffic theo header, hoặc nhiều ngôn ngữ. Nếu chỉ Java, ít service, Resilience4j trong code cộng NetworkPolicy là đủ và rẻ hơn. Nếu cài, tôi làm theo lộ trình: thí điểm một namespace, bật mTLS chế độ cho phép trước để quan sát, chuẩn hóa retry chỉ ở một tầng để tránh chồng chéo, đo độ trễ và tài nguyên sidecar, rồi mới bắt buộc mã hóa và mở rộng từng namespace. Không bao giờ triển khai toàn cụm một lần. Kinh nghiệm: định kích cỡ tài nguyên và tự động co giãn trước khi nghĩ đến mesh; mesh là công cụ cho bảo mật zero-trust và chuyển traffic, không phải công cụ giảm chi phí."
+Zero-trust với Istio là bốn lớp: PeerAuthentication bật mTLS STRICT, RequestAuthentication validate JWT tại proxy, AuthorizationPolicy làm tường lửa L7 theo claim, header, path và SPIFFE principal, cộng cert rotation tự động. Debug: 403 là RBAC từ chối, xem log istio-proxy và dùng istioctl x authz check để mô phỏng request; 503 là upstream không sẵn sàng, xem no healthy upstream; 401 là JWT sai. Nâng cấp control plane không downtime bằng revision: cài istiod mới song song, dán nhãn namespace canary, quan sát, mở rộng dần, rollback bằng gỡ nhãn. Pitfall: DENY ưu tiên cao hơn ALLOW, double JWT validation tốn CPU, workload không sidecar bị STRICT chặn, sidecar memory leak khi config lớn. Kinh nghiệm: luôn istioctl analyze trước khi deploy policy, bật access log JSON để audit, và dùng Sidecar resource giới hạn config push.
 
-  > Senior tip: Mesh xứng đáng khi chi phí không mesh (sự cố mã hóa theo tay, chuyển traffic thủ công gây downtime, debug tracing khó) vượt chi phí sidecar mỗi tháng. Hãy viết ra con số: sự cố mỗi tháng, giờ debug — so với chi phí sidecar mỗi tháng. Không con số thì không cài.
-`,
-
+> Senior tip: AuthorizationPolicy là tường lửa L7 — viết deny-by-default (mặc định chặn, chỉ mở rule cụ thể) và test bằng istioctl x authz check trước khi deploy. Đừng tin cảm giác, hãy mô phỏng request. Nâng cấp revision-based để rollback chỉ bằng một nhãn.`,
   follow: [
-    'Sidecar crash loop làm pod không sẵn sàng, bạn xử lý ra sao và đặt giới hạn tài nguyên sidecar như thế nào?',
-    'Khi gateway, mesh và ứng dụng đều cấu hình retry, bạn thiết lập retry budget ra sao để tránh chồng chéo?',
-    'mTLS STRICT làm hỏng cron job không có sidecar, bạn chuyển từ PERMISSIVE sang STRICT an toàn thế nào?'
+    'AuthorizationPolicy: khi một request khớp cả ALLOW lẫn DENY, kết quả cuối là gì, và khi nào nên dùng DENY thay vì chỉ không có ALLOW?',
+    'mTLS rotation: sidecar reload cert không restart pod ra sao, và khi Istio CA down mà cert sắp hết hạn thì sidecar xử lý thế nào?',
+    'Multi-cluster Istio: service ở cluster 1 gọi service ở cluster 2, mTLS và AuthorizationPolicy hoạt động xuyên cluster ra sao?'
   ],
-  tags: ['Istio', 'service mesh', 'sidecar', 'mTLS', 'canary', 'sidecar-less', 'van hanh'],
+  tags: ['Istio', 'zero-trust', 'mTLS', 'PeerAuthentication', 'AuthorizationPolicy', 'RequestAuthentication', 'JWT', 'RBAC', 'cert rotation', 'revision upgrade'],
   refs: [
-    { type: 'doc', title: 'Istio documentation', url: 'https://istio.io/latest/docs/' }
+    { type: 'doc', title: 'Istio Security Best Practices', url: 'https://istio.io/latest/docs/ops/best-practices/security/' },
+    { type: 'doc', title: 'Istio Authorization Policy', url: 'https://istio.io/latest/docs/reference/config/security/authorization-policy/' }
   ]
 },
 {
   id: 'microservices-140',
   topic: 'microservices',
   level: 'senior',
-  q: 'Hệ thống Spring Boot 3 có nhiều service gọi nhau qua HTTP và Kafka. Bạn thiết lập OpenTelemetry và Micrometer Tracing thế nào để trace không bị gãy ở ranh giới bất đồng bộ (header Kafka, @Async, thread pool), và dùng tail-based sampling để giữ trace lỗi và latency cao mà không tốn quá nhiều storage?',
-  a: `**Tóm tắt:** Distributed tracing gắn mã định danh duy nhất (traceId) theo một yêu cầu khi đi qua nhiều service; mỗi bước là một span, các span cùng một trace được nối bằng trace context (traceId, spanId, parentSpanId). Trace hay bị gãy ở ranh giới bất đồng bộ: header Kafka không mang context, @Async hoặc thread pool tự tạo mất span cha, batch listener của Spring Kafka tạo span mới cho mỗi lô. Sửa bằng truyền traceparent qua header Kafka, decorator executor để truyền context, đặt correlationId vào payload làm dự phòng, và tail-based sampling giữ trace lỗi.
+  q: 'Danh mục sản phẩm của bạn đọc nhiều ghi ít. p99 tăng vọt khi **cache miss hàng loạt (stampede)** và khi một key nóng hết hạn. Bạn so sánh **cache-aside, write-through, write-behind**, thiết kế **multi-tier (Caffeine L1 + Redis L2)**, chống **cache stampede** (single-flight, TTL jitter, logical expiry) và xử lý **cache invalidation** khi dữ liệu đổi ở service khác?',
+  a: `**Tóm tắt:** Cache-aside (lazy) đọc cache trước, miss thì đọc DB rồi ghi cache; đơn giản nhưng miss đầu tiên đắt và dễ stampede. Write-through ghi đồng thời cache và DB; nhất quán hơn nhưng mỗi ghi chậm hơn. Write-behind ghi cache trước rồi đẩy DB sau; nhanh nhưng có thể mất dữ liệu nếu cache chết. Multi-tier dùng Caffeine (L1 trong JVM, nanosecond) + Redis (L2 dùng chung). Chống stampede bằng single-flight (chỉ một luồng tải, các luồng chờ), TTL jitter (rải hạn) và logical expiry (trả giá trị cũ, làm mới ngầm). Invalidation khi service khác đổi dữ liệu: dùng event (Kafka) hoặc version key.
 
 ### Hiểu nhanh
-Hàng hóa đi qua mười kho, mỗi kho dán tem mã vận đơn trên bao-hàng. Nếu một kho quên dán tem, quản kho không biết hàng đã đi đường nào. Tracing giống việc dán tem traceId trên mỗi yêu cầu, mỗi kho (service) ghi lại khi nhận và khi chuyển tiếp.
+Một quán cà phê đông khách gọi cùng một món (key nóng). Nếu món hết (cache miss) mà cả trăm khách cùng chạy xuống bếp (DB) thì bếp kẹt (stampede). Single-flight giống chỉ cử một người xuống bếp, cả quán chờ người đó. TTL jitter giống mỗi bàn hết hạn lệch nhau vài giây để không cùng lúc dồn xuống bếp.
 
 ### Thuật ngữ
-- **Trace**: toàn bộ hành trình một yêu cầu qua nhiều service.
-- **Span**: một bước trong trace (gọi HTTP, xử lý Kafka, truy vấn cơ sở dữ liệu).
-- **traceId / spanId / parentSpanId**: mã yêu cầu, mã bước, mã bước cha.
-- **Trace context**: tập traceId, spanId, parentSpanId được truyền qua header.
-- **traceparent**: header chuẩn W3C mang trace context qua HTTP.
-- **Propagator**: cơ chế đọc và ghi trace context vào header.
-- **OpenTelemetry Java agent**: proxy tự động instrument code (không cần sửa code nhiều).
-- **Micrometer Tracing**: tạo span trong Spring Boot, xuất ra theo định dạng OTLP.
-- **Orphan span**: span không có cha, trace bị gãy.
-- **Correlation ID**: mã nghiệp vụ (orderId) ghi vào payload để nối log khi trace gãy.
-- **Tail-based sampling**: quyết định giữ trace sau khi thấy toàn bộ trace (lỗi hoặc latency cao giữ 100 %).
+- **Cache-aside**: ứng dụng đọc/ghi cache, miss thì tự nạp từ DB.
+- **Write-through**: ghi qua cache, cache đồng bộ ghi DB.
+- **Write-behind (write-back)**: ghi cache trước, batch đẩy DB sau.
+- **Stampede**: nhiều request cùng miss một key nóng, cùng đập DB.
+- **Single-flight**: gộp nhiều lời gọi cùng key thành một lần tải.
+- **TTL jitter**: thêm nhiễu ngẫu nhiên vào thời hạn để tránh hết hạn đồng loạt.
+- **Logical expiry**: coi dữ liệu là "cũ" nhưng vẫn trả, làm mới ngầm.
+- **Invalidation**: xoá/đổi cache khi dữ liệu gốc thay đổi.
 
-### Cơ chế truyền context qua HTTP và Kafka
-1. HTTP: client đã instrument (RestTemplate hoặc WebClient) tự chèn header traceparent; service nhận đọc header và tạo span con với parentSpanId.
-2. Kafka: producer ghi trace context vào record header (traceparent) khi publish; consumer đọc header và tạo span tiếp tục. Nếu không truyền, luồng bất đồng bộ bị gãy thành các trace riêng lẻ.
-3. @Async và thread pool: executor không truyền context → span mới không có cha; dùng ContextPropagatingTaskDecorator hoặc ContextSnapshot.wrap().
-4. Reactor WebFlux: dùng contextWrite đặt Span vào Reactor Context, không đọc ThreadLocal.
+### Ba chiến lược ghi
+1. **Cache-aside**: đọc {{get(key)}} → miss → đọc DB → {{set(key, value, ttl)}}. Dễ, nhưng miss đầu đắt.
+2. **Write-through**: {{put}} ghi DB và cache cùng lúc; đọc luôn nhất quán, ghi chậm hơn.
+3. **Write-behind**: {{put}} chỉ ghi cache, một worker đẩy DB theo lô; nhanh, nhưng cache chết là mất.
 
-### Vị trí trace hay gãy và cách sửa
-| Vị trí | Nguyên nhân gãy | Cách sửa |
-|---|---|---|
-| Kafka producer không ghi header | client chưa instrument | KafkaTemplate đã instrument tự động; client thủ công phải thêm header traceparent |
-| Kafka consumer | không đọc header | cấu hình OTel Kafka instrumentation, đọc traceparent từ record header |
-| @Async và thread pool tự tạo | context không theo thread | ContextPropagatingTaskDecorator hoặc ContextSnapshot.wrap() |
-| Batch listener Spring Kafka | một span cho cả lô, mất cha trên mỗi bản ghi | xử lý từng bản ghi và tạo span con, hoặc dùng correlationId |
-| Reactor tự tạo Mono/Flux | quên contextWrite | luôn .contextWrite(Context.of(Span.class, Span.current())) ở biên bất đồng bộ |
+### Multi-tier L1 + L2
+- L1 Caffeine trong mỗi JVM: cực nhanh, nhưng mỗi instance một bản → dễ lệch.
+- L2 Redis: dùng chung, chậm hơn L1 nhưng nhất quán giữa các instance.
+- Đọc: L1 → L2 → DB; ghi: cập nhật L2 và phát event xoá L1 các instance.
 
-**Correlation ID dự phòng:** nếu header traceparent bị mất, mỗi event mang orderId; log in traceId và orderId vào MDC để nối log với trace.
+### Chống stampede
+- **Single-flight**: khoá theo key, chỉ một luồng tải DB, các luồng khác chờ kết quả.
+- **TTL jitter**: {{ttl = base + random(0, jitter)}} để key không hết hạn cùng lúc.
+- **Logical expiry**: trả giá trị cũ ngay, trigger làm mới nền; không ai phải chờ.
 
-**Sampling:** head-based quyết định ngay ở đầu (ví dụ 10 %); tail-based buffer span ở collector, giữ 100 % trace có lỗi hoặc latency cao, còn lại 10 %. Cần collector hỗ trợ tail_sampling (OTel Collector). Trade-off: tail-based cần bộ nhớ lớn hơn nhưng giữ trace 'đáng tiền'.
-
+### Ví dụ code (Caffeine + single-flight)
 ~~~java
-// Producer (KafkaTemplate đã instrument: header traceparent tự động ghi)
-kafkaTemplate.send("order.created", orderId, event);
-// Consumer thủ công: đọc header và nối span
-for (var header : record.headers()) {
-    if ("traceparent".equals(header.key())) {
-        var context = propagator.extract(Context.current(), new String(header.value()), getter);
-        var span = tracer.spanBuilder("consume-order").setParent(context).startSpan();
-    }
+// L1: Caffeine; single-flight bằng computeIfAbsent theo key
+LoadingCache<String, Product> l1 = Caffeine.newBuilder()
+    .maximumSize(10_000).expireAfterWrite(Duration.ofMinutes(5)).build();
+Product get(String id) {
+  return l1.get(id, k -> l2.getOrLoad(k));   // chỉ 1 luồng tải, còn lại chờ
 }
+// TTL jitter khi set L2: base 300s + random 0..60s
 ~~~
 
-~~~seq
-title: Trace context qua HTTP và Kafka
-actors: Client | Order API | Kafka | Payment Worker
-Client -> Order API: POST /orders (traceparent)
-Order API -> Kafka: publish, thêm header traceparent
-Kafka --> Payment Worker: consume, đọc header traceparent
-Payment Worker -> Payment Worker: tạo span con
-~~~
+### Bảng trade-off
+| Tiêu chí | Cache-aside | Write-through | Write-behind |
+|---|---|---|---|
+| Độ trễ đọc | Thấp (sau miss đầu) | Thấp | Thấp nhất |
+| Độ trễ ghi | Thấp | Trung bình | Thấp |
+| Nhất quán | Yếu | Mạnh | Trung bình |
+| Rủi ro mất dữ liệu | Không | Không | Có (cache chết) |
+| Độ phức tạp | Thấp | Trung bình | Cao |
+
+### Pitfall thực tế trên production
+- **Stampede key nóng**: một key hết hạn, hàng nghìn request đập DB; dùng single-flight + logical expiry.
+- **Hết hạn đồng loạt**: nhiều key cùng TTL, cùng lúc miss; thêm jitter.
+- **L1 lệch giữa instance**: mỗi JVM một bản; khi ghi phải xoá L1 mọi instance qua event.
+- **Invalidation quên**: service A đổi giá, cache còn giá cũ; phát event Kafka để xoá.
+- **Write-behind mất dữ liệu**: cache/pod chết trước khi đẩy DB; bật AOF/khôi phục, theo dõi hàng đợi.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán có 4 nhảy (gateway → payment → Kafka topic fraud → fraud-service → core-banking). Trước trace gãy ở Kafka consumer: fraud-service tạo trace riêng, không liên kết với payment. Khách báo thanh toán mất 5,2 giây, đội grep log 30 phút. Sau bật OTel, truyền traceparent qua HTTP và Kafka header, decorator @Async, tail-based sampling (giữ 100 % lỗi và yêu cầu > 2 giây, còn lại 10 %): trace liên tục từ gateway tới fraud-service, MDC in traceId. Một tối p99 tăng 5 giây: truy vấn trace chậm thấy span fraud.rules chiếm 3,8 giây do quy tắc gian lận gọi API bên ngoài chậm. Tăng pool fraud-service 8 lên 24, đặt queue capacity 100; p99 về 900 ms. Thời gian điều tra từ 30 phút xuống 3 phút.
+Một sàn thương mại, danh mục 2 triệu SKU, đọc 50.000 request/giây. Trước: chỉ Redis, một SKU hot hết hạn làm 8.000 request dồn DB, DB quá tải 2 giây, p99 tăng 400 ms → 3,2 giây. Sau: L1 Caffeine (TTL 5 phút) + L2 Redis, single-flight theo key, TTL jitter 0-60 giây, logical expiry cho key nóng. Khi giá đổi ở pricing-service, phát event Kafka {{price.changed}} để xoá L1 mọi instance và cập nhật L2. Kết quả: miss key nóng chỉ còn 1 lần tải DB, p99 về 420 ms, DB giảm 70% tải đọc. Chi phí: thêm Redis L2 và một topic invalidation, xử lý L1 lệch.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tracing gắn mã traceId theo yêu cầu đi qua nhiều service; mỗi bước tạo span có spanId và parentSpanId nên backend nối thành cây thời gian. Tôi truyền trace context qua header HTTP traceparent và qua header của bản ghi Kafka, vì luồng bất đồng bộ không truyền thì trace gãy thành các mảnh riêng lẻ. Ở @Async và thread pool tự tạo, tôi dùng decorator để truyền context; trong Reactor, luôn contextWrite Span vào Reactor Context. Nếu header bị mất, tôi đặt correlationId (orderId) vào payload và in traceId vào log MDC để nối log với trace. Về sampling, tôi không giữ 100 % ở lưu lượng lớn mà dùng head-based kết hợp tail-based giữ trace lỗi và yêu cầu chậm. Khi điều tra, tôi lọc trace chậm, nhìn span nào chiếm thời gian, rồi khoan xuống dịch vụ chậm. Lưu ý: kiểm tra header traceparent trong bản ghi Kafka và đảm bảo mọi executor đều truyền context; thiếu một mắt xích là trace gãy đúng lúc cần điều tra nhất."
+Tôi chọn cache-aside cho đọc nhiều ghi ít vì đơn giản, nhưng phải chống stampede: single-flight để chỉ một luồng tải DB khi miss, TTL jitter để key không hết hạn đồng loạt, và logical expiry để trả giá trị cũ rồi làm mới ngầm. Tôi dùng multi-tier: Caffeine L1 trong JVM cho tốc độ, Redis L2 dùng chung cho nhất quán giữa các instance. Khi dữ liệu đổi ở service khác, tôi phát event Kafka để xoá L1 mọi instance và cập nhật L2, vì L1 mỗi JVM một bản nên dễ lệch. Về chiến lược ghi, write-through khi cần nhất quán, write-behind khi cần throughput cao và chấp nhận rủi ro. Tôi không dùng write-behind cho dữ liệu tài chính vì cache chết là mất. Kinh nghiệm: key nóng là nguồn sự cố số một, single-flight và logical expiry gần như bắt buộc; luôn có invalidation qua event, đừng dựa vào TTL.
 
-  > Senior tip: Kiểm tra header traceparent trong bản ghi Kafka bằng consumer thủ công và đảm bảo mọi executor (bao gồm @Async và thread pool tự tạo) đều truyền context; thiếu một mắt xích là trace bị gãy đúng lúc cần điều tra nhất. Theo dõi chi phí sampling bằng dữ liệu thật trước khi hạ tỷ lệ giữ trace.
-`,
-
+> Senior tip: Cache miss hàng loạt là bài toán concurrency, không phải "thêm cache là xong". Single-flight, TTL jitter và logical expiry là bộ ba chống stampede. Với L1 nhiều instance, invalidation qua event là bắt buộc; đừng tin TTL.`,
   follow: [
-    'Head-based và tail-based sampling khác nhau thế nào, và tail-based cần thành phần nào trong pipeline thu thập?',
-    'Làm sao để trace không bị gãy khi xử lý bất đồng bộ với @Async, thread pool riêng hoặc consumer Kafka?',
-    'Bạn liên kết trace với log và metric (ba trụ cột) như thế nào để khoan từ alert xuống nguyên nhân gốc?'
+    'Single-flight: nếu luồng tải DB ném lỗi, các luồng đang chờ nhận gì, và làm sao tránh tất cả cùng thử lại (retry stampede)?',
+    'Logical expiry: giá trị cũ được trả trong bao lâu, và làm sao đảm bảo chỉ một tiến trình làm mới (không phải mọi request đều trigger)?',
+    'Invalidation qua Kafka: event price.changed đến chậm hoặc mất, cache lệch trong bao lâu, và bạn đo/đảm bảo SLA xoá cache thế nào?'
   ],
-  tags: ['opentelemetry', 'micrometer tracing', 'spring boot 3', 'Kafka', 'trace context', 'tail-based sampling'],
+  tags: ['cache', 'cache-aside', 'write-through', 'write-behind', 'stampede', 'single-flight', 'Caffeine', 'Redis', 'invalidation'],
   refs: [
-    { type: 'doc', title: 'OpenTelemetry documentation', url: 'https://opentelemetry.io/docs/' }
+    { type: 'doc', title: 'Caffeine (GitHub)', url: 'https://github.com/ben-manes/caffeine' },
+    { type: 'doc', title: 'Redis Documentation', url: 'https://redis.io/docs/latest/' }
   ]
 },
 {

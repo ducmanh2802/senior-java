@@ -1,6 +1,6 @@
 # T3189 — Khác hoá câu hỏi trùng trong q-microservices.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-microservices.js`
 
@@ -29,3 +29,13 @@ Chuẩn đáp án (AGENTS.md mục 6): `**Tóm tắt:**` (1–2 câu) → các m
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
+- Đã viết lại 5 câu (giữ nguyên id, không xoá mục nào): microservices-135, -137, -138, -139, -140. Mỗi câu đổi sang góc hỏi khác hẳn, không trùng các câu khác trong file:
+  - 135 (senior): gRPC/protobuf + HTTP/2 cho giao tiếp nội bộ (deadline, streaming, schema evolution).
+  - 137 (senior): phân trang offset/limit vs keyset/cursor (cursor opaque, tie-breaker).
+  - 138 (senior): GraphQL BFF (resolver, N+1, DataLoader, persisted queries, query cost).
+  - 139 (lead): Istio zero-trust L7 (PeerAuthentication/RequestAuthentication/AuthorizationPolicy/cert rotation/revision upgrade).
+  - 140 (senior): chiến lược cache (cache-aside/write-through/write-behind, multi-tier Caffeine+Redis, chống stampede, invalidation).
+- Lần chạy trước bị gián đoạn đã làm hỏng file (trùng id 139, mất 136, lỗi backtick ở 138/140, 135 trùng 141). Đã reset file về HEAD rồi làm lại sạch 5 câu; `qtool added ... HEAD` xác nhận chỉ 5 id trên thay đổi, id 136 và 141 giữ nguyên.
+- Kiểm tra: `node --check` OK; `node scripts/qtool.js check js/data/q-microservices.js ...` → OK cho file này (các lỗi validate còn lại nằm ở file của task khác: labs-gc.js, lessons-testing/devops/autotest — không thuộc quyền sửa).
+- Đã chạy `node scripts/build-light-index.js`. Không commit.
+Reviewed-by: kilo (T3189R)
