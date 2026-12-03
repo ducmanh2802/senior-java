@@ -9069,5 +9069,438 @@ class PaymentFlow {
   ],
   related: ['microservices-006', 'microservices-028', 'microservices-030', 'microservices-036'],
   tags: ['idempotency', 'payment', 'transactionId', 'webhook', 'race condition', 'out-of-order', 'payment gateway']
+},
+{
+  id: 'lesson-microservices-039', track: 'microservices', order: 39,
+  title: 'Windowing theo event-time: tumbling window, grace period và suppress untilWindowCloses', level: 'senior', minutes: 40,
+  goals: [
+    'Phân biệt event-time (thời điểm sự kiện xảy ra ở nguồn) với processing-time (lúc máy chủ nhận) và vì sao gộp theo event-time tái lập được',
+    'Tính windowStart/windowEnd của tumbling window canh theo epoch và vì sao grace period tránh mất sự kiện đến muộn',
+    'Hiểu stream-time đơn điệu và điều kiện phát kết quả khi stream-time vượt end + grace (giống suppress untilWindowCloses)'
+  ],
+  body: `**Tóm tắt:** Windowing là chia dòng sự kiện thành các cửa sổ thời gian để gộp (đếm, cộng, trung bình). Theo **event-time** (thời điểm sự kiện thực sự xảy ra, do nguồn ghi, khác với **processing-time** là lúc máy chủ nhận được), các sự kiện bị đảo thứ tự vì mạng và retry vẫn được xếp đúng cửa sổ. **Tumbling window** là cửa sổ cố định, không chồng lấn (mỗi sự kiện thuộc đúng một cửa sổ). **Grace period** (khoảng ân hạn) cho phép nhận thêm sự kiện đến muộn. Kết quả một cửa sổ chỉ được phát khi **stream-time** (đồng hồ tiến độ của luồng, cho biết đã đọc tới đâu) vượt quá {{end + grace}} — đúng ý tưởng {{suppress untilWindowCloses}} của Kafka Streams.
+
+### Vì sao phải phân biệt event-time và processing-time
+**Ví dụ đời thường:** Một trạm đo nước gửi số liệu mỗi phút. Đồng hồ trạm và đồng hồ máy chủ lệch nhau, gói tin còn bị kẹt mạng 2 giây. Nếu máy chủ gộp theo lúc *nhận được*, một chỉ số của phút 10:00 nhưng đến lúc 10:00:02 sẽ bị tính sang phút 10:01 — sai doanh thu. Vì vậy hệ thống thật gộp theo **event-time**: dấu thời gian do trạm gắn, không phải lúc server nhận.
+
+Sự kiện đến **ngược thứ tự (out-of-order)** là chuyện bình thường: producer retry, nhiều partition, mạng chập chờn. Windowing theo event-time phải chịu được điều đó.
+
+### Tumbling window: công thức và ví dụ
+Cửa sổ tumbling dài {{windowMs}} được canh theo mốc epoch (0h 1/1/1970). Với sự kiện tại {{eventTime}}:
+
+{{windowStart = floor(eventTime / windowMs) * windowMs}}
+{{windowEnd = windowStart + windowMs}}
+
+Ví dụ {{windowMs = 60000}} (1 phút), sự kiện tại {{t = 1000}} (giây thứ 1):
+- {{floor(1000 / 60000) = 0}} → {{windowStart = 0}}, {{windowEnd = 60000}}.
+- Sự kiện tại {{t = 59000}} vẫn thuộc cửa sổ [0, 60000).
+- Sự kiện tại {{t = 61000}} → {{floor(61000 / 60000) = 1}} → cửa sổ [60000, 120000).
+
+~~~text
+Cửa sổ tumbling 1 phút (không chồng lấn)
+[0 .......... 60000) [60000 ...... 120000) [120000 ..... 180000)
+   ↑ 1000, 59000      ↑ 61000              ↑ 130000
+   cùng cửa sổ 0      cửa sổ 1             cửa sổ 2
+~~~
+
+### Grace period và suppression: vì sao không phát ngay
+Nếu phát kết quả ngay khi cửa sổ đóng, một sự kiện đến muộn 1 giây sẽ không kịp vào — kết quả sai vĩnh viễn. Giải pháp: giữ cửa sổ thêm {{graceMs}} rồi mới phát. Trong khoảng ân hạn, sự kiện muộn vẫn được cộng. Hết grace mà sự kiện mới tới thì **bỏ (drop)** và thường ghi vào side-output để rà soát.
+
+Điều kiện phát (giống suppress untilWindowCloses): khi {{streamTime > windowEnd + graceMs}}. Tại {{streamTime == windowEnd + graceMs}} vẫn **chưa** phát (chờ thêm 1 đơn vị). Đây là lý do bài tập dùng mốc 70000 chưa phát, 70001 mới phát.
+
+### Stream-time là gì
+**Stream-time** là mức tiến độ chung của luồng: max event-time đã thấy (thực tế thường trừ watermark). Nó **không bao giờ lùi**. Mọi quyết định "cửa sổ đã đóng chưa", "sự kiện có quá muộn không" đều dựa trên stream-time, không dựa trên đồng hồ treo tường, để kết quả tái lập được khi replay.
+
+### Cơ chế trong bài tập
+- {{process(key, eventTime, value)}}: tính cửa sổ; nếu {{streamTime > windowEnd + grace}} thì trả về false (quá muộn); ngược lại cộng vào bộ đếm [count, sum] của (key, cửa sổ).
+- {{advanceStreamTime(t)}}: cập nhật stream-time (không lùi); mọi cửa sổ có {{streamTime > end + grace}} thì phát {{WindowResult}} và xoá khỏi bộ nhớ; sắp xếp kết quả theo windowStart rồi key để tất định.
+
+### Lỗi hay gặp trên production
+- **Gộp theo processing-time**: kết quả đổi theo tốc độ mạng, không tái lập.
+- **Không có grace**: mất sự kiện đến muộn, số liệu lệch.
+- **Grace quá dài**: bộ nhớ phình vì phải giữ nhiều cửa sổ đang mở; phải cân bằng theo SLA.
+- **Quên stream-time đơn điệu**: đồng hồ lùi làm cửa sổ "mở lại" và phát trùng.
+- **Không xử lý sự kiện quá muộn**: hoặc ném lỗi làm dừng luồng, hoặc âm thầm bỏ; nên ghi side-output.
+
+### Ví dụ đời thực
+**Bối cảnh:** Hệ thống đếm giao dịch mỗi phút cho 2 triệu thẻ, partition key = cardId.
+**Triệu chứng:** Tổng cuối ngày lệch 0,3% so với cổng thanh toán; cửa sổ phút 10:00 thỉnh thoảng thiếu vài giao dịch.
+**Điều tra:** Gộp theo processing-time và không có grace; giao dịch retry đến sau 1–2 giây bị tính sang phút sau.
+**Xử lý:** Chuyển sang event-time, tumbling 1 phút, grace 10 giây, stream-time đơn điệu; sự kiện muộn quá 10s ghi side-output.
+**Kết quả:** Lệch về 0; side-output khoảng 0,01% để đối soát.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi gộp theo event-time chứ không theo processing-time, vì event-time cho kết quả tái lập được khi replay và không phụ thuộc tốc độ mạng. Tôi dùng tumbling window canh theo epoch, mỗi sự kiện thuộc đúng một cửa sổ. Để chịu out-of-order, tôi đặt grace period; trong grace tôi vẫn cộng sự kiện muộn, hết grace thì drop và ghi side-output. Một cửa sổ chỉ phát khi stream-time vượt end cộng grace, giống suppress untilWindowCloses, nên tôi không phát kết quả sớm rồi phải đính chính. Stream-time tôi giữ đơn điệu để replay không phát trùng. Đánh đổi là độ trễ tăng đúng bằng grace và bộ nhớ tăng theo số cửa sổ đang mở, nên tôi chỉnh grace theo SLA dữ liệu.
+
+> Senior tip: Đo phân vị 99 của độ trễ sự kiện (event-time trừ ingest-time) rồi đặt grace = p99 cộng biên an toàn; đặt grace bằng "cảm giác" là nguyên nhân phổ biến nhất của lệch số liệu.
+
+### Liên hệ phỏng vấn
+- **Hỏi:** event-time khác processing-time thế nào? **Trả lời ngắn:** event-time là lúc sự kiện xảy ra ở nguồn, processing-time là lúc máy nhận; gộp theo event-time tái lập được.
+- **Hỏi:** grace period để làm gì? **Trả lời ngắn:** nhận sự kiện đến muộn trong biên độ, tránh mất; hết grace thì drop vào side-output.
+- **Hỏi:** vì sao chỉ phát khi stream-time vượt end + grace? **Trả lời ngắn:** để không phát sớm rồi đính chính; giống suppress untilWindowCloses.
+`,
+  exercises: [{
+    title: 'WindowAggregator: tumbling window theo event-time + grace + suppress untilWindowCloses',
+    prompt: `Cài {{WindowAggregator}} mô phỏng windowing theo event-time.
+
+Constructor {{WindowAggregator(long windowMs, long graceMs)}}.
+
+{{boolean process(String key, long eventTime, double value)}}:
+- Tính {{windowStart = floor(eventTime / windowMs) * windowMs}}, {{windowEnd = windowStart + windowMs}}.
+- Nếu {{streamTime}} đã đặt và {{streamTime > windowEnd + graceMs}} → trả về false (sự kiện quá muộn, bỏ).
+- Ngược lại cộng value vào bộ đếm (count, sum) của (key, windowStart); trả về true.
+
+{{List<WindowResult> advanceStreamTime(long t)}}:
+- Cập nhật {{streamTime = max(streamTime, t)}} (không lùi).
+- Mọi cửa sổ có {{streamTime > windowEnd + graceMs}} → tạo {{WindowResult(key, windowStart, count, sum)}}, xoá khỏi bộ nhớ.
+- Trả về danh sách đã sắp theo windowStart rồi key.
+
+{{WindowResult}} đã cho sẵn với các field {{key, windowStart, count, sum}}. Dùng {{long}} cho count, {{double}} cho sum. Không dùng thư viện ngoài.`,
+    starter: `class WindowResult {
+    final String key;
+    final long windowStart;
+    final long count;
+    final double sum;
+    WindowResult(String key, long windowStart, long count, double sum) {
+        this.key = key;
+        this.windowStart = windowStart;
+        this.count = count;
+        this.sum = sum;
+    }
+    public String toString() {
+        return key + "@" + windowStart + " n=" + count + " sum=" + sum;
+    }
+}
+
+class WindowAggregator {
+    private final long windowMs;
+    private final long graceMs;
+    private long streamTime = Long.MIN_VALUE;
+    private final Map<String, Map<Long, double[]>> acc = new HashMap<>();
+
+    WindowAggregator(long windowMs, long graceMs) {
+        this.windowMs = windowMs;
+        this.graceMs = graceMs;
+    }
+
+    boolean process(String key, long eventTime, double value) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<WindowResult> advanceStreamTime(long t) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        WindowAggregator a = new WindowAggregator(60000, 10000);
+        a.process("A", 1000, 5);
+        a.process("A", 2000, 7);
+        a.process("A", 59000, 1);
+        List<WindowResult> r = a.advanceStreamTime(70001);
+        check("aggregates tumbling window", r.size() == 1 && r.get(0).count == 3 && r.get(0).sum == 13.0 && r.get(0).windowStart == 0 && "A".equals(r.get(0).key), "got " + r);
+
+        WindowAggregator b = new WindowAggregator(60000, 10000);
+        b.process("B", 1000, 10);
+        List<WindowResult> r1 = b.advanceStreamTime(70000);
+        List<WindowResult> r2 = b.advanceStreamTime(70001);
+        check("suppresses until grace elapses", r1.isEmpty() && r2.size() == 1 && r2.get(0).count == 1 && r2.get(0).sum == 10.0, "r1=" + r1 + " r2=" + r2);
+
+        WindowAggregator c = new WindowAggregator(60000, 10000);
+        c.process("C", 1000, 4);
+        List<WindowResult> rc = c.advanceStreamTime(70001);
+        boolean lateDropped = !c.process("C", 2000, 100);
+        List<WindowResult> rc2 = c.advanceStreamTime(80000);
+        check("drops event later than grace", rc.size() == 1 && lateDropped && rc2.isEmpty(), "rc=" + rc + " lateDropped=" + lateDropped + " rc2=" + rc2);
+
+        WindowAggregator d = new WindowAggregator(60000, 10000);
+        d.process("D", 5000, 2);
+        d.advanceStreamTime(65000);
+        boolean accepted = d.process("D", 1000, 3);
+        List<WindowResult> rd = d.advanceStreamTime(70001);
+        check("out-of-order within grace counted", accepted && rd.size() == 1 && rd.get(0).count == 2 && rd.get(0).sum == 5.0, "accepted=" + accepted + " rd=" + rd);
+
+        WindowAggregator e = new WindowAggregator(60000, 10000);
+        e.process("E", 1000, 1);
+        e.process("E", 61000, 2);
+        List<WindowResult> re = e.advanceStreamTime(130001);
+        boolean two = re.size() == 2 && re.get(0).windowStart == 0 && re.get(0).sum == 1.0 && re.get(1).windowStart == 60000 && re.get(1).sum == 2.0;
+        check("multiple windows separate", two, "re=" + re);
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `class WindowResult {
+    final String key;
+    final long windowStart;
+    final long count;
+    final double sum;
+    WindowResult(String key, long windowStart, long count, double sum) {
+        this.key = key;
+        this.windowStart = windowStart;
+        this.count = count;
+        this.sum = sum;
+    }
+    public String toString() {
+        return key + "@" + windowStart + " n=" + count + " sum=" + sum;
+    }
+}
+
+class WindowAggregator {
+    private final long windowMs;
+    private final long graceMs;
+    private long streamTime = Long.MIN_VALUE;
+    private final Map<String, Map<Long, double[]>> acc = new HashMap<>();
+
+    WindowAggregator(long windowMs, long graceMs) {
+        this.windowMs = windowMs;
+        this.graceMs = graceMs;
+    }
+
+    static long floorDiv(long a, long b) {
+        long q = a / b;
+        if ((a % b != 0) && ((a < 0) != (b < 0))) q--;
+        return q;
+    }
+
+    boolean process(String key, long eventTime, double value) {
+        long ws = floorDiv(eventTime, windowMs) * windowMs;
+        long we = ws + windowMs;
+        if (streamTime != Long.MIN_VALUE && streamTime > we + graceMs) {
+            return false;   // cửa sổ đã đóng: sự kiện quá muộn
+        }
+        Map<Long, double[]> byWin = acc.computeIfAbsent(key, k -> new HashMap<>());
+        double[] a = byWin.computeIfAbsent(ws, x -> new double[] { 0, 0 });
+        a[0] += 1;
+        a[1] += value;
+        return true;
+    }
+
+    List<WindowResult> advanceStreamTime(long t) {
+        if (streamTime == Long.MIN_VALUE || t > streamTime) {
+            streamTime = t;   // stream-time không bao giờ lùi
+        }
+        List<WindowResult> out = new ArrayList<>();
+        for (Map.Entry<String, Map<Long, double[]>> e : acc.entrySet()) {
+            Iterator<Map.Entry<Long, double[]>> it = e.getValue().entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<Long, double[]> w = it.next();
+                long we = w.getKey() + windowMs;
+                if (streamTime > we + graceMs) {
+                    double[] a = w.getValue();
+                    out.add(new WindowResult(e.getKey(), w.getKey(), (long) a[0], a[1]));
+                    it.remove();
+                }
+            }
+        }
+        out.sort((x, y) -> {
+            int c = Long.compare(x.windowStart, y.windowStart);
+            return c != 0 ? c : x.key.compareTo(y.key);
+        });
+        return out;
+    }
+}`,
+    hints: [
+      'process: dùng floorDiv cho eventTime âm; điều kiện quá muộn là streamTime đã đặt và streamTime > windowEnd + graceMs.',
+      'advanceStreamTime: chỉ cập nhật streamTime khi lớn hơn (đơn điệu); lặp qua từng (key, cửa sổ), phát khi streamTime > end + graceMs, xoá entry con qua iterator.',
+      'Sắp xếp kết quả bằng Comparator theo windowStart rồi key để tất định; không xoá key khỏi map ngoài trong lúc lặp entrySet.'
+    ],
+    explain: `Bài tập mô phỏng đúng cơ chế windowing theo event-time: (1) tumbling window canh theo epoch với windowStart = floor(eventTime/windowMs)*windowMs; (2) grace period cho nhận sự kiện muộn, quá grace thì drop (trả false); (3) suppression: chỉ phát khi stream-time vượt end + grace, tại đúng mốc chưa phát; (4) stream-time đơn điệu để replay không phát trùng.
+
+ Điểm cốt lõi: dùng stream-time (không phải đồng hồ treo tường) cho mọi quyết định đóng cửa sổ, và phát kết quả đúng một lần rồi xoá khỏi bộ nhớ. Sự kiện đến muộn trong grace vẫn được cộng; sau grace bị bỏ.
+
+ Lỗi thường gặp: gộp theo processing-time (không tái lập); quên grace (mất dữ liệu); stream-time lùi (phát trùng); xoá key khỏi map trong lúc lặp entrySet gây ConcurrentModificationException; không sắp xếp kết quả khiến test không tất định. Production: grace đặt theo p99 độ trễ, sự kiện quá muộn ghi side-output, theo dõi số cửa sổ đang mở và độ trễ.`
+  }],
+  check: [
+    { q: 'Grace 10s, cửa sổ [0, 60000). stream-time = 70000. Cửa sổ đã phát chưa?', options: ['Chưa, vì cần stream-time > 70000', 'Rồi, vì 70000 >= 70000', 'Rồi, vì đã qua 60000', 'Chưa, vì grace là 60000'], answer: 0, explain: `Điều kiện phát là streamTime > windowEnd + graceMs = 70000. Tại 70000 chưa lớn hơn nên chưa phát; 70001 mới phát. (B) dùng >= sai; (C) nhầm windowEnd với end+grace; (D) nhầm grace.` },
+    { q: 'Sự kiện eventTime=2000 đến khi stream-time=70001 (cửa sổ [0,60000), grace 10000). Kết quả?', options: ['Được cộng vào cửa sổ', 'Bị bỏ vì quá muộn', 'Phát ngay lập tức', 'Ném lỗi dừng luồng'], answer: 1, explain: `70001 > 60000 + 10000 = 70000 nên cửa sổ đã đóng, sự kiện quá muộn → trả false, bỏ (thường ghi side-output). (A) sai vì đã hết grace; (C) sự kiện lẻ không phát kết quả; (D) không nên ném lỗi làm dừng luồng.` },
+    { q: 'Vì sao gộp theo event-time thay vì processing-time?', options: ['Để chạy nhanh hơn', 'Để kết quả tái lập được khi replay và không phụ thuộc tốc độ mạng', 'Để dùng ít bộ nhớ hơn', 'Để bỏ được grace period'], answer: 1, explain: `event-time gắn với thời điểm sự kiện xảy ra ở nguồn nên kết quả tất định, replay cho cùng kết quả; processing-time phụ thuộc lúc nhận, đổi theo mạng. (A) không phải lý do; (C) không giảm bộ nhớ; (D) vẫn cần grace để chịu out-of-order.` }
+  ],
+  related: ['microservices-114', 'microservices-115'],
+  tags: ['Kafka Streams', 'windowing', 'event-time', 'tumbling window', 'grace period', 'stream-time', 'suppress']
+},
+{
+  id: 'lesson-microservices-040', track: 'microservices', order: 40,
+  title: 'Join KStream–KTable: enrich đơn hàng bằng bảng khách hàng (upsert, tombstone, thứ tự)', level: 'senior', minutes: 40,
+  goals: [
+    'Phân biệt KStream (luồng sự kiện bất biến) với KTable (bảng trạng thái hiện tại theo key, upsert, tombstone = xoá)',
+    'Hiểu join dùng trạng thái bảng tại thời điểm xử lý event: cập nhật trước/sau event và vì sao không hồi tố',
+    'Cài enrich đơn hàng bằng bảng khách hàng, xử lý tombstone và last-writer-wins'
+  ],
+  body: `**Tóm tắt:** Trong Kafka Streams, **KStream** là luồng sự kiện (mỗi bản ghi là một sự kiện mới, ví dụ đơn hàng), còn **KTable** là bảng trạng thái hiện tại theo key: mỗi bản ghi là một **upsert** (ghi đè giá trị mới cho key), và bản ghi có value {{null}} là **tombstone** (lệnh xoá key). **Join KStream–KTable** giúp **enrich** (làm giàu dữ liệu) một đơn hàng bằng thông tin khách hàng mới nhất tại thời điểm xử lý. Điểm khó: thứ tự cập nhật bảng trước/sau event, và tombstone khiến tra cứu trả về "không có".
+
+### KStream và KTable khác nhau thế nào
+**Ví dụ đời thường:** KStream như tờ nhật ký: mỗi dòng là một việc vừa xảy ra, không sửa dòng cũ. KTable như bảng trắng trạng thái hiện tại: mỗi key chỉ có một giá trị, dòng mới **ghi đè** dòng cũ; khi có tombstone thì xoá key khỏi bảng.
+
+- **KStream**: {{orders}} — mỗi đơn là sự kiện bất biến, có orderId, customerId, amount.
+- **KTable**: {{customers}} — theo customerId, lưu {name, tier} hiện hành; mỗi bản ghi changelog cập nhật trạng thái.
+
+### Upsert và tombstone
+- **Upsert**: apply(key, value) → {{state.put(key, value)}}; bản sau ghi đè bản trước (last-writer-wins theo thứ tự trong partition).
+- **Tombstone**: apply(key, null) → {{state.remove(key)}}; nghĩa là "key này đã bị xoá". Sau tombstone, join sẽ thấy "không có khách".
+
+### Join xử lý thứ tự thế nào
+Join không "nhìn tương lai": nó dùng **trạng thái bảng tại đúng thời điểm** bản ghi KStream được xử lý. Vì vậy:
+- Nếu bảng cập nhật **trước** event → đơn được enrich bằng giá trị mới.
+- Nếu bảng cập nhật **sau** event → đơn đó enrich bằng giá trị cũ (hoặc "không có"), và **không** bị hồi tố khi bảng đổi sau đó (kết quả đã phát là bất biến).
+
+~~~text
+Thứ tự log (arrival order)
+1) order O1(customer=C1)   -> bảng chưa có C1   => found=false
+2) table  C1 = {An, Gold}  -> upsert
+3) order O2(customer=C1)   -> bảng có C1      => found=true, An/Gold
+4) table  C1 = null        -> tombstone (xoá)
+5) order O3(customer=C1)   -> bảng không còn  => found=false
+~~~
+
+### Vì sao enrich không hồi tố
+Kết quả join được phát ngay khi xử lý event. Khi bảng đổi ở bước sau, nó chỉ ảnh hưởng các event **tương lai**. Muốn "đính chính" quá khứ phải chạy lại (replay) cả luồng từ đầu — đó là ưu điểm của event sourcing: kết quả tất định theo log.
+
+### Lỗi hay gặp trên production
+- **Quên xử lý tombstone**: coi null như "không có dữ liệu" mà không xoá → join dùng khách đã xoá.
+- **Giả định bảng luôn có sẵn**: event đến trước snapshot bảng → enrich "không có" hàng loạt; cần warm-up hoặc GlobalKTable.
+- **Sai co-partitioning**: KTable và KStream khác số partition/partitioner → cùng key không về cùng task → join sai; Kafka Streams yêu cầu cùng số partition và cùng partitioner.
+- **Coi upsert là append**: đọc changelog như log sự kiện thay vì trạng thái → lặp lại dữ liệu cũ.
+
+### Ví dụ đời thực
+**Bối cảnh:** E-commerce enrich đơn hàng bằng tier khách hàng (Gold/Silver) để tính phí ship.
+**Triệu chứng:** Đơn của khách vừa nâng tier vẫn bị tính phí Silver; vài đơn báo "không có khách" dù khách tồn tại.
+**Điều tra:** (1) event đến trước bản cập nhật tier → enrich bằng tier cũ; (2) tombstone tạm thời khi đồng bộ lại bảng → found=false.
+**Xử lý:** Dùng KTable làm nguồn trạng thái, chấp nhận enrich theo thời điểm; với tier cần chính xác tuyệt đối thì tra DB khi giao hàng thay vì join; warm-up state store trước khi nhận traffic.
+**Kết quả:** Sai tier giảm còn 0,02%; "không có khách" chỉ còn khi khách thật sự bị xoá.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi phân biệt KStream là luồng sự kiện bất biến và KTable là bảng trạng thái hiện tại theo key, mỗi bản ghi là upsert, value null là tombstone nghĩa là xoá. Join KStream–KTable dùng trạng thái bảng tại thời điểm xử lý event, nên nếu bảng cập nhật sau event thì đơn đó không được hồi tố; muốn đính chính phải replay. Tôi luôn xử lý tombstone bằng remove, không coi null là "không có dữ liệu". Tôi đảm bảo co-partitioning: cùng số partition và cùng partitioner để cùng key về cùng task, nếu không thì dùng GlobalKTable cho bảng nhỏ. Với dữ liệu cần chính xác tuyệt đối, tôi không dựa hoàn toàn vào join mà tra nguồn chính tại thời điểm chốt.
+
+> Senior tip: Log kèm {{orderId}}, {{customerId}} và offset changelog của bảng đã dùng để enrich; khi điều tra "sai tier" chỉ cần so offset là biết event tới trước hay sau bản cập nhật.
+
+### Liên hệ phỏng vấn
+- **Hỏi:** KTable khác KStream gì? **Trả lời ngắn:** KStream là sự kiện bất biến, KTable là trạng thái hiện tại theo key (upsert, tombstone = xoá).
+- **Hỏi:** Bảng cập nhật sau event thì sao? **Trả lời ngắn:** enrich theo trạng thái tại thời điểm event, không hồi tố; muốn đổi phải replay.
+- **Hỏi:** tombstone xử lý thế nào? **Trả lời ngắn:** value null → remove key; join sau đó trả "không có".
+- **Hỏi:** vì sao join cần co-partitioning? **Trả lời ngắn:** để cùng key về cùng task; khác partition/partitioner thì join sai.
+`,
+  exercises: [{
+    title: 'OrderEnricher: join KStream đơn hàng với KTable khách hàng (upsert + tombstone)',
+    prompt: `Mô phỏng join KStream–KTable để enrich đơn hàng bằng bảng khách hàng.
+
+{{record Customer(String id, String name, String tier)}}, {{record Order(String orderId, String customerId, double amount)}}, {{record Enriched(String orderId, String customerId, double amount, String customerName, String tier, boolean found)}} đã cho sẵn.
+
+Class {{OrderEnricher}}:
+- {{void applyTable(String key, Customer value)}}: nếu value null → {{state.remove(key)}} (tombstone); ngược lại {{state.put(key, value)}} (upsert, ghi đè).
+- {{Enriched onOrder(Order o)}}: tra {{state.get(o.customerId())}}; nếu có → found=true, điền name/tier; nếu không → found=false, name/tier = null.
+- {{int tableSize()}}: số key hiện có.
+
+Không dùng thư viện ngoài.`,
+    starter: `record Customer(String id, String name, String tier) {}
+record Order(String orderId, String customerId, double amount) {}
+record Enriched(String orderId, String customerId, double amount, String customerName, String tier, boolean found) {}
+
+class OrderEnricher {
+    private final Map<String, Customer> state = new HashMap<>();
+
+    void applyTable(String key, Customer value) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Enriched onOrder(Order o) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int tableSize() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        OrderEnricher e = new OrderEnricher();
+        e.applyTable("C1", new Customer("C1", "An", "Gold"));
+        Enriched o1 = e.onOrder(new Order("O1", "C1", 100));
+        check("enriches order from current table", o1.found() && "An".equals(o1.customerName()) && "Gold".equals(o1.tier()) && o1.amount() == 100.0, "got " + o1);
+
+        OrderEnricher e2 = new OrderEnricher();
+        Enriched before = e2.onOrder(new Order("O1", "C1", 100));
+        e2.applyTable("C1", new Customer("C1", "An", "Gold"));
+        Enriched after = e2.onOrder(new Order("O2", "C1", 200));
+        check("order before table update not enriched", !before.found() && after.found() && "An".equals(after.customerName()), "before=" + before + " after=" + after);
+
+        OrderEnricher e3 = new OrderEnricher();
+        e3.applyTable("C1", new Customer("C1", "An", "Gold"));
+        e3.applyTable("C2", new Customer("C2", "Bob", "Silver"));
+        e3.applyTable("C1", null);
+        Enriched t1 = e3.onOrder(new Order("O3", "C1", 300));
+        Enriched t2 = e3.onOrder(new Order("O4", "C2", 400));
+        check("tombstone removes customer", !t1.found() && t2.found() && "Bob".equals(t2.customerName()), "t1=" + t1 + " t2=" + t2);
+
+        OrderEnricher e4 = new OrderEnricher();
+        e4.applyTable("C1", new Customer("C1", "An", "Gold"));
+        e4.applyTable("C1", new Customer("C1", "Beo", "Platinum"));
+        Enriched u = e4.onOrder(new Order("O5", "C1", 500));
+        check("upsert last value wins", "Beo".equals(u.customerName()) && "Platinum".equals(u.tier()), "got " + u);
+
+        OrderEnricher e5 = new OrderEnricher();
+        Enriched past = e5.onOrder(new Order("O6", "C1", 600));
+        e5.applyTable("C1", new Customer("C1", "An", "Gold"));
+        check("table update after event keeps past result", !past.found() && e5.tableSize() == 1, "past=" + past + " size=" + e5.tableSize());
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `record Customer(String id, String name, String tier) {}
+record Order(String orderId, String customerId, double amount) {}
+record Enriched(String orderId, String customerId, double amount, String customerName, String tier, boolean found) {}
+
+class OrderEnricher {
+    private final Map<String, Customer> state = new HashMap<>();
+
+    void applyTable(String key, Customer value) {
+        if (value == null) {
+            state.remove(key);      // tombstone: null = xoá
+        } else {
+            state.put(key, value);  // upsert: ghi đè bản cũ
+        }
+    }
+
+    Enriched onOrder(Order o) {
+        Customer c = state.get(o.customerId());
+        boolean found = c != null;
+        return new Enriched(o.orderId(), o.customerId(), o.amount(),
+                found ? c.name() : null, found ? c.tier() : null, found);
+    }
+
+    int tableSize() {
+        return state.size();
+    }
+}`,
+    hints: [
+      'applyTable: value == null là tombstone → remove; ngược lại put (upsert).',
+      'onOrder: get theo customerId; found = c != null; name/tier lấy từ c hoặc null.',
+      'tableSize trả về state.size().'
+    ],
+    explain: `Bài tập mô phỏng join KStream–KTable: KTable là map trạng thái hiện tại theo key, applyTable là changelog (upsert ghi đè, tombstone null xoá), onOrder là join dùng trạng thái tại thời điểm xử lý.
+
+ Điểm cốt lõi: join không hồi tố — event xử lý trước khi bảng cập nhật thì enrich bằng trạng thái cũ, event sau đó mới thấy giá trị mới. Tombstone phải remove key để join trả "không có". Upsert cùng key thì bản sau thắng.
+
+ Lỗi thường gặp: coi null là "không có dữ liệu" mà không remove; giả định bảng luôn có sẵn (cần warm-up/GlobalKTable); sai co-partitioning khiến cùng key không về cùng task; đọc changelog như append. Production: log offset changelog đã dùng để enrich, theo dõi tỷ lệ found=false, warm-up state store trước traffic.`
+  }],
+  check: [
+    { q: 'KTable nhận một bản ghi có value = null. Ý nghĩa là gì?', options: ['Upsert giá trị rỗng', 'Tombstone: xoá key khỏi bảng', 'Bỏ qua bản ghi', 'Một sự kiện mới của KStream'], answer: 1, explain: `value null là tombstone, applyTable phải remove key. (A) nhầm với upsert; (C) không bỏ qua, phải xoá; (D) tombstone thuộc changelog của KTable, không phải sự kiện KStream.` },
+    { q: 'Order O1 đến TRƯỚC khi bảng có C1, sau đó bảng mới thêm C1. O1 được enrich thế nào?', options: ['Được enrich bằng C1 mới', 'found=false, không hồi tố', 'Ném lỗi', 'Chờ bảng rồi enrich lại O1'], answer: 1, explain: `Join dùng trạng thái tại thời điểm xử lý O1 (chưa có C1) → found=false. Bảng thêm C1 sau đó chỉ ảnh hưởng event tương lai; muốn đổi O1 phải replay. (A) sai vì không hồi tố; (C) không ném lỗi; (D) join không chờ.` },
+    { q: 'Vì sao join KStream–KTable cần co-partitioning?', options: ['Để giảm bộ nhớ RocksDB', 'Để cùng key luôn về cùng task, nếu không join sai hoặc lỗi', 'Để tăng số partition', 'Để bỏ được tombstone'], answer: 1, explain: `Cùng số partition và cùng partitioner đảm bảo cùng key được xử lý bởi cùng task, nếu không cùng key nằm ở hai task khác nhau và join sai. (A) không phải lý do; (C) không cần tăng; (D) tombstone vẫn phải xử lý.` }
+  ],
+  related: ['microservices-144', 'microservices-033'],
+  tags: ['Kafka Streams', 'KStream', 'KTable', 'join', 'enrich', 'upsert', 'tombstone', 'changelog']
 }
 );
