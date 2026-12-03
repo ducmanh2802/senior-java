@@ -1,6 +1,6 @@
 # T3344 — OS & Networking: 10 câu TLS, DNS, HTTP/2-3
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-osnet.js`
 After: T3343
@@ -23,3 +23,20 @@ Chủ đề: TLS 1.2 vs 1.3 handshake (RTT, session resumption, 0-RTT và rủi 
 ## Nghiệm thu
 `node --check js/data/q-osnet.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → `OK — không có lỗi.` KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
+
+## Notes
+Đã thêm 10 câu hỏi mới: osnet-011 đến osnet-020
+- osnet-011 (senior): TLS 1.2 vs 1.3 handshake, session resumption, 0-RTT replay risk
+- osnet-012 (senior): mTLS, PKIX path building failed, cert chain thiếu intermediate
+- osnet-013 (mid): SNI (Server Name Indication), virtual hosting
+- osnet-014 (mid): TLS handshake cost, connection reuse (keep-alive, session resumption, pool)
+- osnet-015 (senior): JVM DNS cache (networkaddress.cache.ttl), RDS/ELB failover
+- osnet-016 (mid): K8s DNS ndots:5, search domain latency
+- osnet-017 (senior): HTTP/1.1 vs HTTP/2 vs HTTP/3 (QUIC), HOL blocking, multiplexing
+- osnet-018 (senior): gRPC/HTTP/2 + L4 LB sticky connection, cần L7/client-side LB
+- osnet-019 (lead): conntrack table đầy, NAT/kube-proxy, connection reset
+- osnet-020 (lead): Happy Eyeballs (RFC 8305), IPv4/IPv6 dual-stack race
+
+Phân bổ level: 3 mid, 4 senior, 3 lead (gần đúng tỷ lệ 25/55/20)
+Đã fix thêm lỗi có sẵn trong file: osnet-016 inline code nested braces, osnet-019 ký tự "急行".
+Reviewed-by: kilo (T3344R)

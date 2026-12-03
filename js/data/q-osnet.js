@@ -457,4 +457,789 @@ HTTP/2 đẩy mọi request qua cùng kết nối
     ],
     tags: ['L4', 'L7', 'load balancer', 'gRPC', 'HTTP2', 'Kubernetes', 'sticky']
   }
+,
+  {
+    id: 'osnet-011',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Client Java gọi API qua HTTPS. So sánh TLS 1.2 và TLS 1.3 về số vòng khứ hồi (RTT) khi bắt tay, cơ chế session resumption, và 0-RTT mang lại lợi ích gì cùng rủi ro replay attack là gì.',
+    a: `**Tóm tắt:** TLS 1.2 bắt tay đầy đủ cần **2 RTT** (ClientHello→ServerHello/Certificate/ServerHelloDone, ClientKeyExchange/ChangeCipherSpec/Finished, Server ChangeCipherSpec/Finished). TLS 1.3 rút gọn xuống **1 RTT** nhờ gộp key exchange vào ServerHello và loại bỏ ChangeCipherSpec. Session resumption: TLS 1.2 dùng **session ID** (server lưu state) hoặc **session ticket** (client lưu state mã hoá); TLS 1.3 dùng **PSK (Pre-Shared Key)** mode với ticket. **0-RTT** cho client gửi data ngay trong ClientHello dùng PSK, giảm 1 RTT nhưng **data 0-RTT có thể bị replay** (kẻ tấn công bắt gói và gửi lại), nên chỉ dùng cho request idempotent (GET, không dùng cho POST/thanh toán).
+
+### Hiểu nhanh
+Hãy hình dung bắt tay như gặp gỡ bạn cũ. TLS 1.2: bạn chào, bạn kia chào lại, xuất trình giấy tờ, bạn xác nhận, bạn kia xác nhận — 2 lượt qua lại. TLS 1.3: bạn chào kèm chìa khóa, bạn kia chào lại kèm chìa khóa — xong 1 lượt. Session resumption giống "bạn đã gặp nhau hôm qua": TLS 1.2 dùng thẻ hội viên (server lưu) hoặc vé giấy (client lưu); TLS 1.3 dùng chìa khóa chia sẻ (PSK) từ vé hôm qua. 0-RTT là bạn đưa luôn quà khi chào, không đợi phản hồi — nhanh nhưng nếu kẻ xấu nghe lén và làm lại lượt chào, bạn nhận quà hai lần.
+
+### Thuật ngữ
+- **RTT (Round-Trip Time)**: thời gian một gói tin đi từ client đến server và quay lại.
+- **ClientHello / ServerHello**: gói bắt đầu bắt tay, chứa phiên bản TLS, cipher suite, random, extension.
+- **Key exchange**: quá trình hai bên đồng thuận khóa đối xứng (AES/ChaCha20) từ khóa công khai.
+- **Session ID**: server lưu state phiên (cipher, master secret) và trả ID cho client; lần sau client gửi ID để resume.
+- **Session ticket**: server mã hoá state phiên bằng khóa chỉ server biết, gửi cho client; client lưu ticket, lần sau gửi ticket để resume (server không lưu state).
+- **PSK (Pre-Shared Key)**: khóa đối xứng được tạo từ phiên trước, dùng để resume mà không cần key exchange công khai.
+- **0-RTT (Zero Round-Trip Time)**: client gửi dữ liệu ứng dụng ngay trong ClientHello bằng PSK, không đợi ServerHello.
+- **Replay attack**: kẻ tấn công bắt gói 0-RTT hợp lệ và gửi lại (replay) để server xử lý trùng lặp.
+
+### So sánh chi tiết
+
+~~~text
+TLS 1.2 full handshake (2 RTT):
+  Client                                     Server
+     |--- ClientHello ------------------------->|
+     |<-- ServerHello, Cert, ServerHelloDone ---|
+     |--- ClientKeyEx, ChangeCipherSpec, Fin -->|
+     |<--         ChangeCipherSpec, Fin -------|
+     => 2 RTT, nhiều gói tin, cipher suite phức tạp
+
+TLS 1.3 full handshake (1 RTT):
+  Client                                     Server
+     |--- ClientHello (key_share) ------------>|
+     |<-- ServerHello, Cert, Fin (key_share) --|
+     => 1 RTT, key exchange trong Hello, chỉ 5 cipher suite (AEAD)
+
+TLS 1.3 0-RTT (0 RTT cho data):
+  Client                                     Server
+     |--- ClientHello (PSK) + Early Data ---->|
+     |<-- ServerHello, Fin -------------------|
+     => Data đi ngay lần 1, nhưng Early Data có thể bị replay
+~~~
+
+### Session resumption
+- **TLS 1.2**: Session ID (server stateful, không scale tốt) hoặc Session Ticket (stateless, cần xoay khóa mã hoá ticket định kỳ).
+- **TLS 1.3**: Chỉ dùng PSK mode. Server gửi **NewSessionTicket** sau handshake; client lưu ticket (chứa PSK, cipher suite, age). Lần sau client gửi **pre_shared_key extension** trong ClientHello. Có hai chế độ: **PSK-only** (0-RTT) và **PSK-(EC)DHE** (1-RTT, thêm forward secrecy).
+
+### 0-RTT: lợi ích và rủi ro
+- Lợi ích: giảm 1 RTT cho request đầu, quan trọng cho latency nhạy (CDN, API gateway).
+- Rủi ro: **Early data không có forward secrecy** và **có thể bị replay**. Server không phân biệt được request 0-RTT gốc và bản replay.
+- **Bảo vệ**: chỉ cho phép 0-RTT trên endpoint **idempotent** (GET, HEAD). Tắt 0-RTT cho POST/PUT/DELETE/thanh toán. Dùng **anti-replay window** (server lưu hash của ClientHello 0-RTT gần đây), nhưng window có hạn.
+- Java: {{SSLEngine}} / {{SSLSocket}} hỗ trợ 0-RTT từ JDK 13 ({{setHandshakeApplicationProtocolSelector}}, {{SSLParameters.setEarlyDataEnabled}}). Spring Boot cấu hình qua {{server.ssl.enabled-protocols}} và custom {{SSLContext}}.
+
+### Ví dụ đời thực
+Một API gateway phục vụ 50k RPS, RTT trung bình 30 ms. Bật TLS 1.3 + 0-RTT cho endpoint GET /product/{id} (idempotent). Trước: handshake 2 RTT = 60 ms overhead mỗi kết nối mới. Sau: 0-RTT cho request GET lặp, p99 giảm 25 ms, CPU giảm 15% do bớt key exchange. Endpoint POST /order **không bật 0-RTT** vì rủi ro double-charge. Theo dõi metric {{tls_handshake_duration_seconds}} và {{tls_0rtt_replay_detected_total}}.
+
+### Trả lời mẫu khi phỏng vấn
+"TLS 1.2 bắt tay cần 2 RTT, TLS 1.3 chỉ 1 RTT nhờ gộp key exchange vào Hello và chỉ giữ 5 cipher suite AEAD. Session resumption: 1.2 dùng Session ID (server lưu state) hoặc Session Ticket (client lưu state mã hoá); 1.3 dùng PSK mode với ticket. 0-RTT cho client gửi data ngay trong ClientHello dùng PSK, giảm 1 RTT nhưng data 0-RTT có thể bị replay attack — kẻ bắt gói gửi lại, server xử lý trùng. Mình chỉ bật 0-RTT cho GET idempotent, tắt cho POST/thanh toán, và dùng anti-replay window. Java 13+ hỗ trợ qua SSLEngine setEarlyDataEnabled."
+
+ > Senior tip: 0-RTT không có forward secrecy vì dùng PSK cũ; nếu khóa ticket bị lộ, toàn bộ early data quá khứ bị giải mã. Xoay khóa ticket (ticket key rotation) thường xuyên (ví dụ 1 tiếng) và giới hạn lifetime ticket. Đừng bật 0-RTT cho mọi thứ — chi phí bảo vệ replay thường vượt lợi ích latency.`,
+    follow: [
+      'TLS 1.3 loại bỏ cipher suite nào so với 1.2 và vì sao?',
+      'PSK-(EC)DHE mode trong TLS 1.3 khác PSK-only ở điểm nào, khi nào dùng cái nào?'
+    ],
+    tags: ['TLS 1.2', 'TLS 1.3', '0-RTT', 'session resumption', 'replay attack', 'PSK']
+  },
+  {
+    id: 'osnet-012',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Hai service Java giao tiếp qua mTLS. Bạn thấy lỗi "PKIX path building failed: unable to find valid certification path to requested target". Hãy giải thích mTLS là gì, certificate chain thiếu intermediate gây lỗi này ra sao, và cách khắc phục.',
+    a: `**Tóm tắt:** **mTLS (mutual TLS)** là cả client và server đều xuất trình chứng chỉ và xác thực nhau (khác TLS thường chỉ server xác thực). Lỗi **PKIX path building failed** xảy ra khi Java không xây dựng được chuỗi tin cậy từ chứng chỉ peer về **root CA** mà JVM tin cậy (trong {{cacerts}}). Nguyên nhân thường gặp: server/client gửi chứng chỉ **thiếu intermediate CA** (chỉ gửi leaf cert), nên Java không nối được leaf → intermediate → root. Cách sửa: cấu hình server/client gửi **full chain** (leaf + intermediate), hoặc thêm intermediate CA vào {{cacerts}}/truststore của JVM.
+
+### Hiểu nhanh
+mTLS giống hai người gặp nhau, **cả hai** đều xuất trình CCCD để xác thực danh tính. Certificate chain giống dây chuyền giới thiệu: leaf cert (CCCD) được ký bởi intermediate CA (công an cấp huyện), intermediate được ký bởi root CA (bộ công an). Java có sổ tay root CA tin cậy ({{cacerts}}). Nếu bạn chỉ đưa CCCD mà không giấy giới thiệu từ huyện, Java không biết CCCD đó do cơ quan uy tín cấp → "PKIX path building failed".
+
+### Thuật ngữ
+- **mTLS (mutual TLS)**: cả client và server đều yêu cầu chứng chỉ, verify lẫn nhau.
+- **Leaf certificate (end-entity cert)**: chứng chỉ của service (chứa public key, subject DN, SAN).
+- **Intermediate CA**: CA trung gian ký leaf cert; root CA ký intermediate (root thường offline).
+- **Root CA**: CA gốc tự ký (self-signed), nằm trong trust store ({{cacerts}}) của JVM.
+- **Certificate chain**: chuỗi leaf → intermediate(s) → root. Phải gửi đầy đủ leaf + intermediate(s) khi handshake.
+- **Trust store (cacerts)**: file JKS/PKCS12 chứa root CA mà JVM tin cậy; mặc định {{JAVA_HOME/lib/security/cacerts}}.
+- **Key store**: file chứa private key + leaf cert + chain của service (dùng cho server hoặc client mTLS).
+- **PKIX**: thuật toán xây dựng và xác thực đường dẫn chứng chỉ (RFC 5280).
+
+### Vì sao thiếu intermediate gây lỗi
+~~~text
+Server gửi khi handshake:
+  Sai (thiếu intermediate):  [Leaf Cert]
+  Đúng (full chain):         [Leaf Cert] + [Intermediate CA] + [Intermediate CA 2...]
+
+JVM verify:
+  1. Lấy leaf cert từ peer
+  2. Tìm issuer của leaf trong gói tin handshake HOẶC trong trust store
+  3. Nếu không thấy intermediate → không nối được tới root → PKIX path building failed
+~~~
+Nhiều team chỉ cấu hình leaf cert cho server ({{server.ssl.certificate}}), quên {{server.ssl.certificate-chain}} hoặc ghép file PEM leaf+intermediate. Client Java ({{HttpClient}}, {{WebClient}}, gRPC) cũng cần trust store có root CA, và server phải gửi full chain.
+
+### Cách khắc phục
+1. **Gửi full chain từ phía server/client**: ghép file PEM theo thứ tự leaf → intermediate → ... (root KHÔNG cần gửi, peer đã có trong trust store).
+    ~~~bash
+    cat leaf.pem intermediate.pem > fullchain.pem
+    # Spring Boot: server.ssl.certificate=fullchain.pem, server.ssl.certificate-private-key=key.pem
+    # Hoặc server.ssl.certificate=leaf.pem, server.ssl.certificate-chain=intermediate.pem
+    ~~~
+2. **Thêm intermediate vào trust store** (nếu không thể sửa phía peer):
+    ~~~bash
+    keytool -import -alias my-intermediate -file intermediate.pem -keystore $JAVA_HOME/lib/security/cacerts -storepass changeit
+    # Hoặc dùng truststore riêng: -Djavax.net.ssl.trustStore=/path/truststore.jks
+    ~~~
+3. **Kiểm tra chain**: {{openssl s_client -connect host:443 -showcerts}} để xem server gửi những cert nào.
+4. **Xoay vòng chứng chỉ (rotation)**: khi intermediate/root thay đổi, phải cập nhật cả key store và trust store không gián đoạn (rolling update).
+
+### Liên quan Java
+- **JSSE (Java Secure Socket Engine)**: dùng {{SSLContext}}, {{TrustManager}}, {{KeyManager}}.
+- **Spring Boot**: {{server.ssl.key-store}}, {{server.ssl.trust-store}}, {{server.ssl.certificate}}, {{server.ssl.certificate-chain}}.
+- **HttpClient / WebClient**: {{SslContextBuilder.forClient().trustManager(trustStore)}}.
+- **gRPC Java**: {{NettyChannelBuilder.sslContext(sslContext)}}.
+- Debug: bật {{-Djavax.net.debug=ssl:handshake:verbose}} để xem chain được gửi/nhận và bước verify thất bại.
+
+### Ví dụ đời thực
+Service A (Spring Boot) gọi service B (gRPC) qua mTLS. Deploy service B version mới, service A ném {{SSLHandshakeException: PKIX path building failed}}. {{openssl s_client -connect svc-b:8443 -showcerts}} chỉ trả 1 cert (leaf), thiếu intermediate. Nguyên nhân: Helm chart service B mới chỉ mount {{tls.crt}} (leaf) mà không mount {{ca.crt}} (intermediate) vào {{certificate-chain}}. Sửa: mount secret chứa full chain hoặc thêm {{certificate-chain}} vào config. Sau khi rolling restart service B, service A kết nối thành công. Đồng thời cập nhật trust store service A thêm root CA mới cho rotation sắp tới.
+
+### Trả lời mẫu khi phỏng vấn
+"mTLS là cả client và server đều verify chứng chỉ nhau. Lỗi PKIX path building failed là Java không nối được chain từ leaf cert của peer tới root CA trong cacerts. Thường do peer gửi thiếu intermediate CA. Mình kiểm tra bằng openssl s_client -showcerts, nếu thiếu intermediate thì cấu hình server/client gửi full chain (leaf + intermediate) hoặc thêm intermediate vào trust store. Lưu ý root CA không cần gửi vì peer đã có. Debug bật -Djavax.net.debug=ssl:handshake để xem chi tiết."
+
+ > Senior tip: Đừng thêm leaf cert của peer vào cacerts — đó là anti-pattern, làm vỡ rotation. Chỉ thêm root CA (và intermediate nếu peer không gửi chain). Khi xoay chứng chỉ, dùng **dual trust store**: thêm root mới, giữ root cũ cho tới khi mọi service đã xoay xong, rồi gỡ root cũ.`,
+    follow: [
+      'Root CA tự ký (self-signed) có khác intermediate CA không, và Java verify root như thế nào?',
+      'Khi xoay intermediate CA, bạn cập nhật trust store trên hàng chục service như thế nào không downtime?'
+    ],
+    tags: ['mTLS', 'PKIX', 'certificate chain', 'intermediate CA', 'trust store', 'SSLHandshakeException']
+  },
+  {
+    id: 'osnet-013',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Một server Java chạy nhiều domain (api.a.com, api.b.com) trên cùng một IP:443. Client gọi https://api.a.com nhưng server trả chứng chỉ của api.b.com. Hãy giải thích SNI (Server Name Indication) là gì, tại sao thiếu SNI thì server trả sai cert, và client Java bật SNI như thế nào.',
+    a: `**Tóm tắt:** **SNI (Server Name Indication)** là extension trong **ClientHello** cho client báo tên domain (hostname) mình muốn kết nối **trước khi** server chọn chứng chỉ. Nếu client **không gửi SNI**, server không biết domain nào được yêu cầu và thường trả **chứng chỉ mặc định** (thường là domain đầu tiên cấu hình) → client verify hostname thất bại. Java ({{SSLSocket}}, {{SSLEngine}}, {{HttpClient}}, {{WebClient}}) **mặc định bật SNI** từ JDK 8u51 (2015) khi dùng hostname để tạo socket; nhưng nếu dùng IP trực tiếp hoặc custom {{SSLContext}} có thể tắt SNI.
+
+### Hiểu nhanh
+Hãy tưởng tượng một tòa nhà chung cư (một IP) có nhiều căn hộ (nhiều domain). Bạn (client) đến cửa chính, bảo vệ (server) hỏi "bạn đến thăm ai?". **SNI** chính là bạn báo tên chủ nhà **"tôi đến thăm anh A"** ngay lúc chào. Nếu bạn không nói (không có SNI), bảo vệ đưa khóa căn hộ đầu tiên (default cert) — sai người thì không vào được. Java từ JDK 8u51 tự báo tên(hostname) khi bạn gọi {{new SSLSocketFactory().createSocket("api.a.com", 443)}}.
+
+### Thuật ngữ
+- **ClientHello**: gói tin đầu tiên của client trong TLS handshake, chứa version, cipher suite, random, **extensions**.
+- **SNI extension**: loại extension mang tên domain (kiểu {{host_name}}, giá trị là FQDN như {{api.a.com}}).
+- **Virtual hosting (SSL virtual hosting)**: nhiều domain chia sẻ một IP:port, server dùng SNI để chọn cert.
+- **Default certificate**: cert server trả khi không có SNI hoặc SNI không khớp cấu hình nào.
+- **Hostname verification**: bước client kiểm tra subjectAltName (SAN) của cert có khớp hostname mình gọi không.
+
+### Vì sao thiếu SNI gây sai cert
+~~~text
+Server config:
+  443: cert cho api.a.com (default)
+  443: cert cho api.b.com
+
+Client KHÔNG gửi SNI:
+  ClientHello (không có SNI)
+  Server -> trả cert mặc định (api.a.com)
+  Client gọi api.b.com -> verify hostname FAIL (cert là api.a.com)
+
+Client GỬI SNI: api.b.com
+  ClientHello (SNI=api.b.com)
+  Server -> chọn cert api.b.com -> verify OK
+~~~
+
+### Client Java và SNI
+- **Mặc định BẬT**: {{SSLSocketFactory.createSocket(host, port)}}, {{HttpClient}}, {{WebClient}}, {{HttpsURLConnection}} đều gửi SNI bằng hostname bạn truyền vào.
+- **Tắt SNI** (hiếm khi cần): custom {{SSLParameters.setServerNames(Collections.emptyList())}} hoặc dùng IP thay vì hostname ({{createSocket("1.2.3.4", 443)}}).
+- **Kiểm tra SNI**: bật {{-Djavax.net.debug=ssl:handshake}} → xem ClientHello có dòng {{server_name: api.a.com}} không.
+- **Server side**: Tomcat {{<Connector ... sslImplementationName="org.apache.tomcat.util.net.jsse.JSSEImplementation" />}} hỗ trợ SNI qua {{SSLHostConfig}} (mỗi host một cert). Spring Boot {{server.ssl.enabled-protocols}} không liên quan SNI; cấu hình multiple cert qua {{server.ssl.key-store}} không hỗ trợ trực tiếp, thường dùng reverse proxy (nginx, Envoy) terminate TLS.
+
+### Lỗi hay gặp
+1. **Gọi bằng IP**: {{HttpClient.get("https://10.0.0.5/")}} → SNI gửi "10.0.0.5" (IP), server không match → trả default cert → hostname verify fail. Cách sửa: dùng hostname, hoặc {{HostnameVerifier}} custom (chỉ khi test).
+2. **Reverse proxy terminate TLS**: nginx/Envoy terminate TLS, chuyển HTTP plain tới Java. Java không thấy SNI. Nếu Java cần biết domain gốc, proxy phải truyền header {{X-Forwarded-Host}} hoặc {{Forwarded}}.
+3. **gRPC Java**: {{ManagedChannelBuilder.forAddress("host", port).useTransportSecurity()}} bật SNI theo host. Nếu dùng IP thì tắt SNI → cần override {{sslContext}} hoặc dùng DNS name.
+
+### Ví dụ đời thực
+Team cấu hình 2 domain trên 1 nginx: {{api.a.com}} và {{api.b.com}}, cùng IP 203.0.113.10. Test {{curl -v https://api.b.com}} OK. Nhưng service Java dùng {{HttpClient}} gọi {{https://203.0.113.10}} (dùng IP vì "nhanh hơn không resolve DNS") → lỗi {{SSLPeerUnverifiedException: hostname in certificate didn't match}}. Nguyên nhân: client gửi SNI là IP, nginx trả default cert {{api.a.com}}. Sửa: dùng hostname {{api.b.com}} trong HttpClient, hoặc thêm {{HostnameVerifier}} cho phép IP (chỉ môi trường test).
+
+### Trả lời mẫu khi phỏng vấn
+"SNI là extension trong ClientHello cho client báo hostname trước khi server chọn cert. Nếu thiếu SNI, server trả default cert → hostname verify fail. Java từ JDK 8u51 mặc định bật SNI khi tạo socket bằng hostname. Lỗi thường gặp là gọi bằng IP thay vì hostname, khiến SNI là IP và server không match. Mình kiểm tra bằng -Djavax.net.debug=ssl:handshake xem ClientHello có server_name không."
+
+ > Senior tip: SNI được gửi **trong rõ (plaintext)** trong ClientHello — ai bắt gói tin thấy domain bạn truy cập. Đó là lý do TLS 1.3 giới thiệu **Encrypted Client Hello (ECH)** để mã hoá SNI. Nếu cần privacy cao, hãy theo dõi ECH (hiện còn thử nghiệm).`,
+    follow: [
+      'Encrypted Client Hello (ECH) trong TLS 1.3 giải quyết vấn đề gì của SNI?',
+      'Khi dùng reverse proxy terminate TLS, Java backend không thấy SNI — làm sao backend biết domain gốc?'
+    ],
+    tags: ['SNI', 'Server Name Indication', 'virtual hosting', 'SSLPeerUnverifiedException', 'ClientHello']
+  },
+  {
+    id: 'osnet-014',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Service Java của bạn mở hàng nghìn kết nối TLS/ngày tới cùng một downstream. CPU tăng vọt, latency cao. Hãy ước lượng chi phí CPU của TLS handshake so với data transfer, và giải thích connection reuse (keep-alive, session resumption, connection pool) giúp giảm chi phí như thế nào.',
+    a: `**Tóm tắt:** TLS handshake tốn **CPU đáng kể** do phép toán khóa công khai (ECDHE, RSA signature verification). 1 handshake TLS 1.3 (ECDHE) ~0,5–2 ms CPU trên CPU hiện đại; 1 handshake TLS 1.2 ~1–3 ms. So với transfer data (AES-GCM ~0,01 ms/KB), handshake **gấp 50–200 lần** chi phí mỗi byte. **Connection reuse** (HTTP keep-alive + TLS session resumption + connection pool) loại bỏ handshake cho request tiếp theo, giảm CPU 80–95% và latency 1 RTT.
+
+### Hiểu nhanh
+Handshake TLS giống "làm thủ tục nhập cảnh": kiểm tra hộ chiếu, ký tên, lấy vân tay — tốn công sức lớn (CPU). Sau khi đã trong nước, đi lại (transfer data) nhẹ nhàng (AES-GCM phần cứng tăng tốc). Nếu mỗi request là một lần nhập cảnh mới (mở socket, handshake, đóng), CPU kiệt sức. **Connection reuse** giống visa đa lần: nhập cảnh lần đầu, lấy thẻ visa (session ticket/PSK), các lần sau chỉ quét thẻ qua cửa (resume) hoặc giữ cửa mở (keep-alive).
+
+### Thuật ngữ
+- **ECDHE (Elliptic Curve Diffie-Hellman Ephemeral)**: key exchange cung cấp forward secrecy; tốn CPU cho scalar multiplication trên curve (P-256, X25519).
+- **RSA signature verification**: server ký ServerKeyExchange (TLS 1.2) hoặc CertificateVerify (TLS 1.3); client verify chữ ký RSA/ECDSA.
+- **AES-GCM / ChaCha20-Poly1305**: mã hoá đối xứng AEAD, có instruction set phần cứng (AES-NI) rất nhanh.
+- **HTTP keep-alive**: giữ kết nối TCP mở cho nhiều request/response (header {{Connection: keep-alive}}).
+- **TLS session resumption**: dùng Session ID/Ticket (1.2) hoặc PSK (1.3) để resume session, bỏ qua key exchange.
+- **Connection pool**: client giữ một số kết nối đã handshake sẵn ({{HttpClient}}, {{WebClient}}, HikariCP cho DB).
+
+### Ước lượng chi phí (con số tham khảo, CPU x86 hiện đại, AES-NI bật)
+~~~text
+TLS 1.3 handshake (ECDHE X25519 + cert verify):
+  - Client: ~0,5 ms CPU (key gen + verify)
+  - Server: ~1,5 ms CPU (key gen + sign + verify)
+  - Tổng RTT: 1 RTT mạng (ví dụ 1 ms LAN, 30 ms cross-AZ)
+
+TLS 1.2 handshake (ECDHE + RSA sign):
+  - Server: ~2–3 ms CPU (RSA sign chậm hơn ECDSA)
+
+Data transfer (AES-256-GCM, AES-NI):
+  - ~0,01 ms / KB (có thể > 10 GB/s trên core đơn)
+
+=> Handshake tốn ~100–300 KB equivalent data transfer về CPU
+~~~
+
+### Connection reuse ba tầng
+1. **TCP keep-alive**: giữ socket TCP mở (OS level). Không đóng(socket.close) → không cần TCP 3-way handshake lần sau.
+2. **TLS session resumption**: 
+    - TLS 1.2: Session Ticket (stateless) — server gửi ticket sau handshake, client lưu, lần sau gửi ticket → resume 1 RTT.
+    - TLS 1.3: PSK mode — client gửi PSK trong ClientHello → resume 1 RTT (hoặc 0-RTT).
+3. **HTTP/Application connection pool**: client library giữ {{HttpClient}}/{{WebClient}} pool các kết nối đã handshake sẵn. Request mới lấy connection từ pool → **0 RTT handshake, 0 RTT TCP**.
+
+~~~text
+Không reuse:     TCP handshake (1 RTT) + TLS handshake (1 RTT) + Request/Response (1 RTT) = 3 RTT
+Keep-alive chỉ:  Request/Response (1 RTT)                                           = 1 RTT
+Pool + resumption: Request/Response (1 RTT)                                       = 1 RTT (first), 0 RTT handshake sau
+~~~
+
+### Cấu hình Java
+- **Apache HttpClient**: {{PoolingHttpClientConnectionManager}}, {{setDefaultMaxPerRoute}}, {{setValidateAfterInactivity}}, {{setConnectionTimeToLive}}.
+- **Spring WebClient**: {{HttpClient.create().tcpConfiguration(tcp -> tcp.option(ChannelOption.TCP_KEEPALIVE, true))}}, pool mặc định 500 connections.
+- **HikariCP (DB)**: {{maximumPoolSize}}, {{keepaliveTime}}, {{maxLifetime}} — pool connection JDBC cũng là TLS reuse cho PostgreSQL/MySQL over SSL.
+- **gRPC**: một kênh (channel) duy trì nhiều stream trên một kết nối HTTP/2 → reuse tự nhiên.
+
+### Ví dụ đời thực
+Service gọi payment API 500 RPS. Ban đầu dùng {{HttpClient.newHttpClient()}} mỗi request (không pool) → 500 handshake/giây, CPU 40% chỉ cho TLS. Chuyển sang **singleton HttpClient có pool 50 connection**, keep-alive 30s, TLS session resumption bật mặc định. Kết quả: handshake giảm xuống ~10/giây (chỉ khi pool mở rộng), CPU TLS xuống 3%, p99 giảm 15 ms (bỏ 1 RTT handshake).
+
+### Trả lời mẫu khi phỏng vấn
+"TLS handshake tốn CPU lớn do ECDHE key exchange và RSA/ECDSA verify — khoảng 1–3 ms mỗi handshake, gấp 100 lần transfer data AES-GCM. Connection reuse gồm 3 tầng: TCP keep-alive giữ socket, TLS session resumption (PSK/Ticket) bỏ key exchange, HTTP connection pool giữ kết nối sẵn sàng. Mình dùng singleton HttpClient/WebClient có pool, đặt keep-alive timeout ngắn hơn LB, bật validateAfterInactivity. Kết quả thực tế: 500 RPS từ 40% CPU TLS xuống 3%, p99 giảm 15 ms."
+
+ > Senior tip: Đừng chỉ pool ở HTTP client — **DB connection pool (HikariCP) cũng là TLS reuse** cho PostgreSQL/MySQL over SSL. Nếu thấy CPU cao do TLS, xem cả pool DB. Và nhớ: pool quá lớn gây áp lực trên downstream (nhiều connection idle), đặt maxPerRoute vừa đủ theo Little's law.`,
+    follow: [
+      'TLS 1.3 0-RTT giúp gì thêm so với session resumption 1-RTT, và trade-off là gì?',
+      'Connection pool ở client và pool ở DB (HikariCP) có mối quan hệ gì, đặt sao cho khớp?'
+    ],
+    tags: ['TLS handshake', 'connection reuse', 'keep-alive', 'session resumption', 'connection pool', 'CPU']
+  },
+  {
+    id: 'osnet-015',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Service Java trên AWS gọi RDS PostgreSQL. Khi RDS failover (primary đổi sang standby), IP thay đổi nhưng ứng dụng vẫn connect tới IP cũ và timeout. Hãy giải thích DNS resolve trong JVM (networkaddress.cache.ttl), tại sao cache gây lỗi khi failover, và cách cấu hình TTL phù hợp.',
+    a: `**Tóm tắt:** JVM cache kết quả DNS lookup (IP address) theo **{{networkaddress.cache.ttl}}** (mặc định: **vĩnh viễn -1** nếu security manager bật, hoặc **30 giây** nếu không). Khi **RDS/ELB failover**, DNS record (CNAME) trỏ sang IP mới, nhưng JVM vẫn giữ IP cũ trong cache → connect tới IP cũ (đã không còn primary) → timeout. Cách sửa: đặt **{{networkaddress.cache.ttl=60}}** (hoặc thấp hơn như 10–30s cho HA quan trọng) và **{{networkaddress.cache.negative.ttl=10}}** (cache thất bại lookup) qua system property hoặc {{java.security}} file.
+
+### Hiểu nhanh
+DNS giống danh bạ điện thoại: bạn tra "RDS" → ra số "10.0.1.50". JVM ghi số đó vào sổ cache. Khi RDS failover, số đổi thành "10.0.2.75" nhưng sổ cache của JVM **không tự cập nhật** (vì TTL mặc định rất lớn). App cứ gọi số cũ → không ai nghe máy → timeout. **networkaddress.cache.ttl** là "thời gian giữ số trong sổ trước khi tra lại".
+
+### Thuật ngữ
+- **networkaddress.cache.ttl**: TTL (giây) cho DNS lookup **thành công** (positive cache). -1 = cache vĩnh viễn.
+- **networkaddress.cache.negative.ttl**: TTL cho DNS lookup **thất bại** (NXDOMAIN, timeout). Mặc định 10 giây (JDK 11+).
+- **InetAddress.getByName()**: API Java resolve hostname; dùng cache nội bộ.
+- **RDS failover**: AWS tự động promote standby thành primary, đổi IP. CNAME {{xxx.cluster-xxx.rds.amazonaws.com}} trỏ IP mới (TTL thường 5s–60s do AWS quản lý).
+- **ELB/ALB/NLB**: DNS name trả nhiều IP, đổi IP khi scale/failover. TTL thường 60s.
+- **Security manager**: nếu bật ({{-Djava.security.manager}}), default TTL = -1 (vĩnh viễn).
+
+### Cơ chế cache trong JVM
+~~~java
+// InetAddress cache nội bộ (sun.net.InetAddressCache)
+// Policy: TTL dương -> cache hết hạn thì tra lại; TTL <= 0 -> không cache; TTL = -1 -> cache vĩnh viễn
+
+// Đọc TTL hiện tại
+java.security.Security.getProperty("networkaddress.cache.ttl")
+
+// Thay đổi tại runtime (chỉ ảnh hưởng lookup sau này)
+java.security.Security.setProperty("networkaddress.cache.ttl", "60")
+~~~
+
+Khi lookup, JVM:
+1. Kiểm tra cache positive (networkaddress.cache.ttl)
+2. Kiểm tra cache negative (networkaddress.cache.negative.ttl)
+3. Nếu miss hoặc hết hạn -> gọi OS resolver (getaddrinfo) -> lưu kết quả vào cache
+
+### Vấn đề khi RDS/ELB failover
+~~~text
+t=0      App resolve rds.xxx.amazonaws.com -> IP 10.0.1.50 (cache 30s / -1)
+t=10s    RDS failover -> CNAME trỏ IP 10.0.2.75 (AWS TTL 5s)
+t=10..40s App vẫn dùng cache IP 10.0.1.50 -> connect timeout (IP cũ không còn primary)
+t=40s    Cache hết hạn (nếu TTL=30) -> resolve lại -> IP mới -> OK
+~~~
+Nếu TTL = -1 (vĩnh viễn do security manager) -> **app không bao giờ recover** trừ khi restart.
+
+### Cấu hình khuyến nghị
+1. **System property** (đặt trước main class):
+    ~~~bash
+    java -Dnetworkaddress.cache.ttl=30 -Dnetworkaddress.cache.negative.ttl=10 -jar app.jar
+    ~~~
+2. **File java.security** ({{JAVA_HOME/conf/security/java.security}}):
+    ~~~properties
+    networkaddress.cache.ttl=30
+    networkaddress.cache.negative.ttl=10
+    ~~~
+3. **Spring Boot**: không có property riêng; dùng system property hoặc {{@PostConstruct}} set {{Security.setProperty}}.
+4. **Container/K8s**: truyền qua {{JAVA_TOOL_OPTIONS}} hoặc {{ENV}} trong Dockerfile.
+
+### Giá trị TTL bao nhiêu là đủ?
+- **RDS/ELB**: AWS DNS TTL ~5–60s. Đặt JVM TTL **≤ 30s** (khuyến nghị 10–30s) để recover nhanh.
+- **Service mesh / internal DNS**: CoreDNS TTL thường 30s. Đặt 30s.
+- **Trade-off**: TTL quá thấp -> tăng tải DNS resolver, latency lookup. TTL quá cao -> failover chậm.
+
+### Ví dụ đời thực
+Service order-service gọi RDS Aurora PostgreSQL cluster endpoint. Một lần failover (primary down, promote standby), app mất 35 giây mới connect được lại. {{jstack}} thấy thread kẹt ở {{Socket.connect}} tới IP cũ. Kiểm tra {{-Djavax.net.debug=all}} không liên quan. Đọc code: không set networkaddress.cache.ttl, chạy với security manager -> TTL = -1 (vĩnh viễn). Thêm {{-Dnetworkaddress.cache.ttl=10}} -> failover sau đó recover trong ~15 giây (10s cache + 5s DNS TTL).
+
+### Trả lời mẫu khi phỏng vấn
+"JVM cache DNS lookup theo networkaddress.cache.ttl, mặc định 30s hoặc vĩnh viễn (-1) nếu có security manager. RDS/ELB failover đổi IP, nhưng JVM còn cache IP cũ nên connect timeout. Mình đặt -Dnetworkaddress.cache.ttl=30 (hoặc 10 cho quan trọng) và negative.ttl=10. Kiểm tra bằng jstack thấy thread kẹt ở Socket.connect tới IP cũ là dấu hiệu. Lưu ý: security manager làm TTL thành -1, cần override rõ ràng."
+
+ > Senior tip: Đừng chỉ set TTL thấp — hãy **test failover thật** trên staging: bắn request liên tục, trigger RDS failover, đo thời gian recover (time-to-reconnect). Cũng nhớ: nếu dùng **HikariCP**, nó cache IP ở tầng connection creation; HikariCP 4+ có {{dataSourceProperties}} để set TTL riêng, nhưng JVM TTL vẫn ảnh hưởng lookup ban đầu.`,
+    follow: [
+      'HikariCP có cache DNS riêng không, và nó tương tác với JVM TTL như thế nào?',
+      'Khi dùng service mesh (Istio/Linkerd), DNS resolve xảy ra ở đâu và TTL nào áp dụng?'
+    ],
+    tags: ['DNS', 'networkaddress.cache.ttl', 'RDS failover', 'JVM', 'cache', 'InetAddress']
+  },
+  {
+    id: 'osnet-016',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Pod Java trong Kubernetes gọi service khác bằng tên ngắn (ví dụ {{payment}} thay vì {{payment.namespace.svc.cluster.local}}). Request đôi khi chậm 5 giây lúc khởi động. Hãy giải thích ndots trong {{/etc/resolv.conf}}, search domain làm tăng latency ra sao, và cách khắc phục.',
+    a: `**Tóm tắt:** Trong Kubernetes, {{/etc/resolv.conf}} của Pod có **{{ndots:5}}** (mặc định) và **search domain** ({{namespace.svc.cluster.local}}, {{svc.cluster.local}}, {{cluster.local}}). Khi gọi tên ngắn {{payment}} (có 0 dấu chấm < ndots), resolver **thử lần lượt** {{payment.namespace.svc.cluster.local}}, {{payment.svc.cluster.local}}, {{payment.cluster.local}} trước khi thử {{payment}} gốc. Mỗi lần thử là một DNS query; nếu server không trả lời nhanh (timeout, retry), tổng thời gian cộng dồn lên **5 giây**. Cách sửa: dùng **FQDN** ({{payment.namespace.svc.cluster.local}}) hoặc giảm {{ndots}} ({{ndots:1}}) trong Pod spec {{dnsConfig}}.
+
+### Hiểu nhanh
+Hãy tưởng tượng bạn tìm người tên "An" trong một công ty lớn. Danh sách phòng ban (search domain) gồm: Phòng A, Phòng B, Phòng C. Quy tắc (ndots=5): vì "An" không có dấu chấm, bạn **phải hỏi lần lượt** "An ở Phòng A không?", "An ở Phòng B không?", "An ở Phòng C không?" mới hỏi "An là ai?". Mỗi lần hỏi mất 1 giây chờ trả lời → tổng 3–5 giây. Nếu bạn nói thẳng "An ở Phòng A" (FQDN) hoặc đổi quy tắc "chỉ hỏi 1 lần" (ndots=1), xong ngay.
+
+### Thuật ngữ
+- **/etc/resolv.conf**: file cấu hình DNS resolver của Linux (cùng dùng trong container).
+- **ndots**: ngưỡng số dấu chấm trong tên. Tên có dấu chấm **≥ ndots** được coi là FQDN, **thử trực tiếp** không thêm search domain. Tên có dấu chấm **< ndots** sẽ **thêm từng search domain** theo thứ tự.
+- **search domain**: danh sách suffix tự động gắn vào tên ngắn. K8s mặc định: {{namespace.svc.cluster.local}}, {{svc.cluster.local}}, {{cluster.local}}.
+- **CoreDNS**: DNS server mặc định của Kubernetes, phục vụ query từ Pod.
+- **dnsConfig**: trường trong Pod spec cho phép tùy chỉnh {{nameservers}}, {{searches}}, {{options}} (ndots, timeout, attempts).
+
+### Quy trình resolve tên ngắn {{payment}} (ndots=5, 3 search domain)
+~~~text
+1. query: payment.namespace.svc.cluster.local  -> NXDOMAIN / timeout (1-2s)
+2. query: payment.svc.cluster.local            -> NXDOMAIN / timeout (1-2s)
+3. query: payment.cluster.local                -> NXDOMAIN / timeout (1-2s)
+4. query: payment (gốc)                        -> trả IP (nếu có trong /etc/hosts hoặc external DNS)
+Tổng: 3-6 giây nếu các bước 1-3 timeout/retry
+~~~
+Mỗi query có thể retry (attempts mặc định 3) và timeout (mặc định 5s) → cộng dồn rất lớn.
+
+### Tại sao chậm lúc khởi động
+- Pod mới start, cache DNS rỗng.
+- CoreDNS có thể chưa sẵn sàng hoặc bị tải (nhiều Pod start cùng lúc).
+- Các query search domain không tồn tại (NXDOMAIN) vẫn phải chờ timeout/retry.
+- Java {{InetAddress.getByName}} blocking, thread kẹt ở lookup.
+
+### Cách khắc phục
+1. **Dùng FQDN hoàn chỉnh** (khuyên dùng nhất):
+    ~~~java
+    // Thay vì "payment"
+    String url = "http://payment.namespace.svc.cluster.local:8080";
+    // Hoặc inject qua env: PAYMENT_URL=http://payment.namespace.svc.cluster.local
+    ~~~
+    FQDN có dấu chấm ≥ ndots (thường ≥ 2) → resolver thử trực tiếp, **bỏ qua search domain**.
+
+2. **Giảm ndots trong Pod spec** (cần K8s 1.17+):
+    ~~~yaml
+    spec:
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"    # tên có 1 dấu chấm trở lên coi như FQDN
+    ~~~
+    Với ndots=1, {{payment}} (0 dấu chấm) vẫn thêm search, nhưng {{payment.svc}} (1 dấu chấm) coi là FQDN. Trade-off: tên rất ngắn (1 từ) vẫn chậm.
+
+3. **Tùy chỉnh search domain** (bỏ bớt suffix không cần):
+    ~~~yaml
+    dnsConfig:
+      searches:
+        - "namespace.svc.cluster.local"   # chỉ giữ 1 domain cần thiết
+    ~~~
+    Giảm số query từ 3 xuống 1.
+
+4. **Tăng timeout/attempts** (chữa triệu chứng):
+    ~~~yaml
+    dnsConfig:
+      options:
+        - name: timeout
+          value: "1"
+        - name: attempts
+          value: "2"
+    ~~~
+
+### Java & Spring Boot
+  - Spring annotation:
+~~~java
+@Value("\${PAYMENT_URL}")
+~~~
+  inject FQDN từ ConfigMap/Secret.
+- Spring Cloud Kubernetes DiscoveryClient trả về service URL dạng FQDN.
+- Nếu dùng {{RestClient}}/{{WebClient}} với service name ngắn, hãy cấu hình {{dnsConfig.ndots=1}} hoặc dùng FQDN.
+
+### Ví dụ đời thực
+Microservice {{order}} gọi {{payment}} bằng tên ngắn. Khi deploy canary 50 Pod order cùng lúc, 20% request khởi động chậm 4–5 giây. {{kubectl exec order-xxx -- cat /etc/resolv.conf}} cho thấy {{ndots:5}} và 3 search domain. {{tcpdump -i any -n port 53}} cho thấy 3 query NXDOMAIN liên tiếp trước khi ra IP. Sửa: đổi ConfigMap {{PAYMENT_URL}} sang FQDN {{payment.order.svc.cluster.local}} -> khởi động ổn định <200ms. Không cần đổi code, chỉ đổi config.
+
+### Trả lời mẫu khi phỏng vấn
+"K8s Pod /etc/resolv.conf có ndots=5 và 3 search domain. Gọi tên ngắn (0 dấu chấm) thì resolver thử lần lượt 3 suffix trước khi thử tên gốc, mỗi lần có thể timeout/retry → cộng dồn 5 giây. Mình khuyên dùng FQDN (payment.namespace.svc.cluster.local) vì có dấu chấm ≥ ndots thì resolver thử trực tiếp. Hoặc giảm ndots=1 và custom search domain trong Pod dnsConfig. Thực tế mình luôn inject FQDN qua ConfigMap, không bao giờ dùng tên ngắn trong code."
+
+ > Senior tip: ndots=5 là K8s đặt mặc định trong /etc/resolv.conf của Pod (glibc mặc định là ndots:1). Nếu base image dùng musl (Alpine), resolver khác (musl libc) có thể hành vi khác — test kỹ. Và nhớ: **headless Service** (cho StatefulSet/Kafka) trả nhiều IP, FQDN vẫn resolve được tất cả; tên ngắn cũng vậy nhưng chậm hơn.`,
+    follow: [
+      'musl libc (Alpine) resolver khác glibc ra sao, ảnh hưởng ndots thế nào?',
+      'Service Mesh (Istio) thay đổi DNS resolve như thế nào, có còn vấn đề ndots không?'
+    ],
+    tags: ['Kubernetes', 'DNS', 'ndots', 'search domain', 'resolv.conf', 'CoreDNS', 'latency']
+  },
+  {
+    id: 'osnet-017',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'So sánh HTTP/1.1, HTTP/2 và HTTP/3 (QUIC) về head-of-line blocking, multiplexing, và handshake latency. Vì sao HTTP/2 vẫn còn HOL blocking ở tầng TCP, và HTTP/3 giải quyết được nhờ QUIC?',
+    a: `**Tóm tắt:** **HTTP/1.1**: mỗi request một kết nối TCP (hoặc pipeline hiếm dùng) → **HOL blocking ở tầng ứng dụng** (request sau chờ request trước xong). **HTTP/2**: **multiplexing** nhiều stream trên **một kết nối TCP** → giải quyết HOL ở tầng ứng dụng, nhưng **vẫn bị HOL ở tầng TCP** (mất gói TCP làm treo tất cả stream). **HTTP/3 (QUIC)**: chạy trên **UDP**, mỗi stream độc lập, mất gói chỉ ảnh hưởng stream đó → **không HOL blocking**. Handshake: HTTP/1.1+TLS 1.2 = 2 RTT TCP + 2 RTT TLS = 4 RTT; HTTP/2+TLS 1.2 = 2 RTT TCP + 2 RTT TLS = 4 RTT (dùng chung kết nối); HTTP/3 = 1 RTT (QUIC handshake tích hợp TLS 1.3) — nhanh nhất cho kết nối mới.
+
+### Hiểu nhanh
+HTTP/1.1 giống một quầy thu ngân: khách sau phải chờ khách trước xong (HOL blocking). HTTP/2 giống một quầy nhưng có nhiều làn (stream) cùng một lúc — đỡ chờ, nhưng nếu **quầy sập** (mất gói TCP) thì **tất cả làn cùng ngừng**. HTTP/3 (QUIC) giống **nhiều quầy riêng biệt** chạy trên đường bay (UDP): quầy nào sập chỉ ảnh hưởng quầy đó, các quầy khác chạy tiếp; và handshake gộp TLS 1.3 vào 1 RTT.
+
+### Thuật ngữ
+- **Head-of-line blocking (HOL blocking)**: request/stream sau bị chờ vì request/stream trước bị kẹt.
+- **Multiplexing**: chia sẻ một kết nối cho nhiều request/stream đồng thời.
+- **Stream**: luồng logic trong một kết nối (HTTP/2 stream ID, QUIC stream ID).
+- **QUIC (Quick UDP Internet Connections)**: giao thức truyền tải trên UDP, tích hợp TLS 1.3, multiple stream, congestion control, connection migration.
+- **Connection migration**: QUIC dùng **Connection ID** thay vì 4-tuple IP:port, cho phép chuyển network (WiFi→4G) không đứt kết nối.
+- **0-RTT**: QUIC tích hợp TLS 1.3 0-RTT, cho phép gửi data ngay handshake.
+
+### So sánh chi tiết
+
+~~~text
+HTTP/1.1 (keep-alive, no pipeline):
+  Conn 1: [Req1][Resp1] [Req2][Resp2] [Req3][Resp3]  -> tuần tự, HOL ở ứng dụng
+  Conn 2: [Req4][Resp4] ... (mở nhiều kết nối để song song, tốn tài nguyên)
+
+HTTP/2 (một kết nối TCP, nhiều stream):
+  TCP Conn:  [Stream1: Req/Resp] [Stream2: Req/Resp] [Stream3: Req/Resp] ...
+              ^ đa luồng, không HOL ở HTTP layer
+  Nhưng: TCP segment mất -> retransmit -> **toàn bộ stream bị chặn** (TCP in-order delivery)
+          => HOL ở tầng TCP (transport layer)
+
+HTTP/3 (QUIC trên UDP, nhiều stream):
+  UDP: [Stream1: frame...] [Stream2: frame...] [Stream3: frame...] ...
+        Mỗi stream có sequence number riêng, ACK riêng
+        Stream1 mất gói -> chỉ Stream1 chờ retransmit
+        Stream2, Stream3 tiếp tục -> **không HOL**
+~~~
+
+### Handshake latency
+
+| Giao thức | TCP handshake | TLS handshake | Tổng RTT (kết nối mới) |
+|---|---|---|---|
+| HTTP/1.1 + TLS 1.2 | 1 RTT (SYN/SYN-ACK/ACK) | 2 RTT | **3–4 RTT** |
+| HTTP/2 + TLS 1.2 | 1 RTT | 2 RTT | **3–4 RTT** (nhưng reuse cho nhiều request) |
+| HTTP/2 + TLS 1.3 | 1 RTT | 1 RTT | **2 RTT** |
+| **HTTP/3 (QUIC)** | **0 RTT (UDP)** | **1 RTT (tích hợp)** | **1 RTT** (hoặc 0-RTT) |
+
+QUIC gộp **transport + crypto handshake** trong 1 RTT (ClientHello + QUIC params -> ServerHello + handshake done). TLS 1.3 0-RTT cho phép data ngay ClientHello.
+
+### Vì sao HTTP/2 vẫn bị HOL blocking ở TCP
+TCP đảm bảo **in-order delivery**: segment sequence number 100 mất, segment 101, 102 tới -> kernel giữ 101, 102 trong buffer, chờ retransmit 100 -> ứng dụng **không nhận được 101, 102** cho tới khi 100 tới. HTTP/2 stream 1, 2, 3 chung một TCP connection -> mất gói ảnh hưởng **tất cả stream**. Trên mạng lossy (WiFi, di động, cross-region), HOL TCP rõ rệt.
+
+### HTTP/3 (QUIC) giải quyết HOL
+- Mỗi QUIC stream có **riêng sequence number và ACK**.
+- Mất gói stream 1 -> chỉ stream 1 chờ retransmit; stream 2, 3 nhận frame bình thường.
+- QUIC implement **congestion control, pacing, FEC (Forward Error Correction)** ở user space (không cần kernel update).
+- **Connection ID** cho phép migration: đổi IP (WiFi->4G) vẫn giữ connection, không cần handshake lại.
+
+### Trade-off & hiện thực
+- **HTTP/2**: hỗ trợ rộng rãi, proxy/LB mature, phù hợp hầu hết backend. HOL TCP chỉ rõ trên mạng lossy.
+- **HTTP/3**: tốt cho client-mobile, cross-region, lossy network. Server-side: cần kernel/user-space QUIC (nginx QUIC, Envoy QUIC, Cloudflare quiche). Browser hỗ trợ tốt (Chrome, Firefox).
+- **Java**: JDK 11+ hỗ trợ HTTP/2 client ({{HttpClient}}). HTTP/3: JDK chưa có sẵn (đang incubating), dùng thư viện ({{quiche4j}}, {{netty-incubator-transport-quic}}, {{vertx-quic}}). Spring Boot 3.2+ thử nghiệm HTTP/3 qua Undertow.
+
+### Ví dụ đời thực
+API gateway phục vụ mobile app cross-region (RTT 150ms, packet loss 1%). HTTP/2: p99 450ms do HOL TCP khi loss. Chuyển sang HTTP/3 (Envoy QUIC + mobile SDK QUIC): p99 giảm 280ms, connection migration giúp user đổi WiFi->4G không bị mất session. Trade-off: CPU server tăng ~15% (QUIC user-space), cần tuning congestion control.
+
+### Trả lời mẫu khi phỏng vấn
+"HTTP/1.1 HOL ở ứng dụng (request tuần tự). HTTP/2 multiplexing trên 1 TCP connection giải quyết HOL ứng dụng nhưng vẫn bị HOL TCP: mất gói TCP làm treo tất cả stream. HTTP/3 (QUIC) chạy trên UDP, mỗi stream độc lập sequence/ACK, mất gói chỉ ảnh hưởng stream đó → không HOL. Handshake: HTTP/1.1/2+TLS 1.2 = 3-4 RTT; HTTP/2+TLS 1.3 = 2 RTT; HTTP/3 = 1 RTT (tích hợp TLS 1.3). Java HttpClient hỗ trợ HTTP/2, HTTP/3 còn incubating (dùng Netty QUIC hoặc vertx-quic)."
+
+ > Senior tip: Đừng vội chuyển HTTP/3 cho backend-to-backend trong cùng DC (loss ≈ 0) — HTTP/2 đủ tốt, mature, ít CPU hơn. HTTP/3 tỏa sáng ở **edge (client-mobile, cross-region, CDN)**. Nếu dùng HTTP/3, nhớ tuning **congestion control (CUBIC/BBR)** và **max_datagram_frame_size** cho MTU path.`,
+    follow: [
+      'QUIC connection migration hoạt động như thế nào, và tại sao TCP không làm được?',
+      'HTTP/2 priority/weight có giải quyết được HOL TCP một phần không?'
+    ],
+    tags: ['HTTP/1.1', 'HTTP/2', 'HTTP/3', 'QUIC', 'head-of-line blocking', 'multiplexing', 'handshake']
+  },
+  {
+    id: 'osnet-018',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Service Java dùng gRPC (HTTP/2) trên Kubernetes, đặt ClusterIP Service nhưng tải dồn vào một Pod. Hãy giải thích L4 load balancer + HTTP/2 sticky connection, vì sao cần L7 hoặc client-side load balancing, và cách cấu hình.',
+    a: `**Tóm tắt:** **L4 load balancer** (kube-proxy iptables/IPVS, cloud LB) cân bằng theo **kết nối TCP (4-tuple)**, không đọc payload HTTP/2. **gRPC/HTTP/2** dùng **một kết nối TCP dài** và **multiplexing** nhiều request trên đó. L4 thấy "một kết nối" → chọn **một Pod** cho toàn bộ connection → **sticky connection**: 100% request dồn vào 1 Pod, các Pod khác rảnh. Khắc phục: **L7 load balancer** (Envoy, Istio, nginx ingress) đọc HTTP/2 frame, route theo **từng request/stream**; hoặc **client-side load balancing** qua **headless Service** + gRPC name resolver (round_robin).
+
+### Hiểu nhanh
+L4 giống người gác cổng chỉ nhìn "xe vào cổng" (kết nối TCP) rồi chỉ làn, không quan tâm trong xe chở bao nhiêu kiện hàng (request). gRPC gói **nhiều request vào một "xe" dài** (HTTP/2 connection). L4 dồn cả "xe" vào một làn (Pod) → tải không chia. L7 giống người soát từng kiện hàng, chia đều. Client-side LB giống tài xế tự chọn làn rảnh nhất dựa trên danh sách địa chỉ (headless Service).
+
+### Thuật ngữ
+- **L4 load balancer**: cân bằng ở tầng transport (TCP/UDP), dựa trên 4-tuple (src IP, src port, dst IP, dst port). Ví dụ: kube-proxy (iptables/IPVS), AWS NLB, MetalLB.
+- **L7 load balancer**: cân bằng ở tầng application (HTTP), đọc header, path, stream. Ví dụ: Envoy, Istio, nginx ingress, AWS ALB.
+- **Sticky connection (connection affinity)**: request gắn liền với kết nối TCP → L4 giữ nguyên backend cho connection đó.
+- **HTTP/2 multiplexing**: nhiều stream (request/response) song song trên một kết nối TCP.
+- **Headless Service**: Service không có ClusterIP ({{clusterIP: None}}), DNS trả về **danh sách IP Pod** thay vì một IP ảo.
+- **gRPC name resolver**: client gRPC dùng resolver (DNS, Kubernetes) để lấy danh sách endpoint, tự chọn backend (round_robin, pick_first).
+
+### Vì sao L4 + HTTP/2 = mất cân bằng
+~~~text
+Client gRPC -> ClusterIP (10.96.12.34)
+     |
+     v
+kube-proxy (L4, conntrack) chọn Pod A cho 4-tuple này
+     |
+     v
+HTTP/2 connection duy nhất (Client <-> Pod A)
+     |
+     +-- Stream 1: GetOrder
+     +-- Stream 2: CreatePayment
+     +-- Stream 3: UpdateInventory
+     -> 100% traffic tới Pod A, Pod B/C/D rảnh
+~~~
+Conntrack entry timeout (TCP established) thường 5 ngày -> connection rất lâu, sticky gần như vĩnh viễn.
+
+### Khắc phục 1: L7 Load Balancer (Envoy / Istio / Ingress)
+- **Istio/Envoy sidecar**: outbound traffic qua Envoy, Envoy đọc HTTP/2 frame, route theo request (round_robin, least_request).
+- **Ingress controller (nginx)**: {{nginx.ingress.kubernetes.io/grpc-backend: "true"}} bật gRPC pass-through, nginx route theo request.
+- **AWS ALB**: hỗ trợ gRPC routing (Application Load Balancer).
+- **Gateway API (HTTPRoute)**: chuẩn mới thay Ingress, hỗ trợ gRPC routing.
+
+~~~yaml
+# Istio VirtualService gRPC routing
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata: { name: inventory }
+spec:
+  hosts: ["inventory"]
+  http:
+  - match: [{ headers: { content-type: { exact: "application/grpc" } } }]
+     route: [{ destination: { host: inventory }, weight: 100 }]
+     # Envoy sẽ load balance theo request (mặc định round_robin)
+~~~
+
+### Khắc phục 2: Client-side Load Balancing (Headless Service)
+- Tạo **headless Service** cho backend ({{clusterIP: None}}).
+- DNS của headless Service trả **danh sách IP Pod** (A records).
+- gRPC Java client dùng **{{io.grpc:grpc-stub}}** + **{{io.grpc:grpc-services}}** + custom **NameResolver** (hoặc {{io.grpc:grpc-kubernetes}} resolver) để đọc DNS, lấy IP Pod, tự round_robin.
+
+~~~yaml
+# Headless Service
+apiVersion: v1
+kind: Service
+metadata: { name: inventory-headless }
+spec:
+  clusterIP: None
+  selector: { app: inventory }
+  ports: [{ port: 8080, name: grpc }]
+~~~
+
+~~~java
+// gRPC Java client với round_robin qua headless Service
+ManagedChannel channel = Grpc.newChannelBuilderForAddress("inventory-headless", 8080)
+     .defaultLoadBalancingPolicy("round_robin")  // hoặc "pick_first" (mặc định)
+     .usePlaintext()  // hoặc useTransportSecurity() cho mTLS
+     .build();
+
+// Spring Boot gRPC starter (spring-cloud-gcp, lognet/grpc-spring-boot-starter)
+// config: grpc.client.inventory.address=static://inventory-headless:8080
+// grpc.client.inventory.negotiationType=PLAINTEXT
+// grpc.client.inventory.loadBalancingPolicy=round_robin
+~~~
+
+### So sánh
+| Cách | Ưu điểm | Nhược điểm |
+|---|---|---|
+| L7 LB (Istio/Envoy) | Không đổi code client, quan sát tập trung, retry/timeout tập trung | Phức tạp vận hành (sidecar, control plane), thêm hop network |
+| Client-side LB (headless) | Đơn giản, không sidecar, client tự kiểm soát | Phải cấu hình resolver, client phải update khi Pod scale (DNS TTL), khó retry tập trung |
+
+### Liên quan Java
+- **gRPC Java**: {{ManagedChannelBuilder.defaultLoadBalancingPolicy("round_robin")}}.
+- **Spring Cloud LoadBalancer**: tích hợp với gRPC qua {{ReactorLoadBalancerExchangeFilterFunction}}.
+- **DNS TTL**: CoreDNS TTL mặc định 30s; client cache DNS -> scale Pod lên client không biết ngay. Giảm TTL hoặc dùng resolver watch (Istio EDS, gRPC xDS).
+
+### Ví dụ đời thực
+6 Pod {{order-service}} gọi {{inventory}} qua gRPC, ClusterIP. {{kubectl top pods}} cho thấy 1 Pod CPU 90%, 5 Pod ~10%. Nguyên nhân: L4 dồn 1 kết nối HTTP/2. Chuyển sang **headless Service + round_robin client** (không cài mesh) -> tải chia đều ~15% mỗi Pod, p99 giảm 40%. Sau 6 tháng, cài Istio để có retry/timeout tập trung và observability.
+
+### Trả lời mẫu khi phỏng vấn
+"L4 LB (kube-proxy, NLB) cân bằng theo kết nối TCP. gRPC dùng HTTP/2 giữ một kết nối dài đa luồng, nên L4 thấy một kết nối và dồn toàn bộ request vào một Pod — đó là sticky connection. Mình khắc phục bằng L7 LB (Envoy/Istio/ingress) đọc HTTP/2 frame route theo request, hoặc client-side LB qua headless Service + gRPC round_robin resolver. Headless Service trả danh sách IP Pod, client tự chọn. Trade-off: L7 LB dễ vận hành tập trung nhưng phức tạp; client-side LB đơn giản nhưng phải lo DNS TTL và retry."
+
+ > Senior tip: "Mở thêm Pod mà tải không chia" gần như luôn là L4 + HTTP/2. Đừng tăng Pod; hãy đổi sang L7 (mesh/ingress) hoặc client-side LB qua headless Service. Kiểm chứng bằng {{kubectl top pods}} phân bố đều. Nếu dùng client-side LB, nhớ giảm CoreDNS TTL ({{--dns-ttl}}) hoặc dùng gRPC xDS (Istio) để client biết thay đổi endpoint tức thì.`,
+    follow: [
+      'gRPC xDS (Envoy/Istio) khác client-side DNS LB ở điểm nào?',
+      'Khi nào bạn chọn L7 LB thay vì client-side LB, và ngược lại?'
+    ],
+    tags: ['gRPC', 'HTTP/2', 'L4', 'L7', 'load balancer', 'Kubernetes', 'headless Service', 'sticky connection']
+  },
+  {
+    id: 'osnet-019',
+    topic: 'osnet',
+    level: 'lead',
+    q: 'Service Java trên Kubernetes bị "connection reset" ngẫu nhiên khi traffic tăng. Bạn nghi conntrack table đầy. Hãy giải thích conntrack là gì, tại sao NAT/kube-proxy dùng conntrack, biểu hiện khi đầy, và cách nâng giới hạn / giảm áp lực.',
+    a: `**Tóm tắt:** **conntrack (connection tracking)** là bảng trong kernel Linux (Netfilter) ghi nhận trạng thái mọi kết nối (TCP, UDP, ICMP) để NAT, firewall, kube-proxy hoạt động. Mỗi kết nối (dù ngắn) tạo một entry trong bảng. **Kubernetes/kube-proxy (iptables/IPVS)** và **cloud NAT/NodePort** dùng conntrack để DNAT/SNAT traffic Pod↔Service↔External. Khi bảng đầy ({{nf_conntrack_max}}), kernel **drop packet mới** (không tạo entry) → **connection reset / timeout / SYN drop**. Biểu hiện: {{dmesg}} báo {{nf_conntrack: table full, dropping packet}}, {{ss -s}} cho thấy {{TCP: inuse}} tăng vọt, metric {{node_nf_conntrack_entries}} chạm limit. Cách sửa: nâng {{nf_conntrack_max}} (sysctl), giảm {{tcp_fin_timeout}}, {{tcp_tw_reuse}}, dùng **eBPF/Cilium** bypass conntrack, hoặc **hairpin mode** tránh NAT không cần thiết.
+
+### Hiểu nhanh
+Conntrack giống **sổ ghi nhớ khách vào ra** của một tòa nhà (kernel). Mỗi khách (gói tin) vào ra phải đăng ký. NAT, firewall, kube-proxy đều đọc sổ này để biết "khách này đi đâu, về đâu". Sổ có số trang giới hạn ({{nf_conntrack_max}}, mặc định ~262k trên node 4GB RAM). Khi traffic tăng, sổ đầy -> khách mới **không được đăng ký** -> bị trả về (drop packet) -> connection reset. Kubernetes dùng conntrack rất nhiều vì mỗi Service access = DNAT, mỗi Pod egress = SNAT.
+
+### Thuật ngữ
+- **conntrack (nf_conntrack)**: subsystem kernel theo dõi trạng thái kết nối (NEW, ESTABLISHED, RELATED, INVALID, UNTRACKED).
+- **nf_conntrack_max**: kích thước tối đa bảng conntrack (hash bucket * 8). Mặc định tỷ lệ ~1 entry / 16KB RAM.
+- **nf_conntrack_count**: số entry hiện tại.
+- **ctstate**: match trạng thái connection trong iptables ({{-m conntrack --ctstate ESTABLISHED,RELATED}}).
+- **kube-proxy iptables/IPVS**: dùng conntrack để DNAT Service IP -> Pod IP, và SNAT Pod IP -> Node IP (egress).
+- **NAT (SNAT/DNAT)**: Source/Destination Network Address Translation.
+- **Cilium/eBPF**: dùng eBPF map thay vì conntrack, bypass bảng kernel.
+- **Hairpin mode**: kube-proxy chế độ cho phép Pod truy cập Service của chính nó qua loopback, tránh NAT.
+
+### Tại sao Kubernetes áp lực lớn lên conntrack
+1. **Mỗi Service request**: kube-proxy DNAT (conntrack entry cho reply).
+2. **Pod egress ra Internet**: SNAT (MASQUERADE) -> conntrack entry.
+3. **NodePort/LoadBalancer**: thêm DNAT/SNAT layer.
+4. **Short-lived connections**: HTTP không keep-alive, gRPC stream ngắn, mỗi request tạo entry mới -> entry tạo/huỷ liên tục.
+5. **Default timeout**: TCP established 5 ngày, TCP close 60s, UDP 30s -> entry tồn tại lâu.
+
+### Biểu hiện khi conntrack đầy
+~~~bash
+# Kernel log
+dmesg -T | grep nf_conntrack
+# nf_conntrack: table full, dropping packet
+
+# Xem usage
+cat /proc/sys/net/netfilter/nf_conntrack_count
+cat /proc/sys/net/netfilter/nf_conntrack_max
+
+# ss -s (kernel socket summary)
+ss -s | grep TCP:
+# TCP:   52345 (estab 1234, closed 4567, orphaned 12, synrecv 0, timewait 3456/0), ports 1234
+
+# Metric Prometheus (node_exporter)
+node_nf_conntrack_entries / node_nf_conntrack_entries_limit > 0.8 -> alert
+~~~
+Triệu chứng ứng dụng: **connection reset ngẫu nhiên**, **SYN không có SYN-ACK** (drop ở NEW), **timeout** khi conntrack không tạo entry cho return path.
+
+### Cách khắc phục
+
+1. **Nâng nf_conntrack_max** (sysctl, cần privileged):
+    ~~~bash
+    # Tạm thời
+    sysctl -w net.netfilter.nf_conntrack_max=1048576
+    sysctl -w net.netfilter.nf_conntrack_buckets=262144  # buckets = max / 4 (mặc định), power of 2
+    # Vĩnh viễn (qua DaemonSet initContainer hoặc node config)
+    echo "net.netfilter.nf_conntrack_max=1048576" >> /etc/sysctl.d/99-conntrack.conf
+    echo "net.netfilter.nf_conntrack_buckets=262144" >> /etc/sysctl.d/99-conntrack.conf
+    ~~~
+    Lưu ý: mỗi entry ~300-400 bytes RAM. 1M entry ~300-400 MB RAM.
+
+2. **Giảm timeout entry** (giúp entry giải phóng nhanh):
+    ~~~bash
+    sysctl -w net.netfilter.nf_conntrack_tcp_timeout_established=86400   # 1 ngày (mặc định 5 ngày)
+    sysctl -w net.netfilter.nf_conntrack_tcp_timeout_close_wait=30       # mặc định 60s
+    sysctl -w net.netfilter.nf_conntrack_tcp_timeout_fin_wait=30         # mặc định 120s
+    sysctl -w net.netfilter.nf_conntrack_tcp_timeout_time_wait=30        # mặc định 120s
+    sysctl -w net.netfilter.nf_conntrack_udp_timeout=15                  # mặc định 30s
+    sysctl -w net.netfilter.nf_conntrack_udp_timeout_stream=60           # mặc định 180s
+    ~~~
+
+3. **Bật tcp_tw_reuse + giảm tcp_fin_timeout** (giảm TIME_WAIT entry):
+    ~~~bash
+    sysctl -w net.ipv4.tcp_tw_reuse=1
+    sysctl -w net.ipv4.tcp_fin_timeout=15   # mặc định 60s
+    ~~~
+
+4. **Bypass conntrack bằng eBPF/Cilium** (giải pháp gốc):
+    - Cilium dùng **eBPF map** thay vì conntrack cho DNAT/SNAT.
+    - Không bị giới hạn nf_conntrack_max, hiệu năng cao hơn.
+    - Cần kernel ≥ 4.19 (tốt nhất 5.10+).
+
+5. **Giảm NAT không cần thiết**:
+    - **Hairpin mode** (kube-proxy): Pod truy cập Service của mình -> loopback, không DNAT.
+    - **HostNetwork / hostPort** cho ingress controller: tránh NodePort SNAT.
+    - **ExternalTrafficPolicy=Local** cho LoadBalancer Service: giữ source IP, tránh SNAT (nhưng cần Pod chạy trên node có LB).
+
+6. **Connection reuse / keep-alive** (giảm entry tạo mới):
+    - HTTP keep-alive, gRPC long-lived connection, HikariCP pool.
+    - Mỗi connection tái dùng = 1 entry thay vì N entry cho N request.
+
+### Ví dụ đời thực
+  Cluster 20 node, mỗi node 8GB RAM, nf_conntrack_max mặc định ~262k. Sự kiện flash sale: traffic tăng 10x, node conntrack_count chạm 250k. {{dmesg}} báo "table full, dropping packet". Service Java báo connection reset ngẫu nhiên, p99 nhảy từ 50ms lên 5s. Ứng xử lý ngay: nâng nf_conntrack_max lên 1M (buckets 256k), giảm tcp_timeout_established xuống 1 ngày, bật tcp_tw_reuse. Kết quả: conntrack_count ổn định ~400k, không còn drop. Dài hạn: lên kế hoạch migrate sang **Cilium eBPF** để bypass conntrack hoàn toàn.
+
+### Trả lời mẫu khi phỏng vấn
+ "Conntrack là bảng kernel theo dõi trạng thái kết nối để NAT, firewall, kube-proxy hoạt động. Kubernetes dùng conntrack cho mọi DNAT/SNAT (Service, NodePort, egress). Khi bảng đầy (nf_conntrack_max), kernel drop packet mới -> connection reset, SYN drop. Biểu hiện: {{dmesg}} 'nf_conntrack: table full', metric node_nf_conntrack_entries chạm limit. Cách sửa: nâng nf_conntrack_max và buckets, giảm timeout (established, close_wait, fin_wait), bật tcp_tw_reuse, dùng connection reuse. Giải pháp gốc: chuyển sang Cilium eBPF bypass conntrack."
+
+   > Senior tip: Đừng chỉ nâng nf_conntrack_max — hãy **đo memory usage** (slab: nf_conntrack). 1M entry ≈ 300-400MB RAM. Nếu node 8GB, 1M là an toàn; node 4GB thì 500k là trần. Cảnh báo: **IPVS mode** của kube-proxy cũng dùng conntrack (cho đồng bộ connection state). Nếu dùng IPVS, conntrack áp lực gấp đôi. Kiểm tra bằng {{conntrack -L -o extended | wc -l}} và {{slabtop | grep nf_conntrack}}.`,
+    follow: [
+      'IPVS mode của kube-proxy ảnh hưởng conntrack thế nào so với iptables mode?',
+      'Cilium eBPF bypass conntrack như thế nào, và yêu cầu kernel version gì?'
+    ],
+    tags: ['conntrack', 'nf_conntrack_max', 'kube-proxy', 'NAT', 'connection reset', 'Kubernetes', 'Cilium', 'eBPF']
+  },
+  {
+    id: 'osnet-020',
+    topic: 'osnet',
+    level: 'lead',
+    q: 'Client Java kết nối tới service dual-stack (IPv4 + IPv6). Đôi khi connection chậm 1-2 giây lúc khởi tạo. Hãy giải thích Happy Eyeballs (RFC 8305), IPv4/IPv6 race, và cách cấu hình Java / hệ điều hành ưu tiên đúng.',
+    a: `**Tóm tắt:** **Happy Eyeballs (RFC 8305)** là thuật toán client **song song** kết nối IPv6 và IPv4, **ưu tiên IPv6** nhưng **fallback nhanh sang IPv4** nếu IPv6 chậm (thường sau **150-250 ms**). Mục tiêu: tránh chờ timeout IPv6 (có thể 1-2 giây) khi đường IPv6 hỏng/không có. Java từ JDK 11 ({{InetAddress}}, {{HttpClient}}) và JDK 17 ({{Socket}}) hỗ trợ Happy Eyeballs. Nếu cấu hình sai (uốn IPv6 nhưng đường IPv6 hỏng, hoặc {{java.net.preferIPv4Stack=true}} tắt IPv6), connection bị chậm 1-2 giây do chờ IPv6 timeout hoặc race condition. Cách sửa: bật Happy Eyeballs, đặt {{java.net.preferIPv6Addresses=false}} (ưu tiên IPv4 nếu IPv6 không ổn định), hoặc cấu hình OS {{net.ipv6.bindv6only=0}}.
+
+### Hiểu nhanh
+ Bạn gọi cho bạn bè, có 2 số: số IPv6 (mới, nhanh nếu đường tốt) và số IPv4 (cũ, chắc chắn). **Happy Eyeballs** là bạn **chiếu đồng thời 2 số**, nếu số IPv6 nghe máy trước -> xong; nếu sau **150-250 ms** IPv6 vẫn không nghe -> chuyển sang IPv4 ngay, không đợi timeout 75 giây. Nếu bạn **chỉ gọi IPv6** (uốn IPv6) mà đường hỏng -> chờ 1-2 giây mới biết -> chậm. Nếu bạn **tắt IPv6** ({{preferIPv4Stack=true}}) -> mất lợi ích IPv6 khi đường tốt.
+
+### Thuật ngữ
+ - **Dual-stack**: host/network chạy cả IPv4 và IPv6 song song.
+ - **Happy Eyeballs (RFC 8305 / RFC 6555)**: thuật toán kết nối song song IPv6 + IPv4, fallback nhanh.
+ - **Connection attempt delay (150-250 ms)**: thời gian chờ IPv6 trước khi khởi động kết nối IPv4 song song.
+ - **IPv6 fallback**: chuyển sang IPv4 khi IPv6 không kết nối được trong thời gian quy định.
+ - **java.net.preferIPv4Stack**: system property, {{true}} = chỉ dùng IPv4 (tắt IPv6 hoàn toàn).
+ - **java.net.preferIPv6Addresses**: system property, {{true}} = ưu tiên IPv6 address khi resolve.
+ - **net.ipv6.bindv6only**: sysctl, {{1}} = IPv6 socket chỉ bind IPv6 (không bind IPv4-mapped), {{0}} = dual-stack socket.
+ - **getaddrinfo / getaddrinfo_a**: resolver trả danh sách address (IPv6 trước theo RFC 6724).
+
+### Cơ chế Happy Eyeballs (RFC 8305)
+~~~text
+1. Resolve hostname -> danh sách address (IPv6 trước, theo RFC 6724 destination address selection)
+2. Bắt đầu kết nối IPv6 đầu tiên (SYN)
+3. Đợi 150-250 ms (connection attempt delay)
+    - Nếu IPv6 connected (SYN-ACK nhận) -> dùng IPv6, huỷ IPv4 pending
+    - Nếu IPv6 chưa connected -> bắt đầu kết nối IPv4 (SYN) song song
+4. Nào connected trước -> dùng cái đó, huỷ cái kia
+5. Cache kết quả (success/fail) cho các connection sau
+~~~
+Mục tiêu: **không bao giờ chậm hơn IPv4 đơn độc**, và tận dụng IPv6 khi tốt.
+
+### Java & Happy Eyeballs
+ - **JDK 11+**: {{HttpClient}} ({{java.net.http.HttpClient}}) **mặc định bật Happy Eyeballs** ({{HttpClient.Builder.connectTimeout}} không liên quan; internal logic race IPv6/IPv4).
+ - **JDK 17+**: {{Socket}}, {{SSLSocket}}, {{InetAddress}} cải tiến Happy Eyeballs.
+ - **System property**:
+    - {{-Djava.net.preferIPv4Stack=true}} -> **tắt IPv6 hoàn toàn**, không Happy Eyeballs.
+    - {{-Djava.net.preferIPv6Addresses=true}} -> ưu tiên IPv6 (mặc định false).
+    - {{-Dsun.net.inetaddr.ttl=30}} -> cache DNS (khác networkaddress.cache.ttl).
+ - **Kiểm tra**: bật {{-Djava.net.debug=all}} hoặc {{-Dsun.net.client.defaultConnectTimeout}} xem log race.
+
+### Vì sao bị chậm 1-2 giây
+ 1. **IPv6 hỏng/không route**: IPv6 SYN gửi ra, không có SYN-ACK (blackhole). Nếu **không có Happy Eyeballs** (JDK cũ, hoặc {{preferIPv4Stack=true}} tắt IPv6, hoặc code tự quản lý socket không race) -> chờ TCP timeout (mặc định ~75s trên Linux, nhưng ứng dụng thường đặt connect timeout 1-2s) -> timeout -> thử IPv4 -> tổng 1-2 giây.
+ 2. **Race condition code tự viết**: code resolve -> lấy address đầu tiên (IPv6) -> connect -> timeout -> catch -> lấy address thứ 2 (IPv4) -> connect. Sequential fallback chậm.
+ 3. **OS bindv6only=1**: IPv6 socket không accept IPv4-mapped -> dual-stack server cần 2 socket; client Happy Eyeballs vẫn hoạt động nhưng server phức tạp hơn.
+
+### Cấu hình khuyến nghị
+ 1. **Java (JDK 11/17+)**: **Không set {{preferIPv4Stack=true}}** (trừ môi trường chỉ IPv4). Để mặc định {{preferIPv6Addresses=false}} (ưu tiên IPv4 khi race, nhưng vẫn race IPv6). Nếu IPv6 ổn định -> set {{preferIPv6Addresses=true}}.
+2. **OS (Linux)**:
+    ~~~bash
+    # Cho phép dual-stack socket (IPv6 socket chấp nhận IPv4-mapped)
+    sysctl -w net.ipv6.bindv6only=0
+    # Giảm TCP connect timeout (kernel) - ảnh hưởng cả IPv4/IPv6
+    sysctl -w net.ipv4.tcp_syn_retries=3    # mặc định 6 (~75s), 3 -> ~9s
+    sysctl -w net.ipv6.tcp_syn_retries=3
+    ~~~
+ 3. **Container/K8s**: 
+    - Service dual-stack: {{ipFamilyPolicy: PreferDualStack}}, {{ipFamilies: [IPv6, IPv4]}}.
+    - CoreDNS trả cả AAAA và A record.
+    - Pod cần {{sysctl net.ipv6.bindv6only=0}} (qua initContainer privileged hoặc node config).
+
+### Ví dụ đời thực
+ Service Java gọi API đối tác dual-stack. JDK 11, không config -> Happy Eyeballs bật. Một ngày đối tác IPv6 route hỏng (blackhole). Client race: IPv6 SYN -> chờ 200ms -> IPv4 SYN -> IPv4 connected (50ms) -> dùng IPv4. Tổng overhead 200ms (connection attempt delay) so với chỉ IPv4. Không có Happy Eyeballs (JDK 8 hoặc {{preferIPv4Stack=true}}): code tự fallback sequential -> connect timeout 1s -> IPv4 -> tổng 1.2s. Bật Happy Eyeballs giảm tail latency 80% khi IPv6 không ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+"Happy Eyeballs (RFC 8305) là client race kết nối IPv6 và IPv4 song song, ưu tiên IPv6 nhưng fallback sang IPv4 sau 150-250ms nếu IPv6 chậm. Java 11+ HttpClient và 17+ Socket mặc định bật.   Nếu set {{java.net.preferIPv4Stack=true}} thì tắt IPv6, mất lợi ích race. Nếu code tự fallback sequential (connect IPv6 -> timeout -> connect IPv4) thì chậm 1-2s khi IPv6 hỏng. Mình không set preferIPv4Stack, để JDK race; OS đặt net.ipv6.bindv6only=0 cho dual-stack socket; K8s dùng ipFamilyPolicy PreferDualStack. Kết quả: IPv6 tốt thì dùng IPv6, IPv6 hỏng thì fallback 200ms, không bao giờ chậm hơn chỉ IPv4."
+
+ > Senior tip: **Đừng đoán IPv6 tốt/xấu** — hãy bật Happy Eyeballs để client tự quyết định real-time. Và nhớ: **DNS resolver trả AAAA trước A** (RFC 6724), nên race logic phải dùng danh sách address theo thứ tự resolver trả về. Nếu dùng custom resolver (Consul, etcd), hãy giữ thứ tự IPv6 trước.   Test bằng {{curl -v --connect-timeout 2 http://[::1]:8080}} vs IPv4.`,
+    follow: [
+      'RFC 6724 destination address selection rule 9 (prefer IPv6) ảnh hưởng Happy Eyeballs ra sao?',
+      'Khi dùng gRPC/HTTP/2 dual-stack, connection migration (QUIC) thay thế Happy Eyeballs được không?'
+    ],
+    tags: ['Happy Eyeballs', 'IPv6', 'IPv4', 'dual-stack', 'RFC 8305', 'Java', 'connection fallback']
+  }
 );
