@@ -1,6 +1,6 @@
 # T3341 — Thanh tab chung cho #/upwork (menu đã gộp)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/upwork.js`
 
@@ -16,3 +16,10 @@ Menu vừa gộp (T3328): các route cùng "gia đình" hiển thị chung một
 Xong: `Status: DONE` + Notes.
 
 ## Notes
+- Đã thêm `FREELANCE_TABS = [['upwork','nav.upwork'],['freelance','nav.freelance']]` + bản sao nhỏ `viewTabsHtml(ariaKey, tabs, cur)` (theo mẫu labs.js/bugs.js) vào đầu `js/views/upwork.js`.
+- Chèn `viewTabsHtml('nav.freelanceAll', FREELANCE_TABS, 'upwork')` ở đầu `rootEl.innerHTML` trong `render()` (mọi màn hình chính: cẩm nang, case, chi tiết), tab hiện tại = `upwork`.
+- `aria-label` dùng key `nav.freelanceAll` ('🚀 Freelance') — key tên nhóm gần nghĩa nhất có sẵn trong i18n.js (không sửa i18n.js). Các key `nav.upwork`, `nav.freelance` đều có sẵn.
+- Escape bằng `esc` (App.esc). Không đổi logic khác.
+- Nghiệm thu: `node --check js/views/upwork.js` OK; script Node tạm với browser-shim render `[]` không throw, HTML có `class="view-tabs"` và tab `upwork` có `aria-current="page"` (đã xoá script tạm).
+- `node scripts/validate.js`: các lỗi còn lại đều nằm ở `js/data/lessons-testing.js`, `lessons-devops.js`, `lessons-autotest.js` (sơ đồ ~~~flow) — KHÔNG thuộc T3341, do task khác đang làm dở; không sửa (luật 3). `upwork.js` không có lỗi.
+Reviewed-by: verify-only (code/UI task)

@@ -20,6 +20,13 @@
   let speechHandle = null;
   let aiGrading = false;
 
+  // Thanh tab chung của gia đình "Freelance" (T3341, .view-tabs trong base.css): link route thuần.
+  const FREELANCE_TABS = [['upwork', 'nav.upwork'], ['freelance', 'nav.freelance']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
+
   function chapters() { return (window.UPWORK_GUIDE || []).slice().sort((a, b) => a.order - b.order); }
   function cases() { return window.UPWORK_CASES || []; }
   function S() {
@@ -200,7 +207,7 @@
     if (p && p !== 'cases' && !item) body = '<p class="empty">Không tìm thấy mục này. <a href="#/upwork">Về cẩm nang</a></p>';
     else if (item) body = item.id.startsWith('uw-ch-') ? chapterHtml(item) : caseHtml(item);
     else body = tab === 'cases' ? casesHtml() : guideHtml();
-    rootEl.innerHTML = tabs(tab) + body;
+    rootEl.innerHTML = viewTabsHtml('nav.freelanceAll', FREELANCE_TABS, 'upwork') + tabs(tab) + body;
   }
   function rerenderCases() {
     const box = rootEl.querySelector('.uw-cases, .empty');
