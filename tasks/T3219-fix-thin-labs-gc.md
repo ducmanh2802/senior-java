@@ -1,6 +1,6 @@
 # T3219 — Làm dày artifact các lab mỏng trong labs-gc.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/labs-gc.js`
 
@@ -26,3 +26,12 @@ Các lab dưới đây có tổng artifact < 600 ký tự hoặc chỉ 1 artifac
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
+
+- lab-gc-020, lab-gc-026, lab-gc-036: artifact đã đủ chuẩn trong working tree (mỗi id 2 artifact khác loại, tổng >> 600 ký tự, tự nhất quán, answer đã có ### Dẫn chứng trích đúng artifact) → giữ nguyên, không làm thêm.
+- lab-gc-036: sửa 'điều erwart' (từ Đức) → 'điều dự kiến'; xóa ký tự Trung Quốc 'chạy vào日午朝,' → 'chạy vào buổi tối,' trong scenario.
+- lab-gc-026: cập nhật rubric Dẫn chứng (164M->158M không còn khớp GC log đã viết lại) thành 2100M->1850M(24576M) và 2100M->1800M(24576M).
+- lab-gc-037: viết lại câu trả lời chi tiết (~3500 ký tự, tiếng Việt có dấu đầy đủ): **Tóm tắt**, ### Nguyên nhân gốc (cái gì → vì sao cần → hoạt động → ví dụ số → lỗi hay gặp → trả lời phỏng vấn), ### Dẫn chứng trong artifact trích đúng dòng gc-young-300ms.log / jfr-allocation.txt / OrderService.java, ### Cách sửa (placeholder {} + isDebugEnabled), ### Phòng ngừa và alert, > Senior tip. Mở rộng questions (3), hints (3), rubric (3).
+- Khắc phục nhất quán artifact lab-gc-037: timestamp GC log (300.300s→0.300s … 1800000.000s→1800.000s), 'Tom gom'→'Tóm gom', 'frame dau'→'frame đầu', comment OrderService.java thêm dấu.
+- Không đổi id, category, level của bất kỳ id nào; không xoá artifact cũ; không sửa file khác.
+- node --check js/data/labs-gc.js: OK. node scripts/build-light-index.js: OK. node scripts/validate.js: không báo lỗi liên quan labs-gc.js (các LỖI còn lại nằm trong lessons-*.js do tác khác sở hữu, không thuộc task này).
+Reviewed-by: kilo (T3219R)
