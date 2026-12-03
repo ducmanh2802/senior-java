@@ -8,6 +8,14 @@
 (function () {
   'use strict';
   const esc = s => App.esc(s == null ? '' : String(s));
+
+  // Shared tab bar for the "Thi thử" family (T3333): exam, ckad, aws
+  const EXAM_FAMILY_TABS = [['exam', 'nav.exam'], ['ckad', 'nav.ckad'], ['aws', 'nav.aws']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
+
   const DOMAINS = [
     ['Design & Build', 20, 'Image, Job/CronJob, multi-container (init, sidecar), volume'],
     ['Deployment', 20, 'Rolling update/rollback, blue-green, canary, Helm, Kustomize'],
@@ -186,7 +194,7 @@
     const ex = exams(), lb = labs();
     const labTasks = lb.reduce((n, l) => n + l.tasks.length, 0);
     const labDone = lb.reduce((n, l) => n + l.tasks.filter(t => s.tasks[t.id] === 'pass').length, 0);
-    return head('Thi thực hành trên terminal, 2 giờ, 15–20 bài, đậu 66%. Được mở kubernetes.io/docs. Mọi bài ở đây chạy trên một cluster kind trên máy bạn.') + tabs('home') +
+    return viewTabsHtml('nav.exam', EXAM_FAMILY_TABS, 'ckad') + head('Thi thực hành trên terminal, 2 giờ, 15–20 bài, đậu 66%. Được mở kubernetes.io/docs. Mọi bài ở đây chạy trên một cluster kind trên máy bạn.') + tabs('home') +
       '<div class="grid ck-stats">' +
       '<a class="stat" href="#/ckad/exams"><div class="num">' + ex.length + '</div><div class="lbl">đề thực hành' + (s.exams[0] ? ' · lần gần nhất ' + s.exams[0].score + '%' : '') + '</div></a>' +
       '<a class="stat" href="#/ckad/lab"><div class="num">' + labDone + '/' + labTasks + '</div><div class="lbl">bài lab đã pass (' + lb.length + '/12 module)</div></a>' +
@@ -217,7 +225,7 @@
       return '<a class="card ck-item" href="#/ckad/exam/' + esc(e.id) + '"><b>' + esc(e.title) + '</b><span class="small muted">' + e.tasks.length + ' bài · ' + (e.minutes || 120) + ' phút · ' + w + ' điểm · đậu ' + (e.passPct || 66) + '%' +
         (last ? ' · lần gần nhất ' + last.score + '%' : '') + '</span></a>';
     }).join('');
-    return head('Đề thực hành mô phỏng kỳ thi: làm trên cluster kind, chạy verify, tự đánh dấu đạt/chưa đạt rồi xem điểm.') + tabs('exam') +
+    return viewTabsHtml('nav.exam', EXAM_FAMILY_TABS, 'ckad') + head('Đề thực hành mô phỏng kỳ thi: làm trên cluster kind, chạy verify, tự đánh dấu đạt/chưa đạt rồi xem điểm.') + tabs('exam') +
       (list || '<div class="empty">Đề thực hành đang được soạn (task T2838–T2840). Trong lúc chờ: làm <a href="#/exam/ckad">trắc nghiệm CKAD</a> hoặc Lab.</div>');
   }
 
@@ -283,7 +291,7 @@
       const left = started ? Math.max(0, (e.minutes || 120) * 60 - Math.floor((Date.now() - started) / 1000)) : null;
       const got = e.tasks.filter(t => s.tasks[t.id] === 'pass').reduce((n, t) => n + (t.weight || 0), 0);
       const pct = Math.round(100 * got / total);
-      root.innerHTML = head(esc(e.title)) + tabs('exam') +
+      root.innerHTML = viewTabsHtml('nav.exam', EXAM_FAMILY_TABS, 'ckad') + head(esc(e.title)) + tabs('exam') +
         '<div class="card ck-bar row">' + (started
           ? '<span class="badge ck-timer">⏱️ ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + '</span><button class="btn sm" data-act="finish">Kết thúc &amp; chấm</button>'
           : '<button class="btn primary" data-act="start">⏱️ Bắt đầu bấm giờ ' + (e.minutes || 120) + ' phút</button>') +
@@ -382,7 +390,7 @@
       return '<a class="card ck-item" href="#/ckad/lab/' + esc(l.id) + '"><b>Module ' + l.order + '. ' + esc(l.title) + '</b><span class="small muted">' + esc(l.summary || '') + '</span>' +
         '<div class="progress"><i class="ok" style="width:' + Math.round(100 * done / (l.tasks.length || 1)) + '%"></i></div><span class="small muted">' + done + '/' + l.tasks.length + ' bài đạt</span></a>';
     }).join('');
-    return head('12 module luyện không giới hạn thời gian: khái niệm, cheat sheet lệnh, video, rồi bài tập từ dễ tới khó.') + tabs('lab') +
+    return viewTabsHtml('nav.exam', EXAM_FAMILY_TABS, 'ckad') + head('12 module luyện không giới hạn thời gian: khái niệm, cheat sheet lệnh, video, rồi bài tập từ dễ tới khó.') + tabs('lab') +
       (list ? '<div class="grid">' + list + '</div>' : '<div class="empty">Lab đang được soạn (task T2842–T2844).</div>');
   }
 
@@ -390,9 +398,9 @@
     const all = labs();
     const i = all.findIndex(x => x.id === id);
     const l = all[i];
-    if (!l) { root.innerHTML = head('Không tìm thấy lab') + tabs('lab') + '<a class="btn" href="#/ckad/lab">← Danh sách lab</a>'; return; }
+    if (!l) { root.innerHTML = viewTabsHtml('nav.exam', EXAM_FAMILY_TABS, 'ckad') + head('Không tìm thấy lab') + tabs('lab') + '<a class="btn" href="#/ckad/lab">← Danh sách lab</a>'; return; }
     function draw() {
-      root.innerHTML = head('Module ' + l.order + '. ' + esc(l.title)) + tabs('lab') +
+      root.innerHTML = viewTabsHtml('nav.exam', EXAM_FAMILY_TABS, 'ckad') + head('Module ' + l.order + '. ' + esc(l.title)) + tabs('lab') +
         '<div class="card md">' + App.md(l.concepts || '') + '</div>' +
         ((l.videos || []).length ? '<div class="card"><h3>🎬 Video hướng dẫn</h3><ul class="ck-videos">' + l.videos.map(v => ytCard(v)).join('') + '</ul></div>' : '') +
         terminalCard() +

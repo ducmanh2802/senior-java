@@ -1,6 +1,6 @@
 # T3333 — Thanh tab chung cho #/ckad (menu đã gộp)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/ckad.js`
 
@@ -16,3 +16,7 @@ Menu vừa gộp (T3328): các route cùng "gia đình" hiển thị chung một
 Xong: `Status: DONE` + Notes.
 
 ## Notes
+- Thêm hằng `EXAM_FAMILY_TABS` và hàm `viewTabsHtml` vào đầu IIFE của `ckad.js`.
+- Chèn tab bar vào 6 màn hình chính: `viewHome`, `viewExams`, `viewExam`, `viewLabs`, `viewLab` (kết quả tìm thấy + không tìm thấy).
+- `aria-label` dùng key `nav.exam` (vi: "Thi thử", en: "Mock exams") — đây là key gần nghĩa nhất cho tên nhóm "Thi thử" vì không có key cha (`nav.examGroup`...) trong i18n.js. Tab `ckad` được gán `class="active" aria-current="page"`.
+- Kiểm tra: `node --check js/views/ckad.js` OK, render 3 màn hình chính (home, exams, labs) thành công, HTML chứa `.view-tabs` và tab `ckad` có `aria-current="page"`. `node scripts/validate.js` không báo lỗi mới từ `ckad.js`.Reviewed-by: verify-only (code/UI task)
