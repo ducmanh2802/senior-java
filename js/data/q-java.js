@@ -12578,19 +12578,19 @@ Hệ thống xử lý sự kiện thanh toán lưu mã giao dịch đã xử lý
   id: 'modern-069',
   topic: 'modern',
   level: 'mid',
-  q: 'Don hang co trang thai (cho xu ly, da thanh toan, dang giao, da giao, da huy) va moi trang thai ke theo du lieu khac nhau; team hien dung chuoi if-else voi instanceof va ep kieu, them trang thai moi de quench case. Java 21 record pattern va pattern matching cho switch giup gi, va kiem tra day du (exhaustive) la gi?',
-  a: `**Tóm tắt:** Java 21 (tinh nang on dinh, final tu Java 21, JEP 440 va JEP 441) cho phep "thao" (deconstruct - lay cac thanh phat ben trong) mot record ngay trong {{instanceof}} va nhanh {{case}} cua {{switch}}: cung cung kiem tra kieu va gan bien thanh phat, khong can ep kieu thu cong. Ket hop voi {{sealed}} (kieu che han, final tu Java 17) compiler biet tat ca loai con phep va kiem tra tinh day du luc bien dich — thieu nhanh bao loi bien dich, thay the visitor pattern va if-else chain day day.
+  q: 'Đơn hàng có trạng thái (chờ xử lý, đã thanh toán, đang giao, đã giao, đã hủy) và mỗi trạng thái kèm theo dữ liệu khác nhau; team hiện đang dùng chuỗi if-else với instanceof và ép kiểu, thêm trạng thái mới dễ quên case. Java 21 record pattern và pattern matching cho switch giúp gì, và kiểm tra đầy đủ (exhaustive) là gì?',
+  a: `**Tóm tắt:** Java 21 (tính năng ổn định, final từ Java 21, JEP 440 và JEP 441) cho phép "tháo" (deconstruct — lấy các thành phần bên trong) một record ngay trong {{instanceof}} và nhánh {{case}} của {{switch}}: cùng lúc kiểm tra kiểu và gán biến thành phần, không cần ép kiểu thủ công. Kết hợp với {{sealed}} (kiểu che hạn, final từ Java 17), compiler biết tất cả loại con được phép và kiểm tra tính đầy đủ lúc biên dịch — thiếu nhánh báo lỗi biên dịch, thay thế visitor pattern và if-else chain đầy đặn.
 
-### Cai gi - vi sao can - hoat dong
-- **Record** (tu Java 16): lop du lieu chi doc, thanh phat (component) khai bao trong header, compiler tu dong sinh getter, equals, hashCode, toString.
-- **Record pattern**: {{if (donHang instanceof DonHangThanhToan(String ma, double soTien))}} — neu khop, bien ma va soTien da san sang dung kieu, khong can goi getter.
-- **Switch pattern**: {{switch}} voi nhanh {{case <mau> -> <bieu thuc>}}, vi du {{case DonHangThanhToan(String ma, double soTien) -> ...}}.
-- **Guard {{when}}**: bieu thuc boolean them vao nhanh case, chi khop neu true, vi du soTien > 10_000_000. Thu tu case quan trong: nhanh co guard cu the phai TRUOC nhanh tong quat cung kieu, nguoc lai compiler bao "che nhau" (dominated).
-- **Sealed** (final tu Java 17): {{sealed interface TrangThaiDonHang permits DonHangChoXuLy, DonHangThanhToan, DonHangDaGiao, DonHangDaHuy}} — giao thuc/lop che han tap lop con duoc phep ke thua; lop con phai la {{final}}, {{sealed}} hoac {{non-sealed}} va nam cung module. Compiler biet tat ca loai con => neu switch liet ke du (hoac co {{default}}/{{case null}}) thi duoc coi day du; thieu nhanh cho loai con moi => loi bien dich, bat cap nhat tat ca diem xu ly khi them loai moi.
-- {{case null}} xu ly null nhu nhanh rieng, khong match {{default}}.
-- Khong nen dung {{default}} de "nuot" tat ca: neu co default, them loai moi KHONG bao loi bien dich => du lieu moi chay vao nhanh mac dinh xu ly sai im lang.
+### Cái gì - vì sao cần - hoạt động
+- **Record** (từ Java 16): lớp dữ liệu chỉ đọc, thành phần (component) khai báo trong header, compiler tự động sinh getter, equals, hashCode, toString.
+- **Record pattern**: {{if (donHang instanceof DonHangThanhToan(String ma, double soTien))}} — nếu khớp, biến ma và soTien đã sẵn sàng dùng kiểu, không cần gọi getter.
+- **Switch pattern**: {{switch}} với nhánh {{case <mẫu> -> <biểu thức>}}, ví dụ {{case DonHangThanhToan(String ma, double soTien) -> ...}}.
+- **Guard {{when}}**: biểu thức boolean thêm vào nhánh case, chỉ khớp nếu true, ví dụ soTien > 10_000_000. Thứ tự case quan trọng: nhánh có guard cụ thể phải TRƯỚC nhánh tổng quát cùng kiểu, ngược lại compiler báo "chồng nhau" (dominated).
+- **Sealed** (final từ Java 17): {{sealed interface TrangThaiDonHang permits DonHangChoXuLy, DonHangThanhToan, DonHangDaGiao, DonHangDaHuy}} — giao thức/lớp che hạn tập lớp con được phép kế thừa; lớp con phải là {{final}}, {{sealed}} hoặc {{non-sealed}} và nằm cùng module. Compiler biết tất cả loại con => nếu switch liệt kê đủ (hoặc có {{default}}/{{case null}}) thì được coi là đầy đủ; thiếu nhánh cho loại con mới => lỗi biên dịch, bắt cập nhật tất cả điểm xử lý khi thêm loại mới.
+- {{case null}} xử lý null như nhánh riêng, không khớp {{default}}.
+- Không nên dùng {{default}} để "nuốt" tất cả: nếu có default, thêm loại mới KHÔNG báo lỗi biên dịch => dữ liệu mới chạy vào nhánh mặc định xử lý sai âm thầm.
 
-### Ma vi du
+### Mã ví dụ
 ~~~java
 sealed interface TrangThaiDonHang permits DonHangChoXuLy, DonHangThanhToan, DonHangDaGiao {}
 
@@ -12601,37 +12601,37 @@ record DonHangDaGiao(String maDon, String ngayGiao, String nvGiao) implements Tr
 String xuLy(TrangThaiDonHang tt) {
     return switch (tt) {
         case DonHangChoXuLy(String ma, String kh) ->
-            "Don " + ma + " cua " + kh + " cho xu ly";
+            "Đơn " + ma + " của " + kh + " chờ xử lý";
         case DonHangThanhToan(String ma, double soTien, String pt) when soTien > 10_000_000 ->
-            "Don " + ma + " thanh toan " + soTien + " qua " + pt + " (don lon)";
+            "Đơn " + ma + " thanh toán " + soTien + " qua " + pt + " (đơn lớn)";
         case DonHangThanhToan(String ma, double soTien, String pt) ->
-            "Don " + ma + " thanh toan " + soTien + " qua " + pt;
+            "Đơn " + ma + " thanh toán " + soTien + " qua " + pt;
         case DonHangDaGiao(String ma, String ngay, String nv) ->
-            "Don " + ma + " da giao " + ngay + " bo " + nv;
-        case null -> "Trang thai chua ro";
+            "Đơn " + ma + " đã giao " + ngay + " bởi " + nv;
+        case null -> "Trạng thái chưa rõ";
     };
 }
 ~~~
 
-### Luu khi su dung
-- Them loai con moi vao hierarchy sealed: tat ca switch thieu nhanh se LOI bien dich — loi nay la loi tot, bat cap nhat kip thoi.
-- Neu co nhanh {{default}}, them loai moi KHONG bao loi => du lieu moi duoc xu ly sai im lang. Tra luong domain quan trong: switch day du, KHONG co default.
-- Record pattern khop theo VI TRI thanh phat khai bao, khong theo ten bien; doi thu tu thanh phat trong record la thay doi pha trong (breaking change).
-- Record chi bat dau nhin (shallow): thanh phat la {{List}} van duoc sua tu ngoai neu khong sao chep phong thu.
-- Pattern nested qua sau (3-4 tang) kho doc, kho debug: tach thanh buoc trung gian hoac method dat ten ro rang.
-- {{when}} khong duoc truy cap bien pattern cua nhanh case khac.
+### Lưu khi sử dụng
+- Thêm loại con mới vào hierarchy sealed: tất cả switch thiếu nhánh sẽ LỖI biên dịch — lỗi này là lỗi tốt, bắt cập nhật kịp thời.
+- Nếu có nhánh {{default}}, thêm loại mới KHÔNG báo lỗi => dữ liệu mới được xử lý sai âm thầm. Trả lương domain quan trọng: switch đầy đủ, KHÔNG có default.
+- Record pattern khớp theo VỊ TRÍ thành phần khai báo, không theo tên biến; đổi thứ tự thành phần trong record là thay đổi phá vỡ (breaking change).
+- Record chỉ bắt đầu nhìn (shallow): thành phần là {{List}} vẫn được sửa từ ngoài nếu không sao chép phòng thủ.
+- Pattern nested quá sâu (3-4 tầng) khó đọc, khó debug: tách thành bước trung gian hoặc method đặt tên rõ ràng.
+- {{when}} không được truy cập biến pattern của nhánh case khác.
 
-### Vi du thuc su
-Cong ty logistik, don hang co trang thai SEALED voi du lieu khac nhau theo trang thai (don cho xu ly luu ma don va khach hang; don da thanh toan luu ma don, so tien, phuong thuc; don da giao luu ma don, ngay giao, nhan vien giao). Ban dau dung chuoi if-else voi instanceof va ep kieu, them trang thai "Da hoan tra" de quench 2 diem xu ly => 1.200 don bi tinh sai phi van chuyen trong mot tuan. Doi sang switch record pattern tren kieu sealed, bo nhanh default, them trang thai moi => compiler bao loi tai 4 diem chua xu ly, sua kip truoc deploy. Sau thay doi, 100% don loai moi duoc dan luong chinh xac, va viec them trang thai sau nay buot cap nhat tat ca diem xu ly lien quan.
+### Ví dụ thực sự
+Công ty logistics, đơn hàng có trạng thái SEALED với dữ liệu khác nhau theo trạng thái (đơn chờ xử lý lưu mã đơn và khách hàng; đơn đã thanh toán lưu mã đơn, số tiền, phương thức; đơn đã giao lưu mã đơn, ngày giao, nhân viên giao). Ban đầu dùng chuỗi if-else với instanceof và ép kiểu, thêm trạng thái "Đã hoàn trả" để quên 2 điểm xử lý => 1.200 đơn bị tính sai phí vận chuyển trong một tuần. Đổi sang switch record pattern trên kiểu sealed, bỏ nhánh default, thêm trạng thái mới => compiler báo lỗi tại 4 điểm chưa xử lý, sửa kịp trước deploy. Sau thay đổi, 100% đơn loại mới được dẫn luồng chính xác, và việc thêm trạng thái sau này buộc cập nhật tất cả điểm xử lý liên quan.
 
-### Tra loi mau khi phong van
-"Record pattern trong Java 21 cho phep thao mot record ngay trong instanceof hoac case cua switch: compiler kiem tra kieu thoi gian chay, goi accessor cac thanh phat va gan vao bien pattern, cung cung lap nested theo cau truc du lieu. So voi cach cu phai instanceof, ep kieu roi goi getter, cach nay ngan va trong rat cau truc du lieu. Ket hop voi kieu sealed, pattern matching cho switch duoc compiler kiem tra tinh day du luc bien dich: thieu nhanh cho mot loai con thi code khong bien dich, nen them loai moi buot cap nhat tat ca diem xu ly. Em tranh dung default de nuot truong hoac chua biet, vi no lam mat loi ich canh bao. Em luu y record chi bat dau nhin va pattern khop theo vi tri thanh phat, nen doi thu tu thanh phat la breaking change."
+### Trả lời mẫu khi phỏng vấn
+"Record pattern trong Java 21 cho phép tháo một record ngay trong instanceof hoặc case của switch: compiler kiểm tra kiểu thời gian chạy, gọi accessor các thành phần và gán vào biến pattern, cùng lúc lặp nested theo cấu trúc dữ liệu. So với cách cũ phải instanceof, ép kiểu rồi gọi getter, cách này ngắn và trong rất cấu trúc dữ liệu. Kết hợp với kiểu sealed, pattern matching cho switch được compiler kiểm tra tính đầy đủ lúc biên dịch: thiếu nhánh cho một loại con thì code không biên dịch, nên thêm loại mới buộc cập nhật tất cả điểm xử lý. Em tránh dùng default để nuốt trường hợp chưa biết, vì nó làm mất lợi ích cảnh báo. Em lưu ý record chỉ bắt đầu nhìn và pattern khớp theo vị trí thành phần, nên đổi thứ tự thành phần là breaking change."
 
-> Senior tip: gia tri lon nhat cua pattern matching + sealed khong phai "viet it dong" ma la bien loi bo sot nghiep vu thanh loi bien dich. Uu tien switch day du (khong default) cho domain quan trong, va giu pattern du don gian de nguoi doc thay ngang cau truc du lieu.`,
+> Senior tip: giá trị lớn nhất của pattern matching + sealed không phải "viết ít dòng" mà là biến lỗi bỏ sót nghiệp vụ thành lỗi biên dịch. Ưu tiên switch đầy đủ (không default) cho domain quan trọng, và giữ pattern đủ đơn giản để người đọc thấy ngang cấu trúc dữ liệu.`,
   follow: [
-    'Vì sao dung {{default}} trong {{switch}} tren kieu sealed co the lam mat loi ich kiem tra day du?',
-    'Record pattern khop theo ten hay vi tri thanh phat, va dieu tac dong den refactor nhu the nao?',
-    'Nested pattern qua sau giao doc nhu the nao, ban se tach ra nhu the nao?'
+    'Vì sao dùng {{default}} trong {{switch}} trên kiểu sealed có thể làm mất lợi ích kiểm tra đầy đủ?',
+    'Record pattern khớp theo tên hay vị trí thành phần, và điều tác động đến refactor như thế nào?',
+    'Nested pattern quá sâu giao đọc như thế nào, bạn sẽ tách ra như thế nào?'
   ],
   tags: ['record pattern', 'pattern matching', 'switch', 'sealed', 'Java 21'],
   refs: [
@@ -12643,32 +12643,32 @@ Cong ty logistik, don hang co trang thai SEALED voi du lieu khac nhau theo trang
   id: 'modern-070',
   topic: 'modern',
   level: 'senior',
-  q: 'Virtual thread (luong an, Java 21) duoc quang cao "tao hang trieu luong re", nhung khi nao KHONG nen dung — cong viec tinh toan nang (CPU-bound), pool ket noi co so du lieu gioi han, va ThreadLocal nang — va dieu gi se xay ra neu co dinh dung?',
-  a: `**Tóm tắt:** Virtual thread giai bai toan "cho re" (I/O-bound — cong viec nhieu thoi gian cho mang/dia) khong phai "tinh toan re". Ba trang thai KHONG nen dung: (1) cong viec tinh toan nang khong co kho cho de nhung, them luong an chi tang chi lap lich, throughput han che boi so loi CPU; (2) nhieu luong an tranh nhau nguon co han (connection pool 50 — vung luu so ket noi co san toi co so du lieu), cac tac vu xep hang cho ket noi, timeout day chuyen, p99 tang; (3) ThreadLocal nang (vi du MDC luu trace id — ma xac dinh yeu cau de nhom log) nhan ban theo so luong an, heap chen chiec, co the OOM. Luon gioi han dong thoi bang Semaphore/bulkhead (cai chot dem so luot tac vu dong thoi) va doc p95/p99 truoc khi ket luan.
+  q: 'Virtual thread (luồng ảo, Java 21) được quảng cáo "tạo hàng triệu luồng rẻ", nhưng khi nào KHÔNG nên dùng — công việc tính toán nặng (CPU-bound), pool kết nối cơ sở dữ liệu giới hạn, và ThreadLocal nặng — và điều gì sẽ xảy ra nếu có định dùng?',
+  a: `**Tóm tắt:** Virtual thread giải bài toán "chờ rẻ" (I/O-bound — công việc nhiều thời gian chờ mạng/đĩa) không phải "tính toán rẻ". Ba trạng thái KHÔNG nên dùng: (1) công việc tính toán nặng không có chỗ chờ để nhúng, thêm luồng ảo chỉ tăng chi phí lập lịch, throughput hạn chế bởi số lõi CPU; (2) nhiều luồng ảo tranh nhau nguồn có hạn (connection pool 50 — vùng lưu số kết nối có sẵn tới cơ sở dữ liệu), các tác vụ xếp hàng chờ kết nối, timeout dây chuyền, p99 tăng; (3) ThreadLocal nặng (ví dụ MDC lưu trace id — mã xác định yêu cầu để nhóm log) nhân bản theo số luồng ảo, heap chật chội, có thể OOM. Luôn giới hạn đồng thời bằng Semaphore/bulkhead (cái chốt đếm số lượt tác vụ đồng thời) và đọc p95/p99 trước khi kết luận.
 
-### Luong an va luong nen tai san
-- **Luong nen tai san** (platform thread): luong cu he dieu hanh (Linux, Windows...), moi luong bo nho stack (vung luu trang thai goi ham) mac dinh co the len 1 MB, chi chuyen nguc (context switch — he dieu hanh dung luong nay, luu trang thai, chay luong khac) cao.
-- **Luong an** (virtual thread, JEP 444, final tu Java 21): luong nhe do JVM quan ly, khong chiu mot he dieu hanh hang. Can chay, JVM gan (mount) no len mot carrier thread (he dieu hanh trong it nhom, thong la ForkJoinPool). Khi gap thao tac cho (blocking I/O — cho mang/dia), JVM ghe (unmount) no khoi carrier, luu trang thai tuc tiep (continuation — anh chup ngan xep de chay tiep sau), carrier trong de chay luong an khac. Het tac vu, try-with-resources cho tat ca.
+### Luồng ảo và luồng nền tảng
+- **Luồng nền tảng** (platform thread): luồng cũ hệ điều hành (Linux, Windows...), mỗi luồng bộ nhớ stack (vùng lưu trạng thái gọi hàm) mặc định có thể lên 1 MB, chi chuyển ngữ (context switch — hệ điều hành dừng luồng này, lưu trạng thái, chạy luồng khác) cao.
+- **Luồng ảo** (virtual thread, JEP 444, final từ Java 21): luồng nhẹ do JVM quản lý, không chịu một hệ điều hành hàng. Cần chạy, JVM gắn (mount) nó lên một carrier thread (hệ điều hành trong ít nhóm, thường là ForkJoinPool). Khi gặp thao tác chờ (blocking I/O — chờ mạng/đĩa), JVM gỡ (unmount) nó khỏi carrier, lưu trạng thái tức tiếp (continuation — ảnh chụp ngắn xếp để chạy tiếp sau), carrier rảnh để chạy luồng ảo khác. Hết tác vụ, try-with-resources cho tất cả.
 
-### Ba trang thai KHONG nen dung (bang)
-| Trang thai | Vi sao khong loi / co the het hon | Nên làm gì |
+### Ba trạng thái KHÔNG nên dùng (bảng)
+| Trạng thái | Vì sao không lỗi / có thể hết hơn | Nên làm gì |
 |---|---|---|
-| CPU-bound (ma hoa, nen, xu ly anh) | Khong co kho cho I/O de nhung; them luong an chi tang chi lap lich, khong tang throughput CPU | Dung pool luong nen tai san gioi han ~ so loi CPU, hoac parallel stream voi kiem soat |
-| Ket noi co so du lieu gioi han | 5.000 luong an cung goi DB pool 50 => 4.950 tac vu xep hang cho ket noi, timeout day chuyen, p99 tang | Gioi han dong thoi bang Semaphore truoc khi lay ket noi (bulkhead — gioi han nguyen lieu) |
-| ThreadLocal nang | 200.000 luong an x MDC context => 200.000 ban sao, heap tang tram MB trong mot nhieu phut, GC nan | Han che ThreadLocal; dung ScopedValue (preview Java 21, chinh thuc tu Java 24) truyen context bat doi theo pham vi |
-| Pinning (ghim carrier) | Luong an giu {{synchronized}} hoac code native block => khong unmount duoc, carrier bi che, throughput tut ve so carrier | Dung {{ReentrantLock}} thay {{synchronized}} quanh doan I/O, tranh I/O trong critical section |
+| CPU-bound (mã hóa, nén, xử lý ảnh) | Không có chỗ chờ I/O để nhúng; thêm luồng ảo chỉ tăng chi phí lập lịch, không tăng throughput CPU | Dùng pool luồng nền tảng giới hạn ~ số lõi CPU, hoặc parallel stream với kiểm soát |
+| Kết nối cơ sở dữ liệu giới hạn | 5.000 luồng ảo cùng gọi DB pool 50 => 4.950 tác vụ xếp hàng chờ kết nối, timeout dây chuyền, p99 tăng | Giới hạn đồng thời bằng Semaphore trước khi lấy kết nối (bulkhead — giới hạn nguyên liệu) |
+| ThreadLocal nặng | 200.000 luồng ảo x MDC context => 200.000 bản sao, heap tăng trăm MB trong một nhiều phút, GC nan | Hạn chế ThreadLocal; dùng ScopedValue (preview Java 21, chính thức từ Java 24) truyền context bất đổi theo phạm vi |
+| Pinning (ghim carrier) | Luồng ảo giữ {{synchronized}} hoặc code native block => không unmount được, carrier bị che, throughput tụt về số carrier | Dùng {{ReentrantLock}} thay {{synchronized}} quanh đoạn I/O, tránh I/O trong critical section |
 
-### Vi du thuc su
-Dich vu xu ly anh (resize, ma hoa) doi sang virtual thread per task => khong nhanh hon (cong viec CPU-bound) thich lai p99 cao hon do chi lap lich; cu giu pool luong nen tai san 8 luong (bang so loi CPU). Bao ca hang dem: 5.000 luong an goi DB pool 30 khong gioi han => pool exhausted (het ket noi), p99 tu 120 ms len 3.5 giay; them Semaphore(30) truoc lay ket noi => p99 150 ms, 0 loi pool exhausted. Dich vu log: MDC ThreadLocal 200.000 luong an => heap tang 400 MB trong 10 phut; bo MDC, chuyen sang ScopedValue khi len JDK ho tro on dinh.
+### Ví dụ thực sự
+Dịch vụ xử lý ảnh (resize, mã hóa) đổi sang virtual thread per task => không nhanh hơn (công việc CPU-bound) thích lại p99 cao hơn do chi phí lập lịch; cứ giữ pool luồng nền tảng 8 luồng (bằng số lõi CPU). Bảo cả hàng đêm: 5.000 luồng ảo gọi DB pool 30 không giới hạn => pool exhausted (hết kết nối), p99 từ 120 ms lên 3.5 giây; thêm Semaphore(30) trước lấy kết nối => p99 150 ms, 0 lỗi pool exhausted. Dịch vụ log: MDC ThreadLocal 200.000 luồng ảo => heap tăng 400 MB trong 10 phút; bỏ MDC, chuyển sang ScopedValue khi lên JDK hỗ trợ ổn định.
 
-### Tra loi mau khi phong van
-"Luong an la luong nhe do JVM quan ly, con luong nen tai san la luong cu he dieu hanh co stack lon va chi chuyen nguc cao. Khi luong an thuc thi blocking I/O, JVM unmount no khoi carrier luong va luu continuation, nen mot so it carrier co the phuc vu nhieu tac vu dang cho. Mo hinh phu hop voi workload I/O-bound nhu web API goi DB hoac HTTP. Em KHONG dung luong an cho cong viec CPU-bound vi khong co thoi gian cho de nhung, throughput han che boi so loi CPU. Em cung canh trong voi pinning khi giu synchronized quanh I/O, ThreadLocal nang, va dac biet viec qua tai tai nguyen ha ngoan: luong an tao de nhung nhung tai nguyen ha ngoan (DB, HTTP pool, hang doi) van co han, nen em luon dat gioi han dong thoi bang semaphore/bulkhead va quan sat p95/p99, so ket noi cho truoc khi ket luan."
+### Trả lời mẫu khi phỏng vấn
+"Luồng ảo là luồng nhẹ do JVM quản lý, còn luồng nền tảng là luồng cũ hệ điều hành có stack lớn và chi chuyển ngữ cao. Khi luồng ảo thực thi blocking I/O, JVM unmount nó khỏi carrier luồng và lưu continuation, nên một số ít carrier có thể phục vụ nhiều tác vụ đang chờ. Mô hình phù hợp với workload I/O-bound như web API gọi DB hoặc HTTP. Em KHÔNG dùng luồng ảo cho công việc CPU-bound vì không có thời gian chờ để nhúng, throughput hạn chế bởi số lõi CPU. Em cũng cảnh giác với pinning khi giữ synchronized quanh I/O, ThreadLocal nặng, và đặc biệt việc quá tải tài nguyên hạ nguồn: luồng ảo tạo để nhúng nhưng tài nguyên hạ nguồn (DB, HTTP pool, hàng đợi) vẫn có hạn, nên em luôn đặt giới hạn đồng thời bằng semaphore/bulkhead và quan sát p95/p99, số kết nối chờ trước khi kết luận."
 
-> Senior tip: Luong an giai bai toan "cho re", khong giai bai toan "CPU re" hay "DB re". Moi lan chuyen doi, hien gioi han dong thoi tai tai nguyen ha ngoan (DB, HTTP pool, hang doi) va quan sat su kien {{jdk.VirtualThreadPinned}} bang JFR (Java Flight Recorder — cong cu ghi su kien JVM).`,
+> Senior tip: Luồng ảo giải bài toán "chờ rẻ", không giải bài toán "CPU rẻ" hay "DB rẻ". Mỗi lần chuyển đổi, hiện giới hạn đồng thời tại tài nguyên hạ nguồn (DB, HTTP pool, hàng đợi) và quan sát sự kiện {{jdk.VirtualThreadPinned}} bằng JFR (Java Flight Recorder — công cụ ghi sự kiện JVM).`,
   follow: [
-    'Pinning xay ra khi nao voi virtual thread, va vi sao {{ReentrantLock}} thuong an toan hon {{synchronized}} quanh doan I/O?',
-    'Vi sao tao nhieu luong an khong nghia co the bo qua gioi han connection pool cua co so du lieu?',
-    'Ban dung cong thu/metric nao de xac nhan virtual thread thuc su cai thien p95 thay chi tang so luong?'
+    'Pinning xảy ra khi nào với virtual thread, và vì sao {{ReentrantLock}} thường an toàn hơn {{synchronized}} quanh đoạn I/O?',
+    'Vì sao tạo nhiều luồng ảo không nghĩa có thể bỏ qua giới hạn connection pool của cơ sở dữ liệu?',
+    'Bạn dùng công thứ/metric nào để xác nhận virtual thread thực sự cải thiện p95 thay chỉ tăng số lượng?'
   ],
   tags: ['virtual thread', 'platform thread', 'pinning', 'ThreadLocal', 'Semaphore', 'performance'],
   refs: [
@@ -12679,39 +12679,39 @@ Dich vu xu ly anh (resize, ma hoa) doi sang virtual thread per task => khong nha
   id: 'modern-071',
   topic: 'modern',
   level: 'lead',
-  q: 'Du an Spring Boot 2.7 chay Java 11, ke hoach nang len Java 21 + Spring Boot 3.x. Cai bat thuc thy nao team de gap, va ban se ke hoach nang cap nhu the nao de khong gay su luc production?',
-  a: `**Tóm tắt:** Java 11→21 khong chi la doi so version. Strong encapsulation (Java 17+) chan reflection vao noi bo JDK, Spring Boot 3 bat buoc namespace {{jakarta.*}} (thay {{javax.*}}), Hibernate 6 thay doi so anh xa va HQL chat hon, va agent hieu nang (APM, Mockito, Lombok) co the loi khoi dong. Ke hoach dung: co baseline, quet API dung noi bo JDK, chay song song JDK cu/moi trong CI, rollout canary co rollback.
+  q: 'Dự án Spring Boot 2.7 chạy Java 11, kế hoạch nâng lên Java 21 + Spring Boot 3.x. Cái bẫy thực tế nào team dễ gặp, và bạn sẽ kế hoạch nâng cấp như thế nào để không gây sự cố production?',
+  a: `**Tóm tắt:** Java 11→21 không chỉ là đổi số version. Strong encapsulation (Java 17+) chặn reflection vào nội bo JDK, Spring Boot 3 bắt buộc namespace {{jakarta.*}} (thay {{javax.*}}), Hibernate 6 thay đổi sơ anh xạ và HQL chặt hơn, và agent hiệu năng (APM, Mockito, Lombok) có thể lỗi khỏi động. Kế hoạch đúng: có baseline, quét API dùng nội bo JDK, chạy song song JDK cũ/mới trong CI, rollout canary có rollback.
 
-### Bat thuc thy (theo thu tu gap)
-1. **Strong encapsulation**: Java 17+ chan {{setAccessible}} vao goi noi bo JDK ({{java.base}}) => {{InaccessibleObjectException}}. {{--add-opens}} chi la giai phap tam, phai co ticket dan som. Tim bang {{jdeps --jdkinternals}} va {{jdeprscan}}.
-2. **{{javax.*}} → {{jakarta.*}}**: Spring Boot 3 x Hibernate 6 dung jakarta.persistence, jakarta.servlet, jakarta.validation... Tram import can doi (cong cu OpenRewrite ho tro phan lon, HQL/queries chinh tay).
-3. **Hibernate 6**: chat hon ve mapping, tao sequence, ten cot mac dinh, {{@GeneratedValue}}; test tich hop phai chay lai.
-4. **API bi bo/doi tu Java 11→21**: Nashorn (da mat tu Java 15), cac goi {{java.xml.bind}} (da mat tu Java 11), thu vien cu phu thuoc viec do se ClassNotFoundException (tim khong thay lop).
-5. **{{--release}}**: bien dich bang {{--release 17/21}} tranh vo tinh dung API moi hon tren runtime cu.
-6. **Docker/cong cu**: base image JDK moi, APM agent/Lombok/Mockito thich hop JDK 21, to bo heap trong container ({{-XX:MaxRAMPercentage}}).
-7. **Ke hoach rollout**: baseline p95/p99/GC/khoi dong, CI matrix JDK 11 va 21 song song, staging smoke, canary 10% traffic theo 24-48h, rollback bang image cu.
+### Bẫy thực tế (theo thứ tự gặp)
+1. **Strong encapsulation**: Java 17+ chặn {{setAccessible}} vào gói nội bo JDK ({{java.base}}) => {{InaccessibleObjectException}}. {{--add-opens}} chỉ là giải pháp tạm, phải có ticket dẫn sớm. Tìm bằng {{jdeps --jdkinternals}} và {{jdeprscan}}.
+2. **{{javax.*}} → {{jakarta.*}}**: Spring Boot 3 x Hibernate 6 dùng jakarta.persistence, jakarta.servlet, jakarta.validation... Trăm import cần đổi (công cụ OpenRewrite hỗ trợ phần lớn, HQL/queries chính tay).
+3. **Hibernate 6**: chặt hơn về mapping, tạo sequence, tên cột mặc định, {{@GeneratedValue}}; test tích hợp phải chạy lại.
+4. **API bị bỏ/đổi từ Java 11→21**: Nashorn (đã mất từ Java 15), các gói {{java.xml.bind}} (đã mất từ Java 11), thư viện cũ phụ thuộc việc đó sẽ ClassNotFoundException (tìm không thấy lớp).
+5. **{{--release}}**: biên dịch bằng {{--release 17/21}} tránh vô tình dùng API mới hơn trên runtime cũ.
+6. **Docker/công cụ**: base image JDK mới, APM agent/Lombok/Mockito thích hợp JDK 21, to bộ heap trong container ({{-XX:MaxRAMPercentage}}).
+7. **Kế hoạch rollout**: baseline p95/p99/GC/khởi động, CI matrix JDK 11 và 21 song song, staging smoke, canary 10% traffic theo 24-48h, rollback bằng image cũ.
 
-### Ma vi du (lenh, khong phai Java)
+### Mã ví dụ (lệnh, không phải Java)
 ~~~text
-# Quet API noi bo JDK trong artefact cu
+# Quét API nội bo JDK trong artefact cũ
 jdeps --jdkinternals --recursive --class-path "libs/*" build/libs/app.jar
-# Quet API da bo
+# Quét API đã bỏ
 jdeprscan --class-path "libs/*" build/libs/app.jar
-# Bien dich toi Java 17 (khong su dung API Java 21 nham)
+# Biên dịch tới Java 17 (không sử dụng API Java 21 nhầm)
 javac --release 17 -d out src/*.java
 ~~~
 
-### Vi du thuc su
-He thong core banking 14 dich vu Java 8 + Spring Boot 2.3 nang len Java 21 trong 4 thang, khong su luc nao. Lam theo tung wave (pilot -> dich vu khong quan trong -> he thong chinh). Loi dau tien khong o code o Lombok 1.18.12 va JaCoCo 0.8.5 khong doc duoc JDK moi; nang xong qua. Chay runtime 21 loi 3 chỗ {{InaccessibleObjectException}} tu thu vien XML cu va Kryo: 2 chue nang thu vien, con lai them {{--add-opens}} kee ticket. Phan tieu cong nhat la Spring Boot 3: 1.900 import javax doi tu dong bang OpenRewrite, nhung 40 cau HQL chinh tay vi Hibernate 6 chat hon. Sau len production, GC pause va bo nho co cai thien ro rang (ket qua thuc te phu thuoc workload).
+### Ví dụ thực sự
+Hệ thống core banking 14 dịch vụ Java 8 + Spring Boot 2.3 nâng lên Java 21 trong 4 tháng, không sự cố nào. Làm theo từng wave (pilot -> dịch vụ không quan trọng -> hệ thống chính). Lỗi đầu tiên không ở code ở Lombok 1.18.12 và JaCoCo 0.8.5 không đọc được JDK mới; nâng xong qua. Chạy runtime 21 lỗi 3 chỗ {{InaccessibleObjectException}} từ thư viện XML cũ và Kryo: 2 chỗ nâng thư viện, còn lại thêm {{--add-opens}} kèm ticket. Phần tiêu công nhất là Spring Boot 3: 1.900 import javax đổi tự động bằng OpenRewrite, nhưng 40 câu HQL chính tay vì Hibernate 6 chặt hơn. Sau lên production, GC pause và bộ nhớ có cải thiện rõ ràng (kết quả thực tế phụ thuộc workload).
 
-### Tra loi mau khi phong van
-"Java 11 len 21 em coi nhu du an co baseline va rollback, khong chi la doi version. Buoc dau: chay jdeps --jdkinternals va jdeprscan de tim thuvien dung API noi bo JDK, co--add-opens chi tam va co ticket dan. Spring Boot 3 bat buoc doi namespace javax sang jakarta (jakarta.persistence, jakarta.servlet...) va Hibernate 6 thay doi mapping, nen phai chay lai test tich hop. Em xay dung ke hoach: doc p95/p99, GC pause, thoi gian khoi dong truoc; chay CI song song JDK 11 va 21; smoke tren staging; rollout canary 10% traffic theo 24-48h, rollback bang image cu. Trong mot chuyen an thuc, kien truc wave giam ro cac loi reflection va namespace, sau do len 21 cho p99 giam rorng tren API goi nhieu dich vu ngoai. Em luon tranh giu --add-opens dai han vi no la no ki thuat se vo o ban JDK sau."
+### Trả lời mẫu khi phỏng vấn
+"Java 11 lên 21 em coi như dự án có baseline và rollback, không chỉ là đổi version. Bước đầu: chạy jdeps --jdkinternals và jdeprscan để tìm thư viện dùng API nội bo JDK, có --add-opens chỉ tạm và có ticket dẫn. Spring Boot 3 bắt buộc đổi namespace javax sang jakarta (jakarta.persistence, jakarta.servlet...) và Hibernate 6 thay đổi mapping, nên phải chạy lại test tích hợp. Em xây dựng kế hoạch: đọc p95/p99, GC pause, thời gian khởi động trước; chạy CI song song JDK 11 và 21; smoke trên staging; rollout canary 10% traffic theo 24-48h, rollback bằng image cũ. Trong một chuyển đổi thực, kiến trúc wave giảm rõ các lỗi reflection và namespace, sau đó lên 21 cho p99 giảm rõ trên API gọi nhiều dịch vụ ngoài. Em luôn tránh giữ --add-opens dài hạn vì nó là nợ kỹ thuật sẽ vỡ ở bản JDK sau."
 
-> Senior tip: coi nang LTS nhu du an co owner, playbook, so lieu — khong phai bump version. He thong nhieu dich vu dung wave (pilot -> khong quan trong -> chinh). Thu tu uu tien gia tri: (1) an toan/bao tri (LTS, CVE, thuvien duoc ho tro), (2) do tin cay runtime (GC, quan sat), (3) nang suat dev (record/sealed/pattern), (4) throughput I/O (virtual thread) — nhung (4) chi "an tien" khi da doc va gioi han ha ngoan dung.`,
+> Senior tip: coi nâng LTS như dự án có owner, playbook, số liệu — không phải bump version. Hệ thống nhiều dịch vụ dùng wave (pilot -> không quan trọng -> chính). Thứ tự ưu tiên giá trị: (1) an toàn/bảo trì (LTS, CVE, thư viện được hỗ trợ), (2) độ tin cậy runtime (GC, quan sát), (3) năng suất dev (record/sealed/pattern), (4) throughput I/O (virtual thread) — nhưng (4) chỉ "ăn tiên" khi đã đọc và giới hạn hạ nguồn đúng.`,
   follow: [
-    'Buoc 11→17 trong he thong Spring khong nan hon 8→11 o dau?',
-    'Strong encapsulation tu Java 16/17 tac dong nhu the nao den thu vien dung reflection va noi bo JDK?',
-    'Lam sao biet thu vien cu (APM, Lombok, Mockito) ho tro JDK 21 truoc khi nang production?'
+    'Bước 11→17 trong hệ thống Spring không nản hơn 8→11 ở đâu?',
+    'Strong encapsulation từ Java 16/17 tác động như thế nào đến thư viện dùng reflection và nội bo JDK?',
+    'Làm sao biết thư viện cũ (APM, Lombok, Mockito) hỗ trợ JDK 21 trước khi nâng production?'
   ],
   tags: ['Java 21', 'migration', 'Spring Boot', 'strong encapsulation', 'jakarta', 'lead'],
   refs: [

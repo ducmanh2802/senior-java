@@ -1,6 +1,6 @@
 # T3185 — Viết lại câu không dấu trong q-java.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-java.js`
 
@@ -29,3 +29,8 @@ Chuẩn đáp án (AGENTS.md mục 6): `**Tóm tắt:**` (1–2 câu) → các m
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
+- Đã viết lại đầy đủ dấu cho q/a/follow của 3 id: modern-069, modern-070, modern-071 (giữ nguyên id, topic, level, tags, refs; giữ cấu trúc code, chỉ thêm dấu cho chuỗi hiển thị/comment tiếng Việt trong code).
+- Bổ sung/đảm bảo đủ `**Tóm tắt:**`, `### Trả lời mẫu khi phỏng vấn`, `> Senior tip:` cho cả 3 đáp án.
+- `node scripts/find-nodiac.js js/data/q-java.js`: 3 id trên không còn xuất hiện (còn 4 dòng báo nhầm thuộc id khác ngoài phạm vi: modern-067, modern-068, collections-057 — không sửa).
+- `node --check` OK; `node scripts/build-light-index.js` + `node scripts/validate.js` → `OK — không có lỗi.` (cảnh báo path.js/related-index.js là có sẵn, không liên quan). Không commit.
+Reviewed-by: kilo (T3185R)
