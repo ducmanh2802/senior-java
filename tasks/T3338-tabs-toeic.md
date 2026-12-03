@@ -1,6 +1,6 @@
 # T3338 — Thanh tab chung cho #/toeic (menu đã gộp)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/toeic.js`
 
@@ -16,3 +16,7 @@ Menu vừa gộp (T3328): các route cùng "gia đình" hiển thị chung một
 Xong: `Status: DONE` + Notes.
 
 ## Notes
+- Đã thêm tab bar `.view-tabs` (qua `viewTabsHtml('nav.toeicAll', TOEIC_TABS, 'toeic')`) và tab chips nội bộ (`toeicTabs('sw')`) vào `itemHtml()` (màn hình luyện/thi thử) và `reportHtml()` (màn hình tổng kết).
+- `homeHtml()` đã có sẵn tab bar từ trước.
+- Các key i18n `nav.toeicAll`, `nav.toeiclr`, `nav.toeic` đều đã có sẵn trong `js/core/i18n.js`.
+- `node --check js/views/toeic.js` OK, `node scripts/build-light-index.js` OK, `node scripts/validate.js` OK (các lỗi hiển thị là lỗi cũ trong file lessons-*.js không liên quan).Reviewed-by: verify-only (code/UI task)
