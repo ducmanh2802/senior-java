@@ -11665,5 +11665,386 @@ Read-after-write consistency: sau khi ghi tren primary, doc lai phai thay du lie
   ],
   tags: ['postgresql','replication','replica-lag','replay-lag','read-after-write','synchronous-commit','pg-stat-replication','patroni'],
 },
+{
+  id: 'lab-sql-082',
+  category: 'sql',
+  title: 'Bảng events phình 120 GB dù chỉ 8 GB dữ liệu sống: idle in transaction giữ xmin, tuổi datfrozenxid chạm ngưỡng wraparound',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống phân tích hành vi **Trackly** chạy {{event-service}} (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM, storage gp3 2 TB). Service ghi sự kiện người dùng vào bảng {{user_events}} khoảng **5.000 dòng/giây**. Mỗi đêm 01:00 một job {{mark-processed}} chạy {{UPDATE user_events SET processed = true WHERE batch_id = ...}} trên hàng chục triệu dòng để đánh dấu đã xử lý. Bảng ban đầu chỉ chiếm **14 GB**, nhưng sau 18 tháng đã phình lên **120 GB** trong khi dữ liệu sống (các dòng chưa bị đánh dấu chết) chỉ khoảng **8 GB**. Đĩa RDS tăng 8 GB/ngày, sắp chạm ngưỡng dung lượng.
+
+**Triệu chứng (20/11/2026).** p95 của {{INSERT}} vào {{user_events}} tăng từ 9 ms lên **310 ms**, CPU RDS 70%, và đĩa sắp đầy. DBA chạy {{VACUUM}} thủ công nhưng dung lượng không giảm. Cảnh báo giám sát báo {{age(datfrozenxid)}} của database đã **187.650.000**, tiến sát {{autovacuum_freeze_max_age = 200.000.000}}. Có một phiên {{analytics-batch}} mở từ 3 ngày trước vẫn ở trạng thái {{idle in transaction}}.
+
+**Điều đã thử, không ăn.** Tăng {{autovacuum_max_workers}} lên 6, chạy {{VACUUM FULL}} (bị hủy vì cần AccessExclusiveLock và downtime), xóa bớt index (chỉ giảm vài GB). Đĩa vẫn phình.
+
+**Việc bạn có.** Bốn artifact: thống kê bảng + tuổi transaction, {{pg_stat_activity}}, log autovacuum + cấu hình, và log ứng dụng. Hãy tìm vì sao autovacuum không dọn được, vì sao tuổi {{datfrozenxid}} lại nguy hiểm, và đề xuất cách thu hồi 112 GB thừa về lại OS một cách an toàn.`,
+  artifacts: [
+    {
+      name: 'pg-stat-user-tables.txt',
+      lang: 'text',
+      content: `-- 2026-11-20 10:30:12 +07, RDS trackly-primary (PostgreSQL 15.6)
+trackly=# SELECT relname, n_live_tup, n_dead_tup,
+         last_vacuum, last_autovacuum, autovacuum_count
+FROM pg_stat_user_tables WHERE relname = 'user_events';
+   relname   | n_live_tup | n_dead_tup | last_vacuum |       last_autovacuum        | autovacuum_count
+-------------+------------+------------+-------------+------------------------------+------------------
+ user_events |   96000000 |  812000000 |             | 2026-11-20 10:18:44.902+07  |              1874
+-- n_dead_tup / n_live_tup = 812.000.000 / 96.000.000 = 8,46 => dead tuple gap 8,46 lan du lieu song
+
+trackly=# SELECT pg_size_pretty(pg_relation_size('user_events')) AS heap,
+         pg_size_pretty(pg_indexes_size('user_events'))  AS idx,
+         pg_size_pretty(pg_total_relation_size('user_events')) AS total;
+  heap  |  idx   | total
+--------+--------+-------
+ 95 GB  | 25 GB  | 120 GB
+-- 18 thang truoc (2026-05): heap 9 GB, total 14 GB. Du lieu song ~8 GB => bloat ~112 GB.
+
+trackly=# SELECT relname, age(relfrozenxid) AS xid_age
+FROM pg_class WHERE relname = 'user_events';
+   relname   |  xid_age
+-------------+-----------
+ user_events | 187400000
+-- age(relfrozenxid) = 187.400.000, rat gan autovacuum_freeze_max_age = 200.000.000
+-- vacuum_freeze_table_age mac dinh = 150.000.000 => da vuot, nen anti-wraparound vacuum bi BAT BUOC chay
+
+trackly=# SELECT datname, age(datfrozenxid) AS db_xid_age FROM pg_database WHERE datname = 'trackly';
+ datname  | db_xid_age
+----------+------------
+ trackly  |  187650000`,
+    },
+    {
+      name: 'pg-stat-activity.txt',
+      lang: 'text',
+      content: `-- 2026-11-20 10:31:05 +07
+trackly=# SELECT pid, usename, application_name, client_addr, state,
+         now() - xact_start AS xact_age,
+         age(backend_xmin) AS backend_xmin_age,
+         wait_event_type, wait_event, left(query, 60) AS query
+FROM pg_stat_activity
+WHERE datname = 'trackly' AND backend_type = 'client backend'
+ORDER BY xact_start NULLS LAST
+LIMIT 8;
+  pid  |  usename   | application_name | client_addr |       state       |   xact_age   | backend_xmin_age | wait_event_type | wait_event |                          query
+-------+------------+------------------+-------------+-------------------+--------------+------------------+-----------------+------------+----------------------------------------------------------
+  30211 | trackly_app| analytics-batch  | 10.0.42.7   | idle in transaction | 3 days 03:02:25 |     71800000     | Client          | ClientRead | SELECT user_id, count(*) FROM user_events GROUP BY 1
+ 30877 | trackly_app| event-service    | 10.0.42.9   | active            | 00:00:00.031 |                  |                 |            | INSERT INTO user_events (id, user_id, type, ts) VALUES ($1,$2,$3,$4)
+ 30878 | trackly_app| event-service    | 10.0.42.9   | active            | 00:00:00.028 |                  |                 |            | INSERT INTO user_events (id, user_id, type, ts) VALUES ($1,$2,$3,$4)
+ 30879 | trackly_app| event-service    | 10.0.42.11  | active            | 00:00:00.025 |                  |                 |            | INSERT INTO user_events (id, user_id, type, ts) VALUES ($1,$2,$3,$4)
+-- pid 30211: idle in transaction tu 17/11 07:28 (3 ngay), giu backend_xmin age 71.800.000 (snapshot cu 3 ngay)
+-- day la phien "analytics-batch" chay query GROUP BY tren toan bang roi quen COMMIT
+
+trackly=# SELECT state, count(*) FROM pg_stat_activity
+WHERE datname = 'trackly' AND backend_type = 'client backend' GROUP BY 1 ORDER BY 2 DESC;
+        state        | count
+---------------------+-------
+ active              |    38
+ idle                |    11
+ idle in transaction |     1
+(3 rows)`,
+    },
+    {
+      name: 'autovacuum-config-and-log.txt',
+      lang: 'text',
+      content: `-- 2026-11-20 10:32:00 +07, cau hinh lien quan (tu pg_settings)
+trackly=# SELECT name, setting, unit FROM pg_settings
+WHERE name IN ('autovacuum','autovacuum_max_workers','autovacuum_naptime',
+               'autovacuum_freeze_max_age','autovacuum_vacuum_cost_limit',
+               'autovacuum_vacuum_scale_factor','autovacuum_vacuum_threshold',
+               'vacuum_freeze_table_age','log_autovacuum_min_duration')
+ORDER BY name;
+             name                     |  setting  | unit
+--------------------------------------+-----------+------
+ autovacuum                           | on        |
+ autovacuum_freeze_max_age            | 200000000 |
+ autovacuum_max_workers               | 6         |
+ autovacuum_naptime                   | 60        | s
+ autovacuum_vacuum_cost_limit         | 200       |
+ autovacuum_vacuum_scale_factor       | 0.1       |
+ autovacuum_vacuum_threshold          | 50        |
+ log_autovacuum_min_duration          | 0         |
+ vacuum_freeze_table_age              | 150000000 |
+(9 rows)
+
+-- Log autovacuum (log_autovacuum_min_duration = 0 nen log moi lan):
+2026-11-20 10:18:44.902 +07 [9021] LOG:  automatic aggressive vacuum of table "trackly.public.user_events": index scans: 1
+        pages: 0 removed, 12433841 remain, 0 skipped due to pins, 8214402 skipped due to dead tuples
+        tuples: 812000000 removed, 96000000 remain, 0 are dead but not yet removable
+        avg read rate: 118.204 MB/s, avg write rate: 42.118 MB/s
+        system usage: CPU: user: 41.882 s, system: 12.114 s, elapsed: 1204.552 s
+2026-11-20 10:18:45.010 +07 [9021] LOG:  automatic vacuum of table "trackly.public.user_events": index scans: 1
+        pages: 0 removed, 12433841 remain, 6120488 skipped due to dead tuples
+2026-11-20 09:41:12.331 +07 [8977] LOG:  automatic vacuum of table "trackly.public.user_events": skipped because of lock conflict
+-- Ghi chu: "aggressive vacuum ... (to prevent wraparound)" chay vi age(relfrozenxid) > vacuum_freeze_table_age,
+-- nhung van "8214402 skipped due to dead tuples" va "0 are dead but not yet removable" -> dead tuple van con,
+-- khong xoa duoc vi con snapshot cua phien 30211 (backend_xmin) giu chan xmin horizon.`,
+    },
+    {
+      name: 'app-event-service.log',
+      lang: 'text',
+      content: `2026-11-20 10:29:58.114 INFO  [http-nio-8080-exec-12] c.t.event.EventController : POST /api/v1/events batch=88213 size=5000
+2026-11-20 10:29:58.402 DEBUG [http-nio-8080-exec-12] o.h.SQL : insert into user_events (id,user_id,type,ts,processed) values (?,?,?,?,?)
+2026-11-20 10:29:58.712 WARN  [http-nio-8080-exec-12] c.t.event.EventController : slow insert p95=310ms (was 9ms), disk free=41GB
+2026-11-20 10:30:01.220 INFO  [scheduling-1] c.t.job.MarkProcessedJob : mark-processed start batch=88212 rows=48000000
+2026-11-20 10:30:01.884 DEBUG [scheduling-1] o.h.SQL : update user_events set processed=true where batch_id=?
+-- Loi tu 2026-11-17 (analytics-batch, pid 30211): MemoryTokenBudget exceeded, query GROUP BY chay 3 ngay khong commit
+2026-11-17 07:28:40.551 INFO  [analytics-thread-1] c.a.AnalyticsBatch : START group-by user_id on user_events (full scan)
+2026-11-17 07:28:41.002 WARN  [analytics-thread-1] c.a.AnalyticsBatch : result set 96M rows, streaming to downstream (slow consumer)
+-- phien 30211 van "idle in transaction" tu 2026-11-17 07:28, khong co dong COMMIT/ROLLBACK nao sau do`,
+    },
+  ],
+  questions: [
+    'Vì sao autovacuum chạy liên tục (kể cả aggressive vacuum chống wraparound) mà n_dead_tup vẫn 812 triệu và bảng vẫn 120 GB? Dẫn chứng từ artifact.',
+    'Tuổi age(datfrozenxid) = 187.650.000 tiến sát 200 triệu nghĩa là gì, vì sao nguy hiểm, và nó liên quan gì tới phiên idle in transaction pid 30211?',
+    'Bạn thu hồi 112 GB thừa về lại OS thế nào cho an toàn (không downtime dài), và chỉnh cấu hình/code ra sao để không tái diễn? So sánh VACUUM FULL và pg_repack.',
+  ],
+  hints: [
+    'Đọc dòng "0 are dead but not yet removable" và "8214402 skipped due to dead tuples" trong log aggressive vacuum: vacuum ĐÃ chạy nhưng không xoá được tuple vì còn snapshot.',
+    'Tìm phiên state = "idle in transaction" (pid 30211) với backend_xmin age = 71.800.000: nó giữ xmin horizon, mọi dead tuple mới hơn đều "cần" cho snapshot đó.',
+    'age(relfrozenxid) > vacuum_freeze_table_age (150 triệu) nên anti-wraparound vacuum bị ép chạy; nhưng nó không giải quyết được bloat do xmin horizon. Nếu age(datfrozenxid) của database tiếp cận ~2 tỷ mà không freeze kịp, PostgreSQL sẽ từ chối giao dịch mới để tránh wraparound; ở mức 200 triệu (= autovacuum_freeze_max_age) nó đã ép anti-wraparound vacuum chạy.',
+  ],
+  answer: `**Tóm tắt:** Bảng {{user_events}} phình lên 120 GB (chỉ 8 GB dữ liệu sống) vì **hai cơ chế chồng nhau**: (1) một phiên {{analytics-batch}} (pid 30211) ở trạng thái **idle in transaction** suốt 3 ngày, giữ {{backend_xmin}} (snapshot cũ) nên autovacuum **không xoá được** dead tuple mới hơn — log ghi rõ **"0 are dead but not yet removable"**; (2) tuổi {{age(datfrozenxid)}} đã **187.650.000**, vượt {{vacuum_freeze_table_age}} (150 triệu) nên PostgreSQL **ép** anti-wraparound vacuum chạy liên tục nhưng vẫn không dọn nổi 812 triệu dead tuple. Đĩa phình 112 GB. Sửa ngay: terminate phiên treo rồi chạy **pg_repack** (online, thu hồi về OS) thay cho VACUUM FULL (cần AccessExclusiveLock + downtime); dài hạn: {{idle_in_transaction_session_timeout}}, tách job analytics sang replica/dùng COPY, và tune autovacuum per-table.
+
+### Kiến thức nền: dead tuple, xmin horizon, freeze và wraparound
+PostgreSQL dùng **MVCC** (Multi-Version Concurrency Control — kỹ thuật cho phép nhiều phiên đọc/ghi đồng thời mà không xung đột, bằng cách giữ nhiều phiên bản của cùng một dòng). Mỗi {{UPDATE}} tạo **phiên bản mới** của dòng và biến bản cũ thành **dead tuple** (tuple chết). Dead tuple không xoá ngay vì các transaction đang chạy có thể vẫn cần đọc bản cũ để thấy ảnh chụp nhất quán tại thời điểm họ bắt đầu.
+
+Hai khái niệm dễ lẫn, cần tách bạch:
+- **xmin horizon** (chân trời xmin): xmin nhỏ nhất trong mọi transaction đang chạy. Autovacuum chỉ được xoá dead tuple **cũ hơn** xmin horizon. Một transaction giữ snapshot cũ (ví dụ phiên idle in transaction) sẽ "đóng băng" chân trời này → dead tuple mới hơn không xoá được. Đây là **vấn đề dọn rác**.
+- **freeze / datfrozenxid**: mỗi dòng có một dấu {{relfrozenxid}} đánh dấu "từ xid này trở về trước đã được đóng băng (luôn hiển thị với mọi snapshot)". Tuổi {{age(relfrozenxid)}} = xid hiện tại − relfrozenxid. Khi tuổi này vượt {{autovacuum_freeze_max_age}} (mặc định 200 triệu), PostgreSQL coi như bảng **sắp wraparound** (transaction ID quay vòng) và **ép** anti-wraparound vacuum chạy bất kể ngưỡng scale factor. Khi {{age(datfrozenxid)}} của cả database vượt {{autovacuum_freeze_max_age}} (200 triệu), PostgreSQL **ép anti-wraparound vacuum** trên mọi bảng; nếu cứ để tuổi xid tiếp cận ~2 tỷ mà không freeze kịp, PostgreSQL sẽ **từ chối giao dịch mới** để tránh dữ liệu bị hiểu nhầm. Đây là **vấn đề đóng băng**, khác với dọn rác.
+
+Ví dụ đời thường: dead tuple giống đống lá rụng, xmin horizon giống "còn người chưa xem xong cuốn album cũ nên chưa được quét lá". Còn wraparound giống "đồng hồ đếm 200 triệu sẽ quay về 0, phải ép sơn lại toàn bộ đồ vật trước khi kim quay vòng".
+
+### Nguyên nhân gốc, từng bước
+1. {{event-service}} ghi 5.000 dòng/giây; job {{mark-processed}} mỗi đêm {{UPDATE}} hàng chục triệu dòng {{processed=true}} → sinh **hàng trăm triệu dead tuple**.
+2. Bình thường autovacuum sẽ dọn, nhưng từ **17/11 07:28** phiên {{analytics-batch}} (pid 30211) chạy {{SELECT ... GROUP BY}} toàn bảng rồi kẹt ở khâu ghi kết quả xuống downstream chậm → **idle in transaction 3 ngày**, giữ {{backend_xmin}} age 71.800.000.
+3. Autovacuum chạy đều ({{autovacuum_count = 1874}}, {{last_autovacuum = 10:18}}), nhưng mọi dead tuple sinh sau snapshot của pid 30211 đều **mới hơn xmin horizon** → không xoá được. Log: **"8214402 skipped due to dead tuples"**, **"0 are dead but not yet removable"**.
+4. Song song, {{age(relfrozenxid) = 187.400.000}} đã vượt {{vacuum_freeze_table_age = 150.000.000}} → PostgreSQL bật **aggressive (anti-wraparound) vacuum**. Nó cố freeze + dọn nhưng vẫn vướng xmin horizon, và \\"elapsed: 1204 s\\" cho thấy mỗi lượt rất nặng trên bảng 120 GB.
+5. Kết quả: dead tuple tích luỹ 812 triệu (gấp 8,46 lần dữ liệu sống), heap phình 9 GB → 95 GB, tổng 120 GB. {{INSERT}} chậm vì phải ghi vào bảng khổng lồ + bảo trì index 25 GB; đĩa cạn dần.
+
+### Dẫn chứng
+- Artifact 1: {{n_live_tup = 96.000.000}}, {{n_dead_tup = 812.000.000}} (tỉ lệ 8,46), heap **95 GB** / total **120 GB**, {{age(relfrozenxid) = 187.400.000}}, {{age(datfrozenxid) = 187.650.000}}.
+- Artifact 2: pid **30211**, {{application_name = analytics-batch}}, {{state = idle in transaction}}, {{xact_age = 03:02:11}}, {{age(backend_xmin) = 71.800.000}}, {{wait_event = ClientRead}} — im lặng giữ snapshot, không chờ lock.
+- Artifact 3: **"automatic aggressive vacuum ... (to prevent wraparound)"** nhưng **"0 are dead but not yet removable"** và **"8214402 skipped due to dead tuples"**; {{autovacuum_freeze_max_age = 200000000}}, {{vacuum_freeze_table_age = 150000000}}.
+- Artifact 4: {{analytics-batch}} START 17/11 07:28, không có COMMIT/ROLLBACK nào sau đó; {{INSERT}} p95 310 ms, đĩa free 41 GB.
+
+### Cách sửa ngắn hạn (thu hồi 112 GB, trong ngày)
+1. {{SELECT pg_terminate_backend(30211);}} — kết thúc phiên idle in transaction; transaction bị rollback, {{backend_xmin}} được nhả, chân trời xmin tiến lên. ({{pg_cancel_backend}} vô dụng với phiên đang idle.)
+2. {{VACUUM (ANALYZE) user_events;}} để dọn dead tuple và cập nhật thống kê. Plain VACUUM **trả chỗ cho chính bảng tái dùng** nhưng **không trả về OS** — đĩa vẫn 120 GB.
+3. Muốn **thu hồi về OS**: dùng **pg_repack** (online, chỉ cần khoá nhẹ ở đầu/cuối, không downtime dài):
+~~~bash
+pg_repack -h trackly-primary -U trackly_admin -d trackly -t public.user_events --jobs 4
+~~~
+pg_repack tạo bảng mới, copy dữ liệu sống (8 GB), dựng index, rồi hoán đổi bằng một khoá AccessExclusiveLock **rất ngắn**. Cần đĩa trống ~ bằng kích thước bảng mới (~14 GB) và không được có DDL trên bảng trong lúc chạy.
+4. {{ALTER ROLE trackly_app SET idle_in_transaction_session_timeout = '5min';}} (hoặc đổi parameter group) để lần sau tự dọn phiên treo; cần recycle pool để áp dụng.
+
+### So sánh VACUUM FULL và pg_repack
+| | VACUUM FULL | pg_repack |
+|---|---|---|
+| Khoá | AccessExclusiveLock suốt quá trình | Khoá nhẹ, chỉ AccessExclusiveLock rất ngắn lúc hoán đổi |
+| Downtime | Toàn bộ thời gian (hàng giờ với 120 GB) | Gần như không |
+| Đĩa cần | ~ bằng bảng | ~ bằng bảng mới |
+| Rủi ro | Chặn đọc/ghi | Cần extension, theo dõi replica lag khi copy |
+
+### Cách sửa dài hạn
+1. **Không giữ transaction qua I/O và không mở ANALYTICS trên primary.** {{analytics-batch}} nên chạy trên **read-replica**, và dùng {{COPY (SELECT ...) TO STDOUT}} (một câu, snapshot tạm thời) thay vì {{GROUP BY}} rồi stream kết quả trong transaction mở.
+2. **Tách job {{mark-processed}} theo lô nhỏ** (mỗi lô vài trăm nghìn dòng, một transaction ngắn) để autovacuum có cơ hội dọn giữa các lô; tránh {{UPDATE}} hàng chục triệu dòng một lần.
+ 3. **Tune autovacuum per-table** cho bảng churn cao:
+ ~~~sql
+ ALTER TABLE user_events SET (
+   autovacuum_vacuum_scale_factor = 0.02,
+   autovacuum_vacuum_threshold = 10000,
+   autovacuum_vacuum_cost_limit = 1000
+ );
+ ~~~
+ (Giảm scale factor và cost_limit để vacuum thường xuyên hơn, ít giật hơn trên bảng lớn. autovacuum_freeze_max_age là cài đặt chung của toàn cluster (mặc định 200 triệu), không thể đặt trên từng bảng; nâng nó thu hẹp biên an toàn wraparound.)
+4. **Giảm write amplification:** chỉ {{UPDATE}} cột {{processed}} khi thực sự cần; cân nhắc cột {{processed_at}} timestamp và partial index {{WHERE processed = false}} để không đụng toàn bảng.
+5. **Partitioning theo ngày** cho {{user_events}}: mỗi partition nhỏ, vacuum/freeze nhanh, và có thể {{DETACH PARTITION}} + {{DROP}} để xóa dữ liệu cũ thay vì {{DELETE}} hàng trăm triệu dòng.
+6. **Monitoring:** cảnh báo {{n_dead_tup / n_live_tup > 0,2}}; cảnh báo {{age(relfrozenxid)}} tiến gần {{autovacuum_freeze_max_age}}; cảnh báo {{state = 'idle in transaction'}} > 0; theo dõi đĩa và {{pg_repack}} định kỳ cho bảng nóng.
+
+### Lỗi hay gặp
+- Nghĩ "chạy VACUUM là đĩa giảm": plain VACUUM chỉ cho bảng tái dùng chỗ, **không** trả về OS; muốn thu hồi phải pg_repack/VACUUM FULL.
+- Tăng {{autovacuum_max_workers}} khi gốc là xmin horizon: thêm worker cũng không xoá được tuple còn bị snapshot giữ.
+- Bỏ qua {{age(datfrozenxid)}}: khi chạm 200 triệu, PostgreSQL ngừng nhận giao dịch — sự cố nặng hơn bloat nhiều.
+- Nâng {{autovacuum_freeze_max_age}} lên quá cao để "cho autovacuum nghỉ": thu hẹp biên an toàn, tăng rủi ro wraparound.
+
+### Trả lời mẫu khi phỏng vấn
+"Bảng events 120 GB nhưng chỉ 8 GB dữ liệu sống. n_dead_tup 812 triệu, tỉ lệ 8,46. Nguyên nhân kép: một phiên analytics-batch idle in transaction 3 ngày giữ backend_xmin age 71,8 triệu, nên autovacuum dù chạy (kể cả aggressive vacuum chống wraparound) vẫn không xoá được dead tuple mới hơn snapshot — log ghi '0 are dead but not yet removable'. Đồng thời age(datfrozenxid) 187,65 triệu vượt vacuum_freeze_table_age 150 triệu, sắp chạm 200 triệu nên PostgreSQL ép vacuum liên tục. Tôi terminate phiên treo, VACUUM, rồi pg_repack để thu hồi 112 GB về OS mà không downtime; đặt idle_in_transaction_session_timeout, tách analytics sang replica, chia job mark-processed theo lô, tune autovacuum per-table và partition theo ngày; theo dõi n_dead_tup, age(datfrozenxid) và idle in transaction."
+
+> Senior tip: "Bảng phình to" có **hai nguyên nhân khác hẳn nhau** mà triệu chứng giống hệt: **xmin horizon bị giữ** (không xoá được dead tuple) và **wraparound** (tuổi freeze quá cao). Chúng cần cách xử lý khác nhau: cái đầu là kill phiên giữ snapshot, cái sau là ép freeze/nâng freeze_max_age có kiểm soát. Khi thấy bảng 120 GB mà dữ liệu sống 8 GB, đừng vội VACUUM FULL — hãy đọc "skipped due to dead tuples" và "0 are dead but not yet removable" trong log autovacuum, và luôn kiểm {{pg_stat_activity}} có phiên idle in transaction nào không. Và một setting đáng giá nhất: {{idle_in_transaction_session_timeout}} — nó biến một sự cố đĩa cạn 3 ngày thành một sự cố tự dọn sau 5 phút.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân kép: (1) phiên idle in transaction pid 30211 giữ backend_xmin (age 71.800.000) chặn vacuum xoá dead tuple; (2) age(datfrozenxid) 187.650.000 vượt vacuum_freeze_table_age 150 triệu nên anti-wraparound vacuum bị ép chạy nhưng vẫn không dọn nổi',
+    'Dẫn chứng đúng: n_dead_tup 812.000.000 / n_live_tup 96.000.000 (8,46), heap 95 GB / total 120 GB, log "0 are dead but not yet removable" + "8214402 skipped due to dead tuples", age(relfrozenxid) 187.400.000, backend_xmin age 71.800.000',
+    'Giải thích đúng sự khác nhau giữa xmin horizon (dọn rác) và freeze/wraparound (đóng băng), và vì sao vượt 200 triệu ép anti-wraparound vacuum, còn về gần 2 tỷ có thể làm PostgreSQL ngừng nhận giao dịch',
+    'Đề xuất thu hồi an toàn: pg_terminate_backend phiên treo, VACUUM, pg_repack (online) thay VACUUM FULL (AccessExclusiveLock + downtime), kèm so sánh trade-off và nhu cầu đĩa trống',
+    'Có sửa dài hạn và monitoring: idle_in_transaction_session_timeout, analytics sang replica + COPY TO STDOUT, mark-processed theo lô, tune autovacuum per-table, partition theo ngày, cảnh báo n_dead_tup ratio / age(datfrozenxid) / idle in transaction',
+  ],
+  tags: ['postgresql','vacuum','bloat','idle-in-transaction','xmin-horizon','datfrozenxid','wraparound','pg-repack','autovacuum'],
+},
+{
+  id: 'lab-sql-083',
+  category: 'sql',
+  title: 'Failover Patroni giờ cao điểm: HikariCP giữ connection cũ ghi vào primary đã demote, lỗi read-only transaction (split-brain bị fencing chặn)',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Cổng thanh toán **PayGate** chạy {{payment-api}} (Spring Boot 3.3, HikariCP {{maximumPoolSize=30}}, driver pgjdbc 42.7) trên **3 node Patroni** (Patroni 3.2 + etcd + HAProxy): {{pg-node-1}} (10.0.1.11) là primary, {{pg-node-2}} (10.0.1.12) và {{pg-node-3}} (10.0.1.13) là replica streaming. Cấu hình Patroni: {{ttl=30s}}, {{loop_wait=10s}}, {{retry_timeout=10s}}, {{maximum_lag_on_failover=1MB}}. Ứng dụng kết nối tới cluster qua **một địa chỉ VIP duy nhất** trỏ vào primary hiện tại ({{10.0.1.11:5432}}), không dùng multi-host.
+
+**Triệu chứng (20/08/2026, 20:15 giờ cao điểm).** Đúng lúc cao điểm, đường mạng của {{pg-node-1}} tới etcd bị **mất kết nối 25 giây** (network partition một chiều: node-1 vẫn phục vụ app nhưng không gia hạn được leader lock với etcd). Patroni phát hiện, **promote {{pg-node-2}}** làm primary mới. Khi node-1 hết partition, Patroni trên node-1 **fencing/demote** nó (khởi động lại postgres ở chế độ standby read-only để tránh split-brain). Nhưng HikariCP của {{payment-api}} vẫn giữ **các connection cũ trỏ tới {{10.0.1.11}}** (VIP chưa kịp đổi hoặc connection pool chưa evict) và tiếp tục {{INSERT}} giao dịch → nhận lỗi {{ERROR: cannot execute INSERT in a read-only transaction}} (SQLSTATE 25006). Trong 90 giây, ~38% request thanh toán lỗi 500, một số giao dịch bị retry và **ghi trùng** vì không có idempotency key.
+
+**Việc bạn có.** Bốn artifact: {{patronictl list}} trước/trong/sau failover, log Patroni, log ứng dụng (HikariCP + PSQLException), và cấu hình JDBC hiện tại. Hãy dựng lại trình tự failover, giải thích vì sao connection cũ lại ghi vào node read-only, và đề xuất cách sửa để không còn lỗi (multi-host + target_session_attrs, maxLifetime, retry idempotent).`,
+  artifacts: [
+    {
+      name: 'patronictl-list.txt',
+      lang: 'text',
+      content: `-- (A) TRUOC failover, 2026-08-20 20:14:50 +07
++ Cluster: paygate-ha (7144523) ------+----+-----------+
+| Member    | Host      | Role    | State     | TL | Lag in MB |
++-----------+-----------+---------+-----------+----+-----------+
+| pg-node-1 | 10.0.1.11 | Leader  | running   |  1 |           |
+| pg-node-2 | 10.0.1.12 | Replica | streaming |  1 |         0 |
+| pg-node-3 | 10.0.1.13 | Replica | streaming |  1 |         0 |
++-----------+-----------+---------+-----------+----+-----------+
+
+-- (B) TRONG/Sau failover, 2026-08-20 20:16:10 +07
++ Cluster: paygate-ha (7144523) ------+----+-----------+
+| Member    | Host      | Role    | State     | TL | Lag in MB |
++-----------+-----------+---------+-----------+----+-----------+
+| pg-node-1 | 10.0.1.11 | Replica | stopped   |  2 |         0 |
+| pg-node-2 | 10.0.1.12 | Leader  | running   |  2 |           |
+| pg-node-3 | 10.0.1.13 | Replica | streaming |  2 |         0 |
++-----------+-----------+---------+-----------+----+-----------+
+-- pg-node-1 bi demote va restart (state = stopped), pg-node-2 len lam Leader (TL 1 -> 2).
+-- VIP 10.0.1.11 van tro toi node-1 (chua doi kip) => app ghi vao node-1 dang read-only.`,
+    },
+    {
+      name: 'patroni-log.txt',
+      lang: 'text',
+      content: `-- log Patroni tren pg-node-1 (10.0.1.11), timezone +07
+2026-08-20 20:15:03.115 INFO: Could not access etcd: etcdserver: request timed out (leader lock renew that)
+2026-08-20 20:15:13.228 WARN: Could not access etcd: etcdserver: request timed out
+2026-08-20 20:15:23.441 ERROR: Patroni is not allowed to run: leader lock not available (etcd unreachable > ttl)
+2026-08-20 20:15:23.512 INFO: Demoting self before removing leader lock / stopping postgres to avoid split-brain
+2026-08-20 20:15:24.019 INFO: stopped PostgreSQL (pg_ctl restart as standby)
+-- node-2 (leader moi) log:
+2026-08-20 20:15:33.204 INFO: My leader lock has expired, trying to acquire it again (etcd)
+2026-08-20 20:15:41.552 INFO: promoted self to leader by acquiring leader lock (pg_promote, timeline 2)
+2026-08-20 20:15:41.884 INFO: cleared rewind state, became leader
+-- node-1 khi het partition:
+2026-08-20 20:15:28.900 INFO: Reconnected to etcd, cluster has a leader (node-2), demoting / restarting as standby (read-only)
+2026-08-20 20:15:29.771 INFO: restarted PostgreSQL as read-only standby (recovery, pg_is_in_recovery = true)
+-- Tom tat: node-1 bi fenced (demote + restart read-only), node-2 promote len Leader timeline 2.
+-- Split-brain (2 primary cung ghi) KHONG xay ra nho co che fencing cua Patroni.`,
+    },
+    {
+      name: 'app-payment-error.log',
+      lang: 'text',
+      content: `2026-08-20 20:15:44.221 INFO  [http-nio-8080-exec-31] c.p.payment.PaymentController : POST /api/v1/payments amount=1500000 orderId=ORD-88213
+2026-08-20 20:15:44.235 DEBUG [http-nio-8080-exec-31] o.h.SQL : insert into payments (id,order_id,amount,status) values (?,?,?,?)
+2026-08-20 20:15:44.251 ERROR [http-nio-8080-exec-31] c.p.payment.PaymentController : Failed to complete payment orderId=ORD-88213
+org.postgresql.util.PSQLException: ERROR: cannot execute INSERT in a read-only transaction
+  SQLState: 25006
+  at org.postgresql.core.v3.QueryExecutorImpl.receiveErrorResponse(QueryExecutorImpl.java:2725)
+  at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:197)
+-- Connection dang dung: jdbc:postgresql://10.0.1.11:5432/paygate (VIP tro vao node-1 da demote)
+2026-08-20 20:15:44.402 WARN  [http-nio-8080-exec-19] c.p.payment.PaymentRetryService : retry payment orderId=ORD-88213 attempt=1 (khong co idempotency key)
+2026-08-20 20:15:45.118 ERROR [http-nio-8080-exec-19] c.p.payment.PaymentController : 500 orderId=ORD-88213 (read-only)
+2026-08-20 20:15:46.330 INFO  [http-nio-8080-exec-44] c.p.payment.PaymentController : POST /api/v1/payments orderId=ORD-88213 (client retry) -> ghi lan 2
+-- 20:15:44 - 20:17:10: ~38% request loi 500 "read-only transaction"; mot so order bi ghi trung do retry khong idempotent
+-- VIP chi doi sang node-2 luc 20:17:12 (khi HAProxy healthcheck detect node-1 read-only) => 90s loi`,
+    },
+    {
+      name: 'jdbc-config.txt',
+      lang: 'text',
+      content: `# application.yml (hien tai)
+spring:
+  datasource:
+    url: jdbc:postgresql://10.0.1.11:5432/paygate
+    hikari:
+      maximum-pool-size: 30
+      connection-timeout: 3000
+      # KHONG co max-lifetime, KHONG co keepalive
+# Ghi chu:
+# - URL chi tro 1 host (VIP) => khi VIP doi cham hoac cu, connection cu van tro node-1 read-only.
+# - max-lifetime khong dat (mac dinh 30 phut) => connection song lau, khong bi evict kip khi failover.
+# - targetSessionAttrs khong dat => driver tra ve ca connection read-only.
+# - Retry o tang ung dung khong kem idempotency key => retry/new client retry gay ghi trung giao dich.`,
+    },
+  ],
+  questions: [
+    'Dựng lại trình tự failover từ các artifact: node-1 mất gì, Patroni làm gì với node-1 và node-2, và vì sao KHÔNG có split-brain thật sự?',
+    'Vì sao connection của HikariCP vẫn ghi vào node-1 và nhận lỗi 25006 read-only transaction? Vai trò của VIP, maxLifetime và targetSessionAttrs.',
+    'Bạn sửa thế nào để failover không gây lỗi (cấu hình JDBC multi-host + target_session_attrs=read-write, maxLifetime, keepalive) và để retry không ghi trùng (idempotency key)?',
+  ],
+  hints: [
+    'Đọc patronictl list: TL (timeline) tăng 1 -> 2, node-1 state = stopped (bị demote), node-2 thành Leader. Patroni fencing node-1 = restart read-only, nên không có 2 primary cùng ghi.',
+    'Lỗi 25006 "cannot execute INSERT in a read-only transaction" nghĩa là app đang ghi vào node-1 (đã demote, pg_is_in_recovery = true). Nguyên nhân: URL chỉ 1 host (VIP), VIP đổi chậm, HikariCP giữ connection cũ, maxLifetime mặc định 30 phút không evict kịp.',
+    'Sửa: URL multi-host jdbc:postgresql://node1,node2,node3/paygate?targetSessionAttrs=read-write (driver chỉ trả connection read-write, tự loại connection read-only); dat max-lifetime < ttl + timeout (ví dụ 20s) và keepaliveTime; retry idempotent theo orderId.',
+  ],
+  answer: `**Tóm tắt:** Khi primary {{pg-node-1}} mất mạng tới etcd 25 giây, Patroni **fencing** nó (demote + restart postgres ở chế độ **read-only standby**) và **promote {{pg-node-2}}** lên Leader (timeline 1 → 2) — nên **không có split-brain thật**. Nhưng {{payment-api}} kết nối qua **một VIP duy nhất** {{10.0.1.11}} trỏ vào node-1; HikariCP giữ **connection cũ** tới node-1 và tiếp tục {{INSERT}} khi node-1 đã read-only → lỗi **{{cannot execute INSERT in a read-only transaction}} (SQLSTATE 25006)**. VIP chỉ đổi sau 90 giây (HAProxy healthcheck), nên ~38% request lỗi và một số giao dịch **ghi trùng** do retry không idempotent. Sửa: JDBC **multi-host + {{targetSessionAttrs=read-write}}**, {{maxLifetime}} ngắn + {{keepaliveTime}}, và **retry idempotent theo orderId**.
+
+### Kiến thức nền: Patroni, leader lock, fencing và read-only transaction
+**Patroni** là công cụ quản lý tính sẵn sàng cao (HA) cho PostgreSQL: nó dùng một khoá phân tán trong **etcd** (khoá/values store — nơi lưu trạng thái cluster) để bầu ra **một Leader** duy nhất. Mọi node cố **gia hạn leader lock** mỗi {{loop_wait}} (10s); nếu không gia hạn được trong {{ttl}} (30s), etcd cho node khác **promote** (nâng cấp standby thành primary).
+
+**Fencing** (hàng rào cách ly) là cơ chế chống **split-brain** (tình huống hai node cùng nghĩ mình là primary và cùng ghi → dữ liệu mâu thuẫn). Khi node-1 mất leader lock, Patroni **không cho nó chạy** nữa: nó **demote** (hạ cấp) và **restart postgres ở chế độ standby** ({{pg_is_in_recovery = true}}). Standby **không chấp nhận ghi** — mọi {{INSERT/UPDATE/DELETE}} ném lỗi **{{25006 cannot execute INSERT in a read-only transaction}}**.
+
+**targetSessionAttrs** là tham số của driver pgjdbc: khi đặt {{targetSessionAttrs=read-write}}, driver **chỉ trả về connection có session ở chế độ read-write** (tức đang là primary). Connection trỏ tới node read-only sẽ bị **loại/đóng**, driver tự tìm host khác trong danh sách. Kết hợp **multi-host URL** ({{jdbc:postgresql://host1,host2,host3/db}}), client tự động chuyển sang primary mới mà không cần VIP.
+
+Ví dụ đời thường: Patroni giống anh bảo vệ giữ một chiếc chìa khoá duy nhất (leader lock). Ai giữ chìa khoá mới được vào phòng ghi (primary). Khi anh A làm mất chìa khoá, anh B được cấp chìa mới; anh A bị đổi sang phòng chỉ-đọc (standby). Nhân viên (app) vẫn cầm bản đồ cũ trỏ phòng của A, cứ mang sổ đến ghi → bị bảo vệ chặn "phòng này chỉ đọc".
+
+### Nguyên nhân gốc, từng bước
+1. **20:15:03** node-1 mất kết nối etcd (partition một chiều). Patroni trên node-1 không gia hạn được leader lock.
+2. **20:15:23** quá {{ttl=30s}}, Patroni node-1 tự **demote + restart postgres read-only** (fencing) để tránh split-brain.
+3. **20:15:33–20:15:41** etcd thấy leader lock hết hạn, node-2 **promote** lên Leader, **timeline 1 → 2**.
+4. **20:15:28** node-1 hết partition, kết nối lại etcd, thấy cluster đã có leader (node-2) → tiếp tục ở chế độ **read-only standby**.
+5. **20:15:44** app vẫn dùng connection cũ tới {{10.0.1.11}} (VIP chưa đổi, HikariCP chưa evict, {{maxLifetime}} mặc định 30 phút) → {{INSERT}} vào node-1 read-only → **25006**.
+6. VIP chỉ đổi lúc **20:17:12** (HAProxy healthcheck phát hiện node-1 read-only) → **90 giây lỗi**, ~38% request 500; retry không idempotency key → **ghi trùng** một số order.
+
+### Dẫn chứng
+- Artifact 1: TL **1 → 2**, {{pg-node-1}} state **stopped** (demote), {{pg-node-2}} **Leader**; VIP {{10.0.1.11}} vẫn trỏ node-1.
+- Artifact 2: **"Demoting self ... to avoid split-brain"**, **"promoted self to leader ... timeline 2"**, **"restarted PostgreSQL as read-only standby (pg_is_in_recovery = true)"**.
+- Artifact 3: **{{PSQLException: ERROR: cannot execute INSERT in a read-only transaction}}**, **SQLState 25006**, connection {{jdbc:postgresql://10.0.1.11:5432/paygate}}; retry **"khong co idempotency key"** → ghi lần 2.
+- Artifact 4: URL **1 host**, **không** {{max-lifetime}}, **không** {{targetSessionAttrs}}.
+
+### Cách sửa
+**Ngắn hạn (cấu hình JDBC):**
+~~~yaml
+spring:
+  datasource:
+    url: jdbc:postgresql://10.0.1.11:5432,10.0.1.12:5432,10.0.1.13:5432/paygate?targetSessionAttrs=read-write
+    hikari:
+      maximum-pool-size: 30
+      connection-timeout: 3000
+      max-lifetime: 20000        # 20s < ttl 30s: connection bi evict truoc khi failover xong
+      keepalive-time: 10000      # 10s: giu connection "song" va phat hien node chet som
+~~~
+- {{targetSessionAttrs=read-write}}: driver chỉ trả connection read-write; connection tới node-1 read-only bị loại ngay, request tự chuyển sang node-2 (primary mới).
+- {{max-lifetime=20s}} + {{keepalive-time=10s}}: connection cũ bị recycle trước khi failover hoàn tất, không còn "connection treo" trỏ node đã demote.
+- Bỏ phụ thuộc VIP: multi-host URL giúp client tự tìm primary, không chờ HAProxy đổi VIP 90 giây.
+
+**Retry idempotent (chống ghi trùng):**
+- Mỗi yêu cầu thanh toán mang **idempotency key** = {{orderId}} (hoặc UUID client sinh). Bảng {{payments}} có {{UNIQUE(order_id)}}; câu {{INSERT ... ON CONFLICT (order_id) DO NOTHING}} để retry không tạo bản ghi trùng.
+- Chỉ retry các lỗi **tạm thời**: {{25006}} (read-only), {{08006}}/{{08003}} (connection), {{40001}} (serialization). Retry **toàn bộ giao dịch** với backoff + jitter, tối đa 3–5 lần; không retry lỗi nghiệp vụ (số dư không đủ...).
+
+**Dài hạn:**
+- **Healthcheck tốt hơn:** HAProxy/PgBouncer nên {{check}} bằng {{SELECT pg_is_in_recovery()}} để loại node read-only nhanh; hoặc dùng {{pgbouncer}} với {{server_reset_query}}.
+- **Giảm ttl/loop_wait** có cân nhắc (ttl nhỏ → failover nhanh nhưng etcd nhạy jitter; 30s là mặc định hợp lý).
+- **Test failover định kỳ** (game day) để đo thời gian app phục hồi; đặt SLO cho lỗi 25006 = 0 sau khi có targetSessionAttrs.
+- **Đảm bảo idempotency toàn tuyến:** không chỉ DB mà cả cổng thanh toán ngoài (nếu đã trừ tiền nhưng app tưởng lỗi và retry → phải tra soát theo idempotency key).
+
+### Lỗi hay gặp
+- Dùng VIP đơn + không targetSessionAttrs: khi failover, connection cũ vẫn trỏ node read-only → 25006 hàng loạt.
+- {{maxLifetime}} quá dài (mặc định 30 phút): connection không kịp evict, lỗi kéo dài.
+- Retry không idempotency key: đổi lỗi read-only thành **lỗi mất tiền / ghi trùng** — tệ hơn nhiều.
+- Nghĩ "failover là xong": app vẫn cần cấu hình để chịu được việc primary đổi liên tục.
+
+### Trả lời mẫu khi phỏng vấn
+"Failover Patroni lúc cao điểm: node-1 mất mạng tới etcd 25 giây, Patroni fencing nó (demote + restart read-only) và promote node-2 (timeline 1→2), nên không có split-brain thật. Nhưng app kết nối qua VIP đơn trỏ node-1, HikariCP giữ connection cũ, maxLifetime mặc định 30 phút không evict kịp, nên INSERT vào node-1 read-only lỗi 25006; VIP đổi sau 90 giây nên ~38% request lỗi và retry không idempotent gây ghi trùng. Tôi sửa: URL multi-host node1,node2,node3 với targetSessionAttrs=read-write để driver chỉ trả connection read-write và tự chuyển sang primary mới; đặt max-lifetime 20s và keepalive 10s; retry idempotent theo orderId với UNIQUE(order_id) + ON CONFLICT DO NOTHING; dài hạn healthcheck pg_is_in_recovery và game day failover."
+
+> Senior tip: Trong kiến trúc Patroni, **failover là chuyện bình thường** — điều bạn phải thiết kế là **app chịu được primary đổi**. Ba lớp phòng thủ: (1) **multi-host + targetSessionAttrs=read-write** để không bao giờ ghi vào node read-only; (2) **maxLifetime < ttl** để connection cũ tự rụng trước khi failover xong; (3) **idempotency key** để retry không biến sự cố read-only thành mất tiền. Và nhớ: lỗi 25006 không phải bug của app — nó là **tín hiệu** cho biết bạn đang trỏ nhầm node; đừng retry mù quáng, hãy để driver tìm primary đúng.`,
+  rubric: [
+    'Dựng đúng trình tự: node-1 mất leader lock với etcd, Patroni demote + restart read-only (fencing), promote node-2 (timeline 1→2); nêu rõ vì sao KHÔNG có split-brain thật (fencing chặn node-1 ghi)',
+    'Dẫn chứng đúng: patronictl TL 1→2 + node-1 stopped, log "Demoting self ... avoid split-brain" + "read-only standby (pg_is_in_recovery = true)", PSQLException 25006 read-only, URL 1 host, không max-lifetime/targetSessionAttrs',
+    'Giải thích đúng vì sao connection cũ ghi vào node read-only: VIP đơn đổi chậm 90s, HikariCP giữ connection, maxLifetime mặc định 30 phút không evict, thiếu targetSessionAttrs',
+    'Đề xuất sửa đúng: JDBC multi-host + targetSessionAttrs=read-write, max-lifetime < ttl + keepaliveTime, bỏ phụ thuộc VIP; retry idempotent theo orderId với UNIQUE + ON CONFLICT DO NOTHING, chỉ retry lỗi tạm thời (25006/08006/40001)',
+    'Có dài hạn và monitoring: healthcheck pg_is_in_recovery, pgbouncer, game day failover, idempotency toàn tuyến, SLO lỗi 25006 = 0',
+  ],
+  tags: ['postgresql','patroni','failover','split-brain','fencing','read-only-transaction','hikari','pgjdbc','target-session-attrs','idempotency'],
+},
 );
 
