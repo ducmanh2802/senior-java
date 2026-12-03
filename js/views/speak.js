@@ -247,7 +247,16 @@
     return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
   }
 
-App.registerView('speak', {
+  // ---------- shared menu tabs ----------
+  const SPEAK_TABS = [['mock', 'nav.mock'], ['interview', 'nav.interview'], ['speak', 'nav.speak']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + esc(App.t(ariaKey)) + '">' + tabs.map(function (pair) {
+      const r = pair[0], key = pair[1];
+      return '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + esc(App.t(key)) + '</a>';
+    }).join('') + '</nav>';
+  }
+
+  App.registerView('speak', {
     get title() { return App.t('speak.title'); },
     render(root) {
       const hasTTS = typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
@@ -1021,9 +1030,10 @@ App.registerView('speak', {
          else host.innerHTML = termHTML(d);
        }
 
-       function renderAll() {
-         root.innerHTML =
-           '<div class="page-head">' +
+        function renderAll() {
+          root.innerHTML =
+            viewTabsHtml('nav.interviewGroup', SPEAK_TABS, 'speak') +
+            '<div class="page-head">' +
            '<div><h1>' + esc(tr('title')) + '</h1><p>' + esc(tr('subtitle')) + '</p></div>' +
            '<div class="sp-keys muted small" aria-label="' + esc(tr('shortcuts')) + '">' +
            '<span><kbd>Space</kbd> ' + esc(tr('key.listen')) + '</span>' +
