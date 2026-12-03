@@ -1,8 +1,14 @@
 # T3343 — OS & Networking: 10 câu TCP & kết nối
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-osnet.js`
+
+## Notes
+- Đã thêm 10 câu `osnet-001`..`osnet-010` vào `js/data/q-osnet.js` (file trước rỗng), mỗi câu nối OS/mạng với triệu chứng service Java + công cụ thật (`ss`, `tcpdump`, `ping -M do`, `lsof`, `/proc/<pid>/limits`).
+- Chủ đề phủ: 001 handshake + accept backlog (SYN/accept queue, somaxconn, Tomcat accept-count, ~~~seq); 002 TIME_WAIT + ephemeral port + tcp_tw_reuse vs tcp_tw_recycle (góc protocol, khác góc chẩn đoán ops ở devops-058/060); 003 keep-alive idle timeout lệch LB/server/pool → NoHttpResponseException/Connection reset; 004 RST vs FIN + half-open; 005 Nagle + delayed ACK 40ms + TCP_NODELAY; 006 send/recv buffer + window + BDP xuyên region; 007 MTU/MSS + PMTUD + tunnel treo; 008 connect vs read vs pool acquire timeout; 009 file descriptor EMFILE; 010 L4 vs L7 + sticky gRPC/HTTP2.
+- Grep q-devops/q-microservices/q-concurrency-jvm trước: TIME_WAIT/fd (devops), timeout budget (microservices), gRPC L4/L7 (microservices) đã có → chọn góc OS/networking khác (nguyên lý, không chẩn đoán ops) để không trùng; đã ghi rõ trong từng câu.
+- `node --check js/data/q-osnet.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js`: **q-osnet.js KHÔNG có lỗi** (osnet: 10 câu hỏi). Các lỗi validate còn lại đều thuộc file của task KHÁC đang được sửa đồng thời (`labs-incident.js`, `lessons-autotest.js`, `lessons-devops.js`, `lessons-testing.js`) — không sửa vì luật 3 (chỉ sửa file sở hữu). Không commit.
 
 Topic mới `osnet` (OS & Networking cho backend, người dùng yêu cầu 12/2026). File đã tạo sẵn, rỗng hoặc có câu của task trước.
 
@@ -22,3 +28,4 @@ Chủ đề (mỗi ý ≥ 1 câu): TCP 3-way handshake + accept backlog (SYN que
 ## Nghiệm thu
 `node --check js/data/q-osnet.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → `OK — không có lỗi.` KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
+Reviewed-by: kilo (T3343R)
