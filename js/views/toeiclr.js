@@ -79,6 +79,12 @@
     return '<section class="page-head"><h2>🎧 TOEIC Listening &amp; Reading</h2><p>' + sub + '</p></section>';
   }
 
+  const TOEIC_FAMILY_TABS = [['toeiclr', 'nav.toeiclr'], ['toeic', 'nav.toeic']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + App.esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + App.esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
+
   function viewTests() {
     const ts = tests();
     const s = st();
@@ -97,7 +103,8 @@
         '<div class="row"><a class="btn primary" href="#/toeiclr/t/' + t + '/exam">⏱️ Thi thử ' + (total >= 200 ? 'full 200 câu' : total + ' câu đã có') + '</a>' +
         '<a class="btn" href="#/toeiclr/t/' + t + '">Chọn part để luyện</a></div></div>';
     }).join('');
-    return head('Đề luyện theo đúng format ETS mới (7 part, 200 câu, 120 phút). Nội dung tự soạn, không chép đề thật. Audio đọc bằng giọng máy của trình duyệt.') +
+    return viewTabsHtml('nav.toeicAll', TOEIC_FAMILY_TABS, 'toeiclr') +
+      head('Đề luyện theo đúng format ETS mới (7 part, 200 câu, 120 phút). Nội dung tự soạn, không chép đề thật. Audio đọc bằng giọng máy của trình duyệt.') +
       tabs('tests') +
       (synth ? '' : '<p class="card small">Trình duyệt không hỗ trợ đọc giọng nói: phần Listening sẽ hiện script để đọc.</p>') +
       (rows || '<div class="empty">Đề đang được soạn. Trong lúc chờ, xem tab Tips 4 kỹ năng.</div>') +
@@ -110,7 +117,8 @@
       return '<a class="card tl-part" href="#/toeiclr/t/' + t + '/p' + p + '"><b>' + esc(PARTS[p].name) + '</b>' +
         '<span class="small muted">' + (n ? n + '/' + PARTS[p].n + ' câu' : 'đang soạn') + ' · ' + (PARTS[p].L ? 'Listening' : 'Reading') + '</span></a>';
     }).join('');
-    return head('Đề số ' + t + ': chọn part để luyện (có giải thích ngay) hoặc thi thử.') + tabs('tests') +
+    return viewTabsHtml('nav.toeicAll', TOEIC_FAMILY_TABS, 'toeiclr') +
+      head('Đề số ' + t + ': chọn part để luyện (có giải thích ngay) hoặc thi thử.') + tabs('tests') +
       '<div class="grid tl-parts">' + cards + '</div>' +
       '<div class="row"><a class="btn primary" href="#/toeiclr/t/' + t + '/exam">⏱️ Thi thử</a><a class="btn" href="#/toeiclr">← Danh sách đề</a></div>';
   }
@@ -178,7 +186,8 @@
   // One session = a list of units. practice: reveal after each answer. exam: answer sheet, reveal at submit.
   function runSession(root, list, opt, cleanups) {
     if (!list.length) {
-      root.innerHTML = head(opt.title) + tabs(opt.mode === 'exam' || opt.test ? 'tests' : 'wrong') +
+      root.innerHTML = viewTabsHtml('nav.toeicAll', TOEIC_FAMILY_TABS, 'toeiclr') +
+        head(opt.title) + tabs(opt.mode === 'exam' || opt.test ? 'tests' : 'wrong') +
         '<div class="empty">' + (opt.title === 'Ôn câu sai' ? 'Chưa có câu sai nào. Làm một part hoặc thi thử trước.' : 'Phần này đang được soạn.') +
         '</div><a class="btn" href="' + opt.back + '">← Quay lại</a>';
       return;
@@ -206,7 +215,8 @@
         if (submitted) cls += a === q.answer ? ' ok' : ' bad';
         return '<button class="' + cls + '" data-go="' + i + '" aria-label="Câu ' + q.n + '">' + q.n + '</button>';
       }).join('')).join('') + '</div>' : '';
-      root.innerHTML = head(esc(opt.title)) + tabs(opt.test ? 'tests' : 'wrong') +
+      root.innerHTML = viewTabsHtml('nav.toeicAll', TOEIC_FAMILY_TABS, 'toeiclr') +
+        head(esc(opt.title)) + tabs(opt.test ? 'tests' : 'wrong') +
         '<div class="card tl-bar row"><span class="badge">' + esc(PARTS[u.part].name) + '</span>' +
         '<span class="small muted">Unit ' + (idx + 1) + '/' + list.length + '</span>' +
         (limit && !submitted ? '<span class="badge tl-timer' + (left < 300 ? ' warn' : '') + '">⏱️ ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + '</span>' : '') +
@@ -268,7 +278,8 @@
         const [c, t] = o[k]; const pct = Math.round(100 * c / t);
         return '<tr><td>' + esc(label(k)) + '</td><td>' + c + '/' + t + '</td><td><div class="progress"><i class="' + (pct >= 70 ? 'ok' : pct >= 50 ? 'warn' : 'bad') + '" style="width:' + pct + '%"></i></div></td></tr>';
       }).join('');
-      root.innerHTML = head(esc(opt.title) + ': kết quả') + tabs('tests') +
+      root.innerHTML = viewTabsHtml('nav.toeicAll', TOEIC_FAMILY_TABS, 'toeiclr') +
+        head(esc(opt.title) + ': kết quả') + tabs('tests') +
         (auto ? '<p class="card">⏰ Hết giờ, bài đã được nộp tự động.</p>' : '') +
         '<div class="grid tl-score"><div class="stat"><div class="num">' + (lt ? L : '–') + '</div><div class="lbl">Listening (ước lượng) · ' + lc + '/' + lt + ' câu</div></div>' +
         '<div class="stat"><div class="num">' + (rt ? R : '–') + '</div><div class="lbl">Reading (ước lượng) · ' + rc + '/' + rt + ' câu</div></div>' +
@@ -355,7 +366,8 @@
         '<div class="md">' + App.md(t.body || '') + '</div>' + vids +
         (checks ? '<div class="tl-checklist"><b>✅ Checklist luyện tập</b>' + checks + '</div>' : '') + '</details>';
     }).join('');
-    root.innerHTML = head('Mẹo và chiến lược cho cả 4 kỹ năng, kèm checklist luyện tập và video hướng dẫn.') + tabs('tips') + filter +
+    root.innerHTML = viewTabsHtml('nav.toeicAll', TOEIC_FAMILY_TABS, 'toeiclr') +
+      head('Mẹo và chiến lược cho cả 4 kỹ năng, kèm checklist luyện tập và video hướng dẫn.') + tabs('tips') + filter +
       (body || '<div class="empty">Tips đang được soạn (task T2856, T2857).</div>');
     root.onchange = e => {
       const c = e.target.closest('[data-tip]'); if (!c) return;

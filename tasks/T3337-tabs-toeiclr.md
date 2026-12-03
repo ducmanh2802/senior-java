@@ -1,6 +1,6 @@
 # T3337 — Thanh tab chung cho #/toeiclr (menu đã gộp)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/toeiclr.js`
 
@@ -16,3 +16,12 @@ Menu vừa gộp (T3328): các route cùng "gia đình" hiển thị chung một
 Xong: `Status: DONE` + Notes.
 
 ## Notes
+Đã thêm `viewTabsHtml('nav.toeicAll', TOEIC_FAMILY_TABS, 'toeiclr')` vào 6 màn hình chính:
+1. `viewTests()` - danh sách đề (route mặc định)
+2. `viewTest(t)` - chọn part của một đề
+3. `runSession()` empty list - khi không có unit
+4. `runSession.draw()` - luyện part/thi thử
+5. `runSession.result()` - màn hình kết quả
+6. `renderTips()` - tips 4 kỹ năng
+
+Các i18n key `nav.toeiclr`, `nav.toeic`, `nav.toeicAll` đều đã có sẵn trong `js/core/i18n.js`. Không sửa file nào khác. `node --check` pass, `node scripts/validate.js` không báo lỗi mới liên quan đến toeiclr.js.Reviewed-by: verify-only (code/UI task)
