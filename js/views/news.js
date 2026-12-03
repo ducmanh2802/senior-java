@@ -136,6 +136,13 @@
   const locale = () => (App.lang === 'en' ? 'en-US' : 'vi-VN');
   const safeUrl = u => (/^https:\/\//i.test(String(u || '')) ? String(u) : '');
 
+  // Thanh tab chung cho gia đình "Việc làm" (T3340, .view-tabs trong base.css): link route thuần.
+  const JOB_TABS = [['jobs', 'nav.jobs'], ['news', 'nav.news']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
+
   function loadSet(key) {
     try {
       const raw = localStorage.getItem(key);
@@ -549,7 +556,7 @@
       if (params[0] && CATEGORIES.some(c => c.id === params[0])) activeCategory = params[0];
       if (params[1] && DAY_OPTIONS.some(d => d.value === Number(params[1]))) activeDays = Number(params[1]);
 
-      root.innerHTML = `
+      root.innerHTML = viewTabsHtml('nav.jobs', JOB_TABS, 'news') + `
         <div class="page-head">
           <div>
             <h1>${esc(tr('title'))}</h1>
