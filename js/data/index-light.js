@@ -5069,7 +5069,7 @@ window.DATA_INDEX = {
     {"id":"chotot","name":"Chợ Tốt","focus":["core","db","microservices","devops","design","behavioral","english"]},
     {"id":"shopback","name":"ShopBack","focus":["design","microservices","english","behavioral","scenario"]},
     {"id":"garena","name":"Garena","focus":["core","api","english","behavioral"]},
-    {"id":"one-mount-group","name":"One Mount Group","focus":["concurrency","core","db","scenario"]},
+    {"id":"one-mount-group","name":"One Mount Group","focus":["concurrency","core","db","scenario","design","microservices"]},
     {"id":"viettel-tech-center","name":"Viettel (Trung tâm công nghệ)","focus":["db","sql","architecture","scenario","english","behavioral"]},
     {"id":"kms-healthcare","name":"KMS Healthcare","focus":["devops","aws","architecture","english","behavioral"]},
     {"id":"aspire","name":"Aspire","focus":["core","algorithm","english"]},

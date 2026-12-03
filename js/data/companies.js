@@ -1111,22 +1111,28 @@ process: [
     name: 'One Mount Group',
     type: 'product',
     icon: '🏦',
-    summary: 'Tập đoàn công nghệ giáo dục trực tuyến có hệ sinh thái thanh toán và ngân hàng số. Có review vị trí Junior Backend (Golang) năm 2022, quy trình ngắn, không phải review Java chi tiết nên chỉ coi là tham khảo; ứng viên Java xác nhận ngôn ngữ và stack với recruiter.',
-    stack: ['Golang', 'Backend', 'Algorithm', 'SQL'],
+    summary: 'Công ty công nghệ Việt Nam vận hành các nền tảng tiêu dùng, bất động sản và tài chính (VinID, OneHousing…). Review cộng đồng: vòng 1 hỏi sâu dự án hiện tại và kiến thức kỹ thuật cơ bản + nâng cao, không đánh đố; vòng CTO (nếu có) có thể yêu cầu viết thuật toán load balancer.',
+    stack: ['Java', 'Golang', 'Backend', 'Algorithm', 'SQL', 'System Design'],
     process: [
       { round: 'Vòng 1 — HR call (review 2022)', detail: 'HR hỏi sơ về kinh nghiệm và nội dung CV (One Mount Group, review 2022).' },
       { round: 'Vòng 2 — Onsite với Team Lead (review 2022)', detail: 'Hỏi về những thứ đã biết và đã làm, giải thích công việc đã thực hiện; có hỏi tại sao dùng channel truyền data trong goroutine thay vì truyền trực tiếp, và một bài LeetCode tìm vị trí số trong mảng (One Mount Group, review 2022).' },
-      { round: 'Hình thức test (tham khảo review fintech/edtech 2024–2025)', detail: 'One Mount thuộc nhóm edtech/fintech, thường có: bài test online HackerRank/Codility (Golang/Java core, algorithm easy–medium, concurrency, SQL 60–90 phút), live coding system design (payment/education platform), trênsite pair programming. Review 2022 là vị trí Golang Junior nên quy trình Senior Java có thể khác: thêm vòng architecture, behavioral, tiếng Anh. Hỏi recruiter stack thực tế (Java/Golang) và số vòng.' }
+      { round: 'Hình thức test (tham khảo review fintech/edtech 2024–2025)', detail: 'One Mount thuộc nhóm edtech/fintech, thường có: bài test online HackerRank/Codility (Golang/Java core, algorithm easy–medium, concurrency, SQL 60–90 phút), live coding system design (payment/education platform), trênsite pair programming. Review 2022 là vị trí Golang Junior nên quy trình Senior Java có thể khác: thêm vòng architecture, behavioral, tiếng Anh. Hỏi recruiter stack thực tế (Java/Golang) và số vòng.' },
+      { round: 'Senior Backend — vòng kỹ thuật (review cộng đồng 12/2026)', detail: 'Chủ yếu hỏi dự án hiện tại, kiến thức kỹ thuật cơ bản và nâng cao; mức độ vừa phải, coi trọng kinh nghiệm thực tế và tư duy. Không phải ai cũng qua vòng CTO.' },
+      { round: 'Vòng CTO (review cộng đồng 12/2026)', detail: 'Có ứng viên được yêu cầu viết thuật toán load balancer, đề chỉ một câu: phải tự hỏi lại để chốt yêu cầu (round robin, weighted, least connections, consistent hashing, health check, thread-safe).' }
     ],
-    focus: ['concurrency', 'core', 'db', 'scenario'],
-    algoWeight: 0.25,
+    focus: ['concurrency', 'core', 'db', 'scenario', 'design', 'microservices'],
+    algoWeight: 0.3,
     englishRequired: false,
     questions: [
+      'Viết thuật toán load balancer (tự chốt yêu cầu: round robin, weighted round robin, least connections, consistent hashing; thread-safe, bỏ node chết).',
+      'Các strategy load balancing hoạt động thế nào, khi nào chọn cái nào?',
       'Tại sao dùng channel để truyền data trong goroutine thay vì truyền trực tiếp?',
       'Bài LeetCode tìm vị trí của một số cho trước trong mảng.',
       'Giải thích công việc đã làm và công nghệ đã sử dụng trong dự án.'
     ],
     tips: [
+      'Gặp đề ngắn kiểu "viết load balancer": hỏi lại yêu cầu trước (thuật toán nào, có trọng số không, sticky session, health check, đa luồng), rồi code bản đơn giản đúng trước và nói cách mở rộng.',
+      'Luyện #/algo pattern Load Balancing (round robin thread-safe, smooth weighted round robin, consistent hashing có virtual node).',
       'Review này là vị trí Golang Junior nên không phản ánh quy trình Java Senior của One Mount; xác nhận stack và vòng kỹ thuật với recruiter.',
       'Ôn kiến thức concurrency (goroutine, channel) và algorith mảng cơ bản.',
       'Chuẩn bị kể lại dự án đã làm và lý do chọn từng công nghệ.'
