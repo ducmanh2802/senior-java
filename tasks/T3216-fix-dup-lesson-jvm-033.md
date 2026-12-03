@@ -1,6 +1,6 @@
 # T3216 — Khác hoá bài học trùng lesson-jvm-033
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/lessons-jvm.js`
 
@@ -25,3 +25,12 @@ Làm `lesson-jvm-033` thành một **góc rõ ràng khác**: so sánh nhiều th
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
+- Đã sửa `lesson-jvm-033` (js/data/lessons-jvm.js) thành góc khác hẳn `lesson-jvm-029`:
+  - `title` mới: "So sánh nhiều thread dump: tìm hot monitor và thread kẹt qua các lần chụp".
+  - `goals` viết lại theo góc so sánh nhiều dump (5 mục); `body` (9138 ký tự) mở đầu bằng mục "Bài này khác lesson-jvm-029 ở chỗ nào", dạy quy trình chụp 3–5 dump → lập bản đồ từng dump → tìm thread kẹt (stuck) qua mọi dump → tìm hot monitor (khoá BLOCKED nhiều nhất, lấy max qua các dump) → phân biệt với deadlock và treo I/O; có Ví dụ đời thực + Trả lời mẫu + Senior tip; kết bằng "### Liên hệ phỏng vấn".
+  - `exercises[0]` viết lại thành `MultiDumpAnalyzer` (nhận List<String> nhiều dump): `findStuckThreads()`, `hotMonitor()`, `countByState()`; `check` đổi 4 câu cho khớp góc mới; `tags` cập nhật.
+  - Không đổi `id`, `track`, `order` (jvm/33). Chỉ vùng object 033 thay đổi (diff xác nhận id 029/034 là context, không đụng).
+- Kiểm tra: `node --check js/data/lessons-jvm.js` OK; `node scripts/build-light-index.js` OK; `node scripts/test-lessons.js lesson-jvm-033` → reference PASS 5/5, starter biên dịch được và KHÔNG pass hết.
+- `node scripts/validate.js`: KHÔNG có lỗi nào ở `lessons-jvm.js` (grep "lessons-jvm" → rỗng). Validate vẫn in LỖI ở các file KHÁC không thuộc task này (labs-gc.js, lessons-autotest.js, lessons-devops.js, lessons-testing.js — đã bị agent khác sửa trong working tree trước khi task chạy). Theo luật 3 AGENTS.md, không tự sửa file ngoài quyền sở hữu; đề nghị integrator/task chủ sở hữu các file đó xử lý.
+- Không commit (theo luật 4).
+Reviewed-by: kilo (T3216R)

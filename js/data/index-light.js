@@ -3558,7 +3558,7 @@ window.DATA_INDEX = {
     {"id":"lesson-jvm-030","track":"jvm","order":30,"title":"Cache static khong gioi han: do kich thuoc, nhan ro ro bo nho, sua boi gioi han + LRU","level":"senior","minutes":30},
     {"id":"lesson-jvm-031","track":"jvm","order":31,"title":"Thread dump khi pool cạn kết nối HikariCP: đếm thread chờ connection và \"chết\" logic JVM không báo","level":"senior","minutes":35},
     {"id":"lesson-jvm-032","track":"jvm","order":32,"title":"Rò rỉ bộ nhớ qua hàng đợi công việc không giới hạn: đo độ dài hàng đợi và sửa bằng bounded queue + backpressure","level":"senior","minutes":35},
-    {"id":"lesson-jvm-033","track":"jvm","order":33,"title":"Đọc thread dump: tìm deadlock và lock bị chờ nhiều nhất","level":"senior","minutes":35},
+    {"id":"lesson-jvm-033","track":"jvm","order":33,"title":"So sánh nhiều thread dump: tìm hot monitor và thread kẹt qua các lần chụp","level":"senior","minutes":35},
     {"id":"lesson-jvm-034","track":"jvm","order":34,"title":"Rò rỉ bộ nhớ cache static không giới hạn: đo bằng jcmd, sửa bằng bounded LRU","level":"senior","minutes":40},
     {"id":"lesson-jvm-035","track":"jvm","order":35,"title":"Phân tích thread dump cho ForkJoinPool / parallel stream: nhận diện common pool starvation và task rejection","level":"senior","minutes":40},
     {"id":"lesson-jvm-036","track":"jvm","order":36,"title":"Memory leak từ cache CompletableFuture: future chưa hoàn thành giữ object graph, và cache async loading unbounded","level":"senior","minutes":40},

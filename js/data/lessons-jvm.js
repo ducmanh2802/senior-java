@@ -9039,143 +9039,192 @@ Trên production, cấu hình {{ThreadPoolExecutor}} với {{ArrayBlockingQueue(
   id: 'lesson-jvm-033',
   track: 'jvm',
   order: 33,
-  title: 'Đọc thread dump: tìm deadlock và lock bị chờ nhiều nhất',
+  title: 'So sánh nhiều thread dump: tìm hot monitor và thread kẹt qua các lần chụp',
   level: 'senior',
   minutes: 35,
   goals: [
-    'Hiểu cấu trúc thread dump JDK 17+: thread name, state, stack trace, lock info',
-    'Nhận diện deadlock: hai thread giữ lock của nhau theo thứ tự ngược (circular wait)',
-    'Đếm số thread đang BLOCKED/WAITING trên cùng một monitor để tìm lock "nóng" nhất',
-    'Phân biệt BLOCKED (chờ monitor) và WAITING/TIMED_WAITING (chờ notify/park)',
-    'Viết công cụ phân tích thread dump dạng text: parse, thống kê, xuất báo cáo',
+    'Hiểu vì sao một thread dump chỉ là ảnh tĩnh và vì sao phải chụp 3–5 dump liên tiếp rồi so sánh',
+    'Chụp nhiều dump đúng cách bằng {{jcmd Thread.print}} hoặc {{jstack}} và đọc trạng thái từng thread',
+    'Tìm thread kẹt (stuck): cùng một thread đứng yên ở cùng vị trí, cùng khoá đang chờ qua mọi lần chụp',
+    'Tìm hot monitor: khoá (object address) bị nhiều thread {{BLOCKED}} chờ nhất và ổn định qua các dump',
+    'Phân biệt thread kẹt do tranh chấp lock với deadlock (đã học ở {{lesson-jvm-029}}) và treo do I/O'
   ],
-body: `**Tóm tắt:** Thread dump (jstack/jcmd Thread.print) là ảnh chụp trạng thái mọi thread tại một thời điểm. Dạng text gồm: tên thread, id, state (RUNNABLE, BLOCKED, WAITING, TIMED_WAITING), stack trace, và danh sách monitor đã giữ/đang chờ. **Deadlock** xảy ra khi thread A giữ lock L1 chờ L2, thread B giữ L2 chờ L1 — JVM ghi rõ "Found one Java-level deadlock". **Lock bị chờ nhiều nhất** là monitor có số thread BLOCKED trên nó lớn nhất; đó thường là điểm nghẽn (bottleneck) cần tối ưu.
+  body: `**Tóm tắt:** Một thread dump (lấy bằng {{jcmd <pid> Thread.print}} hoặc {{jstack <pid>}}) chỉ là **ảnh chụp một thời điểm** — nó có thể bắt trúng một spike nhất thời (GC pause, một request chậm) và khiến bạn kết luận sai. Cách chắc chắn hơn là chụp **3–5 dump liên tiếp** cách nhau vài giây rồi **so sánh**: thread nào đứng yên ở **cùng một vị trí stack** và **cùng một khoá đang chờ** qua mọi lần chụp là **thread kẹt (stuck)**; khoá (object address) nào bị **nhiều thread {{BLOCKED}} chờ nhất** và lặp lại ở mọi dump là **hot monitor** — điểm nghẽn thật của hệ thống. Bài này **không** dạy tìm deadlock (vòng chờ khoá) — việc đó đã có ở bài {{lesson-jvm-029}}.
 
-### Cấu trúc một thread dump JDK 17+
-Khi chạy {{jcmd <pid> Thread.print}} hoặc {{jstack -l <pid>}}, mỗi thread hiện ra dạng:
+### Bài này khác lesson-jvm-029 ở chỗ nào
+
+Hai bài trước đây bị trùng tên nên bài này được viết lại theo một góc hoàn toàn khác:
+
+- {{lesson-jvm-029}} dạy: đọc **một** dump, dựng **đồ thị chờ khoá** "ai chờ ai", tìm **chu kỳ (deadlock)** và đếm khoá nóng nhất trong đúng một ảnh chụp.
+- Bài này ({{lesson-jvm-033}}) dạy: chụp **nhiều** dump rồi **so sánh theo thời gian** để tách **nhiễu** khỏi **vấn đề thật**. Trọng tâm là **hot monitor** (khoá bị chờ nhiều nhất, lặp lại qua các dump) và **thread kẹt** (không di chuyển qua các dump) — **không** phải deadlock.
+
+Nói ngắn gọn: 029 trả lời "có deadlock không?", bài này trả lời "cái gì đang nghẽn và có thật sự nghẽn không, hay chỉ là spike nhất thời?".
+
+### Vì sao một dump là chưa đủ
+
+Hãy tưởng tượng bạn chụp ảnh một cái hồ lúc 12h và thấy một con vịt ở giữa hồ. Bạn không thể kết luận "con vịt luôn ở đó" — có thể nó chỉ bơi ngang qua đúng lúc bấm máy. Thread dump cũng vậy: một ảnh chụp có thể bắt trúng:
+
+- Một **GC pause** ngắn (mọi thread đứng yên trong lúc dọn rác).
+- Một **request chậm** đơn lẻ (một downstream trả lời sau 8 giây).
+- Một **spike** traffic nhất thời.
+
+Nếu chỉ nhìn một dump, bạn dễ báo động nhầm. Khi chụp **nhiều** dump cách nhau vài giây, cái gì **bất biến** (không đổi) qua mọi lần chụp mới là thứ đáng nghi. Đây chính là nguyên lý "phim" thay vì "ảnh": một bức ảnh cho bạn một khoảnh khắc, nhiều bức ảnh ghép lại cho bạn **chuyển động** — và chuyển động (hay sự đứng yên bất thường) mới nói lên bản chất.
+
+### Cách chụp nhiều dump đúng
+
+Công cụ (đều có sẵn trong JDK, không cần cài thêm):
+
+- {{jcmd <pid> Thread.print}}: cách hiện đại, in stack mọi thread. Thêm {{-l}} để in cả "Locked ownable synchronizers" (khoá của {{ReentrantLock}}, {{Condition}}).
+- {{jstack <pid>}}: cách cũ, tương đương.
+- {{jcmd <pid> Thread.dump_to_file <file>}}: lưu ra file (hữu ích với virtual thread, Java 21+).
+
+Ví dụ chụp 3 lần, cách nhau 5 giây, trên Linux:
+
+~~~bash
+for i in 1 2 3; do
+  jcmd 12345 Thread.print -l > dump-$i.txt
+  sleep 5
+done
+~~~
+
+Mỗi file là một "ảnh". Việc còn lại là **so sánh** 3 ảnh đó.
+
+### Bước 1 — đọc từng dump thành một "bản đồ"
+
+Với mỗi dump, với từng thread, ghi lại 3 thông tin:
+
+- **Tên thread** (đoạn trong ngoặc kép đầu dòng), ví dụ {{http-nio-8080-exec-7}} (thread xử lý request của Tomcat).
+- **Trạng thái** ({{RUNNABLE}}, {{BLOCKED}}, {{WAITING}}, {{TIMED_WAITING}}).
+- **Khoá đang chờ** (object address sau {{waiting to lock}}), nếu có.
+
+Một block thread điển hình:
 
 ~~~text
-"http-nio-8080-exec-10" #25 daemon prio=5 os_prio=0 cpu=12.34ms elapsed=120.56s tid=0x00007f8b nid=0x1a2b waiting on condition [0x00007f8b12345000]
-   java.lang.Thread.State: WAITING (parking)
-   at jdk.internal.misc.Unsafe.park(java.base@17.0.10/Native Method)
-   at java.util.concurrent.locks.LockSupport.park(java.base@17.0.10/LockSupport.java:341)
-   at java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.await(java.base@17.0.10/AbstractQueuedSynchronizer.java:1623)
-   at java.util.concurrent.LinkedBlockingQueue.take(java.base@17.0.10/LinkedBlockingQueue.java:454)
-   at java.util.concurrent.ThreadPoolExecutor.getTask(java.base@17.0.10/ThreadPoolExecutor.java:1135)
-   at java.util.concurrent.ThreadPoolExecutor.runWorker(java.base@17.0.10/ThreadPoolExecutor.java:1172)
-   at java.util.concurrent.ThreadPoolExecutor$Worker.run(java.base@17.0.10/ThreadPoolExecutor.java:685)
-   at java.lang.Thread.run(java.base@17.0.10/Thread.java:840)
-
-   Locked ownable synchronizers:
-   - None
+"http-nio-8080-exec-7" #37 daemon prio=5 nid=0x25 runnable [0x1]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+   at SeatService.assign(SeatService.java:45)
+   - waiting to lock <0x000000076a1b2c00> (a java.util.HashMap)
+   - locked <0x000000076a1b2c10> (a java.lang.Object)
 ~~~
 
-Các phần quan trọng:
-- **Tên thread**: {{"http-nio-8080-exec-10"}} cho biết nguồn (Tomcat executor).
-- **#25**: Java thread id (dùng trong {{Thread.getId()}}).
-- **nid=0x1a2b**: native thread id (hex), khớp với {{top -H}} hoặc {{pidstat -t}}.
-- **State**: {{RUNNABLE}}, {{BLOCKED}} (chờ monitor), {{WAITING}} (park/await không timeout), {{TIMED_WAITING}} (park/await có timeout, sleep).
-- **Stack trace**: đọc từ **đến cuối** để biết thread đang làm gì (frame trên cùng là nơi đang dừng).
-- **Locked ownable synchronizers**: các {{AbstractQueuedSynchronizer}} (ReentrantLock, Condition) thread đang nắm.
+Đọc: thread {{http-nio-8080-exec-7}} đang **BLOCKED**, **chờ** khoá {{0x...2c00}} (đang bị thread khác giữ), và đang **giữ** khoá {{0x...2c10}}.
 
-### Deadlock: circular wait trong thread dump
-JVM tự động phát hiện deadlock ở cuối dump (từ JDK 1.5). Ví dụ:
+> **Từ khoá cần nhớ:** "object address" (địa chỉ object, dạng {{0x...}}) là mã định danh JVM cấp cho một object tại một thời điểm. Hai thread cùng ghi {{waiting to lock <0x...2c00>}} nghĩa là chúng đang tranh chấp **cùng một** object làm khoá.
 
-~~~flow
-title: Circular wait — Thread-A và Thread-B giữ lock của nhau
-dir: TB
-ta[Thread-A: giữ L2, chờ L1]
-tb[Thread-B: giữ L1, chờ L2]
-l1[Khoá L1: 0x...000]
-l2[Khoá L2: 0x...010]
-ta -> tb: chờ L1 do Thread-B giữ
-tb -> ta: chờ L2 do Thread-A giữ
-ta -> l2: giữ L2
-tb -> l1: giữ L1
-group Deadlock: ta, tb
+### Bước 2 — so sánh 3 dump: tìm thread kẹt (stuck)
+
+Lập "bản đồ" cho cả 3 dump rồi đặt cạnh nhau. Một thread là **kẹt** khi:
+
+1. Nó **có mặt** trong **mọi** dump (không phải thread vừa được tạo rồi biến mất).
+2. Ở **mọi** dump, nó ở **cùng trạng thái** (thường là {{BLOCKED}}).
+3. Ở **mọi** dump, nó **chờ cùng một** khoá (cùng object address) — tức vị trí stack không đổi.
+
+Ví dụ 3 dump rút gọn:
+
+~~~text
+Dump 1: Worker-A BLOCKED chờ 0x2c00 | Worker-B BLOCKED chờ 0x2c00 | Worker-C RUNNABLE
+Dump 2: Worker-A BLOCKED chờ 0x2c00 | Worker-B BLOCKED chờ 0x2c00 | Worker-C RUNNABLE
+Dump 3: Worker-A BLOCKED chờ 0x2c00 | Worker-B RUNNABLE            | Worker-C RUNNABLE
 ~~~
 
-Đọc hiểu:
-- Thread-A **locked** object 0x...010 (giữ L2), **waiting to lock** 0x...000 (chờ L1).
-- Thread-B **locked** object 0x...000 (giữ L1), **waiting to lock** 0x...010 (chờ L2).
-- Hai thread cùng chờ lock của nhau → **circular wait** → deadlock.
+- {{Worker-A}}: có mặt cả 3, luôn {{BLOCKED}} chờ {{0x2c00}} → **thread kẹt**.
+- {{Worker-B}}: kẹt ở 2 dump đầu nhưng dump 3 đã {{RUNNABLE}} (đã nhích lên) → **không** kẹt, chỉ chậm nhất thời.
+- {{Worker-C}}: luôn {{RUNNABLE}} → không kẹt.
 
-Nguyên nhân code: luôn lấy nhiều lock theo **thứ tự cố định** (ví dụ luôn lock A rồi mới lock B). Nếu code đôi khi lock B trước A thì deadlock có thể xảy ra.
+Kết luận: nghi vấn dồn vào {{Worker-A}} và khoá {{0x2c00}}.
 
-### Tìm lock bị chờ nhiều nhất (hot lock)
-Không phải lúc nào cũng deadlock. Thường gặp: nhiều thread {{BLOCKED}} trên **cùng một monitor**. Ví dụ 50 thread đều chờ lock của {{synchronized(list)}} hoặc {{ReentrantLock}} bảo vệ một critical section dài.
+### Bước 3 — tìm hot monitor (khoá nóng nhất)
 
-Cách đếm từ dump dạng text:
-1. Tìm mọi dòng {{"Thread-X" ... java.lang.Thread.State: BLOCKED}}.
-2. Dòng ngay sau thường có {{waiting to lock monitor 0x... (object 0x..., a ClassName)}}.
-3. Lấy **object address** (0x...) làm key, đếm số thread đang chờ key đó.
-4. Key có count lớn nhất là **hot lock**.
+**Hot monitor** là object address bị **nhiều thread {{BLOCKED}} chờ nhất**. "Monitor" là khoá nội bộ của mỗi object Java; chỉ một thread vào được {{synchronized}} block/method của object đó tại một thời điểm, các thread khác phải {{BLOCKED}} xếp hàng.
 
-Lưu ý: {{BLOCKED}} khác {{WAITING}}. {{BLOCKED}} = chờ vào monitor (vào {{synchronized}} block/method mà thread khác đang giữ). {{WAITING}} = {{LockSupport.park}}, {{Object.wait()}} không timeout, {{Condition.await()}} — thường là thread pool idle hoặc chờ task, không phải nghẽn.
+Cách tính từ nhiều dump: với mỗi dump, đếm số thread {{BLOCKED}} chờ từng object address; rồi **lấy giá trị lớn nhất** mà mỗi địa chỉ đạt được qua các dump (để một spike nhất thời không bị bỏ sót nhưng cũng không bị nhân đôi). Địa chỉ có giá trị lớn nhất là hot monitor.
+
+Ví dụ:
+
+~~~text
+           0x2c00        0x3d10
+Dump 1:      3            1
+Dump 2:      1            4
+Dump 3:      1            0
+max:         3            4     -> hot monitor = 0x3d10
+~~~
+
+{{0x3d10}} là hot monitor vì có lúc tới 4 thread cùng chờ. Đây là **điểm nghẽn (bottleneck)**: nhiều request phải xếp hàng vào cùng một critical section.
+
+> **Phân biệt quan trọng:** chỉ đếm thread {{BLOCKED}} (đang chờ vào monitor). Thread {{WAITING}}/{{TIMED_WAITING}} ({{park}}, {{Object.wait}}, {{Condition.await}}) thường là thread pool **đang rảnh chờ task** — đó là hành vi bình thường, không phải nghẽn. Đếm nhầm {{WAITING}} vào hot monitor sẽ báo động giả.
+
+### Thread kẹt vs deadlock: đừng nhầm
+
+- **Deadlock** (đã học ở {{lesson-jvm-029}}): có **vòng chờ** — A giữ L1 chờ L2, B giữ L2 chờ L1. JVM thường in "Found one Java-level deadlock". Không ai thoát được nếu không can thiệp.
+- **Thread kẹt do hot monitor** (bài này): **không** có vòng. Nhiều thread chỉ đang chờ **một** khoá nóng do một thread khác giữ hơi lâu (ví dụ một critical section chạy 200 ms). Khi thread giữ khoá xong, hàng chờ sẽ tan. Đây là **tranh chấp (contention)**, không phải deadlock.
+
+Một hệ thống có thể có hot monitor mà **không** có deadlock — và đó là ca phổ biến hơn nhiều trên production.
 
 ### Ví dụ đời thực
-Hệ thống đặt vé: 200 thread Tomcat, critical section {{synchronized(seatMap)}} cập nhật ghế. Giờ cao điểm 50 thread {{BLOCKED}} trên monitor của {{seatMap}} (object 0x000000076a1b2c00). Hot lock count = 50. Stack trace chỉ đến {{ConcurrentHashMap.computeIfAbsent}} bên trong critical section — nguyên nhân: lock quá to (coarse-grained). Sửa: chia {{seatMap}} thành striped lock (mảng 16 ReentrantLock, hash seatId chọn lock), hoặc dùng {{ConcurrentHashMap}} toàn bộ bỏ synchronized. Kết quả: BLOCKED count giảm từ 50 xuống < 2, p99 latency 800 ms → 45 ms.
+
+Một API đặt vé (Spring Boot, Tomcat 200 thread, Java 21) báo p99 nhảy từ 60 ms lên 3,2 s trong giờ cao điểm, CPU chỉ 40%, không có spike GC rõ rệt. Kỹ sư trực chụp {{jcmd Thread.print -l}} **3 lần** cách 5 giây:
+
+- Cả 3 dump: khoảng **120 thread** {{http-nio-8080-exec-*}} ở {{BLOCKED}}, cùng {{waiting to lock <0x000000076a1b2c00>}} (một {{java.util.HashMap}}).
+- Stack trên cùng của chúng đều là {{SeatService.assign}}.
+- Metric: p99 3,2 s, throughput giảm 70%.
+
+Đối chiếu: hot monitor = {{0x...2c00}} với 120 thread chờ, **ổn định qua cả 3 dump** → không phải spike. Không có vòng chờ (không có "deadlock") → không phải deadlock. Nguyên nhân: {{assign}} dùng {{synchronized(seatMap)}} bọc cả một đoạn dài (kiểm tra + ghi DB + log), giữ khoá quá lâu (coarse-grained lock). Xử lý: (1) thu hẹp critical section, chỉ giữ khoá quanh phần cập nhật map trong RAM; (2) chuyển sang {{ConcurrentHashMap}} để bỏ {{synchronized}}; (3) nếu vẫn nóng, chia thành striped lock (mảng 16 {{ReentrantLock}}, chọn theo hash {{seatId}}). Kết quả đo được: hot monitor count giảm từ 120 xuống dưới 3, p99 về 70 ms.
 
 ### Trả lời mẫu khi phỏng vấn
-"Thread dump là ảnh chụp trạng thái thread tại một thời điểm, lấy bằng jcmd Thread.print hoặc jstack. Để tìm deadlock, nhìn phần 'Found one Java-level deadlock' ở cuối: JVM liệt kê thread, monitor/object address, ai giữ ai chờ. Deadlock là circular wait: A giữ L1 chờ L2, B giữ L2 chờ L1. Sửa bằng cách luôn acquire lock theo thứ tự cố định. Để tìm lock nóng, đếm số thread BLOCKED trên mỗi monitor address (object address trong 'waiting to lock'). Monitor có count cao nhất là bottleneck. Phân biệt BLOCKED (chờ monitor) và WAITING (park/await) — WAITING thường là thread pool rảnh, không phải nghẽn. Thực tế tôi từng thấy 50 thread BLOCKED trên một ConcurrentHashMap bọc trong synchronized, sửa bằng striped lock giảm contention 95%."
 
-> Senior tip: Luôn lấy **nhiều dump** (3–5 lần, cách nhau 10–20 giây) để khẳng định hot lock — một dump đơn lẻ có thể bắt nhầm lúc GC pause hoặc spike nhất thời. Dùng {{jcmd <pid> Thread.print -l}} để có lock info đầy đủ; {{-l}} rất quan trọng vì nó in ra 'Locked ownable synchronizers' cho ReentrantLock/Condition.
+"Một thread dump chỉ là ảnh chụp một thời điểm, nên tôi không kết luận từ một cái. Tôi chụp 3 đến 5 dump liên tiếp bằng {{jcmd Thread.print -l}} hoặc {{jstack}}, cách nhau vài giây, rồi so sánh. Tôi lập bản đồ mỗi thread gồm tên, trạng thái và khoá đang chờ. Thread nào có mặt ở mọi dump, cùng trạng thái {{BLOCKED}} và cùng chờ một object address thì tôi coi là thread kẹt — nó đứng yên thật, không phải spike. Song song, tôi tìm hot monitor: với mỗi dump đếm số thread {{BLOCKED}} theo object address rồi lấy max qua các dump; địa chỉ cao nhất là điểm nghẽn. Tôi luôn phân biệt {{BLOCKED}} (chờ monitor) với {{WAITING}} (park/await, thường là thread pool rảnh) để không báo động giả, và phân biệt thread kẹt do tranh chấp với deadlock — deadlock là vòng chờ, còn ở đây chỉ là một khoá nóng được giữ hơi lâu. Tôi từng thấy 120 thread kẹt trên một HashMap bọc {{synchronized}}, sửa bằng {{ConcurrentHashMap}} và thu hẹp critical section, p99 từ 3,2 giây về 70 ms."
+
+> Senior tip: Đừng bao giờ kết luận từ một dump. Một spike GC hay một downstream chậm 8 giây cũng tạo "ảnh" giống hệt nghẽn thật. 3–5 dump cách vài giây, **cùng một** stack và **cùng một** object address lặp lại, mới là bằng chứng. Và nhớ thêm {{-l}} khi chụp để thấy cả khoá {{ReentrantLock}}/{{Condition}}, thứ mà {{jstack}} không luôn in nếu thiếu cờ này.
 
 ### Liên hệ phỏng vấn`,
   exercises: [
     {
-      title: 'ThreadDumpAnalyzer: parse text, tìm deadlock và hot lock',
-      prompt: `Viết class {{ThreadDumpAnalyzer}} phân tích một thread dump dạng **text** (chuỗi nhiều dòng) để:
- 
- 1. **Tìm deadlock**: trả về danh sách cặp thread deadlock. Mỗi cặp là mảng 2 tên thread (ví dụ {{["Thread-A", "Thread-B"]}}). Deadlock nhận diện khi:
-    - Thread A có dòng {{waiting to lock ... object 0xADDR1 ... which is held by "Thread-B"}}
-    - Thread B có dòng {{waiting to lock ... object 0xADDR2 ... which is held by "Thread-A"}}
-    - Hai object address **khác nhau** (A chờ lock của B, B chờ lock của A).
- 
- 2. **Tìm hot lock**: monitor (object address) có nhiều thread {{BLOCKED}} chờ nhất. Trả về {{HotLockResult}} gồm:
-    - {{objectAddress}}: địa chỉ object (chuỗi {{0x...}})
-    - {{blockedCount}}: số thread BLOCKED chờ monitor này
-    - {{sampleThread}}: tên một thread BLOCKED mẫu
-    - {{sampleStackTop}}: frame đầu tiên (dòng {{at ...}}) của thread mẫu đó
-    Nếu không có thread BLOCKED nào, trả {{null}}.
- 
- 3. **Thống kê state**: {{Map<String, Long> countByState()}} đếm số thread theo state (RUNNABLE, BLOCKED, WAITING, TIMED_WAITING, TERMINATED, NEW).
- 
- Dump text đơn giản hóa: mỗi thread bắt đầu bằng dòng {{"Thread-Name" #id ...}}; state ở dòng {{java.lang.Thread.State: STATE}}; dòng {{waiting to lock monitor ... (object 0xADDR, a Class) ... which is held by "Other-Thread"}} chỉ ra quan hệ chờ/giữ; dòng {{at Fully.Qualified.Class.method(File.java:123)}} là stack frame.
- 
- Gợi ý: dùng regex hoặc split dòng; duyệt theo từng block thread.`,
+      title: 'MultiDumpAnalyzer: so sánh nhiều dump, tìm thread kẹt và hot monitor',
+      prompt: `Viết class {{MultiDumpAnalyzer}} nhận **nhiều** thread dump liên tiếp (mỗi dump là một chuỗi text nhiều dòng, dạng rút gọn giống output của {{jstack}}) và **so sánh** chúng để tìm điểm nghẽn ổn định — **không** tìm deadlock (deadlock đã học ở bài {{lesson-jvm-029}}).
+
+Mỗi dump gồm nhiều block thread. Mỗi block bắt đầu bằng một dòng có tên thread trong ngoặc kép, ví dụ:
+
+~~~text
+"Worker-A" #10 prio=5 tid=0x1 nid=0x1 runnable [0x1]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+   at SeatService.assign(SeatService.java:45)
+   - waiting to lock <0x000000076a1b2c00> (a java.util.HashMap)
+~~~
+
+Các dòng sau cùng thuộc về thread đó cho đến khi xuất hiện block thread mới. Trong block có thể có:
+
+- Dòng chứa {{java.lang.Thread.State:}}: trạng thái (RUNNABLE, BLOCKED, WAITING, TIMED_WAITING…).
+- Dòng {{- waiting to lock <0x...> (...)}}: thread này đang **chờ** khoá có mã {{0x...}}.
+
+API:
+
+- {{findStuckThreads()}}: trả về tên các thread **kẹt qua mọi dump** — có mặt trong **tất cả** các dump, và ở dump nào cũng đang chờ **cùng một** khoá (cùng object address). Sắp xếp theo thứ tự chữ cái. Trả về danh sách rỗng nếu không có thread nào kẹt.
+- {{hotMonitor()}}: trả về object address của **hot monitor** — khoá bị nhiều thread {{BLOCKED}} chờ nhất, xét trên **mọi** dump (với mỗi địa chỉ, lấy số thread {{BLOCKED}} lớn nhất mà **một** dump từng ghi nhận; địa chỉ có giá trị lớn nhất thắng; nếu bằng nhau, chọn địa chỉ xuất hiện sớm nhất). Trả về {{null}} nếu không dump nào có thread {{BLOCKED}}.
+- {{countByState()}}: đếm số thread theo state trong **dump đầu tiên**, trả về {{Map<String, Long>}}.
+
+Ví dụ 3 dump: Worker-A luôn {{BLOCKED}} chờ {{0x...2c00}}; Worker-B {{BLOCKED}} chờ {{0x...2c00}} ở hai dump đầu nhưng dump cuối {{RUNNABLE}}; Worker-C luôn {{RUNNABLE}}:
+
+- {{findStuckThreads()}} → {{["Worker-A"]}}
+- {{hotMonitor()}} → {{0x000000076a1b2c00}}
+
+Hãy tự xác định tên thread từ dòng block (lấy đoạn giữa hai dấu ngoặc kép đầu tiên) và trích mã khoá giữa < và > sau {{waiting to lock}}.`,
       starter: `import java.util.*;
-import java.util.regex.*;
- 
-class ThreadDumpAnalyzer {
-    private final String dump;
- 
-    ThreadDumpAnalyzer(String dump) {
-        this.dump = dump;
+
+class MultiDumpAnalyzer {
+    private final List<String> dumps;
+
+    MultiDumpAnalyzer(List<String> dumps) {
+        this.dumps = dumps;
     }
- 
-    // Trả về List<String[]> mỗi mảng length=2: [threadA, threadB]
-    List<String[]> findDeadlocks() {
+
+    List<String> findStuckThreads() {
         throw new UnsupportedOperationException("TODO");
     }
- 
-    static class HotLockResult {
-        final String objectAddress;
-        final int blockedCount;
-        final String sampleThread;
-        final String sampleStackTop;
-        HotLockResult(String objectAddress, int blockedCount, String sampleThread, String sampleStackTop) {
-            this.objectAddress = objectAddress;
-            this.blockedCount = blockedCount;
-            this.sampleThread = sampleThread;
-            this.sampleStackTop = sampleStackTop;
-        }
-    }
- 
-    HotLockResult findHotLock() {
+
+    String hotMonitor() {
         throw new UnsupportedOperationException("TODO");
     }
- 
+
     Map<String, Long> countByState() {
         throw new UnsupportedOperationException("TODO");
     }
@@ -9190,341 +9239,316 @@ class ThreadDumpAnalyzer {
     static void eq(Object expected, Object actual) {
         if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
     }
-    static String deadlockDump = """
-        "Thread-A" #10 prio=5 os_prio=0 tid=0x1 nid=0x1 runnable [0x1]
-           java.lang.Thread.State: BLOCKED (on object monitor)
-           at DeadlockDemo.methodA(DeadlockDemo.java:12)
-           - waiting to lock <0x000000076abcd000> (a java.lang.Object)
-           - locked <0x000000076abcd010> (a java.lang.Object)
-        "Thread-B" #11 prio=5 os_prio=0 tid=0x2 nid=0x2 runnable [0x2]
-           java.lang.Thread.State: BLOCKED (on object monitor)
-           at DeadlockDemo.methodB(DeadlockDemo.java:18)
-           - waiting to lock <0x000000076abcd010> (a java.lang.Object)
-           - locked <0x000000076abcd000> (a java.lang.Object)
-        "Thread-C" #12 prio=5 os_prio=0 tid=0x3 nid=0x3 waiting on condition [0x3]
-           java.lang.Thread.State: WAITING (parking)
-           at java.util.concurrent.locks.LockSupport.park(LockSupport.java:341)
-        """;
-    static String hotLockDump = """
-        "http-nio-8080-exec-1" #20 prio=5 os_prio=0 tid=0x10 nid=0x10 runnable [0x10]
+
+    static String d1 = """
+        "Worker-A" #10 prio=5 tid=0x1 nid=0x1 runnable [0x1]
            java.lang.Thread.State: BLOCKED (on object monitor)
            at SeatService.assign(SeatService.java:45)
            - waiting to lock <0x000000076a1b2c00> (a java.util.HashMap)
-        "http-nio-8080-exec-2" #21 prio=5 os_prio=0 tid=0x11 nid=0x11 runnable [0x11]
+        "Worker-B" #11 prio=5 tid=0x2 nid=0x2 runnable [0x2]
            java.lang.Thread.State: BLOCKED (on object monitor)
            at SeatService.assign(SeatService.java:45)
            - waiting to lock <0x000000076a1b2c00> (a java.util.HashMap)
-        "http-nio-8080-exec-3" #22 prio=5 os_prio=0 tid=0x12 nid=0x12 runnable [0x12]
-           java.lang.Thread.State: BLOCKED (on object monitor)
-           at SeatService.assign(SeatService.java:45)
-           - waiting to lock <0x000000076a1b2c00> (a java.util.HashMap)
-        "http-nio-8080-exec-4" #23 prio=5 os_prio=0 tid=0x13 nid=0x13 runnable [0x13]
-           java.lang.Thread.State: BLOCKED (on object monitor)
-           at SeatService.other(SeatService.java:60)
-           - waiting to lock <0x000000076a1b2c01> (a java.util.ArrayList)
-        "Worker-1" #30 prio=5 os_prio=0 tid=0x20 nid=0x20 waiting on condition [0x20]
-           java.lang.Thread.State: WAITING (parking)
-           at java.util.concurrent.locks.LockSupport.park(LockSupport.java:341)
-        """;
-    static String mixedDump = """
-        "Thread-A" #10 prio=5 os_prio=0 tid=0x1 nid=0x1 runnable [0x1]
-           java.lang.Thread.State: BLOCKED (on object monitor)
-           at A.m1(A.java:10)
-           - waiting to lock <0x000000076abcd000> (a java.lang.Object)
-           - locked <0x000000076abcd010> (a java.lang.Object)
-        "Thread-B" #11 prio=5 os_prio=0 tid=0x2 nid=0x2 runnable [0x2]
-           java.lang.Thread.State: BLOCKED (on object monitor)
-           at B.m2(B.java:20)
-           - waiting to lock <0x000000076abcd010> (a java.lang.Object)
-           - locked <0x000000076abcd000> (a java.lang.Object)
-        "Thread-C" #12 prio=5 os_prio=0 tid=0x3 nid=0x3 runnable [0x3]
-           java.lang.Thread.State: BLOCKED (on object monitor)
-           at C.m3(C.java:30)
-           - waiting to lock <0x000000076abcd000> (a java.lang.Object)
-        "Thread-D" #13 prio=5 os_prio=0 tid=0x4 nid=0x4 waiting on condition [0x4]
-           java.lang.Thread.State: WAITING (parking)
-        "Thread-E" #14 prio=5 os_prio=0 tid=0x5 nid=0x5 runnable [0x5]
+        "Worker-C" #12 prio=5 tid=0x3 nid=0x3 runnable [0x3]
            java.lang.Thread.State: RUNNABLE
-        "Thread-F" #15 prio=5 os_prio=0 tid=0x6 nid=0x6 runnable [0x6]
-           java.lang.Thread.State: TIMED_WAITING (sleeping)
+           at SeatService.other(SeatService.java:60)
         """;
+    static String d2 = """
+        "Worker-A" #10 prio=5 tid=0x1 nid=0x1 runnable [0x1]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           at SeatService.assign(SeatService.java:45)
+           - waiting to lock <0x000000076a1b2c00> (a java.util.HashMap)
+        "Worker-B" #11 prio=5 tid=0x2 nid=0x2 runnable [0x2]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           at SeatService.assign(SeatService.java:45)
+           - waiting to lock <0x000000076a1b2c00> (a java.util.HashMap)
+        "Worker-C" #12 prio=5 tid=0x3 nid=0x3 runnable [0x3]
+           java.lang.Thread.State: RUNNABLE
+        """;
+    static String d3 = """
+        "Worker-A" #10 prio=5 tid=0x1 nid=0x1 runnable [0x1]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           at SeatService.assign(SeatService.java:45)
+           - waiting to lock <0x000000076a1b2c00> (a java.util.HashMap)
+        "Worker-B" #11 prio=5 tid=0x2 nid=0x2 runnable [0x2]
+           java.lang.Thread.State: RUNNABLE
+        "Worker-C" #12 prio=5 tid=0x3 nid=0x3 runnable [0x3]
+           java.lang.Thread.State: RUNNABLE
+        """;
+
+    static String e1 = """
+        "Worker-A" #10 prio=5 tid=0x1 nid=0x1 runnable [0x1]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076a1b2c00> (a java.util.HashMap)
+        "Ghost" #99 prio=5 tid=0x9 nid=0x9 runnable [0x9]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076a1b2c00> (a java.util.HashMap)
+        """;
+    static String e2 = """
+        "Worker-A" #10 prio=5 tid=0x1 nid=0x1 runnable [0x1]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076a1b2c00> (a java.util.HashMap)
+        """;
+    static String e3 = """
+        "Worker-A" #10 prio=5 tid=0x1 nid=0x1 runnable [0x1]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076a1b2c00> (a java.util.HashMap)
+        """;
+
+    static String h1 = """
+        "A" #1 prio=5 tid=0x1 nid=0x1 runnable [0x1]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076aaaa000> (a java.lang.Object)
+        "B" #2 prio=5 tid=0x2 nid=0x2 runnable [0x2]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076aaaa000> (a java.lang.Object)
+        "C" #3 prio=5 tid=0x3 nid=0x3 runnable [0x3]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076aaaa000> (a java.lang.Object)
+        "D" #4 prio=5 tid=0x4 nid=0x4 runnable [0x4]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076bbbb000> (a java.lang.Object)
+        """;
+    static String h2 = """
+        "A" #1 prio=5 tid=0x1 nid=0x1 runnable [0x1]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076aaaa000> (a java.lang.Object)
+        "E" #5 prio=5 tid=0x5 nid=0x5 runnable [0x5]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076bbbb000> (a java.lang.Object)
+        "F" #6 prio=5 tid=0x6 nid=0x6 runnable [0x6]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076bbbb000> (a java.lang.Object)
+        "G" #7 prio=5 tid=0x7 nid=0x7 runnable [0x7]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076bbbb000> (a java.lang.Object)
+        "H" #8 prio=5 tid=0x8 nid=0x8 runnable [0x8]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076bbbb000> (a java.lang.Object)
+        """;
+    static String h3 = """
+        "A" #1 prio=5 tid=0x1 nid=0x1 runnable [0x1]
+           java.lang.Thread.State: BLOCKED (on object monitor)
+           - waiting to lock <0x000000076aaaa000> (a java.lang.Object)
+        """;
+
+    static String noBlock = """
+        "Idle-1" #1 prio=5 tid=0x1 nid=0x1 waiting on condition [0x1]
+           java.lang.Thread.State: WAITING (parking)
+           at java.util.concurrent.locks.LockSupport.park(LockSupport.java:341)
+        "Idle-2" #2 prio=5 tid=0x2 nid=0x2 waiting on condition [0x2]
+           java.lang.Thread.State: TIMED_WAITING (sleeping)
+           at java.lang.Thread.sleep(Thread.java:450)
+        """;
+
     public static void main(String[] args) {
-        check("deadlock: tìm đúng cặp Thread-A & Thread-B", () -> {
-            ThreadDumpAnalyzer a = new ThreadDumpAnalyzer(deadlockDump);
-            List<String[]> d = a.findDeadlocks();
-            eq(1, d.size());
-            String[] pair = d.get(0);
-            eq(Set.of("Thread-A", "Thread-B"), new HashSet<>(Arrays.asList(pair)));
+        check("thread kẹt: Worker-A đứng yên qua 3 dump, Worker-B thoát ở dump 3", () -> {
+            MultiDumpAnalyzer a = new MultiDumpAnalyzer(List.of(d1, d2, d3));
+            eq(List.of("Worker-A"), a.findStuckThreads());
         });
-        check("hot lock: 0x000000076a1b2c00 có 3 thread BLOCKED", () -> {
-            ThreadDumpAnalyzer a = new ThreadDumpAnalyzer(hotLockDump);
-            ThreadDumpAnalyzer.HotLockResult r = a.findHotLock();
-            eq("0x000000076a1b2c00", r.objectAddress);
-            eq(3, r.blockedCount);
-            eq(true, r.sampleThread.startsWith("http-nio-8080-exec-"));
-            eq(true, r.sampleStackTop.contains("SeatService.assign"));
+        check("thread chỉ có ở dump đầu (Ghost) không tính là kẹt", () -> {
+            MultiDumpAnalyzer a = new MultiDumpAnalyzer(List.of(e1, e2, e3));
+            eq(List.of("Worker-A"), a.findStuckThreads());
         });
-        check("hot lock: null khi không có BLOCKED", () -> {
-            String noBlock = """
-                "Thread-1" #1 prio=5 os_prio=0 tid=0x1 nid=0x1 waiting on condition [0x1]
-                   java.lang.Thread.State: WAITING (parking)
-                """;
-            eq(null, new ThreadDumpAnalyzer(noBlock).findHotLock());
+        check("hot monitor: 0x...bbbb000 đạt max 4 thread BLOCKED ở dump 2", () -> {
+            MultiDumpAnalyzer a = new MultiDumpAnalyzer(List.of(h1, h2, h3));
+            eq("0x000000076bbbb000", a.hotMonitor());
         });
-        check("countByState: đếm đúng RUNNABLE, BLOCKED, WAITING, TIMED_WAITING", () -> {
-            ThreadDumpAnalyzer a = new ThreadDumpAnalyzer(mixedDump);
+        check("hot monitor: null khi không dump nào có thread BLOCKED", () -> {
+            MultiDumpAnalyzer a = new MultiDumpAnalyzer(List.of(noBlock, noBlock));
+            eq(null, a.hotMonitor());
+        });
+        check("countByState: đếm theo dump đầu (2 BLOCKED, 1 RUNNABLE)", () -> {
+            MultiDumpAnalyzer a = new MultiDumpAnalyzer(List.of(d1, d2, d3));
             Map<String, Long> c = a.countByState();
+            eq(2L, c.get("BLOCKED"));
             eq(1L, c.get("RUNNABLE"));
-            eq(3L, c.get("BLOCKED"));
-            eq(1L, c.get("WAITING"));
-            eq(1L, c.get("TIMED_WAITING"));
         });
         System.out.println("RESULT " + passed + "/" + total);
     }
 }`,
       reference: `import java.util.*;
 import java.util.regex.*;
- 
-class ThreadDumpAnalyzer {
-    private final String dump;
- 
-    ThreadDumpAnalyzer(String dump) {
-        this.dump = dump;
+
+class MultiDumpAnalyzer {
+    private final List<String> dumps;
+
+    MultiDumpAnalyzer(List<String> dumps) {
+        this.dumps = dumps;
     }
- 
-    List<String[]> findDeadlocks() {
-        Map<String, ThreadInfo> threads = parseThreads();
 
-        // addr -> tên thread đang giữ (locked) addr đó
-        Map<String, String> holderByAddr = new HashMap<>();
-        for (ThreadInfo t : threads.values()) {
-            for (String addr : t.locked) holderByAddr.put(addr, t.name);
+    List<String> findStuckThreads() {
+        List<String> result = new ArrayList<>();
+        if (dumps.isEmpty()) return result;
+        // Thread có mặt ở dump đầu và khoá đang chờ ở dump đầu
+        Map<String, String> firstWait = new LinkedHashMap<>();
+        Set<String> present = new LinkedHashSet<>();
+        for (ThreadInfo t : parse(dumps.get(0))) {
+            present.add(t.name);
+            if (t.waitingFor != null) firstWait.put(t.name, t.waitingFor);
         }
-
-        // Tìm deadlock: A chờ addr1 do B giữ, B chờ addr2 do A giữ (addr1 != addr2)
-        List<String[]> result = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-
-        for (ThreadInfo a : threads.values()) {
-            for (WaitInfo wait : a.waits) {
-                String addr1 = wait.objectAddress;
-                if (addr1 == null) continue;
-                // Ưu tiên "held by"; nếu không có thì suy ra từ addr -> thread giữ
-                String holder = wait.heldBy != null ? wait.heldBy : holderByAddr.get(addr1);
-                if (holder == null || holder.equals(a.name)) continue;
-                ThreadInfo b = threads.get(holder);
-                if (b == null) continue;
-                for (WaitInfo bWait : b.waits) {
-                    String addr2 = bWait.objectAddress;
-                    if (addr2 == null || addr2.equals(addr1)) continue;
-                    String holder2 = bWait.heldBy != null ? bWait.heldBy : holderByAddr.get(addr2);
-                    if (a.name.equals(holder2)) {
-                        String key = a.name.compareTo(b.name) < 0 ? a.name + "|" + b.name : b.name + "|" + a.name;
-                        if (seen.add(key)) result.add(new String[]{a.name, b.name});
-                    }
-                }
+        // same: thread này còn "khoá chờ giống dump đầu" hay không
+        Map<String, Boolean> same = new LinkedHashMap<>();
+        for (String n : present) same.put(n, firstWait.containsKey(n));
+        for (int d = 1; d < dumps.size(); d++) {
+            Map<String, String> wait = new HashMap<>();
+            Set<String> seen = new HashSet<>();
+            for (ThreadInfo t : parse(dumps.get(d))) {
+                seen.add(t.name);
+                if (t.waitingFor != null) wait.put(t.name, t.waitingFor);
             }
+            for (String n : new ArrayList<>(present)) {
+                if (!seen.contains(n) || !same.get(n)) continue;
+                String w = wait.get(n);
+                if (w == null || !w.equals(firstWait.get(n))) same.put(n, false);
+            }
+            present.retainAll(seen); // phải có mặt ở mọi dump
         }
+        for (String n : present) if (same.getOrDefault(n, false)) result.add(n);
+        Collections.sort(result);
         return result;
     }
- 
-    HotLockResult findHotLock() {
-        Map<String, ThreadInfo> threads = parseThreads();
- 
-        // Đếm BLOCKED theo object address
-        Map<String, Integer> count = new HashMap<>();
-        Map<String, ThreadInfo> sample = new HashMap<>();
- 
-        for (ThreadInfo t : threads.values()) {
-            if (!"BLOCKED".equals(t.state)) continue;
-            for (WaitInfo w : t.waits) {
-                String addr = w.objectAddress;
-                if (addr == null) continue;
-                count.merge(addr, 1, Integer::sum);
-                if (!sample.containsKey(addr)) sample.put(addr, t);
+
+    String hotMonitor() {
+        Map<String, Integer> best = new LinkedHashMap<>(); // addr -> max blocked, giữ thứ tự xuất hiện
+        boolean any = false;
+        for (String dump : dumps) {
+            Map<String, Set<String>> byAddr = new LinkedHashMap<>();
+            for (ThreadInfo t : parse(dump)) {
+                if (!"BLOCKED".equals(t.state) || t.waitingFor == null) continue;
+                byAddr.computeIfAbsent(t.waitingFor, k -> new LinkedHashSet<>()).add(t.name);
+            }
+            for (Map.Entry<String, Set<String>> e : byAddr.entrySet()) {
+                best.merge(e.getKey(), e.getValue().size(), Math::max);
+                any = true;
             }
         }
- 
-        if (count.isEmpty()) return null;
- 
-        // Tìm address có count max
-        String hotAddr = Collections.max(count.entrySet(), Map.Entry.comparingByValue()).getKey();
-        ThreadInfo s = sample.get(hotAddr);
-        String stackTop = s.stackFrames.isEmpty() ? "" : s.stackFrames.get(0);
-        return new HotLockResult(hotAddr, count.get(hotAddr), s.name, stackTop);
-    }
- 
-    Map<String, Long> countByState() {
-        Map<String, ThreadInfo> threads = parseThreads();
-        Map<String, Long> c = new LinkedHashMap<>();
-        for (ThreadInfo t : threads.values()) {
-            c.merge(t.state, 1L, Long::sum);
+        if (!any) return null;
+        String hot = null;
+        int max = 0;
+        for (Map.Entry<String, Integer> e : best.entrySet()) {
+            if (e.getValue() > max) { max = e.getValue(); hot = e.getKey(); }
         }
+        return hot;
+    }
+
+    Map<String, Long> countByState() {
+        Map<String, Long> c = new LinkedHashMap<>();
+        if (dumps.isEmpty()) return c;
+        for (ThreadInfo t : parse(dumps.get(0))) c.merge(t.state, 1L, Long::sum);
         return c;
     }
- 
-    // ===== Parsing helpers =====
- 
-    private Map<String, ThreadInfo> parseThreads() {
-        Map<String, ThreadInfo> map = new LinkedHashMap<>();
-        // Mỗi thread bắt đầu bằng dòng header "Thread-Name" ở đầu dòng (sau trim).
-        // Tách tại ranh giới header (dòng bắt đầu bằng ký tự nháy) để không phụ thuộc dòng trống.
-        String[] rawBlocks = dump.trim().split("\\n(?=\\")");
-        for (String block : rawBlocks) {
+
+    // ===== Parsing =====
+
+    private List<ThreadInfo> parse(String dump) {
+        List<ThreadInfo> list = new ArrayList<>();
+        String[] blocks = dump.trim().split("\\n(?=\\")");
+        for (String block : blocks) {
             if (block.isBlank()) continue;
             ThreadInfo info = parseBlock(block);
-            if (info != null) map.put(info.name, info);
+            if (info != null) list.add(info);
         }
-        return map;
+        return list;
     }
- 
+
     private ThreadInfo parseBlock(String block) {
         String[] lines = block.split("\\n");
         if (lines.length == 0) return null;
- 
-        // Dòng 1: "Thread-Name" #id ...
         Matcher m = Pattern.compile("^\\\"([^\\\"]+)\\\"").matcher(lines[0]);
         if (!m.find()) return null;
-        String name = m.group(1);
- 
         ThreadInfo info = new ThreadInfo();
-        info.name = name;
- 
+        info.name = m.group(1);
         for (int i = 1; i < lines.length; i++) {
             String line = lines[i].trim();
- 
-            // State line
             if (line.startsWith("java.lang.Thread.State:")) {
-                String state = line.substring("java.lang.Thread.State:".length()).trim();
-                // State có thể là "BLOCKED (on object monitor)" -> lấy từ đầu
-                int paren = state.indexOf(' ');
-                if (paren > 0) state = state.substring(0, paren);
-                info.state = state;
-            }
-            // Waiting to lock
-            else if (line.startsWith("- waiting to lock")) {
-                // - waiting to lock <0xADDR> (a Class) ... which is held by "Thread-X"
-                Matcher mAddr = Pattern.compile("<(0x[0-9a-fA-F]+)>").matcher(line);
-                Matcher mHeld = Pattern.compile("held by \\\"([^\\\"]+)\\\"").matcher(line);
-                String addr = mAddr.find() ? mAddr.group(1) : null;
-                String heldBy = mHeld.find() ? mHeld.group(1) : null;
-                if (addr != null) {
-                    info.waits.add(new WaitInfo(addr, heldBy));
-                }
-            }
-            // Locked: thread đang giữ monitor của object này
-            else if (line.startsWith("- locked")) {
-                Matcher mAddr = Pattern.compile("<(0x[0-9a-fA-F]+)>").matcher(line);
-                if (mAddr.find()) info.locked.add(mAddr.group(1));
-            }
-            // Stack frame
-            else if (line.startsWith("at ")) {
-                info.stackFrames.add(line.substring(3).trim());
+                String s = line.substring("java.lang.Thread.State:".length()).trim();
+                int p = s.indexOf(' ');
+                if (p > 0) s = s.substring(0, p);
+                info.state = s;
+            } else if (line.startsWith("- waiting to lock")) {
+                Matcher ma = Pattern.compile("<(0x[0-9a-fA-F]+)>").matcher(line);
+                if (ma.find()) info.waitingFor = ma.group(1);
             }
         }
         return info;
     }
- 
+
     static class ThreadInfo {
         String name;
         String state = "UNKNOWN";
-        List<WaitInfo> waits = new ArrayList<>();
-        Set<String> locked = new HashSet<>();
-        List<String> stackFrames = new ArrayList<>();
-    }
- 
-    static class WaitInfo {
-        final String objectAddress;
-        final String heldBy;
-        WaitInfo(String objectAddress, String heldBy) {
-            this.objectAddress = objectAddress;
-            this.heldBy = heldBy;
-        }
-    }
- 
-    static class HotLockResult {
-        final String objectAddress;
-        final int blockedCount;
-        final String sampleThread;
-        final String sampleStackTop;
-        HotLockResult(String objectAddress, int blockedCount, String sampleThread, String sampleStackTop) {
-            this.objectAddress = objectAddress;
-            this.blockedCount = blockedCount;
-            this.sampleThread = sampleThread;
-            this.sampleStackTop = sampleStackTop;
-        }
+        String waitingFor;   // mã khoá đang chờ, null nếu không chờ
     }
 }`,
       hints: [
-        'Tách dump thành các block thread: split bằng dòng trống (\\n\\s*\\n) hoặc regex lookahead cho dòng bắt đầu bằng ". Mỗi block chứa tên, state, waits, stack frames.',
-        'Parse wait info: regex "<(0x[0-9a-fA-F]+)>" lấy object address; regex "held by \\\"([^\\\"]+)\\\"" lấy thread holder.',
-        'Deadlock: A waits for addr1 held by B, B waits for addr2 held by A, với addr1 != addr2. Dùng Set để tránh duplicate cặp (A,B) và (B,A).',
-        'Hot lock: chỉ đếm thread có state BLOCKED. Dùng Map<String, Integer> đếm theo object address. Tìm max bằng Collections.max(entrySet, comparingByValue).',
-        'countByState: parse state từ dòng "java.lang.Thread.State: STATE (...)" — cắt lấy từ đầu đến dấu cách hoặc ngoặc.',
+        'Tách mỗi dump thành các block thread (split theo dòng bắt đầu bằng dấu ngoặc kép); trong mỗi block lấy tên thread, state, và mã khoá sau "waiting to lock".',
+        'findStuckThreads: bắt đầu với tập thread có mặt ở dump đầu; với mỗi dump sau, loại thread vắng mặt hoặc đã đổi khoá đang chờ; cuối cùng sắp xếp các tên còn lại theo thứ tự chữ cái.',
+        'hotMonitor: với mỗi dump, đếm số thread BLOCKED theo object address; gộp bằng cách lấy max qua các dump (Map.merge với Math.max); trả địa chỉ có max lớn nhất, giữ thứ tự xuất hiện khi bằng nhau.',
+        'countByState chỉ đọc dump đầu; cắt state từ dòng "java.lang.Thread.State: STATE (...)" — lấy phần trước dấu cách đầu tiên.',
       ],
-      explain: `Bài tập này dạy cách **tự động phân tích thread dump** — kỹ năng thiết yếu khi debug production. Ba điểm mấu chốt:
- 
- 1. **Parsing robust**: Thread dump có format hơi khác nhau giữa JDK version, có thể có dòng trống, có thể không có "Locked ownable synchronizers". Code nên chịu lỗi (lenient) — không tìm thấy field nào thì bỏ qua, không ném exception.
- 2. **Deadlock detection logic**: JVM ghi "Found one Java-level deadlock" ở cuối dump, nhưng bài tập yêu cầu tự suy luận từ quan hệ "waiting to lock ... held by". Điều kiện: A chờ addr1 do B giữ, B chờ addr2 do A giữ, addr1 != addr2. Hai thread cùng chờ một lock (addr1 == addr2) là **contention**, không phải deadlock.
- 3. **Hot lock chỉ tính BLOCKED**: Thread WAITING/TIMED_WAITING đang park/await/condition — thường là thread pool idle, không phải nghẽn. Chỉ thread BLOCKED (chờ vào monitor) mới chỉ ra lock đang gây bottleneck.
- 
+      explain: `Bài tập dạy cách **so sánh nhiều thread dump** thay vì tin vào một ảnh chụp. Ba ý mấu chốt:
+
+ 1. **Thread kẹt (stuck)**: phải có mặt ở **mọi** dump và **không đổi** khoá đang chờ. Một thread vắng mặt ở một dump (vừa tạo rồi mất) hay đổi sang {{RUNNABLE}} (đã nhích lên) thì không kẹt — đó là lý do ta cần nhiều dump để tách nhiễu.
+ 2. **Hot monitor**: chỉ đếm thread {{BLOCKED}} (chờ vào monitor), bỏ qua {{WAITING}}/{{TIMED_WAITING}} (park/await — thường là thread pool rảnh). Với mỗi địa chỉ, lấy **max** số thread chờ qua các dump để một spike nhất thời không bị bỏ sót; địa chỉ cao nhất là điểm nghẽn.
+ 3. **Parsing bền vững**: không tìm thấy field nào thì bỏ qua, không ném exception; state cắt trước dấu cách để chịu được phần giải thích trong ngoặc như {{BLOCKED (on object monitor)}}.
+
  Lỗi hay gặp:
- - Nhầm WAITING là BLOCKED → hot lock sai (lock của Condition/park bị đếm nhầm).
- - Không xử lý trường hợp thread chờ nhiều lock (nested synchronized) — nên lưu List<WaitInfo>.
- - Deadlock tự báo với chính nó (A chờ lock do A giữ) — không thể xảy ra, nhưng code nên kiểm tra holder != name.
- - Regex object address phải khớp hex: 0x[0-9a-fA-F]+.
- 
- Trên production, công cụ như {{jstack -l}}, {{VisualVM}}, {{Arthas}} (thread -b), {{fastthread.io}} đã làm sẵn việc này. Việc tự viết parser giúp bạn hiểu **bên trong chúng làm gì** và có thể tùy biến (ví dụ lọc theo tên thread pattern, xuất CSV để vẽ biểu đồ theo thời gian).`,
+ - Nhầm {{WAITING}} là {{BLOCKED}} → hot monitor sai (đếm cả thread pool rảnh).
+ - Chỉ nhìn một dump → báo động nhầm một spike GC/downstream chậm.
+ - Không loại thread vắng mặt ở một dump → coi thread mới tạo là "kẹt".
+ - Quên rằng thread kẹt do tranh chấp **khác** deadlock: deadlock là vòng chờ (A chờ B, B chờ A), còn ở đây chỉ là một khoá nóng được giữ hơi lâu.
+
+ Trên production, {{fastthread.io}}, {{VisualVM}}, {{Arthas}} ({{thread -b}}) đã làm sẵn việc so sánh nhiều dump; tự viết parser giúp bạn hiểu **bên trong** chúng và tùy biến (lọc theo tên thread, xuất CSV vẽ biểu đồ theo thời gian).`,
     },
   ],
   check: [
     {
-      q: 'Trong thread dump, thread ở trạng thái BLOCKED đang chờ điều gì?',
+      q: 'Vì sao nên chụp nhiều thread dump liên tiếp thay vì chỉ một cái?',
       options: [
-        'Đang chờ CPU phân phối',
-        'Đang chờ vào monitor (synchronized) mà thread khác đang giữ',
-        'Đang chờ notify() từ Object.wait()',
-        'Đang chạy code Java',
+        'Vì jstack chỉ chạy được một lần mỗi ngày',
+        'Một dump chỉ là ảnh chụp một thời điểm, có thể bắt nhầm spike nhất thời (GC pause, downstream chậm); nhiều dump cho thấy cái gì bất biến',
+        'Vì mỗi dump chỉ chứa một thread',
+        'Vì dump đầu tiên luôn bị thiếu thông tin lock',
       ],
       answer: 1,
-      explain: 'BLOCKED nghĩa là thread đang chờ acquire monitor (mutex) của một object — thường do vào synchronized block/method mà thread khác đã giữ lock. WAITING/TIMED_WAITING mới là chờ notify/park/sleep. RUNNABLE là đang chạy hoặc sẵn sàng chạy.',
+      explain: 'Một thread dump là ảnh tĩnh tại một thời điểm. Một GC pause ngắn hay một request chậm 8 giây cũng tạo ảnh giống nghẽn thật. Chụp 3–5 dump cách vài giây rồi so sánh: cái gì đứng yên bất biến qua mọi lần chụp mới là vấn đề thật, còn cái chỉ xuất hiện một lần là nhiễu.',
     },
     {
-      q: 'Đặc điểm nhận diện deadlock trong thread dump là gì?',
+      q: 'Một thread được coi là "kẹt" (stuck) qua 3 dump khi nào?',
       options: [
-        'Hai thread cùng state RUNNABLE',
-        'Thread A chờ lock do B giữ, thread B chờ lock do A giữ, hai lock khác nhau',
-        'Một thread BLOCKED quá 10 giây',
-        'Có nhiều thread WAITING trên cùng một Condition',
+        'Khi nó xuất hiện ít nhất một lần với trạng thái BLOCKED',
+        'Khi nó có mặt trong mọi dump, cùng trạng thái và cùng chờ một object address ở mọi dump',
+        'Khi CPU của nó trên 90% trong cả 3 dump',
+        'Khi nó là thread có tên dài nhất',
       ],
       answer: 1,
-      explain: 'Deadlock = circular wait: A giữ L1 chờ L2, B giữ L2 chờ L1 (L1 != L2). JVM in "Found one Java-level deadlock" kèm chi tiết. Hai thread cùng RUNNABLE không phải deadlock. Một thread BLOCKED lâu chỉ là contention. Nhiều thread WAITING trên Condition thường là thread pool rảnh.',
+      explain: 'Thread kẹt phải có mặt ở mọi dump và không đổi vị trí: cùng trạng thái (thường BLOCKED) và cùng khoá đang chờ (cùng object address). Nếu ở một dump nó đã RUNNABLE (đã nhích lên) hoặc vắng mặt, thì đó chỉ là chậm nhất thời, không phải kẹt. CPU cao là vấn đề khác (busy loop), không phải kẹt trên lock.',
     },
     {
-      q: 'Tại sao chỉ đếm thread BLOCKED (không đếm WAITING) để tìm hot lock?',
+      q: 'Hot monitor là gì và vì sao chỉ đếm thread BLOCKED?',
       options: [
-        'WAITING không có stack trace',
-        'WAITING thường là thread pool idle (park/await), không chỉ ra bottleneck',
-        'JVM không in object address cho WAITING',
-        'BLOCKED hiếm hơn nên dễ thấy hơn',
+        'Là thread chạy nhiều nhất; đếm mọi thread',
+        'Là object address bị nhiều thread BLOCKED chờ nhất; WAITING/TIMED_WAITING thường là thread pool rảnh nên không tính',
+        'Là lock của JVM; chỉ đếm thread RUNNABLE',
+        'Là file dump lớn nhất; đếm theo dung lượng',
       ],
       answer: 1,
-      explain: 'WAITING/TIMED_WAITING (LockSupport.park, Object.wait, Condition.await) thường là thread đang ngủ chờ task — đây là hành vi bình thường của thread pool. BLOCKED (chờ monitor) mới chỉ ra contention thực sự: nhiều thread muốn vào cùng critical section. Hot lock = monitor có nhiều thread BLOCKED nhất.',
+      explain: 'Hot monitor là monitor (khoá của object) bị nhiều thread BLOCKED chờ nhất — điểm nghẽn. Chỉ BLOCKED (chờ vào monitor) mới chỉ ra tranh chấp thật. WAITING/TIMED_WAITING (park, Object.wait, Condition.await) thường là thread pool đang rảnh chờ task, đếm vào sẽ báo động giả.',
     },
     {
-      q: 'Thread dump có dòng: "- waiting to lock <0x000000076abcd000> (a java.util.HashMap) - locked <0x000000076abcd010> (a java.lang.Object)". Thread này đang giữ lock nào?',
+      q: 'Phân biệt thread kẹt do hot monitor với deadlock (đã học ở lesson-jvm-029)?',
       options: [
-        '0x000000076abcd000',
-        '0x000000076abcd010',
-        'Cả hai',
-        'Không giữ lock nào',
+        'Chúng là một',
+        'Deadlock là vòng chờ (A giữ L1 chờ L2, B giữ L2 chờ L1); thread kẹt do hot monitor không có vòng, chỉ chờ một khoá nóng do thread khác giữ hơi lâu',
+        'Deadlock luôn có CPU 100%, hot monitor thì không',
+        'Hot monitor luôn do GC gây ra',
       ],
       answer: 1,
-      explain: 'Dòng "- locked <addr>" cho biết thread đang giữ (locked) monitor của object tại address đó. Dòng "- waiting to lock <addr>" cho biết thread đang chờ lock của object đó. Ví dụ trên thread giữ 0x...010, chờ 0x...000.',
+      explain: 'Deadlock là circular wait: có vòng chờ, không ai thoát nếu không can thiệp, JVM thường in "Found one Java-level deadlock". Thread kẹt do hot monitor KHÔNG có vòng: nhiều thread chỉ xếp hàng chờ một khoá nóng; khi thread giữ khoá xong, hàng chờ tan. Đây là tranh chấp (contention), phổ biến hơn deadlock nhiều trên production.',
     },
   ],
   related: ['jvm-004', 'jvm-014', 'jvm-028'],
-  tags: ['thread dump', 'deadlock', 'jstack', 'jcmd', 'BLOCKED', 'hot lock', 'contention'],
+  tags: ['thread dump', 'jstack', 'jcmd', 'hot monitor', 'contention', 'stuck thread', 'multi-dump'],
 },
 {
   id: 'lesson-jvm-034',
