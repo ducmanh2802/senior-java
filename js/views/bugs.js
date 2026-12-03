@@ -77,13 +77,19 @@
   const draftKey = id => 'sjp.bugs.draft.' + id;
   const rcaKey = id => 'sjp.bugs.rca.' + id;
   const sevCls = s => s === 'P1' ? 'bad' : s === 'P2' ? 'warn' : '';
+  // Thanh tab chung của gia đình "Debug & sửa bug" (T3328/T3330, .view-tabs trong base.css): link route thuần.
+  const DEBUG_TABS = [['labs', 'nav.sub.labs'], ['bugs', 'nav.sub.bugs']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + esc(t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + esc(t(key)) + '</a>').join('') + '</nav>';
+  }
   let filter = 'all';
 
   function listView(root) {
     const bugs = all();
     const shown = bugs.filter(b => filter === 'all' || (filter === 'solved' ? solved(b) : !solved(b)));
     const done = bugs.filter(solved).length;
-    root.innerHTML = `
+    root.innerHTML = viewTabsHtml('nav.debug', DEBUG_TABS, 'bugs') + `
       <div class="page-head"><h1>🐞 ${esc(t('bugs.title'))}</h1><p class="muted">${esc(t('bugs.subtitle'))}</p></div>
       <div class="card bg-how"><p>${esc(t('bugs.how'))}</p>
         <div class="progress" aria-label="${esc(t('bugs.count', { n: done, total: bugs.length }))}"><i class="ok" style="width:${bugs.length ? Math.round(done * 100 / bugs.length) : 0}%"></i></div>
@@ -109,7 +115,7 @@
 
   function detailView(root, b) {
     const code = store.get(draftKey(b.id)) ?? b.starter;
-    root.innerHTML = `
+    root.innerHTML = viewTabsHtml('nav.debug', DEBUG_TABS, 'bugs') + `
       <p><a href="#/bugs">${esc(t('bugs.back'))}</a></p>
       <div class="page-head"><h1>🐞 ${esc(b.title)}</h1>
         <p class="bg-meta"><span class="badge ${sevCls(b.severity)}">${esc(b.severity)}</span>

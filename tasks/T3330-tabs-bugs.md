@@ -1,6 +1,6 @@
 # T3330 — Thanh tab chung cho #/bugs (menu đã gộp)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/bugs.js`
 
@@ -16,3 +16,9 @@ Menu vừa gộp (T3328): các route cùng "gia đình" hiển thị chung một
 Xong: `Status: DONE` + Notes.
 
 ## Notes
+- Đã thêm bản sao nhỏ `DEBUG_TABS = [['labs','nav.sub.labs'],['bugs','nav.sub.bugs']]` + `viewTabsHtml(ariaKey, tabs, cur)` (đúng mẫu labs.js), escape bằng `esc` (= `App.esc`), dùng `t` (= `App.t`).
+- Chèn `viewTabsHtml('nav.debug', DEBUG_TABS, 'bugs')` ở đầu `root.innerHTML` của cả `listView` (màn danh sách) và `detailView` (màn chi tiết). Tab hiện tại = `bugs` → có `class="active" aria-current="page"`.
+- `aria-label` dùng key `nav.debug` (tên nhóm "🔧 Debug & sửa bug") — key có sẵn trong i18n.js. Các key `nav.sub.labs`, `nav.sub.bugs` cũng có sẵn. Không sửa i18n.js.
+- Nghiệm thu: `node --check js/views/bugs.js` OK; script Node tạm với browser-shim render view `[]` không throw, HTML có `class="view-tabs"` và tab `bugs` có `aria-current="page"` (đã xoá script tạm).
+- `node scripts/validate.js` hiện KHÔNG OK nhưng KHÔNG có lỗi nào thuộc file sở hữu (`js/views/bugs.js`). Các lỗi đến từ file task khác đang chạy song song: `js/data/q-spring-data.js` lỗi cú pháp "Unexpected identifier 'static'" (gây dây chuyền "related ... không có trong ngân hàng" cho spring/jpa/db), `js/data/labs-gc.js` lẫn ký tự lạ, `js/data/bugs.js` (data) `related` trỏ id không tồn tại, lỗi sơ đồ ~~~flow trong lessons-*, projects.js, path.js, index-light.js cũ. Theo luật 3 AGENTS.md, không tự sửa file ngoài quyền sở hữu — integrator/task liên quan sẽ xử lý.
+Reviewed-by: verify-only (code/UI task)
