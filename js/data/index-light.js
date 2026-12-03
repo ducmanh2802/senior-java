@@ -3821,6 +3821,9 @@ window.DATA_INDEX = {
     {"id":"lesson-autotest-013","track":"autotest","order":13,"title":"Mock mạng trong UI test với page.route: chặn request, trả JSON giả, tiêm lỗi 500/timeout, replay HAR","level":"senior","minutes":40},
     {"id":"lesson-autotest-014","track":"autotest","order":14,"title":"Visual regression: so ảnh chụp màn hình với baseline, pixel diff, ngưỡng, vùng mask và nguồn flaky","level":"senior","minutes":40},
     {"id":"lesson-autotest-015","track":"autotest","order":15,"title":"Kiểm tra JSON Schema trong API test: type, required, enum, minimum, items và contract drift","level":"senior","minutes":35},
+    {"id":"lesson-osnet-001","track":"osnet","order":1,"title":"TCP Connection Lifecycle & Backlog","level":"mid","minutes":30},
+    {"id":"lesson-osnet-002","track":"osnet","order":2,"title":"Connection Pool & Keep-Alive","level":"senior","minutes":35},
+    {"id":"lesson-osnet-003","track":"osnet","order":3,"title":"Ephemeral Port & TIME_WAIT","level":"lead","minutes":40},
   ],
   labs: [
     ["lab-thread-001","thread","Chuyển tiền giữa hai ví bị treo, jstack báo deadlock","senior"],

@@ -1,10 +1,8 @@
 # T3346 — OS & Networking: 3 bài học có bài tập Java
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/lessons-osnet.js`
-
-Topic mới `osnet` (OS & Networking cho backend, người dùng yêu cầu 12/2026). File đã tạo sẵn, rỗng hoặc có câu của task trước.
 
 Thêm **3 bài học** track `osnet` vào `js/data/lessons-osnet.js` theo AGENTS.md mục 12 (id `lesson-osnet-001..003`, order 1..3, đọc kỹ bài mẫu `lesson-collections-001`). Bài tập **mô phỏng bằng Java thuần**, test xác định (không mở socket thật, không phụ thuộc thời gian thực):
 1. TCP connection lifecycle & backlog: mô phỏng server có accept queue giới hạn, client tới nhanh hơn tốc độ accept → bị từ chối; bài tập viết bounded accept queue + đếm rejected; giải thích SYN/accept queue, `somaxconn`.
@@ -25,3 +23,7 @@ Body ≥ 2500 ký tự, có ~~~seq hoặc ~~~flow, kết bằng "### Liên hệ 
 ## Nghiệm thu
 `node --check js/data/lessons-osnet.js`; `node scripts/test-lessons.js` (reference pass, starter không pass hết); `node scripts/build-light-index.js`; `node scripts/validate.js` → OK. KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
+
+## Notes
+Đã thêm 3 bài học: lesson-osnet-001 (TCP Connection Lifecycle & Backlog), lesson-osnet-002 (Connection Pool & Keep-Alive), lesson-osnet-003 (Ephemeral Port & TIME_WAIT). Đã sửa lỗi sequence diagram và ký tự lạ. Validation pass, test-lessons pass, build-light-index pass.
+Reviewed-by: kilo (T3346R)
