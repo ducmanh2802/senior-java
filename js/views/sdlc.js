@@ -62,6 +62,13 @@
   const t = (k, v) => App.t('sdlc.' + k, v);
   const ICONS = { requirement: '📝', analysis: '🔍', design: '📐', dev: '💻', review: '🔎', test: '🧪', deploy: '🚀', bugfix: '🚨' };
   const DRAFT = 'sjp.sdlc.draft.';
+
+  /** Tab bar of the merged "Dự án" menu family (T3328, .view-tabs in base.css): plain route links. */
+  const SDLC_TABS = [['projects', 'nav.projects'], ['sdlc', 'nav.sdlc']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + App.esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + App.esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
   const list = () => window.SDLC || [];
   const doneMap = () => (App.store.data.sdlc = App.store.data.sdlc || {});
   const doneKey = (s, key) => s.id + ':' + key;
@@ -86,7 +93,8 @@
         return '<g class="sd-art-node" style="animation-delay:' + (i * 0.25) + 's"><circle cx="' + x + '" cy="35" r="22"/>' +
           '<text x="' + x + '" y="36">' + ICONS[k] + '</text></g>';
       }).join('') + '</svg>';
-    root.innerHTML = '<div class="page-head sd-list-head"><div><h1>🔄 ' + t('title') + '</h1><p class="muted">' + t('sub') + '</p></div>' + art + '</div>' +
+    root.innerHTML = viewTabsHtml('nav.project', SDLC_TABS, 'sdlc') +
+      '<div class="page-head sd-list-head"><div><h1>🔄 ' + t('title') + '</h1><p class="muted">' + t('sub') + '</p></div>' + art + '</div>' +
       (items.length ? '<div class="sd-list">' + items.map(s => {
         const total = s.stages.length + 1, done = doneCount(s);
         return '<a class="card sd-card" href="#/sdlc/' + encodeURIComponent(s.id) + '">' +
@@ -135,7 +143,8 @@
     }
 
     const done = !!doneMap()[dk];
-    root.innerHTML = '<div class="page-head sd-head"><a class="btn ghost sm" href="#/sdlc">' + t('back') + '</a>' +
+    root.innerHTML = viewTabsHtml('nav.project', SDLC_TABS, 'sdlc') +
+      '<div class="page-head sd-head"><a class="btn ghost sm" href="#/sdlc">' + t('back') + '</a>' +
       '<h1>' + App.esc(s.title) + '</h1><p class="muted small">' + App.esc(s.domain) + ' · ' + t('progress', { done: doneCount(s), total: n + 1 }) + '</p></div>' +
       stepper +
       (idx === 0 ? '<details class="card sd-context" open><summary><b>' + t('context') + '</b></summary><div class="md">' + App.md(s.context) + '</div></details>'
