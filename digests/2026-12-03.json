@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-03",
+  "editor": "claude",
+  "intro": "Hôm nay nghiêng về vận hành: Kubernetes PSI cho thấy vì sao CPU 100% chưa nói lên điều gì, hai tính năng Aurora PostgreSQL mới (branching và data groups) ở dạng preview, AWS Continuum chặn package độc hại, cùng hai bài từ JavaOne 2026. Các bài blog AWS re:Invent không mở được phần thân nên tôi dùng thông báo What's New gốc; nguồn tin công nghệ khác hôm nay cũng ít do nhiều feed không truy cập được.",
+  "items": [
+    {
+      "title_vi": "Dùng PSI để phát hiện tranh chấp tài nguyên trên Kubernetes, vượt ra ngoài CPU utilization",
+      "title": "Beyond CPU Utilization: Using PSI to Diagnose Kubernetes Resource Contention",
+      "url": "https://kubernetes.io/blog/2026/12/01/using-psi-to-diagnose-kubernetes-resource-contention/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "Tác giả chạy cùng một workload busy-loop trên node giới hạn 2 CPU. Cả hai lần {{kubectl top}} đều báo 2001m, nhưng CPU pressure (PSI some.avg10) là 0,33% khi một pod chạy 2 loop và 99,63% khi 3 pod chạy 6 loop tranh nhau. Với pod đặt limit 500m, node còn rảnh vẫn có pressure khoảng 75% do bị CFS throttling. PSI qua kubelet đã stable từ Kubernetes v1.36.",
+      "why": "Service Java chạy trên K8s thường chậm vì chờ CPU hoặc bị throttle chứ không phải vì thiếu CPU thật. PSI giúp phân biệt 'bận' với 'phải chờ' khi điều tra latency và đặt CPU limit.",
+      "interview_q": "Service Spring Boot của bạn p99 tăng vọt nhưng CPU node chỉ 50%. Bạn điều tra thế nào để biết có bị CPU throttling hay tranh chấp CPU không?",
+      "related": ["jvm-003", "jvm-027"],
+      "tags": ["kubernetes", "psi", "cpu"]
+    },
+    {
+      "title_vi": "Chẩn đoán lỗi bộ nhớ JVM bằng AI agent và LangChain4j (JavaOne 2026)",
+      "title": "Transforming JVM Memory Troubleshooting: AI Agents and LangChain4j in Action",
+      "url": "https://inside.java/2026/11/29/jvm-memory-debugging/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Video JavaOne 2026 của Poonam Parhar. Phiên này điểm qua cách thu thập và phân tích dữ liệu chẩn đoán gồm heap dump, GC log, NMT, rồi trình bày AI agent xây bằng LangChain4j có thể phân tích dữ liệu, đối chiếu lỗi và gợi ý bước xử lý để rút ngắn thời gian downtime. Trang chỉ có phần mô tả, không có số liệu đo đạc.",
+      "why": "OutOfMemoryError là loại sự cố production phổ biến; nắm rõ bộ dữ liệu chẩn đoán JVM và biết AI có thể hỗ trợ đến đâu là điểm cộng khi nói về vận hành.",
+      "interview_q": "Một service Java bị OutOfMemoryError lúc 3h sáng. Bạn cần thu thập những dữ liệu nào và phân tích theo thứ tự nào để tìm nguyên nhân gốc?",
+      "related": ["jvm-004", "jvm-005", "jvm-013"],
+      "tags": ["jvm", "oom", "langchain4j"]
+    },
+    {
+      "title_vi": "Aurora PostgreSQL ra mắt database branching (preview) cho dev và AI agent",
+      "title": "Announcing database branching for Amazon Aurora PostgreSQL (Preview)",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/aurora-postgresql-branching-preview/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "Mỗi developer, agent hoặc pull request có thể có một branch riêng của database production để chạy thử migration mà không phải xếp hàng dùng chung staging. Branch chạy trên compute serverless có thể scale về 0, dùng copy-on-write storage, thừa hưởng mã hoá, IAM, user/role và dynamic data masking của cluster gốc, tự xoá khi hết TTL. Không tính thêm phí branching. Preview cho Aurora PostgreSQL 17 trở lên ở Ohio, Frankfurt và Mumbai.",
+      "why": "Test Flyway/Liquibase migration trên dữ liệu gần thật là bài toán lâu nay của team Java; branching có thể thay staging dùng chung trong CI.",
+      "interview_q": "Bạn kiểm thử migration schema cho bảng 500 triệu dòng trên PostgreSQL thế nào để không ảnh hưởng production và không chờ môi trường staging dùng chung?",
+      "related": ["aws-005", "aws-059"],
+      "tags": ["aurora", "postgresql", "migration"]
+    },
+    {
+      "title_vi": "Aurora data groups: quản lý từng tenant trong cluster dùng chung (preview)",
+      "title": "Announcing data groups to simplify multi-tenancy in Amazon Aurora (Preview)",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-aurora-data-groups/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "Mỗi tenant là một data group trong cluster Aurora PostgreSQL dùng chung, có thể mã hoá bằng KMS key riêng, restore độc lập và chuyển sang cluster khác trong vài giây mà không đổi ứng dụng. Nhờ đó không phải chọn sớm giữa cluster riêng từng tenant (đắt) và cluster chung (mất kiểm soát), đồng thời xử lý noisy neighbor. Hiện là preview trên Aurora PostgreSQL 19 beta 4 trong môi trường RDS Database Preview ở US East (Ohio).",
+      "why": "Thiết kế multi-tenant cho SaaS là chủ đề system design Senior quen thuộc; tính năng này thay đổi trade-off giữa schema-per-tenant, DB-per-tenant và shared table.",
+      "interview_q": "Bạn thiết kế multi-tenancy cho SaaS B2B có vài tenant rất lớn và hàng trăm tenant nhỏ thế nào, và di chuyển tenant lớn ra cluster riêng khi nào?",
+      "related": ["aws-056", "aws-005"],
+      "tags": ["aurora", "multi-tenant", "saas"]
+    },
+    {
+      "title_vi": "AWS Continuum chặn package và MCP server độc hại trước khi cài (preview)",
+      "title": "Introducing AWS Continuum for software supply chain (Preview)",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/continuum-software-supply-chain-preview/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "Continuum for software supply chain kiểm tra package mã nguồn mở và MCP server trước khi cài và chặn những cái bị xác định là độc hại, dùng engine phát hiện hành vi; có thể nối với máy dev, build pipeline và AI coding agent. AWS nói Amazon Inspector đã đóng góp hơn 195.000 báo cáo vào cơ sở dữ liệu Malicious Packages của OpenSSF. Còn có container image runtime cho Java, Python, Node.js, Go (gated preview). Blocking ở preview công khai tại N. Virginia, Oregon, Frankfurt, tính phí theo lượt đánh giá package.",
+      "why": "Dependency Maven/Gradle là bề mặt tấn công thực tế và AI agent càng cài package nhanh; biết các lớp phòng thủ (SCA, SBOM, chặn trước khi cài, base image tối giản) rất hữu ích khi nói về bảo mật chuỗi cung ứng.",
+      "interview_q": "Làm thế nào để ngăn một dependency độc hại lọt vào build Java của bạn, từ lúc dev thêm vào pom.xml đến khi image chạy trên production?",
+      "related": ["security-028", "security-048", "devops-115"],
+      "tags": ["supply-chain", "security", "aws"]
+    },
+    {
+      "title_vi": "Brian Goetz bàn về cách ngôn ngữ Java tiến hoá (keynote JavaOne 2026)",
+      "title": "Evolving the Java Language: An Inside Perspective",
+      "url": "https://inside.java/2026/11/23/evolving-java-language/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Keynote JavaOne 2026 của Java Language Architect Brian Goetz về quá trình đưa một ý tưởng thành tính năng Java. Qua ví dụ lambda, record, pattern matching, virtual thread, ông giải thích vì sao phải hiểu vấn đề trước khi đề xuất giải pháp, vì sao cải tiến nhỏ có thể kéo theo độ phức tạp lớn, và cách tiến lên mà vẫn bảo toàn đầu tư vào code cũ. Trang chỉ có phần mô tả.",
+      "why": "Hiểu triết lý thiết kế (tương thích ngược, thận trọng với feature mới) giúp bạn giải thích vì sao Java làm một số thứ chậm hơn ngôn ngữ khác và lập luận khi chọn feature mới trong dự án.",
+      "interview_q": "Bạn có áp dụng ngay record, pattern matching hay virtual thread trong code production không? Tiêu chí của bạn để quyết định dùng feature mới của JDK là gì?",
+      "related": ["concurrency-007", "modern-001"],
+      "tags": ["jdk", "language-design"]
+    }
+  ]
+}
