@@ -1,9 +1,15 @@
 # T3345 — OS & Networking: 10 câu hệ điều hành
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-osnet.js`
 After: T3344
+
+Notes:
+- Added 10 questions from osnet-021 to osnet-030.
+- Topics covered: Process vs Thread (Kernel), Context Switch (pidstat), User/Kernel mode (strace), Virtual Memory (NMT), Page Cache (fsync/Kafka), Zero-copy (sendfile), BIO vs NIO (Netty/Project Loom), OOM Killer vs OOME, Cgroups v2 (Throttling), Swap vs GC.
+- Verified with build-light-index.js and validate.js.
+
 
 Topic mới `osnet` (OS & Networking cho backend, người dùng yêu cầu 12/2026). File đã tạo sẵn, rỗng hoặc có câu của task trước.
 
@@ -23,3 +29,4 @@ Chủ đề: process vs thread vs virtual thread ở mức kernel (platform thre
 ## Nghiệm thu
 `node --check js/data/q-osnet.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → `OK — không có lỗi.` KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
+Reviewed-by: kilo (T3345R)

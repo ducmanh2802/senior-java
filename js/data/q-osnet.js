@@ -1241,5 +1241,485 @@ Mục tiêu: **không bao giờ chậm hơn IPv4 đơn độc**, và tận dụn
       'Khi dùng gRPC/HTTP/2 dual-stack, connection migration (QUIC) thay thế Happy Eyeballs được không?'
     ],
     tags: ['Happy Eyeballs', 'IPv6', 'IPv4', 'dual-stack', 'RFC 8305', 'Java', 'connection fallback']
+  },
+  {
+    id: 'osnet-021',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Trong Java 21, platform thread và virtual thread khác nhau thế nào dưới góc nhìn của Kernel Linux? Giải thích mối quan hệ 1:1 và M:N, và vì sao virtual thread giúp ứng dụng xử lý hàng triệu request mà không làm sập OS.',
+    a: `**Tóm tắt:** **Platform thread** (thread truyền thống) trong Java là một vỏ bọc mỏng quanh **Kernel thread** (mối quan hệ **1:1**): mỗi khi bạn tạo một {{new Thread()}}, OS phải cấp phát một kernel thread tương ứng với stack lớn (~1MB reserved). **Virtual thread** (Project Loom) chạy trên các **carrier thread** (chính là platform thread) theo mối quan hệ **M:N**: hàng triệu virtual thread (M) được ánh xạ lên một số ít platform thread (N). Khi virtual thread thực hiện blocking I/O, nó được "unmount" khỏi carrier thread để nhường chỗ cho virtual thread khác, giúp tiết kiệm tài nguyên OS và tránh giới hạn số lượng thread của hệ điều hành.
+
+### Hiểu nhanh
+- **Platform thread** giống như mỗi hành khách đi một chiếc taxi riêng (kernel thread). Xe đắt tiền, tốn xăng (memory stack) và đường phố (OS) chỉ chịu được vài nghìn chiếc là tắc nghẽn.
+- **Virtual thread** giống như hành khách đi xe buýt (carrier thread). Mỗi xe buýt chở được hàng chục người. Nếu một người xuống xe mua đồ (blocking I/O), họ không giữ xe buýt đứng chờ mà nhường chỗ cho người khác lên, khi xong việc họ sẽ lên chuyến xe buýt kế tiếp để đi tiếp. OS chỉ thấy vài chiếc xe buýt, không thấy hàng triệu hành khách bên trong.
+
+### Thuật ngữ
+- **Kernel Thread**: thread thật sự do hệ điều hành Linux quản lý và lập lịch (schedule).
+- **Platform Thread**: thread Java truyền thống, mỗi cái tương ứng 1 kernel thread.
+- **Virtual Thread**: thread nhẹ (lightweight) do JVM quản lý, không chiếm kernel thread cố định.
+- **Carrier Thread**: platform thread được JVM dùng để "chở" (mount) virtual thread.
+- **Mount / Unmount**: hành động JVM gán hoặc gỡ virtual thread vào/ra khỏi carrier thread.
+- **Continuation**: cơ chế lưu lại trạng thái (stack, register) của virtual thread khi nó bị suspend.
+
+### So sánh chi tiết
+| Đặc điểm | Platform Thread | Virtual Thread |
+|---|---|---|
+| Mối quan hệ | 1:1 với Kernel Thread | M:N (M virtual : N platform) |
+| Chi phí tạo | Rất đắt (syscall, alloc stack) | Rất rẻ (chỉ là object trong heap) |
+| Bộ nhớ stack | ~1 MB (reserved) | Tự co giãn (vài trăm byte tới vài KB) |
+| Giới hạn số lượng | Vài nghìn (ulimit -u) | Hàng triệu |
+| Khi block I/O | Kernel thread bị block (phí) | JVM unmount, carrier thread rảnh |
+
+### Cơ chế unmount khi block I/O
+~~~text
+1. Virtual Thread (VT1) đang chạy trên Carrier Thread (C1)
+2. VT1 gọi lệnh blocking: socket.read()
+3. JVM nhận diện lệnh block -> chụp ảnh stack của VT1 (Continuation)
+4. VT1 bị "unmount" khỏi C1. C1 rảnh tay.
+5. JVM đưa VT2 vào C1 để xử lý request khác.
+6. Khi dữ liệu socket sẵn sàng -> JVM tìm 1 carrier thread rảnh (có thể là C2)
+7. JVM "mount" VT1 vào C2, phục hồi stack và chạy tiếp.
+~~~
+
+### Vì sao không làm sập OS?
+Linux có giới hạn cứng về số lượng thread ({{/proc/sys/kernel/threads-max}} và {{ulimit -u}}). Với platform thread, nếu bạn mở 100k thread, OS sẽ từ chối hoặc máy treo do hết RAM stack (100k * 1MB = 100GB). Với virtual thread, OS chỉ thấy số thread bằng số core CPU (default của carrier pool), còn 100k virtual thread chỉ là các object nhỏ nằm trong Heap của Java.
+
+### Trả lời mẫu khi phỏng vấn
+"Platform thread trong Java là 1:1 với kernel thread của Linux, tốn stack lớn và làm OS nặng nề nếu mở quá nhiều. Virtual thread trong Java 21 dùng mô hình M:N, ánh xạ hàng triệu thread nhẹ lên một số ít platform thread gọi là carrier thread. Khi virtual thread gọi I/O, JVM unmount nó và nhường carrier thread cho task khác, thay vì block kernel thread. Nhờ đó, mình có thể xử lý hàng triệu kết nối đồng thời với lượng RAM cực nhỏ và không sợ chạm giới hạn thread của OS. Tuy nhiên, virtual thread không giúp ích cho task CPU-bound, chỉ dành cho IO-bound."
+
+ > Senior tip: Virtual thread rất mạnh nhưng có một bẫy gọi là **Pinning**. Nếu bạn dùng {{synchronized}} hoặc gọi Native code (JNI) bên trong virtual thread, JVM không thể unmount nó khỏi carrier thread. Khi đó, nếu carrier pool bị chiếm hết, toàn bộ ứng dụng sẽ bị treo. Nên ưu tiên dùng {{ReentrantLock}} thay cho {{synchronized}} khi chuyển sang Java 21.`,
+    follow: [
+      'Pinning trong Virtual Thread là gì và làm sao phát hiện qua JFR?',
+      'Tại sao Virtual Thread không giúp tăng tốc các tác vụ CPU-bound?'
+    ],
+    tags: ['Virtual Thread', 'Platform Thread', 'Kernel', 'Java 21', 'M:N']
+  },
+  {
+    id: 'osnet-022',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Context Switch (chuyển ngữ cảnh) là gì và tại sao nó là "kẻ thù" của hiệu năng cao? Làm sao để đo và phân biệt Voluntary vs Involuntary context switch bằng lệnh {{pidstat -w}}?',
+    a: `**Tóm tắt:** **Context Switch (CS)** là quá trình CPU dừng chạy một thread để lưu lại trạng thái (context) và nạp trạng thái của thread khác vào để chạy tiếp. Quá trình này tốn từ **1–10 microseconds**, trông có vẻ nhỏ nhưng nếu xảy ra hàng triệu lần/giây, nó sẽ "ăn" sạch CPU mà không làm được việc thật sự. **Voluntary CS** xảy ra khi thread chủ động nhường CPU (đợi I/O, lock); **Involuntary CS** xảy ra khi OS ép thread dừng vì hết lượt (timeslice) hoặc có task ưu tiên hơn.
+
+### Hiểu nhanh
+Hãy tưởng tượng bạn là một thợ sửa xe (CPU). Bạn đang sửa xe A, đột nhiên có khách bắt bạn sửa xe B. Bạn phải cất hết đồ nghề xe A vào hộp, ghi chú lại làm tới đâu, rồi lấy đồ nghề xe B ra. Nếu 5 phút bạn phải đổi xe một lần, cả ngày bạn chỉ đi cất và lấy đồ nghề chứ chẳng sửa xong cái xe nào. Đó chính là Context Switch.
+
+### Thuật ngữ
+- **Context**: gồm các giá trị trong register, program counter, stack pointer của thread.
+- **Voluntary Context Switch (cswch/s)**: thread tự nhường CPU vì phải chờ (DB, Network, Sleep).
+- **Involuntary Context Switch (nvcswch/s)**: thread bị OS "đuổi" khỏi CPU vì dùng quá lâu hoặc có thread khác quan trọng hơn.
+- **Timeslice (Quantum)**: khoảng thời gian tối đa OS cho phép một thread chạy liên tục trên CPU.
+
+### Đo bằng lệnh pidstat
+Sử dụng công cụ {{sysstat}} để theo dõi theo thời gian thực:
+~~~bash
+# Theo dõi context switch của process PID 1234, cập nhật mỗi 1 giây
+pidstat -w -p 1234 1
+
+# Kết quả mẫu:
+# PID      cswch/s   nvcswch/s  Command
+# 1234     1500.00    50.00     java
+~~~
+
+### Phân tích con số
+1. **cswch/s (Voluntary) cao**: Service đang thực hiện nhiều thao tác I/O blocking hoặc tranh chấp lock (lock contention). App đang "đợi" quá nhiều.
+2. **nvcswch/s (Involuntary) cao**: Có quá nhiều thread đang tranh giành CPU. Số lượng thread vượt quá số core CPU của máy. App đang bị "quá tải" tính toán.
+
+### Tại sao lại hại hiệu năng?
+- **Trực tiếp**: Tốn chu kỳ CPU để lưu/nạp register và stack.
+- **Gián tiếp**: Phá hủy **CPU Cache**. Khi thread mới vào, dữ liệu của nó không có trong L1/L2 cache (cache miss), CPU phải đợi lấy dữ liệu từ RAM chậm hơn hàng trăm lần.
+
+### Trả lời mẫu khi phỏng vấn
+"Context switch là khi CPU tráo đổi thread đang chạy, tốn chi phí lưu trữ trạng thái và làm hỏng cache CPU. Mình dùng lệnh {{pidstat -w}} để đo. Nếu cswch/s (voluntary) cao, thường do app block I/O nhiều; nếu nvcswch/s (involuntary) cao, nghĩa là số thread quá lớn so với số core, OS phải ép luân phiên. Với Java backend, mình cố gắng sizing thread pool vừa đủ (theo số core cho CPU-bound) để giảm thiểu context switch, giữ CPU làm việc thật sự thay vì đi tráo đổi thread."
+
+ > Senior tip: Một lỗi phổ biến là đặt {{max-threads}} của Tomcat lên 1000–2000 trong khi máy chỉ có 2 core. Khi tải cao, con số {{nvcswch/s}} sẽ tăng vọt, p99 latency sẽ nhảy lên vài giây dù CPU Usage trông có vẻ vẫn chưa tới 100%. Luôn đo CS khi tune thread pool.`,
+    follow: [
+      'Làm sao để tính toán số lượng thread tối ưu để tránh context switch quá cao?',
+      'Tại sao Virtual Thread trong Java 21 lại giúp giảm chi phí Context Switch ở mức kernel?'
+    ],
+    tags: ['Context Switch', 'CPU', 'pidstat', 'Performance', 'Linux']
+  },
+  {
+    id: 'osnet-023',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'User Mode và Kernel Mode là gì? Tại sao code Java không thể tự ghi file hay gửi gói tin mạng mà phải qua Syscall (System Call)? Bạn hãy mô tả cách dùng {{strace}} để "soi" những gì JVM đang yêu cầu OS làm.',
+    a: `**Tóm tắt:** CPU chạy ở hai chế độ để bảo vệ hệ thống: **User Mode** (chế độ hạn chế, dành cho ứng dụng) và **Kernel Mode** (chế độ đặc quyền, dành cho OS). Ứng dụng Java chạy ở User Mode, không có quyền chạm vào phần cứng (disk, NIC). Khi cần ghi file hay gửi network, JVM phải thực hiện một **Syscall** để yêu cầu Kernel làm hộ. Chuyển đổi giữa hai mode này (mode switch) tốn chi phí và là lý do các thao tác I/O luôn chậm hơn tính toán trên RAM.
+
+### Hiểu nhanh
+Hãy tưởng tượng bạn là một người thuê văn phòng (User Mode). Bạn có thể tự dọn bàn ghế của mình, nhưng bạn không có quyền sửa đường điện hay ống nước của tòa nhà. Khi cần sửa ống nước, bạn phải viết một "phiếu yêu cầu" (Syscall) gửi cho ban quản lý tòa nhà (Kernel). Ban quản lý sẽ kiểm tra quyền hạn của bạn và thực hiện việc đó thay bạn. Nếu bạn gửi quá nhiều phiếu yêu cầu vặt vãnh, bạn sẽ mất nhiều thời gian chờ đợi ban quản lý xử lý.
+
+### Thuật ngữ
+- **User Mode (Ring 3)**: Chế độ an toàn, code sai không làm sập máy, không được truy cập trực tiếp phần cứng.
+- **Kernel Mode (Ring 0)**: Chế độ toàn quyền, code sai làm sập máy (Blue screen/Kernel panic).
+- **System Call (Syscall)**: Giao diện lập trình giữa ứng dụng và Kernel (ví dụ: read, write, open, connect, futex).
+- **Strace**: Công cụ Linux để bắt và ghi lại các syscall mà một process thực hiện.
+
+### Các Syscall phổ biến của Java
+- {{read()}} / {{write()}}: Đọc/ghi file hoặc socket.
+- {{futex()}}: Dùng cho locking ({{synchronized}}, {{ReentrantLock}}).
+- {{mmap()}}: Cấp phát bộ nhớ hoặc ánh xạ file vào RAM.
+- {{epoll_wait()}}: Chờ sự kiện mạng (NIO/Netty).
+- {{clone()}}: Tạo thread mới.
+
+### Cách dùng strace "soi" Java
+Để debug tại sao một app Java khởi động chậm hoặc treo I/O:
+~~~bash
+# Theo dõi các syscall về file và mạng của process Java đang chạy
+strace -f -e trace=file,network -p <PID>
+
+# Kết quả mẫu:
+# [pid 123] openat(AT_FDCWD, "/etc/hosts", O_RDONLY) = 3
+# [pid 123] connect(3, {sa_family=AF_INET, sin_port=htons(80), ...}) = -1 EINPROGRESS
+~~~
+- {{-f}}: Theo dõi cả các thread con (rất quan trọng với Java).
+- {{-e trace=...}}: Chỉ lọc các nhóm syscall quan trọng để bớt rối log.
+- {{-c}}: Thống kê tổng thời gian và số lần gọi của từng loại syscall.
+
+### Tại sao cần quan tâm?
+Nếu bạn thấy {{write()}} gọi hàng triệu lần với dung lượng nhỏ (1-2 byte), nghĩa là bạn đang thiếu buffer ở tầng Java ({{BufferedOutputStream}}). Nếu thấy {{futex()}} chiếm phần lớn thời gian, nghĩa là app đang bị tranh chấp lock cực nặng.
+
+### Trả lời mẫu khi phỏng vấn
+"User mode là nơi app chạy để an toàn, Kernel mode là nơi OS giữ quyền đặc quyền. Code Java muốn làm gì liên quan phần cứng đều phải dùng Syscall. Mỗi syscall tốn chi phí chuyển mode và kiểm tra bảo mật. Mình dùng {{strace -f -p <pid>}} để xem JVM đang gọi lệnh gì xuống OS. Ví dụ, nếu thấy quá nhiều syscall {{futex}}, mình biết app đang kẹt lock; nếu thấy {{write}} quá vụn vặt, mình biết code đang thiếu buffering. Hiểu syscall giúp mình debug những lỗi mà log của Java không ghi nhận được."
+
+ > Senior tip: Trong môi trường Cloud/Kubernetes, syscall đôi khi bị chặn hoặc giới hạn bởi **seccomp** (Secure Computing Mode). Nếu app Java ném lỗi "Operation not permitted" mà bạn chắc chắn quyền file đã đúng, hãy check profile seccomp của container.`,
+    follow: [
+      'Tại sao việc chuyển đổi giữa User Mode và Kernel Mode lại tốn kém CPU?',
+      'Seccomp trong Docker/K8s ảnh hưởng thế nào đến các Syscall của JVM?'
+    ],
+    tags: ['Syscall', 'Kernel Mode', 'User Mode', 'strace', 'Linux']
+  },
+  {
+    id: 'osnet-024',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Virtual Memory (Bộ nhớ ảo) là gì? Giải thích tại sao một process Java có thể có RSS 3GB trong khi Heap chỉ đặt -Xmx2G, và cách dùng Native Memory Tracking (NMT) để tìm ra 1GB chênh lệch đó.',
+    a: `**Tóm tắt:** **Virtual Memory** là một lớp trừu tượng giúp mỗi process tưởng mình có một dải RAM liên tục lớn, nhưng thực tế kernel ánh xạ nó vào các trang RAM vật lý (Physical RAM) không liên tục hoặc thậm chí vào Disk (Swap). **RSS (Resident Set Size)** là lượng RAM vật lý thật sự mà process đang chiếm. Với Java, **RSS = Heap + Metaspace + Code Cache + Thread Stacks + Direct Buffers + GC data + Native C libraries**. Do đó, RSS luôn lớn hơn Xmx; nếu chênh lệch quá lớn (>30%), khả năng cao là rò rỉ bộ nhớ native (native memory leak).
+
+### Hiểu nhanh
+Hãy tưởng tượng Process Java là một công ty. **Xmx** là số tiền tối đa được chi cho "lương nhân viên" (Heap). Nhưng công ty còn phải trả tiền thuê văn phòng (Metaspace), tiền điện nước (Thread stacks), tiền kho bãi (Direct Buffers) và thuế cho nhà nước (OS Overhead). Tổng chi phí thực tế (**RSS**) chắc chắn phải lớn hơn quỹ lương. Nếu bạn chỉ chuẩn bị tiền trả lương mà quên các phí khác, công ty sẽ vỡ nợ (bị OOM Killer giết).
+
+### Thuật ngữ
+- **RSS (Resident Set Size)**: Phần bộ nhớ đang nằm thực sự trên thanh RAM vật lý.
+- **VSS / VSZ (Virtual Set Size)**: Tổng bộ nhớ ảo process đã "xí phần", thường rất lớn nhưng không phản ánh đúng mức dùng RAM thật.
+- **Metaspace**: Lưu trữ metadata của class (thay thế PermGen từ Java 8), nằm ở RAM ngoài heap.
+- **Direct Buffer**: Bộ nhớ do NIO dùng ({{ByteBuffer.allocateDirect}}), không chịu quản lý của GC heap.
+- **Code Cache**: Nơi lưu mã máy đã được JIT compiler tối ưu.
+- **NMT (Native Memory Tracking)**: Tính năng của JVM để theo dõi chi tiết các vùng nhớ native.
+
+### Tại sao RSS > Xmx?
+Một service Java điển hình với {{-Xmx2G}} có thể chiếm RSS ~2.8G vì:
+1. **Heap**: 2GB (đã commit).
+2. **Metaspace**: ~150MB (tùy số lượng class).
+3. **Thread Stacks**: 300 thread * 1MB/thread = 300MB.
+4. **Code Cache**: ~100MB.
+5. **Direct Buffers**: (Netty, gRPC hay dùng) có thể lên tới hàng trăm MB.
+6. **GC Structures**: Bảng mã của G1GC tốn khoảng 5-10% dung lượng heap.
+
+### Cách điều tra bằng NMT
+1. Bật NMT khi khởi động app:
+   ~~~bash
+   java -XX:NativeMemoryTracking=summary -Xmx2G -jar app.jar
+   ~~~
+2. Dùng {{jcmd}} để xem báo cáo:
+   ~~~bash
+   jcmd <PID> VM.native_memory summary
+   ~~~
+3. Kết quả mẫu:
+   ~~~text
+   Total: reserved=3456MB, committed=2850MB
+   -                 Java Heap (reserved=2048MB, committed=2048MB)
+   -                     Class (reserved=256MB, committed=160MB)
+   -                    Thread (reserved=310MB, committed=310MB)
+   -                 Code Cache (reserved=240MB, committed=95MB)
+   -                    Internal (reserved=200MB, committed=200MB)  <-- Direct Buffers ở đây
+   ~~~
+
+### Trả lời mẫu khi phỏng vấn
+"Bộ nhớ của process Java không chỉ có Heap. RSS (Resident Set Size) bao gồm Heap cộng với các vùng native như Metaspace cho class, Stack cho mỗi thread, Code Cache cho JIT và Direct Buffer cho I/O hiệu năng cao. Nếu RSS vượt Xmx quá nhiều, mình sẽ bật Native Memory Tracking (NMT) bằng flag {{-XX:NativeMemoryTracking=summary}}, sau đó dùng {{jcmd VM.native_memory}} để xem vùng nào đang phình to. Ví dụ, nếu vùng Thread cao bất thường, mình biết là do tạo quá nhiều thread; nếu Internal cao, có thể là rò rỉ Direct Buffer từ Netty."
+
+ > Senior tip: Trên Kubernetes, lỗi OOMKilled thường xảy ra do chúng ta đặt {{memory limit}} quá sát với {{-Xmx}}. Quy tắc an toàn là đặt **Xmx ≈ 70-75%** so với limit của container để chừa chỗ cho phần bộ nhớ native này. Đừng bao giờ đặt Xmx = limit.`,
+    follow: [
+      'Tại sao việc giảm Xmx đôi khi không giúp cứu vãn lỗi OOMKilled trên K8s?',
+      'MALLOC_ARENA_MAX là gì và tại sao nó quan trọng với RSS của Java trên Linux?'
+    ],
+    tags: ['Virtual Memory', 'RSS', 'NMT', 'Heap', 'Metaspace', 'JVM']
+  },
+  {
+    id: 'osnet-025',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Page Cache là gì và tại sao nó cực kỳ quan trọng với hiệu năng của Kafka và PostgreSQL? Giải thích vai trò của lệnh {{fsync}} và rủi ro khi OS chưa kịp ghi dữ liệu xuống đĩa thật.',
+    a: `**Tóm tắt:** **Page Cache** là phần RAM trống mà Kernel Linux dùng để đệm (cache) dữ liệu của ổ đĩa. Khi ứng dụng ghi file, dữ liệu chỉ được chép vào Page Cache (RAM) và lệnh ghi trả về ngay (rất nhanh). Kernel sẽ tự động gom các trang này để ghi xuống đĩa (flush) sau. **Kafka** tận dụng tối đa điều này để đạt throughput cực cao bằng cách biến mọi thao tác ghi thành ghi tuần tự vào Page Cache. **fsync** là lệnh ép Kernel phải ghi toàn bộ dữ liệu từ Page Cache xuống đĩa vật lý ngay lập tức để đảm bảo an toàn dữ liệu khi mất điện.
+
+### Hiểu nhanh
+Hãy tưởng tượng Page Cache là cái "khay nhớ" trên bàn làm việc của bạn. Khi có việc, bạn viết nhanh vào giấy rồi ném vào khay (Page Cache). Vì bàn ngay trước mặt nên bạn làm rất nhanh. Thỉnh thoảng, bạn mới mang xấp giấy trong khay cất vào tủ hồ sơ (Đĩa cứng) ở cuối phòng. Việc cất vào tủ mất thời gian. **fsync** giống như sếp yêu cầu: "Cất ngay tờ đơn này vào tủ đi, không được để ở ngoài khay nhỡ gió bay mất". Nếu mất điện, những gì trong khay (RAM) sẽ mất, chỉ những gì trong tủ (Disk) mới còn.
+
+### Thuật ngữ
+- **Page Cache**: Bộ đệm mức trang (thường 4KB) trong RAM cho dữ liệu file.
+- **Dirty Page**: Các trang RAM đã bị sửa đổi nhưng chưa được ghi xuống đĩa.
+- **Write-back**: Cơ chế kernel tự động ghi dirty pages xuống đĩa ở background.
+- **fsync(fd)**: Syscall yêu cầu OS đẩy toàn bộ dữ liệu của file descriptor đó xuống đĩa cứng thật sự.
+- **Sequential I/O**: Ghi nối tiếp vào cuối file, tận dụng tốt Page Cache và đĩa HDD/SSD.
+
+### Kafka và Page Cache
+Kafka không tự duy trì một cache riêng trong Heap (như nhiều DB khác). Kafka đẩy gánh nặng cache cho OS:
+1. **Producer ghi**: Ghi vào cuối log file -> chép vào Page Cache -> Trả về OK ngay.
+2. **Consumer đọc**: Nếu consumer đọc dữ liệu vừa ghi, Kernel lấy ngay từ Page Cache (RAM) trả về -> Không chạm vào đĩa (Zero-disk-read).
+3. **Lợi ích**: Không tốn tài nguyên GC của Java để quản lý cache lớn, throughput hàng triệu msg/s.
+
+### PostgreSQL và fsync
+Khác với Kafka ưu tiên throughput, DB như PostgreSQL ưu tiên **Durability** (tính bền vững):
+- Mỗi khi commit transaction, Postgres bắt buộc gọi {{fsync}} cho file WAL (Write Ahead Log).
+- Việc này đảm bảo nếu server sập nguồn ngay sau commit, dữ liệu vẫn an toàn.
+- Tắt fsync ({{fsync=off}}) làm Postgres chạy cực nhanh nhưng rủi ro hỏng toàn bộ DB khi crash.
+
+### Rủi ro: "Ghi thành công" nhưng vẫn mất dữ liệu
+Nếu một ứng dụng Java gọi {{file.write()}} mà không dùng {{fileChannel.force(true)}} (tương đương fsync), dữ liệu có thể vẫn nằm ở Page Cache. Nếu máy chủ bị rút phích cắm đột ngột, dữ liệu đó **biến mất hoàn toàn** dù ứng dụng đã nhận được phản hồi "ghi xong".
+
+### Trả lời mẫu khi phỏng vấn
+"Page Cache là bộ đệm file trong RAM do Kernel quản lý. Kafka nhanh vì nó ghi dữ liệu vào Page Cache rồi để OS tự lo việc flush xuống đĩa ở background, nhờ đó tốc độ ghi gần bằng tốc độ RAM. Tuy nhiên, dữ liệu ở Page Cache sẽ mất nếu mất điện. Để đảm bảo an toàn, các hệ quản trị như PostgreSQL phải dùng syscall {{fsync}} để ép OS ghi xuống đĩa cứng thật sự. Trong Java, mình dùng {{FileChannel.force(true)}} khi cần đảm bảo dữ liệu đã nằm an toàn trên đĩa."
+
+ > Senior tip: Để xem Page Cache đang chiếm bao nhiêu RAM, dùng lệnh {{free -m}}, nhìn cột **buff/cache**. Nếu máy chủ có 64GB RAM mà app Java chỉ dùng 8GB, OS sẽ dùng 50GB còn lại làm Page Cache. Đây là lý do tại sao restart app Java lần 2 luôn nhanh hơn lần 1: các file .jar và dữ liệu đã nằm sẵn trong Page Cache.`,
+    follow: [
+      'Tại sao Kafka lại khuyến khích giảm Heap size để nhường RAM cho Page Cache?',
+      'Sự khác biệt giữa {{FileChannel.write()}} và {{FileChannel.force()}} dưới góc nhìn OS?'
+    ],
+    tags: ['Page Cache', 'Kafka', 'PostgreSQL', 'fsync', 'I/O', 'Linux']
+  },
+  {
+    id: 'osnet-026',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Zero-copy là gì? Hãy giải thích cách {{FileChannel.transferTo()}} sử dụng syscall {{sendfile}} của Linux để tăng tốc độ truyền file qua mạng gấp nhiều lần.',
+    a: `**Tóm tắt:** **Zero-copy** là kỹ thuật truyền dữ liệu mà không cần copy dữ liệu qua lại giữa các vùng nhớ (Buffer) của ứng dụng và kernel. Trong luồng I/O thông thường, dữ liệu phải qua 4 lần copy và 4 lần switch mode. Với **{{sendfile}}** (trong Java là {{transferTo}}), dữ liệu đi thẳng từ **Page Cache** ra **Network Card (NIC)**, không bao giờ đi qua vùng nhớ ứng dụng, giúp giảm tải CPU và tiết kiệm băng thông bộ nhớ.
+
+### Hiểu nhanh
+Hãy tưởng tượng bạn (Ứng dụng) muốn gửi một bưu phẩm từ kho (Disk) cho khách (Mạng).
+- **Cách thường**: Bạn vào kho lấy bưu phẩm -> Mang về văn phòng mình (User space) -> Kiểm tra -> Mang ra bưu điện (Kernel space) -> Gửi đi. Bạn tốn công mang đi mang lại 2 lần.
+- **Zero-copy**: Bạn chỉ cần gọi điện bảo nhân viên kho (Kernel): "Gửi ngay cái hộp ở kệ số 5 cho khách". Nhân viên kho mang thẳng ra bưu điện gửi. Bạn không phải chạm tay vào bưu phẩm, tiết kiệm thời gian và công sức.
+
+### Luồng I/O thông thường (4 lần copy)
+~~~text
+1. Disk -> Page Cache (Kernel)  [DMA copy]
+2. Page Cache -> Application Buffer (User space)  [CPU copy]
+3. Application Buffer -> Socket Buffer (Kernel)  [CPU copy]
+4. Socket Buffer -> NIC (Network Card)  [DMA copy]
+~~~
+Tốn 4 lần tráo mode (User <-> Kernel) và 2 lần CPU phải đứng ra copy dữ liệu.
+
+### Luồng Zero-copy với sendfile (2 lần copy)
+~~~text
+1. Disk -> Page Cache (Kernel)  [DMA copy]
+2. Page Cache -> NIC (Network Card)  [DMA/Scatter-Gather copy]
+~~~
+Dữ liệu không bao giờ vào "văn phòng" của Java. CPU chỉ việc ra lệnh, không phải bốc vác.
+
+### Cách dùng trong Java
+Kafka dùng cơ chế này để gửi dữ liệu từ file log cho Consumer cực nhanh:
+~~~java
+FileChannel fileChannel = FileChannel.open(path);
+// Gửi thẳng 1GB dữ liệu từ file ra socket mạng
+fileChannel.transferTo(position, count, socketChannel);
+~~~
+
+### Khi nào dùng Zero-copy?
+- Truyền file tĩnh (Static file server, CDN).
+- Message Broker (Kafka, RocketMQ).
+- Không cần xử lý/thay đổi dữ liệu (nếu bạn cần mã hóa hay nén dữ liệu ở tầng Java thì KHÔNG dùng zero-copy được).
+
+### Trả lời mẫu khi phỏng vấn
+"Zero-copy là kỹ thuật bỏ qua các bước copy dữ liệu trung gian vào bộ nhớ ứng dụng. Luồng I/O thường tốn 4 lần copy và 4 lần switch mode, rất nặng CPU. Với syscall {{sendfile}} hoặc Java {{transferTo}}, dữ liệu đi thẳng từ Page Cache ra Socket, CPU không phải trực tiếp copy. Kafka sử dụng kỹ thuật này để gửi log file cho consumer, giúp nó đạt throughput vượt xa các broker truyền thống phải nạp data vào Heap rồi mới gửi. Lưu ý là chỉ dùng được khi app không cần sửa đổi payload dữ liệu."
+
+ > Senior tip: Zero-copy không chỉ có {{sendfile}}. Còn có kỹ thuật **Memory Mapped File (mmap)**. {{mmap}} ánh xạ file thẳng vào virtual memory của process. Khi bạn đọc/ghi vào vùng nhớ đó, OS tự động ánh xạ xuống Page Cache. Nó giúp tránh copy nhưng vẫn cho phép ứng dụng sửa đổi dữ liệu (khác với sendfile chỉ là read-only).`,
+    follow: [
+      'So sánh sendfile vs mmap trong Java: Khi nào dùng cái nào?',
+      'Tại sao không dùng được Zero-copy nếu muốn bật SSL/TLS ở tầng ứng dụng (Java SSL)?'
+    ],
+    tags: ['Zero-copy', 'sendfile', 'NIO', 'Kafka', 'Performance', 'Linux']
+  },
+  {
+    id: 'osnet-027',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'So sánh Blocking I/O vs Non-blocking I/O (epoll). Tại sao Netty lại nhanh hơn Java IO truyền thống khi xử lý hàng chục nghìn kết nối? Liên hệ với cơ chế của Virtual Thread.',
+    a: `**Tóm tắt:** **Blocking I/O** (Java IO) dùng mô hình "1 thread cho 1 kết nối": thread kẹt cứng khi chờ dữ liệu, gây lãng phí tài nguyên và giới hạn scale. **Non-blocking I/O** (Java NIO / epoll) dùng mô hình **Event-driven**: 1 thread có thể quản lý hàng nghìn kết nối bằng cách đăng ký sự kiện với Kernel qua **Selector (epoll)**. Kernel chỉ báo cho app khi thực sự có dữ liệu (event), giúp thread luôn làm việc thay vì ngồi chờ. **Virtual Thread** trong Java 21 mang lại sự kết hợp: lập trình kiểu Blocking (dễ viết) nhưng bên dưới JVM dùng Non-blocking để không chiếm kernel thread.
+
+### Hiểu nhanh
+- **Blocking I/O** giống như một nhà hàng mà mỗi bàn phải có một người phục vụ riêng đứng túc trực từ lúc khách ngồi xuống đến lúc khách về. Nếu khách đang xem thực đơn 30 phút, người phục vụ vẫn phải đứng im đó, không được đi phục vụ bàn khác. Rất tốn nhân viên.
+- **Non-blocking (epoll)** giống như nhà hàng có một người đón khách. Khi khách cần gọi món, họ nhấn chuông (Event). Người phục vụ chỉ chạy đến khi nghe tiếng chuông, sau đó lại đi làm việc khác. Một người có thể lo cho cả nhà hàng.
+- **Virtual Thread** giống như việc thuê hàng nghìn người phục vụ "ảo" nhưng thực chất họ thay nhau dùng chung một vài bộ đồng phục (platform thread) để làm việc.
+
+### Thuật ngữ
+- **Blocking I/O (BIO)**: Lệnh {{read()}} không trả về cho tới khi có dữ liệu.
+- **Non-blocking I/O (NIO)**: Lệnh {{read()}} trả về ngay lập tức (kèm mã EWOULDBLOCK nếu chưa có dữ liệu).
+- **epoll**: Syscall hiệu năng cao của Linux để theo dõi hàng nghìn socket xem cái nào có sự kiện.
+- **Netty**: Framework mạng dùng NIO, xây dựng trên mô hình Event Loop.
+- **Event Loop**: Vòng lặp liên tục kiểm tra và xử lý các sự kiện mạng.
+
+### Tại sao Netty nhanh?
+1. **Ít Thread hơn**: Chỉ cần số thread bằng số core CPU để xử lý hàng vạn kết nối -> Ít context switch.
+2. **Buffer Pooling**: Dùng ByteBuf pooling để bớt tạo object rác, giảm áp lực cho GC.
+3. **Zero-copy**: Tận dụng tối đa {{sendfile}} và {{mmap}}.
+4. **Tách biệt luồng**: Tách luồng nhận kết nối (Acceptor) và luồng xử lý dữ liệu (Worker).
+
+### Virtual Thread và NIO
+Nhiều người nghĩ Virtual Thread sẽ giết chết Netty. Thực tế:
+- Virtual Thread dùng chính **NIO (Selector/epoll)** bên dưới lớp vỏ Blocking.
+- Khi bạn gọi {{inputStream.read()}} trong Virtual Thread, JVM sẽ đăng ký socket đó với một Selector nội bộ và **unmount** virtual thread đó.
+- Khi có dữ liệu, Selector báo về và JVM **mount** virtual thread lại để chạy tiếp.
+- Kết quả: Code viết kiểu Blocking (dễ đọc, dễ debug) nhưng hiệu năng scale tương đương NIO.
+
+### Trả lời mẫu khi phỏng vấn
+"Blocking IO tốn 1 thread cho 1 connection, không scale được do giới hạn thread của OS. Netty dùng NIO với syscall {{epoll}}, cho phép 1 thread quản lý hàng nghìn socket qua cơ chế Event Loop, nên nó xử lý được traffic lớn với rất ít tài nguyên. Virtual Thread trong Java 21 là bước tiến lớn: nó cho mình viết code blocking đơn giản nhưng bên dưới JVM tự chuyển thành non-blocking bằng Selector để không block kernel thread. Tuy nhiên với các hệ thống cần tune cực sâu về memory hay protocol phức tạp, Netty vẫn là lựa chọn hàng đầu."
+
+ > Senior tip: Mặc dù Virtual Thread rất mạnh cho các ứng dụng web thông thường, nhưng **Netty vẫn nhanh hơn** cho các middleware (như API Gateway, Proxy, Broker). Lý do là Netty tối ưu sâu hơn ở tầng Memory (Direct Buffer pooling) và giảm thiểu các bước tráo đổi stack của JVM. Đừng vội vứt bỏ Netty khi có Java 21.`,
+    follow: [
+      'Tại sao epoll lại hiệu quả hơn select/poll trong Linux khi số lượng connection lớn?',
+      'Khi nào bạn vẫn chọn Blocking I/O thay vì Non-blocking I/O?'
+    ],
+    tags: ['Blocking I/O', 'NIO', 'epoll', 'Netty', 'Virtual Thread', 'Event Loop']
+  },
+  {
+    id: 'osnet-028',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Phân biệt Linux OOM Killer và Java OutOfMemoryError. Tại sao service Java bị chết với "exit code 137" nhưng trong log không hề có stack trace lỗi bộ nhớ? Làm sao để chẩn đoán bằng {{dmesg}}?',
+    a: `**Tóm tắt:** **OutOfMemoryError (OOME)** là lỗi do **JVM** ném ra khi nó không thể cấp phát thêm bộ nhớ trong vùng giới hạn (Heap/Metaspace). Bạn sẽ thấy stack trace và có thể lấy Heap Dump. **OOM Killer** là cơ chế của **Kernel Linux** để bảo vệ hệ thống: khi RAM cạn kiệt (hoặc vượt giới hạn cgroup của container), nó sẽ chọn một process để "bắn chết" bằng SIGKILL (signal 9). Process bị giết ngay lập tức nên không kịp ghi log. Kubernetes báo lỗi này là **OOMKilled** với exit code **137**.
+
+### Hiểu nhanh
+- **OutOfMemoryError** giống như bạn đang ở trong một căn phòng (JVM) và đồ đạc chất đầy đến trần nhà, bạn không thể nhét thêm được cái ghế nào nữa. Bạn hét lên "Hết chỗ rồi!" (Log stack trace).
+- **OOM Killer** giống như bạn đang thuê một gian hàng trong trung tâm thương mại. Ban quản lý (Kernel) thấy bạn bày đồ lấn chiếm lối đi quá mức quy định. Không báo trước, bảo vệ đến ném bạn ra ngoài đường và khóa cửa lại (SIGKILL). Bạn không kịp nói câu nào.
+
+### So sánh chi tiết
+| Đặc điểm | Java OutOfMemoryError | Linux OOM Killer |
+|---|---|---|
+| Ai quyết định | JVM | Kernel Linux |
+| Nguyên nhân | Heap đầy, GC không dọn được | Tổng RAM máy cạn hoặc vọt limit container |
+| Log | Có stack trace trong stdout/stderr | Không có log trong app; log ở {{dmesg}} |
+| Exit Code | Thường là 1 hoặc vẫn chạy | **137** (128 + signal 9) |
+| Giải pháp | Tăng -Xmx, tìm leak heap | Tăng limit container, giảm Xmx, đo RSS |
+
+### Cách chẩn đoán bằng dmesg
+Khi pod bị chết bất ngờ mà log app trống không, hãy kiểm tra log hệ điều hành:
+~~~bash
+# Chạy trên máy host hoặc qua kubectl node-shell
+dmesg -T | grep -i "oom-killer"
+
+# Kết quả mẫu:
+# [Thu Dec  3 10:00:00 2026] java invoked oom-killer: gfp_mask=0x1100dda, order=0, oom_score_adj=900
+# [Thu Dec  3 10:00:00 2026] Memory cgroup out of memory: Killed process 1234 (java) total-vm:5G, anon-rss:2G, file-rss:0B, shmem-rss:0B
+~~~
+- **anon-rss**: Bộ nhớ RAM thật process đang chiếm (Heap + Native).
+- **oom_score_adj**: Điểm số ưu tiên bị giết (K8s đặt điểm cao cho các pod lãng phí hoặc vượt limit).
+
+### Tại sao Java hay bị OOM Killer?
+Lỗi phổ biến nhất: **Đặt -Xmx quá sát memory limit của container**.
+Ví dụ: Container limit 2GB, bạn đặt {{-Xmx2G}}. Khi app chạy, Heap chiếm 2GB, cộng thêm 500MB cho Metaspace, Stack và Netty -> Tổng cộng 2.5GB. Kernel thấy vượt 2GB limit -> OOM Killer "bắn" ngay.
+
+### Trả lời mẫu khi phỏng vấn
+"OOME là do JVM ném ra khi đầy Heap, mình xử lý bằng cách phân tích Heap Dump. OOM Killer là do OS thực hiện khi RAM máy hoặc limit của container bị vượt quá, process bị giết bằng SIGKILL nên exit code là 137 và log app thường trống rỗng. Mình chẩn đoán bằng cách check lệnh {{dmesg}} trên host để tìm dòng 'Killed process'. Cách phòng tránh là luôn để một khoảng trống (buffer) khoảng 25-30% giữa Xmx và limit của container cho các thành phần bộ nhớ native."
+
+ > Senior tip: Để app Java có cơ hội ghi log trước khi bị OS giết, hãy dùng flag **{{-XX:+ExitOnOutOfMemoryError}}**. Nó ép JVM thoát ngay khi gặp OOME nội bộ. Ngoài ra, hãy cấu hình **{{-XX:+HeapDumpOnOutOfMemoryError}}** để tự động sinh dump. Nếu process bị chết mà không có dump file -> Chắc chắn 100% là do OOM Killer.`,
+    follow: [
+      'Tại sao Kubernetes đôi khi giết Pod (OOMKilled) dù Heap Usage vẫn còn thấp?',
+      'Exit code 137 khác gì với exit code 143 trong Kubernetes?'
+    ],
+    tags: ['OOM Killer', 'OOME', 'Linux', 'Memory', 'Kubernetes', 'dmesg']
+  },
+  {
+    id: 'osnet-029',
+    topic: 'osnet',
+    level: 'lead',
+    q: 'Cgroups v2 là gì? Giải thích hiện tượng CPU Throttling khiến p99 latency tăng vọt dù CPU Usage trung bình vẫn thấp, và tầm quan trọng của "Container Awareness" trong các bản JDK mới.',
+    a: `**Tóm tắt:** **Cgroups (Control Groups)** là cơ chế của Linux để giới hạn tài nguyên (CPU, RAM) cho process/container. Cgroups v2 là bản cải tiến thống nhất hệ thống file cấu hình. **CPU Throttling** xảy ra khi container dùng hết quota CPU cho phép trong một chu kỳ (thường 100ms) và bị OS "treo" lại cho tới chu kỳ sau. JDK mới (10+, 11.0.16+, 17+) đã có **Container Awareness**, giúp JVM đọc đúng giới hạn CPU/RAM từ cgroup để tự cấu hình số thread pool và heap, thay vì đọc nhầm thông số của máy host.
+
+### Hiểu nhanh
+- **Cgroups** giống như một cái lồng cho process. Bạn quy định "con chim" (Java) chỉ được ăn 0.5 hạt (CPU) mỗi giờ.
+- **Throttling** giống như việc bạn ăn hết 0.5 hạt chỉ trong 10 phút đầu giờ, sau đó bạn bị bịt mồm không cho ăn gì nữa trong 50 phút còn lại. Trong 50 phút đó, bạn không thể trả lời request của khách (Latency tăng). Mặc dù tính trung bình cả giờ bạn vẫn ăn "đúng hạn mức", nhưng khách hàng thấy bạn lúc cực nhanh lúc cực chậm.
+- **Container Awareness** là việc JVM biết mình đang ở trong lồng, nên nó không chuẩn bị đồ đạc quá lớn như khi ở ngoài sân.
+
+### Thuật ngữ
+- **CFS (Completely Fair Scheduler)**: Trình lập lịch CPU của Linux.
+- **CPU Quota**: Lượng thời gian CPU container được dùng trong 1 chu kỳ (ví dụ 50ms trong mỗi 100ms = 0.5 core).
+- **CPU Throttling**: Trạng thái process bị pause do hết quota.
+- **Container Awareness**: Khả năng của JVM đọc thông số từ {{/sys/fs/cgroup/}} thay vì {{/proc/meminfo}}.
+
+### Tại sao p99 tăng vọt?
+Nếu bạn đặt {{resources.limits.cpu: "1"}} nhưng app Java dùng nhiều thread (ví dụ 10 thread).
+1. App nhận 10 request cùng lúc.
+2. 10 thread cùng chạy hết tốc lực trên 10 core thật của máy host.
+3. Chỉ sau 10ms, app đã dùng hết 10ms * 10 = 100ms quota CPU.
+4. OS "treo" toàn bộ app trong 90ms còn lại của chu kỳ.
+5. Request thứ 11 tới phải đợi ít nhất 90ms mới được xử lý.
+6. **Kết quả**: CPU Usage trung bình chỉ là 10% (10ms/100ms), nhưng latency p99 cộng thêm 90ms cực kỳ khó chịu.
+
+### Kiểm tra Throttling
+Trên container, đọc file:
+~~~bash
+cat /sys/fs/cgroup/cpu.stat
+# Nhìn dòng: throttled_time
+~~~
+Nếu {{throttled_time}} tăng liên tục, app của bạn đang bị "bóp nghẹt" CPU.
+
+### Cờ JVM quan trọng
+- **-XshowSettings:system**: Kiểm tra JVM đang thấy bao nhiêu CPU và RAM trong container.
+- **-XX:ActiveProcessorCount=N**: Ép JVM dùng đúng số core bạn muốn (hữu ích khi OS báo sai).
+
+### Trả lời mẫu khi phỏng vấn
+"Cgroups là cơ chế Linux dùng để giới hạn tài nguyên cho container. CPU Throttling là vấn đề cực kỳ phổ biến: khi app dùng hết quota CPU trong một chu kỳ ngắn, nó bị OS pause lại, dẫn tới latency p99 tăng vọt dù CPU usage trung bình vẫn thấp. Các bản JDK mới đã hỗ trợ Container Awareness để tự điều chỉnh theo limit của cgroup. Để xử lý, mình thường kiểm tra metric {{throttled_time}} trong cgroup stat. Nếu bị throttling nặng, mình sẽ tăng CPU limit hoặc dùng flag {{-XX:ActiveProcessorCount}} để giới hạn số thread của JVM cho phù hợp với hạn mức."
+
+ > Senior tip: Nhiều chuyên gia SRE khuyên **không nên đặt CPU limit** cho các service Java nhạy cảm về độ trễ trên K8s (chỉ đặt CPU request). Việc này cho phép app "mượn" CPU nhàn rỗi của node để xử lý burst request mà không bị throttling, giúp p99 cực kỳ ổn định. Tuy nhiên, cần đảm bảo node không bị quá tải tổng thể.`,
+    follow: [
+      'Tại sao đặt CPU request = CPU limit lại được coi là best practice cho service tài chính?',
+      'JDK 8u212 trở về trước gặp vấn đề gì nghiêm trọng khi chạy trên container có limit CPU?'
+    ],
+    tags: ['Cgroups v2', 'CPU Throttling', 'Kubernetes', 'Container Awareness', 'Latency']
+  },
+  {
+    id: 'osnet-030',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Swap là gì và tại sao nó là "nụ hôn tử thần" đối với Garbage Collection (GC) trong Java? Làm sao để phát hiện hệ thống đang bị tráo đổi bộ nhớ qua lệnh {{vmstat}}?',
+    a: `**Tóm tắt:** **Swap** là cơ chế của OS dùng một phần ổ đĩa làm "RAM ảo" khi RAM vật lý đã đầy. Đối với Java, Swap là thảm họa vì **Garbage Collection (GC)** cần quét qua rất nhiều vùng nhớ để dọn dẹp. Nếu vùng nhớ đó nằm trên Swap (ổ đĩa), GC sẽ chậm đi hàng nghìn lần (từ vài ms lên vài giây/vài phút), dẫn tới **Stop-The-World (STW)** cực dài làm treo toàn bộ ứng dụng. Trên Linux, nên tắt Swap ({{swapoff}}) hoặc đặt {{swappiness}} về mức thấp nhất (1-10) cho các máy chủ chạy Java.
+
+### Hiểu nhanh
+Hãy tưởng tượng RAM là bàn làm việc của bạn, còn Swap là cái kho ở tầng hầm.
+- Bình thường, bạn lấy đồ trên bàn rất nhanh.
+- Khi bàn đầy, OS lén mang một số tập hồ sơ (Page memory) xuống tầng hầm (Swap).
+- GC giống như một nhân viên dọn vệ sinh đến kiểm tra tất cả hồ sơ để bỏ những cái cũ.
+- Mỗi khi nhân viên đó chạm vào một tập hồ sơ ở tầng hầm, anh ta phải đi xuống cầu thang, lấy lên bàn, kiểm tra, rồi lại mang xuống. Thay vì dọn xong trong 5 phút, anh ta mất cả ngày. Trong lúc đó, cả công ty phải đứng yên đợi anh ta dọn xong (STW).
+
+### Tại sao GC và Swap lại xung đột?
+1. **GC quét toàn bộ**: Các thuật toán GC (G1, CMS, ZGC) định kỳ phải duyệt qua các object để tìm object "chết". Việc này chạm vào rất nhiều trang bộ nhớ.
+2. **Page Fault**: Khi GC chạm vào trang nhớ nằm ở Swap, một sự kiện **Page Fault** xảy ra. CPU phải dừng lại để OS nạp trang đó từ đĩa (chậm) vào RAM.
+3. **Hiệu ứng domino**: GC càng chậm -> Request dồn ứ -> Càng tốn RAM cho request mới -> Càng đẩy nhiều dữ liệu vào Swap -> App sụp đổ hoàn toàn.
+
+### Phát hiện bằng vmstat
+Lệnh {{vmstat}} cho cái nhìn tổng quan về hệ thống:
+~~~bash
+vmstat 1
+# Nhìn cột: si (swap-in) và so (swap-out)
+# si/so > 0 nghĩa là hệ thống đang "thở oxy" bằng ổ đĩa.
+~~~
+- **si**: Lượng bộ nhớ được tráo từ đĩa vào RAM mỗi giây.
+- **so**: Lượng bộ nhớ được tráo từ RAM ra đĩa mỗi giây.
+Nếu thấy các số này lớn và tăng liên tục trong lúc app chậm, chắc chắn Swap là thủ phạm.
+
+### Cách xử lý
+1. **Tắt Swap hoàn toàn**: {{swapoff -a}} (Đây là cấu hình chuẩn của các node Kubernetes).
+2. **Chỉnh swappiness**: {{sysctl vm.swappiness=1}} (OS sẽ chỉ dùng swap khi cực kỳ bần cùng).
+3. **Giảm Xmx**: Nếu máy có 8GB RAM, đừng đặt Xmx=8G, hãy đặt Xmx=6G để OS có chỗ thở, tránh phải swap.
+4. **Mlockall**: Có thể dùng cờ JVM để khóa bộ nhớ Java vào RAM không cho swap (ít dùng hơn).
+
+### Trả lời mẫu khi phỏng vấn
+"Swap là dùng ổ đĩa làm RAM dự phòng. Với Java, Swap cực kỳ nguy hiểm vì khi GC chạy, nó quét qua nhiều vùng nhớ; nếu dữ liệu nằm ở Swap, tốc độ truy cập giảm hàng nghìn lần, khiến Stop-The-World kéo dài từ mili giây lên hàng chục giây. App sẽ bị đóng băng hoàn toàn. Mình phát hiện bằng lệnh {{vmstat 1}}, nhìn cột **si/so**. Trên production, mình luôn khuyên tắt swap hoàn toàn hoặc đặt swappiness về mức thấp nhất, đồng thời sizing Xmx hợp lý để process Java luôn nằm trọn trong RAM vật lý."
+
+ > Senior tip: Một triệu chứng "lừa tình" của Swap là **CPU Usage giảm xuống rất thấp** trong khi app vẫn treo. Lý do là CPU đang phải đợi (I/O Wait) để OS nạp dữ liệu từ đĩa vào RAM, nó không làm được việc gì khác nên trông có vẻ đang rảnh rỗi. Đừng thấy CPU thấp mà tưởng app đang ổn!`,
+    follow: [
+      'Tại sao Kubernetes mặc định yêu cầu tắt Swap trên các Node?',
+      'Sự khác biệt giữa Minor GC và Major GC khi xảy ra hiện tượng Swap?'
+    ],
+    tags: ['Swap', 'Garbage Collection', 'Performance', 'Linux', 'vmstat', 'STW']
   }
 );
