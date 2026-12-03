@@ -1,6 +1,6 @@
 # T3349 — Thuật toán: 3 bài Load Balancer (phỏng vấn CTO One Mount)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/algo.js`
 
@@ -24,3 +24,4 @@ Mỗi bài: `prompt` có phần **"### Câu hỏi nên chốt với interviewer"
 ## Nghiệm thu
 `node --check js/data/algo.js`; `node scripts/test-algos.js` (3 bài mới pass; starter không pass); `node scripts/build-light-index.js`; `node scripts/validate.js` → `OK — không có lỗi.` KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
+Reviewed-by: verify-only (code/UI task)

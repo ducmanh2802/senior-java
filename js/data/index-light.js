@@ -3313,6 +3313,9 @@ window.DATA_INDEX = {
     {"id":"algo-166","title":"Two Sum II — Input Array Is Sorted","difficulty":"medium","pattern":"Two Pointers"},
     {"id":"algo-167","title":"Find Pivot Index","difficulty":"easy","pattern":"Prefix Sum"},
     {"id":"algo-168","title":"Flood Fill","difficulty":"easy","pattern":"BFS / DFS"},
+    {"id":"algo-169","title":"Load Balancer: Round Robin + Least Connections (thread-safe)","difficulty":"medium","pattern":"Load Balancing"},
+    {"id":"algo-170","title":"Smooth Weighted Round Robin (thuật toán nginx)","difficulty":"medium","pattern":"Load Balancing"},
+    {"id":"algo-171","title":"Consistent Hashing có virtual node","difficulty":"hard","pattern":"Load Balancing"},
   ],
   lessons: [
     {"id":"lesson-collections-001","track":"collections","order":1,"title":"HashMap từ bên trong: hash, bucket, resize và hợp đồng equals/hashCode","level":"mid","minutes":25},

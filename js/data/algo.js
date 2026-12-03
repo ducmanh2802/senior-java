@@ -18937,6 +18937,553 @@ class Solution {
 }`,
   complexity: 'Time O(m·n), Space O(m·n)',
   follow: ['DFS đệ quy có vấn đề gì với lưới lớn?', 'Nếu cho phép tô theo 8 hướng (bao gồm chéo) thì sửa thế nào?']
+},
+{
+  id: 'algo-169',
+  title: 'Load Balancer: Round Robin + Least Connections (thread-safe)',
+  difficulty: 'medium',
+  pattern: 'Load Balancing',
+  tags: ['load-balancing', 'round-robin', 'least-connections', 'concurrency', 'design'],
+  prompt: `Cho một danh sách máy chủ (server) và yêu cầu thiết kế một bộ **cân bằng tải** (load balancer) đơn giản nhưng **an toàn khi nhiều luồng cùng gọi** (thread-safe). Cân bằng tải là việc chia đều yêu cầu (request) từ người dùng tới nhiều máy chủ để không máy nào bị quá tải — giống như 4 người phục vụ cùng chia khách vào quán ăn thay vì dồn hết cho một người.
+
+### Câu hỏi nên chốt với interviewer
+- Dùng thuật toán nào: round robin (xoay vòng), least connections (ít kết nối nhất), hay có trọng số (weighted)?
+- Có cần bỏ qua máy chủ chết (health check / markDown) không?
+- Có cần sticky session (giữ một người dùng luôn về cùng một máy) không?
+- Có an toàn đa luồng không — nhiều request đến cùng lúc thì xử lý ra sao?
+
+### Ví dụ
+~~~text
+servers = [A, B, C]
+next() -> A
+next() -> B
+next() -> C
+next() -> A      (xoay vòng đều)
+
+markDown(B)      (B đang chết, bị loại)
+next() -> A
+next() -> C
+next() -> A      (tự bỏ qua B)
+
+acquire(A); acquire(A)   // A đang giữ 2 kết nối
+leastConnections() -> B  // B ít kết nối hơn (0)
+~~~
+
+### Ràng buộc
+- {{add(server)}}, {{remove(server)}}, {{markDown(server)}}, {{markUp(server)}}.
+- {{next()}} trả về một server còn sống theo round robin; ném {{IllegalStateException}} khi không còn server nào sống.
+- {{acquire(server)}} / {{release(server)}} để đếm số kết nối đang mở trên mỗi server (phục vụ least connections).
+- {{leastConnections()}} trả về server còn sống có ít kết nối nhất.
+- An toàn khi nhiều luồng gọi {{next()}} đồng thời.`,
+  hints: [
+    'Round robin chỉ cần một con trỏ {{next}} vào danh sách; mỗi lần trả về phần tử tại con trỏ rồi tăng lên (nhớ quay đầu khi hết danh sách).',
+    'Để bỏ qua server chết: khi con trỏ trỏ vào server đang {{down}}, thử vị trí kế tiếp; nếu đã duyệt đủ một vòng mà không ai sống thì ném lỗi.',
+    'Least connections cần một bảng đếm số kết nối; {{acquire}} cộng 1, {{release}} trừ 1; mỗi lần chọn server còn sống có số đếm nhỏ nhất.',
+    'Đa luồng: dùng {{synchronized}} cho mọi hàm đọc/ghi trạng thái chung, hoặc {{ReentrantLock}}. Phép tăng con trỏ và đọc danh sách phải nằm trong cùng một vùng khóa để không hai luồng cùng nhận một server rồi con trỏ bị lệch.'
+  ],
+  solution: `### Ý tưởng
+**Round robin (xoay vòng)** là cách đơn giản nhất: giữ một con trỏ {{next}} trỏ tới vị trí sẽ trả về kế tiếp trong danh sách. Mỗi lần gọi {{next()}} ta lấy server tại vị trí con trỏ, tăng con trỏ (quay về 0 khi vượt cuối), rồi trả về. Khi gặp server đã {{markDown}} (đánh dấu là chết) thì **bỏ qua** và thử vị trí kế tiếp. Nếu duyệt trọn một vòng mà không tìm được server sống thì ném {{IllegalStateException}}.
+
+**Least connections (ít kết nối nhất)** chọn server đang giữ **ít kết nối đang mở nhất**. Mỗi request khi bắt đầu gọi {{acquire(server)}} (tăng bộ đếm lên 1), khi kết thúc gọi {{release(server)}} (giảm 1). Cách này cân bằng tốt hơn round robin khi các request có thời gian xử lý khác nhau: một request nặng giữ kết nối lâu, round robin vẫn chia đều **số lượng** request nhưng least connections chia đều **tải thực tế**.
+
+Để an toàn đa luồng, mọi thao tác đọc/ghi trạng thái dùng {{synchronized}} — một khóa chung, mỗi lúc chỉ một luồng được vào. Cách này đơn giản và đủ đúng cho bài phỏng vấn. Hệ thống thật (nginx, Envoy) dùng kỹ thuật không khóa (atomic / CAS) hoặc per-core sharding để giảm tranh chấp khóa khi lưu lượng rất lớn.
+
+~~~java
+import java.util.*;
+
+class LoadBalancer {
+    private final List<String> servers = new ArrayList<>();
+    private final Set<String> down = new HashSet<>();
+    private final Map<String, Integer> conn = new HashMap<>();
+    private int next = 0;   // con tro round robin
+
+    public synchronized void add(String s) {
+        if (!servers.contains(s)) { servers.add(s); conn.put(s, 0); }
+    }
+    public synchronized void remove(String s) {
+        servers.remove(s); down.remove(s); conn.remove(s);
+        if (servers.isEmpty()) next = 0;
+        else next = Math.floorMod(next, servers.size());
+    }
+    public synchronized void markDown(String s) { down.add(s); }
+    public synchronized void markUp(String s)   { down.remove(s); }
+
+    // Round robin: di chuyen con tro, bo qua server chet
+    public synchronized String next() {
+        int n = servers.size();
+        for (int i = 0; i < n; i++) {
+            int idx = Math.floorMod(next, n);
+            next = idx + 1;                 // tien con tro truoc khi kiem tra
+            String s = servers.get(idx);
+            if (!down.contains(s)) return s;
+        }
+        throw new IllegalStateException("no server available");
+    }
+
+    // Least connections: chon server it ket noi nhat con song
+    public synchronized String leastConnections() {
+        String best = null;
+        int bestCount = Integer.MAX_VALUE;
+        for (String s : servers) {
+            if (down.contains(s)) continue;
+            int c = conn.getOrDefault(s, 0);
+            if (c < bestCount) { bestCount = c; best = s; }
+        }
+        if (best == null) throw new IllegalStateException("no server available");
+        return best;
+    }
+    public synchronized void acquire(String s) { conn.merge(s, 1, Integer::sum); }
+    public synchronized void release(String s) {
+        conn.merge(s, -1, Integer::sum);
+        if (conn.get(s) < 0) conn.put(s, 0);   // khong bao gio am
+    }
+}
+~~~
+
+Chạy tay với {{servers = [A, B, C]}}:
+~~~text
+next() -> A (next=1)   next() -> B (next=2)   next() -> C (next=3)
+markDown(B)
+next() -> A (next=1)   next() -> C (bo qua B, next=3)   next() -> A ...
+~~~
+
+### So sánh các chiến lược cân bằng tải
+| Chiến lược | Cách chia | Khi nào dùng |
+|---|---|---|
+| Round robin | Xoay vòng tuần tự | Request đều nhau, máy chủ đồng nhất |
+| Weighted RR | Xoay vòng theo trọng số | Máy chủ khác cấu hình (mạnh/yếu) |
+| Least connections | Chọn máy ít kết nối nhất | Request dài ngắn khác nhau |
+| Random two-choices | Chọn 2 máy ngẫu nhiên, lấy máy ít tải hơn | Rất nhiều máy, cần O(1) và phân bố tốt |
+| IP hash | Băm IP người dùng về một máy | Cần sticky session |
+| Consistent hash | Vòng băm + máy ảo | Thêm/bớt máy mà ít xáo trộn |
+
+### Lưu ý khi phỏng vấn
+- {{floorMod}} thay cho {{%}} để con trỏ luôn không âm và tự quay đầu khi vượt kích thước danh sách.
+- {{next()}} phải tăng con trỏ **trước** khi kiểm tra down, nếu không khi gặp server chết sẽ lặp lại vô hạn ở vị trí đó.
+- Có nhiều đáp án đúng cho "server nào được chọn khi least connections hòa" — interviewer quan tâm cách xử lý hòa (ở đây chọn máy xuất hiện trước) hơn là giá trị cụ thể.
+- Nếu cần sticky session, kết hợp round robin với băm (ví dụ băm session id rồi chọn theo vòng) — không dùng round robin thuần.
+
+> Senior tip: Đây chính là mô hình của Spring Cloud LoadBalancer (thay Ribbon cũ) và của nginx upstream. Trong phỏng vấn Senior, hãy nói rõ: "round robin chia đều số request, least connections chia đều tải thực, còn hệ thống thật cần thêm health check chủ động (chủ động ping) và bị động (bỏ máy khi timeout) — em dùng synchronized cho bản phỏng vấn, còn production dùng cấu trúc không khóa để chịu lưu lượng lớn".`,
+  starter: "class LoadBalancer {\n    public void add(String server) { throw new UnsupportedOperationException(\"TODO\"); }\n    public void remove(String server) { throw new UnsupportedOperationException(\"TODO\"); }\n    public void markDown(String server) { throw new UnsupportedOperationException(\"TODO\"); }\n    public void markUp(String server) { throw new UnsupportedOperationException(\"TODO\"); }\n    public String next() { throw new UnsupportedOperationException(\"TODO\"); }\n    public String leastConnections() { throw new UnsupportedOperationException(\"TODO\"); }\n    public void acquire(String server) { throw new UnsupportedOperationException(\"TODO\"); }\n    public void release(String server) { throw new UnsupportedOperationException(\"TODO\"); }\n}",
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void runSteps(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": threw " + t); }
+    }
+    static void runThrows(String name, Runnable r) {
+        total++;
+        try { r.run(); System.out.println("FAIL " + name + ": expected exception but none"); }
+        catch (Throwable t) { passed++; System.out.println("PASS " + name); }
+    }
+    static void eq(String what, Object expected, Object actual) {
+        if (!Objects.deepEquals(expected, actual))
+            throw new AssertionError(what + " expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        runSteps("round robin order", () -> {
+            LoadBalancer lb = new LoadBalancer();
+            lb.add("A"); lb.add("B"); lb.add("C");
+            eq("1", "A", lb.next());
+            eq("2", "B", lb.next());
+            eq("3", "C", lb.next());
+            eq("4", "A", lb.next());
+            eq("5", "B", lb.next());
+            eq("6", "C", lb.next());
+        });
+        runSteps("skip down", () -> {
+            LoadBalancer lb = new LoadBalancer();
+            lb.add("A"); lb.add("B"); lb.add("C");
+            lb.markDown("B");
+            eq("1", "A", lb.next());
+            eq("2", "C", lb.next());
+            eq("3", "A", lb.next());
+            eq("4", "C", lb.next());
+            lb.markUp("B");
+            eq("5", "A", lb.next());
+            eq("6", "B", lb.next());
+        });
+        runThrows("throws when none alive", () -> {
+            LoadBalancer lb = new LoadBalancer();
+            lb.add("A");
+            lb.markDown("A");
+            lb.next();
+        });
+        runSteps("least connections", () -> {
+            LoadBalancer lb = new LoadBalancer();
+            lb.add("A"); lb.add("B");
+            eq("idle", "A", lb.leastConnections());
+            lb.acquire("A");
+            eq("after acquire A", "B", lb.leastConnections());
+            lb.acquire("B");
+            eq("tie picks A", "A", lb.leastConnections());
+            lb.release("A");
+            eq("after release A", "A", lb.leastConnections());
+        });
+        runSteps("remove shrinks ring", () -> {
+            LoadBalancer lb = new LoadBalancer();
+            lb.add("A"); lb.add("B"); lb.add("C");
+            lb.remove("B");
+            eq("1", "A", lb.next());
+            eq("2", "C", lb.next());
+            eq("3", "A", lb.next());
+        });
+        runSteps("concurrent next", () -> {
+            final LoadBalancer lb = new LoadBalancer();
+            lb.add("A"); lb.add("B"); lb.add("C");
+            final int threads = 8, per = 1000;
+            ExecutorService pool = Executors.newFixedThreadPool(threads);
+            CountDownLatch ready = new CountDownLatch(threads);
+            CountDownLatch go = new CountDownLatch(1);
+            AtomicInteger ok = new AtomicInteger();
+            for (int t = 0; t < threads; t++) {
+                pool.submit(() -> {
+                    ready.countDown();
+                    try { go.await(); } catch (InterruptedException e) { return; }
+                    for (int i = 0; i < per; i++) {
+                        String s = lb.next();
+                        if (s.equals("A") || s.equals("B") || s.equals("C")) ok.incrementAndGet();
+                    }
+                });
+            }
+            try {
+                ready.await();
+                go.countDown();
+                pool.shutdown();
+                if (!pool.awaitTermination(30, TimeUnit.SECONDS)) throw new AssertionError("timeout");
+            } catch (InterruptedException e) { throw new RuntimeException(e); }
+            eq("total served", threads * per, ok.get());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  complexity: 'Time O(n) cho next()/leastConnections(), Space O(n)',
+  follow: ['Nếu thêm trọng số cho mỗi server thì next() phải sửa thế nào?', 'Sticky session và least connections có mâu thuẫn nhau không, vì sao?', 'Health check chủ động khác bị động ra sao trong thực tế?']
+},
+{
+  id: 'algo-170',
+  title: 'Smooth Weighted Round Robin (thuật toán nginx)',
+  difficulty: 'medium',
+  pattern: 'Load Balancing',
+  tags: ['load-balancing', 'weighted-round-robin', 'smooth', 'nginx', 'design'],
+  prompt: `Cho {{n}} máy chủ, mỗi máy có một **trọng số** (weight) nguyên dương thể hiện sức mạnh — ví dụ máy cấu hình mạnh gấp 5 lần máy yếu thì đặt trọng số 5. Hãy thiết kế bộ cân bằng tải **smooth weighted round robin** (xoay vòng có trọng số, "mượt") — thuật toán nginx dùng — để chia request **đúng theo tỉ lệ trọng số** nhưng **không dồn cục** (không trả về cùng một máy nhiều lần liên tiếp).
+
+### Câu hỏi nên chốt với interviewer
+- Trọng số có cố định không, có cần đổi được lúc chạy không?
+- Đầu ra cần "mượt" (không dồn cục) hay chỉ cần đúng tỉ lệ là đủ?
+- Có cần sticky session không?
+- Có cần an toàn đa luồng không?
+
+### Ví dụ
+~~~text
+weights = [5, 1, 1]   (A=5, B=1, C=1)
+next() -> A
+next() -> A
+next() -> B
+next() -> A
+next() -> C
+next() -> A
+next() -> A
+Sau 7 lượt: A=5, B=1, C=1  (đúng tỉ lệ, KHÔNG có "A A A A A B C")
+~~~
+
+### Ràng buộc
+- Constructor {{SmoothWeightedRoundRobin(int[] weights)}}.
+- {{next()}} trả về **chỉ số** máy chủ (0-based) được chọn.
+- {{weights[i] >= 1}}, tổng trọng số là {{sum}}.
+- Kết quả phải đúng tỉ lệ trọng số và "mượt" (không dồn cục).`,
+  hints: [
+    'Cách "dồn cục" (naive): với trọng số [5,1,1] thì in ra A A A A A B C — đúng tỉ lệ nhưng xấu. Ta cần cách rải đều hơn.',
+    'Thuật toán nginx: mỗi máy có "trọng số hiện tại" {{current}} khởi tạo 0. Mỗi lượt, cộng {{weight}} vào {{current}} của mọi máy, rồi chọn máy có {{current}} lớn nhất.',
+    'Sau khi chọn máy {{best}}, trừ tổng trọng số {{sum}} khỏi {{current[best]}} để "hạ" nó xuống, giúp các máy khác có cơ hội ở lượt sau.',
+    'Khi có máy trùng {{current}} (hòa), chọn máy có chỉ số nhỏ hơn (duyệt từ 0) để kết quả xác định.'
+  ],
+  solution: `### Ý tưởng
+Cách làm "dồn cục" là với trọng số {{[5,1,1]}} in ra {{A A A A A B C}} — đúng tỉ lệ nhưng một máy bị chọn 5 lần liên tiếp, dễ gây nghẽn. **Smooth weighted round robin** của nginx rải đều hơn bằng cách dùng thêm một "trọng số hiện tại" {{current}} cho mỗi máy:
+
+1. Khởi tạo {{current[i] = 0}} cho mọi máy.
+2. Mỗi lượt {{next()}}: cộng {{weight[i]}} vào {{current[i]}} của **tất cả** máy.
+3. Chọn máy {{best}} có {{current}} **lớn nhất** (hòa thì chọn chỉ số nhỏ hơn).
+4. Trừ {{sum}} (tổng trọng số) khỏi {{current[best]}}.
+5. Trả về {{best}}.
+
+Vì máy được chọn bị trừ đi một lượng lớn ({{sum}}), lượt sau nó thường tụt xuống, nhường chỗ cho máy khác — nhờ đó chuỗi đầu ra "mượt". Sau đúng {{sum}} lượt, mỗi máy được chọn đúng {{weight[i]}} lần, nên tỉ lệ tổng thể vẫn chính xác.
+
+~~~java
+class SmoothWeightedRoundRobin {
+    private final int[] weight;   // trong so (effective weight)
+    private final int[] current;  // trong so hien tai
+    private final int total;
+
+    public SmoothWeightedRoundRobin(int[] weights) {
+        this.weight = weights.clone();
+        this.current = new int[weights.length];
+        int t = 0;
+        for (int w : weights) t += w;
+        this.total = t;
+    }
+
+    public int next() {
+        int best = 0;
+        for (int i = 0; i < weight.length; i++) {
+            current[i] += weight[i];                   // cong trong so
+            if (current[i] > current[best]) best = i;   // tim max, hoa thi uu tien chi so nho
+        }
+        current[best] -= total;                        // ha may duoc chon xuong
+        return best;
+    }
+}
+~~~
+
+Chạy tay {{weights = [5,1,1]}} ({{total = 7}}):
+~~~text
+start current=[0,0,0]
+1: [5,1,1] max=0(A) -> current[0]-=7 => [-2,1,1]  => A
+2: [3,2,2] max=0(A) -> [-4,2,2]                  => A
+3: [1,3,3] max=1(B) -> [1,-4,3]                  => B
+4: [6,-3,4] max=0(A) -> [-1,-3,4]                => A
+5: [4,-2,5] max=2(C) -> [4,-2,-2]                => C
+6: [9,-1,-1] max=0(A) -> [2,-1,-1]               => A
+7: [7,0,0] max=0(A) -> [0,0,0]                   => A
+=> A A B A C A A  (sau 7 luot current ve [0,0,0])
+~~~
+
+### So sánh với các cách chia khác
+| Cách chia | Tỉ lệ | Có mượt không | Nhược điểm |
+|---|---|---|---|
+| Naive weighted | Đúng | Không (dồn cục) | Một máy bị chọn liên tiếp |
+| Smooth weighted RR | Đúng | Có | Cần mảng {{current}} |
+| Random weighted | Xấp xỉ | Tùy | Không chính xác từng chu kỳ |
+| Least connections | Theo tải | Có | Không theo trọng số cấu hình |
+
+### Lưu ý khi phỏng vấn
+- Đây là thuật toán "smooth" — nhấn mạnh sự khác biệt với cách dồn cục; đó là lý do nginx dùng nó.
+- {{current}} có thể âm (sau khi trừ {{total}}); không dùng kiểu không dấu (unsigned) sẽ sai.
+- Hòa ({{current}} bằng nhau) phải được xử lý xác định (chọn chỉ số nhỏ) để test ổn định.
+- Nếu trọng số đổi lúc chạy, phải cập nhật cả {{weight}} và {{total}}; bản phỏng vấn giả định cố định.
+
+> Senior tip: Thuật toán này là "vũ khí" khi máy chủ không đồng đều (máy 16 core vs máy 4 core). Envoy và Spring Cloud LoadBalancer (bản mới) đều hỗ trợ weighted round robin; nginx dùng đúng smooth WRR cho upstream. Khi trả lời, hãy nói: "em dùng current weight cộng dồn rồi trừ tổng, nhờ đó vừa đúng tỉ lệ vừa không dồn cục — giống nginx".`,
+  starter: "class SmoothWeightedRoundRobin {\n    public SmoothWeightedRoundRobin(int[] weights) { throw new UnsupportedOperationException(\"TODO\"); }\n    public int next() { throw new UnsupportedOperationException(\"TODO\"); }\n}",
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void runSteps(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": threw " + t); }
+    }
+    static void eq(String what, Object expected, Object actual) {
+        if (!Objects.deepEquals(expected, actual))
+            throw new AssertionError(what + " expected " + Arrays.toString((int[]) expected)
+                + " got " + (actual instanceof int[] ? Arrays.toString((int[]) actual) : String.valueOf(actual)));
+    }
+    public static void main(String[] args) {
+        runSteps("exact sequence 5,1,1", () -> {
+            SmoothWeightedRoundRobin r = new SmoothWeightedRoundRobin(new int[]{5, 1, 1});
+            int[] got = new int[7];
+            for (int i = 0; i < 7; i++) got[i] = r.next();
+            eq("seq", new int[]{0, 0, 1, 0, 2, 0, 0}, got);
+        });
+        runSteps("ratio after 7000", () -> {
+            SmoothWeightedRoundRobin r = new SmoothWeightedRoundRobin(new int[]{5, 1, 1});
+            int[] c = new int[3];
+            for (int i = 0; i < 7000; i++) c[r.next()]++;
+            eq("A", 5000, c[0]);
+            eq("B", 1000, c[1]);
+            eq("C", 1000, c[2]);
+        });
+        runSteps("alternate 1,1", () -> {
+            SmoothWeightedRoundRobin r = new SmoothWeightedRoundRobin(new int[]{1, 1});
+            for (int i = 0; i < 6; i++) eq("alt" + i, i % 2, r.next());
+        });
+        runSteps("single server", () -> {
+            SmoothWeightedRoundRobin r = new SmoothWeightedRoundRobin(new int[]{4});
+            for (int i = 0; i < 5; i++) eq("s" + i, 0, r.next());
+        });
+        runSteps("weights 1,2,3 ratio", () -> {
+            SmoothWeightedRoundRobin r = new SmoothWeightedRoundRobin(new int[]{1, 2, 3});
+            int[] c = new int[3];
+            for (int i = 0; i < 6000; i++) c[r.next()]++;
+            eq("A", 1000, c[0]);
+            eq("B", 2000, c[1]);
+            eq("C", 3000, c[2]);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  complexity: 'Time O(n) moi next(), Space O(n)',
+  follow: ['Nếu trọng số thay đổi lúc chạy thì phải cập nhật những gì?', 'Random weighted khác smooth WRR ở điểm nào, khi nào chấp nhận random?', 'Làm sao mở rộng sang có cả health check (bỏ máy chết) mà vẫn giữ tỉ lệ?']
+},
+{
+  id: 'algo-171',
+  title: 'Consistent Hashing có virtual node',
+  difficulty: 'hard',
+  pattern: 'Load Balancing',
+  tags: ['load-balancing', 'consistent-hashing', 'virtual-node', 'distributed', 'design'],
+  prompt: `Cho một cụm máy chủ và nhiều **key** (ví dụ {{user:123}}, {{session:abc}}). Hãy thiết kế **consistent hashing** (băm nhất quán) có **virtual node** (máy chủ ảo) để ánh xạ key về máy chủ sao cho khi **thêm hoặc bớt một máy chủ**, chỉ một phần nhỏ key bị đổi chỗ — thay vì gần như toàn bộ như cách băm thông thường {{hash(key) % n}}.
+
+### Câu hỏi nên chốt với interviewer
+- Dùng hàm băm nào? (phải xác định — deterministic, không dùng random)
+- Có dùng virtual node không, mỗi máy bao nhiêu?
+- Khi một máy chết thì key của nó đi đâu?
+- Độ lệch phân bố (skew) giữa các máy có chấp nhận được không?
+
+### Ví dụ
+~~~text
+ring: 4 may chu, moi may 100 virtual node
+getNode("user:1") -> node2   (luon on dinh qua cac lan goi)
+removeNode("node0")
+getNode("user:1") -> node2   (khong doi, vi key nay khong thuoc node0)
+Chi ~25% key (cua node0) doi sang may ke tiep, 75% giu nguyen
+~~~
+
+### Ràng buộc
+- Constructor {{ConsistentHash(int replicas)}}.
+- {{addNode(String)}}, {{removeNode(String)}}, {{getNode(String key)}}.
+- Hàm băm **xác định** (deterministic) — tự viết (ví dụ FNV-1a), không dùng {{String.hashCode}} thuần.
+- {{getNode}} trả về tên node; nếu ring rỗng trả về {{null}}.`,
+  hints: [
+    'Ý tưởng vòng băm: băm mỗi máy chủ (kèm số hiệu ảo) ra một điểm trên "vòng tròn" (dùng {{TreeMap}} để tra cứu nhanh).',
+    'Để tìm máy cho một key: băm key ra điểm {{h}}, tìm điểm ảo **lớn nhất mà >= h** ({{ceilingEntry}}); nếu không có thì quay về điểm đầu tiên của ring.',
+    'Virtual node: mỗi máy thật được tạo thành nhiều điểm ảo ({{replicas}} lần, băm {{node + "#" + i}}) để phân bố đều hơn, tránh lệch.',
+    'Khi xoá một máy, chỉ các điểm ảo của máy đó biến mất; key của chúng tự động rơi sang điểm ảo kế tiếp — các key khác không đổi.'
+  ],
+  solution: `### Ý tưởng
+**Vấn đề của băm thông thường** {{hash(key) % n}}: khi thêm/bớt một máy ({{n}} đổi), gần như **mọi** key đều đổi máy chủ → toàn bộ cache bị "đổ", database bị dồn truy vấn. **Consistent hashing** giải quyết bằng "vòng băm" (hash ring):
+
+1. Băm mỗi máy chủ thành một điểm trên vòng tròn (giá trị 0..2^64). Dùng {{TreeMap<Long, String>}} để lưu điểm → tên máy.
+2. Băm key thành điểm {{h}}, tìm điểm ảo có băm **lớn nhất mà vẫn >= h** ({{ceilingEntry}}). Nếu không có (key rơi sau điểm cuối) thì quay về điểm **đầu tiên** của ring (tính vòng tròn).
+3. **Virtual node**: mỗi máy thật tạo {{replicas}} điểm ảo bằng cách băm {{node + "#" + i}}. Nhiều điểm ảo làm phân bố key đều hơn (giảm lệch), và khi một máy chết chỉ ~1/n key bị dời.
+
+**Vì sao chỉ một phần nhỏ key đổi chỗ?** Khi xoá máy {{node0}}, chỉ các điểm ảo của {{node0}} biến mất; key từng trỏ tới chúng sẽ trỏ sang điểm ảo kế tiếp. Key trỏ tới máy khác **không đổi**. Nhờ vậy tỉ lệ key di chuyển ≈ 1/n (với 4 máy ≈ 25%), không phải toàn bộ.
+
+Hàm băm phải **xác định** (cùng input luôn cùng output, qua mọi lần chạy và mọi JVM). Ở đây dùng **FNV-1a** — một hàm băm chuỗi phổ biến, dễ viết, phân bố tốt — thay cho {{String.hashCode}} (cũng xác định nhưng phân bố kém hơn và dễ bị "hash flood").
+
+~~~java
+import java.util.*;
+
+class ConsistentHash {
+    private final int replicas;
+    private final TreeMap<Long, String> ring = new TreeMap<>();
+
+    public ConsistentHash(int replicas) {
+        this.replicas = replicas;
+    }
+
+    // FNV-1a 64-bit + finalizer (Murmur3 fmix64): ham bam xac dinh, phan bo deu
+    private static long hash(String s) {
+        long h = 0xcbf29ce484222325L;
+        for (int i = 0; i < s.length(); i++) {
+            h ^= (s.charAt(i) & 0xff);
+            h *= 0x100000001b3L;
+        }
+        h ^= (h >>> 33); h *= 0xff51afd7ed558ccdL;   // tron bit (avalanche)
+        h ^= (h >>> 33); h *= 0xc4ceb9fe1a85ec53L;
+        h ^= (h >>> 33);
+        return h & Long.MAX_VALUE;   // luon duong
+    }
+
+    private void put(String node, boolean add) {
+        for (int i = 0; i < replicas; i++) {
+            long h = hash(node + "#" + i);
+            if (add) ring.put(h, node);
+            else ring.remove(h);
+        }
+    }
+    public void addNode(String node)    { put(node, true); }
+    public void removeNode(String node) { put(node, false); }
+
+    public String getNode(String key) {
+        if (ring.isEmpty()) return null;
+        Map.Entry<Long, String> e = ring.ceilingEntry(hash(key));
+        if (e == null) e = ring.firstEntry();   // vong lai dau ring
+        return e.getValue();
+    }
+}
+~~~
+
+Minh hoạ vòng băm (mỗi máy 1 điểm ảo cho gọn):
+~~~text
+ring:  0 ... [node0@10] ... [node1@50] ... [node2@90] ... 2^64
+key h=60 -> di sang phai gap node2@90  => node2
+key h=95 -> vuot qua cuoi, quay ve dau => node0
+remove node0 -> key h=95 gio gap node1@50 => node1 (chi key cua node0 doi)
+~~~
+
+### So sánh các cách ánh xạ key → máy
+| Cách | Khi thêm/bớt máy | Phân bố | Ghi chú |
+|---|---|---|---|
+| {{hash % n}} | Đổi gần hết key | Tốt | Đơn giản nhưng xáo trộn lớn |
+| Consistent hash (ít ảo) | Chỉ key của máy đó đổi | Lệch nhiều | Cần nhiều virtual node |
+| Consistent hash (nhiều ảo) | Chỉ key của máy đó đổi | Đều | Chuẩn production (100–200 ảo/máy) |
+| Rendezvous (HRW) | Chỉ key của máy đó đổi | Đều | O(n) mỗi lookup, không cần ring |
+
+### Lưu ý khi phỏng vấn
+- {{ceilingEntry}} trả về entry có khóa >=; nếu null (key lớn hơn mọi điểm) phải quay về {{firstEntry}} — đây là chỗ hay quên.
+- Số virtual node là bài toán đánh đổi: nhiều ảo → phân bố đều hơn nhưng tốn bộ nhớ và thời gian thêm/xoá.
+- Hàm băm phải xác định; nếu dùng random thì mỗi lần chạy key lại về máy khác → sai hoàn toàn.
+- Nên nói rõ độ lệch: với 100 ảo/máy, tỉ lệ chênh giữa máy nhiều nhất và ít nhất thường dưới 2 lần.
+
+> Senior tip: Consistent hashing là nền tảng của sharding trong DynamoDB, Cassandra, và partitioner của Kafka (một biến thể). Khi thêm/xoá node mà không muốn "đổ cache" hàng loạt, đây là câu trả lời chuẩn. Hãy nói với interviewer: "em dùng TreeMap + ceilingEntry, mỗi máy 100 virtual node, hàm băm FNV-1a xác định; xoá một máy chỉ ~1/n key dời chỗ".`,
+  starter: "class ConsistentHash {\n    public ConsistentHash(int replicas) { throw new UnsupportedOperationException(\"TODO\"); }\n    public void addNode(String node) { throw new UnsupportedOperationException(\"TODO\"); }\n    public void removeNode(String node) { throw new UnsupportedOperationException(\"TODO\"); }\n    public String getNode(String key) { throw new UnsupportedOperationException(\"TODO\"); }\n}",
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void runSteps(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": threw " + t); }
+    }
+    static void eq(String what, Object expected, Object actual) {
+        if (!Objects.deepEquals(expected, actual))
+            throw new AssertionError(what + " expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        runSteps("stable mapping", () -> {
+            ConsistentHash ch = new ConsistentHash(100);
+            ch.addNode("node0"); ch.addNode("node1"); ch.addNode("node2"); ch.addNode("node3");
+            String first = ch.getNode("user:123");
+            for (int i = 0; i < 50; i++) eq("stable", first, ch.getNode("user:123"));
+        });
+        runSteps("minimal disruption", () -> {
+            ConsistentHash ch = new ConsistentHash(100);
+            String[] nodes = {"node0", "node1", "node2", "node3"};
+            for (String n : nodes) ch.addNode(n);
+            int N = 2000;
+            String[] before = new String[N];
+            for (int i = 0; i < N; i++) before[i] = ch.getNode("key:" + i);
+            ch.removeNode("node0");
+            int moved = 0;
+            for (int i = 0; i < N; i++) {
+                String after = ch.getNode("key:" + i);
+                if (!after.equals(before[i])) {
+                    moved++;
+                    eq("moved key was on node0", "node0", before[i]);
+                }
+            }
+            double ratio = (double) moved / N;
+            if (ratio >= 0.40) throw new AssertionError("moved ratio too high: " + ratio);
+        });
+        runSteps("distribution skew", () -> {
+            ConsistentHash ch = new ConsistentHash(100);
+            String[] nodes = {"node0", "node1", "node2", "node3"};
+            for (String n : nodes) ch.addNode(n);
+            int N = 8000;
+            Map<String, Integer> cnt = new LinkedHashMap<>();
+            for (String n : nodes) cnt.put(n, 0);
+            for (int i = 0; i < N; i++) cnt.merge(ch.getNode("k" + i), 1, Integer::sum);
+            int max = Collections.max(cnt.values());
+            int min = Collections.min(cnt.values());
+            if (max > 2 * min) throw new AssertionError("skew too high max=" + max + " min=" + min);
+        });
+        runSteps("empty ring null", () -> {
+            ConsistentHash ch = new ConsistentHash(10);
+            eq("null", null, ch.getNode("x"));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  complexity: 'getNode O(log(replicas*n)), addNode/removeNode O(replicas log(replicas*n))',
+  follow: ['Rendezvous hashing (HRW) so với consistent hash ring khác nhau ra sao?', 'Nếu muốn key của một máy chết được nhân bản sang nhiều máy (replication) thì làm thế nào?', 'Làm sao xử lý máy mới vào không "hút" quá nhiều key của máy đang tải cao?']
 }
 );
 })();
