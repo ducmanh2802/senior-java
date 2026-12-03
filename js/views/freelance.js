@@ -144,6 +144,13 @@
   const mdInline = src => App.md(String(src || '')).replace(/^<p>/, '').replace(/<\/p>$/, '');
   const safeUrl = u => (/^https:\/\//.test(u || '') ? u : '#');
 
+  // Thanh tab chung cho gia đình "Freelance" (T3342, .view-tabs trong base.css): link route thuần.
+  const FREELANCE_TABS = [['upwork', 'nav.upwork'], ['freelance', 'nav.freelance']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
+
   function overviewHeader() {
     const f = S(), ws = weeks(), cw = currentWeek(), done = ws.filter(w => isWeekDone(w.id)).length;
     const total = totalTasks(), doneT = doneTasks();
@@ -240,8 +247,9 @@
   // ---------- render ----------
   function render() {
     if (!rootEl) return;
-    if (!weeks().length) { rootEl.innerHTML = '<p class="empty">' + t('noData') + '</p>'; return; }
-    rootEl.innerHTML = '<div class="page-head"><div><h1>' + t('heading') + '</h1><p>' + t('sub') + '</p></div></div>' +
+    if (!weeks().length) { rootEl.innerHTML = viewTabsHtml('nav.freelanceAll', FREELANCE_TABS, 'freelance') + '<p class="empty">' + t('noData') + '</p>'; return; }
+    rootEl.innerHTML = viewTabsHtml('nav.freelanceAll', FREELANCE_TABS, 'freelance') +
+      '<div class="page-head"><div><h1>' + t('heading') + '</h1><p>' + t('sub') + '</p></div></div>' +
       overviewHeader() + tzBox() + '<section class="card freelance-plan-card"><h2>' + t('progress') + '</h2>' + planHtml() + '</section>' +
       jobReqHtml() + screeningHtml();
   }

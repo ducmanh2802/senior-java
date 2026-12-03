@@ -1,6 +1,6 @@
 # T3342 — Thanh tab chung cho #/freelance (menu đã gộp)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/freelance.js`
 
@@ -16,3 +16,8 @@ Menu vừa gộp (T3328): các route cùng "gia đình" hiển thị chung một
 Xong: `Status: DONE` + Notes.
 
 ## Notes
+- Đã thêm `FREELANCE_TABS = [['upwork','nav.upwork'],['freelance','nav.freelance']]` + `viewTabsHtml(ariaKey, tabs, cur)` (bản sao nhỏ theo mẫu labs.js/bugs.js) vào `js/views/freelance.js`, chèn `viewTabsHtml('nav.freelanceAll', FREELANCE_TABS, 'freelance')` ở đầu cả 2 nhánh render (data rỗng + render chính).
+- `aria-label` dùng key nhóm `nav.freelanceAll` ('🚀 Freelance' / '🚀 Freelance') — có sẵn trong i18n.js. Các key `nav.upwork`, `nav.freelance` đều có sẵn; không sửa i18n.js.
+- Nghiệm thu: `node --check js/views/freelance.js` OK; script tạm với browser-shim render `[]` → HTML có `class="view-tabs"`, tab `freelance` có `aria-current="page"`, tab `upwork` có mặt; đã xoá script tạm.
+- `node scripts/validate.js`: file của task (freelance.js) không có lỗi. Validate vẫn báo LỖI ở các file KHÁC không thuộc task này (lessons-testing.js, lessons-devops.js, lessons-autotest.js — lỗi cú pháp `~~~flow`). Theo luật 3, không tự sửa file ngoài quyền sở hữu; đề xuất integrator/task nội dung liên quan kiểm lại các sơ đồ flow đó.
+Reviewed-by: verify-only (code/UI task)
