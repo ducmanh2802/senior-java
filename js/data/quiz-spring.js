@@ -2,7 +2,7 @@
 (window.QUIZ = window.QUIZ || []).push(
 {
   id: 'qz-spring-007',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Method sau được gọi từ một bean khác (đi qua proxy). File không tồn tại nên {{Files.readAllBytes}} ném {{IOException}} sau khi {{orderRepo.save}} đã chạy. Kết quả với dữ liệu đã save là gì?
 ~~~java
 @Transactional
@@ -40,7 +40,7 @@ public void importOrder(Path file) throws IOException { ... }
 },
 {
   id: 'qz-spring-008',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: `{{OrderService.place()}} có {{@Transactional}} và gọi {{auditService.log()}} (bean khác, cũng {{@Transactional}} với propagation mặc định REQUIRED). {{log()}} ném {{RuntimeException}}, {{place()}} bắt exception đó bằng try/catch rồi return bình thường. Điều gì xảy ra?`,
   options: [
     'Chỉ phần audit bị rollback, phần order vẫn được commit bình thường',
@@ -69,7 +69,7 @@ place() catch -> return -> commit() -> thấy rollback-only -> rollback + Unexpe
 },
 {
   id: 'qz-spring-009',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   multi: true,
   q: 'Phát biểu nào về method {{@PostConstruct}} của một singleton bean là đúng? (Chọn 2)',
   options: [
@@ -103,7 +103,7 @@ Thứ tự khởi tạo một bean:
 },
 {
   id: 'qz-spring-010',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: 'Trong Spring Boot 3, {{AService}} nhận {{BService}} qua constructor, còn {{BService}} cũng nhận {{AService}} qua constructor. Không có cấu hình gì thêm. Khi khởi động ứng dụng thì sao?',
   options: [
     'Spring tự giải quyết bằng cách tạo proxy trung gian cho một trong hai bean',
@@ -132,7 +132,7 @@ Từ Spring Boot 2.6, ngay cả vòng phụ thuộc dùng field/setter injection
 },
 {
   id: 'qz-spring-011',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: 'Thuộc tính {{spring.datasource.url}} được khai báo ở 4 nơi: {{application.yml}}, {{application-prod.yml}} (profile prod đang active), biến môi trường {{SPRING_DATASOURCE_URL}} và tham số dòng lệnh {{--spring.datasource.url=...}}. Giá trị nào được dùng?',
   options: [
     'Giá trị trong application-prod.yml vì profile-specific luôn ưu tiên cao nhất',
@@ -166,7 +166,7 @@ Biến {{SPRING_DATASOURCE_URL}} được map sang {{spring.datasource.url}} nh�
 },
 {
   id: 'qz-spring-012',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: 'Bạn khai báo một {{@Bean}} trả về {{new ObjectMapper()}} trong một class {{@Configuration}}. Sau đó các thuộc tính {{spring.jackson.*}} trong application.yml "không còn tác dụng". Vì sao?',
   options: [
     'Vì ObjectMapper tự tạo này thay thế bean của auto-configuration (điều kiện @ConditionalOnMissingBean), nên các cấu hình spring.jackson.* không còn được áp dụng lên nó',
@@ -198,7 +198,7 @@ Jackson2ObjectMapperBuilderCustomizer customizer() {
 },
 {
   id: 'qz-spring-013',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Service dùng {{@Async}} để gửi email, dựa vào executor mặc định do Spring Boot 3 auto-config (không bật virtual threads). Giờ cao điểm có 5.000 lời gọi/giây, mỗi lần gửi mất 300 ms. Điều gì xảy ra?',
   options: [
     'Spring tự tăng số thread lên không giới hạn nên mọi email được gửi ngay',
@@ -231,7 +231,7 @@ spring.task.execution.pool:
 },
 {
   id: 'qz-spring-014',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Với Spring Boot 3 + Hibernate ({{JpaTransactionManager}}), đặt {{@Transactional(readOnly = true)}} trên method đọc dữ liệu mang lại tác dụng nào? (Chọn 2)',
   options: [
@@ -257,7 +257,7 @@ spring.task.execution.pool:
 },
 {
   id: 'qz-spring-015',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: `Trong method {{@Transactional}} tạo đơn hàng, code gọi {{publisher.publishEvent(new OrderCreated(id))}}. Listener như sau. Phát biểu nào đúng?
 ~~~java
 @TransactionalEventListener
@@ -288,7 +288,7 @@ public void sendEmail(OrderCreated e) { mailClient.send(e.id()); }
 },
 {
   id: 'qz-spring-016',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: 'Bạn thêm {{spring-boot-starter-actuator}} vào ứng dụng Spring Boot 3 và không cấu hình gì thêm. Những endpoint nào truy cập được qua HTTP?',
   options: [
     'Tất cả endpoint: env, beans, heapdump, metrics... vì actuator dành cho vận hành',
@@ -314,7 +314,7 @@ management.endpoints.web.exposure.include: health,info,prometheus
 },
 {
   id: 'qz-spring-017',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: 'Ứng dụng Spring Boot 3 chạy trên Kubernetes, đã đặt {{server.shutdown=graceful}}. Khi pod nhận SIGTERM trong lúc đang xử lý request, điều gì xảy ra?',
   options: [
     'Web server ngừng nhận request mới, chờ các request đang chạy xử lý xong trong tối đa spring.lifecycle.timeout-per-shutdown-phase (mặc định 30 giây), rồi mới đóng context',
@@ -340,7 +340,7 @@ Kubernetes gỡ pod khỏi Endpoints **song song** với việc gửi SIGTERM, n
 },
 {
   id: 'qz-spring-018',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   multi: true,
   q: 'Khi review code, bạn đề xuất chuyển từ field injection ({{@Autowired private X x;}}) sang constructor injection. Lợi ích nào là đúng? (Chọn 2)',
   options: [
@@ -370,7 +370,7 @@ Với field injection, bạn phải dùng {{@InjectMocks}} hoặc reflection đ�
 },
 {
   id: 'qz-spring-019',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: 'Test {{@WebMvcTest(OrderController.class)}} fail ngay khi load context với lỗi "No qualifying bean of type OrderService". {{OrderController}} nhận {{OrderService}} qua constructor. Nguyên nhân và cách sửa đúng?',
   options: [
     'Phải dùng @SpringBootTest vì @WebMvcTest không hỗ trợ controller có constructor injection',
@@ -401,7 +401,7 @@ class OrderControllerTest {
 },
 {
   id: 'qz-spring-020',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Service có hai method {{@Scheduled}}: {{syncInventory()}} (fixedRate 1 phút, đôi khi chạy 5 phút) và {{sendReminders()}} (cron mỗi phút). Ứng dụng chạy 3 pod, Spring Boot 3, không cấu hình scheduler. Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -431,7 +431,7 @@ spring.task.scheduling.pool.size: 4   # cho các job không chặn nhau
 },
 {
   id: 'qz-jpa-007',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Entity {{Order}} dùng id SEQUENCE, đã tồn tại trong DB. Method sau sinh ra bao nhiêu câu SQL (bỏ qua câu lấy sequence)?
 ~~~java
 @Transactional
@@ -465,7 +465,7 @@ public void addNote(Long id) {
 },
 {
   id: 'qz-jpa-008',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: 'Khi thêm một {{OrderItem}} cho đơn hàng có id đã biết, bạn chỉ cần gán khoá ngoại, không cần dữ liệu của {{Order}}. Cách nào tránh được câu SELECT order không cần thiết?',
   options: [
     'orderRepo.findById(orderId).get(), vì Hibernate tự bỏ SELECT khi thấy chỉ dùng id',
@@ -491,7 +491,7 @@ Nếu id không tồn tại, getReference không báo lỗi ngay; lỗi xuất h
 },
 {
   id: 'qz-jpa-009',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   multi: true,
   q: 'Theo đặc tả JPA, phát biểu nào về FetchType mặc định là đúng? (Chọn 2)',
   options: [
@@ -529,7 +529,7 @@ private Order order;
 },
 {
   id: 'qz-jpa-010',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: 'Repository có {{@Query("select o from Order o join fetch o.items")}} kèm tham số {{Pageable}} (page size 20). Bảng có 200.000 order. Hibernate 6 xử lý thế nào?',
   options: [
     'Hibernate log cảnh báo HHH90003004 (firstResult/maxResults specified with collection fetch; applying in memory): nó tải toàn bộ kết quả rồi cắt trang trong bộ nhớ',
@@ -559,7 +559,7 @@ Hoặc dùng {{@BatchSize}}/{{hibernate.default_batch_fetch_size}} để load it
 },
 {
   id: 'qz-jpa-011',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   q: 'Entity {{Post}} có hai collection {{List<Comment> comments}} và {{List<Tag> tags}}. Query {{select p from Post p join fetch p.comments join fetch p.tags}} ném exception ngay khi chạy. Đó là gì và vì sao?',
   options: [
     'LazyInitializationException vì fetch hai collection cần hai transaction',
@@ -586,7 +586,7 @@ Hoặc dùng {{@BatchSize}}/{{hibernate.default_batch_fetch_size}} để load it
 },
 {
   id: 'qz-jpa-012',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   q: `Entity dùng id tự sinh và tự viết {{equals/hashCode}} dựa trên {{id}}. Kết quả của dòng cuối là gì?
 ~~~java
 Set<Item> set = new HashSet<>();
@@ -628,7 +628,7 @@ Hoặc dùng natural/business key bất biến (mã SKU, UUID tự sinh trong co
 },
 {
   id: 'qz-jpa-013',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: '{{Order}} có {{@OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true) List<OrderItem> items}}. Trong transaction, code gọi {{order.getItems().remove(item)}} rồi commit. Điều gì xảy ra với dòng order_item tương ứng?',
   options: [
     'Không có gì xảy ra vì không gọi itemRepo.delete',
@@ -657,7 +657,7 @@ So sánh:
 },
 {
   id: 'qz-jpa-014',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: `Quan hệ hai chiều: {{Order.items}} là {{@OneToMany(mappedBy = "order", cascade = CascadeType.ALL)}}, còn {{OrderItem.order}} là {{@ManyToOne}}. Code sau lưu gì vào cột order_item.order_id?
 ~~~java
 Order order = new Order();
@@ -694,7 +694,7 @@ public void addItem(OrderItem item) {
 },
 {
   id: 'qz-jpa-015',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   multi: true,
   q: 'Job import 1 triệu dòng CSV vào bảng {{product}} bằng Spring Data JPA chạy rất chậm và cuối cùng OutOfMemoryError. Những thay đổi nào giải quyết đúng vấn đề? (Chọn 3)',
   options: [
@@ -727,7 +727,7 @@ for (int i = 0; i < rows.size(); i++) {
 },
 {
   id: 'qz-jpa-016',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Entity {{Product}} có id kiểu {{Long}} không tự sinh (gán tay), không có {{@Version}}. Đoạn code sau chạy trong một transaction. Dòng {{p.setName("B")}} có được lưu không?
 ~~~java
 Product p = new Product();
@@ -762,7 +762,7 @@ saved.setName("B");                  // được lưu
 },
 {
   id: 'qz-jpa-017',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: 'Trên PostgreSQL, repository có {{@Lock(LockModeType.PESSIMISTIC_WRITE) Optional<Account> findById(Long id)}}. Hai transaction cùng gọi method này với id = 7 gần như đồng thời. Điều gì xảy ra?',
   options: [
     'Cả hai đọc được ngay; transaction commit sau sẽ nhận OptimisticLockException',
@@ -792,7 +792,7 @@ Optional<Account> findById(Long id);
 },
 {
   id: 'qz-jpa-018',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   multi: true,
   q: 'Màn hình danh sách chỉ cần {{id}} và {{status}} của 10.000 order, trong khi entity {{Order}} có 40 cột. Cách nào chỉ SELECT đúng các cột cần và không đưa entity vào persistence context? (Chọn 2)',
   options: [
@@ -818,7 +818,7 @@ Optional<Account> findById(Long id);
 },
 {
   id: 'qz-jpa-019',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: 'Entity có {{@Enumerated private OrderStatus status;}} (không chỉ định kiểu). Enum hiện là {{NEW, PAID, SHIPPED}}. Một dev thêm {{CANCELLED}} vào giữa, thành {{NEW, CANCELLED, PAID, SHIPPED}}. Chuyện gì xảy ra với dữ liệu cũ?',
   options: [
     'Không ảnh hưởng gì vì Hibernate lưu tên enum',
@@ -849,7 +849,7 @@ Hoặc dùng {{AttributeConverter}} ánh xạ sang mã cố định, để đổ
 },
 {
   id: 'qz-jpa-020',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: 'Flash sale: một sản phẩm "hot" nhận khoảng 3.000 request trừ tồn kho mỗi giây, tất cả cùng vào một dòng {{stock}}. Hiện code làm: load entity có {{@Version}}, giảm {{quantity}}, save, retry khi xung đột. Tỉ lệ lỗi và độ trễ rất cao. Cách xử lý ở tầng DB nào hợp lý nhất?',
   options: [
     'Câu UPDATE nguyên tử có điều kiện: update stock set quantity = quantity - 1 where product_id = ? and quantity >= 1, kiểm tra số dòng bị ảnh hưởng (1 là thành công, 0 là hết hàng)',
@@ -877,7 +877,7 @@ int decrement(@Param("id") Long id);   // trả 0 nghĩa là hết hàng
 },
 {
   id: 'qz-db-007',
-  topic: 'db',
+  topic: 'db', level: 'mid',
   q: 'Bảng {{users}} (PostgreSQL, 5 triệu dòng) có B-tree index trên cột {{email}}. Query {{SELECT * FROM users WHERE lower(email) = lower(?)}} vẫn chạy Seq Scan. Cách sửa đúng là gì?',
   options: [
     'Chạy ANALYZE để planner nhận ra index',
@@ -904,7 +904,7 @@ Query phải viết **đúng biểu thức** đã index thì planner mới dùng
 },
 {
   id: 'qz-db-008',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: 'MySQL: cột {{phone VARCHAR(20)}} có index. Query {{SELECT * FROM customers WHERE phone = 912345678}} (so với số, không có nháy) chạy full scan và còn trả về cả dòng {{"0912345678"}}. Vì sao?',
   options: [
     'Vì index trên VARCHAR không dùng được cho phép so sánh bằng',
@@ -931,7 +931,7 @@ SELECT * FROM customers WHERE phone = '0912345678'; -- dùng được index
 },
 {
   id: 'qz-db-009',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   q: 'PostgreSQL: bảng {{sessions}} bị UPDATE liên tục. Một tuần nay kích thước bảng tăng gấp 5 trong khi số dòng không đổi, query chậm dần. {{pg_stat_activity}} cho thấy một connection ở trạng thái {{idle in transaction}} từ 6 ngày trước. Nguyên nhân gốc là gì?',
   options: [
     'Autovacuum bị tắt mặc định trên PostgreSQL',
@@ -964,7 +964,7 @@ WHERE state = 'idle in transaction' ORDER BY xact_start;
 },
 {
   id: 'qz-db-010',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   multi: true,
   q: 'So sánh mức isolation REPEATABLE READ trên PostgreSQL và MySQL InnoDB. Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -990,7 +990,7 @@ WHERE state = 'idle in transaction' ORDER BY xact_start;
 },
 {
   id: 'qz-db-011',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: 'Query chạy rất thường xuyên: {{SELECT status FROM orders WHERE customer_id = ?}}. Bảng có 40 cột. Index nào cho phép PostgreSQL trả kết quả bằng Index Only Scan (không cần đọc dòng trong bảng, khi visibility map đã cập nhật)?',
   options: [
     'CREATE INDEX ON orders (customer_id) INCLUDE (status)',
@@ -1013,7 +1013,7 @@ Index Only Scan chỉ khả thi khi **mọi cột** query cần (cả WHERE lẫ
 },
 {
   id: 'qz-db-012',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   q: 'Bảng {{jobs}} làm hàng đợi công việc trong PostgreSQL, 10 worker cùng lấy việc. Hiện mỗi worker chạy {{SELECT ... WHERE status = \'NEW\' ORDER BY id LIMIT 1 FOR UPDATE}} và các worker xếp hàng chờ nhau. Sửa thế nào để các worker lấy song song các job khác nhau?',
   options: [
     'Bỏ FOR UPDATE để không còn lock',
@@ -1045,7 +1045,7 @@ RETURNING id, payload;
 },
 {
   id: 'qz-db-013',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: 'MySQL InnoDB, isolation mặc định. Transaction T1 chạy {{SELECT * FROM orders WHERE id BETWEEN 10 AND 20 FOR UPDATE}} (id là primary key, hiện chỉ có id 10, 12, 20) và chưa commit. T2 chạy {{INSERT INTO orders (id, ...) VALUES (15, ...)}}. Chuyện gì xảy ra với T2?',
   options: [
     'T2 insert thành công ngay vì dòng 15 chưa tồn tại nên không bị khoá',
@@ -1068,7 +1068,7 @@ RETURNING id, payload;
 },
 {
   id: 'qz-db-014',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   multi: true,
   q: 'Bạn cần migration trên bảng {{orders}} 200 triệu dòng (PostgreSQL 15) mà không downtime, app phiên bản cũ và mới chạy song song khi rolling deploy. Thao tác nào an toàn? (Chọn 2)',
   options: [
@@ -1094,7 +1094,7 @@ RETURNING id, payload;
 },
 {
   id: 'qz-db-015',
-  topic: 'db',
+  topic: 'db', level: 'mid',
   q: 'Bảng {{customers}} có 10 dòng: 3 dòng có {{email}} NULL, 7 dòng còn lại có email trong đó 2 dòng trùng nhau. Kết quả của {{SELECT COUNT(*), COUNT(email), COUNT(DISTINCT email) FROM customers}} là gì?',
   options: [
     '10, 10, 9',
@@ -1122,7 +1122,7 @@ Mọi aggregate ({{SUM}}, {{AVG}}, {{MIN}}, {{MAX}}) đều bỏ qua NULL. {{AVG
 },
 {
   id: 'qz-db-016',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: 'Muốn tìm khách hàng chưa từng đặt hàng: {{SELECT * FROM customers WHERE id NOT IN (SELECT customer_id FROM orders)}}. Bảng orders có vài dòng {{customer_id}} NULL (đơn của khách vãng lai). Query trả về gì?',
   options: [
     'Không trả về dòng nào, vì NOT IN gặp NULL trong danh sách thì mọi phép so sánh cho ra UNKNOWN',
@@ -1152,7 +1152,7 @@ NOT EXISTS không bị NULL ảnh hưởng, và PostgreSQL/MySQL thường tối
 },
 {
   id: 'qz-db-017',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   q: 'PostgreSQL chạy trên máy 8 vCPU. Service có 20 pod, mỗi pod HikariCP {{maximumPoolSize = 50}}. Khi tải cao, DB CPU 100%, latency tăng vọt, đôi khi lỗi "too many clients already". Hướng xử lý nào đúng nhất?',
   options: [
     'Tăng max_connections của PostgreSQL lên 2000 và pool mỗi pod lên 100',
@@ -1175,7 +1175,7 @@ NOT EXISTS không bị NULL ảnh hưởng, và PostgreSQL/MySQL thường tối
 },
 {
   id: 'qz-db-018',
-  topic: 'db',
+  topic: 'db', level: 'mid',
   q: 'Bạn chuyển bảng {{events}} (PostgreSQL) sang declarative partitioning theo RANGE trên {{created_at}} (mỗi tháng một partition). Phát biểu nào đúng?',
   options: [
     'Mọi query đều nhanh hơn vì dữ liệu đã được chia nhỏ',
@@ -1200,7 +1200,7 @@ Partition pruning chỉ hoạt động khi WHERE có điều kiện trên {{crea
 },
 {
   id: 'qz-db-019',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: 'Bảng {{documents}} 20 triệu dòng, cột {{is_deleted boolean}}, 99,5% dòng là false. Query hay chạy: {{SELECT ... WHERE is_deleted = true AND deleted_at < now() - interval \'30 days\'}} (job dọn rác). Index nào hợp lý nhất?',
   options: [
     'B-tree trên is_deleted, vì cột nằm trong WHERE thì nên có index',
@@ -1223,7 +1223,7 @@ Partial index chỉ lưu các dòng thoả điều kiện WHERE của nó: kho�
 },
 {
   id: 'qz-db-020',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: 'Bảng {{posts}} có index B-tree tăng dần trên {{created_at}}. Query {{SELECT * FROM posts ORDER BY created_at DESC LIMIT 20}} có dùng index để tránh sort không?',
   options: [
     'Có: B-tree có thể quét ngược (Index Scan Backward), lấy 20 dòng mới nhất mà không cần sort',
@@ -1246,7 +1246,7 @@ Các trang lá của B-tree liên kết hai chiều, nên DB có thể đi từ 
 },
 {
   id: 'qz-api-009',
-  topic: 'api',
+  topic: 'api', level: 'mid',
   q: '{{POST /users}} nhận body JSON đúng cú pháp, đúng Content-Type, nhưng trường {{email}} không hợp lệ và {{age}} âm. Theo RFC 9110, mã trạng thái nào diễn tả chính xác nhất tình huống này?',
   options: [
     '415 Unsupported Media Type',
@@ -1271,7 +1271,7 @@ Trong thực tế, 400 Bad Request cũng được dùng rộng rãi cho lỗi va
 },
 {
   id: 'qz-api-010',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'Theo RFC 9110, những method nào là **idempotent**? (Chọn 2)',
   options: [
@@ -1296,7 +1296,7 @@ Idempotent nghĩa là gửi một request **nhiều lần** có cùng **hiệu �
 },
 {
   id: 'qz-api-011',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'API public có giới hạn 100 request/phút cho mỗi API key. Một client vượt giới hạn. Response nào đúng chuẩn và hữu ích nhất cho client?',
   options: [
     '403 Forbidden với message "quota exceeded"',
@@ -1324,7 +1324,7 @@ RateLimit-Policy / RateLimit: (draft IETF, nhiều API dùng X-RateLimit-Remaini
 },
 {
   id: 'qz-api-012',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Feed {{GET /notifications?page=3&size=20}} sắp xếp mới nhất trước. Trong lúc người dùng cuộn, có thông báo mới liên tục chèn vào đầu danh sách. Người dùng thấy thông báo bị lặp lại giữa các trang. Thiết kế nào giải quyết tận gốc?',
   options: [
     'Tăng size lên 100 để giảm số lần gọi',
@@ -1353,7 +1353,7 @@ Thêm id vào cursor để phân định thứ tự khi nhiều phần tử trù
 },
 {
   id: 'qz-api-013',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'API {{/v1/orders}} đang có nhiều mobile app phiên bản cũ sử dụng. Thay đổi nào là **breaking change** cần phiên bản mới hoặc giai đoạn chuyển tiếp? (Chọn 2)',
   options: [
@@ -1387,7 +1387,7 @@ Quy tắc dễ nhớ (Postel): **request chỉ được nới lỏng, response c
 },
 {
   id: 'qz-api-014',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: '{{POST /orders}} tạo đơn hàng thành công, server sinh id {{981}}. Response nào đúng ngữ nghĩa HTTP nhất?',
   options: [
     '201 Created, header Location: /orders/981, body là representation của đơn vừa tạo (tuỳ chọn)',
@@ -1415,7 +1415,7 @@ return ResponseEntity.created(uri).body(OrderDto.from(order));
 },
 {
   id: 'qz-api-015',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Endpoint {{GET /me/profile}} trả dữ liệu cá nhân. Bạn muốn: browser được giữ bản sao nhưng **mỗi lần dùng phải hỏi lại server** (có thể nhận 304 nếu chưa đổi), và CDN/proxy dùng chung không được lưu. Header nào phù hợp nhất?',
   options: [
     'Cache-Control: no-store',
@@ -1439,7 +1439,7 @@ return ResponseEntity.created(uri).body(OrderDto.from(order));
 },
 {
   id: 'qz-api-016',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'Endpoint {{POST /api/v1/payments}} chuyển vĩnh viễn sang {{/api/v2/payments}}. Bạn muốn client cũ được chuyển hướng tự động mà **giữ nguyên method POST và body**. Dùng mã nào?',
   options: [
     '301 Moved Permanently',
@@ -1470,7 +1470,7 @@ return ResponseEntity.created(uri).body(OrderDto.from(order));
 },
 {
   id: 'qz-api-017',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Team thống nhất trả lỗi theo RFC 9457 (Problem Details for HTTP APIs). Phát biểu nào đúng?',
   options: [
     'Các trường type, title, status, detail, instance đều bắt buộc',
@@ -1505,7 +1505,7 @@ RFC 9457 (thay RFC 7807):
 },
 {
   id: 'qz-api-018',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'Bạn thiết kế giao tiếp giữa 2 service nội bộ (đều Java): khoảng 20.000 lời gọi/giây, cần latency thấp, hợp đồng kiểu chặt, và có một luồng server đẩy cập nhật giá liên tục. API public cho đối tác và web frontend vẫn giữ REST. Lựa chọn nào hợp lý nhất cho phần nội bộ?',
   options: [
     'gRPC trên HTTP/2 với Protocol Buffers: binary nhỏ gọn, sinh code từ file .proto, hỗ trợ server streaming',
@@ -1530,7 +1530,7 @@ RFC 9457 (thay RFC 7807):
 },
 {
   id: 'qz-api-019',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'Bạn cung cấp webhook gửi sự kiện thanh toán tới server của đối tác. Đối tác cần xác minh request đúng là do bạn gửi, chưa bị sửa, và không bị gửi lại (replay) bởi kẻ tấn công. Thiết kế nào đúng?',
   options: [
     'Chỉ cần dùng HTTPS là đủ cả ba yêu cầu',
@@ -1561,7 +1561,7 @@ boolean ok = MessageDigest.isEqual(expected, HexFormat.of().parseHex(sigHeader))
 },
 {
   id: 'qz-api-020',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'Hệ thống dùng JWT access token tự chứa (stateless), TTL 24 giờ. Một nhân viên nghỉ việc, admin vô hiệu hoá tài khoản nhưng người đó vẫn gọi API được thêm nhiều giờ. Thiết kế lại thế nào là hợp lý nhất?',
   options: [
     'Đổi thuật toán ký từ HS256 sang RS256',
@@ -1587,7 +1587,7 @@ JWT tự chứa được server xác minh chỉ bằng chữ ký và {{exp}}, **
 },
 {
   id: 'qz-api-021',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Endpoint {{POST /orders}} chỉ chấp nhận JSON. Một client gửi body XML với header {{Content-Type: application/xml}}. Theo RFC 9110, server nên trả mã nào?',
   options: [
     '406 Not Acceptable',
@@ -1610,7 +1610,7 @@ JWT tự chứa được server xác minh chỉ bằng chữ ký và {{exp}}, **
 },
 {
   id: 'qz-api-022',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Bạn chọn thuật toán rate limit cho API gateway: giới hạn trung bình 10 request/giây cho mỗi client, nhưng vẫn cho phép **burst** ngắn tới 50 request (ví dụ app mở màn hình gọi nhiều API cùng lúc). Thuật toán nào đáp ứng tự nhiên nhất?',
   options: [
     'Token bucket: dung lượng 50 token, nạp 10 token/giây; mỗi request tiêu 1 token, hết token thì trả 429',
@@ -1633,7 +1633,7 @@ Token bucket tách bạch hai tham số: **tốc độ nạp** (trung bình dài
 },
 {
   id: 'qz-spring-021',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: `Trong cùng một bean {{OrderService}}, {{handle()}} có {{@Transactional}} và được controller gọi qua proxy. Bên trong {{handle()}} gọi {{this.audit()}}; {{audit()}} cũng khai báo {{@Transactional}}. Transaction nào chạy cho {{audit()}}?
 ~~~java
 @Transactional
@@ -1671,7 +1671,7 @@ Tách audit() sang một bean khác rồi gọi qua bean đó (sạch nhất), h
 },
 {
   id: 'qz-spring-022',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   multi: true,
   q: 'Về bean scope trong Spring Framework, phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -1710,7 +1710,7 @@ Inject một bean {{prototype}} vào một bean {{singleton}} thì singleton ch�
 },
 {
   id: 'qz-spring-023',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: 'Ứng dụng Spring Boot 3 dùng spring-boot-starter-data-redis. Bean {{RedisTemplate}} do auto-configuration của Boot tạo. Trường hợp nào auto-configuration này KHÔNG tạo bean đó?',
   options: [
     'Khi classpath có starter, auto-configuration luôn tạo bean kể cả người dùng đã tự khai báo bean {{RedisTemplate}}',
@@ -1740,7 +1740,7 @@ Chạy ứng dụng với {{--debug}} để mở Condition Evaluation Report: ph
 },
 {
   id: 'qz-spring-024',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Với {{@TransactionalEventListener}}, phát biểu nào đúng về các phase? (Chọn 2)',
   options: [
@@ -1771,7 +1771,7 @@ Trong AFTER_COMMIT, transaction đã kết thúc: nếu listener cần ghi DB, n
 },
 {
   id: 'qz-jpa-021',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: 'Batch insert 5.000 dòng bằng saveAll đã bật hibernate.jdbc.batch_size=100, nhưng log vẫn in 5.000 câu INSERT riêng lẻ. Nguyên nhân gốc và cách sửa?',
   options: [
     'batch_size chỉ hỗ trợ MySQL, PostgreSQL bỏ qua tham số này',
@@ -1799,7 +1799,7 @@ Với {{GenerationType.SEQUENCE}}, Hibernate gọi sequence một lần lấy **
 },
 {
   id: 'qz-jpa-022',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   multi: true,
   q: 'Bạn cần chạy bulk update an toàn trong transaction để entity cũ trong persistence context không làm hỏng dữ liệu. Cấu hình nào đúng? (Chọn 2)',
   options: [
@@ -1833,7 +1833,7 @@ Bulk update chỉ nên dùng cho hàng nghìn dòng trở lên (import, dọn d�
 },
 {
   id: 'qz-jpa-023',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: 'Màn hình danh sách chỉ cần id, tên, trạng thái của 10.000 đơn hàng, còn entity {{Order}} có 40 cột. Vì sao nên dùng DTO/interface projection thay vì trả entity đầy đủ?',
   options: [
     'Vì projection làm số câu SQL giảm còn một câu duy nhất',
@@ -1865,7 +1865,7 @@ Khi cần ghi (sửa, xóa) hoặc cần quan hệ lazy, hãy dùng entity. Quy 
 },
 {
   id: 'qz-jpa-024',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   multi: true,
   q: 'Về optimistic locking với {{@Version}} trong JPA, phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -1899,7 +1899,7 @@ Optimistic hợp với tranh chấp thấp (form sửa hồ sơ). Với tranh ch
 },
 {
   id: 'qz-db-021',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   q: 'PostgreSQL dùng MVCC (Multi-Version Concurrency Control — kiểm soát đồng thời bằng nhiều phiên bản). Phát biểu nào đúng về cơ chế này?',
   options: [
     'UPDATE tạo phiên bản dòng mới thay vì ghi đè; transaction đọc thấy snapshot tại thời điểm bắt đầu, nên readers không bị block bởi writers',
@@ -1929,7 +1929,7 @@ Các bản cũ (dead tuple) không biến mất ngay; chúng được **VACUUM**
 },
 {
   id: 'qz-db-022',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   multi: true,
   q: 'Về lost update (mất cập nhật khi hai transaction cùng sửa một dòng), phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -1959,7 +1959,7 @@ Ngoài isolation, còn có các cách khác: {{SELECT ... FOR UPDATE}} (pessimis
 },
 {
   id: 'qz-db-023',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   q: `Bảng {{events}} (20 triệu dòng) có index B-tree trên cột {{created_at}}. Query sau vẫn chạy Seq Scan:
 ~~~sql
 SELECT * FROM events WHERE date_trunc('day', created_at) = TIMESTAMP '2026-01-01 00:00:00';
@@ -1990,7 +1990,7 @@ Query phải viết **đúng biểu thức** đã index thì planner mới dùng
 },
 {
   id: 'qz-db-024',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   multi: true,
   q: 'Về deadlock trong cơ sở dữ liệu, phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -2023,7 +2023,7 @@ Nguyên nhân phổ biến nhất là **thứ tự lấy lock khác nhau**: nế
 },
 {
   id: 'qz-api-023',
-  topic: 'api',
+  topic: 'api', level: 'mid',
   q: 'API {{POST /payments}} dùng Idempotency-Key. Mục đích chính của cơ chế này là gì?',
   options: [
     'Mã hóa payload để bảo mật khi truyền qua mạng',
@@ -2051,7 +2051,7 @@ Việc lưu và kiểm tra key phải **nguyên tử** (unique constraint hoặc
 },
 {
   id: 'qz-api-024',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   multi: true,
   q: 'Server trả {{429 Too Many Requests}}. Những header nào nên kèm theo để client xử lý đúng? (Chọn 2)',
   options: [
@@ -2090,7 +2090,7 @@ Vì sao 429 mà không phải 403/503? 403 nghĩa là không có quyền (retry 
 },
 {
   id: 'qz-api-025',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Trong các cách version API REST, cách nào được dùng phổ biến nhất và dễ cache/route nhất qua gateway/CDN?',
   options: [
     'URL path: /v1/orders, /v2/orders',
@@ -2121,7 +2121,7 @@ Dù chọn cách nào, thay đổi nên theo **expand/contract**: thêm field m�
 },
 {
   id: 'qz-spring-025',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Hai class @Component đều implements {{BeanPostProcessor}} và {{Ordered}}: {{BPPA.getOrder()}} trả về 10, {{BPPB.getOrder()}} trả về 100. Cả hai ghi log trong {{postProcessBeforeInitialization}} và trả về đối tượng bean không thay đổi. Bean mục tiêu có {{@PostConstruct}}. Thứ tự Spring xử lý là gì?',
   options: [
     'Log của BPPA, rồi log của BPPB, sau đó mới chạy {{@PostConstruct}} của bean',
@@ -2151,7 +2151,7 @@ Khi refresh context, Spring đăng ký các {{BeanPostProcessor}} theo 3 nhóm, 
 },
 {
   id: 'qz-spring-026',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: `Auto-configuration của một thư viện khai báo:
 ~~~java
 @Configuration
@@ -2184,7 +2184,7 @@ Các điều kiện của auto-configuration được **AND** lại: @Conditiona
 },
 {
   id: 'qz-spring-027',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Method {{A.placeOrder()}} có {{@Transactional}} (mặc định REQUIRED) và gọi {{B.logAudit()}} có {{@Transactional(propagation = Propagation.REQUIRES_NEW)}}. {{B}} ghi log vào cùng DB rồi commit. Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -2209,7 +2209,7 @@ Propagation {{REQUIRES_NEW}} tạo một transaction vật lý mới, riêng bi�
 },
 {
   id: 'qz-spring-028',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: `Method sau trong service:
 ~~~java
 @Transactional(noRollbackFor = {RuntimeException.class})
@@ -2240,7 +2240,7 @@ Mặc định Spring rollback khi gặp RuntimeException hoặc Error. Thuộc t
 },
 {
   id: 'qz-spring-029',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Gọi method {{@Transactional}} của chính bean đó qua {{this}} (self-invocation) không có transaction. Cách khắc phục nào đúng? (Chọn 2)',
   options: [
@@ -2265,7 +2265,7 @@ Spring AOP bọc bean bằng proxy; chỉ lời gọi từ **ngoài** qua proxy 
 },
 {
   id: 'qz-jpa-025',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: `Trong một transaction, code lưu cha mới rồi con mới có khoá ngoại tham chiếu cha:
 ~~~java
 Order order = new Order();
@@ -2297,7 +2297,7 @@ Khi flush, Hibernate sắp xếp thứ tự câu SQL: insert entity trước, in
 },
 {
   id: 'qz-jpa-026',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Code sau chạy trong một transaction. Sau khi commit, bảng Order có dòng mới được thêm không?
 ~~~java
 Order o = new Order();
@@ -2328,7 +2328,7 @@ o.setCode("Y");  // sửa sau khi detach
 },
 {
   id: 'qz-jpa-027',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   multi: true,
   q: 'Entity {{Order}} có {{@OneToMany(fetch = FetchType.LAZY) @BatchSize(20) List<OrderItem> items}}. Truy vấn lấy 35 order rồi duyệt items của từng order. Cách Hibernate xử lý là gì? (Chọn 2)',
   options: [
@@ -2351,7 +2351,7 @@ Batch fetching dùng khi khởi tạo lazy collection: thay vì mỗi order ch�
 },
 {
   id: 'qz-jpa-028',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   multi: true,
   q: 'Thuộc tính {{spring.jpa.open-in-view}} điều khiển Open Session In View (OSIV). Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -2374,7 +2374,7 @@ Mặc định true, Spring gán EntityManager vào luồng request và chỉ đ�
 },
 {
   id: 'qz-jpa-029',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: `Entity {{Product}} dùng {{@Cache(usage = CacheConcurrencyStrategy.READ_ONLY)}} và đã bật second-level cache ({{hibernate.cache.use_second_level_cache=true}} plus provider). Hai lần gọi {{em.find(Product.class, id)}} trong hai transaction khác nhau. Điều gì xảy ra lần thứ hai?`,
   options: [
     'Lại chạy SELECT từ DB vì second-level cache chỉ giữ trong một transaction',
@@ -2397,7 +2397,7 @@ Hibernate có hai mức cache: level-1 là persistence context (mỗi EntityMana
 },
 {
   id: 'qz-db-025',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   multi: true,
   q: `Bảng {{orders}} có index:
 ~~~sql
@@ -2426,7 +2426,7 @@ B-tree index được sắp xếp theo thứ tự (customer_id, created_at).
 },
 {
   id: 'qz-db-026',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: `Bảng {{orders}} có index {{CREATE INDEX ON orders (status)}} (status có nhiều giá trị NULL). Query:
 ~~~sql
 SELECT * FROM orders WHERE status IS NULL;
@@ -2453,7 +2453,7 @@ Không giống Oracle, PostgreSQL B-tree index chứa các mục NULL. Do đó {
 },
 {
   id: 'qz-db-027',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: 'Query join bảng {{orders}} (10 triệu dòng) và {{order_items}} (50 triệu dòng) trên cột {{order_id}}, không có index phù hợp trên order_items. PostgreSQL có thể chọn cách nào và điều gì làm chậm nó?',
   options: [
     'Hash join: xây bảng băm từ bảng nhỏ hơn, quét bảng lớn hơn để tra băm; nếu bảng băm vượt quá {{work_mem}}, PostgreSQL ghi spill ra disk và truy vấn chậm rõ',
@@ -2481,7 +2481,7 @@ Planner chọn dựa trên thống kê (ANALYZE), chi phí ước tính và work
 },
 {
   id: 'qz-db-028',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: `Index: {{CREATE INDEX ON orders (created_at ASC)}}. Query:
 ~~~sql
 SELECT * FROM orders ORDER BY created_at ASC NULLS FIRST LIMIT 20;
@@ -2508,7 +2508,7 @@ Quy ước mặc định của PostgreSQL: index ASC quét về phía trước t
 },
 {
   id: 'qz-db-029',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: `EXPLAIN ANALYZE query trên bảng {{orders}}:
 ~~~text
 Index Scan using idx_orders_status on orders
@@ -2540,7 +2540,7 @@ Cách cải thiện: chỉ số composite (status, created_at) hoặc INCLUDE (c
 },
 {
   id: 'qz-jpa-901',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   q: `Fetch type mặc định cho mối quan hệ {{ @OneToMany }} là gì?`,
   options: [
     'EAGER',
@@ -2562,7 +2562,7 @@ Mặc định của {{ @OneToMany }} là LAZY để tránh tải toàn bộ dữ
 },
 {
   id: 'qz-jpa-902',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   multi: true,
   q: `Các cách hiệu quả để giải quyết vấn đề N+1 là gì? (Chọn 2)`,
   options: [
@@ -2586,7 +2586,7 @@ Mặc định của {{ @OneToMany }} là LAZY để tránh tải toàn bộ dữ
 },
 {
   id: 'qz-jpa-903',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   q: `Nguyên nhân chính gây ra vấn đề N+1 trong JPA là gì?`,
   options: [
     'Sử dụng @Id không đúng',
@@ -2607,7 +2607,7 @@ Khi tải một danh sách entity, nếu sau đó lặp qua danh sách và truy 
 },
 {
   id: 'qz-jpa-904',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   q: `Ưu điểm chính của việc sử dụng {{ @EntityGraph }} so với Fetch Join là gì?`,
   options: [
     'Nhanh hơn Fetch Join',
@@ -2628,7 +2628,7 @@ Khi tải một danh sách entity, nếu sau đó lặp qua danh sách và truy 
 },
 {
   id: 'qz-jpa-905',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Việc đặt {{ @Transactional(readOnly = true) }} mang lại lợi ích gì?`,
   options: [
     'Chỉ có tác dụng với Oracle DB',
@@ -2649,7 +2649,7 @@ Khi tải một danh sách entity, nếu sau đó lặp qua danh sách và truy 
 },
 {
   id: 'qz-jpa-906',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   multi: true,
   q: `Điều nào sau đây đúng về {{ @Transactional(readOnly = true) }}? (Chọn 2)`,
   options: [
@@ -2674,7 +2674,7 @@ Khi tải một danh sách entity, nếu sau đó lặp qua danh sách và truy 
 },
 {
   id: 'qz-jpa-907',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   q: `Annotation {{ @Version }} được dùng để làm gì?`,
   options: [
     'Định nghĩa version của ứng dụng',
@@ -2695,7 +2695,7 @@ Khi tải một danh sách entity, nếu sau đó lặp qua danh sách và truy 
 },
 {
   id: 'qz-jpa-908',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Khi optimistic locking thất bại, JPA sẽ ném ra ngoại lệ nào?`,
   options: [
     'OptimisticLockException',
@@ -2716,7 +2716,7 @@ Khi một entity đã được cập nhật bởi một transaction khác, JPA p
 },
 {
   id: 'qz-jpa-909',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   q: `FlushModeType.AUTO trong JPA có nghĩa là gì?`,
   options: [
     'Flush sau mỗi câu lệnh SQL',
@@ -2737,7 +2737,7 @@ Khi một entity đã được cập nhật bởi một transaction khác, JPA p
 },
 {
   id: 'qz-jpa-910',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   multi: true,
   q: `Các tình huống nào sau đây sẽ kích hoạt flush tự động? (Chọn 2)`,
   options: [
@@ -2762,7 +2762,7 @@ Khi một entity đã được cập nhật bởi một transaction khác, JPA p
 
 {
   id: 'qz-jpa-911',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Transaction dùng {{ FlushModeType.COMMIT }}. Bạn load {{ Order }}, gọi {{ setTotalAmount(...) }} để thay đổi, sau đó ngay lập tức chạy {{ em.createQuery(...).getResultList() }} trong cùng transaction. Query có thấy giá trị mới vừa đổi chưa?`,
   options: [
     'Có, Hibernate tự động flush trước mỗi query trong mọi flush mode',
@@ -2786,7 +2786,7 @@ Flush mode quyết định thời điểm Hibernate đẩy các thay đổi tron
 
 {
   id: 'qz-jpa-912',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Gọi {{ orderRepo.getReference(1L) }} (hoặc {{ em.getReference }}), sau đó kết thúc transaction. Sau đó code truy cập {{ order.getItems() }}. Điều gì xảy ra?`,
   options: [
     'Ném lỗi ngay tại dòng gọi getReference',
@@ -2810,7 +2810,7 @@ Flush mode quyết định thời điểm Hibernate đẩy các thay đổi tron
 
 {
   id: 'qz-jpa-913',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Entity {{ Order }} có hai collection to-many {{ items }} và {{ shipments }} (cả hai {{ FetchType.LAZY }}). Bạn viết JPQL với {{ join fetch o.items join fetch o.shipments }}. Điều gì xảy ra?`,
   options: [
     'Chạy 1 câu SQL, hiệu quả nhất vì load hết trong một lần',
@@ -2834,7 +2834,7 @@ Join fetch một collection to-many nhân số dòng theo kích thước collect
 
 {
   id: 'qz-jpa-914',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   multi: true,
   q: `Phân biệt {{ orphanRemoval }} và {{ CascadeType.REMOVE }} trong quan hệ cha-con. Những phát biểu nào đúng? (Chọn 2)`,
   options: [
@@ -2859,7 +2859,7 @@ Join fetch một collection to-many nhân số dòng theo kích thước collect
 
 {
   id: 'qz-jpa-915',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Tải {{ Order }} có {{ @Version }} bằng 3, trong transaction không thay đổi gì cả, rồi commit. Giá trị version sau commit là bao nhiêu?`,
   options: [
     'Giữ nguyên 3',
@@ -2883,7 +2883,7 @@ Cột {{ @Version }} chỉ tăng khi Hibernate thực hiện câu {{ UPDATE }} c
 
 {
   id: 'qz-jpa-916',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   q: `Hai object {{ Order }} a và b được load từ DB, cùng id = 100 nhưng là hai instance khác nhau. Viết {{ equals }} so sánh theo id. Kết quả {{ a.equals(b) }} là gì?`,
   options: [
     'false vì chúng là hai instance khác nhau',
@@ -2907,7 +2907,7 @@ Trong JPA, định danh của entity là khóa chính (id). Hai instance khác n
 
 {
   id: 'qz-jpa-917',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   q: `Trong transaction A, bạn sửa {{ Order }} rồi gọi {{ em.flush() }} nhưng CHƯA commit. Transaction B đọc cùng hàng đó ngay sau đó (môi trường PostgreSQL mặc định READ COMMITTED). B transaction thấy giá trị mới chưa?`,
   options: [
     'Thấy ngay vì flush đã đẩy SQL xuống DB',
@@ -2931,7 +2931,7 @@ Trong JPA, định danh của entity là khóa chính (id). Hai instance khác n
 
 {
   id: 'qz-jpa-918',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   multi: true,
   q: `Dùng repository method kèm {{ Pageable }} cùng với JPQL {{ join fetch o.items }} (collection to-many). Những phát biểu nào đúng? (Chọn 2)`,
   options: [
@@ -2955,7 +2955,7 @@ Join fetch collection to-many nhân số dòng (mỗi order có nhiều items �
 
 {
   id: 'qz-jpa-919',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Entity {{ Product }} có mã SKU (không bao giờ đổi), id tự sinh và collection {{ reviews }}. Cách viết {{ equals }}/{{ hashCode }} an toàn nhất là theo nguyên tắc nào?`,
   options: [
     'Dùng Lombok {{ @Data }} trên toàn bộ field',
@@ -2979,7 +2979,7 @@ Mã SKU là khóa nghiệp vụ, không đổi trong vòng đời entity → has
 
 {
   id: 'qz-jpa-920',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: `Trong 1 transaction, bạn load 1.000 {{ Order }} nhưng chỉ sửa 1 trường của 1 đơn hàng, rồi commit. Hibernate dirty checking duyệt bao nhiêu entity để so sánh với snapshot?`,
   options: [
     'Chỉ duyệt entity đã sửa',
@@ -3003,7 +3003,7 @@ Khi flush/commit, Hibernate duyệt mọi entity đang được quản lý (mana
 
 {
   id: 'qz-spring-911',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: `Cách tốt nhất để cấu hình chuỗi bộ lọc bảo mật trong Spring Security 6 là gì?`,
   options: [
     'Sử dụng @EnableWebSecurity và định nghĩa bean SecurityFilterChain',
@@ -3026,7 +3026,7 @@ Khi flush/commit, Hibernate duyệt mọi entity đang được quản lý (mana
 },
 {
   id: 'qz-spring-912',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: `Vai trò của {{DelegatingFilterProxy}} trong Spring Security là gì?`,
   options: [
     'Tự động mã hóa mật khẩu người dùng',
@@ -3049,7 +3049,7 @@ Khi flush/commit, Hibernate duyệt mọi entity đang được quản lý (mana
 },
 {
   id: 'qz-spring-903',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: `Khi triển khai ứng dụng RESTful, các chiến lược nào giúp xử lý CSRF hiệu quả? (Chọn 2)`,
   options: [
@@ -3073,7 +3073,7 @@ Khi flush/commit, Hibernate duyệt mọi entity đang được quản lý (mana
 },
 {
   id: 'qz-spring-904',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: `Tại sao các ứng dụng RESTful sử dụng JWT thường vô hiệu hóa CSRF?`,
   options: [
     'Vì JWT không bao giờ bị tấn công CSRF',
@@ -3096,7 +3096,7 @@ CSRF tấn công bằng cách ép trình duyệt gửi cookie session tự độ
 },
 {
   id: 'qz-spring-905',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: `Annotation {{ @PreAuthorize }} hoạt động dựa trên cơ chế nào?`,
   options: [
     'Spring AOP',
@@ -3118,7 +3118,7 @@ CSRF tấn công bằng cách ép trình duyệt gửi cookie session tự độ
 },
 {
   id: 'qz-spring-906',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: `Điều gì xảy ra nếu biểu thức trong {{ @PreAuthorize }} trả về false?`,
   options: [
     'Lỗi biên dịch',
@@ -3141,7 +3141,7 @@ Khi kiểm tra bảo mật không thành công, Spring Security ném {{ AccessDe
 },
 {
   id: 'qz-spring-907',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: `Tại sao nên sử dụng {{ BCryptPasswordEncoder }} thay vì SHA-256?`,
   options: [
     'Nhanh hơn SHA-256',
@@ -3164,7 +3164,7 @@ BCrypt là một hàm băm mật khẩu có tính năng "salt" tự động và 
 },
 {
   id: 'qz-spring-908',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: `Password Encoder trong Spring Security cần đảm bảo điều gì?`,
   options: [
     'Mật khẩu được mã hóa phải có thể giải mã ngược',
@@ -3186,7 +3186,7 @@ Mật khẩu lưu trong DB phải được băm một chiều. Không được p
 },
 {
   id: 'qz-spring-909',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   multi: true,
   q: `Khi cấu hình JWT Resource Server, những thông tin nào cần xác thực từ token? (Chọn 2)`,
   options: [
@@ -3210,7 +3210,7 @@ Mật khẩu lưu trong DB phải được băm một chiều. Không được p
 },
 {
   id: 'qz-spring-910',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: `Phương thức {{ jwt() }} trong SecurityFilterChain có tác dụng gì?`,
   options: [
     'Vô hiệu hóa hoàn toàn bảo mật',
@@ -3232,7 +3232,7 @@ Mật khẩu lưu trong DB phải được băm một chiều. Không được p
 },
 {
   id: 'qz-api-026',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'Ứng dụng bán vé cần cho khách hủy một đơn hàng. Việc hủy có thể bị từ chối nếu vé đã phát hành, đồng thời hệ thống cần lưu thời điểm và lý do hủy. Thiết kế endpoint nào phù hợp nhất?',
   options: [
     'Dùng {{GET /orders/{id}/cancel}} để hủy và trả về đơn hàng đã đổi trạng thái',
@@ -3255,7 +3255,7 @@ Endpoint con {{cancellations}} mô hình hóa một tài nguyên/yêu cầu hủ
 },
 {
   id: 'qz-api-027',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'API tạo báo cáo mất khoảng 40 giây vì phải đọc nhiều dữ liệu. Client gửi yêu cầu, server đã nhận việc nhưng chưa có kết quả. Phản hồi HTTP nào phù hợp nhất để client không phải giữ kết nối chờ?',
   options: [
     '200 OK kèm file báo cáo rỗng để giữ đúng kiểu response',
@@ -3278,7 +3278,7 @@ Server có thể trả {{202}} cùng {{Location: /report-jobs/abc}} và trạng 
 },
 {
   id: 'qz-api-028',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Mobile app chỉ muốn đổi số điện thoại của khách hàng. Khi gửi request, các trường khác như tên và địa chỉ không có trong body và phải được giữ nguyên. Thiết kế nào đúng nhất?',
   options: [
     'Dùng PUT với body chỉ có số điện thoại; server tự hiểu các trường thiếu là giữ nguyên',
@@ -3301,7 +3301,7 @@ Client gửi {{PATCH /customers/42}} với phần thay đổi số điện tho�
 },
 {
   id: 'qz-api-029',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Một endpoint danh sách cho phép {{GET /events?size=5000000}}. Sau khi một client gửi giá trị này, heap và thời gian truy vấn tăng vọt. Cách sửa nào xử lý đúng ở phía API?',
   options: [
     'Áp giới hạn size tối đa ở server, ví dụ 100, và trả lỗi validation rõ ràng hoặc giới hạn theo contract',
@@ -3324,7 +3324,7 @@ Server đặt mặc định hợp lý và giới hạn trên, chẳng hạn {{si
 },
 {
   id: 'qz-api-030',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'Hai team cùng sửa API: team server đổi schema response còn team Android dùng OpenAPI để sinh client. Lỗi chỉ bị phát hiện sau khi deploy vì mô tả API đã cũ. Quy trình nào giúp chặn vấn đề sớm nhất?',
   options: [
     'Chỉ dựa vào Swagger UI; nếu trang mở được thì response thực tế chắc chắn khớp',
@@ -3347,7 +3347,7 @@ CI có thể so sánh spec mới với spec đã phát hành để phát hiện 
 },
 {
   id: 'qz-api-031',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Hai nhân viên cùng mở hồ sơ phiên bản 7. Người thứ nhất lưu thành phiên bản 8; vài giây sau người thứ hai ghi dữ liệu cũ lên và vô tình xóa thay đổi mới. API nên dùng cơ chế HTTP nào để phát hiện lần ghi cũ?',
   options: [
     'Trả 429 Too Many Requests cho lần ghi thứ hai',
@@ -3370,7 +3370,7 @@ GET trả {{ETag: "v7"}}. Khi lưu, client gửi {{If-Match: "v7"}}. Server ch�
 },
 {
   id: 'qz-api-032',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Một client gửi {{Accept: application/xml}} tới endpoint chỉ tạo được response JSON. Body request là JSON hợp lệ và Content-Type cũng đúng. Mã trạng thái nào diễn tả đúng việc server không thể cung cấp định dạng client yêu cầu?',
   options: [
     '406 Not Acceptable',
@@ -3393,7 +3393,7 @@ Trong tình huống này request body là JSON hợp lệ và {{Content-Type}} m
 },
 {
   id: 'qz-api-033',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Web app gọi API từ origin khác. Sau khi thêm header Authorization, trình duyệt gửi OPTIONS trước request thật rồi báo lỗi CORS vì header này không được cho phép. Cách xử lý nào đúng?',
   options: [
     'Cho phép mọi origin, mọi header và credentials=true để tránh lỗi trên tất cả môi trường',
@@ -3416,7 +3416,7 @@ Với một số request cross-origin, browser gửi preflight OPTIONS trước,
 },
 {
   id: 'qz-api-034',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'API {{GET /invoices/123}} nhận thêm {{ownerId}} từ query string. Người dùng đổi ownerId sang tài khoản khác và đọc được hóa đơn của người đó. Cách sửa cốt lõi nào ngăn lỗi này?',
   options: [
     'Chỉ dựa vào ownerId do client gửi vì client đã đăng nhập',
@@ -3439,7 +3439,7 @@ Token sau khi xác thực cung cấp principal đáng tin cậy. Server truy v�
 },
 {
   id: 'qz-api-035',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'API có nhiều client cũ đang chạy. Nếu chỉ xét các thay đổi thông thường ít có nguy cơ phá client hơn, thay đổi nào phù hợp? (Chọn 2)',
   options: [
@@ -3463,7 +3463,7 @@ Token sau khi xác thực cung cấp principal đáng tin cậy. Server truy v�
 },
 {
   id: 'qz-api-036',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'Team muốn OpenAPI thực sự giúp frontend tích hợp endpoint thanh toán mới, thay vì chỉ tạo tài liệu nhìn đẹp. Hai việc nào nên làm? (Chọn 2)',
   options: [
@@ -3487,7 +3487,7 @@ Token sau khi xác thực cung cấp principal đáng tin cậy. Server truy v�
 },
 {
   id: 'qz-api-037',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   multi: true,
   q: 'Công ty chuẩn bị ngừng API v1 nhưng chưa biết còn bao nhiêu client đang dùng. Những bước nào giúp chuyển client sang v2 an toàn hơn? (Chọn 2)',
   options: [
@@ -3511,7 +3511,7 @@ Token sau khi xác thực cung cấp principal đáng tin cậy. Server truy v�
 },
 {
   id: 'qz-api-038',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'API chạy trên 8 pod sau load balancer, giới hạn mỗi API key là 100 request/phút. Khi bộ đếm đặt trong bộ nhớ từng pod, một client có thể vượt quota. Hai thay đổi nào khắc phục đúng vấn đề thiết kế? (Chọn 2)',
   options: [
@@ -3535,7 +3535,7 @@ Token sau khi xác thực cung cấp principal đáng tin cậy. Server truy v�
 },
 {
   id: 'qz-api-039',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'Client gọi {{POST /payments}} với Idempotency-Key khi mạng timeout rồi gửi lại request. Có thể hai request đến đồng thời. Những biện pháp nào cần có để tránh thu tiền hai lần một cách đáng tin cậy? (Chọn 2)',
   options: [
@@ -3559,7 +3559,7 @@ Token sau khi xác thực cung cấp principal đáng tin cậy. Server truy v�
 },
 {
   id: 'qz-api-040',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Một client gọi {{GET /products?category=rare}}. Không có sản phẩm nào thuộc danh mục đó, nhưng bộ lọc hợp lệ và endpoint danh sách hoạt động bình thường. Response nào hợp lý nhất?',
   options: [
     '404 Not Found vì kết quả truy vấn có zero phần tử',
@@ -3582,7 +3582,7 @@ Response có thể là {{200}} với {{items: []}}, {{page: 0}} và metadata nh�
 },
 {
   id: 'qz-jpa-030',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   q: `Endpoint danh sách trả về 200 order. Log cho thấy 1 câu lấy order rồi 200 câu SELECT vào bảng order_item. Code repository và entity như sau (mặc định của JPA):
 ~~~java
 @Entity
@@ -3622,7 +3622,7 @@ logging.level.org.hibernate.SQL=DEBUG   # chỉ bật ở dev/staging
 },
 {
   id: 'qz-jpa-031',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: `Service sau đọc hoá đơn để đưa ra màn hình (không gọi setData):
 ~~~java
 @Transactional
@@ -3654,7 +3654,7 @@ public InvoiceView view(Long id) {
 },
 {
   id: 'qz-jpa-032',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   multi: true,
   q: 'Trong một transaction, persistence context đã có entity Invoice (managed). Bạn chạy bulk update xoá hàng loạt dòng invoice_item của hoá đơn đó rồi gọi itemRepo.findAllByInvoiceId(id). Những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -3681,7 +3681,7 @@ public InvoiceView view(Long id) {
 },
 {
   id: 'qz-jpa-033',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Trong một transaction, code thay đổi trạng thái của một entity managed rồi commit:
 ~~~java
 Order o = orderRepo.findById(7L).orElseThrow();   // SELECT
@@ -3714,7 +3714,7 @@ o.setStatus(OrderStatus.PAID);                    // KHÔNG gọi save
 },
 {
   id: 'qz-jpa-034',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Service (không có @Transactional) gọi repo.findById(id) trả về Order, rồi ở controller gọi order.getItems().count() để tính số sản phẩm. Exception nào xuất hiện?`,
   options: [
     'Ném TransactionRequiredException ngay tại findById',
@@ -3739,7 +3739,7 @@ o.setStatus(OrderStatus.PAID);                    // KHÔNG gọi save
 },
 {
   id: 'qz-jpa-035',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   q: `Entity Account có @Version. Hai request cùng sửa số dư:
 ~~~java
 // T1 (đọc version = 7)            // T2 (đọc version = 7)
@@ -3779,7 +3779,7 @@ public void updateBalance(Long id, BigDecimal amount) { ... }
 },
 {
   id: 'qz-jpa-036',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   multi: true,
   q: 'Entity dùng @GeneratedValue(strategy = GenerationType.IDENTITY). Bạn import 200.000 dòng bằng saveAll, đã bật hibernate.jdbc.batch_size=50 nhưng log vẫn cho thấy 200.000 câu INSERT riêng lẻ. Những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -3806,7 +3806,7 @@ public void updateBalance(Long id, BigDecimal amount) { ... }
 },
 {
   id: 'qz-jpa-037',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: `Danh sách 200 book, mỗi book có khoảng 5 author. Method sau chạy trên một danh sách như vậy:
 ~~~java
 @Transactional(readOnly = true)
@@ -3844,7 +3844,7 @@ public Map<Long, Integer> countAuthors(List<Long> bookIds) {
 },
 {
   id: 'qz-jpa-038',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: `Entity Order có:
 ~~~java
 @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
@@ -3887,7 +3887,7 @@ public void addItem(OrderItem item) {
 },
 {
   id: 'qz-jpa-039',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   multi: true,
   q: 'Entity Inventory có @Version và @OneToMany(mappedBy = "inventory", cascade = ALL, orphanRemoval = true) List<StockMovement> movements. Bạn cần trừ tồn kho 1 đơn vị dưới tải 5.000 request/giây trên **cùng** một dòng. Những cách nào xử lý đúng? (Chọn 2)',
   options: [
@@ -3915,7 +3915,7 @@ public void addItem(OrderItem item) {
 },
 {
   id: 'qz-jpa-040',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Export báo cáo cần khoảng 20 trang, mỗi trang 20 order, kèm toàn bộ danh sách dòng sản phẩm (mỗi order khoảng 8 item). Code hiện tại:
 ~~~java
 @Query("select o from Order o join fetch o.items")
@@ -3945,7 +3945,7 @@ Bảng order có 5 triệu dòng, order_item 30 triệu dòng. Log cảnh báo H
 },
 {
   id: 'qz-jpa-041',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   multi: true,
   q: 'Entity dùng Lombok @Data (sinh equals/hashCode trên toàn bộ field, kể cả quan hệ) và được thêm vào HashSet. Những rủi ro nào có thể xảy ra? (Chọn 3)',
   options: [
@@ -3972,7 +3972,7 @@ Bảng order có 5 triệu dòng, order_item 30 triệu dòng. Log cảnh báo H
 },
 {
   id: 'qz-spring-030',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Ứng dụng khai báo **hai** bean {{SecurityFilterChain}}, mỗi bean đều gọi {{http.authorizeHttpRequests(...)}} nhưng khác {{securityMatcher}}:
 ~~~java
 @Bean @Order(1)
@@ -4006,7 +4006,7 @@ Trong Spring Security 6, mỗi {{SecurityFilterChain}} là một bộ lọc đ�
 },
 {
   id: 'qz-spring-031',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Class cấu hình sau, ứng dụng khởi động với {{app.cache.ttl=30}} trong application.yml nhưng **không** có {{app.cache.max-entries}}:
 ~~~java
 @ConfigurationProperties(prefix = "app.cache")
@@ -4040,7 +4040,7 @@ Thiếu {{max-entries}} không gây lỗi, vì record binding cho phép giá tr�
 },
 {
   id: 'qz-spring-032',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   multi: true,
   q: 'Thứ tự khởi tạo một singleton bean trong Spring Boot 3 (không có AOP proxy, không có @PostConstruct tranh chấp). Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -4076,7 +4076,7 @@ Thứ tự chuẩn của vòng đời bean (không tính BeanPostProcessor):
 },
 {
   id: 'qz-spring-033',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Bạn thêm file {{src/main/resources/app-extra.properties}} chứa {{app.name=from-file}} và muốn nạp nó vào Environment. Bạn viết:
 ~~~java
 @PropertySource("classpath:app-extra.properties")
@@ -4105,7 +4105,7 @@ Boot nạp các nguồn theo thứ tự ưu tiên giảm dần (cao → thấp):
 },
 {
   id: 'qz-spring-034',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Ứng dụng có **hai** class {{@ControllerAdvice}} cùng bắt {{IllegalStateException}}:
 ~~~java
 @ControllerAdvice @Order(1)
@@ -4136,7 +4136,7 @@ Spring xếp các {{@ControllerAdvice}} theo {{@Order}} (hoặc implements {{Ord
 },
 {
   id: 'qz-spring-035',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   multi: true,
   q: 'Method {{sendMail()}} của service có {{@Async}}. Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -4162,7 +4162,7 @@ Spring xếp các {{@ControllerAdvice}} theo {{@Order}} (hoặc implements {{Ord
 },
 {
   id: 'qz-spring-036',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: `Service sau, method {{process()}} là {{private}} và được gọi từ method public cùng class:
 ~~~java
 @Transactional
@@ -4192,7 +4192,7 @@ Spring AOP dùng proxy (JDK dynamic proxy hoặc CGLIB). Cả hai đều chỉ c
 },
 {
   id: 'qz-spring-037',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: `Controller nhận request body qua {{@Valid @RequestBody OrderRequest req}}. Client gửi thiếu trường {{email}} (đã khai báo {{@NotBlank}}). Không có {{@ControllerAdvice}} nào. Response trả về là gì?`,
   options: [
     'HTTP 200 với body rỗng, lỗi bị bỏ qua',
@@ -4215,7 +4215,7 @@ Khi {{@Valid}} thất bại, Spring ném {{MethodArgumentNotValidException}} tro
 },
 {
   id: 'qz-spring-038',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'API REST stateless dùng JWT, không dùng session, FE gọi từ domain khác. Cấu hình Spring Security 6 nào là hợp lý? (Chọn 3)',
   options: [
@@ -4241,7 +4241,7 @@ Khi {{@Valid}} thất bại, Spring ném {{MethodArgumentNotValidException}} tro
 },
 {
   id: 'qz-spring-039',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: `Class cấu hình sau, application.yml có {{app.pool.max-size: 20}} và {{app.pool.min-idle: 5}}, nhưng {{app.pool.timeout-ms}} bị thiếu:
 ~~~java
 @ConfigurationProperties(prefix = "app.pool")
@@ -4275,7 +4275,7 @@ public class PoolProps {
 },
 {
   id: 'qz-spring-040',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: `Method {{A.report()}} có {{@Transactional(propagation = Propagation.SUPPORTS)}} và được gọi từ controller (hiện **không** có transaction nào đang mở). {{report()}} chỉ đọc dữ liệu. Điều gì xảy ra?`,
   options: [
     'Spring mở một transaction mới vì SUPPORTS luôn mở',
@@ -4298,7 +4298,7 @@ Propagation {{SUPPORTS}} nghĩa là: nếu đã có transaction đang chạy th�
 },
 {
   id: 'qz-spring-041',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: `Bạn viết một {{BeanPostProcessor}}:
 ~~~java
 public class AuditPostProcessor implements BeanPostProcessor {
@@ -4330,7 +4330,7 @@ Vấn đề nào là thật khi bean này áp dụng lên chính nó hoặc lên
 },
 {
   id: 'qz-spring-042',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Bạn viết auto-configuration cho một thư viện nội bộ:
 ~~~java
 @AutoConfiguration
@@ -4373,7 +4373,7 @@ public MyCacheClient myCacheClient(RedisTemplate<String, String> redis) { ... }
 },
 {
   id: 'qz-spring-043',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Service khai báo một field {{prototype}} và inject vào một singleton:
 ~~~java
 @Service
@@ -4418,7 +4418,7 @@ public class ReportService {
 },
 {
   id: 'qz-spring-044',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   multi: true,
   q: 'Bạn viết một class {{@Configuration}} và inject bean {{auditService}} vào field của chính nó rồi gọi từ trong method. Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -4453,7 +4453,7 @@ class CacheConfig {
 },
 {
   id: 'qz-spring-045',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Service có method {{importFile}} (mất 2 giây đọc file) rồi mới ghi DB bằng một câu INSERT, cả method đều {{@Transactional}}. Vấn đề nghiêm trọng nhất của cách viết này là gì?`,
   options: [
     'Giữ transaction mở trong lúc đọc file làm connection DB bị chiếm 2 giây; tải cao sẽ cạn HikariCP và request khác phải chờ lấy connection',
@@ -4485,7 +4485,7 @@ public void importFile(Path file) throws IOException {
 },
 {
   id: 'qz-spring-046',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: 'Ứng dụng Spring Boot 3 (Spring Framework 6.2) không khai báo cấu hình gì thêm. Bean {{PaymentService}} có constructor nhận {{PaymentClient}} và cả {{PaymentService}} lẫn {{PaymentClient}} đều nhận nhau qua constructor. Khi khởi động thì sao?',
   options: [
     'Boot tự động bật lại {{spring.main.allow-circular-references=true}} nên ứng dụng chạy được',
@@ -4515,7 +4515,7 @@ spring.main.allow-circular-references: true   # chỉ là băng keo, xem qz-spri
 },
 {
   id: 'qz-spring-047',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Bạn muốn chạy một đoạn logic ngay sau khi ứng dụng đã sẵn sàng nhận request (ví dụ warm cache từ DB). Những cách nào phù hợp? (Chọn 2)',
   options: [
@@ -4553,7 +4553,7 @@ class Warmup {
 },
 {
   id: 'qz-spring-048',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: '{{OrderService.create()}} có {{@Transactional}}, bên trong publish {{OrderCreated}}. Bean {{AuditListener}} có hai method: {{onOrder}} ({{@EventListener}}) và {{onOrderTx}} ({{@TransactionalEventListener}}, không khai báo phase). Hỏi: nếu {{create()}} được gọi từ một method **không có** transaction thì điều gì xảy ra?',
   options: [
     '{{onOrder}} chạy đồng bộ ngay trong lúc publish; {{onOrderTx}} mặc định cũng chạy ngay vì nó là @EventListener',
@@ -4584,7 +4584,7 @@ class Warmup {
 },
 {
   id: 'qz-spring-049',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: '{{CatalogService}} cần gọi chính method {{@Async}} của nó từ một method {{@Transactional}} khác trong cùng class, để việc index diễn ra sau khi transaction commit. Bạn đề xuất cách nào?',
   options: [
     'Đặt {{@Async}} lên method rồi gọi {{this.index()}} ở cuối method {{@Transactional}}',
@@ -4626,7 +4626,7 @@ Hoặc gọn hơn: publish event và để listener dùng {{@TransactionalEventL
 },
 {
   id: 'qz-spring-050',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Bạn thêm một starter mới vào ứng dụng Spring Boot 3 và một bean của bạn "biến mất" sau khi nâng cấp. Cách nào giúp chẩn đoán nhanh vì sao auto-configuration của starter không áp dụng (hoặc áp dụng sai)? (Chọn 2)',
   options: [
@@ -4656,7 +4656,7 @@ java -jar app.jar --debug | grep -A 3 "Negative matches" | head -50
 },
 {
   id: 'qz-spring-051',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: '{{ReportService}} có hai dependency: {{JasperReportService}} đánh dấu {{@Lazy}} trên tham số constructor, và {{PdfRenderer}} (bean thường). Khi khởi động, điều gì xảy ra?',
   options: [
     'Cả hai bean đều được tạo ngay lúc khởi động như bình thường',
@@ -4688,7 +4688,7 @@ java -jar app.jar --debug | grep -A 3 "Negative matches" | head -50
 },
 {
   id: 'qz-spring-901',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: 'Một ứng dụng Spring Boot 3 (Spring 6.2) dùng field injection: {{@Autowired private OrderRepository repo;}}. Điều gì xảy ra nếu không có bean {{OrderRepository}} nào trong context?',
   options: [
     'Vẫn hoạt động bình thường, field nhận null và lỗi chỉ xuất hiện khi gọi method',
@@ -4722,7 +4722,7 @@ java -jar app.jar --debug | grep -A 3 "Negative matches" | head -50
 },
 {
   id: 'qz-spring-902',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: '{{PaymentService.applyRefund}} là method {{public}} có {{@Transactional}}, được gọi từ {{OrderController}} qua bean {{paymentService}} (đi qua proxy). Câu nào mô tả đúng thứ tự các bước Spring thực hiện?',
   options: [
     'Mở transaction → chạy method → commit/rollback; exception RuntimeException làm rollback, checked exception mặc định vẫn commit',
@@ -4757,7 +4757,7 @@ Và vì transaction mở ở **proxy** (bên ngoài), mọi lời gọi {{this.m
 
 {
   id: 'qz-spring-066',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `{{OrderService.create()}} có {{@Transactional}}. Bên trong gọi bean khác {{NotificationService.send()}} có {{@Transactional(propagation = Propagation.NOT_SUPPORTED)}}. {{send()}} ghi một dòng vào bảng {{notification}} rồi return. Sau đó {{create()}} ném {{RuntimeException}}.
 ~~~java
 @Transactional
@@ -4803,7 +4803,7 @@ NOT_SUPPORTED chỉ treo transaction ở mức Spring; connection của create()
 },
 {
   id: 'qz-spring-067',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Một method cần **ba ranh giới transaction độc lập**: bước 1 commit, bước 2 commit, bước 3 commit; nếu bước 3 lỗi thì bước 1 và 2 vẫn giữ. Cách nào đúng?
 ~~~java
 public void importAll(List<Row> rows) {
@@ -4860,7 +4860,7 @@ Nhược điểm: code dài hơn, phải tự xử lý exception, dễ quên rol
 },
 {
   id: 'qz-spring-068',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `{{OrderService.create()}} có {{@Transactional}}: insert order, rồi ném công việc sang thread pool {{taskExecutor.submit(() -> auditService.save(id))}}. Thread mới có tham gia transaction của {{create()}} không?
 ~~~java
 @Transactional
@@ -4900,7 +4900,7 @@ Spring quản lý transaction bằng {{TransactionSynchronizationManager}}, dùn
 },
 {
   id: 'qz-spring-069',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: `Trong ứng dụng web, bean {{UserContext}} khai báo {{@SessionScope}} (mỗi session một instance) và được inject vào controller singleton. Hai người dùng A và B đăng nhập đồng thời. Phát biểu nào đúng? (Chọn 2)
 ~~~java
 @Component
@@ -4950,7 +4950,7 @@ Scoped proxy dựa vào ThreadLocal. Nếu gọi {{ctx.getUserId()}} từ thread
 },
 {
   id: 'qz-spring-070',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Bean {{ReportData}} có {{@Scope("prototype")}} và method {{@PreDestroy public void close()}}. Bean này được inject vào singleton {{ReportService}} và dùng trong nhiều request. Khi ứng dụng tắt, {{close()}} có được gọi không?`,
   options: [
     'Có, Spring gọi @PreDestroy cho mọi bean, kể cả prototype',
@@ -4982,7 +4982,7 @@ Nếu ReportData giữ resource (FileChannel, InputStream, thread pool, kết n�
 },
 {
   id: 'qz-spring-071',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Hai auto-configuration của thư viện:
 ~~~java
 @AutoConfiguration
@@ -5043,7 +5043,7 @@ Thường khi viết starter: thư viện A cung cấp hạ tầng (Foo), thư v
 },
 {
   id: 'qz-spring-072',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Auto-configuration của thư viện khai báo:
 ~~~java
 @AutoConfiguration
@@ -5095,7 +5095,7 @@ Vì vậy khi auto-config chạy, bean {{appCache}} đã nằm trong registry �
 },
 {
   id: 'qz-spring-073',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Bạn viết một thư viện nội bộ và muốn Spring Boot 3 tự động nạp cấu hình của nó (auto-configuration). Cách đăng ký nào đúng?`,
   options: [
     'Khai báo trong META-INF/spring.factories với key org.springframework.boot.autoconfigure.EnableAutoConfiguration',
@@ -5143,7 +5143,7 @@ Còn, nhưng **không** cho auto-configuration. Nó vẫn được dùng cho cá
 },
 {
   id: 'qz-spring-074',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Ứng dụng Boot 2.7 có {{spring.redis.host: 10.0.0.5}} trong application.yml. Sau khi nâng lên Boot 3.2, ứng dụng vẫn khởi động nhưng lại kết nối {{localhost:6379}} và fail. Vì sao?`,
   options: [
     'Boot 3 đổi prefix thành {{spring.data.redis.*}}; {{spring.redis.*}} không còn được bind nên bị bỏ qua im lặng, giá trị mặc định là localhost',
@@ -5176,7 +5176,7 @@ Từ Spring Boot 3.0, các thuộc tính Redis chuyển từ {{spring.redis.*}} 
 },
 {
   id: 'qz-spring-075',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Bạn muốn theo dõi hai thứ trong ứng dụng Spring Boot 3: (a) số đơn hàng tạo thành công, (b) thời gian trung bình mỗi lần gọi {{PricingClient.quote()}}. Cách nào đúng với Micrometer?
 ~~~java
 @Service
@@ -5226,7 +5226,7 @@ Hoặc annotation {{@Timed("pricing.quote")}} trên method — nhưng cần có 
 },
 {
   id: 'qz-spring-076',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Bạn muốn Prometheus (hệ thống giám sát theo mô hình **pull**, cứ 15 giây gọi một endpoint để lấy metric) thu thập số liệu từ ứng dụng Spring Boot 3. Cấu hình nào đúng?`,
   options: [
     'Mặc định Boot 3 đã expose /actuator/prometheus, chỉ cần thêm spring-boot-starter-actuator',
@@ -5274,7 +5274,7 @@ Mỗi dòng là một metric + các tag (label). Đây là lý do tag có giá t
 },
 {
   id: 'qz-spring-077',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Bạn dùng constructor binding với record:
 ~~~java
 @ConfigurationProperties(prefix = "app.pool")
@@ -5323,7 +5323,7 @@ Relaxed binding cho phép {{db1,db2}} → {{List.of("db1","db2")}}: Spring tách
 },
 {
   id: 'qz-spring-078',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Record {{PoolProps}} có field {{maxEntries}} (kiểu Integer). application.yml:
 ~~~yaml
 app:
@@ -5363,7 +5363,7 @@ Lưu ý thêm: {{ignoreInvalidFields}} mặc định **false**, nghĩa là nếu
 },
 {
   id: 'qz-spring-079',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Ứng dụng Spring Boot 3.2 cần gọi một API nội bộ bằng HTTP GET và đọc JSON. Cách nào đúng với {{RestClient}} (Spring Framework 6.1+)?`,
   options: [
     'RestClient là annotation để khai báo client interface, dùng giống @FeignClient',
@@ -5412,7 +5412,7 @@ Order o = client.get()
 },
 {
   id: 'qz-spring-080',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Bạn dùng {{RestClient}} để gọi API. Server trả về 404 hoặc 500. Những phát biểu nào đúng? (Chọn 2)
 ~~~java
 Order o = client.get()
@@ -5459,7 +5459,7 @@ Order o = client.get()
 },
 {
   id: 'qz-spring-081',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Bạn cần chọn client HTTP cho các tình huống khác nhau trong dự án Spring Boot 3.2. Phát biểu nào đúng? (Chọn 2)`,
   multi: true,
   options: [
@@ -5495,7 +5495,7 @@ Chọn công cụ test theo client bạn dùng.
 },
 {
   id: 'qz-spring-082',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Bạn đặt {{spring.mvc.problemdetails.enabled=true}} trong Spring Boot 3. Client gửi request body thiếu trường {{email}} (DTO có {{@NotBlank}}), trong khi controller dùng {{@Valid @RequestBody}}. Response trả về là gì?`,
   options: [
     'JSON kiểu Boot 2: {timestamp, status, error, message, path}, vì validation không thuộc error handling mặc định',
@@ -5557,7 +5557,7 @@ Nó kiểm tra xem bạn có thực sự bật và đọc response, hay chỉ ng
 },
 {
   id: 'qz-spring-083',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Ứng dụng chạy trên Kubernetes, mật khẩu DB được mount từ Secret thành các file dưới {{/etc/app/secrets/}} (mỗi file một secret, ví dụ file {{db-password}}). Bạn muốn nạp các file này thành property mà không nhúng vào image. Cách đúng trong Spring Boot 3?`,
   options: [
     'spring.config.import=optional:configtree:/etc/app/secrets/ — mỗi file thành một property, tên file là key, nội dung là value',
@@ -5593,7 +5593,7 @@ Secret của K8s thường được mount thành **file**, không phải biến 
 },
 {
   id: 'qz-spring-084',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `DTO {{UserRequest}} có {{@NotBlank String email}} và một field lồng {{Address address}} ({{Address}} có {{@NotBlank String city}}). Bạn muốn validate khác nhau khi tạo và khi cập nhật. Phát biểu nào đúng? (Chọn 2)
 ~~~java
 public class UserRequest {
@@ -5654,7 +5654,7 @@ Nếu {{UserRequest}} có field {{Address address}}, chỉ khi field đó có {{
 },
 {
   id: 'qz-spring-085',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Bạn muốn tắt auto-configuration của Redis trong ứng dụng Spring Boot 3 (vẫn giữ dependency để dùng RedisTemplate ở nơi khác). Cách nào đúng?`,
   options: [
     'spring.autoconfigure.exclude=org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration',
@@ -5695,7 +5695,7 @@ Sai tên class trong exclude → ứng dụng **fail lúc khởi động** với
 },
 {
   id: 'qz-spring-086',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Ứng dụng Spring Boot 3 dùng Spring Security 6. Cấu hình sau khai báo **hai** bean {{SecurityFilterChain}}, mỗi bean có {{securityMatcher}} khác nhau:
 ~~~java
 @Bean @Order(1)
@@ -5741,7 +5741,7 @@ Nếu chuỗi 1 khai báo matcher rộng {{/**}} và đặt Order thấp (số n
 },
 {
   id: 'qz-spring-087',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: `API REST stateless dùng JWT, không dùng session, FE gọi từ domain khác. Cấu hình Spring Security 6 nào là **hợp lý nhất**? (Chọn 3)
  
 ~~~java
@@ -5782,7 +5782,7 @@ SecurityFilterChain api(HttpSecurity http) throws Exception {
 },
 {
   id: 'qz-spring-088',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Spring Security 6, method security bật bằng {{@EnableMethodSecurity}}. Service sau:
 ~~~java
 @Service
@@ -5827,7 +5827,7 @@ Phát biểu nào đúng về cách Spring Security xử lý biểu thức này?
 },
 {
   id: 'qz-spring-089',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Ứng dụng Spring Boot 3 dùng Spring Security 6. Password encoder được cấu hình:
 ~~~java
 @Bean
@@ -5865,7 +5865,7 @@ Khi {{matches(rawPassword, storedHash)}}, encoder đọc strength từ hash (12)
 },
 {
   id: 'qz-spring-090',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Resource Server dùng JWT (Spring Security 6, {{oauth2ResourceServer().jwt()}}). Token có claim {{scope: "read write"}}, {{client_id: "mobile-app"}}, và {{exp}} hợp lệ. Cấu hình:
 ~~~java
 .authorizeHttpRequests(a -> a
@@ -5922,7 +5922,7 @@ SecurityFilterChain api(HttpSecurity http) throws Exception {
 },
 {
   id: 'qz-spring-091',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: `CSRF protection trong Spring Security 6 với ứng dụng **Single Page Application (React/Vue)** gọi API REST stateless (JWT trong header Authorization). Cách cấu hình CSRF phù hợp nhất?`,
   options: [
     'Bật CSRF mặc định (cookie) và đọc token từ cookie XSRF-TOKEN gửi trong header X-XSRF-TOKEN',
@@ -5953,7 +5953,7 @@ CSRF (Cross-Site Request Forgery) khai thác việc trình duyệt **tự độn
 },
 {
   id: 'qz-jpa-042',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Entity {{Order}} có quan hệ {{@OneToMany(mappedBy = "order") List<OrderItem> items}} (mặc định LAZY). Code sau chạy trong transaction:
 ~~~java
 List<Order> orders = orderRepo.findAll(); // 100 order
@@ -5994,7 +5994,7 @@ Log SQL cho thấy 101 câu SELECT. Vấn đề này gọi là gì và các các
 },
 {
   id: 'qz-jpa-043',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Service đọc dữ liệu chỉ để hiển thị (không sửa), method có {{@Transactional(readOnly = true)}}. Phát biểu nào **KHÔNG** phải lợi ích của readOnly?`,
   options: [
     'Hibernate bỏ qua dirty checking và không giữ snapshot, giảm CPU và heap',
@@ -6021,7 +6021,7 @@ Khi dùng routing sang replica, nhớ **replication lag**: luồng "ghi xong đ�
 },
 {
   id: 'qz-jpa-044',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Entity {{Product}} có {{@Version Long version}}. Hai request cùng cập nhật giá sản phẩm id=100:
 ~~~java
 // Request A (version=5)          // Request B (version=5)
@@ -6061,7 +6061,7 @@ public void updatePrice(Long id, BigDecimal price) { ... }
 },
 {
   id: 'qz-jpa-045',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: `Entity dùng id tự sinh (SEQUENCE, allocationSize=50). Batch insert 5.000 dòng bằng {{saveAll}}, đã bật {{hibernate.jdbc.batch_size=50}} và {{hibernate.order_inserts=true}}. Log vẫn cho thấy 5.000 câu INSERT riêng lẻ. Nguyên nhân?`,
   options: [
     'Entity quên khai báo @GeneratedValue nên Hibernate không biết id tự sinh',
@@ -6088,7 +6088,7 @@ Kèm theo: {{hibernate.order_inserts=true}} để các INSERT cùng bảng nằm
 },
 {
   id: 'qz-jpa-046',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Màn hình danh sách cần hiển thị 10.000 order, chỉ dùng 3 cột: id, mã đơn, trạng thái. Entity {{Order}} có 40 cột. Cách nào **tối ưu nhất** cho use case này?`,
   options: [
     'Dùng findAll() rồi stream().map(o -> new OrderRow(o.getId(), o.getCode(), o.getStatus()))',
@@ -6123,7 +6123,7 @@ Kết quả: query nhẹ, không entity trong persistence context, không dirty 
 },
 {
   id: 'qz-jpa-047',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Trong một transaction, persistence context đã có entity {{Invoice}} (managed). Code chạy bulk update xoá hàng loạt {{invoice_item}} của hoá đơn đó, rồi gọi {{itemRepo.findAllByInvoiceId(id)}}. Phát biểu nào đúng? (Chọn 2)`,
   multi: true,
   options: [
@@ -6150,7 +6150,7 @@ Kết quả: query nhẹ, không entity trong persistence context, không dirty 
 },
 {
   id: 'qz-jpa-048',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Service (không có @Transactional) gọi {{repo.findById(id)}} trả về {{Order}}, rồi ở controller gọi {{order.getItems().count()}} để tính số sản phẩm. Exception nào xuất hiện?`,
   options: [
     'TransactionRequiredException ngay tại findById',
@@ -6175,7 +6175,7 @@ Kết quả: query nhẹ, không entity trong persistence context, không dirty 
 },
 {
   id: 'qz-jpa-049',
-  topic: 'jpa',
+  topic: 'jpa', level: 'lead',
   q: `Entity {{Inventory}} có {{@Version}} và {{@OneToMany(mappedBy = "inventory", cascade = ALL, orphanRemoval = true) List<StockMovement> movements}}. Cần trừ tồn kho 1 đơn vị dưới tải 5.000 request/giây trên **cùng** một dòng. Cách nào xử lý đúng? (Chọn 2)`,
   multi: true,
   options: [
@@ -6202,7 +6202,7 @@ Kết quả: query nhẹ, không entity trong persistence context, không dirty 
 },
 {
   id: 'qz-jpa-050',
-  topic: 'jpa',
+  topic: 'jpa', level: 'senior',
   q: `Entity {{Order}} có:
 ~~~java
 @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
@@ -6245,7 +6245,7 @@ public void addItem(OrderItem item) {
 },
 {
   id: 'qz-jpa-051',
-  topic: 'jpa',
+  topic: 'jpa', level: 'mid',
   q: `Flush mode mặc định của Hibernate là AUTO. Method sau có {{@Transactional}} (mặc định REQUIRED):
 ~~~java
 public void process() {
@@ -6279,7 +6279,7 @@ Khi nào câu UPDATE cho status được chạy?`,
 },
 {
   id: 'qz-security-038',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: 'Spring Security 6 yêu cầu cấu hình chuỗi bộ lọc bảo mật bằng cách khai báo bean {{SecurityFilterChain}}. Phát biểu nào mô tả đúng cơ chế chọn chuỗi cho một request?',
   options: [
     'Mỗi request đi qua tất cả các SecurityFilterChain theo thứ tự @Order',
@@ -6302,7 +6302,7 @@ Trong Spring Security 6, mỗi {{SecurityFilterChain}} là một bộ lọc đ�
 },
 {
   id: 'qz-security-039',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   q: 'JWT access token (stateless) ký bằng thuật toán RS256, TTL 15 phút. Server dùng public key để verify chữ ký. Một kẻ tấn công đánh cắp token và chỉnh sửa claim {{"role": "user"}} thành {{"role": "admin"}}. Điều gì xảy ra khi token này gửi lên server?',
   options: [
     'Server verify chữ ký thất bại vì hash của payload đã đổi, từ chối token',
@@ -6325,7 +6325,7 @@ JWT (JSON Web Token) gồm 3 phần: {{header}}, {{payload}}, {{signature}}. Ch�
 },
 {
   id: 'qz-security-040',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   multi: true,
   q: 'Hệ thống dùng JWT access token (TTL 15 phút) + refresh token (TTL 7 ngày, lưu trong DB, có rotation). Phát biểu nào đúng về cơ chế refresh token rotation? (Chọn 2)',
   options: [
@@ -6355,7 +6355,7 @@ Refresh token rotation là kỹ thuật: mỗi lần client gửi refresh token 
 },
 {
   id: 'qz-security-041',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   q: 'Ứng dụng Spring Boot 3 dùng session cookie (JSESSIONID) để xác thực. Một trang web độc hại {{evil.com}} nhúng form ẩn tự submit POST tới {{/api/transfer}} của ứng dụng khi victim truy cập. Ví dụ victim đã đăng nhập, trình duyệt tự gửi cookie. Cấu hình Spring Security 6 nào ngăn chặn tấn công này?',
   options: [
     '{{http.csrf(csrf -> csrf.disable())}} để tắt CSRF vì API dùng cookie',
@@ -6383,7 +6383,7 @@ Trong tình huống trên, {{evil.com}} không thể đọc CSRF token của ứ
 },
 {
   id: 'qz-security-042',
-  topic: 'security',
+  topic: 'security', level: 'lead',
   q: 'OAuth2 Authorization Code Flow với PKCE (Proof Key for Code Exchange) được thiết kế để bảo vệ điều gì trong public client (SPA, mobile app) không thể giữ client secret?',
   options: [
     'Bảo vệ access token không bị lộ trên URL redirect',
@@ -6416,7 +6416,7 @@ Kẻ tấn công có code nhưng **không có code_verifier** → không đổi 
 },
 {
   id: 'qz-security-043',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: 'Hệ thống lưu mật khẩu user bằng BCrypt strength 12. Một dev mới đề xuất đổi sang Argon2id (memory=64MB, iterations=3, parallelism=4). Phát biểu nào đúng về việc chọn giữa BCrypt và Argon2id?',
   options: [
     'BCrypt tốt hơn vì đã được chứng minh qua thời gian, Argon2id còn mới và rủi ro',
@@ -6445,7 +6445,7 @@ new Argon2PasswordEncoder(16, 32, 4, 65536, 3); // (saltLength, hashLength, para
 },
 {
   id: 'qz-security-044',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   q: 'Endpoint {{GET /products?sort=price,asc}} cho phép client truyền động tham số {{sort}} để ORDER BY. Code backend nối chuỗi trực tiếp: {{"ORDER BY " + sort}}. Kẻ tấn công gửi {{sort=price,asc; DROP TABLE users; --}}. Điều gì xảy ra và cách phòng đúng?',
   options: [
     'JDBC driver tự chặn multiple statements, không có nguy hiểm',
@@ -6479,7 +6479,7 @@ Không dùng regex thay thế, không dùng "sanitize" — whitelist là chuẩn
 },
 {
   id: 'qz-security-045',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: 'IDOR (Insecure Direct Object Reference) xảy ra khi API endpoint trả về chi tiết đơn hàng chỉ dựa trên {{orderId}} trong path (ví dụ: ~~~text GET /api/orders/{orderId} ~~~), **không kiểm tra** người gọi có sở hữu đơn hàng đó. User A ({{id=10}}) đổi {{orderId}} từ 1001 sang 1002 (của User B) và thấy đơn hàng. Cách khắc phục cốt lõi là gì?',
   options: [
     'Dùng UUID thay vì Long cho orderId để kẻ tấn công không đoán được',
@@ -6514,7 +6514,7 @@ Query {{findByIdAndOwnerId}} đảm bảo chỉ trả đơn hàng của đúng u
 },
 {
   id: 'qz-security-046',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   multi: true,
   q: 'Ứng dụng Spring Boot 3 có hai SecurityFilterChain: chuỗi A ({{@Order(1)}}) matcher {{/api/**}}, chuỗi B ({{@Order(2)}}) matcher {{/**}}. Cả hai đều dùng {{authorizeHttpRequests}}. Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -6541,7 +6541,7 @@ Trong Spring Security 6, mỗi {{SecurityFilterChain}} là bộ lọc độc l�
 },
 {
   id: 'qz-security-047',
-  topic: 'security',
+  topic: 'security', level: 'lead',
   multi: true,
   q: 'Resource Server dùng JWT (Spring Security 6, {{oauth2ResourceServer().jwt()}}). Token có claim {{"scope": "read write"}}, {{"client_id": "mobile-app"}}, {{"exp"}} hợp lệ. Cấu hình authority mapping đúng để {{hasAuthority("SCOPE_read")}} hoạt động? (Chọn 2)',
   options: [
@@ -6596,7 +6596,7 @@ SecurityFilterChain api(HttpSecurity http) throws Exception {
  
 {
   id: 'qz-security-048',
-  topic: 'security',
+  topic: 'security', level: 'lead',
   q: 'Resource server nhận request với JWT access token vẫn đúng chữ ký nhưng claim {{exp}} đã là thời điểm trong quá khứ (token hết hạn 2 phút trước). Server phản hồi thế nào và vì sao?',
   options: [
     'Chấp nhận token vì chữ ký vẫn đúng, chữ ký không liên quan thời hạn',
@@ -6621,7 +6621,7 @@ Phân biệt 401 và 403: **401** nghĩa là "chưa xác thực / phiên hết h
 },
 {
   id: 'qz-security-049',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   multi: true,
   q: 'SPA cần lưu token để gọi API. So sánh lưu token trong cookie {{HttpOnly; Secure; SameSite=Lax}} với lưu trong {{localStorage}}. Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -6646,7 +6646,7 @@ Phân biệt 401 và 403: **401** nghĩa là "chưa xác thực / phiên hết h
 },
 {
   id: 'qz-security-050',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: 'Trong OAuth2 Authorization Code Flow, tham số {{state}} gửi kèm request {{/authorize}} có mục đích bảo mật chính là gì?',
   options: [
     'Mã hoá access token khi redirect về client',
@@ -6669,7 +6669,7 @@ Client sinh một chuỗi {{state}} ngẫu nhiên, gửi kèm request {{/authori
 },
 {
   id: 'qz-security-051',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: 'Hệ thống dùng {{BCryptPasswordEncoder}}. Một user đặt mật khẩu dài 100 ký tự. Phát biểu nào đúng về hành vi của BCrypt với mật khẩu này?',
   options: [
     'BCrypt hash toàn bộ 100 ký tự, không có giới hạn',
@@ -6692,7 +6692,7 @@ Thuật toán BCrypt (dựa trên Blowfish) có giới hạn cố định **72 b
 },
 {
   id: 'qz-security-052',
-  topic: 'security',
+  topic: 'security', level: 'lead',
   q: 'Resource server verify JWT nhưng code không cố định (pin) thuật toán, mà đọc {{alg}} từ chính header của token. Kẻ tấn công sửa header thành {{"alg": "none"}} rồi bỏ phần signature. Nếu server tin alg, điều gì xảy ra?',
   options: [
     'Token được chấp nhận vì alg none nghĩa là không cần kiểm tra chữ ký',
@@ -6715,7 +6715,7 @@ Thuật toán BCrypt (dựa trên Blowfish) có giới hạn cố định **72 b
 },
 {
   id: 'qz-security-053',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   multi: true,
   q: 'Ứng dụng dùng MyBatis. So sánh cú pháp #{param} và ${param} trong mapper XML, kèm lưu ý khi ORDER BY động. Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -6738,7 +6738,7 @@ Cú pháp #{param} sinh placeholder ? và bind qua PreparedStatement, nên drive
 },
 {
   id: 'qz-security-054',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   q: 'Endpoint DELETE /admin/users/{id} chỉ yêu cầu user đã đăng nhập (authenticated) mà không kiểm tra role. Một user thường đăng nhập vẫn gọi được API này và xoá user khác. Lỗi này thuộc loại nào và cách sửa cốt lõi?',
   options: [
     'Lỗi CSRF; sửa bằng CSRF token',
@@ -6770,7 +6770,7 @@ Ngoài ra có thể dùng {{authorizeHttpRequests}} với {{requestMatchers("/ad
 },
 {
   id: 'qz-security-055',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: 'App dùng session cookie và đặt {{SameSite=Lax}} để chống CSRF. Phát biểu nào đúng về giới hạn của SameSite so với CSRF token?',
   options: [
     'SameSite=Lax loại bỏ hoàn toàn CSRF, không cần token nữa',
@@ -6793,7 +6793,7 @@ SameSite=Lax khiến cookie không được gửi trong các request POST/PUT/DE
 },
 {
   id: 'qz-security-056',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   multi: true,
   q: 'API có cấu hình CORS. Phát biểu nào đúng về CORS và bảo mật? (Chọn 2)',
   options: [
@@ -6816,7 +6816,7 @@ CORS (Cross-Origin Resource Sharing) là cơ chế **của trình duyệt**: nó
 },
 {
   id: 'qz-security-057',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: 'Authorization Server không kiểm tra {{redirect_uri}} client gửi lên khớp CHÍNH XÁC với giá trị đã đăng ký (chỉ kiểm tra theo prefix). Kẻ tấn công lợi dụng điều này để redirect code về server của hắn. Rủi ro và cách sửa đúng là gì?',
   options: [
     'Không rủi ro vì code đã được mã hoá',
@@ -6839,7 +6839,7 @@ CORS (Cross-Origin Resource Sharing) là cơ chế **của trình duyệt**: nó
 },
 {
   id: 'qz-security-058',
-  topic: 'security',
+  topic: 'security', level: 'lead',
   q: `Hệ thống dùng JWT access token stateless (không lưu trạng thái), thời gian sống 15 phút. Giám sát phát hiện một access token bị đánh cắp. Vì sao không thể "xóa" token ngay lập tức, và cách xử lý đúng là gì?`,
   options: [
     'Server xóa token đã ký khỏi bộ nhớ, lần sau verify sẽ thất bại',
@@ -6871,7 +6871,7 @@ Sai lầm phổ biến: nghĩ "xóa token ở server là xong". Với JWT statel
 },
 {
   id: 'qz-security-059',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   q: `Spring Security 6 có hai bean {{SecurityFilterChain}}: A ({{@Order(1)}}, securityMatcher chỉ khớp {{/api/**}}) và B ({{@Order(2)}}, **không khai báo securityMatcher**). Request {{GET /api/orders}} đi vào chuỗi nào?`,
   options: [
     'B, vì chain không securityMatcher được ưu tiên xử lý mọi request',
@@ -6904,7 +6904,7 @@ Nghĩ một request đi qua nhiều chain nối tiếp. Sai — một request ch
 },
 {
   id: 'qz-security-060',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   multi: true,
   q: 'OAuth2 Authorization Code Flow với PKCE (Proof Key for Code Exchange) cho public client (SPA, ứng dụng di động không giữ client secret), phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -6942,7 +6942,7 @@ Nghĩ plain bằng đẳng S256. Plain chỉ nên dùng khi client **không th�
 },
 {
   id: 'qz-security-061',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: `SPA lưu JWT access token trong cookie {{HttpOnly; Secure; SameSite=Lax}} và gửi cookie khi gọi API cùng origin. Spring Security cấu hình {{oauth2ResourceServer().jwt()}} (stateless). Phát biểu đúng về CSRF (Cross-Site Request Forgery, giả mạo yêu cầu giữa các trang) là gì?`,
   options: [
     'Stateless JWT nên tắt CSRF hoàn toàn, cookie không ảnh hưởng',
@@ -6973,7 +6973,7 @@ Nghĩ "stateless JWT = không cần CSRF". Đúng chỉ khi token **không** đ�
 },
 {
   id: 'qz-security-062',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   q: `Hệ thống dùng {{BCryptPasswordEncoder}} strength 10. Sau hai năm, phần cứng mạnh hơn, team muốn strength 14 cho mật khẩu **mới**. Cách xử lý mật khẩu cũ đã lưu trong DB là gì?`,
   options: [
     'Khi user đăng nhập thành công bằng mật khẩu cũ, hash lại với strength mới và lưu (còn gọi {{upgradeEncoding}}) — dần dần di chuyển toàn bộ hệ thống',
@@ -7005,7 +7005,7 @@ Nghĩ "tăng strength là xong" — hash cũ strength 10 vẫn được verify b
 },
 {
   id: 'qz-security-063',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: `API cho phép client truyền tên cột để sắp xếp. Dev dùng JPA Criteria: {{root.get(sort)}} với {{sort}} lấy trực tiếp từ request. Phát biểu đúng là gì?`,
   options: [
     '{{root.get}} tự bind tham số nên không bị SQL injection, accepts bất kỳ chuỗi sort nào',
@@ -7042,7 +7042,7 @@ Nghĩ "viết Criteria API bằng Java thì tự động an toàn hoàn toàn, k
 },
 {
   id: 'qz-security-064',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   multi: true,
   q: `Endpoint GET /api/don-hang nhận query param customerId và trả đơn hàng của customer đó. Code lấy customerId trực tiếp từ param mà không so với user đang đăng nhập. Phát biểu nào đúng? (Chọn 2)`,
   options: [
@@ -7082,7 +7082,7 @@ Một hệ thống có 10.000 đơn hàng; nếu không kiểm tra chủ sở h�
 },
 {
   id: 'qz-security-065',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   q: `Chức năng hủy đơn hàng dùng phương thức GET /api/don-hang/{id}/huy (thay đổi trạng thái) để "đơn giản". Attacker gửi link lừa tới victim đã đăng nhập; victim bấm link. Tại sao điều này vẫn nguy hiểm nếu ứng dụng dùng SameSite=Lax?`,
   options: [
     'GET theo thông số HTTP không thể thay đổi trạng thái',
@@ -7112,7 +7112,7 @@ Không dùng GET cho thao tác thay đổi trạng thái. Dùng POST/DELETE kèm
 },
 {
   id: 'qz-security-066',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: `JWT access token chứa claim role là admin và email là nguoidung@example.com, được ký HS256. Attacker đánh cắp token. Điều attacker có thể làm ngay lập tức là gì?`,
   options: [
     'Vì có chữ ký HS256, attacker không thể đọc nội dung token',
@@ -7146,7 +7146,7 @@ Lưu thông tin nhạy cảm (mật khẩu, số CMND/CCCD, mã thẻ) vào clai
 },
 {
   id: 'qz-security-067',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: `Hệ thống băm mật khẩu bằng {{BCrypt(password + pepper)}}, trong đó pepper (mã bảo mật bổ sung) lưu trong biến môi trường/server, **không lưu trong DB**. Nếu attacker trộm được DB, lợi ích của pepper là gì?`,
   options: [
     'Attacker không brute-force được từng hash vì thiếu pepper (mã bảo mật bổ sung) cần để xác thực mỗi lần đoán',
@@ -7176,7 +7176,7 @@ Nghĩ pepper thay thế salt — sai, hai công cụ cùng dùng: salt chống R
 },
 {
   id: 'qz-db-931',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: `Trong PostgreSQL isolation level Repeatable Read, transaction A đọc X=100. Transaction B commit cập nhật X=200. A đọc lại X. Kết quả?`,
   options: [
     '200 (đọc giá trị mới)',
@@ -7199,7 +7199,7 @@ PostgreSQL thực hiện Repeatable Read bằng MVCC snapshot: mọi statement t
   },
   {
   id: 'qz-db-932',
-  topic: 'db',
+  topic: 'db', level: 'mid',
   q: `Câu nào mô tả đúng về MVCC trong PostgreSQL?`,
   options: [
     'MVCC khóa toàn bộ bảng khi có transaction ghi',
@@ -7222,7 +7222,7 @@ PostgreSQL lưu mỗi thay đổi thành một tuple mới với {{xmin}} (trans
   },
   {
   id: 'qz-db-933',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   multi: true,
   q: `Khi nào nên dùng index GIN thay vì B-tree trong PostgreSQL? (Chọn 2)`,
   options: [
@@ -7247,7 +7247,7 @@ GIN (Generalized Inverted Index) tối ưu cho dữ liệu composite chứa nhi�
   },
   {
   id: 'qz-db-934',
-  topic: 'db',
+  topic: 'db', level: 'mid',
   q: `BRIN index trong PostgreSQL phù hợp nhất cho loại dữ liệu nào?`,
   options: [
     'Bảng nhỏ, truy cập ngẫu nhiên theo khóa chính',
@@ -7270,7 +7270,7 @@ BRIN (Block Range Index) lưu min/max cho từng block range (mặc định 128 
   },
   {
   id: 'qz-db-935',
-  topic: 'db',
+  topic: 'db', level: 'mid',
   q: `Partial index trong PostgreSQL là gì và khi nào dùng?`,
   options: [
     'Index chỉ chứa một phần cột của bảng',
@@ -7293,7 +7293,7 @@ Partial index: {{CREATE INDEX ... WHERE status = 'pending'}}. Chỉ index các d
   },
   {
   id: 'qz-db-936',
-  topic: 'db',
+  topic: 'db', level: 'mid',
   q: `Covering index trong PostgreSQL (INCLUDE) giúp gì?`,
   options: [
     'Cho phép index tự động update',
@@ -7316,7 +7316,7 @@ Partial index: {{CREATE INDEX ... WHERE status = 'pending'}}. Chỉ index các d
   },
   {
   id: 'qz-db-937',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: `Khi nào dùng advisory lock thay vì row-level lock trong PostgreSQL?`,
   options: [
     'Khi cần khóa một dòng cụ thể theo primary key',
@@ -7339,7 +7339,7 @@ Advisory lock ({{pg_advisory_lock}}) là lock do ứng dụng tự quản lý tr
   },
   {
   id: 'qz-db-938',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: `PostgreSQL row-level lock: SELECT ... FOR UPDATE và FOR SHARE khác nhau thế nào?`,
   options: [
     'FOR UPDATE cho phép reader khác đọc; FOR SHARE chặn mọi reader',
@@ -7362,7 +7362,7 @@ Advisory lock ({{pg_advisory_lock}}) là lock do ứng dụng tự quản lý tr
   },
   {
   id: 'qz-db-939',
-  topic: 'db',
+  topic: 'db', level: 'mid',
   q: `Connection pool sizing: theo công thức phổ biến, maximumPoolSize nên đặt khoảng bao nhiêu?`,
   options: [
     'Bằng số thread trong ứng dụng (ví dụ 200)',
@@ -7385,7 +7385,7 @@ Công thức HikariCP/PostgreSQL: connections = ((core_count * 2) + effective_sp
   },
   {
   id: 'qz-db-940',
-  topic: 'db',
+  topic: 'db', level: 'mid',
   q: `VACUUM trong PostgreSQL làm gì và autovacuum khi nào chạy?`,
   options: [
     'VACUUM xóa toàn bộ dữ liệu cũ để giải phóng disk ngay',
@@ -7409,7 +7409,7 @@ MVCC tạo dead tuple khi UPDATE/DELETE. VACUUM dọn dead tuple, đánh dấu k
 
   {
     id: 'qz-jpa-921',
-    topic: 'jpa',
+    topic: 'jpa', level: 'mid',
     q: `Trong Spring Data JPA, {{ OrderRepository.findById(id) }} trả về entity đã load. Nếu bạn sửa field {{ status }} rồi commit mà không gọi {{ save() }}, điều gì xảy ra?`,
     options: [
       'Không có câu SQL nào được sinh; thay đổi bị mất',
@@ -7433,7 +7433,7 @@ Entity load trong persistence context được quản lý (managed). Khi transac
 
   {
     id: 'qz-jpa-922',
-    topic: 'jpa',
+    topic: 'jpa', level: 'senior',
     multi: true,
     q: `LazyInitializationException xảy ra trong tình huống nào? (Chọn 2)`,
     options: [
@@ -7457,7 +7457,7 @@ Lazy proxy/collection chỉ load được khi Session còn mở và entity còn 
 
   {
     id: 'qz-jpa-923',
-    topic: 'jpa',
+    topic: 'jpa', level: 'senior',
     q: `Bạn cần load {{ Order }} kèm {{ items }} (OneToMany) cho 100 đơn hàng. Cách nào tránh N+1 và vẫn an toàn paging?`,
     options: [
       'Fetch join {{ items }} + {{ Pageable }} trên query',
@@ -7481,7 +7481,7 @@ Fetch join trên collection tạo cartesian product, Hibernate không thể phâ
 
   {
     id: 'qz-jpa-924',
-    topic: 'jpa',
+    topic: 'jpa', level: 'mid',
     q: `Khác biệt giữa {{ orphanRemoval = true }} và {{ cascade = CascadeType.REMOVE }} là gì?`,
     options: [
       'orphanRemoval xóa con khi bị gỡ khỏi collection; CascadeType.REMOVE xóa con khi parent bị xóa',
@@ -7505,7 +7505,7 @@ orphanRemoval=true: khi entity con bị remove khỏi collection của parent ({
 
   {
     id: 'qz-jpa-925',
-    topic: 'jpa',
+    topic: 'jpa', level: 'senior',
     q: `Khi hai transaction cùng update cùng row, Hibernate dùng {{ @Version }} để làm gì?`,
     options: [
       'Khóa row ở DB bằng SELECT ... FOR UPDATE',
@@ -7529,7 +7529,7 @@ Hibernate sinh {{ UPDATE ... WHERE id=? AND version=? }}. Nếu row đã bị tr
 
   {
     id: 'qz-jpa-926',
-    topic: 'jpa',
+    topic: 'jpa', level: 'mid',
     multi: true,
     q: `Về equals/hashCode của JPA entity, thực hành tốt là gì? (Chọn 2)`,
     options: [
@@ -7553,7 +7553,7 @@ id generated chỉ có sau persist; dùng id làm equals/hashCode khiến entity
 
   {
     id: 'qz-jpa-927',
-    topic: 'jpa',
+    topic: 'jpa', level: 'mid',
     q: `FlushMode.COMMIT khác FlushMode.AUTO ở điểm nào?`,
     options: [
       'COMMIT chỉ flush khi commit; AUTO flush trước query nếu cần',
@@ -7577,7 +7577,7 @@ AUTO: trước mỗi query, Hibernate flush các thay đổi pending nếu query
 
   {
     id: 'qz-jpa-928',
-    topic: 'jpa',
+    topic: 'jpa', level: 'mid',
     q: `Bạn cần soft delete entity {{ User }}. Cách nào giữ referential integrity và tránh orphan?`,
     options: [
       'Dùng @SQLDelete + @Where và không cascade remove',
@@ -7601,7 +7601,7 @@ AUTO: trước mỗi query, Hibernate flush các thay đổi pending nếu query
 
   {
     id: 'qz-jpa-929',
-    topic: 'jpa',
+    topic: 'jpa', level: 'mid',
     q: `Trong JPA, {{ entityManager.merge(detachedEntity) }} trả về gì?`,
     options: [
       'Cùng instance detachedEntity đã được cập nhật',
@@ -7625,7 +7625,7 @@ merge() copy state từ detached entity vào một managed entity (load từ DB 
 
   {
     id: 'qz-jpa-930',
-    topic: 'jpa',
+    topic: 'jpa', level: 'mid',
     q: `Bạn muốn bulk update 10.000 row. Cách nào hiệu quả và lưu ý gì?`,
     options: [
       'Load 10.000 entity rồi save từng cái',
@@ -7649,7 +7649,7 @@ Bulk update sinh một câu UPDATE duy nhất ở DB, không load entity. Nhưng
 
   {
     id: 'qz-sql-057',
-    topic: 'sql',
+    topic: 'sql', level: 'mid',
     q: `Bảng {{orders}} có cột {{customer_id}} và {{amount}}. Câu lệnh sau chạy trên PostgreSQL:
 ~~~sql
 SELECT customer_id, SUM(amount) AS total
@@ -7695,7 +7695,7 @@ HAVING total>1000 AND count>=3:  chỉ cust1 (1300, 3 đơn) được giữ.
 
   {
     id: 'qz-sql-058',
-    topic: 'sql',
+    topic: 'sql', level: 'senior',
     multi: true,
     q: `Về window function (hàm cửa sổ) trên PostgreSQL, phát biểu nào ĐÚNG? (Chọn 2)`,
     options: [
@@ -7735,7 +7735,7 @@ FROM players;
 
   {
     id: 'qz-sql-059',
-    topic: 'sql',
+    topic: 'sql', level: 'senior',
     q: `Cần tìm các user CÓ ít nhất một order. Bảng {{users}} 5 triệu dòng, {{orders}} 50 triệu dòng, cột {{orders.user_id}} đã có index. Điều kiện nào hiệu quả và an toàn với NULL nhất?`,
     options: [
       'WHERE u.id IN (SELECT user_id FROM orders) — luôn là cách nhanh nhất',
@@ -7770,7 +7770,7 @@ WHERE EXISTS (
 
   {
     id: 'qz-sql-060',
-    topic: 'sql',
+    topic: 'sql', level: 'senior',
     q: `Bảng {{orders}} có cột {{user_id}} (nullable), trong đó có vài dòng {{user_id}} là NULL. Cần tìm user CHƯA có order, ai đó viết:
 ~~~sql
 SELECT id FROM users
@@ -7813,7 +7813,7 @@ Hoặc thêm bộ lọc NULL vào tập con: {{WHERE id NOT IN (SELECT user_id F
 
   {
     id: 'qz-sql-061',
-    topic: 'sql',
+    topic: 'sql', level: 'senior',
     q: `Bảng {{events}} có index composite {{CREATE INDEX ON events (tenant_id, status, created_at)}}. Truy vấn:
 ~~~sql
 SELECT * FROM events
@@ -7855,7 +7855,7 @@ Truy vấn nhảy tới (7,'PAID') rồi đọc giảm dần created_at -> khôn
 
   {
     id: 'qz-sql-062',
-    topic: 'sql',
+    topic: 'sql', level: 'senior',
     multi: true,
     q: `Đọc kết quả EXPLAIN ANALYZE trên PostgreSQL, phát biểu nào ĐÚNG? (Chọn 2)`,
     options: [
@@ -7889,7 +7889,7 @@ Bitmap Heap Scan: gom bit từ index -> đọc heap theo trang, tốt khi khớp
 
   {
     id: 'qz-sql-063',
-    topic: 'sql',
+    topic: 'sql', level: 'mid',
     q: `Trên PostgreSQL, câu upsert:
 ~~~sql
 INSERT INTO users (email, name) VALUES ('a@x.com', 'Lan')
@@ -7926,7 +7926,7 @@ ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name;
 
   {
     id: 'qz-sql-064',
-    topic: 'sql',
+    topic: 'sql', level: 'mid',
     q: `Bảng {{users}} có 100 dòng, trong đó 20 user CHƯA có order; 80 user còn lại mỗi người đúng 1 order. Chạy:
 ~~~sql
 SELECT COUNT(*), COUNT(o.id)
@@ -7965,7 +7965,7 @@ SUM(cột)        = bỏ qua NULL; nếu mọi giá trị NULL -> NULL (không p
 
   {
     id: 'qz-sql-065',
-    topic: 'sql',
+    topic: 'sql', level: 'senior',
     multi: true,
     q: `So sánh GROUP BY và window function, phát biểu nào ĐÚNG? (Chọn 2)`,
     options: [
@@ -8008,7 +8008,7 @@ FROM emp;
 
   {
     id: 'qz-sql-066',
-    topic: 'sql',
+    topic: 'sql', level: 'senior',
     q: `Mỗi user có thể có NHIỀU order. Bạn chỉ cần danh sách user (id, name), không cần thông tin order. Nếu viết {{FROM users u JOIN orders o ON o.user_id = u.id}}, điều gì xảy ra và tránh thế nào?`,
     options: [
       'JOIN làm nhân đôi dòng user (mỗi order một bản); nên dùng EXISTS thay vì JOIN khi chỉ cần kiểm tra tồn tại',
@@ -8039,7 +8039,7 @@ Khi bạn **thực sự cần** cột từ orders (amount, status...). Khi đó 
   },
   {
     id: 'qz-spring-923',
-    topic: 'spring',
+    topic: 'spring', level: 'lead',
     q: 'Trong một {{@Service}} Spring, method {{@Transactional}} {{placeOrder()}} gọi trực tiếp {{this.sendEmail()}} cũng có {{@Transactional}}. Điều gì xảy ra với transaction khi sendEmail() chạy?',
     options: [
       'Spring mở một transaction mới cho sendEmail() vì nó có @Transactional',
@@ -8059,7 +8059,7 @@ Khi bạn **thực sự cần** cột từ orders (amount, status...). Khi đó 
   },
   {
     id: 'qz-spring-924',
-    topic: 'spring',
+    topic: 'spring', level: 'lead',
     q: 'Method {{@Transactional}} private {{doWork()}} trong một Spring bean. Khi bean khác gọi method public gọi đến doWork(), transaction có được mở không?',
     options: [
       'Có, vì @Transactional trên method private vẫn được áp dụng',
@@ -8079,7 +8079,7 @@ Spring mặc định dùng proxy (JDK dynamic proxy hoặc CGLIB). Proxy chỉ o
   },
   {
     id: 'qz-spring-925',
-    topic: 'spring',
+    topic: 'spring', level: 'lead',
     q: 'Method {{@Transactional(propagation = REQUIRES_NEW)}} {{audit()}} được gọi từ trong một transaction đang có. Điều gì xảy ra?',
     options: [
       'audit() tham gia vào transaction hiện có, không tạo mới',
@@ -8099,7 +8099,7 @@ REQUIRES_NEW luôn tạo transaction vật lý mới. Spring suspend transaction
   },
   {
     id: 'qz-spring-926',
-    topic: 'spring',
+    topic: 'spring', level: 'mid',
     q: 'Bean {{@Component}} có scope mặc định. Mỗi lần {{ApplicationContext.getBean()}} trả về instance như thế nào?',
     options: [
       'Mỗi lần getBean() tạo một instance mới',
@@ -8119,7 +8119,7 @@ Scope mặc định của bean Spring là singleton: container tạo một insta
   },
   {
     id: 'qz-spring-927',
-    topic: 'spring',
+    topic: 'spring', level: 'lead',
     multi: true,
     q: 'Khi viết auto-configuration cho Spring Boot 3, annotation nào dùng điều kiện dựa trên sự tồn tại của bean trong context? (Chọn 2)',
     options: [
@@ -8143,7 +8143,7 @@ Cả hai đều kiểm tra sự tồn tại của bean trong context tại thờ
   },
   {
     id: 'qz-spring-928',
-    topic: 'spring',
+    topic: 'spring', level: 'mid',
     q: 'Trong Spring Boot, @Profile("dev") trên một @Bean. Khi chạy với profile "prod" active, bean đó có được tạo không?',
     options: [
       'Có, vì @Profile chỉ là hint, không chặn tạo bean',
@@ -8163,7 +8163,7 @@ Cả hai đều kiểm tra sự tồn tại của bean trong context tại thờ
   },
   {
     id: 'qz-spring-929',
-    topic: 'spring',
+    topic: 'spring', level: 'senior',
     q: 'Khi expose endpoint Actuator qua HTTP, cách nào bảo vệ endpoint nhạy cảm như /actuator/env đúng theo best practice Spring Boot 3?',
     options: [
       'Đặt management.endpoints.web.exposure.include=* là đủ vì Spring Security tự bảo vệ',
@@ -8183,7 +8183,7 @@ Best practice: expose chỉ health/info/prometheus qua HTTP; endpoint env, beans
   },
   {
     id: 'qz-spring-930',
-    topic: 'spring',
+    topic: 'spring', level: 'mid',
     q: 'Method @Async void sendMail() trả về void. Caller gọi method này và ngay sau đó kiểm tra DB. Điều gì xảy ra?',
     options: [
       'Caller chờ sendMail() xong mới tiếp tục',
@@ -8203,7 +8203,7 @@ Best practice: expose chỉ health/info/prometheus qua HTTP; endpoint env, beans
   },
   {
     id: 'qz-spring-931',
-    topic: 'spring',
+    topic: 'spring', level: 'lead',
     multi: true,
     q: 'Khi review code, bạn thấy @Transactional trên method public của bean Spring. Phát biểu nào đúng về proxy và self-invocation? (Chọn 2)',
     options: [
@@ -8224,7 +8224,7 @@ Best practice: expose chỉ health/info/prometheus qua HTTP; endpoint env, beans
   },
   {
     id: 'qz-spring-932',
-    topic: 'spring',
+    topic: 'spring', level: 'mid',
     q: 'Auto-configuration class có @ConditionalOnMissingBean(DataSource.class). Khi ứng dụng tự định nghĩa một @Bean DataSource, điều gì xảy ra với auto-config DataSource của Spring Boot?',
     options: [
       'Cả hai DataSource bean cùng tồn tại, Spring chọn ngẫu nhiên',
@@ -8244,7 +8244,7 @@ Best practice: expose chỉ health/info/prometheus qua HTTP; endpoint env, beans
   },
   {
     id: 'qz-testing-031',
-    topic: 'testing',
+    topic: 'testing', level: 'mid',
     q: 'Test dùng JUnit 5 @ParameterizedTest với @MethodSource cung cấp 3 tập tham số. Khi một tập thất bại, hành vi của JUnit là gì?',
     options: [
       'Dừng toàn bộ test class ngay lập tức',
@@ -8264,7 +8264,7 @@ Best practice: expose chỉ health/info/prometheus qua HTTP; endpoint env, beans
   },
   {
     id: 'qz-testing-032',
-    topic: 'testing',
+    topic: 'testing', level: 'mid',
     q: 'Test class có @Nested class bên trong. Phát biểu nào đúng về vòng đời @BeforeEach/@AfterEach?',
     options: [
       '@BeforeEach của class ngoài chạy trước @BeforeEach của class lồng, @AfterEach chạy theo thứ tự ngược lại',
@@ -8288,7 +8288,7 @@ JUnit 5 thực thi @Nested class theo cơ chế **cascade lifecycle**:
   },
   {
     id: 'qz-testing-033',
-    topic: 'testing',
+    topic: 'testing', level: 'mid',
     q: `Method dưới đây ném IllegalArgumentException khi input null. Cách dùng assertThrows đúng nhất để kiểm tra là gì?
 ~~~java
 public void process(String input) {
@@ -8312,7 +8312,7 @@ assertThrows nhận 2 tham số: **expectedType** (Class<? extends Throwable>) v
   },
   {
     id: 'qz-testing-034',
-    topic: 'testing',
+    topic: 'testing', level: 'senior',
     multi: true,
     q: 'Về sự khác biệt giữa when/thenReturn và doReturn/when trong Mockito, phát biểu nào đúng? (Chọn 2)',
     options: [
@@ -8335,7 +8335,7 @@ assertThrows nhận 2 tham số: **expectedType** (Class<? extends Throwable>) v
   },
   {
     id: 'qz-testing-035',
-    topic: 'testing',
+    topic: 'testing', level: 'senior',
     q: 'Test cần xác minh mock được gọi **đúng 2 lần** với **bất kỳ đối số nào** trong vòng 500ms. Cách viết verify đúng?',
     options: [
       'verify(mock, times(2)).method(any());',
@@ -8355,7 +8355,7 @@ Mockito {{VerificationMode}} có thể kết hợp: {{timeout(millis)}} chờ đ
   },
   {
     id: 'qz-testing-036',
-    topic: 'testing',
+    topic: 'testing', level: 'senior',
     q: 'Service gọi {{discountClient.apply(code, order)}} (client interface). Test muốn lấy đối số {{code}} thực tế được truyền vào để assert là "SUMMER20". Cách dùng ArgumentCaptor đúng?',
     options: [
       'ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class); verify(discountClient).apply(captor.capture(), any()); assertEquals("SUMMER20", captor.getValue());',
@@ -8378,7 +8378,7 @@ ArgumentCaptor dùng để **bắt giá trị đối số** trong verify (không
   },
   {
     id: 'qz-testing-037',
-    topic: 'testing',
+    topic: 'testing', level: 'senior',
     q: 'Cần mock method static {{IdGenerator.next()}} (trả về String) để test unit một service. Mockito 5+ cung cấp cách nào?',
     options: [
       'Mockito.mockStatic(IdGenerator.class) trả về MockedStatic, dùng try-with-resources, khi nào thoát block thì tự unmock',
@@ -8405,7 +8405,7 @@ try (MockedStatic<IdGenerator> mocked = Mockito.mockStatic(IdGenerator.class)) {
   },
   {
     id: 'qz-testing-038',
-    topic: 'testing',
+    topic: 'testing', level: 'senior',
     q: 'Test tích hợp dùng Testcontainers với PostgreSQL. Cách khởi động container trong @SpringBootTest đúng nhất?',
     options: [
       'Khởi động container thủ công trong @BeforeAll static, dừng trong @AfterAll',
@@ -8444,7 +8444,7 @@ class OrderRepositoryTest {
   },
   {
     id: 'qz-testing-039',
-    topic: 'testing',
+    topic: 'testing', level: 'mid',
     q: 'Test slice @DataJpaTest kết hợp Testcontainers PostgreSQL. Cách cấu hình đúng để thay thế H2 mặc định?',
     options: [
       'Chỉ cần @DataJpaTest + @Testcontainers + @Container PostgreSQLContainer, Spring Boot tự dùng container thay H2',
@@ -8481,7 +8481,7 @@ class OrderRepositoryTest {
   },
   {
     id: 'qz-testing-040',
-    topic: 'testing',
+    topic: 'testing', level: 'senior',
     multi: true,
     q: 'Về Test Pyramid (kim tự tháp test) và độ bao phủ mã (code coverage) trong dự án Java Spring Boot thực tế, phát biểu nào đúng? (Chọn 2)',
     options: [
@@ -8508,7 +8508,7 @@ class OrderRepositoryTest {
 
 {
   id: 'qz-sql-067',
-  topic: 'sql',
+  topic: 'sql', level: 'senior',
   q: 'Truy vấn nào trả về tổng tiền cho từng khách hàng, kể cả khách chưa có đơn?',
   options: [
     'SELECT c.id, COALESCE(SUM(o.amount),0) FROM customers c LEFT JOIN orders o ON o.customer_id=c.id GROUP BY c.id',
@@ -8530,7 +8530,7 @@ class OrderRepositoryTest {
 },
 {
   id: 'qz-sql-068',
-  topic: 'sql',
+  topic: 'sql', level: 'mid',
   q: 'HAVING trong GROUP BY dùng để làm gì?',
   options: [
     'Lọc nhóm sau khi gom, có thể dùng aggregate',
@@ -8552,7 +8552,7 @@ class OrderRepositoryTest {
 
 {
   id: 'qz-sql-069',
-  topic: 'sql',
+  topic: 'sql', level: 'mid',
   q: 'Window function ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) làm gì?',
   options: ['Đánh số thứ tự trong từng phòng ban theo lương giảm dần','Gom nhóm và tính tổng','Lọc top mỗi phòng','Sắp xếp toàn bảng'],
   answer: 0,
@@ -8567,7 +8567,7 @@ class OrderRepositoryTest {
 },
 {
   id: 'qz-sql-070',
-  topic: 'sql',
+  topic: 'sql', level: 'mid',
   q: 'Khi nào EXISTS thường nhanh hơn IN?',
   options: ['Subquery trả nhiều dòng, EXISTS dừng sớm khi tìm thấy','Subquery 1 dòng','Cần lấy cột từ subquery','EXISTS luôn chậm hơn'],
   answer: 0,
@@ -8582,7 +8582,7 @@ class OrderRepositoryTest {
 },
 {
   id: 'qz-sql-071',
-  topic: 'sql',
+  topic: 'sql', level: 'lead',
   multi: true,
   q: 'Composite index (a,b,c). Chọn 2 truy vấn dùng index hiệu quả (prefix). (Chọn 2)',
   options: ['WHERE a=1 AND b=2','WHERE b=2 AND c=3','WHERE a=1 AND c=3','WHERE a=1'],
@@ -8597,7 +8597,7 @@ class OrderRepositoryTest {
 },
 {
   id: 'qz-sql-072',
-  topic: 'sql',
+  topic: 'sql', level: 'mid',
   q: 'EXPLAIN hiển thị Seq Scan on users. Ý nghĩa?',
   options: ['Quét toàn bảng','Dùng index','Gộp nhiều index','Chỉ đọc index'],
   answer: 0,
@@ -8612,7 +8612,7 @@ class OrderRepositoryTest {
 },
 {
   id: 'qz-sql-073',
-  topic: 'sql',
+  topic: 'sql', level: 'mid',
   q: 'Index Only Scan xuất hiện khi nào?',
   options: ['Tất cả cột SELECT có trong index và visibility map cho phép','Index có cột WHERE nhưng SELECT có cột khác','Bảng rất nhỏ','Không có WHERE'],
   answer: 0,
@@ -8627,7 +8627,7 @@ class OrderRepositoryTest {
 },
 {
   id: 'qz-sql-074',
-  topic: 'sql',
+  topic: 'sql', level: 'senior',
   q: 'NOT IN trả rỗng dù có hàng không khớp. Nguyên nhân?',
   options: ['Subquery chứa NULL làm kết quả UNKNOWN','Thiếu index','JOIN duplicate','ORDER BY thiếu'],
   answer: 0,
@@ -8642,7 +8642,7 @@ class OrderRepositoryTest {
 },
 {
   id: 'qz-sql-075',
-  topic: 'sql',
+  topic: 'sql', level: 'mid',
   q: 'UPSERT trong PostgreSQL dùng cú pháp nào?',
   options: ['INSERT ... ON CONFLICT (key) DO UPDATE SET ...','MERGE INTO','INSERT OR REPLACE','UPSERT INTO'],
   answer: 0,
@@ -8657,7 +8657,7 @@ class OrderRepositoryTest {
 },
 {
   id: 'qz-sql-076',
-  topic: 'sql',
+  topic: 'sql', level: 'senior',
   multi: true,
   q: 'Chọn 2 cách giảm Seq Scan trên bảng lớn. (Chọn 2)',
   options: ['Tạo index phù hợp','Chạy ANALYZE','Tăng shared_buffers lên 90% RAM','Dùng SELECT *'],
@@ -8674,7 +8674,7 @@ class OrderRepositoryTest {
 ,
 {
   id: 'qz-spring-933',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: `Trong Spring Boot, method {{@Transactional}} tự gọi chính nó (self-invocation) qua {{this.doWork()}} thì transaction có mở không?`,
   options: [
     'Có, Spring vẫn mở transaction vì method có annotation',
@@ -8697,7 +8697,7 @@ Spring AOP dựa trên proxy: bean trả về cho caller là proxy bọc bean g�
 },
 {
   id: 'qz-spring-934',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Khai báo {{@Transactional}} trên method {{private}} có hiệu lực không? (Chọn 2)',
   options: [
@@ -8720,7 +8720,7 @@ Spring AOP chỉ intercept method có thể override được. Với CGLIB (subc
 },
 {
   id: 'qz-spring-935',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Propagation {{REQUIRES_NEW}} khác {{REQUIRED}} ở điểm nào?',
   options: [
     'REQUIRES_NEW luôn reuse transaction hiện có',
@@ -8743,7 +8743,7 @@ REQUIRED tham gia transaction hiện có nếu có. REQUIRES_NEW luôn tạo tra
 },
 {
   id: 'qz-spring-936',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Bean scope {{prototype}} trong Spring: mỗi lần gọi getBean() trả về instance mới, nhưng lifecycle callback @PreDestroy có được gọi không?',
   options: [
     'Có, Spring gọi @PreDestroy khi container đóng',
@@ -8766,7 +8766,7 @@ Prototype bean: container tạo instance mới mỗi lần request, nhưng khôn
 },
 {
   id: 'qz-spring-937',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Method {{@Async}} trả về {{CompletableFuture}}. Nếu method ném exception, future sẽ ở trạng thái nào?',
   options: [
     'Completed normally với null',
@@ -8789,7 +8789,7 @@ Prototype bean: container tạo instance mới mỗi lần request, nhưng khôn
 },
 {
   id: 'qz-spring-938',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Auto-configuration class với {{@ConditionalOnMissingBean(SomeBean.class)}} sẽ behave thế nào nếu context đã có SomeBean?',
   options: [
     'Tạo thêm một bean nữa',
@@ -8812,7 +8812,7 @@ Prototype bean: container tạo instance mới mỗi lần request, nhưng khôn
 },
 {
   id: 'qz-spring-939',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Profile {{prod}} active. {{application-prod.yml}} và {{application.yml}} cùng định nghĩa {{server.port}}. Giá trị nào dùng?',
   options: [
     'application.yml',
@@ -8835,7 +8835,7 @@ Thứ tự ưu tiên: command line > env > system props > profile-specific file 
 },
 {
   id: 'qz-spring-940',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Bảo vệ Actuator endpoints trong production: những practice nào đúng? (Chọn 2)',
   options: [
@@ -8858,7 +8858,7 @@ Production nên hạn chế exposure (management.endpoints.web.exposure.include=
 },
 {
   id: 'qz-spring-941',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Trong Spring, bean scope {{request}} chỉ tồn tại trong một HTTP request. Nếu inject request-scoped bean vào singleton bean trực tiếp, điều gì xảy ra?',
   options: [
     'Spring tự tạo proxy để resolve theo request hiện tại',
@@ -8881,7 +8881,7 @@ Singleton được tạo khi context khởi động, không có request context 
 },
 {
   id: 'qz-spring-942',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Method {{@Transactional(readOnly=true)}}: tác dụng chính là gì?',
   options: [
     'Chặn mọi write operation ở DB',
@@ -8905,7 +8905,7 @@ readOnly=true là hint cho transaction manager/Hibernate: không cần dirty che
 
 {
   id: 'qz-spring-943',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: 'Trong Spring, method {{process()}} gọi {{this.save()}} (cùng class) và {{save()}} có @Transactional. Giao dịch có được mở không?',
   options: [
     'Có, vì annotation nằm trên method',
@@ -8928,7 +8928,7 @@ Spring AOP dựa vào proxy bao quanh bean. Khi code bên trong cùng object g�
 },
 {
   id: 'qz-spring-944',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Method @Transactional private có hoạt động transaction không? (Chọn 2)',
   options: [
@@ -8951,7 +8951,7 @@ Proxy-based AOP mặc định không intercept private method. AspectJ (compile/
 },
 {
   id: 'qz-spring-945',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'REQUIRES_NEW được dùng khi nào?',
   options: [
     'Luôn luôn thay thế REQUIRED',
@@ -8974,7 +8974,7 @@ REQUIRES_NEW suspend transaction hiện tại và tạo transaction mới; commi
 },
 {
   id: 'qz-spring-946',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Checked exception mặc định có rollback transaction không?',
   options: [
     'Có',
@@ -8997,7 +8997,7 @@ Spring mặc định rollback cho RuntimeException và Error. Checked exception 
 },
 {
   id: 'qz-spring-947',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Bean scope prototype: mỗi lần inject/getBean trả về instance mới?',
   options: [
     'Có',
@@ -9020,7 +9020,7 @@ Scope prototype tạo instance mới mỗi lần request bean từ container.
 },
 {
   id: 'qz-spring-948',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: '@Async method trả về void: exception được xử lý thế nào?',
   options: [
     'Tự propagate cho caller',
@@ -9043,7 +9043,7 @@ Scope prototype tạo instance mới mỗi lần request bean từ container.
 },
 {
   id: 'qz-spring-949',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: '@ConditionalOnMissingBean dùng để làm gì trong auto-configuration?',
   options: [
     'Bắt buộc bean phải tồn tại',
@@ -9066,7 +9066,7 @@ Scope prototype tạo instance mới mỗi lần request bean từ container.
 },
 {
   id: 'qz-spring-950',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Spring profile active qua property nào?',
   options: [
     'spring.profiles.active',
@@ -9089,7 +9089,7 @@ Property chuẩn Spring Boot: spring.profiles.active=dev,prod.
 },
 {
   id: 'qz-spring-951',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Bảo vệ Actuator endpoints nên làm thế nào?',
   options: [
     'Mở hết cho tiện debug',
@@ -9112,7 +9112,7 @@ Actuator có endpoint nhạy cảm (env, beans, threaddump). Chỉ expose cần 
 },
 {
   id: 'qz-spring-952',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Cách tránh transaction proxy không áp dụng cho method gọi nội bộ? (Chọn 2)',
   options: [
@@ -9135,7 +9135,7 @@ Self-invocation bypass proxy. Tách sang bean khác hoặc lấy proxy qua AopCo
 },
 {
   id: 'qz-testing-041',
-  topic: 'testing',
+  topic: 'testing', level: 'mid',
   q: 'Test dùng {{@WebMvcTest(OrderController.class)}}. Phát biểu nào đúng về những gì Spring nạp và cách test?',
   options: [
     'Nạp toàn bộ context ứng dụng giống hệt @SpringBootTest, kể cả service và repository',
@@ -9155,7 +9155,7 @@ Self-invocation bypass proxy. Tách sang bean khác hoặc lấy proxy qua AopCo
 },
 {
   id: 'qz-testing-042',
-  topic: 'testing',
+  topic: 'testing', level: 'lead',
   q: 'Trong Spring Boot 3.4+, {{@MockBean}} đã bị đánh dấu deprecated. Annotation nào được khuyến nghị thay thế để ghi đè một bean bằng mock trong test?',
   options: [
     '{{@MockitoSettings}}',
@@ -9175,7 +9175,7 @@ Từ Spring Framework 6.2 (đi kèm Spring Boot 3.4.0), cơ chế ghi đè bean 
 },
 {
   id: 'qz-testing-043',
-  topic: 'testing',
+  topic: 'testing', level: 'lead',
   q: `Khi stub: {{when(repo.save(eq(order), 100)).thenReturn(saved);}} — một tham số dùng matcher {{eq()}}, một tham số là giá trị thô {{100}}. Mockito xử lý thế nào?
 ~~~java
 when(repo.save(eq(order), 100)).thenReturn(saved);
@@ -9198,7 +9198,7 @@ Mockito quy định: nếu **bất kỳ** tham số nào trong một lời gọi
 },
 {
   id: 'qz-testing-044',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: 'Phân biệt {{verifyNoInteractions(mock)}} và {{verifyNoMoreInteractions(mock)}} trong Mockito?',
   options: [
     'Hai method là alias, hoàn toàn cùng ý nghĩa',
@@ -9219,7 +9219,7 @@ Mockito quy định: nếu **bất kỳ** tham số nào trong một lời gọi
 },
 {
   id: 'qz-testing-045',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: '{{@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)}} khác {{WebEnvironment.MOCK}} ở điểm nào?',
   options: [
     'RANDOM_PORT không nạp context, chỉ test service thuần',
@@ -9242,7 +9242,7 @@ Mockito quy định: nếu **bất kỳ** tham số nào trong một lời gọi
 },
 {
   id: 'qz-testing-046',
-  topic: 'testing',
+  topic: 'testing', level: 'mid',
   q: 'Trong JUnit 5 (mặc định), vì sao method {{@BeforeAll}} thường phải khai báo {{static}}?',
   options: [
     'Vì JUnit cấm mọi method non-static có annotation',
@@ -9262,7 +9262,7 @@ JUnit 5 mặc định tạo **một instance mới của class test cho mỗi te
 },
 {
   id: 'qz-testing-047',
-  topic: 'testing',
+  topic: 'testing', level: 'lead',
   multi: true,
   q: 'Nhiều test class cùng cần một PostgreSQL qua Testcontainers. Phát biểu nào đúng về cách dùng container hiệu quả? (Chọn 2)',
   options: [
@@ -9282,7 +9282,7 @@ JUnit 5 mặc định tạo **một instance mới của class test cho mỗi te
 },
 {
   id: 'qz-testing-048',
-  topic: 'testing',
+  topic: 'testing', level: 'mid',
   q: 'Test method có {{@Transactional}} (mặc định JUnit/Spring rollback khi xong). Trong test gọi {{service.method()}} mà method đó khai báo {{@Transactional(propagation = REQUIRES_NEW)}}. Dữ liệu do REQUIRES_NEW ghi có bị rollback sau test không?',
   options: [
     'Có, vì @Transactional của test bao trùm mọi transaction con',
@@ -9302,7 +9302,7 @@ Khi test method có {{@Transactional}}, Spring mở một transaction bao quanh 
 },
 {
   id: 'qz-testing-049',
-  topic: 'testing',
+  topic: 'testing', level: 'lead',
   q: 'Dùng {{@InjectMocks OrderService service;}} với {{@Mock OrderRepo repo;}} (OrderService inject qua constructor). Khi nào @InjectMocks có thể KHÔNG inject mock như bạn mong đợi?',
   options: [
     '@InjectMocks luôn inject đúng mọi constructor, không bao giờ sai',
@@ -9322,7 +9322,7 @@ Khi test method có {{@Transactional}}, Spring mở một transaction bao quanh 
 },
 {
   id: 'qz-testing-050',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   multi: true,
   q: 'Về viết test hiệu quả trong dự án Spring Boot thực tế, phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -9343,7 +9343,7 @@ Khi test method có {{@Transactional}}, Spring mở một transaction bao quanh 
 },
 {
   id: 'qz-security-068',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: `Resource server cấu hình chỉ verify chữ ký RS256 và dùng validator mặc định (kiểm tra {{exp}}, {{nbf}}), **không** khai báo {{issuer}} hay {{audience}}. Một token do đúng issuer tin cậy ký, còn hạn, nhưng claim {{aud}} lại là của một dịch vụ khác. Khi token này gửi tới resource server, điều gì xảy ra?`,
   options: [
     'Server từ chối, vì mặc định Spring Security đã kiểm tra {{aud}} khớp với resource server',
@@ -9379,7 +9379,7 @@ Hệ thống 5 microservice cùng một issuer. Nếu không kiểm tra aud, m�
 },
 {
   id: 'qz-security-069',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   multi: true,
   q: `Resource server dùng {{NimbusJwtDecoder.withJwkSetUri(...)}} để verify JWT RS256 (issuer công bố khóa qua endpoint JWKS). Phát biểu nào đúng về {{kid}} và việc xoay vòng khóa (key rotation)? (Chọn 2)`,
   options: [
@@ -9412,7 +9412,7 @@ Issuer xoay khóa mỗi 90 ngày, giữ khóa cũ thêm 30 ngày để token cũ
 },
 {
   id: 'qz-security-070',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   q: `App dùng {{PasswordEncoderFactories.createDelegatingPasswordEncoder()}}. Trong DB có ba loại hash với prefix nằm trong ngoặc nhọn: {bcrypt} (dạng $2a$10$...), {argon2} (dạng $argon2id$...), {sha256} (dạng ...). Prefix cho biết thuật toán. Khi user đăng nhập và khi tạo mật khẩu mới, encoder hoạt động thế nào?`,
   options: [
     'Luôn dùng bcrypt cho mọi hash, các prefix khác bị bỏ qua',
@@ -9449,7 +9449,7 @@ Hệ thống 200.000 user đang bcrypt; team đổi mặc định sang argon2. N
 },
 {
   id: 'qz-security-071',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   q: `Hai user có **cùng** mật khẩu {{Abc@12345}}. Vì sao hai hash BCrypt lưu trong DB lại khác nhau, và salt (muối) nằm ở đâu?`,
   options: [
     'Salt lưu ở một cột riêng tên {{salt}} trong bảng user',
@@ -9487,7 +9487,7 @@ Cùng {{Abc@12345}}: user A lưu {{$2a$10$N9qo8uLO...}}, user B lưu {{$2a$10$3x
 },
 {
   id: 'qz-security-072',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   multi: true,
   q: `SPA (React) gọi API Spring Security 6, xác thực bằng cookie và dùng {{CookieCsrfTokenRepository.withHttpOnlyFalse()}} để chống CSRF. Phát biểu nào đúng? (Chọn 2)`,
   options: [
@@ -9521,7 +9521,7 @@ SPA gọi {{GET /api/csrf}} để nhận cookie, sau đó mọi POST kèm {{X-XS
 },
 {
   id: 'qz-security-073',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: `App dùng OIDC (Keycloak/Auth0). Dev lấy {{id_token}} (một JWT) rồi gửi nó làm {{Authorization: Bearer}} khi gọi REST API backend. Vấn đề cốt lõi là gì?`,
   options: [
     '{{id_token}} cấp cho **ứng dụng client** để biết danh tính user ({{aud}} = client), không phải credential để gọi API; API cần {{access_token}} ({{aud}} = API, có {{scope}}). Dùng {{id_token}} là sai mục đích, API có thể từ chối hoặc nhận token thiếu scope',
@@ -9552,7 +9552,7 @@ id_token {{aud: "react-app"}}, access_token {{aud: "order-api", scope: "orders:r
 },
 {
   id: 'qz-security-074',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: `Khi đăng ký, {{username}} được lưu **an toàn** bằng PreparedStatement (bind {{?}}). Về sau, tính năng xuất báo cáo lại nối thẳng: {{'SELECT ... WHERE owner = "' + username + '"'}}. Lỗi này là gì?`,
   options: [
     'Không phải SQL injection, vì lúc nhập đã escape an toàn',
@@ -9595,7 +9595,7 @@ Một hệ thống 50.000 user; nếu báo cáo nối username thô, một attac
 },
 {
   id: 'qz-security-075',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: `App chuyển sang {{Argon2id}} với {{memory=64MB, iterations=3, parallelism=4}}. Khi kẻ tấn công spam hàng nghìn lần đăng nhập mỗi giây, rủi ro nổi bật nhất là gì và cách giảm thiểu?`,
   options: [
     'Không có rủi ro, Argon2 càng tốn tài nguyên càng an toàn',
@@ -9633,7 +9633,7 @@ Argon2id 64MB, 1.000 login/giây → cần 64GB RAM chỉ cho băm. Thêm rate l
 },
 {
   id: 'qz-security-076',
-  topic: 'security',
+  topic: 'security', level: 'senior',
   multi: true,
   q: `Cấu hình HTTP security header trong Spring Security (mặc định đã bật nhiều header). Phát biểu nào đúng? (Chọn 2)`,
   options: [
@@ -9664,7 +9664,7 @@ Nếu thiếu HSTS, attacker ở Wi-Fi công cộng có thể hạ victim về H
 },
 {
   id: 'qz-security-077',
-  topic: 'security',
+  topic: 'security', level: 'mid',
   q: `API cập nhật profile nhận JSON và **bind thẳng** vào entity {{User}} (entity có field {{role}}, {{isAdmin}}). User thường gửi thêm {"role":"admin"} trong body. Hậu quả và cách sửa cốt lõi là gì?`,
   options: [
     'Không sao, Spring tự bỏ qua field lạ',
@@ -9706,7 +9706,7 @@ Một API profile bind thẳng entity; 1 request {"role":"admin"} biến user th
 > Senior tip: quy ước an toàn: **luôn** dùng DTO/record cho request, không bind entity; whitelist field qua allowlist; viết test: user thường gửi {{role=admin}} → role không đổi. Kết hợp kiểm tra phân quyền ở server (xem câu về @PreAuthorize).`},
 {
   id: 'qz-api-046',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'API {{POST /payments}} dùng header {{Idempotency-Key}} để client an toàn retry sau khi mạng ngắt. Hai request dùng **cùng key** nhưng **body khác nhau** (số tiền khác). Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -9731,7 +9731,7 @@ Một API profile bind thẳng entity; 1 request {"role":"admin"} biến user th
 },
 {
   id: 'qz-api-047',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'Client gọi {{POST /orders}} kèm header {{Idempotency-Key: abc-123}}. Server đã tạo đơn và trả 201 Created kèm header Location, nhưng response bị mất do mạng ngắt. Client **retry với cùng key và cùng body**. Server nên trả gì?',
   options: [
     'Tạo đơn thứ hai với id mới, vì key chỉ dùng để ghi log',
@@ -9754,7 +9754,7 @@ Idempotency-Key tồn tại chính để **làm an toàn việc retry**. Server 
 },
 {
   id: 'qz-api-048',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Client gọi {{PUT /products/42}} với header {{If-Match: "v123"}} để cập nhật giá. Sản phẩm hiện tại đã bị đổi, ETag của server là "v124". Server nên trả mã nào?',
   options: [
     '200 OK, vẫn cập nhật vì If-Match chỉ là gợi ý',
@@ -9777,7 +9777,7 @@ Idempotency-Key tồn tại chính để **làm an toàn việc retry**. Server 
 },
 {
   id: 'qz-api-049',
-  topic: 'api',
+  topic: 'api', level: 'mid',
   q: 'ETag của response là {{W/"abc123"}} (bắt đầu bằng W/). Phát biểu nào đúng về validator yếu này?',
   options: [
     'Dùng được cho cả If-None-Match và If-Match như validator mạnh',
@@ -9804,7 +9804,7 @@ Ví dụ: hai bản JSON cùng trường nhưng khác thứ tự key có cùng w
 },
 {
   id: 'qz-api-050',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'Danh sách sự kiện sắp xếp {{createdAt}} giảm dần, dùng cursor pagination. Nhiều sự kiện có cùng giá trị {{createdAt}}. Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -9828,7 +9828,7 @@ Cursor (keyset) pagination định nghĩa theo **giá trị**: "lấy các phầ
 },
 {
   id: 'qz-api-051',
-  topic: 'api',
+  topic: 'api', level: 'mid',
   q: 'PATCH /inventory/42 giảm tồn kho 5 cái, nhưng kho chỉ còn 2. Cùng lúc, một request khác gửi {{quantity: -10}} (số âm). Phân loại mã lỗi theo RFC 9110 là gì?',
   options: [
     'Cả hai đều 400 Bad Request vì là lỗi từ phía client',
@@ -9853,7 +9853,7 @@ RFC 9110 phân biệt:
 },
 {
   id: 'qz-api-052',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'API trả header {{Cache-Control: must-revalidate, max-age=60}}. Sau 60 giây, bản cache đã stale (hết hạn). Client gửi lại nhưng **mất kết nối tới server** hoàn toàn. Trình duyệt/cache nên làm gì?',
   options: [
     'Không được dùng bản stale mà không revalidate; khi không liên lạc được server phải báo lỗi (ví dụ 504 Gateway Timeout), không dùng bản cũ',
@@ -9876,7 +9876,7 @@ RFC 9110 phân biệt:
 },
 {
   id: 'qz-api-053',
-  topic: 'api',
+  topic: 'api', level: 'mid',
   q: 'API trả lỗi theo RFC 9457 (Problem Details) với media type {{application/problem+json}}. Phát biểu nào đúng về trường {{type}} và {{instance}}?',
   options: [
     'type và instance là cùng một thứ: cả hai là URL trỏ đến tài liệu giải thích lỗi',
@@ -9901,7 +9901,7 @@ RFC 9457 tách hai mục đích:
 },
 {
   id: 'qz-api-054',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   multi: true,
   q: 'Gateway REST gọi nội bộ bằng gRPC và ánh xạ gRPC status code sang HTTP status code cho client. Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -9934,7 +9934,7 @@ gRPC có riêng bộ status code của nó, **không phải mã HTTP**. Gateway/
 },
 {
   id: 'qz-api-055',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Dịch vụ nội bộ viết bằng gRPC (HTTP/2 + Protobuf). Ứng dụng web frontend muốn gọi trực tiếp gRPC từ JavaScript trong trình duyệt. Điều gì xảy ra?',
   options: [
     'Trình duyệt **không gọi trực tiếp được gRPC** (JavaScript không kiểm soát đủ khung HTTP/2, không đọc được metadata cuối cùng chứa mã lỗi gRPC); cần gRPC-Web kèm proxy hoặc dịch vụ trình bày REST/JSON',
@@ -9959,7 +9959,7 @@ Mã trạng thái gRPC nằm trong **trailing metadata** của HTTP/2, và JavaS
 },
 {
   id: 'qz-api-056',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'API {{GET /catalog}} trả mô tả sản phẩm theo ngôn ngữ đọc từ header {{Accept-Language}} của request. Phía trước có một CDN dùng chung cache response. Một người dùng tiếng Anh lại nhận được mô tả tiếng Việt do người khác vừa xem. Thiếu header nào khiến CDN cache và phục vụ sai như vậy?',
   options: [
     'Cache-Control: public',
@@ -9993,7 +9993,7 @@ Request C: Accept-Language: vi  -> CDN hit -> trả bản "vi"
 },
 {
   id: 'qz-api-057',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Client gọi {{GET /orders/42}} lần đầu, nhận {{200 OK}} kèm {{ETag: "v7"}} và body đầy đủ. Lần sau client gửi lại {{If-None-Match: "v7"}}, dữ liệu đơn không đổi. Server nên trả gì để tiết kiệm băng thông mà vẫn đúng ngữ nghĩa?',
   options: [
     '200 OK kèm body đầy đủ như lần đầu',
@@ -10027,7 +10027,7 @@ GET /orders/42  If-None-Match: "v7"
 },
 {
   id: 'qz-api-058',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   multi: true,
   q: 'Gateway nhận request từ client và đặt **deadline 2 giây**, rồi gọi gRPC sang 3 service downstream (A gọi B, B gọi C). Phát biểu nào đúng về deadline trong gRPC? (Chọn 2)',
   options: [
@@ -10061,7 +10061,7 @@ Ngân sách thời gian phải **giảm dần** khi đi sâu: mỗi tầng đặ
 },
 {
   id: 'qz-api-059',
-  topic: 'api',
+  topic: 'api', level: 'mid',
   q: 'Mobile app gọi {{PATCH /inventory/42}} với body {{"op":"increment","value":5}} để tăng tồn kho. Mạng chập chờn nên client **retry 3 lần** cùng một request (cùng nội dung). Kết quả với tồn kho là gì?',
   options: [
     'Tồn kho tăng 15, vì mỗi lần retry cộng thêm 5 — thao tác "tăng thêm" (relative) không idempotent',
@@ -10097,7 +10097,7 @@ Retry 3: 110 -> 115   (cộng dồn 15, không phải 5)
 },
 {
   id: 'qz-api-060',
-  topic: 'api',
+  topic: 'api', level: 'mid',
   q: 'Một client gửi {{POST /orders}} hai lần. Lần 1 body JSON bị thiếu dấu "}" (hỏng cú pháp). Lần 2 body JSON hợp lệ nhưng trường {{quantity = -3}} (số âm, không hợp lệ về nghiệp vụ). Hai lỗi này nên trả mã nào cho đúng ngữ nghĩa HTTP?',
   options: [
     'Cả hai đều 400 Bad Request',
@@ -10132,7 +10132,7 @@ Mặc định {{@Valid}} fail ({{MethodArgumentNotValidException}}) trả **400*
 },
 {
   id: 'qz-api-061',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Endpoint {{/orders/42}} chỉ hỗ trợ {{GET}} và {{DELETE}}. Một client gửi {{PUT /orders/42}}. Theo RFC 9110, server nên trả mã nào kèm header gì?',
   options: [
     '405 Method Not Allowed, kèm header {{Allow: GET, DELETE}}',
@@ -10166,7 +10166,7 @@ Trong Spring MVC, gọi sai method sẽ ném {{HttpRequestMethodNotSupportedExce
 },
 {
   id: 'qz-api-062',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   multi: true,
   q: 'API tạo báo cáo mất ~40 giây. Server trả {{202 Accepted}} kèm {{Location: /report-jobs/abc}}. Phát biểu nào đúng về cách client nên xử lý? (Chọn 2)',
   options: [
@@ -10199,7 +10199,7 @@ Job bất đồng bộ cần: timeout, trạng thái lỗi đọc được, và 
 },
 {
   id: 'qz-api-063',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Client muốn **tạo mới** user id 42 nhưng chỉ khi nó **chưa tồn tại** (tránh ghi đè nhầm dữ liệu cũ). Client gửi {{PUT /users/42}} kèm header {{If-None-Match: *}}. User 42 đã tồn tại. Server nên trả gì?',
   options: [
     '201 Created, ghi đè user cũ bằng body mới',
@@ -10233,7 +10233,7 @@ So sánh với {{If-Match}} (điều kiện "chỉ ghi nếu đang ở phiên b�
 },
 {
   id: 'qz-api-064',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'Bảng {{orders}} có 50 triệu dòng, đã có index. Offset pagination {{GET /orders?page=50000&size=20}} (tức OFFSET 1.000.000) rất chậm, có khi vài giây. Vì sao chậm và cách xử lý đúng? (Chọn 2)',
   options: [
@@ -10267,7 +10267,7 @@ Không nhảy được tới "trang 57" (không có số trang), và cần index
 },
 {
   id: 'qz-api-065',
-  topic: 'api',
+  topic: 'api', level: 'mid',
   q: 'Spring Boot 3. Bạn muốn **mọi** lỗi (kể cả lỗi mặc định như 404, 405, 415) trả về Problem Details (RFC 9457) với media type {{application/problem+json}}, và thêm một field {{errors}} liệt kê lỗi theo từng field. Cách làm đúng?',
   options: [
     'Tự viết {{@ExceptionHandler}} trả về {{Map}} cho từng loại lỗi',
@@ -10310,7 +10310,7 @@ class ApiErrorHandler {
 ,
 {
   id: 'qz-spring-953',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: 'Method {{Foo.bar()}} có {{@Transactional}} và bên trong gọi {{this.baz()}} (cũng {{@Transactional}}). {{baz}} ném {{RuntimeException}}. Kết quả?',
   options: [
     'Transaction rollback vì baz có @Transactional',
@@ -10333,7 +10333,7 @@ Spring AOP proxy chỉ kích hoạt khi gọi **qua bean** (từ bean khác). G�
 },
 {
   id: 'qz-spring-954',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Phương án nào về @Transactional trên method private là đúng? (Chọn 2)',
   options: [
@@ -10358,7 +10358,7 @@ Spring AOP (JDK proxy hoặc CGLIB) chỉ intercept method có thể override (p
 },
 {
   id: 'qz-spring-955',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Bean scope prototype được inject vào singleton. Phát biểu nào đúng?',
   options: [
     'Mỗi lần singleton gọi method dùng prototype, một instance mới được tạo',
@@ -10381,7 +10381,7 @@ Dependency injection xảy ra tại thời điểm tạo bean singleton. Prototy
 },
 {
   id: 'qz-spring-956',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Auto-configuration class dùng @ConditionalOnMissingBean(MyService.class). Khi nào auto-config bị skip?',
   options: [
     'Khi context đã có bean MyService do user hoặc config khác định nghĩa',
@@ -10403,7 +10403,7 @@ Dependency injection xảy ra tại thời điểm tạo bean singleton. Prototy
 },
 {
   id: 'qz-spring-957',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   multi: true,
   q: 'Profile trong Spring Boot: phát biểu đúng? (Chọn 2)',
   options: [
@@ -10427,7 +10427,7 @@ Relaxed binding map SPRING_PROFILES_ACTIVE -> spring.profiles.active. File appli
 },
 {
   id: 'qz-spring-958',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Bảo vệ Actuator: endpoint /actuator/env chứa secret. Cách nào đúng?',
   options: [
     'Expose env qua web và dựa vào network policy',
@@ -10450,7 +10450,7 @@ Principle of least privilege: env chứa property source và có thể lộ secr
 },
 {
   id: 'qz-spring-959',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'REQUIRES_NEW propagation: điều gì đúng?',
   options: [
     'Tham gia transaction hiện tại nếu có',
@@ -10473,7 +10473,7 @@ REQUIRES_NEW yêu cầu transaction mới vật lý; nếu có transaction hiệ
 },
 {
   id: 'qz-spring-960',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Rollback với checked exception: cách đúng?',
   options: [
     '@Transactional(rollbackFor = Exception.class)',
@@ -10495,7 +10495,7 @@ rollbackFor = Exception.class làm rollback cả checked. Hoặc bọc checked t
 },
 {
   id: 'qz-spring-961',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Bean scope request trong web app: phát biểu đúng?',
   options: [
     'Một instance cho mỗi HTTP request',
@@ -10518,7 +10518,7 @@ Scope request tạo bean mới cho mỗi request HTTP, proxy giữ reference the
 },
 {
   id: 'qz-spring-962',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Auto-configuration và @ConditionalOnMissingBean: lưu ý đúng? (Chọn 2)',
   options: [
@@ -10543,7 +10543,7 @@ Scope request tạo bean mới cho mỗi request HTTP, proxy giữ reference the
 },
 {
   id: 'qz-testing-051',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Bạn viết một test kiểm tra 3 điều trên cùng một kết quả, nhưng muốn **cả 3 lỗi hiện ra cùng lúc** thay vì dừng ở lỗi đầu tiên. Dùng assertThat nào của JUnit 5?
 ~~~java
 String name = service.normalize("  HO     KIEM  "); // trả về nhiều space
@@ -10569,7 +10569,7 @@ String name = service.normalize("  HO     KIEM  "); // trả về nhiều space
 },
 {
   id: 'qz-testing-052',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Bạn cần test một method **có thể treo** (ví dụ chờ lock, chờ I/O). Bạn muốn: nếu quá 2 giây thì **chủ động ngắt** thread của nó, chứ không chỉ báo trễ sau khi nó chạy xong. Dùng gì?
 ~~~java
 assertTimeoutPreemptively(Duration.ofSeconds(2), () -> service.mayHangForever());
@@ -10597,7 +10597,7 @@ Ngược lại, {{assertTimeout}} chạy callback trên **chính thread của te
 },
 {
   id: 'qz-testing-053',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   multi: true,
   q: `@ParameterizedTest với @CsvSource sau. Phát biểu nào đúng về giá trị truyền vào? (Chọn 2)
 ~~~java
@@ -10628,7 +10628,7 @@ void test(String a, int b) { ... }
 },
 {
   id: 'qz-testing-054',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Service gọi repo.save() rồi repo.flush() theo đúng thứ tự. Bạn muốn **chắc chắn thứ tự** hai lời gọi này. Cách verify đúng?
 ~~~java
 verify(repo).save(order);
@@ -10663,7 +10663,7 @@ Nếu flush chạy trước save, verify thứ hai fail với {{VerificationInOr
 },
 {
   id: 'qz-testing-055',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Bạn muốn stub sao cho **mỗi lần** gọi repo.nextId() trả về một giá trị khác nhau (1, 2, 3...) để test sinh mã tăng dần. Cách viết đúng?
 ~~~java
 when(repo.nextId()).thenReturn(1L, 2L, 3L);
@@ -10689,7 +10689,7 @@ when(repo.nextId()).thenReturn(1L, 2L, 3L);
 },
 {
   id: 'qz-testing-056',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   multi: true,
   q: `Về @SpringBootTest và việc tái sử dụng context giữa các test class (context caching). Phát biểu nào đúng? (Chọn 2)
 ~~~java
@@ -10719,7 +10719,7 @@ class ATest { @Autowired OrderService s; }
 },
 {
   id: 'qz-testing-057',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Bạn chỉ muốn test việc (de)serialize JSON của một DTO (Jackson), không cần web server, không cần DB. Slice test nào phù hợp nhất?
 ~~~java
 @JsonTest
@@ -10746,7 +10746,7 @@ class OrderJsonTest { @Autowired JacksonTester<Order> tester; }
 },
 {
   id: 'qz-testing-058',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Trong @DataJpaTest, bạn muốn persist một entity rồi đọc lại để test. Ngoài repo, Spring cung cấp sẵn helper nào để thao tác EntityManager (persist, flush, clear) ngay trong test?
 ~~~java
 @DataJpaTest
@@ -10776,7 +10776,7 @@ class RepoTest {
 },
 {
   id: 'qz-testing-059',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   multi: true,
   q: `Về BDDMockito (given/willReturn) so với Mockito thường (when/thenReturn). Phát biểu nào đúng? (Chọn 2)
 ~~~java
@@ -10806,7 +10806,7 @@ when(repo.findById(1)).thenReturn(Optional.of(order));    // thường
 },
 {
   id: 'qz-testing-060',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Method {{service.find(id)}} ném {{NotFoundException}} (checked exception) khi không thấy. Bạn muốn test đúng hành vi "ném exception này" một cách gọn gàng. Cách viết đúng?
 ~~~java
 assertThrows(NotFoundException.class, () -> service.find(999));
@@ -10832,7 +10832,7 @@ assertThrows(NotFoundException.class, () -> service.find(999));
 },
 {
   id: 'qz-api-066',
-  topic: 'api',
+  topic: 'api', level: 'mid',
   q: `API {{DELETE /orders/42}} xóa đơn hàng thành công và server không cần gửi lại nội dung gì cho client. Mã trạng thái HTTP phù hợp nhất là gì?`,
   options: [
     '200 OK kèm body JSON {"message": "đã xóa"}',
@@ -10862,7 +10862,7 @@ HTTP/1.1 204 No Content
 },
 {
   id: 'qz-api-067',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: `Bài viết {{GET /articles/42}} lần đầu server trả kèm header {{Last-Modified: Wed, 21 Oct 2026 07:20:50 GMT}}. Lần sau client gửi lại kèm {{If-Modified-Since: Wed, 21 Oct 2026 07:20:50 GMT}}. Nếu bài viết **không đổi** kể từ thời điểm đó, server nên trả gì?`,
   options: [
     '200 OK kèm body đầy đủ như lần đầu',
@@ -10895,7 +10895,7 @@ Thời gian trong {{Last-Modified}} chỉ chính xác tới **giây**. Nếu bà
 },
 {
   id: 'qz-api-068',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: `Client muốn tải file báo cáo lớn (5 MB) nhưng mạng bị gián đoạn ở byte thứ 1 MB. Client gửi header {{Range: bytes=1048576-4194303}} để yêu cầu đoạn từ 1 MB đến 4 MB. Server nên trả mã nào và header gì?`,
   options: [
     '200 OK kèm toàn bộ file 5 MB',
@@ -10928,7 +10928,7 @@ Response: 206 Partial Content
 },
 {
   id: 'qz-api-069',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: `File CSS {{main.a1b2c3.css}} có tên kèm mã băm (hash) của nội dung. Bạn đặt header {{Cache-Control: public, max-age=31536000, immutable}}. Người dùng nhấn F5 reload trang trong vòng 1 năm. Trình duyệt xử lý ra sao?`,
   options: [
     'Luôn gửi request kiểm tra lại server (revalidate) trước khi dùng CSS cũ',
@@ -10957,7 +10957,7 @@ Trang web có 20 file tĩnh (CSS, JS, hình ảnh) tổng 2 MB. Với {{immutabl
 },
 {
   id: 'qz-api-070',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: `API {{PATCH /articles/42}} yêu cầu client phải gửi header {{If-Match}} với ETag hiện tại, để tránh hai người cùng sửa ghi đè lẫn nhau. Một client quên gửi {{If-Match}} và chỉ gửi body JSON mới. Theo RFC 6585, server nên trả mã nào?`,
   options: [
     '412 Precondition Failed vì điều kiện không khớp',
@@ -10986,7 +10986,7 @@ Trang web có 20 file tĩnh (CSS, JS, hình ảnh) tổng 2 MB. Với {{immutabl
 },
 {
   id: 'qz-api-071',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'API giới hạn kích thước file upload và độ dài query string. Nhiều client upload file quá lớn hoặc gửi query string dài ngáf. Phát biểu nào về mã trạng thái là đúng? (Chọn 2)',
   options: [
@@ -11019,7 +11019,7 @@ GET /search?q=a&... (URL 30.000 ký tự, giới hạn 8.000)
 },
 {
   id: 'qz-api-072',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: `Server trả {{GET /products/42}} kèm {{ETag: "abc123"}} và body giá 100.000 đồng. Sau đó admin đổi giá thành 120.000 đồng **nhưng nhầm để ETag vẫn là "abc123"**. Client lần sau gửi {{If-None-Match: "abc123"}}. Điều gì xảy ra và lỗi gì?`,
   options: [
     '200 OK kèm body mới 120.000 và ETag mới',
@@ -11051,7 +11051,7 @@ ETag được sinh từ nội dung cũ nhưng không được tính lại khi n�
 },
 {
   id: 'qz-api-073',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: `Client đang tải file video 100 MB, mạng ngắt ở byte 50 MB. Client muốn tải tiếp từ byte 50 MB, nhưng sợ file đã được cập nhật giữa lúc. Client gửi header {{Range: bytes=52428800-}} kèm {{If-Range: "v9"}}. File hiện tại trên server vẫn có ETag "v9". Server nên trả gì?`,
   options: [
     '416 Range Not Satisfiable vì file đã cũ',
@@ -11092,7 +11092,7 @@ File 100 MB = 104.857.600 byte. Client nối 50 MB đầu + 50 MB sau = file đ�
 },
 {
   id: 'qz-api-074',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   multi: true,
   q: 'API có tính năng chỉnh sửa nội dung và yêu cầu kiểm tra phiên bản bằng {{If-Match}}. Hai tình huống: (1) client đăng ký email đã được người khác dùng; (2) client gửi {{PUT}} kèm {{If-Match: "v7"}} nhưng bài viết hiện tại là phiên bản "v8". Mã trạng thái đúng cho mỗi tình huống là gì? (Chọn 2)',
   options: [
@@ -11126,7 +11126,7 @@ Tình huống 2: PUT /articles/42  If-Match: "v7"   (hiện tại là "v8")
 },
 {
   id: 'qz-api-075',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: `{{PUT /users/42}} đổi tên đăng nhập thành "admin", nhưng tên này đã được tài khoản id 99 dùng. Hệ thống ràng buộc tên đăng nhập duy nhất ở database. Server nên trả mã nào?`,
   options: [
     '400 Bad Request vì tên đăng nhập sai định dạng',
@@ -11170,7 +11170,7 @@ PUT /users/42
 ,
 {
   id: 'qz-spring-963',
-  topic: 'spring',
+  topic: 'spring', level: 'senior',
   q: 'Self-invocation @Transactional: transaction mới?',
   options: ['Có', 'Không, bypass proxy', 'Có nếu private', 'Có nếu REQUIRES_NEW'],
   answer: 1,
@@ -11188,7 +11188,7 @@ Self-invocation không qua proxy nên @Transactional bị bỏ qua.
 },
 {
   id: 'qz-spring-964',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: '@Transactional rollback checked exception? (Chọn 2)',
   options: ['Mặc định chỉ RuntimeException', 'rollbackFor=Exception.class', 'Checked tự rollback', 'noRollbackFor', 'rollbackFor phải Error'],
@@ -11207,7 +11207,7 @@ Checked không rollback trừ khi khai báo rollbackFor.
 },
 {
   id: 'qz-spring-965',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'REQUIRES_NEW hành vi?',
   options: ['Suspend + tạo mới', 'Tham gia hiện tại', 'Không tạo', 'Rollback cả ngoài'],
   answer: 0,
@@ -11225,7 +11225,7 @@ REQUIRES_NEW tạo transaction độc lập.
 },
 {
   id: 'qz-spring-966',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Prototype scope?',
   options: ['Mỗi lần mới instance', 'Singleton', 'Chỉ getBean mới', '@Lazy quyết định'],
   answer: 0,
@@ -11243,7 +11243,7 @@ Prototype tạo instance mỗi request.
 },
 {
   id: 'qz-spring-967',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: '@Async điều kiện?',
   options: ['public + qua proxy', 'private', 'static', 'Không cần proxy'],
   answer: 0,
@@ -11260,7 +11260,7 @@ Prototype tạo instance mỗi request.
 },
 {
   id: 'qz-spring-968',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   multi: true,
   q: 'Auto-config @ConditionalOnMissingBean? (Chọn 2)',
   options: ['User bean ưu tiên', 'Chỉ tạo khi chưa có', 'Luôn override', 'Thứ tự không quan trọng', 'Exclude property'],
@@ -11278,7 +11278,7 @@ Prototype tạo instance mỗi request.
 },
 {
   id: 'qz-spring-969',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: '@Profile active?',
   options: ['Bean chỉ tạo khi active', 'Luôn tạo', 'Tạo nhưng không inject', '@Conditional'],
   answer: 0,
@@ -11295,7 +11295,7 @@ Prototype tạo instance mỗi request.
 },
 {
   id: 'qz-spring-970',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Bảo vệ Actuator?',
   options: ['Security + expose cần thiết', 'Expose all public', 'Disable security', 'Chỉ management port'],
   answer: 0,
@@ -11312,7 +11312,7 @@ Actuator có endpoint nhạy cảm.
 },
 {
   id: 'qz-spring-971',
-  topic: 'spring',
+  topic: 'spring', level: 'lead',
   q: 'private method @Transactional?',
   options: ['Không intercept', 'Có', 'Có nếu CGLIB', 'Có nếu JDK proxy'],
   answer: 0,
@@ -11328,7 +11328,7 @@ Proxy không intercept private.
 },
 {
   id: 'qz-spring-972',
-  topic: 'spring',
+  topic: 'spring', level: 'mid',
   q: 'Self-invocation @Async?',
   options: ['Chạy đồng bộ', 'Async', 'Ném exception', 'Phụ thuộc pool'],
   answer: 0,
@@ -11345,7 +11345,7 @@ Bypass proxy nên @Async bỏ qua.
 },
 {
   id: 'qz-testing-061',
-  topic: 'testing',
+  topic: 'testing', level: 'mid',
   q: `Test có method với {{@RepeatedTest(5)}} (lặp 5 lần) và mỗi lần cần database sạch. Về vòng đời JUnit 5, phát biểu nào đúng?`,
   options: [
     'Mỗi lần lặp được coi như một test riêng: JUnit tạo instance test class mới, chạy {{@BeforeEach}} → test → {{@AfterEach}} cho mỗi lần (mặc định)',
@@ -11374,7 +11374,7 @@ void testGoiApi() { ... } // chạy 5 lần, mỗi lần {{@BeforeEach}}/{{@Afte
 },
 {
   id: 'qz-testing-062',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Test cần ghi file tạm (ví dụ xuất PDF, ghi log) rồi kiểm tra nội dung. Cách an toàn nhất để file không đụng nhau giữa các test và tự dọn dẹp sau khi xong?`,
   options: [
     'Ghi vào thư mục {{java.io.tmpdir}} của hệ thống, JVM tự xóa sau mỗi test',
@@ -11411,7 +11411,7 @@ class ExportTest {
 },
 {
   id: 'qz-testing-063',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   multi: true,
   q: `Service có method {{tinhTien()}} gọi method {{tinhThue()}} cùng class. Bạn muốn test {{tinhTien()}} còn tính thuế được xử lý bằng giả. Phát biểu nào đúng về {{@Mock}} và {{@Spy}}? (Chọn 2)`,
   options: [
@@ -11442,7 +11442,7 @@ assertEquals(..., spy.tinhTien());
 },
 {
   id: 'qz-testing-064',
-  topic: 'testing',
+  topic: 'testing', level: 'mid',
   q: `Dùng {{MockitoExtension}} của JUnit 5, bạn stub {{repo.findById(1)}} nhưng trong test KHÔNG gọi repo. Khi chạy test bị lỗi gì, và cách sửa đúng là gì?`,
   options: [
     'Chạy bình thường, stub không được dùng không ảnh hưởng kết quả',
@@ -11473,7 +11473,7 @@ Dùng {{lenient()}} khi stub đó là dữ liệu mặc định cho nhiều case
 },
 {
   id: 'qz-testing-065',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Dùng Testcontainers PostgreSQL trong {{@SpringBootTest}} (Spring Boot 3.1+). Cách đơn giản nhất để Spring tự nạp connection string, không phải viết {{@DynamicPropertySource}}?`,
   options: [
     'Đặt {{spring.datasource.url}} trong {{application-test.yml}} trỏ tới localhost:5432',
@@ -11513,7 +11513,7 @@ Hỗ trợ nhiều dịch vụ: PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Kafk
 },
 {
   id: 'qz-testing-066',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   multi: true,
   q: `Mặc định JUnit 5 chạy các test method trong một class theo thứ tự nào, và cách nào để buộc thứ tự ổn định khi thực sự cần? (Chọn 2)`,
   options: [
@@ -11551,7 +11551,7 @@ Có sẵn {{MethodOrderer.Alphanumeric}} (theo tên method), {{MethodOrderer.Ord
 },
 {
   id: 'qz-testing-067',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Method {{void send()}} của client sẽ ném {{IOException}} khi mạng lỡ. Muốn stub mock ném exception khi gọi method **void**. Cách viết đúng?`,
   options: [
     '{{when(client.send()).thenThrow(new IOException());}} (void method, compile bình thường)',
@@ -11580,7 +11580,7 @@ assertThrows(IOException.class, () -> client.send());
 },
 {
   id: 'qz-testing-068',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Test tốn tài nguyên (khởi động container lớn) nên chỉ chạy khi developer bật thủ công bằng biến môi trường. Annotation JUnit 5 nào hợp lý nhất?`,
   options: [
     '{{@Test(enabled = false)}}: bỏ qua vĩnh viễn, không bật lại được',
@@ -11609,7 +11609,7 @@ Muốn test **chỉ chạy khi bật thủ công** → đặt biến môi trư�
 },
 {
   id: 'qz-testing-069',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Test method có {{@Transactional}} (Spring rollback transaction khi test xong). Bạn muốn dữ liệu test ghi vào DB **giữ lại** sau khi kết thúc (ví dụ seed dữ liệu tham khảo). Làm thế nào?`,
   options: [
     'Thêm {{@Rollback(false)}} (hoặc {{@Commit}} trên Spring Framework 5.2+/Boot 2.6+) → transaction commit thật, dữ liệu lưu lại trong DB',
@@ -11647,7 +11647,7 @@ Dữ liệu lưu lại có thể **ô nhiễm test khác** (test pollution): tes
 },
 {
   id: 'qz-testing-070',
-  topic: 'testing',
+  topic: 'testing', level: 'senior',
   q: `Test gọi REST API thật qua server nhúng ({{WebEnvironment.RANDOM_PORT}}). Library nào phù hợp nhất và lý do?`,
   options: [
     '{{WebTestClient}}: chỉ chạy được với WebFlux, không dùng được với Spring MVC',
@@ -11675,7 +11675,7 @@ Dữ liệu lưu lại có thể **ô nhiễm test khác** (test pollution): tes
 },
 {
   id: 'qz-db-941',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   q: `Transaction A ở mức READ COMMITTED đọc hàng đơn hàng id = 5, thấy trạng thái PENDING. Transaction B cập nhật hàng đó thành SHIPPED và commit. A đọc lại cùng hàng id = 5. A thấy gì?`,
   options: [
     'Vẫn thấy PENDING, vì READ COMMITTED cũng giữ snapshot trong suốt transaction',
@@ -11706,7 +11706,7 @@ COMMIT;
 },
 {
   id: 'qz-db-942',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   q: `Hai transaction T1 và T2 cùng mức SERIALIZABLE đều đọc số dư tài khoản id = 7 (100 USD), rồi cả hai cùng trừ 50 USD và commit. PostgreSQL xử lý thế nào?`,
   options: [
     'Cả hai commit thành công, số dư cuối là 0 USD (mỗi transaction trừ một lần)',
@@ -11729,7 +11729,7 @@ SERIALIZABLE của PostgreSQL dùng SSI (Serializable Snapshot Isolation): theo 
 },
 {
   id: 'qz-db-943',
-  topic: 'db',
+  topic: 'db', level: 'mid',
   q: `Bảng orders sau một sự kiện flash sale có hàng triệu hàng bị UPDATE/DELETE, dung lượng bảng tăng gấp hai nhưng số hàng thực tế không đổi. DBA cần giải phóng trống về hệ điều hành. Phát biểu nào đúng?`,
   options: [
     'VACUUM thường ngay lập tức trả toàn bộ dung lượng về hệ điều hành',
@@ -11752,7 +11752,7 @@ PostgreSQL dùng MVCC: UPDATE/DELETE không xóa ngay hàng cũ, mà tạo phiê
 },
 {
   id: 'qz-db-944',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   multi: true,
   q: `Bảng đơn hàng 50 triệu hàng có khóa chính id, cột created_at (thời gian tạo) và cột JSONB tags. Bạn thường chạy: (1) tìm đơn theo id và khoảng created_at, (2) tìm đơn có tag chứa urgent bằng toán tử JSONB containment, (3) quét đơn cũ theo created_at để lưu trữ. Loại index nào phù hợp? (Chọn 2)`,
   options: [
@@ -11776,7 +11776,7 @@ PostgreSQL dùng MVCC: UPDATE/DELETE không xóa ngay hàng cũ, mà tạo phiê
 },
 {
   id: 'qz-db-945',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: `DBA tạo partial index: CREATE INDEX ON orders (created_at) WHERE status = 'PENDING'. Câu query sau đây planner có thể sử dụng index này?`,
   options: [
     'Điều kiện WHERE của query có thể được chứng minh là khớp với điều kiện của index (ví dụ status bằng giá trị PENDING)',
@@ -11799,7 +11799,7 @@ Partial index chỉ lưu các hàng thỏa điều kiện của nó, ví dụ ch
 },
 {
   id: 'qz-db-946',
-  topic: 'db',
+  topic: 'db', level: 'senior',
   q: `Index: CREATE INDEX ON orders (customer_id) INCLUDE (status). Query SELECT status FROM orders WHERE customer_id = ?. Khi nào PostgreSQL có thể làm index-only scan (không đọc bảng)?`,
   options: [
     'INCLUDE nghĩa là index chỉ chứa cột status, bỏ customer_id đi',
@@ -11822,7 +11822,7 @@ INCLUDE thêm cột vào phần lá của index mà không tham gia sắp xếp.
 },
 {
   id: 'qz-db-947',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   q: `Transaction T1 chạy SELECT * FROM orders WHERE id = 5 FOR UPDATE và chưa commit. Transaction T3 chạy cùng câu lệnh nhưng thêm NOWAIT. Điều gì xảy ra?`,
   options: [
     'FOR UPDATE khóa toàn bộ bảng, T3 phải chờ',
@@ -11845,7 +11845,7 @@ SELECT ... FOR UPDATE lấy row-level lock (khoá hàng) trên các hàng query 
 },
 {
   id: 'qz-db-948',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   q: `Ứng dụng dùng pg_advisory_lock(12345) trên một kết nối từ HikariCP để đảm bảo chỉ một instance chạy job migration. Ứ dụng bị crash trước khi gọi unlock. Điều gì xảy ra với khóa đó, và cách an toàn hơn là gì?`,
   options: [
     'Advisory lock gắn với một hàng dữ liệu, mất khi hàng đó đổi',
@@ -11868,7 +11868,7 @@ Advisory lock là khóa do ứng dụng tự quản lý trên một số nguyên
 },
 {
   id: 'qz-db-949',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   multi: true,
   q: `Hệ thống chạy 3 pod, mỗi pod HikariCP maximumPoolSize = 30, PostgreSQL max_connections = 100. Phát biểu nào đúng về việc điều kích thước pool? (Chọn 2)`,
   options: [
@@ -11891,7 +11891,7 @@ Mỗi pod 30 kết nối, 3 pod = 90 kết nối đến một database cho phép
 },
 {
   id: 'qz-db-950',
-  topic: 'db',
+  topic: 'db', level: 'lead',
   q: `Code xử lý database bằng JDBC thuần nhưng quên đóng Connection trong một nhánh xử lý lỗi. Sau một thời gian chạy, các request mới bị treo rồi báo timeout. Nguyên nhân gốc và cách sửa?`,
   options: [
     'Connection bị rò rỉ (không đóng) làm HikariCP cạn kiệt: maximumPoolSize hết, request mới chờ trong hàng pending rồi timeout; sửa bằng DataSource/HikariCP và try-with-resources, không lưu Connection vào biến tĩnh',
@@ -11920,7 +11920,7 @@ try (Connection conn = dataSource.getConnection()) {
 },
 {
   id: 'qz-api-076',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Client gửi {{PUT /users/123}} với body JSON hợp lệ, trường {{email}} trùng với user khác đang tồn tại. Theo RFC 9110, mã trạng thái nào diễn tả chính xác nhất tình huống này?',
   options: [
     '400 Bad Request vì email không hợp lệ',
@@ -11950,7 +11950,7 @@ RFC 9110 định nghĩa 409: request xung đột với **trạng thái hiện t�
 },
 {
   id: 'qz-api-077',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   multi: true,
   q: 'Về tính idempotent của PUT, PATCH, POST theo RFC 9110, phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -11978,7 +11978,7 @@ RFC 9110 định nghĩa 409: request xung đột với **trạng thái hiện t�
 },
 {
   id: 'qz-api-078',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Server hỗ trợ ETag mạnh (strong ETag). Client gửi {{PUT /items/5}} kèm header {{If-Match: "v7"}} nhưng resource hiện tại có ETag {{"v8"}}. Theo RFC 9110, server trả mã nào?',
   options: [
     '409 Conflict',
@@ -12013,7 +12013,7 @@ RFC 9110 định nghĩa 409: request xung đột với **trạng thái hiện t�
 },
 {
   id: 'qz-api-079',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'API {{GET /notifications}} dùng cursor pagination: response trả {{nextCursor}} mã hoá {{(created_at, id)}} của phần tử cuối. Client dùng cursor để lấy trang sau. Tình huống nào khiến cursor pagination **vẫn** trả kết quả trùng hoặc sót?',
   options: [
     'Có thông báo mới chèn vào đầu danh sách (created_at mới hơn)',
@@ -12045,7 +12045,7 @@ và kiểm tra khi decode.
 },
 {
   id: 'qz-api-080',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'Theo RFC 9457 (Problem Details), phát biểu nào đúng về thiết kế trường {{type}} và {{instance}}? (Chọn 2)',
   options: [
@@ -12088,7 +12088,7 @@ và kiểm tra khi decode.
 },
 {
   id: 'qz-api-081',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Endpoint cá nhân {{GET /me/profile}} cần: browser cache được nhưng **mỗi lần dùng phải revalidate** (có thể nhận 304), CDN/proxy dùng chung **không được lưu**. Kết hợp header nào **không** đạt yêu cầu?',
   options: [
     'Cache-Control: private, no-cache, must-revalidate + ETag',
@@ -12121,7 +12121,7 @@ Yêu cầu: browser **lưu được** bản cache (để tận dụng 304 Not Mo
 },
 {
   id: 'qz-api-082',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Hệ thống dùng JWT access token (TTL 15 phút) + refresh token lưu DB (có thể thu hồi). User đăng nhập thiết bị A, sau đó admin khoá tài khoản. Thiết bị A vẫn gọi API được bao lâu tối đa?',
   options: [
     'Ngay lập tức bị chặn, vì refresh token đã bị thu hồi',
@@ -12151,7 +12151,7 @@ Yêu cầu: browser **lưu được** bản cache (để tận dụng 304 Not Mo
 },
 {
   id: 'qz-api-083',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'So sánh gRPC và REST cho giao tiếp nội bộ microservice (20k rps, cần latency thấp, hợp đồng chặt, có luồng server push cập nhật giá realtime). Phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -12183,7 +12183,7 @@ Yêu cầu: browser **lưu được** bản cache (để tận dụng 304 Not Mo
 },
 {
   id: 'qz-api-084',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'Webhook gửi sự kiện thanh toán: server ký HMAC-SHA256 trên {{timestamp + "." + rawBody}}, gửi chữ ký trong header {{X-Signature}}. Phía nhận phải kiểm tra gì để chống replay attack?',
   options: [
     'Chỉ so sánh chữ ký HMAC (constant-time) là đủ',
@@ -12219,7 +12219,7 @@ if (redis.setIfAbsent("webhook:" + eventId, "1", Duration.ofMinutes(10)) == fals
 },
 {
   id: 'qz-api-085',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'Endpoint {{POST /orders}} tạo đơn hàng bất đồng bộ: server nhận request, validation qua, đẩy job vào queue, trả response ngay. Theo RFC 9110, tổ hợp status code + header nào **chuẩn nhất**? (Chọn 2)',
   options: [
@@ -12260,7 +12260,7 @@ Client poll {{GET /jobs/abc123}}:
 },
 {
   id: 'qz-api-086',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'Service dùng optimistic locking: entity {{Order}} có {{@Version Long version}}. Hai request {{PUT /orders/100}} cùng lúc đọc version 5, client A cập nhật trước, client B gửi sau. Theo RFC 9110, server nên trả mã nào cho request của B khi detect conflict?',
   options: [
     '400 Bad Request vì version không khớp',
@@ -12302,7 +12302,7 @@ public ResponseEntity<OrderDto> update(@PathVariable Long id,
 },
 {
   id: 'qz-api-087',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'POST /payments không idempotent mặc định. Để client retry an toàn khi network timeout, team dùng header {{Idempotency-Key: "abc-123"}}. Server lưu key + response trong Redis TTL 24h. Phát biểu nào **sai** về pattern này?',
   options: [
     'Key phải do client sinh (UUID v4), không phải server',
@@ -12341,7 +12341,7 @@ return {201, ARGV[3]}
 },
 {
   id: 'qz-api-088',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'API {{GET /products}} hỗ trợ ETag mạnh (strong ETag). Client có ETag {{"v123"}}. Phát biểu nào đúng về hành vi server khi client gửi các header sau? (Chọn 2)',
   options: [
@@ -12375,7 +12375,7 @@ return {201, ARGV[3]}
 },
 {
   id: 'qz-api-089',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'Spring 6+ có {{ProblemDetail}} (RFC 9457). Trong {{@ControllerAdvice}}, bạn muốn trả lỗi validation {{@Valid}} (MethodArgumentNotValidException) theo format ProblemDetail kèm danh sách lỗi field. Cách nào đúng?',
   options: [
     'Bắt exception, tạo ProblemDetail thủ công, set {{detail}} là chuỗi nối tất cả message lỗi',
@@ -12431,7 +12431,7 @@ class GlobalHandler {
 },
 {
   id: 'qz-api-090',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'Endpoint công khai {{GET /api/v1/products}} trả danh sách sản phẩm, cache 5 phút. Team muốn: browser cache được, CDN cache được, nhưng **khi user bấm F5 (force reload) thì phải tải lại từ origin**. Header nào đạt yêu cầu?',
   options: [
     'Cache-Control: public, max-age=300',
@@ -12463,7 +12463,7 @@ class GlobalHandler {
 },
 {
   id: 'qz-api-091',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   q: 'Hai service nội bộ giao tiếp gRPC. Service A gọi service B với deadline 2 giây. Service B xử lý 1.5 giây, rồi gọi service C (deadline kế thừa 0.5 giây). Service C xử lý 0.8 giây. Điều gì xảy ra?',
   options: [
     'Service C hoàn thành, trả về B, B hoàn thành, trả về A, tất cả thành công',
@@ -12510,7 +12510,7 @@ public Price getPrice(String id) {
 },
 {
   id: 'qz-api-092',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   multi: true,
   q: 'API {{GET /orders}} dùng cursor pagination (keyset) với điều kiện {{WHERE created_at < ? AND id < ? ORDER BY created_at DESC, id DESC LIMIT 20}}. Phát biểu nào đúng về cursor này? (Chọn 2)',
   options: [
@@ -12548,7 +12548,7 @@ GET /orders?limit=20&cursor=eyJjIjoiMjAyNi0wMS0xNVQxMDowMDowMFoiLCJpIjoiMTAwMSJ9
 },
 {
   id: 'qz-api-093',
-  topic: 'api',
+  topic: 'api', level: 'lead',
   q: 'Công ty có API public v1 dùng URL versioning ({{/v1/...}}). Muốn ra v2 với breaking change (đổi tên field, xoá endpoint). Chiến lược chuyển tiếp nào **an toàn nhất** cho mobile app cũ (không update được ngay)?',
   options: [
     'Deploy v2 song song, giữ v1 không đổi; thêm header {{Sunset}} trên response v1 kèm ngày ngừng hỗ trợ; monitor traffic v1, chỉ tắt khi < 1%',
@@ -12584,7 +12584,7 @@ Link: <https://developer.example.com/changelog/v1-to-v2>; rel="deprecation"
 },
 {
   id: 'qz-api-094',
-  topic: 'api',
+  topic: 'api', level: 'senior',
   multi: true,
   q: 'Webhook server ký request bằng HMAC-SHA256 trên {{timestamp + "." + rawBody}}. Phía nhận dùng Java {{Mac}} verify. Phát biểu nào đúng về bảo mật implementation? (Chọn 2)',
   options: [
@@ -12633,7 +12633,7 @@ public boolean verify(String timestampHeader, String signatureHeader, byte[] raw
 },
 {
   id: 'qz-api-095',
-  topic: 'api',
+  topic: 'api', level: 'mid',
   q: 'API gateway rate limit dùng **sliding window log** (lưu timestamp mỗi request) thay vì token bucket. Ưu điểm chính của sliding window log so với token bucket là gì?',
   options: [
     'Bộ nhớ O(1) bất kể traffic, phù hợp high-throughput',
@@ -12670,5 +12670,643 @@ Nhiều gateway dùng **token bucket cục bộ** (trong process, O(1), nhanh) c
  
 > Senior tip: sliding window log trên Redis có race condition nếu không dùng Lua script atomic. Luôn gom toàn bộ logic (trim, count, check, add) vào **một script Lua** chạy atomic trên Redis, không bao giờ đọc về client xử lý rồi ghi lại.`,
 },
+{
+  id: 'qz-spring-973',
+  topic: 'spring',
+  level: 'mid',
+  q: `Ứng dụng của bạn đang nâng cấp từ Spring Boot 3 lên Spring Boot 4 / Spring Framework 7. Về nền tảng (baseline), phát biểu nào đúng?`,
+  options: [
+    'JDK 17 là phiên bản tối thiểu, và các API của Spring dùng gói jakarta.* (Jakarta EE 11)',
+    'JDK 8 vẫn là tối thiểu, các API giữ gói javax.* như Spring Boot 3',
+    'Bắt buộc dùng JDK 25, ứng dụng không khởi động được trên JDK 17',
+    'Chỉ hỗ trợ Jakarta EE 10 cùng JDK 11'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: JDK 17 là tối thiểu, Spring dùng gói jakarta.* (Jakarta EE 11).**
+
+### Tóm tắt
+Spring Boot 4 / Spring Framework 7 yêu cầu JDK 17 làm nền tảng tối thiểu được hỗ trợ và dùng Jakarta EE 11, nên các API của Spring chuyển sang không gian tên jakarta.* (ví dụ jakarta.servlet.HttpServletRequest, jakarta.persistence.Entity) thay vì javax.*. Khi nâng từ Spring Boot 3, bạn phải đổi mọi import javax.* sang jakarta.*, nếu không code báo lỗi "package javax does not exist".
+
+### Vì sao đúng
+Spring Framework 7 và Spring Boot 4 nhắm Java 17 làm bản LTS thấp nhất. Jakarta EE 11 là bản đặc tả dùng không gian tên jakarta.* sau khi Eclipse chuyển Java EE sang Jakarta Foundation. Việc nâng Spring Boot 3 (javax.*) lên Boot 4 bắt buộc đổi gói import cho servlet, JPA, validation… Code chưa đổi sẽ không biên dịch.
+
+### Vì sao các phương án còn lại sai
+- **JDK 8 và javax.***: đó là Spring Boot 2/3, không phải Boot 4.
+- **Bắt buộc JDK 25**: sai. Spring Blog xác nhận Boot 4 "first class support Java 25" nhưng vẫn giữ tương thích JDK 17, nên ứng dụng chạy được trên JDK 17.
+- **Jakarta EE 10 + JDK 11**: sai, Boot 4 dùng Jakarta EE 11 và JDK 17.
+
+> Senior tip: trước khi nâng Boot 4, hãy tìm tất cả import javax.* trong dự án và đổi sang jakarta.*. Kiểm tra lại các Maven/Gradle dependency vì một số thư viện cũ chưa có bản jakarta.`
+},
+{
+  id: 'qz-spring-974',
+  topic: 'spring',
+  level: 'mid',
+  q: `Spring Boot 4 tiến hành mô-đun hóa toàn bộ codebase thành các starter nhỏ hơn, tập trung hơn (modular starters). Lợi ích chính của thay đổi này là gì?`,
+  options: [
+    'Jar nhỏ hơn, ứng dụng chỉ kéo vào thư viện thực sự cần cho tính năng mà nó dùng',
+    'Bắt buộc phải dùng GraalVM native image',
+    'Tắt hoàn toàn tự động cấu hình (auto-configuration)',
+    'Chỉ chạy được trên JDK 25'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: jar nhỏ hơn, chỉ phụ thuộc vào thư viện thực sự sử dụng.**
+
+### Tóm tắt
+Mô-đun hóa chia các starter lớn thành nhiều jar nhỏ, chuyên biệt hơn. Ứng dụng chỉ kéo vào những thứ nó thực sự dùng, giảm kích thước triển khai và giảm rủi ro bảo mật từ thư viện thừa nằm trong classpath.
+
+### Vì sao đúng
+Trước Boot 4, spring-boot-starter-web kéo theo nhiều thứ có thể không cần. Boot 4 tách thành các jar nhỏ, tập trung, nên bạn thêm vào build chỉ những starter mình cần (starter-webmvc, starter-webflux, starter-data-jpa…). Giảm tổng dung lượng jar, giảm thời gian khởi động, và giảm diện mục tấn công.
+
+### Vì sao các phương án còn lại sai
+- **Bắt buộc GraalVM**: sai, mô-đun hóa hỗ trợ native image tốt hơn nhưng không bắt buộc dùng GraalVM.
+- **Tắt auto-configuration**: sai, tự động cấu hình vẫn hoạt động như trước, chỉ khởi động có chọn lọc hơn.
+- **Chỉ JDK 25**: sai, Boot 4 vẫn chạy trên JDK 17; Java 25 chỉ là được hỗ trợ xuất sắc thêm.
+
+> Senior tip: khi khởi tạo dự án trên start.spring.io, chỉ chọn đúng starter cần thiết; sau đó kiểm tra dependency tree (mvn dependency:tree hoặc Gradle dependencies) để loại starter không dùng.`
+},
+{
+  id: 'qz-spring-975',
+  topic: 'spring',
+  level: 'senior',
+  q: `Spring Boot 4 dùng Jackson 3 làm trình xử lý JSON mặc định. Bạn đặt spring.jackson.serialization.write-dates-as-timestamps=false trong application.yml. Điều gì xảy ra với ngày giờ (ví dụ LocalDateTime) khi serialize ra JSON?`,
+  options: [
+    'Spring vẫn đọc thuộc tính spring.jackson.* và áp dụng vào ObjectMapper thông qua builder, nên LocalDateTime được xuất theo chuỗi ISO-8601',
+    'Spring Boot 4 đã bỏ hỗ trợ spring.jackson.*, bạn phải cấu hình Jackson bằng code Java',
+    'Thuộc tính chỉ tác dụng cho WebFlux, Spring MVC bỏ qua hoàn toàn',
+    'Jackson 3 tự áp dụng spring.jackson.* lên mọi ObjectMapper do ứng dụng tự tạo, kể cả new ObjectMapper()'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: spring.jackson.* vẫn được Spring Boot 4 đọc và áp dụng qua builder, nên LocalDateTime xuất ra chuỗi ISO-8601.**
+
+### Tóm tắt
+Các thuộc tính bắt đầu bằng spring.jackson.* vẫn được Spring Boot 4 đọc và đưa vào ObjectMapper thông qua builder mặc định. Việc nâng Jackson lên phiên bản 3 không thay đổi cơ chế này, nên ngày giờ sẽ ra JSON dưới dạng chuỗi (ví dụ 2026-12-03T14:07:00) thay vì số milliseconds, cho cả Spring MVC và WebFlux.
+
+### Vì sao đúng
+Spring Boot đọc spring.jackson.* và áp dụng vào Jackson2ObjectMapperBuilder (hoặc builder tương đương trong Boot 4) để cấu hình ObjectMapper do auto-configuration tạo ra. Thuộc tính write-dates-as-timestamps=false được ánh xạ sang SerializationFeature.WRITE_DATES_AS_TIMESTAMPS. Kết quả ngày giờ xuất ra chuỗi ISO-8601 thay vì timestamp số.
+
+### Vì sao các phương án còn lại sai
+- **Bỏ spring.jackson.***: sai, các thuộc tính này vẫn được hỗ trợ đầy đủ trong Boot 4.
+- **Chỉ WebFlux**: sai, ObjectMapper dùng chung cấu hình cho cả Spring MVC và WebFlux.
+- **Jackson 3 áp dụng lên new ObjectMapper()**: sai, ObjectMapper do ứng dụng tự tạo bằng new ObjectMapper() không đi qua builder của Boot, nên không nhận spring.jackson.*. Nếu muốn giữ cấu hình của Boot, hãy dùng Jackson2ObjectMapperBuilderCustomizer thay vì thay thế ObjectMapper bằng @Bean mới.
+
+> Senior tip: quy tắc "customize, đừng replace" — tùy chỉnh ObjectMapper của Boot qua Customizer thay vì định nghĩa lại @Bean ObjectMapper bằng new ObjectMapper(), nếu không sẽ mất toàn bộ cấu hình spring.jackson.* và module mặc định.`
+},
+{
+  id: 'qz-spring-976',
+  topic: 'spring',
+  level: 'senior',
+  q: `Bạn muốn giới hạn số luồng gọi đồng thời vào method gửi thông báo bằng tính năng resilience mới của Spring Framework 7. Phát biểu nào đúng?`,
+  options: [
+    'Gắn @ConcurrencyLimit(10) lên method và @EnableResilientMethods lên class @Configuration, framework sẽ hạn chế tối đa 10 lần gọi method chạy đồng thời',
+    'Chỉ cần gắn @ConcurrencyLimit lên method, không cần @EnableResilientMethods nữa',
+    '@ConcurrencyLimit giới hạn tổng số request của toàn cluster (tất cả pod cùng chia sẻ giới hạn)',
+    '@ConcurrencyLimit chỉ hoạt động với Virtual Threads, không dùng được với luồng plataform thông thường'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: @ConcurrencyLimit(n) giới hạn số lần gọi đồng thời trên một bean instance, và bạn phải bật nó bằng @EnableResilientMethods trên class @Configuration mới có hiệu lực.**
+
+### Tóm tắt
+Spring Framework 7 giới thiệu tính năng "concurrency throttling" để bảo vệ tài nguyên bị truy cập bởi quá nhiều luồng cùng lúc — điều quan trọng với Virtual Threads vì thường không giới hạn kích thước pool luồng. Để dùng, ghi @ConcurrencyLimit(10) lên method (hoặc lên class để áp tất cả method trong class) và thêm @EnableResilientMethods vào class @Configuration để Spring tạo AOP interceptor can thiệp vào gọi method.
+
+### Vì sao đúng
+Nếu 10 luồng đang chạy method thì luồng thứ 11 sẽ bị hạn chế (chờ), tránh làm quá tải tài nguyên mục tiêu. @EnableResilientMethods là điều kiện cần để Spring bật interceptor và @ConcurrencyLimit mới có tác dụng thực.
+
+### Vì sao các phương án còn lại sai
+- **Không cần @EnableResilientMethods**: sai, annotation chỉ là đánh dấu; nếu không bật resilient methods thì Spring không tạo interceptor và @ConcurrencyLimit không làm gì.
+- **Giới hạn toàn cluster**: sai, @ConcurrencyLimit vận hành trong một JVM/bean instance, không chia sẻ giới hạn giữa các pod. Muốn giới hạn toàn cluster cần hệ thống riêng (ví dụ distributed rate limiter).
+- **Chỉ Virtual Threads**: sai, hoạt động với cả luồng plataform thông thường và Virtual Threads.
+
+> Senior tip: @ConcurrencyLimit(1) hiệu quả như khóa trên bean instance, hữu ích cho method không an toàn khi chạy đồng thời (ví dụ viết tệp duy nhất). Giới hạn quá thấp sẽ làm request chờ và tăng latency, hãy theo dõi số luồng đang chờ trước khi cắt sâu.`
+},
+{
+  id: 'qz-spring-977',
+  topic: 'spring',
+  level: 'lead',
+  multi: true,
+  q: `Với @Retryable mới trong Spring Framework 7 (không phải dự án Spring Retry riêng), phát biểu nào sau đây đúng? (Chọn 2)`,
+  options: [
+    'Mặc định, method sẽ được thử lại cho mọi exception, tối đa 3 lần THỬ LẠI sau lần thất bại đầu, cách nhau 1 giây',
+    'maxAttempts = 5 nghĩa là tổng cộng gọi method 5 lần (kể cả lần đầu), giống hệt hành vi của Spring Retry',
+    'maxAttempts trong Spring Framework chỉ áp dụng cho các lần THỬ LẠI, không tính lần gọi đầu, do đó khác với Spring Retry',
+    '@Retryable chỉ được khai báo trên method, không được khai báo trên lớp'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: @Retryable mới của Spring Framework 7 mặc định retry mọi exception, tối đa 3 lần thử lại sau lần thất bại đầu với khoảng 1 giây; và maxAttempts chỉ đếm số lần thử lại (không tính lần gọi đầu), khác với Spring Retry cũ.**
+
+### Tóm tắt
+Theo tài liệu Spring Framework 7, một method @Retryable mặc định sẽ được retry cho bất kỳ exception nào, tối đa 3 lần THỬ LẠI sau lần thất bại đầu, mỗi lần cách 1 giây. Ngoài ra, Spring Framework ghi rõ maxAttempts chỉ áp dụng cho các lần retry thực tế, không tính invoke đầu tiên; Spring Retry (dự án riêng) thì maxAttempts tính cả invoke đầu.
+
+### Vì sao đúng
+- Đúng thứ nhất: đúng theo tài liệu, mặc định retry mọi exception, tối đa 3 lần thử lại sau lần thất bại đầu, cách nhau 1 giây.
+- Đúng thứ hai: @Retryable(maxAttempts = 5) trong Spring Framework 7 = 1 invoke đầu + tối đa 5 retry = tới 6 lần gọi; trong khi Spring Retry maxAttempts = 5 = tổng cộng 5 lần gọi. Đây là điểm khác biệt quan trọng khi đọc tài liệu hay code cũ.
+
+### Vì sao các phương án còn lại sai
+- **maxAttempts = 5 tổng cộng 5 lần**: đúng cho Spring Retry cũ, sai cho Spring Framework 7 (tại sao đã giải thích trên).
+- **Chỉ trên method**: sai, @Retryable cũng có thể khai báo trên lớp (type-level) để áp dụng cho tất cả method được gọi qua proxy trong hệ phân cấp class đó.
+
+### Lưu ý khi dùng
+Bạn cần @EnableResilientMethods trên class @Configuration để Spring bật interceptor và @Retryable mới có tác dụng. Ngoài ra @Retryable cũng hỗ trợ method reactive (trả về Mono/Flux) bằng cách trang bị lại pipeline của Reactor.
+
+> Senior tip: maxAttempts có ý nghĩa khác nhau giữa Spring Retry và Spring Framework 7 — khi đọc code cũ hoặc tài liệu, hãy xác nhận rõ từng phiên bản để không tính nhầm số lần gọi, đặc biệt quan trọng với gọi API bên ngoài có giới hạn tần suất.`
+},
+{
+  id: 'qz-spring-978',
+  topic: 'spring',
+  level: 'senior',
+  q: `Bạn cấu hình API versioning qua header API-Version và viết @GetMapping(path = "/account/{id}", version = "1.1+") trên một controller method. Hệ thống hỗ trợ phiên bản 1.1 và 1.2. Khách gọi với header API-Version: 1.2. Điều gì xảy ra?`,
+  options: [
+    'Request được xử lý bởi method này, vì "1.1+" là phiên bản cơ sở (baseline) hỗ trợ 1.1 và các phiên bản sau (1.2, 1.3…)',
+    'Request bị từ chối vì method chỉ hỗ trợ đúng phiên bản 1.1, không phải 1.2',
+    'Chỉ khớp nếu khách gửi đồng thời cả header 1.1 và 1.2',
+    'Bạn phải viết method riêng cho 1.2, không thể dùng phiên bản cơ sở'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: request được xử lý bởi method này, vì "1.1+" là phiên bản cơ sở (baseline) hỗ trợ 1.1 và các phiên bản sau (1.2, 1.3…).**
+
+### Tóm tắt
+Trong API versioning của Spring Framework 7, một method có thể khai báo phiên bản cố định (ví dụ "1.1") hoặc phiên bản cơ sở (baseline) như "1.1+"; baseline berarti method đó hỗ trợ phiên bản khai báo và tất cả phiên bản sau, nên header 1.2 vẫn khớp method version "1.1+".
+
+### Vì sao đúng
+Spring Framework 7 phân tích phiên bản theo semantic version (major.minor.patch, minor mặc định 0 nếu không có). Trong mapping, version có thể là bản cố định hoặc bản cơ sở ("1.1+"): bản cơ sở hữu ích khi thay đổi được áp dụng dần dần cho một số endpoint, không cần tạo thêm method cho endpoint chưa thay đổi. Với supported versions là 1.1 và 1.2, method version "1.1+" sẽ xử lý cả hai, vì 1.2 ≥ 1.1 và nằm trong phạm vi baseline. Spring cũng có thể gửi header phản hồi (Deprecation, Sunset, Link theo RFC 9745, RFC 8594) nếu bạn cấu hình bộ xử lý đánh dấu cũ.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ hỗ trợ đúng 1.1**: đó là hành vi của phiên bản cố định ("1.1" không dấu +), không phải baseline "1.1+".
+- **Gửi cùng lúc 1.1 và 1.2**: header API-Version chỉ mang một giá trị cho một request.
+- **Phải viết method riêng**: chính là vấn đề mà baseline version muốn giải quyết — giảm trùng lặp method khi endpoint chưa thay đổi.
+
+> Senior tip: phiên bản trong đường dẫn (path) thì phải khai báo như một biến URI (ví dụ "/api/{version}"); phiên bản trong header/tham số/query/media type không cần khai báo thêm trong mapping.`
+},
+{
+  id: 'qz-spring-979',
+  topic: 'spring',
+  level: 'senior',
+  multi: true,
+  q: `Bạn định nghĩa nhiều Java interface gắn @HttpExchange/@GetExchange để gọi các REST API khác nhau. Spring Framework 7 thêm gì để giảm chi phí cấu hình khi số lượng interface tăng? (Chọn 2)`,
+  options: [
+    'HTTP Service Registry với annotation @ImportHttpServices: tự tạo và đăng ký proxy bean, cấu hình HTTP client theo nhóm (group)',
+    'Phải viết @Bean HttpServiceProxyFactory riêng cho từng interface, Spring không có cách tự động hóa',
+    'Mọi proxy HTTP service được đăng ký tự động và có thể truy cập thông qua bean HttpServiceProxyRegistry',
+    'Chỉ hỗ trợ RestTemplate, đã loại bỏ WebClient'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: Spring Framework 7 giới thiệu HTTP Service Registry (@ImportHttpServices) để khai báo nhóm các HTTP service, tự động tạo và đăng ký proxy bean, và các proxy có thể truy cập qua bean HttpServiceProxyRegistry, giúp không cần viết @Bean factory cho từng interface.**
+
+### Tóm tắt
+Spring Framework 7 thêm một lớp registry phía trên HttpServiceProxyFactory. Bạn khai báo các HTTP service bởi nhóm (group) bằng @ImportHttpServices(group = "...", types = {...}) hoặc basePackages; Spring tự sinh proxy bean cho từng interface và đăng ký vào ứng dụng. Các proxy này có thể truy cập qua bean HttpServiceProxyRegistry.
+
+### Vì sao đúng
+- Đúng thứ nhất: @ImportHttpServices cho phép khai báo nhiều HTTP service cùng lúc, grouped theo cấu hình HTTP client chung (ví dụ cùng base-url); Spring tự tạo và đăng ký proxy bean, bạn không cần viết @Bean factory cho từng interface.
+- Đúng thứ hai: sau khi đăng ký, bạn có thể lấy tất cả proxy client qua bean HttpServiceProxyRegistry, thuận tiện quản lý nhiều client. Mỗi nhóm mặc định dùng RestClient, có thể chuyển sang WebClient qua thuộc tính clientType. Spring Boot 4 còn áp dụng cấu hình client theo nhóm qua thuộc tính như spring.http.serviceclient.<ten-nhom>.base-url.
+
+### Vì sao các phương án còn lại sai
+- **Viết @Bean factory cho từng interface**: đó là cách làm cũ, rườm rà khi có nhiều interface; registry mới ra để khắc phục.
+- **Chỉ RestTemplate**: sai, HTTP service client đã hỗ trợ RestClient, RestTemplate và WebClient từ Spring Framework 6, và Boot 4 giữ nguyên.
+
+### Cách khai báo
+~~~java
+@ImportHttpServices(group = "github", types = {MilestoneService.class, ReleaseService.class})
+@ImportHttpServices(group = "github", basePackages = "client.github")
+@Configuration
+public class ClientConfig { }
+~~~
+Sau đó inject MilestoneService trực tiếp vào controller/service mà không cần viết @Bean factory.
+
+> Senior tip: nếu bạn gọi nhiều REST API bên ngoài, hãy nhóm chúng theo chung cấu hình (base-url, timeout) và dùng @ImportHttpServices để Spring quản lý vòng đời proxy, tránh viết lặp code tạo HttpServiceProxyFactory.`
+},
+{
+  id: 'qz-spring-980',
+  topic: 'spring',
+  level: 'mid',
+  multi: true,
+  q: `Spring Boot 4 / Spring Framework 7 chuyển hỗ trợ null-safety sang JSpecify (kiểu dữ liệu gắn nhãn nullability). Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    '@Nullable, @NonNull, @NullMarked của gói org.jspecify.annotations dùng để biểu diễn rõ ràng nullable hay không nullable của một kiểu dữ liệu',
+    'Các annotation cũ trong org.springframework.lang (ví dụ @Nullable, @NonNull) bị đánh dấu cũ (deprecated), thay bằng JSpecify',
+    'JSpecify annotation chỉ có hiệu lực khi ứng dụng chạy, không ảnh hưởng quá trình biên dịch',
+    'Bắt buộc phải cấu hình NullAway mới được phép viết @Nullable vào code'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: JSpecify cung cấp chuẩn annotation type-use (@Nullable, @NonNull, @NullMarked) trong gói org.jspecify.annotations để biểu diễn nullability trong kiểu dữ liệu; Spring Framework 7 đánh dấu các annotation cũ của org.springframework.lang là deprecated và khuyên dùng JSpecify thay thế.**
+
+### Tóm tắt
+@Nullable đánh dấu phần tử có thể là null, @NonNull đánh dấu không thể null, @NullMarked gói dấu tất cả kiểu trong gói là non-null theo mặc định (chỉ những gì gắn @Nullable mới có thể null). Đây là annotation type-use, gắn trực tiếp lên kiểu (ví dụ List<@Nullable String>), giúp công cụ phân tích và IDE hiểu rõ. Spring Framework 7 đánh dấu các annotation cũ của org.springframework.lang là deprecated.
+
+### Vì sao đúng
+- Đúng thứ nhất: @Nullable, @NonNull, @NullMarked của org.jspecify.annotations dùng để biểu diễn rõ ràng nullable hay không nullable của một kiểu dữ liệu.
+- Đúng thứ hai: Spring Blog xác nhận "former Spring nullability annotations in the org.springframework.lang package are now deprecated in favor of JSpecify ones." Vì vậy org.springframework.lang.Nullable, @NonNull… vẫn có thể dùng để tương thích ngược nhưng không nên dùng trong code mới.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ hiệu lực khi chạy**: sai, JSpecify là annotation trong mã nguồn, công cụ (IDE, NullAway, trình kiểm tra null tại biên dịch) đọc để phát hiện rủi ro NullPointerException sớm; thời gian chạy Java không nhìn thấy annotation type-use trừ khi có reflective processing riêng.
+- **Bắt buộc NullAway**: sai, bạn có thể viết @Nullable để IDE cảnh báo mà không cần NullAway; NullAway chỉ là công cụ kiểm tra nghiêm ngặt hơn tại build nếu bạn muốn.
+
+> Senior tip: dùng @NullMarked trên gói chứa phần lớn kiểu không-null, rồi chỉ gắn @Nullable cho những trường thực sự có thể null — giảm nhét annotation khắp nơi và giúp IDE/NullAway tập trung vào điểm nguy hiểm.`
+},
+{
+  id: 'qz-spring-981',
+  topic: 'spring',
+  level: 'senior',
+  q: `Bạn dùng RestClient với API versioning, cấu hình apiVersionInserter(ApiVersionInserter.useHeader("API-Version")) rồi gọi client.get().uri("/accounts/1").apiVersion(1.1).retrieve(). Vai trò của apiVersion(1.1) là gì?`,
+  options: [
+    'Chèn giá trị phiên bản (1.1) vào request, ví dụ header API-Version, qua ApiVersionInserter trước khi gửi đến server',
+    'Buộc server phải trả về response theo cấu trúc phiên bản 1.1 bất kể endpoint hỗ trợ gì',
+    'Tự chuyển đổi (downgrade) nội dung JSON trả về về định dạng phiên bản 1.1',
+    'Chỉ dùng để ghi log phía client, không được gửi đi thực tế'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: apiVersion(1.1) chỉ định phiên bản API mà client muốn gọi; ApiVersionInserter (ví dụ dùng header API-Version) sẽ chèn giá trị đó vào request trước khi gửi, và server dùng ApiVersionStrategy để khớp với endpoint hỗ trợ phiên bản đó.**
+
+### Tóm tắt
+Trên phía client, Spring cung cấp ApiVersionInserter để xác định cách chèn phiên bản vào yêu cầu. RestClient.builder().apiVersionInserter(ApiVersionInserter.useHeader("API-Version")) có nghĩa là mỗi request sẽ mang header API-Version: 1.1 (khi bạn gọi .apiVersion(1.1)). Server sau đó phân tích header, so sánh với phiên bản các controller method (fixed version hoặc baseline "x.y+") và chọn method khớp, hoặc trả về lỗi nếu không có phiên bản nào hỗ trợ.
+
+### Vì sao đúng
+.Trong flow gọi RestClient, .apiVersion(1.1) gắn phiên bản vào yêu cầu; ApiVersionInserter.useHeader("API-Version") cho giá trị này vào header API-Version. Server dùng ApiVersionStrategy để phân tích header, so sánh với phiên bản các controller method, rồi chọn method khớp hoặc trả lỗi nếu không có phiên bản hỗ trợ.
+
+### Vì sao các phương án còn lại sai
+- **Buộc server trả cấu trúc 1.1**: sai, phiên bản chỉ dùng để chọn endpoint/method; nội dung response vẫn do controller quyết định.
+- **Tự chuyển đổi JSON**: sai, Spring không có cơ chế biến đổi body giữa các phiên bản tự động; việc chuyển đổi dữ liệu (nếu có) do bạn viết code.
+- **Chỉ ghi log**: sai, phiên bản được gửi kèm request để server xử lý, không chỉ để log.
+
+> Senior tip: trên phía server, hãy cấu hình spring.mvc.apiversion.use.header=API-Version (Spring Boot 4) và dùng version attribute trên @GetMapping/@PostMapping… để server biết chấp nhận phiên bản nào.`
+},
+{
+  id: 'qz-spring-982',
+  topic: 'spring',
+  level: 'lead',
+  q: `Trong Spring Framework 7 / Spring Boot 4, các annotation null-safety cũ trong gói org.springframework.lang (ví dụ @Nullable, @NonNull) được xử lý thế nào, và bạn nên thay thế bằng gì?`,
+  options: [
+    'Đánh dấu cũ (deprecated), khuyên thay bằng các annotation của JSpecify trong gói org.jspecify.annotations (@Nullable, @NonNull, @NullMarked)',
+    'Bị xóa hoàn toàn, code dùng org.springframework.lang sẽ không biên dịch được',
+    'Vẫn là cách khuyên dùng, JSpecify chỉ dùng cho Kotlin',
+    'Chuyển sang dùng javax.annotation.Nullable của Jakarta EE'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: các annotation null-safety cũ trong org.springframework.lang bị đánh dấu cũ (deprecated), khuyên thay bằng JSpecify (org.jspecify.annotations: @Nullable, @NonNull, @NullMarked).**
+
+### Tóm tắt
+Spring Framework 7 đánh dấu các annotation null-safety cũ trong org.springframework.lang là deprecated và khuyên dùng các annotation JSpecify trong org.jspecify.annotations (@Nullable, @NonNull, @NullMarked) để biểu diễn nullability kiểu dữ liệu. Các annotation cũ vẫn có thể dùng để duy trì tương thích ngược, nhưng code mới nên dùng JSpecify.
+
+### Vì sao đúng
+Spring Blog về null-safety trong Spring Boot 4 khẳng định: "former Spring nullability annotations in the org.springframework.lang package are now deprecated in favor of JSpecify ones." Vì vậy org.springframework.lang.Nullable, @NonNull… vẫn biên dịch và chạy được (tương thích ngược), nhưng code mới nên dùng org.jspecify.annotations.Nullable, @NonNull, @NullMarked. JSpecify là chuẩn chung của hệ sinh thái Java (không ràng buộc với một công cụ cụ thể), và Kotlin 2 (baseline mới của Boot 4) tự chuyển JSpecify sang nullability của Kotlin.
+
+### Vì sao các phương án còn lại sai
+- **Bị xóa hoàn toàn**: sai, chỉ là deprecated, vẫn biên dịch và chạy được để không phá code đang tồn tại.
+- **Vẫn là cách khuyên dùng, JSpecify chỉ Kotlin**: sai, JSpecify là chuẩn Java, Spring khuyên dùng thay cho org.springframework.lang; Kotlin chỉ là một trong những ngôn ngữ hưởng lợi.
+- **javax.annotation.Nullable**: sai, javax.* là không gian tên cũ của Java EE/Jakarta EE trước khi chuyển sang jakarta.*, không phải giải pháp null-safety hiện đại của Spring.
+
+### Cách di dời
+~~~java
+// Cũ (Spring Framework 6 / Boot 3)
+import org.springframework.lang.Nullable;
+public Order find(@Nullable Long id) { ... }
+
+// Mới (Spring Framework 7 / Boot 4)
+import org.jspecify.annotations.Nullable;
+public Order find(@Nullable Long id) { ... }
+~~~
+
+> Senior tip: khi di dời, hãy bung @NullMarked lên gói chứa phần lớn kiểu không-null, rồi chỉ gắn @Nullable cho trường thực sự có thể null; đồng thời cấu hình IDE (IntelliJ IDEA 2025.3+ hỗ trợ JSpecify) để nhận cảnh báo NullPointerException tiềm ẩn ngay khi viết code.`
+},
+{
+  id: 'qz-spring-983',
+  topic: 'spring',
+  level: 'senior',
+  q: `Spring Framework 7 thêm HTTP Service Registry để giảm chi phí cấu hình khi khai báo nhiều HTTP interface client (gắn @HttpExchange/@GetExchange). Tính năng nào KHÔNG được cung cấp bởi registry này?`,
+  options: [
+    'Tự động tạo và đăng ký proxy bean cho từng HTTP interface',
+    'Cho phép nhóm các HTTP service theo chung cấu hình HTTP client (group)',
+    'Cung cấp bean HttpServiceProxyRegistry để truy cập tất cả proxy đã đăng ký',
+    'Bắt buộc phải viết @Bean HttpServiceProxyFactory riêng cho từng interface'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: registry KHÔNG bắt buộc viết @Bean factory cho từng interface — chính là vấn đề mà registry giải quyết.**
+
+### Vì sao đúng
+Spring Framework 7 giới thiệu HTTP Service Registry (qua @ImportHttpServices) để khai báo nhóm HTTP service; Spring tự sinh proxy bean cho từng interface và đăng ký vào context. Bạn không cần viết @Bean factory thủ công. Các proxy có thể truy xuất qua bean HttpServiceProxyRegistry.
+
+### Vì sao các phương án còn lại sai
+- **Tự động tạo proxy**: đúng, registry làm chính việc này.
+- **Nhóm theo group**: đúng, @ImportHttpServices(group = "...") cho phép nhóm chung cấu hình HTTP client (base-url, timeout...).
+- **HttpServiceProxyRegistry**: đúng, bean này cho phép truy cập tất cả proxy đã đăng ký.
+
+### Cách dùng
+~~~java
+@ImportHttpServices(group = "github", types = {MilestoneService.class, ReleaseService.class})
+@Configuration
+public class ClientConfig { }
+// Inject MilestoneService trực tiếp, không cần @Bean factory
+~~~
+
+> Senior tip: khi gọi nhiều REST API bên ngoài, hãy nhóm theo chung cấu hình (base-url, timeout) và dùng @ImportHttpServices để Spring quản lý vòng đời proxy, tránh viết lặp code tạo HttpServiceProxyFactory.`
+},
+{
+  id: 'qz-spring-984',
+  topic: 'spring',
+  level: 'senior',
+  multi: true,
+  q: `Trong API Versioning của Spring Framework 7 / Spring Boot 4, phát biểu nào đúng về baseline version (ví dụ "1.1+")? (Chọn 2)`,
+  options: [
+    'Baseline version "1.1+" có nghĩa method hỗ trợ phiên bản 1.1 và mọi phiên bản sau (1.2, 1.3…)',
+    'Baseline version chỉ hoạt động khi API version được truyền qua path variable, không hỗ trợ header',
+    'Khi supported versions là 1.1 và 1.2, method version "1.1+" sẽ khớp cả hai phiên bản',
+    'Phải viết method riêng cho từng phiên bản, không thể dùng baseline version'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: baseline version "1.1+" hỗ trợ phiên bản khai báo và tất cả phiên bản sau; với supported versions 1.1 và 1.2, method version "1.1+" khớp cả hai.**
+
+### Tóm tắt
+Spring Framework 7 phân tích phiên bản theo semantic version (major.minor.patch). Trong mapping, version có thể là bản cố định ("1.1") hoặc baseline ("1.1+"): baseline hữu ích khi thay đổi áp dụng dần cho một số endpoint, không cần tạo thêm method cho endpoint chưa thay đổi.
+
+### Vì sao đúng
+- Đúng thứ nhất: "1.1+" berarti method đó hỗ trợ phiên bản 1.1 và mọi phiên bản sau (1.2, 1.3...).
+- Đúng thứ ba: Spring so sánh semantic version; 1.2 ≥ 1.1 và nằm trong phạm vi baseline, nên khớp.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ path variable**: sai, baseline version hoạt động với mọi cách truyền version (header, query param, media type, path).
+- **Phải viết method riêng**: sai, đó chính là vấn đề baseline version giải quyết — giảm trùng lặp method.
+
+### Cấu hình
+~~~properties
+spring.mvc.apiversion.use.header=API-Version
+~~~
+~~~java
+@GetMapping(path = "/account/{id}", version = "1.1+")
+public Account getAccount() { }
+~~~
+
+> Senior tip: phiên bản trong đường dẫn (path) khai báo như biến URI ("/api/{version}"); phiên bản trong header/tham số/query/media type không cần khai báo thêm trong mapping.`
+},
+{
+  id: 'qz-spring-985',
+  topic: 'spring',
+  level: 'lead',
+  q: `Spring Framework 7 đưa core retry support vào spring-core (@Retryable, @ConcurrencyLimit, RetryTemplate). Khác biệt quan trọng về maxAttempts giữa @Retryable của Spring Framework 7 và Spring Retry cũ là gì?`,
+  options: [
+    'Spring Framework 7: maxAttempts = số lần retry SAU lần gọi đầu (tổng = maxAttempts + 1); Spring Retry: maxAttempts = tổng số lần gọi',
+    'Cả hai đều tính maxAttempts = tổng số lần gọi (kể cả lần đầu)',
+    'Spring Framework 7: maxAttempts = tổng số lần gọi; Spring Retry: maxAttempts = số lần retry',
+    'Không có khác biệt, cả hai dùng chung ngữ nghĩa'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Spring Framework 7 @Retryable(maxAttempts = 5) = 1 lần gọi đầu + tối đa 5 lần retry = tới 6 lần gọi; Spring Retry @Retryable(maxAttempts = 5) = tổng cộng 5 lần gọi.**
+
+### Tóm tắt
+Đây là điểm khác biệt quan trọng khi đọc tài liệu hay code cũ. Spring Framework 7 thiết kế lại retry support tối giản từ Spring Retry, đổi ngữ nghĩa maxAttempts để rõ ràng hơn: nó chỉ đếm số lần *thử lại* (retry attempts), không kể lần gọi ban đầu.
+
+### Vì sao đúng
+Blog "Core Spring Resilience Features" và release notes khẳng định: "the value for the maxAttempts attribute in Spring Retry's @Retryable annotation applies to the initial invocation of the retryable operation as well as the retry attempts; whereas, maxAttempts in Spring Framework only applies to the actual retry attempts."
+
+### Vì sao các phương án còn lại sai
+- **Cả hai cùng ngữ nghĩa**: sai, là khác biệt thiết kế có chủ đích.
+- **Spring Framework 7 tính tổng số lần**: sai, ngược lại Spring Retry mới tính tổng.
+- **Không khác biệt**: sai.
+
+### Ví dụ
+~~~java
+// Spring Framework 7: 1 initial + 5 retry = 6 lần gọi tối đa
+@Retryable(maxAttempts = 5, delay = 100)
+public void callExternalApi() { ... }
+
+// Spring Retry (cũ): maxAttempts = 5 nghĩa là tổng 5 lần gọi
+~~~
+
+### Kích hoạt
+Cần @EnableResilientMethods trên class @Configuration hoặc định nghĩa RetryAnnotationBeanPostProcessor bean.
+
+> Senior tip: khi di dời từ Spring Retry sang Spring Framework 7, hãy điều chỉnh maxAttempts: nếu code cũ dùng maxAttempts = 3 (tổng 3 lần), code mới nên dùng maxAttempts = 2 để giữ hành vi giống nhau. Đặc biệt quan trọng với API bên ngoài có giới hạn tần suất (rate limit).`
+},
+{
+  id: 'qz-spring-986',
+  topic: 'spring',
+  level: 'senior',
+  q: `Bạn muốn giới hạn độ song song của method sendNotification() xuống tối đa 10 luồng cùng lúc. Annotation nào của Spring Framework 7 dùng cho việc này, và cần kích hoạt thế nào?`,
+  options: [
+    '@ConcurrencyLimit(10) trên method + @EnableResilientMethods trên @Configuration',
+    '@RateLimiter(10) trên method + @EnableRateLimiting trên @Configuration',
+    '@Async(10) trên method + @EnableAsync trên @Configuration',
+    '@Bulkhead(10) trên method + @EnableResilience4j trên @Configuration'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: @ConcurrencyLimit(10) trên method + @EnableResilientMethods trên @Configuration.**
+
+### Tóm tắt
+Spring Framework 7 thêm @ConcurrencyLimit (trong gói org.springframework.resilience.annotation) để giới hạn số lượng lời gọi đồng thời vào một method. Mặc định limit = 1 (chỉ 1 luồng cùng lúc). Kích hoạt bằng @EnableResilientMethods.
+
+### Vì sao đúng
+Blog "Core Spring Resilience Features" và release notes mô tả: "Simply annotate a method in a Spring-managed component with @ConcurrencyLimit and annotate a @Configuration class with @EnableResilientMethods to enable automatic throttling."
+
+### Vì sao các phương án còn lại sai
+- **@RateLimiter/@EnableRateLimiting**: không tồn tại trong Spring Framework core (có thể có trong Resilience4j hoặc Spring Cloud Circuit Breaker).
+- **@Async(10)**: @Async không nhận tham số số lượng luồng; executor quản lý pool size riêng.
+- **@Bulkhead/@EnableResilience4j**: Resilience4j là thư viện riêng, không phải Spring Framework core.
+
+### Ví dụ
+~~~java
+@ConcurrencyLimit(10)
+public void sendNotification() {
+    this.jmsClient.destination("notifications").send(...);
+}
+
+@Configuration
+@EnableResilientMethods
+public class ResilienceConfig { }
+~~~
+
+> Senior tip: @ConcurrencyLimit đặc biệt hữu ích với Virtual Threads (không có pool limit mặc định) để bảo vệ tài nguyên downstream (DB connection, API bên ngoài). Có thể đặt ở type-level để áp dụng cho toàn bộ class hierarchy.`
+},
+{
+  id: 'qz-spring-987',
+  topic: 'spring',
+  level: 'senior',
+  multi: true,
+  q: `Spring Boot 4 / Spring Framework 7 chuyển null-safety sang JSpecify. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Annotation JSpecify (@Nullable, @NonNull, @NullMarked) nằm trong gói org.jspecify.annotations, dùng để biểu diễn nullability của kiểu dữ liệu (type-use)',
+    'Các annotation cũ trong org.springframework.lang (@Nullable, @NonNull) bị đánh dấu deprecated, khuyên thay bằng JSpecify',
+    'JSpecify annotation chỉ có hiệu lực ở runtime, không ảnh hưởng biên dịch hay IDE',
+    'Bắt buộc phải cấu hình NullAway mới được phép viết @Nullable vào code'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: JSpecify cung cấp annotation type-use (@Nullable, @NonNull, @NullMarked) trong org.jspecify.annotations; Spring Framework 7 đánh dấu org.springframework.lang annotations là deprecated khuyên dùng JSpecify.**
+
+### Tóm tắt
+@Nullable đánh dấu phần tử có thể null, @NonNull đánh dấu không thể null, @NullMarked gói dấu tất cả kiểu trong gói là non-null mặc định (chỉ những gì gắn @Nullable mới có thể null). Đây là annotation type-use, gắn trực tiếp lên kiểu (ví dụ List<@Nullable String>), giúp công cụ phân tích và IDE hiểu rõ.
+
+### Vì sao đúng
+- Đúng thứ nhất: @Nullable, @NonNull, @NullMarked của org.jspecify.annotations biểu diễn nullability kiểu dữ liệu.
+- Đúng thứ hai: Spring Blog khẳng định "former Spring nullability annotations in the org.springframework.lang package are now deprecated in favor of JSpecify ones." Các annotation cũ vẫn biên dịch/chạy được (tương thích ngược) nhưng code mới nên dùng JSpecify.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ hiệu lực runtime**: sai, JSpecify là annotation trong mã nguồn, IDE/NullAway/trình kiểm tra null tại biên dịch đọc để phát hiện NPE sớm; runtime Java không nhìn thấy annotation type-use trừ khi có reflective processing riêng.
+- **Bắt buộc NullAway**: sai, bạn có thể viết @Nullable để IDE cảnh báo mà không cần NullAway; NullAway chỉ là công cụ kiểm tra nghiêm ngặt hơn tại build nếu muốn.
+
+### Di dời
+~~~java
+// Cũ (Spring Framework 6 / Boot 3)
+import org.springframework.lang.Nullable;
+public Order find(@Nullable Long id) { ... }
+
+// Mới (Spring Framework 7 / Boot 4)
+import org.jspecify.annotations.Nullable;
+public Order find(@Nullable Long id) { }
+~~~
+
+> Senior tip: dùng @NullMarked trên gói chứa phần lớn kiểu không-null, rồi chỉ gắn @Nullable cho trường thực sự có thể null — giảm nhét annotation khắp nơi và giúp IDE/NullAway tập trung vào điểm nguy hiểm. IntelliJ IDEA 2025.3+ hỗ trợ JSpecify tự động.`
+},
+{
+  id: 'qz-spring-988',
+  topic: 'spring',
+  level: 'lead',
+  q: `Spring Framework 7 mặc định hỗ trợ Jackson 3.x (package tools.jackson) và deprecate Jackson 2.x. Khẳng định nào SAI về thay đổi này?`,
+  options: [
+    'Jackson 3.x dùng package tools.jackson thay vì com.fasterxml.jackson',
+    'Các annotation trong jackson-annotations (@JsonView, @JsonTypeInfo) vẫn ở com.fasterxml.jackson để dễ nâng cấp',
+    'Không có Jackson2ObjectMapperBuilder tương đương trong Jackson 3.x; khuyên dùng JsonMapper.builder()',
+    'Jackson 2.x bị xóa hoàn toàn khỏi Spring Framework 7, không thể dùng được nữa'
+  ],
+  answer: 3,
+  explain: `**Đáp án SAI: Jackson 2.x KHÔNG bị xóa hoàn toàn — nó vẫn được hỗ trợ dưới dạng deprecated (fallback), plan là disable auto-detection ở 7.1 và remove ở 7.2.**
+
+### Tóm tắt
+Spring Framework 7 default sang Jackson 3.x, nhưng giữ Jackson 2.x ở dạng deprecated để không phá vỡ ứng dụng hiện tại. Đây là thay đổi lớn nhưng có lộ trình chuyển đổi rõ ràng.
+
+### Vì sao đúng (phương án 3 là SAI)
+Release notes: "we default to supporting Jackson 3.x in our entire stack, falling back to Jackson 2.x. Support for the Jackson 2.x generation has been deprecated in Spring Framework, and our current plan is to disable its auto-detection in 7.1, and remove its support entirely in 7.2."
+
+### Vì sao các phương án còn lại ĐÚNG (không phải đáp án)
+- **Package tools.jackson**: đúng, Jackson 3.x dùng package mới.
+- **jackson-annotations vẫn ở com.fasterxml.jackson**: đúng, để dễ upgrade.
+- **Không có Jackson2ObjectMapperBuilder**: đúng, khuyên dùng JsonMapper.builder(), CBORMapper.builder().
+
+> Senior tip: khi upgrade, hãy thay Jackson2ObjectMapperBuilder bằng JsonMapper.builder() và kiểm tra các module Jackson phụ thuộc (datatype, datatype-jsr310...). Nếu project còn dùng Jackson 2.x, có thể tạm thời giữ lại nhưng nên lập kế hoạch chuyển sang 3.x trước Spring Framework 7.2.`
+},
+{
+  id: 'qz-spring-989',
+  topic: 'spring',
+  level: 'senior',
+  q: `Spring Framework 7 thêm Programmatic Bean Registration với BeanRegistrar. Vấn đề nào mà cơ chế này giải quyết so với @Bean truyền thống?`,
+  options: [
+    'Cho phép đăng ký nhiều bean trong một phương thức, và khai báo kiểu trả về trừu tượng hơn',
+    'Thay thế hoàn toàn @Configuration và @ComponentScan',
+    'Chỉ dùng cho bean prototype, không hỗ trợ singleton',
+    'Bắt buộc phải dùng XML configuration để khai báo BeanRegistrar'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: BeanRegistrar cho phép đăng ký nhiều bean trong một lần đăng ký, và không bắt buộc kiểu trả về phải là kiểu cụ thể nhất (concrete type) như @Bean method.**
+
+### Tóm tắt
+@Bean method truyền thống: một method = một bean, phải khai báo kiểu trả về cụ thể nhất. BeanRegistrar (interface trong org.springframework.context) cho phép logic đăng ký phức tạp, đăng ký nhiều bean, và dùng kiểu trừu tượng.
+
+### Vì sao đúng
+Release notes: "Applications should never attempt to register several beans within a single @Bean method... Those requirements often get in the way of more flexible bean registrations when more logic is required, or when multiple registration is needed. This major version introduces a new programmatic bean registration mechanism with the BeanRegistrar contract."
+
+### Vì sao các phương án còn lại sai
+- **Thay thế @Configuration/@ComponentScan**: sai, BeanRegistrar bổ sung, không thay thế.
+- **Chỉ prototype**: sai, hỗ trợ mọi scope.
+- **Bắt buộc XML**: sai, là Java-based registration.
+
+### Ví dụ
+~~~java
+@Component
+public class MyBeanRegistrar implements BeanRegistrar {
+    @Override
+    public void registerBeans(BeanRegistry registry) {
+        registry.registerBean("beanA", BeanDefinitionBuilder.genericBeanDefinition(ServiceA.class).getBeanDefinition());
+        registry.registerBean("beanB", BeanDefinitionBuilder.genericBeanDefinition(ServiceB.class).getBeanDefinition());
+    }
+}
+~~~
+
+> Senior tip: dùng BeanRegistrar khi cần đăng ký bean động dựa trên điều kiện runtime, hoặc khi một module cần contribute nhiều bean mà không muốn lộ chi tiết implement qua @Bean method.`
+},
+{
+  id: 'qz-spring-990',
+  topic: 'spring',
+  level: 'senior',
+  q: `Spring Framework 7 thêm RestTestClient — biến thể non-reactive của WebTestClient. Khẳng định nào SAI về RestTestClient?`,
+  options: [
+    'Có thể bind vào live server, MVC @Controller, hoặc ApplicationContext',
+    'Cung cấp fluent API và assertions giống WebTestClient',
+    'Chỉ hỗ trợ reactive stack (WebFlux), không dùng được cho Spring MVC',
+    'Có thể cấu hình ApiVersionInserter cho client-side API versioning trong test'
+  ],
+  answer: 2,
+  explain: `**Đáp án SAI: RestTestClient KHÔNG chỉ hỗ trợ reactive stack — nó là client non-reactive, dùng cho cả Spring MVC (servlet stack) và live server.**
+
+### Tóm tắt
+RestTestClient là biến thể blocking (non-reactive) của WebTestClient, thiết kế cho các ứng dụng không dùng WebFlux. Nó test được cả servlet stack (Spring MVC) và live server.
+
+### Vì sao đúng (phương án 2 là SAI)
+Release notes: "providing a non-reactive variant for WebTestClient. Developers like the way WebTestClient can test live servers and mock setups... This is now done with the new RestTestClient; you can bind it to a live server, an MVC @Controller or the application context."
+
+### Vì sao các phương án còn lại ĐÚNG (không phải đáp án)
+- **Bind live server/@Controller/ApplicationContext**: đúng, 3 chế độ setup.
+- **Fluent API và assertions**: đúng, API tương tự WebTestClient.
+- **ApiVersionInserter trong test**: đúng, client-side API versioning được hỗ trợ trong RestTestClient/WebTestClient.
+
+> Senior tip: nếu project dùng Spring MVC (servlet), hãy dùng RestTestClient thay vì WebTestClient để tránh kéo dependency reactor-test không cần thiết.`
+},
+{
+  id: 'qz-spring-991',
+  topic: 'spring',
+  level: 'lead',
+  multi: true,
+  q: `Spring Framework 7 loại bỏ một số API cũ. Phát biểu nào ĐÚNG về các loại bỏ này? (Chọn 2)`,
+  options: [
+    'spring-jcl module bị xóa, thay bằng Apache Commons Logging 1.3.0 (transparent cho hầu hết ứng dụng)',
+    'Annotation javax.annotation.* và javax.inject.* (như @Resource, @PostConstruct, @Inject) KHÔNG còn hỗ trợ, phải chuyển sang jakarta.*',
+    'Undertow support bị xóa vì Undertow chưa hỗ trợ Servlet 6.1 (baseline mới)',
+    'RestTemplate bị xóa hoàn toàn trong Spring Framework 7'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: (1) spring-jcl → Apache Commons Logging 1.3.0; (2) javax.* annotations không còn hỗ trợ, bắt buộc chuyển sang jakarta.*.**
+
+### Giải thích chi tiết
+
+**Đúng 1**: spring-jcl module removed in favor of Apache Commons Logging 1.3.0. Transparent cho hầu hết app vì spring-jcl là transitive dependency.
+
+**Đúng 2**: "Removed support for javax.annotation and javax.inject annotations" — các annotation như @javax.annotation.Resource, @javax.annotation.PostConstruct, @javax.inject.Inject không còn hoạt động. Phải migrate sang jakarta.annotation và jakarta.inject.
+
+**Đúng 3 (nhưng không chọn do chỉ Chọn 2)**: "Undertow support removed" — Undertow hiện không hỗ trợ Servlet 6.1 (baseline Spring Framework 7). Spring MVC app vẫn deploy được trên Undertow nếu dùng standard Servlet support sau khi Undertow cập nhật.
+
+**SAI 4**: RestTemplate KHÔNG bị xóa — nó bị **deprecated** trong reference documentation, và sẽ mark @Deprecated chính thức ở Spring Framework 7.1. Hiện vẫn dùng được.
+
+> Senior tip: khi upgrade lên Spring Framework 7 / Boot 4, ưu tiên fix javax.* → jakarta.* trước (compile error), rồi xử lý deprecation RestTemplate (chuyển sang RestClient/HttpServiceClient).`
+},
+{
+  id: 'qz-spring-992',
+  topic: 'spring',
+  level: 'senior',
+  q: `Spring Framework 7 cải tiến SpEL để hỗ trợ java.util.Optional tốt hơn. Điều nào KHÔNG phải là khả năng mới?`,
+  options: [
+    'Gọi null-safe operations trên Optional với tự động unwrap (ví dụ: optionalValue?.property)',
+    'Dùng Elvis operator (?:) để unwrap Optional tự động',
+    'Optional.empty() tự động chuyển thành null khi so sánh với ==',
+    'Có thể truy cập phần tử bên trong Optional mà không cần gọi .get() hoặc .orElse() tường minh'
+  ],
+  answer: 2,
+  explain: `**Đáp án KHÔNG phải khả năng mới: Optional.empty() KHÔNG tự động chuyển thành null khi so sánh với ==.**
+
+### Tóm tắt
+Spring Framework 7 cải tiến SpEL: null-safe operator (?.) và Elvis operator (?:) giờ hoạt động trực tiếp trên java.util.Optional, tự unwrap giá trị bên trong.
+
+### Vì sao đúng
+Release notes: "The java.util.Optional type is now better supported in SpEL expressions. Not only can you now call null-safe operations on Optional types with transparent unwrapping, but you can also use the Elvis operator to automatically unwrap an Optional."
+
+### Vì sao các phương án còn lại LÀ khả năng mới (đúng)
+- **Null-safe operator trên Optional**: optionalValue?.property tự unwrap và truy cập property, trả null nếu Optional.empty().
+- **Elvis operator unwrap Optional**: optionalValue ?: defaultValue tự unwrap, trả default nếu empty.
+- **Truy cập phần tử không cần .get()**: chính là ý của null-safe/Elvis operator.
+
+### Ví dụ
+~~~java
+// Trước (SpEL cũ)
+#{userOptional != null ? userOptional.get().name : 'unknown'}
+
+// Sau (Spring Framework 7)
+#{userOptional?.name ?: 'unknown'}
+~~~
+
+> Senior tip: cải tiến này làm code SpEL ngắn gọn, an toàn hơn (tránh NoSuchElementException khi gọi .get() trên Optional.empty()), và nhất quán với cách Kotlin xử lý nullable types.`
+}
 );
 
