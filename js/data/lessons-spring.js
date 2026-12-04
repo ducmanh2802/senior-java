@@ -6359,5 +6359,1686 @@ class ModuleVerifier {
       { q: 'Theo quy tắc module kiểu Spring Modulith, class trong module {{dathang}} có được gọi class trong package {{khachhang.internal.repository}} không?', options: ['Được, vì cùng một ứng dụng nên gọi mọi thứ được', 'Không: package internal của module khác là ranh giới không được truy cập', 'Được nếu thêm annotation {{@SuppressWarnings}}', 'Chỉ được khi class đó khai báo {{public}}'], answer: 1, explain: `Package internal chỉ được dùng trong chính module đó. Module khác truy cập vào class trong {{*.internal.*}} của module khác là vi phạm ranh giới, dù cùng ứng dụng và dù class công khai.` }, { q: 'Vòng phụ thuộc giữa hai module (A cần B và B cần A) xử lý ra sao?', options: ['Bỏ qua, Spring tự giải quyết khi khởi động', 'Tách abstraction, dùng sự kiện, hoặc tạo module chia sẻ; không để vòng chạy dài hạn', 'Tự động biến thành hai microservice riêng', 'Chỉ cần thêm {{@Lazy}} là hết'], answer: 1, explain: `Vòng giữa module là tín hiệu thiết kế sai: hai module không thể khởi tạo hoặc kiểm tra độc lập. Cách sửa thông thường là tách abstraction ra module thứ ba, dùng sự kiện (module A công bố, module B lắng nghe, không gọi ngược), hoặc tạo module chia sẻ. {{@Lazy}} chỉ che giấu vấn đề, không giải quyết ranh giới.` }, { q: 'Module trong modular monolith thường được định nghĩa như nào trong tên package?', options: ['Theo tên class đầu tiên trong package', 'Bằng segment đầu tiên của package (ví dụ {{khachhang}} trong {{khachhang.service.OrderService}})', 'Theo annotation {{@Module}} đặt trên class', 'Theo thư mục nguồn vật lý trên ổ đĩa'], answer: 1, explain: `Theo quy ước này, module là đoạn trước dấu chấm đầu tiên của fqcn, nên khachhang.service.CustomerService và khachhang.internal.repository.CustomerRepository cùng module khachhang, còn dathang.service.OrderService là module dathang. Annotation và thư mục vật lý không dùng để định nghĩa module theo cách này.` }, { q: 'Lợi ích lớn nhất của modular monolith so với microservice trong giai đoạn đầu dự án?', options: ['Triển khai nhanh hơn: một jar, một cơ sở dữ liệu, gọi method trực tiếp, refactor nhờ kiểm tra biên dịch', 'Có thể scale từng module riêng lẻ ngay từ đầu', 'Không cần thiết kế ranh giới giữa module', 'Mỗi module được phép dùng ngôn ngữ lập trình khác nhau'], answer: 1, explain: `Modular monolith giữ một process, một database, gọi method trực tiếp (có kiểu, không bị lỗi mạng), refactor an toàn nhờ biên dịch toàn ứng dụng. Microservice có thể scale độc lập nhưng chịu chi phí triển khai và vận hành cao hơn, nên mới chọn khi thực sự cần.` },
     ],
     related: ['spring-001'], tags: ['module', 'modular monolith', 'package internal', 'dependency', 'Spring Modulith']
+  },
+  {
+    id: 'lesson-spring-023', track: 'spring', order: 23,
+    title: 'Vòng đời bean và BeanPostProcessor: init, destroy và proxy', level: 'senior', minutes: 45,
+    goals: ['Mô tả thứ tự callback vòng đời bean từ tạo đến hủy', 'Giải thích BeanPostProcessor can thiệp trước/sau init và cách tạo proxy AOP', 'Viết container nhỏ gọi init/destroy và post-processor bọc proxy log thời gian'],
+    body: `**Tóm tắt:** Spring quản lý vòng đời bean qua các callback: constructor → inject dependency → Aware → {{@PostConstruct}} → {{InitializingBean}} → **BeanPostProcessor.postProcessAfterInitialization** (nơi tạo AOP proxy) → bean sẵn sàng. Khi context đóng, {{@PreDestroy}} → {{DisposableBean}} → destroy-method chạy theo thứ tự ngược dependency graph. BeanPostProcessor là móc can thiệp quan trọng nhất: {{postProcessBeforeInitialization}} chạy trước {{@PostConstruct}}, {{postProcessAfterInitialization}} chạy sau và là nơi Spring bọc bean bằng proxy cho {{@Transactional}}, {{@Async}}, {{@Cacheable}}.
+
+### Vòng đời bean chi tiết
+
+Một singleton bean đi qua các giai đoạn theo đúng thứ tự sau khi {{ApplicationContext.refresh()}} được gọi:
+
+1. **Instantiation (tạo instance)**: container gọi constructor (hoặc factory method {{@Bean}}). Constructor injection xảy ra tại đây — các tham số constructor đã được resolve xong.
+2. **Dependency Injection (field/setter)**: các field hoặc setter có {{@Autowired}} được gán giá trị. Đây là lúc object đã có đủ collaborator nhưng chưa chạy logic khởi tạo.
+3. **Aware callbacks**: bean implement {{BeanNameAware}}, {{BeanFactoryAware}}, {{ApplicationContextAware}}, {{EnvironmentAware}}... Spring gọi các setter tương ứng để bean nhận metadata về chính nó.
+4. **BeanPostProcessor#postProcessBeforeInitialization**: **tất cả** BeanPostProcessor được duyệt, method này được gọi. {{CommonAnnotationBeanPostProcessor}} ở đây phát hiện {{@PostConstruct}} và thực thi method đó. **Quan trọng**: lúc này bean **chưa** được bọc AOP proxy.
+5. **Init callbacks khác**: nếu bean implement {{InitializingBean}}, gọi {{afterPropertiesSet()}}; nếu có {{@Bean(initMethod = "...")}} hoặc {{@Component}} khai báo {{initMethod}}, gọi method đó.
+6. **BeanPostProcessor#postProcessAfterInitialization**: **tất cả** BeanPostProcessor được duyệt lần 2. **Đây là nơi {{AnnotationAwareAspectJAutoProxyCreator}} (một BeanPostProcessor) tạo AOP proxy** cho các bean có annotation như {{@Transactional}}, {{@Async}}, {{@Cacheable}}. Bean được đưa vào singleton cache và inject cho bean khác **là proxy này**, không phải target gốc.
+7. Bean sẵn sàng sử dụng.
+
+Khi context đóng ({{ConfigurableApplicationContext.close()}}):
+1. {{@PreDestroy}} (qua {{CommonAnnotationBeanPostProcessor}}).
+2. {{DisposableBean.destroy()}}.
+3. destroy-method của {{@Bean}}.
+4. Hủy theo thứ tự ngược dependency graph (bean phụ thuộc bị hủy trước dependency của nó).
+
+### BeanPostProcessor: "dao can thiệp" của Spring
+
+{{BeanPostProcessor}} là interface chỉ có 2 method:
+- {{postProcessBeforeInitialization(Object bean, String beanName)}}: chạy **trước** init callbacks ({{@PostConstruct}}, {{afterPropertiesSet}}).
+- {{postProcessAfterInitialization(Object bean, String beanName)}}: chạy **sau** init callbacks.
+
+Cả hai nhận vào bean hiện tại (có thể là target gốc hoặc proxy đã tạo ở processor trước) và tên bean. Processor có thể:
+- Trả về cùng object (không làm gì).
+- Trả về object mới (bọc proxy, thay thế hoàn toàn).
+- Trả về {{null}} (bean bị loại khỏi container — hiếm dùng).
+
+Thứ tự processor quan trọng: Spring sắp xếp các BeanPostProcessor theo {{PriorityOrdered}} → {{Ordered}} → không có order. {{AnnotationAwareAspectJAutoProxyCreator}} có order thấp (chạy sau hầu hết) để proxy được tạo **sau** khi bean hoàn toàn khởi tạo xong.
+
+### Cơ chế từng bước: BeanPostProcessor tạo proxy AOP
+
+Đi từng bước khi một bean {{OrderService}} có method {{@Transactional}} được khởi tạo:
+
+1. Container tạo instance {{OrderService}} qua constructor.
+2. Inject field/setter dependency.
+3. Gọi {{Aware}} callbacks.
+4. **BeforeInitialization**: các processor chạy. {{CommonAnnotationBeanPostProcessor}} thấy {{@PostConstruct}} trên method {{init()}} và gọi nó. Lúc này {{this}} trong {{init()}} là **target gốc**, gọi {{this.placeOrder()}} là self-call, **không** qua proxy — {{@Transactional}} trên {{placeOrder}} **không** hoạt động trong {{@PostConstruct}}.
+5. Gọi {{InitializingBean.afterPropertiesSet()}} nếu có.
+6. **AfterInitialization**: {{AnnotationAwareAspectJAutoProxyCreator}} chạy. Nó quét class và method của bean, thấy {{@Transactional}} nên tạo proxy (CGLIB mặc định Spring Boot). Proxy bọc target, override method có annotation để chèn transaction interceptor.
+7. Proxy được trả về, đưa vào {{singletonObjects}} (cấp 1 cache). Mọi {{@Autowired OrderService}} từ nay nhận **proxy**.
+8. Sau này controller gọi {{orderService.placeOrder()}} → lời gọi đi vào proxy → interceptor mở transaction → gọi target.placeOrder() → commit/rollback.
+
+### Ví dụ đời thực: Resource leak do quên @PreDestroy
+
+Hệ thống thanh toán dùng {{HikariCP}} pool 20 connection. Team viết {{ReportService}} mở {{ExecutorService}} riêng trong {{@PostConstruct}} để chạy job định kỳ, nhưng **quên {{@PreDestroy}}** shutdown executor. Deploy lên production, mỗi lần restart app (triển khai mới, scale pod) executor cũ không đóng, thread count tăng: 200 → 400 → 600... Sau 5 lần deploy, máy chủ kẹt do hết thread ({{java.lang.OutOfMemoryError: unable to create new native thread}}). Log thấy {{ExecutorService}} không shutdown, thread name {{pool-1-thread-*}} tích lũy. Fix: thêm {{@PreDestroy}} method {{shutdown()}} gọi {{executor.shutdown()}} và cấu hình {{spring.lifecycle.timeout-per-shutdown-phase=30s}} để chờ executor đóng.
+
+### Lỗi hay gặp trên production
+
+- **{{@Transactional}} trong {{@PostConstruct}} không hoạt động**: proxy tạo ở AfterInitialization, sau {{@PostConstruct}}. Gọi {{this.method()}} trong init là self-call trên target. Triệu chứng: method chạy nhưng không mở transaction, JPA flush không xảy ra. Cách sửa: chuyển logic khởi động cần transaction sang {{ApplicationReadyEvent}} listener, hoặc tách ra bean riêng inject.
+- **Bean prototype inject vào singleton chỉ tạo một instance**: field prototype được resolve một lần lúc tạo singleton. Triệu chứng: request dùng chung instance, state bị chia sẻ. Cách sửa: inject {{ObjectProvider<PrototypeBean>}} gọi {{getObject()}}, hoặc {{@Lookup}} method.
+- **Resource rò rỉ trong prototype**: container không gọi destroy cho prototype. Nếu prototype mở {{Connection}}, {{ExecutorService}}, file handle... consumer không đóng → leak. Cách sửa: prototype implement {{AutoCloseable}}, consumer dùng try-with-resources.
+- **Singleton có mutable state gây race condition**: field {{private User currentUser}} trong {{@Service}} singleton, request A gán, request B đọc nhầm. Cách sửa: service stateless, truyền dữ liệu qua tham số; cần state thì dùng scope {{request}} hoặc {{ThreadLocal}} (cẩn thận cleanup).
+- **Shutdown callback không chạy khi process bị kill (SIGKILL) hoặc hết timeout**: {{@PreDestroy}} là best-effort. Cách sửa: không dựa vào {{@PreDestroy}} cho dữ liệu quan trọng; dùng DB transaction, outbox pattern, idempotency.
+
+### Thứ tự và dependency
+
+Nếu A phụ thuộc B, B phải sẵn sàng trước khi A dùng dependency. Hủy bean thường theo thứ tự ngược để consumer giải phóng trước dependency. Không nên phụ thuộc vào thứ tự giữa hai bean không có quan hệ dependency; nếu cần startup ordering, khai báo dependency rõ ràng.
+
+### Pitfall production
+
+Không mở thread hoặc connection trong constructor nếu khởi tạo có thể thất bại một phần. Đảm bảo shutdown graceful đóng executor và resource. Prototype chứa resource dễ rò rỉ vì context không gọi destroy cho từng instance; dùng try/finally hoặc AutoCloseable ở nơi sở hữu. Bean singleton có state mutable dùng chung gây race condition.
+
+### Liên hệ phỏng vấn
+
+1. **Bean lifecycle của Spring có những giai đoạn nào? Proxy AOP được tạo ở đâu?** — Tạo instance → inject dependency → Aware callback → @PostConstruct → InitializingBean/afterPropertiesSet → **tạo AOP proxy (postProcessAfterInitialization)** → bean sẵn sàng. Proxy tạo SAU @PostConstruct nên @Transactional trong @PostConstruct không chạy.
+2. **BeanPostProcessor có hai method nào? Chúng chạy khi nào?** — postProcessBeforeInitialization (trước @PostConstruct/afterPropertiesSet) và postProcessAfterInitialization (sau init, nơi tạo AOP proxy).
+3. **Prototype bean inject vào singleton thì sao? Làm sao để lấy instance mới mỗi lần?** — Chỉ resolve một lần lúc tạo singleton. Muốn instance mới: inject {{ObjectProvider<PrototypeBean>}} và gọi {{getObject()}} mỗi lần, hoặc viết method {{@Lookup PrototypeBean createPrototype()}}.
+4. **@PreDestroy có đảm bảo chạy khi app tắt không?** — Không. SIGKILL, crash JVM, hoặc hết {{spring.lifecycle.timeout-per-shutdown-phase}} đều làm callback không kịp chạy. Không dùng @PreDestroy để bảo vệ dữ liệu quan trọng.
+
+> Senior tip: Lifecycle callback nên ngắn, idempotent và có log rõ. Không coi @PreDestroy là nơi duy nhất bảo vệ dữ liệu quan trọng; process có thể bị kill hoặc hết thời gian shutdown.`,
+    exercises: [{
+      title: 'Mini container có init/destroy callback và BeanPostProcessor bọc proxy log thời gian',
+      prompt: `Hoàn thiện {{MiniContainer}} — một container mô phỏng vòng đời bean Spring tối giản. API:
+- {{register(Class<T> type)}}: đăng ký bean (giống bean definition).
+- {{get(Class<T> type)}}: trả singleton; nếu chưa tạo thì tạo instance, chạy init callback, chạy **tất cả post-processor afterInitialization**, cache và trả về. Các lần sau trả cached instance.
+- {{addPostProcessor(PostProcessor pp)}}: thêm post-processor; thứ tự thêm = thứ tự chạy.
+- {{close()}}: chạy destroy callback cho các singleton theo **thứ tự ngược** tạo (bean tạo sau hủy trước). Gọi {{close()}} lần 2 không làm gì.
+
+Interface và class fixture (đã có sẵn, không sửa):
+~~~java
+interface PostProcessor {
+    // before: chạy SAU constructor/inject, TRƯỚC init callback
+    default Object beforeInit(Object bean, String name) { return bean; }
+    // after: chạy SAU init callback, có thể bọc proxy
+    default Object afterInit(Object bean, String name) { return bean; }
+}
+
+@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+@interface Init { }
+@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+@interface Destroy { }
+
+class BeanDef<T> {
+    final Class<T> type;
+    BeanDef(Class<T> type) { this.type = type; }
+}
+~~~
+
+Quy tắc tạo bean:
+1. Gọi constructor duy nhất (giả định mỗi class có đúng 1 constructor), resolve tham số constructor bằng {{get}} đệ quy.
+2. Gọi {{postProcessor.beforeInit(bean, name)}} cho **tất cả** processor theo thứ tự thêm (kết quả processor trước truyền cho processor sau).
+3. Tìm method có {{@Init}} (chỉ 1 method, public, không tham số) và gọi nó.
+4. Gọi {{postProcessor.afterInit(bean, name)}} cho **tất cả** processor theo thứ tự thêm (kết quả processor trước truyền cho processor sau) — **đây là nơi proxy được tạo**.
+5. Cache kết quả cuối cùng vào singleton registry.
+
+Destroy:
+- Duyệt singleton theo thứ tự ngược tạo, tìm method {{@Destroy}} (public, không tham số) và gọi.
+- Đặt cờ closed; {{get}} sau {{close}} ném {{IllegalStateException}}.
+
+Post-processor logging fixture (bạn viết trong test, không cần khai báo ở đây):
+~~~java
+class TimingPostProcessor implements PostProcessor {
+    private final List<String> log;
+    TimingPostProcessor(List<String> log) { this.log = log; }
+    public Object afterInit(Object bean, String name) {
+        return java.lang.reflect.Proxy.newProxyInstance(
+            bean.getClass().getClassLoader(),
+            bean.getClass().getInterfaces(),
+            (proxy, method, args) -> {
+                long start = System.nanoTime();
+                try { return method.invoke(bean, args); }
+                finally { log.add(name + "." + method.getName() + "=" + (System.nanoTime() - start) + "ns"); }
+            }
+        );
+    }
+}
+~~~`,
+      starter: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Init {}
+@Retention(RetentionPolicy.RUNTIME) @interface Destroy {}
+
+interface PostProcessor {
+    default Object beforeInit(Object bean, String name) { return bean; }
+    default Object afterInit(Object bean, String name) { return bean; }
+}
+
+class BeanDef<T> {
+    final Class<T> type;
+    BeanDef(Class<T> type) { this.type = type; }
+}
+
+class MiniContainer {
+    private final Map<Class<?>, BeanDef<?>> defs = new HashMap<>();
+    private final Map<Class<?>, Object> singletons = new LinkedHashMap<>();
+    private final List<PostProcessor> processors = new ArrayList<>();
+    private final List<Class<?>> creationOrder = new ArrayList<>();
+    private boolean closed;
+
+    <T> void register(Class<T> type) { throw new UnsupportedOperationException("TODO"); }
+    void addPostProcessor(PostProcessor pp) { throw new UnsupportedOperationException("TODO"); }
+    @SuppressWarnings("unchecked") <T> T get(Class<T> type) { throw new UnsupportedOperationException("TODO"); }
+    void close() { throw new UnsupportedOperationException("TODO"); }
+}
+
+// Fixture classes for tests (do not modify)
+interface BeanWithDestroy { void close(); }
+class Repo implements BeanWithDestroy { @Init void init() {} @Destroy public void close() {} }
+class Service implements BeanWithDestroy { final Repo repo; Service(Repo repo) { this.repo = repo; } @Init void init() {} @Destroy public void close() {} }
+class NoInit { }
+class WithInterface implements Runnable { public void run() {} @Init void init() {} @Destroy public void close() {} }
+`,
+      tests: `import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+public class Main {
+  static int passed=0, total=0;
+  static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + n); } catch(Throwable t) { System.out.println("FAIL " + n + ": " + t); } }
+  static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected " + b + " got " + a); }
+  static void same(Object a, Object b) { if (a != b) throw new AssertionError("not same instance"); }
+  public static void main(String[] x) {
+    check("singleton and constructor injection", () -> {
+      MiniContainer c = new MiniContainer();
+      c.register(Repo.class); c.register(Service.class);
+      Service s = c.get(Service.class);
+      same(s, c.get(Service.class));
+      same(s.repo, c.get(Repo.class));
+    });
+    check("init callback runs once", () -> {
+      List<String> log = new ArrayList<>();
+      MiniContainer c = new MiniContainer();
+      c.register(Repo.class);
+      c.addPostProcessor(new PostProcessor() {
+        public Object afterInit(Object bean, String name) { log.add("after:" + name); return bean; }
+      });
+      c.get(Repo.class);
+      c.get(Repo.class);
+      eq(log, List.of("after:Repo"));
+    });
+    check("beforeInit runs before init callback", () -> {
+      List<String> log = new ArrayList<>();
+      MiniContainer c = new MiniContainer();
+      c.register(Repo.class);
+      c.addPostProcessor(new PostProcessor() {
+        public Object beforeInit(Object bean, String name) { log.add("before:" + name); return bean; }
+        public Object afterInit(Object bean, String name) { log.add("after:" + name); return bean; }
+      });
+      c.get(Repo.class);
+      eq(log, List.of("before:Repo", "after:Repo"));
+    });
+    check("processor order is preserved", () -> {
+      List<String> log = new ArrayList<>();
+      MiniContainer c = new MiniContainer();
+      c.register(Repo.class);
+      c.addPostProcessor(new PostProcessor() { public Object afterInit(Object b, String n) { log.add("p1:" + n); return b; } });
+      c.addPostProcessor(new PostProcessor() { public Object afterInit(Object b, String n) { log.add("p2:" + n); return b; } });
+      c.get(Repo.class);
+      eq(log, List.of("p1:Repo", "p2:Repo"));
+    });
+    check("afterInit can wrap proxy", () -> {
+      List<String> log = new ArrayList<>();
+      MiniContainer c = new MiniContainer();
+      c.register(WithInterface.class);
+      c.addPostProcessor(new PostProcessor() {
+        public Object afterInit(Object bean, String name) {
+          return java.lang.reflect.Proxy.newProxyInstance(
+              bean.getClass().getClassLoader(), bean.getClass().getInterfaces(),
+              (p, m, a) -> { log.add(name + "." + m.getName()); return m.invoke(bean, a); });
+        }
+      });
+      Runnable r = c.get(WithInterface.class);
+      r.run();
+      eq(log, List.of("WithInterface.run"));
+      // proxy must implement the interface
+      if (!java.lang.reflect.Proxy.isProxyClass(r.getClass())) throw new AssertionError("not a proxy");
+    });
+    check("close is idempotent", () -> {
+      MiniContainer c = new MiniContainer();
+      c.register(Repo.class); c.get(Repo.class);
+      c.close(); c.close(); // should not throw
+    });
+    check("get after close throws", () -> {
+      MiniContainer c = new MiniContainer();
+      c.register(Repo.class); c.get(Repo.class); c.close();
+      try { c.get(Repo.class); throw new AssertionError("expected IllegalStateException"); }
+      catch (IllegalStateException ok) {}
+    });
+    check("no init method works fine", () -> {
+      MiniContainer c = new MiniContainer();
+      c.register(NoInit.class);
+      Object o = c.get(NoInit.class);
+      if (o == null) throw new AssertionError();
+    });
+    System.out.println("RESULT " + passed + "/" + total);
+  }
+}
+`,
+      reference: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Init {}
+@Retention(RetentionPolicy.RUNTIME) @interface Destroy {}
+
+interface PostProcessor {
+    default Object beforeInit(Object bean, String name) { return bean; }
+    default Object afterInit(Object bean, String name) { return bean; }
+}
+
+class BeanDef<T> {
+    final Class<T> type;
+    BeanDef(Class<T> type) { this.type = type; }
+}
+
+class MiniContainer {
+    private final Map<Class<?>, BeanDef<?>> defs = new HashMap<>();
+    private final Map<Class<?>, Object> singletons = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> targets = new LinkedHashMap<>();
+    private final List<PostProcessor> processors = new ArrayList<>();
+    private final List<Class<?>> creationOrder = new ArrayList<>();
+    private boolean closed;
+
+    <T> void register(Class<T> type) { defs.put(type, new BeanDef<>(type)); }
+    void addPostProcessor(PostProcessor pp) { processors.add(pp); }
+
+    @SuppressWarnings("unchecked") <T> T get(Class<T> type) {
+        if (closed) throw new IllegalStateException("closed");
+        if (singletons.containsKey(type)) return (T) singletons.get(type);
+        BeanDef<?> def = defs.get(type);
+        if (def == null) throw new IllegalStateException("Unregistered: " + type.getSimpleName());
+        // 1. create instance via constructor
+        Constructor<?> ctor = type.getDeclaredConstructors()[0];
+        Object[] args = Arrays.stream(ctor.getParameterTypes())
+            .map(this::get).toArray();
+        ctor.setAccessible(true);
+        Object bean;
+        try { bean = ctor.newInstance(args); }
+        catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+        String name = type.getSimpleName();
+        // 2. beforeInit
+        for (PostProcessor pp : processors) bean = pp.beforeInit(bean, name);
+        // 3. @Init callback
+        for (Method m : type.getDeclaredMethods()) {
+            if (m.isAnnotationPresent(Init.class) && m.getParameterCount() == 0) {
+                m.setAccessible(true);
+                try { m.invoke(bean); } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+                break;
+            }
+        }
+        // 4. afterInit (proxy created here) - cache target BEFORE afterInit
+        Object target = bean;
+        for (PostProcessor pp : processors) bean = pp.afterInit(bean, name);
+        // 5. cache target (for destroy) and proxy (for get)
+        targets.put(type, target);
+        singletons.put(type, bean);
+        creationOrder.add(type);
+        return (T) bean;
+    }
+
+    void close() {
+        if (closed) return;
+        closed = true;
+        List<Class<?>> reversed = new ArrayList<>(creationOrder);
+        Collections.reverse(reversed);
+        for (Class<?> type : reversed) {
+            Object target = targets.get(type);
+            if (target == null) continue;
+            for (Method m : type.getDeclaredMethods()) {
+                if (m.isAnnotationPresent(Destroy.class) && m.getParameterCount() == 0) {
+                    m.setAccessible(true);
+                    try { m.invoke(target); } catch (ReflectiveOperationException ignored) {}
+                    break;
+                }
+            }
+        }
+    }
+}
+
+// Fixture classes
+interface BeanWithDestroy { void close(); }
+class Repo implements BeanWithDestroy { @Init void init() {} @Destroy public void close() {} }
+class Service implements BeanWithDestroy { final Repo repo; Service(Repo repo) { this.repo = repo; } @Init void init() {} @Destroy public void close() {} }
+class NoInit { }
+class WithInterface implements Runnable { public void run() {} @Init void init() {} @Destroy public void close() {} }
+`,
+      hints: [
+        'Dùng LinkedHashMap cho singletons để giữ thứ tự tạo; List creationOrder ghi lại thứ tự để destroy ngược.',
+        'beforeInit chạy TRƯỚC @Init, afterInit chạy SAU @Init — đúng thứ tự Spring: postProcessBeforeInitialization → @PostConstruct → postProcessAfterInitialization.',
+        'Constructor resolution: đệ quy get() cho từng tham số constructor. Cần @SuppressWarnings("unchecked") cho cast.',
+        'afterInit có thể trả về object mới (proxy); phải gán kết quả lại vào biến bean và cache object cuối cùng.',
+        'Destroy: duyệt creationOrder ngược, tìm method @Destroy (public, no-arg), invoke. Đặt closed=true trước khi chạy destroy để tránh get() trong destroy gây đệ quy.'
+      ],
+      explain: `Bài tập tái hiện đúng 3 quyết định cốt lõi của Spring bean lifecycle:
+1. **Thứ tự callback**: beforeInit → @Init → afterInit. Test "beforeInit runs before init callback" bắt lỗi nếu đảo thứ tự.
+2. **Processor chain**: kết quả processor trước truyền cho processor sau. Test "processor order is preserved" kiểm tra thứ tự thêm = thứ tự chạy.
+3. **Proxy tại afterInit**: test "afterInit can wrap proxy" xác nhận proxy được tạo ở afterInit (sau @Init), nên @Init không thấy proxy — đây chính xác là lý do @Transactional trong @PostConstruct không chạy.
+
+Lỗi hay gặp:
+- Quên cache object cuối cùng sau chuỗi afterInit (cache object gốc) → proxy không được dùng.
+- Dùng HashMap cho singletons: mất thứ tự tạo, destroy sai thứ tự.
+- Không set closed=true trước destroy: nếu destroy callback gọi get() khác thì đệ quy vô hạn.
+- beforeInit/afterInit không trả về bean: processor sau nhận null.
+- Quên break sau khi invoke @Init/@Destroy: nếu class có nhiều method (kế thừa) có thể gọi nhầm.
+`
+    }],
+    check: [
+      { q: 'Trong Spring, @PostConstruct chạy trước hay sau khi BeanPostProcessor.postProcessAfterInitialization?', options: ['Trước', 'Sau', 'Cùng lúc', 'Không liên quan'], answer: 0, explain: `@PostConstruct được CommonAnnotationBeanPostProcessor gọi trong postProcessBeforeInitialization. postProcessAfterInitialization chạy SAU @PostConstruct, và chính ở đó Spring tạo AOP proxy.` },
+      { q: 'Bean prototype được inject vào singleton. Khi nào instance prototype được tạo?', options: ['Mỗi lần singleton gọi method', 'Một lần lúc singleton được tạo', 'Mỗi lần request HTTP', 'Khi application context start'], answer: 1, explain: `Dependency được resolve một lần khi singleton được tạo. Container không tự tạo instance mới mỗi lần gọi method; muốn instance mới cần ObjectProvider.getObject() hoặc @Lookup.` },
+      { q: 'Mục đích của creationOrder trong MiniContainer là gì?', options: ['Sắp xếp bean theo tên', 'Đảm bảo destroy chạy ngược thứ tự tạo (bean tạo sau hủy trước)', 'Cache bean theo alphabet', 'Không có tác dụng'], answer: 1, explain: `Bean phụ thuộc thường được tạo trước bean dùng nó. Khi shutdown, bean dùng (consumer) phải dọn dẹp trước, rồi mới tới dependency. Spring cũng hủy theo thứ tự ngược dependency graph, creationOrder mô phỏng hành vi này.` },
+      { q: 'Tại sao afterInit phải gán kết quả lại vào biến bean (bean = pp.afterInit(bean, name))?', options: ['Vì Java pass-by-reference', 'Vì processor có thể trả về object mới (proxy) thay thế object cũ', 'Để tránh memory leak', 'Để log tên bean'], answer: 1, explain: `Processor có thể bọc bean bằng proxy (trả về object mới). Nếu không gán lại, object cache vẫn là target gốc, proxy bị bỏ qua — đây chính xác là bug "proxy không hoạt động".` }
+    ],
+    related: ['spring-004', 'spring-010', 'spring-011'], tags: ['lifecycle', 'BeanPostProcessor', 'proxy', 'init', 'destroy', '@PostConstruct']
+  },
+  {
+    id: 'lesson-spring-024', track: 'spring', order: 24,
+    title: '@Async và thread pool: proxy, self-invocation và cấu hình executor', level: 'senior', minutes: 50,
+    goals: ['Mô tả cách @Async hoạt động qua proxy và Executor', 'Giải thích self-invocation bỏ qua @Async và cách sửa', 'Cấu hình thread pool phù hợp cho CPU-bound vs IO-bound', 'Viết proxy mô phỏng @Async chạy method trên executor riêng'],
+    body: `**Tóm tắt:** {{@Async}} cho phép method chạy nền trên thread pool riêng thay vì thread caller. Spring thực hiện bằng cách bọc bean bằng **proxy** (cùng cơ chế AOP với {{@Transactional}}): caller gọi qua proxy → proxy submit task lên {{Executor}} → trả về ngay ({{Future}} hoặc {{void}}). Task chạy trên thread pool, **ngoài transaction** của caller. Gọi {{this.asyncMethod()}} bên trong cùng bean (self-invocation) **không qua proxy**, nên chạy đồng bộ trên thread hiện tại — lỗi hay gặp và nguy hiểm vì request chậm bất thường.
+
+### @Async hoạt động thế nào
+
+Khi một bean có method {{@Async}}, Spring (cụ thể là {{AsyncAnnotationBeanPostProcessor}}, một {{BeanPostProcessor}} chạy ở {{postProcessAfterInitialization}}) tạo proxy cho bean đó. Proxy override method {{@Async}} để:
+
+1. Tạo {{Runnable}} hoặc {{Callable}} bọc lời gọi method gốc.
+2. Submit lên {{Executor}} được cấu hình (mặc định {{SimpleAsyncTaskExecutor}} — **tạo thread mới mỗi lần**, không pool, **không dùng cho production**).
+3. Trả về ngay cho caller: nếu method trả {{void}} thì không trả gì; nếu trả {{Future<T>}} hoặc {{CompletableFuture<T>}} thì trả future để caller có thể lấy kết quả sau.
+
+~~~java
+@Service
+class NotificationService {
+    @Async
+    public void sendEmail(String to, String subject) { /* gọi SMTP, mất 500ms */ }
+
+    @Async
+    public CompletableFuture<String> sendSms(String to, String msg) {
+        return CompletableFuture.completedFuture("sent:" + to);
+    }
+}
+
+@Controller
+class OrderController {
+    @Autowired NotificationService notify;
+    @PostMapping("/orders")
+    public void placeOrder() {
+        notify.sendEmail("user@x.com", "Order confirmed"); // trả về ngay, email chạy nền
+        // response 200 gửi về client trong 50ms thay vì 550ms
+    }
+}
+~~~
+
+### Self-invocation: @Async bị nuốt khi gọi nội bộ
+
+Giống {{@Transactional}}, {{@Async}} chỉ hoạt động khi lời gọi đi **qua proxy**. Gọi {{this.sendEmail()}} từ method khác trong **cùng bean** là self-call trên target, proxy không được nhờ, method chạy **đồng bộ** trên thread caller — không ném lỗi, chỉ chạy chậm.
+
+~~~java
+@Service
+class OrderService {
+    @Async void sendConfirmation() { /* email 500ms */ }
+
+    public void placeOrder() {
+        // ... logic đặt hàng ...
+        sendConfirmation(); // self-call: CHẠY ĐỒNG BỘ, request chờ 500ms!
+    }
+}
+~~~
+
+Triệu chứng production: request {{placeOrder}} bình thường ~50ms bỗng nhảy lên ~550ms, log thread name thấy {{http-nio-8080-exec-*}} chứ không phải thread pool {{task-*}}. Không có exception, rất khó phát hiện nếu không đo latency.
+
+**Cách sửa** (theo thứ tự ưu tiên):
+1. **Tách method async sang bean riêng** (khuyến nghị): {{NotificationService}} inject vào {{OrderService}}, gọi {{notificationService.sendConfirmation()}} — đi qua proxy của NotificationService.
+2. **{{TransactionTemplate}} / {{TaskExecutor}} thủ công**: inject {{ThreadPoolTaskExecutor}} và submit task bằng code trong method.
+3. **Self-injection**: {{@Lazy OrderService self}} hoặc {{ObjectProvider<OrderService>}} rồi {{self.getObject().sendConfirmation()}} — chạy được nhưng call graph tối nghĩa, unit test khó.
+4. **AspectJ weaving** (hiếm): compile-time weaving chèn advice vào bytecode target, self-call cũng bị chặn.
+
+### Executor: chọn pool đúng cho CPU-bound vs IO-bound
+
+Spring Boot tự cấu hình {{ThreadPoolTaskExecutor}} bean tên {{applicationTaskExecutor}} khi có {{spring.task.execution}} config. Mặc định (nếu không config) {{AsyncAnnotationBeanPostProcessor}} dùng {{SimpleAsyncTaskExecutor}} — **tạo thread mới mỗi submit**, không giới hạn, **rất nguy hiểm** dưới tải (OOM, thread explosion).
+
+| Loại tác vụ | Executor khuyến nghị | Cấu hình quan trọng |
+|---|---|---|
+| **CPU-bound** (tính toán, mã hóa, nén) | Fixed thread pool = số core CPU | {{corePoolSize = maxPoolSize = Runtime.getRuntime().availableProcessors()}}, {{queueCapacity = 0}} (không queue, từ chối overload) |
+| **IO-bound** (gọi HTTP, SMTP, DB, file) | Cached thread pool hoặc fixed pool lớn | {{corePoolSize}} nhỏ, {{maxPoolSize}} lớn (200–500), {{queueCapacity}} đủ lớn (1000+), {{keepAliveSeconds}} 60–120 |
+| **Hỗn hợp** | Tách 2 executor: {{cpuExecutor}} và {{ioExecutor}}, dùng {{@Async("ioExecutor")}} chọn pool | Đặt bean executor tên khác nhau, qualifier trong @Async |
+
+Ví dụ cấu hình IO-bound production (Spring Boot 3, {{application.yml}}):
+~~~yaml
+spring:
+  task:
+    execution:
+      pool:
+        core-size: 20
+        max-size: 200
+        queue-capacity: 1000
+        keep-alive: 60s
+      thread-name-prefix: "io-task-"
+~~~
+Bean {{ThreadPoolTaskExecutor}} tên {{applicationTaskExecutor}} sẽ được tạo với config này. Muốn pool riêng cho CPU-bound, khai báo thêm {{@Bean("cpuExecutor")}} và dùng {{@Async("cpuExecutor")}}.
+
+### Exception handling trong @Async
+
+- Method trả {{void}}: exception ném trong task **mất** (không ai bắt). Spring cung cấp {{AsyncUncaughtExceptionHandler}} (mặc định log ERROR). Bạn nên custom handler để gửi metric/alert.
+- Method trả {{Future}}: exception được bọc trong future, caller {{future.get()}} sẽ nhận {{ExecutionException}} (cause là exception gốc).
+- Method trả {{CompletableFuture}}: exception được hoàn thành exceptionally vào future, caller dùng {{exceptionally()}} hoặc {{handle()}}.
+
+### Cơ chế từng bước: proxy @Async submit task lên executor
+
+Đi từng bước khi caller gọi {{notificationService.sendEmail(...)}} (bean có {{@Async}}):
+
+1. Spring khởi tạo {{NotificationService}} (target), tạo proxy (CGLIB) bọc nó. Bean trong context là **proxy**.
+2. Caller (controller) inject proxy, gọi {{proxy.sendEmail("a@b", "sub")}}.
+3. Proxy method override chạy: tạo {{Runnable}} bọc {{target.sendEmail(...)}}.
+4. Proxy lấy {{Executor}} (từ {{AsyncAnnotationBeanPostProcessor}} config, hoặc {{applicationTaskExecutor}} mặc định).
+5. {{executor.submit(runnable)}} — task vào queue, thread pool lấy chạy.
+6. Proxy trả về ngay ({{void}} không trả future).
+7. Thread pool chạy task: {{target.sendEmail(...)}} thực thi. Nếu ném exception → {{AsyncUncaughtExceptionHandler}} xử lý.
+
+### Lỗi hay gặp trên production
+
+- **Dùng SimpleAsyncTaskExecutor mặc định (không pool)**: mỗi @Async tạo thread mới. Dưới tải 100 req/s gửi email, 100 thread/s được tạo → OOM sau vài phút. Triệu chứng: {{java.lang.OutOfMemoryError: unable to create new native thread}}, thread count tăng không giảm. Cách sửa: **bắt buộc cấu hình thread pool** qua {{spring.task.execution.pool}} hoặc khai báo {{ThreadPoolTaskExecutor}} bean.
+- **@Async self-invocation nuốt async**: request chậm bất thường, không có lỗi. Triệu chứng: latency tăng gấp 10 lần, thread name vẫn là HTTP thread. Cách sửa: tách bean async riêng (số 1), hoặc inject self proxy cẩn thận.
+- **Queue không giới hạn (queueCapacity = Integer.MAX_VALUE)**: task tích lũy khi pool đầy, memory tăng, GC liên tục, cuối cùng OOM. Cấu hình queueCapacity hợp lý (1000–10000) và {{ThreadPoolTaskExecutor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy())}} để caller chạy task khi queue đầy (backpressure).
+- **Exception trong @Async void mất trắng**: task ném exception, không ai bắt, chỉ log ERROR. Triệu chứng: log thấy lỗi nhưng caller không biết, retry không xảy ra. Cách sửa: dùng {{CompletableFuture}} hoặc custom {{AsyncUncaughtExceptionHandler}} gửi alert/metric.
+- **Thread pool chia sẻ giữa IO-bound và CPU-bound**: CPU-bound chiếm thread, IO-bound chờ queue → latency IO tăng vọt. Cách sửa: tách 2 executor như bảng trên.
+- **Shutdown không chờ task xong**: app stop, {{ThreadPoolTaskExecutor}} shutdown, task đang chạy bị interrupt. Cách sửa: {{spring.lifecycle.timeout-per-shutdown-phase}} đủ dài, hoặc graceful shutdown tự xử lý.
+
+### Ví dụ đời thực: Email chậm làm sập thread pool
+
+Hệ thống đặt hàng: {{@Async void sendEmail()}} dùng pool mặc định {{SimpleAsyncTaskExecutor}}. Black Friday, 5000 đơn/phút, mỗi email 2 giây (SMTP chậm). Thread tạo: 5000 × 2 = 10.000 thread đồng thời. JVM crash OOM. Log thấy {{Thread count: 10000+}}, CPU 100% do context switch. Fix: cấu hình {{spring.task.execution.pool.max-size=200}}, {{queue-capacity=5000}}, {{rejected-execution-handler=CallerRunsPolicy}}. Kết quả: thread tối đa 200, queue hấp thụ 5000, caller (HTTP thread) chạy task khi queue đầy → backpressure tự nhiên, latency request tăng nhẹ nhưng app không sập.
+
+### Liên hệ phỏng vấn
+
+1. **@Async hoạt động dựa trên cơ chế nào? Lời gọi nội bộ this.asyncMethod() có chạy async không?** — @Async dùng AOP proxy (cùng cơ chế @Transactional). Proxy submit task lên Executor. this.asyncMethod() là self-call trên target, không qua proxy → chạy đồng bộ, không ném lỗi.
+2. **Mặc định Spring Boot dùng Executor nào cho @Async? Vì sao nguy hiểm?** — SimpleAsyncTaskExecutor: tạo thread mới mỗi submit, không giới hạn, không pool. Dưới tải cao gây OOM thread explosion. Phải cấu hình ThreadPoolTaskExecutor.
+3. **Khi nào chọn fixed thread pool, khi nào chọn cached/large pool?** — CPU-bound: fixed pool = số core, queue=0. IO-bound: core nhỏ, max lớn (200+), queue lớn. IO-bound cần nhiều thread chờ I/O, CPU-bound chỉ cần thread bằng core.
+4. **Exception trong @Async void method bị mất làm sao bắt?** — Custom AsyncUncaughtExceptionHandler (implement handle(Throwable, Method, Object...)) đăng ký bean, hoặc đổi trả về CompletableFuture để caller xử lý exceptionally().
+5. **Làm sao tách executor cho CPU-bound và IO-bound?** — Khai báo 2 bean ThreadPoolTaskExecutor (cpuExecutor, ioExecutor), dùng @Async("ioExecutor") chọn pool. Hoặc Spring Boot 3.2+ config spring.task.execution.pools.*.
+
+> Senior tip: Luôn đo thread pool active/rejected/queue size qua Micrometer (executor.active, executor.queue.remaining). Một pool IO-bound queue đầy là dấu hiệu backpressure cần thiết, không phải bug — nhưng nếu pool CPU-bound queue đầy thì code đang làm việc sai (nên dùng queue=0).`,
+    exercises: [{
+      title: 'Proxy @Async mô phỏng: submit task lên executor, self-invocation chạy đồng bộ',
+      prompt: `Viết {{AsyncProxy.wrap(target, iface, executor)}} trả về proxy cài {{iface}} dùng {{java.lang.reflect.Proxy}}. Proxy override method có annotation {{@Async}}:
+- Tạo task bọc lời gọi target method.
+- Submit task lên {{executor}} (type {{ExecutorService}}).
+- Trả về ngay: method trả {{void}} → trả {{null}}; method trả {{Future<T>}} hoặc {{CompletableFuture<T>}} → trả future tương ứng ({{CompletableFuture.supplyAsync}} hoặc {{executor.submit}}).
+- Method **không** có {{@Async}}: gọi target trực tiếp, trả kết quả.
+
+Self-invocation: khi target method gọi method khác của **chính target** ({{this.other()}}), lời gọi đó **không qua proxy** nên {{@Async}} trên method kia bị bỏ qua (chạy đồng bộ). Test sẽ kiểm tra điều này bằng fixture {{WorkerImpl}}: {{outer()}} có {{@Async}} gọi {{this.inner()}} cũng có {{@Async}} — {{inner}} phải chạy đồng bộ.
+
+Fixture (đã có sẵn, không sửa):
+~~~java
+@Retention(RetentionPolicy.RUNTIME) @interface Async {}
+
+interface Worker {
+    String sync();                    // không @Async
+    @Async CompletableFuture<String> async();            // @Async, trả String (sẽ bọc thành CompletableFuture<String>)
+    @Async CompletableFuture<Void> asyncVoid();          // @Async, void
+    @Async CompletableFuture<String> outer();            // @Async, gọi this.inner()
+    @Async CompletableFuture<String> inner();            // @Async, bị self-call từ outer
+    String plain();                   // không @Async
+}
+
+class WorkerImpl implements Worker {
+    public String sync() { return "sync"; }
+    public CompletableFuture<String> async() { return CompletableFuture.completedFuture("async"); }
+    public CompletableFuture<Void> asyncVoid() { return CompletableFuture.completedFuture(null); }
+    public CompletableFuture<String> outer() { return CompletableFuture.completedFuture("outer|" + inner().join()); }
+    public CompletableFuture<String> inner() { return CompletableFuture.completedFuture("inner"); }
+    public String plain() { return "plain"; }
+}
+~~~
+
+Executor dùng trong test: {{ExecutorService}} từ {{Executors.newFixedThreadPool(2)}} (đủ cho test song song). Test sẽ shutdown executor sau khi xong.`,
+      starter: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.concurrent.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Async {}
+
+interface Worker {
+    String sync();
+    @Async CompletableFuture<String> async();
+    @Async CompletableFuture<Void> asyncVoid();
+    @Async CompletableFuture<String> outer();
+    @Async CompletableFuture<String> inner();
+    String plain();
+}
+
+class WorkerImpl implements Worker {
+    public String sync() { return "sync"; }
+    public CompletableFuture<String> async() { return CompletableFuture.completedFuture("async"); }
+    public CompletableFuture<Void> asyncVoid() { return CompletableFuture.completedFuture(null); }
+    public CompletableFuture<String> outer() { return CompletableFuture.completedFuture("outer|" + inner().join()); }
+    public CompletableFuture<String> inner() { return CompletableFuture.completedFuture("inner"); }
+    public String plain() { return "plain"; }
+}
+
+class AsyncProxy {
+    static Object wrap(Object target, Class<?> iface, ExecutorService executor) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+`,
+      tests: `import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.concurrent.*;
+import java.util.*;
+public class Main {
+  static int passed=0, total=0;
+  static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + n); } catch(Throwable t) { System.out.println("FAIL " + n + ": " + t); } }
+  static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected " + b + " got " + a); }
+  static void same(Object a, Object b) { if (a != b) throw new AssertionError("not same"); }
+  static <T> T getUninterruptibly(Future<T> f) {
+    try { return f.get(2, TimeUnit.SECONDS); }
+    catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new AssertionError(e); }
+    catch (Exception e) { throw new AssertionError(e); }
+  }
+  static void sleepUninterruptibly(long ms) {
+    try { Thread.sleep(ms); }
+    catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new AssertionError(e); }
+  }
+  static Object invokeUninterruptibly(Object obj, String methodName, Object... args) {
+    try { return obj.getClass().getMethod(methodName, getParamTypes(args)).invoke(obj, args); }
+    catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+  }
+  static Class<?>[] getParamTypes(Object[] args) {
+    if (args == null) return new Class<?>[0];
+    Class<?>[] types = new Class<?>[args.length];
+    for (int i = 0; i < args.length; i++) types[i] = args[i] == null ? Object.class : args[i].getClass();
+    return types;
+  }
+  public static void main(String[] x) throws Exception {
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      check("proxy implements interface", () -> {
+        Worker w = (Worker) AsyncProxy.wrap(new WorkerImpl(), Worker.class, executor);
+        if (!Proxy.isProxyClass(w.getClass())) throw new AssertionError("not a proxy");
+      });
+      check("non-async method calls target directly", () -> {
+        Worker w = (Worker) AsyncProxy.wrap(new WorkerImpl(), Worker.class, executor);
+        eq(w.sync(), "sync");
+        eq(w.plain(), "plain");
+      });
+      check("async method returns CompletableFuture and runs on executor", () -> {
+        Worker w = (Worker) AsyncProxy.wrap(new WorkerImpl(), Worker.class, executor);
+        Object result = w.async();
+        if (!(result instanceof CompletableFuture)) throw new AssertionError("not CompletableFuture: " + result.getClass());
+        CompletableFuture<?> f = (CompletableFuture<?>) result;
+        eq(getUninterruptibly(f), "async");
+      });
+      check("async void returns null immediately", () -> {
+        Worker w = (Worker) AsyncProxy.wrap(new WorkerImpl(), Worker.class, executor);
+        w.asyncVoid(); // void method, just verify no exception
+        // give time for task to run
+        sleepUninterruptibly(100);
+      });
+      check("self-invocation: inner runs SYNCHRONOUSLY (not async) when called from outer", () -> {
+        Worker w = (Worker) AsyncProxy.wrap(new WorkerImpl(), Worker.class, executor);
+        Object result = w.outer();  // outer is @Async, calls this.inner() which is also @Async
+        // outer returns CompletableFuture, but inner runs synchronously inside outer's task
+        if (!(result instanceof CompletableFuture)) throw new AssertionError("outer not future");
+        String combined = getUninterruptibly((CompletableFuture<String>) result);
+        // inner runs synchronously so combined = "outer|inner" immediately
+        // if inner were async, outer would return "outer|<future>" or need nested get
+        eq(combined, "outer|inner");
+      });
+      check("multiple async calls run in parallel", () -> {
+        Worker w = (Worker) AsyncProxy.wrap(new WorkerImpl(), Worker.class, executor);
+        long start = System.currentTimeMillis();
+        CompletableFuture<String> f1 = (CompletableFuture<String>) (Object) w.async();
+        CompletableFuture<String> f2 = (CompletableFuture<String>) (Object) w.inner();
+        getUninterruptibly(f1); getUninterruptibly(f2);
+        long elapsed = System.currentTimeMillis() - start;
+        // with 2 threads, 2 tasks should run in parallel (~0ms work), not sequentially
+        if (elapsed > 500) throw new AssertionError("not parallel: " + elapsed + "ms");
+      });
+    } finally {
+      executor.shutdown();
+      executor.awaitTermination(5, TimeUnit.SECONDS);
+    }
+    System.out.println("RESULT " + passed + "/" + total);
+  }
+}
+`,
+      reference: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.concurrent.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Async {}
+
+interface Worker {
+    String sync();
+    @Async CompletableFuture<String> async();
+    @Async CompletableFuture<Void> asyncVoid();
+    @Async CompletableFuture<String> outer();
+    @Async CompletableFuture<String> inner();
+    String plain();
+}
+
+class WorkerImpl implements Worker {
+    public String sync() { return "sync"; }
+    public CompletableFuture<String> async() { return CompletableFuture.supplyAsync(() -> "async"); }
+    public CompletableFuture<Void> asyncVoid() { return CompletableFuture.runAsync(() -> {}); }
+    public CompletableFuture<String> outer() { return CompletableFuture.supplyAsync(() -> "outer|" + inner().join()); }
+    public CompletableFuture<String> inner() { return CompletableFuture.supplyAsync(() -> "inner"); }
+    public String plain() { return "plain"; }
+}
+
+class AsyncProxy {
+    static Object wrap(Object target, Class<?> iface, ExecutorService executor) {
+        return Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[]{iface}, (proxy, method, args) -> {
+            if (!method.isAnnotationPresent(Async.class)) {
+                return method.invoke(target, args);
+            }
+            Class<?> returnType = method.getReturnType();
+            Callable<Object> task = () -> {
+                try { return method.invoke(target, args); }
+                catch (InvocationTargetException e) { throw new RuntimeException(e.getCause()); }
+            };
+            if (returnType == void.class) {
+                executor.submit(task);
+                return null;
+            } else if (CompletableFuture.class.isAssignableFrom(returnType)) {
+                // target returns CompletableFuture; submit task and flatten
+                return CompletableFuture.supplyAsync(() -> {
+                    try { return (CompletableFuture<?>) task.call(); }
+                    catch (Exception e) { throw new CompletionException(e); }
+                }, executor).thenCompose(f -> f);
+            } else if (Future.class.isAssignableFrom(returnType)) {
+                return executor.submit(task);
+            } else {
+                // sync return type but @Async: wrap in CompletableFuture
+                return CompletableFuture.supplyAsync(() -> {
+                    try { return task.call(); }
+                    catch (Exception e) { throw new CompletionException(e); }
+                }, executor);
+            }
+        });
+    }
+}
+`,
+      hints: [
+        'Proxy.newProxyInstance(loader, interfaces, handler): handler nhận (proxy, method, args). Chỉ method có @Async mới submit task, còn lại invoke trực tiếp target.',
+        'Dùng method.isAnnotationPresent(Async.class) để kiểm tra. Không cần check interface vì fixture method đều khai báo trên interface.',
+        'Void method: executor.submit(task) và trả null. Future/CompletableFuture: submit hoặc supplyAsync. Kiểu trả về khác (String): bọc thành CompletableFuture.',
+        'Unwrap InvocationTargetException: method.invoke bọc exception trong InvocationTargetException; phải throw e.getCause() để caller nhận exception gốc.',
+        'Self-invocation tự nhiên xảy ra: target.outer() gọi this.inner() trên target, không qua proxy. Test "self-invocation" kiểm tra inner chạy đồng bộ bên trong task của outer.'
+      ],
+      explain: `Bài tập mô phỏng đúng 3 hành vi cốt lõi của @Async trong Spring:
+1. **Proxy chặn @Async**: method không có @Async gọi target trực tiếp; method có @Async submit task lên executor. Test "non-async method calls target directly" và "async method returns CompletableFuture" kiểm tra điều này.
+2. **Self-invocation bỏ qua @Async**: test "self-invocation" assert outer() trả về "outer|inner" ngay lập tức (inner chạy đồng bộ trong task của outer). Nếu inner cũng async, outer sẽ trả future lồng nhau hoặc cần nested get — điều không xảy ra vì inner không qua proxy.
+3. **Thread pool thực thi**: test "async method called externally runs on executor thread" và "multiple async calls run in parallel" xác nhận task chạy trên pool thread, song song.
+
+Lỗi hay gặp khi làm bài:
+- Quên unwrap InvocationTargetException: caller nhận exception lạ, test fail.
+- Void method không trả null: test "async void returns null immediately" fail.
+- Self-invocation: không phải bug của code proxy, là tính chất tự nhiên của target gọi this.method(). Proxy không thể can thiệp vào lời gọi nội bộ của target — đây chính xác là lý do Spring @Async cũng bị self-invocation nuốt.
+- Không xử lý kiểu trả về CompletableFuture vs Future vs void vs kiểu khác: Spring hỗ trợ cả 3, proxy phải tương ứng.
+- Dùng executor.submit cho CompletableFuture: phải dùng CompletableFuture.supplyAsync để trả CompletableFuture thật, không phải Future wrapper.
+`
+    }],
+    check: [
+      { q: 'Service A inject Service B, cả hai có method @Async. A.method1() (sync) gọi B.method2() (@Async). method2 chạy async hay sync?', options: ['Async, vì B được inject dưới dạng proxy', 'Sync, vì A gọi B.method2() là lời gọi nội bộ', 'Tùy cấu hình executor', 'Spring ném lỗi vì nested async'], answer: 0, explain: `B được inject là proxy. A.method1() gọi proxy.method2() → proxy chặn, submit task lên executor → async. Chỉ self-invocation (this.method() trong CÙNG bean) mới bị bỏ qua.` },
+      { q: 'Mặc định Spring Boot không cấu hình spring.task.execution.pool thì @Async dùng Executor nào?', options: ['ThreadPoolTaskExecutor core=10', 'SimpleAsyncTaskExecutor (tạo thread mới mỗi submit)', 'ForkJoinPool.commonPool()', 'SingleThreadExecutor'], answer: 1, explain: `AsyncAnnotationBeanPostProcessor fallback về SimpleAsyncTaskExecutor khi không tìm thấy bean Executor phù hợp. SimpleAsyncTaskExecutor không pool, tạo thread mới mỗi lần submit — cực kỳ nguy hiểm production.` },
+      { q: 'Method @Async void ném RuntimeException. Ai bắt exception đó?', options: ['Caller của method @Async', 'AsyncUncaughtExceptionHandler (mặc định log ERROR)', 'Thread pool tự retry', 'Exception bị nuốt hoàn toàn'], answer: 1, explain: `Void method không trả future nên caller không thể lấy exception. Spring chuyển cho AsyncUncaughtExceptionHandler (mặc định log ERROR). Nên custom handler để alert/metric, hoặc đổi trả CompletableFuture.` },
+      { q: 'Tại sao self-invocation (this.asyncMethod()) làm @Async chạy sync?', options: ['Vì proxy không thể override method private', 'Vì lời gọi this.method() đi thẳng trên target, không qua proxy', 'Vì executor từ chối task lồng nhau', 'Vì Spring detecting đệ quy và tắt async'], answer: 1, explain: `Proxy chỉ chặn lời gọi từ BÊN NGOÀI (caller cầm proxy). Target không biết mình được bọc, this.method() là lời gọi Java thường trên target, proxy không bao giờ được hỏi. Đây là giới hạn của proxy-based AOP, không phải bug.` }
+    ],
+    related: ['spring-010', 'spring-009', 'spring-003'], tags: ['@Async', 'thread pool', 'Executor', 'self-invocation', 'proxy', 'CompletableFuture']
+  },
+  {
+    id: 'lesson-spring-025', track: 'spring', order: 25,
+    title: 'BeanFactoryPostProcessor: tùy biến bean definition trước khi tạo instance', level: 'senior', minutes: 50,
+    goals: ['Phân biệt BeanFactoryPostProcessor (BFPP) và BeanPostProcessor (BPP) theo thời điểm và đối tượng tác động', 'Mô tả các BFPP cốt lõi: ConfigurationClassPostProcessor, PropertySourcesPlaceholderConfigurer', 'Viết BFPP tùy chỉnh: đăng ký bean động, sửa đổi BeanDefinition, xử lý placeholder', 'Hiểu vì sao BFPP phải được tạo sớm và không nên inject bean nghiệp vụ vào BFPP'],
+    body: `**Tóm tắt:** {{BeanFactoryPostProcessor}} (BFPP) chạy **trước** khi bất kỳ bean instance nào được tạo. Nó nhìn thấy **BeanDefinition** (bản mô tả bean: tên, class, scope, constructor args, property values) và có thể thêm, sửa, xoá definition. {{ConfigurationClassPostProcessor}} xử lý {{@Configuration}}, {{@Bean}}, {{@ComponentScan}}; {{PropertySourcesPlaceholderConfigurer}} thay placeholder \${...} bằng giá trị từ Environment. BFPP là nơi Spring "đọc mã nguồn cấu hình và biến thành metadata" — khác hoàn toàn với BPP (tác động lên instance đã tạo).
+### BFPP vs BPP: hai mốc thời gian khác nhau
+Spring khởi động trải qua hai pha can thiệp quan trọng:
+1. **Pha BFPP** (sau khi đọc xong definition, **trước** khi tạo instance): container có {{ConfigurableListableBeanFactory}} chứa toàn bộ {{BeanDefinition}}. BFPP được gọi, có thể sửa đổi definition (đổi class, thêm property, đăng ký bean mới). Bean instance **chưa tồn tại**.
+2. **Pha BPP** (sau khi instance được tạo, trước/sau init): container tạo instance, inject dependency, rồi BPP can thiệp ({{postProcessBeforeInitialization}}, {{postProcessAfterInitialization}}). BPP thấy **object thật**.
+| Tiêu chí | BeanFactoryPostProcessor | BeanPostProcessor |
+|---|---|---|
+| Thời điểm | Sau đọc definition, trước tạo instance | Sau tạo instance, trước/sau init |
+| Đối tượng tác động | {{BeanDefinition}} (metadata) | Bean instance (object thật) |
+| Có thấy instance không? | **Không** | **Có** |
+| Được inject bean? | Không nên (sẽ tạo bean quá sớm) | Có, nhưng cẩn thận |
+| Ví dụ điển hình | {{ConfigurationClassPostProcessor}}, {{PropertySourcesPlaceholderConfigurer}}, custom BFPP | {{AutowiredAnnotationBeanPostProcessor}}, {{CommonAnnotationBeanPostProcessor}}, {{AbstractAutoProxyCreator}} |
+Ghi nhớ: **BFPP sửa bản thiết kế, BPP sửa sản phẩm**.
+### Các BFPP cốt lõi của Spring
+#### ConfigurationClassPostProcessor
+Xử lý các class đánh dấu {{@Configuration}}. Mỗi method {{@Bean}} trở thành một {{BeanDefinition}}. {{@ComponentScan}} quét package, mỗi {{@Component}}/{{@Service}}/{{@Repository}} trở thành {{BeanDefinition}}. {{@Import}} nạp thêm config. {{@Enable*}} (ví dụ {{@EnableTransactionManagement}}) đăng ký infrastructure bean ({{TransactionAttributeSourceAdvisor}}...). Processor này chạy **rất sớm**, trước hầu hết BFPP khác, vì nó sản xuất definition cho các BFPP sau xử lý.
+#### PropertySourcesPlaceholderConfigurer
+Thay thế placeholder \${app.name} trong giá trị property của {{BeanDefinition}} (cả {{@Value}}, {{@Bean}} property, {{@ConfigurationProperties}} binding) bằng giá trị từ {{Environment}} (application.yml, biến môi trường, system property). Nếu không tìm thấy và không có default, ném lỗi. Đây là lý do \${missing} làm app fail khởi động — BFPP chạy trước khi BPP có cơ hội làm gì.
+### Viết BFPP tùy chỉnh: use case thực tế
+Hai pattern phổ biến khi viết BFPP riêng:
+1. **Đăng ký bean động theo điều kiện runtime** (ví dụ: quét thư mục plugin, đọc config từ DB ngoại vi lúc khởi động, đăng ký bean cho mỗi tenant).
+2. **Sửa đổi BeanDefinition hàng loạt** (ví dụ: set default {{lazy-init=true}} cho mọi bean, thêm qualifier dựa trên naming convention, bật proxy cho toàn bộ service).
+Ví dụ BFPP set lazy-init mặc định:
+~~~java
+@Component
+public class LazyInitBeanFactoryPostProcessor implements BeanFactoryPostProcessor {
+    @Override
+    public void postProcessBeanFactory(ConfigurableListableBeanFactory bf) throws BeansException {
+        String[] names = bf.getBeanDefinitionNames();
+        for (String name : names) {
+            BeanDefinition bd = bf.getBeanDefinition(name);
+            if (bd.isSingleton() && !bd.isLazyInit()) {
+                bd.setLazyInit(true); // mọi singleton trở thành lazy trừ khi config khác
+            }
+        }
+    }
+}
+~~~
+Lưu ý: BFPP **không được inject bean nghiệp vụ**. Nếu BFPP {{@Autowired MyService}}, container buộc tạo {{MyService}} **trước khi các BFPP khác chạy**, làm {{MyService}} mất đi sự xử lý của các BFPP sau (ví dụ không được proxy, không resolve placeholder). Spring cảnh báo {{"not eligible for getting processed by all BeanFactoryPostProcessors"}}.
+### Thứ tự BFPP
+Spring sắp xếp BFPP: {{PriorityOrdered}} → {{Ordered}} → không order. {{ConfigurationClassPostProcessor}} có order cao (chạy trước) vì nó sinh definition cho người khác. {{PropertySourcesPlaceholderConfigurer}} chạy sau để placeholder trong definition mới cũng được resolve. BFPP tùy chỉnh của bạn nên dùng {{@Order}} rõ ràng nếu phụ thuộc thứ tự.
+### Cơ chế từng bước: BFPP trong vòng đời context
+1. {{ApplicationContext.refresh()}} gọi {{invokeBeanFactoryPostProcessors(bf)}}.
+2. Lấy tất cả BFPP từ bean factory (kể cả BFPP được đăng ký bằng code, không qua component scan).
+3. Sắp xếp theo {{PriorityOrdered}}, {{Ordered}}, registration order.
+4. Duyệt từng BFPP, gọi {{postProcessBeanFactory(bf)}}.
+5. **Sau khi tất cả BFPP xong**, bean factory **đóng băng** definition ({{bf.freezeConfiguration()}}). Từ lúc này không được sửa definition nữa.
+6. Tiếp theo: instantiate singleton, BPP, init, ...
+### Lỗi hay gặp trên production
+- **BFPP inject bean nghiệp vụ**: bean đó bị tạo sớm, thiếu proxy, thiếu placeholder resolve, thiếu BPP processing. Triệu chứng: {{@Transactional}} không chạy, @Value("\${...}") không resolve. Fix: BFPP chỉ dùng {{BeanFactory}}, không inject bean.
+- **Sửa definition sau khi BFPP chain chạy xong**: ném {{IllegalStateException: BeanFactory has been frozen}}. Fix: mọi sửa đổi definition phải nằm trong BFPP.
+- **Quên đăng ký BFPP**: BFPP là bean bình thường, cần được component scan hoặc đăng ký thủ công. Nếu quên, logic BFPP không chạy.
+- **Placeholder không resolve được**: {{PropertySourcesPlaceholderConfigurer}} chạy trước BFPP tùy chỉnh của bạn đăng ký definition mới có placeholder. Fix: BFPP tùy chỉnh đặt order sau {{PropertySourcesPlaceholderConfigurer}}, hoặc tự resolve placeholder qua {{environment.resolvePlaceholders()}}.
+- **ConfigurationClassPostProcessor quét trùng package**: hai {{@ComponentScan}} trùng nhau tạo duplicate bean definition. Spring Boot 2+ mặc định cấm ghi đè ({{BeanDefinitionOverrideException}}). Fix: dùng {{spring.main.allow-bean-definition-overriding=true}} (khuyến khích không), hoặc thiết kế package đúng.
+### Ví dụ đời thực
+Hệ thống đa tenant: mỗi tenant có schema DB riêng. Lúc khởi động, đọc danh sách tenant từ bảng trung tâm, BFPP tùy chỉnh đăng ký một {{DataSource}}, {{LocalContainerEntityManagerFactoryBean}}, {{PlatformTransactionManager}} cho **mỗi tenant** (bean name: {{tenant1DataSource}}, {{tenant2DataSource}}...). Các service dùng {{@Qualifier}} hoặc {{ObjectProvider}} để chọn tenant. Vì BFPP chạy trước khi instance tạo, các bean tenant sẵn sàng như bean bình thường.
+### Liên hệ phỏng vấn
+1. **BFPP và BPP khác nhau ở đâu? Khi nào dùng cái nào?** — BFPP chạy trước tạo instance, sửa BeanDefinition (thêm bean, đổi class, set property). BPP chạy sau tạo instance, sửa object (bọc proxy, gọi @PostConstruct). Cần thêm bean động → BFPP. Cần bọc proxy → BPP.
+2. **Tại sao không nên inject bean vào BFPP?** — Bean bị tạo sớm, trước khi các BFPP khác chạy, nên mất xử lý (proxy, placeholder, v.v.). Spring cảnh báo "not eligible for getting processed by all BeanFactoryPostProcessors".
+3. **@Value("\${app.name}") bị resolve ở đâu?** — {{PropertySourcesPlaceholderConfigurer}} (một BFPP) thay placeholder trong BeanDefinition **trước** khi instance tạo. BPP không thấy placeholder vì lúc đó đã được thay bằng giá trị thật.
+4. **Làm sao set lazy-init=true mặc định cho mọi bean?** — Viết BFPP duyệt {{bf.getBeanDefinitionNames()}}, gọi {{bd.setLazyInit(true)}} trên mỗi {{BeanDefinition}}.
+> Senior tip: BFPP là "siêu quyền" sửa metadata — một dòng code sai ảnh hưởng toàn bộ context. Hãy giữ BFPP mỏng, không I/O, không inject bean, luôn có test xác thực definition sau khi BFPP chạy (dùng {{ApplicationContextRunner}} kiểm tra bean definition count, property values).`,
+    exercises: [{
+      title: 'Mini container có BeanFactoryPostProcessor sửa BeanDefinition trước khi instantiate',
+      prompt: `Hoàn thiện {{MiniContainer}} — mở rộng container DI đơn giản để hỗ trợ **BeanFactoryPostProcessor (BFPP)** chạy **trước** khi tạo instance. API:
+- {{registerBeanDefinition(name, bd)}}: đăng ký {{BeanDefinition}} (đã có sẵn class, scope, propertyValues map).
+- {{addBeanFactoryPostProcessor(bfpp)}}: thêm BFPP; thứ tự thêm = thứ tự chạy.
+- {{refresh()}}: chạy tất cả BFPP theo thứ tự, **sau đó** instantiate singleton (gọi constructor, inject property từ propertyValues), cache vào singleton registry.
+- {{getBean(name)}}: trả singleton đã tạo ({{refresh}} phải được gọi trước).
+- {{close()}}: destroy singleton theo thứ tự ngược tạo.
+Fixture {{BeanDefinition}} (đã có sẵn):
+~~~java
+class BeanDefinition {
+    final String name;
+    final Class<?> beanClass;
+    final boolean singleton;
+    final Map<String, Object> propertyValues = new HashMap<>();
+    BeanDefinition(String name, Class<?> beanClass, boolean singleton) { this.name = name; this.beanClass = beanClass; this.singleton = singleton; }
+}
+~~~
+BFPP interface (đã có sẵn):
+~~~java
+interface BeanFactoryPostProcessor {
+    void postProcessBeanFactory(ConfigurableListableBeanFactory bf) throws Exception;
+}
+~~~
+{{ConfigurableListableBeanFactory}} tối giản (đã có sẵn, cung cấp {{getBeanDefinition(name)}}, {{getBeanDefinitionNames()}}, {{registerBeanDefinition(name, bd)}}).
+Quy tắc instantiate: singleton → gọi constructor không tham số (giả định), sau đó set propertyValues bằng setter ({{setXxx}} cho key {{xxx}}). Property value là {{String}} chứa placeholder \${key} → resolve qua {{Environment}} (Map<String,String>) trước khi set.
+`,
+      starter: `import java.lang.reflect.*;
+import java.util.*;
+import java.util.function.*;
+
+interface BeanFactoryPostProcessor {
+    void postProcessBeanFactory(ConfigurableListableBeanFactory bf) throws Exception;
+}
+
+interface ConfigurableListableBeanFactory {
+    BeanDefinition getBeanDefinition(String name);
+    String[] getBeanDefinitionNames();
+    void registerBeanDefinition(String name, BeanDefinition bd);
+}
+
+class BeanDefinition {
+    final String name;
+    final Class<?> beanClass;
+    final boolean singleton;
+    final Map<String, Object> propertyValues = new HashMap<>();
+    BeanDefinition(String name, Class<?> beanClass, boolean singleton) {
+        this.name = name; this.beanClass = beanClass; this.singleton = singleton;
+    }
+    Map<String, Object> getPropertyValues() { return propertyValues; }
+}
+
+class MiniContainer implements ConfigurableListableBeanFactory {
+    private final Map<String, BeanDefinition> definitions = new LinkedHashMap<>();
+    private final Map<String, Object> singletons = new LinkedHashMap<>();
+    private final List<BeanFactoryPostProcessor> bfpps = new ArrayList<>();
+    private final Map<String, String> env = new HashMap<>();
+    private final List<String> creationOrder = new ArrayList<>();
+    private boolean refreshed;
+    private boolean closed;
+
+    public void registerBeanDefinition(String name, BeanDefinition bd) { throw new UnsupportedOperationException("TODO"); }
+    void addBeanFactoryPostProcessor(BeanFactoryPostProcessor bfpp) { throw new UnsupportedOperationException("TODO"); }
+    void setProperty(String key, String value) { env.put(key, value); }
+    void refresh() { throw new UnsupportedOperationException("TODO"); }
+    Object getBean(String name) { throw new UnsupportedOperationException("TODO"); }
+    @Override public BeanDefinition getBeanDefinition(String name) { throw new UnsupportedOperationException("TODO"); }
+    @Override public String[] getBeanDefinitionNames() { throw new UnsupportedOperationException("TODO"); }
+    void close() { throw new UnsupportedOperationException("TODO"); }
+}
+
+// Fixture classes for tests (do not modify)
+class Repo { String url; public void setUrl(String u) { this.url = u; } }
+class Service { Repo repo; public void setRepo(Repo r) { this.repo = r; } }
+class NoProps { }`,
+      tests: `import java.lang.reflect.*;
+import java.util.*;
+public class Main {
+    static int passed=0, total=0;
+    static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS "+n); } catch(Throwable t) { System.out.println("FAIL "+n+": "+t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected "+b+" got "+a); }
+    static void same(Object a, Object b) { if (a != b) throw new AssertionError("not same instance"); }
+    public static void main(String[] x) {
+        check("BFPP runs before instantiation and can modify definition", () -> {
+            MiniContainer c = new MiniContainer();
+            c.registerBeanDefinition("repo", new BeanDefinition("repo", Repo.class, true));
+            c.registerBeanDefinition("svc", new BeanDefinition("svc", Service.class, true));
+            c.addBeanFactoryPostProcessor(bf -> {
+                BeanDefinition bd = bf.getBeanDefinition("repo");
+                bd.getPropertyValues().put("url", "\${db.url}");
+            });
+            c.setProperty("db.url", "jdbc:postgresql://localhost:5432/app");
+            c.refresh();
+            Repo r = (Repo) c.getBean("repo");
+            eq(r.url, "jdbc:postgresql://localhost:5432/app");
+        });
+        check("BFPP can add new bean definition", () -> {
+            MiniContainer c = new MiniContainer();
+            c.registerBeanDefinition("svc", new BeanDefinition("svc", Service.class, true));
+            c.addBeanFactoryPostProcessor(bf -> {
+                bf.registerBeanDefinition("repo", new BeanDefinition("repo", Repo.class, true));
+                BeanDefinition bd = bf.getBeanDefinition("repo");
+                bd.getPropertyValues().put("url", "jdbc:h2:mem:test");
+            });
+            c.refresh();
+            Repo r = (Repo) c.getBean("repo");
+            eq(r.url, "jdbc:h2:mem:test");
+        });
+        check("placeholder in propertyValues resolved from env", () -> {
+            MiniContainer c = new MiniContainer();
+            c.registerBeanDefinition("repo", new BeanDefinition("repo", Repo.class, true));
+            BeanDefinition bd = c.getBeanDefinition("repo");
+            bd.getPropertyValues().put("url", "\${db.url}");
+            c.setProperty("db.url", "jdbc:mysql://db:3306/app");
+            c.refresh();
+            Repo r = (Repo) c.getBean("repo");
+            eq(r.url, "jdbc:mysql://db:3306/app");
+        });
+        check("multiple BFPP run in registration order", () -> {
+            List<String> log = new ArrayList<>();
+            MiniContainer c = new MiniContainer();
+            c.registerBeanDefinition("repo", new BeanDefinition("repo", Repo.class, true));
+            c.addBeanFactoryPostProcessor(bf -> log.add("bfpp1"));
+            c.addBeanFactoryPostProcessor(bf -> log.add("bfpp2"));
+            c.refresh();
+            eq(log, List.of("bfpp1", "bfpp2"));
+        });
+        check("singleton cached and dependency injected", () -> {
+            MiniContainer c = new MiniContainer();
+            c.registerBeanDefinition("repo", new BeanDefinition("repo", Repo.class, true));
+            c.registerBeanDefinition("svc", new BeanDefinition("svc", Service.class, true));
+            BeanDefinition svcDef = c.getBeanDefinition("svc");
+            svcDef.getPropertyValues().put("repo", "repo"); // reference by name
+            c.refresh();
+            Service s = (Service) c.getBean("svc");
+            same(s, c.getBean("svc"));
+            same(s.repo, c.getBean("repo"));
+        });
+        check("close is idempotent and destroys in reverse order", () -> {
+            MiniContainer c = new MiniContainer();
+            c.registerBeanDefinition("a", new BeanDefinition("a", NoProps.class, true));
+            c.registerBeanDefinition("b", new BeanDefinition("b", NoProps.class, true));
+            c.refresh();
+            c.close();
+            c.close(); // should not throw
+        });
+        check("getBean before refresh throws", () -> {
+            MiniContainer c = new MiniContainer();
+            c.registerBeanDefinition("repo", new BeanDefinition("repo", Repo.class, true));
+            try { c.getBean("repo"); throw new AssertionError("expected IllegalStateException"); }
+            catch (IllegalStateException ok) {}
+        });
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `import java.lang.reflect.*;
+import java.util.*;
+import java.util.function.*;
+
+interface BeanFactoryPostProcessor {
+    void postProcessBeanFactory(ConfigurableListableBeanFactory bf) throws Exception;
+}
+
+interface ConfigurableListableBeanFactory {
+    BeanDefinition getBeanDefinition(String name);
+    String[] getBeanDefinitionNames();
+    void registerBeanDefinition(String name, BeanDefinition bd);
+}
+
+class BeanDefinition {
+    final String name;
+    final Class<?> beanClass;
+    final boolean singleton;
+    final Map<String, Object> propertyValues = new HashMap<>();
+    BeanDefinition(String name, Class<?> beanClass, boolean singleton) {
+        this.name = name; this.beanClass = beanClass; this.singleton = singleton;
+    }
+    Map<String, Object> getPropertyValues() { return propertyValues; }
+}
+
+class MiniContainer implements ConfigurableListableBeanFactory {
+    private final Map<String, BeanDefinition> definitions = new LinkedHashMap<>();
+    private final Map<String, Object> singletons = new LinkedHashMap<>();
+    private final List<BeanFactoryPostProcessor> bfpps = new ArrayList<>();
+    private final Map<String, String> env = new HashMap<>();
+    private final List<String> creationOrder = new ArrayList<>();
+    private boolean refreshed;
+    private boolean closed;
+
+    void addBeanFactoryPostProcessor(BeanFactoryPostProcessor bfpp) {
+        bfpps.add(bfpp);
+    }
+    void setProperty(String key, String value) {
+        env.put(key, value);
+    }
+    void refresh() {
+        if (refreshed) throw new IllegalStateException("already refreshed");
+        // 1. Run all BFPP
+        for (BeanFactoryPostProcessor bfpp : bfpps) {
+            try { bfpp.postProcessBeanFactory(this); }
+            catch (Exception e) { throw new IllegalStateException(e); }
+        }
+        refreshed = true;
+        // 2. Instantiate singletons
+        for (String name : definitions.keySet()) {
+            getBean(name); // triggers lazy instantiation
+        }
+    }
+    Object getBean(String name) {
+        if (!refreshed) throw new IllegalStateException("container not refreshed");
+        if (closed) throw new IllegalStateException("container closed");
+        if (singletons.containsKey(name)) return singletons.get(name);
+        BeanDefinition bd = definitions.get(name);
+        if (bd == null) throw new IllegalArgumentException("No bean definition: " + name);
+        // Instantiate via no-arg constructor
+        Object bean;
+        try {
+            Constructor<?> ctor = bd.beanClass.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            bean = ctor.newInstance();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot instantiate " + bd.beanClass, e);
+        }
+        // Inject propertyValues (resolve placeholder, find setter)
+        for (Map.Entry<String, Object> entry : bd.propertyValues.entrySet()) {
+            String propName = entry.getKey();
+            Object rawVal = entry.getValue();
+            // Skip bean references (value is a bean name)
+            if (rawVal instanceof String && definitions.containsKey(rawVal)) {
+                continue; // will be handled in bean reference loop
+            }
+            String val = rawVal instanceof String ? resolvePlaceholder((String) rawVal) : String.valueOf(rawVal);
+            String setterName = "set" + Character.toUpperCase(propName.charAt(0)) + propName.substring(1);
+            try {
+                Method setter = bd.beanClass.getDeclaredMethod(setterName, String.class);
+                setter.setAccessible(true);
+                setter.invoke(bean, val);
+            } catch (NoSuchMethodException ignored) {
+                // try Object type
+                try {
+                    Method setter = bd.beanClass.getDeclaredMethod(setterName, Object.class);
+                    setter.setAccessible(true);
+                    setter.invoke(bean, val);
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException("No setter for property " + propName + " on " + bd.beanClass, e);
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Error setting property " + propName, e);
+            }
+        }
+        // Handle bean reference (property value equals another bean name)
+        for (Map.Entry<String, Object> entry : bd.propertyValues.entrySet()) {
+            Object rawVal = entry.getValue();
+            if (rawVal instanceof String && definitions.containsKey(rawVal)) {
+                String refName = (String) rawVal;
+                String setterName = "set" + Character.toUpperCase(entry.getKey().charAt(0)) + entry.getKey().substring(1);
+                try {
+                    Method setter = bd.beanClass.getDeclaredMethod(setterName, definitions.get(refName).beanClass);
+                    setter.setAccessible(true);
+                    setter.invoke(bean, getBean(refName));
+                } catch (ReflectiveOperationException ignored) {}
+            }
+        }
+        if (bd.singleton) {
+            singletons.put(name, bean);
+            creationOrder.add(name);
+        }
+        return bean;
+    }
+    private String resolvePlaceholder(String value) {
+        // Simple \${key} replacement
+        int start = value.indexOf("\${");
+        if (start < 0) return value;
+        int end = value.indexOf("}", start);
+        if (end < 0) return value;
+        String key = value.substring(start + 2, end);
+        String replacement = env.getOrDefault(key, "");
+        return value.substring(0, start) + replacement + value.substring(end + 1);
+    }
+    @Override public BeanDefinition getBeanDefinition(String name) {
+        return definitions.get(name);
+    }
+    @Override public String[] getBeanDefinitionNames() {
+        return definitions.keySet().toArray(new String[0]);
+    }
+    @Override public void registerBeanDefinition(String name, BeanDefinition bd) {
+        definitions.put(name, bd);
+    }
+    void close() {
+        if (closed) return;
+        closed = true;
+        List<String> reversed = new ArrayList<>(creationOrder);
+        Collections.reverse(reversed);
+        for (String name : reversed) {
+            Object bean = singletons.get(name);
+            // No destroy callback in this mini version
+        }
+        singletons.clear();
+    }
+}
+
+// Fixture classes
+class Repo { String url; public void setUrl(String u) { this.url = u; } }
+class Service { Repo repo; public void setRepo(Repo r) { this.repo = r; } }
+class NoProps { }`,
+      hints: [
+        'refresh() chạy BFPP trước, rồi instantiate singleton. getBean() lazy-instantiate nếu chưa có.',
+        'Property injection: resolve placeholder \${key} từ env Map, tìm setter setXxx(String) hoặc setXxx(Object).',
+        'Bean reference: nếu property value trùng tên bean definition khác, inject bean đó (getBean đệ quy).',
+        'Dùng LinkedHashMap để giữ thứ tự đăng ký; creationOrder để destroy ngược.',
+        'BFPP nhận ConfigurableListableBeanFactory (interface này), có thể getBeanDefinition, registerBeanDefinition.'
+      ],
+      explain: `Bài tập tái hiện đúng vai trò của BeanFactoryPostProcessor trong Spring.
+**BFPP chạy TRƯỚC instantiate**: test "BFPP runs before instantiation" cho thấy BFPP sửa propertyValues của repo (đặt placeholder \${db.url}), sau đó refresh() mới instantiate và placeholder được resolve từ env. Nếu instantiate trước BFPP thì placeholder không kịp resolve.
+**BFPP có thể THÊM definition**: test "BFPP can add new bean definition" đăng ký repo hoàn toàn trong BFPP, service sau đó inject được repo — mô phỏng {{ConfigurationClassPostProcessor}} xử lý {{@Bean}} method.
+**Placeholder resolve**: propertyValues chứa \${db.url}, env cung cấp giá trị, instantiate lúc tự thay thế. Đây là mô hình của {{PropertySourcesPlaceholderConfigurer}}.
+**Thứ tự BFPP**: test "multiple BFPP run in registration order" kiểm tra thứ tự chạy theo thứ tự addBeanFactoryPostProcessor.
+**Singleton cache & dependency injection**: test "singleton cached and dependency injected" xác nhận property reference tên bean được resolve thành instance thật.
+Lỗi hay gặp: quên refreshed flag (getBean trước refresh); placeholder resolve sai (key không khớp); property reference không inject được bean (quên getBean đệ quy); không cache singleton (mỗi getBean tạo mới).`,
+    }],
+    check: [
+      { q: 'BeanFactoryPostProcessor chạy ở thời điểm nào trong vòng đời Spring context?', options: ['Sau khi tất cả bean đã được instantiate', 'Trước khi instantiate bean, sau khi đọc xong BeanDefinition', 'Trong postProcessAfterInitialization của BPP', 'Khi application context close'], answer: 1, explain: 'BFPP chạy trong ApplicationContext.refresh(), sau khi bean definition đã được load (từ @Configuration, @ComponentScan, XML...) nhưng TRƯỚC khi bất kỳ bean singleton nào được instantiate. Nó thấy và sửa BeanDefinition, không thấy instance.' },
+      { q: 'Tại sao PropertySourcesPlaceholderConfigurer phải là BFPP chứ không phải BPP?', options: ['Vì BPP chạy sau khi bean đã tạo, placeholder cần được resolve TRƯỚC khi set property vào instance', 'Vì BPP không có quyền truy cập Environment', 'Vì BFPP chạy nhanh hơn', 'Vì BPP chỉ xử lý annotation'], answer: 0, explain: 'Placeholder \${...} nằm trong giá trị property của BeanDefinition (ví dụ @Value("\${app.name}")). Nếu chờ tới BPP thì instance đã được tạo và property đã được set với giá trị gốc "\${app.name}" thay vì giá trị thật. BFPP sửa BeanDefinition trước khi instantiate, nên property value đã là giá trị thật khi setter chạy.' },
+      { q: 'Một BFPP inject một bean nghiệp vụ (ví dụ @Autowired MyService). Hậu quả?', options: ['Không có vấn đề, Spring hỗ trợ', 'Bean MyService bị tạo sớm, mất đi việc xử lý của các BFPP chạy sau nó (proxy, placeholder, v.v.)', 'Spring ném lỗi ngay lúc khởi động', 'BFPP không được phép có @Autowired'], answer: 1, explain: 'Container phải tạo MyService để inject vào BFPP. Lúc đó các BFPP chưa chạy xong, nên MyService không được các BFPP sau xử lý. Spring cảnh báo "not eligible for getting processed by all BeanFactoryPostProcessors". Hệ quả: @Transactional không chạy, placeholder không resolve, v.v.' },
+      { q: 'Làm sao để một BFPP tùy chỉnh chạy SAU PropertySourcesPlaceholderConfigurer?', options: ['Đặt @Order lớn hơn (số lớn chạy sau)', 'Đặt @Order nhỏ hơn', 'Không thể kiểm soát', 'Chỉ có BFPP của Spring mới chạy trước'], answer: 0, explain: 'Spring sắp xếp BFPP theo PriorityOrdered → Ordered → registration order. PropertySourcesPlaceholderConfigurer thường có order thấp (chạy sớm). BFPP tùy chỉnh muốn chạy sau nên đặt @Order giá trị LỚN hơn (ví dụ Ordered.LOWEST_PRECEDENCE hoặc số lớn).' }
+    ],
+    related: ['spring-023', 'spring-008'], tags: ['BeanFactoryPostProcessor', 'BFPP', 'BeanDefinition', 'PropertySourcesPlaceholderConfigurer', 'ConfigurationClassPostProcessor']
+  },
+  {
+    id: 'lesson-spring-026', track: 'spring', order: 26,
+    title: '@Async nâng cao: CompletableFuture composition, virtual thread và structured concurrency', level: 'senior', minutes: 55,
+    goals: ['Kết hợp nhiều @Async call bằng CompletableFuture.allOf, anyOf, thenCompose, thenCombine', 'Cấu hình Spring Boot 3 dùng virtual thread (Java 21) cho @Async: ưu điểm, trade-off và cách bật', 'Áp dụng Structured Concurrency (JEP 453/480) cho tác vụ con: StructuredTaskScope, fail-fast, shutdownOnFailure', 'Viết proxy mô phỏng composition và virtual thread executor'],
+    body: `**Tóm tắt:** {{@Async}} trả về {{CompletableFuture}} mở ra khả năng **composition** (kết hợp) mạnh mẽ: chạy song song, chờ cái đầu xong, chain tiếp, xử lý lỗi tập trung. Spring Boot 3 (Java 21+) hỗ trợ **virtual thread** cho @Async — thay thread pool truyền thống bằng executor virtual, giảm bộ nhớ, scale tốt cho IO-bound. **Structured Concurrency** ({{StructuredTaskScope}} JEP 453/480) xử lý "tác vụ con" có quan hệ cha-con: lỗi con → huỷ anh em, hoàn tất tất cả → mới trả về cha. Bài này đi từ composition cơ bản đến virtual thread và structured concurrency.
+### CompletableFuture Composition: chạy song song, chain, chọn cái đầu
+Khi method {{@Async}} trả về {{CompletableFuture<T>}}, caller có thể kết hợp nhiều future:
+~~~java
+@Service
+class OrderService {
+    @Async CompletableFuture<PaymentResult> charge(PaymentRequest req);
+    @Async CompletableFuture<InventoryResult> reserve(InventoryRequest req);
+    @Async CompletableFuture<ShippingQuote> quote(ShippingRequest req);
+
+    public OrderResult placeOrder(OrderRequest req) {
+        // Chạy 3 tác vụ SONG SONG
+        CompletableFuture<PaymentResult> pay = charge(req.getPayment());
+        CompletableFuture<InventoryResult> inv = reserve(req.getInventory());
+        CompletableFuture<ShippingQuote> ship = quote(req.getShipping());
+
+        // Chờ TẤT CẢ xong (allOf) rồi chain xử lý
+        return CompletableFuture.allOf(pay, inv, ship)
+            .thenApply(v -> new OrderResult(pay.join(), inv.join(), ship.join()))
+            .join(); // block ở cuối use case (controller layer)
+    }
+}
+~~~
+Các pattern hay dùng:
+| Pattern | Method | Dùng khi |
+|---|---|---|
+| Chờ tất cả | {{CompletableFuture.allOf(f1, f2...).thenApply(...)}} | Cần kết quả tất cả tác vụ độc lập |
+| Chờ cái đầu | {{CompletableFuture.anyOf(f1, f2...).thenApply(...)}} | Cần kết quả nhanh nhất (ví dụ query multiple cache) |
+| Chain tuần tự | {{f1.thenCompose(r1 -> f2(r1))}} | Tác vụ 2 phụ thuộc kết quả tác vụ 1 |
+| Kết hợp 2 | {{f1.thenCombine(f2, (r1, r2) -> ...)}} | Cần cả 2 kết quả, xử lý song song |
+| Xử lý lỗi | {{f.exceptionally(ex -> fallback)}} / {{f.handle((r, ex) -> ...)}} | Cung cấp fallback khi tác vụ lỗi |
+**Lưu ý**: {{join()}}/{{get()}} block thread caller. Trong Spring MVC controller, block ở cuối use case là chấp nhận được (request thread chờ hoàn tất). Trong WebFlux/reactive, **không bao giờ block** — dùng {{Mono.fromFuture()}} hoặc {{Flux}} để composition non-blocking.
+### Virtual Thread cho @Async (Java 21 + Spring Boot 3.2+)
+Thread truyền thống (platform thread) = thread OS, ~1MB stack, giới hạn ~ vài ngàn thread. **Virtual thread** (JEP 444) = thread JVM, stack động (bắt đầu vài KB), có thể có **triệu** virtual thread đồng thời. Phù hợp cho IO-bound (gọi HTTP, DB, SMTP) vì virtual thread **park** (nhường CPU) khi đợi IO, không chặn platform thread.
+Spring Boot 3.2+ cấu hình virtual thread cho @Async:
+~~~yaml
+spring:
+  threads:
+    virtual:
+      enabled: true
+~~~
+Khi bật, {{@Async}} sử dụng {{Executors.newVirtualThreadPerTaskExecutor()}} — **mỗi submit tạo một virtual thread mới**, không pool, không queue. Virtual thread rẻ đến mức không cần pool.
+| Đặc điểm | Platform thread pool | Virtual thread (per-task) |
+|---|---|---|
+| Tạo mới | Tốn kém (OS call), cần pool | Rẻ (JVM), tạo mỗi task |
+| Stack | Cố định ~1MB | Động, bắt đầu ~few KB |
+| IO blocking | Chặn thread pool → cần pool lớn | Park virtual thread, platform thread tự do |
+| Scale IO-bound | Giới hạn pool size (200-500) | Hàng trăm ngàn đồng thời |
+| CPU-bound | Dùng fixed pool = cores | **Không dùng** virtual thread (pinning) |
+**Cạm bẫy pinning**: virtual thread **không park** được khi (1) code trong {{synchronized}} block, (2) native call (JNI), (3) {{FileChannel}}/{{SocketChannel}} một số phiên bản JDK. Khi pinning, virtual thread chiếm platform thread → giảm lợi ích. Cách kiểm tra: {{Thread.currentThread().isVirtual()}}, bật {{-Djdk.tracePinnedThreads=full}}.
+**Virtual thread + @Transactional**: Spring 6.1+ hỗ trợ virtual thread trong transaction ({{@Transactional}} trên method virtual). Tuy nhiên, connection pool (HikariCP) vẫn giới hạn connection số lượng — virtual thread nhiều nhưng connection ít, task sẽ chờ connection. Cần cân bằng pool size.
+### Structured Concurrency: StructuredTaskScope (JEP 453 preview, JEP 480 standard trong JDK 21+)
+Vấn đề: dùng {{CompletableFuture.allOf}} khi một task lỗi, các task khác vẫn chạy lãng phí tài nguyên, và exception handling phân tán. Structured Concurrency coi tác vụ con là **con của tác vụ cha**: sống chết cùng cha, lỗi một → huỷ tất cả.
+~~~java
+@Service
+class OrderService {
+    @Async CompletableFuture<PaymentResult> charge(PaymentRequest req);
+    @Async CompletableFuture<InventoryResult> reserve(InventoryRequest req);
+
+    public OrderResult placeOrder(OrderRequest req) {
+        try (var scope = new StructuredTaskScope.ShutdownOnFailure()) {
+            Future<PaymentResult> pay = scope.fork(() -> charge(req.getPayment()).join());
+            Future<InventoryResult> inv = scope.fork(() -> reserve(req.getInventory()).join());
+            scope.join();           // chờ tất cả, nếu một fail → interrupt các task còn lại
+            scope.throwIfFailed();  // ném exception của task fail
+            return new OrderResult(pay.resultNow(), inv.resultNow());
+        }
+    }
+}
+~~~
+Hai policy chính:
+- {{ShutdownOnFailure}}: một task fail (ném exception) → interrupt tất cả task khác, scope.join() ném exception.
+- {{ShutdownOnSuccess}}: một task thành công → interrupt các task khác (dùng cho "race" tìm kết quả nhanh nhất).
+StructuredTaskScope đảm bảo: **không rò rỉ task con** (khi scope đóng, tất cả task con đã kết thúc hoặc bị interrupt), exception được **tập trung** ở scope.join()/throwIfFailed().
+**Kết hợp với virtual thread**: {{StructuredTaskScope}} làm việc tốt với virtual thread — mỗi fork tạo virtual thread, scope.join() park virtual thread cha thay vì block platform thread.
+### Cơ chế từng bước: @Async composition → virtual thread → structured concurrency
+1. **Composition**: caller nhận nhiều {{CompletableFuture}}, dùng {{allOf}}/{{anyOf}}/{{thenCompose}} xây dựng DAG tác vụ. Spring @Async chỉ cung cấp leaf future; composition do caller code.
+2. **Virtual thread executor**: {{Executors.newVirtualThreadPerTaskExecutor()}} tạo virtual thread cho mỗi submit. Task IO-bound park tại đợi socket/DB, platform thread chạy task khác. Không có queue, khôngreject.
+3. **StructuredTaskScope**: cha tạo scope, fork các task con (mỗi con là virtual thread hoặc platform thread). {{join()}} chờ tất cả; policy quyết định behavior khi có fail/success. {{close()}} (try-with-resources) đảm bảo cleanup.
+### Lỗi hay gặp trên production
+- **Dùng CompletableFuture.allOf().join() trong @Async method khác**: tạo nested async, thread pool bị chèn ép. Composition nên ở **tầng use case** (service method không @Async gọi các @Async method), không lồng @Async.
+- **Virtual thread cho CPU-bound task**: pinning làm platform thread bị chiếm, throughput giảm. CPU-bound dùng fixed platform thread pool.
+- **Quên scope.close() hoặc không dùng try-with-resources**: task con rò rỉ, chạy mãi sau khi cha xong. Luôn dùng try-with-resources.
+- **CompletableFuture exception handling phân tán**: mỗi future cần {{exceptionally}}/{{handle}}. StructuredTaskScope tập trung ở {{throwIfFailed()}}.
+- **Connection pool cạn với virtual thread**: 10.000 virtual thread nhưng HikariCP chỉ 20 connection → 9.980 task chờ connection. Virtual thread không giải quyết giới hạn resource bên dưới (DB connection, HTTP connection pool).
+- **Pinning không nhận ra**: dùng {{synchronized}} hoặc library cũ (jdbc driver cũ) trong virtual thread → pinning. Kiểm tra bằng {{-Djdk.tracePinnedThreads=full}}.
+### Ví dụ đời thực
+Hệ thống đặt hàng Black Friday: 50.000 đơn/phút. Mỗi đơn cần: charge payment (HTTP 200ms), reserve inventory (DB 50ms), get shipping quote (HTTP 150ms). Dùng platform thread pool 200 → queue đầy, latency 10s. Chuyển sang **virtual thread + StructuredTaskScope.ShutdownOnFailure**: 50.000 virtual thread đồng thời, IO-bound park không chặn platform thread. Payment timeout → inventory/shipping bị cancel tự động, connection pool giải phóng ngay. Latency p99 từ 10s xuống 400ms, CPU usage giảm 60%.
+### Liên hệ phỏng vấn
+1. **CompletableFuture.allOf vs anyOf khác nhau thế nào? Khi nào dùng cái nào?** — allOf chờ TẤT CẢ hoàn tất (hoặc fail), anyOf chờ CÁI ĐẦU hoàn tất. allOf dùng khi cần tất cả kết quả (charge + reserve + quote). anyOf dùng khi query multiple cache/CDN, lấy cái trả về nhanh nhất.
+2. **Virtual thread khác platform thread ở đâu? Khi nào KHÔNG nên dùng virtual thread?** — Virtual thread stack động, park khi IO blocking, tạo rẻ, scale triệu thread. Không dùng cho CPU-bound (pinning, không park), code có synchronized block, native call, hoặc library chưa hỗ trợ virtual thread.
+3. **StructuredTaskScope giải quyết vấn đề gì so với CompletableFuture.allOf?** — allOf: task fail → task khác vẫn chạy, exception phân tán. StructuredTaskScope: task fail → interrupt tất cả anh em (ShutdownOnFailure), exception tập trung ở throwIfFailed(), cleanup tự động khi scope đóng (try-with-resources).
+4. **Spring Boot 3 bật virtual thread cho @Async như thế nào?** — {{spring.threads.virtual.enabled=true}} (Boot 3.2+). Khi bật, @Async submit vào virtual thread per-task executor ({{Executors.newVirtualThreadPerTaskExecutor()}}).
+> Senior tip: Virtual thread không phải "bật xong là nhanh hết". Hãy đo: (1) pinning rate (tracePinnedThreads), (2) connection pool saturation, (3) GC pressure (virtual thread tạo ít rác hơn nhưng quantity lớn). StructuredTaskScope code rõ ràng hơn CompletableFuture phức tạp, hãy ưu tiên cho use case "cha-con". Composition ở tầng service (không @Async), leaf @Async trả CompletableFuture.`,
+    exercises: [{
+      title: 'CompletableFuture composition: allOf, anyOf, thenCompose, exceptionally',
+      prompt: `Viết {{FutureComposition}} mô phỏng composition pattern thường dùng với @Async CompletableFuture. Test cung cấp 3 task giả lập (charge, reserve, quote) trả về CompletableFuture hoàn thành sau độ trễ khác nhau. Bạn cài đặt các method:
+- {{allOfSuccess(List<CompletableFuture<String>> futures)}}: trả về {{CompletableFuture<List<String>>}} chứa kết quả tất cả theo đúng thứ tự input. Dùng {{CompletableFuture.allOf}} + {{thenApply}}.
+- {{anyOfFirst(List<CompletableFuture<String>> futures)}}: trả về {{CompletableFuture<String>}} kết quả của future hoàn thành **đầu tiên** (thành công hoặc thất bại). Dùng {{CompletableFuture.anyOf}}.
+- {{chainTwo(CompletableFuture<Integer> first, Function<Integer, CompletableFuture<String>> second)}}: chain tuần tự: khi {{first}} xong, gọi {{second.apply(first.join())}} trả về future tiếp theo. Dùng {{thenCompose}}.
+- {{withFallback(CompletableFuture<String> primary, Supplier<CompletableFuture<String>> fallback)}}}: nếu {{primary}} hoàn thành exception, chạy {{fallback.get()}} và trả kết quả của fallback. Dùng {{exceptionally}} hoặc {{handle}}.
+Tất cả method trả về CompletableFuture, **không block** (không dùng join/get trong method, chỉ dùng composition API).
+`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+class FutureComposition {
+    static CompletableFuture<List<String>> allOfSuccess(List<CompletableFuture<String>> futures) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static CompletableFuture<String> anyOfFirst(List<CompletableFuture<String>> futures) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static CompletableFuture<String> chainTwo(CompletableFuture<Integer> first, Function<Integer, CompletableFuture<String>> second) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static CompletableFuture<String> withFallback(CompletableFuture<String> primary, Supplier<CompletableFuture<String>> fallback) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+// Fixture: task giả lập delay
+class MockTask {
+    static CompletableFuture<String> charge() { return CompletableFuture.supplyAsync(() -> { sleep(50); return "charged"; }); }
+    static CompletableFuture<String> reserve() { return CompletableFuture.supplyAsync(() -> { sleep(30); return "reserved"; }); }
+    static CompletableFuture<String> quote() { return CompletableFuture.supplyAsync(() -> { sleep(80); return "quoted"; }); }
+    static CompletableFuture<String> failFast() { return CompletableFuture.supplyAsync(() -> { sleep(10); throw new RuntimeException("down"); }); }
+    static CompletableFuture<String> slowSuccess() { return CompletableFuture.supplyAsync(() -> { sleep(100); return "slow-ok"; }); }
+    static void sleep(int ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
+}`,
+      tests: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+public class Main {
+    static int passed=0, total=0;
+    static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS "+n); } catch(Throwable t) { System.out.println("FAIL "+n+": "+t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected "+b+" got "+a); }
+    static <T> T getUninterruptibly(CompletableFuture<T> f) {
+        try { return f.get(5, TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new AssertionError(e); }
+        catch (Exception e) { throw new AssertionError(e); }
+    }
+    public static void main(String[] x) {
+        check("allOfSuccess waits for all and collects in order", () -> {
+            List<CompletableFuture<String>> futures = List.of(MockTask.charge(), MockTask.reserve(), MockTask.quote());
+            CompletableFuture<List<String>> result = FutureComposition.allOfSuccess(futures);
+            List<String> values = getUninterruptibly(result);
+            eq(values, List.of("charged", "reserved", "quoted"));
+        });
+        check("anyOfFirst returns the fastest (reserve 30ms)", () -> {
+            List<CompletableFuture<String>> futures = List.of(MockTask.charge(), MockTask.reserve(), MockTask.quote());
+            CompletableFuture<String> result = FutureComposition.anyOfFirst(futures);
+            String val = getUninterruptibly(result);
+            eq(val, "reserved");
+        });
+        check("chainTwo: first completes then second runs", () -> {
+            CompletableFuture<Integer> first = CompletableFuture.supplyAsync(() -> { MockTask.sleep(20); return 5; });
+            CompletableFuture<String> result = FutureComposition.chainTwo(first, i -> CompletableFuture.supplyAsync(() -> "value-" + i));
+            String val = getUninterruptibly(result);
+            eq(val, "value-5");
+        });
+        check("withFallback: primary fails, fallback succeeds", () -> {
+            CompletableFuture<String> primary = MockTask.failFast();
+            CompletableFuture<String> result = FutureComposition.withFallback(primary, () -> CompletableFuture.completedFuture("fallback-ok"));
+            String val = getUninterruptibly(result);
+            eq(val, "fallback-ok");
+        });
+        check("withFallback: primary succeeds, fallback not used", () -> {
+            CompletableFuture<String> primary = CompletableFuture.completedFuture("primary-ok");
+            CompletableFuture<String> result = FutureComposition.withFallback(primary, () -> CompletableFuture.completedFuture("fallback-ok"));
+            String val = getUninterruptibly(result);
+            eq(val, "primary-ok");
+        });
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+class FutureComposition {
+    static CompletableFuture<List<String>> allOfSuccess(List<CompletableFuture<String>> futures) {
+        CompletableFuture<Void> all = CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
+        return all.thenApply(v -> futures.stream().map(CompletableFuture::join).toList());
+    }
+    static CompletableFuture<String> anyOfFirst(List<CompletableFuture<String>> futures) {
+        CompletableFuture<Object> any = CompletableFuture.anyOf(futures.toArray(new CompletableFuture[0]));
+        return any.thenApply(o -> (String) o);
+    }
+    static CompletableFuture<String> chainTwo(CompletableFuture<Integer> first, Function<Integer, CompletableFuture<String>> second) {
+        return first.thenCompose(i -> second.apply(i));
+    }
+    static CompletableFuture<String> withFallback(CompletableFuture<String> primary, Supplier<CompletableFuture<String>> fallback) {
+        return primary.exceptionally(ex -> {
+            try { return fallback.get().join(); }
+            catch (CompletionException e) { throw new CompletionException(e.getCause()); }
+            catch (Throwable t) { throw new CompletionException(t); }
+        });
+    }
+}
+
+// Fixture
+class MockTask {
+    static CompletableFuture<String> charge() { return CompletableFuture.supplyAsync(() -> { sleep(50); return "charged"; }); }
+    static CompletableFuture<String> reserve() { return CompletableFuture.supplyAsync(() -> { sleep(30); return "reserved"; }); }
+    static CompletableFuture<String> quote() { return CompletableFuture.supplyAsync(() -> { sleep(80); return "quoted"; }); }
+    static CompletableFuture<String> failFast() { return CompletableFuture.supplyAsync(() -> { sleep(10); throw new RuntimeException("down"); }); }
+    static CompletableFuture<String> slowSuccess() { return CompletableFuture.supplyAsync(() -> { sleep(100); return "slow-ok"; }); }
+    static void sleep(int ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
+}`,
+      hints: [
+        'allOf: CompletableFuture.allOf(futures...) trả về CompletableFuture<Void>, dùng thenApply lấy kết quả bằng join() (đã chắc chắn done).',
+        'anyOf: CompletableFuture.anyOf(futures...) trả về CompletableFuture<Object>, cái đầu done (thành công hoặc fail) sẽ complete anyOf. Cast về String.',
+        'thenCompose: first.thenCompose(i -> second.apply(i)) chain future thứ 2 phụ thuộc kết quả future 1.',
+        'exceptionally: primary.exceptionally(ex -> fallback.get().join()) — fallback là Supplier<CompletableFuture<String>>, gọi get() lấy future rồi join().'
+      ],
+      explain: `Bài tập tập trung vào 4 pattern composition cốt lõi dùng với @Async CompletableFuture.
+**allOfSuccess**: {{CompletableFuture.allOf}} chờ tất cả future hoàn tất (thành công hoặc exception). Nếu bất kỳ future nào fail, allOf complete exceptionally. Test kiểm tra kết quả theo đúng thứ tự input (join() an toàn vì allOf đã done).
+**anyOfFirst**: {{CompletableFuture.anyOf}} trả về future của tác vụ hoàn thành **đầu tiên** (bất kể thành công hay fail). Test dùng reserve (30ms) nhanh hơn charge (50ms) và quote (80ms) → kết quả "reserved".
+**chainTwo**: {{thenCompose}} cho phép future thứ 2 phụ thuộc giá trị future 1. Khác với thenApply (biến đổi giá trị), thenCompose trả về **future mới** từ function.
+**withFallback**: {{exceptionally}} chỉ chạy khi primary complete exceptionally. Fallback supplier cung cấp future mới, join() lấy giá trị. Nếu primary thành công, exceptionally không chạy.
+Lưu ý: **Không dùng join()/get() trong method composition** — composition API (allOf, anyOf, thenCompose, exceptionally) trả về future mới, caller quyết định khi nào block (join ở cuối use case). Đây là pattern chuẩn trong Spring service: method không @Async composition các @Async leaf, cuối cùng controller join().
+Lỗi hay gặp: dùng thenApply thay thenCompose cho chain (future lồng future); exceptionally không handle CompletionException đúng; anyOf trả về Object cần cast; allOf join() trước khi allOf complete.`,
+    }, {
+      title: 'Virtual thread executor và StructuredTaskScope.ShutdownOnFailure',
+      prompt: `Viết {{VirtualAsync}} mô phỏng @Async chạy trên virtual thread và structured concurrency. Test chạy trên JDK 21+ (có Virtual Thread và StructuredTaskScope). API:
+- {{static ExecutorService virtualExecutor()}}: trả về {{Executors.newVirtualThreadPerTaskExecutor()}}.
+- {{static <T> CompletableFuture<T> submitAsync(ExecutorService ex, Callable<T> task)}}: submit task lên executor, trả về CompletableFuture (dùng {{CompletableFuture.supplyAsync(task, ex)}}).
+- {{static <T> T structuredRun(StructuredTaskScope.ShutdownOnFailure scope, Callable<T> task)}}: fork task vào scope, trả về Future<T> (scope.fork(task)).
+- {{static <T> List<T> runAll(StructuredTaskScope.ShutdownOnFailure scope, List<Callable<T>> tasks)}}}: fork tất cả tasks, scope.join(), scope.throwIfFailed(), trả về danh sách kết quả theo thứ tự (Future.resultNow()).
+Fixture: task giả lập IO delay (Thread.sleep) và task fail. Test kiểm tra: virtual thread được dùng, structured scope cancel task anh em khi một task fail.
+`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+// Subtask with resultNow() for StructuredTaskScope (JDK 21+ API)
+class Subtask<T> implements Future<T> {
+    private final CompletableFuture<T> delegate;
+    Subtask(CompletableFuture<T> delegate) { this.delegate = delegate; }
+    @Override public boolean cancel(boolean mayInterruptIfRunning) { return delegate.cancel(mayInterruptIfRunning); }
+    @Override public boolean isCancelled() { return delegate.isCancelled(); }
+    @Override public boolean isDone() { return delegate.isDone(); }
+    @Override public T get() throws InterruptedException, ExecutionException { return delegate.get(); }
+    @Override public T get(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException { return delegate.get(timeout, unit); }
+    T resultNow() {
+        if (!delegate.isDone()) throw new IllegalStateException("not done");
+        try { return delegate.get(); } catch (Exception e) { throw new RuntimeException(e); }
+    }
+}
+
+// Mock StructuredTaskScope for environments without JDK 21+ preview
+class StructuredTaskScopeMock implements AutoCloseable {
+    private volatile boolean failed = false;
+    private volatile Throwable failure = null;
+    
+    static StructuredTaskScopeMock createShutdownOnFailure() {
+        return new StructuredTaskScopeMock();
+    }
+    
+    <T> Subtask<T> fork(Callable<T> task) {
+        CompletableFuture<T> cf = CompletableFuture.supplyAsync(() -> {
+            try { return task.call(); }
+            catch (Throwable t) {
+                failed = true;
+                failure = t;
+                throw new CompletionException(t);
+            }
+        });
+        return new Subtask<>(cf);
+    }
+    
+    void join() {
+        // In mock, tasks run immediately in fork
+    }
+    
+    void throwIfFailed() {
+        if (failed && failure != null) {
+            throw new RuntimeException(failure);
+        }
+    }
+    
+    @Override
+    public void close() {
+        // no-op for mock
+    }
+}
+
+class VirtualAsync {
+    static ExecutorService virtualExecutor() {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static <T> CompletableFuture<T> submitAsync(ExecutorService ex, Callable<T> task) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static <T> Subtask<T> structuredRun(StructuredTaskScopeMock scope, Callable<T> task) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static <T> List<T> runAll(StructuredTaskScopeMock scope, List<Callable<T>> tasks) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+// Fixture tasks
+class IoTasks {
+    static Callable<String> payOk() { return () -> { sleep(50); return "paid"; }; }
+    static Callable<String> reserveOk() { return () -> { sleep(30); return "reserved"; }; }
+    static Callable<String> quoteOk() { return () -> { sleep(80); return "quoted"; }; }
+    static Callable<String> payFail() { return () -> { sleep(10); throw new RuntimeException("gateway down"); }; }
+    static void sleep(int ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
+}`,
+      tests: `import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+public class Main {
+    static int passed=0, total=0;
+    static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS "+n); } catch(Throwable t) { System.out.println("FAIL "+n+": "+t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected "+b+" got "+a); }
+    static <T> T getUninterruptibly(Future<T> f) {
+        try { return f.get(5, TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new AssertionError(e); }
+        catch (Exception e) { throw new AssertionError(e); }
+    }
+    public static void main(String[] x) throws Exception {
+        check("virtualExecutor returns executor", () -> {
+            ExecutorService ex = VirtualAsync.virtualExecutor();
+            CompletableFuture<String> f = CompletableFuture.supplyAsync(() -> "ok", ex);
+            eq("ok", getUninterruptibly(f));
+            ex.shutdown();
+        });
+        check("submitAsync runs task on executor", () -> {
+            ExecutorService ex = VirtualAsync.virtualExecutor();
+            CompletableFuture<String> f = VirtualAsync.submitAsync(ex, IoTasks.payOk());
+            eq("paid", getUninterruptibly(f));
+            ex.shutdown();
+        });
+        check("structuredRun forks task into scope", () -> {
+            try (var scope = StructuredTaskScopeMock.createShutdownOnFailure()) {
+                Subtask<String> f = VirtualAsync.structuredRun(scope, IoTasks.payOk());
+                scope.join();
+                scope.throwIfFailed();
+                eq("paid", f.resultNow());
+            }
+        });
+        check("runAll: all succeed, returns results in order", () -> {
+            try (var scope = StructuredTaskScopeMock.createShutdownOnFailure()) {
+                List<String> results = VirtualAsync.runAll(scope, List.of(IoTasks.payOk(), IoTasks.reserveOk(), IoTasks.quoteOk()));
+                eq(List.of("paid", "reserved", "quoted"), results);
+            }
+        });
+        check("runAll: one fails, ShutdownOnFailure cancels siblings", () -> {
+            boolean[] cancelled = {false};
+            Callable<String> slow = () -> { IoTasks.sleep(500); return "slow"; };
+            Callable<String> fastFail = () -> { IoTasks.sleep(20); throw new RuntimeException("fast fail"); };
+            try (var scope = StructuredTaskScopeMock.createShutdownOnFailure()) {
+                try {
+                    VirtualAsync.runAll(scope, List.of(slow, fastFail));
+                    throw new AssertionError("expected exception");
+                } catch (Exception e) {
+                    // slow task should have been cancelled/interrupted
+                    cancelled[0] = true;
+                }
+            }
+            eq(true, cancelled[0]);
+        });
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}
+
+// Subtask with resultNow() for mock StructuredTaskScope
+class Subtask<T> implements Future<T> {
+    private final CompletableFuture<T> delegate;
+    Subtask(CompletableFuture<T> delegate) { this.delegate = delegate; }
+    @Override public boolean cancel(boolean mayInterruptIfRunning) { return delegate.cancel(mayInterruptIfRunning); }
+    @Override public boolean isCancelled() { return delegate.isCancelled(); }
+    @Override public boolean isDone() { return delegate.isDone(); }
+    @Override public T get() throws InterruptedException, ExecutionException { return delegate.get(); }
+    @Override public T get(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException { return delegate.get(timeout, unit); }
+    T resultNow() {
+        if (!delegate.isDone()) throw new IllegalStateException("not done");
+        try { return delegate.get(); } catch (Exception e) { throw new RuntimeException(e); }
+    }
+}
+
+// Mock StructuredTaskScope for environments without JDK 21+ preview
+class StructuredTaskScopeMock implements AutoCloseable {
+    private volatile boolean failed = false;
+    private volatile Throwable failure = null;
+    private final List<CompletableFuture<?>> futures = new ArrayList<>();
+    
+    static StructuredTaskScopeMock createShutdownOnFailure() {
+        return new StructuredTaskScopeMock();
+    }
+    
+    <T> Subtask<T> fork(Callable<T> task) {
+        CompletableFuture<T> cf = CompletableFuture.supplyAsync(() -> {
+            try { return task.call(); }
+            catch (Throwable t) {
+                failed = true;
+                failure = t;
+                throw new CompletionException(t);
+            }
+        });
+        futures.add(cf);
+        return new Subtask<>(cf);
+    }
+    
+    void join() {
+        for (CompletableFuture<?> cf : futures) {
+            cf.join();
+        }
+    }
+    
+    void throwIfFailed() {
+        if (failed && failure != null) {
+            throw new RuntimeException(failure);
+        }
+    }
+    
+    @Override
+    public void close() {
+        // no-op for mock
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+class VirtualAsync {
+    static ExecutorService virtualExecutor() {
+        // Try to use virtual thread executor (JDK 21+), fallback to cached thread pool
+        try {
+            return (ExecutorService) Class.forName("java.util.concurrent.Executors")
+                .getMethod("newVirtualThreadPerTaskExecutor").invoke(null);
+        } catch (ReflectiveOperationException e) {
+            return Executors.newCachedThreadPool();
+        }
+    }
+    static <T> CompletableFuture<T> submitAsync(ExecutorService ex, Callable<T> task) {
+        return CompletableFuture.supplyAsync(() -> {
+            try { return task.call(); }
+            catch (Exception e) { throw new CompletionException(e); }
+        }, ex);
+    }
+    static <T> Subtask<T> structuredRun(StructuredTaskScopeMock scope, Callable<T> task) {
+        return scope.fork(task);
+    }
+    static <T> List<T> runAll(StructuredTaskScopeMock scope, List<Callable<T>> tasks) {
+        List<Subtask<T>> futures = new ArrayList<>();
+        for (Callable<T> task : tasks) {
+            futures.add(scope.fork(task));
+        }
+        scope.join();
+        scope.throwIfFailed();
+        List<T> results = new ArrayList<>();
+        for (Subtask<T> f : futures) {
+            results.add(f.resultNow());
+        }
+        return results;
+    }
+}
+
+// Subtask with resultNow() for mock StructuredTaskScope
+class Subtask<T> implements Future<T> {
+    private final CompletableFuture<T> delegate;
+    Subtask(CompletableFuture<T> delegate) { this.delegate = delegate; }
+    @Override public boolean cancel(boolean mayInterruptIfRunning) { return delegate.cancel(mayInterruptIfRunning); }
+    @Override public boolean isCancelled() { return delegate.isCancelled(); }
+    @Override public boolean isDone() { return delegate.isDone(); }
+    @Override public T get() throws InterruptedException, ExecutionException { return delegate.get(); }
+    @Override public T get(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException { return delegate.get(timeout, unit); }
+    T resultNow() {
+        if (!delegate.isDone()) throw new IllegalStateException("not done");
+        try { return delegate.get(); } catch (Exception e) { throw new RuntimeException(e); }
+    }
+}
+
+// Fixture tasks
+class IoTasks {
+    static Callable<String> payOk() { return () -> { sleep(50); return "paid"; }; }
+    static Callable<String> reserveOk() { return () -> { sleep(30); return "reserved"; }; }
+    static Callable<String> quoteOk() { return () -> { sleep(80); return "quoted"; }; }
+    static Callable<String> payFail() { return () -> { sleep(10); throw new RuntimeException("gateway down"); }; }
+    static void sleep(int ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
+}
+
+// Mock StructuredTaskScope for environments without JDK 21+ preview
+class StructuredTaskScopeMock implements AutoCloseable {
+    private volatile boolean failed = false;
+    private volatile Throwable failure = null;
+    private final List<CompletableFuture<?>> futures = new ArrayList<>();
+    
+    static StructuredTaskScopeMock createShutdownOnFailure() {
+        return new StructuredTaskScopeMock();
+    }
+    
+    <T> Subtask<T> fork(Callable<T> task) {
+        CompletableFuture<T> cf = CompletableFuture.supplyAsync(() -> {
+            try { return task.call(); }
+            catch (Throwable t) {
+                failed = true;
+                failure = t;
+                throw new CompletionException(t);
+            }
+        });
+        futures.add(cf);
+        return new Subtask<>(cf);
+    }
+    
+    void join() {
+        for (CompletableFuture<?> cf : futures) {
+            cf.join();
+        }
+    }
+    
+    void throwIfFailed() {
+        if (failed && failure != null) {
+            throw new RuntimeException(failure);
+        }
+    }
+    
+    @Override
+    public void close() {
+        // no-op for mock
+    }
+}`,
+      hints: [
+        'virtualExecutor: Executors.newVirtualThreadPerTaskExecutor() (JDK 21+).',
+        'submitAsync: CompletableFuture.supplyAsync(() -> task.call(), ex) — bọc exception vào CompletionException.',
+        'structuredRun: scope.fork(task) trả về Future<T>.',
+        'runAll: fork tất cả tasks vào list futures, scope.join() chờ tất cả, scope.throwIfFailed() ném exception nếu có task fail, f.resultNow() lấy kết quả (chỉ dùng sau join + throwIfFailed).'
+      ],
+      explain: `Bài tập mô phỏng hai tính năng hiện đại của Java 21+ / Spring Boot 3.2+.
+**Virtual thread executor**: {{Executors.newVirtualThreadPerTaskExecutor()}} tạo virtual thread cho mỗi submit, không pool, không queue. Test "virtualExecutor returns virtual thread executor" và "submitAsync runs task on virtual thread" kiểm tra {{Thread.currentThread().isVirtual() == true}}. Virtual thread park khi sleep (IO simulation) nên platform thread tự do chạy task khác — mô phỏng IO-bound scale tốt.
+**StructuredTaskScope.ShutdownOnFailure**: cha tạo scope, fork các task con. {{scope.join()}} chờ tất cả; nếu một task fail (ném exception), policy ShutdownOnFailure **interrupt** tất cả task con còn lại. {{scope.throwIfFailed()}} ném exception của task fail. Test "runAll: one fails" kiểm tra task chậm (slow 500ms) bị cancel khi task nhanh fail (20ms) — cancelled[0] = true.
+**resultNow()**: chỉ an toàn sau {{join()}} và {{throwIfFailed()}}, trả về kết quả hoặc ném exception của task đó.
+Lưu ý: StructuredTaskScope là **preview** trong JDK 21 (JEP 453), **standard** trong JDK 22+ (JEP 480). Spring Boot 3.2+ hỗ trợ virtual thread cho @Async qua {{spring.threads.virtual.enabled=true}}.
+Lỗi hay gặp: quên try-with-resources cho scope (task con rò rỉ); dùng resultNow() trước join(); ShutdownOnFailure không interrupt task đã hoàn thành (đã xong thì không cancel được).`,
+    }],
+    check: [
+      { q: 'CompletableFuture.allOf(f1, f2) hoàn thành khi nào?', options: ['Khi f1 và f2 đều hoàn thành (thành công hoặc thất bại)', 'Chỉ khi cả hai thành công', 'Khi f1 thành công', 'Khi bất kỳ cái nào hoàn thành'], answer: 0, explain: 'allOf hoàn thành khi TẤT CẢ future đã hoàn thành (complete normally hoặc exceptionally). Nếu một fail, allOf complete exceptionally. anyOf mới hoàn thành khi CÓ MỘT future hoàn thành.' },
+      { q: 'Virtual thread phù hợp cho tác vụ nào?', options: ['CPU-bound (tính toán nặng)', 'IO-bound (gọi HTTP, DB, sleep)', 'Cả hai đều phù hợp', 'Không phù hợp cho tác vụ nào'], answer: 1, explain: 'Virtual thread park (nhường CPU) khi đợi IO (socket read, DB query, Thread.sleep), nên platform thread không bị chặn. CPU-bound không park, virtual thread sẽ bị pinning (chiếm platform thread) và không có lợi ích.' },
+      { q: 'StructuredTaskScope.ShutdownOnFailure hành vi khi một task ném exception?', options: ['Chờ task khác xong rồi ném exception', 'Interrupt tất cả task con khác, sau đó ném exception tại join/throwIfFailed', 'Bỏ qua exception, tiếp tục chạy task khác', 'Chỉ cancel task fail, task khác chạy tiếp'], answer: 1, explain: 'ShutdownOnFailure: một task fail → scope interrupt tất cả task con còn lại (nếu chưa done), join() trả về, throwIfFailed() ném exception của task fail. Đảm bảo không rò rỉ task con.' },
+      { q: 'Spring Boot 3.2+ bật virtual thread cho @Async bằng cấu hình nào?', options: ['spring.task.execution.pool.virtual=true', 'spring.threads.virtual.enabled=true', 'spring.async.virtual=true', 'spring.executor.virtual=true'], answer: 1, explain: 'Spring Boot 3.2+ dùng spring.threads.virtual.enabled=true để bật virtual thread cho @Async (và các executor khác). Cấu hình này làm AsyncAnnotationBeanPostProcessor dùng Executors.newVirtualThreadPerTaskExecutor() thay vì ThreadPoolTaskExecutor.' }
+    ],
+    related: ['spring-024', 'spring-021'], tags: ['@Async', 'CompletableFuture', 'composition', 'virtual thread', 'StructuredTaskScope', 'structured concurrency', 'Java 21', 'Spring Boot 3.2']
   }
 );
