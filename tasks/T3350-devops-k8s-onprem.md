@@ -1,6 +1,6 @@
 # T3350 — DevOps: 8 câu Kubernetes tự dựng (on-prem)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-devops.js`
 
@@ -29,3 +29,7 @@ Grep q-devops.js (`etcd`, `kubeadm`, `CNI`) trước để không trùng; nếu 
 ## Nghiệm thu
 `node --check js/data/q-devops.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → `OK — không có lỗi.` KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
+
+## Notes
+Added devops-257..devops-264 (8 questions) covering kubeadm HA, upgrade, etcd backup/restore, cert renewal, CNI, storage, MetalLB/ingress/CoreDNS, CIS hardening.
+Reviewed-by: kilo (T3350R)

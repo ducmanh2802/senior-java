@@ -23096,5 +23096,656 @@ Config drift xảy ra vì env var chốt lúc Pod start còn file mount thì kub
       'Promote config qua 4 môi trường mà không lộ secret: dùng Kustomize overlay, Helm values hay ESO per env, trade-off?'
     ],
     tags: ['Kubernetes', 'ConfigMap', 'Secret', 'Immutable', 'Config drift', 'Spring Boot', 'configtree', 'GitOps']
+  },
+  {
+    id: 'devops-249',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Bạn sẽ dựng một Kubernetes cluster High Availability (HA) trên bare-metal bằng kubeadm như thế nào? Phân biệt mô hình stacked etcd và external etcd, và tại sao cần Load Balancer cho API server?',
+    a: `**Tóm tắt:** Để cluster không "chết" khi một node điều khiển (master) hỏng, ta cần chạy ít nhất 3 master (Control Plane). Dùng {{kubeadm init --control-plane-endpoint}} trỏ tới một Load Balancer (LB) đứng trước các master. Có hai mô hình chính: **Stacked etcd** (dễ dựng, etcd chạy dưới dạng Static Pod trên master) và **External etcd** (tách etcd ra cụm riêng, bền bỉ hơn).
+
+### Hiểu nhanh
+Hãy tưởng tượng cluster K8s là một công ty. Master là ban giám đốc. Nếu chỉ có 1 giám đốc, ông ấy ốm thì công ty ngừng hoạt động. HA là thuê 3 giám đốc (3 master). API Server là cái điện thoại để nhân viên (worker node) gọi lên xin chỉ đạo. Nếu nhân viên chỉ biết số của 1 ông giám đốc thì khi ông ấy tắt máy, nhân viên sẽ bơ vơ. Load Balancer giống như một tổng đài viên đứng giữa: nhân viên chỉ cần gọi vào số tổng đài, tổng đài sẽ tự động nối máy tới vị giám đốc nào đang rảnh và đang thức.
+
+### Thuật ngữ
+- **kubeadm**: Công cụ chuẩn để cài đặt cluster K8s "đúng điệu" (thay vì các bản đóng gói sẵn), giúp bạn nắm quyền kiểm soát mọi cấu hình.
+- **HA (High Availability)**: Tính sẵn sàng cao, đảm bảo hệ thống vẫn chạy ổn định dù có một vài thành phần bị hỏng.
+- **etcd**: "Bộ não" của K8s, là một cơ sở dữ liệu dạng key-value lưu mọi trạng thái của cluster. Mất etcd là mất sạch cluster.
+- **API Server**: Cổng giao tiếp duy nhất của K8s. Mọi lệnh {{kubectl}} hay các worker node đều phải gọi về đây.
+- **Stacked etcd**: Mô hình etcd chạy chung trên các node master. Tiết kiệm máy nhưng rủi ro "mất cả chì lẫn chài" nếu node master hỏng.
+- **External etcd**: Mô hình tách etcd sang các máy chủ riêng. An toàn và chuyên nghiệp hơn, thường dùng cho các hệ thống cực lớn.
+
+### Tại sao cần Load Balancer?
+Trong mô hình HA, ta có nhiều API Server. Nếu bạn cấu hình worker trỏ trực tiếp vào IP của master 1, khi master 1 chết, worker sẽ không thể kết nối tới cluster nữa dù master 2 và 3 vẫn sống nhăn răng. Load Balancer cung cấp một địa chỉ IP ảo (VIP) duy nhất. Mọi thành phần trong cluster (worker, scheduler, controller-manager) đều trỏ vào VIP này. LB sẽ có nhiệm vụ kiểm tra sức khỏe (health check): nếu master 1 chết, nó sẽ tự động đẩy traffic sang master 2 hoặc 3.
+
+### Stacked vs External etcd
+| Tiêu chí | Stacked etcd | External etcd |
+|---|---|---|
+| Cấu trúc | etcd chạy dưới dạng Static Pod trên từng master | etcd chạy trên cụm máy chủ riêng biệt |
+| Tài nguyên | Tiết kiệm (tận dụng chung CPU/RAM với master) | Tốn kém (cần thêm ít nhất 3 máy cho etcd) |
+| Độ phức tạp | Thấp, {{kubeadm}} tự lo liệu phần lớn | Cao, phải tự dựng cụm etcd trước khi dựng K8s |
+| Khả năng chịu lỗi | Vừa (mất 1 node master là mất luôn 1 bản sao etcd) | Cao nhất (tách biệt hoàn toàn rủi ro) |
+
+### Ví dụ quy trình dựng (Stacked etcd)
+1. Chuẩn bị 3 máy master, cài HAProxy và Keepalived trên đó để tạo VIP {{192.168.1.100}}.
+2. Trên Master 1: {{kubeadm init --control-plane-endpoint "192.168.1.100:6443" --upload-certs}}. Lệnh này sẽ khởi tạo master đầu tiên và đẩy cert lên cluster để các master sau có thể tải về.
+3. Trên Master 2 & 3: Chạy lệnh {{kubeadm join}} với flag {{--control-plane}} và cert key được cấp từ node 1.
+4. Trên các Worker: Chạy lệnh {{kubeadm join}} như bình thường (không có flag control-plane).
+5. Kiểm tra: {{kubectl get nodes}} sẽ thấy 3 master đều ở trạng thái Ready.
+
+### Lỗi hay gặp
+- **Lệch giờ (NTP)**: etcd sử dụng thuật toán bầu chọn leader, nếu giờ của 3 máy lệch nhau quá nhiều, chúng sẽ không thể đồng thuận và cụm etcd sẽ bị hỏng.
+- **Firewall**: Quên không mở cổng 2379, 2380 cho etcd giao tiếp nội bộ hoặc cổng 6443 cho API Server.
+- **LB chưa sẵn sàng**: Nếu VIP chưa chạy mà bạn đã init master, các bước sau sẽ thất bại vì không thể kết nối tới endpoint chung.
+
+### Trả lời mẫu khi phỏng vấn
+"Để dựng cluster HA on-prem, em ưu tiên dùng kubeadm vì nó là công cụ chuẩn và linh hoạt. Đầu tiên em sẽ dựng một cụm Load Balancer (thường là HAProxy kết hợp Keepalived) để tạo một địa chỉ IP ảo (VIP) duy nhất cho API Server. Khi chạy lệnh {{kubeadm init}} trên master đầu tiên, em sử dụng flag {{--control-plane-endpoint}} trỏ về VIP đó. Về phần lưu trữ dữ liệu, em chọn mô hình Stacked etcd cho các dự án vừa và nhỏ để tiết kiệm tài nguyên, hoặc External etcd cho các hệ thống ngân hàng cần độ bền cao nhất. Điểm mấu chốt là phải đảm bảo số lượng node control plane luôn là số lẻ (3 hoặc 5) để etcd đạt được quorum và luôn có một node leader duy nhất."
+
+> Senior tip: Trong môi trường bare-metal, nếu không có Load Balancer vật lý (như F5), hãy dùng bộ đôi HAProxy + Keepalived. Đừng bao giờ chỉ trỏ worker vào IP của một master duy nhất, vì như vậy bạn đã tự tạo ra một 'Single Point of Failure' cho cả hệ thống HA của mình.`,
+    follow: [
+      'Làm sao để thêm một master node mới vào cluster sau khi certificate key đã hết hạn?',
+      'Tại sao etcd lại cần số node lẻ (3, 5, 7) mà không dùng số chẵn?',
+      'Trong mô hình Stacked, nếu 2 trên 3 master bị hỏng, cluster còn hoạt động được không?'
+    ],
+    tags: ['Kubernetes', 'kubeadm', 'High Availability', 'etcd', 'Load Balancer']
+  },  {
+    id: 'devops-250',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Hãy trình bày quy trình upgrade một cluster Kubernetes tự dựng (kubeadm) từ v1.30 lên v1.31. Thứ tự thực hiện giữa các thành phần là gì và làm sao để ứng dụng không bị gián đoạn?',
+    a: `**Tóm tắt:** Upgrade K8s phải đi từng bước minor version (ví dụ 1.30 -> 1.31), không được nhảy cóc. Thứ tự chuẩn là: Nâng cấp {{kubeadm}} trên Master 1 -> Chạy {{kubeadm upgrade apply}} -> Nâng cấp kubelet/kubectl trên Master 1 -> Lặp lại cho các Master khác -> Nâng cấp Worker node (kết hợp với lệnh drain và uncordon).
+
+### Hiểu nhanh
+Upgrade K8s giống như việc sửa chữa một con tàu đang chạy giữa biển. Bạn không thể bắt tất cả hành khách (ứng dụng) nhảy xuống biển để sửa tàu. Thay vào đó, bạn sửa từng khoang một. Đầu tiên là sửa buồng lái (Master), sau đó mới tới các khoang hành khách (Worker). Để hành khách không bị ảnh hưởng, bạn chuyển họ sang các khoang an toàn trước khi bắt đầu sửa khoang của họ (đây chính là lệnh drain).
+
+### Thuật ngữ
+- **Version Skew Policy**: Quy tắc cho phép các thành phần trong cluster lệch phiên bản với nhau. Ví dụ: Kubelet có thể cũ hơn API Server tối đa 2 bản, nhưng không bao giờ được mới hơn.
+- **kubeadm upgrade plan**: Lệnh kiểm tra xem cluster hiện tại có đủ điều kiện để lên version mới không và liệt kê các thay đổi.
+- **drain**: Lệnh "đuổi" các Pod ra khỏi node một cách lịch sự, đảm bảo chúng được khởi động lại ở node khác trước khi node này bị tắt để bảo trì.
+- **uncordon**: Lệnh cho phép node nhận Pod trở lại sau khi đã nâng cấp xong.
+- **PDB (Pod Disruption Budget)**: Một chính sách quy định số lượng Pod tối thiểu phải luôn "sống" trong lúc bảo trì. Đây là "bùa hộ mệnh" để tránh làm sập app khi nâng cấp.
+
+### Quy trình chi tiết
+1. **Chuẩn bị**: Sao lưu etcd (snapshot) để có đường lùi nếu gặp lỗi nghiêm trọng.
+2. **Upgrade Master đầu tiên**:
+   - Cài đặt {{kubeadm}} bản 1.31.0: {{apt-get upgrade kubeadm=1.31.0}}.
+   - Chạy lệnh: {{kubeadm upgrade apply v1.31.0}}. Lệnh này sẽ nâng cấp các Static Pod (API Server, Controller Manager, Scheduler).
+   - Nâng cấp kubelet và kubectl trên chính master đó rồi restart dịch vụ.
+3. **Upgrade các Master còn lại**:
+   - Cài {{kubeadm}} mới, rồi chạy {{kubeadm upgrade node}} thay vì {{apply}}.
+4. **Upgrade Worker node**: Thực hiện lần lượt trên từng node để đảm bảo dung lượng:
+   - {{kubectl drain <node-name> --ignore-daemonsets}}.
+   - Nâng cấp kubeadm, kubelet, kubectl trên máy đó.
+   - Chạy lệnh {{kubeadm upgrade node}}.
+   - {{kubectl uncordon <node-name>}}.
+
+### Ví dụ đời thực
+Triệu chứng: Một team DevOps tiến hành upgrade cluster on-prem nhưng quên cấu hình PDB cho dịch vụ thanh toán (chỉ chạy 2 replica). Khi chạy lệnh {{drain}} trên node đầu tiên, K8s đuổi 1 Pod đi. Ngay lúc đó, node thứ hai (đang chứa Pod còn lại) gặp sự cố mạng tạm thời. Kết quả là toàn bộ dịch vụ thanh toán bị sập trong 3 phút cho đến khi Pod mới ở node khác kịp Ready.
+Bài học: Trước khi nâng cấp, luôn đặt PDB {{minAvailable: 1}} cho các service quan trọng. Khi đó, lệnh {{drain}} sẽ thông minh hơn: nó sẽ chờ cho đến khi có đủ số Pod Ready ở các node khác mới cho phép tắt Pod ở node đang bảo trì.
+
+### Trả lời mẫu khi phỏng vấn
+"Quy trình upgrade K8s cần được thực hiện cực kỳ cẩn thận và đi từng bước minor version. Đầu tiên em sẽ nâng cấp kubeadm trên master đầu tiên và chạy {{kubeadm upgrade apply}} để cập nhật các thành phần control plane. Sau đó em lần lượt cập nhật các master khác và cuối cùng là các worker node. Để đảm bảo không làm gián đoạn ứng dụng của khách hàng, em sử dụng chiến lược 'Rolling Upgrade' cho worker: dùng {{kubectl drain}} để di tản Pod an toàn, kết hợp với Pod Disruption Budget (PDB) để đảm bảo luôn có ít nhất một lượng Pod tối thiểu đang hoạt động. Một lưu ý kỹ thuật là luôn phải tuân thủ 'Version Skew Policy', không bao giờ để kubelet có phiên bản mới hơn API Server."
+
+> Senior tip: Sau khi upgrade kubelet, hãy nhớ khởi động lại dịch vụ ({{systemctl restart kubelet}}). Nhiều bạn chỉ chạy lệnh upgrade của kubeadm mà quên bước này, dẫn đến việc cluster báo version mới nhưng thực tế tiến trình cũ vẫn đang chạy.`,
+    follow: [
+      'Tại sao không nên upgrade nhảy vọt từ v1.28 lên v1.31?',
+      'Lệnh drain sẽ làm gì với các Pod thuộc DaemonSet?',
+      'Nếu kubeadm upgrade apply thất bại ở giữa chừng, bạn sẽ làm gì?'
+    ],
+    tags: ['Kubernetes', 'Upgrade', 'kubeadm', 'PDB', 'Zero Downtime']
+  },  {
+    id: 'devops-251',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Bạn thực hiện backup và restore etcd cho cluster Kubernetes tự dựng như thế nào? Trong trường hợp mất quorum (ví dụ 2/3 node etcd chết), bạn xử lý ra sao để cứu cluster?',
+    a: `**Tóm tắt:** Backup etcd dùng lệnh {{etcdctl snapshot save}} kèm theo các chứng chỉ (cert/key) để xác thực. Restore là quá trình tái tạo lại thư mục dữ liệu (data-dir) từ file snapshot. Khi mất quorum (không còn đủ đa số node sống), ta phải chọn một node làm "gốc", restore snapshot vào đó và khởi tạo lại một cụm etcd mới hoàn toàn từ đầu.
+
+### Hiểu nhanh
+etcd giống như cái "két sắt" lưu giữ toàn bộ sổ đỏ và giấy tờ của cluster K8s. Nếu mất két sắt này, bạn vẫn còn các máy chủ (node) nhưng bạn không biết Pod nào thuộc về ai, config ra sao. Backup etcd là chụp ảnh lại toàn bộ nội dung trong két. Mất quorum giống như việc các cổ đông trong công ty không thể thống nhất được ý kiến vì quá nhiều người vắng mặt. Lúc này, ta phải chỉ định một "người tạm quyền" dựa trên bản sao lưu gần nhất để điều hành lại từ đầu.
+
+### Thuật ngữ
+- **Quorum**: Số lượng node tối thiểu phải hoạt động để cụm etcd được coi là "sống". Công thức: {{Quorum = (Tổng số node / 2) + 1}}. Với cụm 3 node, quorum là 2.
+- **Snapshot**: Một file chứa toàn bộ dữ liệu của etcd tại một thời điểm nhất định.
+- **ETCDCTL_API=3**: Biến môi trường quan trọng, vì K8s sử dụng phiên bản API v3 của etcd để lưu trữ dữ liệu.
+- **Static Pod**: Cách K8s chạy etcd trên các master node. File cấu hình nằm ở {{/etc/kubernetes/manifests/etcd.yaml}}.
+
+### Quy trình Backup
+Để backup, bạn cần trỏ tới các file certificate của etcd (thường nằm trong {{/etc/kubernetes/pki/etcd}}):
+~~~bash
+export ETCDCTL_API=3
+etcdctl --endpoints=https://127.0.0.1:2379 \
+  --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+  --cert=/etc/kubernetes/pki/etcd/server.crt \
+  --key=/etc/kubernetes/pki/etcd/server.key \
+  snapshot save /tmp/etcd-backup.db
+~~~
+Sau khi có file {{.db}}, hãy chuyển nó ra khỏi server master (đẩy lên S3, NAS hoặc một máy backup riêng).
+
+### Xử lý khi mất Quorum (Thảm họa)
+Giả sử bạn có 3 master, nhưng 2 máy bị cháy ổ cứng đồng thời. Cụm etcd sẽ ngừng hoạt động, API Server sẽ báo lỗi 500.
+1. **Dừng etcd**: Trên các node còn lại, di chuyển file {{etcd.yaml}} ra khỏi thư mục manifests để K8s ngừng restart etcd.
+2. **Restore**: Dùng file backup gần nhất để restore vào một thư mục mới:
+   ~~~bash
+   etcdctl snapshot restore /tmp/etcd-backup.db \
+     --data-dir=/var/lib/etcd-new \
+     --initial-cluster=master1=https://<IP_MASTER1>:2380 \
+     --initial-cluster-token=etcd-cluster-1 \
+     --initial-advertise-peer-urls=https://<IP_MASTER1>:2380 \
+     --name=master1
+   ~~~
+3. **Cập nhật cấu hình**: Sửa file {{etcd.yaml}} trỏ thư mục dữ liệu (volume) vào {{/var/lib/etcd-new}}.
+4. **Khởi động lại**: Đưa file {{etcd.yaml}} quay lại thư mục manifests. Cụm etcd sẽ khởi động lại với chỉ 1 node leader, sau đó bạn có thể join các master mới vào để lấy lại HA.
+
+### Trả lời mẫu khi phỏng vấn
+"etcd là 'nguồn sự thật' duy nhất của cluster, nên backup etcd là ưu tiên số một của em. Em sử dụng lệnh {{etcdctl snapshot save}} kết hợp với các chứng chỉ mTLS của cụm etcd để tạo file backup hằng giờ. Trong trường hợp thảm họa mất quorum, em sẽ thực hiện quy trình 'Disaster Recovery': chọn node còn sống tốt nhất, sử dụng bản backup mới nhất để restore lại thư mục data-dir và khởi tạo lại cụm etcd với tư cách là node duy nhất. Sau khi API Server hoạt động trở lại, em mới tiến hành join thêm các thành phần khác. Em cũng lưu ý rằng Velero rất tốt để backup ứng dụng, nhưng để cứu sống một cluster đã chết hoàn toàn control plane, bạn bắt buộc phải có etcd snapshot."
+
+> Senior tip: Đừng bao giờ lưu file backup etcd trên chính cái master đó mà không đẩy đi nơi khác. Nếu cái máy đó hỏng ổ cứng, bạn sẽ mất cả cluster lẫn bản sao lưu. Hãy kiểm tra dung lượng file backup thường xuyên; nếu nó tăng đột biến, có thể cluster của bạn đang bị rác (ví dụ do các Event quá nhiều).`,
+    follow: [
+      'Làm sao để kiểm tra file snapshot etcd có hợp lệ hay không trước khi restore?',
+      'etcd sử dụng thuật toán đồng thuận (consensus) tên là gì?',
+      'Tần suất backup etcd bao nhiêu là hợp lý cho một hệ thống ngân hàng?'
+    ],
+    tags: ['Kubernetes', 'etcd', 'Backup', 'Disaster Recovery', 'Snapshot']
+  },  {
+    id: 'devops-252',
+    topic: 'devops',
+    level: 'mid',
+    q: 'Chuyện gì xảy ra nếu certificate của Kubernetes control plane hết hạn (mặc định 1 năm)? Làm sao để kiểm tra, gia hạn thủ công và cấu hình để nó tự động gia hạn?',
+    a: `**Tóm tắt:** Khi cert hết hạn, API Server sẽ từ chối mọi kết nối. Lệnh {{kubectl}} sẽ báo lỗi "certificate has expired", các node worker không thể gửi trạng thái về master, và hệ thống điều phối (scheduler/controller) ngừng hoạt động. Ta dùng lệnh {{kubeadm certs check-expiration}} để xem hạn dùng và {{kubeadm certs renew all}} để gia hạn thêm 1 năm.
+
+### Hiểu nhanh
+Hãy tưởng tượng certificate giống như cái thẻ căn cước (ID card) của các vị giám đốc (Control Plane). Mỗi năm thẻ này hết hạn một lần. Nếu các giám đốc không đi làm lại thẻ, bảo vệ (mạng) sẽ không cho họ vào văn phòng làm việc. Lúc này, công ty vẫn còn đó, nhân viên vẫn đang ngồi làm (app vẫn chạy), nhưng không ai có thể ra lệnh, không ai có thể tuyển thêm người hay đuổi việc ai. Bạn phải tự tay làm lại thẻ cho họ (gia hạn cert) thì bộ máy mới quay lại quỹ đạo.
+
+### Thuật ngữ
+- **PKI (Public Key Infrastructure)**: Hệ thống quản lý chứng chỉ số trong K8s, thường nằm tại {{/etc/kubernetes/pki}}.
+- **CA (Certificate Authority)**: Chứng chỉ gốc (mẹ) dùng để ký ra các chứng chỉ con. CA thường có hạn 10 năm, trong khi cert con chỉ có 1 năm.
+- **kubeconfig**: Các file cấu hình (như {{admin.conf}}) chứa thông tin đăng nhập và cert để người dùng hoặc các dịch vụ kết nối tới API Server.
+- **Certificate Rotation**: Cơ chế tự động thay mới chứng chỉ khi sắp hết hạn.
+
+### Cách kiểm tra và gia hạn
+1. **Kiểm tra**: Chạy lệnh này trên các node master để biết "ngày tận thế" của cluster:
+   ~~~bash
+   kubeadm certs check-expiration
+   ~~~
+   Nó sẽ liệt kê danh sách các cert như {{apiserver}}, {{etcd-server}}, {{controller-manager}} và thời gian còn lại (ví dụ: 30 days).
+2. **Gia hạn thủ công**: Nếu cert sắp hết hạn hoặc đã hết hạn:
+   ~~~bash
+   kubeadm certs renew all
+   ~~~
+   Lệnh này sẽ tạo ra các file {{.crt}} mới dựa trên CA hiện có.
+3. **Cập nhật cấu hình**: Sau khi renew, bạn phải khởi động lại các thành phần control plane để chúng nhận cert mới. Cách nhanh nhất là restart {{kubelet}} hoặc kill các container của API Server.
+4. **Cập nhật cho người dùng**: Đừng quên copy file {{/etc/kubernetes/admin.conf}} mới vào thư mục {{~/.kube/config}} của bạn, vì file cũ chứa cert đã hết hạn.
+
+### Tự động hóa
+- **Upgrade cluster**: Cách tốt nhất để không bao giờ quên cert là nâng cấp version K8s định kỳ. Mỗi lần bạn chạy {{kubeadm upgrade apply}}, kubeadm sẽ tự động gia hạn toàn bộ cert thêm 1 năm.
+- **Kubelet Rotation**: Với các worker node, bạn có thể bật tính năng {{serverTLSBootstrap: true}} trong cấu hình kubelet để nó tự xin cert mới từ master khi sắp hết hạn.
+
+### Trả lời mẫu khi phỏng vấn
+"Hết hạn certificate là một sự cố phổ biến nhưng cực kỳ nguy hiểm đối với các cluster tự quản lý (on-prem). Khi điều này xảy ra, API Server sẽ không thể xác thực các kết nối, dẫn đến việc chúng ta không thể dùng {{kubectl}} hay triển khai ứng dụng. Để phòng tránh, em thường xuyên sử dụng lệnh {{kubeadm certs check-expiration}} để giám sát. Quy trình xử lý của em là chạy {{kubeadm certs renew all}}, sau đó khởi động lại các thành phần control plane và cập nhật lại file {{admin.conf}} cho người quản trị. Một kinh nghiệm thực tế là nên kết hợp việc upgrade version K8s hằng năm để hệ thống tự động gia hạn cert, vừa đảm bảo tính năng mới vừa an toàn về bảo mật."
+
+> Senior tip: Nếu CA gốc (ca.crt) hết hạn (sau 10 năm), quy trình sẽ phức tạp hơn rất nhiều vì bạn phải ký lại toàn bộ chứng chỉ và phân phối lại cho mọi node. Hãy đánh dấu lịch nhắc nhở hoặc đưa vào hệ thống giám sát (Prometheus) để cảnh báo khi thời hạn cert còn dưới 30 ngày.`,
+    follow: [
+      'Làm sao để xem nội dung một file cert .crt bằng lệnh openssl?',
+      'Cert của CA gốc và cert của API Server khác nhau về thời hạn như thế nào?',
+      'Lệnh kubectl get nodes có chạy được không khi cert của API Server đã hết hạn?'
+    ],
+    tags: ['Kubernetes', 'Certificate', 'kubeadm', 'Security', 'Maintenance']
+  },  {
+    id: 'devops-253',
+    topic: 'devops',
+    level: 'senior',
+    q: 'So sánh Calico, Cilium và Flannel khi chọn CNI cho cluster on-prem. Nếu hai Pod ở hai node khác nhau không ping được nhau, bạn sẽ debug theo những bước nào?',
+    a: `**Tóm tắt:** CNI (Container Network Interface) là "nhà mạng" bên trong cluster. **Flannel** đơn giản nhất, chỉ dùng để kết nối thông mạng. **Calico** mạnh mẽ về bảo mật (Network Policy) và hỗ trợ định tuyến BGP. **Cilium** hiện đại nhất, sử dụng eBPF để thay thế iptables, mang lại hiệu năng cao và khả năng quan sát (observability) tuyệt vời.
+
+### Hiểu nhanh
+Hãy coi các Pod là những ngôi nhà trong một thành phố. CNI là hệ thống đường xá và bưu điện kết nối chúng. **Flannel** giống như một hệ thống đường làng: đơn giản, dễ đi nhưng không có biển báo hay bảo vệ. **Calico** giống như đường phố có cảnh sát giao thông (Network Policy) kiểm soát ai được đi đâu. **Cilium** giống như một hệ thống tàu điện ngầm siêu tốc, có camera giám sát mọi ngóc ngách và cực kỳ an toàn.
+
+### So sánh các CNI phổ biến
+| Đặc điểm | Flannel | Calico | Cilium |
+|---|---|---|---|
+| **Công nghệ** | Overlay (VXLAN) | Overlay (IP-in-IP) hoặc BGP | eBPF (thay thế iptables) |
+| **Bảo mật** | Không hỗ trợ Network Policy | Rất mạnh, hỗ trợ L3/L4 | Cực mạnh, hỗ trợ tới L7 (HTTP) |
+| **Hiệu năng** | Trung bình | Cao (đặc biệt khi dùng BGP) | Cao nhất (giảm overhead CPU) |
+| **Độ phức tạp** | Rất thấp | Trung bình | Cao (yêu cầu kernel mới) |
+| **Phù hợp** | Cluster nhỏ, test | Đa số các cluster production | Cluster lớn, cần bảo mật sâu |
+
+### Quy trình debug lỗi mạng (Pod-to-Pod)
+Khi Pod A ở Node 1 không gọi được Pod B ở Node 2:
+1. **Kiểm tra cơ sở**: Pod B có đang ở trạng thái {{Running}} và đã qua {{Readiness Probe}} chưa? Thử curl từ chính Node 2 tới IP của Pod B.
+2. **Kiểm tra Agent CNI**: Xem các Pod của CNI (ví dụ {{calico-node}} hoặc {{cilium-agent}}) trên cả 2 node có đang Ready không. Check log của chúng xem có lỗi không kết nối được với master không.
+3. **Kiểm tra Network Policy**: Có policy nào đang chặn traffic {{Ingress}} vào Pod B hoặc {{Egress}} ra khỏi Pod A không? (Dùng lệnh {{kubectl get netpol -A}}).
+4. **Kiểm tra Hạ tầng (Node-to-Node)**: Hai máy chủ vật lý có ping được nhau không? Firewall của hệ điều hành (iptables/nftables) hoặc firewall vật lý có chặn các cổng của CNI không (ví dụ VXLAN dùng cổng UDP 4789, Calico BGP dùng TCP 179).
+5. **Kiểm tra MTU**: Nếu mạng vật lý có MTU nhỏ hơn mạng ảo của CNI, gói tin lớn sẽ bị rơi (dropped).
+6. **Công cụ hỗ trợ**: Dùng {{tcpdump}} trên cả 2 node để xem gói tin có "đi ra" từ Node 1 và "đi vào" được Node 2 không.
+
+### Ví dụ đời thực
+Triệu chứng: Một cluster on-prem dùng Calico với mô hình BGP đột ngột mất kết nối mạng giữa các node sau khi đội hạ tầng bảo trì switch.
+Điều tra: Dùng {{calicoctl node status}} thấy các node báo {{Established: false}} với nhau. Kiểm tra logs thấy lỗi connection refused ở cổng 179.
+Nguyên nhân gốc: Đội hạ tầng đã bật luật chặn traffic lạ trên switch, vô tình chặn luôn cổng BGP (179) mà Calico dùng để trao đổi bảng định tuyến.
+Cách xử lý: Yêu cầu mở cổng 179 cho dải IP của các node master/worker. Kết nối được khôi phục ngay lập tức.
+
+### Trả lời mẫu khi phỏng vấn
+"Việc chọn CNI phụ thuộc vào bài toán cụ thể. Em thường ưu tiên Calico vì sự cân bằng giữa tính năng bảo mật Network Policy và hiệu năng. Nếu dự án yêu cầu khả năng quan sát mạng sâu hoặc cần tối ưu hiệu năng tối đa, em sẽ chọn Cilium vì sức mạnh của eBPF. Khi debug mạng giữa các Pod, em đi từ lớp thấp lên lớp cao: đầu tiên kiểm tra kết nối IP giữa các node, sau đó kiểm tra trạng thái của các agent CNI, và cuối cùng là soi các luật Network Policy và iptables. Một công cụ em rất hay dùng là {{hubble}} của Cilium để nhìn thấy trực quan gói tin bị chặn ở đâu và tại sao."
+
+> Senior tip: Cilium yêu cầu Linux Kernel tối thiểu là 4.19 (khuyến nghị 5.4+). Nếu bạn chạy trên các hệ điều hành cũ như CentOS 7, hãy cân nhắc kỹ trước khi chọn Cilium vì việc nâng cấp kernel là một rủi ro lớn đối với hệ thống on-prem.`,
+    follow: [
+      'Overlay network và Underlay network khác nhau như thế nào?',
+      'Làm sao để chặn một Pod ở namespace DEV gọi sang một Pod ở namespace PROD bằng Network Policy?',
+      'eBPF giúp gì cho việc thay thế iptables trong Kubernetes?'
+    ],
+    tags: ['Kubernetes', 'CNI', 'Calico', 'Cilium', 'Network Policy', 'Networking']
+  },  {
+    id: 'devops-254',
+    topic: 'devops',
+    level: 'mid',
+    q: 'Các lựa chọn storage cho Kubernetes on-prem (CSI) là gì? Khi nào nên dùng Local PV, và có nên chạy Database (StatefulSet) trên bare-metal K8s không?',
+    a: `**Tóm tắt:** On-prem không có Amazon EBS sẵn có, nên ta phải tự cài **CSI (Container Storage Interface)**. Các lựa chọn gồm: **Local PV** (nhanh nhưng gắn chặt vào node), **NFS** (dễ nhưng chậm), và các giải pháp **Software-Defined Storage (SDS)** như **Longhorn** hoặc **Rook-Ceph** (tạo ổ đĩa phân tán từ các node).
+
+### Hiểu nhanh
+Lưu trữ trên K8s giống như việc thuê một căn hộ (Pod) và cần một cái nhà kho (Storage) để chứa đồ. Ở trên "mây" (AWS/Google), bạn chỉ cần gọi điện là họ mang cái kho tới (EBS). Ở "dưới đất" (On-prem), bạn phải tự xây kho. Bạn có thể tận dụng cái tủ ngay trong phòng (Local PV), dùng chung một kho lớn ở xa (NFS), hoặc cùng nhau góp các tủ nhỏ lại thành một hệ thống kho thông minh (Ceph/Longhorn).
+
+### Các loại Storage phổ biến on-prem
+| Loại | Đặc điểm | Ưu điểm | Nhược điểm |
+|---|---|---|---|
+| **Local PV** | Dùng ổ cứng gắn trực tiếp trên server | Tốc độ cực nhanh (IOPS cao nhất) | Nếu máy chủ hỏng, dữ liệu sẽ kẹt ở đó. Pod không thể nhảy sang máy khác |
+| **NFS** | Kết nối tới một server file tập trung | Dễ dựng, nhiều Pod có thể đọc/ghi cùng lúc | Chậm (qua mạng), server NFS là 'Single Point of Failure' |
+| **Longhorn** | Giải pháp của Rancher, chạy ngay trên K8s | Dễ cài, có giao diện quản lý, tự động replicate dữ liệu | Tốn CPU/RAM của các node worker để quản lý lưu trữ |
+| **Rook-Ceph** | Hệ thống lưu trữ doanh nghiệp cực mạnh | Độ bền cực cao, hỗ trợ cả Block, File và Object | Rất phức tạp để vận hành và debug |
+
+### Khi nào nên dùng Local PV?
+Local PV thường được dùng cho các ứng dụng đòi hỏi tốc độ đọc ghi đĩa cực lớn và bản thân ứng dụng đó đã có cơ chế tự sao lưu dữ liệu (Replication) ở tầng phần mềm. Ví dụ:
+- **Elasticsearch**: Có cơ chế replica giữa các shard.
+- **Cụm Database (Master-Slave)**: Dữ liệu đã được copy sang node khác qua mạng.
+Khi dùng Local PV, bạn phải cấu hình {{nodeAffinity}} để K8s luôn đưa Pod quay trở lại đúng cái node có chứa dữ liệu đó.
+
+### Có nên chạy Database (StatefulSet) trên bare-metal K8s không?
+Câu trả lời là **Nên**, nếu bạn đảm bảo được hai yếu tố:
+1. **Dùng StatefulSet**: Để đảm bảo Pod luôn có tên cố định (db-0, db-1) và được gắn đúng cái ổ đĩa (PVC) cũ sau khi restart.
+2. **Storage tin cậy**: Nếu dùng storage phân tán (như Ceph), bạn sẽ có tính năng "vô giá": khi một node cháy, K8s sẽ tự động khởi động Pod DB ở node khác và mount lại đúng dữ liệu đó từ mạng.
+Tuy nhiên, nếu team vận hành chưa có kinh nghiệm về Storage K8s, lời khuyên là hãy để DB chạy trên máy ảo (VM) truyền thống và trỏ app từ K8s vào cho an toàn.
+
+### Trả lời mẫu khi phỏng vấn
+"Trong môi trường on-prem, em thường triển khai Longhorn cho các ứng dụng thông thường vì sự đơn giản và khả năng backup snapshot lên S3/MinIO. Với các hệ thống cần hiệu năng cao như DB, em cân nhắc giữa việc dùng Local PV (nếu app đã có cơ chế replicate) hoặc dùng Rook-Ceph nếu cần tính sẵn sàng cao ở tầng đĩa cứng. Về việc chạy DB trên K8s, em hoàn toàn ủng hộ vì nó giúp việc vận hành (backup, monitor, scale) trở nên đồng nhất, miễn là chúng ta sử dụng StatefulSet và có một hệ thống CSI ổn định. Senior tip của em là luôn phải test kịch bản 'Node chết' để xem dữ liệu có thực sự được mount lại ở node khác thành công hay không trước khi đưa vào sản xuất."
+
+> Senior tip: Khi dùng Storage phân tán trên K8s, hãy dành riêng một dải mạng (Network) cho traffic của đĩa cứng. Nếu dùng chung mạng với ứng dụng, khi DB ghi đĩa nhiều sẽ làm nghẽn mạng của cả cluster, khiến các Pod khác bị timeout.`,
+    follow: [
+      'Làm sao để mở rộng (resize) dung lượng một ổ đĩa PVC đang được sử dụng?',
+      'Phân biệt Access Mode: ReadWriteOnce (RWO) và ReadWriteMany (RWX).',
+      'Tại sao StatefulSet lại quan trọng hơn Deployment khi chạy Database?'
+    ],
+    tags: ['Kubernetes', 'Storage', 'CSI', 'StatefulSet', 'Local PV', 'Longhorn']
+  },  {
+    id: 'devops-255',
+    topic: 'devops',
+    level: 'lead',
+    q: 'Làm sao để dùng Service type LoadBalancer trên môi trường bare-metal không có Cloud Provider? Giải thích cơ chế hoạt động của MetalLB (L2 vs BGP) và vai trò của CoreDNS.',
+    a: `**Tóm tắt:** Trên bare-metal, {{type: LoadBalancer}} sẽ bị kẹt ở trạng thái {{<pending>}} vì không có cloud để xin IP. **MetalLB** giải quyết việc này bằng cách tự quản lý một dải IP tĩnh và gán cho các Service. Chế độ **Layer 2** dùng giao thức ARP để báo hiệu IP, còn chế độ **BGP** dùng định tuyến chuyên nghiệp để chia tải. **CoreDNS** đóng vai trò quan trọng trong việc giúp các Pod tìm thấy nhau qua tên miền nội bộ.
+
+### Hiểu nhanh
+Hãy coi các Service trong K8s là các số điện thoại nội bộ. Khi bạn muốn người từ bên ngoài (internet) gọi vào, bạn cần một số điện thoại công cộng (Public IP). Ở trên mây, bạn chỉ cần đăng ký là có. Ở dưới đất, bạn phải tự lắp một cái tổng đài (MetalLB). Tổng đài này sẽ lấy một số IP từ kho số bạn có và gán cho Service. **Layer 2** giống như việc tổng đài hét to: "Ai gọi số 123 thì gặp tôi!", còn **BGP** giống như việc tổng đài cập nhật danh bạ tự động cho toàn bộ hệ thống bưu điện thành phố.
+
+### MetalLB: Hai chế độ hoạt động
+1. **Layer 2 Mode (Dễ nhất)**:
+   - Một node trong cluster sẽ được chọn làm "leader" để giữ IP của LoadBalancer.
+   - Khi có request tới IP đó, node leader sẽ trả lời bằng địa chỉ MAC của nó qua giao thức ARP.
+   - **Ưu điểm**: Không cần cấu hình mạng vật lý, chạy được trên mọi switch.
+   - **Nhược điểm**: Toàn bộ traffic của 1 IP chỉ đi qua 1 node duy nhất (bottleneck), và khi node đó chết sẽ mất vài giây để node khác nhận vai.
+2. **BGP Mode (Mạnh nhất)**:
+   - Các node trong cluster sẽ thiết lập kết nối BGP với router vật lý của trung tâm dữ liệu.
+   - Các node "quảng cáo" với router rằng: "Tôi có thể xử lý traffic cho IP này".
+   - **Ưu điểm**: Router có thể chia tải cho nhiều node cùng lúc (ECMP), mang lại hiệu năng cực lớn.
+   - **Nhược điểm**: Cần router vật lý hỗ trợ BGP và cấu hình phức tạp.
+
+### Vai trò của CoreDNS
+CoreDNS là một server DNS nội bộ siêu nhẹ. Mỗi khi bạn tạo một Service, CoreDNS sẽ tự động tạo một bản ghi DNS (ví dụ: {{my-service.my-namespace.svc.cluster.local}}).
+- **Tại sao nó quan trọng?**: App Java của bạn không nên kết nối tới DB bằng IP (vì IP Pod/Service có thể đổi). App nên kết nối qua tên DNS.
+- **NodeLocal DNSCache**: Đây là một kỹ thuật Lead thường dùng để tối ưu. Thay vì mọi Pod đều chạy ra hỏi cụm CoreDNS trung tâm, ta chạy một agent DNS nhỏ trên mỗi node để trả lời ngay lập tức, giúp giảm độ trễ và tránh quá tải CoreDNS.
+
+### Lead Perspective: Thiết kế mạng cho doanh nghiệp
+Khi thiết kế mạng on-prem, bạn phải quyết định về **External Traffic Policy**:
+- {{Cluster}}: Traffic từ ngoài vào sẽ được LB chuyển tới bất kỳ node nào, rồi node đó NAT tới Pod. Dễ nhưng mất IP gốc của khách hàng.
+- {{Local}}: Traffic chỉ được gửi tới node nào thực sự có Pod đang chạy. Giữ được IP gốc nhưng nếu không cẩn thận sẽ dẫn tới tải không đều giữa các node.
+
+### Trả lời mẫu khi phỏng vấn
+"Trên môi trường bare-metal, MetalLB là giải pháp 'cứu cánh' để triển khai Service type LoadBalancer. Em thường tư vấn khách hàng dùng chế độ BGP nếu hạ tầng mạng của họ cho phép, vì nó giúp tận dụng tối đa băng thông của toàn bộ các node worker qua cơ chế ECMP. Với các hệ thống cần truy vết người dùng, em sẽ cấu hình {{externalTrafficPolicy: Local}} để giữ lại Source IP gốc. Đồng thời, để đảm bảo hệ thống phân giải tên miền không trở thành điểm nghẽn, em luôn triển khai NodeLocal DNSCache. Điều này cực kỳ quan trọng với các ứng dụng Java vốn thực hiện rất nhiều truy vấn DNS khi kết nối tới các microservice khác."
+
+> Senior tip: Nếu dùng MetalLB chế độ Layer 2, hãy cẩn thận với hiện tượng 'IP conflict'. Đảm bảo dải IP bạn cấp cho MetalLB không được nằm trong dải IP mà DHCP của mạng văn phòng đang cấp cho các máy tính khác.`,
+    follow: [
+      'Sự khác biệt giữa Ingress Controller và Service type LoadBalancer là gì?',
+      'Tại sao lệnh ping tới ClusterIP của Service thường không chạy được?',
+      'Làm sao để cấu hình CoreDNS để phân giải được cả các tên miền ở hệ thống bên ngoài cluster?'
+    ],
+    tags: ['Kubernetes', 'MetalLB', 'CoreDNS', 'Load Balancer', 'Networking', 'BGP']
+  },  {
+    id: 'devops-256',
+    topic: 'devops',
+    level: 'lead',
+    q: 'Bạn thực hiện hardening (thắt chặt bảo mật) cho cluster Kubernetes theo chuẩn CIS Benchmark như thế nào? Giải thích vai trò của kube-bench, Pod Security Admission và audit log.',
+    a: `**Tóm tắt:** Hardening là quá trình loại bỏ các lỗ hổng cấu hình để bảo vệ cluster. Ta sử dụng chuẩn **CIS Kubernetes Benchmark** làm thước đo. Công cụ **kube-bench** giúp tự động hóa việc quét các lỗi bảo mật. Ba trụ cột chính gồm: **RBAC** (phân quyền tối thiểu), **Pod Security Admission** (chặn các container có hành vi nguy hiểm) và **Audit Log** (truy vết mọi hành động trên cluster).
+
+### Hiểu nhanh
+Bảo mật cluster giống như việc bảo vệ một tòa nhà chung cư cao cấp. **CIS Benchmark** là bộ tiêu chuẩn an toàn (như: cửa phải có khóa, không được để xăng dầu trong nhà). **kube-bench** giống như một đội thanh tra đi kiểm tra từng phòng và báo cáo xem phòng nào chưa đạt chuẩn. **Pod Security Admission** giống như bác bảo vệ ở sảnh, không cho phép ai mang vật liệu cháy nổ (container chạy root, privileged) vào tòa nhà. **Audit Log** chính là hệ thống camera an ninh, ghi lại chính xác ai đã vào phòng nào và làm gì, để khi có mất trộm (sự cố) ta có thể điều tra được.
+
+### Ba trụ cột của Hardening
+1. **Kiểm soát cấu hình (kube-bench)**:
+   - Quét cấu hình của API Server, Kubelet, etcd xem có bật các tính năng nguy hiểm không (ví dụ: cho phép đăng nhập ẩn danh).
+   - Sửa các quyền trên file (permissions) của các file cấu hình quan trọng trong {{/etc/kubernetes}}.
+2. **Kiểm soát hành vi (Pod Security Admission - PSA)**:
+   - Thay thế cho PodSecurityPolicy đã cũ, PSA có 3 mức độ cho mỗi namespace:
+     - {{privileged}}: Không giới hạn (dành cho các pod hệ thống).
+     - {{baseline}}: Mức cơ bản, ngăn chặn các lỗi bảo mật lộ liễu.
+     - {{restricted}}: Nghiêm ngặt nhất, bắt buộc app không được chạy user root, không được dùng network của host.
+3. **Truy vết và Giám sát (Audit Log)**:
+   - Cấu hình API Server để ghi lại toàn bộ "Who, What, When, Where" của mỗi yêu cầu.
+   - Log này phải được đẩy về một nơi an toàn (như Elasticsearch hoặc Splunk) để không ai có thể xóa dấu vết sau khi tấn công.
+
+### Lead Perspective: Chiến lược bảo mật đa lớp (Defense in Depth)
+Là một người dẫn dắt kỹ thuật, bạn không chỉ quét lỗi mà phải xây dựng quy trình:
+- **Shift Left Security**: Tích hợp quét image (dùng Trivy) ngay trong pipeline Jenkins/GitLab CI. Chặn image có lỗ hổng nghiêm trọng ngay từ pipeline trước khi nó kịp lên K8s.
+- **RBAC chặt chẽ**: Không cấp quyền theo kiểu "cho xong việc". Sử dụng {{Role}} và {{RoleBinding}} thay vì {{ClusterRole}} bất cứ khi nào có thể. Mỗi service chỉ được phép đọc đúng những Secret nó cần.
+- **Network Policy**: Mặc định là {{Default Deny}} (cấm tất cả). Chỉ mở đúng "luồng" mà app cần (ví dụ: App chỉ được gọi tới DB, không được gọi sang App của team khác).
+
+### Trả lời mẫu khi phỏng vấn
+"Hardening cluster là một quá trình liên tục chứ không phải làm một lần là xong. Em lấy chuẩn CIS Benchmark làm nền tảng và dùng kube-bench để kiểm tra định kỳ sức khỏe bảo mật của hệ thống. Về mặt vận hành, em áp dụng Pod Security Admission mức 'restricted' cho tất cả các namespace của ứng dụng để đảm bảo không có container nào chạy dưới quyền root. Song song đó, em thiết lập hệ thống Audit Log tập trung để phục vụ việc điều tra và tuân thủ (compliance). Với em, bảo mật là sự kết hợp giữa công cụ đúng, cấu hình chặt chẽ và một quy trình CI/CD an toàn, nơi mà mọi image đều được quét lỗ hổng trước khi deploy."
+
+> Senior tip: Khi bật Audit Log ở mức 'Metadata' hoặc 'RequestResponse', dung lượng log sinh ra sẽ rất lớn. Hãy cấu hình 'Audit Policy' một cách thông minh: chỉ ghi log các hành động ghi (create, update, delete) trên các tài nguyên quan trọng như Secret, Pod, Deployment, và bỏ qua các hành động đọc (get, list) của các service account hệ thống để tiết kiệm ổ đĩa.`,
+    follow: [
+      'Sự khác biệt giữa Role và ClusterRole trong RBAC là gì?',
+      'Làm sao để chặn một container không được chạy với user root trong K8s?',
+      'Mã hóa etcd (Encryption at rest) giúp bảo vệ cluster khỏi mối đe dọa nào?'
+    ],
+    tags: ['Kubernetes', 'Security', 'Hardening', 'CIS Benchmark', 'RBAC', 'Audit Log']
   }
+  ,
+{
+  id: 'devops-257',
+  topic: 'devops',
+  level: 'mid',
+  q: 'Bạn dựng một cluster Kubernetes on-prem bằng kubeadm: các bước init/join, HA control plane với 3 master + stacked etcd vs external etcd, và vai trò của Load Balancer cho API server là gì?',
+  a: `**Tóm tắt:** kubeadm init trên master đầu, join các master còn lại và worker; HA cần 3 control plane + etcd quorum, và một LB đứng trước kube-apiserver để kubectl và kubelet luôn có endpoint ổn định.
+
+### 1. Ý nghĩa các thành phần
+- **kubeadm**: công cụ chính thức để bootstrap cluster: tạo certificates, kubeconfig, manifest static pod cho apiserver/scheduler/controller-manager/etcd.
+- **control plane**: nhóm thành phần điều khiển cluster (API server, scheduler, controller manager, etcd).
+- **etcd**: database key-value lưu toàn bộ trạng thái cluster; cần quorum (đa số) để ghi.
+- **kubelet**: agent chạy trên mỗi node, quản lý pod.
+
+### 2. Các bước dựng cluster đơn giản
+1. Chuẩn bị OS: tắt swap, cài container runtime (containerd), kubeadm/kubelet/kubectl cùng version.
+2. Master đầu: {{kubeadm init --pod-network-cidr=10.244.0.0/16}} (CIDR phải khớp CNI chọn sau).
+3. Copy kubeconfig: {{mkdir -p $HOME/.kube && cp /etc/kubernetes/admin.conf $HOME/.kube/config}}.
+4. Cài CNI (Calico/Cilium) để pod có mạng.
+5. Worker: {{kubeadm join <master-ip>:6443 --token ... --discovery-token-ca-cert-hash sha256:...}}.
+
+### 3. HA control plane
+- Cần **ít nhất 3 control plane node** để etcd có quorum (2/3).
+- **Stacked etcd**: etcd chạy ngay trên control plane node (dễ dựng, phù hợp đa số on-prem). Mất 1 node vẫn chạy.
+- **External etcd**: etcd cluster riêng (3 hoặc 5 node), control plane chỉ là stateless API; phức tạp hơn nhưng tách biệt failure domain, phù hợp quy mô lớn.
+- **Load Balancer cho API server**: một LB (HAProxy/keepalived VIP hoặc LB phần cứng) đứng trước port 6443 của 3 master. kubectl và kubelet trỏ về VIP/LB, không trỏ trực tiếp 1 master → khi 1 master chết, traffic chuyển sang node khác.
+
+### 4. Pitfall thực tế
+- Quên tắt swap → kubelet không start.
+- Version kubeadm/kubelet/kubectl lệch nhau → lỗi.
+- CIDR pod trùng với mạng công ty → routing conflict.
+- Cert SAN không bao gồm VIP → kubectl lỗi TLS khi đi qua LB.
+
+### Trả lời mẫu khi phỏng vấn
+"Dựng cluster on-prem em dùng kubeadm. Đầu tiên chuẩn bị OS và containerd, sau đó kubeadm init trên master đầu với pod CIDR phù hợp CNI. Để HA, em dùng 3 control plane node với stacked etcd, và đặt một VIP/HAProxy trước kube-apiserver port 6443 để kubectl và kubelet luôn trỏ vào endpoint ổn định. Worker join bằng token. CNI cài sau init để pod có mạng."
+
+> Senior tip: Luôn ghi lại command kubeadm join và cert hash; khi token hết hạn (24h) dùng {{kubeadm token create --print-join-command}} để sinh lại.`
+  }
+  ,
+{
+  id: 'devops-258',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Upgrade cluster Kubernetes on-prem: version skew policy, thứ tự control plane → kubelet, kubeadm upgrade plan/apply, drain/uncordon và trường hợp PDB chặn drain.',
+  a: `**Tóm tắt:** Tuân version skew (kubelet không được cũ hơn apiserver quá 2 minor), nâng control plane trước rồi worker; dùng kubeadm upgrade plan/apply, drain node trước khi upgrade kubelet, và xử lý PDB chặn drain bằng cách kiểm tra minAvailable.
+
+### Version skew policy
+- kubelet phải trong phạm vi ±2 minor so với kube-apiserver.
+- kubectl ±1 minor so với apiserver.
+- controller/scheduler cùng version với apiserver.
+
+### Quy trình upgrade (ví dụ 1.29 → 1.30)
+1. Upgrade kubeadm trên control plane node đầu: {{apt-get install kubeadm=1.30.x}}.
+2. {{kubeadm upgrade plan}}: kiểm tra cluster, in version target.
+3. {{kubeadm upgrade apply v1.30.x}}: upgrade control plane components (static pod).
+4. Upgrade kubelet/kubectl trên node đó: {{apt-get install kubelet=1.30.x kubectl=1.30.x}} + {{systemctl restart kubelet}}.
+5. Lặp cho các control plane node còn lại (apply → kubelet).
+6. Worker: drain node → upgrade kubelet → uncordon.
+
+### drain/uncordon
+- {{kubectl drain node1 --ignore-daemonsets --delete-emptydir-data}}: di chuyển pod ra node khác (tôn trọng PDB).
+- Sau upgrade: {{kubectl uncordon node1}}.
+
+### PDB chặn drain
+- PodDisruptionBudget với minAvailable quá cao khiến drain treo. Kiểm tra: {{kubectl get pdb -A}}.
+- Xử lý: tạm giảm minAvailable hoặc scale deployment thêm replica để có chỗ drain; không force-evict pod stateful quan trọng.
+
+### Pitfall thực tế
+- Upgrade kubelet trước apiserver → node NotReady.
+- Quên drain → pod bị kill đột ngột.
+- etcd version phải tương thích; kubeadm tự handle nhưng verify.
+
+### Trả lời mẫu khi phỏng vấn
+"Em upgrade theo thứ tự: control plane trước (kubeadm upgrade apply), rồi kubelet từng node, worker drain trước khi upgrade. Em luôn chạy kubeadm upgrade plan để kiểm tra, và xử lý PDB chặn drain bằng cách điều chỉnh minAvailable hoặc tăng replica. Version skew em tuân ±2 minor cho kubelet."
+
+> Senior tip: Luôn backup etcd trước upgrade; nếu fail có thể restore về version cũ. Test trên staging cluster cùng version trước.`
+  }
+  ,
+{
+  id: 'devops-259',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Backup và restore etcd trong cluster on-prem: etcdctl snapshot save/restore, ETCDCTL_API=3, cert, khôi phục khi mất quorum; so với Velero.',
+  a: `**Tóm tắt:** etcdctl snapshot save tạo bản sao trạng thái cluster; restore bằng snapshot restore vào data-dir mới rồi restart static pod etcd. Velero backup ở cấp resource/workload, không thay thế etcd snapshot cho disaster recovery control plane.
+
+### etcd snapshot
+- Biến môi trường: {{ETCDCTL_API=3}}.
+- Cert: {{--cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/server.crt --key /etc/kubernetes/pki/etcd/server.key}}.
+- Lệnh: {{etcdctl snapshot save /backup/etcd-$(date +%F).db}}.
+- Verify: {{etcdctl snapshot status /backup/...db}}.
+
+### Restore khi mất quorum
+1. Stop kube-apiserver (move manifest hoặc stop kubelet).
+2. Trên tất cả etcd node: rename data-dir ({{/var/lib/etcd}}) để backup.
+3. Trên 1 node: {{etcdctl snapshot restore /backup/etcd.db --data-dir=/var/lib/etcd-new --initial-cluster=... --initial-advertise-peer-urls=...}}.
+4. Cập nhật manifest etcd trỏ data-dir mới, restart.
+5. Nếu external etcd: restore từng node theo initial cluster.
+
+### etcd vs Velero
+- etcd snapshot: khôi phục toàn bộ trạng thái cluster (objects, config). Dùng cho DR control plane.
+- Velero: backup namespace/resource + PV (qua CSI snapshot hoặc restic). Dùng cho restore workload/data, migration cluster.
+- Kết hợp: etcd snapshot định kỳ + Velero cho namespace quan trọng.
+
+### Pitfall thực tế
+- Cert sai → etcdctl connection refused.
+- Restore không đồng bộ initial-cluster → split brain.
+- Snapshot quá cũ → mất object mới tạo.
+
+### Trả lời mẫu khi phỏng vấn
+"Em backup etcd định kỳ bằng etcdctl snapshot save với ETCDCTL_API=3 và cert server. Khi mất quorum, em restore snapshot vào data-dir mới trên 1 node rồi bootstrap lại. Velero em dùng thêm để backup workload và PV, nhưng DR control plane thì etcd snapshot là chính."
+
+> Senior tip: Test restore trên cluster test mỗi quý; backup chưa test thì không gọi là backup.`
+  }
+  ,
+{
+  id: 'devops-260',
+  topic: 'devops',
+  level: 'mid',
+  q: 'Hết hạn certificate control plane: kubeadm certs check-expiration/renew và sự cố cluster "chết" sau 1 năm.',
+  a: `**Tóm tắt:** Cert control plane hết hạn sau 1 năm (mặc định); kubeadm certs check-expiration kiểm tra, kubeadm certs renew all gia hạn; sau renew phải restart static pod và cập nhật kubeconfig.
+
+### Kiểm tra
+- {{kubeadm certs check-expiration}}: liệt kê cert và ngày hết hạn.
+- Cert nằm ở /etc/kubernetes/pki.
+
+### Gia hạn
+- {{kubeadm certs renew all}}: gia hạn tất cả cert control plane (apiserver, apiserver-kubelet-client, front-proxy-client, etcd...).
+- Renew từng cert: {{kubeadm certs renew apiserver}}.
+- Sau renew: restart kubelet ({{systemctl restart kubelet}}) để static pod recreate; hoặc move manifest rồi move lại.
+
+### Kubeconfig
+- {{kubeadm init phase kubeconfig all}} regenerate kubeconfig cho controller/scheduler; admin.conf cũng cần update nếu hết hạn.
+- Copy admin.conf mới vào ~/.kube/config.
+
+### Sự cố "chết" sau 1 năm
+- Triệu chứng: kubectl "Unable to connect", node NotReady, pod không schedule. Nguyên nhân cert hết hạn.
+- Khôi phục: gia hạn cert trên master, restart kubelet; nếu etcd cert cũng hết hạn → renew etcd cert rồi restart etcd static pod.
+- Nếu quá hạn lâu và token/cert CA cũng hết → phải rebuild cluster hoặc dùng external CA.
+
+### Pitfall thực tế
+- Renew cert nhưng không restart static pod → vẫn dùng cert cũ.
+- Quên renew kubeconfig → kubectl fail.
+- Automation: cron job chạy kubeadm certs renew all + restart kubelet trước khi hết hạn.
+
+### Trả lời mẫu khi phỏng vấn
+"Em theo dõi cert bằng kubeadm certs check-expiration định kỳ. Khi gần hết hạn em chạy kubeadm certs renew all, restart kubelet để static pod recreate, và regenerate kubeconfig. Em cũng automate bằng cron để tránh sự cố cluster chết sau 1 năm."
+
+> Senior tip: Dùng cert-manager hoặc external CA cho production lớn; với kubeadm on-prem thì automate renew là đủ.`
+  }
+  ,
+{
+  id: 'devops-261',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Chọn CNI on-prem (Calico vs Cilium vs Flannel): NetworkPolicy, eBPF, overlay vs BGP và debug pod không gọi được nhau.',
+  a: `**Tóm tắt:** Flannel đơn giản (overlay VXLAN) nhưng không có NetworkPolicy; Calico hỗ trợ NetworkPolicy + BGP; Cilium dùng eBPF, NetworkPolicy L7, hiệu năng cao. Debug pod-to-pod: kiểm tra CNI plugin, route, NetworkPolicy, DNS.
+
+### So sánh
+- **Flannel**: VXLAN overlay, dễ cài, không NetworkPolicy, phù hợp lab/small.
+- **Calico**: hỗ trợ NetworkPolicy, BGP routing (không overlay nếu dùng BGP), IP pool quản lý tốt; phổ biến on-prem.
+- **Cilium**: eBPF datapath, NetworkPolicy L3/L4/L7, observability (Hubble), hiệu năng cao; yêu cầu kernel mới.
+
+### Overlay vs BGP
+- Overlay (VXLAN): đóng gói packet, dễ qua L3 network, overhead nhỏ.
+- BGP: advertise pod CIDR qua router, không encapsulation, hiệu năng tốt hơn nhưng cần router hỗ trợ BGP.
+
+### Debug pod không gọi được nhau
+1. Kiểm tra pod IP và route: {{kubectl get pod -o wide}}; {{ip route}} trên node.
+2. Kiểm tra CNI pod running: {{kubectl get ds -n kube-system}}.
+3. Kiểm tra NetworkPolicy chặn: {{kubectl get networkpolicy -A}}; test với pod cùng namespace.
+4. DNS: {{kubectl exec pod -- nslookup service}}; CoreDNS logs.
+5. Firewall between nodes: port UDP 4789 (VXLAN), 179 (BGP), 8472.
+6. Cilium: {{cilium status}}, Hubble observe.
+
+### Pitfall thực tế
+- Pod CIDR trùng service CIDR → routing conflict.
+- NetworkPolicy default deny quên allow DNS → pod không resolve.
+- Kernel cũ không hỗ trợ eBPF → Cilium fail.
+
+### Trả lời mẫu khi phỏng vấn
+"Em chọn Calico cho on-prem vì NetworkPolicy + BGP ổn định; Cilium nếu cần L7 policy và observability. Flannel chỉ cho lab. Khi pod không gọi được nhau, em kiểm tra CNI pod, route, NetworkPolicy, DNS và firewall giữa node."
+
+> Senior tip: Bật NetworkPolicy default deny ở namespace production và allow đúng luồng; test bằng {{kubectl exec}} curl giữa pod.`
+  }
+  ,
+{
+  id: 'devops-262',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Storage on-prem Kubernetes: CSI, local PV, Longhorn/Rook-Ceph, NFS; có nên chạy StatefulSet PostgreSQL trên bare-metal không?',
+  a: `**Tóm tắt:** CSI là interface chuẩn để plugin storage; on-prem có local PV (node-local, nhanh nhưng không di chuyển), Longhorn/Rook-Ceph (distributed block, HA), NFS (shared file). PostgreSQL StatefulSet trên K8s on-prem được nếu dùng storage HA và backup tốt, nhưng cần cân nhắc vận hành.
+
+### CSI
+- Container Storage Interface: chuẩn để K8s gọi storage provider (AWS EBS, Ceph, Longhorn...).
+- StorageClass + PVC + PV: dynamic provisioning.
+
+### Lựa chọn on-prem
+- **Local PV**: lưu trên ổ đĩa node, latency thấp, nhưng pod bị gắn node; node chết → data mất nếu không replicate. Phù hợp cache/temp.
+- **Longhorn**: distributed block storage trên K8s, replica, snapshot, backup S3; dễ cài, phù hợp medium scale.
+- **Rook-Ceph**: enterprise-grade, block/file/object, HA mạnh, phức tạp vận hành.
+- **NFS**: shared RWX, đơn giản, nhưng single point of failure và hiệu năng I/O thấp; phù hợp file share.
+
+### PostgreSQL StatefulSet trên bare-metal K8s?
+- Được: dùng StorageClass HA (Longhorn/Ceph), StatefulSet với headless service, PVC per pod, backup (pg_dump/pg_basebackup + WAL archiving) ra S3/NFS.
+- Rủi ro: storage latency, failover chậm, operator complexity, backup/restore phải tự quản.
+- Alternative: PostgreSQL trên VM/bare-metal riêng + K8s chỉ chạy app; hoặc dùng CloudNativePG operator.
+- Khuyến nghị: nếu team có kinh nghiệm K8s storage, dùng CloudNativePG + HA storage; nếu không, tách DB ra ngoài cluster.
+
+### Pitfall thực tế
+- Dùng local PV cho DB → node chết mất data.
+- NFS cho DB → I/O bottleneck.
+- Không backup WAL → mất data khi failover.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng CSI với StorageClass. On-prem, Longhorn/Rook-Ceph cho block HA; local PV chỉ cho cache; NFS cho file share. PostgreSQL StatefulSet trên K8s được nếu dùng storage HA và backup WAL tốt, nhưng thường em tách DB ra ngoài cluster hoặc dùng operator như CloudNativePG để giảm rủi ro."
+
+> Senior tip: DB trên K8s không phải anti-pattern, nhưng backup/recovery test là bắt buộc; đo I/O latency trước khi đưa production.`
+  }
+  ,
+{
+  id: 'devops-263',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Service type LoadBalancer trên bare-metal: MetalLB L2 vs BGP, ingress controller và DNS nội bộ CoreDNS.',
+  a: `**Tóm tắt:** Bare-metal không có cloud LB; MetalLB cấp IP external cho Service LoadBalancer qua L2 (ARP) hoặc BGP. Ingress controller route HTTP/HTTPS theo host/path. CoreDNS giải quyết service DNS nội bộ.
+
+### MetalLB
+- L2 mode: trả lời ARP cho IP service, traffic vào 1 node rồi kube-proxy phân phối. Đơn giản, failover chậm.
+- BGP mode: peer với router, advertise IP service, failover nhanh; cần router hỗ trợ BGP.
+- Cấu hình: IPAddressPool + L2Advertisement/BGPAdvertisement.
+
+### Ingress controller
+- Chạy như pod (nginx-ingress, traefik). Service type LoadBalancer (MetalLB cấp IP) → ingress nhận traffic HTTP/HTTPS, route theo Ingress resource.
+- TLS termination tại ingress; cert từ cert-manager.
+
+### CoreDNS
+- DNS nội bộ cluster: service.namespace.svc.cluster.local.
+- ConfigMap coredns: forward đến DNS công ty cho domain nội bộ.
+- Debug: kubectl exec pod -- nslookup svc; kubectl logs -n kube-system -l k8s-app=kube-dns.
+
+### Pitfall thực tế
+- IP pool trùng mạng công ty → routing issue.
+- CoreDNS forward sai → service nội bộ không resolve.
+- L2 mode với nhiều node → ARP conflict.
+
+### Trả lời mẫu khi phỏng vấn
+"Trên bare-metal em dùng MetalLB cấp IP cho Service LoadBalancer: L2 mode cho môi trường đơn giản, BGP mode nếu router hỗ trợ. Ingress controller (nginx) route HTTP/HTTPS và terminate TLS. CoreDNS xử lý DNS nội bộ và forward đến DNS công ty."
+
+> Senior tip: Tách IP pool cho ingress và service TCP riêng; monitor MetalLB BGP session.`
+  }
+  ,
+{
+  id: 'devops-264',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Hardening cluster theo CIS Benchmark: kube-bench, RBAC tối thiểu, Pod Security Admission, audit log.',
+  a: `**Tóm tắt:** CIS Benchmark là bộ chuẩn bảo mật K8s; kube-bench kiểm tra tự động; hardening gồm RBAC least privilege, Pod Security Admission restricted, audit log tập trung, encryption at rest cho etcd.
+
+### kube-bench
+- Chạy: kube-bench run. So sánh cấu hình với CIS.
+- Output: PASS/FAIL/WARN cho từng control.
+
+### RBAC tối thiểu
+- Dùng Role/RoleBinding thay ClusterRole khi có thể.
+- Service account per workload, không dùng default.
+- Review: kubectl auth can-i --list --as=system:serviceaccount:ns:sa.
+
+### Pod Security Admission (PSA)
+- 3 mức: privileged, baseline, restricted.
+- Namespace label: pod-security.kubernetes.io/enforce=restricted.
+- Restricted: không root, no privilege escalation, read-only root fs, seccomp runtime/default.
+
+### Audit log
+- kube-apiserver flag: audit-log-path, audit-policy-file.
+- Policy: log create/update/delete trên Secret, Pod, Deployment; bỏ qua get/list của system SA.
+- Đẩy log về Elasticsearch/Splunk.
+
+### Encryption at rest
+- EncryptionConfiguration cho etcd: mã hóa Secret at rest.
+- Key rotation định kỳ.
+
+### Pitfall thực tế
+- Bật audit RequestResponse → log khổng lồ, đầy disk.
+- PSA restricted phá workload cũ chạy root → migrate từng namespace.
+- kube-bench fail control không áp dụng (managed control plane) → accept risk có tài liệu.
+
+### Trả lời mẫu khi phỏng vấn
+"Em lấy CIS Benchmark làm chuẩn và chạy kube-bench định kỳ. Hardening gồm RBAC least privilege, PSA mức restricted, audit log tập trung chỉ ghi action ghi trên tài nguyên quan trọng, và encryption at rest cho etcd. Security là quá trình liên tục."
+
+> Senior tip: Shift-left: quét image bằng Trivy trong CI; kết hợp RBAC + NetworkPolicy default deny để defense in depth.`
+  }
+
 );
