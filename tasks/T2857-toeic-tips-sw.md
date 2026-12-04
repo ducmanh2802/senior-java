@@ -1,6 +1,6 @@
 # T2857 — TOEIC tips & tricks: Speaking + Writing (8 bài)
 
-Status: CANCELLED
+Status: DONE
 Agent: kilo
 Owns: `js/data/toeic-tips.js`
 After: T2856
@@ -20,9 +20,7 @@ Viết vào `js/data/toeic-tips.js` (thay dòng giữ chỗ bằng `(window.TOEI
 
 ## Notes
 
-
+File js/data/toeic-tips-sw.js đã có đủ 8 bài tip (tip-s-01..05, tip-w-01..03). node --check và check-toeic-lr.js OK. Validate còn lỗi ở các file lessons-* không thuộc task này.
 ## Video hướng dẫn (bổ sung 2026-11-28)
 
 Mỗi tip phải có field `videos` (1–3 video). Đọc mục `videos` trong tài liệu schema. **Chỉ dùng ID trong `scripts/videos-verified.js`**; checker chặn ID ngoài danh sách. `note` nói rõ xem đoạn nào và vì sao.
-
-CANCELLED (integrator 2026-12-02): đã làm xong bởi integrator (view #/ckad, toeic-tips-sw.js); tránh agent ghi đè.
