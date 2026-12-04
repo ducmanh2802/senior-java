@@ -482,6 +482,9 @@ Flux<String> chat(@RequestParam String q) {
 - Streaming mà không huỷ upstream khi client disconnect: vẫn trả tiền cho token không ai đọc.
 - Tối ưu model trước khi đo baseline: không biết mình đánh đổi gì.
 
+### Trả lời mẫu khi phỏng vấn
+"Khi tối ưu chi phí và latency cho ứng dụng LLM, em không nhảy thẳng vào đổi model hay caching, mà đi theo thứ tự ưu tiên đã được chứng minh. Thứ nhất, cắt giảm token không cần thiết: rút gọn system prompt, RAG chỉ đưa top 3-5 chunk sau re-rank thay vì nhồi 20, tóm tắt lịch sử hội thoại, đặt max_tokens hợp lý vì output token đắt gấp 3-8 lần input. Thứ hai, dùng prompt caching của nhà cung cấp — đặt phần ổn định ở đầu prompt để cache được. Thứ ba, model routing: phân loại độ khó câu hỏi, chỉ đẩy câu phức tạp lên model lớn, câu đơn giản dùng model nhỏ. Thứ tư, streaming cho UX tốt hơn dù tổng thời gian không giảm. Cuối cùng mới đến semantic cache, batch API, hay hạ tầng. Em luôn đo baseline trước, có dashboard chi phí theo tenant và latency p95, vì 60-80% chi phí thường nằm ở context dài và output dài — cắt hai chỗ đó hiệu quả hơn đổi model."
+
 > Senior tip: hãy dựng dashboard chi phí theo tenant/endpoint và latency p95 trước khi tối ưu. Trong đa số hệ RAG nội bộ, 60–80% chi phí nằm ở context dài và output dài — cắt hai chỗ đó thường hiệu quả hơn đổi model.`,
   follow: [
     'Prompt caching cần bố cục prompt thế nào để có hiệu quả?',
@@ -540,6 +543,9 @@ Flux<String> chat(@RequestParam String q) {
 - Log nguyên văn hội thoại chứa dữ liệu khách hàng.
 - Tool có quyền admin vì "tiện": model bị dụ là mất quyền.
 - Không có audit log cho hành động do LLM khởi xướng.
+
+### Trả lời mẫu khi phỏng vấn
+"Về bảo mật ứng dụng LLM, em coi model như một thực tập sinh thông minh nhưng dễ bị lừa — không thể tin vào câu thần chú trong prompt. Em xây phòng thủ nhiều lớp: trước hết tách dữ liệu và chỉ thị rõ ràng, dùng delimiter, bảo vệ bằng input guard chặn chủ đề ngoài phạm vi. Quan trọng nhất là tenant isolation: mọi truy vấn vector và database phải lọc theo quyền user từ session, không bao giờ dựa vào prompt. Với PII, em che bằng regex và NER trước khi gửi model, khôi phục sau khi nhận kết quả. Tool có side effect như gửi mail, chuyển tiền bắt buộc qua human-in-the-loop với xác thực mạnh, idempotency key, và audit log đầy đủ. Rate limit theo user, tenant, IP, cả request và token; có budget alert. Guardrail dùng nhiều lớp — rule-based, classifier, LLM judge — chứ không chỉ một. Bảo mật nằm ở kiến trúc, không ở prompt."
 
 > Senior tip: hãy thiết kế như thể model là một thực tập sinh thông minh nhưng dễ bị lừa và có quyền truy cập hệ thống: cấp quyền tối thiểu, bắt xác nhận với hành động nguy hiểm, và ghi audit mọi tool call. Bảo mật nằm ở kiến trúc, không ở câu thần chú trong prompt.`,
   follow: [
@@ -608,6 +614,9 @@ Flux<String> chat(@RequestParam String q) {
 - Đo chất lượng bằng vài câu hỏi của đội dự án.
 - Không có kế hoạch cập nhật index: câu trả lời lỗi thời làm mất niềm tin.
 
+### Trả lời mẫu khi phỏng vấn
+"Khi thiết kế chatbot RAG nội bộ cho doanh nghiệp, em tập trung vào ba trụ cột: kiến trúc có phân quyền, chất lượng có đo được, và lộ trình triển khai thực tế. Kiến trúc gồm ingest pipeline đồng bộ từ SharePoint, Confluence, wiki — chia chunk theo cấu trúc, gắn metadata ACL, version, ngày hiệu lực, embed vào vector store hỗ trợ hybrid search. Phân quyền là yêu cầu số một: ACL lấy từ nguồn, lọc trước khi retrieval, không bao giờ để prompt quyết định quyền. Chất lượng: hybrid search BM25 + vector, re-rank top 20-50 xuống 3-5, trả lời bắt buộc trích dẫn docId. Vận hành: cache prompt prefix, model routing theo độ khó, theo dõi token/tenant/ngày, latency p95, budget alert. Lộ trình 12 tuần: tuần 1-4 một nguồn 50-100 user, eval 100 case; tuần 5-8 thêm nguồn, re-rank, feedback; tuần 9-12 phân quyền ACL, mở rộng phòng ban. Em bắt đầu nhỏ, đo mức độ hài lòng và độ chính xác trước khi mở rộng — trích dẫn đúng và biết nói 'không tìm thấy' quan trọng hơn câu trả lời hoa mỹ."
+
 > Senior tip: hãy bắt đầu với một phòng ban và một nguồn dữ liệu, đo mức độ hài lòng và độ chính xác trước khi mở rộng. Thành công của chatbot nội bộ phụ thuộc vào việc người dùng tin câu trả lời — trích dẫn đúng và biết nói "không tìm thấy" quan trọng hơn câu trả lời hoa mỹ.`,
   follow: [
     'Vì sao ACL phải được lọc trước khi retrieval thay vì sau khi LLM trả lời?',
@@ -669,6 +678,9 @@ Flux<String> chat(@RequestParam String q) {
 - Index nằm trong RAM vượt giới hạn instance: swap, latency tăng vọt.
 - Lọc metadata sau khi search làm mất tài liệu đúng; user thấy "không tìm thấy" dù tài liệu tồn tại.
 - Không có phiên bản index: không thể rollback khi ingest lỗi.
+
+### Trả lời mẫu khi phỏng vấn
+"Về vector database và similarity search, em nhấn mạnh việc chọn đúng độ đo và chỉ mục phù hợp với embedding model. Cosine similarity so góc, bỏ qua độ lớn — phù hợp nhất cho embedding văn bản. Dot product phụ thuộc cả góc lẫn độ lớn; nếu vector đã chuẩn hóa norm=1 thì tương đương cosine. Euclidean so khoảng cách hình học. Quy tắc vàng: dùng đúng độ đo mà model embedding được huấn luyện cùng — đổi độ đo làm giảm chất lượng dù code vẫn chạy. Về ANN, HNSW là đồ thị nhiều tầng: M (số cạnh, 16-64) ảnh hưởng recall và RAM; ef_construction khi xây index; ef_search khi query là núm vặn chính production — cao thì recall tốt hơn nhưng latency cao. Pre-filter metadata (tenant, phòng ban) chính xác hơn nhưng có thể làm graph mất kết nối; post-filter phải over-fetch. Em luôn đo recall@k so với exact search trên 500-1000 query mẫu, latency p50/p95/p99, và quan trọng hơn là chất lượng câu trả lời cuối cùng. Đừng tối ưu ANN khi chunking còn sai — hãy chốt embedding model và độ đo trước, coi như schema dữ liệu."
 
 > Senior tip: hãy chốt độ đo và embedding model trước, coi chúng là schema dữ liệu. Sau đó dùng HNSW với M khoảng 16–32, ef_search 64–128, đo recall và latency thật rồi mới tinh chỉnh. Đừng tối ưu ANN khi chunking còn sai.`,
   follow: [
@@ -798,6 +810,9 @@ Team 8 người bật AI assistant cho toàn bộ repo. Sau 2 tháng: số PR m�
 - Khoá cứng vào một provider qua SDK rải khắp code.
 - Bỏ qua yêu cầu pháp lý về nơi lưu dữ liệu.
 
+### Trả lời mẫu khi phỏng vấn
+"Khi chọn giữa Bedrock, OpenAI API và self-host, em không có câu trả lời một lần cho tất cả mà dựa trên sáu tiêu chí: dữ liệu và tuân thủ, chất lượng trên golden set của mình, chi phí ở quy mô thật, độ trễ, năng lực đội, và vendor lock-in. Bedrock phù hợp doanh nghiệp AWS-first, cần tích hợp IAM, VPC, dữ liệu không ra region — có Knowledge Bases, Guardrails managed. OpenAI API cho model mạnh nhất, cập nhật nhanh, hệ sinh thái tool calling, structured output tốt — nhưng cần đánh giá chính sách dữ liệu, region, enterprise agreement. Self-host (vLLM trên EKS/SageMaker) chỉ nên khi tải đủ lớn để hoàn vốn, yêu cầu dữ liệu nghiêm ngặt, hoặc cần fine-tune tùy biến — nhưng đòi hỏi đội ML/ops, autoscaling GPU phức tạp. Kiến trúc khuyến nghị: một interface ChatModelPort bao quanh provider, log token/chi phí, có fallback, dùng cùng golden set so sánh. Em luôn chạy bake-off 100-200 case thật, đo chất lượng + p95 latency + chi phí/1000 request, quyết định bằng số liệu. Đừng self-host vì 'tiết kiệm' mà GPU chạy 20% — đắt hơn API."
+
 > Senior tip: hãy chạy một bake-off nhỏ: 100–200 case thật, 2–3 lựa chọn, đo chất lượng + p95 latency + chi phí/1.000 request. Quyết định bằng số liệu đó, và giữ lớp abstraction để có thể đổi khi giá/model thay đổi.`,
   follow: [
     'Khi nào self-host model rẻ hơn API?',
@@ -862,6 +877,9 @@ Team 8 người bật AI assistant cho toàn bộ repo. Sau 2 tháng: số PR m�
 - Không gắn prompt/model version: không tái hiện được.
 - Chỉ đo latency trung bình: p99 mới là trải nghiệm tệ.
 - Thu feedback nhưng không ai xử lý: người dùng ngừng báo.
+
+### Trả lời mẫu khi phỏng vấn
+"Về observability cho ứng dụng LLM, em coi trace xuyên suốt là bắt buộc: từ API gateway qua retrieval, prompt, model call, tool call — mỗi span ghi tên bước, thời gian, model, prompt version, token in/out, finish reason. Với RAG, ghi chunk id, score, thời gian retrieve/re-rank — dữ liệu quý để debug 'trả lời sai vì retrieval hay model'. Metric tách riêng: token/chi phí theo endpoint-tenant-model; latency time-to-first-token và tổng, tách retrieval và model; tỉ lệ fallback, parse lỗi, 'không tìm thấy', retry. Log prompt/response mặc định chỉ metadata + hash, sample một tỷ lệ nhỏ; bật debug full có thời hạn; che PII, mã hóa, retention ngắn. Feedback loop: nút đúng/sai trên UI, gom case xấu phân loại nguyên nhân (retrieval, prompt, model, dữ liệu), đưa vào golden dataset, chạy regression trước khi deploy. Dashboard hàng đầu: request/phút, p95 latency, lỗi, chi phí/giờ. Cảnh báo: chi phí vượt ngưỡng, p95 vượt SLO, lỗi provider tăng, parse lỗi đột biến (dấu hiệu model/prompt đổi hành vi). Em thiết kế trace trước khi tối ưu chất lượng — khi sự cố xảy ra, phải trả lời được trong vài phút: retrieval trả gì, prompt version nào, model nào, mất bao nhiêu token."
 
 > Senior tip: hãy thiết kế trace trước khi tối ưu chất lượng. Khi có sự cố, câu hỏi đầu tiên luôn là "retrieval trả về gì, prompt version nào, model nào, mất bao nhiêu token" — nếu không trả lời được trong vài phút, bạn đang bay không có đồng hồ.`,
   follow: [
