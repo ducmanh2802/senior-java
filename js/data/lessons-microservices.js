@@ -9502,5 +9502,506 @@ class OrderEnricher {
   ],
   related: ['microservices-144', 'microservices-033'],
   tags: ['Kafka Streams', 'KStream', 'KTable', 'join', 'enrich', 'upsert', 'tombstone', 'changelog']
+},
+{
+  id: 'lesson-microservices-041', track: 'microservices', order: 41,
+  title: 'Circuit breaker: ba trạng thái và sliding window đếm lỗi', level: 'senior', minutes: 45,
+  goals: ['Mô tả được ba trạng thái CLOSED, OPEN, HALF_OPEN và khi nào chuyển', 'Triển khai sliding window đếm lỗi theo thời gian với Clock giả', 'Hiểu tại sao circuit breaker ngăn retry storm và cascading failure'],
+  body: `**Tóm tắt:** Circuit breaker là một lớp bảo vệ đặt trước mỗi lời gọi tới dependency bên ngoài. Nó có ba trạng thái: CLOSED (cho phép gọi và đếm lỗi), OPEN (từ chối gọi ngay, fail fast) và HALF_OPEN (cho một cuộc gọi thử nghiệm). Sliding window đếm số lỗi trong một khung thời gian trượt; khi vượt ngưỡng, mạch mở. Clock giả cho phép kiểm thử deterministic mà không phải đợi thời gian thực.
+
+### Ba trạng thái của circuit breaker
+Khi dependency khỏe, mạch ở trạng thái CLOSED: mọi lời gọi đi qua, kết quả thành công hay thất bại đều được ghi nhận. Mỗi thất bại đẩy một dấu thời gian vào sliding window. Khi số lỗi trong cửa sổ vượt ngưỡng (ví dụ 5 lỗi trong 10 giây), mạch chuyển sang OPEN.
+
+Ở trạng thái OPEN, mọi lời gọi mới bị từ chối ngay lập tức bằng ném ngoại lệ CircuitBreakerOpenException. Không gọi mạng, không thread bị giữ, không thêm tải vào dependency đang yếu. Sau một thời gian chờ (openTimeout, ví dụ 30 giây), mạch chuyển sang HALF_OPEN: cho đúng một cuộc gọi thử. Nếu cuộc gọi đó thành công, mạch đóng lại (CLOSED) và xóa cửa sổ lỗi. Nếu thất bại, mạch mở lại (OPEN) và khởi động lại thời gian chờ.
+
+### Sliding window đếm lỗi theo thời gian
+Không giống cửa sổ đếm số lần cố định, sliding window theo thời gian giữ danh sách dấu thời gian của các lần thất bại. Khi kiểm tra, các dấu thời gian cũ hơn khung thời gian được loại bỏ. Cách này phản ánh đúng mức độ suy yếu gần đây của dependency: nếu 4 lỗi xảy ra cách nhau 8 giây trong cửa sổ 10 giây thì mạch mở, nhưng nếu cùng 4 lỗi phân tán trong 5 phút thì cửa sổ 10 giây chỉ chứa 1–2 lỗi gần nhất, mạch vẫn đóng.
+
+Ví dụ: ngưỡng 5 lỗi / cửa sổ 10 giây.
+- Lỗi tại t=1s, 2s, 3s, 4s, 5s → 5 lỗi trong cửa sổ → mạch OPEN.
+- Lỗi tại t=1s, 2s, 3s, 4s, rồi đợi đến t=12s (lỗi đầu expires) → chỉ còn 4 lỗi trong cửa sổ → mạch vẫn CLOSED.
+
+Clock giả trong kiểm thử: thay vì dùng System.currentTimeMillis(), circuit breaker nhận một đối tượng Clock có phương thức millis(). Trong kiểm thử, ta dùng FakeClock tự điều khiển thời gian, gọi advance(ms) để mô phỏng thời gian trôi qua. Kiểm thử trở nên deterministic: không cần đợi 30 giây thực tế để mô phỏng mạch mở lại sau openTimeout.
+
+### Ví dụ thực tế
+Hệ thống thanh toán: Order Service gọi Payment Service qua HTTP. Trong ca trưa cao điểm, Payment Service latency tăng từ 200ms lên 5s do connection pool cạn. Nếu không có circuit breaker, mỗi request Order giữ thread 5s, thread pool 200 của Order cạn sau 40 request đồng thời, cả Catalog và User service cũng bị lún theo. Với circuit breaker (ngưỡng 5 lỗi trong 10 giây, openTimeout 30s, timeout mỗi lần gọi 800ms), sau vài lần gọi thất bại mạch mở, Order trả về fallback ngay (trạng thái "đang xử lý thanh toán"), thread pool không cạn. Payment Service có không gian để hồi phục, mạch tự thử lại sau 30s và đóng lại khi Payment khỏe lại. p99 của Order giảm từ 5s xuống 600ms, không còn lỗi 504 cho người dùng.
+
+### Tại sao cần circuit breaker
+1. Ngăn retry storm: mỗi tầng retry 3 lần thì dependency nhận 9 lần tải đúng lúc nó yếu.
+2. Ngăn cascading failure: một dependency chẳng gây sập toàn bộ hệ thống.
+3. Fail fast: trả lỗi ngay thay vì để người dùng chờ mãi.
+4. Tự hồi phục: HALF_OPEN cho phép kiểm tra dependency đã khỏe chưa.
+
+### Lưu ý khi triển khai
+- Timeout mỗi lần gọi phải ngắn hơn openTimeout, và tổng timeout nhân số lần retry phải nhỏ hơn deadline tổng.
+- Chỉ retry thao tác idempotent; thao tác ghi tiền phải kèm idempotency key.
+- Mỗi dependency phải có instance circuit breaker riêng (theo tên), không chia sẻ trạng thái.
+- Luôn có fallback để degrade có kiểm soát, và theo dõi metric tỷ lệ fallback và trạng thái mạch.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi đặt circuit breaker trước mọi lời gọi tới dependency bên ngoài. Mạch có ba trạng thái: CLOSED cho phép gọi và đếm lỗi trong sliding window theo thời gian; khi vượt ngưỡng (ví dụ 5 lỗi trong 10 giây) mạch mở, từ chối gọi ngay và ném ngoại lệ; sau openTimeout (30 giây) mạch vào HALF_OPEN, cho một cuộc gọi thử, thành công thì đóng lại, thất bại thì mở tiếp. Tôi dùng Clock giả trong kiểm thử để kiểm soát thời gian deterministik. Kết quả trên production: ngăn retry storm, thread pool không cạn, p99 giảm đáng kể, và hệ thống tự hồi phục khi dependency khỏe lại. Luôn kèm fallback và theo dõi metric trạng thái mạch.
+
+> Senior tip: circuit breaker không phải là lần đầu thấy lỗi là mở ngay. Nên dùng ngưỡng số lỗi tuyệt đối (ví dụ 5 lỗi) trong sliding window đủ lớn để tránh mở mạch do một vài lỗi ngẫu nhiên, và kết hợp với timeout ngắn + fallback để degrade có kiểm soát.
+
+### Liên hệ phỏng vấn
+Bạn đã từng triển khai circuit breaker trên production thật chưa? Chi tiết về ngưỡng, openTimeout, fallback và cách bạn theo dõi metric mạch như thế nào?`,
+  exercises: [{
+    title: 'Triển khai CircuitBreaker với 3 trạng thái và sliding window',
+    prompt: `Xây dựng lớp {{CircuitBreaker}} bảo vệ lời gọi tới dependency bên ngoài.
+
+Yêu cầu:
+- Ba trạng thái: {{CLOSED}}, {{OPEN}}, {{HALF_OPEN}} (enum {{State}}).
+- Constructor nhận {{Clock clock}}, {{int failureThreshold}}, {{long windowMillis}}, {{long openTimeoutMillis}}.
+- Phương thức {{<T> T call(Supplier<T> action)}}: nếu mạch OPEN và chưa đến thời gian thử lại, ném {{CircuitBreakerOpenException}}; nếu HALF_OPEN hoặc CLOSED, thực hiện {{action}}. Thành công → {{onSuccess}}; thất bại → {{onFailure}}.
+- Sliding window: lưu dấu thời gian (millis) của mỗi thất bại trong {{Deque<Long>}}. Khi kiểm tra, loại bỏ các dấu cũ hơn {{windowMillis}}. Nếu số lỗi trong cửa sổ >= {{failureThreshold}}, chuyển sang OPEN.
+- {{onSuccess}}: nếu đang HALF_OPEN → chuyển CLOSED; xóa cửa sổ lỗi.
+- {{onFailure}}: thêm dấu thời gian vào cửa sổ; nếu đang HALF_OPEN hoặc số lỗi >= ngưỡng → chuyển OPEN, ghi {{openSince}}.
+- {{State state()}} trả về trạng thái hiện tại; {{long errorCount()}} trả về số lỗi trong cửa sổ.
+
+{{Clock}} là interface có phương thức {{long millis()}}. Trong kiểm thử, dùng {{FakeClock}} tự điều khiển thời gian.
+
+Không dùng thư viện ngoài JDK chuẩn.`,
+    starter: `interface Clock { long millis(); }
+
+enum State { CLOSED, OPEN, HALF_OPEN }
+
+class CircuitBreakerOpenException extends RuntimeException {
+    CircuitBreakerOpenException(String msg) { super(msg); }
 }
-);
+
+class CircuitBreaker {
+    Clock clock;
+    final int failureThreshold;
+    final long windowMillis;
+    final long openTimeoutMillis;
+    final java.util.Deque<Long> errors = new java.util.ArrayDeque<>();
+    State state = State.CLOSED;
+    long openSince = -1;
+
+    CircuitBreaker(Clock clock, int failureThreshold, long windowMillis, long openTimeoutMillis) {
+        this.clock = clock;
+        this.failureThreshold = failureThreshold;
+        this.windowMillis = windowMillis;
+        this.openTimeoutMillis = openTimeoutMillis;
+    }
+
+    <T> T call(java.util.function.Supplier<T> action) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    State state() { return state; }
+    long errorCount() { return errors.size(); }
+}`,
+    tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static class FakeClock implements Clock {
+        private long now = 0;
+        void advance(long millis) { now += millis; }
+        public long millis() { return now; }
+    }
+    public static void main(String[] args) {
+        // 1. CLOSED, các cuộc gọi thành công giữ mạch đóng
+        CircuitBreaker cb1 = new CircuitBreaker(new FakeClock(), 3, 10000, 30000);
+        cb1.call(() -> "ok");
+        cb1.call(() -> "ok");
+        check("CLOSED after successes", cb1.state == State.CLOSED && cb1.errorCount() == 0, "state=" + cb1.state + " errors=" + cb1.errorCount());
+
+        // 2. Ba lỗi liên tiếp trong cửa sổ 10 giay -> OPEN
+        CircuitBreaker cb2 = new CircuitBreaker(new FakeClock(), 3, 10000, 30000);
+        for (int i = 0; i < 3; i++) {
+            try { cb2.call(() -> { throw new RuntimeException("fail"); }); } catch (Exception ignored) {}
+        }
+        check("OPEN after 3 failures", cb2.state == State.OPEN, "state=" + cb2.state);
+
+        // 3. OPEN tu choi cuoc goi moi
+        boolean rejected = false;
+        try { cb2.call(() -> "ok"); } catch (CircuitBreakerOpenException e) { rejected = true; } catch (Exception ignored) {}
+        check("OPEN rejects call", rejected, "rejected=" + rejected);
+
+        // 4. Tang clock qua openTimeout -> HALF_OPEN, goi thanh cong dong lai CLOSED
+        CircuitBreaker cb3 = new CircuitBreaker(new FakeClock(), 3, 10000, 30000);
+        for (int i = 0; i < 3; i++) {
+            try { cb3.call(() -> { throw new RuntimeException("fail"); }); } catch (Exception ignored) {}
+        }
+        ((FakeClock) cb3.clock).advance(30000);
+        cb3.call(() -> "ok");
+        check("HALF_OPEN success closes circuit", cb3.state == State.CLOSED, "state=" + cb3.state);
+
+        // 5. HALF_OPEN that bai -> mo lai OPEN
+        CircuitBreaker cb4 = new CircuitBreaker(new FakeClock(), 3, 10000, 30000);
+        for (int i = 0; i < 3; i++) {
+            try { cb4.call(() -> { throw new RuntimeException("fail"); }); } catch (Exception ignored) {}
+        }
+        ((FakeClock) cb4.clock).advance(30000);
+        try { cb4.call(() -> { throw new RuntimeException("fail"); }); } catch (Exception ignored) {}
+        check("HALF_OPEN failure reopens", cb4.state == State.OPEN, "state=" + cb4.state);
+
+        // 6. Cửa sổ lỗi hết hạn
+        CircuitBreaker cb5 = new CircuitBreaker(new FakeClock(), 3, 10000, 30000);
+        try { cb5.call(() -> { throw new RuntimeException("fail"); }); } catch (Exception ignored) {}
+        try { cb5.call(() -> { throw new RuntimeException("fail"); }); } catch (Exception ignored) {}
+        check("2 errors in window", cb5.errorCount() == 2, "errors=" + cb5.errorCount());
+        ((FakeClock) cb5.clock).advance(10001);
+        try { cb5.call(() -> { throw new RuntimeException("fail"); }); } catch (Exception ignored) {}
+        check("old errors expired, only new failure remains", cb5.errorCount() == 1, "errors=" + cb5.errorCount());
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `interface Clock { long millis(); }
+
+enum State { CLOSED, OPEN, HALF_OPEN }
+
+class CircuitBreakerOpenException extends RuntimeException {
+    CircuitBreakerOpenException(String msg) { super(msg); }
+}
+
+class CircuitBreaker {
+    Clock clock;
+    final int failureThreshold;
+    final long windowMillis;
+    final long openTimeoutMillis;
+    final java.util.Deque<Long> errors = new java.util.ArrayDeque<>();
+    State state = State.CLOSED;
+    long openSince = -1;
+
+    CircuitBreaker(Clock clock, int failureThreshold, long windowMillis, long openTimeoutMillis) {
+        this.clock = clock;
+        this.failureThreshold = failureThreshold;
+        this.windowMillis = windowMillis;
+        this.openTimeoutMillis = openTimeoutMillis;
+    }
+
+    <T> T call(java.util.function.Supplier<T> action) {
+        long now = clock.millis();
+        if (state == State.OPEN) {
+            if (now - openSince >= openTimeoutMillis) {
+                state = State.HALF_OPEN;
+            } else {
+                throw new CircuitBreakerOpenException("circuit OPEN");
+            }
+        }
+        try {
+            T result = action.get();
+            onSuccess(now);
+            return result;
+        } catch (Exception e) {
+            onFailure(now);
+            throw e;
+        }
+    }
+
+    private void onSuccess(long now) {
+        if (state == State.HALF_OPEN) {
+            state = State.CLOSED;
+        }
+        errors.clear();
+        openSince = -1;
+    }
+
+    private void onFailure(long now) {
+        errors.addLast(now);
+        while (!errors.isEmpty() && now - errors.peekFirst() > windowMillis) {
+            errors.pollFirst();
+        }
+        if (state == State.HALF_OPEN || errors.size() >= failureThreshold) {
+            state = State.OPEN;
+            openSince = now;
+        }
+    }
+
+    State state() { return state; }
+    long errorCount() { return errors.size(); }
+}`,
+    hints: [
+      'call(): kiem tra trang thai OPEN truoc, neu OPEN va chua het openTimeout thi nem CircuitBreakerOpenException.',
+      'onFailure(): them now vao deque errors, loai bo dau cua hon windowMillis, neu errors.size() >= failureThreshold thi OPEN.',
+      'onSuccess(): neu dang HALF_OPEN thi chuyen CLOSED, sau do xoa errors.',
+      'Clock la package-private, kiem thu co the truy cap cb.clock va ep kieu sang FakeClock de goi advance().'
+    ],
+    explain: `Reference implementation uses a package-private Clock field so tests can access it. The sliding window stores failure timestamps; old entries expire automatically. OPEN state rejects calls until openTimeout elapses, then moves to HALF_OPEN for a single trial call. HALF_OPEN success closes the circuit, failure reopens it.`
+  }],
+  check: [
+    { q: 'Circuit breaker o trang thai OPEN nhan mot cuoc goi moi. Dieu gi xay ra?', options: ['Goi tiep dependency nhu binh thuong', 'Tu choi goi ngay va nem ngoai le CircuitBreakerOpenException', 'Giu cuoc goi trong hang doi den khi mat dong', 'Goi dependency voi timeout gấp doi'], answer: 1, explain: `OPEN nghia la fail fast: khong goi mang, khong thread duoc giu, tra loi ngay de dependency dang yeu co khong gian hoi phuc.` },
+    { q: 'Sliding window theo thoi gian khac cua so dem co dinh o diem nao?', options: ['Khong dem loi', 'Chi giu dau thoi gian cua loi trong khung thoi gian chuan, loi cu tu het han', 'Chi dem loi thanh cong', 'Khong co trang thai OPEN'], answer: 1, explain: `Sliding window luu dau thoi gian tung loi va loai bo cac dau cua hon cua so, phan anh muc do suy yeu gan day thay tong luu seit tu dau.` },
+    { q: 'HALF_OPEN duoc dung de lam gi?', options: ['Tu choi tat ca cuoc goi vin vi vien', 'Cho mot cuoc goi thue nghiem de quyet dong dong hay mo lai mat', 'Tang ngưỡng loi tu dong', 'Bo qua tat ca loi trong vong 10 giay'], answer: 1, explain: `HALF_OPEN la trang thai kiem tra: mot cuoc goi thanh cong dong mat, that bai mo lai mat va bat dau lai thoi gian cho.` }
+  ],
+  related: ['microservices-007'],
+  tags: ['circuit breaker', 'CLOSED', 'OPEN', 'HALF_OPEN', 'sliding window', 'failure rate', 'fallback', 'retry storm', 'cascading failure', 'Resilience4j']
+},
+{
+  id: 'lesson-microservices-042', track: 'microservices', order: 42,
+  title: 'Idempotency key cho API thanh toán: tranh tru tien hai lan', level: 'senior', minutes: 45,
+  goals: ['Thiet ke hop ket idempotency key: claim nguyen toan, TTL, hash payload', 'X ly tranh chung hai request cung key dong thoi (in-flight) bang 409 hoac cho doi', 'Hieu troi sap idempotency key trong giao dich thanh toan thuc te'],
+  body: `**Tóm tắt:** Idempotency key là mã duy nhất do client gắn cho mỗi lệnh ghi (ví dụ charge tiền). Server lưu key cùng hash payload, trạng thái và response trong một bản ghi có TTL. Khi hai request cùng key đến đồng thời, chỉ một được xử lý (claim nguyên tử); request kia nhận 409 hoặc chờ có giới hạn. Request đến sau khi đã xử lý xong nhận lại đúng response cũ. Hợp đồng này biến at-least-once thành exactly-once effect: gửi nhiều lần, tiền chỉ đi một lần.
+
+### Hợp đồng idempotency key
+Mỗi lệnh ghi mang một Idempotency-Key do client sinh (ví dụ UUID). Server lưu theo scope {{(tenantId, endpoint, key)}} kèm:
+- **Hash payload**: kiểm tra request trùng key có nội dung khác không.
+- **Trạng thái**: CLAIMED (đã được nhận), IN_FLIGHT (đang xử lý), COMPLETED (xong).
+- **Response**: body trả về cho client, lưu lại để replay.
+- **TTL**: thời gian sống của bản ghi (ví dụ 24h), ngăn bảng lớn vô hạn.
+
+Store trong bài tập dùng {{ConcurrentHashMap}} (giản lược in-memory); production thường dùng Redis (nhanh) có DB làm nguồn bền. Điểm mấu chốt là **claim nguyên tử**: Redis dùng SET NX, DB dùng unique constraint, trong Java in-memory dùng {{ConcurrentHashMap.computeIfAbsent}} hoặc {{putIfAbsent}}. Khi 2 request cùng key tới đồng thời, chỉ một request thắng claim; request kia nhận **409 + Retry-After** (hoặc chờ trong giới hạn). Request tới sau khi đã xong nhận lại **đúng response cũ**.
+
+Sai lầm kinh điển: "check rồi mới set" trạng thái PENDING, hai request cùng thấy "chưa có" và cùng chạy, gây trừ tiền hai lần.
+
+### Hai request cùng key đồng thời (in-flight)
+Khi 2 request cùng key tới gần như đồng thời:
+1. Request A claim key thành công → trạng thái CLAIMED/IN_FLIGHT → bắt đầu xử lý (gọi cổng thanh toán).
+2. Request B cùng key đọc thấy key đã có → trạng thái chưa COMPLETED → trả **409 Conflict** + Retry-After, hoặc chờ tối đa N giây rồi thử lại.
+3. Request A xong → lưu COMPLETED + response.
+4. Request B retry (hoặc request mới cùng key) → đọc thấy COMPLETED → trả lại response cũ của A, không gọi cổng thanh toán lần hai.
+
+Nếu process A crash giữa lúc gọi cổng và lưu COMPLETED, key vẫn ở IN_FLIGHT. Sau TTL, key hết hạn, request sau có thể claim lại. Do đó side effect bên dưới (cổng thanh toán) cũng phải idempotent: truyền cùng idempotency key sang cổng, hoặc ghi PENDING rồi đối soát trước khi gọi lại.
+
+### Ví dụ thực tế
+Hệ thống thanh toán fintech: client gọi POST /charges với Idempotency-Key header. Năm 2023, mạng chập chờn, client retry 3 lần cùng key. Server code cũ: check key → nếu chưa có thì charge → lưu response. Kết quả: 2% request bị charge 2 lần (do check-then-insert race: 2 request song song cùng thấy key chưa có, cùng gọi payment gateway). Triệu chứng: khách hàng bị trừ tiền 2 lần, ticket tăng 300/tuần. Điều tra: payment gateway report thấy 2 charge với cùng merchant_reference; server log thấy 2 request cùng timestamp, cả 2 đều insert key thành công (do không có UNIQUE constraint). Nguyên gốc: check-then-insert không nguyên tử, và không có UNIQUE constraint. Xử lý: (1) idemRepo.insert(key, hash) với UNIQUE(key) – request thứ hai nhận DuplicateKeyException, (2) lưu response trong cùng transaction, (3) retry request nhận lại response cũ. Kết quả: sau 1 tuần, double-charge xuống 0; ticket giảm còn 10/tuần.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế idempotency key cho API thanh toán như sau: client sinh Idempotency-Key cho mỗi lệnh charge; server lưu theo scope (tenantId, endpoint, key) kèm hash payload, trạng thái và response, có TTL 24h. Claim dùng Redis SET NX hoặc UNIQUE constraint ở DB, đảm bảo nguyên tử: chỉ một request cùng key được xử lý, request kia nhận 409 + Retry-After. Sau khi xử lý xong, lưu COMPLETED + response; request trùng sau đó nhận lại response cũ. TTL ngăn bảng lớn vô hạn và giải phóng state IN_FLIGHT bị bỏ sót. Side effect bên dưới (gateway thanh toán) cũng nhận cùng idempotency key để tránh charge thật hai lần. Kết quả: at-least-once từ mạng được biến thành exactly-once effect, double-charge về 0.
+
+> Senior tip: idempotency key là "hợp đồng" giữa client và server: viết rõ trong tài liệu API về scope, TTL, hành vi khi IN_FLIGHT và khi payload khác. Không có tài liệu thì client không biết cách retry đúng. Luôn lưu response trong cùng transaction với việc đánh dấu COMPLETED.
+
+### Liên hệ phỏng vấn
+Bạn đã triển khai idempotency key cho API thanh toán chưa? Bạn xử lý trường hợp IN_FLIGHT bị crash giữa lúc gọi cổng thanh toán và lưu COMPLETED như thế nào, và side effect bên thứ ba có hỗ trợ idempotency key không?`,
+  exercises: [{
+    title: 'Triển khai IdempotencyStore cho API thanh toán',
+    prompt: `Xây dựng lớp {{IdempotencyStore}} thực hiện hợp đồng idempotency key.
+
+Yêu cầu:
+- Enum {{IdempotencyState}} có ba giá trị: {{CLAIMED}}, {{IN_FLIGHT}}, {{COMPLETED}}.
+- Lớp {{IdempotencyRecord}} chứa: {{key}}, {{payloadHash}}, {{state}}, {{response}}, {{createdAt}}, {{completedAt}}.
+- Interface {{Clock}} có phương thức {{long millis()}}.
+- Constructor {{IdempotencyStore(Clock clock, long ttlMillis)}}.
+- Lớp lồng {{static class ClaimResult}} có hai trường: {{boolean canProcess}} và {{String previousResponse}}.
+- Phương thức {{ClaimResult claim(String key, String payloadHash)}}: nếu key chưa có hoặc đã hết TTL → claim, trả canProcess=true. Nếu key đã COMPLETED → trả canProcess=false, previousResponse=response cũ. Nếu key đang CLAIMED/IN_FLIGHT (chưa hết TTL) → trả canProcess=false.
+- Phương thức {{void complete(String key, String response)}}: đánh dấu key là COMPLETED, lưu response, ghi completedAt.
+- Phương thức {{IdempotencyRecord get(String key)}}: trả bản ghi.
+- TTL: bản ghi hết hạn sau {{ttlMillis}} millis tính từ createdAt (cho CLAIMED/IN_FLIGHT) hoặc completedAt (cho COMPLETED).
+
+Sử dụng {{ConcurrentHashMap}} để an toàn luồng. Không dùng thư viện ngoài JDK chuẩn.`,
+    starter: `import java.util.concurrent.*;
+
+enum IdempotencyState { CLAIMED, IN_FLIGHT, COMPLETED }
+
+class IdempotencyRecord {
+    String key;
+    String payloadHash;
+    IdempotencyState state;
+    String response;
+    long createdAt;
+    long completedAt;
+
+    IdempotencyRecord(String key, String payloadHash, IdempotencyState state, String response, long createdAt, long completedAt) {
+        this.key = key;
+        this.payloadHash = payloadHash;
+        this.state = state;
+        this.response = response;
+        this.createdAt = createdAt;
+        this.completedAt = completedAt;
+    }
+}
+
+interface Clock { long millis(); }
+
+class IdempotencyStore {
+    final ConcurrentHashMap<String, IdempotencyRecord> store = new ConcurrentHashMap<>();
+    final Clock clock;
+    final long ttlMillis;
+
+    IdempotencyStore(Clock clock, long ttlMillis) {
+        this.clock = clock;
+        this.ttlMillis = ttlMillis;
+    }
+
+    static class ClaimResult {
+        final boolean canProcess;
+        final String previousResponse;
+        ClaimResult(boolean canProcess, String previousResponse) {
+            this.canProcess = canProcess;
+            this.previousResponse = previousResponse;
+        }
+    }
+
+    ClaimResult claim(String key, String payloadHash) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void complete(String key, String response) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    IdempotencyRecord get(String key) {
+        return store.get(key);
+    }
+}`,
+    tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static class FakeClock implements Clock {
+        private long now = 0;
+        void advance(long millis) { now += millis; }
+        public long millis() { return now; }
+    }
+    public static void main(String[] args) {
+        // 1. Claim key moi -> canProcess=true
+        IdempotencyStore store1 = new IdempotencyStore(new FakeClock(), 60000);
+        IdempotencyStore.ClaimResult r1 = store1.claim("pay-1", "hashA");
+        check("claim new key", r1.canProcess, "canProcess=" + r1.canProcess);
+
+        // 2. Claim cung key chua complete -> canProcess=false
+        IdempotencyStore.ClaimResult r2 = store1.claim("pay-1", "hashA");
+        check("claim duplicate before complete", !r2.canProcess, "canProcess=" + r2.canProcess);
+
+        // 3. Complete roi lay response
+        store1.complete("pay-1", "resp-OK");
+        IdempotencyRecord rec1 = store1.get("pay-1");
+        check("completed response stored", rec1 != null && rec1.state == IdempotencyState.COMPLETED && "resp-OK".equals(rec1.response), "state=" + rec1.state + " response=" + rec1.response);
+
+        // 4. Claim cung key sau complete -> canProcess=false, co previousResponse
+        IdempotencyStore.ClaimResult r4 = store1.claim("pay-1", "hashA");
+        check("claim after complete returns previous response", !r4.canProcess && "resp-OK".equals(r4.previousResponse), "canProcess=" + r4.canProcess + " prev=" + r4.previousResponse);
+
+        // 5. Cung key, payload khac, chua complete -> bi tu choi
+        IdempotencyStore store3 = new IdempotencyStore(new FakeClock(), 60000);
+        store3.claim("pay-3", "hashA");
+        IdempotencyStore.ClaimResult r5 = store3.claim("pay-3", "hashB");
+        check("different payload before complete rejected", !r5.canProcess, "canProcess=" + r5.canProcess);
+
+        // 6. Tang clock qua TTL -> claim duoc lai
+        IdempotencyStore store2 = new IdempotencyStore(new FakeClock(), 60000);
+        store2.claim("pay-2", "hashA");
+        store2.complete("pay-2", "resp-2");
+        ((FakeClock) store2.clock).advance(60001);
+        IdempotencyStore.ClaimResult r6 = store2.claim("pay-2", "hashA");
+        check("claim after TTL expired", r6.canProcess, "canProcess=" + r6.canProcess);
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `import java.util.concurrent.*;
+
+enum IdempotencyState { CLAIMED, IN_FLIGHT, COMPLETED }
+
+class IdempotencyRecord {
+    String key;
+    String payloadHash;
+    IdempotencyState state;
+    String response;
+    long createdAt;
+    long completedAt;
+
+    IdempotencyRecord(String key, String payloadHash, IdempotencyState state, String response, long createdAt, long completedAt) {
+        this.key = key;
+        this.payloadHash = payloadHash;
+        this.state = state;
+        this.response = response;
+        this.createdAt = createdAt;
+        this.completedAt = completedAt;
+    }
+}
+
+interface Clock { long millis(); }
+
+class IdempotencyStore {
+    final ConcurrentHashMap<String, IdempotencyRecord> store = new ConcurrentHashMap<>();
+    final Clock clock;
+    final long ttlMillis;
+
+    IdempotencyStore(Clock clock, long ttlMillis) {
+        this.clock = clock;
+        this.ttlMillis = ttlMillis;
+    }
+
+    static class ClaimResult {
+        final boolean canProcess;
+        final String previousResponse;
+        ClaimResult(boolean canProcess, String previousResponse) {
+            this.canProcess = canProcess;
+            this.previousResponse = previousResponse;
+        }
+    }
+
+    ClaimResult claim(String key, String payloadHash) {
+        long now = clock.millis();
+        // Try to atomically claim a new key
+        IdempotencyRecord newRecord = new IdempotencyRecord(key, payloadHash, IdempotencyState.CLAIMED, null, now, 0);
+        IdempotencyRecord existing = store.putIfAbsent(key, newRecord);
+        if (existing == null) {
+            // Won the race: we created the record
+            newRecord.state = IdempotencyState.IN_FLIGHT;
+            return new ClaimResult(true, null);
+        }
+        // Lost race: existing record found
+        if (!isExpired(existing, now)) {
+            if (existing.state == IdempotencyState.COMPLETED) {
+                return new ClaimResult(false, existing.response);
+            }
+            // Payload mismatch check
+            if (!existing.payloadHash.equals(payloadHash)) {
+                return new ClaimResult(false, null);
+            }
+            // Transition CLAIMED -> IN_FLIGHT for the winner (if still CLAIMED)
+            if (existing.state == IdempotencyState.CLAIMED) {
+                existing.state = IdempotencyState.IN_FLIGHT;
+            }
+            return new ClaimResult(false, null);
+        }
+        // Existing record expired, try to replace
+        IdempotencyRecord replacement = new IdempotencyRecord(key, payloadHash, IdempotencyState.CLAIMED, null, now, 0);
+        if (store.replace(key, existing, replacement)) {
+            replacement.state = IdempotencyState.IN_FLIGHT;
+            return new ClaimResult(true, null);
+        }
+        // Another thread replaced it, retry
+        return claim(key, payloadHash);
+    }
+
+    void complete(String key, String response) {
+        long now = clock.millis();
+        IdempotencyRecord rec = store.get(key);
+        if (rec != null && (rec.state == IdempotencyState.CLAIMED || rec.state == IdempotencyState.IN_FLIGHT)) {
+            rec.state = IdempotencyState.COMPLETED;
+            rec.response = response;
+            rec.completedAt = now;
+        }
+    }
+
+    IdempotencyRecord get(String key) {
+        return store.get(key);
+    }
+
+    private boolean isExpired(IdempotencyRecord rec, long now) {
+        long base = rec.state == IdempotencyState.COMPLETED ? rec.completedAt : rec.createdAt;
+        return now - base > ttlMillis;
+    }
+}`,
+    hints: [
+      'claim(): dùng putIfAbsent để claim nguyên tử; nếu trả về null → thắng, chuyển state=IN_FLIGHT, canProcess=true.',
+      'Nếu putIfAbsent trả về existing: kiểm tra isExpired, COMPLETED (trả response cũ), payloadHash mismatch (từ chối).',
+      'Nếu existing chưa hết hạn và CLAIMED → chuyển IN_FLIGHT. Nếu hết hạn → replace(key, existing, newRecord).',
+      'complete(): chỉ cho phép từ CLAIMED/IN_FLIGHT; set state=COMPLETED, lưu response, ghi completedAt.',
+      'isExpired(): COMPLETED dùng completedAt, còn lại dùng createdAt; so sánh now - base > ttlMillis.',
+      'Clock và store là package-private, kiểm thử truy cập được từ Main cùng tập tin.'
+    ],
+    explain: `Reference uses ConcurrentHashMap with putIfAbsent/replace for atomic claim, avoiding the check-then-act race. CLAIMED→IN_FLIGHT transition marks the winner. Payload hash mismatch rejects the request. TTL expiry allows key reuse (handles crashed IN_FLIGHT). complete() only transitions from CLAIMED/IN_FLIGHT to COMPLETED. Expired entries are replaced on next claim; a background janitor would be needed for full cleanup in production.`
+  }],
+  check: [
+    { q: 'Idempotency key trong API thanh toán dùng để làm gì?', options: ['Ma hoa thong tin the', 'Dam bao lenh cung key chi duoc xu ly mot lan, tra lai response cu khi retry', 'Tang toc do thanh toan', 'Thay the token xac thuc'], answer: 1, explain: `Idempotency key la ma duy nhat do client sinh cho moi lenh. Server luu theo key; request trung nhan lai response cu, tranh tru tien hai lan.` },
+    { q: 'Hai request cung idempotency key den gan nhu dong thoi (in-flight). Dieu gi xay ra?', options: ['Ca hai deu duoc xu ly', 'Chi mot request duoc xu ly, request kia nhan 409 hoac cho doi co han', 'Server cho doi vo han han', 'Request thu hai bi tu choi vin vi vien'], answer: 1, explain: `Claim nguyen toan (SET NX hoac unique constraint): chi mot request thang, request kia nhan 409 + Retry-After hoac cho doi trong han, tranh double-process.` },
+    { q: 'Vì sao can TTL cho idempotency key?', options: ['De key tu het han va co the duoc su dung lai sau mot thoi gian', 'De ma hoa key', 'De tang toc truy van', 'De giam kich thuoc response'], answer: 0, explain: `TTL nan bang idempotency lon vo han. Sau TTL, key co the duoc su dung lai; state IN_FLIGHT bi bo sot cung se tu giai phong.` }
+  ],
+  related: ['microservices-036'],
+  tags: ['idempotency', 'payment', 'idempotency key', '409', 'TTL', 'Redis', 'UNIQUE constraint', 'claim', 'exactly-once effect', 'double charge']
+}
+)
