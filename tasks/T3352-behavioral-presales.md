@@ -1,8 +1,13 @@
 # T3352 — Soft skills: 6 câu tư vấn giải pháp / presales cho Senior-Lead
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-soft.js`
+
+## Notes
+Đã thêm 6 câu hỏi topic `behavioral` vào `js/data/q-soft.js`, id nối tiếp từ `behavioral-096`: `behavioral-097` (khảo sát hiện trạng, senior), `behavioral-098` (trình bày kiến trúc, senior), `behavioral-099` (ước lượng effort, senior), `behavioral-100` (tài liệu kiến trúc C4/ADR/NFR/HA-DR, lead), `behavioral-101` (đàm phán HA/DR chi phí, lead), `behavioral-102` (làm chủ mảng end-to-end STAR, lead). Mỗi câu có `**Tóm tắt:**`, các mục `###` giải thích thuật ngữ từ gốc, bảng so sánh, `### Ví dụ đời thực`, `### Trả lời mẫu khi phỏng vấn`, kết `> Senior tip:`, kèm `follow` và `tags`. Không sửa file khác.
+
+`node --check js/data/q-soft.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js q-soft.js` → OK — không có lỗi. (Lỗi `~~~flow` còn lại của validate toàn repo nằm trong `lessons-*.js` do các agent khác sở hữu, không đụng theo luật 3 AGENTS.md.)
 
 Nguồn: bài tổng hợp 16 tin tuyển dụng DevOps/Cloud Engineer trên TopCV (12/2026): K8s là "vé vào cửa"; vị trí 40–50 triệu cần K8s on-prem chuyên sâu, tư duy kiến trúc HA/DR, tư vấn/presales. App đã phủ nhiều Terraform/Argo CD/Vault/FinOps; **thiếu** K8s tự dựng (kubeadm, etcd, upgrade, CNI) và kỹ năng tư vấn giải pháp.
 
@@ -27,3 +32,4 @@ Có thể dùng ~~~flow cho cấu trúc tài liệu. Grep q-soft.js và q-system
 ## Nghiệm thu
 `node --check js/data/q-soft.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → OK. KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
+Reviewed-by: kilo (T3352R)

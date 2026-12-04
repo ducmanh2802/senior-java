@@ -12875,4 +12875,345 @@ Nếu EM code, rủi ro lớn nhất là **trở thành nút thắt cổ chai**:
   ],
   tags: ['age', 'seniority', 'mentoring', 'judgment', 'production-risk', 'behavioral']
 },
+{
+  id: 'behavioral-097',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Khách hàng có hệ thống Java cũ chạy trên một máy chủ đơn, muốn hiện đại hóa nhưng ban đầu không rõ hệ thống hiện tại hoạt động như thế nào. Trong 1–2 tuần đầu dự án, bạn sẽ khảo sát gì, thu thập số liệu gì, và người khách hàng nhận được đầu ra gì?',
+  a: `**Tóm tắt:** Trong 1–2 tuần, bạn không vội vẽ kiến trúc mới mà đi **khảo sát hiện trạng (assessment)**: đối thoại với bên khách hàng, thu thập số liệu hệ thống (tải, độ trễ, lỗi, tài nguyên), vẽ bản đồ hệ thống as-is, rồi giao báo cáo hiện trạng kèm khuyến nghị ngắn hạn. Mục tiêu là cả hai bên hiểu rõ "hệ thống đang ở đâu" trước khi quyết định "đi đâu".
+
+### Presales và khảo sát hiện trạng là gì
+- **Presales (tư vấn giải pháp, trước khi ký hợp đồng)** là công việc hiểu nhu cầu khách hàng, thiết kế giải pháp sơ bộ và trình bày để khách hàng quyết định thuê hoặc mua. Nó xảy ra trước khi dự án chính thức bắt đầu.
+- **Khảo sát hiện trạng (assessment)** là bước đầu của presales: bạn vào hệ thống của khách hàng, tìm hiểu nó chạy như thế nào, gặp vấn đề gì, và ghi lại bằng số liệu. Không có đánh giá này, bạn sẽ đề xuất kiến trúc "mù lòa", dễ bị sai và đánh chi phí sai.
+
+### Tuần 1: nghe và vẽ bản đồ hệ thống
+Bạn làm 3 việc song song:
+
+**1. Hỏi đúng người, hỏi đúng thứ**
+| Ai | Hỏi gì | Ví dụ câu hỏi |
+|---|---|---|
+| CTO / người quyết định | Mục tiêu kinh doanh, ràng buộc tiền và thời gian | Hệ thống mới phải xong trong bao lâu? Ngân sách khoảng bao nhiêu? |
+| Tech lead / dev Java | Công nghệ, code, cơ sở dữ liệu, giao tiếp hệ thống | Hệ thống dùng Java mấy, Spring Boot mấy, database gì? Có gọi hệ thống khác không? |
+| Nhân viên vận hành (ops) | Triết khai, sao lưu, theo dõi sự cố | Hệ thống bao giờ sập? Lần cuối sập khi nào, nguyên nhân gì? |
+| Người dùng cuối | Nhức nhối thực tế khi sử dụng | Chức năng nào chậm nhất? Báo lỗi bao nhiêu lần mỗi ngày? |
+
+**2. Thu thập số liệu (cái gì → vì sao cần → ví dụ)**
+- **Tải (load):** số request mỗi giây, số người dùng đồng thời. Cần biết để chọn cấu hình máy chủ. Ví dụ: hệ thống xử lý 200 request/giây ở giờ cao điểm, có 500 người dùng đồng thời.
+- **Độ trễ (latency):** thời gian phản hồi của từng API. Cần biết để thấy chỗ chậm. Ví dụ: API lấy đơn hàng trung bình 800 ms, chậm nhất p99 là 4 giây.
+- **Lỗi (error rate):** tỷ lệ request bị lỗi. Cần biết để ưu tiên sửa. Ví dụ: 2% API trả về 500, chủ yếu là timeout gọi hệ thống thanh toán.
+- **Tài nguyên (CPU, RAM, disk, mạng):** mức sử dụng của mỗi máy chủ. Cần biết để biết hệ thống còn dư sức hay đã quá tải. Ví dụ: CPU trung bình 85%, disk còn 10% trống.
+
+**3. Vẽ bản đồ hệ thống as-is (hiện trạng)**
+Vẽ sơ đồ đơn giản cho thấy các thành phần và cách chúng nói chuyện:
+~~~text
+Người dùng -> ALB -> API Java (1 máy) -> PostgreSQL (1 máy)
+                    |
+                    -> Hệ thống thanh toán (gọi ngoài)
+~~~
+
+### Tuần 2: phân tích và giao deliverable
+Bạn tổng hợp vào **báo cáo hiện trạng**, gồm:
+1. **Bản mô tả hệ thống as-is:** công nghệ, kiến trúc, luồng chính, số liệu thu thập.
+2. **Các vấn đề tìm được (gap):** chỗ chậm, chỗ nguy cơ, chỗ thiếu bảo mật hoặc sao lưu.
+3. **Khuyến nghị ngắn hạn:** điều chỉnh ngay có thể làm trong 2–4 tuần, ví dụ thêm chỉ mục, tăng RAM, thiết lập sao lưu định kỳ.
+4. **Hướng đi cho giai đoạn 2:** hiện đại hóa theo giai đoạn, không viết lại tất cả cùng lúc.
+
+Báo cáo giao kèm bản trình bày ngắn cho CTO và bản technical riêng cho team dev.
+
+### Lỗi hay gặp
+- **Bỏ qua người vận hành:** chỉ hỏi dev thì bỏ sót các sự cố thực tế và chi phí vận hành.
+- **Thu thập số liệu quá ít, dựa vào cảm nhận:** nói "hệ thống chậm" mà không có con số p99, thì không thể so sánh trước và sau.
+- **Đề xuất kiến trúc ngay trong tuần 1:** chưa hiểu hệ thống cũ mà đã vẽ diagram mới, dễ đề xuất thứ không thực tế.
+
+### Ví dụ đời thực
+**Bối cảnh:** Cửa hàng bán lẻ có hệ thống quản lý đơn hàng Java trên 1 máy chủ, giờ cao điểm giảm giá chậm đáng kể. **Triệu chứng:** đơn hàng bị thất lập, khách phàn nàn. **Điều tra:** bạn khảo sát 1 tuần, thu thập thấy API tạo đơn trung bình 2 giây, p99 10 giây, CPU máy chủ 90%, database thiếu chỉ mục trên cột ngày tạo. **Cách xử lý:** báo cáo khuyến nghị thêm chỉ mục, tăng RAM từ 4 GB lên 8 GB, và thiết lập sao lưu hằng ngày trước khi kiến trúc mới. **Kết quả:** sau 2 tuần điều chỉnh, p99 giảm còn 1 giây, và khách hàng tin tưởng để ký hợp đồng giai đoạn 2.
+
+### Trả lời mẫu khi phỏng vấn
+"Trong hai tuần đầu, tôi sẽ không vội vẽ kiến trúc mới mà đi đánh giá hiện trạng. Tôi sẽ đối thoại riêng với CTO về mục tiêu và ngân sách, với tech lead về công nghệ và database, với vận hành về sự cố và sao lưu, và với người dùng về điểm đau. Tôi thu thập số liệu cụ thể như số request mỗi giây, độ trễ p99 của từng API, tỷ lệ lỗi và mức sử dụng CPU, RAM, disk, rồi vẽ bản đồ hệ thống as-is để cả hai bên nhìn chung một bức tranh. Cuối tuần thứ hai, tôi giao báo cáo hiện trạng: mô tả hệ thống, các khoảng trống cần khắc phục, khuyến nghị ngắn hạn có thể làm ngay trong hai đến bốn tuần, và hướng đi cho giai đoạn hiện đại hóa sau. Báo cáo có cả bản trình bày cho CTO và bản chi tiết cho team kỹ thuật. Mục tiêu là căn chỉnh nhận thức trước khi trả giá và ký hợp đồng."
+
+> Senior tip: số liệu thu thập trong hai tuần này chính là bằng chứng bạn dùng để đàm phán chi phí sau này. Nếu bạn có con số "hiện tại hệ thống sập 2 lần mỗi tháng, mỗi lần mất 4 tiếng", bạn sẽ tự tin đàm phán về giải pháp sẵn sàng cao thay vì bị khách hàng kéo giá xuống thấp.`,
+  follow: [
+    'Nếu khách hàng không cho truy cập hệ thống cũ trong 2 tuần, bạn làm gì?',
+    'Số liệu nào trong 2 tuần là quan trọng nhất để quyết định đi hiện đại hóa hay duy trì hệ thống cũ?'
+  ],
+  tags: ['presales', 'assessment', 'requirement-gathering', 'stakeholder', 'behavioral']
+},
+{
+  id: 'behavioral-098',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Bạn phải trình bày giải pháp kiến trúc cho khách hàng hoặc CTO không chuyên sâu về công nghệ. Hãy mô tả cấu trúc buổi trình bày, cách so sánh nhiều phương án, và cách trả lời khi khách hàng phản biện.',
+  a: `**Tóm tắt:** Buổi trình bày tốt là câu chuyện có mấu, không đọc danh sách thuật toán. Cấu trúc: mở bằng vấn đề của khách hàng, thân trình bày bản đồ giải pháp và bảng so sánh phương án, kết bằng khuyến nghị rõ và hỏi lại. Khi khách hàng phản biện, bạn lắng nghe, xác nhận lo lắng, rồi trả lời bằng số liệu và ví dụ, không phòng thủ.
+
+### Buổi trình bày có cấu trúc như thế nào
+Một buổi trình bày kiến trúc dành cho khách hàng/CTO không chuyên sâu nên kéo dài 30–45 phút, để còn 15–20 phút hỏi đáp. Chia thành 4 phần:
+
+1. **Mở đầu (5 phút):** mục tiêu buổi họp, vấn đề khách hàng đang gặp, và những gì họ sẽ nhận được sau buổi này. Ví dụ: "Hôm nay tôi sẽ trình bày cách chuyển hệ thống đơn hàng từ một máy chủ lên hai máy chủ để giảm giờ sập."
+2. **Bản đồ giải pháp (10 phút):** vẽ sơ đồ đơn giản cho thấy hệ thống mới, mỗi thành phần có vai trò gì. Dùng từ ngữ khách hàng hiểu, ví dụ "gateway" gọi là "cổng vào hệ thống", "database" gọi là "kho lưu trữ dữ liệu".
+3. **So sánh phương án (10 phút):** trình bày 2–3 phương án, mỗi phương án có ưu điểm, nhược điểm, chi phí xấp xỉ, và thời gian triển khai. Kết thúc bằng khuyến nghị một phương án.
+4. **Kết thúc và hỏi lại (5–10 phút):** khuyến nghị cuối, lộ trình ngắn, chi phí rough, và hỏi khách hàng: "Phương án này có phù hợp với ngân sách và ưu tiên của quý vị không?"
+
+### Cách so sánh nhiều phương án
+Dùng bảng trade-off với các tiêu chí khách hàng quan tâm:
+
+| Tiêu chí | Phương án A: ở lại trên premises | Phương án B: chuyển lên đám mây | Phương án C: kết hợp |
+|---|---|---|---|
+| Chi phí ban đầu | thấp | trung bình | trung bình |
+| Chi phí vận hành hàng tháng | trung bình | cao | trung bình |
+| Thời gian triển khai | 2 tháng | 3–4 tháng | 3 tháng |
+| Rủi ro | trung bình | cao (mới hết) | trung bình |
+| Khả năng mở rộng | hạn chế | tốt | tốt |
+
+**Cách chọn:** không có phương án hoàn hảo, chỉ có phương án phù hợp với ràng buộc của khách hàng. Nếu khách hàng muốn nhanh và ít chi phí ban đầu, chọn A. Nếu muốn không phải quan tâm máy chủ và sẵn sàng trả tiền hàng tháng, chọn B. Luôn khuyến nghị một phương án cụ thể, không để khách hàng tự đoán.
+
+### Cách trả lời khi khách hàng phản biện
+Phản biện là dấu hiệu khách hàng quan tâm, không phải sự thù ghèn. Làm theo 4 bước:
+
+1. **Lắng nghe đến hết:** không ngắt lời, ghi lại ý kiến.
+2. **Xác nhận lo lắng:** "Tôi hiểu quý vị lo lắng về chi phí vận hành sau khi chuyển lên đám mây."
+3. **Trả lời bằng số liệu và ví dụ:** "Dựa trên số liệu thu thập, chi phí vận hành trên đám mây xấp xỉ 15 triệu/tháng, trong khi một giờ hệ thống sập làm quý vị mất khoảng 30 triệu. Vì vậy chi phí thêm được bù đắp nếu hệ thống chỉ sập ít hơn 30 phút mỗi tháng."
+4. **Đề xuất điều chỉnh nếu cần:** nếu khách hàng vẫn không đồng ý, đưa ra phương án thay thế rẻ hơn với trade-off rõ ràng.
+
+### Lỗi hay gặp
+- **Đọc nhiều thuật toán:** khách hàng không hiểu Kubernetes, microservice, event sourcing, thì buông ngay. Dùng từ ngữ kinh doanh.
+- **Chỉ trình bày một phương án:** khách hàng cảm thấy bị bắt buộc, không có sự lựa chọn.
+- **Phòng thủ khi được phản biện:** nó làm khách hàng mất tín tưởng. Hãy coi phản biện như góp ý để hoàn thiện giải pháp.
+
+### Ví dụ đời thực
+**Bối cảnh:** Bạn trình bày giải pháp chuyển hệ thống thanh toán Java sang cấu trúc cao sẵn sàng cho CTO của một công ty logistic. **Triệu chứng:** CTO phản biện: "Tại sao phải mua hai máy chủ trong khi một máy chủ đang chạy ổn?" **Điều tra:** bạn không tranh luận, mà hỏi: "Nếu một máy chủ hỏng, hệ thống dừng bao lâu? Mỗi giờ dừng làm công ty mất bao nhiêu tiền?" CTO trả lời: dừng 4 tiếng, mất 40 triệu mỗi giờ. **Cách xử lý:** bạn đưa ra bảng so sánh: một máy chủ chi phí 20 triệu/tháng nhưng rủi ro dừng 4 tiếng; hai máy chủ chi phí 40 triệu/tháng nhưng dừng dưới 15 phút. **Kết quả:** CTO chọn hai máy chủ vì chi phí dừng máy lớn hơn chi phí thêm một máy chủ.
+
+### Trả lời mẫu khi phỏng vấn
+"Buổi trình bày tốt là câu chuyện có mấu, không đọc danh sách thuật toán. Tôi chia làm bốn phần: mở bằng vấn đề của khách hàng và mục tiêu buổi họp, thân trình bày bản đồ giải pháp bằng từ ngữ khách hàng hiểu, tiếp theo là bảng so sánh hai đến ba phương án với ưu nhược điểm, chi phí rough và thời gian triển khai, rồi kết bằng khuyến nghị rõ ràng và hỏi lại xem phương án có phù hợp ngân sách không. Khi khách hàng phản biện, tôi lắng nghe đến hết, xác nhận lo lắng của họ, rồi trả lời bằng số liệu và ví dụ thực tế, chứ không phòng thủ. Ví dụ nếu khách hàng lo lắng chi phí hai máy chủ, tôi sẽ so sánh chi phí thêm một máy chủ với tiền mất khi hệ thống dừng mỗi giờ, để họ tự thấy trade-off. Mục tiêu là khách hàng hiểu giải pháp và tự tin quyết định, chứ không phải tôi ép họ chọn."
+
+> Senior tip: antes mỗi buổi trình bày, hãy chuẩn bị một câu "nếu khách hàng hỏi chi phí quá cao" và một câu "nếu khách hàng hỏi tại sao không dùng cách rẻ nhất". Có câu trả lời sẵn bằng số liệu làm bạn trông chuyên nghiệp và tự tin hơn nhiều.`,
+  follow: [
+    'Khách hàng yêu cầu bạn chọn phương án rẻ nhất ngay trong buổi đầu tiên, bạn phản hồi thế nào?',
+    'Bạn trình bày cho người không kỹ thuật, nhưng họ liên tục hỏi thuật ngữ, bạn xử lý thế nào?'
+  ],
+  tags: ['presales', 'presentation', 'architecture-communication', 'objection-handling', 'behavioral']
+},
+{
+  id: 'behavioral-099',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Yêu cầu dự án migration hoặc xây mới còn mơ hồ. Bạn ước lượng effort thế nào (WBS, range estimate, giả định, rủi ro, buffer)?',
+  a: `**Tóm tắt:** Khi yêu cầu mơ hồ, bạn không trả lời con số duy nhất mà trả lời một **khoảng (range estimate)** dựa trên **WBS (cấu trúc phân tích công việc)**, ghi rõ **giả định** và **rủi ro**, rồi cộng **buffer** cho sự không xác định. Mục tiêu là cả bạn và khách hàng đều biết công việc có thể tốn bao nhiêu, trong điều kiện xấu nhất và tốt nhất.
+
+### WBS là gì
+- **WBS (Work Breakdown Structure, cấu trúc phân tích công việc)** là cách chia dự án lớn thành các công việc nhỏ hơn, dễ ước lượng và theo dõi. Bạn chia theo module hoặc theo giai đoạn, mỗi công việc có chủ nhiệm và thời gian ước lượng.
+- Ví dụ dự án migration hệ thống đơn hàng Java từ Spring Boot 2 lên Spring Boot 3:
+  1. Khảo sát hệ thống hiện trạng (3 ngày)
+  2. Thiết kế kỹ thuật (5 ngày)
+  3. Cập nhật code và dependency (10 ngày)
+  4. Viết và chạy test (8 ngày)
+  5. Triển khai thử trên staging (3 ngày)
+  6. Triển khai production và theo dõi (2 ngày)
+
+### Range estimate (ước lượng khoảng)
+Thay vì nói "dự án xong trong 1 tháng", bạn nói "dự án xong trong khoảng 6–10 tuần". Dùng 3 con số cho mỗi công việc:
+- **Tốt nhất (best):** mọi thứ trơn tru, 2 tuần.
+- **Có thể (most likely):** có một vài sự cố nhỏ, 4 tuần.
+- **Tệ nhất (worst):** xảy ra nhiều vấn đề không dự báo, 8 tuần.
+Khoảng cuối cùng được tính từ các con số này, thường lấy trung bình có trọng số hoặc lấy giá trị tệ nhất cho các công việc quan trọng.
+
+### Giả định (assumption) và rủi ro (risk)
+- **Giả định:** điều kiện bạn tin là đúng nhưng chưa chắc chắn, và nếu sai thì affects ước lượng. Ví dụ: "giả định khách hàng cung cấp quyền truy cập database trong 3 ngày", "giả định API đối tác ổn định và không thay đổi".
+- **Rủi ro:** sự kiện có thể xảy ra và gây ảnh hưởng tiêu cực, với xác suất và mức độ ảnh hưởng. Ví dụ: "rủi ro database cũ không có chỉ mục, khiến migration chậm hơn dự kiến", "rủi ro team chỉ có một người biết hệ thống cũ, nếu người đó nghỉ việc thì dự án chậm".
+
+### Buffer (dự phòng)
+- **Buffer** là thời gian thêm vào dự phòng cho sự không xác định. Có hai loại:
+  - **Buffer cho known-unknown:** sự cố bạn có thể đoán trước (ví dụ: test thêm vì code cũ ít test), cộng 20–30% thời gian các công việc liên quan.
+  - **Buffer cho unknown-unknown:** sự cố bạn không thể đoán trước (ví dụ: nhà cung cấp cloud đột ngột tăng giá), thường là 10–15% tổng dự án hoặc một khối thời gian riêng (ví dụ 1 tuần trong mỗi tháng).
+- Không bao giờ đưa ra con số dự án mà không có buffer, vì yêu cầu mơ hồ luôn dẫn đến công việc thêm.
+
+### Lỗi hay gặp
+- **Đưa ra con số duy nhất:** "3 tháng" làm khách hàng nghĩ chắc chắn xong 3 tháng, khi thực tế có thể là 2 tháng hoặc 6 tháng.
+- **Không ghi giả định:** sau này khách hàng khóc כי yêu cầu thay đổi, và bạn phải hấp thụ chi phí thêm.
+- **Không cộng buffer:** dự án chậm một chút là vượt quá thời gian cam kết, làm mất tín tưởng.
+
+### Ví dụ đời thực
+**Bối cảnh:** Một công ty muốn migration hệ thống quản lý kho Java từ một máy chủ cũ lên hệ thống mới với cơ sở dữ liệu PostgreSQL. Yêu cầu ban đầu chỉ nói "chuyển hệ thống qua đám mây, nhanh nhất có thể". **Triệu chứng:** nếu bạn ước lượng 1 tháng mà không ghi giả định, sau hai tuần khách hàng mới nói cần giữ dữ liệu 3 năm và cần báo cáo hàng tháng, công việc bùng phát. **Điều tra:** bạn dựng WBS, ghi ra các công việc, ghi giả định "khách hàng cung cấp schema database cũ trong 1 tuần", ghi rủi ro "dữ liệu cũ có thể bị lỗi và cần làm sạch", và cộng buffer 25%. **Cách xử lý:** bạn trả lời khách hàng: "dự án ước lượng 6–10 tuần, dựa trên các giả định này, với buffer 25% cho sự không xác định. Nếu các giả định thay đổi, thời gian sẽ điều chỉnh lại." **Kết quả:** khách hàng đồng ý với khoảng thời gian, và khi yêu cầu thay đổi, cả hai bên đã có cơ sở để đàm phán thời gian và chi phí thêm.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi yêu cầu còn mơ hồ, tôi không trả lời một con số duy nhất mà trả lời một khoảng thời gian. Trước hết, tôi dựng WBS để chia dự án thành các công việc nhỏ, dễ ước lượng và theo dõi, ví dụ khảo sát hệ thống, thiết kế kỹ thuật, cập nhật code, viết test, triển khai thử và triển khai production. Mỗi công việc tôi ước lượng ba con số: tốt nhất, có thể và tệ nhất, để tạo ra khoảng estimate. Tôi cũng ghi rõ các giả định, ví dụ khách hàng cung cấp quyền truy cập database trong mấy ngày, và các rủi ro, ví dụ dữ liệu cũ có thể lỗi và cần làm sạch. Cuối cùng, tôi cộng buffer: 20–30% cho các sự cố có thể đoán trước và một khối thời gian riêng cho sự cố không dự báo. Tôi trình bày khoảng thời gian này cho khách hàng và giải thích nếu giả định thay đổi thì thời gian sẽ điều chỉnh. Cách làm này giúp cả hai bên đều biết dự án có thể tốn bao nhiêu, trong điều kiện tốt nhất và tệ nhất."
+
+> Senior tip: khi yêu cầu mơ hồ, giá trị lớn nhất bạn mang lại không phải con số chính xác, mà là sự trong suốt về điều không xác định. Khách hàng sẽ tin bạn hơn khi bạn nói "tôi không biết chính xác, nhưng đây là khoảng và đây là điều có thể làm thay đổi khoảng đó" hơn là khi bạn hứa hẹn một con số và sau đó sai.`,
+  follow: [
+    'Khi giữa đường dự án khách hàng thêm yêu cầu mới, bạn điều chỉnh estimate thế nào mà không xung đột?',
+    'Buffer cho known-unknown và unknown-unknown khác nhau thế nào, bạn ví dụ từng loại?'
+  ],
+  tags: ['presales', 'estimation', 'wbs', 'risk-management', 'buffer', 'behavioral']
+},
+{
+  id: 'behavioral-100',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Bạn phải viết tài liệu kiến trúc (C4, ADR, NFR, HA/DR với RTO/RPO cụ thể) mà cả đội dev và khách hàng đều dùng được. Hãy mô tả từng thành phần và cách viết để hai bên hiểu.',
+  a: `**Tóm tắt:** Tài liệu kiến trúc tốt phải phục vụ hai đối tượng khác nhau: khách hàng cần hiểu rõ hệ thống làm gì và chi phí bao nhiêu, còn đội dev cần biết triển khai như thế nào. Bạn dùng **C4 model** để vẽ hệ thống theo từng mức chi tiết, **ADR** để ghi quyết định, **NFR** để liệt kê yêu cầu phi chức năng, và **HA/DR với RTO/RPO** để cam kết độ sẵn sàng và khôi phục. Mỗi thành phần viết bằng tiếng Việt đơn giản, có ví dụ và số liệu.
+
+### C4 model (mô hình 4 lớp) là gì
+- **C4 model** là cách vẽ kiến trúc phần mềm theo 4 lớp, từ tổng quan đến chi tiết, nên cả khách hàng và dev đều đọc được phần phù hợp với họ:
+  - **L1 System Context (bối cảnh hệ thống):** hệ thống của bạn nằm ở đâu, các hệ thống khác và người dùng tương tác như thế nào. Khách hàng đọc lớp này để hiểu hệ thống đáp ứng nhu cầu gì.
+  - **L2 Container (vật chứa):** các ứng dụng, database, message broker trong hệ thống, và cách chúng nói chuyện. Dev đọc lớp này để biết cần triển khai những thành phần gì.
+  - **L3 Component (thành phần):** bên trong mỗi container, các thành phần chính và mối quan hệ. Dev đọc để chia công việc code.
+  - **L4 Code (mã):** class, interface trong code. Thường không vẽ trong tài liệu chia sẻ với khách hàng, chỉ dùng nội bộ dev.
+
+Ví dụ: hệ thống đơn hàng Java. L1 cho thấy khách hàng, hệ thống đơn hàng, hệ thống kho, hệ thống thanh toán. L2 cho thấy API Java, PostgreSQL, Redis. L3 cho thấy bên trong API Java: controller, service, repository. L4 cho thấy class OrderController, OrderService.
+
+### ADR (Architecture Decision Record) là gì
+- **ADR** là bản ghi quyết định kiến trúc: mỗi lần đội dev đưa ra một quyết định quan trọng (ví dụ: chọn PostgreSQL thay vì MySQL, chọn giao tiếp REST thay vì gRPC), bạn ghi lại vào một file ADR. Mỗi ADR gồm:
+  - **Tiêu đề:** quyết định gì.
+  - **Bối cảnh:** tại sao phải quyết định, ràng buộc gì.
+  - **Quyết định:** chọn gì.
+  - **Suy luận:** lý do chọn, so sánh với phương án khác.
+  - **Hậu quả:** những gì tốt và những gì mất sau quyết định.
+
+Ví dụ ADR: "Chọn PostgreSQL cho hệ thống đơn hàng vì cần truy vấn phức tạp và khả năng mở rộng tốt, thay vì MySQL. Hậu quả: đội dev cần học PostgreSQL, nhưng hệ thống vận hành ổn hơn."
+
+### NFR (Non-Functional Requirement) là gì
+- **NFR (yêu cầu phi chức năng)** là yêu cầu không về tính năng mà về cách hệ thống hoạt động: hiệu năng, bảo mật, độ tin cậy, khả năng mở rộng, khả năng bảo trì. Ví dụ: "API phản hồi dưới 500 ms ở 95% request", "hệ thống được sao lưu hằng ngày", "mã hóa dữ liệu nhạy cảm khi truyền và khi lưu". NFR giúp cả khách hàng và dev biết hệ thống cần đạt mức nào.
+
+### HA/DR và RTO/RPO
+- **HA (High Availability, sẵn sàng cao):** hệ thống tiếp tục hoạt động ngay khi một thành phần hỏng. Ví dụ: chạy hai máy chủ, một hỏng thì kia tiếp tục phục vụ.
+- **DR (Disaster Recovery, khôi phục thảm họa):** quy trình khôi phục hệ thống sau sự cố lớn như hỏa hoả, mất toàn bộ trung tâm dữ liệu.
+- **RTO (Recovery Time Objective, mục tiêu thời gian khôi phục):** thời gian tối đa hệ thống được phép ngừng hoạt động sau sự cố. Ví dụ: RTO 1 tiếng có nghĩa sau sự cố, hệ thống phải hoạt trở lại trong vòng 1 tiếng.
+- **RPO (Recovery Point Objective, mốc dữ liệu hồi phục mục tiêu):** thời lượng dữ liệu tối đa được phép mất. Ví dụ: RPO 15 phút có nghĩa nếu hỏng hóc, dữ liệu tối đa mất 15 phút (sao lưu mỗi 15 phút).
+
+Cách viết để cả hai bên dùng:
+- **Bản tổng quan (dành cho khách hàng):** viết bằng tiếng Việt đơn giản, có sơ đồ C4 L1 và L2, liệt kê NFR và RTO/RPO bằng bảng, không dùng thuật toán sâu.
+- **Bản chi tiết (dành cho dev):** có C4 L3, ADR chi tiết, chỉ dẫn triển khai, mã ví dụ ngắn.
+
+~~~flow
+title: C4 model từ tổng quan đến chi tiết
+khach((Khách hàng)) -> ctx[System Context]
+ctx -> cont[Container]
+cont -> comp[Component]
+comp -> code[Code]
+~~~
+
+### Lỗi hay gặp
+- **Viết tài liệu chỉ cho dev:** khách hàng đọc không hiểu, không phê duyệt được, dự án bị chậm trễ hoặc bị từ chối.
+- **Không cập nhật ADR:** sau này ai cũng quên tại sao chọn công nghệ đó, dẫn đến quyết định mâu thuẫn.
+- **Không có RTO/RPO cụ thể:** khách hàng yêu cầu "downtime 0" nhưng không cam kết con số, dẫn đến xung đột khi sự cố xảy ra.
+- **Chỉ có một bản tài liệu:** khách hàng không cần chi tiết code, dev không cần lý thuyết kinh doanh, nên phải tách thành hai bản.
+
+### Ví dụ đời thực
+**Bối cảnh:** Bạn làm lead cho dự án xây hệ thống đặt vé máy bay Java, khách hàng là một startup logistic và đội dev là 5 người Java. **Triệu chứng:** nếu chỉ viết tài liệu chi tiết cho dev, khách hàng không hiểu hệ thống hoạt động như thế nào và lo lắng về độ sẵn sàng. **Điều tra:** bạn viết hai bản tài liệu. Bản cho khách hàng: sơ đồ C4 L1/L2, bảng NFR, cam kết RTO 1 tiếng và RPO 15 phút, chi phí infrastructure ước lượng. Bản cho dev: C4 L3, các ADR (chọn Spring Boot 3, PostgreSQL, Redis cache), chỉ dẫn triển khai, mẫu code. **Cách xử lý:** bạn trình bày bản khách hàng trong buổi họp, trả lời câu hỏi, rồi chuyển bản dev cho team code theo. **Kết quả:** khách hàng phê duyệt architektur, dev triển khai theo ADR, và khi cơ sở dữ liệu hỏng sau hai tháng, hệ thống khôi phục trong 45 phút, nằm trong RTO 1 tiếng đã cam kết.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi viết tài liệu kiến trúc theo hai bản để phục vụ hai đối tượng khác nhau. Bản tổng quan dành cho khách hàng dùng ngôn ngữ đơn giản, có sơ đồ C4 lớp bối cảnh và lớp vật chứa, liệt kê yêu cầu phi chức năng và cam kết RTO, RPO bằng bảng, không dùng thuật toán sâu. Bản chi tiết dành cho đội dev có C4 lớp thành phần, các ADR ghi lại quyết định chọn công nghệ và lý do, kèm theo chỉ dẫn triển khai và mẫu code ngắn. Mỗi thành phần tôi giải thích rõ: C4 model vẽ hệ thống từ tổng quan đến chi tiết, ADR ghi quyết định kèm bối cảnh và hậu quả, NFR liệt kê yêu cầu về hiệu năng và bảo mật, và HA/DR với RTO, RPO cam kết thời gian khôi phục và dữ liệu có thể mất. Ví dụ thực tế: cho hệ thống đặt vé máy bay, tôi cam kết RTO 1 tiếng và RPO 15 phút, và khi cơ sở dữ liệu hỏng sau hai tháng, hệ thống khôi phục trong 45 phút, nằm trong cam kết. Cách làm này giúp khách hàng phê duyệt kiến trúc và đội dev triển khai theo đúng hướng."
+
+> Senior tip: tài liệu kiến trúc không phải là một sổ sách cứng nhắc, mà là nguồn sự thật chung. Mỗi khi đội dev thay đổi một quyết định quan trọng, hãy cập nhật ADR ngay trong cùng tuần, không thì sau sáu tháng không ai nhớ tại sao chọn PostgreSQL thay vì MySQL.`,
+  follow: [
+    'Khách hàng yêu cầu thêm một tính năng sau khi tài liệu kiến trúc đã phê duyệt, bạn cập nhật tài liệu thế nào?',
+    'ADR nên ghi tất cả quyết định hay chỉ quyết định quan trọng, bạn quyết định theo tiêu chí gì?'
+  ],
+  tags: ['presales', 'architecture-documentation', 'c4', 'adr', 'nfr', 'rto-rpo', 'ha-dr', 'behavioral']
+},
+{
+  id: 'behavioral-101',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Khách hàng muốn "downtime 0, chi phí thấp nhất". Bạn đàm phán trade-off HA/DR với số liệu chi phí thế nào?',
+  a: `**Tóm tắt:** "Downtime 0, chi phí thấp nhất" là yêu cầu mâu thuẫn vì sẵn sàng cao luôn đòi hỏi thêm hệ thống, và thêm hệ thống luôn tăng chi phí. Bạn không cam kết "downtime 0" ngay, mà giải thích trade-off, đưa ra số liệu chi phí của từng mức sẵn sàng, hỏi khách hàng chi phí mỗi giờ hệ thống dừng, rồi để họ chọn phương án phù hợp ngân sách và mức rủi ro chịu được.
+
+### Tại sao "downtime 0 và chi phí thấp nhất" mâu thuẫn
+- **Downtime 0 (không bao giờ ngừng hoạt động)** yêu cầu hệ thống chạy đồngzeitig ở nhiều vị trí, dữ liệu sao lưu liên tục, và có hệ thống tự động chuyển sang khi một bên hỏng. Tất cả đều tốn tiền: thêm máy chủ, thêm phần mềm, thêm nhân viên vận hành.
+- **Chi phí thấp nhất** nghĩa dùng ít máy chủ nhất, có thể chỉ một máy chủ, sao lưu ít lần. Khi máy chủ đó hỏng, hệ thống dừng cho đến khi sửa.
+- Do đó, càng muốn downtime càng thấp, chi phí càng cao. Không có gì gọi là "downtime 0 với chi phí thấp nhất" trong thực tế.
+
+### Giải thích HA/DR, RTO/RPO bằng ví dụ đời thường
+Hãy tưởng tượng một nhà hàng ăn sáng:
+- **Một chi nhánh (không có HA/DR):** chi phí thuê nhà và mua thiết bị thấp nhất. Nếu nhà hàng cháy hoặc hỏng bếp, cửa hàng phải đóng cửa cho đến khi sửa. Đây là RTO lớn (ví dụ 1 tuần) và RPO lớn (có thể mất hết đơn đặt hôm đó).
+- **Hai chi nhánh (HA):** nếu một chi nhánh hỏng, khách hàng đi sang chi nhánh kia. Chi phí gấp một chi nhánh, nhưng cửa hàng gần như không đóng cửa. RTO nhỏ (ví dụ 15 phút).
+- **Ba chi nhánh ở các thành phố khác nhau (DR mạnh):** ngay cả khi một thành phố bị thiên tai, hai chi nhánh còn lại vẫn phục vụ. Chi phí cao nhất, RTO gần 0, RPO rất nhỏ.
+
+Áp dụng cho hệ thống Java:
+- **Máy chủ đơn:** chi phí thấp nhất, nếu hỏng thì dừng hàng giờ hoặc hàng ngày.
+- **Hai máy chủ (chủ–phụ):** chi phí khoảng gấp đôi một máy chủ, nếu một hỏng thì kia tiếp tục, dừng dưới 15 phút.
+- **Ba vùng جغرافية (multi-region):** chi phí gấp năm lần một máy chủ, dừng gần 0 và dữ liệu mất dưới 1 giây.
+
+### Số liệu chi phí và bảng trade-off
+Dưới đây là bảng ví dụ cho hệ thống Java đơn hàng (số liệu giả định để minh họa trade-off; số liệu thực tế tùy mỗi nhà cung cấp):
+
+| Mức sẵn sàng | Chi phí infrastructure mỗi tháng (giả định) | RTO | RPO | Dùng khi nào |
+|---|---|---|---|---|
+| 1 máy chủ | 10 triệu | 4–24 tiếng | 24 giờ | Hệ thống nội bộ, không quan trọng, giảm chi phí tối đa |
+| 2 máy chủ chủ–phụ | 25 triệu | 15 phút | 15 phút | Hệ thống quan trọng, khách hàng chịu được dừng ngắn |
+| 3 vùng multi-region | 50 triệu | gần 0 | dưới 1 giây | Hệ thống tiền tệ, không thể dừng, ngân sách cao |
+
+**Cách đọc bảng:** nếu khách hàng có ngân sách 10 triệu/tháng và chấp nhận hệ thống dừng tối đa 4 tiếng, chọn 1 máy chủ. Nếu ngân sách 25 triệu và chỉ chấp nhận dừng 15 phút, chọn 2 máy chủ. Nếu hệ thống xử lý tiền và không thể dừng, chọn 3 vùng, nhưng phải chuẩn bị ngân sách 50 triệu.
+
+### Cách đàm phán với khách hàng
+1. **Hỏi chi phí downtime:** "Nếu hệ thống dừng một giờ, công ty quý vị mất bao nhiêu tiền?" Con số này làm khách hàng tự nhận ra chi phí của việc không đầu tư HA.
+2. **Đưa ra 3 phương án:** luôn có phương án rẻ, phương án trung bình, phương án cao sẵn sàng, kèm bảng trade-off như trên. Không chỉ đưa một phương án đắt.
+3. **Không cam kết "downtime 0":** nói rõ "không có hệ thống nào cam kết downtime 0 tuyệt đối, trừ khi đầu tư vào nhiều vùng và hệ thống tự động chuyển, với chi phí tương ứng."
+4. **Để khách hàng chọn:** sau khi trình bày số liệu, hỏi "phương án nào phù hợp với ngân sách và mức rủi ro quý vị chấp nhận được?" Khách hàng chọn thì họ chịu trách nhiệm trade-off.
+
+### Lỗi hay gặp
+- **Cam kết downtime 0 để chốt hợp đồng:** sau này hệ thống vẫn hỏng, khách hàng khóc vì bạn hứa không thể giữ.
+- **Chỉ đưa phương án đắt:** khách hàng cảm thấy bị bắt buộc, không có sự lựa chọn, và có thể từ chối toàn bộ.
+- **Không có số liệu:** nói "hệ thống này rất ổn định" mà không có RTO/RPO, khách hàng không tin và không biết mình mua gì.
+
+### Ví dụ đời thực
+**Bối cảnh:** Bạn làm lead presales cho một công ty bán phần mềm quản lý kho Java. Khách hàng là một công ty bán lẻ vừa và nhỏ, muốn hệ thống "không bao giờ ngừng" nhưng ngân sách infrastructure chỉ 15 triệu/tháng. **Triệu chứng:** nếu bạn cam kết downtime 0 và kiến trúc multi-region, chi phí sẽ 50 triệu/tháng, vượt ngân sách, khách hàng bỏ dự án. **Điều tra:** bạn hỏi chi phí downtime: mỗi giờ hệ thống dừng, khách hàng mất khoảng 5 triệu (không nhận được đơn hàng). Bạn đưa ra bảng trade-off: 1 máy chủ chi phí 10 triệu, dừng tối đa 4 tiếng, mất tối đa 20 triệu mỗi lần sự cố; 2 máy chủ chi phí 25 triệu, dừng 15 phút, vượt ngân sách 15 triệu một chút. **Cách xử lý:** bạn đề xuất phương án trung gian: 1 máy chủ chính + sao lưu hàng giờ, chi phí 12 triệu/tháng, và nếu sự cố xảy ra, khôi phục trong 2 giờ, mất tối đa 10 triệu. Khách hàng chấp nhận vì chi phí nằm trong ngân sách và rủi ro được kiểm soát. **Kết quả:** khách hàng ký hợp đồng, và sau khi hệ thống hỏng một lần, khôi phục trong 1 tiếng 30 phút, nằm trong cam kết.
+
+### Trả lời mẫu khi phỏng vấn
+"Downtime 0 và chi phí thấp nhất là yêu cầu mâu thuẫn, vì sẵn sàng cao luôn đòi hỏi thêm hệ thống và thêm hệ thống luôn tăng chi phí. Tôi không cam kết downtime 0 ngay, mà giải thích trade-off và đưa ra số liệu chi phí của từng mức sẵn sàng. Ví dụ cho hệ thống Java đơn hàng: một máy chủ chi phí 10 triệu/tháng nhưng có thể dừng bốn đến hai mươi giờ; hai máy chủ chủ–phụ chi phí hai mươi lăm triệu, dừng dưới mười lăm phút; ba vùng multi-region chi phí năm mươi triệu, dừng gần không. Tôi hỏi khách hàng mỗi giờ hệ thống dừng mất bao nhiêu tiền, rồi đưa ra ba phương án rẻ, trung bình, cao sẵn sàng, kèm bảng trade-off. Tôi nói rõ không có hệ thống nào cam kết downtime 0 tuyệt đối trừ khi đầu tư nhiều vùng, và để khách hàng chọn phương án phù hợp ngân sách và mức rủi ro chịu được. Ví dụ thực tế: một khách hàng bán lẻ có ngân sách 15 triệu/tháng, tôi đề xuất một máy chủ chính cộng sao lưu hàng giờ, chi phí 12 triệu, khôi phục trong hai giờ, và khách hàng chấp nhận vì rủi ro nằm trong tầm kiểm soát."
+
+> Senior tip: trước khi đàm phán, hãy tính con số "chi phí mỗi giờ hệ thống dừng" của khách hàng. Nếu con số này lớn hơn chi phí thêm một máy chủ, bạn có lợi thế trong đàm phán; nếu nhỏ, khách hàng sẽ chấp nhận hệ thống đơn giản hơn và bạn không cần ép họ mua giải pháp đắt.`,
+  follow: [
+    'Khách hàng kiên cam kết "downtime 0 tuyệt đối" dù bạn giải thích trade-off, bạn làm gì?',
+    'Bạn xác định RTO/RPO phù hợp với từng loại hệ thống (hệ thống nội bộ vs hệ thống tiền tệ) dựa trên tiêu chí gì?'
+  ],
+  tags: ['presales', 'ha-dr', 'rto-rpo', 'cost-tradeoff', 'negotiation', 'behavioral']
+},
+{
+  id: 'behavioral-102',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Làm chủ một mảng end-to-end (tự nhận việc, viết standard, mentor junior), hãy kể lại một trải nghiệm thực tế bằng STAR.',
+  a: `**Tóm tắt:** "Làm chủ một mảng end-to-end" nghĩa là bạn tự nhận trách nhiệm toàn diện cho một lĩnh vực: từ tìm vấn đề, viết tiêu chuẩn làm việc, đến dạy thành viên khác làm tốt. Bạn kể câu chuyện bằng STAR (Situation, Task, Action, Result) với số liệu cụ thể, làm interviewer thấy rõ sở hữu và khả năng dẫn dắt của bạn.
+
+### STAR là gì
+- **STAR** là cách kể câu chuyện phỏng vấn behavior bằng 4 phần:
+  - **Situation (bối cảnh):** bạn thuộc team nào, vấn đề gì xảy ra.
+  - **Task (nhiệm vụ):** bạn phải làm gì, mục tiêu là gì.
+  - **Action (hành động):** bạn làm gì cụ thể, từng bước.
+  - **Result (kết quả):** kết quả đo được, số liệu, gì đã thay đổi.
+
+### Làm chủ một mảng end-to-end nghĩa là gì
+Làm chủ một mảng không chỉ là viết code tốt, mà là:
+- **Tự nhận việc (ownership):** bạn thấy vấn đề và tự vào tay sửa, không chờ ai giao.
+- **Viết standard (tiêu chuẩn):** bạn viết checklist, quy trình code review, hoặc tiêu chuẩn logging/monitoring để cả team làm việc nhất quán.
+- **Mentor junior (dạy người ít kinh nghiệm):** bạn pair programming, review code, và giải thích lý do để junior tiến bộ.
+
+### Cách kể STAR cho phỏng vấn
+Mỗi phần cần chi tiết và có số liệu. Không nói chung chung như "tôi giúp đỡ đội", mà nói "tôi viết checklist code review 10 mục, sau 3 tháng số lỗi trong pull request giảm từ 8 xuống 2 cho mỗi tính năng".
+
+### Ví dụ câu chuyện STAR cụ thể
+**Situation:** Làm lead tại công ty công nghệ logistic, hệ thống quản lý đơn hàng Java có 6 thành viên, gồm 3 dev senior và 3 junior. Các junior viết code không đồng nhất, nhiều lỗi bị bỏ qua trong code review, và cứ có sự cố là chỉ một số người biết cách fix.
+**Task:** Bạn được giao làm chủ mảng "chất lượng code và vận hành" của hệ thống đơn hàng: giảm lỗi producción, giúp junior tự tin hơn, và làm toàn đội biết xử lý sự cố.
+**Action:**
+1. Bạn viết **standard** cho code review: checklist 10 mục bao gồm kiểm tra null pointer, xử lý lỗi, logging, và test đơn vị. Mọi pull request phải đáp ứng ít nhất 8/10 mục trước khi merge.
+2. Bạn thiết lập **monitoring đơn giản**: dashboard xem số lỗi 500 và thời gian phản hồi API, giúp cả đội thấy hệ thống khỏe hay không.
+3. Bạn **mentor junior** qua pair programming tuần một lần, mỗi lần 1 giờ, dạy họ debug và viết test. Bạn cũng viết runbook (sổ tay xử lý sự cố) cho 3 sự cố thường gặp, để bất kỳ ai cũng có thể xử lý.
+4. Bạn tự nhận việc theo dõi sự cố production trong tháng đầu, rồi chuyển giao cho junior khi họ đã tự tin.
+**Result:** Sau 3 tháng, số lỗi trong mỗi pull request giảm từ 8 xuống 2, thời gian xử lý sự cố giảm từ 2 tiếng xuống 30 phút, và 2 trong 3 junior có thể tự xử lý sự cố nhỏ mà không cần gọi bạn. Team tự tin hơn và bạn được công nhận là người dẫn dắt mảng chất lượng.
+
+### Lỗi hay gặp
+- **Kể chung chung:** không có số liệu, interviewer không biết kết quả thực sự là gì.
+- **Chỉ nói về code:** làm chủ mảng end-to-end bao gồm con người và quy trình, không chỉ công nghệ.
+- **Không nhấn mạnh mentor:** đối với vị trí lead, khả năng dạy người quan trọng bằng khả năng viết code.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi từng làm lead trong một đội sáu người xây hệ thống quản lý đơn hàng Java, và tôi được giao làm chủ mảng chất lượng code và vận hành. Bối cảnh là các junior viết code không đồng nhất, nhiều lỗi bị bỏ qua trong code review, và chỉ một vài người biết cách xử lý sự cố. Nhiệm vụ của tôi là giảm lỗi producción, giúp junior tự tin hơn và làm toàn đội biết xử lý sự cố. Tôi đã làm ba điều: viết checklist code review mười mục bao gồm kiểm tra null pointer, xử lý lỗi, logging và test đơn vị, mọi pull request phải đáp ứng ít nhất 8/10 mục trước khi merge; thiết lập dashboard xem số lỗi và thời gian phản hồi API để cả đội thấy hệ thống khỏe hay không; và pair programming với junior một tiếng mỗi tuần, đồng thời viết runbook xử lý ba sự cố thường gặp để bất kỳ ai cũng có thể xử lý. Tôi cũng tự theo dõi sự cố trong tháng đầu rồi chuyển giao cho junior khi họ tự tin. Kết quả sau ba tháng: số lỗi trong mỗi pull request giảm từ tám xuống hai, thời gian xử lý sự cố giảm từ hai giờ xuống ba mươi phút, và hai trong ba junior có thể tự xử lý sự cố nhỏ. Điều này cho thấy tôi không chỉ tự nhận việc và viết standard, mà còn mentor junior để toàn đội tiến bộ cùng."
+
+> Senior tip: khi kể STAR, hãy chọn một câu chuyện mà kết quả có thể đo bằng số liệu (giảm lỗi, giảm thời gian xử lý, tăng số người có thể xử lý sự cố). Số liệu làm câu chuyện của bạn tin cậy và khiến interviewer nhớ bạn sau cuộc phỏng vấn.`,
+  follow: [
+    'Junior không tuân thủ standard bạn viết, bạn xử lý thế nào?',
+    'Bạn làm sao cân bằng giữa tự viết code và dành thời gian mentor junior?'
+  ],
+  tags: ['presales', 'ownership', 'standard', 'mentoring', 'star', 'leadership', 'behavioral']
+}
 );
