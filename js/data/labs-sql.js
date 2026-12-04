@@ -12046,5 +12046,309 @@ spring:
   ],
   tags: ['postgresql','patroni','failover','split-brain','fencing','read-only-transaction','hikari','pgjdbc','target-session-attrs','idempotency'],
 },
+{
+  id: 'lab-sql-084',
+  category: 'sql',
+  title: 'Migration thêm cột NOT NULL DEFAULT + index trên bảng lớn gây lock queue hang, application timeout hàng loạt',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống quản lý đơn hàng **OrderFlow** (Spring Boot 3.2, Flyway, PostgreSQL 15.5, RDS 8 vCPU / 64 GB RAM). Bảng {{orders}} có **85 triệu dòng** (~22 GB heap + 8 GB index). Sprint vừa rồi cần thêm cột {{payment_method}} để hỗ trợ ví điện tử mới. Migration Flyway V45 chạy:
+  ~~~sql
+  ALTER TABLE orders ADD COLUMN payment_method VARCHAR(32) NOT NULL DEFAULT 'CASH';
+  CREATE INDEX idx_orders_payment_method ON orders (payment_method);
+  ~~~
+  Migration chạy trong lúc ứng dụng đang tải cao (giờ cao điểm 19:00). Ứng dụng dùng HikariCP {{maximumPoolSize=40}}, connection timeout 3s, statement timeout 10s. Migration chạy **12 phút** rồi bị kill thủ công, nhưng sau đó **90% request** ứng dụng lỗi timeout (connection pool cạn kiệt). DBA phát hiện hàng trăm session bị chờ lock.
+  **Việc bạn có.** Ba artifact: log PostgreSQL ghi lại migration, {{pg_locks}} tại thời điểm sự cố, và log ứng dụng. Hãy giải thích tại sao một ALTER TABLE + DEFAULT đơn giản lại gây lock queue, và cách deploy an toàn cho migration kiểu này.`,
+  artifacts: [
+    {
+      name: 'postgresql-2026-10-15.log',
+      lang: 'text',
+      content: `2026-10-15 19:02:11.445 +07 [12456] LOG:  statement: ALTER TABLE orders ADD COLUMN payment_method VARCHAR(32) NOT NULL DEFAULT 'CASH';
+2026-10-15 19:02:11.446 +07 [12456] LOG:  process 12456 acquired AccessExclusiveLock on orders after 0.002 ms
+2026-10-15 19:02:11.447 +07 [12456] LOG:  duration: 0.003 ms  statement: ALTER TABLE orders ADD COLUMN payment_method VARCHAR(32) NOT NULL DEFAULT 'CASH';
+-- ALTER TABLE ADD COLUMN NOT NULL DEFAULT O(1) (metadata-only, no table rewrite) on PostgreSQL 11+, completes instantly.
+2026-10-15 19:02:11.501 +07 [12456] LOG:  statement: CREATE INDEX idx_orders_payment_method ON orders (payment_method);
+2026-10-15 19:02:11.502 +07 [12456] LOG:  process 12456 acquired ShareLock on orders after 0.004 ms
+2026-10-15 19:02:11.503 +07 [12456] LOG:  duration: 0.001 ms  statement: CREATE INDEX idx_orders_payment_method ON orders (payment_method);
+-- INDEX BUILD STARTED (ShareLock held until build completes). Build time ~12 min on 85M rows.
+2026-10-15 19:14:12.330 +07 [12456] LOG:  duration: 720000.000 ms  statement: CREATE INDEX idx_orders_payment_method ON orders (payment_method);
+-- Index build finished, ShareLock released.
+-- BUT by now hundreds of sessions are queued waiting for locks on orders.`,
+    },
+    {
+      name: 'pg-locks.txt',
+      lang: 'text',
+      content: `-- 2026-10-15 19:10:00 +07 (while CREATE INDEX is running)
+orderflow=# SELECT pid, mode, granted, locktype, relation::regclass, substring(query,1,80)
+FROM pg_locks JOIN pg_stat_activity USING (pid)
+WHERE relation = 'orders'::regclass AND pid <> pg_backend_pid()
+ORDER BY granted, pid;
+   pid  |       mode       | granted | locktype | relation |                substring
+--------+------------------+---------+----------+----------+-----------------------------------------
+  12456 | ShareLock        | t       | relation | orders   | CREATE INDEX idx_orders_payment_method...
+  12457 | RowExclusiveLock | f       | relation | orders   | UPDATE orders SET status = $1 WHERE id = $2
+  12458 | RowExclusiveLock | f       | relation | orders   | UPDATE orders SET status = $1 WHERE id = $2
+  12459 | RowExclusiveLock | f       | relation | orders   | DELETE FROM orders WHERE id = $1
+  12460 | RowExclusiveLock | f       | relation | orders   | INSERT INTO orders (...) VALUES (...)
+  12461 | RowExclusiveLock | f       | relation | orders   | UPDATE orders SET total = $1 WHERE id = $2
+  ...
+  (312 similar rows, granted = f, mode = RowExclusiveLock)
+  12770 | AccessShareLock  | t       | relation | orders   | SELECT * FROM orders WHERE id = $1
+  12771 | AccessShareLock  | t       | relation | orders   | SELECT count(*) FROM orders WHERE user_id = $1
+-- pid 12456 (CREATE INDEX) holds ShareLock (granted=t).
+-- RowExclusiveLock (needed by UPDATE/DELETE/INSERT) conflicts with ShareLock -> BLOCKED (granted=f).
+-- AccessShareLock (needed by plain SELECT) does NOT conflict with ShareLock -> GRANTED (granted=t).
+-- So SELECT continues, but all writes (UPDATE/DELETE/INSERT) are blocked for 12 minutes.`,
+    },
+    {
+      name: 'app-orderflow-timeout.log',
+      lang: 'text',
+      content: `2026-10-15 19:05:22.110 WARN  [HikariPool-1 housekeeper] com.zaxxer.hikari.pool.HikariPool : Pool HikariPool-1 - Thread starvation or clock leap detected (housekeeper delta=5s842ms).
+2026-10-15 19:05:22.112 ERROR [http-nio-8080-exec-12] c.o.OrderController : GET /api/v1/orders/88213 -> 500 in 10002 ms
+org.postgresql.util.PSQLException: ERROR: canceling statement due to statement timeout
+  at org.postgresql.core.v3.QueryExecutorImpl.receiveErrorResponse(QueryExecutorImpl.java:2725)
+2026-10-15 19:06:01.445 ERROR [http-nio-8080-exec-19] c.o.OrderController : GET /api/v1/orders/88214 -> 500 in 10001 ms
+org.postgresql.util.PSQLException: ERROR: canceling statement due to statement timeout
+2026-10-15 19:10:00.000 WARN  [HikariPool-1 housekeeper] com.zaxxer.hikari.pool.HikariPool : Pool HikariPool-1 - Thread starvation... (delta=4s210ms).
+2026-10-15 19:10:05.112 WARN  [HikariPool-1 housekeeper] com.zaxxer.hikari.pool.HikariPool : Pool HikariPool-1 - Thread starvation... (delta=3s900ms).
+2026-10-15 19:14:15.220 INFO  [HikariPool-1 housekeeper] com.zaxxer.hikari.pool.HikariPool : Pool HikariPool-1 - Fill pool failed, waiting for connection (timeout=30000).
+-- Statement timeout 10s -> cac query bi cancel. Connection pool 40 connection deu bi treo cho lock -> pool can.
+-- Sau khi CREATE INDEX xong 19:14:12, pool van can them 30s de fill lai (connection timeout 30s).`,
+    },
+  ],
+  questions: [
+    'Tại sao ALTER TABLE ADD COLUMN NOT NULL DEFAULT lại xong tức thì (metadata-only) nhưng CREATE INDEX lại gây hang 12 phút và chặn mọi ghi (UPDATE/DELETE/INSERT)? Giải thích cơ chế lock: ShareLock conflict với RowExclusiveLock, KHÔNG conflict với AccessShareLock (SELECT).',
+    'Tại sao HikariCP pool 40 connection lại cạn kiệt hoàn toàn? Mối liên hệ giữa statement_timeout (10s), lock wait (chỉ ảnh hưởng ghi), và connection timeout (3s).',
+    'Cách deploy migration này an toàn: CONCURRENTLY, pg_sleep, lock_timeout, chia nhỏ, chạy ngoài giờ, blue-green. So sánh CREATE INDEX vs CREATE INDEX CONCURRENTLY (trade-off).',
+  ],
+  hints: [
+    'PostgreSQL 11+: ALTER TABLE ADD COLUMN NOT NULL DEFAULT là metadata-only (O(1)), không rewrite bảng. Nhưng CREATE INDEX (không CONCURRENTLY) lấy ShareLock trên bảng suốt quá trình build — ShareLock conflict với RowExclusiveLock (cần cho UPDATE/DELETE/INSERT), KHÔNG conflict với AccessShareLock (cần cho SELECT).',
+    'CREATE INDEX CONCURRENTLY lấy ShareUpdateExclusiveLock (không conflict AccessShareLock/RowShareLock/RowExclusiveLock) nhưng build chậm hơn 2-3x, cần 2 pass quét bảng, và không thể chạy trong transaction (Flyway mặc định chạy trong transaction -> cần tắt transaction cho migration này).',
+    'HikariCP 40 connection: các query ghi (UPDATE/DELETE/INSERT) bị chờ lock > 10s -> statement_timeout cancel -> connection trả về pool nhưng ngay lập tức query ghi mới vào -> lại chờ lock -> pool xoay tròn mà không làm được việc ghi. Lock wait không đếm vào statement_timeout ở một số phiên bản driver -> query treo mãi -> pool cạn. SELECT vẫn chạy bình thường.',
+  ],
+  answer: `**Tóm tắt:** Migration V45 chạy {{ALTER TABLE ADD COLUMN NOT NULL DEFAULT}} (metadata-only, xong tức thì) theo sau {{CREATE INDEX}} (không CONCURRENTLY) trên bảng 85M dòng. {{CREATE INDEX}} lấy **ShareLock** suốt ~12 phút build index. **ShareLock conflict với RowExclusiveLock** — mà mọi {{UPDATE/DELETE/INSERT}} của ứng dụng đều cần RowExclusiveLock. Hết 312 session ghi bị chờ lock. HikariCP 40 connection xoay tròn: query ghi chờ lock > statement_timeout (10s) bị cancel, connection trả pool, query ghi mới vào lại chờ lock -> **pool cạn kiệt cho ghi**, 90% request ghi timeout. **SELECT (AccessShareLock) KHÔNG bị chặn** vì không conflict với ShareLock. Sửa: dùng **CREATE INDEX CONCURRENTLY** (ShareUpdateExclusiveLock, không chặn đọc/ghi), tắt transaction Flyway cho migration này, đặt {{lock_timeout}} cho session migration, chạy ngoài giờ cao điểm, hoặc blue-green deploy.
+### Kiến thức nền: Lock modes PostgreSQL và CREATE INDEX
+PostgreSQL có hệ thống lock phân cấp. Các mode phổ biến và xung đột:
+- **AccessShareLock**: {{SELECT}} (không FOR UPDATE/SHARE). Conflict với: AccessExclusiveLock.
+- **RowShareLock**: {{SELECT ... FOR SHARE}}. Conflict với: ExclusiveLock, AccessExclusiveLock.
+- **RowExclusiveLock**: {{INSERT/UPDATE/DELETE}}. Conflict với: **ShareLock**, ShareRowExclusiveLock, ExclusiveLock, AccessExclusiveLock.
+- **ShareUpdateExclusiveLock**: {{CREATE INDEX CONCURRENTLY}}, {{VACUUM}}, {{ANALYZE}}. **Không conflict với AccessShareLock/RowShareLock/RowExclusiveLock** — đây là chìa khóa.
+- **ShareLock**: {{CREATE INDEX}} (không CONCURRENTLY), {{CREATE TRIGGER}}. Conflict với: **RowExclusiveLock**, ShareUpdateExclusiveLock, ShareLock, ShareRowExclusiveLock, ExclusiveLock, AccessExclusiveLock → **KHÔNG conflict với AccessShareLock!**
+- **AccessExclusiveLock**: {{ALTER TABLE}}, {{DROP TABLE}}, {{TRUNCATE}}, {{VACUUM FULL}}. Conflict với **TẤT CẢ**.
+
+**CREATE INDEX** (không CONCURRENTLY) lấy **ShareLock** trên bảng **suốt quá trình build** (quét toàn bảng, sort, ghi index). Trên bảng 85M dòng, build kéo dài 12 phút -> ShareLock giữ 12 phút -> mọi RowExclusiveLock (UPDATE/DELETE/INSERT) **bị chặn hoàn toàn**. **AccessShareLock (SELECT) KHÔNG bị chặn**.
+
+**CREATE INDEX CONCURRENTLY** lấy **ShareUpdateExclusiveLock** (chỉ conflict với ShareLock, ShareRowExclusiveLock, ExclusiveLock, AccessExclusiveLock) — **KHÔNG conflict AccessShareLock/RowShareLock/RowExclusiveLock**. Vậy ứng dụng tiếp tục SELECT/UPDATE/DELETE bình thường. Trade-off: build chậm hơn 2-3x (2 pass), cần 2 lần quét bảng, **không chạy được trong transaction** (Flyway mặc định bọc migration trong transaction -> phải config {{executeInTransaction=false}} cho migration này).
+
+Ví dụ đời thường: CREATE INDEX giống "đóng cửa kho 12 phút để xếp lại kệ" — không ai **ghi** được (UPDATE/DELETE/INSERT), nhưng **đọc (SELECT) vẫn vào được**. CONCURRENTLY giống "xếp kệ khi kho vẫn mở, chậm hơn nhưng không chặn ai".
+### Nguyên nhân gốc, từng bước
+1. Migration Flyway V45 chạy lúc 19:02 (giờ cao điểm) trên bảng {{orders}} 85M dòng.
+2. {{ALTER TABLE ADD COLUMN ... NOT NULL DEFAULT 'CASH'}}: PostgreSQL 11+ metadata-only, **xong ngay** (0.003 ms), không rewrite bảng.
+3. {{CREATE INDEX idx_orders_payment_method ON orders (payment_method)}}: bắt đầu build, lấy **ShareLock** trên {{orders}}.
+4. ShareLock **conflict với RowExclusiveLock** (cần cho UPDATE/DELETE/INSERT). Mọi query ghi ứng dụng bị **chặn** ở chờ lock. **SELECT (AccessShareLock) chạy bình thường**.
+5. 12 phút sau (19:14) index build xong, ShareLock giải phóng. Nhưng lúc này pool HikariCP đã cạn cho ghi: 40 connection đều kẹt chờ lock -> statement_timeout 10s cancel -> connection trả pool -> query ghi mới vào lại chờ -> xoay tròn.
+6. Ứng dụng log "Thread starvation", "canceling statement due to statement timeout", "Fill pool failed". 90% request ghi lỗi 500.
+
+### Dẫn chứng
+- Artifact 1: {{ALTER TABLE}} 0.003 ms (metadata-only). {{CREATE INDEX}} duration **720000 ms (12 phút)**, giữ ShareLock suốt lúc đó.
+- Artifact 2: pid 12456 giữ **ShareLock (granted=t)**. 312 session khác xin **RowExclusiveLock (granted=f)** -> **chờ**. Các session SELECT xin **AccessShareLock (granted=t)** -> **được cấp**. Confirm ShareLock conflict RowExclusiveLock, KHÔNG conflict AccessShareLock.
+- Artifact 3: HikariCP "Thread starvation", statement_timeout 10s cancel, pool fill failed 30s sau khi index xong.
+
+### Cách sửa ngắn hạn (rollback migration, deploy lại an toàn)
+1. Rollback migration: {{DROP INDEX idx_orders_payment_method; ALTER TABLE orders DROP COLUMN payment_method;}} (AccessExclusiveLock, chạy nhanh vì index đã xong, column metadata-only).
+2. Deploy lại với **CREATE INDEX CONCURRENTLY**:
+~~~sql
+-- Migration Flyway V45_fixed
+-- executeInTransaction=false (BẮT BUỘC vì CONCURRENTLY không chạy trong transaction)
+ALTER TABLE orders ADD COLUMN payment_method VARCHAR(32) NOT NULL DEFAULT 'CASH';
+CREATE INDEX CONCURRENTLY idx_orders_payment_method ON orders (payment_method);
+~~~
+3. Thêm {{SET lock_timeout = '5s';}} đầu migration để migration tự fail nhanh nếu không lấy được lock, tránh treo vô hạn.
+4. Chạy migration **ngoài giờ cao điểm** (ví dụ 02:00 sáng) hoặc dùng **blue-green**: deploy code mới tương thích cả có và không có cột/index, migrate DB, rồi switch traffic.
+
+### Cách sửa dài hạn
+- **Quy tắc migration an toàn**: mọi {{CREATE INDEX}} trên bảng > 10M dòng **bắt buộc CONCURRENTLY**. Mọi {{ALTER TABLE}} có thể rewrite (ADD COLUMN NOT NULL DEFAULT giá trị không constant, TYPE đổi kiểu, SET NOT NULL trên cột có NULL) **phải chạy ngoài giờ hoặc có kế hoạch rollback**.
+- **Flyway config**: migration dùng CONCURRENTLY đặt {{executeInTransaction=false}}. Có thể tách migration: file V45__add_column.sql (transaction mặc định), file V45.1__add_index_concurrently.sql ({{executeInTransaction=false}}).
+- **Lock timeout**: đặt mặc định {{lock_timeout = '10s'}} cho user migration (ALTER ROLE migration_user SET lock_timeout = '10s';) để fail nhanh thay vì chặn app.
+- **Giám sát**: alert khi có session chờ lock > 5s ({{pg_locks granted=false}}), dashboard migration đang chạy.
+- **Blue-green / expand-contract**: schema change chia 2 bước (expand: thêm cột/index, deploy code dùng cột mới; contract: dọn cột cũ) để không downtime.
+
+### Lỗi hay gặp
+- Tưởng ALTER TABLE ADD COLUMN NOT NULL DEFAULT vẫn rewrite bảng (PostgreSQL < 11): thực tế 11+ metadata-only, an toàn.
+- Dùng CREATE INDEX CONCURRENTLY nhưng quên {{executeInTransaction=false}} Flyway -> migration lỗi "CREATE INDEX CONCURRENTLY cannot run inside a transaction block".
+- Chạy migration giờ cao điểm "vì nhanh xong": CREATE INDEX 12 phút chặn toàn bộ ghi.
+- Không đặt lock_timeout: migration chờ lock vô hạn, app die im lặng.
+
+### Trả lời mẫu khi phỏng vấn
+"Migration thêm cột NOT NULL DEFAULT trên bảng 85M dòng: ALTER TABLE metadata-only xong ngay, nhưng CREATE INDEX (không CONCURRENTLY) lấy ShareLock 12 phút. ShareLock conflict RowExclusiveLock -> mọi UPDATE/DELETE/INSERT của app bị chặn (SELECT vẫn chạy). HikariCP 40 connection xoay tròn chờ lock > statement_timeout 10s bị cancel, pool cạn cho ghi, 90% request ghi timeout. Tôi rollback, deploy lại với CREATE INDEX CONCURRENTLY (ShareUpdateExclusiveLock, không chặn đọc/ghi), tắt transaction Flyway cho migration đó, đặt lock_timeout 5s, chạy ngoài giờ cao điểm. Dài hạn: quy tắc bắt buộc CONCURRENTLY cho index bảng lớn, tách migration, expand-contract pattern, alert chờ lock."
+
+> Senior tip: **CREATE INDEX CONCURRENTLY là bắt buộc trên production** cho bảng lớn. Chi phí: build chậm 2-3x, không chạy trong transaction, index có thể bị "invalid" nếu build fail (phải drop tạo lại). Nhưng trade-off đó **rẻ hơn rất nhiều so với 12 phút app down cho ghi**. Luôn test migration trên staging với dữ liệu production-scale (pg_dump --schema-only + generate data) để đo thời gian lock. Và nhớ: ALTER TABLE ADD COLUMN NOT NULL DEFAULT an toàn (metadata-only) CHỈ KHI default là hằng số — nếu default là function (như {{gen_random_uuid()}}) hoặc expression, PostgreSQL VẪN PHẢI REWRITE TOÀN BỘ BẢNG.`,
+  rubric: [
+    'Chỉ ra đúng: ALTER TABLE ADD COLUMN NOT NULL DEFAULT (metadata-only, O(1)) an toàn, nhưng CREATE INDEX (không CONCURRENTLY) lấy ShareLock conflict RowExclusiveLock -> chặn toàn bộ query ghi (UPDATE/DELETE/INSERT), SELECT (AccessShareLock) KHÔNG bị chặn',
+    'Dẫn chứng đúng: log CREATE INDEX 720000 ms, pg_locks ShareLock granted=t vs 312 RowExclusiveLock granted=f (và AccessShareLock granted=t), HikariCP thread starvation + statement_timeout cancel + pool exhausted cho ghi',
+    'Giải thích đúng cơ chế lock: ShareLock conflict RowExclusiveLock, KHÔNG conflict AccessShareLock; CONCURRENTLY dùng ShareUpdateExclusiveLock KHÔNG conflict AccessShareLock/RowShareLock/RowExclusiveLock',
+    'Đề xuất sửa đúng: CREATE INDEX CONCURRENTLY + executeInTransaction=false Flyway, lock_timeout, chạy ngoài giờ/blue-green, rollback plan',
+    'Có trade-off CONCURRENTLY (chậm 2-3x, 2 pass, không trong transaction, có thể invalid) và lưu ý ALTER TABLE rewrite khi default không phải constant',
+  ],
+  tags: ['postgresql','migration','flyway','create-index','concurrently','sharelock','accesssharelock','lock-timeout','hikari','blue-green'],
+},
+{
+  id: 'lab-sql-085',
+  category: 'sql',
+  title: 'Connection storm sau deploy: pods × pool > max_connections, PostgreSQL từ chối kết nối mới, app cascade failure',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống **ShopAPI** (Spring Boot 3.3, HikariCP) deploy trên **Kubernetes (EKS)** với **HorizontalPodAutoscaler (HPA)**. Cấu hình: mỗi pod HikariCP {{maximumPoolSize=25}}, {{connectionTimeout=3000ms}}, {{maxLifetime=1800000ms (30 phút)}}. PostgreSQL 15.4 trên RDS {{db.t3.xlarge (4 vCPU, 16 GB RAM)}}, {{max_connections=400}} (mặc định RDS cho instance class này), {{superuser_reserved_connections=3}}. HPA: min 8 pods, max 50 pods, scale-up khi CPU > 70%.
+  Deploy v2.4.0 lúc 10:00. Code mới thêm một endpoint {{/api/v1/reports/heavy}} chạy câu query chậm (full scan bảng {{products}} 12M dòng, không index phù hợp). Traffic tăng đột biến 10:15 do chiến dịch marketing. HPA scale từ 8 lên **38 pods** trong 6 phút. **38 pods × 25 connections = 950 connections** yêu cầu, vượt xa **max_connections=400**. PostgreSQL từ chối kết nối mới: {{FATAL: remaining connection slots are reserved for non-replication superuser connections}}. App lỗi cascade: connection pool cạn, thread starvation, circuit breaker mở, HPA tiếp tục scale thêm pod (vì CPU app cao do retry) -> vòng luẩn quẩn.
+  **Việc bạn có.** Ba artifact: log PostgreSQL, log HikariCP/app, và HPA events. Hãy tính toán ngưỡng an toàn, giải thích vòng luẩn quẩn, và đề xuất cấu hình HikariCP + PostgreSQL + HPA để không tái diễn.`,
+  artifacts: [
+    {
+      name: 'postgresql-2026-11-10.log',
+      lang: 'text',
+      content: `2026-11-10 10:16:12.441 +07 [23456] FATAL:  remaining connection slots are reserved for non-replication superuser connections
+2026-11-10 10:16:12.442 +07 [23457] FATAL:  remaining connection slots are reserved for non-replication superuser connections
+2026-11-10 10:16:12.443 +07 [23458] FATAL:  remaining connection slots are reserved for non-replication superuser connections
+... (hàng trăm dòng FATAL trong 5 phút)
+2026-11-10 10:16:15.112 +07 [23456] LOG:  could not receive data from client: Connection reset by peer
+-- max_connections = 400. superuser_reserved_connections = 3. Slot user = 397.
+-- 38 pods x 25 = 950 connection mong muon. Chi 397 duoc chap nhan. Con lai 553 connection bi FATAL.
+-- Moi connection bi FATAL -> HikariCP retry (connectionTimeout 3s) -> tao them connection moi -> FATAL tiep -> vong luon.`,
+    },
+    {
+      name: 'app-shopapi-hikari.log',
+      lang: 'text',
+      content: `2026-11-10 10:16:10.221 WARN  [HikariPool-1 housekeeper] com.zaxxer.hikari.pool.HikariPool : Pool HikariPool-1 - Thread starvation or clock leap detected (housekeeper delta=8s214ms).
+2026-11-10 10:16:10.223 ERROR [http-nio-8080-exec-12] c.s.ReportController : GET /api/v1/reports/heavy -> 500 in 30005 ms
+java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 3001ms.
+  at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:197)
+2026-11-10 10:16:10.225 ERROR [http-nio-8080-exec-19] c.s.ReportController : GET /api/v1/reports/heavy -> 500 in 30004 ms
+java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 3001ms.
+2026-11-10 10:16:12.550 WARN  [HikariPool-1 housekeeper] com.zaxxer.hikari.pool.HikariPool : Pool HikariPool-1 - Fill pool failed, waiting for connection (timeout=30000).
+-- Mỗi pod: pool 25, connectionTimeout 3s. Khi PostgreSQL FATAL, getConnection() throw exception sau 3s.
+-- Request timeout 30s (Spring MVC default) -> thread treo 30s -> thread pool Tomcat cạn -> 503.
+-- Circuit breaker (Resilience4j) mở sau 50% lỗi 5xx -> tat endpoint heavy -> nhung cac endpoint khac cung dung pool chung -> ca app die.
+2026-11-10 10:16:20.112 INFO  [k8s-hpa-controller] HorizontalPodAutoscaler shopapi scaled from 38 to 42 (CPU 85%).
+-- HPA xem CPU app cao (do retry, thread starvation) -> scale them pod -> them connection -> POSTGRESQL FATAL nhieu hon.`,
+    },
+    {
+      name: 'hpa-events.txt',
+      lang: 'text',
+      content: `-- kubectl describe hpa shopapi
+Events:
+  Type    Reason             Age   From                       Message
+  ----    ------             ----  ----                       -------
+  Normal  SuccessfulScaleUp  8m    horizontal-pod-autoscaler  New size: 12
+  Normal  SuccessfulScaleUp  6m    horizontal-pod-autoscaler  New size: 18
+  Normal  SuccessfulScaleUp  4m    horizontal-pod-autoscaler  New size: 26
+  Normal  SuccessfulScaleUp  2m    horizontal-pod-autoscaler  New size: 38
+  Normal  SuccessfulScaleUp  1m    horizontal-pod-autoscaler  New size: 42
+  Normal  SuccessfulScaleUp  30s   horizontal-pod-autoscaler  New size: 48
+  Normal  SuccessfulScaleUp  10s   horizontal-pod-autoscaler  New size: 50 (MAX)
+-- HPA scale 8 -> 50 pods trong 8 phut. Moi pod 25 connection = 1250 connection mong muon.
+-- max_connections 400 -> chi 397 user slot. Over-provision 3x.
+-- Khong co connection pooling (PgBouncer) o giua.`,
+    },
+  ],
+  questions: [
+    'Tính toán: max_connections=400, superuser_reserved=3 → slot user=397. Mỗi pod pool=25. Số pod tối đa an toàn = ? Tại sao 38 pods (950 connections) gây FATAL ngay lập tức?',
+    'Vẽ vòng luẩn quẩn: HPA scale-up -> nhiều pod -> nhiều connection -> PostgreSQL FATAL -> HikariCP retry/timeout -> thread starvation -> CPU app cao -> HPA scale-up tiếp. Tại sao circuit breaker không chặn được?',
+    'Đề xuất cấu hình an toàn: HikariCP pool size, maxLifetime, PgBouncer (mode transaction/statement), PostgreSQL max_connections, HPA maxReplicas, resource limits. Công thức tính pool size cho mỗi pod.',
+  ],
+  hints: [
+    'Slot user = max_connections - superuser_reserved_connections = 400 - 3 = 397. Pod tối đa an toàn = floor(397 / 25) = 15 pods (nếu không dùng PgBouncer). 38 pods = 950 connections yêu cầu -> 2.4x quá tải.',
+    'Vòng luẩn quẩn: HPA scale -> pods -> connections -> FATAL -> HikariCP getConnection timeout (3s) -> request thread block 30s -> Tomcat thread pool exhausted -> CPU cao (context switch, GC) -> HPA thấy CPU > 70% -> scale thêm -> FATAL nhiều hơn. Circuit breaker chỉ chặn endpoint heavy, nhưng pool chung cho tất cả endpoint -> app whole down.',
+    'Công thức an toàn: pool_size_per_pod = (max_connections - superuser_reserved - headroom) / max_pods. Headroom 10-20% cho migration, admin, monitoring. Với max_connections=400, max_pods=50 -> pool_size <= (400-3-40)/50 = 7. Hoặc dùng PgBouncer (transaction mode) -> pool 25/pod -> PgBouncer 400 -> PostgreSQL 100 connections.',
+  ],
+  answer: `**Tóm tắt:** PostgreSQL {{max_connections=400}}, {{superuser_reserved_connections=3}} -> **397 slot cho user**. Mỗi pod HikariCP {{maximumPoolSize=25}}. **Pod tối đa an toàn = 397 / 25 = 15 pods** (không có PgBouncer). HPA scale từ 8 lên **38 pods** (950 connections) -> **2.4x vượt giới hạn** -> PostgreSQL ném **FATAL: remaining connection slots reserved for superuser**. HikariCP retry (connectionTimeout 3s) -> request thread block 30s -> Tomcat thread pool cạn -> CPU app cao -> HPA thấy CPU > 70% -> **scale thêm pod** -> FATAL nhiều hơn -> **vòng luẩn quẩn**. Circuit breaker chỉ tắt endpoint heavy, nhưng pool chung -> cả app down. Sửa: giảm pool size/pod (≤7), thêm **PgBouncer transaction mode** (pool 25/pod -> PgBouncer 400 -> PG 100), đặt HPA maxReplicas ≤ 15 (không PgBouncer) hoặc ≤ 50 (có PgBouncer), tăng max_connections RDS (scale instance), resource limits CPU/memory cho pod.
+### Kiến thức nền: Connection pooling, max_connections, và HPA loop
+**max_connections** PostgreSQL: số kết nối đồng thời tối đa. Mỗi connection tốn ~1-2 MB RAM (process/thread) + overhead. RDS mặc định: db.t3.xlarge = 400, db.r6g.xlarge = 1000, db.r6g.2xlarge = 2000. **superuser_reserved_connections** (mặc định 3) dành cho admin/superuser — khi connection đạt {{max_connections - superuser_reserved}}, user thường bị **FATAL**.
+
+**HikariCP** là pool phía client (mỗi pod). {{maximumPoolSize}} = số connection tối đa mỗi pod giữ. Tổng connection = pods × pool_size. Nếu vượt max_connections -> FATAL.
+
+**PgBouncer** là connection pooler phía server (giữa app và PG). 3 chế độ:
+- **Session pooling**: 1 client connection = 1 PG connection (giống HikariCP, không tiết kiệm slot PG).
+- **Transaction pooling** (khuyên dùng): client giữ connection PgBouncer, nhưng PG connection chỉ mượn trong transaction -> **nhiều client chia sẻ ít PG connection**. Hiệu quả khi transaction ngắn.
+- **Statement pooling**:PG connection mượn cho 1 statement -> phù hợp autocommit.
+
+**HPA (HorizontalPodAutoscaler)** scale dựa trên metric (CPU, memory, custom). Nếu app bị chờ DB -> thread block -> CPU có thể **cao do context switch/GC** chứ không phải làm việc hữu ích -> HPA hiểu nhầm là cần scale thêm -> **positive feedback loop**.
+
+Ví dụ đời thường: Nhà hàng (PostgreSQL) có 400 chỗ ngồi. Mỗi đoàn khách (pod) mang theo 25 ghế dự trữ (HikariCP pool). 15 đoàn = 375 ghế -> vừa. 38 đoàn = 950 ghế -> bảo vệ cản cổng (FATAL). Khách chờ cổng (retry) -> tắc đường -> quản lý (HPA) thấy tắc -> gọi thêm đoàn -> càng tắc.
+
+### Nguyên nhân gốc, từng bước
+1. Deploy v2.4.0 thêm endpoint {{/reports/heavy}} (query chậm, full scan).
+2. 10:15 traffic tăng (marketing). Endpoint heavy chạy lâu (30s+), giữ connection pool lâu.
+3. HPA thấy CPU app > 70% (do thread block, GC, context switch) -> scale 8 -> 38 pods trong 6 phút.
+4. 38 pods × 25 = **950 connection** yêu cầu. PostgreSQL chỉ cho **397 user slot** -> **FATAL** cho ~553 connection.
+5. HikariCP {{connectionTimeout=3s}}: getConnection() ném exception sau 3s. Spring MVC request timeout 30s -> thread Tomcat treo 30s.
+6. Tomcat thread pool (mặc định 200) cạn kiệt -> request mới nhận 503. CPU app tăng do GC, context switch hàng trăm thread block.
+7. HPA thấy CPU 85% -> **scale tiếp 38 -> 50 pods** (maxReplicas=50). Connection yêu cầu 1250 -> FATAL nhiều hơn.
+8. Circuit breaker (Resilience4j) mở cho endpoint heavy (50% lỗi 5xx) -> tắt endpoint heavy. Nhưng **pool HikariCP chung cho tất cả endpoint** -> endpoint bình thường cũng không lấy được connection -> **cả app down**.
+
+### Dẫn chứng
+- Artifact 1: {{FATAL: remaining connection slots reserved for non-replication superuser connections}} lặp hàng trăm lần. {{max_connections=400}}, {{superuser_reserved=3}} -> 397 slot.
+- Artifact 2: HikariCP "Thread starvation", "Connection is not available, request timed out after 3001ms", "Fill pool failed". Circuit breaker log (không có trong artifact nhưng ngữ cảnh: chỉ chặn heavy).
+- Artifact 3: HPA scale 8 -> 50 pods trong 8 phút. Không có PgBouncer. Pod 38 = 950 connections (2.4x over).
+
+### Cách sửa ngắn hạn (trong ngày)
+1. **Giảm HikariCP pool size** ngay trên config map / env var (rolling restart pods):
+~~~yaml
+# Tính toán: max_connections=400, headroom 40 (admin, monitoring, migration), max_pods=50
+# pool_size = (400 - 3 - 40) / 50 = 7
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 7      # Giảm từ 25 xuống 7
+      minimum-idle: 3
+      max-lifetime: 600000      # 10 phút: connection cũ nhanh rụng, giảm leak
+      idle-timeout: 300000      # 5 phút
+      connection-timeout: 5000  # Tăng một chút để tránh storm retry
+~~~
+2. **Tạm dừng HPA** hoặc hạ {{maxReplicas=15}} (pod an toàn không PgBouncer):
+~~~bash
+kubectl patch hpa shopapi -p '{"spec":{"maxReplicas":15}}'
+~~~
+3. **Tăng max_connections RDS** (nếu instance class cho phép): modify parameter group {{max_connections=1000}} (cần reboot) hoặc upgrade instance class (db.r6g.xlarge -> 1000 connections).
+4. **Khắc phục endpoint heavy**: thêm index cho query, hoặc tắt endpoint đó (feature flag) cho đến khi fix xong.
+
+### Cách sửa dài hạn (kiến trúc bền vững)
+1. **PgBouncer transaction mode** (bắt buộc cho K8s + HPA):
+   - Deploy PgBouncer (Deployment 3 replica, Service ClusterIP).
+   - Config: {{pool_mode=transaction}}, {{max_client_conn=10000}}, {{default_pool_size=100}}, {{max_db_connections=400}} (hoặc 300 để headroom).
+   - App trỏ tới PgBouncer (port 6432) thay vì PG trực tiếp. HikariCP pool size/pod có thể giữ 25 (local pool), nhưng PgBouncer multiplex -> PG chỉ thấy ~100-200 connection thực.
+   - Lưu ý: **transaction pooling yêu cầu không dùng prepared statement giữ session state** (SET, TEMP TABLE, advisory lock, CURSOR). Spring Boot/Hibernate mặc định dùng prepared statement -> cần {{hikari.data-source-properties.prepareThreshold=0}} hoặc config PgBouncer {{prepare_threshold=0}}.
+
+2. **Công thức tính pool size an toàn** (có PgBouncer):
+   - PG max_connections = 400. PgBouncer max_db_connections = 300 (headroom 100).
+   - Mỗi pod HikariCP maxPoolSize = 25 (local, không chạm PG trực tiếp).
+   - PgBouncer default_pool_size = 100 (tổng connection thực tới PG).
+   - Max pods = 50 -> an toàn.
+
+3. **HPA config thông minh**:
+   - Không scale trên CPU thuần túy khi app bị chờ DB. Dùng **custom metric**: HTTP latency p99, DB connection pool usage (HikariCP exposes {{HikariPoolMXBean}}), hoặc queue length.
+   - {{behavior.scaleUp.stabilizationWindowSeconds=300}} (5 phút) để tránh scale quá nhanh.
+   - {{maxReplicas}} gắn liền với công thức connection: maxReplicas = floor((max_connections - headroom) / pool_size_per_pod) nếu không PgBouncer.
+
+4. **Resource limits cho pod**: {{requests.cpu=500m, limits.cpu=2000m, requests.memory=1Gi, limits.memory=2Gi}} -> tránh pod OOM khi thread storm, và HPA có metric chính xác.
+
+5. **Chaos engineering**: test connection storm định kỳ (kubectl scale deployment shopapi --replicas=50) để đo ngưỡng thực tế.
+
+### Lỗi hay gặp
+- Tính pool size = max_connections / max_pods mà quên **superuser_reserved** và **headroom** (admin, migration, monitoring, PgBouncer).
+- Dùng PgBouncer **session pooling** -> không tiết kiệm slot PG (1 client = 1 PG connection).
+- HPA scale trên CPU khi app bị chờ DB -> CPU cao do block/GC chứ không phải load thật -> scale thêm -> sập nặng hơn.
+- Không đặt {{maxLifetime}} / {{idleTimeout}} -> connection rò rỉ (leak) -> pool cạn dần.
+- Circuit breaker ở endpoint level nhưng pool chia sẻ -> một endpoint sập kéo whole app.
+
+### Trả lời mẫu khi phỏng vấn
+"Deploy v2.4.0 thêm endpoint heavy query. Traffic tăng, HPA scale 8->38 pods. Mỗi pod HikariCP pool 25 -> 950 connection yêu cầu. PostgreSQL max_connections=400, superuser_reserved=3 -> 397 slot user. Vượt 2.4x -> FATAL 'remaining connection slots reserved for superuser'. HikariCP retry 3s -> request thread block 30s -> Tomcat thread pool cạn -> CPU cao -> HPA thấy CPU 85% -> scale tiếp 50 pods -> vòng luẩn quẩn. Circuit breaker chỉ tắt endpoint heavy nhưng pool chung -> cả app down. Tôi fix: giảm pool size/pod xuống 7 (an toàn 15 pods), thêm PgBouncer transaction mode (multiplex 25/pod -> 100 PG connection), HPA maxReplicas gắn với công thức connection, custom metric latency thay CPU, resource limits pod. Công thức: pool_size = (max_connections - superuser_reserved - headroom) / max_pods."
+
+> Senior tip: **Connection pool sizing là toán học, không phải đoán mò**. Công thức: {{pool_size_per_pod = (max_connections - superuser_reserved - headroom) / max_pods}}. Headroom 10-20% (40-80 connection) cho admin, migration, monitoring, PgBouncer. Nếu pool_size_per_pod < 5 -> **bắt buộc dùng PgBouncer transaction mode**. Và **HPA không bao giờ scale trên CPU khi app phụ thuộc DB** — CPU cao lúc đó là "giả" (thread block/GC). Dùng custom metric: pool usage, HTTP latency, queue depth. Một sự cố connection storm thường bắt đầu từ **một query chậm mới deploy** giữ connection lâu -> pool cạn -> HPA scale -> storm. Luôn load-test query mới trước khi deploy production.`,
+  rubric: [
+    'Tính đúng: max_connections=400, superuser_reserved=3 -> 397 slot user. Pod an toàn = floor(397/25)=15 (không PgBouncer). 38 pods = 950 connections -> 2.4x over -> FATAL',
+    'Mô tả đúng vòng luẩn quẩn: HPA scale -> pods -> connections -> FATAL -> HikariCP timeout -> thread block -> CPU cao (GC/context switch) -> HPA scale tiếp -> FATAL nhiều hơn. Circuit breaker chỉ chặn endpoint heavy, pool chung -> whole app down',
+    'Đề xuất đúng: giảm pool size/pod (≤7), PgBouncer transaction mode (multiplex), HPA maxReplicas gắn công thức connection, custom metric (latency/pool usage) thay CPU, resource limits, maxLifetime/idleTimeout',
+    'Có công thức pool size an toàn có/không PgBouncer, giải thích transaction pooling vs session pooling, lưu ý prepared statement với PgBouncer',
+    'Có bước khắc phục ngay (giảm pool, pause HPA, fix query heavy) và dài hạn (PgBouncer, HPA behavior, chaos test)',
+  ],
+  tags: ['postgresql','max-connections','hikari','kubernetes','hpa','pgbouncer','connection-pool','connection-storm','cascade-failure','transaction-pooling'],
+},
 );
 
