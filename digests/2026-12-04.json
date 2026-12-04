@@ -1,0 +1,102 @@
+{
+  "date": "2026-12-04",
+  "editor": "claude",
+  "intro": "Hôm nay có Spring AI Agent (đang incubating, dự kiến vào Spring AI 3.0), một bài sâu về JIT của HotSpot, và ba thông báo AWS dạng preview: workload identity cho EKS, Aurora PostgreSQL sang S3 Tables, Claude Managed Agents trên Bedrock. Nhiều feed RSS không truy cập được nên số bài ít hơn thường lệ; riêng bài blog AWS re:Invent không mở được phần thân nên tôi dùng thông báo What's New gốc.",
+  "items": [
+    {
+      "title_vi": "Spring AI Agent: nền tảng agent có kiểu dữ liệu chặt cho Java và Kotlin",
+      "title": "Introducing Spring AI Agent: Type-Safe Agentic Foundations for Java and Kotlin",
+      "url": "https://spring.io/blog/2026/12/03/spring-ai-agent-announcement",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring AI Agent đang ở giai đoạn incubating (bản mới nhất 0.8.0), phát triển cùng JetBrains và dự kiến gộp vào Spring AI 3.0 vào tháng 5/2027. Có abstraction {{Agent<I, O>}} với input/output có kiểu, {{ModelGraphAgent}} và {{GraphAgent}} để ghép model, tool, bước kiểm tra và human-in-the-loop thành đồ thị, hỗ trợ checkpoint để chạy tiếp sau khi sập, cùng giao thức A2A. Streaming dùng virtual thread, tự lùi về platform thread trên Java 17.",
+      "why": "Cho thấy hướng đi của Spring cho ứng dụng agent: ưu tiên virtual thread, bỏ dần phụ thuộc bắt buộc vào Reactor và khuyến nghị Spring MVC với RestClient trên Java 25+. Ai đang làm AI/LLM trên Spring nên theo dõi để tránh viết framework agent tự chế.",
+      "interview_q": "Bạn sẽ thiết kế một agent gọi nhiều tool và cần chạy tiếp được sau khi service restart như thế nào? Checkpoint và human-in-the-loop nằm ở đâu?",
+      "related": [
+        "ai-001",
+        "concurrency-001"
+      ],
+      "tags": [
+        "spring-ai",
+        "agent",
+        "virtual-threads"
+      ]
+    },
+    {
+      "title_vi": "Xử lý irreducible control flow trong JIT compiler C2 của HotSpot",
+      "title": "Handling Irreducibility in a Just-in-Time Compiler",
+      "url": "https://inside.java/2026/12/03/irreducibility-in-jit/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Irreducible control flow là vòng lặp có nhiều điểm vào, khiến HotSpot bỏ qua các tối ưu vòng lặp cho method đó; On-Stack Replacement có thể tạo ra tình huống này. Tác giả so sánh node splitting (nhân đôi node để chỉ còn một điểm vào) với dispatching (thêm điểm vào chung) trong C2. Trên 23 chương trình tổng hợp, node splitting cải thiện mọi trường hợp, khoảng 60% chạy nhanh hơn ít nhất 5 lần, thời gian compile tương đương; kết quả thực tế có thể khác vì benchmark là tổng hợp.",
+      "why": "Giúp hiểu vì sao cùng một đoạn code có thể chạy chậm bất ngờ khi JIT không tối ưu được vòng lặp, và OSR làm gì bên trong. Kiến thức nền khi phân tích warm-up và hiệu năng JVM.",
+      "interview_q": "JIT compile hoạt động thế nào, OSR là gì và vì sao một vòng lặp nóng đôi khi vẫn không được tối ưu?",
+      "related": [
+        "jvm-001",
+        "jvm-002"
+      ],
+      "tags": [
+        "jvm",
+        "jit",
+        "hotspot"
+      ]
+    },
+    {
+      "title_vi": "EKS thêm danh tính riêng cho agent và workload (preview)",
+      "title": "Amazon EKS announces support for agent and workload identity (Preview)",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/eks-supports-iam-for-agents-preview/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "Mỗi agent hoặc workload trên EKS có thể có một danh tính xác minh được, tách khỏi IAM role đang dùng, theo chuẩn SPIFFE. AWS chỉ cấp danh tính sau khi EKS xác minh pod yêu cầu, rồi phát credential ngắn hạn (JWT, chứng chỉ X.509) tự gia hạn. Dùng được cho phân quyền theo danh tính, mutual authentication giữa workload và gọi API bên thứ ba mà không cần lưu secret. Bật qua EKS Pod Identity, không tính thêm phí ở hầu hết region thương mại.",
+      "why": "Service Java chạy trên EKS thường dùng IRSA hoặc Pod Identity; danh tính theo workload giúp audit chi tiết hơn và bỏ secret tĩnh khi gọi dịch vụ khác.",
+      "interview_q": "So sánh IRSA, EKS Pod Identity và danh tính workload kiểu SPIFFE: khi nào chọn cái nào để service Java gọi AWS và API nội bộ?",
+      "related": [
+        "aws-001",
+        "security-001"
+      ],
+      "tags": [
+        "eks",
+        "iam",
+        "spiffe"
+      ]
+    },
+    {
+      "title_vi": "Aurora PostgreSQL đồng bộ sang S3 Tables dạng Iceberg (preview)",
+      "title": "Aurora PostgreSQL now supports integration with Amazon S3 Tables (Preview)",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/aurora-postgresql-s3-tables-preview/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "Aurora tự động sao chép dữ liệu vận hành sang Amazon S3 Tables dưới dạng bảng Apache Iceberg, thường trong vài phút sau khi thay đổi, không cần tự dựng pipeline. Chọn phạm vi theo database, schema hoặc bảng, có lọc cột để loại dữ liệu nhạy cảm như PII; insert, update, delete và đổi schema đều được đồng bộ. Truy vấn bằng Athena, EMR hoặc engine hỗ trợ Iceberg; hỗ trợ Aurora PostgreSQL 16.4+, 17.4+ và 18.3+.",
+      "why": "Thay cho các job ETL hoặc CDC tự viết (Debezium, Kafka Connect) khi chỉ cần đẩy dữ liệu OLTP sang analytics; ảnh hưởng đến cách thiết kế báo cáo và tách tải đọc khỏi database chính.",
+      "interview_q": "Bạn cần đưa dữ liệu từ PostgreSQL OLTP sang data lake gần thời gian thực: so sánh CDC tự dựng với tích hợp managed, và xử lý PII ra sao?",
+      "related": [
+        "db-001",
+        "aws-002"
+      ],
+      "tags": [
+        "aurora",
+        "iceberg",
+        "cdc"
+      ]
+    },
+    {
+      "title_vi": "Claude Managed Agents trên Amazon Bedrock (preview)",
+      "title": "Claude Managed Agents for Amazon Bedrock is now available in preview",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/claude-managed-agents-amazon-bedrock-preview/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "Dịch vụ do AWS vận hành để chạy agent Claude chạy dài, nhiều bước: lập kế hoạch, viết và chạy code, gọi tool. Tool và code chạy trong tài khoản AWS của bạn, dữ liệu mã hoá và nằm trong AWS, truy cập quản lý bằng IAM, audit bằng CloudTrail và CloudWatch. Có ở 14 region, không tính thêm phí dịch vụ agent, chỉ trả phí model và tài nguyên AWS; bắt đầu qua console Bedrock hoặc Anthropic SDK.",
+      "why": "Backend Java cần tích hợp agent vào hệ thống doanh nghiệp sẽ gặp bài toán IAM, audit và ranh giới dữ liệu; đây là một lựa chọn managed thay vì tự dựng vòng lặp agent.",
+      "interview_q": "Khi đưa một agent LLM vào hệ thống production, bạn kiểm soát quyền truy cập, audit và chi phí như thế nào?",
+      "related": [
+        "ai-002",
+        "claude-001"
+      ],
+      "tags": [
+        "bedrock",
+        "llm",
+        "agent"
+      ]
+    }
+  ]
+}
