@@ -1717,7 +1717,7 @@ CREATE INDEX idx_order_cust_date ON orders (customer_id, created_at) INCLUDE (am
 ### Ví dụ đời thực
 Một bảng {{orders}} 80 triệu dòng (PostgreSQL 15) có index {{idx_orders_cust_date (customer_id, created_at)}}. API lịch sử đơn hàng của khách lọc {{WHERE customer_id = ? AND created_at >= '2026-01-01'}} chạy 1,2 giây. EXPLAIN ANALYZE cho thấy Index Scan dùng cả hai cột, nhưng phải đọc 45.000 dòng từ heap vì select {{*}} (không phải covering index). Team thêm {{INCLUDE (status, total_amount)}} vào index để thành covering index cho query này. Lần chạy sau: 45ms (giảm 27x), index-only scan không đọc heap, I/O giảm 98%. Đồng thời, một query khác {{WHERE DATE(created_at) = '2026-06-15'}} (bọc hàm DATE) không dùng index, Seq Scan mất 8 giây. Viết lại thành range {{created_at >= '2026-06-15' AND created_at < '2026-06-16'}} → Index Scan 12ms. Kết quả: p95 API lịch sử từ 1,2s xuống 50ms, CPU DB giảm 40%.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Index B-tree giống mục lục nhiều tầng: các key được sắp xếp, mỗi node là một page nên cây chỉ cao 3–4 tầng, tìm một dòng trong hàng trăm triệu dòng chỉ tốn vài lần đọc page thay vì quét cả bảng. Lá được nối với nhau nên range query và ORDER BY cũng tận dụng được. Composite index tuân theo leftmost prefix: index (a, b, c) dùng tốt cho điều kiện trên a hoặc a, b, còn chỉ lọc b thì thường không dùng được. Covering index chứa đủ cột cho query nên DB không phải quay lại bảng. Cái giá là ghi chậm hơn và tốn disk, nên tôi chỉ thêm index khi EXPLAIN chứng minh nó được dùng. Lỗi tôi gặp nhiều nhất là bọc cột trong hàm, ví dụ DATE(created_at), làm index bị bỏ qua – viết lại thành range là hết."
 
 > Senior tip: trước khi thêm index, hãy **đo** bằng {{EXPLAIN (ANALYZE, BUFFERS)}} trên chính dữ liệu production-like. Một index thừa không chỉ tốn disk mà còn làm {{UPDATE}} chậm hơn đáng kể trên bảng giao dịch lớn. Nguyên tắc: index là đánh đổi, mỗi index cần một lý do đo được.`,
@@ -1807,7 +1807,7 @@ Thay vì khoá cả bảng khi đọc, MVCC giữ **nhiều phiên bản** của
 
 **Kết quả đo được:** Sau deploy, ca số dư âm giảm về 0 trong 30 ngày theo dõi; p95 thời gian giao dịch rút tăng không đáng kể (~1ms) do khoá chỉ giữ trong transaction ngắn.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Chuẩn SQL có bốn mức isolation, mỗi mức chặn thêm một hiện tượng: READ COMMITTED chặn dirty read, REPEATABLE READ chặn thêm non-repeatable read, SERIALIZABLE chặn cả phantom và các bất thường khác. Cả PostgreSQL và InnoDB đều dùng MVCC: ghi tạo phiên bản mới, đọc nhìn một snapshot nên đọc không chặn ghi. Khác biệt chính là PostgreSQL mặc định READ COMMITTED, snapshot mới cho mỗi câu lệnh, và REPEATABLE READ của nó chặn cả phantom nhưng vẫn có write skew; InnoDB mặc định REPEATABLE READ, giữ read view cả transaction, chặn phantom khi ghi bằng gap lock nên dễ deadlock hơn. Trade-off là mức càng cao càng nhiều conflict và retry. Kinh nghiệm của tôi là đặt isolation tường minh, dùng update nguyên tử hoặc khoá cho read-modify-write, và luôn có retry cho lỗi serialization."
 
 > Senior tip: luôn đặt **isolation level rõ ràng** trong cấu hình ứng dụng thay vì để mặc định của DB, vì mặc định khác nhau giữa PostgreSQL và MySQL – cùng một code chạy được trên cả hai nhưng hành vi khác nhau. Kèm theo đó, hãy chuẩn bị cơ chế **retry với backoff + jitter** cho lỗi serialization/deadlock: đây là giải pháp chuẩn của cả PostgreSQL lẫn CockroachDB cho các tranh chấp hiếm.`,
@@ -1904,7 +1904,7 @@ EXPLAIN FORMAT=JSON SELECT ...;
 
 **Kết quả đo được:** Trên cùng dữ liệu, thời gian query giảm từ ~2,4s xuống ~35ms, {{shared read}} giảm mạnh nhờ đọc đúng vùng index; p95 API ổn định dưới 120ms ở tải cao điểm.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "EXPLAIN cho tôi plan dự kiến, còn EXPLAIN ANALYZE chạy thật và cho thời gian, số dòng thực tế của từng node. Quy trình của tôi: đo baseline, đọc plan từ node trong cùng ra, tìm node tốn thời gian nhất – nhớ nhân với số loops – rồi giải thích vì sao nó chậm: thiếu index, thống kê cũ, join sai kiểu, hay sort tràn đĩa. Dấu hiệu quan trọng nhất là estimated rows lệch xa actual rows, vì khi đó optimizer chọn sai thuật toán join. Sửa xong tôi đo lại để chắc chắn. Lưu ý thực tế: EXPLAIN ANALYZE với UPDATE sẽ thật sự ghi dữ liệu nên phải bọc trong BEGIN và ROLLBACK, và tôi dùng pg_stat_statements để tìm query tốn nhất tổng thể chứ không chỉ query chậm nhất một lần."
 
 > Senior tip: hãy lưu {{EXPLAIN ANALYZE}} của các query quan trọng vào CI hoặc theo dõi bằng {{pg_stat_statements}} / {{auto_explain}} để **phát hiện plan regression trước khi lên production**. Một thay đổi nhỏ về index hoặc thống kê có thể làm query chậm gấp 100 lần mà không đổi một dòng code.`,
@@ -2005,7 +2005,7 @@ public void transfer(Long from, Long to, BigDecimal amount) {
 
 **Kết quả đo được:** Sau deploy, deadlock giảm xuống 0–3 lần/giờ (chủ yếu từ luồng batch khác, được xử lý tiếp), tỉ lệ yêu cầu phải thử lại thủ công về ~0%, p95 API chuyển tiền không đổi đáng kể.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Deadlock là khi hai transaction giữ khoá mà bên kia cần, tạo thành vòng chờ. DB phát hiện vòng đó – InnoDB kiểm tra ngay, PostgreSQL sau deadlock_timeout một giây – rồi rollback một transaction làm victim, client nhận lỗi 40P01 hoặc MySQL 1213. Cách xử lý của tôi có hai lớp: phòng ngừa bằng việc khoá theo thứ tự cố định, giữ transaction ngắn, có index cho mọi điều kiện ghi; và chịu lỗi bằng retry với transaction mới, có backoff và jitter. Trên production tôi đọc server log của PostgreSQL hoặc SHOW ENGINE INNODB STATUS để biết hai câu query nào tham gia, rồi sửa thứ tự khoá. Tôi theo dõi tỉ lệ deadlock theo thời gian: tăng đột biến sau deploy thường là dấu hiệu thay đổi code gây ra."
 
 > Senior tip: deadlock **không phải là bug của DB** – nó là hệ quả của việc nhiều transaction cùng tranh chấp tài nguyên theo thứ tự khác nhau. Hãy xem nó như tín hiệu về thiết kế giao dịch: transaction của bạn đang làm quá nhiều việc, đang khoá theo thứ tự không ổn định, hoặc đang quét bảng không có index. Mục tiêu là giảm **tần suất** deadlock, không phải chỉ "bắt và retry".`,
@@ -2100,7 +2100,7 @@ List<Order> findNext(@Param("t") Instant lastCreatedAt,
 
 **Kết quả đo được:** Thời gian tải ổn định 25–45ms dù người dùng cuộn rất sâu; p99 API lịch sử giảm từ ~4,2s xuống ~60ms, CPU DB giảm rõ trong giờ cao điểm.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "OFFSET bắt DB đọc rồi bỏ n dòng nên trang càng sâu càng chậm; keyset thì lưu giá trị sort của dòng cuối và hỏi 'các dòng sau giá trị này', nên DB đi thẳng tới đó qua index và thời gian gần như không đổi. Với bảng hàng triệu dòng tôi chọn keyset, ORDER BY created_at, id với id làm tie-breaker, có index khớp, cursor mã hoá trả cho client. Trade-off là không nhảy được tới trang N và khó đổi kiểu sort tuỳ ý, nên với màn hình admin nhỏ cần số trang tôi vẫn dùng OFFSET. Kinh nghiệm thực tế: chuyển API danh sách giao dịch sang keyset và bỏ COUNT(*) giảm p99 từ vài giây xuống vài chục mili giây."
 
 > Senior tip: với danh sách "xem thêm" (infinite scroll) – feed, danh sách đơn hàng – keyset là lựa chọn mặc định vì người dùng thực tế chỉ đi tới vài trang đầu, đúng nơi offset tốn kém nhất. Với bảng hàng trăm triệu dòng, chuyển từ offset sang keyset thường giảm thời gian response từ hàng giây xuống dưới 50ms, miễn là có index khớp với cột sort + tie-breaker.`,
@@ -2196,7 +2196,7 @@ Ví dụ thực tế: sharding theo {{tenant_id}} hoặc {{customer_id}} cho h�
 
 **Kết quả đo được:** Báo cáo 30 ngày giảm còn 3–6s nhờ pruning; xoá dữ liệu cũ thành thao tác {{DROP PARTITION}} tức thì, lag replica giảm còn < 2s khi bớt IO nền.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Ba khái niệm giải quyết ba vấn đề khác nhau. Replication tạo bản sao để scale đọc và HA, mọi ghi vẫn đi qua một primary và có replication lag. Partitioning chia một bảng lớn thành nhiều phần trong cùng instance, lợi ích chính là partition pruning và xoá dữ liệu cũ bằng drop partition. Sharding chia dữ liệu ra nhiều DB độc lập nên scale được cả ghi, đổi lại mất transaction và join xuyên shard. Shard key tôi chọn theo truy vấn thực tế: phần lớn query phải chứa key, phân bố đều và không tạo hot shard – thường là tenant hoặc customer id. Kinh nghiệm của tôi là đi theo thứ tự tối ưu query, replica, partition, cache rồi mới shard, vì shard gần như không quay lại được."
 
 > Senior tip: trước khi shard, hãy cân nhắc theo thứ tự: **tối ưu index và query → đọc từ replica → partition → cache → cuối cùng mới shard**. Sharding là quyết định gần như không đảo ngược: nó ảnh hưởng mọi truy vấn, mọi transaction và cả tổ chức. Với hệ thống ngân hàng, sharding theo **chi nhánh/tenant** thường khớp với ranh giới nghiệp vụ và giải quyết cả yêu cầu pháp lý về dữ liệu địa phương.`,
@@ -2291,7 +2291,7 @@ spring:
 
 **Kết quả đo được:** Pending về 0 ổn định, lỗi timeout lấy connection biến mất; p95 API về ~150ms ở tải tương đương, active connections dao động 4–8 thay vì kẹt trần.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "HikariCP giữ sẵn một số connection để tái sử dụng vì mở connection mới rất đắt. Tôi sizing theo khả năng của DB chứ không theo số thread của app: tổng pool của mọi instance phải nhỏ hơn max_connections, mỗi instance thường 10–20, và dùng Little's Law – request/s nhân thời gian giữ connection – để kiểm tra. Các timeout quan trọng: connection-timeout ngắn vài giây để fail nhanh, max-lifetime ngắn hơn giới hạn của firewall, và leak-detection-threshold để log stack trace nơi mượn connection quá lâu. Trade-off là pool lớn không làm DB nhanh hơn mà chỉ tăng contention. Khi thấy pending tăng, việc đầu tiên tôi làm là tìm transaction giữ connection lâu – thường là open-in-view hoặc gọi API ngoài trong transaction – chứ không tăng pool."
 
 > Senior tip: metric quan trọng nhất của connection pool là **thời gian chờ** và **số connection đang chờ (pending)**. Nếu pending > 0 thường xuyên, đừng tăng pool ngay – hãy tìm query chậm giữ transaction mở, vì tăng pool chỉ biến tắc nghẽn từ app xuống DB. Còn nếu DB CPU không vượt 50% mà vẫn chậm, lúc đó mới cân nhắc tăng pool.`,
@@ -2379,7 +2379,7 @@ Cả hai đều chạy **trước khi app khởi động** (hoặc qua init cont
 - **Gộp expand và contract vào một release**: triệu chứng – lỗi "column does not exist" trên các pod cũ trong lúc rolling. Cách tránh: tách ít nhất hai release.
 - **Sửa file migration đã chạy**: checksum lệch, Flyway/Liquibase từ chối khởi động. Cách tránh: không bao giờ sửa migration đã apply, luôn tạo migration mới.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Tôi dùng expand/contract: thêm cấu trúc mới theo cách không khoá bảng, cho app ghi cả cũ lẫn mới, backfill theo lô nhỏ, chuyển đọc sang cột mới, và chỉ xoá cột cũ ở một release sau. Lý do là khi rolling deploy, app cũ và app mới chạy cùng lúc nên schema phải tương thích cả hai. Về cơ chế, tôi tránh mọi thao tác rewrite bảng, dùng CREATE INDEX CONCURRENTLY hoặc online DDL của MySQL, và đặt lock_timeout để ALTER không làm nghẽn cả bảng. Flyway đơn giản, SQL thuần, dễ review; Liquibase mạnh hơn khi cần nhiều DB và rollback khai báo. Kinh nghiệm: luôn chạy thử migration trên bản sao dữ liệu thật để đo thời gian trước khi lên production."
 
 ### Ví dụ đời thực
@@ -2464,7 +2464,7 @@ Hãy đi từ **ràng buộc đo được**:
 - **Thiết kế bảng Cassandra theo kiểu SQL**: triệu chứng – phải dùng {{ALLOW FILTERING}}, query chậm và làm nặng cluster. Cách tránh: mỗi truy vấn một bảng, denormalize theo partition key.
 - **Ghi vào DB và Elasticsearch trong cùng request (dual-write)**: một bên lỗi là lệch vĩnh viễn. Cách tránh: ghi DB, đồng bộ sang ES bằng CDC/outbox, có job reindex.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Tôi không chọn theo 'SQL hay NoSQL' mà theo mô hình truy vấn và yêu cầu nhất quán. Dữ liệu có quan hệ, cần transaction như tiền và đơn hàng thì tôi chọn PostgreSQL làm nguồn dữ liệu chính. Redis tôi dùng cho cache, session, rate limit – những thứ mất được và rebuild được. MongoDB hợp với document tự chứa, đọc nguyên khối. Cassandra cho ghi rất lớn, nhiều region, truy vấn luôn theo partition key. Elasticsearch cho full-text search, là bản phái sinh đồng bộ qua CDC. Trade-off là mỗi hệ thêm vào làm tăng độ trễ đồng bộ và chi phí vận hành. Kinh nghiệm của tôi: một PostgreSQL được tối ưu tốt gánh được nhiều hơn mọi người nghĩ, nên tôi chỉ thêm hệ mới khi có số liệu chứng minh."
 
 ### Ví dụ đời thực
@@ -2561,7 +2561,7 @@ Khi tải lớn, hãy chuyển sang Kafka/RabbitMQ/SQS: độ trễ thấp hơn,
 - **Reaper đặt timeout ngắn hơn thời gian xử lý thật**: job đang chạy bị trả về PENDING, worker khác chạy trùng. Cách tránh: timeout dư so với p99, worker gia hạn {{locked_at}} (heartbeat) với job dài, và job idempotent.
 - **Ghi kết quả không kiểm tra chủ sở hữu**: worker cũ (đã bị reaper thu hồi) vẫn cập nhật DONE đè lên. Cách tránh: {{UPDATE ... WHERE id = ? AND locked_by = ? AND status = 'RUNNING'}} và kiểm tra số dòng cập nhật.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "FOR UPDATE SKIP LOCKED cho phép nhiều worker cùng lấy job từ một bảng mà không chờ nhau: dòng nào đang bị worker khác khoá thì bỏ qua và lấy dòng tiếp theo. Tôi làm theo kiểu lấy một lô nhỏ, đổi trạng thái sang RUNNING kèm locked_at rồi commit ngay, xử lý job ngoài transaction, và cập nhật DONE hoặc FAILED trong transaction riêng. Vì là at-least-once nên job phải idempotent, và cần một reaper trả các job RUNNING quá hạn về PENDING. Trade-off: đơn giản, không cần thêm broker, ghi job cùng transaction với nghiệp vụ, nhưng không hợp cho tải rất lớn hay cần routing phức tạp. Tôi từng dùng nó cho gửi email và đồng bộ đối tác vài trăm job mỗi giây, chạy ổn định với partial index trên job PENDING."
 
 ### Ví dụ đời thực
@@ -2648,7 +2648,7 @@ JPA: @SequenceGenerator(name="ord", sequenceName="order_seq", allocationSize=50)
 - **Biểu thức {{IN}} quá dài**: Oracle giới hạn 1000 phần tử trong danh sách {{IN}} (ORA-01795). Triệu chứng – batch lớn lỗi bất ngờ. Cách tránh: chia lô hoặc dùng bảng tạm/join.
 - **Lệch allocationSize với INCREMENT BY**: id trùng hoặc lỗi khởi động sau khi đổi DB. Cách tránh: khai báo tường minh cả hai và kiểm tra trong migration.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Oracle và PostgreSQL đều là RDBMS đầy đủ với MVCC và mặc định READ COMMITTED, nên logic transaction gần giống nhau. Khác biệt gây bug nhiều nhất mà tôi gặp: Oracle coi chuỗi rỗng là NULL, cú pháp phân trang khác – ROWNUM hoặc FETCH NEXT so với LIMIT OFFSET –, nối chuỗi với NULL cho kết quả khác, và kiểu DATE của Oracle có cả giờ. Về id, cả hai dùng sequence; tôi luôn để INCREMENT BY khớp allocationSize của Hibernate và chấp nhận gap. Trade-off khi chọn: Oracle mạnh về hệ sinh thái enterprise như RAC, Data Guard nhưng license đắt; PostgreSQL miễn phí, JSONB và extension rất mạnh. Khi làm hệ thống ngân hàng, tôi giữ native query theo từng dialect và chạy integration test trên đúng loại DB của production."
 
 ### Ví dụ đời thực
@@ -4134,7 +4134,7 @@ SET lock_timeout = '5s';
 - **Chạy VACUUM FULL giờ cao điểm để "giải phóng đĩa"**: khoá ACCESS EXCLUSIVE, cả bảng đứng. Cách tránh: dùng extension {{pg_repack}} (viết lại online), hoặc chấp nhận bloat và chỉnh autovacuum.
 - **Bỏ qua cảnh báo tuổi xid**: triệu chứng – log "database must be vacuumed within N transactions". Cách tránh: theo dõi {{age(datfrozenxid)}} trong {{pg_database}}, cảnh báo ở mốc vài trăm triệu.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Trong PostgreSQL, UPDATE không sửa tại chỗ mà tạo tuple mới, tuple cũ được đánh xmax và thành dead tuple khi không còn snapshot nào cần nó. VACUUM dọn dead tuple để chỗ trống được tái dùng, đồng thời freeze tuple cũ vì xid chỉ có 32 bit – không freeze kịp thì tới gần wraparound PostgreSQL sẽ ngừng nhận ghi. Bloat là hệ quả khi dọn không kịp. Transaction dài là thủ phạm chung: nó giữ xmin horizon nên chặn cả dọn rác lẫn freeze, lại giữ lock và connection. Trade-off của MVCC là đọc không chặn ghi nhưng phải trả bằng việc dọn dẹp. Trong thực tế tôi chỉnh autovacuum theo từng bảng lớn, đặt idle_in_transaction_session_timeout và cảnh báo trên transaction dài, replication slot và tuổi xid."
 
 ### Ví dụ đời thực
@@ -4250,7 +4250,7 @@ CREATE INDEX idx_log_created_brin ON transaction_log USING brin (created_at)
 - **GIN trên cả JSONB lớn chỉ để tra một key**: index to, ghi chậm. Cách tránh: expression B-tree trên {{(payload->>'orderId')}}.
 - **Partial index với điều kiện tham số hoá**: ORM sinh {{status = ?}}, sau 5 lần chạy có thể chuyển sang generic plan và bỏ qua partial index. Cách tránh: viết literal trong query (giá trị cố định, không phải input người dùng) hoặc kiểm tra plan với tham số.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "B-tree là mặc định cho equality, range và sort. Partial index chỉ lập chỉ mục phần dữ liệu có điều kiện, ví dụ đơn PENDING, nên nhỏ và rẻ, nhưng planner phải chứng minh được điều kiện query bao hàm điều kiện index. Expression index lập theo biểu thức như lower(email), query phải viết đúng biểu thức đó. GIN là index ngược cho JSONB, mảng, full-text, đọc rất nhanh nhưng ghi đắt hơn. BRIN chỉ lưu min max theo dải page, cực nhỏ, hợp với dữ liệu append-only theo thời gian. Với bảng log khổng lồ tôi dùng BRIN cho created_at, B-tree composite cho account_id cộng thời gian, partial index cho trạng thái hiếm, và thường kết hợp partition theo tháng. Luôn kiểm tra bằng EXPLAIN chứ không đoán."
 
 ### Ví dụ đời thực
@@ -4368,7 +4368,7 @@ Lưu ý: {{DETACH ... CONCURRENTLY}} không chạy được trong transaction bl
 - **Hibernate entity với PK composite mới**: quên đổi mapping thành {{@IdClass}}/{{@EmbeddedId}}. Cách tránh: đổi mapping cùng lúc với migration, hoặc giữ {{@Id}} trên id nhưng hiểu rằng tính duy nhất chỉ còn do sequence bảo đảm.
 - **Tạo index trên bảng cha khi đã có hàng chục partition lớn**: lệnh khoá ghi rất lâu ({{CONCURRENTLY}} không dùng được trực tiếp trên bảng cha). Cách tránh: tạo index {{ON ONLY}} bảng cha, tạo {{CONCURRENTLY}} trên từng partition, rồi {{ALTER INDEX ... ATTACH PARTITION}}.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Với bảng giao dịch 800 triệu dòng, tôi partition theo RANGE trên created_at, mỗi tháng một partition. Khi query có điều kiện thời gian, planner prune và chỉ đọc partition liên quan, kể cả runtime pruning với tham số. Lợi ích lớn nhất là xoá dữ liệu cũ bằng detach và drop partition, gần như tức thời, không sinh WAL và bloat như DELETE. Vận hành hằng ngày gồm tạo partition trước bằng job, cảnh báo nếu partition DEFAULT có dữ liệu. Ràng buộc đau nhất là unique và primary key phải chứa cột partition, nên PK thành (id, created_at) và mọi đường truy cập theo id phải biết thời gian. Kinh nghiệm của tôi là quyết định thiết kế khoá này trước khi bảng lớn, vì đổi về sau rất tốn kém."
 
 ### Ví dụ đời thực
@@ -4463,7 +4463,7 @@ Các dấu hiệu đáng chú ý:
 - **Batch insert lớn rồi query ngay**: autoanalyze chưa kịp chạy, thống kê nghĩ bảng còn rỗng. Triệu chứng – job ETL chậm bất thường ở bước ngay sau load. Cách tránh: gọi {{ANALYZE table}} tường minh sau khi load.
 - **Join trên cột khác kiểu** ({{bigint}} với {{varchar}}, hoặc {{numeric}} với {{int}}): index không dùng được, phải ép kiểu từng dòng. Cách tránh: thống nhất kiểu dữ liệu của FK và PK.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Nested loop duyệt từng dòng vế ngoài và tra vế trong qua index, tốt khi vế ngoài nhỏ. Hash join dựng bảng băm từ vế nhỏ rồi quét vế lớn, tốt cho join lớn không có index nhưng cần work_mem, thiếu thì spill ra đĩa với Batches lớn hơn 1. Merge join trộn hai dãy đã sắp xếp, tốt khi cả hai lớn và có sẵn thứ tự. Khi đọc plan, tôi so estimated rows với actual rows ở từng node: lệch lớn gần như luôn là nguyên nhân optimizer chọn sai thuật toán, thường do thống kê cũ, các cột tương quan, hoặc generic plan. Tôi sửa bằng ANALYZE, tăng statistics target, extended statistics, còn tắt enable_hashjoin chỉ để chẩn đoán. Kinh nghiệm: sửa ước lượng thì planner tự chọn đúng, ép plan chỉ là băng dán tạm."
 
 ### Ví dụ đời thực
@@ -4563,7 +4563,7 @@ Spring không có sẵn cơ chế read replica; cần tự xây bằng {{Abstrac
 - **Không có giới hạn lag**: replica trễ 10 phút vẫn nhận query. Triệu chứng – báo cáo sai số, khách hàng khiếu nại. Cách tránh: health check loại replica khỏi pool khi lag vượt ngưỡng.
 - **Query báo cáo bị huỷ trên replica** với lỗi conflict with recovery. Cách tránh: replica riêng cho báo cáo với {{max_standby_streaming_delay}} cao hơn, chấp nhận lag ở replica đó.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Replica chỉ thấy dữ liệu sau khi nhận và replay WAL từ primary, nên luôn có replication lag – đó là lý do khách vừa chuyển tiền xong mà không thấy giao dịch. Tôi đo lag bằng byte qua pg_stat_replication, so LSN với pg_current_wal_lsn, đáng tin hơn đo theo thời gian. Lag tăng khi primary ghi đột biến, replica yếu hơn, mạng chậm, hoặc replay bị chặn bởi query dài trên replica. Trong Spring tôi dùng AbstractRoutingDataSource bọc LazyConnectionDataSourceProxy, readOnly đi replica, ghi đi primary, và với dữ liệu nhạy cảm như số dư hay giao dịch vừa tạo thì luôn đọc primary, hoặc đọc primary trong vài giây sau lần ghi của chính user. Kinh nghiệm: coi lag là SLO có cảnh báo và tự động rút replica khỏi routing khi lag vượt ngưỡng."
 
 ### Ví dụ đời thực
@@ -4674,7 +4674,7 @@ SELECT * FROM ranked WHERE rn <= 3 ORDER BY account_id, amount DESC;
 - **Dùng {{ROW_NUMBER}} rồi mong "top 3 kể cả hoà"**: giao dịch bằng tiền nhau bị cắt ngẫu nhiên. Cách tránh: chọn {{RANK}}/{{DENSE_RANK}} theo đúng yêu cầu nghiệp vụ và ghi rõ trong spec.
 - **Tính trên cả bảng 1 tỷ dòng không có index**: sort spill ra đĩa hàng chục GB. Cách tránh: index {{(account_id, created_at, id)}}, lọc phạm vi khách hàng trước, hoặc lưu sẵn số dư đầu kỳ (snapshot theo ngày) để chỉ tính phần mới.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Window function tính trên một nhóm dòng liên quan mà không gộp dòng như GROUP BY, nên mỗi giao dịch vẫn giữ nguyên và có thêm cột tính toán. Running balance tôi viết SUM amount OVER PARTITION BY account ORDER BY created_at, id với frame ROWS từ đầu tới dòng hiện tại. Top-3 mỗi khách thì dùng ROW_NUMBER trong CTE rồi lọc rn nhỏ hơn hoặc bằng 3 ở tầng ngoài, vì window không dùng được trong WHERE. Bẫy chính: frame mặc định là RANGE nên các dòng trùng thời gian bị gộp, thiếu tie-breaker làm kết quả không ổn định, và WHERE chạy trước nên phải cộng số dư đầu kỳ. Trên dữ liệu lớn tôi luôn có index khớp partition và order để tránh sort tràn đĩa."
 
 ### Ví dụ đời thực
@@ -4795,7 +4795,7 @@ Quy trình đề xuất khi vẫn phải dùng procedure:
 - **Cùng một công thức phí tồn tại ở cả Java và procedure**: hai nơi lệch nhau sau vài lần sửa. Triệu chứng – phí trên màn hình khác phí bị trừ. Cách tránh: một nguồn sự thật duy nhất.
 - **Gọi procedure dài từ {{@Transactional}} Java**: transaction mở 20 phút, giữ lock và connection. Cách tránh: chia lô, mỗi lô một transaction, có điểm tiếp tục khi lỗi.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Stored procedure chạy sát dữ liệu nên rất nhanh cho xử lý hàng loạt và giảm round-trip, có thể cấp quyền EXECUTE thay vì quyền ghi bảng. Nhưng nó khó unit test, khó review, khó version, ẩn logic khỏi team Java và trói chặt vào một loại DB. Với tính lãi và biểu phí – là quy tắc nghiệp vụ thay đổi theo sản phẩm, cần audit và test – tôi giữ ở tầng Java. Procedure tôi chỉ dùng cho thao tác dữ liệu set-based như dọn dữ liệu, tổng hợp, và khi đó quản lý bằng Flyway, có test chạy trên DB thật trong CI. Kinh nghiệm: phần lớn 'Java chậm' là do xử lý từng dòng; chuyển sang batch theo lô thường đủ nhanh mà vẫn giữ logic ở chỗ dễ bảo trì."
 
 ### Ví dụ đời thực
@@ -4913,7 +4913,7 @@ recovery_target_action = 'promote'      # pause (mac dinh) | shutdown | promote
 - **Khôi phục đè lên production** thay vì instance riêng: mất luôn dữ liệu hợp lệ sau thời điểm khôi phục. Cách tránh: luôn khôi phục ra chỗ khác rồi trích dữ liệu cần thiết.
 - **Chỉ dựa vào replica** để chống xoá nhầm: replica replay câu DELETE gần như tức thời nên cũng mất. Cách tránh: replica dùng cho HA, PITR dùng cho lỗi logic; có thể thêm delayed replica ({{recovery_min_apply_delay}}).
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "PITR cho phép khôi phục tới bất kỳ thời điểm nào, dựa trên base backup cộng với WAL archive liên tục. Khi có câu DELETE sai, tôi dựng một instance riêng từ base backup trước đó, đặt restore_command và recovery_target_time ngay trước lệnh sai, để PostgreSQL replay WAL rồi pause, kiểm tra, sau đó trích dữ liệu bị xoá đưa lại production. RPO phụ thuộc WAL được archive nhanh tới đâu – archive_timeout, hoặc synchronous replication nếu cần gần bằng không; RTO phụ thuộc kích thước backup, lượng WAL cần replay và có standby sẵn hay không. Trade-off là RPO và RTO càng nhỏ thì chi phí càng lớn. Kinh nghiệm quan trọng nhất của tôi: backup chưa từng được khôi phục thử thì chưa phải backup, nên tôi diễn tập restore định kỳ và đo thời gian thật."
 
 ### Ví dụ đời thực
@@ -5445,7 +5445,7 @@ CRASH sau fsync  : replay WAL #1, #2 -> A và B đúng như đã commit (D)
 - **Kiểm tra số dư ở Java rồi mới UPDATE** mà không có CHECK ở DB: hai request song song cùng qua được kiểm tra, số dư âm. Cách tránh: {{UPDATE ... SET balance = balance - ? WHERE id = ? AND balance >= ?}} và kiểm tra số dòng cập nhật, cộng thêm CHECK constraint.
 - **Gọi API ngoài trong transaction rồi rollback**: DB huỷ được thay đổi của nó nhưng không "huỷ" được email đã gửi. Cách tránh: ACID chỉ áp dụng trong DB; side effect ngoài dùng outbox.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "ACID là bốn bảo đảm của transaction, lấy ví dụ chuyển tiền A sang B. Atomicity: hai lệnh trừ và cộng hoặc cùng thành công hoặc cùng huỷ, InnoDB dùng undo log, PostgreSQL đánh dấu transaction aborted. Consistency: các constraint như CHECK số dư không âm, FK, UNIQUE được DB kiểm tra nên dữ liệu không bao giờ sai luật. Isolation: MVCC cho người đọc thấy snapshot cũ, row lock ngăn hai người sửa chồng. Durability: commit chỉ trả OK sau khi WAL đã fsync xuống đĩa, crash thì replay WAL. Trade-off: durability tốn một lần fsync mỗi commit, có thể nới bằng synchronous_commit nhưng không cho dữ liệu tiền. Kinh nghiệm: tôi luôn đặt constraint ở DB vì kiểm tra ở Java không chống được race condition."
 
 ### Ví dụ đời thực
@@ -5526,7 +5526,7 @@ Cần **trigger / application logic** đồng bộ {{customer_name}} khi {{custo
 - **Nhầm "snapshot lịch sử" với dữ liệu lặp**: chuẩn hoá cả địa chỉ giao hàng về bảng {{customer}}, khách đổi địa chỉ là đơn cũ hiển thị sai. Cách tránh: dữ liệu phải giữ nguyên theo thời điểm (giá, địa chỉ, tên trên hoá đơn) được lưu ngay trong đơn.
 - **Cột tổng tính sẵn ({{total_amount}}) không cập nhật cùng transaction** với dòng chi tiết. Triệu chứng – tổng khác tổng các dòng. Cách tránh: cập nhật trong cùng transaction, hoặc dùng job đối soát định kỳ.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Chuẩn hoá nhằm mỗi sự thật chỉ lưu một chỗ để tránh anomaly khi thêm, sửa, xoá. 1NF yêu cầu mỗi ô một giá trị nguyên tử. 2NF yêu cầu cột không khoá phụ thuộc toàn bộ khoá chính, không phụ thuộc một phần khoá composite. 3NF bỏ phụ thuộc bắc cầu, ví dụ dept_name phụ thuộc dept_id chứ không phụ thuộc trực tiếp emp_id. Với OLTP tôi mặc định thiết kế tới 3NF. Denormalize là đánh đổi: đọc nhanh hơn, ít join hơn, nhưng phải có cơ chế đồng bộ – cùng transaction, trigger hoặc CDC. Tôi chỉ denormalize khi đo được join là nút thắt, và phân biệt rõ với dữ liệu lịch sử như giá tại thời điểm mua, thứ vốn phải được chép vào đơn hàng."
 
 ### Ví dụ đời thực
@@ -5609,7 +5609,7 @@ PK 8 byte (BIGINT) vs 36 byte (UUID dạng chuỗi): 5 secondary index x 100 tri
 - **Đánh index lên cột cập nhật liên tục ({{last_seen_at}}) trên PostgreSQL**: mất HOT update, mỗi lần cập nhật ghi vào mọi index. Triệu chứng – {{n_tup_hot_upd}} gần 0, index bloat nhanh. Cách tránh: bỏ index đó hoặc tách cột "nóng" sang bảng riêng.
 - **Tin rằng {{CLUSTER}} làm PostgreSQL thành clustered index**: chỉ sắp xếp một lần, giữ khoá ACCESS EXCLUSIVE suốt quá trình. Cách tránh: dùng BRIN/partition theo thời gian nếu cần dữ liệu gần nhau, hoặc {{pg_repack}} để sắp xếp online.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Trong InnoDB, primary key chính là clustered index: lá của B-tree PK chứa toàn bộ dòng, còn secondary index chứa giá trị PK, nên tra theo secondary là hai lần duyệt cây. PostgreSQL và Oracle mặc định dùng heap: dữ liệu nằm riêng, mọi index kể cả PK chỉ chứa địa chỉ vật lý TID hay ROWID. Hệ quả thực tế: với InnoDB, PK phải ngắn và tăng dần, vì nó lặp trong mọi secondary index và PK ngẫu nhiên gây page split; với PostgreSQL, mỗi UPDATE tạo tuple mới, nên cần thiết kế để tận dụng HOT update bằng fillfactor và tránh index trên cột hay đổi. Kinh nghiệm: khi chuyển từ MySQL sang PostgreSQL, workload update nhiều cần theo dõi n_tup_hot_upd và autovacuum ngay từ đầu."
 
 ### Ví dụ đời thực
@@ -5743,7 +5743,7 @@ EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE status = 'PENDING';
 3. **Dùng LIKE '%abc' cho tìm kiếm lớn**: quét hết bảng, chậm theo kích thước bảng. Cách tránh: dùng prefix LIKE, hoặc trigram index / full-text search cho tìm kiếm chứa chuỗi.
 4. **Giả định plan tĩnh khi selectivity thay đổi theo thời gian**: status {{PENDING}} từ 1% lên 50% khi hệ thống nghẽn, plan cache (prepared statement) có thể chọn sai plan. Cách tránh: dùng {{force_custom_plan}} hoặc re-prepare, và theo dõi plan định kỳ.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Index B-tree giống như mục lục sách: nó chỉ giúp bạn tra nhanh khi bạn biết từ đầu của mục lục. Nếu bạn gói cột trong hàm, dùng wildcard ở đầu LIKE, viết OR mà chỉ một bên có index, so sánh kiểu khác gây ép kiểu ngầm, hoặc cột chỉ có ít giá trị riêng biệt, optimizer thường không dùng index mà quét toàn bộ bảng. Giải pháp cơ bản là viết điều kiện trực tiếp trên cột (ví dụ range thay vì hàm), và nếu thực sự cần thì dùng expression index hoặc partial index. Trước khi thêm index, tôi luôn đo bằng EXPLAIN ANALYZE trên dữ liệu gần production để tránh thêm index thừa làm chậm ghi."
 
 ### Ví dụ đời thực
@@ -5800,7 +5800,7 @@ Hãy tưởng tượng Redis như một quầy thuốc tiên tiến: String gi�
 3. **Big key** (Hash/List/Set/ZSet lớn): lệnh như {{DEL}}, {{HGETALL}}, {{ZRANGE}} chặn luồng đơn của Redis. Cách tránh: dùng {{UNLINK}} (xóa bất đồng bộ), {{SCAN}}/{{HSCAN}}/{{ZSCAN}} duyệt theo cursor.
 4. **Lua script** dùng sai: thao tác phức hợp không nguyên tử gây race condition trong lock, rate limit. Cách tránh: gói check-then-act vào Lua script thực thi nguyên tử.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Redis không chỉ là key-value đơn giản, mà là cửa hàng cấu trúc dữ liệu trong bộ nhớ. Mỗi cấu trúc giải quyết một bài toán: String dùng cho cache đơn giản và counter, Hash dùng cho session và object cache, List dùng cho hàng đợi đơn giản, Set dùng cho tagging và khách độc lập, Sorted Set dùng cho bảng xếp hạng và giới hạn tốc độ trượt, Bitmap dùng cho chấm điểm, HyperLogLog dùng cho ước lượng số lượng duy nhất, Stream dùng cho hàng đợi tin nhắn có xác nhận. Tôi chọn cấu trúc theo yêu cầu: session thường dùng Hash để cập nhật từng trường, leaderboard dùng Sorted Set, rate limit sliding window dùng Sorted Set, queue cần xác nhận dùng Stream. Tránh dùng String + JSON cho session vì mỗi cập nhật phải đọc-ghi toàn bộ đối tượng."
 
 ### Ví dụ đời thực
@@ -5881,7 +5881,7 @@ Với dữ liệu tài chính/critical: {{appendfsync always}} + replica + backu
 - **AOF rewrite** (compaction) cũng fork -> tương tự. Theo dõi {{aof_rewrite_in_progress}} metric.
 - **Replication lag**: master write nhanh, replica chậm -> failover mất dữ liệu. Dùng {{min-replicas-to-write}} + {{min-replicas-max-lag}} để master từ chối write nếu replica quá chậm – chỉ giới hạn cửa sổ mất dữ liệu, không loại bỏ hoàn toàn.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Redis là cửa hàng dữ liệu trong bộ nhớ (RAM) có single-threaded event loop và I/O multiplexing, giúp nó xử lý hàng nghìn kết nối mà không cần context switch. Persistence có hai chế độ: snapshot (chụp ảnh nhanh) và nhật ký ghi (ghi từng thao tác). Mất dữ liệu xảy ra khi crash giữa các lần sao lưu hoặc replication chưa kịp cập nhật. Tôi chọn cấu hình bền vững dựa trên SLO: cache chấp nhận mất vài giây, còn billing thì phải có appendfsync always + replica."
 
 ### Ví dụ đời thực
@@ -5969,7 +5969,7 @@ var result = call.execute(Map.of("p_account_id", accountId));
 - **Tên cột trong RowMapper sai hoa thường hoặc alias**: Oracle trả tên cột chữ HOA; đổi alias trong procedure là RowMapper lỗi "invalid column name" lúc chạy. Cách tránh: integration test gọi procedure thật, tên cột là hợp đồng có version.
 - **Gọi procedure trả hàng trăm nghìn dòng vào List**: OutOfMemoryError. Cách tránh: dùng {{JdbcTemplate.execute(CallableStatementCallback)}} để tự đọc ResultSet theo luồng (streaming) và xử lý từng lô (xem thêm câu về fetch size/BULK COLLECT).
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Với procedure Oracle trả REF CURSOR, tôi dùng SimpleJdbcCall khai báo schema, package là catalog, tên procedure, và tắt metadata discovery để khai báo tham số tường minh: IN là account id, OUT là OracleTypes.CURSOR kèm RowMapper. Spring đọc hết cursor ngay trong lúc execute khi connection còn mở, map sang DTO rồi đóng, nên tôi không bao giờ trả ResultSet ra khỏi DAO. Transaction do Spring quản lý, procedure không được tự commit. Trade-off: JdbcTemplate thuần cho kiểm soát tối đa, SimpleJdbcCall gọn khi có nhiều OUT param, còn JPA native thì vụng với cursor. Kinh nghiệm: luôn có integration test trên Oracle thật, vì H2 không mô phỏng được package, cursor hay tên cột chữ hoa."
 
 ### Ví dụ đời thực
@@ -6050,7 +6050,7 @@ END LOOP;
 - **Commit theo lô mà không có checkpoint**: job chết ở lô 600/1000, chạy lại thì xử lý trùng 600 lô đầu. Cách tránh: lưu "khoá cuối đã xử lý" sau mỗi lô, thiết kế ghi idempotent (MERGE thay vì INSERT).
 - **Mở cursor lâu trên bảng đang bị sửa nhiều**: Oracle báo ORA-01555 "snapshot too old" vì undo cũ đã bị ghi đè. Cách tránh: rút ngắn thời gian đọc, chia theo khoảng khoá, tăng undo retention có cân nhắc.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Tôi chọn theo câu hỏi dữ liệu có cần ra Java hay không. Nếu Java phải xử lý hay đẩy sang hệ khác, tôi đọc REF CURSOR theo luồng với fetch size vài trăm dòng – mặc định của Oracle chỉ 10 nên rất tốn round-trip – và xử lý từng lô để heap không phình. Nếu chỉ là biến đổi dữ liệu trong DB, tôi để PL/SQL làm bằng BULK COLLECT có LIMIT và FORALL, giảm chuyển ngữ cảnh mà vẫn giới hạn bộ nhớ PGA. Trade-off lớn nhất là ranh giới commit: commit theo lô nhẹ hơn nhưng đổi ngữ nghĩa atomic, nên cần checkpoint và ghi idempotent để chạy tiếp được. Kinh nghiệm: chỉ riêng việc tăng fetch size từ 10 lên 500 từng giúp tôi giảm một job từ vài phút xuống vài giây."
 
 ### Ví dụ đời thực
@@ -6136,7 +6136,7 @@ CREATE TABLE payment (
 - **Dùng IDENTITY rồi thắc mắc batch insert chậm**: Hibernate âm thầm tắt batching. Cách tránh: dùng SEQUENCE cho bảng ghi nhiều.
 - **Sắp xếp "theo thời gian tạo" bằng id**: trên Oracle RAC với sequence NOORDER, hoặc khi transaction id nhỏ commit sau id lớn, thứ tự sai. Cách tránh: cột {{created_at}} riêng; consumer đọc theo id (polling "id > last_id") có thể bỏ sót dòng commit muộn.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Sequence là object độc lập, cấp số trước khi insert và dùng chung được nhiều bảng; identity gắn generator với cột, gọn hơn nhưng chỉ biết id sau khi insert – và cả hai bên dưới đều là sequence. Với JPA, tôi chọn SEQUENCE với allocationSize bằng INCREMENT BY cho bảng ghi nhiều, vì Hibernate cấp id trong bộ nhớ và giữ được JDBC batching; IDENTITY buộc insert từng dòng và tắt batching. Cả hai đều có gap do rollback, cache và restart, và không đảm bảo thứ tự commit, nên id chỉ là định danh kỹ thuật. Khi chạy cả Oracle lẫn PostgreSQL, tôi viết migration theo dialect và test batch insert thật. Kinh nghiệm: số hoá đơn liên tục luôn phải là một cơ chế nghiệp vụ riêng có audit."
 
 ### Ví dụ đời thực
@@ -6215,7 +6215,7 @@ WHERE account_id = :account_id
 - **Gather stats giữa giờ cao điểm mà không theo dõi**: plan của hàng loạt câu SQL đổi cùng lúc. Triệu chứng – nhiều query chậm "không lý do" ngay sau job thống kê. Cách tránh: theo dõi plan hash trước/sau, có SQL Plan Baseline cho câu quan trọng, chạy ngoài giờ cao điểm.
 - **Tên alias trong hint sai** (đổi alias bảng nhưng quên sửa hint): Oracle **im lặng bỏ qua** hint không hợp lệ. Cách tránh: kiểm tra phần "Hint Report" của DBMS_XPLAN (Oracle 19c+) để biết hint có được dùng không.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Tôi bắt đầu bằng plan thực tế của đúng SQL_ID với bind thật, dùng DBMS_XPLAN.DISPLAY_CURSOR với ALLSTATS LAST, không dùng EXPLAIN PLAN vì nó có thể khác plan đang chạy. Tôi tìm node có E-Rows lệch A-Rows nhiều nhất, xem access path, join order, buffers. Sau khi dữ liệu tăng mạnh, nguyên nhân thường là thống kê cũ hoặc thiếu histogram cho cột lệch, bind peeking, hay predicate không sargable. Tôi sửa đầu vào trước: gather stats, viết lại SQL, index composite phù hợp. Hint hoặc SQL Plan Baseline chỉ là biện pháp cuối khi có bằng chứng optimizer sai ổn định, vì hint gắn chặt với dữ liệu và phiên bản. Kinh nghiệm: tôi luôn lưu plan hash, buffer gets và p95 trước sau để chứng minh cải thiện."
 
 ### Ví dụ đời thực
@@ -6288,7 +6288,7 @@ Giai đoạn 5: Hết rollback window -> tắt Oracle (contract)
 - **{{DATE}} của Oracle có giờ phút giây** nhưng được map sang {{date}} của PostgreSQL: mất phần giờ, đối soát lệch ngày. Cách tránh: map sang {{timestamp}} (hoặc {{timestamptz}} khi đã xác định múi giờ nguồn).
 - **Collation khác nhau làm thứ tự sắp xếp và so sánh chuỗi khác**: báo cáo "top khách hàng theo tên" khác thứ tự, keyset pagination sai. Cách tránh: chọn collation tường minh (ví dụ ICU hoặc {{C}}) và test với dữ liệu tiếng Việt có dấu.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Tôi không coi đây là đổi JDBC URL. Bước đầu là inventory: schema, SQL native, PL/SQL, sequence, kiểu dữ liệu, isolation và workload, rồi dịch và viết test tương đương. Sau đó backfill dữ liệu lịch sử có checkpoint, dùng CDC chép thay đổi mới, chạy shadow read để so kết quả hai bên, và đối soát hằng ngày theo khoá, tổng tiền theo ngày và currency, cùng các invariant của sổ cái. Cutover theo cohort, mỗi bước có tiêu chí lag, error rate và mismatch bằng không, kèm replication ngược để giữ đường rollback. Nguyên tắc cứng là mọi thời điểm chỉ có một nguồn sự thật. Kinh nghiệm: những lỗi tốn công nhất thường nằm ở chuỗi rỗng thành NULL, DATE có giờ và NUMBER không precision, nên tôi test biên các kiểu này từ sớm."
 
 ### Ví dụ đời thực
@@ -7177,7 +7177,7 @@ Advisory lock không có TTL: job treo bên trong (connection còn sống) giữ
 - **Đi qua PgBouncer ở chế độ transaction pooling** với session-level lock: các transaction kế tiếp có thể chạy trên server connection khác. Cách tránh: chỉ dùng transaction-level lock, hoặc connection trực tiếp/session pooling cho job.
 - **Job chạy lâu hơn chu kỳ**: vòng sau ở pod khác thấy khoá đang bị giữ và bỏ qua liên tục – job "không chạy" mà không có lỗi. Cách tránh: log/metric cho mỗi lần skip, cảnh báo khi skip liên tiếp, đo thời gian chạy so với chu kỳ.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Advisory lock là khoá theo một key số 64-bit do ứng dụng tự định nghĩa, PostgreSQL chỉ đảm bảo tại một thời điểm có một session giữ key đó. pg_try_advisory_lock là session-level, giữ tới khi unlock hoặc connection đóng; pg_advisory_xact_lock gắn với transaction và tự nhả khi commit hay rollback. Với Spring và connection pool, tôi dùng pg_try_advisory_xact_lock trong một @Transactional: lấy được thì chạy job, không được thì bỏ vòng, và không bao giờ phải unlock thủ công trên một connection khác. Rủi ro là transaction mở suốt thời gian job, nên chỉ hợp với job ngắn. So sánh: SKIP LOCKED để chia việc cho nhiều worker, ShedLock khi cần TTL và audit, file lock trên volume chung thì không đáng tin. Kinh nghiệm: luôn có metric cho số lần skip để phát hiện job bị kẹt."
 
 ### Ví dụ đời thực
