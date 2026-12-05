@@ -14557,99 +14557,130 @@ Service thanh toán p99 SLA 5 ms: với G1 p99 12 ms, vi phạm SLA 8% request. 
   id: 'jvm-087',
   topic: 'jvm',
   level: 'senior',
-  q: 'Container memory: -XX:MaxRAMPercentage và vì sao pod bị OOMKilled dù heap chưa đầy? Native memory, thread stack, direct buffer đóng vai trò thế nào?',
-  a: `**Tóm tắt:** Pod OOMKilled khi RSS (bộ nhớ process) vượt limit container, không phải khi heap đầy. Heap chỉ là một phần; còn metaspace, thread stack, direct buffer, code cache, native library. MaxRAMPercentage chỉ giới hạn heap theo RAM container, không bao toàn bộ.
+  q: 'JVM sập cứng (SIGSEGV/SIGBUS) để lại file hs_err_pid: đọc file này thế nào để tìm nguyên nhân gốc? Phân biệt crash do JNI/native, do JDK bug và do phần cứng.',
+  a: `**Tóm tắt:** Khi JVM sập cứng (nhận tín hiệu SIGSEGV/SIGBUS từ hệ điều hành), nó ghi một file hs_err_pid< PID >.log ở thư mục làm việc. File chứa hiện trường lúc chết: lệnh khởi động, thông tin OS/CPU, vùng nhớ lỗi, stack của thread gây crash và các thread khác, danh sách thư viện native đã nạp. Đọc từ trên xuống, đặc biệt dòng "Problematic frame", để biết crash xảy ra ở mã JIT, thư viện JNI hay trong chính JDK, rồi mới kết luận nguyên nhân gốc.
 
-### Cơ chế bên trong
-- JVM trong container (UseContainerSupport, mặc định JDK 10+) đọc cgroup memory limit thay vì RAM host.
-- -XX:MaxRAMPercentage=75.0 đặt MaxHeapSize = 75% limit container. Heap = 75%.
-- RSS = heap + metaspace + code cache + thread stacks + direct buffers + native (JNI, malloc) + JVM overhead.
-- Nếu thread count lớn (ví dụ 1000 thread × 1 MB stack = 1 GB) hoặc direct buffer lớn, RSS vượt limit dù heap còn trống → OOMKilled.
+### hs_err_pid là gì và vì sao có nó
+- "Crash cứng" (hard crash) khác {{OutOfMemoryError}}: OOM là exception JVM vẫn sống và bắt được, còn crash cứng làm cả tiến trình chết ngay, không kịp in stack trace Java.
+- Khi nhận tín hiệu lỗi từ OS, JVM có một "signal handler" (bộ bắt tín hiệu) ghi lại hiện trường rồi thoát. Ví dụ SIGSEGV (0xb) = Segmentation Violation, truy cập bộ nhớ không hợp lệ; SIGBUS = lỗi căn chỉnh hoặc địa chỉ sai.
+- Mặc định file tên hs_err_pid< PID >.log, PID là số tiến trình. Nếu không ghi được ở thư mục hiện tại, JVM thử ghi vào /tmp (Linux) hoặc thư mục tạm (Windows).
+- Đổi chỗ ghi bằng {{ -XX:ErrorFile=... }}, ví dụ {{ -XX:ErrorFile=/var/log/jvm/hs_err_%p.log }} ({{%p}} được thay bằng PID). Nên trỏ ra volume riêng để file không mất khi pod restart.
 
-### Phân tích thành phần (ví dụ limit 2 GB)
-- MaxRAMPercentage 75% → heap ~1.5 GB.
-- Metaspace ~100 MB, code cache ~50 MB.
-- 500 thread × 1 MB = 500 MB stack.
-- Direct buffer 200 MB (Netty).
-- Tổng RSS ≈ 1.5 + 0.1 + 0.05 + 0.5 + 0.2 = 2.35 GB > 2 GB → OOMKilled.
+### Đọc file theo thứ tự (từ trên xuống)
+1. Phần đầu: {{ # There is an error in ... }}, {{ # JRE/JDK version }}, {{ # Java VM: ... }}, {{ # Command line: ... }} → cho biết phiên bản và tham số khởi động, cực kỳ quan trọng để tái hiện.
+2. {{ # Core dump ... }}: có tạo core dump không (core dump là ảnh toàn bộ bộ nhớ process, phân tích sâu bằng gdb).
+3. Tín hiệu và thread gây lỗi: {{ # SIGSEGV (0xb) at pc=0x... }}, rồi {{ # Problematic frame: ... }} → dòng "Problematic frame" là quan trọng nhất, cho biết lỗi ở đâu.
+4. Native frames: stack dạng C/C++ ({{J}} = Java đã compile, {{j}} = thông dịch, {{V}} = VM nội bộ, {{C}} = native). Nếu top frame là {{C}} (thư viện .so/.dll) → nghi JNI/native.
+5. Current thread và Java frames: stack Java của thread đang chạy.
+6. Các thread khác, heap, metaspace, code cache, danh sách thư viện (Dynamic libraries), memory map, biến môi trường.
 
-### Checklist chẩn đoán
-1. kubectl describe pod → OOMKilled, exit 137.
-2. /proc/<pid>/smaps_rollup hoặc Native Memory Tracking (NMT) -XX:NativeMemoryTracking=summary.
-3. jcmd <pid> VM.native_memory summary → xem từng vùng.
-4. Heap dump/MAT nếu nghi leak Java.
-5. GC log: heap sau GC còn nhiều → không phải heap leak.
+### Ví dụ trích file (đơn giản hoá)
+~~~text
+# SIGSEGV (0xb) at pc=0x00007f9c3a1b2f10, pid=12345, tid=12399
+# Problematic frame:
+# C  [libopencv_java4.so+0x2f10]  cv::Mat::release()+0x20
+Java frames: (J=compiled, j=interpreted, V=vm)
+j  com.acme.Image.blur()V+12
+~~~
+Đọc: top frame là {{C}} trong libopencv → crash trong thư viện native OpenCV gọi qua JNI, không phải lỗi code Java thuần.
 
-### Khi nào dùng / không dùng
-- Giảm thread count, dùng virtual thread (JDK 21) giảm stack.
-- Direct buffer: đặt -XX:MaxDirectMemorySize và monitoring.
-- Metaspace: -XX:MaxMetaspaceSize để tránh leak classloader.
+### Phân biệt nguyên nhân (bảng)
+| Dấu hiệu | Nguyên nhân khả dĩ | Hướng xử lý |
+|---|---|---|
+| Problematic frame là C trong .so/.dll | JNI/native library lỗi | Vá/nâng phiên bản, kiểm tra input |
+| Frame là V (JVM internal), lặp trên nhiều bản | Có thể JDK bug | Tra JBS (JDK Bug System), nâng JDK |
+| Crash ở C2/CompilerThread | JIT bug hiếm gặp | Tắt tiered để cô lập |
+| Crash ngẫu nhiên, nhiều node, có ECC error | Phần cứng RAM/CPU | Soi log phần cứng, đổi node |
+| Crash ngay sau khi đổi thư viện | Lệch ABI/version | Khớp phiên bản native |
+
+### Quy trình điều tra
+1. Giữ nguyên file hs_err và core dump, đừng xoá.
+2. Đọc "Problematic frame" → xác định native hay JVM.
+3. Xem "Dynamic libraries" để biết .so/.dll nào liên quan.
+4. Nếu là JNI: viết test tái hiện nhỏ, chạy với {{ -Xcheck:jni }} (bật kiểm tra JNI) để bắt lỗi sớm.
+5. Nếu nghi JDK bug: tra phiên bản, tìm JBS, thử JDK mới hơn.
+6. Nếu nghi JIT: chạy lại với {{ -XX:-TieredCompilation }} xem còn crash không.
+7. Cần sâu hơn thì phân tích core dump bằng gdb.
 
 ### Pitfall production
-- MaxRAMPercentage quá cao (90%) không còn chỗ cho native → OOMKilled ngẫu nhiên.
-- Thread pool không giới hạn (Executors.newCachedThreadPool) → thread explosion.
-- Netty/ByteBuffer.allocateDirect không giới hạn → native leak.
+- Nhiều team chỉ thấy chữ "SIGSEGV" rồi kết luận "do JVM" mà không đọc Problematic frame → mất thời gian oan.
+- File hs_err bị ghi đè hoặc mất khi pod restart nếu không mount volume riêng.
+- Core dump rất lớn (xấp xỉ RAM) → cần đĩa và cấu hình ulimit.
+- Crash do native thường không xuất hiện trong heap dump → đừng chỉ dump heap.
 
 ### Ví dụ đời thực
-Pod limit 2 GB, heap sau GC 1.2 GB (còn trống 300 MB trong heap), nhưng OOMKilled. NMT cho thấy thread stack 600 MB (1200 thread do cached thread pool). Giảm thread pool còn 200 + virtual thread → RSS xuống 1.6 GB, ổn định.
+Dịch vụ xử lý ảnh chạy 3 ngày thì pod restart, log chỉ có "exit code 139". Tìm thấy hs_err_pid9981.log: Problematic frame là {{C [libopencv_java4.so]}}, thread đang ở {{ Image.blur }} qua JNI. Nâng OpenCV 4.5 lên 4.8 (bản 4.5 có lỗi release Mat) → chạy 30 ngày không crash. Số lần restart giảm từ 6 lần/tuần xuống 0.
 
 ### Trả lời mẫu khi phỏng vấn
-"Pod OOMKilled khi RSS vượt limit container, không phải heap đầy. Heap chỉ là một phần bộ nhớ JVM; còn metaspace, code cache, thread stack, direct buffer và native. MaxRAMPercentage chỉ giới hạn heap theo cgroup limit. Ví dụ limit 2 GB, heap 1.5 GB, nhưng 1200 thread × 1 MB stack = 1.2 GB → tổng RSS 2.7 GB → OOMKilled dù heap còn trống. Chẩn đoán bằng NMT (jcmd VM.native_memory summary), giảm thread count, dùng virtual thread, đặt MaxMetaspaceSize và MaxDirectMemorySize, và đặt MaxRAMPercentage ~60–70% để chừa chỗ native."
+"Khi JVM sập cứng, tôi tìm file hs_err_pid. Tôi đọc từ trên xuống: phiên bản, command line, rồi Problematic frame — đây là dòng quan trọng nhất. Nếu frame là C trong một .so/.dll thì gần như chắc chắn lỗi JNI/native; tôi xem Dynamic libraries để biết thư viện nào, viết test tái hiện và bật -Xcheck:jni. Nếu frame là V, tức JVM nội bộ, và lặp lại trên nhiều phiên bản thì có thể là JDK bug, tôi tra JBS và thử nâng JDK. Nếu là compiler thread C2 thì nghi JIT, tôi tắt tiered compilation để cô lập. Tôi phân biệt với lỗi phần cứng khi crash ngẫu nhiên trên nhiều node. Quan trọng là giữ core dump và không kết luận vội khi chưa đọc frame."
 
-> Senior tip: luôn theo dõi RSS và native memory cùng heap. Alert khi RSS > 85% limit, không chỉ khi heap > 85%. NMT overhead ~5% CPU nhưng đáng giá khi điều tra OOMKilled không rõ nguyên nhân.`,
-
+> Senior tip: "exit code 139" (128 + 11) trên Linux chính là SIGSEGV; "134" là SIGABRT. Khi thấy hai mã này trong log container, việc đầu tiên là tìm hs_err_pid chứ không phải tăng memory limit.`,
   follow: [
-    'Native Memory Tracking: cách bật, đọc output, overhead?',
-    'Virtual thread giảm thread stack như thế nào và giới hạn?',
-    'Cách đặt MaxRAMPercentage cho service có nhiều direct buffer?'
+    'Core dump khác heap dump thế nào, khi nào cần phân tích bằng gdb?',
+    'Làm sao bật -Xcheck:jni và nó bắt được lỗi gì?',
+    'Khi nào nên nghi ngờ JDK bug và tra JDK Bug System ra sao?'
   ],
-  tags: ['container', 'oomkilled', 'rss', 'native-memory', 'maxrampercentage', 'thread-stack', 'direct-buffer'],
+  tags: ['jvm-crash', 'hs-err', 'sigsegv', 'jni', 'native', 'core-dump', 'troubleshooting'],
 },
 {
   id: 'jvm-088',
   topic: 'jvm',
   level: 'lead',
-  q: 'Dùng JFR để tìm allocation hotspot trên production: quy trình, event, và cách sử dụng kết quả để giảm GC pressure?',
-  a: `**Tóm tắt:** Bật JFR continuous recording, xem event jdk.ObjectAllocationInNewTLAB / jdk.ObjectAllocationOutsideTLAB, aggregate theo stack trace, tìm top allocating class/method, sau đó tối ưu (object reuse, escape, pooling) và đo lại allocation rate + GC pause.
+  q: 'Nâng cấp JVM phiên bản lớn (ví dụ Java 17 lên 21) trên production: cần kiểm tra gì, rủi ro nào, và triển khai an toàn ra sao?',
+  a: `**Tóm tắt:** Nâng JVM phiên bản lớn không phải đổi một dòng cấu hình mà là một dự án nhỏ: phải kiểm tra tương thích thư viện (nhất là phản chiếu vào API nội bộ JDK), các flag GC đã đổi hoặc đã gỡ, hành vi mới (ZGC generational cần bật tùy chọn, virtual thread chính thức), rồi triển khai theo lộ trình chạy song song, canary, benchmark và rollback. Mục tiêu là đổi phiên bản mà không đổi hành vi dịch vụ.
 
-### Cơ chế bên trong
-- **TLAB (Thread Local Allocation Buffer)**: mỗi thread có vùng buffer riêng trong young gen để allocate nhanh không cần lock. Allocation trong TLAB không trigger event mặc định (để giảm overhead); Outside TLAB (object lớn) luôn ghi event.
-- **JFR allocation event**: {{jdk.ObjectAllocationSample}} lấy mẫu theo tần suất giới hạn (throttle mặc định 150 mẫu/giây ở profile default, chỉnh qua {{jdk.ObjectAllocationSample#throttle}}) và ghi stack trace. Overhead thấp (~1–2% CPU).
-- **Quy trình**:
-  1. Bật continuous: -XX:StartFlightRecording=disk=true,maxsize=200m,maxage=1h (hoặc jcmd JFR.start).
-  2. Dump: jcmd <pid> JFR.dump filename=alloc.jfr.
-  3. Mở JMC → Memory → Allocations, hoặc dùng jfr print --events jdk.ObjectAllocationInNewTLAB.
-  4. Aggregate theo "Stack Trace" và "Class"; top 5 dominating.
-  5. Tối ưu: reuse buffer, primitive thay wrapper, avoid boxing, string concat, logger formatting.
-  6. Đo lại: allocation rate (MB/s) và GC pause trước/sau.
+### Vì sao đây là dự án, không phải một dòng
+- Phiên bản lớn (17 → 21) gộp nhiều JEP (JDK Enhancement Proposal, đề xuất thay đổi JDK): hàng trăm thay đổi, trong đó có "breaking change" (thay đổi phá vỡ tương thích) ngầm.
+- Ba nhóm rủi ro chính: (1) thư viện phản chiếu (reflection) vào internals JDK bị chặn, (2) flag JVM cũ bị gỡ hoặc đổi nghĩa, (3) hành vi mặc định mới làm GC và độ trễ khác đi.
 
-### Ví dụ phân tích
-- Top allocator: OrderService.process() → new ArrayList<>() mỗi request (1000 req/s) → 50 MB/s allocation.
-- Fix: reuse list với clear() hoặc pre-size; allocation giảm 50→5 MB/s; young GC từ 200 ms/s xuống 20 ms/s.
+### Ba nhóm thay đổi phải soi
+1. **Đóng gói mạnh internals JDK (JEP 396, mặc định từ JDK 16).** Từ 17 trở đi, code dùng reflection truy cập lớp nội bộ JDK ({{sun.misc.*}}, một phần java.*) sẽ ném {{InaccessibleObjectException}}. Thủ phạm hay gặp: ByteBuddy/cglib/Objenesis bản cũ, Hibernate/Lombok bản cũ, các thư viện mock cũ.
+2. **Flag JVM bị gỡ hoặc đổi.** Nhiều flag GC cũ (CMS, vài flag Parallel) đã gỡ; còn đặt flag đã gỡ thì JVM không khởi động. Cần chạy {{ java -XX:+PrintFlagsFinal -version }} và so sánh flag hiệu lực giữa 17 và 21.
+3. **Hành vi mới.** ZGC có phiên bản generational (JEP 439, bật bằng {{-XX:+ZGenerational}}, chỉ trở thành mặc định ở JDK 23 theo JEP 474), virtual thread (JEP 444) chính thức, pattern matching switch và record pattern chính thức. Security Manager bị đánh dấu deprecated-for-removal (JEP 411), finalization deprecated (JEP 421); thư viện dựa vào chúng có thể hỏng về sau.
 
-### Khi nào dùng / không dùng
-- Allocation rate > 100 MB/s hoặc young GC pause cao.
-- Không bật allocation profiling liên tục ở production nếu overhead không chấp nhận được (có thể sample theo thời gian).
+### Quy trình triển khai an toàn
+1. Lập "danh sách khác biệt": chạy build và test trên JDK 21 trong CI, bật {{ -Xlint }} và log lỗi phản chiếu.
+2. Sửa thư viện: nâng Spring Boot/Hibernate/ByteBuddy lên bản hỗ trợ 21; thêm {{ --add-opens }} cho lib còn phản chiếu, ví dụ {{ --add-opens java.base/java.lang=ALL-UNNAMED }}.
+3. Rà flag: xoá flag đã gỡ, thay bằng flag mới; kiểm tra GC log theo unified logging và công cụ phân tích.
+4. Benchmark: chạy cùng workload trên 17 và 21, so p99, throughput, RSS, GC pause.
+5. Triển khai: deploy song song (một cụm 21, một cụm 17) sau canary, theo dõi, luôn rollback được.
+6. Ghi "nợ kỹ thuật": liệt kê chỗ còn dùng API deprecated để lên kế hoạch.
+
+### Ví dụ minh hoạ (chạy song song)
+~~~text
+# Cụm A (JDK 17): -XX:MaxRAMPercentage=70
+# Cụm B (JDK 21): -XX:MaxRAMPercentage=70  (bỏ mọi flag CMS đã gỡ)
+java -XX:+PrintFlagsFinal -version | grep -i "UseZGC\|MaxHeapSize"
+~~~
+So sánh output hai cụm để chắc heap và collector giống nhau trước khi tin vào benchmark.
+
+### Khi nào nâng, khi nào chờ (trade-off)
+| Tình huống | Nên làm |
+|---|---|
+| Lib đã hỗ trợ 21, cần virtual thread hoặc GenZGC | Nâng ngay, có kế hoạch rollback |
+| Còn lib phản chiếu internals chưa bản vá | Chờ, hoặc giữ 17 LTS và cô lập lib |
+| SLO nghiêm ngặt, chưa benchmark | Nâng trên nhánh thử, đo trước |
+| Cần bản vá bảo mật mới | Ưu tiên 21 LTS, vá lib song song |
 
 ### Pitfall production
-- Event allocation sample có thể miss hot path nhỏ nhưng frequent; kết hợp với async-profiler alloc mode.
-- Không tối ưu allocation "theo cảm giác" — phải đo before/after bằng JFR allocation rate.
-- String concatenation trong loop: dùng StringBuilder.
+- "Chạy được trên máy dev" khác "chạy đúng": lỗi phản chiếu chỉ lộ khi có request thật.
+- Bỏ flag cũ mà không thay → mất tính năng GC hoặc JVM không start.
+- Benchmark trên tải thấp → kết luận sai; phải chạy tải đại diện.
+- Quên cập nhật công cụ (APM, GC log parser) theo format mới.
 
 ### Ví dụ đời thực
-Service REST alloc 300 MB/s, young GC 400 ms/s. JFR top: JSON serializer tạo HashMap per request (80 MB/s) và logger format string (40 MB/s). Fix: reuse ObjectMapper buffer + parameterized logging → alloc 90 MB/s, GC pause 80 ms/s, p99 giảm 40%.
+Service 2 triệu req/giờ chạy JDK 17. Nâng 21 để bật virtual thread cho I/O. CI phát hiện ByteBuddy cũ ném InaccessibleObjectException khi Hibernate tạo proxy; nâng ByteBuddy và thêm --add-opens → test xanh. Deploy canary 10% trong 24 giờ: p99 giảm 18% (virtual thread), RSS tăng 40 MB (GenZGC), không lỗi. Sau 1 tuần lên 100%, chưa phải rollback lần nào.
 
 ### Trả lời mẫu khi phỏng vấn
-"Quy trình: bật JFR continuous recording với allocation events, dump file, mở JMC hoặc jfr print, aggregate theo stack trace để tìm top allocating class/method. Ví dụ top allocator là OrderService tạo ArrayList mỗi request → reuse list giảm allocation 50 MB/s → young GC pause từ 200 ms/s xuống 20 ms/s. Kết hợp async-profiler alloc mode để cross-check. Luôn đo allocation rate trước và sau để chứng minh cải thiện, không tối ưu theo cảm giác."
+"Tôi coi nâng JVM lớn là một dự án. Đầu tiên tôi chạy CI trên JDK mới để lộ lỗi phản chiếu vào internals, rồi nâng ByteBuddy/Hibernate lên bản hỗ trợ và thêm --add-opens khi cần. Tiếp theo tôi rà flag: bỏ flag đã gỡ, so PrintFlagsFinal giữa hai bản để chắc collector và heap không đổi ngoài ý muốn. Sau đó tôi benchmark cùng workload, so p99, throughput, RSS và GC pause. Cuối cùng tôi deploy song song dạng canary, theo dõi sát và luôn có đường rollback. Tôi không kết luận 'chạy được ở dev là xong' vì lỗi chỉ lộ khi có tải thật."
 
-> Senior tip: allocation profiling là "tìm rác trước khi nó thành GC pause". Một fix allocation tốt thường giảm p99 nhiều hơn tuning GC flags, và không rủi ro như đổi collector.`,
-
+> Senior tip: luôn giữ một "flag inventory" (danh sách flag hiệu lực) bằng {{ -XX:+PrintFlagsFinal }} trước và sau khi nâng; phần lớn sự cố nâng cấp đến từ flag cũ bị gỡ hoặc lib phản chiếu, không phải từ code nghiệp vụ.`,
   follow: [
-    'async-profiler alloc mode khác JFR allocation event ở điểm nào?',
-    'TLAB và allocation outside TLAB: khi nào object lớn không qua TLAB?',
-    'Cách bật/tắt JFR allocation event dynamically không restart JVM?'
+    'Làm sao phát hiện sớm thư viện phản chiếu internals JDK khi lên bản mới?',
+    '--add-opens khác --illegal-access ở JDK 16 trở đi thế nào?',
+    'Benchmark JDK mới cần đo những chỉ số nào để tránh kết luận sai?'
   ],
-  tags: ['jfr', 'allocation', 'profiling', 'gc-pressure', 'tlab', 'optimization', 'production'],
+  tags: ['jvm-upgrade', 'java21', 'compatibility', 'jep', 'flags', 'migration', 'production'],
 },
 {
   id: 'jvm-089',
