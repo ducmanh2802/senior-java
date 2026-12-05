@@ -477,6 +477,19 @@ Clock plus23h = Clock.offset(day0, Duration.ofHours(23));
 Clock day7  = Clock.offset(day0, Duration.ofDays(7));
 ~~~
 
+~~~flow
+title: Luồng tiêm Clock cho kiểm thử thời gian
+dir: TB
+prod[Production] -> csys[Clock.systemUTC()]: mốc thật
+test[Test] -> cfix[Clock.fixed()]: đóng băng mốc
+test -> coff[Clock.offset()]: dịch tương đối
+csys -> svc[Service]: đọc clock.instant()
+cfix -> svc
+coff -> svc
+svc -> exp{expiry / active / daysRemaining}
+exp -> kq[Kết quả xác định, không flaky]
+~~~
+
 Chú ý {{Clock.fixed}} **không tự chạy**. Nếu code cần thời gian trôi trong một lần test (ví dụ timeout, retry backoff), hãy dùng một mutable clock tự viết: giữ {{volatile Instant}} hoặc {{AtomicReference<Instant>}} và cho test gọi {{advance(Duration)}}. Không dùng {{Thread.sleep}} để "chờ" — nó làm chậm suite và vẫn flaky dưới tải.
 
 ### Chọn Instant hay LocalDate
@@ -1037,6 +1050,24 @@ Ví dụ với ba case:
 - Case A chạy xong, PASS.
 - Case B gọi {{abort()}} rồi {{awaitBar()}}, bị chặn ở barrier.
 - Case C không bao giờ được gọi.
+
+~~~flow
+title: Luồng runner verifyAll báo NOT RUN
+dir: TB
+cases[Danh sách case: A, B, C...] -> runAll{Chạy từng case}
+runAll -> state{PASS / FAIL / SKIP / NOT RUN}
+state -> pass[PASS]
+state -> fail[FAIL]
+state -> skip[SKIP]
+state -> notrun[NOT RUN]: abort, barrier, process killed
+pass -> report[result: pass/fail/skip/not_run/total]
+fail -> report
+skip -> report
+notrun -> report
+report -> gate{not_run > 0?}
+gate -> block[Chặn CI]: nhiều case chưa chạy
+gate -> ok[Cho qua]: mẫu số trung thực
+~~~
 
 Report phải là {{RESULT 1/3 (2 not_run)}}, không phải {{RESULT 1/1}} và càng không phải {{RESULT 3/3}}. Từ con số 3 ở mẫu số, người đọc biết ngay hai case chưa được xác minh. Nếu bạn dùng exit code làm gate, hãy chặn khi {{not_run > 0}}; nếu không, một lần CI bị cancel giữa chừng có thể trông giống một lần chạy hoàn hảo.
 
@@ -2195,6 +2226,25 @@ Bốn mutant và cách diệt chúng:
 Nhận xét quan trọng: **bốn case diệt được cả bốn mutant**, và mỗi case nằm sát một biên của đặc tả (0, 6, 21, 48). Thêm 40 case ở giữa các khoảng cũng không diệt thêm được mutant nào. Đây là lý do mutation score cải thiện bằng **tư duy biên**, không bằng số lượng test.
 
 Một mutant thứ năm, ví dụ viết {{kg <= 5}} thành {{kg < 6}}: với số nguyên, hai điều kiện cho kết quả giống nhau với **mọi** input, nên không tồn tại test nào diệt được nó. Đó là **equivalent mutant**, và nó là lý do người ta không đặt gate "mutation score = 100%": một phần mutant về nguyên tắc là không diệt được, và cố đuổi theo 100% thường chỉ sinh ra test vô nghĩa.
+
+~~~flow
+title: Luồng mutation testing tính điểm
+dir: TB
+code[Mã nguồn gốc] -> mut{Sinh mutant (thay 1 chi tiết)}
+mut -> m1[Mutant 1: kg <= 6]
+mut -> m2[Mutant 2: bỏ áp trần]
+mut -> m3[Mutant tương đương: kg < 6]
+tests[Bộ test case] -> run1{Chạy test mutant 1}
+run1 -> kq1[Kết quả khác kỳ vọng]: bị diệt
+run1 -> kq1b[Kết quả giống]: sống sót
+tests -> run2{Chạy test mutant 2}
+run2 -> kq2[Kết quả khác kỳ vọng]: bị diệt
+tests -> run3{Chạy test mutant 3}
+run3 -> kq3[Không phân biệt được]: tương đương
+kq1 -> score[mutation score = killed / total]
+kq2 -> score
+kq3 -> score
+~~~
 
 ### Tính score: công thức và cách đọc
 ~~~java
@@ -5418,7 +5468,21 @@ class InlineExecutor implements Executor {
     }
 }
 ~~~
-  
+
+~~~flow
+title: Luồng test async với fake executor
+dir: TB
+svc[Service] -> exec{Executor}
+exec -> real[Thread pool thật]: production
+exec -> fake[InlineExecutor]: test
+fake -> cf[CompletableFuture.thenApplyAsync]
+cf -> enrich[enrich()]
+cf -> handle[handle(): success/error]
+enrich -> cb[Callback.onSuccess]
+handle -> cb
+handle -> cbErr[Callback.onError]: lỗi
+~~~
+
 Với CompletableFuture.supplyAsync, cần ExecutorService. Có thể tự viết wrapper delegate tới InlineExecutor (gọi command.run() trực tiếp trong delegate). Khi test dùng fake này, **toàn bộ chuỗi async chạy tuần tự trong một thread** — deterministic, không race, exception ném ra ngay cho test bắt.
 
 Lưu ý: fake executor **không mô phỏng được** hành vi song song thực sự (race, deadlock, thread safety). Những bug đó phải bắt bằng integration test (Testcontainers, stress test) hoặc code review. Fake executor chỉ để test *logic nghiệp vụ* trong callback/thenApply/handle.
@@ -5868,7 +5932,23 @@ class MutableClock extends Clock {
     void setInstant(Instant i) { instant.set(i); }
 }
 ~~~
-  
+
+~~~flow
+title: Luồng advance MutableClock trong test
+dir: TB
+start[MutableClock(start = 0h)] -> svc[Job/Service đọc clock.instant()]
+svc -> t0[Instant = 0h]: đọc lần đầu
+t0 -> act1[Chạy job batch 1]
+act1 -> adv1[test gọi advance(1h)]
+adv1 -> t1[Instant = 1h]
+t1 -> svc: đọc lại
+svc -> act2[Chạy job batch 2]
+adv1 -> t2[test gọi advance(8h): backoff]
+t2 -> svc: đọc lại
+svc -> act3[Thử lại ngay]
+act3 -> result[Kết quả xác định, không sleep]
+~~~
+
 Production dùng {{Clock.systemUTC()}}; test tạo {{MutableClock}} rồi gọi {{advance()}} để nhảy thời gian. Vì dùng {{AtomicReference}}, an toàn nếu scheduler chạy trên thread riêng (test vẫn advance từ main thread).
 
 ### Test scheduled cleanup job
@@ -6377,6 +6457,24 @@ class NotificationService {
         audit.record("FAILED phone=" + phone + " attempts=" + maxAttempts);
     }
 }
+~~~
+
+~~~flow
+title: Luồng gửi mã retry với stub kịch bản + captor
+dir: TB
+send[sendCode(phone, code)] -> gw{call 1}
+gw -> fail1{stub trả false}: thử lại
+fail1 -> gw2{call 2}
+gw2 -> fail2{stub trả false}: thử lại
+fail2 -> gw3{call 3}
+gw3 -> ok{stub trả true}: gửi thành công
+ok -> audit[ghi "SENT attempt=3"]
+fail2 -> ended{ghi "FAILED attempts=3"}: hết lần
+gateway[SmsGateway] -> gw
+gateway -> gw2
+gateway -> gw3
+audit -> captor[ArgumentCaptor]: bắt entry
+captor -> assert[Khẳng định nội dung + lần gọi]
 ~~~
 
 Test dựng {{new SequencedStubGateway(List.of(false, false, true))}}, gọi {{sendCode}}, rồi khẳng định: gateway được gọi đúng 3 lần (stub cho biết qua {{calls()}}), và captor ghi đúng một entry {{SENT phone=0900 attempt=3}}. Bạn vừa kiểm tra **state** (đã gửi thành công ở lần 3) lẫn **interaction** (nội dung audit) mà không cần DB thật.
@@ -8131,6 +8229,22 @@ poll -> m2  deliveries=4  id m2 da thay -> KHONG ap dung
 => applied=[A, B, C], deliveries=4, polls=4
 ~~~
 
+~~~flow
+title: Luồng fake broker redeliver và consumer idempotent
+dir: TB
+p[Producer publish] -> q[Broker hàng đợi]
+q -> poll{poll() lấy message}
+poll --> c[Consumer.handle(m)]
+c -> seen{m.id đã xem?}
+seen -> skip[Bỏ qua, không áp dụng]: có
+seen -> apply[Áp dụng payload]: không có
+apply -> d[deliveries++, applied++]
+skip -> d
+d -> r{Có redeliver?}
+r --> redeliver[redeliver(m) vào cuối hàng]: có
+redeliver --> q
+~~~
+
 Không có fake broker, bạn rất khó viết được test này một cách **xác định** (deterministic — cùng input luôn cho cùng kết quả): bạn sẽ phải cấu hình Kafka thật để giao lại đúng một message, điều gần như bất khả thi trong unit test.
 
 ### Bảng so sánh các cách mô phỏng
@@ -8401,6 +8515,21 @@ JDK có sẵn {{Clock.tick(baseClock, duration)}}: nó bọc một clock khác v
 Instant base = Instant.parse("2026-01-01T10:00:05Z");
 Clock ticked = Clock.tick(Clock.fixed(base, ZoneOffset.UTC), Duration.ofMinutes(1));
 // ticked.instant() = 2026-01-01T10:00:00Z  (đã bỏ phần giây)
+~~~
+
+~~~flow
+title: Luồng Clock.tick và rate bucket theo cửa sổ
+dir: TB
+t[Thời điểm gọi] -> tick{Clock.tick làm tròn xuống}
+tick -> k[bucketKey = epochGiay / buocCuaSo]
+k -> hit{Kiểm tra hit}
+hit -> cong[Tăng counts tại k]: có
+hit -> doc[currentCount()]: không có
+cong -> doc
+doc -> reset{Cửa sổ đổi?}
+reset -> xoa[counts reset]: có
+reset -> end[Kết thúc]: không
+xoa -> end
 ~~~
 
 Điểm mạnh: cùng một clock đã tick, hai lời gọi {{instant()}} trong cùng một phút luôn cho cùng kết quả, nên logic đếm theo phút trở nên **xác định** (deterministic).
