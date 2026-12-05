@@ -2819,6 +2819,20 @@ Ví dụ thật, {{target = 50}}% CPU, đang có 4 Pod:
 | 90% | 1.8 | 8 | 7.2 → 8, mỗi Pod quay về ~45% |
 | 150% | 3.0 | 12 | Tải gấp 3, cần 12 Pod |
 
+~~~flow
+title: Quy trình quyết định của HPA
+dir: TB
+obs[Metric trung bình các pod] -> ratio[ratio = metric / target]
+ratio -> tol{Lệch target ≤ 10%?}
+tol -> keep[Giữ nguyên số replica]: có
+tol -> ceil[desired = ceil(current × ratio)]: không
+ceil -> clamp[Kẹp trong khoảng min..max]
+clamp -> hist[Ghi vào lịch sử đề xuất]
+hist -> scale{desired ≥ current?}
+scale -> ret[Scale up ngay]: có
+scale -> maxhist[Lấy max trong cửa sổ ổn định]: không
+~~~
+
 ~~~java
 // thuật toán rút gọn của "horizontal controller" trong kube-controller-manager
 static int desiredReplicas(int current, double metric, double target, double tolerance) {
@@ -4879,6 +4893,16 @@ roleRef:
 
 **Tóm tắt:** RBAC mặc định từ chối, chỉ cho phép qua rule; Role namespace, ClusterRole toàn cụm; Binding gán cho subject; ClusterRole qua RoleBinding chỉ hiệu lực trong namespace đó; wildcard * khớp mọi thứ.
 
+~~~flow
+title: Quy trinh authorization RBAC Kubernetes
+dir: TB
+req[API request] -> authn[Xac thuc: user/group/SA]
+authn -> findrule[Tim rule khop]
+findrule -> match{Khop rule?}
+match --> allow[Allow: 200 OK]
+match --> deny[Tu choi: 403 Forbidden]
+~~~
+
 ### Ví dụ đời thực
 ServiceAccount CI chỉ được deploy trong namespace staging. Tạo Role deployer trong staging với verbs create, update, delete, get, list trên deployments. RoleBinding gán cho ServiceAccount ci-sa trong namespace staging. ClusterRole view gán qua RoleBinding trong staging → ci-sa có thể list pods trong staging nhưng không ở production. Kiểm tra: kubectl auth can-i --as=system:serviceaccount:staging:ci-sa create deployments -n staging → yes; ở namespace prod → no.
 
@@ -5208,6 +5232,20 @@ for (Map.Entry<String, List<String>> e : deps.entrySet()) {
 // Dùng cho bước 3 ở trên: giảm inDegree[dep]-- khi "xong" bước done
 ~~~
 
+~~~flow
+title: Thuật toán Kahn theo tầng lap lịch pipeline DAG
+dir: TB
+start[Bat dau: danh sach phu thuoc] -> indeg[Tinh in-degree moi buoc]
+indeg -> wave1[Tao dot 1: cac buoc in-degree = 0]
+wave1 -> loop{Vong lap: con buoc in-degree = 0?}
+loop --> dec[Giam in-degree cua buoc phu thuoc]
+dec -> wave[Tao dot moi tu cac buoc in-degree = 0]
+wave --> loop
+loop --> check{Tong buoc da xep == tong buoc ban dau?}
+check --> done[Hoan tat: khong co vong]
+check --> cycle[Phat hien vong phu thuoc: nem exception]
+~~~
+
 ### Hai lỗi cấu hình phải phát hiện trước khi chạy
 - **Phụ thuộc vòng**: A cần B, B cần A → không bước nào bắt đầu được; pipeline treo hoặc báo lỗi khó hiểu. Thuật toán trên phát hiện được: nếu tới lúc không còn bước nào hết phụ thuộc mà vẫn còn bước chưa xếp → có vòng.
 - **Phụ thuộc vào bước không tồn tại** (gõ sai tên "unit-tests" thay vì "unit-test"): phải báo lỗi rõ ràng ngay, không bỏ qua im lặng.
@@ -5392,6 +5430,30 @@ Khi một Pull Request được mở hoặc cập nhật, pipeline chạy và qu
    - Duyệt findings theo thứ tự report: CRITICAL không trong {{waived}} → thêm {{CRITICAL:id}}; HIGH không trong {{waived}} → đếm.
    - Sau duyệt: nếu số HIGH > {{policy.maxHigh()}} → thêm {{HIGH_COUNT}}.
 4. **Trả kết quả**: {{passed = reasons.isEmpty()}}. Danh sách {{reasons}} giữ thứ tự ổn định để diff giữa các lần chạy dễ đọc.
+
+~~~flow
+title: Quy trinh danh gia Quality Gate
+dir: TB
+collect[Thu thap Report: test, cov, findings] -> waiver[Chuan hoa waiver Set: findingId con han]
+waiver -> testfail{Test fail?}
+testfail --> r1[Them TESTS_FAILED]
+testfail --> cov{Coverage code moi < nguong?}
+cov --> r2[Them COVERAGE]
+cov --> loop[Duyet tung finding]
+loop -> crit{CRITICAL va khong waived?}
+crit --> r3[Them CRITICAL:id]
+crit --> high{HIGH va khong waived?}
+high --> cnt[Tang dem HIGH]
+high --> next[Finding tiep theo]
+next --> loop
+cnt -> highcnt{dem HIGH > maxHigh?}
+highcnt --> r4[Them HIGH_COUNT]
+highcnt --> result[Tra ve GateResult(passed, reasons)]
+r1 --> result
+r2 --> result
+r3 --> result
+r4 --> result
+~~~
 
 Vì sao truyền {{LocalDate today}} thay vì gọi {{LocalDate.now()}}? Để hàm **xác định (deterministic)** — test được với bất kỳ ngày nào mà không phụ thuộc giờ hệ thống. Đây là pattern **Clock injection** (xem bài "thuật toán HPA").
 
@@ -6732,6 +6794,20 @@ Kubernetes điều khiển container hoàn toàn qua các **probe**. Trộn lẫ
 | **Readiness** | Pod có **nhận request mới** không? | Pod bị gỡ khỏi EndpointSlice/Endpoints, **không restart** |
 | **Startup** | App đã **boot xong** chưa? | Hết ngưỡng thì restart; trong lúc startup, liveness/readiness **chưa được đánh giá** |
 
+~~~flow
+title: Ba probe Kubernetes: liveness, readiness, startup
+dir: TB
+liveness[Liveness probe] -> alive{Process con song?}
+alive --> restart[K8s restart container]
+alive --> ok1[Giu nguyen Pod]
+readiness[Readiness probe] -> ready{Pod san sang nhan request?}
+ready --> gorem[Gio ra khoi EndpointSlice]
+ready --> ok2[Nhan traffic binh thuong]
+startup[Startup probe] -> boot{App da boot xong?}
+boot --> restart2[K8s restart container]
+boot --> ok3[Chuyen sang liveness/readiness]
+~~~
+
 ### Tại sao liveness KHÔNG được kiểm tra DB
 Liveness đánh câu hỏi "process còn sống hay không". Nếu liveness include kiểm tra DB:
 
@@ -7072,6 +7148,19 @@ Bài trước đã có dòng thời gian tắt Pod. Bài này đi vào phần th
 2. **Chờ việc đang chạy** với hạn chót: {{executor.shutdown()}} rồi {{awaitTermination(timeout)}}. Nếu xong trước hạn → thoát sạch.
 3. **Huỷ cưỡng bức** phần còn lại: {{shutdownNow()}} gửi interrupt cho thread đang chạy; đếm số task bị huỷ để log/metric. Task phải kiểm tra {{Thread.interrupted()}} hoặc bắt {{InterruptedException}} để dừng sớm; nếu không, interrupt bị bỏ qua và Pod vẫn bị SIGKILL.
 
+~~~flow
+title: Coordinator graceful shutdown ba buoc
+dir: TB
+start[Nhan SIGTERM] -> stopaccept[Dat accepting = false]
+stopaccept -> shutdown[executor.shutdown()]
+shutdown -> wait[awaitTermination(timeout)]
+wait --> done[Thoat sach: cancelled = 0]
+wait --> shutdownnow[executor.shutdownNow()]
+shutdownnow -> count[Dem task bi huy: running + queue]
+count --> report[Log/metric: cancelled = N]
+report --> exit[Process thoat]
+~~~
+
 ### Vì sao task dài hơn grace period là thảm hoạ
 Nếu một job xử lý ảnh mất 90s mà grace period 60s, thì dù code đúng, job vẫn bị SIGKILL giữa chừng. Hai cách xử lý: (a) tăng grace period và timeout-per-shutdown-phase; (b) làm job **idempotent** và để consumer khác xử lý lại (Kafka commit offset sau khi xong). Cách (b) robust hơn vì Pod có thể chết bất cứ lúc nào (OOM, node failure), không chỉ lúc tắt.
 
@@ -7137,6 +7226,21 @@ Probe có thời gian giới hạn ({{timeoutSeconds}}, thường 1-2s). Tổng 
 ### Fail-open vs fail-closed
 - **Fail-closed** (fail → readiness false): dependency bắt buộc cho request (DB chính). Nếu DB down, Pod không nhận request.
 - **Fail-open** (fail → readiness vẫn true): dependency không bắt buộc hoặc có fallback (cache, recommendation). Gỡ Pod vì cache chậm là sai; cache miss chỉ làm chậm, không fail request.
+
+~~~flow
+title: Readiness gộp nhiều dependency có timeout budget
+dir: TB
+start[Bắt đầu readiness check] -> budget[Tổng timeout ≤ probe timeout]
+budget -> parallel[Gọi song song, mỗi cái timeout riêng]
+parallel -> db{DB (bắt buộc) ổn?}
+db -> fc[Fail-closed: ready = false]: timeout/lỗi
+db -> cache{Cache (có fallback) ổn?}: ok
+cache -> fo[Fail-open: bỏ qua, đi tiếp]: timeout/lỗi
+cache -> kafka{Kafka metadata ổn?}: ok
+fo -> kafka
+kafka -> fc: timeout/lỗi
+kafka -> result[Ready = true]: ok
+~~~
 
 ### Bẫy hay gặp
 - Readiness gọi DB synchronously không timeout → probe treo.
