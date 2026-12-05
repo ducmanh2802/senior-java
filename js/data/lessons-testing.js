@@ -7501,45 +7501,43 @@ Trong Spring thật, {{@Transactional}} lo rollback ở tầng database; fake �
   id: 'lesson-testing-020',
   track: 'testing',
   order: 20,
-  title: 'Test code phụ thuộc thời gian bằng Clock cố định: TTL cache, trượt hạn và mốc gia hạn',
+  title: 'Cache TTL với sliding expiration: test bằng Clock cố định và fake clock',
   level: 'senior',
   minutes: 30,
   goals: [
-    'Phân biệt được đồng hồ tường (wall clock) và đồng hồ đơn điệu (monotonic), vì sao đo thời gian trôi không được dùng {{Instant.now()}}',
-    'Dùng {{Clock.fixed}}, {{Clock.offset}} và một fake clock nhỏ để test TTL, trượt hạn và mốc gia hạn',
-    'Viết cache có TTL + sliding expiration và test được các mốc trước hạn, đúng hạn, sau hạn mà không {{Thread.sleep}}',
+    'Phân biệt TTL cache (hết hạn tuyệt đối từ lúc put) với sliding expiration (gia hạn mỗi lần get) và mốc gia hạn',
+    'Dùng {{Clock.fixed}}, {{Clock.offset}} và fake clock (MutableClock) để test cache TTL mà không {{Thread.sleep}}',
+    'Viết cache có TTL + sliding expiration và test ba mốc: trước hạn, đúng hạn, sau hạn',
   ],
-  body: `**Tóm tắt:** Thời gian là dependency ẩn. {{Instant.now()}} gọi đồng hồ thật, nên test không thể điều khiển "bây giờ". Giải pháp là tiêm {{java.time.Clock}}: production truyền {{Clock.systemUTC()}}, test truyền {{Clock.fixed()}} hoặc {{Clock.offset()}}. Bài này áp dụng vào cache có TTL và sliding expiration — nơi lỗi "sai một phút" là lỗi thật, và test bằng {{Thread.sleep}} luôn flaky.
+  body: `**Tóm tắt:** lesson-testing-014 dạy tính phí trễ hạn theo ngày: một ngày hạn duy nhất, so sánh "bây giờ" với ngày hẹn (absolute expiration). Bài này đi góc khác — **cache có TTL**: mỗi entry có mốc hết hạn riêng, và **sliding expiration (trượt hạn)**: mỗi lần {{get}} thành công đẩy mốc hết hạn về {{now + ttl}}, tức có một **mốc gia hạn (renewal point)** mỗi khi entry được dùng. Tiêm {{java.time.Clock}} vào cache, production dùng {{Clock.systemUTC()}}, test dùng {{Clock.fixed()}} hoặc {{Clock.offset()}} để kiểm tra ba mốc — trước hạn, đúng hạn, sau hạn — mà không cần {{Thread.sleep}}.
 
-### Hai loại đồng hồ, hai mục đích khác nhau
-- **Đồng hồ tường (wall clock)**: {{Instant.now()}}, {{LocalDate.now()}}. Nó cho biết "bây giờ là mấy giờ", nhưng có thể bị nhảy khi hệ điều hành đồng bộ NTP hoặc khi leap second. Dùng cho hạn dùng, ngày lịch, timestamp nghiệp vụ.
-- **Đồng hồ đơn điệu (monotonic)**: {{System.nanoTime()}}. Nó chỉ tăng, không nhảy, nhưng không có ý nghĩa "ngày tháng". Dùng cho đo khoảng thời gian: timeout, elapsed, benchmark.
+### TTL cache, absolute expiration và sliding expiration
+**TTL (time to live)** là khoảng thời gian một entry còn hợp lệ kể từ khi put. Hết TTL thì entry bị coi như không có.
 
-Sai lầm kinh điển: đo "hết hạn sau 10 phút" bằng {{Instant.now()}}. Nếu NTP chỉnh đồng hồ lùi 5 phút giữa chừng, entry sống lâu hơn dự kiến. Đo bằng {{nanoTime}} thì không bị, nhưng {{nanoTime}} không so sánh được với {{Instant}} lưu trong DB. Vì vậy code thật thường lưu mốc tuyệt đối bằng {{Instant}} và tiêm {{Clock}} để test.
+**Absolute expiration (hạn tuyệt đối)**: mốc hết hạn = {{putTime + ttl}}, get không làm thay đổi mốc này. Ví dụ put lúc 0 phút, TTL 10 phút → hết hạn tại 10 phút bất kể bạn đọc entry mấy lần.
 
-### Vì sao {{Clock.fixed}} là công cụ mạnh nhất trong test
-{{Clock.fixed(instant, zone)}} luôn trả về đúng một {{Instant}}. Nhờ đó:
-- Test không phụ thuộc thời gian chạy thật, chạy lúc nào cũng cho cùng kết quả.
-- Kiểm tra được các mốc biên: một giây trước hạn, đúng hạn, một giây sau hạn.
-- Không cần {{Thread.sleep}} — thứ làm suite chậm và vẫn flaky dưới tải CI.
+**Sliding expiration (trượt hạn)**: mỗi lần {{get}} thành công, mốc hết hạn bị đẩy về {{now + ttl}}. Entry "còn sống" nếu vẫn được dùng liên tục.
 
-~~~java
-Instant base = Instant.parse("2026-03-01T00:00:00Z");
-Clock day0 = Clock.fixed(base, ZoneOffset.UTC);
-Clock plus23h = Clock.offset(day0, Duration.ofHours(23));
-Clock plus10m = Clock.offset(day0, Duration.ofMinutes(10));
-~~~
+Timeline sliding với TTL 10 phút:
 
-{{Clock.offset(base, duration)}} bọc một clock khác và cộng thêm khoảng thời gian. Nếu base là {{fixed}} thì kết quả đứng yên tại mốc cộng offset; nếu base là {{systemUTC()}} thì nó vẫn chạy. Đây là cách gọn để có "sau 10 phút" mà không cần mutable clock.
+| Thời điểm | Hành động | Mốc hết hạn sau hành động | Kết quả |
+|---|---|---|---|
+| 0 phút | put "A" | 10 phút | "A" |
+| 5 phút | get "A" | 15 phút | "A" |
+| 12 phút | get "A" | 22 phút | "A" |
+| 22 phút | get "A" | — (bị xoá) | null |
 
-### TTL và sliding expiration: định nghĩa cho rõ
-- **TTL (time to live)**: khoảng thời gian một entry còn hợp lệ. Hết TTL thì coi như không có.
-- **Absolute expiration**: entry hết hạn tại {{putTime + ttl}}, {{get}} không làm thay đổi mốc này.
-- **Sliding expiration**: mỗi lần {{get}} thành công, mốc hết hạn được đẩy về {{now + ttl}}. Entry "còn sống" nếu còn được dùng.
+Lưu ý tại đúng mốc 22 phút: {{now}} bằng mốc hết hạn, điều kiện {{!now.isBefore(expiresAt)}} đúng nên entry bị xoá và trả null. Đây là mốc biên dễ bị sai: nếu dùng {{now.isAfter(expiresAt)}} thì tại đúng 22 phút kết quả lại sai (entry vẫn được trả).
 
-Sliding giống thẻ xe buýt: mỗi lần quẹt thẻ, hạn dùng được cộng thêm. Hệ quả: một entry bị đọc liên tục sẽ không bao giờ hết hạn — đôi khi đó là điều bạn muốn (session đang hoạt động), đôi khi là rủi ro (giá sản phẩm cũ mãi không được làm mới).
+### Tại sao test cache TTL cần Clock
+Cache quyết định "còn hạn hay không" bằng cách so sánh {{now}} với mốc hết hạn. Nếu code gọi {{Instant.now()}} bên trong, test không thể điều khiển được {{now}}:
+- Không thể test "đúng hạn" mà không chờ thật 10 phút.
+- Không thể lặp lại cùng kết quả trên các máy khác nhau.
+- {{Thread.sleep(600000)}} để chờ 10 phút TTL làm suite chậm và vẫn flaky khi CI tải cao.
 
-### Cache TTL với Clock: code và test
+Giải pháp: **tiêm {{Clock}}** vào cache. Production nhận {{Clock.systemUTC()}}; test nhận {{Clock.fixed()}} (đóng băng tại một mốc), {{Clock.offset()}} (dịch mốc mà không cần clock mutable) hoặc một **fake clock** nhỏ (có method {{advance}}) để chạy nhiều bước trong cùng một test.
+
+### Code: cache TTL với sliding expiration
 ~~~java
 class ExpiringCache<V> {
     private final Clock clock;
@@ -7549,7 +7547,15 @@ class ExpiringCache<V> {
     static class Entry<V> {
         V value;
         Instant expiresAt;
-        Entry(V value, Instant expiresAt) { this.value = value; this.expiresAt = expiresAt; }
+        Entry(V value, Instant expiresAt) {
+            this.value = value;
+            this.expiresAt = expiresAt;
+        }
+    }
+
+    ExpiringCache(Clock clock, Duration ttl) {
+        this.clock = clock;
+        this.ttl = ttl;
     }
 
     void put(String key, V value) {
@@ -7560,42 +7566,59 @@ class ExpiringCache<V> {
         Entry<V> e = map.get(key);
         if (e == null) return null;
         Instant now = clock.instant();
-        if (!now.isBefore(e.expiresAt)) { map.remove(key); return null; }  // now >= hạn
-        e.expiresAt = now.plus(ttl);                                      // sliding
+        if (!now.isBefore(e.expiresAt)) {   // now >= hạn: đã hết hạn
+            map.remove(key);
+            return null;
+        }
+        e.expiresAt = now.plus(ttl);        // sliding: gia hạn mốc
         return e.value;
+    }
+
+    int size() {
+        Instant now = clock.instant();
+        map.entrySet().removeIf(e -> !now.isBefore(e.getValue().expiresAt));
+        return map.size();
+    }
+
+    Duration remainingTtl(String key) {
+        Entry<V> e = map.get(key);
+        if (e == null) return Duration.ZERO;
+        Instant now = clock.instant();
+        if (!now.isBefore(e.expiresAt)) {
+            map.remove(key);
+            return Duration.ZERO;
+        }
+        return Duration.between(now, e.expiresAt);
     }
 }
 ~~~
 
 Ba mốc cần test: trước hạn (trả value), đúng hạn ({{!now.isBefore(expiresAt)}} đúng nên xoá và trả null), sau hạn (null). Chỉ test "trước hạn" là chưa đủ, vì lỗi off-by-one thường nằm ở đúng mốc.
 
-### Khi nào dùng fixed, offset, tick
-| Clock | Ý nghĩa | Dùng khi |
+### fixed, offset và fake clock dùng khi nào
+| Công cụ | Ý nghĩa | Dùng khi |
 |---|---|---|
-| {{Clock.fixed(instant, zone)}} | Luôn trả cùng một instant | Test một mốc cố định, kiểm tra biên |
-| {{Clock.offset(base, duration)}} | Dịch clock nền thêm một khoảng | Test "sau 9 phút", "sau 23 giờ" |
-| {{Clock.tick(base, duration)}} | Làm tròn xuống theo bước | Test code nhạy độ phân giải (cache đếm theo giây) |
-| Fake clock tự viết | Giữ {{Instant}} mutable, có {{advance}} | Test chuỗi nhiều bước trong cùng một test |
-
-Fake clock là một test double: nó thay đồng hồ thật bằng một đồng hồ do test điều khiển. Nó đơn giản hơn {{Thread.sleep}} và deterministic.
+| {{Clock.fixed(instant, zone)}} | Luôn trả cùng một instant | Test một mốc cố định, kiểm tra biên "trước hạn / đúng hạn / sau hạn" |
+| {{Clock.offset(base, duration)}} | Trả clock mới: mỗi lần đọc là thời điểm của clock nền cộng thêm khoảng | Test "sau 9 phút 59 giây", "sau 10 phút 1 giây" mà không cần clock mutable |
+| Fake clock (MutableClock) | Giữ {{Instant}} có thể thay, test gọi {{advance}} | Test chuỗi nhiều bước (put → get → advance → get) trong cùng một test |
 
 ### Bẫy production hay gặp
-- **Đo thời gian trôi bằng {{Instant.now()}}**: NTP nhảy lùi làm timeout dài ra; nhảy tới làm timeout ngắn lại. Dùng {{nanoTime}} cho elapsed, {{Clock}} cho mốc nghiệp vụ.
-- **Quên tiêm clock vào helper**: service nhận {{Clock}} nhưng một hàm phụ vẫn gọi {{LocalDate.now()}}. Test xanh vì nhánh đó không chạy, production sai vào nửa đêm.
-- **Sliding expiration không mong muốn**: session/private cache bị đọc liên tục nên không bao giờ hết hạn, bộ nhớ phình. Cần absolute expiration cho dữ liệu phải làm mới.
-- **So sánh {{Instant}} bằng {{equals}} sau khi qua DB**: {{timestamptz}} của PostgreSQL lưu micro giây, {{Instant.now()}} trên JDK 17 có thể có nano giây; lưu rồi đọc lại bị cắt, {{equals}} false. Dùng {{truncatedTo(ChronoUnit.MICROS)}} hoặc so bằng {{isBefore}}.
-- **Dùng {{Thread.sleep}} trong test**: 10 phút TTL không thể chờ; nếu sleep 1 giây rồi hy vọng, CI tải cao vẫn flaky. Clock giả chạy trong micro giây.
+- **Đo "đã trôi qua bao lâu" bằng {{Instant.now()}}**: đồng hồ tường có thể bị NTP chỉnh lùi/tới, làm khoảng đo sai hoặc âm. Dùng {{System.nanoTime()}} để đo elapsed/timeout, dùng {{Clock}} chỉ cho mốc nghiệp vụ (hạn dùng, TTL).
+- **Sliding expiration không mong muốn**: entry bị đọc liên tục sẽ không bao giờ hết hạn, map phình bộ nhớ. Dùng absolute expiration cho dữ liệu phải được làm mới định kỳ.
+- **Quên tiêm clock vào helper**: cache nhận {{Clock}} nhưng hàm phụ vẫn gọi {{Instant.now()}}. Test xanh vì nhánh không chạy, production sai.
+- **{{Thread.sleep}} để chờ TTL**: 10 phút không thể chờ thật trong unit test; fake clock chạy trong micro giây và deterministic.
+- **So sánh {{Instant}} bằng {{equals}} sau khi qua database**: PostgreSQL {{timestamptz}} lưu micro giây, lưu rồi đọc lại bị cắt nano giây nên {{equals}} trả false. Dùng {{truncatedTo(ChronoUnit.MICROS)}} hoặc so sánh bằng {{isBefore}}.
 
-> Senior tip: quy ước nên đặt trong team là "không có {{now()}} không tham số trong domain code". Review chỉ cần grep {{\\.now()}} là thấy chỗ vi phạm. Đồng hồ phải đi qua constructor hoặc bean, giống mọi dependency khác.
+> Senior tip: hãy làm quy ước team "không có {{now()}} không tham số trong code nghiệp vụ" — chỉ cho thời gian đi qua constructor hoặc bean như mọi dependency khác. Review chỉ cần grep {{\\.now()}} là tìm chỗ vi phạm. Với cache, nhớ phân biệt mốc tuyệt đối (hạn dùng) với khoảng thời gian (elapsed): {{Instant}} và {{Clock}} cho mốc, {{System.nanoTime()}} cho khoảng.
 
 ### Ví dụ đời thực: cache giá vàng hết hạn sớm 1 phút mỗi ngày
 Một app hiển thị giá vàng làm mới mỗi 10 phút. Cache dùng {{Instant.now()}} và TTL 10 phút. Trên staging (UTC) test xanh, nhưng production ở múi giờ Việt Nam có một ngày giá bị "đứng" 11 phút vì đồng hồ hệ thống được NTP chỉnh nhẹ. Người dùng gọi hỗ trợ, đối soát số liệu lệch. Đội đổi sang {{Clock}} tiêm từ bean, test bằng {{Clock.fixed}} cho ba mốc 9 phút 59 giây, 10 phút, 10 phút 1 giây, và bằng fake clock cho chuỗi trượt hạn. Sau khi sửa, không còn báo cáo lệch, suite chạy dưới 100 mili giây.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi interviewer hỏi test code phụ thuộc thời gian, tôi nói: {{Instant.now()}} là dependency ẩn, test không điều khiển được. Tôi tiêm {{java.time.Clock}} vào service, production dùng {{Clock.systemUTC()}}, test dùng {{Clock.fixed()}} để đóng băng tại một mốc hoặc {{Clock.offset()}} để dịch tương đối. Với cache TTL, tôi test ba mốc: trước hạn trả value, đúng hạn trả null và xoá entry, sau hạn trả null. Nếu cần nhiều bước trong một test, tôi dùng một fake clock nhỏ có {{advance}} thay vì {{Thread.sleep}}. Tôi cũng phân biệt {{Instant}} cho mốc tuyệt đối và {{System.nanoTime()}} cho đo khoảng thời gian, vì đồng hồ tường có thể bị NTP chỉnh. Trong Spring, tôi khai báo {{@Bean Clock}} và inject; review grep {{now()}} để phát hiện chỗ gọi trực tiếp."
+"Khi hỏi test cache TTL thế nào mà không sleep, tôi nói: cache so sánh "bây giờ" với mốc hết hạn, nên {{Instant.now()}} bên trong là dependency ẩn. Tôi tiêm {{Clock}} vào cache: production dùng {{Clock.systemUTC()}}, test dùng {{Clock.fixed()}} đóng băng mốc hoặc {{Clock.offset()}} dịch tương đối. Với sliding expiration, mỗi get giãn hạn lại, nên tôi dùng fake clock có {{advance}} để chạy nhiều bước trong một test và kiểm tra ba mốc: trước hạn trả value, đúng hạn trả null và xoá entry, sau hạn trả null. Tôi cũng dùng {{System.nanoTime()}} cho khoảng thời gian, {{Clock}} cho mốc nghiệp vụ, vì đồng hồ tường có thể bị NTP chỉnh."
 
 ### Liên hệ phỏng vấn
-Interviewer hay hỏi: "{{Clock.fixed}} khác {{Clock.offset}} thế nào?", "test cache TTL ra sao mà không sleep?", "vì sao không đo timeout bằng {{Instant.now()}}?", và đưa một test đang {{Thread.sleep(2000)}} để hỏi cách sửa. Câu trả lời tốt: tiêm {{Clock}}, dùng fixed/offset/fake clock, phủ ba mốc biên, và dùng {{nanoTime}} cho elapsed. Bài tập dưới đây bắt bạn viết cache TTL có sliding expiration và test bằng clock giả.`,
+Interviewer hay hỏi: "sliding expiration khác absolute expiration ở đâu?", "test cache TTL ra sao mà không Thread.sleep?", "vì sao không đo TTL bằng {{Instant.now()}}?", "Clock.fixed khác Clock.offset như thế nào?". Câu trả lời tốt: absolute expiration hạn cố định từ lúc put, sliding giãn hạn mỗi lần get; tiêm Clock, dùng fixed/offset/fake clock, phủ ba mốc biên; không dùng Instant.now() cho elapsed vì NTP có thể chỉnh đồng hồ.`,
   exercises: [
     {
       title: 'ExpiringCache với Clock: TTL, trượt hạn và remainingTtl',
@@ -7830,7 +7853,7 @@ Trong Spring, khai báo {{@Bean Clock clock()}} rồi inject vào cache; test d�
       explain: `Sliding expiration đẩy mốc: put lúc 0 → hạn 10; get lúc 5 → hạn 15; get lúc 12 → hạn 22; get đúng 22 thì now bằng hạn nên coi là hết hạn, trả null và xoá. Đáp án "giá trị" nhầm rằng get lúc 12 gia hạn vô hạn; "null vì TTL từ put" là absolute expiration; không có NPE vì cache xử lý null.`,
     },
   ],
-  related: ['testing-052', 'testing-005', 'testing-045'],
+  related: ['testing-002', 'testing-009', 'testing-014'],
   tags: ['Clock', 'TTL', 'cache', 'sliding expiration', 'Instant', 'fake clock', 'time testing'],
 },
 {
