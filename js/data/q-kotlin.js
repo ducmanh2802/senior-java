@@ -348,7 +348,7 @@ apply trả về chính request nên ta có thể nối .also sau đó. also nh�
 - let trên nullable không kiểm tra nội dung bên trong; null vẫn có thể đến từ kiểu Java (platform type) nếu bạn không kiểm tra ở ranh giới.
 - Tránh chain dài các hàm phạm vi trong entity JPA, vì getter có thể kích hoạt lazy load vào cơ sở dữ liệu.
 
-### 5. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Năm hàm phạm vi của Kotlin — let, run, with, apply, also — khác nhau ở hai điểm: tên biến đại diện cho đối tượng bên trong lambda (this hay it) và giá trị trả về (đối tượng hay kết quả lambda). Tôi dùng apply khi khởi tạo đối tượng và thiết lập vài trường, dùng also để log hoặc validate mà không làm gián đoạn luồng, dùng let để xử lý giá trị có thể null. Tôi tránh lồng nhiều hàm phạm vi vì this và it dễ bị nhầm, và nếu lambda dài tôi sẽ tách thành biến có tên hoặc hàm riêng để code dễ đọc và debug hơn."
 
 ### Ví dụ đời thực
@@ -403,7 +403,7 @@ Kotlin gọi User.from(1). Nếu không có @JvmStatic, Java thường gọi Use
 - const val phù hợp giá trị hằng số compile-time đơn giản; val trong companion không nhất thiết là hằng static final theo cách Java mong đợi. Giá trị hằng được nhúng vào code client có thể gây vấn đề khi đổi giá trị mà client chưa biên dịch lại.
 - Đơn thể không nên giữ trạng thái của request hoặc người dùng; classloader, cách ly test và bộ sưu tập có thể thay đổi toàn cục dễ tạo rò rỉ giữa request hoặc giữa test.
 
-### 4. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Khi cần thành phần dùng chung mà Java cũng phải gọi, tôi chọn theo mục đích: hàm tiện ích chung thì khai báo top-level, cần duy nhất một instance thì dùng object, và cần factory hay hằng số gắn với class thì dùng companion object. Với Java caller, companion object thường gọi qua User.Companion.from(), nên tôi thêm @JvmStatic để Java gọi được như static method quen thuộc. Tôi cũng tránh để trạng thái có thể thay đổi trong object vì đó là trạng thái toàn cục, dễ gây rò rỉ giữa request."
 
 ### Ví dụ đời thực
@@ -1036,7 +1036,7 @@ while (items.hasNext()) {
 ### Ví dụ đời thực
 Một dashboard bán hàng gọi 4 API nội bộ song song bằng {{coroutineScope}} + {{async}}. Một ngày, API {{inventory}} chậm từ 100ms lên 8 giây do deadlock DB. Vì dùng {{coroutineScope}}, lỗi của {{inventory}} làm hủy 3 nhánh còn lại ({{orders}}, {{customers}}, {{promotions}}); dashboard trả 500 thay vì hiển thị dữ liệu có sẵn. Điều tra: {{coroutineScope}} hủy toàn bộ cây khi một con lỗi — đúng thiết kế nhưng không phù hợp dashboard widget độc lập. Cách sửa: đổi sang {{supervisorScope}}, mỗi widget lỗi độc lập; thêm {{async}} với {{catch}} để graceful degradation. Đồng thời đặt bulkhead {{Semaphore(20)}} cho DB inventory, timeout 3 giây. Kết quả: khi inventory chậm, 3 widget khác vẫn load <500ms, inventory widget hiển thị "Tạm thời không có dữ liệu", không 500. Thêm test hủy scope cha kiểm tra resource cleanup.
 
-### 5. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Tôi dùng structured concurrency để đảm bảo coroutine con không rò rỉ: cha chờ con hoàn tất và hủy cha sẽ hủy toàn bộ cây con. coroutineScope phù hợp khi mọi nhánh phải thành công — một con lỗi thì hủy các con khác. supervisorScope phù hợp khi các con độc lập, ví dụ widget trên dashboard. Hủy tác vụ trong Kotlin là cooperative: job.cancel() chỉ đặt cờ, coroutine dừng ở điểm chờ tiếp theo, nên mã CPU-heavy phải kiểm tra isActive. Tôi không dùng GlobalScope và không bắt CancellationException lầm thành lỗi thông thường."
 
 > Senior tip: coi hủy tác vụ như một hợp đồng — mọi hàm chờ nên phản hồi hủy tác vụ; hãy kiểm thử bằng cách hủy Job và kiểm tra tài nguyên được dọn dẹp.`,
@@ -1078,7 +1078,7 @@ val required = requireNotNull(javaObj.name) // thất bại ngay với thông b�
 - Chú thích không được lan truyền qua reflection hay generic.
 - Đừng để kiểu nền tảng lan sâu vào miền nghiệp vụ (domain); hãy chuyển ngay ở adapter.
 
-### 5. Ví dụ đời thực
+### Ví dụ đời thực
 Một hệ thống đặt hàng (Spring Boot 3, Kotlin 1.9) gọi thư viện Java nội bộ {{LegacyCustomerClient.getCustomerCode(orderId)}} để lấy mã khách hàng. DTO Kotlin ban đầu khai báo {{val customerCode: String}} (non-null), nhưng thư viện Java không có chú thích nullability nên Kotlin thấy {{String!}} (platform type — kiểu nền tảng, compiler không biết null hay không).
 - **Triệu chứng:** sau 2 tuần chạy production, từ 14:05 đến 14:40 có 312 lỗi {{NullPointerException}} tại bước tính điểm tích lũy, tỷ lệ thất bại API {{POST /checkout}} tăng từ 0,1% lên 4,7% (khoảng 1.260 đơn/giờ bị ảnh hưởng trong khung cao điểm). Dashboard doanh thu theo giờ giảm khoảng 15% so với cùng khung giờ hôm trước.
 - **Điều tra:** tìm log theo {{requestId}} trong hệ thống log tập trung (ELK) thấy stack trace {{NullPointerException}} tại {{LoyaltyService.kt:58}} khi gọi {{customerCode.trim()}}. Kiểm tra metric http_server_requests_seconds_count với label status="500" (Micrometer/Prometheus) xác nhận đỉnh lỗi trùng thời điểm. Tái hiện với dữ liệu đơn "khách lẻ" (guest checkout) cho thấy {{LegacyCustomerClient.getCustomerCode}} trả {{null}} khi không có tài khoản.
@@ -1090,7 +1090,7 @@ val code = legacy.getCustomerCode(orderId)?.trim()?.takeIf { it.isNotEmpty() }
 (3) logic tích điểm nhận {{String?}} và bỏ qua khi {{null}} (hiển thị "Khách lẻ"); (4) bổ sung chú thích {{@Nullable}} phía Java và contract test với fixture "guest checkout".
 - **Kết quả đo được:** sau khi triển khai, lỗi NPE liên quan {{customerCode}} giảm về 0 trong 14 ngày theo dõi, tỷ lệ 500 của {{/checkout}} trở lại 0,1%, và không còn cảnh báo bất thường trên dashboard doanh thu theo giờ.
 
-### 6. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Kiểu nền tảng là cách Kotlin xử lý kiểu Java không có thông tin nullability, ví dụ String!; compiler không biết null hay không-null nên không bắt buộc kiểm tra. Nếu Java trả null và Kotlin tham chiếu, NPE xảy ra tại runtime. Tôi xử lý bằng cách coi mọi giá trị từ Java là nullable ở ranh giới, thêm chú thích nullability vào mã Java, và dùng requireNotNull hoặc toán tử an toàn ?. để chuyển sang kiểu Kotlin rõ ràng. Tôi tránh !! trừ khi invariant đã được chứng minh và lỗi phải fail fast. Trong dự án thực tế, tôi từng gặp NPE do platform type từ thư viện SDK thanh toán Java không có annotation; sau khi bọc adapter và bật -Xjsr305=strict, lỗi biến mất hoàn toàn."
 
 > Senior tip: coi mọi giá trị từ Java là nullable cho đến khi có chú thích; viết lớp adapter ở ranh giới để chuyển sang kiểu Kotlin rõ ràng, ghi log có định danh yêu cầu nhưng không ghi dữ liệu nhạy cảm.`,
@@ -1151,7 +1151,7 @@ open class Order protected constructor() {
 - Entity: class thường, open (hoặc all-open plugin), equals/hashCode theo id hoặc identity mặc định.
 - DTO/read model: data class hoặc record (bất biến, value semantics).
 
-### 6. Ví dụ đời thực
+### Ví dụ đời thực
 Một hệ thống thương mại điện tử (e-commerce) dùng Spring Boot 3 + Hibernate 6, bảng {{orders}} khoảng 12 triệu dòng, lưu entity {{Order}} trong {{HashSet}} của {{Customer}} để tránh trùng đơn. Ban đầu team viết {{Order}} là {{data class}} với {{equals}}/{{hashCode}} sinh theo mọi property, trong đó có {{id}} (do database sinh) và {{items}} (liên kết lazy {{@OneToMany}}).
 - **Triệu chứng:** sau khi deploy tính năng gộp giỏ hàng, tỷ lệ lỗi 500 tăng từ 0,05% lên 1,8% trong 30 phút cao điểm (khoảng 09:00–09:30), p95 API {{POST /checkout}} tăng từ 180 ms lên 2,4 giây. Log ứng dụng xuất hiện {{LazyInitializationException}} khi thao tác với {{customer.orders}} ngoài phạm vi transaction.
 - **Điều tra:** bật {{spring.jpa.show-sql=false}} và dùng log Hibernate SQL ({{org.hibernate.SQL=DEBUG}}) thấy khi thêm order vào {{HashSet}} hoặc duyệt/so sánh phần tử, các lời gọi {{equals}}/{{hashCode}} chạm {{items}} (lazy) phát sinh truy vấn {{select * from order_items where order_id=?}} ngoài session mở, gây lỗi và làm tăng số truy vấn trong luồng checkout. Kiểm tra heap dump bằng {{jcmd <pid> GC.heap_info}} và phân tích với MAT thấy nhiều instance {{Order}} không được {{HashSet}} nhận diện như phần tử đã có sau khi id thay đổi; metric Micrometer {{hikaricp.connections.active}} chạm ngưỡng pool 20/20 do request giữ connection lâu.
@@ -1159,7 +1159,7 @@ Một hệ thống thương mại điện tử (e-commerce) dùng Spring Boot 3 
 - **Cách xử lý:** đổi {{Order}} thành {{class}} thường {{open}}, bỏ {{data class}}; dùng business key bất biến {{orderCode}} cho {{equals}}/{{hashCode}}; viết {{toString()}} không chạm liên kết lazy; entity vẫn có {{@Id}} riêng cho database. Thêm test: tạo {{HashSet}}, {{add(order)}}, gọi {{entityManager.persist(order)}}/{{flush}}, kiểm tra {{set.contains(order)}} vẫn {{true}}.
 - **Kết quả đo được:** sau hotfix, lỗi 500 về {{LazyInitializationException}} giảm về 0 trong 24 giờ, p95 {{/checkout}} giảm còn 210 ms, số truy vấn SQL trung bình mỗi request giảm từ 47 xuống 6 (quan sát qua {{datasource-proxy}}/log slow query), và không còn bản ghi order trùng trong kiểm tra dữ liệu.
 
-### 7. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Tôi không dùng data class làm entity JPA vì equals/hashCode sinh tự động dùng mọi property, bao gồm id chưa gán và liên kết lazy — điều này làm hash thay đổi sau khi persist, phá HashSet/HashMap và có thể kích hoạt truy vấn hoặc lỗi lazy ngoài ý muốn. Trong một dự án thương mại điện tử, chúng tôi từng dùng data class cho entity Order và gặp LazyInitializationException cùng p95 checkout tăng mạnh khi equals/hashCode chạm collection lazy và id thay đổi sau persist. Cách tôi xử lý là đổi sang class thường open, dùng business key bất biến cho equals/hashCode, không đưa liên kết lazy hay collection vào các phương thức đó, và viết test kiểm tra contains trong HashSet sau khi persist/flush. Java record cũng không phù hợp cho entity vì bất biến và Hibernate cần constructor không tham số cùng setter; tôi chỉ dùng data class hoặc record cho DTO và read model. Tóm lại, entity cần mutable identity, data class là cho value object bất biến."
 
 > Senior tip: quy ước entity = class mutable nhận biết qua id; DTO = data class/record bất biến. Code review nên kiểm tra equals/hashCode của entity và viết test thêm entity vào HashSet rồi kiểm tra contains sau khi persist.`,
@@ -1199,7 +1199,7 @@ Một hệ thống thương mại điện tử (e-commerce) dùng Spring Boot 3 
 - Java không thấy extension như phương thức, chỉ thấy static helper trong class phụ sinh của file (mặc định tên dựa trên tên file, ví dụ StringExtKt). Dùng @file:JvmName để ổn định tên class, @JvmName khi có xung đột chữ ký.
 - Tham số mặc định cần @JvmOverloads nếu Java muốn gọi overload.
 
-### 6. Ví dụ đời thực
+### Ví dụ đời thực
 Một hệ thống thanh toán (Spring Boot 3, Kotlin) có module {{shared-kernel}} khai báo {{fun String.toDto(): PaymentDto}} để chuyển chuỗi JSON sang DTO. Ba tháng sau, team tích hợp SDK ngân hàng (Java) cung cấp {{BaseMessage.getDto()}}, và một module khác thêm {{fun String.toDto(): RefundDto}} cho luồng hoàn tiền.
 - **Triệu chứng:** sau deploy bản 2.4.0, báo cáo đối soát cuối ngày cho thấy 2,3% giao dịch (khoảng 1.150/50.000 giao dịch) bị gán sai loại DTO, dẫn đến số tiền hoàn hiển thị lệch trong dashboard kế toán. Không có exception rõ ràng; kiểm thử unit vẫn xanh.
 - **Điều tra:** tìm theo {{requestId}} trong log ứng dụng không thấy stack trace; bật {{-Xprint-phases}}/kiểm tra bytecode bằng {{javap -c}} trên class Kotlin thấy lời gọi extension được resolve tĩnh thành {{SharedKt.toDto(String)}} tại thời điểm biên dịch ở module thanh toán, trong khi module hoàn tiền import nhầm extension khác. Review diff cho thấy import {{com.acme.refund.toDto}} được IDE tự thêm.
@@ -1211,7 +1211,7 @@ Một hệ thống thanh toán (Spring Boot 3, Kotlin) có module {{shared-kerne
 - Extension không override: gọi nhầm khi có subclass.
 - Extension property không có trường lưu trữ (backing field).
 
-### 8. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Extension function cho phép thêm phương thức vào class đã có mà không sửa class đó; compiler biên dịch thành hàm static nhận đối tượng làm tham số đầu. Tôi chỉ dùng extension cho hàm thuần, ngắn, tên rõ miền nghiệp vụ (domain), và tránh extension lên kiểu chung như {{Any}}. Nếu extension cần mock, gọi repository, hay lấy cấu hình, tôi chuyển thành bean rõ ràng thay vì để dependency ẩn. Với Java, extension xuất hiện dưới dạng static helper trong class phụ sinh, nên tôi giữ tên file và chữ ký ổn định. Trong dự án thực tế, tôi từng gặp xung đột tên extension {{toDto}} giữa module thanh toán và module hoàn tiền khiến 2,3% giao dịch bị gán sai DTO; sau khi đặt quy tắc naming theo domain và cấm extension trên kiểu chung, vấn đề được giải quyết triệt để."
 
 > Senior tip: extension là công cụ tiện lợi, không phải cơ chế hướng đối tượng; nếu một extension cần mock, transaction hoặc cấu hình môi trường, nó không còn là extension — hãy biến nó thành bean.`,
@@ -1259,7 +1259,7 @@ plugins {
 - Jackson không deserialize data class nếu thiếu module Kotlin.
 - lateinit kết hợp constructor injection cần lưu ý thứ tự khởi tạo.
 
-### 7. Ví dụ đời thực
+### Ví dụ đời thực
 Một service {{OrderService}} (Spring Boot 3, Kotlin, JPA + PostgreSQL) xử lý đặt hàng với phương thức {{@Transactional fun placeOrder(cmd: CreateOrderCommand)}}: ghi {{Order}}, trừ tồn kho, gửi sự kiện. Class Kotlin mặc định là {{final}}; team chưa thêm plugin {{kotlin-spring}} (all-open) và {{kotlin-jpa}} (no-arg).
 - **Triệu chứng:** trong đợt khuyến mãi (khoảng 11:00–11:20), 640/8.000 đơn (8%) bị tạo bản ghi {{orders}} nhưng tồn kho không bị trừ do bước sau ném {{InsufficientStockException}}; dữ liệu không rollback. Đồng thời, một endpoint đọc đơn phát sinh {{LazyInitializationException}} khi truy cập {{order.items}} ngoài transaction. Tỷ lệ lỗi nghiệp vụ tăng, đội vận hành phải đối soát thủ công.
 - **Điều tra:** bật {{logging.level.org.springframework.transaction=TRACE}} và {{logging.level.org.springframework.orm.jpa=DEBUG}} thấy không có log "Creating new transaction"/"Rolling back" quanh {{placeOrder}} dù có {{@Transactional}}. Kiểm tra bytecode bằng {{javap -v OrderService}} cho thấy class và method là {{final}}; Spring AOP không tạo CGLIB proxy. Với entity, Hibernate log cảnh báo liên quan khởi tạo/proxy và lỗi lazy khi session đã đóng.
@@ -1267,7 +1267,7 @@ Một service {{OrderService}} (Spring Boot 3, Kotlin, JPA + PostgreSQL) xử l�
 - **Cách xử lý:** cấu hình Gradle: {{kotlin("plugin.spring")}} và {{kotlin("plugin.jpa")}}; thêm {{jackson-module-kotlin}} (nếu dùng DTO data class). Viết integration test với {{@SpringBootTest}}: giả lập {{InsufficientStockException}}, xác nhận {{orders}} count không tăng (rollback thật); test truy cập lazy trong transaction. Thêm checklist CI kiểm tra annotation processing/plugin.
 - **Kết quả đo được:** sau khi bật plugin và redeploy, test rollback pass; trong 48 giờ sau đó không ghi nhận đơn "nửa chừng" (đối soát {{orders}} vs thay đổi tồn kho khớp 100%), và lỗi {{LazyInitializationException}} ở endpoint đọc đơn giảm về 0.
 
-### 8. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Kotlin class final theo mặc định, còn Spring cần subclass proxy cho @Transactional và JPA cần proxy cho lazy loading. Tôi dùng plugin kotlin-spring (all-open) để mở các class chú thích Spring, plugin kotlin-jpa (no-arg) để sinh constructor rỗng cho entity, và đăng ký jackson-module-kotlin để Jackson hiểu data class và nullability. Tôi cũng kiểm thử integration thực sự: rollback khi lỗi, lazy loading ngoài transaction và round-trip JSON. Trong một dự án, thiếu plugin kotlin-spring khiến 8% đơn hàng không rollback khi lỗi tồn kho, đồng thời LazyInitializationException xuất hiện khi đọc entity ngoài transaction; sau khi bật plugin và thêm integration test, cả hai vấn đề đều biến mất."
 
 > Senior tip: có checklist trong CI: kiểm thử @Transactional rollback thực sự, kiểm thử entity load liên kết lazy, và kiểm thử JSON round-trip. Không tin vào đơn giản là mã biên dịch được.`,
@@ -1311,7 +1311,7 @@ Spring WebFlux thích ứng Flow thành Flux. Cầu nối ngược: {{flow.asFlu
 
 Không chuyển qua lại nhiều lần trên đường đi nóng; chọn ranh giới (adapter) và giữ một mô hình xuyên suốt.
 
-### 6. Ví dụ đời thực
+### Ví dụ đời thực
 Một API giá cổ phiếu real-time (Spring Boot WebFlux, Kotlin) dùng {{Flow<Price>}} để phát giá mỗi giây cho client qua SSE (Server-Sent Events — kênh HTTP một chiều để server đẩy sự kiện xuống trình duyệt). Service phát dữ liệu từ {{SharedFlow}} nội bộ; controller ban đầu chuyển đổi không đúng vòng đời request.
 - **Triệu chứng:** sau deploy, khoảng 18% phiên SSE (đo bằng metric {{http_server_requests_seconds_count}} với label {{uri="/prices",outcome="SUCCESS"}} kết hợp log client ngắt kết nối) không nhận được tick giá nào trong 60 giây, dù upstream vẫn có dữ liệu. Ngược lại, khi sửa tạm bằng cách dùng {{SharedFlow}} có bộ đệm lớn cho luồng nội bộ, heap JVM tăng từ 1,2 GB lên 3,6 GB sau 25 phút giờ cao điểm và xuất hiện cảnh báo GC dài.
 - **Điều tra:** dùng {{jcmd <pid> GC.class_histogram}} và heap dump (MAT) thấy nhiều instance {{Price}}/buffer tích lũy trong {{SharedFlow}}. Log coroutine/debug cho thấy {{Flow}} upstream không được {{collect}} trong handler cũ (Flow là cold — dòng lạnh, không chạy nếu không có người thu nhận). Kiểm tra metric {{jvm_memory_used_bytes}} và {{reactor.netty.eventloop.pending.tasks}} để xác nhận áp lực bộ nhớ/backpressure.
@@ -1324,7 +1324,7 @@ Một API giá cổ phiếu real-time (Spring Boot WebFlux, Kotlin) dùng {{Flow
 - Trộn luồng điều khiển (dispatcher) làm mất ngữ cảnh.
 - Dòng nóng không backpressure có thể gây thiếu bộ nhớ (OOM).
 
-### 8. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Flow là dòng dữ liệu lạnh Kotlin dựa trên coroutine, backpressure tự nhiên vì {{collect}} là hàm chờ. Reactor là thư viện reactive Java, backpressure rõ ràng qua {{request(n)}}. Trong Spring WebFlux, tôi giữ Reactor ở ranh giới web ({{Mono}}/{{Flux}} từ controller, {{WebClient}}, R2DBC), dùng {{Flow}} trong miền nghiệp vụ (domain) Kotlin, và chuyển bằng {{flow.asFlux()}} ở bộ điều khiển. Tôi không chuyển qua lại nhiều lần trên đường nóng và luôn kiểm thử backpressure bằng tải thực. Trong dự án thực tế, tôi từng gặp OOM do dùng SharedFlow buffer không giới hạn cho 5000 client SSE khi consumer chậm; chuyển sang StateFlow và giới hạn buffer giải quyết triệt để."
 
 > Senior tip: ranh giới rõ — lớp web dùng Reactor, miền nghiệp vụ (domain) dùng {{Flow}}, chuyển ở bộ điều khiển. Đo bộ nhớ và chênh lệch người dùng (lag) bằng tải thực, không chỉ theo thời gian phản hồi một lần.`,
@@ -1371,7 +1371,7 @@ Một API giá cổ phiếu real-time (Spring Boot WebFlux, Kotlin) dùng {{Flow
 - **Jackson & serialization:** jackson-module-kotlin bắt buộc cho data class, default parameter, nullability. Spring Boot tự đăng ký nếu có dependency; tự tạo ObjectMapper thì đăng ký KotlinModule() thủ công.
 - **Build & binary compatibility:** {{javaParameters = true}} cho @PathVariable/@RequestParam; {{@JvmStatic}}, {{@JvmName}}, {{@JvmOverloads}} cho API Java-friendly; pin Kotlin stdlib bằng BOM; tránh default argument, suspend, value class trong API public cho Java.
 
-### 7. Ví dụ đời thực
+### Ví dụ đời thực
 Một công ty logistics (Spring Boot, 12 service, team 18 người) cân nhắc chuyển module quản lý đơn hàng từ Java sang Kotlin theo chiến lược strangler fig (chuyển dần từng phần, giữ hệ thống cũ chạy song song). Họ bắt đầu với module {{order-orchestration}} (API rõ, 420 test, không phụ thuộc framework nội bộ đặc thù).
 - **Triệu chứng:** sau 6 tuần pilot, thời gian build CI của module tăng từ 3 phút 20 giây lên 5 phút 05 giây (+52%); 2 lỗi production nhỏ liên quan JSON: trường {{discountCode}} null bị deserialize sai vì thiếu {{jackson-module-kotlin}}; một lỗi khác do {{@Transactional}} không rollback trong service Kotlin mới. Team morale giảm vì review chậm (nhiều style Java "dịch sang Kotlin").
 - **Điều tra:** phân tích log CI (Gradle build scan) cho thấy {{kapt}} chiếm ~55 giây; so sánh build trước/sau bằng cùng commit baseline. Kiểm tra log lỗi {{400 Bad Request}}/validation và stack trace cho thấy Jackson dùng default constructor không khớp data class; {{logging.level.org.springframework.transaction=TRACE}} xác nhận thiếu proxy như kotlin-024. Đo lead time PR (từ mở đến merge) tăng từ 0,9 ngày lên 1,6 ngày.
@@ -1384,7 +1384,7 @@ Một công ty logistics (Spring Boot, 12 service, team 18 người) cân nhắc
 - Viết Kotlin theo kiểu Java → không tận dụng lợi ích ngôn ngữ.
 - Quên xử lý annotation processing → lỗi chỉ xuất hiện khi chạy thực tế.
 
-### 9. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Tôi không phê duyệt việc viết lại toàn bộ codebase. Tôi chọn một bounded context có API rõ, viết module mới bằng Kotlin cùng kiểm thử và quan sát, rồi so sánh số liệu với hệ thống Java hiện tại trước khi mở rộng. Ranh giới giữa Java và Kotlin phải rõ ràng, tránh đưa kiểu đặc thù Kotlin vào API công khai. Tôi ưu tiên KSP để build nhanh, giữ khả năng quay lại cho từng module, và không đo thành công bằng số dòng code. Cụ thể, tôi từng dẫn dắt migration cho team 18 người, 12 service: pilot 6 tuần trên module order-orchestration, đo build time, defect escape, lead time; sau khi ổn định mở rộng module thứ 2, còn 10 module cũ giữ Java vì sắp sunset hoặc ít thay đổi."
 
 > Senior tip: chọn một bounded context có API rõ, chuyển cùng kiểm thử và quan sát, so sánh số liệu với baseline trước khi quy mô mở rộng. Đầu tư sớm vào công cụ build và quy ước ranh giới Java sẽ rẻ hơn nhiều so với sửa lỗi proxy hay deserialize rải rác sau này.`,
@@ -3206,7 +3206,7 @@ val age = javaOptionalInt.orElse(-1) // nếu -1 là sentinel hợp lệ
 - {{Stream}} parallel từ Java: chuyển sang Kotlin {{Sequence}} hoặc {{List}} trước khi xử lý để tránh race condition trên shared state.
 - Gọi {{Optional.get()}} trong code Kotlin: static analysis (detekt) có rule cấm pattern này.
  
-### 6. Ví dụ đời thực
+### Ví dụ đời thực
 Một service Kotlin gọi SDK Java của đối tác logistics: {{client.getTrackingEvents(orderId)}} trả {{Stream<Optional<TrackingEvent>>}}. Team viết:
 ~~~kotlin
 val events = client.getTrackingEvents(orderId)
@@ -3220,7 +3220,7 @@ val events = client.getTrackingEvents(orderId)
 - **Cách xử lý:** viết extension {{Optional.toKotlin()}}, chuyển đổi ngay ở adapter: {{client.getTrackingEvents(orderId)?.map(Optional::toKotlin).filterNotNull().toList() ?? emptyList()}}. Thêm contract test với fixture stream chứa optional rỗng.
 - **Kết quả:** exception biến mất, dashboard tracking hiển thị "Chưa có sự kiện" thay vì 500.
  
-### 7. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Optional và Stream của Java là class thư viện, không phải kiểu ngôn ngữ, nên Kotlin compiler không hiểu semantics của chúng. Optional<String> từ Java là platform type Optional<String!>!, gọi get() khi rỗng ném NoSuchElementException, null safety Kotlin không can thiệp. Tôi xử lý bằng extension Optional.toKotlin() chuyển sang T? ngay ở ranh giới, dùng filterNotNull() cho stream, và không bao giờ gọi get() hay orElseThrow() trực tiếp trong domain. Domain Kotlin chỉ dùng T? và List<T>. Trong dự án logistics, SDK trả Stream<Optional<Event>> có optional rỗng cho đơn mới; map { it.get() } gây 1.2% request lỗi 500; chuyển sang toKotlin() + filterNotNull() đã dứt điểm."
  
 > Senior tip: coi Optional và Stream từ Java như "hộp đen" có thể chứa null hoặc rỗng; mở hộp một lần duy nhất ở adapter, chuyển sang T?/List<T>, và viết contract test cho cả trường hợp rỗng/null.`,
@@ -3301,7 +3301,7 @@ Lưu ý: StructuredTaskScope **blocking** ({{join()}} chờ thread), nên gọi 
 - Fork quá nhiều task (nghìn) mà không bulkhead → cạn virtual thread / carrier thread.
 - Exception trong task bị wrap thành {{ExecutionException}}; {{throwIfFailed()}} unwrap gốc.
  
-### 7. Ví dụ đời thực
+### Ví dụ đời thực
 Một API gateway Spring Boot 3.2 (codebase Java 17, đang nâng JDK 21) gọi 3 service nội bộ song song. Team chưa muốn rewrite sang Kotlin coroutine.
 - **Trước:** dùng {{CompletableFuture.allOf()}} — exception handling rối, không có structured concurrency, leak task khi client ngắt kết nối.
 - **Chuyển sang StructuredTaskScope (JDK 21 preview):**
@@ -3320,7 +3320,7 @@ public Dashboard get(@PathVariable String userId) {
 ~~~
 - **Kết quả:** client ngắt kết nối → request scope thoát → virtual thread bị interrupt → 3 task con đều hủy → không leak connection/thread. p99 ổn định 300ms (trước 450ms do leak). Team không cần học coroutine, dùng try-with-resources quen thuộc.
  
-### 8. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "StructuredTaskScope là API Java 21+ mang structured concurrency cho virtual thread: fork task, join chờ tất cả, throwIfFailed ném lỗi. CoroutineScope của Kotlin cũng làm tương tự nhưng gắn với coroutine (suspend), dùng CancellationException. Tôi chọn StructuredTaskScope khi codebase Java blocking, team không rành coroutine, muốn API try-with-resources quen thuộc và virtual thread stack trace dễ debug. Chọn coroutine khi đã dùng Kotlin/Flow, cần cancellation tự động, async/await, Flow, supervisorScope, và test runTest virtual time. Bẫy lớn: trộn hai hệ thống trong cùng request — coroutine child không hủy khi StructuredTaskScope scope cha thoát, và ngược lại. Luôn chọn một mô hình cho một ranh giới request."
  
 > Senior tip: StructuredTaskScope + virtual thread là lựa chọn thực dụng cho codebase Java legacy muốn structured concurrency mà không rewrite. Nhưng nếu team đã mạnh Kotlin, coroutine vẫn linh hoạt hơn nhờ Flow, Channel, select, và virtual time testing.`,
@@ -3412,14 +3412,14 @@ Sau (value class):
 | {{@JvmInline value class}} | Cao | Có (generic/collection) | 6.2+ tốt | Type safety quan trọng, domain-driven |
 | {{@EmbeddedId}} data class value class | Cao | Có | 6.2+ tốt | Composite key muốn gom thành một object |
  
-### 6. Ví dụ đời thực
+### Ví dụ đời thực
 Hệ thống ngân hàng (Spring Boot 3, Hibernate 6.4, PostgreSQL) migration {{TransactionId}} từ {{@IdClass(String, Long)}} sang value class {{BranchCode}}, {{SequenceNo}}.
 - **Mục đích:** ngăn chặn bug truyền nhầm {{branchCode}} vào chỗ {{sequenceNo}} (cùng kiểu String/Long trước đó).
 - **Triệu chứng migration:** 3 repository method custom {{@Query}} binding parameter sai kiểu (truyền {{String}} thay vì {{BranchCode}}), 2 native query cần cast.
 - **Cách xử lý:** (1) đổi signature repository method nhận value class; (2) thêm {{@JsonCreator}} cho value class để Jackson deserialize; (3) viết contract test cho mọi repository method; (4) benchmark {{Map<TransactionId, ...>}} thấy overhead ~15% allocation do boxing, chấp nhận vì bug type safety giảm 100%.
 - **Kết quả:** compile-time bắt được 4 chỗ truyền nhầm id trong codebase; runtime zero regression sau 2 tuần canary.
  
-### 7. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Value class với @JvmInline cho JPA id mang lại type safety compile-time: UserId không gán được cho OrderId. Nhưng bị boxing khi vào generic/collection, nên path hiệu năng kryty cần cân nhắc. Hibernate 6.2+ hỗ trợ value class id tốt qua constructor binding (cần javaParameters=true). Composite key dùng @EmbeddedId data class chứa value class: equals/hashCode đúng value semantics, cần private no-arg constructor cho field access. Migration từ @IdClass cần đổi repository signature, query binding, và test toàn bộ. Trong dự án ngân hàng, chuyển TransactionId sang value class bắt được 4 bug truyền nhầm id lúc compile, overhead boxing ~15% chấp nhận được."
  
 > Senior tip: bắt đầu value class id từ **aggregate root** quan trọng nhất (UserId, OrderId, TransactionId) nơi bug truyền nhầm tốn đắt; cho các entity phụ ít truy cập, nguyên thuỷ hoặc @IdClass vẫn ổn.`,
@@ -3548,7 +3548,7 @@ HikariCP khuyến nghị công thức kinh nghiệm: {{connections = (số lõi 
 - Virtual thread blocking không phản hồi interrupt → connection rò rỉ cho tới khi query xong.
 - Tăng bulkhead mà không tăng DB pool → chỉ dời chỗ nghẽn.
 
-### 7. Ví dụ đời thực
+### Ví dụ đời thực
 Một API tổng hợp hồ sơ (Spring Boot 3.2, Kotlin, coroutine) gọi 3 downstream song song, không bulkhead. Một ngày dịch vụ {{risk}} chậm từ 120ms lên 6 giây.
 - **Triệu chứng:** p95 từ 320ms lên 9 giây, {{hikaricp.connections.pending}} trung bình 240, {{hikaricp.connections.active}} chạm 20/20 liên tục; 4% request 503 do timeout.
 - **Điều tra:** thread dump cho thấy hàng trăm coroutine chờ connection; metric HikariCP active=20 pending=240; downstream {{risk}} là nút thắt giữ connection trong 6 giây.
@@ -3616,7 +3616,7 @@ open class Item protected constructor() {
 - {{toString}} chạm collection lazy → LazyInitializationException khi log ngoài transaction.
 - {{equals}} dùng {{getClass()}} == → sai với proxy; dùng {{other is Order}} hoặc {{Hibernate.getClass}}.
 
-### 7. Ví dụ đời thực
+### Ví dụ đời thực
 Một hệ thống bán hàng (Spring Boot 3, Hibernate 6, Kotlin) dùng {{data class Order(val id, val code, var status, val items: List<Item>)}} và {{data class Item(..., val order: Order)}}.
 - **Triệu chứng:** khi log đơn hàng lúc cao điểm, 2% request 500 với {{StackOverflowError}} (1024 stack frames); đồng thời bảng {{order_items}} phình 18% số orphan trong 1 tuần, {{orphanRemoval}} không xoá.
 - **Điềuva:** heap dump thấy chuỗi {{toString}} lặp {{Order->Item->Order}}; điều tra {{PersistentSet}} thấy {{status}} (field mutable) tham gia {{equals}} → sau khi đổi status, {{hashCode}} đổi, {{set.remove(item)}} trả false, orphan không bị xoá.
