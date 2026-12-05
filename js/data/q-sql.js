@@ -10228,245 +10228,109 @@ follow: [
   id: 'sql-125',
   topic: 'sql',
   level: 'senior',
-  q: 'Bảng transaction(account_id, amount, type IN/OUT, created_at): cần phát hiện giao dịch bất thường bằng window function. Cụ thể: (1) giao dịch có amount lớn hơn 3 lần trung bình 10 giao dịch trước đó của cùng tài khoản, (2) dấu hiệu "smurfing" – nhiều giao dịch nhỏ liên tiếp trong 10 phút để tránh ngưỡng báo cáo. Viết query dùng LAG/LEAD, AVG OVER, COUNT OVER với frame phù hợp.',
-  a: `**Tóm tắt:** Dùng LAG/LEAD để so sánh dòng hiện tại với dòng trước/sau, AVG() OVER với frame {{ROWS BETWEEN 10 PRECEDING AND 1 PRECEDING}} để lấy trung bình 10 giao dịch trước (không tính dòng hiện tại), COUNT() OVER với frame {{RANGE BETWEEN INTERVAL '10 minutes' PRECEDING AND CURRENT ROW}} để đếm giao dịch trong cửa sổ thời gian 10 phút. Luôn dùng ROWS cho frame tính theo số dòng, RANGE cho frame tính theo giá trị thời gian.
+  q: 'Bảng order(customer_id, amount, status, created_at): cần lấy 3 đơn hàng có giá trị cao nhất của mỗi khách hàng, xử lý hoà (tie) bằng ROW_NUMBER vs RANK vs DENSE_RANK. Viết query và so sánh hiệu năng khi bảng 50 triệu dòng.',
+  a: `**Tóm tắt:** Dùng ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY amount DESC, id DESC) rồi lọc rn <= 3. ROW_NUMBER cho đúng 3 dòng mỗi khách (tie-break bằng id); RANK cho có thể >3 dòng nếu hoà; DENSE_RANK cho thứ hạng không nhảy số. Luôn tie-break bằng khóa chính để kết quả xác định. Index (customer_id, amount DESC, id DESC) cho phép Index Scan.
 
 ### Hiểu nhanh
-Bạn ngồi xem camera giám sát quầy giao dịch. **LAG** giống việc lùi lại một khung hình để xem giao dịch ngay trước đó. **AVG OVER 10 PRECEDING** là lấy 10 khách trước đó, tính trung bình số tiền họ giao dịch – nếu khách hiện tại giao dịch lớn hơn 3 lần con số đó thì đáng ngờ. **COUNT OVER RANGE 10 phút** là đếm trong 10 phút qua có bao nhiêu giao dịch – nếu cùng tài khoản làm 15 giao dịch nhỏ trong 10 phút thì có thể là "smurfing" (chia nhỏ để tránh ngưỡng 50 triệu VND báo cáo bộ tài chính).
+Bạn muốn "top 3 đơn hàng giá trị cao nhất của mỗi khách". ROW_NUMBER giống việc xếp hàng và đánh số 1,2,3 không trùng; nếu hai đơn cùng tiền, id nhỏ hơn đứng trước. RANK giống thi đấu: hai người cùng điểm thì cùng hạng, người sau nhảy số (1,1,3). DENSE_RANK giống "hạng 1, hạng 1, hạng 2" không nhảy.
 
-### Thuật ngữ
-- **Window frame (khung cửa sổ)**: tập dòng liên quan đến dòng hiện tại mà hàm aggregate được phép "nhìn thấy".
-- **ROWS BETWEEN ... PRECEDING AND ... PRECEDING**: frame tính theo **số dòng vật lý** (ví dụ 10 dòng trước).
-- **RANGE BETWEEN INTERVAL ... PRECEDING AND CURRENT ROW**: frame tính theo **giá trị cột ORDER BY** (ví dụ 10 phút trước theo created_at).
-- **Peer rows**: các dòng có cùng giá trị ORDER BY. Với RANGE, toàn bộ peer rows được kéo vào frame.
-- **Smurfing / structuring**: chia nhỏ giao dịch lớn thành nhiều giao dịch nhỏ dưới ngưỡng báo cáo (AML).
-- **Exclusion frame**: {{ROWS BETWEEN 10 PRECEDING AND 1 PRECEDING}} – loại trừ dòng hiện tại khỏi frame.
+### So sánh ba hàm
+- ROW_NUMBER: luôn trả số thứ tự duy nhất (1,2,3,4) dù hoà. Phù hợp "lấy đúng N dòng mỗi group".
+- RANK: hoà cùng hạng, số tiếp theo nhảy (1,1,3). Phù hợp "top N theo điểm, cho phép hoà".
+- DENSE_RANK: hoà cùng hạng, số tiếp theo liên tục (1,1,2). Phù hợp "top N distinct giá trị".
 
-### Cơ chế từng bước
-
-#### 1. Phát hiện amount bất thường (lớn hơn 3x trung bình 10 giao dịch trước)
+### Query mẫu
 ~~~sql
-WITH stats AS (
-    SELECT t.*,
-           AVG(t.amount) OVER (
-               PARTITION BY t.account_id
-               ORDER BY t.created_at, t.id
-               ROWS BETWEEN 10 PRECEDING AND 1 PRECEDING
-           ) AS avg_prev_10,
-           LAG(t.amount) OVER (PARTITION BY t.account_id ORDER BY t.created_at, t.id) AS prev_amount
-    FROM transaction t
+WITH ranked AS (
+  SELECT o.*,
+         ROW_NUMBER() OVER (PARTITION BY o.customer_id ORDER BY o.amount DESC, o.id DESC) AS rn
+  FROM "order" o
 )
-SELECT s.*,
-       CASE WHEN s.amount > 3 * s.avg_prev_10 AND s.avg_prev_10 IS NOT NULL THEN true ELSE false END AS is_anomaly_amount
-FROM stats s;
-~~~
-- {{ROWS BETWEEN 10 PRECEDING AND 1 PRECEDING}}: **10 dòng trước**, **không bao gồm dòng hiện tại**. Dòng đầu tiên của tài khoản sẽ có avg_prev_10 = NULL (chưa có 10 giao dịch trước) ⇒ không báo động.
-- Luôn thêm {{id}} vào ORDER BY làm tie-break: hai giao dịch cùng giây vẫn có thứ tự cố định.
-
-#### 2. Phát hiện smurfing (nhiều giao dịch nhỏ trong 10 phút)
-~~~sql
-WITH smurf AS (
-    SELECT t.*,
-           COUNT(*) OVER (
-               PARTITION BY t.account_id
-               ORDER BY t.created_at
-               RANGE BETWEEN INTERVAL '10 minutes' PRECEDING AND CURRENT ROW
-           ) AS txn_count_10min,
-           SUM(t.amount) OVER (
-               PARTITION BY t.account_id
-               ORDER BY t.created_at
-               RANGE BETWEEN INTERVAL '10 minutes' PRECEDING AND CURRENT ROW
-           ) AS sum_amount_10min
-    FROM transaction t
-    WHERE t.type = 'OUT'  -- chỉ xét giao dịch rút/chuyển ra
-)
-SELECT s.*,
-       CASE WHEN s.txn_count_10min >= 10 AND s.sum_amount_10min > 50000000 THEN true ELSE false END AS is_smurfing
-FROM smurf s;
-~~~
-- {{RANGE BETWEEN INTERVAL '10 minutes' PRECEDING}}: frame là **các dòng có created_at trong 10 phút trước** dòng hiện tại. Nếu 5 giao dịch cùng timestamp, cả 5 đều thuộc frame (peer rows).
-- Dùng RANGE thay vì ROWS vì cửa sổ là **thời gian thực**, không phải số dòng. Nếu dùng ROWS 100 PRECEDING thì 100 giao dịch có thể kéo dài nhiều giờ.
-
-#### 3. Kết hợp cả hai trong một query
-~~~sql
-WITH enriched AS (
-    SELECT t.*,
-           AVG(t.amount) OVER (
-               PARTITION BY t.account_id
-               ORDER BY t.created_at, t.id
-               ROWS BETWEEN 10 PRECEDING AND 1 PRECEDING
-           ) AS avg_prev_10,
-           COUNT(*) OVER (
-               PARTITION BY t.account_id
-               ORDER BY t.created_at
-               RANGE BETWEEN INTERVAL '10 minutes' PRECEDING AND CURRENT ROW
-           ) AS cnt_10min,
-           SUM(t.amount) OVER (
-               PARTITION BY t.account_id
-               ORDER BY t.created_at
-               RANGE BETWEEN INTERVAL '10 minutes' PRECEDING AND CURRENT ROW
-           ) AS sum_10min
-    FROM transaction t
-)
-SELECT e.*,
-       (e.amount > 3 * e.avg_prev_10 AND e.avg_prev_10 IS NOT NULL) AS anomaly_large_txn,
-       (e.cnt_10min >= 10 AND e.sum_10min > 50000000 AND e.type = 'OUT') AS anomaly_smurfing
-FROM enriched e
-WHERE (e.amount > 3 * e.avg_prev_10 AND e.avg_prev_10 IS NOT NULL)
-   OR (e.cnt_10min >= 10 AND e.sum_10min > 50000000 AND e.type = 'OUT');
+SELECT * FROM ranked WHERE rn <= 3 ORDER BY customer_id, rn;
 ~~~
 
-### ROWS vs RANGE – khi nào dùng cái nào
-| Frame | Cách tính | Dùng cho | Ví dụ |
-|---|---|---|---|
-| {{ROWS BETWEEN 10 PRECEDING AND 1 PRECEDING}} | 10 dòng vật lý trước (không tính dòng hiện tại) | Trung bình N giao dịch gần nhất, rolling N | "trung bình 10 giao dịch trước" |
-| {{RANGE BETWEEN INTERVAL '10 minutes' PRECEDING AND CURRENT ROW}} | Tất cả dòng có ORDER BY trong khoảng giá trị | Cửa sổ thời gian, rate limiting | "số giao dịch trong 10 phút" |
-| {{ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}} | Tất cả dòng từ đầu đến hiện tại | Running total, running balance | "số dư lũy kế" |
+### Tie handling
+Nếu không tie-break bằng id, ROW_NUMBER vẫn chạy nhưng thứ tự giữa các dòng cùng amount không xác định giữa các lần chạy. Luôn thêm id vào ORDER BY.
 
-**Bẫy quan trọng**: Mặc định khi có ORDER BY mà không ghi frame là {{RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}}. Nếu ORDER BY created_at và có 3 giao dịch cùng giây, cả 3 sẽ thấy nhau trong frame → running total sai. Luôn ghi rõ frame.
-
-### Hiệu năng & index
-- Index composite: {{(account_id, created_at, id)}} cho cả hai frame.
-- AVG OVER ROWS: DB đọc tuần tự theo index, giữ buffer 10 giá trị → streaming, rất nhanh.
-- COUNT/SUM OVER RANGE: PostgreSQL hiện tại (15/16) dùng **WindowAgg** với sort; RANGE frame yêu cầu sort ngay cả khi đã có index theo created_at (vì frame phụ thuộc giá trị). Với bảng 50 triệu dòng/partition, tăng {{work_mem}} (256MB–1GB) và partition theo tháng để prune.
-- Materialize CTE: tránh tính window function hai lần nếu dùng trong nhiều CTE con.
+### Hiệu năng và index
+Index: (customer_id, amount DESC, id DESC) khớp đúng thứ tự ORDER BY nên planner dùng Index Scan, không cần Sort. Nếu thiếu index, window function phải sort theo (customer_id, amount DESC, id DESC); với 50 triệu dòng và 1 triệu customer, partition lớn tốn RAM, tăng work_mem 256MB. Tránh tính ba hàm cùng lúc nếu chỉ cần một.
 
 ### Lỗi hay gặp
-1. **Dùng ROWS cho cửa sổ thời gian**. Triệu chứng: {{ROWS BETWEEN 100 PRECEDING}} đếm 100 giao dịch bất kể thời gian; 100 giao dịch có thể là 1 phút hoặc 1 tuần ⇒ rate limit sai. Cách tránh: dùng RANGE INTERVAL cho time window.
-2. **Quên loại trừ dòng hiện tại khi tính trung bình "trước đó"**. Triệu chứng: {{ROWS BETWEEN 10 PRECEDING AND CURRENT ROW}} lấy 11 dòng (kể cả dòng hiện tại) → trung bình bị đẩy lên → ít phát hiện anomaly hơn. Cách tránh: {{AND 1 PRECEDING}}.
-3. **ORDER BY không có tie-break**. Triệu chứng: cùng created_at, các dòng peer trong RANGE frame kéo nhau ⇒ COUNT bùng nổ. Cách tránh: {{ORDER BY created_at, id}}.
-4. **NULL avg_prev_10 khiến so sánh thành UNKNOWN**. Triệu chứng: dòng đầu tiên của tài khoản (chưa đủ 10 giao dịch trước) avg_prev_10 = NULL, so sánh {{amount > 3 * NULL}} ra UNKNOWN ⇒ không bị filter nhưng logic nên xử lý rõ ràng. Cách tránh: thêm {{avg_prev_10 IS NOT NULL}}.
-5. **Chạy trên toàn bảng không partition**. Triệu chứng: query quét 500 triệu dòng, WindowAgg sort toàn bộ, temp file 200GB, OOM. Cách tránh: partition theo tháng, chỉ quét partition gần nhất, hoặc pre-compute vào bảng aggregation.
+1. Dùng RANK rồi lọc <= 3 có thể trả 4+ dòng khi hoà ở hạng 3. Cách tránh: dùng ROW_NUMBER nếu cần đúng N.
+2. Thiếu tie-break kết quả không xác định.
+3. ORDER BY amount DESC không có index Sort node trên 50M dòng, temp file lớn.
+4. Lọc rn trong cùng CTE lỗi "window functions are not allowed in WHERE"; phải bọc CTE.
 
-### Trả lời miệng 1 phút
-"Tôi dùng hai loại frame: ROWS cho trung bình 10 giao dịch trước (AVG OVER ROWS BETWEEN 10 PRECEDING AND 1 PRECEDING – loại trừ dòng hiện tại), và RANGE cho cửa sổ 10 phút (COUNT/SUM OVER RANGE BETWEEN INTERVAL '10 minutes' PRECEDING). ROWS tính theo số dòng, RANGE tính theo giá trị created_at. Anomaly lớn: amount > 3 * avg_prev_10. Smurfing: ≥10 giao dịch OUT trong 10 phút và tổng > 50 triệu. Index (account_id, created_at, id), partition tháng, work_mem 256MB. Bẫy: mặc định frame là RANGE UNBOUNDED PRECEDING, thiếu tie-break id làm peer rows kéo nhau, quên 1 PRECEDING thì trung bình sai."
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng ROW_NUMBER OVER (PARTITION BY customer_id ORDER BY amount DESC, id DESC) rồi lọc rn <= 3 để lấy đúng 3 đơn cao nhất mỗi khách. ROW_NUMBER luôn trả số thứ tự duy nhất; RANK và DENSE_RANK xử lý hoà khác nhau (nhảy số vs không nhảy). Tie-break bằng id để kết quả xác định. Index (customer_id, amount DESC, id DESC) tránh sort. Trên 50 triệu dòng, tăng work_mem và kiểm tra EXPLAIN."
 
 ### Ví dụ đời thực
-Triệu chứng: hệ thống AML ngân hàng (PostgreSQL 15, bảng {{transaction}} 1,2 tỷ dòng, partition tháng) cần chạy rule detection hàng đêm. Rule cũ dùng self-join: {{SELECT ... FROM t1 JOIN t2 ON t1.account_id = t2.account_id AND t2.created_at BETWEEN t1.created_at - INTERVAL '10 minutes' AND t1.created_at}} chạy 6 tiếng, temp file 800GB, OOM kill. Doanh nghiệp phàn nàn báo cáo T+1 không kịp.
-Điều tra: {{EXPLAIN (ANALYZE, BUFFERS)}} rule cũ cho thấy Nested Loop join 1,2 tỷ x 1,2 tỷ (hash join không dùng được do điều kiện BETWEEN), spill to disk 800GB. Thử viết lại bằng window function: AVG OVER ROWS 10 PRECEDING + COUNT OVER RANGE 10 minutes. Chạy trên partition tháng gần nhất (85 triệu dòng), {{work_mem = '512MB'}}, parallel 8 worker: 22 phút, temp file 12GB, không OOM.
-Nguyên nhân gốc: self-join O(N²) trên dữ liệu lớn; window function streaming O(N log N) với frame phù hợp.
-Cách xử lý: migrate rule sang window function, thêm index {{(account_id, created_at, id)}}, cấu hình pg_partman auto-create partition, set {{work_mem = '512MB'}} cho session batch. Kết quả: batch detection từ 6h giảm xuống 22 phút, OOM = 0, phát hiện thêm 317 case smurfing mà rule cũ bỏ sót do self-join timeout.
+Triệu chứng: dashboard "top 3 sản phẩm bán chạy theo từng danh mục" trên PostgreSQL 15, bảng order 48 triệu dòng. Query cũ dùng correlated subquery chạy 90 giây. Viết lại bằng ROW_NUMBER OVER partition + filter rn <= 3: 14 giây với index. Khi tie-break thiếu id, QA phát hiện top-3 thay đổi giữa các lần chạy; thêm id ổn định. work_mem 256MB tránh spill.
 
-> Senior tip: interviewer hỏi "LAG/LEAD hay AVG OVER?", hãy phân biệt rõ: LAG/LEAD lấy **một giá trị** của dòng láng giềng (O(1) tra buffer), AVG/COUNT/SUM OVER với frame là **aggregate trên tập dòng** (cần sort, buffer frame). Khi nào dùng ROWS, khi nào RANGE – đó là câu hỏi knockout. Trên production, tôi luôn ghi frame rõ ràng, thêm tie-break id, và partition + work_mem cho bảng lớn.
-`,
+> Senior tip: khi phỏng vấn hỏi ROW_NUMBER vs RANK vs DENSE_RANK, hãy trả lời bằng ví dụ hoà: cùng amount, ROW_NUMBER đánh số liên tục, RANK nhảy số, DENSE_RANK không nhảy. Chọn hàm theo ngữ nghĩa "đúng N dòng" hay "top N distinct giá trị".`,
   follow: [
-    'Tại sao COUNT OVER RANGE INTERVAL 10 minutes không thể thay bằng ROWS 1000 PRECEDING?',
-    'Làm thế nào để tối ưu SUM OVER RANGE trên bảng partition 500 triệu dòng (work_mem, parallel, partial aggregate)?',
-    'Nếu cần phát hiện "giao dịch lặp lại cùng amount, cùng counterparty trong 5 phút", dùng window function nào?'
+    "Khi nào nên dùng FILTER trong aggregate thay vì window function?",
+    "Làm thế nào tối ưu top-N per group trên bảng partition 100 triệu dòng?",
+    "ROW_NUMBER với frame RANGE vs ROWS khác nhau thế nào?"
   ],
-  tags: ['window function', 'LAG', 'LEAD', 'AVG OVER', 'COUNT OVER', 'ROWS vs RANGE', 'frame', 'smurfing', 'AML', 'anomaly detection', 'PostgreSQL']
+  tags: ['window function', 'ROW_NUMBER', 'RANK', 'DENSE_RANK', 'top-N per group', 'tie-break', 'PostgreSQL']
 },
 {
   id: 'sql-126',
   topic: 'sql',
   level: 'senior',
-  q: 'API lịch sử giao dịch 50 triệu dòng hỗ trợ sắp xếp tuỳ chọn (created_at, amount, status) và lọc theo khoảng ngày. Phân trang keyset (cursor-based) phải hoạt động đúng với mọi trường hợp sort. Thiết kế cursor opaque, giải thích cách encode/decode, và trade-off khi sort column không có index hoặc sort direction thay đổi.',
-  a: `**Tóm tắt:** Keyset pagination dùng WHERE (sort_col, tie_break) > (last_sort_val, last_tie_break) với ORDER BY sort_col, tie_break. Cursor opaque = base64(JSON({sort_col, sort_dir, last_vals...})). Với sort tuỳ chọn, cần **composite index** khớp từng cột sort (created_at, id), (amount, id), (status, created_at, id). Khi sort column không có index → fallback OFFSET/LIMIT hoặc từ chối sort đó. Sort direction thay đổi (ASC/DESC) đảo ngược toán tử so sánh và thứ tự index.
+  q: 'API phân trang offset-based cho 50 triệu dòng: khi nào OFFSET/LIMIT vẫn chấp nhận được, chi phí thực tế của OFFSET lớn, và hybrid approach kết hợp offset cho trang đầu với keyset cho trang sâu. Giải thích planner behaviour và index strategy.',
+  a: `**Tóm tắt:** OFFSET/LIMIT đơn giản nhưng chi phí tăng tuyến tính với offset vì DB phải đọc và bỏ qua offset dòng. Trên 50 triệu dòng, offset 100000 tốn 2-4 giây. Chấp nhận được cho trang đầu (offset < 1000) và dữ liệu nhỏ. Trang sâu nên chuyển sang keyset pagination. Hybrid: offset cho trang 1-5, keyset cho trang 6+; cache count tổng trong Redis.
 
-### Hiểu nhanh
-Keyset pagination giống việc "gặp bạn cuối cùng ở trang trước, nhớ tên và ngày sinh của bạn ấy, trang sau chỉ tìm người đứng sau bạn ấy". Cursor opaque là một **vé thăm** được ký mã hóa: bên trong ghi "sắp xếp theo cột gì, chiều gì, giá trị cuối trang trước là gì". Client chỉ cần gửi vé đó, server decode và xây WHERE. Với sort tuỳ chọn, bạn cần một "chìa khóa" (index) cho mỗi cách sắp xếp – không có chìa khóa thì không mở được cửa (full scan).
-
-### Thuật ngữ
-- **Keyset pagination / seek method / cursor-based pagination**: phân trang bằng điều kiện WHERE trên giá trị cuối trang trước, không dùng OFFSET.
-- **Cursor opaque**: chuỗi base64 chứa trạng thái phân trang (sort column, direction, last values), client không cần hiểu cấu trúc bên trong.
-- **Tie-break / unique key**: cột duy nhất (thường là PK id) thêm vào ORDER BY để đảm bảo thứ tự xác định khi cột sort trùng giá trị.
-- **Composite index / covering index**: index trên nhiều cột theo đúng thứ tự ORDER BY; INCLUDE các cột SELECT để đạt index-only scan.
-- **Index-only scan**: DB trả kết quả chỉ từ index, không đọc heap table.
-- **Sort pushdown**: planner đẩy ORDER BY xuống index scan.
-
-### Thiết kế cursor opaque
-~~~json
-{
-  "v": 1,
-  "sort": "amount",
-  "dir": "desc",
-  "vals": { "amount": "12500000", "id": "987654321" }
-}
-~~~
-- v: version cursor (để migrate sau này).
-- sort: cột sort (created_at, amount, status).
-- dir: asc hoặc desc.
-- vals: object chứa giá trị cuối trang trước của **tất cả cột trong ORDER BY** (sort column + tie-break).
-
-Encode: cursor = base64url(JSON.stringify(obj)). Decode: JSON.parse(base64url.decode(cursor)).
-Base64URL (thay + / = an toàn cho URL) không padding.
-
-### Xây dựng WHERE từ cursor
-Giả sử ORDER BY sort_col dir, id dir (tie-break id cùng chiều với sort column).
-- Nếu dir = desc: WHERE (sort_col, id) < (last_sort_val, last_id)
-- Nếu dir = asc:  WHERE (sort_col, id) > (last_sort_val, last_id)
-
-PostgreSQL hỗ trợ **row value comparison** (tuple comparison): (a, b) < (x, y) tương đương a < x OR (a = x AND b < y).
-
-### Composite index cần thiết cho từng sort option
-| Sort option | ORDER BY | Index cần tạo | Ghi chú |
-|---|---|---|---|
-| created_at desc (mặc định) | created_at DESC, id DESC | (created_at DESC, id DESC) | Index mặc định, hỗ trợ cả filter created_at range |
-| amount desc | amount DESC, id DESC | (amount DESC, id DESC) INCLUDE (created_at, status, type) | Covering index cho index-only scan |
-| amount asc | amount ASC, id ASC | (amount ASC, id ASC) INCLUDE (...) | Ít dùng nhưng cần nếu UI cho phép |
-| status, created_at desc | status, created_at DESC, id DESC | (status, created_at DESC, id DESC) | Filter status + sort created_at |
-
-**Lưu ý**: Index phải khớp **chính xác** thứ tự cột và hướng (ASC/DESC) của ORDER BY. PostgreSQL có thể quét index theo chiều ngược (BackwardIndexScan), nên index (created_at ASC, id ASC) cũng phục vụ được ORDER BY created_at DESC, id DESC; nhưng tạo index khớp đúng cột và hướng giúp planner chọn Index Scan thay vì Sort node, nhất là khi kết hợp thêm điều kiện filter.
-
-### Xử lý filter ngày (created_at range) cùng keyset
-Filter ngày là **điều kiện bổ sung**, không thay đổi logic keyset:
+### Chi phí thực tế của OFFSET
 ~~~sql
--- Cursor: sort=amount, dir=desc, vals={amount: 12500000, id: 987654321}
--- Filter: created_at >= '2026-01-01' AND created_at < '2026-02-01'
-SELECT * FROM transaction
-WHERE created_at >= '2026-01-01'
-  AND created_at <  '2026-02-01'
-  AND (amount, id) < (12500000, 987654321)
-ORDER BY amount DESC, id DESC
-LIMIT 20;
+SELECT * FROM transaction ORDER BY created_at DESC, id DESC OFFSET 100000 LIMIT 20;
 ~~~
-Planner sẽ dùng index (amount DESC, id DESC) (nếu select ít cột) hoặc (created_at, amount, id) (nếu filter created_at chặt). Composite index (amount DESC, id DESC) INCLUDE (created_at, status, type) giúp index-only scan khi không filter created_at; khi có filter created_at, planner có thể chọn index (created_at, amount DESC, id DESC) nếu selectivity cao.
+DB phải đọc 100020 dòng từ index, bỏ 100000, trả 20. Dù có index, Index Scan vẫn đi tuần tự 100020 bước. Chi phí O(offset + limit). Trên SSD, offset 100k ~ 200-400ms; offset 1M ~ 2-4s.
 
-### Fallback khi sort column không có index
-Nếu client yêu cầu sort theo cột không có index (ví dụ type enum IN/OUT, cardinality thấp):
-1. **Từ chối**: trả lỗi 400 "Unsupported sort column: type. Supported: created_at, amount, status".
-2. **Fallback OFFSET/LIMIT**: chỉ cho trang 1-3, cảnh báo "sort không tối ưu, chỉ hỗ trợ 3 trang đầu".
-3. **Pre-compute**: materialized view đã sort sẵn, refresh định kỳ.
+### Khi nào OFFSET vẫn chấp nhận được
+- Trang đầu (offset < 1000): chi phí nhỏ, code đơn giản.
+- Bảng < 1 triệu dòng: offset 100k vẫn < 100ms.
+- UI cần "jump to page N" và dữ liệu thay đổi ít (admin dashboard).
+- Export/report: không cần latency thấp.
 
-Khuyến nghị: **luôn từ chối sort không có index** trên production 50M+ rows. UI chỉ hiển thị dropdown sort các cột đã có index.
+### Hybrid approach
+1. Trang 1-5: dùng OFFSET/LIMIT (đơn giản, hỗ trợ jump).
+2. Trang 6+: client chuyển sang keyset (cursor từ trang 5).
+3. Total count: cache Redis 5 phút hoặc pg_class.reltuples estimate; không COUNT(*) real-time.
 
-### Sort direction thay đổi (ASC ↔ DESC)
-Khi user bấm header cột để đổi chiều sort:
-- Cursor cũ **không thể tái sử dụng** vì toán tử so sánh và thứ tự index đảo ngược.
-- Phải **reset về trang 1** (cursor = null) khi đổi sort column hoặc direction.
-- UI nên vô hiệu hóa nút "Next" khi user đang đổi sort, ép họ bấm "Load first page".
+### Index strategy
+- Index (created_at DESC, id DESC) cho cả offset và keyset.
+- Với offset lớn, planner vẫn chọn Index Scan nhưng chậm. EXPLAIN cho thấy "Index Scan ... rows=100020".
+- Partial index cho filter phổ biến: (created_at DESC, id DESC) WHERE status='COMPLETED'.
 
-### Count tổng số bản ghi (total count)
-Keyset không cho total count. Giải pháp:
-- COUNT(*) OVER() trong cùng query: trả total trong mỗi dòng (cost thêm WindowAgg, chấp nhận được nếu limit nhỏ).
-- Estimated count: pg_class.reltuples (nhanh nhưng ước lượng).
-- Cache count: Redis key count:transaction:2026-01 refresh 5 phút.
-- Không cần total cho infinite scroll; chỉ cần total cho UI có pagination control.
+### So sánh OFFSET vs Keyset
+| Tiêu chí | OFFSET/LIMIT | Keyset |
+|---|---|---|
+| Chi phí trang đầu | Thấp | Thấp |
+| Chi phí trang sâu | O(offset) | O(log n) |
+| Jump to page N | Có | Không |
+| Tổng số trang | Cần COUNT(*) | Không cần |
 
 ### Lỗi hay gặp
-1. **Thiếu tie-break id**. Triệu chứng: ORDER BY amount DESC – nhiều giao dịch cùng amount, kết quả lật đật giữa các trang, dòng bị skip/duplicate. Cách tránh: luôn ORDER BY amount DESC, id DESC.
-2. **Dùng cursor cũ khi đổi sort**. Triệu chứng: trang 2 sort by amount dùng cursor của sort by created_at → WHERE sai, kết quả rỗng hoặc trùng lặp. Cách tránh: client xóa cursor khi sort thay đổi.
-3. **Index không khớp ORDER BY**. Triệu chứng: EXPLAIN cho thấy Sort node thay vì Index Scan, query 50M rows chậm 100x. Cách tránh: tạo index chính xác (cột + hướng), kiểm tra bằng EXPLAIN.
-4. **Base64 padding gây lỗi URL**. Triệu chứng: cursor có = + / bị encode sai khi truyền query param. Cách tránh: dùng base64url (RFC 4648 §5) – replace + → -, / → _, bỏ =.
-5. **Filter created_at làm mất index cho sort amount**. Triệu chứng: planner chọn Seq Scan vì index amount không chứa created_at. Cách tránh: index (created_at, amount DESC, id DESC) hoặc covering index (amount DESC, id DESC) INCLUDE (created_at, ...), để planner chọn được index-only scan.
+1. OFFSET trên 50M dòng không index Seq Scan + Sort timeout. Cách tránh: index hoặc keyset.
+2. COUNT(*) OVER() trong cùng query WindowAgg quét toàn bộ chậm. Cách tránh: cache hoặc estimate.
+3. Client gửi offset=999999 OOM/timeout. Cách tránh: cap offset (max 1000) và chuyển sang keyset.
+4. Sort thay đổi giữa các trang kết quả sai. Cách tránh: giữ sort cố định hoặc reset.
 
-### Trả lời miệng 1 phút
-"Keyset pagination: cursor opaque base64(JSON{v, sort, dir, vals{sort_col, id}). WHERE (sort_col, id) >/< (last_vals) tùy dir. Cần composite index khớp từng sort option: (created_at DESC, id DESC), (amount DESC, id DESC) INCLUDE(...), (status, created_at DESC, id DESC). Filter ngày là WHERE thêm, không đổi logic keyset. Sort không có index → từ chối (400) hoặc fallback OFFSET 3 trang. Đổi sort/dir → reset cursor. Total count: COUNT(*) OVER() hoặc cache Redis. Bẫy: thiếu tie-break id, dùng cursor cũ khi đổi sort, index không khớp hướng."
+### Trả lời mẫu khi phỏng vấn
+"OFFSET/LIMIT chi phí tăng tuyến tính với offset vì DB phải đọc và bỏ qua offset dòng. Trên 50 triệu dòng, offset lớn tốn giây. Chấp nhận được cho trang đầu và dữ liệu nhỏ. Trang sâu dùng keyset pagination. Hybrid: offset cho trang 1-5, keyset cho sau đó. Cache total count trong Redis. Index (created_at DESC, id DESC) cho cả hai. Luôn cap offset và validate sort."
 
 ### Ví dụ đời thực
-Triệu chứng: app ví điện tử (PostgreSQL 15, transaction 52 triệu dòng) API GET /transactions?sort=amount&dir=desc&cursor=... User sort by amount desc, scroll trang 50 (cursor dựa trên amount), rồi bấm sort by created_at desc mà **không reset cursor**. API trả về trang 2 sort by created_at nhưng dùng giá trị amount làm điều kiện WHERE → kết quả rỗng. User nghĩ "hết dữ liệu" và phàn nại. Log cho thấy 2.300 request/ngày bị lỗi logic này.
-Điều tra: code client không xóa cursor khi sort thay đổi. Cursor encode: v=1,sort=amount,dir=desc,vals={amount:12500000,id:987654321}. Server decode, thấy sort=created_at nhưng vals chứa amount → build WHERE (created_at, id) < (12500000, 987654321) (so sánh created_at với số tiền) → type mismatch hoặc kết quả sai.
-Nguyên nhân gốc: client không reset cursor khi sort column/direction thay đổi; server không validate cursor khớp sort parameter.
-Cách xử lý: server validate: nếu cursor.sort != requested_sort OR cursor.dir != requested_dir thì bỏ qua cursor, trả trang 1 + log warning. Client: khi user đổi sort, set cursor = null. Thêm index (amount DESC, id DESC) INCLUDE (created_at, status, type) cho sort amount. Kết quả: 0 request lỗi logic sort, p95 trang 1 sort amount 18 ms (index-only scan), p95 trang 1 sort created_at 12 ms.
+Triệu chứng: admin dashboard ví điện tử (PostgreSQL 15, transaction 52M) cho phép phân trang offset với "jump to page". User nhảy tới trang 5000 (offset 100000) query 8 giây, timeout gateway. Điều tra EXPLAIN: Index Scan đọc 100020 dòng, filter bỏ 100000. Nguyên nhân: OFFSET O(n) trên index. Cách xử lý: cap offset max 1000 (trang 50), trang sâu dùng keyset cursor; cache total count Redis 5 phút. Kết quả: p95 trang đầu 12ms, trang sâu keyset 18ms, 0 timeout.
 
-> Senior tip: interviewer hỏi "cursor opaque chứa gì?", hãy trả lời: "version, sort column, direction, last values của tất cả cột ORDER BY (sort column + tie-break)". Câu hỏi tiếp: "sort column thay đổi thì sao?" → "reset cursor, vì toán tử so sánh và index đều đổi". Đó là dấu hiệu bạn đã implement keyset pagination thật trên production.
-`,
+> Senior tip: interviewer hỏi "offset có vấn đề gì?", hãy trả lời bằng số: offset 100k trên 50M dòng = đọc 100k index entries khoảng 200ms-4s tùy disk. Đó là lý do production dùng keyset cho deep pagination. Nếu UI bắt buộc jump, cân nhắc materialized view hoặc search engine.`,
   follow: [
-    'Cursor opaque dùng base64url thay vì base64 chuẩn: lợi ích là gì khi truyền qua URL?',
-    'Partition table 50 triệu dòng: keyset pagination trên partition như thế nào? Planner prune partition khi có cursor?',
-    'Làm thế nào để hỗ trợ "jump to page N" với keyset pagination (hybrid approach)?'
+    "Làm thế nào để hỗ trợ 'jump to page N' với keyset pagination (hybrid approach)?",
+    "Cursor opaque chứa gì và tại sao phải versioning?",
+    "Khi sort direction thay đổi, tại sao phải reset cursor?"
   ],
-  tags: ['keyset pagination', 'cursor-based', 'seek method', 'offset', 'composite index', 'tie-break', 'base64url', 'PostgreSQL', 'performance', 'API design']
+  tags: ['offset pagination', 'keyset pagination', 'LIMIT OFFSET', 'performance', 'PostgreSQL', 'index', 'hybrid']
 },
 {
   id: 'sql-127',
