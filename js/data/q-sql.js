@@ -8251,174 +8251,227 @@ Hệ thống giá 500 triệu đơn, job hàng tối cập nhật 5 triệu dòn
   id: 'sql-094',
   topic: 'sql',
   level: 'senior',
-  q: 'Giai thich noi bo index B+tree: page, leaf, fanout va vi sao chi can 3-4 lan doc cho hang trieu dong.',
-  a: `**Tom tat:** Index la B+tree tren dia: node la page 8KB, leaf chua key + con tro toi heap; fanout lon nen depth 3-4.
+  q: 'Giải thích nội bộ index B+tree: page, leaf, fanout và vì sao chỉ cần 3-4 lần đọc cho hàng triệu dòng.',
+  a: `**Tóm tắt:** Index trên đĩa là một cây B+tree. Mỗi nút là một page 8KB; nút trong chỉ chứa khóa và con trỏ, còn leaf chứa khóa và con trỏ tới heap (gọi là TID). Vì fanout (số con mỗi nút) rất lớn nên cây chỉ sâu 3-4 tầng, nên tra cứu một khóa chính xác chỉ phải đọc 3-4 page thay vì quét cả bảng.
 
-### Kien thuc can biet truoc
-- Page: don vi I/O cua DB (PostgreSQL 8KB).
-- B+tree: cay can bang, du lieu o leaf, node trong chua key + con tro; leaf noi chain de quet range.
-- Fanout: so con toi da/node; page 8KB chua hang tram key.
-- Heap: noi luu row that; index tro TID.
-- TID: con tro toi vi tri row trong heap.
+### Kiến thức cần biết trước
+- **Page**: đơn vị đọc/ghi cơ bản của cơ sở dữ liệu (PostgreSQL dùng 8KB). Đọc một dòng nghĩa là đọc cả page chứa nó.
+- **B+tree**: cây cân bằng, mọi dữ liệu thật nằm ở lá (leaf); các nút trong chỉ chứa khóa và con trỏ để dẫn đường; các leaf nối với nhau thành danh sách liên kết để quét dải (range).
+- **Fanout**: số con tối đa của một nút. Một page 8KB chứa được hàng trăm cặp (khóa, con trỏ), nên fanout lên tới hàng trăm.
+- **Heap**: nơi lưu row thật. Index không chứa toàn bộ dòng, chỉ trỏ tới dòng qua TID.
+- **TID (tuple ID)**: con trỏ tới vị trí row trong heap, gồm cặp (số trang, offset trong trang).
 
-### Co che tung buoc
-1. Root page thuong o buffer cache (RAM) -> 0 I/O.
-2. So sanh key, chon nhanh con.
-3. Doc 1 page/muc xuong.
-4. Den leaf, tim key -> lay TID.
-5. Doc heap page de lay cot khong co trong index (tru index-only scan).
-6. Neu khong co key, leaf chua key lan can -> ket luan khong ton tai.
+### Cơ chế từng bước
+1. Root page thường đã nằm sẵn trong buffer cache (RAM) nên tra ở tầng này tốn 0 I/O đĩa.
+2. So sánh khóa cần tìm với khóa trong nút, chọn đúng nhánh con.
+3. Đọc một page ở tầng kế tiếp (mỗi tầng tốn 1 I/O nếu chưa có trong cache).
+4. Đến leaf, tìm khóa và lấy TID.
+5. Đọc heap page để lấy các cột không có trong index (trừ khi là index-only scan).
+6. Nếu leaf không chứa khóa, kết luận ngay là không tồn tại.
 
-Vi du so: fanout 400 -> depth 3 chua 64 trieu key. Hang trieu dong -> depth 3-4 -> 3-4 x 8KB ~32KB thay vi quet GB.
+Ví dụ số: fanout 400 thì depth 3 chứa được 400 × 400 × 400 = 64 triệu khóa. Bảng hàng triệu dòng chỉ sâu 3-4, tức 3-4 × 8KB ≈ 32KB, thay vì quét hàng GB.
 
-### Tom lai 3 y
-1. B+tree luu key o leaf, node trong dan duong; page la don vi I/O.
-2. Fanout lon -> depth 3-4 -> it page reads.
-3. Index danh doi write amplification/dung luong lay read latency.
+### Bảng trade-off
+| Tiêu chí | B+tree index | Seq scan |
+|---|---|---|
+| Tra một khóa | 3-4 page | quét toàn bảng |
+| Quét 30% bảng | chậm (random I/O) | nhanh (đọc tuần tự) |
+| Ghi (INSERT/UPDATE) | tốn thêm (cập nhật index) | không tốn |
+| Dung lượng | tăng 20-30% | không đổi |
 
-### Tra loi mau khi phong van
-"Index la B+tree tren dia. Moi node la page 8KB; node trong chua key va con tro, leaf chua key va con tro toi heap. Fanout lon nen cay chi 3-4 muc, tra cuu exact key chi doc 3-4 page thay vi quet ca bang. Sau leaf, DB doc heap page de lay cot khong co trong index, tru khi index-only scan. Chi phi la moi INSERT/UPDATE phai cap nhat index va index ton dung luong."
+### Lỗi hay gặp trên production
+- Nhìn số rows thay vì số **page reads**; chính số page reads mới quyết định chi phí.
+- Index "đúng" nhưng random I/O nhiều vẫn chậm hơn seq scan khi selectivity (tỉ lệ dòng khớp) thấp.
+- Mỗi INSERT/UPDATE phải cập nhật mọi index liên quan, gây write amplification (một lần ghi bị nhân lên nhiều lần).
 
-> Senior tip: So page reads quan trong hon so rows; index dung nhung random I/O nhieu van cham.
+### Ví dụ đời thực
+Một API tra {{WHERE id = 123}} trên bảng 50 triệu dòng. Khi chưa có index, seq scan mất 1.8 giây. Thêm primary key B+tree, cùng truy vấn còn 0.4ms (depth 4, 4 page reads). Nhưng khi đổi sang {{WHERE status = 'OPEN'}} (chiếm 30% bảng), planner lại bỏ index và chọn seq scan 0.9 giây, vì index sẽ phải đọc 15 triệu row rải rác (random I/O) mất 2.1 giây.
+
+### Trả lời mẫu khi phỏng vấn
+"Index là một cây B+tree trên đĩa. Mỗi nút là một page 8KB; nút trong chứa khóa và con trỏ, leaf chứa khóa và con trỏ tới heap. Fanout lớn nên cây chỉ sâu 3-4 tầng, tra khóa chính xác chỉ đọc 3-4 page thay vì quét cả bảng. Sau leaf, DB đọc heap để lấy các cột ngoài index, trừ khi là index-only scan. Cái giá phải trả là mỗi INSERT/UPDATE phải cập nhật index và index tốn thêm dung lượng. Tôi luôn nhìn số page reads chứ không chỉ số rows, vì một index đúng nhưng random I/O nhiều vẫn có thể chậm hơn seq scan khi selectivity thấp."
+
+> Senior tip: Số page reads quan trọng hơn số rows; index đúng nhưng random I/O nhiều vẫn chậm.
 `,
-  follow: ['Index-only scan khac index scan o diem nao?', 'Vi sao index tren cot boolean thuong khong duoc planner dung?', 'Khi nao seq scan nhanh hon index scan?'],
+  follow: ['Index-only scan khác index scan ở điểm nào?', 'Vì sao index trên cột boolean thường không được planner dùng?', 'Khi nào seq scan nhanh hơn index scan?'],
   tags: ['B+tree', 'index internals', 'page', 'fanout'],
 },
 {
   id: 'sql-095',
   topic: 'sql',
   level: 'senior',
-  q: 'Quy tac leftmost prefix cua composite index: vi sao range/ORDER BY lam cot sau khong duoc dung?',
-  a: `**Tom tat:** Composite index (a,b,c) sap xep theo a roi b roi c. DB chi dung tien to lien tuc tu cot dau; range tren a lam b,c khong search duoc; ORDER BY phai khop prefix de tranh sort.
+  q: 'Quy tắc leftmost prefix của composite index: vì sao range/ORDER BY làm cột sau không dùng được?',
+  a: `**Tóm tắt:** Composite index (a,b,c) sắp xếp theo a, rồi đến b, rồi đến c. Cơ sở dữ liệu chỉ tận dụng được "tiền tố liên tục" tính từ cột đầu; nếu a là range (>, <, BETWEEN) thì b và c không dùng để nhảy index được nữa; ORDER BY cũng phải khớp prefix mới tránh được bước sort.
 
-### Kien thuc can biet truoc
-- Composite index: index nhieu cot, vi du (customer_id, status, created_at).
-- Leftmost prefix: tien to bat dau tu cot dau; (a),(a,b),(a,b,c) hop le; (b),(b,c) khong.
-- Range condition: >, <, BETWEEN, LIKE 'prefix%'.
-- Sort: sap xep; index da sort co the tranh sort.
+### Kiến thức cần biết trước
+- **Composite index**: index trên nhiều cột, ví dụ (customer_id, status, created_at).
+- **Leftmost prefix (tiền tố trái nhất)**: chỉ những tiền tố bắt đầu từ cột đầu mới dùng được: (a), (a,b), (a,b,c) hợp lệ; (b), (b,c) không hợp lệ.
+- **Range condition**: điều kiện dải như >, <, BETWEEN, LIKE 'prefix%'.
+- **Sort**: bước sắp xếp kết quả; nếu index đã sắp xếp sẵn thì tránh được bước này.
 
-### Co che tung buoc
-1. Index luu entry theo thu tu tu dien: sort by a, roi b, roi c.
-2. WHERE a=5 AND b='open': nhay toi leaf a=5, roi b='open' -> dung ca 2.
-3. WHERE a>5 AND b='open': entry a>5 rai rac theo a; trong moi a, b bat ky -> chi dung a, filter b o heap.
-4. WHERE b='open' (khong a): phai quet toan index -> planner thuong bo.
-5. ORDER BY a,b: index da sort -> khong sort. ORDER BY b: khong khop prefix -> sort.
+### Cơ chế từng bước
+1. Index lưu entry theo thứ tự từ điển: sắp theo a trước, rồi b, rồi c.
+2. WHERE a=5 AND b='open': nhảy tới leaf a=5, rồi tới b='open' → dùng được cả 2 cột.
+3. WHERE a>5 AND b='open': các entry a>5 rải rác theo a; trong mỗi a, b có thể bất kỳ → chỉ dùng được a, còn b phải lọc ở heap.
+4. WHERE b='open' (thiếu a): phải quét toàn index → planner thường bỏ qua index.
+5. ORDER BY a,b: index đã sắp xếp → không cần sort. ORDER BY b: không khớp prefix → vẫn phải sort.
 
-### Tom lai 3 y
-1. Composite index sort theo thu tu cot; chi prefix lien tuc tu dau duoc dung.
-2. Range tren cot truoc lam cot sau chi filter.
-3. ORDER BY phai khop prefix va huong de tranh sort.
+### Bảng trade-off
+| Kiểu điều kiện | Dùng được cột | Ghi chú |
+|---|---|---|
+| a=? AND b=? AND c=? | a, b, c | seek thẳng tới leaf |
+| a=? AND b>? | a, b (b chỉ filter) | c không dùng |
+| a>? AND b=? | chỉ a | b lọc ở heap |
+| b=? (thiếu a) | không | planner thường seq scan |
 
-### Tra loi mau khi phong van
-"Composite index la B+tree sap xep theo cot theo thu tu khai bao. DB chi tan dung tien to lien tuc tu cot dau: equality tren a,b,c thi ca 3 dung duoc; nhung neu a la range, b,c khong the dung de nhay index. Dieu kien chi tren b cung khong dung prefix. ORDER BY cung phai khop prefix va huong sort de tranh buoc Sort."
+### Lỗi hay gặp trên production
+- Sắp thứ tự cột trong index không theo tỉ lệ lọc thực tế, khiến cột selectivity cao lại nằm sau cột range.
+- Dùng ORDER BY ngược hướng (DESC) trong khi index tạo ASC, gây sort dù đã khớp prefix.
+- Thêm cột vào giữa làm hỏng prefix mà các query cũ đang dựa vào.
 
-> Senior tip: Quy tac vang: equality columns -> range column -> ORDER BY columns.
+### Ví dụ đời thực
+Bảng {{orders}} có index (customer_id, status, created_at). Truy vấn {{WHERE customer_id = 42 AND status = 'OPEN'}} dùng đủ 2 cột, 0.3ms. Nhưng {{WHERE status = 'OPEN'}} (thiếu customer_id) buộc seq scan 1.2 giây trên 8 triệu dòng. Đổi thành 2 index riêng (customer_id) và (status, created_at) thì cả hai truy vấn đều nhanh, đánh đổi là ghi chậm hơn và tốn thêm dung lượng.
+
+### Trả lời mẫu khi phỏng vấn
+"Composite index là B+tree sắp xếp theo thứ tự khai báo cột. Cơ sở dữ liệu chỉ tận dụng được tiền tố liên tục từ cột đầu: equality trên a, b, c thì cả ba dùng được; nhưng nếu a là range thì b và c không thể dùng để nhảy index nữa. Điều kiện chỉ trên b cũng không dùng được prefix. ORDER BY cũng phải khớp prefix và đúng hướng sort thì mới tránh được bước Sort. Vì vậy khi thiết kế tôi theo thứ tự: cột equality trước, cột range sau, cột ORDER BY cuối cùng, và luôn kiểm tra lại bằng EXPLAIN."
+
+> Senior tip: Quy tắc vàng: equality columns -> range column -> ORDER BY columns.
 `,
-  follow: ['Tai sao LIKE \'abc%\' van dung index nhung LIKE \'%abc\' thi khong?', 'Index (a,b) co the phuc vu WHERE a=? ORDER BY b khong?', 'Khi nao nen tach thanh 2 index?'],
+  follow: ['Tại sao LIKE \'abc%\' vẫn dùng index nhưng LIKE \'%abc\' thì không?', 'Index (a,b) có thể phục vụ WHERE a=? ORDER BY b không?', 'Khi nào nên tách thành 2 index?'],
   tags: ['composite index', 'leftmost prefix', 'range', 'ORDER BY'],
 },
 {
   id: 'sql-096',
   topic: 'sql',
   level: 'lead',
-  q: 'Covering index va index-only scan trong PostgreSQL: visibility map dong vai tro gi?',
-  a: `**Tom tat:** Covering index chua moi cot query can (INCLUDE). Index-only scan doc chi index. Nhung PostgreSQL kiem tra visibility map: neu page heap chua duoc VACUUM danh dau all-visible, DB phai doc heap -> khong con index-only.
+  q: 'Covering index và index-only scan trong PostgreSQL: visibility map đóng vai trò gì?',
+  a: `**Tóm tắt:** Covering index là index chứa đủ mọi cột mà truy vấn cần (thường thêm bằng INCLUDE). Index-only scan đọc duy nhất index, không đọc heap. Nhưng PostgreSQL vẫn phải kiểm tra visibility map: nếu page heap chưa được VACUUM đánh dấu all-visible thì DB buộc phải đọc heap, và khi đó không còn là index-only scan thực sự.
 
-### Kien thuc can biet truoc
-- Covering index: index bao gom tat ca cot trong SELECT/WHERE/JOIN.
-- Index-only scan: planner chi doc index, khong doc heap.
-- Heap: bang that chua row; index tro TID.
-- MVCC: moi row co phien ban; transaction chi thay row da commit truoc snapshot.
-- Visibility map: per-page danh dau page all-visible (sau VACUUM).
-- INCLUDE: them cot vao leaf ma khong anh huong sort key.
+### Kiến thức cần biết trước
+- **Covering index**: index bao gồm tất cả cột trong SELECT/WHERE/JOIN của truy vấn.
+- **Index-only scan**: planner chỉ đọc index, không đọc heap.
+- **Heap**: bảng thật chứa row; index trỏ tới row qua TID.
+- **MVCC**: mỗi row có nhiều phiên bản; transaction chỉ thấy row đã commit trước snapshot của nó.
+- **Visibility map**: bitmap theo từng page, đánh dấu page nào all-visible (được VACUUM thiết lập).
+- **INCLUDE**: thêm cột vào leaf mà không ảnh hưởng tới khóa sắp xếp.
 
-### Co che tung buoc
-1. Query SELECT col1,col2 FROM t WHERE key=x; index (key) INCLUDE (col1,col2).
-2. Planner chon Index Only Scan: doc leaf -> lay key, col1, col2.
-3. Voi moi TID, kiem tra visibility map bit cho page heap:
-   - Bit=1 (all visible): bo qua heap -> index-only thuc su.
-   - Bit=0: doc heap page -> "Heap Fetches" > 0.
-4. Nhieu heap fetches -> loi ich giam; can VACUUM/autovacuum.
+### Cơ chế từng bước
+1. Truy vấn SELECT col1, col2 FROM t WHERE key = x; index (key) INCLUDE (col1, col2).
+2. Planner chọn Index Only Scan: đọc leaf → lấy key, col1, col2.
+3. Với mỗi TID, kiểm tra bit trong visibility map của page heap:
+   - Bit = 1 (all visible): bỏ qua heap → index-only scan thực sự.
+   - Bit = 0: phải đọc heap page → "Heap Fetches" > 0.
+4. Heap fetches càng nhiều thì lợi ích càng giảm; cần VACUUM/autovacuum để duy trì.
 
-### Tom lai 3 y
-1. Covering index chua du cot -> index-only scan tranh heap.
-2. Visibility map phai bit=1 thi index-only thuc su.
-3. VACUUM/autovacuum duy tri visibility map.
+### Bảng trade-off
+| Cách thêm cột | Ảnh hưởng sort key | Khi nào dùng |
+|---|---|---|
+| Thêm vào key | Có (đổi thứ tự sắp xếp) | khi cần seek theo cột đó |
+| INCLUDE | Không | khi chỉ cần lấy cột ra, không lọc |
 
-### Tra loi mau khi phong van
-"Covering index la index chua du cot query can, dung INCLUDE de them cot khong anh huong sort key. Khi planner chon index-only scan, no doc chi index va lay cot tu leaf. Nhung PostgreSQL van kiem tra visibility map cho page heap tuong ung: neu page chua duoc VACUUM danh dau all-visible, DB phai doc heap de kiem tra MVCC visibility, dan den Heap Fetches."
+### Lỗi hay gặp trên production
+- Thấy "Index Only Scan" trong EXPLAIN nhưng Heap Fetches vẫn cao, coi như không có lợi ích.
+- Tắt autovacuum hoặc để bảng thay đổi liên tục khiến visibility map lỗi thời, index-only scan kém hiệu quả.
+- Index INCLUDE quá nhiều cột làm phình dung lượng và chậm ghi.
 
-> Senior tip: Index-only scan voi Heap Fetches cao gan nhu khong con loi the.
+### Ví dụ đời thực
+Một truy vấn {{SELECT status, total FROM orders WHERE customer_id = 7}} chiếm 40% CPU. Thêm index (customer_id) INCLUDE (status, total), EXPLAIN cho thấy Heap Fetches = 0, thời gian giảm từ 85ms xuống 12ms. Sau một lần VACUUM, tỉ lệ all-visible tăng từ 60% lên 99%, Heap Fetches về gần 0.
+
+### Trả lời mẫu khi phỏng vấn
+"Covering index là index chứa đủ cột mà truy vấn cần, thường dùng INCLUDE để thêm cột mà không ảnh hưởng sort key. Khi planner chọn index-only scan, nó chỉ đọc index và lấy cột từ leaf. Nhưng PostgreSQL vẫn kiểm tra visibility map của page heap tương ứng: nếu page chưa được VACUUM đánh dấu all-visible, DB phải đọc heap để kiểm tra MVCC visibility, dẫn đến Heap Fetches. Vì vậy tôi luôn theo dõi Heap Fetches trong EXPLAIN ANALYZE và đảm bảo autovacuum hoạt động, vì index-only scan với Heap Fetches cao gần như không còn lợi ích."
+
+> Senior tip: Index-only scan với Heap Fetches cao gần như không còn lợi ích.
 `,
-  follow: ['INCLUDE khac voi them cot vao key o diem nao?', 'Vi sao InnoDB secondary index lookup can doc clustered index?', 'Khi nao nen chon index-only scan thay vi materialized view?'],
+  follow: ['INCLUDE khác với thêm cột vào key ở điểm nào?', 'Vì sao InnoDB secondary index lookup cần đọc clustered index?', 'Khi nào nên chọn index-only scan thay vì materialized view?'],
   tags: ['covering index', 'index-only scan', 'visibility map', 'VACUUM'],
 },
 {
   id: 'sql-097',
   topic: 'sql',
   level: 'senior',
-  q: 'Index Condition Pushdown (ICP) trong MySQL InnoDB: co che va khi nao giup giam doc heap?',
-  a: `**Tom tat:** ICP la toi uu MySQL: khi dung secondary index, thay vi doc heap roi filter, engine day dieu kien WHERE xuong storage engine de filter ngay trong index scan, giam so lan doc heap. Chi ap dung khi dieu kien lien quan cot index nhung khong phai prefix.
+  q: 'Index Condition Pushdown (ICP) trong MySQL InnoDB: cơ chế và khi nào giúp giảm đọc heap?',
+  a: `**Tóm tắt:** ICP là một tối ưu của MySQL: khi dùng secondary index, thay vì đọc heap rồi mới lọc, engine đẩy điều kiện WHERE xuống storage engine để lọc ngay trong lúc quét index, nhờ đó giảm số lần đọc heap. ICP chỉ áp dụng khi điều kiện liên quan tới cột có trong index nhưng không phải là prefix dùng để seek.
 
-### Kien thuc can biet truoc
-- Secondary index: index khong clustered, luu key + PK (InnoDB).
-- Clustered index: index luu toan bo row theo PK.
-- ICP: toi uu day predicate xuong storage layer.
-- Heap/table lookup: doc clustered index de lay full row.
-- Selectivity: ty le rows khop/tong.
+### Kiến thức cần biết trước
+- **Secondary index**: index không clustered, lưu khóa + primary key (trong InnoDB).
+- **Clustered index**: index lưu toàn bộ row theo primary key.
+- **ICP (Index Condition Pushdown)**: tối ưu đẩy predicate xuống tầng storage.
+- **Heap/table lookup**: đọc clustered index để lấy full row.
+- **Selectivity**: tỉ lệ rows khớp trên tổng số rows.
 
-### Co che tung buoc
-1. Query WHERE a=? AND b>?; index (a,c) (b khong co).
-2. Khong ICP: storage quet index entries a=?, voi moi entry doc clustered index lay b, filter b>? -> nhieu heap reads.
-3. Voi ICP: storage quet index entries a=?, dung index entry + PK de filter b>? truoc khi doc clustered index -> chi doc heap cho entries khop.
-4. Dieu kien phai tham chieu cot trong index va khong the dung de seek.
+### Cơ chế từng bước
+1. Truy vấn WHERE a = ? AND b > ?; index (a, c) (b không có trong index).
+2. Không ICP: storage quét các index entry a = ?, với mỗi entry đọc clustered index để lấy b, lọc b > ? → nhiều heap reads.
+3. Với ICP: storage quét các index entry a = ?, dùng index entry + PK để lọc b > ? trước khi đọc clustered index → chỉ đọc heap cho các entry khớp.
+4. Điều kiện phải tham chiếu cột trong index và không thể dùng để seek.
 
-### Tom lai 3 y
-1. ICP day dieu kien filter xuong storage engine de giam heap reads.
-2. Chi ap dung khi dieu kien lien quan cot index nhung khong phai prefix seek.
-3. Giai phap tot nhat van la index dung cot; ICP la va khi index chua toi uu.
+### Bảng trade-off
+| | Không ICP | Có ICP |
+|---|---|---|
+| Số lần đọc heap | nhiều (mỗi entry) | ít (chỉ entry khớp) |
+| Điều kiện áp dụng | mọi điều kiện | điều kiện trên cột index, không phải prefix |
+| Giải pháp tốt nhất | index đúng cột | index đúng cột (ICP chỉ là bù đắp) |
 
-### Tra loi mau khi phong van
-"ICP la toi uu MySQL InnoDB: khi secondary index khong chua cot trong dieu kien filter (vi du age), thay vi doc clustered index cho moi entry roi filter, engine day dieu kien xuong storage layer va filter ngay trong index scan. Dieu nay giam so lan doc heap. Trong EXPLAIN, Extra hien 'Using index condition'."
+### Lỗi hay gặp trên production
+- Tưởng ICP thay được index đúng; thực chất ICP chỉ giảm bớt đọc heap khi index chưa tối ưu.
+- Không xác nhận ICP trong EXPLAIN (Extra: Using index condition) nên tưởng đã được áp dụng.
+- Điều kiện viết trên biểu thức (ví dụ YEAR(created_at)) khiến ICP không dùng được.
 
-> Senior tip: ICP giup 2-5x nhung khong thay duoc index dung.
+### Ví dụ đời thực
+Bảng {{users}} 10 triệu dòng, index (country, name). Truy vấn {{WHERE country = 'VN' AND age > 30}} (age không có trong index). Không ICP: 220k heap reads, 1.4 giây. Bật ICP: storage lọc age > 30 ngay trên index entry, chỉ 18k heap reads, còn 0.3 giây (khoảng 4-5x). Trong EXPLAIN, Extra hiển thị "Using index condition".
+
+### Trả lời mẫu khi phỏng vấn
+"ICP là tối ưu của MySQL InnoDB: khi secondary index không chứa cột trong điều kiện lọc (ví dụ age), thay vì đọc clustered index cho mỗi entry rồi mới lọc, engine đẩy điều kiện xuống storage layer và lọc ngay trong index scan. Điều này giảm số lần đọc heap. Trong EXPLAIN, Extra hiển thị 'Using index condition'. ICP chỉ áp dụng khi điều kiện liên quan cột index nhưng không phải prefix seek, và giải pháp tốt nhất vẫn là tạo index đúng cột; ICP chỉ là lớp bù đắp khi index chưa tối ưu."
+
+> Senior tip: ICP giúp 2-5x nhưng không thay được index đúng.
 `,
-  follow: ['Lam sao xac nhan ICP dang duoc dung trong EXPLAIN?', 'ICP co ap dung cho UPDATE/DELETE khong?', 'PostgreSQL co co che tuong duong ICP khong?'],
+  follow: ['Làm sao xác nhận ICP đang được dùng trong EXPLAIN?', 'ICP có áp dụng cho UPDATE/DELETE không?', 'PostgreSQL có cơ chế tương đương ICP không?'],
   tags: ['ICP', 'MySQL', 'InnoDB', 'secondary index'],
 },
 {
   id: 'sql-098',
   topic: 'sql',
   level: 'lead',
-  q: '"Da them index ma query van cham": nguyen nhan pho bien va cach chan doan.',
-  a: `**Tom tat:** Index khong duoc dung thuong do: ham tren cot (sargability), ep kieu ngam, OR, selectivity thap, thong ke cu, hoac index khong khop prefix. Chan doan bang EXPLAIN ANALYZE + BUFFERS, kiem tra predicate, rewrite query.
+  q: '"Đã thêm index mà query vẫn chậm": nguyên nhân phổ biến và cách chẩn đoán.',
+  a: `**Tóm tắt:** Index không được dùng thường vì: hàm đặt trên cột (tính sargable kém), ép kiểu ngầm, OR giữa các cột, selectivity thấp, thống kê cũ, hoặc index không khớp prefix. Chẩn đoán bằng EXPLAIN ANALYZE + BUFFERS, kiểm tra predicate rồi rewrite truy vấn.
 
-### Kien thuc can biet truoc
-- Sargable: dieu kien dung duoc index, vi du col=value, col>value, col LIKE 'prefix%'.
-- Non-sargable: khong dung duoc index, vi du UPPER(col)='X', col+1=5, col::text='5'.
-- Selectivity: ty le rows khop; thap -> planner chon seq scan.
-- Stale stats: pg_statistic cu -> cardinality sai.
-- OR: dieu kien OR giua cot khac nhau kho dung mot index.
+### Kiến thức cần biết trước
+- **Sargable**: điều kiện dùng được index, ví dụ col = value, col > value, col LIKE 'prefix%'. "Sargable" nghĩa là "Search ARGument ABLE" — điều kiện có thể đưa thẳng xuống index để tìm.
+- **Non-sargable**: không dùng được index, ví dụ UPPER(col) = 'X', col + 1 = 5, col::text = '5'.
+- **Selectivity**: tỉ lệ rows khớp; selectivity thấp (khớp ít) thì planner chọn seq scan.
+- **Stale stats**: pg_statistic cũ → cardinality (số dòng ước lượng) sai.
+- **OR**: điều kiện OR giữa các cột khác nhau khó dùng chung một index.
 
-### Co che chan doan tung buoc
-1. Chay EXPLAIN (ANALYZE, BUFFERS) -> plan: Seq Scan hay Index Scan? rows estimated vs actual?
-2. Kiem tra predicate: ham tren cot? ep kieu? OR?
-3. Kiem tra selectivity: rows actual/total. Neu >5-10% thi seq scan co the hop ly.
-4. Kiem tra stats: pg_stat_user_tables.last_analyze, n_mod_since_analyze. Chay ANALYZE neu cu.
-5. Kiem tra index: \d table, definition, thu tu cot, partial index condition.
-6. Thu rewrite: bo ham, dung range thay OR, them index phu hop, hoac expression index.
+### Cơ chế chẩn đoán từng bước
+1. Chạy EXPLAIN (ANALYZE, BUFFERS) → plan là Seq Scan hay Index Scan? rows estimated so với actual có lệch không?
+2. Kiểm tra predicate: có hàm trên cột không? có ép kiểu không? có OR không?
+3. Kiểm tra selectivity: rows actual/total. Nếu > 5-10% thì seq scan có thể hợp lý.
+4. Kiểm tra stats: pg_stat_user_tables.last_analyze, n_mod_since_analyze. Chạy ANALYZE nếu quá cũ.
+5. Kiểm tra index: dùng lệnh mô tả bảng trong psql, xem định nghĩa, thứ tự cột, điều kiện partial index.
+6. Thử rewrite: bỏ hàm, dùng range thay OR, thêm index phù hợp, hoặc tạo expression index.
 
-### Tom lai 3 y
-1. Index chi giup neu predicate sargable va khop prefix.
-2. Selectivity thap va stats cu lam planner chon seq scan hop ly.
-3. Chan doan bang EXPLAIN ANALYZE + BUFFERS, sau do rewrite hoac them index phu hop.
+### Bảng trade-off
+| Nguyên nhân | Cách xử lý | Chi phí |
+|---|---|---|
+| Hàm trên cột | expression index hoặc rewrite | thêm index / sửa code |
+| Ép kiểu ngầm | đổi kiểu cột hoặc cast tường minh | migration |
+| Selectivity thấp | chấp nhận seq scan | không cần làm gì |
+| Stats cũ | ANALYZE | rất rẻ |
+| OR | tách UNION hoặc thêm index | trung bình |
 
-### Tra loi mau khi phong van
-"Khi da them index ma query van cham, toi khong voi them index khac. Toi chay EXPLAIN (ANALYZE, BUFFERS) de xem plan thuc te. Sau do kiem tra predicate: ham tren cot, ep kieu ngam, OR, hoac selectivity thap. Neu stats cu, chay ANALYZE. Neu predicate non-sargable, rewrite sang range hoac tao expression index."
+### Lỗi hay gặp trên production
+- Vội vàng thêm index mới thay vì đọc EXPLAIN để biết nguyên nhân thật.
+- Bỏ qua ép kiểu ngầm (ví dụ cột varchar so với số) khiến index vô dụng.
+- Không chạy ANALYZE sau khi import dữ liệu lớn, dẫn tới cardinality sai.
 
-> Senior tip: "Index khong duoc dung" doi khi la planner dung - selectivity thap thi seq scan nhanh hon index.
+### Ví dụ đời thực
+Một truy vấn {{WHERE phone = 84912345678}} trên cột varchar mất 900ms dù đã có index. EXPLAIN cho thấy Seq Scan vì số literal bị ép kiểu. Sửa thành {{WHERE phone = '84912345678'}} → Index Scan 0.6ms. Trường hợp khác: {{WHERE UPPER(email) = 'A@B.COM'}} không dùng index; tạo expression index trên UPPER(email) đưa về 0.8ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi đã thêm index mà query vẫn chậm, tôi không vội thêm index khác. Tôi chạy EXPLAIN (ANALYZE, BUFFERS) để xem plan thực tế. Sau đó kiểm tra predicate: có hàm trên cột, ép kiểu ngầm, OR, hoặc selectivity thấp không. Nếu stats cũ thì chạy ANALYZE. Nếu predicate non-sargable thì rewrite sang range hoặc tạo expression index. Tôi cũng hay kiểm tra estimated rows so với actual, vì lệch nhiều thường là dấu hiệu stats cũ hoặc skew (phân bố lệch)."
+
+> Senior tip: "Index không được dùng" đôi khi lại là planner đúng — selectivity thấp thì seq scan nhanh hơn index.
 `,
-  follow: ['Expression index la gi va khi nao nen dung thay vi rewrite query?', 'Partial index giup selective query nhu the nao?', 'Lam sao phat hien stats cu va skew trong PostgreSQL?'],
+  follow: ['Expression index là gì và khi nào nên dùng thay vì rewrite query?', 'Partial index giúp selective query như thế nào?', 'Làm sao phát hiện stats cũ và skew trong PostgreSQL?'],
   tags: ['sargability', 'index not used', 'selectivity', 'stale stats', 'EXPLAIN'],
 }
 ,
