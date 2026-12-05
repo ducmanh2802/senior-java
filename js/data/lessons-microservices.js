@@ -7586,297 +7586,496 @@ complete kiểm tra lại fingerprint và trạng thái PENDING trước khi ghi
   id: 'lesson-microservices-033',
   track: 'microservices',
   order: 33,
-  title: 'Circuit breaker từ bên trong: 3 trạng thái, cửa sổ trượt theo thời gian, đồng hồ giả',
+  title: 'Circuit breaker: bucket-based sliding window & slow-call rate',
   level: 'senior',
-  minutes: 30,
+  minutes: 35,
   goals: [
-    'Vẽ được ba trạng thái CLOSED / OPEN / HALF_OPEN và chuyển đổi giữa chúng',
-    'Hiểu cửa sổ trượt theo thời gian: lỗi cũ hết hạn, chỉ tính lỗi gần đây, khác so với đếm liên tiếp hoặc cửa sổ cố định số lệnh',
-    'Viết circuit breaker tự kiểm thử được bằng đồng hồ giả (fake clock) mà không cần chờ thời gian thực',
+    'Hiểu bucket-based sliding window (ring buffer): mảng bucket cố định theo giây, O(1) bộ nhớ/ghi/đọc, không lưu từng request',
+    'Phân biệt failure rate (tỷ lệ lỗi) và slow-call rate (tỷ lệ gọi chậm vượt ngưỡng duration) — hai ngưỡng độc lập cùng quyết định mở mạch',
+    'Tự viết breaker dùng Clock giả, bucket ring buffer, xoay vòng bucket khi hết giây, và đánh giá song song failure rate + slow-call rate',
+    'Biết cấu hình minimumCalls, waitDurationOpenState, permittedNumberOfCallsInHalfOpenState, slowCallDurationThreshold theo Resilience4j',
   ],
-  body: `### Vấn đề mà circuit breaker giải quyết
-Gọi dịch vụ khác qua mạng luôn có thể thất bại: timeout, connection reset, hoặc dịch vụ downstream đang quá tải. Nếu caller cứ retry liên tục, mỗi lần thử đều dồn thêm tải vào dịch vụ đang yếu, gây retry storm và cascading failure — dịch vụ caller cũng chết theo dù bản thân không có lỗi.
+  body: `### Bài này khác lesson-microservices-025 ở đâu?
 
-Circuit breaker (cầu dao) là lớp bảo vệ đặt trước mỗi cuộc gọi mạng. Nó theo dõi tỷ lệ lỗi và, khi vượt ngưỡng, mở mạch: các lần gọi sau bị từ chối ngay (fail fast), không gọi downstream, giúp downstream có thời gian hồi phục.
+**Lesson 025** dạy máy trạng thái 3 trạng thái (CLOSED/OPEN/HALF_OPEN) với **đếm lỗi liên tiếp** (consecutive failures) — cách đơn giản hoá để tập trung vào logic chuyển trạng thái và Clock giả.
 
-### Ba trạng thái
-1. CLOSED (đóng): gọi bình thường qua downstream. Mỗi kết quả (thành công hoặc thất bại) được ghi vào cửa sổ trượt.
-2. OPEN (mở): fail fast, trả lỗi ngay, không gọi downstream. Sau một thời gian chờ {{waitDurationInOpenState}}, chuyển sang HALF_OPEN.
-3. HALF_OPEN (nửa mở): cho một hoặc vài lệnh gọi thử (probe). Nếu thành công → đóng mạch lại (CLOSED). Nếu thất bại → mở mạch lại (OPEN) và tính tiếp thời gian chờ.
+**Lesson 027** dạy **time-based sliding window theo timestamp**: lưu mốc thời gian từng request trong ArrayDeque, evict phần tử cũ theo thời gian — O(N) bộ nhớ và O(N) evict.
 
-### Cửa sổ trượt theo thời gian (sliding time window)
-Khác với việc đếm liên tiếp (lỗi liên tiếp n lần) hoặc cửa sổ cố định số lệnh (đánh giá sau mỗi N lần gọi), cửa sổ trượt theo thời gian ghi nhãn mốc thời gian của mỗi kết quả. Lỗi cũ hơn {{windowSeconds}} bị loại ra, chỉ tính tỷ lệ thất bại trong khoảng thời gian gần đây.
+**Bài này** dạy **bucket-based sliding window (ring buffer)** như Resilience4j/Hystrix dùng trong production thực tế:
+- Cửa sổ = N giây → mảng N bucket (ring buffer), mỗi bucket = 1 giây.
+- Mỗi bucket gom 3 counter: {{success}}, {{failure}}, {{slow}} (gọi chậm vượt ngưỡng duration).
+- Khi sang giây mới: xoay vòng ring buffer, **reset bucket cũ về 0** — O(1) thay vì duyệt danh sách timestamp.
+- Theo dõi **hai ngưỡng độc lập**: failure rate VÀ slow-call rate. Mở mạch nếu **bất kỳ ngưỡng nào** vượt quá.
+- Ánh xạ trực tiếp sang config Resilience4j: {{slidingWindowType=TIME_BASED}}, {{slidingWindowSize}}, {{failureRateThreshold}}, {{slowCallRateThreshold}}, {{slowCallDurationThreshold}}, {{minimumNumberOfCalls}}, {{waitDurationInOpenState}}, {{permittedNumberOfCallsInHalfOpenState}}.
 
-Ví dụ: cửa sổ 10 giây, ngưỡng 50%, tối thiểu 3 lệnh. Nếu 3 lệnh trong 10 giây gần đây đều lỗi → mở mạch. Nếu 2 lệnh lỗi rồi 1 lệnh thành công → tỷ lệ 33% < 50% → vẫn CLOSED. Lỗi xảy ra 15 giây trước đã hết hạn, không còn counted.
+### Vì sao production dùng bucket-based window?
 
-Đồng hồ giả (fake clock) cho phép kiểm thử xác định: ta đẩy giờ forwards mà không cần chờ thực tế, nên kiểm thử được mở mạch, chờ, nửa mở, và hết hạn lỗi cũ.
+Cách lưu timestamp từng request (bài 027) đơn giản nhưng tốn bộ nhớ tỷ lệ với số request và O(N) khi evict. Dưới tải cao (nghìn request/giây), allocation liên tục gây GC pressure.
 
-### Mã minh hoạ
-~~~java
-enum State { CLOSED, OPEN, HALF_OPEN }
-interface Clock { long now(); }
+**Bucket ring buffer** giải quyết:
+- Bộ nhớ cố định O(windowSeconds) — ví dụ cửa sổ 10s chỉ cần 10 bucket, bất kể throughput bao nhiêu.
+- Ghi/đọc O(1): xác định bucket bằng {{(now / 1000) % windowSeconds}}, tăng counter.
+- Xoay vòng (rotate): khi {{currentBucketIndex}} thay đổi (đã sang giây mới), **reset bucket đó về 0** — dữ liệu cũ tự bị loại bỏ mà không cần evict.
 
-class CircuitBreaker {
+~~~text
+Ví dụ windowSeconds = 10:
+Bucket index = (now / 1000) % 10
+Tại giây 0: ghi bucket[0]
+Tại giây 1: ghi bucket[1]
+...
+Tại giây 10: bucket index = 0 → reset bucket[0] về 0, ghi tiếp
+Dữ liệu giây 0 tự động "rơi ra khỏi cửa sổ" khi bucket[0] bị ghi đè.
+~~~
+
+### Slow-call rate: bắt downstream "sống nhưng chậm"
+
+Không chỉ lỗi (exception, 5xx) mới nguy hiểm. **Gọi thành công (200 OK) nhưng quá chậm** (latency > ngưỡng, ví dụ > 2s) cũng:
+- Tiêu tốn thread worker, làm cạn thread pool caller.
+- Là dấu hiệu downstream đang suy yếu: GC pause, thread pool cạn, lock contention, DB slow query, cold start.
+
+Breaker production cho phép cấu hình hai ngưỡng **độc lập**:
+- {{slowCallDurationThreshold}}: ngưỡng thời gian (ms) để coi một gọi là "chậm". Ví dụ 2000ms.
+- {{slowCallRateThreshold}}: tỷ lệ gọi chậm cho phép trong cửa sổ. Ví dụ 50%.
+- **Mở mạch nếu**: slow-call rate >= ngưỡng **VÀ** totalCalls >= minimumCalls.
+
+Hai ngưỡng failure rate và slow-call rate được đánh giá **song song** trong CLOSED state. Bất kỳ ngưỡng nào vượt → mở mạch. Điều này bắt được trường hợp failure rate = 0% nhưng user vẫn bị timeout do latency cao.
+
+### Cơ chế bucket ring buffer chi tiết
+
+1. **Cấu trúc bucket**: mỗi bucket = 1 giây, chứa 3 counter {{long}}: {{success}}, {{failure}}, {{slow}} + field {{second}} (giây epoch) để phát hiện xoay vòng.
+2. **currentBucketIndex**: {{(clock.now() / 1000) % windowSeconds}}.
+3. **Khi ghi kết quả (onResult)**:
+   - Xác định bucket index hiện tại.
+   - Nếu bucket index khác lần ghi trước (đã sang giây mới) **HOẶC** bucket.second khác currentSecond (đã xoay vòng đầy một chu kỳ) → **reset bucket: success=failure=slow=0, second=currentSecond**.
+   - Tăng success hoặc failure. Nếu durationMs > slowCallDurationThresholdMs → tăng slow.
+4. **Tính tổng cửa sổ (aggregateWindow)**:
+   - Duyệt {{windowSeconds}} bucket.
+   - Chỉ cộng bucket có {{curSec - bucket.second < windowSeconds}} VÀ {{bucket.second >= 0}} (bucket đã được ghi trong cửa sổ hiện tại).
+   - Tổng: {{totalCalls = success + failure}}, {{totalFailures}}, {{totalSlow}}.
+5. **Đánh giá ngưỡng (chỉ ở CLOSED)**:
+   - Nếu {{totalCalls >= minimumCalls}} VÀ ({{failureRate >= failureRateThreshold}} HOẶC {{slowRate >= slowCallRateThreshold}}) → chuyển OPEN, ghi {{openedAt = now}}.
+
+### Máy trạng thái 3 trạng thái trong bối cảnh bucket-based
+
+Khác với lesson 025 (đếm liên tiếp), ở đây việc chuyển trạng thái dựa trên **tổng hợp bucket trong cửa sổ**:
+
+1. **CLOSED**: cho phép gọi (allowCall=true). Mỗi onResult ghi bucket, tính tổng cửa sổ, sofailureRate/slowRate với ngưỡng. Vượt ngưỡng → OPEN.
+2. **OPEN**: allowCall=false (fail fast). Khi {{now - openedAt >= waitDurationOpenMs}} → chuyển HALF_OPEN, reset probe counters.
+3. **HALF_OPEN**: cho tối đa {{permittedNumberOfCallsInHalfOpenState}} probe (allowCall đếm halfOpenCalls).
+   - Probe **phải vừa thành công VỪA nhanh** (duration <= slowCallDurationThreshold) mới đếm là success.
+   - Đủ successProbe ≥ permittedNumberOfCallsInHalfOpenState → CLOSED, **xoá toàn bộ bucket** (bắt đầu cửa sổ mới sạch).
+   - Probe thất bại HOẶC chậm → OPEN ngay, {{openedAt = now}}.
+
+> Lưu ý quan trọng: Khi về CLOSED từ HALF_OPEN, **xoá toàn bộ bucket** đảm bảo lần đo sau không bị lẫn dữ liệu cũ. Khi vào OPEN, cũng nên xoá bucket (hoặc để aggregateWindow tự bỏ qua qua điều kiện second) để tránh dữ liệu lỗi cũ làm minimumCalls đạt giả.
+
+### Ví dụ thực tế: GC pause khiến latency tăng mà không có lỗi
+
+Service Order gọi Payment. Payment không bị lỗi (failure rate = 0%) nhưng p99 latency tăng từ 200ms lên 4s do GC pause dài. Thread pool Order (200 thread) bị cạn do chờ 4s/lần → toàn bộ Order service treo.
+
+Với breaker **có slow-call rate**: {{slowCallDurationThreshold = 2000ms}}, {{slowCallRateThreshold = 50%}}, {{window = 10s}}, {{minCalls = 20}}, {{waitOpen = 30s}}, {{halfOpenMax = 5}}.
+- Trong 10s có 30 gọi, 18 gọi > 2s → slow rate 60% > 50% → breaker mở mạch.
+- Order fail fast trả fallback (cache/stale data), giải phóng thread ngay lập tức.
+- Payment có thời gian GC xong, latency về bình thường.
+- 30s sau HALF_OPEN, 5 probe < 2s → CLOSED.
+- Kết quả: Order p99 từ 4s xuống 50ms (fallback), Payment tự hồi phục, không sập dây chuyền.
+
+### Trả lời mẫu khi phỏng vấn
+
+Circuit breaker production không chỉ đếm lỗi; nó dùng **bucket-based sliding window** (mảng bucket giây, O(1) bộ nhớ cố định, ring buffer xoay vòng) và theo dõi **hai ngưỡng độc lập**: failure rate VÀ slow-call rate. Slow-call rate bắt được trường hợp downstream "sống" (trả 200 OK) nhưng chậm — nguyên nhân thường gặp là GC pause, thread pool cạn, lock contention, DB slow query. Tôi cấu hình bucket 10 giây, failure rate 50%, slow-call 2s/50%, minCalls 20, wait 30s, half-open 5 probe. Khi mở mạch tôi fail fast trả fallback (cache/stale data) và export metric {{circuitbreaker.state}}, {{failure.rate}}, {{slow.call.rate}} để on-call tune ngưỡng theo SLA từng dependency.
+
+> Senior tip: Đừng đặt slowCallDurationThreshold bằng timeout client (sẽ không bao giờ chạm vì request đã timeout trước). Đặt thấp hơn timeout một chút (ví dụ timeout 5s → slow threshold 2-3s) để breaker mở **trước khi** client timeout, giải phóng thread kịp thời. Luôn có minimumCalls (20-50) tránh mở oan lúc traffic thấp. Khi config Resilience4j, nhớ bật {{slidingWindowType=TIME_BASED}} và set {{slidingWindowSize}} bằng số giây, không phải số request.
+
+### Liên hệ phỏng vấn
+
+- **Hỏi:** Failure rate và slow-call rate khác nhau thế nào, khi nào dùng cái nào? **Trả lời ngắn:** Failure rate bắt exception/5xx; slow-call rate bắt latency > ngưỡng dù thành công (200 OK). Dùng **cả hai**: failure rate bảo vệ chống lỗi, slow-call rate bảo vệ chống chậm.
+- **Hỏi:** Bucket-based window khác timestamp-based ở đâu? **Trả lời ngắn:** Bucket gom counter theo giây (O(1) bộ nhớ cố định, O(1) ghi/đọc, ring buffer xoay vòng), timestamp lưu từng request (O(N) bộ nhớ, O(N) evict). Production dùng bucket.
+- **Hỏi:** Vì sao minimumCalls quan trọng với slow-call rate? **Trả lời ngắn:** Lúc traffic thấp, 1 gọi chậm = 100% slow rate → mở oan. minimumCalls (ví dụ 20-50) đảm bảo có đủ mẫu số trước khi kết luận.
+- **Hỏi:** Trong HALF_OPEN, probe được coi là thành công khi nào? **Trả lời ngắn:** Phải **vừa thành công VỪA nhanh** (duration <= slowCallDurationThreshold). Probe chậm coi như thất bại → mở mạch lại, tránh cho phép traffic khi dependency mới chỉ hồi phục một phần.
+- **Hỏi:** Ánh xạ sang Resilience4j config như thế nào? **Trả lời ngắn:** {{slidingWindowType=TIME_BASED}}, {{slidingWindowSize}} (giây), {{failureRateThreshold}}, {{slowCallRateThreshold}}, {{slowCallDurationThreshold}}, {{minimumNumberOfCalls}}, {{waitDurationInOpenState}}, {{permittedNumberOfCallsInHalfOpenState}}.
+`,
+  exercises: [
+    {
+      title: 'BucketCircuitBreaker: bucket ring buffer + failure rate + slow-call rate',
+      prompt: `Triển khai {{BucketCircuitBreaker}} với bucket-based sliding window, theo dõi failure rate VÀ slow-call rate.
+
+API cần triển khai:
+- {{BucketCircuitBreaker(Clock clock, int windowSeconds, double failureRateThreshold, double slowCallRateThreshold, long slowCallDurationThresholdMs, int minimumCalls, long waitDurationOpenMs, int permittedNumberOfCallsInHalfOpenState)}}
+  - Validate: mọi tham số > 0, threshold trong (0..1], clock != null; sai ném {{IllegalArgumentException}}.
+- {{boolean allowCall()}}: nếu OPEN và đã quá waitDurationOpenMs → chuyển HALF_OPEN, reset probe counter. OPEN trả false. HALF_OPEN chỉ cho tối đa permittedNumberOfCallsInHalfOpenState probe (mỗi lần allowCall tăng counter). CLOSED trả true.
+- {{void onResult(boolean success, long durationMs)}}: ghi kết quả vào bucket hiện tại.
+  - Xác định bucket index = (now/1000) % windowSeconds. Nếu bucket index khác lần ghi trước → reset bucket cũ (success=failure=slow=0).
+  - Tăng success hoặc failure. Nếu durationMs > slowCallDurationThresholdMs → tăng slow.
+  - Nếu CLOSED: tính tổng cửa sổ (cộng windowSeconds bucket). Nếu totalCalls >= minimumCalls VÀ (failureRate >= failureRateThreshold HOẶC slowRate >= slowCallRateThreshold) → OPEN, ghi openedAt = now.
+  - Nếu HALF_OPEN: tăng probe counter. Nếu success VÀ durationMs <= slowCallDurationThresholdMs → tăng successProbe. Đủ successProbe ≥ permittedNumberOfCallsInHalfOpenState → CLOSED, xoá toàn bộ bucket. Nếu failure HOẶC durationMs > slowCallDurationThresholdMs → OPEN ngay, openedAt = now.
+- {{State state()}}, {{int totalCallsInWindow()}}, {{double failureRate()}}, {{double slowCallRate()}}: hỗ trợ kiểm tra.
+
+{{Clock}} interface: {{long now()}} trả mili-giây. Test dùng {{AtomicLong}}.
+
+Lưu ý: bucket là mảng object {{Bucket}} (class static final với 4 field {{long success, failure, slow, second}}) kích thước {{windowSeconds}}. Khởi tạo tất cả bucket = new Bucket().`,
+      starter: `interface Clock { long now(); }
+
+final class BucketCircuitBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    static final class Bucket { long success, failure, slow, second = -1; }
+
     private final Clock clock;
-    private final long windowMs;
+    private final int windowSeconds;
     private final double failureRateThreshold;
-    private final int minCalls;
+    private final double slowCallRateThreshold;
+    private final long slowCallDurationThresholdMs;
+    private final int minimumCalls;
     private final long waitOpenMs;
+    private final int halfOpenMaxCalls;
+
+    private final Bucket[] buckets;
     private State state = State.CLOSED;
     private long openedAt = -1;
-    private int probesUsed = 0;
-    private final List<Long> times = new ArrayList<>();
-    private final List<Boolean> okList = new ArrayList<>();
+    private int halfOpenCalls = 0;
+    private int halfOpenSuccess = 0;
+    private int lastBucketIndex = -1;
 
-    boolean allowCall() {
-        long now = clock.now();
-        if (state == State.OPEN && now - openedAt >= waitOpenMs) {
-            state = State.HALF_OPEN;
-            probesUsed = 0;
-        }
-        if (state == State.OPEN) return false;              // fail fast
-        if (state == State.HALF_OPEN) {
-            if (probesUsed >= 1) return false;               // chỉ một probe mỗi lần nửa mở
-            probesUsed++;
-            return true;
-        }
-        return true;                                          // CLOSED
+    BucketCircuitBreaker(Clock clock, int windowSeconds, double failureRateThreshold,
+                         double slowCallRateThreshold, long slowCallDurationThresholdMs,
+                         int minimumCalls, long waitOpenMs, int halfOpenMaxCalls) {
+        this.clock = clock;
+        this.windowSeconds = windowSeconds;
+        this.failureRateThreshold = failureRateThreshold;
+        this.slowCallRateThreshold = slowCallRateThreshold;
+        this.slowCallDurationThresholdMs = slowCallDurationThresholdMs;
+        this.minimumCalls = minimumCalls;
+        this.waitOpenMs = waitOpenMs;
+        this.halfOpenMaxCalls = halfOpenMaxCalls;
+        this.buckets = new Bucket[windowSeconds];
+        for (int i = 0; i < windowSeconds; i++) buckets[i] = new Bucket();
     }
 
-    void onComplete(boolean ok, long durationMs) {
-        long now = clock.now();
-        long cutoff = now - windowMs;
-        while (!times.isEmpty() && times.get(0) < cutoff) {   // xoá lỗi cũ khỏi cửa sổ
-            times.remove(0);
-            okList.remove(0);
-        }
-        times.add(now);
-        okList.add(ok);
+    private int currentBucketIndex(long now) {
+        return (int) ((now / 1000) % windowSeconds);
+    }
 
-        if (state == State.HALF_OPEN) {
-            state = ok ? State.CLOSED : State.OPEN;          // probe thành công -> đóng, thất bại -> mở
-            probesUsed = 0;
-            times.clear();
-            okList.clear();
-            return;
+    private long currentSecond(long now) {
+        return now / 1000;
+    }
+
+    private void rotateBucketIfNeeded(long now) {
+        int idx = currentBucketIndex(now);
+        long sec = currentSecond(now);
+        if (idx != lastBucketIndex) {
+            buckets[idx].success = 0;
+            buckets[idx].failure = 0;
+            buckets[idx].slow = 0;
+            buckets[idx].second = sec;
+            lastBucketIndex = idx;
+        } else if (buckets[idx].second != sec) {
+            buckets[idx].success = 0;
+            buckets[idx].failure = 0;
+            buckets[idx].slow = 0;
+            buckets[idx].second = sec;
         }
-        if (state == State.CLOSED && times.size() >= minCalls) {
-            long failures = okList.stream().filter(b -> !b).count();
-            if ((double) failures / times.size() >= failureRateThreshold) {
-                state = State.OPEN;
-                openedAt = now;
+    }
+
+    private void aggregateWindow(long now, long[] out) {
+        long totalSuccess = 0, totalFailure = 0, totalSlow = 0;
+        long curSec = currentSecond(now);
+        for (int i = 0; i < windowSeconds; i++) {
+            Bucket b = buckets[i];
+            if (curSec - b.second < windowSeconds && b.second >= 0) {
+                totalSuccess += b.success;
+                totalFailure += b.failure;
+                totalSlow += b.slow;
             }
         }
+        out[0] = totalSuccess + totalFailure;
+        out[1] = totalFailure;
+        out[2] = totalSlow;
+    }
+
+    boolean allowCall() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void onResult(boolean success, long durationMs) {
+        throw new UnsupportedOperationException("TODO");
     }
 
     State state() { return state; }
-}
-~~~
 
-### Ví dụ thực tế
-Hệ thống đặt hàng gọi payment-service. Cao điểm trưa, payment-service tăng latency từ 200ms lên 5s. Order-service không có circuit breaker: 200 thread đều chờ payment, thread pool cạn, toàn bộ order-service ngừng phản hồi.
-
-Với circuit breaker: cửa sổ 10 giây, ngưỡng 50% lỗi, chờ 30 giây. Sau 6 lệnh gọi liên tiếp lỗi (tỷ lệ 100%), mạch mở. Các yêu cầu order mới nhận lỗi ngay (fail fast) trong 30 giây, không chờ 5s mỗi lần. Payment-service không bị dồn thêm tải, tự hồi phục. Sau 30 giây, mạch chuyển nửa mở, cho 1 lệnh thử; nếu thanh toán thành công, mạch đóng lại và traffic bình thường.
-
-### Liên hệ phỏng vấn
-Interviewer thường hỏi: sai lầm khi đặt circuit breaker ngoài retry hay trong retry? Vì sao timeout phải ngắn hơn tổng deadline? Sự khác biệt giữa failure rate và slow call rate? Tại sao cần bulkhead cùng với circuit breaker?`,
-  exercises: [
-    {
-      title: 'Circuit breaker: ba trạng thái và cửa sổ trượt theo thời gian',
-      prompt: `Làm lại class {{CircuitBreaker}} với ba trạng thái {{CLOSED}}, {{OPEN}}, {{HALF_OPEN}}.
-
-API cần triển khai:
-- {{CircuitBreaker(Clock clock, int windowSeconds, double failureRateThreshold, int minCalls, long waitDurationOpenMs)}}: cửa sổ {{windowSeconds}} giây, ngưỡng tỷ lệ thất bại {{failureRateThreshold}} (0..1), tối thiểu {{minCalls}} lệnh trong cửa sổ mới đánh giá, thời gian chờ {{waitDurationOpenMs}} mili-giây trước khi chuyển OPEN sang HALF_OPEN.
-- {{boolean allowCall()}}: trả về true nếu được gọi. Nếu OPEN và đã hết thời gian chờ, chuyển HALF_OPEN. Nếu OPEN trả false (fail fast). Nếu HALF_OPEN, chỉ cho đúng một lệnh gọi thử (probe) mỗi lần chuyển sang HALF_OPEN, sau đó trả false.
-- {{void onComplete(boolean ok, long durationMs)}}: ghi nhận kết quả. Xoá kết quả cũ hơn {{windowSeconds}} ra khỏi cửa sổ. Nếu HALF_OPEN: thành công -> CLOSED, thất bại -> OPEN. Nếu CLOSED và đủ {{minCalls}} lệnh: tính tỷ lệ thất bại, vượt ngưỡng -> OPEN.
-- {{State state()}}: trả về trạng thái hiện tại.
-
-Dùng đồng hồ giả {{Clock}} (tiến hành bằng now()) để kiểm thử xác định, không dùng System.currentTimeMillis.`,
-      starter: `final class CircuitBreaker {
-    enum State { CLOSED, OPEN, HALF_OPEN }
-    interface Clock { long now(); }
-
-    private final Clock clock;
-    private final long windowMs;
-    private final double failureRateThreshold;
-    private final int minCalls;
-    private final long waitOpenMs;
-
-    private State state = State.CLOSED;
-    private long openedAt = -1;
-    private int probesUsed = 0;
-    private final List<Long> times = new ArrayList<>();
-    private final List<Boolean> okList = new ArrayList<>();
-
-    CircuitBreaker(Clock clock, int windowSeconds, double failureRateThreshold, int minCalls, long waitOpenMs) {
-        this.clock = clock;
-        this.windowMs = windowSeconds * 1000L;
-        this.failureRateThreshold = failureRateThreshold;
-        this.minCalls = minCalls;
-        this.waitOpenMs = waitOpenMs;
-    }
-
-    boolean allowCall() {
-        throw new UnsupportedOperationException("TODO");
-    }
-
-    void onComplete(boolean ok, long durationMs) {
-        throw new UnsupportedOperationException("TODO");
-    }
-
-    State state() {
-        return state;
-    }
+    int totalCallsInWindow() { throw new UnsupportedOperationException("TODO"); }
+    double failureRate() { throw new UnsupportedOperationException("TODO"); }
+    double slowCallRate() { throw new UnsupportedOperationException("TODO"); }
 }`,
-      tests: `public class Main {
+      tests: `import java.util.concurrent.atomic.AtomicLong;
+
+public class Main {
     static int passed = 0, total = 0;
     static void check(String name, boolean ok, String detail) {
         total++;
         if (ok) { passed++; System.out.println("PASS " + name); }
         else System.out.println("FAIL " + name + ": " + detail);
     }
-    static class FakeClock implements CircuitBreaker.Clock {
-        long now;
-        FakeClock(long now) { this.now = now; }
-        public long now() { return now; }
-        void advance(long millis) { now += millis; }
-    }
+    static void eq(Object e, Object a) { if (!java.util.Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }
+    static void eq(double e, double a, double eps) { if (Math.abs(e - a) > eps) throw new AssertionError("expected "+e+" got "+a+" (eps="+eps+")"); }
+
     public static void main(String[] args) {
-        FakeClock clock = new FakeClock(0);
-        CircuitBreaker cb = new CircuitBreaker(clock, 10, 0.5, 3, 5000);
+        AtomicLong clock = new AtomicLong(0);
+        // window=10s, failureRate=0.5, slowRate=0.5, slowThreshold=2000ms, minCalls=4, waitOpen=5000, halfOpenMax=2
+        BucketCircuitBreaker cb = new BucketCircuitBreaker(clock::get, 10, 0.5, 0.5, 2000, 4, 5000, 2);
 
-        check("ban dau CLOSED va cho goi", cb.state() == CircuitBreaker.State.CLOSED && cb.allowCall(), "state=" + cb.state());
+        check("ban dau CLOSED", cb.state() == BucketCircuitBreaker.State.CLOSED && cb.allowCall(), "state=" + cb.state());
 
-        cb.onComplete(false, 100);
-        cb.onComplete(false, 100);
-        cb.onComplete(false, 100);
-        check("ba loi lien tiep 100% -> OPEN", cb.state() == CircuitBreaker.State.OPEN, "state=" + cb.state());
+        // 4 failures in same second -> failure rate 100% >= 50%, minCalls=4 met -> OPEN
+        cb.onResult(false, 100);
+        cb.onResult(false, 100);
+        cb.onResult(false, 100);
+        cb.onResult(false, 100);
+        check("4 loi lien tiep -> OPEN (failure rate)", cb.state() == BucketCircuitBreaker.State.OPEN, "state=" + cb.state());
+        check("OPEN fail fast", !cb.allowCall(), "allowCall=" + cb.allowCall());
 
-        check("OPEN fail fast khong cho goi", !cb.allowCall(), "allowCall=" + cb.allowCall());
+        // advance 4s, still OPEN
+        clock.addAndGet(4000);
+        check("con 4s van OPEN", cb.state() == BucketCircuitBreaker.State.OPEN && !cb.allowCall(), "state=" + cb.state());
 
-        clock.advance(4000);
-        check("con 4s van OPEN", cb.state() == CircuitBreaker.State.OPEN && !cb.allowCall(), "state=" + cb.state());
-
-        clock.advance(1000);
+        // advance 1s more -> 5s total, waitOpen passed -> HALF_OPEN
+        clock.addAndGet(1000);
         boolean allowed = cb.allowCall();
-        check("het waitDuration -> HALF_OPEN va cho mot probe", cb.state() == CircuitBreaker.State.HALF_OPEN && allowed, "state=" + cb.state() + " allowed=" + allowed);
+        check("het wait -> HALF_OPEN cho probe", cb.state() == BucketCircuitBreaker.State.HALF_OPEN && allowed, "state=" + cb.state() + " allowed=" + allowed);
 
-        cb.onComplete(true, 100);
-        check("HALF_OPEN thanh cong -> CLOSED", cb.state() == CircuitBreaker.State.CLOSED, "state=" + cb.state());
+        // HALF_OPEN: 2 successful fast probes -> CLOSED
+        cb.onResult(true, 500);
+        check("probe 1 thanh cong", cb.state() == BucketCircuitBreaker.State.HALF_OPEN, "state=" + cb.state());
+        cb.onResult(true, 500);
+        check("probe 2 thanh cong -> CLOSED", cb.state() == BucketCircuitBreaker.State.CLOSED, "state=" + cb.state());
 
-        clock = new FakeClock(0);
-        cb = new CircuitBreaker(clock, 10, 0.5, 3, 5000);
+        // Test slow-call rate triggers OPEN
+        clock.set(0);
+        cb = new BucketCircuitBreaker(clock::get, 10, 0.5, 0.5, 2000, 4, 5000, 2);
+        // 4 successful but SLOW calls (>2000ms) -> slow rate 100% >= 50%
+        cb.onResult(true, 2500);
+        cb.onResult(true, 2500);
+        cb.onResult(true, 2500);
+        cb.onResult(true, 2500);
+        check("4 goi thanh cong nhung cham -> OPEN (slow-call rate)", cb.state() == BucketCircuitBreaker.State.OPEN, "state=" + cb.state());
 
-        cb.onComplete(false, 100);
-        cb.onComplete(false, 100);
-        check("2 loi < minCalls 3 van CLOSED", cb.state() == CircuitBreaker.State.CLOSED, "state=" + cb.state());
+        // Test bucket rotation: old bucket expires
+        clock.set(0);
+        cb = new BucketCircuitBreaker(clock::get, 3, 0.5, 0.5, 2000, 2, 5000, 2);
+        cb.onResult(false, 100); // bucket 0: 1 failure
+        clock.addAndGet(4000);   // advance to second 4 -> bucket index 1 (4%3=1), bucket 0 expires
+        cb.onResult(false, 100); // bucket 1: 1 failure
+        // window=3s covers buckets at sec 4,3,2 -> only bucket 1 has data (1 failure), totalCalls=1 < minCalls=2
+        check("bucket cu het han, totalCalls < minCalls -> CLOSED", cb.state() == BucketCircuitBreaker.State.CLOSED, "state=" + cb.state() + " total=" + cb.totalCallsInWindow());
 
-        cb.onComplete(false, 100);
-        check("loi thu 3 -> OPEN", cb.state() == CircuitBreaker.State.OPEN, "state=" + cb.state());
-
-        clock.advance(6000);
-        cb.allowCall();
-        check("het wait -> HALF_OPEN lan 2", cb.state() == CircuitBreaker.State.HALF_OPEN, "state=" + cb.state());
-        cb.onComplete(false, 100);
-        check("HALF_OPEN loi -> OPEN lai", cb.state() == CircuitBreaker.State.OPEN, "state=" + cb.state());
-
-        clock.advance(6000);
-        cb.allowCall();
-        check("het wait -> HALF_OPEN lan 3", cb.state() == CircuitBreaker.State.HALF_OPEN, "state=" + cb.state());
-        cb.onComplete(true, 100);
-        check("HALF_OPEN thanh cong -> CLOSED", cb.state() == CircuitBreaker.State.CLOSED, "state=" + cb.state());
+        // Test helper methods
+        clock.set(0);
+        cb = new BucketCircuitBreaker(clock::get, 10, 0.5, 0.5, 2000, 4, 5000, 2);
+        cb.onResult(true, 100);
+        cb.onResult(false, 100);
+        cb.onResult(true, 2500); // slow
+        eq(3, cb.totalCallsInWindow());
+        eq(1.0/3, cb.failureRate(), 0.001);
+        eq(1.0/3, cb.slowCallRate(), 0.001);
 
         System.out.println("RESULT " + passed + "/" + total);
     }
 }`,
-      reference: `final class CircuitBreaker {
+      reference: `import java.util.concurrent.atomic.AtomicLong;
+
+interface Clock { long now(); }
+
+final class BucketCircuitBreaker {
     enum State { CLOSED, OPEN, HALF_OPEN }
-    interface Clock { long now(); }
+    static final class Bucket { long success, failure, slow; long second = -1; }
 
     private final Clock clock;
-    private final long windowMs;
+    private final int windowSeconds;
     private final double failureRateThreshold;
-    private final int minCalls;
+    private final double slowCallRateThreshold;
+    private final long slowCallDurationThresholdMs;
+    private final int minimumCalls;
     private final long waitOpenMs;
+    private final int halfOpenMaxCalls;
 
+    private final Bucket[] buckets;
     private State state = State.CLOSED;
     private long openedAt = -1;
-    private int probesUsed = 0;
-    private final List<Long> times = new ArrayList<>();
-    private final List<Boolean> okList = new ArrayList<>();
+    private int halfOpenCalls = 0;
+    private int halfOpenSuccess = 0;
+    private int lastBucketIndex = -1;
 
-    CircuitBreaker(Clock clock, int windowSeconds, double failureRateThreshold, int minCalls, long waitOpenMs) {
+    BucketCircuitBreaker(Clock clock, int windowSeconds, double failureRateThreshold,
+                         double slowCallRateThreshold, long slowCallDurationThresholdMs,
+                         int minimumCalls, long waitOpenMs, int halfOpenMaxCalls) {
+        if (clock == null) throw new IllegalArgumentException("clock");
+        if (windowSeconds <= 0) throw new IllegalArgumentException("windowSeconds");
+        if (failureRateThreshold <= 0 || failureRateThreshold > 1) throw new IllegalArgumentException("failureRateThreshold");
+        if (slowCallRateThreshold <= 0 || slowCallRateThreshold > 1) throw new IllegalArgumentException("slowCallRateThreshold");
+        if (slowCallDurationThresholdMs <= 0) throw new IllegalArgumentException("slowCallDurationThresholdMs");
+        if (minimumCalls <= 0) throw new IllegalArgumentException("minimumCalls");
+        if (waitOpenMs <= 0) throw new IllegalArgumentException("waitOpenMs");
+        if (halfOpenMaxCalls <= 0) throw new IllegalArgumentException("halfOpenMaxCalls");
+
         this.clock = clock;
-        this.windowMs = windowSeconds * 1000L;
+        this.windowSeconds = windowSeconds;
         this.failureRateThreshold = failureRateThreshold;
-        this.minCalls = minCalls;
+        this.slowCallRateThreshold = slowCallRateThreshold;
+        this.slowCallDurationThresholdMs = slowCallDurationThresholdMs;
+        this.minimumCalls = minimumCalls;
         this.waitOpenMs = waitOpenMs;
+        this.halfOpenMaxCalls = halfOpenMaxCalls;
+        this.buckets = new Bucket[windowSeconds];
+        for (int i = 0; i < windowSeconds; i++) buckets[i] = new Bucket();
+    }
+
+    private int currentBucketIndex(long now) {
+        return (int) ((now / 1000) % windowSeconds);
+    }
+
+    private long currentSecond(long now) {
+        return now / 1000;
+    }
+
+    private void rotateBucketIfNeeded(long now) {
+        int idx = currentBucketIndex(now);
+        long sec = currentSecond(now);
+        if (idx != lastBucketIndex) {
+            buckets[idx].success = 0;
+            buckets[idx].failure = 0;
+            buckets[idx].slow = 0;
+            buckets[idx].second = sec;
+            lastBucketIndex = idx;
+        } else if (buckets[idx].second != sec) {
+            // same index but new second (full cycle) - reset
+            buckets[idx].success = 0;
+            buckets[idx].failure = 0;
+            buckets[idx].slow = 0;
+            buckets[idx].second = sec;
+        }
+    }
+
+    private void aggregateWindow(long now, long[] out) {
+        long totalSuccess = 0, totalFailure = 0, totalSlow = 0;
+        long curSec = currentSecond(now);
+        for (int i = 0; i < windowSeconds; i++) {
+            Bucket b = buckets[i];
+            if (curSec - b.second < windowSeconds && b.second >= 0) {
+                totalSuccess += b.success;
+                totalFailure += b.failure;
+                totalSlow += b.slow;
+            }
+        }
+        out[0] = totalSuccess + totalFailure; // totalCalls
+        out[1] = totalFailure;
+        out[2] = totalSlow;
     }
 
     boolean allowCall() {
         long now = clock.now();
-        if (state == State.OPEN && now - openedAt >= waitOpenMs) {
-            state = State.HALF_OPEN;
-            probesUsed = 0;
+        if (state == State.OPEN) {
+            if (now - openedAt >= waitOpenMs) {
+                state = State.HALF_OPEN;
+                halfOpenCalls = 0;
+                halfOpenSuccess = 0;
+            } else {
+                return false;
+            }
         }
-        if (state == State.OPEN) return false;
         if (state == State.HALF_OPEN) {
-            if (probesUsed >= 1) return false;
-            probesUsed++;
+            if (halfOpenCalls >= halfOpenMaxCalls) return false;
+            halfOpenCalls++;
             return true;
         }
-        return true;
+        return true; // CLOSED
     }
 
-    void onComplete(boolean ok, long durationMs) {
+    void onResult(boolean success, long durationMs) {
         long now = clock.now();
-        long cutoff = now - windowMs;
-        while (!times.isEmpty() && times.get(0) < cutoff) {
-            times.remove(0);
-            okList.remove(0);
-        }
-        times.add(now);
-        okList.add(ok);
+        rotateBucketIfNeeded(now);
+        int idx = currentBucketIndex(now);
+        Bucket b = buckets[idx];
+        if (success) b.success++; else b.failure++;
+        if (durationMs > slowCallDurationThresholdMs) b.slow++;
 
         if (state == State.HALF_OPEN) {
-            state = ok ? State.CLOSED : State.OPEN;
-            if (!ok) openedAt = now;
-            probesUsed = 0;
-            times.clear();
-            okList.clear();
-            return;
-        }
-        if (state == State.CLOSED && times.size() >= minCalls) {
-            long failures = okList.stream().filter(b -> !b).count();
-            if ((double) failures / times.size() >= failureRateThreshold) {
+            boolean fastSuccess = success && durationMs <= slowCallDurationThresholdMs;
+            if (fastSuccess) {
+                halfOpenSuccess++;
+                if (halfOpenSuccess >= halfOpenMaxCalls) {
+                    state = State.CLOSED;
+                    halfOpenCalls = 0;
+                    halfOpenSuccess = 0;
+                    for (Bucket bucket : buckets) { bucket.success = bucket.failure = bucket.slow = 0; }
+                }
+            } else {
                 state = State.OPEN;
                 openedAt = now;
+                halfOpenCalls = 0;
+                halfOpenSuccess = 0;
+            }
+            return;
+        }
+
+        if (state == State.CLOSED) {
+            long[] agg = new long[3];
+            aggregateWindow(now, agg);
+            long totalCalls = agg[0];
+            long totalFailures = agg[1];
+            long totalSlow = agg[2];
+            if (totalCalls >= minimumCalls) {
+                double fRate = (double) totalFailures / totalCalls;
+                double sRate = (double) totalSlow / totalCalls;
+                if (fRate >= failureRateThreshold || sRate >= slowCallRateThreshold) {
+                    state = State.OPEN;
+                    openedAt = now;
+                }
             }
         }
     }
 
     State state() { return state; }
+
+    int totalCallsInWindow() {
+        long[] agg = new long[3];
+        aggregateWindow(clock.now(), agg);
+        return (int) agg[0];
+    }
+
+    double failureRate() {
+        long[] agg = new long[3];
+        aggregateWindow(clock.now(), agg);
+        long total = agg[0];
+        return total == 0 ? 0 : (double) agg[1] / total;
+    }
+
+    double slowCallRate() {
+        long[] agg = new long[3];
+        aggregateWindow(clock.now(), agg);
+        long total = agg[0];
+        return total == 0 ? 0 : (double) agg[2] / total;
+    }
 }`,
       hints: [
-        'allowCall: khi OPEN đã quá waitOpenMs, chuyển HALF_OPEN trước, rồi mới quyết định cho gọi hay không.',
-        'HALF_OPEN chỉ cho đúng một probe mỗi lần; probe thành công đóng mạch, thất bại mở lại.',
-        'onComplete xoá kết quả cũ hơn windowMs khỏi danh sách trước khi tính tỷ lệ thất bại.',
+        'Bucket ring buffer: mảng Bucket[windowSeconds], index = (now/1000) % windowSeconds. Khi index thay đổi, reset bucket mới về 0.',
+        'allowCall: OPEN kiểm tra waitOpenMs trước khi chuyển HALF_OPEN; HALF_OPEN giới hạn halfOpenCalls.',
+        'onResult: CLOSED tính tổng cửa sổ (duyệt toàn bộ buckets), so failureRate VÀ slowCallRate với ngưỡng. HALF_OPEN: probe nhanh thành công đủ số -> CLOSED (xoá buckets); probe chậm hoặc thất bại -> OPEN.',
+        'minimumCalls áp dụng cho cả failure rate và slow-call rate. Helper methods aggregateWindow dùng chung cho state() và getters.',
       ],
-      explain: `Circuit breaker mô phỏng đúng thành phần chính của Resilience4j. Ba trạng thái CLOSED, OPEN, HALF_OPEN tương ứng trạng thái được Resilience4j theo dõi qua metric {{circuitbreaker.state}}.
+      explain: `Bucket-based sliding window là cách Resilience4j (TIME_BASED) và Hystrix thực thi: cửa sổ chia thành N bucket giây, mỗi bucket gom 3 counter. Ưu điểm: bộ nhớ O(N), ghi/đọc O(1), không allocation per-request. slowCallDurationThreshold bắt downstream "sống nhưng chậm" (GC pause, thread pool cạn, lock contention) — trường hợp failure rate = 0% nhưng user vẫn bị timeout.
 
-Cửa sổ trượt theo thời gian khác với cửa sổ dựa trên số lượng (count-based sliding window): ở đây ta gán nhãn mốc thời gian cho mỗi lệnh và xoá những lệnh cũ hơn {{windowSeconds}}, nên tỷ lệ thất bại phản ánh tình trạng gần đây thay vì tích lũy mãi. Đồng hồ giả {{Clock}} cho phép kiểm thử theo ý ta: đẩy giờ để mở mạch, chờ waitDuration, nửa mở, probe — mọi thứ xác định, không cần chờ thực tế.
+Khi HALF_OPEN, probe phải **vừa thành công VỪA nhanh** (duration <= slowCallDurationThreshold) mới đếm là success; probe chậm coi như thất bại và mở mạch lại. Điều này ngăn downstream vừa hồi phục xong lại bị dội bằng probe chậm.
 
-Lưu ý quan trọng: {{minCalls}} tránh mở mạch quá sớm khi chỉ có 1–2 lệnh gọi; nếu không, một lệnh gọi lỗi đầu tiên là đủ để mở mạch (tỷ lệ 100%). Trong production, kết hợp circuit breaker với {{bulkhead}} (cô ile tài nguyên theo downstream) và {{fallback}} (trả dữ liệu thay thế) để degrade có kiểm soát. Retry đặt ngoài circuit breaker và phải bỏ qua exception CallNotPermittedException khi breaker OPEN, nếu không retry sẽ dội thêm tải vào dịch vụ đang yếu.`,
+Ánh xạ Resilience4j: {{slidingWindowType=TIME_BASED}}, {{slidingWindowSize}} (giây), {{failureRateThreshold}}, {{slowCallRateThreshold}}, {{slowCallDurationThreshold}}, {{minimumNumberOfCalls}}, {{waitDurationInOpenState}}, {{permittedNumberOfCallsInHalfOpenState}}.
+
+Lỗi thường gặp: quên reset bucket khi xoay vòng (dữ liệu cũ lẫn mới), không xoá buckets khi về CLOSED, minimumCalls quá thấp, slowCallDurationThreshold đặt bằng hoặc lớn hơn client timeout (không bao giờ chạm).`,
     },
   ],
   check: [
-    { q: 'Circuit breaker ở trạng thái OPEN, còn thời gian chờ chưa hết, gọi tiếp nhận gì?', options: ['Gọi xuống downstream như bình thường', 'Từ chối ngay (fail fast), không gọi downstream', 'Chờ đến khi hết thời gian chờ rồi mới gọi', 'Trả 503 và tự động retry'], answer: 1, explain: `OPEN nghĩa là fail fast: mọi gọi bị từ chối ngay để giảm tải cho downstream và tránh gọi thành suy kiệt. Chỉ sau khi hết waitDuration mới chuyển HALF_OPEN để thử lại. (A) sai vì OPEN không gọi. (C) sai vì không chờ, trả ngay. (D) sai vì OPEN không tự retry.` },
-    { q: 'Cửa sổ trượt theo thời gian khác so với đếm lỗi liên tiếp ở điểm nào?', options: ['Lỗi cũ hết hạn sau windowSeconds, chỉ tính lỗi gần đây', 'Chỉ tính số lần gọi thành công', 'Không bao giờ mở mạch', 'Yêu cầu tối thiểu 100 lệnh mới đánh giá'], answer: 0, explain: `Cửa sổ trượt theo thời gian gán nhãn mốc cho mỗi kết quả và xoá các kết quả cũ hơn windowSeconds, nên lỗi cũ không còn counted. Đếm liên tiếp (consecutive errors) không dùng thời gian, chỉ đếm số lỗi liên tiếp. (B) sai vì tính cả thất bại. (C) sai vì vẫn mở mạch khi vượt ngưỡng. (D) sai vì minClaims có thể ít hơn 100.` },
-    { q: 'Trạng thái HALF_OPEN có mục đích gì?', options: ['Chấp nhận mọi gọi mà không kiểm tra lỗi', 'Cho một vài lệnh gọi thử; thành công đóng mạch, thất bại mở lại', 'Giữ mãi mở mà không bao giờ đóng', 'Chuyển trực tiếp từ OPEN sang CLOSED không thử'], answer: 1, explain: `HALF_OPEN là thời gian thử điểm: downstream có thể đã hồi phục, cho một vài lệnh gọi thử (probe). Thành công → đóng mạch (CLOSED), thất bại → mở lại (OPEN) và chờ tiếp. Đây là cách an toàn để phục hồi mà không dội tải toàn bộ ngay lập tức.` },
-    { q: 'Vì sao cần minClaims (số lệnh tối thiểu) trước khi đánh giá tỷ lệ thất bại?', options: ['Để tránh mở mạch khi chỉ có 1–2 lệnh gọi và một trong số đó lỗi', 'Để tăng tốc độ mở mạch', 'Để không bao giờ mở mạch', 'Để chỉ đánh giá khi có ít nhất 100 lệnh'], answer: 0, explain: `Nếu không có minClaims, một lệnh gọi lỗi đầu tiên đã làm tỷ lệ thất bại 100% → mở mạch ngay, gây fail fast không cần thiết. minCalls đảm bảo có đủ mẫu số trước khi kết luận downstream yếu. (B) và (C) ngược hoàn toàn. (D) không bắt buột 100.` }
+    { q: 'Bucket-based sliding window khác timestamp-based ở điểm chính nào?', options: ['Bucket lưu timestamp từng request', 'Bucket gom counter theo giây (O(1) bộ nhớ cố định), timestamp lưu từng request (O(N))', 'Bucket không hỗ trợ slow-call rate', 'Bucket chỉ dùng cho count-based window'], answer: 1, explain: `Đúng (B): bucket-based dùng mảng cố định N bucket giây, mỗi bucket gom success/failure/slow counter → bộ nhớ O(windowSeconds), ghi/đọc O(1). Timestamp-based lưu ArrayList từng request → bộ nhớ O(requests), evict O(N). (A) ngược. (C) sai, bucket hỗ trợ tốt slow-call. (D) sai, bucket dùng cho time-based.` },
+    { q: 'Slow-call rate theo dõi điều gì mà failure rate không bắt được?', options: ['Exception 5xx', 'Gọi thành công nhưng latency vượt ngưỡng (ví dụ GC pause, thread pool cạn)', 'Connection timeout', 'HTTP 4xx'], answer: 1, explain: `Đúng (B): slow-call rate bắt các request trả về 200 OK nhưng mất quá nhiều thời gian (> threshold). Đây là dấu hiệu downstream suy yếu (GC, lock, pool cạn) mà failure rate = 0% không phát hiện. (A, C, D) là lỗi → thuộc failure rate.` },
+    { q: 'Trong HALF_OPEN, probe được coi là thành công khi nào?', options: ['Chỉ cần thành công (200 OK)', 'Thành công VÀ duration <= slowCallDurationThreshold', 'Chỉ cần duration <= slowCallDurationThreshold', 'Luôn thành công'], answer: 1, explain: `Đúng (B): probe phải vừa thành công VỪA nhanh. Nếu probe thành công nhưng chậm (> threshold) thì downstream vẫn chưa khỏe hẳn → coi như thất bại, mở mạch lại. Điều này tránh cho phép traffic toàn bộ khi dependency mới chỉ "hồi phục một phần".` },
+    { q: 'Vì sao minimumCalls quan trọng khi bật slow-call rate?', options: ['Giảm bộ nhớ bucket', 'Tránh mở mạch oan khi traffic thấp (1 gọi chậm = 100% slow rate)', 'Tăng tốc độ mở mạch', 'Không liên quan'], answer: 1, explain: `Đúng (B): lúc traffic thưa, một vài gọi chậm có thể làm slow rate 100% → mở mạch sai. minimumCalls (ví dụ 20-50) đảm bảo có đủ mẫu số trước khi kết luận. (A) sai vì minimumCalls không ảnh hưởng bộ nhớ bucket. (C) ngược.` }
   ],
-  related: ['microservices-060', 'microservices-061'],
-  tags: ['circuit breaker', 'resilience', 'fail-fast', 'half-open', 'sliding-window']
+  related: ['microservices-025', 'microservices-027', 'microservices-060', 'microservices-061'],
+  tags: ['circuit breaker', 'bucket', 'sliding-window', 'slow-call', 'failure-rate', 'resilience4j', 'hystrix']
 },
 {
   id: 'lesson-microservices-034',

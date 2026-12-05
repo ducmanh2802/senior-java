@@ -3571,7 +3571,7 @@ window.DATA_INDEX = {
     {"id":"lesson-microservices-030","track":"microservices","order":30,"title":"Idempotency key nâng cao: TTL phantom, fingerprint và lock phân tán","level":"senior","minutes":30},
     {"id":"lesson-microservices-031","track":"microservices","order":31,"title":"Circuit breaker cửa sổ trượt theo thời gian: chia bucket giây, tỉ lệ lỗi trôi theo hiện tại","level":"senior","minutes":35},
     {"id":"lesson-microservices-032","track":"microservices","order":32,"title":"Idempotency key cho API thanh toán: lưu cả kết quả từ chối, replay đúng phản hồi cũ","level":"senior","minutes":35},
-    {"id":"lesson-microservices-033","track":"microservices","order":33,"title":"Circuit breaker từ bên trong: 3 trạng thái, cửa sổ trượt theo thời gian, đồng hồ giả","level":"senior","minutes":30},
+    {"id":"lesson-microservices-033","track":"microservices","order":33,"title":"Circuit breaker: bucket-based sliding window & slow-call rate","level":"senior","minutes":35},
     {"id":"lesson-microservices-034","track":"microservices","order":34,"title":"Idempotency key thanh toán: TTL, PENDING hết hạn, và DONE vĩnh viễn","level":"senior","minutes":30},
     {"id":"lesson-microservices-035","track":"microservices","order":35,"title":"Circuit breaker trong production: retry storm, fallback và bulkhead","level":"senior","minutes":30},
     {"id":"lesson-microservices-036","track":"microservices","order":36,"title":"Idempotency key lưu trữ bền vững: DB unique constraint, TTL và scope","level":"senior","minutes":30},
