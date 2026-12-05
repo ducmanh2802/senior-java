@@ -65,7 +65,7 @@ Traffic tăng 10 lần:
 - **Tự viết YAML deployment riêng cho từng service trên EKS.** Triệu chứng: sau vài tháng mỗi service một kiểu, cấu hình lệch nhau, khó nâng cấp. Cách tránh: dùng Helm/Kustomize với template chung và policy-as-code.
 - **Chọn EKS vì "công ty lớn đều dùng".** Triệu chứng: đội 5 người dành nửa thời gian nâng cấp cluster, sửa add-on, ingress. Cách tránh: chỉ chọn EKS khi có người trực platform và có nhu cầu thật (nhiều team, CRD/operator, service mesh).
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Tôi chọn nơi chạy dựa trên hai câu hỏi: ai sẽ vận hành hạ tầng, và workload trông như thế nào. EC2 cho toàn quyền OS nhưng tôi phải tự vá và trực máy; ECS Fargate cho tôi chạy container mà không có server để quản; EKS là Kubernetes managed, mạnh khi công ty đã có platform K8s; còn Lambda chạy theo event, scale trong vài giây và trả tiền theo request. Trade-off chính là Lambda rẻ khi tải thấp, thất thường nhưng có cold start, giới hạn 15 phút và khó quản connection pool; EKS linh hoạt nhất nhưng chi phí con người cao. Với API Spring Boot chạy 24/7, mặc định của tôi là ECS Fargate sau ALB; Lambda tôi dùng cho webhook, xử lý file, cron nhỏ, và luôn đo Init Duration trước khi quyết định."
 
 ### Ví dụ đời thực
@@ -163,7 +163,7 @@ Lambda cấp CPU theo memory (ví dụ 1.769 MB tương đương 1 vCPU). Tăng 
 - **Sinh UUID/seed/token trong init.** Triệu chứng: nhiều môi trường sinh ra cùng giá trị, gây trùng khoá hoặc lỗ hổng bảo mật. Cách tránh: sinh trong handler hoặc {{afterRestore}}, dùng {{SecureRandom}}.
 - **Đặt 512 MB cho Spring Boot.** Triệu chứng: init 8–10 giây, handler chậm, timeout lẻ tẻ. Cách tránh: thử 1024–2048 MB bằng Lambda Power Tuning; thường chi phí không tăng vì thời gian chạy giảm tương ứng.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Cold start của Java trên Lambda gồm ba phần: tạo môi trường, khởi động JVM và chạy code khởi tạo như Spring context, trong đó phần khởi tạo thường tốn nhất. Tôi có ba công cụ. SnapStart chụp snapshot sau khi init lúc publish version, cold start chỉ còn là restore, thường dưới một giây, đổi lại phải xử lý connection và giá trị ngẫu nhiên sau restore bằng hook CRaC. GraalVM native biên dịch AOT nên khởi động cực nhanh và ít memory, nhưng build lâu, phải khai báo reflection và mất JIT. Tăng memory thì có thêm CPU, init nhanh hơn và nhiều khi còn rẻ hơn. Thực tế tôi đo Init Duration trước, bật SnapStart và chỉnh memory đầu tiên vì rẻ nhất; chỉ chọn native cho function nhỏ, ít dependency."
 
 ### Ví dụ đời thực
@@ -252,7 +252,7 @@ Thực tế 95% kiểm soát nên nằm ở Security Group. Đừng mở {{0.0.0
 - **Tắt DNS của VPC.** Triệu chứng: interface endpoint có private DNS nhưng SDK vẫn đi ra Internet hoặc không resolve được. Cách tránh: bật cả {{enableDnsSupport}} và {{enableDnsHostnames}}.
 - **CIDR chồng lấn.** Triệu chứng: không peering/Transit Gateway được với VPC khác hoặc on-prem, phải re-IP cả hệ. Cách tránh: quy hoạch dải /16 không trùng cho từng VPC ngay từ đầu.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "VPC là mạng riêng của tôi trên AWS. Tôi chia mỗi AZ một public subnet cho ALB và NAT, các private subnet cho app và database; private subnet đi ra Internet qua NAT Gateway của chính AZ đó để không có điểm chết chung và không tốn phí cross-AZ. Kiểm soát truy cập tôi dồn vào Security Group vì nó stateful và tham chiếu được SG khác, ví dụ chỉ SG của app mới vào được cổng 5432 của SG database; NACL stateless nên tôi chỉ dùng để chặn dải IP thô. Để giảm phí NAT và không phụ thuộc Internet, tôi luôn có gateway endpoint cho S3, DynamoDB và interface endpoint cho ECR, Secrets Manager, CloudWatch Logs. Kinh nghiệm của tôi là đa số sự cố 'không gọi được S3' nằm ở route table hoặc thiếu endpoint, nên tôi bật VPC Flow Logs ngay từ đầu."
 
 ### Ví dụ đời thực
@@ -348,7 +348,7 @@ CHO PHÉP
 - **Dùng root account cho CI/CD.** Triệu chứng: một lần lộ key là mất toàn quyền account, thảm hoạ. Cách tránh: bật MFA cho root, không tạo access key cho root; CI/CD dùng role assume qua OIDC (ví dụ GitHub Actions).
 - **Role quá rộng kết hợp lỗ hổng SSRF.** Triệu chứng: kẻ tấn công lợi dụng SSRF lấy credential rồi đọc toàn bộ S3; trên EC2, IMDSv1 đặc biệt dễ bị lợi dụng. Cách tránh: giới hạn cả quyền lẫn đường mạng (VPC endpoint, condition), bật **IMDSv2 required**.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "IAM user là danh tính lâu dài với access key cố định, còn IAM role là danh tính được assume, STS trả về credential tạm có session token và tự hết hạn. Ứng dụng của tôi luôn dùng role: task role trên ECS, IRSA hoặc Pod Identity trên EKS, execution role trên Lambda; AWS SDK tự lấy và làm mới credential qua provider chain nên code không chứa key nào. Khi đánh giá quyền, explicit Deny luôn thắng, sau đó mới tới Allow, còn lại bị từ chối ngầm. Để least privilege, tôi tách role theo service và môi trường, giới hạn ARN cụ thể, thêm condition như VPC endpoint, và dùng IAM Access Analyzer sinh policy từ CloudTrail. Câu tôi luôn hỏi khi review là: nếu service này bị chiếm, kẻ tấn công chạm được gì."
 
 ### Ví dụ đời thực
@@ -431,7 +431,7 @@ RDS Multi-AZ             Aurora                          DynamoDB
 - **Trỏ báo cáo vào standby Multi-AZ.** Triệu chứng: không kết nối được vì standby (DB instance) không nhận connection. Cách tránh: Multi-AZ là để HA, không để scale đọc; report trỏ vào read replica hoặc reader endpoint.
 - **Quên connection pool khi scale.** Triệu chứng: mỗi app instance mở quá nhiều connection, cạn {{max_connections}}, lỗi "too many connections" khi autoscale. Cách tránh: HikariCP với pool nhỏ, thêm PgBouncer/RDS Proxy nếu số client lớn hoặc dùng Lambda.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "RDS là PostgreSQL hoặc MySQL quen thuộc được AWS quản lý: tôi chọn instance, Multi-AZ cho HA và read replica để scale đọc. Aurora tương thích PostgreSQL/MySQL nhưng tách compute khỏi storage: dữ liệu có 6 bản trên 3 AZ, ghi theo quorum 4/6, tối đa 15 reader dùng chung storage nên failover nhanh và replica lag thấp. DynamoDB là key-value: truy cập theo partition key thì vài mili giây ở mọi quy mô, nhưng không join, không query linh hoạt, mọi access pattern phải biết trước. Trade-off là linh hoạt truy vấn so với khả năng scale dự đoán được. Với hệ mới có dữ liệu quan hệ, mặc định của tôi là Aurora PostgreSQL; tôi chỉ chọn DynamoDB khi liệt kê được rõ các truy vấn chính, ví dụ session, giỏ hàng, trạng thái event."
 
 ### Ví dụ đời thực
@@ -517,7 +517,7 @@ QueryRequest req = QueryRequest.builder()
 - **Đọc GSI ngay sau khi ghi.** Triệu chứng: vừa tạo đơn xong gọi API danh sách lại không thấy đơn mới. Cách tránh: GSI chỉ hỗ trợ eventually consistent; luồng đọc-sau-ghi đọc từ bảng gốc bằng key (có thể dùng ConsistentRead).
 - **Thiết kế sai kích thước.** Triệu chứng: item vượt 400 KB hoặc transaction vượt 100 item/4 MB, phải viết lại mô hình. Cách tránh: tách dữ liệu lớn sang S3, chỉ lưu key; chia item theo nhiều sort key.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "DynamoDB băm partition key để quyết định item nằm ở partition vật lý nào, mỗi partition có trần khoảng 3.000 RCU và 1.000 WCU. Nếu key phân bố đều như userId thì tải trải đều; nếu key ít giá trị như status hay ngày thì một partition bị nóng và throttle dù bảng còn capacity. Sort key cho phép query theo khoảng trong cùng partition, rất hợp cho kiểu 'đơn hàng của user theo thời gian'. GSI là bảng phụ với key khác, cập nhật bất đồng bộ, có capacity riêng và cũng có thể bị hot partition, thậm chí throttle ngược bảng gốc. Khi buộc phải dùng key lệch, tôi thêm shard suffix và đọc scatter-gather. Kinh nghiệm của tôi là bắt đầu thiết kế bằng danh sách access pattern kèm tần suất, chứ không bằng ERD."
 
 ### Ví dụ đời thực
@@ -1156,7 +1156,7 @@ Với Spring Boot có thể dùng {{spring-cloud-aws-secrets-manager-config}} ho
 - **Cấp quyền {{secretsmanager:*}} hoặc dùng chung KMS key cho mọi môi trường.** Triệu chứng: một service bị chiếm là lộ toàn bộ secret; khó cô lập dev và prod. Cách tránh: quyền {{GetSecretValue}} theo ARN cụ thể, key và key policy riêng theo môi trường.
 - **Gọi Parameter Store mỗi request.** Triệu chứng: bị throttle ở traffic cao vì GetParameter mặc định chỉ khoảng 40 TPS (bật higher throughput thì có phí). Cách tránh: đọc lúc khởi động và cache có TTL.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Parameter Store hợp cho cấu hình và secret đơn giản, rẻ, có SecureString mã hoá bằng KMS; Secrets Manager dành cho secret có vòng đời: xoay vòng tự động, tích hợp sẵn RDS, có staging label AWSCURRENT và AWSPREVIOUS, replication sang region khác. Bên dưới, KMS dùng envelope encryption: KMS key không bao giờ rời KMS, nó chỉ mã hoá một data key nhỏ; dữ liệu lớn được mã hoá cục bộ bằng data key đó, nên nhanh và không vướng giới hạn 4 KB của KMS. Ứng dụng Java của tôi lấy secret bằng IAM role lúc khởi động, cache trong bộ nhớ có TTL chứ không gọi mỗi request, và khi gặp lỗi xác thực thì nạp lại. Bài học của tôi là rotation chỉ an toàn khi ứng dụng đã được thiết kế để nhận secret mới mà không cần restart."
 
 
@@ -1248,7 +1248,7 @@ Ví dụ hoá đơn 20.000 USD/tháng (minh hoạ):
 - **Xoá NAT để tiết kiệm.** Triệu chứng: private subnet mất egress, người ta mở public subnet cho app, bảo mật giảm. Cách tránh: giữ NAT, giảm traffic qua NAT bằng VPC endpoint.
 - **Quên môi trường dev/staging.** Triệu chứng: instance lớn chạy 24/7 cho môi trường chỉ dùng giờ hành chính. Cách tránh: scheduled scaling về 0 ngoài giờ, instance nhỏ hơn prod.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Chi phí AWS của hệ Java thường dồn vào compute, database, data transfer và log. Tôi bắt đầu bằng đo lường: tag bắt buộc, Cost Explorer theo team, budget có cảnh báo. Sau đó làm theo thứ tự: rightsizing theo p95 chứ không theo trung bình, rồi mới mua Savings Plans cho phần nền ổn định, Spot cho worker chịu được gián đoạn, Graviton cho service Java vì gần như không phải sửa code. Khoản hay bị bỏ quên là data transfer: kéo image qua NAT, traffic cross-AZ, Internet egress; tôi xử lý bằng VPC endpoint và CloudFront. Trade-off cần nhớ là cắt quá tay có thể làm tổng tiền tăng vì autoscale bù lại. Kinh nghiệm của tôi là một buổi review một giờ mỗi tháng, nhìn top 5 dòng tăng chi phí, hiệu quả hơn mọi công cụ đắt tiền."
 
 
@@ -1345,7 +1345,7 @@ Chọn CloudFormation khi đội thuần AWS và muốn ít công cụ. Chọn C
 - **Blue/green nhưng migration DB không tương thích ngược.** Triệu chứng: rollback app không cứu được vì schema đã đổi. Cách tránh: migration theo expand/contract, tách deploy schema và deploy app.
 - **Deploy cùng lúc hạ tầng và app phụ thuộc nhau.** Triệu chứng: app mới chạy trước khi queue/secret nó cần tồn tại. Cách tránh: tách pipeline hạ tầng và app, hạ tầng đi trước.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "CloudFormation là IaC gốc của AWS, state do AWS quản; CDK cho tôi viết hạ tầng bằng Java hoặc TypeScript rồi sinh ra CloudFormation; Terraform đa cloud, hệ sinh thái provider lớn nhưng tôi phải tự quản state trên S3 có khoá. Tôi chọn theo bối cảnh: thuần AWS và đội mạnh code thì CDK, đa cloud hoặc công ty đã chuẩn hoá thì Terraform. Dù chọn gì, nguyên tắc vẫn vậy: mọi thứ trong code, state tách theo môi trường và tầng để giảm blast radius, plan được review như code. CI/CD tôi tách pipeline hạ tầng và pipeline ứng dụng; image build một lần, tag theo commit SHA, đi qua dev, staging, rồi prod có approval với canary và rollback tự động theo alarm. Bẫy lớn nhất tôi gặp là migration DB không tương thích ngược, nên luôn dùng expand/contract."
 
 
@@ -1430,7 +1430,7 @@ Kết quả đo được: 7 HRI -> 2 HRI sau 3 tháng
 - **Đánh giá toàn công ty thay vì từng workload, và không có owner.** Triệu chứng: kết luận chung chung, risk được ghi rồi nằm đó. Cách tránh: một workload mỗi buổi, mỗi risk một owner.
 - **Bỏ qua con người.** Triệu chứng: kiến trúc tối ưu lý thuyết nhưng đội nhỏ không đủ người trực. Cách tránh: framework giả định đội đủ năng lực; với đội nhỏ, chọn managed service đơn giản hơn.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Well-Architected có sáu trụ cột: Operational Excellence, Security, Reliability, Performance Efficiency, Cost Optimization và Sustainability. Tôi không dùng nó như lý thuyết mà như quy trình review: chọn một workload cụ thể, hỏi từng trụ cột bằng câu hỏi đòi bằng chứng, ví dụ đã diễn tập mất một AZ chưa, ai có quyền deploy prod, metric nào phát hiện sự cố trong năm phút. Mỗi rủi ro được ghi mức độ, owner, đưa vào backlog và review lại sau một đến ba tháng, lưu milestone trong Well-Architected Tool để thấy tiến bộ. Trade-off là các trụ cột kéo nhau, ví dụ tăng reliability thì tăng chi phí, nên tôi trình bày với business bằng rủi ro và tiền. Một buổi review thành công với tôi là có quyết định cụ thể, không phải một tài liệu dài."
 
 
@@ -1532,7 +1532,7 @@ WebSocket là một loại API thứ ba, không thuộc bảng này. Chọn HTTP
 - **Log API Gateway và Lambda tách rời.** Triệu chứng: không nối được request lỗi ở hai bên. Cách tránh: bật access log có requestId, truyền requestId vào log của Lambda.
 - **Cho file đi xuyên Lambda.** Triệu chứng: lỗi payload quá lớn vì base64 làm file phình 33% và vượt 6 MB. Cách tránh: S3 presigned URL.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Với API Gateway cộng Lambda tôi thiết kế quanh ba giới hạn. Timeout tích hợp khoảng 29 giây: vượt thì client nhận 504 nhưng Lambda vẫn chạy, nên API có side effect phải có idempotency key, và việc dài thì trả 202 kèm jobId rồi xử lý qua SQS hoặc Step Functions. Payload thực tế 6 MB vì giới hạn invoke đồng bộ của Lambda, nên file đi qua presigned URL S3. Concurrency: mỗi environment chỉ xử lý một request, nghìn request đồng thời là nghìn connection tới database, nên cần RDS Proxy và pool size một. Về loại API, HTTP API rẻ và đơn giản với JWT authorizer; REST API khi cần WAF, usage plan, cache hoặc private endpoint. Tôi không dùng Lambda khi request thường xuyên dài, traffic nền cao đều, hoặc Spring Boot nặng không tối ưu được cold start."
 
 
@@ -1646,7 +1646,7 @@ Ngoài đoạn trên còn cần: scheduler quét saga treo, timeout từng bư�
 - **Tin rằng retry của Step Functions làm bước idempotent.** Triệu chứng: core banking mở hai tài khoản cho một hồ sơ. Cách tránh: Lambda/API đích vẫn phải chống trùng; đặt tên execution theo mã hồ sơ để tránh khởi động trùng quy trình.
 - **Nhét logic nghiệp vụ vào ASL.** Triệu chứng: Choice lồng nhau phức tạp, khó test, khó đọc. Cách tránh: ASL chỉ là khung điều phối, logic để trong code.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Với quy trình mở tài khoản tôi nghiêng về Step Functions Standard. Nó là orchestrator managed: mỗi bước có trạng thái, retry với backoff và catch khai báo sẵn, bước duyệt tay dùng task token nên có thể chờ nhiều ngày mà không tốn compute, và execution history cho kiểm toán biết ai duyệt, lúc nào, input là gì. Nếu tự viết saga trong Java, tôi phải tự lưu trạng thái sau từng bước, tự viết scheduler quét saga treo, timeout, compensation và màn hình tra cứu. Đổi lại Step Functions khoá vào AWS, payload mỗi bước tối đa 256 KB nên tài liệu lớn phải để trên S3, và history chỉ giữ 90 ngày. Dù chọn cách nào, các bước đích vẫn phải idempotent; tôi đặt tên execution theo mã hồ sơ và đẩy sự kiện quan trọng sang kho audit riêng."
 
 
@@ -1837,7 +1837,7 @@ Client -> CloudFront (TLS, cache, WAF, Shield) -> ALB (chỉ nhận từ CloudFr
 - **Origin không khoá.** Triệu chứng: kẻ tấn công gọi thẳng ALB, vượt qua toàn bộ WAF và cache. Cách tránh: prefix list + header bí mật, hoặc CloudFront VPC origin.
 - **Chặn theo quốc gia hoặc cache key thừa.** Triệu chứng: khách đi nước ngoài không đăng nhập được; tỷ lệ cache hit về 0. Cách tránh: dùng CAPTCHA/Challenge thay vì chặn cứng; cache key chỉ gồm thành phần làm đổi nội dung.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Tôi đặt CloudFront trước ALB hoặc API Gateway để kết thúc TLS ở edge, hấp thụ tấn công tầng mạng và cache phần công khai như cấu hình, danh sách ngân hàng với TTL ngắn; mọi thứ cá nhân hoá như số dư thì tắt cache. Trên CloudFront gắn AWS WAF với managed rules cho IP xấu và payload tấn công, rate-based rule, và Bot Control cùng Account Takeover Prevention chỉ áp cho /login để kiểm soát chi phí; rule mới luôn chạy Count trước. Shield Standard miễn phí lo DDoS tầng 3 và 4, Shield Advanced khi cần đội phản ứng và bảo vệ chi phí. Origin phải khoá bằng prefix list của CloudFront cộng header bí mật. Kinh nghiệm của tôi: credential stuffing thật dùng hàng chục nghìn IP, nên rate limit theo IP gần như vô dụng, phải dựa vào tín hiệu bot và thiết bị."
 
 ### Ví dụ đời thực
@@ -1956,7 +1956,7 @@ Giới hạn region (ví dụ chỉ ap-southeast-1) nên dùng control có sẵn
 - **Account dễ tạo, khó đóng.** Triệu chứng: hàng chục account không chủ, vẫn tốn tiền và là bề mặt tấn công. Cách tránh: quy trình vòng đời account, tag chủ sở hữu, Suspended OU.
 - **Chạy workload trong management account.** Triệu chứng: workload đó không chịu bất kỳ SCP nào. Cách tránh: management account chỉ dùng cho billing và Organizations.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Account là ranh giới cách ly mạnh nhất trên AWS: tách IAM, quota, chi phí và phạm vi sự cố. Với ngân hàng đang dùng chung hai account, tôi dựng landing zone bằng Control Tower: management account chỉ lo billing, OU Security có log-archive và security tooling, OU Infrastructure có network và CI/CD, OU Workloads chia prod và non-prod theo từng hệ thống, CDE của thẻ tách riêng. Người dùng đăng nhập qua IAM Identity Center, không có IAM user. SCP là trần quyền, không cấp quyền; nó áp cả cho root của account con nhưng không áp cho management account, nên tôi dùng nó để cấm tắt CloudTrail, rời organization, dùng region không được duyệt. Chuyển đổi tôi làm dần: dựng song song, bật log và GuardDuty toàn tổ chức, chuyển non-prod trước rồi tới prod. Với ban lãnh đạo, tôi nói bằng phạm vi kiểm toán PCI thu hẹp và chi phí rõ theo sản phẩm."
 
 ### Ví dụ đời thực
@@ -2057,7 +2057,7 @@ Dùng dịch vụ "PCI compliant" không làm hệ thống của bạn compliant
 - **Account log archive ai cũng xoá được.** Triệu chứng: audit vô giá trị vì không chứng minh được log nguyên vẹn. Cách tránh: SCP chặn xoá, Object Lock, integrity validation, quyền chỉ đọc cho người điều tra.
 - **Nghĩ rằng dùng dịch vụ "PCI compliant" là đủ.** Triệu chứng: kiểm toán chỉ ra cấu hình sai dù mọi dịch vụ đều nằm trong danh sách. Cách tránh: báo cáo trên AWS Artifact chỉ chứng minh phần của AWS; phần cấu hình phải tự chứng minh bằng Config, Security Hub.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Theo shared responsibility model, AWS lo bảo mật của cloud như datacenter, phần cứng, hạ tầng dịch vụ và có chứng nhận PCI DSS Level 1; tôi lo bảo mật trong cloud: IAM, cấu hình mạng, mã hoá, dữ liệu, ứng dụng và log. Chiến lược đầu tiên của tôi là thu nhỏ phạm vi: tokenization để chỉ một vault trong account riêng chạm số thẻ, các service khác chỉ thấy token. Mã hoá bằng KMS customer managed key, tách người quản trị key khỏi người dùng key, thêm mã hoá cấp ứng dụng cho PAN. Audit bằng organization trail vào account log-archive có Object Lock và integrity validation, giữ ít nhất 12 tháng. Với yêu cầu dữ liệu tại Việt Nam, tôi để pháp chế chốt diễn giải, rồi thiết kế hybrid và dùng SCP chặn region không được duyệt. Thứ tiết kiệm nhất là giảm số hệ thống chạm dữ liệu thẻ."
 
 ### Ví dụ đời thực
@@ -2144,7 +2144,7 @@ Với một team nhỏ chỉ có một môi trường, đặt mọi thứ ở m�
 - **Hard-code region trong code.** Triệu chứng: deploy sang region dự phòng thì ứng dụng vẫn gọi region cũ. Cách tránh: đọc region từ biến môi trường hoặc từ SDK credential/region provider chain, không viết {{Region.AP_SOUTHEAST_1}} (SDK v2) rải khắp code.
 - **Bỏ qua phí cross-AZ.** Triệu chứng: microservice chatty gọi nhau 5.000 request/giây giữa hai AZ, hoá đơn data transfer tăng vài trăm USD. Cách tránh: theo dõi metric data transfer, giảm chat, dùng cùng AZ khi hợp lý hoặc chấp nhận đánh đổi availability.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Region là khu vực địa lý, trong đó có nhiều AZ độc lập về điện và mạng; edge location là điểm CDN gần người dùng. Hầu hết dịch vụ tôi dùng hằng ngày như EC2, ECS, RDS, Lambda, S3 bucket đều gắn với region, còn IAM, Route 53, CloudFront là global. Với khách ở Việt Nam, tôi mặc định Singapore vì độ trễ thấp, nhưng quyết định bằng cách đo thật từ nhiều ISP, so sánh giá, kiểm tra dịch vụ cần có và yêu cầu tuân thủ. Production luôn trải ít nhất hai AZ; multi-region chỉ làm khi RTO/RPO yêu cầu. Tôi cũng nhớ cert ACM cho ALB phải cùng region, và dùng AZ ID thay vì tên a/b/c khi cần đối chiếu giữa các account."
 
 ### Ví dụ đời thực
@@ -2259,7 +2259,7 @@ Không có inbound SSH cũng có nghĩa một lỗ hổng SSH không thể bị 
 - **SSH mở {{0.0.0.0/0}} và key pair nằm trong repo.** Triệu chứng: bị quét và thử đăng nhập liên tục, key lộ là mất máy. Cách tránh: SSM Session Manager, không phát hành key dài hạn, bật GuardDuty.
 - **Dùng AMI cũ nhiều năm.** Triệu chứng: thiếu bản vá bảo mật, JDK cũ. Cách tránh: golden AMI + pipeline rebuild định kỳ, hoặc dùng Systems Manager Patch Manager.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Tôi chọn instance theo số đo: CPU p95, RSS, heap sau full GC và số thread, rồi chọn family theo hình dạng tải — m7g cho cân bằng, c7g cho CPU, r7g cho RAM lớn. Với JVM tôi đặt MaxRAMPercentage khoảng 75 để chừa chỗ cho Metaspace, thread stack và OS, và load test ở 1,5–2 lần tải đỉnh. Dữ liệu bền nằm trên EBS gp3, instance store chỉ làm cache vì stop/start là mất. Phần chạy 24/7 tôi mua Savings Plan, batch và CI dùng Spot với code idempotent và xử lý tín hiệu interruption. Tôi không mở SSH: vào máy bằng SSM Session Manager, không key pair, có audit. Định kỳ right-size bằng Compute Optimizer."
 
 ### Ví dụ đời thực
@@ -3200,7 +3200,8 @@ Một ngân hàng bắt đầu cloud bằng **một** tài khoản chung cho m�
 - Cho phép tạo tài khoản ngoài quy trình vending → tài khoản thiếu baseline.
 
 ### Trả lời mẫu khi phỏng vấn
-"Landing zone là nền tảng nhiều tài khoản được quản trị sẵn trước khi đưa workload lên. Tôi dùng AWS Organizations với các OU: Security chứa tài khoản Log Archive và Audit, Infrastructure chứa tài khoản Network với Transit Gateway và Direct Connect, Shared Services cho CI/CD, Workloads tách Prod và NonProd, và Sandbox. Control Tower dựng và giám sát các guardrail; SCP chặn những gì không bao giờ được phép như dùng region ngoài danh sách, tắt CloudTrail hay GuardDuty, tạo access key dài hạn. Tài khoản mới được cấp qua Account Factory hoặc AFT để luôn có baseline: VPC theo IPAM, kết nối TGW, role cho CI/CD, SSO, ngân sách. Log tập trung về tài khoản Log Archive với Object Lock, và đội ứng dụng không có quyền xoá. Mỗi hệ thống mỗi môi trường một tài khoản để giới hạn phạm vi ảnh hưởng và tách chi phí."`,
+"Landing zone là nền tảng nhiều tài khoản được quản trị sẵn trước khi đưa workload lên. Tôi dùng AWS Organizations với các OU: Security chứa tài khoản Log Archive và Audit, Infrastructure chứa tài khoản Network với Transit Gateway và Direct Connect, Shared Services cho CI/CD, Workloads tách Prod và NonProd, và Sandbox. Control Tower dựng và giám sát các guardrail; SCP chặn những gì không bao giờ được phép như dùng region ngoài danh sách, tắt CloudTrail hay GuardDuty, tạo access key dài hạn. Tài khoản mới được cấp qua Account Factory hoặc AFT để luôn có baseline: VPC theo IPAM, kết nối TGW, role cho CI/CD, SSO, ngân sách. Log tập trung về tài khoản Log Archive với Object Lock, và đội ứng dụng không có quyền xoá. Mỗi hệ thống mỗi môi trường một tài khoản để giới hạn phạm vi ảnh hưởng và tách chi phí."
+> Senior tip: landing zone không phải là "nhiều account cho đẹp", mà là ranh giới rõ ràng giữa các domain. Bắt đầu với 4-5 OU cơ bản và guardrail tối thiểu; thêm guardrail khi có sự cố hoặc yêu cầu kiểm toán thực sự, không viết SCP cho mọi tình huống tưởng tượng. Chi phí Control Tower và guardrail gần như bằng 0 so với một sự cố rò rỉ dữ liệu hoặc một tài khoản dev bị chiếm quyền.`,
   follow: ['AWS Organizations và Control Tower: khi nào dùng cái nào?', 'Account Factory for Terraform (AFT) là gì, khác Account Factory thế nào?', 'Thiết kế cross-account role cho CI/CD deploy ra sao?'],
   tags: ['landing-zone', 'Control-Tower', 'SCP', 'multi-account', 'compliance', 'banking', 'lead']
 },
@@ -3284,7 +3285,7 @@ Hãy tưởng tượng bạn cần vận chuyển hàng. **ECS Fargate** giống
 - **Dùng EKS nhưng không chuẩn hoá deploy.** Triệu chứng: mỗi service một kiểu YAML, cấu hình lệch nhau, khó nâng cấp. Cách tránh: Helm/Kustomize với template chung và policy-as-code.
 - **Nhầm task role và node role trên EKS.** Triệu chứng: pod chạy được nhưng code gọi AWS bị AccessDenied. Cách tránh: dùng IRSA/Pod Identity, không để pod thừa hưởng quyền của node.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "ECS Fargate là container service managed của AWS: tôi đóng image, khai báo task definition, AWS lo phần chạy, không có node để vá. EKS là Kubernetes managed, mạnh khi công ty đã có platform K8s, nhiều team, cần CRD/operator/service mesh. Cái giá của EKS là độ phức tạp và chi phí con người. Với đội Java 5–20 người và service HTTP bình thường, mặc định của tôi là ECS Fargate; chỉ nhảy lên EKS khi có người trực cluster và nhu cầu thật."
 
 ### Ví dụ đời thực
@@ -3344,7 +3345,7 @@ Một công ty fintech có 8 service, ban đầu chọn EKS vì "công ty lớn 
 - **Trust policy quá rộng.** Triệu chứng: bất kỳ ServiceAccount nào assume được role. Cách tránh: giới hạn {{sub}} condition tới ServiceAccount cụ thể.
 - **Quên cài agent cho Pod Identity.** Triệu chứng: SDK không tìm được credential endpoint. Cách tránh: cài add-on trước khi dùng.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "IRSA dùng OIDC provider để pod assume role qua JWT của ServiceAccount; EKS Pod Identity dùng agent trên node và association qua EKS API. Cả hai cấp credential tạm cho SDK, không cần access key. IRSA là cách cũ, cần OIDC provider và trust policy theo cluster; Pod Identity đơn giản hơn và là khuyến nghị cho cluster mới. Tôi chọn Pod Identity cho cluster mới, IRSA cho cluster cũ đã setup OIDC."
 
 ### Ví dụ đời thực
@@ -3404,7 +3405,7 @@ Lưu ý: SCP và boundary chỉ **giới hạn** (filter), không cấp quyền.
 - **Condition sai.** Triệu chứng: policy đúng action/resource nhưng condition {{aws:SourceVpce}} không khớp vì request đi qua NAT. Cách tránh: kiểm tra condition bằng CloudTrail {{requestParameters}} và {{sourceIPAddress}}.
 - **Nhầm principal.** Triệu chứng: debug role A nhưng request thực sự từ role B (assumed). Cách tránh: đọc {{userIdentity.arn}} trong CloudTrail.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "IAM đánh giá theo thứ tự: explicit Deny thắng tất cả; sau đó cần Allow khớp và không bị SCP hay permission boundary chặn; còn lại implicit deny. SCP và boundary chỉ giới hạn, không cấp quyền. Khi gặp AccessDenied, tôi đọc CloudTrail để lấy principal và action thực sự, rồi kiểm tra identity policy, resource policy, SCP, boundary và condition theo thứ tự. Tôi dùng IAM Policy Simulator để test combination và luôn nhớ rằng principal thực sự có thể là role assumed, không phải user gốc."
 
 ### Ví dụ đời thực
@@ -3460,7 +3461,7 @@ Ví dụ: app kéo 50 GB Docker image/tháng qua NAT → 50 × 0,045 = 2,25 USD/
 - **Quên gateway endpoint S3 khi dùng ECR endpoint.** Triệu chứng: layer image vẫn đi qua NAT. Cách tránh: luôn có gateway endpoint S3.
 - **Không bật private DNS.** Triệu chứng: SDK vẫn resolve tên miền ra Internet. Cách tránh: bật private DNS cho interface endpoint.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "NAT Gateway tính phí theo giờ và GB xử lý, nên traffic lớn qua NAT (image, log, S3) làm hoá đơn tăng vọt. Tôi giảm bằng VPC endpoint: gateway endpoint miễn phí cho S3 và DynamoDB, interface endpoint cho ECR, CloudWatch Logs, Secrets Manager, KMS, SQS. NAT chỉ dành cho traffic Internet thật. Kiến trúc: mỗi AZ một NAT cho HA, endpoint cho mọi dịch vụ AWS, bật private DNS. Tôi bật VPC Flow Logs để phát hiện traffic bất thường đi qua NAT."
 
 ### Ví dụ đời thực
@@ -3519,7 +3520,7 @@ Tối ưu chi phí giống giảm cân: đừng mua thuốc giảm cân (Savings
 - **Dùng Spot cho API serving.** Triệu chứng: request bị drop khi Spot bị thu hồi. Cách tránh: Spot chỉ cho worker/batch/dev.
 - **Không handle Spot interruption.** Triệu chứng: job mất giữa chừng, dữ liệu không nhất quán. Cách tránh: checkpoint + graceful shutdown + idempotent processing.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Tối ưu chi phí tôi làm theo thứ tự: right-sizing trước (đo và cắt thừa), sau đó Graviton (ARM, thường rẻ hơn 20% và nhanh hơn cho Java), rồi Savings Plans cho baseline ổn định, Spot cho worker và batch, cuối cùng architecture như caching và serverless. Quan trọng là đo trước khi làm: dùng Compute Optimizer và CloudWatch. Java chạy tốt trên Graviton từ JDK 17, chỉ cần build multi-arch image. Spot chỉ cho workload chịu được gián đoạn và phải handle interruption gracefully."
 
 ### Ví dụ đời thực
@@ -3583,7 +3584,7 @@ Cách 3: Mount secret vào env var qua ECS/Lambda (ít linh hoạt, không reloa
 - **Dùng Parameter Store cho secret cần rotation.** Triệu chứng: phải tự viết rotation, dễ lỗi. Cách avoid: secret quan trọng dùng Secrets Manager.
 - **Secret trong env var của task definition.** Triệu chứng: secret nằm trong CloudFormation/IaC, bị lộ. Cách avoid: dùng secret reference (ECS secret injection từ Secrets Manager/Parameter Store), không put plaintext.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Secrets Manager có rotation tự động và audit tốt nhưng đắt; Parameter Store rẻ hơn, phù hợp config. Spring Boot đọc qua AWS SDK caching client hoặc Spring Cloud AWS. Rotation không downtime cần app hỗ trợ reload secret (@RefreshScope hoặc caching client với TTL) và dual-credential window trong thời gian chuyển đổi. Secret quan trọng (DB password) dùng Secrets Manager; config/feature flag dùng Parameter Store Standard."
 
 ### Ví dụ đời thực
@@ -4360,10 +4361,10 @@ Một startup bị đúng tình huống này: key admin của một dev nằm tr
 # Container limit 1 GB => heap khoảng 768 MB (75%), còn lại cho metaspace, stack, off-heap
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-XX:+UseG1GC", "-jar", "app.jar"]
 ~~~
-MaxRAMPercentage=75.0 nghia la heap bang 75% bo nho container ma JVM nhin thay. Voi Fargate 1 GB: heap khoang 768 MB, con lai khoang 256 MB cho metaspace (Spring nap hang nghin class), stack cua hang tram luong va code cache. Neu dat 100%, container chap chuan bi OOMKill vi bo nho ngoai heap khong duoc tinh vao heap.
+MaxRAMPercentage=75.0 nghĩa là heap bằng 75% bộ nhớ container mà JVM nhìn thấy. Với Fargate 1 GB: heap khoảng 768 MB, còn lại khoảng 256 MB cho metaspace (Spring nạp hàng nghìn class), stack của hàng trăm luồng và code cache. Nếu đặt 100%, container chắc chắn bị OOMKill vì bộ nhớ ngoài heap không được tính vào heap.
 
 ### HikariCP theo vCPU, khong theo bo nho
-Pool ket nen duoc nen khop voi suc xu ly CPU, vi moi ket noi dang hoat dong chiem mot luong xu ly truy van. Quy tac co ban: maximumPoolSize = 2 * vCPU + 1. Fargate task 0,5 vCPU => pool khoang 2-5 ket noi. Dat pool 50 ket noi tren task 0,5 vCPU thi 50 luong tran CPU, chuyen nhieu luong, CSDL cung bi qua tai.
+Pool kết nên được chọn khớp với sức xử lý CPU, vì mỗi kết nối đang hoạt động chiếm một lượng xử lý truy vấn. Quy tắc cơ bản: maximumPoolSize = 2 * vCPU + 1. Fargate task 0,5 vCPU => pool khoảng 2-5 kết nối. Đặt pool 50 kết nối trên task 0,5 vCPU thì 50 luồng tranh CPU, chuyển nhiều luồng, CSDL cũng bị quá tải.
 
 | Cau hinh | Nghia | Khuyen nghich |
 |---|---|---|
@@ -4373,17 +4374,17 @@ Pool ket nen duoc nen khop voi suc xu ly CPU, vi moi ket noi dang hoat dong chie
 | HikariCP maximumPoolSize | So ket noi CSDL dong thoi | 2 * vCPU + 1, giam sat ActiveConnections |
 
 ### Loi hay gap
-- **Giu heap mac dinh 25% tren container lon.** Trieu chung: GC chiem 30-40% CPU, response cham. Cach sua: tang MaxRAMPercentage len 70-75%.
-- **Dat heap bang 100% gioi han.** Trieu chung: bi OOMKill ngau rieng, dac biet khi traffic bat phat sinh nhieu luong. Cach sua: de khoang trong 20-25% cho bo nho ngoai heap.
-- **Hikari pool theo "ca nhieu ket noi ca tot".** Trieu chung: CPU module hoa, CSDL cham vi qua nhieu session. Cach sua: gan pool voi vCPU, theo doi ActiveConnections tren CloudWatch.
+- **Giữ heap mặc định 25% trên container lớn.** Triệu chứng: GC chiếm 30-40% CPU, response chậm. Cách sửa: tăng MaxRAMPercentage lên 70-75%.
+- **Đặt heap bằng 100% giới hạn.** Triệu chứng: bị OOMKill ngẫu nhiên, đặc biệt khi traffic bật phát sinh nhiều luồng. Cách sửa: để khoảng trống 20-25% cho bộ nhớ ngoài heap.
+- **Hikari pool theo "càng nhiều kết nối càng tốt".** Triệu chứng: CPU module hóa, CSDL chậm vì quá nhiều session. Cách sửa: gán pool với vCPU, theo dõi ActiveConnections trên CloudWatch.
 
-### Vi du doi thuc
-Mot task Fargate 1 GB chay Spring Boot voi Postgre qua Hikari. Mac dinh heap 256 MB: sau 2 chieu chay, GC lien tuc, p99 response tu 200 ms len 2 giay, CloudWatch memory utilization nhay 90-95%. Doi sua task definition: -XX:MaxRAMPercentage=75.0, heap khoang 768 MB, Hikari pool 5 ket noi (task 0,5 vCPU). Ket qua: memory utilization on dinh 65-75%, GC giam xuong duoi 5% CPU, p99 ve 300 ms, task chay ca tuan khong khoi dong lai.
+### Ví dụ đời thực
+Một task Fargate 1 GB chạy Spring Boot với Postgre qua Hikari. Mặc định heap 256 MB: sau 2 chiều chạy, GC liên tục, p99 response từ 200 ms lên 2 giây, CloudWatch memory utilization nhảy 90-95%. Đổi sửa task definition: -XX:MaxRAMPercentage=75.0, heap khoảng 768 MB, Hikari pool 5 kết nối (task 0,5 vCPU). Kết quả: memory utilization ổn định 65-75%, GC giảm xuống dưới 5% CPU, p99 về 300 ms, task chạy cả tuần không khởi động lại.
 
-### Tra loi mau khi pham van
-"Khi Spring Boot chay trong container tren EKS hay Fargate, JVM doc gioi han bo nho qua cgroup, nhung mac dinh chi lay mot phu tu lam heap. Toi thiet lap MaxRAMPercentage 70-75% de heap khoang 768 MB voi container 1 GB, de lai cho cho metaspace, stack luong va off-heap, tranh OOMKilled ma 137. HikariCP tinh theo vCPU, quy tac hai vCPU cong mot ket noi, vi pool lon khong giup neu CPU het. Tu do, toi theo doi memory utilization va thoi gian GC tren CloudWatch, chinh dan thay vi dat theo cam tinh."
+### Trả lời mẫu khi phỏng vấn
+"Khi Spring Boot chạy trong container trên EKS hay Fargate, JVM đọc giới hạn bộ nhớ qua cgroup, nhưng mặc định chỉ lấy một phần tư làm heap. Tôi thiết lập MaxRAMPercentage 70-75% để heap khoảng 768 MB với container 1 GB, để lại chỗ cho metaspace, stack luồng và off-heap, tránh OOMKilled mã 137. HikariCP tính theo vCPU, quy tắc hai vCPU cộng một kết nối, vì pool lớn không giúp nếu CPU hết. Từ đó, tôi theo dõi memory utilization và thời gian GC trên CloudWatch, chỉnh dần thay vì đặt theo cảm tính."
 
-> Senior tip: khong bao giu dat heap bang 100% gioi han container. JVM chi dem heap trong MaxRAMPercentage; metaspace, stack, code cache, direct buffer nam ngoai heap, nen gioi han container phai con cho cho chung, neu khong Linux sechet pod ma Java kip bao loi.
+> Senior tip: không bao giờ đặt heap bằng 100% giới hạn container. JVM chỉ đếm heap trong MaxRAMPercentage; metaspace, stack, code cache, direct buffer nằm ngoài heap, nên giới hạn container phải còn chỗ cho chung, nếu không Linux sẽ chặt pod mà Java kịp báo lỗi.
 `,
   follow: [
     'Vì sao pod bị OOMKilled dù CloudWatch chỉ cho 85% bộ nhớ dùng?',
@@ -4447,7 +4448,7 @@ for (Message m : msgs) {
 ### Vi du doi thuc
 He thong don hang 200 don/gio => SQS standard, mot consumer xu ly tu dong. Clickstream 5000 su kien/giay => Kinesis 5 shard (moi shard 1 MB/s ghi, 2 MB/s doc), hai group consumer (analytics va luu S3). He thong can replay lich su 7 ngay => MSK, topic giu du lieu 7 ngay, consumer doc lai tu bat dau khi can.
 
-### Tra loi mau khi pham van
+### Trả lời mẫu khi phỏng vấn
 "Toi chon dich vu dua theo mot hang su kien co bao nhieu nguoi doc va can thu tu nhu the nao. SQS la hang doi don gian, mot tin nhan mot nguoi xu ly, phu hop cho tac vu ngam nhan gui email xac nhan don hang; neu thutu don hang quan trong va khong duoc trung lap, toi dung SQS FIFO voi message group id la ma don hang. Kinesis luu du lieu thanh cac shard, nhieu nhom consumer co the doc cung luong va giu thu tu trong moi shard, phu hop clickstream 5000 su kien/giay. MSK la Kafka quan ly, consumer tu quan ly offset, co the replay du lieu cu, toi chon khi can he thong Kafka va kiem soat offset chinh xac. Chi phi cung khac: SQS theo tin nhan, Kinesis theo shard, MSK theo broker va storage."
 
 > Senior tip: voi du lieu clickstream, tinh thu tu thu tu trong shard nen chia shard theo ma nhan hang (userId) de su kien cua cung nguoi dung luu thu tu; chia theo ma ngau nhien se mat thu tu theo nguoi dung.
