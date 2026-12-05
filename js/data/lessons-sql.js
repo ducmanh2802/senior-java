@@ -54,6 +54,24 @@ Nếu cả hai bên đều **đã sắp xếp theo khoá join** (nhờ index ho�
 | Hash join | n + m | bảng băm cỡ bên nhỏ | hai bên đều lớn, join bằng {{=}} |
 | Merge join | n + m (+ sort) | ít, nếu đã có thứ tự | hai bên đã sắp xếp sẵn theo khoá |
 
+Sơ đồ dưới đây tóm tắt cách optimizer đi qua các câu hỏi để chọn thuật toán join (đọc từ trên xuống, mỗi nhánh là một câu trả lời):
+
+~~~flow
+title: Optimizer chọn thuật toán join
+dir: TB
+q0((JOIN)) -> q1{Điều kiện là =?}
+q1 -> nl1[Nested Loop: điều kiện phi =]
+q1 -> q2{Outer ít dòng?}
+q2 -> q3{Inner có index?}
+q3 -> nl2[Nested Loop + Index: n log m]
+q3 -> nl3[Nested Loop quét: n m]
+q2 -> q4{Hai bên đều lớn?}
+q4 -> q5{Bảng băm vừa RAM?}
+q4 -> mj[Merge Join: đã có thứ tự]
+q5 -> hj[Hash Join: n + m]
+q5 -> hj2[Hash Join tràn đĩa: nhiều batch]
+~~~
+
 ### Đọc dấu hiệu trong EXPLAIN ANALYZE
 PostgreSQL không in "số phép so sánh", nhưng in đủ để bạn suy ra:
 
@@ -326,6 +344,20 @@ Spring Data 3.1+ hỗ trợ sẵn qua {{ScrollPosition.keyset()}} và kiểu tr�
 | Nhảy thẳng tới trang 50 | được | không (chỉ có trang trước/sau) |
 | Dữ liệu thay đổi giữa hai trang | trùng hoặc sót dòng | ổn định |
 | Độ khó cài đặt | rất dễ | cần index đúng và cursor |
+
+Sơ đồ cho thấy khác biệt về lượng dữ liệu phải đọc: offset đọc rồi bỏ qua N dòng, còn keyset nhảy thẳng tới mốc:
+
+~~~flow
+title: Offset đọc-bỏ-nhiều, Keyset nhảy-tới-mốc
+dir: LR
+client((Client)) -> api[API lịch sử]
+api -> idx[(Index created_at, id)]
+idx -> off{Kiểu phân trang?}
+off -> scan[Offset: đọc offset+limit rồi bỏ offset]: offset
+off -> seek[Keyset: nhảy tới cursor đọc limit]: keyset
+scan -> db1[(Heap: đọc 100.020 dòng)]
+seek -> db2[(Heap: đọc 20 dòng)]
+~~~
 
 ### Mô phỏng bằng TreeMap
 Index B-tree của DB là một cấu trúc **có thứ tự**: tìm vị trí của một khoá mất O(log n), rồi đọc tuần tự các khoá kế tiếp. Trong Java, {{TreeMap}} (cây đỏ-đen) cho đúng hai khả năng đó: {{tailMap(key, false)}} nhảy tới các khoá lớn hơn {{key}} trong O(log n) rồi duyệt tiếp theo thứ tự. Còn mô phỏng offset thì chỉ có một cách: duyệt từ đầu và đếm, đúng như DB phải làm. Bài tập dưới đây cho bạn thấy con số chênh lệch đó.
@@ -1440,6 +1472,21 @@ Cái giá:
 DB duy trì cấu trúc chờ (thường mô tả như **wait-for graph**) và định kỳ phát hiện **chu trình** (cycle). Khi phát hiện deadlock, DB chọn một transaction làm **victim** (nạn nhân, thường cân nhắc chi phí/tiến độ) và **abort** nó, trả lỗi {{deadlock_detected}} (SQLSTATE {{40P01}} ở PostgreSQL). Transaction còn lại có thể tiếp tục.
 
 Ứng dụng **phải** bắt lỗi {{40P01}} (và thường cả {{40001}} với SERIALIZABLE) rồi **retry** toàn bộ transaction với backoff (chờ ngắn, có thể tăng dần). Không retry mọi lỗi SQL bừa bãi — chỉ retry lỗi tạm thời (transient) phù hợp.
+
+Sơ đồ dưới đây mô tả vòng chờ (wait-for cycle) và cách DB phá vỡ deadlock:
+
+~~~flow
+title: Deadlock và cách DB xử lý
+dir: TB
+t1[T1: đang giữ lock A] -> w1{Chờ lock B?}
+t2[T2: đang giữ lock B] -> w2{Chờ lock A?}
+w1 --> t2: B đang bị T2 giữ
+w2 --> t1: A đang bị T1 giữ
+w1 -> cycle[Wait-for graph có chu trình]
+w2 -> cycle
+cycle -> victim[Chọn 1 victim, abort 40P01]
+victim -> retry[App bắt lỗi, retry + backoff]
+~~~
 
 ~~~java
 // Ý tưởng retry (minh hoạ): chỉ retry mã lỗi transient
@@ -2636,10 +2683,17 @@ Vì vậy luôn thêm cột duy nhất (thường {{id}}) vào cả ORDER BY và
 ### Mô phỏng trong Java
 Trên danh sách đã sắp xếp: OFFSET tương đương duyệt từ đầu, đếm bỏ qua {{offset}} phần tử rồi lấy {{limit}}. Keyset tương đương tìm vị trí "đứng sau mốc" rồi lấy {{limit}} phần tử tiếp theo.
 
-~~~text
-Danh sách (mới -> cũ): [A, B, C, D, E, F, G, H]
-OFFSET 3, LIMIT 2: duyệt A,B,C (bỏ) rồi lấy D,E  -> chạm 5 phần tử
-Keyset sau C, LIMIT 2: tìm sau C rồi lấy D,E -> mốc + 2 phần tử
+Sơ đồ dưới đây so sánh hai đường đi trên cùng danh sách [A, B, C, D, E, F, G, H] (mới -> cũ):
+
+~~~flow
+title: OFFSET duyệt-bỏ, Keyset nhảy-tới-mốc
+dir: LR
+list[(Danh sách: A B C D E F G H)] -> off{Offset 3 limit 2}
+list -> key{Keyset sau C limit 2}
+off -> offread[Đọc A B C bỏ qua rồi lấy D E]
+key -> keyread[Tìm sau C rồi lấy D E]
+offread -> cost1[Chạm 5 phần tử]
+keyread -> cost2[Mốc + 2 phần tử]
 ~~~
 
 | Tiêu chí | OFFSET | Keyset (cursor) |
@@ -3291,6 +3345,20 @@ So sánh nhanh:
 | Transaction dài | Nguy hiểm (cạn pool, deadlock) | An toàn (không giữ lock) |
 | Deadlock DB | Có thể (thứ tự lock sai) | Không (không giữ lock ghi) |
 | Code phức tạp | Đơn giản (chỉ thêm FOR UPDATE) | Cần vòng retry + idempotency |
+
+Sơ đồ dưới đây gợi ý cách chọn cơ chế chống lost update (đọc từ trên xuống):
+
+~~~flow
+title: Chọn cách chống lost update
+dir: TB
+start((Cần cập nhật an toàn)) -> atomic{Gộp thành 1 UPDATE được?}
+atomic -> useAtomic[UPDATE nguyên tử: balance = balance - 20]: có
+atomic -> conflict{Xung đột nhiều?}: không
+conflict -> pess[Pessimistic: SELECT FOR UPDATE]: có
+conflict -> opt[Optimistic: cột version + retry]: hiếm
+pess -> order[Chuẩn hoá thứ tự lock theo id]
+opt -> idem[Gắn idempotency key cho retry]
+~~~
 
 > Senior tip: **UPDATE nguyên tử** ({{UPDATE ... SET balance = balance - 20 WHERE id = 1 AND balance >= 20}}) thường tốt hơn cả hai cho bài toán trừ số dư đơn giản: không lock đọc, không version, không retry — DB đảm bảo nguyên tử ở cấp độ hàng. Dùng pessimistic/optimistic khi logic **không gộp được** thành một UPDATE (ví dụ: đọc nhiều bảng, gọi service ngoài, quy tắc nghiệp vụ phức tạp).
 
@@ -3987,13 +4055,15 @@ Khi bạn chạy {{SELECT * FROM orders WHERE user_id = 123}}, nếu **không c�
 
 Ví dụ minh hoạ B+tree 3 tầng cho cột {{user_id}} trên bảng 10 triệu dòng (fanout ~200 khóa/node, thực tế PostgreSQL page 8 KB chứa được nhiều hơn):
 
-~~~text
-           [ROOT - Tầng 1]                          1 page
-          /        |        \
-    [1..200]  [201..400]  [401..600]  ...   [internal nodes - Tầng 2]   ~50 page
-    /   \      /   \      /   \
-... [LEAF - Tầng 3] ...                              ~50.000 page
-   (user_id, TID) (user_id, TID) ...
+~~~flow
+title: B+tree 3 tầng cho 10 triệu dòng
+dir: TB
+root((Root: 1 page)) -> b1[Internal 1..200]
+root -> b2[Internal 201..400]
+root -> b3[Internal 401..600]
+b1 -> l1[(Leaf: user_id, TID)]
+b2 -> l2[(Leaf: user_id, TID)]
+b3 -> l3[(Leaf: user_id, TID)]
 ~~~
 
 - **Tầng 1 (Root)**: 1 page, chứa các khóa phân chia khoảng giá trị.
@@ -4725,16 +4795,14 @@ Index phổ biến nhất là **B+tree** (B-plus tree). Khác với B-tree thôn
 
 Cấu trúc 3 tầng điển hình cho 10 triệu dòng:
 
-~~~text
-ROOT (1 page)              -- chứa ~100-200 khóa phân cách
-  |
-  +-- BRANCH (cấp 1)       -- ~100 page, mỗi page ~100 con trỏ
-  |     |
-  |     +-- LEAF (cấp 2)   -- ~10.000 page, mỗi page ~100 entry (key + TID)
-  |
-  +-- BRANCH ...
-  |
-  +-- ...
+~~~flow
+title: Cấu trúc B+tree 3 tầng
+dir: TB
+root((Root: 1 page)) -> br1[Branch cấp 1]
+root -> br2[Branch cấp 1]
+br1 -> leaf1[(Leaf cấp 2: key + TID)]
+br1 -> leaf2[(Leaf cấp 2: key + TID)]
+br2 -> leaf3[(Leaf cấp 2: key + TID)]
 ~~~
 
 Tìm 1 dòng bằng khóa (ví dụ {{id = 1234567}}):
