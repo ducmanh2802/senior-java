@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-05",
+  "editor": "claude",
+  "intro": "Hôm nay có Spring Vault 4.1 với {{ManagedSecret}} để xoay vòng credential cho connection pool, Docker công bố lộ trình post-quantum cryptography, AWS Ops Agent ra mắt phân tích rủi ro code change trước khi deploy, Athena chạy trên DuckDB (preview) và JEP 548 Vector API nhắm tới JDK 28. Nhiều feed RSS không truy cập được nên số bài ít hơn thường lệ; trang JEP trên openjdk.org trả 403 nên tin Vector API chỉ nêu những gì thông báo của Inside Java nói.",
+  "items": [
+    {
+      "title_vi": "Spring Vault 4.1: ManagedSecret gắn secret xoay vòng với nơi sử dụng",
+      "title": "Managed Secrets with Spring Vault revisited",
+      "url": "https://spring.io/blog/2026/12/04/vault-managed-secrets-revisited",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring Vault 4.1 thêm {{ManagedSecret}}: khai báo secret và đoạn code dùng nó (ví dụ cập nhật credential của connection pool) ở cùng một chỗ, chạy mỗi khi Vault tạo hoặc xoay vòng secret. Bài giải thích sự khác nhau giữa dynamic role (có lease, tự gia hạn) và static role (không gắn lease, app phải tự làm mới), và vì sao pool JDBC khó đổi credential khi đang chạy. Lưu ý: secret đầu tiên được nạp sớm qua Config Data nên bean {{ManagedSecret}} chỉ nhận sự kiện rotation và lỗi.",
+      "why": "Service Java dùng database credential ngắn hạn từ Vault thường phải tự nối lease listener với HikariCP. API mới giảm code keo này và làm rõ thứ tự khởi động, nguồn gốc của lỗi mất kết nối sau khi password xoay vòng.",
+      "interview_q": "Bạn sẽ xoay vòng database password mà không làm rớt kết nối của connection pool như thế nào? Dynamic secret khác static secret ra sao?",
+      "related": ["security-001", "spring-001"],
+      "tags": ["spring-vault", "secrets", "hikaricp"]
+    },
+    {
+      "title_vi": "Docker tăng tốc chuyển sang mật mã hậu lượng tử (post-quantum)",
+      "title": "Docker and the move to post-quantum cryptography",
+      "url": "https://www.docker.com/blog/docker-and-the-move-to-post-quantum-cryptography/",
+      "source": "Docker Blog",
+      "category": "devops",
+      "summary": "Sau khuyến nghị ngày 2/12 của NSA, Docker cho biết hybrid key exchange X25519MLKEM768 đã dùng ở Docker Hub web, đăng nhập, registry Hardened Images và tải Desktop/Engine; kéo image từ docker.io thì chưa. Mục tiêu là phủ toàn bộ endpoint sớm nhất trong 2027, kèm kế hoạch đổi khoá ký sang thuật toán mạnh hơn và báo trước. Người dùng không cần làm gì, nhưng nên dùng image có OpenSSL 3.5+ và cập nhật công cụ. Hybrid key exchange chống tấn công 'harvest now, decrypt later'; chữ ký là lộ trình riêng.",
+      "why": "Service Java chạy trong container dùng TLS của JDK hoặc OpenSSL của base image; hiểu khác biệt giữa key exchange và chữ ký giúp lập kế hoạch nâng cấp base image, JDK và policy TLS.",
+      "interview_q": "Post-quantum ảnh hưởng thế nào tới TLS của service Java? Khác biệt giữa hybrid key exchange và migration chữ ký số là gì, bạn bắt đầu từ đâu?",
+      "related": ["security-002", "devops-001"],
+      "tags": ["docker", "tls", "post-quantum"]
+    },
+    {
+      "title_vi": "AWS Ops Agent phân tích rủi ro thay đổi code trước khi deploy (GA)",
+      "title": "AWS Ops Agent code change risk analysis is now generally available",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/ops-agent-code-change-analysis/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "Tính năng đã GA, dùng thông tin dependency và topology mà Ops Agent học từ repository để cảnh báo thay đổi có thể làm hỏng metric/alarm, bị IAM hoặc resource policy chặn, hay làm luồng dữ liệu lỗi ở môi trường production. Có thể bật tự động cho pull request; mức sâu cấu hình theo branch trong {{.aws-code-review.yaml}}: static analysis (nhanh, rẻ) hoặc verification testing (sâu hơn). Miễn phí đến 2/2/2027, sau đó tính phí tách riêng, chưa công bố mức giá trên trang.",
+      "why": "Cho team Java trên AWS: kiểm tra rủi ro IAM, alarm và data flow ngay ở PR là bước bổ sung cho code review, nhưng cần đánh giá chi phí sau thời gian miễn phí.",
+      "interview_q": "Ngoài unit test và code review, bạn kiểm tra rủi ro một thay đổi (IAM, alarm, data flow) trước khi lên production bằng cách nào?",
+      "related": ["devops-002", "aws-001"],
+      "tags": ["aws", "ci-cd", "code-review"]
+    },
+    {
+      "title_vi": "Amazon Athena chạy trên DuckDB (preview)",
+      "title": "Amazon Athena powered by DuckDB, now available in preview",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-athena-now-powered-by-duckdb",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "Athena có engine DuckDB ở dạng preview: AWS nói truy vấn nhanh hơn tới 2 lần và rẻ hơn tới 50% so với Athena version 3 trên dataset lớn. Hỗ trợ Apache Iceberg v3, streaming kết quả qua Apache Arrow và driver ADBC, ngoài JDBC/ODBC; có extension DuckDB để viết SQL ở máy local rồi chạy trên Athena. Preview ở 5 region (N. Virginia, Ohio, Oregon, Ireland, Tokyo); trang không nêu giá cụ thể.",
+      "why": "Backend Java thường đọc dữ liệu phân tích qua JDBC từ Athena; engine mới và Iceberg v3 ảnh hưởng chi phí và hiệu năng báo cáo. Cần thử với workload thật vì số liệu là con số AWS công bố.",
+      "interview_q": "Khi nào bạn chọn Athena trên S3 thay vì truy vấn trực tiếp database OLTP cho báo cáo? Định dạng Iceberg giúp gì?",
+      "related": ["aws-002", "db-001"],
+      "tags": ["athena", "duckdb", "iceberg"]
+    },
+    {
+      "title_vi": "JEP 548 Vector API (incubator lần 13) nhắm tới JDK 28",
+      "title": "JEP targeted to JDK 28: 548: Vector API (13th Incubator)",
+      "url": "https://inside.java/2026/12/04/jep548-target-jdk28/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Inside Java thông báo JEP 548, Vector API ở vòng incubator thứ 13, được nhắm tới JDK 28. Thông báo ngắn, chỉ dẫn tới trang JEP và không nêu thay đổi cụ thể của vòng này, nên chi tiết kỹ thuật cần đọc trực tiếp ở openjdk.org/jeps/548. Việc API vẫn ở trạng thái incubator sau 13 vòng cho thấy nó chưa ổn định để dùng làm API chính thức.",
+      "why": "Vector API dùng SIMD cho tính toán số, xử lý dữ liệu lớn. Biết nó vẫn là incubator giúp tránh đưa vào code production cần API ổn định.",
+      "interview_q": "Vector API (SIMD) giải quyết bài toán gì và vì sao nó phải qua nhiều vòng incubator? Khi nào auto-vectorization của JIT là đủ?",
+      "related": ["jvm-001", "jvm-002"],
+      "tags": ["jdk28", "jep", "vector-api"]
+    }
+  ]
+}
