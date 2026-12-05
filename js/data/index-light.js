@@ -3395,7 +3395,7 @@ window.DATA_INDEX = {
     {"id":"lesson-core-016","track":"core","order":16,"title":"Bug locale: toUpperCase với tiếng Thổ Nhĩ Kỳ và parse số theo locale","level":"senior","minutes":30},
     {"id":"lesson-modern-001","track":"modern","order":1,"title":"Stream: lazy evaluation, stateless/stateful và Collectors nhóm theo khách hàng, tháng","level":"senior","minutes":30},
     {"id":"lesson-modern-002","track":"modern","order":2,"title":"Optional trong API: orElse/orElseGet, tránh get()","level":"mid","minutes":25},
-    {"id":"lesson-modern-003","track":"modern","order":3,"title":"Record, sealed interface và pattern matching (Java 21)","level":"lead","minutes":30},
+    {"id":"lesson-modern-003","track":"modern","order":3,"title":"Pattern matching Java 21: record pattern lồng nhau, guard when và exhaustiveness","level":"lead","minutes":30},
     {"id":"lesson-modern-004","track":"modern","order":4,"title":"Lambda, functional interface, method reference và compose","level":"mid","minutes":25},
     {"id":"lesson-modern-005","track":"modern","order":5,"title":"java.time: Instant, LocalDate, ZonedDateTime, múi giờ và cut-off ngân hàng","level":"senior","minutes":30},
     {"id":"lesson-modern-006","track":"modern","order":6,"title":"Collectors nâng cao: downstream, giữ thứ tự bằng LinkedHashMap/TreeMap, toMap merge và teeing","level":"senior","minutes":35},

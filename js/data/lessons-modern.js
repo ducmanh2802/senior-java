@@ -408,96 +408,142 @@ Lỗi hay gặp: dùng {{opt.get()}} khi chắc chắn có giá trị nhưng run
   id: 'lesson-modern-003',
   track: 'modern',
   order: 3,
-  title: 'Record, sealed interface và pattern matching (Java 21)',
+  title: 'Pattern matching Java 21: record pattern lồng nhau, guard when và exhaustiveness',
   level: 'lead',
   minutes: 30,
   goals: [
-    'Nói được record là gì, compact constructor và khi nào dùng làm DTO',
-    'Nói được sealed interface giới hạn kiểu con như thế nào và exhaustiveness',
-    'Phân biệt instanceof pattern (Java 16) và switch pattern (Java 21)',
+    'Nói được record pattern (Java 21) bóc component của record khác gì instanceof pattern, kể cả lồng nhau',
+    'Dùng guard {{when}} để tách một kiểu thành nhiều nhánh theo giá trị',
+    'Hiểu exhaustiveness: compiler dùng sealed để bắt switch thiếu nhánh và báo lỗi khi thêm subtype mới',
   ],
-  body: `**Tóm tắt:** record là class **final**, có các component được khai báo final và tự sinh accessor/equals/hashCode/toString; bản thân record không bảo đảm bất biến sâu nếu component trỏ tới object mutable. Sealed interface giới hạn tập class con được phép kế thừa, mô hình hoá algebraic data type; pattern matching (instanceof Java 16, switch Java 21) cho phép rẽ nhánh theo kiểu và compiler kiểm tra tính đầy đủ trong switch expression khi hierarchy sealed.
+  body: `**Tóm tắt:** Bài này đi sâu vào **pattern matching của Java 21** — ba thứ mà bài {{lesson-core-008}} chỉ chạm nhẹ: (1) **record pattern** cho phép bóc thẳng component của record ngay trong {{case}}, kể cả **lồng nhau**; (2) **guard {{when}}** thêm điều kiện phụ cho một nhánh; (3) **exhaustiveness** — compiler dùng danh sách subtype của {{sealed}} để bắt lỗi khi switch thiếu nhánh, và **báo lỗi biên dịch** ngay khi bạn thêm một subtype mới. Bài {{lesson-core-008}} đã dạy dùng record + sealed để **mô hình hoá kết quả nghiệp vụ**; bài này giả định bạn đã nắm phần đó và tập trung vào **cú pháp và cơ chế** của pattern matching.
 
-### Sơ đồ quyết định dùng record vs class vs sealed
+### 1. Record pattern: bóc component ngay trong case
 
-~~~flow
-title: Chon record, class thuong hay sealed
-canh[Can du lieu moi?] -> immutable{Can bat bien?}
-immutable -> rec[Record: value object, DTO]: co
-immutable -> class[Class thuong: entity, co setter]: khong
-canh -> hierarchy{Co tap con huu han?}
-hierarchy -> sealed[Sealed interface + record con]: co
-hierarchy -> normal[Interface thuong]: khong
-~~~
+{{instanceof}} pattern (Java 16) chỉ gán một biến đã ép kiểu: {{if (p instanceof Card c)}}. **Record pattern** (Java 21, JEP 440) đi thêm một bước: **bóc luôn các component** của record ngay trong mẫu {{case}}.
 
-### Record (Java 16+)
 ~~~java
-record Transaction(String id, long amount) {
-    Transaction {
-        if (amount < 0) throw new IllegalArgumentException("amount < 0");
-    }
-}
-~~~
-- Tự sinh field {{private final}}, accessor {{id()}}/{{amount()}} (không phải getX), {{equals}}/{{hashCode}}/{{toString}}, canonical constructor.
-- Không thể kế thừa class khác (đã final), nhưng implement interface được.
-- Không có setter; "sửa" bằng cách tạo record mới.
-- **Compact constructor** (constructor không có danh sách tham số như ví dụ trên) chạy **trước** khi các field được gán: compiler tự thêm các lệnh {{this.id = id; this.amount = amount;}} vào cuối nó. Vì vậy trong compact constructor bạn validate hoặc gán lại **tham số** để chuẩn hoá, ví dụ {{items = List.copyOf(items);}} (defensive copy), chứ không gán {{this.items}}.
-- **Bất biến nông**: field là final nhưng nếu component là {{List}} mutable mà bạn không copy, bên ngoài vẫn sửa được nội dung list, và {{hashCode}} của record đổi theo, làm hỏng HashSet/HashMap đang chứa nó.
-- Rất hợp làm DTO/value object. Record không phù hợp làm JPA **entity**: entity cần class không final (Hibernate tạo subclass proxy cho lazy loading), constructor không tham số và field có thể gán lại khi load/dirty checking. Record vẫn dùng tốt làm DTO projection trong query, và từ Hibernate 6.2 làm {{@Embeddable}}.
+// Java 21 — chỉ để đọc hiểu; bài tập dưới đây biên dịch bằng Java 17
+record Card(String last4, long amount) {}
+record Transfer(String bank, long amount) {}
 
-### Sealed interface (Java 17+)
-~~~java
-sealed interface Payment permits Card, Transfer, Wallet {
-    long amount();
-}
-record Card(String last4, long amount) implements Payment {}
-record Transfer(String bank, long amount) implements Payment {}
-record Wallet(String provider, long amount) implements Payment {}
-~~~
-- {{permits}} liệt kê các kiểu con được phép; class/interface khác implement {{Payment}} sẽ bị compiler báo lỗi.
-- Mỗi kiểu con phải chọn một trong ba: {{final}} (đóng hẳn), {{sealed}} (tiếp tục giới hạn) hoặc {{non-sealed}} (mở lại cho ai cũng kế thừa). Record ngầm định là final nên không cần ghi gì.
-- Các kiểu con phải nằm cùng module (nếu không dùng module thì cùng package) với sealed type. Nếu tất cả nằm trong cùng một file thì có thể bỏ {{permits}}, compiler tự suy ra.
-- Lợi ích thật sự: compiler biết **toàn bộ** subtype, nên có thể kiểm tra một switch đã xử lý đủ mọi trường hợp hay chưa. Đây là cách Java mô hình hoá "một giá trị là A **hoặc** B **hoặc** C" (sum type / algebraic data type).
-
-### Pattern matching
-- **instanceof pattern** (Java 16): {{if (p instanceof Card c)}} gán biến {{c}} đã ép kiểu, không cần cast thủ công.
-- **switch pattern** (Java 21, JEP 441): {{case}} match theo kiểu, có thể kèm điều kiện {{when}} (guard), ví dụ {{case Card c when c.amount() > 1_000_000 -> ...}}. Switch dùng pattern **bắt buộc exhaustive** (phủ hết mọi giá trị có thể). Với hierarchy sealed, liệt kê đủ các subtype là đủ, không cần {{default}}.
-- **Record pattern** (Java 21, JEP 440) còn bóc luôn component: {{case Card(String last4, long amount) -> ...}}.
-~~~java
-// Java 21 switch pattern (chỉ dùng trong body minh hoá; bài tập dùng Java 17)
-double fee(Payment p) {
+double fee(Object p) {
     return switch (p) {
-        case Card c -> c.amount() * 0.001;
-        case Transfer t -> 3000.0;
-        case Wallet w -> 0.0;
+        case Card(String last4, long amount) -> amount * 0.001;   // bóc 2 component
+        case Transfer(String bank, long amount) -> 3000.0;
+        default -> 0.0;
     };
 }
 ~~~
-- {{null}}: nếu không có {{case null}} thì switch ném {{NullPointerException}} khi {{p}} null (Java 21 cho phép viết {{case null ->}}).
-- Thêm subtype mới (ví dụ {{Crypto}}) vào {{permits}}: mọi switch không có {{default}} trên {{Payment}} sẽ **lỗi biên dịch** cho tới khi bạn xử lý {{Crypto}}. Đó chính là lợi ích: compiler chỉ ra mọi chỗ cần sửa. Nếu bạn lỡ thêm {{default}}, lợi ích này mất, vì default nuốt luôn subtype mới.
-- So với if-else bằng {{instanceof}}: chạy đúng như nhau, nhưng if-else không được compiler kiểm tra đủ hay thiếu.
 
-> Senior tip: dùng record cho value object/DTO, entity JPA giữ class thường. Sealed + pattern matching giúp mã phân nhánh an toàn; khi thêm subtype, compiler sẽ chỉ ra switch expression cần cập nhật để vẫn exhaustive.
+Cơ chế: {{case Card(String last4, long amount)}} vừa kiểm tra kiểu {{Card}} vừa khai báo hai biến {{last4}} và {{amount}} nhận giá trị từ hai component. Bạn không cần viết {{c.last4()}} hay {{c.amount()}} nữa.
+
+**Lồng nhau** là điểm mạnh nhất: component của record lại là record khác, nên pattern có thể lồng nhiều tầng, bóc sâu chỉ trong một dòng.
+
+~~~java
+record Address(String city, int distanceKm) {}
+record Standard(Address to, int days) {}
+
+String describe(Object d) {
+    return switch (d) {
+        // bóc Standard -> Address -> (city, km) và days, tất cả một dòng
+        case Standard(Address(String city, int km), int days) -> city + " " + km + " " + days;
+        default -> "unknown";
+    };
+}
+~~~
+
+{{case Standard(Address(String city, int km), int days)}} đọc là: "nếu là Standard, bóc field {{to}} (là Address) rồi bóc tiếp {{city}}, {{km}}, và bóc {{days}}". Đây là thứ chuỗi {{if-else}} {{instanceof}} không viết gọn được — bạn phải lồng nhiều {{if}} và cast nhiều lần.
+
+### 2. Guard when: điều kiện phụ cho một nhánh
+
+Một nhánh {{case}} có thể kèm **guard** — một điều kiện boolean viết sau từ khoá {{when}}. Nếu pattern khớp nhưng guard **sai**, Java **không** chọn nhánh đó mà đi tiếp tìm nhánh khác.
+
+~~~java
+// Java 21
+String classify(Object p) {
+    return switch (p) {
+        case Card c when c.amount() > 1_000_000 -> "VIP";   // guard: chỉ khi > 1 triệu
+        case Card c -> "thuong";                            // Card còn lại
+        case Transfer t -> "bank";
+        case Wallet w -> "vi";
+    };
+}
+~~~
+
+Vì sao cần guard? Vì đôi khi bạn muốn tách **một** record thành nhiều nhánh theo **giá trị** của nó chứ không chỉ theo kiểu. Không có guard, bạn phải viết {{if}} lồng bên trong nhánh, làm switch mất ưu thế gọn gàng. Guard giữ cho switch **phẳng** mà vẫn tường minh.
+
+Một quy tắc dễ sai: guard **không** làm mất tính exhaustive, nhưng compiler **không** suy luận guard có phủ hết giá trị hay không — một nhánh có guard **không** được tính là "đã phủ" kiểu đó. Vì vậy mỗi kiểu cần ít nhất một nhánh **không** guard làm "đáy"; nếu mọi nhánh của một kiểu đều có guard, compiler coi như thiếu và báo lỗi. Luôn để một nhánh {{case Card c ->}} không guard làm đáy.
+
+### 3. Exhaustiveness và cách compiler báo lỗi khi thêm subtype
+
+**Exhaustive** nghĩa là switch phủ **hết** mọi giá trị có thể vào. Với {{sealed interface}} (đã liệt kê {{permits}}), compiler biết **chính xác** tập subtype, nên nó kiểm tra được:
+
+- Switch **thiếu** một subtype → lỗi biên dịch: the switch expression does not cover all possible input values.
+- Bạn **thêm** một subtype mới vào {{permits}} (ví dụ {{Crypto}}) → **mọi** switch không có {{default}} trên kiểu đó **lỗi biên dịch**, và compiler chỉ đúng những chỗ cần sửa.
+
+~~~text
+// Giả sử thêm: record Crypto(String wallet, long amount) implements Payment {}
+// Compiler báo tại mỗi switch cũ còn thiếu:
+error: the switch expression does not cover all possible input values
+  case Card c -> ...
+  case Transfer t -> ...
+  case Wallet w -> ...
+  // THIẾU: case Crypto c -> ...
+~~~
+
+Đây là **lợi ích thật sự** so với {{if-else}}: thêm subtype mới thì {{if-else}} **im lặng** rơi xuống {{else}} cuối, không ai biết mà sửa. Ngược lại, nếu bạn thêm {{default}}, bạn **mất** lợi ích này — {{default}} nuốt luôn subtype mới. Vì vậy nguyên tắc: với hierarchy sealed, **đừng** viết {{default}} trong switch pattern.
+
+### 4. Java 17 làm được gì, Java 21 thêm gì
+
+| Tính năng | Java 17 | Java 21 |
+|---|---|---|
+| {{instanceof}} pattern (gán biến) | Có | Có |
+| switch expression trên giá trị ({{case 1 ->}}) | Có | Có |
+| switch pattern ({{case Card c ->}}) | Không | Có (JEP 441) |
+| record pattern ({{case Card(a, b) ->}}) | Không | Có (JEP 440) |
+| guard {{when}} | Không | Có |
+| {{case null}} | Không | Có |
+
+Bài tập dưới đây **biên dịch bằng Java 17** nên dùng {{instanceof}} pattern cộng truy cập nested thủ công ({{d.to().city()}}), mô phỏng đúng cách record pattern lồng + guard sẽ viết trong Java 21. Các đoạn {{switch}} pattern ở trên chỉ để đọc hiểu, không nằm trong bài tập.
+
+> Senior tip: sức mạnh của sealed + switch pattern không nằm ở cú pháp mà ở **khả năng bắt lỗi lúc biên dịch**. Khi thêm một subtype nghiệp vụ mới, switch cũ nổ lỗi ngay, bạn đi từng chỗ thêm nhánh — không còn cảnh một nhánh mới âm thầm rơi vào {{else}} trả giá trị mặc định sai. Điều kiện tiên quyết: **không** dùng {{default}} và giữ subtype trong cùng package/module với sealed type.
 
 ### Liên hệ phỏng vấn
-Interviewer hỏi: record khác class thường ở điểm nào, compact constructor dùng làm gì, sealed giúp gì, exhaustiveness đảm bảo gì, instance-of pattern vs switch pattern khác nhau, sao record không làm JPA entity. Bài tập dưới đây (biên dịch Java 17) bắt bạn mô hình hoá lệnh thanh toán bằng sealed + record và tính phí bằng instanceof pattern.`,
+Interviewer hỏi: record pattern khác {{instanceof}} pattern ở điểm nào, record pattern lồng viết ra sao, guard {{when}} dùng khi nào và có phá exhaustive không, vì sao thêm subtype làm switch cũ lỗi biên dịch, {{default}} ảnh hưởng gì tới lợi ích này, Java 17 thiếu những gì so với Java 21. Bài tập dưới đây (biên dịch Java 17) bắt bạn mô hình hoá đơn giao hàng lồng nhau và tính giá bằng {{instanceof}} — chính là bản "Java 17" của record pattern lồng cộng guard.`,
   exercises: [
     {
-      title: 'Lệnh thanh toán bằng sealed + record và tính phí',
-      prompt: `Mô hình hoá lệnh thanh toán: {{sealed interface Payment}} có ba kiểu con {{Card}}, {{Transfer}}, {{Wallet}} (dùng record, mỗi record có trường {{amount}} bằng VND). Viết {{PaymentFee.fee(Payment)}} tính phí:
-- Card: 0.1% số tiền, min 1.000 VND, max 50.000 VND.
-- Transfer: phí cố định 3.000 VND.
-- Wallet: miễn phí (0).
-Dùng {{instanceof}} pattern (Java 16+), compile được bằng Java 17. Không dùng switch pattern (Java 21).`,
-      starter: `sealed interface Payment permits Card, Transfer, Wallet {
-    long amount();
-}
-record Card(String last4, long amount) implements Payment {}
-record Transfer(String bank, long amount) implements Payment {}
-record Wallet(String provider, long amount) implements Payment {}
+      title: 'Mô phỏng record pattern lồng và guard: báo giá giao hàng',
+      prompt: `Mô hình hoá đơn giao hàng bằng sealed + record lồng nhau, rồi tính giá bằng {{instanceof}} pattern (Java 17). Trong Java 21 cùng logic này viết gọn bằng record pattern lồng cộng guard {{when}}, nhưng bài tập bắt buộc biên dịch Java 17 nên dùng {{instanceof}} và truy cập nested thủ công.
 
-class PaymentFee {
-    double fee(Payment p) {
+- {{sealed interface Delivery}} permits {{Standard}}, {{Express}}, {{Pickup}}; interface khai báo {{Address to();}}.
+- {{record Address(String city, int distanceKm)}}.
+- {{record Standard(Address to, int days)}} implements Delivery.
+- {{record Express(Address to, int days)}} implements Delivery.
+- {{record Pickup(Address to, String point)}} implements Delivery.
+- {{DeliveryQuote.cost(Delivery)}}:
+  - Standard: 10.000 + 1.000 * distanceKm; nếu {{days > 5}} (giao trễ) cộng thêm 5.000 — đây là phần guard.
+  - Express: 30.000 + 2.000 * distanceKm.
+  - Pickup: 0.
+- {{DeliveryQuote.label(Delivery)}}:
+  - Standard → "STD " + city + " " + days + "d".
+  - Express → "EXP " + city + " " + days + "d".
+  - Pickup → "PICK " + city + " " + point.
+
+Dùng {{if (d instanceof Standard s)}} rồi truy cập {{s.to().city()}}, {{s.to().distanceKm()}}, {{s.days()}}. Không dùng switch pattern (Java 21).`,
+      starter: `sealed interface Delivery permits Standard, Express, Pickup {
+    Address to();
+}
+record Address(String city, int distanceKm) {}
+record Standard(Address to, int days) implements Delivery {}
+record Express(Address to, int days) implements Delivery {}
+record Pickup(Address to, String point) implements Delivery {}
+
+class DeliveryQuote {
+    static long cost(Delivery d) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static String label(Delivery d) {
         throw new UnsupportedOperationException("TODO");
     }
 }`,
@@ -512,66 +558,80 @@ class PaymentFee {
         if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
     }
     public static void main(String[] args) {
-        PaymentFee f = new PaymentFee();
-        check("card 1.000.000 -> 1.000 (vừa đúng mức min)", () -> eq(1000.0, f.fee(new Card("1234", 1_000_000))));
-        check("card 500.000 -> 1.000 (min)", () -> eq(1000.0, f.fee(new Card("1234", 500_000))));
-        check("card 10.000.000 -> 10.000", () -> eq(10000.0, f.fee(new Card("1234", 10_000_000))));
-        check("card 100.000.000 -> 50.000 (max)", () -> eq(50000.0, f.fee(new Card("1234", 100_000_000))));
-        check("transfer -> 3.000", () -> eq(3000.0, f.fee(new Transfer("VCB", 5_000_000))));
-        check("wallet -> 0", () -> eq(0.0, f.fee(new Wallet("MoMo", 999_999_999))));
+        Delivery std = new Standard(new Address("Hà Nội", 10), 3);
+        Delivery stdLate = new Standard(new Address("Huế", 100), 7);
+        Delivery exp = new Express(new Address("Hà Nội", 10), 1);
+        Delivery pick = new Pickup(new Address("Hà Nội", 5), "A1");
+        check("standard gần: 10.000 + 1.000*10", () -> eq(20000L, DeliveryQuote.cost(std)));
+        check("standard xa giao trễ: +5.000 guard", () -> eq(115000L, DeliveryQuote.cost(stdLate)));
+        check("express: 30.000 + 2.000*10", () -> eq(50000L, DeliveryQuote.cost(exp)));
+        check("pickup miễn phí", () -> eq(0L, DeliveryQuote.cost(pick)));
+        check("label standard", () -> eq("STD Hà Nội 3d", DeliveryQuote.label(std)));
+        check("label express", () -> eq("EXP Hà Nội 1d", DeliveryQuote.label(exp)));
+        check("label pickup", () -> eq("PICK Hà Nội A1", DeliveryQuote.label(pick)));
         System.out.println("RESULT " + passed + "/" + total);
     }
 }`,
-      reference: `sealed interface Payment permits Card, Transfer, Wallet {
-    long amount();
+      reference: `sealed interface Delivery permits Standard, Express, Pickup {
+    Address to();
 }
-record Card(String last4, long amount) implements Payment {}
-record Transfer(String bank, long amount) implements Payment {}
-record Wallet(String provider, long amount) implements Payment {}
+record Address(String city, int distanceKm) {}
+record Standard(Address to, int days) implements Delivery {}
+record Express(Address to, int days) implements Delivery {}
+record Pickup(Address to, String point) implements Delivery {}
 
-class PaymentFee {
-    double fee(Payment p) {
-        if (p instanceof Card c) {
-            double f = c.amount() * 0.001;   // 0.1%
-            return Math.max(1000, Math.min(50000, f));
+class DeliveryQuote {
+    static long cost(Delivery d) {
+        if (d instanceof Standard s) {
+            long c = 10_000L + 1_000L * s.to().distanceKm();
+            if (s.days() > 5) c += 5_000L;          // guard: giao trễ
+            return c;
         }
-        if (p instanceof Transfer) return 3000.0;
-        if (p instanceof Wallet) return 0.0;
-        throw new IllegalArgumentException("unknown: " + p);
+        if (d instanceof Express e) {
+            return 30_000L + 2_000L * e.to().distanceKm();
+        }
+        if (d instanceof Pickup p) return 0L;
+        throw new IllegalArgumentException("unknown: " + d);
+    }
+    static String label(Delivery d) {
+        if (d instanceof Standard s) return "STD " + s.to().city() + " " + s.days() + "d";
+        if (d instanceof Express e) return "EXP " + e.to().city() + " " + e.days() + "d";
+        if (d instanceof Pickup p) return "PICK " + p.to().city() + " " + p.point();
+        throw new IllegalArgumentException("unknown: " + d);
     }
 }`,
       hints: [
-        'Dùng {{instanceof}} pattern: {{if (p instanceof Card c)}} đã ép kiểu và có biến {{c}}.',
-        'Card: {{c.amount() * 0.001}} rồi áp dụng min/max bằng {{Math.max}} / {{Math.min}}.',
-        'Mỗi record là một subtype của {{Payment}} nên instanceof pattern match theo kiểu.',
+        'Dùng {{instanceof}} pattern: {{if (d instanceof Standard s)}} cho biến {{s}} kiểu Standard đã ép kiểu.',
+        'Truy cập nested thủ công: {{s.to().city()}}, {{s.to().distanceKm()}}; guard {{days > 5}} viết bằng {{if}} bên trong nhánh Standard.',
+        'Mỗi record là subtype của {{Delivery}}; ba nhánh instanceof phủ hết, thêm {{throw}} phòng subtype lạ.',
       ],
-      explain: `{{instanceof}} pattern (Java 16+) kiểm tra kiểu và gán biến đã ép kiểu trong cùng một lệnh, không cần cast thủ công. Sealed interface đảm bảo chỉ Card/Transfer/Wallet là subtype, nên ba nhánh instanceof bao phủ hết mọi trường hợp hợp lệ (thêm default/IllegalArgumentException cho phòng ngừa). Tất cả tính năng này compile được trên Java 17; switch pattern trên biểu thức switch cần Java 21 nên chỉ dạy trong lý thuyết, bài tập dùng instanceof.
+      explain: `{{instanceof}} pattern (Java 16+) vừa kiểm tra kiểu vừa gán biến đã ép kiểu. Vì record lồng nhau (Standard chứa Address), ở Java 17 phải truy cập {{s.to().city()}} thủ công; trong Java 21 record pattern cho phép viết {{case Standard(Address(String city, int km), int days)}} bóc thẳng. Guard {{days > 5}} mô phỏng {{when}} của Java 21: tách Standard thành hai mức giá theo giá trị. Ba nhánh instanceof phủ hết subtype của sealed {{Delivery}}; thêm {{throw}} phòng subtype lạ.
 
-Lỗi hay gặp: quên xử lý null / subtype chưa biết; dùng switch pattern (Java 21) mà bắt buộc compile Java 17; tính fee bằng double gây sai số — tiền thật dùng BigDecimal.`,
+Lỗi hay gặp: quên cộng 5.000 khi giao trễ; truy cập {{s.to()}} khi {{to}} null gây NPE; dùng switch pattern (Java 21) trong khi bài bắt buộc biên dịch Java 17.`,
     },
   ],
   check: [
     {
-      q: 'Sealed interface dùng {{permits}} để làm gì?',
-      options: ['Cho phép mọi class kế thừa', 'Liệt kê các subtype được phép kế thừa', 'Tự động tạo record', 'Thay thế interface thông thường'],
+      q: 'Record pattern (Java 21) khác {{instanceof}} pattern ở điểm nào?',
+      options: ['Chỉ kiểm tra kiểu', 'Bóc luôn component của record, kể cả lồng nhau', 'Chỉ dùng với primitive', 'Ném exception khi sai kiểu'],
       answer: 1,
-      explain: '{{sealed interface X permits A, B}} chỉ cho phép A, B kế thừa X; mỗi subtype phải khai báo final/non-sealed/sealed. Compiler biết toàn bộ subtype. "Cho phép mọi class" là ngược lại với sealed; sealed không sinh ra record; và nó không thay thế interface thường mà chỉ thêm giới hạn kế thừa cho interface đó.',
+      explain: '{{instanceof}} pattern chỉ gán biến đã ép kiểu ({{p instanceof Card c}}); record pattern (Java 21, JEP 440) bóc thẳng component: {{case Card(String last4, long amount)}}, và lồng được {{case Standard(Address(city, km), days)}}. "Chỉ kiểm tra kiểu" là instanceof cũ; record pattern dùng cho record chứ không phải primitive; sai kiểu thì không khớp chứ không ném exception.',
     },
     {
-      q: 'instanceof pattern (Java 16) giúp gì so với instanceof thông thường?',
-      options: ['Chỉ kiểm tra kiểu', 'Kiểm tra kiểu và gán biến đã ép kiểu, không cần cast thủ công', 'Chỉ dùng với record', 'Ném exception nếu sai kiểu'],
+      q: 'Guard {{when}} trong switch pattern dùng để làm gì?',
+      options: ['Thêm một subtype mới', 'Thêm điều kiện phụ cho một nhánh theo giá trị', 'Bỏ qua kiểm tra exhaustive', 'Thay cho {{default}}'],
       answer: 1,
-      explain: '{{if (p instanceof Card c)}} vừa kiểm tra kiểu vừa tạo biến {{c}} kiểu Card đã được cast, không cần viết {{(Card) p}}. "Chỉ kiểm tra kiểu" là instanceof cũ; pattern dùng được với mọi class chứ không riêng record; và instanceof (cả cũ lẫn mới) trả false khi sai kiểu hoặc khi p null, không ném exception.',
+      explain: 'Guard {{when}} thêm điều kiện boolean cho một nhánh: {{case Card c when c.amount() > 1_000_000 -> ...}}; nếu pattern khớp nhưng guard sai thì đi tiếp nhánh khác. Guard không thêm subtype, không bỏ exhaustive (compiler vẫn đòi mỗi kiểu có nhánh phủ hết), và không thay {{default}} — ngược lại {{default}} làm mất lợi ích exhaustive.',
     },
     {
-      q: 'Switch pattern (Java 21) trên hierarchy sealed đảm bảo gì?',
-      options: ['Chạy nhanh hơn if-else', 'Compiler kiểm tra exhaustive (đủ mọi subtype)', 'Tự động thêm subtype mới', 'Không cần xử lý null'],
+      q: 'Khi thêm một subtype mới vào sealed interface, switch pattern (không default) trên kiểu đó sẽ thế nào?',
+      options: ['Âm thầm chạy nhánh else', 'Lỗi biên dịch vì không exhaustive, chỉ đúng chỗ cần sửa', 'Tự động thêm nhánh mới', 'Chạy chậm hơn'],
       answer: 1,
-      explain: 'Khi hierarchy sealed, compiler biết tất cả subtype và báo lỗi biên dịch nếu switch thiếu nhánh (exhaustive). Nó không hứa chạy nhanh hơn if-else; không tự thêm subtype (ngược lại, thêm subtype làm switch cũ lỗi biên dịch để bạn sửa); và null vẫn ném NullPointerException nếu không có {{case null}}.',
+      explain: 'Compiler biết toàn bộ subtype nhờ sealed, nên switch thiếu subtype mới **lỗi biên dịch** "does not cover all possible input values", liệt kê đúng những switch cần sửa. {{if-else}} mới âm thầm rơi xuống else; switch pattern không tự thêm nhánh; và không liên quan tốc độ. Nếu viết {{default}} thì mất lợi ích này.',
     },
   ],
-  related: ['modern-003', 'modern-004'],
-  tags: ['record', 'sealed', 'pattern matching', 'Java 21'],
+  related: ['core-008', 'modern-004'],
+  tags: ['record pattern', 'switch pattern', 'guard when', 'exhaustiveness', 'Java 21'],
 },
 {
   id: 'lesson-modern-004',
