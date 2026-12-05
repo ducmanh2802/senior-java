@@ -49,9 +49,9 @@ Team hướng dẫn chạy test bằng lệnh chuẩn trong {{CLAUDE.md}}. Một
   topic: 'claude', level: 'senior',
   q: '[Claude Code Configuration] A security review finds “Never read production credentials” in CLAUDE.md, but Claude still attempts a tool call that could access a secret file. What is the strongest configuration change?',
   options: [
-    'Repeat the sentence in every user message so the model sees it more often',
-    'Rename the file to CLAUDE.local.md so the rule has higher priority',
-    'Add a longer explanation to the project CLAUDE.md and assume the model must obey it',
+    'Repeat the sentence in every user message so the model sees it more often and hopes repetition becomes enforcement',
+    'Rename the file to CLAUDE.local.md so the rule has higher priority over the project-level guidance',
+    'Add a longer explanation to the project CLAUDE.md and assume the model must obey it because it sounds strict',
     'Use an enforceable permission rule to deny access to the sensitive resource, and keep the instruction as supporting context'
   ],
   answer: 3,
