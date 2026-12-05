@@ -91,16 +91,14 @@
     'Remove all tools and encode their behavior in the system prompt'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: auto — model tự quyết định, còn độ chính xác do strict schema giữ.** tool_choice là cấu hình điều khiển việc model được phép gọi tool nào ở lượt đó. Với auto, model có thể trả lời bằng văn bản (lời chào) hoặc phát sinh một lời gọi tool khi yêu cầu cần dữ liệu hay phép tính. Đây là lựa chọn hợp với hội thoại có cả câu hỏi đơn giản lẫn việc cần tra cứu.
-
-Lưu ý về model hiện hành (Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2): các kiểu ép gọi như any hoặc tool (ép một tool có tên) đều bị từ chối với lỗi 400. Vì vậy auto là cấu hình khả dụng; muốn chắc chắn đầu vào đúng hình dạng thì khai báo strict: true cho schema của tool hoặc dùng structured outputs.
+  explain: `**Đáp án đúng: auto — model tự quyết định, còn độ chính xác do strict schema giữ.** tool_choice là cấu hình điều khiển việc model được phép gọi tool nào ở lượt đó. Với auto, model có thể trả lời bằng văn bản (lời chào) hoặc phát sinh một lời gọi tool khi yêu cầu cần dữ liệu hay phép tính. Đây là lựa chọn hợp với hội thoại có cả câu hỏi đơn giản lẫn việc cần tra cứu. Muốn chắc chắn đầu vào đúng hình dạng thì khai báo strict: true cho schema của tool hoặc dùng structured outputs.
 
 ### Vì sao các phương án khác sai
-- **any (ép gọi):** hiện bị model từ chối 400; kể cả khi model cũ còn hỗ trợ, nó vẫn biến lời chào thành một hành động tool không cần thiết.
+- **any (ép gọi):** buộc model phải gọi ít nhất một tool; biến lời chào thành hành động tool không cần thiết.
 - **none:** cấm mọi lời gọi tool trong lượt đó, không phải "tự quyết định khi cần".
 - **Xóa tool:** prompt không thể thay thế việc thực thi phép tính hay truy vấn dữ liệu đáng tin cậy.
 
-> Chỉ buộc gọi tool khi luồng nghiệp vụ thực sự yêu cầu hành động; trên model hiện hành, việc "buộc" phải làm ở executor (kiểm tra response có tool_use) chứ không phải bằng any/tool.`
+> Chỉ buộc gọi tool khi luồng nghiệp vụ thực sự yêu cầu hành động; việc ép gọi (any/tool) nên dùng khi thực sự cần, không phải mặc định.`
 },
 {
   id: 'qz-ccat-006',
@@ -113,13 +111,13 @@ Lưu ý về model hiện hành (Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2): c�
     'Omit tool_choice, because the default behavior already requires a tool'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: bảo đảm ở lớp executor, không ở tham số sampling.** Trên Opus 5.5/Sonnet 5.5/Fable 5.1+, tool_choice any và tool (ép gọi) đều bị từ chối với lỗi 400; auto không bảo đảm response có tool_use. Cách chắc chắn là: chỉ khai báo đúng tool verification cho lượt đó, dùng strict input schema, rồi kiểm tra response — thiếu tool_use thì coi như chưa hoàn tất, yêu cầu model thử lại hoặc chặn không cho reviewer duyệt. Nếu dùng structured outputs thì response phải khớp schema mới đi tiếp.
+  explain: `**Đáp án đúng: bảo đảm ở lớp executor, không ở tham số sampling.** Trên các model hiện hành, tool_choice any và tool (ép gọi) đều được hỗ trợ, nhưng auto không bảo đảm response có tool_use. Cách chắc chắn là: chỉ khai báo đúng tool verification cho lượt đó, dùng strict input schema, rồi kiểm tra response — thiếu tool_use thì coi như chưa hoàn tất, yêu cầu model thử lại hoặc chặn không cho reviewer duyệt. Nếu dùng structured outputs thì response phải khớp schema mới đi tiếp.
 
-Model và version khác nhau có thể hỗ trợ ép gọi khác nhau, nên phải đối chiếu tài liệu của đúng model đang chạy trước khi triển khai.
+Model và version khác nhau có thể hỗ trợ các tùy chọn tool_choice khác nhau, nên phải đối chiếu tài liệu của đúng model đang chạy trước khi triển khai.
 
 ### Vì sao các phương án khác sai
-- **Ép gọi any/tool:** bị từ chối 400 trên model hiện hành, không phải cách bảo đảm.
-- **temperature 0:** sampling bị từ chối, và dù có dùng được cũng không tạo ra tool_use.
+- **Ép gọi any/tool:** được hỗ trợ nhưng không phải cách bảo đảm đơn độc; vẫn cần kiểm tra ở executor.
+- **temperature 0:** tham số sampling, không tạo ra tool_use.
 - **Bỏ cấu hình:** mặc định là auto, model có thể trả lời bằng text mà không gọi tool.
 
 > Bảo đảm "bắt buộc gọi" bằng executor + schema; và vẫn kiểm tra quyền cùng kết quả tool trước khi cho reviewer duyệt.`
@@ -135,11 +133,11 @@ Model và version khác nhau có thể hỗ trợ ép gọi khác nhau, nên ph�
     'Remove the policy document and ask the model to rely on memory'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: không đưa tool vào request — đó là ranh giới thực thi thật.** Một lượt chỉ có thể gọi những tool được khai báo trong chính request đó; nếu không khai báo tool customer thì model không có cách nào gọi, bất kể prompt nói gì. Cấu hình per-turn (ví dụ tool_choice none khi model hỗ trợ) là lớp bổ sung, không thay thế việc kiểm soát tập tool. Tài liệu chính sách đã nằm trong context nên có thể trả lời mà không cần gọi tool.
+  explain: `**Đáp án đúng: không đưa tool vào request — đó là ranh giới thực thi thật.** Một lượt chỉ có thể gọi những tool được khai báo trong chính request đó; nếu không khai báo tool customer thì model không có cách nào gọi, bất kể prompt nói gì. Cấu hình per-turn (ví dụ tool_choice none) là lớp bổ sung, không thay thế việc kiểm soát tập tool. Tài liệu chính sách đã nằm trong context nên có thể trả lời mà không cần gọi tool.
 
 ### Vì sao các phương án khác sai
 - **auto:** model vẫn có thể chọn tool nếu cho rằng cần thiết.
-- **Ép gọi tool vô hại:** any/tool là kiểu ép gọi bị model hiện hành từ chối (400); ngoài ra nếu vẫn khai báo tool customer thì việc gọi nhầm vẫn có thể xảy ra.
+- **Ép gọi tool vô hại:** any/tool là kiểu ép gọi được hỗ trợ; ngoài ra nếu vẫn khai báo tool customer thì việc gọi nhầm vẫn có thể xảy ra.
 - **Dựa vào trí nhớ:** có thể dùng thông tin cũ hoặc sai; tài liệu được cung cấp là nguồn cần ưu tiên.
 
 > Nếu cần cấm tool trên toàn hệ thống, hãy không cấp quyền thực thi tương ứng; cấu hình từng lượt không thay thế kiểm soát backend.`
@@ -155,13 +153,13 @@ Model và version khác nhau có thể hỗ trợ ép gọi khác nhau, nên ph�
     'Use tool_choice {type: "none"} so lookup_refund_policy is the only permitted tool'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: thu hẹp tập tool và kiểm tra ở executor.** Trên Opus 5.5/Sonnet 5.5/Fable 5.1+, tool_choice any và tool (ép một tool có tên) đều bị từ chối với lỗi 400, nên không còn cách khóa cứng một tool bằng tham số. Thay vào đó: chỉ khai báo lookup_refund_policy cho lượt đó (model không thấy tool khác nên không thể chọn nhầm), dùng strict input schema, rồi executor kiểm tra tên tool trong response — sai thì trả lỗi hoặc yêu cầu thử lại thay vì thực thi. Nếu cần model suy luận nhiều bước, có thể dùng structured outputs để ép response đúng schema.
+  explain: `**Đáp án đúng: thu hẹp tập tool và kiểm tra ở executor.** Cách tin cậy nhất là chỉ khai báo lookup_refund_policy cho lượt đó (model không thấy tool khác nên không thể chọn nhầm), dùng strict input schema, rồi executor kiểm tra tên tool trong response — sai thì trả lỗi hoặc yêu cầu thử lại thay vì thực thi. Nếu cần model suy luận nhiều bước, có thể dùng structured outputs để ép response đúng schema.
 
-Khả năng ép gọi phụ thuộc model/version, nên phải đối chiếu tài liệu của đúng model đang chạy trước khi triển khai.
+Khả năng ép gọi (tool_choice any/tool) phụ thuộc model/version, nên phải đối chiếu tài liệu của đúng model đang chạy trước khi triển khai.
 
 ### Vì sao các phương án khác sai
-- **Ép gọi any/tool:** bị từ chối 400 trên model hiện hành.
-- **temperature 0:** tham số sampling bị từ chối, và cũng không liên quan tới việc chọn tool nào.
+- **Ép gọi any/tool:** được hỗ trợ nhưng không thay thế việc kiểm tra ở executor; model vẫn có thể sinh tool_use sai nếu khai báo nhiều tool.
+- **temperature 0:** tham số sampling, không liên quan tới việc chọn tool nào.
 - **none:** cấm mọi tool trong lượt đó, ngược với yêu cầu.
 
 > "Chỉ còn một tool" thường là cách ép đơn giản và hiệu quả nhất; vẫn nên kết hợp kiểm tra tên tool ở executor.`
@@ -181,7 +179,7 @@ Khả năng ép gọi phụ thuộc model/version, nên phải đối chiếu t�
 
 ### Vì sao các phương án khác sai
 - **Thêm từ secure:** mô tả chỉ hướng dẫn model, không ngăn người gọi trái phép.
-- **temperature bằng 0:** không cấp hay thu hồi quyền; trên model hiện hành (Opus 5.5/Sonnet 5.5/Fable 5.2) tham số sampling như temperature còn bị từ chối hẳn với lỗi 400.
+- **temperature bằng 0:** không cấp hay thu hồi quyền; temperature là tham số sampling hợp lệ, không liên quan đến authorization.
 - **Field tùy chọn:** làm đầu vào mơ hồ hơn và không xác định danh tính đáng tin cậy.
 
 > Không dùng model-provided identity làm nguồn xác thực; danh tính phải đến từ context đáng tin của server.`
@@ -291,10 +289,10 @@ Khả năng ép gọi phụ thuộc model/version, nên phải đối chiếu t�
   topic: 'claude', level: 'mid',
   q: '[Tool Design & MCP] A developer is integrating a small local MCP server launched as a child process on the user’s workstation. Which transport is the natural fit, and what must the server avoid?',
   options: [
-    'Streamable HTTP; write protocol messages to the browser console',
-    'WebSocket; print arbitrary diagnostics to the protocol channel',
+    'Streamable HTTP; write protocol messages to the browser console, not an MCP transport channel',
+    'WebSocket; print arbitrary diagnostics to the protocol channel, mixing logs with JSON-RPC messages',
     'stdio; keep stdout reserved for MCP protocol messages and send diagnostics to stderr',
-    'Email; use stdout only for human-readable logs'
+    'Email; use stdout only for human-readable logs, which is not an MCP transport and breaks parsing'
   ],
   answer: 2,
   explain: `**Đáp án đúng: stdio cho tiến trình local; stdout dành cho protocol.** stdio là transport dùng standard input/output giữa host và tiến trình server con. Các thông điệp MCP đi qua stdin/stdout; nếu server in log thường vào stdout, client có thể đọc nhầm log thành thông điệp JSON-RPC và mất kết nối. Gửi log chẩn đoán ra stderr.
@@ -351,10 +349,10 @@ Khả năng ép gọi phụ thuộc model/version, nên phải đối chiếu t�
   topic: 'claude', level: 'mid',
   q: '[Tool Design & MCP] A developer’s personal MCP server is useful across all of their repositories, but the team does not want it added to any project’s shared configuration. What is the best choice?',
   options: [
-    'Add it to the shared repository .mcp.json so everyone can inherit it',
-    'Copy the server command into each project’s source files',
+    'Add it to the shared repository .mcp.json so everyone can inherit it, which shares personal setup with the whole team',
+    'Copy the server command into each project’s source files, mixing environment setup into application code',
     'Store it in personal user-scope Claude Code configuration rather than the project’s shared .mcp.json',
-    'Add its access token to CLAUDE.md'
+    'Add its access token to CLAUDE.md, which is a shared guide file and not a secret store'
   ],
   answer: 2,
   explain: `**Đáp án đúng: dùng user scope cho cấu hình cá nhân.** User scope áp dụng cho người dùng qua nhiều dự án, trong khi .mcp.json là cấu hình project được chia sẻ qua repository. Chọn scope đúng giúp tránh buộc đồng đội cài một server chỉ phục vụ môi trường cá nhân.
@@ -634,7 +632,7 @@ Khả năng ép gọi phụ thuộc model/version, nên phải đối chiếu t�
   explain: `**Đáp án đúng: lấy dữ liệu mới từ nguồn có thẩm quyền khi câu trả lời phụ thuộc thời gian.** Context là nội dung hội thoại model đang thấy; nó có thể chứa thông tin cũ nhưng không tự cập nhật khi carrier đổi lịch. Tool tracking nên truy vấn hệ thống chính thức, trả thời điểm kiểm tra và trạng thái mới nhất. Ví dụ: “Carrier báo giao ngày 14/11; kiểm tra lúc 09:20.” Cách này phân biệt rõ dữ liệu vừa tra với lời người dùng kể trước đó.
 
 ### Vì sao các phương án khác sai
-- **Tăng temperature:** chỉ đổi độ ngẫu nhiên khi sinh văn bản, không truy cập trạng thái mới; trên model hiện hành tham số sampling này còn bị từ chối (400).
+- **Tăng temperature:** chỉ đổi độ ngẫu nhiên khi sinh văn bản, không truy cập trạng thái mới; temperature là tham số sampling hợp lệ, không liên quan đến việc lấy dữ liệu thực tế.
 - **Nhắc model ghi nhớ:** lời nhắc không biến dữ liệu hôm qua thành dữ liệu thời gian thực.
 - **Chờ người dùng phản bác:** người dùng có thể không biết lịch đã đổi; câu trả lời sai vẫn được đưa ra.
 
@@ -685,10 +683,10 @@ Khả năng ép gọi phụ thuộc model/version, nên phải đối chiếu t�
   topic: 'claude', level: 'senior',
   q: '[Tool Design & MCP] An MCP server can add or remove tools while a client remains connected. The client cached the old tool list and now keeps calling a removed tool. What is the best response?',
   options: [
-    'Keep retrying the removed tool until the server restarts',
-    'Treat every tool-list change as a protocol failure and terminate all client processes',
+    'Keep retrying the removed tool until the server restarts, which repeats the same failed request endlessly',
+    'Treat every tool-list change as a protocol failure and terminate all client processes, which is too severe for a list update',
     'When supported, handle the tools-list-changed notification by refreshing discovery and rebuilding the model-facing tool list',
-    'Invent a replacement tool name based on the old description'
+    'Invent a replacement tool name based on the old description, since names and schemas must come from the server'
   ],
   answer: 2,
   explain: `**Đáp án đúng: làm mới danh sách tool khi server thông báo thay đổi.** Client thường khám phá tools từ MCP server rồi chuyển chúng thành công cụ mà model có thể chọn. Nếu danh sách thay đổi, cache cũ có thể khiến model tiếp tục yêu cầu một tool đã bị gỡ. MCP có notification tools/list_changed để báo thay đổi; khi server/client hỗ trợ, client nên truy vấn lại danh sách và cập nhật công cụ đưa cho model.
@@ -1059,25 +1057,23 @@ Ví dụ: security team deploy managed-mcp.json chỉ chứa github và sentry; 
 {
   id: 'qz-ccat-051',
   topic: 'claude', level: 'mid',
-  q: '[Tool Design & MCP] A workflow first updates a customer record and then writes an audit entry that must see the update. Claude sometimes emits both tool_use blocks in one turn. Which tool_choice configuration makes the model request one tool at a time?',
+  q: '[Tool Design & MCP] A workflow first updates a customer record and then writes an audit entry that must see the update. Claude sometimes emits both tool_use blocks in one turn. What is the most reliable way to ensure sequential execution?',
   options: [
-    'Use tool_choice {type: "auto", disable_parallel_tool_use: true} so at most one tool is called per response',
+    'Configure the executor to run tools sequentially when they have dependencies, waiting for each tool_result before allowing the next call',
     'Use tool_choice {type: "none"} so no tool is called',
     'Remove the audit tool from the tool list and ask the model to describe it in text',
     'Set temperature to 0 and keep the default parallel behavior'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: tool_choice auto kèm disable_parallel_tool_use để giảm song song.** Mặc định model có thể trả nhiều tool_use trong một lượt. Khi các bước có phụ thuộc (update rồi audit), bạn muốn model yêu cầu từng tool một, chờ kết quả, rồi mới yêu cầu tool tiếp theo. Với tool_choice type auto và disable_parallel_tool_use: true, model gọi tối đa một tool trong mỗi response; vẫn có thể trả lời bằng text khi không cần tool.
+  explain: `**Đáp án đúng: executor kiểm soát thứ tự thực thi khi có phụ thuộc.** Mặc định model có thể trả nhiều tool_use trong một lượt. Khi các bước có phụ thuộc (update rồi audit), executor nên chạy tuần tự: thực hiện tool đầu tiên, đợi tool_result, mới cho model gọi tool tiếp theo (hoặc tự gọi tool thứ hai nếu workflow xác định trước). Cách này không phụ thuộc vào tham số tool_choice nào và hoạt động trên mọi model.
 
-Khả năng này phụ thuộc model/version nên phải kiểm tra trước; nếu model không hỗ trợ, hãy tuần tự hóa ở executor. Lưu ý các kiểu ép gọi any/tool hiện bị model từ chối (400), nên auto + cờ này là cấu hình tool_choice khả dụng để giảm song song.
-
-Ví dụ: update_customer thành công, trả tool_result, sau đó model mới gọi write_audit với dữ liệu đã cập nhật. Nếu để song song, audit có thể chạy trước khi update commit và ghi trạng thái cũ.
+Ví dụ: update_customer thành công, trả tool_result, sau đó executor cho phép write_audit chạy với dữ liệu đã cập nhật. Nếu để song song, audit có thể chạy trước khi update commit và ghi trạng thái cũ.
 
 ### Vì sao các phương án khác sai
 - **none:** cấm mọi tool, trái yêu cầu.
 - **Bỏ tool audit:** mất bước kiểm toán, không giải quyết thứ tự.
-- **temperature 0:** không kiểm soát số tool gọi trong một lượt; tham số sampling này còn bị model hiện hành từ chối (400).
+- **temperature 0:** tham số sampling, không kiểm soát số tool gọi trong một lượt.
 
-> Nếu executor vẫn muốn tự tuần tự hóa, hãy kiểm tra dependency trong code; cấu hình tool_choice chỉ giảm khả năng model phát song song, không thay thế kiểm soát ở executor.`
+> Cấu hình tool_choice (auto/any/tool/none) chỉ ảnh hưởng đến việc model có sinh tool_use hay không; thứ tự thực thi side effect là trách nhiệm của executor.`
 },
 );
