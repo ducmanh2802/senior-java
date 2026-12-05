@@ -73,6 +73,18 @@ Map<String, Map<String, Double>> theoKhachHang = txns.stream()
 ### Parallel stream: chỉ dùng khi đủ lớn
 Parallel stream chia nguồn thành nhiều phần (qua {{Spliterator}}), xử lý các phần trên {{ForkJoinPool.commonPool()}} rồi gộp kết quả. Pool này **dùng chung cho cả JVM** (kể cả {{CompletableFuture.supplyAsync}} không truyền executor). Số worker mặc định là số CPU khả dụng trừ một (luồng gọi stream cũng tham gia làm việc), có thể đổi bằng {{-Djava.util.concurrent.ForkJoinPool.common.parallelism}}. Trong container, số CPU khả dụng lấy theo giới hạn CPU của container.
 
+Sơ đồ cho thấy nhiều stream chia chung một pool, nên I/O block của một stream làm chậm các stream khác:
+
+~~~flow
+title: Nhieu stream chia chung ForkJoinPool.commonPool
+s1[Stream A] -> pool[ForkJoinPool.commonPool]
+s2[Stream B] -> pool
+s3[Stream C] -> pool
+pool -> w1[Luong 1]
+pool -> w2[Luong 2]
+pool -> w3[Luong 3]
+~~~
+
 Parallel có hại khi:
 - tác vụ **block** (DB, HTTP, file): vài worker bị treo là cả pool chung bị nghẽn, mọi parallel stream khác trong JVM chậm theo;
 - dữ liệu nhỏ: chi phí chia việc và gộp kết quả lớn hơn phần tiết kiệm được;
@@ -229,6 +241,18 @@ Lỗi hay gặp:
   body: `**Tóm tắt:** Optional thường được dùng làm kiểu trả về để biểu đạt trường hợp "không có" thay vì trả null; dùng {{orElse}}/{{orElseGet}}, tránh {{get()}} trần, và cân nhắc kỹ trước khi dùng làm field, tham số hay phần tử collection.
 
 ### Vì sao có Optional
+
+Sơ đồ luồng xử lý Optional thay vì null-check lồng nhau:
+
+~~~flow
+title: Optional thay the null-check long
+input[Gia tri co the null] -> opt[Optional.ofNullable]
+opt -> map1[map: bien doi neu co]
+map1 -> filter1[filter: loc neu can]
+filter1 -> map2[map: bien doi tiep]
+map2 -> orelse[orElse/orElseGet: mac dinh]
+orelse -> result[Ket qua: luon co gia tri]
+~~~
 Trả null làm caller quên kiểm tra ⇒ NullPointerException. Optional khiến khả năng vắng mặt hiển thị rõ trong kiểu trả về để caller có thể quyết định cách xử lý. Nó là **tín hiệu ở biên API**, không phải thay mọi null trong code nội bộ.
 
 ### Cách tạo
@@ -394,6 +418,18 @@ Lỗi hay gặp: dùng {{opt.get()}} khi chắc chắn có giá trị nhưng run
   ],
   body: `**Tóm tắt:** record là class **final**, có các component được khai báo final và tự sinh accessor/equals/hashCode/toString; bản thân record không bảo đảm bất biến sâu nếu component trỏ tới object mutable. Sealed interface giới hạn tập class con được phép kế thừa, mô hình hoá algebraic data type; pattern matching (instanceof Java 16, switch Java 21) cho phép rẽ nhánh theo kiểu và compiler kiểm tra tính đầy đủ trong switch expression khi hierarchy sealed.
 
+### Sơ đồ quyết định dùng record vs class vs sealed
+
+~~~flow
+title: Chon record, class thuong hay sealed
+canh[Can du lieu moi?] -> immutable{Can bat bien?}
+immutable -> rec[Record: value object, DTO]: co
+immutable -> class[Class thuong: entity, co setter]: khong
+canh -> hierarchy{Co tap con huu han?}
+hierarchy -> sealed[Sealed interface + record con]: co
+hierarchy -> normal[Interface thuong]: khong
+~~~
+
 ### Record (Java 16+)
 ~~~java
 record Transaction(String id, long amount) {
@@ -550,6 +586,16 @@ Lỗi hay gặp: quên xử lý null / subtype chưa biết; dùng switch patter
     'Viết pipeline kiểm tra hợp lệ bằng Predicate.and/or',
   ],
   body: `**Tóm tắt:** Lambda là hàm ẩn danh gán cho functional interface (một phương thức trừu tượng duy nhất); method reference rút gọn lambda; compose nối hàm, Predicate.and/or/negate ghép điều kiện. Đây là nền tảng của Stream và các API hiện đại.
+
+### Sơ đồ compose: andThen vs compose
+
+~~~flow
+title: Function.andThen vs compose
+in[Gia tri dau vao] -> f[f: T -> U]
+f -> andthen[andThen(g): f roi g] -> g[g: U -> V] -> out1[Ket qua: g(f(x))]
+in -> g2[g: U -> V]
+g2 -> compose[compose(g): g roi f] -> f2[f: T -> U] -> out2[Ket qua: f(g(x))]
+~~~
 
 ### Functional interface
 Là interface có **đúng một phương thức trừu tượng** (SAM: single abstract method). Default method, static method và các method trùng với method public của {{Object}} (như {{equals}} trong {{Comparator}}) không tính. Annotation {{@FunctionalInterface}} là tuỳ chọn: lambda vẫn dùng được với interface không gắn nó, nhưng gắn vào thì compiler báo lỗi nếu ai đó lỡ thêm method trừu tượng thứ hai.
@@ -722,6 +768,17 @@ Lỗi hay gặp: quên kiểm tra null trong từng lambda (NPE với email null
 - {{ZonedDateTime}}: ngày + giờ + múi giờ ({{ZoneId}}), xác định duy nhất một thời điểm và biết luật đổi giờ của vùng đó. {{OffsetDateTime}} chỉ có offset cố định (+07:00), không biết luật đổi giờ.
 - {{ZoneId}}: múi giờ theo vùng, ví dụ {{Asia/Ho_Chi_Minh}} (hiện là UTC+7, Việt Nam không đổi giờ mùa hè).
 - {{Duration}}: khoảng thời gian tính bằng giây/nano ("đúng 24 giờ"). {{Period}}: khoảng thời gian theo lịch ("1 ngày", "1 tháng"). Ở vùng có đổi giờ mùa hè, {{zdt.plusDays(1)}} giữ nguyên giờ đồng hồ (có thể chỉ là 23 hoặc 25 giờ thật), còn {{zdt.plus(Duration.ofHours(24))}} cộng đúng 24 giờ nên giờ đồng hồ có thể lệch 1 tiếng.
+
+Sơ đồ quy đổi Instant qua múi giờ thành các kiểu ngày/giờ:
+
+~~~flow
+title: Chuyen doi thoi gian: Instant -> Vung mui gio -> Ngay gio
+instant[Instant: thoi diem UTC] -> atzone[atZone(Asia/Ho_Chi_Minh)]
+atzone -> zdt[ZonedDateTime: ngay + gio + múi gio]
+zdt -> localdate[.toLocalDate(): lay ngay]
+zdt -> localtime[.toLocalTime(): lay gio]
+zdt -> back[.toInstant(): quay lai UTC]
+~~~
 
 ~~~java
 Instant now = Instant.now();                                       // UTC
@@ -1317,6 +1374,20 @@ Lỗi hay gặp:
   ],
   body: `**Tóm tắt:** Một màn hình cần dữ liệu từ 3 service độc lập. Nếu gọi tuần tự, thời gian phản hồi là **tổng** của 3 lần gọi (600 ms cho 3 lần 200 ms). Fan-out là phát động cả 3 cùng lúc rồi chờ: thời gian chỉ còn bằng lần **chậm nhất** (200 ms). Trong Java 8+ cách thuần là {{CompletableFuture}} với {{supplyAsync}} + {{allOf}} + {{orTimeout}}/{{completeOnTimeout}} + {{exceptionally}} cho fallback. Từ Java 21, virtual threads cho phép viết code tuần tự mà vẫn song song, và structured concurrency (preview) quản lý nhóm task con theo cây.
 
+### Kiến trúc Fan-out: phát động 3 nguồn cùng lúc, chờ hết
+
+~~~flow
+title: Fan-out: phat dong 3 nguon cung luc, cho het
+web[Web Handler] -> p[supplyAsync: Profile]
+web -> o[supplyAsync: Orders]
+web -> s[supplyAsync: Score]
+p --> all[allOf: cho tat ca]
+o --> all
+s --> all
+all -> join[join: lay gia tri]
+join -> page[Page object]
+~~~
+
 ### Bài toán: 3 lần gọi, mỗi lần 200 ms
 ~~~seq
 title: Trang chủ gọi 3 service
@@ -1436,6 +1507,21 @@ try (var scope = new StructuredTaskScope.ShutdownOnFailure()) {
     scope.joinUntil(Instant.now().plusMillis(250)).throwIfFailed();
     return new Page(p.get(), o.get(), s.get());
 }   // scope dong = moi task con duoc huy
+~~~
+
+Sơ đồ scope gom các task con và hủy khi một nhánh lỗi:
+
+~~~flow
+title: Structured concurrency: scope gom task con, loi huy con lai
+scope[StructuredTaskScope] -> fork1[fork: Profile]
+scope -> fork2[fork: Orders]
+scope -> fork3[fork: Score]
+fork1 -> join[joinUntil: cho het hoac timeout]
+fork2 -> join
+fork3 -> join
+join -> fail{Co nhanh loi?}
+fail -> cancel[Huy con lai]: co
+fail -> ketqua[Tra ket qua]: khong
 ~~~
 
 {{ShutdownOnFailure}}: một nhánh lỗi thì hủy các nhánh còn lại và ném {{ExecutionException}} có cause là **lỗi gốc** (không bọc 2 lớp như {{CompletionException}}). Ý tưởng đi kèm là {{ScopedValue}} thay {{ThreadLocal}} (bất biến, có phạm vi, rẻ). Trạng thái: vẫn preview/incubating, **không bật trong production** trước khi chắc JDK của team ổn định.
@@ -1988,6 +2074,23 @@ record Err<T, E>(E error) implements Result<T, E> {}`,
     'Biết cách đo bằng JMH',
   ],
   body: `**Tóm tắt:** Stream mang overhead (Spliterator, lambda invocation, boxing primitive). Với dữ liệu nhỏ hoặc thao tác đơn giản, vòng for thường nhanh hơn. Chỉ dùng stream khi rõ ràng; đo bằng JMH.
+
+### Quyết định Stream hay Vòng for
+
+~~~flow
+title: Chon Stream hay Vong for
+task[Bai toan xu ly du lieu] -> size{Kich thuoc du lieu}
+size -> small[< 10k phan tu] -> simple{Logic don gian?}
+simple -> for1[Vong for: nhanh nhat, khong overhead] : co
+simple -> stream1[Stream: doc de, overhead nho] : khong
+size -> large[> 10k phan tu] -> type{Kieu du lieu}
+type -> prim[Primitive array/IntStream]
+prim -> for2[Vong for: nhanh, JIT vectorize] : tinh toan don gian
+prim -> stream2[Stream: OK] : logic phuc tap / bao cao
+type -> obj[List/Object] -> hot{Hot path goi thuong xuyen?}
+hot -> for3[Vong for: khong boxing, khong obj TG] : co
+hot -> stream3[Stream: doc de, 1 luot duyet] : khong
+~~~
 
 ### Overhead
 - Tạo Spliterator, pipeline object.
@@ -2861,6 +2964,24 @@ String render(CheckResult r) {
 }
 ~~~
 
+Sơ đồ switch pattern bóc component lồng trên hierarchy CheckResult:
+
+~~~flow
+title: Switch pattern lon: boc component trong record
+result[CheckResult] -> nhanh{Case nhánh?}
+nhanh -> ok[Ok(Order(String id, String cust))]: Ok
+nhanh -> rej{Rejected(var r)}: Rejected
+ok -> boc[Boc Order: id, customer]
+rej -> loai{Loai ly do?}
+loai -> oos[OutOfStock(sku, requested, available)]
+loai -> dup[Duplicate(orderId)]
+loai -> inv[Invalid(field, message)]
+boc -> ketqua[Tra thong bao]
+oos -> ketqua
+dup -> ketqua
+inv -> ketqua
+~~~
+
 - Không có {{default}}: compiler biết {{CheckResult}} chỉ có 2 subtype, {{RejectReason}} chỉ có 3 loại, thiếu nhánh nào là **lỗi biên dịch**.
 - Thêm loại lỗi mới (ví dụ {{Fraud}}) vào {{permits}}: mọi switch trên {{CheckResult}}/**{{RejectReason}}** thiếu nhánh sẽ lỗi biên dịch, bạn phải xử lý. Đây là giá trị thực của exhaustiveness: refactor an toàn.
 - Nếu bạn lỡ thêm {{default}}, subtype mới sẽ rơi vào default im lặng — mất lợi ích này.
@@ -3357,6 +3478,15 @@ Khi nào dùng for mảng primitive: tính toán số học đơn giản (tổng
   ],
   body: `**Tóm tắt:** Exception nên dành cho lỗi kỹ thuật không mong đợi; kết quả nghiệp vụ có hữu hạn khả năng (thành công, từ chối, cần retry) nên là giá trị trả về kiểu sealed interface, để compiler bắt buộc xử lý hết.
 
+### Quyết định Result hay Exception
+
+~~~flow
+title: Chon Result hay Exception
+loi[Loi xay ra] -> kieu{Loai loi?}
+kieu -> tech[Loi ky thuat: IO, DB, bug] -> ex[Exception: stack trace, log]
+kieu -> biz[Loi nghiep vu: het hang, du lieu sai] -> res[Sealed Result: exhaustive, caller xu ly]
+~~~
+
 ### Vì sao không ném exception cho mọi trường hợp
 Exception làm gián đoạn luồng điều khiển và tốn chi phí stack trace. Khi kết quả nghiệp vụ là một trong vài khả năng đã biết (ví dụ thanh toán: thành công, số dư không đủ, thẻ hết hạn), dùng exception là lạm dụng: caller phải catch, và compiler không nhắc nhở thiếu nhánh.
 
@@ -3449,6 +3579,18 @@ Collector.of(
 );
 ~~~
 Combiner cần merge hai map partial; finisher có thể identity nếu container chính là kết quả.
+
+Sơ đồ vòng đời collector từ tạo container đến gộp và hoàn thành:
+
+~~~flow
+title: Custom collector: container rong, them phan tu, gop, ket qua
+supplier[Tao container rong] -> accum[Them phan tu (moi luong)]
+supplier -> sup2[Tao container rong (luong khac)]
+sup2 -> accum2[Them phan tu (luong khac)]
+accum -> combiner[Gop hai container (parallel)]
+accum2 -> combiner
+combiner -> finisher[Ket qua cuoi]
+~~~
 
 ### Parallel stream
 {{parallelStream()}} chia dữ liệu thành nhiều chunk qua {{Spliterator}}, xử lý các chunk trên {{ForkJoinPool.commonPool()}} rồi gộp kết quả bằng combiner. Pool này **dùng chung cho cả JVM** (kể cả {{CompletableFuture.supplyAsync}} không truyền executor). Số worker mặc định là số CPU khả dụng trừ một.
@@ -3773,6 +3915,18 @@ int max = Stream.of(3, 9, 5).reduce(Integer.MIN_VALUE, Math::max); // 9
 
 ### Vì sao không associative thì SAI khi parallel
 Parallel chia nguồn thành nhiều phần, mỗi phần {{reduce}} riêng, rồi gộp các partial. Với phép trừ, dãy [10, 3, 2] chia thành [10] và [3, 2]: [10] = 10, [3, 2] = 3 - 2 = 1, gộp 10 - 1 = 9. Nhưng tuần tự là ((10 - 3) - 2) = 5. Cùng dữ liệu, hai kết quả khác nhau — đây là **sai**, không phải chậm. Với nối chuỗi có dấu phân cách cũng vậy: {{("a" + "b") + "c"}} khác {{("a") + ("b" + "c")}} khi có separator ở giữa.
+
+Sơ đồ reduce parallel: chia nguồn, reduce từng phần, rồi gộp partial (phép gộp phải associative):
+
+~~~flow
+title: Reduce parallel: chia nguon, reduce rieng, gop partial
+src[Nguon du lieu] -> split[Chia thanh 2 phan]
+split -> p1[Phan 1: reduce tu identity]
+split -> p2[Phan 2: reduce tu identity]
+p1 -> merge[Gop partial (phep gop phai associative)]
+p2 -> merge
+merge -> ketqua[Ket qua cuoi]
+~~~
 
 ### identity và reduce một tham số
 {{reduce(accumulator)}} (không identity) chỉ dùng khi stream chắc chắn không rỗng, trả về {{Optional}}; nếu rỗng thì ném {{NoSuchElementException}}. Khi cần xử lý cả trường hợp rỗng, luôn truyền identity.
