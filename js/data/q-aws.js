@@ -7294,67 +7294,85 @@ Với hệ thống thanh toán, tôi chọn active-passive thay vì active-activ
   id: 'aws-105',
   topic: 'aws',
   level: 'senior',
-  q: 'Thiết kế VPC cho hệ thống ngân hàng: ứng dụng Spring Boot chạy ECS Fargate trong private subnet, RDS PostgreSQL trong isolated subnet, cần pull image Docker, ghi log, đọc Secrets Manager và lưu file lên S3. Bạn chia subnet ra sao, đặt NAT Gateway ở đâu, thêm VPC endpoint nào, và traffic đi đâu?',
-  a: `**Tóm tắt:** Chia VPC thành 3 AZ, mỗi AZ có public subnet (ALB + NAT Gateway), private subnet (ứng dụng ECS) và isolated subnet (RDS, không route ra Internet). NAT Gateway đặt trong public subnet của chính AZ đó; route table private của AZ nào trỏ tới NAT của AZ đó. Thêm gateway endpoint cho S3 (miễn phí) và interface endpoint cho Secrets Manager bật private DNS trong private subnet, kèm ECR và CloudWatch Logs. Như vậy task đọc secret, ghi log CloudWatch và lưu file S3 không qua Internet, không qua NAT; NAT chỉ giữ lại cho traffic ra Internet thật sự (ví dụ gọi API đối tác, patch OS). Database ở isolated subnet chỉ cho Security Group của app truy cập cổng 5432.
+  q: 'Hệ thống ngân hàng chạy trên ECS Fargate trong VPC riêng. Để ngăn rò rỉ dữ liệu (data exfiltration) và kiểm soát traffic ra ngoài, bạn thiết kế egress filtering thế nào: AWS Network Firewall, Route 53 Resolver DNS Firewall, Security Group, NACL và VPC Flow Logs phối hợp ra sao?',
+  a: `**Tóm tắt:** Defense-in-depth cho egress: Security Group/NACL là tường lửa đầu tiên; Route 53 Resolver DNS Firewall chặn truy vấn tên miền lạ; AWS Network Firewall ở subnet riêng làm inspection sâu (TLS inspection, IPS) với rule allow-list domain/IP; VPC Flow Logs ghi lại toàn bộ traffic để điều tra. NAT Gateway chỉ cho các subnet đã được kiểm soát đi qua; mọi traffic ra Internet đi qua firewall subnet, không có đường tắt.
 
-### Cơ chế từng bước: traffic của task ECS
-1. **Người dùng gọi ứng dụng**: Internet → Internet Gateway → ALB ở public subnet → ALB chuyển request đến task ECS ở private subnet qua Security Group (chỉ cho ALB gọi cổng 8080). Task không hiển thị trực tiếp ra Internet.
-2. **Task pull Docker image**: route table private có route prefix-list ECR → interface endpoint ECR. Traffic đi mạng AWS nội bộ, không qua NAT, không tốn phí NAT theo GB.
-3. **Task đọc secret từ Secrets Manager**: route table có route prefix-list Secrets Manager → interface endpoint Secrets Manager bật private DNS. AWS SDK dùng IAM task role để xác thực qua Signature V4, nhận secret, không hard-code. Traffic không ra Internet.
-4. **Task lưu file lên S3**: route table có route prefix-list S3 → gateway endpoint S3 (miễn phí). Traffic đi mạng AWS nội bộ, không qua NAT.
-5. **Task ghi log CloudWatch Logs**: route table có route prefix-list CloudWatch Logs → interface endpoint CloudWatch Logs. Log ship không qua NAT.
-6. **Task gọi database RDS**: qua Security Group tham chiếu (SG database chỉ cho phép SG app truy cập cổng 5432). Database ở isolated subnet, không có NAT, không có IGW, không ra Internet.
-7. **Task gọi API đối tác ngoài AWS**: đi qua NAT Gateway (public subnet cùng AZ) ra Internet. Đây là lần duy nhất traffic ra Internet.
+### Thuật ngữ (giải thích từ gốc)
+- **Egress**: traffic đi từ VPC ra ngoài (Internet hoặc dịch vụ khác).
+- **Security Group (SG)**: tường lửa stateful gắn vào ENI; nhớ kết nối đã cho vào nên phản hồi tự về.
+- **NACL (Network ACL)**: tường lửa stateless gắn vào subnet; phải khai báo cả chiều vào và chiều ra, xử lý theo thứ tự rule number.
+- **Route 53 Resolver DNS Firewall**: dịch vụ lọc truy vấn DNS trong VPC theo domain list (allow/deny), chặn malware phân giải tên miền điều khiển.
+- **AWS Network Firewall**: dịch vụ firewall quản lý, hỗ trợ stateful/stateless rule, TLS inspection, IPS; đặt trong dedicated subnet.
+- **VPC Flow Logs**: ghi metadata của mỗi luồng traffic (src/dst IP, port, action accept/reject) vào CloudWatch Logs hoặc S3.
+- **Data exfiltration**: kẻ tấn công đưa dữ liệu nhạy cảm ra ngoài qua kênh không kiểm soát (DNS tunneling, HTTPS tới domain lạ).
 
-Bảng subnet tham khảo (một AZ):
-| Tầng | Subnet | Có IGW | Có NAT | VPC endpoint | Dùng khi |
-|---|---|---|---|---|---|
-| Web/ALB | public | Có | Có (NAT) | Không | Chỉ ALB, không app hay DB |
-| App | private | Không | Có (NAT của AZ đó) | S3, Secrets Manager, CloudWatch Logs, ECR | Chạy Spring Boot, gọi AWS dịch vụ |
-| Database | isolated | Không | Không | Không | Chỉ app gọi được, không ra Internet |
+### Cơ chế từng bước: một request ra Internet
+1. Task ECS (10.0.11.25) gọi API đối tác https://partner.example.com.
+2. DNS: Route 53 Resolver nhận truy vấn. DNS Firewall kiểm tra domain list; nếu partner.example.com nằm trong allow-list thì cho qua, nếu không thì NXDOMAIN. Chặn DNS tunneling (tên miền dài bất thường) bằng rule.
+3. Route table private subnet: 0.0.0.0/0 -> firewall endpoint. Thiết kế centralized: traffic đi qua Network Firewall subnet trước.
+4. Network Firewall stateful engine kiểm tra 5-tuple (src/dst IP, port, protocol) và TLS SNI; nếu domain/IP nằm trong allow-list thì ACCEPT, còn lại DROP.
+5. Nếu ACCEPT, traffic tiếp tục qua NAT Gateway (public subnet) ra Internet.
+6. VPC Flow Logs ghi cả hai chiều (private subnet và firewall subnet) với action ACCEPT/REJECT, gửi CloudWatch Logs.
 
-~~~seq
-title: Task ECS đọc secret và lưu file qua VPC endpoint
-actors: Task ECS | VPC endpoint | Dịch vụ AWS | NAT Gateway | Internet
-Task ECS -> VPC endpoint: goi Secrets Manager (ten mien mac dinh, private DNS)
-VPC endpoint -> Dịch vụ AWS: chuyen tiep qua mang noi bo AWS
-Dịch vụ AWS --> VPC endpoint: tra ket qua
-VPC endpoint --> Task ECS: tra ve secret
-Task ECS -> VPC endpoint: luu file len S3 (gateway endpoint)
-VPC endpoint -> Dịch vụ AWS: S3
-note Task ECS..Internet: NAT Gateway chi cho goi API doi tac ngoai AWS, patch OS
+### Bố cục subnet tham chiếu (một AZ)
+~~~text
+public subnet:      ALB, NAT Gateway, Network Firewall endpoint
+private subnet:     ECS task (app), route 0.0.0.0/0 -> firewall
+firewall subnet:    Network Firewall (dedicated, không app)
+data subnet:        RDS (không ra Internet)
+Route table private: 0.0.0.0/0 -> vpce-firewall
 ~~~
 
-### Java: gọi secret không đổi code khi bật private DNS
+### So sánh các lớp bảo vệ
+| Tiêu chí | Stateful? | Gắn vào | Dùng để | Hạn chế |
+|---|---|---|---|---|
+| Security Group | Có | ENI/task | Mở cổng app (8080) cho ALB | Không lọc domain, không stateless |
+| NACL | Không | Subnet | Chặn subnet-level, deny rõ ràng | Phải khai báo cả hai chiều, dễ sai |
+| DNS Firewall | Có (DNS) | VPC Resolver | Chặn domain lạ, tunneling | Chỉ lọc DNS, không lọc IP trực tiếp |
+| Network Firewall | Có + stateless | Subnet dedicated | Deep inspection, TLS SNI, IPS, allow-list domain/IP | Chi phí và độ trễ; cần thiết kế HA |
+| VPC Flow Logs | N/A | VPC/subnet | Điều tra, phát hiện bất thường | Chỉ metadata, không payload |
+
+### Mã Java: gọi API đối tác với timeout và retry có kiểm soát
 ~~~java
-// SDK tu phan giai ten mien mac dinh sang IP private cua VPC endpoint
-SecretsManagerClient sm = SecretsManagerClient.create();
-GetSecretValueResponse res = sm.getSecretValue(
-    GetSecretValueRequest.builder()
-        .secretId("prod/ngan-hang/mat-khau-db")
-        .build());
-String matKhau = res.secretString();   // khong log ra man hinh
+HttpClient client = HttpClient.newBuilder()
+    .connectTimeout(Duration.ofSeconds(5))
+    .build();
+HttpRequest req = HttpRequest.newBuilder(URI.create("https://partner.example.com/api"))
+    .timeout(Duration.ofSeconds(10))
+    .header("Authorization", "Bearer " + token)
+    .GET().build();
 ~~~
 
-### Bảo mật và chi phí NAT
-- **Security Group tham chiếu Security Group**: SG database chỉ cho ingress cổng 5432 từ SG của app (không phải CIDR 0.0.0.0/0). Nếu app scale sang subnet/IP khác, quy tắc vẫn hoạt động vì tham chiếu theo SG.
-- **NAT Gateway một cái mỗi AZ**: tránh single point of failure và phí cross-AZ. Nếu AZ chứa NAT gặp sự cố, AZ khác vẫn ra Internet qua NAT của mình.
-- **Endpoint policy**: siết chặt, chỉ cho phép truy cập tài nguyên của công ty (ví dụ chỉ bucket S3 của ngân hàng, chỉ Secret có tag team=banking).
-- **VPC Flow Logs**: bật gửi CloudWatch Logs/S3, dùng để chứng minh traffic AWS dịch vụ không qua NAT và điều tra khi bill NAT tăng bất thường.
+### Lỗi hay gặp
+- **Chỉ dựa vào Security Group.** Triệu chứng: task có thể gọi bất kỳ domain nào qua HTTPS 443, data exfiltration qua domain lạ không bị chặn. Cách tránh: thêm DNS Firewall allow-list và Network Firewall rule.
+- **DNS Firewall đặt deny-list thay vì allow-list.** Triệu chứng: malware dùng domain mới liên tục lọt qua. Cách tránh: với hệ thống ngân hàng, dùng allow-list domain cần thiết (partner, AWS service) và deny all còn lại.
+- **Bỏ qua TLS inspection.** Triệu chứng: attacker mã hoá payload trong HTTPS, firewall chỉ thấy SNI domain nhưng không thấy nội dung. Cách tránh: bật TLS inspection với CA nội bộ (cần quản lý chứng chỉ và privacy).
+- **Flow Logs chỉ bật sampling.** Triệu chứng: không đủ dữ liệu để điều tra khi có sự cố. Cách tránh: bật Flow Logs cho toàn bộ VPC/subnet, gửi S3, retention hợp lý (90 ngày).
+- **NACL rule order sai.** Triệu chứng: traffic bị chặn dù SG cho phép; NACL deny trước allow. Cách tránh: đặt allow rule với số nhỏ hơn deny, kiểm tra bằng Reachability Analyzer.
 
 ### Ví dụ đời thực
-Một hệ thống core banking: 5 task ECS Fargate, Spring Boot, lưu file lên S3, đọc secret từ Secrets Manager. Ban đầu chỉ có một NAT Gateway chung cho hai AZ, chưa có VPC endpoint. Triệu chứng: mỗi lần deploy, 5 task pull image 600 MB qua NAT và gửi log qua NAT, phí NAT Gateway tăng vọt; một lần AZ chứa NAT bị lỗi, toàn hệ mất egress. Điều tra qua VPC Flow Logs: nhiều traffic tới dịch vụ AWS đi qua NAT, metric NatGateway-BytesProcessed nhảy mỗi deploy. Nguyên gốc: thiếu endpoint, NAT không chia theo AZ. Xử lý: thêm gateway endpoint S3, interface endpoint ECR/Secrets Manager/CloudWatch Logs bật private DNS, đặt một NAT Gateway mỗi AZ, route table private của AZ nào trỏ NAT của AZ đó. Kết quả: phí NAT giảm xuống chỉ còn traffic ra Internet thật sự, task lưu file và đọc secret không qua Internet, mất một AZ không làm ngắt egress của các AZ còn lại.
+Hệ thống thanh toán: 8 task ECS, gọi 3 API đối tác và AWS service. Ban đầu chỉ có SG mở 443 ra 0.0.0.0/0, không DNS Firewall, không Network Firewall. Phát hiện: VPC Flow Logs cho thấy task gọi domain lạ (cdn-unknown.net) với volume 2 GB/ngày; điều tra ra một dependency bị compromise gửi log chứa PII ra ngoài. Nguyên gốc: thiếu egress control, allow all 443. Xử lý: DNS Firewall allow-list 12 domain, Network Firewall rule allow-list IP/domain đối tác, NACL deny all outbound trừ 443/53, Flow Logs retention 90 ngày gửi S3, alert khi rejected flow > threshold. Kết quả: domain lạ bị chặn ở DNS layer, volume egress giảm 40%, có audit trail đầy đủ cho compliance.
 
 ### Trả lời mẫu khi phỏng vấn
-Với hệ thống ngân hàng, tôi chia VPC thành 3 AZ. Mỗi AZ có public subnet (ALB + NAT Gateway), private subnet chạy Spring Boot trên ECS, và isolated subnet cho RDS không ra Internet. NAT Gateway đặt trong public subnet của chính AZ đó; route table private của AZ nào trỏ NAT của AZ đó, tránh điểm chết đơn lẻ và phí cross-AZ. Để ứng dụng gọi dịch vụ AWS không ra Internet, tôi thêm gateway endpoint cho S3 (miễn phí) và interface endpoint cho Secrets Manager bật private DNS, kèm ECR và CloudWatch Logs. Như vậy task đọc secret, ghi log và lưu file lên S3 không qua NAT, không qua Internet; NAT chỉ giữ lại cho việc gọi API đối tác ngoài AWS. Endpoint policy hạn chế principal và action. Database ở isolated subnet, SG database chỉ mở cổng 5432 cho SG của app. Kinh nghiệm là vẽ route table trước khi vẽ diagram: phần lớn lỗi không gọi được S3/Secrets Manager là do thiếu endpoint hoặc thiếu route, không phải do code. Luôn bật VPC Flow Logs để điều tra nhanh.
-> Senior tip: NAT Gateway tính phí theo giờ cộng mỗi GB xử lý. Pull image Docker 600 MB qua NAT mỗi deploy là chi phí ẩn lớn; thêm interface endpoint ECR và gateway endpoint S3 là cách giảm bill NAT nhanh nhất mà không ảnh hưởng chức năng.`,
-  follow: [
-    'Vì sao NAT Gateway nên đặt một cái mỗi AZ dù tốn thêm tiền?',
-    'Private DNS của VPC endpoint đóng vai trò gì, và gì xảy ra nếu tắt nó?',
-    'Làm sao chứng minh traffic gọi S3/Secrets Manager không qua NAT hay ra Internet?'
-  ],
-  tags: ['VPC', 'NAT', 'private subnet', 'isolated subnet', 'VPC endpoint', 'Secrets Manager', 'S3', 'ngân hàng']
-},
+Để bảo vệ egress của VPC ngân hàng, tôi dùng defense-in-depth. Security Group và NACL là lớp đầu: chỉ mở cổng cần thiết, NACL deny rõ ràng các subnet nhạy cảm. Route 53 Resolver DNS Firewall dùng allow-list domain: chỉ cho phân giải tên miền đối tác và AWS service, chặn DNS tunneling. AWS Network Firewall ở subnet riêng làm deep inspection với TLS SNI và IPS, rule allow-list domain/IP; mọi traffic ra Internet đi qua firewall, không có đường tắt. VPC Flow Logs ghi metadata toàn bộ luồng gửi S3 retention 90 ngày, alert khi rejected flow tăng. NAT Gateway chỉ cho subnet đã kiểm soát đi qua. Kinh nghiệm: bắt đầu từ allow-list DNS vì rẻ và hiệu quả, sau đó thêm Network Firewall cho compliance; đừng mở 443 ra 0.0.0.0/0 chỉ vì "cần gọi API". Luôn test rule bằng Reachability Analyzer trước khi deploy.
+> Senior tip: DNS là kênh exfiltration rẻ nhất và phổ biến nhất (DNS tunneling). Một allow-list DNS Firewall chặn được phần lớn cuộc tấn công mà không cần TLS inspection đắt tiền; hãy bắt đầu từ đó.
+`,
+follow: [
+  "AWS Network Firewall khác Security Group và NACL ở đâu, khi nào cần thêm?",
+  "Làm sao phát hiện DNS tunneling trong VPC Flow Logs và log Route 53?",
+  "TLS inspection của Network Firewall có trade-off nào về privacy và chứng chỉ?"
+],
+tags: [
+  "VPC",
+  "Network Firewall",
+  "DNS Firewall",
+  "egress",
+  "Flow Logs",
+  "security",
+  "banking"
+],
+}
+,
 {
   id: 'aws-106',
   topic: 'aws',
@@ -7579,66 +7597,85 @@ Tôi thiết kế partition key theo access pattern chính, thường PK = user_
   id: 'aws-110',
   topic: 'aws',
   level: 'lead',
-  q: '(Lead) Hệ thống thanh toán cần chạy active-passive hai vùng: vùng chính xử lý giao dịch, vùng phụ sẵn sàng. Thiết kế RPO/RTO và chi phí.',
-  a: `**Tóm tắt:** Active-passive payment: RPO vài giây với Aurora Global Database, RTO 1-5 phút với Route53 failover + automation. Chi phí tăng ~60-80% so với single region. Quyết định RPO/RTO phải từ business, không phải kỹ thuật.
+  q: '(Lead) Hệ thống thanh toán đã failover sang vùng phụ thành công. Làm sao failback (chuyển về vùng chính) an toàn, đồng bộ dữ liệu hai chiều và tránh mất giao dịch hoặc ghi trùng trong quá trình chuyển?',
+  a: `**Tóm tắt:** Failback không phải chỉ đổi DNS ngược lại. Cần: (1) xác nhận vùng chính đã khôi phục hoàn toàn, (2) đồng bộ dữ liệu từ vùng phụ về vùng chính (reverse replication) với idempotency, (3) chuyển traffic dần (canary) với giám sát, (4) reconciliation giao dịch để phát hiện mismatch, (5) rollback plan nếu failback lỗi. Mục tiêu: không mất giao dịch và không ghi trùng.
 
-### Khái niệm
-- **RPO (Recovery Point Objective)**: lượng dữ liệu tối đa chấp nhận mất (ví dụ 5 giây).
-- **RTO (Recovery Time Objective)**: thời gian tối đa để hệ thống hoạt động lại (ví dụ 5 phút).
-- Active-passive: một region active, một standby; failover khi region chính down.
+### Thuật ngữ (giải thích từ gốc)
+- **Failback**: chuyển vai trò từ vùng phụ (đang active) về vùng chính (đã khôi phục).
+- **Reverse replication**: sao chép dữ liệu từ vùng phụ về vùng chính, ngược với hướng ban đầu.
+- **Idempotency key**: khóa duy nhất cho mỗi giao dịch, dùng để không xử lý hai lần.
+- **Reconciliation**: đối soát dữ liệu giữa hai nguồn để phát hiện mismatch (số dư, giao dịch).
+- **Canary traffic**: chuyển một phần nhỏ traffic trước, giám sát rồi mới chuyển toàn bộ.
+- **Checkpoint**: điểm dừng an toàn, có thể rollback nếu phát hiện vấn đề.
 
-### Kiến trúc đề xuất
-~~~seq
-title: Active-passive payment failover
-Client -> Route53: DNS resolve api.pay.com
-Route53 -> Region A: route to primary
-Region A -> Aurora Global: write (RPO ~1s replication)
-note Region A..Region B: Aurora Global Database replicates with <1s lag
-Region A -> Region B: health check fail (Route53)
-Route53 -> Region B: failover DNS (TTL 60s)
-Region B -> Aurora Global: promote read replica to writer
+### Cơ chế từng bước: failback an toàn
+1. **Xác nhận vùng chính khôi phục**: health check infra, Aurora cluster ở vùng chính promote-ready, app deploy và config khớp, secret/IAM/quota đã có. Không failback nếu còn nghi ngờ.
+2. **Reverse replication**: bật sao chép từ vùng phụ (writer hiện tại) về vùng chính (read replica). Chờ lag về gần 0 (ví dụ <1 giây). Kiểm tra bằng metric replication lag.
+3. **Freeze ghi (tùy chọn)**: nếu cần consistency tuyệt đối, tạm dừng ghi ở vùng phụ trong cửa sổ ngắn (maintenance window) để đảm bảo không có giao dịch mới trong lúc switch.
+4. **Promote vùng chính**: promote read replica ở vùng chính thành writer. Kiểm tra write thành công (smoke test ghi một giao dịch test rồi rollback).
+5. **Chuyển traffic canary**: Route 53 weighted routing: 5% traffic về vùng chính, giám sát error rate, latency, transaction success. Nếu ổn thì tăng 25%, 50%, 100%.
+6. **Reconciliation**: chạy job đối soát số dư và giao dịch giữa hai vùng trong cửa sổ failover. Phát hiện mismatch thì dừng và điều tra.
+7. **Dọn dẹp**: tắt reverse replication, reset topology về ban đầu (vùng chính active, vùng phụ standby), cập nhật runbook và postmortem.
+
+~~~text
+t=0      Vùng chính khôi phục, bắt đầu reverse replication
+t=5'     Lag <1s, smoke test ghi thành công
+t=6'     Freeze ghi (cửa sổ bảo trì)
+t=7'     Promote vùng chính thành writer
+t=8'     Canary 5% traffic -> vùng chính
+t=15'    Canary 100% nếu metrics ổn
+t=30'    Reconciliation hoàn tất, dọn dẹp
 ~~~
 
-### Thành phần
-- **Aurora Global Database**: replication lag thường <1s, RPO ~1s. Failover thủ công (managed planned failover) hoặc tự động (unplanned failover khi region chính sự cố).
-- **Route53**: health check + failover routing policy, TTL 60s. RTO phần DNS ~1-2 phút.
-- **Application**: stateless, deploy cả 2 region; config qua Parameter Store/Secrets Manager replicated.
-- **Data sync**: DynamoDB Global Tables nếu dùng NoSQL; S3 CRR cho file.
-
-### RPO/RTO thực tế
-| Thành phần | RPO | RTO |
+### So sánh failover vs failback
+| Tiêu chí | Failover (chính -> phụ) | Failback (phụ -> chính) |
 |---|---|---|
-| Aurora Global | ~1s | 1-5 phút (promote) |
-| DNS failover | 0 | 1-2 phút (TTL) |
-| Application deploy | 0 | <1 phút (đã chạy standby) |
-| Tổng | ~1s | 2-7 phút |
+| Khẩn cấp | Cao, thời gian ngắn | Thấp, có thể lên kế hoạch |
+| Đồng bộ dữ liệu | Storage replication sẵn | Cần reverse replication, chờ lag |
+| Rủi ro ghi trùng | Thấp (chính đã chết) | Cao (cả hai có thể ghi) -> cần fencing |
+| Kiểm thử | Drill định kỳ | Drill và rehearsal kỹ hơn |
+| Thời gian | RTO mục tiêu (phút) | Có thể vài giờ (canary + reconciliation) |
 
-### Chi phí
-- Aurora Global: primary + secondary cluster, storage replicated → ~1.5-2x chi phí DB.
-- Compute standby: chạy với capacity thấp (min 1 task) hoặc scale up khi failover.
-- Data transfer cross-region: ~0.02 USD/GB.
-- Tổng tăng ~60-80% so với single region.
+### Mã Java: idempotency key và reconciliation
+~~~java
+public PaymentResult process(PaymentRequest req) {
+    Optional<Payment> existing = repo.findByIdempotencyKey(req.idempotencyKey());
+    if (existing.isPresent()) {
+        return existing.get().toResult();
+    }
+    Payment p = new Payment(req);
+    repo.save(p);
+    return p.toResult();
+}
 
-### Pitfall production
-- Failover tự động có thể gây split-brain nếu network partition; cần fencing (Aurora chỉ cho phép 1 writer).
-- DNS TTL cache ở client/proxy có thể kéo dài failover thực tế.
-- Test failover định kỳ (chaos engineering) — nhiều hệ "có DR" nhưng chưa từng test.
+long countPrimary = primaryRepo.countByWindow(start, end);
+long countStandby = standbyRepo.countByWindow(start, end);
+if (countPrimary != countStandby) {
+    log.warn("MISMATCH: primary={} standby={}", countPrimary, countStandby);
+}
+~~~
+
+### Lỗi hay gặp
+- **Failback vội vàng.** Triệu chứng: vùng chính chưa khôi phục hoàn toàn (thiếu secret/quota), failback thất bại giữa chừng, phải failover lại. Cách tránh: checklist khôi phục đầy đủ và smoke test trước khi chuyển traffic.
+- **Cả hai vùng cùng ghi (split-brain).** Triệu chứng: giao dịch bị ghi hai nơi, reconciliation phát hiện mismatch lớn. Cách tránh: fencing — chỉ một writer tại một thời điểm.
+- **Bỏ qua reconciliation.** Triệu chứng: mismatch số dư chỉ phát hiện sau vài ngày bởi khách hàng. Cách tránh: chạy reconciliation tự động sau mọi failover/failback, alert khi lệch.
+- **DNS TTL dài khi failback.** Triệu chứng: một phần khách vẫn gọi vùng phụ thêm hàng giờ. Cách tránh: TTL thấp (60s) và theo dõi metric traffic từng vùng.
+- **Không có rollback plan.** Triệu chứng: failback lỗi nhưng không biết cách quay lại vùng phụ. Cách tránh: giữ vùng phụ chạy (warm) trong suốt failback, có thể failover lại nhanh.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán thẻ chạy active-passive ap-southeast-1 / ap-northeast-1. RPO mục tiêu 5s, RTO 5 phút. Aurora Global replication lag đo được 0.8s. Drill failover hàng quý: RTO thực tế 3 phút 20s. Chi phí DR tăng 70% nhưng đạt yêu cầu regulator về RTO/RPO.
+Hệ thống thanh toán thẻ failover sang vùng phụ do sự cố mạng vùng chính. Sau 2 giờ, vùng chính khôi phục. Team thực hiện failback: reverse replication 5 phút (lag về 0.6s), freeze ghi 2 phút ngoài giờ cao điểm, promote vùng chính, canary 5% -> 25% -> 100% trong 20 phút, reconciliation phát hiện 3 giao dịch test bị ghi hai nơi (do idempotency key chưa áp dụng cho API nội bộ) -> sửa và replay. Tổng thời gian failback 45 phút, không mất giao dịch thật. Bài học: idempotency phải áp dụng cho mọi write path, kể cả internal API.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi bắt đầu từ business: hỏi regulator và stakeholder RPO/RTO mục tiêu. Sau đó chọn Aurora Global Database cho RPO ~1s, Route53 failover cho RTO vài phút, và standby compute capacity thấp để giảm chi phí. Luôn test failover định kỳ vì DR chưa test là DR không tồn tại. Chi phí tăng 60-80% nhưng đó là giá của compliance và business continuity.
-
-> Senior tip: RTO/RPO là quyết định business, không phải kỹ thuật. Kỹ sư thường over-engineer (RPO 0, RTO 0) với chi phí khổng lồ; hãy hỏi "mất 1 giờ dữ liệu có thiệt hại bao nhiêu tiền?" rồi chọn giải pháp tương xứng.
+Failback là quá trình phức tạp hơn failover vì phải đồng bộ dữ liệu ngược và tránh ghi trùng. Tôi thực hiện theo các bước: xác nhận vùng chính khôi phục hoàn toàn và smoke test; bật reverse replication từ vùng phụ về vùng chính, chờ lag gần 0; freeze ghi trong cửa sổ bảo trì ngắn; promote vùng chính thành writer; chuyển traffic theo canary (5% -> 25% -> 50% -> 100%) với giám sát error rate/latency; chạy reconciliation tự động để phát hiện mismatch; dọn dẹp topology. Để tránh split-brain, tôi dùng fencing: chỉ một writer tại một thời điểm, idempotency key trên mọi write path (kể cả internal API), và rollback plan giữ vùng phụ warm. Kinh nghiệm: failback nên diễn thực định kỳ như failover, vì DR chưa test failback là DR chưa hoàn chỉnh. Reconciliation tự động là bắt buộc, không phải optional.
+> Senior tip: Idempotency key phải áp dụng cho mọi write path, kể cả internal API và batch job. Chỉ áp dụng cho API public là lý do phổ biến nhất khiến reconciliation phát hiện mismatch sau failover.
 `,
-  follow: [
-    'Aurora Global Database failover tự động khác planned failover thế nào?',
-    'Làm sao test failover mà không ảnh hưởng production?',
-    'DynamoDB Global Tables có RPO/RTO thế nào so với Aurora?'
-  ],
-  tags: ['multi-region', 'active-passive', 'RPO', 'RTO', 'Aurora Global', 'Route53', 'DR']
-},
+follow: [
+ "Làm sao thực hiện fencing để tránh split-brain giữa hai vùng thanh toán?",
+ "Reconciliation sau failover nên kiểm tra những gì và tần suất nào?",
+ "Khi nào nên failback ngay và khi nào nên giữ vùng phụ active lâu hơn?"
+],
+}
+,
 {
   id: 'aws-111',
   topic: 'aws',
