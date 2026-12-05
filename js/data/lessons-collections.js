@@ -4055,101 +4055,119 @@ Lỗi hay gặp:
     id: 'lesson-collections-016',
     track: 'collections',
     order: 16,
-    title: 'Iterator fail-fast và ConcurrentModificationException: xoá phần tử đúng cách',
+    title: 'Xoá và sửa phần tử đúng cách khi đang duyệt collection',
     level: 'mid',
     minutes: 25,
     goals: [
-      'Hiểu modCount và fail-fast: iterator ném CME khi collection được sửa cấu trúc không qua chính nó',
-      'Biết 3 cách xoá đúng khi duyệt: iterator.remove(), removeIf(), chỉ số lui; và cách sai (for-each + remove) có thể không ném exception mà bỏ phần tử',
-      'Phân biệt fail-fast, fail-safe (snapshot) và weakly consistent; chọn cấu trúc cho đồng thời',
+      'Chọn đúng cách xoá phần tử khi đang lặp: {{iterator.remove()}}, {{removeIf()}}, chỉ số lui, hay lặp bản sao',
+      'Dùng {{ListIterator.set()}} để sửa giá trị phần tử tại con trỏ mà không gây {{ConcurrentModificationException}}',
+      'So sánh chi phí thời gian và bộ nhớ của mỗi cách, biết khi nào dùng {{CopyOnWriteArrayList}}',
     ],
-    body: `**Tóm tắt:** {{Iterator}} của {{ArrayList}}/{{HashMap}} là **fail-fast**: nếu collection được sửa cấu trúc (thêm/xoá/xóa hết) trong lúc đang duyệt mà không qua chính iterator đó, trường {{modCount}} thay đổi và iterator ném {{ConcurrentModificationException}} (CME) ở lần {{next()}} tiếp theo. Cách xoá đúng khi đang lặp là {{iterator.remove()}} hoặc {{removeIf(...)}}. Bài viết đi từ cơ chế modCount đến lỗi "im lặng" (không ném exception nhưng bỏ phần tử), rồi ba cách an toàn và phân biệt fail-fast/fail-safe/weakly consistent.
+    body: `**Tóm tắt:** Khi cần xoá hoặc sửa phần tử trong khi đang duyệt một collection, sai cách thì code có thể **không ném exception** mà lại bỏ qua phần tử — lỗi "im lặng" chỉ lộ ra khi dữ liệu thực tế nhiều hơn. Bài 012 đã dạy cơ chế modCount khiến Iterator ném ConcurrentModificationException (CME); bài này tập trung vào **làm gì**: năm cách xoá/sửa đúng khi đang lặp (iterator.remove(), removeIf(), ListIterator.set(), lặp bản sao, CopyOnWriteArrayList) và chi phí mỗi cách, để chọn nhanh trong phỏng vấn và trên production.
 
-### For-each chính là Iterator đội lột
-Khi {{orders}} là một {{Collection}}, vòng {{for (Order o : orders)}} được dịch bởi compiler thành đúng ba bước: gọi {{orders.iterator()}}, lặp {{while (it.hasNext())}}, rồi {{Order o = it.next()}}. Không có gì khác, nên mọi quy tắc của {{Iterator}} áp dụng cho for-each. Ngoại lệ duy nhất: lặp trên **mảng** thì compiler dùng chỉ số {{0..length-1}}, không có iterator nên cũng không có CME.
+### 1. Vì sao lặp rồi sửa lại là điểm yếu
+Vòng {{for (Order o : orders)}} được compiler dịch thành gọi {{orders.iterator()}} rồi lặp {{hasNext()}}/{{next()}}. Nếu bên trong vòng bạn gọi {{orders.remove(o)}} (không qua chính iterator), trường {{modCount}} tăng nhưng {{expectedModCount}} mà iterator đã ghi nhớ lúc tạo đứng yên. Kiểm tra chỉ nằm trong {{next()}}, nên:
+- Nếu còn phần tử sau: lần {{next()}} tiếp theo ném **ConcurrentModificationException**.
+- Nếu phần tử bị xoá là phần tử **cuối cùng** được duyệt: vòng lặp kết thúc bình thường, code trông đúng, xanh cả unit test; đến ngày dữ liệu thêm một dòng nữa thì hệ thống crash.
 
-**{{Iterator}}** (bộ lặp) là đối tượng cho phép duyệt từng phần tử của collection bằng {{hasNext()}} (còn lại hay không) và {{next()}} (trả về phần tử tiếp theo). Hợp đồng quan trọng: {{next()}} ném {{NoSuchElementException}} khi đã hết, không trả {{null}}; {{remove()}} chỉ hợp lệ sau một {{next()}} thành công và tối đa một lần cho mỗi {{next()}}.
-
-### modCount và expectedModCount: gốc của CME
-Mỗi {{ArrayList}}, {{HashMap}}, {{LinkedHashMap}}, {{TreeMap}} có một trường {{int modCount}} tăng lên mỗi lần **thay đổi cấu trúc**: {{add}}, {{remove}}, {{clear}}, và {{put}} một khóa **chưa có** trong map. Khi gọi {{iterator()}}, iterator chép {{modCount}} vào {{expectedModCount}} của riêng nó, rồi so hai giá trị ở mỗi bước:
+Lưu ý: vòng lặp trên **mảng** (ví dụ {{String[]}}) compiler dùng chỉ số, không có iterator, do đó cũng không có CME — nhưng đó là mảng, không phải collection.
 
 ~~~java
-// Phong thích của HashMap.KeyIterator.nextNode và ArrayList.Itr.next()
-public E next() {
-    if (modCount != expectedModCount)
-        throw new ConcurrentModificationException(); // "collection đã đổi từ lúc tôi bắt đầu lặp"
-    ...
+List<String> blacklist = new ArrayList<>(List.of("1.2.3.4", "5.6.7.8"));
+for (String ip : blacklist) {
+    if (shouldUnblock(ip)) blacklist.remove(ip);   // KHÔNG qua iterator -> nguy hiểm
 }
+// Có thể ném CME, hoặc im lặng bỏ qua IP kế tiếp
 ~~~
 
-Ba hệ quả ứng viên hay trả lời sai:
-- **Một thread cũng ném được CME.** Tên exception gợi tới đồng thời, nhưng đây là cơ chế *fail-fast* để bắt lỗi logic: sửa cấu trúc bằng con đường khác iterator ({{map.remove(k)}}, {{list.remove(o)}}) làm {{modCount}} nhảy, và iterator phát hiện ở lần {{next()}} tiếp theo.
-- **Không phải mọi thao tác sửa đều bị cấm.** {{list.set(i, x)}}, {{entry.setValue(v)}} và {{put}} đè lên khóa đã có **không** đổi {{modCount}}, nên vẫn an toàn khi đang lặp.
-- **Code sai có thể im lặng.** Việc kiểm tra nằm ở trong {{next()}}, nếu phần tử bạn xoá là phần tử **cuối cùng** được duyệt thì không còn lệnh {{next()}} nào nữa để ném exception. Vòng lặp dừng, kết quả đúng, unit test xanh. Ngày mai dữ liệu có thêm một dòng nữa thì hệ thống crash. Lý do câu hỏi "đoạn này có ném CME không" phải trả lời bằng {{modCount}}, không bằng cảm giác.
+### 2. Xoá phần tử: 3 cách an toàn và cách sai
 
-### Ba cách xoá đúng và một cách sai
-Có một vấn đề quan trọng khi cần xoá phần tử thỏa điều kiện trong khi đang lặp:
+**Cách 1: {{iterator.remove()}}** — chuẩn, dùng cho mọi Collection. Gọi ngay sau một {{next()}} thành công, tối đa một lần cho mỗi phần tử:
 
-1. **{{iterator.remove()}}** (chuẩn, dùng cho mọi {{Collection}}):
 ~~~java
 Iterator<Order> it = orders.iterator();
 while (it.hasNext()) {
-    if (it.next().isExpired()) it.remove(); // xoá qua iterator, cập nhật modCount cùng lúc
+    if (it.next().isExpired()) it.remove();   // xoá qua iterator, cập nhật modCount cùng lúc
 }
 ~~~
 
-2. **{{removeIf(predicate)}}** (Java 8+, ngắn gọn):
+**Cách 2: {{removeIf(predicate)}}** — Java 8+, ngắn gọn và là lựa chọn đầu tiên khi xoá nhiều phần tử:
+
 ~~~java
 orders.removeIf(o -> o.isExpired());
 ~~~
-{{removeIf}} tự quản lý iterator và modCount, an toàn.
 
-3. **Chỉ số lui + {{remove(i)}}** (chỉ {{ArrayList}}): lặp từ cuối về đầu, xoá chỉ số i không làm lệch các chỉ số chưa xét.
+removeIf duyệt một lần, xoá tại chỗ, tự quản lý iterator và modCount: **O(n) thời gian, O(1) bộ nhớ thêm**.
+
+**Cách 3: chỉ số lui + remove(i)** — chỉ cho ArrayList. Lặp từ cuối về đầu, xoá chỉ số i không làm lệch các chỉ số chưa xét:
 
 ~~~java
-for (int i = orders.size() - 1; i >= 0; i--)
+for (int i = orders.size() - 1; i >= 0; i--) {
     if (orders.get(i).isExpired()) orders.remove(i);
-~~~
-
-**Cách sai: chỉ số thuận + {{remove(i)}}**: sau khi xoá ở chỉ số i, phần tử bên phải dịch về chỉ số i và bị bỏ qua vĩnh viễn; **không có exception nào báo**. Vậy nếu cần xoá nhiều phần tử, **xây dựng danh sách mới** (dùng {{removeIf}} hoặc stream filter rồi collect) rẻ hơn nhiều so với xoá lần lượt trên danh sách cũ, vì {{remove(i)}} ở giữa danh sách phải {{System.arraycopy}} toàn bộ phần sau mảng.
-
-### Lỗi nhất: for-each + remove, và cái kết "im lặng"
-~~~java
-List<String> ids = new ArrayList<>(List.of("a", "b", "c"));
-for (String s : ids) {
-    if (s.equals("b")) ids.remove(s);
 }
-// -> ConcurrentModificationException
 ~~~
-{{ids.remove(s)}} làm {{modCount}} tăng, nhưng {{expectedModCount}} iterator đã chép lúc tạo đứng yên. Kiểm tra nằm ở trong {{next()}}, nên lỗi chỉ nở ở lần bước tiếp theo. Nếu phần tử bị xoá là phần tử cuối cùng được duyệt, vòng lặp kết thúc bình thường và code trông như đúng, đến ngày dữ liệu thêm thì có sự cố.
 
-### Fail-fast, fail-safe (snapshot), weakly consistent
-| Cấu trúc | Tính chất iterator | Hệ quả |
-|---|---|---|
-| {{ArrayList}}, {{HashMap}}, {{HashSet}}, {{LinkedList}}, {{TreeMap}} | **fail-fast** | đồng thời đọc và ghi là không xác định; CME là triệu chứng, không phải đồng bộ thực sự |
-| {{CopyOnWriteArrayList}}, {{CopyOnWriteArraySet}} | **fail-safe (snapshot)** | iterator lặp trên mảng lúc tạo, không bao giờ ném CME; mỗi lần ghi phải copy cả mảng, chỉ hợp với đọc nhiều - ghi ít (danh sách listener) |
-| {{ConcurrentHashMap}}, {{ConcurrentSkipListMap}}, {{ConcurrentLinkedQueue}} | **weakly consistent** | có thể thấy hoặc không thấy các thay đổi xảy ra đồng thời, không trùng phần tử, không ném CME, cũng không hứa thấy hết |
-| {{Hashtable}}, {{Collections.synchronizedList(...)}} | fail-fast | vẫn cần khóa **cả khối lặp** trong {{synchronized (list)}}, không thì vẫn CME |
+Mỗi {{remove(i)}} ở giữa danh sách phải {{System.arraycopy}} dịch phần sau, nên tổng thể **O(n²)** trường hợp xấu nhất (xoá hầu hết phần tử). Chỉ dùng khi danh sách ngắn hoặc ít phần tử bị xoá.
 
-Câu trả lời senior: trong hệ thống nhiều luồng, không thể "sửa hết CME" bằng cách bắt exception rồi chạy lại; hay đổi cấu trúc dữ liệu, hoặc đồng bộ **cả khối lặp**.
+**Cách sai: chỉ số thuận + remove(i)** — sau khi xoá ở chỉ số i, phần tử bên phải dịch về chỉ số i, nhưng {{i}} đã tăng lên nên phần tử đó bị **bỏ qua vĩnh viễn**, và **không có exception báo**:
 
-### Ví dụ đời thực
-Một service lọc đơn hàng hết hạn: mỗi request đến, duyệt danh sách IP bị chặn để log. Nếu **cùng luồng đó** (vì code log viết sai) xoá IP khỏi danh sách trong lúc đang duyệt, fail-fast ném CME → request lỗi 500. Giải pháp: dùng {{CopyOnWriteArrayList}} cho danh sách chặn (đọc nhiều, ghi ít), hoặc sao chép bản trước khi duyệt ({{new ArrayList<>(ds)}}), hoặc dùng {{removeIf}} trong cùng một thao tác.
+~~~
+ban đầu: [a, b, c]       i=0: a giữ, i=1: xoá b -> [a, c], i=2: c bị bỏ qua, kết thúc
+~~~
 
-### Lỗi hay gặp
-- Xoá trong for-each không qua iterator → CME.
-- Nghĩ {{removeIf}} ném CME → không, {{removeIf}} tự xử lý.
-- Dùng fail-safe/weakly consistent cho mọi trường hợp -> tốn bộ nhớ (sao chép) hoặc không thấy cập nhật thực tế.
-- CME không chỉ do đồng thời: cùng một thread tự sửa trong for-each cũng ném.
-- modCount trong {{ArrayList}} là {{protected transient}}, trong {{HashMap}} là {{transient}} (package-private); không nên đọc trong code sản xuất.
+Lỗi tương tự với {{for (int i = 0; i < list.size(); i++) if (...) list.remove(i);}}. Nếu phần tử cần xoá ở cuối cùng, vòng lặp kết thúc ngay sau đó và trông như đúng.
+
+| Cách xoá | Thời gian | Bộ nhớ thêm | Khi nào dùng |
+|---|---|---|---|
+| {{iterator.remove()}} | O(n) | O(1) | Xoá ít phần tử, mọi loại Collection |
+| {{removeIf()}} | O(n) | O(1) | Xoá nhiều phần tử, code ngắn gọn (mục tiêu đầu tiên) |
+| Chỉ số lui + remove(i) | O(n²) xấu nhất | O(1) | Chỉ ArrayList, danh sách ngắn |
+| Lặp bản sao (xem mục 4) | O(n) | O(n) | Cần sửa cả list gốc trong vòng lặp |
+
+### 3. Sửa giá trị phần tử: ListIterator.set()
+Khi không muốn xoá mà **sửa giá trị** phần tử đang được con trỏ chỉ đến, dùng {{ListIterator}} (mở rộng {{Iterator}}): có thêm {{previous()}}, {{previousIndex()}}, {{nextIndex()}}, {{add()}}, {{set()}}. Ví dụ chuẩn hóa thẻ sản phẩm:
+
+~~~java
+List<String> tags = new ArrayList<>(List.of(" Java ", "SPRING", "java "));
+ListIterator<String> it = tags.listIterator();
+while (it.hasNext()) {
+    String goc = it.next();
+    String hoa = goc.trim().toLowerCase(java.util.Locale.ROOT);
+    if (!hoa.equals(goc)) it.set(hoa);   // sửa tại chỗ, không đổi số phần tử
+}
+// tags = ["java", "spring", "java"]
+~~~
+
+Quan trọng: {{set()}} chỉ hợp lệ sau một {{next()}}/{{previous()}} thành công và tối đa một lần cho mỗi lần di chuyển; gọi lại {{set()}} trước khi di chuyển ném {{IllegalStateException}}. {{set()}} **thay giá trị ô có sẵn**, số phần tử không đổi nên **không làm modCount nhảy** — do đó được phép sửa giá trị trong khi đang lặp mà không bị CME.
+
+### 4. Không muốn lo CME: lặp qua một bản sao
+Nếu bên trong vòng lặp bạn cần **thêm/xoá phần tử của chính list đó** (ví dụ xử lý đơn hàng mới sinh ra thêm đơn hàng), hãy lặp qua một bản sao:
+
+~~~java
+for (Order o : new ArrayList<>(orders)) {   // bản sao, O(n) bộ nhớ
+    if (o.isUrgent()) orders.add(createFollowUp(o));   // sửa gốc không ảnh hưởng vòng lặp
+}
+~~~
+
+Bản sao thấy dữ liệu tại thời điểm tạo; thay đổi sau đó của {{orders}} không hiện trong vòng lặp. Phù hợp với danh sách vừa và nhỏ; danh sách lớn thì tốn bộ nhớ và bạn phải tự quyết định xem có xử lý được phần tử thêm vào hay không.
+
+### 5. Đa luồng: CopyOnWriteArrayList (fail-safe, snapshot)
+Iterator của ArrayList là fail-fast (ném CME). Nếu cần nhiều luồng **đọc cùng lúc, ghi hiếm**, dùng {{CopyOnWriteArrayList}}: mỗi lần ghi (add/remove/set) phải **copy toàn bộ mảng** O(n), nhưng iterator lặp trên mảng tại thời điểm tạo, **không bao giờ ném CME**, thấy dữ liệu cũ. Phù hợp danh sách listener, danh sách IP whitelist đọc nhiều ghi ít. Không dùng cho danh sách lớn ghi thường xuyên.
+
+### 6. Ví dụ đời thực
+Hệ thống xử lý đơn hàng hết hạn: mỗi phút quét khoảng 50.000 đơn trong {{ArrayList<Order>}}, xoá đơn đã giao để giải phóng bộ nhớ. Ban đầu viết {{for (Order o : orders) if (o.delivered()) orders.remove(o);}} — chạy xanh trong môi trường test ít dữ liệu, nhưng production có hàng chục nghìn đơn: phần tử bị xoá ở giữa danh sách, {{remove}} dịch phần sau, vòng lặp bỏ qua đơn kế tiếp, hàng trăm đơn "không bao giờ bị xoá" và bộ nhớ tăng dần. Sửa bằng {{orders.removeIf(o -> o.delivered())}}: duyệt một lần, xoá tại chỗ, CPU giảm từ 100% xuống mức bình thường, bộ nhớ ổn định sau khi sửa.
+
+### 7. Lỗi hay gặp
+- Xoá trong for-each bằng {{collection.remove()}} -> CME hoặc bỏ qua phần tử.
+- Chỉ số thuận + remove(i) -> bỏ phần tử, im lặng, không có exception.
+- Gọi {{iterator.remove()}} hai lần liên tiếp hoặc trước {{next()}} -> {{IllegalStateException}}.
+- Dùng {{CopyOnWriteArrayList}} cho mọi danh sách -> mỗi ghi copy toàn bộ mảng, đắt với danh sách lớn.
+- Lặp bản sao rồi tưởng thấy dữ liệu mới nhất -> bản sao là dữ liệu tại thời điểm tạo.
 
 ### Trả lời mẫu khi phỏng vấn
-"Iterator của ArrayList và HashMap là fail-fast: lưu expectedModCount khi tạo và kiểm tra ở mỗi next(); nếu collection được sửa cấu trúc không qua iterator, modCount lệch và ném ConcurrentModificationException. Đây là cơ chế phát hiện lỗi sớm, không phải đồng bộ thực sự. Để xoá phần tử khi duyệt, dùng {{iterator.remove()}} hoặc {{removeIf}} (Java 8). Với đồng thời đọc nhiều ghi ít, dùng {{CopyOnWriteArrayList}} (fail-safe, snapshot) hoặc {{ConcurrentHashMap}} (weakly consistent). Cần phân biệt: CME có thể xảy ra ngay cùng một thread nếu sửa trong for-each; fail-safe dùng bản sao, weakly consistent có thể thấy một phần thay đổi mới."
+"Khi duyệt collection và cần xoá phần tử, tôi không gọi collection.remove() trong for-each: modCount sẽ lệch so với expectedModCount và ném ConcurrentModificationException, hoặc còn tệ hơn là im lặng bỏ qua phần tử khi phần tử đó nằm cuối danh sách. Tôi ưu tiên removeIf() (Java 8) khi xoá nhiều phần tử — O(n), xoá tại chỗ — hoặc iterator.remove() khi cần logic phức tạp hơn. Nếu cần sửa giá trị phần tử tại con trỏ, ListIterator.set() không tăng modCount nên an toàn. Cần sửa list gốc trong lúc lặp thì lặp bản sao new ArrayList<>(list). Đa luồng đọc nhiều ghi ít thì CopyOnWriteArrayList, nhưng mỗi ghi phải copy toàn bộ mảng nên chỉ dùng cho danh sách vừa và nhỏ."
 
-> Senior tip: Trong code review, thấy for-each kèm collection.remove bên trong là red flag; thay bằng {{removeIf}} hoặc collect vào danh sách mới. Với danh sách lớn, {{removeIf}} hiệu quả hơn vì xoá tại chỗ và tránh cấp phát danh sách mới.
-
-### Liên hệ phỏng vấn
-Câu hỏi thông gap: "Đoạn này có ném CME không?" — so sánh {{modCount}} với {{expectedModCount}}, nhớ chỉ {{next()}} mới kiểm tra nên có thể sai mà không ném; "Xoá phần tử thỏa mãn khi đang lặp bằng cách nào?" — {{removeIf}} hoặc {{Iterator.remove}}, dùng {{list.remove(o)}} trong for-each; "Fail-fast khác snapshot và weakly consistent thế nào?"; "Vì sao {{Iterator.remove}} bắt buộc gọi sau {{next}}?" — iterator phải biết phần tử nào là "vừa trả về" và phải bảo vệ bao {{IllegalStateException}} nếu xoá hai lần; "Khi nào cần {{ListIterator}}?" — đi ngược, chèn hoặc sửa tại con trỏ.
+> Senior tip: Trong code review, thấy for-each kèm collection.remove bên trong là red flag; thay bằng removeIf hoặc collect vào danh sách mới. Với danh sách lớn, removeIf hiệu quả hơn vì xoá tại chỗ, không cấp phát danh sách mới và không làm GC dồn dập.
 `,
     exercises: [
       {
@@ -4230,13 +4248,15 @@ Lỗi hay gặp:
       },
       {
         title: 'Xoá trung lập trang web lượt xem, giữ lần đầu tiên',
-        prompt: `Nhật ký lưu các đường dẫn trang đã xem. Viết {{UniqueViews.removeDuplicates(List<String> paths)}}:
-- Xoá tất cả đường dẫn trung lập, **giữ lần xuất hiện đầu tiên**, trả về số lượng đã xoá.
-- Không bỏ qua phần tử trung lập liên ke hoặc phần tử ở cuối danh sách.
-Gợi ý: dùng {{iterator.remove()}} trong vòng lặp hoặc {{removeIf}} với một {{HashSet}} đánh dấu đã thấy.`,
-        starter: `class UniqueViews {
-    static int removeDuplicates(List<String> paths) {
-        // TODO: xoá đường dẫn trung lập, giữ lần đầu tiên, trả về số đã xoá
+        prompt: `Hệ thống lưu thẻ sản phẩm (tag) như {{" Java "}}, {{"SPRING"}}. Viết {{TagNormalizer.normalize(List<String> tags)}}:
+- Lặp bằng {{ListIterator}}; cho mỗi thẻ: xóa khoảng trắng hai đầu và chuyển về chữ thường.
+- Sửa trực tiếp trên danh sách bằng {{ListIterator.set}} (không tạo danh sách mới), trả về số thẻ bị thay đổi.
+- Không được dùng {{remove}} hay tạo danh sách mới trong vòng lặp.`,
+        starter: `import java.util.*;
+
+class TagNormalizer {
+    static int normalize(List<String> tags) {
+        // TODO: dùng ListIterator.set để trim + toLowerCase, trả về số thẻ đã đổi
         throw new UnsupportedOperationException("TODO");
     }
 }`,
@@ -4251,76 +4271,85 @@ Gợi ý: dùng {{iterator.remove()}} trong vòng lặp hoặc {{removeIf}} vớ
         if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
     }
     public static void main(String[] args) {
-        check("trung lap khong lien ke", () -> {
-            List<String> list = new ArrayList<>(List.of("a", "b", "a", "c", "b"));
-            eq(2, UniqueViews.removeDuplicates(list));
-            eq(List.of("a", "b", "c"), list);
+        check("chuan hoa cac tag khac nhau", () -> {
+            List<String> tags = new ArrayList<>(List.of(" Java ", "SPRING", "java "));
+            eq(3, TagNormalizer.normalize(tags));
+            eq(List.of("java", "spring", "java"), tags);
         });
-        check("trung lap lien ke", () -> {
-            List<String> list = new ArrayList<>(List.of("a", "a", "a"));
-            eq(2, UniqueViews.removeDuplicates(list));
-            eq(List.of("a"), list);
+        check("đã chuẩn hóa thì không đổi gì", () -> {
+            List<String> tags = new ArrayList<>(List.of("java", "spring"));
+            eq(0, TagNormalizer.normalize(tags));
+            eq(List.of("java", "spring"), tags);
         });
-        check("khong co trung lap", () -> {
-            List<String> list = new ArrayList<>(List.of("a", "b", "c"));
-            eq(0, UniqueViews.removeDuplicates(list));
-            eq(List.of("a", "b", "c"), list);
-        });
-        check("danh sach rong", () -> eq(0, UniqueViews.removeDuplicates(new ArrayList<>())));
-        check("phan tu cuoi cung trung lap", () -> {
-            List<String> list = new ArrayList<>(List.of("a", "b", "c", "a"));
-            eq(1, UniqueViews.removeDuplicates(list));
-            eq(List.of("a", "b", "c"), list);
+        check("danh sach rong", () -> eq(0, TagNormalizer.normalize(new ArrayList<>())));
+        check("mot tag co khoang trang", () -> {
+            List<String> tags = new ArrayList<>(List.of("  Kafka  "));
+            eq(1, TagNormalizer.normalize(tags));
+            eq(List.of("kafka"), tags);
         });
         System.out.println("RESULT " + passed + "/" + total);
     }
 }`,
-        reference: `class UniqueViews {
-    static int removeDuplicates(List<String> paths) {
-        int before = paths.size();
-        Set<String> seen = new HashSet<>();
-        paths.removeIf(p -> !seen.add(p));
-        return before - paths.size();
+        reference: `import java.util.*;
+
+class TagNormalizer {
+    static int normalize(List<String> tags) {
+        int changed = 0;
+        ListIterator<String> it = tags.listIterator();
+        while (it.hasNext()) {
+            String goc = it.next();
+            String hoa = goc.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!hoa.equals(goc)) {
+                it.set(hoa);
+                changed++;
+            }
+        }
+        return changed;
     }
 }`,
         hints: [
-        'Dùng {{paths.removeIf(p -> !seen.add(p))}}: {{seen.add(p)}} trả true lần đầu thấy p (giữ), lần sau trả false (removeIf xoá).',
-        'Đếm số đã xoá = size trước - size sau.',
-        'Không được lặp chỉ số thuận và xoá vì bỏ qua phần tử liên ke.',
+        'ListIterator<String> it = tags.listIterator(); trong while (it.hasNext()) lấy it.next(), chuẩn hóa, nếu khác thì it.set(hoa) và tăng changed.',
+        'toLowerCase(Locale.ROOT) tránh hành vi tùy locale (ví dụ tiếng Turkic).',
+        'set() thay giá trị tại con trỏ, không thêm/xoá phần tử nên không làm modCount nhảy.',
       ],
-        explain: `{{removeIf}} duyệt theo thứ tự; {{seen.add(p)}} trả true nếu p chưa có trong tập (lần đầu -> giữ), false nếu p đã có (trung lập -> xoá). Tập nhớ lần đầu tiên của mỗi đường dẫn, nên kết quả không bỏ qua phần tử liên ke và phần tử cuối cùng.
+        explain: `ListIterator.set() thay giá trị ở con trỏ vừa trả về, số phần tử không đổi nên modCount không tăng — do đó được phép sửa giá trị trong khi đang lặp mà không bị CME.
 
-Cách sai: lặp chỉ số thuận từ 0 đến cuối và gọi {{list.remove(i)}} khi trung lập -> phần tử sau dịch về vị trí i mà i đã tăng lên, nên bị bỏ qua; nếu phần tử trung lập ở cuối cùng vòng lặp kết thúc ngay và không báo lỗi.
+Cách sai: chỉ số thuận + list.set(i, ...) chạy được nhưng bài này yêu cầu dùng ListIterator.set. Nếu cần xoá thay vì sửa thì dùng removeIf hoặc iterator.remove.
 
 Lỗi hay gặp:
-- Duyệt for-each và gọi {{list.remove(o)}} -> CME.
-- Tạo HashSet trong removeIf nhưng quên cập nhật đúng chức năng -> kết quả sai.
-- Sửa danh sách trong khi lặp bằng con đường khác iterator -> CME hoặc kết quả im lặng.
+- Gọi set() hai lần liên tiếp trước khi it.next()/it.previous() -> IllegalStateException.
+- toLowerCase() không theo locale có thể kết quả khác trên tiếng Turkic (ví dụ "I" -> "i" vs "ı"); dùng Locale.ROOT.
 `,
       },
     ],
     check: [
       {
-        q: 'Sửa vòng lặp for-each trên {{ArrayList}} và gọi {{list.remove(o)}} bên trong. CME xảy ra ở đâu?',
-        options: ['Lúc ngay lần remove đầu tiên', 'Ở lần next() tiếp theo của iterator, nếu còn phần tử để duyệt; nếu xoá phần tử cuối cùng vòng lặp kết thúc bình thường', 'Chỉ xảy ra khi hai luồng cùng sửa', 'Không bao giờ xảy ra cùng một luồng'],
+        q: 'Duyệt {{ArrayList}} bằng for-each và xoá phần tử thỏa điều kiện. Cách an toàn là gì?',
+        options: ['Gọi {{list.remove(o)}} ngay trong vòng lặp', 'Dùng {{iterator.remove()}} hoặc {{removeIf()}} (cả hai)', 'Dùng chỉ số thuận từ 0 đến cuối', 'Chỉ an toàn khi chỉ xoá 1 phần tử'],
         answer: 1,
-        explain: `Kiểm tra modCount != expectedModCount nằm ở trong next()/hasNext() của iterator, không nằm ở list.remove. Nếu không còn phần tử nào để bước tiếp theo, vòng lặp kết thúc bình thường và code trông như đúng. CME không bảo đảm lỗi đúng và có thể xảy ra cùng một luồng.`,
+        explain: `list.remove(o) trong for-each thay đổi cấu trúc không qua iterator -> CME (hoặc bỏ qua phần tử nếu là phần tử cuối). iterator.remove() và removeIf() tự cập nhật modCount, an toàn. Chỉ số thuận bỏ qua phần tử đứng sau phần tử vừa xoá.`,
       },
       {
-        q: 'Trong lúc đang lặp {{List}} bằng for-each, thao tác nào **không** thay đổi {{modCount}} (nên không gây CME)?',
-        options: ['{{list.add(e)}}', '{{list.remove(o)}}', '{{list.set(i, x)}}', '{{list.clear()}}'],
+        q: 'Trong lúc đang lặp, thao tác nào **không** làm tăng {{modCount}} nên không gây CME?',
+        options: ['{{list.add(e)}}', '{{list.remove(o)}}', '{{list.set(i, x)}} (gần đây)', '{{list.clear()}}'],
         answer: 2,
-        explain: `{{set}} chỉ thay giá trị tại ô có sẵn, số phần tử không đổi nên modCount đứng yên. {{add}}, {{remove}}, {{clear}} là thay đổi cấu trúc. Muốn chèn khi đang lặp thì dùng {{ListIterator.add}}.`,
+        explain: `set chỉ thay giá trị ô có sẵn, số phần tử không đổi nên modCount đứng yên. add, remove, clear là thay đổi cấu trúc. Muốn chèn khi đang lặp thì dùng ListIterator.add.`,
       },
       {
-        q: 'Iterator của {{ConcurrentHashMap}} là loại nào?',
-        options: ['Fail-fast', 'Fail-safe (snapshot)', 'Weakly consistent', 'Blocking'],
-        answer: 2,
-        explain: `ConcurrentHashMap iterator là weakly consistent: có thể thấy hoặc không thấy thay đổi xảy ra sau khi tạo, không ném CME, không trùng phần tử. Bản sao toàn bộ là CopyOnWriteArrayList (mỗi lần ghi thì copy).`,
+        q: 'Vòng {{for (int i = 0; i < list.size(); i++) if (...) list.remove(i);}} trên ["a","b","c"] xoá "b". Điều gì xảy ra?',
+        options: ['Xoá đúng "b", còn ["a","c"]', 'Bỏ qua "c" vì phần tử dịch về chỉ số 1 còn i đã tăng lên 2', 'Ném CME ngay', 'Xoá cả "b" và "c"'],
+        answer: 1,
+        explain: `Sau remove(1), danh sách thành ["a","c"], "c" dịch về chỉ số 1 còn i đã tăng lên 2 nên vòng lặp kết thúc và "c" bị bỏ qua. Không ném exception. Đây là lỗi "im lặng".`,
+      },
+      {
+        q: '{{CopyOnWriteArrayList}} phù hợp nhất trường hợp nào?',
+        options: ['Danh sách lớn, ghi liên tục', 'Đọc nhiều, ghi ít (ví dụ danh sách listener)', 'Muốn iterator thấy dữ liệu mới nhất liên tục', 'Cần sắp xếp tự động phần tử'],
+        answer: 1,
+        explain: `Mỗi lần ghi phải copy toàn bộ mảng (O(n)), nên chỉ đọc nhiều ghi ít, danh sách vừa và nhỏ. Iterator là fail-safe snapshot, không ném CME, nhưng thấy dữ liệu cũ tại thời điểm tạo.`,
       },
     ],
     related: ['collections-004', 'collections-017'],
-    tags: ['Iterator', 'ConcurrentModificationException', 'modCount', 'removeIf', 'fail-fast', 'fail-safe'],
+    tags: ['Iterator', 'removeIf', 'ListIterator', 'CopyOnWriteArrayList', 'ConcurrentModificationException', 'fail-safe'],
   },
   {
     id: 'lesson-collections-017',
