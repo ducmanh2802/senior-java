@@ -86,6 +86,9 @@ Cách xử lý: chuyển sang multi-stage build: stage build có JDK, dùng {{-D
 
 Kết quả đo được: image giảm từ 120 MB xuống khoảng 45 MB. Sửa code chỉ thay đổi layer application vài trăm KB, thời gian push từ 6–8 phút xuống dưới 1 phút, ổ đĩa registry tiết kiệm rõ rệt với 50 service.
 
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng multi-stage build với JRE trong image cuối, tách layered jar bằng {{-Djarmode=tools}} và copy các layer theo thứ tự ít thay đổi nhất trước. Docker cache theo layer nên sửa code chỉ đẩy vài trăm KB. Về bảo mật, tôi chạy user non-root, ENTRYPOINT dạng exec để Java là PID 1 nhận SIGTERM, đặt {{MaxRAMPercentage}} thay {{-Xmx}} cứng, pin base image theo digest, và truyền secret qua BuildKit thay vì ARG. Nếu hỏi trade-off: Alpine nhỏ nhưng musl gây lỗi native lib, distroless an toàn nhưng khó debug. Tôi nhấn mạnh phải đo bằng {{docker history}} để biết layer nào đổi, và dùng Buildpacks nếu team không muốn bảo trì Dockerfile thủ công. Đây là câu trả lời khoảng 180 từ, phỏng vấn viên thường tiếp theo hỏi về CDS cache hoặc credential trong build.
+
 > Senior tip: Đo bằng {{docker history}} hoặc công cụ dive: sau khi tách layer, một commit sửa code thường chỉ đẩy layer application vài trăm KB thay vì cả trăm MB. Với 50 service và 20 deploy/ngày, registry và thời gian pull trên node giảm rõ rệt. Có thể dùng Buildpacks ({{spring-boot:build-image}}) nếu team không muốn tự bảo trì Dockerfile.`,
     follow: [
       'Distroless hoặc jlink custom runtime có ưu nhược điểm gì so với image JRE thường?',
@@ -171,6 +174,9 @@ Nguyên nhân gốc: JVM mặc định chỉ dùng 25% limit cho heap và không
 Cách xử lý: đặt {{JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError"}} để heap khoảng 1,5 GB, chừa 500 MB cho non-heap; đặt memory request bằng limit để pod được lên node đủRAM; bật {{-XX:NativeMemoryTracking=summary}} và dùng {{jcmd PID VM.native_memory summary}} khi nghi ngờ rò rỉ native.
 
 Kết quả đo được: sau khi áp dụng, pod không còn OOMKilled, ổn định ở RSS khoảng 1,6–1,7 GB với limit 2 GB, restart giảm từ vài lần mỗi tuần xuống 0 trong tháng sau.
+
+### Trả lời mẫu khi phỏng vấn
+Container không phải VM nhẹ: VM có kernel riêng trên hypervisor, còn container là process trên host dùng chung kernel, cô lập bằng namespace và giới hạn bằng cgroup. Với Java, JVM đọc giới hạn cgroup để chọn heap, số GC thread và thread pool. Nếu cấu hình sai, app bị OOMKilled hoặc CPU throttling dù host còn dư tài nguyên. Tôi đặt {{MaxRAMPercentage=75}} để chừa chỗ cho metaspace, thread stack, direct buffer; memory request bằng limit để pod được lên node đủ RAM; dùng {{-XX:+ExitOnOutOfMemoryError}} và NativeMemoryTracking khi nghi rò rỉ native. Khi p99 tăng mà CPU trung bình thấp, tôi xem metric {{container_cpu_cfs_throttled_periods_total}} trước khi nghi ngờ code. Đây là câu trả lời khoảng 170 từ, phỏng viên thường hỏi tiếp về ActiveProcessorCount hoặc virtual thread trên JDK 21.
 
 > Senior tip: Khi pod bị OOMKilled mà heap dump trống, hãy so RSS của process với limit và bật {{-XX:NativeMemoryTracking=summary}} rồi {{jcmd 1 VM.native_memory summary}} để xem phần ngoài heap. Khi p99 tăng mà CPU thấp, xem metric {{container_cpu_cfs_throttled_periods_total}}: đây là nguyên nhân rất hay gặp trên cluster ngân hàng đặt limit 500m cho service Java.`,
     follow: [
@@ -266,6 +272,9 @@ Nguyên nhân gốc: Service account-svc dùng selector app=account nhưng Pod n
 Cách xử lý: sửa label trong Deployment thành app=account, sửa cổng container và readiness probe, rollout lại. Kiểm tra lại bằng {{kubectl get endpointslices}} xem có IP Pod Ready hay không, rồi curl Service từ Pod khác trong cùng namespace.
 
 Kết quả đo được: EndpointSlice có 2 Pod, lỗi 503 biến mất ngay, latency p95 quay lại dưới 100 ms.
+
+### Trả lời mẫu khi phỏng vấn
+Request đi theo chuỗi: DNS của api.bank.vn trỏ tới load balancer, rồi Ingress controller. Ingress đọc rule theo host và path để chọn Service. Service là tên DNS và IP ảo ổn định, chọn Pod qua label selector, chỉ Pod qua readiness probe nằm trong EndpointSlice. kube-proxy hoặc eBPF chuyển gói tin tới IP của một Pod. Deployment không nằm trên đường đi request, nó chỉ đảm bảo đủ Pod đúng version và lo rolling update. ConfigMap và Secret cấp cấu hình khi Pod khởi động; Secret mặc định chỉ base64 nên cần encryption at rest và RBAC. Khi debug "gọi không tới", tôi đi từ trong ra ngoài: port-forward vào Pod, curl Service từ Pod khác, rồi mới tới Ingress. Đây là câu trả lời khoảng 165 từ, phỏng viên thường hỏi tiếp về Gateway API hoặc headless Service.
 
 > Senior tip: Khi debug "gọi không tới", đi từng chặng từ trong ra ngoài: {{kubectl port-forward}} vào Pod, rồi curl Service từ một Pod khác, rồi mới tới Ingress. Ngoài ra Kubernetes đang khuyến khích chuyển từ Ingress sang **Gateway API** (HTTPRoute) vì Ingress thiếu chuẩn cho header routing, traffic split; nên biết để trả lời khi bị hỏi xu hướng.`,
     follow: [
@@ -394,6 +403,9 @@ Cách xử lý: thêm preStop sleep 10 giây, bật {{server.shutdown=graceful}}
 
 Kết quả đo được: chạy k6 liên tục trong lúc deploy trên staging, số lỗi 5xx từ vài chục xuống 0; deploy chậm hơn khoảng 20 giây nhưng không rơi request.
 
+### Trả lời mẫu khi phỏng vấn
+Lỗi 502/503 khi deploy đến từ hai đầu: Pod mới nhận traffic khi chưa sẵn sàng, và Pod cũ bị tắt trong lúc vẫn còn được route tới. Với Pod mới, tôi dùng readiness probe đúng nghĩa trên {{/actuator/health/readiness}}, startupProbe cho app khởi động chậm, và rolling update với maxUnavailable 0, maxSurge 1 để luôn đủ Pod Ready. Với Pod cũ, việc gỡ endpoint và gửi SIGTERM chạy song song, nên tôi thêm preStop sleep khoảng 10 giây cho mọi proxy kịp quên Pod, bật Spring graceful shutdown với timeout khoảng 30 giây, và đặt terminationGracePeriodSeconds lớn hơn tổng hai khoảng đó. Trade-off là deploy chậm hơn một chút và tốn thêm một Pod trong lúc rollout. Để chứng minh, tôi chạy load test liên tục trong lúc deploy trên staging và yêu cầu 0 lỗi; schema DB cũng phải tương thích ngược vì hai version chạy song song. Đây là câu trả lời khoảng 175 từ.
+
 > Senior tip: Thay đổi schema DB phải tương thích ngược (expand-contract) vì trong lúc rolling update, version cũ và mới chạy song song. Kiểm chứng zero-downtime bằng cách chạy k6/JMeter liên tục trong lúc deploy trên staging và yêu cầu 0 lỗi; với service thanh toán đây nên là một bước trong checklist release.`,
     follow: [
       'Consumer Kafka trong Pod đang bị tắt cần làm gì để không xử lý trùng hoặc mất message?',
@@ -494,6 +506,9 @@ Nguyên nhân gốc: script migration Flyway chạy lại trên cơ sở dữ li
 Cách xử lý: sửa script migration thành idempotent (chỉ thêm cột nếu chưa có), quay về revision ổn định bằng {{kubectl rollout undo}}, sau đó rollout lại phiên bản đã sửa. Khi tạo cột mới, đảm bảo schema tương thích ngược vì phiên bản cũ vẫn chạy song song trong lúc rolling update.
 
 Kết quả đo được: pod về trạng thái Running, RESTARTS dừng tại 15, không restart thêm; dịch vụ quay lại phục vụ bình thường trong vòng 5 phút.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi luôn đi theo ba lệnh: {{kubectl get pod}} để thấy trạng thái và số lần restart, {{kubectl describe pod}} để đọc Events, Last State và Exit Code, rồi {{kubectl logs --previous}} để đọc log của lần chạy vừa chết. Pending là vấn đề lập lịch: không node nào đủ request, thiếu toleration, affinity sai hoặc PVC chưa bind; lưu ý scheduler xét request chứ không xét mức dùng thực. ImagePullBackOff là sai tag, thiếu imagePullSecrets hoặc cert registry hết hạn. CrashLoopBackOff gần như luôn là lỗi app hoặc cấu hình, như thiếu property, Flyway fail, hay liveness giết app khởi động chậm. OOMKilled là kernel giết process vì RSS vượt limit, khác với OutOfMemoryError của JVM, nên tôi xem lại MaxRAMPercentage và native memory. Kinh nghiệm: xoá Pod để tạo lại không sửa được gì vì lỗi nằm ở spec; tôi đặt alert theo số restart và reason OOMKilled. Đây là câu trả lời khoảng 175 từ.
 
 > Senior tip: Đặt alert cho {{kube_pod_container_status_restarts_total}} tăng và cho reason OOMKilled thay vì chờ người dùng báo. Trong ngân hàng, lỗi ImagePullBackOff lúc 2 giờ sáng thường do cert của Harbor nội bộ hết hạn hoặc robot account bị rotate: hãy đưa ngày hết hạn cert và token vào checklist vận hành.`,
     follow: [
@@ -601,6 +616,9 @@ Nguyên nhân gốc: CPU là chỉ số gián tiếp; dịch vụ chờ DB hay H
 Cách xử lý: chuyển sang scale theo custom metric gần tải thật (RPS hay độ dài hàng đợi) qua Prometheus Adapter, hoặc dùng KEDA scaler theo consumer lag nếu là dịch vụ Kafka. Đặt minReplicas đủ lớn gánh tải bình thường, scaleUp nhanh (gấp đôi mỗi 30 giây) và scaleDown chậm (stabilization window 600 giây) để tránh dao động.
 
 Kết quả đo được: trong đợt tăng tải, pod tăng từ 4 lên 12, p95 quay lại dưới 200 ms; sau cao điểm, pod giảm dần về 4 trong 10 phút thay vì dao động liên tục.
+
+### Trả lời mẫu khi phỏng vấn
+HPA tính số replica theo công thức ceil của replica hiện tại nhân metric hiện tại chia target, đánh giá mỗi 15 giây, và phần trăm CPU tính theo request. CPU dễ dùng nhưng là chỉ số gián tiếp: service I/O-bound có latency tăng mà CPU vẫn thấp. Vì vậy với consumer Kafka tôi scale theo lag bằng KEDA, với API chờ DB tôi cân nhắc RPS qua Prometheus Adapter. Java scale chậm vì Spring Boot khởi động 30–90 giây và JIT warm-up làm CPU Pod mới tăng vọt, nên từ lúc tải tăng tới lúc Pod mới phục vụ tốt có thể mất 2–3 phút. Tôi xử lý bằng minReplicas đủ gánh tải nền, scaleUp nhanh và scaleDown chậm, scale theo lịch cho ngày lương, và giảm thời gian khởi động bằng CDS hoặc AOT cache. Tôi luôn tính maxReplicas nhân connection pool để chắc DB chịu được. Đây là câu trả lời khoảng 170 từ.
 
 > Senior tip: Trước mùa cao điểm, chạy load test đo năng lực một Pod (ví dụ 400 RPS ở p99 dưới 200 ms) rồi tính minReplicas từ đó, đừng trông chờ HPA. Luôn nhân số connection pool với maxReplicas để chắc DB chịu được, và nhớ HPA với VPA không nên cùng điều khiển CPU/memory của một Deployment.`,
     follow: [
@@ -725,6 +743,9 @@ Cách xử lý: revert regex về pattern an toàn, thêm giới hạn độ dà
 
 Kết quả đo được: sự cố kéo dài 45 phút trước khi tìm ra nguyên nhân; nếu có sẵn script thu thập (top -H, 3 thread dump cách nhau 5 giây, jstat -gcutil) thì khoanh vùng được trong 5 phút.
 
+### Trả lời mẫu khi phỏng vấn
+Tôi đi theo thứ tự tài nguyên để không đoán mò. Đầu tiên uptime và top để xem load và CPU, chú ý %wa là chờ disk và %st là bị hypervisor lấy CPU. Nếu một process java ăn CPU, tôi dùng {{top -H}} tìm thread nóng, đổi thread id sang dạng nid trong thread dump rồi xem nó đang chạy gì; nếu đó là thread GC thì vấn đề là bộ nhớ. Tiếp theo {{free -m}} xem cột available và swap, {{dmesg}} để biết OOM killer đã ra tay chưa. Sau đó {{df -h}} và {{df -i}} cho dung lượng và inode, {{lsof +L1}} cho file đã xoá mà còn giữ. Rồi {{ss}} để đếm kết nối, đặc biệt CLOSE_WAIT. Cuối cùng là log ứng dụng và {{journalctl}}. Quan trọng nhất: thu bằng chứng như thread dump, class histogram trước khi restart, vì restart xoá sạch dấu vết. Đây là câu trả lời khoảng 165 từ, phỏng viên thường hỏi tiếp về thread dump 3 lần hoặc lsof +L1.
+
 > Senior tip: Chuẩn bị sẵn một script thu thập (top, ss, df, 3 thread dump cách nhau 5 giây, jstat) và chạy ngay khi có sự cố; ở ngân hàng việc được SSH vào prod thường phải xin quyền theo phiên, nên mỗi phút trên server phải thu được tối đa bằng chứng. Nếu chạy trên Kubernetes, các lệnh tương đương là kubectl top, kubectl exec, và jcmd bên trong container.`,
     follow: [
       'Số kết nối CLOSE_WAIT tăng dần theo thời gian. Lỗi nằm ở phía client hay server, và trong code Java thường do đâu?',
@@ -823,6 +844,9 @@ Cách xử lý: chuyển sang quy trình rebase nhánh cá nhân hàng ngày và
 
 Kết quả đo được: thời gian giải quyết conflict giảm từ 4 tiếng xuống dưới 30 phút mỗi PR, số bug do conflict giảm 80%, lịch sử main sạch và dễ bisect.
 
+### Trả lời mẫu khi phỏng vấn
+Merge giữ nguyên lịch sử thật và tạo merge commit có hai parent; rebase chép commit của tôi lên đỉnh nhánh đích nên lịch sử thẳng nhưng hash thay đổi; squash gộp cả nhánh thành một commit, hợp với PR nhỏ có nhiều commit nháp. Cherry-pick tôi dùng để mang đúng một bản sửa từ main sang nhánh release đang chạy prod, kèm -x để truy vết. Revert tạo commit mới đảo ngược thay đổi nên an toàn trên nhánh chung; reset dời con trỏ nhánh và viết lại lịch sử, chỉ dùng ở local. Quy tắc cấm là rebase, reset rồi force push lên nhánh người khác đang dùng. Trade-off: lịch sử thẳng dễ đọc và bisect hơn, nhưng phải đổi bằng việc viết lại commit. Team tôi rebase để cập nhật nhánh cá nhân, squash khi đóng PR, revert để gỡ lỗi trên main, và bật branch protection. Đây là câu trả lời khoảng 170 từ.
+
 > Senior tip: Hầu hết team dùng quy tắc: rebase để cập nhật nhánh cá nhân, squash hoặc merge khi đóng PR theo chuẩn của repo, revert để gỡ trên main, và bật branch protection cấm force push vào main/release. Đặt {{git config --global pull.rebase true}} giúp tránh các merge commit "Merge branch main into main" vô nghĩa.`,
     follow: [
       'Một merge commit đã được revert trên main. Giờ bạn muốn merge lại feature đó sau khi sửa lỗi, làm thế nào?',
@@ -910,6 +934,9 @@ Nguyên nhân gốc: nhánh feature dài hạn (long-lived branch) tích hợp m
 Cách xử lý: chuyển sang trunk-based, feature branch tối đa 2 ngày, merge bằng squash, tính năng dở dang ẩn bằng feature flag (Unleash). Release cắt nhánh release/2.x từ main khi code freeze, hotfix sửa trên main trước rồi cherry-pick sang release. CI bắt buộc pass trước khi merge.
 
 Kết quả đo được: lead time giảm từ 14 xuống 3 ngày, deployment frequency tăng lên 3/tuần, change failure rate giảm từ 15% xuống 3%, thời gian giải quyết conflict gần như bằng 0.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi chọn trunk-based kết hợp nhánh release. Git Flow phân tách rõ develop, release, hotfix và hợp với nhiều version cùng tồn tại, nhưng feature branch sống vài tuần gây conflict lớn, và hotfix phải merge vào hai nơi nên dễ quên. Với trunk-based, dev làm nhánh ngắn dưới hai ngày, PR có review và pipeline xanh, tính năng dở dang được tắt bằng feature flag. Đến ngày code freeze, tôi cắt nhánh release từ main, build một artifact, đưa qua SIT, UAT rồi CAB duyệt đúng digest đó. Lỗi UAT hay hotfix prod đều sửa trên main trước rồi cherry-pick sang release, gắn tag và đi luồng emergency change nhưng vẫn chạy đủ pipeline. Trade-off là cần test tự động tốt, CI nhanh và kỷ luật dọn flag. Để thuyết phục quản lý, tôi đo DORA trước và sau khi chuyển đổi. Đây là câu trả lời khoảng 170 từ.
 
 > Senior tip: Đo bằng các chỉ số DORA (lead time, deployment frequency, change failure rate, MTTR) trước và sau khi đổi chiến lược để thuyết phục quản lý bằng số liệu. Với auditor, điều quan trọng là truy vết được: từ ticket tới commit, PR, pipeline, artifact digest và bản ghi phê duyệt; đặt tên nhánh và commit theo mã ticket (ví dụ CORE-1234) giúp làm việc này tự động.`,
     follow: [
@@ -1013,6 +1040,9 @@ Nguyên nhân gốc: vi phạm nguyên tắc "build once, promote many", thiếu
 Cách xử lý: thiết kế pipeline build một lần, image tag = version + git sha, đẩy lên Harbor, sinh SBOM CycloneDX, ký image cosign. CD dùng Argo CD kéo cùng digest qua DEV, SIT, UAT, PROD. Gate: unit coverage ≥ 80%, Sonar quality gate, Trivy scan chặn CVE Critical, contract test Pact, performance test p99 không tăng > 10%.
 
 Kết quả đo được: auditor duyệt ngay vì digest UAT = digest PROD, SBOM trả lời Log4Shell trong 5 phút thay vì 2 ngày, rollback 1 lệnh revert Git. Pipeline CI < 12 phút, CD tự động không can thiệp tay.
+
+### Trả lời mẫu khi phỏng vấn
+Pipeline của tôi chia hai phần. CI chạy trên mỗi commit: build và unit test, integration test với Testcontainers, SonarQube quality gate, SAST và quét dependency, đóng gói image gắn version cộng git sha, sinh SBOM, ký image, quét image rồi đẩy lên Harbor với tag bất biến. CD đưa đúng digest đó qua DEV, SIT, UAT rồi PROD; mỗi chặng có gate như smoke test, regression, performance test, và phê duyệt CAB gắn với change request. Nguyên tắc tôi bắt buộc là build once, promote many, cấu hình môi trường nằm ngoài image, và mọi bước truy vết được. Với CD, tôi thích GitOps vì Git là audit log, rollback bằng revert, và CI không cần giữ credential prod. Trade-off là thêm stage thì pipeline chậm, nên tôi chạy song song và giữ CI dưới 15 phút. Migration DB chạy thành bước riêng và phải tương thích ngược. Đây là câu trả lời khoảng 175 từ.
 
 > Senior tip: Ở ngân hàng, auditor sẽ hỏi "chứng minh bản trên prod chính là bản đã được UAT duyệt". Hãy lưu digest, SBOM, kết quả scan và người phê duyệt cùng change request; Kubernetes admission policy (Kyverno/OPA Gatekeeper) chỉ cho chạy image đã ký từ Harbor nội bộ. Khi dependency có CVE mới như Log4Shell, SBOM giúp trả lời trong vài phút "service nào bị ảnh hưởng" thay vì vài ngày.`,
     follow: [
@@ -1119,6 +1149,9 @@ Cách xử lý: xây một chart Helm chuẩn "springboot-service" do platform t
 
 Kết quả đo được: sửa probe từ 2 tiếng xuống 5 phút (sửa 1 chỗ chart, bump version, 30 service tự cập nhật), secret DB không còn trong Git, auditor pass, cấu hình prod = UAT đảm bảo bởi cùng chart version.
 
+### Trả lời mẫu khi phỏng vấn
+Với 30 service và 4 môi trường, tôi không copy YAML cho từng nơi vì sửa một probe sẽ phải sửa 120 chỗ. Tôi dùng một chart Helm chung do platform team quản lý version, mỗi service một file values nhỏ, mỗi môi trường một file values ghi đè. Helm cho template, release, history và rollback, và là chuẩn để cài phần mềm bên thứ ba. Kustomize thì không template, chỉ vá YAML thuần theo base và overlay, dễ review hơn, hợp khi khác biệt giữa môi trường nhỏ; hai cái có thể kết hợp qua Argo CD. Secret không bao giờ commit dạng base64: tôi dùng External Secrets Operator kéo từ Vault, hoặc Sealed Secrets hay SOPS nếu bắt buộc lưu trong Git, cộng encryption at rest cho etcd và RBAC chặt. Trong pipeline tôi luôn chạy {{helm template}} và {{kubectl diff}} để review trước khi áp dụng lên prod. Đây là câu trả lời khoảng 170 từ.
+
 > Senior tip: Ở ngân hàng, mô hình hay được auditor chấp nhận: một chart chuẩn do platform team quản lý version, mỗi service một file values nhỏ trong repo GitOps, secret nằm ở Vault với policy theo namespace, Argo CD đồng bộ và mọi thay đổi prod đi qua merge request có phê duyệt. Khi rotate mật khẩu DB, ESO cập nhật Secret nhưng app vẫn giữ connection cũ; cần quy trình restart có kiểm soát hoặc dùng Spring Cloud Vault với credential động.`,
     follow: [
       'Rotate mật khẩu DB mà không gây downtime: phối hợp Vault, ESO và HikariCP thế nào?',
@@ -1207,6 +1240,9 @@ Nguyên nhân gốc: thiếu chuẩn hóa logging (format, output, traceId propa
 Cách xử lý: thống nhất schema ECS, log ra stdout JSON một dòng, Micrometer Tracing bridge OpenTelemetry sinh traceId, gắn vào MDC, truyền qua header W3C traceparent (HTTP) và header Kafka. DaemonSet Fluent Bit thu log, gắn k8s metadata, đẩy Loki (label: namespace, app, level; không index traceId). Tìm kiếm trên Grafana: {{app=ledger | json | traceId=4bf92f...}} thấy toàn bộ chuỗi.
 
 Kết quả đo được: MTTR từ 2 tiếng xuống 8 phút, auditor pass vì log không chứa PII (accountId masked ***4521), Loki tiết kiệm 70% chi phí so với ELK.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi cho app ghi log ra stdout dạng JSON một dòng, không ghi file trong container, vì Pod là phù du và stdout là chuẩn chung để kubelet rotate và agent thu gom. Trên mỗi node có agent DaemonSet như Fluent Bit hoặc Grafana Alloy đọc log, gắn metadata namespace, pod, label rồi đẩy về Elasticsearch, OpenSearch hoặc Loki. Để nối một giao dịch qua 6 service, tôi dùng Micrometer Tracing: traceId nằm trong MDC nên mọi dòng log đều có, và được truyền qua header W3C traceparent ở HTTP client và Kafka. Khi điều tra chỉ cần tìm theo trường traceId, hoặc nhảy từ trace trong Tempo sang log. Trade-off: ELK tìm kiếm tự do mạnh nhưng tốn RAM và disk; Loki rẻ hơn nhưng chỉ index label, và tuyệt đối không đưa traceId làm label. Kinh nghiệm của tôi là chuẩn hoá schema ECS qua starter nội bộ và mask PII ngay ở tầng logging. Đây là câu trả lời khoảng 170 từ.
 
 > Senior tip: Thống nhất một schema log chung (ECS) cho toàn bộ service ngay từ đầu, đưa vào starter nội bộ; ghép log, metric và trace bằng cùng traceId sẽ rút thời gian điều tra sự cố từ hàng giờ xuống vài phút. Lưu ý Promtail đã bị Grafana ngừng phát triển, hệ thống mới nên dùng Grafana Alloy hoặc Fluent Bit.`,
     follow: [
@@ -1314,6 +1350,9 @@ Cách xử lý: tăng client_max_body_size lên 10m cho location /api/upload/; �
 
 Kết quả đo được: upload 5 MB thành công 100%; báo cáo 3 phút trả về 200 thay vì 504; thử load test 10.000 request POST trùng idempotency key, chỉ 1 request được xử lý, 9.999 trả về kết quả đã lưu.
 
+### Trả lời mẫu khi phỏng vấn
+Ba lỗi này đều do giá trị mặc định của Nginx. 413 là vì client_max_body_size mặc định 1 MB, tôi tăng lên khoảng 10 MB cho location upload và chỉnh multipart của Spring cho khớp. 504 sau đúng 60 giây là vì proxy_read_timeout mặc định 60 giây, tức khoảng lặng giữa hai lần đọc chứ không phải tổng thời gian; tôi đặt timeout riêng dài hơn cho endpoint báo cáo, nhưng hướng đúng là chuyển báo cáo nặng sang bất đồng bộ, trả 202 rồi cho tải file sau. POST bị gửi hai lần là do retry: Nginx từ 1.9.13 mặc định không retry request non-idempotent, nhưng nếu ai đó bật non_idempotent hoặc client, load balancer retry sau timeout thì vẫn trùng, nên API tiền bắt buộc có idempotency key. Timeout phải xếp tầng từ client tới DB. Khi có báo cáo 502/504, việc đầu tiên tôi làm là xem upstream_response_time và upstream_addr trong access log. Đây là câu trả lời khoảng 170 từ.
+
 > Senior tip: Bật log có {{$upstream_response_time}}, {{$request_time}} và {{$upstream_addr}} trong log_format: so hai giá trị thời gian cho biết chậm do backend hay do mạng/client, còn upstream_addr chỉ ra instance nào có vấn đề. Đây là bằng chứng đầu tiên cần lấy khi có báo cáo 502/504.`,
     follow: [
       '502 Bad Gateway và 504 Gateway Timeout khác nhau thế nào? Mỗi loại thường do nguyên nhân gì phía backend?',
@@ -1406,6 +1445,9 @@ Cách xử lý: tạo emergency change (ECAB duyệt trong 30 phút), build imag
 
 Kết quả đo được: 47 service vá xong trong 3 giờ 45 phút; audit trail trên GitOps repo thể hiện đầy đủ: commit SHA, digest image, kết quả scan, RFC emergency ID, thời gian deploy từng service. Không service nào bị bỏ sót.
 
+### Trả lời mẫu khi phỏng vấn
+Tôi tổ chức theo vùng: vùng trung gian có Nexus proxy Maven Central và Harbor proxy cache, là cửa duy nhất ra internet và chỉ outbound theo whitelist; vùng build có GitLab, runner, SonarQube; vùng prod chỉ có Harbor prod read-only với dev, cluster và Argo CD. Thư viện đi qua Nexus kèm chính sách chặn CVE và license, base image do platform team phát hành. Pipeline build một lần, quét, ký image rồi replicate có phê duyệt sang prod. Mỗi release gắn với RFC có digest, kết quả UAT, tiêu chí rollback, và tách quyền người viết code, người duyệt, người deploy. Để vẫn nhanh, tôi tự động hoá bằng chứng gắn vào RFC, dùng GitOps để phê duyệt merge request chính là phê duyệt deploy, và thương lượng chuyển các thay đổi lặp lại thành standard change. Hotfix vẫn đi emergency change, không bao giờ bỏ qua hoàn toàn. Đây là câu trả lời khoảng 170 từ.
+
 > Senior tip: Ở Việt Nam, các yêu cầu về an toàn hệ thống thông tin ngân hàng của NHNN và kiểm toán nội bộ sẽ hỏi: ai thay đổi gì, khi nào, ai duyệt, bằng chứng test ở đâu. Thiết kế pipeline sao cho mỗi câu đều trả lời được bằng một đường link thay vì một thư mục email; đó cũng là luận điểm mạnh nhất để thuyết phục CAB cho phép release thường xuyên hơn.`,
     follow: [
       'Log4Shell xuất hiện: trong môi trường không internet, bạn xác định service bị ảnh hưởng và vá trong bao lâu, bằng cách nào?',
@@ -1493,6 +1535,9 @@ Nguyên nhân gốc: CFS quota 2 CPU (200ms/100ms) bị tiêu hết khi 200+ thr
 Cách xử lý: giảm Tomcat {{max-threads}} từ 200 xuống 80; tăng CPU limit lên 3 core (request=limit=3) sau khi load test xác nhận DB chịu được connection pool tăng; (tuỳ chọn) giảm thêm GC thread nếu vẫn throttling.
 
 Kết quả đo được: throttling giảm từ 18% xuống 3%; p99 latency 850 ms → 140 ms; young GC pause trung bình 35 ms, max 80 ms; throughput tăng 22% vì ít context switch.
+
+### Trả lời mẫu khi phỏng vấn
+Đầu tiên tôi kiểm tra JVM thấy gì bằng -XshowSettings:system và PrintFlagsFinal để xem MaxHeapSize, ActiveProcessorCount, số GC thread và GC đang dùng. JDK 17/21 đọc cpu.max và memory.max của cgroup, nên Pod 2 CPU, 4 GiB sẽ thấy 2 CPU và chọn G1. Tôi đặt MaxRAMPercentage 75 để heap khoảng 3 GiB, chừa 1 GiB cho metaspace, thread stack, code cache, direct buffer, và không đặt Xmx song song vì Xmx sẽ thắng. Hiện tượng CPU trung bình 40% mà p99 tăng là dấu hiệu CFS throttling: nhiều thread và GC worker tiêu hết quota trong vài chục mili giây đầu chu kỳ rồi bị dừng. Tôi xác minh bằng tỷ lệ throttled periods chia periods; nếu cao thì tăng CPU limit hoặc giảm số thread đồng thời trước, chỉ chỉnh ParallelGCThreads, ConcGCThreads khi đã đo. ActiveProcessorCount tôi chỉ dùng khi không đặt CPU limit trên node nhiều core. Đây là câu trả lời khoảng 170 từ.
 
 > Senior tip: Trước khi tăng limit, hãy load test và xem tỷ lệ throttling; nhiều đội tăng limit gấp đôi mà p99 không cải thiện vì nút cổ chai là DB pool. Với JDK 21, virtual thread giúp giảm thread stack nhưng không miễn nhiễm CFS throttling: carrier thread vẫn bị chặn theo quota.`,
     follow: [
@@ -1607,6 +1652,9 @@ Nguyên nhân gốc: liveness probe kiểm tra dependency (DB) thay vì chỉ tr
 Cách xử lý: tách health group: liveness chỉ {{livenessState}}; readiness thêm {{db}} và custom {{paymentWarmup}} indicator (kiểm tra pool active ≥ 10); thêm startup probe {{/actuator/health/liveness}} period 5s failureThreshold 30 (150s). Trên staging chủ động failover DB: liveness xanh, readiness đỏ 30s, 0 Pod restart.
 
 Kết quả đo được: 3 đợt failover DB sau đó, readiness gỡ Pod khỏi traffic 15s, liveness không fail, 0 restart dây chuyền, p99 latency tăng 200ms trong 30s failover rồi về bình thường.
+
+### Trả lời mẫu khi phỏng vấn
+Ba probe có ba nhiệm vụ: startup che quá trình khởi động chậm, liveness restart khi process treo không tự hồi phục, readiness gỡ Pod khỏi traffic khi tạm thời chưa phục vụ được. Nếu trỏ cả ba vào /actuator/health tổng hợp, DB chậm 30 giây sẽ làm liveness fail ở mọi Pod, tất cả restart cùng lúc, mất cache và dồn tải lên DB, tức là tự tạo sự cố dây chuyền. Tôi dùng health group của Actuator: liveness chỉ gồm livenessState, readiness gồm readinessState cộng db nếu service hoàn toàn không phục vụ được khi DB chết. Kafka không có indicator mặc định, nếu cần thì tự viết có timeout ngắn và cache. Với app khởi động 90 giây, startup probe period 5 giây, failureThreshold 30 cho tối đa 150 giây. Trước khi lên prod, tôi chặn DB trên staging và kiểm tra: liveness xanh, readiness đỏ, không Pod nào restart. Đây là câu trả lời khoảng 165 từ.
 
 > Senior tip: Trong staging, hãy chủ động chặn DB/Kafka rồi quan sát: liveness phải xanh, readiness phải đỏ, không có Pod nào restart. Đây là bài test bắt buộc trước khi lên production; nếu liveness đỏ, bạn đang tự tạo thảm hoạ.`,
     follow: [
@@ -1723,6 +1771,9 @@ Cách xử lý: đặt {{terminationGracePeriodSeconds: 60}}; preStop httpGet {{
 
 Kết quả đo được: chạy k6 200 RPS liên tục trong 10 lần rolling update: 0 lỗi 5xx, 0 message trùng/mất (đếm offset commit vs produce), log có đầy đủ "Commencing graceful shutdown" → "Graceful shutdown complete", rollout time 65s/replica (trước 45s nhưng có lỗi).
 
+### Trả lời mẫu khi phỏng vấn
+Khi Pod bị xoá, có hai nhánh chạy song song: control plane gỡ Pod khỏi EndpointSlice, còn kubelet chạy preStop rồi gửi SIGTERM; hết terminationGracePeriodSeconds mà JVM còn sống thì SIGKILL. server.shutdown=graceful chỉ lo HTTP: ngừng nhận request mới và chờ request đang chạy tới timeout-per-shutdown-phase. Nó không tự chờ executor tự tạo, task @Scheduled, thread non-daemon, và với Kafka phải đảm bảo record đang xử lý xong và offset được commit trước khi đóng. Cấu hình của tôi: preStop khoảng 10 giây cho proxy kịp quên Pod, Spring timeout 20 giây, executor chờ task hoàn tất, Kafka commit sau khi xử lý và consumer idempotent, grace period khoảng 60 giây, lớn hơn tổng các khoảng trên. Trade-off là rollout chậm hơn. Tôi kiểm chứng bằng load test trong lúc rolling update, yêu cầu 0 lỗi 5xx, không trùng hay mất message, và đếm SIGKILL sau release. Đây là câu trả lời khoảng 170 từ.
+
 > Senior tip: Đo rollout thật bằng load test và đếm lỗi theo từng giây; đừng tin cảm giác "đã bật graceful". Với service thanh toán, tôi thường đặt grace 60 s, preStop 10 s, Spring timeout 20 s, và theo dõi SIGKILL trong 24 giờ sau release.`,
     follow: [
       'Kafka listener nên dừng trước hay sau khi web server ngừng nhận request? Vì sao?',
@@ -1824,6 +1875,9 @@ Cách xử lý: thêm Prometheus Adapter rule {{http_requests_per_second}} (rate
 
 Kết quả đo được: giờ cao điểm sau khi điều chỉnh, p99 latency 150 ms (ổn định), HPA không scale reactive (đã đủ minReplicas), CPU trung bình 55%, không rebalance storm Kafka. Chi phí Pod tăng 20% (8 thay vì 4 baseline) nhưng SLO latency 100% tuân thủ.
 
+### Trả lời mẫu khi phỏng vấn
+metrics-server chỉ cung cấp CPU và RAM, nên với service I/O-bound tôi đưa metric gần tải thật vào HPA. Kiến trúc là app phơi /actuator/prometheus, Prometheus scrape, rồi Prometheus Adapter biến PromQL thành custom.metrics.k8s.io hoặc external.metrics.k8s.io; với Kafka, RabbitMQ hay cron tôi dùng KEDA vì có scaler sẵn và bên dưới vẫn tạo HPA. Chọn metric: RPS hoặc số request đồng thời cho API, lag hoặc độ sâu queue cho consumer, CPU cho service tính toán; tránh memory vì heap Java ít trả lại, và tránh latency vì đó là tín hiệu trễ, dễ dao động. Target đặt thấp hơn năng lực một Pod đo bằng load test khoảng 20–30%. Bẫy với Java: vòng phản hồi 2–4 phút vì khởi động và JIT, consumer vượt số partition thì ngồi không, và quên CPU request. Vì vậy tôi giữ minReplicas theo đỉnh lịch và chỉ để HPA xử lý phần bất thường. Đây là câu trả lời khoảng 170 từ.
+
 > Senior tip: HPA không thay thế năng lực dự báo. Với hệ thống ngân hàng, tôi giữ minReplicas theo đỉnh lịch (ngày lương, cuối tháng), dùng KEDA cron nâng trước 30 phút, và chỉ để HPA xử lý phần bất thường. Đo {{container_cpu_cfs_throttled_periods_total}} cùng lúc với HPA để biết scale có thực sự giúp hay chỉ làm DB căng hơn.`,
     follow: [
       'Vì sao scale consumer Kafka vượt số partition không tăng throughput? Bạn xử lý backlog thế nào?',
@@ -1906,6 +1960,9 @@ Nguyên nhân gốc: thiếu tiêu chí rollback định lượng trước khi r
 Cách xử lý: chốt trước "nếu 5xx trên 1% trong 5 phút thì dừng rollout", release owner và SRE on-call cùng được quyền dừng, Argo Rollouts tự abort khi analysis fail.
 
 Kết quả đo được: rollback được quyết định trong 5 phút thay vì bàn luận hàng giờ, và ảnh hưởng giới hạn ở nhóm canary thay vì toàn bộ traffic.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không chọn một chiến lược cho mọi thứ. Rolling update là mặc định cho thay đổi nhỏ vì rẻ, chỉ tốn surge vài Pod, nhưng hai version chạy song song và nếu version mới lỗi thì một phần người dùng đã chịu ảnh hưởng. Blue-green cho release lớn hoặc đổi nền tảng: rollback gần tức thì bằng đổi selector, nhưng gần gấp đôi tài nguyên, gấp đôi connection pool tới DB. Canary cho thay đổi rủi ro: blast radius nhỏ, nhưng cần hạ tầng chia traffic, đủ traffic để có ý nghĩa thống kê, và metric so sánh với baseline cùng thời điểm. Ràng buộc trên hết là dữ liệu: cả ba đều cần migration expand-contract. Về quyền rollback, tiêu chí định lượng được chốt trước release, như 5xx trên 1% trong 5 phút; release owner và SRE on-call đều được dừng, và Argo Rollouts có thể tự abort khi analysis fail. Đây là câu trả lời khoảng 170 từ.
 
 > Senior tip: Đừng chọn công cụ trước khi có SLO và metric tin cậy. Một canary 5% chỉ đáng tin khi bạn có dashboard so sánh baseline/canary theo cùng cửa sổ thời gian và đủ traffic; nếu không, blue-green với cutover có kiểm soát và rollback một nút bấm còn an toàn hơn. Ở ngân hàng, tôi luôn canary cho nhân viên nội bộ trước, rồi mới mở cho khách hàng theo cohort.`,
     follow: [
@@ -2026,6 +2083,9 @@ Cách xử lý: thiết kế pipeline build một lần, image tag = version + g
 
 Kết quả đo được: auditor duyệt ngay vì digest UAT = digest PROD, SBOM trả lời Log4Shell trong 5 phút thay vì 2 ngày, rollback 1 lệnh revert Git.
 
+### Trả lời mẫu khi phỏng vấn
+Pipeline của tôi đi từ rẻ tới đắt: compile và checkstyle, unit test, integration test với Testcontainers, SAST và quét dependency, rồi build image, quét image. Các stage này chặn merge vì chúng rẻ và bắt được phần lớn lỗi. Image chỉ build một lần, tag theo commit SHA, registry bật immutable tag, rồi promote đúng digest đó qua DEV, SIT và PROD; mỗi môi trường chỉ khác cấu hình. Nếu rebuild cho từng môi trường thì không chứng minh được thứ chạy prod là thứ đã test. Migration DB tôi chạy bằng Job hoặc initContainer riêng trước khi rollout, không để mỗi Pod tự migrate, và migration phải tương thích ngược vì lúc rolling hai version chạy cùng nhau. Trade-off là thêm stage thì chậm, nên tôi cache .m2, chia shard test, đặt timeout cho job, và giữ pipeline dưới 15 phút. Test flaky phải sửa trong ngày, không cho retry vô hạn. Đây là câu trả lời khoảng 170 từ.
+
 > Senior tip: Mục tiêu thực tế là pipeline dưới 15 phút từ push tới môi trường dev, và mọi gate trên merge request phải tái lập được trên máy dev bằng một lệnh. Đo lead time và tỷ lệ pipeline đỏ; nếu pipeline đỏ vì test flaky, sửa test ngay trong ngày thay vì cho retry vô hạn, vì retry vô hạn dạy cả team bỏ qua tín hiệu.`,
     follow: [
       'Bạn đặt quality gate nào cho dependency scan mà không làm pipeline chậm và hay fail vặt?',
@@ -2132,6 +2192,9 @@ Cách xử lý: expand-contract. V10 thêm cột status_new, index CONCURRENTLY.
 
 Kết quả đo được: migration không khóa bảng lâu, rollback app chỉ là deploy lại digest cũ vì version cũ vẫn đọc được schema mới.
 
+### Trả lời mẫu khi phỏng vấn
+Rollback DB gần như không thể vì dữ liệu đã ghi, và Flyway Community không có undo, nên tôi thiết kế để không cần rollback DB. Mỗi thay đổi phá vỡ được chia theo expand-contract: expand thêm cột hoặc bảng mới cho phép null; release sau app dual-write cả cũ và mới; job backfill chép dữ liệu cũ theo lô nhỏ; rồi switch sang đọc cột mới; chỉ contract, tức xoá cột cũ, sau một hai release khi không còn version nào đọc nó. Nhờ vậy rollback app chỉ là deploy lại digest cũ, vì version cũ vẫn chạy được trên schema mới. Khi migration sai, tôi forward-fix bằng migration mới; restore hay PITR chỉ dùng khi mất dữ liệu nghiêm trọng vì sẽ mất cửa sổ dữ liệu sau backup. Trade-off là một thay đổi kéo dài nhiều release. Tôi luôn chạy migration trên snapshot cỡ prod, đặt lock_timeout và không bao giờ sửa file migration đã áp dụng. Đây là câu trả lời khoảng 170 từ.
+
 > Senior tip: Hãy coi mỗi migration là một API công khai giữa các version app. Tôi luôn yêu cầu migration chạy trên snapshot prod trong staging, có số đo thời gian lock và kế hoạch forward-fix trước khi deploy. Một migration "chỉ mất 2 giây" trên bảng 100.000 dòng có thể mất 20 phút trên 100 triệu dòng.`,
     follow: [
       'Bạn dual-write và backfill thế nào để không tăng tải DB trong giờ cao điểm?',
@@ -2215,6 +2278,9 @@ Nguyên nhân gốc: thiếu chuẩn hoá traceId, log không có traceId nên k
 Cách xử lý: thống nhất schema ECS qua starter nội bộ, log JSON ra stdout có traceId, Micrometer Tracing truyền traceparent qua HTTP và Kafka, OTel Collector tail sampling giữ trace lỗi/chậm. Chặn tag userId bằng MeterFilter.
 
 Kết quả đo được: MTTR từ 2 tiếng xuống 10 phút, chi phí Prometheus giảm 30% sau khi cắt tag cardinality cao.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi chia việc rõ ràng: Micrometer là facade cho metric, Actuator phơi /actuator/prometheus để Prometheus scrape; Micrometer Tracing với bridge OpenTelemetry tạo traceId, spanId, đưa vào MDC và truyền qua header traceparent, gửi span bằng OTLP tới OTel Collector; log JSON ra stdout có traceId để nối với trace. Collector làm batch, retry, memory limiter, che dữ liệu nhạy cảm và tail sampling để giữ trace lỗi, chậm mà vẫn chỉ lấy mẫu 5–10% phần còn lại. Bẫy chi phí lớn nhất là cardinality: tag userId hay URI chứa ID thật có thể làm Prometheus OOM, nên tôi chặn bằng MeterFilter. Bẫy khác là bật cả OTel Java agent và Micrometer Tracing gây span trùng, và sampling 100% ở prod. Tôi bắt đầu từ SLO và ba dashboard RED, USE, nghiệp vụ, alert theo burn rate, và chuẩn hoá mọi thứ trong một starter nội bộ cho 20 service. Đây là câu trả lời khoảng 170 từ.
 
 > Senior tip: Bắt đầu từ SLO và ba dashboard, rồi mới chọn tool. Chuẩn hoá bằng một starter nội bộ (metric naming, log format, trace propagation, tag bắt buộc) để 20 service không mỗi nơi một kiểu. Mỗi quý rà lại top metric theo cardinality và top log theo volume; cắt 20% tín hiệu ít dùng thường không làm mất khả năng điều tra mà giảm hoá đơn rõ rệt.`,
     follow: [
@@ -2312,6 +2378,9 @@ Cách xử lý: viết compose.yaml trong repo khai báo postgres:16.4, redis:7.
 
 Kết quả đo được: dev mới chỉ cần clone và chạy "docker compose up -d", chạy được trong 15 phút, dữ liệu vẫn còn sau lần down nhờ named volume.
 
+### Trả lời mẫu khi phỏng vấn
+Tôi đặt một file compose.yaml trong repo, khai báo PostgreSQL, Redis, Kafka với version cố định, cổng publish cho app chạy trong IDE, named volume để dữ liệu còn sau khi down, và healthcheck cho từng dịch vụ. Service nào phụ thuộc DB thì depends_on với condition service_healthy để đợi DB sẵn sàng thật chứ không chỉ container chạy. Trong cùng compose, container gọi nhau bằng tên service chứ không phải localhost. Từ Spring Boot 3.1, tôi thêm spring-boot-docker-compose để app tự chạy compose và tự cấu hình kết nối. Kết quả: dev mới chỉ cần clone và chạy một lệnh, và reset sạch bằng down -v. Đây là câu trả lời khoảng 165 từ.
+
 > Senior tip: hãy coi {{compose.yaml}} là **tài liệu sống** của hệ thống — dev mới đọc nó để biết service cần những gì. Đặt mục tiêu "clone tới chạy được trong 15 phút" và đo lại mỗi quý bằng một máy sạch. Với máy dev RAM 16 GB, Kafka + vài DB đã ăn 3–4 GB; dùng profiles để chỉ bật thứ thật sự cần cho task đang làm.`,
     follow: [
       'Khi nào dùng Testcontainers thay vì Docker Compose cho test tích hợp?',
@@ -2395,6 +2464,9 @@ Nguyên nhân gốc: mỗi container có network namespace riêng, publish cổn
 Cách xử lý: tạo user-defined network "backend", chạy DB và app cùng network, app gọi DB bằng tên service postgres, host publish -p 8080:8080, file upload dùng named volume uploads:/app/uploads (production lưu object storage S3).
 
 Kết quả đo được: app kết nối DB được, host truy cập localhost:8080 bình thường, file upload còn lại sau khi xoá container.
+
+### Trả lời mẫu khi phỏng vấn
+Mỗi container có network namespace riêng nên localhost bên trong là chính container, không phải host. Để app gọi DB, tôi cho cả hai vào cùng user-defined network rồi gọi bằng tên container; mạng bridge mặc định không có DNS theo tên. Nếu DB nằm trên host thì dùng host.docker.internal. Để từ host vào app phải publish cổng với -p host:container; EXPOSE chỉ là tài liệu. Còn dữ liệu, mọi thứ ghi vào writable layer sẽ mất khi xoá container, nên tôi dùng named volume cho dữ liệu cần giữ, bind mount khi cần map thư mục cụ thể, và production thì lưu file lên object storage. Đây là câu trả lời khoảng 160 từ.
 
 > Senior tip: khi debug mạng container, **vào trong container mà thử** ({{docker exec -it orders-api sh}}, rồi {{getent hosts postgres}}, {{nc -zv postgres 5432}}) thay vì đoán từ host — đa số lỗi là nhầm "đang đứng ở đâu". Và trên server, kiểm tra kỹ cổng publish: Docker tự thêm rule iptables nên cổng publish có thể vượt qua firewall kiểu ufw mà bạn tưởng đã chặn.`,
     follow: [
@@ -2483,6 +2555,9 @@ volumes:
 **Cách xử lý:** (1) Chuyển secret DB sang mount file {{/etc/secrets}} + {{spring.config.import=optional:configtree:/etc/secrets/}} và đọc password từ đó. (2) Sau mỗi lần đổi ConfigMap/Secret, thực hiện {{kubectl rollout restart deployment/orders-api}} và theo dõi readiness. (3) Thêm annotation checksum ConfigMap/Secret vào Pod template (Helm) để mỗi thay đổi tự kích hoạt rollout có lịch sử.
 
 **Kết quả đo được:** Sau rollout 6 phút (rolling, maxUnavailable 1), 100% Pod dùng endpoint và mật khẩu mới, tỷ lệ lỗi xác thực về 0. Các lần đổi cấu hình sau đều có một rollout rõ ràng trong lịch sử Deployment, dễ truy vết "Pod nào chạy giá trị nào".
+
+### Trả lời mẫu khi phỏng vấn
+Tôi build một image duy nhất và đưa cấu hình theo môi trường từ ngoài vào. Cấu hình thường như URL, profile, feature flag đặt trong ConfigMap và nạp bằng envFrom; Spring relaxed binding map SPRING_DATASOURCE_URL thành spring.datasource.url, và biến môi trường đè application.yml trong jar. Secret tôi mount thành file và đọc bằng spring.config.import configtree, vì biến môi trường dễ lộ qua dump. Secret chỉ là base64 nên phải có RBAC và encryption at rest. Khi sửa ConfigMap, biến môi trường không đổi cho tới khi Pod restart, nên tôi luôn đi kèm rollout restart có readiness, hoặc gắn hash ConfigMap vào annotation để mỗi thay đổi cấu hình là một lần rollout có kiểm soát. Đây là câu trả lời khoảng 170 từ.
 
 > Senior tip: hãy coi **thay đổi cấu hình như một lần deploy**: có review, có rollout từng Pod, có rollback. Tự động reload cấu hình nóng nghe hấp dẫn nhưng làm khó trả lời câu hỏi "lúc 14:00 Pod nào đang chạy giá trị nào". Kỹ thuật checksum annotation (Helm hay dùng) cho bạn lịch sử rõ ràng mà không cần thư viện reload nào.`,
     follow: [
