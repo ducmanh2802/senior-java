@@ -16292,5 +16292,236 @@ Hàng đợi retry thanh toán thất bại. Trước khi giới hạn: spike 50
   ],
   tags: ['Java 21', 'SequencedCollection', 'LinkedList', 'collections', 'retry queue']
 },
+{
+  id: 'core-095',
+  topic: 'core',
+  level: 'mid',
+  q: 'Bug kinh điển do locale mặc định: {{toUpperCase()}}/{{toLowerCase()}} với locale tiếng Thổ (chữ i không chấm), {{String.format}} số thập phân ra dấu phẩy, parse lỗi trên server có locale khác — vì sao phải dùng {{Locale.ROOT}} cho key kỹ thuật?',
+  a: `**Tóm tắt:** Rất nhiều hàm Java dùng "locale mặc định" (ngôn ngữ + vùng của máy đang chạy, ví dụ vi-VN hay en-US) khi bạn không truyền locale vào: {{toUpperCase}}, {{toLowerCase}}, {{String.format}}, {{NumberFormat}}, {{DateTimeFormatter}}... Locale mặc định lấy từ hệ điều hành/JVM, nên máy dev (vi-VN) và server (en-US, tr-TR) cho ra chuỗi khác nhau. Với dữ liệu "máy đọc" (khóa cache, mã giao dịch, so sánh, parse) phải luôn chỉ định {{Locale.ROOT}} (locale trung tính, không theo nước nào) để hành vi ổn định.
+
+### Locale là gì, lấy từ đâu
+- **Locale** = mã ngôn ngữ + (tùy chọn) quốc gia, ví dụ {{vi-VN}}, {{en-US}}, {{tr-TR}}. Nó quyết định cách format số, ngày, tiền và cả cách chuyển hoa/thường của vài chữ đặc biệt.
+- JVM khởi tạo "locale mặc định" lúc khởi động từ thuộc tính hệ thống ({{user.language}}, {{user.country}}) hoặc từ OS. Xem bằng {{Locale.getDefault()}}.
+- **Vì sao nguy hiểm:** code không truyền locale thì "dùng locale của máy đang chạy". Cùng một dòng code, chạy trên máy dev tiếng Việt, CI tiếng Mỹ, server đặt locale Thổ Nhĩ Kỳ sẽ cho kết quả khác nhau — bug chỉ xuất hiện ở một môi trường.
+
+### Bug 1: chữ i ở locale Thổ Nhĩ Kỳ
+- Trong tiếng Thổ, chữ hoa của "i" là "İ" (I có chấm, U+0130) và chữ thường của "I" là "ı" (i không chấm, U+0131), khác tiếng Anh.
+- Hậu quả: {{'TITLE'.toLowerCase()}} ở locale tr-TR thành "tıtle" chứ không phải "title". Nếu dùng chuỗi này làm khóa hoặc so sánh, nó không khớp "title" tạo ở locale khác.
+
+~~~java
+Locale tr = new Locale("tr", "TR");
+System.out.println("I".toLowerCase(tr));      // "ı"  (i không chấm)
+System.out.println("i".toUpperCase(tr));      // "İ"  (I có chấm)
+System.out.println("TITLE".toLowerCase(tr));  // "tıtle" — KHÔNG bằng "title"
+System.out.println("TITLE".toLowerCase(Locale.ROOT)); // "title" — ổn định
+~~~
+
+### Bug 2: String.format ra dấu phẩy thập phân
+- {{String.format("%.2f", 1234.5)}} dùng locale mặc định. Ở locale dùng dấu phẩy thập phân (nhiều nước châu Âu, và cả vi-VN), kết quả là "1234,50" chứ không phải "1234.50".
+- Nếu ghi chuỗi này vào file cho hệ thống khác (parse theo en-US) đọc, hoặc so sánh trong test, sẽ sai.
+
+~~~java
+double amount = 1234.5;
+System.out.println(String.format("%.2f", amount));             // "1234,50" ở locale vi-VN
+System.out.println(String.format(Locale.US, "%.2f", amount));  // "1234.50" — luôn dấu chấm
+~~~
+
+### Bug 3: parse phụ thuộc locale
+- {{Integer.parseInt}} / {{Long.parseLong}} KHÔNG nhạy locale (chỉ nhận chữ số ASCII, dấu +/-), nên "1.234" parse ra lỗi. Nhưng {{NumberFormat.parse}} và {{DateTimeFormatter.ofPattern}} lại nhạy locale: cùng chuỗi "1,5" parse ra 1.5 ở locale dấu phẩy, nhưng lỗi ở locale dấu chấm.
+- Vì vậy khi đọc dữ liệu máy, đừng dùng API phụ thuộc locale; hãy cố định locale, hoặc dùng định dạng chuẩn (ISO-8601 cho ngày, dấu chấm cho số).
+
+### Cơ chế: vì sao Locale.ROOT là "trung tính"
+- {{Locale.ROOT}} là locale rỗng (không ngôn ngữ, không quốc gia). Các API coi nó như "hành vi mặc định kiểu tiếng Anh, dấu chấm thập phân, chữ Latinh" — ổn định trên mọi máy.
+- Dùng ROOT cho: đổi hoa/thường khóa kỹ thuật, so sánh chuỗi không phân biệt hoa thường, format số/ngày cho máy đọc, sinh mã.
+- Dùng locale thật (vi-VN, en-US) cho: nội dung hiển thị cho người dùng cuối (giá tiền, ngày tháng trên màn hình).
+
+### Bảng chọn locale
+| Việc | Locale nên dùng | Vì sao |
+|---|---|---|
+| Khóa cache, mã giao dịch, so sánh | {{Locale.ROOT}} | Ổn định giữa các máy |
+| Số/ngày trao đổi giữa hệ thống | {{Locale.ROOT}} (hoặc ISO) | Máy khác parse được |
+| Tiền, ngày hiển thị UI | Locale người dùng | Đúng thói quen vùng |
+| Đọc file cấu hình của máy | {{Locale.ROOT}} | Không phụ thuộc OS |
+
+### Pitfall production
+- **Không truyền locale khi chuẩn hóa email/slug** → trên server locale lạ, khóa bị lệch, tra cứu không ra.
+- **Dùng {{String.format}} cho dữ liệu máy** → dấu phẩy/chấm khác nhau, đối tác từ chối bản ghi.
+- **Test so sánh chuỗi format** → pass trên máy dev, fail trên CI locale khác.
+- **{{Locale.setDefault}} ở đâu đó trong code** → đổi locale toàn cục, ảnh hưởng thread khác; tránh, hãy truyền locale tường minh.
+
+### Ví dụ đời thực (production)
+Một hệ thống chuẩn hóa email về chữ thường để chống trùng: {{String email = input.toLowerCase();}}. Một cụm server đặt locale Thổ Nhĩ Kỳ (tr-TR). Người dùng nhập "Irem@x.com" → "ırem@x.com" (i không chấm) → không khớp bản ghi "irem@x.com" đã có → tạo tài khoản trùng, 320 bản ghi trùng trong 1 tuần. Điều tra: log cho thấy khóa chuẩn hóa khác nhau giữa các cụm; so sánh {{Locale.getDefault()}} trên 2 cụm cho kết quả khác nhau. Sửa: thay bằng {{toLowerCase(Locale.ROOT)}}, viết job gộp bản ghi trùng, thêm test chạy với {{Locale.setDefault(new Locale("tr","TR"))}} để bắt lỗi. Kết quả: 0 bản ghi trùng sau 30 ngày.
+
+### Trả lời mẫu khi phỏng vấn
+"Em coi locale mặc định là một nguồn gây bug rất thực tế. Nhiều hàm như toUpperCase, toLowerCase, String.format, NumberFormat hay DateTimeFormatter khi không truyền locale sẽ dùng locale của máy đang chạy, mà máy dev, CI và server thường khác nhau. Lỗi kinh điển nhất là chữ i ở locale Thổ Nhĩ Kỳ: 'TITLE'.toLowerCase() ra 'tıtle' chứ không phải 'title', làm khóa chuẩn hóa bị lệch và tra cứu không ra. Lỗi thứ hai là String.format số thực ra dấu phẩy thập phân ở locale dùng dấu phẩy, khiến hệ thống khác parse theo dấu chấm bị từ chối. Vì vậy với dữ liệu máy đọc như khóa cache, mã giao dịch, so sánh chuỗi hay format số trao đổi, em luôn truyền Locale.ROOT để hành vi ổn định, còn locale thật chỉ dùng cho nội dung hiển thị cho người dùng. Em cũng tránh Locale.setDefault vì nó đổi locale toàn cục. Trong dự án trước, một cụm server đặt locale tr-TR làm sinh 320 email trùng; em sửa bằng toLowerCase(Locale.ROOT), gộp dữ liệu và thêm test chạy với locale Thổ để chặn tái diễn."
+
+> Senior tip: quy ước của em là mọi hàm nhạy locale đều truyền locale tường minh — ROOT cho máy, locale thật cho người dùng. Khi review, em tìm {{toLowerCase()}}/{{toUpperCase()}}/{{String.format}}/{{new SimpleDateFormat()}} không có tham số locale và yêu cầu bổ sung; đồng thời có một test chạy với {{Locale.setDefault(new Locale("tr","TR"))}} để lộ ngay các chỗ còn dùng locale mặc định.`,
+  follow: [
+    'Vì sao {{Locale.ROOT}} an toàn cho khóa kỹ thuật, khác gì {{Locale.ENGLISH}}?',
+    '{{String.format}} và {{NumberFormat}} khác nhau thế nào khi format số, và cái nào nhạy locale?',
+    'Bạn làm gì khi phải đọc dữ liệu số/ngày từ file của đối tác có locale không xác định?'
+  ],
+  tags: ['Locale', 'i18n', 'toUpperCase', 'String.format', 'Locale.ROOT', 'locale-default'],
+  refs: [
+    { type: 'doc', title: 'Java 21 API: java.util.Locale', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Locale.html' }
+  ]
+},
+{
+  id: 'core-096',
+  topic: 'core',
+  level: 'senior',
+  q: '{{ResourceBundle}} và {{MessageSource}} của Spring: chuỗi fallback (vi-VN → vi → locale mặc định → base), {{Locale.setDefault}} ảnh hưởng thế nào, {{MessageFormat}}/{{ChoiceFormat}} cho số nhiều, cache bundle — tích hợp trong Spring Boot ra sao?',
+  a: `**Tóm tắt:** {{ResourceBundle}} là cơ chế của Java để nạp "bộ chuỗi" theo locale từ các file .properties (messages.properties, messages_vi.properties...). Khi thiếu key ở locale yêu cầu, nó đi theo chuỗi dự phòng: vi-VN → vi → locale mặc định → bundle gốc (base). Spring bọc lại bằng {{MessageSource}}, tự chọn locale theo {{LocaleContextHolder}} (thường lấy từ header Accept-Language). {{MessageFormat}} chèn biến {{0}}, {{1}} và ChoiceFormat/Plural cho số nhiều. Bundle được cache theo (baseName, locale).
+
+### ResourceBundle hoạt động thế nào
+- Bạn đặt các file: {{messages.properties}} (gốc), {{messages_vi.properties}}, {{messages_en.properties}}. Mỗi file là các dòng key=value.
+- Gọi {{ResourceBundle.getBundle("messages", locale)}} → Java tìm bundle khớp locale nhất; nếu thiếu key thì fallback.
+- **Chuỗi fallback (candidate locales):** với locale vi-VN và locale mặc định en-US, thứ tự tìm là: vi_VN → vi → en_US → en → messages (base). Tức là thử locale đầy đủ, rồi bỏ dần quốc gia, rồi thử locale mặc định, cuối cùng về bundle gốc.
+- **Vì sao cần fallback:** không phải dịch hết mọi key cho mọi vùng; chỉ cần dịch phần khác biệt, phần còn lại dùng bản gốc.
+
+### Locale.setDefault ảnh hưởng thế nào
+- Nếu gọi {{getBundle("messages")}} không truyền locale, Java dùng {{Locale.getDefault()}}.
+- Nếu code (hoặc thư viện) gọi {{Locale.setDefault(...)}} thì mọi chỗ dùng locale mặc định đổi theo — kể cả test và thread khác. Đây là nguồn bug "test pass máy này fail máy kia".
+- Cách an toàn: luôn truyền locale tường minh; nếu buộc dùng mặc định thì set một lần lúc khởi động và ghi rõ.
+
+### MessageFormat và số nhiều
+- {{MessageFormat}} chèn biến theo chỉ số {{0}}, {{1}} (ví dụ đầy đủ trong code block bên dưới).
+- Số nhiều: dùng {{0,choice,...}} hoặc {{0,plural,...}} (cú pháp đầy đủ xem code block bên dưới).
+- **Bẫy dấu nháy đơn:** trong MessageFormat, dấu ' là ký tự trích dẫn; muốn in một dấu ' literal phải viết hai dấu '' liền nhau. Nếu không, phần sau dấu ' bị "ăn" mất.
+
+~~~java
+String pattern = "{0} co {1,plural,=0{khong co} one{# tin nhắn} other{# tin nhắn}}";
+System.out.println(MessageFormat.format(pattern, "An", 0)); // An co khong co
+System.out.println(MessageFormat.format(pattern, "An", 5)); // An co 5 tin nhắn
+~~~
+
+### Tích hợp Spring Boot
+- Spring có {{MessageSource}} (giao diện), mặc định dùng {{ResourceBundleMessageSource}}. Cấu hình trong application.properties: {{spring.messages.basename=messages}}, {{spring.messages.encoding=UTF-8}}.
+- Locale lấy qua {{LocaleResolver}}; mặc định trong Spring MVC là {{AcceptHeaderLocaleResolver}} (đọc header Accept-Language). Có thể dùng {{LocaleChangeInterceptor}} để đổi qua tham số lang.
+- Đọc thông báo: {{messageSource.getMessage("error.notfound", args, locale)}}. Trong controller/service dùng {{LocaleContextHolder.getLocale()}}.
+
+~~~yaml
+spring:
+  messages:
+    basename: messages
+    encoding: UTF-8
+    fallback-to-system-locale: false
+~~~
+
+~~~java
+@Autowired MessageSource messageSource;
+String msg = messageSource.getMessage("error.payment.failed",
+        new Object[]{ orderId }, LocaleContextHolder.getLocale());
+~~~
+
+### Cache bundle
+- {{ResourceBundle.getBundle}} cache theo (baseName, locale) trong một cache nội bộ; lần sau cùng locale trả lại ngay.
+- {{ResourceBundleMessageSource}} dùng cache này; {{ReloadableResourceBundleMessageSource}} cho phép tải lại khi file đổi ({{cacheSeconds}}), phù hợp dev nhưng tốn I/O hơn.
+
+### Bảng trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| {{ResourceBundleMessageSource}} | Đơn giản, cache sẵn | Không reload nóng |
+| {{ReloadableResourceBundleMessageSource}} | Reload khi đổi file | Chậm hơn, dễ lỗi encoding |
+| {{spring.messages.*}} | Tự cấu hình | Cần đặt encoding UTF-8 |
+
+### Pitfall production
+- **Quên encoding UTF-8** → chữ tiếng Việt thành dấu ?. Đặt {{spring.messages.encoding=UTF-8}} và lưu file UTF-8.
+- **fallback-to-system-locale=true (mặc định)** → khi thiếu key, rơi về locale hệ thống khó đoán; nhiều team đặt false để lỗi hiện rõ.
+- **Dấu nháy đơn trong MessageFormat** làm mất chữ.
+- **{{Locale.setDefault}} trong test** rò rỉ sang test khác.
+- **Bundle cache không reload** → sửa file không thấy đổi; dùng Reloadable... hoặc restart.
+
+### Ví dụ đời thực (production)
+Một app ngân hàng có 1.200 key thông báo, bản {{messages_vi.properties}} thiếu 40 key. Cấu hình để {{fallback-to-system-locale=true}} (mặc định) và server đặt locale en-US → khi gặp 40 key thiếu, người dùng Việt thấy thông báo tiếng Anh; khoảng 8% phản hồi lỗi hiển thị sai ngôn ngữ trong 2 tuần. Điều tra: audit key thấy 40 key chỉ có ở bản gốc; đồng thời vài file .properties lưu sai encoding làm dấu tiếng Việt thành ?. Sửa: đặt {{fallback-to-system-locale=false}} để thiếu key báo lỗi rõ, bổ sung 40 key tiếng Việt, chuyển toàn bộ file sang UTF-8 và đặt {{spring.messages.encoding=UTF-8}}, thêm unit test so sánh tập key giữa các locale. Kết quả: 0 phản hồi sai ngôn ngữ, 0 lỗi encoding sau 30 ngày.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng ResourceBundle để tách chuỗi theo locale: mỗi vùng một file messages_vi, messages_en, và một file gốc messages. Khi một key không có ở locale yêu cầu, Java fallback theo chuỗi vi-VN rồi vi, rồi locale mặc định, cuối cùng về bundle gốc, nên em chỉ cần dịch phần khác biệt. Em luôn truyền locale tường minh và không dựa vào Locale.getDefault, vì Locale.setDefault đổi locale toàn cục và làm test không ổn định. Trong Spring Boot em cấu hình spring.messages.basename và encoding UTF-8, dùng MessageSource để đọc thông báo theo LocaleContextHolder lấy từ Accept-Language. Với số nhiều em dùng MessageFormat plural, và nhớ dấu nháy đơn phải viết đôi. Bundle được cache theo locale nên rất nhanh; khi cần sửa nóng thì dùng ReloadableResourceBundleMessageSource. Em cũng đặt fallback-to-system-locale bằng false để thiếu key lộ ra ngay, và có test so sánh tập key giữa các locale. Dự án trước em từng gặp 40 key thiếu làm 8% thông báo ra tiếng Anh, sửa bằng cách bổ sung key và bật UTF-8."
+
+> Senior tip: coi bộ key là "hợp đồng" giữa các locale — hãy có một test tự động so sánh tập key của mọi file với bản gốc, và đặt {{fallback-to-system-locale=false}} trong môi trường kiểm thử để key thiếu không âm thầm rơi về locale hệ thống. Luôn lưu .properties bằng UTF-8 và đặt encoding tường minh; dấu tiếng Việt hỏng là lỗi nhìn thấy ngay nhưng chỉ khi bạn mở đúng locale.`,
+  follow: [
+    'Chuỗi fallback vi-VN → vi → locale mặc định → base được xây dựng thế nào, và vì sao cần bỏ dần quốc gia?',
+    '{{MessageFormat}} với {{ChoiceFormat}}/Plural khác nhau ra sao, và bẫy dấu nháy đơn là gì?',
+    'ResourceBundleMessageSource và ReloadableResourceBundleMessageSource khác nhau thế nào khi nào dùng cái nào?'
+  ],
+  tags: ['ResourceBundle', 'MessageSource', 'MessageFormat', 'Spring Boot', 'i18n', 'fallback'],
+  refs: [
+    { type: 'doc', title: 'Java 21 API: java.util.ResourceBundle', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/ResourceBundle.html' },
+    { type: 'doc', title: 'Java 21 API: java.text.MessageFormat', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/text/MessageFormat.html' },
+    { type: 'doc', title: 'Spring Boot: Internationalization', url: 'https://docs.spring.io/spring-boot/reference/features/internationalization.html' }
+  ]
+},
+{
+  id: 'core-097',
+  topic: 'core',
+  level: 'senior',
+  q: '{{NumberFormat}}/{{DecimalFormat}}/{{CompactNumberFormat}} và {{DateTimeFormatter.ofLocalizedDate}}: hiển thị tiền VND/USD, làm tròn, và khác biệt dữ liệu CLDR giữa JDK 8 → 17 → 21 (ví dụ khoảng trắng hẹp trong định dạng giờ) làm vỡ test/parse — bạn xử lý thế nào?',
+  a: `**Tóm tắt:** {{NumberFormat.getCurrencyInstance(locale)}} format tiền theo locale (ký hiệu, dấu phân tách, vị trí ký hiệu); {{DecimalFormat}} cho pattern tùy biến; {{CompactNumberFormat}} (Java 12+) viết gọn "1,2K"/"3M"; {{DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)}} format ngày theo locale. Tất cả dựa trên dữ liệu locale CLDR của JDK, mà dữ liệu này đổi giữa các bản JDK (8 → 17 → 21), nên chuỗi in ra đổi theo (ví dụ khoảng trắng hẹp U+202F trước AM/PM), làm test so sánh chuỗi và parse vỡ.
+
+### NumberFormat: format tiền theo locale
+- {{NumberFormat.getCurrencyInstance(locale)}} trả bộ format tiền của locale: ký hiệu ($, ₫, €), thứ tự, dấu phân tách.
+- Ví dụ: với {{Locale.US}}, 1234.5 → "$1,234.50"; với vi-VN, 1234567 → "1.234.567 ₫".
+- **Làm tròn:** mặc định {{RoundingMode.HALF_EVEN}} (làm về số chẵn). Đặt {{setMaximumFractionDigits(2)}} và {{setRoundingMode(RoundingMode.HALF_UP)}} nếu nghiệp vụ yêu cầu.
+- **Vì sao không dùng double cho tiền:** 0.1 + 0.2 != 0.3; dùng {{BigDecimal}}. NumberFormat chỉ để hiển thị, không để tính.
+
+~~~java
+double v = 1234.5;
+NumberFormat us = NumberFormat.getCurrencyInstance(Locale.US);
+NumberFormat vn = NumberFormat.getCurrencyInstance(new Locale("vi", "VN"));
+System.out.println(us.format(v));        // $1,234.50
+System.out.println(vn.format(1234567));  // 1.234.567 ₫
+~~~
+
+### DecimalFormat: pattern tùy biến
+- {{new DecimalFormat("#,##0.00")}} — dấu , và . trong pattern được thay theo locale của {{DecimalFormatSymbols}}. Ở locale dấu phẩy thập phân, pattern "#,##0.00" vẫn ra "1234,50".
+- {{DecimalFormat}} KHÔNG thread-safe; {{DateTimeFormatter}} và {{NumberFormat}} mới thì an toàn hơn khi dùng chung.
+
+### CompactNumberFormat (Java 12+)
+- {{NumberFormat.getCompactNumberInstance(locale, Style.SHORT)}} → 1200 thành "1.2K" (en-US), 3.000.000 thành "3M". Dùng cho UI gọn (số view, số tiền lớn).
+- Nhược: mất chính xác, không dùng cho dữ liệu trao đổi.
+
+### DateTimeFormatter.ofLocalizedDate
+- {{DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).format(date)}} với locale quyết định thứ tự và tên: en-US → "Jan 5, 2024"; locale khác "5/1/2024" hoặc "5 thg 1, 2024".
+- Parse phải dùng cùng locale và cùng style, nếu không {{DateTimeParseException}}.
+
+### CLDR thay đổi giữa các JDK
+- Java dùng CLDR (Common Locale Data Repository) làm dữ liệu locale; từ Java 9 mặc định dùng CLDR (JEP 252). Mỗi bản JDK cập nhật CLDR → chuỗi format đổi.
+- Ví dụ kinh điển: định dạng giờ en-US. JDK 8 in "1:30 PM" (space thường U+0020); JDK 11+ (gồm 17, 21) in "1:30 PM" với khoảng trắng hẹp không ngắt U+202F trước PM. Test so sánh "1:30 PM" bằng equals sẽ fail sau khi nâng JDK.
+- Ký hiệu tiền, tên tháng viết tắt cũng có thể đổi theo CLDR.
+
+### Bảng API
+| Nhu cầu | API |
+|---|---|
+| Tiền theo locale | {{NumberFormat.getCurrencyInstance}} |
+| Tiền pattern riêng | {{DecimalFormat}} |
+| Số gọn UI | {{CompactNumberFormat}} |
+| Ngày theo locale | {{DateTimeFormatter.ofLocalizedDate}} |
+| Ngày chuẩn máy | {{DateTimeFormatter.ISO_LOCAL_DATE}} |
+
+### Pitfall production
+- **So sánh chuỗi format trong test** → vỡ khi nâng JDK. Cách tránh: test trên giá trị số/đối tượng, hoặc chuẩn hóa (bỏ khoảng trắng hẹp), hoặc dùng locale cố định + pattern cố định.
+- **Parse "1.234,56" bằng locale sai** → lỗi hoặc ra số sai.
+- **{{CompactNumberFormat}} cho dữ liệu tài chính** → mất chính xác.
+- **double cho tiền** → sai số; dùng {{BigDecimal}}.
+- **RoundingMode mặc định HALF_EVEN** → 0.5 làm về chẵn, khác kỳ vọng HALF_UP.
+
+### Ví dụ đời thực (production)
+Một app hiển thị thời gian giao dịch, test E2E so sánh chuỗi "10:30 AM". Sau khi nâng JDK 8 → 17, 46 test fail vì chuỗi thật dùng U+202F. Điều tra: in code point thấy khác 0x20 so với 0x202F. Sửa: test không so sánh chuỗi giờ mà parse lại thành {{LocalTime}}, hoặc dùng {{DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)}} cho phần so sánh; thêm test canh code point. Kết quả: 0 test flaky sau nâng cấp, và lần nâng lên 21 sau đó không vỡ.
+
+### Trả lời mẫu khi phỏng vấn
+"Em tách bạch hiển thị và tính toán. Tiền em luôn dùng BigDecimal, còn NumberFormat.getCurrencyInstance theo locale chỉ để in ra: en-US ra $1,234.50, vi-VN ra 1.234.567 ₫. DecimalFormat cho pattern riêng nhưng không thread-safe, còn CompactNumberFormat dùng cho UI gọn như 1,2K hay 3M chứ không cho dữ liệu tài chính. Ngày em dùng DateTimeFormatter.ofLocalizedDate theo locale, còn dữ liệu máy thì ISO_LOCAL_DATE. Bài học lớn nhất của em là dữ liệu locale CLDR đổi giữa các JDK: ví dụ định dạng giờ en-US từ JDK 11 trở đi dùng khoảng trắng hẹp U+202F trước AM/PM, nên test so sánh chuỗi '10:30 AM' vỡ sau khi nâng từ 8 lên 17. Vì vậy em không so sánh chuỗi format trong test mà parse lại thành giá trị, hoặc dùng pattern cố định với Locale.ROOT, và luôn để ý RoundingMode mặc định là HALF_EVEN. Dự án trước có 46 test fail vì đúng lý do khoảng trắng hẹp; sửa xong lần nâng 21 không còn vỡ."
+
+> Senior tip: trong test, đừng bao giờ assert bằng chuỗi đã format theo locale — hãy assert giá trị (BigDecimal, LocalTime) hoặc format với pattern cố định và {{Locale.ROOT}}. Khi nâng JDK, chạy lại toàn bộ test format và tìm các so sánh chuỗi; U+202F là thủ phạm số một. Với tiền, chốt RoundingMode tường minh (thường HALF_UP cho hóa đơn) thay vì dựa vào mặc định HALF_EVEN.`,
+  follow: [
+    'Vì sao {{NumberFormat}} mặc định dùng {{RoundingMode.HALF_EVEN}}, và khi nào bạn đổi sang {{HALF_UP}}?',
+    '{{CompactNumberFormat}} khác {{DecimalFormat}} thế nào, và vì sao không dùng cho dữ liệu tài chính?',
+    'Khi nâng JDK, bạn làm gì để phát hiện sớm các test vỡ do CLDR đổi dữ liệu locale?'
+  ],
+  tags: ['NumberFormat', 'DecimalFormat', 'CompactNumberFormat', 'DateTimeFormatter', 'CLDR', 'i18n'],
+  refs: [
+    { type: 'doc', title: 'Java 21 API: java.text.NumberFormat', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/text/NumberFormat.html' },
+    { type: 'doc', title: 'Java 21 API: java.time.format.DateTimeFormatter', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/format/DateTimeFormatter.html' }
+  ]
+},
 );
 
