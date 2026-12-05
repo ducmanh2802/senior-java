@@ -8981,7 +8981,8 @@ Nguyên tắc: liveness kiểm tra "process còn sống"; readiness kiểm tra "
 **Kết quả đo được:** 5 lần deploy tiếp theo với lưu lượng tương đương ghi nhận 0 lỗi 502 (error rate < 0,01%), thời gian drain Pod cũ trung bình 18s và rollout hoàn tất trong 6 phút.
 
 ### Trả lời mẫu khi phỏng vấn
-Zero-downtime là phối hợp: rolling update kiểm soát tốc độ (thường maxUnavailable 0, surge vừa phải), startup/readiness đảm bảo Pod mới sẵn sàng, preStop + SIGTERM graceful + terminationGracePeriod đủ để Pod cũ rời êm và xử lý hết in-flight. Quy mô lớn em thêm PDB, minReadySeconds, progressDeadline, rollback/canary tự động và tương thích ngược. Em không tin cấu hình bằng cảm giác: load test liên tục trong deploy trên staging với ngưỡng error rate/latency làm gate.
+Zero-downtime deploy cần phối hợp 4 mỏ neo: (1) rolling update maxUnavailable=0, maxSurge vừa phải để luôn đủ capacity; (2) startup/readiness probe thật sự sẵn sàng (warm-up, DB pool, Kafka consumer) trước khi nhận traffic; (3) preStop sleep + graceful shutdown + terminationGracePeriodSeconds đủ lớn để Pod cũ drain in-flight request; (4) PDB + minReadySeconds bảo vệ capacity trong lúc rollout. Thiếu một trong bốn là rolling update vẫn gây lỗi 5xx hoặc lag. Tôi dùng load test liên tục trong staging làm gate, đo error rate per-version, rollback tự động khi vượt ngưỡng.
+
 > Senior tip: Coi deploy là thí nghiệm có kiểm soát: đo error rate per-version, rollback tự động khi vượt ngưỡng, rehearsal runbook. Nhiều thất bại "zero-downtime" đến từ DB migration hoặc dependency chậm, không chỉ từ YAML — guardrail phải bao cả tầng dữ liệu.`,
     follow: [
       'Làm sao thiết kế deploy khi request có thể chạy tới 2-5 phút (long-running) mà vẫn không bị cắt?',
@@ -14317,6 +14318,9 @@ Xử lý: (1) Relabel drop {{pod}}, {{instance}}, {{job}}. (2) Recording rule {{
 
 Kết quả: Series 800k -> 45k, RAM Prometheus 28GB -> 4GB, OOM = 0. Alert GC pause thay bằng alert {{payment_success_rate < 99.9%}}. Profiling dùng JFR streaming, không cần async-profiler metric.
 
+### Trả lời mẫu khi phỏng vấn
+Tôi kiểm soát cardinality JVM metrics bằng 4 lớp. Lớp 1: Prometheus relabel_configs drop ngay lúc scrape các label cao cardinality không cần ({{pod}}, {{instance}}, {{job}}), chỉ giữ {{namespace}}, {{service}}, {{container}} để query dashboard. Lớp 2: recording rules pre-aggregate GC pause, heap, thread thành metric {{job:*}} chỉ 3 label, raw metric giữ 2 giờ, recording rule giữ 30 ngày, query p99 từ 10s xuống 1s. Lớp 3: business SLI metric ({{payment_success_rate}}, {{order_p99_latency}}) thay vì chỉ metric hạ tầng — cardinality thấp (chỉ {{service}}, {{outcome}}, {{channel}}), gắn trực tiếp SLO và alert tác động business. Lớp 4: JFR event streaming (JDK 14+) đẩy CPU sample, allocation, lock real-time qua OTLP -> Tempo, cardinality 0 (không phải metric), thay profiling metrics. Kết quả thực tế: series Prometheus 500k -> 50k, RAM 28GB -> 4GB, OOM = 0, alert GC pause thay bằng alert {{payment_success_rate < 99.9%}}. Trade-off: recording rule mất độ chi tiết thô, nên giữ raw metric ngắn hạn để debug khi cần.
+
 > Senior tip: Cardinality = tiền. Mỗi label thêm = nhân series. Luôn hỏi: "Label này dùng cho query/alert gì? Có pre-aggregate được không?" Recording rule là "view vật hóa" của Prometheus -- đầu tư một lần, tiết kiệm query suốt đời. JFR event streaming là future: profiling không qua metric, không cardinality, full context.`,
     follow: [
       'Recording rule {{job:jvm_gc_pause_seconds:rate5m}} viết PromQL như thế nào để drop label pod?',
@@ -14536,6 +14540,9 @@ Triệu chứng: Payment service Spring Boot 3.2 startup 65s (p95), HPA scale-up
 Xử lý: (1) CI tạo CDS archive ({{-XX:ArchiveClassesAtExit}}) profile {{cds}} (tắt web/Kafka). (2) Bật {{spring.aot.enabled=true}} (Spring Boot 3.3) tạo AOT cache. (3) Docker multi-stage copy archive/cache. (4) Test agent New Relic staging 1 tuần.
 
 Kết quả: Startup p95 65s -> 8s (class loading 18s->2s, bean creation 25s->4s). HPA scale-up 3p -> 45s. Flash sale 12:00 đạt SLA. Agent New Relic compatible sau upgrade 1.32.0.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi giảm Spring Boot startup từ 60s xuống 8s bằng CDS + AOT cache. Bước 1 (CI): chạy app dưới profile {{cds}} (tắt web server, Kafka, scheduler) tới lúc ContextRefreshedEvent, rồi dùng {{-XX:ArchiveClassesAtExit=app-cds.jsa}} để dump CDS archive chứa class metadata đã verify. Bước 2: bật {{spring.aot.enabled=true}} (Spring Boot 3.3) sinh Spring AOT generated code và, trên JDK 24 (JEP 483), AOT cache binary. Bước 3 (image): Docker multi-stage copy {{app-cds.jsa}} và {{aot-cache/}} vào stage runtime (chỉ JRE), ENTRYPOINT dùng {{-XX:SharedArchiveFile=app-cds.jsa -XX:AOTCache=aot-cache}}. CDS archive bỏ qua bước verify class, AOT cache bỏ qua phần lớn JIT warm-up và bootstrap bean, nên Pod mới sẵn sàng trong 8s thay vì 60s — cực kỳ quan trọng khi HPA scale-up trong flash sale. Trade-off: image toát thêm ~80MB, CI lâu hơn 2–3 phút do dump archive, Java agent (New Relic, Datadog) có thể conflict AOT cache nên phải test staging 1 tuần trước prod. Lưu ý: archive gắn classpath hash và JDK version, phải tái tạo mỗi build khi dependency thay đổi, và phải dùng đúng jar runtime.
 
 > Senior tip: CDS archive = "class loading snapshot". Phải tạo từ **chính xác jar runtime** và **chính xác JDK runtime**. CI/CD pipeline nên có step {{verify-cds}}: {{java -XX:SharedArchiveFile=app-cds.jsa -version}} -- nếu output có {{sharing}} hoặc không warning là OK. AOT cache (JEP 483) còn mới, test kỹ với Java agent trước khi prod.`,
     follow: [
@@ -14770,6 +14777,9 @@ Triệu chứng: Payment service Temurin JRE 250MB, Trivy report 65 CVE (12 HIGH
 Xử lý: (1) Chuyển {{gcr.io/distroless/java21-debian12@sha256:...}} (digest pin). (2) CI thêm Syft SBOM, Trivy scan fail CRITICAL/HIGH. (3) Cosign keyless sign. (4) Test Distroless :debug cho on-call debug.
 
 Kết quả: Image 250MB -> 195MB, CVE 65 -> 3 (0 HIGH), pull time 45s -> 12s. Auditor pass SBOM + cosign provenance. On-call debug dùng {{kubectl debug --image=gcr.io/distroless/java21-debian12:debug}}.
+
+### Trả lời mẫu khi phỏng vấn
+Mặc định tôi chọn Distroless Java21 Debian12 (~200MB): CVE thấp (5–20 vs 50–100 của Temurin JRE đầy đủ), glibc tương thích tốt với native lib, không có shell nên bề mặt tấn công nhỏ, và tag {{:debug}} có busybox cho khi on-call cần {{kubectl debug}}. Khi cần size tối thiểu (serverless, AWS Lambda, edge) hoặc compliance zero-CVE, tôi dùng jlink custom runtime (~100–150MB) chứa chỉ module app cần — nhưng bắt buộc chạy smoke test HTTPS ({{jdk.crypto.ec}}), DB ({{java.sql}}), font PDF, locale trước khi promote, vì {{jdeps}} phân tích tĩnh có thể miss module nạp động qua reflection/ServiceLoader. Alpine tránh trừ khi test kỹ musl (DNS, native lib khác glibc). Supply chain: pull base image theo digest (không tag), Syft xuất SBOM CycloneDX kèm artifact, Trivy scan CI fail trên CRITICAL/HIGH có bản vá, cosign keyless sign qua GitHub OIDC và admission policy verify provenance. Quy tắc: Distroless là default cho 80% case; jlink chỉ khi size < 150MB là yêu cầu cứng VÀ team có smoke test pipeline tự động; đo trước bằng {{docker image ls}}, {{trivy image}}, pull time trên node cold mới quyết định.
 
 > Senior tip: Đừng optimize base image trước khi có data. Measure: {{docker image ls}}, {{trivy image}}, {{syft image}}, pull time trên node cold. Distroless win 80% case. jlink chỉ win khi size < 150MB là hard requirement VÀ team có smoke test pipeline. Alpine là technical debt cho Java — chỉ dùng khi legacy app buộc phải chạy trên Alpine-based infra.`,
     follow: [
@@ -15068,8 +15078,8 @@ Spring: {{server.shutdown=graceful}}, {{spring.lifecycle.timeout-per-shutdown-ph
 **Cách xử lý:** Thêm {{preStop}} {{sleep 10}}, bật {{server.shutdown=graceful}} với timeout 30s, tăng {{terminationGracePeriodSeconds}} lên 60, đặt {{minReadySeconds: 15}} và PDB {{minAvailable: 80%}}; chạy load test liên tục trong deploy trên staging làm gate.
 **Kết quả đo được:** 5 lần deploy tiếp theo với lưu lượng tương đương ghi nhận 0 lỗi 502 (error rate < 0,01%), thời gian drain Pod cũ trung bình 18s và rollout hoàn tất trong 6 phút.
 
-### Trả lời phỏng vấn (lead)
-"Zero-downtime là phối hợp: rolling update kiểm soát tốc độ (thường maxUnavailable 0, surge vừa phải), startup/readiness đảm bảo Pod mới sẵn sàng, preStop + SIGTERM graceful + terminationGracePeriod đủ để Pod cũ rời êm và xử lý hết in-flight. Quy mô lớn tôi thêm PDB, minReadySeconds, progressDeadline, rollback/canary tự động và tương thích ngược schema. Tôi không tin cấu hình bằng cảm giác: load test liên tục trong deploy trên staging với ngưỡng error rate/latency làm gate."
+### Trả lời mẫu khi phỏng vấn
+"Zero-downtime là phối hợp của 4 mỏ neo: (1) rolling update kiểm soát tốc độ bằng maxUnavailable 0 (luôn đủ Pod sẵn sàng) và maxSurge vừa phải; (2) startup/readiness đảm bảo Pod mới chỉ nhận traffic sau khi warm-up xong và qua readiness probe thật sự; (3) preStop sleep vài giây + SIGTERM graceful + terminationGracePeriodSeconds đủ lớn để Pod cũ rời êm, xử lý hết request in-flight và commit Kafka offset trước khi bị SIGKILL; (4) quy mô lớn thêm PDB (giữ tối thiểu Pod available khi drain node), minReadySeconds, progressDeadlineSeconds và rollback/canary tự động khi error rate vượt ngưỡng. Hai phiên bản chạy song song trong rolling update nên schema DB phải backward-compatible (expand-contract: thêm cột nullable, chạy hai cột song song, backfill, rồi xóa cũ). Tôi không tin cấu hình bằng cảm giác: luôn chạy load test liên tục trong deploy trên staging với ngưỡng error rate và latency p99 làm gate, đo deployment time và xác nhận 0 lỗi 5xx trong 20 deploy liên tiếp. Trade-off là deploy chậm hơn một chút và tốn thêm Pod trong lúc rollout, nhưng đó là giá của không rơi request ở service thanh toán."
 
 > Senior tip: Coi deploy là thí nghiệm có kiểm soát: đo error rate per-version, rollback tự động khi vượt ngưỡng, rehearsal runbook. Nhiều thất bại "zero-downtime" đến từ DB migration hoặc dependency chậm, không chỉ từ YAML — guardrail phải bao cả tầng dữ liệu.
 `,
@@ -15226,8 +15236,8 @@ Với expand-contract, rollback image về version cũ không phá schema vì ve
 **Sau incident:** migration được viết lại theo expand-contract: thêm cột {{status}} cho phép null, deploy code đọc/ghi cả hai cột, backfill dữ liệu, rồi mới thêm NOT NULL và xóa cột cũ. Lần sau deploy {{order-api:1.4.3}} diễn ra suôn sẻ.
 **Kết quả:** MTTR là 3 phút, dưới mục tiêu 5 phút; không dữ liệu bị mất vì không xóa cột ngay lập tức.
 
-### Trả lời phỏng vấn (lead)
-"Rollback ứng dụng là quay lại image tag/digest trước bằng kubectl rollout undo, helm rollback hoặc ArgoCD sync revision trước, thường trong vài phút (MTTR < 5 phút). Rollback CSDL không thể undo migration đã chạy, nên tôi dùng expand-contract: thêm cột nullable, chạy hai cột song song, backfill, rồi mới NOT NULL/xóa cũ — như vậy code cũ và mới cùng chạy, rollback image không phá schema. Nếu dữ liệu đã hỏng theo schema mới, tôi fix-forward thay vì rollback code. Feature flag tắt tính năng nhanh hơn rollback image; canary/blue-green giảm blast radius. Tôi luôn giữ image tag trước, đo thời gian rollback và luyện rollback trong staging."
+### Trả lời mẫu khi phỏng vấn
+Rollback ứng dụng là quay lại image tag/digest trước đó bằng {{kubectl rollout undo}}, {{helm rollback}} hoặc ArgoCD sync về revision trước, thường hoàn thành trong vài phút (MTTR mục tiêu < 5 phút). Rollback CSDL **không thể** đơn giản "undo" migration đã chạy vì dữ liệu đã ghi, cột đã thay đổi → tôi thiết kế expand-contract: thêm cột mới cho phép NULL, deploy code đọc/ghi cả hai cột, backfill dữ liệu, rồi mới thêm NOT NULL và xóa cột cũ — như vậy code cũ và mới cùng chạy, rollback image không phá schema. Nếu dữ liệu đã hỏng theo schema mới, tôi fix-forward (commit sửa lỗi mới, deploy ngay) thay vì rollback code. Feature flag tắt tính năng gây lỗi nhanh hơn rollback image (không cần build lại), và canary/blue-green giảm blast radius. Tôi luôn giữ image tag trước đó, đo thời gian rollback, và luyện rollback trong staging trước mỗi lần deploy production. Ví dụ gần đây: order-api deploy 1.4.2 làm p99 nhảy từ 200ms lên 2 giây, {{kubectl rollout undo}} quay về 1.4.1 trong 3 phút, p99 về 200ms, error rate dưới 0,1%. Trade-off là rollback image chỉ an toàn khi schema backward-compatible; nếu không, phải fix-forward.
 
 > Senior tip: Luôn giữ image tag trước đó và test rollback trong staging trước khi deploy production; nếu rollback cũng bị lỗi, incident sẽ kéo dài gấp bội.
 `,
@@ -16934,39 +16944,52 @@ Tôi dùng multi-stage build: stage build với JDK và Maven, stage runtime v�
   id: 'devops-191',
   topic: 'devops',
   level: 'senior',
-  q: 'JVM chạy trong container: vì sao cần cấu hình MaxRAMPercentage? Làm sao tránh OOMKilled?',
-  a: `**Tóm tắt:** JVM mặc định đọc RAM host thay vì container limit, dẫn đến heap quá lớn và bị container kill (exit 137). Dùng -XX:MaxRAMPercentage để giới hạn heap theo limit container.
+  q: 'JVM ch\u1ea1y trong container: vi\u1ebf sao c\u1ea7n c\u1ea5u h\u00ecnh MaxRAMPercentage? L\u00e0m sao tr\u00e1nh OOMKilled?',
+  a: `**Tóm tắt:** JVM mặc định đọc RAM của máy chủ (host) qua /proc/meminfo thay vì giới hạn cgroup của container, nên heap mặc định bằng 1/4 RAM host (ví dụ 16 GB trên máy chủ 64 GB) trong khi container chỉ được 2 GB. Khi heap + non-heap vượt memory.max, kernel Linux thực thi cgroup và OOM killer giết process ngay (exit code 137), không ném OutOfMemoryError nào. Cách sửa: bật {{-XX:+UseContainerSupport}} (mặc định từ JDK 10), đặt {{-XX:MaxRAMPercentage=70-75}} để heap lấy 70–75% giới hạn container, chừa 25–30% cho metaspace, thread stack, code cache, buffer trực tiếp, và theo dõi RSS (working set) chứ không chỉ heap.
 
-### Cơ chế
-Trước Java 8u191, JVM không nhận biết cgroup. Java 8u191+ và Java 17+ tự đọc cgroup limit. MaxRAMPercentage (mặc định 25%) đặt heap tối đa = % RAM container.
+### Tại sao cần MaxRAMPercentage (cơ chế từng bước)
+**Bước 1: JVM đọc giới hạn bộ nhớ của container.** Từ JDK 10, JVM kiểm tra cgroup: v1 đọc {{/sys/fs/cgroup/memory/memory.limit_in_bytes}}, v2 đọc {{/sys/fs/cgroup/memory.max}}. Nếu file không tồn tại hoặc giá trị unlimited, JVM quay lại đọc RAM host → heap tính toán sai.
+**Bước 2: Tính heap mặc định.** Heap = MaxRAMPercentage × giới hạn container (mặc định 25%). Ví dụ giới hạn 2 GiB → heap 512 MiB, quá nhỏ, lãng phí tài nguyên.
+**Bước 3: Tính non-heap (bộ nhớ không phải heap).** Bao gồm metaspace (~100–300 MB cho ứng dụng lớn), thread stack ({{-Xss}} mặc định 1 MB × số thread; 200–400 thread = 200–400 MB), code cache (~240 MB), buffer trực tiếp Netty/NIO (~100–500 MB), cấu trúc GC (~1–5% heap). Tổng non-heap thường khoảng 500 MB–1 GB.
+**Bước 4: Kiểm tra RSS.** RSS = heap + non-heap. Nếu RSS vượt memory.max, kernel bắn process (exit 137), không có OutOfMemoryError, không có heap dump.
+**Tại sao quan trọng:** Nếu chỉ đặt heap bằng 100% giới hạn, phần non-heap sẽ đẩy RSS vượt giới hạn chắc chắn → OOMKilled. Nên đặt heap 70–75%, chừa 25–30% cho non-heap.
 
-### Cấu hình
-~~~bash
-java -XX:MaxRAMPercentage=75.0 -jar app.jar
-~~~
-Với container limit 2Gi, heap ~1.5Gi.
+### Cấu hình khuyến nghị
+| Cấu hình | Giá trị | Lý do |
+|---|---|---|
+| {{-XX:+UseContainerSupport}} | bật | JVM đọc giới hạn cgroup thay vì RAM host |
+| {{-XX:MaxRAMPercentage}} | 70–75% | Heap vừa đủ, chừa 25–30% cho non-heap |
+| {{-XX:InitialRAMPercentage}} | 50% | Tránh resize heap khi khởi động gây GC storm |
+| {{-XX:+ExitOnOutOfMemoryError}} | bật | JVM thoát nhanh khi OOM, kubelet restart sớm hơn chờ OOMKilled |
+| {{-XX:ActiveProcessorCount}} | bằng CPU limit | Ép JVM dùng đúng số CPU, tránh chọn SerialGC khi limit = 1 |
+| {{-Xss}} | 512k sau load test | Giảm bộ nhớ stack của từng thread |
 
-### Vì sao không đặt 100%
-Cần RAM cho metaspace, thread stack, native, GC overhead. 70-75% là an toàn.
-
-### Pitfall
-- Nếu đặt -Xmx cố định lớn hơn limit → OOMKilled.
-- JVM ergonomics có thể chọn GC không phù hợp container; cân nhắc -XX:+UseContainerSupport (mặc định bật).
-- Monitor RSS vs heap; RSS = heap + native + off-heap.
+Lưu ý: không đặt {{-Xmx}} cứng vì không co giãn khi giới hạn thay đổi (ví dụ scale vertical).
 
 ### Ví dụ đời thực
-Service limit 2Gi, heap default 25% = 512MB, CPU underutilized. Set 75% → heap 1.5Gi, throughput tăng 3x, không OOM.
+**Triệu chứng:** Payment service trên Kubernetes, giới hạn bộ nhớ 2 GiB. Grafana cho heap used 60% (1,2 GB), nhưng pod restart liên tục với exit code 137, không có OutOfMemoryError, không có heap dump.
+**Điều tra:** {{kubectl describe pod}} cho Last State Terminated, Reason OOMKilled, Exit Code 137. Metric {{container_memory_working_set_bytes}} sát 2 GiB trước khi chết. {{jcmd <pid> VM.native_memory summary}} cho thấy Thread ~350 MB, Metaspace ~200 MB, Code Cache ~180 MB, Buffer trực tiếp ~150 MB → tổng non-heap khoảng 880 MB. HikariCP pool 50 và Tomcat maxThreads 200 → khoảng 250 thread × 1 MB stack = 250 MB.
+**Nguyên nhân gốc:** {{-XX:MaxRAMPercentage=80}} → heap 1,6 GiB + non-heap ~880 MB = RSS khoảng 2,48 GiB > giới hạn 2 GiB. Kernel SIGKILL process.
+**Cách xử lý:** (1) Giảm {{-XX:MaxRAMPercentage=70}} (heap 1,4 GiB). (2) Giảm Tomcat {{maxThreads=150}} và HikariCP {{maximumPoolSize=20}}. (3) {{-Xss512k}} sau khi load test. (4) Bật {{-XX:+ExitOnOutOfMemoryError}}, alert khi working set > 85% giới hạn.
+**Kết quả:** OOMKilled = 0 trong 30 ngày. Working set ổn định 1,55 GiB (77% giới hạn). Throughput không giảm.
+
+### Pitfall production hay gặp
+1. **Không đặt memory.limit cho container:** JVM thấy unlimited → dùng RAM host → heap quá lớn → OOMKilled ngay.
+2. **Dùng {{-Xmx}} cứng:** không co giãn khi giới hạn thay đổi, sai khi scale vertical.
+3. **JDK cũ trên cgroup v2:** JDK 8 dưới 8u372 hoặc JDK 11 dưới 11.0.16 không đọc được cgroup v2 → quay lại RAM host.
+4. **CPU limit = 1 core:** JVM thấy 1 CPU → chọn SerialGC, common pool 1 thread → throughput sụt giảm.
+5. **Chỉ theo dõi heap dashboard, quên RSS:** non-heap tăng lặng lẽ làm vượt giới hạn.
 
 ### Trả lời mẫu khi phỏng vấn
-Trong container, JVM cần biết limit qua cgroup. Tôi đặt MaxRAMPercentage 75 để heap vừa đủ, còn lại cho native/metastack. Tôi monitor RSS và heap, alert khi RSS gần limit.
+JVM trong container không tự biết giới hạn cgroup nếu không bật {{-XX:+UseContainerSupport}} (mặc định từ JDK 10). Mặc định heap chỉ bằng 25% giới hạn — quá ít, lãng phí. Tôi đặt MaxRAMPercentage 70–75% để heap vừa đủ, chừa 25–30% cho metaspace, thread stack, buffer trực tiếp, code cache. Không đặt {{-Xmx}} cứng vì không co giãn khi giới hạn thay đổi. Quan trọng: phải theo dõi RSS (working set) chứ không chỉ heap, vì heap 75% cộng non-heap có thể vượt giới hạn. Trường hợp gần đây: giới hạn 2 GiB, MaxRAMPercentage 80% → heap 1,6 GiB + non-heap 880 MB = RSS 2,48 GiB > giới hạn → OOMKilled. Giảm MaxRAMPercentage xuống 70%, cắt thread pool → RSS 1,55 GiB, 0 OOMKilled trong 30 ngày.
 
-> Senior tip: RSS = heap + native; alert khi RSS > 85% limit để tránh OOMKilled.
-`,
+> Senior tip: RSS = heap + native; alert khi RSS > 85% giới hạn. Không chỉ set MaxRAMPercentage xong — phải đo non-heap bằng NMT ({{jcmd PID VM.native_memory summary}}), cắt thread pool (Tomcat maxThreads, Hikari maximumPoolSize), set {{-Xss512k}} sau load test. Trên JDK 21, virtual thread giúp giảm bộ nhớ stack nhưng vẫn cần giới hạn carrier thread.`,
   follow: [
-    'Làm sao monitor RSS vs heap trong Grafana?',
-    'Khi nào dùng -Xmx thay vì MaxRAMPercentage?'
+    'L\u00e0m sao monitor RSS vs heap trong Grafana?',
+    'Khi n\u00e0o d\u00f9ng -Xmx thay v\u1ecb MaxRAMPercentage?',
+    'JDK 21 virtual thread \u1ea3nh h\u01b0\u1ed9ng th\u1ebf n\u00e0o \u0111\u1ebfn thread stack memory v\u00e0 MaxRAMPercentage?'
   ],
-  tags: ['JVM', 'Container', 'MaxRAMPercentage', 'OOMKilled']
+  tags: ['JVM', 'Container', 'MaxRAMPercentage', 'OOMKilled', 'cgroup v2'],
 },
 {
   id: 'devops-192',
@@ -17582,6 +17605,8 @@ Cách xử lý: Thêm step cache Maven/Gradle ở pipeline CI, chỉ build modul
 ### Ví dụ đời thực (tiêu chí đo)
 KPI chính: build time từ 25p → dưới 10p; registry pull 150 MB → 5 MB; test feedback loop từ 30p → dưới 5p. KPI phụ: cache hit ratio Maven/Gradle, test pass rate song song. Đo bằng Docker history, Prometheus CI metrics, và báo cáo sprint sự cố.
 
+### Trả lời mẫu khi phỏng vấn
+Tôi bắt đầu bằng đo: tỉ lệ cache hit và thời gian từng job. Cache cục bộ trên runner ephemeral cho tỉ lệ hit rất thấp vì runner mới liên tục, nên tôi chuyển sang remote build cache dùng chung (Gradle build cache node trên S3, hoặc Maven build cache qua Develocity) cho các task vô side-effect là compile và test; deploy không cache. Test integration chậm và flaky thì tôi chia shard theo thời gian chạy lịch sử, mỗi shard một job song song và một Testcontainers DB riêng để không giẫm dữ liệu. Test chập chờn tôi đưa vào quarantine: vẫn chạy, vẫn log, nhưng không chặn merge, kèm owner và ngày hết hạn để không thành nợ vô hạn. Đo chất lượng bằng tỉ lệ flaky hằng tuần, mục tiêu về 0 chứ không phải retry đến xanh. Thực tế sau khi áp dụng, cache hit từ 38% lên 86%, thời gian từ 18 phút xuống 7 phút, và tỉ lệ flaky giảm từ 12% xuống 1% sau sáu tuần. Trade-off là phải vận hành cache node và kỷ luật quarantine, nhưng đổi lại CI nhanh mà tín hiệu merge vẫn sạch.
 > Senior tip: Đo bằng {{docker history}} trước và sau; nếu layer root jar đổi thì mọi thứ đổi. Cấu hình {{mvnw dependency:go-offline}} là bước đầu tiên bắt buộc. Kết hợp {{git diff}} để phát hiện module thay đổi hoặc các tool như {{Turborepo}}/{{Nx}} cho monorepo JavaScript/TypeScript; còn phần Java dùng {{-pl}} và {{Maven profile}} động.
 `,
 
@@ -17642,6 +17667,8 @@ ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]
 
 ### Trả lời miệng 1 phút
 Để image Java production an toàn và nhỏ, tôi dùng multi-stage build: stage build có JDK (eclipse-temurin:21-jdk) để compile, stage runtime chỉ có JRE (eclipse-temurin:21-jre) hoặc distroless, và chạy dưới user non-root có UID số. Tôi cũng bật CVE scan tự động qua Trivy tại mỗi build pipeline, chặn CRITICAL trước khi push registry. Kết quả: image size từ 150 MB (fat jar + JRE + tools) xuống dưới 50 MB, bề mặt tấn công giảm mạnh. Với distroless, debug cần dùng {{kubectl debug}} ephemeral container hoặc thêm tạm thời một container phụ có shell; trade-off là tăng độ phức tạp khi debug nhưng an toàn hơn nhiều.
+### Trả lời mẫu khi phỏng vấn
+Để image Java production an toàn và nhỏ, tôi dùng multi-stage build: stage build có JDK (eclipse-temurin:21-jdk) để compile, stage runtime chỉ có JRE (eclipse-temurin:21-jre) hoặc distroless, và chạy dưới user non-root có UID số. Tôi cũng bật CVE scan tự động qua Trivy tại mỗi build pipeline, chặn CRITICAL trước khi push registry. Kết quả: image size từ 150 MB (fat jar + JRE + tools) xuống dưới 50 MB, bề mặt tấn công giảm mạnh. Với distroless, debug cần dùng {{kubectl debug}} ephemeral container hoặc thêm tạm thời một container phụ có shell; trade-off là tăng độ phức tạp khi debug nhưng an toàn hơn nhiều. Nếu team chưa sẵn sàng distroless, hãy bắt đầu từ JRE-minimal image và non-root user; kết hợp CVE scan trong pipeline là bước bắt buộc đầu tiên. Ngoài ra tôi pin base image theo digest và xuất SBOM để biết chính xác image nào chứa library bị CVE mới.
 > Senior tip: Nếu team chưa sẵn sàng distroless, hãy bắt đầu từ JRE-minimal image và non-root user; kết hợp CVE scan trong pipeline là bước bắt buộc đầu tiên.
 `,
 
@@ -17702,8 +17729,8 @@ sum(rate(http_requests_total[1m]))
 - "Set alert 99% availability": 99% là chỉ tiêu SLA với khách hàng, không phải ngưỡng cảnh báo vận hành; thường dùng SLO chặt hơn SLA (ví dụ 99.9%) để phát hiện sớm.
 - "Không có alert tốt hơn là theo dõi thủ công": monitoring tốt nhưng thiếu alert sẽ làm team phản ứng chậm khi sự cố xảy ra.
 
-### Trả lời miệng 1 phút
-4 golden signals SRE: latency (p99 latency), traffic (request/sec), errors (error rate 5xx), saturation (CPU/memory %). Viết alert không gây fatigue: phân tách service mới (cooldown 15–30 phút, ngưỡng nhẹ) và service đã ổn định (ngưỡng chặt, alert tức). Căn cứ vào SLO/SLI thay vì ngưỡng tuyệt đối, và luôn có owner và reason cho mỗi alert. Kết quả: team vận hành nhận alert có ý nghĩa, MTTR cải thiện từ 2h xuống 30 phút do không bị fatigue.
+### Trả lời mẫu khi phỏng vấn
+4 golden signals SRE: latency (p99 latency), traffic (request/sec), errors (error rate 5xx), saturation (CPU/memory %). Viết alert không gây fatigue: phân tách service mới (cooldown 15–30 phút, ngưỡng nhẹ) và service đã ổn định (ngưỡng chặt, alert tức). Căn cứ vào SLO/SLI thay vì ngưỡng tuyệt đối, và luôn có owner và reason cho mỗi alert. Chỉ page theo triệu chứng người dùng qua burn rate; saturation, CPU, lag là ticket hoặc dashboard. Kết quả: team vận hành nhận alert có ý nghĩa, MTTR cải thiện từ 2h xuống 30 phút do không bị fatigue. Một sự cố DB chậm chỉ nên tạo một trang (gateway error burn rate), ba alert kia thành ticket/dashboard. Trade-off là phải chọn đúng điểm đo và cấu hình inhibition cẩn thận, nhưng đổi lại hết mệt mỏi mà không bỏ sót.
 > Senior tip: Định nghĩa SLO cho service của bạn (ví dụ: p95 latency < 200ms trong 30 ngày), rồi đặt alert khi SLI vượt ngưỡng. Dùng cơ chế silence (tạm tắt alert) cho phép team bỏ qua alert khi biết đang deploy, và luôn có runbook kèm các bước để triage alert nhanh nhất.
 `,
 
@@ -17820,7 +17847,7 @@ spec:
 - **Cách xử lý:** Thêm startupProbe (300s window), bật {{server.shutdown=graceful}} + {{spring.lifecycle.timeout-per-shutdown-phase=60s}}, preStop sleep 15s, maxSurge=2 maxUnavailable=0, PDB minAvailable=5, terminationGracePeriodSeconds=90.
 - **Kết quả đo được:** Sau áp dụng, 20 lần deploy liên tiếp: **0 request 5xx do rolling update**, Kafka lag tối đa 200 message (chỉ do rebalance bình thường), deploy time 6 replica mất ~4 phút (chậm hơn 30% do maxUnavailable=0 nhưng an toàn), MTTR sự cố deploy = 0.
 
-### Trả lời phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 Em thiết kế zero-downtime rolling update bằng 4 mỏ neo: startupProbe cho Flyway migrate (300s window, liveness/readiness không chạy trong lúc này), readinessProbe kiểm tra thực tế (DB pool, Kafka consumer joined, cache warm) để gating traffic, preStop hook sleep 15s + {{server.shutdown=graceful}} timeout 60s để Pod cũ hoàn tất request trong-flight và commit Kafka offset trước khi chết, và Deployment maxSurge=2 maxUnavailable=0 kết hợp PDB minAvailable=5 để luôn giữ ≥83% capacity. Thiếu một trong bốn là rolling update vẫn gây lỗi: không có startupProbe → liveness kill Pod giữa chừng migrate; không graceful shutdown → request đứt; không preStop delay → traffic vẫn vào Pod đang tắt; không PDB/maxUnavailable=0 → capacity giảm dưới SLO. Em cũng đo lường: deployment time, error rate, Kafka lag, và confirm zero 5xx trong 20 deploy liên tiếp.
 
 > Senior tip: Rolling update zero-downtime không chỉ là cấu hình YAML — là **hợp đồng giữa app và platform**. App phải implement graceful shutdown (commit offset, flush buffer, đóng pool), platform phải cung cấp PDB, probe, grace period. Hãy test thực tế: {{kubectl rollout restart}} rồi đo error rate, lag, latency p99 trong lúc rolling. Nếu team không đo, config đẹp cũng vô nghĩa.
@@ -18029,8 +18056,8 @@ Argo Rollouts không có composite scoring built-in → dùng **Kayenta** (Netfl
 - **Cách xử lý:** Deploy AnalysisTemplate mới với 4 metric + sample-size-gate + multi-window burn-rate. Thêm Kayenta cho composite scoring. Cấu hình failureLimit=2, pause 5m manual approval trước promote 25%.
 - **Kết quả đo được:** Canary v2.3.1 (fix fraud-check async): 5% step pass (score 0.92, sample 1200, burn_rate_5m=1.2×, burn_rate_1h=0.8×). Promote 25% → pass. Promote 100% hoàn tất 40 phút, **0 rollback sai, 0 regression bỏ sót**. Lead time deploy giảm từ 2h (manual) xuống 45 phút (auto với gate).
 
-### Trả lời phỏng vấn (góc Lead)
-Em thiết kế canary auto-rollback dựa trên **SLO burn-rate multi-window** thay vì ngưỡng error rate cứng: tính burn rate trên 4 cửa sổ (1m, 5m, 15m, 1h) với ngưỡng Google SRE workbook (5m > 6×, 1h > 14.4×). Kết hợp 3 SLI: availability (5xx), latency p99, và **business success rate** (payment success) — metric nào vi phạm SLO cũng tiêu hao error budget. Thêm **statistical significance gate** (minimum 1000 requests / 5m window) để tránh flapping ở low traffic. Dùng **composite scoring** (weighted: burn-rate 50%, business success 20%, latency 20%, resource 10%) thay vì pass/fail nhị phân, deploy qua Argo Rollouts AnalysisTemplate + failureLimit: 2 + manual approval gate cho production. Kết quả: canary v2.3.1 pass 5%→25%→50%→100% trong 40 phút, 0 rollback sai, 0 regression bỏ sót, lead time giảm 75% so với manual.
+### Trả lời mẫu khi phỏng vấn
+Em thiết kế canary auto-rollback dựa trên **SLO burn-rate multi-window** thay vì ngưỡng error rate cứng: tính burn rate trên 4 cửa sổ (1m, 5m, 15m, 1h) với ngưỡng Google SRE workbook (5m > 6×, 1h > 14.4×). Kết hợp 3 SLI: availability (5xx), latency p99, và **business success rate** (payment success) — metric nào vi phạm SLO cũng tiêu hao error budget. Thêm **statistical significance gate** (minimum 1000 requests / 5m window) để tránh flapping ở low traffic. Dùng **composite scoring** (weighted: burn-rate 50%, business success 20%, latency 20%, resource 10%) thay vì pass/fail nhị phân, deploy qua Argo Rollouts AnalysisTemplate + failureLimit: 2 + manual approval gate cho production. Kết quả: canary v2.3.1 pass 5%→25%→50%→100% trong 40 phút, 0 rollback sai, 0 regression bỏ sót, lead time giảm 75% so với manual. Ví dụ thực tế: canary cũ chỉ theo error rate > 1% đã bỏ sót regression p99 (420ms so với SLO 300ms) và success rate 99.87% < 99.95%, chỉ phát hiện khi promote 25% ảnh hưởng khoảng 15.000 giao dịch. Sau khi áp dụng SLO burn-rate + business metric, regression bị bắt ngay bước 5% và auto abort.
 
 > Senior tip: Canary auto-rollback chỉ an toàn khi **SLI/SLO đã được định nghĩa và đo được**. Nếu team chưa có SLO, hãy bắt đầu bằng: (1) định nghĩa SLO cho service quan trọng, (2) instrument SLI (success rate, latency histogram, business metric), (3) dashboard error budget burn-rate. Không có SLO thì không có burn-rate, không có burn-rate thì canary chỉ đoán mò. Hãy yêu cầu product/owner đồng ý SLO trước khi xây canary automation.
 
@@ -18388,8 +18415,8 @@ scrape_configs:
 - **Cách xử lý:** Triển khai ESO + AWS Secrets Manager (IRSA). Tạo ClusterSecretStore, 120 ExternalSecret (tự động gen từ script). Cài reloader. Thêm Logback masking encoder. Viết sanitize-heapdump.sh. Cấu hình Prometheus relabel drop. Bật CloudTrail Data Event cho Secrets Manager. Chạy rotation Lambda 30 ngày.
 - **Kết quả đo được:** Sau 2 tuần: **0 secret trong Git** (trừ sealed secret cho non-prod), **rotation tự động 100%** (30 service × 4 env, 0 manual), **0 incident do secret rotation**, **log/heap dump/metrics clean** (pen test xác nhận), **audit trail đầy đủ** (CloudTrail query < 1 giây trả ai truy cập secret nào lúc nào). Thời gian on-board secret mới: từ 30 phút → 5 phút (tạo AWS Secret + ExternalSecret apply).
 
-### Trả lời phỏng vấn
-Em thiết kế zero-secret-in-Git bằng External Secrets Operator kết hợp AWS Secrets Manager (hoặc Vault): ClusterSecretStore dùng IRSA authenticate, ExternalSecret per namespace mapping secret từ store vào K8s Secret, refreshInterval 1h + EventBridge webhook trigger ngay khi rotation. ConfigMap plaintext cho non-secret config, reload bằng reloader/watch checksum annotation rolling restart. Secret rotation: AWS SM rotation Lambda → ESO sync → reloader trigger rolling restart (maxSurge/PDB zero-downtime). Non-secret config reload không restart qua Spring Cloud Config @RefreshScope. Leak prevention: Logback masking encoder (pattern password/token/key), heap dump sanitize script (MAT filter), Prometheus relabel drop label/value nhạy cảm, audit trail qua CloudTrail (AWS) hoặc Vault audit device. Kết quả 30 service 4 env: 0 secret trong Git, rotation tự động 100%, 0 downtime, audit query < 1s.
+### Trả lời mẫu khi phỏng vấn
+Em thiết kế zero-secret-in-Git bằng External Secrets Operator kết hợp AWS Secrets Manager (hoặc Vault): ClusterSecretStore dùng IRSA authenticate, ExternalSecret per namespace mapping secret từ store vào K8s Secret, refreshInterval 1h + EventBridge webhook trigger ngay khi rotation. ConfigMap plaintext cho non-secret config, reload bằng reloader/watch checksum annotation rolling restart. Secret rotation: AWS SM rotation Lambda → ESO sync → reloader trigger rolling restart (maxSurge/PDB zero-downtime). Non-secret config reload không restart qua Spring Cloud Config @RefreshScope. Leak prevention: Logback masking encoder (pattern password/token/key), heap dump sanitize script (MAT filter), Prometheus relabel drop label/value nhạy cảm, audit trail qua CloudTrail (AWS) hoặc Vault audit device. Kết quả 30 service 4 env: 0 secret trong Git, rotation tự động 100%, 0 downtime, audit query < 1s. Ví dụ thực tế: audit phát hiện 3 secret production trong Git history (commit 6 tháng trước); sau khi triển khai ESO + AWS Secrets Manager, 0 secret trong Git, rotation tự động 100%, 0 incident do secret rotation, thời gian on-board secret mới từ 30 phút xuống 5 phút. Trade-off là cần vận hành ESO và cấu hình IRSA least privilege, nhưng đổi lại bảo mật secret thật mà không mệt mỏi.
 
 > Senior tip: **Secret management không chỉ là "lưu ở đâu" — là toàn bộ vòng đời: tạo, phân phối, rotate, revoke, audit, prevent leak.** Hãy bắt đầu bằng threat model: ai là adversary (insider dev, compromised CI, vendor nhận heap dump, attacker truy cập Git)? Mỗi adversary cần một lớp phòng thủ: Git → sealed/eso, CI → OIDC token, vendor → sanitize heap dump, attacker → IRSA least privilege + audit trail. Đừng tin "bảo mật bằng obscurity" (mã hóa trong Git vẫn là secret trong Git — ai có key decrypt vẫn đọc được). External Secrets Operator + cloud provider secret store là chuẩn de facto hiện nay.
 
@@ -18551,6 +18578,8 @@ Cách xử lý: thêm {{WarmupHealthIndicator}} chạy 500 request dummy song so
 
 Kết quả đo được: deploy 10 lần liên tiếp, p99 ổn định 85-95ms, 0 spike, 0 lỗi 5xx. JIT warm-up hoàn tất **trước** Pod nhận traffic đầu tiên.
 
+### Trả lời mẫu khi phỏng vấn
+startupProbe chỉ là 'cửa ải' cho liveness/readiness, nó không gating traffic. Khi startup pass, readiness probe bắt đầu chạy — nếu readiness chỉ check HTTP 200 thì Pod ngay lập tức vào EndpointSlice và nhận traffic, dù JVM còn cold (class loading, JIT interpreter, pool lazy init). Tôi cấu hình: startupProbe check liveness endpoint (failureThreshold 30 cho 150s), readinessProbe check readiness endpoint kèm custom warmup indicator (chỉ UP khi JIT nung xong 500 request dummy), minReadySeconds 30s, preStop httpGet sleep 15s set REFUSING_TRAFFIC, graceful shutdown 30s, terminationGracePeriodSeconds 90s. Kết quả: rolling update 4 replica, maxSurge 1, p99 không vọt, 0 lỗi 5xx. Ví dụ gần đây: service thanh toán boot 90s, mỗi deploy trước đó p99 vọt từ 80ms lên 2.5s trong 5 phút đầu; sau khi thêm WarmupHealthIndicator và minReadySeconds, p99 ổn định 85-95ms, 0 spike trong 10 deploy liên tiếp.
 > Senior tip: Đừng tin "startup probe pass = sẵn sàng". Luôn đo p99 theo thời gian thực trong lúc rolling update trên staging (chạy k6 liên tục). Nếu p99 vọt trong 5-10 phút đầu là readiness probe đang báo xanh sớm. Custom warmup indicator chạy request dummy song song (parallel) nung JIT trong 10-20 giây thay vì chờ traffic thật nung vài phút.`,
     follow: [
       'Readiness probe nên check gì ngoài HTTP 200 để đảm bảo JIT warm-up đã xong?',
@@ -18752,6 +18781,8 @@ Cách xử lý: AnalysisTemplate thêm {{min-sample-count ≥ 10000}}. Step 5% p
 
 Kết quả đo được: Canary 5% pass 20m (sample 14k request), 25% pass 30m (sample 54k request), 100% pass. 0 rollback tự động. p99 ổn định 90-110ms suốt quá trình.
 
+### Trả lời mẫu khi phỏng vấn
+Canary 5% pass mà 25% fail là vấn đề statistical significance: 5 RPS * 10 phút = 3000 request, p99 là request #30 — noise cold start/GC chiếm 100% tín hiệu. Tăng 25% = 25 RPS, 15000 request, p99 = request #150, nhiễu chỉ 0.3%. Nguyên nhân fail thực: (1) DB pool contention (canary + baseline chung user), (2) noisy neighbor (canary Pod lên node batch), (3) JIT cold start. Tôi thiết kế analysisTemplate: error rate < 0.1%, p99 < 200ms, min sample count 10k request, error budget burn rate < 2x. Step duration: 5% pause 20 phút, 25% pause 30 phút. Canary Pod có topology spread zone/node riêng, resource limit riêng, DB user riêng. Rollback tự động qua failureLimit: 3 trên metric. Kết quả: canary 5% pass thực sự, 25% pass, 100% an toàn. Ví dụ thực tế: team payment canary 5% → 25% → 100% bằng Argo Rollouts; step 5% chạy 10 phút pass, step 25% fail tại phút thứ 8 (p99 250ms). Sau khi thêm min sample count và pause dài, canary 5% pass 20 phút (sample 14k request), 25% pass 30 phút (sample 54k request), 100% pass, 0 rollback tự động, p99 ổn định 90-110ms.
 > Senior tip: Luôn yêu cầu **minimum sample count** trong analysisTemplate. Không có nó, canary 5% là "bài thi may rủi" chứ không phải test. Tôi còn thêm {{error budget burn rate}} thay vì chỉ error rate: burn rate tính theo SLO (ví dụ 99.9% uptime/30 ngày) cho phép team biết "còn bao nhiêu ngân sách lỗi" thay vì ngưỡng cứng. Với payment, SLO p99 < 200ms, availability 99.9% → burn rate > 2x trong 15 phút = abort ngay.
 
 `,
@@ -18946,6 +18977,8 @@ Cách xử lý: (1) Vault role {{default_ttl=4h}}, {{max_ttl=8h}}. (2) Spring Cl
 
 Kết quả đo được: Scale 8→20 pods trong 45 phút (canary), 0 Vault 429, 0 DB connection error, {{pg_roles}} count ổn định ~25 (revoke-self hoạt động), p99 thanh toán ổn định 95ms.
 
+### Trả lời mẫu khi phỏng vấn
+Dynamic credential từ Vault rất an toàn nhưng mỗi credential là một {{CREATE ROLE}} trên PostgreSQL. HPA scale-out 10 pods cùng lúc = 10 {{CREATE ROLE}} storm + 10 pool mới → DB quá tải. Tôi thiết kế: (1) Vault role TTL 4-8h (không 1h), Spring Cloud Vault giữ credential trong bộ nhớ ứng dụng và renew lease, giảm gọi Vault. (2) HikariCP {{maximumPoolSize=8}} tính theo {{maxReplica * poolPerPod < max_connections}}. (3) Vault Agent sidecar hoặc CSI driver renew lease nền tại 70% TTL, app không lo expired. (4) preStop hook revoke-self credential ngay khi Pod tắt, trả user cho DB. (5) Argo Rollouts canary scale chậm: step 10% pause 15m, 30% pause 20m, tránh thundering herd. Kết quả: scale 8→20 pods trong 1 tiếng, 0 Vault rate-limit, 0 DB connection storm, credential luôn fresh, audit trail đầy đủ. Ví dụ thực tế: Black Friday scale 8→20 pods trong 5 phút gây Vault 429 và PostgreSQL connection storm; sau khi áp dụng TTL 4h, cache in-memory, pool 8, preStop revoke-self và canary scale chậm, scale 8→20 pods trong 45 phút, 0 Vault 429, 0 DB connection error, {{pg_roles}} ổn định ~25.
 > Senior tip: **Dynamic secret không phải "cài xong là xong"**. Phải đo: (1) Vault request rate khi scale, (2) DB {{CREATE ROLE}} latency, (3) connection pool usage vs max_connections. Tôi luôn đặt alert: Vault {{sys/leases/lookup}} rate > 10/s, PostgreSQL {{locks}} wait > 100ms, HikariCP {{pool usage}} > 80%. Và quy tắc vàng: **credential TTL ≥ 4h, renew tại 70%, cache in-memory, revoke-self khi tắt, scale chậm qua canary**.`
     ,
     follow: [
