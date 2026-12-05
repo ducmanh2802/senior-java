@@ -93,7 +93,19 @@ Dấu **-** (don't care) nghĩa là điều kiện đó không ảnh hưởng k�
 ### Liên hệ phỏng vấn
 Câu hỏi điển hình: "Bạn bắt đầu automation từ đâu?", "Vì sao không tự động hoá 100% manual suite?", "Kể một bug mà BVA bắt được". Công thức trả lời: nêu tiêu chí chọn đối tượng (tần suất × ổn định × rõ kết quả), dẫn kim tự tháp, cho một con số thật (thời gian suite, số lần chạy/tuần). Trả lời được ROI bằng số liệu luôn ghi điểm với vị trí SDET.
 
-> Senior tip: đề xuất của người phỏng vấn muốn nghe thường là "chậm mà chắc": bắt đầu bằng 5–10 API smoke test chạy trong CI mỗi commit, chứng minh giá trị, rồi mới mở rộng sang UI. Tự động hoá 100% ngay tuần đầu là cách nhanh nhất để suite bị tắt sau tháng thứ hai.`,
+> Senior tip: đề xuất của người phỏng vấn muốn nghe thường là "chậm mà chắc": bắt đầu bằng 5–10 API smoke test chạy trong CI mỗi commit, chứng minh giá trị, rồi mới mở rộng sang UI. Tự động hoá 100% ngay tuần đầu là cách nhanh nhất để suite bị tắt sau tháng thứ hai.
+~~~flow
+title: Quyết định tự động hoá
+dir: TB
+a[Ca test ứng viên] -> b{Chạy thường xuyên?}
+b -> c{Chức năng đã ổn định?}: có
+b -> m[Giữ test thủ công]: không
+c -> d{Kết quả kiểm tra rõ ràng?}: có
+c -> m: không
+d -> e[Viết test tự động]: có
+d -> m: không
+e -> f[Chạy trong CI]
+~~~`,
   exercises: [
     {
       title: 'Máy sinh ca biên và mở rộng decision table',
@@ -296,7 +308,14 @@ page.getByTestId("checkout-btn").click();
 ### Liên hệ phỏng vấn
 Câu kinh điển: "Locator nào bền nhất và vì sao?" — trả lời theo nguyên tắc chứ không theo danh sách: locator bền nhất là locator **ít thông tin không liên quan đến ý nghĩa** nhất, và do team chủ động đặt cho test (data-testid). Khi bị hỏi "UI đổi liên tục, suite của bạn sống sót thế nào", các ý ghi điểm: gắn testid vào component, gom locator một chỗ trong page object (bài 4), chạy báo cáo locator-broken khi fail để biết vỡ ở đâu.
 
-> Senior tip: đề xuất gắn {{data-testid}} phải kèm cam kết cắt nó khỏi bundle production; nếu không, reviewer frontend sẽ chặn vì lo lộ cấu trúc DOM. Cách thương lượng được việc: "testid là API contract giữa UI và test, tôi chịu trách nhiệm sửa test khi nó đổi".`,
+> Senior tip: đề xuất gắn {{data-testid}} phải kèm cam kết cắt nó khỏi bundle production; nếu không, reviewer frontend sẽ chặn vì lo lộ cấu trúc DOM. Cách thương lượng được việc: "testid là API contract giữa UI và test, tôi chịu trách nhiệm sửa test khi nó đổi".
+~~~flow
+title: Locator và DOM
+dir: TB
+html[html] -> body[body] -> app[div#app] -> nav[nav] -> btn[button#submit]
+loc[data-testid=submit] -> find[findElement]
+find -> btn: tìm thấy
+~~~`,
   exercises: [
     {
       title: 'Tự viết bộ định vị CSS subset trên fake DOM',
@@ -598,7 +617,17 @@ expect(page.getByTestId("cart-count")).toHaveText("3");   // tu retry, khong can
 ### Liên hệ phỏng vấn
 Hỏi: "Test của bạn ổn định bằng gì?" — đừng trả lời "em đặt wait 10s"; trả lời theo tầng: implicit tắt, explicit chờ **điều kiện trạng thái** (clickable/visible/text), ignore đúng loại exception, và đo flaky rate. Hỏi "thế nào khi Playwright đã auto-wait?" — auto-wait chỉ xử lý **element**, không xử lý **race nghiệp vụ** (hai request cùng về), vì vậy web-first assertion và chờ điều kiện dữ liệu vẫn cần. Làm xong bài tập dưới đây (tự viết vòng wait bằng FakeClock) là bạn nắm được vòng lặp mà cả Selenium lẫn Playwright đang chạy bên dưới.
 
-> Senior tip: thời gian chờ là budget của suite. Một suite tốt có p95 mỗi test gần bằng thời gian thao tác nghiệp vụ thật + độ trễ hạ tầng, không phải bằng tổng timeout đặt sẵn. Khi CI phình, việc đầu tiên là grep {{sleep}} và tìm implicit wait — hai thứ này thường chiếm một nửa thời gian.`,
+> Senior tip: thời gian chờ là budget của suite. Một suite tốt có p95 mỗi test gần bằng thời gian thao tác nghiệp vụ thật + độ trễ hạ tầng, không phải bằng tổng timeout đặt sẵn. Khi CI phình, việc đầu tiên là grep {{sleep}} và tìm implicit wait — hai thứ này thường chiếm một nửa thời gian.
+~~~flow
+title: Wait mechanism
+dir: TB
+sleep[Thread.sleep] -> flaky[Flaky / chậm]
+imp[Implicit wait] -> poll[Polling đến khi có]
+exp[Explicit wait] -> poll
+flu[Fluent wait] -> poll
+poll -> to[Timeout nếu quá hạn]
+pw[Playwright auto-wait] -> act[Kiểm tra actionability] -> retry[Tự retry]
+~~~`,
   exercises: [
     {
       title: 'FluentWait trên FakeClock: timeout, polling, ignoring',
@@ -958,7 +987,17 @@ Actor.named("Bean").can(BrowseTheWeb.with(page))
 ### Liên hệ phỏng vấn
 Vị trí SDET hay hỏi: "Trình bày cấu trúc framework automation của bạn." Khung trả lời 60 giây: tầng 1 driver/manager (quản lý lifecycle), tầng 2 base page (chờ, lỗi chung), tầng 3 page object + fragment, tầng 4 test dữ liệu (JUnit 5 {{@ParameterizedTest}}), cộng báo cáo (Allure) và CI. Nói kèm hai quyết định: **assertion ở test** và **lazy locator thay PageFactory** — chứng tỏ bạn cập nhật Selenium 4. Câu "khi nào Screenplay hơn POM": khi luồng đi qua nhiều trang và cần tái tổ hợp bước nghiệp vụ; suite nhỏ thì POM đơn giản hơn, đừng over-engineer.
 
-> Senior tip: giá trị thật của POM không phải "gom locator" — mà là **mô tả lại trang bằng ngôn ngữ nghiệp vụ của team**. Khi QA, dev và PO cùng đọc được test mà không cần biết CSS, thì test trở thành tài liệu sống; đó cũng là lúc nó sống sót qua các bản redesign.`,
+> Senior tip: giá trị thật của POM không phải "gom locator" — mà là **mô tả lại trang bằng ngôn ngữ nghiệp vụ của team**. Khi QA, dev và PO cùng đọc được test mà không cần biết CSS, thì test trở thành tài liệu sống; đó cũng là lúc nó sống sót qua các bản redesign.
+~~~flow
+title: POM flow
+dir: TB
+po[Page Object] -> loc[Locator] -> act[Action] -> as[Assertion]
+~~~
+~~~flow
+title: Screenplay flow
+dir: TB
+actor[Actor] -> task[Task] -> step[Step] -> as[Assertion]
+~~~`,
   exercises: [
     {
       title: 'LoginPage và DashboardPage fluent trên fake browser',
@@ -1413,7 +1452,12 @@ TestNG cho phép {{@Test(dependsOnMethods = "login")}}. Nó hoạt động, như
 ### Liên hệ phỏng vấn
 Câu hỏi thường gặp: "JUnit 5 khác TestNG thế nào", "Viết test chạy với 3 browser mà không copy code", "Test của bạn phụ thuộc nhau không", "Team bạn xử lý flaky test ra sao". Khung trả lời: nêu cơ chế (annotation → vòng đời → data provider → tag), đưa một ví dụ cụ thể của bạn (số ca, thời gian suite), kết bằng một quyết định có lý do ("tôi tắt dependsOnMethods vì parallel, thay bằng storage state"). Người phỏng vấn SDET đánh giá cao câu trả lời có **đánh đổi** hơn câu trả lời liệt kê API.
 
-> Senior tip: thời gian suite hầu như luôn bị ăn bởi **setup**, không phải bởi assert. Đo thử một @BeforeEach mở trang mất bao lâu so với một context đã chuẩn bị sẵn qua API + storage state: khác biệt thường 5–20 lần, và đó là lý do JUnit 5/TestNG có {{@BeforeAll}}/{{@BeforeSuite}} — đặt phần đắt ở cấp suite, phần rẻ (context sạch) ở cấp test.`,
+> Senior tip: thời gian suite hầu như luôn bị ăn bởi **setup**, không phải bởi assert. Đo thử một @BeforeEach mở trang mất bao lâu so với một context đã chuẩn bị sẵn qua API + storage state: khác biệt thường 5–20 lần, và đó là lý do JUnit 5/TestNG có {{@BeforeAll}}/{{@BeforeSuite}} — đặt phần đắt ở cấp suite, phần rẻ (context sạch) ở cấp test.
+~~~flow
+title: Test runner lifecycle
+dir: TB
+ba[@BeforeAll] -> be[@BeforeEach] -> t[@Test] -> ae[@AfterEach] -> aa[@AfterAll]
+~~~`,
   exercises: [
     {
       title: 'Mini runner: đọc bảng CSV và báo PASS/FAIL theo tên ca kiểm thử có tham số',
