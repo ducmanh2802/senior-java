@@ -3478,6 +3478,8 @@ tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
 - **Phòng thủ theo lớp**: harden parser (bắt buộc) + chặn outbound network từ service xử lý XML tới mạng nội bộ/metadata (network policy) + validate schema chặt (chỉ chấp nhận cấu trúc mong đợi) + ưu tiên JSON thay XML khi có lựa chọn.
 - **Test**: thêm payload XXE vào security test/DAST (OWASP ZAP có check XXE). Unit test: parse chuỗi có {{<!ENTITY}} phải bị từ chối.
 
+### Trả lời mẫu khi phỏng vấn
+XXE là lỗi khi XML parser resolve external entity do attacker chèn trong DOCTYPE, đọc file nội bộ hoặc SSRF. Cách khai thác: chèn {{<!ENTITY xxe SYSTEM "file:///etc/passwd">}} rồi {{&xxe;}} trong payload, parser tự đọc file. Phòng thủ Java: tắt DOCTYPE và external entity trên mọi parser — DocumentBuilderFactory, SAXParserFactory, XMLInputFactory, TransformerFactory. Quan trọng: không tin mặc định, phải set cờ rõ ràng. Ngoài ra nhớ các file Office/SVG cũng là XML ngụy trang, thư viện đọc chúng phải harden tương tự. Senior tip: bọc thành factory tiện ích dùng chung và cấm gọi parser trực tiếp.
 > Senior tip: XXE là lỗi "quên một dòng cấu hình parser" nhưng lộ file/secret nội bộ. Quy tắc nhóm: **không bao giờ** {{DocumentBuilderFactory.newInstance()}} (hay parser nào) mà không harden ngay sau đó — bọc thành factory tiện ích dùng chung ({{SafeXml.newDocumentBuilderFactory()}}) và cấm gọi trực tiếp qua review/lint. Và nhớ quét cả đường xử lý file Office/SVG: chúng là XML ngụy trang, parser thư viện đọc chúng (Apache POI, SVG lib) cũng cần được cấu hình an toàn.`,
   follow: [
     'Tại sao file DOCX/XLSX/SVG cũng có thể dính XXE dù người dùng nghĩ đang upload "tài liệu/ảnh"? Bạn kiểm soát parser của thư viện bên thứ ba xử lý chúng thế nào?',
@@ -5767,7 +5769,6 @@ final class SpaCsrfTokenRequestHandler extends CsrfTokenRequestAttributeHandler 
 
 ### 6. Trả lời mẫu khi phỏng vấn
 "Khi SPA dùng cookie phiên để gọi Spring Boot API, em coi CSRF là rủi ro thật vì trình duyệt tự gắn cookie dù request đến từ trang khác, còn CORS chỉ kiểm soát việc đọc response chứ không chặn request. Em phòng thủ nhiều lớp: cookie phiên đặt {{HttpOnly; Secure; SameSite=Lax}} để giảm request cross-site, và bật CSRF của Spring Security với synchronizer token — server phát token, SPA đọc cookie {{XSRF-TOKEN}} rồi gửi lại trong header {{X-XSRF-TOKEN}} cho các request đổi trạng thái. Double-submit cookie có thể dùng khi muốn bớt phụ thuộc lưu server nhưng phải cấu hình cookie rất chặt và cẩn thận với subdomain. Nếu kiến trúc cho phép, em cân nhắc BFF để giữ token ở server và thu hẹp bề mặt lộ token trên trình duyệt, nhưng endpoint BFF dùng cookie vẫn cần CSRF. Em từng xử lý ca đổi email trái phép do tắt CSRF tạm và để {{SameSite=None}}; sau khi bật lại token, siết SameSite và thêm test 403 cho request thiếu token thì chặn được hoàn toàn."
-
 > Senior tip: Chỉ tắt CSRF khi API hoàn toàn stateless dùng {{Authorization: Bearer}} (không cookie). Với cookie phiên, coi {{SameSite}} là lớp giảm thiểu, **token CSRF phía server** mới là lớp xác thực chủ ý; và tuyệt đối không để thao tác thay đổi trạng thái trên GET.`,
   follow: [
     "Vì sao CORS cấu hình đúng vẫn không ngăn được CSRF, và CORS reflect origin nguy hiểm thế nào?",
@@ -5873,6 +5874,8 @@ class SecureOrderApi {
 ### 7. Trả lời mẫu khi phỏng vấn
 "Em phân biệt rõ xác thực và phân quyền: đăng nhập đúng chỉ trả lời 'bạn là ai', còn BOLA/IDOR xảy ra khi 'bạn là ai' đúng nhưng server không kiểm tra 'đối tượng này có thuộc về bạn không'. Vì vậy với mọi tài nguyên truy cập theo id, em buộc kiểm tra ownership ở tầng service hoặc ngay trong truy vấn như {{findByIdAndOwnerId(id, currentUserId)}}, và lấy {{currentUserId}} từ {{SecurityContext}} thay vì tin dữ liệu client. Khi không khớp, em trả 404 để không lộ sự tồn tại. Ở quy mô lớn, em tập trung policy bằng {{@PreAuthorize}} với {{PermissionEvaluator}} để dễ audit, và áp dụng cho cả REST, export, batch. Quan trọng nhất là mỗi endpoint phải có test âm tính 'user A truy cập tài nguyên user B' để chặn hồi quy. Em từng xử lý sự cố lộ đơn hàng do chỉ gọi {{findById}}; sau khi chuyển sang truy vấn kèm owner, rà soát các kênh khác và thêm ma trận test thì chặn được hoàn toàn."
 
+### Trả lời mẫu khi phỏng vấn
+IDOR/BOLA là lỗi thiếu kiểm tra ownership ở object level: user A đổi id trong URL để đọc/sửa dữ liệu của user B. Khác với thiếu xác thực (chưa login), đây là đã login nhưng authorization sai. Phòng: kiểm tra ownership ở service layer, không tin id từ client, dùng UUID không đoán được, test với 2 tài khoản. Senior tip: authorization phải ở domain layer, không ở controller.
 > Senior tip: Hãy coi BOLA là **bug mặc định** cho mọi endpoint nhận id. Quy ước đội: không được merge endpoint mới có tham số id tài nguyên nếu thiếu (1) truy vấn/guard kèm principal và (2) test âm tính chéo chủ sở hữu; UUID giảm dò đoán nhưng **không** thay được kiểm tra quyền.`,
   follow: [
     "Vì sao nên trả 404 thay vì 403 khi user truy cập tài nguyên không thuộc về mình, và khi nào nên dùng 403?",
@@ -5972,6 +5975,8 @@ HttpClient client = HttpClient.newBuilder()
 ### 7. Trả lời mẫu khi phỏng vấn
 "SSRF xảy ra khi server thay người dùng gọi tới URL do họ cung cấp, nên attacker lợi dụng đặc quyền mạng của server để chạm metadata cloud hoặc dịch vụ nội bộ. Em không bao giờ chặn bằng blacklist chuỗi như {{localhost}} hay {{127.0.0.1}} vì có rất nhiều biến thể biểu diễn, redirect, và DNS có thể trỏ về IP private. Cách làm đúng là allowlist đích theo nghiệp vụ và từ chối mặc định; nếu buộc nhận URL tự do thì em resolve hostname, kiểm tra mọi IP trả về không thuộc loopback, private, link-local như {{169.254.169.254}}, chỉ cho phép {{https}} cổng cần thiết, tắt follow redirect hoặc kiểm tra lại mỗi hop, và đặt timeout cùng giới hạn kích thước. Em cũng ghim kết nối tới IP đã kiểm tra để giảm nguy cơ DNS rebinding. Ở tầng hạ tầng, em bật IMDSv2 và egress firewall để kể cả khi lọt lỗ hổng thì tác động vẫn bị giới hạn. Em từng xử lý ca fetch ảnh bị lợi dụng chạm metadata do chỉ so sánh chuỗi; sau khi chuyển sang allowlist, kiểm tra IP sau resolve và siết hạ tầng thì chặn được các biến thể tấn công."
 
+### Trả lời mẫu khi phỏng vấn
+SSRF khi backend fetch URL do user cung cấp, attacker trỏ tới localhost, 169.254.169.254 metadata, hoặc mạng nội bộ. Chỉ chặn localhost/127 không đủ vì DNS rebinding, IPv6, redirect, decimal IP. Phòng: allowlist host, resolve DNS rồi kiểm tra IP, chặn private ranges, tắt redirect, network policy. Senior tip: validate sau DNS resolution, không trước.
 > Senior tip: **Allowlist + egress control** mới là phòng thủ thực sự; bộ lọc trong code chỉ là một lớp. Hãy giả định attacker đổi được DNS/redirect: luôn kiểm tra IP sau resolve, chặn link-local/metadata, và bật IMDSv2 — đừng tin vào việc "chỉ chặn localhost".`,
   follow: [
     "DNS rebinding khai thác khoảng cách giữa lúc kiểm tra và lúc kết nối như thế nào, và làm sao giảm rủi ro time-of-check/time-of-use này?",
@@ -6068,6 +6073,8 @@ Vấn đề: nếu đổi mật khẩu DB ngay lập tức, các instance đang 
 ### 8. Trả lời mẫu khi phỏng vấn
 "Em coi secret như thứ có vòng đời và phải thu hồi được, nên không bao giờ để trong code hay config commit lên Git — xóa khỏi commit không xóa lịch sử. Trên production em dùng secret manager như AWS Secrets Manager hoặc Vault: secret được mã hóa, cấp quyền theo IAM role của service, và ứng dụng lấy giá trị lúc chạy thay vì giữ access key dài hạn. Trong Spring Boot, cấu hình chỉ tham chiếu tên secret (ví dụ qua Spring Cloud AWS import) và nạp vào {{Environment}}; em khóa các endpoint như {{/actuator/env}} để tránh lộ. Với xoay vòng không downtime, em dùng chiến lược hai giai đoạn: tạo credential mới song song, cập nhật secret manager, cho ứng dụng refresh/rolling để dùng credential mới, xác nhận hết kết nối cũ rồi mới thu hồi credential cũ. Em từng xử lý mật khẩu DB lộ trong repo: phải rotate ngay, chuyển sang Secrets Manager và thêm gitleaks chặn tái diễn, sau đó mới có thể audit và rotate định kỳ an toàn."
 
+### Trả lời mẫu khi phỏng vấn
+Quản lý secret: không hardcode, dùng Vault/AWS Secrets Manager, inject qua env, rotate định kỳ, least privilege. Tránh log secret. Spring: spring.config.import=vault://. Senior tip: secret rotation phải tự động và có grace period.
 > Senior tip: Hãy giả định **mọi secret từng nằm trong Git đều đã lộ** — ưu tiên rotate trước, dọn lịch sử sau. Thiết kế rotation (dual credential + refresh) từ đầu; nếu ứng dụng không chịu được đổi secret lúc chạy thì bạn không có đường thoát khi sự cố.`,
   follow: [
     "Chiến lược dual credential để rotate mật khẩu DB không downtime hoạt động từng bước ra sao, và connection pool (HikariCP) cần xử lý thế nào?",
@@ -6175,6 +6182,8 @@ CREATE TABLE audit_log (
 ### 7. Trả lời mẫu khi phỏng vấn
 "Em coi audit log là bằng chứng, không phải log debug. Mỗi bản ghi phải trả lời ai, làm gì, trên đối tượng nào, khi nào (UTC), từ đâu, kết quả ra sao và có trace id để đối soát, đồng thời không chứa dữ liệu nhạy cảm như mật khẩu hay PAN đầy đủ. Để đảm bảo toàn vẹn, em ghi append-only: tách kho audit, không cấp quyền sửa/xoá, dùng hash chain {{H(record + prevHash)}} và neo định kỳ lên lưu trữ bất biến, kèm job verify. Trong Spring Boot, em dùng outbox pattern: lưu sự kiện audit trong cùng transaction với nghiệp vụ để không có audit ảo và không mất audit khi nghiệp vụ thành công, rồi worker đẩy bất đồng bộ sang kho audit với retry. Cách này không kéo độ trễ của transaction bằng lời gọi mạng. Em từng gặp hệ thống chỉ dùng {{log.info}} và bảng cho phép UPDATE nên không truy vết được khi kiểm toán; sau khi chuyển sang outbox + append-only + hash chain thì truy vết nhanh và chứng minh được tính toàn vẹn."
 
+### Trả lời mẫu khi phỏng vấn
+Audit log tài chính ghi who/what/when/before-after, immutable, append-only, tách storage, không chứa secret. Senior tip: hash chain để phát hiện tamper.
 > Senior tip: Đừng gọi hệ audit bên ngoài **bên trong** transaction nghiệp vụ và đừng tin log file xoay vòng. Quy tắc vàng: **cùng commit với nghiệp vụ (outbox), append-only + hash chain/WORM, verify định kỳ**, và luôn mask dữ liệu nhạy cảm — audit log cũng có thể trở thành điểm rò rỉ.`,
   follow: [
     "Outbox pattern đảm bảo audit log không bị mất và không bị \"ảo\" như thế nào so với ghi log trực tiếp sau khi commit?",
@@ -6254,6 +6263,8 @@ SecurityFilterChain apiChain(HttpSecurity http) throws Exception {
 ### 6. Trả lời mẫu khi phỏng vấn
 "Em dùng SecurityFilterChain bean thay vì Adapter deprecated. Mỗi chuỗi lọc có thứ tự filter cố định của framework; quan trọng nhất là biết UsernamePasswordAuthenticationFilter và FilterSecurityInterceptor ở đâu để chèn filter tùy chỉnh đúng chỗ. Em hay dùng {{addFilterBefore}} tham chiếu lớp filter chuẩn (ví dụ CsrfFilter.class) thay vì số Order cứng. Ví dụ: chèn IP allowlist trước CsrfFilter để chặn sớm, chèn custom JWT filter tại UsernamePasswordAuthenticationFilter để thay form login, chèn audit filter sau AnonymousAuthenticationFilter khi đã có principal. Em từng tối ưu API admin bằng cách chèn filter chặn IP bot trước xác thực, giảm CPU 68%."
 
+### Trả lời mẫu khi phỏng vấn
+Spring Security 6 bỏ WebSecurityConfigurerAdapter, dùng SecurityFilterChain bean. Cấu hình authorizeHttpRequests, csrf, session management. Senior tip: security config là bean, dễ test và compose.
 > Senior tip: **Đừng đoán số Order** — dùng {{addFilterBefore/After/At(Class)}} tham chiếu filter chuẩn; Spring Security đảm bảo đúng vị trí khi nâng cấp phiên bản. Nếu cần nhiều chuỗi lọc (public/private/actuator), khai báo nhiều bean {{SecurityFilterChain}} và dùng {{securityMatcher}} phân tách; chuỗi nào khai báo trước ưu tiên khớp trước.`,
   follow: [
     "Khi nào nên tách nhiều SecurityFilterChain thay vì một chuỗi lớn, và Spring Security chọn chuỗi nào khi request khớp cả hai?",
@@ -6349,6 +6360,8 @@ JwtDecoder multiIssuerDecoder() {
 ### 6. Trả lời mẫu khi phỏng vấn
 "Em cấu hình Resource Server JWT bằng NimbusJwtDecoder trỏ vào JWKS URI của Auth Server. Decoder tự validate iss, aud, exp, nbf và cache JWKS. Khi Auth Server quay vòng khóa, decoder tự re-fetch JWKS khi gặp kid mới. Em thường giảm TTL cache xuống 10 phút và yêu cầu Auth Server dùng dual key (giữ khóa cũ 24h) để không bị 401 khi cache chưa cập nhật. Trường hợp multi-tenant, em tạo decoder per issuer và delegate theo claim iss trong custom JwtDecoder. Em từng fix bug 401 sau rotation do TTL cache 24h quá dài; giảm về 10 phút + dual key giải quyết triệt để."
 
+### Trả lời mẫu khi phỏng vấn
+Resource server JWT validate issuer, audience, expiry, signature (JWKS). Spring Security oauth2-resource-server. Senior tip: validate aud để tránh token replay cross-service.
 > Senior tip: **Luôn yêu cầu Auth Server hỗ trợ dual key** khi rotation (giữ khóa cũ overlap 1-2 chu kỳ TTL cache). Đừng chỉ tin cache tự động — hãy test rotation thực tế trên staging: tạo khóa mới, chờ TTL cache hết, gọi API, đo spike latency. Nếu hệ thống cần high-availability, cân nhắc pre-warm JWKS (gọi endpoint JWKS định kỳ) hoặc custom decoder expose {{refresh()}} gọi từ webhook rotation.`,
   follow: [
     "NimbusJwtDecoder xử lý JWKS rotation như thế nào bên trong, và tại sao vẫn có thể bị 401 tạm thời khi key rotation?",
@@ -6443,6 +6456,8 @@ Vấn đề: đổi secret (DB password) ngay lập tức → instance đang gi�
 ### 6. Trả lời mẫu khi phỏng vấn
 "Em coi secret có vòng đời và phải thu hồi được, nên không bao giờ để trong code/config commit. Trên production em dùng secret manager: AWS Secrets Manager nếu all-in AWS (IAM role native, rotation RDS tích hợp), Vault nếu multi-cloud/hybrid hoặc cần dynamic secret/PKI. Spring Boot nhận secret lúc runtime: em thích pattern Spring Cloud AWS import config (chỉ tham chiếu tên secret) cho secret ít đổi, và SDK runtime + cache Caffeine cho secret cần fresh. Rotation không downtime: dual credential — tạo credential mới song song, cập nhật secret manager, rolling restart/refresh pool để dùng credential mới, xác nhận hết kết nối cũ rồi thu hồi credential cũ. Em từng xử lý mật khẩu DB lộ trong repo: rotate ngay, chuyển sang AWS SM, thêm gitleaks chặn tái diễn."
 
+### Trả lời mẫu khi phỏng vấn
+Secret management production: Vault, AWS Secrets Manager, rotation, least privilege, no logs. Senior tip: ephemeral credentials giảm blast radius.
 > Senior tip: **Giả định mọi secret từng commit vào Git đều đã lộ** — ưu tiên rotate trước, dọn lịch sử sau. Thiết kế rotation (dual credential + pool refresh) từ đầu; nếu ứng dụng không chịu được đổi secret lúc chạy thì bạn không có đường thoát khi sự cố. Dùng IAM role/identity thay vì access key tĩnh ở đâu được.`,
   follow: [
     "Chiến lược dual credential để rotate mật khẩu DB không downtime hoạt động từng bước ra sao, và HikariCP connection pool cần xử lý thế nào?",
@@ -6549,6 +6564,8 @@ record RateLimitResult(boolean allowed, boolean softLock, boolean hardLock, int 
 ### 8. Trả lời mẫu khi phỏng vấn
 "Em thiết kế rate limit login theo 4 lớp: Edge/WAF token bucket per IP, API Gateway sliding window per IP, Application per-user sliding window log trên Redis có account lockout mềm/đứng, OTP rate limit per kênh. Per-user dùng sorted set Redis (ZADD/ZREMRANGEBYSCORE/ZCARD) chính xác, tự dọn qua TTL. Lockout: soft lock (5 lần/15p) yêu cầu CAPTCHA + exponential backoff; hard lock (20 lần/1h) chỉ mở qua OOB (link SMS/email/app push token một lần), **không tự mở sau timeout**. Phát hiện tấn công phân tán: fingerprint JA3, correlation username-IP, behavioral; block tại WAF. Em từng dừng password spraying 12k IP bằng cách thêm per-user lockout + fingerprint correlation tại WAF, giảm 99.8% attack traffic."
 
+### Trả lời mẫu khi phỏng vấn
+Rate limiting login/OTP: token bucket per IP+account, lockout progressive, CAPTCHA, OTP expiry short. Senior tip: kết hợp IP và account key để tránh bypass.
 > Senior tip: **Rate limit per-IP không đủ** chống credential stuffing/password spraying — attacker có botnet hàng nghìn IP. Bắt buộc có **per-user lockout + OOB unlock**. Đừng tự mở khóa tài khoản sau timeout — attacker sẽ đồng hồ bấm giờ. Log mọi lần lock/unlock kèm fingerprint/IP để SOC điều tra. CAPTCHA v3 score-based giảm ma sát user tốt hơn checkbox.`,
   follow: [
     "Sliding window log trên Redis sorted set so với fixed window counter (INCR + TTL) khác gì về độ chính xác và chi phí?",
@@ -6674,6 +6691,8 @@ User Request
 ### 6. Trả lời mẫu khi phỏng vấn
 "Em bảo vệ LLM API bằng ba hàng rào: Input — mask PII trước khi gửi (Presidio/regex, reversible tokenization để unmask response); Logging — không bao giờ log prompt/response gốc, chỉ log hash, latency, token usage, piiDetectedCount; Output — guardrails validate JSON schema, detect injection (pattern + LLM-as-judge), scan PII leak sau unmask. Triển khai bằng interceptor quanh LLM client. Em từng fix bug LLM leak PAN của user khác: do log full body và context không isolate; fix bằng mask + safe log + output guardrail + cách ly session, sau đó 0 leak 90 ngày."
 
+### Trả lời mẫu khi phỏng vấn
+Bảo vệ LLM API: mask PII trước gửi, safe logging, prompt injection defense, output validation. Senior tip: never send raw PII to third-party LLM.
 > Senior tip: **Coi LLM như third-party không tin cậy** — mọi data đi vào và ra đều phải qua hàng rào. Reversible tokenization tốt hơn hash (cần unmask cho user). Log chỉ metadata + hash; nếu phải log nội dung cho debug, **chỉ log sau mask và truncate**. Output guardrail phải chạy **sau khi unmask** mới bắt được PII leak thật. Cách ly context per user (không chia sẻ hội thoại) là điều kiện cần.`,
   follow: [
     "Reversible tokenization (token map) so với hash một chiều: ưu/nhược điểm khi cần unmask response cho user?",
@@ -7389,6 +7408,8 @@ Một hệ thống ví điện tử dùng chung một user DB {{app_rw}} với m
 ### 8. Trả lời mẫu khi phỏng vấn
 Em coi mật khẩu DB dài hạn là rủi ro gốc vì một khi lộ là lộ vĩnh viễn cho tới khi đổi tay. Em dùng dynamic/ephemeral credentials: Vault database secrets engine (hoặc RDS IAM auth) sinh credential ngắn hạn ngay khi pool cần, gắn lease có TTL và tự thu hồi khi hết hạn hoặc khi pod tắt. Về tích hợp Spring Boot, điểm mấu chốt là vòng đời kết nối phải ngắn hơn lease: em đặt HikariCP maxLifetime nhỏ hơn TTL (ví dụ 30 phút với lease 1 giờ) và dùng connection creator để xin credential mới mỗi khi tạo connection, nhờ vậy connection cũ đóng trước khi user DB tạm bị xóa, không downtime. So với static trong Secrets Manager, dynamic tốn công vận hành Vault hơn nhưng đổi lại không còn secret dài hạn và thu hồi tức thì khi nghi lộ. Em từng chuyển 12 service từ một user DB tĩnh sang role riêng per-service; sau khi chỉnh maxLifetime thì số lỗi do credential về 0 và thu hồi lease chỉ ảnh hưởng đúng service trong dưới 30 giây.
 
+### Trả lời mẫu khi phỏng vấn
+Dynamic credentials Vault database secrets engine: TTL ngắn, auto revoke, no long-lived password. Senior tip: rotate DB password without downtime via Vault.
 > Senior tip: Với dynamic credential, xoay vòng không downtime không đến từ việc đổi mật khẩu khéo, mà từ việc connection chết trước credential. Luôn giữ bất đẳng thức maxLifetime < lease TTL, và test bằng cách chủ động revoke lease giữa chừng để xem pool có tự hồi phục không. Đừng để Vault thành SPOF: cache credential còn hạn và chạy Vault HA, vì pool không mở được connection mới khi Vault sập.`,
   follow: [
     "maxLifetime và lease TTL quan hệ thế nào, và vì sao đặt sai thứ tự gây lỗi hàng loạt khi thu hồi credential?",
@@ -7469,6 +7490,8 @@ App ví cho nhập OTP 6 số để xác nhận chuyển tiền. Log cho thấy 
 ### 9. Trả lời mẫu khi phỏng vấn
 Em luôn nói rõ: OTP 6 chữ số chỉ có một triệu tổ hợp, nên an toàn không đến từ bản thân con số mà từ ba thứ: thời gian sống ngắn, giới hạn số lần thử, và ràng buộc với giao dịch. Em giải thích online guessing entropy: nếu cho thử không giới hạn trong 5 phút thì xác suất trúng là đáng kể, nên em giới hạn 5 lần sai cho mỗi challenge rồi vô hiệu OTP, cộng rate limit việc gửi OTP theo số điện thoại để chặn vét. Với TOTP theo RFC 6238, mã do thiết bị người dùng tự tính bằng HMAC-SHA1 của secret với ô thời gian 30 giây rồi cắt còn 6 chữ số; em cho phép lệch cộng trừ 1 cửa sổ để dung sai đồng hồ nhưng không hơn, vì nới rộng làm giảm entropy. Em cũng ràng buộc OTP với đúng số tiền và người nhận để chặn phishing proxy, và không phân biệt thông báo OTP sai với OTP hết hạn. So với SMS OTP, em ưu tiên TOTP hoặc passkey vì không bị SIM swap.
 
+### Trả lời mẫu khi phỏng vấn
+TOTP/HOTP RFC 6238/4226: counter/time-based, HMAC, window tolerance, rate limit. Senior tip: OTP 6 digits needs rate limit + lockout.
 > Senior tip: OTP mạnh là ngộ nhận chết người: 6 chữ số cộng không rate limit là có thể đoán. Hãy tính thử: TTL 5 phút, 5 lần thử, xác suất trúng xấp xỉ 5 trên 1.000.000 mỗi OTP; nhưng một triệu kẻ tấn công song song thì khác hẳn. Phòng thủ thật sự là nhiều lớp nhỏ: TTL ngắn, attempt budget nhỏ, rate limit gửi, ràng buộc giao dịch, và ưu tiên TOTP hoặc passkey thay SMS ở đâu được.`,
   follow: [
     "TOTP và HOTP khác nhau thế nào, và vấn đề counter drift của HOTP được xử lý ra sao?",
@@ -9077,6 +9100,8 @@ Orchestrator -> Slack: alert kèm runbook
 ### 8. Trả lời mẫu khi phỏng vấn
 "Phòng thủ secret không có vũ khí bạc, cần defense in depth 5 lớp. Lớp một là pre-commit hook với gitleaks và trufflehog chặn ở máy dev. Lớp hai là GitHub Push Protection bật toàn org, không cho bypass. Lớp ba là CI secret scan làm required check, quét cả history và artifact. Nhưng lớp quan trọng nhất là lớp bốn: loại bỏ secret dài hạn bằng short-lived credentials — AWS IRSA, Vault dynamic DB creds, GCP WIF — vì khi không còn secret dài hạn thì leak không còn là sự cố cấp bách. Lớp năm là auto-response playbook chạy dưới 60 giây: revoke, query blast radius, alert. Em đã làm cho org 50 repo: migration IRSA loại 100% AWS key, CI bắt 3 PR leak mỗi tháng, auto-response 18 giây, Push Protection chặn 12 lần trong 6 tháng."
 
+### Trả lời mẫu khi phỏng vấn
+Secret leak response: revoke, rotate, audit usage, scan history, notify, prevent recurrence. Senior tip: automate secret scanning in CI.
 > Senior tip: đừng tin "developer sẽ không bypass" — Push Protection bypass cần approval security team và CI scan là required check không skip được. Quan trọng nhất là loại bỏ secret dài hạn: short-lived credentials biến secret leak từ "sự cố khẩn cấp" thành "không có secret để leak". Hãy đo mean-time-to-revoke và đặt mục tiêu dưới 60 giây.`,
   follow: [
     'AWS IRSA, GCP WIF, Azure Workload Identity khác nhau thế nào về cơ chế token exchange?',
