@@ -1,6 +1,6 @@
 # T2822R — Fact-check nội dung mới của T2822
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/labs-gc.js`
 
@@ -25,3 +25,4 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 
 Kiểm tra: `node --check js/data/labs-gc.js` → SYNTAX_OK; `node scripts/validate.js` → không còn lỗi nào từ `labs-gc.js` (các LỖI còn lại của validate nằm trong file HEAD khác: quiz-ops.js, lessons-*.js, q-frontend.js, index-light cũ — ngoài quyền sở hữu task, không chạm theo AGENTS.md §2.3/§3).
 Status: DONE
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

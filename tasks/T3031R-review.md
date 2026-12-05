@@ -1,6 +1,6 @@
 # T3031R — Fact-check nội dung mới của T3031
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/lessons-architecture.js`
 
@@ -20,3 +20,5 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - `node scripts/test-lessons.js`: 543/543 bài tập OK.
 - `node scripts/validate.js`: không báo lỗi nào thuộc `js/data/lessons-architecture.js`. Các LỖI còn lại nằm ngoài quyền sở hữu task này, không sửa (luật 3 AGENTS.md): `lessons-jvm.js` (lesson-jvm-004.body `~~~flow` dòng 5; lesson-jvm-027.body nhãn 45 ký tự; lesson-jvm-031.body nhãn 43 ký tự) và `index-light.js` đã cũ — file của integrator/các task song song, đã có trước phiên này.
 Status: DONE
+
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

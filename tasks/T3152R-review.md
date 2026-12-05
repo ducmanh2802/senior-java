@@ -1,6 +1,6 @@
 # T3152R — Fact-check nội dung mới của T3152
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/quiz-ckad-2.js`
 
@@ -23,3 +23,5 @@ Review T3152 (quiz-ckad-2.js, topic devops, 40 câu qz-ckad-041..080): thay đ�
 - Không sửa nội dung đã có HEAD, không thêm/xoá mục, không commit.
 
 Status: DONE
+
+- 2026-12-03T03:17 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

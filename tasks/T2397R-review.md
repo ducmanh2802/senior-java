@@ -1,6 +1,6 @@
 # T2397R — Fact-check nội dung mới của T2397
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/lessons-core.js`
 
@@ -22,3 +22,5 @@ Status: DONE
 - **Sửa 1 lỗi kỹ thuật nhỏ**: đoạn code ví dụ `### Ví dụ đời thực` dùng `new BigDecimal("10.000")` (giá trị 10, scale 3) nhưng comment và narrative nói 3333 mỗi kỳ (tức là 10.000 VND = 10000). Sửa thành `new BigDecimal("10000")` để code, comment và narrative nhất quán (10000 / 3 = 3333, dư 1).
 - **Không có lỗi kiến thức khác**: equals/compareTo, HashSet vs TreeSet, HashMap, Money record với compact constructor chẩn hoa scale 2, compareTo so currency trước amount sau, các test case (1.005 → 1.01 HALF_UP, null check, currency validation) đều đúng.
 - Kiểm tra: `node scripts/validate.js` → OK; `node scripts/test-lessons.js` → Lesson exercises OK: 328/328.
+
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

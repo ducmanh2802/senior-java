@@ -1,6 +1,6 @@
 # T3347 — OS & Networking: 2 debug lab incident
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/labs-incident.js`
 
@@ -23,3 +23,8 @@ Thêm **2 debug lab** `category: 'incident'` vào `js/data/labs-incident.js` the
 ## Nghiệm thu
 `node --check js/data/labs-incident.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → OK. KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
+
+## Notes
+Đã thêm 2 lab incident mới (góc nhìn khác vì 2 chủ đề yêu cầu đã tồn tại sẵn):
+- `lab-incident-056`: Too many open files - FD leak do TikaInputStream không đóng FileInputStream, file unlink nhưng FD còn mở (deleted), chạm ulimit -n=1024
+- `lab-incident-057`: conntrack table đầy - Kubernetes Service DNAT flood, client không pooling/keep-alive, nf_conntrack_tcp_timeout_established=5 ngày, sysctl + HTTP client pooling fix

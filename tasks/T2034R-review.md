@@ -1,6 +1,6 @@
 # T2034R — Fact-check nội dung mới của T2034
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-devops.js`
 
@@ -29,3 +29,5 @@ Status: DONE
 Các câu hỏi còn lại (devops-152, 153, 154, 155, 156, 157, 158, 160, 161, 162, 163) đã kiểm tra: markup đúng, không backtick lồng, không `${` trong template literal, nội dung kỹ thuật chính xác (Java 17/21, Spring Boot 3.x, Kubernetes, Docker, Loki, Prometheus, Kafka, CDS/AOT cache, jlink, distroless). Không phát hiện thêm lỗi kiến thức.
 
 Chạy `node scripts/build-light-index.js` → ghi lại `js/data/index-light.js`. `node scripts/validate.js` → `OK — không có lỗi.`
+
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

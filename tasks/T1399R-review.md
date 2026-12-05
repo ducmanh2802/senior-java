@@ -1,6 +1,6 @@
 # T1399R — Fact-check nội dung mới của T1399
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-spring-data.js`
 
@@ -24,3 +24,5 @@ Status: DONE
 - **db-047 (XID wraparound)**: đã sửa 1 lỗi kỹ thuật — ví dụ đời thực ghi "PostgreSQL 13" nhưng trích dẫn `vacuum_failsafe_age` (mặc định 1,6 tỷ) chỉ có từ PostgreSQL 14+. Đã đổi thành "PostgreSQL 15" để đồng bộ với phần chính của câu (đã ghi rõ "PostgreSQL 14+"). Các số liệu khác (age 1,58 tỷ, `idle_in_transaction_session_timeout = 300000`, alert Prometheus) đều chính xác.
 
 `node scripts/validate.js` → OK — không có lỗi.
+
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

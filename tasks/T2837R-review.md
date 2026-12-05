@@ -1,6 +1,6 @@
 # T2837R — Fact-check nội dung mới của T2837
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-devops.js`
 
@@ -21,3 +21,4 @@ Lỗi kỹ thuật đã sửa (chỉ nội dung mới của T2837 trong js/data/
 Không có lỗi khác trong 6 câu hỏi mới (devops-216..221); đã chạy node scripts/build-light-index.js và node scripts/validate.js q-devops.js → OK.
 
 Status: DONE
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

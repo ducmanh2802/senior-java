@@ -1,6 +1,6 @@
 # T2919R — Fact-check nội dung mới của T2919
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-java.js`
 
@@ -21,3 +21,5 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - Không git commit / không tạo branch (theo qui tắc).
 
 Status: DONE
+
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

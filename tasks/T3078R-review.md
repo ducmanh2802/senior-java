@@ -1,6 +1,6 @@
 # T3078R — Fact-check nội dung mới của T3078
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/lessons-core.js`
 
@@ -21,3 +21,5 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - `node scripts/validate.js js/data/lessons-core.js` → OK.
 - Lưu ý: validate toàn cây vẫn báo lỗi cũ trong `js/data/q-concurrency-jvm.js` (file không thuộc nhiệm vụ T3078R, không sửa theo quy tắc quyền sở hữu); `related-index.js` cảnh báo đã cũ (tệp tạo tự động, không thuộc file sở hữu).
 Status: DONE
+
+- 2026-12-03T01:04 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

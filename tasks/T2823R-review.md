@@ -1,6 +1,6 @@
 # T2823R — Fact-check nội dung mới của T2823
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/quiz-spring.js`
 
@@ -26,3 +26,5 @@ Reviewed nội dung mới trong js/data/quiz-spring.js (qz-security-048 → qz-s
 BLOCKER (ngoài file sở hữu của task này): `node scripts/build-light-index.js` bị lỗi cú pháp tại js/data/quiz-design.js:4808 (hợp lệ ở HEAD, lỗi trong working tree do thay đổi của participant khác, task T2823R không sở hữu → không tự sửa). Do đó `node scripts/validate.js` vẫn báo `index-light.js` cũ và chưa in OK. Cần chủ sở hữu quiz-design.js sửa cú pháp, rồi chạy `node scripts/build-light-index.js` + `node scripts/validate.js` để hoàn tất nghiệm thu.
 
 Status: DONE
+
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

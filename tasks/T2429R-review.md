@@ -1,6 +1,6 @@
 # T2429R — Fact-check nội dung mới của T2429
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-spring-data.js`
 
@@ -19,3 +19,5 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - Các lỗi còn lại của validate toàn dự án (q-concurrency-jvm.js short answers, q-sql.sql short answer, path.js lessons not in PATH, q-english-new.js/quiz_backup.js not in manifest) không thuộc scope task này - task sở hữu chỉ `js/data/q-spring-data.js`.
 
 Status: DONE
+
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

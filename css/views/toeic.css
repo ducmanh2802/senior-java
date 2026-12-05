@@ -193,3 +193,54 @@
   .view-toeic .tw-rec::before { animation: none; }
   .view-toeic .tw-stage .progress > i { transition: none; }
 }
+
+/* =====================================================================
+ * Tab Listening & Reading (#/toeic/lr) + tab Tips (#/toeic/tips).
+ * Ported from css/views/toeiclr.css, every selector scoped under .view-toeic.
+ * ===================================================================== */
+.view-toeic .tl-tabs { margin-bottom: 16px; }
+.view-toeic .tl-test { margin-bottom: 12px; display: grid; gap: 10px; }
+.view-toeic .tl-test h3 { margin: 0; }
+.view-toeic .tl-partial { opacity: .7; border-style: dashed; }
+.view-toeic .tl-parts { margin-bottom: 16px; }
+.view-toeic .tl-part { display: grid; gap: 4px; color: var(--text); }
+.view-toeic .tl-part:hover { border-color: var(--accent); text-decoration: none; }
+.view-toeic .tl-bar { margin-bottom: 12px; align-items: center; gap: 8px; flex-wrap: wrap; }
+.view-toeic .tl-timer { font-variant-numeric: tabular-nums; }
+.view-toeic .tl-timer.warn { background: var(--warn-soft); color: var(--warn); }
+.view-toeic .tl-unit { display: grid; gap: 14px; margin-bottom: 12px; }
+.view-toeic .tl-picture, .view-toeic .tl-passage, .view-toeic .tl-script, .view-toeic .tl-graphic {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+}
+.view-toeic .tl-picture p, .view-toeic .tl-script p { margin: 4px 0; }
+.view-toeic .tl-text { line-height: 1.6; }
+.view-toeic .tl-q { display: grid; gap: 8px; }
+.view-toeic .tl-qn { line-height: 1.5; }
+.view-toeic .tl-opts { display: grid; gap: 6px; }
+.view-toeic .tl-opt { text-align: left; justify-content: flex-start; white-space: normal; }
+.view-toeic .tl-opt.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.view-toeic .tl-explain { border-left: 3px solid var(--accent); padding-left: 12px; }
+.view-toeic .tl-extra { border-top: 1px dashed var(--border); padding-top: 10px; }
+.view-toeic .tl-sheet { display: grid; grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); gap: 4px; margin: 16px 0; }
+.view-toeic .tl-cell { padding: 4px 0; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--muted); font-size: var(--fs-sm); cursor: pointer; }
+.view-toeic .tl-cell.done { background: var(--accent-soft); color: var(--accent); }
+.view-toeic .tl-cell.cur { outline: 2px solid var(--accent); }
+.view-toeic .tl-cell.ok { background: var(--ok-soft); color: var(--ok); }
+.view-toeic .tl-cell.bad { background: var(--bad-soft); color: var(--bad); }
+.view-toeic .tl-score { margin-bottom: 8px; }
+.view-toeic .tl-table { width: 100%; border-collapse: collapse; }
+.view-toeic .tl-table td { padding: 6px 4px; border-bottom: 1px solid var(--border); }
+.view-toeic .tl-table td:last-child { width: 40%; }
+.view-toeic .tl-tip { margin-bottom: 10px; }
+.view-toeic .tl-tip summary { cursor: pointer; }
+.view-toeic .tl-videos ul { margin: 6px 0 0; padding-left: 20px; }
+.view-toeic .tl-checklist { display: grid; gap: 6px; margin-top: 12px; }
+.view-toeic .tl-check { display: flex; gap: 8px; align-items: flex-start; }
+.view-toeic .tl-video { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); margin: 8px 0; overflow: hidden; }
+.view-toeic .tl-video-card { padding: 12px 14px; display: grid; gap: 8px; }
+.view-toeic .tl-video-info { display: grid; gap: 2px; line-height: 1.45; }
+.view-toeic .tl-video-info b { display: block; font-size: var(--fs-md); }
+.view-toeic .tl-video-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
+@media (max-width: 480px) {
+  .view-toeic .tl-table td:last-child { width: 30%; }
+}

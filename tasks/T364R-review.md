@@ -1,6 +1,6 @@
 # T364R — Fact-check nội dung mới của T364
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-api.js`
 
@@ -13,3 +13,5 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
+
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

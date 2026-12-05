@@ -1,6 +1,6 @@
 # T833R — Fact-check nội dung mới của T833
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-sql.js`
 
@@ -26,3 +26,5 @@ Kiểm tra:
 - `node --check js/data/q-sql.js` → SYNTAX OK
 - `KEYSTORE_PASS=changeit node scripts/validate.js` → OK — không có lỗi
 - `KEYSTORE_PASS=changeit node scripts/build-light-index.js` → ghi index-light.js 144.3 KB (file này đã stale, đã regenerate)
+
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

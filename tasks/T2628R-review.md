@@ -1,6 +1,6 @@
 # T2628R — Fact-check nội dung mới của T2628
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/lessons-security.js`
 
@@ -25,3 +25,5 @@ node --check js/data/lessons-security.js: OK.
 node scripts/test-lessons.js lesson-security-015/016: 4/4 + 4/4 pass.
 node scripts/validate.js: không lỗi nào thuộc lessons-security.js. Cảnh báo/Lỗi còn lại (labs-sql.js pg_sleep, bugs.js bug-050 kí tự CJK, index-light.js cũ) nằm ngoài file sở hữu của task này (labs-sql chặn build-light-index.js) và đã tồn tại trước.
 Status: DONE
+
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

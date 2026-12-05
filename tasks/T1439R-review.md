@@ -1,6 +1,6 @@
 # T1439R — Fact-check nội dung mới của T1439
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-english.js`
 
@@ -47,3 +47,5 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - Không có backtick, `${`, ký tự foreign, HTML thô nào trong phần新增.
 
 Status: DONE
+
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

@@ -1,6 +1,6 @@
 # T2999R — Fact-check nội dung mới của T2999
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/quiz-ops.js`
 
@@ -22,3 +22,5 @@ Markup: không backtick, không `${`, không HTML. Định dạng quiz hợp l�
 `node scripts/validate.js` đã chạy: không báo lỗi nào cho `quiz-ops.js` / `qz-aws-*`. Còn lại các LỖI nằm trong file KHÔNG thuộc quyền sở hữu T2999R, đã hỏng sẵn trong working tree (không do task này sửa): `q-java.js:15078` lỗi cú pháp (bản HEAD đúng, working-tree bị hỏng bởi tác khác) chặn `build-light-index.js` → `index-light.js` cũ (chưa chứa 10 câu mới); `quiz-autotest.js` lỗi cú pháp `'allure'`; `bugs.js` related ID không tồn tại; `lessons-*.js` related ID sai / body ngắn / ký tự lạ; `path.js` question ID không tồn tại. Theo AGENTS.md quy tắc 3 không được sửa file của task khác, nên không thể khắc phục để validate in OK. Các lỗi trên không liên quan nội dung T2999R.
 
 Status: DONE
+
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

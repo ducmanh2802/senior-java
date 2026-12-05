@@ -1,6 +1,6 @@
 # T1703R — Fact-check nội dung mới của T1703
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-sql.js`
 
@@ -27,3 +27,4 @@ Status: DONE
 Các câu sql-053..sql-060 còn lại: đã đọc kỹ, không lỗi kiến thức (version, cơ chế, markup, số liệu đều chính xác). Không có lỗi markup, không backtick/`${` trong template literal, không field thừa.
 
 Kiểm tra: `node --check js/data/q-sql.js` → OK; `node scripts/validate.js` → "OK — không có lỗi." (sql: 60 câu hỏi).
+- 2026-12-02T22:37 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
