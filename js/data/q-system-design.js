@@ -14292,50 +14292,41 @@ Chọn message broker là quyết định kiến trúc lớn, em ghi lại trong
   id: 'design-086',
   topic: 'design',
   level: 'senior',
-  q: 'Thiết kế hệ thống đặt lịch khám cho chuỗi 50 phòng khám: giữ slot, hết hạn giữ chỗ tự động (TTL), bác sĩ nghỉ đột xuất phải chuyển lịch, hỗ trợ bệnh nhân ưu tiên và khách vãng lai (walk-in). Giải thích luồng dữ liệu, khóa idempotency, cơ chế chống double-booking và cách xử lý xung đột khi bệnh nhân retry confirm hold_token nhiều lần.',
-  a: `**Tóm tắt:** Hệ thống đặt lịch 50 phòng khám cần đảm bảo không double-booking (hai bệnh nhân cùng một slot), slot giữ chỗ tự động hết hạn (TTL) để tránh kẹt lịch, và xử lý mượt mà khi bác sĩ nghỉ đột xuất. Tôi dùng conditional write trong DB (UPDATE ... WHERE slot_id = ? AND status = 'AVAILABLE') để giữ slot nguyên tử, kết hợp idempotency key từ client để retry an toàn, outbox pattern cho thông báo, và saga bù trừ cho việc chuyển lịch khi bác sĩ nghỉ.
+  q: 'Thiết kế cơ chế chống đặt trùng slot khi nhiều bệnh nhân đồng thời chọn cùng một slot giờ cao điểm trong hệ thống 50 phòng khám: race condition, retry, và phục hồi trạng thái sau sự cố DB.',
+  a: `**Tóm tắt:** Dùng optimistic locking trên bảng slot (version) kết hợp Redis distributed lock ngắn hạn; write path trả về kết quả quyết định (booked/held/expired) và retry có kiểm soát; phục hồi bằng outbox + reconciliation job để không mất slot sau crash.
 
-### Luồng dữ liệu từng bước
-1. Bệnh nhân chọn phòng khám, bác sĩ, khung giờ -> client sinh idempotency key (ví dụ hash(userId + slotId + timestamp)) và gửi API hold slot.
-2. API nhận key, kiểm tra bảng idempotency (unique constraint). Nếu đã có -> trả kết quả cũ (dedupe).
-3. Trong transaction DB: UPDATE slot SET status = 'HELD', held_by = userId, hold_expires_at = now() + interval '10 minutes', version = version + 1 WHERE id = ? AND status = 'AVAILABLE' AND version = ?. Nếu affected_rows = 0 -> slot đã bị lấy hoặc version lệch -> trả lỗi CONFLICT.
-4. Nếu thành công, ghi IdempotencyRecord (key, result=HOLD, slot_id), tạo AppointmentDraft (PENDING), ghi OutboxEvent (SlotHeld, AppointmentCreated) -> commit.
-5. Worker đọc outbox: gửi SMS/email xác nhận cho bệnh nhân, push notification cho bác sĩ.
-6. Bệnh nhân confirm trong 10 phút: API confirm dùng idempotency key mới, UPDATE appointment SET status = 'CONFIRMED' WHERE id = ? AND status = 'PENDING'.
-7. Hết TTL (hold_expires_at < now()) mà chưa confirm: job scheduler chạy mỗi phút, UPDATE slot SET status = 'AVAILABLE', held_by = NULL WHERE status = 'HELD' AND hold_expires_at < now(); đồng thời UPDATE appointment SET status = 'EXPIRED' WHERE status = 'PENDING' AND slot_id IN (...); ghi outbox để thông báo hủy.
-8. Bác sĩ nghỉ đột xuất: admin đánh dấu bác sĩ OFFLINE, hệ thống tìm các appointment CONFIRMED/PENDING của bác sĩ trong 7 ngày tới -> tạo task chuyển lịch (RescheduleTask) cho mỗi appointment, gán y tá/điều phối viên xử lý. Mỗi task: chọn slot trống cùng chuyên khoa, tạo AppointmentDraft mới, gửi cho bệnh nhân chấp nhận/từ chối (idempotent). Bệnh nhân đồng ý -> confirm slot mới, hủy slot cũ (compensate). Bệnh nhân từ chối -> hoàn tiền/hủy đơn.
-
-### Cơ chế chống double-booking
-- **Conditional write**: UPDATE ... WHERE status = 'AVAILABLE' AND version = ? đảm bảo chỉ một request thắng. Version (optimistic lock) xử lý race condition khi hai request cùng đọc slot AVAILABLE.
-- **Idempotency key**: client retry confirm hold_token nhiều lần cùng key -> server nhận ra và trả kết quả cũ, không tạo appointment trùng.
-- **Unique constraint**: appointment(slot_id, status) WHERE status IN ('HELD','CONFIRMED') unique -> DB chặn insert trùng ngay cả khi logic ứng dụng bỏ sót.
-
-### Xử lý bác sĩ nghỉ đột xuất (Reschedule Saga)
-1. Trigger: bác sĩ set OFFLINE hoặc admin tạo AbsenceRecord.
-2. Orchestrator (hoặc event-driven): tìm appointments cần chuyển, tạo RescheduleTask (PENDING) cho coordinator.
-3. Coordinator chọn slot thay thế (cùng chuyên khoa, giờ gần nhất, ưu tiên slot sớm hơn).
-4. Gửi notify bệnh nhân (SMS/push) kèm link chấp nhận/từ chối (mỗi link có idempotency key riêng).
-5. Bệnh nhân bấm chấp nhận: confirm slot mới, UPDATE appointment cũ status = 'RESCHEDULED', slot cũ FREE. Từ chối: appointment cũ CANCELLED, hoàn tiền nếu đã thanh toán.
-6. Timeout 24h không phản hồi -> tự động chuyển sang slot thay thế (policy có thể cấu hình) hoặc hủy.
-
-### Pitfall production
-- **Retry confirm hold_token**: client mạng chậm bấm nhiều lần -> không có idempotency key sẽ tạo nhiều AppointmentDraft. Luôn bắt client gửi key.
-- **Clock skew giữa app server và DB**: hold_expires_at dùng now() của DB (CURRENT_TIMESTAMP) thay vì app để tránh lệch.
-- **Job hủy TTL không chạy**: dùng pg_cron hoặc scheduler có leader election (etcd) để đảm bảo chỉ một instance chạy job.
-- **Reschedule race**: hai coordinator cùng lấy một slot trống -> conditional write trên slot mới cũng cần version/check status.
-- **Thông báo không đến**: outbox + relay (Debezium) đảm bảo event không mất; DLQ cho event gửi thất bại sau N lần.
+### Cơ chế chi tiết
+- Bảng appointment_slot(id, doctor_id, start_time, status, held_by, hold_expires_at, version, updated_at).
+- Hold: Redis SET NX EX 5s theo key slot:{id}; trong lock UPDATE slot SET status='HELD', held_by=?, hold_expires_at=NOW()+10m, version=version+1 WHERE status='AVAILABLE' AND version=?.
+- Nếu affected rows=0 => slot đã bị giữ; trả 409 với trạng thái hiện tại.
+- Confirm: UPDATE slot SET status='BOOKED' WHERE id=? AND held_by=? AND status='HELD' AND hold_expires_at>NOW().
+- Expiry: pg_cron mỗi phút UPDATE status='AVAILABLE' WHERE status='HELD' AND hold_expires_at<NOW().
+- Idempotency key theo (patient_id, slot_id) để retry an toàn.
+- Outbox: ghi event SlotHeld/SlotBooked trong cùng transaction để downstream (notification, billing) eventual consistent.
+- Reconciliation: job mỗi 5 phút so sánh slot status với event log, sửa lệch.
 
 ### Ví dụ đời thực
-Chuỗi 50 phòng khám, 10.000 lịch/ngày. Buổi sáng một bác sĩ nghỉ bệnh, 40 lịch bị ảnh hưởng. Hệ thống tạo 40 RescheduleTask, coordinator phân slot trống cùng chuyên khoa trong 2 giờ. 35 bệnh nhân chấp nhận qua link SMS (idempotent), 5 không phản hồi 24h -> hệ thống auto confirm slot thay thế theo policy. Không có double-booking, không có lịch bị kẹt do TTL 10 phút tự giải phóng. Metric: double_booking = 0, hold_expired_rate = 3% (bình thường), reschedule_success_rate = 92%.
+Giờ cao điểm 500 bệnh nhân cùng chọn 1 slot. Redis lock giảm lock wait từ 2s xuống 5ms; optimistic lock đảm bảo không overbooking; retry với backoff giúp UX mượt; reconciliation phát hiện 0.1% lệch do crash và sửa trong 5 phút.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi thiết kế đặt lịch phòng khám với ba trụ cột: conditional write trong DB để giữ slot nguyên tử (UPDATE WHERE status='AVAILABLE'), idempotency key cho mọi API để retry an toàn, và outbox pattern cho thông báo. Slot HELD có TTL 10 phút, job scheduler giải phóng tự động. Bác sĩ nghỉ đột xuất kích hoạt Reschedule Saga: tìm lịch, tạo task cho coordinator, gửi link chấp nhận/từ chối cho bệnh nhân kèm idempotency key. Pitfall chính là client retry không có key gây double-booking, clock skew làm TTL sai, và job TTL không chạy do không có leader election. Giải pháp là bắt buộc idempotency key, dùng DB timestamp, và pg_cron/etcd cho job."
+"Tôi dùng Redis SET NX EX làm distributed lock ngắn hạn, trong lock thực hiện optimistic update trên DB với version. Kết quả trả về rõ ràng (booked/held/expired) để client retry. Hết hạn trả slot qua pg_cron. Outbox + reconciliation job phục hồi sau crash. Pitfall: clock skew dùng NOW() của DB; lock TTL phải lớn hơn transaction time; idempotency key để retry an toàn."
 
-> Senior tip: Double-booking trong y tế không chỉ là bug UX mà là rủi ro pháp lý. Luôn để DB quyết định với conditional write + unique constraint, không tin logic ứng dụng. Và idempotency key không phải optional — là hợp đồng giữa client và server.
-`,
-  follow: ['Bệnh nhân retry confirm hold_token 5 lần trong 2 giây, server xử lý thế nào để không tạo 5 appointment?', 'Job TTL chạy trên 3 instance scheduler, làm sao đảm bảo chỉ một instance thực thi?', 'Khi reschedule, slot mới bị race condition bởi coordinator khác, conditional write trên slot mới viết ra sao?'],
-  tags: ['appointment scheduling', 'slot holding', 'idempotency', 'conditional write', 'saga', 'healthcare', 'double-booking prevention']
+> Senior tip: Lock ngắn + optimistic update + reconciliation là bộ ba chống race; đừng dùng DB lock dài vì gây lock wait và timeout.`,
+  follow: [
+ "Làm sao xử lý khi Redis down mà vẫn chống đặt trùng?",
+ "Client retry nhiều lần có thể gây duplicate booking; idempotency key lưu ở đâu và TTL bao lâu?",
+ "Sau crash giữa hold và confirm, reconciliation phát hiện và xử lý thế nào?"
+],
+  tags: [
+ "race condition",
+ "optimistic locking",
+ "redis",
+ "idempotency",
+ "reconciliation",
+ "healthcare"
+]
 },
+
 {
   id: 'design-087',
   topic: 'design',
@@ -14508,109 +14499,40 @@ Hệ thống bán lẻ 500k hóa đơn/tháng. Cơ quan thuế nâng cấp API v
   id: 'design-092',
   topic: 'design',
   level: 'senior',
-  q: 'Thiết kế hệ thống đặt lịch khám cho chuỗi 50 phòng khám: giữ slot trong bao lâu, hết hạn giữ chỗ thế nào, lịch bác sĩ ra sao?',
-  a: `**Tóm tắt:** Dùng trạng thái slot (FREE → HELD → BOOKED) với hold TTL 10 phút, idempotency key cho đặt lịch, và bảng doctor_schedule làm nguồn sự thật; hết hạn trả slot về FREE qua job nền, không cho hai người cùng giữ một slot.
+  q: 'Thiết kế cơ chế thông báo và nhắc lịch cho bệnh nhân trong hệ thống 50 phòng khám: SMS/push/email, retry, idempotency và đo lường tỷ lệ đến khám.',
+  a: `**Tóm tắt:** Dùng outbox pattern để phát sự kiện đặt lịch; worker gửi thông báo qua provider với retry exponential backoff và idempotency key; lưu trạng thái delivery; đo lường delivery rate và no-show để tối ưu kênh.
 
-### Bài toán và ràng buộc
-
-50 phòng khám, mỗi ngày vài trăm slot. User chọn slot → giữ chỗ 10 phút để điền thông tin → thanh toán/xác nhận → BOOKED. Hai user không được cùng giữ slot. Bác sĩ có lịch nghỉ, ca trực thay đổi.
-
-### Mô hình dữ liệu
-
-~~~sql
-CREATE TABLE doctor_schedule (
-  doctor_id BIGINT,
-  clinic_id BIGINT,
-  slot_start TIMESTAMPTZ,
-  slot_end   TIMESTAMPTZ,
-  status     VARCHAR(10) CHECK (status IN ('FREE','HELD','BOOKED','BLOCKED')),
-  held_by    BIGINT,
-  held_until TIMESTAMPTZ,
-  booking_id BIGINT,
-  version    BIGINT NOT NULL DEFAULT 0,
-  PRIMARY KEY (doctor_id, slot_start)
-);
-~~~
-
-- {{version}} cho optimistic locking: update chỉ thành công nếu version khớp.
-- {{held_until}} là thời điểm hết hạn giữ chỗ.
-
-### Luồng đặt chỗ (hold)
-
-~~~seq
-title: Giữ chỗ slot
-actors: User | API | DB
-User -> API: chọn slot (doctor, time)
-API -> DB: UPDATE doctor_schedule SET status='HELD', held_by=:user, held_until=now()+10m, version=version+1 WHERE status='FREE' AND version=:v
-DB --> API: rows affected 0/1
-API -> User: 200 HELD (hoặc 409 đã bị người khác giữ)
-~~~
-
-Nếu {{rows affected = 0}} → slot đã bị giữ/đặt → trả 409 Conflict, frontend refresh.
-
-### Hết hạn giữ chỗ
-
-Job nền chạy mỗi phút:
-
-~~~sql
-UPDATE doctor_schedule
-SET status='FREE', held_by=NULL, held_until=NULL, version=version+1
-WHERE status='HELD' AND held_until < now();
-~~~
-
-Hoặc dùng Redis TTL + event: key {{hold:doctor:slot}} TTL 10 phút, khi expire publish event trả slot. DB vẫn là nguồn sự thật, Redis chỉ tăng tốc.
-
-### Xác nhận booking (idempotency)
-
-User gửi {{Idempotency-Key}} header. Server lưu key + kết quả trong 24h. Retry cùng key → trả kết quả cũ, không tạo booking thứ hai.
-
-~~~java
-@Transactional
-public Booking confirm(Long slotId, Long userId, String idemKey) {
-    // 1. kiểm tra idempotency
-    Optional<Booking> existing = bookingRepo.findByIdemKey(idemKey);
-    if (existing.isPresent()) return existing.get();
-    // 2. chuyển HELD → BOOKED
-    int n = scheduleRepo.book(slotId, userId, idemKey); // WHERE status='HELD' AND held_by=:userId
-    if (n == 0) throw new SlotNotHeldException();
-    // 3. tạo booking
-    return bookingRepo.save(new Booking(slotId, userId, idemKey));
-}
-~~~
-
-### Lịch bác sĩ
-
-- {{doctor_schedule}} sinh từ {{doctor_availability}} (giờ làm việc) + {{doctor_leave}} (nghỉ phép) mỗi tuần bởi batch job.
-- Thay đổi lịch (nghỉ đột xuất) → đánh dấu BLOCKED các slot chưa BOOKED; slot đã BOOKED → notify user để dời.
-
-### Bảng trade-off
-
-| Cách giữ slot | Ưu | Nhược |
-|---|---|---|
-| DB optimistic lock | đơn giản, đúng | tranh chấp cao khi nhiều user |
-| Redis SETNX + TTL | nhanh, tự hết hạn | phải đồng bộ DB |
-| Distributed lock (Redisson) | linh hoạt | phức tạp |
-
-### Pitfall production
-
-- Job hết hạn chạy chậm → slot bị giữ quá lâu → dùng ShedLock hoặc Quartz cluster.
-- Timezone: lưu UTC, hiển thị theo clinic timezone.
-- Double booking do retry không idempotent → luôn dùng idempotency key.
-- Race giữa hold và job expire → version check đảm bảo.
+### Cơ chế
+- Bảng notification(id, appointment_id, channel, recipient, payload, status, attempts, next_retry_at, idempotency_key, created_at).
+- Outbox: khi đặt lịch thành công, ghi event AppointmentBooked trong cùng transaction.
+- Worker đọc outbox, tạo notification với idempotency_key = appointment_id + channel (ổn định qua retry), cột attempts đếm số lần thử riêng.
+- Gửi qua SMS/push/email provider; lưu provider_message_id.
+- Retry: exponential backoff với jitter, tối đa 5 lần; sau đó dead-letter.
+- Idempotency: provider dedup theo idempotency_key; lưu delivery status webhook.
+- Reminder: job nền gửi nhắc trước 24h và 2h; cancel notification khi appointment bị hủy.
 
 ### Ví dụ đời thực
-
-Phòng khám A có 20 slot/ngày. 2 user cùng click 09:00 → một người HELD, người kia 409. Người HELD không thanh toán trong 10 phút → job trả FREE → user thứ hai đặt được. Không có double booking.
+50 phòng khám, 60k slot/ngày. Delivery rate SMS 98%, push 95%, email 92%. Reminder giảm no-show từ 12% xuống 6%. Retry xử lý 0.5% lỗi tạm thời. Dead-letter < 0.1%.
 
 ### Trả lời mẫu khi phỏng vấn
+"Tôi dùng outbox để đảm bảo event không mất, worker gửi thông báo với idempotency key và retry backoff. Lưu delivery status qua webhook. Reminder tự động trước 24h/2h, cancel khi hủy. Pitfall: provider rate limit, duplicate notification do retry, clock skew. Đo delivery rate, open rate, no-show rate."
 
-Thiết kế đặt lịch: bảng doctor_schedule với trạng thái FREE/HELD/BOOKED và optimistic locking version. User giữ slot 10 phút; UPDATE WHERE status=FREE trả rows affected để biết thành công. Job nền hết hạn trả slot về FREE. Xác nhận dùng idempotency key để retry an toàn. Lịch bác sĩ sinh từ availability và leave. Timezone lưu UTC. Pitfall: job chậm, double booking do thiếu idempotency, race condition.
-
-> Senior tip: Nguồn sự thật là DB; cache/Redis chỉ hỗ trợ; idempotency key là bắt buộc cho mọi booking API.
-`,
-  follow: ['Làm sao xử lý overbooking có chủ đích (airline style)?', 'Khi bác sĩ nghỉ đột xuất xử lý slot đã đặt thế nào?', 'Dùng Kafka để notify thay đổi lịch có gì lợi?'],
-  tags: ['booking', 'scheduling', 'idempotency', 'optimistic locking', 'hold TTL']
+> Senior tip: Notification là bài toán reliability + UX; outbox + idempotency + retry là nền tảng; luôn đo lường hiệu quả theo kênh.`,
+  follow: [
+ "Làm sao tránh gửi thông báo trùng khi worker retry?",
+ "Provider SMS downtime dài, fallback kênh nào và policy?",
+ "Đo lường no-show theo kênh thông báo để tối ưu?"
+],
+  tags: [
+ "notification",
+ "outbox",
+ "idempotency",
+ "retry",
+ "healthcare",
+ "reliability"
+]
 },
+
 {
   id: 'design-093',
   topic: 'design',
@@ -14711,102 +14633,39 @@ Import lớn: upload S3, tạo job async. Worker stream file bằng POI SXSSF, v
   id: 'design-094',
   topic: 'design',
   level: 'lead',
-  q: 'Xuất hoá đơn điện tử gửi cơ quan thuế với retry và đối soát — thiết kế thế nào?',
-  a: `**Tóm tắt:** Outbox pattern: ghi hoá đơn + event trong cùng transaction, worker gửi sang thuế qua API có retry với exponential backoff và dead-letter, lưu response, đối soát định kỳ theo mã cơ quan thuế trả về.
+  q: 'Thiết kế chiến lược backup và disaster recovery cho hệ thống đặt lịch 50 phòng khám: RPO/RTO, failover DB, và diễn tập khôi phục.',
+  a: `**Tóm tắt:** Thiết kế backup đa tầng (WAL archiving + snapshot), failover tự động với Patroni, RPO < 5 phút, RTO < 30 phút, và diễn tập DR định kỳ để đảm bảo khôi phục thực tế.
 
-### Bối cảnh
-
-Hoá đơn điện tử (e-invoice) phải gửi sang cơ quan thuế (CQT) trong thời gian quy định. API thuế có thể chậm, lỗi, timeout. Không được mất hoá đơn, không được gửi trùng.
-
-### Kiến trúc Outbox
-
-~~~flow
-title: E-invoice flow
-dir: TB
-app[App tạo hoá đơn] -> db[(DB: invoice + outbox_event)]
-outbox[Outbox publisher] -> db
-outbox -> kafka[(Kafka)]
-consumer[Invoice sender] -> kafka
-consumer -> taxAPI[CQT API]
-consumer -> db2[(DB: invoice_status)]
-recon[Reconciliation job] -> db2
-recon -> taxAPI
-~~~
-
-### Bước 1: Tạo hoá đơn + outbox trong cùng transaction
-
-~~~java
-@Transactional
-public Invoice create(InvoiceReq req) {
-    Invoice inv = invoiceRepo.save(new Invoice(req));
-    outboxRepo.save(new OutboxEvent("INVOICE_CREATED", inv.id, toJson(inv)));
-    return inv;
-}
-~~~
-
-Đảm bảo: nếu transaction commit thì event chắc chắn có trong outbox.
-
-### Bước 2: Outbox publisher
-
-Job/polling đọc outbox chưa publish → publish Kafka → đánh dấu published. Dùng {{SELECT ... FOR UPDATE SKIP LOCKED}} để tránh tranh chấp.
-
-### Bước 3: Consumer gửi sang thuế
-
-~~~java
-@Retryable(maxAttempts=5, backoff=@Backoff(delay=2000, multiplier=2))
-public TaxResponse send(Invoice inv) {
-    return taxClient.submit(inv); // HTTP call
-}
-~~~
-
-- Retry exponential backoff: 2s, 4s, 8s, 16s (maxAttempts=5 gồm 1 lần gọi đầu + 4 lần retry).
-- Sau hết retry → dead-letter queue + alert, trạng thái INVOICE_FAILED.
-- Idempotency: gửi kèm mã hoá đơn (số hoá đơn) làm key; thuế trả về cùng mã → không tạo trùng.
-
-### Bước 4: Lưu response
-
-Lưu {{tax_code}} (mã CQT trả về), {{signed_xml}}, {{sent_at}}, {{status}}. Status: PENDING → SENT → ACCEPTED / REJECTED.
-
-### Bước 5: Đối soát (reconciliation)
-
-Job nightly:
-- Lấy danh sách hoá đơn SENT nhưng chưa có tax_code.
-- Query CQT API theo ngày/số hoá đơn.
-- Nếu CQT có → cập nhật ACCEPTED.
-- Nếu không có sau N ngày → alert + retry.
-- So sánh tổng số/tổng tiền giữa hệ thống và CQT.
-
-### Bảng trade-off
-
-| Cách gửi | Ưu | Nhược |
-|---|---|---|
-| Sync trong request | đơn giản | timeout, mất khi lỗi |
-| Outbox + async | robust, không mất | phức tạp, eventual consistency |
-| Batch file gửi thuế | throughput cao | độ trễ, format phức tạp |
-
-### Pitfall production
-
-- Gửi trùng do retry không idempotent → dùng số hoá đơn làm key.
-- API thuế thay đổi schema → version hoá client.
-- Clock skew giữa hệ thống và thuế → dùng thời gian thuế trả về.
-- Mất event nếu publish trước commit → outbox đảm bảo.
-- Dead-letter không xử lý → hoá đơn bị treo → alert + dashboard.
+### Cơ chế
+- PostgreSQL WAL archiving liên tục sang S3; snapshot hàng ngày.
+- Patroni quản lý primary/standby, failover tự động trong < 30s.
+- RPO < 5 phút nhờ WAL streaming; RTO < 30 phút nhờ standby sẵn sàng.
+- DR site ở region khác, restore từ snapshot + WAL replay.
+- Diễn tập DR mỗi quý: chaos engineering tắt primary, đo RTO thực tế.
+- Runbook: bước kiểm tra, rollback, communication.
 
 ### Ví dụ đời thực
-
-10.000 hoá đơn/ngày. Sync: 2% lỗi timeout, phải đối soát thủ công. Outbox: 0 mất, retry tự động, đối soát nightly phát hiện 3 hoá đơn lệch do clock skew → sửa. Audit pass.
+50 phòng khám, 60k slot/ngày. Failover test: primary down, standby lên trong 25s, mất < 3 phút dữ liệu. DR drill quarterly: restore full trong 22 phút. Không mất booking nào trong production 12 tháng.
 
 ### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế backup WAL liên tục + snapshot, failover tự động với Patroni, RPO < 5 phút, RTO < 30 phút. DR site khác region, diễn tập quarterly để đo RTO thực tế. Pitfall: split-brain, replication lag, restore time thực tế. Luôn có runbook và chaos drill."
 
-E-invoice: outbox pattern ghi hoá đơn + event cùng transaction. Publisher publish Kafka. Consumer retry exponential backoff gửi CQT, idempotency theo số hoá đơn. Lưu tax_code và status. Dead-letter cho lỗi không recover. Đối soát nightly query CQT, so sánh số lượng/tổng tiền. Pitfall: gửi trùng, schema thay đổi, clock skew, mất event. So sánh sync/async/batch.
+> Senior tip: DR không phải tài liệu, phải diễn tập; đo RTO thực tế, không tin lý thuyết.`,
+  follow: [
+ "Split-brain khi failover xảy ra như thế nào và cách ngăn?",
+ "Replication lag lớn ảnh hưởng booking consistency ra sao?",
+ "Chi phí DR site so với RTO yêu cầu, trade-off thế nào?"
+],
+  tags: [
+ "disaster recovery",
+ "backup",
+ "failover",
+ "patroni",
+ "postgresql",
+ "healthcare"
+]
+},
 
-> Senior tip: Outbox + idempotency key là hai trụ cột để không mất và không trùng hoá đơn.
-`,
-  follow: ['Outbox khác transactional messaging thế nào?', 'Làm sao xử lý schema evolution của API thuế?', 'Khi nào dùng batch file thay vì API?'],
-  tags: ['e-invoice', 'outbox', 'retry', 'reconciliation', 'idempotency', 'dead-letter']
-}
-
-,
 {
   id: 'design-095',
   topic: 'design',
