@@ -13,6 +13,13 @@ if ! ps -ef | grep -q '[a]utopilot.sh'; then
   echo "started autopilot"
 fi
 
+# agents share this worktree: keep the stash list free of stale entries (see scripts/stash-guard.sh)
+if ! ps -ef | grep -q '[s]tash-guard.sh'; then
+  nohup bash scripts/stash-guard.sh --loop >> logs/stash-guard.log 2>&1 &
+  echo $! > logs/stash-guard.pid
+  echo "started stash-guard"
+fi
+
 if ps -ef | grep -q '[w]orker.sh'; then
   echo "workers already running: $(ps -ef | grep -c '[w]orker.sh') processes (not starting more)"
 else
