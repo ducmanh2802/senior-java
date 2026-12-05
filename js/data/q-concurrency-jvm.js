@@ -7164,7 +7164,7 @@ Thread 2 tranh chan: inflate -> ObjectMonitor { _owner, _EntryList, _WaitSet, _r
 ### Ví dụ đời thực
 Một service Java 17 báo p99 tăng từ 15 ms lên 120 ms ngay sau khi bật DEBUG log cho một hot path. Chụp {{jcmd <pid> Thread.print}} nhiều lần liên tiếp thấy hàng trăm thread {{BLOCKED}} với dòng {{waiting to lock <0x000000078a3b2c10>}}, cùng một object {{Node}} lấy từ {{map.computeIfAbsent(key, ...)}} của một key rất nóng; thread đang giữ lock nằm trong logger. async-profiler {{-e lock}} xác nhận 95% thời gian chờ lock ở khối {{synchronized (node)}}. Nguyên nhân: câu {{log.debug(...)}} nằm **bên trong** khối synchronized, appender ghi file đồng bộ nên mỗi lần giữ lock kéo dài từ vài micro giây lên vài trăm micro giây; với một key nóng, mọi thread xếp hàng sau nhau. Sửa: đưa log ra ngoài khối synchronized (chỉ chép giá trị cần log vào biến cục bộ bên trong lock), dùng async appender, không bật DEBUG trên hot path ở production. Kết quả: p99 quay về 18 ms, thời gian chờ monitor theo JFR {{jdk.JavaMonitorEnter}} giảm hơn 95%.
 
-### Trả lời phỏng vấn 1 phút
+### Trả lời mẫu khi phỏng vấn
 "{{synchronized}} được JVM cài đặt theo từng bậc: object có mark word giữ trạng thái khoá; vào lock khi không tranh chấp là một CAS đổi mark word sang thin lock, với displaced header nằm trong LockRecord của stack — không cấp phát, không syscall. Có thread thứ hai tranh thì lock inflate thành ObjectMonitor với EntryList và WaitSet; {{wait()}} chuyển sang WaitSet, {{notify()}} đưa về EntryList chứ không trao lock, nên await phải ở trong while. Biased locking từng tồn tại để tối ưu lock một-thread nhưng bị gỡ ở JDK 18 vì chi phí revoke tại safepoint. Khi cần chứng minh contention tôi dùng JFR {{jdk.JavaMonitorEnter}} hoặc async-profiler {{-e lock}}, và đọc {{jcmd Thread.print}} để thấy ai đang {{locked}} và ai đang {{waiting for monitor entry}}."
 
 > Senior tip: ba chi tiết "tôi đã thấy trên production" khiến câu trả lời đáng tin hơn mọi lý thuyết: (1) thêm một dòng log in {{obj.toString()}} làm tăng p99 vì nó tính identity hash code và ép inflate; (2) {{synchronized}} trong driver/thư viện kết hợp virtual thread là nguồn pinning trước JDK 24; (3) phần lớn "lock contention" thực chất là **giữ lock khi gọi I/O** — giải pháp là thu nhỏ critical section hoặc chuyển sang cấu trúc single-writer, không phải đổi loại khoá.`,
@@ -7264,7 +7264,7 @@ Lý do: ghi {{VALUE}} trước, bật cờ {{READY}} sau bằng setRelease. Thre
 ### Ví dụ đời thực
 Một game server Java 11 dùng {{AtomicLong}} làm sequence number cho gói tin mạng (10 triệu gói/giây). Profiling async-profiler thấy 30% CPU ở vòng CAS của {{AtomicLong.incrementAndGet()}} (cache line bouncing giữa 16 core). Thử đổi sang {{VarHandle}} với mode {{setRelease}}/{{getAcquire}} cho pattern publish-subscribe: writer ghi payload rồi {{SEQUENCE.setRelease(seq+1)}}, reader vòng lặp {{while (SEQUENCE.getAcquire() <= lastRead)}} rỗng → throughput tăng 22%, p99 encoding latency giảm từ 45 µs xuống 35 µs. Tuy nhiên khi dùng cho thuật toán Dekker-style (hai thread mỗi bên ghi flag mình rồi đọc flag kia) thì {{release/acquire}} cho phép cả hai cùng thấy flag cũ → race. Sửa: đổi flag sang {{setVolatile}}/{{getVolatile}} (có thứ tự toàn cục) thì đúng. Kết luận: {{VarHandle}} mạnh nhưng phải chọn đúng mode; phần lớn code nghiệp vụ vẫn dùng {{AtomicLong}}/{{LongAdder}} an toàn hơn.
 
-### Trả lời phỏng vấn 1 phút
+### Trả lời mẫu khi phỏng vấn
 "VarHandle là cách công khai thay Unsafe để thao tác trực tiếp trường object, với các chế độ truy cập chọn được thứ tự bộ nhớ: volatile (có thứ tự toàn cục), release/acquire (đủ cho mẫu publish, rẻ hơn), opaque (chỉ nguyên tử, không ràng buộc thứ tự), và các rào bộ nhớ fullFence/loadFence/storeFence. Tôi dùng release/acquire cho mẫu 'ghi dữ liệu rồi bật cờ' để thread đọc thấy cờ mới thì chắc chắn thấy dữ liệu mới, chi phí thấp hơn volatile. Phần lớn thời gian tôi vẫn dùng AtomicInteger/ConcurrentHashMap, chỉ dùng VarHandle khi cần CAS trực tiếp trên trường hoặc đã đo thấy volatile là nút thắt."
 
 > Senior tip: VarHandle không làm ma thuật — nó chỉ biểu lộ rõ ràng những gì JMM cho phép. Khi phỏng vấn hỏi "volatile vs release/acquire khác nhau thế nào", câu trả lời chuẩn: volatile gồm release/acquire cộng thêm thứ tự toàn cục giữa các thao tác volatile (phải chặn cả StoreLoad, nên ghi volatile cần full fence), vì vậy đắt hơn; release/acquire đủ cho mẫu publisher/subscriber cờ. Hãy trả lời với ví dụ cụ thể và kèm lời khuyên "đo trước khi tối ưu".`,
@@ -7351,7 +7351,7 @@ public class SkipListDemo {
 ### Ví dụ đời thực
 Hệ thống định giá chứng khoán cần lưu 500k mã chứng khoán với giá theo thời gian thực, hỗ trợ truy vấn "tất cả mã trong khoảng A-Z" và cập nhật giá 100k lần/giây. Ban đầu dùng {{ConcurrentHashMap}} + {{TreeMap}} snapshot định kỳ: ghi nhanh nhưng query khoảng O(n) quét toàn bộ map. Chuyển sang {{ConcurrentSkipListMap}}: {{subMap("A", true, "Z", true)}} trả view O(log n + k) không khoá toàn bảng, 50 writer thread cập nhật CAS trên node riêng lẻ, throughput ghi 120k ops/s, p99 query 2 ms. Vấn đề: iterator yếu — một job báo cáo duyệt {{entrySet()}} trong 2 giây bỏ qua 0.3% phần tử mới thêm sau khi tạo iterator. Sửa: job snapshot {{new ArrayList<>(map.values())}} trước khi duyệt. Memory: 500k entry × ~80 byte/node = ~40 MB heap (vs ConcurrentHashMap ~32 MB), chấp nhận được. Kết luận: phù hợp khi cần ordered range query + high write concurrency; không phù hợp nếu chỉ cần point lookup.
 
-### Trả lời phỏng vấn 1 phút
+### Trả lời mẫu khi phỏng vấn
 "ConcurrentSkipListMap là bản đồ có thứ tự an toàn luồng, không khoá toàn bảng. Bên trong là skip list: mỗi node nằm trên một vài lớp, lớp cao giúp nhảy qua nhiều phần tử để tìm O(log n). Chèn/xóa cập nhật liên kết bằng CAS theo từng lớp, nên nhiều thread làm việc vùng khác nhau không chặn nhau. Iterator là yếu: không ném ConcurrentModificationException, có thể thấy hay không thấy thay đổi sau khi tạo, nhưng không bỏ qua phần tử đã đến. Tôi dùng khi cần duyệt khoảng theo thứ tự khóa; nếu chỉ tra cứu thì ConcurrentHashMap nhanh hơn và nhẹ hơn."
 
 > Senior tip: skip list trade-off là bộ nhớ: mỗi node giữ mảng tham chiếu theo số lớp (thống kê trung bình ít hơn 2 nhưng có thể cao), và random số lớp cần nguồn ngẫu nhiên an toàn luồng (ThreadLocalRandom). Khi cần bản đồ có thứ tự đồng thời ghi cao, đây là lựa chọn chính thức của JDK; nếu thứ tự không quan trọng, ConcurrentHashMap là đường lối đầu tiên.`,
@@ -7441,7 +7441,7 @@ public class ListenerListDemo {
 ### Ví dụ đời thực
 Một service WebSocket giữ danh sách phiên đang kết nối trong {{CopyOnWriteArrayList<Session>}} để broadcast giá. Lúc thiết kế chỉ có vài trăm phiên và ít người vào ra. Khi lên 20.000 phiên và khoảng 1.000 lượt kết nối/ngắt mỗi giây giờ cao điểm, mỗi {{add}}/{{remove}} chép lại cả mảng 20.000 reference (khoảng 80 KB), tức khoảng 80 MB/giây rác chỉ để cập nhật danh sách, và mọi lần ghi xếp hàng qua một lock chung. JFR cho thấy allocation rate tăng vọt, young GC từ 2 lên 30 lần/giây, p99 broadcast từ 1 ms lên 15 ms. Sửa: đổi sang {{ConcurrentHashMap.newKeySet()}} (thêm/xoá O(1), duyệt weakly consistent vẫn an toàn khi đang ghi). Kết quả: young GC về 3 lần/giây, p99 broadcast 1,2 ms. Bài học: CopyOnWriteArrayList chỉ hợp khi ghi rất hiếm so với đọc và danh sách nhỏ (như listener đăng ký lúc khởi động); ghi thường xuyên trên danh sách lớn thì chi phí chép mảng giết hiệu năng.
 
-### Trả lời phỏng vấn 1 phút
+### Trả lời mẫu khi phỏng vấn
 "CopyOnWriteArrayList là danh sách đọc không khoá: mỗi đọc lấy tham chiếu mảng nội bộ và mảng không bao giờ bị sửa chỗ, nên đọc nhất quán và rất nhanh. Ghi khoá toàn danh sách, sao chép toàn bộ mảng, sửa bản sao rồi trỏ tham chiếu tới bản mới. Iterator giữ ảnh chụp mảng tại thời điểm tạo, không thấy thay đổi sau đó, không ném ConcurrentModificationException. Trade-off là đọc nhanh, ghi chậm (sao chép toàn bộ mảng), nên dùng cho danh sách listener/subscriber đọc nhiều ghi hiếm, không dùng cho danh sách lớn ghi thường xuyên."
 
 > Senior tip: mẫu thiết kế này gọi là "phát hành bản mới thay vì sửa chỗ" — giống công bố cấu hình bằng object bất biến. Trong Spring, danh sách event listener hay các callback cấu hình là nơi CopyOnWriteArrayList hợp lý; nếu danh sách có mấy nghìn phần tử và ghi mỗi giây, hãy nghĩ lại vì mỗi ghi sao chép mảng cả ngàn phần tử, gây spike CPU và GC.`,
@@ -7536,7 +7536,7 @@ public class HandoffDemo {
 ### Ví dụ đời thực
 Một batch job xử lý 1 triệu record/ngày dùng {{Executors.newCachedThreadPool()}} (dùng {{SynchronousQueue}} bên dưới). Ban đầu 500 task/giây, mỗi task 200 ms → 100 thread, ổn định. Một ngày upstream đẩy burst 50k task trong 10 phút: {{SynchronousQueue}} không chứa task, mỗi task tạo thread mới → 8.000 thread native, OS từ chối tạo thêm ({{"unable to create native thread"}}), job crash. {{jcmd <pid> Thread.print}} đếm được hơn 8.000 thread {{pool-1-thread-*}}. Sửa: thay {{newCachedThreadPool}} bằng {{ThreadPoolExecutor}} core 50, max 200, {{ArrayBlockingQueue<>(5000)}}, {{CallerRunsPolicy}}. Burst 50k: 50 thread chạy, 5000 xếp hàng, 150 thread thời vụ chạy thêm, 44.800 task chờ producer (backpressure tự nhiên qua {{CallerRunsPolicy}}), không OOM, job hoàn thành 45 phút. Kết luận: {{SynchronousQueue}} chỉ hợp task ngắn, không burst; production phải bounded queue + rejection policy.
 
-### Trả lời phỏng vấn 1 phút
+### Trả lời mẫu khi phỏng vấn
 "SynchronousQueue là hàng đợi không chứa phần tử nào: mỗi put phải khớp với một take để giao handoff trực tiếp, producer và consumer gặp nhau cùng lúc. Có hai chính sách: không công bằng (mặc định, LIFO, thread mới có thể chen trước) và công bằng (FIFO, theo thứ tự chờ). JDK dùng nó trong Executors.newCachedThreadPool để mỗi task tạo thread mới khi không có thread rảnh. Trade-off là không đệm burst, nên chỉ dùng khi producer/consumer xử lý cùng nhịp và task ngắn; burst lớn làm caller chờ hoặc tạo quá nhiều thread."
 
 > Senior tip: SynchronousQueue không phải "hàng đợi nhanh" trong mọi trường hợp — nó chặn producer cho đến khi consumer sẵn sàng, nên latency của producer = thời gian consumer xử lý task trước. Dùng khi bạn muốn backpressure ép người gửi chờ ngay, không phải để "tách" producer ra khỏi consumer.`,
@@ -7640,7 +7640,7 @@ public class CompletionServiceDemo {
 ### Ví dụ đời thực
 Một API tìm kiếm khách sạn gọi 3 provider (A: 120 ms, B: 80 ms, C: 300 ms) song song, cần tổng hợp kết quả. Ban đầu dùng {{CompletableFuture.allOf}}: phải đợi provider C chậm nhất (300 ms) mới trả về, p99 320 ms. Chuyển sang {{ExecutorCompletionService}}: submit 3 task, vòng lặp {{take()}} lấy Future xong thì xử lý ngay — client nhận kết quả A sau 120 ms, B sau 80 ms, C sau 300 ms; UI hiển thị progressive (kết quả đầu tiên 80 ms, đầy đủ 300 ms). Fail-fast: provider B lỗi timeout 50 ms → {{take()}} lấy Future B trước, {{get()}} ném {{ExecutionException}}, catch block {{cancel(true)}} cho Future A, C còn lại → tiết kiệm tài nguyên. Load test 1k rps: p99 first-result 95 ms (vs 320 ms allOf), CPU giảm 15% do huỷ sớm task lỗi. Lưu ý: {{take()}} chờ mãi nếu task treo, production kết hợp {{poll(5, SECONDS)}} + alert.
 
-### Trả lời phỏng vấn 1 phút
+### Trả lời mẫu khi phỏng vấn
 "ExecutorCompletionService gói Executor với hàng đợi hoàn thành: submit N task, rồi take() lấy Future của task nào xong trước. Không phải đợi tất cả (wait-all), nên phù hợp lấy N kết quả đầu tiên hoặc fail-fast. Nó khác CompletableFuture.allOf: allOf đợi tất cả xong mới hoàn tất, còn CompletionService xử lý từng task khi xong. Lưu ý luôn get() mỗi Future để thấy lỗi, và take() phải đúng số lần submit để không treo mãi."
 
 > Senior tip: nếu cần "task đầu tiên thành công thì hủy các task còn lại", hãy tự hủy các Future còn lại trong khối catch, vì ExecutorCompletionService không tự hủy. Và với CompletableFuture, allOf là sự lựa chọn gọn hơn khi tổng hợp nhiều call sau khi tất cả xong; CompletionService thắng khi muốn xử lý kịp thời từng kết quả.`,
@@ -7730,7 +7730,7 @@ public class DoubleBufferDemo {
 - **Quên trả buffer đúng**: sau exchange, mỗi bên nhận buffer của kia; nếu viết nhầm vào buffer cũ thì ghi đè dữ liệu đang được kia đọc → hỏng dữ liệu. Cách tránh: luôn dùng đối tượng nhận lại từ exchange().
 - **exchange() không timeout**: nếu partner crash, bên kia treo vĩnh viễn. Cách tránh: exchange(v, timeout, unit).
 
-### Trả lời phỏng vấn 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Exchanger là điểm hẹn hai bên: gọi exchange(v) thì tôi gửi v đi và nhận đối tượng của partner về, cả hai phải đến điểm hẹn mới xảy ra. Mô hình điển hình là double-buffer pipeline: viết ghi vào buffer A, đọc xử lý buffer B, sau đó exchange tráo hai buffer, không copy dữ liệu và không chạm cùng mảng. Khác BlockingQueue: Exchanger không đệm, hai bên phải gặp trực tiếp, và cả hai đều nhận dữ liệu. Lưu ý luôn dùng đối tượng trả về từ exchange và dùng overload có timeout để không treo nếu partner lỗi."
 
 ### Ví dụ đời thực
@@ -7841,7 +7841,7 @@ public class PhaserDemo {
 - **arrive() không chờ mà code giả định đã chuyển pha**: chỉ arriveAndAwaitAdvance() mới chờ. Cách tránh: dùng đúng method theo ý muốn.
 - **Phaser không bao giờ kết thúc**: onAdvance luôn trả false và party không về 0 → thread chờ mãi. Cách tránh: thiết kế điều kiện kết thúc trong onAdvance.
 
-### Trả lời phỏng vấn 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Phaser là điểm hẹn nhiều pha cho phép số thành viên thay đổi: register() thêm thành viên, deregister() bỏ, arrive() báo đến không chờ, arriveAndAwaitAdvance() báo đến và chờ đủ thành viên chuyển pha, onAdvance() hook chạy khi đủ thành viên chuyển pha để quyết định tiếp tục hay kết thúc. Khác CyclicBarrier: số thành viên cố định và tất cả phải chờ; Phaser linh hoạt hơn, hợp cho pipeline nhiều giai đoạn với số worker thay đổi. Lưu ý arrive() không chờ, và phải thiết kế điều kiện kết thúc để phaser không treo mãi."
 
 ### Ví dụ đời thực
@@ -7936,7 +7936,7 @@ Nếu longWork() chạy 5 giây trong khi period 2 giây: lần thứ 2 bị tr�
 - **Future.cancel(true) không dừng task nếu task không kiểm tra interrupt**: tương tự ExecutorService. Cách tránh: task kiểm tra Thread.interrupted().
 - **Lỗi trong task định kỳ (ScheduledThreadPoolExecutor)**: exception làm task dừng lặp, không ném ra ngoài, không log trừ khi lấy Future.get(). Cách tránh: try/catch bao toàn thân task, log và metric.
 
-### Trả lời phỏng vấn 1 phút
+### Trả lời mẫu khi phỏng vấn
 "ScheduledThreadPoolExecutor dùng DelayQueue sắp xếp task định kỳ theo thời gian chạy tiếp theo, worker lấy khi đến giờ. scheduleAtFixedRate tính lần sau từ thời gian được lên lịch trước (bị trễ chồng chéo nếu một lần chạy lâu), còn scheduleWithFixedDelay tính từ khi lần trước kết thúc (luôn có khoảng nghỉ). Một task lâu có thể chặn các task định kỳ khác nên tách executor theo mức quan trọng và gói task bằng try/catch log metric. Nếu task chạy lâu, hãy chia nhỏ hoặc chuyển sang fixedDelay."
 
 ### Ví dụ đời thực
@@ -7980,7 +7980,7 @@ Hãy tưởng tượng cả công ty phải dừng làm việc để kiểm kê 
 - Vòng lặp xử lý hàng triệu record không có điểm dừng → TTSP lớn.
 - JIT inline method lớn làm mất safepoint poll → pause không giải thích được.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Safepoint là thời điểm JVM dừng mọi thread để làm việc toàn cục như GC. TTSP là thời gian từ yêu cầu dừng tới khi thread cuối cùng dừng. Một vòng lặp dài, đặc biệt counted loop, có thể không có poll safepoint trong thân, nên thread không dừng đúng lúc, JVM phải chờ, TTSP tăng và cả app bị treo. Tôi đo bằng -Xlog:safepoint và nếu cần bật UseCountedLoopSafepoints."
 
 ### Ví dụ đời thực
@@ -9157,13 +9157,12 @@ JFR giống **hộp đen máy bay** gắn sẵn trong JVM: lúc nào cũng ghi l
 - **Không đối chiếu thread dump**: JFR chỉ cho biết chờ lock nào; thread dump cho biết **ai đang giữ** lock đó. Cần cả hai.
 - **Chỉ chụp một JFR 10s**: mẫu quá ít. Cách tránh: JFR chạy liên tục (default), dump khi sự cố; hoặc async-profiler 60-120s dưới tải.
 
-### Trả lời miệng 1 phút
-"JFR ghi lock contention qua hai event: JavaMonitorEnter cho synchronized, ThreadPark cho ReentrantLock/LockSupport.park. Mở file .jfr bằng JMC hoặc jfr print, xem Lock Instances sắp theo wait time, đọc stack trace của lock hot nhất. Flame graph lock (async-profiler -e lock) chiều ngang là thời gian chờ, tìm đỉnh phẳng (self time) trên nhánh code của mình. Để biết ai giữ lock: thread dump {{jcmd Thread.print -l}}, tìm {{locked <0x...>}} (synchronized) hoặc {{Locked ownable synchronizers}} (ReentrantLock). Ghép monitor address từ JFR với dump để xác định object. Quy trình: JFR liên tục -> sự cố -> dump -> JMC -> Lock Instances -> thread dump -> fix code."
+
 
 ### Ví dụ đời thực
 Một API báo giá vận chuyển (shipping rate) bị chậm dần vào giờ cao điểm: p95 tăng từ 120 ms lên 2.8 giây, CPU 25%, connection pool DB vẫn trống. Triệu chứng gợi ý thread đang chờ chứ không phải thiếu tài nguyên. Điều tra: chụp 4 thread dump cách 5 giây bằng {{jcmd <pid> Thread.print}}. Ở cả 4 dump, khoảng 180 thread Tomcat đều ở trạng thái BLOCKED với dòng "waiting to lock <0x00000006c4d1e220>" trỏ vào {{RateCache}}; thread duy nhất giữ lock đó ở RUNNABLE, stack trace cho thấy nó đang gọi {{HttpClient.send()}} bên trong method {{reload()}} được đánh dấu {{synchronized}}. Nguyên nhân: mỗi lần cache tỉ giá hết hạn, thread đầu tiên vào {{reload()}} giữ lock và gọi HTTP sang đối tác (mất 1.5–3 giây), trong khi mọi request đọc tỉ giá cũng phải lấy cùng lock để vào {{get()}}. Cách xử lý: tách I/O ra khỏi vùng găng — {{reload()}} gọi HTTP trước, chỉ khoá trong vài micro giây để gán một snapshot bất biến mới ({{Map.copyOf}}) vào field {{volatile}}; {{get()}} đọc trực tiếp từ field volatile, không lock. Kết quả sau deploy: p95 trở lại 90 ms, không còn thread BLOCKED trên {{RateCache}} trong dump, và lần gọi đối tác chậm tiếp theo chỉ ảnh hưởng thread reload nền, không chặn luồng request.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Khi API chậm dần mà CPU thấp và DB rảnh, tôi nghi lock contention. Để chứng minh, tôi chụp 3-5 thread dump cách nhau vài giây và tìm các thread ở trạng thái BLOCKED chờ cùng một địa chỉ monitor; nếu cùng địa chỉ xuất hiện ở mọi dump thì đó là điểm tranh chấp thật. Tôi đọc tiếp thread đang giữ lock đó làm gì — phần lớn trường hợp nó đang gọi I/O như HTTP, DB, hoặc ghi log bên trong vùng synchronized. Để có số liệu định lượng, tôi dùng JFR với event jdk.JavaMonitorEnter hoặc async-profiler chế độ lock để xem thời gian chờ tích lũy theo từng lock. Cách giảm tranh chấp theo thứ tự ưu tiên: đưa I/O và việc chậm ra khỏi vùng giữ lock, dùng snapshot bất biến gán vào field volatile cho dữ liệu đọc nhiều ghi ít, chia nhỏ lock, hoặc dùng cấu trúc không lock như ConcurrentHashMap, LongAdder. Với trường hợp tôi gặp, nguyên nhân là một method synchronized vừa gọi HTTP vừa chặn mọi request đọc; sau khi tách I/O ra ngoài và chỉ khoá lúc gán snapshot, p95 giảm từ gần 3 giây xuống dưới 100 ms."
 
 > Senior tip: trong incident, tôi tìm dòng "- locked <0x...>" trong thread dump rồi xem thread đang giữ lock **làm gì**. Chín trên mười lần nó đang làm I/O (HTTP, DB, ghi log). Quy tắc review của tôi: không network call, query hay sleep bên trong synchronized/lock, trừ khi có comment giải thích vì sao bắt buộc.
@@ -9352,7 +9351,7 @@ tags: ['false sharing', 'cache line', '@Contended', 'JMH', 'perf c2c'],
  - **JIT inline method lớn làm mất safepoint poll**: method lớn được inline, poll bị bỏ. Cách tránh: tách method nhỏ, hoặc {{-XX:-Inline}} (chỉ debug).
  - **Quên bật safepoint log**: không biết TTSP là nguyên nhân. Cách tránh: luôn bật {{-Xlog:safepoint}} trên production.
  
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
  "Safepoint là lúc JVM dừng mọi thread để làm việc cần trạng thái nhất quán như GC, deoptimization. TTSP là thời gian chờ thread cuối cùng tới safepoint. Counted loop (for int i=0; i<N; i++) bị JIT tối ưu bỏ safepoint poll bên trong, nên thread không dừng được cho tới khi loop xong — TTSP tăng theo N. Đo bằng JFR event SafepointBegin/End hoặc log -Xlog:safepoint; TTSP > 100ms là báo động. Từ JDK 10, Loop Strip Mining (UseCountedLoopSafepoints) tự chèn poll vào counted loop, giảm TTSP vọt. Khắc phục: chia nhỏ loop, bật UseCountedLoopSafepoints, tránh busy-wait."
  
 ### Ví dụ đời thực
@@ -9363,13 +9362,13 @@ tags: ['false sharing', 'cache line', '@Contended', 'JMH', 'perf c2c'],
  - **Cách xử lý:** Nâng cấp lên Java 11/17 (nơi tính năng Loop Strip Mining tự động chèn safepoint) hoặc thêm flag {{-XX:+UseCountedLoopSafepoints}}.
  - **Kết quả:** Thời gian Reach Safepoint giảm xuống dưới 10ms, ứng dụng chạy mượt mà không còn hiện tượng treo cục bộ.
  
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
  "Safepoint là lúc JVM dừng mọi thread để làm việc cần trạng thái nhất quán như GC. TTSP là thời gian chờ thread cuối cùng tới safepoint. Counted loop (for i=0; i<N; i++) bị JIT bỏ safepoint poll để chạy nhanh, thread không dừng được, TTSP tăng theo N. Từ JDK 10, Loop Strip Mining (UseCountedLoopSafepoints) tự chèn poll vào loop, giảm TTSP. Đo bằng JFR SafepointBegin/End hoặc -Xlog:safepoint; TTSP > 100ms là báo động. Khắc phục: chia nhỏ loop, bật UseCountedLoopSafepoints, tránh busy-wait."
  
 ### Ví dụ đời thực
  Một service tính điểm rủi ro có p99 thỉnh thoảng nhảy lên 1.5 giây dù GC log báo các lần GC chỉ 20ms. Bật {{-Xlog:safepoint}}: một số dòng có "Reaching safepoint: 1480 ms" — JVM phải chờ gần 1.5 giây để mọi thread dừng. Dùng async-profiler ở chế độ ghi nhận thread chậm vào safepoint, tìm ra một vòng lặp {{for (int i = 0; i < n; i++)}} xử lý mảng 50 triệu phần tử trong một batch nội bộ: vòng lặp đếm bằng {{int}} được C2 tối ưu **bỏ safepoint poll** bên trong. Sửa: chia batch thành các đoạn 100.000 phần tử. Từ JDK 10, cơ chế loop strip mining ({{-XX:+UseCountedLoopSafepoints}}, mặc định bật với G1 trên các JDK hiện đại) đã giảm vấn đề này, nhưng service vẫn chạy JDK 8 nên phải sửa trong code; sau khi nâng JDK 17, TTSP tối đa còn dưới 5ms.
  
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
  "Safepoint là lúc JVM dừng mọi thread để làm việc cần trạng thái nhất quán như GC. TTSP là thời gian chờ thread cuối cùng tới safepoint. Counted loop (for i=0; i<N; i++) bị JIT bỏ safepoint poll để chạy nhanh, thread không dừng được, TTSP tăng theo N. Từ JDK 10, Loop Strip Mining (UseCountedLoopSafepoints) tự chèn poll vào loop, giảm TTSP. Đo bằng JFR SafepointBegin/End hoặc -Xlog:safepoint; TTSP > 100ms là báo động. Khắc phục: chia nhỏ loop, bật UseCountedLoopSafepoints, tránh busy-wait."
  
  > Senior tip: TTSP lớn thường bị nhầm là GC pause; log safepoint phân biệt rõ. Một method có vòng lặp 10 triệu lần không poll có thể làm TTSP hàng trăm ms.
@@ -9450,13 +9449,13 @@ tags: ['safepoint', 'TTSP', 'counted loop', 'JFR', 'JIT', 'loop strip mining'],
  - **Tăng Xmx bằng toàn bộ memory limit để ZGC "có chỗ"**: pod bị OOMKilled. Cách tránh: tính cả phần native.
  - **Không đo trên workload thật**: benchmark vi mô không phản ánh allocation/pause thực tế.
  
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
  "G1 chia heap thành region, dọn theo từng nhóm với mục tiêu pause mềm, MaxGCPauseMillis không phải cam kết; còn ZGC generational làm marking và relocation đồng thời nhờ load barrier nên pause dưới một mili giây, nhưng tốn thêm CPU. Tôi không chọn theo một con số pause mà theo SLO, CPU và RSS headroom. Benchmark đáng tin phải cùng JDK, cùng heap và quota container, cùng dữ liệu và tỷ lệ request, có warm-up, chạy vài giờ, và so cả p99, p999, throughput, CPU, RSS. Sau đó canary trên production với cấu hình rollback. Nếu ZGC đạt latency nhưng làm CPU peak cạn thì tôi giữ G1."
  
 ### Ví dụ đời thực
  Triệu chứng: dịch vụ pricing/gợi ý giá, Java 21, heap 32 GB, 2.500 req/s, SLO p99 < 120 ms. Dùng G1, phần lớn thời gian p99 ổn, nhưng khi traffic tăng và mixed GC xảy ra, có nhịp pause 180–350 ms làm p99 vượt SLO 2–3 lần/giờ. Allocation rate ~1.8 GB/s, chủ yếu object sống ngắn. Team thử ZGC generational trên môi trường staging với cùng traffic replay: pause GC giảm mạnh (quan sát dưới 1 ms phần lớn), p99 ổn định ~85–95 ms; CPU tổng thể tăng khoảng 6–8% do barrier/GC concurrent. Đánh đổi được chấp nhận vì SLO latency quan trọng hơn chi phí CPU. Trước khi lên production, team xác nhận bằng JFR và test 48 giờ.
  
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
  "G1 chia heap region, young/mixed GC, MaxGCPauseMillis là mục tiêu mềm; ZGC generational dùng colored pointers, load barrier, concurrent relocation để pause sub-ms, nhưng tốn CPU hơn. Tôi chọn theo SLO p99/p999, CPU headroom, allocation rate. Benchmark phải cùng JDK, heap, quota, traffic thật, chạy vài giờ, so p99/p999/throughput/CPU/RSS. Tôi từng chuyển pricing service heap 32GB từ G1 sang ZGC: p99 từ 180-350ms xuống 85-95ms, CPU tăng 6-8%, SLO đạt. Trade-off: ZGC tốn CPU, throughput có thể giảm nhẹ. Luôn đo baseline trước khi đổi."
  
  > Senior tip: nếu mục tiêu pause đạt nhưng CPU headroom cạn ở peak, collector đó chưa phù hợp production. Đừng tăng Xmx bằng toàn bộ memory limit của container.
@@ -9532,13 +9531,13 @@ tags: ['G1', 'ZGC', 'Parallel GC', 'latency', 'throughput', 'generational ZGC'],
  - **Dump đúng lúc pod đang phục vụ**: STW vài giây, timeout dây chuyền. Cách tránh: rút pod khỏi load balancer trước.
  - **Gửi dump qua chat/email**: lộ dữ liệu khách hàng. Cách tránh: lưu chỗ mã hoá, giới hạn quyền, xoá sau khi xong.
  
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
  "Shallow size là kích thước của riêng object, retained size là lượng bộ nhớ được giải phóng nếu object đó biến mất. Dominator tree xây dựa trên quan hệ mọi đường từ GC root tới B đều đi qua A, nên object đứng đầu với retained lớn chính là kẻ giữ bộ nhớ, thường là một collection có shallow rất nhỏ. Quy trình của tôi: lấy dump đúng lúc, mở Leak Suspects, sang Dominator Tree sắp theo retained, rồi Path to GC Roots loại weak và soft để biết field nào đang giữ, sau đó đối chiếu code. Với leak chậm tôi so sánh histogram của hai dump cách nhau vài giờ. Trade-off là dump dừng JVM và chứa dữ liệu nhạy cảm, nên tôi làm trên pod đã rút traffic và xử lý file cẩn thận."
  
 ### Ví dụ đời thực
  Service Spring Batch 5.0 trên Kubernetes (Java 21, 4 vCPU, 6 GB heap) xử lý file đối soát hàng ngày. Theo dõi metric Micrometer: old gen sau full GC tăng đều 150 MB/ngày, sau 5 ngày OOM. Rút pod khỏi LB, chụp heap dump ({{jcmd GC.heap_dump /dumps/heap1.hprof}}). 6 tiếng sau chụp dump 2. Mở MAT: Dominator Tree sắp retained → {{ArrayList}} đứng đầu retained 1.2 GB. Path to GC Roots (exclude weak/soft): static field {{BatchContext.processedIds}} -> {{ArrayList}} -> khoảng 45 triệu {{Long}} object (mỗi Long 24 B, tổng ~1,08 GB) + mảng {{Object[]}} bên trong ArrayList (45 triệu reference × 4 B với compressed oops ≈ 180 MB, chưa tính phần dư khi grow). Code review: {{BatchContext.processedIds}} là static {{List<Long>}} để tránh xử lý trùng, nhưng không bao giờ clear. Sửa: đổi thành {{HashSet<Long>}} + {{ScheduledExecutorService}} clear hàng ngày lúc 03:00. Kết quả: old gen ổn định 800 MB sau GC, không còn tăng dần. Metric {{jvm.gc.live.data.size}} alert nếu > 1.5 GB.
  
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
  "Shallow size là size của riêng object, retained size là memory được giải phóng nếu object đó chết — bao gồm mọi object nó dominator. Quy trình: dump đúng lúc, Leak Suspects, Dominator Tree sắp retained, Path to GC Roots loại weak/soft để tìm field giữ. Tôi từng debug leak old gen tăng 150 MB/ngày: Dominator chỉ ra static ArrayList<Long> giữ khoảng 45 triệu phần tử, retained 1.2 GB. Sửa: đổi HashSet + clear hàng ngày. Trade-off: dump là STW và có dữ liệu nhạy, nên chỉ chụp trên pod đã rút traffic, so sánh 2 dump cách nhau vài giờ cho leak chậm."
  
  > Senior tip: với leak tăng chậm, tôi không dump liên tục trên production vì mỗi lần là một lần STW. Tôi theo dõi xu hướng old gen sau GC qua metric, rồi chỉ chụp hai dump trên một pod đã rút khỏi traffic, cách nhau vài giờ. So sánh histogram giữa hai dump gần như luôn chỉ thẳng vào class đang tích tụ, sau đó Path to GC Roots cho biết đoạn code nào giữ nó.
@@ -12175,6 +12174,18 @@ Sàn forex xử lý 200k tick/s; p99 latency 50µs với single-thread + Disrupt
 ### Trả lời mẫu khi phỏng vấn
 "Matching engine thường single-thread vì determinism và latency: một thread không lock, cache nóng, xử lý lệnh theo thứ tự đến. Dùng Disruptor ring buffer pre-allocated để producer/consumer không allocation, đạt hàng triệu ops/s. Nhiều thread chỉ scale throughput nhưng tăng jitter; với trading, latency p99 quan trọng hơn throughput thô."
 
+### Khi nào dùng / không dùng
+Dùng khi: hệ thống cần xử lý lệnh theo thứ tự rõ ràng (determinism) và latency ultra thấp, ví dụ sàn giao dịch, đặt vé, đấu giá, volume lệnh cao nhưng mỗi lệnh xử lý nhanh. Không dùng khi: nghiệp vụ cần xử lý song song nhiều tác vụ độc lập, hoặc mỗi lệnh nặng (tính toán phức tạp, gọi I/O nhiều) — thì single-thread trở thành nút thắt; nên chia theo symbol (mã giao dịch) cho mỗi thread thay vì dùng lock chung.
+
+### Lỗi hay gặp
+- Nhiều thread cùng ghi vào ring buffer không qua sequence/CAS: hai producer ghi đè cùng một slot, mất lệnh. Sequence là bộ đếm tăng theo thứ tự, đảm bảo mỗi slot chỉ được nhận bởi một thread. CAS (Compare-And-Swap) là thao tác so sánh và hoán đổi nguyên tử, không khoá, giúp chỉ một thread nhận được mỗi vị trí.
+- Consumer đọc slot trước khi producer ghi xong: đọc dữ liệu rác. Disruptor dùng barrier (cổng kiểm tra) để consumer chỉ đọc khi sequence cho phép.
+- Ring buffer quá nhỏ: producer bị chặn chờ consumer giải phóng slot, latency tăng. Kích thước 2^N phải đủ lớn và pre-allocated (cấp phát sẵn trước) để không allocation trong hot path (đường xử lý quan trọng nhất, không được bị chậm bởi garbage collection).
+
+### Trên production
+- Matching engine nên gắn vào một core CPU riêng (pin thread) để cache L1/L2 nóng liên tục và branch predictor học được chuỗi lệnh, không chia carrier với request khác.
+- Theo dõi p99 latency (99% lệnh nhanh hơn con số này), không chỉ trung bình; một nhịp dừng của GC hay lock contention làm p99 vọt từ microsecond lên millisecond.
+- Không đặt logging đồng bộ, gọi DB hay HTTP bên trong vòng xử lý lệnh của matching engine; đẩy những việc đó ra hàng đợi nền khác.
 > Senior tip: Nếu cần scale, scale bằng sharding theo symbol (mỗi symbol một thread/core), không phải lock chung.`
 }
 ,
@@ -12194,6 +12205,33 @@ Hệ thống tick processing: trước tối ưu allocation 2KB/tick → GC paus
 ### Trả lời mẫu khi phỏng vấn
 "Hot path trading phải allocation-free: pre-allocate object trong ring buffer, reuse, primitive collections. Chọn ZGC/Generational ZGC để pause < 1ms. Warm-up JIT bằng traffic giả trước go-live. Đo bằng JFR và GC log, không đoán."
 
+### Khi nào dùng / không dùng
+Dùng khi: đường nóng (hot path) xử lý rất nhiều yêu cầu mỗi giây (tick giao dịch, đặt hàng) và latency p99 phải ổn định dưới một vài mili giây. Không dùng khi: xử lý batch ngang hàng, throughput quan trọng hơn độ chậm của từng lệnh — thì chấp nhận pause lâu hơn để tiết kiệm CPU.
+
+### Lỗi hay gặp
+- Allocation trong vòng lặp hot path: mỗi object mới tạo tạo thêm công việc cho GC, gây pause và jitter (độ chập chừng không ổn định).
+- Dùng ArrayList<Integer> hoặc autoboxing: mỗi int bị đóng gói thành Integer object, tạo rác nhiều và tăng áp lực cho GC.
+- Gọi logging đồng bộ hoặc tạo thread mới trong hot path: cả hai tốn thời gian không dự đoán trước, làm latency xấu hơn.
+
+### Trên production
+- Đo thực tế bằng HdrHistogram và sự kiện GC trong JFR, không tin vào cài đặt max-pause lý thuyết. HdrHistogram là cấu trúc lưu latency vào các nhóm (bucket) theo số chữ số hiệu, cho phép xuất percentile chính xác (p50, p99, p99.9).
+- Chọn ZGC/Generational ZGC với pause dưới một mili giây, nhưng chỉ khi còn đủ CPU headroom (dung lượng CPU trống ở giờ cao điểm); nếu CPU đã gần tràn, ZGC có thể gây allocation stall (luồng cấp phát phải chờ GC dọn xong).
+- Pre-allocate object pool, dùng mảng nguyên thủy thay vì ArrayList<Boxed>, tránh boxing trong đường nóng.
+### Thuật ngữ
+- Allocation: tạo object mới trên heap, sau này GC phải thu hồi, gây pause.
+- Autoboxing: đóng gói int thành Integer, tạo thêm object rác.
+- HdrHistogram: cấu trúc lưu latency để tính percentile chính xác (p99, p99.9).
+- CPU headroom: dung lượng CPU còn trống ở giờ cao điểm.
+- Allocation stall: luồng cấp phát phải chờ GC dọn xong trước khi tiếp tục.
+### Ví dụ code
+~~~java
+double[] prices = new double[4096]; // cấp phát sẵn, tái sử dụng trong hot path
+for (Tick t : ticks) {
+    prices[idx++] = t.price(); // không tạo object mới mỗi tick
+}
+~~~
+### Lưu ý triển khai
+Không nên coi ZGC là "bàn phím cao cấp" giải quyết mọi vấn đề latency; nếu ứng dụng allocation quá nhiều, ZGC vẫn phải làm việc nhiều và tốn CPU. Luôn đo allocation rate trước, rồi mới cân nhắc đổi collector. Trên container, gán CPU limit tương ứng để ZGC có đủ headroom cho concurrent relocation. Nếu CPU đã gần tràn, đổi sang ZGC có thể làm tổng latency tệ hơn.
 > Senior tip: Không tin vào max-pause setting; đo thực tế bằng HdrHistogram và JFR GC events.`
 }
 ,
@@ -12254,6 +12292,32 @@ Counter per-thread trong Disruptor: false sharing làm throughput giảm 3x; th�
 ### Trả lời mẫu khi phỏng vấn
 "CAS là lock-free primitive hardware-supported. False sharing là cache line contention giữa thread khác field. @Contended padding cách ly. Dùng khi profiling cho thấy contention; không premature."
 
+### Khi nào dùng / không dùng
+Dùng khi: profiling cho thấy tranh chấp (contention) cao trên counter hoặc cái lock, và false sharing là nguyên nhân (thêm thread thì throughput không tăng, thậm chí giảm). Không dùng khi: chưa đoán, chỉ speculative (trước khi có số liệu) — thì @Contended tốn bộ nhớ và có thể làm điều ngược lại.
+
+### Lỗi hay gặp
+- Dùng @Contended quên cờ -XX:-RestrictContended: annotation bị JVM bỏ qua âm thầm, không có cải thiện.
+- Padding bằng field long thừa trong cùng một class: HotSpot tự sắp xếp lại field, nên padding không nằm đúng vị trí, không đáng tin cậy.
+- Giả rằng volatile hoặc synchronized khắc phục false sharing: cả hai không đổi bố cục bộ nhớ, thậm chí volatile làm hiện tượng rõ hơn.
+
+### Trên production
+- Đo bằng perf c2c (Linux) hoặc JMH với nhóm (@Group) để xác nhận cache line bị chia sẻ trước khi sửa.
+- Ưu tiên LongAdder hoặc counter cục bộ theo thread rồi gộp lại, thay vì AtomicInteger khi tranh chấp cao.
+- Kiểm tra bố cục object bằng JOL (Java Object Layout) sau khi áp dụng @Contended.
+### Thuật ngữ
+- CAS (Compare-And-Swap): lệnh phần cứng so sánh và ghi nguyên tử, không khoá.
+- False sharing: hai thread ghi field khác nhau nhưng cùng cache line 64 byte, gây invalidation liên tục.
+- Cache line: đơn vị nhỏ nhất CPU đồng bộ giữa các core, thường 64 byte.
+- LongAdder: counter chia mảng Cell, mỗi thread cập nhật ô riêng, giảm tranh chấp.
+### Ví dụ code
+~~~java
+@Contended volatile long requests; // mỗi field nằm cache line riêng
+@Contended volatile long errors;
+~~~
+### Lưu ý triển khai
+@Contended phụ thuộc API nội bộ của JDK (jdk.internal.vm.annotation), có thể thay đổi giữa các phiên bản; cần biên dịch với --add-exports và chạy với -XX:-RestrictContended. Trên JDK 8 dùng sun.misc.Contended. Không nên lạm dụng @Contended vì mỗi field tốn thêm bộ nhớ (padding 128 byte mặc định), chỉ áp dụng khi profiling xác nhận false sharing là nguyên nhân thực sự.
+### Mẹo nhớ
+Nếu thêm thread mà throughput không tăng và CPU vẫn cao mà không thấy lock, hãy nghi false sharing; đo bằng perf c2c hoặc JMH trước khi dùng @Contended.
 > Senior tip: LongAdder thường tốt hơn AtomicInteger cho counter contention cao.`
 },
 {
@@ -15155,6 +15219,27 @@ Service p99 3ms với heap 8GB, allocation 500MB/s: bật Gen ZGC, pause <1ms, C
 ### Trả lời mẫu khi phỏng vấn
 Generational ZGC chia heap theo tuổi tác, dọn object trẻ rẻ hơn, pause <1ms. Bật bằng flag, theo dõi stall. Chỉ dùng khi p99 strict và CPU dư.
 
+### Cơ chế (từng bước)
+Generational ZGC chia heap theo tuổi tác: object vừa tạo nằm vùng young, object sống lâu cũ lên vùng old. Dọn vùng young thường xuyên và rẻ (chỉ quét object trẻ mới chết), dọn vùng old ít hơn. Khi GC chạy, ZGC di chuyển object (relocation) song song với ứng dụng, dùng colored pointer (một bit trong con trỏ lưu thông tin màu) và load barrier (kiểm tra mỗi lần đọc reference) để ứng dụng không bị dừng lâu. Flag -XX:+UseZGC bật ZGC, -XX:+ZGenerational bật dạng generational (JDK 21+). MaxGCPauseMillis không áp dụng cho ZGC; ZGC tự giữ pause dưới một mili giây.
+
+### Lỗi hay gặp
+- Bật ZGC khi CPU đã gần tràn: ZGC dùng thêm CPU cho concurrent relocation, có thể làm allocation stall và tổng latency tệ hơn.
+- Tăng Xmx bằng toàn bộ memory limit của container: pod bị OOMKilled vì ZGC cần heap rộng hơn live set để di chuyển object song song.
+- Quên theo dõi allocation stall: stall > 0 nghĩa allocation vượt khả năng GC, cần tăng heap hoặc giảm allocation rate.
+
+### Trên production
+- Bật -Xlog:gc*:file=gc.log:time,uptime,level,tags để theo dõi pause và ZGC sự kiện.
+- Quan sát metric ZGC Allocation Stall; nếu stall > 0 liên tục, tăng heap hoặc giảm allocation rate, hoặc quay về G1.
+- Chỉ chuyển toàn bộ traffic sang ZGC sau khi benchmark production thật (cùng JDK, heap, quota container, dữ liệu và tỷ lệ request) và chạy canary với cấu hình rollback.
+### Thuật ngữ
+- Colored pointer: bit trong con trỏ lưu metadata (màu), giúp ZGC di chuyển object mà không cập nhật mọi reference ngay.
+- Load barrier: kiểm tra mỗi lần đọc reference, sửa con trỏ nếu object đã bị di chuyển.
+- Allocation stall: luồng tạo object phải chờ GC dọn xong trước khi cấp phát tiếp.
+- RSS: tổng bộ nhớ quy trình (heap + metaspace + stack + native).
+### Ví dụ code
+~~~bash
+-XX:+UseZGC -XX:+ZGenerational -Xlog:gc*:file=gc.log:time,uptime,level,tags
+~~~
 > Senior tip: Luôn đo allocation stall và CPU GC overhead trước khi chuyển toàn bộ traffic.`,
   follow: [
     'Allocation stall xử lý thế nào?',
@@ -15189,6 +15274,31 @@ Pod limit 4GB, heap 1.2GB, RSS 3.8GB. NMT diff cho thấy Thread tăng 1.5GB do 
 ### Trả lời mẫu khi phỏng vấn
 Heap không phải toàn bộ RSS. Dùng NMT baseline diff để tìm component native phình, sau đó giới hạn từng component và sửa leak.
 
+### Vì sao heap đầy không phải lý do duy nhất
+Heap chỉ là một phần RSS (tổng bộ nhớ quy trình). Native memory (ngoài heap) gồm thread stack, direct buffer, metaspace, code cache và malloc arena có thể làm RSS vượt limit container → pod bị OOMKilled ngay cả khi heap chưa đầy. NMT (Native Memory Tracking) theo dõi từng component native; bật bằng -XX:NativeMemoryTracking=detail khi khởi động.
+
+### Lỗi hay gặp
+- Chỉ thử heap (-Xmx) khi OOMKilled: nếu nguyên nhân là thread leak hay direct buffer, tăng heap không giúp đỡ.
+- Quên chụp baseline trước khi diff: jcmd <pid> VM.native_memory baseline phải chụp trước, sau vài giờ mới diff để thấy component nào phình.
+- Giảm -Xss quá thấp (dưới 256k) có thể làm tràn stack trong recursion sâu hoặc gọi hàm nhiều cấp.
+
+### Trên production
+- Luôn bật NMT trên production (overhead khoảng 5%) để debug OOMKilled nhanh.
+- Giới hạn từng component: thread stack -Xss512k, direct buffer -XX:MaxDirectMemorySize, metaspace -XX:MaxMetaspaceSize, và MALLOC_ARENA_MAX=2 để giảm arena glibc.
+- So sánh RSS với NMT: chênh lệch lớn thường là malloc arena (glibc), cần cấu hình lại arena.
+### Thuật ngữ
+- RSS: tổng bộ nhớ quy trình, gồm heap + metaspace + stack + native malloc.
+- NMT (Native Memory Tracking): theo dõi bộ nhớ native theo component (Internal, Thread, Direct buffer...).
+- Malloc arena: vùng bộ nhớ glibc cấp phát, có thể phình và gây RSS cao.
+- Direct buffer: bộ nhớ ngoài heap dùng cho NIO, gói bởi -XX:MaxDirectMemorySize.
+### Ví dụ code
+~~~bash
+jcmd <pid> VM.native_memory baseline
+# sau vài giờ
+jcmd <pid> VM.native_memory detail.diff
+~~~
+### Lưu ý triển khai
+NMT có overhead khoảng 5%, chấp nhận được trên production để debug OOMKilled nhanh. Khi diff, phải chụp baseline trước rồi mới diff sau vài giờ; nếu không có baseline, khó biết component nào thực sự tăng. RSS cao không nhất quán là heap rò rỉ, có thể là malloc arena hoặc thread stack, nên phải so sánh cả hai.
 > Senior tip: Luôn bật NMT trên production (overhead ~5%) để debug OOMKilled nhanh.`,
   follow: [
     'NMT overhead là bao nhiêu?',
@@ -15225,6 +15335,27 @@ Service p99 spike 8s. Continuous recording dump sau sự cố không thấy gì.
 ### Trả lời mẫu khi phỏng vấn
 JFR continuous recording + exact allocation event cho hotspot. Event streaming bắt spike real-time. Tránh sampling throttle.
 
+### Cơ chế (từng bước)
+Bật JFR continuous recording (-XX:StartFlightRecording=settings=profile) chạy liên tục với overhead thấp (~1%). Xem sự kiện jdk.ObjectAllocationInNewTLAB (cấp phát trong vùng luân quy của thread) và jdk.ObjectAllocationOutsideTLAB (cấp phát ngoài TLAB, thường object lớn), aggregate theo stack trace để biết class/method cấp phát nhiều nhất. Event streaming (JDK 14+, jdk.jfr.consumer.EventStream) đẩy sự kiện real-time, bắt được spike mà continuous recording có thể làm mượt. Tránh jdk.ObjectAllocationSample vì chỉ lấy mẫu và bị throttle mặc định 150 mẫu/giây, bỏ sót hot path nhỏ.
+
+### Lỗi hay gặp
+- Dùng jdk.ObjectAllocationSample thay vì sự kiện chính xác (InNewTLAB/OutsideTLAB): chỉ lấy mẫu, throttle 150 mẫu/giây, bỏ sót hot path nhỏ.
+- Chỉ xem continuous recording sau sự cố mà không dùng event streaming: spike ngắn có thể bị làm mượt, không bắt được.
+- Suy luống allocation cao từ JFR mà không liên hệ với code thực tế: phải aggregate theo stack trace để tìm method/chính xác class cấp phát.
+
+### Trên production
+- Kết hợp JFR với async-profiler alloc để có flame graph chính xác, xác định xem allocation tập trung ở đâu.
+- Sau khi sửa (dùng lại object, pooling, escape analysis), đo lại allocation rate để xác nhận cải thiện.
+- Giữ continuous recording maxage đủ dài (ví dụ 6 giờ) để có dữ liệu khi sự cố xảy ra.
+### Thuật ngữ
+- TLAB (Thread-Local Allocation Buffer): vùng nhớ nhỏ riêng của mỗi thread để cấp phát object nhanh, không cần khoá chung.
+- ObjectAllocationInNewTLAB: sự kiện JFR ghi object cấp phát trong TLAB.
+- ObjectAllocationOutsideTLAB: sự kiện JFR ghi object quá lớn, cấp phát ngoài TLAB.
+- Event streaming: đẩy sự kiện JFR real-time (JDK 14+), khác continuous recording lưu lại file.
+### Ví dụ code
+~~~bash
+-XX:StartFlightRecording=settings=profile,duration=60s
+~~~
 > Senior tip: Kết hợp JFR với async-profiler alloc để có flame graph chính xác.`,
   follow: [
     'JFR overhead là bao nhiêu?',
