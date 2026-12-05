@@ -14570,72 +14570,60 @@ Payment service xử lý 4 kết quả. Trước dùng if-else instanceof → th
   id: 'modern-079',
   topic: 'modern',
   level: 'senior',
-  q: 'SequencedCollection / SequencedMap (Java 21): giải quyết vấn đề gì của List/Set/Map cũ? API nào hữu ích trong code nghiệp vụ (getFirst, getLast, reversed)?',
-  a: `**Tóm tắt:** Trước Java 21, truy cập phần tử đầu/cuối và duyệt ngược của List/Set/Map không thống nhất (List.get(0), Deque.peekFirst, SortedSet.first, LinkedHashMap...). SequencedCollection/SequencedSet/SequencedMap (Java 21) chuẩn hoá: getFirst(), getLast(), reversed() trả view đảo ngược. Hữu ích cho queue/stack logic, audit trail, pagination.
+  q: 'Trong service audit log đa luồng, vì sao view {{reversed()}} của {{SequencedCollection}} ném {{ConcurrentModificationException}} và cách xử lý an toàn?',
+  a: `**Tóm tắt:** {{SequencedCollection}} (Java 21) chuẩn hoá API truy cập phần tử đầu/cuối và đảo ngược, nhưng hầu hết implementation KHÔNG thread-safe. Nhiều thread cùng đọc/ghi → iterator và view {{reversed()}} ném {{ConcurrentModificationException}}, {{getFirst()}}/{{getLast()}} gặp race condition. Cần chọn cách xử lý: wrapper đồng bộ, chụp snapshot {{List.copyOf}}, hoặc cấu trúc đa luồng thích hợp.
 
-### Vấn đề trước Java 21
+### Tại sao không thread-safe
+1. **Không đồng bộ internally:** {{ArrayList}}, {{LinkedList}}... không khoá khi thêm/xóa.
+2. **{{modCount}} và fail-fast:** iterator/view theo dõi số lần sửa; thread B sửa khi thread A duyệt → {{ConcurrentModificationException}}.
+3. **{{reversed()}} là view:** supported bởi gốc, không copia. Thread A duyệt, thread B sửa → view thấy thay đổi bất ngờ.
+4. **Race condition TOCTOU:** kiểm tra {{isEmpty()}} rồi gọi {{getLast()}}; thread khác xoá giữa hai dòng → {{NoSuchElementException}}.
+5. **{{CopyOnWriteArrayList}} không implement {{SequencedCollection}}:** không có {{addFirst}}/{{removeFirst}}.
 
-- List: {{get(0)}}, {{get(size()-1)}}.
-- Deque: {{peekFirst}}, {{peekLast}}.
-- SortedSet: {{first}}, {{last}}.
-- Map: không có first/last entry chuẩn (LinkedHashMap không expose).
-- Duyệt ngược: {{ListIterator}} hoặc {{descendingIterator}} tuỳ loại.
-
-Mỗi collection một API → code khó đọc, dễ lỗi (size()-1 với empty list).
-
-### SequencedCollection (Java 21)
-
-Interface mới, super của List, Deque, SortedSet, LinkedHashSet... Thêm:
-- {{getFirst()}}, {{getLast()}}: ném NoSuchElementException nếu rỗng.
-- {{addFirst(e)}}, {{addLast(e)}}, {{removeFirst()}}, {{removeLast()}}.
-- {{reversed()}}: trả SequencedCollection view đảo ngược (không copy).
-
-### SequencedMap / SequencedSet
-
-- SequencedMap: {{firstEntry}}, {{lastEntry}}, {{pollFirstEntry}}, {{pollLastEntry}}, {{putFirst}}, {{putLast}}, {{reversed()}}.
-- SequencedSet: kế thừa SequencedCollection.
-
-### Hữu ích trong code nghiệp vụ
-
-1. Audit trail: lưu sự kiện theo thời gian; reversed() để hiển thị mới nhất trước mà không copy list.
-2. Queue/stack logic: addFirst/removeLast cho deque; getFirst cho FIFO.
-3. Pagination "cursor": getLast của page hiện tại làm cursor trang sau.
-4. LRU cache: LinkedHashMap + SequencedMap.putLast khi access → evict firstEntry.
-
-### Ví dụ
-
+### Code rủi ro
 ~~~java
 SequencedCollection<String> events = new ArrayList<>();
-events.addLast("login");
-events.addLast("purchase");
-String latest = events.getLast(); // purchase
-for (String e : events.reversed()) { /* purchase, login */ }
+for (String e : events.reversed()) { ... } // ConcurrentModificationException nếu thread khác sửa
+if (!events.isEmpty()) {
+    String last = events.getLast(); // NoSuchElementException nếu thread khác xoá
+}
 ~~~
 
-reversed() là view → thay đổi gốc phản ánh; không allocate.
+### Cách xử lý an toàn
+| Cách | Ưu | Nhược | Khi dùng |
+| Wrapper đồng bộ | Giữ API, đơn giản | Bị khoá, duyệt view phải {{synchronized}} ngoài, throughput thấp | Đọc ít, ghi ít |
+| Snapshot {{List.copyOf}} | Bất biến, chia sẻ an toàn | Chi phí copia {{O(n)}}, dữ liệu có thể cũ | Đọc nhiều, cần snapshot |
+| {{ConcurrentLinkedDeque}} | Lock-free, {{O(1)}} hai đầu | Không phải {{SequencedCollection}}, {{peek}} trả null | Queue đa luồng cao tải |
+| {{CopyOnWriteArrayList}} | Đọc không khoá | Ghi đắt (copia mảng), không phải {{SequencedCollection}} | Đọc cực nhiều, ghi hiếm |
 
-### Pitfall production
+Khi dùng wrapper đồng bộ, phải bao bọc vòng lặp duyệt trong {{synchronized}} trên wrapper.
 
-- getFirst/getLast ném NoSuchElementException nếu rỗng → kiểm tra isEmpty hoặc dùng Optional? (API không trả Optional; wrap nếu cần).
-- reversed() view: concurrent modification → ConcurrentModificationException.
-- Không phải mọi Map là SequencedMap (HashMap không phải) → cần LinkedHashMap/TreeMap.
-- addFirst trên ArrayList là O(n) (shift) → nếu cần O(1) dùng Deque/LinkedList.
+### Mã an toàn
+~~~java
+List<String> snapshot = List.copyOf(events.reversed()); // bất biến
+String latest = snapshot.isEmpty() ? null : snapshot.get(snapshot.size() - 1);
+~~~
 
 ### Ví dụ đời thực
-
-Audit log service trả 100 event mới nhất. Trước: copy list rồi Collections.reverse → allocate 100 object mỗi request, GC pressure. Sau: events.reversed().stream().limit(100) → zero-copy view, latency p99 giảm 30%, GC pause giảm. Pagination cursor dùng getLast() thay vì get(size()-1) → tránh off-by-one.
+Dịch vụ audit log, nhiều thread ghi, một thread reporting duyệt {{reversed()}} hiển thị 50 sự kiện mới nhất. Ban đầu {{ArrayList}} + {{reversed()}} trực tiếp → reporting ném {{ConcurrentModificationException}} ngẫu nhiên khi tải cao. Sửa: reporting lấy snapshot {{List.copyOf(events.reversed())}} rồi {{stream().limit(50)}} → không còn exception, báo giá 50 phần tử copia (khỏe nhẹ so với 10.000 sự kiện), độ trễ ổn định. Ghi giữ một writer thread duy nhất.
 
 ### Trả lời mẫu khi phỏng vấn
+"{{SequencedCollection}} của Java 21 chuẩn hoá truy cập phần tử đầu, cuối và duyệt ngược, nhưng hầu hết implementation không thread-safe. Trong đa luồng, nếu thread A đang duyệt view {{reversed()}} hoặc iterator còn thread B thêm/xóa phần tử, chương trình ném {{ConcurrentModificationException}}. {{getFirst}}/{{getLast}} cũng có race condition: kiểm tra {{isEmpty()}} rồi gọi, nhưng giữa hai dòng thread khác có thể xoá phần tử cuối nên ném {{NoSuchElementException}}. Em xử lý theo ba cách: chụp snapshot bằng {{List.copyOf(reversed())}} trước khi chia sẻ hoặc dùng lâu; giữ một writer thread duy nhất cho collection để tránh khoá; nếu cần nhiều thread ghi đồng thời, dùng {{ConcurrentLinkedDeque}} chấp nhận trade-off mất API {{SequencedCollection}} chuẩn và {{peekFirst}}/{{peekLast}} trả null thay vì ném exception. Em không bao giờ duyệt view nằm ngoài khối {{synchronized}} khi dùng wrapper đồng bộ, và không áp dụng {{SequencedCollection}} với {{HashSet}}/{{HashMap}} vì chúng không có thứ tự. Trong production, em luôn ưu tiên snapshot bất biến trước khi truyền view cho caller hoặc lưu lâu, tránh để view 'xem trôi' dữ liệu đang thay đổi."
 
-"SequencedCollection chuẩn hoá truy cập đầu/cuối và duyệt ngược cho mọi collection có thứ tự. Trước Java 21 mỗi loại một API, dễ lỗi với empty. Giờ dùng getFirst/getLast/reversed; reversed trả view không copy nên tiết kiệm memory. SequencedMap giúp LRU cache và audit trail. Pitfall: getFirst ném nếu rỗng, reversed là view (concurrent modification), HashMap không phải SequencedMap nên chọn LinkedHashMap. Em dùng cho audit trail, pagination cursor và queue logic."
-
-> Senior tip: reversed() là view, không phải copy — tận dụng cho stream pipeline lớn; nhưng nếu cần snapshot bất biến, wrap List.copyOf(events.reversed()).`,
+> Senior tip: {{reversed()}} là view không thread-safe — truyền cho caller hoặc lưu lâu hãy bọc {{List.copyOf()}} để chụp snapshot bất biến.`,
   follow: [
-    'reversed() trả view hay bản sao? Khi nào cần copy?',
-    'HashMap có phải SequencedMap không? Chọn collection nào để có first/last entry?',
-    'getFirst vs peekFirst (Deque): khác nhau ở exception và null?'
+    "{{reversed()}} là view hay bản sao, và hệ quả là gì khi collection gốc thay đổi?",
+    "Vì sao {{getFirst()}}/{{getLast()}} có thể ném exception ngay cả khi vừa kiểm tra {{isEmpty()}}?",
+    "Khi nào chọn {{ConcurrentLinkedDeque}} thay vì wrapper đồng bộ cho {{SequencedCollection}}?"
   ],
-  tags: ['sequenced-collections', 'java21', 'collections', 'senior', 'api'],
+  tags: [
+    "SequencedCollection",
+    "Java 21",
+    "concurrency",
+    "thread-safety",
+    "reversed",
+    "senior"
+  ],
   refs: [
     { type: 'doc', title: 'JEP 431: Sequenced Collections', url: 'https://openjdk.org/jeps/431' }
   ]
@@ -14899,155 +14887,142 @@ Service đặt hàng API POST {{/orders}} nhận JSON 30 trường. Ban đầu d
   id: 'modern-081',
   topic: 'modern',
   level: 'lead',
-  q: 'Sealed interface + switch pattern matching (Java 21) để xử lý kết quả thanh toán: phân loại kết quả và quyết định hành động nghiệp vụ, guard when, exhaustiveness khi thêm trạng thái mới, và ranh giới với JSON từ đối tác bên ngoài.',
-  a: `**Tóm tắt:** {{Sealed interface}} niêm phong tập subtype (kết quả thanh toán có số biến thể cố định), {{switch}} pattern matching deconstruct mỗi biến thể và compiler kiểm tra **exhaustiveness** (đủ mọi nhánh). Dùng guard {{when}} để thêm điều kiện (số tiền, mã lỗi), quyết định hành động (tự đối soát, chỉ retry lỗi tạm thời, chờ polling, cảnh báo). Kết quả thanh toán từ đối tác đến qua JSON nên dùng **DTO trung gian** deserialize rồi map sang sealed domain — không deserialize trực tiếp sealed từ JSON không tin cậy.
+  q: 'Khi tích hợp đối tác bên ngoài, vì sao dùng {{sealed interface}} + {{switch pattern matching}} giúp xử lý kết quả và bảo vệ khi đối tác thêm mã lỗi mới?',
+  a: `**Tóm tắt:** {{Sealed interface}} niêm phong tập kết quả gọi hệ thống đối tác (thành công, giới hạn tần suất, hết hạn xác thực, lỗi tạm thời, lỗi vĩnh viễn, ngắt mạch), mỗi kết quả là một record mang dữ liệu riêng. {{Switch}} pattern matching (Java 21) deconstruct và quyết định hành động: xử lý payload, lên lịch retry, làm mới token, cảnh báo, hoặc thất bại nhanh. Guard {{when}} thêm điều kiện. Exhaustiveness bắt buộc cập nhật mọi {{switch}} khi đối tác thêm loại kết quả mới — biến "quên xử lý lỗi mới" thành lỗi biên dịch. JSON không tin cậy → dùng record DTO trung gian, map sang sealed domain, không deserialize trực tiếp.
 
-### Thuật ngữ (giải thích lần đầu)
-- **Sealed interface:** interface niêm phong, chỉ cho phép danh sách class/record trong {{permits}} implements; compiler biết toàn bộ loại có thể tại compile-time.
-- **Pattern matching switch:** switch vừa kiểm tra kiểu/cấu trúc vừa gán biến component, ví dụ {{case Success(var txnId, var amount) -> ...}}.
-- **Exhaustiveness (đầy đủ):** switch bắt buộc xử lý mọi subtype; nếu thiếu, code không biên dịch được.
-- **Guard {{when}}:** điều kiện bổ sung trong nhánh case, ví dụ {{case Success s when s.amount().compareTo(TEN_MILLION) >= 0 -> ...}}.
-- **DTO trung gian:** object đơn giản chỉ để deserialize JSON từ bên ngoài, sau đó map sang domain object.
+### Cơ chế từng bước
+1. **{{sealed interface}} PartnerResult** permits 6 kiểu, compiler biết toàn bộ không gian kết quả.
+2. **Mỗi kết quả là một {{record}} mang dữ liệu riêng:** {{Success}} (payload, responseTimeMs), {{RateLimited}} (retryAfterSeconds), {{AuthExpired}} (endpoint), {{TransientError}} (code, message, retryable), {{PermanentError}} (code, message), {{CircuitOpen}} (retryAfterSeconds).
+3. **{{Switch}} pattern quyết định hành động:** {{case Success s ->}} xử lý payload; {{case RateLimited rl ->}} retry sau {{rl.retryAfterSeconds()}} giây; {{case AuthExpired ae ->}} làm mới token; {{case TransientError t when t.retryable() ->}} retry backoff + idempotency key; {{case TransientError t ->}} cảnh báo, không retry; {{case PermanentError p ->}} thất bại nhanh; {{case CircuitOpen co ->}} fail fast, fallback.
+4. **Exhaustiveness:** thêm loại mới ({{Maintenance}}) → {{switch}} thiếu nhánh lỗi compile, bổ sung trước deploy.
+5. **Ranh giới JSON:** JSON đối tác không tin cậy → record DTO trung gian ({{PartnerWebhook}}) deserialize Jackson, validate, map sang sealed. Không deserialize trực tiếp (literal có thể không khớp {{permits}}).
 
-### Cái gì - vì sao cần - cơ chế bên trong
-1. **Mô hình kết quả thanh toán:** mỗi kết quả là một record mang dữ liệu khác nhau: {{Success}} có {{txnId}}, {{amount}}, {{paidAt}}; {{Declined}} có {{reason}}, {{code}} (mã từ đối tác, ví dụ {{INSUFFICIENT_FUNDS}}, {{EXPIRED_CARD}}); {{Pending}} có {{txnId}} để poll sau; {{Error}} có {{errorCode}}, {{message}} và {{transientError}} (lỗi tạm thời như timeout đối tác).
-2. **Switch pattern + guard when:**
-   - {{case Success s when s.amount().compareTo(BigDecimal.valueOf(10_000_000)) >= 0 ->}} auto đối soát, ghi nhật ký kiểm tra.
-   - {{case Declined d when "INSUFFICIENT_FUNDS".equals(d.code()) ->}} thông báo khách hàng, **không retry** (lỗi do khách hàng).
-   - {{case Declined d when isTransient(d.code()) ->}} retry sau backoff với idempotency key.
-   - {{case Pending p ->}} lên lịch poll trạng thái sau 30 giây.
-   - {{case Error e ->}} cảnh báo team vận hành, không retry mù quáng.
-3. **Exhaustiveness:** thêm biến thể mới (ví dụ {{Chargeback}} có {{chargebackId}}, {{amount}}) -> mọi switch không cover báo lỗi compile, buộc cập nhật đúng chỗ trước khi deploy.
-4. **Ranh giới JSON:** webhook từ đối tác gửi JSON không tin cậy; dùng record DTO trung gian (ví dụ {{PartnerWebhook}}) deserialize bằng Jackson, validate, rồi map sang sealed {{PaymentResult}}. Không gán trực tiếp JSON vào sealed domain vì kiểu/literal từ bên ngoài có thể không khớp permits.
-
+### Mã ví dụ (dưới 30 dòng)
 ~~~java
-public sealed interface PaymentResult permits Success, Declined, Pending, Error, Chargeback {}
-
-public record Success(String txnId, BigDecimal amount, Instant paidAt) implements PaymentResult {}
-public record Declined(String txnId, String reason, String code) implements PaymentResult {}
-public record Pending(String txnId) implements PaymentResult {}
-public record Error(String txnId, String errorCode, String message, boolean transientError) implements PaymentResult {}
-public record Chargeback(String txnId, String chargebackId, BigDecimal amount) implements PaymentResult {}
-
-public PaymentAction handle(PaymentResult result) {
-    return switch (result) {
-        case Success s when s.amount().compareTo(BigDecimal.valueOf(10_000_000)) >= 0 ->
-            PaymentAction.AUTO_RECONCILE;
-        case Success s -> PaymentAction.RECORD_ONLY;
-        case Declined d when "INSUFFICIENT_FUNDS".equals(d.code()) ->
-            PaymentAction.NOTIFY_CUSTOMER_NO_RETRY;
-        case Declined d when isTransient(d.code()) -> PaymentAction.RETRY_WITH_IDEMPOTENCY;
-        case Pending p -> PaymentAction.SCHEDULE_POLL;
-        case Chargeback c -> PaymentAction.ALERT_OPS;
-        case Error e -> PaymentAction.ALERT_OPS;
+public sealed interface PartnerResult
+    permits Success, RateLimited, AuthExpired, TransientError, PermanentError, CircuitOpen {}
+public record Success(Object payload, long responseTimeMs) implements PartnerResult {}
+public record RateLimited(long retryAfterSeconds) implements PartnerResult {}
+public record AuthExpired(String endpoint) implements PartnerResult {}
+public record TransientError(String code, String message, boolean retryable) implements PartnerResult {}
+public record PermanentError(String code, String message) implements PartnerResult {}
+public record CircuitOpen(long retryAfterSeconds) implements PartnerResult {}
+public PartnerAction handle(PartnerResult r) {
+    return switch (r) {
+        case Success s -> PartnerAction.PROCESS;
+        case RateLimited rl -> PartnerAction.RETRY_LATER;
+        case AuthExpired ae -> PartnerAction.REFRESH_TOKEN;
+        case TransientError t when t.retryable() -> PartnerAction.RETRY_WITH_BACKOFF;
+        case TransientError t -> PartnerAction.ALERT_NO_RETRY;
+        case PermanentError p -> PartnerAction.FAIL_FAST;
+        case CircuitOpen co -> PartnerAction.FALLBACK;
     };
 }
 ~~~
 
 ### Khi nào dùng / không dùng
 | Tình huống | Nên dùng | Ghi chú |
-|---|---|---|
-| Kết quả nghiệp vụ có số trạng thái cố định, mỗi trạng thái dữ liệu khác nhau | Sealed + record + switch | Exhaustive, an toàn refactor |
-| Trạng thái thuần tuý, không mang dữ liệu khác nhau | Enum | Đơn giản hơn |
-| Danh sách trạng thái mở, thư viện bên ngoài bổ sung liên tục | Không dùng sealed | Thêm subtype buộc sửa mọi switch |
+| Kết quả đối tác số loại cố định, dữ liệu khác nhau | Sealed + record + switch | Exhaustive, an toàn khi thêm loại mới |
+| Kết quả thuần tuý thành công/thất bại | Enum hoặc boolean | Đơn giản hơn |
+| Danh sách lỗi mở, đối tác thêm mã liên tục | Cân nhắc không dùng sealed | Thêm subtype buộc sửa mọi switch |
 
 ### Pitfall production
-- **Dùng {{default}} trong switch sealed:** mất kiểm tra exhaustiveness, thêm trạng thái mới không bị compiler nhắc -> nhánh mới bị bỏ ngầm. Tránh default trừ lý do rõ ràng.
-- **Guard when sai hoặc bỏ qua null:** {{case Declined d when d.code().equals(x)}} nếu {{d.code}} null -> NPE; guard phải an toàn với null.
-- **Deserialize sealed trực tiếp từ JSON:** literal từ webhook có thể không khớp tên subtype -> lỗi runtime; dùng DTO trung gian + map rõ ràng.
-- **Thêm subtype mới nhưng quên một số switch:** compiler bắt hết trong cùng module, nhưng nếu logic xử lý rải rác ở nhiều module/service, dễ bỏ sót. Gom xử lý tại một chỗ (một service domain).
-- **Retry lệnh chuyển tiền:** chỉ retry lỗi tạm thời (timeout, đối tác bảo trì) và phải có idempotency key, nếu không có thể trừ tiền hai lần.
+- **{{default}} trong {{switch}} sealed:** mất exhaustiveness, loại mới bị nuốt im lặng. Chỉ {{default -> throw new IllegalStateException()}}.
+- **Guard {{when}} với null:** {{t.code}} null → NPE; guard null-safe.
+- **Xử lý rải rác ở nhiều service:** dễ bỏ sót. Gom tại một service domain.
+- **Retry giao dịch:** chỉ retry lỗi tạm thời + idempotency key, nếu không trừ tiền hai lần.
+- **Deserialize JSON trực tiếp vào sealed:** literal không khớp {{permits}} lỗi runtime; dùng DTO trung gian.
 
 ### Ví dụ đời thực
-Hệ thống webhook thanh toán xử lý lượng lớn giao dịch/ngày. Ban đầu dùng enum {{Status}} + chuỗi if-else rải rác ở 3 service: khi thêm trạng thái {{CHARGEBACK}}, một service quên cập nhật -> giao dịch chargeback bị xử lý như đơn bình thường, gây sai sót trước khi đối soát phát hiện. Refactor sang {{sealed interface PaymentResult}} với 5 record ở trên; thêm {{Chargeback}} compiler báo thiếu các switch, đội sửa hết trong một PR. Số lỗi xử lý nhầm trạng thái giảm mạnh sau refactor. Dùng DTO trung gian cho webhook đối tác giúp tránh lỗi khi đối tác thay đổi tên trường JSON.
+Gọi 3 đối tác (thanh toán, KYC, core banking), hàng ngàn giao dịch/giờ. Ban đầu enum {{Status}} + if-else rải rác: đối tác trả 429 mới → nhầm lỗi thường → retry ngay → bị chặn, độ trễ tăng 3-5x. Refactor sang sealed PartnerResult 6 loại; thêm {{Maintenance}} compiler báo lỗi 4 {{switch}}, đội sửa trong 1 PR. Retry sai giảm 80%, độ trễ p99 2.5s → 1.2s giờ cao điểm.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi dùng sealed interface để niêm phong tập kết quả thanh toán (Success, Declined, Pending, Error, Chargeback), mỗi loại là record mang dữ liệu của nó. Xử lý bằng switch pattern matching của Java 21 kèm guard when: đơn trên ngưỡng lớn tự đối soát, thẻ hết hạn thông báo khách hàng không retry, lỗi tạm thời như timeout đối tác retry kèm idempotency key, pending lên lịch poll, chargeback và lỗi hệ thống cảnh báo vận hành. Lợi ích lớn là exhaustiveness: thêm Chargeback khiến mọi switch thiếu nhánh lỗi biên dịch, phải sửa trước khi deploy. Vì webhook từ đối tác là JSON không tin cậy, tôi dùng record DTO trung gian deserialize rồi map sang sealed domain, không deserialize trực tiếp. Kết quả thực tế: lỗi xử lý nhầm trạng thái giảm mạnh sau refactor."
+"Tôi dùng sealed interface để niêm phong tập kết quả gọi hệ thống đối tác (thành công, giới hạn tần suất, hết hạn xác thực, lỗi tạm thời, lỗi vĩnh viễn, ngắt mạch), mỗi loại là record mang dữ liệu của nó. Xử lý bằng switch pattern matching Java 21 kèm guard when: thành công xử lý payload, giới hạn tần suất lên lịch retry, hết hạn xác thực làm mới token, lỗi tạm thời retry kèm idempotency key, lỗi vĩnh viễn thất bại nhanh, ngắt mạch fallback. Lợi ích lớn là exhaustiveness: đối tác thêm loại kết quả mới khiến mọi switch thiếu nhánh lỗi biên dịch, phải sửa trước deploy. Vì JSON đối tác không tin cậy, tôi dùng record DTO trung gian deserialize rồi map sang sealed domain, không deserialize trực tiếp. Thực tế: sai lầm retry giảm 80%, độ trễ p99 cải thiện rõ rệt giờ cao điểm."
 
-> Senior tip: sealed + switch biến 'quên case' từ lỗi runtime thành lỗi biên dịch - giá trị lớn nhất khi domain tiến hóa. Gom tất cả xử lý kết quả thanh toán tại một service domain, đừng để if-else rải rác ở nhiều chỗ.
-
-`,
+> Senior tip: sealed + switch biến 'quên loại lỗi mới' từ lỗi runtime thành lỗi biên dịch — giá trị lớn khi đối tác tiến hoá. Gom xử lý kết quả đối tác tại một service domain (anti-corruption layer), đừng để if-else rải rác.`,
   follow: [
-    'Khi nào bạn chọn enum thay vì sealed interface cho kết quả thanh toán?',
-    'Guard when trong switch pattern nên dùng khi nào, và lưu ý null ra sao?',
-    'Vì sao không nên deserialize trực tiếp sealed domain từ JSON webhook của đối tác?'
+    "Khi nào chọn enum thay vì sealed interface cho kết quả gọi đối tác?",
+    "Guard when trong switch pattern nên dùng khi nào, và lưu ý null ra sao?",
+    "Vì sao không nên deserialize trực tiếp sealed domain từ JSON phản hồi của đối tác?"
   ],
-  tags: ['sealed', 'pattern matching', 'switch', 'Java 21', 'payment', 'domain model', 'lead']
+  tags: [
+    "sealed",
+    "pattern matching",
+    "switch",
+    "Java 21",
+    "integration",
+    "retry",
+    "lead"
+  ]
 },
 {
   id: 'modern-082',
   topic: 'modern',
   level: 'senior',
-  q: 'SequencedCollection và các API mới Java 21 hữu ích trong code nghiệp vụ: lấy phần tử đầu/cuối, duyệt ngược, tập hợp duy trì thứ tự, và các trường hợp không nên dùng.',
-  a: `**Tóm tắt:** {{SequencedCollection}} (Java 21) chuẩn hoá thao tác đầu/cuối cho collection có thứ tự: {{getFirst()}}, {{getLast()}}, {{addFirst()}}, {{addLast()}}, {{removeFirst()}}, {{removeLast()}}, {{reversed()}}. Cùng có {{SequencedSet}} (giữ thứ tự chèn, không trùng), {{SequencedMap}} ({{firstEntry}}/{{lastEntry}}). Hữu ích cho rate limiter cửa sổ trượt, lịch sử sự kiện, audit, nhưng HashSet/HashMap không thứ tự nên không áp dụng, và {{reversed()}} là view không phải bản sao. Các API tạo immutable như {{List.of}}/{{Map.of}} (Java 9) và {{Stream.toList()}} (Java 16+) thường dùng chung.
+  q: 'Khi chọn cấu trúc dữ liệu cho lịch sử sự kiện lớn, vì sao {{addFirst}} trên {{ArrayList}} là O(n) và nên dùng {{ArrayDeque}}?',
+  a: `**Tóm tắt:** {{SequencedCollection}} (Java 21) chuẩn hoá thao tác đầu/cuối cho collection có thứ tự, nhưng mỗi implementation có chi phí khác nhau. {{getFirst()}}/{{getLast()}} là {{O(1)}} trên {{ArrayList}}, {{LinkedList}}, {{ArrayDeque}}, {{LinkedHashSet}}, {{TreeMap}}, còn {{addFirst()}}/{{removeFirst()}} trên {{ArrayList}} là {{O(n)}} vì dịch chuyển toàn bộ mảng. {{reversed()}} là view không copia, {{O(1)}} tạo. Chọn sai cấu trúc ({{addFirst}} nhiều lần trên {{ArrayList}} lớn) làm độ trễ tăng theo cấp số nhân. {{HashSet}}/{{HashMap}} không thứ tự → không áp dụng {{SequencedCollection}}.
 
-### Thuật ngữ (giải thích lần đầu)
-- **SequencedCollection:** collection có khái niệm "phần tử đầu và cuối" có thứ tự rõ ràng (List, Deque, LinkedHashSet...).
-- **Sliding window rate limiter:** giới hạn số request trong một cửa sổ thời gian trượt (ví dụ 100 request/giây), xoá bản ghi cũ khi quá hạn.
-- **Immutable (bất biến):** object không thể thay đổi sau khi tạo; {{List.of}} tạo list không cho add/remove/set.
-- **View:** đối tượng nhìn vào dữ liệu của collection gốc, thay đổi gốc sẽ phản ánh ngay trong view, không tốn copia.
+### Chi phí từng thao tác
+| Cấu trúc | {{getFirst}}/{{getLast}} | {{addFirst}}/{{addLast}} | {{removeFirst}}/{{removeLast}} | {{reversed()}} | Ghi nhớ |
+| {{ArrayList}} | {{O(1)}} | {{O(n)}} addFirst (dịch mảng) | {{O(n)}} removeFirst | {{O(1)}} view | Thứ tự chỉ số, cache tốt |
+| {{LinkedList}} | {{O(1)}} | {{O(1)}} | {{O(1)}} | {{O(1)}} view | Nhiều nút, cache kém |
+| {{ArrayDeque}} | {{O(1)}} | {{O(1)}} | {{O(1)}} | {{O(1)}} view | Không null, không chỉ số |
+| {{LinkedHashSet}}/{{Map}} | {{O(1)}} | {{O(1)}} | {{O(1)}} | {{O(1)}} view | Không trùng, bộ nhớ lớn hơn |
+| {{TreeSet}}/{{TreeMap}} | {{O(log n)}} | {{O(log n)}} | {{O(log n)}} | {{O(1)}} view | Tự sắp xếp |
 
-### Cái gì - vì sao cần - cơ chế bên trong
-1. **Lấy phần tử đầu/cuối:** trước Java 21, List dùng {{get(0)}}/{{get(size() - 1)}} (dễ sai {{IndexOutOfBoundsException}} nếu rỗng), Deque có {{peekFirst}}/{{peekLast}} nhưng không thống nhất. Java 21: {{getFirst()}}/{{getLast()}} trên mọi {{SequencedCollection}}, ném {{NoSuchElementException}} nếu rỗng.
-2. **Duyệt ngược mà không copia:** {{reversed()}} trả view đảo ngược; duyệt qua stream {{events.reversed().stream().limit(50)}} không tốn bộ nhớ copia. Thay đổi collection gốc phản ánh ngay trong view.
-3. **Tập hợp duy trì thứ tự, không trùng:** {{LinkedHashSet}} là {{SequencedSet}}: thêm phần tử duy trì thứ tự chèn và không trùng; lấy phần tử mới nhất qua {{getLast()}}.
-4. **Map có thứ tự đầu/cuối:** {{LinkedHashMap}} và {{TreeMap}} là {{SequencedMap}}: {{firstEntry()}}/{{lastEntry()}}/{{pollFirstEntry()}} giúp lấy entry cũ nhất/mới nhất, dùng cho rate limiter cửa sổ trượt.
+### Cơ chế bên trong
+- {{getFirst()}}/{{getLast()}}: {{ArrayList}} trả mảng đầu/cuối ({{O(1)}}); {{LinkedList}}/{{ArrayDeque}} trỏ head/tail ({{O(1)}}); {{LinkedHashSet}} qua danh sách liên kết nội bộ; {{TreeMap}} vào nút đầu/cuối ({{O(log n)}}).
+- {{addFirst()}} trên {{ArrayList}}: dịch toàn bộ mảng → {{O(n)}}. 100.000 phần tử, 1 lần {{addFirst}} ≈ 100.000 lần dịch. Thêm nhiều ở đầu → dùng {{ArrayDeque}}/{{LinkedList}}.
+- {{reversed()}}: view supported gốc, không copia, tạo {{O(1)}}. Sửa gốc phản ánh view; cần snapshot {{List.copyOf()}} ({{O(n)}}).
+- {{getFirst()}}/{{getLast()}} trên rỗng ném {{NoSuchElementException}}; {{peekFirst()}}/{{peekLast()}} trả null.
 
+### Mã ví dụ (dưới 30 dòng)
 ~~~java
-// Rate limiter cửa sổ trượt: tối đa 100 request mỗi giây cho mỗi khách hàng
-// Dùng TreeMap (SequencedMap) với key là giây epoch để gom nhóm request theo giây
-NavigableMap<Long, Integer> window = new TreeMap<>();
-void recordRequest(String customerId, Instant now) {
-    long second = now.getEpochSecond(); // bucket theo giây
-    window.merge(second, 1, Integer::sum);
-    // xoá bucket cũ hơn 1 giây: entry đầu tiên là cũ nhất
-    long cutoff = now.minusSeconds(1).getEpochSecond();
-    window.headMap(cutoff, true).clear(); // hoặc lặp pollFirstEntry
-    long count = window.values().stream().mapToInt(Integer::intValue).sum();
-    if (count > 100) { reject(); }
-}
-
-// Lịch sử sự kiện: lấy sự kiện mới nhất, hiển thị mới nhất đầu tiên (không copia)
-SequencedCollection<String> events = new LinkedHashSet<>();
-events.addLast("ORDER_CREATED");
-events.addLast("ORDER_PAID");
-String latest = events.getLast(); // ORDER_PAID
-List<String> latest50 = events.reversed().stream().limit(50).toList(); // Java 16+ toList() bất biến
+// Sai: addFirst nhiều lần trên ArrayList lớn
+SequencedCollection<String> events = new ArrayList<>(100_000);
+events.addFirst("mới nhất"); // O(n)
+// Đúng: ArrayDeque
+SequencedCollection<String> events = new ArrayDeque<>();
+events.addFirst("mới nhất"); // O(1)
+String latest = events.getLast(); // O(1)
+for (String e : events.reversed()) { ... } // không copia
+List<String> snapshot = List.copyOf(events.reversed());
 ~~~
 
-### Các API liên quan
-| API | Phiên bản | Dùng khi nào |
-|---|---|---|
-| {{getFirst()}}/{{getLast()}} | Java 21 | Lấy đầu/cuối collection có thứ tự, thay {{get(0)}}/{{get(size()-1)}} |
-| {{reversed()}} | Java 21 | Duyệt ngược audit/lịch sử, view không copia |
-| {{LinkedHashSet}} (SequencedSet) | Java 21 | Dedupe và giữ thứ tự chèn, lấy phần tử mới nhất |
-| {{TreeMap}} (SequencedMap) | Java 21 | Rate limiter, lấy entry cũ nhất qua {{firstEntry()}} |
-| {{List.of()}}/{{Map.of()}} | Java 9 | Tạo danh sách/bản đồ hằng số bất biến |
-| {{Stream.toList()}} | Java 16+ | Thu thập stream thành danh sách chỉ đọc |
+### Bảng chọn cấu trúc
+| Nhu cầu | Chọn | Lý do |
+| Đọc đầu/cuối nhiều, thêm cuối nhiều | {{ArrayList}} | {{O(1)}}, cache tốt |
+| Thêm/xóa hai đầu nhiều | {{ArrayDeque}} / {{LinkedList}} | {{O(1)}} hai đầu, không dịch mảng |
+| Không trùng + giữ thứ tự chèn | {{LinkedHashSet}} | {{SequencedSet}}, {{getLast()}} = mới nhất |
+| Entry đầu/cuối (rate limiter) | {{TreeMap}} / {{LinkedHashMap}} | {{SequencedMap}}, {{firstEntry()}}/{{lastEntry()}} |
+| Sắp xếp + đầu/cuối | {{TreeSet}} / {{TreeMap}} | {{O(log n)}}, tự sắp xếp |
+| Đa luồng không đồng bộ | Không dùng trực tiếp | Cần wrapper đồng bộ hoặc {{snapshot}} |
 
-### Pitfall production
-- **{{HashSet}}/{{HashMap}} không thứ tự:** không implement {{SequencedCollection}}/{{SequencedMap}}, không có {{getFirst}}/{{getLast}}; cần {{LinkedHashSet}}/{{TreeMap}}.
-- **{{reversed()}} là view:** sau khi duyệt xong nếu collection gốc bị sửa, view đã dùng có thể thay đổi; cần {{snapshot}} hãy dùng {{List.copyOf(events.reversed())}}.
-- **{{getFirst()}}/{{getLast()}} trên collection rỗng:** ném {{NoSuchElementException}}; hãy kiểm tra {{isEmpty()}} trước.
-- **{{addFirst}}/{{addLast}}/{{removeFirst}}/{{removeLast}} trên {{ArrayList}}:** ném {{UnsupportedOperationException}} (không hỗ trợ); cần O(1) dùng {{ArrayDeque}}/{{LinkedList}}.
-- **{{List.of()}} không chấp nhận null:** phần tử null ném NPE; dùng {{ArrayList}} nếu cần null.
-- **{{Stream.toList()}} trả về danh sách bất biến:** không add/sort/sau đó; cần sửa thì dùng {{collect(Collectors.toCollection(ArrayList::new))}}.
+### Khi KHÔNG nên dùng
+- {{HashSet}}/{{HashMap}}: không thứ tự, không implement {{SequencedCollection}}.
+- Đa luồng đọc/ghi không đồng bộ: {{ConcurrentModificationException}} hoặc race condition. Dùng {{snapshot}} {{List.copyOf}}.
+- {{addFirst}}/{{removeFirst}} nhiều lần trên {{ArrayList}} lớn: {{O(n)}} → dùng {{ArrayDeque}}/{{LinkedList}}.
+- Truy cập chỉ số {{get(i)}} nhiều: {{ArrayDeque}} không hỗ trợ chỉ số → {{ArrayList}}.
 
 ### Ví dụ đời thực
-API public cho đối tác giới hạn 100 request/giây mỗi khách hàng để tránh dùng lạm dụng. Ban đầu dùng {{ArrayList}} lưu timestamp của mỗi request và xoá hết rồi thêm mới -> dưới tải cao, độ trễ tăng cao và GC nhiều vì copia list liên tục. Đổi sang {{TreeMap<Long, Integer>}} (SequencedMap) với bucket theo giây: mỗi request {{merge}} bucket, xoá bucket cũ hơn 1 giây bằng {{headMap(cutoff).clear()}}, đếm tổng qua stream. Kết quả: độ trễ ổn định ở tải cao, giảm đáng kể đối tượng trung gian tạo ra mỗi giây. Lịch sử sự kiện dùng {{LinkedHashSet}} để hiển thị 50 sự kiện mới nhất đầu tiên qua {{reversed()}} view, không copia, GC pause ổn định.
+Lịch sử sự kiện 50.000 sự kiện/ngày, lấy mới nhất ({{getLast()}}) và hiển thị 100 mới nhất đầu tiên ({{reversed().stream().limit(100)}}). Ban đầu {{ArrayList}} + {{addFirst}} đặt mới nhất đầu → {{O(n)}} mỗi lần, suy giảm rõ rệt trên 10.000 phần tử. Đổi {{ArrayDeque}}: {{addFirst}}/{{getLast()}} {{O(1)}}, thêm 100.000 sự kiện ổn định dưới 5ms, {{reversed()}} view không copia. Dùng {{LinkedHashSet}} nếu cần loại trùng giữ thứ tự. Kết quả: p99 ghi sự kiện 15ms → dưới 2ms, ít đối tượng trung gian.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi dùng SequencedCollection của Java 21 để chuẩn hoá lấy phần tử đầu/cuối: getFirst/getLast thay vì get(0)/get(size()-1), tránh lỗi IndexOutOfBounds khi rỗng. reversed() trả view đảo ngược, hữu ích để hiển thị lịch sử sự kiện mới nhất đầu tiên mà không copia bộ nhớ. Khi cần tập hợp không trùng nhưng giữ thứ tự, tôi chọn LinkedHashSet (SequencedSet); cần lấy entry cũ nhất/mới nhất, ví dụ rate limiter cửa sổ trượt, tôi dùng TreeMap (SequencedMap) với firstEntry/headMap. Cùng với đó là List.of/Map.of (Java 9) tạo hằng số bất biến và Stream.toList() (Java 16+) thu kết quả chỉ đọc. Pitfall: HashSet/HashMap không có thứ tự nên không áp dụng được, reversed là view (cần copy nếu muốn snapshot an toàn), getFirst ném nếu rỗng nên kiểm tra isEmpty. Thực tế chuyển rate limiter từ ArrayList sang TreeMap làm độ trễ ổn định ở tải cao."
+"{{SequencedCollection}} của Java 21 chuẩn hoá truy cập đầu/cuối, nhưng mỗi implementation có chi phí khác nhau. {{getFirst}}/{{getLast}} là {{O(1)}} trên {{ArrayList}}, {{LinkedList}}, {{ArrayDeque}}, còn {{addFirst}}/{{removeFirst}} trên {{ArrayList}} là {{O(n)}} vì dịch chuyển toàn bộ mảng — thêm nhiều lần ở đầu danh sách lớn làm độ trễ tăng theo cấp số nhân. {{reversed()}} là view không copia, tạo {{O(1)}}, nhưng thay đổi collection gốc ảnh hưởng ngay view; cần {{snapshot}} {{List.copyOf()}} nếu muốn dữ liệu bất biến. Em chọn {{ArrayList}} khi đọc đầu/cuối nhiều, {{ArrayDeque}}/{{LinkedList}} khi thêm/xóa hai đầu nhiều, {{LinkedHashSet}} khi không trùng nhưng giữ thứ tự, {{TreeMap}}/{{LinkedHashMap}} khi cần entry đầu/cuối. {{HashSet}}/{{HashMap}} không thứ tự nên không dùng {{SequencedCollection}}. Thực tế chuyển lịch sử sự kiện từ {{ArrayList}} sang {{ArrayDeque}} làm p99 ghi sự kiện giảm hơn bảy lần. Em luôn kiểm tra chi phí addFirst trước khi chọn cấu trúc cho danh sách lớn, ưu tiên ArrayDeque khi thao tác hai đầu nhiều."
 
-> Senior tip: reversed() là view, không phải copia - tận dụng cho stream pipeline lớn; nếu truyền cho caller hoặc lưu lâu, hãy bao bọc List.copyOf() để tránh ảnh hưởng khi collection gốc thay đổi.
-
-`,
+> Senior tip: {{reversed()}} là view không copia — tiện cho stream pipeline lớn, nhưng truyền cho caller hoặc lưu lâu hãy bọc {{List.copyOf()}}. addFirst trên ArrayList lớn là {{O(n)}}, bẫy hiệu năng hay bị bỏ qua.`,
   follow: [
-    'HashSet có phải SequencedCollection không, và chọn collection nào để có getFirst/getLast?',
-    'reversed() là view hay bản sao, và hệ quả là gì khi collection gốc thay đổi?',
-    'Stream.toList() trả về danh sách có thể sửa không, và khi nào cần ArrayList thay thế?'
+    "{{addFirst()}} trên {{ArrayList}} lớn có chi phí ra sao, và khi nào tránh dùng?",
+    "{{reversed()}} là view hay bản sao, và khi nào cần {{List.copyOf()}}?",
+    "Khi nào chọn {{ArrayDeque}} thay vì {{ArrayList}} cho thao tác đầu/cuối?"
   ],
-  tags: ['SequencedCollection', 'SequencedSet', 'SequencedMap', 'Java 21', 'rate limiter', 'senior']
+  tags: [
+    "SequencedCollection",
+    "Java 21",
+    "performance",
+    "collections",
+    "senior"
+  ]
 },
 {
   id: 'modern-083',
