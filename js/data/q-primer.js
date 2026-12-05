@@ -86,7 +86,7 @@ volumes:
 - Làm sao giảm kích thước image và build nhanh hơn?
 - Xem thêm: các câu devops-* trong ngân hàng câu hỏi.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Docker đóng gói ứng dụng cùng toàn bộ môi trường chạy thành image. Container là một tiến trình được cô lập chạy từ image đó, nên dev, test và prod chạy y hệt nhau. Với Spring Boot, tôi viết Dockerfile multi-stage: giai đoạn đầu build bằng Maven, giai đoạn hai chỉ copy file jar vào image JRE nhỏ gọn, chạy bằng user không phải root, đặt MaxRAMPercentage để JVM tôn trọng giới hạn RAM của container. Dữ liệu cần giữ lại thì để trong volume, secret truyền lúc chạy chứ không nhúng vào image, và tag image theo phiên bản cụ thể để dễ rollback."
 
 ### Ví dụ đời thực
@@ -187,7 +187,7 @@ kubectl rollout undo deploy/orders -n shop    # quay lại bản trước
 - Rolling update vs blue-green vs canary?
 - Vì sao pod bị OOMKilled dù heap còn trống? (Tổng bộ nhớ của JVM gồm heap, metaspace, thread stack, direct buffer, nên có thể vượt limit.)
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Kubernetes là hệ thống điều phối container: tôi khai báo trạng thái mong muốn, ví dụ Deployment 3 replica của image phiên bản 1.4, và K8s tự giữ đúng trạng thái đó, tạo lại pod chết và rolling update khi có bản mới. Pod là đơn vị chạy tạm thời; Service cho một tên DNS ổn định và cân bằng tải giữa các pod; Ingress đưa traffic HTTP từ ngoài vào. Với Spring Boot, tôi đặt requests và limits phù hợp với bộ nhớ JVM, readiness probe vào actuator readiness để chỉ nhận traffic khi sẵn sàng, liveness probe chỉ kiểm tra tiến trình còn sống, bật graceful shutdown, và cấu hình qua ConfigMap, Secret."
 
 ### Ví dụ đời thực
@@ -288,7 +288,7 @@ class InventoryListener {
 - Làm sao không mất sự kiện khi ghi DB và gửi Kafka? (Outbox pattern.)
 - Kafka khác RabbitMQ thế nào?
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Kafka là một log sự kiện phân tán: producer ghi nối đuôi vào topic, topic chia thành partition để song song, mỗi sự kiện có offset. Sự kiện không bị xoá khi đọc mà giữ theo retention, nên nhiều consumer group đọc độc lập và có thể đọc lại. Thứ tự chỉ đảm bảo trong một partition, nên tôi đặt key là id thực thể, ví dụ orderId. Trong một group, mỗi partition do một consumer xử lý, nên độ song song bằng số partition. Tôi dùng at-least-once, commit sau khi xử lý, nên consumer phải idempotent, và dùng outbox để không mất sự kiện khi vừa ghi DB vừa phát Kafka."
 
 ### Ví dụ đời thực
@@ -370,7 +370,7 @@ class ProductService {
 - Làm sao giữ cache và DB nhất quán khi cập nhật?
 - Redis vì sao nhanh dù xử lý lệnh đơn luồng? (Dữ liệu trong RAM, cấu trúc dữ liệu tối ưu, I/O multiplexing, không tốn chi phí khoá.)
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Redis là kho key-value trong RAM, độ trễ dưới mili giây, có nhiều kiểu dữ liệu như string, hash, list, set, sorted set, stream và hỗ trợ TTL. Trong backend tôi dùng nó cho cache, rate limit, session, khoá phân tán và bảng xếp hạng, nhưng DB vẫn là nguồn dữ liệu chuẩn. Cache tôi làm theo cache-aside: Cacheable để đọc, khi cập nhật thì ghi DB rồi xoá cache, luôn có TTL. Tôi cẩn thận với cache stampede khi key hot hết hạn, tránh lệnh KEYS và big key vì Redis xử lý lệnh đơn luồng."
 
 ### Ví dụ đời thực
@@ -461,7 +461,7 @@ s3.putObject(PutObjectRequest.builder().bucket("reports-prod").key("2026/10/repo
 - SQS khác SNS, khác Kafka thế nào?
 - Làm sao app trong container có quyền gọi S3 mà không cần access key?
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Với một app Spring Boot trên AWS, tôi đặt load balancer ALB ở subnet public, các container chạy trên ECS Fargate hoặc EKS ở subnet private trải ít nhất hai AZ, và DB là RDS Postgres Multi-AZ chỉ cho app truy cập qua Security Group. Image để trên ECR. Quyền gọi S3 hay SQS cấp qua IAM role theo least privilege, không bao giờ dùng access key trong code; mật khẩu DB để trong Secrets Manager. Log và metric lên CloudWatch, có alarm cho lỗi và độ trễ, kèm budget alarm để kiểm soát chi phí. Việc bất đồng bộ thì đẩy qua SQS cho worker xử lý."
 
 ### Ví dụ đời thực
@@ -550,7 +550,7 @@ Timer.builder("payment.call").register(registry).record(() -> paymentClient.char
 - SLO, SLI, SLA khác nhau thế nào?
 - Bạn đã điều tra một sự cố production bằng observability ra sao? (Chuẩn bị một câu chuyện STAR.)
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Tôi dùng ba trụ cột. Metric để biết có vấn đề hay không, với RED là rate, errors, duration theo percentile cho mỗi API, cộng metric JVM, connection pool và metric nghiệp vụ, qua Actuator, Micrometer, Prometheus và Grafana. Trace để biết chậm ở service nào, qua Micrometer Tracing với OpenTelemetry, có lấy mẫu. Log JSON có traceId để đọc chi tiết, gom về một nơi. Alert dựa trên SLO theo triệu chứng người dùng thấy. Tôi tránh nhãn có cardinality cao như userId, và không log dữ liệu nhạy cảm."
 
 ### Ví dụ đời thực
@@ -634,7 +634,7 @@ Người dùng: "Query lấy đơn hàng tháng này sao chậm vậy?"
 - **Trả kết quả quá lớn** → tràn context, tốn token, AI trả lời kém.
 - **Tin dữ liệu trả về như mệnh lệnh** → dính prompt injection.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "MCP là chuẩn mở để ứng dụng AI kết nối với công cụ và dữ liệu, giống cổng USB-C: tôi viết một MCP server cung cấp tools để AI gọi, resources để AI đọc và prompts mẫu, và mọi host hỗ trợ MCP như Claude Code hay Claude Desktop đều dùng được. Giao tiếp theo JSON-RPC qua stdio cho công cụ local, hoặc HTTP cho server từ xa. Khi thiết kế, tôi chú trọng tên và mô tả tool nói rõ khi nào dùng, input schema chặt, output gọn và lỗi rõ ràng. Về bảo mật, tôi coi dữ liệu trả về là không tin cậy vì có thể chứa prompt injection, nên giới hạn quyền ngay ở tầng hệ thống, ví dụ DB user chỉ SELECT, có auth và audit log."
 
 ### Ví dụ đời thực
@@ -714,7 +714,7 @@ git push origin main
 - **Chạy {{git reset --hard}} để "dọn"**: mất vĩnh viễn thay đổi chưa commit; nếu lỡ thì {{git reflog}} thường còn cứu được.
 - **Merge xong mới thấy commit message "sửa lỗi" vô nghĩa** → luyện viết message nói rõ **vì sao**, không chỉ "sửa".
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Git là hệ thống quản lý phiên bản phân tán, mọi nơi có toàn bộ lịch sử. Thao tác hằng ngày của tôi là: tạo nhánh cho từng tính năng, sửa code rồi {{git add}} để chọn thay đổi vào staging, {{git commit}} với message rõ lý do, và {{git push}} lên remote. Khi nhánh chính có thay đổi mới, tôi {{git pull}} để lấy về và merge. Gặp conflict thì tôi mở file, đọc các đoạn được Git đánh dấu, giữ nội dung đúng, xoá dòng mốc rồi {{git add}} và commit để hoàn tất merge. Tôi không rebase hay force push trên nhánh chung, và luôn kiểm tra {{.gitignore}} để không đẩy secret lên."
 
 ### Ví dụ đời thực
@@ -796,7 +796,7 @@ chown app:app app.properties  # đổi chủ sở hữu sang user app
 - **Log đầy đĩa** ({{No space left on device}}) → app treo; bật log rotation và giám sát dung lượng.
 - **Quên {{chmod +x}}** cho file script shell ({{./deploy.sh}}) → chạy báo {{Permission denied}}.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Process là chương trình đang chạy có PID; service là tiến trình do systemd quản lý, tự khởi động và tự restart khi lỗi; port là cổng số mà tiến trình lắng nghe. Khi nghi ngờ sự cố, tôi dùng {{ps -ef | grep java}} tìm tiến trình, {{top}} xem CPU/RAM, {{ss -tlnp}} xem cổng bị chiếm bởi ai, {{journalctl -u}} hoặc {{tail -f}} xem log quanh thời điểm lỗi. Tôi dừng tiến trình bằng {{kill}} để app tắt graceful, {{kill -9}} chỉ là phương án cuối. Về quyền file, tôi cấp vừa đủ qua {{chmod}}/{{chown}} và không bao giờ chạy app production bằng root."
 
 ### Ví dụ đời thực
@@ -899,7 +899,7 @@ curl -v https://api.example.com/orders/42
 - **Không hiểu idempotency**: client retry {{POST}} sau timeout có thể tạo trùng; cần idempotency key ở tầng nghiệp vụ.
 - **Cache nhầm**: response cá nhân hoá (số dư tài khoản) không {{Cache-Control: private, no-store}} → proxy/cache trả dữ liệu của người này cho người khác.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "HTTP gồm request có method, path, header và body, response có status code, header và body. Status 2xx là thành công, 4xx là lỗi phía client (401 chưa đăng nhập, 403 thiếu quyền), 5xx là lỗi phía server. Keep-alive (mặc định ở HTTP/1.1) cho phép dùng lại kết nối TCP cho nhiều request, và HTTP/2 còn multiplex nhiều request trên một kết nối. HTTPS chạy HTTP trong lớp TLS: bắt tay xác thực server qua chứng chỉ rồi mã hoá symmetric toàn bộ phiên. Khi viết HTTP client trong Spring Boot, tôi luôn đặt timeout và xử lý đúng idempotency cho các method không an toàn."
 
 ### Ví dụ đời thực
@@ -995,7 +995,7 @@ Ví dụ project của bạn khai báo {{A}} và {{C}}; cây là {{app→A→X 1
 - **Không dùng wrapper** ({{gradlew}}, {{mvnw}}): mỗi máy một phiên bản Gradle/Maven, build lúc được lúc không; hãy commit wrapper vào git và luôn chạy {{./gradlew}} / {{./mvnw}}.
 - **{{-SNAPSHOT}} lên môi trường dùng chung**: bản snapshot đổi từng giờ, build không tái lập được; môi trường thật chỉ pin version thường.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Maven và Gradle đều khai báo dependency theo tọa độ groupId, artifactId, version, tự tải transitive dependencies và build theo lifecycle — Maven có các phase cố định từ compile tới package và deploy, Gradle dùng task graph với daemon và cache. Scope quyết định dependency dùng ở đâu: test chỉ dùng khi test, provided thì không đóng vào artifact. Với xung đột version, Maven theo độ gần còn Gradle theo version mới nhất; tôi chặn việc này bằng BOM của Spring Boot qua dependencyManagement để chốt version toàn bộ dự án ở một chỗ."
 
 ### Ví dụ đời thực
@@ -1097,7 +1097,7 @@ Cân bằng tải ở tầng Nginx thường đủ; khi lên Kubernetes thì Ser
 - **Gặp 502 Bad Gateway mà không biết đọc ở đâu**: 502 nghĩa là Nginx **không nhận được phản hồi hợp lệ** từ backend (backend chết, đang restart, sai cổng). Xem {{/var/log/nginx/error.log}} (thường thấy {{connect() failed (111: Connection refused)}}) và {{ss -tlnp}} trên máy backend.
 - **Khai báo {{keepalive}} trong upstream nhưng quên {{proxy_http_version 1.1}}** → Nginx vẫn mở kết nối mới cho mỗi request, cấu hình keepalive không có tác dụng.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Nginx là reverse proxy: client chỉ nói chuyện với Nginx, Nginx chuyển request tới các instance backend và chia tải đều. Nó đảm nhận TLS termination để backend không lo chứng chỉ, phục vụ static file, và thêm các lớp như rate limit, giới hạn dung lượng upload. Tôi cấu hình bằng {{upstream}} để khai báo nhóm backend, {{proxy_pass}} để chuyển, và {{proxy_set_header}} để backend biết IP thật cũng như scheme https của client. Với endpoint chạy lâu, tôi tăng {{proxy_read_timeout}} thay vì để 504 cắt ngang."
 
 ### Ví dụ đời thực
@@ -1188,7 +1188,7 @@ Spring AMQP mặc định dùng ack mode AUTO: hàm trả về bình thường t
 - **Prefetch quá lớn** → một consumer ôm hết hàng, các consumer khác "ngồi chơi".
 - **Chọn sai công cụ**: dùng Kafka làm hàng đợi cho job chạy lâu (một message chậm làm cả partition phía sau phải chờ, khó ack/retry từng message riêng lẻ); dùng RabbitMQ cho luồng sự kiện cần đọc lại thì message đã ack là mất, không replay được.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "RabbitMQ là message broker: producer gửi vào exchange, exchange phân phát theo binding vào queue, consumer đọc và ack để xác nhận xử lý xong. Nếu consumer chết trước khi ack, message được giao lại, nên consumer phải idempotent; poison message thì đưa sang DLQ để không chặn hàng. Tôi dùng RabbitMQ cho hàng đợi công việc và pub-sub router linh hoạt, còn luồng sự kiện cần đọc lại và throughput cao thì chọn Kafka. Khi cấu hình, tôi bật durable queue, persistent message và giới hạn prefetch để chia đều việc."
 
 ### Ví dụ đời thực
@@ -1202,7 +1202,8 @@ Spring AMQP mặc định dùng ack mode AUTO: hàm trả về bình thường t
 
   **Kết quả đo được:** Queue giảm từ 12.000 xuống <500 trong ~30 phút. Redeliver từ 38% xuống <0,5%. Message lỗi tự vào DLQ, xử lý bởi job nightly. Không còn email bỏ sót do poison message.
 
-  > Senior tip: RabbitMQ Management UI (cổng 15672) cho thấy ngay độ sâu queue, tỉ lệ redeliver và kết nối consumer — hãy mở nó mỗi lần deploy để "nhìn" hàng đợi trước khi người dùng phàn nàn. Và với Spring Boot, bật publisher confirms ({{spring.rabbitmq.publisher-confirm-type=correlated}}) để biết message đã thực sự tới broker, chứ không chỉ "đã gọi gửi".`,
+  > Senior tip: RabbitMQ Management UI (cổng 15672) cho thấy ngay độ sâu queue, tỉ lệ redeliver và kết nối consumer — hãy mở nó mỗi lần deploy để "nhìn" hàng đợi trước khi người dùng phàn nàn. Và với Spring Boot, bật publisher confirms ({{spring.rabbitmq.publisher-confirm-type=correlated}}) để biết message đã thực sự tới broker, chứ không chỉ "đã gọi gửi".
+> Senior tip: Khi chọn RabbitMQ, hãy luôn bật publisher confirms và dead-letter exchange; một poison message không có DLQ có thể làm cả hệ thống thông báo tê liệt hàng giờ.`,
   follow: ['Ack và nack khác nhau thế nào, khi nào message bị redeliver?', 'Bạn xử lý thế nào khi consumer RabbitMQ bị crash giữa chừng và cần đảm bảo không mất việc?', 'Kafka khác RabbitMQ về mô hình lưu trữ và đọc lại ra sao, khi nào chọn cái nào?'],
   tags: ['RabbitMQ', 'exchange', 'queue', 'ack', 'message broker', 'nhập môn']
 },
@@ -1279,7 +1280,7 @@ Với dependency {{spring-boot-starter-oauth2-client}} và {{http.oauth2Login(Cu
 - **Access token lưu localStorage** (SPA) → dính XSS; ưu tiên cookie HttpOnly + CSRF token, hoặc backend giữ token.
 - **Nhầm OAuth2 với đăng nhập**: dùng OAuth2 thuần (không OIDC) rồi tự "suy ra" user từ access token gọi Google — sai bản chất; dùng OIDC cho authentication.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "OAuth2 là giao thức ủy quyền: client không biết mật khẩu user mà nhận access token từ authorization server để gọi resource server. OIDC xây trên OAuth2 và thêm id_token để xác thực user là ai. Luồng authorization code gồm: user đăng nhập và đồng ý tại authorization server, server redirect về app kèm mã code, backend đổi code lấy access token và id_token, rồi verify id_token để đăng nhập. Tôi luôn dùng PKCE cho client public, validate state chống CSRF, và chỉ lưu secret ở backend."
 
 ### Ví dụ đời thực
@@ -1295,7 +1296,8 @@ Với dependency {{spring-boot-starter-oauth2-client}} và {{http.oauth2Login(Cu
 
   **Kết quả đo được:** Sau deploy, tỉ lệ đăng nhập thành công từ ~70% lên 99,2%. {{invalid_grant}} giảm về 0; không còn {{state mismatch}}. Dev debug code nhanh hơn nhờ PKCE (không cần secret).
 
-  > Senior tip: khi chọn nhà cung cấp identity, đừng chỉ so số tính năng — hãy xem **cửa sổ thu hồi token** và hỗ trợ refresh token rotation; "đăng xuất khỏi mọi thiết bị" hay "khóa tài khoản bị đánh cắp" có nhanh hay không phụ thuộc vào cấu hình này, và là câu hỏi phỏng vấn thực tế cho Senior.`,
+  > Senior tip: khi chọn nhà cung cấp identity, đừng chỉ so số tính năng — hãy xem **cửa sổ thu hồi token** và hỗ trợ refresh token rotation; "đăng xuất khỏi mọi thiết bị" hay "khóa tài khoản bị đánh cắp" có nhanh hay không phụ thuộc vào cấu hình này, và là câu hỏi phỏng vấn thực tế cho Senior.
+> Senior tip: OAuth2/OIDC không phải "đăng nhập bằng Google" đơn thuần: hãy luôn verify chữ ký JWT, issuer và audience, và lưu refresh token an toàn (HttpOnly cookie) để tránh XSS đánh cắp session.`,
   follow: ['OAuth2 và OIDC khác nhau thế nào, vì sao đăng nhập bằng Google cần OIDC?', 'PKCE giải quyết vấn đề gì, nó hoạt động ra sao?', 'Access token và id_token khác nhau về mục đích và cách kiểm tra ra sao?'],
   tags: ['OAuth2', 'OIDC', 'authorization code', 'token', 'nhập môn']
 },
@@ -1369,7 +1371,7 @@ Spring Boot 3.x không có starter gRPC trong bộ starter chuẩn. Lựa chọn
 - **Mong load balancing tự nhiên**: kết nối HTTP/2 giữ lâu, một client có thể dồn hết vào **một** server; cần client-side LB ({{round_robin}}), service mesh, hoặc nhiều kết nối.
 - **Đem gRPC ra biên cho trình duyệt** mà không có grpc-web/proxy → trình duyệt không hiểu được, phải có API gateway dịch.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "gRPC là RPC dùng protobuf làm định dạng message và HTTP/2 làm giao thức. Protobuf là IDL: khai báo message và service một lần trong file .proto, protoc sinh code Java cho cả client và server, message mã hoá nhị phân kèm số thứ tự field nên rất nhỏ. HTTP/2 cho phép multiplex nhiều stream trên một kết nối và nén header, nên độ trễ và băng thông tốt hơn REST/JSON. Tôi chọn gRPC cho service nội bộ cần hiệu năng hoặc streaming, giữ REST cho API công khai; và luôn đặt deadline khi gọi, không tái sử dụng số field protobuf."
 
 ### Ví dụ đời thực
@@ -1385,7 +1387,8 @@ Spring Boot 3.x không có starter gRPC trong bộ starter chuẩn. Lựa chọn
 
   **Kết quả đo được:** p99 giảm từ 85ms xuống 18ms. Tỉ lệ request timeout từ 5% xuống 0%. Trace coverage từ 60% lên 99%.
 
-  > Senior tip: với hệ thống nhiều service, một kiến trúc phổ biến là **REST ở biên (client) + gRPC bên trong**; và nếu cần quan sát, dùng interceptor của gRPC để gắn trace context (OpenTelemetry) — thiếu nó, distributed tracing sẽ "mù" với mọi luồng gRPC, rất khó điều tra sự cố.`,
+  > Senior tip: với hệ thống nhiều service, một kiến trúc phổ biến là **REST ở biên (client) + gRPC bên trong**; và nếu cần quan sát, dùng interceptor của gRPC để gắn trace context (OpenTelemetry) — thiếu nó, distributed tracing sẽ "mù" với mọi luồng gRPC, rất khó điều tra sự cố.
+> Senior tip: gRPC nổi bật cho service-to-service nội bộ với throughput cao; với browser/public API, hãy cân nhắc gRPC-Web hoặc REST vì proxy và debugging dễ hơn.`,
   follow: ['Protobuf mã hoá nhị phân thế nào, vì sao số thứ tự field quan trọng cho tương thích?', 'Deadline và retry nên cấu hình thế nào khi gọi gRPC, vì sao không retry mọi lỗi?', 'Khi nào cần API gateway dịch giữa gRPC và REST?'],
   tags: ['gRPC', 'protobuf', 'HTTP/2', 'RPC', 'nhập môn']
 },
@@ -1471,7 +1474,7 @@ Công thức chọn: **PostgreSQL là nguồn dữ liệu chính (source of trut
 - **Không lên kế hoạch reindex**: đổi kiểu field hoặc analyzer thì phải tạo index mới và chạy {{_reindex}}; làm không downtime bằng cách đọc/ghi qua **alias** rồi chuyển alias sang index mới khi xong.
 - **Cluster luôn vàng (yellow)**: chạy một node nhưng đặt replica=1, replica không có chỗ để đặt. Yellow nghĩa là dữ liệu vẫn đọc ghi được nhưng không có bản dự phòng; production nên có ít nhất 3 node.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Elasticsearch dùng inverted index: từ khoá trỏ tới danh sách tài liệu chứa nó, nên tìm full-text nhanh dù dữ liệu lớn. Mapping mô tả kiểu từng trường, và tôi phân biệt text (tìm full-text) với keyword (filter/sort/aggregate). Analyzer quyết định text được tokenize ra sao, quan trọng với tiếng Việt. Tôi chỉ thêm ES khi bài toán là tìm kiếm mờ, facet phức tạp trên dữ liệu lớn; còn transaction và nguồn dữ liệu chính vẫn để ở PostgreSQL, đồng bộ sang ES bằng CDC."
 
 ### Ví dụ đời thực
@@ -1487,7 +1490,8 @@ Công thức chọn: **PostgreSQL là nguồn dữ liệu chính (source of trut
 
   **Kết quả đo được:** Sau khi triển khai, p99 tìm kiếm từ 8s xuống 80ms. CPU DB từ 90% xuống 30%. Tỉ lệ bỏ đi do chậm từ 40% xuống <5%.
 
-  > Senior tip: đo **cluster health và phân bổ shard** trước khi mở rộng node; và với tiếng Việt, hãy tự kiểm tra analyzer ("Khách sạn" vs "khach san" có khớp không) ngay từ đầu — sai analyzer chỉ lộ ra khi đã có dữ liệu và chi phí reindex rất đắt.`,
+  > Senior tip: đo **cluster health và phân bổ shard** trước khi mở rộng node; và với tiếng Việt, hãy tự kiểm tra analyzer ("Khách sạn" vs "khach san" có khớp không) ngay từ đầu — sai analyzer chỉ lộ ra khi đã có dữ liệu và chi phí reindex rất đắt.
+> Senior tip: Elasticsearch mapping nên đặt rõ ràng từ đầu; dynamic mapping tự suy kiểu thường sai (đặc biệt số điện thoại, mã có số 0 ở đầu) và sửa sau rất đau.`,
   follow: ['Text và keyword khác nhau thế nào, khi nào cần dùng cả hai cho một trường?', 'PostgreSQL và Elasticsearch nên đồng bộ theo hướng nào, vì sao không ghi trực tiếp vào ES?', 'Analyzer sai thì hậu quả và cách sửa (reindex) ra sao?'],
   tags: ['Elasticsearch', 'inverted index', 'mapping', 'full-text search', 'nhập môn']
 },
@@ -1576,7 +1580,7 @@ Cấu hình ({{application-dev.yml}}, {{application-prod.yml}}) và **secret** (
 - **DB migration phá tương thích**: migration xoá/đổi tên cột chạy trong khi bản app cũ vẫn đang phục vụ → bản cũ lỗi ngay; dùng **expand-contract** (thêm cột mới, deploy app dùng cả hai, dọn cột cũ ở release sau).
 - **Không có rollback** → sự cố prod là "kêu trời"; giữ artifact version cũ và triển khai kiểu blue-green/canary để quay lại trong vài phút.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Continuous integration là mỗi commit đều được build và test tự động để phát hiện lỗi sớm; continuous delivery đảm bảo mọi thay đổi qua pipeline đều sẵn sàng release, còn continuous deployment thì tự động lên production. Pipeline của tôi gồm build, unit test, quality gate, đóng gói artifact, rồi deploy qua DEV, SIT/UAT và PROD với smoke test cuối. Nguyên tắc then chốt là build một lần: cùng một artifact đi qua các môi trường, chỉ đổi cấu hình và secret. Và tôi luôn có kế hoạch rollback, không bao giờ deploy mà không có đường lui."
 
 ### Ví dụ đời thực
@@ -1592,7 +1596,8 @@ Cấu hình ({{application-dev.yml}}, {{application-prod.yml}}) và **secret** (
 
   **Kết quả đo được:** Pipeline từ 24 phút xuống 6 phút. Tỉ lệ merge không check từ 30% xuống 0%. Release cuối tuần không còn rollback do test flaky.
 
-  > Senior tip: theo dõi **lead time** và **change failure rate** (hai chỉ số DORA) — chúng cho biết pipeline của bạn thực sự hiệu quả đến đâu. Pipeline nhanh (< 10 phút) và ổn định là nền tảng để cả team release nhiều lần mỗi ngày thay vì "release cuối tuần đầy rủi ro".`,
+  > Senior tip: theo dõi **lead time** và **change failure rate** (hai chỉ số DORA) — chúng cho biết pipeline của bạn thực sự hiệu quả đến đâu. Pipeline nhanh (< 10 phút) và ổn định là nền tảng để cả team release nhiều lần mỗi ngày thay vì "release cuối tuần đầy rủi ro".
+> Senior tip: CI nhanh (build + test < 10 phút) và pipeline có cổng chất lượng (coverage, SAST) là điều phân biệt đội phát hành liên tục với đội phát hành theo "cảm hứng".`,
   follow: ['Continuous delivery và continuous deployment khác nhau thế nào?', 'Artifact nên được promote qua các môi trường ra sao để đảm bảo "đã test cái gì thì deploy cái đó"?', 'Đặt database migration ở stage nào của pipeline để không downtime?'],
   tags: ['CI/CD', 'pipeline', 'artifact', 'môi trường', 'nhập môn']
 },
