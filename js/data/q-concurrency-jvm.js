@@ -614,6 +614,9 @@ synchronized (lock) {        // Java 21: block I/O trong khối này...
 ### Ví dụ đời thực
 Một service Spring Boot 3.2 xử lý API tìm kiếm sản phẩm gọi 3 service hạ tầng (giá, tồn kho, ship) đồng thời. Ban đầu dùng platform thread pool 200 thread: burst 5000 request đồng thời → 200 thread bận, 4800 request xếp hàng queue, p99 trượt 8 s, CPU 90% do context switch. Chuyển sang virtual thread (spring.threads.virtual.enabled=true) cùng config: 5000 request chạy song song trên 8 carrier, p99 giảm xuống 350 ms (giới hạn bởi latency service hạ tầng), CPU giảm 65%. Tuy nhiên sau deploy phát hiện throughput bất thường: JFR ghi {{jdk.VirtualThreadPinned}} tại synchronized block bọc {{HikariCP.getConnection()}} (driver cũ). Sửa: upgrade JDBC driver lên bản bỏ synchronized trong đường I/O, hoặc thay bằng ReentrantLock. Kết quả: p99 ổn định 300 ms, throughput 5k rps, không OOM heap dù concurrent 10k. Đi kèm đặt Semaphore(50) cho Hikari pool 50 connection để tránh DDoS DB.
 
+### Trả lời mẫu khi phỏng vấn
+"Virtual thread là thread nhẹ do JVM quản lý: nó được mount lên carrier thread, khi gặp blocking I/O thì JVM cất stack xuống heap, unmount, trả carrier. Trên Java 21, block trong synchronized hoặc native call gây pinning (giữ carrier), phát hiện bằng JFR event VirtualThreadPinned, fix bằng ReentrantLock; JDK 24 đã gỡ pin cho synchronized. ThreadLocal với virtual thread tạo bản copy mỗi task — rủi ro OOM, dùng ScopedValue thay thế. Virtual thread không tự giới hạn, phải dùng Semaphore cho mỗi dependency (DB pool, HTTP client). Tôi từng thấy service burst 5k request, platform thread pool 200 thread bị chặn p99 8s, chuyển virtual thread + Semaphore(50) cho DB → p99 300ms, CPU giảm 65%."
+
 > Senior tip: benchmark trước khi tin virtual threads: test tăng concurrent từ 100 lên 10k, đo p99 và connection pool; thường p99 phụ thuộc pool JDBC và giới hạn của DB nhiều hơn số thread. Khi đó việc cần làm là tune pool JDBC (trong sức chịu của DB) và đặt semaphore cho từng dependency, không phải thêm thread.`,
   follow: [
     'Phát hiện pinning của một service Java 21 trong production thế nào?',
@@ -695,6 +698,9 @@ try {
 
 ### Ví dụ đời thực
 Hệ thống thanh toán Spring Boot dùng filter set MDC userId + requestId. Một request xử lý lỗi ném exception trước khi MDC.clear() chạy; thread quay lại pool giữ userId cũ. Request sau dùng cùng thread (không set userId vì gọi service nội bộ) đọc MDC lấy userId của request trước → ghi log audit sai, transaction bị gán nhầm user, gây khiếu nại 50+ case/tuần. Heap dump (MAT) cho thấy giá trị ThreadLocal của các thread {{http-nio-8080-exec-*}} giữ {{UserContext}} khoảng 2 MB mỗi thread × 200 thread = 400 MB Old Gen không giải phóng. Sửa: bọc chain.doFilter trong try/finally gọi MDC.clear(); thêm test integration ép exception ở giữa filter kiểm tra MDC clear. Kết quả: leak heap biến mất, audit log đúng 100% trong 30 ngày theo dõi. Đồng thời chuyển SimpleDateFormat ThreadLocal sang DateTimeFormatter bất biến.
+
+### Trả lời mẫu khi phỏng vấn
+"ThreadLocal cho mỗi thread một bản giá trị riêng, tôi hay dùng cho context của request như MDC hay security context. Bên trong, mỗi Thread có một ThreadLocalMap, key là tham chiếu yếu tới ThreadLocal còn value là tham chiếu mạnh. Trong thread pool, thread sống suốt đời app nên nếu không remove thì value nằm mãi, vừa rò heap vừa có thể để request sau đọc nhầm dữ liệu của request trước, và trên Tomcat còn gây leak classloader khi redeploy. Vì vậy tôi luôn set ở filter và remove trong finally ở cùng chỗ. Với Java 21 và virtual thread, tôi giữ ThreadLocal thật nhỏ và hướng tới ScopedValue."
 
 > Senior tip: một vụ "user A thấy data user B" gây ấn tượng cho tôi: MDC có userId của request trước bị giữ lại trong thread, một filter sau đó đọc MDC mà không set — 1 trong 10k request rơi vào trường hợp này. Sau đó team tôi review bắt buộc {{set(}} và {{remove}} phải đi cùng nhau trong cùng method.`,
   follow: [
@@ -785,6 +791,9 @@ Ví dụ số (cỡ độ lớn, tuỳ máy): 16 thread cùng tăng counter, Ato
 
 ### Ví dụ đời thực
 Service định giá real-time tăng counter lượt xem sản phẩm. Dùng AtomicLong.incrementAndGet() cho 100k sản phẩm, traffic 50k rps. Profiling async-profiler cho thấy 40% CPU time ở vòng CAS của AtomicLong (cache line bouncing giữa 32 core). Chuyển sang LongAdder: CPU giảm 35%, throughput tăng từ 42k lên 68k ops/s. Tuy nhiên sinh ID đơn hàng dùng LongAdder → sum() trả giá trị xấp xỉ khi còn update, dẫn đến trùng ID đơn 0.02% đơn. Sửa: ID dùng AtomicLong (độ chính xác tuyệt đối), metric dùng LongAdder. Kết quả: không còn trùng ID, metric vẫn nhanh. Một bug khác: team dùng AtomicReference.updateAndGet(fn) với fn có side effect log → CAS fail gọi lại log nhiều lần, log nhiễu. Sửa: hàm thuần, log ở ngoài.
+
+### Trả lời mẫu khi phỏng vấn
+"CAS là lệnh nguyên tử của CPU: chỉ ghi giá trị mới nếu giá trị hiện tại vẫn như mình đã đọc. AtomicInteger dùng nó trong vòng lặp: đọc, tính, CAS, thất bại thì thử lại, nên không có thread nào bị ngủ. Hạn chế đầu tiên là ABA: giá trị đổi rồi đổi về như cũ thì CAS không biết; tôi xử lý bằng AtomicStampedReference hoặc version number. Hạn chế thứ hai là khi tranh chấp cao, nhiều thread CAS cùng một cache line nên fail liên tục; LongAdder giải quyết bằng cách chia thành nhiều cell rồi cộng khi đọc. Nên metric thì tôi dùng LongAdder, còn giá trị cần chính xác từng thời điểm như sinh ID thì dùng AtomicLong."
 
 > Senior tip: rule code review: counter cho metrics → LongAdder; giá trị chuẩn từng thời điểm (token bucket rate limiter, sinh ID) → AtomicLong. Trong async-profiler, nếu thấy vòng CAS của AtomicLong chiếm CPU khi tranh chấp cao — đó là chỗ LongAdder thay thế thoải mái.`,
   follow: [
@@ -877,6 +886,9 @@ Vì sao đúng: class {{Holder}} chỉ được khởi tạo khi {{Holder.INSTAN
 ### Ví dụ đời thực
 Module cache cấu hình dùng DCL không volatile. Trên CI (x86, JDK 11) test 10k lần đều pass. Triển khai production ARM Graviton2 (JDK 17): 1 tuần sau log xuất hiện NPE tại Config.url.length() 12 lần/ngày, không repro local. Thread dump thấy Config instance không null nhưng field url = null. Nguyên nhân: ARM có mô hình bộ nhớ yếu hơn x86, JIT reorder ghi instance trước constructor. Sửa: thêm volatile vào field instance. Kết quả: NPE biến mất hoàn toàn 60 ngày theo dõi. Học bài: team quy chuẩn chỉ dùng holder idiom hoặc @Configuration bean cho singleton; cấm DCL thủ công. Review bắt buộc grep "volatile" khi thấy pattern instance null check + synchronized.
 
+### Trả lời mẫu khi phỏng vấn
+"Double-checked locking kiểm tra null bên ngoài lock để đường nóng không phải khoá, rồi kiểm tra lại bên trong synchronized để chỉ tạo một instance. Field phải volatile vì new gồm cấp phát, chạy constructor và gán tham chiếu, và JIT hay CPU có thể làm thread khác thấy phép gán trước khi constructor xong; thread đó bỏ qua lock và dùng object nửa xây. volatile tạo happens-before giữa lần ghi và lần đọc nên ai thấy tham chiếu cũng thấy object đã khởi tạo đầy đủ. Tuy vậy trong thực tế tôi ưu tiên holder idiom hoặc enum vì JVM tự lo thread-safety, và trong Spring thì để container quản lý singleton."
+
 > Senior tip: tôi coi "singleton tự viết bằng DCL" là code legacy cần review kỹ: 2 nhóm bug thường gặp là (1) quên volatile — bug "object nửa xây" rơi vào production không repro được, (2) holder nhưng class được load bởi 2 classloader khác nhau trong app server, nên thực tế có 2 "singleton".`,
   follow: [
     'Ba bước của {{new Foo()}} được JIT xếp lại thế nào?',
@@ -961,6 +973,9 @@ Ví dụ số để phân biệt Semaphore và rate limit: Semaphore(5) với m�
 
 ### Ví dụ đời thực
 Batch tính toán rủi ro portfolio: chia 100k vị thế thành 4 stage (load data, calc greeks, agg, write DB), mỗi stage cần chờ tất cả worker xong mới sang stage sau. Dùng CyclicBarrier(50) cho 50 worker, barrier action flush cache giữa các stage. Stage 2 worker 1 ném ArithmeticException (chia cho 0 greeks) → CyclicBarrier broken, 49 worker còn lại nhận BrokenBarrierException, cả batch treo. Sửa: chuyển sang Phaser — register 50 party, arriveAndDeregister() cho worker lỗi thoát ra không làm hỏng phaser; stage sau số party tự giảm. Kết quả: batch chạy ổn định 30 ngày, p99 120 s, recovery từ lỗi 1 worker mất 2 s thay vì fail cả batch. Đồng thời giới hạn gọi pricing API ngoài bằng Semaphore(20) (tối đa 20 call đang bay), kèm RateLimiter 20 rps để chặn burst.
+
+### Trả lời mẫu khi phỏng vấn
+"Bốn công cụ này đều là synchronizer của java.util.concurrent nhưng giải bốn bài khác nhau. CountDownLatch là chờ N việc xong, dùng một lần, tôi hay dùng để fan-out rồi đợi tất cả, luôn countDown trong finally và await có timeout. CyclicBarrier là nhóm worker chờ nhau tại mỗi pha, dùng lại được, có barrier action, nhưng một thread lỗi là cả barrier broken. Semaphore giới hạn số việc chạy đồng thời, ví dụ tối đa 5 call tới đối tác; nó không phải rate limit theo giây. Phaser dành cho nhiều pha với số thành viên thay đổi. Thực tế phần lớn nhu cầu chỉ là CountDownLatch hoặc CompletableFuture.allOf."
 
 > Senior tip: 90% nhu cầu fan-out thực chiến chỉ là "đợi N việc xong" — CountDownLatch + await timeout là mẫu gọn nhất. Tôi có một lần duy nhất phải dùng Phaser: pipeline nhiều stage mà số worker thay đổi khi kết thúc từng stage — mạnh nhưng không đáng dùng mặc định.`,
   follow: [
@@ -2373,6 +2388,9 @@ Một hệ thống xử lý thanh toán gặp tình trạng Old Gen tăng dần 
 ### Trả lời miệng 1 phút
 "Trong Java, leak là object không còn dùng nhưng vẫn reachable từ GC Roots, nên GC không được thu. Hay gặp nhất là cache static không có giới hạn, ThreadLocal trong thread pool không remove, listener không gỡ, và classloader leak khi redeploy. Tôi điều tra bằng cách nhìn heap sau GC theo thời gian: đi lên dạng bậc thang là leak. Sau đó lấy hai heap dump cách nhau khoảng một giờ trên pod đã rút traffic, so sánh histogram để xem class nào tăng đều, rồi dùng Dominator Tree và Path to GC Roots trong MAT để tìm field đang giữ. Trade-off là dump tốn pause và đĩa. Sửa thì thường là thay Map bằng Caffeine có maximumSize hoặc thêm remove trong finally."
 
+### Trả lời mẫu khi phỏng vấn
+"Trong Java, leak là object không còn dùng nhưng vẫn reachable từ GC Roots, nên GC không được thu. Hay gặp nhất là cache static không có giới hạn, ThreadLocal trong thread pool không remove, listener không gỡ, và classloader leak khi redeploy. Tôi điều tra bằng cách nhìn heap sau GC theo thời gian: đi lên dạng bậc thang là leak. Sau đó lấy hai heap dump cách nhau khoảng một giờ trên pod đã rút traffic, so sánh histogram để xem class nào tăng đều, rồi dùng Dominator Tree và Path to GC Roots trong MAT để tìm field đang giữ. Trade-off là dump tốn pause và đĩa. Sửa thì thường là thay Map bằng Caffeine có maximumSize hoặc thêm remove trong finally."
+
 > Senior tip: thiết lập alarm theo xu hướng (so sánh heap sau full GC giữa hai thời điểm cách nhau 1 giờ) bắt được leak sớm hơn alert theo mốc cố định rất nhiều; Dominator Tree trong MAT là nơi tôi luôn mở đầu khi điều tra dump.`,
   follow: [
     'Path to GC Roots — exclude weak/soft references nghĩa gì, vì sao?',
@@ -2461,6 +2479,9 @@ Hệ thống Gateway của một sàn thương mại điện tử đột ngột 
 ### Trả lời miệng 1 phút
 "Khi CPU 100%, tôi xác định process rồi dùng top -H để lấy thread đốt nhiều nhất, đổi TID sang hex nếu JDK 17 trở về trước, tìm nid đó trong jstack và đọc frame trên cùng; chụp vài lần để chắc. Tên thread cho tôi phân loại ngay: GC thread thì sang hướng heap và GC log, compiler thread thì là JIT, worker HTTP thì là code nghiệp vụ. Nếu stack chưa rõ, tôi chạy async-profiler 30 giây lấy flame graph, nó overhead thấp và thấy cả frame native. Trade-off: jstack rẻ nhưng chỉ là ảnh chụp, profiler chính xác hơn nhưng cần cài agent. Theo kinh nghiệm, CPU cao mà GC và JIT bình thường thì đa phần là busy-wait hoặc regex backtracking."
 
+### Trả lời mẫu khi phỏng vấn
+"Khi CPU 100%, tôi xác định process rồi dùng top -H để lấy thread đốt nhiều nhất, đổi TID sang hex nếu JDK 17 trở về trước, tìm nid đó trong jstack và đọc frame trên cùng; chụp vài lần để chắc. Tên thread cho tôi phân loại ngay: GC thread thì sang hướng heap và GC log, compiler thread thì là JIT, worker HTTP thì là code nghiệp vụ. Nếu stack chưa rõ, tôi chạy async-profiler 30 giây lấy flame graph, nó overhead thấp và thấy cả frame native. Trade-off: jstack rẻ nhưng chỉ là ảnh chụp, profiler chính xác hơn nhưng cần cài agent. Theo kinh nghiệm, CPU cao mà GC và JIT bình thường thì đa phần là busy-wait hoặc regex backtracking."
+
 > Senior tip: tôi bắt đầu bằng async-profiler (lấy mẫu, không cần safepoint, an toàn trên prod) trước khi soi jstack tỉ mỉ; CPU 100% mà GC và JIT đều bình thường thì rất thường là busy-wait — tìm vòng while thiếu sleep/backoff trong review code.`,
   follow: [
     'CPU 100% mà hot thread nằm ở native — xác định thế nào?',
@@ -2470,7 +2491,7 @@ Hệ thống Gateway của một sàn thương mại điện tử đột ngột 
   refs: [
     { type: 'doc', title: 'Java Flight Recorder Runtime Guide', url: 'https://docs.oracle.com/en/java/javase/21/troubleshoot/diagnostic-tools.html' },
     { type: 'doc', title: 'Java ThreadMXBean API', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.management/java/lang/management/ThreadMXBean.html' },
-  ],
+  ]
 },
 {
   id: 'jvm-007',
@@ -2552,6 +2573,9 @@ Một ứng dụng Fintech chạy trên Tomcat gặp lỗi OOM Metaspace sau kho
 - **Kết quả:** Metaspace duy trì ở mức ổn định 150MB sau mọi lần redeploy, không còn instance ClassLoader "ma" tồn tại.
 
 ### Trả lời miệng 1 phút
+"Parent delegation nghĩa là class loader luôn hỏi parent trước: application hỏi platform, platform hỏi bootstrap, chỉ khi cấp trên không có thì mới tự load. Nhờ vậy class lõi như String chỉ có một bản và không bị giả mạo. JVM nhận diện class bằng tên cộng loader, nên cùng tên ở hai loader là hai class khác nhau. Tomcat đảo thứ tự để mỗi webapp dùng thư viện riêng. Leak xảy ra khi redeploy: chỉ cần một reference từ chỗ sống lâu như DriverManager, ThreadLocal trong pool của Tomcat hay một thread không dừng trỏ vào object của app cũ là cả loader và mọi class của nó bị giữ, metaspace tăng mỗi lần redeploy. Tôi xử lý bằng dọn dẹp trong lifecycle, và trên production tôi chọn thay cả process thay vì hot redeploy."
+
+### Trả lời mẫu khi phỏng vấn
 "Parent delegation nghĩa là class loader luôn hỏi parent trước: application hỏi platform, platform hỏi bootstrap, chỉ khi cấp trên không có thì mới tự load. Nhờ vậy class lõi như String chỉ có một bản và không bị giả mạo. JVM nhận diện class bằng tên cộng loader, nên cùng tên ở hai loader là hai class khác nhau. Tomcat đảo thứ tự để mỗi webapp dùng thư viện riêng. Leak xảy ra khi redeploy: chỉ cần một reference từ chỗ sống lâu như DriverManager, ThreadLocal trong pool của Tomcat hay một thread không dừng trỏ vào object của app cũ là cả loader và mọi class của nó bị giữ, metaspace tăng mỗi lần redeploy. Tôi xử lý bằng dọn dẹp trong lifecycle, và trên production tôi chọn thay cả process thay vì hot redeploy."
 
 > Senior tip: so sánh {{jcmd <pid> GC.class_histogram}} hoặc {{jcmd <pid> VM.classloader_stats}} trước và sau redeploy là dấu hiệu sớm của loader leak: số class của webapp tăng dần sau mỗi lần redeploy — phát hiện trước OOM Metaspace nhiều ngày.`,
@@ -2819,6 +2843,9 @@ new Object() -> 8 B ; Integer -> 8 + 4 = 12 -> 16 B
 Một dịch vụ cache phân tán dùng HashMap static để lưu session. Sau khi chạy vài tuần, heap tăng đều dù traffic ổn định. Triệu chứng: Old Gen sau Full GC tăng liên tục, sau 14 ngày gần chạm {{-Xmx8G}} và cảnh báo GC time tăng. Điều tra bằng {{jmap -histo}}: HashMap chiếm lớn nhất về retained heap, Dominator Tree cho thấy Map static trong SessionCache. Quan sát số entry: 2.3 triệu entry, nhưng thiết kế không có TTL/eviction. Tính toán sơ bộ: mỗi {{HashMap.Node}} khoảng 32 byte (compressed oops) cộng ô trong bảng băm, thêm key String và value => ~130–150 byte/entry, gần 350 MB chỉ cho cấu trúc, chưa tính dữ liệu. Nguyên nhân gốc: dùng HashMap làm cache không giới hạn thay vì có giới hạn kích thước. Cách xử lý: thay bằng Caffeine với cấu hình {{maximumSize(500000)}} và {{expireAfterAccess(30, TimeUnit.MINUTES)}}, đồng thời đổi key sang dạng immutable. Kết quả: heap sau GC ổn định quanh 3.2 GB thay vì leo lên, GC frequency giảm đáng kể, không còn cảnh báo OOM. 
 
 
+### Trả lời mẫu khi phỏng vấn
+"Trên JVM 64-bit, reference mặc định được nén còn 4 byte nhờ compressed oops: object căn 8 byte nên bỏ được 3 bit cuối, 32 bit đủ địa chỉ cho khoảng 32 GB. Vượt ngưỡng đó mỗi reference thành 8 byte, nên heap 33 GB có khi chứa ít dữ liệu hơn heap 31 GB. Object có header 12 byte với compressed refs, cộng field rồi làm tròn bội 8, nên Integer là 16 byte và một entry HashMap tốn cỡ 50 byte. JDK 25 có compact object headers giảm header còn 8 byte. String deduplication cho các String trùng nội dung dùng chung mảng byte. Trade-off là các tối ưu này tốn chút CPU, nên tôi luôn đo bằng JOL và heap dump trước khi quyết định."
+
 > Senior tip: đo bằng công cụ (JOL + heap dump), đừng ước bằng trí nhớ: HashMap 1 triệu entry thường đòi 60–100 MB heap trước cả phần data — heap 2 GB có thể cạn chỉ với vài cache không eviction; tính được header + ref + padding là kỹ năng ghi điểm trong phỏng vấn JVM.`,
   refs: [
     { type: 'doc', title: 'JEP 444: Virtual Threads', url: 'https://openjdk.org/jeps/444' },
@@ -2826,8 +2853,7 @@ Một dịch vụ cache phân tán dùng HashMap static để lưu session. Sau 
     { type: 'doc', title: 'JOL Java Object Layout', url: 'https://openjdk.org/projects/code-tools/jol/' }
   ],
   follow: [
-    'Heap 31 GB vs 33 GB — vì sao 31 GB có khi tốt hơn?'
-    ,
+    'Heap 31 GB vs 33 GB — vì sao 31 GB có khi tốt hơn?',
     'Compact strings (Java 9) đỡ heap bao nhiêu với text ASCII?'
   ],
   tags: ['compressed oops', 'String', 'JOL', 'object header', "core"]
@@ -4458,6 +4484,9 @@ jcmd <pid> Compiler.codecache                # dung lượng code cache đang d�
 
 Triệu chứng: image Docker production dùng full JDK khoảng 300 MB; build bằng JDK 21 nhưng chạy trên JRE 17 thì ứng dụng khởi động bị lỗi {{UnsupportedClassVersionError}}. Điều tra: {{java -version}} cho thấy runtime là 17, file class biên dịch bằng JDK 21 (phiên bản 65). Nguyên nhân: class file mới hơn phiên bản JRE hỗ trợ; image chứa công cụ phát triển thừa không cần khi chạy. Cách xử lý: javac thêm flag {{--release 17}} hoặc chạy bằng JDK/JRE 21; production image dùng JRE của vendor hoặc {{jlink}} tạo runtime tối giản chỉ gồm module cần dùng. Kết quả: khởi động bình thường, image từ 300 MB xuống dưới 100 MB.
 
+### Trả lời mẫu khi phỏng vấn
+"JVM là máy ảo chạy bytecode, JRE là JVM cộng thư viện chuẩn để chạy ứng dụng, còn JDK là JRE cộng công cụ như javac, jar, jlink, jcmd. Đường đi là: javac dịch file java thành bytecode, khi code cần tới class lần đầu thì class loader nạp nó, JVM verify, prepare, resolve rồi chạy static initializer. Bytecode chạy bằng interpreter trước, method nóng được C1 biên dịch nhanh kèm profile, rồi C2 tối ưu mạnh; giả định sai thì deoptimize. Trade-off của thiết kế hai tầng là khởi động nhanh và tối ưu theo dữ liệu thật, nhưng phải trả giá bằng warm-up. Thực tế điều này giải thích vì sao p99 cao vài phút sau deploy và vì sao image dựng bằng jlink nhỏ hơn hẳn."
+
 > Senior tip: hiểu đường đi này giải thích được nhiều hiện tượng trên production: p99 cao sau mỗi lần deploy (JIT chưa warm, nên warm-up trước khi nhận traffic); {{NoClassDefFoundError}} chỉ xuất hiện khi chạy vào nhánh hiếm (class được load lazy); và vì sao image dựng bằng {{jlink}} với đúng các module cần dùng nhỏ hơn đáng kể so với full JDK.`,
   follow: [
     'Deoptimization xảy ra khi nào và ảnh hưởng tới latency ra sao?',
@@ -4550,6 +4579,9 @@ Cách tìm: chụp heap dump rồi dùng Path to GC Roots trong MAT trên object
 ### Ví dụ đời thực
 
 Triệu chứng: heap dùng tăng đều mỗi ngày, full GC thường xuyên, pod cuối cùng bị OOMKill. Điều tra: chụp heap dump, mở bằng MAT, dùng Path to GC Roots trên object {{Event}} nghi ngờ; chuỗi giữ: static field {{PENDING}} → {{ConcurrentHashMap}} → entry → {{List<Event>>}}. Nguyên nhân: {{AuditService.record}} thêm sự kiện vào static map nhưng quên remove khi giao dịch xong, nên object vẫn reachable từ root, GC không bao giờ thu dù code không dùng nữa. Cách xử lý: gọi {{remove()}} trong {{finally}} sau mỗi giao dịch, hoặc dùng cache có giới hạn kèm TTL. Kết quả: old gen sau mỗi GC đi ngang, full GC ngừng xuất hiện.
+
+### Trả lời mẫu khi phỏng vấn
+"JVM xác định rác bằng reachability: bắt đầu từ GC roots là biến trên stack của thread đang sống, static field, JNI reference và monitor, đi theo mọi reference strong để đánh dấu; object không đến được là rác, kể cả khi chúng trỏ vòng vào nhau. JVM không dùng reference counting vì nó không thu được vòng tham chiếu, tốn chi phí cập nhật bộ đếm atomic ở mỗi lần gán, và có thể giải phóng dây chuyền gây pause. Tracing thì chi phí tỉ lệ với object còn sống, hợp với việc đa số object chết trẻ. Còn leak trong Java nghĩa là object vẫn reachable nhưng không còn dùng, như static map quên xoá hay ThreadLocal trong pool. GC chỉ thu cái không đến được, không thu cái bạn không cần."
 
 > Senior tip: khi giải thích một vụ leak cho team, tôi luôn chỉ ra **root** cụ thể lấy từ MAT, thường là static field, ThreadLocal của thread pool, hoặc class loader. Câu hỏi "có GC rồi sao còn leak" được trả lời bằng một câu: GC thu những gì không còn đến được, chứ không thu những gì bạn không còn cần.`,
   follow: [
@@ -4647,6 +4679,9 @@ Triệu chứng: GC log có dòng {{Pause Full}} mất vài giây, old gen sau m
 ~~~
 
 full GC 2,4 giây chỉ giải phóng 120 MB, nghĩa là old gen chứa toàn object còn sống. Nguyên nhân: batch đọc 100.000 bản ghi vào {{List}} một lúc và giữ cả danh sách suốt quá trình xử lý; các object này sống qua nhiều lần young GC nên bị promote lên old và vẫn còn được tham chiếu, full GC không thu hồi được. Cách xử lý: xử lý theo lô nhỏ, ghi kết quả ngay thay vì giữ hết trong bộ nhớ; full GC do {{System.gc()}} thì gỡ lời gọi hoặc bật {{-XX:+ExplicitGCInvokesConcurrent}}. Kết quả: full GC biến mất, old gen ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+"Minor GC dọn young gen khi Eden đầy, có dừng ứng dụng nhưng ngắn vì chỉ copy số ít object còn sống sang Survivor. Major GC là dọn old gen, thuật ngữ không chuẩn hoá; với G1 nó là concurrent marking cộng mixed GC. Full GC dọn toàn bộ heap trong một lần dừng dài, trên G1 là phương án dự phòng và là dấu hiệu có vấn đề. Object được promote khi sống qua tenuring threshold, tối đa 15 vì tuổi lưu trong 4 bit header, hoặc sớm hơn khi Survivor đầy; object humongous vào thẳng old. Trên GC log tôi nhìn old gen sau GC: đi ngang là khoẻ, bậc thang đi lên là leak, sát trần là heap nhỏ. Một dòng Pause Full mà giải phóng rất ít là tín hiệu tôi lấy heap dump ngay."
 
 > Senior tip: chỉ số tôi xem đầu tiên không phải pause time mà là **old gen sau GC** (heap còn lại sau mixed/full GC). Đường này đi ngang là heap khoẻ; đi lên theo hình bậc thang là leak; đi ngang nhưng sát trần là heap quá nhỏ. Ba hình dạng, ba hướng xử lý khác nhau.`,
   follow: [
@@ -4839,6 +4874,9 @@ Nguyên nhân gốc: thread reload ghi các trường cấu hình mới vào obj
 Cách xử lý: khai báo cờ ready là volatile, writer cập nhật hết trường trước rồi mới bật cờ (release), reader đọc cờ trước rồi mới dùng cấu hình (acquire). Hoặc publish đối tượng cấu hình immutable qua volatile reference.
 Kết quả: sau reload, mọi reader nhìn thấy cấu hình mới cùng lúc; không còn pod dùng giới hạn cũ gây sai lệch quota.
 
+### Trả lời mẫu khi phỏng vấn
+"Nguyên nhân là không có happens-before giữa writer và reader, tức là data race: JIT và CPU được phép làm lệnh ghi cờ hiện ra trước lệnh ghi value, nên reader thấy ready bằng true nhưng value vẫn cũ. Cách sửa là khai báo ready là volatile, writer ghi value trước rồi mới bật cờ, reader đọc cờ trước rồi mới đọc value: ghi volatile có ngữ nghĩa release, đọc volatile có ngữ nghĩa acquire, cộng tính bắc cầu nên value chắc chắn nhìn thấy được. Nhưng volatile không làm thao tác ghép thành nguyên tử, và nếu cần snapshot nhiều field thì tôi publish một object immutable qua một reference volatile hoặc dùng lock. Tôi không dùng sleep hay test stress để chứng minh đúng, mà chỉ ra cạnh happens-before cụ thể và kiểm bằng jcstress khi cần."
+
 > Senior tip: khi review concurrent code, hãy chỉ ra cạnh happens-before nối writer với reader. Nếu không chỉ ra được cạnh cụ thể, đừng dựa vào việc "máy x86 chạy ổn".`,
   follow: ['Vì sao volatile không bảo vệ count++?', 'Khi nào cần immutable snapshot thay vì nhiều volatile field?'],
   tags: ['JMM', 'happens-before', 'volatile', "core"]
@@ -4918,6 +4956,9 @@ Nguyên nhân gốc: lambda trong parallelStream thực hiện gọi HTTP chặn
 Cách xử lý: bỏ parallelStream cho I/O; tạo ExecutorService riêng cho báo cáo với 10 thread, queue 50, đầy thì trả 503 ngay, mỗi call timeout 5 giây. Quản lý executor theo vòng đời ứng dụng, không tạo mới mỗi request.
 Kết quả: endpoint báo cáo chậm tự nhiên nhưng không kéo các API khác theo; p99 đặt hàng quay lại ổn định, commonPool chỉ xử lý tính toán thuần.
 
+### Trả lời mẫu khi phỏng vấn
+"Parallel stream chạy trên commonPool, pool dùng chung cả JVM chỉ có số core trừ một worker. Nếu trong lambda có HTTP hay JDBC thì worker đứng chờ I/O, không steal được việc khác, và ForkJoinPool không tự bù thread vì driver không báo trước; thế là mọi CompletableFuture async không truyền executor và các parallel stream khác bị đói, endpoint không liên quan cũng timeout. Tôi thiết kế lại bằng bulkhead: mỗi dependency một executor có số thread và queue hữu hạn, rejection rõ ràng, timeout cho từng call, semaphore theo quota đối tác; hoặc virtual thread cộng semaphore trên Java 21. Parallel stream tôi chỉ giữ cho tính toán thuần trên dữ liệu lớn, và theo dõi metric của commonPool để phát hiện ai đó lại block trong đó."
+
 > Senior tip: đặt bulkhead theo từng dependency. Khi queue đã đầy, fail fast thường tốt hơn xếp thêm việc chắc chắn hết deadline.`,
   follow: ['Vì sao virtual thread vẫn cần semaphore?', 'CompletableFuture stage nào mặc định có thể chạy trên common pool?'],
   tags: ['ForkJoinPool', 'parallel stream', 'backpressure']
@@ -4993,6 +5034,9 @@ Triệu chứng: dịch vụ heap 8 GB, p99 latency spikes lên 120 ms mỗi gi�
 Nguyên nhân gốc: pause của G1 tăng theo lượng object sống phải sao chép trong vùng old; heap lớn và cache sống lâu khiến mixed collection đắt.
 Cách xử lý: chạy load test 2 giờ trên pod cùng quota, so sánh G1 và Generational ZGC; số liệu cho thấy ZGC p99 dưới 1 ms nhưng CPU peak cao hơn (78%). Vì còn CPU headroom, chọn ZGC, triển khai canary một nhóm instance trước, giữ cấu hình rollback.
 Kết quả: p99 giờ cao điểm từ khoảng 120 ms xuống 35 ms, p999 giảm sâu; latency ổn định vào giờ cao điểm; team quyết định dựa trên SLO và headroom chứ không con số pause duy nhất.
+
+### Trả lời mẫu khi phỏng vấn
+"G1 chia heap thành region, dọn theo từng nhóm với mục tiêu pause mềm, MaxGCPauseMillis không phải cam kết; còn Generational ZGC làm marking và relocation đồng thời nhờ load barrier nên pause dưới một mili giây, nhưng tốn thêm CPU và thường cần heap rộng hơn. Tôi không chọn theo một con số pause mà theo SLO, CPU và RSS headroom. Benchmark đáng tin phải cùng JDK, cùng heap và quota container, cùng dữ liệu và tỷ lệ request, có warm-up, chạy vài giờ, và so cả p99, p999, throughput, CPU, RSS. Sau đó canary trên production với cấu hình rollback. Nếu ZGC đạt latency nhưng làm CPU peak cạn thì tôi giữ G1."
 
 > Senior tip: nếu mục tiêu pause đạt nhưng CPU headroom cạn ở peak, collector đó chưa phù hợp production. Đừng tăng Xmx bằng toàn bộ memory limit của container.`,
   follow: ['Vì sao MaxGCPauseMillis không phải cam kết?', 'Bạn theo dõi gì để biết ZGC đang lấy CPU khỏi ứng dụng?'],
@@ -5148,6 +5192,9 @@ Triệu chứng: p99 latency cao khoảng 200 ms trong 3-4 phút sau mỗi deplo
 Nguyên nhân gốc: HotSpot khởi động bằng interpreter và C1, thu profile rồi C2 tối ưu method nóng; trong giai đoạn này compiler thread cạnh tranh CPU với request, cộng các lần deoptimization khi giả định kiểu hay phân cấp lớp thay đổi. Các nguồn "lạnh" khác (connection pool, cache rỗng) cũng xảy ra cùng lúc nhưng không phải toàn bộ.
 Cách xử lý: warm-up bằng request mẫu trên các endpoint chính trước khi readiness probe báo sẵn sàng, cho đủ CPU giai đoạn đầu, rolling update chậm (maxSurge nhỏ) để không nhiều pod lạnh cùng lúc. Không tắt tiered compilation chỉ vì thấy tương quan.
 Kết quả: latency cao chỉ còn vài phút và giảm dần sau warm-up; đội ngũ phân biệt được JIT warm-up với dependency cold start qua metric riêng.
+
+### Trả lời mẫu khi phỏng vấn
+"HotSpot chạy code bằng interpreter trước, đếm số lần gọi và vòng lặp, method nóng được C1 biên dịch kèm instrumentation để thu profile, rồi C2 dùng profile đó để inline và tối ưu mạnh. Trong vài phút đầu, compiler thread ăn CPU và code chưa tối ưu, cộng với deoptimization khi giả định sai, nên latency cao rồi giảm dần. Khi điều tra tôi ghi JFR và log compilation ở canary, xem CPU compiler thread, code cache, class loading, và tách riêng các nguồn lạnh khác như connection pool hay cache rỗng, so với một nhóm instance đã warm. Cách xử lý là warm-up bằng code path thật trước khi readiness báo sẵn sàng và đủ CPU, chứ không tắt tiered compilation chỉ vì thấy tương quan."
 
 > Senior tip: giữ một nhóm instance đã warm làm đối chứng khi rollout. So p99 cùng CPU, compilation, error rate để phân biệt JIT với dependency cold start.`,
   follow: ['Deoptimization khác compilation failure thế nào?', 'Code cache đầy có biểu hiện gì?'],
@@ -6528,11 +6575,14 @@ Mỗi {{Condition}} có hàng đợi riêng (node waitStatus = CONDITION). {{awa
 - Quên {{unlock()}} trong {{finally}}: khác {{synchronized}}, ReentrantLock không tự nhả → treo toàn bộ luồng phía sau. Và await() phải nằm trong vòng {{while}} kiểm tra điều kiện, không phải {{if}}.
 - Đọc dump sai trạng thái: thread chờ trong AQS ở trạng thái WAITING (park), còn BLOCKED là của monitor {{synchronized}} — hai hướng điều tra khác nhau.
 
+### Trả lời mẫu khi phỏng vấn
+"AQS là xương sống của ReentrantLock, Semaphore, CountDownLatch: một biến state kiểu int được đổi bằng CAS, và một hàng đợi FIFO (biến thể CLH) chứa node bao quanh thread đang chờ. Hai thread cùng lock(): thread đầu CAS state 0->1 thành công; thread thứ hai CAS fail, được thêm node vào tail, đánh dấu prev.waitStatus = SIGNAL, rồi LockSupport.park ngủ. Thread đầu unlock -> tryRelease -> unparkSuccessor quét từ tail tìm node đầu tiên waitStatus <= 0, unpark thread đó. Thread ngủ thức dậy, tự CAS state 0->1, thành công thì trở thành head. Lock non-fair cho phép barging: thread mới có thể CAS cướp lock trước người vừa unpark; fair thêm điều kiện hasQueuedPredecessors() nên phải xếp hàng — toàn bộ khác biệt nằm ở một dòng đó, fair chậm hơn vì mất cơ hội barging."
+
 > Senior tip: ba từ khoá ăn điểm trong phỏng vấn senior là **state – SIGNAL – unparkSuccessor**. Nói thêm được hai chi tiết "thread được đánh thức vẫn phải tự CAS giành lock" và "quét từ tail vì next chưa chắc đã được nối" chứng tỏ bạn đã đọc source hoặc đã debug dump thật, chứ không chỉ biết {{lock()}}/{{unlock()}}. Khi được hỏi miệng, trả lời theo đúng trình tự: CAS state → thêm node vào tail → đánh dấu SIGNAL → park → unpark successor → tranh lại CAS.`,
   follow: [
     'Vì sao AQS chọn park/unpark thay vì Object.wait/notify hoặc spin bằng {{Thread.onSpinWait()}}?',
     'Semaphore và CountDownLatch dùng AQS ở mode shared khác exclusive thế nào, PROPAGATE sinh ra để làm gì?',
-    'Bản viết lại AQS gần đây trong OpenJDK gộp cờ của node vào một field long — nó cải thiện điều gì so với waitStatus + prev + next tách rời?',
+    'Bản viết lại AQS gần đây trong OpenJDK gộp cờ của node vào một field long — nó cải thiện điều gì so với waitStatus + prev + next tách rời?'
   ],
   tags: ['AQS', 'ReentrantLock', 'park', 'CLH', 'fairness'],
   refs: [
