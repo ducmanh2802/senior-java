@@ -7909,53 +7909,68 @@ Một team nhận deadline gấp và cố làm đủ mọi tính năng, OT ba tu
   id: 'english-146',
   topic: 'english',
   level: 'senior',
-  q: 'Tell me about a time you mentored a junior developer.',
-  a: `**Tóm tắt:** Câu này (khác câu kể chuyện mentoring chung) thường đào vào **hai kỹ năng**: **đưa feedback mang tính xây dựng** và **đo xem mentoring có hiệu quả không**. Dùng khung **SBI** (Situation – Behavior – Impact) cho feedback, đặt **mục tiêu cụ thể** cùng người được mentor, và đo bằng **việc họ tự làm được**, không bằng cảm nhận.
+  q: 'Tell me about a time a junior developer on your team was not improving. How did you diagnose the cause, and what was the outcome?',
+  a: `**Tóm tắt:** Câu này khác câu kể chuyện mentoring thành công: nó đào vào việc bạn **chẩn đoán vì sao một người không tiến bộ** trước khi vội dạy thêm. Nguyên nhân thường thuộc một trong ba nhóm: **thiếu kỹ năng** (chưa biết cách làm), **thiếu động lực** (không muốn), hoặc **thiếu rõ ràng** (không biết kỳ vọng là gì). Senior giỏi tách ba nhóm này ra, làm một kế hoạch có thời hạn, và dám nói kết quả thật — kể cả khi kết quả là "không phù hợp".
 
-### Interviewer muốn nghe gì
-- Bạn đưa feedback **cụ thể, kịp thời, riêng tư**, tập trung vào hành vi.
-- Bạn **đặt mục tiêu** cùng người được mentor.
-- Bạn có **thước đo**: độc lập hơn, ít vòng review, nhận trách nhiệm mới.
+### Vì sao câu hỏi này khó
+Người yếu thường trả lời "I gave him more tasks and he improved". Người senior trả lời bằng cách **biện luận nguyên nhân** trước, vì cùng một triệu chứng (task trễ, nhiều lỗi) có thể do ba nguyên nhân khác nhau và cách xử lý hoàn toàn khác nhau.
 
-### Model answer (60–90 seconds)
-"I mentored a mid-level developer who wanted to grow into a senior role. Technically he was solid, but in design discussions he often went straight into implementation details and lost the room.
+### Bước 1 — Chẩn đoán trước khi huấn luyện
+- **Thiếu kỹ năng**: quan sát làm cùng, xem PR, hỏi "bạn thấy khó ở chỗ nào". Nếu người đó làm được khi có người ngồi cạnh nhưng không làm được một mình → kỹ năng hoặc quy trình.
+- **Thiếu động lực**: 1-1 riêng tư, hỏi thẳng "điều gì đang cản bạn", có dấu hiệu mất kết nối, làm cho xong.
+- **Thiếu rõ ràng**: người đó làm xong nhưng bị trả lại vì "không phải cái tôi muốn" → lỗi ở kỳ vọng, không phải ở người đó.
 
-We agreed on a clear goal for the quarter: lead one design review on his own. To give feedback, I used a simple structure — situation, behavior, impact. After one meeting I said, 'In today's design review, you spent the first ten minutes on the database schema before explaining the problem. The product manager got lost and the decision was postponed.' Then I asked what he thought, and we practiced starting with the problem and two options.
+### Bước 2 — Kế hoạch có thời hạn, đo được
+Không nói "cố gắng hơn". Thống nhất **một mục tiêu cụ thể trong 30 ngày** và **thước đo**: ví dụ "tự làm 3 ticket mức trung bình, mỗi ticket không quá 1 vòng review".
 
-I also asked him to write a one-page design doc before each review, and I reviewed the first two.
+### Bước 3 — Kết quả thật
+Nếu sau hai chu kỳ vẫn không tiến bộ, senior nói rõ và đề xuất thay đổi vai trò hoặc hỗ trợ thêm, thay vì im lặng chịu đựng. Giữ ghi chép để quyết định dựa trên dữ liệu, không dựa trên cảm tính.
 
-To measure progress, we looked at concrete things: the number of review rounds on his designs, whether decisions were made in the first meeting, and feedback from the product manager. By the end of the quarter, he led two design reviews, both ended with a decision, and he was promoted to senior six months later."
+### Bảng trade-off: cách phản ứng theo nguyên nhân
+| Nguyên nhân | Cách xử lý | Nếu sai cách |
+|---|---|---|
+| Thiếu kỹ năng | Pairing, giao việc tăng dần, review có giải thích | Cứ giao việc khó hơn → người đó sợ, giấu lỗi |
+| Thiếu động lực | 1-1, tìm nguyên nhân, đổi loại việc | Đổ lỗi "lười" → mất người |
+| Thiếu rõ ràng | Viết Definition of Done, ví dụ mẫu | Đòi "làm lại" mà không nói rõ → vòng lặp vô tận |
 
-### Short version (30 seconds)
-"I mentored a mid-level developer toward a senior role. We set a concrete goal — leading a design review — and I gave feedback using situation, behavior, impact. We measured progress by decisions made in his reviews, and he was promoted six months later."
+### Pitfall trên production
+- Nhận xét tính cách ("You are not careful") thay vì hành vi cụ thể.
+- Không có mốc thời gian, nên "cải thiện" thành lời hứa suông.
+- Sửa code hộ cho nhanh → sáu tháng sau người đó vẫn không tự làm được.
 
-### Khung SBI
-| Phần | Ví dụ |
-|---|---|
-| Situation | "In yesterday's sprint demo…" |
-| Behavior | "…you skipped the error cases…" |
-| Impact | "…so the client asked three follow-up questions and we ran out of time." |
-| (Next step) | "What do you think? Next time, could we cover errors in the first slide?" |
+### Ví dụ đời thực
+Một junior mất trung bình 4 ngày cho một ticket mức trung bình và bị trả lại 3 lần. Tôi ngồi làm cùng 2 buổi, phát hiện em ấy sợ phần transaction của Spring nên viết vòng lặp thủ công thay vì dùng @Transactional, và không dám hỏi. Nguyên nhân là **thiếu kỹ năng + thiếu an toàn để hỏi**, không phải lười. Kế hoạch 30 ngày: mỗi tuần một buổi pairing về transaction, mục tiêu 3 ticket không quá 1 vòng review, và em ấy được phép hỏi "câu hỏi ngu" trong 1-1. Sau 6 tuần, thời gian trung bình còn 1,5 ngày, số vòng review còn 1. Nếu em ấy không tiến bộ sau 2 chu kỳ, tôi đã đề xuất đổi sang mảng frontend nơi em ấy mạnh hơn — nhưng không cần đến bước đó.
 
-### Real-life example
-Một senior đưa feedback kiểu "Your presentation was not good, you need to improve communication" — junior không biết sửa gì và mất động lực. Khi chuyển sang SBI với ví dụ cụ thể và hỏi ý kiến người nhận, cùng một người junior đã tự đề xuất luyện demo trước với team và cải thiện rõ sau hai lần.
+### Trả lời mẫu khi phỏng vấn
+"A junior on my team was taking four days per ticket and getting three review rounds, and I assumed it was a skill problem. Instead of giving him more tasks, I paired with him twice to find the real cause. I saw he avoided Spring transactions and wrote manual loops because he was not confident, and he never asked because he did not want to look weak. So the cause was a mix of skill and safety, not laziness.
+
+We agreed on a thirty-day goal with a clear measure: three medium tickets, each with at most one review round, plus one pairing session a week on transactions. I also told him that asking questions was expected, not a weakness. After six weeks his average dropped to one and a half days and one review round.
+
+If he had not improved after two cycles, I would have proposed moving him to frontend work, where he was stronger, rather than letting it drag on. The lesson I took is to diagnose the cause before coaching, and to keep the outcome honest and based on evidence, not feelings."
 
 ### Cụm từ hữu ích
-- "We agreed on a clear goal for the quarter."
-- "In today's meeting, you… As a result, …"
-- "What do you think?" / "How did it feel from your side?"
-- "To measure progress, we looked at…"
-- "By the end of the quarter, he was able to…"
+- "Instead of assuming, I paired with him to find the real cause."
+- "We agreed on a thirty-day goal with a clear measure."
+- "Asking questions was expected, not a weakness."
+- "If it had not worked, I would have proposed a different role."
 
 ### Lỗi người Việt hay mắc
-- Feedback chung chung, nhận xét tính cách: "You are not confident" → mô tả **hành vi** cụ thể.
-- Feedback trước mặt cả team → feedback tiêu cực nên **riêng tư**.
-- Không có thước đo: "I think he improved" → **"His designs now need one review round instead of three."**
-- "I gave him many feedbacks" → **"I gave him a lot of feedback"** (feedback không đếm được).
+- Dùng "he is weak at English" — hãy mô tả hành vi: "he avoids speaking in meetings".
+- "I taught him many things" → "I paired with him twice a week".
+- Quên kết quả: "he got better" → "his average went from four days to one and a half".
 
-> Senior tip: "feedback" là danh từ không đếm được — nói **"a piece of feedback"**, **"some feedback"**. Lỗi "feedbacks" rất phổ biến và dễ bị để ý trong phỏng vấn tiếng Anh.`,
-  follow: ['How do you give constructive feedback?', 'How do you measure mentoring success?'],
-  tags: ['behavioral', 'mentoring', 'star', 'english'],
+> Senior tip: Khi phỏng vấn, câu "I diagnosed the cause before coaching" mạnh hơn "I helped him a lot". Luôn tách kỹ năng / động lực / rõ ràng, và luôn nói bạn sẽ làm gì nếu kế hoạch thất bại — đó là dấu hiệu của người quản lý trưởng thành, không phải người kể chuyện đẹp.`,
+  follow: [
+    'How do you give feedback to a junior who resists it?',
+    'How do you balance mentoring with your own delivery?',
+    'What would you do if the plan did not work after two cycles?'
+  ],
+  tags: [
+    'mentoring',
+    'leadership',
+    'behavioral',
+    'star'
+  ],
   lang: 'en'
 },
 {
@@ -12171,73 +12186,70 @@ Two quarters ago, a Korean client asked for an extra reporting module one week b
   id: 'english-239',
   topic: 'english',
   level: 'senior',
-  q: 'Tell me about a production incident you handled. Walk me through the timeline, the root cause, and the action items.',
-  a: `**Tóm tắt (30-second spoken answer):** I would tell the story in four beats: impact (what users saw and how big), timeline (detect, mitigate, resolve), **root cause** (nguyên nhân gốc rễ — lý do sâu khiến sự cố xảy ra, không chỉ triệu chứng), and action items (việc làm để ngăn lặp lại). I keep it factual, time-based, and focused on learning rather than blaming people.
+  q: 'Tell me about a production incident caused by bad or corrupted data rather than downtime. How did you detect it, limit the damage, and repair it?',
+  a: `**Tóm tắt (30-second spoken answer):** Sự cố dữ liệu khác sự cố downtime: hệ thống vẫn "chạy" nhưng **sai**. Tôi kể theo bốn nhịp: **phát hiện** (đối soát, cảnh báo bất thường, khách báo), **khoanh vùng** (dừng ghi, tắt tính năng, đóng băng dữ liệu), **sửa** (backfill, bù trừ, idempotent), và **phòng ngừa** (ràng buộc DB, kiểm tra, reconciliation định kỳ). Tôi luôn nói rõ **phạm vi**: bao nhiêu bản ghi, từ khi nào đến khi nào.
 
 ### Key terms (giải thích cho người mới)
-- **Incident** (sự cố): sự kiện làm dịch vụ suy giảm hoặc gián đoạn (lỗi tăng, chậm, mất dữ liệu). **Severity/SEV** là mức độ nghiêm trọng (SEV-1 thường ảnh hưởng lớn, cần xử lý ngay).
-- **MTTD / MTTR**: Mean Time To Detect / To Recover — thời gian trung bình để phát hiện / để khôi phục. Số liệu này cho thấy năng lực vận hành.
-- **Mitigation** (giảm thiểu): hành động làm giảm tác động cho người dùng ngay (rollback, bật feature flag tắt tính năng, chuyển traffic), có thể thực hiện trước khi tìm ra root cause.
-- **Postmortem** (họp/ghi chép sau sự cố): phân tích nguyên nhân và hành động cải tiến, theo tinh thần **blameless** (không đổ lỗi cá nhân, tập trung vào hệ thống/quy trình).
-- **Action item** (hạng mục hành động): việc cụ thể có người chịu trách nhiệm và hạn chót.
+- **Data corruption** (dữ liệu hỏng): dữ liệu sai logic, không phải mất hạ tầng — ví dụ số tiền bị làm tròn sai, trạng thái đơn không khớp.
+- **Reconciliation** (đối soát): so sánh hai nguồn (ví dụ sổ cái và bảng giao dịch) để phát hiện lệch.
+- **Backfill** (điền lại dữ liệu): chạy lại một đoạn code cho các bản ghi cũ để sửa hàng loạt.
+- **Compensation** (bù trừ): hành động ngược lại (hoàn tiền, tạo bản ghi điều chỉnh) thay vì sửa tại chỗ.
+- **Idempotent** (lặp lại an toàn): chạy lại cùng một lệnh không gây thêm tác dụng — quan trọng khi backfill.
 
-### A clear structure to speak (timeline table)
-| Time (UTC+7) | What happened | Action |
+### A clear structure to speak
+| Beat | What I say | Example number |
 |---|---|---|
-| 19:05 | Alert: checkout error rate > 5% (p95 latency spiking) | On-call acknowledged, opened incident channel |
-| 19:10 | Confirmed impact ~15% of payments failing | Mitigated: rolled back last release (previous image) |
-| 19:18 | Error rate back to normal | Monitored 15 min, declared mitigated |
-| Next day | Root cause analysis in postmortem | Action items assigned |
+| Detect | "A reconciliation job found a mismatch" | 2,300 payout rows off by rounding |
+| Limit | "We froze the write path and flagged the feature off" | stopped at 09:40, no new bad rows |
+| Repair | "We backfilled with an idempotent job and compensated" | fixed in 3 hours, 41 customers refunded |
+| Prevent | "We added a DB constraint and a daily check" | zero recurrence in 6 months |
 
 ### Sample answer (natural B2-C1)
-"Last year, around 7 p.m., we got an alert that the checkout error rate had jumped above five percent. About fifteen percent of payments were failing. I was the primary on-call. Within five minutes we confirmed a recent deploy correlated with the spike, so we mitigated first by rolling back to the previous image. Errors returned to normal by 7:18.
+"Last year a daily reconciliation job found that about two thousand three hundred payout rows were off by a small rounding error. The system was up, so no alert fired; we found it because we compare the ledger with the transaction table every morning.
 
-The root cause was a query change that removed an index hint path on a high-traffic table; under peak load it triggered full scans and exhausted the database connection pool (nhóm kết nối DB có giới hạn). We had tested it on a small dataset, so we missed the scale effect.
+We limited the damage first: we froze the payout write path and turned the feature flag off, so no new bad rows were created after nine forty. Then we wrote an idempotent backfill job that recomputed the amounts from the source events, and we compensated forty-one customers who had already been paid the wrong amount.
 
-Our action items were: add an EXPLAIN/performance check for queries touching large tables in CI, set a connection-pool saturation alert, and require a canary step for checkout changes. Each item had an owner and a due date, and we verified them in the next postmortem review."
+The root cause was a floating-point calculation for currency that should have used integer cents. Our action items were: store money as integer minor units, add a database check constraint, and keep the daily reconciliation with an alert on any mismatch. We verified the fix by replaying a full day of events in staging and confirming zero difference."
 
 ### Common pitfalls when telling the story
-- Jumping straight to the fix without stating **impact** (how many users, how long).
-- Blaming a person ("the dev broke it") instead of the system gap (missing test/gate).
-- No action items, or vague ones ("be more careful") — they must be concrete and verifiable.
+- Describing only the fix, not the **scope** (how many records, which time window).
+- Saying "we updated the database" without explaining how you avoided making it worse (idempotency, backup).
+- Blaming a person instead of the missing safeguard (no constraint, no reconciliation).
 
 ### Useful phrases
-- "We detected the issue through an alert on error rate and latency."
-- "We mitigated first to reduce user impact, then investigated the root cause."
-- "In the blameless postmortem we identified three concrete action items."
+- "We detected it through daily reconciliation, not an alert."
+- "We froze the write path to stop new bad data."
+- "The backfill was idempotent, so re-running it was safe."
+- "We compensated affected customers instead of editing rows silently."
 
 ### Common mistakes (Vietnamese speakers)
-- Using present tense for a past incident — keep past simple/past continuous: "we rolled back", "errors were increasing".
-- Saying "root reason"; the standard term is "root cause".
-- Overusing "very very serious" — quantify instead: "error rate rose to 8 percent for 13 minutes".
+- Saying "data was lost" when it was wrong, not lost — be precise.
+- Using "update the data" without a plan; say "backfill with an idempotent job".
+- Forgetting the time window; always give "from 08:00 to 09:40".
 
 ### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+Keep four beats: detect, limit, repair, prevent. Land on two numbers (records affected, time window) and one systemic fix (constraint or reconciliation). Close with how you verified the repair, because data incidents are judged by whether the data is correct afterwards, not by whether the service was up.
 
-### Vocabulary and phrases to reuse
-- "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
-- Avoid vague "we did"; name your specific contribution and the data you used.
+### Vocabulary to reuse
+- "reconciliation job", "froze the write path", "idempotent backfill", "compensated customers", "check constraint".
 
 ### Delivery tips for Vietnamese speakers
-- Slow down on numbers and proper nouns; English interviewers need time to parse them.
-- Use short sentences; long compound sentences are hard to follow when nervous.
-- If you lose a word, paraphrase instead of stopping; fluency beats perfect grammar.
+- Slow down on numbers; interviewers need time to parse them.
+- Use "wrong", not "lost", when data is incorrect but present.
 
-> Senior tip: Strong candidates separate **mitigation** from **resolution** and show they protect users first. Quantify impact and timing (MTTD/MTTR), name one or two systemic fixes (tests, gates, alerts), and close the loop by saying how you verified the action items worked. That signals operational maturity, not just firefighting.
-  `,
+> Senior tip: With data incidents, always state the **blast radius** (records, time window) and prove the repair with a replay or a second reconciliation. "We fixed it" is weak; "we replayed a full day in staging and got zero difference" is what a senior says.`,
   follow: [
-      "How do you decide whether to roll back or to roll forward during an incident?",
-      "What makes a postmortem truly blameless and useful?",
-      "How do you communicate incident status to non-technical stakeholders while it is ongoing?"
+    'How do you decide between fixing data in place and compensating with a new record?',
+    'What reconciliation checks would you add to prevent this class of bug?',
+    'How do you keep a backfill job idempotent and safe to re-run?'
   ],
   tags: [
-      "incident",
-      "on-call",
-      "postmortem",
-      "devops",
-      "english"
+    'incident',
+    'data-integrity',
+    'postmortem',
+    'english'
   ],
-  lang: 'en',
+  lang: 'en'
 },{
   id: 'english-240',
   topic: 'english',
@@ -13284,33 +13296,82 @@ If a deployment breaks production, my first question is blast radius: how many u
   id: 'english-258',
   topic: 'english',
   level: 'senior',
-  q: 'Tell me about a time you improved the performance of a slow system. What was slow, what did you measure, what did you change, and what was the result?',
-  a: `**Tóm tắt:** Trả lời theo STAR: tình huống + số liệu trước, cách đo (profiling, APM), thay đổi cụ thể (index, cache, N+1, GC), kết quả đo được; nhấn mạnh bạn đo trước và sau.
+  q: 'Tell me about a time you improved the throughput of a system that was CPU-bound. What did you measure, what did you change, and what was the result?',
+  a: `**Tóm tắt:** Trước hết phải phân biệt **CPU-bound** (giới hạn bởi sức tính toán) với **IO-bound** (giới hạn bởi chờ mạng/đĩa). Với CPU-bound, đo bằng **CPU profiling** (JFR, async-profiler) để tìm hàm ngốn CPU, rồi giảm việc thừa, chia song song, và gộp (batch) để giảm chi phí mỗi phần tử. Kết quả phải là **throughput** (việc/giây) và **thời gian xử lý**, không phải cảm giác.
 
-### Cấu trúc STAR
-- **Situation**: endpoint p99 2.4s, DB CPU 85%.
-- **Task**: giảm p99 dưới 300ms.
-- **Action**: EXPLAIN ANALYZE, thêm index, fix N+1, cache hot data.
-- **Result**: p99 180ms, DB CPU 30%, error rate 0.
+### Key terms (giải thích cho người mới)
+- **Throughput** (thông lượng): số việc hoàn thành trong một đơn vị thời gian, ví dụ 200 báo cáo/phút.
+- **CPU-bound**: nút thắt là CPU chạy hết công suất, không phải chờ I/O. Dấu hiệu: CPU gần 100%, thêm thread không nhanh hơn.
+- **IO-bound**: nút thắt là chờ cơ sở dữ liệu/mạng. Dấu hiệu: CPU thấp, latency cao.
+- **JFR (Java Flight Recorder)**: công cụ ghi lại hoạt động JVM với chi phí thấp, dùng để xem hàm nào tốn CPU.
+- **Batching** (gộp lô): xử lý nhiều phần tử trong một lần thay vì từng phần tử, giảm chi phí cố định.
 
-### Vì sao phải đo trước
-Không đo thì không biết bottleneck; tối ưu sai chỗ lãng phí thời gian và có thể làm chậm hơn.
+### Vì sao đo trước
+Nếu thêm thread cho một bài toán CPU-bound, bạn chỉ làm contention tăng và có thể chậm hơn. Đo để biết 80% thời gian nằm ở hàm nào.
 
-### Pitfall production
-- Thêm index mà không kiểm tra write overhead.
-- Cache mà không invalidation -> stale data.
-- Micro-optimization trước khi fix N+1.
+### Các thay đổi thường hiệu quả
+1. Bỏ việc thừa trong vòng lặp (định dạng lại chuỗi, tạo regex, tính lại hằng số).
+2. Dùng cấu trúc dữ liệu phù hợp (Map thay vì List.contains trong vòng lặp).
+3. Chia song song bằng parallel stream hoặc ExecutorService với số thread xấp xỉ số core.
+4. Gộp lô để giảm chi phí mỗi phần tử.
+
+~~~java
+// Đo trước: 1 triệu bản ghi, mỗi bản ghi tốn 40ms vì parse lại regex trong vòng lặp
+long t0 = System.nanoTime();
+records.forEach(r -> parse(r));          // 40 giây
+// Sau: biên dịch regex một lần, dùng Map tra cứu, chia 8 luồng
+Pattern p = Pattern.compile("...");      // compile một lần, không phải mỗi phần tử
+Map<String,Rule> rules = loadRules();    // tra O(1) thay vì List.contains O(n)
+ExecutorService pool = Executors.newFixedThreadPool(8);
+records.parallelStream().forEach(r -> parse(r, p, rules)); // khoảng 6 giây
+~~~
+
+### Bảng trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Thêm thread | Dễ làm | CPU-bound không nhanh hơn, dễ contention |
+| Giảm việc thừa | Hiệu quả cao, ít rủi ro | Cần đọc kỹ code |
+| Chia song song | Tăng throughput trên nhiều core | Tốn RAM, cần thread-safe |
+| Gộp lô | Giảm chi phí cố định | Cần bộ nhớ đệm, độ trễ tăng nhẹ |
+
+### Pitfall trên production
+- Chia song song cho tác vụ IO-bound: chỉ tốn thread và context switch.
+- Dùng shared mutable state trong parallel stream → race condition.
+- Tối ưu vi mô trước khi đo; 80% thời gian thường ở một chỗ không ngờ.
 
 ### Ví dụ đời thực
-Order list endpoint: 1 query chính + N query item. Hibernate show_sql log 101 queries/request. Dùng @EntityGraph -> 2 queries; p99 từ 1.8s xuống 120ms.
+Hệ thống sinh báo cáo cuối ngày chạy 40 phút, CPU 8 core gần như bão hòa, thêm node không giảm vì mỗi node vẫn 40 phút. JFR cho thấy 70% CPU ở việc biên dịch lại regex và List.contains trong vòng lặp 1 triệu phần tử. Tôi biên dịch regex một lần, chuyển rule sang HashMap, và chia 8 luồng. Thời gian còn 6 phút, throughput tăng khoảng 6 lần, CPU giảm vì làm ít việc hơn. Không thêm phần cứng.
 
 ### Trả lời mẫu khi phỏng vấn
-In one project, the order history page had a p99 latency of two point four seconds and database CPU at eighty-five percent. I started with measurement: I enabled Hibernate SQL logging and used EXPLAIN ANALYZE on the slowest query. I found an N plus one: one query for orders plus one per order for items, so a page of one hundred orders ran one hundred and one queries. I replaced it with an entity graph that fetches orders and items in two queries, and added a composite index on orders(user_id, created_at) for the filter and sort. I also cached the product catalog in Redis with a five-minute TTL because it changed rarely. After deploying, p99 dropped to one hundred and eighty milliseconds, database CPU fell to thirty percent, and the error rate went to zero. The key lesson I took is to measure first: without the query count I would have guessed wrong and tuned the wrong layer.
+"Our nightly report job took forty minutes and was CPU-bound: all eight cores were saturated, and adding nodes did not help because each node still took forty minutes. I recorded a Java Flight Recorder profile and found that seventy percent of CPU time went into compiling the same regex inside a loop over one million rows and into List.contains checks that were quadratic.
 
-> Senior tip: Always quote before/after numbers in interviews; "it got faster" is forgettable, "p99 2.4s -> 180ms" is memorable.
-`,
-  follow: ['How do you find the bottleneck before optimizing?', 'What is the risk of adding too many indexes?', 'How do you validate a performance fix in production?'],
-  tags: ['performance', 'database', 'star'],
+I made three changes: compile the pattern once, move the rules into a HashMap for constant-time lookup, and process the rows with a parallel stream across eight threads. I kept the shared state read-only to stay thread-safe.
+
+The result was six minutes instead of forty, roughly a six times improvement in throughput, and lower CPU because we were doing far less work. The lesson I took is to profile before optimizing and to fix the algorithmic waste first; adding threads to a CPU-bound loop would only have added contention."
+
+### Useful phrases
+- "It was CPU-bound, not IO-bound."
+- "The profile showed seventy percent of time in one method."
+- "We compiled the pattern once instead of per row."
+- "Throughput went from forty minutes to six."
+
+### Common mistakes (Vietnamese speakers)
+- Saying "it was slow because of CPU" without evidence — show the profile.
+- "I added more threads" as the whole answer — explain why it helps or not.
+- Confusing throughput with latency; name which one you improved.
+
+> Senior tip: "I profiled it and found the real hotspot" beats "I optimized the code". Always name the tool (JFR, async-profiler), the percentage of time, and the before/after throughput. And remember: more threads only help when the bottleneck is waiting, not computing.`,
+  follow: [
+    'How do you tell whether a system is CPU-bound or IO-bound?',
+    'What are the risks of parallel streams with shared state?',
+    'When would batching hurt more than help?'
+  ],
+  tags: [
+    'performance',
+    'cpu',
+    'profiling',
+    'java'
+  ],
   lang: 'en'
 },
 {
@@ -13367,41 +13428,67 @@ I led a digital channel feature for an insurance platform: online registration, 
   id: 'english-260',
   topic: 'english',
   level: 'senior',
-  q: 'How would you explain a technical trade-off to a non-technical insurance product owner?',
-  a: `**Tóm tắt:** Khung 4 phần: vấn đề business, 2 lựa chọn với chi phí/thời gian/rủi ro, khuyến nghị, quyết định PO.
+  q: 'How would you explain a build-versus-buy trade-off to a non-technical insurance product owner so they can make a decision?',
+  a: `**Tóm tắt:** Dịch "tự làm hay đi mua" sang ngôn ngữ kinh doanh: **chi phí ban đầu, chi phí vận hành hằng tháng, thời gian ra thị trường, và rủi ro**. Đưa 3 lựa chọn kèm bảng, một khuyến nghị rõ ràng, và **điều kiện xem lại** (trigger). PO quyết định dựa trên tiền, thời gian, rủi ro — không phải kiến trúc.
 
-### Khung trả lời
-1. **Vấn đề**: "We need faster quote response under 1s."
-2. **Lựa chọn A/B**: synchronous call vs async + cache; bảng trade-off.
-3. **Khuyến nghị**: chọn B vì SLA và scale.
-4. **Quyết định PO**: budget/độ phức tạp.
+### Vì sao dùng khung build / buy / open-source
+PO không quan tâm "chúng ta dùng thư viện gì"; họ quan tâm "bao nhiêu tiền, bao lâu, và nếu nhà cung cấp biến mất thì sao". Ba lựa chọn kinh điển:
+- **Build** (tự làm): tốn thời gian đầu, nhưng kiểm soát hoàn toàn.
+- **Buy** (mua SaaS): nhanh, nhưng trả phí định kỳ và phụ thuộc nhà cung cấp.
+- **Open-source tự vận hành**: miễn phí license, nhưng tốn người vận hành.
 
-### Bảng trade-off
-| Tiêu chí | Sync call | Async + cache |
-|---|---|---|
-| Latency | 800ms | 120ms |
-| Complexity | thấp | trung bình |
-| Stale risk | không | 5 phút |
-| Cost | thấp | +Redis |
+### Bảng trade-off (ví dụ: công cụ đọc giấy tờ yêu cầu bồi thường)
+| Tiêu chí | Tự làm (build) | Mua SaaS (buy) | Open-source tự chạy |
+|---|---|---|---|
+| Chi phí ban đầu | 3 tháng công sức | Gần như 0 | 2 tuần tích hợp |
+| Chi phí hằng tháng | Thấp (chỉ hạ tầng) | Cao (phí theo tài liệu) | Trung bình (người vận hành) |
+| Thời gian ra thị trường | 6 tháng | 2 tuần | 1 tháng |
+| Rủi ro | Trễ, lỗi | Phụ thuộc nhà cung cấp, tăng giá | Tự chịu bảo mật, nâng cấp |
+| Kiểm soát dữ liệu | Cao | Dữ liệu ở bên thứ ba | Cao |
 
-### Vì sao dùng ngôn ngữ business
-PO quan tâm revenue, risk, time-to-market; tránh jargon như "thread pool starvation".
+### Khuyến nghị kèm trigger
+Luôn kết bằng một câu: "Tôi khuyến nghị mua SaaS trong 6 tháng đầu, với điều kiện: nếu số tài liệu vượt 50 nghìn/tháng hoặc phí vượt X, ta đánh giá lại phương án tự làm." Câu này cho PO một quyết định và một quy tắc rõ ràng.
 
-### Pitfall production
-- Hứa SLA không đo được.
-- Chọn cache mà không định nghĩa invalidation -> stale quote -> compliance issue.
-- Không ghi quyết định -> tranh cãi sau.
+### Pitfall trên production
+- Nói "tự làm rẻ hơn" mà quên chi phí vận hành và cơ hội.
+- Không định nghĩa trigger, nên quyết định thành tranh cãi sau này.
+- Hứa SLA mà không đo được.
 
 ### Ví dụ đời thực
-Quote engine: sync call Core Insurance p99 1.2s vượt SLA. Đề xuất async pre-compute cho sản phẩm phổ biến + cache 5 phút. PO đồng ý sau A/B test conversion +9%.
+Công ty bảo hiểm nhận 12 nghìn yêu cầu bồi thường/tháng, nhân viên nhập tay giấy tờ mất 3 ngày/hồ sơ. Tôi đưa 3 phương án: tự làm OCR (6 tháng, 2 kỹ sư), mua SaaS (2 tuần, phí 0,8 đô/tài liệu), hoặc open-source (1 tháng, cần 1 người vận hành). PO chọn SaaS vì ra thị trường nhanh, chấp nhận phí. Sau 5 tháng, số tài liệu tăng gấp 3, phí vượt ngưỡng, trigger kích hoạt, ta bắt đầu đánh giá tự làm. Quyết định ban đầu đúng cho giai đoạn đó, và trigger giúp ta không bị kẹt.
 
 ### Trả lời mẫu khi phỏng vấn
-I would start with the business goal, not the technology. First, state the problem in business terms: quotes currently take one point two seconds, and our target is under one second because conversion drops after eight hundred milliseconds. Then I present two options with a simple table: option A keeps a synchronous call to the core system, low complexity but one point two seconds and a risk of timeouts in peak; option B pre-computes common quotes and caches them for five minutes, one hundred and twenty milliseconds but a small risk of a stale price and extra infrastructure cost. I recommend option B because the SLA and conversion matter more than the added complexity, and the stale risk is bounded by a short TTL and a refresh on price change. Finally, I ask the product owner to decide on the accepted stale window and budget, and I document the decision and the review date. I avoid jargon and always tie back to revenue, risk, and time to market.
+"I would start from the business goal, not the technology. The product owner needs to process twelve thousand claims a month, and each one takes three days of manual entry. I would lay out three options with a simple table.
 
-> Senior tip: Always bring a decision table and a review date; POs trust measurable trade-offs more than opinions.
-`,
-  follow: ['How do you handle a PO who disagrees?', 'What metrics prove the trade-off worked?', 'How do you document the decision?'],
-  tags: ['jd-2026-12', 'communication', 'tradeoff'],
+Build in-house: about six months and two engineers, cheapest to run later, but slow to market. Buy a SaaS: live in two weeks, but we pay per document and depend on the vendor. Open-source self-hosted: a month to integrate, no license fee, but we carry the security and upgrade burden.
+
+Then I translate to money, time, and risk, and I recommend buying the SaaS for the first six months because speed matters most now. I add a trigger: if volume passes fifty thousand documents a month or the fee passes a threshold, we revisit building.
+
+Finally I ask the product owner to accept the trigger and the budget, and I write the decision down. I avoid jargon and always tie the choice back to cost, time to market, and risk."
+
+### Useful phrases
+- "Build, buy, or self-host open-source."
+- "The trade-off is cost, time to market, and risk."
+- "I recommend buying now, with a trigger to revisit."
+- "We depend on the vendor, so we keep an exit plan."
+
+### Lỗi người Việt hay mắc
+- "It is cheaper to build" mà không tính chi phí vận hành.
+- Dùng "it depends" rồi dừng — senior luôn đưa khuyến nghị.
+- Quên trigger, nên không có cách xem lại quyết định.
+
+> Senior tip: PO không cần biết bạn dùng OCR engine nào; họ cần tiền, thời gian, rủi ro. Luôn mang một bảng 3 lựa chọn và một trigger. "I recommend X for now, and we revisit if Y" là mẫu câu mạnh nhất cho mọi quyết định build-versus-buy.`,
+  follow: [
+    'What if the product owner insists on building in-house?',
+    'How do you calculate the hidden cost of a SaaS?',
+    'How do you write down the decision and the trigger?'
+  ],
+  tags: [
+    'communication',
+    'tradeoff',
+    'build-vs-buy',
+    'stakeholder'
+  ],
   lang: 'en'
 },
 {
@@ -13504,49 +13591,133 @@ I led an incident where our checkout service started returning 503s. Timeline: a
   id: 'english-264',
   topic: 'english',
   level: 'senior',
-  q: 'How would you explain eventual consistency to a non-technical product manager using a real feature example?',
-  a: `**Tóm tắt:** Dữ liệu tạm thời khác nhau giữa các hệ thống, nhưng cuối cùng đồng bộ; chấp nhận để đổi lấy tốc độ và khả dụng.
+  q: 'A user says their update is not showing up right after they saved it. How would you explain eventual consistency to a non-technical PM, and what would you fix?',
+  a: `**Tóm tắt:** Dùng một ví dụ đời thường để giải thích **eventual consistency** (dữ liệu sẽ đồng bộ sau một khoảng ngắn), rồi xử lý **read-your-writes** (người dùng phải thấy thay đổi của chính họ ngay). Cách sửa: đọc phiên bản mới nhất cho chính người đó (sticky về primary), hoặc làm mới cache, hoặc gắn token phiên bản. Luôn nói rõ **cửa sổ dữ liệu cũ** (staleness window).
 
-### Cơ chế
-- Strong consistency: mọi đọc thấy write mới nhất (chậm, khoá).
-- Eventual consistency: write trả về ngay, propagate async; đọc có thể stale trong window ngắn.
-- Ví dụ: inventory reservation; order service ghi order, inventory service trừ stock async; trong vài giây stock có thể stale.
+### Phần 1 — Giải thích cho PM (ngắn, có ví dụ)
+"Giống như một nhóm cùng sửa một file: bạn sửa một ô, đồng nghiệp có thể chưa thấy trong một hai giây, nhưng cuối cùng ai cũng thấy cùng một giá trị. Ta chấp nhận vài giây lệch để hệ thống nhanh và luôn sẵn sàng." Với PM, luôn kèm con số: "thường dưới 500ms, tối đa 2 giây".
+
+### Phần 2 — Khi người dùng phàn nàn "sửa rồi mà chưa thấy"
+Đây là vấn đề **read-your-writes**: người vừa ghi phải đọc lại thấy ngay. Ba cách sửa, tăng dần độ phức tạp:
+1. **Đọc từ primary cho chính người đó** (sticky routing theo user id) — đơn giản, đảm bảo thấy ngay.
+2. **Cache invalidation**: khi ghi, xoá khoá cache của user đó để lần đọc sau lấy bản mới.
+3. **Token phiên bản**: gắn version vào bản ghi; client gửi version, server trả bản mới nhất nếu lệch.
+
+~~~text
+User update -> Primary DB (write, version=42)
+User read  -> Sticky to Primary -> sees version=42 (read-your-writes OK)
+Other user -> Replica (may lag) -> version=41 for ~300ms (eventual)
+~~~
+
+### Bảng trade-off
+| Cách | Đảm bảo | Chi phí |
+|---|---|---|
+| Sticky về primary | Người đó luôn thấy bản mới | Đọc primary nhiều hơn |
+| Cache invalidation | Thấy sau 1 lần đọc | Cần xử lý race khi invalidation |
+| Version token | Chính xác, kiểm soát | Client phức tạp hơn |
+
+### Pitfall trên production
+- Hứa "consistent" mà không nói cửa sổ trễ → PM hiểu là tức thì.
+- Invalidation cache không atomic → user vẫn đọc bản cũ.
+- Không phân biệt "temporarily stale" với "wrong"; với tiền thì phải strong.
 
 ### Ví dụ đời thực
-E-commerce: user đặt hàng, order service trả "đặt thành công" ngay; inventory service trừ stock trong 200ms. Nếu 2 user cùng mua item cuối, có thể oversell; fix bằng reservation lock hoặc saga compensation. Trade-off: UX nhanh vs rủi ro oversell.
+Người dùng đổi địa chỉ giao hàng rồi tải lại trang, vẫn thấy địa chỉ cũ trong 2 giây và bấm "Đặt hàng" theo địa chỉ cũ. Nguyên nhân: đọc từ replica đang trễ 1,5 giây. Tôi sửa bằng sticky routing theo user id cho các thao tác đọc ngay sau ghi, và thêm version token. Sau sửa, 100% người dùng thấy thay đổi của chính họ ngay, tỷ lệ khiếu nại giảm từ 30/tuần xuống 0, replica vẫn phục vụ các đọc khác để giữ tải.
 
 ### Trả lời mẫu khi phỏng vấn
-I would use a shopping example. Imagine a customer buys the last item. With strong consistency, the system locks the inventory row, updates it, then responds; everyone waits, but stock is always exact. With eventual consistency, we accept the order immediately and update inventory in the background; the customer sees success in fifty milliseconds, but for a short window, say two hundred milliseconds, another customer might also see the item as available. We accept this because most of the time no one buys the exact last item at the same instant, and the speed matters more. If oversell happens, we compensate: cancel the second order and notify the customer with a voucher. I would tell the PM: eventual consistency trades a rare, recoverable edge case for much better latency and availability, and we add safeguards for the edge case.
+"I would explain it with a shared document. You edit a cell, a colleague may not see it for a second or two, but eventually everyone sees the same value. We accept that short lag so the system stays fast and available.
 
-> Senior tip: Always pair eventual consistency with a compensation story for the edge case.
-`,
-  follow: ['When is strong consistency required?', 'How do you measure staleness?', 'What is a saga?'],
-  tags: ['consistency', 'communication', 'pm'],
+Then I would address the complaint directly. The user edited their address and still saw the old one, which is a read-your-writes problem: the person who wrote must see their own change immediately. I would fix it by routing that user's reads to the primary database for a short window, or by invalidating their cache entry on write. For stricter cases we attach a version token so the client can tell if it is stale.
+
+The trade-off is a bit more load on the primary, but it removes the complaint completely. I would tell the PM the staleness window for other users is usually under five hundred milliseconds, and that for money or inventory we use strong consistency instead. The key is to separate 'temporarily stale' from 'wrong' and to guarantee the author sees their own write."
+
+### Useful phrases
+- "The author must see their own write immediately."
+- "We route that user's reads to the primary."
+- "The staleness window is usually under five hundred milliseconds."
+- "For money we use strong consistency, not eventual."
+
+### Lỗi người Việt hay mắc
+- Dịch "eventual" thành "cuối cùng" nghe như "không bao giờ"; nói "sau một khoảng ngắn".
+- Nói "data is wrong" thay vì "temporarily stale".
+- Không nêu con số trễ; PM sẽ hỏi "bao lâu".
+
+> Senior tip: Khi PM phàn nàn "sửa rồi chưa thấy", đừng giải thích lại eventual consistency — hãy sửa read-your-writes bằng sticky routing hoặc invalidation, rồi mới nói về cửa sổ trễ. "The author sees their own write" là câu chốt phân biệt senior với người chỉ đọc lý thuyết.`,
+  follow: [
+    'When would you require strong consistency for a user-facing feature?',
+    'How do you measure the staleness window in production?',
+    'What is a version token and how does the client use it?'
+  ],
+  tags: [
+    'consistency',
+    'communication',
+    'read-your-writes',
+    'pm'
+  ],
   lang: 'en'
 },
 {
   id: 'english-265',
   topic: 'english',
   level: 'senior',
-  q: 'How do you estimate a feature when the requirements are unclear? Walk me through your process.',
-  a: `**Tóm tắt:** Chia nhỏ, spike để giảm uncertainty, đưa range với confidence, đặt checkpoint.
+  q: 'You are halfway through a feature and realize it will take about twice as long as you estimated. What do you do?',
+  a: `**Tóm tắt:** Đừng im lặng đợi đến hạn. **Xác minh khoảng cách** (chưa làm được bao nhiêu), **đo bằng dữ liệu** (burndown, phần còn lại), rồi **trình bày sớm** kèm 2-3 phương án (cắt phạm vi, dời ngày, thêm người — và nói rõ thêm người không phải lúc nào cũng nhanh hơn). Để business quyết, ghi lại bằng văn bản.
 
-### Cơ chế
-- Không đoán một số; chia thành slice có thể demo.
-- Time-boxed spike (1-3 ngày) để trả lời câu hỏi kỹ thuật chính.
-- Ước lượng theo story points hoặc days với confidence (low/med/high).
-- Communicate range (best/likely/worst) và điều kiện.
+### Vì sao báo sớm quan trọng
+Một trễ 2 tuần báo ở tuần 1 là thông tin; báo ở tuần 5 là khủng hoảng. Người senior được đánh giá cao vì **quản lý kỳ vọng**, không phải vì đoán đúng ngay từ đầu.
+
+### Các bước
+1. **Xác minh**: liệt kê phần đã xong và phần còn lại; có thể là ước lượng ban đầu sai, hoặc phạm vi đã phình.
+2. **Đo**: dùng burndown thực tế (việc còn lại theo ngày) để ngoại suy ngày xong, không cảm tính.
+3. **Phương án**: cắt phạm vi (đưa phần ít giá trị sau), dời ngày, hoặc chia nhỏ giao từng phần.
+4. **Trình bày**: "Tôi còn khoảng 60% khối lượng, với tốc độ hiện tại là thêm 10 ngày. Đây là 3 phương án kèm rủi ro."
+5. **Ghi quyết định**: email ngắn, ai quyết gì, mốc xem lại.
+
+### Bảng trade-off
+| Phương án | Ưu | Nhược |
+|---|---|---|
+| Cắt phạm vi | Giữ ngày, giá trị lõi vẫn có | Phần cắt phải làm sau |
+| Dời ngày | Đủ tính năng | Trễ cam kết |
+| Thêm người | Có thể nhanh hơn | Tốn thời gian onboard, có thể chậm hơn (Brooks's law) |
+
+### Pitfall trên production
+- Im lặng đến hạn rồi "gửi xin lỗi" — mất niềm tin lớn hơn nhiều so với trễ.
+- Báo trễ mà không có phương án → business không biết quyết gì.
+- Vội vàng cắt chất lượng (bỏ test) để kịp → nợ kỹ thuật và sự cố sau.
 
 ### Ví dụ đời thực
-Feature: "export report to Excel" mơ hồ. Spike 2 ngày: thử Apache POI với 1M rows -> 8s, memory 1.2GB. Kết luận cần streaming + pagination. Ước lượng: best 5 ngày, likely 8, worst 12 nếu data lớn. Checkpoint sau 3 ngày.
+Tính năng tích hợp cổng thanh toán mới, ước lượng 3 tuần. Cuối tuần 1 tôi thấy phần ký và đối soát phức tạp hơn dự kiến, burndown cho thấy còn 60%. Tôi báo PM ngay: còn khoảng 10 ngày, đề xuất 3 phương án. PM chọn cắt phần báo cáo nâng cao (để sau) và giữ ngày. Kết quả: lõi tính năng đúng hẹn, phần báo cáo giao sau 2 tuần, không ai bất ngờ, không phải làm đêm.
 
 ### Trả lời mẫu khi phỏng vấn
-When requirements are unclear, I never give a single number. First I break the feature into the smallest slices that can be demoed. Then I run a time-boxed spike, usually one to three days, to answer the riskiest technical question; for example, can we generate a one-million-row Excel in under ten seconds. Based on the spike I give a range: best case five days, likely eight, worst twelve if data volume is larger than expected. I explain the assumptions and what would change the estimate. I also propose a checkpoint after three days to re-estimate with real data. This keeps expectations honest and gives the PM leverage to cut scope if needed. The key is to make uncertainty visible instead of hiding it in a single number.
+"I would not stay quiet and hope to catch up. First I would verify the gap: list what is done and what remains, and check whether the estimate was wrong or the scope grew. Then I would measure with the actual burndown, the remaining work over time, to project a real finish date instead of guessing.
 
-> Senior tip: Make uncertainty visible; a range with assumptions beats a fake precise number.
-`,
-  follow: ['How do you handle scope creep?', 'What is a spike?', 'How do you re-estimate?'],
-  tags: ['estimation', 'planning', 'communication'],
+I would raise it early, in week one, not at the deadline. I would say: I have about sixty percent left, and at the current pace that is about ten more days. Then I would bring three options with the risk of each: cut the lowest-value scope and keep the date, move the date and deliver everything, or split delivery into parts. I would also note that adding people does not always help, because onboarding takes time.
+
+I would let the product owner decide, write the decision in a short email with the review date, and then deliver against it. The lesson is that managing expectations early is what a senior does; a two-week slip announced in week one is information, the same slip announced at the deadline is a crisis."
+
+### Useful phrases
+- "I would verify the gap before communicating."
+- "At the current pace, that is about ten more days."
+- "Here are three options with the risk of each."
+- "Adding people does not always help."
+
+### Lỗi người Việt hay mắc
+- "I will try to finish on time" — mơ hồ, không có kế hoạch.
+- Không có số liệu: "it is more complex" → "sixty percent remains, ten more days".
+- Đổ lỗi cho người khác thay vì nhận phần mình.
+
+> Senior tip: "I raised it in week one with data and three options" là câu mạnh. Đừng bao giờ để business ngạc nhiên ở hạn chót. Và nhớ Brooks's law: thêm người vào dự án đang trễ thường làm trễ thêm — hãy nói điều đó với stakeholder.`,
+  follow: [
+    'How do you decide which scope to cut first?',
+    'What if the stakeholder refuses every option?',
+    'How do you rebuild trust after a missed date?'
+  ],
+  tags: [
+    'estimation',
+    'planning',
+    'communication',
+    'expectation'
+  ],
   lang: 'en'
 },
 {
@@ -14354,147 +14525,158 @@ The key message for a PM is that eventual consistency is not sometimes wrong. It
   id: 'english-277',
   topic: 'english',
   level: 'senior',
-  q: 'How do you estimate a feature when the requirements are unclear because the business itself has not decided what it wants? Walk me through your approach.',
-  a: `**Tóm tắt:** Khi chính business chưa chốt yêu cầu (không chỉ kỹ thuật mơ hồ), đừng đưa một con số duy nhất, vì nó giả vờ rằng bất định là nhỏ. Quy trình: (1) discovery có giới hạn thời gian để biến câu hỏi mở thành danh sách giả định viết ra, (2) làm một lát dọc mỏng (tracer bullet) để kiểm chứng giả định rủi ro nhất, (3) ước lượng theo khoảng kèm cone of uncertainty (càng mơ hồ khoảng càng rộng), (4) checkpoint ước lượng lại bằng dữ liệu thật. Luôn giao: khoảng cộng giả định cộng điều gì làm khoảng hẹp lại.
+  q: 'How do you estimate a feature when your team has never used the technology involved before, for example moving from a monolith to Kafka and Kubernetes?',
+  a: `**Tóm tắt:** Khi công nghệ mới, **bất định lớn hơn nhiều** vì đường cong học tập (learning curve). Đừng nhân ước lượng cũ với một hệ số bừa. Quy trình: (1) discovery ngắn để liệt kê điều chưa biết, (2) **PoC/spike có thời hạn** cho rủi ro lớn nhất, (3) ước lượng 3 điểm với **biên an toàn** cho phần học, (4) checkpoint ước lượng lại sau PoC. Luôn nói rõ: phần lớn độ trễ đến từ học, không phải từ code.
 
-### Cơ chế từng bước và VÌ SAO
-Bước 1: Discovery 2 đến 3 ngày với PM, biến chưa biết thành các giả định có thể kiểm chứng. Vì sao: không thể ước lượng cái chưa định nghĩa.
-Bước 2: Tracer bullet, một lát mỏng chạy end-to-end cho giả định rủi ro nhất. Vì sao: học sớm, rẻ hơn làm sai cả tính năng.
-Bước 3: Ước lượng 3 điểm (PERT) cho ra một khoảng có cơ sở, không phải một số cảm tính.
-Bước 4: Checkpoint sau vài ngày, ước lượng lại khi đã có dữ liệu thật. Vì sao: bất định giảm dần theo thời gian (cone of uncertainty).
+### Vì sao công nghệ mới làm ước lượng khó
+Bạn không chỉ viết code, bạn còn phải học khái niệm, dựng môi trường, và sửa những lỗi hạ tầng lạ. Với Kafka: phải hiểu partition, consumer group, offset, retry. Với Kubernetes: phải hiểu pod, service, ingress, resource limit. Mỗi cái là một nguồn bất định.
 
-### Ước lượng 3 điểm (PERT)
+### Các bước
+1. **Discovery 2-3 ngày**: viết ra các câu hỏi chưa biết (phiên bản, giới hạn, cách vận hành).
+2. **PoC có thời hạn**: dựng một lát mỏng chạy end-to-end cho rủi ro lớn nhất (ví dụ: một producer, một consumer, một topic).
+3. **Ước lượng 3 điểm (PERT)**: best + 4*likely + worst chia 6, cộng biên cho phần học.
+4. **Checkpoint**: sau PoC, ước lượng lại bằng dữ liệu thật.
+
 ~~~java
 public class EstimateDemo {
-  // Ước lượng 3 điểm: (best + 4*likely + worst) / 6
-  static double estimate(double best, double likely, double worst) {
-    return (best + 4 * likely + worst) / 6;
+  // Ước lượng 3 điểm: (best + 4*likely + worst) / 6, cộng biên học công nghệ mới
+  static double estimate(double best, double likely, double worst, double learningBuffer) {
+    return (best + 4 * likely + worst) / 6 + learningBuffer;
   }
   public static void main(String[] args) {
-    // SSO chưa chốt nhà cung cấp -> worst rất lớn
-    double e = estimate(5, 8, 20);   // khoảng 9.3 ngày
-    System.out.println("Ước lượng: " + e + " ngày (khoảng 5..20)");
+    // Chưa ai biết Kafka -> worst lớn, cộng 5 ngày học
+    double e = estimate(8, 14, 30, 5);   // khoảng 20.7 ngày
+    System.out.println("Ước lượng: " + e + " ngày (khoảng 8..30, cộng 5 ngày học)");
   }
 }
 ~~~
 
-### Bảng trade-off: cách trả lời khi yêu cầu mơ hồ
+### Bảng trade-off
 | Cách | Ưu | Nhược |
-| Một con số duy nhất | Dễ báo cáo | Giả vờ chắc chắn, gần như luôn sai |
-| Khoảng cộng giả định | Trung thực, cho PM chỗ quyết | Cần giải thích |
-| Spike trước rồi mới ước lượng | Giảm bất định thật | Tốn vài ngày đầu |
+|---|---|---|
+| Nhân ước lượng cũ x2 | Nhanh | Cảm tính, dễ sai |
+| PoC trước rồi ước lượng | Giảm bất định thật | Tốn vài ngày đầu |
+| Ước lượng 3 điểm + biên | Trung thực, có cơ sở | Cần giải thích cho PM |
 
 ### Pitfall trên production
-- Cam kết một con số rồi vỡ tiến độ, mất niềm tin.
-- Spike kéo dài vô thời hạn, không ra quyết định; phải time-box.
-- Không checkpoint, nên ước lượng cũ thành lời hứa dù điều kiện đã đổi.
-- Không viết giả định ra, sau này tranh cãi anh đã hứa mà.
+- Bỏ qua thời gian học và vận hành (chỉ tính code).
+- PoC không time-box, kéo dài vô tận.
+- Không checkpoint, nên ước lượng cũ thành lời hứa dù đã học được nhiều.
 
 ### Ví dụ đời thực
-Tính năng đăng nhập một lần (SSO) cho khách doanh nghiệp, nhưng PM chưa chọn nhà cung cấp danh tính (Okta, Azure AD, hay Keycloak tự dựng). Discovery 2 ngày cộng tracer bullet 2 ngày cho Okta. Ước lượng 3 điểm: best 5, likely 8, worst 20 (nếu chọn Keycloak tự dựng, phải làm phần cấu hình phức tạp). Tôi báo khoảng 5 đến 20 ngày, nêu rõ chốt nhà cung cấp sẽ đưa về 8. Checkpoint sau 3 ngày. Khi PM chốt Okta, khoảng hẹp còn 7 đến 9 ngày, giao đúng hẹn, không ai bất ngờ.
+Chuyển từ monolith sang Kafka + Kubernetes cho luồng thông báo. Discovery 2 ngày, PoC 3 ngày (producer, consumer, một topic, chạy trên k8s dev). Ước lượng 3 điểm: best 8, likely 14, worst 30 (nếu phải tự dựng cụm, cấu hình ingress phức tạp), cộng 5 ngày học. Tôi báo khoảng 21 ngày, nêu rõ chốt dùng dịch vụ được quản lý (managed) sẽ đưa về 12-14. Sau PoC, PM chốt managed Kafka, khoảng hẹp còn 12-15, giao đúng hẹn.
 
 ### Trả lời mẫu khi phỏng vấn
-When the business has not decided what it wants, I never give a single number, because a single number pretends the uncertainty is small. First I run a short, time-boxed discovery, usually two or three days, with the product manager to turn the open questions into a written list of assumptions. Second, I build a thin vertical slice, a tracer bullet, that goes end to end for the riskiest assumption, so we learn early whether the idea even works.
+"When the team has never used the technology, I treat the estimate as more uncertain, because the delay usually comes from learning, not from typing code. I start with a short, time-boxed discovery to write down what we do not know: versions, limits, and how we will operate it.
 
-Then I give a range, not a point. For example, single sign-on where the identity provider is not chosen: best case five days, likely eight, worst case twenty if they pick a provider we have never integrated. I use a simple three-point estimate, and I say what would narrow the range, mainly choosing the provider.
+Then I build a thin proof of concept that runs end to end for the riskiest part, for example one producer, one consumer, and one topic on a development cluster. I time-box it to three days.
 
-Finally I set a checkpoint after three days to re-estimate with real data. The key is to make the uncertainty visible and give the PM a decision to make, instead of hiding the risk inside a confident number that will be wrong.
+After that I give a three-point estimate and add a learning buffer. For a move from a monolith to Kafka and Kubernetes, I might say best case eight days, likely fourteen, worst thirty if we have to self-host, plus five days of learning. I tell the product manager that choosing a managed service would narrow the range to twelve to fifteen.
 
-### Từ vựng nên dùng
-- time-boxed discovery: giai đoạn tìm hiểu có giới hạn thời gian
-- tracer bullet / vertical slice: lát mỏng chạy end-to-end để kiểm chứng
-- cone of uncertainty: bất định lớn lúc đầu, hẹp dần
-- three-point estimate (PERT): ước lượng 3 điểm
-- checkpoint: mốc xem lại và ước lượng lại
-- assumption: giả định
-- re-estimate: ước lượng lại
+Finally I set a checkpoint after the proof of concept to re-estimate with real data. The key is to make the learning cost visible instead of hiding it in a single confident number."
+
+### Useful phrases
+- "The delay comes from learning, not from code."
+- "I time-box a proof of concept to three days."
+- "I add a learning buffer to the estimate."
+- "A managed service narrows the range."
 
 ### Lỗi người Việt hay mắc
-- Nói I will try my best thay cho khoảng có cơ sở, nghe thiếu chuyên nghiệp.
-- Dùng maybe two weeks mà không nói điều gì làm nó thành hai tuần.
-- Quên checkpoint, nên không có cách cập nhật khi điều kiện đổi.
-- Phát âm assumption: /əˈsʌmpʃn/, uncertainty: /ʌnˈsɜːrtənti/.
+- "It will take two weeks" — không nói điều gì làm nó thành hai tuần.
+- Quên biên học và vận hành.
+- Không có checkpoint để ước lượng lại.
 
-> Senior tip: Điểm chốt là khi yêu cầu mơ hồ, giá trị của bạn không phải đoán đúng một con số, mà làm bất định trở nên nhìn thấy được và cho PM một quyết định. Luôn nói best, likely, worst kèm điều gì làm khoảng hẹp lại (thường là một quyết định của business). Time-box spike và luôn có checkpoint, đó là hai thứ phân biệt senior với người chỉ đưa số cho xong.`,
+> Senior tip: Với công nghệ mới, giá trị của bạn là **làm chi phí học tập nhìn thấy được**: PoC có thời hạn, ước lượng 3 điểm, biên học, và checkpoint. "A managed service narrows the range" là câu cho PM thấy bạn hiểu đánh đổi vận hành, không chỉ code.`,
   follow: [
-    'How do you handle scope creep after you have given the estimate?',
-    'What exactly is a spike, and how long should it be?',
-    'How do you re-estimate without losing the team’s trust?'
+    'How long should a proof of concept be, and when do you stop it?',
+    'How do you decide between self-hosting and a managed service?',
+    'What do you do if the learning curve is much steeper than expected?'
   ],
-  tags: ['estimation', 'planning', 'communication', 'uncertainty'],
+  tags: [
+    'estimation',
+    'planning',
+    'new-technology',
+    'uncertainty'
+  ],
   lang: 'en'
 },
 {
   id: 'english-278',
   topic: 'english',
   level: 'lead',
-  q: 'Describe a time you pushed back on a deadline because meeting it would have shipped a reliability risk. How did you raise it, and what happened?',
-  a: `**Tóm tắt:** Push back (phản biện) không phải nói không kịp, mà kịp, nhưng rủi ro là X; tôi đề xuất Y. Nêu rủi ro bằng dữ liệu (sự cố năm trước, số liệu tải), đưa 2 đến 3 phương án kèm rủi ro, rồi để stakeholder quyết. Ví dụ: deadline ra tính năng flash sale trước Black Friday nhưng không còn thời gian load test; năm trước hệ thống từng sập 40 phút.
+  q: 'A deadline would force a backward-incompatible database migration. Describe a time you pushed back, how you raised it, and what happened.',
+  a: `**Tóm tắt:** Push back không phải "không kịp", mà "kịp, nhưng cách làm hiện tại là một migration không tương thích ngược, không thể rollback an toàn". Nêu rủi ro bằng dữ liệu (thời gian khoá bảng, số dòng, kế hoạch rollback), đề xuất **expand-contract** (thêm cột mới, ghi cả hai, chuyển dần, rồi mới bỏ cột cũ), rồi để business quyết. Luôn có van an toàn: feature flag, dual write, backfill theo lô.
 
-### Cơ chế push back hiệu quả (từng bước và VÌ SAO)
-Bước 1: Tách deadline khỏi phạm vi, thường chỉ một cái cố định.
-Bước 2: Nêu rủi ro bằng bằng chứng, không bằng cảm xúc: sự cố năm trước, p99 hiện tại, throughput mục tiêu.
-Bước 3: Đưa phương án có đánh đổi: ship đủ nhưng sau, hoặc ship một phần sau cờ, kèm rủi ro từng phương án.
-Bước 4: Trao quyết định cho business, ghi lại bằng văn bản.
-Bước 5: Nếu chọn ship, thiết kế van an toàn (feature flag, rollout theo phần trăm, load-test gate).
+### Vì sao migration không tương thích ngược nguy hiểm
+Nếu bạn đổi tên/xoá cột trong cùng một lần deploy, code cũ và code mới không chạy song song được, và **rollback code không cứu được dữ liệu** đã đổi. Với bảng lớn, thêm cột NOT NULL hoặc tạo index có thể **khoá bảng** hàng phút, làm sập request đang chạy.
 
-### Các phương án và rủi ro
+### Các bước push back hiệu quả
+1. Tách "deadline" khỏi "phạm vi": thường deadline cố định, phạm vi linh hoạt.
+2. Nêu rủi ro bằng bằng chứng: số dòng bảng, thời gian khoá ước tính, chiến lược rollback.
+3. Đề xuất phương án an toàn: expand-contract, dual write, backfill theo lô.
+4. Trao quyết định cho business, ghi lại bằng văn bản.
+5. Nếu vẫn ship, thiết kế van an toàn: rollout theo phần trăm, đọc từ bản mới trước.
+
+### Sơ đồ expand-contract
 ~~~seq
-actors: Eng Lead | Product Owner | Checkout
-Eng Lead -> Product Owner: deadline Sat, chua co load test
-Product Owner --> Eng Lead: van can ship truoc Black Friday
+actors: Eng Lead | Product Owner | Database
+Eng Lead -> Product Owner: deadline Sat, migration xoa cot cu
+Product Owner --> Eng Lead: can ship truoc peak
 Eng Lead -> Product Owner: 3 phuong an kem rui ro
-Product Owner -> Checkout: chon rollout 5% sau co
-Checkout --> Product Owner: load test pass, ramp 100% Monday
+Product Owner -> Database: chon expand-contract, backfill theo lo
+Database --> Product Owner: dual write + backfill xong, ramp 100%
 ~~~
 
 ### Bảng trade-off
 | Phương án | Ưu | Rủi ro |
-| Ship full ngay | Đúng deadline | Sập dưới tải, lặp lại sự cố năm trước |
-| Ship sau feature flag 5% | Kiểm chứng thật, giảm blast radius | Cần thêm 1 đến 2 ngày, code phức tạp hơn |
-| Trì deadline | An toàn nhất | Trễ cam kết với kinh doanh |
+|---|---|---|
+| Migration một lần | Nhanh, ít code | Khoá bảng, không rollback, mất dữ liệu |
+| Expand-contract | An toàn, rollback được | Cần 3 bước, lâu hơn 1-2 tuần |
+| Dual write + backfill | Chuyển đổi mượt | Code phức tạp, cần idempotent |
 
 ### Pitfall trên production
-- Push back bằng không làm được trần, nghe như cản trở, mất thiện cảm.
-- Không có phương án thay thế, nên business không biết đường đi.
-- Im lặng chịu deadline rồi để hệ thống vỡ, mất niềm tin lớn hơn.
-- Ship full dưới tải mà không load test, lặp lại đúng sự cố cũ.
-- Không ghi quyết định bằng văn bản, sau này đổ lỗi qua lại.
+- Migration NOT NULL trên bảng 50 triệu dòng khoá bảng vài phút → sập API.
+- Xoá cột cũ trước khi code mới đọc xong → lỗi runtime.
+- Không có kế hoạch rollback, nên sự cố thành thảm hoạ dữ liệu.
 
 ### Ví dụ đời thực
-Deadline ra tính năng flash sale 2 tuần trước Black Friday, không còn thời gian load test. Năm trước một đợt sale tương tự làm checkout sập 40 phút, mất khoảng 6% doanh thu ngày đó. Tôi đưa 3 phương án kèm rủi ro; PO chọn rollout sau feature flag 5% vào thứ Sáu, load test cuối tuần, ramp 100% thứ Hai sau khi đạt mục tiêu p99. Kết quả: Black Friday không downtime, doanh thu không mất, và deadline cảm giác vẫn được giữ vì tính năng đã lên một phần đúng hẹn.
+Deadline ra tính năng gộp hồ sơ khách hàng, migration dự kiến đổi cột phone thành phone_e164 và xoá cột cũ trên bảng 40 triệu dòng. Ước tính migration một lần khoá bảng 6 phút, và nếu code mới lỗi thì không rollback được. Tôi báo rủi ro kèm 3 phương án; PO chọn expand-contract: thêm cột mới, dual write 1 tuần, backfill theo lô 5 nghìn dòng, rồi mới bỏ cột cũ sau 2 tuần. Kết quả: không downtime, rollback vẫn khả thi trong tuần đầu, và deadline "cảm giác" vẫn giữ vì phần đọc đã lên đúng hẹn.
 
 ### Trả lời mẫu khi phỏng vấn
-Last year we had a deadline to ship a flash-sale feature two weeks before Black Friday, but that left no time for load testing. The year before, a similar sale had taken the checkout down for about forty minutes, and we lost roughly six percent of that day's revenue.
+"I did not say we cannot make the date. I said we can ship, but the planned migration renames and drops a column on a forty-million-row table in one step, which locks the table for about six minutes and cannot be rolled back if the new code fails. Here is the data.
 
-I did not say we cannot make it. I said: we can ship by Friday, but without a load test we are carrying the same risk that cost us forty minutes of downtime last year. Here is the data. I propose we ship behind a feature flag to five percent of traffic on Friday, run a load test over the weekend, and ramp to a hundred percent on Monday after we hit our latency target.
+I proposed three options with the risk of each. The product owner chose an expand-contract migration: add the new column, dual-write for a week, backfill in batches of five thousand rows, and drop the old column two weeks later. That kept rollback possible during the first week.
 
-I brought three options with the risk of each, and I gave the decision to the product owner with numbers, not emotion. They chose the phased rollout. We turned the flag on Friday, the load test passed on Sunday, and we ramped on Monday. Black Friday itself had zero downtime.
+We shipped the read path on the original date, the backfill ran safely in the background, and we removed the old column after two weeks with zero downtime. The decision was written down with the review date.
 
-The lesson I took is that a senior engineer pushes back with options and evidence, and always leaves the decision with the business while making the trade-off explicit.
+The lesson I took is that a lead pushes back on a risky migration with a safer path and evidence, not with a bare no, and always leaves the decision with the business while making the trade-off explicit."
 
 ### Từ vựng nên dùng
-- push back (politely): phản biện lịch sự
-- blast radius: phạm vi ảnh hưởng khi lỗi
-- feature flag: cờ tính năng bật tắt nhanh
-- phased / gradual rollout: triển khai theo giai đoạn
-- load-test gate: cổng kiểm thử tải trước khi mở rộng
-- latency target: mục tiêu độ trễ
-- zero downtime: không gián đoạn
+- backward-incompatible: không tương thích ngược
+- expand-contract: mở rộng rồi thu hẹp
+- dual write: ghi đồng thời hai nơi
+- backfill: điền lại dữ liệu theo lô
+- table lock: khoá bảng
+- rollback: quay lại an toàn
 
 ### Lỗi người Việt hay mắc
-- Dịch push back thành đẩy lại nghe kỳ; dùng push back on the deadline hoặc raise a concern.
-- Nói I said no trần; senior nên nói I raised a concern and proposed an alternative.
-- Quên số liệu (40 phút, 6% doanh thu), nên push back thiếu sức nặng.
-- Phát âm phased: /feɪzd/, latency: /ˈleɪtənsi/.
+- Nói "we cannot do it" trần; senior nói "we can, but here is the risk and a safer option".
+- Quên số liệu (40 triệu dòng, 6 phút khoá), nên push back thiếu sức nặng.
+- Không có phương án thay thế, business không biết đường đi.
 
-> Senior tip: Push back ở cấp senior/lead là nêu rủi ro bằng dữ liệu, đưa phương án, rồi trao quyết định cho business, không phải nói không. Luôn có van an toàn (feature flag, rollout theo phần trăm, load-test gate) để vừa kịp hẹn vừa không đánh cược cả hệ thống. Ghi quyết định bằng văn bản. Câu chốt khi phỏng vấn: I gave the decision to the stakeholder with data, not emotion, đó chính là điều interviewer senior tìm kiếm.`,
+> Senior tip: Với migration, câu chốt là "expand-contract keeps rollback possible". Luôn nêu thời gian khoá bảng và chiến lược rollback bằng số liệu. "I gave the decision to the stakeholder with data, not emotion" chính là điều interviewer lead tìm kiếm.`,
   follow: [
-    'What if the stakeholder still insists on the original full-date launch?',
-    'How do you document a decision that goes against your recommendation?',
-    'How do you rebuild trust after a deadline you pushed back on was missed anyway?'
+    'What if the stakeholder still insists on the one-step migration?',
+    'How do you make a backfill idempotent and resumable?',
+    'How do you verify the migration before dropping the old column?'
   ],
-  tags: ['deadline', 'pushback', 'leadership', 'reliability', 'star'],
+  tags: [
+    'deadline',
+    'pushback',
+    'database',
+    'migration',
+    'leadership'
+  ],
   lang: 'en'
 },
 {
@@ -14567,175 +14749,223 @@ I would not choose HashMap when I need insertion order — then LinkedHashMap; w
   id: 'english-280',
   topic: 'english',
   level: 'senior',
-  lang: 'en',
-  q: 'Describe your current system architecture in two minutes, as if I were a non-technical stakeholder.',
-  a: `**Tóm tắt:** Nói theo mạch: vấn đề kinh doanh → thành phần chính và luồng request đơn giản → dữ liệu và hạ tầng → con số quy mô → một trade-off bạn trực tiếp chịu trách nhiệm. Dùng phép so sánh đời thường, tránh thuật ngữ, kết bằng khuyến nghị rõ ràng. Mục tiêu là stakeholder hiểu hệ thống làm gì, tại sao thiết kế như vậy, rủi ro lớn nhất là gì trong 2 phút.
- 
-### Cấu trúc câu trả lời (4 phần, mỗi phần 30 giây)
-1. **Vấn đề kinh doanh**: hệ thống giải quyết gì, ai sử dụng.
-2. **Thành phần và luồng**: request đi từ đâu đến đâu, dùng phép so sánh (API gateway là cổng bảo vệ).
-3. **Dữ liệu và hạ tầng**: PostgreSQL lưu trạng thái, Redis cache, QPS và p99, số service và vùng lưu trữ.
-4. **Trade-off và khuyến nghị**: một quyết định bạn trực tiếp chịu trách nhiệm và tại sao.
- 
-### Lưu ý khi nói với người không kỹ thuật
-- Không dùng thuật ngữ như "partition", "eventual consistency", "idempotency" trừ khi giải thích ngay.
-- Dùng phép so sánh: hệ thống như một siêu thị (khách vào, quầy thu ngân, kho hàng, giao hàng).
-- Gắn con số thực tế: "khoảng 400 request/giây", "p99 180ms", "hai vùng lưu trữ".
-- Kết bằng một khuyến nghị rõ ràng, không nói "it depends" rồi dừng.
- 
-### Sơ đồ đơn giản (text)
-~~~text
-Khách hàng -> API Gateway -> Payment Service -> Kafka -> Orchestrator -> Acquirer
-                                                |                 |
-                                           PostgreSQL          Webhook Email
-~~~
- 
-### Bảng so sánh thành phần
-| Thành phần | Vai trò đơn giản | Tại sao chọn |
+  q: 'In two minutes, describe your system architecture to a finance director who only thinks in cost, and justify the most expensive component.',
+  a: `**Tóm tắt:** Với người chỉ nghĩ bằng tiền, đừng vẽ sơ đồ — hãy kể **hệ thống làm gì, tốn gì, và vì sao cái đắt nhất là đáng tiền**. Kết cấu 4 phần: vấn đề kinh doanh → luồng đơn giản (dùng phép so sánh) → các thành phần kèm **chi phí hằng tháng** → **biện luận cho thành phần đắt nhất** bằng con số (doanh thu/rủi ro). Kết bằng khuyến nghị có điều kiện.
+
+### Cấu trúc 4 phần (mỗi phần 30 giây)
+1. **Vấn đề kinh doanh**: hệ thống giúp merchant nhận tiền nhanh, giảm thất bại.
+2. **Luồng đơn giản**: như một quầy thu ngân có bảo vệ, có kho, có người giao.
+3. **Thành phần + chi phí**: bảng 4-5 dòng, mỗi dòng một vai trò và một con số tiền.
+4. **Biện luận cái đắt nhất**: vì sao hàng đợi tin nhắn (managed queue) đáng tiền.
+
+### Bảng thành phần kèm chi phí (ví dụ 400 request/giây)
+| Thành phần | Vai trò đơn giản | Chi phí/tháng (giả định) |
 |---|---|---|
-| API Gateway | Cổng vào, kiểm tra quyền, giới hạn tốc độ | Bảo vệ các service bên trong |
-| Payment Service | Xác nhận yêu cầu, ghi trạng thái đơn thanh toán | Nơi chứa quy tắc kinh doanh chính |
-| Kafka | Hàng đợi tin nhắn giữa các service | Cho phép xử lý khác lúc, không bị kẹt nếu một service chậm |
-| PostgreSQL | Lưu trạng thái đơn thanh toán (nguồn dữ liệu chính) | Dữ liệu tiền phải chính xác, không bị mất |
-| Redis | Lưu mã duy nhất để không xử lý trùng đơn | Tra cứu cực nhanh, hết hạn sau 24 giờ |
- 
+| API Gateway | Cổng vào, kiểm tra, giới hạn | 1.200 đô |
+| Payment Service | Chứa quy tắc chính | 2.400 đô (4 instance) |
+| Managed queue (Kafka) | Hàng đợi giữa các service | 3.800 đô |
+| PostgreSQL | Nguồn dữ liệu chuẩn | 2.000 đô |
+| Redis | Khóa chống trùng, tra nhanh | 600 đô |
+
+### Vì sao cái đắt nhất (queue 3.800 đô) là đáng
+Vì nó **giữ cho dịch vụ không sập khi một service chậm**: nếu không có hàng đợi, một acquirer chậm sẽ làm nghẽn toàn bộ request và mất doanh thu. Quy đổi: 1% doanh thu ngày của merchant lớn lớn hơn 3.800 đô/tháng nhiều lần. Nói bằng ngôn ngữ tiền: "cái này tốn 3.800 đô, nhưng một giờ sập giờ cao điểm mất khoảng 12 nghìn đô doanh thu — nó là bảo hiểm, không phải chi phí."
+
 ### Pitfall trên production
-Nói quá nhiều thuật ngữ làm stakeholder khó theo dõi; không gắn con số nên không có cảm giác về quy mô; không có khuyến nghị rõ ràng nên người quản lý không biết quyết định gì.
- 
+- Nói quá nhiều thuật ngữ; CFO không cần "consumer group".
+- Không gắn chi phí, nên không có cảm giác về quy mô.
+- Không biện luận cái đắt nhất → CFO nghĩ bạn chi tiêu bừa.
+
 ### Ví dụ đời thực
-Dự án cổng thanh toán B2B. Người dùng merchant gọi API để thanh toán, hệ thống chuyển đến một trong các nhà thanh toán acquirer tùy thẻ, tiền tệ, lịch sử thành công. Dữ liệu: khoảng 400 request/giây ở giờ cao điểm, p99 đường xử lý đồng bộ khoảng 180 ms, hệ thống chạy hai vùng lưu trữ availability zones. Phần tôi phụ trách là tầng điều phối orchestrator. Quyết định kiến trúc: mọi thay đổi trạng thái phải idempotent và ghi thêm append-only, vì với tiền không thể tin tưởng vào giao đúng một lần. Điểm đau hiện tại: webhook retry có thể dồn vào một merchant nhỏ sau khi sự cố, chúng tôi đang khắc phục bằng áp lực ngược theo từng merchant. Kết quả: sau khi áp dụng, tỷ lệ lỗi thanh toán giảm từ 1,2% xuống dưới 0,1%.
- 
+Cổng thanh toán B2B, 400 request/giây giờ cao điểm, p99 180ms, hai availability zone. CFO hỏi vì sao queue đắt gấp đôi database. Tôi giải thích: queue giúp chịu tải gấp 3 mà không thêm service, và trong sự cố acquirer chậm 20 phút năm ngoái, queue đã giữ 1,8 triệu giao dịch không mất, tương đương khoảng 90 nghìn đô doanh thu. Sau khi có queue, tỷ lệ lỗi giảm từ 1,2% xuống dưới 0,1%. CFO đồng ý giữ, và tôi đề xuất xem lại chi phí nếu QPS giảm dưới 150.
+
 ### Trả lời mẫu khi phỏng vấn
-Sure. The product is a B2B payment gateway. A merchant calls our API to charge a customer, and we route that charge to one of several acquirers depending on card network, currency and success-rate history.
- 
-Think of it as three layers. The edge is an API gateway, like a reception desk that checks who is calling, applies limits per merchant, and forwards to our payment API. The payment API is the main service: it validates the request, writes a payment record with status pending, and sends an event to Kafka. Downstream, orchestration workers read that event and call the acquirer adapter; each adapter has its own retry and circuit-breaker policy. The result drives webhooks and reconciliation.
- 
-Data-wise, PostgreSQL is the source of truth for payment state, Redis holds idempotency keys for twenty-four hours, and we keep an audit trail in S3. We run about four hundred requests per second at peak, p99 of the synchronous path is around 180 milliseconds, and the system runs across two availability zones.
- 
-The part I own is the orchestration layer. The key decision was to make every state change idempotent and append-only, because with money you cannot rely on exactly-once delivery. Today our main pain point is webhook retries storming a small merchant after an outage, which we are fixing with per-merchant backpressure.
- 
+"Sure. The product is a B2B payment gateway that helps merchants charge customers and route the charge to the right acquirer. Think of it as a shop: an entrance with a guard, a main counter, a queue, and a stockroom.
+
+At a high level there are five pieces. The API gateway is the guarded entrance, about twelve hundred dollars a month. The payment service is the main counter, twenty-four hundred. A managed message queue is the waiting line, thirty-eight hundred. PostgreSQL is the stockroom, the source of truth, two thousand. Redis holds short-lived keys, six hundred.
+
+The finance director would ask why the queue costs the most. I would explain it in money: it lets us handle three times the traffic without more services, and in last year's incident, when an acquirer was slow for twenty minutes, it held one point eight million transactions, worth about ninety thousand dollars of revenue. So it is insurance, not overhead. My recommendation is to keep it, and revisit the cost if traffic stays below one hundred fifty requests per second for a quarter."
+
 ### Useful phrases
-- at a high level: ở mức tổng quan
-- the source of truth is: nguồn dữ liệu chuẩn là
-- the synchronous path: đường xử lý đồng bộ
-- the main pain point: điểm đau chính
-- per-merchant backpressure: áp lực ngược theo từng merchant
-- we route that charge to: chúng tôi chuyển yêu cầu thanh toán đến
- 
+- "Think of it as a shop with a guard, a counter, and a stockroom."
+- "The queue is insurance, not overhead."
+- "It held one point eight million transactions during the incident."
+- "We revisit the cost if traffic stays below a threshold."
+
 ### Lỗi người Việt hay mắc
-- Dùng thuật ngữ chưa giải thích: "eventual consistency", "idempotency" khiến stakeholder khó theo dõi; hãy giải thích ngay hoặc không dùng.
-- Không gắn con số: "hệ thống xử lý nhiều" quá chung; hãy nói "400 request/giây", "p99 180ms".
-- Kết bằng "it depends": stakeholder cần một khuyến nghị rõ ràng, có điều kiện.
-- Nói quá dài, thiếu ưu tiên: 2 phút là ngắn gọn; hãy luyện với đồng hồ.
-- Phát âm availability zone: /əˌveɪləˈbɪləti zoʊn/, nhấn âm "VAIL" và "ZONE".
- 
-> Senior tip: Người quản lý không nhớ sơ đồ kiến trúc, họ nhớ câu chuyện và con số. Chuẩn bị sẵn một phép so sánh đời thường và một con số thiệt hại thật cho mỗi quyết định lớn bạn đã đề xuất. Luôn kết bằng "My recommendation is" kèm điều kiện. Nếu stakeholder đã cam kết microservices với ban giám đốc, hãy nói rõ timeline và chi phí thực tế thay vì đối đầu.
-`,
+- Dùng "partition", "consumer group" với CFO — hãy nói "waiting line", "guard".
+- Không có con số tiền; "it is expensive" quá chung.
+- Kết bằng "it depends"; CFO cần khuyến nghị có điều kiện.
+
+> Senior tip: CFO nhớ **câu chuyện và con số tiền**, không nhớ sơ đồ. Với mỗi quyết định đắt, chuẩn bị một phép so sánh đời thường và một con số thiệt hại thật. "It is insurance, not overhead" là câu chuyển được chi phí kỹ thuật thành ngôn ngữ tài chính.`,
   follow: [
-    'How do you decide which part of the architecture to change first?',
     'What would break first if traffic grew ten times?',
-    'How do you explain the cost of a network call to someone who only thinks in money?'
+    'How do you decide which component to optimize for cost first?',
+    'How do you explain the cost of a network call to someone who thinks only in money?'
   ],
-  tags: ['architecture', 'communication', 'stakeholder', 'system-design']
+  tags: [
+    'architecture',
+    'communication',
+    'cost',
+    'stakeholder'
+  ],
+  lang: 'en'
 },
 {
   id: 'english-281',
   topic: 'english',
   level: 'senior',
-  lang: 'en',
-  q: 'What would you do right now if a deployment breaks production?',
-  a: `**Tóm tắt:** Câu này kiểm tra phản xạ và quản lý rủi ro. Mục tiêu: giảm thiệt hại trước, tìm nguyên nhân sau. Các bước: khôi phục (rollback hoặc feature flag) → giao tiếp thường xuyên → điều tra trong môi trường an toàn → sửa và triển khai lại có kiểm soát → phòng ngừa (postmortem, alert, test). Nếu rollback không được, chuyển sang fix-forward hoặc tắt tính năng.
- 
-### Xử lý khi deployment làm hỏng production (bước bước qua)
-1. **Đánh giá tác động ngay**: tỷ lệ lỗi, số giao dịch bị ảnh hưởng, có mất tiền hay dữ liệu không.
-2. **Giảm thiệt hại trước**: rollback deployment (thường là nhanh nhất), hoặc tắt feature flag, hoặc chuyển traffic về phiên bản cũ. Mục tiêu là hệ thống quay lại ổn định trong vài phút.
-3. **Giao tiếp**: cập nhật kênh sự cố định kỳ mỗi 5–10 phút, stakeholder và hỗ trợ biết nói gì với khách hàng.
-4. **Điều tra an toàn**: chỉ dùng lệnh chỉ đọc, không profiling trên mọi node, lấy thread dump, GC log, distributed tracing, deploy timeline.
-5. **Sửa và triển khai lại**: sửa trên staging, deploy có canary một phần traffic trước khi full rollout.
-6. **Phòng ngừa**: postmortem, thêm alert trên triệu chứng (p99, tỷ lệ lỗi), thêm test và release checklist.
- 
-### Rollback vs fix-forward
-| Tùy chọn | Khi dùng | Rủi ro |
+  q: 'It is 2 a.m. and you are on call. A deployment from another team has broken production, and you do not know their code. Walk me through exactly what you do in the first fifteen minutes.',
+  a: `**Tóm tắt:** 15 phút đầu không phải để hiểu code của họ, mà để **cầm máu và điều phối**: xác nhận tác động → rollback chính deployment của họ (thường nhanh nhất) → mở kênh sự cố và kéo on-call của họ vào → chỉ đọc lệnh an toàn, không mò code mù. Mục tiêu: khôi phục dịch vụ trong vài phút, giao tiếp mỗi 5 phút, và không tạo lỗi mới.
+
+### Dòng thời gian 15 phút đầu
+| Phút | Việc làm | Vì sao |
 |---|---|---|
-| Rollback quay lại phiên bản cũ | Lỗi ngay sau deploy, nguyên nhân chưa rõ | Nếu lỗi do dữ liệu hoặc schema mới thì rollback không cứu được |
-| Fix-forward sửa ngay | Rollback không được hoặc lỗi do dữ liệu | Cần kiểm tra kỹ, có thể gây lỗi mới |
-| Tắt feature flag | Tính năng mới gây lỗi | Chỉ tắt được tính năng có cờ |
- 
+| 0-2 | Xác nhận tác động: tỷ lệ lỗi, giao dịch ảnh hưởng | Biết mức độ để ưu tiên |
+| 2-5 | Rollback deployment của họ về bản trước | Nhanh nhất, không cần hiểu code |
+| 5-8 | Mở incident channel, kéo on-call + lead của họ | Họ hiểu code, bạn điều phối |
+| 8-12 | Chỉ đọc: deploy timeline, tracing, log lỗi | Tìm hướng, không mò mù |
+| 12-15 | Cập nhật stakeholder, chốt người điều tra | Minh bạch, chia việc rõ |
+
+### Vì sao rollback trước, điều tra sau
+Bạn không cần biết code của họ để quay lại bản trước. Rollback thường khôi phục trong vài phút; debug code lạ dưới áp lực dễ gây lỗi mới và kéo dài downtime.
+
+### Các bước chi tiết
+1. **Cầm máu**: rollback deployment của họ, hoặc tắt feature flag nếu có.
+2. **Điều phối**: bạn giữ vai trò liên lạc, để on-call của họ điều tra.
+3. **Điều tra an toàn**: chỉ lệnh read-only, xem deploy timeline trước tiên.
+4. **Giao tiếp**: cập nhật mỗi 5 phút, nói rõ "đang khôi phục" hay "đã khôi phục".
+5. **Sau khôi phục**: postmortem chung, không đổ lỗi, thêm gate.
+
+### Bảng: nên và không nên
+| Nên | Không nên |
+|---|---|
+| Rollback ngay khi lỗi trùng thời điểm deploy | Debug code lạ trên production |
+| Kéo đúng người của team đó | Tự restart nhiều lần không hiểu rủi ro |
+| Nói "I" cho vai trò của bạn | Nói "we" suốt, không rõ ai làm gì |
+
 ### Pitfall trên production
-Không rollback vì sợ thất mặt → mất tiền mỗi phút; debug trực tiếp trên production dưới áp lực dễ gây lỗi mới; restart service không hiểu rủi ro.
- 
+- Sợ "thất mặt" nên không rollback → mất tiền mỗi phút.
+- Tự mò code của team khác → hiểu sai, làm lỗi nặng hơn.
+- Không giao tiếp → stakeholder không biết trả lời khách hàng.
+
 ### Ví dụ đời thực
-Triển khai config mới vào thứ Sáu tối, API thanh toán trả 500 cho khoảng 30% thanh toán thẻ. Khoảng 12.000 giao dịch lỗi trong 20 phút, engineer trực là junior mới vào 3 tháng. Tôi, senior trực, gia nhập chiến phòng, nhận vai trò liên lạc để junior tập trung điều tra, đăng cập nhật mỗi 5 phút. Lỗi bắt đầu ngay sau khi triển khai config, nên tôi quyết định rollback config thay vì debug tiếp — đây là phán đoán rủi ro: rollback mất quy tắc định tuyến mới vài giờ, nhưng rõ ràng an toàn hơn tiếp tục thất bại thanh toán. Rollback mất 4 phút, tỷ lệ lỗi quay lại bình thường. Sau đó replay lại 12.000 giao dịch từ Kafka sáng hôm sau, không merchant nào mất tiền. Nguyên nhân: quy tắc định tuyến mới trùng trường tiền tệ trống. Thêm test validation cho mọi quy tắc và bước canary gửi 1% traffic trong 10 phút trước khi full rollout. Từ đó không còn sự cố liên quan config.
- 
+2 giờ sáng, API thanh toán trả 500 cho 30% giao dịch, đúng lúc team khác vừa deploy xong. Tôi không đọc code của họ. Trong 2 phút tôi xác nhận lỗi trùng thời điểm deploy, rollback deployment của họ (4 phút), kéo on-call của họ vào kênh sự cố, và nhận vai trò liên lạc. Lỗi hết sau 9 phút, khoảng 3 nghìn giao dịch được replay từ queue sáng hôm sau, không mất tiền. Nguyên nhân: một config thiếu trường bắt buộc. Postmortem chung thêm bước validate config trong CI của họ.
+
 ### Trả lời mẫu khi phỏng vấn
-My first move is always to stop the bleeding, not to debug. If a deployment breaks production, I would check the error rate and how many transactions are affected, then roll back the release or flip the feature flag off within minutes. Rollback is usually the fastest way to restore normal service, and I would only consider fixing forward if rollback is not possible or the problem is data-related.
- 
-While the system recovers, I would post updates in the incident channel every five to ten minutes so support knows what to tell customers. I would take the communication role myself so any junior on call can focus on debugging.
- 
-For investigation, I would use read-only commands only - no profiling on every node - and look at the deploy timeline, distributed tracing, and thread dumps. The deploy timeline alone solves a surprising number of incidents. Once I find the root cause, I would fix it on staging, deploy with a canary to a small percentage of traffic, and then roll out fully.
- 
-After the fix I would add an alert on the actual symptom, run a postmortem, and add a release checklist item so the same mistake does not happen twice.
- 
+"My first fifteen minutes are about stopping the bleeding, not reading their code. I would confirm the impact: error rate and how many transactions are affected. If the failure lines up with their deploy, I would roll back that deployment within a few minutes, because it is the fastest way to restore service and I do not need to understand their code to do it.
+
+Then I would open an incident channel and pull in their on-call and lead, because they know the code and I should coordinate, not debug blind. I would take the communication role myself and post updates every five minutes so support knows what to tell customers.
+
+For investigation I would use read-only commands only, starting with the deploy timeline and tracing, and I would not restart services randomly. Once service is restored, I would run a blameless postmortem with their team and add a config validation gate.
+
+The key is that at 2 a.m. the most senior thing is a fast rollback and clear coordination, not heroics in someone else's code."
+
 ### Useful phrases
-- stop the bleeding first: cầm máu trước đã
-- roll back the release: quay lại phiên bản trước
-- flip the feature flag off: tắt cờ tính năng
-- I took the communication role: tôi nhận vai trò liên lạc
-- read-only commands: lệnh chỉ đọc
-- deploy timeline: lịch sử triển khai
- 
+- "My first move is to stop the bleeding, not read their code."
+- "I rolled back their deployment within four minutes."
+- "I took the communication role and posted every five minutes."
+- "We ran a blameless postmortem and added a gate."
+
 ### Lỗi người Việt hay mắc
-- Không rollback vì sợ thất mặt: mỗi phút hệ thống lỗi là mất tiền; senior biết khi nào dừng và quay lại.
-- Debug trực tiếp trên production dưới áp lực: dễ gây lỗi mới; chỉ dùng lệnh chỉ đọc.
-- Nói "we" suốt câu: hãy nói "I" cho vai trò của riêng bạn.
-- Thiếu giao tiếp trong sự cố: stakeholder không biết phản hồi khách hàng như thế nào.
-- Alert trên CPU thay vì triệu chứng: alert phải trên p99 latency, tỷ lệ lỗi — thứ khách hàng thấy.
- 
-> Senior tip: Điều quan trọng nhất là "I made the call to roll back" — một senior engineer biết khi nào dừng và rollback thay vì debug tiếp khi hệ thống đang mất tiền mỗi phút. Mỗi bước nên có số liệu (số giao dịch lỗi, thời gian khôi phục). Sau sự cố, nêu hành động phòng ngừa cụ thể (postmortem, alert, release checklist) — đó là chi tiết phân biệt người sửa lỗi với người làm hệ thống tốt lên.
-`,
+- "I debugged the code" khi không hiểu code của họ — nghe như liều lĩnh.
+- Không nêu mốc thời gian; hãy nói "within four minutes", "after nine minutes".
+- Nói "we" suốt; senior nói rõ "I took the communication role".
+
+> Senior tip: Câu mạnh nhất là "I rolled back within four minutes and coordinated, instead of debugging unfamiliar code at 2 a.m." Luôn nêu mốc thời gian và vai trò của riêng bạn. "Blameless postmortem" cho thấy bạn sửa hệ thống, không chỉ dập lửa.`,
   follow: [
-    'What would you do if the rollback did not work?',
-    'How do you decide between roll back and fix forward?',
-    'Who else is involved, and how do you divide the work?'
+    'What would you do if the rollback did not fix it?',
+    'How do you decide who leads the incident when it is not your service?',
+    'How do you communicate with a client at 2 a.m. during an outage?'
   ],
-  tags: ['incident', 'deployment', 'production', 'rollback']
+  tags: [
+    'incident',
+    'on-call',
+    'cross-team',
+    'communication'
+  ],
+  lang: 'en'
 },
 {
   id: 'english-282',
   topic: 'english',
   level: 'senior',
-  lang: 'en',
-  q: 'Tell me about a time you improved the performance of a slow system. What was slow, what did you measure, what did you change, and what was the result?',
-  a: `**Tóm tắt:** Trả lời theo STAR: tình huống + số liệu trước, cách đo (profiling, APM), thay đổi cụ thể (index, cache, N+1, GC), kết quả đo được; nhấn mạnh bạn đo trước và sau.
- 
-### Cấu trúc STAR
-- **Situation**: endpoint p99 2.4s, DB CPU 85%.
-- **Task**: giảm p99 dưới 300ms.
-- **Action**: EXPLAIN ANALYZE, thêm index, fix N+1, cache hot data.
-- **Result**: p99 180ms, DB CPU 30%, error rate 0.
- 
-### Vì sao phải đo trước
-Không đo thì không biết bottleneck; tối ưu sai chỗ lãng phí thời gian và có thể làm chậm hơn.
- 
-### Pitfall production
-- Thêm index mà không kiểm tra write overhead.
-- Cache mà không invalidation -> stale data.
-- Micro-optimization trước khi fix N+1.
- 
+  q: 'Your API is fast in tests but latency spikes and requests queue up at peak load. Walk me through how you would diagnose and fix it.',
+  a: `**Tóm tắt:** Triệu chứng "test nhanh, giờ cao điểm nghẽn" thường là **pool saturation** (cạn thread pool hoặc connection pool), không phải CPU. Hình dung như siêu thị chỉ có vài quầy thu ngân: khi đông, khách xếp hàng chờ, tổng thời gian tăng vọt dù mỗi lần quét vẫn nhanh. Đo bằng **metric pool** (active, idle, pending, timeout), rồi sửa: **right-size pool**, **bulkhead** (chia pool theo loại việc), **backpressure**, và **timeout** rõ ràng.
+
+### Key terms (giải thích cho người mới)
+- **Thread pool** (nhóm luồng): số "quầy thu ngân" xử lý request cùng lúc. Hết thread → request xếp hàng.
+- **Connection pool** (nhóm kết nối DB, ví dụ HikariCP): số kết nối tới DB. Hết kết nối → request chờ, rồi timeout.
+- **Saturation** (bão hòa): pool dùng hết, request mới phải chờ.
+- **Bulkhead** (vách ngăn): chia pool riêng cho từng loại việc để một loại không làm nghẽn loại khác.
+- **Backpressure** (áp lực ngược): từ chối hoặc làm chậm request khi hệ thống quá tải, thay vì để sập.
+
+### Vì sao test không thấy
+Test chạy vài request, pool chưa bao giờ cạn. Chỉ khi tải cao, số request đồng thời vượt số thread/kết nối, hàng chờ mới hình thành và latency tăng phi tuyến.
+
+### Các bước
+1. **Đo pool**: HikariCP expose metric active/idle/pending; xem thread pool queue size và số lần từ chối.
+2. **Xác định pool nào cạn**: DB waiting nhiều → connection pool; thread pool queue dài → thread pool.
+3. **Right-size**: đặt kích thước theo công thức, không đoán. HikariCP gợi ý connections = (core_count * 2) + số đĩa hiệu quả.
+4. **Bulkhead + timeout**: tách pool đọc/ghi, đặt connectionTimeout và query timeout hợp lý.
+5. **Backpressure**: giới hạn hàng chờ, trả 429 khi quá tải thay vì để timeout dây chuyền.
+
+~~~text
+# HikariCP: đặt pool theo tải, không để mặc định 10
+spring.datasource.hikari.maximum-pool-size=30
+spring.datasource.hikari.minimum-idle=10
+spring.datasource.hikari.connection-timeout=3000
+spring.datasource.hikari.max-lifetime=1800000
+~~~
+
+### Bảng trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Tăng pool size | Giảm chờ | Quá lớn → DB quá tải, context switch |
+| Bulkhead | Cô lập lỗi | Cần chia nhiều pool |
+| Backpressure (429) | Bảo vệ hệ thống | Client phải xử lý retry |
+| Timeout ngắn | Fail nhanh | Có thể từ chối request hợp lệ |
+
+### Pitfall trên production
+- Đặt pool quá lớn "cho chắc" → DB nhận quá nhiều kết nối, chậm toàn cục.
+- Không có timeout → request treo, pool cạn dây chuyền.
+- Không đo pool, chỉ tăng CPU/RAM → không đúng nút thắt.
+
 ### Ví dụ đời thực
-Order list endpoint: 1 query chính + N query item. Hibernate show_sql log 101 queries/request. Dùng @EntityGraph -> 2 queries; p99 từ 1.8s xuống 120ms.
- 
+API 300 request/giây giờ cao điểm, p99 từ 120ms lên 2,4s, request xếp hàng. Test không thấy vì chỉ 5 request. Metric HikariCP cho thấy active=10 (mặc định), pending=200. Tôi tăng maximum-pool-size lên 30, đặt connectionTimeout 3s, tách pool đọc/ghi, và thêm 429 khi hàng chờ quá 100. Kết quả: p99 về 180ms, pending về 0, không còn timeout dây chuyền; DB CPU chỉ tăng nhẹ vì 30 kết nối vẫn trong khả năng chịu.
+
 ### Trả lời mẫu khi phỏng vấn
-In one project, the order history page had a p99 latency of two point four seconds and database CPU at eighty-five percent. I started with measurement: I enabled Hibernate SQL logging and used EXPLAIN ANALYZE on the slowest query. I found an N plus one: one query for orders plus one per order for items, so a page of one hundred orders ran one hundred and one queries. I replaced it with an entity graph that fetches orders and items in two queries, and added a composite index on orders(user_id, created_at) for the filter and sort. I also cached the product catalog in Redis with a five-minute TTL because it changed rarely. After deploying, p99 dropped to one hundred and eighty milliseconds, database CPU fell to thirty percent, and the error rate went to zero. The key lesson I took is to measure first: without the query count I would have guessed wrong and tuned the wrong layer.
- 
-> Senior tip: Always quote before/after numbers in interviews; "it got faster" is forgettable, "p99 2.4s -> 180ms" is memorable.
-`,
+"Fast in tests but slow at peak usually means a pool is exhausted, not a CPU problem. I picture a supermarket with only a few checkout lanes: when it is busy, customers queue, and total time explodes even though each scan is fast.
+
+I would start by measuring the pools. HikariCP exposes active, idle, and pending connections, and the thread pool shows queue size and rejections. In one case the default maximum pool size was ten, and at peak we had two hundred requests pending.
+
+I would right-size the pool instead of guessing, using the formula of roughly cores times two plus effective spindles, set a connection timeout of three seconds, and split read and write pools with a bulkhead so one slow query cannot block everything. I would also add backpressure, returning 429 when the queue passes a limit, so clients retry instead of everything timing out.
+
+After the change, p99 went from two point four seconds back to one hundred eighty milliseconds, pending dropped to zero, and database CPU rose only slightly. The lesson is to measure the pool first; adding CPU or RAM would not have touched the real bottleneck."
+
+### Useful phrases
+- "The pool was exhausted, not the CPU."
+- "We had two hundred requests pending on ten connections."
+- "I right-sized the pool instead of guessing."
+- "We added backpressure and returned 429."
+
+### Lỗi người Việt hay mắc
+- "The server was slow" — quá chung; hãy nói pool nào cạn.
+- "I increased the pool to one thousand" — nghe như không hiểu DB chịu được bao nhiêu.
+- Không nêu metric; senior nói "pending two hundred, active ten".
+
+> Senior tip: "Fast in tests, slow at peak" gần như luôn là pool saturation. Luôn đo active/idle/pending trước, rồi right-size theo công thức, thêm bulkhead và backpressure. "Returning 429 protects the system" là câu cho thấy bạn thiết kế cho quá tải, không chỉ cho happy path.`,
   follow: [
-    'How do you find the bottleneck before optimizing?',
-    'What is the risk of adding too many indexes?',
-    'How do you validate a performance fix in production?'
+    'How do you choose the right connection pool size?',
+    'What is a bulkhead and when do you need one?',
+    'How do you handle retries from clients without making overload worse?'
   ],
-  tags: ['performance', 'database', 'star']
+  tags: [
+    'performance',
+    'connection-pool',
+    'resilience',
+    'peak-load'
+  ],
+  lang: 'en'
 },
 {
   id: 'english-283',
