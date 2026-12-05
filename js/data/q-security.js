@@ -8577,63 +8577,86 @@ Tôi thiết kế defense-in-depth: rate limit theo IP, account, device fingerpr
   id: 'security-099',
   topic: 'security',
   level: 'lead',
-  q: 'Audit log không thể sửa (tamper-evident) cho hệ thống tài chính: thiết kế storage, hash chain, WORM và verify integrity như thế nào?',
-  a: `**Tóm tắt:** Audit log bất biến cần: append-only storage (WORM/S3 Object Lock), hash chain (mỗi record chứa hash của record trước), chữ ký số periodic, storage tách biệt DB nghiệp vụ với quyền write-only, và cơ chế verify integrity định kỳ + alert khi phát hiện tamper.
+  q: 'Hệ thống backend Java bị nghi ngờ rò rỉ dữ liệu (data breach): từ lúc phát hiện đến khi khôi phục, bạn xử lý thế nào? Nêu quy trình xử lý sự cố bảo mật (incident response), vai trò mỗi người, bảo lưu bằng chứng, và khi nào phải thông báo cơ quan quản lý/Khách hàng.',
+  a: `**Tóm tắt:** Khi nghi ngờ rò rỉ dữ liệu (data breach), không được khởi động lại máy hay xoá log ngay — phải bảo lưu bằng chứng, chống đỡ (containment) sự cố để hạn chế thiệt hại,eradication (loại bỏ) nguyên nhân, recovery (khôi phục) hệ thống, rồi viết báo cáo tổng kết (post-mortem). Quy trình chuẩn có sáu giai đoạn: chuẩn bị, phát hiện phân tích, containment, eradication, recovery và tổng kết sau sự cố, kèm vai trò rõ ràng và nghĩa vụ thông báo theo pháp luật (ví dụ GDPR 72 giờ).
 
-### Vì sao DB thường không đủ
-- DBA có quyền UPDATE/DELETE → có thể sửa log.
-- Backup restore → có thể khôi phục trạng thái cũ.
-- Cần bằng chứng mật mã (cryptographic proof), không chỉ quyền.
+### Incident response là gì
+**Incident response (IR)** là quy trình xử lý sự cố bảo mật từ khi phát hiện đến khi khôi phục, giống như đội cứu hỏa vào hỏa hoạn: trước tiên cứu người và dập tắt hỏa, sau đó tìm nguyên nhân và khắc phục. Mục tiêu không chỉ là "máy chạy lại" mà còn **bảo lưu bằng chứng** để điều tra và xử lý pháp lý, và học hỏi để không bị lại lần sau.
 
-### Thiết kế hash chain
-- Mỗi audit record: {{seq, timestamp, actor, action, payload, prev_hash, hash}}.
-- {{hash = SHA-256(seq || timestamp || payload || prev_hash)}}.
-- Record đầu tiên có prev_hash = genesis hash cố định.
-- Bất kỳ sửa/xoá/chèn → chain break → detect.
+Ví dụ đời thường: quán cafe phát hiện bếp cháy -> người đầu tiên gọi cứu hỏa (containment), không dọn dẹp quán ngay (bảo lưu bằng chứng cháy), sau khi dập tắt kiểm tra đường điện (eradication), mở cửa lại (recovery), rồi họp sửa lò gas (post-mortem).
 
-### Storage layers
-1. App ghi audit cùng transaction nghiệp vụ (outbox pattern) để không mất.
-2. Relay async ghi vào WORM storage (S3 Object Lock Compliance mode, retention 7 năm).
-3. DB audit riêng với user write-only, không UPDATE/DELETE grant.
-4. Periodic signed checkpoint (Merkle root) lưu ở hệ thống khác (KMS/HSM).
+### Sáu giai đoạn chuẩn (dựa trên NIST SP 800-61)
+1. **Prepare (chuẩn bị sẵn sàng)**: có phương án, đội ngũ, công cụ trước khi sự cố xảy ra.
+2. **Detect & Analyze (phát hiện và phân tích)**: xác thực sự cố, đánh giá mức độ nghiêm trọng (severity).
+3. **Containment (chống đỡ/hạn chế)**: ngăn sự cố lan rộng, nhưng KHÔNG tắt máy hay xoá log ngay nếu vẫn cần bằng chứng.
+4. **Eradication (loại bỏ nguyên nhân)**: sửa lỗ hổng, xoá mã độc, thay mật khẩu bị lộ.
+5. **Recovery (khôi phục)**: đưa hệ thống trở lại vận hành, giám sát chặt chẽ.
+6. **Post-incident Activity (tổng kết sau sự cố)**: viết báo cáo, rút kinh nghiệm, sửa quy trình.
 
-### Code verify chain (sketch)
-~~~java
-String prev = GENESIS;
-for (AuditRecord r : records) {
-    String calc = sha256(r.seq + r.ts + r.payload + prev);
-    if (!calc.equals(r.hash)) throw new TamperedException(r.seq);
-    prev = r.hash;
-}
+Khi bạn là **lead**, thường là **Incident Commander** (người chỉ huy sự cố): quyết định containment, điều phối team, và là người giao tiếp nội bộ và đối ngoại.
+
+### Vai trò trong đội xử lý sự cố
+| Vai trò | Nhiệm vụ chính |
+|---|---|
+| Incident Commander | Điều phối toàn bộ, quyết định mức severity, giao tiếp nội bộ và đối ngoại |
+| Tech Lead / Dev | Khám phá kỹ thuật, sửa code, thu thập log, thread dump, heap dump |
+| Security | Xác định vector tấn công, kiểm tra bằng chứng, tư vấn containment |
+| Ops / Infra | Cắt mạng, block IP, rotate credential, triển khai vá |
+| Legal / Compliance | Xác định nghĩa vụ thông báo (GDPR, ngành tài chính), soạn thông báo |
+| Communications | Viết thông báo khách hàng, báo chí và nhân viên nội bộ |
+
+SOC (Security Operations Center) là trung tâm giám sát bảo mật 24/7, nhận cảnh báo từ hệ thống giám sát và gửi cho đội xử lý sự cố.
+
+### Containment — chống đỡ, chứ không phải tắt máy ngay
+Khi phát hiện rò rỉ, bản năng là "tắt máy" — **không nên nếu hệ thống vẫn dùng để thu thập bằng chứng**. Tách hai trường hợp:
+
+- **Tấn công đang diễn ra**: hạn chế tiếp xúc attacker (block IP, disable tài khoản bị chiếm quyền, tắt tính năng bị lạm dụng) nhưng giữ hệ thống chạy để thu thập log và nhớ RAM (volatile data).
+- **Sự cố đã dừng**: tách hệ thống khỏi mạng, lấy ảnh chụp ổ cứng (forensic image) trước khi khôi phục.
+
+**Dữ liệu volatil (mất khi mất điện)**: nhớ RAM, danh sách kết nối mạng, process đang chạy, tệp đang mở. Thu thập trước, sau khi hệ thống ổn định mới khôi phục.
+
+~~~seq
+title: Luồng xử lý sự cố rò rỉ dữ liệu
+actors: Monitoring | SOC | Incident Commander | Tech Lead | Regulator
+Monitoring -> SOC: cảnh báo đăng nhập bất thường
+SOC --> Incident Commander: khai báo sự cố severity P1
+Incident Commander -> Tech Lead: block IP, thu thập log và thread dump
+Tech Lead --> Incident Commander: báo cáo vector và thiệt hại
+Incident Commander -> Regulator: thông báo dưới 72 giờ (GDPR)
+note Monitoring..Regulator: bảo lưu bằng chứng trước khi sửa
 ~~~
 
-### Bảng trade-off
-| Storage | Ưu | Nhược |
-|---|---|---|
-| Append-only DB table | đơn giản | DBA có thể bypass |
-| S3 Object Lock | WORM thật | latency, cost |
-| Blockchain/ledger DB | cryptographic proof | phức tạp, throughput thấp |
-| HSM-signed checkpoint | strong integrity | infra nặng |
+### Bảo lưu bằng chứng (chain of custody)
+**Chain of custody** là ghi chép ai tiếp xúc bằng chứng, khi nào, làm gì, để bằng chứng được nhận ra tại tòa án. Trong hệ thống Java:
+- Sao chép log ứng dụng, access log, log bảo mật ra lưu trữ riêng ngay.
+- Lấy thread dump (jstack PID, ảnh chụp luồng JVM) và heap dump (jmap -dump:format=b,file=FILE PID, ảnh chụp bộ nhớ JVM) nếu nghi ngờ mã độc chạy trong JVM.
+- Ghi hash SHA-256 (mã vân tay số của tệp, bất kỳ thay đổi nhỏ cũng đổi mã) của mỗi tệp bằng chứng, lưu tệp riêng, để sau này kiểm tra tệp không bị sửa.
+- Ghi nhật ký ai truy cập bằng chứng, khi nào, mục đích gì.
 
-### Pitfall production
-- Clock skew → timestamp không tin cậy, dùng sequence + logical clock.
-- Audit ghi async → mất log nếu crash trước relay; dùng outbox.
-- Hash chain không có chữ ký → attacker regenerate chain; cần signed checkpoint.
-- GDPR right-to-be-forgotten xung đột WORM → tokenize PII, crypto-shredding.
+**Không**: tắt server và khởi động lại ngay (mất nhớ RAM), xoá log "để hệ thống sạch", đổi mật khẩu tất cả tài khoản mà không ghi lại tài khoản bị ảnh hưởng.
 
 ### Ví dụ đời thực
-Ngân hàng bị kiểm toán phát hiện log giao dịch bị chỉnh sửa: DBA sửa số tiền trong bảng audit. Sau sự cố, migrate sang S3 Object Lock + hash chain + signed checkpoint mỗi giờ lưu HSM. Verify nightly job detect tamper trong 1 giờ. Chi phí lưu trữ tăng 30% nhưng audit pass và forensic có bằng chứng.
+Hệ thống thanh toán nội bộ (Spring Boot, PostgreSQL, ~50.000 khách hàng) bị phát hiện vào 23:00 thứ Bảy: tài khoản admin đăng nhập từ IP nước ngoài, xem 12.000 bản ghi khách hàng trong 15 phút.
+
+- **Triệu chứng**: Monitoring báo số lần truy xuất khách hàng gấp 20 lần bình thường; fraud team nhận khiếu nại giao dịch lạ.
+- **Điều tra**: Tech Lead kiểm tra access log thấy IP 203.0.113.45 đăng nhập admin admin01 lúc 22:45, xem GET /api/customers liên tục. Thread dump thấy process Java lạ không có trong bản dựng. Git history thấy admin01 thay đổi mã ngay trước sự cố (tài khoản admin bị chiếm quyền qua credential rò rỉ từ GitHub).
+- **Containment (0h30)**: block IP 203.0.113.45 ở WAF/firewall, disable admin01, rotate mọi API key/secret có thể bị lộ, giữ server chạy để thu thập bằng chứng.
+- **Eradication**: xoá backdoor trong code, revert commit độc hại, thay mật khẩu tất cả admin, thêm MFA cho tài khoản đặc quyền.
+- **Recovery**: triển khai bản dựng sạch, mở lại hệ thống, giám sát 72 giờ liên tục.
+- **Post-mortem**: viết báo cáo, thêm alert khi login admin từ IP lạ, hạn chế quyền admin, ghi lesson learned.
+- **Kết quả đo được**: thiệt hại hạn chế ở 12.000 bản ghi (không bị sửa dữ liệu), thông báo khách hàng dưới 72 giờ, không bị phạt do xử lý kịp thời và có bằng chứng rõ ràng.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi thiết kế audit log như một hệ thống bất biến nhiều lớp: ghi cùng transaction nghiệp vụ qua outbox để không mất; relay async vào S3 Object Lock (WORM) với hash chain SHA-256 để detect tamper; DB audit riêng với quyền write-only. Periodic signed checkpoint (Merkle root) lưu HSM để attacker không thể regenerate chain. Verify integrity chạy nightly và alert. Xử lý GDPR bằng crypto-shredding (mã hoá PII bằng key riêng, xoá key = xoá dữ liệu) thay vì xoá record. Cuối cùng, monitoring: alert nếu chain break, gap sequence, hoặc storage capacity. Đây là bài toán "evidence", không chỉ "logging".
+"Khi nghi ngờ rò rỉ dữ liệu, tôi không khởi động lại hay xoá log ngay. Tôi theo quy trình incident response: chuẩn bị sẵn phương án trước, phát hiện và phân tích sự cố, containment để hạn chế thiệt hại (block IP, tài khoản bị chiếm quyền) mà giữ hệ thống chạy để thu thập bằng chứng,eradication để sửa lỗ hổng và xoá mã độc, recovery đưa hệ thống lại vận hành, cuối cùng post-mortem rút kinh nghiệm. Tôi phân công vai trò rõ: Incident Commander điều phối, tech lead khám phá kỹ thuật, security xác định vector, legal xác định nghĩa vụ thông báo. Ví dụ GDPR yêu cầu thông báo cơ quan quản lý dưới 72 giờ. Tôi bảo lưu bằng chứng bằng hash SHA-256, thread dump, access log trước khi sửa. Một sự cố thực tế tôi từng xử lý: admin bị chiếm quyền xem 12.000 khách hàng, tôi containment trong 30 phút, revert commit độc hại, thêm MFA, và thông báo kịp thời nên không bị phạt. Tôi cũng không bắt buộc cá nhân nhân viên trong post-mortem — mục tiêu là sửa quy trình, không tìm người lỗi."
 
-> Senior tip: hash chain không có chữ ký số chỉ là "phát hiện sửa", không phải "chống sửa". Attacker có quyền ghi có thể regenerate toàn bộ chain. Signed checkpoint + WORM storage là thứ thực sự tạo bằng chứng pháp lý.`,
+> Senior tip: **Containment trước, sửa sau, nhưng không tắt máy nếu vẫn cần bằng chứng.** Ghi hash SHA-256 mọi bằng chứng, xây chain of custody, và có phương án containment đã luyện trước (fire drill) — vì khi sự cố xảy ra, mọi người sẽ hoảng và dễ làm mất bằng chứng quan trọng. Thông báo không chậm trễ, nhất là với ngành tài chính và GDPR (72 giờ).
+`,
   follow: [
-    'Outbox pattern đảm bảo audit log không mất như thế nào?',
-    'S3 Object Lock Compliance vs Governance mode khác nhau thế nào?',
-    'Crypto-shredding giải quyết GDPR right-to-be-forgotten với WORM thế nào?'
+    'Containment thì khi nào NÊN tắt máy ngay, và khi nào KHÔNG?',
+    'GDPR yêu cầu thông báo sự cố trong bao lâu, và nội dung thông báo chứa gì?',
+    'Thread dump (jstack PID) và heap dump (jmap) giúp điều tra sự cố Java thế nào?'
   ],
-  tags: ['Audit Log', 'Tamper-Evident', 'Hash Chain', 'WORM', 'S3 Object Lock', 'Integrity']
+  tags: ['Incident Response', 'Data Breach', 'Containment', 'Chain of Custody', 'GDPR', 'Post-Mortem', 'Security Operations'],
 },
 {
   id: 'security-100',
@@ -9021,14 +9044,14 @@ S3Client s3 = S3Client.builder().region(Region.AP_SOUTHEAST_1)
 
 ### 4. Lớp 5: auto-response playbook
 ~~~seq
-title: Auto response secret leak (duoi 60 giay)
+title: Auto response secret leak (dưới 60 giây)
 actors: GitHub | Orchestrator | Provider | SIEM | Slack
 GitHub -> Orchestrator: webhook secret_scanning_alert
 Orchestrator -> Provider: revoke/rotate key
 Provider --> Orchestrator: revoked
 Orchestrator -> SIEM: query blast radius theo keyId
 SIEM --> Orchestrator: actions, IP, resource
-Orchestrator -> Slack: alert kem runbook
+Orchestrator -> Slack: alert kèm runbook
 ~~~
 
 ### 5. Bảng trade-off
