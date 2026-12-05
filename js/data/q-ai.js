@@ -11876,4 +11876,273 @@ Công ty có 1.200 tenant chia thành 4 gói (Free, Starter, Professional, Enter
   ],
   tags: ['LLM cost', 'quota', 'chargeback', 'multi-tenant', 'model routing', 'prompt caching', 'budget', 'anomaly detection']
 },
+{
+  id: 'ai-174',
+  topic: 'ai',
+  level: 'mid',
+  q: 'Embedding là gì và vì sao cosine similarity dùng để đo độ giống giữa hai đoạn văn? Bạn dùng nó thế nào trong RAG?',
+  a: `**Tóm tắt:** embedding là vector số biểu diễn ý nghĩa của văn bản; cosine similarity đo góc giữa hai vector, gần 1 là giống nhau. Trong RAG, embed câu hỏi và chunk, lấy top-k chunk có cosine cao nhất.
+
+### Embedding là gì
+- Mô hình embedding (ví dụ OpenAI text-embedding-3-small, Cohere, BGE) nhận văn bản và trả về vector cố định kích thước (384/768/1024/1536 chiều).
+- Hai câu nói cùng ý nhưng khác từ vẫn có vector gần nhau: "đơn hàng bị hủy" và "order đã cancel" cho vector gần nhau. Đây là tìm kiếm ngữ nghĩa, khác tìm kiếm từ khóa (BM25) vốn chỉ khớp từ.
+
+### Vì sao cosine similarity
+- Cosine = tích vô hướng / (||a|| * ||b||). Nó đo góc giữa hai vector, bỏ qua độ lớn. Nếu một văn bản dài và một ngắn cùng ý, norm khác nhau nhưng góc nhỏ → cosine cao.
+- Euclidean distance chịu ảnh hưởng độ dài vector; dot product chịu ảnh hưởng norm. Cosine ổn định hơn cho text.
+- Thang giá trị: 1 = giống hệt, 0 = không liên quan, -1 = ngược ý (hiếm với embedding hiện đại).
+
+### Dùng trong RAG
+1. Ingest: chunk tài liệu → embed mỗi chunk → lưu vector + metadata vào vector store.
+2. Query: embed câu hỏi bằng **cùng** mô hình → tìm top-k chunk cosine cao nhất (ANN: HNSW/IVF để nhanh).
+3. Threshold: chỉ lấy chunk có cosine ≥ 0.7 (ví dụ) để tránh context nhiễu.
+4. Hybrid: kết hợp cosine (semantic) + BM25 (keyword) bằng RRF, tốt hơn mỗi loại riêng.
+
+### Code Java ngắn (Spring AI)
+~~~java
+// EmbeddingClient của Spring AI
+float[] qVec = embeddingClient.embed("chính sách nghỉ phép");
+// tìm trong pgvector
+List<Document> hits = vectorStore.similaritySearch(
+    SearchRequest.query("chính sách nghỉ phép").withTopK(5).withSimilarityThreshold(0.7));
+~~~
+
+### Pitfall production
+- Dùng hai mô hình embedding khác nhau cho ingest và query → cosine vô nghĩa. Luôn cùng model và version.
+- Embedding model bị đổi version → re-index toàn bộ.
+- Tiếng Việt: chọn model hỗ trợ đa ngôn ngữ (multilingual-e5, bge-m3); model chỉ tiếng Anh cho cosine thấp với tiếng Việt.
+- Chunk quá dài vượt max token của embedding model → bị cắt ngầm, mất phần cuối.
+
+### Ví dụ đời thực
+Chatbot HR: câu "tôi muốn nghỉ thai sản bao lâu" embed thành vector, tìm chunk "nghỉ thai sản 6 tháng theo Luật Lao động". Cosine ~0.85. Nếu dùng keyword search, từ "thai sản" không xuất hiện trong chunk "nghỉ sinh con" → miss. Embedding giải quyết.
+
+### Trả lời mẫu khi phỏng vấn
+Em định nghĩa embedding là vector số biểu diễn ý nghĩa văn bản, thường vài trăm đến một nghìn chiều. Cosine similarity đo góc giữa hai vector, bỏ qua độ dài, nên ổn định cho text; giá trị gần 1 là giống nhau. Trong RAG, em embed câu hỏi và chunk bằng cùng một mô hình, tìm top-k chunk cosine cao nhất. Em kết hợp hybrid search cosine + BM25 và đặt threshold để tránh nhiễu. Pitfall quan trọng: ingest và query phải dùng cùng model/version, và chọn model đa ngôn ngữ nếu dữ liệu tiếng Việt.
+
+> Senior tip: cosine chỉ tốt khi embedding model tốt cho domain và ngôn ngữ. Đầu tư vào chọn model và chunking tốt hơn là đổi vector DB.`,
+  follow: [
+    'Khi nào cosine similarity không đủ và cần re-ranking bằng cross-encoder?',
+    'Làm sao đánh giá chất lượng embedding trên dữ liệu domain riêng?',
+    'HNSW và IVF khác nhau thế nào, khi nào chọn cái nào?'
+  ],
+  tags: ['embedding', 'cosine similarity', 'vector search', 'RAG', 'hybrid search']
+},
+{
+  id: 'ai-175',
+  topic: 'ai',
+  level: 'mid',
+  q: 'Bạn chia chunk tài liệu cho RAG thế nào: kích thước, overlap, và chiến lược theo cấu trúc tài liệu?',
+  a: `**Tóm tắt:** chunk 300–800 token, overlap 10–20%, ưu tiên cắt theo heading/đoạn; metadata phải lưu nguồn và phiên bản. Chunking quyết định chất lượng retrieval nhiều hơn model.
+
+### Vì sao cần chunk
+- LLM có context window hữu hạn và chi phí theo token. Đưa cả tài liệu 50 trang vào prompt: tốn tiền, nhiễu, và model bị "lost in the middle".
+- Retrieval cần đơn vị nhỏ để tìm đúng đoạn. Nếu chunk quá lớn, cosine bị pha trộn nhiều ý → top-k không chính xác.
+
+### Kích thước
+- 300–800 token là vùng thực dụng. Dưới 200: mất ngữ cảnh, câu trả lời thiếu. Trên 1000: cosine pha trộn, tốn token.
+- Phụ thuộc embedding model max token (thường 512 hoặc 8192) và LLM context.
+- Code/config/table: chunk nhỏ hơn (100–300) vì mỗi đơn vị mang ý rõ.
+
+### Overlap
+- Chồng lấn 10–20% (≈ 30–100 token) để không cắt mất ý ở biên.
+- Overlap quá lớn → trùng lặp, tốn chi phí index và retrieval.
+
+### Chiến lược theo cấu trúc
+1. **Recursive character splitter**: cắt theo \\n\\n, \\n, ". ", " " rồi mới cắt cứng theo token. Spring AI RecursiveTextSplitter làm điều này.
+2. **Markdown/HTML header splitter**: cắt theo heading, giữ heading trong metadata → chunk mang ngữ cảnh "Section 3.2: Chính sách nghỉ phép".
+3. **Semantic chunking**: embed từng câu, gộp các câu liên tiếp có cosine cao; tốn chi phí nhưng chính xác.
+4. **Parent-document**: retrieve chunk nhỏ (200 token) nhưng đưa parent (1000 token) vào prompt → vừa tìm chính xác vừa đủ ngữ cảnh.
+5. **Table/code**: không cắt giữa bảng/hàm; treat cả bảng/hàm là một chunk.
+
+### Metadata bắt buộc
+- docId, version, source, section, owner, ACL, updatedAt. Retrieval lọc theo metadata trước khi cosine.
+
+### Code Java (Spring AI)
+~~~java
+TokenTextSplitter splitter = new TokenTextSplitter(500, 50, 5, 10000, true);
+List<Document> chunks = splitter.apply(List.of(new Document(fullText)));
+chunks.forEach(c -> c.getMetadata().put("docId", docId));
+vectorStore.add(chunks);
+~~~
+
+### Pitfall production
+- Cắt giữa bảng lương → chunk mất ngữ cảnh → trả lời sai. Luôn respect ranh giới bảng/code.
+- Không lưu version → tài liệu cập nhật nhưng chunk cũ còn → trả lời lỗi thời.
+- Chunk size cố định cho mọi loại tài liệu → kém. Phân loại tài liệu rồi chọn splitter.
+
+### Ví dụ đời thực
+SOP máy CNC 40 trang. Nếu cắt cứng 500 token, bảng thông số cắt giữa chừng → chatbot trả lời sai tốc độ trục Z. Đổi sang header splitter theo "###" + giữ bảng nguyên → accuracy từ 60% lên 90%.
+
+### Trả lời mẫu khi phỏng vấn
+Em chọn chunk 300–800 token với overlap 10–20%, ưu tiên cắt theo heading/đoạn thay vì cắt cứng. Em dùng parent-document retrieval: retrieve chunk nhỏ để chính xác, đưa parent lớn vào prompt để đủ ngữ cảnh. Metadata bắt buộc: docId, version, source, ACL. Pitfall lớn nhất là cắt giữa bảng/code và không lưu version, dẫn đến câu trả lời lỗi thời hoặc mất ngữ cảnh.
+
+> Senior tip: chunking là bước có ROI cao nhất trong RAG. Trước khi đổi model đắt tiền, hãy đo retrieval recall trên golden set và thử 3 chiến lược chunking.`,
+  follow: [
+    'Semantic chunking khác recursive splitter thế nào, khi nào đáng chi phí?',
+    'Làm sao xử lý tài liệu có bảng và code trong chunking?',
+    'Parent-document retrieval giải quyết vấn đề gì mà top-k chunk không giải quyết được?'
+  ],
+  tags: ['chunking', 'RAG', 'retrieval', 'metadata', 'Spring AI']
+},
+{
+  id: 'ai-176',
+  topic: 'ai',
+  level: 'mid',
+  q: 'Token, context window và chi phí một request LLM được ước lượng thế nào? Bạn quản lý budget token ra sao?',
+  a: `**Tóm tắt:** token là đơn vị tính phí (≈ 4 ký tự tiếng Anh, 1–2 ký tự tiếng Việt); context window là tổng input+output tối đa; chi phí = (input token × giá input) + (output token × giá output). Output đắt gấp 3–8 lần input.
+
+### Token là gì
+- LLM không đọc chữ, đọc token. Tokenizer (BPE) cắt văn bản thành mảnh. "Hello world" = 2 token. Tiếng Việt tốn nhiều token hơn vì ít xuất hiện trong training: "nghỉ phép" có thể là 3–4 token.
+- Dùng tiktoken (OpenAI) hoặc tokenizer của model để đếm chính xác. Ước lượng nhanh: tiếng Anh ~4 ký tự/token, tiếng Việt ~2–3 ký tự/token.
+
+### Context window
+- Tổng số token tối đa cho một request = input (system + user + history + RAG context) + output (max_tokens).
+- Ví dụ: model 128k context. Nếu input đã 120k, max output chỉ 8k. Nếu vượt → lỗi hoặc truncate.
+- "Lost in the middle": model chú ý kém phần giữa context dài. Đặt thông tin quan trọng ở đầu và cuối.
+
+### Chi phí
+- Giá theo triệu token. Input và output giá khác nhau (output đắt hơn). Ví dụ GPT-4o: input $2.5/1M, output $10/1M.
+- Chi phí request = (input_tokens × giá_input + output_tokens × giá_output) / 1e6.
+- Output token thường ít hơn input nhưng đắt hơn; max_tokens đặt quá cao → tốn tiền nếu model sinh dài.
+
+### Ước lượng trước khi build
+- Đo baseline: log token thực tế trên 100 request mẫu.
+- Tính p95 input token, nhân với traffic/ngày → chi phí tháng.
+- Thêm buffer 30% cho prompt injection defense, retry, và context dài hơn dự kiến.
+
+### Quản lý budget token
+1. **Rút gọn prompt**: system prompt ngắn, RAG top 3–5 chunk thay vì 20.
+2. **Tóm tắt history**: sau N lượt, tóm tắt hội thoại cũ thay vì giữ nguyên.
+3. **max_tokens hợp lý**: đặt theo nhu cầu thực, không để mặc định cao.
+4. **Prompt caching**: phần ổn định (system + few-shot) đặt đầu prompt để cache → giảm 50–90% chi phí input.
+5. **Model routing**: câu đơn giản → model nhỏ rẻ; câu phức tạp → model lớn.
+6. **Streaming + early stop**: dừng sớm nếu đã đủ câu trả lời.
+7. **Quota per tenant**: giới hạn token/phút và token/ngày per user/team.
+
+### Code Java
+~~~java
+// Spring AI: ChatOptions
+ChatOptions opts = ChatOptions.builder()
+    .withMaxTokens(500)
+    .withTemperature(0.2)
+    .build();
+// ước lượng token trước khi gọi (tiktoken qua thư viện)
+int est = tokenizer.countTokens(prompt);
+if (est > BUDGET) throw new BudgetExceededException(est);
+~~~
+
+### Pitfall production
+- Không log actual usage → không biết chi phí thật. Luôn đọc response.usage().
+- Streaming không báo usage ở một số provider → phải estimate hoặc dùng non-streaming cho accounting.
+- Tiếng Việt tốn token hơn → ước lượng sai nếu dùng heuristic tiếng Anh.
+- Retry nhân đôi chi phí → đặt retry hợp lý, exponential backoff.
+
+### Ví dụ đời thực
+Chatbot nội bộ 1000 user, mỗi câu hỏi trung bình 800 input + 300 output token. GPT-4o: (800×2.5 + 300×10)/1e6 = $0.005/request. 10k request/ngày = $50/ngày = $1500/tháng. Cắt RAG từ 10 chunk xuống 3 chunk → giảm 40% input → tiết kiệm $600/tháng.
+
+### Trả lời mẫu khi phỏng vấn
+Em định nghĩa token là đơn vị tính phí, context window là tổng input+output tối đa. Chi phí bằng input×giá input + output×giá output, output đắt gấp 3–8 lần. Em ước lượng bằng tokenizer thật, đo baseline trên request mẫu, nhân traffic. Quản lý budget bằng rút gọn prompt, tóm tắt history, max_tokens hợp lý, prompt caching, model routing và quota per tenant. Pitfall: tiếng Việt tốn token hơn, streaming có thể không báo usage.
+
+> Senior tip: 60–80% chi phí LLM nằm ở context dài và output dài. Cắt hai chỗ đó trước khi đổi model hay cache.`,
+  follow: [
+    'Prompt caching của OpenAI/Anthropic hoạt động thế nào, điều kiện để cache hit?',
+    'Làm sao tóm tắt hội thoại dài mà không mất thông tin quan trọng?',
+    'Khi nào nên dùng model nhỏ cho classification thay vì LLM lớn?'
+  ],
+  tags: ['token', 'context window', 'LLM cost', 'prompt caching', 'budget']
+},
+{
+  id: 'ai-177',
+  topic: 'ai',
+  level: 'mid',
+  q: 'Bạn gọi LLM API từ Spring Boot thế nào để an toàn: timeout, retry, và không log prompt chứa dữ liệu nhạy cảm?',
+  a: `**Tóm tắt:** dùng Spring AI ChatClient với timeout/retry cấu hình, circuit breaker, và logging đã lọc (không log prompt chứa PII). API key qua secret manager, không hard-code.
+
+### Vì sao cần cẩn thận
+- LLM API là dịch vụ mạng bên ngoài: có thể chậm, timeout, rate limit, downtime. Nếu gọi đồng bộ trong request web mà không timeout → thread pool bị treo → toàn bộ app chậm.
+- Prompt có thể chứa dữ liệu người dùng (email, số điện thoại, mã bệnh nhân) → log ra file/ELK là vi phạm bảo mật và GDPR.
+
+### Timeout
+- Kết nối: 5–10 giây. Đọc (response): 30–60 giây cho non-streaming; streaming thì timeout idle 30 giây.
+- Spring AI: cấu hình qua HttpClient (RestClient/WebClient) timeout. Không dùng default (có thể vô hạn).
+- Tổng timeout request web nên < 30s; nếu LLM chậm hơn, trả 504 và gợi ý thử lại.
+
+### Retry
+- Retry với exponential backoff + jitter cho lỗi tạm thời: 429 (rate limit), 500, 502, 503, timeout.
+- Không retry cho 400 (bad request), 401/403 (auth), 413 (payload quá lớn).
+- Giới hạn retry 2–3 lần; sau đó circuit breaker mở.
+- Respect Retry-After header từ provider.
+
+### Circuit breaker
+- Dùng Resilience4j: nếu LLM provider fail liên tục (ví dụ 50% trong 10s) → mở circuit, trả fallback (cached answer, rule-based, hoặc thông báo "thử lại sau").
+- Tránh cascade failure sang các service khác.
+
+### Bảo mật prompt
+1. **Không log prompt/raw response** ở production. Log chỉ metadata: model, token count, latency, status, hash của prompt.
+2. Nếu cần debug, log đã redact PII (email, phone, số CCCD) bằng regex/mask.
+3. API key lưu trong secret manager (AWS Secrets Manager, Vault, K8s secret), inject qua env. Không commit vào git.
+4. TLS bắt buộc; validate certificate.
+5. PII minimization: chỉ gửi vào prompt những trường cần thiết; anonymize trước khi gửi (ví dụ thay tên thật bằng "khách hàng A").
+6. Không đưa secret/token vào prompt (prompt injection có thể leak).
+
+### Code Java (Spring AI + Resilience4j)
+~~~java
+@Bean
+public ChatClient chatClient(ChatModel model) {
+    return ChatClient.builder(model)
+        .defaultOptions(ChatOptions.builder().withTemperature(0.2).build())
+        .build();
+}
+
+@CircuitBreaker(name = "llm", fallbackMethod = "fallback")
+@Retry(name = "llm")
+public String ask(String prompt) {
+    // log metadata only
+    log.info("llm call model={} promptHash={}", model, sha256(prompt));
+    return chatClient.prompt(prompt).call().content();
+}
+
+private String fallback(String prompt, Throwable t) {
+    log.warn("llm fallback reason={}", t.getClass().getSimpleName());
+    return "Xin lỗi, hệ thống AI tạm thời không khả dụng.";
+}
+~~~
+
+### application.yml
+~~~yaml
+spring:
+  ai:
+    openai:
+      api-key: \${OPENAI_API_KEY}
+      chat:
+        options:
+          model: gpt-4o-mini
+resilience4j:
+  circuitbreaker:
+    instances:
+      llm:
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+~~~
+
+### Pitfall production
+- Gọi LLM đồng bộ trong thread request → thread pool cạn. Dùng async (CompletableFuture) hoặc streaming cho UX.
+- Retry không idempotent → gửi trùng request → tốn tiền và có thể thực hiện hành động hai lần (nếu tool call). Chỉ retry read/idempotent.
+- Log prompt để debug rồi quên tắt → leak PII. Dùng profile-based logging.
+- Không set timeout → hang vô hạn khi provider chậm.
+
+### Ví dụ đời thực
+Service trích xuất đơn hàng gọi OpenAI. Một ngày provider chậm 20s → thread Tomcat cạn → toàn app 503. Thêm timeout 10s + circuit breaker + fallback rule-based → app vẫn phục vụ được 80% request, chỉ AI feature degraded.
+
+### Trả lời mẫu khi phỏng vấn
+Em cấu hình timeout kết nối/đọc rõ ràng, retry exponential backoff chỉ cho lỗi tạm thời, circuit breaker để tránh cascade failure. Prompt không được log raw; chỉ log metadata và hash. API key qua secret manager, PII được anonymize trước khi gửi. Em dùng async/streaming để không chặn thread pool. Pitfall lớn: retry không idempotent và log prompt chứa PII.
+
+> Senior tip: coi LLM API như một dependency bên ngoài không đáng tin cậy: timeout, retry, circuit breaker, fallback, và observability đầy đủ (latency p95, error rate, token usage).`,
+  follow: [
+    'Khi nào nên dùng streaming thay vì non-streaming cho LLM trong web app?',
+    'Làm sao xử lý tool call (function calling) an toàn khi LLM có thể gọi hàm nguy hiểm?',
+    'Bạn giám sát chi phí và latency LLM như thế nào (metrics, alert)?'
+  ],
+  tags: ['Spring Boot', 'LLM API', 'timeout', 'retry', 'circuit breaker', 'security', 'PII']
+}
 );
