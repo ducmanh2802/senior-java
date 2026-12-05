@@ -16234,5 +16234,162 @@ Kết quả: p99 API ổn sau deploy, chi phí hàm serverless giảm khoảng 4
   ]
 }
 ,
+{
+  id: 'jvm-101',
+  topic: 'jvm',
+  level: 'mid',
+  q: 'Heap, stack và metaspace khác nhau thế nào, và mỗi vùng gây ra loại {{OutOfMemoryError}} nào?',
+  a: `**Tóm tắt:** Heap chứa object, stack chứa frame của method (biến local + tham chiếu), metaspace chứa metadata class. Hết heap → {{java.lang.OutOfMemoryError: Java heap space}}; hết stack → {{StackOverflowError}}; hết metaspace → {{OutOfMemoryError: Metaspace}}.
+
+### Heap
+- Vùng lớn nhất, chia sẻ giữa các thread, chứa mọi object và mảng.
+- Quản lý bởi GC: Eden → Survivor → Old gen (G1/ZGC tương tự logic thế hệ).
+- Cờ: {{-Xms}} (khởi tạo), {{-Xmx}} (tối đa).
+
+### Stack
+- Mỗi thread một stack riêng, chứa frame: biến local nguyên thủy, tham chiếu object, địa chỉ trả về.
+- Kích thước cố định per thread ({{-Xss}}, mặc định ~512 KB–1 MB).
+- Khi gọi đệ quy quá sâu → {{StackOverflowError}}.
+
+### Metaspace
+- Từ Java 8 thay PermGen, chứa metadata class (bytecode, constant pool, annotation).
+- Cấp phát native memory, mặc định không giới hạn ({{-XX:MaxMetaspaceSize}} để giới hạn).
+- Quá nhiều class load (dynamic proxy, classloader leak) → OOM Metaspace.
+
+### Bảng so sánh
+| Vùng | Chia sẻ | Nội dung | OOM tương ứng | Cờ |
+|---|---|---|---|---|
+| Heap | Tất cả thread | object | Java heap space | -Xmx |
+| Stack | Per thread | frame | StackOverflowError | -Xss |
+| Metaspace | Tất cả thread | metadata class | Metaspace | -XX:MaxMetaspaceSize |
+
+### Ví dụ đời thực
+Service Spring Boot restart liên tục với OOM Metaspace: nguyên nhân là mỗi request tạo proxy CGLIB mới mà không cache → load hàng triệu class. Fix: cache proxy, đặt MaxMetaspaceSize=256m để fail sớm.
+
+### Trả lời mẫu khi phỏng vấn
+Heap là nơi object sống, được GC quản lý, đặt -Xmx để giới hạn. Stack là bộ nhớ riêng mỗi thread cho frame method, fixed size, đệ quy sâu gây StackOverflowError. Metaspace chứa metadata class từ Java 8, cấp native memory, mặc định không giới hạn; classloader leak gây OOM Metaspace. Khi gặp OOM, trước tiên xem message để biết vùng, sau đó dùng jcmd VM.native_memory hoặc heap dump.
+
+> Senior tip: Luôn đặt -XX:MaxMetaspaceSize để OOM xảy ra sớm và rõ ràng thay vì ăn hết RAM host.`,
+  follow: ['Vì sao từ Java 8 bỏ PermGen và dùng Metaspace?', 'Làm sao phân biệt OOM heap và OOM metaspace qua message?', 'Thread stack size ảnh hưởng thế nào đến số thread tối đa?']
+}
+,
+{
+  id: 'jvm-102',
+  topic: 'jvm',
+  level: 'mid',
+  q: 'Trong container, bạn đặt heap JVM thế nào: -Xmx hay -XX:MaxRAMPercentage? Vì sao?',
+  a: `**Tóm tắt:** Trong container ưu tiên {{-XX:MaxRAMPercentage}} (ví dụ 75.0) để JVM tự tính heap từ cgroup limit; -Xmx cố định dễ sai khi limit thay đổi và bỏ qua overhead native.
+
+### Vì sao không hard-code -Xmx
+- Container limit có thể thay đổi (K8s requests/limits). -Xmx cố định không theo limit → hoặc lãng phí hoặc OOMKilled.
+- JVM cần RAM cho native: metaspace, thread stack, code cache, direct buffer, GC structures → heap không được = 100% limit.
+
+### MaxRAMPercentage
+- JVM đọc cgroup memory limit (Java 10+ container-aware), tính max heap = limit * percentage.
+- Khuyến nghị 70–75% cho service thông thường; workload allocation-heavy có thể 60%.
+
+### Code ví dụ
+~~~bash
+# container limit 2 GB → heap ~1.5 GB
+java -XX:MaxRAMPercentage=75.0 -jar app.jar
+~~~
+
+### Pitfall
+- Java 8u191+ có hỗ trợ nhưng mặc định tắt; Java 10+ mới bật mặc định → bản cũ đọc host RAM → đặt heap quá lớn → OOMKilled.
+- Dùng cả -Xmx và MaxRAMPercentage: -Xmx thắng → percentage bị bỏ qua.
+- RSS vẫn có thể vượt limit do native memory (NMT) → cần monitor.
+
+### Ví dụ đời thực
+Pod limit 4 GB đặt -Xmx3g, heap thực 3g nhưng native + thread stack + metaspace ~1.2g → RSS 4.2g → OOMKilled. Đổi sang MaxRAMPercentage=70 → heap 2.8g, RSS 3.9g, ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+Trong container tôi dùng MaxRAMPercentage khoảng 70-75% thay vì -Xmx cố định, vì JVM container-aware từ Java 10 đọc cgroup limit và tự tính heap, dành phần còn lại cho native memory. Hard-code -Xmx dễ sai khi limit thay đổi và bỏ qua overhead. Tôi cũng monitor RSS và native memory bằng NMT, và đặt MaxMetaspaceSize để tránh classloader leak.
+
+> Senior tip: Luôn verify bằng {{jcmd <pid> VM.flags}} và theo dõi RSS vs limit, không chỉ heap.`,
+  follow: ['Container-aware JVM hoạt động từ phiên bản nào?', 'Native memory gồm những thành phần nào?', 'Làm sao debug RSS cao hơn heap nhiều?']
+}
+,
+{
+  id: 'jvm-103',
+  topic: 'jvm',
+  level: 'mid',
+  q: 'Đọc một dòng GC log JDK 17 (G1): pause time, heap trước→sau, committed là gì?',
+  a: `**Tóm tắt:** Dòng GC log JDK 17 dạng unified logging: timestamp, GC cause, pause duration, heap used trước→sau (và capacity), metaspace. Ví dụ: {{[0.123s][info][gc] Pause Young (Normal) (G1 Evacuation Pause) 24M->8M(64M) 3.2ms}}.
+
+### Anatomy dòng log
+- {{0.123s}}: thời gian từ lúc JVM start.
+- {{Pause Young (Normal)}}: loại pause (Young / Mixed / Full).
+- {{(G1 Evacuation Pause)}}: nguyên nhân.
+- {{24M->8M}}: heap used trước → sau GC.
+- {{(64M)}}: heap capacity hiện tại (committed).
+- {{3.2ms}}: pause time (stop-the-world).
+
+### Các trường thêm
+- Metaspace: {{Metaspace: 5M->5M(16M)}}.
+- User/Sys/Real time: {{[info][gc,cpu]}}.
+- GC cause: Allocation Failure, System.gc(), Metadata GC Threshold.
+
+### Bảng ý nghĩa
+| Trường | Ý nghĩa | Ngưỡng cảnh báo |
+|---|---|---|
+| Pause | STW time | p99 < 50ms cho API |
+| Trước→Sau | hiệu quả GC | sau không giảm → leak |
+| Capacity | committed heap | gần -Xmx → resize |
+| Cause | lý do trigger | Full GC → điều tra |
+
+### Ví dụ đời thực
+Log: {{[12.4s][info][gc] Pause Full (System.gc()) 1024M->1020M(1024M) 850ms}}. Heap hầu như không giảm → memory leak; pause 850ms → p99 spike. Dùng heap dump + MAT tìm dominator.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi đọc GC log JDK 17 với -Xlog:gc*:file=gc.log:time,uptime,level,tags. Mỗi dòng cho timestamp, loại pause, heap trước-sau và capacity, pause time. Tôi theo dõi pause time p99 và xu hướng heap sau GC: nếu sau GC tăng dần qua các chu kỳ → leak. Full GC thường là tín hiệu xấu cần điều tra nguyên nhân.
+
+> Senior tip: Bật {{-Xlog:gc*:file=...:time,uptime,level,tags}} và dùng GCViewer/VisualVM để vẽ đồ thị pause + heap trend.`,
+  follow: ['G1 có những loại pause nào?', 'Làm sao bật GC log đúng cách trên JDK 17?', 'Khác biệt giữa committed và reserved heap?']
+}
+,
+{
+  id: 'jvm-104',
+  topic: 'jvm',
+  level: 'mid',
+  q: 'GC root là gì, và vì sao một object vẫn bị giữ (memory leak cơ bản)?',
+  a: `**Tóm tắt:** GC root là điểm xuất phát của traversal reachability: thread stack local, static field, JNI reference, monitor. Object bị giữ nếu có đường đi từ một root; leak xảy ra khi reference không còn dùng nhưng vẫn trỏ tới object.
+
+### GC root là gì
+- Local variable trong stack frame đang active.
+- Static field của class đã load.
+- JNI global/local reference.
+- Object đang được monitor (synchronized).
+- Classloader của class đã load.
+
+### Reachability
+GC đánh dấu từ root; mọi object không reachable → thu gom. Object reachable nhưng không còn dùng logic → leak.
+
+### Nguyên nhân leak phổ biến
+1. Static collection giữ reference: {{static List cache = new ArrayList<>()}} không bao giờ clear.
+2. Listener/callback không unregister.
+3. ThreadLocal không remove trong thread pool.
+4. Inner class giữ reference outer (non-static inner).
+5. Cache không eviction.
+
+### Code ví dụ
+~~~java
+public class Leak {
+  static List<byte[]> cache = new ArrayList<>(); // GC root qua static
+  void handle() {
+    cache.add(new byte[1_000_000]); // mỗi request thêm, không bao giờ giải phóng
+  }
+}
+~~~
+
+### Ví dụ đời thực
+Service tăng heap sau GC từ 200 MB lên 1.8 GB sau 6 giờ. Heap dump MAT: dominator là static HashMap trong SessionManager giữ 1.2M session đã hết hạn. Fix: dùng weak reference hoặc TTL cache (Caffeine expireAfterWrite).
+
+### Trả lời mẫu khi phỏng vấn
+GC root là các reference gốc: local variable trong stack đang chạy, static field, JNI ref, monitor. GC traversal từ root; object không reachable sẽ bị thu. Leak xảy ra khi object vẫn reachable qua một root dù logic không còn dùng, ví dụ static collection, ThreadLocal chưa remove, listener chưa unregister. Để debug tôi lấy heap dump với jcmd GC.heap_dump và phân tích dominator tree trong MAT.
+
+> Senior tip: Dùng {{jcmd <pid> GC.heap_dump /tmp/heap.hprof}} rồi MAT; tìm "path to GC roots" để biết vì sao object còn sống.`,
+  follow: ['WeakReference giúp gì trong cache?', 'ThreadLocal leak trong thread pool xảy ra thế nào?', 'Cách lấy heap dump không làm downtime?']
+}
+,
 );
 
