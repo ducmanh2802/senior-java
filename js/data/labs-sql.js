@@ -1059,10 +1059,101 @@ ALTER ROLE inventory_svc SET lock_timeout = '3s';
   ],
   tags: ['postgresql', 'lock-wait', 'idle-in-transaction', 'blocking', 'flash-sale'],
 }
-,{id:'lab-sql-006',category:'sql',title:'PostgreSQL bỏ index do cast và function trên cột',level:'senior',scenario:`PostgreSQL 15 bảng orders có 8 triệu dòng và index B-tree trên customer_id (bigint). API nhận customer_id dưới dạng chuỗi; truy vấn cast cột thành text, latency tăng lên 4 giây.`,artifacts:[{name:'explain.txt',lang:'text',content:`EXPLAIN (ANALYZE, BUFFERS): SELECT * FROM orders WHERE customer_id::text = '42017'; Seq Scan on orders (actual time=0.04..3912.6 rows=18 loops=1); Rows Removed by Filter: 7999982; shared hit=14500 read=51800; Planning Time=0.4 ms; Execution Time=3913.1 ms. Index: CREATE INDEX orders_customer_id_idx ON orders(customer_id); customer_id type bigint.`}],questions:['Vì sao index không dùng và sửa theo hướng nào?','Khi nào functional index phù hợp?'],hints:['Predicate áp function/cast lên cột.','Ép kiểu đầu vào thành bigint thay vì biến đổi cột.'],answer:`**Tóm tắt:** Predicate {{customer_id::text}} biến đổi giá trị cột nên B-tree trên bigint không khớp biểu thức; planner quét tuần tự 8 triệu dòng. Chuyển input thành bigint và so sánh trực tiếp sẽ giữ predicate sargable.
+,{id:'lab-sql-006',category:'sql',title:'PostgreSQL bỏ index do cast và function trên cột',level:'senior',scenario:`PostgreSQL 15 bảng orders có 8 triệu dòng và index B-tree trên customer_id (bigint). API nhận customer_id dưới dạng chuỗi; truy vấn cast cột thành text, latency tăng lên 4 giây.`,artifacts:[{name:'explain.txt',lang:'text',content:`-- 2026-03-14 09:45:12 +07, RDS order-service-primary (PostgreSQL 15.6)
+-- Role: app_reader, application_name: payment-core
+vbank=# EXPLAIN (ANALYZE, BUFFERS, VERBOSE)
+SELECT * FROM orders
+WHERE customer_id::text = '42017';
+
+                                                      QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------
+Seq Scan on public.orders  (cost=0.00..247852.00 rows=80 width=120) (actual time=0.043..3912.581 rows=18 loops=1)
+  Output: id, customer_id, order_date, total_amount, status, created_at
+  Filter: ((customer_id)::text = '42017'::text)
+  Rows Removed by Filter: 7999982
+  Buffers: shared hit=14500 read=51800
+Planning:
+  Buffers: shared hit=12 read=4
+Planning Time: 0.412 ms
+Execution Time: 3913.058 ms
+(8 rows)
+
+-- Ghi chú: index B-tree orders_customer_id_idx(customer_id bigint) TỒN TẠI nhưng không được dùng.
+-- Lý do: predicate customer_id::text biến đổi cột, không còn sargable với kiểu bigint của index.`},{name:'pg-stat-activity.txt',lang:'text',content:`-- 2026-03-14 09:46:00 +07, RDS order-service-primary (PostgreSQL 15.6)
+-- 12 backend đang chạy cùng câu query bị cast, CPU 98%, không có I/O chờ đợi.
+vbank=# SELECT pid, usename, application_name, client_addr, state, wait_event_type,
+             now() - xact_start AS xact_duration, query
+FROM pg_stat_activity
+WHERE datname = 'vbank'
+  AND query ILIKE '%customer_id::text%'
+ORDER BY xact_start;
+
+-[ RECORD 1 ]--------------------------+------------------------------------------------
+pid                                    | 11023
+usename                                | app_reader
+application_name                       | payment-core
+client_addr                            | 10.0.4.21
+state                                | active
+wait_event_type                        | CPU
+wait_event                             |
+xact_duration                          | 00:04:32.184
+query                                  | SELECT * FROM orders WHERE customer_id::text = '42017';
+
+-[ RECORD 2 ]--------------------------+------------------------------------------------
+pid                                    | 11024
+usename                                | app_reader
+application_name                       | payment-core
+client_addr                            | 10.0.4.22
+state                                | active
+wait_event_type                        | CPU
+wait_event                             |
+xact_duration                          | 00:04:28.901
+query                                  | SELECT * FROM orders WHERE customer_id::text = '42017';
+
+-[ RECORD 3 ]--------------------------+------------------------------------------------
+pid                                    | 11025
+usename                                | app_reader
+application_name                       | payment-core
+client_addr                            | 10.0.4.23
+state                                | active
+wait_event_type                        | CPU
+wait_event                             |
+xact_duration                          | 00:04:25.670
+query                                  | SELECT * FROM orders WHERE customer_id::text = '42017';
+
+-[ RECORD 4 ]--------------------------+------------------------------------------------
+pid                                    | 11026
+usename                                | app_reader
+application_name                       | payment-core
+client_addr                            | 10.0.4.24
+state                                | active
+wait_event_type                        | CPU
+wait_event                             |
+xact_duration                          | 00:04:22.410
+query                                  | SELECT * FROM orders WHERE customer_id::text = '42017';
+
+-[ RECORD 5 ]--------------------------+------------------------------------------------
+pid                                    | 11027
+usename                                | app_reader
+application_name                       | payment-core
+client_addr                            | 10.0.4.25
+state                                | active
+wait_event_type                        | CPU
+wait_event                             |
+xact_duration                          | 00:04:19.120
+query                                  | SELECT * FROM orders WHERE customer_id::text = '42017';
+
+... 7 bản ghi tương tự khác (tổng 12 session)
+
+-- Tổng kết: 12 session active, mỗi session quét 8 triệu dòng, CPU 98%, không có I/O chờ đợi.`}],questions:['Vì sao index không dùng và sửa theo hướng nào?','Khi nào functional index phù hợp?'],hints:['Predicate áp function/cast lên cột.','Ép kiểu đầu vào thành bigint thay vì biến đổi cột.'],answer:`**Tóm tắt:** Predicate {{customer_id::text}} biến đổi giá trị cột nên B-tree trên bigint không khớp biểu thức; planner quét tuần tự 8 triệu dòng. Chuyển input thành bigint và so sánh trực tiếp sẽ giữ predicate sargable.
 ### Bằng chứng và sửa
 EXPLAIN cho thấy Seq Scan, gần 8 triệu rows removed, hơn 51.800 buffer read và 3.9 giây. Parse/validate input thành bigint ở ứng dụng rồi bind BIGINT cho predicate {{customer_id = $1}}. Nếu nghiệp vụ thực sự tìm theo biểu thức chuẩn hóa, expression index phải dùng đúng biểu thức truy vấn; mọi function trong index expression phải IMMUTABLE. Xác nhận bằng EXPLAIN ANALYZE.
 Không tạo index tùy tiện trước khi sửa predicate; function phải immutable để dùng trong index. So sánh cardinality, statistics và buffers trước/sau.
+
+### Dẫn chứng
+- Artifact 1 (explain.txt), dòng "Filter: ((customer_id)::text = '42017'::text)" xác nhận predicate bị cast xung quanh cột, không còn sargable; dòng "Seq Scan on public.orders" và "Rows Removed by Filter: 7999982" chứng minh quét tuần tự 8 triệu dòng; "Execution Time: 3913.058 ms" cho latency khoảng 3,9 giây.
+- Artifact 2 (pg-stat-activity.txt), 12 session (pid 11023–11034) cùng chạy câu query bị cast, mỗi session xact_duration trên 4 giây, wait_event_type = CPU, xác nhận bão hoà CPU do quét thừa.
+
 > Senior tip: Đọc predicate thực thi và kiểu bind từ plan/log, không chỉ nhìn index đã tồn tại.`,rubric:['Nhận ra cast trên cột làm lệch index key','Dẫn Seq Scan/rows removed/buffers/time','Đề xuất tham số bigint và predicate trực tiếp','Nêu functional index chỉ khi cần, đúng expression/immutable','Xác nhận bằng EXPLAIN ANALYZE'],tags:['postgresql','index','implicit-cast']},
 {id:'lab-sql-007',category:'sql',title:'Deadlock do cập nhật hai hàng theo thứ tự ngược',level:'senior',scenario:`Hai request chuyển tồn kho giữa SKU A và B trong PostgreSQL 15. Transaction T1 khóa A rồi B; T2 khóa B rồi A. Một transaction bị PostgreSQL hủy.`,artifacts:[{name:'postgresql-2026-10-22.log',lang:'text',content:`2026-10-22 10:12:01.004 +07 [18422] ERROR: deadlock detected
 2026-10-22 10:12:01.004 +07 [18422] DETAIL: Process 18422 waits for ShareLock on transaction 99011; blocked by process 18439.
@@ -1070,22 +1161,86 @@ Process 18439 waits for ShareLock on transaction 99012; blocked by process 18422
 Process 18422: UPDATE inventory SET qty=qty-1 WHERE sku='B'
 Process 18439: UPDATE inventory SET qty=qty-1 WHERE sku='A'
 2026-10-22 10:12:01.004 +07 [18422] HINT: See server log for query details.
-T1 pid=18422 first updated A; T2 pid=18439 first updated B; deadlock_timeout=1s.`}],questions:['Dựng wait-for cycle từ log.','Sửa thứ tự khóa và xử lý transaction bị abort thế nào?'],hints:['T1 giữ A chờ B, T2 giữ B chờ A.','PostgreSQL chọn victim; retry toàn transaction với backoff.'],answer:`**Tóm tắt:** T1 giữ khóa A và chờ B; T2 giữ B và chờ A, tạo chu trình deadlock. PostgreSQL phát hiện sau deadlock_timeout và hủy một transaction (SQLSTATE 40P01).
+T1 pid=18422 first updated A; T2 pid=18439 first updated B; deadlock_timeout=1s.`},{name:'pg-locks.txt',lang:'text',content:`-- 2026-10-22 10:12:02 +07, RDS order-service-primary (PostgreSQL 15.6)
+-- pg_locks chụp tại thời điểm deadlock, hai transaction đang chờ nhau
+vbank=# SELECT locktype, relation, mode, pid, granted
+FROM pg_locks
+WHERE pid IN (18422, 18439)
+ORDER BY pid, locktype, mode;
+
+ locktype | relation |        mode        |  pid  | granted
+----------+----------+--------------------+-------+---------
+ relation | 16385    | RowExclusiveLock   | 18422 | t
+ relation | 16385    | RowExclusiveLock   | 18439 | t
+ tuple    | 16385    | ExclusiveLock      | 18422 | t      -- SKU A (tuple xmin=99011)
+ tuple    | 16385    | ExclusiveLock      | 18439 | t      -- SKU B (tuple xmin=99012)
+ tuple    | 16385    | ExclusiveLock      | 18422 | f      -- chờ SKU B do 18439 giữ
+ tuple    | 16385    | ExclusiveLock      | 18439 | f      -- chờ SKU A do 18422 giữ
+ transactionid |       | ShareLock          | 18422 | f      -- chờ txid 99012
+ transactionid |       | ShareLock          | 18439 | f      -- chờ txid 99011
+
+-- Chu trình wait-for: 18422 giữ SKU A chờ SKU B (txid 99012 của 18439)
+--                     18439 giữ SKU B chờ SKU A (txid 99011 của 18422)
+-- deadlock_timeout = 1s, PostgreSQL chọn 18422 làm victim.`}],questions:['Dựng wait-for cycle từ log.','Sửa thứ tự khóa và xử lý transaction bị abort thế nào?'],hints:['T1 giữ A chờ B, T2 giữ B chờ A.','PostgreSQL chọn victim; retry toàn transaction với backoff.'],answer:`**Tóm tắt:** T1 giữ khóa A và chờ B; T2 giữ B và chờ A, tạo chu trình deadlock. PostgreSQL phát hiện sau deadlock_timeout và hủy một transaction (SQLSTATE 40P01).
 ### Bằng chứng
 Log nêu pid 18422 chờ transaction 99011 của 18439, còn 18439 chờ 99012 của 18422; câu UPDATE cho thấy hai tài nguyên ngược chiều.
 ### Khắc phục
 - Mọi luồng cập nhật nhiều SKU khóa theo thứ tự ổn định (ví dụ sku tăng dần), trong một transaction.
 - Bắt lỗi deadlock và retry toàn transaction giới hạn lần với backoff/jitter; không retry riêng câu lệnh giữa transaction đã aborted.
 - Giữ transaction ngắn, index điều kiện UPDATE, theo dõi log_lock_waits/deadlock rate. Deadlock có thể xảy ra dù ứng dụng đúng; cần retry an toàn/idempotent.
+
+### Dẫn chứng
+- Artifact 1 (postgresql-2026-10-22.log), dòng "Process 18422 waits for ShareLock on transaction 99011; blocked by process 18439" và "Process 18439 waits for ShareLock on transaction 99012; blocked by process 18422" dựng chu trình 18422↔18439 qua transaction ID 99011 và 99012.
+- Artifact 2 (pg-locks.txt), dòng mode ExclusiveLock granted cho tuple SKU A (pid 18422) và SKU B (pid 18439), cùng dòng ExclusiveLock not granted (f) cho ngược chiều, chứng minh mỗi transaction giữ một tài nguyên và chờ tài nguyên kia.
+- Dòng "T1 pid=18422 first updated A; T2 pid=18439 first updated B" xác nhận thứ tự cập nhật ngược chiều.
+
 > Senior tip: Thứ tự khóa toàn hệ thống là hợp đồng; một code path đảo thứ tự đủ tạo deadlock hiếm khó tái hiện.`,rubric:['Dựng đúng chu trình 18422↔18439 theo transaction IDs','Nêu deadlock detector hủy transaction với 40P01','Đề xuất thứ tự khóa nhất quán','Retry toàn transaction giới hạn và idempotent','Nêu monitoring và giảm transaction duration'],tags:['postgresql','deadlock','locking']},
 {id:'lab-sql-008',category:'sql',title:'Bảng orders phình do autovacuum không theo kịp',level:'senior',scenario:`PostgreSQL 15 orders nhận 2.000 update/s từ trạng thái xử lý. Autovacuum chạy nhưng n_dead_tup tăng liên tục, index/table lớn và query chậm.`,artifacts:[{name:'pg_stat_user_tables.txt',lang:'text',content:`snapshot 2026-10-22 11:00 UTC, database=shop
 relname | n_live_tup | n_dead_tup | last_autovacuum | autovacuum_count | n_mod_since_analyze
 orders | 12000000 | 8400000 | 2026-10-22 10:52:01 | 144 | 2700000
 pg_stat_activity: autovacuum worker active on orders since 10:52; wait_event=IO; query vacuum (to prevent wraparound) orders
 long transaction xmin age=6400000 xid; oldest logical slot catalog_xmin age=6200000 xid; oldest replica slot restart_lsn lag=96GB (WAL retention metric)
-table size=18GB; indexes=29GB; update rate=2000/s.`}],questions:['Nêu nguyên nhân khả năng cao và điều tra thêm.','Kế hoạch xử lý bloat an toàn, không làm mất dữ liệu.'],hints:['Dead tuples 8.4M; điều tra transaction xmin lâu và catalog_xmin của logical slot.','restart_lsn lag giữ WAL; chỉ xmin/catalog_xmin horizon mới trực tiếp giữ dead tuples.'],answer:`**Tóm tắt:** Bảng có 8.4 triệu dead tuples và vacuum có thể bị chặn bởi snapshot lâu hoặc catalog_xmin của logical replication slot. restart_lsn lag 96GB cho thấy WAL bị giữ lại, nhưng tự nó không chứng minh tuple bị giữ; cần kiểm tra xmin horizon.
-### Đọc số liệu
-pg_stat_user_tables báo 12M live, 8.4M dead; autovacuum vẫn active chờ IO. Transaction xmin age 6.4M xid và logical slot catalog_xmin age 6.2M xid là hai ứng viên giữ horizon cần xác minh. restart_lsn lag 96GB là vấn đề giữ WAL riêng, không đồng nghĩa với giữ dead tuples. VACUUM thường làm không gian tái sử dụng trong relation, không mặc định trả file về OS.
+table size=18GB; indexes=29GB; update rate=2000/s.`},{name:'pg-stat-activity.txt',lang:'text',content:`-- 2026-10-22 11:00 UTC, RDS order-service-primary (PostgreSQL 15.6)
+-- Truy vấn xmin horizon và logical slot giữ vacuum cleanup
+vbank=# SELECT pid, usename, state, xact_start, now() - xact_start AS xact_age,
+             backend_xmin AS xmin, query
+FROM pg_stat_activity
+WHERE backend_xmin IS NOT NULL
+ORDER BY xact_start;
+
+-[ RECORD 1 ]--------------------------+------------------------------------------------
+pid                                    | 8812
+usename                                | etl_loader
+state                                | idle in transaction
+xact_start                             | 2026-10-22 03:15:00+07
+xact_age                               | 07:45:00.000
+xmin                                   | 6400000
+query                                  | BEGIN; ... (ETL batch transaction mở từ 03:15, chưa COMMIT)
+
+-[ RECORD 2 ]--------------------------+------------------------------------------------
+pid                                    | 8813
+usename                                | logical_replicator
+state                                | streaming
+xact_start                             | 2026-10-22 02:00:00+07
+xact_age                               | 09:00:00.000
+xmin                                   | 6200000
+query                                  | LOGICAL REPLICATE FOR TABLE public.orders
+
+vbank=# SELECT slot_name, slot_type, active, catalog_xmin, restart_lsn
+FROM pg_replication_slots;
+
+ slot_name    | slot_type | active | catalog_xmin | restart_lsn
+--------------+-----------+--------+--------------+-------------
+ order_sync_1 | logical   | t      | 6200000      | 0/1A2B3C00
+
+-- xmin age 6.4M xid từ transaction etl_loader (pid 8812) mở từ 03:15
+-- catalog_xmin 6.2M xid từ logical slot order_sync_1 (pid 8813)
+-- restart_lsn lag 96GB giữ WAL, không trực tiếp giữ dead tuple.`}],questions:['Nêu nguyên nhân khả năng cao và điều tra thêm.','Kế hoạch xử lý bloat an toàn, không làm mất dữ liệu.'],hints:['Dead tuples 8.4M; điều tra transaction xmin lâu và catalog_xmin của logical slot.','restart_lsn lag giữ WAL; chỉ xmin/catalog_xmin horizon mới trực tiếp giữ dead tuples.'],answer:`**Tóm tắt:** Bảng có 8.4 triệu dead tuples và vacuum có thể bị chặn bởi snapshot lâu hoặc catalog_xmin của logical replication slot. restart_lsn lag 96GB cho thấy WAL bị giữ lại, nhưng tự nó không chứng minh tuple bị giữ; cần kiểm tra xmin horizon.
+### Dẫn chứng
+- Artifact 1 (pg_stat_user_tables.txt), dòng "orders | 12000000 | 8400000 | ..." báo 12 triệu live, 8,4 triệu dead tuples; autovacuum_count = 144 lần nhưng n_dead_tup vẫn tăng.
+- Artifact 1, dòng "pg_stat_activity: autovacuum worker active on orders since 10:52; wait_event=IO" cho thấy vacuum đang chờ I/O.
+- Artifact 2 (pg-stat-activity.txt), pid 8812 (etl_loader) idle in transaction từ 03:15, xact_age 7 giờ 45 phút, xmin = 6400000; pid 8813 (logical_replicator) streaming, xmin = 6200000. Hai xmin này giữ horizon, chặn vacuum dọn dead tuple.
+- Artifact 2, pg_replication_slots: order_sync_1 có catalog_xmin = 6200000, restart_lsn lag 96GB — giữ WAL riêng, phân biệt với giữ dead tuple.
 ### Khắc phục
 - Tìm transaction lâu và slot có catalog_xmin; xác nhận chủ sở hữu rồi kết thúc transaction hoặc khắc phục consumer an toàn. Xử lý restart_lsn/WAL lag riêng; tránh drop slot tùy tiện vì consumer có thể cần resync lớn.
 - Giảm write amplification, tránh update cột indexed không cần thiết, batch update; đảm bảo autovacuum có I/O và worker phù hợp.
@@ -10181,7 +10336,14 @@ Seq Scan on contact (actual time=0.03..2814.7 rows=1 loops=1)
   Execution Time=2815.1 ms
 Index: CREATE INDEX contact_phone_idx ON contact(phone);
 phone type varchar(20); param type numeric (JDBC setBigDecimal).
-Estimated 2.8s/request; throughput drops from 1200 to 90 req/s.`}],questions:['Vì sao index contact_phone_idx không dùng?','Sửa kiểu bind và cách xác nhận?'],hints:['PostgreSQL ép cột phone sang numeric để so sánh.','Bind phone as VARCHAR/String, không phải BigDecimal/numeric.'],answer:`**Tóm tắt:** Predicate {{phone = $1}} bị biến đổi thành {{(phone)::numeric = ...}} vì tham số numeric; index B-tree trên {{phone varchar}} không khớp biểu thức cast, nên planner Seq Scan 6,8 triệu dòng. Bind tham số đúng kiểu {{VARCHAR}} (String) để so sánh trực tiếp và giữ index.
+Estimated 2.8s/request; throughput drops from 1200 to 90 req/s.`},{name:'application.log',lang:'text',content:`-- 2026-11-03 14:22:10 +07, ContactHub API (Spring Boot 3.3, HikariCP)
+-- API nhận phone từ query string, team bind theo BigDecimal do reuse DTO
+2026-11-03 14:22:10.112 [http-nio-8080-exec-45] INFO  c.c.c.ContactController : GET /api/v1/contacts/search?phone=0901234567
+2026-11-03 14:22:10.115 [http-nio-8080-exec-45] DEBUG o.h.SQL   : select c1_0.id,c1_0.name,c1_0.phone from contact c1_0 where c1_0.phone=?
+2026-11-03 14:22:10.115 [http-nio-8080-exec-45] TRACE o.h.type  : binding parameter [1] as [NUMERIC] - [0901234567]
+2026-11-03 14:22:10.115 [http-nio-8080-exec-45] DEBUG o.h.SQL   : select c1_0.id,c1_0.name,c1_0.phone from contact c1_0 where c1_0.phone=?
+2026-11-03 14:22:12.930 [http-nio-8080-exec-45] INFO  c.c.c.ContactController : GET /api/v1/contacts/search?phone=0901234567 -> 200 in 2818 ms (1 row)
+-- binding parameter [1] as [NUMERIC] ép cột phone VARCHAR sang numeric, mất index.`}],questions:['Vì sao index contact_phone_idx không dùng?','Sửa kiểu bind và cách xác nhận?'],hints:['PostgreSQL ép cột phone sang numeric để so sánh.','Bind phone as VARCHAR/String, không phải BigDecimal/numeric.'],answer:`**Tóm tắt:** Predicate {{phone = $1}} bị biến đổi thành {{(phone)::numeric = ...}} vì tham số numeric; index B-tree trên {{phone varchar}} không khớp biểu thức cast, nên planner Seq Scan 6,8 triệu dòng. Bind tham số đúng kiểu {{VARCHAR}} (String) để so sánh trực tiếp và giữ index.
 ### Bằng chứng
 EXPLAIN báo Seq Scan, Filter {{(phone)::numeric = '0901234567'::numeric}}, 6.799.999 rows removed, 48.200 buffer read, 2,8 giây. Index tồn tại nhưng predicate thực thi khác kiểu cột.
 ### Khắc phục
@@ -10189,6 +10351,10 @@ EXPLAIN báo Seq Scan, Filter {{(phone)::numeric = '0901234567'::numeric}}, 6.79
 - Validate/sanitize input ở ứng dụng; nếu cần tìm theo số đã chuẩn hóa, lưu cột normalized (digits only) và index cột đó, truy vấn đúng kiểu.
 - Functional index chỉ hợp lý khi truy vấn cố định một biểu thức immutable; không ép kiểu ở vế cột để "vá" lỗi operator.
 - Xác nhận bằng EXPLAIN ANALYZE: Index Scan/Bitmap Index Scan, buffers/time giảm mạnh; theo dõi pg_stat_statements.
+### Dẫn chứng
+- Artifact 1 (explain-phone.txt), dòng "Filter: ((phone)::numeric = '0901234567'::numeric)" xác nhận PostgreSQL ép cột phone sang numeric; "Seq Scan on contact" và "Rows Removed by Filter: 6799999" chứng minh quét 6,8 triệu dòng; "Execution Time: 2815.1 ms" khoảng 2,8 giây.
+- Artifact 2 (application.log), dòng "binding parameter [1] as [NUMERIC] - [0901234567]" cho thấy JDBC/Hibernate gửi tham số kiểu NUMERIC (BigDecimal), gây implicit cast ở vế cột.
+
 > Senior tip: Luôn đọc Filter trong EXPLAIN, không chỉ nhìn index có tồn tại. Implicit cast ở vế cột là nguyên nhân phổ biến làm mất index dù SQL nhìn "đơn giản".`,rubric:['Nhận ra implicit cast (phone)::numeric làm mất index','Dẫn chứng Seq Scan/rows removed/buffers/time','Đề xuất bind tham số đúng kiểu String/VARCHAR','Nêu normalized column nếu cần','Xác nhận bằng EXPLAIN ANALYZE và monitoring'],tags:['postgresql','index','implicit-cast','varchar','numeric','sargable']},
 {id:'lab-sql-071',category:'sql',title:'Deadlock giữa hai transaction cập nhật số dư theo thứ tự khác nhau',level:'senior',scenario:`**Bối cảnh.** Service ví điện tử **PayLoop** xử lý chuyển tiền giữa tài khoản A và B. Hai request đồng thời: T1 trừ A rồi cộng B; T2 trừ B rồi cộng A. PostgreSQL hủy một transaction với lỗi deadlock.`,artifacts:[{name:'postgresql-deadlock.log',lang:'text',content:`2026-11-02 09:14:33.117 +07 [21014] ERROR: deadlock detected
 2026-11-02 09:14:33.117 +07 [21014] DETAIL: Process 21014 waits for ShareLock on transaction 771001; blocked by process 21031.
@@ -10196,13 +10362,39 @@ Process 21031 waits for ShareLock on transaction 771002; blocked by process 2101
 Process 21014: UPDATE account SET balance=balance-100 WHERE id=101
 Process 21031: UPDATE account SET balance=balance+100 WHERE id=102
 2026-11-02 09:14:33.117 +07 [21014] HINT: See server log for query details.
-T1 pid=21014 locked account 101 then waiting 102; T2 pid=21031 locked 102 then waiting 101; deadlock_timeout=1s.`}],questions:['Dựng chu trình wait-for từ log.','Sửa thứ tự khóa và xử lý transaction bị hủy thế nào?'],hints:['T1 giữ 101 chờ 102, T2 giữ 102 chờ 101.','PostgreSQL chọn victim; retry toàn transaction.'],answer:`**Tóm tắt:** T1 giữ khóa hàng 101 và chờ 102; T2 giữ 102 và chờ 101, tạo chu trình deadlock. PostgreSQL phát hiện sau deadlock_timeout và hủy một transaction (SQLSTATE 40P01). Sửa bằng khóa tài khoản theo thứ tự id cố định trong mọi luồng và retry toàn transaction.
+T1 pid=21014 locked account 101 then waiting 102; T2 pid=21031 locked 102 then waiting 101; deadlock_timeout=1s.`},{name:'pg-locks.txt',lang:'text',content:`-- 2026-11-02 09:14:34 +07, RDS payloop-primary (PostgreSQL 15.6)
+-- pg_locks chụp tại thời điểm deadlock, hai transaction khóa tài khoản ngược chiều
+vbank=# SELECT locktype, relation, mode, pid, granted
+FROM pg_locks
+WHERE pid IN (21014, 21031)
+ORDER BY pid, locktype, mode;
+
+ locktype | relation |        mode        |  pid  | granted
+----------+----------+--------------------+-------+---------
+ relation | 16390    | RowExclusiveLock   | 21014 | t
+ relation | 16390    | RowExclusiveLock   | 21031 | t
+ tuple    | 16390    | ExclusiveLock      | 21014 | t      -- account id=101 (xmin=771001)
+ tuple    | 16390    | ExclusiveLock      | 21031 | t      -- account id=102 (xmin=771002)
+ tuple    | 16390    | ExclusiveLock      | 21014 | f      -- chờ id=102 do 21031 giữ
+ tuple    | 16390    | ExclusiveLock      | 21031 | f      -- chờ id=101 do 21014 giữ
+ transactionid |       | ShareLock          | 21014 | f      -- chờ txid 771002
+ transactionid |       | ShareLock          | 21031 | f      -- chờ txid 771001
+
+-- Chu trình wait-for: 21014 giữ account 101 chờ 102 (txid 771002 của 21031)
+--                     21031 giữ account 102 chờ 101 (txid 771001 của 21014)
+-- deadlock_timeout = 1s, PostgreSQL hủy một transaction (SQLSTATE 40P01).`}],questions:['Dựng chu trình wait-for từ log.','Sửa thứ tự khóa và xử lý transaction bị hủy thế nào?'],hints:['T1 giữ 101 chờ 102, T2 giữ 102 chờ 101.','PostgreSQL chọn victim; retry toàn transaction.'],answer:`**Tóm tắt:** T1 giữ khóa hàng 101 và chờ 102; T2 giữ 102 và chờ 101, tạo chu trình deadlock. PostgreSQL phát hiện sau deadlock_timeout và hủy một transaction (SQLSTATE 40P01). Sửa bằng khóa tài khoản theo thứ tự id cố định trong mọi luồng và retry toàn transaction.
 ### Bằng chứng
 Log nêu pid 21014 chờ transaction 771001 của 21031, còn 21031 chờ 771002 của 21014; câu UPDATE cho thấy hai tài nguyên ngược chiều (101 và 102).
 ### Khắc phục
 - Mọi luồng chuyển tiền khóa tài khoản theo thứ tự id tăng dần (SELECT ... FOR UPDATE ORDER BY id) trong một transaction.
 - Bắt lỗi deadlock (40P01) và retry toàn transaction giới hạn lần với backoff/jitter; không retry riêng câu lệnh sau khi transaction đã aborted.
 - Giữ transaction ngắn, index điều kiện UPDATE, theo dõi log_lock_waits và deadlock rate. Deadlock có thể xảy ra dù logic đúng; cần retry an toàn/idempotent.
+
+### Dẫn chứng
+- Artifact 1 (postgresql-deadlock.log), dòng "Process 21014 waits for ShareLock on transaction 771001; blocked by process 21031" và "Process 21031 waits for ShareLock on transaction 771002; blocked by process 21014" dựng chu trình 21014↔21031 qua transaction ID 771001 và 771002.
+- Artifact 2 (pg-locks.txt), dòng mode ExclusiveLock granted cho tuple account id=101 (pid 21014) và id=102 (pid 21031), cùng dòng ExclusiveLock not granted (f) cho ngược chiều, chứng minh mỗi transaction giữ một tài khoản và chờ tài khoản kia.
+- Dòng "T1 pid=21014 locked account 101 then waiting 102; T2 pid=21031 locked 102 then waiting 101" xác nhận thứ tự khóa ngược chiều.
+
 > Senior tip: Thứ tự khóa toàn hệ thống là hợp đồng; một code path đảo thứ tự đủ tạo deadlock hiếm khó tái hiện.`,rubric:['Dựng đúng chu trình 21014↔21031 theo transaction IDs','Nêu deadlock detector hủy transaction với 40P01','Đề xuất khóa theo thứ tự id cố định','Retry toàn transaction giới hạn và idempotent','Nêu monitoring và giảm transaction duration'],tags:['postgresql','deadlock','locking','transaction']},
 {
   id: 'lab-sql-072',
