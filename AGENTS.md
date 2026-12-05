@@ -32,6 +32,7 @@ Nhánh: mọi commit (autopilot, integrator) vào nhánh **`content`**, Vercel d
 3. **Chỉ sửa những file mà task của bạn sở hữu** (xem mục 3). Cần đổi file khác (core, base.css, index.html…) thì
    **dừng lại** và ghi đề xuất vào phần `## Notes` của file task, đừng tự sửa.
 4. **Không chạy `git commit` / `git push`** và không tạo branch. Người tích hợp sẽ review rồi commit.
+   **Không chạy `git stash`, `git checkout`, `git restore`, `git reset`, `git clean`**: nhiều agent dùng chung một worktree, và một lần `git stash; …; git stash pop` đã ghi đè 55 file của người khác (12/2026). Cần xem bản ở HEAD thì dùng `git diff HEAD -- <file>` / `git show HEAD:<file>`; muốn biết lỗi validate có sẵn từ trước hay do mình thì chạy `bash scripts/verify-staged.sh HEAD` (kiểm tra HEAD trong thư mục tạm).
 5. Không xoá hoặc ghi đè nội dung của người khác. File dữ liệu chỉ được **thêm** câu hỏi.
 6. Làm xong phải chạy `node scripts/validate.js` cho đến khi in ra `OK — không có lỗi.`
    Thêm/sửa câu hỏi, bài học, algo, sd, drill, câu trắc nghiệm (quiz) hoặc công ty thì chạy trước `node scripts/build-light-index.js` (sinh lại `js/data/index-light.js` cho dashboard; validate báo lỗi nếu file này cũ).
