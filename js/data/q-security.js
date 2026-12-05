@@ -9924,4 +9924,256 @@ Ngân hàng ghi 40 triệu bản ghi audit mỗi ngày, đóng lô mỗi phút �
   ],
   tags: ['Merkle Tree', 'Transparency Log', 'Inclusion Proof', 'Consistency Proof', 'WORM', 'External Anchor', 'Audit Log', 'Split View']
 },
+{
+  id: 'security-118',
+  topic: 'security',
+  level: 'mid',
+  q: 'SQL Injection là gì và vì sao PreparedStatement (parameterized query) chặn được, trong khi nối chuỗi thì không? Giải thích cơ chế ở mức giá trị được truyền thế nào tới database.',
+  a: `**Tóm tắt:** **SQL Injection** (SQLi) là lỗ hổng khi dữ liệu người dùng nhập được ghép thẳng vào câu lệnh SQL, khiến attacker chèn thêm lệnh điều khiển. **PreparedStatement** (còn gọi *parameterized query* — câu lệnh có tham số) chặn được vì nó **tách "cấu trúc câu lệnh" ra khỏi "giá trị"**: server phân tích (parse) và lập kế hoạch thực thi TRƯỚC, các dấu {{?}} chỉ là chỗ trống chờ giá trị; giá trị được gửi riêng và **không bao giờ được coi là mã SQL**.
+
+### 1. Vì sao nối chuỗi nguy hiểm
+- Thuật ngữ: **SQL** là ngôn ngữ truy vấn cơ sở dữ liệu; **query** là một câu lệnh SQL; **input** là dữ liệu người dùng nhập vào.
+- Khi code viết {{String sql = "SELECT * FROM users WHERE name = '" + name + "'";}} thì {{name}} dính liền vào cấu trúc câu lệnh.
+- Nếu {{name}} là {{' OR '1'='1}} thì câu lệnh thành {{... WHERE name = '' OR '1'='1'}} — điều kiện luôn đúng, trả về TẤT CẢ user. Đây là SQLi kiểu *tautology* (điều kiện luôn đúng).
+- Nguy hiểm hơn: {{name}} = {{'; DROP TABLE users; --}} có thể xoá bảng nếu database cho phép nhiều lệnh trong một lần gửi.
+
+### 2. PreparedStatement hoạt động thế nào (từng bước)
+1. Client gửi câu lệnh có placeholder: {{SELECT * FROM users WHERE name = ?}}.
+2. Database **parse + biên dịch** thành *execution plan* (kế hoạch thực thi) một lần, biết trước "đây là phép so sánh cột name với một giá trị".
+3. Giá trị {{name}} được **bind** (gắn) vào dấu {{?}} qua một kênh riêng (thường là binary protocol), **không** nối vào chuỗi lệnh.
+4. Vì database đã "đóng băng" cấu trúc, giá trị dù chứa dấu nháy, chữ {{OR}} hay {{;}} cũng chỉ là **một chuỗi văn bản bình thường** đem so sánh, không thể biến thành lệnh mới.
+
+### 3. Ví dụ Java
+~~~java
+// AN TOÀN: PreparedStatement với placeholder ?
+String sql = "SELECT id, name FROM users WHERE name = ?";
+try (PreparedStatement ps = connection.prepareStatement(sql)) {
+    ps.setString(1, name);   // giá trị được bind, KHÔNG nối chuỗi
+    try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) { /* ... */ }
+    }
+}
+// NGUY HIỂM: nối chuỗi — name = "' OR '1'='1" là bị SQLi
+// String bad = "SELECT * FROM users WHERE name = '" + name + "'";
+~~~
+
+### 4. Bảng trade-off — khi nào dùng gì
+| Cách | An toàn SQLi | Khi nào dùng |
+|---|---|---|
+| Nối chuỗi | Không | Không bao giờ |
+| PreparedStatement | Có | Mặc định cho mọi giá trị |
+| JPA/Hibernate (JPQL, Criteria) | Có (sinh PreparedStatement) | Khi đã dùng ORM |
+| Native query nối chuỗi | Không | Tránh; nếu cần thì dùng tham số |
+| Stored procedure | Tùy (nếu bên trong cũng nối chuỗi) | Khi logic đặt ở DB |
+
+### 5. Pitfall production
+- **Order by / tên cột động**: {{ORDER BY}} và tên bảng **không bind được** bằng {{?}}. Phải dùng **allowlist** (danh sách cột được phép), không nối input thô.
+- **LIKE**: vẫn bind được, nhưng wildcard {{%}} do app thêm: {{ps.setString(1, "%" + q + "%")}}.
+- **Native query trong Spring Data**: {{@Query(value = "... " + userInput)}} là nối chuỗi trá hình — hãy dùng tham số {{:name}}.
+- **Lầm tưởng "PreparedStatement chậm"**: với database hiện đại, chi phí parse lại không đáng kể; còn rò rỉ dữ liệu thì không cứu được.
+
+### Ví dụ đời thực
+Một app nội bộ dùng Spring Data, một dev viết native query {{SELECT * FROM orders WHERE note LIKE '%" + keyword + "%'}} cho "nhanh". Pentest nhập {{keyword = %' UNION SELECT ssn, card FROM customers --}} và đọc được toàn bộ cột nhạy cảm. Điều tra: log database cho thấy một câu lệnh dài bất thường có chữ UNION. Xử lý: đổi sang {{@Query("... LIKE :kw")}} với {{@Param}}, bind {{% + kw + %}}. Sau khi sửa, bộ test bơm injection không còn trả dữ liệu lạ; quét lại toàn bộ repo (12 chỗ native query) và chuyển hết sang tham số. Kết quả đo được: 0 lỗ hổng SQLi còn lại sau 1 sprint.
+
+### Trả lời mẫu khi phỏng vấn
+"Em hiểu SQL Injection xảy ra khi dữ liệu người dùng được ghép thẳng vào câu SQL, nên attacker chèn được lệnh của mình. Cách chặn gốc rễ là PreparedStatement: câu lệnh có dấu ? được database parse và lập kế hoạch thực thi trước, rồi giá trị mới được bind vào qua kênh riêng, nên dù giá trị có dấu nháy hay chữ OR thì nó vẫn chỉ là chuỗi văn bản đem so sánh, không thành lệnh. Trong Spring em dùng tham số :name cho cả JPQL lẫn native query, tuyệt đối không nối chuỗi. Với những chỗ không bind được như ORDER BY hay tên cột, em dùng allowlist danh sách cột hợp lệ thay vì nối input. Em cũng review các native query cũ vì đó là nơi hay còn sót nối chuỗi. Trade-off là PreparedStatement đôi khi viết dài hơn một chút, nhưng đổi lại an toàn và còn được database cache kế hoạch thực thi."
+
+> Senior tip: Đừng chỉ nhớ "dùng PreparedStatement" — hãy nhớ **vì sao** nó an toàn (tách cấu trúc khỏi giá trị), vì khi gặp ORDER BY động hay tên bảng động bạn sẽ biết không bind được và phải dùng allowlist. Đây là câu hỏi phân biệt dev "học vẹt" với dev hiểu cơ chế.`,
+  follow: [
+    'ORDER BY động không bind được bằng dấu ? — bạn dùng allowlist thế nào cho an toàn?',
+    'Native query trong Spring Data nối chuỗi có phải SQL Injection không? Sửa ra sao?',
+    'JPA/Hibernate có tự chặn SQL Injection không, hay vẫn có chỗ bị?'
+  ],
+  tags: ['SQL Injection', 'PreparedStatement', 'Spring Data', 'JPA', 'OWASP']
+},
+{
+  id: 'security-119',
+  topic: 'security',
+  level: 'mid',
+  q: 'CORS và CSRF khác nhau thế nào? CORS có phải là cơ chế chống CSRF không, và khi nào API cần CSRF token?',
+  a: `**Tóm tắt:** **CORS** (Cross-Origin Resource Sharing) là cơ chế của **trình duyệt** quyết định JavaScript từ một *origin* (bộ ba scheme + host + port) có được **ĐỌC** response của origin khác hay không — nó **không** chặn việc request được gửi đi. **CSRF** là tấn công khi trình duyệt **tự động đính kèm cookie** vào request giả mạo từ trang khác. Vì vậy **CORS không phải là cơ chế chống CSRF**: request vẫn tới server và vẫn bị xử lý, CORS chỉ giấu response khỏi JavaScript.
+
+### 1. Giải thích thuật ngữ
+- **Origin**: scheme + host + port, ví dụ {{https://app.com}} khác {{https://api.com}} (khác host) và khác {{http://app.com}} (khác scheme).
+- **Cookie**: chuỗi nhỏ server đặt vào trình duyệt, tự động gửi kèm request cùng domain.
+- **Preflight**: request {{OPTIONS}} hỏi trước "tôi được phép gọi không?".
+
+### 2. CORS hoạt động thế nào
+1. JS ở {{https://app.com}} gọi {{fetch('https://api.com/orders')}}.
+2. Trình duyệt thấy khác origin → nếu là request "đơn giản" (GET/POST với header hạn chế) thì gửi thẳng; nếu không (có header {{Authorization}}, {{Content-Type: application/json}}, hoặc PUT/DELETE) thì gửi **preflight {{OPTIONS}}** trước.
+3. Server trả header {{Access-Control-Allow-Origin: https://app.com}} (kèm {{...-Allow-Headers}}, {{...-Allow-Methods}}).
+4. Trình duyệt thấy hợp lệ → mới cho JS đọc response. Thiếu header → JS **không đọc được** response, **nhưng request vẫn đã được gửi và server vẫn xử lý**.
+
+### 3. CSRF hoạt động thế nào (tóm tắt)
+Victim login {{bank.com}} có cookie. Vào {{evil.com}} chứa form auto-submit {{POST https://bank.com/transfer}}. Trình duyệt tự gửi kèm cookie → server chuyển tiền. (Chi tiết ở câu CSRF.)
+
+### 4. Vì sao CORS KHÔNG chống CSRF
+- Với "simple request" (ví dụ {{POST}} form, không header đặc biệt), trình duyệt **không preflight**, gửi thẳng kèm cookie. Server xử lý xong. CORS chỉ chặn JS đọc response — mà attacker ở {{evil.com}} không cần đọc, chỉ cần request **tạo tác động**.
+- Nếu server cấu hình {{Access-Control-Allow-Origin: *}} thì còn tệ hơn: mọi origin đọc được response.
+
+### 5. Khi nào cần CSRF token
+- Khi xác thực bằng **cookie** (session) và request làm đổi trạng thái.
+- Khi dùng **Bearer token trong header** (không cookie) → không có CSRF theo nghĩa cookie (token không tự được trình duyệt đính kèm).
+
+### 6. Bảng so sánh
+| Tiêu chí | CORS | CSRF |
+|---|---|---|
+| Mục đích | Cho JS đọc response khác origin | Chặn request giả mạo dùng cookie |
+| Thực thi ở | Trình duyệt | Server (yêu cầu token) |
+| Chặn request? | Không, chỉ chặn đọc | Có (đòi bằng chứng chủ ý) |
+| Liên quan cookie? | Có thể (credentials) | Luôn |
+
+### 7. Ví dụ cấu hình (Spring)
+~~~java
+@Bean
+SecurityFilterChain api(HttpSecurity http) throws Exception {
+    http.cors(c -> c.configurationSource(corsConfigurationSource()))
+        .csrf(csrf -> csrf.disable())   // CHỈ khi stateless Bearer, không cookie
+        .authorizeHttpRequests(a -> a.anyRequest().authenticated());
+    return http.build();
+}
+~~~
+
+### 8. Pitfall production
+- {{allowCredentials(true)}} mà {{allowedOrigins("*")}} → lỗi; phải liệt kê origin cụ thể.
+- Tưởng CORS là "bảo mật" rồi tắt CSRF trên app dùng cookie → dính CSRF.
+- Preflight bị chặn ({{OPTIONS}} trả 403) khiến API "hỏng" dù logic đúng.
+
+### Ví dụ đời thực
+Một app SPA ({{app.com}}) gọi API ({{api.com}}) bằng cookie phiên. Dev thấy "CORS lỗi" liền cấu hình {{allowedOrigins("*")}} + {{allowCredentials(true)}} (bị trình duyệt chặn) rồi tắt CSRF cho "dễ". Pentest dựng {{evil.com}} auto-submit {{POST /api/transfer}} — trình duyệt gửi kèm cookie, server chuyển tiền. Điều tra: không có CSRF token, cookie thiếu {{SameSite}}. Xử lý: liệt kê origin cụ thể, bật lại {{csrf.spa()}}, đặt cookie {{SameSite=Lax; Secure; HttpOnly}}. Kết quả: PoC CSRF trả 403, CORS preflight đúng, không còn giao dịch lạ.
+
+### Trả lời mẫu khi phỏng vấn
+"Em phân biệt rõ: CORS là cơ chế của trình duyệt để JavaScript từ origin khác có được đọc response hay không, còn CSRF là tấn công lợi dụng việc trình duyệt tự gửi cookie. Điểm mấu chốt là CORS không chặn request được gửi đi — với simple request thì trình duyệt gửi thẳng kèm cookie, server vẫn xử lý, CORS chỉ giấu response. Nên CORS không phải là chống CSRF. Khi API dùng cookie session, em luôn bật CSRF token và đặt cookie SameSite, Secure, HttpOnly. Khi API thực sự stateless chỉ nhận Bearer token trong header thì không có CSRF theo nghĩa cookie, nhưng em vẫn cân nhắc rủi ro XSS nếu để token ở localStorage. Em cũng cẩn thận không cấu hình allowedOrigins dấu sao kèm credentials, vì vừa sai vừa mở rộng bề mặt."
+
+> Senior tip: Câu "CORS chặn request" là hiểu sai phổ biến nhất — CORS chỉ chặn **đọc** response. Vì thế không bao giờ dùng CORS làm biện pháp chống CSRF; chống CSRF phải bằng token + SameSite cookie ở tầng server.`,
+  follow: [
+    'CORS preflight OPTIONS thất bại thì API hỏng thế nào, và debug ra sao?',
+    'Vì sao allowedOrigins dấu sao kèm allowCredentials(true) bị trình duyệt từ chối?',
+    'SPA lưu JWT ở localStorage thì CSRF có còn là vấn đề không?'
+  ],
+  tags: ['CORS', 'CSRF', 'Cookie', 'SameSite', 'Spring Security', 'SPA']
+},
+{
+  id: 'security-120',
+  topic: 'security',
+  level: 'mid',
+  q: 'Khi nhận một JWT, bạn kiểm tra những gì trước khi tin? Vì sao phải kiểm chữ ký, exp, aud, iss và khóa thuật toán (tránh alg=none và algorithm confusion)?',
+  a: `**Tóm tắt:** Một JWT **chưa tin được** cho tới khi bạn kiểm đủ: (1) **chữ ký** hợp lệ bằng khóa đúng; (2) **thuật toán** nằm trong danh sách cho phép (chặn {{alg: none}} và *algorithm confusion*); (3) **exp/nbf** còn hiệu lực; (4) **aud** đúng dịch vụ của bạn; (5) **iss** đúng issuer. Thiếu bất kỳ mục nào là mở cửa cho giả mạo.
+
+### 1. JWT gồm 3 phần
+Dạng {{header.payload.signature}}, mỗi phần là base64url. **Header** chứa {{alg}} (thuật toán ký) và {{typ}}. **Payload** chứa các *claim* (thông tin): {{sub}} (user), {{exp}} (hết hạn), {{aud}} (đối tượng nhận), {{iss}} (ai phát hành).
+
+### 2. Vì sao phải kiểm chữ ký
+- Chữ ký là HMAC hoặc RSA sign trên {{header.payload}}. Verify để chắc token **không bị sửa**. Không verify → ai cũng sửa {{sub}} thành admin rồi gửi lên.
+
+### 3. alg=none
+- Header {{alg: none}} nghĩa "không ký". Nếu server **tin alg trong token** → token không chữ ký vẫn hợp lệ. Chặn: **khóa thuật toán ở phía verify**, không đọc alg từ token.
+
+### 4. Algorithm confusion (RS256 ↔ HS256)
+- Nếu server verify kiểu "đọc {{alg}} trong token, nếu HS256 thì lấy **public key** (vốn công khai) làm secret HMAC" → attacker dùng public key ký token giả. Chặn: chỉ cho phép đúng thuật toán đã cấu hình.
+
+### 5. exp, nbf, aud, iss
+- {{exp}}: quá hạn thì từ chối. {{nbf}}: chưa tới thời điểm dùng thì từ chối. {{aud}}: token cấp cho service A không được service B nhận. {{iss}}: chỉ tin issuer của mình.
+
+### 6. Ví dụ Java (Spring resource server)
+~~~java
+@Bean
+SecurityFilterChain api(HttpSecurity http) throws Exception {
+    http.oauth2ResourceServer(o -> o.jwt(Customizer.withDefaults()));
+    return http.build();
+}
+// application.yml:
+// spring.security.oauth2.resourceserver.jwt.issuer-uri: https://issuer
+//   -> tự khóa issuer, verify chữ ký, kiểm exp
+~~~
+
+### 7. Bảng claim — kiểm gì
+| Claim | Kiểm gì | Hậu quả nếu thiếu |
+|---|---|---|
+| signature | Khớp khóa | Giả mạo tự do |
+| alg | Thuộc allowlist | alg=none, confusion |
+| exp | Còn hạn | Token cũ vĩnh viễn |
+| aud | Đúng của bạn | Dùng chéo token |
+| iss | Đúng issuer | Tin token hệ khác |
+
+### 8. Pitfall production
+- Dùng {{jwt.decode()}} (chỉ giải mã, không verify) rồi tin payload.
+- Không kiểm exp → token bị rò rỉ dùng mãi.
+- Không kiểm aud → token của service khác dùng chéo sang service bạn.
+- Tin alg trong header.
+
+### Ví dụ đời thực
+Một API nội bộ nhận token từ cổng đăng nhập. Dev dùng thư viện với {{verify(token, secret)}} nhưng quên cấu hình issuer/audience và vô tình để thư viện đọc alg từ token. Pentest tạo token {{alg: none}} với {{sub: admin}} → được nhận. Điều tra: không có allowlist thuật toán, không kiểm aud. Xử lý: chuyển sang Spring resource server cấu hình {{issuer-uri}} (tự khóa issuer + verify chữ ký + kiểm exp), thêm kiểm aud. Kết quả: token giả bị 401, chỉ token hợp lệ của issuer mới qua.
+
+### Trả lời mẫu khi phỏng vấn
+"Em không bao giờ tin JWT chỉ vì nó đúng định dạng. Đầu tiên em verify chữ ký bằng khóa đúng, và quan trọng là khóa thuật toán vào danh sách cho phép ở phía server, không đọc alg từ token — vì alg=none và algorithm confusion là hai đòn kinh điển. Sau đó em kiểm exp và nbf để token còn hiệu lực, kiểm aud để token không bị dùng chéo giữa các service, và iss để chắc token do đúng issuer của em phát hành. Trong Spring Boot em dùng resource server với issuer-uri, nó tự khóa issuer, verify chữ ký và kiểm exp; em cấu hình thêm audience. Em cũng tránh jwt.decode trần vì nó không verify. Trade-off là cấu hình chặt hơn một chút, nhưng đổi lại chặn được giả mạo và dùng chéo token."
+
+> Senior tip: Lỗi nặng nhất không phải "quên kiểm exp" mà là **tin thuật toán trong token**. Luôn khóa thuật toán ở phía verify (allowlist), vì alg=none và RS256/HS256 confusion đều khai thác đúng điểm này.`,
+  follow: [
+    'Algorithm confusion RS256 sang HS256 khai thác cụ thể thế nào, và chặn ra sao?',
+    'aud khác nhau giữa các service — vì sao token của service A không nên dùng cho service B?',
+    'JWT hết hạn (exp) thì client phải làm gì — refresh token hoạt động thế nào?'
+  ],
+  tags: ['JWT', 'OAuth2', 'Resource Server', 'Spring Security', 'alg none', 'Algorithm Confusion']
+},
+{
+  id: 'security-121',
+  topic: 'security',
+  level: 'mid',
+  q: 'Bạn cần sinh session ID, token đặt lại mật khẩu và mã OTP. Vì sao không được dùng Math.random/Random, và dùng SecureRandom thế nào cho đúng?',
+  a: `**Tóm tắt:** {{java.util.Random}} (và {{Math.random()}}) là **PRNG** (pseudo-random number generator — bộ sinh số giả ngẫu nhiên) **đoán được**: trạng thái nội bộ chỉ 48 bit và có thể phục hồi từ vài output, nên token sinh ra sẽ bị dò. **SecureRandom** dùng **entropy** (nguồn nhiễu ngẫu nhiên của hệ điều hành, ví dụ {{/dev/urandom}}) làm hạt giống, là **CSPRNG** (PRNG an toàn mật mã) không đoán được. Token bí mật phải: dùng SecureRandom, đủ dài (≥ 128 bit, nên 256 bit), mã hóa base64url.
+
+### 1. Giải thích thuật ngữ
+- **PRNG**: thuật toán tất định, cho dãy số "trông như ngẫu nhiên" nhưng lặp lại y hệt nếu cùng seed.
+- **Seed (hạt giống)**: giá trị khởi tạo dãy.
+- **Entropy**: độ bất định/nhiễu; càng cao càng khó đoán.
+- **CSPRNG**: PRNG an toàn mật mã, output không phân biệt được với ngẫu nhiên thật.
+
+### 2. Vì sao Random nguy hiểm
+- {{Random}} dùng thuật toán tuyến tính (LCG) với seed 48 bit. Chỉ cần **2 output liên tiếp** là suy ra seed, rồi sinh lại toàn bộ dãy — kể cả token của user khác.
+- {{Math.random()}} cũng dùng Random bên dưới. {{UUID.randomUUID()}} phiên bản 4 dùng SecureRandom (an toàn) nhưng chỉ 122 bit ngẫu nhiên — ổn cho session ID, nhưng token nên 256 bit.
+
+### 3. SecureRandom hoạt động thế nào
+1. Khởi tạo: lấy entropy từ OS (Linux: {{/dev/urandom}} không chặn; {{/dev/random}} có thể chặn khi thiếu entropy).
+2. {{nextBytes(byte[])}} sinh bytes ngẫu nhiên.
+3. Dùng 32 byte (256 bit) → mã hóa base64url → token khoảng 43 ký tự.
+
+### 4. Ví dụ Java
+~~~java
+private static final SecureRandom RNG = new SecureRandom(); // tái dùng, thread-safe
+static String newToken() {
+    byte[] buf = new byte[32];            // 256 bit
+    RNG.nextBytes(buf);
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(buf);
+}
+// Lưu token: chỉ lưu HASH (SHA-256) của token, không lưu thô
+~~~
+
+### 5. Bảng chọn cách sinh
+| Cách | An toàn | Dùng cho |
+|---|---|---|
+| Math.random / Random | Không | Không bao giờ cho bí mật |
+| UUID.randomUUID | Có (122 bit) | Session ID ngắn |
+| SecureRandom 32 byte | Có (256 bit) | Token reset, API key, seed OTP |
+
+### 6. Pitfall production
+- Seed theo {{System.currentTimeMillis()}} → đoán được.
+- Token quá ngắn (OTP 6 số chỉ 1.000.000 tổ hợp) → phải **rate limit + hết hạn**.
+- Lưu token thô ở DB → lộ DB là lộ token; hãy lưu hash.
+- Tạo SecureRandom mới mỗi request → chậm; tái dùng một instance.
+
+### Ví dụ đời thực
+Một app phát hành token đặt lại mật khẩu bằng {{Long.toHexString(System.currentTimeMillis())}}. Pentest thấy token dạng timestamp, dò được token của user khác trong cùng giây và chiếm tài khoản. Điều tra: token chỉ 64 bit, lại là thời gian. Xử lý: đổi sang SecureRandom 32 byte, lưu hash SHA-256, token hết hạn 15 phút, thêm rate limit. Kết quả: token không còn đoán được, brute force bị chặn, 0 vụ chiếm tài khoản sau khi vá.
+
+### Trả lời mẫu khi phỏng vấn
+"Em không dùng Random hay Math.random cho bất cứ thứ gì bí mật, vì đó là PRNG đoán được — chỉ cần vài output là suy ra seed 48 bit rồi sinh lại cả dãy. Em dùng SecureRandom, nó lấy entropy từ hệ điều hành nên không đoán được. Em sinh 32 byte (256 bit) rồi mã hóa base64url, đủ dài để không brute force. Trong DB em chỉ lưu hash của token chứ không lưu thô, và token đặt lại mật khẩu em cho hết hạn ngắn cộng rate limit. Em tái dùng một instance SecureRandom vì nó thread-safe, không tạo mới mỗi request. Với OTP 6 số thì em biết chỉ có một triệu tổ hợp nên bắt buộc phải rate limit và hết hạn, không dựa vào độ ngẫu nhiên."
+
+> Senior tip: Độ dài và nguồn ngẫu nhiên quan trọng như nhau — SecureRandom nhưng chỉ 6 số thì vẫn brute force được, còn 256 bit từ Random thì vẫn đoán được. Bí mật phải vừa **không đoán được** (SecureRandom) vừa **đủ dài** (≥ 128 bit) và **có rate limit**.`,
+  follow: [
+    'Vì sao chỉ 2 output của Random là đủ để suy ra seed 48 bit?',
+    'OTP 6 số chỉ có 1.000.000 tổ hợp — bạn thiết kế rate limit và hết hạn thế nào?',
+    'Token lưu ở DB nên lưu thô hay lưu hash? Vì sao?'
+  ],
+  tags: ['SecureRandom', 'Random', 'Token', 'OTP', 'Entropy', 'CSPRNG']
+},
 );
