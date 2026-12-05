@@ -7956,5 +7956,920 @@ CREATE INDEX idx_documents_embedding ON documents USING hnsw (embedding vector_c
     'Phòng ngừa: EXPLAIN ANALYZE trong review, cấm Seq Scan bảng lớn, tuning ef_search, load test production-scale, dashboard p99 RAG.'
   ],
   tags: ['pgvector', 'hnsw', 'rag', 'postgresql', 'seq-scan', 'vector-search', 'factory-filter', 'explain-analyze', 'ef-search', 'partial-index']
+},
+{
+  id: 'lab-incident-054',
+  category: 'incident',
+  title: 'Hết cổng ephemeral (ephemeral port exhaustion): HTTP client tạo kết nối mới mỗi request, TIME_WAIT ngập port 32768–60999',
+  level: 'senior',
+  scenario: `**Bối cảnh (giải thích thuật ngữ):**
+- **Ephemeral port** (cổng ephemeral) là cổng nguồn tự động cấp phát bởi hệ điều hành khi một tiến trình mở kết nối TCP đi ra (outbound). Phạm vi mặc định Linux: 32768–60999 (khoảng 28.231 cổng).
+- **TIME_WAIT** là trạng thái TCP sau khi một bên chủ động đóng kết nối (gửi FIN). Bên đóng chủ động phải chờ trong **2×MSL** (Maximum Segment Lifetime, mặc định Linux 60 giây) để đảm bảo gói ACK cuối cùng đã đến đích và xử lý gói muộn. Trong 60 giây, cặp (src_ip, src_port, dst_ip, dst_port) không thể dùng lại.
+- **Connection pool / HTTP client reuse**: tái sử dụng kết nối TCP (keep-alive) thay vì đóng/mở mỗi request. Nếu client không reuse, mỗi request tốn một cổng ephemeral và để lại một TIME_WAIT.
+
+Hệ thống **OrderVN** (Spring Boot 3.3, 12 pod) gọi dịch vụ thanh toán **PayPro** qua HTTP client. Mỗi request đặt hàng sinh một lời gọi PayPro. HTTP client dùng **RestTemplate** với **SimpleClientHttpRequestFactory** (mặc định không pooling, tạo Socket mới mỗi request, đóng sau khi xong). Traffic bình thường 800 req/s vào giờ cao điểm. PayPro p99 ~120 ms.`,
+  artifacts: [
+    {
+      name: 'ss-output.txt',
+      lang: 'text',
+      content: `# ss -s  (lúc 14:22:15, pod order-service-1)
+Total: 18432 (kernel 192)
+TCP:   32768 (estab 245, closed 32523, orphaned 0, synrecv 0, timewait 32523/0, ports 0)
+
+# ss -tan state time-wait | wc -l
+32523
+
+# sysctl net.ipv4.ip_local_port_range
+net.ipv4.ip_local_port_range = 32768 60999   # 28232 cổng
+
+# netstat -an | grep :443 | grep TIME_WAIT | head -5
+tcp6  0  0 10.42.6.14:51022  52.123.45.67:443  TIME_WAIT
+tcp6  0  0 10.42.6.14:51023  52.123.45.67:443  TIME_WAIT
+tcp6  0  0 10.42.6.14:51024  52.123.45.67:443  TIME_WAIT
+... (hàng nghìn dòng, src_port tăng dần 51022, 51023, 51024...)
+
+# ss -tan sport = :32768-60999 dport = :443 state time-wait | awk '{print $5}' | sort | uniq -c | sort -nr | head
+   1245 52.123.45.67:443   # PayPro API endpoint
+      34 10.42.3.11:443    # internal service
+`,
+    },
+    {
+      name: 'application-logs.txt',
+      lang: 'text',
+      content: `2026-11-20T14:22:10.004+07:00 ERROR 1 --- [order-service] [http-nio-8080-exec-88] v.s.o.PayProClient : connect timed out
+java.net.SocketException: Permission denied: connect
+	at java.base/sun.nio.ch.Net.connect0(Native Method)
+	at java.base/sun.nio.ch.Net.connect(Net.java:579)
+	at org.apache.http.impl.conn.DefaultHttpClientConnectionOperator.connect(DefaultHttpClientConnectionOperator.java:142)
+	...
+Caused by: java.net.SocketException: Permission denied: connect  # errno=EADDRNOTAVAIL (không còn cổng ephemeral)
+
+2026-11-20T14:22:11.105+07:00 ERROR 1 --- [order-service] [http-nio-8080-exec-89] v.s.o.OrderController : POST /v1/orders failed
+org.springframework.web.client.ResourceAccessException: I/O error on POST request for "https://api.paypro.vn/v1/charges": Permission denied: connect; nested exception is java.net.SocketException: Permission denied: connect
+
+# Metric: order-service p99 vọt từ 200 ms lên 15 giây; error rate 12% (connection failed)
+`,
+    },
+    {
+      name: 'http-client-config.java',
+      lang: 'java',
+      content: `@Configuration
+class HttpConfig {
+    @Bean
+    RestTemplate payProRestTemplate() {
+        // SimpleClientHttpRequestFactory: KHÔNG connection pooling
+        // Mỗi request: tạo Socket mới -> connect -> request -> response -> CLOSE -> TIME_WAIT 60s
+        return new RestTemplate(new SimpleClientHttpRequestFactory());
+    }
+}
+
+// PayProClient.java
+@Component
+class PayProClient {
+    public ChargeResponse charge(ChargeRequest req) {
+        return restTemplate.postForObject("https://api.paypro.vn/v1/charges", req, ChargeResponse.class);
+    }
+}
+`,
+    },
+    {
+      name: 'paypro-metrics.txt',
+      lang: 'text',
+      content: `# Prometheus, order-service, 14:20-14:25
+# http_client_requests_seconds{paypro} p99
+# tcp_timewait_count (node_exporter)
+# tcp_active_opens (node_exporter)
+
+time       req/s  paypro_p99  tcp_timewait  tcp_active_opens  error_rate
+14:20       810     118 ms       1,200            820            0.0%
+14:21       805     122 ms       4,500            810            0.0%
+14:22       800     125 ms      12,800            805            0.2%
+14:22:10    800     130 ms      28,500            800            8.5%   # cổng ephemeral cạn
+14:22:20    800     15 s      32,523            790            12.0%  # TIME_WAIT = 32523 ~ full range
+14:23       800     15 s      32,523            780            12.0%
+14:24       790     120 ms      8,200            795            0.1%   # TIME_WAIT hết hạn 60s, port giải phóng
+14:25       805     118 ms      1,300            810            0.0%
+`,
+    }
+  ],
+  questions: [
+    'Tại sao pod báo "Permission denied: connect" (EADDRNOTAVAIL) khi gọi PayPro? Dẫn chứng từ ss, sysctl và log.',
+    'Áp dụng định luật Little: 800 req/s × 60 giây TIME_WAIT = 48.000 cổng ephemeral cần, trong khi phạm vi chỉ 28.232. Giải thích tại sao TIME_WAIT ngập port range.',
+    'Thiết lập lại HTTP client (pooling, keep-alive), kernel parameter (tcp_tw_reuse, port range), và alert khi tcp_timewait > 80% port range.'
+  ],
+  hints: [
+    'RestTemplate + SimpleClientHttpRequestFactory tạo Socket mới mỗi request, không keep-alive, không pooling. Mỗi request đóng kết nối -> bên đóng chủ động vào TIME_WAIT 60 giây. 800 req/s x 60s = 48.000 cổng ephemeral đồng thời cần, port range chỉ 32768–60999 (28.232 cổng). TIME_WAIT chạm trần -> kernel từ chối cấp cổng mới -> EADDRNOTAVAIL (Permission denied).',
+    'ss -s cho thấy timewait 32523 (vượt port range). sysctl net.ipv4.ip_local_port_range = 32768 60999. Log "Permission denied: connect" là errno EADDRNOTAVAIL. PayPro p99 120ms nhưng client báo connect timeout vì không tạo được socket.',
+    'Sửa: HttpClient pooling (Apache HttpClient / OkHttp) + keep-alive -> tái dùng kết nối, không tạo TIME_WAIT mỗi request. Kernel: net.ipv4.tcp_tw_reuse=1 (cho phép reuse TIME_WAIT socket cho outbound), mở rộng port range (10000–65535). Alert: tcp_timewait / (port_max - port_min) > 0.8.'
+  ],
+  answer: `**Tóm tắt:** HTTP client (RestTemplate + SimpleClientHttpRequestFactory) **không tái sử dụng kết nối**, tạo Socket mới cho mỗi request PayPro. Mỗi request đóng kết nối sau ~120 ms, bên đóng chủ động vào trạng thái **TIME_WAIT 60 giây**. Với 800 req/s, cần 800 × 60 = **48.000 cổng ephemeral đồng thời**, trong khi kernel chỉ cấp **32768–60999 (28.232 cổng)**. TIME_WAIT ngập port range (ss cho thấy 32.523), kernel từ chối cấp cổng mới -> **EADDRNOTAVAIL** ("Permission denied: connect"). p99 vọt từ 200 ms lên 15 giây, error rate 12%. Sau 60 giây TIME_WAIT hết hạn, cổng giải phóng, hệ thống tự hồi phục.
+ 
+### Nguyên nhân gốc
+
+**1. HTTP client không pooling, không keep-alive.** RestTemplate mặc định dùng SimpleClientHttpRequestFactory, mỗi lần gọi tạo {{new Socket()}}, connect, request, response, rồi {{socket.close()}}. Bên đóng chủ động (client) buộc phải qua TIME_WAIT 2×MSL (Linux mặc định 60 giây) trước khi cổng đó dùng lại được.
+
+**2. Định luật Little: cổng ephemeral cần = tốc độ request × thời gian giữ cổng.** 800 req/s × 60 giây = **48.000 cổng**. Phạm vi ephemeral port Linux mặc định: **32768–60999 = 28.232 cổng**. 48.000 > 28.232 -> cổng cạn chắc chắn.
+
+**3. Kernel trả EADDRNOTAVAIL khi không còn cổng.** Khi ứng dụng gọi {{connect()}}, kernel tìm cổng trống trong port range. Nếu hết -> trả {{EADDRNOTAVAIL}} (Permission denied). Java ném {{SocketException: Permission denied: connect}}. Đây không phải lỗi firewall hay quyền user, mà là **hết cổng ephemeral**.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- {{ss -s}}: {{timewait 32523/0}} — số socket TIME_WAIT đang chờ 32.523, **vượt** port range 28.232.
+- {{sysctl net.ipv4.ip_local_port_range = 32768 60999}} — phạm vi cổng ephemeral chỉ 28.232 cổng.
+- Log ứng dụng: {{SocketException: Permission denied: connect}} (errno=EADDRNOTAVAIL) lúc 14:22:10.
+- Metric: {{tcp_timewait}} từ 1.200 lên 32.523 lúc 14:22:20; {{error_rate}} 0% -> 12%; {{paypro_p99}} 125 ms -> 15 s (connect timeout do retry/kết nối thất bại).
+- {{ss -tan state time-wait | awk}}: 1.245 socket TIME_WAIT trỏ tới {{52.123.45.67:443}} (PayPro API) — xác nhận nguyên nhân là lời gọi PayPro.
+
+### Cách sửa
+
+**Ngắn hạn (kernel tuning, restart pod):**
+
+~~~bash
+# 1. Mở rộng ephemeral port range (cần sysctl reload, pod restart)
+net.ipv4.ip_local_port_range = 10000 65535   # 55.535 cổng, đủ cho 800 req/s x 60s = 48.000
+
+# 2. Cho phép reuse TIME_WAIT socket cho outbound connection (kernel 4.1+)
+net.ipv4.tcp_tw_reuse = 1
+
+# 3. Giảm tcp_fin_timeout (không tác động trực tiếp TIME_WAIT nhưng giúp FIN_WAIT_2)
+net.ipv4.tcp_fin_timeout = 30
+~~~
+
+Sau khi áp dụng, port range 55k > 48k cần, tcp_tw_reuse cho phép kernel gán lại cổng TIME_WAIT cho outbound mới -> không còn EADDRNOTAVAIL.
+
+**Dài hạn (sửa gốc: HTTP client pooling + keep-alive):**
+
+~~~java
+@Configuration
+class HttpConfig {
+    @Bean
+    HttpClient payProHttpClient() {
+        // Apache HttpClient 5: connection pooling + keep-alive mặc định
+        return HttpClientBuilder.create()
+                .setMaxConnTotal(200)
+                .setMaxConnPerRoute(50)
+                .setConnectionTimeToLive(30, TimeUnit.SECONDS)
+                .evictIdleConnections(60, TimeUnit.SECONDS)
+                .build();
+    }
+
+    @Bean
+    RestTemplate payProRestTemplate(HttpClient httpClient) {
+        return new RestTemplate(new HttpComponentsClientHttpRequestFactory(httpClient));
+    }
+}
+~~~
+
+- Pooling: tối đa 200 kết nối chung, tái dùng cho 800 req/s -> chỉ cần ~200 cổng ephemeral đồng thời (thay vì 48.000).
+- Keep-alive: kết nối không đóng sau mỗi request -> **không tạo TIME_WAIT** cho mỗi request.
+- {{ConnectionTimeToLive}} + {{evictIdleConnections}}: quản lý vòng đời kết nối an toàn.
+
+**Alert & giám sát:**
+
+- {{node_netstat_TcpExt_TCPTimeWaitOverflow}} > 0 (kernel counter khi TIME_WAIT tràn).
+- {{tcp_timewait / (port_max - port_min)}} > 0.8 trong 1 phút -> PagerDuty.
+- {{http_client_connection_pool_leased / max}} > 0.8 -> scale pool hoặc check leak.
+
+### Phòng ngừa
+
+- **Luôn dùng HTTP client có pooling** (Apache HttpClient, OkHttp, Netty) cho service gọi ra ngoài. Không bao giờ dùng {{SimpleClientHttpRequestFactory}} hay {{new URL().openConnection()}} trong production.
+- Mặc định keep-alive: {{Connection: keep-alive}} header, server cũng phải hỗ trợ (nginx {{keepalive_timeout}}, Spring Boot {{server.tomcat.keep-alive-timeout}}).
+- Load test: mô phỏng 800 req/s trong 10 phút, quan sát {{ss -s}} timewait và {{tcp_timewait}} metric.
+- Runbook: "Permission denied: connect" -> check {{ss -s}} timewait, {{sysctl net.ipv4.ip_local_port_range}}, apply tcp_tw_reuse và mở rộng port range ngay.
+
+> Senior tip: "Permission denied: connect" trên Linux production gần như luôn là **hết cổng ephemeral (EADDRNOTAVAIL)**, không phải permission thực sự. Khi thấy, đừng check firewall — hãy chạy {{ss -s}} và {{sysctl net.ipv4.ip_local_port_range}}. Nếu timewait gần bằng port range, nguyên nhân là client không keep-alive/pooling. Sửa gốc là HTTP client pooling; tcp_tw_reuse và mở rộng port range chỉ là workaround.`,
+  rubric: [
+    'Xác định đúng: RestTemplate + SimpleClientHttpRequestFactory không pooling/keep-alive -> mỗi request tạo TIME_WAIT 60s; 800 req/s x 60s = 48.000 cổng ephemeral cần > port range 28.232 -> EADDRNOTAVAIL.',
+    'Dẫn chứng: ss -s timewait 32523 (vượt port range), sysctl port_range 32768-60999, log "Permission denied: connect" (EADDRNOTAVAIL), metric tcp_timewait 32.523, error_rate 12%.',
+    'Áp dụng Little law: 800 req/s x 60s = 48.000 cổng, port range 28.232 -> chắc chắn cạn; TIME_WAIT là bên đóng chủ động.',
+    'Đề xuất sửa: HttpClient pooling (Apache HttpClient/OkHttp) + keep-alive (giảm cổng cần từ 48k xuống ~200), kernel tcp_tw_reuse=1, mở rộng port_range 10000-65535, alert tcp_timewait/port_range > 0.8.',
+    'Phòng ngừa: luôn dùng HTTP client pooling, load test quan sát timewait, runbook EADDRNOTAVAIL -> check timewait/port_range.'
+  ],
+  tags: ['ephemeral-port', 'time-wait', 'http-client', 'connection-pooling', 'keep-alive', 'linux-kernel', 'tcp-tw-reuse', 'resttemplate', 'socket-exception']
+},
+{
+  id: 'lab-incident-055',
+  category: 'incident',
+  title: 'Pod OOMKilled (exit 137) dù heap chỉ 60%: RSS vượt memory limit do Metaspace + Direct Buffer + Thread Stack không bị chặn',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **analytics-worker** (Spring Boot 3.3, JDK 21.0.5, G1 GC) là service batch chạy trên Kubernetes (namespace analytics). Mỗi job: đọc 2 triệu dòng từ PostgreSQL, tính toán bằng **Apache Spark embedded local mode** (chạy trong cùng JVM), ghi kết quả Parquet lên S3. Pod đặt {{requests.memory=3Gi}}, {{limits.memory=4Gi}}, 4 vCPU. JVM khởi động: {{JAVA_TOOL_OPTIONS=-Xms4g -Xmx4g -XX:+UseG1GC -XX:NativeMemoryTracking=summary}} — **Xmx = 4 GiB bằng đúng memory limit 4 GiB**. Không đặt {{MaxMetaspaceSize}}, {{MaxDirectMemorySize}}, {{ReservedCodeCacheSize}}, {{Xss}}. Spark embedded tạo nhiều thread và cấp phát direct buffer lớn cho serialization/shuffle.
+
+**Triệu chứng:** Ngày 25/11/2026 lúc 03:00, CronJob chạy. Pod **analytics-worker-7d8f9c5b4-x2k9p** bị **OOMKilled** (exit 137) lúc 03:42. {{kubectl describe}} báo Last State: Terminated, Reason: OOMKilled, Exit Code: 137. Log ứng dụng **không có** {{OutOfMemoryError}}. Dashboard heap chỉ thấy heap used ~2.4/4 GiB (60%). NMT lúc 03:35 cho thấy total committed ~3.9 GiB, chỉ còn ~100 MiB so với limit 4 GiB. Restart count 3, mỗi lần OOMKilled sau ~40 phút chạy.
+
+**Dữ liệu thu thập:** {{kubectl describe pod}} + {{dmesg}}, cờ JVM và code Spark config, metric Prometheus heap/nonheap/working-set từ 03:00–03:42, {{jcmd VM.native_memory summary}} lúc 03:35.`,
+  artifacts: [
+    {
+      name: 'kubectl-describe-dmesg.txt',
+      lang: 'text',
+      content: `# kubectl describe pod -n analytics analytics-worker-7d8f9c5b4-x2k9p (03:45)
+Name:             analytics-worker-7d8f9c5b4-x2k9p
+Namespace:        analytics
+Node:             ip-10-42-7-118.ec2.internal/10.42.7.118
+Status:           Running
+Containers:
+  app:
+    Image:       registry.prod/analytics-worker:4.2.0
+    Limits:
+      cpu:       4
+      memory:    4Gi
+    Requests:
+      cpu:       2
+      memory:    3Gi
+    Last State:     Terminated
+      Reason:       OOMKilled
+      Exit Code:    137
+      Started:      Mon, 25 Nov 2026 03:00:12 +07:00
+      Finished:     Mon, 25 Nov 2026 03:42:18 +07:00
+    Restart Count:  3
+    Environment:
+      JAVA_TOOL_OPTIONS:       -Xms4g -Xmx4g -XX:+UseG1GC -XX:NativeMemoryTracking=summary
+ 
+# dmesg -T trên node ip-10-42-7-118
+[Mon Nov 25 03:42:18 2026] java invoked oom-killer: gfp_mask=0x140dca0(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=1000
+[Mon Nov 25 03:42:18 2026] memory: usage 4294967296, limit 4294967296, failcnt 2847
+[Mon Nov 25 03:42:18 2026] Memory cgroup out of memory: Killed process 41287 (java) total-vm:10485760kB, anon-rss:4189244kB, file-rss:12840kB, shmem-rss:0kB
+`,
+    },
+    {
+      name: 'jvm-flags-spark-config.txt',
+      lang: 'text',
+      content: `$ jcmd 1 VM.flags  (lúc 03:35, pod analytics-worker)
+1:
+-XX:CICompilerCount=4 -XX:+UseG1GC -XX:G1HeapRegionSize=4194304 -XX:InitialHeapSize=4294967296 -XX:MaxHeapSize=4294967296 -XX:MaxRAMPercentage=100.0 -XX:NativeMemoryTracking=summary -XX:ReservedCodeCacheSize=251658240 -XX:+UseContainerSupport
+# Chú ý: MaxHeapSize = 4294967296 = 4 GiB = ĐÚNG container memory limit.
+# KHÔNG có: MaxMetaspaceSize, MaxDirectMemorySize, Xss cấu hình riêng.
+ 
+# SparkEmbeddedConfig.java
+@Configuration
+class SparkConfig {
+    @Bean
+    SparkSession spark() {
+        return SparkSession.builder()
+                .master("local[*]")                    # DÙNG TẤT CẢ CPU (4 vCPU -> 4 thread executor + driver)
+                .config("spark.driver.memory", "3g")   # Driver memory 3g (trong heap JVM)
+                .config("spark.executor.memory", "3g") # Executor memory 3g (cùng JVM!)
+                .config("spark.sql.shuffle.partitions", "200")
+                .config("spark.memory.offHeap.enabled", "true")
+                .config("spark.memory.offHeap.size", "1g")    # OFF-HEAP 1 GiB -> DIRECT BUFFER
+                .config("spark.serializer", "org.apache.spark.serializer.KryoSerializer")
+                .config("spark.kryoserializer.buffer.max", "512m")
+                .getOrCreate();
+    }
+}
+ 
+# analytics-worker application.yml
+server:
+  tomcat:
+    threads:
+      max: 50
+`,
+    },
+    {
+      name: 'prometheus-memory-0300-0342.txt',
+      lang: 'text',
+      content: `# pod=analytics-worker-7d8f9c5b4-x2k9p, container=app
+# heap_u / heap_c = jvm_memory_used_bytes / jvm_memory_committed_bytes {area="heap"}
+# nonheap_c = jvm_memory_committed_bytes {area="nonheap"}
+# direct_u = jvm_buffer_memory_used_bytes {id="direct"}
+# ws = container_memory_working_set_bytes{container="app"}
+# threads = jvm_threads_live_threads
+ 
+time      heap_u  heap_c  nonheap_c  direct_u  threads  ws
+03:05     1.2 GB  2.0 GB   1.1 GB     0.9 GB    120    3.2 GiB
+03:15     1.8 GB  2.5 GB   1.3 GB     1.1 GB    150    3.6 GiB
+03:25     2.1 GB  3.0 GB   1.5 GB     1.3 GB    180    3.85 GiB
+03:35     2.4 GB  3.5 GB   1.7 GB     1.5 GB    210    3.95 GiB
+03:42:18  (container OOMKilled, exit 137)
+ 
+# heap_used 2.4 GB / 4 GB (60%) -> KHÔNG phải heap cạn.
+# nonheap_committed 1.7 GB + direct 1.5 GB = 3.2 GB non-heap!
+# working_set 3.95 GiB -> sát limit 4 GiB.
+`,
+    },
+    {
+      name: 'nmt-summary-0335.txt',
+      lang: 'text',
+      content: `$ jcmd 1 VM.native_memory summary scale=KB  (lúc 03:35)
+ 
+Native Memory Tracking:
+ 
+Total: reserved=8388608KB, committed=4089444KB
+       malloc: 1245180KB #284712
+       mmap:   reserved=7143428KB, committed=2844264KB
+ 
+-                 Java Heap (reserved=4194304KB, committed=3670016KB)
+                              (mmap: reserved=4194304KB, committed=3670016KB)
+ 
+-                     Class (reserved=1572864KB, committed=294912KB)
+                              (classes #58912)
+                              (malloc=294912KB #84521)
+ 
+-                    Thread (reserved=471859KB, committed=129024KB)
+                              #210 threads
+                              (stack: reserved=464512KB, committed=129024KB)
+ 
+-                      Code (reserved=255590KB, committed=63488KB)
+ 
+-                        GC (reserved=204800KB, committed=77824KB)
+ 
+-                  Compiler (reserved=2048KB, committed=1536KB)
+ 
+-                  Internal (reserved=4096KB, committed=2816KB)
+ 
+-                     Other (reserved=1048576KB, committed=1048576KB)
+                              (malloc=1048576KB #1245)
+ 
+-                    Symbol (reserved=32768KB, committed=28672KB)
+ 
+-    Native Memory Tracking (reserved=8192KB, committed=6912KB)
+ 
+-               Shared class space (reserved=20480KB, committed=13824KB)
+ 
+-                 Metaspace (reserved=1572864KB, committed=1474560KB)
+                              (mmap: reserved=1572864KB, committed=1474560KB)
+ 
+-               Arena Chunk (reserved=380KB, committed=380KB)
+ 
+-                    Module (reserved=1104KB, committed=1104KB)
+ 
+-           Synchronization (reserved=1216KB, committed=1216KB)
+ 
+Total committed = 4089444 KB ≈ 3.90 GiB (chỉ còn ~100 MiB so với limit 4 GiB)
+ 
+Phân tích non-heap:
+- Metaspace committed: 1.47 GB (Spark embedded compile nhiều class động cho Catalyst optimizer, Kryo serializer)
+- Thread stack: 210 threads x ~614 KB committed = 129 MB (Spark local[*] tạo nhiều thread executor + driver + Netty)
+- Other: 1.0 GB (chứa direct buffer off-heap của Spark: spark.memory.offHeap.size=1g + Kryo buffer)
+- Direct buffer (NMT không tách riêng, lumped vào Other/mmap): ~1.5 GB (Prometheus direct_u)
+- Class metadata: 295 MB
+- Code cache: 63 MB, GC: 78 MB
+`,
+    }
+  ],
+  questions: [
+    'Vì sao pod bị OOMKilled (exit 137) khi heap used chỉ 2.4/4 GiB (60%) và không có OutOfMemoryError? Lập ngân sách bộ nhớ từ NMT lúc 03:35.',
+    'Mục nào trong NMT tăng mạnh, là gì, và vì sao tăng? Dẫn chứng bằng số liệu: Metaspace, Thread, Other/Direct Buffer. Giải thích vai trò của Spark embedded config (offHeap, Kryo, local[*]).',
+    'Đề xuất cách sửa ngắn hạn (trong hôm nay) và dài hạn: cấu hình JVM/container, Spark config, và alert theo metric nào.'
+  ],
+  hints: [
+    'OOMKilled là kernel/cgroup kill khi RSS vượt memory limit 4 GiB. Xmx=4g bằng limit -> không chừa chỗ non-heap. NMT total committed 4.08 GiB > limit 4 GiB. Kernel dmesg: usage 4294967296, limit 4294967296, anon-rss 4189244kB.',
+    'Metaspace 1.47 GB: Spark Catalyst optimizer + Kryo serializer sinh hàng chục nghìn class động. Thread 210 threads: Spark local[*] (4 executor + driver + Netty server). Other 1.0 GB / Direct 1.5 GB: spark.memory.offHeap.enabled=true + offHeap.size=1g + kryoserializer.buffer.max=512m. CỘNG non-heap ~3.2 GB. Heap committed 3.5 GB. Tổng ~3.9 GiB sát limit.',
+    'Sửa: MaxRAMPercentage=70 (heap ~2.8 GiB), MaxMetaspaceSize=512m, MaxDirectMemorySize=2g, Xss512k, Spark offHeap tắt hoặc giảm, executor memory không đặt 3g trong cùng JVM. Alert: container_memory_working_set_bytes/limit > 0.9, jvm_memory_committed_bytes{area="nonheap"}/limit > 0.4.'
+  ],
+  answer: `**Tóm tắt:** Pod bị **OOMKilled (exit 137)** không phải do heap cạn — heap used 2.4/4 GiB (60%), không có {{OutOfMemoryError}} — mà do **tổng bộ nhớ process (RSS) vượt container memory limit 4 GiB**. Nguyên nhân: {{-Xmx4g}} **bằng đúng limit 4 GiB**, không chừa chỗ cho **non-heap**. Spark embedded local mode gây non-heap phình: **Metaspace 1.47 GiB** (class động Catalyst/Kryo), **Thread 210 threads = 129 MiB stack**, **Direct Buffer/Other ~2.5 GiB** (Spark off-heap 1 GiB + Kryo buffer 512 MB + Netty). Tổng NMT committed 3.90 GiB > limit 4 GiB, kernel cgroup kill. Sửa: giảm heap (MaxRAMPercentage=70), chặn Metaspace/Direct/Thread, tắt Spark off-heap hoặc tách executor ra JVM riêng, alert working_set/limit.
+
+### Nguyên nhân gốc
+
+**1. OOMKilled là của kernel/cgroup, không phải JVM.** Khi RSS (Resident Set Size) của tiến trình vượt {{memory.limit_in_bytes}} (4 GiB), kernel OOM killer chọn tiến trình Java và gửi {{SIGKILL}} (exit code 137 = 128 + 9). JVM **không kịp** ném {{OutOfMemoryError}} vì heap chưa cạn (heap used 2.4 GiB < Xmx 4 GiB). {{kubectl describe}} báo {{Reason: OOMKilled, Exit Code: 137}}. {{dmesg}} ghi {{usage 4294967296, limit 4294967296, anon-rss:4189244kB}}.
+
+**2. Sai lầm đặt -Xmx = container memory limit.** {{-Xmx}} (hoặc {{MaxRAMPercentage=100}}) chỉ giới hạn **heap**. Tổng bộ nhớ process = **heap + non-heap**. Non-heap gồm: Metaspace (metadata class), Thread stack, Code cache, GC structures, Direct buffer (NIO/off-heap), Symbol, Arena, Other. Khi đặt Xmx = limit, bạn **không chừa chỗ nào** cho non-heap.
+
+**3. Spark embedded local mode khiến non-heap phình khổng lồ:**
+
+| Thành phần NMT (03:35) | Committed | Nguyên nhân từ Spark config |
+|---|---|---|
+| **Metaspace** | **1.47 GiB** | Catalyst optimizer + Kryo serializer sinh ~59k class động ({{classes #58912}}). Không {{MaxMetaspaceSize}} -> phình vô hạn. |
+| **Thread stack** | 129 MiB | {{local[*]}} trên 4 vCPU -> 4 executor thread + driver + Netty server = 210 threads. Mặc định {{-Xss=1m}} -> reserved 464 MiB, committed 129 MiB. |
+| **Other / Direct Buffer** | **~2.5 GiB** | {{spark.memory.offHeap.enabled=true}} + {{offHeap.size=1g}} (1 GiB direct buffer). {{spark.kryoserializer.buffer.max=512m}} (mỗi thread có buffer 512 MB). Netty cũng cấp phát direct buffer. |
+| Class metadata | 295 MiB | Kèm Metaspace. |
+| Code cache / GC / Symbol | ~150 MiB | Bình thường. |
+| **Java Heap** | 3.5 GiB | Committed (đảm bảo trang vật lý) 3.5 GiB, used chỉ 2.4 GiB. |
+| **Tổng committed** | **3.90 GiB** | Vượt limit 4 GiB chỉ ~100 MiB margin. Khi heap committed tăng thêm -> OOMKilled. |
+
+Prometheus xác nhận: 03:35 {{heap_u 2.4 GB}}, {{nonheap_c 1.7 GB}}, {{direct_u 1.5 GB}}, {{ws 3.95 GiB}} (sát limit 4 GiB).
+
+**4. Heap committed ≠ heap used.** Heap committed 3.5 GiB (JVM đã đảm bảo trang vật lý cho 3.5 GiB), nhưng used chỉ 2.4 GiB. Nhìn dashboard "heap 60%" tưởng còn dư, thực tế RSS đã 3.95 GiB.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- {{kubectl describe}}: {{Reason: OOMKilled, Exit Code: 137}}, {{limits.memory: 4Gi}}.
+- {{dmesg}}: {{usage 4294967296, limit 4294967296, anon-rss:4189244kB}} — RSS chạm trần limit.
+- {{jcmd VM.flags}}: {{MaxHeapSize=4294967296 (= 4 GiB = limit)}}, **không có** {{MaxMetaspaceSize}}, {{MaxDirectMemorySize}}, {{Xss}}.
+- {{nmt-summary-0335.txt}}: Total committed 4089444 KB ≈ 3.90 GiB. Metaspace 1.47 GiB ({{committed=1474560KB}}), Thread 129 MiB ({{committed=129024KB}}), Other 1.0 GiB ({{committed=1048576KB}} — chứa direct buffer off-heap Spark).
+- {{prometheus-memory}}: 03:35 {{heap_u 2.4 GB}}, {{heap_c 3.5 GB}}, {{nonheap_c 1.7 GB}}, {{direct_u 1.5 GB}}, {{ws 3.95 GiB}} -> sát limit 4 GiB.
+- {{SparkConfig}}: {{offHeap.enabled=true}}, {{offHeap.size=1g}}, {{kryoserializer.buffer.max=512m}}, {{master=local[*]}} (210 threads).
+
+### Cách sửa
+
+**Ngắn hạn (deploy hôm nay):**
+
+1. **Giảm heap, chừa chỗ non-heap:**
+~~~yaml
+JAVA_TOOL_OPTIONS: >-
+  -XX:MaxRAMPercentage=70.0
+  -XX:InitialRAMPercentage=70.0
+  -XX:MaxMetaspaceSize=512m
+  -XX:MaxDirectMemorySize=2g
+  -XX:ReservedCodeCacheSize=256m
+  -Xss512k
+  -XX:+UseG1GC
+~~~
+Với limit 4 GiB, MaxRAMPercentage=70 -> heap ~2.8 GiB, chừa ~1.2 GiB cho non-heap (Metaspace 512m, Direct 2g, Thread 210x512k=105m, Code/GC/Symbol ~300m).
+
+2. **Tắt hoặc giảm Spark off-heap trong embedded mode:**
+~~~java
+.config("spark.memory.offHeap.enabled", "false")   // TẮT off-heap, dùng heap cho shuffle
+// HOẶC giảm mạnh:
+.config("spark.memory.offHeap.size", "256m")
+.config("spark.kryoserializer.buffer.max", "64m")
+~~~
+
+3. **Giảm thread count:** {{master("local[2]")}} thay vì {{local[*]}} (giới hạn 2 executor thread + driver), hoặc cấu hình {{spark.executor.cores=1}}, {{spark.task.cpus=1}}.
+
+**Dài hạn: tách Spark executor ra JVM riêng (cluster mode) hoặc dùng Kubernetes Spark Operator.**
+
+- Embedded local mode **không phù hợp production**: driver + executor chung JVM -> non-heap không kiểm soát được, OOM rủi ro cao.
+- Dùng **Spark on Kubernetes (cluster mode)**: driver pod riêng, executor pod riêng, mỗi pod có memory limit và JVM config độc lập. Executor pod có thể đặt {{spark.executor.memory=3g}} với {{spark.executor.memoryOverhead=1g}} (Kubernetes quản lý tổng).
+- Hoặc dùng **Spark Structured Streaming / Batch trên Databricks/EMR** tách hẳn compute.
+
+**Cấu hình JVM chuẩn cho container 4 GiB (service có Spark embedded):**
+
+~~~yaml
+JAVA_TOOL_OPTIONS: >-
+  -XX:MaxRAMPercentage=65.0
+  -XX:InitialRAMPercentage=65.0
+  -XX:MaxMetaspaceSize=512m
+  -XX:MaxDirectMemorySize=1536m
+  -XX:ReservedCodeCacheSize=256m
+  -Xss512k
+  -XX:+UseG1GC
+  -XX:NativeMemoryTracking=summary
+~~~
+Heap ~2.6 GiB, non-heap budget ~1.4 GiB (Metaspace 512m, Direct 1.5g, Thread 100m, Code/GC ~300m).
+
+### Phòng ngừa
+
+- **Nguyên tắc:** {{Xmx (hoặc MaxRAMPercentage) + MaxDirectMemorySize + MaxMetaspaceSize + ReservedCodeCacheSize + thread_stack_max + GC_overhead + 15% dự phòng ≤ limit}}.
+- **Spark embedded local mode** là anti-pattern cho production batch: non-heap (Metaspace, Direct, Thread) không bị JVM heap limit kiểm soát. Luôn tách executor hoặc dùng cluster mode.
+- **Bật NMT trong mọi load test:** {{jcmd VM.native_memory summary.baseline}} -> chạy job -> {{summary.diff}} so với baseline. Nếu non-heap committed > 30% limit -> FAIL.
+- **Alert:**
+  - {{container_memory_working_set_bytes / kube_pod_container_resource_limits_memory > 0.9}} trong 5 phút.
+  - ~~~text
+    jvm_memory_committed_bytes{area="nonheap"} / limit > 0.4
+    ~~~
+  - ~~~text
+    jvm_memory_committed_bytes{area="metaspace"} > 512 MiB
+    ~~~
+  - ~~~text
+    kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}
+    ~~~ -> P1.
+
+> Senior tip: Khi thấy "heap 60% mà OOMKilled", đừng tin dashboard heap. Chạy {{jcmd VM.native_memory summary}} ngay. Spark embedded, Netty, gRPC, off-heap cache (Caffeine/Chronicle Map), direct buffer NIO — tất cả đều sinh non-heap ngoài tầm kiểm soát của -Xmx. Luôn đặt {{MaxRAMPercentage ≤ 70}}, {{MaxMetaspaceSize}}, {{MaxDirectMemorySize}}, {{Xss512k}}. Với Spark: **không bao giờ** chạy {{local[*]}} trong container production — hãy dùng Kubernetes Spark Operator hoặc tách executor pod.`,
+  rubric: [
+    'Xác định đúng: OOMKilled do kernel kill khi RSS vượt limit 4GiB, không phải heap cạn; heap used 2.4/4 GiB (60%), không OutOfMemoryError. NMT total committed 3.90 GiB > limit 4 GiB chỉ 100 MiB margin.',
+    'Dẫn chứng: kubectl OOMKilled exit 137, dmesg usage=limit=4294967296 anon-rss=4189244kB, VM.flags MaxHeapSize=4GiB=limit không có MaxMetaspaceSize/MaxDirectMemorySize, NMT Metaspace 1.47 GiB, Thread 129 MiB, Other/Direct ~2.5 GiB, Prometheus ws 3.95 GiB.',
+    'Giải thích non-heap phình do Spark embedded: Metaspace 1.47 GiB (Catalyst/Kryo class động), Thread 210 threads (local[*]), Direct/Other 2.5 GiB (offHeap 1g + Kryo 512m + Netty). Tổng non-heap ~3.2 GiB + heap committed 3.5 GiB = 3.9 GiB sát limit.',
+    'Đề xuất sửa: MaxRAMPercentage=70, MaxMetaspaceSize=512m, MaxDirectMemorySize=2g, Xss512k, tắt/giảm Spark offHeap, giảm local[*], dài hạn tách executor pod (Spark on K8s cluster mode). Alert working_set/limit > 0.9, nonheap/limit > 0.4.',
+    'Phòng ngừa: ngân sách bộ nhớ trong review, NMT baseline/diff load test, cấm Spark local[*] production, alert OOMKilled P1.'
+  ],
+  tags: ['oomkilled', 'kubernetes', 'native-memory', 'nmt', 'container-memory', 'jvm', 'spark', 'offheap', 'metaspace', 'direct-buffer', 'kryo', 'local-mode']
+},
+{
+  id: 'lab-incident-056',
+  category: 'incident',
+  title: 'Too many open files: file descriptor cạn do leak FileInputStream, pod không thể mở socket/log/mở file mới',
+  level: 'senior',
+  scenario: `**Bối cảnh (giải thích thuật ngữ):**
+- **File descriptor (FD)** là số nguyên không âm mà kernel cấp cho tiến trình khi mở file, socket, pipe, device. Linux mặc định giới hạn **soft limit 1024**, **hard limit 4096** FD cho mỗi tiến trình (xem {{ulimit -n}}).
+- **Leak FD** là tiến trình mở file/socket nhưng **không đóng** (close) sau khi dùng xong. FD tích lũy đến khi chạm giới hạn, các lời gọi {{open()}}, {{socket()}}, {{accept()}} trả lỗi **EMFILE (Too many open files)**.
+- **{{lsof -p <PID>}}** liệt kê FD đang mở của tiến trình. **{{/proc/<PID>/fd/}}** chứa symlink trỏ đến file/socket thực.
+
+Hệ thống **DocVN** chạy **document-service** (Spring Boot 3.3, 8 pod, Tomcat 200 thread) cho phép người dùng tải lên tài liệu PDF, hệ thống dùng **Apache Tika** để trích xuất text để tìm kiếm. Mỗi request upload: lưu file tạm, mở {{FileInputStream}} đọc cho Tika, sau đó xóa file tạm. Traffic bình thường 200 req/s, p99 1.2 giây.`,
+  artifacts: [
+    {
+      name: 'error-log.txt',
+      lang: 'text',
+      content: `2026-12-01T10:15:22.104+07:00 ERROR 1 --- [document-service] [http-nio-8080-exec-88] v.d.DocumentController : POST /api/documents failed
+java.io.FileNotFoundException: /tmp/upload_881234.pdf (Too many open files)
+	at java.base/java.io.FileInputStream.open0(Native Method)
+	at java.base/java.io.FileInputStream.open(FileInputStream.java:219)
+	at java.base/java.io.FileInputStream.<init>(FileInputStream.java:157)
+	at org.apache.tika.io.TikaInputStream.get(TikaInputStream.java:185)
+	at v.d.DocumentService.extractText(DocumentService.java:73)
+	at v.d.DocumentController.upload(DocumentController.java:41)
+
+2026-12-01T10:15:22.110+07:00 ERROR 1 --- [document-service] [http-nio-8080-exec-89] v.d.DocumentController : POST /api/documents failed
+java.net.SocketException: Too many open files
+	at java.base/sun.nio.ch.Net.socket0(Native Method)
+	at java.base/sun.nio.ch.ServerSocketChannelImpl.accept(ServerSocketChannelImpl.java:127)
+	at org.apache.tomcat.util.net.NioEndpoint$Acceptor.run(NioEndpoint.java:534)
+
+2026-12-01T10:15:22.115+07:00 WARN  1 --- [document-service] [http-nio-8080-exec-90] o.a.tomcat.util.net.NioEndpoint : The accept loop encountered an error: Too many open files. Retrying in 100ms
+# Tomcat acceptor cũng không mở được socket mới vì FD cạn.`,
+    },
+    {
+      name: 'lsof-output.txt',
+      lang: 'text',
+      content: `# lsof -p 12345  (PID của document-service pod document-service-7d8f9c5b4-x2k9p, lúc 10:15:20)
+COMMAND     PID USER   FD      TYPE DEVICE SIZE/OFF     NODE NAME
+java      12345 app  cwd       DIR  259,0     4096        2 /
+java      12345 app  rtd       DIR  259,0     4096        2 /
+java      12345 app  txt       REG  259,0  1234567  1234567 /usr/lib/jvm/java-21-openjdk/bin/java
+java      12345 app  mem       REG  259,0   524288  1234568 /tmp/hsperfdata_app/12345
+...
+java      12345 app 1020r     REG  259,0  1048576  1234589 /tmp/upload_881234.pdf
+java      12345 app 1021r     REG  259,0  1048576  1234590 /tmp/upload_881235.pdf
+java      12345 app 1022r     REG  259,0  1048576  1234591 /tmp/upload_881236.pdf
+... (tổng 3850 FD, trong đó 3500 là file /tmp/upload_*.pdf đã xóa nhưng FD vẫn mở)
+# FD 0-1023: standard + socket + jar; FD 1024 trở lên: leak FileInputStream cho file tạm.
+# File đã bị xóa (unlink) nhưng FD vẫn giữ inode -> disk không giải phóng, FD vẫn chiếm slot.`,
+    },
+    {
+      name: 'fd-metrics.txt',
+      lang: 'text',
+      content: `# Prometheus, document-service, 10:00-10:20
+# process_open_fds = process_open_fds{pod=~"document-service.*"}
+# process_max_fds = process_max_fds{pod=~"document-service.*"} (thường 1048576 ở container, nhưng ulimit -n = 1024 soft)
+# http_requests_total rate
+
+time       req/s  open_fds  max_fds  p99_latency  error_rate
+10:00       195      1,200    1024        1.2 s        0%
+10:05       200      1,850    1024        1.3 s        0%
+10:10       205      2,600    1024        1.5 s        0%
+10:15       210      3,950    1024        2.1 s       12%   # chạm soft limit 1024
+10:16       210      4,020    1024        3.5 s       25%   # quá hard limit? container hard thường 1048576 nhưng JVM respect ulimit
+10:20       210      4,100    1024        5.0 s       40%
+# open_fds tăng đều ~80 FD/giây, khớp với 200 req/s x ~0.4 FD leak/request (mỗi request mở 1-2 FileInputStream không close).
+# Sau 10:15 open_fds > 1024 -> EMFILE. Tomcat acceptor lỗi, log rotation lỗi, health check lỗi.`,
+    },
+    {
+      name: 'document-service-code.java',
+      lang: 'java',
+      content: `// DocumentService.java
+@Service
+class DocumentService {
+    public String extractText(MultipartFile file) throws IOException {
+        Path temp = Files.createTempFile("upload_", ".pdf");
+        file.transferTo(temp);                    // lưu file tạm
+        try (FileInputStream fis = new FileInputStream(temp.toFile())) {
+            // BUG: TikaInputStream.get(fis) KHÔNG tự đóng fis khi xong!
+            // Tika docs: "Caller is responsible for closing the input stream"
+            TikaInputStream tis = TikaInputStream.get(fis);
+            AutoDetectParser parser = new AutoDetectParser();
+            BodyContentHandler handler = new BodyContentHandler(-1);
+            Metadata metadata = new Metadata();
+            parser.parse(tis, handler, metadata, new ParseContext());
+            return handler.toString();
+        } finally {
+            Files.deleteIfExists(temp);           // xóa file tạm NGAY, nhưng fis có thể chưa đóng!
+        }
+    }
+}
+
+// Application.yml
+server:
+  tomcat:
+    max-threads: 200
+    accept-count: 100
+# Không cấu hình ulimit trong container (mặc định soft=1024, hard=4096).
+# Không có leak detection: -XX:+UnlockDiagnosticVMOptions -XX:+LogFileDescriptorEvents`,
+    },
+    {
+      name: 'ulimit-and-container.txt',
+      lang: 'text',
+      content: `# ulimit -n trong container document-service
+1024
+
+# /etc/security/limits.conf (host) không apply vào container.
+# Kubernetes: không set securityContext.privileged hay capabilities, 
+# mặc định rlimit_nofile soft=1024 hard=4096 (tùy CRI).
+# Container có thể thấy process_max_fds = 1048576 (kernel limit) 
+# nhưng JVM respect RLIMIT_NOFILE soft limit = 1024.`,
+    },
+  ],
+  questions: [
+    'Tại sao ứng dụng báo "Too many open files" khi mở file tạm PDF, socket Tomcat, và log rotation? Dẫn chứng từ lsof và metric open_fds.',
+    'Giải thích tại sao file tạm đã xóa (unlink) nhưng FD vẫn chiếm slot. Tính toán leak rate từ metric: 200 req/s x bao nhiêu FD/request = ~80 FD/s tăng.',
+    'Sửa code (try-with-resources đúng chỗ), cấu hình ulimit, và leak detection để tránh lặp lại.',
+  ],
+  hints: [
+    '{{TikaInputStream.get(FileInputStream)}} KHÔNG tự đóng stream gốc. Caller phải tự đóng. Code dùng {{try-with-resources}} cho fis nhưng {{TikaInputStream.get(fis)}} trả về stream mới, fis vẫn mở nếu Tika ném exception trước khi đọc xong.',
+    'File unlink nhưng FD vẫn mở -> inode không giải phóng, disk không free, FD vẫn đếm vào rlimit. lsof hiển thị "{{(deleted)}}" cho file này.',
+    'Metric open_fds tăng ~80/s: 200 req/s x ~0.4 leak/request (mỗi request mở 1 {{FileInputStream}}, đôi khi mở 2 cho metadata). Soft limit 1024 chạm sau ~12 phút từ 0.',
+    'Sửa: {{try-with-resources}} bao quanh {{TikaInputStream}}, hoặc dùng {{Files.newInputStream}} (AutoCloseable). {{ulimit -n 65535}} trong container (securityContext). Bật {{-XX:+LogFileDescriptorEvents}} để leak detection.',
+  ],
+  answer: `**Tóm tắt:** document-service leak **{{FileInputStream}}** khi dùng Apache Tika trích xuất text PDF. Mỗi request upload: tạo file tạm, mở {{FileInputStream}}, truyền cho {{TikaInputStream.get(fis)}} — **Tika không tự đóng {{fis}}**, caller phải tự đóng. Code dùng {{try-with-resources}} cho {{fis}} nhưng đặt sai chỗ: {{TikaInputStream.get(fis)}} có thể ném exception trước khi đọc, khiến {{fis}} không được đóng. File tạm bị {{Files.deleteIfExists}} xóa ngay nhưng FD vẫn mở (inode còn tồn tại cho đến khi close). 200 req/s × ~0.4 FD leak = **80 FD/giây**. Soft limit {{ulimit -n = 1024}} chạm sau ~12 phút. FD cạn gây {{EMFILE}}: không mở file mới, không tạo socket (Tomcat acceptor lỗi), không ghi log. Sửa: đóng đúng stream, tăng ulimit, bật leak detection.
+
+### Nguyên nhân gốc
+
+**1. TikaInputStream không tự đóng stream gốc.** Javadoc Tika: *"Caller is responsible for closing the input stream"*. {{TikaInputStream.get(FileInputStream)}} bọc stream nhưng **không lấy quyền sở hữu** — nếu caller đóng {{fis}} trong {{finally}} mà Tika ném exception ở giữa, {{fis}} bị leak. Code hiện tại:
+~~~java
+try (FileInputStream fis = new FileInputStream(temp.toFile())) {
+    TikaInputStream tis = TikaInputStream.get(fis);  // fis leak nếu parser.parse ném exception
+    parser.parse(tis, handler, metadata, context);
+} finally {
+    Files.deleteIfExists(temp);
+}
+~~~
+
+**2. File unlink nhưng FD vẫn mở.** {{Files.deleteIfExists}} gọi {{unlink()}} — xóa directory entry, **không đóng FD**. Inode còn tồn tại (link count = 0 nhưng open file description còn), disk space không giải phóng, FD vẫn chiếm slot trong {{RLIMIT_NOFILE}}. {{lsof}} hiển thị {{/tmp/upload_*.pdf (deleted)}}.
+
+**3. Soft limit quá thấp.** Container mặc định {{RLIMIT_NOFILE soft=1024, hard=4096}}. JVM respect soft limit. 200 req/s × 0.4 leak ≈ 80 FD/s → chạm 1024 sau ~12 phút. Metric {{process_open_fds}} tăng đều 1200 → 4100 trong 20 phút.
+
+**4. Anh hưởng lan rộng (blast radius).** FD cạn không chỉ chặn mở file: {{socket()}} thất bại -> Tomcat acceptor {{Too many open files}} -> health check lỗi -> pod bị restart; {{open()}} log file thất bại -> log rotation treo; {{accept()}} thất bại -> client nhận connection reset.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- **Error log:** {{FileNotFoundException: /tmp/upload_881234.pdf (Too many open files)}} và {{SocketException: Too many open files}} lúc 10:15:22.
+- **lsof:** 3850 FD tổng, **3500 FD trỏ đến {{/tmp/upload_*.pdf (deleted)}}** — xác nhận leak {{FileInputStream}} cho file tạm đã xóa.
+- **Metric:** {{open_fds}} 1200 (10:00) → 4100 (10:20), tăng ~80/s. {{error_rate}} 0% → 40% khi {{open_fds > 1024}}.
+- **ulimit:** {{ulimit -n = 1024}} (soft), container hard limit 1048576 nhưng JVM không dùng.
+- **Code:** {{TikaInputStream.get(fis)}} trong {{try-with-resources}} của {{fis}} — nếu {{parser.parse}} ném exception, {{fis}} không close.
+
+### Cách sửa
+
+**Ngắn hạn (code fix, rolling deploy):**
+
+~~~java
+public String extractText(MultipartFile file) throws IOException {
+    Path temp = Files.createTempFile("upload_", ".pdf");
+    file.transferTo(temp);
+    try (FileInputStream fis = new FileInputStream(temp.toFile());
+         TikaInputStream tis = TikaInputStream.get(fis)) {  // try-with-resources cho CẢ HAI
+        AutoDetectParser parser = new AutoDetectParser();
+        BodyContentHandler handler = new BodyContentHandler(-1);
+        Metadata metadata = new Metadata();
+        parser.parse(tis, handler, metadata, new ParseContext());
+        return handler.toString();
+    } finally {
+        Files.deleteIfExists(temp);
+    }
+}
+~~~
+
+Hoặc đơn giản hơn, dùng {{Files.newInputStream}} (AutoCloseable) và không cần {{FileInputStream}}:
+~~~java
+try (InputStream is = Files.newInputStream(temp);
+     TikaInputStream tis = TikaInputStream.get(is)) { ... }
+~~~
+
+**Cấu hình container (ulimit):**
+
+~~~yaml
+# deployment.yaml
+spec:
+  securityContext:
+    runAsNonRoot: true
+  containers:
+  - name: document-service
+    securityContext:
+      capabilities:
+        drop: ["ALL"]
+    resources:
+      limits:
+        memory: "2Gi"
+      requests:
+        memory: "1Gi"
+    # Tăng ulimit nofile (cần Kubernetes 1.25+ hoặc CRI hỗ trợ)
+    # Hoặc dùng initContainer/sysctl:
+    # initContainers:
+    # - name: set-ulimit
+    #   image: busybox
+    #   command: ["sh", "-c", "ulimit -n 65535"]
+    #   securityContext:
+    #     privileged: true
+~~~
+
+Hoặc set trong entrypoint script: {{ulimit -n 65535}} trước khi {{exec java ...}}.
+
+**Leak detection & observability:**
+
+- JVM flag: {{-XX:+UnlockDiagnosticVMOptions -XX:+LogFileDescriptorEvents}} — ghi log khi FD mở/đóng, giúp tìm leak.
+- Metric alert: {{process_open_fds / process_max_fds > 0.8}} trong 5 phút.
+- {{lsof}} định kỳ trong runbook:
+~~~bash
+lsof -p <PID> | awk '{print $4}' | sort | uniq -c | sort -nr | head -20
+~~~
+
+### Phòng ngừa
+
+- **Code review:** Mọi {{InputStream}}/{{OutputStream}}/{{Socket}}/{{Channel}} phải có {{try-with-resources}} hoặc {{Closeable}} rõ ràng. Cấm {{new FileInputStream()}} không có {{try-with-resources}}.
+- **Library wrapper:** Tạo {{TikaUtil.extractText(Path)}} tự quản lý stream, team khác chỉ gọi utility.
+- **Container defaults:** Base image Dockerfile set {{ulimit -n 65535}} trong entrypoint, hoặc Kubernetes {{securityContext}} set {{rlimit_nofile}} (k8s 1.25+ {{sysctls}} không hỗ trợ rlimit, cần admission controller hoặc initContainer).
+- **Load test:** upload 200 req/s trong 30 phút, quan sát {{process_open_fds}} không tăng vô hạn.
+- **Runbook:** "Too many open files" -> {{lsof -p <PID> | grep deleted}}, tìm leak source, restart pod có kiểm soát, deploy fix.
+
+> Senior tip: "File đã xóa mà disk không free" là dấu hiệu kinh điển của FD leak (unlink nhưng FD còn mở). {{lsof +L1}} liệt kê file link count = 0 (đã unlink). Luôn nhớ: {{unlink}} ≠ {{close}}. Với library bên thứ ba (Tika, POI, PDFBox), đọc docs kỹ về ai chịu trách nhiệm đóng stream — mặc định thường là **caller**.`,
+  rubric: [
+    'Xác định đúng: TikaInputStream.get(FileInputStream) không tự đóng stream gốc, caller leak FileInputStream; file unlink nhưng FD còn mở (deleted), chiếm rlimit_nofile.',
+    'Dẫn chứng: lsof 3500 FD /tmp/upload_*.pdf (deleted), metric open_fds tăng 80/s khớp 200 req/s x leak rate, ulimit -n 1024 chạm sau 12 phút.',
+    'Giải thích tại sao unlink không giải phóng FD: inode link count = 0 nhưng open file description còn, FD vẫn đếm vào RLIMIT_NOFILE.',
+    'Đề xuất sửa: try-with-resources cho cả FileInputStream và TikaInputStream, tăng ulimit -n 65535, bật -XX:+LogFileDescriptorEvents, alert open_fds/max_fds > 0.8.',
+    'Phòng ngừa: code review bắt try-with-resources, wrapper utility cho Tika, base image set ulimit, load test 30 phút quan sát FD.'
+  ],
+  tags: ['file-descriptor', 'too-many-open-files', 'fd-leak', 'tika', 'ulimit', 'rlimit', 'unlink', 'java-io', 'container-limits']
+},
+{
+  id: 'lab-incident-057',
+  category: 'incident',
+  title: 'conntrack table đầy: Kubernetes Service DNAT flood gây nf_conntrack entries cạn, pod không tạo kết nối mới',
+  level: 'senior',
+  scenario: `**Bối cảnh (giải thích thuật ngữ):**
+- **conntrack (connection tracking)** là subsystem của Linux kernel (Netfilter) theo dõi trạng thái kết nối TCP/UDP/ICMP để NAT, firewall, load balancing hoạt động. Mỗi kết nối (hoặc nửa kết nối) chiếm một entry trong bảng {{nf_conntrack}}.
+- **nf_conntrack_max** là giới hạn tối đa entry (mặc định phụ thuộc RAM: ~65536 trên 1GB RAM, ~262144 trên 4GB). Entry hết hạn sau {{nf_conntrack_tcp_timeout_established}} (mặc định 5 ngày) hoặc {{nf_conntrack_tcp_timeout_time_wait}} (mặc định 120 giây).
+- **Kubernetes Service (ClusterIP)** dùng **iptables DNAT** (hoặc IPVS) để chuyển request từ {{ClusterIP:port}} sang {{PodIP:port}}. Mỗi request từ client tới Service tạo một conntrack entry trên node (cho DNAT reply).
+- **SNAT/Masquerade** khi pod gọi ra ngoài cluster (internet, AWS API) cũng tạo conntrack entry.
+
+Hệ thống **PayVN** (Spring Boot 3.3, 20 pod) chạy trên EKS 1.28, node m5.xlarge (4 vCPU, 16 GiB RAM). Mỗi node chạy ~5 pod. Service **payment-gateway** (ClusterIP) nhận traffic từ **api-gateway** (cùng cluster) ~5.000 req/s. Mỗi request api-gateway -> payment-gateway tạo DNAT entry trên node nơi api-gateway pod chạy. Traffic tăng đột biến ngày 01/12/2026 (Black Friday) lên **25.000 req/s**.`,
+  artifacts: [
+    {
+      name: 'conntrack-metrics.txt',
+      lang: 'text',
+      content: `# Prometheus node_exporter, node ip-10-42-1-11 (chạy api-gateway pod)
+# nf_conntrack_entries = nf_conntrack_entries (current)
+# nf_conntrack_entries_limit = nf_conntrack_entries_limit (max)
+# nf_conntrack_entries / nf_conntrack_entries_limit ratio
+
+time       entries    limit    ratio   tcp_estab  tcp_tw  udp  icmp  insert_failed
+10:00      45,200    262,144   17%     42,000    3,000  200  0     0
+10:30      120,500   262,144   46%    110,000   10,000  500  0     0
+11:00      245,800   262,144   94%    230,000   15,000  800  0     0
+11:05      261,900   262,144   99.9%  245,000   16,500  400  0     1,200/s  # chạm limit
+11:10      262,144   262,144  100%    245,000   16,500  400  0     5,800/s  # FULL
+11:15      262,144   262,144  100%    245,000   16,500  400  0     8,200/s
+# insert_failed tăng khi table đầy: kernel drop packet, không tạo entry mới.
+# tcp_estab: connection đã thiết lập (DNAT cho Service); tcp_tw: TIME_WAIT entry.`,
+    },
+    {
+      name: 'conntrack-dump-sample.txt',
+      lang: 'text',
+      content: `# conntrack -L -n 20  (lúc 11:05, node ip-10-42-1-11)
+# DNAT entry cho payment-gateway Service (ClusterIP 10.100.200.50:80)
+tcp      6 431999 ESTABLISHED src=10.42.1.15 dst=10.100.200.50 sport=51234 dport=80 src=10.42.2.21 dst=10.42.1.15 sport=80 dport=51234 [ASSURED] mark=0 use=1
+tcp      6 431998 ESTABLISHED src=10.42.1.15 dst=10.100.200.50 sport=51235 dport=80 src=10.42.2.22 dst=10.42.1.15 sport=80 dport=51235 [ASSURED] mark=0 use=1
+tcp      6 431997 ESTABLISHED src=10.42.1.15 dst=10.100.200.50 sport=51236 dport=80 src=10.42.2.23 dst=10.42.1.15 sport=80 dport=51236 [ASSURED] mark=0 use=1
+... (hàng nghìn entry tương tự, src=api-gateway pod IP, dst=Service ClusterIP)
+# Entry không hết hạn vì timeout established = 5 ngày (432000 giây).
+# Mỗi request HTTP/1.1 keep-alive tạo 1 entry, không reuse connection pool ở client.`,
+    },
+    {
+      name: 'api-gateway-client-config.java',
+      lang: 'java',
+      content: `// ApiGatewayService.java - gọi payment-gateway Service
+@Service
+class PaymentClient {
+    private final RestTemplate restTemplate;
+    
+    PaymentClient() {
+        // SimpleClientHttpRequestFactory: KHÔNG pooling, KHÔNG keep-alive config
+        this.restTemplate = new RestTemplate(new SimpleClientHttpRequestFactory());
+    }
+    
+    public PaymentResponse charge(PaymentRequest req) {
+        // Mỗi request: tạo socket mới -> DNAT entry mới trên node
+        return restTemplate.postForObject(
+            "http://payment-gateway:8080/v1/charges", req, PaymentResponse.class);
+    }
+}
+
+// application.yml
+spring:
+  cloud:
+    loadbalancer:
+      ribbon:
+        enabled: false
+# Không cấu hình HTTP client pooling, không set connection TTL.
+# Mỗi request = 1 socket mới = 1 conntrack DNAT entry.
+# Keep-alive: client không gửi Connection: keep-alive, server Tomcat keep-alive-timeout = 60s nhưng client đóng ngay.`,
+    },
+    {
+      name: 'kernel-params.txt',
+      lang: 'text',
+      content: `# sysctl -a | grep nf_conntrack  (node m5.xlarge 16GB RAM)
+net.netfilter.nf_conntrack_max = 262144
+net.netfilter.nf_conntrack_tcp_timeout_established = 432000   # 5 ngày!
+net.netfilter.nf_conntrack_tcp_timeout_time_wait = 120
+net.netfilter.nf_conntrack_tcp_timeout_close_wait = 60
+net.netfilter.nf_conntrack_tcp_timeout_fin_wait = 120
+net.netfilter.nf_conntrack_tcp_timeout_syn_recv = 60
+net.netfilter.nf_conntrack_tcp_timeout_syn_sent = 120
+net.netfilter.nf_conntrack_udp_timeout = 30
+net.netfilter.nf_conntrack_udp_timeout_stream = 180
+
+# /proc/sys/net/netfilter/nf_conntrack_count (real-time)
+262144  # FULL
+
+# dmesg -T
+[Mon Dec 1 11:05:12 2026] nf_conntrack: nf_conntrack: table full, dropping packet
+[Mon Dec 1 11:05:13 2026] nf_conntrack: nf_conntrack: table full, dropping packet
+# Kernel log "nf_conntrack: table full, dropping packet" - packet bị drop, connection không tạo được.`,
+    },
+    {
+      name: 'error-symptoms.txt',
+      content: `2026-12-01T11:05:15.104+07:00 ERROR 1 --- [api-gateway] [http-nio-8080-exec-88] v.a.PaymentClient : I/O error on POST request for "http://payment-gateway:8080/v1/charges": Connection timed out; nested exception is java.net.ConnectException: Connection timed out
+# Connection timed out: SYN packet bị drop bởi conntrack full, không tạo entry, không DNAT đến pod payment-gateway.
+
+2026-12-01T11:05:15.110+07:00 WARN  1 --- [api-gateway] [http-nio-8080-exec-89] o.s.c.l.LoadBalancerClient : Load balancer does not have available server for client: payment-gateway
+# Ribbon/LoadBalancer thấy payment-gateway unhealthy (health check cũng timeout do conntrack full).
+
+# Metric payment-gateway: p99 45 ms -> timeout; error rate 0% -> 85% trong 5 phút.
+# api-gateway pod restart không giúp: conntrack entry nằm ở kernel node, không phải pod.`,
+    },
+  ],
+  questions: [
+    'Tại sao conntrack table đầy ở node chạy api-gateway chứ không phải node payment-gateway? Dẫn chứng từ conntrack dump và kernel params.',
+    'Tính toán: 25.000 req/s x 5 ngày timeout = bao nhiêu entry? Tại sao keep-alive không giúp giảm entry?',
+    'Sửa ngay (sysctl, client pooling), cấu hình Kubernetes (IPVS, externalTrafficPolicy), và phòng ngừa lâu dài.',
+  ],
+  hints: [
+    'DNAT entry được tạo trên node nơi **client (api-gateway)** khởi tạo kết nối. api-gateway pod chạy trên node ip-10-42-1-11, gọi payment-gateway ClusterIP -> DNAT entry trên node đó.',
+    'Mỗi request tạo socket mới (không pooling) = 1 DNAT entry. 25.000 req/s x 432.000 giây (5 ngày) = 10.8 tỷ entry cần -> chắc chắn tràn 262.144 limit. Keep-alive không giúp vì client đóng socket ngay sau request ({{SimpleClientHttpRequestFactory}} không pooling).',
+    'Sửa ngay: {{sysctl nf_conntrack_max=1000000}}, {{nf_conntrack_tcp_timeout_established=300}} (5 phút cho HTTP keep-alive). Client: {{HttpClient}} pooling + keep-alive -> reuse socket, giảm entry từ 25.000/s xuống ~200/s. Dài hạn: IPVS mode (hash table thay conntrack), {{externalTrafficPolicy=Local}}, network policy giới hạn rate.',
+  ],
+  answer: `**Tóm tắt:** Kubernetes Service DNAT flood làm **conntrack table đầy** trên node chạy **api-gateway**. api-gateway dùng {{RestTemplate}} + {{SimpleClientHttpRequestFactory}} **không pooling, không keep-alive** — mỗi request tạo socket mới, tạo 1 DNAT entry trên node. Traffic Black Friday 25.000 req/s, {{nf_conntrack_tcp_timeout_established}} mặc định **5 ngày (432.000 giây)** -> entry tích lũy chạm limit 262.144. Kernel drop packet ({{nf_conntrack: table full, dropping packet}}), connection timeout, error rate 85%. Sửa: tăng {{nf_conntrack_max}}, giảm timeout established, client HTTP pooling + keep-alive để reuse socket, dài hạn chuyển IPVS.
+
+### Nguyên nhân gốc
+
+**1. DNAT entry tạo ở node client.** Kubernetes ClusterIP Service dùng iptables DNAT. Khi api-gateway pod (trên node A) gọi {{http://payment-gateway:8080}}, kernel node A tạo DNAT entry: {{src=api-gateway-pod, dst=Service-ClusterIP}} -> {{src=Service-ClusterIP, dst=payment-pod}}. Entry này nằm ở **node A** (nơi client khởi tạo), không phải node chạy payment-gateway.
+
+**2. Client không pooling, không keep-alive.** {{SimpleClientHttpRequestFactory}} tạo {{new Socket()}} mỗi request, không set {{Connection: keep-alive}}, đóng socket ngay sau response. Mỗi request = 1 socket mới = 1 DNAT entry mới. Entry không bị xóa khi socket đóng vì conntrack tracking layer không biết ứng dụng đã xong — nó chỉ thấy TCP connection established và giữ entry cho đến {{tcp_timeout_established}}.
+
+**3. Timeout established quá dài (5 ngày).** Mặc định {{nf_conntrack_tcp_timeout_established = 432000}} giây (5 ngày). Với 25.000 req/s, mỗi giây thêm 25.000 entry, entry không hết hạn trong 5 ngày. Cần 25.000 × 432.000 = **10.8 tỷ entry** để steady state — vượt xa limit 262.144. Thực tế entry tăng tuyến tính: 45k (10:00) -> 262k (11:05) trong 65 phút.
+
+**4. Keep-alive không hoạt động.** Tomcat server bật keep-alive (timeout 60s) nhưng **client không gửi {{Connection: keep-alive}} header**, nên server cũng đóng. HTTP/1.1 mặc định keep-alive nhưng Spring {{RestTemplate}} với {{SimpleClientHttpRequestFactory}} không bật.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- **Metric:** {{nf_conntrack_entries}} 45.200 (10:00) -> 262.144 (11:05), ratio 17% -> 100%. {{insert_failed}} 0 -> 8.200/s khi full.
+- **conntrack dump:** hàng nghìn entry {{src=10.42.1.15 (api-gateway pod) dst=10.100.200.50 (Service ClusterIP) sport=51234...}} — xác nhận DNAT entry cho Service, tạo ở node api-gateway.
+- **Kernel params:** {{nf_conntrack_max=262144}}, {{nf_conntrack_tcp_timeout_established=432000}} (5 ngày).
+- **dmesg:** {{nf_conntrack: table full, dropping packet}} — kernel drop SYN packet, không tạo entry mới.
+- **Error log:** {{ConnectException: Connection timed out}} — SYN bị drop, không bao giờ đến payment-gateway pod.
+- **Client code:** {{new RestTemplate(new SimpleClientHttpRequestFactory())}} — không pooling, không keep-alive.
+
+### Cách sửa
+
+**Ngay trong sự cố (sysctl trên node, không cần restart pod):**
+
+~~~bash
+# 1. Tăng conntrack max (tạm thời, mất khi reboot)
+sysctl -w net.netfilter.nf_conntrack_max=1000000
+
+# 2. Giảm timeout established cho HTTP (5 phút đủ cho keep-alive)
+sysctl -w net.netfilter.nf_conntrack_tcp_timeout_established=300
+sysctl -w net.netfilter.nf_conntrack_tcp_timeout_time_wait=60
+sysctl -w net.netfilter.nf_conntrack_tcp_timeout_close_wait=30
+
+# 3. Áp dụng persistent (DaemonSet hoặc node user-data)
+cat <<EOF > /etc/sysctl.d/99-conntrack.conf
+net.netfilter.nf_conntrack_max = 1000000
+net.netfilter.nf_conntrack_tcp_timeout_established = 300
+net.netfilter.nf_conntrack_tcp_timeout_time_wait = 60
+net.netfilter.nf_conntrack_tcp_timeout_close_wait = 30
+net.netfilter.nf_conntrack_tcp_timeout_fin_wait = 60
+EOF
+sysctl --system
+~~~
+
+**Client HTTP pooling + keep-alive (sửa gốc):**
+
+~~~java
+@Configuration
+class HttpConfig {
+    @Bean
+    HttpClient paymentHttpClient() {
+        return HttpClientBuilder.create()
+                .setMaxConnTotal(500)
+                .setMaxConnPerRoute(100)
+                .setConnectionTimeToLive(30, TimeUnit.SECONDS)
+                .evictIdleConnections(60, TimeUnit.SECONDS)
+                .setDefaultHeaders(List.of(new BasicHeader("Connection", "keep-alive")))
+                .build();
+    }
+
+    @Bean
+    RestTemplate paymentRestTemplate(HttpClient httpClient) {
+        return new RestTemplate(new HttpComponentsClientHttpRequestFactory(httpClient));
+    }
+}
+~~~
+
+Với pooling: 5.000 req/s reuse ~200 connection -> chỉ ~200 DNAT entry đồng thời (thay vì 25.000/s). Connection Time-To-Live 30s khớp với {{tcp_timeout_established=300}}.
+
+**Dài hạn: Kubernetes networking hardening:**
+
+- **IPVS mode ({{kube-proxy --proxy-mode=ipvs}}):** IPVS dùng hash table trong kernel, không phụ thuộc {{nf_conntrack}} cho DNAT. Scale tốt hơn cho Service traffic cao.
+- **{{externalTrafficPolicy=Local}}** cho Service type LoadBalancer: traffic chỉ đi đến pod trên cùng node, giảm DNAT cross-node.
+- **NetworkPolicy rate limit:** giới hạn req/s từ api-gateway namespace tới payment-gateway namespace.
+- **Pod anti-affinity:** tránh api-gateway và payment-gateway cùng node nếu không cần (giảm DNAT local, nhưng IPVS tốt hơn).
+- **CoreDNS conntrack:** CoreDNS query cũng tạo conntrack entry UDP. Tune {{nf_conntrack_udp_timeout=10}}.
+
+### Phòng ngừa và alert
+
+- **Alert:** {{nf_conntrack_entries / nf_conntrack_max > 0.8}} trong 5 phút -> PagerDuty.
+- **Alert:** {{nf_conntrack_entries_limit - nf_conntrack_entries < 10000}} -> warning.
+- **Metric:** {{nf_conntrack_insert_failed_total}} increase > 0 -> P1 (table full, packet drop).
+- **Load test:** mô phỏng 25.000 req/s Service-to-Service trong 30 phút, quan sát conntrack entries.
+- **Runbook:** "conntrack table full" -> {{sysctl -w net.netconntrack_max=...}}, {{tcp_timeout_established=300}}, check client HTTP pooling, scale node nếu cần.
+
+> Senior tip: Kubernetes Service DNAT là "conntrack entry factory" — mỗi request client tạo 1 entry trên node client. Nếu client không pooling, 10.000 req/s = 10.000 entry/s. Với timeout 5 ngày, table chắc chắn tràn. Luôn: (1) Client HTTP pooling + keep-alive (bắt buộc), (2) {{nf_conntrack_tcp_timeout_established=300}} cho HTTP, (3) {{nf_conntrack_max}} đủ lớn (1M+ trên node 16GB+), (4) cân nhắc IPVS cho cluster > 1000 Service. Đừng tin "keep-alive mặc định" — kiểm tra thực tế bằng {{tcpdump}} hoặc {{conntrack -L}}.`,
+  rubric: [
+    'Xác định đúng: DNAT entry tạo ở node client (api-gateway), không phải server. Client không pooling -> 25.000 req/s = 25.000 entry/s. Timeout established 5 ngày -> entry không hết hạn, table 262k full trong 65 phút.',
+    'Dẫn chứng: conntrack dump src=api-gateway pod IP dst=Service ClusterIP, metric entries 45k->262k, insert_failed 8.2k/s, dmesg "table full dropping packet", client code SimpleClientHttpRequestFactory.',
+    'Giải thích tại sao keep-alive không giúp: client không gửi Connection: keep-alive, đóng socket ngay, server cũng đóng. Pooling mới reuse socket, giảm entry từ 25k/s xuống ~200.',
+    'Đề xuất sửa: sysctl nf_conntrack_max=1M, tcp_timeout_established=300, client HttpClient pooling + keep-alive, dài hạn IPVS mode, externalTrafficPolicy=Local, alert entries/max > 0.8.',
+    'Phòng ngừa: load test 25k req/s 30 phút quan sát conntrack, runbook sysctl + check client pooling, network policy rate limit.'
+  ],
+  tags: ['conntrack', 'nf-conntrack', 'kubernetes', 'service-dnat', 'iptables', 'ipvs', 'connection-tracking', 'http-client', 'pooling', 'keep-alive', 'black-friday']
 }
 );

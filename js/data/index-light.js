@@ -4123,6 +4123,10 @@ window.DATA_INDEX = {
     ["lab-incident-051","incident","Trang chi tiết đơn hàng mobile gọi 40 request song song tới user-service","senior"],
     ["lab-incident-052","incident","Agent LLM gọi công cụ tìm kiếm 25 bước mỗi phiên, chi phí LLM tăng 9 lần trong một đêm","senior"],
     ["lab-incident-053","incident","RAG chậm từ 300ms lên 4s sau khi thêm lọc theo factory_id: HNSW không dùng được với WHERE + ORDER BY embedding","senior"],
+    ["lab-incident-054","incident","Hết cổng ephemeral (ephemeral port exhaustion): HTTP client tạo kết nối mới mỗi request, TIME_WAIT ngập port 32768–60999","senior"],
+    ["lab-incident-055","incident","Pod OOMKilled (exit 137) dù heap chỉ 60%: RSS vượt memory limit do Metaspace + Direct Buffer + Thread Stack không bị chặn","senior"],
+    ["lab-incident-056","incident","Too many open files: file descriptor cạn do leak FileInputStream, pod không thể mở socket/log/mở file mới","senior"],
+    ["lab-incident-057","incident","conntrack table đầy: Kubernetes Service DNAT flood gây nf_conntrack entries cạn, pod không tạo kết nối mới","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],
