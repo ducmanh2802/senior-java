@@ -2792,6 +2792,9 @@ Ngắn hạn: hotfix chuyển {{InsufficientStockException}} thành unchecked v�
 ### Ví dụ đời thực
 Hệ thống thanh toán có 12.000 đơn mỗi 3 ngày, trong đó 37 đơn có trạng thái PAID nhưng bảng stock_movement không có dòng trừ hàng. Log cùng lúc ném {{InsufficientStockException}} (lỗi khai báo, extends Exception). Nguyên nhân: method {{checkout()}} gọi {{placeOrder()}} qua {{this}} nên không qua proxy, và {{InsufficientStockException}} là checked nên Spring commit dù có lỗi. Đội ngũ sửa bằng chuyển exception thành unchecked, đặt {{@Transactional}} ở method public được gọi từ controller, viết test tích hợp nhánh lỗi và thêm job đối soát hàng ngày: đơn PAID phải có stock_movement, lệch thì cảnh báo. Sau khi sửa, số đơn PAID thiếu stock giảm từ 37 xuống 0.
 
+### Trả lời mẫu khi phỏng vấn
+"Lỗi này nhận biết nhanh: checkout gọi placeOrder qua this nên bỏ qua proxy, Spring không mở transaction; đồng thời InsufficientStockException là checked nên ngay cả khi có transaction Spring vẫn commit thay vì rollback. Tôi sửa bằng đưa @Transactional lên phương thức public được controller gọi, chuyển exception thành unchecked (hoặc thêm rollbackFor), rồi viết test tích hợp ném lỗi giữa chừng và assert DB đã rollback, cùng job đối soát đơn PAID phải có stock_movement."
+
 > Senior tip: khi review code, cứ thấy {{@Transactional}} là hỏi hai câu: "ai gọi method này, có qua proxy không?" và "exception nào làm nó rollback?". Ở một dự án thanh toán, chỉ riêng việc thêm test "ném lỗi giữa chừng rồi assert DB" vào mỗi use case ghi dữ liệu đã bắt được 4 lỗi rollback trước khi lên production.`,
   follow: [
     'Nếu method bên trong dùng {{REQUIRES_NEW}} còn method ngoài ném lỗi, dữ liệu nào được giữ lại?',
@@ -2893,6 +2896,9 @@ Với audit log, tôi khuyên **truyền actor tường minh**: dữ liệu ki�
 ### Ví dụ đời thực
 Hệ thống duyệt khoản vay: khi nhân viên nhấn duyệt, service gọi {{@Async}} để ghi audit log không chặn giao diện. Sau kiểm toán, thấy hàng chục bản ghi audit có actor là {{anonymousUser}} hoặc NULL, không liên kết được request nào. Điều tra: log tên thread và authentication thấy thread HTTP là {{http-nio-8080-exec-7}} mang user "hoang", còn thread async là {{task-2}} có authentication null và log không có traceId. Nguyên nhân gốc: {{SecurityContext}} và MDC được lưu trong ThreadLocal, gắn với một thread; pool async chạy trên thread khác nên không thấy user và mã theo dõi của request gốc. Sửa: viết TaskDecorator chụp context ở thread gọi, khôi phục ở thread worker, luôn clear trong {{finally}}; thêm tham số actorId tường minh vào method ghi audit. Kết quả: actor audit đúng 100%, log async có traceId để nối với request trên Kibana.
 
+### Trả lời mẫu khi phỏng vấn
+"SecurityContext và MDC đều nằm trong ThreadLocal, còn @Async chạy trên thread khác của pool nên mất user và traceId. Tôi xác minh bằng cách log tên thread và authentication ở hai phía. Cách sửa là một TaskDecorator chụp context ở thread gọi, khôi phục ở thread worker và luôn clear trong finally, vì pool tái sử dụng thread. Tôi tránh MODE_INHERITABLETHREADLOCAL vì nó chỉ copy lúc tạo thread nên rò context giữa các request. Riêng audit log, tôi truyền actorId tường minh vào tham số để không phụ thuộc ThreadLocal."
+
 > Senior tip: hãy coi "context rò sang request khác" là **sự cố bảo mật**, không chỉ là bug log. Ở một hệ thống tôi từng làm, audit ghi nhầm người duyệt khoản vay vì InheritableThreadLocal + thread pool; sau đó team cấm cấu hình này bằng rule review và thêm test hai user liên tiếp cho mọi luồng async.`,
   follow: [
     'Virtual thread trong Java 21 có giải quyết được việc mất context không?',
@@ -2986,6 +2992,9 @@ public class OrderQueryService {
 
 ### Ví dụ đời thực
 API danh sách đơn hàng {{GET /orders?size=50}}: ở dev chạy 40ms vì chỉ 3 đơn, nhưng production p95 900ms và HikariCP báo hết connection lúc cao điểm. Điều tra: bật Hibernate statistics, gọi API một lần, thấy 101 query (1 lấy đơn + 50 lấy khách hàng + 50 lấy danh mục), stack trace của câu SQL nằm trong Jackson khi serialize response. Nguyên nhân gốc: OSIV giữ EntityManager mở hết request, khi Jackson chạm quan hệ lazy ngoài transaction thì Hibernate bắn thêm query mỗi lần. Sửa: tắt {{spring.jpa.open-in-view=false}}, dùng {{@EntityGraph}} load kèm khách hàng, {{@BatchSize}} cho danh mục, map sang DTO trong transaction read-only. Kết quả: p95 xuống 85ms, pending connection về 0, số query mỗi request giảm từ 101 xuống 3.
+
+### Trả lời mẫu khi phỏng vấn
+"Cảnh báo open-in-view là manh mối chính. OSIV giữ EntityManager mở suốt request nên khi Jackson serialize entity, mỗi quan hệ lazy bắn thêm query, thành N+1 ẩn ngoài service. Tôi bật Hibernate statistics để đếm query: 101 query cho 50 đơn. Cách sửa: tắt open-in-view, tải dữ liệu cần trong service read-only bằng EntityGraph cho quan hệ ToOne, batch fetch cho collection, map sang DTO trước khi rời transaction. Cuối cùng thêm test đếm số query với dữ liệu đủ lớn để chặn tái phát."
 
 > Senior tip: ở dự án mới, tôi đặt {{spring.jpa.open-in-view=false}} ngay từ commit đầu tiên. Ở dự án cũ, tắt OSIV là thay đổi lớn: tôi bật nó theo từng nhóm endpoint sau khi đã có test đếm query, và thường thấy p95 các API danh sách giảm 3 đến 10 lần, connection pool bớt căng rõ rệt lúc cao điểm.`,
   follow: [
@@ -3097,6 +3106,9 @@ public class InvoiceService {
 ### Ví dụ đời thực
 Chức năng tải PDF hoá đơn: khoảng 1 hoá đơn mỗi 20.000 lại in tên và số tiền của khách khác, chỉ xảy ra khi hơn 50 request đồng thời, máy dev không bao giờ tái hiện. Điều tra: kiểm tra code thấy {{InvoiceService}} là bean singleton có field {{currentInvoice}} và {{SimpleDateFormat}} có thể thay đổi. Viết test 32 thread gọi song song 2.000 lần, thấy khoảng 0,3% kết quả sai người. Nguyên nhân gốc: tất cả request dùng chung một đối tượng service, field nằm trên heap bị ghi đè xen kẽ giữa các thread; {{SimpleDateFormat}} giữ một Calendar chung bên trong nên cũng bị race. Sửa: đưa state vào biến cục bộ, thay {{SimpleDateFormat}} bằng {{DateTimeFormatter}} bất biến. Kết quả: test đồng thời 0 sai, không còn khiếu nại hoá đơn sai người.
 
+### Trả lời mẫu khi phỏng vấn
+"Lỗi chỉ xuất hiện khi đông người là dấu hiệu race condition. Bean Spring mặc định là singleton, nên field currentInvoice và SimpleDateFormat được mọi request dùng chung. Tôi tái hiện bằng test 32 thread gọi song song và kiểm tra chủ hoá đơn. Cách sửa là đưa state vào biến cục bộ, thay SimpleDateFormat bằng DateTimeFormatter bất biến. Vì đây là lộ dữ liệu khách hàng, tôi còn phối hợp bảo mật để đánh giá phạm vi, và thêm rule tĩnh chặn field mutable trong singleton."
+
 > Senior tip: quy tắc đơn giản nhất cho team: **service bean chỉ có field {{final}} trỏ tới dependency hoặc object bất biến**. Constructor injection với field final làm vi phạm lộ ra ngay khi review. Lỗi này hiếm khi gây crash, nó gây **sai dữ liệu âm thầm**, nên luôn đáng một test đồng thời.`,
   follow: [
     'Inject bean prototype vào singleton thì chuyện gì xảy ra, và sửa bằng {{ObjectProvider}} thế nào?',
@@ -3177,6 +3189,9 @@ Spring Boot tự bật các health group {{liveness}} và {{readiness}} khi phá
 
 ### Ví dụ đời thực
 Pod order-service khởi động mất 92 giây vì warm-up cache lớn, nhưng liveness probe bắt đầu sau 30 giây, thất bại 3 lần mỗi 10 giây nên kubelet kill container ở khoảng 60 giây, trước khi ứng dụng sẵn sàng. Kết quả: CrashLoopBackOff, RESTARTS tăng đều, không có OOMKilled. Điều tra: {{kubectl describe pod}} hiển thị sự kiện "Liveness probe failed", xem log lần chạy trước bằng {{kubectl logs --previous}}. Nguyên nhân gốc: liveness kiểm tra quá sớm trong giai đoạn khởi động, và GC pause dài làm probe timeout liên tiếp. Sửa: thêm {{startupProbe}} cho tối đa 150 giây khởi động, liveness nhẹ chỉ kiểm tra process còn sống với {{timeoutSeconds: 3}} và {{failureThreshold: 6}}, readiness riêng cho traffic. Kết quả: pod không còn restart, ứng dụng nhận traffic sau khi sẵn sàng thật.
+
+### Trả lời mẫu khi phỏng vấn
+"CrashLoopBackOff mà không OOMKilled, tôi xem ngay Events của pod: thấy Liveness probe failed và container bị restart khoảng 60 giây sau khi start, trong khi app cần 92 giây. Lần restart lúc chạy thì trùng Full GC 14 giây trong GC log. Tôi thêm startupProbe cho giai đoạn khởi động, cho liveness trỏ vào health group liveness nhẹ, không kiểm tra DB, với timeout và threshold chịu được pause, còn readiness lo chuyện nhận traffic. Song song tôi xử lý gốc: rút ngắn startup và tìm vì sao heap đầy gây Full GC."
 
 > Senior tip: nguyên tắc của tôi là **liveness chỉ fail khi restart thực sự chữa được bệnh** (deadlock, process treo). Mọi phụ thuộc bên ngoài để ở readiness hoặc circuit breaker. Một sự cố tôi từng gặp: Postgres failover 40 giây, liveness có check DB, cả 30 pod restart cùng lúc và mất thêm 5 phút khởi động lại, lâu gấp mấy lần chính sự cố DB.`,
   follow: [
@@ -3273,6 +3288,9 @@ Khi bắt đầu tắt, Spring Boot cũng chuyển readiness sang trạng thái 
 ### Ví dụ đời thực
 Rolling deploy service thanh toán (10 pod): mỗi lần deploy, client nhận 200–400 lỗi 502/503 và "connection reset" trong 1–2 phút. Điều tra: access log ingress cho thấy 502 tới IP của pod cũ sau khi pod đã nhận SIGTERM; log pod cũ tắt trong dưới 1 giây sau SIGTERM, không chờ request đang chạy. Nguyên nhân gốc: Kubernetes gửi SIGTERM và gỡ endpoint song song, ingress cần vài giây cập nhật nên vẫn đổ traffic vào JVM đang tắt. Sửa: preStop sleep 10 giây chờ endpoint bị gỡ, {{server.shutdown: graceful}} chờ request chạy xong, {{terminationGracePeriodSeconds: 60}}, {{maxUnavailable: 0}}. Kết quả: 0 lỗi 5xx trong cửa sổ deploy, team tự tin deploy giữa giờ hành chính.
 
+### Trả lời mẫu khi phỏng vấn
+"Nguyên nhân là race: khi xoá pod, Kubernetes gửi SIGTERM và gỡ endpoint song song, ingress cần vài giây mới cập nhật nên vẫn đổ traffic vào JVM đang tắt. Tôi xác minh bằng cách so log SIGTERM với lúc IP rời EndpointSlice và access log 502 của ingress. Tôi sửa bằng preStop sleep 10 giây, server.shutdown graceful với timeout 40 giây, grace period 60 giây, maxUnavailable 0, và readiness chỉ UP sau warm-up. Cuối cùng chạy load test trong lúc rollout restart để chứng minh 0 lỗi."
+
 > Senior tip: con số grace period phải tính từ **request dài nhất bạn chấp nhận hoàn tất**, không chọn đại. Với dịch vụ gọi ngân hàng p99.9 là 15 giây, tôi đặt shutdown timeout 40 giây và grace 60 giây; sau thay đổi, lỗi trong mỗi lần deploy giảm từ vài trăm xuống 0, và team dám deploy giữa giờ hành chính.`,
   follow: [
     'Vì sao readiness probe đã có mà vẫn cần preStop?',
@@ -3364,6 +3382,9 @@ Kèm theo:
 ### Ví dụ đời thực
 HPA service catalog dao động 4 → 12 → 4 cứ 6–7 phút khi traffic phẳng. Điều tra: {{kubectl describe hpa}} sự kiện "cpu resource utilization above target" rồi "All metrics below target"; pod mới dùng 1.5–2 core trong 30–60 giây đầu (class loading, JIT, warm-up), tức 300–400% so với request 500m. Nguyên nhân gốc: CPU khởi động của pod mới kéo trung bình lên, HPA scale up; vài phút sau CPU về thấp, hết cửa sổ ổn định 5 phút thì scale down, lặp lại. Sửa: {{behavior}} stabilization 60 giây khi tăng, 600 giây khi giảm, giới hạn +50% mỗi phút; đặt CPU request theo p95 thực tế; readiness chỉ UP sau warm-up. Kết quả: replica ổn định ở 6–8, không còn dao động, latency không còn tăng do pod chưa warm.
 
+### Trả lời mẫu khi phỏng vấn
+"HPA tính utilization theo CPU request. Pod JVM mới đốt nhiều CPU lúc warm-up nên kéo trung bình lên, HPA scale up, sau đó CPU tụt và sau 5 phút stabilization lại scale down, thành vòng lặp. Tôi xác minh bằng events của HPA và CPU theo tuổi pod. Tôi sửa bằng behavior: stabilization 60 giây khi tăng, 10 phút khi giảm, giới hạn +50% mỗi phút; đặt request theo p95 thực tế; readiness chỉ UP sau warm-up; và nếu service chủ yếu chờ I/O thì scale theo RPS thay vì CPU."
+
 > Senior tip: hãy nhớ mỗi replica mới còn **nhân thêm connection tới DB**. Tôi từng thấy HPA nhảy từ 8 lên 40 pod trong một đỉnh giả, mỗi pod Hikari 20 connection, tổng 800 connection vượt {{max_connections}} của Postgres và chính autoscale gây sự cố. Luôn tính {{maxReplicas × pool size}} so với giới hạn DB.`,
   follow: [
     'Khi nào nên scale theo Kafka lag thay vì CPU?',
@@ -3436,6 +3457,9 @@ Với service nhạy latency, phương án phổ biến: request = mức dùng p
 
 ### Ví dụ đời thực
 Tình huống: service pricing chạy trên node 8 core, pod limit 1 core, request 500m, Tomcat với nhiều thread xử lý đồng thời. Triệu chứng: p99 latency tăng từ 80ms lên 600ms khi traffic nhẹ nhàng tăng, trong khi trung bình CPU theo phút chỉ 35%. Điều tra: lệnh {{kubectl top pod pricing-abc}} thấy CPU thấp; vào container chạy {{cat /sys/fs/cgroup/cpu.stat}} (cgroup v2), {{nr_throttled}} tăng nhanh so với {{nr_periods}}, tỉ lệ khoảng 45%; log GC cho thấy pause "Pause Young" 120–250ms. Nguyên nhân gốc: CFS quota 100ms mỗi chu kỳ 100ms, 4 thread chạy song song trên 4 core tiêu hết 100ms sau 25ms, tất cả thread bị đóng băng 75ms; JVM thấy chỉ 1 CPU nên chọn Serial GC, pause GC dài thêm. Cách xử lý: bỏ CPU limit, giữ request theo mức sử dụng thực (khoảng 1 core), chỉ định {{-XX:+UseG1GC}} và {{-XX:ActiveProcessorCount=2}}. Kết quả: tỉ lệ chu kỳ bị throttle gần 0, p99 giảm từ 600ms xuống khoảng 90–100ms mà không đổi code ứng dụng.
+
+### Trả lời mẫu khi phỏng vấn
+"CPU trung bình thấp mà latency cao khiến tôi nghi CPU throttling của CFS: limit 1 core là 100ms CPU mỗi 100ms, app nhiều thread tiêu hết quota sớm rồi bị dừng phần còn lại của chu kỳ. Tôi kiểm tra cpu.stat trong cgroup hoặc metric throttled periods: 45% chu kỳ bị throttle. JVM còn thấy chỉ 1 CPU nên chọn Serial GC, pause dài thêm. Tôi sửa bằng đặt request theo p95, bỏ hoặc nâng limit, chỉ định G1 và ActiveProcessorCount phù hợp, rồi thêm alert tỉ lệ throttle."
 
 > Senior tip: trước khi để team đi tối ưu code vì p99, tôi luôn xem 3 biểu đồ: **throttled ratio, GC pause, connection pool wait**. Ở một dự án, chỉ bỏ CPU limit cho 6 service nhạy latency (giữ request) đã làm p99 giảm từ 600ms xuống khoảng 90ms mà không đổi dòng code nào.`,
   follow: [
@@ -3524,6 +3548,9 @@ spring:
 
 ### Ví dụ đời thực
 Tình huống: nhóm consumer {{invoice-sync}} (6 instance, topic 12 partition) xử lý hóa đơn, mỗi message gọi API bên ngoài 0,5–1 giây. Triệu chứng: vài phút lại rebalance một lần, lag nhảy từ 0 lên 2 triệu, log đầy {{CommitFailedException}}. Điều tra: chạy {{kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group invoice-sync}}, cột CONSUMER-ID thay liên tục, LAG tăng theo bậc thang; log consumer có dòng "consumer poll timeout has expired". Nguyên nhân gốc: mỗi {{poll()}} lấy tối đa 500 bản ghi, xử lý 500 × 1 giây = 500 giây, vượt mặc định {{max.poll.interval.ms}} là 300 giây, client tự rời nhóm, coordinator rebalance, offset của lô không commit được và lô bị giao lại từ đầu, tạo vòng lặp. Cách xử lý: giảm {{max.poll.records}} xuống 50 (xử lý 50 giây, xa dưới 300 giây), đặt timeout API ngoài (connect 2 giây, đọc 5 giây) kèm circuit breaker, tăng concurrency listener lên số partition (12), gắn idempotency key là invoiceId cho gọi API, dùng CooperativeStickyAssignor và static membership. Kết quả: số rebalance từ 15–20 lần/giờ xuống gần 0, lag về 0, API bên ngoài không bị gọi trùng nữa.
+
+### Trả lời mẫu khi phỏng vấn
+"Log poll timeout cùng CommitFailedException chỉ thẳng vào max.poll.interval.ms. Mỗi poll lấy 500 record, mỗi record 1 giây là 500 giây, vượt mặc định 5 phút, consumer bị loại khỏi group, lô không commit được và bị xử lý lại, thành vòng lặp. Tôi đo thời gian mỗi lô để xác nhận. Tôi giảm max.poll.records xuống 50, đặt timeout cho API ngoài, tăng concurrency tới số partition, làm idempotent theo invoiceId, và dùng cooperative sticky cùng static membership để rebalance khi deploy nhẹ hơn."
 
 > Senior tip: quy tắc ngón tay cái của tôi là **thời gian xử lý một lô ở p99 ≤ 1/3 max.poll.interval.ms**. Thêm metric "thời gian xử lý lô" và "số rebalance mỗi giờ" vào dashboard consumer ngay từ đầu; khi số rebalance > 0 ngoài giờ deploy, đó là cảnh báo sớm trước khi lag bùng nổ.`,
   follow: [
@@ -3615,6 +3642,9 @@ DefaultErrorHandler errorHandler(KafkaTemplate<Object, Object> template) {
 ### Ví dụ đời thực
 Tình huống: topic {{orders}}, partition 3 đứng yên ở offset 18.234 trong 2 giờ, lag nhảy lên 400 nghìn, các partition khác bình thường. Log consumer lặp lại cùng lỗi parse JSON mỗi giây. Điều tra: chạy {{kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group order-svc}} thấy chỉ partition 3 CURRENT-OFFSET không nhích; đọc đúng message bằng {{kafka-console-consumer.sh --bootstrap-server kafka:9092 --topic orders --partition 3 --offset 18234 --max-messages 1}} thấy payload bị cắt, trường {{amount}} gửi dưới dạng chuỗi "1,000" thay vì số. Nguyên nhân gốc: lỗi deserialize xảy ra trong {{poll()}} trước khi đến listener, nên listener bắt không được; offset không commit, lần poll sau lại đọc 18234, Kafka không cho nhảy cóc trong partition nên 18235… bị kẹt theo. Cách xử lý: bọc deserializer bằng {{ErrorHandlingDeserializer}}, {{DefaultErrorHandler}} retry tối đa 3 lần cách nhau 1 giây rồi đẩy sang {{orders.DLT}} bằng {{DeadLetterPublishingRecoverer}}, đánh dấu lỗi dữ liệu ({{ConstraintViolationException}}) là không retry; topic DLT phải có số partition bằng topic gốc. Nếu khẩn cấp: dừng group, lưu nội dung message hỏng, rồi dùng {{kafka-consumer-groups.sh --reset-offsets --to-offset 18235 --topic orders:3 --group order-svc --execute}} để bỏ qua chính xác một message. Kết quả: partition 3 chuyển động trở lại, lag giảm dần, message hỏng cô lập ở DLT để xem và replay sau khi sửa.
 
+### Trả lời mẫu khi phỏng vấn
+"Chỉ một partition đứng yên ở một offset là dấu hiệu poison message. Tôi dùng kafka-consumer-groups describe để thấy partition 3 kẹt ở 18234, đọc đúng message đó bằng console consumer và thấy JSON sai. Vì lỗi nổ ngay trong poll nên consumer đọc lại mãi. Tôi bọc deserializer bằng ErrorHandlingDeserializer, cấu hình DefaultErrorHandler retry 3 lần rồi đẩy sang DLT, đánh dấu lỗi dữ liệu là không retry. Sau đó thêm alert lag theo partition, alert DLT và quy trình replay."
+
 > Senior tip: hãy phân biệt **lỗi tạm thời** và **lỗi dữ liệu** ngay trong thiết kế: lỗi tạm thời thì retry với backoff (kể cả retry topic), lỗi dữ liệu thì vào DLT ngay. Một DLT không ai xem chỉ là thùng rác có chi phí lưu trữ; gán owner và SLA xử lý (ví dụ trong 1 ngày làm việc) cho từng DLT.`,
   follow: [
     'Retry topic (non-blocking retry) khác retry tại chỗ của DefaultErrorHandler thế nào, và ảnh hưởng thứ tự ra sao?',
@@ -3687,6 +3717,9 @@ public void onBatch(List<PaymentEvent> events) {
 
 ### Ví dụ đời thực
 Tình huống: topic {{payment-events}} lag tăng đều mỗi giờ cao điểm (từ 0 lên 700 nghìn), tối về 0, tuần sau đỉnh cao hơn; không lỗi, không rebalance. Team đề xuất thêm pod consumer. Điều tra: producer giờ cao điểm 800 msg/s; topic 12 partition, group có 12 consumer thread (concurrency 4 × 3 pod); thời gian xử lý trung bình mỗi message 20ms (đọc 1 bản ghi, ghi 2 bản ghi, mỗi câu một vòng đi về DB). Năng lực group: 12 × (1000/20) = 600 msg/s, thiếu 200 msg/s đúng bằng tốc độ lag tăng. Chạy {{kafka-consumer-groups.sh --describe}} thấy lag phân bố trên mọi partition (không dồn 1–2 partition nên không phải key nóng); latency DB trong giờ cao điểm 85% CPU. Nguyên nhân gốc: vào lớn hơn ra, thêm pod khi consumer đã bằng số partition không tăng throughput. Cách xử lý theo thứ tự rẻ: gom 3 câu SQL thành 1 batch (20ms xuống khoảng 8ms, khoảng 1.500 msg/s), dùng batch listener 100 record, sau cùng mới tăng partition 12 lên 24 (lưu ý đổi mapping key). Kết quả: năng lực xử lý gấp hai đỉnh hiện tại, lag trong giờ cao điểm về 0 trong vài phút, đặt alert theo thời gian chờ (message cũ nhất > 5 phút) thay vì số lượng cố định.
+
+### Trả lời mẫu khi phỏng vấn
+"Lag tăng đều không lỗi là bài toán năng lực: vào 800 msg/s, trong khi 12 consumer mỗi message 20ms chỉ xử lý được 600 msg/s, thiếu 200 msg/s đúng bằng tốc độ lag tăng. Thêm pod vô ích vì consumer đã bằng số partition. Tôi kiểm tra skew theo partition và tải DB, rồi tối ưu theo thứ tự rẻ nhất: gom round-trip DB, batch listener, song song theo key, cuối cùng mới tăng partition vì nó đổi mapping key và không giảm lại được. Tôi đặt alert theo thời gian chờ và mục tiêu trần xử lý gấp đôi đỉnh."
 
 > Senior tip: khi lead review một đề xuất "scale consumer", tôi yêu cầu một phép tính trên giấy: **đỉnh vào, thời gian xử lý mỗi message, số partition, giới hạn DB**. Thường chỉ riêng việc gom round-trip DB đã cho gấp 2–3 lần throughput, rẻ hơn nhiều so với thêm hạ tầng và không đụng tới thứ tự message.`,
   follow: [
@@ -3761,6 +3794,9 @@ Mỗi pha: 2-3 service ít rủi ro đi trước làm "playbook", rồi nhân r�
 
 ### Ví dụ đời thực
 Tình huống: công ty có 40 service chạy Java 8 và Java 11, lên Java 21 trong 2 quý để kịp hạn hỗ trợ và chuẩn bị Spring Boot 3. Điều tra: chạy {{jdeps --jdk-internals --multi-release 21 -cp 'libs/*' app.jar}} liệt kê dùng {{sun.misc}}, {{sun.security}}; chạy {{jdeprscan --release 21 app.jar}} liệt kê API bị gỡ; kiểm tra flag JVM trong Dockerfile/Helm. Nguyên nhân hay gặp: JAXB bị gỡ từ Java 11 gây {{NoClassDefFoundError: javax/xml/bind/...}}; strong encapsulation từ Java 16 chặn reflection nội bộ JDK gây {{InaccessibleObjectException}}; thư viện bytecode cũ (Lombok, Mockito, ByteBuddy, ASM, JaCoCo) lỗi biên dịch; flag GC cũ như {{-XX:+PrintGCDateStamps}} khiến JVM không khởi động; charset UTF-8 mặc định từ Java 18 làm sai dấu đọc/ghi file trên Windows. Cách xử lý: hai bước — chạy JAR cũ trên JDK 21 trước, rồi mới biên dịch với {{--release 21}}; thêm Jakarta XML Binding, nâng thư viện bytecode, đổi flag JVM sang {{-Xlog:gc*}}, chỉ định charset tường minh khi đọc/ghi file. Chọn 2–3 service ít rủi ro làm bản thước, canary 5% rồi 100%, so sánh p99, GC pause, RSS trước/sau, rollback nếu lỗi tăng > X% trong 30 phút. Kết quả: nâng cấp 40 service trong 2 quý không có sự cố production; hơn nửa lỗi từ agent APM và flag JVM trong Helm, không phải code Java.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tách nâng cấp làm hai bước: trước tiên chạy JAR cũ trên JDK 21 để kiểm tra runtime, sau đó mới biên dịch với release 21 và dùng tính năng mới. Tôi kiểm kê bằng jdeps và jdeprscan, rà flag JVM, agent và thư viện dùng bytecode như Lombok, Mockito, JaCoCo. Các điểm hay vỡ là JAXB bị gỡ, strong encapsulation gây InaccessibleObjectException, flag GC cũ và charset mặc định UTF-8. Tôi cho vài service ít rủi ro đi trước làm playbook, canary từng service, so sánh p99, GC và memory, có tiêu chí rollback rõ, và không gộp chung với nâng Spring Boot 3."
 
 > Senior tip: phần tốn thời gian nhất thường **không phải code ứng dụng** mà là chuỗi công cụ: agent APM, plugin build, image base, script vận hành dùng flag JVM cũ. Hãy kiểm kê những thứ này đầu tiên. Ở một đợt nâng cấp 30 service, hơn nửa số lỗi đến từ agent và flag JVM trong Helm chart, không phải từ code Java.`,
   follow: [
@@ -3845,6 +3881,9 @@ SecurityFilterChain api(HttpSecurity http) throws Exception {
 
 ### Ví dụ đời thực
 Tình huống: monolith Spring Boot 2.7 (Hibernate 5, Spring Security 5, Sleuth) nâng lên Spring Boot 3. Build đầu hơn 800 lỗi biên dịch; sau khi sửa, staging bị 404 lạ, ID trùng, mất trace. Điều tra: chạy recipe OpenRewrite nâng Boot 3 đổi namespace và API phổ biến; thêm tạm {{spring-boot-properties-migrator}} để tìm property đổi tên. Nguyên nhân: Spring MVC 6 tắt khớp dấu gạch chéo cuối URL nên {{GET /orders/}} trả 404; Hibernate 6 đổi đặt tên sequence (mỗi entity sequence riêng thay cho {{hibernate_sequence}} dùng chung) dẫn trùng khoá chính hoặc thiếu sequence; Sleuth không hỗ trợ Boot 3 nên traceId mất; springfox cũ không tương thích, thay bằng springdoc-openapi bản 2.x. Cách xử lý: lên 2.7.x mới nhất sửa hết deprecation trước, lên Java 17/21, chạy OpenRewrite, dùng properties migrator tạm rồi gỡ, không find-replace mù toàn bộ {{javax.}} (gói JDK như {{javax.sql.DataSource}}, {{javax.crypto}}, {{javax.net.ssl}} giữ nguyên), Spring Security 6 chuyển sang bean {{SecurityFilterChain}} thay {{WebSecurityConfigurerAdapter}}, khai báo sequence tường minh và kiểm tra {{allocationSize}} khớp INCREMENT trong DB, thay Sleuth bằng Micrometer Tracing. Xác minh: replay request production vào hai bản so sánh status và body, bật {{spring.jpa.hibernate.ddl-auto=validate}} trên staging, so sánh số câu SQL mỗi request. Kết quả: staging không còn 404 do dấu "/" cuối, ID không trùng, trace nối giữa service, canary 5% với tiêu chí rollback rõ.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia vấn đề làm hai nhóm. Nhóm biên dịch: đổi javax sang jakarta, Spring Security 6 bỏ WebSecurityConfigurerAdapter, tôi dùng OpenRewrite và properties migrator sau khi đã lên 2.7 mới nhất, cẩn thận không đổi các gói javax của JDK. Nhóm hành vi mới nguy hiểm: Spring 6 tắt trailing slash match gây 404, Hibernate 6 đổi cách đặt tên sequence nên ID trùng hoặc lỗi, Sleuth phải thay bằng Micrometer Tracing. Tôi xác minh bằng replay request so sánh hai bản, ddl-auto validate và so số câu SQL, rồi canary với tiêu chí rollback rõ."
 
 > Senior tip: hãy lập **checklist thay đổi hành vi** từ migration guide chính thức trước khi viết dòng code nào, và gán mỗi mục một cách kiểm chứng tự động. Ở một dự án, chỉ riêng việc replay 50 nghìn request thật vào staging đã bắt được 3 endpoint 404 do dấu "/" cuối URL từ app mobile cũ, những lỗi mà unit test không bao giờ thấy.`,
   follow: [
@@ -4319,6 +4358,9 @@ Chia ca: không ai làm 30 giờ liên tục; người mệt deploy nhầm còn 
 ### Ví dụ đời thực
 Tháng 12/2021, CVE-2021-44228 (Log4Shell) công bố, CVSS 10, mã khai thác công khai. Công ty có 38 service Java, không ai chắc dùng log4j-core hay không. Điều phối viên chia làm hai nhóm: nhóm A chạy {{mvn dependency:tree -Dincludes=org.apache.logging.log4j}} trên 38 repo và {{trivy image}} trên registry, nhóm B theo dõi WAF log. Kết quả: 6 service dùng log4j-core qua spring-boot-starter-log4j2, 2 service shade log4j vào jar riêng, 4 service chỉ có log4j-to-slf4j (không lỗi). WAF chặn mẫu jndi:ldap:// từ sáng hôm sau. Xử lý: gỡ {{JndiLookup.class}} khỏi jar, ghi đè {{log4j2.version=2.17.1}} trong BOM, rebuild, xác minh bằng {{unzip -l app.jar | grep log4j-core}}. 48 giờ sau 8 service đã vá. Áp SBOM vào mọi build và quét dependency trong CI; CVE sau kiểm kê trong 30 phút thay vì 4 tiếng.
 
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia bốn pha có người phụ trách. Đầu tiên kiểm kê trong vài giờ bằng dependency tree và quét image đang chạy thật, vì phụ thuộc bắc cầu là chỗ hay sót, ghi vào một bảng chung. Song song, giảm thiểu tạm cho service lộ Internet bằng WAF rule, cấu hình hoặc gỡ class lỗi và chặn egress. Rồi vá theo thứ tự rủi ro, ghi đè phiên bản trong BOM của Spring Boot và xác minh trong artifact. Cuối cùng tra log xem đã bị khai thác chưa, kể cả trước ngày công bố. Sau sự cố, tôi đưa SBOM và quét dependency vào CI để lần sau kiểm kê mất vài phút thay vì vài giờ."
+
 > Senior tip: thời gian trả lời câu "chúng ta có bị ảnh hưởng không?" là thước đo độ trưởng thành. Khi mỗi build sinh **SBOM** (ví dụ CycloneDX) và lưu cùng image, kiểm kê chỉ còn là một truy vấn. Tôi cũng đặt SLA vá theo mức độ (ví dụ critical lộ Internet: 48 giờ) và có sẵn pipeline "rebuild tất cả service" để nâng một thư viện cho 35 service trong một buổi chiều.`,
   follow: [
     'SBOM là gì và nó giúp gì khi có CVE mới?',
@@ -4384,6 +4426,9 @@ Triệu chứng: hoá đơn AWS tháng 4 là 36.000 USD (tháng trước 12.000 
 Nguyên nhân gốc: (1) tải ảnh S3 đi qua NAT Gateway (~200 TB x 0,045 USD/GB) vì subnet private chưa có S3 Gateway VPC Endpoint; (2) log DEBUG sinh khoảng 15 TB ingestion; (3) consumer đọc chéo AZ tăng transfer nội vùng.
 Cách xử lý: tạo S3 Gateway VPC Endpoint và cập nhật route table; hạ log về INFO, bật sampling request thành công, đặt retention 14 ngày; cấu hình ứng dụng ưu tiên endpoint cùng AZ (AZ affinity) để giảm cross-AZ transfer; dọn EBS unattached và snapshot cũ.
 Kết quả đo được: sau 10 ngày, NatGateway-Bytes giảm hơn 95%, CloudWatch ingestion giảm ~80%, hoá đơn ước tính cuối tháng giảm còn ~14.500 USD. Bật AWS Budgets và Cost Anomaly Detection để cảnh báo trong 24 giờ nếu usage type tăng bất thường.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không đoán mà dùng Cost Explorer theo ngày, nhóm theo service rồi theo usage type để thấy chính xác hạng mục nào tăng và tăng từ ngày nào, rồi đối chiếu với lịch deploy. Khi chi phí tăng mà traffic không tăng, thủ phạm thường là NAT Gateway, CloudWatch Logs, data transfer giữa AZ hoặc tài nguyên bị bỏ quên. Ví dụ tải S3 qua NAT thì chuyển sang gateway endpoint miễn phí, log DEBUG thì về INFO và đặt retention. Sau đó tôi bật Budgets, Cost Anomaly Detection và tag theo team để lần sau phát hiện trong một ngày chứ không phải cuối tháng."
 
 > Senior tip: báo cáo cho CFO bằng ba cột: **nguyên nhân, số tiền, đã sửa chưa**, kèm dự báo tháng sau. Lãnh đạo chấp nhận sai sót, không chấp nhận "chưa biết". Và tôi đưa chi phí thành một metric của team như latency: khi mỗi team thấy hoá đơn của mình hằng tuần, phần lớn lãng phí tự biến mất.`,
   follow: [
@@ -4464,6 +4509,9 @@ Nguyên nhân gốc: (1) test dùng {{LocalDate.now()}} và so sánh ngày hết
 Cách xử lý: inject {{Clock}} và dùng {{Clock.fixed(...)}} trong test; thay sleep bằng Awaitility {{await().atMost(Duration.ofSeconds(5)).untilAsserted(...)}}; dọn bảng liên quan trong {{@BeforeEach}} và dùng dữ liệu riêng cho mỗi test. Test chưa sửa kịp được gắn {{@Tag("quarantine")}} có ticket, owner và hạn 2 tuần.
 Kết quả đo được: sau 1 sprint, tỉ lệ build đỏ do flaky giảm từ ~25% xuống ~2%, thời gian trung bình chờ merge giảm ~18 phút/build, và không còn bug thật bị bỏ qua vì "quen re-run".
 
+### Trả lời mẫu khi phỏng vấn
+"Test flaky là test cho kết quả khác nhau khi code không đổi, và nó làm team mất niềm tin vào CI, như tuần trước bug thật đã lọt. Tôi bật rerun của Surefire để report đánh dấu test flaky, rồi tái hiện bằng cách chạy lặp và xáo thứ tự. Nguyên nhân thường là state dùng chung giữa test, thời gian thật, sleep cố định với code async, thứ tự không xác định hoặc port/DB dùng chung. Tôi sửa bằng inject Clock, Awaitility, dọn dữ liệu mỗi test. Trong lúc chờ sửa, test bị cách ly có ticket, người sở hữu và hạn chót, không bấm re-run vô hạn."
+
 > Senior tip: một phần đáng kể test flaky thực ra là **bug thật** trong code production (race condition, phụ thuộc timezone). Trước khi "sửa test", tôi luôn hỏi: người dùng có thể gặp đúng tình huống này không? Nếu có, sửa code chứ không sửa test.`,
   follow: [
     'Vì sao inject Clock tốt hơn dùng mock static cho LocalDate.now()?',
@@ -4540,6 +4588,9 @@ Triệu chứng: đội on-call nhận ~300 alert/tuần, >90% không cần làm
 Nguyên nhân gốc: alert tập trung vào nguyên nhân hạ tầng (CPU, heap, restart) thay vì triệu chứng người dùng; ngưỡng tĩnh không có cửa sổ thời gian; thiếu gom nhóm/inhibit nên một sự cố sinh hàng chục thông báo; page không có runbook rõ.
 Cách xử lý: xoá/hạ cấp alert không hành động được (CPU cao thành dashboard), đổi disk alert sang dự báo đầy trong 4 giờ bằng {{predict_linear}}; tạo alert SLO burn rate cho payment (page khi burn rate > 14,4 trong 1h và 5m); cấu hình {{group_by}} và {{inhibit_rules}} trong Alertmanager; thêm {{runbook_url}} cho mọi page; review alert mỗi tuần.
 Kết quả đo được: sau 6 tuần, số page giảm từ ~300 xuống ~18/tuần, tỉ lệ page có hành động tăng lên ~92%, và sự cố lỗi thanh toán mô phỏng 30% được phát hiện trong ~4 phút thay vì bị bỏ lỡ.
+
+### Trả lời mẫu khi phỏng vấn
+"Alert rác dạy người trực lờ đi, nên alert thật bị bỏ qua. Tôi kiểm kê bốn tuần lịch sử: alert nào kêu mà không ai hành động thì xoá hoặc hạ thành ticket. Page chỉ dành cho triệu chứng ảnh hưởng người dùng, đo bằng SLO và burn rate nhiều cửa sổ, ví dụ burn rate 14,4 trong cả 1 giờ và 5 phút. Tôi gom nhóm và inhibit ở Alertmanager, mỗi page có runbook, và review alert mỗi tuần khi bàn giao on-call. Mục tiêu là vài page mỗi ca và gần như page nào cũng cần hành động."
 
 > Senior tip: con số tôi theo dõi là **tỉ lệ page có hành động**. Dưới khoảng 50% là hệ thống alert đang hỏng. Và khi thuyết phục team xoá alert, tôi đổi câu hỏi từ "lỡ cần thì sao" thành "lần cuối alert này giúp ta phát hiện sự cố là khi nào?". Thường không ai nhớ.`,
   follow: [
@@ -4621,6 +4672,9 @@ Triệu chứng: 02:00 sáng, service report trên VM báo {{java.io.IOException
 Nguyên nhân gốc: vòng retry lỗi DB in full stack trace liên tục + rolling policy không giới hạn tổng dung lượng + {{rm}} file đang mở nên dung lượng không được trả lại.
 Cách xử lý: giải phóng ngay bằng {{: > /proc/4121/fd/7}}, xác nhận {{df -h}} giảm xuống ~55%; restart service để chắc chắn trạng thái sạch. Sau đó cấu hình {{max-file-size: 100MB}}, {{max-history: 7}}, {{total-size-cap: 2GB}} trong Spring Boot, thêm backoff cho retry và giảm log trùng lặp. Đặt alert "đầy trong 4 giờ" bằng {{predict_linear}} trên metric filesystem.
 Kết quả đo được: dung lượng {{/var}} ổn định dưới 60% trong các tuần tiếp theo, không còn sự cố đầy đĩa ban đêm; khi DB lỗi thử nghiệm, log tăng nhưng bị chặn trong giới hạn 2 GB thay vì phình vô hạn.
+
+### Trả lời mẫu khi phỏng vấn
+"Xoá file đang được process mở thì Linux chỉ xoá tên, dữ liệu còn tới khi process đóng file, nên df vẫn 100%. Tôi dùng lsof +L1 tìm file đã xoá còn mở và truncate qua /proc/pid/fd, hoặc restart process. Rồi tìm vì sao log tới 40 GB: thường là một exception lặp lại không backoff, cộng với rolling policy không có total-size-cap, mà mặc định của Spring Boot là không giới hạn. Tôi đặt max-file-size, max-history, total-size-cap, sửa vòng lặp, alert theo tốc độ đầy. Trên Kubernetes thì log ra stdout và đặt giới hạn ephemeral-storage để một pod không làm đầy cả node."
 
 > Senior tip: trong mọi template service, tôi đặt sẵn {{total-size-cap}} và giới hạn {{ephemeral-storage}}, vì sự cố đầy đĩa gần như luôn đến vào ban đêm, do một lỗi khác kích hoạt. Đầy đĩa hiếm khi là nguyên nhân gốc; nó là **triệu chứng thứ hai** che khuất lỗi thật, nên sau khi dọn chỗ hãy đọc phần log trước lúc đầy.`,
   follow: [
@@ -4707,6 +4761,9 @@ Nguyên nhân gốc (xác định sau): thay đổi cấu hình timeout trong b�
 Cách xử lý: 20:31 rollback payment-service về bản 3.18 (chưa hồi phục đủ vì đối tác đang nghẽn), 20:44 chuyển 50% traffic sang đối tác dự phòng, 20:58 chuyển 100%. Lan cập nhật CSKH/status page mỗi 30 phút theo mẫu. 21:20 tỉ lệ thành công về 98,8% và ổn định.
 Kết quả đo được: tác động giảm còn ~28 phút ở mức lỗi nặng sau khi có IC và quyết định rollback/chuyển traffic; không có thay đổi xung đột thêm; đối soát giao dịch dở dang hoàn tất trong đêm. Postmortem họp sau 2 ngày với action item có owner.
 
+### Trả lời mẫu khi phỏng vấn
+"Việc đầu tiên của tôi không phải debug mà là tạo trật tự. Tôi tuyên bố SEV1, nhận vai IC, giao người dẫn kỹ thuật, người lo giao tiếp và người ghi timeline, dồn về một kênh, và khoá thay đổi: mọi thao tác production phải báo trong kênh và được duyệt. Người không có vai rời call. Tôi ưu tiên giảm tác động: rollback, tắt flag, chuyển đối tác, vì hành động đảo ngược được thì làm ngay. Tôi cập nhật mỗi 30 phút theo mẫu tác động, đã làm, đang làm, lần cập nhật tiếp, để CEO và CSKH không phải hỏi từng người. Đóng sự cố khi chỉ số ổn định đủ lâu, rồi hẹn postmortem."
+
 > Senior tip: thứ quyết định một sự cố được xử lý tốt nằm ở **trước** sự cố: định nghĩa SEV sẵn, kênh tạo tự động, mẫu cập nhật, danh sách người dự phòng, và luyện tập (game day). Tôi cũng xoay vòng vai IC cho cả người không phải giỏi kỹ thuật nhất, vì IC cần bình tĩnh và giao tiếp rõ hơn là biết sâu mọi hệ thống.`,
   follow: [
     'Khi tech lead và IC bất đồng về rollback trong lúc sự cố, ai quyết định?',
@@ -4784,6 +4841,9 @@ Yếu tố góp phần: CI không lint migration nguy hiểm, thiếu {{lock_tim
 Cách xử lý: sau sự cố thêm rule CI chặn {{CREATE INDEX}} không {{CONCURRENTLY}} trên bảng lớn, đặt {{SET lock_timeout = '5s'}} cho user migration, tách migration nguy hiểm chạy ngoài giờ cao điểm, và cập nhật tài liệu/chạy hướng dẫn cho team.
 Kết quả đo được: ~3.100 đơn thất bại được đối soát và xử lý; trong 2 quý tiếp theo, 3 migration nguy hiểm bị CI chặn trước khi merge và không còn sự cố khoá bảng production tương tự.
 
+### Trả lời mẫu khi phỏng vấn
+"Blameless không phải là không ai chịu trách nhiệm, mà là hỏi hệ thống nào cho phép một thao tác bình thường làm sập 40 phút. Ở đây có ít nhất bốn yếu tố: migration chạy tự động lúc deploy giờ cao điểm, không có lock_timeout, CI không kiểm tra câu lệnh khoá bảng, staging quá nhỏ để thấy rủi ro. Postmortem gồm tác động có số liệu, timeline, các yếu tố góp phần, điều làm tốt và action item có owner, hạn chót. Với trưởng phòng, tôi giải thích nêu tên làm người ta giấu lỗi và bất kỳ ai cũng có thể mắc lỗi này; trách nhiệm nằm ở owner action item và ở tôi."
+
 > Senior tip: tôi đo chất lượng văn hoá postmortem bằng **tỉ lệ action item hoàn thành đúng hạn** và bằng việc người gây ra sự cố có **tự nguyện** viết hoặc trình bày postmortem không. Khi một junior tự đứng lên kể "em đã làm gì và vì sao lúc đó em nghĩ nó đúng", team đó đang học nhanh hơn mọi team khác.`,
   follow: [
     'Nếu một người lặp lại cùng một sai sót sau khi đã có biện pháp, bạn xử lý khác thế nào?',
@@ -4860,6 +4920,9 @@ Nguyên nhân gốc: hai bên tối ưu tiêu chí khác nhau — bên A quan tr
 Cách xử lý: lead dừng tranh luận trên PR, hẹn họp 45 phút, yêu cầu mỗi bên viết tiêu chí và trọng số trước. Sau khi chấm, chọn REST + outbox vì Correctness (không mất/trùng) trọng số cao nhất và team chưa vận hành Kafka. Ghi ADR (tài liệu quyết định kiến trúc) kèm điều kiện xem xét lại khi có thêm 3 consumer cần sự kiện hoàn tiền.
 
 Kết quả: sau khi triển khai, hoàn tiền xử lý trong vòng 5 phút, 0 đơn biến mất trong 3 tháng sau, và team đã có tài liệu vận hành outbox để mở rộng sau.
+
+### Trả lời mẫu khi phỏng vấn
+"Ba tuần tranh luận nghĩa là thiếu cơ chế quyết định chứ không thiếu ý tưởng. Tôi rút tranh luận khỏi PR, hẹn một buổi họp có hạn chót và nói rõ nếu không đồng thuận thì tôi quyết. Luồng hoàn tiền là quyết định khó đảo ngược nên đáng phân tích, nhưng tính bằng ngày chứ không bằng tuần. Tôi cho hai bên thống nhất tiêu chí và trọng số trước, rồi mới chấm phương án; phần thiếu dữ liệu thì spike có thời hạn. Quyết xong ghi ADR kèm điều kiện xem xét lại, yêu cầu disagree and commit, và nói chuyện riêng với người không được chọn để giữ động lực của họ."
 
 > Senior tip: tôi đưa vào team quy tắc "**tranh luận quá 2 vòng comment thì chuyển sang gặp trực tiếp**" và mẫu ADR một trang. Phần lớn bất đồng kỹ thuật kéo dài là do hai người tối ưu cho hai tiêu chí khác nhau mà không ai nói ra; buộc viết tiêu chí trước giải quyết được nhiều hơn mọi cuộc tranh luận về công nghệ.`,
   follow: [
@@ -4942,6 +5005,9 @@ Cách xử lý: đề xuất giữ ngày ra mắt, cắt phần Should/Could (tr
 
 Kết quả: ra mắt đúng hạn với luồng đăng ký và đối soát đầy đủ; đợt 2 hoàn thành sau 4 tuần; không xảy ra sự cố liên quan tiền trong tuần đầu ra mắt.
 
+### Trả lời mẫu khi phỏng vấn
+"Tôi báo sớm bằng số liệu: tốc độ thực tế 4 sprint, phần việc còn lại, khoảng thiếu bao nhiêu tuần. Làm thêm giờ không phải kế hoạch, thêm người giai đoạn cuối thường làm chậm hơn. Tôi xếp scope theo MoSCoW, giữ nguyên đối soát và bảo mật vì là tính năng tiền, rồi đưa 3–4 phương án có trade-off và một đề xuất, thường là giữ ngày, cắt phần Should/Could sang đợt 2 và mở dần bằng feature flag. Người có quyền quyết định; nếu họ chọn giữ toàn bộ scope, tôi ghi nhận rủi ro bằng văn bản. Sau đó cập nhật dự báo mỗi tuần."
+
 > Senior tip: tôi không đợi tới khi trễ mới nói chuyện scope. Ngay từ đầu dự án, tôi thống nhất với PM danh sách Must và thứ tự cắt; khi số liệu xấu đi, cuộc nói chuyện chỉ còn là "kích hoạt kế hoạch đã thống nhất" thay vì một cuộc đàm phán căng thẳng.`,
   follow: [
     'Bạn ước lượng và dự báo ngày hoàn thành khi team mới, chưa có số liệu tốc độ, thế nào?',
@@ -5023,6 +5089,9 @@ Cách xử lý: chuẩn bị {{docker compose up}} cùng dữ liệu mẫu để
 
 Kết quả: sau 4 tuần, thời gian đến PR đầu tiên giảm còn 3 ngày, đến PR thứ 10 còn 28 ngày; cả hai tự xử lý được bug nhỏ ở một module và tham gia shadow on-call (trực xử lý sự cố cùng người có kinh nghiệm) ở tuần thứ 6. Tài liệu onboarding được cập nhật 12 chỗ dựa trên ghi chú kẹt của hai người mới.
 
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi onboarding như sản phẩm có số đo: thời gian tới PR đầu tiên, PR thứ 10, lần on-call đầu tiên. Ngày đầu phải chạy được app bằng một lệnh. Tuần đầu, buddy dẫn đi một request xuyên hệ thống cùng sơ đồ C4 tối thiểu và từ điển nghiệp vụ, và người mới có PR nhỏ ngay. Việc tăng dần, có pair programming; với code ít test, tôi dạy viết characterization test trước khi sửa. Buddy được giảm tải thật, người mới sửa tài liệu khi thấy sai, và tôi hỏi họ điều gì làm chậm nhất để sửa cho lượt sau."
+
 > Senior tip: mỗi người mới là **cơ hội kiểm thử miễn phí** cho tài liệu và môi trường dev của team. Tôi yêu cầu họ ghi lại mọi chỗ bị kẹt trong 2 tuần đầu; danh sách đó luôn chỉ ra nợ kỹ thuật thật mà người cũ đã quen tới mức không còn thấy.`,
   follow: [
     'Characterization test khác unit test viết theo đặc tả thế nào?',
@@ -5096,6 +5165,9 @@ Cách xử lý: đề nghị tách thành PR1 refactor thuần, PR2 migration, P
 
 Kết quả: phát hiện thiếu idempotency key trước khi merge, sửa kịp; bản phát hành thứ Sáu không chứa logic tiền rủi ro, và rollback plan (kế hoạch hoán ngược) đã được viết sẵn.
 
+### Trả lời mẫu khi phỏng vấn
+"PR 4.200 dòng trộn refactor, migration và logic tiền thì không ai review hiệu quả được. Tôi xem diff stat để phân loại, đề nghị tách thành refactor thuần, migration và thay đổi hành vi, và đưa đường đi tiếp: phần rủi ro thấp lên bản thứ Sáu, phần retry review kỹ sau. Tôi review theo rủi ro: idempotency, transaction, concurrency, tương thích ngược của migration, test cho lỗi giữa chừng. Tôi chạy thử, cố ý làm hỏng code xem test có bắt không. Cuối cùng đưa logic mới lên sau feature flag với tỉ lệ nhỏ và có kế hoạch rollback."
+
 > Senior tip: tôi tách comment thành "**chặn**" (đúng sai, an toàn, dữ liệu) và "**gợi ý**" (đặt tên, phong cách), ghi rõ ở đầu comment. Tác giả biết chính xác điều gì phải sửa trước khi merge, và reviewer buộc mình ưu tiên thứ quan trọng. Về lâu dài, PR nhỏ là văn hoá: tôi khuyến khích stacked PR và feature flag để không ai phải chọn giữa "PR to" và "branch sống 3 tuần".`,
   follow: [
     'Làm sao chia một thay đổi lớn thành nhiều PR nhỏ mà vẫn merge được vào main từng phần?',
@@ -5167,6 +5239,9 @@ Nguyên nhân gốc: kiến thức ngầm (biết nhưng không ghi lại) chỉ
 Cách xử lý: chuyển ngay quyền, key, cron sang tài khoản team tuần 1; chọn hai người nhận (một chính, một phụ). Tuần 2 người cũ làm và nói to, người nhận ghi runbook (hướng dẫn từng bước xử lý sự cố) cho 5 loại lệch; tuần 3 đảo vai (người nhận làm, người cũ chỉ can thiệp khi sắp sai); tuần 4 người nhận tự xử lý, kể cả trực đêm batch, người cũ chỉ dự phòng. Nếu không có ca lệch thật, dựng lại ca trên staging (môi trường mô phỏng) với dữ liệu mẫu.
 
 Kết quả: runbook 5 loại lệch được hoàn thành; người nhận tự xử lý một ca lệch thật độc lập; sau khi kỹ sư nghỉ, module vẫn vận hành ổn định, không có sự cố do thiếu kiến thức.
+
+### Trả lời mẫu khi phỏng vấn
+"Đây là bus factor 1 đã thành hiện thực. Tuần đầu tôi kiểm kê: job, bảng, đối tác, các loại lệch trong 6 tháng, và chuyển ngay mọi quyền, key, cron cá nhân sang tài khoản team. Tôi chọn hai người nhận. Tuần 2 họ quan sát người cũ làm thật và viết runbook, tuần 3 đảo vai, tuần 4 họ tự xử lý, người cũ chỉ dự phòng; không có ca thật thì dựng lại trên staging. Tôi hỏi những câu lộ kiến thức ngầm và ghi hình buổi giải thích. Với người sắp nghỉ, tôi biến chuyển giao thành việc chính của họ. Và tôi báo cấp trên rủi ro còn lại cùng phương án dự phòng."
 
 > Senior tip: thời điểm rẻ nhất để xử lý bus factor là **trước** khi có người nghỉ. Tôi rà định kỳ mỗi quý: module nào chỉ một người từng deploy, từng trực sự cố hoặc từng review? Rồi luân chuyển on-call và review chéo cho đúng những module đó. Câu hỏi "nếu người này nghỉ phép 3 tuần thì sao?" nên có câu trả lời trước khi nó thành "nghỉ việc".`,
   follow: [
