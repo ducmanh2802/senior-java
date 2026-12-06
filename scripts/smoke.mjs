@@ -71,12 +71,19 @@ for (const r of ['', 'bank', 'algo', 'mock', 'exam', 'exam/java-core']) {
   if (overflow > 2) problems.push(`[${current}] horizontal overflow ${overflow}px`);
 }
 
-// idle prefetch must eventually load every data group without errors
+// idle prefetch loads only DATA_MANIFEST.prefetch since 2026-12-06 (no more whole-bank prefetch, docs/PERFORMANCE.md);
+// every data file must still load without errors: App.loadAllData() is the "Học offline" download in #/account
 current = 'prefetch';
-const groups = await page.evaluate(() => Object.keys(window.DATA_MANIFEST.groups));
-await page.waitForFunction(gs => window.App.hasData(gs), groups, { timeout: 30000 })
-  .catch(async () => problems.push('[prefetch] not all data groups loaded: ' +
-    (await page.evaluate(gs => gs.filter(g => !window.App.hasData([g])), groups)).join(', ')));
+const pre = await page.evaluate(() => window.DATA_MANIFEST.prefetch || []);
+await page.waitForFunction(gs => window.App.hasData(gs), pre, { timeout: 30000 })
+  .catch(() => problems.push('[prefetch] idle prefetch did not load: ' + pre.join(', ')));
+current = 'loadAllData';
+const all = await page.evaluate(() => Promise.race([
+  window.App.loadAllData().then(ok => (ok ? 'ok' : 'partial')),
+  new Promise(r => setTimeout(() => r('timeout'), 60000)),
+]));
+if (all !== 'ok') problems.push('[loadAllData] not every data group loaded: ' + all + ' — ' +
+  (await page.evaluate(() => Object.keys(window.DATA_MANIFEST.groups).filter(g => !/^[ql]:/.test(g) && !window.App.hasData([g])))).join(', '));
 
 await browser.close();
 server.close();
