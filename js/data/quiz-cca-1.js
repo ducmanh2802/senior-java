@@ -562,7 +562,7 @@
     'A higher temperature setting'
   ],
   answer: 0,
-  explain: `**Đúng: adaptive thinking + effort.** Trên các model hiện hành (Opus 5.5, Sonnet 5.5, Fable 5.x), thinking là **adaptive**: model tự quyết suy nghĩ bao nhiêu, và trên Opus 5.5 thinking luôn bật. Độ sâu điều khiển bằng {{output_config.effort}} (low → max). Kiểu cũ {{thinking}} dạng enabled kèm {{budget_tokens}} bị từ chối (400) trên các model này.
+  explain: `**Đáp án đúng: A.** Trên các model hiện hành (Opus 5.5, Sonnet 5.5, Fable 5.x), thinking là **adaptive**: model tự quyết suy nghĩ bao nhiêu, và trên Opus 5.5 thinking luôn bật. Độ sâu điều khiển bằng {{output_config.effort}} (low → max). Kiểu cũ {{thinking}} dạng enabled kèm {{budget_tokens}} bị từ chối (400) trên các model này.
 
 ### Vì sao các phương án khác sai
 - **System prompt:** định hướng hành vi, nhưng không phải cơ chế suy nghĩ trước khi trả lời.
@@ -593,7 +593,7 @@
     'It disables all tool definitions for the rest of the session'
   ],
   answer: 1,
-  explain: `**Đúng: điều khiển cách dùng tool.** {{tool_choice}} có các kiểu {{auto}} (model tự quyết), {{none}} (không gọi tool), {{any}} (bắt buộc gọi một tool nào đó) và {{tool}} (bắt buộc gọi đúng tool được nêu tên). Trên các model mới nhất (Opus 5.5, Sonnet 5.5, Fable 5.1/5.2), {{any}} và {{tool}} trả lỗi 400: thay bằng {{auto}} + hướng dẫn rõ trong prompt + {{strict: true}} trên tool, hoặc dùng structured outputs nếu chỉ cần JSON.
+  explain: `**Đáp án đúng: B.** {{tool_choice}} có các kiểu {{auto}} (model tự quyết), {{none}} (không gọi tool), {{any}} (bắt buộc gọi một tool nào đó) và {{tool}} (bắt buộc gọi đúng tool được nêu tên). Trên các model mới nhất (Opus 5.5, Sonnet 5.5, Fable 5.1/5.2), {{any}} và {{tool}} trả lỗi 400: thay bằng {{auto}} + hướng dẫn rõ trong prompt + {{strict: true}} trên tool, hoặc dùng structured outputs nếu chỉ cần JSON.
 
 ### Vì sao các phương án khác sai
 - **Đăng ký tool:** tool được khai báo trong mảng {{tools}}, không phải tool_choice.
@@ -733,7 +733,7 @@
     'Send thinking type "disabled"'
   ],
   answer: 1,
-  explain: `**Đúng: hạ effort.** Trên các model hiện hành, {{output_config.effort}} là đòn bẩy chính để đổi độ kỹ lấy chi phí và độ trễ: tác vụ đơn giản như phân loại thường chạy tốt ở {{low}}. Độ nhất quán đến từ hướng dẫn rõ, ví dụ mẫu và định dạng output chặt (structured outputs với enum).
+  explain: `**Đáp án đúng: B.** Trên các model hiện hành, {{output_config.effort}} là đòn bẩy chính để đổi độ kỹ lấy chi phí và độ trễ: tác vụ đơn giản như phân loại thường chạy tốt ở {{low}}. Độ nhất quán đến từ hướng dẫn rõ, ví dụ mẫu và định dạng output chặt (structured outputs với enum).
 
 ### Vì sao các phương án khác sai
 - **temperature 0:** các tham số sampling bị từ chối (400) trên Opus 5.5 và Sonnet 5.5.
@@ -947,27 +947,27 @@
   id: 'qz-cca-071',
   topic: 'claude', level: 'senior',
   q: '[Agentic Architecture] A tool has failed five times in a row with the same error. What should the harness do?',
-  options: ['Retry forever until it succeeds', 'Stop calling that tool, report the failure to the model or user, and try an alternative path', 'Ignore the errors and pretend the tool succeeded', 'Restart the entire agent session'],
+  options: ['Retry the same call indefinitely, hoping the error will resolve itself without any change', 'Stop calling that tool, report the failure to the model or user, and try an alternative path', 'Suppress the errors and return a fake success result so the agent can continue', 'Tear down the entire agent session and start over completely from the beginning'],
   answer: 1,
-  explain: `**Đáp án đúng: B.** Khi một công cụ thất bại nhiều lần liên tiếp với cùng lỗi, thử lại vĩnh viễn sẽ tạo vòng lặp vô hạn, tốn phí và làm chậm hệ thống. Harness nên ngừng gọi công cụ đó, báo lỗi rõ ràng cho model hoặc người dùng, và chuyển sang hướng giải quyết thay thế (ví dụ dùng tool khác hoặc hỏi người dùng). Đây là mô hình circuit breaker (ngắt mạch): ngắt kết nối khi lỗi lặp lại để bảo vệ hệ thống.
+  explain: `**Đáp án đúng: B.** Khi một công cụ thất bại nhiều lần liên tiếp với cùng một lỗi, việc tiếp tục thử lại vô thời hạn ({{Retry the same call indefinitely, hoping the error will resolve itself without any change}}) chỉ tạo ra vòng lặp vô hạn, tiêu tốn token và làm chậm hệ thống mà không giải quyết được nguyên nhân gốc rễ. Harness nên áp dụng mô hình circuit breaker: ngừng gọi công cụ bị lỗi, báo cáo lỗi rõ ràng cho model hoặc người dùng, sau đó chuyển sang hướng giải quyết thay thế — ví dụ dùng công cụ khác, thay đổi tham số, hoặc yêu cầu can thiệp của con người.
 
-### Vì sao các phương án còn lại sai
-- **A:** thử lại vĩnh viễn không giải quyết nguyên nhân gốc của lỗi và tốn tài nguyên.
-- **C:** giả vờ thành công khiến agent làm việc dựa trên dữ liệu sai, dẫn đến quyết định sai.
-- **D:** khởi động lại toàn bộ session tốn phí và mất bối cảnh; không cần thiết nếu chỉ một công cụ bị lỗi.`
+### Vì sao các phương án khác sai
+- **{{Retry the same call indefinitely, hoping the error will resolve itself without any change}}:** Thử lại mãi mãi không thay đổi điều kiện đầu vào sẽ không bao giờ thành công; đây là định nghĩa của sự điên rồ (lặp lại hành động giống hệt mà kỳ vọng kết quả khác), và nó làm cạn kiệt quota API cũng như tăng độ trễ không cần thiết.
+- **{{Suppress the errors and return a fake success result so the agent can continue}}:** Giả vờ thành công (suppress errors) khiến agent tiếp tục xử lý dựa trên dữ liệu giả, dẫn đến quyết định sai lệch lan tỏa khắp luồng làm việc; lỗi gốc vẫn tồn tại và sẽ bùng phát ở bước sau với hậu quả khó khống chế hơn.
+- **{{Tear down the entire agent session and start over completely from the beginning}}:** Khởi động lại toàn bộ session (tear down...) là phản ứng quá mức: tốn chi phí khởi tạo ngữ cảnh mới, mất toàn bộ lịch sử hội thoại và tiến độ đã đạt được, trong khi chỉ có một công cụ đơn lẻ bị lỗi.`
 },
 {
   id: 'qz-cca-072',
   topic: 'claude', level: 'mid',
   q: '[Agentic Architecture] An agent fans out 50 parallel calls and hits Anthropic rate limits (HTTP 429). What is the best practice?',
-  options: ['Retry all 50 calls immediately in parallel again', 'Split calls into smaller groups with backoff and retry on 429, respecting rate limits', 'Switch to a cheaper model to avoid rate limits', 'Reduce max_tokens to fix rate limits'],
+  options: ['Immediately retry all 50 calls in parallel again without waiting or backoff', 'Split calls into smaller groups with backoff and retry on 429, respecting rate limits', 'Switch to a cheaper model tier to bypass the rate limit restriction entirely', 'Decrease max_tokens on every request to stay under the rate limit quota'],
   answer: 1,
-  explain: `**Đáp án đúng: B.** HTTP 429 có nghĩa là bạn gửi quá nhiều request trong một khoảng thời gian (vượt quá rate limit của Anthropic). Cách xử lý đúng là chia 50 lệnh thành các đợt nhỏ hơn, gọi tuần tự hoặc ít song song, và khi nhận 429 thì đợi một khoảng thời gian (backoff) trước khi thử lại. Điều này tránh bị chặn tạm thời và giữ hệ thống ổn định.
+  explain: `**Đáp án đúng: B.** Khi nhận HTTP 429, nghĩa là lượng request đã vượt quá quota cho phép của Anthropic trong cửa sổ thời gian. Cách xử lý chuẩn là chia các lệnh thành các batch nhỏ hơn (ví dụ 5–10 lệnh mỗi batch), gọi từng batch theo thứ tự hoặc với độ song song kiểm soát, và khi gặp 429 thì áp dụng exponential backoff (đợi 1s, 2s, 4s...) trước khi thử lại batch đó. Điều này tuân thủ rate limit, tránh bị chặn tạm thời (thậm chí permanently), và giữ hệ thống ổn định.
 
-### Vì sao các phương án còn lại sai
-- **A:** thử lại ngay lập tức tất cả 50 lệnh sẽ tiếp tục vượt giới hạn, có thể dẫn đến bị chặn lâu hơn.
-- **C:** đổi model rẻ hơn không thay đổi rate limit theo cách đó; rate limit gắn với tài khoản và endpoint.
-- **D:** max_tokens chỉ điều khiển độ dài output, không liên quan đến số lượng request hay rate limit.`
+### Vì sao các phương án khác sai
+- **{{Immediately retry all 50 calls in parallel again without waiting or backoff}}:** Thử lại ngay lập tức toàn bộ 50 lệnh sẽ tiếp tục vi phạm rate limit, khiến server trả về 429 liên tục hoặc nâng mức phạt lên ban tạm thời lâu hơn (retry-after header thường tăng dần), làm trầm trọng thêm tình trạng.
+- **{{Switch to a cheaper model tier to bypass the rate limit restriction entirely}}:** Rate limit được áp dụng cấp tài khoản và endpoint, không phụ thuộc vào model được chọn; đổi sang model rẻ hơn (Haiku thay vì Sonnet) không làm tăng quota request/phút của bạn.
+- **{{Decrease max_tokens on every request to stay under the rate limit quota}}:** max_tokens chỉ giới hạn độ dài output tối đa của một request, hoàn toàn không ảnh hưởng đến số lượng request được phép gửi trong một đơn vị thời gian (rate limit đếm theo request count và token throughput, không phải theo max_tokens).`
 },
 {
   id: 'qz-cca-073',
@@ -1028,13 +1028,13 @@
   id: 'qz-cca-077',
   topic: 'claude', level: 'mid',
   q: '[Agentic Architecture] An agent cannot resolve a customer issue after trying several tools. What is the best handoff design?',
-  options: ['Drop the conversation silently', 'Escalate to a human with a summary of what was tried, tool results, and current state', 'Make up a solution to avoid escalation', 'Restart the agent from the beginning'],
+  options: ['Abandon the conversation entirely without notifying the customer at any point', 'Escalate to a human with a summary of what was tried, tool results, and current state', 'Fabricate a plausible-sounding answer to avoid involving a human operator', 'Reset the agent conversation history and start over from the very beginning'],
   answer: 1,
-  explain: `**Đáp án đúng: B.** Khi agent đã thử nhiều cách nhưng chưa giải quyết được, nó nên chuyển tiếp cho người hỗ trợ nhân sự kèm theo bản tóm tắt: đã thử công cụ nào, kết quả của mỗi công cụ, và trạng thái hiện tại của vấn đề. Người hỗ trợ nắm bắt nhanh tình trạng mà không cần hỏi lại khách hàng từ đầu, làm trải nghiệm mượt hơn.
+  explain: `**Đáp án đúng: B.** Khi agent đã thử nhiều công cụ nhưng vẫn không giải quyết được vấn đề của khách hàng, thiết kế chuyển giao (handoff) đúng đắn là escalate lên nhân viên hỗ trợ người kèm theo một bản tóm tắt có cấu trúc: liệt kê các công cụ đã thử, kết quả trả về của từng công cụ, và trạng thái hiện tại của vấn đề. Điều này giúp nhân viên nắm bắt ngữ cảnh ngay lập tức, không cần hỏi lại khách hàng từ đầu, giảm thời gian xử lý và trải nghiệm khách hàng mượt mà.
 
-### Vì sao các phương án còn lại sai
-- **A:** ngắt đối thoại lặng lẽ khiến khách hàng bị bỏ rơi và cảm thấy bức xúc.
-- **C:** bịa ra giải pháp không xác thực có thể làm trầm trọng thêm vấn đề và làm mất niềm tin.
-- **D:** khởi động lại từ đầu làm mất toàn bộ bối cảnh đã thu thập, tốn thời gian của cả hai bên.`
+### Vì sao các phương án khác sai
+- **{{Abandon the conversation entirely without notifying the customer at any point}}:** Ngắt đối thoại lặng lẽ (abandon...) khiến khách hàng bị bỏ rơi, không biết vấn đề có được xử lý hay không, gây mất niềm tin và phàn nàn; đây là vi phạm nguyên tắc cơ bản của dịch vụ khách hàng.
+- **{{Fabricate a plausible-sounding answer to avoid involving a human operator}}:** Bịa ra câu trả lời nghe có vẻ hợp lý (fabricate...) để tránh escalate là hành vi nguy hiểm: thông tin sai lệch có thể làm trầm trọng sự cố, vi phạm chính sách tuân thủ, và phá hủy uy tín thương hiệu khi khách hàng phát hiện ra sự thật.
+- **{{Reset the agent conversation history and start over from the very beginning}}:** Xóa toàn bộ lịch sử và bắt đầu lại (reset...) làm mất bối cảnh quý giá đã thu thập qua nhiều lượt gọi tool, ép khách hàng phải lặp lại thông tin, tăng độ chờ và chi phí token mà không làm tiến triển được việc giải quyết.`
 },
 );
