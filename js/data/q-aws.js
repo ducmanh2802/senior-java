@@ -604,7 +604,7 @@ String url = req.url().toString();
 - Update metadata hoặc copy object là thao tác mới, không atomic với người đọc đang tải.
 
 ### Multipart
-- Bắt buộc dùng cho file lớn hơn 100 MB theo khuyến nghị; giới hạn một object 5 TB, tối đa 10.000 part, mỗi part 5 MB–5 GB (part cuối có thể nhỏ hơn).
+- Bắt buộc dùng cho file lớn hơn 100 MB theo khuyến nghị; giới hạn một object 50 TB (từ 12/2025, trước đó 5 TB), tối đa 10.000 part, mỗi part 5 MB–5 GB (part cuối có thể nhỏ hơn).
 - Upload song song nhiều part tăng tốc đáng kể.
 - Nếu một part lỗi, chỉ cần retry part đó. Phải gọi CompleteMultipartUpload; nếu bỏ dở, dùng lifecycle {{AbortIncompleteMultipartUpload}}.
 - Kiểm tra checksum (CRC32C/SHA256) để phát hiện hỏng dữ liệu.
@@ -3662,7 +3662,7 @@ Hoá đơn của một team tăng 4.200 USD trong tháng sau khi chuyển servic
 - NLB: app thấy IP client thật (nếu target type instance/ip). Tốt cho protocol không HTTP hoặc cần IP thật.
 
 ### Idle timeout và 502/504
-ALB có idle timeout (default 60s). Nếu connection giữa ALB và target idle > timeout, ALB đóng connection. Nếu app (Tomcat keep-alive timeout 20s? Actually Tomcat default keepAliveTimeout 20s; nếu app set lớn) hoặc client gửi request trên connection đã bị ALB đóng -> 502 Bad Gateway hoặc 504 Gateway Timeout.
+ALB có idle timeout (default 60s). Nếu connection giữa ALB và target idle > timeout, ALB đóng connection. Nếu target (ví dụ Tomcat keep-alive timeout ngắn hơn 60s) đóng kết nối trước mà ALB vẫn gửi request vào đó, hoặc client gửi request trên connection đã bị ALB đóng -> 502 Bad Gateway hoặc 504 Gateway Timeout.
 
 Triệu chứng: 502/504 rải rác, thường với long-polling, SSE, hoặc batch upload. Log ALB: target_connection_error_count, http_5xx_count.
 
@@ -3678,7 +3678,7 @@ Triệu chứng: 502/504 rải rác, thường với long-polling, SSE, hoặc b
 - Pitfall: health check path trả 200 nhanh; deregistration delay (default 300s) chờ connection drain khi deploy.
 
 ### Ví dụ đời thực
-Service Spring Boot sau ALB thỉnh thoảng trả **502** với tỉ lệ khoảng 0,1%, không có lỗi nào trong log ứng dụng. Nguyên nhân: idle timeout của ALB là 60 giây (mặc định), còn keep-alive timeout của Tomcat ({{server.tomcat.keep-alive-timeout}}, mặc định theo connection timeout khoảng 20 giây) **ngắn hơn** — Tomcat đóng kết nối nhàn rỗi trong khi ALB vẫn nghĩ kết nối còn dùng được và gửi request mới vào đúng lúc nó bị đóng → 502. Sửa: đặt keep-alive của Tomcat **dài hơn** idle timeout của ALB (ví dụ 65 giây). 502 biến mất. Một service khác cần giữ IP thật của client cho chống gian lận: với ALB đọc header {{X-Forwarded-For}} (cấu hình {{server.forward-headers-strategy}} trong Spring Boot); với NLB thì bật giữ IP client hoặc Proxy Protocol v2.
+Service Spring Boot sau ALB thỉnh thoảng trả **502** với tỉ lệ khoảng 0,1%, không có lỗi nào trong log ứng dụng. Nguyên nhân: idle timeout của ALB là 60 giây (mặc định), còn keep-alive timeout của Tomcat ({{server.tomcat.keep-alive-timeout}}, mặc định bằng connection timeout: 60 giây với Tomcat nhúng, nhưng team đã đặt 20 giây) **ngắn hơn** — Tomcat đóng kết nối nhàn rỗi trong khi ALB vẫn nghĩ kết nối còn dùng được và gửi request mới vào đúng lúc nó bị đóng → 502. Sửa: đặt keep-alive của Tomcat **dài hơn** idle timeout của ALB (ví dụ 65 giây). 502 biến mất. Một service khác cần giữ IP thật của client cho chống gian lận: với ALB đọc header {{X-Forwarded-For}} (cấu hình {{server.forward-headers-strategy}} trong Spring Boot); với NLB thì bật giữ IP client hoặc Proxy Protocol v2.
 
 ### Trả lời mẫu khi phỏng vấn
 "ALB hoạt động ở tầng 7: hiểu HTTP, định tuyến theo path và host, có WAF, chứng chỉ, sticky session, phù hợp cho API web. NLB ở tầng 4: chuyển tiếp TCP, UDP với độ trễ rất thấp, IP tĩnh, chịu lưu lượng cực lớn, dùng cho giao thức không phải HTTP hoặc khi cần IP cố định cho đối tác whitelist. Về IP client, ALB truyền qua header X-Forwarded-For nên ứng dụng phải cấu hình đọc header đó; NLB có thể giữ nguyên IP nguồn hoặc dùng Proxy Protocol. Lỗi 502 lẻ tẻ sau ALB thường do keep-alive timeout của server ngắn hơn idle timeout của ALB: server đóng kết nối trong khi ALB vẫn gửi request vào đó. Cách sửa là đặt keep-alive của Tomcat dài hơn idle timeout của ALB."
@@ -4929,7 +4929,7 @@ DynamoDB Streams giống cuốn ghi lịch sử: mỗi lần sửa đơn hàng (
 
 ### Cơ chế từng bước
 **Kích hoạt Streams:** bật Streams trên bảng đơn hàng, chọn NEW_AND_OLD_IMAGES để có hai bản ghi. Mọi thay đổi được chép vào stream trong 24 giờ.
-**Lambda đọc stream:** event source mapping bất đồng bộ, Lambda nhận batch sự kiện (tối đa 1000 record hoặc 6 MB), xử lý mỗi record. Nếu hàm lỗi, toàn bộ batch được thực hiện lại nếu không có partial batch response.
+**Lambda đọc stream:** event source mapping bất đồng bộ, Lambda nhận batch sự kiện (mặc định 100, tối đa 10.000 record hoặc 6 MB), xử lý mỗi record. Nếu hàm lỗi, toàn bộ batch được thực hiện lại nếu không có partial batch response.
 **Xử lý sự kiện:** Lambda lấy pk từ Keys, lấy trạng thái từ NewImage, nếu trạng thái = SHIPPED thì gửi email qua SES hoặc SNS.
 **TTL xóa dữ liệu cũ:** thêm trường expireAt (timestamp Unix), bật TTL trên bảng, DynamoDB xóa item sau expireAt, thông thường (đến đấy 48 giờ).
 

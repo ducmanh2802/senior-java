@@ -111,7 +111,7 @@ t=90s  app lấy socket đó từ pool (pool tưởng còn sống) -> gửi requ
 
 ### Cách đặt cho khớp
 - **Thứ tự**: {{pool idle (keepalive-time)}} < {{server/LB idle timeout}}. Ví dụ LB 60s → pool đặt 30–45s.
-- **Kiểm tra kết nối**: Apache HttpClient {{setValidateAfterInactivity}}; HikariCP có {{keepaliveTime}} (Boo 3.2+ / HikariCP 5) để ping kết nối nhàn rỗi; tránh rely hoàn toàn vào TCP keepalive (mặc định 2 giờ).
+- **Kiểm tra kết nối**: Apache HttpClient {{setValidateAfterInactivity}}; HikariCP có {{keepaliveTime}} (HikariCP 4.0+) để ping kết nối nhàn rỗi; tránh rely hoàn toàn vào TCP keepalive (mặc định 2 giờ).
 - **Retry an toàn**: chỉ retry request **idempotent** (GET) khi gặp connection reset trước khi gửi; không retry POST blindly.
 - **Đồng bộ với hạ tầng**: đọc tài liệu LB (AWS ALB idle mặc định 60s, NLB 350s) và đặt pool thấp hơn.
 
@@ -598,10 +598,10 @@ Service A (Spring Boot) gọi service B (gRPC) qua mTLS. Deploy service B versio
     topic: 'osnet',
     level: 'mid',
     q: 'Một server Java chạy nhiều domain (api.a.com, api.b.com) trên cùng một IP:443. Client gọi https://api.a.com nhưng server trả chứng chỉ của api.b.com. Hãy giải thích SNI (Server Name Indication) là gì, tại sao thiếu SNI thì server trả sai cert, và client Java bật SNI như thế nào.',
-    a: `**Tóm tắt:** **SNI (Server Name Indication)** là extension trong **ClientHello** cho client báo tên domain (hostname) mình muốn kết nối **trước khi** server chọn chứng chỉ. Nếu client **không gửi SNI**, server không biết domain nào được yêu cầu và thường trả **chứng chỉ mặc định** (thường là domain đầu tiên cấu hình) → client verify hostname thất bại. Java ({{SSLSocket}}, {{SSLEngine}}, {{HttpClient}}, {{WebClient}}) **mặc định bật SNI** từ JDK 8u51 (2015) khi dùng hostname để tạo socket; nhưng nếu dùng IP trực tiếp hoặc custom {{SSLContext}} có thể tắt SNI.
+    a: `**Tóm tắt:** **SNI (Server Name Indication)** là extension trong **ClientHello** cho client báo tên domain (hostname) mình muốn kết nối **trước khi** server chọn chứng chỉ. Nếu client **không gửi SNI**, server không biết domain nào được yêu cầu và thường trả **chứng chỉ mặc định** (thường là domain đầu tiên cấu hình) → client verify hostname thất bại. Java ({{SSLSocket}}, {{SSLEngine}}, {{HttpClient}}, {{WebClient}}) **mặc định bật SNI** (từ JDK 7) khi dùng hostname để tạo socket; nếu dùng IP trực tiếp thì không gửi SNI (RFC 6066 không cho phép IP trong SNI), hoặc custom {{SSLContext}} có thể tắt SNI.
 
 ### Hiểu nhanh
-Hãy tưởng tượng một tòa nhà chung cư (một IP) có nhiều căn hộ (nhiều domain). Bạn (client) đến cửa chính, bảo vệ (server) hỏi "bạn đến thăm ai?". **SNI** chính là bạn báo tên chủ nhà **"tôi đến thăm anh A"** ngay lúc chào. Nếu bạn không nói (không có SNI), bảo vệ đưa khóa căn hộ đầu tiên (default cert) — sai người thì không vào được. Java từ JDK 8u51 tự báo tên(hostname) khi bạn gọi {{new SSLSocketFactory().createSocket("api.a.com", 443)}}.
+Hãy tưởng tượng một tòa nhà chung cư (một IP) có nhiều căn hộ (nhiều domain). Bạn (client) đến cửa chính, bảo vệ (server) hỏi "bạn đến thăm ai?". **SNI** chính là bạn báo tên chủ nhà **"tôi đến thăm anh A"** ngay lúc chào. Nếu bạn không nói (không có SNI), bảo vệ đưa khóa căn hộ đầu tiên (default cert) — sai người thì không vào được. Java (từ JDK 7) tự báo tên (hostname) khi bạn gọi {{new SSLSocketFactory().createSocket("api.a.com", 443)}}.
 
 ### Thuật ngữ
 - **ClientHello**: gói tin đầu tiên của client trong TLS handshake, chứa version, cipher suite, random, **extensions**.
@@ -633,15 +633,15 @@ Client GỬI SNI: api.b.com
 - **Server side**: Tomcat {{<Connector ... sslImplementationName="org.apache.tomcat.util.net.jsse.JSSEImplementation" />}} hỗ trợ SNI qua {{SSLHostConfig}} (mỗi host một cert). Spring Boot {{server.ssl.enabled-protocols}} không liên quan SNI; cấu hình multiple cert qua {{server.ssl.key-store}} không hỗ trợ trực tiếp, thường dùng reverse proxy (nginx, Envoy) terminate TLS.
 
 ### Lỗi hay gặp
-1. **Gọi bằng IP**: {{HttpClient.get("https://10.0.0.5/")}} → SNI gửi "10.0.0.5" (IP), server không match → trả default cert → hostname verify fail. Cách sửa: dùng hostname, hoặc {{HostnameVerifier}} custom (chỉ khi test).
+1. **Gọi bằng IP**: {{HttpClient.get("https://10.0.0.5/")}} → client không gửi SNI (RFC 6066 không cho phép IP), server không biết domain → trả default cert → hostname verify fail. Cách sửa: dùng hostname, hoặc {{HostnameVerifier}} custom (chỉ khi test).
 2. **Reverse proxy terminate TLS**: nginx/Envoy terminate TLS, chuyển HTTP plain tới Java. Java không thấy SNI. Nếu Java cần biết domain gốc, proxy phải truyền header {{X-Forwarded-Host}} hoặc {{Forwarded}}.
 3. **gRPC Java**: {{ManagedChannelBuilder.forAddress("host", port).useTransportSecurity()}} bật SNI theo host. Nếu dùng IP thì tắt SNI → cần override {{sslContext}} hoặc dùng DNS name.
 
 ### Ví dụ đời thực
-Team cấu hình 2 domain trên 1 nginx: {{api.a.com}} và {{api.b.com}}, cùng IP 203.0.113.10. Test {{curl -v https://api.b.com}} OK. Nhưng service Java dùng {{HttpClient}} gọi {{https://203.0.113.10}} (dùng IP vì "nhanh hơn không resolve DNS") → lỗi {{SSLPeerUnverifiedException: hostname in certificate didn't match}}. Nguyên nhân: client gửi SNI là IP, nginx trả default cert {{api.a.com}}. Sửa: dùng hostname {{api.b.com}} trong HttpClient, hoặc thêm {{HostnameVerifier}} cho phép IP (chỉ môi trường test).
+Team cấu hình 2 domain trên 1 nginx: {{api.a.com}} và {{api.b.com}}, cùng IP 203.0.113.10. Test {{curl -v https://api.b.com}} OK. Nhưng service Java dùng {{HttpClient}} gọi {{https://203.0.113.10}} (dùng IP vì "nhanh hơn không resolve DNS") → lỗi {{SSLPeerUnverifiedException: hostname in certificate didn't match}}. Nguyên nhân: gọi bằng IP nên client không gửi SNI, nginx trả default cert {{api.a.com}}. Sửa: dùng hostname {{api.b.com}} trong HttpClient, hoặc thêm {{HostnameVerifier}} cho phép IP (chỉ môi trường test).
 
 ### Trả lời mẫu khi phỏng vấn
-"SNI là extension trong ClientHello cho client báo hostname trước khi server chọn cert. Nếu thiếu SNI, server trả default cert → hostname verify fail. Java từ JDK 8u51 mặc định bật SNI khi tạo socket bằng hostname. Lỗi thường gặp là gọi bằng IP thay vì hostname, khiến SNI là IP và server không match. Mình kiểm tra bằng -Djavax.net.debug=ssl:handshake xem ClientHello có server_name không."
+"SNI là extension trong ClientHello cho client báo hostname trước khi server chọn cert. Nếu thiếu SNI, server trả default cert → hostname verify fail. Java (từ JDK 7) mặc định bật SNI khi tạo socket bằng hostname. Lỗi thường gặp là gọi bằng IP thay vì hostname, khiến client không gửi SNI và server trả cert mặc định. Mình kiểm tra bằng -Djavax.net.debug=ssl:handshake xem ClientHello có server_name không."
 
  > Senior tip: SNI được gửi **trong rõ (plaintext)** trong ClientHello — ai bắt gói tin thấy domain bạn truy cập. Đó là lý do TLS 1.3 giới thiệu **Encrypted Client Hello (ECH)** để mã hoá SNI. Nếu cần privacy cao, hãy theo dõi ECH (hiện còn thử nghiệm).`,
     follow: [
@@ -944,13 +944,13 @@ TCP đảm bảo **in-order delivery**: segment sequence number 100 mất, segme
 ### Trade-off & hiện thực
 - **HTTP/2**: hỗ trợ rộng rãi, proxy/LB mature, phù hợp hầu hết backend. HOL TCP chỉ rõ trên mạng lossy.
 - **HTTP/3**: tốt cho client-mobile, cross-region, lossy network. Server-side: cần kernel/user-space QUIC (nginx QUIC, Envoy QUIC, Cloudflare quiche). Browser hỗ trợ tốt (Chrome, Firefox).
-- **Java**: JDK 11+ hỗ trợ HTTP/2 client ({{HttpClient}}). HTTP/3: JDK chưa có sẵn (đang incubating), dùng thư viện ({{quiche4j}}, {{netty-incubator-transport-quic}}, {{vertx-quic}}). Spring Boot 3.2+ thử nghiệm HTTP/3 qua Undertow.
+- **Java**: JDK 11+ hỗ trợ HTTP/2 client ({{HttpClient}}). HTTP/3: JDK 26+ có sẵn trong {{HttpClient}} (JEP 517, opt-in bằng {{HttpClient.Version.HTTP_3}}); JDK 21/25 thì dùng thư viện ({{quiche4j}}, {{netty-incubator-transport-quic}}, {{vertx-quic}}). Phía server thường để edge/proxy (Envoy, nginx, CDN) terminate HTTP/3 rồi chuyển HTTP/1.1 hoặc HTTP/2 vào app.
 
 ### Ví dụ đời thực
 API gateway phục vụ mobile app cross-region (RTT 150ms, packet loss 1%). HTTP/2: p99 450ms do HOL TCP khi loss. Chuyển sang HTTP/3 (Envoy QUIC + mobile SDK QUIC): p99 giảm 280ms, connection migration giúp user đổi WiFi->4G không bị mất session. Trade-off: CPU server tăng ~15% (QUIC user-space), cần tuning congestion control.
 
 ### Trả lời mẫu khi phỏng vấn
-"HTTP/1.1 HOL ở ứng dụng (request tuần tự). HTTP/2 multiplexing trên 1 TCP connection giải quyết HOL ứng dụng nhưng vẫn bị HOL TCP: mất gói TCP làm treo tất cả stream. HTTP/3 (QUIC) chạy trên UDP, mỗi stream độc lập sequence/ACK, mất gói chỉ ảnh hưởng stream đó → không HOL. Handshake: HTTP/1.1/2+TLS 1.2 = 3-4 RTT; HTTP/2+TLS 1.3 = 2 RTT; HTTP/3 = 1 RTT (tích hợp TLS 1.3). Java HttpClient hỗ trợ HTTP/2, HTTP/3 còn incubating (dùng Netty QUIC hoặc vertx-quic)."
+"HTTP/1.1 HOL ở ứng dụng (request tuần tự). HTTP/2 multiplexing trên 1 TCP connection giải quyết HOL ứng dụng nhưng vẫn bị HOL TCP: mất gói TCP làm treo tất cả stream. HTTP/3 (QUIC) chạy trên UDP, mỗi stream độc lập sequence/ACK, mất gói chỉ ảnh hưởng stream đó → không HOL. Handshake: HTTP/1.1/2+TLS 1.2 = 3-4 RTT; HTTP/2+TLS 1.3 = 2 RTT; HTTP/3 = 1 RTT (tích hợp TLS 1.3). Java HttpClient hỗ trợ HTTP/2, HTTP/3 có từ JDK 26 (JEP 517); bản cũ hơn dùng Netty QUIC hoặc vertx-quic."
 
  > Senior tip: Đừng vội chuyển HTTP/3 cho backend-to-backend trong cùng DC (loss ≈ 0) — HTTP/2 đủ tốt, mature, ít CPU hơn. HTTP/3 tỏa sáng ở **edge (client-mobile, cross-region, CDN)**. Nếu dùng HTTP/3, nhớ tuning **congestion control (CUBIC/BBR)** và **max_datagram_frame_size** cho MTU path.`,
     follow: [
@@ -1201,8 +1201,8 @@ Triệu chứng ứng dụng: **connection reset ngẫu nhiên**, **SYN không c
 Mục tiêu: **không bao giờ chậm hơn IPv4 đơn độc**, và tận dụng IPv6 khi tốt.
 
 ### Java & Happy Eyeballs
- - **JDK 11+**: {{HttpClient}} ({{java.net.http.HttpClient}}) **mặc định bật Happy Eyeballs** ({{HttpClient.Builder.connectTimeout}} không liên quan; internal logic race IPv6/IPv4).
- - **JDK 17+**: {{Socket}}, {{SSLSocket}}, {{InetAddress}} cải tiến Happy Eyeballs.
+ - **JDK (kể cả 21/25)**: {{HttpClient}} ({{java.net.http.HttpClient}}) và {{Socket}} **không** cài Happy Eyeballs: chỉ kết nối tới một địa chỉ (địa chỉ đầu tiên resolver trả về), không race IPv6/IPv4 và không tự thử địa chỉ kế tiếp (JDK-8257080; năm 2026 net-dev mới bàn đề xuất bổ sung).
+ - Muốn có Happy Eyeballs: dùng thư viện client có hỗ trợ, hoặc tự race kết nối trên danh sách {{InetAddress.getAllByName(host)}} với connect timeout ngắn.
  - **System property**:
     - {{-Djava.net.preferIPv4Stack=true}} -> **tắt IPv6 hoàn toàn**, không Happy Eyeballs.
     - {{-Djava.net.preferIPv6Addresses=true}} -> ưu tiên IPv6 (mặc định false).
@@ -1210,7 +1210,7 @@ Mục tiêu: **không bao giờ chậm hơn IPv4 đơn độc**, và tận dụn
  - **Kiểm tra**: bật {{-Djava.net.debug=all}} hoặc {{-Dsun.net.client.defaultConnectTimeout}} xem log race.
 
 ### Vì sao bị chậm 1-2 giây
- 1. **IPv6 hỏng/không route**: IPv6 SYN gửi ra, không có SYN-ACK (blackhole). Nếu **không có Happy Eyeballs** (JDK cũ, hoặc {{preferIPv4Stack=true}} tắt IPv6, hoặc code tự quản lý socket không race) -> chờ TCP timeout (mặc định ~75s trên Linux, nhưng ứng dụng thường đặt connect timeout 1-2s) -> timeout -> thử IPv4 -> tổng 1-2 giây.
+ 1. **IPv6 hỏng/không route**: IPv6 SYN gửi ra, không có SYN-ACK (blackhole). Nếu **không có Happy Eyeballs** (client JDK mặc định, hoặc {{preferIPv4Stack=true}} tắt IPv6, hoặc code tự quản lý socket không race) -> chờ TCP timeout (mặc định ~75s trên Linux, nhưng ứng dụng thường đặt connect timeout 1-2s) -> timeout -> thử IPv4 -> tổng 1-2 giây.
  2. **Race condition code tự viết**: code resolve -> lấy address đầu tiên (IPv6) -> connect -> timeout -> catch -> lấy address thứ 2 (IPv4) -> connect. Sequential fallback chậm.
  3. **OS bindv6only=1**: IPv6 socket không accept IPv4-mapped -> dual-stack server cần 2 socket; client Happy Eyeballs vẫn hoạt động nhưng server phức tạp hơn.
 
@@ -1230,10 +1230,10 @@ Mục tiêu: **không bao giờ chậm hơn IPv4 đơn độc**, và tận dụn
     - Pod cần {{sysctl net.ipv6.bindv6only=0}} (qua initContainer privileged hoặc node config).
 
 ### Ví dụ đời thực
- Service Java gọi API đối tác dual-stack. JDK 11, không config -> Happy Eyeballs bật. Một ngày đối tác IPv6 route hỏng (blackhole). Client race: IPv6 SYN -> chờ 200ms -> IPv4 SYN -> IPv4 connected (50ms) -> dùng IPv4. Tổng overhead 200ms (connection attempt delay) so với chỉ IPv4. Không có Happy Eyeballs (JDK 8 hoặc {{preferIPv4Stack=true}}): code tự fallback sequential -> connect timeout 1s -> IPv4 -> tổng 1.2s. Bật Happy Eyeballs giảm tail latency 80% khi IPv6 không ổn định.
+ Service Java gọi API đối tác dual-stack. JDK 11, client dùng thư viện HTTP có Happy Eyeballs (JDK HttpClient không có sẵn). Một ngày đối tác IPv6 route hỏng (blackhole). Client race: IPv6 SYN -> chờ 200ms -> IPv4 SYN -> IPv4 connected (50ms) -> dùng IPv4. Tổng overhead 200ms (connection attempt delay) so với chỉ IPv4. Không có Happy Eyeballs (JDK HttpClient/Socket mặc định hoặc {{preferIPv4Stack=true}}): code tự fallback sequential -> connect timeout 1s -> IPv4 -> tổng 1.2s. Bật Happy Eyeballs giảm tail latency 80% khi IPv6 không ổn định.
 
 ### Trả lời mẫu khi phỏng vấn
-"Happy Eyeballs (RFC 8305) là client race kết nối IPv6 và IPv4 song song, ưu tiên IPv6 nhưng fallback sang IPv4 sau 150-250ms nếu IPv6 chậm. Java 11+ HttpClient và 17+ Socket mặc định bật.   Nếu set {{java.net.preferIPv4Stack=true}} thì tắt IPv6, mất lợi ích race. Nếu code tự fallback sequential (connect IPv6 -> timeout -> connect IPv4) thì chậm 1-2s khi IPv6 hỏng. Mình không set preferIPv4Stack, để JDK race; OS đặt net.ipv6.bindv6only=0 cho dual-stack socket; K8s dùng ipFamilyPolicy PreferDualStack. Kết quả: IPv6 tốt thì dùng IPv6, IPv6 hỏng thì fallback 200ms, không bao giờ chậm hơn chỉ IPv4."
+"Happy Eyeballs (RFC 8305) là client race kết nối IPv6 và IPv4 song song, ưu tiên IPv6 nhưng fallback sang IPv4 sau 150-250ms nếu IPv6 chậm. JDK HttpClient và Socket không tự làm Happy Eyeballs, nên với Java tôi dùng thư viện có hỗ trợ hoặc tự race.   Nếu set {{java.net.preferIPv4Stack=true}} thì tắt IPv6, mất lợi ích race. Nếu code tự fallback sequential (connect IPv6 -> timeout -> connect IPv4) thì chậm 1-2s khi IPv6 hỏng. Mình không set preferIPv4Stack, để JDK race; OS đặt net.ipv6.bindv6only=0 cho dual-stack socket; K8s dùng ipFamilyPolicy PreferDualStack. Kết quả: IPv6 tốt thì dùng IPv6, IPv6 hỏng thì fallback 200ms, không bao giờ chậm hơn chỉ IPv4."
 
  > Senior tip: **Đừng đoán IPv6 tốt/xấu** — hãy bật Happy Eyeballs để client tự quyết định real-time. Và nhớ: **DNS resolver trả AAAA trước A** (RFC 6724), nên race logic phải dùng danh sách address theo thứ tự resolver trả về. Nếu dùng custom resolver (Consul, etcd), hãy giữ thứ tự IPv6 trước.   Test bằng {{curl -v --connect-timeout 2 http://[::1]:8080}} vs IPv4.`,
     follow: [

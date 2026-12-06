@@ -423,13 +423,14 @@ Stakeholders cần tham gia để ra quyết định có thông tin, dựa trên
 - "To always choose the cheapest option available regardless of quality" bỏ qua chất lượng, có thể chọn model không đủ tốt.
 
 > Senior tip: cost-benefit là so sánh giá với chất lượng cho từng use case, không phải mặc định chọn rẻ nhất.` },
-{ id: 'qz-ccap-201', topic: 'claude', level: 'mid', multi: true, q: '[Stakeholder & Lifecycle] Which documents are typically used to communicate with stakeholders in the Claude project lifecycle? (Choose 2)', options: ['Code files', 'Project status reports/Architecture decision records (ADRs)', 'Deployment logs', 'Meeting notes only'], answer: [1, 3], explain: `**Tóm tắt:** Báo cáo trạng thái và tài liệu kiến trúc.
+{ id: 'qz-ccap-201', topic: 'claude', level: 'mid', multi: true, q: '[Stakeholder & Lifecycle] Which documents are typically used to communicate with stakeholders in the Claude project lifecycle? (Choose 2)', options: ['Code files', 'Project status reports', 'Deployment logs', 'Meeting notes only, with no written decisions', 'Architecture decision records (ADRs)'], answer: [1, 4], explain: `**Tóm tắt:** Báo cáo trạng thái và tài liệu kiến trúc.
 
 ### Vì sao đáp án đúng
 ADRs ghi lại các quyết định thiết kế, status reports cập nhật tiến độ.
 
 ### Vì sao từng phương án sai
-- Code file/logs không phù hợp để giao tiếp ở mức quản lý/kinh doanh.` },
+- Code file/logs không phù hợp để giao tiếp ở mức quản lý/kinh doanh.
+- Chỉ có biên bản họp: thiếu quyết định có cấu trúc và tiến độ tổng hợp, người không dự họp khó theo dõi.` },
 { id: 'qz-ccap-202', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] When a model update is released by Anthropic, what should stakeholders do?', options: ['Ignore the update and keep using the current model forever', 'Assess the impact on the current system and decide whether to upgrade', 'Upgrade immediately without any testing or review beforehand', 'Downgrade to an older model to avoid making any change'], answer: 1, explain: `**Tóm tắt:** Đánh giá ảnh hưởng và quyết định nâng cấp.
 
 ### Vì sao đáp án đúng
@@ -527,7 +528,7 @@ Temp 0 là deterministic (luôn giống nhau), temp cao làm Claude sáng tạo 
 { id: 'qz-ccap-212', topic: 'claude', level: 'mid', multi: true, q: '[Models & Context] Which Claude models are available in the current ecosystem? (Choose 2)', options: ['Opus', 'Sonnet', 'GPT-4', 'Llama-3'], answer: [0, 1], explain: `**Tóm tắt:** Opus và Sonnet là các mô hình chính.
 
 ### Vì sao đáp án đúng
-Opus và Sonnet là các phiên bản nổi bật của gia đình Claude 3/3.5.
+Opus và Sonnet là các dòng model của Claude (cùng với Haiku và Fable); bản hiện hành là Opus 5.5 và Sonnet 5.5.
 
 ### Vì sao từng phương án sai
 - GPT-4 (OpenAI) và Llama-3 (Meta) không phải của Anthropic.` },
@@ -1451,7 +1452,7 @@ Trước khi ra mắt, cần một cách đo chất lượng khách quan. Bộ v
  - **Three independent gateways:** không có single control plane, config drift, observability phân mảnh.
  - **Single gateway in us-central1:** latency cao cho EU/Asia, vi phạm data residency.
  - **Manual spreadsheet:** không scale, dễ lỗi, không real-time.` },
-{ id: 'qz-ccap-288', topic: 'claude', level: 'senior', multi: true, q: '[Enterprise Integration] An insurance company processes claims documents with Claude. Some documents contain fraud indicators that must trigger human review. Which two design choices ensure fraud signals are never missed? (Choose 2)', options: ['Let Claude decide autonomously whether to escalate', 'Define explicit fraud detection rules in a deterministic pre-filter that runs before Claude, and require human review for any flagged claim', 'Put fraud rules only in the system prompt', 'Disable human review to save time'], answer: [1, 2], explain: `**Tóm tắt:** Pre-filter deterministic chạy trước Claude, và bắt buộc human review cho claim bị flag.
+{ id: 'qz-ccap-288', topic: 'claude', level: 'senior', multi: true, q: '[Enterprise Integration] An insurance company processes claims documents with Claude. Some documents contain fraud indicators that must trigger human review. Which two design choices ensure fraud signals are never missed? (Choose 2)', options: ['Let Claude decide autonomously whether to escalate', 'Define explicit fraud detection rules in a deterministic pre-filter that runs before Claude', 'Require human review for every claim flagged by the pre-filter or by Claude, enforced in application code rather than left to the model', 'Disable human review to save time', 'Put fraud rules only in the system prompt'], answer: [1, 2], explain: `**Tóm tắt:** Pre-filter deterministic chạy trước Claude, và bắt buộc human review cho claim bị flag.
  
 ### Vì sao đáp án đúng
  **Deterministic pre-filter** chạy trước Claude, dùng rules engine (không phải LLM) để detect fraud indicators — đảm bảo 100% các pattern đã biết đều bị bắt. **Human review bắt buộc** cho claim bị flag tạo safety net: ngay cả khi pre-filter miss, reviewer con người có cơ hội phát hiện. Pre-filter + human review = defense in depth.
@@ -1573,10 +1574,10 @@ Trước khi ra mắt, cần một cách đo chất lượng khách quan. Bộ v
  - **Shared key + unit names in prompt:** prompt không phải security boundary; data vẫn shared ở provider level.
  - **Disable all:** overkill, mất business value.
  - **Encrypt prompts:** provider vẫn nhận data, encryption không thay đổi data processing relationship.` },
-{ id: 'qz-ccap-302', topic: 'claude', level: 'lead', multi: true, q: '[Governance & Risk] A company deploys a Claude-powered chatbot for customer service. Which two incident response preparations are essential? (Choose 2)', options: ['A runbook with: provider status check, health check commands, failover procedure, and error code dashboard', 'A plan to blame the vendor immediately', 'No preparation needed because AI never fails', 'Delete all logs when an incident occurs'], answer: [0, 1], explain: `**Tóm tắt:** Runbook có provider status check, health check, failover procedure, error code dashboard.
+{ id: 'qz-ccap-302', topic: 'claude', level: 'lead', multi: true, q: '[Governance & Risk] A company deploys a Claude-powered chatbot for customer service. Which two incident response preparations are essential? (Choose 2)', options: ['A runbook with: provider status check, health check commands, failover procedure, and error code dashboard', 'A plan to blame the vendor immediately', 'No preparation needed because AI never fails', 'Delete all logs when an incident occurs', 'A communication and escalation plan: named on-call owners, severity levels, and pre-written customer status messages'], answer: [0, 4], explain: `**Tóm tắt:** Runbook có provider status check, health check, failover procedure, error code dashboard; và kế hoạch liên lạc/escalation có người trực, mức độ nghiêm trọng, mẫu thông báo khách hàng.
  
 ### Vì sao đáp án đúng
- **Runbook (sổ tay vận hành)** chuẩn bị sẵn: check provider status page, run health checks, execute failover procedure, monitor error code dashboard. Đây là chuẩn SRE cho AI systems. Khi incident xảy ra, on-call engineer làm theo runbook thay vì improvise.
+ **Runbook (sổ tay vận hành)** chuẩn bị sẵn: check provider status page, run health checks, execute failover procedure, monitor error code dashboard. Đây là chuẩn SRE cho AI systems. Khi incident xảy ra, on-call engineer làm theo runbook thay vì improvise. **Kế hoạch liên lạc và escalation** xác định ai trực, khi nào báo cấp trên theo severity, và có sẵn mẫu thông báo để khách hàng được cập nhật sớm, nhất quán.
  
 ### Vì sao các phương án sai
  - **Blame vendor:** không giải quyết incident, làm mất relationship.
@@ -2022,7 +2023,7 @@ Claude Opus 5.5 (và Sonnet 5.5, Haiku 5.5, Fable 5.2) dùng **adaptive thinking
 { id: 'qz-ccap-353', topic: 'claude', level: 'senior', q: '[Models & Context] Prompt caching trên Claude: cache write price cao hơn input thường 1.25x (TTL 5p) hoặc hơn (TTL 1h); cache read price rẻ hơn ~0.1x. Khi nào cache đủ điều kiện hit?', options: ['Khi prefix byte-for-byte identical với cached prefix, từ đầu prompt đến breakpoint', 'Khi prompt có ý nghĩa tương tự (semantic similarity)', 'Khi dùng cùng model và temperature', 'Khi user_id giống nhau'], answer: 0, explain: `**Tóm tắt:** Cache hit yêu cầu prefix byte-for-byte identical từ đầu prompt đến breakpoint.
 
 ### Vì sao đáp án đúng
-**Prompt caching** mechanism: (1) Client gửi request kèm cache_control: {type: "ephemeral"} (hoặc explicit breakpoint) trên system prompt / user message blocks; (2) Anthropic compute **prefix hash** byte-for-byte từ đầu request đến breakpoint; (3) **Hit** chỉ khi prefix hash **identical** (cùng model version, cùng content, cùng thứ tự block, không có timestamp/dynamic content trong prefix); (4) **Write**: lần đầu thấy prefix → ghi cache, tính giá **write** (1.25x input cho TTL 5p, cao hơn cho 1h); (5) **Read**: các request sau cùng prefix → tính giá **read** (~0.1x input, Opus/Sonnet 5.5: $0.20/MTok). Semantic similarity, user_id, temperature **không ảnh hưởng** cache key.
+**Prompt caching** mechanism: (1) Client gửi request kèm cache_control: {type: "ephemeral"} (hoặc explicit breakpoint) trên system prompt / user message blocks; (2) Anthropic compute **prefix hash** byte-for-byte từ đầu request đến breakpoint; (3) **Hit** chỉ khi prefix hash **identical** (cùng model version, cùng content, cùng thứ tự block, không có timestamp/dynamic content trong prefix); (4) **Write**: lần đầu thấy prefix → ghi cache, tính giá **write** (1.25x input cho TTL 5p, cao hơn cho 1h); (5) **Read**: các request sau cùng prefix → tính giá **read** (~0.1x input; riêng Opus 5.5 $0.20/MTok và Sonnet 5.5 $0.10/MTok, tức 0.05x). Semantic similarity, user_id, temperature **không ảnh hưởng** cache key.
 
 ### Vì sao các phương án sai
 - **Semantic similarity**: cache key là byte hash, không phải embedding.

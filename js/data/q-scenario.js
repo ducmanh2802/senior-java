@@ -3228,7 +3228,7 @@ Giống một quầy thu ngân đóng ca: quản lý vừa **tắt đèn quầy*
 
 ### Giả thuyết và cách xác minh
 1. **Race giữa SIGTERM và việc gỡ endpoint.** Ghi log thời điểm nhận SIGTERM (shutdown hook) và so với thời điểm IP biến mất khỏi {{kubectl get endpointslices -l kubernetes.io/service-name=payment -w}}; ingress vẫn gửi request tới IP đó sau SIGTERM 2–5 giây.
-2. **App tắt ngay, không chờ request đang chạy.** Kiểm tra {{server.shutdown}}: Spring Boot mặc định luôn là immediate (tắt ngay); muốn graceful phải đặt {{server.shutdown=graceful}}.
+2. **App tắt ngay, không chờ request đang chạy.** Kiểm tra {{server.shutdown}}: trước Spring Boot 3.4 mặc định là immediate (tắt ngay), muốn graceful phải đặt {{server.shutdown=graceful}}; từ 3.4 mặc định đã là graceful, nên kiểm tra có ai đặt {{server.shutdown=immediate}} không.
 3. **Grace period quá ngắn.** Request 15 giây + chờ endpoint, nhưng {{terminationGracePeriodSeconds}} vẫn 30 với shutdown phase dài, có thể bị SIGKILL (exit 137).
 4. **Pod mới nhận traffic quá sớm.** Readiness trả UP trước khi warm-up xong, request đầu bị timeout.
 
@@ -8950,7 +8950,7 @@ Sàn bán hàng chuyển server từ UTC+7 sang UTC. Báo cáo doanh thu ngày 2
 1. Xem access log gateway: 502 đến IP pod cũ sau SIGTERM, hay 504 tới IP pod mới trong phút đầu deploy.
 2. Log pod cũ: thời gian nhận SIGTERM so với thời gian IP khỏi EndpointSlice.
 3. Log pod mới: thời gian từ khởi động đến readiness UP, và thời gian request đầu tiên.
-4. Kiểm tra {{server.shutdown}}: Spring Boot mặc định luôn là immediate (tắt ngay); muốn graceful phải đặt {{server.shutdown=graceful}}.
+4. Kiểm tra {{server.shutdown}}: trước Spring Boot 3.4 mặc định là immediate (tắt ngay), muốn graceful phải đặt {{server.shutdown=graceful}}; từ 3.4 mặc định đã là graceful, nên kiểm tra có ai đặt {{server.shutdown=immediate}} không.
 
 ### Cách sửa
 ~~~yaml

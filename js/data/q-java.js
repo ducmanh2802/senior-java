@@ -80,7 +80,7 @@ record UserKey(String id) {}
 - Literal {{"hello"}} được resolve lúc load class và đưa vào **string pool** (từ Java 7 nằm trên heap, không phải PermGen).
 - {{new String("hello")}} tạo object mới trên heap; literal bên trong vẫn lấy từ pool.
 - {{==}} so sánh reference, {{equals}} so sánh nội dung.
-- {{intern()}} tra pool: nếu có chuỗi bằng nội dung thì trả về instance trong pool, nếu chưa có thì thêm vào và trả về chính nó. Từ Java 7, chuỗi không còn trong pool cũng có thể được thu gom khi không còn ai tham chiếu.
+- {{intern()}} tra pool: nếu có chuỗi bằng nội dung thì trả về instance trong pool, nếu chưa có thì thêm vào và trả về chính nó. Từ Java 7, chuỗi đã intern trong pool cũng được GC thu gom khi không còn ai tham chiếu.
 
 ~~~java
 String a = "hello";                  // pool
@@ -105,8 +105,8 @@ JVM -> String pool: intern() → trả về instance trong pool
 - Nối chuỗi trong {{toString()}} của entity trong log nóng cũng tạo rác; cân nhắc log theo tham số.
 - {{intern()}} trên dữ liệu không lặp lại (ví dụ mỗi request một UUID) làm pool phình to; chỉ dùng khi biết chắc tập giá trị nhỏ và lặp nhiều.
 
-### Bên trong String pool: một hash table cố định số bucket
-String pool là một **hash table nội bộ của JVM** (StringTable), số bucket cố định lúc khởi động ({{-XX:StringTableSize}}, mặc định 65.536 từ Java 11). Mỗi lần {{intern()}} phải tính hash và duyệt chuỗi trong bucket. Đưa hàng triệu chuỗi khác nhau vào pool → mỗi bucket dài ra, {{intern()}} chậm dần, và GC phải quét bảng này. Đó là lý do {{intern()}} chỉ hợp với tập giá trị **nhỏ và lặp lại nhiều** (mã tiền tệ, mã quốc gia, tên trạng thái).
+### Bên trong String pool: một hash table native của JVM
+String pool là một **hash table nội bộ của JVM** (StringTable), số bucket ban đầu đặt bằng {{-XX:StringTableSize}} (mặc định 65.536 từ Java 11). Trước Java 11 số bucket cố định; từ Java 11 bảng là concurrent hash table tự grow khi chuỗi trong bucket dài ra. Mỗi lần {{intern()}} phải tính hash và duyệt chuỗi trong bucket. Đưa hàng triệu chuỗi khác nhau vào pool → bảng phình to (tốn bộ nhớ native, phải grow/rehash), {{intern()}} chậm dần, và GC phải quét bảng này. Đó là lý do {{intern()}} chỉ hợp với tập giá trị **nhỏ và lặp lại nhiều** (mã tiền tệ, mã quốc gia, tên trạng thái).
 **String Deduplication** của G1 là cách khác: GC tự phát hiện các String có mảng {{byte[]}} giống nhau và cho chúng **dùng chung mảng** (object String vẫn riêng), không cần sửa code, chạy nền.
 
 ### Ví dụ đời thực
@@ -757,7 +757,7 @@ Một service đối soát nạp 2 triệu giao dịch vào {{HashMap<TxKey, Tx>
 ### Trả lời mẫu khi phỏng vấn
 "HashMap là một mảng bucket. Khi put, nó lấy hashCode của key, trộn 16 bit cao xuống 16 bit thấp bằng XOR để bit cao cũng ảnh hưởng tới vị trí, rồi tính index bằng n trừ 1 AND hash, vì capacity luôn là luỹ thừa của 2. Mỗi bucket là danh sách liên kết; từ Java 8, bucket dài từ 8 phần tử trở lên và bảng đã ít nhất 64 bucket thì chuyển thành cây đỏ-đen để worst case là log n thay vì n, chủ yếu để chống hash flooding. Khi số phần tử vượt capacity nhân load factor 0,75, bảng gấp đôi và mỗi bucket tách thành hai nhóm theo một bit của hash, không cần tính lại hash. Thực tế tôi chú ý ba điều: hashCode của key phải phân bố tốt và ổn định, key không được thay đổi sau khi put, và đặt capacity ban đầu cho map lớn. HashMap không thread-safe, dùng đồng thời thì phải chọn ConcurrentHashMap."
 
-> Senior tip: đặt capacity ban đầu cho map lớn (ví dụ map cấu hình 100k entry) để tránh 10+ lần resize lúc khởi động; và nếu nghi ngờ hash flooding từ input người dùng, dùng key kiểu {{String}} với salt hoặc giới hạn kích thước request.`,
+> Senior tip: đặt capacity ban đầu cho map lớn (ví dụ map cấu hình 100k entry) để tránh 10+ lần resize lúc khởi động; và nếu nghi ngờ hash flooding từ input người dùng, dùng key implements {{Comparable}} (như {{String}}) để bucket dạng cây vẫn giữ O(log n), và giới hạn kích thước request (số tham số, số field JSON). Thêm salt cố định vào {{String}} không giúp gì: hai chuỗi cùng độ dài trùng hash vẫn trùng hash sau khi nối cùng một prefix.`,
   follow: [
     'Vì sao capacity phải là luỹ thừa của 2 và load factor 0.75?',
     'Treeify threshold 8 và untreeify 6 — vì sao không dùng cùng một ngưỡng?',
@@ -1546,7 +1546,7 @@ Một endpoint sort danh sách 1 triệu đơn hàng theo status rồi createdAt
     return result;
 }
 
-// Cách 3: Record (Java 14+) — tự sinh hashCode đúng contract
+// Cách 3: Record (Java 16+) — tự sinh hashCode đúng contract
 record Key(Long id, String name, String category) {}
 ~~~
 - Nguyên tắc: **prime multiplier** (31, 37, 1000003) để phân tán bit; mix bit cao xuống thấp ({{h ^ (h >>> 16)}} như {{HashMap.spread}}).
@@ -2063,7 +2063,7 @@ Map<String, User> byEmail = users.stream()
 - Không có merge function thì không thể biết giữ bản nào; đừng bỏ qua lỗi này bằng cách nuốt exception.
 
 ### groupingBy
-- {{groupingBy(classifier)}} trả {{Map<K, List<T>>}}; classifier trả null ⇒ NPE (do {{computeIfAbsent}}/key null).
+- {{groupingBy(classifier)}} trả {{Map<K, List<T>>}}; classifier trả null ⇒ NPE (collector gọi {{Objects.requireNonNull}} lên key, thông báo "element cannot be mapped to a null key").
 - Downstream: {{counting()}}, {{mapping()}}, {{summingInt()}}, {{averagingInt()}}, {{joining()}}, {{toSet()}}, {{collectingAndThen()}}.
 - Muốn map con là {{Set}} hoặc kiểu khác: truyền downstream {{toSet()}}, {{toMap()}}...
 - Muốn giữ thứ tự: {{groupingBy(classifier, LinkedHashMap::new, downstream)}}.
@@ -2088,7 +2088,7 @@ Map<String, User> byEmail = users.stream()
 Batch kết xuất báo cáo doanh thu theo khách hàng, nhóm đơn hàng bằng {{groupingBy(Order::getEmail, toList())}}. Lần chạy đầu production, job dừng giữa chừng sau 15 phút, log ghi {{NullPointerException}} trỏ đến dòng collect. Điều tra: 2% đơn hàng là khách lẻ, getEmail() trả null, classifier trả null gây NPE (key null) và hủy toàn bộ stream. Sửa: lọc đơn có email trước, riêng khách lẻ gom vào khóa "KHACH_LE" bằng {{groupingBy(o -> o.getEmail() == null ? "KHACH_LE" : o.getEmail())}}. Kết quả: batch xử lý hết 85.000 đơn, 0 lỗi, báo cáo đúng số.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi dùng {{toMap}}, em luôn kèm hàm merge, vì nếu key trùng và không có merge function thì {{toMap}} ném {{IllegalStateException}} và làm hỏng toàn bộ stream. Hàm merge giúp em giữ bản mới nhất theo updatedAt, tránh mất âm thầm dữ liệu. Nếu value có thể null, em lọc bằng {{filter(Objects::nonNull)}} hoặc dùng giá trị mặc định để tránh NPE. Với {{groupingBy}}, classifier trả null cũng khiến pipeline dừng vì {{computeIfAbsent}} không chấp nhận key null, nên em kiểm tra hoặc gán giá trị mặc định trước khi collect. Em thường dùng downstream counting() để thống kê số đơn mỗi khách thay vì load toàn bộ danh sách vào bộ nhớ. Em từng gặp batch nhóm đơn hàng theo email dừng lỗi ở production vì email khách hàng null; em sửa bằng cách lọc null và gom khách lẻ vào khóa riêng, batch sau đó chạy xong tám mươi ngàn đơn mà không lỗi. Em cũng ưu tiên {{LinkedHashMap}} khi báo cáo cần giữ thứ tự, và hạn chế stream song song nếu classifier có side effect."
+"Khi dùng {{toMap}}, em luôn kèm hàm merge, vì nếu key trùng và không có merge function thì {{toMap}} ném {{IllegalStateException}} và làm hỏng toàn bộ stream. Hàm merge giúp em giữ bản mới nhất theo updatedAt, tránh mất âm thầm dữ liệu. Nếu value có thể null, em lọc bằng {{filter(Objects::nonNull)}} hoặc dùng giá trị mặc định để tránh NPE. Với {{groupingBy}}, classifier trả null cũng khiến pipeline dừng vì collector chủ động kiểm tra key bằng {{Objects.requireNonNull}} và ném NPE, nên em kiểm tra hoặc gán giá trị mặc định trước khi collect. Em thường dùng downstream counting() để thống kê số đơn mỗi khách thay vì load toàn bộ danh sách vào bộ nhớ. Em từng gặp batch nhóm đơn hàng theo email dừng lỗi ở production vì email khách hàng null; em sửa bằng cách lọc null và gom khách lẻ vào khóa riêng, batch sau đó chạy xong tám mươi ngàn đơn mà không lỗi. Em cũng ưu tiên {{LinkedHashMap}} khi báo cáo cần giữ thứ tự, và hạn chế stream song song nếu classifier có side effect."
 > Senior tip: khi map dữ liệu từ DB, luôn giả định key có thể trùng và value có thể null; viết merge function rõ ràng (ví dụ giữ bản mới nhất theo timestamp) thay vì để exception nổ ở production. Và với báo cáo, dùng {{LinkedHashMap}}/{{TreeMap}} để thứ tự ổn định giữa các lần chạy.`,
   follow: [
     'Vì sao {{toMap}} ném NPE khi value null?',
@@ -2458,7 +2458,7 @@ Một service phân quyền so sánh {{if (user.getTenantId() == resource.getTen
 ### Trả lời mẫu khi phỏng vấn
 "Autoboxing là compiler tự chuyển giữa kiểu nguyên thuỷ và wrapper, thực chất gọi valueOf khi box và intValue khi unbox. Integer.valueOf có cache các giá trị từ âm 128 đến 127, nên so sánh hai Integer bằng dấu bằng bằng chỉ tình cờ đúng với số nhỏ, còn với số lớn hơn thì so sánh reference và ra false; đây là bug hay qua được test vì dữ liệu test thường nhỏ. Tôi luôn dùng equals hoặc so sánh giá trị nguyên thuỷ. Unbox một wrapper null sẽ ném NullPointerException, hay gặp khi map get trả về null rồi cộng vào int, hoặc entity có cột nullable map sang int. Trong vòng lặp nóng, boxing tạo rất nhiều object rác, nên tôi dùng kiểu nguyên thuỷ, mảng hoặc IntStream, LongAdder, thay vì collection của wrapper."
 
-> Senior tip: bật {{-XX:+PrintCompilation}} và {{-XX:+PrintInlining}} để xem JIT có loại bỏ boxing không; trong code quan trọng (low latency), viết thủ công dùng primitive hoặc dùng thư viện primitive collection. Đừng tin rằng "JIT sẽ lo" — đo bằng JMH.`,
+> Senior tip: bật {{-XX:+PrintCompilation}} và {{-XX:+PrintInlining}} (flag diagnostic, cần kèm {{-XX:+UnlockDiagnosticVMOptions}}) để xem JIT có loại bỏ boxing không; trong code quan trọng (low latency), viết thủ công dùng primitive hoặc dùng thư viện primitive collection. Đừng tin rằng "JIT sẽ lo" — đo bằng JMH.`,
   follow: [
     'Vì sao {{Integer}} cache mặc định -128..127 và làm sao mở rộng?',
     'Ternary operator {{flag ? 1 : null}} ném NPE khi gán cho {{int}} — tại sao?',
@@ -2714,7 +2714,7 @@ Một thư viện nội bộ có interface {{PaymentGateway}} dùng ở 14 servi
   topic: 'core',
   level: 'senior',
   q: 'Java I/O vs NIO: buffer, channel, {{Files}} API, đọc file lớn theo stream, zero-copy {{transferTo}}.',
-  a: `**Tóm tắt:** I/O truyền thống (stream) blocking, byte-by-byte; NIO (New I/O) dùng **buffer + channel**, non-blocking, memory-mapped, zero-copy. {{Files}} API (Java 7+) tiện cho thao tác file hệ thống; đọc file lớn dùng {{Files.lines}}/{{Files.newInputStream}} + stream; {{transferTo}} truyền dữ liệu kernel-to-kernel không copy qua user space.
+  a: `**Tóm tắt:** I/O truyền thống (stream) blocking, xử lý theo luồng byte/char (stream-oriented); NIO (New I/O) dùng **buffer + channel**, non-blocking, memory-mapped, zero-copy. {{Files}} API (Java 7+) tiện cho thao tác file hệ thống; đọc file lớn dùng {{Files.lines}}/{{Files.newInputStream}} + stream; {{transferTo}} truyền dữ liệu kernel-to-kernel không copy qua user space.
  
 ### I/O truyền thống vs NIO
 | Đặc điểm | java.io (Stream) | java.nio (Buffer/Channel) |
@@ -2772,8 +2772,8 @@ try (var in = FileChannel.open(src, StandardOpenOption.READ);
 Hệ thống lưu file log ứng dụng dạng text, mỗi ngày khoảng 8GB, cần lọc dòng chứa ERROR để điều tra sự cố. Lúc đầu dev dùng {{Files.readAllBytes}} load toàn bộ file vào bộ nhớ, máy OutOfMemoryError vì heap chỉ 2GB. Sửa sang {{Files.lines(path)}} đọc lazy theo dòng, lọc dòng chứa "ERROR" và in ra, dùng try-with-resources để tự đóng stream. Từ 8GB file chỉ tốn vài megabyte heap, job chạy xong trong vài phút không OOM. Nếu cần sao lưu file log sang ổ khác, em dùng {{FileChannel.transferTo}} sao chép kernel-to-kernel không qua bộ nhớ ứng dụng, nhanh hơn và không làm đầy heap.
 
 ### Trả lời mẫu khi phỏng vấn
-"I/O truyền thống như {{FileInputStream}} đọc byte-by-byte và block luồng cho đến khi xong, còn NIO dùng {{Buffer}} và {{Channel}}: dữ liệu đọc vào bộ nhớ đệm rồi kênh truyền, cho phép không block và sử dụng {{Selector}} quản lý nhiều kênh cùng lúc. {{Files}} API (Java 7+) hỗ trợ thao tác hệ thống file như {{Files.lines}} đọc file lớn theo dòng không đầy bộ nhớ, và {{Files.walk}} duyệt thư mục. Đọc file lớn phải tránh {{readAllBytes}}/{{readAllLines}} load hết vào heap, dùng stream hoặc {{BufferedReader}} theo dòng. Zero-copy {{transferTo}} truyền dữ liệu giữa hai kênh tại kernel, không copy qua user space, thích hợp copy file lớn hoặc gửi qua mạng. {{MappedByteBuffer}} ánh xạ file vào bộ nhớ nhưng khó unmap và không dùng cho file quá 2GB trên 32-bit."
-> Senior tip: với log processing lớn, dùng {{Files.lines}} + parallel stream (nếu CPU-bound) hoặc {{BufferedReader}} tuần tự (nếu I/O-bound). Với copy file lớn hoặc gửi file qua network, luôn ưu tiên {{transferTo}}. Tránh {{MappedByteBuffer}} cho file > 2GB trên 32-bit hoặc khi cần đóng gấp (unmap khó khăn, dùng {{Cleaner}} hoặc reflection hack).`,
+"I/O truyền thống như {{FileInputStream}} đọc theo luồng byte (stream-oriented) và block luồng cho đến khi xong, còn NIO dùng {{Buffer}} và {{Channel}}: dữ liệu đọc vào bộ nhớ đệm rồi kênh truyền, cho phép không block và sử dụng {{Selector}} quản lý nhiều kênh cùng lúc. {{Files}} API (Java 7+) hỗ trợ thao tác hệ thống file như {{Files.lines}} đọc file lớn theo dòng không đầy bộ nhớ, và {{Files.walk}} duyệt thư mục. Đọc file lớn phải tránh {{readAllBytes}}/{{readAllLines}} load hết vào heap, dùng stream hoặc {{BufferedReader}} theo dòng. Zero-copy {{transferTo}} truyền dữ liệu giữa hai kênh tại kernel, không copy qua user space, thích hợp copy file lớn hoặc gửi qua mạng. {{MappedByteBuffer}} ánh xạ file vào bộ nhớ nhưng khó unmap và mỗi lần map tối đa 2GB (Integer.MAX_VALUE) trên mọi nền tảng, file lớn hơn phải map nhiều đoạn."
+> Senior tip: với log processing lớn, dùng {{Files.lines}} + parallel stream (nếu CPU-bound) hoặc {{BufferedReader}} tuần tự (nếu I/O-bound). Với copy file lớn hoặc gửi file qua network, luôn ưu tiên {{transferTo}}. Nhớ mỗi {{MappedByteBuffer}} tối đa 2GB (file lớn hơn phải map nhiều đoạn, hoặc dùng {{MemorySegment}} của FFM API từ Java 22); tránh nó khi cần đóng gấp (unmap khó khăn: dùng {{Cleaner}}/reflection hack, hoặc {{Arena}} của FFM API để unmap chủ động).`,
   follow: [
     'Vì sao {{transferTo}} nhanh hơn đọc vào buffer rồi ghi ra?',
     'Khi nào dùng {{ByteBuffer.allocateDirect}} thay vì {{allocate}}?',
@@ -6934,7 +6934,7 @@ Service giỏ hàng nạp 180.000 sản phẩm vào {{HashMap<String, Product>}}
 > Senior tip: câu hỏi này interviewer muốn nghe ba thứ: mặt nạ bit giải thích vì sao chỉ số dịch đúng oldCap, thứ tự được giữ nên không cần rehash, và bài học Java 7 để chứng minh bạn hiểu vì sao {{HashMap}} vẫn không thread-safe dù thuật toán đã an toàn hơn.`,
   follow: [
     'Điều kiện đúng để lo/hi split hoạt động mà không cần gọi lại hashCode là gì?',
-    'Untreeify diễn ra khi nào trong resize, và vì sao không diễn ra khi remove thông thường?',
+    'Untreeify diễn ra khi nào trong resize, và khi remove thì điều kiện để cây quay về list là gì?',
     'Bạn đặt initial capacity cho map 5 triệu entry thế nào và ảnh hưởng tới GC ra sao?'
   ],
   tags: ['core', 'HashMap', 'resize', 'power of two', 'load factor', 'treeify', 'JMH'],
@@ -7043,7 +7043,7 @@ Thứ tự so sánh khi chèn và khi tra:
 | MIN_TREEIFY_CAPACITY | 64 | dưới ngưỡng này thì resize rẻ hơn và phân tán tốt hơn treeify | luôn nhường khi bảng còn nhỏ |
 | UNTREEIFY_THRESHOLD | 6 | khi resize tách bin mà một bên còn <= 6 node thì trả về list | bin vẫn dài hơn 6 |
 - Số 8 đến từ xác suất: với hash lý tưởng, số node trong mỗi bucket xấp xỉ phân bố Poisson, xác suất một bucket có từ 8 node là cỡ **6 × 10⁻⁸** (con số được ghi ngay trong comment mã nguồn HashMap). Nghĩa là với dữ liệu bình thường bạn **không bao giờ** thấy tree bin; treeify tồn tại để chịu đựng hash xấu.
-- Hai ngưỡng khác nhau (8 và 6) để tránh việc thêm/xoá quanh một ngưỡng khiến JVM chuyển list qua tree liên tục (thrashing). Untreeify chỉ diễn ra **trong resize**, nên {{remove}} bình thường không trả bin về list.
+- Hai ngưỡng khác nhau (8 và 6) để tránh việc thêm/xoá quanh một ngưỡng khiến JVM chuyển list qua tree liên tục (thrashing). Untreeify xảy ra ở hai chỗ: **trong resize** (một nửa bin còn <= 6 node) và khi {{remove}} làm cây quá nhỏ ({{removeTreeNode}} kiểm tra hình dạng cây, ngưỡng rơi vào khoảng 2–6 node theo comment mã nguồn).
 
 ### Khi nào cây không cứu bạn
 1. Key có {{hashCode}} trả về hằng số (kẻ tấn công chọn chuỗi sao cho hash như nhau — với {{String.hashCode}} chỉ vài ký tự là dựng được chuỗi va chạm tuỳ ý). Khi chèn key mới, {{tieBreakOrder}} vẫn giúp cây tìm vị trí theo O(log n); nhưng khi tra ({{get}}/{{containsKey}}) key không Comparable và hash bằng nhau, JVM không thể dùng {{compareTo}} để xác định hướng đi duy nhất nên có thể phải dò thêm nhánh — cost có thể xấu đi đáng kể. Javadoc HashMap nói rõ đảm bảo O(log n) cần key Comparable.
@@ -7072,11 +7072,11 @@ int longest = byBucket.values().stream().mapToInt(Integer::intValue).max().orEls
 Một API công khai cho partner truyền {{filterKey}} (chuỗi tự do) để tra cache {{HashMap<String, Price>>}}. Kẻ tấn công gửi 5.000 key khác nhau nhưng {{hashCode()}} trả về cùng giá trị (dùng collision string generator). Bin treeify kích hoạt (8 node), nhưng key không implements Comparable — tieBreakOrder dùng identityHashCode khiến {{get}} phải duyệt gần hết cây. CPU sử dụng nhảy từ 15% lên 95%, p99 từ 4ms lên 1.2s, GC không tăng. Heap dump (MAT) cho thấy 4.800 instance {{HashMap$TreeNode}} (bin dạng list chỉ có ~200). Dấu hiệu: flame graph tập trung vào {{TreeNode.findTreeNode}} và {{String.equals}}. Hotfix: giới hạn cache 10.000 entry, key băm bằng {{MurmurHash3}} 64-bit, từ chối key dài > 64 ký tự. Sau deploy: CPU 18%, p99 5ms, TreeNode biến mất. Bổ sung WAF rule chặn request có > 100 filterKey/phút.
 
 ### Trả lời mẫu khi phỏng vấn
-"Treeify biến bucket list thành cây đỏ-đen TreeNode, sắp theo hash trước, key sau. Đảm bảo O(log n) chỉ khi key implements Comparable — nếu hash bằng mà key không Comparable, tieBreakOrder dùng identityHashCode để chèn, nhưng khi tra (get/containsKey) JVM không biết hướng đi duy nhất nên có thể phải dò cả hai nhánh, worst case vẫn O(n). TreeNode tốn gần gấp đôi bộ nhớ so với Node (48-56 vs 32 byte). Ngưỡng: treeify ở 8 node (capacity ≥ 64), untreeify ở ≤6 node chỉ trong resize. Production tôi gặp API cho partner truyền filterKey tự do; attacker gửi 5000 key collision hash. CPU 15% → 95%, p99 4ms → 1.2s, heap dump thấy 4800 TreeNode. Fix: key băm MurmurHash3 64-bit, giới hạn cache, WAF chặn request bất thường. Kết luận: Java 8 biến O(n) thành O(log n) có điều kiện, gốc vấn đề là để input user quyết định key không giới hạn."
+"Treeify biến bucket list thành cây đỏ-đen TreeNode, sắp theo hash trước, key sau. Đảm bảo O(log n) chỉ khi key implements Comparable — nếu hash bằng mà key không Comparable, tieBreakOrder dùng identityHashCode để chèn, nhưng khi tra (get/containsKey) JVM không biết hướng đi duy nhất nên có thể phải dò cả hai nhánh, worst case vẫn O(n). TreeNode tốn gần gấp đôi bộ nhớ so với Node (48-56 vs 32 byte). Ngưỡng: treeify ở 8 node (capacity ≥ 64), untreeify khi resize tách bin còn ≤6 node hoặc khi remove làm cây quá nhỏ. Production tôi gặp API cho partner truyền filterKey tự do; attacker gửi 5000 key collision hash. CPU 15% → 95%, p99 4ms → 1.2s, heap dump thấy 4800 TreeNode. Fix: key băm MurmurHash3 64-bit, giới hạn cache, WAF chặn request bất thường. Kết luận: Java 8 biến O(n) thành O(log n) có điều kiện, gốc vấn đề là để input user quyết định key không giới hạn."
 
 > Senior tip: câu hỏi này ăn điểm ở hai chi tiết ít người biết: **cây chỉ nhanh khi key Comparable**, và **treeify tốn gần gấp đôi bộ nhớ**. Vì thế đừng trả lời "Java 8 hết HashDoS"; hãy trả lời "Java 8 biến O(n) thành O(log n) với điều kiện, còn gốc của vấn đề là để input người dùng quyết định key của map không giới hạn".`,
   follow: [
-    'Vì sao UNTREEIFY chỉ xảy ra trong resize mà không trong remove, và hệ quả gì với map hay xoá phần tử?',
+    'Untreeify xảy ra khi nào (resize với ngưỡng 6, remove khi cây quá nhỏ), và vì sao dùng hai ngưỡng 8/6 thay vì một?',
     'TreeNode mang theo các con trỏ danh sách prev/next để làm gì?',
     'Bạn thiết kế key composite cho map 10 triệu entry để vừa nhanh vừa không treeify?'
   ],
@@ -7317,7 +7317,7 @@ try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
 Hệ thống thanh toán migrate sang virtual thread (Java 21) để xử lý 2.000 TPS, từng dùng fixedThreadPool(200). Sau deploy, p99 latency tăng từ 120ms lên 800ms, DB connection pool HikariCP (max 30) liên tục hết, log đầy "Pool exhausted". Nguyên nhân: 2.000 virtual thread cùng chờ 30 connection, semaphore không được thêm. ThreadLocal của filter MDC tạo 2.000 bản copy, heap tăng 400MB trong 10 phút. Sửa: (1) thêm Semaphore(30) trước truy vấn DB, (2) thay ThreadLocal MDC bằng ScopedValue, (3) cấu hình HikariCP maxPoolSize=30, connectionTimeout=2s. Kết quả: p99 giảm xuống 150ms, heap ổn định, 0 lỗi pool exhausted. Virtual thread giúp fan-out I/O, nhưng semaphore + scoped value là bắt buộc để bảo vệ hạ nguồn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Virtual thread cho phép hàng triệu task blocking I/O bằng code đồng bộ, nhưng migrate từ platform thread gặp ba vấn đề. Một, ThreadLocal nhân bản theo thread: 200 platform thread thì 200 bản, 200.000 virtual thread thì 200.000 bản — OOM. Giải pháp: remove() trong finally, hoặc dùng ScopedValue (immutable, tự dọn khi ra scope). Hai, connection pool JDBC thành nút thắt: virtual thread nhiều nhưng DB connection ít; phải giới hạn đồng thời bằng Semaphore(permits = pool size) trước khi acquire connection — đây là bulkhead pattern. Ba, pinning: synchronized hoặc native blocking ghim carrier thread, mất lợi ích unmount; thay bằng ReentrantLock, tránh I/O trong critical section. Tôi migrate hệ thống thanh toán 2k TPS, thiếu semaphore gây pool exhausted, thiếu ScopedValue gây OOM; thêm cả hai thì p99 từ 800ms xuống 150ms. Kết luận: VT miễn phí tạo thread, nhưng tài nguyên hạ nguồn vẫn hữu hạn."
+"Virtual thread cho phép hàng triệu task blocking I/O bằng code đồng bộ, nhưng migrate từ platform thread gặp ba vấn đề. Một, ThreadLocal nhân bản theo thread: 200 platform thread thì 200 bản, 200.000 virtual thread thì 200.000 bản — OOM. Giải pháp: remove() trong finally, hoặc dùng ScopedValue (immutable, tự dọn khi ra scope). Hai, connection pool JDBC thành nút thắt: virtual thread nhiều nhưng DB connection ít; phải giới hạn đồng thời bằng Semaphore(permits = pool size) trước khi acquire connection — đây là bulkhead pattern. Ba, pinning: trên JDK 21–23, block trong synchronized hoặc native code ghim carrier thread, mất lợi ích unmount; thay bằng ReentrantLock, tránh I/O trong critical section (từ JDK 24 synchronized không còn pin, native vẫn pin). Tôi migrate hệ thống thanh toán 2k TPS, thiếu semaphore gây pool exhausted, thiếu ScopedValue gây OOM; thêm cả hai thì p99 từ 800ms xuống 150ms. Kết luận: VT miễn phí tạo thread, nhưng tài nguyên hạ nguồn vẫn hữu hạn."
 
 > Senior tip: virtual thread biến "chi phí tạo thread" gần như bằng 0, nhưng **không** biến tài nguyên hạ nguồn thành vô hạn. Công thức thực tế: VT cho fan-out I/O + semaphore = min(pool DB, giới hạn dịch vụ ngoài) + timeout + circuit breaker (ngắt mạch khi hạ nguồn lỗi liên tục). Đo p99 và error rate trước/sau; chỉ rollout khi có số liệu.`,
   follow: [
@@ -7662,7 +7662,7 @@ String fee(Payment p) {
 Hệ thống xử lý đơn hàng dùng {{sealed interface OrderEvent permits Created, Paid, Shipped, Cancelled, Refunded}}. Function {{calculateCommission(OrderEvent e)}} dùng switch exhaustive. Khi team bổ sung event {{PartiallyRefunded}} (hoàn một phần) và cập nhật {{permits}}, build thất bại: compiler liệt kê 4 chỗ switch thiếu case {{PartiallyRefunded}} — bao gồm cả function commission. Dev sửa từng chỗ, thêm logic tính hoa hồng cho hoàn một phần (50% mức bình thường). Nếu dùng if-else cũ, case mới sẽ rơi vào {{else}} trả 0, mất hoa hồng hàng nghìn đơn trước khi phát hiện. Số liệu: sau khi áp dụng sealed+switch, 0 bug sơ nhánh khi thêm event trong 6 tháng; trước đó trung bình 2 bug/quý. Bổ sung: một dev thêm {{default -> throw new IllegalStateException()}} "cho an toàn" trên sealed type kín → compiler không báo khi thêm subtype mới, bug lẩn vào production. Code review cấm default trên sealed kín.
 
 ### Trả lời mẫu khi phỏng vấn
-"Sealed class/interface giới hạn tập subtype được phép (permits). Kết hợp pattern matching switch (Java 21), compiler kiểm tra exhaustive: nếu switch expression liệt kê đủ mọi permits thì không cần default, thêm subtype mới → mọi switch thiếu nhánh lỗi compile. Đây là lợi ích lớn nhất: compiler dẫn đi sửa thay vì bug runtime. Ví dụ: OrderEvent sealed có Created, Paid, Shipped, Cancelled, Refunded. Thêm PartiallyRefunded vào permits, build fail ở 4 chỗ switch, sửa xong mới deploy được. So với visitor pattern: cũng ép compile khi thêm type, nhưng visitor cần interface + accept method + implementation classes — nhiều boilerplate. Sealed+switch gọn hơn, dispatch ngay tại chỗ dùng. Bẫy: không dùng default trên sealed kín (mất kiểm tra), nhớ case null vì selector null ném NPE, thứ tự case cụ thể trước tổng quát. Non-sealed mở rộng thì compiler không kiểm tra được exhaustive, phải có default. Tôi dùng cho domain đóng: trạng thái đơn, loại sự kiện, kết quả xử lý."
+"Sealed class/interface giới hạn tập subtype được phép (permits). Kết hợp pattern matching switch (Java 21), compiler kiểm tra exhaustive: nếu switch expression liệt kê đủ mọi permits thì không cần default, thêm subtype mới → mọi switch thiếu nhánh lỗi compile. Đây là lợi ích lớn nhất: compiler dẫn đi sửa thay vì bug runtime. Ví dụ: OrderEvent sealed có Created, Paid, Shipped, Cancelled, Refunded. Thêm PartiallyRefunded vào permits, build fail ở 4 chỗ switch, sửa xong mới deploy được. So với visitor pattern: cũng ép compile khi thêm type, nhưng visitor cần interface + accept method + implementation classes — nhiều boilerplate. Sealed+switch gọn hơn, dispatch ngay tại chỗ dùng. Bẫy: không dùng default trên sealed kín (mất kiểm tra), nhớ case null vì selector null ném NPE, thứ tự case cụ thể trước tổng quát. Nhánh non-sealed mở cho lớp con tự do, compiler không liệt kê được các lớp con đó, nên phải có case cho chính kiểu non-sealed (hoặc default). Tôi dùng cho domain đóng: trạng thái đơn, loại sự kiện, kết quả xử lý."
 
 > Senior tip: mô hình hóa domain "đóng" (trạng thái đơn hàng, loại sự kiện, kết quả xử lý) bằng {{sealed interface}} + {{record}} cho từng biến thể, rồi dùng switch expression exhaustive. Khi ai đó thêm biến thể mới, để compiler dẫn đường - đó là lợi ích thiết kế lớn hơn cả cú pháp. Chỉ dùng {{default}} khi bạn thật sự chấp nhận "loại chưa biết" (ví dụ đọc dữ liệu tương lai), và khi đó hãy log/cảnh báo thay vì nuốt im.`,
   follow: [
@@ -8633,9 +8633,9 @@ Với dịch vụ web thông thường, phần lớn thời gian luồng **chờ
 | Tình huống | Vì sao không lợi / có hại | Nên làm gì |
 |---|---|---|
 | CPU-bound (tính toán nặng: mã hoá, nén, tính toán số) | Không có khoảng chờ I/O để nhường; thêm luồng ảo chỉ tăng chi phí lập lịch, không tăng thông lượng CPU | Dùng pool platform thread giới hạn ~ số lõi ({{ForkJoinPool}}/{{parallelStream}} có kiểm soát) |
-| Pinning (ghim carrier) | Virtual thread giữ {{synchronized}} hoặc chạy trong native/JNI code mà bị block → không unmount được, carrier bị chiếm | Dùng {{java.util.concurrent.locks.ReentrantLock}} thay {{synchronized}} quanh đoạn I/O; cập nhật JDK (Java 21+ đã giảm pinning trong nhiều trường hợp nhưng chưa hết) |
+| Pinning (ghim carrier) | Virtual thread giữ {{synchronized}} hoặc chạy trong native/JNI code mà bị block → không unmount được, carrier bị chiếm | Dùng {{java.util.concurrent.locks.ReentrantLock}} thay {{synchronized}} quanh đoạn I/O; cập nhật JDK (từ JDK 24, JEP 491, {{synchronized}} không còn pin; native/JNI và class initializer vẫn pin) |
 | Quá tải tài nguyên hạ nguồn | Tạo 50.000 virtual thread gọi cùng lúc vào DB có pool 50 connection → 49.950 tác vụ xếp hàng chờ connection, timeout dây chuyền | Giới hạn đồng thời bằng {{Semaphore}} (cái chốt đếm số lượt) hoặc bulkhead; không để virtual thread "nổ" vào tài nguyên hữu hạn |
-| {{ThreadLocal}} nặng | Virtual thread rất nhiều, mỗi cái giữ bản sao ThreadLocal → tốn heap; dữ liệu có thể "rò" nếu dùng pool tái sử dụng sai | Hạn chế ThreadLocal, cân nhắc {{ScopedValue}} (preview ở Java 21, ổn định dần ở bản sau) cho dữ liệu ngữ cảnh bất biến theo phạm vi |
+| {{ThreadLocal}} nặng | Virtual thread rất nhiều, mỗi cái giữ bản sao ThreadLocal → tốn heap; dữ liệu có thể "rò" nếu dùng pool tái sử dụng sai | Hạn chế ThreadLocal, cân nhắc {{ScopedValue}} (preview ở Java 21–24, chính thức từ Java 25) cho dữ liệu ngữ cảnh bất biến theo phạm vi |
 | Giả định dựa trên danh tính thread | Code cache theo thread-id, pool platform thread nhỏ để giới hạn, hoặc dùng thread làm định danh tài nguyên | Sửa thiết kế: giới hạn ở tài nguyên (connection/semaphore), không giới hạn bằng cách đếm thread |
 
 ### Pitfall thực tế trên production
@@ -10299,7 +10299,7 @@ Hệ thống xử lý hàng triệu sự kiện, mỗi sự kiện có trường
   topic: 'core',
   level: 'senior',
   q: 'Làm việc với tiền tệ bằng {{BigDecimal}}: tại sao không dùng {{double}}/{{float}}, cách chọn {{scale}} và {{RoundingMode}}, và sự khác biệt giữa {{equals()}} và {{compareTo()}} với ví dụ {{2.0}} vs {{2.00}}.',
-  a: `**Tóm tắt:** Tiền tệ không dùng {{double}}/{{float}} vì số thực nhị phân không biểu diễn chính xác số thập phân (ví dụ 0.1 + 0.2 != 0.3), dẫn sai số lẫn vào tính toán và đối soát. {{BigDecimal}} lưu số nguyên lớn hơn scale (số chữ số thập phân), tính toán chính xác mà cần chọn {{scale}} và {{RoundingMode}} cho phép nhân/chia/làm tròn. {{equals()}} so sánh cả giá trị lẫn scale ({{2.0}} != {{2.00}}), còn {{compareTo()}} chỉ so sánh giá trị số ({{2.0}} == {{2.00}}). Đối với tiền, thường lưu số tiền nhỏ (cents) bằng {{long}} và dùng {{BigDecimal}} chỉ khi chia/thuế cần làm tròn chính xác.
+  a: `**Tóm tắt:** Tiền tệ không dùng {{double}}/{{float}} vì số thực nhị phân không biểu diễn chính xác số thập phân (ví dụ 0.1 + 0.2 != 0.3), dẫn sai số lẫn vào tính toán và đối soát. {{BigDecimal}} lưu một số nguyên lớn tuỳ ý (unscaled value) kèm scale (số chữ số thập phân), tính toán chính xác mà cần chọn {{scale}} và {{RoundingMode}} cho phép nhân/chia/làm tròn. {{equals()}} so sánh cả giá trị lẫn scale ({{2.0}} != {{2.00}}), còn {{compareTo()}} chỉ so sánh giá trị số ({{2.0}} == {{2.00}}). Đối với tiền, thường lưu số tiền nhỏ (cents) bằng {{long}} và dùng {{BigDecimal}} chỉ khi chia/thuế cần làm tròn chính xác.
 
 ### Tại sao double/float không dùng cho tiền
 double là số thực IEEE 754, biểu diễn bằng nhị phân. Số thập phân như 0.1 không thể biểu diễn chính xác bằng nhị phân hữu hạn, nên 0.1 + 0.2 cho 0.30000000000000004 thay vì 0.3. Tính toán tiền lặp lại (cộng, thuế, giảm giá) làm sai số tích lũy, không chấp nhận được trong tiền tệ và đối soát.
@@ -10592,7 +10592,7 @@ Hệ thống đơn hàng có trạng thái {{OrderStatus}} (PENDING, PAID, SHIPP
   topic: 'modern',
   level: 'senior',
   q: 'Trong Spring Boot 3 + Hibernate 6, bạn dùng record làm DTO/JPA projection như thế nào? So sánh interface projection, constructor expression và entity, vì sao record không làm entity được?',
-  a: `**Tóm tắt:** Record hợp làm DTO và projection chỉ đọc vì nó bất biến, có equality theo giá trị và gần như không có boilerplate. Trong Spring Data JPA có ba cách lấy projection: interface projection (proxy), class-based DTO/constructor expression, và record với JPQL {{select new}}; từ Hibernate 6.2 record còn làm được {{@Embeddable}} (Hibernate gọi canonical constructor). Nhưng record **không** làm được {{@Entity}}: JPA đòi class non-final, constructor không tham số, property theo chuẩn JavaBean, còn Hibernate cần tạo proxy subclass cho lazy loading và ghi lại field khi dirty checking.
+  a: `**Tóm tắt:** Record hợp làm DTO và projection chỉ đọc vì nó bất biến, có equality theo giá trị và gần như không có boilerplate. Trong Spring Data JPA có ba cách lấy projection: interface projection (proxy), class-based DTO/constructor expression, và record với JPQL {{select new}}; từ Hibernate 6.2 record còn làm được {{@Embeddable}} (Hibernate gọi canonical constructor). Nhưng record **không** làm được {{@Entity}}: JPA đòi class non-final, constructor không tham số, property theo chuẩn JavaBean, còn Hibernate cần tạo proxy subclass cho lazy loading và gán lại field khi load/merge/refresh.
 
 ### Hiểu đúng ba khái niệm trước khi chọn
 - **Entity** là object có vòng đời và identity (định danh) riêng, ánh xạ một bảng. Hai entity khác bộ nhớ nhưng cùng id là "cùng một bản ghi"; state thay đổi theo nghiệp vụ và Hibernate theo dõi thay đổi để UPDATE.
@@ -10651,7 +10651,7 @@ Nếu dùng Hibernate 6.0/6.1, bạn phải tự viết {{EmbeddableInstantiator
 ### Vì sao record không làm entity được
 1. **JPA yêu cầu class non-final:** record là final, Hibernate không thể tạo proxy subclass cho lazy loading (ví dụ {{customer.getOrders()}} nạp trễ).
 2. **Constructor không tham số:** Hibernate tạo instance rỗng rồi gán field; record không có constructor rỗng.
-3. **Field final, không có setter:** dirty checking cần ghi lại field khi merge/refresh; record không cho gán lại.
+3. **Field final, không có setter:** Hibernate cần gán lại field khi load/merge/refresh (dirty checking thì so trạng thái hiện tại với snapshot); record không cho gán lại.
 4. **Equality theo toàn bộ component:** hai record cùng giá trị là bằng nhau, trong khi entity thường so equality theo id. Trộn record vào {{Set}} entity có thể làm mất phần tử hoặc gộp nhầm.
 
 ### Bảng chọn
@@ -10674,7 +10674,7 @@ Nếu dùng Hibernate 6.0/6.1, bạn phải tự viết {{EmbeddableInstantiator
 Một màn hình danh sách đơn hàng trả 50 dòng. Code cũ load entity rồi map sang DTO trong service, gọi {{order.getCustomer().getEmail()}}; log SQL cho thấy 51 query (1 query đơn + 50 query khách hàng), p95 của endpoint là 420 ms, DB CPU 70% vào giờ cao điểm. Nhóm đổi sang một JPQL constructor expression với {{join o.customer c}} và trả về {{List<OrderView>}}, còn 2 query (1 chính + 1 count cho phân trang), p95 xuống 45 ms, số query giảm 96%. Sau đó một dev thêm field {{discountCents}} vào record nhưng quên sửa JPQL; test đơn vị vẫn xanh vì mock repository, chỉ khi chạy {{@DataJpaTest}} với đúng câu query mới thấy lỗi số tham số constructor. Nhóm bổ sung test projection và quy ước "đổi record DTO thì grep mọi {{select new}}". Số liệu là kịch bản minh hoạ; query thực tế phụ thuộc mapping và index.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng record cho DTO và projection vì nó bất biến, equality theo giá trị và không có boilerplate. Trong Spring Data JPA có ba cách: interface projection tạo proxy theo tên getter, constructor expression gọi thẳng constructor, và record thường đi với {{select new com.app.OrderView(...)}} để lấy đúng cột cần. Record cũng làm được {{@Embeddable}} từ Hibernate 6.2, nhưng không làm entity được: JPA cần class non-final, constructor không tham số và setter để dirty checking, còn Hibernate cần tạo proxy subclass cho lazy loading. Vì vậy entity vẫn là class thường, còn record đứng ở ranh giới controller/API hoặc làm value object nhúng. Em chú ý kiểu tham số trong select list phải khớp record, tên property projection phải khớp alias, và thêm component thì phải sửa cả JPQL lẫn test. Thực tế em giảm một endpoint danh sách từ 51 query xuống 2 query và p95 từ 420 ms xuống 45 ms nhờ chuyển từ entity sang projection."
+"Em dùng record cho DTO và projection vì nó bất biến, equality theo giá trị và không có boilerplate. Trong Spring Data JPA có ba cách: interface projection tạo proxy theo tên getter, constructor expression gọi thẳng constructor, và record thường đi với {{select new com.app.OrderView(...)}} để lấy đúng cột cần. Record cũng làm được {{@Embeddable}} từ Hibernate 6.2, nhưng không làm entity được: JPA cần class non-final, constructor không tham số và field gán lại được (Hibernate gán khi load, merge, refresh), còn Hibernate cần tạo proxy subclass cho lazy loading. Vì vậy entity vẫn là class thường, còn record đứng ở ranh giới controller/API hoặc làm value object nhúng. Em chú ý kiểu tham số trong select list phải khớp record, tên property projection phải khớp alias, và thêm component thì phải sửa cả JPQL lẫn test. Thực tế em giảm một endpoint danh sách từ 51 query xuống 2 query và p95 từ 420 ms xuống 45 ms nhờ chuyển từ entity sang projection."
 
 > Senior tip: chọn projection ngay từ tầng repository khi màn hình chỉ đọc; đừng load entity rồi map sang DTO trong service. Và coi record DTO là "hợp đồng dữ liệu": đổi component là đổi API, phải grep mọi {{select new}} và mọi nơi dùng canonical constructor.
 
@@ -11252,7 +11252,7 @@ Service nạp 5 triệu đơn hàng, mỗi đơn có {{currency}} (VND/USD/EUR),
 ### Trả lời mẫu khi phỏng vấn
 "Từ Java 9, String lưu byte[] kèm coder: coder=0 là Latin-1 (1 byte/ký tự), coder=1 là UTF-16 (2 byte/ký tự). ASCII/Latin-1 tiết kiệm 50% bộ nhớ. Khi thấy heap nhiều byte[] trùng, tôi dùng MAT nhóm theo mảng byte[] để tìm trường lặp (status, currency...). Giải pháp ưu tiên: đổi sang enum khi parse; tập giá trị nhỏ lặp nhiều thì intern(); bật G1 String Deduplication cho phần còn lại. Tôi từng giảm 300 MB heap bằng cách enum hoá 3 trường lặp trên 5 triệu đơn hàng."
  
-> Senior tip: bật {{-XX:+UseStringDeduplication}} cùng G1 và theo dõi log {{-Xlog:stringdedup*=info}} để đo byte tiết kiệm thực tế. Không intern chuỗi tự do từ user (request ID, tên) — StringTable là bảng băm kích thước cố định (mặc định 65536 bucket), intern quá nhiều chuỗi duy nhất làm bảng đầy, va chạm nhiều nên mọi tra cứu chậm đi (nguy cơ DoS).`,
+> Senior tip: bật {{-XX:+UseStringDeduplication}} cùng G1 và theo dõi log {{-Xlog:stringdedup*=info}} để đo byte tiết kiệm thực tế. Không intern chuỗi tự do từ user (request ID, tên) — StringTable bắt đầu với 65536 bucket (từ Java 11 tự grow khi đầy), intern quá nhiều chuỗi duy nhất làm bảng phình to, phải grow/rehash và GC phải dọn liên tục, intern chậm đi (nguy cơ DoS).`,
   follow: [
     'Vì sao char[] cũ bị bỏ thay bằng byte[] + coder?',
     'StringBuilder có dùng Compact Strings không?',
@@ -11265,11 +11265,11 @@ Service nạp 5 triệu đơn hàng, mỗi đơn có {{currency}} (VND/USD/EUR),
   topic: 'core',
   level: 'senior',
   q: 'Nối chuỗi trong vòng lặp: StringConcatFactory (invokedynamic) sau Java 9 so với StringBuilder thủ công — khi nào nhanh hơn, và bytecode sinh ra khác nhau như thế nào?',
-  a: `**Tóm tắt:** Từ Java 9, {{+}} dùng {{invokedynamic}} bootstrap method {{StringConcatFactory.makeConcatWithConstants}}; JIT chọn chiến lược tối ưu lúc runtime (StringBuilder, mảng char, v.v.). Trong vòng lặp, {{+}} tạo lời gọi invokedynamic riêng mỗi vòng -> chậm hơn StringBuilder dùng chung một instance. StringBuilder vẫn cần khi lặp, concat có điều kiện, hoặc cần capacity.
+  a: `**Tóm tắt:** Từ Java 9, {{+}} dùng {{invokedynamic}} bootstrap method {{StringConcatFactory.makeConcatWithConstants}}; bootstrap method sinh chiến lược ghép lúc runtime khi link call site (mặc định tính trước độ dài rồi ghép thẳng vào mảng byte), JIT inline được. Trong vòng lặp, mỗi vòng {{s += x}} chạy lại invokedynamic, tạo một String mới và chép lại toàn bộ nội dung đã tích luỹ (tổng O(n²)) -> chậm hơn StringBuilder dùng chung một instance. StringBuilder vẫn cần khi lặp, concat có điều kiện, hoặc cần capacity.
  
 ### String concat sau Java 9 (JEP 280)
 - Trước Java 9: {{a + b + c}} biên dịch thành {{new StringBuilder().append(a).append(b).append(c).toString()}} — bytecode tĩnh.
-- Java 9+: compiler sinh {{invokedynamic}} gọi {{StringConcatFactory.makeConcatWithConstants(bootstrapMethod, concatType, recipe)}}; recipe mô tả cách ghép (hằng, tham số). Runtime chọn chiến lược: {{StringBuilder}}, {{String.join}}, {{StringConcatHelper}}...
+- Java 9+: compiler sinh {{invokedynamic}} gọi {{StringConcatFactory.makeConcatWithConstants(bootstrapMethod, concatType, recipe)}}; recipe mô tả cách ghép (hằng, tham số). Runtime chọn chiến lược khi link; chiến lược mặc định dùng {{StringConcatHelper}}: tính trước độ dài rồi ghép thẳng vào mảng byte, không qua {{StringBuilder}}.
 - Lợi ích: JIT inline được, tối ưu theo profile thực tế, không hard-code StringBuilder trong bytecode.
  
 ### Dự đoán output: bytecode khác nhau
@@ -11277,12 +11277,12 @@ Service nạp 5 triệu đơn hàng, mỗi đơn có {{currency}} (VND/USD/EUR),
 // Ngoài vòng lặp: 1 invokedynamic cho cả biểu thức
 String s = "id=" + id + ", name=" + name; // nhanh ngang StringBuilder
 
-// Trong vòng lặp: MỖI VÒNG 1 invokedynamic -> tạo StringBuilder trung gian lặp lại
+// Trong vòng lặp: MỖI VÒNG chạy lại invokedynamic -> tạo String mới, chép lại toàn bộ s
 String s = "";
 for (String part : parts) s += part; // chậm!
 ~~~
  
-Vì sao: mỗi {{s += part}} là một lời gọi {{invokedynamic}} riêng, recipe chỉ có 2 operand. JIT không gộp được các vòng lặp vì nó không biết số vòng và parts thay đổi. Kết quả: tạo StringBuilder mới mỗi vòng (tương tự bytecode cũ nhưng qua invokedynamic).
+Vì sao: mỗi {{s += part}} là một lời gọi {{invokedynamic}} riêng, recipe chỉ có 2 operand. JIT không gộp được các vòng lặp vì nó không biết số vòng và parts thay đổi. Kết quả: mỗi vòng cấp phát mảng mới và chép lại toàn bộ chuỗi đã tích luỹ (hệ quả giống bytecode StringBuilder cũ), tổng chi phí O(n²).
  
 ### Khi nào vẫn cần StringBuilder
 1. **Vòng lặp**: một {{StringBuilder}} dùng chung, capacity ước lượng -> O(n) tổng.
@@ -11312,7 +11312,7 @@ String s = sb.toString();
 Module báo cáo dựng CSV hàng trăm nghìn dòng bằng {{+}} trong vòng lặp chậm rõ rệt; đổi sang {{StringBuilder}} có capacity ước lượng nhanh hơn đáng kể. Module khác ghi log bằng chuỗi ghép tại TPS cao -> sinh nhiều rác, young GC nặng. Dùng placeholder SLF4J -> allocation gần 0 khi log level WARN.
  
 ### Trả lời mẫu khi phỏng vấn
-"Từ Java 9, {{+}} dùng invokedynamic + StringConcatFactory, runtime sinh bytecode tối ưu. {{a+b+c}} nhanh ngang StringBuilder. Nhưng trong vòng lặp, mỗi nối tạo một invokedynamic riêng -> StringBuilder mới mỗi vòng, chậm. Tôi dùng StringBuilder với capacity ước lượng cho vòng lặp, concat có điều kiện, hoặc cần capacity. String.format chậm hơn rất nhiều vì parse pattern, tạo Formatter, boxing. Log luôn dùng placeholder SLF4J để lazy evaluation. Tôi dùng {{javap -c}} để xem invokedynamic mà javac sinh ra."
+"Từ Java 9, {{+}} dùng invokedynamic + StringConcatFactory, runtime sinh bytecode tối ưu. {{a+b+c}} nhanh ngang StringBuilder. Nhưng trong vòng lặp, mỗi vòng nối lại tạo String mới và chép lại toàn bộ chuỗi đã có, tổng O(n²), chậm. Tôi dùng StringBuilder với capacity ước lượng cho vòng lặp, concat có điều kiện, hoặc cần capacity. String.format chậm hơn rất nhiều vì parse pattern, tạo Formatter, boxing. Log luôn dùng placeholder SLF4J để lazy evaluation. Tôi dùng {{javap -c}} để xem invokedynamic mà javac sinh ra."
  
 > Senior tip: mặc định viết {{+}} cho concat đơn giản (Java 9+), chỉ dùng StringBuilder khi vòng lặp hoặc cần capacity. Dùng {{javap -c}} xem invokedynamic javac sinh ra. Log **luôn** placeholder SLF4J — lỗi performance hay gặp nhất production.`,
   follow: [
@@ -11678,10 +11678,10 @@ Immutable object -> Immutable object: list bên trong đã bất biến, không 
   a: `**Tóm tắt:** String pool (StringTable trong HotSpot) là bảng băm nằm trên heap chứa các chuỗi đã intern; literal và {{intern()}} trả về cùng một instance cho chuỗi cùng nội dung. G1 String Deduplication không dùng bảng này: trong lúc GC, G1 tìm các String có mảng backing ({{byte[]}}) trùng nội dung rồi cho chúng trỏ chung một mảng, giảm heap mà không phải sửa code. Khác biệt cốt lõi: pool làm các String trùng nhau **thành một object**, dedup chỉ làm chúng **dùng chung mảng ký tự**; vì vậy dedup không thay được {{intern()}} khi bạn cần so sánh {{==}}.
 
 ### String pool hoạt động thế nào
-- Vị trí: từ Java 7 pool nằm trên heap (trước đó ở PermGen), nên intern nhiều chuỗi không còn gây {{OutOfMemoryError: PermGen space}} mà làm phình heap. Kích thước bảng do {{-XX:StringTableSize}} quyết định (JDK 17 mặc định 65.536 bucket, phải là lũy thừa của 2); bảng đầy thì phải rehash toàn bộ entry.
+- Vị trí: từ Java 7 pool nằm trên heap (trước đó ở PermGen), nên intern nhiều chuỗi không còn gây {{OutOfMemoryError: PermGen space}} mà làm phình heap. Số bucket ban đầu do {{-XX:StringTableSize}} quyết định (JDK 17 mặc định 65.536 bucket, làm tròn lên lũy thừa của 2); từ JDK 11 bảng tự grow khi chuỗi trong bucket dài ra, mỗi lần grow phải chuyển lại toàn bộ entry.
 - Literal: khi một class được nạp, hằng chuỗi ({{CONSTANT_String}}) được resolve — JVM tra StringTable, chưa có thì tạo rồi đưa vào bảng. Nhờ vậy hai class cùng viết {{String S = "xin chào";}} dùng chung một object.
 - {{new String("xin chào")}} luôn tạo object mới trên heap (dù tham số đã intern), nên {{==}} là {{false}}, còn {{equals}} là {{true}}. Muốn lấy instance chuẩn: {{s.intern()}}.
-- StringTable giữ reference mạnh tới các String đã intern, nên chúng sống suốt vòng đời JVM và không được GC thu hồi — intern dữ liệu không giới hạn là rò rỉ bộ nhớ.
+- StringTable chỉ giữ reference yếu tới các String đã intern: chuỗi intern không còn ai tham chiếu vẫn được GC thu hồi. Nhưng intern dữ liệu không giới hạn vẫn làm bảng phình to, tốn CPU tính hash và GC phải quét, dọn bảng liên tục — chi phí lớn hơn lợi ích.
 
 ### G1 String Deduplication hoạt động thế nào
 - Bật bằng {{-XX:+UseG1GC -XX:+UseStringDeduplication}} (hoặc chỉ {{-XX:+UseStringDeduplication}} nếu đã dùng G1). Ở JDK 17 chỉ G1 (và Shenandoah) hỗ trợ; JDK 18 trở lên thêm Serial, Parallel, ZGC.
@@ -11694,13 +11694,13 @@ Immutable object -> Immutable object: list bên trong đã bất biến, không 
 | Mục đích | Dùng chung **object** String, {{==}} đúng | Dùng chung **mảng backing**, giảm heap |
 | Can thiệp code | Phải gọi {{intern()}} (hoặc dùng literal) | Không cần sửa code, chỉ bật cờ GC |
 | Phạm vi | Chuỗi hằng, tập giá trị hữu hạn | Mọi String đủ tuổi trên heap |
-| Rủi ro | Pool phình vĩnh viễn nếu intern dữ liệu vô hạn | Tốn CPU GC, không giảm số object String |
+| Rủi ro | Pool phình to, tốn CPU/GC nếu intern dữ liệu vô hạn | Tốn CPU GC, không giảm số object String |
 
 ### Ví dụ đời thực (production)
 Một service hồ sơ người dùng giữ cache 5 GB trên heap 8 GB; khoảng 1,5 GB trong đó là các chuỗi lặp lại ({{locale}}, {{role}}, URL avatar mặc định, tên tỉnh thành). Mỗi bản sao của một chuỗi 60 byte chiếm 76 byte (60 byte dữ liệu + 16 byte header mảng). Sau khi bật dedup, 1,5 GB chuỗi lặp chỉ còn khoảng 0,6 GB vì mỗi nhóm giữ một mảng; old gen giảm 0,9 GB, full GC từ 6 lần/ngày xuống 2 lần/ngày, young GC pause tăng khoảng 4% do GC phải băm và so sánh thêm. Không cần sửa một dòng code nào, nhưng cũng không giảm được số object String.
 
 ### Trả lời mẫu khi phỏng vấn
-"String pool là bảng băm trên heap; literal được đưa vào pool khi class load, còn {{intern()}} trả về instance chuẩn của chuỗi. Nó giúp {{==}} đúng và tiết kiệm bộ nhớ cho tập hằng, nhưng entry không bao giờ được thu hồi nên intern dữ liệu người dùng là rò rỉ bộ nhớ. G1 string deduplication làm việc khác: trong young GC, G1 so sánh nội dung mảng backing của các String đã sống qua ngưỡng tuổi (mặc định 3) rồi cho chúng dùng chung mảng, giảm heap mà không cần sửa code; nó không làm hai String bằng {{==}}. Tôi bật dedup cho service có nhiều chuỗi lặp, giữ {{intern()}} cho tập giá trị nhỏ, và đo lại heap trong GC log trước/sau."
+"String pool là bảng băm trên heap; literal được đưa vào pool khi class load, còn {{intern()}} trả về instance chuẩn của chuỗi. Nó giúp {{==}} đúng và tiết kiệm bộ nhớ cho tập hằng, nhưng intern dữ liệu người dùng làm bảng phình to, tốn CPU và GC phải dọn liên tục; entry chỉ được thu hồi khi chuỗi hết được tham chiếu. G1 string deduplication làm việc khác: trong young GC, G1 so sánh nội dung mảng backing của các String đã sống qua ngưỡng tuổi (mặc định 3) rồi cho chúng dùng chung mảng, giảm heap mà không cần sửa code; nó không làm hai String bằng {{==}}. Tôi bật dedup cho service có nhiều chuỗi lặp, giữ {{intern()}} cho tập giá trị nhỏ, và đo lại heap trong GC log trước/sau."
 
 > Senior tip: dedup không thay được việc bỏ chuỗi trùng từ thiết kế: nếu một giá trị lặp hàng triệu lần, hãy dùng hằng số/enum hoặc cache một instance duy nhất — vừa nhanh hơn, vừa không phụ thuộc GC. Khi bật dedup, đo bằng heap sau GC và tần suất full GC trong GC log trước/sau, đừng chỉ nhìn tổng CPU.`,
   follow: [
@@ -12743,7 +12743,7 @@ Hệ thống core banking 14 dịch vụ Java 8 + Spring Boot 2.3 nâng lên Jav
   topic: 'modern',
   level: 'mid',
   q: 'Trong buổi phỏng vấn Java 21, người hỏi "Bạn có dùng tính năng mới nào của Java 21 không?" Nếu ứng viên nhắc string templates (nội suy chuỗi) hay structured concurrency (công việc có cấu trúc), ứng viên nên trả lời như thế nào để không hiểu sai trạng thái tính năng?',
-  a: `**Tóm tắt:** Không phải tính năng mới của Java 21 đều ổn định dùng production. Record pattern, pattern matching switch, sequenced collections, virtual thread là TÍNH NĂNG ỔN ĐỊNH (final) từ Java 21. String templates (JEP 430/459) chỉ preview ở Java 21 và 22, rồi bị RÚT hoàn toàn trước JDK 23 — không có JDK chính thức nào có tính này. Structured concurrency (StructuredTaskScope) và ScopedValue còn PREVIEW ở Java 21 (cần bật --enable-preview); ScopedValue chính thức từ Java 24, StructuredTaskScope vẫn tiền hóa. Trong phỏng vấn, ứng viên nên nhấn mạnh tính năng ổn định đã dùng, và nếu nhắc preview phải nói rõ trạng thái, không khuyến khích production.
+  a: `**Tóm tắt:** Không phải tính năng mới của Java 21 đều ổn định dùng production. Record pattern, pattern matching switch, sequenced collections, virtual thread là TÍNH NĂNG ỔN ĐỊNH (final) từ Java 21. String templates (JEP 430/459) chỉ preview ở Java 21 và 22, rồi bị RÚT hoàn toàn trước JDK 23 — không có JDK chính thức nào có tính này. Structured concurrency (StructuredTaskScope) và ScopedValue còn PREVIEW ở Java 21 (cần bật --enable-preview); ScopedValue chính thức từ Java 25 (JEP 506), StructuredTaskScope vẫn tiền hóa. Trong phỏng vấn, ứng viên nên nhấn mạnh tính năng ổn định đã dùng, và nếu nhắc preview phải nói rõ trạng thái, không khuyến khích production.
 
 ### Cái gì - vì sao cần - hoạt động
 - **Preview feature**: tính năng hoàn chỉnh hơn chưa chốt, có thể thay đổi hoặc bị xóa; biên dịch và chạy cần bật --enable-preview (có lệnh cho phép tính xem trước); class file chỉ chạy trên đúng bản JDK đó.
@@ -12786,7 +12786,7 @@ Thư viện nội bộ dùng 3 biểu thức string templates sinh câu SQL báo
   topic: 'modern',
   level: 'senior',
   q: 'Dịch vụ lật tiền (p99 quan trọng) hiện đang dùng G1 (mặc định), team thắc mắc nên chuyển sang ZGC generational (Java 21) không. Hai GC khác nhau ở đâu, khi nào chọn cái nào, và bạn sẽ đọc lượng ra gì trước khi thay đổi production?',
-  a: `**Tóm tắt:** G1 là GC mặc định (từ Java 9), an toàn cho nhiều workload. ZGC (Java 11+, ổn định từ Java 21) và Generational ZGC (Java 21, bật bằng {{-XX:+UseZGC -XX:+ZGenerational}}; mặc định generational từ JDK 23+) nhắm pause dưới 1ms nhưng tiêu thụ CPU và bộ nhớ nhiều hơn; chuyển GC không chỉ là đổi cờ — phải đọc p99, throughput, allocation rate (tốc tạo bộ) và allocation stall (lượng ứng dụng bị chặn vì tạo bộ nhanh hơn bộ dọn rác) trên thực tế.
+  a: `**Tóm tắt:** G1 là GC mặc định (từ Java 9), an toàn cho nhiều workload. ZGC (thử nghiệm từ Java 11, production từ Java 15) và Generational ZGC (Java 21, bật bằng {{-XX:+UseZGC -XX:+ZGenerational}}; mặc định generational từ JDK 23+) nhắm pause dưới 1ms nhưng tiêu thụ CPU và bộ nhớ nhiều hơn; chuyển GC không chỉ là đổi cờ — phải đọc p99, throughput, allocation rate (tốc tạo bộ) và allocation stall (lượng ứng dụng bị chặn vì tạo bộ nhanh hơn bộ dọn rác) trên thực tế.
 
 ### Cái gì - vì sao cần - hoạt động
 - **GC** (Garbage Collector — bộ dọn rác): tự động thu hồi object không còn ai tham chiếu trên heap (vùng nhớ chứa object Java trong lúc chạy), giống như thùng rác tự động rất của máy tính.
@@ -12941,7 +12941,7 @@ Dịch vụ thanh toán gửi đối tượng ThanhToan (số tiền, thời gia
 ### Trả lời mẫu khi phỏng vấn
 "Đối tượng bất biến là đối tượng không thể thay đổi trạng thái sau khi khởi tạo. Em xây dựng bằng cột private final, không có setter, class final, và sao chép vệ phòng thủ cho trường tham chiếu (mảng, List) ở constructor và getter. Vì trạng thái bất biến, nhiều luồng đọc cùng đối tượng không bao giờ cãi nhau, nên không cần synchronized, không có race condition và deadlock. Nếu cần "sửa đổi", em trả về đối tượng mới (mô hình bất biến) như String. Lưu nhất: phải sao chép vệ phòng thủ hai chiều, nếu không client sửa đổi List trả về sẽ thay đổi trạng thái của đối tượng gốc. Thiết lập chi phí thêm bộ nhớ đối tượng mới, nhưng với GC hiện nay rất nhỏ và được an toàn luồng nhân giá."
 
-> Senior tip: immutable không nghĩa "không bao giờ thay đổi" ở mức ứng dụng, chỉ là đối tượng một luồng duy nhất giá trị. Nếu cần tình trạng thay đổi, tạo đối tượng mới với id mới và lưu lịch sử, không sửa đổi đối tượng cũ. Tương tự, Record từ Java 14+ hỗ trợ immutable nhưng vẫn cần sao chép vệ phòng thủ cho trường tham chiếu (List, mảng).`,
+> Senior tip: immutable không nghĩa "không bao giờ thay đổi" ở mức ứng dụng, chỉ là đối tượng một luồng duy nhất giá trị. Nếu cần tình trạng thay đổi, tạo đối tượng mới với id mới và lưu lịch sử, không sửa đổi đối tượng cũ. Tương tự, Record (chính thức từ Java 16) hỗ trợ immutable nhưng vẫn cần sao chép vệ phòng thủ cho trường tham chiếu (List, mảng).`,
   follow: [
     'Record có thích là immutable không, và cần sao chép vệ phòng thủ cho List ở component không?',
     'Sao chép vệ phòng thủ (defensive copy) là gì, và cần làm ở đâu?',
@@ -13107,7 +13107,7 @@ id: 'core-075',
   topic: 'core',
   level: 'senior',
   q: 'Hệ thống thanh toán hỗ trợ nhiều hình thức tính phí (thẻ, ví, chuyển khoản) và team viết if-else dài trong một method. Vì sao điều đó vi phạm OCP (Open-Closed Principle), và Strategy pattern giải quyết như thế nào?',
-  a: `**Tóm tắt:** OCP (Open-Closed Principle - nguyên tắc mở-đóng) bảo class mở để mở rộng nhưng đóng để sửa. if-else dài mỗi lần thêm hình thức thanh toán lại phải sửa class tính phí, dễ gây bug lan toa. Strategy tách mỗi quy tắc tính phí thành class riêng, context gọi qua interface chung, nên thêm loại mới không chạm code cũ.
+  a: `**Tóm tắt:** OCP (Open-Closed Principle - nguyên tắc mở-đóng) bảo class mở để mở rộng nhưng đóng để sửa. if-else dài mỗi lần thêm hình thức thanh toán lại phải sửa class tính phí, dễ gây bug lan toả. Strategy tách mỗi quy tắc tính phí thành class riêng, context gọi qua interface chung, nên thêm loại mới không chạm code cũ.
 
 ### Cái gì - vì sao cần - cách hoạt động bước bước
 - **OCP là gì?** Nguyên tắc thiết kế phần mềm: một module/class nên được phép **mở rộng** (thêm tính năng mới) nhưng **đóng** với việc sửa đổi (không sửa code đã chạy ổn định). Giống một từ điển: mở cửa để thiết bị mới, không phá từ điển mỗi lần mua điện thoại mới.
@@ -13171,9 +13171,9 @@ public class DichVuTinhPhi {
 Dịch vụ thanh toán của một sàn thương mại điện tử ban đầu dùng if-else trong DichVuTinhPhi để tính phí theo loại thẻ. Trong một quý, team thêm 3 hình thức thanh toán mới (ví điện tử A, B, ví bằng điểm thưởng). Hai lần dev thêm nhầm nhánh, khiến phí tính sai khoảng 0,2% đơn hàng, phải hoàn tiền và đối soát hơn 12.000 đơn hàng trong 2 ngày. Sau khi refactor sang Strategy: mỗi hình thức là một class riêng, thêm loại mới chỉ tạo class và đăng ký vào Map<String, TinhPhiStrategy>. Quý sau, thêm 2 hình thức mới không có incident tính phí nào, và test đơn vị của module tính phí giảm từ 2 giờ xuống 15 phút vì mỗi strategy test độc lập.
 
 ### Trả lời mẫu khi phỏng vấn
-"Open-Closed Principle nghĩa là class mở để mở rộng nhưng đóng để sửa. Nếu mình viết if-else dài để tính phí theo từng loại thẻ, ví, chuyển khoản, thì mỗi lần thêm hình thức mới mình lại phải mở method tính phí, thêm nhánh, rebuild và retest mọi loại cũ, rủi ro cao. Strategy pattern giải quyết bằng cách định nghĩa một interface tính phí, mỗi hình thức là một class riêng triển khai interface đó, và class dịch vụ chỉ gọi qua interface mà không biết chi tiết. Thêm loại mới chỉ là tạo class mới, không chạm code đã chạy ổn định. Mình lưu ý strategy nên không giữ trạng thái để dùng chung an toàn trong môi trường đa luồng, và chức năng chọn strategy nên dùng factory hoặc cấu hình thay vì hard-code if-else, nếu không vấn đề chỉ dời sang nơi khác. Trong thực tế, từng loại phí có quy tắc khác nhau và thay đổi độc lập, nên Strategy giúp mỗi chủ đề phụ thuộc một loại không giao tiếp code với nhau."
+"Open-Closed Principle nghĩa là class mở để mở rộng nhưng đóng để sửa. Nếu mình viết if-else dài để tính phí theo từng loại thẻ, ví, chuyển khoản, thì mỗi lần thêm hình thức mới mình lại phải mở method tính phí, thêm nhánh, rebuild và retest mọi loại cũ, rủi ro cao. Strategy pattern giải quyết bằng cách định nghĩa một interface tính phí, mỗi hình thức là một class riêng triển khai interface đó, và class dịch vụ chỉ gọi qua interface mà không biết chi tiết. Thêm loại mới chỉ là tạo class mới, không chạm code đã chạy ổn định. Mình lưu ý strategy nên không giữ trạng thái để dùng chung an toàn trong môi trường đa luồng, và chức năng chọn strategy nên dùng factory hoặc cấu hình thay vì hard-code if-else, nếu không vấn đề chỉ dời sang nơi khác. Trong thực tế, từng loại phí có quy tắc khác nhau và thay đổi độc lập, nên Strategy giúp code của mỗi loại phí độc lập, sửa loại này không ảnh hưởng loại khác."
 
-> Senior tip: Nếu chỉ có 1-2 loại phí và hiếm khi đổi, if-else đơn giản là đủ, không buộc Strategy vì lặp code phức tạp không có lợi ích thực. Strategy giá trị khi loại phí thay đổi thường xuyên và mỗi loại có quy tắc riêng.
+> Senior tip: Nếu chỉ có 1-2 loại phí và hiếm khi đổi, if-else đơn giản là đủ, không cần ép dùng Strategy vì thêm nhiều class trừu tượng không mang lại lợi ích thực. Strategy giá trị khi loại phí thay đổi thường xuyên và mỗi loại có quy tắc riêng.
 `,
   follow: [
     'Vì sao strategy nên không giữ trạng thái khi dùng chung trong dịch vụ đa luồng?',
@@ -13187,7 +13187,7 @@ Dịch vụ thanh toán của một sàn thương mại điện tử ban đầu 
   topic: 'core',
   level: 'senior',
   q: 'Một công việc/lệnh đi qua các trạng thái (mới, đang xử lý, hoàn thành, bị từ chối), và hành động xử lý khác nhau tùy trạng thái. Tại sao if-else theo trạng thái khó bảo trì, và State pattern giúp gì?',
-  a: `**Tóm tắt:** State pattern gói mỗi trạng thái của một object thành một class riêng, object chính (context) thay đổi hành vi khi trạng thái chuyển. Thay vì một method dài if-else kiểm tra trạng thái, mỗi trạng thái tự xử lý và quyết định trạng thái tiếp theo, code ngắn gọn, để thêm trạng thái mới.
+  a: `**Tóm tắt:** State pattern gói mỗi trạng thái của một object thành một class riêng, object chính (context) thay đổi hành vi khi trạng thái chuyển. Thay vì một method dài if-else kiểm tra trạng thái, mỗi trạng thái tự xử lý và quyết định trạng thái tiếp theo, code ngắn gọn, dễ thêm trạng thái mới.
 
 ### Cái gì - vì sao cần - cách hoạt động
 - **Trạng thái là gì?** Tình trạng hiện tại của object ảnh hưởng cách nó phản hồi. Ví dụ đơn hàng "mới" có thể bị hủy, nhưng đơn hàng "đã giao" không thể hủy được.
@@ -13248,7 +13248,7 @@ class Task {
 Hệ thống xử lý đơn hàng của một công ty logistics dùng enum TrạngThái và if-else trong DonHangService.xuLy(). Khi thêm trạng thái "đang giao" và "đã giao thất bại", dev sửa 4 method khác nhau nhưng bỏ sót trong method kiểm tra phí ship -> đơn hàng "đã giao" vẫn được tính phí như đang giao, mất khoảng 45 triệu đồng trong tháng. Refactor sang State: mỗi trạng thái là class, chuyển trạng thái tập trung trong tiepTheo(). Sau đó, thêm trạng thái mới không làm sai logic cũ, và số incident liên quan trạng thái đơn hàng giảm từ trung bình 6 ca/thang xuống 0 trong 3 tháng sau.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi một object có nhiều trạng thái và hành động thay đổi tùy trạng thái, nếu viết if-else kiểm tra trạng thái trong nhiều method thì thêm một trạng thái mới là phải sửa hết các method đó, dễ bỏ sót. State pattern giải quyết bằng cách gói mỗi trạng thái thành một class triển khai một interface chung, ví dụ giao diện trạng thái task có method xử lý và method trả về trạng thái tiếp theo. Class task giữ một tham chiếu đến trạng thái hiện tại và giao việc xử lý cho nó, nên task không cần biết chi tiết từng trạng thái. Thêm trạng thái mới chỉ là tạo class mới, không sửa class task. Minh lưu ý cần có trạng thái cuối cùng để tránh vòng lập chuyển trạng thái, và nếu nhiều thread xử lý cùng một task thì phải đồng bộ để tránh thay đổi trạng thái xung đột."
+"Khi một object có nhiều trạng thái và hành động thay đổi tùy trạng thái, nếu viết if-else kiểm tra trạng thái trong nhiều method thì thêm một trạng thái mới là phải sửa hết các method đó, dễ bỏ sót. State pattern giải quyết bằng cách gói mỗi trạng thái thành một class triển khai một interface chung, ví dụ giao diện trạng thái task có method xử lý và method trả về trạng thái tiếp theo. Class task giữ một tham chiếu đến trạng thái hiện tại và giao việc xử lý cho nó, nên task không cần biết chi tiết từng trạng thái. Thêm trạng thái mới chỉ là tạo class mới, không sửa class task. Mình lưu ý cần có trạng thái cuối cùng để tránh vòng lặp chuyển trạng thái, và nếu nhiều thread xử lý cùng một task thì phải đồng bộ để tránh thay đổi trạng thái xung đột."
 
 > Senior tip: State pattern hợp lý khi trạng thái có quy tắc chuyển tiếp rõ ràng (workflow). Nếu trạng thái chỉ dùng để hiển thị giao diện và hành động không khác nhau, enum + switch đơn giản là đủ, không tạo thêm nhiều class state.
 `,
@@ -13264,7 +13264,7 @@ Hệ thống xử lý đơn hàng của một công ty logistics dùng enum Tr�
   topic: 'core',
   level: 'lead',
   q: 'Nhiều class con làm cùng một luồng xử lý (ví dụ nhập file CSV, JSON, Excel) nhưng chi tiết từng bước khác nhau. Template Method giúp tránh lặp code như thế nào, và nhược điểm của nó là gì?',
-  a: `**Tóm tắt:** Template Method là mẫu thiết kế định nghĩa khung thuật toán trong class cha, để lại các bước chi tiết (phương thức abstract hoặc hook) cho class con triển khai. Class cha kiểm soát tự thực hiện, class con chỉ tự chỉnh bước, tránh lặp code và đảm bảo luồng xử lý nhất quán.
+  a: `**Tóm tắt:** Template Method là mẫu thiết kế định nghĩa khung thuật toán trong class cha, để lại các bước chi tiết (phương thức abstract hoặc hook) cho class con triển khai. Class cha kiểm soát thứ tự thực hiện, class con chỉ tuỳ chỉnh từng bước, tránh lặp code và đảm bảo luồng xử lý nhất quán.
 
 ### Cái gì - vì sao cần - cách hoạt động
 - **Template Method là gì?** Một phương thức trong class cha định rõ thứ tự các bước (mở file -> đọc -> chuyển đổi -> kiểm tra -> lưu), đã là final để class con không đổi, các bước bên trong là abstract để class con override.
@@ -13327,9 +13327,9 @@ class NhapCSV extends NhapDuLieu {
 Hệ thống báo cáo có 3 loại xuất file (PDF, Excel, CSV) ban đầu mỗi loại viết lại toàn bộ luồng: truy xuất dữ liệu -> định dạng -> ghi file -> ghi log. Team thêm yêu cầu "ghi log mỗi lần xuất" thì phải sửa 3 class. Refactor áp Template Method: class abstract XuatBaoCao định method xuat() final, bước ghiLog() chung, bước dinhDang() để con override. Thêm loại xuất mới (HTML) chỉ tạo class con override dinhDang(), không chạm class cũ. Thời gian thêm loại xuất mới giảm từ nửa ngày xuống 30 phút, và bug "quên ghi log" bỏ mất vì log ở class cha.
 
 ### Trả lời mẫu khi phỏng vấn
-"Template Method là mẫu thiết kế để tránh lặp code khi nhiều class con làm cùng một luồng nhưng chi tiết từng bước khác nhau. Class cha định một phương thức final chứa các bước (mở, đọc, chuyển đổi, kiểm tra, lưu), các bước này abstract để class con triển khai theo cách của mình, còn bước tự chỉnh dùng hook có triển khai mặc định. Như vậy class con không cần viết lại toàn bộ luồng, chỉ override bước cần thiết, và tự xử lý do class cha kiểm soát nên con không đổi sai luồng. Nhược điểm là class cha có thể trở thành phức tạp, khó debug khi lỗi ở class con, và kế thừa làm class con ít linh hoạt. Nếu chỉ cần thay đổi một phần nhỏ, mình cân nhắc composition thay vì kế thừa sau."
+"Template Method là mẫu thiết kế để tránh lặp code khi nhiều class con làm cùng một luồng nhưng chi tiết từng bước khác nhau. Class cha định một phương thức final chứa các bước (mở, đọc, chuyển đổi, kiểm tra, lưu), các bước này abstract để class con triển khai theo cách của mình, còn bước tuỳ chọn dùng hook có triển khai mặc định. Như vậy class con không cần viết lại toàn bộ luồng, chỉ override bước cần thiết, và thứ tự xử lý do class cha kiểm soát nên con không đổi sai luồng. Nhược điểm là class cha có thể trở thành phức tạp, khó debug khi lỗi ở class con, và kế thừa làm class con ít linh hoạt. Nếu chỉ cần thay đổi một phần nhỏ, mình cân nhắc composition thay vì kế thừa sâu."
 
-> Senior tip: Template Method ngược quyền kiểm soát từ class con lên class cha. Nếu thấy class cha có quá nhiều phương thức abstract và class con chỉ triển khai một phần, hãy tách thành các component nhỏ và gộp bằng composition thay vì kế thừa sau.
+> Senior tip: Template Method đảo ngược quyền kiểm soát: class cha giữ luồng và gọi xuống các bước của class con. Nếu thấy class cha có quá nhiều phương thức abstract và class con chỉ triển khai một phần, hãy tách thành các component nhỏ và gộp bằng composition thay vì kế thừa sâu.
 `,
   follow: [
     'Vì sao template method nên đánh final, và class con có thể làm gì nếu không final?',
@@ -13484,9 +13484,9 @@ public class DonHangService {
 Một dịch vụ đặt vé ban đầu có class DatVeService lớn làm hết: kiểm tra ghế, tính tiền, gửi email xác nhận, ghi log, cập nhật tồn kho. Mỗi lần team marketing thay đổi nội dung email hoặc team bảo trì thay đổi format log, lại phải sửa class này và chạy lại toàn bộ test đặt vé, dưới không gây regression đặt vé. Refactor tách thành DatVeService, EmailService, GhiLogService, CapNhatTonKhoService, và dùng event bus để các service phụ đăng ký sự kiện "đặt vé thành công". Sau đó, thay đổi nội dung email chỉ sửa EmailService không chạm code đặt vé, số incident do thay đổi email/log giảm từ trung bình 4 ca/thang xuống 0 trong 2 tháng, và test đặt vé chạy nhanh hơn vì không khởi tạo service mail/log trong mỗi test.
 
 ### Trả lời mẫu khi phỏng vấn
-"Nếu một class vừa xử lý đơn hàng, vừa gửi email, vừa ghi log thì nó vi phạm SRP vì có nhiều lý do để thay đổi. Mình refactor tách thành các class nhỏ, mỗi class một trách nhiệm: dịch vụ đơn hàng chỉ xử lý đơn, dịch vụ email chỉ gửi mail, dịch vụ log chỉ ghi log. Để xử lý sự kiện sau khi đặt vé, mình dùng Observer hay event bus: các handler đăng ký nhận sự kiện, thêm loại sự kiện mới không phải sửa class đặt hàng (OCP). Observer phù hợp khi có ít observer và quan hệ rõ ràng; event bus phù hợp khi nhiều thành phần không muốn biết nhau. Nhưng nếu chỉ có một hai subscriber và luồng đơn giản, tạo event bus là over-engineering, code khó theo dõi hơn là gọi trực tiếp. Mình cũng lưu ý phải unregister observer để tránh mất bộ nhớ, và không để luồng xử lý quan trọng bị làm chậm bởi handler khác trên event bus."
+"Nếu một class vừa xử lý đơn hàng, vừa gửi email, vừa ghi log thì nó vi phạm SRP vì có nhiều lý do để thay đổi. Mình refactor tách thành các class nhỏ, mỗi class một trách nhiệm: dịch vụ đơn hàng chỉ xử lý đơn, dịch vụ email chỉ gửi mail, dịch vụ log chỉ ghi log. Để xử lý sự kiện sau khi đặt vé, mình dùng Observer hay event bus: các handler đăng ký nhận sự kiện, thêm loại sự kiện mới không phải sửa class đặt hàng (OCP). Observer phù hợp khi có ít observer và quan hệ rõ ràng; event bus phù hợp khi nhiều thành phần không muốn biết nhau. Nhưng nếu chỉ có một hai subscriber và luồng đơn giản, tạo event bus là over-engineering, code khó theo dõi hơn là gọi trực tiếp. Mình cũng lưu ý phải unregister observer để tránh rò rỉ bộ nhớ, và không để luồng xử lý quan trọng bị làm chậm bởi handler khác trên event bus."
 
-> Senior tip: Áp pattern vì "có thể cần trong tương lai" thường là over-engineering. Áp pattern khi vấn đề thực sự đã xuất hiện và làm code khó bảo trì. Với event bus, luôn có cách xem danh sách subscriber và thứ tự xử lý, nếu không debug sự kiện mất sẽ khó khan.
+> Senior tip: Áp pattern vì "có thể cần trong tương lai" thường là over-engineering. Áp pattern khi vấn đề thực sự đã xuất hiện và làm code khó bảo trì. Với event bus, luôn có cách xem danh sách subscriber và thứ tự xử lý, nếu không debug sự kiện mất sẽ khó khăn.
 `,
   follow: [
     'SRP và OCP khác nhau thế nào, và refactor ví dụ đáp ứng cả hai chưa?',
@@ -15844,7 +15844,7 @@ Khi nào dùng: {{synchronized}} cho khóa đơn giản; {{ReentrantLock}} khi c
 - Đừng dùng {{ReentrantLock}} "để an toàn" với virtual thread nếu không cần: quên unlock gây deadlock, và {{synchronized}} đã được cải thiện.
 - {{synchronized}} vẫn pin khi stack có native frame (tải class, static initializer) — hạn chế I/O chặn bên trong các đoạn đó.
 - Native code qua JNI/FFM gọi lại Java bị chặn cũng pin virtual thread; quan sát bằng sự kiện {{jdk.VirtualThreadPinned}} của JFR.
-- Không tăng số luồng carrier của scheduler (mặc định 256) để bù đắp pinning — không mở rộng được khi nhiều virtual thread bị pin.
+- Không tăng số carrier tối đa của scheduler ({{jdk.virtualThreadScheduler.maxPoolSize}}, mặc định 256; số carrier thường trực = số core) để bù đắp pinning — không mở rộng được khi nhiều virtual thread bị pin.
 - Tránh giữ khóa lâu và làm I/O chặn bên trong khóa dù đã không pin, vì giữ monitor lâu làm các luồng khác chặn.
 
 ### Ví dụ đời thực

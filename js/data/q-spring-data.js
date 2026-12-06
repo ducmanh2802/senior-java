@@ -56,7 +56,7 @@ Một service có class {{OrderService}} với 14 field {{@Autowired}}. Unit tes
 ### Trả lời mẫu khi phỏng vấn
 "IoC nghĩa là tôi không tự tạo dependency mà để container tạo và tiêm vào. Spring đọc cấu hình thành BeanDefinition, rồi với mỗi bean chọn constructor, tìm dependency theo kiểu, xét Primary hay Qualifier khi có nhiều ứng viên, tạo object, tiêm, chạy các callback khởi tạo, và cho BeanPostProcessor bọc proxy như transaction. Tôi dùng constructor injection làm mặc định: field có thể final, object không bao giờ ở trạng thái thiếu dependency, unit test chỉ cần new với mock mà không cần Spring, và vòng phụ thuộc lộ ra ngay lúc khởi động. Constructor quá nhiều tham số còn là tín hiệu class làm quá nhiều việc. Field injection chỉ còn chấp nhận được trong code test; setter injection cho dependency thật sự tuỳ chọn."
 
-> Senior tip: quy tắc thực tế cho team nên đưa vào code review: cấm {{@Autowired}} trên field, bắt buộc constructor injection. Lý do không chỉ ở "style" – field injection làm biến mất danh sách dependency khi đọc code và là nguồn gốc phổ biến nhất của circular dependency mà Spring phải che bằng proxy. Một repo có thể chặn bằng Checkstyle rule {{IllegalAnnotation}} hoặc ArchUnit test.`,
+> Senior tip: quy tắc thực tế cho team nên đưa vào code review: cấm {{@Autowired}} trên field, bắt buộc constructor injection. Lý do không chỉ ở "style" – field injection làm biến mất danh sách dependency khi đọc code và là nguồn gốc phổ biến nhất của circular dependency mà Spring Framework che đi bằng early reference (bean tạo dở được đưa ra trước khi tiêm xong field); Spring Boot 2.6+ mặc định cấm vòng phụ thuộc ({{spring.main.allow-circular-references=false}}). Một repo có thể chặn bằng ArchUnit ({{GeneralCodingRules.NO_CLASSES_SHOULD_USE_FIELD_INJECTION}}) hoặc rule Sonar S6813.`,
   follow: [
     'Tại sao Spring Framework 4.3 bỏ yêu cầu {{@Autowired}} khi class chỉ có một constructor?',
     'Constructor injection có làm app khởi động chậm hơn không, vì sao?'
@@ -269,7 +269,7 @@ Service đặt vé có method {{public void bookAll(List<Seat> seats)}} lặp v�
 ### Trả lời mẫu khi phỏng vấn
 "@Transactional hoạt động nhờ proxy: Spring tạo một proxy bọc bean, và lời gọi đi qua proxy thì proxy mở transaction, gọi method thật, rồi commit hoặc rollback. Khi một method trong cùng class gọi method khác qua this, lời gọi không đi qua proxy nên annotation trên method được gọi bị bỏ qua hoàn toàn, kể cả propagation hay readOnly. Cách sửa là tách method sang một bean khác, hoặc tự inject chính bean qua proxy, hoặc dùng TransactionTemplate cho phần cần transaction riêng. Method private hay final cũng không được proxy. Về rollback, mặc định Spring chỉ rollback với RuntimeException và Error; checked exception thì vẫn commit, trừ khi khai báo rollbackFor. Vì vậy tôi dùng exception nghiệp vụ unchecked, và luôn có test tích hợp kiểm tra dữ liệu sau khi lỗi."
 
-> Senior tip: khi debug transaction, hãy kiểm tra 3 thứ theo thứ tự: (1) method có {{public}} và class không {{final}} không, (2) lời gọi có đi qua proxy hay là self-invocation, (3) exception có bị nuốt không. Thêm {{logging.level.org.springframework.transaction=DEBUG}} để xem transaction đang bắt đầu/commit hay rollback.`,
+> Senior tip: khi debug transaction, hãy kiểm tra 3 thứ theo thứ tự: (1) method không {{private}}/{{final}}/{{static}} (Spring 6+ với proxy CGLIB nhận cả {{protected}}/package-private; proxy JDK và Spring 5 chỉ nhận {{public}}) và class không {{final}}, (2) lời gọi có đi qua proxy hay là self-invocation, (3) exception có bị nuốt không. Thêm {{logging.level.org.springframework.transaction=DEBUG}} để xem transaction đang bắt đầu/commit hay rollback.`,
   follow: [
     'Tại sao {{@Transactional}} trên method {{private}} bị bỏ qua một cách âm thầm?',
     'Khi nào nên dùng {{TransactionTemplate}} thay vì {{@Transactional}}?'
@@ -1090,7 +1090,7 @@ List<OrderRow> summary();
 ~~~
 
 ### Pitfall production
-- **Fetch join + phân trang** → Hibernate báo cảnh báo {{HHH000104}}: {{firstResult/maxResults}} được thực hiện trong bộ nhớ. Cách xử lý: query lấy danh sách **id** theo trang, rồi query thứ hai fetch theo danh sách id (kèm {{@BatchSize}}).
+- **Fetch join + phân trang** → Hibernate báo cảnh báo {{HHH90003004}} (Hibernate 6+; Hibernate 5 là {{HHH000104}}): {{firstResult/maxResults}} được thực hiện trong bộ nhớ. Cách xử lý: query lấy danh sách **id** theo trang, rồi query thứ hai fetch theo danh sách id (kèm {{@BatchSize}}).
 - Fetch 2 collection kiểu {{List}} cùng lúc → {{MultipleBagFetchException}}. Dùng {{Set}} hoặc tách query.
 - {{FetchType.EAGER}} là mặc định của {{@ManyToOne}} và {{@OneToOne}} (còn {{@OneToMany}}/{{@ManyToMany}} mặc định LAZY) → rất dễ tạo N+1 ngầm; nên khai báo {{fetch = FetchType.LAZY}} tường minh.
 - Bật {{hibernate.default_batch_fetch_size}} (ví dụ 50) là một "lưới an toàn" rẻ tiền và hiệu quả cho hầu hết collection lazy.
@@ -1099,7 +1099,7 @@ List<OrderRow> summary();
 Một màn hình danh sách đơn hàng hiển thị 50 đơn/trang, mỗi đơn có danh sách sản phẩm (collection {{items}}). Code repository dùng {{orderRepo.findAll()}}, sau đó service lặp qua từng đơn để lấy {{order.getItems()}} gán vào DTO. Khi deploy lên staging với dữ liệu 20.000 đơn, API phản hồi 2,8 giây; log SQL cho thấy 1 query lấy 20.000 đơn + 20.000 query con lấy items (mỗi query 1 đơn). CPU DB lên 85%, connection pool HikariCP cạn (30/30). Điều tra: bật {{spring.jpa.properties.hibernate.generate_statistics=true}} thấy 20.001 query/execution; EXPLAIN ANALYZE từng query items tốn 0,3ms nhưng 20.000 lần cộng lại > 6 giây CPU. Nguyên nhân: N+1 do lazy loading trong vòng lặp. Sửa: thay {{findAll()}} bằng JPQL {{join fetch o.items}}, thêm {{@BatchSize(size = 50)}} cho collection items trong entity, và chuyển sang DTO projection {{OrderRow(id, status, itemCount)}} cho màn hình danh sách (chỉ cần số lượng item, không cần chi tiết). Kết quả: API từ 2,8 giây xuống 45ms, số query từ 20.001 xuống 1, CPU DB < 10%, connection pool ổn định 5/30.
 
 ### Trả lời mẫu khi phỏng vấn
-"N+1 xảy ra khi lấy danh sách N bản ghi rồi lặp qua từng bản ghi để truy cập collection lazy, sinh ra 1 + N query. Tôi phát hiện bằng log SQL (show-sql), Hibernate statistics, hoặc datasource-proxy đếm query theo request. Cách xử lý: ưu tiên DTO projection cho màn hình danh sách vì không cần entity con; nếu cần entity thì dùng join fetch hoặc @EntityGraph; bật default_batch_fetch_size = 50 làm lưới an toàn cho các collection lazy còn lại. Pitfall: join fetch + Pageable gây HHH000104 (phân trang trong bộ nhớ), fix bằng cách lấy id trước rồi fetch sau. Thực tế tôi đã từng giảm API danh sách đơn hàng từ 2,8s xuống 45ms bằng cách chuyển sang DTO projection và bật batch fetching."
+"N+1 xảy ra khi lấy danh sách N bản ghi rồi lặp qua từng bản ghi để truy cập collection lazy, sinh ra 1 + N query. Tôi phát hiện bằng log SQL (show-sql), Hibernate statistics, hoặc datasource-proxy đếm query theo request. Cách xử lý: ưu tiên DTO projection cho màn hình danh sách vì không cần entity con; nếu cần entity thì dùng join fetch hoặc @EntityGraph; bật default_batch_fetch_size = 50 làm lưới an toàn cho các collection lazy còn lại. Pitfall: join fetch collection + Pageable gây cảnh báo HHH90003004, bản Hibernate 5 là HHH000104 (phân trang trong bộ nhớ), fix bằng cách lấy id trước rồi fetch sau. Thực tế tôi đã từng giảm API danh sách đơn hàng từ 2,8s xuống 45ms bằng cách chuyển sang DTO projection và bật batch fetching."
 
 > Senior tip: khi thấy N+1, đừng vội sửa bằng {{join fetch}} cho mọi thứ – join fetch nhiều collection làm SQL phình to và dễ vỡ. Quy trình tốt hơn: (1) đo query count trước/sau, (2) ưu tiên **DTO projection** cho màn hình danh sách vì không ai cần cả entity con, (3) đặt {{default_batch_fetch_size}} làm lưới an toàn, (4) chỉ fetch join khi thực sự cần dữ liệu con để render.`,
   follow: [
@@ -1344,10 +1344,10 @@ Bản thân {{UPDATE}} với {{@Version}} cũng bị chia nhỏ nếu Hibernate 
 - Batch chỉ có ý nghĩa nếu **cùng loại statement** được gom liền nhau → bật {{order_inserts}} và {{order_updates}} để Hibernate sắp xếp theo loại.
 - Với batch lớn, hãy {{flush()}} + {{clear()}} định kỳ (ví dụ mỗi 50–100 entity) để persistence context không phình to và để cây transaction không giữ quá nhiều bộ nhớ.
 - Đo trước/sau: số round-trip giảm từ N xuống N/50 là cải thiện rất lớn ở môi trường có độ trễ mạng.
-- Dùng {{@GeneratedValue(strategy = GenerationType.AUTO)}}: Hibernate sẽ chọn sequence cho PostgreSQL nhưng có thể chọn identity cho MySQL – hãy chỉ định rõ chiến lược để tránh hành vi không mong muốn.
+- Dùng {{@GeneratedValue(strategy = GenerationType.AUTO)}}: Hibernate (5+, mặc định của Boot 2+) chọn sequence cho PostgreSQL, còn trên MySQL (không có sequence) thì giả lập sequence bằng **bảng** ({{hibernate_sequence}} ở Hibernate 5, {{<entity>_SEQ}} ở Hibernate 6) chứ không phải identity – hãy chỉ định rõ chiến lược để tránh hành vi không mong muốn.
 
 ### Ví dụ đời thực
-Một job import đơn hàng hàng ngày đọc file CSV 150.000 dòng, map thành entity {{Order}} và lưu bằng {{orderRepo.saveAll(list)}}. Entity dùng {{@GeneratedValue(strategy = GenerationType.IDENTITY)}} (MySQL auto_increment). Mặc dù đã cấu hình {{hibernate.jdbc.batch_size=50}}, log SQL cho thấy 150.000 câu {{INSERT}} riêng lẻ, job chạy 22 phút. Điều tra: bật {{spring.jpa.properties.hibernate.generate_statistics=true}} thấy batch size thực tế = 1; Hibernate log cảnh báo "Batching disabled for identity identifier". Nguyên nhân: IDENTITY bắt buộc Hibernate phải lấy generated key ngay sau mỗi INSERT → không gom batch được. Sửa: đổi sang {{TABLE}} generator (MySQL không có sequence) với {{allocationSize = 50}}, cấu hình {{hibernate.jdbc.batch_size=50}}, {{hibernate.order_inserts=true}}, {{hibernate.order_updates=true}}. Job chạy lại: 150.000 dòng chỉ mất 3,5 phút (tăng tốc 6,3x), số round-trip từ 150.000 xuống 3.000, CPU DB từ 80% xuống 25%.
+Một job import đơn hàng hàng ngày đọc file CSV 150.000 dòng, map thành entity {{Order}} và lưu bằng {{orderRepo.saveAll(list)}}. Entity dùng {{@GeneratedValue(strategy = GenerationType.IDENTITY)}} (MySQL auto_increment). Mặc dù đã cấu hình {{hibernate.jdbc.batch_size=50}}, log SQL cho thấy 150.000 câu {{INSERT}} riêng lẻ, job chạy 22 phút. Điều tra: bật {{spring.jpa.properties.hibernate.generate_statistics=true}} thấy batch size thực tế = 1 (Hibernate tắt batching cho IDENTITY một cách âm thầm, không log cảnh báo nào). Nguyên nhân: IDENTITY bắt buộc Hibernate phải lấy generated key ngay sau mỗi INSERT → không gom batch được. Sửa: đổi sang {{TABLE}} generator (MySQL không có sequence) với {{allocationSize = 50}}, cấu hình {{hibernate.jdbc.batch_size=50}}, {{hibernate.order_inserts=true}}, {{hibernate.order_updates=true}}. Job chạy lại: 150.000 dòng chỉ mất 3,5 phút (tăng tốc 6,3x), số round-trip từ 150.000 xuống 3.000, CPU DB từ 80% xuống 25%.
 
 ### Trả lời mẫu khi phỏng vấn
 "IDENTITY vô hiệu batching vì DB sinh id và Hibernate phải lấy generated key ngay sau mỗi INSERT → không gom được lệnh. Để batching hiệu quả, phải sinh id trước ở ứng dụng: PostgreSQL dùng SEQUENCE + pooled optimizer (allocationSize = 50), MySQL dùng TABLE generator. Cấu hình hibernate.jdbc.batch_size=50, order_inserts=true, order_updates=true, và flush/clear định kỳ mỗi 50–100 entity. Thực tế tôi import 150k dòng từ 22 phút xuống 3,5 phút chỉ bằng cách bỏ IDENTITY sang TABLE generator và bật batch size."
@@ -1497,7 +1497,7 @@ public class ProductService {
 Hệ thống thương mại điện tử có bảng {{Category}} (1.200 bản ghi, ít khi thay đổi) và {{Product}} (2 triệu bản ghi, cập nhật thường xuyên). Team bật L2 cho cả hai entity với Ehcache, dùng chung region factory mặc định. Vấn đề: khi cập nhật giá sản phẩm ({{Product}}), L2 invalidate cache {{Product}} nhưng do chung region, một số key {{Category}} cũng bị xóa ngẫu nhiên. Frontend gọi API danh mục liên tục, 15% request bị cache miss → query DB tăng 3x, latency p99 từ 12ms lên 180ms. Điều tra: log Ehcache thấy {{Category}} region bị evict khi {{Product}} update; statistics cache hit rate giảm từ 98% xuống 85%. Nguyên nhân: chung region làm invalidation lan sang entity không liên quan. Sửa: tách region riêng cho mỗi entity ({{region = "category"}}, {{region = "product"}}), {{Category}} dùng {{READ_ONLY}} strategy, {{Product}} dùng Spring Cache ({{@Cacheable}} ở service, TTL 5 phút, backend Caffeine) thay vì L2 vì dữ liệu thay đổi thường xuyên. Kết quả: cache hit rate {{Category}} 99,9%, {{Product}} 92%, latency p99 ổn định 15ms.
 
 ### Trả lời mẫu khi phỏng vấn
-"First-level cache là persistence context, phạm vi transaction, luôn bật. Second-level cache là cache SessionFactory, chia sẻ giữa nhiều instance, phải bật cấu hình và gắn @Cacheable trên entity. Ngoài ra có Spring Cache (@Cacheable) ở tầng service – thường dễ dùng hơn L2 vì cache được DTO, dễ điều khiển TTL. L2 phù hợp dữ liệu đọc nhiều ghi ít, ít thay đổi, không bị hệ thống khác ghi (danh mục, cấu hình). Không dùng L2 cho dữ liệu nhạy cảm, thay đổi liên tục, hoặc bị ETL/script SQL ghi ra. Pitfall: L2 chung region gây invalidation lan, cache entity có lazy loading rò rỉ session. Tôi ưu tiên Spring Cache, chỉ bật L2 khi thật sự cần chia sẻ cache giữa nhiều instance app."
+"First-level cache là persistence context, phạm vi transaction, luôn bật. Second-level cache là cache SessionFactory, dùng chung cho mọi session trong app (chỉ chia sẻ giữa nhiều instance khi dùng provider phân tán), phải bật cấu hình và gắn @Cacheable trên entity. Ngoài ra có Spring Cache (@Cacheable) ở tầng service – thường dễ dùng hơn L2 vì cache được DTO, dễ điều khiển TTL. L2 phù hợp dữ liệu đọc nhiều ghi ít, ít thay đổi, không bị hệ thống khác ghi (danh mục, cấu hình). Không dùng L2 cho dữ liệu nhạy cảm, thay đổi liên tục, hoặc bị ETL/script SQL ghi ra. Pitfall: L2 chung region gây invalidation lan, cache entity có lazy loading rò rỉ session. Tôi ưu tiên Spring Cache, chỉ bật L2 khi thật sự cần chia sẻ cache giữa nhiều instance app."
 
 > Senior tip: trước khi bật bất kỳ tầng cache nào, hãy trả lời được ba câu: **(1) dữ liệu này có thể bị ghi bởi hệ thống khác không? (2) dữ liệu cũ bao lâu thì chấp nhận được? (3) khi có sự cố, ai invalidates và bằng cách nào?** Nếu không trả lời được câu 3, hãy chưa bật cache – bạn sẽ tạo ra sự cố dữ liệu khó hơn nhiều lần so với việc chậm thêm vài mili giây.`,
   follow: [
@@ -2103,7 +2103,7 @@ List<Order> findNext(@Param("t") Instant lastCreatedAt,
 ### Trả lời mẫu khi phỏng vấn
 "OFFSET bắt DB đọc rồi bỏ n dòng nên trang càng sâu càng chậm; keyset thì lưu giá trị sort của dòng cuối và hỏi 'các dòng sau giá trị này', nên DB đi thẳng tới đó qua index và thời gian gần như không đổi. Với bảng hàng triệu dòng tôi chọn keyset, ORDER BY created_at, id với id làm tie-breaker, có index khớp, cursor mã hoá trả cho client. Trade-off là không nhảy được tới trang N và khó đổi kiểu sort tuỳ ý, nên với màn hình admin nhỏ cần số trang tôi vẫn dùng OFFSET. Kinh nghiệm thực tế: chuyển API danh sách giao dịch sang keyset và bỏ COUNT(*) giảm p99 từ vài giây xuống vài chục mili giây."
 
-> Senior tip: với danh sách "xem thêm" (infinite scroll) – feed, danh sách đơn hàng – keyset là lựa chọn mặc định vì người dùng thực tế chỉ đi tới vài trang đầu, đúng nơi offset tốn kém nhất. Với bảng hàng trăm triệu dòng, chuyển từ offset sang keyset thường giảm thời gian response từ hàng giây xuống dưới 50ms, miễn là có index khớp với cột sort + tie-breaker.`,
+> Senior tip: với danh sách "xem thêm" (infinite scroll) – feed, danh sách đơn hàng – keyset là lựa chọn mặc định vì giao diện không cần nhảy tới trang N, dòng mới chèn vào không làm trùng/sót dữ liệu, và người dùng càng cuộn sâu thì offset càng tốn trong khi keyset vẫn gần như hằng. Với bảng hàng trăm triệu dòng, chuyển từ offset sang keyset thường giảm thời gian response từ hàng giây xuống dưới 50ms, miễn là có index khớp với cột sort + tie-breaker.`,
   follow: [
     'Tại sao cần cột tie-breaker như {{id}} khi phân trang bằng keyset?',
     'Làm thế nào lưu cursor an toàn khi client có thể sửa/thao túng giá trị?'
@@ -2397,7 +2397,7 @@ Hệ thống đơn hàng của sàn thương mại điện tử có bảng {{ord
   topic: 'db',
   level: 'senior',
   q: 'SQL và NoSQL chọn thế nào? Với Redis, MongoDB, Cassandra và Elasticsearch, mỗi loại phù hợp với bài toán gì?',
-  a: `**Tóm tắt:** SQL (PostgreSQL/MySQL/Oracle) thắng ở **tính nhất quán, transaction, join và schema rõ ràng**; NoSQL thắng ở **khả năng scale ngang, schema linh hoạt và độ trễ thấp** cho các mô hình truy cận đặc thù. Câu hỏi đúng không phải "SQL hay NoSQL" mà là: **mô hình dữ liệu, mô hình truy vấn và yêu cầu nhất quán của bài toán là gì?**
+  a: `**Tóm tắt:** SQL (PostgreSQL/MySQL/Oracle) thắng ở **tính nhất quán, transaction, join và schema rõ ràng**; NoSQL thắng ở **khả năng scale ngang, schema linh hoạt và độ trễ thấp** cho các mô hình truy cập đặc thù. Câu hỏi đúng không phải "SQL hay NoSQL" mà là: **mô hình dữ liệu, mô hình truy vấn và yêu cầu nhất quán của bài toán là gì?**
 
 ### Hiểu nhanh
 Chọn database giống chọn **phương tiện chở hàng**. SQL như xe tải có thùng chia ngăn, có sổ kế toán đi kèm: chở được mọi thứ, kiểm đếm chặt (transaction, ràng buộc), hỏi kiểu gì cũng trả lời được (join, báo cáo). Redis như **xe máy giao hàng**: cực nhanh cho món nhỏ, nhưng chở ít và không phải kho lưu trữ. MongoDB như **thùng carton đóng sẵn theo đơn**: mỗi đơn gói gọn trong một thùng, lấy ra là đủ. Cassandra như **mạng lưới kho tổng ở nhiều thành phố**: nhập hàng liên tục cực nhanh, nhưng chỉ tìm được theo mã kho. Elasticsearch như **cuốn danh bạ tra từ khoá**: tìm "áo khoác đỏ" trong tích tắc, nhưng không phải nơi giữ hàng gốc.
@@ -2932,7 +2932,7 @@ public class ValidCardNumberValidator implements ConstraintValidator<ValidCardNu
 3. **Domain (quy tắc nghiệp vụ)**: điều kiện như "đơn phải có ít nhất một dòng hàng", "số tiền chuyển phải dưới hạn mức" nên nằm ở **domain model** và dùng exception nghiệp vụ, không phải Bean Validation.
 
 ### Pitfall production
-- Bean Validation **không tự dừng luồng**: nếu không có {{@ExceptionHandler}} xử lý {{MethodArgumentNotValidException}} hoặc {{ConstraintViolationException}}, client sẽ nhận 500 thay vì 400.
+- Bean Validation **không tự dừng luồng**: {{MethodArgumentNotValidException}} (từ {{@Valid @RequestBody}}) được Spring MVC mặc định trả 400 nhưng body không theo format lỗi của bạn; còn {{ConstraintViolationException}} (method validation qua {{@Validated}}) nếu không có {{@ExceptionHandler}} thì client sẽ nhận 500 thay vì 400.
 - Constraint ở tầng DB (unique, foreign key, check) vẫn là lớp phòng thủ cuối cùng: hai request song song có thể cùng vượt qua validation trong ứng dụng.
 - {{@Validated}} trên class service kích hoạt proxy; nếu method được gọi bởi method khác trong cùng bean (self-invocation) thì validation bị bỏ qua im lặng.
 - Group không đúng sẽ tạo cảm giác "có validate nhưng không bắt lỗi" – hãy viết test cho từng group.
@@ -2940,7 +2940,7 @@ public class ValidCardNumberValidator implements ConstraintValidator<ValidCardNu
 ### Ví dụ đời thực
 Tình huống: API đăng ký khách hàng nhận tên, email, mật khẩu. Ban đầu dev chỉ đánh {{@Valid}} lên DTO ở controller, và để kiểm tra 'email chưa tồn tại' trong service.
 
-Triệu chứng: job nhập khách hàng từ file CSV vào đêm không kiểm tra trùng email, tạo hàng trăm tài khoản trùng; khách hàng gọi API đăng ký với email sai định dạng, do thiếu {{@ExceptionHandler}} cho {{MethodArgumentNotValidException}}, hệ thống trả 500 thay vì 400.
+Triệu chứng: job nhập khách hàng từ file CSV vào đêm không kiểm tra trùng email, tạo hàng trăm tài khoản trùng; khách hàng gọi API đăng ký với email sai định dạng, email được kiểm tra bằng method validation ({{@Validated}}) nhưng thiếu {{@ExceptionHandler}} cho {{ConstraintViolationException}}, hệ thống trả 500 thay vì 400.
 
 Điều tra: log cho thấy exception {{ConstraintViolationException}} bị ném lên khi job gọi trực tiếp service, không có controller nên không có handler của Spring MVC. Truy vấn COUNT(*) trên CSDL thấy 342 email trùng.
 
@@ -2951,7 +2951,7 @@ Xử lý: chuyển {{@Validated}} lên class service với group OnCreate, thêm
 Kết quả: API trả 400 ngay khi dữ liệu sai, job đêm không tạo tài khoản trùng nữa, số ticket lỗi '500 đăng ký' giảm về 0.
 
 ### Trả lời mẫu khi phỏng vấn
-"{{@Valid}} là cờ kiểm tra các field lồng nhau, dùng ở tham số method, còn {{@Validated}} là annotation của Spring đặt ở mức class để bật method validation và chọn validation group. Tôi sẽ đánh {{@Valid}} lên {{@RequestBody}} ở controller để fail nhanh với 400 khi dữ liệu sai định dạng. Quy tắc nghiệp vụ, ví dụ 'email chưa tồn tại' hoặc 'số dư đủ', tôi đặt trong service và đánh {{@Validated}} ở mức class, vì cả job nội bộ lẫn API HTTP đều gọi service và đều phải được kiểm tra. Group dùng khi cùng một DTO có quy tắc khác nhau giữa tạo và cập nhật, ví dụ mật khẩu bắt buộc khi tạo nhưng không bắt buộc khi cập nhật. Nếu không có {{@ExceptionHandler}}, client nhận 500 thay vì 400. Lỗi hay gặp là đặt validation chỉ ở controller thì job nội bộ bỏ qua hết. Tôi cũng viết test riêng cho mỗi group."
+"{{@Valid}} là cờ kiểm tra các field lồng nhau, dùng ở tham số method, còn {{@Validated}} là annotation của Spring đặt ở mức class để bật method validation và chọn validation group. Tôi sẽ đánh {{@Valid}} lên {{@RequestBody}} ở controller để fail nhanh với 400 khi dữ liệu sai định dạng. Quy tắc nghiệp vụ, ví dụ 'email chưa tồn tại' hoặc 'số dư đủ', tôi đặt trong service và đánh {{@Validated}} ở mức class, vì cả job nội bộ lẫn API HTTP đều gọi service và đều phải được kiểm tra. Group dùng khi cùng một DTO có quy tắc khác nhau giữa tạo và cập nhật, ví dụ mật khẩu bắt buộc khi tạo nhưng không bắt buộc khi cập nhật. Nếu không có {{@ExceptionHandler}} cho {{ConstraintViolationException}} từ method validation, client nhận 500 thay vì 400. Lỗi hay gặp là đặt validation chỉ ở controller thì job nội bộ bỏ qua hết. Tôi cũng viết test riêng cho mỗi group."
 > Senior tip: hãy chia rõ ranh giới trong team bằng một câu đơn giản: **"Cấu trúc thì validate ở biên, quy tắc nghiệp vụ thì validate ở domain"**.`,
   follow: [
     'Vì sao {{@Valid}} trên {{@RequestBody}} không tự động validate các object con?',
@@ -3389,7 +3389,7 @@ Kết quả đo được: sau khi tách transaction, không còn đơn "sống d
   topic: 'jpa',
   level: 'senior',
   q: 'Bạn phải nhập 1 triệu dòng lịch sử giao dịch từ file CSV. Với Hibernate, bạn chọn chiến lược ghi hàng loạt nào: {{jdbc.batch_size}}, {{StatelessSession}}, hay bỏ hẳn JPA? Các cấu hình và bẫy cần thiết là gì?',
-  a: `**Tóm tắt:** Với 1 triệu dòng, mục tiêu là **giảm số round-trip** và **không để persistence context phình to**. Bộ cấu hình bắt buộc là {{hibernate.jdbc.batch_size}}, {{hibernate.order_inserts}} và {{hibernate.jdbc.batch_versioned_data}} (nếu entity có {{@Version}}), cộng {{flush()}} + {{clear()}} định kỳ. Với quy mô này, {{StatelessSession}} là lựa chọn tốt: nó **bỏ qua persistence context**, không dirty-check, không cascade. Nếu dữ liệu còn cần đọc lại để kiểm tra thì hãy dùng {{JdbcTemplate}} hoặc công cụ COPY của PostgreSQL.
+  a: `**Tóm tắt:** Với 1 triệu dòng, mục tiêu là **giảm số round-trip** và **không để persistence context phình to**. Bộ cấu hình bắt buộc là {{hibernate.jdbc.batch_size}}, {{hibernate.order_inserts}} và {{hibernate.jdbc.batch_versioned_data}} (nếu entity có {{@Version}}), cộng {{flush()}} + {{clear()}} định kỳ. Với quy mô này, {{StatelessSession}} là lựa chọn tốt: nó **bỏ qua persistence context**, không dirty-check, không cascade. Nếu chỉ nạp dữ liệu thuần, không cần đọc lại dưới dạng entity, thì {{JdbcTemplate}} hoặc công cụ COPY của PostgreSQL còn nhanh hơn.
 
 ### So sánh các lựa chọn
 | Cách | Tốc độ | Bỏ qua persistence context | Ghi chú |
@@ -3893,7 +3893,7 @@ Một API tạo bình luận cần gắn với bài viết: code gọi {{postRep
 ### Trả lời mẫu khi phỏng vấn
 "persist đưa một entity mới vào persistence context, chính object đó trở thành managed, INSERT xảy ra khi flush. merge copy trạng thái của một object, thường là detached, vào một bản managed và trả về bản managed đó; object truyền vào vẫn không được quản lý, và với entity chưa có trong context, merge thường phải SELECT trước. save của Spring Data gọi persist nếu entity được coi là mới, ngược lại gọi merge; với id gán sẵn, Spring Data không biết là mới nên gọi merge kèm SELECT thừa, sửa bằng @Version hoặc Persistable. saveAndFlush thì flush ngay, hữu ích khi cần lỗi constraint lộ ra tại chỗ. findById truy vấn DB và trả Optional; getReferenceById trả proxy chỉ có id, không truy vấn, rất hợp để gán quan hệ, nhưng truy cập field của id không tồn tại sẽ lỗi muộn."
 
-> Senior tip: quy tắc đơn giản: **mặc định dùng {{save}}** (Spring Data). Chỉ dùng {{saveAndFlush}} khi cần id generated ngay hoặc cần xem lỗi constraint ngay. Không dùng {{persist}}/{{merge}} trực tiếp trừ khi viết custom repository. Với FK, dùng {{getReferenceById}} để tránh SELECT thừa.`,
+> Senior tip: quy tắc đơn giản: **mặc định dùng {{save}}** (Spring Data). Chỉ dùng {{saveAndFlush}} khi cần SQL chạy ngay, ví dụ để thấy lỗi constraint tại chỗ (id do {{IDENTITY}}/{{SEQUENCE}} sinh đã có ngay sau {{save}}, không cần flush). Không dùng {{persist}}/{{merge}} trực tiếp trừ khi viết custom repository. Với FK, dùng {{getReferenceById}} để tránh SELECT thừa.`,
   follow: [
     'Vì sao {{merge}} trả về bản sao mà không cập nhật entity gốc?',
     'Khi nào {{getReferenceById}} ném exception, và exception đó là loại gì?'
@@ -6951,20 +6951,21 @@ Màn hình danh sách đơn hàng 20 root, mỗi đơn 15 item. JOIN FETCH items
 Một trang 20 root có thể thành hàng nghìn SQL rows nếu mỗi root có nhiều child; phân trang trên rows không đồng nghĩa phân trang root. Cảnh báo bị bỏ qua trong môi trường dữ liệu nhỏ nhưng production heap/latency tăng đột biến. Sorting theo cột child cũng cần định nghĩa rõ một root có nhiều giá trị thì thứ tự tính thế nào.
 
 ### Trả lời mẫu khi phỏng vấn
-EntityGraph khai báo fetch plan theo use case và giữ repository dễ đọc; JOIN FETCH đặt join trực tiếp trong JPQL, hữu ích khi cần điều kiện/sort theo association. Cả hai giảm N+1 nhưng collection fetch join nhân row SQL và pagination có thể thành HHH000104: Hibernate load toàn bộ result vào memory. Tôi dùng two-query pagination: page ID root trước, sau đó fetch association cho tập ID bằng IN, giữ thứ tự và count query riêng. Bật fail_on_pagination_over_collection_fetch để fail sớm thay vì âm thầm.
+EntityGraph khai báo fetch plan theo use case và giữ repository dễ đọc; JOIN FETCH đặt join trực tiếp trong JPQL, hữu ích khi cần điều kiện/sort theo association. Cả hai giảm N+1 nhưng collection fetch join nhân row SQL và pagination có thể thành cảnh báo HHH90003004 (Hibernate 5 là HHH000104): Hibernate load toàn bộ result vào memory. Tôi dùng two-query pagination: page ID root trước, sau đó fetch association cho tập ID bằng IN, giữ thứ tự và count query riêng. Bật fail_on_pagination_over_collection_fetch để fail sớm thay vì âm thầm.
 
-Hình dưới cho thấy sao fetch join collection kết hợp LIMIT/OFFSET gây HHH000104.
+Hình dưới cho thấy vì sao fetch join collection kết hợp LIMIT/OFFSET gây cảnh báo này.
 
 ~~~text
 JOIN FETCH đơn hàng + items (mỗi đơn 15 items)
 DB trả về: 1 đơn × 15 items = 15 dòng SQL
 20 đơn trên trang      → 300 dòng SQL
 LIMIT 20 cắt theo dòng SQL → chỉ ~1 đơn trên trang
-Hibernate phải load hết 300 dòng vào memory
-để phân trang → HHH000104, heap lớn, chậm
+nên Hibernate bỏ LIMIT, load toàn bộ kết quả (mọi đơn
+khớp điều kiện, không chỉ 20 đơn) vào memory để phân trang
+→ HHH90003004 (Hibernate 5: HHH000104), heap lớn, chậm
 ~~~
 
-> Senior tip: test với volume và fan-out gần production, assert query count lẫn SQL có LIMIT/OFFSET ở DB. Khi thấy HHH000104, xử lý fetch plan trước khi tăng heap hoặc tắt cảnh báo.`,
+> Senior tip: test với volume và fan-out gần production, assert query count lẫn SQL có LIMIT/OFFSET ở DB. Khi thấy HHH90003004 (HHH000104 ở Hibernate 5), xử lý fetch plan trước khi tăng heap hoặc tắt cảnh báo.`,
   follow: ['Vì sao fetch join một collection vẫn có thể làm page sai?', 'Bạn thiết kế count query cho trang dữ liệu có quan hệ to-many thế nào?'],
   tags: ['core', '@EntityGraph', 'JOIN FETCH', 'pagination', 'HHH000104']
 },
@@ -8177,7 +8178,7 @@ Hệ thống bảo hiểm có 40 báo cáo viết bằng native query trong {{@Q
   topic: 'spring',
   level: 'senior',
   q: 'Mô tả chi tiết vòng đời bean từ BeanDefinition đến bean sẵn sàng: BeanFactoryPostProcessor, instantiate, populate, Aware, BeanPostProcessor before/after (proxy AOP tạo ở đây), init, SmartInitializingSingleton.',
-  a: `**Tóm tắt:** Spring không "tạo bean" trong một bước mà đi qua một pipeline có thứ tự cố định: đọc BeanDefinition → BeanFactoryPostProcessor chỉnh sửa definition → instantiate (constructor) → populate properties (DI) → Aware callbacks → BeanPostProcessor.before → init (@PostConstruct/afterPropertiesSet/init-method) → BeanPostProcessor.after (AOP proxy bọc ở đây) → đăng ký singleton → SmartInitializingSingleton sau khi context refresh xong. Proxy AOP chỉ được tạo ở bước after, vì phải đợi bean đã đủ dependency.
+  a: `**Tóm tắt:** Spring không "tạo bean" trong một bước mà đi qua một pipeline có thứ tự cố định: đọc BeanDefinition → BeanFactoryPostProcessor chỉnh sửa definition → instantiate (constructor) → populate properties (DI) → Aware callbacks → BeanPostProcessor.before → init (@PostConstruct/afterPropertiesSet/init-method) → BeanPostProcessor.after (AOP proxy bọc ở đây) → đăng ký singleton → SmartInitializingSingleton sau khi mọi singleton non-lazy đã tạo xong (cuối giai đoạn refresh, trước {{ContextRefreshedEvent}}). Proxy AOP chỉ được tạo ở bước after, vì phải đợi bean đã đủ dependency.
 
 ### Pipeline từng bước
 1. **BeanDefinition** – metadata: class name, scope, constructor args, property values, init/destroy method, lazy flag. Đây là "bản vẽ", chưa có object.
@@ -8204,10 +8205,10 @@ Khi có cycle qua field/setter, Spring expose "early reference" (có thể là p
 - getBean trong @PostConstruct của bean A có thể trigger tạo bean B sớm → thứ tự không như mong đợi.
 
 ### Ví dụ đời thực
-Một team viết bean {{CacheWarmer}}, trong @PostConstruct gọi {{orderService.placeOrder()}} (có {{@Transactional}}) để seed dữ liệu mẫu khi deploy. Chạy đúng trên local, nhưng lên staging một số đơn bị tạo nửa vừa: bảng đơn hàng có dòng, bảng chi tiết đơn hàng lại thiếu → dữ liệu không nhất quán. Điều tra: không có exception, nhưng transaction không chạy. Nguyên nhân: theo pipeline, @PostConstruct chạy ở bước 7 (init), còn proxy AOP (bao gồm {{@Transactional}}) chỉ tạo ở bước 8 (afterInitialization). Lúc @PostConstruct chạy, bean chưa được bọc proxy, nên lời gọi nội bộ không qua interceptor → chạy không transaction. Sửa: chuyển việc seed sang {{SmartInitializingSingleton.afterSingletonsInstantiated}} (chạy sau khi mọi singleton và proxy sẵn sàng) hoặc {{ApplicationReadyEvent}}. Kết quả: seed chạy trong transaction, thành công hoặc rollback toàn bộ, không còn dữ liệu nửa vừa.
+Một team viết bean {{CacheWarmer}}, trong @PostConstruct gọi {{this.seedOrders()}} – method {{@Transactional}} của chính bean đó – để seed dữ liệu mẫu khi deploy. Chạy đúng trên local, nhưng lên staging một số đơn bị tạo nửa vừa: bảng đơn hàng có dòng, bảng chi tiết đơn hàng lại thiếu → dữ liệu không nhất quán. Điều tra: không có exception, nhưng transaction không chạy. Nguyên nhân: theo pipeline, @PostConstruct chạy ở bước 7 (init), còn proxy AOP (bao gồm {{@Transactional}}) chỉ tạo ở bước 8 (afterInitialization). Lúc @PostConstruct chạy, bean chưa được bọc proxy, nên lời gọi nội bộ không qua interceptor → chạy không transaction. Sửa: tách {{seedOrders()}} sang bean riêng {{OrderSeeder}} và gọi nó (qua proxy được inject) trong {{SmartInitializingSingleton.afterSingletonsInstantiated}} (chạy sau khi mọi singleton và proxy sẵn sàng) hoặc {{ApplicationReadyEvent}}; gọi {{this.seedOrders()}} ở đó vẫn là self-invocation, vẫn không có transaction. Kết quả: seed chạy trong transaction, thành công hoặc rollback toàn bộ, không còn dữ liệu nửa vừa.
 
 ### Trả lời mẫu khi phỏng vấn
-"Vòng đời bean trong Spring là một pipeline cố định: container đọc {{BeanDefinition}}, qua {{BeanFactoryPostProcessor}} để chỉnh sửa định nghĩa, rồi instantiate (gọi constructor), populate (tiêm dependency), gọi các callback {{Aware}}, chạy {{BeanPostProcessor}} trước init, rồi đến init (@PostConstruct, afterPropertiesSet, init-method). Sau init, {{BeanPostProcessor}} sau init tạo proxy AOP — đây lúc {{@Transactional}}, {{@Async}} được áp dụng — rồi bean đăng ký vào singleton pool. Cuối cùng {{SmartInitializingSingleton}} chạy sau khi mọi singleton xong. Tôi nhớ rằng proxy chỉ tồn tại sau bước init, nên không gọi method có {{@Transactional}} từ @PostConstruct vì lúc đó bean chưa được bọc proxy, transaction sẽ không chạy. Nếu cần warm-up sau khi app sẵn sàng, tôi dùng {{SmartInitializingSingleton}} hoặc {{ApplicationReadyEvent}}. Tôi cũng tránh gọi {{getBean}} trong @PostConstruct vì có thể tạo bean khác sớm, làm thay đổi thứ tự khởi tạo không như mong đợi. Trong review, tôi luôn hỏi đoạn gọi có đang dùng AOP ngay trong giai đoạn khởi tạo không, vì đó là nơi proxy chưa sẵn sàng."
+"Vòng đời bean trong Spring là một pipeline cố định: container đọc {{BeanDefinition}}, qua {{BeanFactoryPostProcessor}} để chỉnh sửa định nghĩa, rồi instantiate (gọi constructor), populate (tiêm dependency), gọi các callback {{Aware}}, chạy {{BeanPostProcessor}} trước init, rồi đến init (@PostConstruct, afterPropertiesSet, init-method). Sau init, {{BeanPostProcessor}} sau init tạo proxy AOP — đây lúc {{@Transactional}}, {{@Async}} được áp dụng — rồi bean đăng ký vào singleton pool. Cuối cùng {{SmartInitializingSingleton}} chạy sau khi mọi singleton xong. Tôi nhớ rằng proxy chỉ tồn tại sau bước init, nên không gọi method có {{@Transactional}} của chính bean đó từ @PostConstruct vì lúc đó bean chưa được bọc proxy, transaction sẽ không chạy. Nếu cần warm-up sau khi app sẵn sàng, tôi dùng {{SmartInitializingSingleton}} hoặc {{ApplicationReadyEvent}}. Tôi cũng tránh gọi {{getBean}} trong @PostConstruct vì có thể tạo bean khác sớm, làm thay đổi thứ tự khởi tạo không như mong đợi. Trong review, tôi luôn hỏi đoạn gọi có đang dùng AOP ngay trong giai đoạn khởi tạo không, vì đó là nơi proxy chưa sẵn sàng."
 
 Hình dưới tóm tắt pipeline tạo bean từ BeanDefinition đến bean sẵn sàng.
 
@@ -12118,7 +12119,7 @@ public class TransferService {
 ### Timeout thực sự cắt cái gì
 - JDBC {{setQueryTimeout(n)}}: driver đặt hẹn giờ; pgjdbc gửi **cancel request** tới backend → câu SQL bị huỷ. Trên PostgreSQL thường thấy {{ERROR: canceling statement due to user request}}.
 - Timeout áp cho **từng câu SQL**, không phải toàn bộ thời gian transaction: mỗi statement có tối đa {{timeout}} giây. Vòng lặp Java, lời gọi HTTP, tính toán trong RAM **không** bị ngắt; transaction vẫn có thể kéo dài.
-- Khi DB huỷ, transaction bị đánh dấu rollback-only; exception thường là {{RuntimeException}} bọc {{SQLException}}. Với JTA, Spring có thể ném {{TransactionTimedOutException}}; với local transaction thì lỗi đến từ DB.
+- Khi DB huỷ, transaction bị đánh dấu rollback-only; exception thường là {{RuntimeException}} bọc {{SQLException}}. Nếu deadline đã qua trước khi câu SQL tiếp theo được tạo, Spring ném {{TransactionTimedOutException}} ngay ở phía Java (cả local transaction lẫn JTA); còn câu SQL đang chạy dở thì lỗi đến từ DB.
 - {{timeout}} không thay thế {{statement_timeout}} của PostgreSQL: nên đặt cả hai để phòng khi driver không gửi cancel.
 
 ### Pitfall production
@@ -13815,22 +13816,20 @@ Team cấu hình cổng thanh toán qua {{@Value}} rải rác 15 field. Một l�
 {
   id: 'spring-051', topic: 'spring', level: 'senior',
   q: 'Profile-specific config (application-{profile}.yml), externalized config precedence (SPRING_CONFIG_* env, configtree), Kubernetes ConfigMap/Secret — thứ tự ưu tiên là gì và bạn thiết kế config cho multi-env thế nào?',
-  a: `**Tóm tắt:** Spring Boot nạp config theo thứ tự ưu tiên (cao nhất ghi đè thấp nhất): 1) Default property ({{SpringApplication.setDefaultProperties}}), 2) {{@PropertySource}} trên {{@Configuration}}, 3) Config file ({{application.yml}}, application-{profile}.yml) trong classpath, 4) Config file ngoài classpath ({{spring.config.location}}, {{spring.config.import}}), 5) Environment variable ({{SPRING_CONFIG_*}}, {{SPRING_APPLICATION_JSON}}), 6) Command line argument ({{--key=value}}), 7) {{SpringApplication.setAdditionalProfiles}}. Kubernetes ConfigMap/Secret mount thành file hoặc env variable -- đều tham gia thứ tự trên. {{spring.config.import=configtree:/config/}} (Boot 2.4+) nạp toàn bộ file trong thư mục (từ Secret mount) theo thứ tự alphabetic, ghi đè lần nhau.
+  a: `**Tóm tắt:** Spring Boot nạp config theo thứ tự ưu tiên (từ thấp đến cao, nguồn sau ghi đè nguồn trước): 1) Default property ({{SpringApplication.setDefaultProperties}}), 2) {{@PropertySource}} trên {{@Configuration}}, 3) Config file trong jar ({{application.yml}}, rồi application-{profile}.yml), 4) Config file ngoài jar ({{spring.config.location}}, {{spring.config.import}}; file được import ghi đè file khai báo nó), 5) OS environment variable (kể cả {{SPRING_CONFIG_*}}, vốn chỉ là env thường), 6) Java system property ({{-Dkey=value}}), 7) {{SPRING_APPLICATION_JSON}}, 8) Command line argument ({{--key=value}}). ({{SpringApplication.setAdditionalProfiles}} chỉ bật thêm profile, không phải nguồn property.) Kubernetes ConfigMap/Secret mount thành file hoặc env variable -- đều tham gia thứ tự trên. {{spring.config.import=configtree:/config/}} (Boot 2.4+) nạp mỗi file trong thư mục (từ Secret mount) thành một property: tên file là key, nội dung là value.
 ### Thứ tự ưu tiên chi tiết (cao -> thấp)
 1. Command line args ({{--app.payment.timeout=30}})
 2. {{SPRING_APPLICATION_JSON}} (env JSON)
-3. {{SPRING_CONFIG_*}} env ({{SPRING_CONFIG_LOCATION}}, {{SPRING_CONFIG_IMPORT}})
-4. System property ({{-Dapp.payment.timeout=30}})
-5. OS env variable ({{APP_PAYMENT_TIMEOUT=30}}, relaxed binding)
-6. application-{profile}.yml (profile active, ví dụ {{application-prod.yml}} ghi đè {{application.yml}})
-7. {{application.yml}} (mặc định)
-8. {{spring.config.import}} file ngoài classpath ({{file:}}, {{configtree:}}, {{optional:classpath:}})
-9. Default property trong code
+3. System property ({{-Dapp.payment.timeout=30}})
+4. OS env variable ({{APP_PAYMENT_TIMEOUT=30}}, relaxed binding; {{SPRING_CONFIG_LOCATION}}, {{SPRING_CONFIG_IMPORT}} cũng là env thường, chỉ dùng để chỉ chỗ nạp file)
+5. Config file: file ngoài jar ghi đè file trong jar; application-{profile}.yml (profile active, ví dụ {{application-prod.yml}}) ghi đè {{application.yml}}; file nạp bằng {{spring.config.import}} ({{file:}}, {{configtree:}}) ghi đè file khai báo nó
+6. {{@PropertySource}} trên {{@Configuration}}
+7. Default property trong code
 ### Kubernetes ConfigMap/Secret
 - Mount ConfigMap thành file trong {{/config/application.yml}} -> dùng {{spring.config.import=optional:file:/config/application.yml}}.
 - Mount Secret thành file ({{/secrets/db-password}}) -> {{spring.config.import=optional:configtree:/secrets/}} nạp từng file làm property (tên file = key, nội dung = value).
 - Hoặc mount Secret thành env variable -> tự bind nhờ relaxed binding ({{SPRING_DATASOURCE_PASSWORD}} -> {{spring.datasource.password}}).
-- Kết hợp: ConfigMap cho config không nhạy cảm (timeout, feature flag), Secret cho nhạy cảm (password, API key). Cùng property, Secret env variable (ưu tiên 5) ghi đè ConfigMap file (ưu tiên 8).
+- Kết hợp: ConfigMap cho config không nhạy cảm (timeout, feature flag), Secret cho nhạy cảm (password, API key). Cùng property, Secret env variable (ưu tiên 4) ghi đè ConfigMap file (ưu tiên 5).
 ### Thiết kế multi-env
 - Base config trong {{application.yml}} (chỉ giá trị an toàn, không secret).
 - Profile-specific {{application-prod.yml}}, {{application-staging.yml}} ghi đè base.
@@ -13842,11 +13841,11 @@ Team cấu hình cổng thanh toán qua {{@Value}} rải rác 15 field. Một l�
 - Commit secret vào git: dùng Secret env variable, không bao giờ đặt password trong {{application.yml}} hoặc ConfigMap.
 - Profile active sai: {{spring.profiles.active}} đặt qua env variable trên từng env (K8s: {{envFrom: secretRef}} hoặc {{value: "prod"}}).
 - {{optional:}} prefix quan trọng: thiếu file không làm crash startup (ví dụ secret mount delay).
-- Thứ tự alphabetic trong {{configtree:}}: file {{10-database.yml}} nạp trước {{20-feature.yml}} -> đặt prefix số để kiểm soát ghi đè.
+- Hiểu sai {{configtree:}}: mỗi file là **một property** (tên file = key, nội dung = value), không phải file YAML được parse; thứ tự alphabetic chỉ áp dụng cho các thư mục nạp bằng wildcard ({{configtree:/etc/config/*/}}) – cần thứ tự khác thì khai báo từng import riêng.
 ### Ví dụ đời thực
-Hệ thống microservice 15 service, deploy ArgoCD lên K8s dev/staging/prod. Mỗi service: base {{application.yml}} trong image (timeout, pool size an toàn). ConfigMap {{app-config}} mount {{/config/application.yml}} chứa feature flag, timeout per env. Secret {{app-secrets}} mount env variable {{SPRING_DATASOURCE_PASSWORD}}, {{APP_PAYMENT_API_KEY}}. {{spring.config.import=optional:file:/config/application.yml}}. Prod dùng profile {{prod}} ({{application-prod.yml}} trong image ghi đè base). Thứ tự ghi đè: base image < profile image < ConfigMap file < Secret env. Thay đổi feature flag: update ConfigMap, ArgoCD rollout restart pod, không rebuild image. Thay đổi password: update Secret, pod restart tự động (Relocator sidecar hoặc Wave). CI test: {{SpringBootTest}} với profile dev/staging/prod assert property quan trọng.
+Hệ thống microservice 15 service, deploy ArgoCD lên K8s dev/staging/prod. Mỗi service: base {{application.yml}} trong image (timeout, pool size an toàn). ConfigMap {{app-config}} mount {{/config/application.yml}} chứa feature flag, timeout per env. Secret {{app-secrets}} mount env variable {{SPRING_DATASOURCE_PASSWORD}}, {{APP_PAYMENT_API_KEY}}. {{spring.config.import=optional:file:/config/application.yml}}. Prod dùng profile {{prod}} ({{application-prod.yml}} trong image ghi đè base). Thứ tự ghi đè: base image < profile image < ConfigMap file < Secret env. Thay đổi feature flag: update ConfigMap, ArgoCD rollout restart pod, không rebuild image. Thay đổi password: update Secret, pod restart tự động (Reloader hoặc Wave controller). CI test: {{SpringBootTest}} với profile dev/staging/prod assert property quan trọng.
 ### Trả lời mẫu khi phỏng vấn
-"Thứ tự ưu tiên Spring Boot: command line args > SPRING_APPLICATION_JSON > SPRING_CONFIG_* env > system property > OS env > application-{profile}.yml > application.yml > spring.config.import file > default code. Kubernetes: ConfigMap mount file (ưu tiên thấp), Secret mount env variable (ưu tiên cao nhờ relaxed binding). Tôi thiết kế: base config trong image, profile-specific trong image, ConfigMap cho feature flag/timeout (file), Secret cho password/key (env variable). Cùng property, Secret env ghi đè ConfigMap file. Dùng optional: prefix để thiếu file không crash. CI test context load từng profile assert property quan trọng."
+"Thứ tự ưu tiên Spring Boot: command line args > SPRING_APPLICATION_JSON > system property > OS env > config file (ngoài jar hơn trong jar, profile-specific hơn application.yml, file import hơn file khai báo nó) > @PropertySource > default code. Kubernetes: ConfigMap mount file là config file nên ưu tiên thấp hơn, Secret mount env variable ưu tiên cao hơn vì env đứng trên mọi config file – relaxed binding chỉ giúp map tên biến sang property. Tôi thiết kế: base config trong image, profile-specific trong image, ConfigMap cho feature flag/timeout (file), Secret cho password/key (env variable). Cùng property, Secret env ghi đè ConfigMap file. Dùng optional: prefix để thiếu file không crash. CI test context load từng profile assert property quan trọng."
 > Senior tip: Không bao giờ commit secret vào git. Dùng Secret mount env variable -- nó ưu tiên cao hơn ConfigMap file, không ở trong image, và ArgoCD/SealedSecret quản trị tốt. Hãy ghi rõ thứ tự ưu tiên trong README team để ai mới cũng hiểu tại sao prod lấy giá trị A thay vì B.
 `,
   follow: [
@@ -14090,7 +14089,7 @@ Xử lý: Bật {{server.shutdown=graceful}}, đặt {{spring.lifecycle.timeout-
 
 Kết quả: 0 lỗi 5xx trong 10 lần rollout tiếp theo, readiness probe bỏ pod khỏi traffic trước khi app bắt đầu tắt.
 ### Hai chi tiết cần biết
-- {{server.shutdown=graceful}} để request đang xử lý hoàn thành trước khi ứng dụng tắt; giá trị mặc định là {{immediate}} đóng kết nối ngay và cắt request đang xử lý.
+- {{server.shutdown=graceful}} để request đang xử lý hoàn thành trước khi ứng dụng tắt; trước Boot 3.4 giá trị mặc định là {{immediate}} (đóng kết nối ngay, cắt request đang xử lý); từ Boot 3.4 mặc định đã là {{graceful}}.
 - {{spring.lifecycle.timeout-per-shutdown-phase}} (mặc định 30s) là thời lượng tối đa cho giai đoạn shutdown. Request chạy lâu hơn mức đó sẽ bị web server đóng kết nối khi hết giờ, chứ không được chờ vô hạn.
 - Đặt {{terminationGracePeriodSeconds}} ≥ thời gian {{preStop}} + {{timeout-per-shutdown-phase}} + vài giây đệm, vì hết grace period thì kubelet gửi SIGKILL và mọi thứ dừng ngay.
 > Senior tip: shutdown chỉ đảm bảo request hiện tại hoàn thành, không đảm bảo việc transaction kịp commit nếu DB chậm. Hãy luôn check log sau khi shutdown: mọi connection cần được đóng đúng cách.`,
@@ -14309,7 +14308,7 @@ SELECT * FROM order_items WHERE order_id=?
   topic: 'jpa',
   level: 'senior',
   q: 'Fetch join, @EntityGraph, @BatchSize và hibernate.default_batch_fetch_size: so sánh số query, bộ nhớ, và khả năng kết hợp trong một use case thực tế (danh sách đơn hàng kèm items, payments, customer).',
-  a: `**Tóm tắt:** Fetch join (JPQL {{join fetch}}), @EntityGraph (khai báo thuộc tính cần nạp), @BatchSize (trên entity/collection) và {{hibernate.default_batch_fetch_size}} (cấu hình toàn cục) đều giải quyết N+1 nhưng khác nhau về số query, row explosion, phân trang, và khả năng kết hợp. Use case thực tế: danh sách 50 đơn hàng, mỗi đơn có items (10-20), payments (1-3), customer (1). Chiến lược tối ưu: **fetch join to-one (customer) + batch size cho to-many (items, payments)** → 1 query đơn hàng+customer + ceil(50/25)=3 query items + ceil(50/25)=3 query payments = **7 query**, an toàn phân trang, không row explosion.
+  a: `**Tóm tắt:** Fetch join (JPQL {{join fetch}}), @EntityGraph (khai báo thuộc tính cần nạp), @BatchSize (trên entity/collection) và {{hibernate.default_batch_fetch_size}} (cấu hình toàn cục) đều giải quyết N+1 nhưng khác nhau về số query, row explosion, phân trang, và khả năng kết hợp. Use case thực tế: danh sách 50 đơn hàng, mỗi đơn có items (10-20), payments (1-3), customer (1). Chiến lược tối ưu: **fetch join to-one (customer) + batch size cho to-many (items, payments)** → 1 query đơn hàng+customer + ceil(50/25)=2 query items + ceil(50/25)=2 query payments = **5 query** (Page thêm 1 query count), an toàn phân trang, không row explosion.
 ### So sánh chi tiết
 | Chiến lược | Số query (50 đơn, items 20, payments 2) | Row explosion | Phân trang an toàn? | Kết hợp được? |
 |---|---|---|---|---|
@@ -14350,16 +14349,16 @@ spring:
       hibernate:
         default_batch_fetch_size: 25
 ~~~
-Kết quả: 1 query join customer + 3 query items (batch 25) + 3 query payments (batch 25) = **7 query**, phân trang an toàn, không row explosion.
+Kết quả: 1 query join customer + 2 query items (batch 25) + 2 query payments (batch 25) = **5 query** (cộng 1 query count của Page), phân trang an toàn, không row explosion.
 ### Pitfall production
 - Fetch join 2 collection to-many → {{MultipleBagFetchException}} hoặc row explosion.
 - EntityGraph + Pageable trên to-many → in-memory pagination (HHH90003004), OOM trang sâu.
 - {{default_batch_fetch_size}} quá lớn (500+) → câu IN quá dài, vượt giới hạn DB (Oracle 1000, SQL Server 2100 tham số).
-- Quên {{distinct}} trong JPQL fetch join to-one → duplicate entity cha.
+- Fetch join to-one không nhân dòng nên {{distinct}} ở đây là thừa; chỉ fetch join to-many mới nhân bản entity cha (Hibernate 5 cần {{distinct}}, Hibernate 6 tự khử trùng).
 ### Ví dụ đời thực
-E-commerce API list đơn hàng 50/trang: fetch join {{customer}} (to-one) + {{default_batch_fetch_size=25}} cho {{items}} và {{payments}}. Trước fix: 50 đơn → 1 + 50 + 50 = 101 query, p95 2.1s. Sau fix: 7 query, p95 180ms. Test datasource-proxy assert statement count = 7. Bật thêm {{hibernate.query.fail_on_pagination_over_collection_fetch=true}} để chặn dev vô tình thêm fetch join to-many vào Pageable.
+E-commerce API list đơn hàng 50/trang: fetch join {{customer}} (to-one) + {{default_batch_fetch_size=25}} cho {{items}} và {{payments}}. Trước fix: 50 đơn → 1 + 50 + 50 = 101 query, p95 2.1s. Sau fix: 5 query (+1 count), p95 180ms. Test datasource-proxy assert statement count = 6. Bật thêm {{hibernate.query.fail_on_pagination_over_collection_fetch=true}} để chặn dev vô tình thêm fetch join to-many vào Pageable.
 ### Trả lời mẫu khi phỏng vấn
-"Fetch join to-one (customer) an toàn cho phân trang, không row explosion. To-many (items, payments) dùng batch size (@BatchSize hoặc default_batch_fetch_size) để gom IN clause, tránh N+1 mà không join. Em kết hợp: fetch join customer + batch size items/payments → 7 query cho 50 đơn, phân trang đúng DB, không OOM. EntityGraph tiện nhưng dễ lạm dụng join to-many gây HHH90003004. Em luôn bật fail_on_pagination_over_collection_fetch và test assert statement count."
+"Fetch join to-one (customer) an toàn cho phân trang, không row explosion. To-many (items, payments) dùng batch size (@BatchSize hoặc default_batch_fetch_size) để gom IN clause, tránh N+1 mà không join. Em kết hợp: fetch join customer + batch size items/payments → 5 query cho 50 đơn (thêm 1 query count khi phân trang), phân trang đúng DB, không OOM. EntityGraph tiện nhưng dễ lạm dụng join to-many gây HHH90003004. Em luôn bật fail_on_pagination_over_collection_fetch và test assert statement count."
 > Senior tip: Fetch join to-one + batch size to-many là "cặp đôi vàng" cho API list. EntityGraph chỉ dùng khi cần override fetch plan theo use case, không dùng mặc định cho mọi query.`,
   follow: [
     'Vì sao fetch join to-one an toàn khi phân trang còn to-many thì không?',
@@ -19171,8 +19170,8 @@ Ngân hàng số cần audit mọi thay đổi email khách hàng. Ban đầu d�
   id: 'jpa-096',
   topic: 'jpa',
   level: 'lead',
-  q: 'Bảng users có unique(email) và dùng soft delete (@SQLDelete/@SQLRestriction). Một user xoá mềm, user mới đăng ký cùng email bị chặn. Bạn xử lý thế nào? (partial unique index, đưa deleted_at vào khóa, khôi phục bản ghi, và bẫy @SQLRestriction không áp dụng cho query tự viết)',
-  a: `**Tóm tắt:** Soft delete (xoá mềm) giữ bản ghi cũ và đánh dấu đã xoá, nhưng unique constraint trên email không biết điều đó: nó vẫn thấy bản ghi đã xoá và chặn user mới. Có bốn cách xử lý: (1) **partial unique index** chỉ áp dụng cho dòng chưa xoá, (2) đưa **deleted_at vào khóa unique**, (3) **khôi phục** bản ghi cũ khi đăng ký lại, (4) đổi unique thành **unique theo (email, deleted_at)**. Đồng thời phải nhớ @SQLRestriction chỉ áp dụng cho truy vấn qua Hibernate, không áp dụng cho native hay JPQL tự viết.
+  q: 'Bảng users có unique(email) và dùng soft delete (@SQLDelete/@SQLRestriction). Một user xoá mềm, user mới đăng ký cùng email bị chặn. Bạn xử lý thế nào? (partial unique index, đưa deleted_at vào khóa, khôi phục bản ghi, và bẫy @SQLRestriction không áp dụng cho native query)',
+  a: `**Tóm tắt:** Soft delete (xoá mềm) giữ bản ghi cũ và đánh dấu đã xoá, nhưng unique constraint trên email không biết điều đó: nó vẫn thấy bản ghi đã xoá và chặn user mới. Có bốn cách xử lý: (1) **partial unique index** chỉ áp dụng cho dòng chưa xoá, (2) đưa **deleted_at vào khóa unique**, (3) **khôi phục** bản ghi cũ khi đăng ký lại, (4) đổi unique thành **unique theo (email, deleted_at)**. Đồng thời phải nhớ @SQLRestriction chỉ áp dụng cho SQL do Hibernate sinh (find, JPQL/HQL, Criteria), không áp dụng cho native query.
 
 ### Vì sao unique(email) chặn user mới
 Unique constraint là ràng buộc ở tầng DB, nó không quan tâm entity có bị Hibernate lọc mềm hay không. Khi user cũ bị @SQLDelete chuyển thành deleted = true, dòng đó vẫn nằm trong bảng với email X. User mới insert email X -> DB thấy trùng -> ném vi phạm unique.
@@ -19209,7 +19208,7 @@ public User register(String email) {
 ~~~
 
 ### Cách 4: @SQLRestriction và bẫy của nó
-@SQLRestriction("deleted = false") giúp mọi find tự động lọc dòng đã xoá. Nhưng nó chỉ áp dụng cho truy vấn do Hibernate sinh ra. Native query và JPQL tự viết không bị lọc -> dễ đọc nhầm dòng đã xoá. Với findIncludingDeleted ở trên, phải dùng native query có chủ đích.
+@SQLRestriction("deleted = false") giúp mọi find tự động lọc dòng đã xoá. Nhưng nó chỉ áp dụng cho SQL do Hibernate sinh ra (kể cả JPQL/HQL tự viết). Native query không bị lọc -> dễ đọc nhầm dòng đã xoá. Với findIncludingDeleted ở trên, phải dùng native query có chủ đích.
 
 ### Bảng trade-off
 | Cách | Ưu điểm | Nhược điểm | Khi nào |
@@ -19229,7 +19228,7 @@ public User register(String email) {
 SaaS 200.000 user. Soft delete bật, unique(email) giữ nguyên. Một campaign gửi mail "chào mừng" tới 5.000 user mới, nhưng 300 email trùng user đã xoá -> đăng ký thất bại, hỗ trợ nhận 300 ticket. Chuyển sang partial unique index WHERE deleted = false + khôi phục bản ghi khi đăng ký lại. Sau sửa: 300 user được khôi phục, 0 lỗi trùng, lịch sử đơn hàng của họ vẫn còn. Đồng thời phát hiện một native query đọc cả dòng đã xoá, sửa thành có điều kiện deleted = false.
 
 ### Trả lời mẫu khi phỏng vấn
-"Soft delete giữ bản ghi cũ nên unique(email) vẫn thấy nó và chặn user mới. Tôi có bốn cách. Một là partial unique index chỉ trên dòng chưa xoá, gọn và đúng, nhưng chỉ PostgreSQL và phải tạo bằng migration. Hai là đưa deleted_at vào khóa unique, không cần partial index nhưng NULL phức tạp. Ba là khôi phục bản ghi cũ khi đăng ký lại, giữ lịch sử nhưng phải lock để tránh hai request cùng lúc. Bốn là unique theo email và deleted_at cho MySQL. Tôi cũng lưu ý @SQLRestriction chỉ lọc truy vấn Hibernate, native query và JPQL tự viết không bị lọc nên dễ đọc nhầm dòng đã xoá. Trong thực tế tôi kết hợp partial index và khôi phục, và luôn rà native query."
+"Soft delete giữ bản ghi cũ nên unique(email) vẫn thấy nó và chặn user mới. Tôi có bốn cách. Một là partial unique index chỉ trên dòng chưa xoá, gọn và đúng, nhưng chỉ PostgreSQL và phải tạo bằng migration. Hai là đưa deleted_at vào khóa unique, không cần partial index nhưng NULL phức tạp. Ba là khôi phục bản ghi cũ khi đăng ký lại, giữ lịch sử nhưng phải lock để tránh hai request cùng lúc. Bốn là unique theo email và deleted_at cho MySQL. Tôi cũng lưu ý @SQLRestriction chỉ lọc SQL do Hibernate sinh (JPQL vẫn bị lọc), còn native query thì không nên dễ đọc nhầm dòng đã xoá. Trong thực tế tôi kết hợp partial index và khôi phục, và luôn rà native query."
 
 > Senior tip: partial unique index WHERE deleted = false là cách sạch nhất trên PostgreSQL; tạo bằng Flyway chứ đừng trông vào annotation. Nếu khôi phục bản ghi, phải lock dòng (SELECT FOR UPDATE) để tránh race. Và nhớ @SQLRestriction không cứu native query: hãy grep mọi native query để đảm bảo có điều kiện deleted.`,
   follow: ['Partial unique index tạo bằng Flyway khác gì khai báo bằng annotation?', 'Khôi phục bản ghi cũ cần lock thế nào để tránh race hai request?', 'Làm sao rà soát native query để không đọc nhầm dòng đã xoá mềm?'],
@@ -22281,17 +22280,17 @@ Sau migration:
 Kết quả: Build CI **4 phút 30 giây** (giảm 62%), dev onboarding **0 phút cài DB**, flaky test **0** liên quan DB.
 
 ### Trả lời mẫu khi phỏng vấn
-"@ServiceConnection (Boot 3.1+) là abstraction: bạn khai báo @Container @ServiceConnection PostgreSQLContainer, Spring tự set spring.datasource.url/username/password – không cần @DynamicPropertySource thủ công. Kết hợp .withReuse(true), container shared trong 1 JVM process. Để parallel an toàn: CI set forkCount=1 (1 process), JUnit parallel thread – container start 1 lần cho hàng trăm test class. Boot 3.2 thêm spring-boot-testcontainers + TestApplication + tc: URL scheme: dev chạy mvn spring-boot:run cũng dùng Testcontainers, không cài DB local, parity tuyệt đối. Pitfall: forkCount>1 làm container không shared cross-process, Ryuk dọn container khi crash, CI cần Docker daemon."
+"@ServiceConnection (Boot 3.1+) là abstraction: bạn khai báo @Container @ServiceConnection PostgreSQLContainer, Spring tự tạo bean JdbcConnectionDetails trỏ vào container (ưu tiên hơn spring.datasource.*) – không cần @DynamicPropertySource thủ công. Kết hợp .withReuse(true), container shared trong 1 JVM process. Để parallel an toàn: CI set forkCount=1 (1 process), JUnit parallel thread – container start 1 lần cho hàng trăm test class. Boot 3.2 thêm spring-boot-testcontainers + TestApplication + tc: URL scheme: dev chạy mvn spring-boot:run cũng dùng Testcontainers, không cài DB local, parity tuyệt đối. Pitfall: forkCount>1 làm container không shared cross-process, Ryuk dọn container khi crash, CI cần Docker daemon."
 
 > Senior tip: **Luôn dùng base class abstract cho shared container** – đừng để từng test class tự khai báo @Container. Viết cleanup data trong @AfterEach (truncate table) thay vì @DirtiesContext. Với Kafka, dùng @ServiceConnection KafkaContainer + EmbeddedKafka là thừa – Testcontainers KafkaContainer đủ mạnh, hỗ trợ transaction, compact topic,KRaft mode (Kafka 3.6+). Dev mode: commit TestApplication vào repo, dev mới clone -> run ngay, không đọc wiki cài đặt."
 
-### 11. Cơ chế bên trong: Spring Boot tự map container -> property như thế nào
-Trong {{org.springframework.boot.testcontainers.service.connection.*}}, Spring định nghĩa interface {{ServiceConnection<T>}} và các implementation cho từng loại container:
-- {{PostgreSQLServiceConnection}} -> set {{spring.datasource.url}}, {{username}}, {{password}}, {{driver-class-name}}.
-- {{KafkaServiceConnection}} -> set {{spring.kafka.bootstrap-servers}}, {{spring.kafka.properties.security.protocol}}.
-- {{RedisServiceConnection}} -> set {{spring.redis.url}} hoặc {{host}}/{{port}}.
-- {{MongoServiceConnection}} -> set {{spring.data.mongodb.uri}}.
-Khi context refresh, {{ServiceConnectionBeanFactoryPostProcessor}} duyệt bean {{@Container @ServiceConnection}}, nhận diện container class, delegate cho implementation tương ứng, đăng ký property vào {{ConfigurableEnvironment}} với độ ưu tiên cao (ghi đè config file). Vì là {{BeanFactoryPostProcessor}}, nó chạy **trước** khi DataSource/KafkaTemplate được tạo – property đã sẵn sàng.
+### 11. Cơ chế bên trong: Spring Boot nối container vào auto-config như thế nào
+Spring Boot 3.1+ **không ghi property** vào {{Environment}}; nó tạo bean {{ConnectionDetails}}, và auto-configuration ưu tiên bean này hơn mọi property kết nối. Mỗi loại container có một {{ContainerConnectionDetailsFactory}} (đăng ký qua {{spring.factories}}), nhận diện theo class container hoặc tên image:
+- {{JdbcContainerConnectionDetailsFactory}} (PostgreSQLContainer, MySQLContainer…) -> bean {{JdbcConnectionDetails}} (url, username, password, driver).
+- {{KafkaContainerConnectionDetailsFactory}} -> bean {{KafkaConnectionDetails}} (bootstrap servers).
+- {{RedisContainerConnectionDetailsFactory}} (image {{redis}}) -> bean {{RedisConnectionDetails}} (host/port; property tương ứng ở Boot 3 là {{spring.data.redis.*}}, không còn {{spring.redis.*}}).
+- {{MongoContainerConnectionDetailsFactory}} -> bean {{MongoConnectionDetails}} (connection string).
+Khi context refresh, Boot duyệt các container có {{@ServiceConnection}}, gọi factory tương ứng và đăng ký bean {{ConnectionDetails}} **trước** khi DataSource/KafkaTemplate được tạo; {{DataSourceAutoConfiguration}}, {{KafkaAutoConfiguration}}… dùng bean đó thay cho {{spring.datasource.url}}/{{spring.kafka.bootstrap-servers}} trong file cấu hình. Hệ quả: đọc {{spring.datasource.url}} bằng {{@Value}} trong test sẽ không thấy URL của container; muốn lấy giá trị thật thì inject {{JdbcConnectionDetails}}.
 
 ### 12. Follow-up questions
 - Làm sao cấu hình Testcontainers reusable container trong CI có nhiều build chạy song song trên cùng runner (tránh race condition)?
@@ -23468,7 +23467,7 @@ Dịch vụ thanh toán gọi cổng thẻ qua HTTP. Lần đầu gọi bị l�
   topic: 'spring',
   level: 'senior',
   q: 'Spring Framework 7 và Spring Boot 4 hỗ trợ versioning API nguyên gốc và HTTP service client khai báo qua interface. Tôi cấu hình phiên bản qua header/path/query/media type thế nào, khác cách tự làm trước đây ra sao, và khi nào chọn client khai báo thay cho RestTemplate hay Feign?',
-  a: `**Tóm tắt:** Spring Framework 7 / Spring Boot 4 cung cấp API Versioning nguyên gốc: cấu hình phiên bản qua header (ví dụ API-Version), query, media type hoặc path ({version}) bằng Java config {{ApiVersionConfigurer}}; đánh dấu method bằng thuộc tính {{version}} trên {{@GetMapping}}/{{@RequestMapping}}, hỗ trợ baseline ("1.2+") và header lỗi thời (Deprecation/Sunset theo RFC 8594/9745). Côté client, dùng {{ApiVersionInserter}} trên {{RestClient}}/{{WebClient}} và thuộc tính {{version}} trên {{@HttpExchange}}. HTTP service client cho phép khai báo client qua interface ({{@HttpExchange}}), framework tự sinh proxy; có thể nhóm các client chia chung cấu hình (client group) bằng {{@ImportHttpServices}}. Trước đây, dev tự viết filter/interceptor đọc header version và tách controller theo phiên bản. Về client HTTP: RestTemplate đang ở chế độ bảo trì, Feign qua Spring Cloud OpenFeign; client khai báo là lựa chọn mới cho API REST rõ ràng.
+  a: `**Tóm tắt:** Spring Framework 7 / Spring Boot 4 cung cấp API Versioning nguyên gốc: cấu hình phiên bản qua header (ví dụ API-Version), query, media type hoặc path ({version}) bằng Java config {{ApiVersionConfigurer}}; đánh dấu method bằng thuộc tính {{version}} trên {{@GetMapping}}/{{@RequestMapping}}, hỗ trợ baseline ("1.2+") và header lỗi thời (Deprecation/Sunset theo RFC 8594/9745). Côté client, dùng {{ApiVersionInserter}} trên {{RestClient}}/{{WebClient}} và thuộc tính {{version}} trên {{@HttpExchange}}. HTTP service client cho phép khai báo client qua interface ({{@HttpExchange}}), framework tự sinh proxy; có thể nhóm các client chia chung cấu hình (client group) bằng {{@ImportHttpServices}}. Trước đây, dev tự viết filter/interceptor đọc header version và tách controller theo phiên bản. Về client HTTP: RestTemplate đã được Spring công bố deprecate (tài liệu 7.0 ghi deprecated, kế hoạch @Deprecated từ 7.1 và gỡ ở 8.0), Feign qua Spring Cloud OpenFeign; client khai báo là lựa chọn mới cho API REST rõ ràng.
 
 ### Thuật ngữ cần nắm
 +- **API versioning**: quản lý nhiều phiên bản của một API để người dùng cũ không hỏng khi API thay đổi.
@@ -23478,7 +23477,7 @@ Dịch vụ thanh toán gọi cổng thẻ qua HTTP. Lần đầu gọi bị l�
 +- **Deprecation header**: header thông báo API cũ sẽ bị bỏ (Deprecation, Sunset) theo chuẩn RFC 8594/9745.
 +- **HTTP service client**: khai báo client REST qua interface Java, framework tự sinh proxy thực hiện gọi HTTP.
 +- **Proxy**: lớp vỏ thay bean gốc trong khi gọi method.
-+- **RestTemplate**: client HTTP đồng bộ cũ của Spring, hiện ở chế độ bảo trì.
++- **RestTemplate**: client HTTP đồng bộ cũ của Spring, đang trên lộ trình deprecate (thay bằng RestClient).
 +- **Feign / OpenFeign**: client khai báo qua interface do Spring Cloud cung cấp.
 +- **Client group (nhóm client)**: nhóm nhiều HTTP service chia chung cấu hình kết nối (base-url, timeout).
 
@@ -23542,7 +23541,7 @@ Spring Boot 4 tự áp dụng khởi tạo cho mỗi nhóm thông qua auto-confi
 
 ### Khi nào chọn cái nào
 +- **HTTP service client khai báo**: API REST có nhiều endpoint, muốn một API Java rõ ràng, dễ test và duy trì. Thay cho RestTemplate/Feign trong hầu hết trường hợp mới.
-+- **RestTemplate**: gọi đơn giản, nội bộ, script nhanh; Spring đang bảo trì, không nên dùng cho tính năng mới lớn.
++- **RestTemplate**: chỉ còn hợp với code cũ; Spring đã công bố deprecate, code mới dùng RestClient.
 +- **Feign (Spring Cloud OpenFeign)**: nếu dự án đã dùng Spring Cloud và cần tính năng riêng của Feign.
 
 ### Ví dụ đời thực
@@ -23555,7 +23554,7 @@ Hệ thống đơn hàng có API lấy đơn hàng phiên bản 1, sau đó ra p
 +- Gọi method qua this trong cùng class không qua proxy, nhưng đây là vấn đề của phía server controller, không ảnh hưởng client khai báo.
 
 ### Trả lời mẫu khi phỏng vấn
-"Framework 7 / Boot 4 hỗ trợ versioning API nguyên gốc: cấu hình phiên bản qua header API-Version, query, media type hoặc path bằng ApiVersionConfigurer, đánh dấu method bằng thuộc tính version trên @GetMapping, hỗ trợ baseline 1.2+ và header lỗi thời Deprecation/Sunset. Phía client dùng ApiVersionInserter trên RestClient/WebClient hoặc thuộc tính version trên @HttpExchange. Trước đây dev tự viết filter đọc header và tách controller /v1, /v2 — viết nhiều code và dễ sót. HTTP service client cho phép khai báo client qua interface, framework tự sinh proxy, và nhóm client (@ImportHttpServices) chia chung cấu hình kết nối. Tôi chọn client khai báo cho API REST mới, giữ RestTemplate cho gọi đơn giản nội bộ, và chỉ dùng Feign khi đã dùng Spring Cloud."
+"Framework 7 / Boot 4 hỗ trợ versioning API nguyên gốc: cấu hình phiên bản qua header API-Version, query, media type hoặc path bằng ApiVersionConfigurer, đánh dấu method bằng thuộc tính version trên @GetMapping, hỗ trợ baseline 1.2+ và header lỗi thời Deprecation/Sunset. Phía client dùng ApiVersionInserter trên RestClient/WebClient hoặc thuộc tính version trên @HttpExchange. Trước đây dev tự viết filter đọc header và tách controller /v1, /v2 — viết nhiều code và dễ sót. HTTP service client cho phép khai báo client qua interface, framework tự sinh proxy, và nhóm client (@ImportHttpServices) chia chung cấu hình kết nối. Tôi chọn client khai báo cho API REST mới, dùng RestClient cho gọi đơn giản nội bộ (RestTemplate đang bị deprecate), và chỉ dùng Feign khi đã dùng Spring Cloud."
 
 > Senior tip: khi có nhiều phiên bản, hãy lưu log theo header API-Version để biết phiên bản nào vẫn được dùng nhiều, rồi mới quyết định ngừng phiên bản cũ. Không xóa phiên bản cũ đột ngột vì sẽ hỏng ứng dụng khách đang chạy.
 
@@ -23725,7 +23724,7 @@ Một suite 200 test dùng {{@SpringBootTest}} với {{@WebEnvironment.RANDOM_PO
   topic: 'spring',
   level: 'senior',
   q: 'Từ Spring Boot 3.1, {{@ServiceConnection}} kết nối Testcontainers khác {{@DynamicPropertySource}} như thế nào, và tại sao container dùng chung, chạy song song an toàn, và Testcontainers ở dev time (spring-boot-testcontainers, TestApplication) lại quan trọng?',
-  a: `**Tóm tắt:** {{@ServiceConnection}} (Spring Boot 3.1+) tự phát hiện container Testcontainers đang chạy (qua Docker hoặc Testcontainers cloud), lấy cổng/host thực tế, và inject vào các property Spring (ví dụ {{spring.datasource.url}}) mà bạn không cần viết code. {{@DynamicPropertySource}} (trước đó) yêu cầu bạn tự bắt container, lấy cổng, rồi đăng ký property thủ công. {{@ServiceConnection}} gọn hơn, ít sai sót hơn, và hỗ trợ Testcontainers ở dev time qua module {{spring-boot-testcontainers}} (class {{TestApplication}} khởi động container cùng ứng dụng). Container dùng chung (singleton static) và Testcontainers chạy song song an toàn vì mỗi container cổng động, không bị xung đột cổng.
+  a: `**Tóm tắt:** {{@ServiceConnection}} (Spring Boot 3.1+) tự phát hiện container Testcontainers đang chạy (qua Docker hoặc Testcontainers cloud), lấy cổng/host thực tế, và tạo bean {{ConnectionDetails}} (ví dụ {{JdbcConnectionDetails}}) mà auto-config ưu tiên hơn property như {{spring.datasource.url}}, bạn không cần viết code. {{@DynamicPropertySource}} (trước đó) yêu cầu bạn tự bắt container, lấy cổng, rồi đăng ký property thủ công. {{@ServiceConnection}} gọn hơn, ít sai sót hơn, và hỗ trợ Testcontainers ở dev time qua module {{spring-boot-testcontainers}} (class {{TestApplication}} khởi động container cùng ứng dụng). Container dùng chung (singleton static) và Testcontainers chạy song song an toàn vì mỗi container cổng động, không bị xung đột cổng.
 
 ### {{@ServiceConnection}} vs {{@DynamicPropertySource}}
 | Đặc điểm | {{@ServiceConnection}} | {{@DynamicPropertySource}} |

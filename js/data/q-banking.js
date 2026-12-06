@@ -299,7 +299,7 @@ Một khách gọi API chuyển 2 triệu VND với idempotency key "abc-123", r
   topic: 'banking',
   level: 'senior',
   q: 'Đối soát cuối ngày là gì, nguồn lệch từ đâu, và quy trình xử lý khi phát hiện lệch như thế nào?',
-  a: `**Tóm tắt:** Đối soát cuối ngày là quá trình so sánh sổ cái của ngân hàng với sổ của đối tác (NAPAS, các ngân hàng khác, bộ switches thẻ) để phát hiện những khoản tiền lệch (tiến đơn, thiếu đơn, sai số tiền). Nguồn lệch thường từ giao dịch timeout, lỗi hệ thống, hoặc giao dịch chưa khớp. Khi phát hiện lệch, dev phải tra soát nguyên nhân, điều chỉnh sổ cái nếu cần và báo cáo cho lãnh đạo.
+  a: `**Tóm tắt:** Đối soát cuối ngày là quá trình so sánh sổ cái của ngân hàng với sổ của đối tác (NAPAS, các ngân hàng khác, switch thẻ) để phát hiện những khoản tiền lệch (thừa giao dịch, thiếu giao dịch, sai số tiền). Nguồn lệch thường từ giao dịch timeout, lỗi hệ thống, hoặc giao dịch chưa khớp. Khi phát hiện lệch, dev phải tra soát nguyên nhân, điều chỉnh sổ cái nếu cần và báo cáo cho lãnh đạo.
 ### Đối soát cuối ngày là gì (giải thích từ đầu)
 Mỗi ngày, ngân hàng có hàng trăm/hàng nghìn giao dịch trong và ngoài. Về đêm, ngân hàng cần kiểm tra xem "tiền của chúng ta nhận được" có khớp với "tiền đối tác nợ chúng ta" không, và "tiền chúng ta gửi đi" có khớp với "tiền đối tác nhận được" không. Việc kiểm tra này gọi là đối soát cuối ngày (end-of-day reconciliation).
 
@@ -320,7 +320,7 @@ Nguồn lệch thường gặp:
 4. Báo cáo: gửi báo cáo cho kế toán và quản lý rủi ro, ghi lại nguyên nhân và cách sửa.
 5. Ngăn ngừa: nếu lệch lớn hoặc xuất hiện nhiều lần, tìm nguyên nhân gốc (root cause) và sửa code/hệ thống.
 
-Ví dụ số liệu: ngân hàng A gửi 100 giao dịch sang ngân hàng B qua NAPAS, tổng 500 triệu. B báo nhận 99 giao dịch, tổng 495 triệu. Có một giao dịch 5 triệu lệch. Tra soát kết quả: giao dịch đó timeout, tiền đã được trừ ở A nhưng thông báo bị mất, B chưa biết. Xử lý: cộng 5 triệu cho tài khoản nhận ở B, cập nhật trạng thái giao dịch, thông báo cả hai khách.
+Ví dụ số liệu: ngân hàng A gửi 100 giao dịch sang ngân hàng B qua NAPAS, tổng 500 triệu. B báo nhận 99 giao dịch, tổng 495 triệu. Có một giao dịch 5 triệu lệch. Tra soát kết quả: giao dịch đó timeout, tiền đã được trừ ở A và file quyết toán của NAPAS xác nhận đã chuyển 5 triệu cho B, nhưng bản tin bị mất nên B chưa ghi có. Xử lý: B cộng 5 triệu cho tài khoản nhận, cập nhật trạng thái giao dịch, thông báo cả hai khách. (Nếu NAPAS chưa quyết toán khoản này thì ngược lại: A hoàn tiền cho người gửi, B không được tự cộng.)
 
 ~~~seq
 title: Đối soát cuối ngày và xử lý lệch
@@ -342,14 +342,14 @@ Nhân viên tra soát --> Ngân hàng A: báo cáo kết quả
 - Không có giới hạn thời gian xử lý lệch -> giao dịch treo float tháng năm, báo cáo sai.
 ### Ví dụ đời thực
 
-Ngân hàng A gửi 100 giao dịch tổng cộng 500 triệu VND sang ngân hàng B qua NAPAS; bên B báo nhận 99 giao dịch, tổng 495 triệu VND — lệch một giao dịch 5 triệu VND. Đội tra soát xem nhật ký của hai bên và thấy giao dịch G-55 bị timeout: tiền đã bị trừ ở ngân hàng A nhưng thông báo bị mất, ngân hàng B chưa biết. Cách xử lý: cộng 5 triệu VND vào tài khoản người nhận ở B, cập nhật trạng thái giao dịch, thông báo cho cả hai khách hàng, rồi gửi báo cáo cho kế toán và quản lý rủi ro ghi rõ nguyên nhân. Sau đó dev bổ sung bước kiểm tra khớp chi tiết từng giao dịch, không chỉ đối soát tổng số tiền, để tránh trường hợp tương tự.
+Ngân hàng A gửi 100 giao dịch tổng cộng 500 triệu VND sang ngân hàng B qua NAPAS; bên B báo nhận 99 giao dịch, tổng 495 triệu VND — lệch một giao dịch 5 triệu VND. Đội tra soát xem nhật ký của hai bên và thấy giao dịch G-55 bị timeout: tiền đã bị trừ ở ngân hàng A và NAPAS đã quyết toán khoản này cho B, nhưng thông báo bị mất nên ngân hàng B chưa ghi có. Cách xử lý: cộng 5 triệu VND vào tài khoản người nhận ở B, cập nhật trạng thái giao dịch, thông báo cho cả hai khách hàng, rồi gửi báo cáo cho kế toán và quản lý rủi ro ghi rõ nguyên nhân. Sau đó dev bổ sung bước kiểm tra khớp chi tiết từng giao dịch, không chỉ đối soát tổng số tiền, để tránh trường hợp tương tự.
 ### Trả lời mẫu khi phỏng vấn
 
-"Đối soát cuối ngày là so sánh sổ cái của ngân hàng chúng ta với sổ của đối tác — NAPAS, các ngân hàng khác hay switch thẻ — để tìm khoản tiền lệch: tiến đơn, thiếu đơn hoặc sai số tiền. Tôi không chỉ đối soát tổng số tiền, mà kiểm tra từng giao dịch: mã giao dịch, số tiền, thời gian, tài khoản gửi và tài khoản nhận. Khi phát hiện lệch, tôi tạo báo cáo, tra soát nhật ký của hai bên để xác định lỗi ở đâu, rồi điều chỉnh sổ cái nếu cần — ví dụ cộng tiền vào tài khoản nhận khi tiền đã gửi nhưng chưa được cộng. Điều chỉnh phải được phán duyệt theo quy trình maker-checker để tránh gian lận, rồi báo cáo kế toán và quản lý rủi ro, tìm nguyên nhân gốc để sửa code."
+"Đối soát cuối ngày là so sánh sổ cái của ngân hàng chúng ta với sổ của đối tác — NAPAS, các ngân hàng khác hay switch thẻ — để tìm khoản tiền lệch: thừa giao dịch, thiếu giao dịch hoặc sai số tiền. Tôi không chỉ đối soát tổng số tiền, mà kiểm tra từng giao dịch: mã giao dịch, số tiền, thời gian, tài khoản gửi và tài khoản nhận. Khi phát hiện lệch, tôi tạo báo cáo, tra soát nhật ký của hai bên để xác định lỗi ở đâu, rồi điều chỉnh sổ cái nếu cần — ví dụ cộng tiền vào tài khoản nhận khi tiền đã được quyết toán sang nhưng chưa được ghi có. Điều chỉnh phải được phê duyệt theo quy trình maker-checker để tránh gian lận, rồi báo cáo kế toán và quản lý rủi ro, tìm nguyên nhân gốc để sửa code."
 
-> Senior tip: Trong phỏng vấn, hãy nói rằng đối soát cuối ngày là "cuối cùng của chúng ta" để phát hiện lỗi, và dev phải xây dựng hệ thống để tự động phát hiện lệch, không chờ khách báo. Hãy nhấn mạnh mục tiêu không chỉ là "khớp số" còn là "tìm ra sai sai ở đâu và sửa ở đâu".
+> Senior tip: Trong phỏng vấn, hãy nói rằng đối soát cuối ngày là "lưới an toàn cuối cùng" để phát hiện lỗi, và dev phải xây dựng hệ thống để tự động phát hiện lệch, không chờ khách báo. Hãy nhấn mạnh mục tiêu không chỉ là "khớp số" còn là "tìm ra sai ở đâu và sửa ở đâu".
 
-> Cụm từ: Discrepancy (lech) là khoảng cách giữa hai con số phải bằng nhau, ví dụ ngân hàng A ghi 500 triệu, ngân hàng B ghi 495 triệu, lệch 5 triệu.
+> Cụm từ: Discrepancy (lệch) là khoảng cách giữa hai con số phải bằng nhau, ví dụ ngân hàng A ghi 500 triệu, ngân hàng B ghi 495 triệu, lệch 5 triệu.
 
   `,
   follow: [
@@ -2881,9 +2881,9 @@ public void transfer(String from, String to, BigDecimal amount) {
 ### Ví dụ đời thực
 Mot ngan hang xu ly 300.000 chuyen tien/ngay. Buoi chieu, he thong tre nhien nhieu giao dich loi deadlock. Dieu tra thay hai luong chuyen tien nguoc chieu (A->B va B->A) khong sap xep thu tu khoa tai khoan: G1 khoa A xong cho B, G2 khoa B xong cho A. Postgres huy mot giao dich, luong loi deadlock tang len 40 ca/ngay. Cach xu ly: sua code de luon khoa tai khoan co id nho hon truoc, them monitoring lock_wait. Ket qua: deadlock giam ve duoi 5 ca/ngay, giao dich chay lien lap trong gio cao diem.
 ### Trả lời mẫu khi phỏng vấn
-"Em thiet ke chuyen tien theo so cai kep: moi giao dich ghi hai but toan, No o tai khoan gui va Co o tai khoan nhan, tong No bang tong Co, chi INSERT chu khong sua dong cu. De tranh deadlock khi nhieu giao dich dung cung hai tai khoan, em luon khoa hai hang tai khoan theo thu tu ma tang dan (id nho truoc) trong mot giao dich DB, nen hai giao dich chuyen nguoc chieu khong bao gi cho vong tron. So du hien thi cho khach em lay tu bang so du snapshot, duoc cap nhat trong cung giao dich voi but toan ledger; hang ngay em doc soat tong bang snapshot voi tong ledger de phat hien sai som. Tat ca tien tien dung BigDecimal chu khong phai double."
+"Em thiết kế chuyển tiền theo sổ cái kép: mỗi giao dịch ghi hai bút toán, Nợ ở tài khoản gửi và Có ở tài khoản nhận, tổng Nợ bằng tổng Có, chỉ INSERT chứ không sửa dòng cũ. Để tránh deadlock khi nhiều giao dịch đụng cùng hai tài khoản, em luôn khóa hai hàng tài khoản theo thứ tự mã tăng dần (id nhỏ trước) trong một giao dịch DB, nên hai giao dịch chuyển ngược chiều không bao giờ chờ vòng tròn. Số dư hiển thị cho khách em lấy từ bảng số dư snapshot, được cập nhật trong cùng giao dịch với bút toán ledger; hằng ngày em đối soát tổng bảng snapshot với tổng ledger để phát hiện sai sớm. Tất cả số tiền đều dùng BigDecimal chứ không phải double."
 
-> Senior tip: Trong pham van, hinh dung so du la mot con so duoc phep (derived) tu so cai, khong nguyen nguyen. Nguyen nguyen la cac but toan khong bao nhi sua. Khi khoa nhieu tai khoan, luot dat quy tuc khoa theo thu tu id tang dan cho he thong toan bo, khong de moi nguoi tu quy et.
+> Senior tip: Trong phỏng vấn, hãy nói số dư là một con số dẫn xuất (derived) từ sổ cái, không phải nguồn sự thật. Nguồn sự thật là các bút toán không bao giờ bị sửa. Khi khóa nhiều tài khoản, luôn đặt quy tắc khóa theo thứ tự id tăng dần cho toàn hệ thống, không để mỗi người tự quyết.
 
   `,
   follow: [
@@ -2944,7 +2944,7 @@ Một văn phòng giao dịch xử lý tiền cho doanh nghiệp. Một ngày, 2
 ### Trả lời mẫu khi phỏng vấn
 "Khi giao dịch sang đối tác bị timeout, em không coi đó là thất bại — chỉ là chưa biết kết quả. Giao dịch chuyển sang trạng thái chờ, tiền người gửi được giữ tạm (hold), ứng dụng thông báo khách 'đang xử lý' và không cho gửi lại lệnh mới. Vì đối tác chỉ gửi file đối soát hàng ngày, không có API hỏi trạng thái, hệ thống chờ file hôm sau: giao dịch trong file và thành công thì ghi nợ chính thức, trong file và thất bại thì hoàn tiền tạm giữ, không có trong file thì chuyển cho nhân viên liên hệ đối tác. Mỗi giao dịch chỉ hoàn tiền khi có xác nhận thất bại hoặc sau thời gian TTL (ví dụ 7 ngày) kèm phê duyệt nhân viên. Mã tham chiếu duy nhất được lưu để đối soát chính xác khi file đến."
 
-> Senior tip: Tham lam hoàn tiền ngay khi timeout là sai nghĩa trong thanh toán. Tiền an toàn hơn trình tự nhanh: thà bắt khách chờ ít nhất còn hơn hoàn/ghi trùng sai. Luôn có một giới hạn thời gian chờ hold và một người chịu trách khi hold quá hạn.
+> Senior tip: Vội hoàn tiền ngay khi timeout là sai lầm trong thanh toán. An toàn của tiền quan trọng hơn trải nghiệm nhanh: thà để khách chờ còn hơn hoàn/ghi trùng sai. Luôn có một giới hạn thời gian chờ hold và một người chịu trách khi hold quá hạn.
 
   `,
   follow: [
@@ -2996,9 +2996,9 @@ CREATE TABLE suspense (
 ### Ví dụ đời thực
 Mot ngan hang co 200 chi nhanh. Cuoi ngay, bo kiem toan thong bao so core va so GL lech 120.000.000 VND. Dieu tra thay mot giao dich chuyen 120 trieu giua hai chi nhanh ma nhan vien nhap sai ma tai khoan nhan, tien duoc dua vao tai khoan suspense ma khong ai kiem tra trong 3 ngay. Cach xu ly: sua ma tai khoan, tao but toan chuyen tien tu suspense ve tai khoan chinh, nhan vien kiem toan duyet, ghi lich su. Bo sung bo canh bao khi tien trong suspense qua 24 gio chua duoc giai quyet. Ket qua: lech cuoi ngay giam ve 0, tien trong suspense xu ly duoi 24 gio.
 ### Trả lời mẫu khi phỏng vấn
-"Core banking luu so du tung khach hang, con so cai ke toan (GL) luu tong hop theo tai khoan ke toan. Cuoi ngay em doc soat tong core voi tong GL; neu khac, em xem xet tung giao dich de tim khoan chua khop. Tien chua ro so ke toan nao duoc dat vao tai khoan suspense (tai khoan cho doi soat) thay de de so sai lorspr. Moi khoan chua khop duoc dieu chinh bang but toan moi (append-only), khong sua dong cu, va phai co nguoi khac duyet (maker-checker) truoc khi ghi so. Em cung theo doi tai khoan suspense de tien khong bi treo ma."
+"Core banking lưu số dư từng khách hàng, còn sổ cái kế toán (GL) lưu tổng hợp theo tài khoản kế toán. Cuối ngày em đối soát tổng core với tổng GL, và đối chiếu cả từng giao dịch, vì tổng khớp vẫn có thể che hai sai lệch bù trừ nhau. Tiền chưa rõ ghi vào tài khoản kế toán nào được đặt vào tài khoản suspense (tài khoản chờ đối soát) thay vì để sổ sai lệch. Mỗi khoản chưa khớp được điều chỉnh bằng bút toán mới (append-only), không sửa dòng cũ, và phải có người khác duyệt (maker-checker) trước khi ghi sổ. Em cũng theo dõi tuổi của từng khoản trong suspense để tiền không bị treo mãi."
 
-> Senior tip: Trong pham van, hinh thanh toan "so cua chung ta phai bang so cua ke toan" la cau chot. Nhat dinh phai xem xet tung giao dich khong chi so tong, vi tong khop van co the che duoc sai lech buo tro nhau. Co loi hay gap la chua quan ly thoi gian cua tien trong tai khoan suspense.
+> Senior tip: Trong phỏng vấn, câu chốt là "sổ của core phải bằng sổ của kế toán". Nhất định phải xem xét từng giao dịch chứ không chỉ số tổng, vì tổng khớp vẫn có thể che các sai lệch bù trừ nhau. Một lỗi hay gặp là không quản lý thời gian tiền nằm trong tài khoản suspense.
 
   `,
   follow: [
@@ -3874,8 +3874,8 @@ class IntradayReconciliationService {
     
     @KafkaListener(topics = "transactions")
     public void reconcileTransaction(TransactionEvent event) {
-        // Lấy số dư expected từ cache (tính real-time)
-        BigDecimal expected = balanceCache.getExpectedBalance(event.accountId());
+        // Cộng số tiền của event này vào expected (số dư đầu ngày + các giao dịch đã nhận) rồi mới so
+        BigDecimal expected = balanceCache.applyAndGet(event.accountId(), event.amount());
         BigDecimal actual = accountRepo.getBalance(event.accountId());
         
         // So sánh với tolerance (ví dụ 1.000 VND)
@@ -3891,8 +3891,7 @@ class IntradayReconciliationService {
                 .build());
         }
         
-        // Cập nhật expected balance
-        balanceCache.updateExpectedBalance(event.accountId(), actual);
+        // KHÔNG gán expected = actual: làm vậy sẽ "nuốt" luôn khoản lệch, lần sau không phát hiện được nữa
     }
 }
 ~~~
@@ -3923,9 +3922,9 @@ class IntradayReconciliationService {
 Một ví điện tử có 5 triệu giao dịch/ngày. Hệ thống cũ chỉ EOD, phát hiện lỗi sau 24h → khách khiếu nại, tiền mất. Dev fix: thêm intraday reconciliation với Kafka + Redis cache. Alert nếu lệch > 10.000 VND. Kết quả: MTTD giảm từ 24h xuống 3 phút, phát hiện 99.9% lỗi trước khi khách khiếu nại. Thêm: dashboard hiển thị real-time 50 chỉ số (số dư, giao dịch, lệch, alert...). Giám đốc điều hành xem dashboard hàng ngày.
 ### Trả lời mẫu khi phỏng vấn
 
-"Đối soát trong ngày khác EOD ở chỗ chạy real-time thay vì batch. Thiết kế cốt lõi: (1) **Transaction stream qua Kafka** — mọi giao dịch publish event, consumer xử lý real-time. (2) **Expected balance cache (Redis)** — tính số dư expected từ initial balance + các giao dịch đã xử lý, so với actual balance từ DB. (3) **Alert thông minh** — chỉ alert khi lệch > threshold (ví dụ 10.000 VND), tránh alert fatigue. (4) **Dashboard real-time** — hiển thị MTTD, MTTR, số lượng alert, false positive rate. (5) **Tích lũy lệch** — nếu tổng lệch trong ngày > threshold → dừng giao dịch, điều tra. Thực tế: em từng fix MTTD 24h xuống 3 phút với 5 triệu giao dịch/ngày, phát hiện 99.9% lỗi trước khi khách khiếu nại."
+"Đối soát trong ngày khác EOD ở chỗ chạy liên tục hoặc theo chu kỳ ngắn trong ngày (5 phút, 15 phút, 1 giờ) thay vì một batch cuối ngày. Thiết kế cốt lõi: (1) **Transaction stream qua Kafka** — mọi giao dịch publish event, consumer xử lý real-time. (2) **Expected balance cache (Redis)** — tính số dư expected từ initial balance + các giao dịch đã xử lý, so với actual balance từ DB. (3) **Alert thông minh** — chỉ alert khi lệch > threshold (ví dụ 10.000 VND), tránh alert fatigue. (4) **Dashboard real-time** — hiển thị MTTD, MTTR, số lượng alert, false positive rate. (5) **Tích lũy lệch** — nếu tổng lệch trong ngày > threshold → dừng giao dịch, điều tra. Thực tế: em từng fix MTTD 24h xuống 3 phút với 5 triệu giao dịch/ngày, phát hiện 99.9% lỗi trước khi khách khiếu nại."
 
-> Senior tip: Ba chốt: (1) **MTTD < 5 phút** — nếu > 5 phút thì không còn là intraday. (2) **Alert có threshold** — không alert tất cả, chỉ alert khi lệch > threshold. (3) **Dashboard real-time** — giám đốc điều hành cần xem real-time, không đợi EOD. Hỏi interviewer: "Hệ thống của anh có intraday reconciliation không? Nếu có thì MTTD là bao nhiêu?"
+> Senior tip: Ba chốt: (1) **MTTD đo bằng phút** — đặt mục tiêu theo rủi ro (ví dụ < 5 phút cho luồng tiền lớn); chu kỳ càng dài thì lợi ích so với EOD càng ít. (2) **Alert có threshold** — không alert tất cả, chỉ alert khi lệch > threshold. (3) **Dashboard real-time** — giám đốc điều hành cần xem real-time, không đợi EOD. Hỏi interviewer: "Hệ thống của anh có intraday reconciliation không? Nếu có thì MTTD là bao nhiêu?"
 
 > Cụm từ: Intraday reconciliation (đối soát trong ngày) là quy trình kiểm tra real-time. EOD (End of Day) là đối soát cuối ngày. MTTD (Mean Time To Detect) là thời gian trung bình phát hiện lỗi. MTTR (Mean Time To Recovery) là thời gian trung bình khắc phục. False positive (dương tính giả) là alert sai (không phải lỗi thật).
 
@@ -6825,7 +6824,7 @@ record Break(String ref, String type, BigDecimal ourAmt, BigDecimal theirAmt) {}
 enum Action { TU_DONG, THU_CONG }
 
 Action phanLoai(Break b, Map<String, BigDecimal> bangPhi) {
-    if (b.ourAmt().compareTo(b.theirAmt()) == 0) {
+    if (b.ourAmt().compareTo(b.theirAmt()) != 0) {   // tiền thực nhận lệch với sổ mình
         BigDecimal phi = bangPhi.get(b.ref());
         if (phi != null && b.theirAmt().add(phi).compareTo(b.ourAmt()) == 0)
             return Action.TU_DONG;    // lệch chỉ là phí đã biết
@@ -6872,7 +6871,7 @@ Một ngân hàng đối soát cuối ngày với NAPAS: 10.000 giao dịch ngà
 Ba khả năng khi giao dịch không được chốt:
 1. Hệ thống ta đã ghi hold tiền nhưng vẫn chưa gửi lệnh đến đối tác -> tiền vẫn ở ta, khách chỉ thấy số dư khả dụng giảm.
 2. Đã gửi lệnh nhưng mất phản hồi -> đối tác có thể đã xử lý thành công.
-3. Hệ thống giữa giây mất lúc -> không biết trạng thái thực sự.
+3. Hệ thống mất kết nối giữa chừng -> không biết trạng thái thực sự.
 Nếu coi treo = thất bại và hoàn tiền ngay, hoặc cho khách gửi lại lệnh mới, tiền sẽ đi hai lần hoặc bị mất.
 
 ### Máy trạng thái giao dịch
@@ -6880,15 +6879,15 @@ Nếu coi treo = thất bại và hoàn tiền ngay, hoặc cho khách gửi l�
 [TAO_HOLD] -> gửi lệnh thành công -> [ĐÃ_GỬI]
 [ĐÃ_GỬI] -> nhận THÀNH_CÔNG -> [THÀNH_CÔNG] -> chốt trừ tiền
 [ĐÃ_GỬI] -> nhận THẤT_BẠI -> [THẤT_BẠI] -> hoàn tiền hold
-[ĐÃ_GỬI] -> timeout/lỗi hệ thống -> [CHỢ XỬ LÝ] --tiền bị hold--
-[CHỢ XỬ LÝ] -> tra cứu: THÀNH_CÔNG -> [THÀNH_CÔNG]
-[CHỢ XỬ LÝ] -> tra cứu: THẤT_BẠI -> [THẤT_BẠI] -> hoàn tiền hold
-[CHỢ XỬ LÝ] -> quá hạn, chưa rõ -> [ĐIỀU TRA THỦ CÔNG] -> hệ thống/đối tác
+[ĐÃ_GỬI] -> timeout/lỗi hệ thống -> [CHỜ XỬ LÝ] --tiền bị hold--
+[CHỜ XỬ LÝ] -> tra cứu: THÀNH_CÔNG -> [THÀNH_CÔNG]
+[CHỜ XỬ LÝ] -> tra cứu: THẤT_BẠI -> [THẤT_BẠI] -> hoàn tiền hold
+[CHỜ XỬ LÝ] -> quá hạn, chưa rõ -> [ĐIỀU TRA THỦ CÔNG] -> hệ thống/đối tác
 ~~~
 
 ### Phát hiện giao dịch treo
 - Mỗi giao dịch có trạng thái và thời gian tạo (created_at) plus thời gian tra cứu kế tiếp (next_inquiry_at).
-- Job chạy mỗi giờ (hoặc ngắn hơn) quét các giao dịch CHỢ XỬ LÝ quá 48 giờ chưa có kết quả -> gửi cảnh báo Slack/Email cho nhóm vận hành.
+- Job chạy mỗi giờ (hoặc ngắn hơn) quét các giao dịch CHỜ XỬ LÝ quá 48 giờ chưa có kết quả -> gửi cảnh báo Slack/Email cho nhóm vận hành.
 - Vận hành liên hệ đối tác ngoài hệ thống (email/điện thoại) để xác định trạng thái.
 
 ### Khôi phục giao dịch treo
@@ -6928,16 +6927,16 @@ WHERE trang_thai = 'CHO_XU_LY' AND created_at < now() - interval '48 hours';
 
 ### Lỗi hay gặp
 - Coi treo = thất bại và hoàn tiền ngay -> tiền đi hai lần nếu đối tác đã xử lý thành công.
-- Cho khách bấm "Thử lại" tạo giao dịch mới khi đang CHỢ XỬ LÝ -> tiền trùng.
+- Cho khách bấm "Thử lại" tạo giao dịch mới khi đang CHỜ XỬ LÝ -> tiền trùng.
 - Không lưu mã tham chiếu duy nhất -> không tra cứu được.
 - Tự động hoàn sau N phút timeout chưa xác định -> hoàn nhầm nếu đối tác đã xử lý thành công.
-- CHỢ XỬ LÝ không có TTL/giới hạn -> tiền bị hold vĩnh viễn.
+- CHỜ XỬ LÝ không có TTL/giới hạn -> tiền bị hold vĩnh viễn.
 
 ### Ví dụ đời thực
-Một ngân hàng số xử lý chuyển khoản liên ngân hàng qua NAPAS. Một ngày, worker ghi hold tiền cho giao dịch G-999 (5 triệu VND) nhưng crash giữa chừng trước khi gửi lệnh đến NAPAS. Giao dịch G-999 ở trạng thái CHỢ XỬ LÝ, tiền người gửi bị hold, app hiển thị "đang xử lý". Job quét hết hạn phát hiện sau 48 giờ, nhóm vận hành liên hệ NAPAS qua điện thoại -> NAPAS xác nhận chưa nhận lệnh G-999. Hệ thống hủy bút toán hold, trả 5 triệu VND về số dư khả dụng của khách, thông báo khách "giao dịch bị hủy do lỗi hệ thống". Nếu NAPAS đã xử lý thành công nhưng phản hồi bị mất, hệ thống sẽ chốt THÀNH_CÔNG và trừ tiền, không hoàn sai. Kết quả: 0 trường hợp trừ tiền hai lần, tiền không bị hold vĩnh viễn, thời gian phát hiện giảm từ cuối ngày xuống dưới một giờ.
+Một ngân hàng số xử lý chuyển khoản liên ngân hàng qua NAPAS. Một ngày, worker ghi hold tiền cho giao dịch G-999 (5 triệu VND) nhưng crash giữa chừng trước khi gửi lệnh đến NAPAS. Giao dịch G-999 ở trạng thái CHỜ XỬ LÝ, tiền người gửi bị hold, app hiển thị "đang xử lý". Job quét hết hạn phát hiện sau 48 giờ, nhóm vận hành liên hệ NAPAS qua điện thoại -> NAPAS xác nhận chưa nhận lệnh G-999. Hệ thống hủy bút toán hold, trả 5 triệu VND về số dư khả dụng của khách, thông báo khách "giao dịch bị hủy do lỗi hệ thống". Nếu NAPAS đã xử lý thành công nhưng phản hồi bị mất, hệ thống sẽ chốt THÀNH_CÔNG và trừ tiền, không hoàn sai. Kết quả: 0 trường hợp trừ tiền hai lần, tiền không bị hold vĩnh viễn, thời gian phát hiện giảm từ cuối ngày xuống dưới một giờ.
 
 ### Trả lời mẫu khi phỏng vấn
-"Giao dịch treo (PENDING) nghĩa là chưa biết kết quả, chứ không phải thất bại. Tôi thiết kế máy trạng thái: giao dịch chuyển sang CHỢ XỬ LÝ khi lỗi hệ thống hoặc timeout, tiền bị hold (tạm giữ) nhưng không tự động hoàn hay retry mù. Tôi có job quét hàng giờ phát hiện giao dịch CHỢ XỬ LÝ quá 48 giờ chưa có kết quả, rồi vận hành liên hệ đối tác ngoài hệ thống (email, điện thoại) để xác định trạng thái. Nếu đối tác xác nhận thành công thì chốt trừ tiền, xác nhận thất bại thì chạy reversal (bút toán đảo) để hoàn hold, và chỉ khi quá thời hạn tra cứu (ví dụ 7 ngày) mới leo thang lên cấp quản lý để quyết định hoàn tiền. Nếu lỗi nằm ở hệ thống ta (job crash giữa chừng), dùng outbox để duyệt lại yêu cầu gửi hoặc hủy hold, không để tiền bị giữ vĩnh viễn. Nguyên tắc: tiền thật an toàn hơn trải nghiệm nhanh — thà báo khách chờ còn hơn hoàn/ghi trùng sai."
+"Giao dịch treo (PENDING) nghĩa là chưa biết kết quả, chứ không phải thất bại. Tôi thiết kế máy trạng thái: giao dịch chuyển sang CHỜ XỬ LÝ khi lỗi hệ thống hoặc timeout, tiền bị hold (tạm giữ) nhưng không tự động hoàn hay retry mù. Tôi có job quét hàng giờ phát hiện giao dịch CHỜ XỬ LÝ quá 48 giờ chưa có kết quả, rồi vận hành liên hệ đối tác ngoài hệ thống (email, điện thoại) để xác định trạng thái. Nếu đối tác xác nhận thành công thì chốt trừ tiền, xác nhận thất bại thì chạy reversal (bút toán đảo) để hoàn hold, và chỉ khi quá thời hạn tra cứu (ví dụ 7 ngày) mới leo thang lên cấp quản lý để quyết định hoàn tiền. Nếu lỗi nằm ở hệ thống ta (job crash giữa chừng), dùng outbox để duyệt lại yêu cầu gửi hoặc hủy hold, không để tiền bị giữ vĩnh viễn. Nguyên tắc: tiền thật an toàn hơn trải nghiệm nhanh — thà báo khách chờ còn hơn hoàn/ghi trùng sai."
 
 > Senior tip: Luôn có job quét PENDING quá hạn và leo thang cho nhân viên. Không bao giờ tự động hoàn tiền ngay khi timeout, vì tiền có thể đã được xử lý ở đối tác. Nếu cần hoàn, phải có xác nhận thất bại hoặc quy trình rủi ro phê duyệt.
 
@@ -7063,7 +7062,7 @@ Kiểm tra tại mỗi giao dịch (mỗi giao dịch kết hợp luôn) không 
 - Code ghi hai dòng nhưng quên bọc trong một DB transaction -> mất một dòng, số sai.
 - Bug batch tính lãi cập nhật nhầm 1 triệu tài khoản.
 - Race condition giữa hai ứng dụng ghi vào cùng một tài khoản.
-- Hệ thống giữa giây mất lúc khi ghi hai dòng -> một dòng đơn lẻ gây mất tiền.
+- Hệ thống lỗi giữa chừng khi ghi hai dòng -> một dòng đơn lẻ gây mất tiền.
 Job reconcile toàn hệ thống tính tổng Nợ và Tổng Có của tất cả tài khoản (hoặc theo ngày nghiệp vụ) và báo cáo lệch nếu có. Phát hiện sớm để không cho sai lệch tiếp tục.
 
 ### Thiết kế job reconcile
@@ -7130,7 +7129,7 @@ Hệ thống -> Ledger: INSERT bút toán điều chỉnh, audit trail
 - Job chạy không idempotent -> chạy lại tạo trùng bút toán.
 
 ### Ví dụ đời thực
-Một ngân hàng có 2 triệu tài khoản. Một đêm, job reconcile phát hiện lệch 1.2 tỷ VND tại tài khoản X: tổng Nợ 5.2 tỷ, tổng Có 4 tỷ. Điều tra thấy code batch tính lãi hàng ngày ghi thiếu một dòng Có cho 12 giao dịch (hệ thống giữa giây mất lúc khi ghi hai dòng ledger). Cách xử lý: tạo 12 bút toán điều chỉnh mới (append-only) với lý do "bổ sung dòng Có thiếu", maker để xóa, kiểm toán duyệt, cập nhật số dư snapshot. Sau khi sửa, job reconcile ngay sau không còn lệch, 0 tài khoản sai. Thời gian phát hiện giảm từ cuối ngày xuống dưới 30 phút nhưng job chạy tất cả đêm.
+Một ngân hàng có 2 triệu tài khoản. Một đêm, job reconcile phát hiện lệch 1.2 tỷ VND tại tài khoản X: tổng Nợ 5.2 tỷ, tổng Có 4 tỷ. Điều tra thấy code batch tính lãi hàng ngày ghi thiếu một dòng Có cho 12 giao dịch (hệ thống lỗi giữa chừng khi ghi hai dòng ledger). Cách xử lý: tạo 12 bút toán điều chỉnh mới (append-only) với lý do "bổ sung dòng Có thiếu", maker để xóa, kiểm toán duyệt, cập nhật số dư snapshot. Sau khi sửa, job reconcile ngay sau không còn lệch, 0 tài khoản sai. Thời gian phát hiện giảm từ cuối ngày xuống dưới 30 phút nhưng job chạy tất cả đêm.
 
 ### Trả lời mẫu khi phỏng vấn
 "Mỗi giao dịch trong sổ cái kép của tôi phải cân bằng: tổng Nợ bằng Tổng Có, chỉ INSERT mới, không sửa dòng cũ. Nhưng trên hệ thống lớn, sai lệch vẫn có thể xảy ra do bug, lỗi giữa chừng, hoặc race condition, nên tôi cần một job reconcile định kỳ kiểm tra tổng Nợ = Tổng Có toàn hệ thống (không chỉ mỗi giao dịch). Job tính tổng Nợ và Tổng Có của từng transaction theo ngày nghiệp vụ, báo cáo chi tiết nếu có lệch. Khi phát hiện sai, tôi điều tra tìm transaction_id bị lệch, tạo bút toán điều chỉnh mới (append-only), không sửa dòng cũ, và yêu cầu maker-checker (người khác duyệt) trước khi ghi sổ. Lưu audit trail đầy đủ (ai, lúc nào, trước/sau, IP). Thực tế: một ngân hàng phát hiện lệch 1.2 tỷ do batch lỡ thiếu dòng Có, tôi tạo 12 bút toán điều chỉnh mới có duyệt, sau đó job reconcile không còn lệch, thời gian phát hiện giảm từ cuối ngày xuống dưới 30 phút."
@@ -8596,7 +8595,7 @@ Một ngân hàng số xử lý 500k nạp tiền/ngày. Trước đây không c
   topic: 'banking',
   level: 'lead',
   q: 'Hệ thống hạn mức đa cấp (hierarchical limits): per-transaction, daily, monthly, velocity, per-beneficiary; thiết kế atomic check-and-reserve nhiều bộ đếm cùng lúc, và shared limits cho tài khoản liên kết.',
-  a: `**Tóm tắt:** Hạn mức không chỉ "ngày 500 triệu". Cần **hierarchical limits**: per-transaction (1 giao dịch ≤ 50tr), daily (≤500tr), monthly (≤5 tỷ), velocity (≤10 giao dịch/5 phút), per-beneficiary (≤100tr/ngày/1 beneficiary), và **shared limits** (tài khoản chính + phụ dùng chung một pool). Thiết kế phải **atomic check-and-reserve nhiều bộ đếm trong một transaction**, dùng **token bucket** cho velocity, và **distributed lock** cho shared limits.
+  a: `**Tóm tắt:** Hạn mức không chỉ "ngày 500 triệu". Cần **hierarchical limits**: per-transaction (1 giao dịch ≤ 50tr), daily (≤500tr), monthly (≤5 tỷ), velocity (≤10 giao dịch/5 phút), per-beneficiary (≤100tr/ngày/1 beneficiary), và **shared limits** (tài khoản chính + phụ dùng chung một pool). Thiết kế phải **atomic check-and-reserve nhiều bộ đếm trong một transaction**, dùng **token bucket** cho velocity, và **khóa dòng pool** ({{SELECT ... FOR UPDATE}}) cho shared limits.
 ### Các loại hạn mức (Limit Types)
 | Loại | Key | Ví dụ | Mục đích |
 |---|---|---|---|
@@ -8625,8 +8624,7 @@ Velocity (số giao dịch/time window) cần throughput cao → dùng Redis tok
 -- KEYS[1] = velocity:{customer_id}:{window_id}, ARGV[1] = capacity, ARGV[2] = refill_rate_per_sec
 local current = tonumber(redis.call('GET', KEYS[1]) or ARGV[1])
 if current > 0 then
-  redis.call('DECR', KEYS[1])
-  redis.call('EXPIRE', KEYS[1], 300) -- 5 min window
+  redis.call('SET', KEYS[1], current - 1, 'EX', 300) -- 5 min window; không dùng DECR: key chưa có thì DECR ra -1, chặn luôn request sau
   return 1 -- allowed
 else
   return 0 -- rate limited
@@ -9294,7 +9292,7 @@ Khi đối soát cuối ngày với NAPAS hay ngân hàng đối tác, tôi khô
 ~~~
 Ở PENDING, số tiền bị hold (tạm giữ khỏi available balance) để khách không chi tiêu hai lần, nhưng chưa trừ chính thức trên sổ cái.
 ### Idempotency key và tra soát
-Mỗi giao dịch sinh idempotency key duy nhất (UUID) khi khách xác nhận, lưu cùng giao dịch. Job tra soát dùng cùng key để hỏi trạng thái; nếu dịch vụ giữa giây đã xử lý rồi, trả về kết quả cũ, không xử lý trùng. Không được tạo giao dịch mới khi retry — đó là cách nhanh nhất để tiền bị trừ hai lần.
+Mỗi giao dịch sinh idempotency key duy nhất (UUID) khi khách xác nhận, lưu cùng giao dịch. Job tra soát dùng cùng key để hỏi trạng thái; nếu dịch vụ trung gian đã xử lý rồi, trả về kết quả cũ, không xử lý trùng. Không được tạo giao dịch mới khi retry — đó là cách nhanh nhất để tiền bị trừ hai lần.
 ~~~seq
 title: Giao dich noi bi treo va job xu ly
 actors: App | SvA | SvB | Ledger
@@ -9343,10 +9341,10 @@ void sweepPending() {
 - Không lưu idempotency key: không tra soát được, không biết trạng thái thật.
 - Giữ PENDING vĩnh viễn không có TTL/giới hạn: tiền của khách bị hold mãi, không thể dùng.
 ### Ví dụ đời thực
-Một ngân hàng số có 500.000 giao dịch nội bộ/ngày. Một buổi chiều, dịch vụ giữa giây SvB lỗi 10 phút, khoảng 3.000 giao dịch chuyển từ ví sang tài khoản thanh toán bị timeout. Hệ thống cũ coi timeout = thất bại và hoàn tiền ngay; sau đó SvB phát hiện 400 trong số đó thực tế đã ghi sổ thành công -> 400 khách nhận tiền hai lần, tổng thiệt hại tạm tính 200 triệu VND phải hoàn lại thủ công. Sau khi đổi sang thiết kế trên: 3.000 giao dịch chuyển PENDING, hold tiền, app thông báo "đang xử lý". Job quét mỗi 5 phút tra soát theo idempotency key; 2.500 vụ chốt thành công trong 30 phút, 500 vụ thất bại được hoàn hold, 0 trường hợp trừ hai lần. Các giao dịch còn treo sau 1 giờ chuyển MANUAL, nhân viên liên hệ SvB và chốt trong 2 giờ. Kết quả: 0 trừ tiền hai lần, thời gian hold trung bình dưới 30 phút.
+Một ngân hàng số có 500.000 giao dịch nội bộ/ngày. Một buổi chiều, dịch vụ trung gian SvB lỗi 10 phút, khoảng 3.000 giao dịch chuyển từ ví sang tài khoản thanh toán bị timeout. Hệ thống cũ coi timeout = thất bại và hoàn tiền ngay; sau đó SvB phát hiện 400 trong số đó thực tế đã ghi sổ thành công -> 400 khách nhận tiền hai lần, tổng thiệt hại tạm tính 200 triệu VND phải hoàn lại thủ công. Sau khi đổi sang thiết kế trên: 3.000 giao dịch chuyển PENDING, hold tiền, app thông báo "đang xử lý". Job quét mỗi 5 phút tra soát theo idempotency key; 2.500 vụ chốt thành công trong 30 phút, 500 vụ thất bại được hoàn hold, 0 trường hợp trừ hai lần. Các giao dịch còn treo sau 1 giờ chuyển MANUAL, nhân viên liên hệ SvB và chốt trong 2 giờ. Kết quả: 0 trừ tiền hai lần, thời gian hold trung bình dưới 30 phút.
 ### Trả lời mẫu khi phỏng vấn
-Khi giao dịch nội bộ giữa hai dịch vụ bị timeout, tôi không coi đó là thất bại — chỉ là chưa biết kết quả. Tôi chuyển giao dịch sang PENDING, tạm giữ số tiền trong available balance để khách không chi tiêu hai lần, không tự động hoàn tiền và không cho khách gửi lại lệnh mới. Mỗi giao dịch có idempotency key duy nhất sinh khi khách xác nhận; một job quét định kỳ các giao dịch PENDING quá hạn, tra soát lại trạng thái bằng cùng key (nếu bên kia đã xử lý thì trả kết quả cũ, không xử lý trùng), và chỉ hoàn tiền khi có xác nhận thất bại hoặc sau thời gian leo thang. Giao dịch vẫn treo sau một giờ chuyển sang xử lý tay của nhân viên. Thực tế: sau sự cố dịch vụ giữa giây lỗi 10 phút, 3.000 giao dịch bị timeout được chuyển PENDING, 2.500 vụ chốt thành công trong 30 phút, 500 vụ hoàn hold, 0 trường hợp trừ tiền hai lần, thời gian hold trung bình dưới 30 phút.
-> Senior tip: Nguyên tắc cốt lõi là "timeout khác thất bại". Không bao giờ tự động hoàn hay cho tạo lệnh mới khi đang PENDING. Mọi giao dịch phải có idempotency key duy nhất đi cùng từ đầu đến cuối, và job quét PENDING phải có TTL plus con người xử lý tay cho trường hợp tratsoát vẫn không rõ. Tiền an toàn hơn trải nghiệm nhanh: thà để khách chờ hơn để trừ tiền hai lần.
+Khi giao dịch nội bộ giữa hai dịch vụ bị timeout, tôi không coi đó là thất bại — chỉ là chưa biết kết quả. Tôi chuyển giao dịch sang PENDING, tạm giữ số tiền trong available balance để khách không chi tiêu hai lần, không tự động hoàn tiền và không cho khách gửi lại lệnh mới. Mỗi giao dịch có idempotency key duy nhất sinh khi khách xác nhận; một job quét định kỳ các giao dịch PENDING quá hạn, tra soát lại trạng thái bằng cùng key (nếu bên kia đã xử lý thì trả kết quả cũ, không xử lý trùng), và chỉ hoàn tiền khi có xác nhận thất bại hoặc sau thời gian leo thang. Giao dịch vẫn treo sau một giờ chuyển sang xử lý tay của nhân viên. Thực tế: sau sự cố dịch vụ trung gian bị lỗi 10 phút, 3.000 giao dịch bị timeout được chuyển PENDING, 2.500 vụ chốt thành công trong 30 phút, 500 vụ hoàn hold, 0 trường hợp trừ tiền hai lần, thời gian hold trung bình dưới 30 phút.
+> Senior tip: Nguyên tắc cốt lõi là "timeout khác thất bại". Không bao giờ tự động hoàn hay cho tạo lệnh mới khi đang PENDING. Mọi giao dịch phải có idempotency key duy nhất đi cùng từ đầu đến cuối, và job quét PENDING phải có TTL plus con người xử lý tay cho trường hợp tra soát vẫn không rõ. Tiền an toàn hơn trải nghiệm nhanh: thà để khách chờ hơn để trừ tiền hai lần.
   `,
   follow: [
     'Tại sao không được coi timeout là thất bại và hoàn tiền ngay?',
@@ -9419,7 +9417,7 @@ Khi có nhiều loại hạn mức lồng nhau (tổng ngày, theo kênh, theo t
   topic: 'banking',
   level: 'lead',
   q: 'Sổ cái kế toán kép: bạn thiết kế job kiểm tra bất invariant (invariant) tổng Nợ = tổng Có mỗi ngày nghiệp vụ như thế nào, phát hiện sai sớm, phục hồi khi lệch, và chỉ số theo dõi ra sao?',
-  a: `**Tóm tắt:** Trong sổ cái kế toán kép, mỗi giao dịch tạo ít nhất hai bút toán (Nợ và Có) và tổng Nợ phải bằng tổng Có. Tôi thiết kế một job chạy sau mỗi EOD để kiểm tra bất invariant này theo từng ngày nghiệp vụ: tổng Nợ của ngày phải bằng tổng Có của ngày, net = 0. Nếu lệch, job dừng, không chuyển ngày mới; lệch nhỏ được phục hồi bằng bút toán điều chỉnh append-only có maker-checker, lệch lớn leo thang cấp quản lý. Tôi cũng theo dõi chỉ số (số ngày lệch, mức lệch trung bình, thời gian khắc phục) để cải thiện quy trình.
+  a: `**Tóm tắt:** Trong sổ cái kế toán kép, mỗi giao dịch tạo ít nhất hai bút toán (Nợ và Có) và tổng Nợ phải bằng tổng Có. Tôi thiết kế một job chạy sau mỗi EOD để kiểm tra bất biến này theo từng ngày nghiệp vụ: tổng Nợ của ngày phải bằng tổng Có của ngày, net = 0. Nếu lệch, job dừng, không chuyển ngày mới; lệch nhỏ được phục hồi bằng bút toán điều chỉnh append-only có maker-checker, lệch lớn leo thang cấp quản lý. Tôi cũng theo dõi chỉ số (số ngày lệch, mức lệch trung bình, thời gian khắc phục) để cải thiện quy trình.
 ### Bất invariant tổng Nợ = tổng Có
 ~~~sql
 -- Kiem tra bat invariant ngay nghiep vu : net phai bang 0
@@ -9432,7 +9430,7 @@ GROUP BY business_date
 HAVING SUM(CASE WHEN direction = 'DEBIT' THEN amount ELSE -amount END) <> 0;
 ~~~
 Nếu truy vấn trả về dòng nào, ngày đó lệch -> không được có dòng nào. Kiểm tra phải đúng từng đồng (BigDecimal/số nguyên đơn vị nhỏ nhất), không được quy đổi thô.
-### Job kiểm tra bất invariant sau EOD
+### Job kiểm tra bất biến sau EOD
 ~~~java
 record BalanceCheck(LocalDate bizDate, BigDecimal totalDebit, BigDecimal totalCredit, BigDecimal net, String status) {}
 
@@ -9454,7 +9452,7 @@ void checkInvariant() {
 2. Lệch lớn hoặc nguyên nhân không rõ: dừng toàn bộ ghi sổ cho ngày đó, leo thang cấp quản lý/KPI, điều tra sub-ledger vs GL, tìm root cause trước khi phục hồi.
 3. Mở băng ngày chỉ khi net = 0 và có người duyệt.
 4. Ghi log toàn bộ quy trình vào audit trail (ai, khi nào, trước/sau, lý do).
-### Bảng trade-off: cách kiểm tra bất invariant
+### Bảng trade-off: cách kiểm tra bất biến
 | Cách tiếp cận | Ưu điểm | Nhược điểm |
 | Kiểm tra batch sau EOD | Đơn giản, chuẩn, không ảnh hưởng giao dịch trong ngày | Phát hiện sai muộn (sau đêm), sai số đã tích luỹ một ngày |
 | Kiểm tra streaming (mỗi bút toán ghi) | Phát hiện sai ngay, vài giây | Phức tạp, cần state/counter, có thể false positive do giao dịch chưa xong |
@@ -9465,9 +9463,9 @@ void checkInvariant() {
 - Không có alert khi lệch: phát hiện chỉ khi khách khiếu nại hoặc kiểm toán đến.
 - Chuyển sang ngày mới trước khi net = 0: số liệu ngày mới xây trên cơ sở sai, khôi phục rất khó.
 ### Ví dụ đời thực
-Một ngân hàng có 2 triệu tài khoản, xử lý 500.000 giao dịch/ngày. Một tối, job kiểm tra bất invariant sau EOD phát hiện ngày T lệch 120 triệu (tổng Nợ khác tổng Có). Đội dev không chuyển ngày mới, dừng ghi sổ. Điều tra theo từng tài khoản phát hiện một job tính lãi bỏ sót 3 bút toán (tổng 120 triệu) do lỗi mạng ghi một phần. Cách xử lý: ghi 3 bút toán điều chỉnh append-only vào ledger ngày T (không sửa dòng cũ), có maker-checker duyệt, net về 0, rồi mới chốt ngày và mở ngày T+1. Bổ sung: alert ngay khi net ≠ 0, job kiểm tra bản ghi nửa đường (viết lại job tính lãi idempotent theo banking-028). Kết quả: ngày sau không còn lệch, chỉ số "số ngày lệch trong tháng" từ 2 xuống 0, thời gian khắc phục từ hàng giờ xuống dưới 30 phút.
+Một ngân hàng có 2 triệu tài khoản, xử lý 500.000 giao dịch/ngày. Một tối, job kiểm tra bất biến sau EOD phát hiện ngày T lệch 120 triệu (tổng Nợ khác tổng Có). Đội dev không chuyển ngày mới, dừng ghi sổ. Điều tra theo từng tài khoản phát hiện một job tính lãi bỏ sót 3 bút toán (tổng 120 triệu) do lỗi mạng ghi một phần. Cách xử lý: ghi 3 bút toán điều chỉnh append-only vào ledger ngày T (không sửa dòng cũ), có maker-checker duyệt, net về 0, rồi mới chốt ngày và mở ngày T+1. Bổ sung: alert ngay khi net ≠ 0, job kiểm tra bản ghi nửa đường (viết lại job tính lãi idempotent theo banking-028). Kết quả: ngày sau không còn lệch, chỉ số "số ngày lệch trong tháng" từ 2 xuống 0, thời gian khắc phục từ hàng giờ xuống dưới 30 phút.
 ### Trả lời mẫu khi phỏng vấn
-Trong sổ cái kế toán kép, mỗi giao dịch tạo cặp Nợ/Có cân bằng, và tôi thiết kế job kiểm tra bất invariant tổng Nợ bằng tổng Có theo từng ngày nghiệp vụ sau mỗi EOD. Truy vấn group by business_date having net khác 0; nếu có dòng trả về, ngày đó lệch, tôi không chuyển sang ngày mới. Lệch nhỏ có nguyên nhân rõ (làm tròn, bút toán thiếu) tôi phục hồi bằng bút toán điều chỉnh append-only — không sửa dòng cũ — có maker-checker; lệch lớn hoặc nguyên nhân không rõ tôi dừng ghi sổ và leo thang cấp quản lý để tìm root cause trước khi phục hồi. Tôi cũng theo dõi chỉ số: số ngày lệch, mức lệch trung bình, thời gian khắc phục mục tiêu dưới 30 phút. Thực tế: một đêm job phát hiện lệch 120 triệu do job tính lãi ghi một phần; tôi ghi 3 bút toán điều chỉnh append-only, chốt khi net = 0, và chỉ số số ngày lệch trong tháng từ 2 xuống 0.
+Trong sổ cái kế toán kép, mỗi giao dịch tạo cặp Nợ/Có cân bằng, và tôi thiết kế job kiểm tra bất biến tổng Nợ bằng tổng Có theo từng ngày nghiệp vụ sau mỗi EOD. Truy vấn group by business_date having net khác 0; nếu có dòng trả về, ngày đó lệch, tôi không chuyển sang ngày mới. Lệch nhỏ có nguyên nhân rõ (làm tròn, bút toán thiếu) tôi phục hồi bằng bút toán điều chỉnh append-only — không sửa dòng cũ — có maker-checker; lệch lớn hoặc nguyên nhân không rõ tôi dừng ghi sổ và leo thang cấp quản lý để tìm root cause trước khi phục hồi. Tôi cũng theo dõi chỉ số: số ngày lệch, mức lệch trung bình, thời gian khắc phục mục tiêu dưới 30 phút. Thực tế: một đêm job phát hiện lệch 120 triệu do job tính lãi ghi một phần; tôi ghi 3 bút toán điều chỉnh append-only, chốt khi net = 0, và chỉ số số ngày lệch trong tháng từ 2 xuống 0.
 > Senior tip: Câu chốt là "không chuyển ngày mới nếu net ≠ 0". Sổ cái kép không cho phép "tạm sai rồi sửa sau" — sai số hôm nay sẽ làm sai sổ ngày mai và rất khó khôi phục. Hãy luôn kiểm tra invariant theo từng ngày (không chỉ theo tháng/quý), có alert tự động, và phục hồi bằng bút toán mới append-only có người duyệt, không bao giờ sửa dòng cũ.
   `,
   follow: [

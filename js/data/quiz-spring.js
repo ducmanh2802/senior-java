@@ -5801,9 +5801,9 @@ public boolean isOwner(Authentication auth, Long orderId) { ... }
 Phát biểu nào đúng về cách Spring Security xử lý biểu thức này?`,
   options: [
     'Biểu thức {{@orderSecurity.isOwner(...)}} không được phép vì chỉ hỗ trợ SpEL truy cập bean không có tham số',
-    'Spring Security gọi method bean với hai đối số: {{authentication}} (principal hiện tại) và {{#id}} (tham số method cancel); bean phải là singleton',
+    'Spring Security gọi method bean với hai đối số: {{authentication}} (đối tượng Authentication hiện tại) và {{#id}} (tham số method cancel)',
     '@PreAuthorize chỉ chạy khi method được gọi từ bean khác (qua proxy); gọi this.cancel() trong cùng class thì biểu thức bị bỏ qua',
-    'Cả B và C đều đúng'
+    'Cả hai phát biểu: truyền authentication và #id vào bean, và bỏ qua kiểm tra khi gọi this.cancel(), đều đúng'
   ],
   answer: 3,
   explain: `**Đáp án đúng: cả hai phát biểu đều đúng — Spring truyền authentication và tham số method vào bean, và @PreAuthorize bị bỏ qua khi self-invocation.**
@@ -5812,7 +5812,7 @@ Phát biểu nào đúng về cách Spring Security xử lý biểu thức này?
 1. **Truyền tham số vào bean**: Trong SpEL của {{@PreAuthorize}}, {{@beanName.method(arg)}} cho phép gọi method của bất kỳ bean nào trong context. Spring Security tự động truyền:
    - {{authentication}}: object {{Authentication}} hiện tại (có sẵn trong SecurityContext)
    - {{#id}}: giá trị của tham số method có tên {{id}} (hoặc {{#a0}} cho tham số đầu tiên)
-   Bean {{orderSecurity}} phải là singleton (mặc định) để proxy method security tìm thấy nó.
+   Bean {{orderSecurity}} được tra theo tên qua BeanFactory nên scope nào cũng dùng được (mặc định singleton).
  
 2. **Self-invocation bỏ qua proxy**: {{@PreAuthorize}} (và {{@PostAuthorize}}, {{@Secured}}) hoạt động nhờ **proxy AOP** (do {{@EnableMethodSecurity}} tạo). Chỉ lời gọi từ **bên ngoài qua proxy** mới kích hoạt kiểm tra. Gọi {{this.cancel()}} trong cùng class là self-invocation, bỏ qua proxy, nên biểu thức **không được đánh giá** — method chạy như bình thường không có authorize.
  
@@ -10479,17 +10479,17 @@ REQUIRES_NEW yêu cầu transaction mới vật lý; nếu có transaction hiệ
     '@Transactional(rollbackFor = Exception.class)',
     '@Transactional(noRollbackFor = RuntimeException.class)',
     'Bắt exception và throw new RuntimeException',
-    'Cả A và C đều đúng'
+    'Cả rollbackFor = Exception.class lẫn bọc thành RuntimeException đều đúng'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: cả A và C đều đúng.**
+  explain: `**Đáp án đúng: cả rollbackFor = Exception.class lẫn bọc checked exception thành RuntimeException đều đúng.**
 
 ### Vì sao đúng
 rollbackFor = Exception.class làm rollback cả checked. Hoặc bọc checked thành unchecked. Cả hai đều đạt mục đích.
 
 ### Vì sao các phương án còn lại sai
 - **noRollbackFor**: ngược lại.
-- Chỉ A hoặc C: thiếu.
+- **Chỉ một trong hai cách**: thiếu, vì cách còn lại cũng đúng.
 
 > Senior tip: thống nhất quy ước team.`
 },
@@ -12202,10 +12202,11 @@ Chống replay cần **ba lớp** cùng lúc:
  
 ~~~java
 // Receiver
-String[] parts = signatureHeader.split("="); // "sha256=abc123"
-String timestamp = parts[0], sig = parts[1];
-if (Instant.now().minusSeconds(300).isAfter(Instant.parse(timestamp))) reject();
-String expected = hmacSha256(secret, timestamp + "." + rawBody);
+String timestamp = request.getHeader("X-Timestamp");                 // epoch giây, nằm trong phần được ký
+String sig = request.getHeader("X-Signature").replace("sha256=", ""); // "sha256=abc123" -> "abc123"
+long age = Math.abs(Instant.now().getEpochSecond() - Long.parseLong(timestamp));
+if (age > 300) reject();                                              // lệch quá 5 phút
+byte[] expected = hmacSha256(secret, timestamp + "." + rawBody);
 if (!MessageDigest.isEqual(expected, HexFormat.of().parseHex(sig))) reject();
 if (redis.setIfAbsent("webhook:" + eventId, "1", Duration.ofMinutes(10)) == false) reject(); // đã xử lý
 ~~~
@@ -12432,7 +12433,7 @@ class GlobalHandler {
 {
   id: 'qz-api-090',
   topic: 'api', level: 'lead',
-  q: 'Endpoint công khai {{GET /api/v1/products}} trả danh sách sản phẩm, cache 5 phút. Team muốn: browser cache được, CDN cache được, nhưng **khi user bấm F5 (force reload) thì phải tải lại từ origin**. Header nào đạt yêu cầu?',
+  q: `Endpoint công khai {{GET /api/v1/products}} trả danh sách sản phẩm, cache 5 phút. Team muốn: browser cache được, CDN cache được, nhưng **khi bản cache đã quá 5 phút (stale) thì cache tuyệt đối không được trả bản cũ, kể cả lúc origin tạm thời không liên lạc được, mà phải hỏi lại origin**. Header nào đạt yêu cầu?`,
   options: [
     'Cache-Control: public, max-age=300',
     'Cache-Control: public, max-age=300, must-revalidate',
@@ -12441,25 +12442,27 @@ class GlobalHandler {
   ],
   answer: 1,
   explain: `**Đáp án đúng: Cache-Control: public, max-age=300, must-revalidate.**
- 
+
 ### Vì sao đúng
 - {{public}}: cho phép CDN và browser cache.
 - {{max-age=300}}: fresh 5 phút, trong khoảng này cache trả trực tiếp **không hỏi origin**.
-- {{must-revalidate}}: **khi stale (hết 5 phút)**, cache **bắt buộc** hỏi origin (revalidate) trước khi trả. Quan trọng hơn: khi user bấm **force reload** (Ctrl+F5, Shift+F5), browser gửi {{Cache-Control: no-cache}} trong request, buộc cache revalidate ngay cả khi còn fresh. {{must-revalidate}} đảm bảo cache tuân thủ yêu cầu này và không trả stale response cho force reload.
- 
+- {{must-revalidate}}: **khi đã stale (hết 5 phút)**, cache **không được** dùng lại response cho tới khi revalidate thành công với origin (RFC 9111, mục 5.2.2.2). Nếu không liên lạc được origin, cache phải trả lỗi (thường là 504 Gateway Timeout) chứ không được trả bản cũ.
+
 ### Vì sao các phương án còn lại sai
-- **Chỉ max-age**: khi force reload, browser gửi {{Cache-Control: no-cache}} (hoặc {{Pragma: no-cache}}). RFC 9111 cho phép cache **bỏ qua** no-cache của request nếu response có {{must-revalidate}} **không** có. Không có must-revalidate, CDN/proxy có thể vẫn trả cached response cho force reload.
-- **no-cache**: có nghĩa là "luôn revalidate trước khi dùng", **bỏ qua max-age**. Mỗi request đều hỏi origin → mất lợi ích cache 5 phút.
-- **stale-while-revalidate**: cho phép trả stale response **ngay lập tức** trong 60s sau khi hết hạn, đồng thời nền revalidate. Force reload vẫn có thể nhận stale response trong cửa sổ này.
- 
-### Chi tiết force reload
-| Hành động user | Header request browser gửi | Cache behavior (có must-revalidate) |
+- **Chỉ max-age**: RFC 9111 (mục 4.2.4) cho phép cache trả bản stale trong một số trường hợp, ví dụ khi mất kết nối tới origin hoặc CDN cấu hình "serve stale on error". Không có {{must-revalidate}} thì không có cam kết "không bao giờ trả bản cũ".
+- **no-cache**: nghĩa là "luôn revalidate trước khi dùng", kể cả khi còn fresh. Mỗi request đều hỏi origin → mất lợi ích cache 5 phút.
+- **stale-while-revalidate**: ngược yêu cầu: cho phép trả stale **ngay lập tức** trong 60s sau khi hết hạn, đồng thời revalidate ở nền.
+
+### Lưu ý: must-revalidate không liên quan tới F5
+{{must-revalidate}} **không** ảnh hưởng tới response còn fresh. F5 hay Ctrl+F5 tải lại là do header **request** trình duyệt gửi đi:
+
+| Hành động user | Header request browser gửi | Kết quả |
 |---|---|---|
-| Click link / Enter URL | (không header cache đặc biệt) | Trả cached nếu fresh |
-| F5 / Refresh | {{Cache-Control: max-age=0}} | Revalidate (hỏi origin) |
-| Ctrl+F5 / Shift+F5 | {{Cache-Control: no-cache}} | Revalidate (bắt buộc với must-revalidate) |
- 
-> Senior tip: {{must-revalidate}} là "cam kết tuân thủ no-cache của client". Không có nó, cache có quyền trả stale cho force reload. Với API public, luôn thêm must-revalidate nếu muốn F5/Ctrl+F5 luôn thấy dữ liệu mới.`,
+| Click link / Enter URL | (không header cache đặc biệt) | Trả cached nếu còn fresh |
+| F5 / Refresh | {{Cache-Control: max-age=0}} | Gửi conditional request để revalidate |
+| Ctrl+F5 / Shift+F5 | {{Cache-Control: no-cache}} | Browser bỏ qua cache của chính nó; CDN có tôn trọng hay không tuỳ cấu hình CDN |
+
+> Senior tip: đừng dùng {{must-revalidate}} như "nút ép F5 tải mới". Muốn người dùng thấy dữ liệu mới ngay sau khi sửa, hãy giảm {{max-age}}, dùng {{s-maxage}} riêng cho CDN kèm purge theo tag/URL khi dữ liệu đổi, hoặc version hoá URL.`,
 },
 {
   id: 'qz-api-091',

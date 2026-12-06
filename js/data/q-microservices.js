@@ -1741,7 +1741,7 @@ Hãy tưởng tượng Kafka như một kho hàng có nhiều lô hàng (partiti
 - **Eager (cũ)**: consumer join/leave ⇒ **nhả HẾT partition** → chia lại → dừng xử lý vài giây. Deploy rolling = lag dồn.
 - **Cooperative Sticky** ({{partition.assignment.strategy=CooperativeStickyAssignor}}): chỉ **revoke** partition thực sự cần chuyển, các partition còn lại **giữ nguyên** ⇒ downtime gần 0. Yêu cầu Kafka 2.4+, client 2.4+.
 - **Static membership**: set {{group.instance.id}} duy nhất cho mỗi pod. Consumer restart trong {{session.timeout.ms}} (mặc định 45s) thì **không coi là leave** ⇒ không rebalance. Hợp với StatefulSet (tên pod ổn định); thường tăng {{session.timeout.ms}} cho đủ thời gian restart.
-- **{{max.poll.interval.ms}}** (mặc định 5 phút): nếu xử lý một batch lâu hơn ngưỡng này ⇒ consumer bị coi là **treo** ⇒ coordinator đã ra khỏi group ⇒ rebalance oan. Tăng lên (VD 15–30 phút) cho batch nặng, **song song, set {{max.poll.records}}** nhỏ hơn để poll thường xuyên hơn.
+- **{{max.poll.interval.ms}}** (mặc định 5 phút): nếu xử lý một batch lâu hơn ngưỡng này ⇒ consumer bị coi là **treo** ⇒ consumer bị loại khỏi group ⇒ rebalance oan. Tăng lên (VD 15–30 phút) cho batch nặng, **song song, set {{max.poll.records}}** nhỏ hơn để poll thường xuyên hơn.
 
 Hình dưới so sánh ba cơ chế rebalance:
 
@@ -1778,7 +1778,7 @@ spring:
 ### Trả lời mẫu khi phỏng vấn
 "Với Kafka, số partition tôi đặt bằng max(số consumer tối đa dự kiến, throughput mục tiêu chia throughput một consumer). Quan trọng hơn là key phải phân bố đều — tôi dùng ID nghiệp vụ như orderId hay shipmentId chứ không dùng region hay status. Về rebalance, tôi dùng CooperativeStickyAssignor để chỉ chuyển partition cần thiết, và static membership với group.instance.id gắn liền pod (StatefulSet) để restart không gây rebalance. Cấu hình quan trọng: max.poll.interval.ms đủ lớn cho batch nặng (5–30 phút), max.poll.records nhỏ để poll thường xuyên, và luôn monitor rebalance rate — healthy là 0 rebalance giữa các deploy. Trade-off là partition nhiều hơn tăng metadata và leader election, nên tôi chỉ tăng khi thực sự cần."
 
-> Senior tip: monitor **rebalance rate** (metric {{rebalance-total}} / phút). Healthy = 0 rebalance giữa các deploy. Có rebalance = hoặc deploy sai, hoặc max.poll.interval.ms phải thấp, hoặc consumer xử lý kẹt.`,
+> Senior tip: monitor **rebalance rate** (metric {{rebalance-total}} / phút). Healthy = 0 rebalance giữa các deploy. Có rebalance = hoặc deploy sai, hoặc max.poll.interval.ms đặt quá thấp, hoặc consumer xử lý kẹt.`,
   follow: [
     'Tăng partition cho topic đang chạy: key mapping thay đổi như thế nào, bạn xử lý ordering ra sao?',
     'Cooperative sticky hoạt động thế nào khi consumer join/leave đồng thời?',
@@ -1896,7 +1896,7 @@ Hình dưới so sánh hai chế độ retry:
   topic: 'microservices',
   level: 'senior',
   q: 'Team đang dùng JSON cho event Kafka, gặp lỗi khi thêm field mới mà consumer cũ không đọc được. Giải thích Schema Registry (Avro/Protobuf), backward vs forward compatibility, và quy tắc evolve schema an toàn.',
-a: `**Tóm tắt:** JSON không có contract ⇒ producer thêm field, consumer cũ crash (missing field) hoặc producer xoá field, consumer cũ đọc null sai ngữ nghĩa. **Schema Registry** lưu schema theo version, kiểm tra compatibility trước khi register. **Backward compatibility** (mặc định): consumer dùng schema mới đọc được data cũ - **consumer deploy trước**; **Forward compatibility**: consumer dùng schema cũ đọc được data ghi bằng schema mới - **producer deploy trước**.
+a: `**Tóm tắt:** JSON không có contract ⇒ producer thêm field, consumer cũ crash (unknown field, khi deserializer strict như Jackson bật FAIL_ON_UNKNOWN_PROPERTIES) hoặc producer xoá field, consumer cũ đọc null sai ngữ nghĩa. **Schema Registry** lưu schema theo version, kiểm tra compatibility trước khi register. **Backward compatibility** (mặc định): consumer dùng schema mới đọc được data cũ - **consumer deploy trước**; **Forward compatibility**: consumer dùng schema cũ đọc được data ghi bằng schema mới - **producer deploy trước**.
 
 ### Hiểu nhanh
 Hãy tưởng tượng JSON như một lá thư tay không có mẫu: ai viết gì thì viết, người nhận cũ không hiểu được khi thêm/xoá từ. **Schema Registry** giống như một văn phòng đăng ký mẫu thư có số version: người gửi phải dùng mẫu đã đăng ký, người nhận dùng cùng một mẫu để hiểu nhau. **Backward compatibility** là người nhận (consumer) cập nhật mẫu mới trước, vẫn hiểu được thư cũ; **Forward compatibility** là người gửi (producer) dùng mẫu mới trước, người nhận cũ vẫn hiểu được thư mới. Quy tắc vàng: chỉ thêm từ (field) có thể bỏ qua (default), không bao giờ xoá hoặc đổi loại từ.
@@ -2639,7 +2639,8 @@ public OrderDashboardDto dashboard(@PathVariable String id) {
     var customer  = CompletableFuture.supplyAsync(() -> customerClient.get(order.customerId()), pool);
     var payment   = CompletableFuture.supplyAsync(() -> paymentClient.byOrder(id), pool);
     var inventory = CompletableFuture.supplyAsync(() -> inventoryClient.reserved(id), pool)
-        .completeOnTimeout(Inventory.unknown(), 300, TimeUnit.MILLISECONDS);  // lỗi/chậm → partial
+        .completeOnTimeout(Inventory.unknown(), 300, TimeUnit.MILLISECONDS)   // chậm → partial
+        .exceptionally(ex -> Inventory.unknown());                            // lỗi → partial
     return new OrderDashboardDto(order, customer.join(), payment.join(), inventory.join());
 }
 ~~~
@@ -5708,7 +5709,8 @@ class OrderController {
 
   @PostMapping("/orders")
   public ResponseEntity<Void> create(@RequestBody OrderReq req) {
-    // WebMVC + KafkaTemplate được instrument: traceparent tự gắn vào record header
+    // WebMVC tự instrument; KafkaTemplate chỉ gắn traceparent vào record header khi bật
+    // spring.kafka.template.observation-enabled=true (listener: spring.kafka.listener.observation-enabled=true)
     kafka.send("order.created", req.orderId(), new OrderCreated(req.orderId()));
     return ResponseEntity.accepted().build();
   }
@@ -5718,14 +5720,14 @@ class OrderController {
 ### Pitfall thực tế trên production
 - **Mất context khi bất đồng bộ**: {{@Async}}, thread pool tự tạo, hoặc gửi Kafka bằng client không instrument làm span mới không có cha, trace bị đứt. Phải dùng cơ chế propagate context (wrap executor, bật observation trên template).
 - **Cardinality cao trong thuộc tính span**: gắn {{userId}}, {{orderId}} đầy đủ vào tag/attribute chỉ số hoặc index không kiểm soát làm backend phình; lưu id ở attribute trace (có kiểm soát) thay vì metric label.
-- **Sampling quá thấp**: giữ 1% nhưng sự cố hiếm không nằm trong mẫu, không có trace để điều tra. Kết hợp luôn-giữ lỗi/latency cao (tail-based hoặc rule).
+- **Sampling quá thấp**: giữ 1% nhưng sự cố hiếm không nằm trong mẫu, không có trace để điều tra. Kết hợp luôn-giữ lỗi/latency cao (tail-based ở Collector).
 - **Log/metric/trace không nối được**: log không in {{traceId}} nên không nhảy từ dashboard metric sang trace/log; cần MDC (Mapped Diagnostic Context) chứa traceId, spanId.
 
 ### Ví dụ đời thực
-Hệ thống đặt vé có 6 hop (gateway → order → inventory → payment → notification → DB/Kafka), lưu lượng 2.500 req/s. Trước đây chỉ có log rời: khi khách báo "đặt vé mất 8 giây", đội mất ~40 phút grep log từng service. Sau khi bật OpenTelemetry, truyền {{traceparent}} qua HTTP và Kafka header, sampling 10% head-based + giữ 100% request lỗi hoặc > 2 giây (tail), và in traceId vào MDC log. Một tối p99 tăng lên 3,2 giây: truy vấn trace chậm cho thấy span {{payment.authorize}} chiếm 2,7 giây do pool kết nối tới cổng thanh toán cạn (chờ acquire 2,5 giây). Nhóm tăng pool từ 10 lên 30 và đặt timeout acquire 200 ms; p99 giảm còn 620 ms. Thời gian tìm nguyên nhân giảm từ 40 phút xuống dưới 5 phút vì trace chỉ thẳng vào hop nghẽn.
+Hệ thống đặt vé có 6 hop (gateway → order → inventory → payment → notification → DB/Kafka), lưu lượng 2.500 req/s. Trước đây chỉ có log rời: khi khách báo "đặt vé mất 8 giây", đội mất ~40 phút grep log từng service. Sau khi bật OpenTelemetry, truyền {{traceparent}} qua HTTP và Kafka header, tail sampling ở OTel Collector (giữ 10% trace bình thường + 100% trace lỗi hoặc > 2 giây), và in traceId vào MDC log. Một tối p99 tăng lên 3,2 giây: truy vấn trace chậm cho thấy span {{payment.authorize}} chiếm 2,7 giây do pool kết nối tới cổng thanh toán cạn (chờ acquire 2,5 giây). Nhóm tăng pool từ 10 lên 30 và đặt timeout acquire 200 ms; p99 giảm còn 620 ms. Thời gian tìm nguyên nhân giảm từ 40 phút xuống dưới 5 phút vì trace chỉ thẳng vào hop nghẽn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Distributed tracing cho em cái nhìn end-to-end của một request đi qua nhiều service. Mỗi request mang một traceId và trace context theo chuẩn W3C traceparent; mỗi bước tạo một span có parentSpanId nên backend ghép thành cây thời gian. Em truyền context qua HTTP header và cả Kafka record header, vì luồng async nếu không truyền sẽ đứt trace. Trong Spring Boot 3 em dùng Micrometer Tracing với OpenTelemetry để instrument tự động WebMVC, WebClient, Kafka. Về sampling, em không giữ 100% ở lưu lượng lớn mà dùng head-based kết hợp rule luôn giữ lỗi và request chậm, để vừa tiết kiệm chi phí vừa không mất trace quan trọng. Khi điều tra, em lọc trace chậm, nhìn span nào chiếm thời gian rồi khoan xuống DB hay downstream. Em cũng gắn traceId vào log MDC để nối metric, log và trace với nhau."
+"Distributed tracing cho em cái nhìn end-to-end của một request đi qua nhiều service. Mỗi request mang một traceId và trace context theo chuẩn W3C traceparent; mỗi bước tạo một span có parentSpanId nên backend ghép thành cây thời gian. Em truyền context qua HTTP header và cả Kafka record header, vì luồng async nếu không truyền sẽ đứt trace. Trong Spring Boot 3 em dùng Micrometer Tracing với OpenTelemetry để instrument tự động WebMVC, WebClient; riêng Kafka phải bật observation cho template và listener. Về sampling, em không giữ 100% ở lưu lượng lớn mà dùng tail sampling ở Collector: luôn giữ trace lỗi và request chậm, trace bình thường chỉ giữ một phần nhỏ; head-based thuần không làm được vì nó quyết định trước khi biết request có lỗi. Khi điều tra, em lọc trace chậm, nhìn span nào chiếm thời gian rồi khoan xuống DB hay downstream. Em cũng gắn traceId vào log MDC để nối metric, log và trace với nhau."
 
 > Senior tip: Truyền trace context qua **mọi** biên bất đồng bộ (Kafka header, job queue, thread pool) và in {{traceId}} vào log; thiếu một mắt xích là trace bị "gãy" đúng lúc cần điều tra nhất. Đo chi phí sampling bằng dữ liệu thật trước khi hạ tỷ lệ.`,
   follow: [
@@ -5858,7 +5860,7 @@ V4Pact getOrder(PactDslWithProvider builder) {
         o.stringType("id", "123");      // khớp kiểu, không bắt cứng giá trị vô nghĩa
         o.numberType("total", 150000);  // tránh over-specify
       }).build())
-    .toPact();
+    .toPact(V4Pact.class);              // toPact() không tham số trả RequestResponsePact
 }
 ~~~
 
@@ -6800,9 +6802,10 @@ pProps.put("key.serializer", StringSerializer.class);
 pProps.put("value.serializer", StringSerializer.class);
 
 try (var consumer = new KafkaConsumer<String, String>(cProps);
-     var producer = new KafkaProducer<>(pProps)) {
-    var parts = consumer.partitionsFor("payment.captured.DLT");
-    parts.forEach(p -> consumer.assign(List.of(new TopicPartition(p.topic(), p.partition()))));
+     var producer = new KafkaProducer<String, String>(pProps)) {
+    var parts = consumer.partitionsFor("payment.captured.DLT").stream()
+        .map(p -> new TopicPartition(p.topic(), p.partition())).toList();
+    consumer.assign(parts);                         // assign một lần: gọi assign lặp lại sẽ ghi đè, chỉ còn partition cuối
     consumer.seekToBeginning(consumer.assignment());
     int sent = 0;
     while (true) {
@@ -7198,9 +7201,9 @@ void duplicateEventsProduceOneLedgerEntry() throws Exception {
 AtomicBoolean crash = new AtomicBoolean(true);
 
 @KafkaListener(topics = "payment.captured", groupId = "ledger-it")
-@Transactional
+// KHÔNG đặt @Transactional ở đây: throw trong cùng transaction sẽ rollback insert, test không còn mô phỏng crash sau khi DB đã commit
 public void on(String payload) {
-    ledgerRepo.insert(parse(payload));                    // side effect đã xảy ra
+    ledgerRepo.insert(parse(payload));                    // side effect đã commit (insert dedup theo eventId)
     if (crash.get()) throw new IllegalStateException("boom: chưa commit offset");
 }
 // test: crash=true, gửi 1 message, assert DB có 1 dòng và offset CHƯA commit
@@ -10929,7 +10932,7 @@ Với 15 service Java, tôi đánh giá Istio là nằm ở mức đáng cân nh
   topic: 'microservices',
   level: 'lead',
   q: 'Hệ thống Spring Boot 3 có nhiều service gọi nhau qua HTTP và Kafka. Bạn thiết lập distributed tracing dùng OpenTelemetry và Micrometer Tracing thế nào, truyền trace context qua HTTP và Kafka để trace không bị đứt, và dùng trace để tìm nguyên nhân khi một request chậm?',
-  a: `**Tóm tắt:** Distributed tracing gắn một mã định danh xuyên suốt cho một request đi qua nhiều service để tái dựng toàn bộ đường đi và thời gian từng bước. Mỗi bước là một span, các span cùng một trace được liên kết bằng trace context (traceId, spanId, parentSpanId) truyền qua header HTTP traceparent hoặc metadata Kafka. Trong Spring Boot 3, dùng Micrometer Tracing kết hợp OpenTelemetry bridge để instrument tự động WebMVC, WebClient, KafkaTemplate; trace context phải được truyền qua mọi biên bất đồng bộ (Kafka record header) nếu không trace bị đứt. Khi p99 tăng, truy vấn trace chậm cho thấy chính xác hop nào chậm thay vì đoán.
+  a: `**Tóm tắt:** Distributed tracing gắn một mã định danh xuyên suốt cho một request đi qua nhiều service để tái dựng toàn bộ đường đi và thời gian từng bước. Mỗi bước là một span, các span cùng một trace được liên kết bằng trace context (traceId, spanId, parentSpanId) truyền qua header HTTP traceparent hoặc metadata Kafka. Trong Spring Boot 3, dùng Micrometer Tracing kết hợp OpenTelemetry bridge để instrument tự động WebMVC, WebClient (KafkaTemplate và listener phải bật observation-enabled); trace context phải được truyền qua mọi biên bất đồng bộ (Kafka record header) nếu không trace bị đứt. Khi p99 tăng, truy vấn trace chậm cho thấy chính xác hop nào chậm thay vì đoán.
 
 ### Cơ chế từng bước
 
@@ -10937,7 +10940,7 @@ Với 15 service Java, tôi đánh giá Istio là nằm ở mức đáng cân nh
 2. **Lan truyền qua HTTP**: client HTTP (RestTemplate/WebClient với OTel instrumentation) tự chèn traceparent vào header; service nhận đọc header và tạo child span với parentSpanId tương ứng.
 3. **Lan truyền qua Kafka (bất đồng bộ)**: producer ghi trace context vào record header khi publish; consumer đọc header và tạo span tiếp tục. Nếu không truyền, luồng async bị đứt thành các trace rời, không tìm được nguyên nhân end-to-end.
 4. **Thu thập và hiển thị**: OTel SDK xuất span (OTLP) về collector rồi lưu ở backend (Jaeger, Tempo, Zipkin). Người vận hành tìm theo traceId hoặc truy vấn "trace có span payment > 500 ms".
-5. **Sampling để kiểm soát chi phí**: không lưu 100% trace ở lưu lượng lớn. Dùng head-based (quyết định ngay ở đầu, ví dụ 5%) kết hợp rule luôn giữ lỗi và latency cao (tail-based). Vì sao: tail-based giữ được trace "đáng tiền" nhưng cần bộ đệm và phức tạp hơn.
+5. **Sampling để kiểm soát chi phí**: không lưu 100% trace ở lưu lượng lớn. Head-based (quyết định ngay ở đầu, ví dụ 5%) rẻ nhưng quyết định trước khi biết request có lỗi; muốn luôn giữ lỗi và latency cao phải dùng tail-based ở Collector (SDK gửi đủ span, Collector quyết định khi trace kết thúc). Vì sao: tail-based giữ được trace "đáng tiền" nhưng cần bộ đệm và phức tạp hơn.
 
 ### Code: Spring Boot 3 + Micrometer Tracing + OTel
 
@@ -10955,7 +10958,8 @@ class OrderController {
 
   @PostMapping("/orders")
   public ResponseEntity<Void> create(@RequestBody OrderReq req) {
-    // WebMVC + KafkaTemplate được instrument: traceparent tự gắn vào record header
+    // WebMVC tự instrument; KafkaTemplate chỉ gắn traceparent vào record header khi bật
+    // spring.kafka.template.observation-enabled=true (listener: spring.kafka.listener.observation-enabled=true)
     kafka.send("order.created", req.orderId(), new OrderCreated(req.orderId()));
     return ResponseEntity.accepted().build();
   }
@@ -10984,11 +10988,11 @@ Payment Worker -> Payment Worker: child span xử lý
 
 ### Ví dụ đời thực
 
-Hệ thống đặt vé có 6 hop (gateway -> order -> inventory -> payment -> notification -> DB/Kafka), lưu lượng 2.500 req/s. Trước đây chỉ có log rời: khi khách báo "đặt vé mất 8 giây", đội mất khoang 40 phút grep log từng service. Sau khi bật OpenTelemetry, truyền traceparent qua HTTP và Kafka header, sampling 10% head-based + giữ 100% request lỗi hoặc > 2 giây (tail), và in traceId vào MDC log. Một tối p99 tăng lên 3,2 giây: truy vấn trace chậm cho thấy span payment.authorize chiếm 2,7 giây do pool kết nối tới cổng thanh toán cạn (chờ acquire 2,5 giây). Nhóm tăng pool từ 10 lên 30 và đặt timeout acquire 200 ms; p99 giảm còn 620 ms. Thời gian tìm nguyên nhân giảm từ 40 phút xuống dưới 5 phút vì trace chỉ thẳng vào hop nghẽn.
+Hệ thống đặt vé có 6 hop (gateway -> order -> inventory -> payment -> notification -> DB/Kafka), lưu lượng 2.500 req/s. Trước đây chỉ có log rời: khi khách báo "đặt vé mất 8 giây", đội mất khoang 40 phút grep log từng service. Sau khi bật OpenTelemetry, truyền traceparent qua HTTP và Kafka header, tail sampling ở OTel Collector (giữ 10% trace bình thường + 100% trace lỗi hoặc > 2 giây), và in traceId vào MDC log. Một tối p99 tăng lên 3,2 giây: truy vấn trace chậm cho thấy span payment.authorize chiếm 2,7 giây do pool kết nối tới cổng thanh toán cạn (chờ acquire 2,5 giây). Nhóm tăng pool từ 10 lên 30 và đặt timeout acquire 200 ms; p99 giảm còn 620 ms. Thời gian tìm nguyên nhân giảm từ 40 phút xuống dưới 5 phút vì trace chỉ thẳng vào hop nghẽn.
 
 ### Trả lời mẫu khi phỏng vấn
 
-Distributed tracing cho tôi cái nhìn end-to-end của một request đi qua nhiều service. Mỗi request mang một traceId và trace context theo chuẩn W3C traceparent; mỗi bước tạo một span có parentSpanId nên backend ghép thành cây thời gian. Tôi truyền context qua HTTP header và cả Kafka record header, vì luồng async nếu không truyền sẽ đứt trace. Trong Spring Boot 3 tôi dùng Micrometer Tracing với OpenTelemetry để instrument tự động WebMVC, WebClient, Kafka. Về sampling, tôi không giữ 100% ở lưu lượng lớn mà dùng head-based kết hợp rule luôn giữ lỗi và request chậm, để vừa tiết kiệm chi phí vừa không mất trace quan trọng. Khi điều tra, tôi lọc trace chậm, nhìn span nào chiếm thời gian rồi khoan xuống DB hay downstream. Tôi cũng gắn traceId vào log MDC để nối metric, log và trace với nhau. Lưu ý quan trọng: truyền trace context qua mọi biên bất đồng bộ (Kafka header, job queue, thread pool) và in traceId vào log; thiếu một mắt xích là trace bị "gãy" đúng lúc cần điều tra nhất.
+Distributed tracing cho tôi cái nhìn end-to-end của một request đi qua nhiều service. Mỗi request mang một traceId và trace context theo chuẩn W3C traceparent; mỗi bước tạo một span có parentSpanId nên backend ghép thành cây thời gian. Tôi truyền context qua HTTP header và cả Kafka record header, vì luồng async nếu không truyền sẽ đứt trace. Trong Spring Boot 3 tôi dùng Micrometer Tracing với OpenTelemetry để instrument tự động WebMVC, WebClient; riêng Kafka phải bật observation cho template và listener. Về sampling, tôi không giữ 100% ở lưu lượng lớn mà dùng tail sampling ở Collector: luôn giữ trace lỗi và request chậm, trace bình thường chỉ giữ một phần nhỏ; head-based thuần không làm được vì nó quyết định trước khi biết request có lỗi. Khi điều tra, tôi lọc trace chậm, nhìn span nào chiếm thời gian rồi khoan xuống DB hay downstream. Tôi cũng gắn traceId vào log MDC để nối metric, log và trace với nhau. Lưu ý quan trọng: truyền trace context qua mọi biên bất đồng bộ (Kafka header, job queue, thread pool) và in traceId vào log; thiếu một mắt xích là trace bị "gãy" đúng lúc cần điều tra nhất.
 
   > Senior tip: Truyền trace context qua mọi biên bất đồng bộ (Kafka header, job queue, thread pool) và in traceId vào log; thiếu một mắt xích là trace bị "gãy" đúng lúc cần điều tra nhất. Đo chi phí sampling bằng dữ liệu thật trước khi hạ tỷ lệ.`,
   follow: [

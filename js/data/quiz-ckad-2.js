@@ -571,7 +571,7 @@ spec:
 ~~~
 
 ### Vì sao các phương án khác sai
-- {{podSelector rỗng + policyTypes Ingress + from rỗng}} sai vì {{from}} rỗng không hợp lệ; muốn chặn all phải THIẾU hẳn from, không phải để from rỗng.
+- {{podSelector rỗng + policyTypes Ingress + from rỗng}} sai vì một rule ingress có {{from}} rỗng (hoặc thiếu) nghĩa là **khớp mọi nguồn**, tức là CHO PHÉP toàn bộ ingress, ngược với mục tiêu. Muốn chặn all thì không khai báo rule ingress nào (hoặc {{ingress: []}}).
 - {{policyTypes: [Egress]}} chặn chiều ĐI RA, không chặn traffic đi VÀO pod.
 - {{namespaceSelector rỗng}} chỉ là bộ chọn namespace, không phải một policy hoàn chỉnh để deny all.
 

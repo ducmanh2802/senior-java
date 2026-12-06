@@ -606,7 +606,7 @@ Index composite: {{(account_id, created_at, id)}}. Cửa sổ {{ROWS UNBOUNDED P
 - Cần phân biệt "số dư khả dụng" (available balance) và "số dư sổ sách" (ledger balance). Số dư khả dụng trừ đi giao dịch chờ duyệt (pending) ⇒ cần cột {{status}}.
 
 ### Trả lời miệng 1 phút
-"Running balance là tổng cộng dồn các giao dịch tính tới dòng hiện tại. Tôi đổi dấu trước, IN là cộng, OUT là trừ, rồi dùng SUM OVER partition theo account_id, order theo created_at và id, với frame ROWS UNBOUNDED PRECEDING. Số dư cuối kỳ là giá trị cộng dồn đó, số dư đầu kỳ bằng cuối kỳ trừ đi delta, tương đương LAG của dòng trước, dòng đầu tiên ra 0. Tôi ghi rõ ROWS vì mặc định là RANGE, nên hai giao dịch cùng timestamp sẽ hiện cùng số dư. Với index (account_id, created_at, id), DB đọc theo thứ tự và cộng dồn kiểu streaming, không cần self-join. Kinh nghiệm của tôi là sao kê theo kỳ phải cộng số dư đầu kỳ, nếu không mọi tháng đều bắt đầu từ 0."
+"Running balance là tổng cộng dồn các giao dịch tính tới dòng hiện tại. Tôi đổi dấu trước, IN là cộng, OUT là trừ, rồi dùng SUM OVER partition theo account_id, order theo created_at và id, với frame ROWS UNBOUNDED PRECEDING. Số dư cuối kỳ là giá trị cộng dồn đó, số dư đầu kỳ bằng cuối kỳ trừ đi delta, tương đương LAG của dòng trước, dòng đầu tiên ra 0. Tôi ghi rõ ROWS vì mặc định là RANGE: nếu thiếu tie-break id, hai giao dịch cùng timestamp sẽ hiện cùng số dư. Với index (account_id, created_at, id), DB đọc theo thứ tự và cộng dồn kiểu streaming, không cần self-join. Kinh nghiệm của tôi là sao kê theo kỳ phải cộng số dư đầu kỳ, nếu không mọi tháng đều bắt đầu từ 0."
 
 ### Ví dụ đời thực
 Triệu chứng: module sao kê tài khoản (PostgreSQL 14, bảng {{transaction}} 26 triệu dòng) bị khách hàng khiếu nại: 18 tài khoản có 2 giao dịch phát sinh cùng giây (do job nhận tiền hàng loạt) hiển thị **cùng số dư cuối kỳ**, và khi xuất sao kê tháng 4 thì số dư đầu tháng luôn là 0 dù tài khoản đã có dư từ tháng 3. Bộ phận kế toán phát hiện chênh lệch tổng 96.400.000 VND trên mẫu kiểm tra 500 tài khoản.
@@ -615,7 +615,7 @@ Nguyên nhân gốc: dựa vào frame mặc định (RANGE), thiếu tie-break {
 Cách xử lý: thêm {{, t.id}} vào ORDER BY và ghi rõ {{ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}}; tính opening balance kỳ bằng tổng delta trước đầu kỳ (hoặc snapshot cuối kỳ trước) rồi cộng dồn; tạo index {{(account_id, created_at, id)}}. Kết quả: 18 tài khoản có số dư cuối kỳ khác nhau đúng thứ tự id, số dư đầu tháng 4 khớp snapshot tháng 3, truy vấn sao kê 1 tài khoản/1 tháng chạy khoảng 12 ms; mẫu kiểm tra 500 tài khoản không còn chênh lệch.
 
 ### Trả lời mẫu khi phỏng vấn
-"Running balance là tổng cộng dồn các giao dịch tính tới dòng hiện tại. Tôi đổi dấu trước, IN là cộng, OUT là trừ, rồi dùng SUM OVER partition theo account_id, order theo created_at và id, với frame ROWS UNBOUNDED PRECEDING. Số dư cuối kỳ là giá trị cộng dồn đó, số dư đầu kỳ bằng cuối kỳ trừ đi delta, tương đương LAG của dòng trước, dòng đầu tiên ra 0. Tôi ghi rõ ROWS vì mặc định là RANGE, nên hai giao dịch cùng timestamp sẽ hiện cùng số dư. Với index (account_id, created_at, id), DB đọc theo thứ tự và cộng dồn kiểu streaming, không cần self-join. Kinh nghiệm của tôi là sao kê theo kỳ phải cộng số dư đầu kỳ, nếu không mọi tháng đều bắt đầu từ 0."
+"Running balance là tổng cộng dồn các giao dịch tính tới dòng hiện tại. Tôi đổi dấu trước, IN là cộng, OUT là trừ, rồi dùng SUM OVER partition theo account_id, order theo created_at và id, với frame ROWS UNBOUNDED PRECEDING. Số dư cuối kỳ là giá trị cộng dồn đó, số dư đầu kỳ bằng cuối kỳ trừ đi delta, tương đương LAG của dòng trước, dòng đầu tiên ra 0. Tôi ghi rõ ROWS vì mặc định là RANGE: nếu thiếu tie-break id, hai giao dịch cùng timestamp sẽ hiện cùng số dư. Với index (account_id, created_at, id), DB đọc theo thứ tự và cộng dồn kiểu streaming, không cần self-join. Kinh nghiệm của tôi là sao kê theo kỳ phải cộng số dư đầu kỳ, nếu không mọi tháng đều bắt đầu từ 0."
 > Senior tip: khi phỏng vấn, hãy vẽ minh họa: "Giao dịch 1: nạp 100 → running 100; GD 2: rút 30 → running 70; GD 3: nạp 50 → running 120". Sau đó nói: "Tôi dùng SUM OVER ROWS UNBOUNDED PRECEDING vì nó streaming, không cần self-join, index (account_id, created_at, id) cho plan tối ưu". Interviewer senior sẽ gật gù vì bạn nói được streaming aggregate và tie-break.
 `,
   follow: [
@@ -1144,7 +1144,7 @@ ON DUPLICATE KEY UPDATE
 Triệu chứng: hệ thống ví điện tử (PostgreSQL 14, bảng {{account_balance}} 3,2 triệu dòng) dùng JPA {{save()}} cho luồng đồng bộ số dư từ core banking (mỗi bản tin mang số dư mới nhất kèm thời điểm). Dưới tải cao (Black Friday, ~8.000 bản tin/giây), log ghi 20–60 lỗi {{DataIntegrityViolationException: duplicate key value violates unique constraint "uk_acc_ccy"}} mỗi ngày, và 12 tài khoản bị mất {{updated_at}} (giữ giá trị cũ) khiến đối soát sai số dư thực tế.
 Điều tra: đọc code thấy pattern {{Optional<Bal> ex = repo.findByAccAndCcy(id, ccy); if (ex.isPresent()) ex.get().setBal(newBal); else repo.save(new Bal(...));}} – check-then-act race condition. Hai luồng cùng thấy "chưa có", cả hai INSERT, luồng sau lỗi unique violation; catch exception thì retry nhưng luồng đầu đã ghi xong, luồng sau update ghi đè {{updated_at}} bằng giá trị cũ. {{EXPLAIN ANALYZE}} của native upsert={{INSERT ... ON CONFLICT ... WHERE updated_at < EXCLUDED.updated_at}} chạy 18ms nhanh hơn JPA save 32ms (p95).
 Nguyên nhân gốc: dùng JPA {{save()}} thay vì native upsert atomic, thiếu điều kiện {{WHERE updated_at < EXCLUDED.updated_at}} để bảo vệ timestamp.
-Cách xử lý: viết native query {{INSERT INTO account_balance ... ON CONFLICT (account_id, currency) DO UPDATE SET balance = EXCLUDED.balance, updated_at = EXCLUDED.updated_at WHERE account_balance.updated_at < EXCLUDED.updated_at}} qua {{JdbcTemplate}}, bỏ {{repo.save()}}. Kết quả: 0 lỗi duplicate key/14 ngày, p95 giảm 18ms, đối soát khớp tuyệt đối.
+Cách xử lý: viết native query {{INSERT INTO account_balance ... ON CONFLICT (account_id, currency) DO UPDATE SET balance = EXCLUDED.balance, updated_at = EXCLUDED.updated_at WHERE account_balance.updated_at < EXCLUDED.updated_at}} qua {{JdbcTemplate}}, bỏ {{repo.save()}}. Kết quả: 0 lỗi duplicate key/14 ngày, p95 giảm từ 32ms xuống 18ms, đối soát khớp tuyệt đối.
 
 ### Trả lời mẫu khi phỏng vấn
 "Upsert là chèn nếu chưa có, cập nhật nếu đã có, và tôi luôn để DB làm việc đó trong một lệnh. Trên PostgreSQL tôi dùng INSERT ON CONFLICT với conflict target là unique index (account_id, currency), lấy giá trị mới qua EXCLUDED; ở READ COMMITTED nó đảm bảo kết quả là insert hoặc update, kể cả khi chạy song song. Oracle dùng MERGE, nhưng hai session cùng MERGE một khóa mới vẫn có thể dính ORA-00001, nên tôi bắt lỗi và retry; MySQL dùng ON DUPLICATE KEY UPDATE. Còn nếu tự SELECT rồi mới INSERT hoặc UPDATE thì có race condition: hai request cùng thấy chưa có, cùng insert, request sau lỗi duplicate key. Ở Java tôi viết native query hoặc JdbcTemplate, không dùng JPA save, và tôi từng sửa đúng lỗi này trong luồng nạp tiền."
@@ -1366,7 +1366,7 @@ Cách xử lý: chuyển {{staging_txn}} sang partition theo ngày ({{PARTITION 
 
 ### Trả lời mẫu khi phỏng vấn
 "DELETE là DML: xoá từng dòng theo WHERE, ghi log từng dòng, chạy trigger, kiểm tra FK và rollback được, nhưng chậm theo số dòng. TRUNCATE xoá toàn bộ bảng bằng cách cấp lại vùng lưu trữ, gần như tức thì, không chạy trigger, khoá cả bảng; PostgreSQL rollback được trong transaction, còn MySQL và Oracle thì không vì DDL tự commit. DROP xoá luôn cấu trúc bảng, index và quyền. View chỉ là câu query được lưu, luôn mới nhưng mỗi lần đọc phải tính lại; materialized view lưu kết quả ra đĩa nên đọc rất nhanh, đánh index được, nhưng dữ liệu cũ tới lần REFRESH kế tiếp. Tôi dùng MV cho báo cáo tổng hợp refresh theo lịch với CONCURRENTLY, và không bao giờ dùng nó cho số dư cần real-time."
-> Senior tip: interviewer hỏi "TRUNCATE có rollback không?" – câu trả lời chuẩn: "PostgreSQL có rollback trong transaction (MVCC), Oracle/MySQL không (DDL implicit commit)". Với MV: "Tôi dùng MV cho báo cáo tổng hợp ngày (refresh 1 lần/đêm), không dùng cho số dư real-time". Nêu được trade-off mới là senior.
+> Senior tip: interviewer hỏi "TRUNCATE có rollback không?" – câu trả lời chuẩn: "PostgreSQL có rollback trong transaction (DDL có transaction – transactional DDL; dù vậy TRUNCATE không MVCC-safe), Oracle/MySQL không (DDL implicit commit)". Với MV: "Tôi dùng MV cho báo cáo tổng hợp ngày (refresh 1 lần/đêm), không dùng cho số dư real-time". Nêu được trade-off mới là senior.
 `,
   follow: [
     'TRUNCATE có reset identity/sequence không trên PostgreSQL, MySQL và Oracle?',
@@ -3190,7 +3190,7 @@ Bảng {{orders}} 40 triệu dòng; truy vấn {{WHERE city = 'Hà Nội' AND di
   topic: 'sql',
   level: 'senior',
   q: 'Ba thuật toán join: nested loop, hash join, merge join. Planner chọn cái nào khi nào, work_mem ảnh hưởng thế nào, và hash spill ra đĩa trông ra sao?',
-  a: `**Tóm tắt:** **Nested loop** tốt khi một bên nhỏ và có index trên bên kia. **Hash join** tốt cho equi-join lớn, cần work_mem đủ để build hash table trong RAM; nếu thiếu thì spill ra đĩa (batches). **Merge join** cần cả hai bên đã sort (hoặc index order) và tốt cho range join. Planner dựa vào cardinality và cost model.
+  a: `**Tóm tắt:** **Nested loop** tốt khi một bên nhỏ và có index trên bên kia. **Hash join** tốt cho equi-join lớn, cần work_mem đủ để build hash table trong RAM; nếu thiếu thì spill ra đĩa (batches). **Merge join** cần cả hai bên đã sort (hoặc index order), hợp với equi-join trên dữ liệu lớn đã có thứ tự sẵn (PostgreSQL không dùng merge join hay hash join cho range join – join theo khoảng là nested loop). Planner dựa vào cardinality và cost model.
 
 ### Nested loop join
 - Vòng lặp: với mỗi dòng outer, tìm dòng inner khớp (index lookup hoặc seq scan).
@@ -3202,7 +3202,7 @@ Bảng {{orders}} 40 triệu dòng; truy vấn {{WHERE city = 'Hà Nội' AND di
 - Build phase: đọc bên nhỏ hơn, build hash table trong work_mem.
 - Probe phase: đọc bên lớn, probe hash table.
 - Chọn khi: equi-join ({{a.id = b.id}}), cả hai lớn, không có index.
-- work_mem: nếu hash table > work_mem → chia thành nhiều **batch** (partition), spill ra đĩa (temp files). Số batch = 2^k. EXPLAIN hiện "Batches: 4" hoặc "Disk Usage".
+- work_mem: nếu hash table > work_mem → chia thành nhiều **batch** (partition), spill ra đĩa (temp files). Số batch = 2^k. EXPLAIN ANALYZE hiện "Batches: 4" ở node Hash, kèm "temp read/written" khi bật BUFFERS.
 - Tuning: tăng work_mem cho session ({{SET work_mem = '256MB'}}) nếu RAM đủ; nhưng work_mem là per-operation, không phải per-connection.
 
 ### Merge join
@@ -3221,7 +3221,7 @@ Bảng {{orders}} 40 triệu dòng; truy vấn {{WHERE city = 'Hà Nội' AND di
 | Streaming | có | không (build xong mới probe) | có |
 
 ### Hash spill ra đĩa trông ra sao
-EXPLAIN ANALYZE: {{Hash Join ... (actual time=... rows=...) (Batches: 8  Memory Usage: 4096kB  Disk Usage: 123456kB)}}. Khi thấy Disk Usage → tăng work_mem hoặc giảm dữ liệu (filter sớm).
+EXPLAIN (ANALYZE, BUFFERS): node {{Hash}} (con của {{Hash Join}}) in {{Buckets: 65536  Batches: 8 (originally 1)  Memory Usage: 4096kB}}, và dòng Buffers có {{temp read=... written=...}}. Khi Batches > 1 → tăng work_mem hoặc giảm dữ liệu (filter sớm). (Dòng {{Disk Usage}} chỉ có ở HashAggregate; Sort tràn đĩa in {{Sort Method: external merge  Disk: ...kB}}.)
 
 ### Trên production
 - Triệu chứng: query join lớn chậm, temp files đầy disk.
@@ -3234,7 +3234,7 @@ Báo cáo đối soát join {{transactions}} (8 triệu dòng/ngày) với {{set
 ### Trả lời mẫu khi phỏng vấn
 "Nested loop duyệt từng dòng bên ngoài và tìm dòng khớp bên trong, rất nhanh khi bên ngoài ít dòng và bên trong có index, nhưng thảm hoạ nếu bên ngoài thực tế lớn hơn ước lượng. Hash join dựng bảng băm từ bên nhỏ hơn rồi quét bên lớn, tốt cho join bằng trên dữ liệu lớn không có thứ tự sẵn; nếu bảng băm không vừa work_mem thì bị chia lô và ghi tạm ra đĩa, trong EXPLAIN ANALYZE thấy Batches lớn hơn 1 và temp read, written. Merge join cần hai bên đã sắp theo khoá join, hợp khi có index sắp sẵn hoặc dữ liệu rất lớn. Planner chọn theo ước lượng số dòng và chi phí, nên khi join chọn sai tôi kiểm tra ước lượng trước. Với work_mem, tôi tăng theo phiên cho báo cáo nặng bằng SET LOCAL thay vì toàn cục, vì nó được cấp cho từng node của từng kết nối."
 
-> Senior tip: Hash join spill ra đĩa là "kẻ giết hiệu năng thầm lặng". Một dòng {{Disk Usage: 2GB}} trong EXPLAIN thường là nguyên nhân query chậm 10x. Luôn đọc hết EXPLAIN, không chỉ thời gian.`,
+> Senior tip: Hash join spill ra đĩa là "kẻ giết hiệu năng thầm lặng". Một dòng {{Batches: 64 (originally 1)}} kèm {{temp written}} hàng GB trong EXPLAIN (ANALYZE, BUFFERS) thường là nguyên nhân query chậm 10x. Luôn đọc hết EXPLAIN, không chỉ thời gian.`,
   follow: [
     'work_mem là per-operation hay per-connection, và đặt bao nhiêu là an toàn?',
     'Khi nào planner chọn nested loop dù cả hai bảng lớn?',
@@ -3440,7 +3440,7 @@ Truy vấn chính của màn hình đơn hàng: {{WHERE merchant_id = ? AND stat
   topic: 'sql',
   level: 'senior',
   q: 'Hàm trên cột, implicit cast, OR làm mất index; LIKE với wildcard đầu chuỗi và pg_trgm. Vì sao query tưởng có index mà vẫn seq scan?',
-  a: `**Tóm tắt:** Index trên cột {{email}} không dùng được khi query {{WHERE lower(email)=...}} (hàm trên cột) hay {{WHERE email::text = ...}} (cast). {{OR}} giữa các cột khác nhau có thể làm planner bỏ index. {{LIKE '%abc'}} (wildcard đầu) không dùng B-tree → cần **pg_trgm** + GIN index. Fix: expression index, rewrite OR thành UNION, trgm index.
+  a: `**Tóm tắt:** Index trên cột {{email}} không dùng được khi query {{WHERE lower(email)=...}} (hàm trên cột); cast trên cột ({{WHERE created_at::date = ...}}) hay ép kiểu ngầm ({{WHERE phone = 12345}} với {{phone}} varchar trên MySQL/Oracle) cũng làm mất index tương tự. {{OR}} giữa các cột khác nhau có thể làm planner bỏ index. {{LIKE '%abc'}} (wildcard đầu) không dùng B-tree → cần **pg_trgm** + GIN index. Fix: expression index, rewrite OR thành UNION, trgm index.
 
 ### Hàm trên cột phá index
 Index trên {{email}} lưu giá trị gốc. Query {{WHERE lower(email) = 'a@b.com'}} → planner không thể dùng index vì index không lưu lower(email). Phải tính lower() cho mọi dòng → seq scan.
@@ -3457,7 +3457,7 @@ Cách đúng ở mọi DB: so sánh cùng kiểu ({{WHERE phone = '12345'}}), v�
 Fix: rewrite thành {{UNION}} của hai query có index riêng, hoặc dùng {{(status='PAID') OR (created_at > ...)}} với bitmap OR (planner tự chọn nếu có index cả hai).
 
 ### LIKE với wildcard đầu chuỗi
-{{WHERE name LIKE '%abc'}}: B-tree sort theo prefix, không thể seek suffix → seq scan. {{LIKE 'abc%'}} → dùng index (prefix).
+{{WHERE name LIKE '%abc'}}: B-tree sort theo prefix, không thể seek suffix → seq scan. {{LIKE 'abc%'}} → dùng index (prefix; trên PostgreSQL chỉ khi collation là C hoặc index tạo với {{text_pattern_ops}}/{{varchar_pattern_ops}}).
 Fix pg_trgm:
 1. {{CREATE EXTENSION pg_trgm;}}
 2. {{CREATE INDEX ON products USING gin (name gin_trgm_ops);}}
@@ -4164,7 +4164,7 @@ Bảng {{message}} 400 triệu dòng, màn hình danh sách hội thoại: {{SEL
   topic: 'sql',
   level: 'senior',
   q: 'So sánh READ COMMITTED, REPEATABLE READ và SERIALIZABLE trên PostgreSQL: mỗi mức chặn được anomaly nào (lost update, write skew, serialization anomaly)? Đưa ví dụ hai session và cách retry lỗi 40001.',
-  a: `**Tóm tắt:** PostgreSQL có ba mức thực dụng: **READ COMMITTED** (mặc định — mỗi câu lệnh thấy snapshot mới nhất), **REPEATABLE READ** (snapshot cố định ở câu lệnh đầu tiên của transaction) và **SERIALIZABLE** (RR + phát hiện xung đột read/write bằng SSI, ném lỗi {{40001}}). PostgreSQL **không có dirty read**: {{READ UNCOMMITTED}} bị đối xử như {{READ COMMITTED}}. Không mức nào tự "sửa" lost update do ứng dụng đọc rồi ghi giá trị tuyệt đối — phải dùng update tương đối, {{SELECT FOR UPDATE}} hoặc cột version.
+  a: `**Tóm tắt:** PostgreSQL có ba mức thực dụng: **READ COMMITTED** (mặc định — mỗi câu lệnh thấy snapshot mới nhất), **REPEATABLE READ** (snapshot cố định ở câu lệnh đầu tiên của transaction) và **SERIALIZABLE** (RR + phát hiện xung đột read/write bằng SSI, ném lỗi {{40001}}). PostgreSQL **không có dirty read**: {{READ UNCOMMITTED}} bị đối xử như {{READ COMMITTED}}. Lost update do ứng dụng đọc rồi ghi giá trị tuyệt đối vẫn xảy ra ở READ COMMITTED; REPEATABLE READ và SERIALIZABLE chặn nó bằng cách abort {{40001}} (phải retry), còn write skew chỉ SERIALIZABLE chặn. Không mức nào tự "sửa" giúp bạn — luồng tiền vẫn nên dùng update tương đối, {{SELECT FOR UPDATE}} hoặc cột version.
 
 ### Snapshot hoạt động thế nào
 - **READ COMMITTED**: mỗi câu lệnh nhận một snapshot mới. Câu lệnh thứ hai trong cùng transaction thấy dữ liệu đã commit sau câu lệnh thứ nhất.
@@ -4258,7 +4258,7 @@ public class TransferFacade {
   @Resource private TransferService transferService;  // proxy, không phải this
 
   @Retryable(
-    retryFor = { CannotAcquireLockException.class, DeadlockLoserDataAccessException.class },
+    retryFor = { PessimisticLockingFailureException.class }, // lớp cha của CannotSerializeTransactionException (40001), DeadlockLoserDataAccessException (40P01), CannotAcquireLockException
     noRetryFor = { DataIntegrityViolationException.class },
     maxAttempts = 4,
     backoff = @Backoff(delay = 50, multiplier = 2, maxDelay = 400))
@@ -4285,7 +4285,7 @@ Ba lỗi hay gặp với retry:
 Hệ thống thanh toán 20.000 giao dịch/giờ trên PostgreSQL 15. Ba tuần đầu chạy READ COMMITTED: 12 ca lệch số dư/tuần do read-modify-write với giá trị tuyệt đối. Nhóm chuyển luồng chuyển tiền sang SERIALIZABLE + {{FOR UPDATE}} theo thứ tự id tăng dần, đồng thời thêm retry 4 lần với backoff 50/100/200 ms. Kết quả sau 2 tuần: 0 ca lệch; tỷ lệ retry do {{40001}} là 0,4% giao dịch (tập trung giờ cao điểm); p95 tăng 2 ms. {{pg_stat_database.deadlocks}} giảm từ 40/ngày xuống dưới 5/ngày.
 
 ### Trả lời mẫu khi phỏng vấn
-"PostgreSQL mặc định READ COMMITTED: mỗi câu lệnh thấy snapshot mới nhất, nên hai câu lệnh trong cùng transaction có thể thấy dữ liệu khác nhau. REPEATABLE READ giữ một snapshot từ câu lệnh đầu tiên, nên đọc lại ổn định và không có phantom; SERIALIZABLE thêm SSI để phát hiện write skew và serialization anomaly, đổi lại phải retry lỗi 40001. Với luồng tiền tôi không dựa vào isolation mà kết hợp: update tương đối hoặc SELECT FOR UPDATE để chống lost update, và luôn chuẩn hoá thứ tự lock để tránh deadlock. Tôi bọc retry ở lớp ngoài transaction, giới hạn số lần, backoff, và không retry lỗi toàn vẹn dữ liệu. Tôi theo dõi tỷ lệ 40001 và deadlock để biết isolation có quá chặt hay thứ tự lock còn sai."
+"PostgreSQL mặc định READ COMMITTED: mỗi câu lệnh thấy snapshot mới nhất, nên hai câu lệnh trong cùng transaction có thể thấy dữ liệu khác nhau. REPEATABLE READ giữ một snapshot từ câu lệnh đầu tiên, nên đọc lại ổn định và không có phantom, và chặn lost update bằng lỗi 40001 khi update dòng đã bị sửa sau snapshot, nhưng vẫn để lọt write skew; SERIALIZABLE thêm SSI để phát hiện write skew và serialization anomaly, đổi lại phải retry lỗi 40001. Với luồng tiền tôi không dựa vào isolation mà kết hợp: update tương đối hoặc SELECT FOR UPDATE để chống lost update, và luôn chuẩn hoá thứ tự lock để tránh deadlock. Tôi bọc retry ở lớp ngoài transaction, giới hạn số lần, backoff, và không retry lỗi toàn vẹn dữ liệu. Tôi theo dõi tỷ lệ 40001 và deadlock để biết isolation có quá chặt hay thứ tự lock còn sai."
 
 > Senior tip: isolation level cao không tự động làm code đúng. SERIALIZABLE chỉ phát hiện xung đột và ném lỗi; nếu không có retry đúng chỗ, bạn chỉ đổi "sai số dư" thành "giao dịch thất bại". Hãy đo tỷ lệ 40001 trước khi tăng mức.
 

@@ -2795,7 +2795,7 @@ stash lưu working tree + index vào stack, working tree sạch. Dùng {{git sta
   id: 'qz-devops-129',
   topic: 'devops', level: 'mid',
   q: `Để kiểm tra port 8080 đang được process nào listen, lệnh nào phù hợp?`,
-  options: ['top', 'ss -lntp | grep :8080', 'lsof -i :8080', 'Cả B và C'],
+  options: ['top', 'ss -lntp | grep :8080', 'lsof -i :8080', 'Cả ss -lntp và lsof -i đều dùng được'],
   answer: 3,
   explain: `**Đáp án đúng: ss và lsof.**
 

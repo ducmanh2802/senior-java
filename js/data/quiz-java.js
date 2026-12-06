@@ -8150,7 +8150,7 @@ try {
 },
 {
   id: 'qz-concurrency-066', topic: 'concurrency', level: 'mid',
-  q: `Hai thread cùng tăng biến đếm dùng chung {{int counter}} 10.000 lần mỗi thread. Ban đầu {{counter = 0}}. Sau khi cả hai xong, kết quả thường **không** đạt 20.000. Nguyên nhân và cách khắc phục nào đúng?`,
+  q: `Hai thread cùng tăng biến đếm dùng chung {{int counter}} 10.000 lần mỗi thread. Ban đầu {{counter = 0}}. Sau khi cả hai xong, kết quả thường **không** đạt 20.000. Phát biểu nào nêu đúng nguyên nhân và cách khắc phục **phù hợp nhất** cho bộ đếm này?`,
   options: [
     `Khai báo {{volatile int counter}} rồi {{counter++}} — volatile đảm bảo mọi thread thấy giá trị mới nhất nên ++ là nguyên tử`,
     `Dùng {{synchronized}} bao quanh cả đọc và ghi {{counter}} — đảm bảo nguyên tử và visibility, nhưng khóa nặng`,
@@ -9062,12 +9062,12 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: mỗi OOM có fix khác nhau; heap dump + MAT tìm dominator; Metaspace leak dùng -XX:+TraceClassLoading/Unloading.`
 },
 {
-  id: 'qz-jvm-063', topic: 'jvm', level: 'mid', q: 'Trong container (Docker/K8s), flag nào giúp JVM tự tính heap theo container memory limit?', options: ['-XX:MaxRAMPercentage=75.0', '-Xmx512m cố định', '-XX:+UseContainerSupport (default JDK 10+)', 'cả A và C'], answer: 3, explain: `**Tóm tắt:** JDK 10+ UseContainerSupport mặc định; MaxRAMPercentage đặt % RAM container cho heap (thường 75%). Kết hợp cả hai: JVM đọc container limit và dùng 75% cho heap, phần còn lại cho off-heap/metaspaces/thread stack.
+  id: 'qz-jvm-063', topic: 'jvm', level: 'mid', q: 'Trong container (Docker/K8s), flag nào giúp JVM tự tính heap theo container memory limit?', options: ['-XX:MaxRAMPercentage=75.0', '-Xmx512m cố định', '-XX:+UseContainerSupport (default JDK 10+)', 'Kết hợp MaxRAMPercentage với UseContainerSupport'], answer: 3, explain: `**Tóm tắt:** JDK 10+ UseContainerSupport mặc định; MaxRAMPercentage đặt % RAM container cho heap (thường 75%). Kết hợp cả hai: JVM đọc container limit và dùng 75% cho heap, phần còn lại cho off-heap/metaspaces/thread stack.
 
 ### Vì sao các phương án còn lại sai
 - Chỉ -Xmx cố định không thích ứng limit.
 - Chỉ MaxRAMPercentage nếu không container support không tự động đọc cgroup (nhưng JDK hiện đại có).
-- Cả A và C đúng.
+- Chỉ UseContainerSupport: JVM đọc được limit nhưng mặc định chỉ dành 25% cho heap ({{MaxRAMPercentage=25}}), thường quá ít cho app.
 
 > Senior tip: set MaxRAMPercentage=75 và để JVM tự tính; tránh -Xmx cứng trong K8s để autoscale memory.`
 },
@@ -9889,19 +9889,19 @@ public static <T> void addAll(List<? super T> dest, List<? extends T> src) {
   id: 'qz-core-071', topic: 'core', level: 'senior', multi: true,
   q: `Về {{final}} và {{static}} trong Java 17, phát biểu nào đúng? (Chọn 2)`,
   options: [
-    `Biến {{final}} tham chiếu object immutable ({{String}}, {{Integer}}) thì object thực sự không thể thay đổi; nhưng {{final List<String>>}} vẫn có thể {{add}} phần tử`,
+    `Biến {{final}} tham chiếu object immutable ({{String}}, {{Integer}}) thì object thực sự không thể thay đổi; nhưng {{final List<String>}} vẫn có thể {{add}} phần tử`,
     `Method {{static}} có thể truy cập biến instance {{non-static}} nếu biến đó {{public}}`,
     `Biến {{static final}} primitive hoặc String được khởi tạo tại khai báo → trở thành **compile-time constant**, trình biên dịch inline giá trị vào bytecode caller`,
     `Class {{final}} không thể extends class khác, và cũng không thể implements interface`
   ],
   answer: [0, 2],
-  explain: `**Tóm tắt:** {{final}} trên reference chỉ cấm **gán lại tham chiếu** (reassign), không cấm mutate object bên trong. {{static final}} primitive/String khởi tạo tại khai báo → constant folding (inline vào bytecode gọi). {{static}} không truy cập được instance member (public cũng không). Class {{final}} không extends class khác.
+  explain: `**Tóm tắt:** {{final}} trên reference chỉ cấm **gán lại tham chiếu** (reassign), không cấm mutate object bên trong. {{static final}} primitive/String khởi tạo tại khai báo → constant folding (inline vào bytecode gọi). {{static}} không truy cập được instance member (public cũng không). Class {{final}} không thể **bị** kế thừa, nhưng bản thân nó vẫn extends class khác và implements interface bình thường.
 ### Vì sao đúng
-- **A**: đúng — {{final List<String> list = new ArrayList<>(); list.add("x");}} **compile và chạy được**. {{final}} bảo vệ biến {{list}} không trỏ sang list khác, nhưng list object nội bộ vẫn mutable.
-- **C**: đúng — {{static final int MAX = 100;}} hoặc {{static final String NAME = "App";}} được coi là constant expression (JLS 15.28). Compiler thay mọi {{Class.MAX}} trong code khác bằng literal {{100}} ngay lúc biên dịch. Thay đổi giá trị constant **không** cần recompile caller (caller đã inline giá trị cũ) → nguy hiểm khi đổi constant public API.
+- **final List**: đúng — {{final List<String> list = new ArrayList<>(); list.add("x");}} **compile và chạy được**. {{final}} bảo vệ biến {{list}} không trỏ sang list khác, nhưng list object nội bộ vẫn mutable.
+- **static final constant**: đúng — {{static final int MAX = 100;}} hoặc {{static final String NAME = "App";}} được coi là constant expression (JLS 15.28). Compiler thay mọi {{Class.MAX}} trong code khác bằng literal {{100}} ngay lúc biên dịch. Đổi giá trị constant mà **không** recompile caller thì caller vẫn dùng giá trị cũ đã inline → nguy hiểm khi đổi constant public API.
 ### Vì sao các phương án còn lại sai
-- **B**: {{static}} method không có {{this}}, không truy cập instance field/method **dù public**. Cần instance reference.
-- **D**: class {{final}} **không thể extends** class khác, nhưng **CÓ THỂ implements interface** (final class implements interface hoàn toàn hợp lệ). Option D viết "không thể extends, và cũng không thể implements interface" — điều này **sai**.
+- **static truy cập instance**: {{static}} method không có {{this}}, không truy cập instance field/method **dù public**. Cần instance reference.
+- **final class**: {{final}} nghĩa là class **không thể bị** kế thừa; bản thân nó vẫn {{extends}} class khác và {{implements}} interface bình thường (ví dụ {{String}} là final và implements {{CharSequence}}, {{Comparable}}). Phát biểu sai cả hai vế.
 > Senior tip: hằng {{static final}} public là API contract — đổi giá trị phải rebuild **tất cả** module dependency. Dùng {{static final}} private hoặc method getter nếu có thể thay đổi.`
 },
 {
@@ -10189,7 +10189,7 @@ System.out.println(result);
 ### Vì sao các phương án sai
 - **B**: bỏ qua downstream mapping (chỉ partitioningBy mặc định {{toList()}}).
 - **C**: key Boolean cố định: {{true}} = thỏa predicate (chẵn), {{false}} = không thỏa (lẻ).
-- **D**: partitioningBy overload 2 tham số có từ Java 12.
+- **D**: partitioningBy overload 2 tham số (predicate + downstream) đã có từ Java 8, hoàn toàn hợp lệ.
 ### Ví dụ cụ thể
 ~~~java
 // partitioningBy với downstream counting()
@@ -10212,28 +10212,28 @@ List<List<Integer>> nested = List.of(List.of(1, 2), List.of(3, 4), List.of(5));
     `nested.stream().flatMap(List::stream).collect(Collectors.toList())`,
     `nested.stream().collect(Collectors.flatMapping(List::stream, Collectors.toList()))`,
     `nested.stream().collect(Collectors.mapping(List::stream, Collectors.toList()))`,
-    `Cả A và B đều đúng và cho cùng kết quả`
+    `Cả flatMap(List::stream) lẫn Collectors.flatMapping(List::stream, toList()) đều đúng và cho cùng kết quả`
   ],
   answer: 3,
-  explain: `**Tóm tắt:** Cả {{flatMap}} (trên stream) và {{flatMapping}} (collector, Java 16) đều làm phẳng nested collection. {{flatMap}} chuyển stream của stream thành stream đơn; {{flatMapping}} làm việc tương tự nhưng ở tầng collector, cho phép compose với các collector khác (ví dụ groupingBy -> flatMapping).
+  explain: `**Tóm tắt:** Cả {{flatMap}} (trên stream) và {{flatMapping}} (collector, Java 9) đều làm phẳng nested collection. {{flatMap}} chuyển stream của stream thành stream đơn; {{flatMapping}} làm việc tương tự nhưng ở tầng collector, cho phép compose với các collector khác (ví dụ groupingBy -> flatMapping).
 ### Vì sao đúng
-- **A**: {{flatMap(List::stream)}} biến {{Stream<List<Integer>>}} thành {{Stream<Integer>}}, rồi {{toList()}}.
-- **B**: {{flatMapping(List::stream, toList())}} là collector version, hữu ích khi làm downstream của {{groupingBy}}/{{partitioningBy}}.
+- **flatMap**: {{flatMap(List::stream)}} biến {{Stream<List<Integer>>}} thành {{Stream<Integer>}}, rồi {{toList()}}.
+- **flatMapping**: {{flatMapping(List::stream, toList())}} là collector version, hữu ích khi làm downstream của {{groupingBy}}/{{partitioningBy}}.
 - Kết quả cả hai: {{[1, 2, 3, 4, 5]}}.
 ### Vì sao các phương án sai
-- **C**: {{mapping}} không làm phẳng; nó biến đổi mỗi phần tử thành **một** giá trị khác (mapping function trả về single value). {{List::stream}} trả về {{Stream<Integer>}} → kết quả sẽ là {{List<Stream<Integer>>}} (list của stream), không phải list integer.
+- **mapping**: {{mapping}} không làm phẳng; nó biến đổi mỗi phần tử thành **một** giá trị khác (mapping function trả về single value). {{List::stream}} trả về {{Stream<Integer>}} → kết quả sẽ là {{List<Stream<Integer>>}} (list của stream), không phải list integer.
 ### Ví dụ cụ thể
 ~~~java
 // Dùng flatMapping làm downstream của groupingBy
 Map<String, List<Integer>> byFirstDigit = nested.stream()
     .flatMap(List::stream)
-    .collect(Collectors.groupingBy(n -> String.valueOf(n).charAt(0),
+    .collect(Collectors.groupingBy(n -> String.valueOf(n).substring(0, 1),
         Collectors.flatMapping(n -> Stream.of(n), Collectors.toList())));
 // flatMapping ở đây dư thừa vì đã flatMap ở stream level
 ~~~
 ### Lỗi hay gặp
 - Dùng {{mapping}} thay {{flatMapping}} khi function trả về collection/stream → kết quả lồng nhau.
-- Quên import {{java.util.stream.Collectors.flatMapping}} (Java 16).
+- Quên import {{java.util.stream.Collectors.flatMapping}} (Java 9).
 > Senior tip: {{flatMapping}} cho phép compose: {{groupingBy(key, flatMapping(mapper, toList()))}} gom và làm phẳng trong một pass. Hiệu quả hơn stream().flatMap().collect(groupingBy()) khi cần cả grouping và flattening.`
 },
 {
@@ -12089,7 +12089,7 @@ class Service {
   id: 'qz-core-090',
   topic: 'core', level: 'mid',
   q: 'Generics bị xóa tại runtime (type erasure). Hệ quả nào đúng?',
-  options: ['Không thể new T()', 'List<String> và List<Integer> cùng class runtime', 'Cả hai đều đúng', 'Không có hệ quả'],
+  options: ['Không thể new T()', 'List<String> và List<Integer> cùng class runtime', 'Cả hai hệ quả: không new T() được và List<String>, List<Integer> cùng class runtime', 'Không có hệ quả'],
   answer: 2,
   explain: `**Đáp án đúng: cả hai đều đúng.**
 

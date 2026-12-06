@@ -329,9 +329,9 @@
   id: 'qz-devops-179',
   topic: 'devops', level: 'mid',
   q: '[App Networking] DNS service cùng namespace. Format?',
-  options: ['svc-name', 'svc-name.namespace.svc.cluster.local', 'Cả A và B', 'svc-name.cluster.local'],
+  options: ['svc-name', 'svc-name.namespace.svc.cluster.local', 'Cả tên ngắn svc-name lẫn FQDN svc-name.namespace.svc.cluster.local', 'svc-name.cluster.local'],
   answer: 2,
-  explain: `**Đáp án đúng: {{Cả A và B}}.** Trong cùng namespace, pod có thể giải quyết tên Service bằng tên ngắn {{svc-name}} hoặc FQDN đầy đủ {{svc-name.namespace.svc.cluster.local}}; cả hai đều được CoreDNS phân giải đúng.
+  explain: `**Đáp án đúng: cả tên ngắn lẫn FQDN.** Trong cùng namespace, pod có thể giải quyết tên Service bằng tên ngắn {{svc-name}} hoặc FQDN đầy đủ {{svc-name.namespace.svc.cluster.local}}; cả hai đều được CoreDNS phân giải đúng.
 
 ### Vì sao các phương án còn lại sai
 - Phương án {{svc-name}} sai vì dù đúng nhưng chưa đủ — FQDN cũng hoạt động.

@@ -4050,7 +4050,7 @@ Nếu ap-southeast-1 unhealthy -> chỉ còn us-east-1 healthy -> chọn us-east
 - SCP không cấp quyền.
 - Không thay IAM.
 
-> Senior tip: SCP deny by default? Actually default allow; dùng deny để chặn nguy hiểm.`
+> Senior tip: mặc định AWS Organizations gắn SCP {{FullAWSAccess}} (cho phép mọi thứ, quyền thực tế vẫn do IAM quyết định); chiến lược phổ biến là giữ nó và thêm SCP deny để chặn hành động nguy hiểm (tắt CloudTrail, rời Organization, dùng region không được phép).`
 },
 {
   id: 'qz-aws-042', topic: 'aws', level: 'mid',
@@ -4080,7 +4080,7 @@ Nếu ap-southeast-1 unhealthy -> chỉ còn us-east-1 healthy -> chọn us-east
     'Cái nào viết sau thắng'
   ],
   answer: 0,
-  explain: `**Tóm tắt:** AWS evaluation: explicit deny anywhere wins; nếu không deny thì allow cần cả IAM và resource policy (trong cùng account).
+  explain: `**Tóm tắt:** AWS evaluation: explicit deny anywhere wins; nếu không có deny thì trong **cùng account** chỉ cần IAM policy **hoặc** bucket policy cho phép; truy cập **cross-account** mới cần cả hai bên cùng allow.
 
 ### Vì sao các phương án còn lại sai
 - Không có "luôn thắng" cho allow.
@@ -6129,7 +6129,7 @@ livenessProbe:
   options: [
     '{{helm install myapp ./chart --set replicaCount=5}}',
     '{{helm install myapp ./chart -f values-prod.yaml}} với values-prod.yaml chứa replicaCount: 5',
-    'Cả hai đều đúng',
+    'Cả --set lẫn -f values-prod.yaml đều đúng',
     '{{helm install myapp ./chart --reuse-values}}'
   ],
   answer: 2,

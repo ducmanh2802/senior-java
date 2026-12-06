@@ -4580,7 +4580,7 @@ public List<Order> findOrders(List<Long> ids, String status, String sort, int pa
 
 SSRF (Server-Side Request Forgery, gian lận yêu cầu phía server): attacker cung cấp URL, ứng dụng server dùng HTTP client (RestClient, RestTemplate, HttpClient...) gọi URL đó từ bên trong mạng server. Vì yêu cầu xuất phát từ server, attacker có thể tiếp cận các tài chỉ truy cập được từ trong mạng (metadata cloud, database nội bộ, admin panel) — như nhân viên văn phòng bị lừa gọi điện vào tổng đài nội bộ của công ty thay vì số điện thoại bên ngoài.
 
-Spring Boot 6.1+ khuyên dùng **RestClient** (thay thế RestTemplate) để gọi API bên ngoài. RestClient dễ dùng và gắn liền với Spring, nhưng mặc định **không tự bảo vệ SSRF**: nó sẽ tuân theo redirect, gọi bất kỳ host nào, và không kiểm tra private IP.
+Spring Framework 6.1+ (Spring Boot 3.2+) khuyên dùng **RestClient** (thay thế RestTemplate) để gọi API bên ngoài. RestClient dễ dùng và gắn liền với Spring, nhưng mặc định **không tự bảo vệ SSRF**: nó sẽ tuân theo redirect, gọi bất kỳ host nào, và không kiểm tra private IP.
 
 ### Kịch bản tấn công
 
@@ -8057,7 +8057,7 @@ Khi được hỏi "Lỗi bảo mật quan trọng nhất bạn từng bắt đ�
 - Provider: AWS Secrets Manager, GCP Secret Manager, Azure Key Vault, HashiCorp Vault.
 
 ### Projected service account token (thay secret tĩnh cho K8s API)
-- K8s 1.21+ không còn tự tạo secret token vĩnh viễn cho SA. Dùng **projected volume**: token gắn {{audience}}, {{expirationSeconds}} (mặc định 1 giờ), kubelet tự xoay.
+- K8s 1.24+ không còn tự tạo secret token vĩnh viễn cho SA. Dùng **projected volume**: token gắn {{audience}}, {{expirationSeconds}} (mặc định 1 giờ), kubelet tự xoay.
 - App đọc token từ file, đổi khi gần hết hạn; không lưu token vào DB/image.
 
 ~~~yaml

@@ -113,7 +113,7 @@ class OrderRepositoryIT {
 - Testcontainers cũng có "container cho mọi thứ": Redis, Kafka, MongoDB, LocalStack (để test AWS SDK mà không cần tài khoản thật).
 
 ### Tăng tốc — ba kỹ thuật
-1. **Singleton pattern**: một container {{static}} dùng chung cho toàn bộ suite, khởi động một lần thay vì mỗi lớp test.
+1. **Singleton pattern**: một container {{static}} dùng chung cho toàn bộ suite, khởi động một lần thay vì mỗi lớp test. Lưu ý: field static gắn {{@Container}} chỉ sống trong một lớp test; muốn dùng chung cả suite thì gọi {{start()}} trong khối static của một lớp cha dùng chung (không gắn {{@Container}}), Ryuk dọn container khi JVM tắt.
 2. **Reuse**: {{withReuse(true)}} + đặt {{testcontainers.reuse.enable=true}} trong {{~/.testcontainers.properties}} → container sống qua nhiều lần chạy {{mvn test}} trên máy dev. Chỉ nên bật ở local; CI nên tắt vì mỗi job là môi trường sạch.
 3. **Warm image**: pull sẵn image, đặt tag cụ thể (không dùng {{latest}}) để tận dụng Docker layer cache.
 
@@ -201,7 +201,7 @@ Module đặt hàng có 420 unit test, 80% dùng Mockito với trung bình 6 moc
   topic: 'testing',
   level: 'senior',
   q: 'Hai service gọi nhau và bạn sợ một bên đổi API làm bên kia hỏng. Contract testing (Spring Cloud Contract / Pact) giải quyết thế nào? Khi nào nên dùng, và chi phí vận hành là gì?',
-  a: `**Tóm tắt:** Contract test kiểm tra **hợp đồng giữa consumer và provider** ở mức API, thay vì test tích hợp toàn bộ. Có hai hướng: **consumer-driven** (Pact — consumer viết kỳ vọng rồi publish pact lên broker) và **provider-driven** (Spring Cloud Contract — provider định nghĩa contract, framework sinh test cho consumer). Đây là câu trả lời đúng khi team bị mắc kẹt ở "deploy nhanh nhưng không dám đổi API".
+  a: `**Tóm tắt:** Contract test kiểm tra **hợp đồng giữa consumer và provider** ở mức API, thay vì test tích hợp toàn bộ. Có hai hướng: **consumer-driven** (Pact — consumer viết kỳ vọng rồi publish pact lên broker) và **provider-driven** (Spring Cloud Contract — contract nằm trong repo provider, framework sinh test xác minh cho provider và stub server cho consumer). Đây là câu trả lời đúng khi team bị mắc kẹt ở "deploy nhanh nhưng không dám đổi API".
 
 ### Hai hướng tiếp cận
 | | Pact (consumer-driven) | Spring Cloud Contract (provider-driven) |
@@ -1410,6 +1410,7 @@ Một dự án Spring Boot 3.1 (Java 17, Gradle, 1.200 test) có CI chạy 22 ph
 ### Dùng {{@WithMockUser}} đúng cách
 ~~~java
 @WebMvcTest(OrderController.class)
+@Import(SecurityConfig.class)   // slice không tự nạp class @Configuration chứa SecurityFilterChain: thiếu dòng này là test rule mặc định
 class OrderControllerSecurityTest {
     @Autowired MockMvc mvc;
     @MockitoBean OrderService service;   // Spring Boot 3.4+; bản cũ hơn dùng @MockBean
@@ -1536,10 +1537,10 @@ ALTER TABLE orders DROP COLUMN payment_time;
 - **Không kiểm tra thời gian chạy trên bảng lớn** ⇒ deploy kéo dài hàng giờ, bảng bị khóa vì ALTER TABLE phải viết lại 200 triệu dòng.
 
 ### Ví dụ đời thực
-Một hệ thống thanh toán (PostgreSQL 14, Flyway 9, 3 triệu đơn/ngày) gặp sự cố deploy: migration đổi cột {{payment_method}} từ {{varchar(20)}} sang {{varchar(50)}} để hỗ trợ tên gateway mới chạy 45 phút và khóa toàn bảng {{orders}} (200 triệu dòng), làm API đặt hàng treo toàn bộ. Triệu chứng: deploy lúc 02:00 sáng, migration bắt đầu, 02:15 API trả 503 vì connection pool cạn, rollback mất 20 phút nữa do lock chưa giải phóng. Điều tra: migration dùng {{ALTER TABLE orders ALTER COLUMN payment_method TYPE varchar(50)}} — Postgres lấy khóa **ACCESS EXCLUSIVE** trên toàn bảng {{orders}} trong suốt thời gian chạy câu lệnh, chặn mọi đọc/ghi; đổi kiểu varchar sang dài hơn không viết lại bảng trên PostgreSQL 9.2+, nhưng câu lệnh vẫn giữ khóa cho đến khi xong và migration này kéo hơn 45 phút ⇒ connection pool cạn, API 503. Nguyên nhân gốc: team test migration trên DB staging 500 nghìn dòng (chạy 20 giây) và không đo thời gian trên dữ liệu production. Cách xử lý: (1) rollback migration, chuyển sang expand–contract: thêm cột {{payment_method_new varchar(50) NULL}}, dual-write 2 tuần, backfill theo lô 10 nghìn dòng/giây lúc ít traffic, switch đọc, drop cột cũ ở migration sau; (2) bắt buộc CI chạy migration trên bản sao production đã ẩn danh (10 triệu dòng) và đo thời gian; (3) quy tắc: trên bảng > 10 triệu dòng, mọi {{ALTER TYPE}} phải được đo thời gian trên dữ liệu production-like trước khi deploy; những thay đổi phải viết lại bảng thì dùng expand–contract. Kết quả: migration sau đó chạy 3 phút không khóa ghi, deploy zero-downtime.
+Một hệ thống thanh toán (PostgreSQL 14, Flyway 9, 3 triệu đơn/ngày) gặp sự cố deploy: migration đổi cột {{amount}} từ {{integer}} sang {{bigint}} để chứa giao dịch giá trị lớn chạy 45 phút và khóa toàn bảng {{orders}} (200 triệu dòng), làm API đặt hàng treo toàn bộ. Triệu chứng: deploy lúc 02:00 sáng, migration bắt đầu, 02:15 API trả 503 vì connection pool cạn, rollback mất 20 phút nữa do lock chưa giải phóng. Điều tra: migration dùng {{ALTER TABLE orders ALTER COLUMN amount TYPE bigint}} — Postgres lấy khóa **ACCESS EXCLUSIVE** trên toàn bảng {{orders}} trong suốt thời gian chạy câu lệnh, chặn mọi đọc/ghi; integer sang bigint buộc viết lại toàn bộ bảng và rebuild index (khác với tăng độ dài varchar: từ PostgreSQL 9.2 chỉ đổi metadata, gần như tức thì), nên câu lệnh giữ khóa hơn 45 phút ⇒ connection pool cạn, API 503. Nguyên nhân gốc: team test migration trên DB staging 500 nghìn dòng (chạy 20 giây) và không đo thời gian trên dữ liệu production. Cách xử lý: (1) rollback migration, chuyển sang expand–contract: thêm cột {{amount_new bigint NULL}}, dual-write 2 tuần, backfill theo lô 10 nghìn dòng/giây lúc ít traffic, switch đọc, drop cột cũ ở migration sau; (2) bắt buộc CI chạy migration trên bản sao production đã ẩn danh (10 triệu dòng) và đo thời gian; (3) quy tắc: trên bảng > 10 triệu dòng, mọi {{ALTER TYPE}} phải được đo thời gian trên dữ liệu production-like trước khi deploy; những thay đổi phải viết lại bảng thì dùng expand–contract. Kết quả: migration sau đó chạy 3 phút không khóa ghi, deploy zero-downtime.
 
 ### Trả lời mẫu khi phỏng vấn
-"Migration phải test trên dữ liệu thật, không phải DB rỗng. Với rolling deploy dùng expand–contract: thêm cột nullable, dual-write, backfill, switch đọc, drop cột cũ ở migration sau. Ví dụ thực tế: {{ALTER TYPE varchar(20)->varchar(50)}} trên 200 triệu dòng khóa bảng 45 phút làm API treo. Team test trên staging 500 nghìn dòng (20 giây) không đo production. Tôi chuyển sang expand–contract: thêm cột mới, dual-write 2 tuần, backfill theo lô, switch, drop sau. Bắt buộc CI chạy migration trên bản sao production 10 triệu dòng đo thời gian. Kết quả: migration sau 3 phút không khóa ghi, zero-downtime. Trade-off là cần nhiều migration hơn và dual-write tốn công, nhưng đổi lấy zero-downtime thực sự."
+"Migration phải test trên dữ liệu thật, không phải DB rỗng. Với rolling deploy dùng expand–contract: thêm cột nullable, dual-write, backfill, switch đọc, drop cột cũ ở migration sau. Ví dụ thực tế: đổi cột integer sang bigint ({{ALTER COLUMN amount TYPE bigint}}, phải viết lại bảng) trên 200 triệu dòng khóa bảng 45 phút làm API treo. Team test trên staging 500 nghìn dòng (20 giây) không đo production. Tôi chuyển sang expand–contract: thêm cột mới, dual-write 2 tuần, backfill theo lô, switch, drop sau. Bắt buộc CI chạy migration trên bản sao production 10 triệu dòng đo thời gian. Kết quả: migration sau 3 phút không khóa ghi, zero-downtime. Trade-off là cần nhiều migration hơn và dual-write tốn công, nhưng đổi lấy zero-downtime thực sự."
 
 > Senior tip: hãy giữ **bản sao dữ liệu production đã ẩn danh** trong môi trường kiểm thử và chạy migration trên đó trước mỗi lần release. Nó bắt được những lỗi do dữ liệu bẩn tích tụ nhiều năm (trùng, null, sai định dạng) mà test trên DB rỗng không bao giờ tìm ra. Kết hợp với quy tắc **expand trước, contract sau**, bạn loại bỏ gần như toàn bộ rủi ro downtime do schema change.`,
   follow: [
@@ -6937,7 +6938,7 @@ class HttpPaymentClientIT {
 - **Verify quá chi tiết** ({{verify(client, times(1)).charge(any(), eq(1_000_000L))}}): mỗi lần refactor chữ ký là test vỡ, dev mất niềm tin.
 - **Fake repository không enforce unique constraint**: test xanh, production insert trùng.
 - **Chỉ verify "đã gọi"** mà không assert kết quả: lỗi nghiệp vụ vẫn lọt.
-- **Dùng @MockBean (deprecated từ Spring Boot 3.4, forRemoval, sẽ bị xoá ở Spring Boot 4.0)**: nên dùng {{@MockitoBean}}.
+- **Dùng @MockBean (deprecated từ Spring Boot 3.4, forRemoval, đã bị xoá ở Spring Boot 4.0)**: nên dùng {{@MockitoBean}}.
 
 ### Ví dụ đời thực
 Một service thanh toán (Spring Boot 3.3, 10 dev) có 180 unit test, hầu hết mock {{RestTemplate}} và {{verify(...)}}. Triệu chứng: trong 2 tháng lọt 4 sự cố, trong đó 1 sự cố nghiêm trọng: khi cổng thanh toán trả HTTP 429, code retry nhưng **không gửi lại {{Idempotency-Key}}** → 37 khách bị trừ tiền hai lần, phải hoàn 12 giao dịch. Điều tra: đọc log production cho thấy 37 request trùng order_id; kiểm tra thì không có test adapter nào — mọi test đều mock thẳng RestTemplate nên không ai kiểm tra header. Xử lý: (1) bọc cổng thanh toán trong adapter {{PaymentClient}}; (2) viết 12 integration test cho adapter bằng {{MockRestServiceServer}} (header, timeout, 429, 5xx, parse lỗi); (3) chuyển 150 test service sang fake adapter; (4) thêm quy tắc review: cấm mock class của Spring/thư viện. Kết quả đo được sau 1 sprint: 6 lỗi tích hợp được phát hiện trước merge (thiếu header, timeout 30s thay vì 3s, không xử lý 429, parse null body, sai tên field JSON, thiếu Content-Type), số test tăng 40 (tổng 220) nhưng thời gian unit test chỉ tăng 3 giây, và không còn sự cố duplicate charge trong 6 tháng sau đó.
@@ -9951,11 +9952,11 @@ class OrderKafkaIntegrationIT {
         new PostgreSQLContainer<>("postgres:15-alpine")
             .withDatabaseName("orders")
             .withInitScript("db/schema.sql")
-            .withReuse(true);   // chỉ bật trên máy dev, tắt ở CI
+            .withReuse(true);   // chỉ bật trên máy dev, tắt ở CI; reuse chỉ có tác dụng khi start() thủ công, vì @Container sẽ stop container cuối lớp test
 
     @Container
-    static KafkaContainer kafka =
-        new KafkaContainer("confluentinc/cp-kafka:7.5.0");   // Kafka 3.x, có thể chạy KRaft mode không cần Zookeeper
+    static KafkaContainer kafka =   // org.testcontainers.containers.KafkaContainer: constructor String chỉ nhận tag, nên truyền DockerImageName
+        new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.5.0"));   // Kafka 3.x, có thể chạy KRaft mode không cần Zookeeper
 
     @DynamicPropertySource
     static void kafkaProperties(DynamicPropertyRegistry registry) {
@@ -9972,7 +9973,7 @@ class OrderKafkaIntegrationIT {
 ~~~
 
 ### Ba kỹ thuật chạy nhanh
-1. **Singleton container** ({{static}}): khởi động 1 lần cho cả suite, thay vì mỗi lớp test.
+1. **Singleton container** ({{static}}): khởi động 1 lần cho cả suite, thay vì mỗi lớp test. Field static gắn {{@Container}} như code trên chỉ dùng chung trong một lớp test; muốn dùng chung cả suite thì gọi {{start()}} trong khối static của lớp cha dùng chung (không gắn {{@Container}}).
 2. **Reuse**: {{withReuse(true)}} + {{testcontainers.reuse.enable=true}} trong ~/.testcontainers.properties giữ container sống giữa các lần chạy local. Chỉ bật local; CI nên tắt vì mỗi job là môi trường sạch.
 3. **Ảnh núng image**: pull sẵn image và ghim tag cụ thể (không dùng latest) để tận dụng Docker layer cache.
 

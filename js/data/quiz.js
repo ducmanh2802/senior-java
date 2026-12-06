@@ -593,7 +593,7 @@ int fee(Payment p) {
     'var không dùng được cho field và cũng không dùng được cho tham số của lambda',
     'var không dùng được khi thiếu initializer hoặc initializer là null, và không thể làm kiểu trả về hay kiểu tham số của method',
     'var không dùng được với mảng nguyên thủy, nên phải khai báo rõ kiểu cho mọi mảng',
-    'Không cái nào ở trên đúng, vì var có thể dùng ở mọi nơi khai báo biến'
+    'Không có giới hạn nào như các phát biểu kia, vì var có thể dùng ở mọi nơi khai báo biến'
   ],
   answer: 1,
   explain: `**Đáp án đúng: var không dùng được khi thiếu initializer hoặc initializer là null, và không thể làm kiểu trả về hay kiểu tham số của method.**
@@ -7231,7 +7231,7 @@ Giúp tiết kiệm bộ nhớ khi có nhiều String trùng lặp.
     'CREATE INDEX ON events USING GIN (data jsonb_path_ops);'
   ],
   answer: 0,
-  explain: '**Đáp án đúng: CREATE INDEX ON events ((data->>\'type\));**\n\n### Vì sao đúng\nKhi truy vấn lọc theo một **key cụ thể** trong jsonb (ví dụ data->>\'type\'), index **expression index** (biểu thức) trên chính key đó là tối ưu nhất:\n- Index B-tree trên biểu thức (data->>\'type\') lưu giá trị text của key type.\n- Truy vấn WHERE data->>\'type\' = \'login\' khớp chính xác expression index → Index Scan cực nhanh.\n- Nhẹ hơn GIN index rất nhiều (GIN index toàn bộ jsonb to và chậm khi update).\n\n### Vì sao các phương án còn lại sai\n- **CREATE INDEX ON events (data)**: cú pháp sai — không thể index trực tiếp cột jsonb bằng B-tree; cần USING GIN.\n- **USING GIN (data)**: GIN index toàn bộ jsonb — hỗ trợ tìm kiếm mọi key, nhưng to (lưu mọi key/value), chậm khi INSERT/UPDATE (phải cập nhật GIN). Dùng khi truy vấn **ad-hoc nhiều key khác nhau**.\n- **GIN (data jsonb_path_ops)**: tối ưu cho @> (contains) query, không tối ưu cho equality trên key đơn lẻ.\n\n> Senior tip: nếu chỉ lọc 1–2 key cố định trong jsonb, hãy tạo **expression index** cho từng key. Chỉ dùng GIN khi thực sự cần tìm kiếm tùy ý (full-text, contains, exists key).'
+  explain: '**Đáp án đúng: CREATE INDEX ON events ((data->>\'type\'));**\n\n### Vì sao đúng\nKhi truy vấn lọc theo một **key cụ thể** trong jsonb (ví dụ data->>\'type\'), index **expression index** (biểu thức) trên chính key đó là tối ưu nhất:\n- Index B-tree trên biểu thức (data->>\'type\') lưu giá trị text của key type.\n- Truy vấn WHERE data->>\'type\' = \'login\' khớp chính xác expression index → Index Scan cực nhanh.\n- Nhẹ hơn GIN index rất nhiều (GIN index toàn bộ jsonb to và chậm khi update).\n\n### Vì sao các phương án còn lại sai\n- **CREATE INDEX ON events (data)**: cú pháp hợp lệ (jsonb có operator class B-tree mặc định) nhưng index so sánh **cả document jsonb**, chỉ có ích khi so bằng toàn bộ giá trị; planner không dùng nó cho điều kiện data->>\'type\' = \'login\'.\n- **USING GIN (data)**: GIN index toàn bộ jsonb — hỗ trợ tìm kiếm mọi key, nhưng to (lưu mọi key/value), chậm khi INSERT/UPDATE (phải cập nhật GIN). Dùng khi truy vấn **ad-hoc nhiều key khác nhau**.\n- **GIN (data jsonb_path_ops)**: tối ưu cho @> (contains) query, không tối ưu cho equality trên key đơn lẻ.\n\n> Senior tip: nếu chỉ lọc 1–2 key cố định trong jsonb, hãy tạo **expression index** cho từng key. Chỉ dùng GIN khi thực sự cần tìm kiếm tùy ý (full-text, contains, exists key).'
 },
 {
   id: 'qz-microservices-033',

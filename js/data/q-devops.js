@@ -4575,7 +4575,7 @@ Istio **ambient mode**: node-agent (ztunnel) lo mTLS/L4 cho mọi Pod, proxy L7 
 
 ### Vì sao "chậm 3 bậc" đắt gấp nhiều lần "chậm 1 bậc"
 - EKS chỉ patch CVE cho 3 phiên bản gần nhất → chậm 3 bậc là chạy bản **hết hỗ trợ bảo mật**.
-- API bị **gỡ** theo mốc, YAML của bạn không tự đổi: PodDisruptionBudget {{policy/v1beta1}} và CronJob {{batch/v1beta1}} gỡ ở 1.25; HPA {{autoscaling/v2beta1}} gỡ ở 1.26; PodSecurityPolicy bị xoá hẳn ở 1.25 (thay bằng Pod Security Admission hoặc OPA/Gatekeeper). Manifest cũ lên 1.26+: {{kubectl apply}} fail, Argo CD báo OutOfSync, tệ nhất là PDB **âm thầm không tồn tại** → node drain giết quá số Pod cho phép.
+- API bị **gỡ** theo mốc, YAML của bạn không tự đổi: PodDisruptionBudget {{policy/v1beta1}} và CronJob {{batch/v1beta1}} gỡ ở 1.25; HPA {{autoscaling/v2beta1}} gỡ ở 1.25 và {{autoscaling/v2beta2}} gỡ ở 1.26; PodSecurityPolicy bị xoá hẳn ở 1.25 (thay bằng Pod Security Admission hoặc OPA/Gatekeeper). Manifest cũ lên 1.26+: {{kubectl apply}} fail, Argo CD báo OutOfSync, tệ nhất là PDB **âm thầm không tồn tại** → node drain giết quá số Pod cho phép.
 - Nhảy 3 bậc cùng lúc = gộp 3 lần breaking changes + 3 vòng upgrade addon → khi sự cố xảy ra không biết thủ phạm nào; mà control plane thì **không hạ cấp được**.
 
 ### Bốn chân của chương trình
@@ -13776,7 +13776,7 @@ Virtual threads (JDK 21+) tách **virtual thread** (nhiều, nhẹ, do JVM quả
 -XX:MaxRAMPercentage=75 -XX:InitialRAMPercentage=50
 ~~~
 - Container 2 CPU / 4Gi RAM → heap ~3Gi, chừa 1Gi cho metaspace, thread stack, direct buffer, GC metadata.
-- Virtual thread stack mặc định 1MB (có thể giảm bằng {{-XX:VirtualThreadStackSize=512k}}).
+- Virtual thread không chiếm sẵn stack 1MB: stack nằm trên heap dạng stack chunk, co giãn theo độ sâu thực tế (độ sâu tối đa theo {{-Xss}}); không có cờ riêng kiểu VirtualThreadStackSize.
 
 #### 3. Virtual thread scheduler
 ~~~bash
@@ -21307,7 +21307,7 @@ public void listen(ConsumerRecord<String, PaymentEvent> record) {
     paymentService.process(record.value());
 }
 ~~~
-- **Spring Kafka exactly-once v2**: {{EOSMode.ALPHA}} (2.8+) hoặc {{EOSMode.BETA}} (3.0+) cho transactional producer + consumer.
+- **Spring Kafka exactly-once v2**: {{EOSMode.V2}} (tên cũ {{BETA}}, cần broker 2.5+; từ Spring Kafka 3.0 chỉ còn V2) cho transactional producer + consumer.
 - **Idempotency key**: message chứa {{eventId}} (UUID), DB có unique constraint trên {{eventId}} → duplicate insert thành exception, rollback transaction, offset vẫn commit.
 
 ### Pitfall production
@@ -21322,7 +21322,7 @@ Triệu chứng: Team canary Kafka consumer thanh toán (topic 12 partition, 6 r
 
 Điều tra: {{group.id}} giống nhau → Kafka assign partition lại mỗi khi pod join/leave. Schema Registry compatibility mặc định {{BACKWARD}} nhưng field mới {{required}} làm {{FORWARD}} fail → stable đọc message mới crash.
 
-Cách xử lý: (1) Canary group.id = {{payment-canary}}, stable = {{payment-stable}}. (2) Schema Registry compatibility {{FULL}} ({{BACKWARD}} + {{FORWARD}}), field mới {{optional}} hoặc có default. (3) Idempotent consumer: {{transactional.id}}, {{EOSMode.BETA}}, DB unique constraint {{event_id}}. (4) AnalysisTemplate: lag p99 < 1000, latency p99 < 500ms, error rate < 0.1%, business success rate > 99.9%. (5) Scale canary maxWeight 50% (3 pod), {{cooperative-sticky}} assignor.
+Cách xử lý: (1) Canary group.id = {{payment-canary}}, stable = {{payment-stable}}. (2) Schema Registry compatibility {{FULL}} ({{BACKWARD}} + {{FORWARD}}), field mới {{optional}} hoặc có default. (3) Idempotent consumer: {{transactional.id}}, {{EOSMode.V2}}, DB unique constraint {{event_id}}. (4) AnalysisTemplate: lag p99 < 1000, latency p99 < 500ms, error rate < 0.1%, business success rate > 99.9%. (5) Scale canary maxWeight 50% (3 pod), {{cooperative-sticky}} assignor.
 
 Kết quả: 3 deploy canary liên tiếp: 0 rebalance storm (lag max 200), 0 duplicate processing (idempotent), 0 schema crash (FULL compatibility). Business metric bắt được 1 bug logic (gateway reject rate tăng 0.5%) ở bước 25% → auto abort.
 
