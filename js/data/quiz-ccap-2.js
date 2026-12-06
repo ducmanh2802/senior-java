@@ -1,14 +1,16 @@
 /* CCAR-P pool 2 */
 (window.QUIZ = window.QUIZ || []).push(
-{ id: 'qz-ccap-161', topic: 'claude', level: 'lead', q: '[Eval & Optimization] A support team wants to know whether a prompt change actually improved answer quality. They manually read 200 random outputs before and after. Which evaluation approach is most reliable for ongoing regression detection?', options: ['Continue manual review of 200 outputs each release', 'Build an automated eval set with labeled expected answers and run it in CI', 'Compare average response length before and after', 'Track only user thumbs-up/down counts'], answer: 1, explain: `**Tóm tắt:** Eval tự động với dữ liệu labeled trong CI phát hiện regression ổn định.
+{ id: 'qz-ccap-161', topic: 'claude', level: 'lead', q: '[Eval & Optimization] A support team wants to know whether a prompt change actually improved answer quality. They manually read 200 random outputs before and after. Which evaluation approach is most reliable for ongoing regression detection?', options: ['Continue manually reviewing 200 random outputs before and after every release', 'Build an automated eval set with labeled expected answers and run it in CI', 'Compare average response length before and after and treat longer responses as better quality', 'Track only user thumbs-up and thumbs-down counts as the quality signal'], answer: 1, explain: `**Tóm tắt:** Xây dựng bộ đánh giá tự động có đáp án kỳ vọng và chạy trong CI để phát hiện thoái hoá chất lượng ổn định.
 
 ### Vì sao đáp án đúng
-Manual review không scale. Eval set + CI chạy mỗi thay đổi prompt/model, đo metric định lượng.
+Phương án "Build an automated eval set with labeled expected answers and run it in CI" đúng vì đánh giá tự động với dữ liệu nhãn chạy sau mỗi thay đổi prompt hoặc model cho chỉ số định lượng, phát hiện regression sớm và phục hồi nhanh. Đánh giá thủ công 200 mẫu mỗi lần phát hành không mở rộng được và không thể chạy liên tục.
 
 ### Vì sao từng phương án sai
-- Manual: chậm, không deterministic.
-- Response length: không tương quan chất lượng.
-- Thumbs-up: tín hiệu thưa, trễ, bias.` },
+- "Continue manually reviewing 200 random outputs before and after every release" sai vì đọc tay 200 mẫu mỗi release chậm, tốn nhân sự và không deterministics, không phát hiện được mọi lỗi ngầm.
+- "Compare average response length before and after and treat longer responses as better quality" sai vì độ dài phản hồi không tương quan với chất lượng; câu trả lời dài hơn không phải lúc nào cũng chính xác.
+- "Track only user thumbs-up and thumbs-down counts as the quality signal" sai vì tín hiệu thumbs-up/thumbs-down thưa, bị trễ và dễ bị bias, không đủ để đánh giá regression liên tục.
+
+> Mẹo phỏng vấn: eval tự động trong CI là tiêu chuẩn để phát hiện thoái hoá chất lượng sau mỗi thay đổi prompt hoặc model.` },
 { id: 'qz-ccap-162', topic: 'claude', level: 'lead', multi: true, q: '[Eval & Optimization] Which two metrics best indicate a regression after a prompt change? (Choose 2)', options: ['Average latency', 'Task success rate on golden set', 'Output token count', 'Format/schema compliance rate', 'Number of API calls'], answer: [1, 3], explain: `**Tóm tắt:** Task success rate và format compliance là hai chỉ số chất lượng trực tiếp.
 
 ### Vì sao đáp án đúng
@@ -16,24 +18,28 @@ Golden set đo correctness; schema compliance đo adherence. Cả hai tied to us
 
 ### Vì sao từng phương án sai
 - Latency/token/call count là perf/cost, không phải chất lượng.` },
-{ id: 'qz-ccap-163', topic: 'claude', level: 'lead', q: '[Eval & Optimization] A team switches from Claude Opus to Sonnet to cut cost. Quality drops slightly on complex cases. Which approach best validates the trade-off before rollout?', options: ['Roll out to 100% users immediately and monitor complaints', 'Run a side-by-side eval on a representative golden set comparing both models', 'Ask developers which model feels better', 'Compare token prices only'], answer: 1, explain: `**Tóm tắt:** Side-by-side eval trên golden set đại diện.
+{ id: 'qz-ccap-163', topic: 'claude', level: 'lead', q: '[Eval & Optimization] A team switches from Claude Opus to Sonnet to cut cost. Quality drops slightly on complex cases. Which approach best validates the trade-off before rollout?', options: ['Roll out to 100% users immediately and monitor complaints for quality issues', 'Run a side-by-side eval on a representative golden set comparing both models', 'Ask developers which model feels better based on informal usage', 'Compare token prices only without measuring quality impact'], answer: 1, explain: `**Tóm tắt:** Chạy đánh giá song song trên bộ golden set đại diện so sánh cả hai model trước khi triển khai.
 
 ### Vì sao đáp án đúng
-Eval định lượng cho thấy delta theo task type, cho phép routing.
+Phương án "Run a side-by-side eval on a representative golden set comparing both models" đúng vì đánh giá định lượng cho thấy chênh lệch chất lượng theo từng loại tác vụ, từ đó có quyết định định tuyến model dựa trên bằng chứng chứ không phải cảm quan. Bộ golden set đại diện phản ánh trường hợp phức tạp nơi chất lượng giảm, giúp xác nhận độienza trades-off giữa chi phí và chất lượng trước khi ảnh hưởng người dùng thật.
 
 ### Vì sao từng phương án sai
-- Rollout toàn bộ: rủi ro lớn.
-- Subjective: không đo được.
-- Price only: bỏ qua quality.` },
-{ id: 'qz-ccap-164', topic: 'claude', level: 'mid', q: '[Eval & Optimization] A Claude app has 40% failure rate when extracting invoice fields. Most failures are malformed JSON. Which fix most directly improves reliability?', options: ['Increase temperature', 'Use tool use / structured outputs with a JSON schema', 'Add more examples to prompt only', 'Switch to a larger model'], answer: 1, explain: `**Tóm tắt:** Structured outputs/tool use ép schema, giảm malformed JSON.
+- "Roll out to 100% users immediately and monitor complaints for quality issues" sai vì triển khai toàn bộ người dùng ngay lập tức mang rủi ro lớn: nếu chất lượng kém trên ca phức tạp, nhiều khách hàng sẽ bị ảnh hưởng trước khi phát hiện.
+- "Ask developers which model feels better based on informal usage" sai vì đánh giá chủ quan của lập trình viên không thể đo lường được mức giảm chất lượng và dễ bị cảm tính.
+- "Compare token prices only without measuring quality impact" sai vì chỉ nhìn giá token bỏ qua yếu tố chất lượng; model rẻ hơn nhưng kém chính xác trên ca khó có thể làm tổn thương kinh doanh hơn mức tiền tiết kiệm được.
+
+> Mẹo phỏng vấn: khi đổi model để cắt chi phí, luôn xác minh trade-off trên dữ liệu thực trước khi quyết định, đừng chỉ nhìn giá.` },
+{ id: 'qz-ccap-164', topic: 'claude', level: 'mid', q: '[Eval & Optimization] A Claude app has 40% failure rate when extracting invoice fields. Most failures are malformed JSON. Which fix most directly improves reliability?', options: ['Increase temperature to make JSON output more consistent', 'Use tool use / structured outputs with a JSON schema', 'Add more examples to prompt only to improve JSON format', 'Switch to a larger model that handles JSON better'], answer: 1, explain: `**Tóm tắt:** Dùng tool use hoặc structured outputs với JSON schema để ép đầu ra hợp lệ, giảm việc trả về JSON bị hỏng.
 
 ### Vì sao đáp án đúng
-Anthropic hỗ trợ tool use và structured outputs đảm bảo valid JSON theo schema.
+Phương án "Use tool use / structured outputs with a JSON schema" đúng vì Anthropic hỗ trợ tool use và structured outputs, bắt đầu ra tuân thủ schema JSON đã định nghĩa trước. Khi trích xuất fields hóa đơn, schema bắt buộc các trường như mã hóa đơn, ngày, tổng tiền xuất đúng định dạng, loại bỏ hoàn toàn trường hợp JSON bị hỏng do thiếu dấu ngoặc hay dấu phẩy.
 
 ### Vì sao từng phương án sai
-- Temperature cao: tăng randomness.
-- Examples only: cải thiện nhưng không guarantee.
-- Larger model: cost cao, không giải quyết format.` },
+- "Increase temperature to make JSON output more consistent" sai vì tăng nhiệt độ làm đầu ra ngẫu nhiên hơn, kém ổn định, không giúp JSON chuẩn hơn.
+- "Add more examples to prompt only to improve JSON format" sai vì thêm ví dụ cải thiện nhưng không đảm bảo; model vẫn có thể trả về JSON sai định dạng trong các trường hợp đặc biệt.
+- "Switch to a larger model that handles JSON better" sai vì model lớn hơn tốn kém hơn và vẫn không guarantee JSON hợp lệ; vấn đề là định dạng đầu ra, không phải sức mạnh suy luận của model.
+
+> Mẹo phỏng vấn: khi cần xuất JSON cho hệ thống khác, luôn dùng structured outputs / tool use với schema chứ không phụ thuộc vào prompt hay nhiệt độ.` },
 { id: 'qz-ccap-165', topic: 'claude', level: 'lead', q: '[Eval & Optimization] A team observes 80% of requests complete under 2s but p99 is 12s. Which metric best indicates system performance under load?', options: ['Average latency', 'p99 latency', 'Median token count', 'Total requests per day'], answer: 1, explain: `**Tóm tắt:** p99 latency phản ánh tail behavior dưới tải.
 
 ### Vì sao đáp án đúng
@@ -42,108 +48,138 @@ Average che giấu tail; p99 là SLA-relevant.
 ### Vì sao từng phương án sai
 - Average/median: che tail.
 - Volume: không đo latency.` },
-{ id: 'qz-ccap-166', topic: 'claude', level: 'mid', q: '[Eval & Optimization] A company wants to implement prompt caching for frequently repeated system prompts. Which condition must hold for caching to be effective?', options: ['Prompts must be identical prefix bytes', 'Prompts must be short', 'Temperature must be 0', 'Model must be Haiku'], answer: 0, explain: `**Tóm tắt:** Prompt caching khớp prefix byte-for-byte.
+{ id: 'qz-ccap-166', topic: 'claude', level: 'mid', q: '[Eval & Optimization] A company wants to implement prompt caching for frequently repeated system prompts. Which condition must hold for caching to be effective?', options: ['Prompts must match on identical prefix bytes', 'Prompts must be short for caching to work', 'Temperature must be zero for cache to hit', 'Model must be Haiku for caching to work'], answer: 0, explain: `**Tóm tắt:** Prompt caching chỉ hit khi các prompt cùng nhau có prefix identical theo từng byte, do cache key được xây từ prefix token.
 
 ### Vì sao đáp án đúng
-Cache key dựa trên prefix token; chỉ phần prefix identical mới hit.
+Phương án "Prompts must match on identical prefix bytes" đúng vì cơ chế cache của Anthropic tạo khóa cache dựa trên các token prefix; chỉ phần prefix hoàn toàn giống nhau mới được đọc lại từ cache. Nếu hệ thống gửi cùng một system prompt cho hàng nghìn request, phần prefix đó được cache và bỏ qua xử lý lại, giảm chi phí và độ trễ.
 
 ### Vì sao từng phương án sai
-- Short: không bắt buộc.
-- Temp 0: không liên quan.
-- Haiku: mọi model hỗ trợ.` },
-{ id: 'qz-ccap-167', topic: 'claude', level: 'mid', q: '[Eval & Optimization] Which metric best shows whether Claude usage is efficient across departments?', options: ['Total spend', 'Cost per successful task', 'Number of users', 'Average prompt length'], answer: 1, explain: `**Tóm tắt:** Cost per successful task kết hợp chi phí và chất lượng.
+- "Prompts must be short for caching to work" sai vì độ dài ngắn không phải điều kiện bắt buộc; prompt dài cũng được cache nếu prefix khớp.
+- "Temperature must be zero for cache to hit" sai vì nhiệt độ ảnh hưởng sự ngẫu nhiên của đầu ra, không liên quan đến việc khớp prefix cache.
+- "Model must be Haiku for caching to work" sai vì prompt caching được hỗ trợ trên nhiều dòng model Claude, không giới hạn ở Haiku.
+
+> Mẹo phỏng vấn: prompt caching giúp tiết kiệm chi phí khi cùng system prompt được dùng lặp đi lặp lại, nhưng chỉ có ích nếu prefix thực sự identical byte-for-byte.` },
+{ id: 'qz-ccap-167', topic: 'claude', level: 'mid', q: '[Eval & Optimization] Which metric best shows whether Claude usage is efficient across departments?', options: ['Total Claude spend per month', 'Cost per successful task completed', 'Number of users accessing Claude', 'Average prompt length per request'], answer: 1, explain: `**Tóm tắt:** Chi phí trên mỗi tác vụ thành công kết hợp cả chi phí và giá trị đầu ra, cho thấy hiệu quả sử dụng Claude theo từng bộ phận.
 
 ### Vì sao đáp án đúng
-Efficiency = output value / cost.
+Phương án "Cost per successful task completed" đúng vì hiệu quả = giá trị đầu ra chia cho chi phí. Một bộ phận có thể chi phí cao nhưng hoàn thành nhiều tác vụ chính xác, còn bộ phận khác chi phí ít nhưng ít hoàn thành được. Chỉ số này chuẩn hóa chi phí theo kết quả thực tế, nên so sánh được giữa các bộ phận khác nhau.
 
 ### Vì sao từng phương án sai
-- Total spend: không normalize.
-- Users/volume: không đo hiệu quả.
-- Prompt length: proxy yếu.` },
-{ id: 'qz-ccap-168', topic: 'claude', level: 'senior', q: '[Eval & Optimization] A team wants to evaluate whether switching from Claude Opus to Haiku for classification is safe. What is the safest first step?', options: ['Switch production traffic fully', 'Build labeled eval set and compare accuracy/cost', 'Ask users to vote', 'Reduce max_tokens only'], answer: 1, explain: `**Tóm tắt:** Eval labeled so sánh accuracy/cost.
+- "Total Claude spend per month" sai vì tổng chi phí không chuẩn hóa theo mức sử dụng; bộ phận lớn nhất sẽ luôn chi nhiều nhất dù có thể cũng hiệu quả nhất.
+- "Number of users accessing Claude" sai vì số lượng người dùng không nói gì về chất lượng hay chi phí; có nhiều người dùng nhưng ít hoàn thành tác vụ vẫn là hiệu quả thấp.
+- "Average prompt length per request" sai vì độ dài prompt chỉ là chỉ số đại diện yếu, không phản ánh giá trị hay chi phí thực tế của việc sử dụng Claude.
+
+> Mẹo phỏng vấn: khi đánh giá hiệu quả AI, luôn chia chi phí cho kết quả kinh doanh thực tế, không chỉ nhìn tổng chi phí hay số lượng người dùng.` },
+{ id: 'qz-ccap-168', topic: 'claude', level: 'senior', q: '[Eval & Optimization] A team wants to evaluate whether switching from Claude Opus to Haiku for classification is safe. What is the safest first step?', options: ['Switch all production traffic to Haiku immediately', 'Build labeled eval set and compare accuracy/cost', 'Ask users to vote on which model to use', 'Reduce max_tokens only to speed up classification'], answer: 1, explain: `**Tóm tắt:** Xây dựng bộ đánh giá có nhãn và so sánh độ chính xác cùng chi phí giữa hai model trước khi chuyển traffic.
 
 ### Vì sao đáp án đúng
-Classification thường Haiku đủ; eval xác nhận không regression.
+Phương án "Build labeled eval set and compare accuracy/cost" đúng vì phân loại thường dùng Haiku đã đủ tốt, nhưng trước khi đổi model cần xác nhận không có thoái hoá chất lượng. Bộ đánh giá có nhãn trên tập dữ liệu phân loại cho phép so sánh chính xác và chi phí giữa Opus và Haiku trên cùng các trường hợp, từ đó quyết định có an toàn để triển khai hay không.
 
 ### Vì sao từng phương án sai
-- Full switch: rủi ro.
-- User vote: chậm, bias.
-- max_tokens: không liên quan accuracy.` },
-{ id: 'qz-ccap-169', topic: 'claude', level: 'senior', q: '[Eval & Optimization] A Claude-powered assistant has a 40% failure rate when users ask multi-step questions. Logs show the model loses track of sub-tasks. Which design change most directly helps?', options: ['Increase max_tokens', 'Decompose into an agent loop with explicit plan and tool use', 'Lower temperature to 0', 'Add more system prompt text'], answer: 1, explain: `**Tóm tắt:** Agent loop với plan/tool use giữ state và thực thi từng bước.
+- "Switch all production traffic to Haiku immediately" sai vì chuyển toàn bộ lưu lượng ngay lập tức mang rủi ro cao: nếu Haiku kém trên một số ca phân loại, mọi người dùng đều bị ảnh hưởng.
+- "Ask users to vote on which model to use" sai vì bình chọn của người dùng chậm, dễ bị thiên vị và không phản ánh được độ chính xác thực tế của model.
+- "Reduce max_tokens only to speed up classification" sai vì giảm max_tokens chỉ giới hạn độ dài câu trả lời, không liên quan đến độ chính xác của phân loại hay việc so sánh hai model.
+
+> Mẹo phỏng vấn: trước khi đổi model cho nhiệm vụ phân loại, luôn chạy đánh giá có nhãn so sánh chính xác và chi phí trên tập dữ liệu đại diện.` },
+{ id: 'qz-ccap-169', topic: 'claude', level: 'senior', q: '[Eval & Optimization] A Claude-powered assistant has a 40% failure rate when users ask multi-step questions. Logs show the model loses track of sub-tasks. Which design change most directly helps?', options: ['Increase max_tokens to allow longer multi-step responses', 'Decompose into an agent loop with explicit plan and tool use', 'Lower temperature to 0 to make outputs deterministic', 'Add more system prompt text to remind about sub-tasks'], answer: 1, explain: `**Tóm tắt:** Phân thành vòng agent có kế hoạch rõ ràng và gọi công cụ để giữ trạng thái và thực thi từng bước con.
 
 ### Vì sao đáp án đúng
-Multi-step cần orchestration; tool use + explicit plan giảm hallucination.
+Phương án "Decompose into an agent loop with explicit plan and tool use" đúng vì câu hỏi nhiều bước cần điều phối: model lập kế hoạch, gọi công cụ cho từng bước, ghi nhớ trạng thái trung gian và kết hợp kết quả. Tool use và kế hoạch rõ ràng giảm nguy cơ bỏ sót bước hay quên sub-task, giảm sự ảo hình trong quy trình dài.
 
 ### Vì sao từng phương án sai
-- max_tokens: không fix planning.
-- Temp 0: determinism nhưng không planning.
-- More prompt: có thể worsen.` },
-{ id: 'qz-ccap-170', topic: 'claude', level: 'senior', q: '[Eval & Optimization] Which metric best detects a regression in Claude response quality after a model upgrade?', options: ['API error rate', 'Golden-set task success rate', 'Average response time', 'Token price'], answer: 1, explain: `**Tóm tắt:** Golden-set success rate đo chất lượng end-to-end.
+- "Increase max_tokens to allow longer multi-step responses" sai vì tăng max_tokens chỉ cho phép câu trả lời dài hơn, không giải quyết việc mô hình quên chương con giữa chừng.
+- "Lower temperature to 0 to make outputs deterministic" sai vì nhiệt độ 0 làm đầu ra ổn định hơn nhưng không giúp mô hình lập kế hoạch hay theo dõi trạng thái các bước con.
+- "Add more system prompt text to remind about sub-tasks" sai vì thêm văn bản vào system prompt có thể làm hệ thống bị quá tải hay kém tập trung hơn, không phải cấu trúc thực thi từng bước.
+
+> Mẹo phỏng vấn: cho tác vụ nhiều bước, hãy chia nhỏ thành agent loop với kế hoạch và công cụ rõ ràng thay vì hy vọng mô hình nhớ hết trong một lần sinh.` },
+{ id: 'qz-ccap-170', topic: 'claude', level: 'senior', q: '[Eval & Optimization] Which metric best detects a regression in Claude response quality after a model upgrade?', options: ['API error rate for failed Claude calls', 'Golden-set task success rate', 'Average response time per request', 'Token price per million tokens'], answer: 1, explain: `**Tóm tắt:** Tỉ lệ thành công tác vụ trên bộ golden set đo chất lượng end-to-end và là chỉ số tốt nhất để phát hiện thoái hoá sau khi nâng cấp model.
 
 ### Vì sao đáp án đúng
-So sánh trước/sau trên cùng golden set phát hiện regression.
+Phương án "Golden-set task success rate" đúng vì golden set là tập câu hỏi có đáp án kỳ vọng. So sánh tỉ lệ thành công trước và sau nâng cấp trên cùng tập này phát hiện ngay nếu chất lượng phản hồi giảm. Đây là chỉ số đo trực tiếp độ chính xác end-to-end, không bị ảnh hưởng bởi yếu tố bên ngoài.
 
 ### Vì sao từng phương án sai
-- Error rate/time/price không đo correctness.` },
-{ id: 'qz-ccap-171', topic: 'claude', level: 'lead', q: '[Eval & Optimization] A team wants to reduce cost without hurting quality. They notice 60% of requests are simple FAQ. Which approach is best?', options: ['Route simple FAQ to Haiku, complex to Sonnet/Opus', 'Use Opus for everything with caching', 'Disable evals to save money', 'Shorten all prompts blindly'], answer: 0, explain: `**Tóm tắt:** Model routing theo độ khó tối ưu cost/quality.
+- "API error rate for failed Claude calls" sai vì lỗi API chỉ đo hệ thống có sập hay không, không nói gì về chất lượng câu trả lời khi model vẫn hoạt động.
+- "Average response time per request" sai vì thời gian phản hồi trung bình đo hiệu năng, không đo độ chính xác; model có thể nhanh nhưng trả lời sai.
+- "Token price per million tokens" sai vì giá token chỉ liên quan chi phí, không đo chất lượng phản hồi hay việc thoái hoá sau nâng cấp model.
+
+> Mẹo phỏng vấn: sau khi nâng cấp model, luôn so sánh trên cùng bộ golden set trước và sau để phát hiện thoái hoá chất lượng, chứ không chỉ nhìn lỗi API hay thời gian phản hồi.` },
+{ id: 'qz-ccap-171', topic: 'claude', level: 'lead', q: '[Eval & Optimization] A team wants to reduce cost without hurting quality. They notice 60% of requests are simple FAQ. Which approach is best?', options: ['Route simple FAQ to Haiku, complex to Sonnet/Opus', 'Use Opus for everything with caching enabled', 'Disable evals to save money on every request', 'Shorten all prompts blindly to reduce tokens'], answer: 0, explain: `**Tóm tắt:** Định tuyến model theo độ khó tác vụ — câu đơn giản dùng Haiku rẻ hơn, câu phức tạp dùng Sonnet/Opus — để tối ưu chi phí và chất lượng.
 
 ### Vì sao đáp án đúng
-Router phân loại request; Haiku rẻ cho simple.
+Phương án "Route simple FAQ to Haiku, complex to Sonnet/Opus" đúng vì bộ định tuyến phân loại yêu cầu: câu hỏi thường thức đơn giản đi tới model rẻ (Haiku), câu phức tạp đi tới model mạnh hơn (Sonnet/Opus). Vì 60% request là FAQ đơn giản, việc định tuyến này cắt giảm đáng kể chi phí mà không làm giảm chất lượng trên các câu khó.
 
 ### Vì sao từng phương án sai
-- Opus everything: cost cao.
-- Disable evals: blind.
-- Blind shorten: có thể giảm chất lượng.` },
-{ id: 'qz-ccap-172', topic: 'claude', level: 'mid', q: '[Eval & Optimization] A prompt returns inconsistent formats across runs. Temperature is 0.7. What is the most direct fix?', options: ['Lower temperature to 0', 'Use structured outputs / tool use', 'Add retry logic', 'Increase max_tokens'], answer: 1, explain: `**Tóm tắt:** Structured outputs enforce format regardless of sampling.
+- "Use Opus for everything with caching enabled" sai vì dùng Opus cho mọi thứ tốn kém ngay cả khi có cache; cache giúp nhưng không bù đắp chi phí cơ bản cao của Opus trên câu đơn giản.
+- "Disable evals to save money on every request" sai vì tắt đánh giá làm đội mù, không phát hiện thoái hoá chất lượng sau khi đổi prompt hay model.
+- "Shorten all prompts blindly to reduce tokens" sai vì rút gọn tất cả prompt mù quáng có thể bỏ bớt hướng dẫn quan trọng và làm giảm chất lượng phản hồi.
+
+> Mẹo phỏng vấn: định tuyến model theo độ khó là cách hiệu quả nhất để cắt chi phí AI mà không hy sinh chất lượng, nhất khi phần lớn trafic là tác vụ đơn giản.` },
+{ id: 'qz-ccap-172', topic: 'claude', level: 'mid', q: '[Eval & Optimization] A prompt returns inconsistent formats across runs. Temperature is 0.7. What is the most direct fix?', options: ['Lower temperature to 0 to reduce randomness', 'Use structured outputs / tool use', 'Add retry logic to handle bad formats', 'Increase max_tokens to allow longer output'], answer: 1, explain: `**Tóm tắt:** Dùng structured outputs hoặc tool use để bắt đầu ra tuân thủ schema dù nhiệt độ lấy mẫu là bao nhiêu.
 
 ### Vì sao đáp án đúng
-Temperature 0 giảm variance nhưng không guarantee schema; structured outputs guarantee.
+Phương án "Use structured outputs / tool use" đúng vì structured outputs bắt đầu ra tuân thủ schema JSON đã định nghĩa, độc lập với nhiệt độ lấy mẫu. Nhiệt độ 0 chỉ giảm độ ngẫu nhiên nhưng không đảm bảo định dạng; structured outputs mới là cách ép JSON chuẩn cho mọi lần chạy.
 
 ### Vì sao từng phương án sai
-- Temp 0: helpful but not sufficient.
-- Retry: không fix format.
-- max_tokens: indirect.` },
-{ id: 'qz-ccap-173', topic: 'claude', level: 'senior', q: '[Eval & Optimization] A Claude-powered assistant returns correct answers with citations but 30% of citations are hallucinated. Which evaluation should they add?', options: ['Measure citation faithfulness against source', 'Measure response length', 'Measure latency', 'Measure token cost'], answer: 0, explain: `**Tóm tắt:** Faithfulness eval kiểm tra citation đúng nguồn.
+- "Lower temperature to 0 to reduce randomness" sai vì nhiệt độ 0 giảm biến thiên nhưng không guarantee schema; mô hình vẫn có thể trả về định dạng khác nhau.
+- "Add retry logic to handle bad formats" sai vì thử lại không sửa định dạng đầu ra; nếu model tiếp tục trả về sai format, retry không giải quyết gốc rễ.
+- "Increase max_tokens to allow longer output" sai vì tăng max_tokens chỉ cho phép câu trả lời dài hơn, không liên quan đến tính nhất quán định dạng.
+
+> Mẹo phỏng vấn: khi cần đầu ra JSON ổn định cho chương trình khác xử lý, hãy dùng structured outputs / tool use với schema, không dựa vào nhiệt độ hay thử lại.` },
+{ id: 'qz-ccap-173', topic: 'claude', level: 'senior', q: '[Eval & Optimization] A Claude-powered assistant returns correct answers with citations but 30% of citations are hallucinated. Which evaluation should they add?', options: ['Measure citation faithfulness against source documents', 'Measure response length for every answer', 'Measure latency of each Claude call', 'Measure total token cost per request'], answer: 0, explain: `**Tóm tắt:** Thêm đánh giá tính trung thành của trích dẫn (citation faithfulness) so sánh trích dẫn với tài liệu nguồn để phát hiện trích dẫn bị ảo hình.
 
 ### Vì sao đáp án đúng
-Groundedness metric so sánh claim với retrieved docs.
+Phương án "Measure citation faithfulness against source documents" đúng vì độ trung thành của trích dẫn kiểm tra xem mỗi trích dẫn có xác thực được từ tài liệu được truy xuất hay không. Với 30% trích dẫn bị ảo hình, chỉ số này xác định chính xác từng trích dẫn sai và giúp đội xử lý gốc rễ chứ không chỉ xử lý triệu chứng.
 
 ### Vì sao từng phương án sai
-- Length/latency/cost không phát hiện hallucination citation.` },
-{ id: 'qz-ccap-174', topic: 'claude', level: 'lead', q: '[Eval & Optimization] A company wants to migrate from on-premise document storage to cloud for Claude RAG. Which consideration is most important for eval validity?', options: ['Keep retrieval quality benchmark constant', 'Change embedding model simultaneously', 'Remove all metadata', 'Disable caching'], answer: 0, explain: `**Tóm tắt:** Giữ benchmark retrieval để so sánh apples-to-apples.
+- "Measure response length for every answer" sai vì độ dài phản hồi không phát hiện trích dẫn bị ảo hình; câu trả lời dài có thể vẫn có trích dẫn sai.
+- "Measure latency of each Claude call" sai vì độ trễ đo hiệu năng, không đo độ chính xác của trích dẫn.
+- "Measure total token cost per request" sai vì chi phí token liên quan chi phí, không phát hiện trích dẫn bị ảo hình hay vấn đề căn cứ nguồn.
+
+> Mẹo phỏng vấn: khi RAG có trích dẫn ảo hình, hãy đánh giá tính trung thành của trích dẫn so với tài liệu nguồn chứ không chỉ nhìn độ dài hoặc độ trễ của phản hồi.` },
+{ id: 'qz-ccap-174', topic: 'claude', level: 'lead', q: '[Eval & Optimization] A company wants to migrate from on-premise document storage to cloud for Claude RAG. Which consideration is most important for eval validity?', options: ['Keep retrieval quality benchmark constant during migration', 'Change embedding model simultaneously with migration', 'Remove all metadata from documents before upload', 'Disable caching to measure raw retrieval performance'], answer: 0, explain: `**Tóm tắt:** Giữ benchmark chất lượng truy xuất không đổi khi di chuyển để so sánh trước/sau trên cùng tập đánh giá, tránh nhiễu biến.
 
 ### Vì sao đáp án đúng
-Migration phải đo retrieval recall/precision trên cùng eval set.
+Phương án "Keep retrieval quality benchmark constant during migration" đúng vì khi di chuyển lưu trữ lên cloud, muốn biết hệ thống mới tốt hay kém hơn hệ thống cũ thì phải đo recall/precision truy xuất trên cùng tập đánh giá. Nếu đồng thời thay đổi embedding hay metadata, không biết thay đổi chất lượng do đâu, đánh giá không hợp lệ.
 
 ### Vì sao từng phương án sai
-- Change embedding: confound.
-- Remove metadata: harmful.
-- Disable cache: perf.` },
-{ id: 'qz-ccap-175', topic: 'claude', level: 'mid', q: '[Eval & Optimization] A team wants to measure Claude usage efficiency per department. Which metric is most informative?', options: ['Total API calls', 'Cost per successful business outcome', 'Average prompt tokens', 'Number of users'], answer: 1, explain: `**Tóm tắt:** Cost per successful outcome đo hiệu quả kinh doanh.
+- "Change embedding model simultaneously with migration" sai vì thay đổi embedding cùng lúc làm nhiễu biến; không biết sự chênh lệch do lưu trữ mới hay do embedding mới.
+- "Remove all metadata from documents before upload" sai vì xóa metadata làm hệ thống kém hơn và không phản ánh thực tế; metadata giúp lọc và sắp xếp kết quả truy xuất.
+- "Disable caching to measure raw retrieval performance" sai vì tắt cache chỉ ảnh hưởng hiệu năng, không liên quan đến tính hợp lệ của đánh giá chất lượng truy xuất.
+
+> Mẹo phỏng vấn: khi di chuyển hệ thống RAG, luôn giữ tập đánh giá và các tham số truy xuất không đổi để so sánh apples-to-apples trước khi quyết định.` },
+{ id: 'qz-ccap-175', topic: 'claude', level: 'mid', q: '[Eval & Optimization] A team wants to measure Claude usage efficiency per department. Which metric is most informative?', options: ['Total API calls made by each department', 'Cost per successful business outcome', 'Average prompt tokens per request', 'Number of users per department'], answer: 1, explain: `**Tóm tắt:** Chi phí trên mỗi kết quả kinh doanh thành công chuẩn hóa chi phí theo giá trị thực tế, cho thấy hiệu quả sử dụng Claude theo từng bộ phận.
 
 ### Vì sao đáp án đúng
-Normalize chi phí theo kết quả thực tế.
+Phương án "Cost per successful business outcome" đúng vì hiệu quả không chỉ là chi phí tuyệt đối mà là chi phí chia cho kết quả kinh tế thực tế. Một bộ phận chi nhiều nhưng hoàn thành nhiều giao dịch quan trọng có thể hiệu quả hơn bộ phận chi ít nhưng ít hoàn thành được. Chỉ số này chuẩn hóa chi phí theo giá trị, nên so sánh được giữa các bộ phận khác nhau.
 
 ### Vì sao từng phương án sai
-- Calls/tokens/users không phản ánh value.` },
-{ id: 'qz-ccap-176', topic: 'claude', level: 'lead', q: '[Governance & Risk] A financial services company must ensure Claude does not expose customer PII in outputs. Which control is most direct?', options: ['Rely on model refusal alone', 'Apply output filtering/redaction and data minimization in pipeline', 'Log all outputs only', 'Increase temperature'], answer: 1, explain: `**Tóm tắt:** Output filtering + data minimization là control trực tiếp.
+- "Total API calls made by each department" sai vì tổng số cuộc gọi API không chuẩn hóa theo quy mô sử dụng hay kết quả; bộ phận lớn nhất sẽ luôn gọi nhiều nhất dù có thể cũng hiệu quả nhất.
+- "Average prompt tokens per request" sai vì số token prompt trung bình chỉ là chi tiết kỹ thuật, không nói gì về giá trị hay chi phí thực tế của việc sử dụng Claude.
+- "Number of users per department" sai vì số lượng người dùng không phản ánh giá trị kinh tế; có nhiều người dùng nhưng ít hoàn thành tác vụ vẫn là hiệu quả thấp.
+
+> Mẹo phỏng vấn: khi đánh giá hiệu quả AI theo bộ phận, luôn chia chi phí cho kết quả kinh doanh thực tế chứ không chỉ nhìn tổng chi phí hay số lượng người dùng.` },
+{ id: 'qz-ccap-176', topic: 'claude', level: 'lead', q: '[Governance & Risk] A financial services company must ensure Claude does not expose customer PII in outputs. Which control is most direct?', options: ['Rely on model refusal alone to prevent PII exposure', 'Apply output filtering/redaction and data minimization in pipeline', 'Log all outputs only and review them later for PII', 'Increase temperature to randomize output content'], answer: 1, explain: `**Tóm tắt:** Lọc và làm mờ đầu ra cùng giảm thiểu dữ liệu trong pipeline là biện pháp kiểm soát trực tiếp nhất để tránh lộ PII.
 
 ### Vì sao đáp án đúng
-Defense in depth: redact PII, minimize data sent, validate outputs.
+Phương án "Apply output filtering/redaction and data minimization in pipeline" đúng vì phòng thủ lớp sâu: làm mờ PII trong đầu ra, giảm thiểu dữ liệu gửi đi và xác thực đầu ra trước khi đến khách hàng. Mỗi lớp ngăn chặn một loại rủi ro, nên ngay cả khi một lớp bỏ sót, lớp khác vẫn bảo vệ.
 
 ### Vì sao từng phương án sai
-- Model refusal alone: không đủ.
-- Logging: detect không prevent.
-- Temp: không liên quan.` },
-{ id: 'qz-ccap-177', topic: 'claude', level: 'senior', q: '[Governance & Risk] A healthcare provider uses Claude to summarize patient notes. Which practice most directly protects PHI?', options: ['Send full records always', 'De-identify/minimize data and enforce access controls', 'Use public endpoints', 'Disable audit logs'], answer: 1, explain: `**Tóm tắt:** De-identify + access controls bảo vệ PHI.
+- "Rely on model refusal alone to prevent PII exposure" sai vì chỉ dựa vào từ chối của mô hình không đủ; mô hình vẫn có thể vô tình tiết lộ PII trong một số trường hợp.
+- "Log all outputs only and review them later for PII" sai vì ghi log chỉ phát hiện sau khi xảy ra, không ngăn chặn; khi đã log thì PII đã nằm trong hệ thống lưu trữ.
+- "Increase temperature to randomize output content" sai vì tăng nhiệt độ làm đầu ra ngẫu nhiên hơn, không liên quan đến việc ngăn chặn lộ PII.
+
+> Mẹo phỏng vấn: với dữ liệu nhạy cảm, hãy dùng phòng thủ lớp sâu — giảm thiểu dữ liệu gửi đi, làm mờ đầu ra và xác thực trước khi trả về khách hàng.` },
+{ id: 'qz-ccap-177', topic: 'claude', level: 'senior', q: '[Governance & Risk] A healthcare provider uses Claude to summarize patient notes. Which practice most directly protects PHI?', options: ['Send full patient records to Claude every time', 'De-identify/minimize data and enforce access controls', 'Use public endpoints without encryption', 'Disable audit logs to save storage costs'], answer: 1, explain: `**Tóm tắt:** Làm không nhận dạng và giảm thiểu dữ liệu cùng thực thi kiểm soát truy cập là biện pháp trực tiếp nhất bảo vệ thông tin sức khỏe cá nhân (PHI).
 
 ### Vì sao đáp án đúng
-HIPAA-style: minimize PHI, RBAC, audit.
+Phương án "De-identify/minimize data and enforce access controls" đúng vì phong cách HIPAA: giảm thiểu PHI gửi đến mô hình, dùng kiểm soát truy cập dựa trên vai trò (RBAC) và lưu nhật ký truy cập. Chỉ gửi dữ liệu cần thiết và chỉ cho phép người được ủy quyền xem, nên rủi ro lộ thông tin bệnh nhân được giảm xuống thấp nhất.
 
 ### Vì sao từng phương án sai
-- Full records: overexposure.
-- Public endpoints: risk.
-- Disable logs: no accountability.` },
+- "Send full patient records to Claude every time" sai vì gửi toàn bộ hồ sơ bệnh nhân làm lộ quá nhiều thông tin nhạy cảm, không cần thiết cho nhiệm vụ tóm tắt.
+- "Use public endpoints without encryption" sai vì dùng điểm kết nối công cộng mà không mã hóa làm dữ liệu sức khỏe dễ bị tấn công trên đường truyền.
+- "Disable audit logs to save storage costs" sai vì tắt nhật ký kiểm tra làm mất khả năng theo dõi ai đã truy cập dữ liệu bệnh nhân, vi phạm yêu cầu trách nhiệm của HIPAA.
+
+> Mẹo phỏng vấn: khi xử lý dữ liệu y tế với AI, luôn giảm thiểu PHI gửi đến mô hình, mã hóa truyền tải và bật nhật ký kiểm tra cho mọi truy cập.` },
 { id: 'qz-ccap-178', topic: 'claude', level: 'lead', multi: true, q: '[Governance & Risk] Which two defences best prevent prompt injection? (Choose 2)', options: ['Trust user input', 'Separate trusted instructions from untrusted data', 'Validate/allowlist tool calls', 'Increase temperature', 'Hide system prompt'], answer: [1, 2], explain: `**Tóm tắt:** Tách instruction/data và validate tool calls.
 
 ### Vì sao đáp án đúng
@@ -153,89 +189,116 @@ Prompt injection mitigation: clear delimiters, treat retrieved content as data, 
 - Trust input: unsafe.
 - Temp: irrelevant.
 - Hide prompt: security by obscurity.` },
-{ id: 'qz-ccap-179', topic: 'claude', level: 'mid', q: '[Governance & Risk] Which practice most directly reduces risk when using Claude with sensitive data?', options: ['Send all data to model', 'Data minimization and least privilege', 'Disable monitoring', 'Use shared API key'], answer: 1, explain: `**Tóm tắt:** Data minimization + least privilege.
+{ id: 'qz-ccap-179', topic: 'claude', level: 'mid', q: '[Governance & Risk] Which practice most directly reduces risk when using Claude with sensitive data?', options: ['Send all customer data to Claude model', 'Data minimization and least privilege', 'Disable monitoring to save resources', 'Use shared API key across all teams'], answer: 1, explain: `**Tóm tắt:** Giảm thiểu dữ liệu và quyền tối thiểu là biện pháp trực tiếp nhất giảm rủi ro khi dùng Claude với dữ liệu nhạy cảm.
 
 ### Vì sao đáp án đúng
-Chỉ gửi cần thiết, key per tenant, RBAC.
+Phương án "Data minimization and least privilege" đúng vì chỉ gửi dữ liệu cần thiết cho nhiệm vụ và chỉ cấp quyền vừa đủ cho mỗi người dùng hay dịch vụ. Nếu dữ liệu không được gửi đến Claude thì không thể bị lộ; nếu mỗi người chỉ có quyền cần thiết, một tài khoản bị xâm phạm sẽ không làm nguy hiểm toàn bộ hệ thống.
 
 ### Vì sao từng phương án sai
-- Send all: overexposure.
-- Disable monitoring: blind.
-- Shared key: no accountability.` },
-{ id: 'qz-ccap-180', topic: 'claude', level: 'senior', q: '[Governance & Risk] A system must prevent Claude from following hidden instructions in retrieved documents. Which approach is best?', options: ['Put documents in system prompt', 'Treat retrieved content as untrusted data with clear delimiters and instruction hierarchy', 'Remove retrieval', 'Use larger model'], answer: 1, explain: `**Tóm tắt:** Delimiters + instruction hierarchy.
+- "Send all customer data to Claude model" sai vì gửi toàn bộ dữ liệu khách hàng làm lộ quá nhiều thông tin nhạy cảm, không cần thiết cho nhiệm vụ.
+- "Disable monitoring to save resources" sai vì tắt giám sát làm đội mù, không phát hiện được việc truy cập hay sử dụng dữ liệu bất thường.
+- "Use shared API key across all teams" sai vì dùng chung khóa API không có trách nhiệm; khi khóa bị lộ, không biết ai sử dụng và không thể thu hồi cho một nhóm duy nhất.
+
+> Mẹo phỏng vấn: với dữ liệu nhạy cảm, hãy gửi ít nhất có thể và cấp quyền vừa đủ cho mỗi người dùng hay dịch vụ.` },
+{ id: 'qz-ccap-180', topic: 'claude', level: 'senior', q: '[Governance & Risk] A system must prevent Claude from following hidden instructions in retrieved documents. Which approach is best?', options: ['Put retrieved documents into the system prompt', 'Treat retrieved content as untrusted data with delimiters', 'Remove retrieval to avoid hidden instructions risk', 'Use a larger model to resist injection'], answer: 1, explain: `**Tóm tắt:** Xem nội dung được truy xuất là dữ liệu không tin cậy với delimiters rõ ràng và phân cấp hướng dẫn để ngăn chặn prompt injection.
 
 ### Vì sao đáp án đúng
-Mark content as data, system instructions take precedence.
+Phương án "Treat retrieved content as untrusted data with delimiters" đúng vì nội dung được lấy từ ngoài có thể chứa lệnh ẩn prompts injection. Khi đánh dấu nội dung đó là dữ liệu (dùng delimiters) và ưu tiên hướng dẫn hệ thống, mô hình sẽ không thực thi lệnh mấu kí trong tài liệu được truy xuất. Đây là phòng thủ cơ bản khi làm RAG.
 
 ### Vì sao từng phương án sai
-- System prompt docs: injection risk.
-- Remove retrieval: defeats purpose.
-- Larger model: not fix.` },
-{ id: 'qz-ccap-181', topic: 'claude', level: 'mid', q: '[Governance & Risk] Which information is most essential to log for Claude interactions in a regulated industry?', options: ['User passwords', 'Request/response metadata, model version, timestamps, decisions', 'Full PII always', 'Raw API keys'], answer: 1, explain: `**Tóm tắt:** Metadata + model version + decisions cho audit.
+- "Put retrieved documents into the system prompt" sai vì đưa tài liệu vào system prompt làm tăng nguy cơ injection; nội dung ngoài có thể ghi đè hướng dẫn hệ thống.
+- "Remove retrieval to avoid hidden instructions risk" sai vì loại bỏ truy xuất mất đi mục đích của RAG; hệ thống không thể truy cập kiến thức bên ngoài.
+- "Use a larger model to resist injection" sai vì dùng model lớn hơn không giải quyết injection; model lớn vẫn có thể bị lệnh mấu kí trong tài liệu đưa vào nhầm lẫn với hướng dẫn hệ thống.
+
+> Mẹo phỏng vấn: trong RAG, luôn coi dữ liệu được truy xuất là không tin cậy, dùng delimiters phân cách và ưu tiên hướng dẫn hệ thống để ngăn chặn prompt injection.` },
+{ id: 'qz-ccap-181', topic: 'claude', level: 'mid', q: '[Governance & Risk] Which information is most essential to log for Claude interactions in a regulated industry?', options: ['Log user passwords for every Claude request', 'Request/response metadata, model version, timestamps, decisions', 'Log full PII for every Claude interaction', 'Store raw API keys in plaintext logs'], answer: 1, explain: `**Tóm tắt:** Lưu metadata yêu cầu/phản hồi, phiên bản model, mốc thời gian và quyết định cho nhu cầu kiểm tra, không lưu PII không cần thiết.
 
 ### Vì sao đáp án đúng
-Auditability needs who/when/what/model/decision without unnecessary PII.
+Phương án "Request/response metadata, model version, timestamps, decisions" đúng vì khả năng kiểm tra cần biết ai (who), khi nào (when), cái gì (what), model nào (model) và quyết định gì (decision) mà không cần lưu thông tin cá nhân định danh không cần thiết. Metadata giúp tái hiện sự cố và chứng minh tuân thủ trước nhà quản lý.
 
 ### Vì sao từng phương án sai
-- Passwords/keys: never.
-- Full PII: violates minimization.` },
-{ id: 'qz-ccap-182', topic: 'claude', level: 'mid', q: '[Governance & Risk] A financial regulation requires all Claude interactions be auditable. Which practice best ensures auditability?', options: ['No logging', 'Immutable audit logs with retention and access controls', 'Client-side only logs', 'Verbal summaries'], answer: 1, explain: `**Tóm tắt:** Immutable audit logs + retention + access controls.
+- "Log user passwords for every Claude request" sai vì không bao giờ lưu mật khẩu vào nhật ký; đây là vi phạm bảo mật nghiêm trọng.
+- "Log full PII for every Claude interaction" sai vì lưu toàn bộ PII vi phạm nguyên tắc giảm thiểu dữ liệu và tạo rủi ro lớn nếu nhật ký bị xâm phạm.
+- "Store raw API keys in plaintext logs" sai vì lưu khóa API gốc dạng văn bản thô cho phép kẻ tấn công dùng lại khóa nếu nhật ký bị lộ.
+
+> Mẹo phỏng vấn: trong ngành được quản lý, hãy lưu metadata cần cho kiểm tra nhưng không lưu PII hay khóa API vào nhật ký.` },
+{ id: 'qz-ccap-182', topic: 'claude', level: 'mid', q: '[Governance & Risk] A financial regulation requires all Claude interactions be auditable. Which practice best ensures auditability?', options: ['Disable logging entirely to save storage costs', 'Immutable audit logs with retention and access controls', 'Client-side only logs without server verification', 'Verbal summaries shared in team meetings'], answer: 1, explain: `**Tóm tắt:** Nhật ký kiểm tra không thể thay đổi với thời gian lưu và kiểm soát truy cập là biện pháp tốt nhất đảm bảo khả năng kiểm tra.
 
 ### Vì sao đáp án đúng
-Tamper-evident, retained, RBAC.
+Phương án "Immutable audit logs with retention and access controls" đúng vì nhật ký không thể bị giả chỉnh (tamper-evident), được lưu giữ trong khoảng thời gian nhất định và chỉ cho phép người được phân quyền truy cập. Điều này cho phép tái hiện mọi tương tác Claude và chứng minh tuân thủ trước nhà quản lý tài chính.
 
 ### Vì sao từng phương án sai
-- No logs: non-compliant.
-- Client-only: tamperable.
-- Verbal: not auditable.` },
-{ id: 'qz-ccap-183', topic: 'claude', level: 'senior', q: '[Governance & Risk] An assistant must not reveal internal document content even when asked directly. Which control helps most?', options: ['Ask model politely', 'Output policy + grounding + refusal training + filters', 'Hide docs in prompt', 'Increase temperature'], answer: 1, explain: `**Tóm tắt:** Policy + grounding + filters.
+- "Disable logging entirely to save storage costs" sai vì không có nhật ký không tuân thủ quy định tài chính; không thể kiểm tra hay trách nhiệm.
+- "Client-side only logs without server verification" sai vì nhật ký ở phía khách hàng có thể bị thay đổi hoặc xóa, không có giá trị làm bằng chứng.
+- "Verbal summaries shared in team meetings" sai vì tóm tắt lời nói không thể kiểm chứng và không lưu trữ được để kiểm tra sau này.
+
+> Mẹo phỏng vấn: khả năng kiểm tra yêu cầu nhật ký không thể giả chỉnh, có thời gian lưu và kiểm soát truy cập chứ không chỉ là tóm tắt lời nói hay nhật ký phía khách hàng.` },
+{ id: 'qz-ccap-183', topic: 'claude', level: 'senior', q: '[Governance & Risk] An assistant must not reveal internal document content even when asked directly. Which control helps most?', options: ['Ask model politely not to reveal internal documents', 'Output policy + grounding + refusal training + filters', 'Hide documents inside the system prompt', 'Increase temperature to randomize responses'], answer: 1, explain: `**Tóm tắt:** Chính sách đầu ra, căn cứ nội dung, huấn luyện từ chối và bộ lọc kết hợp thành phòng thủ lớp sâu ngăn lộ nội dung nội bộ.
 
 ### Vì sao đáp án đúng
-Layered: system policy, grounding to allowed content, output filters.
+Phương án "Output policy + grounding + refusal training + filters" đúng vì phòng thủ lớp sâu: chính sách hệ thống cấm trả lời nội dung nội bộ, căn cứ giới hạn mô hình chỉ dùng nội dung được phép, huấn luyện từ chối dạy mô hình từ chối yêu cầu cấm và bộ lọc đầu ra chặn những gì quên sót. Mỗi lớp ngăn một loại rủi ro.
 
 ### Vì sao từng phương án sai
-- Polite ask: weak.
-- Hide: obscurity.
-- Temp: irrelevant.` },
-{ id: 'qz-ccap-184', topic: 'claude', level: 'mid', q: '[Governance & Risk] Which practice best ensures data minimisation when using Claude?', options: ['Send entire database', 'Send only fields needed for the task', 'Cache all data in prompt', 'Log full payloads'], answer: 1, explain: `**Tóm tắt:** Chỉ gửi field cần thiết.
+- "Ask model politely not to reveal internal documents" sai vì chỉ yêu cầu mẫu mực không phải cơ chế cưỡng chế; mô hình vẫn có thể bị lừa hoặc hiểu nhầm.
+- "Hide documents inside the system prompt" sai vì giấu tài liệu trong prompt chỉ là sécurité qua bí mật (security by obscurity), nội dung vẫn nằm trong ngữ cảnh mô hình và có thể bị lộ qua injection.
+- "Increase temperature to randomize responses" sai vì tăng nhiệt độ làm đầu ra ngẫu nhiên hơn, không liên quan đến việc ngăn chặn lộ nội dung nội bộ.
+
+> Mẹo phỏng vấn: khi assistant không được tiết lộ nội dung nội bộ, hãy dùng phòng thủ lớp sâu — chính sách, căn cứ, huấn luyện từ chối và bộ lọc đầu ra — chứ không chỉ yêu cầu mẫu mực.` },
+{ id: 'qz-ccap-184', topic: 'claude', level: 'mid', q: '[Governance & Risk] Which practice best ensures data minimisation when using Claude?', options: ['Send entire database to Claude for every query', 'Send only fields needed for the task', 'Cache all data in prompt to reduce calls', 'Log full payloads including sensitive fields'], answer: 1, explain: `**Tóm tắt:** Chỉ gửi những trường dữ liệu cần thiết cho nhiệm vụ là cách đảm bảo giảm thiểu dữ liệu khi dùng Claude.
 
 ### Vì sao đáp án đúng
-Data minimization principle.
+Phương án "Send only fields needed for the task" đúng vì nguyên tắc giảm thiểu dữ liệu chỉ gửi lượng thông tin thấp nhất cần thiết để hoàn thành nhiệm vụ. Ví dụ, nếu chỉ cần tóm tắt hóa đơn thì chỉ gửi mã hóa đơn và tổng tiền, không gửi toàn bộ lịch sử giao dịch hay thông tin khách hàng. Dữ liệu ít hơn thì rủi ro lộ thấp hơn.
 
 ### Vì sao từng phương án sai
-- Entire DB/cache all/full payloads: overexposure.` },
-{ id: 'qz-ccap-185', topic: 'claude', level: 'senior', q: '[Governance & Risk] Which practice most reduces risk when using Claude with sensitive customer data?', options: ['Use shared tenant key', 'Tenant isolation, encryption, and least-privilege access', 'Disable evals', 'Store data in prompt'], answer: 1, explain: `**Tóm tắt:** Tenant isolation + encryption + least privilege.
+- "Send entire database to Claude for every query" sai vì gửi toàn bộ cơ sở dữ liệu làm lộ quá nhiều dữ liệu, không cần thiết và tạo rủi ro lớn nếu bị xâm phạm.
+- "Cache all data in prompt to reduce calls" sai vì lưu trữ toàn bộ dữ liệu trong prompt làm dữ liệu phơi bày lâu hơn và dễ bị lộ qua ngữ cảnh mô hình.
+- "Log full payloads including sensitive fields" sai vì lưu toàn bộ nội dung yêu cầu và phản hồi bao gồm cả trường nhạy cảm làm nguy cơ dữ liệu nhạy cảm bị lưu trữ và truy cập không kiểm soát.
+
+> Mẹo phỏng vấn: khi dùng Claude với dữ liệu nhạy cảm, hãy gửi ít nhất có thể — chỉ những trường thực sự cần cho nhiệm vụ.` },
+{ id: 'qz-ccap-185', topic: 'claude', level: 'senior', q: '[Governance & Risk] Which practice most reduces risk when using Claude with sensitive customer data?', options: ['Use shared tenant key for all customers', 'Tenant isolation, encryption, and least-privilege access', 'Disable evals to save cost and resources', 'Store customer data in system prompt'], answer: 1, explain: `**Tóm tắt:** Cô lập khách hàng, mã hóa và quyền tối thiểu là ba lớp phòng thủ bảo vệ dữ liệu nhạy cảm trong ứng dụng đa khách hàng.
 
 ### Vì sao đáp án đúng
-Multi-tenant safety.
+Phương án "Tenant isolation, encryption, and least-privilege access" đúng vì trong ứng dụng đa khách hàng, mỗi khách hàng cần được cô lập dữ liệu, mã hóa khi lưu trữ và truyền tải, và chỉ cấp quyền tối thiểu cho mỗi dịch vụ. Ba lớp này ngăn chặn dữ liệu của khách hàng A rỉ vào khách hàng B, ngay cả khi một phần hệ thống bị xâm phạm.
 
 ### Vì sao từng phương án sai
-- Shared key: no accountability.
-- Disable evals: blind.
-- Store in prompt: leak.` },
-{ id: 'qz-ccap-186', topic: 'claude', level: 'mid', q: '[Governance & Risk] A system must ensure Claude interactions are auditable and reproducible. Which practice is essential?', options: ['No versioning', 'Version prompts/models and log inputs/outputs', 'Use random seeds', 'Manual only'], answer: 1, explain: `**Tóm tắt:** Versioning + logging.
+- "Use shared tenant key for all customers" sai vì dùng chung khóa cho tất cả khách hàng không có trách nhiệm; khi khóa bị lộ, toàn bộ dữ liệu tất cả khách hàng đều nguy hiểm.
+- "Disable evals to save cost and resources" sai vì tắt đánh giá làm đội mù, không phát hiện thoái hoá chất lượng hoặc vấn đề bảo mật sau khi thay đổi prompt hay model.
+- "Store customer data in system prompt" sai vì lưu dữ liệu khách hàng trong system prompt làm dữ liệu phơi bày trong ngữ cảnh mô hình và dễ bị lộ qua prompt injection.
+
+> Mẹo phỏng vấn: với ứng dụng đa khách hàng xử lý dữ liệu nhạy cảm, hãy kết hợp cô lập khách hàng, mã hóa và quyền tối thiểu chứ không dùng chung khóa hay lưu dữ liệu trong prompt.` },
+{ id: 'qz-ccap-186', topic: 'claude', level: 'mid', q: '[Governance & Risk] A system must ensure Claude interactions are auditable and reproducible. Which practice is essential?', options: ['Disable versioning to simplify deployment', 'Version prompts/models and log inputs/outputs', 'Use random seeds for every Claude call', 'Handle all logging manually without tools'], answer: 1, explain: `**Tóm tắt:** Đánh phiên bản prompt và model cùng với lưu nhật ký đầu vào/đầu ra là điều thiết yếu để kiểm tra và tái tạo lại tương tác Claude.
 
 ### Vì sao đáp án đúng
-Reproducibility needs prompt/model version and I/O logs.
+Phương án "Version prompts/models and log inputs/outputs" đúng vì khả năng tái tạo cần biết chính xác phiên bản prompt và model đã dùng, cùng với nhật ký đầu vào/đầu ra. Khi cần xem lại một tương tác trước đó, đội biết chính xác prompt nào, model nào và dữ liệu đầu vào/đầu ra là gì, từ đó tái hiện lại kết quả và chứng minh trước nhà quản lý.
 
 ### Vì sao từng phương án sai
-- No versioning/random/manual: non-reproducible.` },
-{ id: 'qz-ccap-187', topic: 'claude', level: 'senior', q: '[Governance & Risk] Which practice best protects against prompt injection in RAG?', options: ['Concatenate docs into system prompt', 'Delimit retrieved docs as data and enforce tool allowlists', 'Trust retrieved content', 'Remove citations'], answer: 1, explain: `**Tóm tắt:** Delimit as data + tool allowlists.
+- "Disable versioning to simplify deployment" sai vì không đánh phiên bản làm không biết dùng prompt/model nào khi sự cố xảy ra, không thể tái tạo hay kiểm tra.
+- "Use random seeds for every Claude call" sai vì dùng seed ngẫu nhiên làm mỗi lần chạy cho kết quả khác nhau, không thể tái tạo lại tương tác trước đó.
+- "Handle all logging manually without tools" sai vì xử lý nhật ký thủ công dễ lỗi, thiếu chính xác và không thể mở rộng cho hàng ngàn tương tác.
+
+> Mẹo phỏng vấn: để tương tác Claude có thể kiểm tra và tái tạo, luôn đánh phiên bản prompt và model cùng với lưu nhật ký đầy đủ đầu vào và đầu ra.` },
+{ id: 'qz-ccap-187', topic: 'claude', level: 'senior', q: '[Governance & Risk] Which practice best protects against prompt injection in RAG?', options: ['Concatenate all retrieved docs into system prompt', 'Delimit retrieved docs as data and enforce tool allowlists', 'Trust all retrieved content without verification', 'Remove citations to reduce response length'], answer: 1, explain: `**Tóm tắt:** Đánh dấu tài liệu được truy xuất là dữ liệu với delimiters và thực thi danh sách cho phép công cụ là phòng thủ tốt nhất chống prompt injection trong RAG.
 
 ### Vì sao đáp án đúng
-Injection defense in RAG.
+Phương án "Delimit retrieved docs as data and enforce tool allowlists" đúng vì trong RAG, nội dung được truy xuất có thể chứa lệnh ẩn prompts injection. Khi đánh dấu nội dung đó là dữ liệu (không phải hướng dẫn) bằng delimiters và chỉ cho phép các công cụ được liệt kê, mô hình sẽ không thực thi lệnh mấu kí trong tài liệu. Đây là phòng thủ cơ bản chống injection khi làm RAG.
 
 ### Vì sao từng phương án sai
-- Concatenate/trust: injection risk.
-- Remove citations: less transparency.` },
-{ id: 'qz-ccap-188', topic: 'claude', level: 'mid', q: '[Governance & Risk] A company wants to prevent Claude from being used to generate harmful content. Which layer is most appropriate?', options: ['Rely on user honesty', 'Safety filters + policy + monitoring + human review for high-risk', 'Disable logging', 'Longer prompts only'], answer: 1, explain: `**Tóm tắt:** Layered safety.
+- "Concatenate all retrieved docs into system prompt" sai vì nối toàn bộ tài liệu vào system prompt làm tăng nguy cơ injection; nội dung ngoài có thể ghi đè hướng dẫn hệ thống.
+- "Trust all retrieved content without verification" sai vì tin tưởng nội dung được truy xuất mà không kiểm tra là nguyên nhân chính dẫn đến injection; tài liệu bên ngoài có thể bị thay đổi hoặc chứa lệnh độc hại.
+- "Remove citations to reduce response length" sai vì xóa trích dẫn làm giảm tính trong suốt, không giúp ngăn chặn injection và khiến người dùng không biết thông tin đến từ đâu.
+
+> Mẹo phỏng vấn: trong RAG, luôn coi dữ liệu được truy xuất là không tin cậy, dùng delimiters phân cách và thực thi danh sách cho phép công cụ để ngăn chặn prompt injection.` },
+{ id: 'qz-ccap-188', topic: 'claude', level: 'mid', q: '[Governance & Risk] A company wants to prevent Claude from being used to generate harmful content. Which layer is most appropriate?', options: ['Rely on user honesty to avoid harmful requests', 'Safety filters + policy + monitoring + human review for high-risk', 'Disable logging to avoid storing harmful content', 'Longer prompts only to discourage harmful use'], answer: 1, explain: `**Tóm tắt:** An toàn lớp sâu kết hợp bộ lọc an toàn, chính sách, giám sát và đánh giá con người cho các trường hợp rủi ro cao là lớp thích hợp nhất.
 
 ### Vì sao đáp án đúng
-Defense in depth.
+Phương án "Safety filters + policy + monitoring + human review for high-risk" đúng vì phòng thủ lớp sâu: bộ lọc an toàn chặn nội dung có hại, chính sách định ranh giới, giám sát phát hiện vi phạm và đánh giá con người xử lý các trường hợp rủi ro cao. Mỗi lớp ngăn một loại rủi ro, nên ngay cả khi một lớp bỏ sót, lớp khác vẫn bảo vệ.
 
 ### Vì sao từng phương án sai
-- User honesty: weak.
-- Others: not safety.` },
+- "Rely on user honesty to avoid harmful requests" sai vì chỉ tin tưởng tính chính thực của người dùng không phải cơ chế cưỡng chế; người dùng có ý xấu vẫn có thể gửi yêu cầu có hại.
+- "Disable logging to avoid storing harmful content" sai vì tắt ghi log làm mất khả năng theo dõi và điều tra vi phạm, không ngăn chặn nội dung có hại.
+- "Longer prompts only to discourage harmful use" sai vì chỉ làm prompt dài hơn không ngăn chặn nội dung có hại; mô hình vẫn có thể tạo ra nội dung không mong muốn.
+
+> Mẹo phỏng vấn: khi ngăn chặn nội dung có hại, hãy dùng phòng thủ lớp sâu — bộ lọc, chính sách, giám sát và đánh giá con người — chứ không chỉ tin tưởng người dùng hay làm prompt dài hơn.` },
 { id: 'qz-ccap-189', topic: 'claude', level: 'senior', q: '[Governance & Risk] Which practice most directly reduces risk of data leakage across tenants in a multi-tenant Claude app?', options: ['Shared prompt cache across tenants', 'Per-tenant keys, isolation, and no cross-tenant context', 'Global system prompt with all tenants data', 'Disable auth'], answer: 1, explain: `**Tóm tắt:** Per-tenant isolation.
 
 ### Vì sao đáp án đúng
