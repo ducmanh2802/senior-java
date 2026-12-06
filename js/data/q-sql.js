@@ -2727,6 +2727,8 @@ SELECT pid, state, query_start FROM pg_stat_activity WHERE state = 'idle in tran
 
 Nhìn thấy 40 kết nối ở trạng thái "idle in transaction", mỗi kết nối khoá một dòng đơn hàng. Nguyên nhân: câu SQL thứ hai bị lỗi (ví dụ vi phạm khóa ngoại), code bắt exception rồi vẫn chạy câu tiếp theo trong cùng transaction; PostgreSQL coi toàn bộ transaction đã hỏng và từ chối mọi câu lệnh cho tới khi ROLLBACK. Gọi API bên ngoài 5 giây trong transaction cũng giữ khoá dòng hàng ngàn milliseconds. Xử lý: tách gọi API ra ngoài transaction, bắt lỗi sớm rồi ROLLBACK thay vì chạy tiếp, đặt {{idle_in_transaction_session_timeout = '5min'}} làm lưới an toàn. Tuần sau, số kết nối idle giảm từ 40 về 0.
 
+### Trả lời mẫu khi phỏng vấn
+"Autocommit là chế độ mặc định: mỗi câu SQL tự là một transaction. Khi cần nhiều câu nhất quán, tôi dùng BEGIN mở transaction, COMMIT để lưu vĩnh viễn, ROLLBACK để huỷ tất cả. Điểm khác biệt quan trọng: trên PostgreSQL, chỉ cần một câu lỗi là cả transaction vào trạng thái aborted, mọi câu sau bị từ chối cho tới khi ROLLBACK; MySQL InnoDB thì đa số lỗi chỉ huỷ câu đó, transaction vẫn tiếp tục, nên nếu code nuốt exception rồi commit sẽ lưu một nửa công việc. Để bỏ qua lỗi một câu mà giữ phần trước, tôi dùng SAVEPOINT. Tôi luôn giữ transaction ngắn, không gọi API ngoài bên trong, vì transaction dài giữ khoá, làm cạn pool kết nối và cản PostgreSQL dọn dữ liệu cũ qua VACUUM. Trên production, tôi theo dõi kết nối idle in transaction và đặt idle_in_transaction_session_timeout làm lưới an toàn."
 > Senior tip: thêm cảnh báo trên metric "transaction lâu nhất đang mở" (tính từ {{xact_start}} trong {{pg_stat_activity}}). Ở một hệ thống tôi từng xử lý, một job báo cáo giữ transaction 6 tiếng làm bảng đơn hàng phình gấp 3 lần vì VACUUM không dọn được; cảnh báo ở ngưỡng 5 phút sẽ bắt được ngay từ đầu.`,
   follow: [
     'Spring {{@Transactional}} bật/tắt autocommit thế nào trên connection lấy từ HikariCP?',
@@ -2832,6 +2834,8 @@ WHERE order_date >= '2026-01-01' AND order_date < '2027-01-01';
 
 Báo cáo mới ra đúng danh sách khách cần gửi; EXCEPT tự khử trùng customer_id nên không cần thêm DISTINCT.
 
+### Trả lời mẫu khi phỏng vấn
+"Khi dữ liệu lớn, tôi partition bảng theo thời gian: bảng orders chứa 6 tháng gần nhất, orders_archive chứa phần cũ. Query cần dữ liệu toàn bộ thì dùng UNION ALL giữa hai bảng, hoặc view kết hợp. Ưu điểm: bảng chính nhỏ, index nhẹ, backup/restore nhanh, có thể drop partition cũ thay vì DELETE. Cạm bẫy: phải đảm bảo không trùng id giữa hai bảng, và query không filter theo thời gian sẽ scan cả hai. Tôi đặt constraint CHECK trên partition key để planner prune partition. Khi cần dữ liệu lịch sử, job batch chạy trên archive với connection riêng, không ảnh hưởng traffic chính."
 > Senior tip: khi thấy UNION trong code review, tôi hỏi "hai nhánh có thể trùng không?". Trong phần lớn trường hợp câu trả lời là không, và đổi sang UNION ALL bỏ được một bước sort lớn. Khi gộp bảng archive, thêm cột hằng {{'archive' AS source}} vào mỗi nhánh để biết dòng đến từ đâu, rất có ích khi điều tra dữ liệu.`,
   follow: [
     'Khi nào nên dùng NOT EXISTS thay cho EXCEPT?',
@@ -2940,6 +2944,8 @@ UPDATE orders o SET status = 'EXPIRED' FROM batch WHERE o.id = batch.id;
 
 Lặp cho tới khi số dòng bị ảnh hưởng bằng 0. Mỗi lô khoá chỉ 5.000 dòng trong vài trăm milliseconds, người dùng chờ tối đa một lô. Cuối tuần job vẫn xong đúng giờ, replica lag dưới 30 giây.
 
+### Trả lời mẫu khi phỏng vấn
+"Mỗi đêm nhận 2 triệu dòng staging_price, tôi dùng INSERT ... ON CONFLICT (sku) DO UPDATE SET price = EXCLUDED.price, updated_at = now() để upsert. Để nhanh, tôi batch insert qua JDBC với batch_size 1000 và tắt autocommit. Index trên sku phải có sẵn. Sau upsert, tôi ANALYZE bảng để planner cập nhật thống kê. Pitfall: nếu staging có trùng sku, ON CONFLICT xử lý từng dòng; nên dedup staging trước. Với 2 triệu dòng, thời gian khoảng vài phút; nếu chậm, cân nhắc partition staging theo sku hash và parallel worker."
 > Senior tip: mọi job sửa dữ liệu hàng loạt nên **chạy lại được** (idempotent) và **dừng được giữa chừng**: điều kiện WHERE tự loại dòng đã xử lý (như {{status = 'PENDING'}}), mỗi lô log số dòng và thời gian. Khi job chết lúc 3 giờ sáng, bạn chỉ việc chạy lại, không cần tìm xem nó đã dừng ở đâu.`,
   follow: [
     'Vì sao PostgreSQL vẫn ghi phiên bản dòng mới khi UPDATE với giá trị không đổi?',
@@ -3024,6 +3030,8 @@ COMMIT;
 
 Cùng transaction nên insert thất bại thì số 106 cũng rollback, không còn lỗ hổng. Thêm UNIQUE(series, invoice_no) làm lưới an toàn. Mỗi series hỗ trợ khoảng 50 hoá đơn/giây vì transaction xếp hàng qua một khoá dòng; cần nhiều hơn thì chia series theo chi nhánh (HD-HN-2026, HD-HCMC-2026) để mỗi chi nhánh có counter riêng.
 
+### Trả lời mẫu khi phỏng vấn
+"Số hoá đơn phải liên tục, không nhảy số. Dùng SEQUENCE thông thường không đảm bảo vì rollback làm lở số. Tôi thiết kế bảng counter riêng với row lock: BEGIN; SELECT next_val FROM invoice_counter WHERE year=2026 FOR UPDATE; UPDATE ...; COMMIT. Hoặc dùng advisory lock để serialize. Chi phí: throughput thấp hơn vì serialize, nhưng đảm bảo liên tục. Alternative: PostgreSQL IDENTITY với cache 1, nhưng vẫn có gap khi rollback. Nếu yêu cầu nghiêm ngặt, chấp nhận serialize và batch cấp số cho từng worker trong transaction ngắn."
 > Senior tip: trước khi xây cơ chế không lỗ hổng, hãy hỏi lại nghiệp vụ **chính xác** yêu cầu gì: thường chỉ số **hoá đơn đã phát hành** phải liên tục theo từng ký hiệu, còn mã đơn hàng, mã giao dịch thì không. Thu hẹp phạm vi như vậy giúp chỉ một bước nhỏ phải xếp hàng, phần còn lại của hệ thống vẫn chạy song song thoải mái.`,
   follow: [
     'Vì sao {{MAX(invoice_no) + 1}} sai ngay cả khi đặt trong {{@Transactional}}?',
@@ -3112,6 +3120,8 @@ Vì sao phải khoá dòng product: hai transaction cùng kiểm tra "không ch�
 ### Ví dụ đời thực
 Hệ thống bán lưu niệm thay đổi giá theo mùa: áo 200.000 VND từ 01/01, giảm còn 150.000 VND từ 01/04. Lần đầu lưu hai cột valid_from, valid_to kiểu khoảng đóng [from, to] và kiểm tra "không chồng lấp" trong ứng dụng trước khi insert. Nửa đêm 01/04, hai admin cùng cập nhật: một người đóng giá cũ đến 01/04 00:00:00, người khác mở giá mới từ 01/04 00:00:00. Do khoảng đóng, lúc 00:00:00 có hai giá áp dụng, đơn hàng đêm đó tính sai 50.000 VND. Sửa sang khoảng nửa mở [from, to): giá cũ [01/01, 01/04), giá mới [01/04, NULL). PostgreSQL dùng cột tstzrange và exclusion constraint {{EXCLUDE USING gist (product_id WITH =, valid_during WITH &&)}} (cần extension btree_gist) để chặn hai khoảng chồng nhau. Hai request song song insert khoảng chồng nhau thì request sau chờ request trước commit, database tự báo lỗi. MySQL không có kiểu này nên khoá dòng sản phẩm SELECT ... FOR UPDATE, kiểm tra chồng lấp trong cùng transaction rồi mới insert. Đơn hàng luôn chụp unit_price lúc mua, hoá đơn cũ in ra số chính xác dù sau này ai sửa lịch sử giá.
 
+### Trả lời mẫu khi phỏng vấn
+"Giá tại một thời điểm bất kỳ: dùng temporal table với valid_from, valid_to, query WHERE valid_from <= t AND (valid_to > t OR valid_to IS NULL). PostgreSQL 15+ hỗ trợ range type và exclusion constraint để tránh overlap. Index trên (product_id, valid_from). Khi cập nhật giá mới: UPDATE valid_to = now() cho bản cũ, INSERT bản mới. Pitfall: clock skew giữa app và DB; dùng DB time. Nếu cần audit đầy đủ, thêm bảng history lưu mọi thay đổi. Hiệu năng: partition theo valid_from để prune."
 > Senior tip: ở vai trò lead, hãy chuẩn hoá **một pattern temporal** dùng chung cho mọi bảng "có hiệu lực" (giá, biểu phí, lãi suất, hạn mức): cùng tên cột, cùng quy ước nửa mở, cùng cách đóng/mở trong một service dùng chung. Tôi từng gặp hệ thống có 5 bảng biểu phí với 5 quy ước khác nhau (đóng, mở, 9999, NULL), và mọi lỗi tính phí lệch một ngày đều đến từ sự không nhất quán đó.`,
   follow: [
     'Vì sao exclusion constraint vẫn đúng khi hai transaction cùng chèn khoảng chồng nhau?',
@@ -7862,6 +7872,34 @@ Batch UPDATE 5 triệu row trong 1 transaction -> dead tuple 5 triệu, autovacu
 ### Trả lời mẫu khi phỏng vấn
 Cả hai MVCC nhưng lưu bản cũ khác nhau. Oracle undo -> ORA-01555. PostgreSQL tuple version + VACUUM -> bloat. Tránh transaction dài, batch commit, monitor.
 
+### Cơ chế chi tiết: tại sao Oracle báo ORA-01555
+Oracle giữ bản cũ trong undo tablespace với retention time. Query dài cần đọc snapshot tại thời điểm bắt đầu; nếu undo bị ghi đè trước khi query xong -> ORA-01555. Điều này xảy ra khi có transaction ghi lớn đồng thời. Giải pháp: tăng UNDO_RETENTION, tablespace đủ lớn, tránh long-running query cùng lúc với batch lớn.
+
+### Cơ chế chi tiết: vì sao PostgreSQL phình
+Mỗi UPDATE tạo tuple mới, tuple cũ trở thành dead. Autovacuum dọn khi dead tuple vượt threshold. Nếu transaction dài giữ snapshot, dead tuple không dọn được -> bloat. HOT update giúp khi UPDATE không đổi indexed column và có chỗ trống trong page.
+
+### Khi nào dùng cái nào
+- Oracle: workload OLTP nhiều update, cần flashback query.
+- PostgreSQL: chi phí thấp, community, nhưng cần monitor bloat và tuning autovacuum.
+
+### Pitfall production
+- PostgreSQL: autovacuum bị disable hoặc threshold quá cao -> bloat tăng dần.
+- Oracle: UNDO tablespace nhỏ -> ORA-01555 trong báo cáo dài.
+
+### Ví dụ đời thực (mở rộng)
+Hệ thống e-commerce: batch update giá 5 triệu SKU trong 1 transaction -> PostgreSQL dead tuple 5 triệu, autovacuum blocked -> p95 query từ 200ms lên 8s. Xử lý: batch 10k commit, theo dõi n_dead_tup qua pg_stat_user_tables, đặt autovacuum_vacuum_scale_factor thấp hơn cho bảng lớn.
+### Bảng trade-off tổng hợp
+| Tiêu chí | Oracle | PostgreSQL |
+|---|---|---|
+| Lưu bản cũ | undo segment | tuple version trong heap |
+| Long query | ORA-01555 snapshot too old | bloat, vacuum bị chặn |
+| Hot update | chained rows | HOT update trong page |
+| Chi phí storage | undo TS | heap + WAL |
+| Khả năng flashback | có (Flashback Query) | không native |
+| Dọn dẹp | tự động theo retention | VACUUM/autovacuum thủ công/cấu hình |
+
+### Trả lời mẫu mở rộng
+Khi phỏng vấn, nhấn mạnh: cả hai MVCC nhưng placement khác nhau dẫn tới failure mode khác nhau. Oracle undo retention -> ORA-01555 khi retention hết. PostgreSQL heap version -> bloat khi vacuum chậm. Production: batch commit, monitor n_dead_tup, đặt statement_timeout và idle_in_transaction_session_timeout.
 > Senior tip: Long transaction là kẻ thù của cả hai; tránh giữ transaction mở lâu, trên PostgreSQL đặt statement_timeout và idle_in_transaction_session_timeout.
 `,
   follow: ['HOT update là gì?', 'pg_repack vs VACUUM FULL?', 'Oracle Flashback query?'],
@@ -7895,6 +7933,42 @@ Worker crash sau claim -> job stuck. Cần heartbeat/reclaim job processing > X 
 ### Trả lời mẫu khi phỏng vấn
 SKIP LOCKED là chuẩn làm queue trong PostgreSQL. Transaction ngắn claim + status update, xử lý ngoài transaction. Cần idempotency, heartbeat reclaim, index phù hợp.
 
+### Khi nào không dùng SKIP LOCKED
+Nếu job cần strict ordering hoặc xử lý toàn bộ batch theo thứ tự, SKIP LOCKED có thể bỏ sót job đang bị lock bởi worker khác. Dùng advisory lock hoặc queue table riêng. Monitor job stuck qua heartbeat.
+
+### Bảng so sánh NOWAIT vs SKIP LOCKED
+| Tiêu chí | NOWAIT | SKIP LOCKED |
+|---|---|---|
+| Row đang lock | lỗi ngay | bỏ qua |
+| Throughput | thấp | cao |
+| Phù hợp | claim duy nhất | nhiều worker |
+
+### Senior tip mở rộng
+Đặt statement_timeout và lock_timeout để tránh worker treo. Dùng partial index trên status='pending' để claim nhanh. Reclaim job stuck bằng cron mỗi 5 phút.
+### Java code mẫu claim job
+~~~java
+@Transactional
+public Optional<Job> claim() {
+  List<Job> rows = em.createNativeQuery(
+    "SELECT id, payload FROM jobs WHERE status='pending' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED", Job.class)
+    .getResultList();
+  if (rows.isEmpty()) return Optional.empty();
+  Job j = rows.get(0);
+  j.setStatus("processing");
+  j.setClaimedAt(Instant.now());
+  return Optional.of(j);
+}
+~~~
+
+### Pitfall production (mở rộng)
+- Worker crash sau claim -> job stuck processing. Cần reclaim job processing > 10 phút.
+- Index thiếu -> claim scan toàn bảng.
+- Transaction mở trong lúc xử lý -> lock giữ lâu -> contention.
+### Quan sát và metric
+Theo dõi: jobs_pending gauge, jobs_processing gauge, claim_latency histogram, reclaim_count. Alert khi jobs_processing > 2x worker count hoặc claim_latency p99 > 100ms. Dùng pg_stat_activity để xem transaction dài.
+
+### Trả lời mẫu mở rộng
+SKIP LOCKED là chuẩn làm queue trong PostgreSQL. Claim transaction ngắn: claim + status update rồi commit, xử lý ngoài transaction, sau UPDATE completed/failed. Cần idempotency, heartbeat reclaim, index partial trên status='pending'. Không giữ transaction mở trong lúc xử lý job.
 > Senior tip: Đừng giữ transaction mở trong lúc xử lý job.
 `,
   follow: ['NOWAIT vs SKIP LOCKED?', 'Reclaim job kẹt?', 'Hibernate 6 hỗ trợ SKIP LOCKED?'],
@@ -7983,7 +8057,7 @@ spring.jpa.properties.hibernate.order_inserts = true
 
 ### Trả lời mẫu khi phỏng vấn
 "Tôi dùng sequence cho id kỹ thuật vì nó cho phép pre-allocate và batch insert hiệu quả hơn đáng kể. Sequence trong PostgreSQL cho phép gọi nextval để lấy nhiều id cùng lúc, Hibernate cache trong JVM nên không cần round-trip đến DB cho mỗi insert. Khi cấu hình allocationSize phù hợp với batch size và bật hibernate.jdbc.batch_size + order_inserts, import 1 triệu bản ghi có thể hoàn thành dưới 10 giây trong khi IDENTITY có thể mất 30–60 phút vì mỗi row phải chờ DB sinh id. Tuy nhiên, sequence có tính side effect: nếu transaction rollback, sequence vẫn giữ id đó nên có thể xuất hiện lở mước trong dãy số. Vì vậy tôi chỉ dùng sequence cho id kỹ thuật, còn số hiệu nghiệp vụ quan trọng (như số hóa đơn, mã giao dịch) thì tôi thiết kế riêng qua bảng bộ đếm có transaction management rõ ràng. Senior tip: nếu dùng IDENTITY mà muốn batch, có thể cân nhắc UUID client-side để tránh conflict, nhưng sẽ làm giảm tính sắp xếp theo thời gian."
-`,
+> Senior tip: allocationSize nên đặt bằng hoặc bội số của hibernate.jdbc.batch_size; tôi từng thấy allocationSize=1 với batch_size=100 → throughput còn thấp hơn IDENTITY vì mỗi insert vẫn gọi nextval. Kiểm tra bằng pg_stat_statements: số exec của nextval phải ≈ (số row / allocationSize), không phải số row.`,
   follow: ['allocationSize ảnh hưởng cache sequence?', 'UUID v7 lợi gì?', 'batch_size với IDENTITY?'],
   tags: ['sequence', 'identity', 'Hibernate', 'batch insert']
 }
@@ -8013,6 +8087,34 @@ Hai transaction đọc stock=10, mỗi trừ 6 -> write skew stock âm. Dùng SE
 ### Trả lời mẫu khi phỏng vấn
 PostgreSQL mặc định READ COMMITTED; anomaly còn non-repeatable read, phantom, write skew. REPEATABLE READ cho báo cáo; SERIALIZABLE chống write skew. Với đọc-rồi-ghi dùng FOR UPDATE/SERIALIZABLE + retry 40001.
 
+### Cơ chế snapshot từng level
+READ COMMITTED: mỗi câu lệnh có snapshot riêng tại thời điểm câu lệnh bắt đầu. Anomaly còn: non-repeatable read (cùng câu SELECT hai lần trả khác nhau), phantom (tập dòng thay đổi), write skew (hai transaction đọc cùng dữ liệu rồi cùng ghi mâu thuẫn).
+
+REPEATABLE READ: snapshot lấy tại câu truy vấn đầu tiên của transaction; mọi SELECT trong transaction thấy cùng tập dữ liệu. Nếu transaction khác UPDATE row bạn đã đọc rồi COMMIT, transaction này khi UPDATE sẽ nhận lỗi 40001 (could not serialize access). Phù hợp báo cáo nhất quán nhiều câu query.
+
+SERIALIZABLE: snapshot + predicate lock (SSI - Serializable Snapshot Isolation) phát hiện write skew và abort. Throughput thấp hơn READ COMMITTED, nhiều conflict hơn.
+
+### So sánh
+| Tiêu chí | READ COMMITTED | REPEATABLE READ | SERIALIZABLE |
+|---|---|---|---|
+| Snapshot | per statement | per transaction | per transaction + SSI |
+| Non-repeatable read | có | không | không |
+| Phantom | có | không (PG) | không |
+| Write skew | có | có | không |
+| Throughput | cao | trung bình | thấp |
+
+### Lỗi hay gặp
+1. Dùng READ COMMITTED cho logic đọc-rồi-ghi → write skew (hai request cùng trừ kho). Cách sửa: FOR UPDATE hoặc SERIALIZABLE.
+2. Retry 40001 không đúng → retry vô hạn hoặc fail. Cách sửa: retry tối đa 3 lần với backoff jitter, log số retry.
+3. Giữ REPEATABLE READ cho OLTP throughput thấp. Cách sửa: READ COMMITTED mặc định, chỉ elevate khi cần.
+
+### Ví dụ đời thực (bổ sung)
+Hai request cùng trừ 600 trên kho còn 1000. READ COMMITTED: cả hai đọc 1000, cả hai UPDATE stock=400 → stock âm. SERIALIZABLE: transaction thứ hai abort 40001 khi UPDATE, retry → stock=400 đúng. Throughput giảm nhưng đúng.
+
+### Java/Spring
+@Transactional(isolation = Isolation.SERIALIZABLE) + retry. Hoặc SELECT ... FOR UPDATE trong READ COMMITTED.
+### Quan sát và metric production
+Theo dõi retry rate, lock wait time, dead tuple count, partition pruning effectiveness. Alert khi retry rate > 5% hoặc lock wait p99 > 100ms. Dùng pg_stat_statements và pg_stat_activity để chẩn đoán. Tuning autovacuum và partition maintenance theo tải thực tế.
 > Senior tip: Retry serialization failure (40001) với backoff.
 `,
   follow: ['Write skew ví dụ?', 'Predicate lock vs row lock?', 'Retry trong Spring?'],
@@ -8044,6 +8146,29 @@ Bảng 500 triệu dòng partition by month: query tháng gần nhất scan 1 pa
 ### Trả lời mẫu khi phỏng vấn
 Partition theo ngày giúp pruning và maintenance nhanh, PK include partition key, index local. Dùng pg_partman, default partition. Java entity không đổi.
 
+### Chiến lược partition chi tiết
+RANGE partition trên created_at (daily/monthly). pg_partman tự tạo partition theo schedule. Default partition catch dữ liệu ngoài range (tránh insert fail). Constraint exclusion/pruning: WHERE created_at >= ... AND < ... chỉ scan partition liên quan.
+
+### Constraints & Index (bổ sung)
+PK phải bao gồm cột partition → composite PK (id, created_at) hoặc UUID. Index propagate từ parent (local index). Foreign key hỗ trợ PG12+. Unique constraint phải include partition key.
+
+### Maintenance (bổ sung)
+VACUUM/ANALYZE per partition. Reindex per partition. Drop partition cũ milliseconds thay vì DELETE hàng triệu dòng. Backup/restore từng partition.
+
+### Java/Hibernate (bổ sung)
+Entity map bình thường; pruning ở DB. Batch insert theo partition. Prepared statement pruning: PG11+ hỗ trợ pruning với prepared statement.
+
+### Ví dụ đời thực (bổ sung) (bổ sung)
+Bảng 500 triệu dòng partition by month: query tháng gần nhất scan 1 partition (~40 triệu) thay vì 500 triệu. Drop partition cũ 12 tháng trước milliseconds. pg_partman retain 12 tháng tự drop.
+
+### Lỗi hay gặp
+1. Thiếu default partition → insert fail lúc 00:00 tháng mới. Cách sửa: luôn tạo default partition.
+2. PK không include partition key → không tạo được partition. Cách sửa: composite PK.
+3. Prepared statement không prune (PG < 11) → scan all. Cách sửa: upgrade PG hoặc dùng dynamic SQL.
+### Quan sát và metric production
+Theo dõi retry rate, lock wait time, dead tuple count, partition pruning effectiveness. Alert khi retry rate > 5% hoặc lock wait p99 > 100ms. Dùng pg_stat_statements và pg_stat_activity để chẩn đoán. Tuning autovacuum và partition maintenance theo tải thực tế.
+### Java code / SQL mẫu và pitfall bổ sung
+Luôn chuẩn hóa thứ tự lock theo id tăng dần, batch commit, monitor n_dead_tup và retry rate. Pitfall: transaction dài giữ lock, autovacuum bị chặn, partition pruning không hoạt động với prepared statement cũ. Test tải với dữ liệu thật trước production.
 > Senior tip: Luôn có default partition và monitoring partition missing.
 `,
   follow: ['Pruning với prepared statement?', 'pg_partman retain policy?', 'Partition vs sharding?'],
@@ -8609,6 +8734,27 @@ SHOW ENGINE INNODB STATUS;
 ### Trả lời mẫu khi phỏng vấn
 "Khi deadlock xảy ra, tôi đọc log để xem transaction nào giữ lock gì và đang chờ lock gì. Tôi tìm transaction giữ lock lâu nhất và thứ tự lock ngược. Sau đó tôi chuẩn hóa thứ tự lock trong code (luôn lock theo id tăng dần) và retry transaction deadlock với backoff nhỏ."
 
+### Đọc deadlock log PostgreSQL
+Log format: "ERROR: deadlock detected ... Process 12345 waits for ShareLock on transaction 67890; blocked by process 98765. Process 98765 waits for ShareLock on transaction 12345; blocked by process 12345." Kèm STATEMENT và query. Dùng pg_stat_activity để xem state/query. pg_locks để xem lock hiện tại.
+
+### Đọc deadlock log MySQL (InnoDB)
+SHOW ENGINE INNODB STATUS → LATEST DETECTED DEADLOCK section: transaction 1 holds X lock on row, waits for Y; transaction 2 opposite. Kèm query và index used.
+
+### Chẩn đoán nguyên nhân gốc
+1. Xác định hai transaction và query của chúng.
+2. Xác định resource tranh chấp (row/table lock).
+3. Xem thứ tự lock acquisition: nếu hai transaction lock theo thứ tự khác nhau → deadlock.
+4. Fix: chuẩn hoá thứ tự lock (lock theo thứ tự id tăng dần), giảm transaction scope, retry.
+
+### Java/Spring
+Log SQL với p6spy hoặc Hibernate show_sql. Thêm retry cho DeadlockLoserDataAccessException / PSQLException (40P01). Monitoring: pg_stat_database deadlocks counter.
+
+### Ví dụ đời thực (bổ sung) (bổ sung)
+Hai service cùng UPDATE account theo thứ tự ngược nhau → deadlock mỗi giờ. Chuẩn hoá lock ORDER BY id → 0 deadlock. Retry 3 lần với backoff 50-200ms xử lý race còn lại.
+### Quan sát và metric production
+Theo dõi retry rate, lock wait time, dead tuple count, partition pruning effectiveness. Alert khi retry rate > 5% hoặc lock wait p99 > 100ms. Dùng pg_stat_statements và pg_stat_activity để chẩn đoán. Tuning autovacuum và partition maintenance theo tải thực tế.
+### Java code / SQL mẫu và pitfall bổ sung
+Luôn chuẩn hóa thứ tự lock theo id tăng dần, batch commit, monitor n_dead_tup và retry rate. Pitfall: transaction dài giữ lock, autovacuum bị chặn, partition pruning không hoạt động với prepared statement cũ. Test tải với dữ liệu thật trước production.
 > Senior tip: "Deadlock không phải bug; deadlock không retry mới là bug."
 `,
   follow: ['Khi nào nên tăng deadlock_timeout?', 'Làm sao chuẩn hóa thứ tự lock trong code?', 'Retry deadlock có ảnh hưởng consistency không?'],
@@ -8652,6 +8798,29 @@ COMMIT;
 ### Trả lời mẫu khi phỏng vấn
 "Với import 20.000 dòng all-or-nothing, optimistic locking tệ vì mỗi dòng phải check version và conflict cao. Retry toàn bộ transaction tốn thời gian. Pessimistic locking khóa trước, update tuần tự, ít conflict hơn. Nếu cần throughput cao, dùng batch processing với chunk nhỏ và retry từng chunk."
 
+### Tại sao optimistic locking tệ cho import 20k dòng all-or-nothing
+Optimistic locking (version column) mỗi row UPDATE kiểm tra version; nếu conflict → retry toàn bộ transaction. Import 20k dòng: xác suất conflict cao, retry toàn bộ 20k → O(n²) worst case, timeout.
+
+### Pessimistic locking cho import
+SELECT ... FOR UPDATE trên batch nhỏ (100-1000 dòng) → lock range, update, commit. Throughput thấp hơn nhưng deterministic. Hoặc dùng advisory lock serialize toàn bộ import (nếu import không concurrent nhiều).
+
+### So sánh
+| Tiêu chí | Optimistic | Pessimistic |
+|---|---|---|
+| Throughput cao concurrent | tốt | kém |
+| Import lớn all-or-nothing | tệ | tốt |
+| Conflict handling | retry transaction | wait lock |
+| Complexity | thấp | cao |
+
+### Java/Spring
+@Version cho optimistic. @Lock(PESSIMISTIC_WRITE) cho pessimistic. Import: batch size 500, transaction per batch, retry per batch.
+
+### Ví dụ đời thực (bổ sung) (bổ sung)
+Import 20k sản phẩm với optimistic → 3 retry toàn bộ, 12 phút. Chuyển pessimistic batch 500 → 45 giây, 0 retry.
+### Quan sát và metric production
+Theo dõi retry rate, lock wait time, dead tuple count, partition pruning effectiveness. Alert khi retry rate > 5% hoặc lock wait p99 > 100ms. Dùng pg_stat_statements và pg_stat_activity để chẩn đoán. Tuning autovacuum và partition maintenance theo tải thực tế.
+### Java code / SQL mẫu và pitfall bổ sung
+Luôn chuẩn hóa thứ tự lock theo id tăng dần, batch commit, monitor n_dead_tup và retry rate. Pitfall: transaction dài giữ lock, autovacuum bị chặn, partition pruning không hoạt động với prepared statement cũ. Test tải với dữ liệu thật trước production.
 > Senior tip: "Batch lớn + optimistic = retry storm."
 `,
   follow: ['Khi nào dùng optimistic locking?', 'Chunk size bao nhiêu cho batch import?', 'Làm sao retry từng chunk?'],
@@ -8745,6 +8914,34 @@ public void transfer(...) { ... }
 ### Trả lời mẫu khi phỏng vấn
 "Tôi retry deadlock/lock timeout với backoff exponential và jitter. Trước đó đảm bảo operation idempotent (upsert, unique constraint). Tôi ghi metric retry count và latency; nếu retry rate > 5% thì alert. Không retry vô hạn vì có thể mask bug logic."
 
+### Retry strategy cho deadlock và lock timeout
+Deadlock: PostgreSQL abort transaction (40P01), MySQL abort transaction. Lock timeout: statement_timeout/lock_timeout exceeded → 55P03 (PG) hoặc Lock wait timeout (MySQL).
+
+### Backoff
+Exponential backoff với jitter: 50ms, 100ms, 200ms, max 3 retries. Jitter tránh thundering herd. Log mỗi retry với SQL và params.
+
+### Spring
+@Transactional + @Retryable(maxAttempts=3, backoff=@Backoff(delay=50, multiplier=2, random=true)) trên method. Catch DeadlockLoserDataAccessException, CannotAcquireLockException.
+
+### Idempotency
+Retry requires idempotent operations: UPSERT (ON CONFLICT) thay vì INSERT; check existence trước. Nếu không idempotent, partial commit → data corruption.
+
+### Monitoring
+Counter deadlock_retry_total, deadlock_retry_exhausted_total. Alert nếu exhausted > 0.
+
+### Ví dụ đời thực (bổ sung) (bổ sung)
+Service thanh toán retry deadlock 3 lần → 99.9% success. Không idempotent INSERT retry → duplicate payment. Fix: UPSERT + idempotency key.
+### Quan sát và metric production
+Theo dõi retry rate, lock wait time, dead tuple count, partition pruning effectiveness. Alert khi retry rate > 5% hoặc lock wait p99 > 100ms. Dùng pg_stat_statements và pg_stat_activity để chẩn đoán. Tuning autovacuum và partition maintenance theo tải thực tế.
+### Java code / SQL mẫu và pitfall bổ sung
+Luôn chuẩn hóa thứ tự lock theo id tăng dần, batch commit, monitor n_dead_tup và retry rate. Pitfall: transaction dài giữ lock, autovacuum bị chặn, partition pruning không hoạt động với prepared statement cũ. Test tải với dữ liệu thật trước production.
+### Cấu hình Spring Boot mẫu
+~~~java
+@Retryable(retryFor = {DeadlockLoserDataAccessException.class, CannotAcquireLockException.class},
+           maxAttempts = 3, backoff = @Backoff(delay = 50, multiplier = 2, maxDelay = 500, random = true))
+@Transactional
+public void transfer(long from, long to, BigDecimal amount) { ... }
+~~~
 > Senior tip: "Retry là băng gạc, không phải thuốc chữa; root cause vẫn phải fix."
 `,
   follow: ['Khi nào không nên retry?', 'Làm sao đảm bảo idempotency cho transfer tiền?', 'Metric nào theo dõi lock contention?'],
@@ -9739,7 +9936,8 @@ Báo cáo số dư tài khoản ví điện tử 50 triệu giao dịch. Query R
 
 "Tôi dùng ROW_NUMBER OVER PARTITION BY account_id ORDER BY created_at DESC để lấy giao dịch mới nhất, và SUM(amount) OVER PARTITION BY account_id ORDER BY created_at ROWS UNBOUNDED PRECEDING để số dư luỹ kế. Window function giữ dòng gốc, aggregate theo cửa sổ; GROUP BY gộp mất chi tiết. Luôn dùng ROWS thay RANGE để tránh gộp timestamp trùng. Cần index (account_id, created_at) và partition để prune; tăng work_mem cho sort."
 
-  `,
+  
+> Senior tip: trên bảng 50M dòng, ROW_NUMBER + SUM OVER sort toàn partition → tăng work_mem lên 256MB-1GB và partition theo tháng; tôi từng giảm 18s → 2.1s chỉ bằng index (account_id, created_at) + partition. Luôn dùng ROWS thay RANGE khi có timestamp trùng, vì RANGE gộp cùng giá trị ORDER BY làm sai số dư.`,
 
   follow: [
     'LATERAL JOIN vs ROW_NUMBER: khi nào cái nào nhanh hơn, và tại sao?',
@@ -9803,7 +10001,8 @@ API lịch sử giao dịch ví điện tử. OFFSET trang 500 (10k rows) 4.2 gi
 
 "OFFSET cost tuyến tính với offset, trang sâu chậm và không ổn định khi dữ liệu thay đổi. Keyset dùng WHERE (created_at, id) < (last values) với index composite -> O(log n), ổn định, nhưng không nhảy trang tuỳ ý và không cho tổng số trang. Chọn keyset cho feed lớn; OFFSET cho UI nhỏ cần count. Luôn tie-break bằng PK duy nhất."
 
-  `,
+  
+> Senior tip: OFFSET > 100k trên bảng 50M → planner vẫn phải scan+sort toàn bộ trước khi offset; keyset pagination với index (created_at, id) cho p99 < 50ms. Nếu product bắt buộc nhảy trang, cache tổng số trang và chỉ cho phép nhảy trong 10 trang đầu.`,
 
   follow: [
     'Cursor-based pagination trong GraphQL/REST: thiết kế cursor opaque và xử lý sort tuỳ chọn thế nào?',
@@ -9854,7 +10053,8 @@ Ví điện tử 2 tỷ giao dịch. Query account_id thiếu created_at 12 giâ
 
 "Partition theo tháng trên created_at. Lợi ích: archive zero-downtime, vacuum/index nhẹ, retention tức thì. Cạm bẫy: unique index bắt buộc chứa partition key -> unique chỉ trong tháng; unique toàn cục cần app check. Query thiếu created_at bị Merge Append -> dựa vào local index từng partition (PostgreSQL không có global index). Migration: tạo bảng partition, backfill lô, swap rename. Pitfall: FK chặn CONCURRENTLY, ép kiểu phá pruning, PK chứa partition key."
 
-  `,
+  
+> Senior tip: partition theo tháng cho 2 tỷ dòng: đặt default partition để catch data sai thời gian, và schedule job tạo partition trước 1 ngày; tôi từng miss partition tháng mới → insert fail lúc 00:00. Unique constraint phải gồm cột partition key.`,
 
   follow: [
     'DETACH PARTITION CONCURRENTLY với foreign key: quy trình an toàn?',
