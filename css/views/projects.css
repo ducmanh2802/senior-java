@@ -30,7 +30,7 @@
 
 /* Interview answer details */
 .view-projects .pr-answer { margin: 8px 0; }
-.view-projects .pr-answer summary { cursor: pointer; font-weight: 600; color: var(--text-muted); }
+.view-projects .pr-answer summary { cursor: pointer; font-weight: 600; color: var(--muted); }
 .view-projects .pr-answer[open] summary { color: var(--accent); }
 .view-projects .pr-answer .md { margin: 8px 0 0; padding: 8px; background: var(--surface-2); border-radius: var(--radius-sm); }
 

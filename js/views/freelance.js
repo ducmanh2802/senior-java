@@ -236,7 +236,7 @@
       const sample = samples[i] || null;
       const saved = ans[String(i)] || '';
       return '<div class="card freelance-screen"><h4>' + esc((i + 1) + '. ' + q) + '</h4>' +
-        (sample ? '<div class="freelance-sample"><h5>' + t('sample') + '</h5><div class="md">' + App.md(sample) + '</div></div>' : '') +
+        (sample ? '<div class="freelance-sample"><h5>' + t('sample') + '</h5><div class="md">' + App.md(sample.modelAnswer || '') + '</div></div>' : '') +
         '<textarea class="textarea" data-act="screeningText" data-i="' + i + '" aria-label="' + esc(t('yourAnswer')) + '">' + esc(saved) + '</textarea>' +
         '<div class="row freelance-screen-actions"><button type="button" class="btn sm" data-act="saveScreening" data-i="' + i + '">' + t('saveAns') + '</button>' +
         '<span class="small muted freelance-saved-msg" id="freelance-saved-' + i + '"></span></div></div>';

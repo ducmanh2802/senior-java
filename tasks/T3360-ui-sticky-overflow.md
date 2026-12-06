@@ -1,6 +1,6 @@
 # T3360 — UI: header dính chui dưới topbar, tràn ngang ở 360px (quiz, exam, aws, ckad, sdlc, learn)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `css/views/quiz.css`, `css/views/exam.css`, `css/views/aws.css`, `css/views/ckad.css`, `css/views/sdlc.css`, `css/views/learn.css`
 
@@ -26,3 +26,31 @@ Owns: `css/views/quiz.css`, `css/views/exam.css`, `css/views/aws.css`, `css/view
 `node scripts/validate.js` → OK. KHÔNG commit. Xong: `Status: DONE`, Notes ghi từng selector đã sửa.
 
 ## Notes
+Đã sửa các selector sau:
+
+**quiz.css:**
+- `.view-quiz .quiz-head`: `top: 64px` → `top: var(--topbar-h)`; thêm `background: var(--surface); border-bottom: 1px solid var(--border)`
+- Media query `@media (max-width: 560px)`: `.view-quiz .quiz-head { top: 56px; }` → `top: var(--topbar-h)`
+- Media query `@media (max-width: 360px)`: `.view-quiz .quiz-head { top: 56px; }` → `top: var(--topbar-h)`
+- Thêm `.view-quiz .quiz-setup .chip { white-space: normal; }` cho chip xuống dòng
+
+**exam.css:**
+- `.view-exam .exam-head`: `top: 0` → `top: var(--topbar-h)`; thêm `background: var(--surface); border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 8px`
+
+**aws.css:**
+- `.view-aws .aws-head`: `top: 0` → `top: var(--topbar-h)`; thêm `background: var(--surface); border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 8px`
+
+**ckad.css:**
+- `.view-ckad .ck-bar`: `top: 64px` → `top: var(--topbar-h)`; thêm `background: var(--surface); border-bottom: 1px solid var(--border); padding: 8px 0`
+
+**sdlc.css:**
+- `.view-sdlc .sd-step`: `white-space: nowrap` → `white-space: normal`
+
+**learn.css:**
+- `.view-learn .ln-list a`: `grid-template-columns: 24px 1fr auto` → `grid-template-columns: 24px minmax(0, 1fr) auto`
+- Thêm `.view-learn .ln-title { overflow-wrap: anywhere; }`
+
+Lưu ý: `node scripts/validate.js` báo lỗi ở `labs-incident.js` (lỗi cú pháp có sẵn từ trước) và `index-light.js` đã cũ (cần chạy `build-light-index.js` nhưng bị chặn do lỗi labs-incident.js). Các lỗi này không liên quan đến thay đổi CSS của task này.
+Reviewed-by: verify-only (code/UI task)
+Verify-failed: 2026-12-06 15:25:55
+Integrator (2026-12-06): committed; #/sdlc still 371px wide at 360px (another element than .sd-step), follow-up in the UI upgrade work.

@@ -58,7 +58,7 @@
 .view-upwork .uw-draft { width: 100%; font-family: inherit; }
 .view-upwork .uw-practice-tools { gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
 .view-upwork .uw-practice-tools .mic-btn { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; }
-.view-upwork .uw-practice-tools .mic-btn.recording { background: var(--danger); color: #fff; animation: uw-pulse 1s infinite; }
+.view-upwork .uw-practice-tools .mic-btn.recording { background: var(--bad); color: var(--surface); animation: uw-pulse 1s infinite; }
 .view-upwork .uw-practice-tools .mic-btn[hidden] { display: none !important; }
 .view-upwork .uw-grade-result { margin-top: 12px; }
 .view-upwork .uw-random { flex: 1 1 auto; max-width: 220px; }

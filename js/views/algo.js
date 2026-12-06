@@ -267,7 +267,7 @@
     root.innerHTML =
       '<div class="page-head">' +
         '<div><h1>' + App.t('algo.title') + '</h1>' +
-        '<p>' + solved + '/' + all.length + ' ' + App.t('algo.solvedText', {n: solved}) + ' · ' + list.length + ' ' + App.t('algo.matchedText', {n: list.length}) + '</p></div>' +
+        '<p>' + App.t('algo.solvedText', {n: solved}) + ' · ' + App.t('algo.matchedText', {n: list.length}) + '</p></div>' +
         '<div class="row"><button type="button" class="btn primary" id="algoRandom">' + App.t('algo.randomBtn') + '</button>' +
         '<a class="btn" href="#/algo">' + App.t('algo.viewAllBtn') + '</a></div>' +
       '</div>' +

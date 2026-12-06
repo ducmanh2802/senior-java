@@ -79,6 +79,10 @@
   border-radius: 4px; padding: 0 5px;
 }
 
+/* ---------- học offline ---------- */
+.view-account .acc-offline-progress { margin-top: 10px; height: 8px; }
+.view-account .acc-offline-progress > i { transition: width .3s ease; }
+
 /* ---------- responsive ---------- */
 @media (max-width: 640px) {
   .view-account .acc-email, .view-account .acc-name-form { max-width: none; }

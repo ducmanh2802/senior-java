@@ -27,12 +27,12 @@ const BUDGET_EAGER = 400 * 1024;    // views lazy since 2026-11-04 (was 1000 KB 
 // learn 14 MB, labs 5 MB, bugs/sd 3 MB, bank topic 4 MB, dashboard 1500 KB.
 const BUDGET_ROUTE_DATA = { quiz: 800 * 1024, exam: 800 * 1024, algo: 2048 * 1024, speak: 800 * 1024, news: 0,
   'legal/privacy': 0, 'legal/terms': 0, roadmap: 800 * 1024, account: 800 * 1024, bank: 800 * 1024,
-  learn: 14336 * 1024, labs: 5120 * 1024, bugs: 3072 * 1024, sd: 3072 * 1024,
+  learn: 1024 * 1024, labs: 5120 * 1024, bugs: 3072 * 1024, sd: 3072 * 1024,
   // 2026-12-02 (T3329, docs/AUDIT.md #12): these routes no longer await the whole bank. legal/about counts from the
   // light index (was 29.6 MB), mock/interview/jobs-prep load q:<file> groups of the chosen topics after the user acts
   // (were 23.1 / 22.4 / 22.5 MB), projects reads lesson titles from the index (was 11.9 MB). ~50% headroom.
   mock: 800 * 1024, legal: 800 * 1024, 'legal/about': 800 * 1024, interview: 1200 * 1024, 'jobs/prep': 500 * 1024,
-  projects: 2560 * 1024 };
+  projects: 2560 * 1024, path: 1024 * 1024 };
 // Landing page: eager shell + awaited data, total. The dashboard renders from the generated light index
 // (js/data/index-light.js, ~100 KB) instead of the ~6 MB of questions/lessons/algos it used to await.
 const BUDGET_ROUTE_TOTAL = { dashboard: 1500 * 1024 };   // 1200 → 700 KB when views went lazy (2026-11-04)

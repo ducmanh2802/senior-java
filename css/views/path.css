@@ -53,7 +53,6 @@
 .view-path .path-peek { justify-self: start; }
 
 /* locked stages stay readable but dimmed until the learner chooses "study ahead" */
-.view-path .path-stage.is-locked:not(.is-peeked) .path-main,
 .view-path .path-stage.is-locked:not(.is-peeked) .path-num { opacity: .6; }
 
 /* ---------- stage body ---------- */

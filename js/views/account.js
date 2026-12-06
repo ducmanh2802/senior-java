@@ -123,6 +123,14 @@
       'acc.payStPending': 'Đang chờ', 'acc.payStPaid': 'Đã thanh toán', 'acc.payStFailed': 'Lỗi', 'acc.payStCancelled': 'Đã huỷ',
       'acc.prod.pro_1m': 'Pro 1 tháng', 'acc.prod.pro_3m': 'Pro 3 tháng', 'acc.prod.pro_12m': 'Pro 12 tháng', 'acc.prod.interview_5': 'Gói 5 phiên phỏng vấn',
       'acc.payRefund': 'Cần hoàn tiền hoặc thanh toán chưa được kích hoạt? Xem <a href="#/legal/terms">điều khoản thanh toán & hoàn tiền</a>.',
+      'acc.offlineTitle': 'Học offline',
+      'acc.offlineDesc': 'Tải khoảng 12 MB (đã nén) một lần. Sau đó bạn có thể học mọi tính năng (ngân hàng câu hỏi, flashcard, trắc nghiệm, thuật toán, phỏng vấn thử…) khi mất mạng trên trình duyệt này. Nội dung mới sẽ tự cập nhật khi có mạng.',
+      'acc.offlineSaveDataWarn': 'Trình duyệt báo "tiết kiệm dữ liệu" bật. Việc tải ~12 MB có thể vượt gói dữ liệu di động.',
+      'acc.offlineBtn': 'Tải toàn bộ dữ liệu',
+      'acc.offlineProgress': 'Đang tải {done}/{total}…',
+      'acc.offlineDone': 'Đã tải xong, có thể học offline.',
+      'acc.offlinePartial': 'Một số phần chưa tải được, bấm lại để thử tiếp.',
+      'acc.offlineLoading': 'Đang tải…',
     },
     en: {
       'acc.title': 'Account',
@@ -244,6 +252,14 @@
       'acc.payStPending': 'Pending', 'acc.payStPaid': 'Paid', 'acc.payStFailed': 'Failed', 'acc.payStCancelled': 'Cancelled',
       'acc.prod.pro_1m': 'Pro 1 month', 'acc.prod.pro_3m': 'Pro 3 months', 'acc.prod.pro_12m': 'Pro 12 months', 'acc.prod.interview_5': '5 interview sessions pack',
       'acc.payRefund': 'Need a refund, or a payment was not activated? See the <a href="#/legal/terms">payment & refund terms</a>.',
+      'acc.offlineTitle': 'Offline study',
+      'acc.offlineDesc': 'Download ~12 MB (compressed) once. After that you can use all features (question bank, flashcards, quizzes, algorithms, mock interviews…) offline in this browser. New content auto-updates when online.',
+      'acc.offlineSaveDataWarn': 'Browser reports "data saver" is on. Downloading ~12 MB may exceed your mobile data plan.',
+      'acc.offlineBtn': 'Download all data',
+      'acc.offlineProgress': 'Downloading {done}/{total}…',
+      'acc.offlineDone': 'Download complete, ready for offline study.',
+      'acc.offlinePartial': 'Some parts failed to download, press again to retry.',
+      'acc.offlineLoading': 'Downloading…',
     },
   });
 
@@ -520,7 +536,7 @@
       '</form>' +
       '<p class="small acc-msg" id="accNameMsg" role="status"></p>' +
     '</section>' +
-    syncHtml() + quotaHtml() + planHtml() + dataHtml() + dangerHtml();
+    syncHtml() + quotaHtml() + planHtml() + dataHtml() + offlineHtml() + dangerHtml();
   }
 
   /** Card trạng thái đồng bộ. */
@@ -686,6 +702,19 @@
         '<button type="button" class="btn" id="accSignOut">' + tr('signOut') + '</button>' +
       '</div>' +
       '<p class="small acc-msg" id="accDataMsg" role="status"></p>' +
+    '</section>';
+  }
+
+  /** Card học offline. */
+  function offlineHtml() {
+    return '<section class="card acc-card">' +
+      '<h2>' + tr('offlineTitle') + '</h2>' +
+      '<p class="muted">' + tr('offlineDesc') + '</p>' +
+      '<div class="row acc-actions">' +
+        '<button type="button" class="btn primary" id="accOfflineBtn">' + tr('offlineBtn') + '</button>' +
+      '</div>' +
+      '<div class="progress acc-offline-progress" id="accOfflineProgress" role="progressbar" aria-label="' + esc(tr('offlineLoading')) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><i></i></div>' +
+      '<p class="small acc-msg" id="accOfflineMsg" role="status"></p>' +
     '</section>';
   }
 
@@ -897,6 +926,43 @@
         setMsg(dataMsg, tr('exportFail', { err: errText(e) }), 'bad');
       } finally {
         expBtn.disabled = false;
+      }
+    });
+
+    // Học offline — tải toàn bộ dữ liệu để dùng khi mất mạng.
+    const offlineBtn = root.querySelector('#accOfflineBtn');
+    const offlineProgress = root.querySelector('#accOfflineProgress');
+    const offlineMsg = root.querySelector('#accOfflineMsg');
+    if (offlineBtn) offlineBtn.addEventListener('click', async () => {
+      // Cảnh báo nếu trình duyệt bật "tiết kiệm dữ liệu".
+      if (navigator.connection && navigator.connection.saveData) {
+        setMsg(offlineMsg, tr('offlineSaveDataWarn'), 'warn');
+      }
+      offlineBtn.disabled = true;
+      offlineProgress.hidden = false;
+      offlineProgress.querySelector('i').style.width = '0%';
+      offlineProgress.setAttribute('aria-valuenow', '0');
+      setMsg(offlineMsg, tr('offlineLoading'), null);
+      try {
+        const allLoaded = await App.loadAllData((done, total) => {
+          // Chỉ cập nhật DOM nếu phần tử vẫn còn trong document (người dùng chưa rời trang).
+          if (!document.body.contains(offlineProgress)) return;
+          const pct = total > 0 ? Math.round(done / total * 100) : 0;
+          offlineProgress.querySelector('i').style.width = pct + '%';
+          offlineProgress.setAttribute('aria-valuenow', String(pct));
+          setMsg(offlineMsg, tr('offlineProgress', { done: done, total: total }), null);
+        });
+        if (!document.body.contains(offlineProgress)) return; // trang đã bị gỡ
+        if (allLoaded) {
+          setMsg(offlineMsg, tr('offlineDone'), 'ok');
+        } else {
+          setMsg(offlineMsg, tr('offlinePartial'), 'bad');
+          offlineBtn.disabled = false;
+        }
+      } catch (e) {
+        if (!document.body.contains(offlineProgress)) return;
+        setMsg(offlineMsg, tr('offlinePartial'), 'bad');
+        offlineBtn.disabled = false;
       }
     });
 

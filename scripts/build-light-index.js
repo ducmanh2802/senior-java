@@ -35,7 +35,8 @@ function build(w) {
     // [id, topic, level] (+ ['en', q] for English questions: the dashboard's speaking fallback shows q)
     questions: arr(w.QUESTIONS).map(q => q.lang === 'en' ? [q.id, q.topic, q.level, 'en', q.q] : [q.id, q.topic, q.level]),
     algos: arr(w.ALGOS).map(a => pick(a, ['id', 'title', 'difficulty', 'pattern'])),
-    lessons: arr(w.LESSONS).map(l => pick(l, ['id', 'track', 'order', 'title', 'level', 'minutes'])),
+    // ex = number of exercises (#/learn table of contents: "3 bài tập" and the per-lesson progress state)
+    lessons: arr(w.LESSONS).map(l => Object.assign(pick(l, ['id', 'track', 'order', 'title', 'level', 'minutes']), { ex: (l.exercises || []).length })),
     labs: arr(w.LABS).map(l => [l.id, l.category, l.title, l.level]),
     bugs: arr(w.BUGS).map(b => [b.id, b.title, b.level, Array.from(new Set((b.related || []).map(r => String(r).split('-')[0])))]),
     sd: arr(w.SD_PROBLEMS).map(p => pick(p, ['id', 'title'])),

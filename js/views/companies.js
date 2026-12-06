@@ -14,6 +14,7 @@
       'companies.conf.high': 'Cao',
       'companies.conf.medium': 'Trung bình',
       'companies.conf.low': 'Thấp',
+      'companies.confidence': 'Độ tin cậy',
       'companies.dataSource': 'Thông tin tổng hợp từ nguồn công khai — có thể đã cũ, nên luôn kiểm tra lại.',
       'companies.noData': 'Chưa có dữ liệu công ty',
       'companies.noDataDesc': 'Kho dữ liệu đang được cập nhật. Quay lại sau nhé.',
@@ -68,6 +69,7 @@
       'companies.conf.high': 'High',
       'companies.conf.medium': 'Medium',
       'companies.conf.low': 'Low',
+      'companies.confidence': 'Reliability',
       'companies.dataSource': 'Aggregated from public sources — may be outdated, always verify.',
       'companies.noData': 'No company data yet',
       'companies.noDataDesc': 'Data is being updated. Check back later.',
@@ -246,7 +248,7 @@
           '<div class="progress" role="progressbar" aria-label="' + App.t('companies.readiness') + ' ' + App.esc(c.name) + '" aria-valuenow="' + r.score + '" aria-valuemin="0" aria-valuemax="100"><i class="accent" style="width:' + r.score + '%"></i></div></div>' +
         '<div class="row co-card-meta">' +
           '<span class="badge accent">' + App.esc(TYPE_LABEL[c.type] || c.type || '') + '</span>' +
-          '<span class="badge ' + conf + '">' + App.t('companies.dataSource').split(' ')[0] + ': ' + App.esc(CONF_LABEL[c.confidence] || c.confidence || '?') + '</span>' +
+            '<span class="badge ' + conf + '">' + App.t('companies.confidence') + ': ' + App.esc(CONF_LABEL[c.confidence] || c.confidence || '?') + '</span>' +
         '</div>' +
         (focus ? '<div class="row co-card-focus">' + focus + '</div>' : '') +
       '</a>';
@@ -351,7 +353,7 @@
           '<div><h1>' + App.esc(c.name) + '</h1>' +
           '<div class="row co-head-meta">' +
             '<span class="badge accent">' + App.esc(TYPE_LABEL[c.type] || c.type || '') + '</span>' +
-            '<span class="badge ' + conf + '">' + App.t('companies.dataSource').split(' ')[0] + ': ' + App.esc(CONF_LABEL[c.confidence] || c.confidence || '?') + '</span>' +
+          '<span class="badge ' + conf + '">' + App.t('companies.confidence') + ': ' + App.esc(CONF_LABEL[c.confidence] || c.confidence || '?') + '</span>' +
             (c.englishRequired ? '<span class="badge info">' + App.t('companies.englishRequired') + '</span>' : '') +
           '</div></div>' +
         '</div>' +

@@ -1,6 +1,6 @@
 # T3353 — Dung lượng: #/learn (mục lục) và #/path không chờ cả nhóm `lessons`
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/learn.js`, `js/views/path.js`, `js/core/data-manifest.js`, `scripts/check-budget.js`
 
@@ -28,3 +28,6 @@ Light index đã có sẵn các trường này: `App.lite('lessons')` trả về
 Xong: sửa dòng `Status:` thành `Status: DONE`, Notes ghi số đo trước/sau của `check-budget.js` và các chỗ đã chuyển sang nạp theo track.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
+Verify-failed: 2026-12-06 14:16:29
+Integrator (2026-12-06): light rows have no exercises array, so the table of contents showed "0 bài tập"; added the count `ex` to the light index (scripts/build-light-index.js) and learn.js reads it. learn 850 KB, path 873 KB (budget 1024 KB). Committed by integrator.

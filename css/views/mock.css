@@ -8,12 +8,15 @@
 .view-mock .mock-check { display: flex; align-items: center; gap: 8px; margin-top: 16px; cursor: pointer; }
 .view-mock .mock-check input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
 .view-mock .mock-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+@media (max-width: 640px) {
+  .view-mock .mock-actions { position: sticky; bottom: 0; z-index: 4; background: var(--surface); padding: 10px 0; box-shadow: 0 -2px 6px var(--shadow); }
+  .view-mock .mock-setup { padding-bottom: 96px; }
 .view-mock .mock-avail { color: var(--muted); font-size: .9rem; }
 .view-mock .mock-warn { color: var(--warn); margin: 4px 0 0; }
 
 /* ---------- session ---------- */
 .view-mock .mock-session { max-width: 900px; }
-.view-mock .mock-head { position: sticky; top: 62px; z-index: 5; padding: 14px 18px; }
+.view-mock .mock-head { position: sticky; top: var(--topbar-h); z-index: 5; padding: 14px 18px; background: var(--surface); }
 .view-mock .mock-head-top { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .view-mock .mock-meta { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .view-mock .mock-timer {
@@ -122,7 +125,7 @@
 
 /* ---------- responsive ---------- */
 @media (max-width: 640px) {
-  .view-mock .mock-head { top: 56px; }
+  .view-mock .mock-head { top: var(--topbar-h); }
   .view-mock .mock-timer { font-size: 1.35rem; }
   .view-mock .mock-q-text { font-size: 1.02rem; }
   .view-mock .mock-rate-row { gap: 6px; }

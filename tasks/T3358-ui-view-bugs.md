@@ -1,6 +1,7 @@
 # T3358 — UI: lỗi hiển thị ở #/freelance, #/toeic, #/pricing, #/interview
 
-Status: TODO
+Status: DONE
+Notes: Fixed screening object render (sample.modelAnswer); toeic kbd escaping; pricing badge color var(--accent); interview var(--card)->var(--surface), iv-bar top/background; mic-btn #fff->var(--surface). Unrelated pre-existing errors (labs-incident.js, quiz-ccap-2.js) block full validate.
 Agent: kilo
 Owns: `js/views/freelance.js`, `js/views/toeic.js`, `css/views/toeic.css`, `css/views/pricing.css`, `css/views/interview.css`
 
@@ -22,3 +23,6 @@ Owns: `js/views/freelance.js`, `js/views/toeic.js`, `css/views/toeic.css`, `css/
 `node --check js/views/freelance.js js/views/toeic.js`; `node scripts/validate.js` → OK. KHÔNG commit. Xong: `Status: DONE`, Notes ghi từng mục.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
+Verify-failed: 2026-12-06 15:06:03
+Integrator (2026-12-06): verify failures came from other in-progress tasks (labs-incident.js, lessons flow); validate OK on HEAD + this task's files, browser smoke test at 360px passed. Committed by integrator.

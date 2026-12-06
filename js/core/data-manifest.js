@@ -85,8 +85,8 @@
       'legal/privacy': [],
       'legal/terms': [],
       interview: ['companies', 'index'],                      // company presets + App.stats(); seeds: App.needTopics on start
-      learn: ['lessons', 'index', 'glossary', 'related'],
-      path: ['lessons', 'index', 'glossary', 'pathbasics'],
+      learn: ['index', 'glossary'],
+      path: ['index', 'glossary', 'pathbasics'],
       assess: ['index', 'companies', 'assess'],              // placement test: the view awaits 'quiz' on start (docs/ASSESS.md)
       speak: ['drills'],
       news: [],

@@ -423,7 +423,7 @@
     el.classList.toggle('warn', left >= 0 && left < 30);
     el.classList.toggle('bad', left < 0);
     const sub = root.querySelector('#mockElapsed');
-    if (sub) sub.textContent = App.esc(t('mock.elapsed')) + ' ' + fmtClock(spent);
+    if (sub) sub.textContent = App.t('mock.elapsed') + ' ' + fmtClock(spent);
   }
 
   function showQuestion(root) {
@@ -447,10 +447,10 @@
               '<div class="mock-meta"><span class="badge">' + App.esc(tp.name) + '</span>' +
               '<span class="badge">' + App.esc(String(lvl)) + '</span>' +
               (isAlgo ? '<span class="badge accent">' + App.esc(App.t('mock.codingRound')) + '</span>' : '') +
-              '<span class="badge mock-step-badge" id="mockStep">' + App.esc(t('mock.stepQ')) + '</span></div></div>' +
+              '<span class="badge mock-step-badge" id="mockStep">' + App.esc(App.t('mock.stepQ')) + '</span></div></div>' +
             '<div class="mock-timer-wrap">' +
               '<div class="mock-timer" id="mockTimer" role="timer">--:--</div>' +
-              '<div class="mock-timer-sub" id="mockElapsed">' + App.esc(t('mock.elapsed')) + ' 0:00</div>' +
+              '<div class="mock-timer-sub" id="mockElapsed">' + App.esc(App.t('mock.elapsed')) + ' 0:00</div>' +
             '</div>' +
           '</div>' +
           '<div class="mock-progress"><i style="width:' + Math.round(pos / n * 100) + '%"></i></div>' +
@@ -761,7 +761,7 @@
     if (!box) return;
     const st = aiStateFor(it.data.id);
     const step = root.querySelector('#mockStep');
-    if (step) step.textContent = App.esc(st.result ? t('mock.stepGrade') : t('mock.stepQ'));
+    if (step) step.textContent = st.result ? App.t('mock.stepGrade') : App.t('mock.stepQ');
     if (st.error) { box.innerHTML = App.ui.error(st.error); return; }
     box.innerHTML = st.result ? App.ui.feedback(st.result, answerLang()) : '';
   }

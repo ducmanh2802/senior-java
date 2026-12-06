@@ -106,7 +106,7 @@
   // change and reuse it: the stage list does hundreds of lookups per render.
   let _lessonMap = null, _lessonSrc = null;
   const lessonById = id => {
-    const src = window.LESSONS;
+    const src = App.lite('lessons');
     if (src !== _lessonSrc) { _lessonMap = new Map((src || []).map(l => [l.id, l])); _lessonSrc = src; }
     return _lessonMap.get(id) || null;
   };

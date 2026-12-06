@@ -154,14 +154,16 @@
   const saveDraft = (id, i, v) => { try { localStorage.setItem(draftKey(id, i), v); } catch (e) { /* private mode */ } };
   const exId = (l, i) => l.id + '#' + (i + 1);
   const isDone = l => App.store.getStatus(l.id) === 'known';
-  const solved = l => (l.exercises || []).filter((x, i) => App.store.getStatus(exId(l, i)) === 'known').length;
+  // the table of contents renders from light rows (App.lite('lessons'): no exercises array, only the count `ex`)
+  const exCount = l => (l.exercises ? l.exercises.length : (l.ex || 0));
+  const solved = l => { let n = 0; for (let i = 0; i < exCount(l); i++) if (App.store.getStatus(exId(l, i)) === 'known') n++; return n; };
   const state = l => isDone(l) ? 'done' : solved(l) ? 'doing' : 'new';
   const STATE = { done: ['✅', App.t('learn.stateDone')], doing: ['🟡', App.t('learn.stateDoing')], new: ['○', App.t('learn.stateNew')] };
   const WIDE = () => (typeof window !== 'undefined' && window.innerWidth >= 720);
 
   function tracks(list) {
     const by = new Map();
-    (list || App.lessons()).forEach(l => { if (!by.has(l.track)) by.set(l.track, []); by.get(l.track).push(l); });
+    (list || App.lite('lessons')).forEach(l => { if (!by.has(l.track)) by.set(l.track, []); by.get(l.track).push(l); });
     return [...by.entries()];
   }
 
@@ -187,7 +189,7 @@
   // ---------- table of contents ----------
   function trackSections(list) {
     return tracks(list).map(([track, ls]) => {
-      const t = App.topic(track), all = App.lessons().filter(x => x.track === track), d = all.filter(isDone).length;
+      const t = App.topic(track), all = App.lite('lessons').filter(x => x.track === track), d = all.filter(isDone).length;
       return `<section class="card ln-track">
           <div class="ln-track-head"><h2>${esc(t.icon + ' ' + t.name)}</h2><span class="muted small">${d}/${all.length}</span></div>
           <div class="progress" aria-label="${App.t('learn.progressAria', {n: esc(t.name)})}"><i style="width:${Math.round(d / Math.max(all.length, 1) * 100)}%"></i></div>
@@ -195,12 +197,12 @@
             const s = STATE[state(l)];
             return `<li><a href="#/learn/${esc(l.id)}"><span class="ln-state" title="${s[1]}" aria-label="${s[1]}">${s[0]}</span>
               <span class="ln-title">${esc(l.title)}</span>
-              <span class="muted small">${esc(App.LEVELS[l.level] || l.level)} · ${App.t('learn.minutesUnit', {n: l.minutes})} · ${App.t('learn.exercisesUnit', {n: (l.exercises || []).length})}</span></a></li>`;
+              <span class="muted small">${esc(App.LEVELS[l.level] || l.level)} · ${App.t('learn.minutesUnit', {n: l.minutes})} · ${App.t('learn.exercisesUnit', {n: exCount(l)})}</span></a></li>`;
           }).join('')}</ol></section>`;
     }).join('');
   }
   function toc(root) {
-    const all = App.lessons();
+    const all = App.lite('lessons');
     if (!all.length) {
       root.innerHTML = '<div class="page-head"><h1>' + App.t('learn.title') + '</h1></div>' +
         '<div class="empty"><h2>' + App.t('learn.emptyTitle') + '</h2><p>' + App.t('learn.emptyHint') + '</p>' +

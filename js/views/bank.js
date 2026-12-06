@@ -129,6 +129,7 @@
   let filtersOpen = false; // thu gọn bộ lọc trên mobile
   let pendingScrollId = null; // id câu hỏi cần cuộn tới sau render
   let lastOpenId = null; // câu hỏi đang đọc (để nhớ vị trí)
+  let topicLoadGen = 0; // biến đếm thế hệ: bỏ kết quả needTopics cũ khi đổi bộ lọc / rời trang
 
   function esc(s) { return App.esc(s); }
 
@@ -193,11 +194,20 @@
     return lite.map(q => byId[q.id] || q);
   }
 
+  // Set id câu lõi dựng một lần từ light index (tránh indexOf O(n) cho từng câu, mỗi lần render).
+  let coreSet = null;
+  let coreSetSrc = null;
+  function coreIds() {
+    const idx = App.lightIndex();
+    const core = (idx && idx.core) || [];
+    if (coreSetSrc !== core) { coreSetSrc = core; coreSet = new Set(core); }
+    return coreSet;
+  }
+
   /** Câu hỏi có tag 'core' (bộ câu lõi cho 6 tháng ôn). */
   function isCore(q) {
     if ((q.tags || []).indexOf('core') !== -1) return true;
-    const idx = App.lightIndex();
-    return !!(idx && idx.core && idx.core.indexOf(q.id) !== -1);
+    return coreIds().has(q.id);
   }
 
   /** Trả về nhóm dữ liệu 'q:<file>' của chủ đề, hoặc null nếu chủ đề không có file riêng. */
@@ -272,9 +282,13 @@
   function headHtml(q, idx) {
     const due = dueText(q.id);
     const coreBadge = isCore(q) ? '<span class="badge">' + App.t('bank.coreBadge') + '</span>' : '';
+    // Câu chưa nạp (bản light chỉ có id/topic/level) -> hiện trạng thái tải thay vì để trống.
+    const qText = q.q
+      ? App.md(q.q)
+      : '<span class="small muted bank-q-loading" role="status" aria-live="polite">Đang tải câu hỏi…</span>';
     return '<div class="bank-head">' +
       '<span class="bank-idx">' + idx + '</span>' +
-      '<span class="bank-q"' + (q.lang === 'en' ? ' lang="en"' : '') + '>' + App.md(q.q) + '</span>' +
+      '<span class="bank-q"' + (q.lang === 'en' ? ' lang="en"' : '') + '>' + qText + '</span>' +
       '<span class="bank-meta">' + topicBadge(q) + levelBadge(q) + statusDot(q.id) + coreBadge +
         (due ? '<span class="small muted bank-due">ôn lại: ' + due + '</span>' : '') +
       '</span>' +
@@ -290,7 +304,7 @@
     const value = S.answers[q.id] || '';
     const micBtn = App.speech.supported
       ? '<button type="button" class="btn sm mic-btn" data-mic="' + esc(q.id) +
-        ' aria-label="' + App.t('bank.micAria') + '">' + App.t('bank.micBtn') + '</button>'
+        '" aria-label="' + App.t('bank.micAria') + '">' + App.t('bank.micBtn') + '</button>'
       : '';
     const stats = S.speech[q.id] ? App.ui.speechStats(S.speech[q.id]) : '';
     const result = S.aiResult[q.id] ? App.ui.feedback(S.aiResult[q.id], q.lang) : '';
@@ -491,10 +505,40 @@
     return '<div class="bank-list" id="bankList">' + cards + '</div>' + more;
   }
 
+  /** Các chủ đề của những câu đang hiện mà câu hỏi đầy đủ chưa nạp (bản light chưa có đáp án). */
+  function shownTopicsNeedingLoad() {
+    const slice = filtered().slice(0, S.shown);
+    const out = [];
+    slice.forEach(q => {
+      if (!q.a && out.indexOf(q.topic) === -1) out.push(q.topic);
+    });
+    return out;
+  }
+
+  /** Sau khi vẽ danh sách: nếu câu hỏi đầy đủ của các chủ đề đang hiện chưa nạp thì tải đúng các file đó
+   *  (App.needTopics, KHÔNG tải cả ngân hàng) rồi vẽ lại. Biến đếm thế hệ bỏ kết quả cũ khi người dùng
+   *  đổi bộ lọc hoặc rời trang. */
+  function loadShownTopics() {
+    const topics = shownTopicsNeedingLoad();
+    if (!topics.length || App.hasTopics(topics)) return;
+    const gen = topicLoadGen;
+    App.needTopics(topics).then(() => {
+      if (gen !== topicLoadGen || !rootEl) return;   // kết quả của bộ lọc/trang cũ: bỏ
+      renderList();
+    }).catch(() => {
+      if (gen !== topicLoadGen || !rootEl) return;
+      rootEl.querySelectorAll('.bank-q-loading').forEach(el => {
+        el.textContent = 'Không tải được câu hỏi.';
+        el.classList.add('bank-q-error');
+      });
+    });
+  }
+
   /** Render lại phần tiêu đề + danh sách (giữ nguyên focus ô tìm kiếm). */
   function renderList() {
     const listWrap = document.getElementById('bankListWrap');
     if (!listWrap) return;
+    topicLoadGen++;   // vô hiệu hoá các lần tải câu hỏi còn đang bay của danh sách trước
     const all = filtered();
     const count = document.getElementById('bankCount');
     if (count) count.textContent = all.length + ' câu hỏi đang hiển thị';
@@ -506,6 +550,7 @@
       const id = pendingScrollId; pendingScrollId = null;
       scrollToQuestion(id);
     }
+    loadShownTopics();
   }
 
   function scrollToQuestion(id) {
@@ -554,6 +599,8 @@
     rootEl.innerHTML = head + filterBar() + resume + '<div id="bankListWrap">' + listHtml() + '</div>';
     bindEvents();
     syncExpandButtons(all);
+    topicLoadGen++;
+    loadShownTopics();
   }
 
   /** Banner gợi ý tiếp tục đọc câu hỏi lần trước. */
@@ -1060,6 +1107,9 @@
 
       rootEl = document.getElementById('bankRoot');
       bindEvents();
+      // Nạp câu hỏi đầy đủ cho các chủ đề đang hiện (chỉ các file q:<file>, không tải cả ngân hàng).
+      topicLoadGen++;
+      loadShownTopics();
       // link chéo bài học/lab/bug: nạp lười nhóm 'related' (không chặn route), xong thì điền vào các câu đang mở
       if (!window.RELATED && App.need) App.need(['related']).then(fillXlinks).catch(() => {});
       syncExpandButtons(all);
@@ -1084,6 +1134,7 @@
 
       return () => {
         clearTimeout(searchTimer);
+        topicLoadGen++;   // bỏ mọi lần tải câu hỏi còn đang bay
         if (mic) stopMic();
         if (keyCleanup) keyCleanup();
         keyCleanup = null;

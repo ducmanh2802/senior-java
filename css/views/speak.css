@@ -93,7 +93,7 @@
 /* --- Recording state prominence --- */
 .view-speak .mic-btn.recording {
   background: var(--bad);
-  color: var(--bad-contrast, #fff);
+  color: var(--surface);
   animation: sp-pulse 1s ease-in-out infinite;
 }
 @keyframes sp-pulse {
@@ -148,7 +148,7 @@
 /* --- Auto mode indicator --- */
 .view-speak .chip[data-act="auto"].active {
   background: var(--accent);
-  color: var(--accent-contrast, #fff);
+  color: var(--surface);
 }
 
 /* --- Interim transcript --- */

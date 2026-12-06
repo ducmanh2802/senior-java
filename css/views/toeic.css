@@ -121,7 +121,7 @@
   animation: tw-blink 1s ease-in-out infinite;
 }
 @keyframes tw-blink { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
-.view-toeic .mic-btn.recording { background: var(--bad); color: #fff; border-color: var(--bad); }
+.view-toeic .mic-btn.recording { background: var(--bad); color: var(--surface); border-color: var(--bad); }
 
 .view-toeic .tw-input { width: 100%; min-height: 96px; font-size: .98rem; line-height: 1.6; }
 .view-toeic .tw-write { min-height: 220px; font-family: var(--mono); font-size: .92rem; }

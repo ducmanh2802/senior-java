@@ -1206,9 +1206,9 @@
         return viewTabsHtml('nav.toeicAll', TOEIC_TABS, 'toeic') + toeicTabs('sw') + '<div class="page-head"><div><h1>📝 ' + esc(t('title')) + '</h1>' +
           '<p>' + esc(t('sub')) + '</p></div>' +
           '<div class="tw-keys muted small">' +
-          '<span>' + esc(t('keyPractice', { k: '<kbd>1</kbd>–<kbd>8</kbd>' })) + '</span>' +
-          '<span>' + esc(t('keyMock', { k: '<kbd>M</kbd>' })) + '</span>' +
-          '<span>' + esc(t('keyFormat', { k: '<kbd>?</kbd>' })) + '</span></div></div>' +
+          '<span>' + esc(t('keyPractice', { k: '{k}' })).replace('{k}', '<kbd>1</kbd>–<kbd>8</kbd>') + '</span>' +
+          '<span>' + esc(t('keyMock', { k: '{k}' })).replace('{k}', '<kbd>M</kbd>') + '</span>' +
+          '<span>' + esc(t('keyFormat', { k: '{k}' })).replace('{k}', '<kbd>?</kbd>') + '</span></div></div>' +
 
           '<div class="tw-mocks">' +
           '<button type="button" class="card tw-mock" data-act="mock" data-mock="speaking">' +
