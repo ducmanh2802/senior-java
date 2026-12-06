@@ -37,8 +37,10 @@ for attempt in 1 2 3 4 5; do
   if git update-ref refs/heads/content "$commit" "$head" 2>/dev/null; then
     # keep the shared index/worktree view consistent for the committed paths only (other files untouched)
     git reset -q -- "${paths[@]}" js/data/index-light.js js/data/related-index.js 2>/dev/null
-    git push -q origin "$commit":content "$commit":main && echo "integrator-commit: $(git log -1 --format='%h %s' "$commit")"
-    exit $?
+    git push -q origin "$commit":content "$commit":main && echo "integrator-commit: $(git log -1 --format='%h %s' "$commit")" || exit 1
+    # autopilot's next stamp pins this push (origin/main): warm jsDelivr for it, as autopilot does after its own pushes
+    (nohup scripts/warm-cdn.sh "$commit" >> logs-runner.txt 2>&1 &)
+    exit 0
   fi
   echo "integrator-commit: HEAD moved, retry $attempt"; sleep 3
 done
