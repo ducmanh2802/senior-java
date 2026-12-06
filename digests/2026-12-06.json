@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-06",
+  "editor": "claude",
+  "intro": "Cuối tuần ít tin mới và nhiều feed RSS không truy cập được, nên hôm nay chỉ có 5 bài chưa đăng: Inside Java Newscast #118 tổng hợp bộ tính năng đã đóng băng của JDK 28, AWS Context GA, hai tin Redshift gắn với DuckDB và Docker VMM GA. Mọi số liệu hiệu năng và giá đều là con số do nhà cung cấp công bố.",
+  "items": [
+    {
+      "title_vi": "Inside Java Newscast #118: bộ tính năng JDK 28 đã đóng băng",
+      "title": "Everything Great in JDK 28 - Inside Java Newscast #118",
+      "url": "https://inside.java/newscast/118/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Tập newscast ngày 5/12 điểm lại JDK 28 khi đã vào ramp-down phase 1 (tập tính năng không đổi nữa). Phần intro nói PEM API và structured concurrency được chốt (JEP 542, 543), ZGC có nhiều cải tiến lớn (JEP 546, 545, 535), AOT code compilation (JEP 544) có mặt, còn JSON API (JEP 540) và Vector API (JEP 548) ở giai đoạn incubation. Danh sách còn có Value Classes (JEP 401), Strict Field Initialization (JEP 539) và Lazy Constants (JEP 547) ở dạng preview. Trang chỉ liệt kê JEP và link, không mô tả chi tiết từng JEP.",
+      "why": "Đây là bản tóm tắt nhanh để biết JDK 28 sẽ có gì trước khi quyết định nâng cấp. Structured concurrency được chốt ảnh hưởng trực tiếp tới cách viết code đồng thời với virtual thread, còn cải tiến ZGC liên quan tới tuning GC cho service latency thấp.",
+      "interview_q": "Structured concurrency giải quyết vấn đề gì so với dùng ExecutorService truyền thống? Bạn sẽ đánh giá một bản Java mới có đáng nâng cấp cho service production hay không như thế nào?",
+      "related": ["concurrency-001", "jvm-001"],
+      "tags": ["jdk-28", "structured-concurrency", "zgc"]
+    },
+    {
+      "title_vi": "AWS Context GA: đồ thị ngữ cảnh nghiệp vụ cho AI agent",
+      "title": "AWS Context is now generally available",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/aws-context-is-now-generally-available/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "AWS Context dựng một context graph mô tả thuật ngữ nghiệp vụ, cách tính số liệu và quy tắc áp dụng, để agent tìm kiếm và truy vấn dữ liệu qua công cụ MCP. Nguồn dữ liệu gồm Glue Data Catalog, S3, Redshift, Aurora, RDS, DynamoDB, cùng SharePoint, Google Drive, Confluence, Salesforce. Agent chỉ thấy dữ liệu mà người dùng có quyền, mỗi câu trả lời kèm nguồn để audit. GA ở US East (N. Virginia), US West (Oregon), Europe (Ireland); ontology và một số kết nối vẫn ở preview.",
+      "why": "Backend Java đưa agent vào hệ thống nội bộ thường vấp ở chỗ agent hiểu sai ý nghĩa dữ liệu và phân quyền. Cách tiếp cận này cho thấy một hướng thiết kế: tách lớp ngữ nghĩa, quyền truy cập và truy vết nguồn khỏi prompt.",
+      "interview_q": "Bạn sẽ cho một AI agent truy vấn dữ liệu nội bộ nhưng vẫn tôn trọng phân quyền và có thể audit câu trả lời như thế nào?",
+      "related": ["ai-001", "security-001"],
+      "tags": ["aws", "mcp", "ai-agent"]
+    },
+    {
+      "title_vi": "Extension Redshift cho DuckDB: chạy SQL Redshift từ phiên DuckDB local",
+      "title": "Amazon Redshift extension for DuckDB brings warehouse scale to local SQL",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-redshift-duckdb-extension/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "Extension cho phép chạy SQL Redshift ngay trong DuckDB, kết quả trả về dạng relation để join với file Parquet/CSV local trong một câu lệnh. Truy vấn chạy tại chỗ dữ liệu đang nằm (Redshift Managed Storage, S3 Tables, Iceberg trên S3), hỗ trợ cả provisioned và Serverless. Cài bằng {{LOAD redshift FROM aws.amazon.com}}, dùng với DuckDB v2.0.1 trên macOS, Linux và Windows x86_64, giấy phép Apache 2.0. Trang không nêu giá.",
+      "why": "Khi phải đối chiếu dữ liệu báo cáo với file xuất từ service, việc join local với warehouse mà không export ra S3 giúp rút ngắn vòng điều tra. Chỉ là công cụ cho phân tích, không thay đổi kiến trúc OLTP của service.",
+      "interview_q": "Khi nào bạn truy vấn warehouse trực tiếp thay vì export dữ liệu ra file để phân tích? Rủi ro về chi phí và quyền truy cập là gì?",
+      "related": ["db-001", "aws-001"],
+      "tags": ["redshift", "duckdb", "iceberg"]
+    },
+    {
+      "title_vi": "Redshift Serverless express configuration: chạy SQL sau khoảng 2 giây",
+      "title": "Amazon Redshift Serverless now lets you run SQL within seconds with no setup",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/redshift-serverless-express-configuration/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "Cấu hình express cho phép chạy SQL mà không cần dựng compute hay cấu hình mạng; AWS nói bắt đầu trong khoảng 2 giây qua một endpoint regional do dịch vụ quản lý, cùng engine và SQL dialect với Redshift Serverless thường. Truy vấn được bảng đăng ký trong Glue Data Catalog (Redshift Managed Storage qua federated permissions, S3 Tables, Iceberg/Parquet/CSV/JSON trên S3). Truy cập qua Data API, Query Editor v2, JDBC, ODBC hoặc Python. Giá bằng Redshift Serverless, chỉ tính khi truy vấn chạy.",
+      "why": "Service Java có thể gọi qua Data API hoặc JDBC mà không phải quản lý VPC và workgroup, tiện cho báo cáo nhẹ hoặc job đối soát. Cần tự kiểm tra độ trễ và chi phí với workload thật vì trang không nêu giới hạn.",
+      "interview_q": "So sánh dùng JDBC với Redshift Data API từ một service Java: bạn chọn cái nào cho truy vấn chạy lâu, và vì sao?",
+      "related": ["aws-001", "db-001"],
+      "tags": ["redshift", "serverless", "jdbc"]
+    },
+    {
+      "title_vi": "Docker VMM chính thức GA trong Docker Desktop 4.101",
+      "title": "Announcing Docker VMM GA",
+      "url": "https://www.docker.com/blog/announcing-docker-vmm-ga/",
+      "source": "Docker Blog",
+      "category": "devops",
+      "summary": "Docker VMM, lớp ảo hóa do Docker tự phát triển cho Docker Desktop, đã GA ở bản 4.101 trên macOS, Windows (chỉ x86) và Linux. Docker công bố trong benchmark của chính họ (hai máy, repo PostHog) nhanh hơn khoảng 1,2–2,6 lần trên Mac so với Apple Virtualization và nhiều tác vụ file nhanh hơn WSL 2 hay Hyper-V, nhưng build image gần như không đổi so với Hyper-V. Người dùng cũ không bị đổi backend, bật thủ công ở Settings > General > Virtual Machine Options.",
+      "why": "Dev Java chạy Testcontainers, Postgres, Kafka local và build Maven/Gradle qua bind mount thường chậm vì I/O file của Docker Desktop. Đáng thử, nhưng nên đo lại trên project của mình thay vì tin số liệu của nhà cung cấp.",
+      "interview_q": "Build và test tích hợp bằng Testcontainers trên máy dev chậm, bạn sẽ điều tra và tối ưu từ đâu: Docker backend, bind mount hay cấu hình JVM?",
+      "related": ["devops-001", "devops-002"],
+      "tags": ["docker", "testcontainers", "local-dev"]
+    }
+  ]
+}
