@@ -5550,7 +5550,7 @@ window.DATA_INDEX = {
     ["qz-claude-002","claude","mid"],
     ["qz-claude-003","claude","senior"],
     ["qz-claude-004","claude","mid"],
-    ["qz-claude-005","claude","senior"],
+    ["qz-claude-005","claude","mid"],
     ["qz-claude-006","claude","mid"],
     ["qz-claude-007","claude","mid"],
     ["qz-claude-008","claude","mid"],

@@ -6,18 +6,18 @@
   level: 'mid',
   q: '[Applications] Một chatbot dùng Messages API trả lời sai ngữ cảnh ở lượt thứ 3 vì mỗi request chỉ gửi tin nhắn mới nhất. Nguyên nhân và cách sửa phù hợp nhất là gì?',
   options: [
-    'API stateless; phải gửi toàn bộ lịch sử messages theo thứ tự, và cắt/tóm tắt khi gần đầy context',
-    'API tự lưu lịch sử theo conversation_id, nên chỉ cần gửi message mới',
-    'Gửi system prompt mới mỗi lượt để API khôi phục ngữ cảnh',
-    'Tăng max_tokens để API nhớ các lượt trước'
+    'Messages API is stateless; you must send the full message history in order, and truncate or summarize when nearing the context window',
+    'API does not store history by default; there is no conversation_id that auto-preserves context, so the client must manage it',
+    'Resending the system prompt each turn only sets behavior; it does not restore prior user/assistant turns',
+    'Increasing max_tokens only raises the output ceiling; it does not expand the context window or make the model remember earlier turns'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Messages API là stateless.** Mỗi request độc lập, server không giữ lịch sử; client phải gửi mảng messages theo thứ tự. Khi hội thoại dài, cần cắt hoặc tóm tắt phần cũ để không vượt context window.
+  explain: `**Correct answer: Messages API is stateless.** Each request is independent; the server retains no history. The client must send the entire messages array in chronological order. When the conversation grows long, you must truncate or summarize older turns to stay within the context window.
 
-### Vì sao các phương án còn lại sai
-- **API tự lưu lịch sử**: không có conversation_id mặc định; phải tự quản lý.
-- **System prompt mới mỗi lượt**: system prompt định hướng hành vi, không thay thế lịch sử hội thoại.
-- **Tăng max_tokens**: chỉ giới hạn độ dài output, không làm model nhớ lượt trước.`
+### Why the other options are wrong
+- **API does not store history by default**: there is no built-in conversation_id that preserves context; you must manage history yourself.
+- **Resending the system prompt each turn**: the system prompt defines behavior and constraints; it does not substitute for conversation history.
+- **Increasing max_tokens**: this only limits how many tokens the model can generate in a single response; it does not expand the context window or enable memory of prior turns.`
 },
 {
   id: 'qz-claude-002',
@@ -25,20 +25,18 @@
   level: 'mid',
   q: '[Applications] Response trả về stop_reason là max_tokens: câu trả lời bị cắt giữa chừng. Bước tiếp theo nào hợp lý nhất?',
   options: [
-    'Retry nguyên request vì đây là lỗi tạm thời của server',
-    'Gọi lại với max_tokens lớn hơn (dùng streaming nếu output dài), hoặc yêu cầu model trả lời ngắn gọn hơn',
-    'Giảm temperature để model viết ít chữ hơn',
-    'Coi như câu trả lời đã hoàn chỉnh và trả cho người dùng'
+    'Retry the original request unchanged; this is a transient server error that will resolve on its own',
+    'Call again with a higher max_tokens (use streaming for long output), or ask the model to be more concise',
+    'Lower temperature to 0 so the model writes less and never hits the token ceiling',
+    'Treat the truncated response as complete and return it to the user as-is'
   ],
   answer: 1,
-  explain: `**Đúng: phương án 2.** {{max_tokens}} là trần số token **output** của một lượt. Khi model chạm trần, API dừng sinh và trả {{stop_reason: "max_tokens"}}: request **thành công** (HTTP 200) nhưng nội dung bị cắt.
+  explain: `**Correct answer: max_tokens is the output ceiling for a single turn.** When the model hits this ceiling, the API stops generating and returns stop_reason: "max_tokens". The request succeeds (HTTP 200) but the content is cut off. The fix is to retry with a higher max_tokens (using streaming if output is long) or to prompt the model for a shorter answer.
 
-### Vì sao các phương án khác sai
-- **Retry nguyên request:** đây không phải lỗi tạm thời. Gửi lại y hệt thì lại bị cắt đúng chỗ đó.
-- **Giảm temperature:** temperature không quyết định độ dài. Trên API version mới, gửi temperature cho các model hiện hành còn bị lỗi 400.
-- **Coi như xong:** câu trả lời đang dở dang. Nếu là JSON hay code thì còn không parse được.
-
-> Lưu ý: các model hiện hành (Opus 5.5, Sonnet 5.5, Fable 5.2…) **không còn hỗ trợ prefill** (gửi sẵn đoạn đầu của câu trả lời assistant), nên không "nối tiếp" bằng cách prefill được. Nếu output thật sự dài (tới 128K token), SDK yêu cầu dùng streaming để không bị timeout HTTP.`
+### Why the other options are wrong
+- **Retry the original request unchanged**: this is not a transient error; sending the same request will simply hit the same ceiling again.
+- **Lower temperature to 0**: temperature controls randomness, not output length. On current API versions, sending temperature for modern models returns a 400 error.
+- **Treat the truncated response as complete**: the response is incomplete; if it contains JSON or code it will not parse correctly.`
 },
 {
   id: 'qz-claude-003',
@@ -46,18 +44,18 @@
   level: 'senior',
   q: '[Applications] Ứng dụng nhận HTTP 529 (overloaded) khi gọi Messages API. Cách xử lý phù hợp nhất là gì?',
   options: [
-    'Retry ngay lập tức liên tục cho đến khi thành công',
-    'Chuyển mọi request sang model Haiku để tránh quá tải',
-    'Exponential backoff có jitter, giới hạn số lần retry, và circuit breaker nếu lỗi kéo dài',
-    'Bỏ qua lỗi và trả về cache cũ vĩnh viễn'
+    'Retry immediately and continuously until the request succeeds',
+    'Switch all requests to the Haiku model to avoid further overload from the server',
+    'Use exponential backoff with jitter, limit the number of retries, and add a circuit breaker if the error persists',
+    'Ignore the 529 error and serve stale cached results permanently for all requests'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: 529 là quá tải tạm thời.** Nên dùng exponential backoff có jitter, giới hạn retry và circuit breaker nếu kéo dài; tránh thundering herd.
+  explain: `**Correct answer: 529 is a temporary overload.** The proper handling is exponential backoff with jitter, a retry limit, and a circuit breaker if the condition persists; this avoids thundering herd behavior.
 
-### Vì sao các phương án còn lại sai
-- **Retry ngay**: làm tăng tải và có thể bị chặn thêm.
-- **Chuyển mọi request sang Haiku**: không phải giải pháp mặc định và có thể giảm chất lượng.
-- **Cache cũ vĩnh viễn**: chỉ nên dùng fallback tạm thời, không vĩnh viễn.`
+### Why the other options are wrong
+- **Retry immediately**: this adds load and may trigger additional blocking.
+- **Switch all requests to Haiku**: not a default fallback and may reduce quality for tasks that need a stronger model.
+- **Serve stale cache permanently**: a temporary fallback is acceptable, but serving stale data indefinitely is incorrect.`
 },
 {
   id: 'qz-claude-004',
@@ -65,37 +63,37 @@
   level: 'mid',
   q: '[Applications] Response 429 có header retry-after: 30. Ứng dụng nên làm gì?',
   options: [
-    'Bỏ qua header và retry sau 1 giây',
-    'Tăng số thread gửi request để throughput cao hơn',
-    'Đổi API key khác để bỏ qua limit',
-    'Chờ ít nhất 30 giây trước khi retry, đồng thời giảm tốc gửi request'
+    'Ignore the retry-after header and retry after exactly 1 second to go faster',
+    'Increase the number of sending threads to push through the rate limit',
+    'Switch to a different API key to bypass the current key rate limit',
+    'Wait at least 30 seconds before retrying, and reduce the request rate'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: retry-after là thời gian chờ tối thiểu.** Ứng dụng phải chờ ít nhất 30 giây và giảm tốc để không tiếp tục vượt rate limit.
+  explain: `**Correct answer: retry-after is the minimum wait time.** The application must wait at least 30 seconds and reduce its request rate to avoid continuing to exceed the limit.
 
-### Vì sao các phương án còn lại sai
-- **Bỏ qua header**: vi phạm hướng dẫn và dễ bị chặn tiếp.
-- **Tăng thread**: làm rate limit tệ hơn.
-- **Đổi API key**: limit thường ở cấp tổ chức/workspace, không bypass được.`
+### Why the other options are wrong
+- **Ignore the header**: violates the API contract and leads to further blocking.
+- **Increase thread count**: this worsens the rate limit situation.
+- **Switch API key**: limits are typically at the organization/workspace level, so switching keys does not bypass them.`
 },
 {
   id: 'qz-claude-005',
   topic: 'claude',
-  level: 'senior',
+  level: 'mid',
   q: '[Applications] Để prompt caching hiệu quả, thứ tự nội dung trong prompt nên như thế nào?',
   options: [
-    'Đặt phần tĩnh trước và phần động sau; cache breakpoint ở ranh giới tĩnh/động',
-    'Đặt phần động (câu hỏi user) trước, phần tĩnh (system, docs) sau để cache suffix',
-    'Trộn lẫn tĩnh và động để phân tán cache',
-    'Không cần thứ tự, cache tự tìm prefix chung'
+    'Place static content first and dynamic content last; set the cache breakpoint at the static/dynamic boundary',
+    'Place dynamic content (user question) first and static content (system prompt, documents) last to cache the suffix',
+    'Interleave static and dynamic content to spread the cache across the prompt',
+    'Order does not matter; the cache automatically finds the common prefix'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: cache theo prefix.** Phần tĩnh phải đứng trước để trở thành prefix được cache; phần động đứng sau. Đặt breakpoint ở ranh giới tĩnh/động.
+  explain: `**Correct answer: caching works on prefix.** The static portion must come first so it becomes a cacheable prefix; the dynamic portion follows. Place the breakpoint at the static/dynamic boundary.
 
-### Vì sao các phương án còn lại sai
-- **Động trước**: prefix thay đổi mỗi request, cache vô hiệu.
-- **Trộn**: phá vỡ prefix ổn định.
-- **Cache tự tìm**: cache không tự tìm prefix; cần thứ tự và breakpoint.`
+### Why the other options are wrong
+- **Dynamic content first**: the prefix changes every request, making caching ineffective.
+- **Interleaved content**: breaks the stable prefix required for caching.
+- **Cache auto-detects prefix**: caching does not automatically find prefixes; you must provide the correct order and breakpoint.`
 },
 {
   id: 'qz-claude-006',
@@ -103,18 +101,18 @@
   level: 'mid',
   q: '[Applications] Response usage có cache_read_input_tokens cao và input_tokens thấp. Điều này có nghĩa là gì?',
   options: [
-    'Cache không hoạt động vì input_tokens thấp',
-    'Phần lớn prompt được đọc từ cache, nên chi phí và độ trễ giảm',
-    'Model đã bỏ qua phần cache và chỉ xử lý phần mới',
-    'output_tokens sẽ tự động giảm theo'
+    'Cache is not working because if it were, input_tokens would be higher than cache_read_input_tokens',
+    'Most of the prompt was read from cache, so both cost and latency are reduced',
+    'The model skipped the cached portion and only processed the newly sent input',
+    'output_tokens on the next turn will automatically decrease proportionally to the cache read'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: cache_read_input_tokens cao cho thấy phần lớn prompt được đọc từ cache.** input_tokens chỉ là phần sau breakpoint cuối, nên thấp là bình thường và có lợi.
+  explain: `**Correct answer: high cache_read_input_tokens means most of the prompt was served from cache.** input_tokens only counts the portion after the last breakpoint, so a low value is normal and beneficial.
 
-### Vì sao các phương án còn lại sai
-- **Cache không hoạt động**: ngược lại, đây là dấu hiệu cache hoạt động tốt.
-- **Bỏ qua cache**: cache read được dùng trong attention, không bị bỏ qua.
-- **output_tokens giảm**: output không tự giảm theo cache read.`
+### Why the other options are wrong
+- **Cache is not working**: the opposite is true; this indicates cache is working well.
+- **Model skipped cached portion**: cached tokens participate in attention; they are not skipped.
+- **output_tokens decreases**: output length is independent of cache reads.`
 },
 {
   id: 'qz-claude-007',
@@ -122,18 +120,18 @@
   level: 'mid',
   q: '[Applications] Bạn cần xử lý 50.000 bản tóm tắt không cần kết quả ngay. Lựa chọn nào phù hợp nhất?',
   options: [
-    'Gọi Messages API đồng bộ 50.000 lần với streaming',
-    'Gửi tất cả trong một request với max_tokens lớn',
-    'Dùng Message Batches API để xử lý async với giảm 50% chi phí',
-    'Dùng prompt caching thay cho batch'
+    'Call the Messages API synchronously 50,000 times with streaming enabled',
+    'Send all 50,000 tasks in a single request with a very large max_tokens',
+    'Use the Message Batches API to process asynchronously at 50% lower cost',
+    'Use prompt caching instead of batching to handle the workload'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: Message Batches API xử lý async và giảm 50% chi phí input/output**, phù hợp workload bulk không cần ngay.
+  explain: `**Correct answer: Message Batches API handles async bulk workloads at 50% lower cost**, making it ideal for high-volume tasks that do not need immediate results.
 
-### Vì sao các phương án còn lại sai
-- **Đồng bộ 50.000 lần**: tốn rate limit và phức tạp.
-- **Một request**: không chứa 50.000 tác vụ độc lập.
-- **Caching thay batch**: caching giảm chi phí prefix, không thay thế xử lý bulk async.`
+### Why the other options are wrong
+- **Synchronous 50,000 calls**: consumes rate limits heavily and adds operational complexity.
+- **Single request**: cannot contain 50,000 independent tasks.
+- **Caching instead of batching**: caching reduces prefix cost but does not replace async bulk processing.`
 },
 {
   id: 'qz-claude-008',
@@ -141,18 +139,18 @@
   level: 'mid',
   q: '[Applications] Về Message Batches API, phát biểu nào đúng?',
   options: [
-    'Kết quả stream về client theo thời gian thực',
-    'Mỗi batch chỉ chứa 1 request để đảm bảo thứ tự',
-    'Batch không được giảm giá',
-    'Batch giới hạn 100.000 request hoặc 256MB; kết quả có sau khi xử lý xong hoặc 24h; lưu 29 ngày'
+    'Results stream back to the client in real time as each request completes',
+    'Each batch may contain exactly one request to preserve processing order',
+    'Batches do not receive a discount; the only difference is asynchronous processing',
+    'Batch limit is 100,000 requests or 256 MB; results are available after all complete or 24 hours; results are stored for 29 days'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: Batch giới hạn 100.000 request hoặc 256MB; kết quả truy cập khi tất cả xong hoặc sau 24h; kết quả lưu 29 ngày.** Batch xử lý async, không stream.
+  explain: `**Correct answer: batch limit is 100,000 requests or 256 MB; results are available after all complete or 24 hours; results are stored for 29 days.** Batches process asynchronously and do not stream.
 
-### Vì sao các phương án còn lại sai
-- **Stream realtime**: batch không stream.
-- **1 request/batch**: sai, batch chứa nhiều request.
-- **Không giảm giá**: batch giảm 50%.`
+### Why the other options are wrong
+- **Stream real time**: batches do not support streaming.
+- **One request per batch**: incorrect; a batch contains many requests.
+- **No discount**: batches receive a 50% discount on input and output tokens.`
 },
 {
   id: 'qz-claude-009',
@@ -160,18 +158,18 @@
   level: 'mid',
   q: '[Applications] Khi stream Messages API, để hiển thị text dần cho người dùng, bạn nên xử lý event nào?',
   options: [
-    'message_start rồi content_block_delta với delta.text',
-    'content_block_stop rồi message_delta',
-    'ping event chứa text',
-    'error event chứa text đầy đủ'
+    'Listen for message_start then content_block_delta with delta.text',
+    'Wait for content_block_stop then message_delta to receive text',
+    'Use the ping event, which contains the incremental text',
+    'Use the error event, which contains the full text in one shot'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: text tăng dần nằm trong content_block_delta (delta.text).** message_start chỉ bắt đầu message, chưa có text.
+  explain: `**Correct answer: incremental text arrives in content_block_delta events via delta.text.** The message_start event only signals the beginning of the message and contains no text content.
 
-### Vì sao các phương án còn lại sai
-- **content_block_stop/message_delta**: occur khi block/message kết thúc, không phải text dần.
-- **ping**: heartbeat, không chứa text.
-- **error**: lỗi, không chứa text đầy đủ.`
+### Why the other options are wrong
+- **content_block_stop or message_delta**: these fire when a block or message ends, not for incremental text.
+- **ping event**: this is a heartbeat to keep the connection alive; it carries no text.
+- **error event**: indicates a failure; it does not contain the full response text.`
 },
 {
   id: 'qz-claude-010',
@@ -179,20 +177,18 @@
   level: 'senior',
   q: '[Applications] Hội thoại của chatbot đã dài gần chạm context window. Chiến lược nào phù hợp nhất?',
   options: [
-    'Cứ gửi toàn bộ lịch sử, API sẽ tự cắt bớt lượt cũ mà không cần cấu hình gì',
-    'Xoá system prompt để nhường chỗ cho lịch sử',
-    'Tóm tắt các lượt cũ (tự làm, hoặc bật compaction phía server, đang beta), giữ nguyên các lượt gần nhất',
-    'Tăng max_tokens để mở rộng context window'
+    'Just send the full history; the API will automatically trim old turns without any configuration',
+    'Delete the system prompt entirely to make room for more conversation history',
+    'Summarize older turns (yourself, or enable server-side compaction in beta), keeping the most recent turns intact',
+    'Increase max_tokens to a very high value to expand the context window the model can accept'
   ],
   answer: 2,
-  explain: `**Đúng: phương án 3.** Messages API là **stateless**: mỗi request gửi lại toàn bộ hội thoại. Khi gần đầy context, cần giảm kích thước lịch sử nhưng vẫn giữ ý chính:
-1. **Tự tóm tắt:** gọi model tóm tắt các lượt cũ rồi thay chúng bằng bản tóm tắt.
-2. **Compaction (beta, header {{compact-2026-01-12}}):** server tự tóm tắt phần đầu hội thoại khi vượt ngưỡng. Client phải append nguyên {{response.content}} (gồm block compaction) vào lịch sử, không chỉ lấy phần text.
+  explain: `**Correct answer: Messages API is stateless**, so every request must resend the entire conversation. When approaching the context limit, you must reduce history size while preserving key information: (1) Self-summarize: call the model to summarize older turns and replace them with the summary. (2) Compaction (beta, header compact-2026-01-12): the server summarizes the early conversation when the threshold is exceeded; you must append the full response.content (including the compaction block) to history, not just the text portion.
 
-### Vì sao các phương án khác sai
-- **API tự cắt mà không cần cấu hình:** sai. Không bật compaction thì request vượt context sẽ lỗi, không có chuyện tự cắt.
-- **Xoá system prompt:** mất vai trò, ràng buộc và định dạng; tiết kiệm được rất ít.
-- **Tăng max_tokens:** max_tokens là trần **output**, không mở rộng context window. Input cộng output vẫn phải nằm trong context.`
+### Why the other options are wrong
+- **API auto-trims without config**: false; without compaction enabled, a request exceeding the context window errors, it does not auto-trim.
+- **Delete system prompt**: loses role, constraints, and formatting; saves very few tokens.
+- **Increase max_tokens**: max_tokens caps output, not the context window. Input plus output must still fit within the context window.`
 },
 {
   id: 'qz-claude-011',
@@ -200,18 +196,18 @@
   level: 'mid',
   q: '[Applications] Trước khi gửi request lớn, bạn muốn ước lượng chi phí. API nào phù hợp?',
   options: [
-    'Gọi messages.create với max_tokens=0',
-    'Nhân độ dài ký tự cho 4',
-    'Dùng endpoint token counting để đếm input tokens mà không sinh output',
-    'Dùng batch API để đếm'
+    'Call messages.create with max_tokens=0',
+    'Multiply character length by 4',
+    'Use the token counting endpoint to count input tokens without generating output',
+    'Use the batch API for counting'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: Token counting endpoint trả về số input token cho prompt.** Dùng để ước lượng chi phí trước khi gửi.
+  explain: `**Correct answer: the token counting endpoint returns the input token count for a prompt.** Use it to estimate cost before sending the actual request.
 
-### Vì sao các phương án còn lại sai
-- **max_tokens=0**: không phải cách đếm input.
-- **Nhân ký tự**: heuristic không chính xác.
-- **Batch API**: xử lý batch, không đếm token.`
+### Why the other options are wrong
+- **max_tokens=0**: this is not how you count input tokens.
+- **Multiply characters by 4**: a rough heuristic that is not accurate.
+- **Batch API**: processes batch workloads; it does not count tokens.`
 },
 {
   id: 'qz-claude-012',
@@ -219,18 +215,18 @@
   level: 'mid',
   q: '[Applications] Bạn cần response đúng JSON schema để parse tự động. Cách đúng trong Messages API là gì?',
   options: [
-    'Nhờ model trả về JSON trong prompt và parse tự do',
-    'Đặt temperature=0',
-    'Dùng stop_sequences để ép JSON',
-    'Dùng output_config.format với type json_schema (hoặc strict tool use) để ràng buộc schema'
+    'Ask the model to return JSON in the prompt and parse freely',
+    'Set temperature=0',
+    'Use stop_sequences to force JSON output',
+    'Use output_config.format with type json_schema (or strict tool use) to enforce the schema'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: output_config.format với type json_schema ràng buộc output theo schema.** Strict tool use cũng đảm bảo schema cho tool input.
+  explain: `**Correct answer: output_config.format with type json_schema constrains output to the schema.** Strict tool use also guarantees schema compliance for tool inputs.
 
-### Vì sao các phương án còn lại sai
-- **Nhờ prompt**: không đảm bảo hợp lệ.
-- **temperature=0**: chỉ giảm ngẫu nhiên, không ràng buộc schema.
-- **stop_sequences**: chỉ dừng ở chuỗi, không đảm bảo JSON.`
+### Why the other options are wrong
+- **Prompt asking for JSON**: does not guarantee valid output.
+- **temperature=0**: only reduces randomness; it does not enforce schema structure.
+- **stop_sequences**: only stops generation at a string; it does not ensure valid JSON.`
 },
 {
   id: 'qz-claude-013',
@@ -238,20 +234,20 @@
   level: 'mid',
   q: '[Applications] Trên Claude Opus 5.5, bạn muốn các tác vụ đơn giản (phân loại, trích xuất) chạy nhanh và rẻ hơn. Cấu hình nào đúng?',
   options: [
-    'Đặt output_config.effort thấp (ví dụ low) cho route đó',
-    'Gửi thinking: {type: "disabled"}',
-    'Gửi thinking: {type: "enabled", budget_tokens: 1024}',
-    'Đặt temperature: 0'
+    'Set output_config.effort to a low value (e.g., low) for that route',
+    'Send thinking: {type: "disabled"}',
+    'Send thinking: {type: "enabled", budget_tokens: 1024}',
+    'Set temperature: 0'
   ],
   answer: 0,
-  explain: `**Đúng: phương án 1.** Trên Claude Opus 5.5 thinking **luôn bật** (adaptive). Cách duy nhất để điều chỉnh độ sâu suy nghĩ và lượng token tiêu tốn là {{output_config.effort}} ({{low}} / {{medium}} / {{high}} / {{xhigh}} / {{max}}). Mặc định của Opus 5.5 là {{medium}}; tác vụ đơn giản thường đạt yêu cầu ở {{low}}.
+  explain: `**Correct answer: option 1.** On Claude Opus 5.5, thinking is always on (adaptive). The only way to control reasoning depth and token consumption is output_config.effort (low/medium/high/xhigh/max). The default for Opus 5.5 is medium; simple tasks often meet requirements at low.
 
-### Vì sao các phương án khác sai
-- **thinking disabled:** Opus 5.5 trả lỗi 400 ở mọi mức effort.
-- **budget_tokens:** cơ chế "ngân sách thinking" kiểu cũ đã bị bỏ trên các model 5.x. Gửi lên sẽ bị lỗi 400.
-- **temperature: 0:** không làm model suy nghĩ ít đi. Từ API version 2026-10-21, gửi temperature còn bị lỗi 400 trên mọi model.
+### Why the other options are wrong
+- **thinking disabled**: Opus 5.5 returns 400 at all effort levels.
+- **budget_tokens**: the legacy thinking budget mechanism was removed on 5.x models; sending it causes a 400 error.
+- **temperature: 0**: does not reduce reasoning depth. As of API version 2026-10-21, sending temperature returns 400 on all models.
 
-> Mẹo phỏng vấn: hãy nói "chỉnh effort theo từng route và đo trên mẫu request thật", đừng nói "tắt thinking cho rẻ".`
+> Interview tip: say "adjust effort per route and measure on real request samples", not "turn off thinking to save money".`
 },
 {
   id: 'qz-claude-014',
@@ -259,18 +255,18 @@
   level: 'mid',
   q: '[Applications] Gửi ảnh cho Claude trong Messages API. Cách biểu diễn đúng là gì?',
   options: [
-    'Chỉ gửi URL ảnh trong text',
-    'Content block type image với source base64 hoặc url được hỗ trợ',
-    'Gửi ảnh như file binary trong header',
-    'Convert ảnh sang ASCII art'
+    'Only send the image URL inside the text',
+    'Use a content block of type image with a source that is base64 or a supported URL',
+    'Send the image as a binary file in the header',
+    'Convert the image to ASCII art'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: dùng content block type image với source phù hợp.** Model xử lý hình ảnh trực tiếp.
+  explain: `**Correct answer: use a content block of type image with an appropriate source.** The model processes images directly.
 
-### Vì sao các phương án còn lại sai
-- **URL trong text**: không đảm bảo model fetch ảnh.
-- **Binary header**: API không nhận ảnh qua header.
-- **ASCII art**: mất thông tin và không cần thiết.`
+### Why the other options are wrong
+- **URL in text**: does not guarantee the model will fetch the image.
+- **Binary header**: the API does not accept images via headers.
+- **ASCII art**: loses visual information and is unnecessary.`
 },
 {
   id: 'qz-claude-015',
@@ -278,18 +274,18 @@
   level: 'mid',
   q: '[Applications] Claude hỗ trợ PDF input. Điều nào đúng?',
   options: [
-    'PDF luôn phải convert sang text trước khi gửi',
-    'Chỉ hỗ trợ PDF dưới 1 trang',
-    'Có thể gửi PDF như document block; model đọc text và hình trong PDF',
-    'PDF chỉ dùng cho batch API'
+    'PDFs must always be converted to text before sending',
+    'Only PDFs under 1 page are supported',
+    'You can send a PDF as a document block; the model reads both text and images in the PDF',
+    'PDFs only work with the batch API'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: có thể gửi PDF như document block**, model đọc nội dung (subject to context limits).
+  explain: `**Correct answer: you can send a PDF as a document block**, and the model reads its contents (subject to context limits).
 
-### Vì sao các phương án còn lại sai
-- **Luôn convert**: không bắt buộc.
-- **Chỉ dưới 1 trang**: không đúng, giới hạn là context window.
-- **Chỉ batch**: không đúng.`
+### Why the other options are wrong
+- **Always convert**: not required; the model can read PDFs directly.
+- **Only under 1 page**: incorrect; the limit is the context window.
+- **Only for batch**: false; PDFs work with regular Messages API calls.`
 },
 {
   id: 'qz-claude-016',
@@ -299,20 +295,16 @@
   options: [
     'tool_choice: {type: "tool", name: "extract_invoice"}',
     'tool_choice: {type: "any"}',
-    'Tăng max_tokens và hy vọng model tự gọi',
-    'tool_choice auto, system prompt nói rõ phải gọi extract_invoice, và đặt strict: true trên tool (hoặc dùng structured outputs nếu chỉ cần JSON)'
+    'Increase max_tokens and hope the model calls the tool on its own',
+    'Use tool_choice auto, instruct the model clearly to always call extract_invoice, and set strict: true on the tool (or use structured outputs if you only need JSON)'
   ],
   answer: 3,
-  explain: `**Đúng: phương án 4.** Trên Claude Opus 5.5, Sonnet 5.5 và Fable 5.2, **forced tool use** ({{tool_choice}} {{any}} hoặc {{tool}}) trả lỗi 400. Cách thay thế:
-1. {{tool_choice}} kiểu {{auto}} kèm hướng dẫn rõ trong prompt (ví dụ "luôn gọi extract_invoice với dữ liệu hoá đơn").
-2. {{strict: true}} trên định nghĩa tool (schema có {{additionalProperties: false}} và {{required}}). API đảm bảo {{tool_use.input}} hợp lệ theo schema.
-3. Nếu mục đích chỉ là lấy JSON, dùng **structured outputs** ({{output_config.format}}), không cần tool.
+  explain: `**Correct answer: option 4.** On Claude Opus 5.5, Sonnet 5.5, and Fable 5.2, forced tool use (tool_choice any or tool) returns 400. The workaround: (1) tool_choice auto with a clear prompt instruction (e.g., "always call extract_invoice with the invoice data"). (2) strict: true on the tool definition (schema with additionalProperties: false and required). The API then guarantees tool_use.input is valid. (3) If the goal is just JSON, use structured outputs (output_config.format) instead of a tool.
 
-### Vì sao các phương án khác sai
-- **type tool / type any:** đúng với model đời cũ, nhưng bị từ chối (400) trên các model hiện hành kể trên.
-- **Tăng max_tokens:** không liên quan đến việc chọn tool.
-
-> Đây là bẫy hay gặp khi nâng cấp model: code cũ ép tool bằng {{tool_choice}} sẽ bắt đầu lỗi 400 sau khi đổi model.`
+### Why the other options are wrong
+- **type tool / type any**: worked on older models but are rejected (400) on the current models listed above.
+- **Increase max_tokens**: unrelated to tool selection.
+- This is a common trap when upgrading models: code that forced tool calls via tool_choice starts failing with 400 after the model change.`
 },
 {
   id: 'qz-claude-017',
@@ -320,18 +312,18 @@
   level: 'mid',
   q: '[Applications] max_tokens trong request Messages API kiểm soát điều gì?',
   options: [
-    'Số token output tối đa model được sinh',
-    'Số token input tối đa',
-    'Tổng token context window',
-    'Số request mỗi phút'
+    'The maximum number of output tokens the model may generate',
+    'The maximum number of input tokens',
+    'The total context window size',
+    'The number of requests per minute'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: max_tokens giới hạn output.** Input/context/rate limit là khái niệm khác.
+  explain: `**Correct answer: max_tokens limits the output.** Input limits, context window, and rate limits are separate concepts.
 
-### Vì sao các phương án còn lại sai
-- **Input tối đa**: do context window và rate limit.
-- **Context window**: capability của model.
-- **RPM**: rate limit.`
+### Why the other options are wrong
+- **Maximum input tokens**: determined by the context window and rate limits.
+- **Context window**: a model capability, not controlled by max_tokens.
+- **Requests per minute**: a rate limit, not related to max_tokens.`
 },
 {
   id: 'qz-claude-018',
@@ -341,19 +333,14 @@
   options: [
     'api-version: v1',
     'x-api-version: latest',
-    'anthropic-version, ví dụ 2023-06-01 (SDK mới gửi phiên bản mới hơn, như 2026-10-21)',
+    'anthropic-version, for example 2023-06-01 (newer SDKs send a newer version such as 2026-10-21)',
     'version: claude-5'
   ],
   answer: 2,
-  explain: `**Đúng: phương án 3.** Mọi request HTTP tới Claude API cần 3 header:
-- {{x-api-key}}: API key;
-- {{anthropic-version}}: phiên bản API, ví dụ {{2023-06-01}};
-- {{content-type: application/json}}.
+  explain: `**Correct answer: option 3.** Every HTTP request to the Claude API must include three headers: x-api-key (your API key), anthropic-version (the API version, e.g., 2023-06-01), and content-type: application/json. Official SDKs send anthropic-version automatically; newer SDKs use a newer version (e.g., 2026-10-21), which changes some behaviors such as rejecting temperature, top_p, and top_k with a 400 error. When upgrading SDKs, read the version migration guide.
 
-SDK chính thức tự gửi {{anthropic-version}}. Các bản SDK mới chuyển sang phiên bản mới hơn ({{2026-10-21}}). Phiên bản này thay đổi một số hành vi, ví dụ gửi {{temperature}} / {{top_p}} / {{top_k}} sẽ bị lỗi 400. Vì vậy khi nâng SDK cần đọc hướng dẫn chuyển version.
-
-### Vì sao các phương án khác sai
-Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại trong Claude API. Không có giá trị "latest": version luôn là một ngày cụ thể, để hành vi API không đổi ngầm dưới chân bạn.`
+### Why the other options are wrong
+The headers api-version, x-api-version, and version do not exist in the Claude API. There is no value "latest"; the version is always a specific date so that API behavior does not change implicitly.`
 },
 {
   id: 'qz-claude-019',
@@ -361,18 +348,18 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
   level: 'mid',
   q: '[Applications] stop_reason là refusal. Cách xử lý phù hợp?',
   options: [
-    'Retry vô hạn với cùng prompt',
-    'Tăng max_tokens',
-    'Đọc stop_details, điều chỉnh prompt hoặc fallback model, không ép model vi phạm policy',
-    'Bỏ qua và trả về rỗng'
+    'Retry indefinitely with the same prompt',
+    'Increase max_tokens',
+    'Read stop_details, adjust the prompt or fall back to another model, do not force the model to violate policy',
+    'Ignore and return empty'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: refusal là model từ chối.** Cần điều chỉnh yêu cầu hoặc fallback an toàn.
+  explain: `**Correct answer: a refusal means the model declined the request.** You should adjust the request or fall back safely; do not force a policy violation.
 
-### Vì sao các phương án còn lại sai
-- **Retry vô hạn**: không thay đổi kết quả và lãng phí.
-- **Tăng max_tokens**: không liên quan policy.
-- **Trả rỗng**: trải nghiệm kém và không giải thích.`
+### Why the other options are wrong
+- **Retry indefinitely**: does not change the outcome and wastes quota.
+- **Increase max_tokens**: unrelated to safety policy.
+- **Return empty**: poor user experience and provides no explanation.`
 },
 {
   id: 'qz-claude-020',
@@ -380,18 +367,18 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
   level: 'mid',
   q: '[Applications] Web search tool của Claude khác user-defined tool ở điểm nào?',
   options: [
-    'Web search phải implement ở client',
-    'User-defined tool chạy trên Anthropic',
-    'Cả hai đều chạy ở client',
-    'Web search chạy trên hạ tầng Anthropic, kết quả trả về trong cùng response'
+    'Web search must be implemented by the client',
+    'User-defined tools run on Anthropic infrastructure',
+    'Both run on the client',
+    'Web search runs on Anthropic infrastructure; results are returned in the same response'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: web search là server tool**, Anthropic thực thi và trả kết quả; client tool cần round trip tool_result.
+  explain: `**Correct answer: web search is a server tool**, executed by Anthropic with results returned in the same response; client-defined tools require a round trip to return tool_result.
 
-### Vì sao các phương án còn lại sai
-- **Web search client**: sai.
-- **User-defined trên Anthropic**: sai, chạy ở client.
-- **Cả hai client**: sai.`
+### Why the other options are wrong
+- **Web search on client**: incorrect.
+- **User-defined on Anthropic**: incorrect; they run on the client.
+- **Both on client**: incorrect.`
 },
 {
   id: 'qz-claude-021',
@@ -405,7 +392,12 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
     'Claude Sonnet 5.5'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Haiku 5.5 nhanh nhất và rẻ nhất** cho tác vụ high-volume, latency-sensitive như classification/extraction/routing.`
+  explain: `**Correct answer: Haiku 5.5 is the fastest and cheapest** for high-volume, latency-sensitive tasks like classification, extraction, and routing. It is optimized for throughput and cost-efficiency at scale.
+
+### Why the other options are wrong
+- **Fable 5.2**: designed for deep reasoning and long-horizon agentic work, not high-throughput classification.
+- **Opus 5.5**: the most capable but also the most expensive and slowest; overkill for simple classification.
+- **Sonnet 5.5**: balanced speed and intelligence, but still slower and more expensive than Haiku for this use case.`
 },
 {
   id: 'qz-claude-022',
@@ -419,7 +411,12 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
     'Claude Fable 5.2'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: Opus 5.5 dành cho long-running agentic coding và knowledge work.** Fable dành cho reasoning rất nặng/long-horizon; Sonnet cân bằng tốc độ/trí tuệ; Haiku cho tác vụ nhẹ.`
+  explain: `**Correct answer: Opus 5.5 is designed for long-running agentic coding and knowledge work.** It has the strongest reasoning and tool-use capabilities for complex multi-step tasks.
+
+### Why the other options are wrong
+- **Haiku 5.5**: optimized for speed and cost on simple tasks; lacks the reasoning depth for complex coding agents.
+- **Sonnet 5.5**: balanced but not as strong as Opus for sustained agentic reasoning over many steps.
+- **Fable 5.2**: specialized for extremely demanding reasoning and long-horizon tasks; overkill and more expensive than Opus for typical coding agents.`
 },
 {
   id: 'qz-claude-023',
@@ -433,7 +430,12 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
     'Claude Fable 5.2'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: Sonnet 5.5** là best combination of speed and intelligence.`
+  explain: `**Correct answer: Sonnet 5.5** provides the best balance of speed and intelligence. It is the default choice for general-purpose applications that need strong reasoning without the latency and cost of Opus.
+
+### Why the other options are wrong
+- **Opus 5.5**: maximum intelligence but slower and significantly more expensive.
+- **Haiku 5.5**: fastest and cheapest but with reduced reasoning capability.
+- **Fable 5.2**: specialized for extreme reasoning tasks, not general-purpose balance.`
 },
 {
   id: 'qz-claude-024',
@@ -447,7 +449,12 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
     'Claude Fable 5.2'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: Fable 5.2** cho demanding reasoning và long-horizon agentic work, hoặc khi eval trên Opus ở effort cao vẫn thiếu.`
+  explain: `**Correct answer: Fable 5.2** is designed for demanding reasoning and long-horizon agentic work, or when eval on Opus at high effort still falls short. It is the most capable model for complex reasoning chains.
+
+### Why the other options are wrong
+- **Opus 5.5**: already evaluated and found insufficient at high effort for this task.
+- **Sonnet 5.5**: weaker reasoning than Opus; will not improve on Opus's shortcomings.
+- **Haiku 5.5**: lacks the reasoning depth required for this class of tasks.`
 },
 {
   id: 'qz-claude-025',
@@ -455,13 +462,18 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
   level: 'mid',
   q: '[Model Selection] Claude Haiku 5.5 có đặc điểm pricing nào?',
   options: [
-    'Prompt trên 100.000 tokens trả giá cao hơn cho input/output',
-    'Giá cố định mọi prompt length',
-    'Prompt trên 100.000 tokens được giảm giá',
-    'Chỉ batch API mới áp dụng'
+    'Prompt over 100,000 tokens incurs higher input/output pricing',
+    'Fixed pricing for all prompt lengths',
+    'Prompt over 100,000 tokens receives a discount',
+    'Only batch API pricing applies'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Haiku 5.5 giá theo độ dài prompt; prompt trên 100.000 tokens trả giá cao hơn.** Các model khác có full 1M context ở giá chuẩn.`
+  explain: `**Correct answer: Haiku 5.5 pricing is tiered by prompt length; prompts over 100,000 tokens are charged at a higher rate.** This is unique to Haiku 5.5; other models with 1M context (Opus 5.5, Sonnet 5.5, Fable 5.2) use standard pricing across the full context window.
+
+### Why the other options are wrong
+- **Fixed pricing**: incorrect; Haiku 5.5 has a specific long-context surcharge.
+- **Discount over 100K**: opposite; it costs more, not less.
+- **Only batch API**: batch pricing is separate; this surcharge applies to regular Messages API calls too.`
 },
 {
   id: 'qz-claude-026',
@@ -483,19 +495,19 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
   level: 'mid',
   q: '[Model Selection] max_tokens tối đa của các model hiện hành (Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2) là bao nhiêu, và cần lưu ý gì?',
   options: [
-    '4K token, không lưu ý gì',
-    '128K token; với giá trị lớn như vậy, SDK yêu cầu dùng streaming để tránh timeout HTTP',
-    '1M token, bằng context window',
-    '32K token, chỉ nâng được bằng Batch API'
+    '4K tokens, no special considerations',
+    '128K tokens; with large values, the SDK requires streaming to avoid HTTP timeout',
+    '1M tokens, equal to the context window',
+    '32K tokens, only increaseable via Batch API'
   ],
   answer: 1,
-  explain: `**Đúng: phương án 2.** Các model hiện hành cho phép tới **128K token output** mỗi lượt. Request non-streaming chờ lâu có thể vượt timeout HTTP, nên SDK yêu cầu streaming với giá trị lớn ({{.stream()}} rồi lấy {{finalMessage()}} / {{get_final_message()}}).
+  explain: `**Correct answer: option 2.** Current models allow up to **128K output tokens** per turn. A non-streaming request that takes a long time may exceed HTTP timeout, so the SDK requires streaming for large values (using .stream() then .finalMessage() / get_final_message()).
 
-### Vì sao các phương án khác sai
-- **4K / 32K:** là giới hạn của các thế hệ model rất cũ.
-- **1M:** đó là **context window** (input cộng output), không phải trần output.
+### Why the other options are wrong
+- **4K / 32K**: limits from very old model generations.
+- **1M**: that is the **context window** (input + output), not the output ceiling.
 
-> Gợi ý thực tế: request non-streaming nên để max_tokens khoảng 16K; streaming thì có thể để cao hơn. Đừng đặt max_tokens quá thấp, vì bị cắt giữa chừng sẽ phải gọi lại, tốn hơn.`
+> Practical tip: keep non-streaming max_tokens around 16K; streaming can go higher. Do not set max_tokens too low, as being cut off mid-response (stop_reason max_tokens) requires a retry, costing more.`
 },
 {
   id: 'qz-claude-028',
@@ -503,19 +515,19 @@ Các header {{api-version}}, {{x-api-version}}, {{version}} không tồn tại t
   level: 'senior',
   q: '[Applications] Bạn nhận kết quả của một Message Batch gồm 10.000 request. Cách ghép kết quả với dữ liệu gốc nào là đúng?',
   options: [
-    'Ghép theo thứ tự: kết quả thứ i ứng với request thứ i',
-    'Ghép theo thời gian hoàn thành',
-    'Ghép theo nội dung câu trả lời',
-    'Ghép theo custom_id đã gán cho từng request khi tạo batch'
+    'Match by order: result i corresponds to request i',
+    'Match by completion time',
+    'Match by response content',
+    'Match by custom_id assigned to each request when creating the batch'
   ],
   answer: 3,
-  explain: `**Đúng: phương án 4.** Mỗi request trong batch có {{custom_id}} do bạn đặt (ví dụ id bản ghi trong DB). Kết quả trả về **theo thứ tự bất kỳ**, nên phải ghép theo {{custom_id}}, không bao giờ theo vị trí.
+  explain: `**Correct answer: option 4.** Each request in a batch has a custom_id you provide (e.g., the database record ID). Results are returned in **arbitrary order**, so you must join by custom_id, never by position.
 
-Mỗi kết quả có {{result.type}} là một trong {{succeeded}}, {{errored}}, {{canceled}}, {{expired}}. Cần xử lý cả bốn: ví dụ gom các request errored hoặc expired để gửi lại trong batch sau.
+Each result has a result.type of succeeded, errored, canceled, or expired. You must handle all four: for example, collect errored or expired requests and resubmit in a follow-up batch.
 
-### Vì sao các phương án khác sai
-- **Theo thứ tự:** thứ tự không được đảm bảo. Ghép theo vị trí sẽ gán nhầm kết quả cho bản ghi khác, và lỗi này rất khó phát hiện.
-- **Theo thời gian / nội dung:** không xác định duy nhất request gốc.`
+### Why the other options are wrong
+- **By order**: order is not guaranteed. Joining by position will misassign results to the wrong records, and this bug is very hard to detect.
+- **By time / content**: does not uniquely identify the original request.`
 },
 {
   id: 'qz-claude-029',
