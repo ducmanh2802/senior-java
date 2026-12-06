@@ -7,18 +7,18 @@
   level: 'mid',
   q: '[Applications] A Java backend calls the Claude Messages API, but Claude ignores the long system instruction on every turn. The system text is placed inside a user message instead of the top-level system field. What is the cause and the fix?',
   options: [
-    'The API key lacks permission to read system instructions; request a new key from Anthropic Console.',
+    'The API key lacks permission to read system instructions; request a new key from Anthropic Console, but 401/403 errors are unrelated to ignored system text.',
     'Messages API is stateless: the system field must be sent as a top-level field in every request, not inside the messages array.',
-    'System instructions only work with Claude Opus 5.5; switch the model.',
-    'The system text is too long; shorten it below 1000 tokens.'
+    'System instructions only work with Claude Opus 5.5; switch the model, because system field behavior is restricted to Opus tier only.',
+    'The system text is too long; shorten it below 1000 tokens, because Claude ignores system text longer than 1000 tokens no matter where it is placed.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Messages API là stateless: mỗi request độc lập, và hướng dẫn hệ thống phải đi trong trường system ở cấp cao nhất (top-level) của request, gửi lại mỗi lượt. Nếu đặt system vào một message (ví dụ role user), Claude coi đó là nội dung của người dùng, không phải lệnh hệ thống.
+  explain: `**Đáp án đúng: “Messages API là stateless: trường system phải nằm ở cấp cao nhất của mỗi request, gửi lại mỗi lượt.”** Messages API là stateless: mỗi request độc lập, và hướng dẫn hệ thống phải đi trong trường system ở cấp cao nhất (top-level) của request, gửi lại mỗi lượt. Nếu đặt system vào một message (ví dụ role user), Claude coi đó là nội dung của người dùng, không phải lệnh hệ thống.
 
 ### Vì sao các phương án còn lại sai
-- **API key không có quyền:** lỗi phân quyền thường hiện diện dưới dạng 401 hoặc 403, không phải là bỏ qua system.
-- **Chỉ Opus 5.5:** trường system hoạt động trên các model hiện hành, không giới hạn ở Opus.
-- **Rút ngắn dưới 1000 token:** vấn đề ở đây là vị trí gửi, không phải do độ dài; hệ thống không có giới hạn cứng 1000 token cho system (dù prompt quá dài vẫn có thể bị cắt theo context window).
+- **Khóa API không đủ quyền:** lỗi phân quyền thường hiện diện dưới dạng 401 hoặc 403, không phải là Claude bỏ qua system.
+- **Chỉ model Opus 5.5:** trường system hoạt động trên các model hiện hành, không giới hạn ở Opus.
+- **System quá dài, cắt dưới 1000 token:** vấn đề ở đây là vị trí gửi, không phải do độ dài; hệ thống không có giới hạn cứng 1000 token cho system (dù prompt quá dài vẫn có thể bị cắt theo context window).
 
 > Mẹo senior: Với system prompt dài dùng lại nhiều lần, hãy gắn trường cache_control kiểu ephemeral vào phần system để đọc cache sau này với chi phí thấp hơn.`
 },
@@ -47,13 +47,13 @@
   level: 'mid',
   q: '[Applications] You define a tool named extract_invoice with an input_schema in JSON Schema. Which practice helps Claude call the tool correctly and produce fewer malformed arguments?',
   options: [
-    'Write long free-text descriptions for every argument and mark all fields as required.',
-    'Put example JSON inputs inside each field description.',
+    'Write long free-text descriptions for every argument and mark all fields as required, because detailed descriptions and required-everything make the schema rigid and harder for Claude to use correctly.',
+    'Put example JSON inputs inside each field description, because descriptions explain field meaning rather than holding sample data, and examples there can confuse Claude.',
     'Use a clear name and description, typed properties in input_schema, and list only truly required fields in required; keep descriptions short.',
-    'Use long sentence-like argument names so Claude understands them better.'
+    'Use long sentence-like argument names so Claude understands them better, because short camelCase names are easier to read and less error-prone than sentence-style names.'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: phương án 3.** Định nghĩa công cụ nên có tên ngắn gọn, mô tả mục đích, kiểu dữ liệu cho từng trường trong input_schema, và chỉ những trường thực sự bắt buộc trong mảng required. Mô tả ngắn và rõ ràng giúp Claude chọn đúng công cụ và truyền đối số chính xác; đánh dấu tất cả bắt buộc hay nhét ví dụ JSON vào mô tả dễ gây nhầm lẫn.
+  explain: `**Đáp án đúng: “Tên rõ ràng, mô tả mục đích, kiểu dữ liệu trong input_schema, chỉ những trường thực sự bắt buộc trong required, mô tả ngắn.”** Định nghĩa công cụ nên có tên ngắn gọn, mô tả mục đích, kiểu dữ liệu cho từng trường trong input_schema, và chỉ những trường thực sự bắt buộc trong mảng required. Mô tả ngắn và rõ ràng giúp Claude chọn đúng công cụ và truyền đối số chính xác; đánh dấu tất cả bắt buộc hay nhét ví dụ JSON vào mô tả dễ gây nhầm lẫn.
 
 ### Vì sao các phương án còn lại sai
 - **Mô tả dài và required tất cả:** giảm sự linh hoạt, bắt Claude truyền trường dù không có dữ liệu.
@@ -114,12 +114,12 @@
   q: '[Applications] A legal app sends the same 100-page contract plus different questions in each turn. How does prompt caching reduce cost and latency?',
   options: [
     'The shared prefix (the contract) is cached once with cache_control type ephemeral; later turns read it at the cheaper cache_read_input_tokens rate.',
-    'Only the first turn is cached; later turns are billed at full price.',
-    'Caching is automatic for every request; no code change is needed.',
-    'Cached prompts never expire, so the contract stays in cache forever.'
+    'Only the first turn is cached; later turns are billed at full price, because later turns can read the shared prefix from cache at the cheaper cache_read_input_tokens rate.',
+    'Caching is automatic for every request; no code change is needed, because caching requires a shared prefix designed upfront and cache_control set explicitly — it is not automatic.',
+    'Cached prompts never expire, so the contract stays in cache forever, because cache has a TTL of about 5 minutes of inactivity and is evicted after idle time, not kept permanently.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** Phần dùng chung (hợp đồng) được gắn cache_control kiểu ephemeral để Claude lưu tiền tố vào bộ nhớ đệm; các lượt sau đọc từ cache với giá cache_read_input_tokens rẻ hơn cache_creation_input_tokens và trả về nhanh hơn. Cần thiết kế prompt để phần dùng chung đứng trước, và cache có thời gian hết hạn (khoảng 5 phút, gia hạn khi dùng), không giữ vĩnh viễn.
+  explain: `**Đáp án đúng: “Phần dùng chung (hợp đồng) được gắn cache_control kiểu ephemeral để Claude lưu tiền tố vào bộ nhớ đệm; các lượt sau đọc từ cache với giá cache_read_input_tokens rẻ hơn cache_creation_input_tokens và trả về nhanh hơn.”** Phần dùng chung (hợp đồng) được gắn cache_control kiểu ephemeral để Claude lưu tiền tố vào bộ nhớ đệm; các lượt sau đọc từ cache với giá cache_read_input_tokens rẻ hơn cache_creation_input_tokens và trả về nhanh hơn. Cần thiết kế prompt để phần dùng chung đứng trước, và cache có thời gian hết hạn (khoảng 5 phút, gia hạn khi dùng), không giữ vĩnh viễn.
 
 ### Vì sao các phương án còn lại sai
 - **Chỉ lượt đầu được lưu:** sai, các lượt sau đọc cache rẻ hơn.
@@ -151,13 +151,13 @@
   level: 'senior',
   q: '[Applications] The app receives HTTP 429 with header retry-after: 60. What should the Java client do?',
   options: [
-    'Retry immediately in a tight loop until the request succeeds.',
-    'Switch to a different API key to bypass the limit.',
+    'Retry immediately in a tight loop until the request succeeds, because immediate retry increases load and can trigger additional blocking instead of respecting retry-after.',
+    'Switch to a different API key to bypass the limit, because rotating keys is not a sustainable fix and violates usage policy.',
     'Wait at least 60 seconds before retrying, slow down the sending rate, and use exponential backoff with jitter.',
-    'Ignore the header and return a cached response forever.'
+    'Ignore the header and return a cached response forever, because cache is only a temporary fallback, not a permanent substitute for respecting rate limits.'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: phương án 3.** HTTP 429 có nghĩa là vượt giới hạn tốc độ (rate limit), và header retry-after cho thời gian chờ tối thiểu tính bằng giây. Khách hàng Java phải chờ, giảm tốc độ gửi, và dùng backoff lũy thừa có jitter để tránh hiện tượng thundering herd (nhiều client cùng gọi lại cùng lúc).
+  explain: `**Đáp án đúng: “Chờ ít nhất 60 giây trước khi retry, giảm tốc độ gửi, và dùng backoff lũy thừa có jitter để tránh thundering herd.”** HTTP 429 có nghĩa là vượt giới hạn tốc độ (rate limit), và header retry-after cho thời gian chờ tối thiểu tính bằng giây. Khách hàng Java phải chờ, giảm tốc độ gửi, và dùng backoff lũy thừa có jitter để tránh hiện tượng thundering herd (nhiều client cùng gọi lại cùng lúc).
 
 ### Vì sao các phương án còn lại sai
 - **Gọi lại ngay lập tức trong vòng lặp chặt:** làm tăng tải và có thể bị chặn thêm.
@@ -170,13 +170,13 @@
   level: 'mid',
   q: '[Applications] A request returns HTTP 400 with message unknown parameter: temperature. What is the likely reason on the newest Claude models?',
   options: [
-    'The API key is expired; renew it in Anthropic Console.',
-    'The request body is too large; compress the messages.',
-    'The model name is wrong; use Claude 3 instead.',
+    'The API key is expired; renew it in Anthropic Console, because API key problems usually surface as 401 or 403, not as a 400 unknown parameter error.',
+    'The request body is too large; compress the messages, because oversized requests return 413, not a 400 about unknown parameters.',
+    'The model name is wrong; use Claude 3 instead, because an incorrect model name typically returns 404, not a 400 about unknown sampling parameters.',
     'Newer models reject sampling parameters such as temperature, top_p, and top_k; remove them.'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: phương án 4.** Trên các model mới, gửi các tham số lấy mẫu (sampling parameters) như temperature, top_p, top_k thường gây lỗi 400 unknown parameter. Cách sửa là xoá các tham số đó và để API dùng giá trị mặc định, hoặc dùng thinking để kiểm soát hành vi. Lỗi 400 này không phải do khóa API (thường là 401), kích thước request (413), hay tên model sai (404).`
+  explain: `**Đáp án đúng: “Newer models reject sampling parameters such as temperature, top_p, and top_k; remove them.”** Trên các model mới, gửi các tham số lấy mẫu (sampling parameters) như temperature, top_p, top_k thường gây lỗi 400 unknown parameter. Cách sửa là xoá các tham số đó và để API dùng giá trị mặc định, hoặc dùng thinking để kiểm soát hành vi. Lỗi 400 này không phải do khóa API (thường là 401), kích thước request (413), hay tên model sai (404).`
 },
 {
   id: 'qz-ccdv-011',
@@ -185,12 +185,12 @@
   q: '[Applications] A Messages API request works locally but fails in production with max_tokens is required. What does max_tokens control?',
   options: [
     'The maximum number of output tokens Claude may generate in one response.',
-    'The maximum number of input tokens from the user.',
-    'The total token limit of the whole conversation.',
-    'The number of tokens cached for prompt caching.'
+    'The maximum number of input tokens from the user, not the output limit.',
+    'The total token limit of the whole conversation across all turns.',
+    'The number of tokens cached for prompt caching, controlled by cache_control.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** max_tokens là trường bắt buộc trong Messages API, kiểm soát trần số token đầu ra của một phản hồi. Nếu Claude chạm trần, phản hồi dừng lại giữa chừng với stop_reason là max_tokens, trong khi HTTP vẫn là 200 (request thành công nhưng nội dung bị cắt). Nó không giới hạn input, tổng hội thoại, hay số token lưu đệm (caching dùng cache_control riêng).`
+  explain: `**Đáp án đúng: “The maximum number of output tokens Claude may generate in one response.”** max_tokens là trường bắt buộc trong Messages API, kiểm soát trần số token đầu ra của một phản hồi. Nếu Claude chạm trần, phản hồi dừng lại giữa chừng với stop_reason là max_tokens, trong khi HTTP vẫn là 200 (request thành công nhưng nội dung bị cắt). Nó không giới hạn input, tổng hội thoại, hay số token lưu đệm (caching dùng cache_control riêng).`
 },
 {
   id: 'qz-ccdv-012',
@@ -217,13 +217,18 @@
   level: 'mid',
   q: '[Applications] You need Claude to read a multi-page PDF file. What is the supported way?',
   options: [
-    'Upload the PDF to a public website and give Claude the URL.',
-    'Convert every page to plain text yourself and paste it into the prompt.',
+    'Upload the PDF to a public website and give Claude the URL, because Claude does not fetch external URLs and needs base64 document data instead.',
+    'Convert every page to plain text yourself and paste it into the prompt, because Claude can process PDFs directly as base64 without manual conversion.',
     'Send the PDF as base64 in source.data with media_type application/pdf; Claude processes each page.',
-    'Claude does not support PDF input at all.'
+    'Claude does not support PDF input at all, because PDF is a supported document format when sent as base64 with media_type application/pdf.'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: phương án 3.** Claude hỗ trợ tài liệu (ví dụ PDF) dưới dạng base64 trong trường source.data với media_type application/pdf, và mô hình xử lý từng trang. Không dùng URL công khai (mô hình không tự tải URL), không bắt buộc chuyển sang văn bản trước, và PDF là một định dạng được hỗ trợ.`
+  explain: `**Đáp án đúng: “Gửi PDF dưới dạng base64 trong source.data với media_type application/pdf; Claude xử lý từng trang.”** Claude hỗ trợ tài liệu (ví dụ PDF) dưới dạng base64 trong trường source.data với media_type application/pdf, và mô hình xử lý từng trang. Không dùng URL công khai (mô hình không tự tải URL), không bắt buộc chuyển sang văn bản trước, và PDF là một định dạng được hỗ trợ.
+
+### Vì sao các phương án còn lại sai
+- **Tải PDF lên website công khai và cung cấp URL:** Claude không tự tải nội dung từ URL, nên URL công khai không hoạt động.
+- **Chuyển mỗi trang thành văn bản và dán vào prompt:** không bắt buộc; Claude có thể xử lý PDF trực tiếp dưới dạng base64.
+- **Claude không hỗ trợ PDF:** sai, PDF là một định dạng tài liệu được hỗ trợ qua source.data với media_type application/pdf.`
 },
 {
   id: 'qz-ccdv-014',
@@ -231,13 +236,13 @@
   level: 'mid',
   q: '[Applications] You want Claude to cite sources when answering from documents or tool results. What should you enable?',
   options: [
-    'thinking with type enabled to force reasoning before answering.',
+    'thinking with type enabled to force reasoning before answering, because thinking controls reasoning, not citations.',
     'citations with enabled set to true, so Claude returns citation markers linked to sources.',
-    'stream set to true to receive citations faster.',
-    'tool_choice set to required to force source lookup.'
+    'stream set to true to receive citations faster, because stream only changes response delivery, not citation generation.',
+    'tool_choice set to required to force source lookup, because tool_choice forces tool calls, not citations.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Bật tùy chọn citations (enabled: true) giúp Claude trích dẫn nguồn bằng các dấu đánh dấu dẫn đến đoạn hoặc trang nguồn khi câu trả lời dựa trên tài liệu hoặc kết quả công cụ. thinking dùng để suy luận, stream chỉ thay đổi cách nhận phản hồi, và tool_choice buộc gọi công cụ chứ không tạo trích dẫn tự động.`
+  explain: `**Đáp án đúng: “citations with enabled set to true, so Claude returns citation markers linked to sources.”** Bật tùy chọn citations (enabled: true) giúp Claude trích dẫn nguồn bằng các dấu đánh dấu dẫn đến đoạn hoặc trang nguồn khi câu trả lời dựa trên tài liệu hoặc kết quả công cụ. thinking dùng để suy luận, stream chỉ thay đổi cách nhận phản hồi, và tool_choice buộc gọi công cụ chứ không tạo trích dẫn tự động.`
 },
 {
   id: 'qz-ccdv-015',
@@ -245,13 +250,13 @@
   level: 'mid',
   q: '[Applications] You run a multi-tenant Java service and want rate-limit attribution per end user. Which Messages API field helps?',
   options: [
-    'Add the user name inside every user message text.',
-    'Use a different API key per tenant.',
-    'Set the system prompt to the user ID.',
+    'Add the user name inside every user message text, because this pollutes the prompt and is not used for rate-limit attribution.',
+    'Use a different API key per tenant, because per-tenant keys are hard to manage and rate limits are per account.',
+    'Set the system prompt to the user ID, because system directs model behavior and is not for attaching end-user identifiers.',
     'Use metadata with client_id and user_id to tag requests for tracking and rate-limit attribution.'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: phương án 4.** Trường metadata (client_id, user_id) gắn thẻ request giúp theo dõi và phân bổ giới hạn tốc độ theo người dùng cuối mà không ảnh hưởng nội dung mô hình.
+  explain: `**Đáp án đúng: “Use metadata with client_id and user_id to tag requests for tracking and rate-limit attribution.”** Trường metadata (client_id, user_id) gắn thẻ request giúp theo dõi và phân bổ giới hạn tốc độ theo người dùng cuối mà không ảnh hưởng nội dung mô hình.
 
 ### Vì sao các phương án còn lại sai
 - **Tên người dùng trong tin nhắn:** làm ô nhầm prompt và không dùng cho phân bổ giới hạn tốc độ.
@@ -265,12 +270,12 @@
   q: '[Model Selection] A startup needs to classify thousands of short support tickets per hour at the lowest cost. Which Claude model is typically the cheapest per token?',
   options: [
     'Haiku 5.5 — fastest and cheapest, suited for simple high-volume tasks.',
-    'Opus 5.5 — best for complex reasoning, higher price.',
-    'Sonnet 5.5 — balanced for coding and general tasks.',
-    'Fable 5.2 — most capable, highest price.'
+    'Opus 5.5 — best for complex reasoning, higher price, because it costs more per token than Haiku.',
+    'Sonnet 5.5 — balanced for coding and general tasks, because Sonnet is middle-tier, not the cheapest.',
+    'Fable 5.2 — most capable, highest price, because Fable is the top-tier model.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** Theo mức giá hiện tại (tính theo triệu token, MTok), Haiku 5.5 là rẻ nhất ($0.10 MTok đầu vào, $0.50 MTok đầu ra) và nhanh nhất, phù hợp tác vụ đơn giản có lượng lớn như phân loại vé hỗ trợ. Opus, Sonnet và Fable đắt hơn và dành cho các tác vụ phức tạp hơn. Quy tắc là chọn model rẻ nhất vẫn đáp ứng yêu cầu chất lượng.`
+  explain: `**Đáp án đúng: “Haiku 5.5 — fastest and cheapest, suited for simple high-volume tasks.”** Theo mức giá hiện tại (tính theo triệu token, MTok), Haiku 5.5 là rẻ nhất ($0.10 MTok đầu vào, $0.50 MTok đầu ra) và nhanh nhất, phù hợp tác vụ đơn giản có lượng lớn như phân loại vé hỗ trợ. Opus, Sonnet và Fable đắt hơn và dành cho các tác vụ phức tạp hơn. Quy tắc là chọn model rẻ nhất vẫn đáp ứng yêu cầu chất lượng.`
 },
 {
   id: 'qz-ccdv-017',
@@ -306,13 +311,13 @@
   level: 'mid',
   q: '[Model Selection] You need Claude to solve a hard multi-step math problem. Which thinking configuration should you use?',
   options: [
-    'Disable thinking to answer faster.',
+    'Disable thinking to answer faster, because thinking is needed for hard multi-step reasoning.',
     'thinking with type enabled and a suitable budget_tokens for reasoning.',
-    'Set temperature to 0 to force correct math.',
-    'Use streaming only; thinking is not available via the API.'
+    'Set temperature to 0 to force correct math, because temperature controls randomness, not correctness.',
+    'Use streaming only; thinking is not available via the API, because thinking is available via API.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Bài toán khó, nhiều bước cần tư duy sâu: bật thinking kiểu enabled và gán budget_tokens đủ lớn để Claude suy luận từng bước trước khi trả lời. Token tư duy cũng tính vào đầu ra và bị tính phí. Tắt thinking làm kém hơn bài khó, temperature không làm toán đúng hơn, và thinking có sẵn qua API (không chỉ riêng streaming).`
+  explain: `**Đáp án đúng: “thinking with type enabled and a suitable budget_tokens for reasoning.”** Bài toán khó, nhiều bước cần tư duy sâu: bật thinking kiểu enabled và gán budget_tokens đủ lớn để Claude suy luận từng bước trước khi trả lời. Token tư duy cũng tính vào đầu ra và bị tính phí. Tắt thinking làm kém hơn bài khó, temperature không làm toán đúng hơn, và thinking có sẵn qua API (không chỉ riêng streaming).`
 },
 {
   id: 'qz-ccdv-020',
@@ -320,13 +325,18 @@
   level: 'mid',
   q: '[Model Selection] You do not know whether a query needs deep reasoning. What does thinking with type adaptive do?',
   options: [
-    'Always uses the maximum thinking budget for every request.',
+    'Always uses the maximum thinking budget for every request, because adaptive chooses thinking level per query.',
     'Lets Claude decide automatically whether and how much to think based on the query.',
-    'Disables thinking and answers instantly.',
-    'Returns only the thinking trace, never the final answer.'
+    'Disables thinking and answers instantly, because adaptive does not turn off thinking completely.',
+    'Returns only the thinking trace, never the final answer, because adaptive still returns the final answer.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** adaptive để Claude tự quyết định mức suy luận phù hợp cho mỗi câu hỏi, cân bằng giữa chất lượng, độ trễ và chi phí. Nó không nhất thiết dùng ngân sách tối đa mọi lúc, cũng không tắt hoàn toàn hay chỉ trả về dấu vết tư duy.`
+  explain: `**Đáp án đúng: “adaptive để Claude tự quyết định mức suy luận phù hợp cho mỗi câu hỏi, cân bằng giữa chất lượng, độ trễ và chi phí.”** adaptive để Claude tự quyết định mức suy luận phù hợp cho mỗi câu hỏi, cân bằng giữa chất lượng, độ trễ và chi phí. Nó không nhất thiết dùng ngân sách tối đa mọi lúc, cũng không tắt hoàn toàn hay chỉ trả về dấu vết tư duy.
+
+### Vì sao các phương án còn lại sai
+- **Luôn dùng ngân sách tối đa:** sai, adaptive chọn mức suy luận tùy mỗi câu hỏi, không bắt phải dùng tối đa.
+- **Tắt thinking hoàn toàn:** sai, adaptive không tắt tư duy; nó chỉ điều chỉnh mức độ.
+- **Chỉ trả về dấu vết tư duy:** sai, adaptive vẫn trả về đáp án cuối cùng kèm token tư duy.`
 },
 {
   id: 'qz-ccdv-021',
@@ -334,13 +344,13 @@
   level: 'mid',
   q: '[Model Selection] You want deterministic outputs for extracting invoice fields. Which temperature setting is appropriate?',
   options: [
-    'temperature 1 (default) for maximum creativity.',
-    'temperature above 1 to extract more fields.',
-    'Temperature has no effect on extraction quality.',
+    'temperature 1 (default) for maximum creativity, because 1 is more creative than near-zero.',
+    'temperature above 1 to extract more fields, because temperature does not add fields.',
+    'Temperature has no effect on extraction quality, because temperature controls randomness.',
     'temperature close to 0 for more deterministic, repeatable outputs.'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: phương án 4.** Temperature điều khiển mức độ ngẫu nhiên khi chọn từ; giá trị gần 0 tạo ra đầu ra xác định, lặp lại nhiều lần với cùng input, phù hợp trích xuất và phân loại. Mặc định là 1 (văn bản sáng tạo hơn). Temperature không tạo thêm trường dữ liệu, và không phải hoàn toàn không có hiệu ứng. Lưu ý: một số model mới từ chối tham số temperature (lỗi 400), cần kiểm tra tài liệu model hiện hành.`
+  explain: `**Đáp án đúng: “temperature close to 0 for more deterministic, repeatable outputs.”** Temperature điều khiển mức độ ngẫu nhiên khi chọn từ; giá trị gần 0 tạo ra đầu ra xác định, lặp lại nhiều lần với cùng input, phù hợp trích xuất và phân loại. Mặc định là 1 (văn bản sáng tạo hơn). Temperature không tạo thêm trường dữ liệu, và không phải hoàn toàn không có hiệu ứng. Lưu ý: một số model mới từ chối tham số temperature (lỗi 400), cần kiểm tra tài liệu model hiện hành.`
 },
 {
   id: 'qz-ccdv-022',
@@ -348,13 +358,13 @@
   level: 'mid',
   q: '[Model Selection] What do top_p and top_k control during token sampling?',
   options: [
-    'The maximum number of tokens in the output; use max_tokens instead.',
+    'The maximum number of tokens in the output; use max_tokens instead, because top_p and top_k control randomness, not output length.',
     'The randomness and diversity of word choice: top_k limits the candidate pool, and top_p limits by cumulative probability.',
-    'The price per million tokens.',
-    'Whether Claude uses tools or not.'
+    'The price per million tokens, because top_p and top_k affect sampling diversity and randomness, not pricing.',
+    'Whether Claude uses tools or not, because top_p and top_k are sampling parameters unrelated to tool use.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** top_k giới hạn số lượng từ ứng cử chọn hàng đầu; top_p chọn nhóm nhỏ nhất các từ mà xác suất tích lũy đạt ngưỡng p; cùng nhau chúng điều khiển độ đa dạng và ngẫu nhiên của từ được chọn tiếp theo. Chúng không giới hạn số lượng token đầu ra (dùng max_tokens), không ảnh hưởng giá, và không liên quan đến việc dùng công cụ.`
+  explain: `**Đáp án đúng: “The randomness and diversity of word choice: top_k limits the candidate pool, and top_p limits by cumulative probability.”** top_k giới hạn số lượng từ ứng cử chọn hàng đầu; top_p chọn nhóm nhỏ nhất các từ mà xác suất tích lũy đạt ngưỡng p; cùng nhau chúng điều khiển độ đa dạng và ngẫu nhiên của từ được chọn tiếp theo. Chúng không giới hạn số lượng token đầu ra (dùng max_tokens), không ảnh hưởng giá, và không liên quan đến việc dùng công cụ.`
 },
 {
   id: 'qz-ccdv-023',
@@ -362,13 +372,18 @@
   level: 'mid',
   q: '[Model Selection] You try to prefill Claude\'s answer by sending an assistant message with the first sentence, but the API returns HTTP 400. What is the reason on newer models?',
   options: [
-    'Your API key lacks prefill permission.',
-    'The assistant message must come before all user messages.',
-    'Prefill only works with streaming enabled.',
+    'Your API key lacks prefill permission, because prefill errors on newer models are not about API key permissions.',
+    'The assistant message must come before all user messages, because message order does not cause prefill 400 errors.',
+    'Prefill only works with streaming enabled, because prefill is unsupported on newer models regardless of streaming.',
     'Prefill is not supported on newer models; remove prefill and use a user turn or thinking instead.'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: phương án 4.** Trên các model mới, prefill (gửi trước phần đầu câu trả lời của assistant) bị lỗi 400. Cách xử lý là xoá phần prefill, cấu lại thành tin nhắn người dùng, hoặc dùng thinking. Không phải do quyền khóa API, thứ tự tin nhắn, hay bật streaming.`
+  explain: `**Đáp án đúng: “Prefill không được hỗ trợ trên model mới; xoá phần prefill, viết lại thành tin nhắn user hoặc dùng thinking.”** Trên các model mới, prefill (gửi trước phần đầu câu trả lời của assistant) bị lỗi 400. Cách xử lý là xoá phần prefill, cấu lại thành tin nhắn người dùng, hoặc dùng thinking. Không phải do quyền khóa API, thứ tự tin nhắn, hay bật streaming.
+
+### Vì sao các phương án còn lại sai
+- **Khóa API không có quyền prefill:** không phải do quyền khóa API; lỗi 400 do model mới không hỗ trợ prefill.
+- **Tin nhắn assistant phải đứng trước user message:** thứ tự tin nhắn không phải nguyên nhân lỗi prefill.
+- **Prefill chỉ hoạt động với streaming:** prefill không được hỗ trợ trên model mới, bất kể có bật streaming hay không.`
 },
 {
   id: 'qz-ccdv-024',
@@ -395,13 +410,13 @@
   level: 'senior',
   q: '[Model Selection] Your app processes both simple FAQ and complex legal analysis. What is a good cost-control strategy?',
   options: [
-    'Use Opus 5.5 for every request to guarantee quality.',
+    'Use Opus 5.5 for every request to guarantee quality, because using the most expensive model for everything wastes money and latency.',
     'Route simple FAQ to Haiku 5.5 and complex legal analysis to Opus 5.5 or Fable 5.2 with thinking when needed.',
-    'Enable thinking with the maximum budget on every request.',
-    'Always use the most expensive model; price does not affect latency.'
+    'Enable thinking with the maximum budget on every request, because maximum thinking on every request is costly and slow.',
+    'Always use the most expensive model; price does not affect latency, because expensive models have higher cost and often higher latency.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Phân loại tác vụ rồi chọn model phù hợp (triage): Haiku cho câu hỏi thường gặp đơn giản, nhanh và rẻ; Opus hoặc Fable kèm thinking cho phân tích pháp lý phức tạp. Dùng model đắt nhất cho mọi yêu cầu gây tốn chi phí và độ trễ không cần thiết; bật thinking tối đa mọi lúc cũng tốn kém và chậm.`
+  explain: `**Đáp án đúng: “Route simple FAQ to Haiku 5.5 and complex legal analysis to Opus 5.5 or Fable 5.2 with thinking when needed.”** Phân loại tác vụ rồi chọn model phù hợp (triage): Haiku cho câu hỏi thường gặp đơn giản, nhanh và rẻ; Opus hoặc Fable kèm thinking cho phân tích pháp lý phức tạp. Dùng model đắt nhất cho mọi yêu cầu gây tốn chi phí và độ trễ không cần thiết; bật thinking tối đa mọi lúc cũng tốn kém và chậm.`
 },
 {
   id: 'qz-ccdv-026',
@@ -440,12 +455,17 @@
   q: '[Model Selection] You estimate 10 million input tokens and 2 million output tokens on Haiku 5.5. What is the approximate cost?',
   options: [
     '10 x 0.10 + 2 x 0.50 = 2.00 USD.',
-    '2000 USD.',
-    '0.20 USD.',
-    'Free for the first month.'
+    'About 2000 USD total before tax.',
+    'About 0.20 USD total before tax.',
+    'Free trial for the first month.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** Haiku 5.5 giá $0.10 triệu token đầu vào và $0.50 triệu token đầu ra. Tính: 10 × 0.10 = 1.00 USD cho đầu vào, 2 × 0.50 = 1.00 USD cho đầu ra, tổng khoảng 2.00 USD. Đây là ước lượng trước thuế và giảm giá (ví dụ Batch API rẻ hơn khoảng 50%).`
+  explain: `**Đáp án đúng: “10 x 0.10 + 2 x 0.50 = 2.00 USD.”** Haiku 5.5 giá $0.10 triệu token đầu vào và $0.50 triệu token đầu ra. Tính: 10 × 0.10 = 1.00 USD cho đầu vào, 2 × 0.50 = 1.00 USD cho đầu ra, tổng khoảng 2.00 USD. Đây là ước lượng trước thuế và giảm giá (ví dụ Batch API rẻ hơn khoảng 50%).
+
+### Vì sao các phương án còn lại sai
+- **2000 USD:** sai, con số này cao hơn đúng hàng nghìn lần và không khớp với mức giá Haiku.
+- **0.20 USD:** sai, số này thấp hơn đúng nhiều lần và không khớp với công thức tính giá.
+- **Miễn phí tháng đầu:** sai, Haiku 5.5 không miễn phí; chỉ Batch API hoặc khuyến mãi nhất định có mức ưu đãi.`
 },
 {
   id: 'qz-ccdv-029',
@@ -467,13 +487,13 @@
   level: 'senior',
   q: '[Model Selection] A production Java integration pins a specific model ID (for example claude-<name>-<date>). What happens when Anthropic retires that model version?',
   options: [
-    'Claude automatically switches to the newest model without changes.',
+    'Claude automatically switches to the newest model without changes, because the API does not auto-migrate retired versions.',
     'Requests to the retired model ID fail; update to a supported model ID and retest.',
-    'The API key is disabled until you contact support.',
-    'Old model IDs keep working forever at the same price.'
+    'The API key is disabled until you contact support, because retiring a model does not disable your API key.',
+    'Old model IDs keep working forever at the same price, because retired model IDs stop working.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Khi một phiên bản model bị ngừng hỗ trợ, các request dùng ID đó sẽ lỗi (thường là 404). Nhóm phát triển cần cập nhật sang ID model được hỗ trợ mới và retest, vì hành vi, giá và giới hạn có thể thay đổi. API không tự chuyển model, không khóa khóa API, và ID cũ không giữ vĩnh viễn.`
+  explain: `**Đáp án đúng: “Requests to the retired model ID fail; update to a supported model ID and retest.”** Khi một phiên bản model bị ngừng hỗ trợ, các request dùng ID đó sẽ lỗi (thường là 404). Nhóm phát triển cần cập nhật sang ID model được hỗ trợ mới và retest, vì hành vi, giá và giới hạn có thể thay đổi. API không tự chuyển model, không khóa khóa API, và ID cũ không giữ vĩnh viễn.`
 },
 {
   id: 'qz-ccdv-031',
@@ -481,13 +501,13 @@
   level: 'mid',
   q: '[Applications] Your Java backend streams a Messages API response that includes a tool_use block. The stream parser receives a content_block_start event with type tool_use. What must the backend do next?',
   options: [
-    'Immediately send the tool result in the same HTTP request.',
+    'Immediately send the tool result in the same HTTP request, because tool results go in a new request, not the same stream.',
     'Execute the named tool, then send a new request with the tool_result in a user message.',
-    'Ignore the tool_use and wait for the final text delta.',
-    'Close the stream and retry the request without tools.'
+    'Ignore the tool_use and wait for the final text delta, because tool_use must be executed and returned.',
+    'Close the stream and retry the request without tools, because closing abandons the tool call instead of completing it.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Khi streaming và nhận content_block_start kiểu tool_use, backend phải thực thi công cụ được yêu cầu, sau đó gửi một request Messages API mới (không phải cùng request) chứa tin nhắn role user với nội dung tool_result (có tool_use_id khớp) để tiếp tục vòng lặp. Tool result không gửi trong cùng request streaming, và không được bỏ qua hay đóng stream.`
+  explain: `**Đáp án đúng: “Execute the named tool, then send a new request with the tool_result in a user message.”** Khi streaming và nhận content_block_start kiểu tool_use, backend phải thực thi công cụ được yêu cầu, sau đó gửi một request Messages API mới (không phải cùng request) chứa tin nhắn role user với nội dung tool_result (có tool_use_id khớp) để tiếp tục vòng lặp. Tool result không gửi trong cùng request streaming, và không được bỏ qua hay đóng stream.`
 },
 {
   id: 'qz-ccdv-032',
@@ -529,12 +549,12 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Count Tokens endpoint đ�
   q: '[Applications] A Message Batch with 10,000 requests finishes with processing_status "ended". How do you retrieve the results?',
   options: [
     'Poll GET /v1/message_batches/{id} until status is succeeded, then download the results file from the results_url.',
-    'Results are automatically emailed to the API key owner.',
-    'Each result is pushed to a webhook URL you provided in the batch request.',
-    'Results appear in the same response as the batch creation call.'
+    'Results are automatically emailed to the API key owner, because results are retrieved via results_url, not email.',
+    'Each result is pushed to a webhook URL you provided in the batch request, because batch results are downloaded from results_url, not pushed via webhook.',
+    'Results appear in the same response as the batch creation call, because results come later via results_url after processing ends.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** Sau khi tạo batch, bạn poll GET /v1/message_batches/{id} cho đến khi processing_status là ended (hoặc succeeded). Khi đã xong, trường results_url trong response cung cấp liên kết tải file JSONL kết quả (mỗi dòng có custom_id khớp với request gốc). Kết quả không gửi qua email, webhook, hay trong response tạo batch.`
+  explain: `**Đáp án đúng: “Poll GET /v1/message_batches/{id} until status is succeeded, then download the results file from the results_url.”** Sau khi tạo batch, bạn poll GET /v1/message_batches/{id} cho đến khi processing_status là ended (hoặc succeeded). Khi đã xong, trường results_url trong response cung cấp liên kết tải file JSONL kết quả (mỗi dòng có custom_id khớp với request gốc). Kết quả không gửi qua email, webhook, hay trong response tạo batch.`
 },
 {
   id: 'qz-ccdv-035',
@@ -575,13 +595,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Messages API giới hạn 
   level: 'senior',
   q: '[Applications] A legal team asks 20 questions about the same 100-page contract in one session. You set cache_control on the contract document. What happens on the 2nd through 20th turns?',
   options: [
-    'Each turn incurs full input token cost because the contract is re-sent.',
+    'Each turn incurs full input token cost because the contract is re-sent, because later turns read the shared prefix from cache at the cheaper rate.',
     'The contract prefix is read from cache at the cheaper cache_read_input_tokens rate; only the new question incurs full input cost.',
-    'Only the first turn is cached; subsequent turns are billed at double rate.',
-    'The cache is invalidated after the first turn because the user message changed.'
+    'Only the first turn is cached; subsequent turns are billed at double rate, because later turns read from cache at cache_read_input_tokens rate, not double.',
+    'The cache is invalidated after the first turn because the user message changed, because cache is not invalidated just because user message changes.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Phần dùng chung (hợp đồng) được lưu đệm một lần (cache_creation_input_tokens). Các lượt sau đọc tiền tố đó từ cache với giá cache_read_input_tokens rẻ hơn đáng kể; chỉ câu hỏi mới bị tính phí input đầy đủ. Cache không bị vô hiệu hóa chỉ vì user message thay đổi — đó chính là mục đích của prompt caching.`
+  explain: `**Đáp án đúng: “The contract prefix is read from cache at the cheaper cache_read_input_tokens rate; only the new question incurs full input cost.”** Phần dùng chung (hợp đồng) được lưu đệm một lần (cache_creation_input_tokens). Các lượt sau đọc tiền tố đó từ cache với giá cache_read_input_tokens rẻ hơn đáng kể; chỉ câu hỏi mới bị tính phí input đầy đủ. Cache không bị vô hiệu hóa chỉ vì user message thay đổi — đó chính là mục đích của prompt caching.`
 },
 {
   id: 'qz-ccdv-038',
@@ -622,13 +642,13 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Web Search là server-side
   level: 'mid',
   q: '[Applications] Your multi-tenant Java service uses a single Anthropic API key. To attribute rate limits per end user, which request field should you populate?',
   options: [
-    'system prompt with the user ID.',
+    'system prompt with the user ID to tag traffic.',
     'metadata: {user_id: "...", client_id: "..."}',
-    'The first user message text.',
-    'A custom HTTP header X-User-ID.'
+    'The first user message text contains the query.',
+    'A custom HTTP header X-User-ID for rate limits.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Trường metadata (client_id, user_id) trong request Messages API gắn thẻ cho Anthropic theo dõi sử dụng và phân bổ giới hạn tốc độ theo người dùng cuối, mà không làm nhiễu prompt. System prompt dùng cho hành vi mô hình, user message là nội dung hội thoại, và header HTTP tùy chỉnh không được API dùng để phân bổ rate limit.`
+  explain: `**Đáp án đúng: “metadata: {user_id: \"...\", client_id: \"...\"}”** Trường metadata (client_id, user_id) trong request Messages API gắn thẻ cho Anthropic theo dõi sử dụng và phân bổ giới hạn tốc độ theo người dùng cuối, mà không làm nhiễu prompt. System prompt dùng cho hành vi mô hình, user message là nội dung hội thoại, và header HTTP tùy chỉnh không được API dùng để phân bổ rate limit.`
 },
 {
   id: 'qz-ccdv-041',
@@ -636,13 +656,13 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Web Search là server-side
   level: 'mid',
   q: '[Applications] You enable citations: {enabled: true} for a document Q&A feature. What appears in the response when Claude answers from the document?',
   options: [
-    'A separate citations array at the top level of the response.',
+    'A separate citations array at the top level of the response, because citations are inline plus in content block, not top-level only.',
     'Citation markers (e.g., [doc_0]) inline in the text, plus a citations array in the content block.',
-    'Only a footnote section at the end of the answer.',
-    'A boolean flag cited: true with no source locations.'
+    'Only a footnote section at the end of the answer, because citations appear inline throughout the text, not just at the end.',
+    'A boolean flag cited: true with no source locations, because citations include document index, page, and quoted text.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Khi bật citations, Claude chèn các dấu trích dẫn dạng [doc_0], [doc_1]... ngay trong văn bản trả lời (inline), và khối content block chứa mảng citations chi tiết (document index, trang, đoạn văn bản được trích dẫn). Không phải mảng riêng ở cấp cao nhất, không chỉ footnote cuối, và không chỉ cờ boolean.`
+  explain: `**Đáp án đúng: “Citation markers (e.g., [doc_0]) inline in the text, plus a citations array in the content block.”** Khi bật citations, Claude chèn các dấu trích dẫn dạng [doc_0], [doc_1]... ngay trong văn bản trả lời (inline), và khối content block chứa mảng citations chi tiết (document index, trang, đoạn văn bản được trích dẫn). Không phải mảng riêng ở cấp cao nhất, không chỉ footnote cuối, và không chỉ cờ boolean.`
 },
 {
   id: 'qz-ccdv-042',
@@ -669,13 +689,13 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Token tư duy (thinking to
   level: 'senior',
   q: '[Applications] Your Java client receives HTTP 429 with header retry-after: 45. What is the correct retry strategy?',
   options: [
-    'Retry immediately in a loop until success.',
+    'Retry immediately in a loop until success, because immediate retry worsens rate limits instead of respecting retry-after.',
     'Wait 45 seconds, then retry with exponential backoff and jitter for subsequent retries.',
-    'Switch to a different API key and retry immediately.',
-    'Return a cached response and never retry.'
+    'Switch to a different API key and retry immediately, because rotating keys violates policy.',
+    'Return a cached response and never retry, because cache is temporary and never retrying abandons recoverable requests.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Header retry-after cho biết thời gian chờ tối thiểu (giây). Client phải chờ ít nhất thời gian đó, sau đó retry với backoff lũy thừa (exponential backoff) có thêm jitter (ngẫu nhiên nhỏ) để tránh thundering herd. Retry ngay lập tức làm tràn rate limit hơn; đổi key vi phạm chính sách; không retry vĩnh viễn làm mất tính năng.`
+  explain: `**Đáp án đúng: “Wait 45 seconds, then retry with exponential backoff and jitter for subsequent retries.”** Header retry-after cho biết thời gian chờ tối thiểu (giây). Client phải chờ ít nhất thời gian đó, sau đó retry với backoff lũy thừa (exponential backoff) có thêm jitter (ngẫu nhiên nhỏ) để tránh thundering herd. Retry ngay lập tức làm tràn rate limit hơn; đổi key vi phạm chính sách; không retry vĩnh viễn làm mất tính năng.`
 },
 {
   id: 'qz-ccdv-044',
@@ -683,13 +703,13 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Token tư duy (thinking to
   level: 'mid',
   q: '[Applications] You prefill Claude\'s response by adding an assistant message with the first few words, but the API returns HTTP 400 "unknown parameter" or similar error on newer models. What is the fix?',
   options: [
-    'Add a beta header to enable prefill.',
-    'Move the assistant message before all user messages.',
+    'Add a beta header to enable prefill, because no beta header can enable prefill on newer Claude models.',
+    'Move the assistant message before all user messages, because message order does not enable prefill on newer models.',
     'Remove the prefill and restructure as a user instruction or use thinking instead.',
-    'Enable streaming; prefill only works with stream=true.'
+    'Enable streaming; prefill only works with stream=true, because prefill is unsupported on newer models.'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: phương án 3.** Trên các model Claude mới (Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2), prefill (gửi tin nhắn assistant với nội dung đầu) không được hỗ trợ và gây lỗi 400. Cách khắc phục: xoá prefill, viết lại thành hướng dẫn trong tin nhắn user, hoặc dùng thinking để định dạng đầu ra. Không có beta header, thứ tự tin nhắn, hay streaming nào bật được prefill trên model mới.`
+  explain: `**Đáp án đúng: “Remove the prefill and restructure as a user instruction or use thinking instead.”** Trên các model Claude mới (Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2), prefill (gửi tin nhắn assistant với nội dung đầu) không được hỗ trợ và gây lỗi 400. Cách khắc phục: xoá prefill, viết lại thành hướng dẫn trong tin nhắn user, hoặc dùng thinking để định dạng đầu ra. Không có beta header, thứ tự tin nhắn, hay streaming nào bật được prefill trên model mới.`
 },
 {
   id: 'qz-ccdv-045',
