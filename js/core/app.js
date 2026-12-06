@@ -481,28 +481,34 @@
   const groupState = {};   // group -> Promise (pending or resolved); dropped again if a file failed
   const groupDone = {};    // group -> true once loaded
   const fileState = {};    // data file -> Promise<ok>; dropped again if it failed (retried by the next need)
-  function loadScript(src, fallback) {
+  // srcs: one URL or a list tried in order (data files: jsDelivr pin → second host → DATA_SHA, js/core/data-base.js)
+  function loadScript(srcs) {
+    const list = [].concat(srcs).filter(Boolean);
     return new Promise(resolve => {
       const s = document.createElement('script');
-      s.src = src;
+      s.src = list[0];
+      // CDN files as CORS (jsDelivr answers Access-Control-Allow-Origin: *): the service worker then caches a real
+      // response it can check, not an opaque one that the browser pads to megabytes in the storage quota
+      if (/^https:\/\//.test(list[0])) s.crossOrigin = 'anonymous';
       s.async = false;
       s.onload = () => resolve(true);
       s.onerror = () => {
-        if (fallback) { loadScript(fallback).then(resolve); return; }   // CDN data: second jsDelivr host
-        console.error('Không tải được ' + src); resolve(false);
+        s.remove();
+        if (list.length > 1) { loadScript(list.slice(1)).then(resolve); return; }
+        console.error('Không tải được ' + list[0]); resolve(false);
       };
       (document.body || document.head).appendChild(s);
     });
   }
-  // data files come from jsDelivr when deployed (js/core/data-base.js); '' = same origin (local runs)
-  const dataUrl = f => (window.DATA_BASE || '') + 'js/data/' + f;
-  const dataFallback = f => (window.DATA_BASE_FALLBACK ? window.DATA_BASE_FALLBACK + 'js/data/' + f : null);
+  // data files come from jsDelivr when deployed (js/core/data-base.js); a relative path = same origin (local runs)
+  const dataSrcs = f => (window.dataSrcs ? window.dataSrcs('js/data/' + f)
+    : [(window.DATA_BASE || '') + 'js/data/' + f, window.DATA_BASE_FALLBACK ? window.DATA_BASE_FALLBACK + 'js/data/' + f : null]);
   // Each data file runs at most once: data files push into shared arrays (window.QUESTIONS…), and a file can sit in
   // two groups (q-sql.js is in 'questions' and 'q:q-sql.js'), so running it again would duplicate every item.
   // A retry after a partial failure also re-requests only the files that failed.
   function loadDataFile(f) {
     if (!fileState[f]) {
-      fileState[f] = loadScript(dataUrl(f), dataFallback(f)).then(ok => { if (!ok) delete fileState[f]; return ok; });
+      fileState[f] = loadScript(dataSrcs(f)).then(ok => { if (!ok) delete fileState[f]; return ok; });
     }
     return fileState[f];
   }
@@ -573,13 +579,25 @@
     if (prefetchStarted) return;
     prefetchStarted = true;
     const idle = window.requestIdleCallback ? fn => window.requestIdleCallback(fn, { timeout: 3000 }) : fn => setTimeout(fn, 1200);
-    const queue = saveData() ? [] : (MANIFEST.prefetch || Object.keys(MANIFEST.groups)).filter(g => MANIFEST.groups[g]);
-    if (queue.length) Object.keys(MANIFEST.groups).forEach(g => { if (queue.indexOf(g) < 0) queue.push(g); });
+    // only the small groups most screens share (DATA_MANIFEST.prefetch): each route loads its own data, and the
+    // whole set (~12 MB brotli) is an opt-in download (App.loadAllData, offline study) instead of every visit's cost
+    const queue = saveData() ? [] : (MANIFEST.prefetch || []).filter(g => MANIFEST.groups[g]);
     // likely next views first (small), then data; one item per idle slot, so a navigation in between is not
     // stuck behind the whole bank
     const items = (MANIFEST.prefetchViews || []).map(v => () => loadView(v)).concat(queue.map(g => () => loadGroup(g)));
     const next = () => { const it = items.shift(); if (it) idle(() => it().then(next)); };
     next();
+  }
+  // Offline copy on request: every data group except the per-file ones (q:/l:, already inside 'questions' and
+  // 'lessons') and the gated ones (non-enumerable), one at a time; onProgress(done, total). Resolves true when all
+  // loaded; the service worker keeps the files for offline use.
+  function loadAllData(onProgress) {
+    const gs = Object.keys(MANIFEST.groups).filter(g => !/^[ql]:/.test(g));
+    let done = 0;
+    return gs.reduce((p, g) => p.then(() => loadGroup(g)).then(() => {
+      done++;
+      if (onProgress) { try { onProgress(done, gs.length); } catch (e) { console.error(e); } }
+    }), Promise.resolve()).then(() => gs.every(g => groupDone[g]));
   }
 
   // ---------- router ----------
@@ -759,7 +777,7 @@
   window.App = {
     LEVELS, STATUS, store, esc, md, highlight, shuffle, onKey, fmtDate,
     questions, quiz, algos, lessons, topics, dueItems, itemHref, kindOf, related, lite, lightIndex, dayKey, startOfDay, DAY, topic, filterQuestions, stats,
-    registerView, navigate, route, need, hasData, needTopics, hasTopics, loadView,
+    registerView, navigate, route, need, hasData, needTopics, hasTopics, loadView, loadAllData,
   };
 
   // start downloading the landing route's data + view now, in parallel with the remaining core scripts

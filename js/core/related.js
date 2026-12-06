@@ -167,14 +167,39 @@
     return picked;
   }
 
+  // The answers live in per-topic files (groups q:<file>) and pages no longer prefetch the whole bank: when the
+  // topics of the ids (and of opts.topic) are not loaded yet, return a hidden placeholder and fill it once
+  // App.needTopics() has them (it is removed when nothing matches or the load fails).
+  const pendingRq = new Map();   // placeholder key → { o, limit }
+  let rqSeq = 0;
+  const topicOf = id => String(id).replace(/-\d+$/, '');
+
   App.ui.relatedQuestions = function (opts) {
     const o = opts || {};
     const limit = Math.max(1, Math.min(50, Number(o.limit) || 5));
+    const topics = Array.from(new Set((Array.isArray(o.ids) ? o.ids : []).map(topicOf).concat(o.topic ? [o.topic] : [])));
+    if (App.needTopics && App.hasTopics && topics.length && !App.hasTopics(topics)) {
+      const key = 'rq' + (++rqSeq);
+      pendingRq.set(key, { o, limit });
+      const fill = () => fillPending(key);
+      App.needTopics(topics).then(fill, fill);
+      return '<div class="rq-pending" data-rq-pending="' + key + '" hidden></div>';
+    }
     const all = App.questions() || [];
     if (!all.length) return '';
     const picked = pick(all, o, limit);
     return picked.length ? wrap(picked, o.title) : '';
   };
+
+  function fillPending(key) {
+    const job = pendingRq.get(key);
+    pendingRq.delete(key);
+    const el = job && document.querySelector('[data-rq-pending="' + key + '"]');
+    if (!el) return;   // the page changed meanwhile
+    const all = App.questions() || [];
+    const picked = all.length ? pick(all, job.o, job.limit) : [];
+    if (picked.length) el.outerHTML = wrap(picked, job.o.title); else el.remove();
+  }
 
   function wrap(list, title) {
     return '<section class="rq-wrap"><h3 class="rq-title">' +

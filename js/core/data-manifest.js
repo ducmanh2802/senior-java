@@ -113,8 +113,9 @@
       'legal', 'interview', 'learn', 'path', 'assess', 'speak', 'news', 'sd', 'projects', 'career', 'aws', 'freelance', 'upwork', 'sdlc', 'jobs', 'bugs', 'toeic', 'toeiclr', 'ckad', 'pricing', 'invest'],
     // views prefetched at idle after the first render (nav targets most used first); the rest load on click
     prefetchViews: ['bank', 'flash', 'learn', 'quiz', 'roadmap', 'path', 'algo', 'mock'],
-    // idle prefetch order after the first render (most likely next screens first)
-    prefetch: ['index', 'related', 'questions', 'glossary', 'lessons', 'algos', 'quiz', 'exams', 'companies', 'sd', 'drills', 'labs', 'projects', 'sdlc', 'aws', 'bugs'],
+    // idle prefetch after the first render: only the small groups most screens share (~180 KB brotli). Each route
+    // loads its own data; the full set (~12 MB brotli) is opt-in: App.loadAllData() (offline study)
+    prefetch: ['index', 'glossary', 'related'],
   };
   // Gated groups: loaded ONLY by an explicit App.need() from their own view (#/invest after the admin check), never by
   // the idle prefetch. app.js prefetches Object.keys(groups), so these are defined NON-enumerable on M.groups:

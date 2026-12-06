@@ -8,7 +8,7 @@
  */
 'use strict';
 
-const VERSION = 'v3';   // v3: views lazy (index.html no longer lists them)
+const VERSION = 'v4';   // v4: CDN data pinned per file, one cached copy per data file (v3 kept every push's copy)
 const CACHE = 'sjp-' + VERSION;
 const SHELL = ['/', '/css/base.css', '/js/core/app.js', '/manifest.json', '/icons/icon-192.png'];
 const CDN = /^https:\/\/(cdn\.jsdelivr\.net|fonts\.googleapis\.com|fonts\.gstatic\.com)\//;
@@ -43,10 +43,24 @@ function networkFirst(request) {
   });
 }
 
+// jsDelivr data URL → repo path ('js/data/q-java.js'): one cached copy per file, whatever commit it is pinned to
+const DATA_PATH = /^https:\/\/(?:cdn|fastly)\.jsdelivr\.net\/gh\/[^/@]+\/[^/@]+@[0-9a-f]{7,40}\/(js\/.+)$/;
+
 function cacheFirst(request) {
   return caches.open(CACHE).then(cache => cache.match(request).then(hit => hit || fetch(request).then(res => {
-    if (res.ok || res.type === 'opaque') cache.put(request, res.clone());
+    if (res.ok || res.type === 'opaque') cache.put(request, res.clone()).then(() => prune(cache, request.url)).catch(() => {});
     return res;
+  })));
+}
+
+// a data file now pinned to another commit: drop the copies cached under its older URLs, else every push that
+// touched it would leave one more copy behind
+function prune(cache, url) {
+  const m = DATA_PATH.exec(url);
+  if (!m) return;
+  return cache.keys().then(keys => Promise.all(keys.map(k => {
+    const o = k.url !== url && DATA_PATH.exec(k.url);
+    return o && o[1] === m[1] ? cache.delete(k) : null;
   })));
 }
 

@@ -14,4 +14,6 @@ fetch() {
 }
 export -f fetch
 git ls-tree -r --name-only "$sha" -- js/data js/i18n | grep '\.js$' | xargs -P 8 -I{} bash -c "fetch $sha {}"
+# the next stamp also pins each big file to the commit that last changed it (scripts/data-pins.js "path commit")
+node scripts/data-pins.js "$(git rev-parse "$sha")" | xargs -P 8 -L1 bash -c 'fetch "$1" "$0"'
 echo "[$(date +%T)] warm-cdn: done for ${sha:0:8}"

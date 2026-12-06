@@ -6,7 +6,10 @@
 cd "$(dirname "$0")/.." || exit 1
 f=js/core/data-base.js
 sha=$(git rev-parse origin/main) || exit 1
-grep -q "$sha" "$f" && exit 0
+grep -q "window.DATA_SHA = '$sha'" "$f" && exit 0
 sed -i "s/window.DATA_SHA = '[0-9a-f]*'/window.DATA_SHA = '$sha'/" "$f"
-grep -q "$sha" "$f" || { echo "stamp-data-sha: could not write $sha into $f" >&2; exit 1; }
+grep -q "window.DATA_SHA = '$sha'" "$f" || { echo "stamp-data-sha: could not write $sha into $f" >&2; exit 1; }
+# big files pinned to the commit that last changed them (warmed by warm-cdn.sh after that push). If that fails,
+# empty the pins (every file on DATA_SHA, as before) rather than keep pins that may point at outdated content.
+node scripts/data-pins.js "$sha" --write || { echo "stamp-data-sha: data-pins failed, pins cleared" >&2; node scripts/data-pins.js --clear; }
 git commit -q -m "data: pin DATA_SHA to ${sha:0:8} (previous push, warmed)" -- "$f"

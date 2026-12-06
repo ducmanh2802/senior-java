@@ -59,4 +59,28 @@ Số đo `node scripts/check-budget.js` (raw, dữ liệu chờ trước khi ren
 
 ### Chưa làm (cần sửa file ngoài task này)
 - `#/learn` (danh sách) và `#/path` vẫn chờ cả nhóm `lessons` (~11 MB). `js/views/learn.js` gọi `App.lessons()` để dựng mục lục, còn `js/views/path.js` đọc thẳng `window.LESSONS` (chỉ cần id/title/level/track). Muốn bỏ `lessons` khỏi hai route này thì hai view phải chuyển sang `App.lite('lessons')`, rồi đổi route trong manifest thành `['index', 'glossary', …]`.
-- Prefetch lúc rảnh (`prefetch`) vẫn nạp `questions` và `lessons` sau lần render đầu. Thay đổi trên chỉ bỏ việc **chờ** dữ liệu trước khi render; với Data Saver/2G thì prefetch dữ liệu đã tắt sẵn.
+- Prefetch lúc rảnh (`prefetch`) vẫn nạp `questions` và `lessons` sau lần render đầu. Thay đổi trên chỉ bỏ việc **chờ** dữ liệu trước khi render; với Data Saver/2G thì prefetch dữ liệu đã tắt sẵn. → Đã sửa ở mục dưới (2026-12-06).
+
+## Bỏ prefetch toàn bộ, ghim URL dữ liệu theo file (2026-12-06)
+
+Số đo trước khi sửa (brotli q11, cách jsDelivr nén):
+- Sau lần render đầu, `prefetchAll` nạp **mọi** nhóm dữ liệu (app.js nối thêm `Object.keys(groups)` sau danh sách `prefetch`): 52,9 MB raw, khoảng **12 MB brotli cho mỗi lượt vào**, trừ khi bật Data Saver/2G.
+- `DATA_SHA` đổi ở mỗi lần push (khoảng 40 phút một lần), nên URL của mọi file đổi theo: người quay lại tải lại toàn bộ dù file không đổi. Service worker (cache `sjp-v3`) giữ thêm một bản cho mỗi lần push và không bao giờ xoá bản cũ; response opaque (script không có `crossorigin`) còn bị Chrome tính padding vào quota.
+
+Sau khi sửa:
+- `DATA_MANIFEST.prefetch` = `['index', 'glossary', 'related']` (khoảng 180 KB brotli), app.js không nối thêm nhóm nào khác. Muốn có bản offline toàn bộ thì gọi `App.loadAllData(onProgress)`: nạp lần lượt mọi nhóm, trừ nhóm theo file (`q:`, `l:`) và nhóm gated; service worker giữ lại các file.
+- `App.ui.relatedQuestions` (js/core/related.js) không còn dựa vào prefetch: khi topic của các id (và `opts.topic`) chưa nạp, hàm trả về một placeholder ẩn rồi điền vào sau `App.needTopics()`. Nếu không có câu nào khớp hoặc tải lỗi thì placeholder bị gỡ.
+- **Ghim URL theo file.** `node scripts/data-pins.js <sha> --write` ghi khối `DATA_PINS` trong `js/core/data-base.js`: mỗi file `js/data` từ 50 KB trở lên được ghim vào commit cuối cùng đã sửa nó (113 file, khoảng 3,7 KB brotli trong shell). File nhỏ hơn vẫn theo `DATA_SHA`. `window.dataSrcs(rel)` trả về danh sách URL để thử lần lượt: pin trên `cdn.jsdelivr.net`, pin trên `fastly.jsdelivr.net`, rồi `DATA_SHA`, phòng trường hợp jsDelivr chưa fetch commit được ghim (có thể trả 403 vài phút). Ghim hết cả 601 file (kể cả `js/i18n`) thì tốn 14,7 KB brotli cho mỗi trang. Dùng commit rút gọn thì jsDelivr coi là branch: chỉ cache 12 giờ, không có `immutable`.
+  - `stamp-data-sha.sh` gọi `data-pins.js <sha> --write` cùng lúc với `DATA_SHA`; nếu lỗi thì chạy `--clear`, đưa mọi file về `DATA_SHA` thay vì giữ pin cũ có thể trỏ tới nội dung lỗi thời.
+  - `warm-cdn.sh` làm nóng thêm URL pin của commit vừa push, vì lần stamp sau sẽ ghim chính commit đó.
+- Script dữ liệu từ CDN nạp với `crossOrigin = 'anonymous'` (jsDelivr trả `Access-Control-Allow-Origin: *`), nên response không còn opaque.
+- `sw.js` v4: xoá cache v3; khi cache một file dữ liệu từ CDN thì xoá các bản cùng đường dẫn nhưng khác commit (`prune`), nên mỗi file chỉ còn một bản.
+
+Kiểm tra bằng headless browser trên một bản sao của repo, phục vụ ở `http://[::1]` để app tải dữ liệu từ jsDelivr thật:
+- Sau khi rảnh chỉ có 8 file dữ liệu, không có file `q-*.js` nào. `index-light.js` tải qua URL ghim.
+- Trang bài học hiện 5 câu hỏi liên quan, trang bug 4 câu, trang lab 4 câu; mở câu thì đáp án hiện ra.
+- Cache `sjp-v4`. Không có lỗi console hay lỗi HTTP. Chạy qua `file://` cũng không lỗi.
+
+### Còn lại
+- `#/learn` (danh sách) và `#/path` vẫn chờ cả nhóm `lessons` (khoảng 2,4 MB brotli), `#/labs` chờ cả nhóm `labs` (khoảng 0,9 MB brotli).
+- Chưa có nút nào trong UI gọi `App.loadAllData` (học offline).
