@@ -1116,17 +1116,19 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'senior',
   q: '[Knowledge Config] A team uploads a mix of English and Vietnamese documents to a Project. A user asks in Vietnamese but gets an answer citing only English chunks. What is the most likely cause?',
   options: [
-    'The knowledge base only indexes English documents',
+    'The knowledge base only indexes English documents and ignores Vietnamese documents entirely',
     'Semantic search matches by meaning across languages, but the query may align better with English chunks',
-    'Claude does not support Vietnamese in knowledge bases',
-    'The user must specify the language in the query'
+    'Claude does support Vietnamese, yet English chunks may still rank higher due to embedding training data',
+    'Retrieval is automatic and language-agnostic, so the user does not need to declare a language in the query'
   ],
   answer: 1,
-  explain: `**Đúng: semantic search (embedding đa ngôn ngữ) so khớp ý nghĩa chứ không phải từ khóa, nhưng chunk tiếng Anh có thể gần hơn về vector space do dữ liệu huấn luyện embedding thiên về tiếng Anh.** Embedding model (thường đa ngôn ngữ) map cả tiếng Việt và tiếng Anh vào cùng vector space. Tuy nhiên, do dữ liệu tiếng Anh chiếm đa số, vector tiếng Anh đôi khi "gần" query tiếng Việt hơn về mặt toán học, khiến retrieval trả về chunk tiếng Anh.
+  explain: `**Đúng: tìm kiếm ngữ nghĩa so khớp theo ý nghĩa, chứ không phải theo ngôn ngữ, nhưng câu hỏi tiếng Việt có thể vector-gần các đoạn tiếng Anh hơn do dữ liệu huấn luyện embedding thiên về tiếng Anh.** Mô hình embedding ánh xạ cả tiếng Việt và tiếng Anh vào cùng không gian vector. Tuy nhiên, vì phần lớn dữ liệu huấn luyện là tiếng Anh, một đoạn tiếng Anh đôi khi nằm "gần" câu hỏi tiếng Việt hơn về mặt toán học, nên hệ thống truy xuất trả về đoạn tiếng Anh. Điều này không có nghĩa là knowledge base chỉ index tiếng Anh hay không hỗ trợ tiếng Việt, và người dùng cũng không cần khai báo ngôn ngữ trong câu hỏi.
 ### Vì sao các lựa chọn khác sai
-- **Chỉ index tiếng Anh:** knowledge base index tất cả tài liệu upload, không phân biệt ngôn ngữ.
-- **Không hỗ trợ tiếng Việt:** knowledge base hoạt động đa ngôn ngữ; câu trả lời có thể bằng tiếng Việt.
-- **Phải chỉ định ngôn ngữ:** retrieval tự động, không có tham số ngôn ngữ cho user.`
+- **The knowledge base only indexes English documents and ignores Vietnamese documents entirely:** knowledge base index mọi tài liệu được upload, không phân biệt ngôn ngữ.
+- **Claude does support Vietnamese, yet English chunks may still rank higher due to embedding training data:** câu này nói đúng một phần nhưng không phải nguyên nhân chính xác — Claude hỗ trợ tiếng Việt, vấn đề chỉ nằm ở việc xếp hạng đoạn tiếng Anh có thể cao hơn.
+- **Retrieval is automatic and language-agnostic, so the user does not need to declare a language in the query:** đây là mô tả đúng về cách retrieval hoạt động, nhưng không giải thích nguyên nhân tại sao câu tiếng Việt lại dẫn đến đoạn tiếng Anh.
+
+> Mẹo thực tế: khi dùng knowledge base đa ngôn ngữ, hãy kiểm tra xem câu trả lời trích đoạn tiếng Anh hay tiếng Việt và điều chỉnh custom instruction nếu cần ưu tiên ngôn ngữ của người dùng.`
 },
 {
   id: 'qz-ccao-160',
@@ -1152,34 +1154,38 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'mid',
   q: '[Knowledge Config] A user adds a new PDF to an existing Project knowledge base. When does the new document become searchable?',
   options: [
-    'Immediately after upload',
-    'After the next chat session starts',
+    'Background indexing must complete before the new document is searchable',
+    'Indexing is a background job, not tied to starting a new chat session',
     'After the platform processes and indexes it (usually a few minutes)',
-    'Only after the user manually triggers re-indexing'
+    'Indexing starts automatically on upload; there is no manual re-index button'
   ],
   answer: 2,
-  explain: `**Đúng: platform xử lý (extract text, chunk, embed, index) mất vài phút tùy kích thước tài liệu.** Upload không đồng nghĩa sẵn sàng truy vấn ngay; hệ thống chạy pipeline bất đồng bộ: trích xuất văn bản -> chia chunk -> tạo embedding -> ghi vào vector store. Chỉ khi pipeline hoàn tất, chunks mới xuất hiện trong retrieval.
+  explain: `**Đúng: tài liệu mới chỉ có thể tìm kiếm sau khi nền tảng hoàn tất pipeline trích xuất văn bản, chia chunk, tạo embedding và ghi vào vector store.** Upload không đồng nghĩa sẵn sàng ngay; hệ thống chạy công việc nền bất đồng bộ, và chỉ khi pipeline xong các chunk mới xuất hiện trong retrieval. Vì vậy cần đợi vài phút tùy kích thước trước khi dùng tài liệu mới.
 ### Vì sao các lựa chọn khác sai
-- **Ngay lập tức:** pipeline chưa kịp chạy; retrieval không thấy chunks mới.
-- **Sau phiên chat tiếp theo:** không liên quan đến session; indexing là background job.
-- **Trigger thủ công:** user không có nút re-index; platform tự động xử lý sau upload.`
+- **Background indexing must complete before the new document is searchable:** đây là mô tả đúng về quy trình, nhưng không trả lời câu hỏi "khi nào" một cách cụ thể.
+- **Indexing is a background job, not tied to starting a new chat session:** indexing là background job, nhưng việc bắt đầu phiên chat mới không làm ảnh hưởng đến việc tài liệu được index hay không.
+- **Indexing starts automatically on upload; there is no manual re-index button:** indexing bắt đầu tự động sau upload, nhưng chưa có nghĩa là tài liệu đã sẵn sàng tìm kiếm ngay lập tức.
+
+> Mẹo thực tế: sau khi upload tài liệu lớn, hãy đợi vài phút rồi mới hỏi câu hỏi dựa trên tài liệu đó, chứ không nên hỏi ngay khi upload xong.`
 },
 {
   id: 'qz-ccao-162',
   topic: 'claude', level: 'senior',
   q: '[Knowledge Config] A Project custom instruction says: "Always cite the document name and page number." The user asks a question, and the answer cites "Document.pdf, page 5" but that page does not contain the cited information. What is the most likely explanation?',
   options: [
-    'The knowledge base retrieval returned a wrong chunk',
+    'Retrieval returned a chunk, but it did not actually support the cited fact',
     'The model hallucinated the citation while following the instruction to cite',
-    'The PDF page numbers are offset by one from the original',
-    'The user misread the page number'
+    'Page-number metadata is usually extracted correctly; the problem is the invented citation',
+    'Assuming a user misread does not explain why the citation itself is fabricated'
   ],
   answer: 1,
-  explain: `**Đúng: model có thể bịa trích dẫn (hallucinated citation) để tuân thủ instruction "luôn trích dẫn" ngay cả khi chunk không hỗ trợ.** Instruction ép model phải xuất ra citation; nếu retrieved chunks không đủ cụ thể (ví dụ không có page number trong metadata, hoặc chunk không chứa thông tin cần thiết), model có thể sáng tạo một citation trông hợp lý. Đây là rủi ro khi ép citation mà không kiểm soát retrieval quality.
+  explain: `**Đúng: model có thể bịa trích dẫn để tuân thủ instruction yêu cầu luôn trích dẫn, ngay cả khi chunk truy xuất không hỗ trợ thông tin đó.** Instruction ép model phải xuất ra citation; nếu retrieved chunks không đủ cụ thể (không có page number trong metadata hoặc chunk không chứa fact cần thiết), model có thể sáng tạo một citation trông hợp lý. Đây là rủi ro khi ép citation mà không kiểm soát chất lượng retrieval.
 ### Vì sao các lựa chọn khác sai
-- **Retrieval trả chunk sai:** retrieval trả chunk theo độ tương đồng ngữ nghĩa; chunk có thể liên quan nhưng không chứa fact cụ thể — model vẫn có thể bịa citation.
-- **Page number lệch 1:** có thể xảy ra nhưng ít hơn hallucination citation; thường metadata page number được extract đúng từ PDF.
-- **User đọc sai:** giả định lỗi ở user không giải quyết được gốc rễ là model bịa citation.`
+- **Retrieval returned a chunk, but it did not actually support the cited fact:** retrieval có thể trả về chunk liên quan nhưng không chứa fact cụ thể; vấn đề ở đây là model bịa citation, không chỉ là retrieval trả chunk sai.
+- **Page-number metadata is usually extracted correctly; the problem is the invented citation:** metadata trang số thường được extract đúng, nên lỗi không nằm ở sai lệch trang số mà ở việc model sáng tạo citation.
+- **Assuming a user misread does not explain why the citation itself is fabricated:** việc cho rằng người đọc nhầm không giải quyết được gốc rễ, đó chính là model bịa ra citation.
+
+> Mẹo thực tế: khi yêu cầu Claude luôn trích dẫn nguồn, hãy kiểm tra kỹ từng trang số trích dẫn so với tài liệu gốc thay vì tin vào cái trông hợp lý.`
 },
 {
   id: 'qz-ccao-163',
@@ -1205,17 +1211,19 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'senior',
   q: '[Knowledge Config] A user notices that a Project answer includes a correct fact but cites the wrong document (the fact is in Document A, but citation says Document B). What should they do first?',
   options: [
-    'Report it as a platform bug',
+    'It is normal semantic-search behavior rather than a platform bug, so first check the documents',
     'Check whether both documents contain similar content and the retrieval matched the wrong one',
-    'Delete Document B from the knowledge base',
-    'Add a custom instruction to "cite correctly"'
+    'Deleting Document B is premature because it may hold other unique information too',
+    'A cite-correctly instruction cannot change which chunk retrieval returns to the model'
   ],
   answer: 1,
-  explain: `**Đúng: kiểm tra trùng lặp nội dung giữa tài liệu — retrieval trả về chunk giống nhất về mặt ngữ nghĩa, có thể từ tài liệu sai nếu nội dung tương tự.** Semantic search không phân biệt "nguồn gốc" của fact; nếu Document A và B đều chứa đoạn văn tương tự (ví dụ boilerplate, định nghĩa chung), retrieval có thể trả chunk từ B. Cần kiểm tra nội dung trùng lặp trước khi hành động.
+  explain: `**Đúng: kiểm tra xem cả hai tài liệu có chứa nội dung tương tự hay không, vì retrieval có thể trả về chunk từ tài liệu sai khi nội dung trùng nhau.** Semantic search không phân biệt "nguồn gốc" của fact; nếu Document A và B đều chứa đoạn văn tương tự (ví dụ boilerplate hoặc định nghĩa chung), retrieval có thể trả về chunk từ B thay vì A. Cần kiểm tra nội dung trùng lặp trước khi hành động.
 ### Vì sao các lựa chọn khác sai
-- **Báo bug nền tảng:** đây là hành vi bình thường của semantic search, không phải bug.
-- **Xoá Document B:** quá vội; B có thể chứa thông tin khác độc nhất; xoá làm mất kiến thức.
-- **Instruction "cite correctly":** instruction không thay đổi retrieval; model chỉ cite chunk mà retrieval đưa cho.`
+- **It is normal semantic-search behavior rather than a platform bug, so first check the documents:** đây là hành vi bình thường của semantic search, không phải bug nền tảng, nên việc đầu tiên là kiểm tra tài liệu.
+- **Deleting Document B is premature because it may hold other unique information too:** Document B có thể chứa thông tin độc nhất khác, nên xoá vội sẽ làm mất kiến thức.
+- **A cite-correctly instruction cannot change which chunk retrieval returns to the model:** instruction không thay đổi retrieval; model chỉ trích dẫn chunk mà retrieval đưa về.
+
+> Mẹo thực tế: trước khi khẳng định một sự thật, hãy mở tài liệu được trích dẫn và đối chiếu xem thông tin thực sự nằm ở trang nào, tài liệu nào.`
 },
 {
   id: 'qz-ccao-165',
@@ -1258,17 +1266,19 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'senior',
   q: '[Knowledge Config] A team updates a policy document in their Project knowledge base (deletes old version, uploads new version). A user asks about the policy immediately after. What determines whether the answer reflects the new version?',
   options: [
-    'Whether the user clears their browser cache',
+    'Retrieval runs server-side, so browser cache does not affect which version is served',
     'Whether the indexing pipeline has finished processing the new document',
-    'Whether the user starts a new chat session',
-    'Whether the custom instruction mentions "latest version"'
+    'New chat sessions do not change the stored vectors; indexing completion does',
+    'Instructions cannot speed up indexing; they only guide how retrieved chunks are used'
   ],
   answer: 1,
-  explain: `**Đúng: indexing pipeline (extract -> chunk -> embed -> index) phải hoàn tất trước khi retrieval thấy version mới.** Xoá cũ + upload mới trigger background job. Cho đến khi job xong, vector store vẫn chứa chunks cũ (chưa xoá) hoặc chưa có chunks mới. Browser cache, session, instruction không ảnh hưởng retrieval backend.
+  explain: `**Đúng: việc câu trả lời phản ánh phiên bản mới hay cũ phụ thuộc vào pipeline index (trích xuất -> chunk -> nhúng -> index) đã hoàn tất xử lý tài liệu mới hay chưa.** Xoá phiên bản cũ và upload phiên bản mới trigger công việc nền; cho đến khi job xong, vector store vẫn chứa chunk cũ hoặc chưa có chunk mới. Cache trình duyệt, phiên chat mới hay custom instruction không ảnh hưởng retrieval chạy ở phía server.
 ### Vì sao các lựa chọn khác sai
-- **Browser cache:** retrieval chạy server-side, không liên quan cache client.
-- **Phiên chat mới:** retrieval độc lập với session; chunks cũ/mới quyết định bởi vector store.
-- **Instruction "latest version":** instruction không làm index nhanh hơn; model chỉ dùng chunks retrieval trả về.`
+- **Retrieval runs server-side, so browser cache does not affect which version is served:** retrieval chạy ở phía server, nên cache trình duyệt không ảnh hưởng phiên bản được phục vụ.
+- **New chat sessions do not change the stored vectors; indexing completion does:** bắt đầu phiên chat mới không đổi các vector đã lưu; chính việc index xong mới quyết định phiên bản.
+- **Instructions cannot speed up indexing; they only guide how retrieved chunks are used:** custom instruction không làm index nhanh hơn; nó chỉ hướng dẫn model dùng chunk retrieval trả về.
+
+> Mẹo thực tế: sau khi cập nhật tài liệu chính sách, hãy đợi indexing hoàn tất rồi mới đặt câu hỏi dựa trên tài liệu mới, đừng hỏi ngay khi upload xong.`
 },
 {
   id: 'qz-ccao-168',
@@ -1294,38 +1304,38 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'mid',
   q: "[Troubleshooting] A user asks Claude in English, but Claude keeps replying in Vietnamese. The user has not set any language preference. What is the most effective first step?",
   options: [
-    "Start every message with 'Reply in English'",
+    "Starting every message with \"Reply in English\" helps once but does not fix the configuration",
     "Check whether a custom instruction or Project instruction sets the reply language, and change it",
-    "Switch to a more powerful Claude model that speaks English better",
-    "Accept the Vietnamese reply and translate it manually each time"
+    "A stronger model still follows the same language instruction, so switching does not help",
+    "Translating each reply manually is slow and leaves the underlying language setting unchanged"
   ],
   answer: 1,
-  explain: `**Đúng: kiểm tra và sửa hướng dẫn cấu hình (custom instruction hoặc Project instruction) nếu nó đang bắt Claude trả lời bằng tiếng Việt.** Claude tuân theo hướng dẫn về ngôn ngữ nếu có; nếu hướng dẫn yêu cầu tiếng Việt, Claude sẽ dùng tiếng Việt bất kể người dùng hỏi bằng tiếng Anh. Việc chỉnh hướng dẫn một lần là xử lý gốc rễ vấn đề, sau đó mọi cuộc hội thoại mới sẽ dùng đúng ngôn ngữ.
+  explain: `**Đúng: kiểm tra xem custom instruction hoặc Project instruction có đang bắt Claude trả lời bằng tiếng Việt hay không, rồi sửa lại hướng dẫn đó.** Claude tuân thủ hướng dẫn về ngôn ngữ nếu có; nếu hướng dẫn yêu cầu tiếng Việt, Claude sẽ dùng tiếng Việt bất kể người dùng hỏi bằng tiếng Anh. Việc chỉnh hướng dẫn một lần xử lý gốc rễ vấn đề, sau đó mọi cuộc hội thoại mới sẽ dùng đúng ngôn ngữ.
 ### Vì sao các lựa chọn khác sai
-- **Bắt đầu mỗi tin nhắn bằng "Reply in English":** làm việc tạm thời nhưng không sửa gốc, và dễ quên ở các tin nhắn sau.
-- **Đổi sang model mạnh hơn:** ngôn ngữ trả lời không phụ thuộc model mạnh hay yếu; model mạnh vẫn có thể dùng tiếng Việt nếu hướng dẫn bắt.
-- **Chấp nhận tiếng Việt rồi dịch tay mỗi lần:** tốn công và không xử lý được vấn đề cấu hình.
+- **Starting every message with \"Reply in English\" helps once but does not fix the configuration:** bắt đầu mỗi tin nhắn bằng yêu cầu tiếng Anh chỉ làm tạm thời và dễ quên ở các tin nhắn sau.
+- **A stronger model still follows the same language instruction, so switching does not help:** model mạnh hơn vẫn có thể dùng tiếng Việt nếu hướng dẫn bắt, vì ngôn ngữ trả lời không phụ thuộc model mạnh hay yếu.
+- **Translating each reply manually is slow and leaves the underlying language setting unchanged:** dịch tay mỗi lần tốn công và không sửa được cấu hình gây ra vấn đề.
 
-> Mẹo thực tế: nếu Claude liên tục dùng ngôn ngữ không mong muốn, hãy xem xét custom instruction và Project instruction trước khi đổ lỗi cho model.`,
+> Mẹo thực tế: nếu Claude liên tục dùng ngôn ngữ không mong muốn, hãy xem xét custom instruction và Project instruction trước khi đổ lỗi cho model.`
 },
 {
   id: 'qz-ccao-170',
   topic: 'claude', level: 'mid',
   q: "[Troubleshooting] Claude gives a different answer to the same question in two separate chats. What is the most likely reason?",
   options: [
-    "Claude changes its mind randomly like a person",
+    "Claude does not change its mind; variation comes from probabilistic text generation each time",
     "Each chat is independent and answers can vary because Claude generates text probabilistically",
-    "One chat is using a newer model than the other",
-    "The first answer is always correct and the second is wrong"
+    "Both chats may use the same model version and still produce different answers each time",
+    "The first answer is not guaranteed correct; each answer must be checked independently"
   ],
   answer: 1,
   explain: `**Đúng: mỗi cuộc hội thoại là độc lập, và Claude sinh văn bản theo xác suất nên cùng câu hỏi có thể cho câu trả lời khác nhau ở các cuộc trò chuyện khác nhau.** Điều này không có nghĩa là Claude "đổi ý" hay một câu trả lời luôn đúng. Cần kiểm tra cả hai bằng nguồn độc lập thay vì chọn cái đầu tiên.
 ### Vì sao các lựa chọn khác sai
-- **Claude đổi ý ngẫu nhiên như con người:** mô hình không có ý thức hay sở thích; sự khác biệt do cơ chế sinh văn bản, không phải thay đổi ý kiến.
-- **Một cuộc dùng model mới hơn:** không cần thiết là đúng; cả hai có thể dùng cùng model và vẫn khác nhau.
-- **Câu trả lời đầu luôn đúng:** câu trả lời đầu cũng có thể sai; độ tin cậy không đến từ thứ tự xuất hiện.
+- **Claude does not change its mind; variation comes from probabilistic text generation each time:** mô hình không có ý thức hay sở thích; sự khác biệt do cơ chế sinh văn bản, không phải thay đổi ý kiến.
+- **Both chats may use the same model version and still produce different answers each time:** cả hai cuộc trò chuyện có thể dùng cùng model và vẫn cho câu trả lời khác nhau.
+- **The first answer is not guaranteed correct; each answer must be checked independently:** câu trả lời đầu cũng có thể sai; độ tin cậy không đến từ thứ tự xuất hiện.
 
-> Mẹo thực tế: với câu hỏi quan trọng, hãy dùng một nguồn bên ngoài để xác nhận thay vì dựa vào một cuộc trò chuyện duy nhất.`,
+> Mẹo thực tế: với câu hỏi quan trọng, hãy dùng một nguồn bên ngoài để xác nhận thay vì dựa vào một cuộc trò chuyện duy nhất.`
 },
 {
   id: 'qz-ccao-171',
@@ -1370,19 +1380,19 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'mid',
   q: "[Troubleshooting] A user keeps correcting Claude's spelling of a client's name, but Claude keeps misspelling it in the same chat. What is the best fix?",
   options: [
-    "Keep correcting it every time, forever",
+    "Correcting it every time in the same chat does not make Claude remember it",
     "Start a new chat and give the correct spelling explicitly at the start",
-    "Assume Claude cannot spell proper names and avoid using it",
-    "Type the name in all capital letters so Claude notices"
+    "One spelling error does not mean Claude cannot spell proper names at all",
+    "Typing in all caps does not teach Claude the correct spelling and changes the name"
   ],
   answer: 1,
   explain: `**Đúng: mở cuộc trò chuyện mới và nêu rõ chính tả đúng ngay từ đầu.** Sửa lỗi nhiều lần trong cùng một cuộc trò chuyện không đảm bảo Claude ghi nhớ cho các tin nhắn sau; cuộc mới với chính xác được cung cấp sớm là cách tin cậy nhất. Không phải tránh hoàn toàn Claude vì một lỗi chính tả.
 ### Vì sao các lựa chọn khác sai
-- **Sửa lại mỗi lần mãi mãi:** không hiệu quả và Claude vẫn có thể sai ở tin nhắn sau.
-- **Giả định Claude không thể viết tên riêng và tránh dùng:** quá cực đoan; một lỗi chính tả có thể sửa bằng hướng dẫn rõ ràng.
-- **Viết tên bằng chữ in hoa để Claude chú ý:** không phải cơ chế giúp Claude chính tả đúng; có thể làm thay đổi cách tên hiển thị.
+- **Correcting it every time in the same chat does not make Claude remember it:** sửa lại mỗi lần không hiệu quả và Claude vẫn có thể sai ở tin nhắn sau.
+- **One spelling error does not mean Claude cannot spell proper names at all:** một lỗi chính tả có thể sửa bằng hướng dẫn rõ ràng, không phải Claude không thể viết tên riêng.
+- **Typing in all caps does not teach Claude the correct spelling and changes the name:** viết hoa không giúp Claude chính tả đúng và có thể làm thay đổi cách tên hiển thị.
 
-> Mẹo thực tế: với tên riêng quan trọng, hãy đưa chính tả đúng vào hướng dẫn dự án hoặc hướng dẫn tuỳ chỉnh để áp dụng cho nhiều cuộc trò chuyện.`,
+> Mẹo thực tế: với tên riêng quan trọng, hãy đưa chính tả đúng vào hướng dẫn dự án hoặc hướng dẫn tuỳ chỉnh để áp dụng cho nhiều cuộc trò chuyện.`
 },
 {
   id: 'qz-ccao-174',
@@ -1408,38 +1418,38 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'mid',
   q: "[Troubleshooting] Claude keeps using a technical term the team does not use, even after being told once to stop. What is the most reliable fix?",
   options: [
-    "Hope Claude remembers next time",
+    "Hoping Claude remembers next time fails because separate chats do not share memory at all",
     "Add the preferred term and the term to avoid to the Project instructions or custom instructions",
-    "Use a different language",
-    "Replace the term manually every time without telling Claude"
+    "Changing the language avoids the term but does not fix the terminology preference",
+    "Manually replacing the term each time is slow and does not help teammates write consistently"
   ],
   answer: 1,
-  explain: `**Đúng: đưa từ ưu tiên và từ cần tránh vào hướng dẫn dự án hoặc hướng dẫn tuỳ chỉnh để Claude áp dụng nhất quán trong nhiều cuộc trò chuyện.** Một lời nhắc một lần trong một cuộc trò chuyện không đảm bảo được ghi nhớ lâu dài; hướng dẫn cấu hình là nơi phù hợp cho sở thích thuật ngữ cố định.
+  explain: `**Đúng: đưa từ ưu tiên và từ cần tránh vào hướng dẫn dự án hoặc hướng dẫn tuỳ chỉnh để Claude áp dụng nhất quán trong nhiều cuộc trò chuyện.** Một lời nhắc một lần trong một cuộc trò chuyện không đảm bảo ghi nhớ lâu dài; hướng dẫn cấu hình là nơi phù hợp cho sở thích thuật ngữ cố định.
 ### Vì sao các lựa chọn khác sai
-- **Hy vọng Claude nhớ lần sau:** không có cơ chế ghi nhớ giữa các cuộc trò chuyện trừ khi dùng hướng dẫn cấu hình.
-- **Đổi sang ngôn ngữ khác:** không giải quyết vấn đề thuật ngữ và gây thêm phiền phức.
-- **Thay thế thủ công mỗi lần không nói với Claude:** tốn công và không giúp các thành viên khác trong nhóm.
+- **Hoping Claude remembers next time fails because separate chats do not share memory at all:** các cuộc trò chuyện khác nhau không chia sẻ bộ nhớ, nên hy vọng Claude nhớ lần sau không có cơ chế backing.
+- **Changing the language avoids the term but does not fix the terminology preference:** đổi ngôn ngữ tránh được từ nhưng không giải quyết sở thích thuật ngữ và gây thêm phiền phức.
+- **Manually replacing the term each time is slow and does not help teammates write consistently:** thay thế thủ công mỗi lần tốn công và không giúp các thành viên khác trong nhóm.
 
-> Mẹo thực tế: sở thích về thuật ngữ và cách dùng từ nên nằm trong hướng dẫn cấu hình, không nằm trong lời nhắc từng tin nhắn.`,
+> Mẹo thực tế: sở thích về thuật ngữ và cách dùng từ nên nằm trong hướng dẫn cấu hình, không nằm trong lời nhắc từng tin nhắn.`
 },
 {
   id: 'qz-ccao-176',
   topic: 'claude', level: 'mid',
   q: "[Troubleshooting] Claude is much slower than usual and some requests time out. What is the most sensible first change?",
   options: [
-    "Paste even more context so Claude has everything",
+    "Adding more context increases processing and makes responses slower, not faster overall",
     "Use a shorter prompt and ask for a shorter answer, and avoid very large files in one chat",
-    "Switch to the most powerful model",
-    "Send the same request many times at once"
+    "The most powerful model is usually slower and more expensive, not a speed fix at all",
+    "Sending the same request many times at once adds load and can hit rate limits sooner"
   ],
   answer: 1,
   explain: `**Đúng: dùng yêu cầu ngắn gọn hơn, yêu cầu câu trả lời ngắn hơn, và tránh dùng tệp quá lớn trong một cuộc trò chuyện.** Đầu vào nhỏ hơn và đầu ra ngắn hơn giúp Claude xử lý nhanh hơn và giảm nguy cơ hết thời gian. Thêm ngữ cảnh làm chậm hơn, model mạnh hơn không nhất thiết nhanh hơn, và gửi nhiều yêu cầu cùng lúc làm tình trạng tệ hơn.
 ### Vì sao các lựa chọn khác sai
-- **Dán thêm nhiều ngữ cảnh:** làm tăng khối lượng xử lý, chậm hơn không phải nhanh hơn.
-- **Đổi sang model mạnh nhất:** model mạnh thường chậm hơn và tốn hơn, không phải giải pháp cho vấn đề tốc độ.
-- **Gửi cùng yêu cầu nhiều lần cùng lúc:** làm tăng tải và có thể gây hạn mức sử dụng nhanh hơn.
+- **Adding more context increases processing and makes responses slower, not faster overall:** thêm ngữ cảnh làm tăng khối lượng xử lý, chậm hơn không phải nhanh hơn.
+- **The most powerful model is usually slower and more expensive, not a speed fix at all:** model mạnh thường chậm hơn và tốn hơn, không phải giải pháp cho vấn đề tốc độ.
+- **Sending the same request many times at once adds load and can hit rate limits sooner:** gửi nhiều yêu cầu cùng lúc làm tăng tải và có thể gây hạn mức sử dụng nhanh hơn.
 
-> Mẹo thực tế: nếu một yêu cầu vẫn bị chậm, hãy chia nhỏ thành các phần và xử lý lần lượt thay vì gửi toàn bộ cùng lúc.`,
+> Mẹo thực tế: nếu một yêu cầu vẫn bị chậm, hãy chia nhỏ thành các phần và xử lý lần lượt thay vì gửi toàn bộ cùng lúc.`
 },
 {
   id: 'qz-ccao-177',
@@ -1465,38 +1475,38 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'senior',
   q: "[Troubleshooting] Claude's answer sounds very confident, but the user knows one stated fact is wrong. What should the user conclude?",
   options: [
-    "Confidence means the fact has been checked against a database",
+    "Confidence does not mean a fact was checked against any database or source",
     "Confident tone is not proof of correctness; verify the fact independently",
-    "Everything else in the answer must also be wrong",
-    "Only answers given slowly are trustworthy"
+    "One wrong statement does not mean everything else in the answer is wrong",
+    "Slow answers are not more trustworthy; speed has no bearing on correctness"
   ],
   answer: 1,
   explain: `**Đúng: giọng điệu tự tin không phải bằng chứng về độ chính xác; hãy xác minh sự thật độc lập.** Claude có thể đưa ra câu trả lời sai một cách rất tự tin vì nó sinh văn bản theo xác suất, không phải tra cứu cơ sở dữ liệu sự thật. Việc một chỗ sai không có nghĩa là toàn bộ câu trả lời sai, và tốc độ cũng không cho biết độ tin cậy.
 ### Vì sao các lựa chọn khác sai
-- **Tự tin nghĩa là sự thật đã được kiểm tra theo cơ sở dữ liệu:** không đúng; mô hình không tự động kiểm chứng từng khẳng định.
-- **Mọi thứ khác trong câu trả lời cũng phải sai:** một chỗ sai không làm toàn bộ câu trả lời sai; cần kiểm tra từng phần.
-- **Chỉ câu trả lời chậm mới đáng tin:** tốc độ phản hồi không liên quan đến độ chính xác nội dung.
+- **Confidence does not mean a fact was checked against any database or source:** mô hình không tự động kiểm chứng từng khẳng định.
+- **One wrong statement does not mean everything else in the answer is wrong:** một chỗ sai không làm toàn bộ câu trả lời sai; cần kiểm tra từng phần.
+- **Slow answers are not more trustworthy; speed has no bearing on correctness:** tốc độ phản hồi không liên quan đến độ chính xác nội dung.
 
-> Mẹo thực tế: hãy tách hai câu hỏi — "câu này viết hay hay không?" và "câu này có đúng không?" — và trả lời chúng độc lập.`,
+> Mẹo thực tế: hãy tách hai câu hỏi — "câu này viết hay hay không?" và "câu này có đúng không?" — và trả lời chúng độc lập.`
 },
 {
   id: 'qz-ccao-179',
   topic: 'claude', level: 'senior',
   q: "[Troubleshooting] A user uploads a file, asks several questions, and later Claude seems to have forgotten details from the file. What is the most likely explanation?",
   options: [
-    "Claude deletes files after each question",
+    "Claude does not delete files after each question; old content stays in the context window",
     "The conversation has grown long and the file content may fall outside the active context window",
-    "The file was never actually read",
-    "Only the first question can use the file"
+    "The file was read earlier; the issue is that the context window has grown too long over multiple turns",
+    "Later questions can still use the file while its content remains in the active context window for now"
   ],
   answer: 1,
   explain: `**Đúng: cuộc trò chuyện đã trở nên dài và nội dung tệp có thể nằm ngoài cửa sổ ngữ cảnh đang kích hoạt.** Khi nhiều tin nhắn đã được trao đổi, nội dung cũ có thể bị đẩy ra khỏi phạm vi mà Claude có thể nhìn thấy, khiến nó dường như quên chi tiết từ tệp. Tệp không bị xóa sau mỗi câu hỏi, cũng không phải chỉ câu hỏi đầu tiên mới sử dụng được.
 ### Vì sao các lựa chọn khác sai
-- **Claude xóa tệp sau mỗi câu hỏi:** không có cơ chế như vậy; tệp vẫn nằm trong ngữ cảnh cho đến khi bị đẩy ra.
-- **Tệp chưa từng được đọc:** nếu Claude đã trả lời dựa trên tệp, thì nó đã đọc; vấn đề là ngữ cảnh đã dài.
-- **Chỉ câu hỏi đầu tiên có thể dùng tệp:** không đúng; các câu hỏi sau vẫn có thể dùng tệp trong khi nội dung còn trong ngữ cảnh.
+- **Claude does not delete files after each question; old content stays in the context window:** không có cơ chế xóa tệp sau mỗi câu hỏi; tệp vẫn nằm trong ngữ cảnh cho đến khi bị đẩy ra.
+- **The file was read earlier; the issue is that the context window has grown too long over multiple turns:** nếu Claude đã trả lời dựa trên tệp, thì nó đã đọc; vấn đề là ngữ cảnh đã dài.
+- **Later questions can still use the file while its content remains in the active context window for now:** các câu hỏi sau vẫn có thể dùng tệp trong khi nội dung còn trong ngữ cảnh.
 
-> Mẹo thực tế: nếu cuộc trò chuyện quá dài, hãy mở cuộc mới và cung cấp lại phần bối cảnh cần thiết từ tệp.`,
+> Mẹo thực tế: nếu cuộc trò chuyện quá dài, hãy mở cuộc mới và cung cấp lại phần bối cảnh cần thiết từ tệp.`
 },
 {
   id: 'qz-ccao-180',
@@ -1522,38 +1532,38 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'mid',
   q: "[Troubleshooting] A user asks Claude to 'be brief,' but Claude still writes long answers. What is the most effective adjustment?",
   options: [
-    "Keep saying 'be brief' in every message",
+    "Repeating \"be brief\" in every message is too vague and is easily forgotten later",
     "Give a specific limit such as 'under 100 words' or 'one paragraph,' and repeat it in the prompt",
-    "Assume Claude cannot be brief and write everything by hand",
-    "Ask Claude to write in a different language"
+    "Claude can be brief; the problem is the instruction lacks a concrete, measurable word limit",
+    "Changing the output language has nothing to do with controlling answer length or brevity at all"
   ],
   answer: 1,
-  explain: `**Đúng: đưa ra một giới hạn cụ thể như 'dưới 100 từ' hoặc 'một đoạn', và lặp lại trong yêu cầu.** 'Viết ngắn gọn' quá mơ hồ; một giới hạn số từ hoặc số đoạn rõ ràng giúp Claude biết chính xác mức độ mong đợi. Không phải Claude không thể viết ngắn, và không cần đổi ngôn ngữ hay viết tay tất cả.
+  explain: `**Đúng: đưa ra một giới hạn cụ thể như "dưới 100 từ" hoặc "một đoạn", và lặp lại trong yêu cầu.** "Viết ngắn gọn" quá mơ hồ; một giới hạn số từ hoặc số đoạn rõ ràng giúp Claude biết chính xác mức độ mong đợi. Không phải Claude không thể viết ngắn, và không cần đổi ngôn ngữ hay viết tay tất cả.
 ### Vì sao các lựa chọn khác sai
-- **Nói 'viết ngắn gọn' trong mỗi tin nhắn:** quá mơ hồ, Claude vẫn có thể hiểu sai mức độ ngắn gọn.
-- **Giả định Claude không thể viết ngắn và viết tay tất cả:** không đúng; chỉ cần hướng dẫn rõ ràng hơn.
-- **Yêu cầu Claude viết bằng ngôn ngữ khác:** không liên quan đến độ dài câu trả lời.
+- **Repeating \"be brief\" in every message is too vague and is easily forgotten later:** "viết ngắn gọn" quá mơ hồ, Claude vẫn có thể hiểu sai mức độ ngắn gọn.
+- **Claude can be brief; the problem is the instruction lacks a concrete, measurable word limit:** không đúng; chỉ cần hướng dẫn rõ ràng hơn về giới hạn số từ hoặc đoạn.
+- **Changing the output language has nothing to do with controlling answer length or brevity at all:** đổi ngôn ngữ không liên quan đến độ dài câu trả lời.
 
-> Mẹo thực tế: giới hạn đo được được (số từ, số đoạn) hiệu quả hơn nhiều so với lời nhắc trừu tượng như 'viết ngắn gọn'.`,
+> Mẹo thực tế: giới hạn đo được được (số từ, số đoạn) hiệu quả hơn nhiều so với lời nhắc trừu tượng như "viết ngắn gọn".`
 },
 {
   id: 'qz-ccao-182',
   topic: 'claude', level: 'mid',
   q: "[Troubleshooting] Claude gives a calculation that looks right, but the user will use the number in a budget. What is the safest step?",
   options: [
-    "Use the number directly because Claude is good at math",
+    "Claude can sound confident while still making a calculation mistake",
     "Check the calculation with a calculator or spreadsheet before using it",
-    "Ask Claude to confirm the number again in the same chat",
-    "Round the number to make it look safer"
+    "Asking Claude to confirm again in the same chat may repeat the same mistake",
+    "Rounding the number hides the error instead of checking whether it is correct"
   ],
   answer: 1,
   explain: `**Đúng: kiểm tra tính toán bằng máy tính hoặc bảng tính trước khi sử dụng số trong ngân sách.** Claude không phải là máy tính chính xác tuyệt đối; nó có thể sai phép tính nhưng vẫn viết kết quả trông hợp lý. Yêu cầu Claude xác nhận lại trong cùng cuộc trò chuyện không đáng tin cậy, và làm tròn số chỉ che giấu lỗi chứ không sửa nó.
 ### Vì sao các lựa chọn khác sai
-- **Dùng số trực tiếp vì Claude giỏi toán:** Claude không đảm bảo tính toán chính xác cho các con số quan trọng.
-- **Yêu cầu Claude xác nhận lại trong cùng cuộc trò chuyện:** mô hình có thể lặp lại cùng một sai lầm với giọng tự tin.
-- **Làm tròn số để trông an toàn hơn:** làm tròn không thay đổi việc số đó có thể sai; ngân sách cần con số chính xác.
+- **Claude can sound confident while still making a calculation mistake:** Claude không đảm bảo tính toán chính xác cho các con số quan trọng.
+- **Asking Claude to confirm again in the same chat may repeat the same mistake:** mô hình có thể lặp lại cùng một sai lầm với giọng tự tin.
+- **Rounding the number hides the error instead of checking whether it is correct:** làm tròn số không thay đổi việc số đó có thể sai; ngân sách cần con số chính xác.
 
-> Mẹo thực tế: với con số sẽ dùng trong ngân sách hay báo cáo tài chính, luôn kiểm chứng bằng công cụ tính toán deterministic trước khi gửi.`,
+> Mẹo thực tế: với con số sẽ dùng trong ngân sách hay báo cáo tài chính, luôn kiểm chứng bằng công cụ tính toán deterministic trước khi gửi.`
 },
 {
   id: 'qz-ccao-183',
@@ -1598,19 +1608,19 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude summarizes a meeting and lists three decisions. The user remembers only two decisions from the meeting. What is the best way to evaluate the summary?",
   options: [
-    "Accept the third decision because Claude was present in the meeting",
+    "Claude was not present in the meeting, so the third decision may be invented by the model",
     "Check the meeting recording or notes to verify whether the third decision actually happened",
-    "Assume Claude added a useful decision that everyone forgot",
-    "Delete all three decisions and write the summary by hand"
+    "Assuming Claude added a useful forgotten decision has no basis without checking first at all",
+    "Deleting all three decisions wastes the two decisions that are actually correct and verified"
   ],
   answer: 1,
   explain: `**Đúng: kiểm tra bản ghi hoặc ghi chú cuộc họp để xác minh xem quyết định thứ ba có thực sự xảy ra hay không.** Claude không tham dự cuộc họp; nó tóm tắt dựa trên nội dung được cung cấp và có thể thêm chi tiết không có thật. Không nên chấp nhận quyết định thứ ba chỉ vì Claude nêu ra, cũng không nên xóa tất cả và viết tay từ đầu.
 ### Vì sao các lựa chọn khác sai
-- **Chấp nhận quyết định thứ ba vì Claude tham dự cuộc họp:** Claude không tham dự; đây là hiểu lầm.
-- **Giả định Claude thêm một quyết định hữu ích mà mọi người đã quên:** không có căn cứ; cần kiểm chứng trước khi nhận.
-- **Xóa tất cả ba quyết định và viết tay từ đầu:** tốn công; hai quyết định đúng có thể được giữ.
+- **Claude was not present in the meeting, so the third decision may be invented by the model:** Claude không tham dự; đây là hiểu lầm.
+- **Assuming Claude added a useful forgotten decision has no basis without checking first at all:** không có căn cứ; cần kiểm chứng trước khi nhận.
+- **Deleting all three decisions wastes the two decisions that are actually correct and verified:** tốn công; hai quyết định đúng có thể được giữ.
 
-> Mẹo thực tế: với bản tóm tắt cuộc họp, hãy đối chiếu từng quyết định với ghi chú hoặc bản ghi âm trước khi gửi.`,
+> Mẹo thực tế: với bản tóm tắt cuộc họp, hãy đối chiếu từng quyết định với ghi chú hoặc bản ghi âm trước khi gửi.`
 },
 {
   id: 'qz-ccao-186',
@@ -1655,38 +1665,38 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude writes a customer reply and includes a medical disclaimer at the end. The user plans to remove the disclaimer to make the reply shorter. What is the best evaluation?",
   options: [
-    "The disclaimer is optional decoration and can be removed",
+    "A disclaimer is not optional decoration when health advice is involved for the reader",
     "If the reply touches health topics, the disclaimer may be required; removing it increases risk",
-    "Disclaimers make replies look less confident, so always remove them",
-    "Keep the disclaimer only if the customer asks for it"
+    "Disclaimers may look less confident, but confidence does not remove legal risk at all",
+    "Keeping the disclaimer only when asked means it is missing exactly when it is needed most"
   ],
   answer: 1,
   explain: `**Đúng: nếu phản hồi liên quan đến chủ đề y tế, bản miễn trừ trách nhiệm có thể là bắt buộc; xóa nó làm tăng rủi ro.** Bản miễn trừ không phải trang trí tùy ý; khi nội dung chạm đến sức khỏe, việc thiếu bản miễn trừ có thể gây hiểu lầm và rủi ro pháp lý. Không nên xóa vì bản trả lời trông kém tự tin, cũng không nên chỉ giữ khi khách hỏi.
 ### Vì sao các lựa chọn khác sai
-- **Bản miễn trừ là trang trí tùy ý và có thể xóa:** không đúng đối với nội dung liên quan đến y tế, tài chính hay pháp lý.
-- **Bản miễn trừ làm phản hồi kém tự tin nên luôn xóa:** độ tự tin không phải lý do để bỏ qua bản miễn trừ bắt buộc.
-- **Giữ bản miễn trừ chỉ khi khách hỏi:** khi đó đã muộn; bản miễn trừ cần có trước khi gửi.
+- **A disclaimer is not optional decoration when health advice is involved for the reader:** không đúng đối với nội dung liên quan đến y tế, tài chính hay pháp lý.
+- **Disclaimers may look less confident, but confidence does not remove legal risk at all:** độ tự tin không phải lý do để bỏ qua bản miễn trừ bắt buộc.
+- **Keeping the disclaimer only when asked means it is missing exactly when it is needed most:** khi đó đã muộn; bản miễn trừ cần có trước khi gửi.
 
-> Mẹo thực tế: với nội dung liên quan đến sức khỏe hoặc tài chính, hãy giữ bản miễn trừ và để người có chuyên môn xem xét.`,
+> Mẹo thực tế: với nội dung liên quan đến sức khỏe hoặc tài chính, hãy giữ bản miễn trừ và để người có chuyên môn xem xét.`
 },
 {
   id: 'qz-ccao-189',
   topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude uses two different names for the same software feature across a long document. What is the best evaluation?",
   options: [
-    "This is normal and does not matter",
+    "Using two names for one feature confuses readers who scan quickly and it slows them down",
     "Inconsistent terminology confuses readers; choose one term and use it throughout",
-    "Ask Claude to use even more names so all users are covered",
-    "Assume the different names refer to different features"
+    "Asking Claude to use even more names increases confusion instead of reducing it for anyone",
+    "Different names do not necessarily mean different features; they need verification first"
   ],
   answer: 1,
   explain: `**Đúng: thuật ngữ không nhất quán làm người đọc bối rối; hãy chọn một từ và dùng nó xuyên suốt tài liệu.** Khi cùng một tính năng được gọi bằng hai tên, người đọc có thể nghĩ đó là hai thứ khác nhau. Không nên yêu cầu Claude dùng thêm nhiều tên, cũng không nên giả định các tên khác nhau là các tính năng khác nhau mà không kiểm tra.
 ### Vì sao các lựa chọn khác sai
-- **Điều này bình thường và không quan trọng:** thuật ngữ không nhất quán gây nhầm lẫn, đặc biệt trong tài liệu dài.
-- **Yêu cầu Claude dùng càng nhiều tên càng tốt để bao phủ tất cả người dùng:** nhiều tên càng gây bối rối và khó duy trì.
-- **Giả định các tên khác nhau chỉ các tính năng khác nhau:** không nhất thiết; cần kiểm tra tài liệu hoặc ngữ cảnh.
+- **Using two names for one feature confuses readers who scan quickly and it slows them down:** thuật ngữ không nhất quán gây nhầm lẫn, đặc biệt trong tài liệu dài.
+- **Asking Claude to use even more names increases confusion instead of reducing it for anyone:** nhiều tên càng gây bối rối và khó duy trì.
+- **Different names do not necessarily mean different features; they need verification first:** không nhất thiết; cần kiểm tra tài liệu hoặc ngữ cảnh.
 
-> Mẹo thực tế: hãy xây dựng một bảng thuật ngữ ngắn cho dự án và yêu cầu Claude dùng các từ trong bảng.`,
+> Mẹo thực tế: hãy xây dựng một bảng thuật ngữ ngắn cho dự án và yêu cầu Claude dùng các từ trong bảng.`
 },
 {
   id: 'qz-ccao-190',
@@ -1712,19 +1722,19 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude offers to write a script that will edit files on the user's computer. The user will run it. What is the safest evaluation?",
   options: [
-    "Run it immediately because Claude wrote it",
+    "Running it immediately because Claude wrote it ignores the risk of harmful code for the user",
     "Review the script carefully, test it on non-important files first, and keep a backup",
-    "Assume scripts from Claude are always safe",
-    "Ask Claude to guarantee the script is safe"
+    "Scripts from Claude are not always safe; they can delete or alter files without warning",
+    "Claude cannot guarantee a script is safe; the user still takes full responsibility for running it"
   ],
   answer: 1,
   explain: `**Đúng: xem xét kỹ script, kiểm tra trên các tệp không quan trọng trước, và giữ bản sao lưu trước khi chạy.** Claude có thể viết script có hành động không mong muốn, như xóa hoặc sửa nhầm tệp. Không nên chạy ngay, không nên cho rằng script từ Claude luôn an toàn, và Claude không thể bảo đảm an toàn.
 ### Vì sao các lựa chọn khác sai
-- **Chạy ngay vì Claude đã viết:** script từ mô hình vẫn có thể lỗi hoặc nguy hiểm; cần kiểm tra trước.
-- **Giả định script từ Claude luôn an toàn:** không có cơ chế đảm bảo này.
-- **Yêu cầu Claude bảo đảm script an toàn:** mô hình không thể bảo đảm; người dùng vẫn chịu trách nhiệm khi chạy.
+- **Running it immediately because Claude wrote it ignores the risk of harmful code for the user:** script từ mô hình vẫn có thể lỗi hoặc nguy hiểm; cần kiểm tra trước.
+- **Scripts from Claude are not always safe; they can delete or alter files without warning:** không có cơ chế đảm bảo này.
+- **Claude cannot guarantee a script is safe; the user still takes full responsibility for running it:** mô hình không thể bảo đảm; người dùng vẫn chịu trách nhiệm khi chạy.
 
-> Mẹo thực tế: trước khi chạy script chỉnh sửa tệp, hãy sao lưu dữ liệu và thử trên bản sao không quan trọng.`,
+> Mẹo thực tế: trước khi chạy script chỉnh sửa tệp, hãy sao lưu dữ liệu và thử trên bản sao không quan trọng.`
 },
 {
   id: 'qz-ccao-192',
@@ -1732,18 +1742,18 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   q: "[Output Evaluation] A Claude translation uses a different term for the same concept in two documents for the same client. What should the evaluation focus on?",
   options: [
     "Terminology consistency with the client's preferred glossary",
-    "Which document is longer",
-    "Whether the translator sounds fluent",
-    "The number of words in each document"
+    "Document length has no bearing on terminology consistency at all",
+    "Fluency does not fix using different terms for one concept at all",
+    "Word count is not the right measure for translation consistency at all"
   ],
   answer: 0,
   explain: `**Đúng: tập trung vào tính nhất quán thuật ngữ với bảng thuật ngữ ưu tiên của khách hàng.** Cùng một khái niệm nên được dịch bằng một từ xuyên suốt các tài liệu cho cùng một khách hàng. Độ dài tài liệu, sự trôi chải và số lượng từ không phải là vấn đề cốt lõi ở đây.
 ### Vì sao các lựa chọn khác sai
-- **Tài liệu nào dài hơn:** độ dài không liên quan đến tính nhất quán thuật ngữ.
-- **Người dịch có nghe trôi chải không:** sự trôi chải không giải quyết việc dùng từ khác nhau cho cùng một khái niệm.
-- **Số lượng từ trong mỗi tài liệu:** số từ không phải thước đo đánh giá bản dịch trong trường hợp này.
+- **Document length has no bearing on terminology consistency at all:** độ dài không liên quan đến tính nhất quán thuật ngữ.
+- **Fluency does not fix using different terms for one concept at all:** sự trôi chải không giải quyết việc dùng từ khác nhau cho cùng một khái niệm.
+- **Word count is not the right measure for translation consistency at all:** số từ không phải thước đo đánh giá bản dịch trong trường hợp này.
 
-> Mẹo thực tế: hãy dùng bảng thuật ngữ của khách hàng và yêu cầu Claude dịch các thuật ngữ chủ lực theo bảng đó.`,
+> Mẹo thực tế: hãy dùng bảng thuật ngữ của khách hàng và yêu cầu Claude dịch các thuật ngữ chủ lực theo bảng đó.`
 },
 {
   id: 'qz-ccao-193',
@@ -1769,19 +1779,19 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'senior',
   q: "[Output Evaluation] Claude's output is mostly correct but has two small errors. The user needs to send it to a client. What is the best approach?",
   options: [
-    "Send it as is because it is mostly correct",
+    "Sending as-is because it is mostly correct risks confusing the client",
     "Fix the two errors before sending, or ask Claude to fix them",
-    "Assume the client will not notice small errors",
-    "Rewrite the whole thing by hand"
+    "The client may notice small errors, so assuming otherwise is risky",
+    "Rewriting everything by hand wastes the content that is already correct"
   ],
   answer: 1,
   explain: `**Đúng: sửa hai sai lầm trước khi gửi, hoặc yêu Claude sửa lại.** Output phần lớn đúng nhưng vẫn có lỗi không nên gửi cho khách; sai lầm nhỏ cũng có thể gây hiểu lầm hoặc ảnh hưởng đến quyết định. Không cần viết lại toàn bộ từ đầu; chỉ cần sửa phần sai.
 ### Vì sao các lựa chọn khác sai
-- **Gửi nguyên trạng vì phần lớn đúng:** lỗi nhỏ vẫn có thể gây hậu quả với khách.
-- **Giả định khách sẽ không chú ý đến sai lầm nhỏ:** không thể biết khách sẽ chú ý gì; không nên bets vào điều đó.
-- **Viết lại toàn bộ từ tay:** tốn công và bỏ phần nội dung đã đúng.
+- **Sending as-is because it is mostly correct risks confusing the client:** lỗi nhỏ vẫn có thể gây hậu quả với khách.
+- **The client may notice small errors, so assuming otherwise is risky:** không thể biết khách sẽ chú ý gì; không nên bets vào điều đó.
+- **Rewriting everything by hand wastes the content that is already correct:** tốn công và bỏ phần nội dung đã đúng.
 
-> Mẹo thực tế: trước khi gửi cho khách, hãy dành vài phút để sửa lại sai lầm rõ rệt thay vì hy vọng khách sẽ không để ý.`,
+> Mẹo thực tế: trước khi gửi cho khách, hãy dành vài phút để sửa lại sai lầm rõ rệt thay vì hy vọng khách sẽ không để ý.`
 },
 {
   id: 'qz-ccao-195',
@@ -1807,57 +1817,57 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'senior',
   q: "[Output Evaluation] Two Claude answers to the same question conflict on an important fact. What should the evaluator do?",
   options: [
-    "Pick the answer that sounds more confident",
+    "Choosing the confident answer does not identify the correct fact",
     "Check an independent source to determine the correct fact",
-    "Average the two answers",
-    "Ask Claude to choose between its own answers"
+    "Averaging two answers for one fact usually produces the wrong result",
+    "Claude cannot tell which of its own answers is more likely correct"
   ],
   answer: 1,
-  explain: `**Đúng: kiểm tra một nguồn độc lập để xác định sự thật đúng.** Khi hai câu trả lời mâu thuẫn về một sự thật quan trọng, ít nhất một câu là sai; cần nguồn bên ngoài để giải quyết. Không nên chọn cái nghe tự tin hơn, lấy trung bình, hoặc nhờ Claude tự chọn giữa các câu trả lời của nó.
+  explain: `**Đúng: kiểm tra một nguồn độc lập để xác định sự thật đúng.** Khi hai câu trả lời mâu thuẫn về một sự thật quan trọng, ít nhất một câu là sai; cần nguồn bên ngoài để giải quyết. Không nên chọn câu trả lời nghe tự tin hơn, lấy trung bình, hoặc nhờ Claude tự chọn giữa các câu trả lời của nó.
 ### Vì sao các lựa chọn khác sai
-- **Chọn câu trả lời nghe tự tin hơn:** giọng tự tin không cho biết đâu là đúng.
-- **Lấy trung bình hai câu trả lời:** đối với sự thật, trung bình hai con số khác nhau thường là sai cả hai.
-- **Nhờ Claude chọn giữa các câu trả lời của nó:** Claude không biết đâu là đúng hơn; nó chỉ có thể đoán lại.
+- **Choosing the confident answer does not identify the correct fact:** giọng tự tin không cho biết đâu là đúng.
+- **Averaging two answers for one fact usually produces the wrong result:** đối với sự thật, trung bình hai con số khác nhau thường là sai cả hai.
+- **Claude cannot tell which of its own answers is more likely correct:** Claude không biết đâu là đúng hơn; nó chỉ có thể đoán lại.
 
-> Mẹo thực tế: mâu thuẫn giữa các câu trả lời là tín hiệu cần dừng lại và kiểm chứng bằng nguồn độc lập.`,
+> Mẹo thực tế: mâu thuẫn giữa các câu trả lời là tín hiệu cần dừng lại và kiểm chứng bằng nguồn độc lập.`
 },
 {
   id: 'qz-ccao-197',
   topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude writes a report that includes a section clearly copied from a website without saying where it came from. What is the best evaluation?",
   options: [
-    "It is fine because it is accurate",
+    "Being accurate does not remove the need to attribute copied website text to its source clearly",
     "Treat it as an unverified source; find the original and cite it, or remove the passage",
-    "Assume Claude has permission to copy it",
-    "Copy it again into the client report"
+    "Claude has no permission to copy web content just because it is available publicly on the internet",
+    "Copying it again into the client report spreads copyright and transparency risk widely for everyone"
   ],
   answer: 1,
   explain: `**Đúng: coi đó là nguồn chưa được xác minh; hãy tìm bản gốc và trích dẫn nguồn, hoặc loại bỏ đoạn đó.** Nội dung sao chép từ trang web không ghi nguồn là rủi ro bản quyền và uy tín; sự chính xác không làm mất đi yêu cầu ghi nguồn. Claude không có quyền sao chép, và không nên sao chép lại vào báo cáo gửi khách.
 ### Vì sao các lựa chọn khác sai
-- **Được vì nó chính xác:** chính xác không đồng nghĩa với được phép sao chép hay không cần ghi nguồn.
-- **Giả định Claude có quyền sao chép:** Claude không có quyền bản quyền đối với nội dung web.
-- **Sao chép lại vào báo cáo gửi khách:** làm lan rộng rủi ro bản quyền và thiếu minh bạch.
+- **Being accurate does not remove the need to attribute copied website text to its source clearly:** chính xác không đồng nghĩa với được phép sao chép hay không cần ghi nguồn.
+- **Claude has no permission to copy web content just because it is available publicly on the internet:** Claude không có quyền bản quyền đối với nội dung web.
+- **Copying it again into the client report spreads copyright and transparency risk widely for everyone:** sao chép lại làm lan rộng rủi ro bản quyền và thiếu minh bạch.
 
-> Mẹo thực tế: mọi đoạn nội dung được sao chép từ web đều cần được xác minh nguồn và trích dẫn rõ trước khi dùng cho khách hàng.`,
+> Mẹo thực tế: mọi đoạn nội dung được sao chép từ web đều cần được xác minh nguồn và trích dẫn rõ trước khi dùng cho khách hàng.`
 },
 {
   id: 'qz-ccao-198',
   topic: 'claude', level: 'mid',
   q: "[Output Evaluation] Claude's answer is correct but hard to read because it is one long paragraph. The audience needs to scan it quickly. What is the best evaluation?",
   options: [
-    "Correctness is the only thing that matters, so keep it",
+    "Correctness alone does not help an audience that needs to scan quickly because a long block hides key points",
     "Break it into short paragraphs or bullets for readability; correctness and readability both matter",
-    "Assume the audience will read slowly and carefully",
-    "Make it longer so it looks more thorough"
+    "You cannot assume the audience will read slowly through one long block just because the answer is correct",
+    "Making the text longer does not help; it only adds more content to scan through and slows the reader down quickly"
   ],
   answer: 1,
   explain: `**Đúng: chia thành các đoạn ngắn hoặc gạch đầu dòng để dễ đọc; độ chính xác và khả năng đọc đều quan trọng.** Đối tượng cần quét nhanh thì một đoạn văn dài làm giảm giá trị của câu trả lời ngay cả khi chính xác. Không nên giữ nguyên vì đúng duy nhất, cũng không nên giả định người đọc sẽ đọc chậm, và làm dài hơn không giúp ích.
 ### Vì sao các lựa chọn khác sai
-- **Độ chính xác là thứ duy nhất quan trọng, nên giữ nguyên:** correct nhưng khó đọc thì người đọc có thể bỏ lỡ thông tin quan trọng.
-- **Giả định người đọc sẽ đọc chậm và cẩn thận:** không thể đảm bảo; đối tượng cần quét nhanh thì cấu trúc rõ ràng là quan trọng.
-- **Làm dài hơn để trông chi tiết hơn:** dài hơn không giúp đọc nhanh và có thể làm giảm tính hữu dụng.
+- **Correctness alone does not help an audience that needs to scan quickly because a long block hides key points:** correct nhưng khó đọc thì người đọc có thể bỏ lỡ thông tin quan trọng.
+- **You cannot assume the audience will read slowly through one long block just because the answer is correct:** không thể đảm bảo; đối tượng cần quét nhanh thì cấu trúc rõ ràng là quan trọng.
+- **Making the text longer does not help; it only adds more content to scan through and slows the reader down quickly:** dài hơn không giúp đọc nhanh và có thể làm giảm tính hữu dụng.
 
-> Mẹo thực tế: nếu người đọc cần quét nhanh, hãy dùng các đoạn ngắn, gạch đầu dòng và đưa ý chính ra đầu mỗi đoạn.`,
+> Mẹo thực tế: nếu người đọc cần quét nhanh, hãy dùng các đoạn ngắn, gạch đầu dòng và đưa ý chính ra đầu mỗi đoạn.`
 },
 {
   id: "qz-ccao-199",
@@ -1935,21 +1945,18 @@ Ghi lại từng con số kèm tài liệu nguồn và kỳ báo cáo; nếu kh�
   topic: "claude", level: "mid",
   q: "[Responsible Use] An operations manager wants every supplier invoice to be approved automatically by Claude, with nobody checking the result. The system would also pay the invoice. What is the main problem with this design?",
   options: [
-    "It is fine, because invoice totals are simple numbers that Claude handles well",
-    "It will be too slow, since reading invoices takes time",
-    "It uses too many tokens, so the monthly cost will be high",
+    "Invoice totals are simple numbers Claude handles well, but that is no reason to skip human review",
+    "Reading invoices takes time, but slowness is not the main design problem; correctness and review matter more than speed",
+    "Token cost is small compared with the damage from one wrongly paid invoice going unnoticed",
     "It removes a person from a decision that spends company money, so one mistake is paid without review"
   ],
   answer: 3,
-  explain: `**Đúng: vấn đề cốt lõi là tự động hoàn toàn một quyết định chi tiền mà không có người kiểm tra.** "Approval" là một hành động có hậu quả tài chính: khi sai, tiền đã ra khỏi công ty và việc đòi lại thường khó hơn nhiều so với việc chặn trước. Với AI, còn thêm một lớp rủi ro: mô hình có thể đọc sai một dòng, bỏ sót một khoản phụ thu, hoặc bị đánh lừa bởi văn bản trong hóa đơn. Vì vậy mẫu thiết kế an toàn là "AI đề xuất, người phê duyệt" — Claude trích xuất và gắn cờ bất thường, còn người có thẩm quyền bấm duyệt.
+  explain: `**Đúng: vấn đề cốt lõi là tự động hoàn toàn một quyết định chi tiền mà không có người kiểm tra.** "Approval" là một hành động có hậu quả tài chính: khi sai, tiền đã ra khỏi công ty và việc đòi lại thường khó hơn nhiều so với việc chặn trước. Với AI, còn thêm một lớp rủi ro: mô hình có thể đọc sai một dòng, bỏ sót một khoản phụ thu, hoặc bị đánh lừa bởi văn bản trong hóa đơn. Vì vậy mẫu thiết kế an toàn là "AI đề xuất, người phê duyệt"— Claude trích xuất và gắn cờ bất thường, còn người có thẩm quyền bấm duyệt.
 
 ### Vì sao các lựa chọn khác sai
-- **Cho rằng số đơn giản nên Claude làm tốt:** độ đơn giản của phép tính không làm mất hậu quả của việc chi tiền sai; và chính các con số "đơn giản" cũng có thể bị đọc lệch.
-- **Lo tốc độ:** tốc độ là lý do người ta muốn tự động hoá, không phải lý do để bỏ kiểm soát.
-- **Lo chi phí token:** chi phí token nhỏ hơn nhiều so với thiệt hại từ một khoản chi sai; đây không phải vấn đề chính.
-
-### Cách làm
-Giữ người phê duyệt; dùng Claude để rút trích dữ liệu và đánh dấu bất thường (số tiền lớn hơn trung bình, thiếu số hóa đơn, ngày bất thường); đặt ngưỡng giá trị dưới mức nào thì mới tự động, và ghi log mọi quyết định.
+- **Invoice totals are simple numbers Claude handles well, but that is no reason to skip human review:** độ đơn giản của phép tính không làm mất hậu quả của việc chi tiền sai; và các con số "đơn giản" cũng có thể bị đọc lệch.
+- **Reading invoices takes time, but slowness is not the main design problem; correctness and review matter more than speed:** tốc độ là lý do người ta muốn tự động hoá, không phải lý do để bỏ kiểm soát.
+- **Token cost is small compared with the damage from one wrongly paid invoice going unnoticed:** chi phí token nhỏ hơn nhiều so với thiệt hại từ một khoản chi sai; đây không phải vấn đề chính.
 
 > Mẹo thực tế: tự động hoá nên bắt đầu ở khâu chuẩn bị dữ liệu, còn quyền chi tiền thì nên giữ ở người.`
 },
@@ -1983,21 +1990,18 @@ Viết vào handbook: (1) chỉ dùng workspace công ty; (2) phân loại dữ 
   topic: "claude", level: "senior",
   q: "[Responsible Use] A student pastes a textbook chapter into Claude and asks it to write a graded essay for them, then submits the essay under their own name. Which statement best describes the problem?",
   options: [
-    "None, because the student read the chapter first",
-    "It is acceptable if the essay receives a good grade",
+    "Reading the chapter first does not change that the submitted essay was written by AI, not by the student",
+    "A good grade does not make presenting AI-written work as your own acceptable or honest; it is still academic dishonesty for the student",
     "It is a form of academic dishonesty, because the work is presented as the student's own when it was produced by AI",
-    "The only risk is that Claude might write in a style the teacher dislikes"
+    "The real issue is academic honesty, not whether the teacher likes the writing style or not; the submitted work must be the student’s own"
   ],
   answer: 2,
-  explain: `**Đúng: đây là gian lận học thuật — nộp sản phẩm do AI tạo ra dưới tên mình.** Vấn đề không nằm ở chất lượng bài viết mà ở chỗ khai sai nguồn gốc của công việc: người chấm đang đánh giá năng lực của sinh viên, còn bài viết thì không phản ánh năng lực đó. Phần lớn cơ sở giáo dục có quy định riêng về việc dùng AI, và nhiều nơi yêu cầu khai báo hoặc cấm hoàn toàn với bài thi. Việc đã đọc chương sách không làm thay đổi bản chất: đọc để hiểu là một chuyện, nộp bài do máy viết là chuyện khác.
+  explain: `**Đúng: đây là gian lận học thuật— nộp sản phẩm do AI tạo ra dưới tên mình.** Vấn đề không nằm ở chất lượng bài viết mà ở chỗ khai sai nguồn gốc của công việc: người chấm đang đánh giá năng lực của sinh viên, còn bài viết thì không phản ánh năng lực đó. Phần lớn cơ sở giáo dục có quy định riêng về việc dùng AI, và nhiều nơi yêu cầu khai báo hoặc cấm hoàn toàn với bài thi. Việc đã đọc chương sách không làm thay đổi bản chất: đọc để hiểu là một chuyện, nộp bài do máy viết là chuyện khác.
 
 ### Vì sao các lựa chọn khác sai
-- **Không sao vì đã đọc chương sách:** đọc tài liệu không đồng nghĩa với việc tự viết; bài nộp vẫn là của AI.
-- **Chấp nhận nếu được điểm cao:** điểm cao càng làm sai lệch đánh giá năng lực và có thể dẫn tới kỷ luật nặng hơn khi bị phát hiện.
-- **Chỉ sợ văn phong giống giáo viên:** đây là rủi ro phụ; vấn đề chính là trung thực học thuật, không phải phong cách.
-
-### Cách làm
-Dùng Claude để học: yêu cầu giải thích, gợi ý dàn ý, đặt câu hỏi phản biện, hoặc nhận xét bản nháp do chính bạn viết. Nếu quy định cho phép dùng AI, hãy khai báo đúng phạm vi đã dùng.
+- **Reading the chapter first does not change that the submitted essay was written by AI, not by the student:** đọc tài liệu không đồng nghĩa với việc tự viết; bài nộp vẫn là của AI.
+- **A good grade does not make presenting AI-written work as your own acceptable or honest; it is still academic dishonesty for the student:** điểm cao càng làm sai lệch đánh giá năng lực và có thể dẫn tới kỷ luật nặng hơn khi bị phát hiện.
+- **The real issue is academic honesty, not whether the teacher likes the writing style or not; the submitted work must be the student's own:** đây là rủi ro phụ; vấn đề chính là trung thực học thuật, không phải phong cách.
 
 > Mẹo thực tế: ranh giới an toàn trong học tập là "AI giúp bạn làm tốt hơn việc bạn tự làm", không phải "AI làm thay bạn".`
 },
