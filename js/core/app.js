@@ -156,11 +156,11 @@
   // no index, e.g. Node tools), otherwise compact objects: questions {id, topic, level[, lang, q]},
   // algos {id, title, difficulty, pattern}, lessons {id, track, order, title, level, minutes}, sd {id, title},
   // drills {id, kind, q|term+example|en}, companies {id, name, focus}, quiz {id, topic[, level]}. Light objects carry __light = true.
-  const LITE_GROUP = { questions: 'questions', algos: 'algos', lessons: 'lessons', sd: 'sd', drills: 'drills', companies: 'companies', quiz: 'quiz' };
+  const LITE_GROUP = { questions: 'questions', algos: 'algos', lessons: 'lessons', sd: 'sd', drills: 'drills', companies: 'companies', quiz: 'quiz', labs: 'labs' };
   const LITE_FULL = {
     questions: () => questions(), algos: () => algos(), lessons: () => lessons(),
     sd: () => window.SD_PROBLEMS || [], drills: () => window.DRILLS || [], companies: () => window.COMPANIES || [],
-    quiz: () => quiz(),
+    quiz: () => quiz(), labs: () => window.LABS || [],
   };
   let liteCache = null;
   function lightIndex() {
@@ -176,6 +176,8 @@
       lessons: obj(I.lessons).sort((a, b) => order.indexOf(a.track) - order.indexOf(b.track) || a.order - b.order),
       sd: obj(I.sd), drills: obj(I.drills), companies: obj(I.companies),
       quiz: (I.quiz || []).map(r => mark(r[2] ? { id: r[0], topic: r[1], level: r[2] } : { id: r[0], topic: r[1] })),
+      labs: (I.labs || []).map(r => mark({ id: r[0], category: r[1], title: r[2], level: r[3] })),
+      core: Array.isArray(I.core) ? I.core : [],   // ids tagged 'core' (bank's "Câu lõi" filter, dashboard plan)
     };
     liteCache = { src: I, lists };
     return lists;
@@ -351,13 +353,14 @@
   }
 
   function inline(raw) {
-    // {{code}} first so bold markers inside code stay literal
-    return raw.split(/(\{\{[\s\S]+?\}\})/).map(part => {
-      if (part.startsWith('{{') && part.endsWith('}}')) return '<code>' + esc(part.slice(2, -2)) + '</code>';
-      return esc(part).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-        // [text](https://…) — https only; esc() already neutralised quotes, so the href cannot break out
-        .replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-    }).join('');
+    // {{code}} first, as placeholders: bold markers inside code stay literal, and **bold with {{code}} inside** still
+    // pairs up (splitting the line on code spans left those ** as literal text in ~600 answers)
+    const codes = [];
+    const text = String(raw).replace(/\{\{([\s\S]+?)\}\}/g, (m, c) => '\uE000' + (codes.push(c) - 1) + '\uE001');
+    return esc(text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      // [text](https://…) — https only; esc() already neutralised quotes, so the href cannot break out
+      .replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+      .replace(/\uE000(\d+)\uE001/g, (m, i) => '<code>' + esc(codes[i]) + '</code>');
   }
 
   function md(src) {
