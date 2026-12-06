@@ -9531,45 +9531,121 @@ Tính lãi theo ngày dùng actual/365 fixed: số dư × lãi suất năm / 365
   id: 'banking-132',
   topic: 'banking',
   level: 'senior',
-  q: 'Giờ cut-off giao dịch liên ngân hàng và ngày làm việc kế tiếp: xử lý thế nào khi khách nộp lệnh sát giờ cut-off, khi nào tiền được coi là "value date" sang ngày sau, và timezone/múi giờ ảnh hưởng ra sao?',
-  a: `**Tóm tắt:** Cut-off là giờ chót nhận lệnh trong ngày; lệnh đến sau cut-off được coi là ngày làm việc tiếp theo (value date T+1). Ngày làm việc kế tiếp tính theo business calendar (bỏ cuối tuần, lễ). Timezone phải thống nhất UTC trong core và chuyển sang múi giờ địa phương chỉ ở lớp hiển thị; lệnh của khách ở múi giờ khác phải chuyển về giờ cut-off của ngân hàng xử lý. Value date quyết định ngày bắt đầu tính lãi và ngày đối soát.
-### Cut-off và value date (giải thích từ đầu)
-- **Cut-off time:** giờ chót trong ngày mà ngân hàng còn nhận và xử lý giao dịch liên ngân hàng (ví dụ 16:00 giờ VN).
-- **Value date:** ngày mà tiền được coi là "có hiệu lực" (bắt đầu tính lãi, dùng cho đối soát). Lệnh trước cut-off: value date = T. Lệnh sau cut-off: value date = T+1 (ngày làm việc tiếp theo).
-- **Business calendar:** danh sách ngày làm việc (loại trừ cuối tuần và ngày lễ của từng quốc gia). T+1 = ngày làm việc tiếp theo theo calendar, không đơn giản +1 ngày.
-### Luồng xử lý lệnh sát cut-off
-1. Khách nộp lệnh chuyển tiền liên ngân hàng lúc 15:55 (trước cut-off 16:00).
-2. Hệ thống kiểm tra giờ hiện tại (theo clock của ngân hàng, UTC) so với cut-off.
-3. Nếu trước cut-off: nhận lệnh, value date = T, xử lý trong batch hôm nay.
-4. Nếu sau cut-off: nhận lệnh, value date = T+1, đưa vào hàng đợi xử lý ngày hôm sau; hiển thị cho khách "lệnh sẽ được xử lý vào ngày làm việc tiếp theo".
-5. Nếu ngày T+1 là lễ/cuối tuần: dời tiếp đến ngày làm việc tiếp theo.
-### Timezone
-Core banking và hệ thống thanh toán nên lưu và xử lý thời gian theo UTC. Múi giờ địa phương chỉ dùng ở lớp hiển thị (app, web). Lệnh của khách ở nước ngoài hoặc qua kênh khác phải chuyển về giờ cut-off của ngân hàng xử lý. Ví dụ: cut-off 16:00 ICT (UTC+7) = 09:00 UTC. Lệnh đến 10:00 UTC (17:00 ICT) → sau cut-off → value date T+1.
-### Bảng tình huống
-| Thời điểm nộp (ICT) | So với cut-off 16:00 | Value date | Xử lý |
-| 10:00 | Trước | T | Batch hôm nay |
-| 15:55 | Trước (sát) | T | Batch hôm nay, ưu tiên |
-| 16:05 | Sau | T+1 | Hàng đợi ngày sau |
-| 16:05 thứ 6 | Sau | T+2 (thứ 2) | Bỏ qua thứ 7, CN |
-| 16:05 trước lễ | Sau | Ngày làm việc tiếp theo | Theo calendar |
-### Pitfall production
-- Dùng giờ server local thay vì UTC → lệch khi server đặt ở cloud region khác.
-- Hard-code +1 ngày thay vì business calendar → value date rơi vào lễ.
-- Không hiển thị rõ cho khách → khách tưởng tiền đi ngay.
-- Cut-off thay đổi (ví dụ từ 16:00 thành 17:00) mà code còn hard-code → xử lý sai.
-- Race condition: lệnh đến đúng 16:00:00 → phải định nghĩa rõ inclusive/exclusive (thường ≤ cut-off là trong ngày).
+  q: 'Hệ thống phải giám sát (observability) quá trình xử lý cut-off như thế nào: metrics nào cần theo dõi, SLA ra sao, alert khi batch chậm hoặc fail, và chiến lược retry/recovery?',
+  a: `**Tóm tắt:** Cut-off là mốc giờ quan trọng nhất trong ngày ngân hàng; batch xử lý cut-off phải hoàn thành trong cửa sổ thời gian cố định (SLA). Hệ thống cần metrics thời gian thực (queue depth, processing latency, error rate), alert theo ngưỡng (warning < critical), và runbook retry/recovery tự động + thủ công để đảm bảo không bị trôi qua cửa sổ settlement.
+
+### Observability cho batch cut-off: tại sao cần và đo gì
+Batch cut-off (ví dụ: 16:00–16:30 xử lý hàng nghìn giao dịch liên ngân hàng) là "single point of failure" của ngày. Nếu batch trôi qua 16:30 mà chưa xong, giao dịch trượt sang ngày sau, gây lệch value date, lãi sai, đối soát sai, và vi phạm SLA với Napas/đối tác. Observability ở đây không chỉ log mà là **metrics có ngữ cảnh nghiệp vụ**.
+
+**Metrics bắt buộc (4 nhóm):**
+1. **Throughput & Queue**
+   - {{cutoff.queue.pending}} (gauge): số lệnh đang chờ xử lý, cập nhật mỗi 10s. Spike bất thường = upstream gửi chậm hoặc ingest bị kẹt.
+   - {{cutoff.queue.rate}} (counter/sec): tốc độ ingest. So sánh với baseline hôm qua/tuần trước.
+   - {{cutoff.batch.size}} (histogram): số lệnh mỗi batch con (chunk 500–1000). Batch quá nhỏ = overhead cao; quá lớn = GC pause, timeout DB.
+
+2. **Latency & Progress**
+   - {{cutoff.stage.duration}} (histogram, label=stage): {{validate}} → {{enrich}} → {{route}} → {{settle}} → {{notify}}. Mỗi stage phải có p50/p95/p99.
+   - {{cutoff.progress.percent}} (gauge): 0→100% theo tổng số lệnh dự kiến (từ {{pending}} lúc 15:59).
+   - {{cutoff.eta.minutes}} (gauge): ước lượng thời gian còn lại = {{remaining / current_rate}}. Dùng cho alert động.
+
+3. **Error & Quality**
+   - {{cutoff.error.total}} (counter, label=type): {{validation_failed}}, {{core_timeout}}, {{settlement_reject}}, {{notify_failed}}.
+   - {{cutoff.error.rate}} (ratio): errors / processed. > 0.5% = warning, > 2% = critical.
+   - {{cutoff.idempotency.conflict}} (counter): trùng idempotency key → dấu hiệu retry loop hoặc client bug.
+
+4. **Business Outcome**
+   - {{cutoff.value_date.correct}} (counter): số lệnh gán đúng value date theo business calendar.
+   - {{cutoff.settlement.accepted}} (counter): số lệnh Napas/RTGS accept ở lần 1.
+   - {{cutoff.customer_notified}} (counter): số khách đã nhận push/SMS trạng thái cuối cùng.
+
+### SLA (Service Level Agreement) cho cut-off
+| Metric | Target (Warning) | Target (Critical) | Nghĩa vụ |
+|---|---|---|---|
+| {{cutoff.batch.complete_by}} | 16:25 | 16:30 | Batch phải xong trước cửa sổ settlement Napas (16:30) |
+| {{cutoff.stage.duration.p95}} (settle) | < 8s | < 15s | Gọi core banking không được chậm |
+| {{cutoff.error.rate}} | < 0.5% | < 2% | Tỷ lệ lỗi phải thấp, nếu không dừng batch review thủ công |
+| {{cutoff.queue.pending}} at 16:00 | < 5000 | < 10000 | Hàng đợi không được quá lớn so với capacity |
+| {{cutoff.customer_notified}} rate | > 99.5% | > 99.9% | Khách phải biết trạng thái cuối cùng |
+
+> SLA không phải là "nice to have" — vi phạm SLA cut-off = tiền không đến kịp settlement cycle hôm nay = ngân hàng phải trả phạt, khách khiếu nại, audit finding.
+
+### Alerting: ngưỡng, routing, và runbook
+**Cấp độ 1 — Warning (page on-call trong giờ làm việc):**
+- {{cutoff.queue.pending}} > 5000 lúc 15:55 (ingest chậm).
+- {{cutoff.stage.duration.p95}} (settle) > 8s liên tục 2 phút.
+- {{cutoff.error.rate}} > 0.5% trong 5 phút.
+
+**Cấp độ 2 — Critical (page on-call 24/7, escalate lead):**
+- {{cutoff.batch.complete_by}} dự kiến > 16:25 (ETA vượt deadline).
+- {{cutoff.error.rate}} > 2% hoặc {{cutoff.idempotency.conflict}} > 100.
+- {{cutoff.progress.percent}} < 50% lúc 16:15.
+
+**Routing:** Warning → Slack #banking-cutoff + PagerDuty low-urgency. Critical → PagerDuty high-urgency + gọi lead backend + ops manager.
+
+**Mỗi alert KÈM runbook link** (wiki/internal) với các bước:
+1. Xem dashboard {{cutoff-overview}} (Grafana) → xác định stage bị chậm.
+2. Nếu {{settle}} stage chậm: check core banking health (CPU, connection pool, lock contention).
+3. Nếu {{validate}} stage chậm: check upstream API (NAPAS gateway) latency.
+4. Nếu error rate cao: xem sample error trong Loki/Elastic → quyết định retry hay pause.
+
+### Retry & Recovery: idempotency là chìa khóa
+Batch cut-off **phải idempotent** tại mọi stage. Thiết kế:
+- Mỗi lệnh có {{idempotency_key}} (hash: {{source|account|amount|date|seq}}).
+- State machine: {{PENDING}} → {{VALIDATING}} → {{ROUTING}} → {{SETTLING}} → {{NOTIFYING}} → {{COMPLETED}} / {{FAILED}}.
+- **Retry policy:**
+  - Transient error (core timeout, network blip): exponential backoff 1s, 2s, 4s, max 3 lần, rồi chuyển {{FAILED}} vào dead-letter queue (DLQ).
+  - Permanent error (invalid account, insufficient funds): không retry, chuyển {{FAILED}} ngay, notify khách.
+  - DLQ: team ops review thủ công sau cut-off, fix data, re-submit với {{force=true}} (bỏ qua idempotency check).
+
+**Recovery scenarios:**
+| Scenario | Hành động |
+|---|---|
+| Batch treo ở 60% (core timeout) | Pause ingest, scale up worker pool, resume từ checkpoint (last processed offset). |
+| Deploy sai config gây validate fail 100% | Rollback config, clear DLQ, re-run toàn bộ batch (idempotent nên an toàn). |
+| Napas settlement reject 5% | Tách batch reject ra file, ops liên hệ Napas, re-submit sau khi fix. |
+| Customer notification fail (push/SMS provider down) | Ghi {{NOTIFICATION_PENDING}}, cron 5 phút retry, fallback email. |
+
+### Code ví dụ: Metrics emitter + checkpoint
+~~~java
+@Component
+public class CutoffMetrics {
+    private final MeterRegistry registry;
+    private final Gauge pendingGauge = Gauge.builder("cutoff.queue.pending", this, CutoffMetrics::getPending).register(registry);
+    private final Timer settleTimer = Timer.builder("cutoff.stage.duration").tag("stage", "settle").register(registry);
+    private final Counter errorCounter = Counter.builder("cutoff.error.total").tag("type", "core_timeout").register(registry);
+    private final AtomicLong processed = new AtomicLong();
+    private final AtomicLong checkpointOffset = new AtomicLong(-1);
+    private final AtomicLong pending = new AtomicLong();
+
+    public void recordSettle(Duration d) { settleTimer.record(d); }
+    public void incError(String type) { Counter.builder("cutoff.error.total").tag("type", type).register(registry).increment(); }
+    public void updateCheckpoint(long offset) { checkpointOffset.set(offset); }
+    public long getCheckpoint() { return checkpointOffset.get(); }
+    public long getPending() { return pending.get(); }
+    // progress % = processed / expectedTotal * 100
+}
+~~~
+
 ### Ví dụ đời thực
-Một ngân hàng có cut-off liên ngân hàng 16:00 ICT. Khách A nộp lệnh chuyển tiền lúc 15:58 thứ 6; hệ thống xử lý trong batch thứ 6, value date T (thứ 6), tiền đến ngân hàng nhận trong ngày. Khách B nộp lúc 16:02 thứ 6; hệ thống gán value date T+1 = thứ 2 (bỏ thứ 7, CN), hiển thị "lệnh sẽ xử lý thứ 2". Trước đây code dùng +1 ngày → value date thứ 7 (cuối tuần) → tiền không đến được, đối soát lệch, khách khiếu nại. Sau sửa dùng business calendar: value date đúng thứ 2, số khiếu nại về "tiền chưa đến" giảm 90%.
+Một ngân hàng có batch cut-off 16:00–16:30 xử lý ~15.000 lệnh/ngày. Trước khi có observability:
+- Tháng 3: batch chậm do core booking lock contention → xong 16:45 → trôi settlement cycle → 120 giao dịch value date sai, lãi sai ~45 triệu VND, phạt Napas 20 triệu, khách khiếu nại 80 trường hợp.
+- Sau khi triển khai metrics + alert + runbook:
+  - Dashboard hiển thị {{settle}} stage p95 từ 12s → 6s (tối ưu connection pool, thêm index).
+  - Alert warning lúc 16:10 khi {{progress}} < 40% → on-call scale worker 3→6 pods → batch xong 16:22.
+  - Error rate < 0.2%, zero incident liên quan cut-off trong 6 tháng.
+  - Tiết kiệm: 0 phạt, 0 lãi sai, giảm 95% khiếu nại cut-off.
+
 ### Trả lời mẫu khi phỏng vấn
-Cut-off là giờ chót nhận lệnh liên ngân hàng; lệnh trước cut-off có value date T, sau cut-off value date T+1 theo business calendar (bỏ cuối tuần, lễ). Core lưu thời gian UTC, múi giờ địa phương chỉ ở lớp hiển thị; lệnh nước ngoài chuyển về giờ cut-off ngân hàng xử lý. Value date quyết định ngày bắt đầu tính lãi và ngày đối soát. Pitfall: dùng +1 ngày thay vì calendar, dùng giờ server local, không hiển thị rõ cho khách. Thực tế: khách nộp 16:02 thứ 6, code cũ +1 ngày → value date thứ 7 → tiền không đến; sửa sang calendar → value date thứ 2, khiếu nại giảm 90%.
-> Senior tip: Value date là "nguồn sự thật" cho lãi và đối soát. Mọi hệ thống (core, ledger, báo cáo) phải dùng cùng một business calendar và cùng một clock UTC. Đừng để mỗi service tự tính T+1.
+"Cut-off batch là quy trình quan trọng nhất trong ngày, phải xong trước cửa sổ settlement. Tôi thiết kế observability 4 nhóm metrics: throughput/queue, latency/progress, error/quality, business outcome. SLA cứng: batch xong 16:25, settle p95 < 8s, error rate < 0.5%. Alert 2 cấp: warning (Slack) và critical (PagerDuty 24/7) kèm runbook link. Retry dùng exponential backoff 3 lần cho transient error, permanent error chuyển DLQ ngay. Checkpoint theo offset cho phép resume không duplicate. Thực tế: trước có incident batch trôi 16:45 gây lãi sai 45 triệu, phạt 20 triệu; sau khi có metrics+alert+runbook, batch ổn định xong 16:22, zero incident 6 tháng."
+
+> Senior tip: Đừng chỉ monitor "batch chạy xong chưa". Hãy monitor **progress theo thời gian thực** (ETA) và **business outcome** (value date đúng, settlement accept rate). Một batch xong đúng giờ nhưng 5% giá trị value date sai vẫn là incident P1. Cảnh báo sớm (16:10) tốt hơn cảnh báo muộn (16:28) — on-call cần thời gian hành động.
   `,
   follow: [
-    'Value date khác transaction date ở đâu và vì sao quan trọng cho lãi?',
-    'Làm sao xử lý khi khách nộp lệnh đúng giờ cut-off (race condition)?',
-    'Khi ngân hàng thay đổi cut-off, cần cập nhật những gì?'
+    'Bạn thiết kế dashboard cut-off cho team vận hành có những panel nào?',
+    'Khi batch cut-off fail ở giữa chừng, làm sao rollback và re-run không gây duplicate?',
+    'Làm sao đo SLA end-to-end từ lúc khách nộp lệnh đến khi tiền về tài khoản người nhận?'
   ],
-  tags: ['cut-off', 'value date', 'business calendar', 'timezone', 'UTC']
+  tags: ['cut-off', 'observability', 'SLA', 'monitoring', 'alerting', 'batch processing', 'recovery']
 },
 {
   id: 'banking-133',
