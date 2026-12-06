@@ -3888,6 +3888,12 @@ window.DATA_INDEX = {
     {"id":"lesson-osnet-001","track":"osnet","order":1,"title":"TCP Connection Lifecycle & Backlog","level":"mid","minutes":30},
     {"id":"lesson-osnet-002","track":"osnet","order":2,"title":"Connection Pool & Keep-Alive","level":"senior","minutes":35},
     {"id":"lesson-osnet-003","track":"osnet","order":3,"title":"Ephemeral Port & TIME_WAIT","level":"lead","minutes":40},
+    {"id":"lesson-frontend-001","track":"frontend","order":1,"title":"TypeScript cho dev Java: kiểu dữ liệu, generic, null/an toàn và async/await","level":"mid","minutes":40},
+    {"id":"lesson-frontend-002","track":"frontend","order":2,"title":"Next.js App Router: thư mục app/, layout, page, Server Component và Client Component","level":"mid","minutes":40},
+    {"id":"lesson-frontend-003","track":"frontend","order":3,"title":"Gọi API Spring Boot: fetch ở server, cache/revalidate, biến môi trường và CORS","level":"senior","minutes":45},
+    {"id":"lesson-frontend-004","track":"frontend","order":4,"title":"Form và Server Actions: trang onboarding HLV gọi Stripe Account Link, xử lý lỗi và loading","level":"senior","minutes":45},
+    {"id":"lesson-frontend-005","track":"frontend","order":5,"title":"Auth và bảo mật cơ bản: session/JWT từ API Spring, không lộ secret ra client, middleware chặn route","level":"senior","minutes":45},
+    {"id":"lesson-frontend-006","track":"frontend","order":6,"title":"Deploy: Next.js lên Vercel, preview vs production, biến môi trường theo môi trường và kiểm thử trước production","level":"mid","minutes":40},
   ],
   labs: [
     ["lab-thread-001","thread","Chuyển tiền giữa hai ví bị treo, jstack báo deadlock","senior"],
