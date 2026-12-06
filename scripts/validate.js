@@ -733,6 +733,15 @@ if (warns.length) console.log('\nCảnh báo:\n  ' + warns.join('\n  '));
     errors.push(`${LI.OUT_NAME}: đã cũ so với dữ liệu (thêm/sửa câu hỏi, bài học, algo, sd, drill, công ty). Chạy: ${LI.CMD}`);
   }
 }
+// ---- Vercel Hobby: at most 12 functions per deployment (always reported, even with a file arg). A 13th api/*.js
+// (api/pay-reconcile.js, T3137) failed every deploy from 2026-12-02 to 2026-12-06. Files starting with "_" are helpers.
+{
+  const apiDir = path.join(__dirname, '..', 'api');
+  const fns = fs.existsSync(apiDir) ? fs.readdirSync(apiDir).filter(f => /\.(js|mjs|cjs|ts)$/.test(f) && !f.startsWith('_')) : [];
+  if (fns.length > 12) {
+    errors.push(`api/: ${fns.length} function (${fns.join(', ')}). Gói Vercel Hobby chỉ cho 12 function mỗi deployment, deploy sẽ thất bại: gộp vào function có sẵn (mẫu: api/_pay-reconcile.js + rewrite trong vercel.json).`);
+  }
+}
 
 if (errors.length) { console.error('\nLỖI:\n  ' + errors.join('\n  ')); process.exit(1); }
 console.log('\nOK — không có lỗi.');
