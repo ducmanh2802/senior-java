@@ -20,14 +20,14 @@
   id: 'qz-ckad-042',
   topic: 'devops', level: 'mid',
   q: '[Deployment] Bạn muốn một lệnh vừa cài mới (nếu chưa có) vừa nâng cấp (nếu đã có) Helm release, kèm file values. Lệnh nào?',
-  options: ['helm install --upgrade myrel ./chart', 'helm upgrade --install myrel ./chart -f values.yaml', 'helm upgrade myrel ./chart --force-create', 'helm apply myrel ./chart'],
+  options: ['helm install --upgrade myrel ./chart --values values.yaml', 'helm upgrade --install myrel ./chart -f values.yaml', 'helm upgrade myrel ./chart --force-create --reset-values', 'helm apply myrel ./chart --values values.yaml --atomic'],
   answer: 1,
-  explain: `**Đáp án đúng: B.** {{helm upgrade --install}} (viết tắt {{helm upgrade -i}}) là mẫu câu chuẩn: nếu release chưa tồn tại thì cài, đã có thì nâng cấp. {{ -f values.yaml }} nạp giá trị cấu hình.
+  explain: `**Đáp án đúng: helm upgrade --install myrel ./chart -f values.yaml.** {{helm upgrade --install}} (viết tắt {{helm upgrade -i}}) là mẫu câu chuẩn: nếu release chưa tồn tại thì cài mới, đã có thì nâng cấp. {{-f values.yaml}} nạp giá trị cấu hình từ file.
 
 ### Vì sao các phương án khác sai
-- **A:** {{helm install}} không có cờ {{--upgrade}}; sai cú pháp.
-- **C:** {{--force-create}} không phải cờ của helm upgrade.
-- **D:** {{helm apply}} không tồn tại (apply là của kubectl, không phải helm).
+- {{helm install --upgrade myrel ./chart --values values.yaml}} sai vì {{helm install}} không có cờ {{--upgrade}}; "--upgrade" là tham số của nâng cấp, không phải cài đặt mới, nên cú pháp này bị từ chối.
+- {{helm upgrade myrel ./chart --force-create --reset-values}} sai vì {{--force-create}} không phải cờ của helm upgrade; nếu release chưa có, lệnh này thất bại thay vì cài mới như đề yêu cầu.
+- {{helm apply myrel ./chart --values values.yaml --atomic}} sai vì {{helm apply}} không tồn tại: {{apply}} là lệnh của kubectl, không phải của Helm; Helm không có lệnh tên "apply".
 
 > Đây là lệnh hay dùng trong CI/CD: chạy lại nhiều lần vẫn an toàn (idempotent).`
 },
@@ -93,14 +93,14 @@
   id: 'qz-ckad-047',
   topic: 'devops', level: 'senior',
   q: '[Deployment] Bạn cần vá một danh sách container trong Deployment, MERGE theo tên container (không ghi đè cả list). Dùng kiểu patch nào?',
-  options: ['patches kiểu JSONPatch add /spec/template/spec/containers/0', 'patchesStrategicMerge (merge theo merge key name của container)', 'images transformer', 'replacements'],
+  options: ['patches kiểu JSONPatch add /spec/template/spec/containers/0', 'patchesStrategicMerge (merge theo merge key name của container)', 'images transformer chỉ thay đổi image, không sửa field khác', 'replacements thay giá trị theo đường dẫn, không merge list'],
   answer: 1,
-  explain: `**Đáp án đúng: B.** Strategic merge patch hiểu "merge key": với list container, key là {{name}}, nên nó gộp theo tên container thay vì thay cả mảng. Đây là cách vá an toàn nhất cho Deployment.
+  explain: `**Đáp án đúng: patchesStrategicMerge (merge theo merge key name của container).** Strategic merge patch hiểu "merge key": với danh sách container, key là {{name}}, nên Kustomize gộp theo tên container thay vì thay toàn bộ mảng. Đây là cách vá an toàn nhất cho Deployment vì giữ lại các container khác không liên quan.
 
 ### Vì sao các phương án khác sai
-- **A:** JSONPatch {{add .../containers/0}} ghi đè phần tử đầu tiên, dễ mất container khác.
-- **C:** {{images}} transformer chỉ đổi image, không vá field tuỳ ý.
-- **D:** {{replacements}} thay giá trị theo đường dẫn, không merge list theo key.
+- {{patches kiểu JSONPatch add .../containers/0}} ghi đè phần tử đầu tiên của mảng container, dễ làm mất các container khác trong cùng Pod.
+- {{images transformer chỉ thay đổi image, không sửa field khác}} chỉ thay đổi image của container, không thể vá những field tuỳ ý khác.
+- {{replacements thay giá trị theo đường dẫn, không merge list}} sao chép giá trị từ một trường sang trường khác theo đường dẫn, không hợp nhất danh sách container theo key.
 
 > Khi đề nói "merge theo tên, giữ các phần tử khác" → strategic merge.`
 },
@@ -108,14 +108,14 @@
   id: 'qz-ckad-048',
   topic: 'devops', level: 'lead',
   q: '[Deployment] Bạn muốn ghi chú LÝ DO thay đổi để xem lại trong rollout history. Annotation nào?',
-  options: ['kubernetes.io/change-reason', 'deployment.kubernetes.io/revision', 'kubectl.kubernetes.io/last-applied', 'kubernetes.io/change-cause: "tăng replicas lên 5"'],
+  options: ['kubernetes.io/change-reason không phải annotation chuẩn', 'deployment.kubernetes.io/revision là số của hệ thống', 'kubectl.kubernetes.io/last-applied lưu bản apply gần nhất', 'kubernetes.io/change-cause: "tăng replicas lên 5"'],
   answer: 3,
-  explain: `**Đáp án đúng: D.** Annotation {{kubernetes.io/change-cause}} trên Deployment lưu mô tả thay đổi; {{kubectl rollout history}} sẽ hiển thị nó, rất tiện truy vết ai/sao đổi.
+  explain: `**Đáp án đúng: kubernetes.io/change-cause: "tăng replicas lên 5".** Annotation {{kubernetes.io/change-cause}} trên Deployment lưu mô tả thay đổi; {{kubectl rollout history}} sẽ hiển thị nó, rất tiện để truy vết ai và sao đổi.
 
 ### Vì sao các phương án khác sai
-- **A:** {{change-reason}} không phải annotation chuẩn.
-- **B:** {{deployment.kubernetes.io/revision}} là số revision do hệ thống quản lý, không phải ghi chú của bạn.
-- **C:** {{kubectl.kubernetes.io/last-applied}} là annotation hệ thống lưu bản apply gần nhất, không dùng để ghi lý do.
+- {{kubernetes.io/change-reason không phải annotation chuẩn}} không tồn tại trong Kubernetes; annotation đúng cho lý do thay đổi là {{kubernetes.io/change-cause}}.
+- {{deployment.kubernetes.io/revision là số của hệ thống}} là số revision do hệ thống quản lý tự động, không phải trường để bạn ghi chú lý do.
+- {{kubectl.kubernetes.io/last-applied lưu bản apply gần nhất}} là annotation hệ thống lưu bản apply gần nhất của resource, không dùng để ghi lý do thay đổi.
 
 > Có thể set nhanh: {{kubectl annotate deployment/web kubernetes.io/change-cause="..."}}`
 },
@@ -175,7 +175,7 @@
 
 ### Vì sao các phương án khác sai
 - **B:** init container KHÔNG chạy song song với container chính; nó phải xong hết mới tới main.
-- **D:** mặc định init container có {{restartPolicy: Never}}; chỉ khi đặt {{Always}} (K8s 1.29+) nó thành native sidecar.
+- **D:** init container không có field {{restartPolicy}} riêng (dùng restartPolicy của Pod, mặc định {{Always}}); chỉ khi đặt {{restartPolicy: Always}} ở cấp container (K8s 1.29+, native sidecar) nó chạy như sidecar.
 
 > Trật tự: init 1 → init 2 → … → container chính.`
 },
@@ -198,14 +198,14 @@
   id: 'qz-ckad-054',
   topic: 'devops', level: 'senior',
   q: '[Design & Build] Bạn muốn Pod đạt QoS class Guaranteed (ưu tiên cao nhất, ít bị evict). Điều kiện nào?',
-  options: ['Chỉ cần đặt limits', 'Mọi container đặt requests = limits cho CẢ cpu và memory', 'Đặt requests > limits', 'Không đặt resources'],
+  options: ['Chỉ cần đặt limits mà không có requests cho container', 'Mọi container đặt requests = limits cho CẢ cpu và memory', 'Đặt requests lớn hơn limits cho mỗi container trong Pod', 'Không đặt requests hay limits cho container nào cả'],
   answer: 1,
-  explain: `**Đáp án đúng: B.** Guaranteed yêu cầu mọi container có requests = limits cho cả CPU lẫn memory. Khi thiếu, pod rơi xuống Burstable hoặc BestEffort.
+  explain: `**Đáp án đúng: Mọi container đặt requests = limits cho CẢ cpu và memory.** Guaranteed yêu cầu mọi container có requests bằng limits cho cả CPU lẫn memory. Khi thiếu tài nguyên, pod rơi xuống Burstable hoặc BestEffort.
 
 ### Vì sao các phương án khác sai
-- **A:** chỉ đặt limits (thiếu requests) → Burstable.
-- **C:** requests > limits là cấu hình vô nghĩa, K8s không cho.
-- **D:** không đặt gì → BestEffort (dễ bị evict đầu tiên khi thiếu tài nguyên).
+- {{Chỉ cần đặt limits mà không có requests cho container}} chỉ đặt limits thiếu requests → pod được xếp vào Burstable, không đạt Guaranteed.
+- {{Đặt requests lớn hơn limits cho mỗi container trong Pod}} là cấu hình vô nghĩa, Kubernetes không cho phép requests lớn hơn limits.
+- {{Không đặt requests hay limits cho container nào cả}} không đặt gì → pod được xếp vào BestEffort, dễ bị evict đầu tiên khi cluster thiếu tài nguyên.
 
 > Thứ tự evict khi thiếu RAM: BestEffort → Burstable → Guaranteed.`
 },
@@ -228,14 +228,14 @@
   id: 'qz-ckad-056',
   topic: 'devops', level: 'senior',
   q: '[Design & Build] imagePullPolicy Always và IfNotPresent khác nhau thế nào?',
-  options: ['Always: chỉ pull khi tag đổi', 'IfNotPresent: pull lại mỗi lần pod khởi động', 'Cả hai luôn pull image', 'IfNotPresent: chỉ pull khi node chưa có image; Always: pull mỗi lần tạo container'],
+  options: ['Always: luôn tải lại image mỗi lần tạo container, không chờ tag đổi', 'IfNotPresent: chỉ tải image khi node chưa có bản đó, đã có thì dùng luôn', 'Cả hai đều luôn pull image mỗi lần pod được tạo, không phân biệt tag', 'IfNotPresent: chỉ pull khi node chưa có; Always: pull mỗi lần tạo container'],
   answer: 3,
-  explain: `**Đáp án đúng: D.** {{IfNotPresent}} chỉ tải image khi node chưa có; {{Always}} tải lại mỗi lần tạo container (bắt kịp tag {{latest}} hoặc image vừa bị ghi đè trên registry).
+  explain: `**Đáp án đúng: IfNotPresent: chỉ pull khi node chưa có; Always: pull mỗi lần tạo container.** {{IfNotPresent}} chỉ tải image khi node CHƯA có bản đó; {{Always}} tải lại mỗi lần tạo container (bắt kịp tag {{latest}} hoặc image vừa bị ghi đè trên registry).
 
 ### Vì sao các phương án khác sai
-- **A:** Always pull mỗi lần, không chờ tag đổi.
-- **B:** IfNotPresent KHÔNG pull nếu node đã có.
-- **C:** IfNotPresent không luôn pull.
+- {{Always: luôn tải lại image mỗi lần tạo container, không chờ tag đổi}} chỉ mô tả đúng một nửa (Always) mà bỏ mất IfNotPresent, không so sánh đủ hai chế độ như đề hỏi.
+- {{IfNotPresent: chỉ tải image khi node chưa có bản đó, đã có thì dùng luôn}} cũng chỉ đúng một nửa (IfNotPresent), thiếu Always.
+- {{Cả hai đều luôn pull image mỗi lần pod được tạo}} sai hẳn: IfNotPresent KHÔNG pull nếu node đã có image.
 
 > Mặc định: tag {{latest}} → Always; tag cố định → IfNotPresent.`
 },
@@ -260,14 +260,14 @@
   id: 'qz-ckad-058',
   topic: 'devops', level: 'senior',
   q: '[Observability] Bạn muốn liệt kê event trong namespace, sắp xếp theo thời gian. Lệnh nào?',
-  options: ['kubectl get events --order=asc', 'kubectl describe events', 'kubectl get events --sort-by=.metadata.creationTimestamp', 'kubectl logs events'],
+  options: ['kubectl get events --order-by=.metadata.creationTimestamp', 'kubectl describe events --sort-by=.metadata.creationTimestamp', 'kubectl get events --sort-by=.metadata.creationTimestamp', 'kubectl logs events --sort-by=.metadata.creationTimestamp'],
   answer: 2,
-  explain: `**Đáp án đúng: C.** {{--sort-by=.metadata.creationTimestamp}} sắp event theo thời gian tạo (dùng JSONPath). Rất hợp để đọc trình tự sự cố.
+  explain: `**Đáp án đúng: kubectl get events --sort-by=.metadata.creationTimestamp.** Cờ {{--sort-by}} nhận một JSONPath; {{.metadata.creationTimestamp}} là thời điểm tạo event, nên danh sách được sắp theo trình tự thời gian — rất hợp để đọc lại diễn biến sự cố.
 
 ### Vì sao các phương án khác sai
-- **A:** {{--order}} không phải cờ của kubectl get.
-- **B:** {{kubectl describe events}} xem chi tiết nhưng không sắp theo thời gian.
-- **D:** {{kubectl logs events}} sai — events không phải pod.
+- {{kubectl get events --order-by=...}} sai vì kubectl get không có cờ {{--order-by}}; cờ đúng để sắp là {{--sort-by}}.
+- {{kubectl describe events --sort-by=...}} sai vì describe không nhận {{--sort-by}} và chỉ in chi tiết, không sắp xếp theo thời gian.
+- {{kubectl logs events --sort-by=...}} sai vì {{logs}} chỉ áp cho pod; events không phải pod nên lệnh báo lỗi.
 
 > Khi debug CrashLoop, đọc event theo thứ tự thời gian để thấy nguyên nhân.`
 },
@@ -290,14 +290,14 @@
   id: 'qz-ckad-060',
   topic: 'devops', level: 'lead',
   q: '[Observability] Bạn muốn gắn một container tạm (busybox) vào một pod đang chạy để debug, KHÔNG restart pod. Lệnh nào?',
-  options: ['kubectl exec -it mypod -- sh', 'kubectl debug -it mypod --image=busybox --target=mycontainer', 'kubectl attach mypod -c mycontainer', 'kubectl debug node/mynode'],
+  options: ['kubectl exec -it mypod -c mycontainer -- sh (cần shell sẵn)', 'kubectl debug -it mypod --image=busybox --target=mycontainer', 'kubectl attach mypod -c mycontainer --stdin --stdout', 'kubectl debug node/mynode --image=busybox (pod trên node)'],
   answer: 1,
-  explain: `**Đáp án đúng: B.** {{kubectl debug -it mypod --image=busybox --target=mycontainer}} tạo một ephemeral container, chia sẻ process namespace với container đích nên thấy được tiến trình/file của nó.
+  explain: `**Đáp án đúng: kubectl debug -it mypod --image=busybox --target=mycontainer.** {{kubectl debug}} với {{--target}} tạo một ephemeral container (container tạm thời, chỉ để soi, không thay container chính), chia sẻ process namespace với container đích nên thấy được tiến trình/file của nó mà KHÔNG restart pod.
 
 ### Vì sao các phương án khác sai
-- **A:** {{kubectl exec}} cần container đã có shell; nếu image không có sh thì vô dụng.
-- **C:** {{kubectl attach}} chỉ nối vào stdin/stdout tiến trình đang chạy, không tạo công cụ mới.
-- **D:** {{kubectl debug node/...}} tạo pod debug trên NODE, không gắn vào pod cụ thể.
+- {{kubectl exec -it mypod -c mycontainer -- sh (cần shell sẵn)}} cần container đã có shell; nếu image không có sh thì vô dụng, và exec không thêm được công cụ mới.
+- {{kubectl attach mypod -c mycontainer --stdin --stdout}} chỉ nối vào stdin/stdout tiến trình đang chạy, không tạo container debug mới.
+- {{kubectl debug node/mynode --image=busybox (pod trên node)}} tạo pod debug trên NODE, không gắn vào pod cụ thể.
 
 > Ephemeral container không thay được container chính, chỉ để soi.`
 },
@@ -377,14 +377,14 @@ spec:
   id: 'qz-ckad-065',
   topic: 'devops', level: 'lead',
   q: '[Config & Security] Bạn muốn CHẶN container tự nâng quyền (ví dụ qua binary setuid). Field SecurityContext nào?',
-  options: ['privileged: false', 'allowPrivilegeEscalation: false', 'noNewPrivileges: true', 'capabilities.drop: [ALL]'],
+  options: ['privileged: false (mặc định)', 'allowPrivilegeEscalation: false', 'noNewPrivileges: true (tên cờ Linux)', 'capabilities.drop: [ALL] (cap)'],
   answer: 1,
-  explain: `**Đáp án đúng: B.** {{allowPrivilegeEscalation: false}} bật cờ no_new_privs của tiến trình, chặn việc nhận thêm quyền qua setuid/setgid.
+  explain: `**Đáp án đúng: allowPrivilegeEscalation: false.** Đặt {{allowPrivilegeEscalation: false}} bật cờ no_new_privs của tiến trình, chặn việc nhận thêm quyền qua binary setuid/setgid — tức chặn "nâng quyền" (privilege escalation).
 
 ### Vì sao các phương án khác sai
-- **A:** {{privileged: false}} là mặc định, không chặn escalation.
-- **C:** {{noNewPrivileges}} không phải field K8s (đó là tên cờ Linux; K8s dùng allowPrivilegeEscalation).
-- **D:** {{drop: [ALL]}} bỏ bớt capability nhưng không chặn escalation.
+- {{privileged: false (mặc định)}} là mặc định sẵn, không hề chặn escalation; container vẫn có thể tự nâng quyền.
+- {{noNewPrivileges: true (tên cờ Linux)}} không phải field của Kubernetes (đó là tên cờ Linux); K8s dùng {{allowPrivilegeEscalation}}.
+- {{capabilities.drop: [ALL] (cap)}} bỏ bớt capability nhưng không chặn được escalation qua setuid.
 
 > Bộ "an toàn cơ bản": runAsNonRoot + allowPrivilegeEscalation:false + drop ALL + readOnlyRootFilesystem.`
 },
@@ -392,14 +392,14 @@ spec:
   id: 'qz-ckad-066',
   topic: 'devops', level: 'lead',
   q: '[Config & Security] Bạn chạy non-root nhưng app cần bind cổng 80 (quyền đặc quyền <1024). Thêm capability nào và bỏ gì?',
-  options: ['add: [NET_ADMIN]', 'privileged: true', 'drop: [CHOWN]', 'drop: [ALL], add: [NET_BIND_SERVICE]'],
+  options: ['add: [NET_ADMIN] (quyền quá rộng)', 'privileged: true (bỏ mọi bảo vệ)', 'drop: [CHOWN] (chỉ bỏ 1 capability)', 'drop: [ALL], add: [NET_BIND_SERVICE]'],
   answer: 3,
-  explain: `**Đáp án đúng: D.** {{drop: [ALL]}} bỏ hết capability rồi chỉ thêm {{NET_BIND_SERVICE}} — đúng cái cần để bind cổng thấp, theo nguyên tắc least privilege.
+  explain: `**Đáp án đúng: drop: [ALL], add: [NET_BIND_SERVICE].** {{drop: [ALL]}} bỏ hết capability rồi chỉ thêm {{NET_BIND_SERVICE}} — đúng cái cần để bind cổng thấp (<1024), theo nguyên tắc least privilege (chỉ cấp đúng quyền tối thiểu).
 
 ### Vì sao các phương án khác sai
-- **A:** {{NET_ADMIN}} là quyền quản trị mạng, quá rộng và không giúp bind cổng.
-- **B:** {{privileged: true}} bỏ toàn bộ bảo vệ — phản tác dụng.
-- **C:** {{drop: [CHOWN]}} chỉ bỏ một cap, không thêm quyền bind cổng.
+- {{add: [NET_ADMIN] (quyền quá rộng)}} là quyền quản trị mạng, quá rộng và không giúp bind cổng thấp.
+- {{privileged: true (bỏ mọi bảo vệ)}} bỏ toàn bộ bảo vệ — phản tác dụng, container gần như root trên node.
+- {{drop: [CHOWN] (chỉ bỏ 1 capability)}} chỉ bỏ một capability, không thêm quyền bind cổng nên app non-root vẫn không bind được cổng 80.
 
 > Mẫu an toàn: drop ALL rồi add đúng capability tối thiểu.`
 },
@@ -407,14 +407,14 @@ spec:
   id: 'qz-ckad-067',
   topic: 'devops', level: 'senior',
   q: '[Config & Security] Bạn muốn filesystem gốc của container CHỈ ĐỌC, nhưng app vẫn cần ghi vào /tmp. Cấu hình nào?',
-  options: ['securityContext.readOnlyRootFilesystem: true + volume emptyDir mount vào /tmp', 'readOnlyRootFilesystem: false', 'mount /tmp từ hostPath', 'privileged: true'],
+  options: ['securityContext.readOnlyRootFilesystem: true + volume emptyDir mount vào /tmp', 'readOnlyRootFilesystem: false, mount /tmp từ emptyDir cho app ghi', 'mount /tmp từ hostPath của node, app ghi tự do, không cần emptyDir', 'privileged: true để container ghi được vào mọi nơi trên root fs'],
   answer: 0,
-  explain: `**Đáp án đúng: A.** {{readOnlyRootFilesystem: true}} khoá toàn bộ root fs; rồi mount một {{emptyDir}} vào /tmp để có chỗ ghi riêng, tách khỏi root bất biến.
+  explain: `**Đáp án đúng: securityContext.readOnlyRootFilesystem: true + volume emptyDir mount vào /tmp.** {{readOnlyRootFilesystem: true}} khoá toàn bộ root fs; rồi mount một {{emptyDir}} vào /tmp để có chỗ ghi riêng, tách khỏi root bất biến — vừa an toàn vừa chạy được app cần ghi tạm.
 
 ### Vì sao các phương án khác sai
-- **B:** tắt readOnly — mất luôn lớp bảo vệ.
-- **C:** hostPath ghi lên đĩa node, rủi ro và không "sạch".
-- **D:** privileged phá mọi giới hạn.
+- {{readOnlyRootFilesystem: false, mount /tmp từ emptyDir cho app ghi}} tắt readOnly nên root fs vẫn ghi được, mất luôn lớp bảo vệ.
+- {{mount /tmp từ hostPath của node, app ghi tự do, không cần emptyDir}} ghi thẳng lên đĩa node, rủi ro bảo mật và không "sạch".
+- {{privileged: true để container ghi được vào mọi nơi trên root fs}} phá mọi giới hạn, đi ngược yêu cầu chỉ-đọc.
 
 > emptyDir mount /tmp là cách kinh điển để chạy với root fs read-only.`
 },
@@ -452,14 +452,14 @@ spec:
   id: 'qz-ckad-070',
   topic: 'devops', level: 'mid',
   q: '[Config & Security] Tạo Secret chứa credential để pull image từ private registry. Loại Secret và lệnh nào?',
-  options: ['kubectl create secret generic regcred --from-literal=...', 'kubectl create secret docker-registry regcred --docker-server=... --docker-username=... --docker-password=...', 'kubectl create secret tls regcred --cert=... --key=...', 'kubectl create secret registry regcred ...'],
+  options: ['kubectl create secret generic regcred --from-literal=username=user --from-literal=password=pass', 'kubectl create secret docker-registry regcred --docker-server=... --docker-username=... --docker-password=...', 'kubectl create secret tls regcred --cert=cert.pem --key=key.pem --type=kubernetes.io/tls', 'kubectl create secret registry regcred --docker-server=... --docker-username=... --docker-password=...'],
   answer: 1,
-  explain: `**Đáp án đúng: B.** {{kubectl create secret docker-registry}} tạo Secret type {{kubernetes.io/dockerconfigjson}} đúng định dạng cho imagePullSecrets.
+  explain: `**Đáp án đúng: kubectl create secret docker-registry regcred --docker-server=... --docker-username=... --docker-password=...** Lệnh này tạo Secret type {{kubernetes.io/dockerconfigjson}} đúng định dạng cho imagePullSecrets: server, username, password được đóng gói thành một file config JSON.
 
 ### Vì sao các phương án khác sai
-- **A:** generic tạo Secret thường, không đúng type cho registry.
-- **C:** {{tls}} dành cho chứng chỉ TLS, không phải registry.
-- **D:** không có type {{registry}}.
+- {{kubectl create secret generic ...}} tạo Secret thường dạng key/value, không đúng type cho registry nên kubelet không hiểu để pull image.
+- {{kubectl create secret tls ...}} dành cho chứng chỉ TLS (cert/key), không phải credential registry.
+- {{kubectl create secret registry ...}} sai vì không có type {{registry}}; type đúng là {{docker-registry}}.
 
 > Dùng: pod.spec.imagePullSecrets trỏ tới regcred.`
 },
@@ -467,14 +467,14 @@ spec:
   id: 'qz-ckad-071',
   topic: 'devops', level: 'mid',
   q: '[Config & Security] Bạn muốn TẮT tự động mount token cho MỌI pod dùng ServiceAccount default trong namespace. Đặt ở đâu?',
-  options: ['automount: false trên Node', 'chỉ đặt trên từng container', 'không thể tắt ở cấp ServiceAccount', 'automountServiceAccountToken: false trên ServiceAccount'],
+  options: ['automount: false đặt trên Node cho mọi pod (không tồn tại)', 'chỉ đặt riêng trên từng container trong pod, không theo SA', 'hoàn toàn không có cách tắt ở cấp ServiceAccount', 'automountServiceAccountToken: false trên ServiceAccount'],
   answer: 3,
-  explain: `**Đáp án đúng: D.** Đặt {{automountServiceAccountToken: false}} trên ServiceAccount áp dụng cho mọi pod dùng SA đó (trừ khi pod tự override). Giảm bề mặt tấn công từ token SA.
+  explain: `**Đáp án đúng: automountServiceAccountToken: false trên ServiceAccount.** Đặt {{automountServiceAccountToken: false}} trên ServiceAccount áp dụng cho mọi pod dùng SA đó (trừ khi pod tự override), giảm bề mặt tấn công từ token SA bị mount nhầm.
 
 ### Vì sao các phương án khác sai
-- **A:** {{automount}} trên Node không tồn tại.
-- **B:** đặt trên container không phải cách chuẩn (field này ở cấp pod/SA).
-- **C:** hoàn toàn tắt được ở cấp SA.
+- {{automount: false đặt trên Node cho mọi pod (không tồn tại)}} không tồn tại; không có field này ở cấp Node.
+- {{chỉ đặt riêng trên từng container trong pod, không theo SA}} không phải cách chuẩn; field này ở cấp pod/ServiceAccount chứ không phải container.
+- {{hoàn toàn không có cách tắt ở cấp ServiceAccount}} hoàn toàn sai; tắt được ở cấp SA và còn override được ở cấp Pod.
 
 > Có thể override ở cấp Pod: cùng tên field {{automountServiceAccountToken}}.`
 },
@@ -482,14 +482,14 @@ spec:
   id: 'qz-ckad-072',
   topic: 'devops', level: 'lead',
   q: '[Config & Security] Đặt {{immutable: true}} cho một Secret. Hệ quả là gì?',
-  options: ['Không sửa được Secret; muốn đổi phải tạo Secret mới và cập nhật pod', 'Secret tự động mã hoá nội dung', 'Pod không mount được Secret', 'Secret bị xoá khi pod bị xoá'],
+  options: ['Không sửa được Secret; muốn đổi phải tạo Secret mới và cập nhật pod', 'Secret immutable tự động mã hoá nội dung khi mount vào pod', 'Pod không mount được Secret immutable đã tạo, kubelet báo lỗi', 'Secret immutable bị xoá ngay khi pod cuối cùng bị xoá'],
   answer: 0,
-  explain: `**Đáp án đúng: A.** Secret immutable không cho update; muốn đổi giá trị phải tạo Secret mới (tên khác) rồi trỏ pod sang nó. Bù lại, kubelet không phải theo dõi thay đổi nên nhẹ hơn.
+  explain: `**Đáp án đúng: Không sửa được Secret; muốn đổi phải tạo Secret mới và cập nhật pod.** Secret {{immutable: true}} không cho update; muốn đổi giá trị phải tạo Secret mới (tên khác) rồi trỏ pod sang nó. Bù lại, kubelet không phải theo dõi thay đổi nên nhẹ hơn.
 
 ### Vì sao các phương án khác sai
-- **B:** immutable không liên quan mã hoá (mã hoá là etcd encryption).
-- **C:** pod vẫn mount bình thường.
-- **D:** vòng đời Secret độc lập với pod.
+- {{Secret immutable tự động mã hoá nội dung khi mount vào pod}} sai; immutable không liên quan mã hoá (mã hoá là etcd encryption ở tầng lưu trữ).
+- {{Pod không mount được Secret immutable đã tạo, kubelet báo lỗi}} sai; pod vẫn mount Secret immutable hoàn toàn bình thường.
+- {{Secret immutable bị xoá ngay khi pod cuối cùng bị xoá}} sai; vòng đời Secret độc lập với pod.
 
 > Cùng cơ chế immutable với ConfigMap: đổi = tạo mới.`
 },
@@ -529,14 +529,14 @@ spec:
   id: 'qz-ckad-075',
   topic: 'devops', level: 'senior',
   q: '[App Networking] Bạn cần Ingress route theo HOST: app.example.com về service web, các host khác dùng default. Khai báo nào đúng?',
-  options: ['spec.rules: [{host: "*", http: {paths: [...]}}]', 'spec.rules: [{host: app.example.com, http: {paths: [...]}}]', 'spec.defaultBackend: web', 'spec.tls: [{hosts: [app.example.com]}]'],
+  options: ['spec.rules: [{host: "*", http: {paths: [...]}}] bắt mọi host', 'spec.rules: [{host: app.example.com, http: {paths: [...]}}]', 'spec.defaultBackend: web làm rule dự phòng, không theo host', 'spec.tls: [{hosts: [app.example.com]}] chỉ cấu hình HTTPS'],
   answer: 1,
-  explain: `**Đáp án đúng: B.** Trong {{spec.rules}}, mỗi rule có {{host}} và {{http.paths}}. Khai báo {{host: app.example.com}} để ingress-nginx route đúng theo Host header.
+  explain: `**Đáp án đúng: spec.rules với host app.example.com.** Trong {{spec.rules}}, mỗi rule có {{host}} và {{http.paths}}; khai báo {{host: app.example.com}} để ingress-nginx route đúng theo Host header của request.
 
 ### Vì sao các phương án khác sai
-- **A:** {{host: "*"}} bắt mọi host, không route riêng cho app.example.com.
-- **C:** {{defaultBackend}} là rule dự phòng, không phải route theo host.
-- **D:** {{tls}} chỉ cấu hình chứng chỉ HTTPS, không định tuyến.
+- {{host: "*"}} bắt MỌI host, không route riêng cho app.example.com như đề yêu cầu.
+- {{spec.defaultBackend}} là rule dự phòng khi không rule nào khớp, không phải route theo host.
+- {{spec.tls}} chỉ cấu hình chứng chỉ HTTPS, không định tuyến theo host.
 
 > Host-based routing = nhiều rule, mỗi rule một host.`
 },
@@ -559,9 +559,9 @@ spec:
   id: 'qz-ckad-077',
   topic: 'devops', level: 'lead',
   q: '[App Networking] Bạn muốn CHẶN MỌI ingress tới TẤT CẢ pod trong namespace (default deny). Cấu hình NetworkPolicy nào?',
-  options: ['podSelector: {} + policyTypes: [Ingress], không có ingress.from', 'podSelector rỗng + có ingress.from rỗng', 'policyTypes: [Egress]', 'namespaceSelector: {}'],
+  options: ['podSelector: {} + policyTypes: [Ingress], không có ingress.from', 'podSelector: {} + policyTypes: [Ingress] + ingress.from rỗng', 'policyTypes: [Egress] chỉ chặn chiều đi ra, không chặn vào', 'namespaceSelector: {} chọn mọi namespace, không phải policy'],
   answer: 0,
-  explain: `**Đáp án đúng: A.** podSelector rỗng chọn mọi pod; {{policyTypes: [Ingress]}} bật chế độ chặn ingress; vì không có rule {{from}} nào nên mọi ingress bị từ chối.
+  explain: `**Đáp án đúng: podSelector: {} + policyTypes: [Ingress], không có ingress.from.** {{podSelector}} rỗng chọn mọi pod; {{policyTypes: [Ingress]}} bật chế độ chặn ingress; vì không có rule {{from}} nào nên mọi ingress bị từ chối.
 
 ~~~yaml
 spec:
@@ -571,11 +571,11 @@ spec:
 ~~~
 
 ### Vì sao các phương án khác sai
-- **B:** nếu có {{ingress.from}} rỗng thì... thực tế from rỗng không hợp lệ; chặn all là do THIẾU from.
-- **C:** {{Egress}} chặn chiều đi ra, không chặn vào.
-- **D:** {{namespaceSelector}} chỉ là bộ chọn namespace, không phải policy hoàn chỉnh.
+- {{podSelector rỗng + policyTypes Ingress + from rỗng}} sai vì {{from}} rỗng không hợp lệ; muốn chặn all phải THIẾU hẳn from, không phải để from rỗng.
+- {{policyTypes: [Egress]}} chặn chiều ĐI RA, không chặn traffic đi VÀO pod.
+- {{namespaceSelector rỗng}} chỉ là bộ chọn namespace, không phải một policy hoàn chỉnh để deny all.
 
-> Mẫu "deny all ingress": podSelector {} + policyTypes Ingress, không from.`
+> Mẫu "deny all ingress": podSelector rỗng + policyTypes Ingress, không from.`
 },
 {
   id: 'qz-ckad-078',
@@ -596,14 +596,14 @@ spec:
   id: 'qz-ckad-079',
   topic: 'devops', level: 'senior',
   q: '[App Networking] Bạn dùng storageClass local-path, tạo PVC 1Gi rồi mount vào pod. Thành phần nào tạo volume thực tế?',
-  options: ['phải tạo PV thủ công trước', 'hostPath khai báo trực tiếp trong pod', 'PVC yêu cầu storageClass local-path; PV được cấp phát ĐỘNG (dynamic provisioning)', 'emptyDir'],
+  options: ['phải tự tạo PersistentVolume thủ công trước, cluster không có provisioner nào', 'dùng hostPath khai báo trực tiếp trong pod, bỏ qua cả PVC lẫn PersistentVolume', 'PVC yêu cầu storageClass local-path; PV được cấp phát ĐỘNG (dynamic provisioning)', 'dùng emptyDir làm volume tạm, dữ liệu sẽ mất sạch khi pod bị xoá hoặc restart'],
   answer: 2,
-  explain: `**Đáp án đúng: C.** Với storageClass local-path (mặc định ở kind), PVC sẽ kích hoạt dynamic provisioning: provisioner tự tạo PersistentVolume khớp yêu cầu, pod mount qua PVC.
+  explain: `**Đáp án đúng: PVC yêu cầu storageClass local-path; PV được cấp phát ĐỘNG (dynamic provisioning).** Với storageClass local-path (mặc định ở kind), PVC sẽ kích hoạt dynamic provisioning: provisioner tự tạo PersistentVolume khớp yêu cầu, pod mount qua PVC.
 
 ### Vì sao các phương án khác sai
-- **A:** không cần tạo PV tay khi có provisioner.
-- **B:** hostPath bỏ qua PVC/PV, không "sạch" và vướng bảo mật.
-- **D:** emptyDir không bền, mất khi pod xoá.
+- {{phải tự tạo PersistentVolume thủ công trước}} sai khi đã có provisioner; không cần tạo PV tay.
+- {{dùng hostPath khai báo trực tiếp trong pod}} bỏ qua PVC/PV, không "sạch" và vướng bảo mật.
+- {{dùng emptyDir}} không bền, mất dữ liệu khi pod xoá, không phải volume cấp phát động.
 
 > Luồng: PVC → (provisioner) → PV → mount vào pod.`
 },
