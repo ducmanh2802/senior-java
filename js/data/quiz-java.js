@@ -32,10 +32,10 @@ System.out.println(f() + " " + g());
 - Trong {{g()}}: {{return}} nằm trong {{finally}} là "hoàn thành đột ngột" nên **ghi đè** mọi kết quả trước đó, kể cả exception đang bay. {{RuntimeException}} biến mất, {{g()}} trả về 3.
 
 ### Vì sao mỗi phương án sai
-- **A) 1 3, và RuntimeException "boom" bị nuốt mất không ai thấy**: đúng như phân tích ở trên (đây là đáp án đúng).
-- **B) 2 3, vì finally chạy sau cùng nên x = 2 được trả về**: hiểu sai rằng {{finally}} sửa được giá trị kiểu nguyên thủy đã được tính và cất sẵn khi gặp {{return}}. Thực tế {{f()}} đã cất giá trị 1 trước khi vào {{finally}}.
-- **C) 1, sau đó chương trình ném RuntimeException "boom"**: {{return}} trong {{finally}} của {{g()}} nuốt exception, nên ngoài main không thấy exception nữa.
-- **D) Không biên dịch được vì không được viết return trong finally**: Java cho phép viết {{return}} trong {{finally}} (chỉ có cảnh báo khi bật {{-Xlint:finally}}), không phải lỗi biên dịch.
+- **1 3, và RuntimeException "boom" bị nuốt mất không ai thấy**: đúng như phân tích ở trên (đây là đáp án đúng).
+- **2 3, vì finally chạy sau cùng nên x = 2 được trả về**: hiểu sai rằng {{finally}} sửa được giá trị kiểu nguyên thủy đã được tính và cất sẵn khi gặp {{return}}. Thực tế {{f()}} đã cất giá trị 1 trước khi vào {{finally}}.
+- **1, sau đó chương trình ném RuntimeException "boom"**: {{return}} trong {{finally}} của {{g()}} nuốt exception, nên ngoài main không thấy exception nữa.
+- **Không biên dịch được vì không được viết return trong finally**: Java cho phép viết {{return}} trong {{finally}} (chỉ có cảnh báo khi bật {{-Xlint:finally}}), không phải lỗi biên dịch.
 
 > Senior tip: {{return}}/{{throw}} trong {{finally}} là lỗi dễ gặp làm mất exception gốc trên production (log thiếu stack trace, giao dịch tưởng thành công). Bật {{-Xlint:all -Werror}} hoặc rule Sonar/ErrorProne ({{FinallyThrows}}, {{ReturnFromFinallyBlock}}) để chặn ngay trong CI.`
 },
@@ -63,10 +63,10 @@ System.out.println((a == b) + " " + (a == c) + " " + (a == d)
   explain: `**Đáp án đúng: true false true false true.**
 
 ### Vì sao đúng (giải thích từng phương án)
-- **A) true false false false true**: sai. {{p}} là biến {{final}} được gán bằng hằng chuỗi, nên phép nối {{p + "lo"}} vẫn là **hằng số biên dịch** (constant variable), javac gộp thành {{"hello"}} → nên {{a == d}} phải là {{true}} (không phải {{false}}).
-- **B) true false true false true**: đúng. {{a == b}} là {{true}} vì {{"hel"+"lo"}} được gộp lúc biên dịch thành {{"hello"}} (nằm trong String pool). {{a == c}} là {{false}} vì {{new String("hello")}} tạo object mới trên heap. {{a == d}} là {{true}} vì {{final String p}} là constant variable nên {{p+"lo"}} gộp thành hằng. {{a == e}} là {{false}} vì {{q}} không {{final}}, nối tại runtime tạo object mới. {{e.intern()}} trả về bản trong pool trùng {{a}} nên {{true}}.
-- **C) true false true true true**: sai. {{q}} không {{final}} nên phép nối {{q + "lo"}} chạy lúc runtime (từ Java 9 dùng {{invokedynamic}}/{{StringConcatFactory}}), tạo String mới trên heap; nó **không tự** đưa vào pool, vì vậy {{a == e}} là {{false}} (không phải {{true}}).
-- **D) false false false false true**: sai. {{"hel"+"lo"}} là hằng số biên dịch nên {{a == b}} là {{true}}; {{a == d}} cũng {{true}} vì {{p}} là {{final}} hằng.
+- **true false false false true**: sai. {{p}} là biến {{final}} được gán bằng hằng chuỗi, nên phép nối {{p + "lo"}} vẫn là **hằng số biên dịch** (constant variable), javac gộp thành {{"hello"}} → nên {{a == d}} phải là {{true}} (không phải {{false}}).
+- **true false true false true**: đúng. {{a == b}} là {{true}} vì {{"hel"+"lo"}} được gộp lúc biên dịch thành {{"hello"}} (nằm trong String pool). {{a == c}} là {{false}} vì {{new String("hello")}} tạo object mới trên heap. {{a == d}} là {{true}} vì {{final String p}} là constant variable nên {{p+"lo"}} gộp thành hằng. {{a == e}} là {{false}} vì {{q}} không {{final}}, nối tại runtime tạo object mới; nó **không tự** đưa vào pool, vì vậy {{a == e}} là {{false}}. {{e.intern()}} trả về bản trong pool trùng {{a}} nên {{true}}.
+- **true false true true true**: sai. {{q}} không {{final}} nên phép nối {{q + "lo"}} chạy lúc runtime (từ Java 9 dùng {{invokedynamic}}/{{StringConcatFactory}}), tạo String mới trên heap; nó **không tự** đưa vào pool, vì vậy {{a == e}} là {{false}} (không phải {{true}}).
+- **false false false false true**: sai. {{"hel"+"lo"}} là hằng số biên dịch nên {{a == b}} là {{true}}; {{a == d}} cũng {{true}} vì {{p}} là {{final}} hằng.
 
 > Senior tip: so sánh String bằng {{==}} rất dễ gây lỗi vì kết quả phụ thuộc vào {{final}} hay không, thời điểm biên dịch. Trong code thật luôn dùng {{equals}}. Câu này chỉ để hiểu cơ chế pool và constant folding.`
 },
@@ -97,10 +97,10 @@ System.out.println(sb + " " + n + " " + s);
   explain: `**Đáp án đúng: hi! 1 a.**
 
 ### Vì sao đúng (theo từng phương án)
-- **A) new 2 a?**: sai. Java **luôn truyền tham số bằng giá trị (pass-by-value)**. Với object, giá trị copy là tham chiếu; gán lại tham số ({{sb = ...}}, {{s = ...}}) chỉ đổi bản copy trong method, biến ở {{main}} không đổi.
-- **B) hi! 2 a**: sai. {{n}} là kiểu nguyên thủy ({{int}}), copy sang method nên {{n++}} không ảnh hưởng {{n}} của {{main}} (vẫn là 1).
-- **C) hi! 1 a**: đúng. {{sb.append("!")}} sửa trực tiếp cùng object mà cả hai tham chiếu trỏ tới → {{sb}} ở {{main}} thành "hi!". Còn việc {{param.sb}} trỏ sang object mới và {{n}}, {{s}} được gán lại chỉ ảnh hưởng bản copy.
-- **D) hi 1 a**: sai. Bỏ qua thao tác {{sb.append("!")}} đã làm thay đổi nội dung object dùng chung.
+- **new 2 a?**: sai. Java **luôn truyền tham số bằng giá trị (pass-by-value)**. Với object, giá trị copy là tham chiếu; gán lại tham số ({{sb = ...}}, {{s = ...}}) chỉ đổi bản copy trong method, biến ở {{main}} không đổi.
+- **hi! 2 a**: sai. {{n}} là kiểu nguyên thủy ({{int}}), copy sang method nên {{n++}} không ảnh hưởng {{n}} của {{main}} (vẫn là 1).
+- **hi! 1 a**: đúng. {{sb.append("!")}} sửa trực tiếp cùng object mà cả hai tham chiếu trỏ tới → {{sb}} ở {{main}} thành "hi!". Còn việc {{param.sb}} trỏ sang object mới và {{n}}, {{s}} được gán lại chỉ ảnh hưởng bản copy.
+- **hi 1 a**: sai. Bỏ qua thao tác {{sb.append("!")}} đã làm thay đổi nội dung object dùng chung.
 
 > Senior tip: bug hay gặp là cố "trả về" bằng cách gán lại tham số. Hãy coi tham số như {{final}} và trả kết quả qua {{return}} (hoặc sửa rõ ràng qua object thay đổi được mà bạn thiết kế).`
 },
@@ -140,10 +140,10 @@ new Child();
 Gộp lại: A D + B C E F + B C E F = **A D B C E F B C E F**.
 
 ### Vì sao mỗi phương án sai
-- **A) ABCDEFABCDEF**: sai vì nghĩ khối static chạy lại mỗi lần {{new}} và chạy xen lẫn với phần instance theo cách khác.
-- **B) ADBECFBECF**: sai vì nghĩ toàn bộ instance block của cha và con chạy trước rồi mới tới constructor; thực tế sau khi cha chạy xong (B, C) mới tới phần của con.
-- **C) DABCEFBCEF**: sai vì superclass phải được khởi tạo (phần static) **trước** subclass, nên phải là A trước D.
-- **D) ADBCEFBCEF**: đúng như trên.
+- **ABCDEFABCDEF**: sai vì nghĩ khối static chạy lại mỗi lần {{new}} và chạy xen lẫn với phần instance theo cách khác.
+- **ADBECFBECF**: sai vì nghĩ toàn bộ instance block của cha và con chạy trước rồi mới tới constructor; thực tế sau khi cha chạy xong (B, C) mới tới phần của con.
+- **DABCEFBCEF**: sai vì superclass phải được khởi tạo (phần static) **trước** subclass, nên phải là A trước D.
+- **ADBCEFBCEF**: đúng như trên.
 
 > Senior tip: nếu constructor của lớp cha gọi một method bị lớp con ghi đè (override), method đó có thể chạy khi field của con chưa được gán → dễ ra {{null}}/0. Vì vậy tránh gọi method có thể override trong constructor.`
 },
@@ -174,10 +174,10 @@ System.out.println(a.equals(b) + " " + a.compareTo(b)
 - {{TreeSet}} dùng {{compareTo}} để xác định trùng lặp ({{compareTo == 0}} coi là trùng) → chỉ giữ 1 phần tử, size = 1.
 
 ### Vì sao mỗi phương án sai
-- **A) false 0 2 1**: đúng như trên.
-- **B) true 0 1 1**: sai vì {{BigDecimal.equals}} có xét scale nên "1.0" và "1.00" không bằng nhau.
-- **C) false 0 1 1**: sai ở phần {{HashSet}} — {{HashSet}} không dùng {{compareTo}}, nó dùng {{equals}} nên vẫn lưu hai phần tử khác nhau.
-- **D) false 0 2 2**: sai ở phần {{TreeSet}} — {{TreeSet}} dựa vào {{compareTo}} (bằng nhau) nên coi là trùng, chỉ còn 1 phần tử.
+- **false 0 2 1**: đúng như trên.
+- **true 0 1 1**: sai vì {{BigDecimal.equals}} có xét scale nên "1.0" và "1.00" không bằng nhau.
+- **false 0 1 1**: sai ở phần {{HashSet}} — {{HashSet}} không dùng {{compareTo}}, nó dùng {{equals}} nên vẫn lưu hai phần tử khác nhau.
+- **false 0 2 2**: sai ở phần {{TreeSet}} — {{TreeSet}} dựa vào {{compareTo}} (bằng nhau) nên coi là trùng, chỉ còn 1 phần tử.
 
 > Senior tip: trong tiền tệ hãy chuẩn hóa scale trước khi so sánh/lưu (ví dụ {{setScale(2, RoundingMode.HALF_UP)}}) và thường dùng {{compareTo}} cho so sánh giá trị. Cẩn thận {{stripTrailingZeros()}} có thể làm scale thay đổi khó lường khi in/log.`
 },
@@ -213,10 +213,10 @@ Java chọn overload theo **ba pha** (JLS 15.12.2), ưu tiên pha trước:
 - {{m(boxed)}} với {{Integer}}: pha 1 có {{m(Integer)}} khớp đúng kiểu nên chọn; {{m(long)}} cần unboxing (pha 2) nên thua.
 
 ### Vì sao mỗi phương án sai
-- **A) Integer Integer**: sai vì lời gọi {{m(i)}} chọn {{m(long)}} ở pha 1, không phải boxing sang {{Integer}}.
-- **B) long Integer**: đúng như phân tích trên.
-- **C) varargs Integer**: sai vì varargs chỉ xét ở pha 3, có ứng viên tốt hơn ở pha 1 và pha 2.
-- **D) Lỗi biên dịch vì m(i) mơ hồ (ambiguous)**: sai vì pha 1 chỉ có một ứng viên phù hợp ({{m(long)}}).
+- **Integer Integer**: sai vì lời gọi {{m(i)}} chọn {{m(long)}} ở pha 1, không phải boxing sang {{Integer}}.
+- **long Integer**: đúng như phân tích trên.
+- **varargs Integer**: sai vì varargs chỉ xét ở pha 3, có ứng viên tốt hơn ở pha 1 và pha 2.
+- **Lỗi biên dịch vì lời gọi m(i) mơ hồ (ambiguous)**: sai vì pha 1 chỉ có một ứng viên phù hợp ({{m(long)}}).
 
 > Senior tip: bẫy thật: {{List<Integer>.remove(i)}} khi {{i}} là {{int}} sẽ gọi {{remove(int index)}} ở pha 1, không phải {{remove(Object)}} — dễ xoá nhầm phần tử. Cần xoá theo giá trị thì truyền {{Integer}} hoặc {{Integer.valueOf(i)}}.`
 },
@@ -242,11 +242,11 @@ Quy tắc xuất phát từ **Liskov substitution** (nguyên lý thay thế Lisk
 Vì vậy: {{public void load()}} (bỏ throws) hợp lệ. {{public void load() throws FileNotFoundException}} hợp lệ vì {{FileNotFoundException}} là subclass của {{IOException}}.
 
 ### Vì sao mỗi phương án sai
-- **A) public void load() throws Exception**: sai. {{Exception}} rộng hơn {{IOException}} (có thể là nhiều loại khác) → caller kiểu cha không bắt hết được → không biên dịch.
-- **B) public void load()**: đúng như trên.
-- **C) protected void load() throws IOException**: sai. Giảm access từ {{public}} xuống {{protected}} (thu hẹp quyền truy cập) → lỗi "attempting to assign weaker access privileges".
-- **D) public void load() throws FileNotFoundException**: đúng vì {{FileNotFoundException}} là con của {{IOException}}.
-- **E) public void load() throws IOException, SQLException**: sai. {{SQLException}} là checked exception **không** nằm trong nhánh {{IOException}} → thuộc loại "ném thêm checked exception mới" không được phép.
+- **public void load() throws Exception**: sai. {{Exception}} rộng hơn {{IOException}} (có thể là nhiều loại khác) → caller kiểu cha không bắt hết được → không biên dịch.
+- **public void load()**: đúng như trên.
+- **protected void load() throws IOException**: sai. Giảm access từ {{public}} xuống {{protected}} (thu hẹp quyền truy cập) → lỗi "attempting to assign weaker access privileges".
+- **public void load() throws FileNotFoundException**: đúng vì {{FileNotFoundException}} là con của {{IOException}}.
+- **public void load() throws IOException, SQLException**: sai. {{SQLException}} là checked exception **không** nằm trong nhánh {{IOException}} → thuộc loại "ném thêm checked exception mới" không được phép.
 
 > Senior tip: nhiều framework (Spring, JPA) ưu tiên unchecked exception để interface có thể mở rộng mà không phá mọi implementation. Khi thiết kế API public, cân nhắc kỹ vì thêm checked exception sau này là breaking change.`
 },
@@ -269,10 +269,10 @@ Vì vậy: {{public void load()}} (bỏ throws) hợp lệ. {{public void load()
 Với {{copy(List<Integer> src, List<Number> dst)}}: compiler suy ra {{T = Integer}} ({{List<Integer>}} hợp {{? extends Integer}}, {{List<Number>}} hợp {{? super Integer}}). Với {{copy(List<Double> src, List<Object> dst)}} suy ra {{T = Double}}. Đây là chữ ký tương tự {{Collections.copy}}.
 
 ### Vì sao mỗi phương án sai
-- **A) static <T> void copy(List<T> src, List<T> dst)**: sai vì generics **bất biến**. {{T}} phải vừa là {{Integer}} vừa là {{Number}} cùng lúc → không suy luận được, biên dịch lỗi.
-- **B) static void copy(List<? super Number> src, List<? extends Number> dst)**: sai vì đảo ngược PECS. Đọc từ {{? super Number}} chỉ nhận được {{Object}} (không an toàn đọc thành {{Number}}), và không thể {{add}} phần tử {{Number}} vào {{List<? extends Number>}} (vì không biết chính xác kiểu con nào). Ngoài ra {{List<Integer>}} không phải {{? super Number}} nên lời gọi đầu tiên cũng không khớp.
-- **C) static <T> void copy(List<? extends T> src, List<? super T> dst)**: đúng như trên.
-- **D) static void copy(List<Object> src, List<Object> dst)**: sai vì {{List<Integer>}} **không phải** subtype của {{List<Object>}} (bất biến), nên cả hai lời gọi đều lỗi kiểu.
+- **static <T> void copy(List<T> src, List<T> dst)**: sai vì generics **bất biến**. {{T}} phải vừa là {{Integer}} vừa là {{Number}} cùng lúc → không suy luận được, biên dịch lỗi.
+- **static void copy(List<? super Number> src, List<? extends Number> dst)**: sai vì đảo ngược PECS. Đọc từ {{? super Number}} chỉ nhận được {{Object}} (không an toàn đọc thành {{Number}}), và không thể {{add}} phần tử {{Number}} vào {{List<? extends Number>}} (vì không biết chính xác kiểu con nào). Ngoài ra {{List<Integer>}} không phải {{? super Number}} nên lời gọi đầu tiên cũng không khớp.
+- **static <T> void copy(List<? extends T> src, List<? super T> dst)**: đúng như trên.
+- **static void copy(List<Object> src, List<Object> dst)**: sai vì {{List<Integer>}} **không phải** subtype của {{List<Object>}} (bất biến), nên cả hai lời gọi đều lỗi kiểu.
 
 > Senior tip: đặt wildcard ở **tham số** API để caller linh hoạt; tránh trả về kiểu wildcard. Xem {{Stream.flatMap}}, {{Comparator.comparing}} để quen PECS.`
 },
@@ -318,10 +318,10 @@ Contract: {{a.equals(b)}} ⇒ {{a.hashCode() == b.hashCode()}}. Vi phạm làm m
   id: 'qz-core-016', topic: 'core', level: 'senior',
   q: `Class {{Cache}} (giữ vài trăm MB dữ liệu) tạo các object {{Entry}} là **non-static inner class**, rồi đẩy Entry vào một registry {{static}} sống suốt đời ứng dụng. Heap dump cho thấy hàng trăm instance {{Cache}} không được thu hồi dù code đã bỏ mọi tham chiếu tới chúng. Nguyên nhân khả dĩ nhất?`,
   options: [
-    `Mỗi Entry giữ tham chiếu ngầm tới instance Cache bao ngoài (field this$0), registry static giữ Entry nên kéo theo cả Cache`,
-    `Registry dùng HashMap không thread-safe nên GC không quét được`,
-    `Inner class được lưu trong Metaspace nên object của nó không bao giờ bị GC`,
-    `GC không thu hồi object có kích thước lớn hơn region của G1`
+    `Non-static inner class giữ this$0 trỏ outer instance; static registry giữ Entry nên kéo cả Cache`,
+    `Registry dùng HashMap không thread-safe nên GC không quét được — thread-safety không ảnh hưởng reachability`,
+    `Inner class được lưu trong Metaspace nên object của nó không bao giờ bị GC — Metaspace chỉ chứa metadata, instance vẫn nằm heap`,
+    `GC không thu hồi object có kích thước lớn hơn region của G1 — object lớn vẫn được GC khi không reachable`
   ],
   answer: 0,
   explain: `**Đáp án đúng: inner class giữ tham chiếu ngầm tới outer instance.**
@@ -631,9 +631,9 @@ System.out.println(lru.keySet());
   id: 'qz-collections-012', topic: 'collections', level: 'senior',
   q: `Cần lấy **top 100 sản phẩm bán chạy nhất** từ một luồng 50 triệu bản ghi (đọc tuần tự, không vừa bộ nhớ). Cách nào đúng và hiệu quả?`,
   options: [
-    `PriorityQueue min-heap giữ tối đa 100 phần tử; vượt 100 thì poll() phần tử nhỏ nhất. Thời gian O(n log 100), bộ nhớ O(100)`,
-    `PriorityQueue max-heap chứa toàn bộ bản ghi rồi poll() 100 lần`,
-    `Đưa vào TreeSet sắp theo số lượng bán, giữ tối đa 100 phần tử`,
+    `PriorityQueue min-heap giữ tối đa 100 phần tử; vượt 100 thì poll() phần tử nhỏ nhất. O(n log 100), O(100) bộ nhớ`,
+    `PriorityQueue max-heap chứa toàn bộ bản ghi rồi poll() 100 lần — bộ nhớ O(n), không vừa 50 triệu record`,
+    `Đưa vào TreeSet sắp theo số lượng bán, giữ tối đa 100 phần tử — hai sản phẩm cùng sales bị coi trùng và mất dữ liệu`,
     `PriorityQueue min-heap kích thước 100, cuối cùng duyệt iterator() là ra danh sách đã sắp xếp giảm dần`
   ],
   answer: 0,
@@ -765,10 +765,10 @@ System.out.println(view.size() + " " + copy.size());
   id: 'qz-collections-017', topic: 'collections', level: 'mid',
   q: `Service cần giữ **10 triệu id kiểu long** trong bộ nhớ để kiểm tra tồn tại (JVM 64-bit, compressed oops). Dùng {{HashSet<Long>}} tốn khoảng bao nhiêu heap, và lựa chọn tốt hơn là gì?`,
   options: [
-    `Khoảng 80 MB vì mỗi long 8 byte, HashSet không tốn thêm đáng kể`,
-    `Khoảng 160 MB; chuyển sang LinkedList<Long> để giảm overhead`,
-    `Cỡ 600 MB (Node + Long box + bucket); dùng long[] đã sort + Arrays.binarySearch (khoảng 80 MB) hoặc thư viện primitive collection`,
-    `Cỡ 600 MB; chuyển sang TreeSet<Long> vì cây gọn hơn bảng băm`
+    `Khoảng 80 MB vì mỗi long 8 byte, HashSet không tốn thêm đáng kể — bỏ qua boxing và overhead node`,
+    `Khoảng 160 MB; chuyển sang LinkedList<Long> để giảm overhead — mỗi node 24 byte + Long 24 byte, tra cứu O(n)`,
+    `Cỡ 600 MB (Node + Long box + bucket); dùng long[] sort + binarySearch (80 MB)`,
+    `Cỡ 600 MB; chuyển sang TreeSet<Long> vì cây gọn hơn bảng băm — TreeMap.Entry 40 byte, tốn hơn HashSet`
   ],
   answer: 2,
   explain: `**Đáp án đúng: cỡ 600 MB; dùng long[] sort + binarySearch hoặc primitive collection.**
@@ -936,10 +936,10 @@ Record sinh {{equals}} so sánh **từng component** → hai Range (1, 5) bằng
   id: 'qz-modern-009', topic: 'modern', level: 'senior',
   q: `Module A khai báo {{sealed interface Payment permits Card, Wallet}}. Module B có {{switch}} pattern matching **exhaustive, không có default** trên Payment. Team thêm {{record Crypto}} vào danh sách permits, build và deploy lại A nhưng **không biên dịch lại B** (vẫn dùng jar cũ). Khi B nhận một Crypto lúc runtime (Java 21), điều gì xảy ra?`,
   options: [
-    `B ném MatchException, vì compiler đã chèn một nhánh ngầm cho trường hợp không khớp`,
-    `Switch trả về null cho kiểu không khớp`,
-    `JVM từ chối load class Crypto vì B không biết đến nó`,
-    `Nhánh case đầu tiên được chọn làm mặc định`
+    `B ném MatchException vì compiler chèn nhánh ngầm ném lỗi khi không case nào khớp`,
+    `Switch trả về null cho kiểu không khớp — switch expression không bao giờ âm thầm trả null`,
+    `JVM từ chối load class Crypto vì B không biết đến nó — class loading không liên quan đến switch ở module khác`,
+    `Nhánh case đầu tiên được chọn làm mặc định — không có cơ chế fallback như vậy trong switch`
   ],
   answer: 0,
   explain: `**Đáp án đúng: ném MatchException.**
@@ -1271,10 +1271,10 @@ c = new Counter();
 System.out.println(s.get() + " " + s.get() + " " + c.next());
 ~~~`,
   options: [
-    `In "1 2 1", vì bound method reference chốt receiver ngay khi được tạo`,
-    `Lỗi biên dịch: c phải final hoặc effectively final`,
-    `In "1 1 1"`,
-    `In "1 2 3", vì s gọi trên object mà c đang trỏ tới lúc gọi get()`
+    `In "1 2 1" vì receiver được chốt khi tạo method reference`,
+    `Lỗi biên dịch: c phải final hoặc effectively final — quy tắc này chỉ áp cho lambda, không phải method reference`,
+    `In "1 1 1" — cùng một Counter được tăng hai lần qua s`,
+    `In "1 2 3", vì s gọi trên object mà c đang trỏ tới lúc gọi get() — s không theo dõi biến c, nó giữ object cũ`
   ],
   answer: 0,
   explain: `**Đáp án đúng: biên dịch được và in "1 2 1".**
@@ -1312,10 +1312,10 @@ public static void main(String[] args) throws Exception {
 }
 ~~~`,
   options: [
-    `Luôn in "done" sau khoảng 100 ms vì main đã ghi stop = true`,
-    `Có thể chạy mãi không dừng, vì không có happens-before nên JIT được phép đưa việc đọc stop ra ngoài vòng lặp`,
-    `Ném IllegalMonitorStateException vì đọc biến static từ thread khác`,
-    `Luôn dừng, vì Thread.sleep tạo happens-before với mọi thread khác`
+    `Luôn in "done" sau khoảng 100 ms vì main đã ghi stop = true — chỉ đúng ở chế độ interpreter, không được JMM đảm bảo`,
+    `Có thể chạy mãi không dừng vì không có happens-before, JIT hoist đọc stop ra ngoài vòng lặp`,
+    `Ném IllegalMonitorStateException vì đọc biến static từ thread khác — chỉ ném khi wait/notify không giữ monitor`,
+    `Luôn dừng, vì Thread.sleep tạo happens-before với mọi thread khác — sleep không có ngữ nghĩa đồng bộ nào`
   ],
   answer: 1,
   explain: `**Đáp án đúng: có thể chạy mãi không dừng.**
@@ -1371,10 +1371,10 @@ CompletableFuture<Integer> f = CompletableFuture
 System.out.println(f.join());
 ~~~`,
   options: [
-    `Ném CompletionException tại join()`,
-    `Ném IllegalStateException tại join()`,
-    `In 0 vì thenApply bị bỏ qua và v mặc định bằng 0`,
-    `In -1; thenApply bị bỏ qua, exceptionally nhận CompletionException bọc IllegalStateException`
+    `Ném CompletionException tại join() — chỉ xảy ra nếu không có exceptionally/handle phục hồi`,
+    `Ném IllegalStateException tại join() — join bọc trong CompletionException, không ném trực tiếp`,
+    `In 0 vì thenApply bị bỏ qua và v mặc định bằng 0 — không có giá trị mặc định, thenApply hoàn toàn bị bỏ qua`,
+    `In -1; thenApply bị bỏ qua, exceptionally xử lý CompletionException`
   ],
   answer: 3,
   explain: `**Đáp án đúng: in -1.**
@@ -1395,10 +1395,10 @@ System.out.println(f.join());
   id: 'qz-concurrency-010', topic: 'concurrency', level: 'mid',
   q: `Service Java 21 bật virtual threads. Một method bọc lời gọi JDBC chậm (200 ms) trong khối {{synchronized}}. Khi tải cao, throughput sụt mạnh, thread dump cho thấy tất cả carrier thread đều bận dù CPU thấp. Nguyên nhân và cách xử lý hợp lý nhất?`,
   options: [
-    `Pinning: virtual thread block bên trong synchronized không unmount được khỏi carrier (Java 21–23); thay bằng ReentrantLock hoặc nâng lên Java 24+ (JEP 491)`,
-    `Virtual thread không hỗ trợ JDBC; phải chuyển sang R2DBC`,
-    `Số virtual thread bị giới hạn bằng số core; cần tăng -Xss`,
-    `synchronized trên virtual thread gây deadlock nên JVM tự chuyển sang platform thread`
+    `Pinning: virtual thread block bên trong synchronized không unmount khỏi carrier (Java 21–23); dùng ReentrantLock hoặc Java 24+ (JEP 491)`,
+    `Virtual thread không hỗ trợ JDBC; phải chuyển sang R2DBC — JDBC chạy tốt trên virtual thread, vấn đề nằm ở lock`,
+    `Số virtual thread bị giới hạn bằng số core; cần tăng -Xss — virtual thread không bị giới hạn bởi số core, -Xss chỉnh stack platform thread`,
+    `synchronized trên virtual thread gây deadlock nên JVM tự chuyển sang platform thread — JVM không làm vậy, pinning không phải deadlock`
   ],
   answer: 0,
   explain: `**Đáp án đúng: pinning do synchronized.**
@@ -1432,10 +1432,10 @@ class Config {
 }
 ~~~`,
   options: [
-    `Có thể tạo hai instance vì synchronized không chặn được thread thứ hai`,
-    `Thread đọc ở lần kiểm tra đầu (ngoài synchronized) có thể thấy instance khác null nhưng các field non-final của object chưa được ghi xong`,
-    `Gây deadlock nếu constructor ném exception`,
-    `Không lỗi trên x86 nên không cần sửa`
+    `Có thể tạo hai instance vì synchronized không chặn được thread thứ hai — lần kiểm tra thứ hai bên trong synchronized đã ngăn chuyện này`,
+    `Thread đọc ngoài synchronized có thể thấy instance khác null nhưng các field chưa được ghi xong`,
+    `Gây deadlock nếu constructor ném exception — exception thoát khỏi synchronized và nhả lock bình thường`,
+    `Không lỗi trên x86 nên không cần sửa — x86 có memory model mạnh nhưng JIT vẫn được sắp xếp lại lệnh`
   ],
   answer: 1,
   explain: `**Đáp án đúng: có thể thấy object chưa khởi tạo xong.**
@@ -1466,10 +1466,10 @@ while (true) {
 }
 ~~~`,
   options: [
-    `shutdownNow chỉ huỷ task chưa chạy, không bao giờ tác động lên task đang chạy`,
-    `queue.take() không phản hồi interrupt, phải dùng poll() có timeout`,
-    `catch nuốt InterruptedException (cờ interrupt đã bị xoá khi exception được ném) rồi lặp tiếp; phải gọi Thread.currentThread().interrupt() và thoát vòng lặp`,
-    `Cần gọi Thread.stop() vì interrupt chỉ là gợi ý`
+    `shutdownNow chỉ huỷ task chưa chạy, không bao giờ tác động lên task đang chạy — shutdownNow interrupt các thread đang chạy task`,
+    `queue.take() không phản hồi interrupt, phải dùng poll() có timeout — take() chính là method có thể bị interrupt`,
+    `catch nuốt InterruptedException rồi lặp tiếp; phải gọi interrupt() và thoát vòng lặp`,
+    `Cần gọi Thread.stop() vì interrupt chỉ là gợi ý — Thread.stop() không an toàn, từ Java 20 luôn ném UnsupportedOperationException`
   ],
   answer: 2,
   explain: `**Đáp án đúng: InterruptedException bị nuốt.**
@@ -1521,10 +1521,10 @@ while (true) {
   id: 'qz-concurrency-014', topic: 'concurrency', level: 'senior',
   q: `Cache dùng {{ConcurrentHashMap.computeIfAbsent(key, k -> callRemoteApi(k))}}, mỗi lần gọi API mất ~2 giây. Khi tải cao, cả những request với **key khác** (đã có sẵn trong map hoặc chưa) cũng bị chậm theo. Giải thích nào đúng nhất?`,
   options: [
-    `ConcurrentHashMap khoá toàn bộ map trong suốt compute`,
-    `ConcurrentHashMap chia 16 segment cố định như Java 7, nên 1/16 số key bị chặn`,
-    `computeIfAbsent luôn gọi mapping function kể cả khi key đã tồn tại`,
-    `Mapping function chạy trong khi giữ lock của bin; các thao tác cập nhật trên cùng bin (và việc resize) phải chờ 2 giây, nên mapping function phải ngắn`
+    `ConcurrentHashMap khoá toàn bộ map trong suốt compute — chỉ khoá bin liên quan, đọc không khoá`,
+    `ConcurrentHashMap chia 16 segment cố định như Java 7, nên 1/16 số key bị chặn — thiết kế Java 7, đã bỏ từ Java 8`,
+    `computeIfAbsent luôn gọi mapping function kể cả khi key đã tồn tại — function chỉ chạy khi key chưa có hoặc value null`,
+    `Mapping function chạy khi giữ lock bin; cập nhật cùng bin và resize phải chờ 2 giây, nên function phải ngắn`
   ],
   answer: 3,
   explain: `**Đáp án đúng: mapping function chạy khi đang giữ lock của bin.**
@@ -1544,10 +1544,10 @@ Sửa: cache {{CompletableFuture}} ({{computeIfAbsent(k, x -> CompletableFuture.
   id: 'qz-concurrency-015', topic: 'concurrency', level: 'senior',
   q: `Một endpoint dùng {{orders.parallelStream().map(this::callRemoteApi)}} (mỗi lời gọi I/O 200 ms). Khi 50 request đồng thời, **toàn bộ ứng dụng** chậm lại, kể cả các chỗ dùng {{CompletableFuture.supplyAsync(...)}} không truyền executor. Vì sao?`,
   options: [
-    `Cả hai cùng dùng ForkJoinPool.commonPool (mặc định số core trừ 1 thread), các thread này bị chặn bởi I/O nên mọi tác vụ khác phải xếp hàng`,
-    `Parallel stream tạo một thread mới cho mỗi phần tử làm cạn bộ nhớ`,
-    `commonPool không giới hạn số thread nên context switch quá nhiều`,
-    `parallelStream luôn sắp xếp kết quả theo thứ tự nên giữ một khoá toàn cục`
+    `Cả hai cùng dùng ForkJoinPool.commonPool (số core trừ 1), thread bị chặn bởi I/O nên mọi tác vụ khác phải xếp hàng`,
+    `Parallel stream tạo một thread mới cho mỗi phần tử làm cạn bộ nhớ — parallel stream chia việc qua work-stealing trên số thread cố định`,
+    `commonPool không giới hạn số thread nên context switch quá nhiều — ngược lại, commonPool rất nhỏ`,
+    `parallelStream luôn sắp xếp kết quả theo thứ tự nên giữ một khoá toàn cục — thứ tự được giữ bằng cách ghép kết quả, không cần khoá toàn cục`
   ],
   answer: 0,
   explain: `**Đáp án đúng: tranh chấp ForkJoinPool.commonPool.**
@@ -1598,10 +1598,10 @@ synchronized (lock) {
 }
 ~~~`,
   options: [
-    `wait() không nhả lock nên producer không thêm được phần tử`,
-    `Dùng if thay vì while: thread có thể thức dậy (spurious wakeup, hoặc consumer khác đã lấy mất phần tử) khi queue vẫn rỗng; phải kiểm tra lại điều kiện trong vòng lặp`,
-    `Phải dùng notify() thay cho notifyAll() để chỉ đánh thức đúng một consumer`,
-    `Cần khai báo queue là volatile`
+    `wait() không nhả lock nên producer không thêm được phần tử — wait nhả monitor trong lúc chờ, rồi giành lại khi thức`,
+    `Dùng if thay vì while: thread có thể thức dậy (spurious wakeup) hoặc consumer khác đã lấy mất phần tử khi queue rỗng`,
+    `Phải dùng notify() thay cho notifyAll() để chỉ đánh thức đúng một consumer — không loại được spurious wakeup`,
+    `Cần khai báo queue là volatile — mọi truy cập đã nằm trong synchronized nên visibility đã được đảm bảo`
   ],
   answer: 1,
   explain: `**Đáp án đúng: dùng if thay vì while.**
@@ -1624,10 +1624,10 @@ Javadoc của {{Object.wait}} yêu cầu luôn dùng wait trong vòng lặp.
   id: 'qz-concurrency-018', topic: 'concurrency', level: 'senior',
   q: `Cấu hình feature flag được đọc khoảng 10.000 lần/giây từ nhiều thread, và chỉ thay đổi vài lần mỗi ngày (reload toàn bộ từ DB). Cách nào **đơn giản và hiệu quả nhất** để đọc luôn thấy bản nhất quán?`,
   options: [
-    `Đặt synchronized trên mọi getter và method reload`,
-    `ReentrantReadWriteLock fairness = true, mỗi lần đọc lấy read lock`,
-    `Giữ một object cấu hình immutable trong biến volatile (hoặc AtomicReference); reload bằng cách tạo object mới rồi thay tham chiếu`,
-    `Dùng Collections.synchronizedMap và cập nhật từng key khi reload`
+    `Đặt synchronized trên mọi getter và method reload — đúng nhưng mọi lần đọc tranh chấp monitor, thành nút cổ chai`,
+    `ReentrantReadWriteLock fairness = true, mỗi lần đọc lấy read lock — read lock vẫn CAS trên bộ đếm dùng chung, chậm hơn`,
+    `Giữ một object cấu hình immutable trong volatile reference; reload bằng cách tạo object mới rồi thay tham chiếu`,
+    `Dùng Collections.synchronizedMap và cập nhật từng key khi reload — thread đọc có thể thấy cấu hình lẫn lộn giữa lúc reload`
   ],
   answer: 2,
   explain: `**Đáp án đúng: immutable snapshot + volatile reference (copy-on-write).**
@@ -1659,10 +1659,10 @@ t.join();
 System.out.println(data[0]);
 ~~~`,
   options: [
-    `Có thể in 0 vì data không volatile`,
-    `Có thể in 0 khi chạy trên ARM do memory model yếu hơn x86`,
-    `Lỗi biên dịch: data phải effectively final`,
-    `Luôn in 42, vì mọi hành động trong t happens-before việc t.join() trả về`
+    `Có thể in 0 vì data không volatile — volatile không cần thiết khi đã có happens-before từ join`,
+    `Có thể in 0 khi chạy trên ARM do memory model yếu hơn x86 — JMM độc lập phần cứng, JVM chèn barrier phù hợp`,
+    `Lỗi biên dịch: data phải effectively final — biến data (tham chiếu mảng) không bị gán lại, là effectively final`,
+    `Luôn in 42, vì mọi hành động trong t happens-before việc join() trả về`
   ],
   answer: 3,
   explain: `**Đáp án đúng: luôn in 42.**
@@ -1710,10 +1710,10 @@ Vì vậy sau join, main chắc chắn thấy {{data[0] = 42}}.
   id: 'qz-jvm-007', topic: 'jvm', level: 'mid',
   q: `Pod Kubernetes có memory limit 2 GiB, JVM chạy với {{-Xmx2g}}. Pod liên tục restart, trạng thái ghi {{OOMKilled}} (exit code 137), nhưng log ứng dụng **không có** OutOfMemoryError và heap used chỉ khoảng 1.5 GB. Nguyên nhân khả dĩ nhất?`,
   options: [
-    `Tổng bộ nhớ process (heap + metaspace + thread stack + code cache + direct buffer + cấu trúc GC) vượt limit, kernel OOM killer giết process; nên đặt heap khoảng 70–75% limit`,
-    `Heap bị leak; tăng -Xmx lên 2.5g sẽ hết`,
-    `Kubernetes giết pod vì GC pause quá dài làm liveness probe thất bại`,
-    `JVM không nhận biết container nên đọc RAM của cả node`
+    `Tổng bộ nhớ process (heap + metaspace + stack + direct buffer) vượt limit, kernel OOM killer giết process; nên đặt heap 70–75% limit`,
+    `Heap bị leak; tăng -Xmx lên 2.5g sẽ hết — làm tệ hơn vì để lại ít chỗ hơn cho bộ nhớ native`,
+    `Kubernetes giết pod vì GC pause quá dài làm liveness probe thất bại — trạng thái là liveness failure, không phải OOMKilled`,
+    `JVM không nhận biết container nên đọc RAM của cả node — JDK 10+ đã container-aware, -Xmx tường minh đã ghi đè`
   ],
   answer: 0,
   explain: `**Đáp án đúng: RSS của cả process vượt limit, kernel OOM killer can thiệp.**
@@ -1733,10 +1733,10 @@ Sửa: {{-XX:MaxRAMPercentage=70..75}} (để lại headroom 25–30%), giới h
   id: 'qz-jvm-008', topic: 'jvm', level: 'mid',
   q: `App server chạy nhiều ứng dụng, mỗi lần **redeploy nóng** (không restart JVM) thì Metaspace tăng thêm, sau khoảng 10 lần thì gặp {{java.lang.OutOfMemoryError: Metaspace}}. Nguyên nhân khả dĩ nhất?`,
   options: [
-    `Heap quá nhỏ; cần tăng -Xmx`,
-    `ClassLoader leak: ClassLoader của bản deploy cũ vẫn bị tham chiếu (ThreadLocal, JDBC driver đã đăng ký, thread chưa dừng…) nên toàn bộ class của nó không thể unload`,
-    `String pool đầy vì intern quá nhiều chuỗi`,
-    `Thread stack quá lớn; cần giảm -Xss`
+    `Heap quá nhỏ; cần tăng -Xmx — Metaspace là vùng native, tách khỏi heap, Xmx không ảnh hưởng`,
+    `ClassLoader leak: ClassLoader của bản deploy cũ vẫn bị tham chiếu nên toàn bộ class không thể unload`,
+    `String pool đầy vì intern quá nhiều chuỗi — từ Java 7 String pool nằm trên heap, đầy thì ra "Java heap space"`,
+    `Thread stack quá lớn; cần giảm -Xss — stack thread không nằm trong Metaspace, lỗi liên quan là "unable to create native thread"`
   ],
   answer: 1,
   explain: `**Đáp án đúng: ClassLoader leak.**
