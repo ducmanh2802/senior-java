@@ -744,28 +744,42 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Token tư duy (thinking to
   topic: 'claude',
   level: 'mid',
   q: '[Agents] In a basic agent loop using the Messages API, what is the correct sequence after Claude returns a tool_use block?',
-  options: [
-    'Send tool_result in the same HTTP response stream.',
+    options: [
+    'Return the tool_result in the same HTTP stream instead of sending a brand new request.',
     'Execute the tool locally, then send a new Messages request with a user message containing tool_result.',
-    'Call the tool via a separate Anthropic endpoint, then continue the stream.',
-    'Ignore the tool_use and ask the user to clarify.'
+    'Ask Anthropic to run the tool through a separate tool-calling endpoint and keep streaming.',
+    'Skip the tool_use block entirely, then ask the user what the agent should do next.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Vòng lặp agent cơ bản: (1) Gửi request với tools định nghĩa. (2) Nhận response có tool_use. (3) Ứng dụng thực thi công cụ cục bộ. (4) Gửi request MỚI (không phải cùng stream) với role user chứa tool_result (có tool_use_id khớp). (5) Lặp lại cho đến khi stop_reason là end_turn hoặc max_tokens. Tool result không gửi trong stream cũ, không có endpoint riêng cho tool, và không bỏ qua.`
+  explain: `**Đáp án đúng: “Thực thi công cục bộ, rồi gửi request Mới với user message chứa tool_result.”** Vòng lặp agent cơ bản với Messages API: (1) backend gửi request kèm định nghĩa công cụ; (2) Claude trả về tool_use khi cần gọi công cụ; (3) ứng dụng thực thi công cục bộ và thu được kết quả; (4) gửi một request MỚI (không phải cùng stream) với role user chứa tool_result, kèm tool_use_id khớp với tool_use đã nhận; (5) lặp lại cho đến khi stop_reason là end_turn hoặc max_tokens.
+
+### Vì sao các phương án còn lại sai
+- **Gửi tool_result trong cùng stream:** tool_result không được gửi trong stream cũ; phải dùng request mới.
+- **Gọi công cụ qua endpoint riêng của Anthropic:** không có endpoint riêng để chạy tool; ứng dụng của bạn tự thực thi.
+- **Bỏ qua tool_use và hỏi người dùng:** Claude đang chờ kết quả công cụ, bỏ qua làm vòng lặp treo và mất ngữ cảnh.
+
+> Mẹo senior: Luôn gắn tool_use_id khớp vào tool_result để Claude ghép kết quả với lệnh gọi đúng.`
 },
 {
   id: 'qz-ccdv-048',
   topic: 'claude',
   level: 'mid',
   q: '[Agents] The agent response has stop_reason "pause_turn". What should your application do?',
-  options: [
-    'Treat it as an error and retry the request.',
+    options: [
+    'Treat pause_turn as a fatal error and retry the same request right away without thinking.',
     'Execute any pending tool_use blocks, send tool_result in a new request, and continue the loop.',
-    'Stop the agent loop immediately; the task is complete.',
-    'Send an empty user message to resume.'
+    'Stop the agent loop immediately and mark the overall task as complete, then stop the run.',
+    'Send an empty user message to resume the agent loop after a pause_turn response.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** pause_turn có nghĩa là Claude đã dùng xong ngân sách token hoặc thời gian cho lượt hiện tại nhưng còn tool_use chưa hoàn tất. Ứng dụng phải thực thi các tool_use đang chờ, gửi tool_result qua request mới (role user), và tiếp tục vòng lặp. Đây không phải lỗi, không phải kết thúc, và không gửi tin nhắn rỗng.`
+  explain: `**Đáp án đúng: “Thực thi các tool_use đang chờ, gửi tool_result qua request mới, rồi tiếp tục vòng lặp.”** pause_turn có nghĩa là Claude đã dùng hết ngân sách token hoặc thời gian cho lượt hiện tại, nhưng vẫn còn tool_use chưa hoàn tất. Đây không phải lỗi, cũng không phải dấu hiệu task hoàn thành. Ứng dụng cần: (1) thực thi mọi tool_use đang chờ, (2) gửi tool_result (có tool_use_id khớp) trong một request user mới, (3) tiếp tục vòng lặp cho đến khi nhận end_turn.
+
+### Vì sao các phương án còn lại sai
+- **Xem pause_turn là lỗi và retry ngay:** pause_turn không phải lỗi; retry cùng request không giải quyết vấn đề.
+- **Dừng vòng lặp và coi task là xong:** task chưa hoàn thành vì còn tool_use chưa có kết quả.
+- **Gửi tin nhắn người dùng trống để tiếp tục:** tin nhắn rỗng không cung cấp tool_result mà Claude đang chờ, nên vòng lặp sẽ treo.
+
+> Mẹo senior: Luôn kiểm tra tool_use_id khi gửi tool_result để Claude ghép đúng kết quả với lệnh gọi tương ứng.`
 },
 {
   id: 'qz-ccdv-049',
@@ -791,28 +805,42 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Khi Claude trả nhiều t
   topic: 'claude',
   level: 'mid',
   q: '[Agents] You want Claude to call exactly one tool per turn, never multiple. Which tool_choice setting enforces this?',
-  options: [
-    'tool_choice: {"type": "auto"}',
-    'tool_choice: {"type": "any"}',
+    options: [
+    'tool_choice: {"type": "auto"} — zero or more tools',
+    'tool_choice: {"type": "any"} — one or more tools allowed',
     'tool_choice: {"type": "tool", "name": "my_tool"}',
-    'tool_choice: {"type": "required"}'
+    'tool_choice: {"type": "required"} — at least one tool'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: phương án 3.** tool_choice: {"type": "tool", "name": "my_tool"} buộc Claude gọi chính xác công cụ được chỉ định (một lần) trong lượt đó. auto cho phép gọi 0 hoặc nhiều; any buộc dùng công cụ nhưng có thể nhiều; required buộc dùng ít nhất một công cụ nhưng không giới hạn số lượng.`
+  explain: `**Đáp án đúng: “tool_choice: {"type": "tool", "name": "my_tool"}” bắt buộc Claude gọi chính xác một công cụ (my_tool) trong lượt đó.** tool_choice kiểu tool với tên công cụ chỉ định việc duy nhất được phép gọi; Claude không được gọi công cụ khác hay gọi nhiều lần. auto cho phép gọi 0 hoặc nhiều công cụ, any bắt buộc ít nhất một nhưng có thể nhiều, required cũng ít nhất một mà không giới hạn số lượng, và none cấm gọi công cụ hoàn toàn — không một cái nào đảm bảo việc gọi đúng một công cụ duy nhất.
+
+### Vì sao các phương án còn lại sai
+- **auto:** Claude có thể gọi không công cụ hoặc nhiều công cụ, không giới hạn ở một.
+- **any:** bắt buộc dùng công cụ nhưng cho phép nhiều công cụ cùng lượt.
+- **required:** bắt buộc ít nhất một công cụ, nhưng không chặn việc gọi nhiều công cụ.
+
+> Mẹo senior: Dùng tool_choice: {"type": "tool", "name": "..."} khi agent phải gọi đúng một công cụ cụ thể trước khi tiếp tục, ví dụ lấy mã OTP trước khi xác thực.`
 },
 {
   id: 'qz-ccdv-051',
   topic: 'claude',
   level: 'mid',
   q: '[Agents] A user-defined tool (your code) returns HTTP 500 from an external API. What should your agent do?',
-  options: [
-    'Retry the same tool call immediately in a loop.',
+    options: [
+    'Retry the same tool call immediately in a loop until it succeeds or the external API blocks you.',
     'Send a tool_result with is_error: true and the error details, letting Claude decide how to recover.',
-    'Stop the agent loop and show the 500 error to the user.',
-    'Omit the tool_result and continue with a new user message.'
+    'Stop the agent loop and show the 500 error to the user without trying any recovery.',
+    'Omit the tool_result and continue with a new user message, leaving Claude without the error context.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Khi tool thất bại, gửi tool_result với is_error: true và nội dung lỗi (mô tả, mã trạng thái). Claude nhận biết lỗi qua is_error và có thể thử lại, gọi tool khác, hoặc yêu cầu người dùng can thiệp. Retry ngay lập tức có thể làm tràn rate limit của API bên ngoài; dừng hẳn mất khả năng tự phục hồi; bỏ qua tool_result làm Claude mất ngữ cảnh.`
+  explain: `**Đáp án đúng: “Gửi tool_result có is_error: true và chi tiết lỗi, để Claude tự quyết định cách phục hồi.”** Khi công cụ do ứng dụng triển khai gọi API bên ngoài và nhận HTTP 500, bạn không nên lặp lại ngay cùng lời gọi (có thể làm quá tải API bên ngoài), cũng không nên dừng toàn bộ vòng lặp hay bỏ qua tool_result. Cách xử lý đúng: gửi tool_result với is_error: true, kèm mô tả lỗi và mã trạng thái, rồi để Claude dựa vào đó quyết định: thử lại với tham số khác, gọi công cụ khác, hoặc hỏi người dùng. tool_use_id trong tool_result phải khớp với tool_use gốc.
+
+### Vì sao các phương án còn lại sai
+- **Retry ngay lập tức trong vòng lặp:** có thể làm tràn giới hạn tốc độ của API bên ngoài và không giúp phục hồi.
+- **Dừng vòng lặp và hiện lỗi 500:** mất khả năng tự phục hồi, agent không còn cơ hội chỉnh sửa.
+- **Bỏ qua tool_result:** Claude mất ngữ cảnh về kết quả cuộc gọi và vòng lặp sẽ treo chờ kết quả.
+
+> Mẹo senior: is_error: true là cách chuẩn để báo cho Claude biết công cụ thất bại; kèm mã trạng thái và thông điệp ngắn gọn giúp Claude đưa ra quyết định phục hồi phù hợp.`
 },
 {
   id: 'qz-ccdv-052',
@@ -833,14 +861,21 @@ explain: `**Đáp án đúng: phương án 1 và 3.** Khi Claude trả nhiều t
   topic: 'claude',
   level: 'mid',
   q: '[Agents] You want to encourage Claude to use tools more aggressively for a coding agent. Which approach helps?',
-  options: [
-    'Set temperature to 1.5.',
+    options: [
+    'Set temperature to 1.5 to make Claude more creative when choosing tools.',
     'Add more detailed tool descriptions and examples in the system prompt.',
-    'Disable all tools and rely on text output.',
-    'Use tool_choice: {"type": "none"} for the first turn.'
+    'Disable all tools and rely on text output, so Claude cannot call any tool.',
+    'Use tool_choice: {"type": "none"} for the first turn, which bans all tool calls.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Mô tả công cụ rõ ràng, cụ thể (name, description, input_schema với kiểu dữ liệu, required fields) trong system prompt và định nghĩa tool giúp Claude hiểu đúng lúc nào và cách dùng từng tool. Temperature cao làm tăng ngẫu nhiên, không làm tăng việc dùng tool; tắt tool thì không dùng được; tool_choice none cấm dùng tool.`
+  explain: `**Đáp án đúng: “Thêm mô tả công cụ chi tiết và ví dụ trong system prompt.”** Để khuyến khích Claude dùng công cụ nhiều hơn, bạn nên viết mô tả (description) rõ ràng, cụ thể cho mỗi công cụ trong input_schema, kèm ví dụ về tình huống nên gọi và định dạng tham số. Claude dựa vào mô tả này để quyết định lúc nào và cách gọi từng công cụ. Temperature cao làm tăng ngẫu nhiên, không khiến Claude ưu tiên gọi công cụ; tắt hết công cụ thì Claude không gọi được; tool_choice none cấm gọi công cụ ngay từ lượt đầu.
+
+### Vì sao các phương án còn lại sai
+- **Tăng temperature lên 1.5:** làm cho đầu ra ngẫu nhiên hơn, không khiến Claude ưu tiên gọi công cụ.
+- **Tắt tất cả công cụ, chỉ dùng văn bản:** Claude không còn công cụ nào để gọi, hoàn toàn trái yêu cầu.
+- **tool_choice none ở lượt đầu:** cấm gọi công cụ, nên agent không thể thực hiện tác vụ coding cần công cụ.
+
+> Mẹo senior: Mô tả công cụ nên nêu rõ mục đích, đầu vào mong đợi và ví dụ thực tế; đây là yếu tố quan trọng nhất khiến Claude chọn đúng công cụ.`
 },
 {
   id: 'qz-ccdv-054',
@@ -880,42 +915,63 @@ explain: `**Đáp án đúng: phương án 1 và 3.** MCP connector cho phép Cl
   topic: 'claude',
   level: 'mid',
   q: '[Agents] You use structured outputs (output_config.format: "json_schema") for a data extraction agent. What is a key requirement?',
-  options: [
+    options: [
     'The schema must be a valid JSON Schema Draft 2020-12, and the model will always output valid JSON matching it.',
-    'You must disable streaming; structured output only works with non-streaming responses.',
-    'The schema can be any JSON object; Claude will infer the structure.',
-    'Structured output replaces the need for tool definitions.'
+    'You must disable streaming; structured output only works with non-streaming responses, not with server-sent events.',
+    'The schema can be any JSON object; Claude will infer the structure and fill missing fields automatically.',
+    'Structured output replaces the need for tool definitions and removes the need for a tool-calling loop.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** output_config.format: "json_schema" yêu cầu schema tuân thủ JSON Schema Draft 2020-12. Khi bật, Claude đảm bảo đầu ra là JSON hợp lệ khớp schema (nếu không sẽ lỗi hoặc retry nội bộ). Structured output hoạt động cả với streaming (trả về các delta JSON). Schema không thể tùy ý — phải chuẩn JSON Schema. Structured output dùng cho đầu ra cuối cùng, không thay thế tool definitions (dùng cho gọi công cụ).`
+  explain: `**Đáp án đúng: “Schema phải là JSON Schema Draft 2020-12 hợp lệ, và mô hình sẽ luôn xuất ra JSON hợp lệ khớp schema.”** Khi dùng output_config.format: "json_schema", schema bạn cung cấp phải tuân thủ tiêu chuẩn JSON Schema Draft 2020-12. Khi bật, Claude đảm bảo đáp án cuối là JSON hợp lệ khớp schema; nếu không, API sẽ lỗi hoặc retry nội bộ. Structured output vẫn hoạt động khi streaming (trả về các delta JSON), schema không thể là đối tượng JSON tùy ý, và structured output dùng cho đáp án cuối cùng chứ không thay thế tool definitions (dùng để gọi công cụ).
+
+### Vì sao các phương án còn lại sai
+- **Tắt streaming:** structured output hoạt động cả với streaming, không nhất thiết phải tắt.
+- **Schema là bất kỳ đối tượng JSON nào:** schema phải chuẩn JSON Schema, không phải tự ý suy luận.
+- **Thay thế tool definitions:** structured output chỉ định dạng đáp án cuối, không thay thế định nghĩa công cụ dùng để gọi tool.
+
+> Mẹo senior: Dùng structured output khi cần đáp án có cấu trúc chắc chắn (ví dụ trích xuất hóa đơn), nhưng giữ tool definitions cho các bước gọi công cụ trung gian.`
 },
 {
   id: 'qz-ccdv-057',
   topic: 'claude',
   level: 'mid',
   q: '[Agents] In an agent transcript, you notice get_order with the same order_id is called three times in a row. What is a likely cause and fix?',
-  options: [
-    'The model is hallucinating; increase temperature.',
+    options: [
+    'The model is hallucinating; increase temperature so Claude tries harder and stops repeating the same call again.',
     'The tool result did not contain the expected data, so Claude retries; ensure tool returns complete data and add a description hint.',
-    'The API key has a bug; rotate the key.',
-    'This is normal behavior for idempotent tools; no action needed.'
+    'The API key has a bug; rotate the key and retry the call from the beginning with a new request, then confirm the key works.',
+    'This is normal behavior for idempotent tools; no action needed only if the result is identical and safe each time.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Gọi lại cùng tool với cùng tham số thường do kết quả tool trước không thỏa mãn (thiếu trường, lỗi, hoặc dữ liệu không như mong đợi), khiến Claude thử lại. Sửa bằng cách: (1) Đảm bảo tool trả về đầy đủ dữ liệu mong đợi. (2) Thêm mô tả/hint trong tool definition hoặc system prompt về định dạng kết quả. Temperature cao làm trầm trọng hơn; không phải bug API key; không phải hành vi bình thường cho tool bất biến (idempotent) trừ khi có lý do.`
+  explain: `**Đáp án đúng: “Kết quả tool không chứa dữ liệu mong đợi nên Claude thử lại; hãy đảm bảo tool trả về đầy đủ dữ liệu và thêm mô tả gợi ý.”** Gọi lại cùng công cụ với cùng order_id thường xảy ra khi kết quả trước đó thiếu trường, trả lỗi, hoặc dữ liệu không như Claude mong đợi, nên Claude cho là chưa thành công và thử lại. Cách sửa: (1) đảm bảo tool trả về đầy đủ dữ liệu mong đợi, (2) thêm mô tả hoặc gợi ý trong định nghĩa công cụ/system prompt về định dạng kết quả. Tăng temperature làm vấn đề trầm trọng hơn; không phải bug khóa API; và không phải hành vi bình thường cho công cụ bất biến trừ khi có lý do rõ ràng.
+
+### Vì sao các phương án còn lại sai
+- **Mô hình bị ảo ảnh, tăng temperature:** temperature cao làm ngẫu nhiên hơn, không giải quyết thiếu dữ liệu kết quả.
+- **Khóa API bị lỗi, xoay khóa:** không phải vấn đề khóa API; lỗi nằm ở kết quả công cụ.
+- **Hành vi bình thường cho công cụ bất biến:** chỉ chấp nhận nếu kết quả giống hệt và an toàn mỗi lần, không phải lặp lại liên ba lần.
+
+> Mẹo senior: Khi một công cụ được gọi lặp lại cùng tham số, hãy kiểm tra xem tool_result có đầy đủ trường cần thiết và có mô tả rõ ràng cho Claude.`
 },
 {
   id: 'qz-ccdv-058',
   topic: 'claude',
   level: 'mid',
   q: '[Agents] An orchestrator delegates a task to a sub-agent by sending a brief: "Fix the bug discussed in the previous turn." What is a best practice for the brief?',
-  options: [
-    'Keep it extremely short; the sub-agent has full context.',
+    options: [
+    'Keep it extremely short; the sub-agent has full context from the orchestrator and history.',
     'Include the specific file paths, error messages, and the exact change needed — treat it like a ticket.',
-    'Omit the brief and let the sub-agent figure it out from the conversation history.',
-    'Send the entire conversation history as the brief.'
+    'Omit the brief and let the sub-agent figure it out from the full conversation history.',
+    'Send the entire conversation history as the brief so the sub-agent sees everything.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Brief cho sub-agent nên đầy đủ, cụ thể (file path, lỗi, thay đổi mong đợi) như một ticket rõ ràng. Sub-agent không tự động có toàn bộ ngữ cảnh (context window riêng, tách biệt); brief quá ngắn gây mơ hồ; không gửi brief thì sub-agent không biết nhiệm vụ; gửi toàn bộ lịch sử lãng phí token và làm nhiễu.`
+  explain: `**Đáp án đúng: “Bao gồm đường dẫn tệp cụ thể, thông báo lỗi và thay đổi chính xác cần làm — coi nó như một ticket.”** Brief gửi cho sub-agent nên đầy đủ và rõ ràng (đường dẫn tệp, thông báo lỗi, thay đổi mong đợi) như một ticket làm việc. Sub-agent không tự động sở hữu toàn bộ ngữ cảnh: nó có context window riêng, tách biệt với orchestrator. Brief quá ngắn gây mơ hồ, không gửi brief thì sub-agent không biết nhiệm vụ, và gửi toàn bộ lịch sử lãng phí token và làm nhiễu đầu vào.
+
+### Vì sao các phương án còn lại sai
+- **Giữ ngắn gọn nhất có thể:** sub-agent không có toàn bộ ngữ cảnh, brief ngắn gây mơ hồ nhiệm vụ.
+- **Bỏ qua brief, để sub-agent tự suy luận từ lịch sử:** sub-agent không biết nhiệm vụ nếu không có brief rõ ràng.
+- **Gửi toàn bộ lịch sử làm brief:** lãng phí token, làm nhiễu đầu vào, và không phải cách dùng brief đúng đắn.
+
+> Mẹo senior: Viết brief cho sub-agent như viết ticket cho đồng nghiệp — đủ thông tin để họ thực hiện mà không cần hỏi lại.`
 },
 {
   id: 'qz-ccdv-059',
@@ -941,14 +997,21 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   topic: 'claude',
   level: 'senior',
   q: '[Agents] Your agent loop receives a response with stop_reason "max_tokens" and the last content block is a tool_use (incomplete). What should you do?',
-  options: [
-    'Treat the tool_use as complete and execute it.',
+    options: [
+    'Treat the tool_use as complete and execute it immediately without validating the input.',
     'Send a new request with the same messages plus a user message asking Claude to continue.',
     'Discard the incomplete tool_use, increase max_tokens, and retry the whole turn from the last user message.',
-    'Send tool_result with is_error: true for the incomplete tool_use.'
+    'Send tool_result with is_error: true for the incomplete tool_use and ask Claude to ignore it.'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: phương án 3.** Khi stop_reason là max_tokens và khối cuối là tool_use bị cắt giữa chừng, tool_use đó KHÔNG hợp lệ (thiếu input, thiếu id, hoặc JSON không đầy đủ). Không được thực thi hay gửi tool_result cho nó. Cách xử lý: tăng max_tokens trong request tiếp theo, và retry từ tin nhắn user cuối cùng (loại bỏ response bị cắt). Hỏi Claude "tiếp tục" không khôi phục tool_use bị hỏng; gửi tool_result lỗi cho tool không tồn tại cũng sai.`
+  explain: `**Đáp án đúng: “Loại bỏ tool_use không hoàn chỉnh, tăng max_tokens, rồi thử lại toàn bộ lượt từ tin nhắn người dùng cuối cùng.”** Khi stop_reason là max_tokens và khối cuối cùng là tool_use bị cắt giữa chừng, tool_use đó KHÔNG hợp lệ (thiếu input, thiếu id, hoặc JSON không đầy đủ). Bạn không được thực thi hoặc gửi tool_result cho tool_use hỏng. Cách xử lý: tăng max_tokens trong request tiếp theo và thử lại từ tin nhắn người dùng cuối cùng (loại bỏ phản hồi bị cắt). Hỏi Claude "tiếp tục" không khôi phục tool_use bị hỏng; gửi tool_result lỗi cho tool không tồn tại cũng sai.
+
+### Vì sao các phương án còn lại sai
+- **Xem tool_use là hoàn chỉnh và thực thi:** tool_use bị cắt không đủ thông tin để chạy an toàn.
+- **Gửi tin nhắn người dùng hỏi Claude tiếp tục:** không khôi phục được tool_use đã bị cắt giữa chừng.
+- **Gửi tool_result is_error: true cho tool_use không hoàn chỉnh:** tool đó không tồn tại, không nên gửi kết quả cho nó.
+
+> Mẹo senior: Luôn loại bỏ response bị cắt và bắt đầu lại từ tin nhắn người dùng cuối cùng khi gặp stop_reason max_tokens kèm tool_use không đầy đủ.`
 },
 {
   id: 'qz-ccdv-061',
@@ -969,14 +1032,21 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   topic: 'claude',
   level: 'mid',
   q: '[Applications] A Java service sends a Messages API request with a 100-page PDF (base64, application/pdf) and receives HTTP 413 Payload Too Large. What is the immediate fix?',
-  options: [
-    'Compress the PDF with gzip before base64 encoding.',
+    options: [
+    'Compress the PDF with gzip before base64 encoding, since the API expects raw base64.',
     'Split the PDF into smaller chunks under the size limit and send multiple requests.',
-    'Upload the PDF to S3 and send the presigned URL instead.',
-    'Switch to a model with a larger context window.'
+    'Upload the PDF to S3 and send the presigned URL instead, because Claude cannot fetch URLs.',
+    'Switch to a model with a larger context window, which does not fix the HTTP payload limit.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Messages API giới hạn kích thước request (khoảng 32 MB cho base64 sau mã hóa). Base64 làm tăng dung lượng ~33%, nén gzip trước khi base64 không giúp vì API nhận base64 thô. Claude không tải file từ URL (S3 hay bất kỳ đâu). Phải chia nhỏ PDF (tách trang, OCR trích xuất văn bản, hoặc tóm tắt trước) để từng request nằm dưới ngưỡng. Context window lớn hơn không giải quyết giới hạn payload HTTP.`
+  explain: `**Đáp án đúng: “Chia PDF thành các phần nhỏ hơn nằm dưới giới hạn kích thước, rồi gửi nhiều request.”** Messages API giới hạn kích thước request (khoảng 32 MB sau mã hóa base64). Base64 làm tăng dung lượng khoảng 33%, nên nén gzip trước khi base64 không giúp, vì API nhận dữ liệu base64 thô. Claude cũng không tải file từ URL (S3 hay bất kỳ đâu). Bạn phải chia nhỏ PDF (tách trang, dùng OCR trích xuất văn bản, hoặc tóm tắt trước) để mỗi request nằm dưới ngưỡng. Context window lớn hơn không giải quyết giới hạn payload HTTP.
+
+### Vì sao các phương án còn lại sai
+- **Nén gzip trước khi base64:** API nhận base64 thô, nén trước không làm giảm kích thước base64 gửi đi.
+- **Tải PDF lên S3 và gửi URL:** Claude không tự tải nội dung từ URL, phải gửi dữ liệu nhị phân base64.
+- **Chuyển sang model có context window lớn hơn:** context window lớn hơn không mở rộng giới hạn kích thước payload HTTP.
+
+> Mẹo senior: Với file lớn, hãy tách PDF theo trang hoặc trích xuất văn bản bằng OCR trước khi gửi, thay vì cố gửi toàn bộ file một lần.`
 },
 {
   id: 'qz-ccdv-063',
@@ -1012,14 +1082,21 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   topic: 'claude',
   level: 'mid',
   q: '[Applications] Your app uses the Batch API to process 50,000 summarization requests. The batch finishes with processing_status "ended". You download the results file. What format is each line?',
-  options: [
+    options: [
     'A JSON object with custom_id, result (containing type, message, or error), and no other fields.',
-    'A CSV row with custom_id, status, and output_text.',
-    'A plain text line with the summary only.',
-    'An XML fragment wrapping the response.'
+    'A CSV row with custom_id, status, and output_text for every request in the batch.',
+    'A plain text line with only the summary and no custom_id or metadata fields.',
+    'An XML fragment wrapping each response instead of a JSONL results file at all.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** File kết quả Batch API là JSONL (mỗi dòng một JSON object). Mỗi dòng chứa custom_id (khớp request gốc) và result (object với type: "succeeded"|"errored"|"canceled", và message hoặc error). Không phải CSV, plain text, hay XML.`
+  explain: `**Đáp án đúng: “Một đối tượng JSON chứa custom_id, result (có type, message hoặc error), và không có trường khác.”** File kết quả của Batch API là JSONL (mỗi dòng là một đối tượng JSON). Mỗi dòng chứa custom_id (khớp với request gốc) và result (đối tượng có type là "succeeded", "errored", hoặc "canceled", cùng message hoặc error). Kết quả không phải CSV, văn bản thuần, hay mảnh XML.
+
+### Vì sao các phương án còn lại sai
+- **Dòng CSV:** Batch API trả về JSONL, không phải định dạng CSV.
+- **Văn bản thuần chỉ có tóm tắt:** mỗi dòng phải chứa custom_id để ánh xạ kết quả về request gốc.
+- **Kết quả không được đóng gói thành mảnh XML, mà là JSONL.**
+
+> Mẹo senior: Dùng custom_id trong mỗi request batch để dễ dàng ghép kết quả tải về với tài liệu gốc khi xử lý hàng chục nghìn văn bản.`
 },
 {
   id: 'qz-ccdv-066',
@@ -1041,28 +1118,42 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   topic: 'claude',
   level: 'mid',
   q: '[Applications] A Java client receives HTTP 400 with error message "messages.0: content block 0 is too large". What is the likely cause?',
-  options: [
-    'The API key has insufficient permissions.',
+    options: [
+    'The API key has insufficient permissions to send large content blocks at all.',
     'A single content block (e.g., a large image or document) exceeds the per-block size limit.',
-    'The total request body exceeds the HTTP server limit.',
-    'The model context window is full.'
+    'The total request body exceeds the HTTP server limit, not just one content block.',
+    'The model context window is full, which is a different limit from per-block size.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Lỗi "content block X is too large" có nghĩa là một khối nội dung đơn lẻ (ảnh base64 lớn, PDF lớn) vượt quá giới hạn kích thước cho mỗi block (khác với giới hạn tổng request hay context window). Cách khắc phục: chia nhỏ tài liệu, nén ảnh, hoặc dùng định dạng nhẹ hơn. Không liên quan đến quyền khóa API, tổng body request, hay context window.`
+  explain: `**Đáp án đúng: “Một khối nội dung đơn lẻ (ảnh hoặc tài liệu lớn) vượt quá giới hạn kích thước cho mỗi khối.”** Lỗi "content block X is too large" nghĩa là một block nội dung (ví dụ ảnh base64 lớn hoặc PDF lớn) vượt quá ngưỡng kích thước dành cho mỗi block, khác với giới hạn tổng request body hay context window. Cách khắc phục: chia nhỏ tài liệu, nén ảnh, hoặc dùng định dạng nhẹ hơn. Không liên quan đến quyền khóa API, tổng body request, hay context window.
+
+### Vì sao các phương án còn lại sai
+- **Khóa API không đủ quyền:** lỗi phân quyền thường là 401/403, không phải lỗi kích thước block.
+- **Tổng body request vượt quá giới hạn HTTP:** đây là giới hạn riêng của mỗi block, không phải tổng kích thước request.
+- **Context window đầy:** context window giới hạn tổng token hội thoại, không phải kích thước một block nội dung.
+
+> Mẹo senior: Trước khi gửi ảnh hoặc PDF lớn, hãy kiểm tra kích thước từng block và chia nhỏ nếu vượt quá ngưỡng cho phép của model.`
 },
 {
   id: 'qz-ccdv-068',
   topic: 'claude',
   level: 'mid',
   q: '[Applications] You send a request with metadata: {user_id: "user_123", client_id: "app_456"}. Where does this metadata appear for monitoring?',
-  options: [
-    'In the response usage field.',
+    options: [
+    'In the response usage field, which lists token counts only and not custom tags.',
     'In the Anthropic Console usage dashboard and logs for rate-limit attribution.',
-    'In the message content as a hidden field.',
-    'It is ignored by the API.'
+    'In the message content as a hidden field visible to the end user.',
+    'It is ignored by the API and has no effect on monitoring at all.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Trường metadata (user_id, client_id) được Anthropic ghi nhận trong bảng điều khiển (Console) và log để phân bổ giới hạn tốc độ (rate-limit attribution) và theo dõi sử dụng theo người dùng cuối. Metadata không xuất hiện trong response usage, không chèn vào nội dung tin nhắn, và không bị bỏ qua.`
+  explain: `**Đáp án đúng: “Trong bảng điều khiển sử dụng (Console) và nhật ký của Anthropic để phân bổ giới hạn tốc độ.”** Trường metadata (user_id, client_id) trong request Messages API được Anthropic ghi nhận vào bảng điều khiển sử dụng và nhật ký, dùng để phân bổ giới hạn tốc độ (rate-limit attribution) và theo dõi sử dụng theo người dùng cuối. Metadata không xuất hiện trong trường usage của phản hồi, không được chèn vào nội dung tin nhắn, và cũng không bị API bỏ qua.
+
+### Vì sao các phương án còn lại sai
+- **Trường usage của phản hồi:** usage chỉ thống kê số token, không chứa metadata do khách hàng gửi.
+- **Nội dung tin nhắn như trường ẩn:** metadata không hiển thị trong nội dung hội thoại.
+- **API bỏ qua metadata:** API ghi nhận metadata để theo dõi và phân bổ giới hạn tốc độ, không bỏ qua.
+
+> Mẹo senior: Đặt user_id và client_id vào metadata giúp bạn phân tích chi phí và giới hạn tốc độ theo từng khách hàng trên bảng điều khiển Anthropic.`
 },
 {
   id: 'qz-ccdv-069',
@@ -1127,42 +1218,63 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   topic: 'claude',
   level: 'mid',
   q: '[Applications] You want to estimate the cost of a 200K-token document before enabling prompt caching. Which API call gives the exact token count for that document?',
-  options: [
-    'POST /v1/messages with max_tokens: 1',
+    options: [
+    'POST /v1/messages with max_tokens: 100',
     'POST /v1/count_tokens with the document content',
-    'GET /v1/models/{model_id}',
-    'GET /v1/usage'
+    'GET /v1/models to list available models',
+    'GET /v1/usage to check monthly token usage'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Endpoint POST /v1/count_tokens nhận nội dung (text, images, documents) và trả về input_tokens chính xác theo tokenizer của model. Dùng để ước lượng chi phí prompt caching (cache_creation_input_tokens, cache_read_input_tokens) trước khi gửi request thật. /v1/messages gửi request thật tốn tiền; /v1/models chỉ trả metadata model; /v1/usage chỉ thống kê mức sử dụng tài khoản.`
+  explain: `**Đáp án đúng: “POST /v1/count_tokens with the document content.”** Endpoint count_tokens nhận nội dung tài liệu (và ảnh, văn bản) và trả về số input_tokens chính xác theo tokenizer của model được chỉ định. Dùng để ước lượng chi phí prompt caching (cache_creation_input_tokens, cache_read_input_tokens) trước khi gửi request thật. /v1/messages gửi request thật tốn tiền; /v1/models chỉ trả metadata model; /v1/usage chỉ thống kê mức sử dụng tài khoản, không đếm văn bản cụ thể.
+
+### Vì sao các phương án còn lại sai
+- **POST /v1/messages với max_tokens: 100:** gửi một request thật, tốn tiền, và max_tokens chỉ trần độ dài đầu ra chứ không đếm token đầu vào.
+- **GET /v1/models để liệt kê model:** chỉ trả về metadata model, không đếm nội dung tài liệu.
+- **GET /v1/usage để kiểm tra sử dụng:** chỉ thống kê mức sử dụng tài khoản, không đếm văn bản cụ thể của tài liệu này.
+
+> Mẹo senior: Gọi count_tokens trước khi bật prompt caching giúp bạn dự đoán chi phí tạo và đọc cache cho tài liệu lớn.`
 },
 {
   id: 'qz-ccdv-074',
   topic: 'claude',
   level: 'mid',
   q: '[Applications] A user uploads a 10 MB PNG image. You base64-encode it and send via Messages API. The request fails with HTTP 400 "image too large". What is the limit?',
-  options: [
+    options: [
     '5 MB before base64 encoding (approximately 6.7 MB after base64).',
-    '10 MB before base64 encoding.',
-    '20 MB after base64 encoding.',
-    'No limit; the error is a bug.'
+    '10 MB before base64 encoding, which is the image file size limit.',
+    '20 MB after base64 encoding, which is the pixel limit not byte limit.',
+    'No limit; the error is a bug and you should contact support.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** Giới hạn ảnh đơn lẻ là khoảng 5 MB (trước base64) hoặc 20 triệu pixel. Base64 làm tăng ~33%, nên 5 MB thành ~6.7 MB. Ảnh 10 MB vượt ngưỡng. Cách sửa: nén ảnh, giảm độ phân giải, hoặc chuyển sang JPEG/WebP nhẹ hơn.`
+  explain: `**Đáp án đúng: “5 MB trước khi mã hóa base64 (khoảng 6,7 MB sau base64).”** Giới hạn ảnh đơn lẻ là khoảng 5 MB trước base64 hoặc 20 triệu pixel. Base64 làm tăng dung lượng khoảng 33%, nên 5 MB trở thành khoảng 6,7 MB. Ảnh 10 MB vượt ngưỡng. Cách sửa: nén ảnh, giảm độ phân giải, hoặc chuyển sang JPEG/WebP nhẹ hơn.
+
+### Vì sao các phương án còn lại sai
+- **10 MB trước base64:** 10 MB vượt quá giới hạn 5 MB trước mã hóa.
+- **20 MB sau base64:** 20 triệu pixel là giới hạn độ phân giải, không phải kích thước byte sau base64.
+- **Không có giới hạn, lỗi là bug:** có giới hạn rõ ràng và 10 MB PNG vượt quá nó.
+
+> Mẹo senior: Trước khi gửi ảnh, hãy kiểm tra kích thước và độ phân giải; ảnh quá lớn là nguyên nhân phổ biến của lỗi "image too large".`
 },
 {
   id: 'qz-ccdv-075',
   topic: 'claude',
   level: 'mid',
   q: '[Applications] You use the Web Search server tool. The response contains citations with type "web_search_result". What information does each citation include?',
-  options: [
-    'Only the URL of the source.',
+    options: [
+    'Only the URL of the source, without title or snippet.',
     'Title, URL, encrypted index, and the cited text snippet.',
-    'The full HTML of the page.',
-    'A summary generated by Haiku.'
+    'The full HTML of the page, not just the cited snippet.',
+    'A summary generated by Haiku instead of real citations.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Khi bật citations với Web Search, mỗi citation chứa: title (tiêu đề trang), url, cited_text (đoạn văn bản được trích dẫn), và encrypted_index (chỉ số nội bộ). Không trả về full HTML hay tóm tắt do Haiku sinh.`
+  explain: `**Đáp án đúng: “Title, URL, chỉ số mã hóa và đoạn văn bản được trích dẫn.”** Khi bật citations với Web Search, mỗi citation chứa title (tiêu đề trang), url, cited_text (đoạn văn bản được trích dẫn), và encrypted_index (chỉ số nội bộ). Trả lời không chứa full HTML của trang, cũng không phải tóm tắt do tạo ra, và không chỉ có URL.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ URL của nguồn:** thiếu tiêu đề, chỉ số mã hóa và đoạn văn bản trích dẫn.
+- **Toàn bộ HTML của trang:** chỉ trả về đoạn trích dẫn, không trả HTML đầy đủ.
+- **Tóm tắt được tạo bởi model:** citation là thông tin thực từ kết quả tìm kiếm, không phải tóm tắt do sinh ra.
+
+> Mẹo senior: Dùng cited_text và encrypted_index trong citation để trỏ chính xác đến nguồn khi trích dẫn thông tin từ Web Search.`
 },
 {
   id: 'qz-ccdv-076',
@@ -1198,28 +1310,42 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   topic: 'claude',
   level: 'mid',
   q: '[Agents] An agent delegates a task to a sub-agent via a brief. The sub-agent returns a result. How should the parent agent incorporate this result?',
-  options: [
-    'Append the sub-agent\'s full transcript as a user message.',
-    'Send a user message with tool_result containing the sub-agent\'s summary and any artifacts.',
-    'Replace the parent agent\'s system prompt with the sub-agent\'s output.',
-    'Ignore the result and ask the user to verify.'
+    options: [
+    'Append the full transcript of the sub-agent as a user message, which wastes tokens and adds noise.',
+    'Send a user message with tool_result containing the sub-agent summary and any artifacts.',
+    'Replace the parent agent system prompt with the sub-agent output, losing the original instructions.',
+    'Ignore the result and ask the user to verify, which abandons the sub-agent work.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Kết quả sub-agent nên đóng gói thành một tool_result (hoặc user message với tóm tắt + artifact) gửi cho agent cha. Không nên nhét toàn bộ transcript (lãng phí token, nhiễu). System prompt không thay thế cho kết quả task. Bỏ qua kết quả khiến agent cha mất thông tin.`
+  explain: `**Đáp án đúng: “Gửi tin nhắn người dùng chứa tool_result với tóm tắt và bất kỳ artifact nào của sub-agent.”** Kết quả sub-agent nên được đóng gói thành tool_result (hoặc tin nhắn người dùng có tóm tắt + artifact) gửi cho agent cha. Không nên nhét toàn bộ transcript (lãng phí token, nhiễu). System prompt không thay thế cho kết quả tác vụ. Bỏ qua kết quả khiến agent cha mất thông tin cần thiết.
+
+### Vì sao các phương án còn lại sai
+- **Nhét toàn bộ transcript làm tin nhắn người dùng:** lãng phí token và làm nhiễu đầu vào.
+- **Thay thế system prompt bằng đầu ra sub-agent:** system prompt định hướng hành vi, không dùng để chứa kết quả tác vụ.
+- **Bỏ qua kết quả và hỏi người dùng xác nhận:** agent cha mất thông tin và không thể tận dụng công việc của sub-agent.
+
+> Mẹo senior: Đóng gói kết quả sub-agent thành tóm tắt ngắn gọn kèm artifact, gửi qua tool_result để agent cha tiếp tục tác vụ mà không lãng phí token.`
 },
 {
   id: 'qz-ccdv-079',
   topic: 'claude',
   level: 'mid',
   q: '[Agents] You define a tool with strict: true in its input_schema. What does this guarantee?',
-  options: [
-    'Claude will always call this tool exactly once per turn.',
+    options: [
+    'Claude will always call this tool exactly once per turn regardless of the current situation.',
     'The tool arguments will strictly conform to the JSON Schema (no extra properties, required fields present).',
-    'The tool will execute on Anthropic servers instead of your application.',
-    'The tool is cached and never re-validated.'
+    'The tool will execute on Anthropic servers instead of your app and never on Claude servers.',
+    'The tool is cached and never re-validated by Claude before each individual call at all.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** strict: true trong input_schema yêu cầu Claude tuân thủ chặt chẽ JSON Schema: không thuộc tính thừa, các trường required phải có, kiểu dữ liệu khớp. Giúp giảm lỗi malformed arguments. Không liên quan đến số lần gọi, không chạy trên server Anthropic (vẫn do app thực thi), và không cache validation.`
+  explain: `**Đáp án đúng: “Đối số công cụ sẽ nghiêm ngặt tuân thủ JSON Schema (không thuộc tính thừa, các trường required đều có).”** strict: true trong input_schema yêu Claude tuân thủ chặt chẽ JSON Schema: không có thuộc tính thừa, mọi trường required phải có, kiểu dữ liệu khớp. Giúp giảm lỗi đối số malformed. Không liên quan đến số lần gọi công cụ, công cụ vẫn do ứng dụng của bạn thực thi (không chạy trên server Anthropic), và không được cache việc xác thực.
+
+### Vì sao các phương án còn lại sai
+- **Claude luôn gọi công cụ đúng một lần mỗi lượt:** strict kiểm soát định dạng đối số, không kiểm soát số lần gọi.
+- **Công cụ thực thi trên server Anthropic:** công cụ vẫn do ứng dụng của bạn thực thi, không phải server Anthropic.
+- **Công cụ được cache và không xác thực lại:** strict không ảnh hưởng đến việc cache hay xác thực lại công cụ.
+
+> Mẹo senior: Dùng strict: true khi cần đảm bảo đối số công cụ luôn đúng định dạng, ví dụ chèn dữ liệu vào cơ sở dữ liệu hay gọi API bên thứ ba.`
 },
 {
   id: 'qz-ccdv-080',
@@ -1241,14 +1367,21 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   topic: 'claude',
   level: 'mid',
   q: '[Agents] The agent receives a tool_result with is_error: true. What should the agent loop do next?',
-  options: [
-    'Immediately retry the same tool with the same arguments.',
-    'Send the error to Claude (via the tool_result) and let Claude decide: retry, use another tool, or ask the user.',
-    'Stop the agent and escalate to a human.',
-    'Remove the tool from the tools array and continue.'
+    options: [
+    'Immediately retry the same tool with the same arguments, which may repeat the failure endlessly.',
+    'Send the error to Claude via the tool_result and let Claude decide next: retry, use another tool, or ask the user.',
+    'Stop the agent and escalate to a human, giving up automatic recovery and losing all context.',
+    'Remove the tool from the tools array and continue, so Claude no longer knows the tool exists.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Khi tool thất bại, gửi tool_result có is_error: true và chi tiết lỗi. Claude nhận biết lỗi và có thể: thử lại với tham số sửa, gọi tool khác, hoặc hỏi người dùng. Retry ngay lập tức có thể lặp lỗi; dừng hẳn mất tự phục hồi; xóa tool khỏi mảng làm Claude không biết tool đó tồn tại.`
+  explain: `**Đáp án đúng: “Gửi lỗi cho Claude (qua tool_result) và để Claude quyết định: thử lại, dùng công cụ khác, hoặc hỏi người dùng.”** Khi tool_result có is_error: true, Claude nhận biết lệnh gọi công cụ thất bại. Vòng lặp agent nên gửi tool_result kèm chi tiết lỗi, rồi để Claude dựa vào đó quyết định bước tiếp theo: thử lại với tham số đã sửa, gọi công cụ khác, hoặc hỏi người dùng can thiệp. Retry ngay lập tức có thể lặp lại lỗi; dừng hẳn mất khả năng tự phục hồi; xóa công cụ khỏi mảng khiến Claude không biết công cụ đó tồn tại.
+
+### Vì sao các phương án còn lại sai
+- **Thử lại ngay cùng công cụ và tham số:** có thể lặp lại lỗi cùng một chỗ.
+- **Dừng agent và chuyển giao cho người dùng:** mất khả năng tự phục hồi.
+- **Xóa công cụ khỏi mảng tools:** Claude không còn biết công cụ đó tồn tại và không thể gọi nó nữa.
+
+> Mẹo senior: is_error: true là tín hiệu chuẩn cho Claude về sự cố công cụ; kèm mã lỗi và thông điệp ngắn gọn giúp Claude chọn cách phục hồi phù hợp.`
 },
 {
   id: 'qz-ccdv-082',
@@ -1284,28 +1417,42 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   topic: 'claude',
   level: 'mid',
   q: '[Agents] In a long-running agent (hours), the context window fills up. What is a recommended strategy to continue?',
-  options: [
-    'Increase max_tokens to the model maximum.',
+    options: [
+    'Increase max_tokens to the model maximum, which does not expand the context window.',
     'Summarize the conversation history periodically and replace old messages with the summary.',
-    'Switch to a model with a larger context window and continue.',
-    'Restart the agent from scratch with the original prompt.'
+    'Switch to a model with a larger context window and continue, which only delays the problem.',
+    'Restart the agent from scratch with the original prompt, losing important context.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Khi context window gần đầy, chiến lược phổ biến: tóm tắt lịch sử hội thoại cũ (dùng một request riêng hoặc Haiku rẻ) và thay thế các tin nhắn cũ bằng bản tóm tắt, giữ lại các tin nhắn gần đây và system prompt. Tăng max_tokens không mở rộng context window (đó là giới hạn input+output). Đổi model lớn hơn tốn kém và chỉ trì hoãn vấn đề. Khởi động lại mất ngữ cảnh quan trọng.`
+  explain: `**Đáp án đúng: “Tóm tắt lịch sử hội thoại định kỳ và thay thế các tin nhắn cũ bằng bản tóm tắt.”** Khi context window gần đầy, chiến lược phổ biến là tóm tắt lịch sử cũ (dùng một request riêng hoặc model rẻ) và thay các tin nhắn cũ bằng bản tóm tắt, giữ lại tin nhắn gần đây và system prompt. Tăng max_tokens không mở rộng context window (đó là giới hạn tổng input+output). Đổi model lớn hơn tốn kém và chỉ trì hoãn vấn đề gốc. Khởi động lại từ đầu mất ngữ cảnh quan trọng.
+
+### Vì sao các phương án còn lại sai
+- **Tăng max_tokens lên tối đa:** max_tokens chỉ trần độ dài đầu ra, không mở rộng context window.
+- **Đổi model có context window lớn hơn:** tốn kém và chỉ trì hoãn, không giải quyết vấn đề gốc.
+- **Khởi động agent từ đầu bằng prompt gốc:** mất ngữ cảnh quan trọng đã tích lũy.
+
+> Mẹo senior: Dùng model rẻ (Haiku) để tóm tắt lịch sử định kỳ, giữ các tin nhắn gần đây và system prompt không bị cắt.`
 },
 {
   id: 'qz-ccdv-085',
   topic: 'claude',
   level: 'mid',
   q: '[Agents] Your agent uses a tool that returns a large JSON (50 KB). The next turn, Claude seems to ignore parts of it. What is a likely cause?',
-  options: [
-    'The tool_result exceeds the per-block size limit for tool results.',
+    options: [
+    'The tool_result exceeds the per-block size limit for tool results, causing truncation.',
     'The total conversation approaches the context window, causing earlier parts to be truncated.',
-    'Claude cannot parse JSON larger than 10 KB.',
-    'The tool_use_id was mismatched.'
+    'Claude cannot parse JSON larger than 10 KB, so large results are dropped entirely.',
+    'The tool_use_id was mismatched, so Claude cannot match the result to the call.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Khi hội thoại dài gần chạm context window (200K token cho model hiện hành), các token cũ (kể cả tool_result lớn) có thể bị cắt (truncation) để chừa chỗ cho input/output mới. Tool_result 50 KB base64/text thường vẫn trong giới hạn per-block; Claude parse JSON lớn tốt; mismatch tool_use_id sẽ gây lỗi rõ ràng khác. Cách khắc phục: tóm tắt tool_result, hoặc dùng strategy quản lý context (mục 84).`
+  explain: `**Đáp án đúng: “Tổng cuộc hội thoại đang gần chạm context window, khiến các phần trước bị cắt.”** Khi hội thoại dài gần chạm context window (khoảng 200K token cho model hiện hành), các token cũ (kể cả tool_result lớn) có thể bị cắt để chừa chỗ cho input đầu ra mới. Tool_result 50 KB thường vẫn trong giới hạn per-block; Claude parse JSON lớn tốt; tool_use_id không khớp sẽ gây lỗi rõ ràng khác. Cách khắc phục: tóm tắt tool_result, hoặc dùng chiến lược quản lý context (tóm tắt lịch sử định kỳ).
+
+### Vì sao các phương án còn lại sai
+- **Tool_result vượt quá giới hạn kích thước mỗi block:** 50 KB thường vẫn nằm trong giới hạn per-block.
+- **Claude không parse JSON lớn hơn 10 KB:** Claude có thể parse JSON lớn, vấn đề là context window.
+- **tool_use_id không khớp:** sẽ gây lỗi rõ ràng, không phải là Claude bỏ qua phần dữ liệu.
+
+> Mẹo senior: Khi tool_result lớn, hãy tóm tắt các trường quan trọng trước khi gửi lại cho Claude, thay vì gửi toàn bộ JSON 50 KB.`
 },
 {
   id: 'qz-ccdv-086',
@@ -1327,28 +1474,42 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   topic: 'claude',
   level: 'mid',
   q: '[Agents] An agent calls a tool, but the tool takes 30 seconds to respond (external API latency). The Messages API request times out. What should you do?',
-  options: [
-    'Increase the HTTP client timeout to 60+ seconds for tool execution.',
+    options: [
+    'Increase the HTTP client timeout to 60+ seconds for tool execution, but Anthropic has its own timeout.',
     'Make the tool asynchronous: return a placeholder immediately, poll for result, and send tool_result in a later turn.',
-    'Remove the tool and ask the user to call the external API manually.',
-    'Switch to a faster model so the agent times out less.'
+    'Remove the tool and ask the user to call the external API manually, losing automation and adding friction.',
+    'Switch to a faster model so the agent times out less, but the external tool still responds slowly.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Tool thực thi do ứng dụng của bạn chạy (client-side). Nếu tool chậm (>30s), đừng block request Messages API. Thay vào đó: tool trả về ngay placeholder (ví dụ "đang xử lý..."), nền tảng của bạn poll/await kết quả thực, khi xong gửi tool_result qua request agent mới. Tăng timeout HTTP client không giải quyết bản chất (API Anthropic có timeout riêng). Model nhanh hơn không làm tool ngoài nhanh hơn.`
+  explain: `**Đáp án đúng: “Làm cho công cụ bất đồng bộ: trả về phản hồi ngay lập tức, kiểm tra kết quả nền tảng, rồi gửi tool_result ở lượt sau.”** Công cụ thực thi do ứng dụng của bạn chạy (client-side). Nếu công cụ chậm hơn 30 giây, không nên chặn request Messages API. Thay vào đó, công cụ trả về ngay một thông báo chờ, hệ thống của bạn poll/await kết quả thực, khi xong gửi tool_result qua request agent mới. Tăng timeout HTTP client không giải quyết bản chất (API Anthropic có timeout riêng). Model nhanh hơn không làm công cụ bên ngoài nhanh hơn.
+
+### Vì sao các phương án còn lại sai
+- **Tăng timeout HTTP client lên 60 giây:** API Anthropic vẫn có giới hạn timeout riêng, không giải quyết công cụ chậm.
+- **Xóa công cụ và hỏi người dùng gọi API bên ngoài:** mất tự động hóa và gây phiền toái cho người dùng.
+- **Chuyển sang model nhanh hơn:** model nhanh không làm công cụ bên ngoài phản hồi nhanh hơn.
+
+> Mẹo senior: Dùng công cụ bất đồng bộ với thông báo chờ, poll kết quả nền tảng, rồi gửi tool_result khi đã có dữ liệu thực.`
 },
 {
   id: 'qz-ccdv-088',
   topic: 'claude',
   level: 'mid',
   q: '[Agents] You use the thinking parameter with type "enabled" and budget_tokens: 10000 for a complex reasoning agent. The response shows thinking tokens in usage.output_tokens. Are you charged for these tokens?',
-  options: [
-    'No, thinking tokens are free when budget_tokens is set.',
+    options: [
+    'No, thinking tokens are free when budget_tokens is set, regardless of usage.',
     'Yes, thinking tokens are counted as output tokens and billed at the output rate.',
-    'Only if the thinking trace exceeds budget_tokens.',
-    'Only if you also enable streaming.'
+    'Only if the thinking trace exceeds budget_tokens and triggers extra billing.',
+    'Only if you also enable streaming and use a large budget_tokens.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Token tư duy (thinking tokens) LUÔN được tính vào output_tokens và tính phí theo mức giá đầu ra — bất kể dùng enabled hay adaptive, có hay không budget_tokens. budget_tokens chỉ giới hạn tối đa token tư duy, không miễn phí. Streaming không thay đổi chính sách tính phí.`
+  explain: `**Đáp án đúng: “Có, token tư duy được tính vào output tokens và tính phí theo mức giá đầu ra.”** Token tư duy (thinking tokens) LUÔN được tính vào output_tokens và tính phí theo mức giá đầu ra — bất kể dùng enabled hay adaptive, có hay không budget_tokens. budget_tokens chỉ giới hạn tối đa token tư duy, không làm cho chúng miễn phí. Streaming không thay đổi chính sách tính phí.
+
+### Vì sao các phương án còn lại sai
+- **Miễn phí khi đặt budget_tokens:** budget_tokens chỉ giới hạn tối đa, không miễn phí token tư duy.
+- **Chỉ tính phí nếu vết tích tư duy vượt quá budget_tokens:** vượt ngân sách sẽ bị cắt hoặc lỗi, không phải miễn phí dưới ngân sách.
+- **Chỉ tính phí nếu bật streaming:** streaming không ảnh hưởng đến việc tính phí token tư duy.
+
+> Mẹo senior: budget_tokens giúp kiểm soát chi phí suy luận, nhưng mỗi token tư duy vẫn được tính phí như đầu ra.`
 },
 {
   id: 'qz-ccdv-089',
@@ -1370,28 +1531,42 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   topic: 'claude',
   level: 'mid',
   q: '[Agents] A coding agent modifies a file, runs tests, and sees failures. It then modifies the same file again in a way that makes tests pass but introduces a logic bug (overfitting to tests). What evaluation practice catches this?',
-  options: [
-    'Run the test suite more times.',
+    options: [
+    'Run the test suite more times, which still cannot reveal hidden logic bugs.',
     'Use a held-out test set (hidden tests) not visible to the agent during development.',
-    'Increase the temperature so the agent explores more solutions.',
-    'Disable the test-running tool.'
+    'Increase the temperature so the agent explores more solutions instead of correctness.',
+    'Disable the test-running tool, which removes the feedback the agent needs.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Overfitting to tests (pass test nhưng logic sai) là rủi ro lớn của coding agent. Giải pháp: tập test held-out (ẩn) — agent không thấy khi chạy, chỉ dùng để chấm điểm cuối. Chạy test nhiều lần không phát hiện bug logic ẩn. Tăng temperature làm ngẫu nhiên hơn, không đảm bảo đúng. Tắt test-running tool mất phản hồi cần thiết.`
+  explain: `**Đáp án đúng: “Dùng tập test held-out (test ẩn) không hiển thị cho agent trong lúc phát triển.”** Overfitting to tests (pass test nhưng logic sai) là rủi ro lớn của coding agent. Giải pháp là tập test held-out — agent không thấy khi chạy, chỉ dùng để chấm điểm cuối. Chạy test nhiều lần không phát hiện lỗi logic ẩn. Tăng temperature làm đầu ra ngẫu nhiên hơn, không đảm bảo đúng. Tắt test-running tool mất phản hồi cần thiết.
+
+### Vì sao các phương án còn lại sai
+- **Chạy bộ test nhiều lần:** không phát hiện lỗi logic ẩn vì agent đã tối ưu cho các test hiện có.
+- **Tăng temperature để agent khám phá nhiều giải pháp:** làm ngẫu nhiên hơn, không đảm bảo chính xác.
+- **Tắt công cụ chạy test:** mất phản hồi cần thiết để agent sửa lỗi.
+
+> Mẹo senior: Luôn giữ một tập test ẩn mà agent không thể thấy để chấm điểm mức độ quá khớp (overfitting) với test.`
 },
 {
   id: 'qz-ccdv-091',
   topic: 'claude',
   level: 'mid',
   q: '[Prompt] A legal team asks 15 questions about the same 80-page contract in one session. You set cache_control on the contract document. What happens on the 2nd through 15th turns?',
-  options: [
-    'Each turn incurs full input token cost because the contract is re-sent.',
+    options: [
+    'Each turn incurs full input token cost because the contract is re-sent in every request with no caching.',
     'The contract prefix is read from cache at the cheaper cache_read_input_tokens rate; only the new question incurs full input cost.',
-    'Only the first turn is cached; subsequent turns are billed at double rate.',
-    'The cache is invalidated after the first turn because the user message changed.'
+    'Only the first turn is cached; subsequent turns are billed at double rate without any cache read at all.',
+    'The cache is invalidated after the first turn because the user message changed, losing the cached prefix.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Phần dùng chung (hợp đồng) được lưu đệm một lần (cache_creation_input_tokens). Các lượt sau đọc tiền tố đó từ cache với giá cache_read_input_tokens rẻ hơn đáng kể; chỉ câu hỏi mới bị tính phí input đầy đủ. Cache không bị vô hiệu hóa chỉ vì user message thay đổi — đó chính là mục đích của prompt caching.`
+  explain: `**Đáp án đúng: “Tiền tố hợp đồng được đọc từ cache với mức giá cache_read_input_tokens rẻ hơn; chỉ câu hỏi mới bị tính phí input đầy đủ.”** Phần dùng chung (hợp đồng) được lưu đệm một lần (cache_creation_input_tokens). Các lượt sau đọc tiền tố đó từ cache với giá cache_read_input_tokens rẻ hơn đáng kể; chỉ câu hỏi mới bị tính phí input đầy đủ. Cache không bị vô hiệu hóa chỉ vì tin nhắn người dùng thay đổi — đó chính là mục đích của prompt caching.
+
+### Vì sao các phương án còn lại sai
+- **Mỗi lượt tính phí input đầy đủ vì hợp đồng gửi lại:** sai, các lượt sau đọc từ cache với giá rẻ hơn.
+- **Chỉ lượt đầu được lưu, lượt sau tính gấp đôi:** sai, các lượt sau đọc từ cache, không tính gấp đôi.
+- **Cache bị vô hiệu hóa sau lượt đầu vì tin nhắn người dùng đổi:** sai, cache không bị xóa chỉ vì nội dung người dùng thay đổi.
+
+> Mẹo senior: Thiết kế prompt để phần dùng chung đứng đầu, và cache có TTL khoảng 5 phút (gia hạn khi dùng), không giữ vĩnh viễn.`
 },
 {
   id: 'qz-ccdv-092',
