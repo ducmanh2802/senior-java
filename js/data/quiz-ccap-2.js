@@ -299,34 +299,50 @@ Phương án "Safety filters + policy + monitoring + human review for high-risk"
 - "Longer prompts only to discourage harmful use" sai vì chỉ làm prompt dài hơn không ngăn chặn nội dung có hại; mô hình vẫn có thể tạo ra nội dung không mong muốn.
 
 > Mẹo phỏng vấn: khi ngăn chặn nội dung có hại, hãy dùng phòng thủ lớp sâu — bộ lọc, chính sách, giám sát và đánh giá con người — chứ không chỉ tin tưởng người dùng hay làm prompt dài hơn.` },
-{ id: 'qz-ccap-189', topic: 'claude', level: 'senior', q: '[Governance & Risk] Which practice most directly reduces risk of data leakage across tenants in a multi-tenant Claude app?', options: ['Shared prompt cache across tenants', 'Per-tenant keys, isolation, and no cross-tenant context', 'Global system prompt with all tenants data', 'Disable auth'], answer: 1, explain: `**Tóm tắt:** Per-tenant isolation.
+{ id: 'qz-ccap-189', topic: 'claude', level: 'senior', q: '[Governance & Risk] Which practice most directly reduces risk of data leakage across tenants in a multi-tenant Claude app?', options: ['A single shared prompt cache reused by every tenant', 'Per-tenant keys, isolation, and no cross-tenant context', 'One global system prompt containing all tenants data', 'Disable authentication so tenants are not separated'], answer: 1, explain: `**Tóm tắt:** Per-tenant isolation.
 
 ### Vì sao đáp án đúng
-Prevent cross-tenant contamination.
+Per-tenant keys, isolation, and no cross-tenant context keep each tenant's data and prompts separate, so one tenant can never read or influence another tenant's context.
 
 ### Vì sao từng phương án sai
-- Shared cache/global prompt/disable auth: leakage risk.` },
-{ id: 'qz-ccap-190', topic: 'claude', level: 'mid', q: '[Governance & Risk] A healthcare AI assistant must prevent PHI from being sent to non-compliant regions. Which control is most direct?', options: ['Use any region', 'Region pinning and data residency controls', 'Disable encryption', 'Log PHI in plaintext'], answer: 1, explain: `**Tóm tắt:** Region pinning + data residency.
+- "A single shared prompt cache reused by every tenant" leaks data because cached content from one tenant can be served to another.
+- "One global system prompt containing all tenants data" mixes every tenant's data into a single prompt, the opposite of isolation.
+- "Disable authentication so tenants are not separated" removes the boundary that keeps tenants apart, making leakage certain.
+
+> Senior tip: isolation is enforced by keys and storage boundaries, not by trusting the model to keep data apart.` },
+{ id: 'qz-ccap-190', topic: 'claude', level: 'mid', q: '[Governance & Risk] A healthcare AI assistant must prevent PHI from being sent to non-compliant regions. Which control is most direct?', options: ['Route requests to whichever region is cheapest', 'Region pinning and data residency controls', 'Turn off encryption to speed up the requests', 'Store PHI in plaintext logs for easier debugging'], answer: 1, explain: `**Tóm tắt:** Region pinning + data residency.
 
 ### Vì sao đáp án đúng
-Compliance with data residency.
+Region pinning and data residency controls keep PHI (protected health information) inside approved regions, which is the most direct way to stay compliant with data residency rules.
 
 ### Vì sao từng phương án sai
-- Any region/disable encryption/log plaintext: non-compliant.` },
-{ id: 'qz-ccap-191', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] A project team is planning a Claude-based solution for internal document search. Who should be primarily involved in defining the "success" criteria?', options: ['Developer team only', 'Business stakeholders, end users, and architects', 'Legal team only', 'IT operations only'], answer: 1, explain: `**Tóm tắt:** Business stakeholders, end users, và kiến trúc sư cần cùng định nghĩa thành công.
+- "Route requests to whichever region is cheapest" can send PHI to a non-compliant region, breaking residency rules.
+- "Turn off encryption to speed up the requests" exposes PHI in transit and violates compliance.
+- "Store PHI in plaintext logs for easier debugging" writes sensitive data to logs where it can leak.
+
+> Senior tip: compliance is a property of where data is processed and stored, not of a single setting.` },
+{ id: 'qz-ccap-191', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] A project team is planning a Claude-based solution for internal document search. Who should be primarily involved in defining the "success" criteria?', options: ['The developer team alone, without other input', 'Business stakeholders, end users, and architects', 'Only the legal and compliance department', 'Only the IT operations team that runs servers'], answer: 1, explain: `**Tóm tắt:** Business stakeholders, end users, và kiến trúc sư cần cùng định nghĩa thành công.
 
 ### Vì sao đáp án đúng
-Sự thành công của dự án công nghệ phụ thuộc vào nhu cầu thực tế của người dùng, mục tiêu của doanh nghiệp và tính khả thi về kiến trúc.
+Sự thành công của dự án công nghệ phụ thuộc vào nhu cầu thực tế của người dùng, mục tiêu của doanh nghiệp và tính khả thi về kiến trúc, nên cả ba nhóm phải cùng đặt tiêu chí.
 
 ### Vì sao từng phương án sai
-- Chỉ Dev hoặc chỉ một bộ phận sẽ thiếu cái nhìn toàn diện về value và risk.` },
-{ id: 'qz-ccap-192', topic: 'claude', level: 'senior', q: '[Stakeholder & Lifecycle] During the design phase, the architect needs to balance system latency and response quality. What is the best way to handle this stakeholder trade-off?', options: ['Make the choice without consulting stakeholders', 'Document options, impact, and consult business stakeholders on preferences', 'Always prioritize latency', 'Always prioritize quality'], answer: 1, explain: `**Tóm tắt:** Tài liệu hóa các lựa chọn và consult stakeholders để quyết định.
+- "The developer team alone, without other input" chỉ nhìn từ góc kỹ thuật, dễ bỏ sót mục tiêu kinh doanh và nhu cầu người dùng.
+- "Only the legal and compliance department" lo phần rủi ro pháp lý nhưng không đại diện cho giá trị sản phẩm.
+- "Only the IT operations team that runs servers" chỉ quan tâm vận hành, không định nghĩa được thành công của sản phẩm.
+
+> Senior tip: tiêu chí "thành công" phải do người ra quyết định kinh doanh và người dùng cuối cùng xác nhận, kiến trúc sư chỉ tư vấn.` },
+{ id: 'qz-ccap-192', topic: 'claude', level: 'senior', q: '[Stakeholder & Lifecycle] During the design phase, the architect needs to balance system latency and response quality. What is the best way to handle this stakeholder trade-off?', options: ['Make the decision alone without consulting any of the stakeholders', 'Document options, impact, and consult business stakeholders on preferences', 'Always prioritize low latency even when answer quality suffers badly', 'Always prioritize answer quality even if latency becomes unacceptable'], answer: 1, explain: `**Tóm tắt:** Tài liệu hóa các lựa chọn và consult stakeholders để quyết định.
 
 ### Vì sao đáp án đúng
-Kiến trúc sư đóng vai trò cố vấn (advisor) và stakeholder đóng vai trò quyết định dựa trên ưu tiên kinh doanh.
+Kiến trúc sư đóng vai trò cố vấn (advisor) và stakeholder đóng vai trò quyết định dựa trên ưu tiên kinh doanh; ghi lại lựa chọn và tác động giúp quyết định minh bạch và có căn cứ.
 
 ### Vì sao từng phương án sai
-- Tự quyết hoặc cực đoan (luôn ưu tiên 1 cái) sẽ không tối ưu cho mục tiêu kinh doanh cụ thể.` },
+- "Make the decision alone without consulting any of the stakeholders" bỏ qua chính người chịu ảnh hưởng của trade-off.
+- "Always prioritize low latency even when answer quality suffers badly" cực đoan, đánh đổi chất lượng mà không hỏi nhu cầu.
+- "Always prioritize answer quality even if latency becomes unacceptable" cũng cực đoan theo hướng ngược lại, bỏ qua trải nghiệm chờ đợi.
+
+> Senior tip: trade-off latency/quality là quyết định kinh doanh, kiến trúc sư chuẩn bị dữ liệu chứ không tự quyết.` },
 { id: 'qz-ccap-193', topic: 'claude', level: 'senior', multi: true, q: '[Stakeholder & Lifecycle] Which activities are critical during the "Design" stage of the AI lifecycle? (Choose 2)', options: ['User training', 'Defining API schema and data flows', 'Selecting models and orchestration strategy', 'Marketing the product', 'Monitoring costs'], answer: [1, 2], explain: `**Tóm tắt:** Định nghĩa API/Data flow và chọn Model/Orchestration.
 
 ### Vì sao đáp án đúng
@@ -334,27 +350,39 @@ Kiến trúc sư đóng vai trò cố vấn (advisor) và stakeholder đóng vai
 
 ### Vì sao từng phương án sai
 - User training và Marketing thuộc giai đoạn triển khai; Monitoring thuộc giai đoạn vận hành.` },
-{ id: 'qz-ccap-194', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] A project is entering the "Testing" phase. What is the most important stakeholder engagement activity?', options: ['Planning the marketing campaign', 'Reviewing system performance against golden sets', 'Deciding on future development team hiring', 'Setting budget for next year'], answer: 1, explain: `**Tóm tắt:** Kiểm tra hiệu năng hệ thống dựa trên tập golden set.
+{ id: 'qz-ccap-194', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] A project is entering the "Testing" phase. What is the most important stakeholder engagement activity?', options: ['Planning the marketing campaign for the launch', 'Reviewing system performance against golden sets', 'Deciding on hiring for the next development team', 'Setting the budget for the next fiscal year'], answer: 1, explain: `**Tóm tắt:** Kiểm tra hiệu năng hệ thống dựa trên tập golden set.
 
 ### Vì sao đáp án đúng
-Testing là để xác nhận độ chính xác và chất lượng, cần sự tham gia của các bên liên quan để đánh giá kết quả thực tế.
+Testing là để xác nhận độ chính xác và chất lượng; đối chiếu với golden set (tập dữ liệu mẫu có đáp án đúng đã biết) cho phép các bên liên quan đánh giá kết quả thực tế một cách khách quan.
 
 ### Vì sao từng phương án sai
-- Các hoạt động còn lại không trực tiếp phục vụ mục tiêu đảm bảo chất lượng của phase testing.` },
-{ id: 'qz-ccap-195', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] What is a key responsibility of stakeholders during the "Deployment" phase of a Claude application?', options: ['Developing new features', 'Monitoring and verifying live performance and impact', 'Writing code', 'Selecting the model'], answer: 1, explain: `**Tóm tắt:** Theo dõi và xác thực hiệu năng thực tế.
+- "Planning the marketing campaign for the launch" là hoạt động marketing, không đánh giá chất lượng sản phẩm.
+- "Deciding on hiring for the next development team" là việc nhân sự, không liên quan kiểm thử.
+- "Setting the budget for the next fiscal year" là lập ngân sách, không phục vụ mục tiêu của phase testing.
+
+> Senior tip: golden set là "đề thi có đáp án" để đo chất lượng model một cách lặp lại được.` },
+{ id: 'qz-ccap-195', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] What is a key responsibility of stakeholders during the "Deployment" phase of a Claude application?', options: ['Developing new features for the next release', 'Monitoring and verifying live performance and impact', 'Writing and reviewing the application source code', 'Selecting the model to use for the application'], answer: 1, explain: `**Tóm tắt:** Theo dõi và xác thực hiệu năng thực tế.
 
 ### Vì sao đáp án đúng
-Giai đoạn triển khai cần stakeholders theo dõi xem hệ thống có đáp ứng kỳ vọng kinh doanh không.
+Giai đoạn triển khai cần stakeholders theo dõi và xác thực hiệu năng thực tế xem hệ thống có đáp ứng kỳ vọng kinh doanh không, vì đây là lúc hành vi thật lộ ra.
 
 ### Vì sao từng phương án sai
-- Dev/Model selection đã xong trước đó.` },
-{ id: 'qz-ccap-196', topic: 'claude', level: 'senior', q: '[Stakeholder & Lifecycle] How should a team handle feedback from stakeholders *after* a production incident?', options: ['Ignore it', 'Conduct a Blameless Post-Mortem, share findings, and define preventive actions', 'Blame the developers', 'Stop the project'], answer: 1, explain: `**Tóm tắt:** Post-mortem không đổ lỗi, rút kinh nghiệm.
+- "Developing new features for the next release" là việc của giai đoạn phát triển, không phải deployment.
+- "Writing and reviewing the application source code" là công việc lập trình, đã xong trước khi triển khai.
+- "Selecting the model to use for the application" cũng là quyết định đã chốt từ giai đoạn trước.
+
+> Senior tip: sau khi deploy, câu hỏi của stakeholder là "hệ thống có chạy đúng như kỳ vọng không", không phải "viết thêm code".` },
+{ id: 'qz-ccap-196', topic: 'claude', level: 'senior', q: '[Stakeholder & Lifecycle] How should a team handle feedback from stakeholders *after* a production incident?', options: ['Ignore the feedback entirely and carry on as if nothing had happened', 'Conduct a Blameless Post-Mortem, share findings, and define preventive actions', 'Publicly blame the responsible developers and close the incident fast', 'Stop the entire project permanently until the issue is totally forgotten'], answer: 1, explain: `**Tóm tắt:** Post-mortem không đổ lỗi, rút kinh nghiệm.
 
 ### Vì sao đáp án đúng
-Đây là quy trình chuẩn để cải thiện hệ thống, tránh lặp lại lỗi, và tăng cường niềm tin.
+Conduct a Blameless Post-Mortem (họp rút kinh nghiệm không đổ lỗi) là quy trình chuẩn: cùng phân tích nguyên nhân gốc, chia sẻ kết quả và chốt hành động phòng ngừa để sự cố không lặp lại.
 
 ### Vì sao từng phương án sai
-- Bỏ qua, đổ lỗi, hay dừng dự án đều làm giảm chất lượng hệ thống và văn hóa đội ngũ.` },
+- "Ignore the feedback entirely and carry on as if nothing happened" bỏ mất cơ hội cải thiện, lỗi sẽ tái diễn.
+- "Publicly blame the responsible developers and close the incident" tạo văn hóa sợ hãi, khiến người ta che giấu lỗi.
+- "Stop the entire project permanently until the issue is forgotten" là phản ứng thái quá, không giải quyết nguyên nhân.
+
+> Senior tip: post-mortem không đổ lỗi (blameless) giúp mọi người thật thà kể lại chuỗi sự kiện, đó là dữ liệu để sửa gốc rễ.` },
 { id: 'qz-ccap-197', topic: 'claude', level: 'mid', multi: true, q: '[Stakeholder & Lifecycle] Which are the main benefits of "Stakeholder Alignment" in a Claude project? (Choose 2)', options: ['Reduces project scope', 'Ensures shared understanding of goals and trade-offs', 'Increases project cost', 'Better handles expectation management during failures'], answer: [1, 3], explain: `**Tóm tắt:** Đảm bảo hiểu chung về mục tiêu/đánh đổi và quản lý kỳ vọng.
 
 ### Vì sao đáp án đúng
@@ -362,27 +390,39 @@ Alignment giúp mọi người hiểu hệ thống có thể làm gì/không th�
 
 ### Vì sao từng phương án sai
 - Alignment không làm giảm scope hay tăng cost; nó làm dự án hiệu quả hơn.` },
-{ id: 'qz-ccap-198', topic: 'claude', level: 'senior', q: '[Stakeholder & Lifecycle] During "Lifecycle Management", why is it important to define "success metrics" early?', options: ['Because Anthropic requires it', 'To ensure objective evaluation and stakeholder consensus on value', 'To limit developers\' work', 'To make the project faster'], answer: 1, explain: `**Tóm tắt:** Để đánh giá khách quan và đồng thuận về giá trị.
+{ id: 'qz-ccap-198', topic: 'claude', level: 'senior', q: '[Stakeholder & Lifecycle] During "Lifecycle Management", why is it important to define "success metrics" early?', options: ['Because Anthropic requires it as part of the signed contract', 'To ensure objective evaluation and stakeholder consensus on value', 'To limit the amount of work that the developers can do each day', 'To make the entire project finish much faster than planned overall'], answer: 1, explain: `**Tóm tắt:** Để đánh giá khách quan và đồng thuận về giá trị.
 
 ### Vì sao đáp án đúng
-Không có metric rõ ràng, dự án dễ bị hiểu lầm về giá trị và không có căn cứ đánh giá.
+Định nghĩa success metrics sớm giúp đánh giá khách quan và tạo đồng thuận giữa các bên về giá trị, vì mọi người đo cùng một thước đo ngay từ đầu.
 
 ### Vì sao từng phương án sai
-- Các lý do khác không phản ánh đúng vai trò quản trị dự án.` },
-{ id: 'qz-ccap-199', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] A project is in the "Maintenance" phase. What is the most critical activity for stakeholders?', options: ['Reworking the entire UI', 'Continuously evaluating performance and updating prompts/models', 'Changing the team entirely', 'None'], answer: 1, explain: `**Tóm tắt:** Đánh giá hiệu năng và cập nhật liên tục.
+- "Because Anthropic requires it as part of the signed contract" không đúng, đây là thực hành quản trị nội bộ, không phải yêu cầu hợp đồng.
+- "To limit the amount of work that the developers can do" hiểu sai mục đích, metric không nhằm giới hạn khối lượng việc.
+- "To make the entire project finish much faster overall" không phải lý do chính, metric giúp đo đúng chứ không tăng tốc.
+
+> Senior tip: metric phải chốt trước khi làm, nếu không mỗi bên sẽ tự đánh giá "thành công" theo cách của mình.` },
+{ id: 'qz-ccap-199', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] A project is in the "Maintenance" phase. What is the most critical activity for stakeholders?', options: ['Reworking the entire user interface again from scratch', 'Continuously evaluating performance and updating prompts/models', 'Replacing the entire development team with a new one', 'Doing nothing at all and waiting for the next phase'], answer: 1, explain: `**Tóm tắt:** Đánh giá hiệu năng và cập nhật liên tục.
 
 ### Vì sao đáp án đúng
-Môi trường thay đổi, dữ liệu thay đổi, mô hình thay đổi, nên Maintenance cần sự cải tiến liên tục.
+Môi trường, dữ liệu và mô hình đều thay đổi, nên ở phase Maintenance stakeholders phải liên tục đánh giá hiệu năng và cập nhật prompt/model để hệ thống không dần kém đi.
 
 ### Vì sao từng phương án sai
-- Các lựa chọn khác gây lãng phí hoặc làm gián đoạn dự án.` },
-{ id: 'qz-ccap-200', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] Why should stakeholders be involved in "Cost-Benefit Analysis" of using Claude versus other models?', options: ['They should not be', 'To make an informed decision based on budget, quality, and performance requirements', 'To make it harder for devs', 'To choose the cheapest option always'], answer: 1, explain: `**Tóm tắt:** Quyết định dựa trên budget, chất lượng và hiệu năng.
+- "Reworking the entire user interface again from scratch" không phải hoạt động cốt lõi của maintenance và rất tốn kém.
+- "Replacing the entire development team with a new one" gây gián đoạn, không cải thiện chất lượng hệ thống.
+- "Doing nothing at all and waiting for the next phase" khiến hệ thống mục ruỗng dần vì không ai theo dõi.
+
+> Senior tip: maintenance không phải "để yên", mà là theo dõi drift (dữ liệu/model trôi khỏi kỳ vọng) và cập nhật.` },
+{ id: 'qz-ccap-200', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] Why should stakeholders be involved in "Cost-Benefit Analysis" of using Claude versus other models?', options: ['They should not be involved in the cost-benefit analysis decision at all', 'To make an informed decision based on budget, quality, and performance requirements', 'To make the work harder for the developers who build the whole system', 'To always choose the cheapest option available regardless of quality'], answer: 1, explain: `**Tóm tắt:** Quyết định dựa trên budget, chất lượng và hiệu năng.
 
 ### Vì sao đáp án đúng
-Business cần hiểu trade-off giữa giá và chất lượng cho các use case cụ thể.
+Stakeholders cần tham gia để ra quyết định có thông tin, dựa trên ngân sách, chất lượng và yêu cầu hiệu năng, vì họ là người hiểu ràng buộc kinh doanh và mức chấp nhận được.
 
 ### Vì sao từng phương án sai
-- Stakeholder luôn cần tham gia vào các quyết định tài chính quan trọng.` },
+- "They should not be involved in the cost-benefit analysis decision at all" trái với quản trị, đây là quyết định tài chính quan trọng.
+- "To make the work harder for the developers who build the whole system" hiểu sai mục đích, phân tích không nhằm gây khó.
+- "To always choose the cheapest option available regardless of quality" bỏ qua chất lượng, có thể chọn model không đủ tốt.
+
+> Senior tip: cost-benefit là so sánh giá với chất lượng cho từng use case, không phải mặc định chọn rẻ nhất.` },
 { id: 'qz-ccap-201', topic: 'claude', level: 'mid', multi: true, q: '[Stakeholder & Lifecycle] Which documents are typically used to communicate with stakeholders in the Claude project lifecycle? (Choose 2)', options: ['Code files', 'Project status reports/Architecture decision records (ADRs)', 'Deployment logs', 'Meeting notes only'], answer: [1, 3], explain: `**Tóm tắt:** Báo cáo trạng thái và tài liệu kiến trúc.
 
 ### Vì sao đáp án đúng
@@ -390,20 +430,28 @@ ADRs ghi lại các quyết định thiết kế, status reports cập nhật ti
 
 ### Vì sao từng phương án sai
 - Code file/logs không phù hợp để giao tiếp ở mức quản lý/kinh doanh.` },
-{ id: 'qz-ccap-202', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] When a model update is released by Anthropic, what should stakeholders do?', options: ['Ignore it', 'Assess the impact on the current system and decide whether to upgrade', 'Upgrade immediately without testing', 'Downgrade to a older model'], answer: 1, explain: `**Tóm tắt:** Đánh giá ảnh hưởng và quyết định nâng cấp.
+{ id: 'qz-ccap-202', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] When a model update is released by Anthropic, what should stakeholders do?', options: ['Ignore the update and keep using the current model forever', 'Assess the impact on the current system and decide whether to upgrade', 'Upgrade immediately without any testing or review beforehand', 'Downgrade to an older model to avoid making any change'], answer: 1, explain: `**Tóm tắt:** Đánh giá ảnh hưởng và quyết định nâng cấp.
 
 ### Vì sao đáp án đúng
-Nâng cấp luôn có rủi ro, cần đánh giá tác động trước khi quyết định.
+Nâng cấp model luôn có rủi ro, nên stakeholders cần đánh giá tác động lên hệ thống hiện tại rồi mới quyết định có nâng cấp hay không.
 
 ### Vì sao từng phương án sai
-- Bỏ qua, nâng cấp ẩu, hay hạ cấp đều không phải là hành động quản lý rủi ro tốt.` },
-{ id: 'qz-ccap-203', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] What is a key benefit of having a "Human-in-the-loop" (HITL) for high-stakes stakeholder decisions?', options: ['It slows down the project', 'It adds a layer of safety and validation for critical decisions', 'It costs too much', 'It is not necessary'], answer: 1, explain: `**Tóm tắt:** Tăng cường an toàn và xác thực cho quyết định quan trọng.
+- "Ignore the update and keep using the current model forever" bỏ lỡ cải tiến và có thể dính lỗi bảo mật đã vá.
+- "Upgrade immediately without any testing or review beforehand" gây rủi ro regression không kiểm soát.
+- "Downgrade to an older model to avoid making any change" đi lùi, không giải quyết vấn đề và có thể mất tính năng.
+
+> Senior tip: mỗi lần đổi model là một lần phải chạy lại eval, "mới nhất" không đồng nghĩa "tốt nhất cho hệ thống của bạn".` },
+{ id: 'qz-ccap-203', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] What is a key benefit of having a "Human-in-the-loop" (HITL) for high-stakes stakeholder decisions?', options: ['It slows the whole project down and delays delivery', 'It adds a layer of safety and validation for critical decisions', 'It costs far too much money for the value it brings', 'It is not really necessary for the majority of projects'], answer: 1, explain: `**Tóm tắt:** Tăng cường an toàn và xác thực cho quyết định quan trọng.
 
 ### Vì sao đáp án đúng
-HITL đảm bảo có sự kiểm tra của con người với các quyết định ảnh hưởng đến business hoặc người dùng cuối.
+Human-in-the-loop (có người kiểm tra) thêm một lớp an toàn và xác thực cho các quyết định quan trọng, vì rủi ro cao thì không nên để model tự quyết hoàn toàn.
 
 ### Vì sao từng phương án sai
-- Dù có thể chậm/đắt, nhưng sự an toàn là mục tiêu tối thượng.` },
+- "It slows the whole project down and delays delivery" đúng là có thể chậm hơn, nhưng đó không phải lợi ích chính.
+- "It costs far too much money for the value it brings" chi phí không phải thước đo giá trị của an toàn.
+- "It is not really necessary for the majority of projects" sai với các quyết định rủi ro cao, nơi HITL là bắt buộc.
+
+> Senior tip: HITL thường đặt ở khâu duyệt cuối cho hành động không thể hoàn tác (thanh toán, gửi email hàng loạt).` },
 { id: 'qz-ccap-204', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] When managing expectations for an AI product, what is a key pitfall?', options: ['Transparency about limitations', 'Promising 100% accuracy', 'Providing regular updates', 'Listening to user feedback'], answer: 1, explain: `**Tóm tắt:** Hứa hẹn độ chính xác tuyệt đối.
 
 ### Vì sao đáp án đúng
@@ -411,20 +459,28 @@ AI luôn có xác suất lỗi, hứa 100% sẽ dẫn đến mất niềm tin kh
 
 ### Vì sao từng phương án sai
 - Minh bạch, cập nhật, lắng nghe là thực hành tốt.` },
-{ id: 'qz-ccap-205', topic: 'claude', level: 'senior', q: '[Stakeholder & Lifecycle] How does "Governance" differ from "Operations" in the Claude project?', options: ['Governance is only for lawyers', 'Governance defines policies/standards; Operations executes them', 'Operations defines the policy', 'They are the same'], answer: 1, explain: `**Tóm tắt:** Governance định nghĩa, Operations thực thi.
+{ id: 'qz-ccap-205', topic: 'claude', level: 'senior', q: '[Stakeholder & Lifecycle] How does "Governance" differ from "Operations" in the Claude project?', options: ['Governance is a topic that only the lawyers need to care about', 'Governance defines policies/standards; Operations executes them', 'Operations is the team that actually defines the policy', 'They are basically the very same thing in day-to-day practice'], answer: 1, explain: `**Tóm tắt:** Governance định nghĩa, Operations thực thi.
 
 ### Vì sao đáp án đúng
-Governance đảm bảo hướng đi đúng đắn, Ops đảm bảo vận hành ổn định theo hướng đó.
+Governance (quản trị) định nghĩa chính sách và tiêu chuẩn, còn Operations (vận hành) thực thi chúng; governance đảm bảo hướng đi đúng, ops đảm bảo chạy ổn định theo hướng đó.
 
 ### Vì sao từng phương án sai
-- Governance không chỉ cho luật sư, nó là khung quản lý cho toàn dự án.` },
-{ id: 'qz-ccap-206', topic: 'claude', level: 'mid', q: '[Models & Context] What is the effect of a large "Context Window" in Claude?', options: ['Increases latency always', 'Allows more information to be processed at once', 'Decreases model intelligence', 'Makes the model slower to load'], answer: 1, explain: `**Tóm tắt:** Xử lý nhiều thông tin hơn trong một lượt.
+- "Governance is a topic that only the lawyers need to care about" sai, governance là khung quản lý cho toàn dự án.
+- "Operations is the team that actually defines the policy" nhầm vai trò, ops thực thi chứ không định nghĩa chính sách.
+- "They are basically the very same thing in day-to-day practice" sai, hai chức năng khác nhau: một bên đặt luật, một bên chạy theo luật.
+
+> Senior tip: governance trả lời "được phép làm gì", operations trả lời "đang chạy thế nào".` },
+{ id: 'qz-ccap-206', topic: 'claude', level: 'mid', q: '[Models & Context] What is the effect of a large "Context Window" in Claude?', options: ['It always increases the latency of every call', 'Allows more information to be processed at once', 'Decreases the overall intelligence of the model', 'Makes the model much slower to load initially'], answer: 1, explain: `**Tóm tắt:** Xử lý nhiều thông tin hơn trong một lượt.
 
 ### Vì sao đáp án đúng
-Context window lớn cho phép Claude giữ được nhiều tài liệu/hướng dẫn hơn trong bộ nhớ tạm khi xử lý.
+Context window (cửa sổ ngữ cảnh) lớn cho phép Claude giữ và xử lý nhiều tài liệu/hướng dẫn hơn trong bộ nhớ tạm cùng một lượt.
 
 ### Vì sao từng phương án sai
-- Latency có thể tăng nhưng không phải "luôn luôn", nó không làm giảm trí thông minh.` },
+- "It always increases the latency of every call" không đúng, latency có thể tăng nhưng không phải luôn luôn.
+- "Decreases the overall intelligence of the model" sai, context lớn không làm model kém thông minh.
+- "Makes the model much slower to load initially" không phải hệ quả trực tiếp của context window.
+
+> Senior tip: context window là sức chứa, không phải tốc độ; nhồi nhiều hơn không tự động tốt hơn nếu dữ liệu không liên quan.` },
 { id: 'qz-ccap-207', topic: 'claude', level: 'mid', q: '[Models & Context] What happens if a prompt exceeds the model\'s maximum context window?', options: ['The model will answer correctly', 'It will automatically reduce context', 'The API will return an error', 'The model will magically work'], answer: 2, explain: `**Tóm tắt:** API trả về lỗi vượt hạn mức.
 
 ### Vì sao đáp án đúng
@@ -439,20 +495,28 @@ Claude mất thời gian suy luận (input) và thời gian sinh token (output).
 
 ### Vì sao từng phương án sai
 - Màu UI là frontend, không liên quan latency API; Temperature ảnh hưởng sự đa dạng, không ảnh hưởng trực tiếp latency.` },
-{ id: 'qz-ccap-209', topic: 'claude', level: 'mid', q: '[Models & Context] What is the primary purpose of "System Prompt"?', options: ['To generate content', 'To provide persistent instructions and behavior to the model', 'To store user chat history', 'To set temperature'], answer: 1, explain: `**Tóm tắt:** Cung cấp hướng dẫn và hành vi cố định.
+{ id: 'qz-ccap-209', topic: 'claude', level: 'mid', q: '[Models & Context] What is the primary purpose of "System Prompt"?', options: ['To generate the main content of the model\'s response', 'To provide persistent instructions and behavior to the model', 'To store the entire history of the user chat session', 'To set the temperature value for the model call'], answer: 1, explain: `**Tóm tắt:** Cung cấp hướng dẫn và hành vi cố định.
 
 ### Vì sao đáp án đúng
-System prompt là nơi định nghĩa vai trò, phong cách, và luật lệ mà Claude phải tuân theo xuyên suốt cuộc hội thoại.
+System prompt (lời nhắc hệ thống) là nơi định nghĩa vai trò, phong cách và luật lệ mà Claude phải tuân theo xuyên suốt cuộc hội thoại.
 
 ### Vì sao từng phương án sai
-- Generate là mục đích chính của completion, system prompt là hướng dẫn.` },
-{ id: 'qz-ccap-210', topic: 'claude', level: 'mid', q: '[Models & Context] How can you reduce the "cost" of Claude API calls?', options: ['Increase prompt length', 'Use larger models for all tasks', 'Use smaller models for simple tasks and prompt caching for frequent prompts', 'Use Opus for everything'], answer: 2, explain: `**Tóm tắt:** Dùng model nhỏ cho tác vụ đơn giản và cache prompt.
+- "To generate the main content of the model's response" là mục đích của completion, không phải system prompt.
+- "To store the entire history of the user chat session" là việc của state/lịch sử, không phải system prompt.
+- "To set the temperature value for the model call" là tham số sampling, không phải nội dung system prompt.
+
+> Senior tip: system prompt đặt "luật chơi" một lần, áp dụng cho mọi lượt; temperature là tham số chỉnh độ ngẫu nhiên.` },
+{ id: 'qz-ccap-210', topic: 'claude', level: 'mid', q: '[Models & Context] How can you reduce the "cost" of Claude API calls?', options: ['Increase the prompt length on every single API request you make', 'Use the largest available models for absolutely every single task', 'Use smaller models for simple tasks and prompt caching for frequent prompts', 'Use the Opus model for absolutely everything without exception'], answer: 2, explain: `**Tóm tắt:** Dùng model nhỏ cho tác vụ đơn giản và cache prompt.
 
 ### Vì sao đáp án đúng
-Tối ưu hóa mô hình theo độ phức tạp tác vụ và tận dụng cache giúp giảm chi phí đáng kể.
+Dùng model nhỏ cho tác vụ đơn giản và prompt caching (lưu đệm phần đầu vào lặp lại) giúp giảm chi phí đáng kể, vì bạn chỉ trả cho năng lực thực sự cần.
 
 ### Vì sao từng phương án sai
-- Prompt dài hay dùng Opus cho mọi thứ chỉ làm tăng chi phí.` },
+- "Increase the prompt length on every single API request you make" làm tăng token đầu vào, tức tăng chi phí.
+- "Use the largest available models for absolutely every single task" dùng model đắt cho việc đơn giản, rất tốn kém.
+- "Use the Opus model for absolutely everything without exception" cũng vậy, Opus là model đắt nhất.
+
+> Senior tip: tối ưu chi phí = chọn model vừa đủ cho từng tác vụ cộng cache phần prompt dài lặp lại.` },
 { id: 'qz-ccap-211', topic: 'claude', level: 'mid', q: '[Models & Context] What does "Temperature" represent in a Claude call?', options: ['Latency', 'Randomness of outputs', 'Total cost', 'Number of output tokens'], answer: 1, explain: `**Tóm tắt:** Sự ngẫu nhiên của đầu ra.
 
 ### Vì sao đáp án đúng
@@ -467,34 +531,50 @@ Opus và Sonnet là các phiên bản nổi bật của gia đình Claude 3/3.5.
 
 ### Vì sao từng phương án sai
 - GPT-4 (OpenAI) và Llama-3 (Meta) không phải của Anthropic.` },
-{ id: 'qz-ccap-213', topic: 'claude', level: 'mid', q: '[Models & Context] What is "Prompt Caching"?', options: ['A way to increase latency', 'A way to store frequent input prefixes to reduce cost and latency', 'A method to delete user data', 'A way to increase model accuracy'], answer: 1, explain: `**Tóm tắt:** Lưu trữ prefix đầu vào thường gặp để giảm cost/latency.
+{ id: 'qz-ccap-213', topic: 'claude', level: 'mid', q: '[Models & Context] What is "Prompt Caching"?', options: ['A way to increase the latency of every single model call', 'A way to store frequent input prefixes to reduce cost and latency', 'A method to delete all of the stored user data safely', 'A way to increase the overall accuracy of the model output'], answer: 1, explain: `**Tóm tắt:** Lưu trữ prefix đầu vào thường gặp để giảm cost/latency.
 
 ### Vì sao đáp án đúng
-Caching giúp tránh việc xử lý lại những phần input dài giống nhau, tiết kiệm thời gian và tài nguyên.
+Prompt caching lưu (cache) phần đầu vào (prefix) dài giống nhau ở các lần gọi, giúp tránh xử lý lại, tiết kiệm thời gian và chi phí.
 
 ### Vì sao từng phương án sai
-- Cache nhằm giảm latency chứ không tăng.` },
-{ id: 'qz-ccap-214', topic: 'claude', level: 'mid', q: '[Models & Context] Why use "Structured Outputs" or "Tool Use" in Claude?', options: ['To make the output slower', 'To ensure deterministic JSON format for programmatic handling', 'To make it harder to read', 'To use more tokens'], answer: 1, explain: `**Tóm tắt:** Đảm bảo format JSON nhất quán để xử lý lập trình.
+- "A way to increase the latency of every single model call" ngược lại, cache nhằm giảm latency.
+- "A method to delete all of the stored user data safely" không liên quan, cache không xoá dữ liệu.
+- "A way to increase the overall accuracy of the model output" sai, cache tăng tốc độ chứ không tăng độ chính xác.
+
+> Senior tip: cache chỉ có lợi khi phần đầu giống nhau giữa các lần gọi; prefix thay đổi liên tục thì cache vô dụng.` },
+{ id: 'qz-ccap-214', topic: 'claude', level: 'mid', q: '[Models & Context] Why use "Structured Outputs" or "Tool Use" in Claude?', options: ['To make the model produce its output much more slowly', 'To ensure deterministic JSON format for programmatic handling', 'To make the output much harder for humans to read', 'To use up more tokens on every single API call you make'], answer: 1, explain: `**Tóm tắt:** Đảm bảo format JSON nhất quán để xử lý lập trình.
 
 ### Vì sao đáp án đúng
-Dữ liệu đầu ra cần được parser xử lý, format nhất quán là bắt buộc.
+Structured Outputs/Tool Use đảm bảo đầu ra có format JSON nhất quán (deterministic), bắt buộc khi chương trình khác phải parser và xử lý dữ liệu tự động.
 
 ### Vì sao từng phương án sai
-- Mục tiêu là hiệu quả chứ không phải chậm hay khó đọc.` },
-{ id: 'qz-ccap-215', topic: 'claude', level: 'senior', q: '[Models & Context] What does "Context Window" size limitation actually mean?', options: ['The model will delete oldest messages', 'The API will stop working', 'The limit of combined input and output tokens', 'The model will get smarter'], answer: 2, explain: `**Tóm tắt:** Hạn mức tổng cộng của input và output tokens.
+- "To make the model produce its output much more slowly" không phải mục tiêu, đây là về tính nhất quán.
+- "To make the output much harder for humans to read" ngược với mục đích, JSON rõ ràng dễ dùng hơn.
+- "To use up more tokens on every single API call you make" không phải lý do, mục tiêu là hiệu quả xử lý.
+
+> Senior tip: khi model phải trả JSON cho service khác đọc, đừng dựa vào "hy vọng đúng format", hãy dùng structured output/tool use.` },
+{ id: 'qz-ccap-215', topic: 'claude', level: 'senior', q: '[Models & Context] What does "Context Window" size limitation actually mean?', options: ['The model will delete the oldest messages first', 'The API will just stop working completely', 'The limit of combined input and output tokens', 'The model will automatically become much smarter'], answer: 2, explain: `**Tóm tắt:** Hạn mức tổng cộng của input và output tokens.
 
 ### Vì sao đáp án đúng
-Claude cần tài nguyên để giữ cả input (prompt+docs) và output (response) trong cửa sổ này.
+Giới hạn context window là hạn mức tổng cộng của cả input (prompt + tài liệu) và output (câu trả lời), vì Claude cần tài nguyên để giữ cả hai trong cửa sổ này.
 
 ### Vì sao từng phương án sai
-- Nó không tự xóa lịch sử và không làm model thông minh hơn.` },
-{ id: 'qz-ccap-216', topic: 'claude', level: 'mid', q: '[Models & Context] How can Claude support "Vision" tasks?', options: ['By only text input', 'By processing image inputs alongside text prompts', 'By only audio input', 'It cannot'], answer: 1, explain: `**Tóm tắt:** Xử lý đầu vào hình ảnh cùng prompt văn bản.
+- "The model will delete the oldest messages first" sai, model không tự xoá lịch sử.
+- "The API will just stop working completely" sai, vượt hạn mức thì báo lỗi chứ không ngừng chạy.
+- "The model will automatically become much smarter" vô lý, giới hạn không làm model thông minh hơn.
+
+> Senior tip: khi thiết kế, phải tính cả token output dự kiến vào ngân sách context, không chỉ tính input.` },
+{ id: 'qz-ccap-216', topic: 'claude', level: 'mid', q: '[Models & Context] How can Claude support "Vision" tasks?', options: ['By accepting only plain text input from users', 'By processing image inputs alongside text prompts', 'By accepting only raw audio input from users', 'It cannot process any kind of images at all'], answer: 1, explain: `**Tóm tắt:** Xử lý đầu vào hình ảnh cùng prompt văn bản.
 
 ### Vì sao đáp án đúng
-Claude 3 và 3.5 hỗ trợ phân tích hình ảnh (docs, charts, photos).
+Claude 3 và 3.5 hỗ trợ phân tích hình ảnh (docs, charts, photos) khi bạn gửi ảnh kèm prompt văn bản, nên nó xử lý được tác vụ vision.
 
 ### Vì sao từng phương án sai
-- Các phương án còn lại không đúng khả năng của model.` },
+- "By accepting only plain text input from users" bỏ qua khả năng đọc ảnh.
+- "By accepting only raw audio input from users" sai, Claude không nhận audio thô.
+- "It cannot process any kind of images at all" sai với các model 3/3.5 có vision.
+
+> Senior tip: vision phù hợp đọc hoá đơn, biểu đồ, ảnh chụp màn hình; vẫn nên kiểm chứng bằng golden set vì có thể đọc sai số.` },
 { id: 'qz-ccap-217', topic: 'claude', level: 'mid', multi: true, q: '[Models & Context] Which of the following are good practices for "Prompt Engineering"? (Choose 2)', options: ['Give ambiguous instructions', 'Provide specific examples (Few-shot)', 'Be extremely concise', 'Clearly define the role/persona'], answer: [1, 3], explain: `**Tóm tắt:** Few-shot examples và định nghĩa rõ persona.
 
 ### Vì sao đáp án đúng
@@ -502,27 +582,39 @@ Ví dụ giúp model hiểu pattern; persona giúp model định hình phong cá
 
 ### Vì sao từng phương án sai
 - Hướng dẫn mơ hồ làm giảm độ chính xác.` },
-{ id: 'qz-ccap-218', topic: 'claude', level: 'mid', q: '[Models & Context] What happens when Claude "refuses" a request?', options: ['It always means it is wrong', 'The safety filters triggered because the request violated policies', 'The API is down', 'It is testing you'], answer: 1, explain: `**Tóm tắt:** Bộ lọc an toàn đã kích hoạt.
+{ id: 'qz-ccap-218', topic: 'claude', level: 'mid', q: '[Models & Context] What happens when Claude "refuses" a request?', options: ['It always means that the model has given a wrong answer', 'The safety filters triggered because the request violated policies', 'The API is currently down or otherwise unreachable now', 'It is just testing you to see how you will react today'], answer: 1, explain: `**Tóm tắt:** Bộ lọc an toàn đã kích hoạt.
 
 ### Vì sao đáp án đúng
-Anthropic có chính sách an toàn để tránh generate nội dung nguy hiểm/độc hại.
+Khi Claude "refuses" (từ chối), bộ lọc an toàn đã kích hoạt vì yêu cầu vi phạm chính sách, nhằm tránh sinh nội dung nguy hiểm/độc hại.
 
 ### Vì sao từng phương án sai
-- Refusal không có nghĩa là model ngu, nó là rào cản an toàn.` },
-{ id: 'qz-ccap-219', topic: 'claude', level: 'mid', q: '[Models & Context] When is "Opus" model preferred over "Sonnet"?', options: ['For simple tasks', 'For highly complex reasoning and tasks requiring high precision', 'For cheapest cost', 'For highest latency'], answer: 1, explain: `**Tóm tắt:** Cho suy luận cực phức tạp và độ chính xác cao.
+- "It always means that the model has given a wrong answer" sai, từ chối không phải trả lời sai.
+- "The API is currently down or otherwise unreachable now" sai, đó là lỗi kết nối, không phải refusal.
+- "It is just testing you to see how you will react today" vô lý, model không "thử" người dùng.
+
+> Senior tip: refusal là rào cản an toàn, không phải dấu hiệu model kém; hãy xem lại prompt có vi phạm chính sách không.` },
+{ id: 'qz-ccap-219', topic: 'claude', level: 'mid', q: '[Models & Context] When is "Opus" model preferred over "Sonnet"?', options: ['For simple and easy everyday routine coding tasks today', 'For highly complex reasoning and tasks requiring high precision', 'For achieving the cheapest possible cost on every call', 'For achieving the highest possible latency on each call'], answer: 1, explain: `**Tóm tắt:** Cho suy luận cực phức tạp và độ chính xác cao.
 
 ### Vì sao đáp án đúng
-Opus là mô hình mạnh nhất, giỏi nhất trong việc xử lý logic khó.
+Opus là model mạnh nhất, phù hợp cho suy luận cực phức tạp và tác vụ đòi hỏi độ chính xác cao, nơi Sonnet có thể chưa đủ.
 
 ### Vì sao từng phương án sai
-- Sonnet cân bằng tốt hơn về tốc độ và chi phí cho các tác vụ trung bình/thông thường.` },
-{ id: 'qz-ccap-220', topic: 'claude', level: 'mid', q: '[Models & Context] What is "Pre-fill" in API terms for Claude?', options: ['Ignoring the prompt', 'Providing a partial response that Claude starts from', 'Deleting user prompts', 'Randomizing the output'], answer: 1, explain: `**Tóm tắt:** Cung cấp câu trả lời một phần để Claude tiếp tục.
+- "For simple and easy everyday routine coding tasks" nên dùng model nhỏ/nhanh hơn để tiết kiệm.
+- "For achieving the cheapest possible cost on each call" ngược lại, Opus là model đắt nhất.
+- "For achieving the highest possible latency on calls" không ai chọn model để tăng độ trễ.
+
+> Senior tip: chọn Opus cho việc khó, Sonnet cho việc thường; đừng dùng Opus cho tác vụ đơn giản vì tốn tiền vô ích.` },
+{ id: 'qz-ccap-220', topic: 'claude', level: 'mid', q: '[Models & Context] What is "Pre-fill" in API terms for Claude?', options: ['Ignoring the prompt that the user has sent', 'Providing a partial response that Claude starts from', 'Deleting all the prompts that users have sent', 'Randomizing the output that the model produces'], answer: 1, explain: `**Tóm tắt:** Cung cấp câu trả lời một phần để Claude tiếp tục.
 
 ### Vì sao đáp án đúng
-Pre-fill ép Claude bắt đầu câu trả lời bằng một định dạng/nội dung cụ thể mà bạn mong muốn.
+Pre-fill là cung cấp sẵn một phần câu trả lời để Claude bắt đầu từ đó, giúp ép model đi đúng định dạng/nội dung bạn mong muốn.
 
 ### Vì sao từng phương án sai
-- Các phương án còn lại sai định nghĩa.` },
+- "Ignoring the prompt that the user has sent" không liên quan, pre-fill không bỏ qua prompt.
+- "Deleting all the prompts that users have sent" vô lý, pre-fill không xoá prompt.
+- "Randomizing the output that the model produces" ngược lại, pre-fill giúp kiểm soát output.
+
+> Senior tip: pre-fill hữu ích khi cần model mở đầu bằng một cấu trúc cố định, ví dụ bắt đầu bằng dấu ngoặc nhọn cho JSON.` },
 { id: 'qz-ccap-221', topic: 'claude', level: 'senior', q: '[Enterprise Integration] A legal team builds a Claude feature that drafts page-long contract summaries which take up to forty seconds to generate. Users complain the page looks frozen because nothing appears until the whole answer is ready. Which change best improves perceived performance?', options: ['Raise the browser timeout to sixty seconds so the page stops looking frozen', 'Stream the response and render text as tokens arrive, with a clear error state if the stream breaks midway', 'Switch to the smallest model so every answer returns in five seconds', 'Generate each paragraph synchronously and only show the page after all paragraphs finish'], answer: 1, explain: `**Tóm tắt:** Streaming (trả lời theo dòng) cho người dùng thấy chữ hiện ra ngay khi model sinh, thay vì chờ 40 giây trước màn hình trắng.
 
 ### Vì sao đáp án đúng
@@ -557,7 +649,7 @@ Claude được cung cấp cho doanh nghiệp qua các nền tảng cloud lớn 
 Một yêu cầu từ dịch vụ nội bộ đi tới Bedrock trong cùng region, dùng vai trò IAM của dịch vụ đó, chi phí hiện trên hóa đơn AWS cuối tháng. Không có API key Anthropic nào nằm rải rác trong repo.
 
 > Mẹo phỏng vấn: khi ngân hàng nói "không cho dữ liệu ra ngoài", câu trả lời đúng thường là chọn đúng hạ tầng (Bedrock/Vertex, region, mạng riêng), không phải hứa trong prompt.` },
-{ id: 'qz-ccap-223', topic: 'claude', level: 'senior', q: '[Enterprise Integration] An order service uses Claude to classify incoming purchase orders, then writes a row to the database and calls an external payment API. A network timeout right after the model call sometimes makes the whole handler retry, creating duplicate orders. What is the most appropriate fix?', options: ['Remove the retry so a request can never run twice', 'Attach an idempotency key derived from the order id, persist it before any side effect, and reuse it on every retry', 'Raise the timeout to one hour so the model always finishes before a retry happens', 'Call the payment API before the model so a retry cannot double-charge'], answer: 1, explain: `**Tóm tắt:** Dùng idempotency key (khoá chống trùng) để lần thử lại không tạo thêm đơn.
+{ id: 'qz-ccap-223', topic: 'claude', level: 'senior', q: '[Enterprise Integration] An order service uses Claude to classify incoming purchase orders, then writes a row to the database and calls an external payment API. A network timeout right after the model call sometimes makes the whole handler retry, creating duplicate orders. What is the most appropriate fix?', options: ['Remove the retry entirely so that a single request can never run twice under any circumstances at all', 'Attach an idempotency key derived from the order id, persist it before any side effect, and reuse it on every retry', 'Raise the timeout to one full hour so the model always finishes before any retry can ever happen again', 'Call the payment API before the model so that a retry can never double-charge the same customer twice'], answer: 1, explain: `**Tóm tắt:** Dùng idempotency key (khoá chống trùng) để lần thử lại không tạo thêm đơn.
 
 ### Vì sao đáp án đúng
 **Idempotency (tính bất biến khi lặp)** nghĩa là gọi cùng một yêu cầu nhiều lần vẫn cho kết quả như gọi một lần. Cách làm: sinh một khoá duy nhất từ mã đơn hàng, ghi khoá đó vào một bảng/bộ nhớ trước khi thực hiện tác dụng phụ (ghi DB, gọi thanh toán). Khi retry, hệ thống thấy khoá đã tồn tại nên trả về kết quả cũ thay vì xử lý lại. Đây là chuẩn trong mọi hệ thống có tác dụng phụ.
@@ -574,7 +666,7 @@ Một yêu cầu từ dịch vụ nội bộ đi tới Bedrock trong cùng regio
 Đơn A123 gọi model lúc 10:00, timeout sau khi model xong nhưng trước khi ghi DB. Handler retry cùng khoá A123; server thấy đã ghi lúc 10:00 nên không ghi thêm. Kết quả: đúng một đơn, đúng một lần gọi thanh toán.
 
 > Mẹo phỏng vấn: "retry an toàn" = "retry cộng idempotency"; thiếu một trong hai là nguồn gây trùng lặp kinh điển.` },
-{ id: 'qz-ccap-224', topic: 'claude', level: 'lead', q: '[Enterprise Integration] Anthropic announces that a Claude model version the company depends on will be retired in six months. The model id is hard-coded in dozens of services. Which strategy best prepares for the migration?', options: ['Wait until the retirement date and then fix whichever service breaks first', 'Centralise model selection in the internal gateway, pin versions there, and re-run the eval suite on the replacement before switching traffic', 'Copy the old model id into a config file inside each service so it is easy to find later', 'Switch every service to the largest available model immediately so the old one is unused'], answer: 1, explain: `**Tóm tắt:** Gom việc chọn model về một nơi (gateway), ghim phiên bản ở đó, và chạy eval trước khi đổi.
+{ id: 'qz-ccap-224', topic: 'claude', level: 'lead', q: '[Enterprise Integration] Anthropic announces that a Claude model version the company depends on will be retired in six months. The model id is hard-coded in dozens of services. Which strategy best prepares for the migration?', options: ['Wait until the retirement date actually arrives and then fix whichever service happens to break first in production, one at a time', 'Centralise model selection in the internal gateway, pin versions there, and re-run the eval suite on the replacement before switching traffic', 'Copy the old model id into a separate config file inside every single service so that it is easy to find again later on', 'Switch every single service over to the largest available model right away so that the old one becomes completely unused forever'], answer: 1, explain: `**Tóm tắt:** Gom việc chọn model về một nơi (gateway), ghim phiên bản ở đó, và chạy eval trước khi đổi.
 
 ### Vì sao đáp án đúng
 Khi model id bị hard-code rải rác, mỗi lần đổi model là hàng chục lần sửa, dễ sót và không kiểm soát được chất lượng. Gom về một lớp chung (internal gateway) cho phép đổi model ở đúng một chỗ. "Ghim phiên bản" (pin) là cố định một phiên bản cụ thể thay vì dùng "mới nhất" trôi nổi, để hành vi không tự đổi. Trước khi chuyển, chạy bộ eval trên model thay thế để chắc chắn không có regression.
