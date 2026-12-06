@@ -38,6 +38,7 @@
   --fs-xl: 1.3rem;
   --measure: 75ch;            /* readable line length for long prose (answers, lessons) */
   --tap: 40px;                /* minimum touch target on coarse pointers */
+  --topbar-h: 57px;           /* height of the sticky .topbar: in-view sticky heads use top: var(--topbar-h) */
   --ring: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);   /* focus halo for fields */
   color-scheme: light;
 }
@@ -143,6 +144,7 @@ h3 { font-size: var(--fs-lg); }
 a.icon-btn { display: grid; place-items: center; text-decoration: none; }
 a.icon-btn.active { border-color: var(--accent); }
 @media (max-width: 640px) {
+  :root { --topbar-h: 107px; }   /* the nav wraps onto a second row */
   .brand-text { display: none; }
   .topbar-inner { position: relative; flex-wrap: wrap; row-gap: 6px; }
   .nav { order: 3; flex-basis: 100%; justify-content: space-between; gap: 0; font-size: 14px; }
@@ -270,9 +272,12 @@ details > summary { transition: color .15s; }
 .md li { margin: .2em 0; }
 .md code { font-family: var(--mono); font-size: .88em; background: var(--surface-2); border: 1px solid var(--border); padding: 0 5px; border-radius: 4px; }
 .md blockquote { margin: 0 0 .8em; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
-.md .table-wrap { overflow-x: auto; margin: 0 0 .8em; }
+.table-wrap { overflow-x: auto; max-width: 100%; }   /* every wide table scrolls inside its box, not the page */
+.md .table-wrap { margin: 0 0 .8em; }
 .md table { border-collapse: collapse; width: 100%; font-size: var(--fs-md); }
-.md th, .md td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+/* cells wrap at spaces only: .md's overflow-wrap:anywhere split words ("symmetri c") in narrow tables;
+   a table wider than the screen now scrolls in its .table-wrap instead */
+.md th, .md td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; overflow-wrap: normal; }
 .md th { background: var(--surface-2); }
 pre.code {
   background: var(--code-bg); color: var(--code-text); padding: 14px 16px; border-radius: var(--radius-sm);
@@ -280,6 +285,7 @@ pre.code {
 }
 pre.code code { background: none; border: 0; padding: 0; font: inherit; color: inherit; }
 /* code blocks are always dark (--code-bg in both themes), so the syntax colours below are fixed on purpose */
+pre.code[data-lang] { padding-top: 26px; }   /* room for the language label, which covered the first line on phones */
 pre.code[data-lang]::after { content: attr(data-lang); position: absolute; top: 6px; right: 10px; font-size: 10px; color: #8a8a8a; text-transform: uppercase; letter-spacing: .05em; }
 .t-c { color: #7f8c98; font-style: italic; }
 .t-s { color: #a5d6a7; }
