@@ -206,6 +206,9 @@ Sáng nay feature "chat stream" trên production bị report: "chữ hiện ra h
 
 ### Trả lời mẫu khi phỏng vấn
 "Tôi bật stream=true, API trả SSE theo thứ tự: message_start, content_block_start, nhiều content_block_delta, content_block_stop, message_delta (chứa stop_reason và usage), message_stop. Backend Spring mở SseEmitter hoặc Flux tới trình duyệt, đẩy từng text_delta ngay khi nhận, đồng thời gom full text để lưu lịch sử khi xong. Tôi xử lý cả event error giữa chừng — nếu có thì không lưu câu trả lời dở dang. Với tool, input đến dạng input_json_delta nên tôi nối chuỗi tới khi block stop rồi mới parse. Lưu ý quan trọng: phải tắt buffering ở proxy (Nginx: proxy_buffering off, hoặc header X-Accel-Buffering: no), nếu không streaming vô nghĩa vì chữ vẫn hiện một lần. Với tải lớn tôi cân nhắc WebFlux hoặc virtual threads để không cạn thread pool."
+
+### Trả lời mẫu khi phỏng vấn
+"Với 5.000 stream đồng thời, tôi chọn WebFlux (Netty event-loop) hoặc Spring MVC trên virtual threads (Java 21). WebFlux tự nhiên phù hợp SSE vì non-blocking, code reactive. Virtual threads cho phép giữ code blocking quen thuộc (SseEmitter) mà vẫn mở hàng chục nghìn kết nối. Cả hai cần tắt proxy buffering (Nginx proxy_buffering off). Tôi parse SSE từ Claude, lấy text_delta đẩy ngay xuống client, gom text để lưu khi xong. Xử lý cả event error giữa chừng để không lưu câu dở."
 > Senior tip: đo **TTFT** và **thời gian tới token cuối** riêng biệt trên dashboard. Người dùng phàn nàn "chậm" thường là do TTFT (prompt quá dài, không cache), còn tổng thời gian dài là do output dài.`,
   follow: ['Làm sao hiển thị tiến trình khi Claude đang gọi tool trong lúc stream?', 'Với 5.000 người dùng stream đồng thời, bạn chọn Spring MVC hay WebFlux, vì sao?'],
   tags: ['streaming', 'SSE', 'content_block_delta', 'Spring']
@@ -1037,6 +1040,9 @@ Giống giảm tiền điện công ty: trước hết lắp đồng hồ cho t�
 
 ### Trả lời mẫu khi phỏng vấn
 "Giảm chi phí theo thứ tự: đo trước, free wins, đánh đổi có đo. Đo: bảng chi phí theo route từ usage — thường 20% route chiếm 80% chi phí. Free wins: prompt caching cho phần lặp, dọn input (cắt lịch sử, bỏ tool thừa, retrieval thay cả kho), giới hạn output, sửa vòng agent gọi tool vô ích, Batch API cho job nền (-50%). Chỉ sau đó đánh đổi: hạ effort hoặc đổi model nhỏ hơn — NHƯNG phải chạy eval, so chi phí/tác vụ hoàn thành. Dashboard chi phí/tác vụ cạnh chỉ số chất lượng. Ví dụ: SaaS 3 route, hoá đơn $12.8k -> $5.9k (-54%): chat cache system prompt (cache read 74%, chi phí -71%), tóm tắt đêm sang Batch (-$1.1k), trích xuất max_tokens 800, hạ effort chat (eval giữ ngưỡng). Alert chi phí ngày >2x trung bình 7 ngày."
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi đo trước: bảng chi phí theo route từ usage. Free wins: prompt caching cho phần lặp (system prompt, tài liệu) giảm 80-90% input cache; Batch API cho job đêm giảm 50%; dọn input (cắt lịch sử, bỏ tool thừa, retrieval thay cả kho), giới hạn max_tokens. Chỉ sau đó đánh đổi: hạ effort, đổi model nhỏ hơn, CHỈ khi eval chứng minh giữ ngưỡng. Đơn vị đo: chi phí/tác vụ hoàn thành. Dashboard theo route, alert chi phí bất thường."
 > Senior tip: đưa **chi phí mỗi tác vụ** vào dashboard sản phẩm bên cạnh chỉ số chất lượng. Khi hai con số nằm cạnh nhau, các cuộc tranh luận "dùng model nào" trở thành quyết định dựa trên số liệu.`,
   follow: ['Bạn phát hiện một vòng agent đang lãng phí token bằng cách nào?', 'Làm sao thuyết phục product owner chấp nhận model rẻ hơn?'],
   tags: ['cost optimization', 'caching', 'batch', 'effort']
@@ -1351,6 +1357,9 @@ Phòng ban C -->| Eval & dashboard   | Audit log      | Feature flags      |    
 
 ### Trả lời mẫu khi phỏng vấn
 "Nguyên tắc: bắt đầu đơn giản nhất — một lời gọi, rồi workflow do code điều khiển (chaining, routing, parallelization), chỉ dùng agent cho bài toán mở mà lỗi phát hiện/sửa được. Bao quanh nền tảng dùng chung: gateway (key, quota/ngân sách team, log, data policy), kho tri thức có ACL, thư viện skill/tool/MCP đã duyệt, bộ eval, feature flag. Quản trị: chọn kênh triển khai theo chính sách dữ liệu (API, Bedrock, Vertex, Foundry), quyền tối thiểu cho tool, hành động ghi cần xác nhận, audit log, phòng prompt injection. Lộ trình: thí điểm 2-3 use case đo ROI -> dựng platform -> mở rộng. Sai lầm: bắt đầu 'agent tự động hoá mọi thứ' -> khó kiểm soát, mất niềm tin; mỗi team tự tích hợp -> key rải rác, dữ liệu lẫn lộn; agent quyền ghi rộng không cần xác nhận -> injection qua email xóa production. Thước đo thành công: số giờ công tiết kiệm trên quy trình có owner, không phải 'số người dùng AI'."
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế một AI Platform tập trung: Gateway duy nhất giữ key từ Secrets Manager, cấp quota/ngân sách theo team, route tới kênh phù hợp (API, Bedrock, Vertex, Foundry), có retry/circuit breaker/bulkhead. PII masking pipeline chạy trước/sau gọi model (regex+NER, pseudonymization). Audit log mọi request kèm tool calls, decisions. Cost observability: Micrometer metrics, Grafana dashboard chi phí team/route, alert budget. Catalog dùng chung: kho tri thức có ACL, skill/tool/MCP đã duyệt, bộ eval. Lộ trình: thí điểm đo ROI -> dựng platform -> mở rộng."
 > Senior tip: thước đo thành công ở tập đoàn không phải "số người dùng AI" mà là **số giờ công tiết kiệm được trên những quy trình cụ thể có chủ sở hữu**. Hãy thiết kế mọi flow sao cho con số đó đo được ngay từ ngày đầu.`,
   follow: ['Bạn phòng prompt injection cho một agent đọc email khách hàng thế nào?', 'Khi nào bạn chọn triển khai qua Bedrock/Vertex thay vì Claude API trực tiếp?', 'Làm sao chứng minh ROI của nền tảng AI cho ban lãnh đạo?'],
   tags: ['enterprise', 'workflow', 'agent', 'governance', 'kiến trúc']
@@ -2491,6 +2500,9 @@ if (call.name().equals("send_reply")) {
 ### Trả lời mẫu khi phỏng vấn
 "Indirect prompt injection là nội dung bên thứ ba (email, web) chứa lệnh độc. Phòng thủ nhiều lớp: dữ liệu không tin cậy chỉ vào tool_result, JSON escape, metadata nguồn, system prompt nêu chính sách 'dữ liệu không ghi đè hướng dẫn', sàng lọc Haiku, và quan trọng nhất là least privilege: agent auto-reply không có tool export_customers, send_email chỉ gửi cho người gửi gốc (validate trong code, không tin model). Giả định injection sẽ thành công một ngày, thiết kế sao cho thiệt hại tối thiểu."
 
+
+### Trả lời mẫu khi phỏng vấn
+"Indirect injection là dữ liệu bên thứ ba (email, web) chứa lệnh độc. Phòng thủ nhiều lớp: dữ liệu không tin cậy chỉ vào tool_result, JSON escape, metadata nguồn. System prompt nêu dữ liệu không ghi đè hướng dẫn. Least privilege ở code: tool gửi email validate to == originalSender, tool DB chỉ SELECT trên view, không run_sql. Hành động nguy hiểm (refund, xoá) qua cổng duyệt người. Sàng lọc Haiku tùy chọn. Quan trọng nhất: giả định injection SẼ thành công một ngày, thiết kế tool/quyền sao cho thiệt hại tối thiểu."
 > Senior tip: khi review thiết kế agent, hỏi một câu: "nếu kẻ tấn công điều khiển **hoàn toàn** nội dung mà agent đọc, điều tệ nhất có thể xảy ra là gì?". Nếu câu trả lời là "rò rỉ dữ liệu" hay "mất tiền", hãy sửa ở tầng quyền và tool, không phải ở prompt.`,
   follow: ['Vì sao không nên đặt hướng dẫn của bạn vào trong tool_result?', 'Bạn red-team một agent đọc email như thế nào?', 'Sàng lọc tool output bằng Haiku tốn thêm bao nhiêu độ trễ và có đáng không?'],
   tags: ['prompt injection', 'security', 'tool_result', 'least privilege', 'guardrails'],
@@ -2834,6 +2846,9 @@ report.compareSlices(base, cand, "language", "ticket_length", "category");
 ### Trả lời mẫu khi phỏng vấn
 "Tôi bắt đầu bằng việc định nghĩa tiêu chí thành công đo được (F1, recall, độ trễ, chi phí), xây golden set từ ticket thật theo phân phối production kèm edge case, version hóa dữ liệu. Chấm bằng code cho phần khách quan (định dạng, tool call), LLM-as-judge có rubric cho phần chủ quan (đúng sự thật, đủ ý). Judge phải hiệu chỉnh với người chấm (đồng thuận ≥ 90%) mới tin được. Quy trình regression: so candidate với baseline trên cùng golden set, chạy nhiều lần lấy đa số, so theo slice (ngôn ngữ, độ dài), qua CI mới lên production, sau đó shadow/A/B nhỏ."
 
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi định nghĩa tiêu chí đo được (F1, recall, độ trễ, chi phí), xây golden set từ dữ liệu thật theo phân phối production kèm edge case, version hóa. Chấm bằng code cho phần khách quan, LLM-as-judge có rubric cho phần chủ quan. Judge phải hiệu chỉnh với người chấm 150-300 mẫu, đồng thuận ≥ 85-90% mới dùng. Regression: so candidate với baseline trên cùng golden set, chạy nhiều lần, so theo slice (ngôn ngữ, độ dài), qua CI, sau đó shadow/A/B nhỏ."
 > Senior tip: theo dõi **tỉ lệ đồng thuận giữa judge và người chấm** như một metric chính thức (vd ≥ 90% trên 200 mẫu). Khi đổi model judge hoặc rubric, đo lại con số này trước khi tin bất kỳ kết quả eval nào.`,
   follow: ['Golden set nên có bao nhiêu mẫu và lấy từ đâu?', 'Vì sao phải chạy nhiều lần mỗi ca trong eval LLM?', 'Bạn đưa eval vào CI mà không quá tốn chi phí thế nào?'],
   tags: ['eval', 'golden set', 'regression', 'LLM-as-judge', 'success criteria'],
