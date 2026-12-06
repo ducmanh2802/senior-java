@@ -2,6 +2,9 @@
  * GET /api/pay-reconcile — Vercel cron (vercel.json "crons", daily 01:15 UTC: Hobby plans allow only daily crons and
  *   fail the deploy on anything more frequent; on Vercel Pro switch to hourly "15 * * * *"). Safety net for lost webhooks.
  * See docs/PAYMENTS.md §6.
+ * Not a function of its own: the Hobby plan allows at most 12 functions per deployment, and as api/pay-reconcile.js
+ * (the 13th) every deploy failed from 2026-12-02 to 2026-12-06. vercel.json rewrites /api/pay-reconcile to
+ * /api/pay?job=reconcile, and api/pay.js hands that request to this handler.
  *
  * Auth:  Vercel cron sends "Authorization: Bearer <CRON_SECRET>" (same scheme as api/cron-news.js).
  *        CRON_SECRET missing → 503 not_configured; wrong / missing header → 401.

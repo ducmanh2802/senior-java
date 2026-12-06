@@ -20,6 +20,7 @@
 
 const crypto = require('crypto');
 const { send, guard, supabase, supabaseConfigured, PRODUCTS, payosConfigured, payosRequestSignature } = require('./_lib');
+const reconcile = require('./_pay-reconcile');   // cron /api/pay-reconcile, rewritten here (12-function Hobby limit)
 
 const PAYOS_URL = 'https://api-merchant.payos.vn/v2/payment-requests';
 const LINK_MINUTES = 30;
@@ -57,6 +58,8 @@ function returnRedirect(req, res) {
 }
 
 module.exports = async function handler(req, res) {
+  // vercel.json rewrites the cron path /api/pay-reconcile to /api/pay?job=reconcile; that handler checks CRON_SECRET
+  if (req.query && req.query.job === 'reconcile') return reconcile(req, res);
   if (req.method === 'GET') return returnRedirect(req, res);
   if (!payosConfigured() || !supabaseConfigured()) {
     return send(res, 503, { error: 'Thanh toán chưa mở (server chưa cấu hình payOS)', code: 'not_configured' });

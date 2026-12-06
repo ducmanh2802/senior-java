@@ -1,6 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "cleanUrls": true,
+  "rewrites": [
+    { "source": "/api/pay-reconcile", "destination": "/api/pay?job=reconcile" }
+  ],
   "crons": [
     { "path": "/api/cron-news", "schedule": "0 23 * * *" },
     { "path": "/api/pay-reconcile", "schedule": "15 1 * * *" }

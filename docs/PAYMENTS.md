@@ -87,7 +87,7 @@ payOS ──trình duyệt──> GET /api/pay?r=paid&o=<orderCode>&code=00&… 
 
 6. Đối soát (không cần payOS thật): `GET /api/pay-reconcile` không có header → 401; có `Authorization: Bearer <CRON_SECRET>` → `{ok, pending, checked, results}`. Trên Vercel: Project → Settings → Cron Jobs → `/api/pay-reconcile` → **Run** để chạy ngay.
 
-## 4b. Đối soát đơn `pending` (cron `api/pay-reconcile.js`)
+## 4b. Đối soát đơn `pending` (cron `/api/pay-reconcile`, code trong `api/_pay-reconcile.js`)
 
 Phòng khi webhook bị mất (payOS lỗi, deploy đúng lúc, function timeout…).
 
