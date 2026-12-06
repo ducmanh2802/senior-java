@@ -15551,7 +15551,7 @@ class GrpcClientFactory implements FactoryBean<OrderClient> {
 ### 7. Ví dụ đời thực
 Một công ty chứng khoán có thư viện nội bộ {{PartnerClientFactory}} dùng cho 20 service. Ban đầu {{getObjectType()}} trả về {{null}} với comment "kiểu chỉ biết sau khi đọc config". Ở local, config luôn có nên không ai thấy gì; khi deploy lên namespace thiếu secret, 3/20 pod crashloop: log {{BeanCreationException: Error creating bean with name 'partnerClientFactory'}} rồi {{FactoryBean threw exception}}, còn các service khác báo {{NoSuchBeanDefinitionException: expected at least 1 bean which qualifies as autowire candidate}}. Điều tra mất 2 giờ vì stack trace chỉ trỏ tới class thư viện, không trỏ tới config thiếu. Sửa: {{getObjectType()}} trả {{PartnerClient.class}}, {{getObject()}} kiểm tra property và ném {{IllegalStateException}} có tên property, thêm {{@ConditionalOnProperty}} để tắt hẳn khi không cấu hình. Kết quả: pod thiếu config khởi động bình thường với tính năng tắt, log lỗi nêu đúng tên property, thời gian điều tra lần sau còn 5 phút.
 
-### 8. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Tôi dùng @Bean cho gần như mọi trường hợp: khai báo method trong @Configuration, Spring gọi một lần và giữ kết quả singleton, hoặc theo scope nếu tôi đặt @Scope. Tôi chỉ viết FactoryBean khi tích hợp thư viện cần logic tạo phức tạp hoặc kiểu thật chỉ biết lúc chạy. Khác biệt cốt lõi là với @Bean tôi khai báo kiểu trả về ngay trên method, còn với FactoryBean Spring coi bean đó là nhà máy: inject kiểu T thì nhận getObject, inject FactoryBean hoặc gọi getBean với tiền tố & thì nhận nhà máy. Điểm tôi luôn cẩn thận là getObjectType phải trả kiểu cụ thể nhất, vì Spring dùng nó để match theo kiểu trước khi tạo object; nếu trả null, Spring buộc phải instantiate sớm và lỗi sẽ nổ ở môi trường thiếu cấu hình chứ không phải ở máy dev. Tôi cũng kiểm tra isSingleton có đúng với getObject hay không, và tránh để hai bean cùng kiểu mà không có Primary hay Qualifier."
 
 > Senior tip: hãy coi FactoryBean là "constructor có trạng thái": mọi thứ nên nằm trong getObject(), getObjectType() phải thuần và trả kiểu cụ thể, và luôn có một test khởi động context với config thiếu để bắt lỗi sớm. Trong hệ thống ngân hàng, một FactoryBean trả null kiểu là đủ để cả service không boot — đừng để nó là bí ẩn chỉ người viết hiểu.`,
@@ -15646,7 +15646,7 @@ Với JPA, Hibernate 5.2+ đã mặc định trì hoãn lấy connection tới l
 ### 7. Ví dụ đời thực
 Một hệ thống danh mục sản phẩm dùng {{@Cacheable}} + {{@Transactional}} trên cùng method, cache hit 97%. Khi chạy 4.000 request/giây giờ cao điểm, Hikari {{maximumPoolSize=50}} luôn có {{hikaricp.connections.pending}} 60–120 và p99 620ms dù DB chỉ chạy 3% CPU. Điều tra: thread dump cho thấy 50 connection đều đang bị giữ bởi các request mà log không có câu SQL nào (cache hit) — vì transaction advisor nằm ngoài cache advisor. Sửa: khai báo {{@EnableCaching(order = 100)}} và {{@EnableTransactionManagement(order = 200)}}, đồng thời bọc {{LazyConnectionDataSourceProxy}}. Kết quả: pending còn 0–5, p99 180ms, số connection thực dùng giảm từ 50 xuống 12, và DB không còn bị giữ lock từ các transaction rỗng.
 
-### 8. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Spring không lồng nhiều proxy cho @Transactional, @Cacheable và @Async; nó gom tất cả advisor khớp vào một proxy và sắp theo Ordered, số nhỏ chạy trước khi đi vào. Vấn đề là mặc định transaction và cache đều dùng LOWEST_PRECEDENCE nên thứ tự không xác định, và trong thực tế rất hay ra transaction ở ngoài cache. Khi đó cache hit vẫn mở transaction, và với DataSourceTransactionManager là vẫn lấy một connection từ Hikari dù không chạy SQL, nên pool bị vắt kiệt bởi những request lẽ ra không cần DB. Tôi xử lý bằng hai lớp: khai báo order tường minh để cache advisor nằm ngoài, và bọc LazyConnectionDataSourceProxy để connection thật chỉ lấy khi có câu SQL đầu tiên. Tôi cũng không đặt @Async và @Transactional trên cùng một method, vì transaction gắn với thread nên async sẽ chạy ngoài transaction hoặc commit trước khi việc async xong. Cuối cùng tôi kiểm chứng bằng integration test đếm số lần lấy connection, chứ không suy luận từ annotation."
 
 > Senior tip: trong review, hãy hỏi đúng một câu cho method có từ hai annotation AOP trở lên: "advisor nào nằm ngoài, và nếu nó không cần tài nguyên thì có đang giữ tài nguyên không?". Đó là cách nhanh nhất để bắt lỗi pool exhaustion do transaction rỗng — loại lỗi không hiện trong log, chỉ hiện trong Hikari pending và p99.`,
@@ -15757,7 +15757,7 @@ Spring chính thức khuyến nghị constructor injection; từ Spring 4.3, m�
 ### 7. Ví dụ đời thực
 Một service quản lý đơn hàng có 14 field {{@Autowired}}, trong đó {{FraudClient}} khai báo {{required = false}} vì "môi trường test không có module chống gian lận". Ở production, một lần deploy nhầm profile đã loại module đó khỏi context: service vẫn khởi động bình thường, mọi đơn không đi qua bước chấm điểm gian lận, khoảng 400 đơn/ngày bị duyệt mà không kiểm tra, thiệt hại quy ra khoảng 180 triệu đồng. Điều tra rất lâu vì không có log lỗi nào: field đơn giản là {{null}}, và dòng gọi {{fraudClient.score(order)}} nằm sau một {{if (fraudClient != null)}} nên im lặng bỏ qua. Sửa: chuyển sang constructor + {{ObjectProvider}}, thêm health check "có mặt FraudClient", và thêm một test khởi động context với từng profile để khẳng định bean bắt buộc tồn tại. Kết quả: profile thiếu bean làm deploy fail ngay ở CI thay vì âm thầm bỏ nghiệp vụ.
 
-### 8. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "@Autowired do AutowiredAnnotationBeanPostProcessor xử lý, không phải JVM. Ở bước populateBean, post-processor này quét field và method có @Autowired, @Inject hoặc @Value, dựng InjectionMetadata rồi cache theo class, sau đó gọi resolveDependency cho từng điểm inject. resolveDependency tìm bean theo kiểu, nếu nhiều thì ưu tiên @Primary rồi @Priority rồi tên field, còn Map và ObjectProvider là các kiểu đặc biệt được xử lý riêng. Constructor injection chạy sớm hơn, trong createBeanInstance, nên nó là một phần của việc tạo object: dependency là final, không thể null, test được bằng new, và lỗi thiếu bean nổ ngay lúc khởi động. Vì vậy tôi dùng constructor injection cho dependency bắt buộc, và ObjectProvider cho dependency tuỳ chọn thay vì @Autowired(required=false) rồi null. Tôi cũng tránh @Autowired trên field static vì Spring bỏ qua, và luôn đọc kỹ UnsatisfiedDependencyException để biết field nào thiếu bean."
 
 > Senior tip: nguyên tắc của tôi là "mọi dependency bắt buộc phải nằm trên constructor; dependency tuỳ chọn phải tự nói rõ khi vắng mặt thì làm gì". Khi một class có quá 6 tham số constructor, đó không phải vấn đề của Spring mà là dấu hiệu class đang làm quá nhiều việc — hãy tách nó.`,
@@ -15854,7 +15854,7 @@ Ba chi tiết quan trọng:
 ### 8. Ví dụ đời thực
 Một aggregator báo giá chứng khoán gọi 5 API đối tác bằng {{supplyAsync}} mặc định. Ngày thường p99 800ms, không ai để ý. Flash sale 300 request/giây: 7 worker của {{commonPool}} đều nằm trong {{socketRead}}, các request khác phải xếp hàng, p99 nhảy lên 45 giây; đồng thời job báo cáo cuối ngày dùng {{parallelStream}} bị "đói" CPU và chạy chậm 40 phút, khiến báo cáo gửi trễ. Điều tra: thread dump cho thấy 7 thread {{ForkJoinPool.commonPool-worker-*}} đều chờ I/O, CPU chỉ 12%. Xử lý: chuyển sang {{ThreadPoolExecutor}} riêng 16–32 thread với queue 200, đặt {{orTimeout(1500ms)}} cho từng call, {{exceptionally}} trả {{Quote.unavailable}}, và thêm bulkhead {{Semaphore(50)}} cho toàn bộ request. Kết quả: p99 còn 1.8 giây, 0.6% request nhận giá trị mặc định nhưng không treo, job báo cáo trở lại bình thường, và metric {{executor.queued}} bắt được quá tải trước khi khách gọi.
 
-### 9. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Tôi không dùng CompletableFuture.supplyAsync mà không truyền executor, vì nó chạy trên ForkJoinPool.commonPool — pool dùng chung của cả JVM, số worker chỉ bằng số CPU trừ một, và nó cũng phục vụ parallelStream. Gọi HTTP trên đó là chiếm chỗ của người khác: khi đối tác chậm, vài worker bị khoá trong socketRead, CPU thấp nhưng p99 bùng nổ, và các chỗ khác dùng parallel stream chậm theo. Tôi dùng executor riêng cho I/O, queue ngắn để fail nhanh khi quá tải, mỗi stage có orTimeout và exceptionally để một đối tác lỗi không làm mất cả luồng. Tôi cũng nhớ rằng allOf không huỷ các stage khác khi một stage lỗi, và orTimeout chỉ hoàn thành future chứ không dừng lời gọi HTTP, nên HTTP client vẫn phải có timeout riêng. Cuối cùng tôi đo executor.active và executor.queued để biết pool có no hay không, thay vì chỉ nhìn CPU."
 
 > Senior tip: một quy tắc dễ nhớ: {{commonPool}} dành cho tính toán không chặn, còn mọi thứ gọi mạng hoặc đọc đĩa phải có executor riêng với hàng đợi hữu hạn. Nếu bạn thấy CPU thấp mà p99 cao, hãy mở thread dump và tìm các worker đang {{socketRead}} — đó gần như luôn là I/O chạy sai pool.`,
@@ -15957,7 +15957,7 @@ Với luồng tiền, tôi không dùng best-effort: hoặc gộp về một DB 
 ### 7. Ví dụ đời thực
 Một core banking 12 service, 40.000 giao dịch/ngày, thêm {{ledgerDataSource}} (không primary) để ghi sổ cái. Sau deploy, cả cụm crashloop với {{BeanCreationException: Field em in OrderService required a bean of type 'EntityManagerFactory' that could not be found}}: thêm DataSource thứ hai làm {{HibernateJpaConfiguration}} rút lui. Downtime 2 giờ, khoảng 1.400 giao dịch bị từ chối. Sửa tạm: đặt {{@Primary}} cho DataSource core và khai báo {{coreEmf}}/{{coreTx}} tường minh. Ngay sau đó, 3 giao dịch ném {{NoUniqueBeanDefinitionException}} vì {{@Transactional}} không có qualifier — sửa bằng {{@Transactional("coreTx")}} và gọi {{ledgerTx}} tường minh ở bước ghi sổ. Tệ hơn, đối soát phát hiện 2 ngày sổ cái thiếu 168 triệu: {{spring.flyway}} chỉ migrate DB chính, bảng {{ledger_entry}} thiếu cột {{reference}} nên insert fail trong job đêm mà không ai để ý. Sửa: hai bean {{Flyway}} với {{@FlywayDataSource}}, thêm health indicator cho ledger, và thêm test khởi động context với cả hai DataSource để CI bắt lỗi ngay.
 
-### 8. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Khi có hai DataSource, tôi không dựa vào auto-config của Boot nữa, vì HibernateJpaConfiguration và JpaRepositoriesAutoConfiguration dùng ConditionalOnSingleCandidate: hai bean không primary thì auto-config rút lui và app chết với lỗi thiếu EntityManagerFactory. Tôi khai báo tường minh cho từng DB: một HikariDataSource với ConfigurationProperties riêng, một LocalContainerEntityManagerFactoryBean có persistenceUnitName và packagesToScan riêng, một JpaTransactionManager riêng, và đánh Primary cho DB chính. EnableJpaRepositories phải có basePackages kèm entityManagerFactoryRef và transactionManagerRef, nếu không Spring scan cả hai package và báo entity bị map hai lần. Khi ghi sổ cái tôi luôn truyền tên transaction manager, vì Transactional không qualifier sẽ ném NoUniqueBeanDefinitionException lúc chạy chứ không lúc khởi động. Quan trọng nhất: hai DB khác nhau thì không có transaction chung, nên với tiền tôi không dùng ChainedTransactionManager best-effort mà chọn XA khi bắt buộc, hoặc outbox kèm bù trừ và đối soát định kỳ."
 
 > Senior tip: nguyên tắc "một transaction, một database" giúp tránh phần lớn sự cố tiền. Khi buộc phải có hai DB, hãy coi mỗi DB là một biên nhất quán riêng và thiết kế bù trừ ngay từ đầu — đừng để "best-effort 1PC" trở thành nợ kỹ thuật mà chỉ người trực đêm mới biết.`,
@@ -16950,30 +16950,94 @@ Hệ thống cache 50GB, 100k ops/s. Sentinel với một master 50GB → RAM m�
   topic: 'db',
   level: 'senior',
   q: 'MyBatis mapper XML và annotation mapper khác nhau thế nào, khi nào chọn cái nào?',
-  a: `**Tóm tắt:** XML cho SQL phức tạp và dynamic SQL dễ đọc; annotation cho CRUD đơn giản. Trong dự án lớn thường dùng XML cho query phức tạp và annotation cho query ngắn.
+  a: `**Tóm tắt:** XMLmapper phù hợp với SQL phức tạp, dynamic SQL nhiều điều kiện và báo cáo vì SQL tách ra file riêng, dễ đọc, dễ review và dễ tối ưu. Annotationmapper (@Select, @Insert, @Results…) gọn hơn cho CRUD đơn giản (tìm theo id, lưu, xóa) và ít file cấu hình. Trong dự án lớn, nhóm thường kết hợp: XML cho query phức tạp, annotation cho CRUD lặp đi lặp lại.
 
-### Cơ chế
-MyBatis ánh xạ method interface sang SQL. Với XML, SQL nằm trong file mapper XML, hỗ trợ dynamic SQL. Với annotation, SQL viết ngay trong interface bằng @Select/@Insert/... và {{@SqlProvider}} cho dynamic.
+### Cơ chế hoạt động
+MyBatis ánh xạ mỗi method của một interface Java sang một câu SQL được định nghĩa bên ngoài (XML) hoặc bên trong (annotation). Khi ứng dụng khởi động, MyBatis đọc mapper, xây dựng MappedStatement chứa câu SQL, tham số và resultMap, rồi mỗi lần gọi method nó truyền tham số vào PreparedStatement và ánh xạ ResultSet sang đối tượng Java.
+
+- **XML mapper**: SQL nằm trong file .xml kèm theo interface, dùng thẻ <select>, <insert>, <update>, <delete>. Hỗ trợ dynamic SQL (<if>, <where>, <choose>, <foreach>) và resultMap lồng nhau.
+- **Annotation mapper**: SQL viết thẳng vào interface bằng @Select/@Insert/@Update/@Delete, tham số bằng #{param}, ánh xạ kết quả bằng @Results/@Result hoặc @ResultMap. Dynamic SQL phức tạp phải dùng @SqlProvider với một class riêng.
+- **MapperScannerConfigurer** (hoặc @MapperScan) quét các interface đánh @Mapper và đăng ký vào Spring/SqlSessionFactory.
+
+### Khi nào chọn XML
+1. **SQL dài hoặc phức tạp**: join nhiều bảng, subquery, hàm cửa sổ (window function), union. Vì sao: file XML dễ đọc hơn câu SQL một dòng trong annotation.
+2. **Dynamic SQL nhiều điều kiện**: tìm kiếm với 5–10 bộ lọc tùy chọn. Vì sao: <if>, <where>, <foreach> sinh SQL an toàn, tránh nối chuỗi thủ công gây SQL injection.
+3. **Báo cáo và thống kê**: SQL thường được DBA viết lại, cần review riêng. Vì sao: tách SQL ra file giúp DBA review mà không đụng code Java.
+4. **Stored procedure / hàm DB phức tạp**: gọi procedure với nhiều tham số OUT, con trỏ. Vì sao: XML khai báo tham số rõ ràng.
+
+### Khi nào chọn annotation
+1. **CRUD đơn giản**: findById, findAll, save, deleteById. Vì sao: ít code, không cần file XML riêng.
+2. **Prototyping / màn hình quản trị nội bộ**: query ít, thay đổi thường xuyên. Vì sao: sửa annotation nhanh hơn tạo file XML mới.
+3. **Số lượng query nhỏ (< 20–30)**: không xứng đáng với chi phí quản lý thêm file XML.
+
+### Ví dụ mapper XML
+~~~xml
+<mapper namespace="com.bank.mapper.OrderMapper">
+  <select id="findOrders" resultMap="orderResultMap">
+    SELECT o.id, o.customer_id, o.total, o.status, o.created_at
+    FROM orders o
+    <where>
+      <if test="customerId != null">AND o.customer_id = #{customerId}</if>
+      <if test="status != null">AND o.status = #{status}</if>
+      <if test="fromDate != null and toDate != null">
+        AND o.created_at BETWEEN #{fromDate} AND #{toDate}
+      </if>
+    </where>
+    ORDER BY o.created_at DESC
+    LIMIT #{pageSize} OFFSET #{offset}
+  </select>
+
+  <resultMap id="orderResultMap" type="Order">
+    <id property="id" column="id"/>
+    <result property="customerId" column="customer_id"/>
+    <result property="total" column="total"/>
+  </resultMap>
+</mapper>
+~~~
+
+### Ví dụ mapper annotation
+~~~java
+@Mapper
+public interface OrderMapper {
+    @Select("SELECT id, customer_id, total, status FROM orders WHERE id = #{id}")
+    @Results({
+        @Result(property = "id", column = "id"),
+        @Result(property = "customerId", column = "customer_id"),
+        @Result(property = "total", column = "total")
+    })
+    Order findById(Long id);
+
+    @Insert("INSERT INTO orders (customer_id, total, status, created_at) " +
+            "VALUES (#{customerId}, #{total}, #{status}, NOW())")
+    @Options(useGeneratedKeys = true, keyProperty = "id")
+    void insert(Order order);
+}
+~~~
 
 ### Bảng trade-off
-| Tiêu chí | XML | Annotation |
+| Tiêu chí | XML mapper | Annotation mapper |
 |---|---|---|
-| SQL phức tạp | Tốt | Khó đọc |
-| Dynamic SQL | Tốt (if/where/foreach) | Cần SqlProvider |
-| Refactor | Tách biệt | Gần code |
-| Review | Dễ | Nhanh |
-
-### Pitfall
-- Trộn hai kiểu gây khó maintain.
-- Annotation với SQL dài làm interface khó đọc.
+| SQL phức tạp | Dễ đọc, dễ sửa | Khó đọc, dòng dài |
+| Dynamic SQL | <if>/<where>/<foreach> tích hợp | Cần @SqlProvider + class riêng |
+| Review SQL | Dễ (DBA đọc file .xml) | Khó (nhúng trong Java) |
+| Số file | Thêm file .xml cho mỗi mapper | Không thêm file |
+| CRUD đơn giản | Phải tạo file XML | Gọn, viết ngay interface |
+| Kết quả phức tạp | resultMap rõ ràng | @Results/@ResultMap verbose |
 
 ### Ví dụ đời thực
-Dự án có 200 query: 30 query phức tạp dùng XML, 170 CRUD dùng annotation. Review PR nhanh hơn.
+Một hệ thống quản lý đơn hàng có khoảng 200 câu query MyBatis. Ban đầu team viết toàn bộ bằng annotation. Sau 6 tháng, file mapper có 800 dòng, SQL động dài khó đọc, 3 lần sửa sai sai cặp ngoặc trong @Select. Team phân chia lại: 30 câu query phức tạp (báo cáo doanh thu, tìm kiếm đơn hàng đa điều kiện) chuyển sang XML, 170 câu CRUD đơn giản giữ annotation. Kết quả: thời gian review PR giảm từ 2 ngày xuống 4 giờ, số lỗi SQL sai cú pháp trên production giảm 80%, và DBA có thể tối ưu câu SQL trong file XML mà không cần build lại Java.
+
+### Pitfall production
+- **Trộn lẫn hai kiểu không có convention**: cùng một bảng đôi khi query bằng XML, đôi khi bằng annotation → developer mới không biết tìm SQL ở đâu, tăng thời gian onboard.
+- **Annotation với SQL dài làm interface khó đọc**: một method @Select dài 20 dòng gây khó bảo trì, diff Git khó review.
+- **Dynamic SQL bằng annotation và @SqlProvider**: class SqlProvider tách ra file khác, dễ nhớ nhầm tham số và khó debug khi SQL sinh sai.
+- **Quên @ResultMap cho kết quả phức tạp**: MyBatis ánh xạ theo tên cột, nếu tên cột snake_case và trường camelCase không khớp → trường bị null im lặng.
+- **SQL không tham số hóa trong XML**: viết \${userInput} thay vì #{userInput} → SQL injection.
 
 ### Trả lời mẫu khi phỏng vấn
-MyBatis cho phép viết SQL trong XML hoặc annotation. XML phù hợp query phức tạp, dynamic SQL, vì dễ đọc và maintain. Annotation phù hợp CRUD đơn giản, giảm file. Trong dự án lớn tôi thường dùng XML cho query phức tạp và annotation cho query ngắn. Quan trọng là thống nhất convention trong team.
+"XML mapper tôi dùng khi SQL phức tạp, có nhiều điều kiện động hoặc là báo cáo cần DBA review, vì SQL tách ra file riêng dễ đọc, dễ sửa và có dynamic SQL an toàn như <if>, <where>, <foreach>. Annotation mapper tôi dùng cho CRUD đơn giản như tìm theo id, lưu, xóa, để giảm số file và viết nhanh hơn. Trong dự án lớn tôi thường kết hợp cả hai: XML cho khoảng 10–15% query phức tạp, annotation cho phần còn lại. Quan trọng nhất là team thống nhất quy ước để không trộn lẫn không có mục đích. Tôi cũng luôn dùng #{param} để tham số hóa, tránh \${} trừ khi thực sự cần thay tên bảng hay cột, và kiểm tra tên cột với tên trường Java để tránh ánh xạ sai im lặng."
 
-> Senior tip: Chọn theo độ phức tạp, không theo sở thích cá nhân.`,
+> Senior tip: dự án lớn nên quy ước XML cho query > 10 dòng hoặc có dynamic SQL, annotation cho CRUD < 5 dòng; lưu file XML cùng package với mapper interface và đặt tên trùng nhau (OrderMapper.xml vs OrderMapper.java) để tìm nhanh.`,
   follow: ['Dynamic SQL trong MyBatis hoạt động thế nào?', 'Khi nào nên dùng MyBatis thay vì JPA?'],
   tags: ['MyBatis', 'mapper', 'XML', 'annotation']
 }
@@ -16984,34 +17048,59 @@ MyBatis cho phép viết SQL trong XML hoặc annotation. XML phù hợp query p
   topic: 'db',
   level: 'senior',
   q: 'Trong MyBatis, #{} và \${} khác nhau thế nào và vì sao \${} gây SQL injection?',
-  a: `**Tóm tắt:** #{} là prepared statement (an toàn), \${} là string interpolation (nguy hiểm). Chỉ dùng \${} cho tên bảng/cột cố định.
+  a: `**Tóm tắt:** #{ } là tham số hóa qua PreparedStatement: MyBatis gửi câu SQL mẫu tới DB, DB biên dịch trước, rồi gán giá trị tham số, nên chống được SQL injection. \${ } là chèn chuỗi thẳng vào SQL trước khi gửi DB: nếu giá trị đầu vào chứa đoạn SQL độc hại, nó sẽ được thực thi. Chỉ dùng \${ } cho tên bảng, tên cột, hoặc ORDER BY đã được whitelist, không bao giờ dùng cho giá trị do người dùng nhập.
 
-### Cơ chế
-- #{}: MyBatis tạo PreparedStatement và set parameter, DB parse SQL trước. An toàn với injection.
-- \${}: MyBatis thay thế trực tiếp chuỗi vào SQL trước khi gửi DB. Nếu input chứa SQL thì injection.
+### Cơ chế hoạt động
+Khi MyBatis thực thi một câu có #{id}, nó tạo một PreparedStatement với chỗ trống ?, gửi câu SQL mẫu tới DB để biên dịch và lập kế hoạch thực thi, sau đó gọi setter (setLong, setString…) để gán giá trị. DB nhận giá trị dưới dạng dữ liệu, không phải dưới dạng lệnh SQL, nên kẻ tấn công không thể "bẻ khóa" câu SQL.
 
-### Ví dụ
+Khi dùng \${name}, MyBatis thay thế thẳng chuỗi vào câu SQL bằng cách nối chuỗi, sau đó mới gửi toàn bộ chuỗi SQL đến DB. DB nhận một câu SQL hoàn chỉnh đã chứa giá trị của người dùng, nên nếu giá trị chứa lệnh SQL, nó sẽ được thực thi cùng câu truy vấn.
+
+### Ví dụ an toàn và nguy hiểm
 ~~~java
-// An toàn
+// AN TOÀN: tham số hóa, DB nhận giá trị dưới dạng dữ liệu
 @Select("SELECT * FROM users WHERE id = #{id}")
 User findById(Long id);
 
-// Nguy hiểm
+// NGUY HIỂM: chèn chuỗi trực tiếp, giá trị người dùng thay đổi cấu trúc SQL
 @Select("SELECT * FROM users WHERE name = '\${name}'")
 User findByName(String name);
 ~~~
 
-### Pitfall
-- Dùng \${} cho giá trị người dùng.
-- Dùng \${} cho ORDER BY mà không whitelist.
+Kẻ tấn công truyền name là: admin' OR '1'='1 → câu SQL thành:
+SELECT * FROM users WHERE name = 'admin' OR '1'='1
+→ trả lại toàn bộ user.
+
+### Tại sao \${ } vẫn có mặt
+\${ } không thể thay thế hoàn toàn vì một số thành phần SQL không thể tham số hóa:
+- Tên bảng: SELECT * FROM \${tableName} (PreparedStatement không nhận tham số cho tên bảng)
+- Tên cột ORDER BY: ORDER BY \${sortColumn}
+- Schema, index, partition
+
+Nhưng với các trường này, bạn phải **whitelist** giá trị cho phép, chứ không cho trực tiếp input người dùng.
+
+### Ví dụ dùng \${ } an toàn với whitelist
+~~~java
+@Select("SELECT * FROM products ORDER BY \${sortColumn} \${sortDirection}")
+List<Product> findAll(@Param("sortColumn") String sortColumn,
+                      @Param("sortDirection") String sortDirection);
+// Trong service: kiểm tra sortColumn trong danh sách {"name", "price", "created_at"},
+// sortDirection trong {"ASC", "DESC"}, nếu không hợp lệ ném IllegalArgumentException.
+~~~
 
 ### Ví dụ đời thực
-API search theo tên: dùng \${name} → attacker nhập ' OR 1=1 → trả toàn bộ user. Sửa sang #{}.
+API tìm kiếm người dùng trên một hệ thống thương mại điện tử ban đầu dùng \${name} để lọc theo tên. Một nhà nghiên cứu bảo mật nhập vào ô tìm kiếm chuỗi: ' OR 1=1 -- . Kết quả: API trả lại danh sách hàng nghìn khách hàng, bao gồm cả dữ liệu nhạy cảm, thay vì danh sách rỗng hoặc một vài kết quả khớp. Điều tra: log MyBatis cho thấy câu SQL đã được nối chuỗi thành SELECT * FROM users WHERE name = '' OR 1=1 -- '. Nguyên nhân gốc: dùng \${ } cho giá trị người dùng. Sửa: đổi sang #{name} và thêm kiểm tra độ dài, trim đầu vào. Sau khi sửa, các thử nghiệm xâm nhập trên cùng trường không còn trả dữ liệu ngoài intended, và team thêm quy tắc kiểm tra code: mọi field truyền từ form tìm kiếm phải dùng #{ }.
+
+### Pitfall production
+- **Dùng \${ } cho giá trị người dùng**: lỗi SQL injection nghiêm trọng, lộ dữ liệu hoặc xóa bảng.
+- **Dùng \${ } cho ORDER BY không whitelist**: attacker truyền tên cột độc hại, có thể làm DB truy vấn cột không tồn tại hoặc lộ cấu trúc bảng qua thông báo lỗi.
+- **Gộp \${ } và #{ } trong cùng câu**: dễ nhầm lẫn, developer mới cho toàn bộ vào \${ } vì "viết ngắn gọn hơn".
+- **Tên bảng/cột từ cấu hình động**: nếu lấy từ file config chưa được kiểm duyệt, attacker có thể sửa config để chỉ tới bảng nhạy cảm.
+- **Log câu SQL với \${ }**: nếu in log câu SQL đã chèn giá trị, có thể lộ dữ liệu nhạy cảm vào log.
 
 ### Trả lời mẫu khi phỏng vấn
-#{} dùng PreparedStatement, an toàn injection. \${} nối chuỗi trực tiếp, nguy hiểm. Tôi chỉ dùng \${} cho tên bảng/cột/order by đã whitelist, còn giá trị luôn #{}.
+"#{ } tạo PreparedStatement: MyBatis gửi mẫu câu SQL tới DB, DB biên dịch trước, rồi gán giá trị dưới dạng dữ liệu, nên giá trị của người dùng không bao giờ bị hiểu là lệnh SQL – cách này chống SQL injection. \${ } chèn chuỗi thẳng vào SQL trước khi gửi DB, nên nếu giá trị chứa đoạn SQL độc hại nó sẽ được thực thi. Tôi chỉ dùng \${ } cho những chỗ PreparedStatement không nhận tham số, như tên bảng, tên cột hoặc ORDER BY, và bắt buộc phải whitelist giá trị cho phép trước. Với mọi giá trị do người dùng nhập – tên, email, mã đơn hàng – tôi luôn dùng #{ }. Trong thực tế, tôi từng xử lý một sự cố SQL injection trên API tìm kiếm do dùng \${name}, sau đó đổi sang #{ } và thêm whitelist, sự cố không tái hiện. Tôi cũng tránh log câu SQL đã chèn giá trị để không lộ thông tin nhạy cảm."
 
-> Senior tip: Whitelist tên cột khi dùng \${} cho ORDER BY.`,
+> Senior tip: hãy coi mọi chuỗi truyền từ client là không tin cậy. Dùng #{ } làm mặc định, chỉ dùng \${ } khi bắt buộc (tên bảng/cột) và luôn whitelist. Thêm kiểm tra mã bảo mật (SAST) để phát hiện \${ } với input người dùng trước khi deploy.`,
   follow: ['Cách viết dynamic ORDER BY an toàn trong MyBatis?', 'PreparedStatement hoạt động thế nào?'],
   tags: ['MyBatis', 'SQL injection', 'prepared statement']
 }
@@ -17022,36 +17111,94 @@ API search theo tên: dùng \${name} → attacker nhập ' OR 1=1 → trả toà
   topic: 'db',
   level: 'senior',
   q: 'MyBatis dynamic SQL: if/where/foreach hoạt động thế nào và pitfall thường gặp?',
-  a: `**Tóm tắt:** Dynamic SQL build câu SQL theo điều kiện. if/where/foreach giúp tránh SQL sai cú pháp. Pitfall: where trim, foreach collection null.
+  a: `**Tóm tắt:** MyBatis dynamic SQL dùng các thẻ <if>, <where>, <foreach>, <choose>, <trim> để sinh câu SQL có điều kiện tại runtime, thay vì nối chuỗi thủ công dễ bị sai cú pháp và SQL injection. <where> tự thêm từ khóa WHERE và cắt AND/OR thừa ở đầu, <foreach> lặp collection để tạo mệnh đề IN hoặc chèn nhiều hàng. Pitfall thường gặp là quên <where> dẫn dư AND, collection rỗng làm SQL lỗi, và biểu thức test kiểm tra null không chính xác.
 
-### Cơ chế
-- <if test="...">: thêm đoạn SQL nếu điều kiện đúng.
-- <where>: tự thêm WHERE và trim AND/OR thừa.
-- <foreach>: lặp collection để tạo IN (...) hoặc batch insert.
+### Cơ chế hoạt động
+Dynamic SQL được xử lý bởi MyBatis trước khi gửi câu SQL tới JDBC. MyBatis duyệt các thẻ động, đánh giá biểu thức test trong OGNL, rồi ghép các đoạn SQL thành một câu hoàn chỉnh. Kết quả là một PreparedStatement với các tham số #{ }, an toàn như SQL tĩnh.
 
-### Ví dụ XML
+- **<if test="...">**: chèn đoạn SQL nếu biểu thức đúng. Dùng cho bộ lọc tùy chọn (tên, trạng thái, ngày…).
+- **<where>**: nếu có ít nhất một <if> bên trong sinh ra điều kiện, <where> thêm từ khóa WHERE và tự cắt AND/OR thừa ở đầu. Nếu không có điều kiện nào, <where> sinh ra chuỗi rỗng (không có WHERE).
+- **<foreach collection="..." item="..." separator=",">**: lặp collection, sinh ra giá trị cách nhau bởi dấu phẩy, dùng cho IN (...) hoặc chèn nhiều hàng (batch insert).
+- **<choose>/<when>/<otherwise>**: tương tự switch-case, chỉ chọn một nhánh.
+- **<trim prefix="..." suffixOverrides="...">**: kiểm soát chuỗi thêm vào trước/sau, dùng khi <where> không đủ linh hoạt.
+
+### Ví dụ tìm kiếm đa điều kiện
 ~~~xml
-<select id="find" resultType="User">
-  SELECT * FROM users
+<select id="searchOrders" resultMap="orderResultMap">
+  SELECT o.id, o.customer_id, o.total, o.status, o.created_at
+  FROM orders o
   <where>
-    <if test="name != null"> AND name = #{name}</if>
-    <if test="status != null"> AND status = #{status}</if>
+    <if test="customerId != null">AND o.customer_id = #{customerId}</if>
+    <if test="status != null">AND o.status = #{status}</if>
+    <if test="minTotal != null">AND o.total &gt;= #{minTotal}</if>
+    <if test="maxTotal != null">AND o.total &lt;= #{maxTotal}</if>
+    <if test="fromDate != null and toDate != null">
+      AND o.created_at BETWEEN #{fromDate} AND #{toDate}
+    </if>
+  </where>
+  ORDER BY o.created_at DESC
+</select>
+~~~
+
+Nếu caller chỉ truyền customerId, câu SQL sinh ra là:
+SELECT o.id, o.customer_id, o.total, o.status, o.created_at
+FROM orders o WHERE o.customer_id = ?
+Nếu không truyền gì, câu SQL là:
+SELECT o.id, o.customer_id, o.total, o.status, o.created_at
+FROM orders o
+(vì <where> sinh chuỗi rỗng, không có WHERE)
+
+### Ví dụ dùng foreach cho mệnh đề IN
+~~~xml
+<select id="findByIds" resultType="Order">
+  SELECT * FROM orders
+  <where>
+    <if test="ids != null and !ids.empty">
+      AND id IN
+      <foreach item="id" collection="ids" open="(" separator="," close=")">
+        #{id}
+      </foreach>
+    </if>
   </where>
 </select>
 ~~~
 
-### Pitfall
-- Thiếu <where> dẫn AND thừa.
-- foreach collection rỗng → SQL lỗi.
-- test expression null handling.
+Với ids = [101, 102, 103] → ... AND id IN (?, ?, ?)
+Với ids rỗng hoặc null → <if> không đúng, không sinh AND id IN (tránh SQL lỗi: IN () là không hợp lệ).
+
+### Ví dụ dùng foreach chèn nhiều hàng
+~~~xml
+<insert id="insertBatch">
+  INSERT INTO order_items (order_id, product_id, quantity, price)
+  VALUES
+  <foreach item="item" collection="items" separator=",">
+    (#{item.orderId}, #{item.productId}, #{item.quantity}, #{item.price})
+  </foreach>
+</insert>
+~~~
+
+### Bảng trade-off
+| Cách viết | Ưu điểm | Nhược điểm |
+|---|---|---|
+| SQL tĩnh, không dynamic | Nhanh, DB cache kế hoạch | Không linh hoạt với bộ lọc tùy chọn |
+| Nối chuỗi thủ công (StringBuilder) | Tự do | Dễ bị SQL injection, sai cú pháp, khó bảo trì |
+| MyBatis dynamic SQL (<if>/<where>/<foreach>) | An toàn tham số hóa, sinh SQL đúng cú pháp | XML dài, cần học thẻ MyBatis |
+| @SqlProvider (annotation) | Giữ SQL gần code Java | Class riêng, khó debug, verbose |
 
 ### Ví dụ đời thực
-Search form có nhiều filter optional. Dùng where + if giúp query linh hoạt và không lỗi cú pháp.
+Một màn hình tìm kiếm đơn hàng có 6 bộ lọc tùy chọn: mã khách hàng, trạng thái, tổng tiền min/max, ngày từ/đến. Ban đầu team viết bằng StringBuilder nối chuỗi trong Java. Kết quả: 3 lần production lỗi do quên dấu AND, thiếu dấu cách, và một lần gần bị SQL injection do thiếu tham số hóa. Team chuyển sang MyBatis dynamic SQL với <if> và <where> như ví dụ trên. Kết quả: số câu SQL sinh ra đúng 100%, thời gian viết bộ lọc mới giảm từ 2 giờ xuống 30 phút, và các tester có thể kiểm tra từng trường hợp (chỉ customerId, chỉ status, cả hai…) mà không lo sai cú pháp SQL.
+
+### Pitfall production
+- **Quên <where>**: viết <if> riêng lẻ dẫn câu SQL có AND thừa ở đầu (… FROM orders AND o.status = ?) → lỗi cú pháp.
+- **<foreach> với collection rỗng hoặc null**: nếu không kiểm tra <if test="... != null and !...empty">, có thể sinh IN () hoặc VALUES () → SQL lỗi.
+- **Biểu thức test kiểm tra null sai**: dùng customerId != null nhưng giá trị là chuỗi rỗng "" → vẫn sinh điều kiện với chuỗi rỗng, có thể không trả kết quả mong muốn.
+- **Dấu &lt; và &gt; trong XML**: viết < hoặc > thẳng trong test expression bị trình xử lý XML hiểu sai, phải dùng &lt;, &gt; hoặc CDATA.
+- **Không thử tất cả trường hợp bộ lọc null**: chỉ test với đầy đủ điều kiện, production gặp trường hợp toàn bộ null thì hành vi khác dự kiến.
 
 ### Trả lời mẫu khi phỏng vấn
-Dynamic SQL cho phép build query theo điều kiện. if/where/foreach là các tag phổ biến. where tự xử lý AND/OR và WHERE. Pitfall thường là collection rỗng và biểu thức null. Tôi luôn test với input rỗng và null.
+"MyBatis dynamic SQL cho phép xây dựng câu SQL có điều kiện tại runtime mà không phải nối chuỗi thủ công. Tôi hay dùng <if> cho mỗi bộ lọc tùy chọn, bọc toàn bộ trong <where> để MyBatis tự thêm từ khóa WHERE và cắt AND/OR thừa, dùng <foreach> cho mệnh đề IN hoặc chèn nhiều hàng, và <choose> khi chỉ muốn chọn một nhánh. Lợi ích lớn nhất là câu SQL vẫn được tham số hóa bằng #{ }, nên an toàn như SQL tĩnh, và MyBatis đảm bảo cú pháp đúng kể khi một số bộ lọc không được cung cấp. Pitfall tôi thường tránh: quên <where> gây dư AND, collection rỗng trong <foreach> gây IN () không hợp lệ, và biểu thức kiểm tra null không chính xác. Trước khi deploy, tôi luôn thử dynamic SQL với các trường hợp: đầy đủ bộ lọc, chỉ một bộ lọc, và toàn bộ null."
 
-> Senior tip: Luôn test dynamic SQL với tất cả filter null.`,
+> Senior tip: trước khi đưa dynamic SQL lên production, hãy viết thử nghiệm với tất cả tổ hợp bộ lọc null/không null, đặc biệt là trường hợp toàn bộ null, và xem câu SQL thực sự sinh ra trong log DEBUG của MyBatis. Một thẻ <if> quên <where> có thể làm hỏng toàn bộ màn hình tìm kiếm.`,
   follow: ['Batch insert bằng foreach trong MyBatis?', 'Cách test dynamic SQL?'],
   tags: ['MyBatis', 'dynamic SQL', 'if', 'where', 'foreach']
 }
@@ -17062,37 +17209,87 @@ Dynamic SQL cho phép build query theo điều kiện. if/where/foreach là các
   topic: 'db',
   level: 'lead',
   q: 'MyBatis resultMap, association/collection và N+1: cách giải quyết và so sánh với JPA?',
-  a: `**Tóm tắt:** resultMap ánh xạ cột sang object phức tạp. association/collection dễ gây N+1 nếu không dùng join hoặc batch. So với JPA, MyBatis kiểm soát SQL rõ hơn nhưng phải tự tối ưu.
+  a: `**Tóm tắt:** resultMap của MyBatis ánh xạ cột kết quả sang thuộc tính đối tượng Java, hỗ trợ đối tượng lồng nhau qua association (1-1) và collection (1-N). Nếu dùng association/collection mà không tham gia JOIN hoặc không bật lazy loading, sẽ gây vấn đề N+1: truy vấn danh sách 100 đơn hàng rồi truy vấn thêm 100 lần để lấy Items → 101 câu SQL. MyBatis kiểm soát SQL chặt chẽ hơn JPA, nhưng developer phải tự tối ưu N+1.
 
-### Cơ chế
-- resultMap: định nghĩa mapping cột → property, hỗ trợ nested object.
-- association: 1-1, collection: 1-N.
-- N+1: load list rồi load từng phần tử → nhiều query.
+### Cơ chế hoạt động
+Khi một câu SELECT trả về nhiều cột, MyBatis cần biết cột nào ánh xạ sang thuộc tính nào. Nếu tên cột và tên thuộc tính khớp đúng (ví dụ cột order_id và thuộc tính orderId), MyBatis có thể ánh xạ tự động. Nếu không khớp (snake_case vs camelCase) hoặc kết quả là đối tượng lồng nhau, bạn viết resultMap trong mapper XML.
 
-### Giải pháp
-- JOIN + resultMap nested.
-- resultMap với fetchType="lazy" trên association/collection + SqlSession.
-- Batch loading bằng IN query.
+- **resultMap**: định nghĩa cách ánh xạ cột ResultSet sang thuộc tính đối tượng, bao gồm <id> cho khóa chính và <result> cho các trường thường.
+- **association**: ánh xạ một đối tượng con (1-1), ví dụ Order chứa Customer.
+- **collection**: ánh xạ danh sách đối tượng con (1-N), ví dụ Order chứa danh sách Item.
+- **fetchType="lazy"**: asociación/collection chỉ được truy vấn khi lần đầu truy cập thuộc tính, cần SqlSession vẫn đang mở.
 
-### So sánh MyBatis vs JPA
-| Tiêu chí | MyBatis | JPA |
+### Ví dụ resultMap với association và collection
+~~~xml
+<resultMap id="orderWithCustomerAndItems" type="Order">
+  <id property="id" column="order_id"/>
+  <result property="total" column="total"/>
+  <result property="createdAt" column="created_at"/>
+
+  <association property="customer" javaType="Customer">
+    <id property="id" column="customer_id"/>
+    <result property="name" column="customer_name"/>
+    <result property="email" column="customer_email"/>
+  </association>
+
+  <collection property="items" ofType="OrderItem">
+    <id property="id" column="item_id"/>
+    <result property="productId" column="product_id"/>
+    <result property="quantity" column="quantity"/>
+    <result property="price" column="price"/>
+  </collection>
+</resultMap>
+
+<select id="findOrderWithDetails" resultMap="orderWithCustomerAndItems">
+  SELECT o.id as order_id, o.total, o.created_at,
+         c.id as customer_id, c.name as customer_name, c.email as customer_email,
+         i.id as item_id, i.product_id, i.quantity, i.price
+  FROM orders o
+  LEFT JOIN customers c ON o.customer_id = c.id
+  LEFT JOIN order_items i ON o.id = i.order_id
+  WHERE o.id = #{id}
+</select>
+~~~
+
+### Vì sao sinh N+1 và cách giải quyết
+Khi truy vấn danh sách 100 đơn hàng, nếu mỗi Order có association customer và collection items được lazy-load, MyBatis sẽ:
+1. Chạy 1 câu SELECT danh sách đơn hàng.
+2. Với mỗi đơn hàng, chạy thêm 1 câu để lấy Customer (100 câu).
+3. Với mỗi đơn hàng, chạy thêm 1 câu để lấy Items (100 câu).
+
+Tổng: 1 + 100 + 100 = 201 câu SQL — vấn đề N+1.
+
+**Giải pháp 1: JOIN + resultMap lồng (gợi ý)**
+Gộp tất cả vào một câu JOIN như ví dụ trên. Một câu SQL lấy đủ dữ liệu, khuyên dùng khi dữ liệu liên quan không quá lớn.
+
+**Giải pháp 2: Lazy loading**
+Đặt fetchType="lazy" trên association/collection. Dữ liệu chỉ được tải khi truy cập. Nhược điểm: cần SqlSession còn mở, và nếu truy cập nhiều lần vẫn có thể gây nhiều câu SQL nhỏ.
+
+**Giải pháp 3: Batch loading bằng IN query**
+Truy vấn danh sách ID cha, sau đó truy vấn tất cả con trong một câu với WHERE id IN (...), rồi gộp trong Java. Giảm N+1 xuống khoảng 2–3 câu SQL.
+
+### So sánh MyBatis với JPA về N+1
+| Tiêu chí | MyBatis | JPA / Hibernate |
 |---|---|---|
-| Kiểm soát SQL | Cao | Thấp |
-| N+1 | Tự xử lý | Fetch join/EntityGraph |
-| Cache | Có | Có |
-| Learning curve | Thấp | Cao |
-
-### Pitfall
-- Lazy loading ngoài phạm vi SqlSession → MyBatis ném lỗi hoặc trả dữ liệu rỗng (MyBatis không có LazyInitializationException như JPA/Hibernate).
-- Collection lớn gây memory.
+| Kiểm soát SQL | Tuyệt đối, developer viết SQL | Hibernate sinh SQL, kiểm soát thấp hơn |
+| Xử lý N+1 | Tự JOIN, batch hoặc lazy-loading | @EntityGraph, JOIN FETCH, @BatchSize |
+| Lazy loading | Cần SqlSession mở, không có LazyInitializationException | Có LazyInitializationException nếu session đóng |
+| Học tập | Dễ bắt đầu, viết SQL thuần | Phải hiểu lifecycle, persistence context |
 
 ### Ví dụ đời thực
-Order list 1000 đơn, mỗi đơn load items → 1001 query. Dùng JOIN + resultMap giảm còn 1 query.
+Một màn hình danh sách đơn hàng hiển thị 1000 đơn kèm theo khách hàng và các mục hàng. Code ban đầu dùng resultMap với association customer và collection items nhưng gọi riêng lẻ (không JOIN). Log SQL cho thấy 1 câu SELECT đơn hàng + 1000 câu SELECT khách hàng + 1000 câu SELECT order_item = 2001 câu, màn hình tải 8 giây. Điều tra: mỗi lần duyệt danh sách để hiển thị, MyBatis lazy-load dữ liệu liên quan. Sửa: viết lại câu SQL dùng LEFT JOIN customers và LEFT JOIN order_items, cùng resultMap lồng nhau như ví dụ. Kết quả: giảm còn 1 câu SQL, màn hình tải xuống dưới 500ms, và số kết nối DB dùng đồng thời giảm rõ rệt giờ cao điểm.
+
+### Pitfall production
+- **Lazy loading ngoài phạm vi SqlSession**: MyBatis ném lỗi hoặc trả dữ liệu rỗng (không có LazyInitializationException rõ ràng như Hibernate), khó debug.
+- **Collection lớn trong resultMap**: JOIN nhiều bảng có thể tạo hàng trung gian (cartesian product) nếu không cẩn thận, làm query chậm hơn thay vì nhanh hơn.
+- **Tên cột không khớp tên thuộc tính**: MyBatis ánh xạ theo tên, nếu sai → trường bị null im lặng, không báo lỗi.
+- **Quên <id> trong resultMap**: MyBatis có thể không nhận diện chính xác bản ghi, gây trùng lặp dữ liệu khi tập hợp.
+- **Truy vấn danh sách lớn với JOIN**: bộ nhớ Java phải chứa toàn bộ kết quả phẳng, có thể gây OOM với hàng trăm nghìn dòng.
 
 ### Trả lời mẫu khi phỏng vấn
-MyBatis resultMap cho phép map object phức tạp. association/collection có thể gây N+1. Tôi dùng JOIN hoặc batch loading. So với JPA, MyBatis kiểm soát SQL rõ hơn nhưng phải tự tối ưu. Chọn MyBatis khi cần SQL phức tạp và performance; JPA khi CRUD nhanh.
+"resultMap của MyBatis là cách tôi ánh xạ cột ResultSet sang thuộc tính Java, và hỗ trợ đối tượng lồng nhau qua association cho quan hệ 1-1 và collection cho quan hệ 1-N. Nếu dùng association/collection mà không JOIN, sẽ gặp vấn đề N+1: truy vấn danh sách 100 đơn hàng rồi mỗi đơn hàng lại truy vấn thêm khách hàng và mục hàng, tổng cộng hơn 200 câu SQL. Tôi xử lý N+1 theo ba cách: JOIN nhiều bảng vào một câu SQL kèm resultMap lồng (phổ biến nhất), lazy-loading cho dữ liệu ít truy cập, hoặc batch loading bằng IN query để giảm xuống vài câu SQL. So với JPA, MyBatis cho tôi kiểm soát SQL tuyệt đối nhưng tôi phải tự tối ưu N+1. Trong thực tế, tôi từng xử lý màn hình danh sách 1000 đơn hàng từ 8 giây xuống dưới 500ms bằng cách chuyển sang JOIN + resultMap lồng. Tôi luôn theo dõi log SQL để phát hiện N+1 sớm."
 
-> Senior tip: Luôn kiểm tra số query bằng log SQL.`,
+> Senior tip: hãy bật log SQL ở mức DEBUG trong môi trường phát triển và đếm số câu SQL cho mỗi màn hình danh sách. Nếu thấy số câu SQL tăng theo số bản ghi (1 + N + N…), đó là dấu hiệu N+1 và bạn cần JOIN hoặc batch loading ngay trước khi đến production.`,
   follow: ['MyBatis cache hoạt động thế nào?', 'Khi nào chọn MyBatis thay JPA?'],
   tags: ['MyBatis', 'resultMap', 'N+1', 'JPA']
 }
@@ -17103,40 +17300,61 @@ MyBatis resultMap cho phép map object phức tạp. association/collection có 
   topic: 'db',
   level: 'senior',
   q: 'Redis single-threaded nhưng vì sao nhanh, và vì sao một lệnh KEYS hoặc big key có thể làm treo cả server?',
-  a: `**Tóm tắt:** Redis xử lý mọi lệnh trên một event loop đơn luồng; nhanh nhờ RAM + cấu trúc compact, nhưng lệnh O(N) lớn chặn toàn bộ request khác.
+  a: `**Tóm tắt:** Redis xử lý mọi lệnh trên một event loop đơn luồng, nên nhanh nhờ không có khóa (lock), không chia sẻ dữ liệu giữa luồng và toàn bộ dữ liệu ở RAM. Tuy nhiên, đúng vì đơn luồng, một lệnh O(N) lớn như KEYS * hoặc HGETALL trên big key sẽ chặn event loop, làm tất cả client khác phải chờ, p99 latency tăng từ milliseconds lên hàng trăm milliseconds hoặc giây.
 
-### Kiến thức cần biết trước
-- Event loop: một vòng lặp nhận socket readable và xử lý lệnh.
-- Big key: key chứa rất nhiều phần tử.
-- KEYS: quét toàn bộ keyspace.
+### Cơ chế hoạt động
+Redis mô hình đơn luồng:
+1. Client kết nối qua TCP và gửi lệnh định dạng RESP (REdis Serialization Protocol).
+2. Event loop của Redis sử dụng multiplexing (epoll/kqueue) để chờ socket có dữ liệu.
+3. Khi socket đọc được, Redis phân tích lệnh, tìm hàm xử lý tương ứng và thực thi trên cấu trúc dữ liệu trong RAM.
+4. Gửi phản hồi trở lại client.
 
-### Cơ chế từng bước
-1. Client gửi lệnh qua TCP.
-2. Event loop poll socket, đọc command.
-3. Parse RESP, thực thi trên data structure RAM.
-4. Ghi response.
+Vì chỉ một luồng thực thi lệnh, không có tranh chấp trên dữ liệu, không cần khóa, và không có chi phí chuyển đổi ngữ cảnh luồng. Do đó Redis xử lý được hàng nghìn đến hàng trăm nghìn lệnh mỗi giây với latency dưới 1 millisecond đối với các lệnh O(1).
 
-VÌ SAO nhanh: không thread, không lock, không disk I/O nóng; cache CPU; compact structures.
+### Vì sao lệnh lớn chặn toàn bộ server
+Vì event loop chỉ xử lý **một lệnh tại một thời điểm**, lệnh còn lại phải xếp hàng trong hàng đợi sự kiện. Nếu một lệnh tốn 300ms để thực thi, tất cả client khác trong 300ms đó nhận phản hồi chậm, dù lệnh của chúng chỉ O(1).
 
-VÌ SAO treo: event loop không trả socket khác đến khi lệnh xong. KEYS * trên 10 triệu key có thể 100ms–s; big key HGETALL 1 triệu field serialize lớn.
+- **KEYS ***: quét toàn bộ keyspace, độ phức tạp O(N) với N là tổng số key. Trên 10 triệu key, KEYS * có thể tốn 100ms đến vài giây, trong lúc đó server không phản hồi lệnh khác.
+- **HGETALL trên big key**: một Hash chứa triệu trường, HGETALL phải serialize toàn bộ, tốn CPU và RAM tạm, latency cao.
+- **SMEMBERS, LRANGE, ZRANGE trên tập lớn**: cùng nguyên lý, O(N) chặn event loop.
+
+### Ví dụ số liệu
+| Lệnh | Kích thước | Latency ước tính | Ảnh hưởng |
+|---|---|---|---|
+| GET key nhỏ | 1 key | < 1 ms | Không rõ rệt |
+| KEYS * | 1 triệu key | 100ms – vài giây | Chặn toàn bộ server |
+| HGETALL big key | 2 triệu trường | 200ms – 1 giây | Các client khác chờ |
 
 ### Ví dụ đời thực
-Key session:cart chứa 2 triệu item. HGETALL mất 300ms → toàn client chờ, p99 từ 2ms lên 400ms.
+Một hệ thống giỏ hàng lưu key session:cart dưới dạng Hash, mỗi giỏ chứa 2 triệu mục (mục = mã sản phẩm → số lượng). Một admin gọi HGETALL session:cart:123 để kiểm tra. Lệnh này tốn khoảng 300ms vì phải serialize 2 triệu trường. Trong 300ms đó, hàng nghìn khách hàng đang gọi GET/SET trên các key giỏ hàng khác đều bị chờ. p99 latency của hệ thống từ 2ms tăng lên 400ms, và nhiều request bị timeout ở gateway. Điều tra qua SLOWLOG và MONITOR thấy lệnh HGETALL trên big key là nguyên nhân. Sửa: tách giỏ hàng thành nhiều key nhỏ (ví dụ session:cart:123:page1, …pageN) hoặc dùng HSCAN để đọc từng phần, đồng thời giới hạn số lượng mục trong một giỏ. Kết quả: p99 quay lại dưới 10ms, không còn chặn event loop.
 
-### Tự thử trên máy
+### Tự kiểm tra trên máy
 ~~~bash
 docker run -d --name r -p 6379:6379 redis:7
-redis-cli SET big "$(python3 -c "print('a'*1000000)")"
-time redis-cli GET big
-redis-cli --latency
+# Tạo big key: 1 triệu trường
+redis-cli HSET big:hash $(python3 -c "print(' '.join(f'k{i} v{i}' for i in range(1000000)))" | xargs)
+# Đo latency khi chạy lệnh khác song song
+redis-cli --latency --interval 100
+# Trong terminal khác, chạy HGETALL big:hash và quan sát latency tăng
+redis-cli HGETALL big:hash > /dev/null
 ~~~
 
-### Tóm lại 3 ý
-1. Single-thread = đơn giản, không lock, nhanh.
-2. Lệnh O(N) chặn event loop.
-3. Tránh KEYS/SMEMBERS lớn; dùng SCAN.
+### Thay thế KEYS và cách xử lý big key
+- Thay KEYS * bằng **SCAN**: quét dần theo con trỏ, mỗi lần trả một phần nhỏ (ví dụ COUNT 1000), không chặn server lâu. Trade-off: SCAN có thể trùng lặp key và không đảm bảo quét hết trong một lần.
+- Thay HGETALL trên big key bằng **HSCAN**: đọc từng phần các trường.
+- Giới hạn kích thước Hash/List/Set/Zset, chia dữ liệu thành nhiều key nhỏ thay vì một key khổng lồ.
+- Theo dõi big key bằng redis-cli --bigkeys và SLOWLOG.
 
-> Senior tip: Production dùng SCAN thay KEYS, monitor big key bằng redis-cli --bigkeys.`,
+### Pitfall production
+- **Dùng KEYS * trong script quản lý hoặc gọi giao dịch**: trên production với hàng triệu key, lệnh này treo server.
+- **Giỏ hàng, timelines, feed dưới dạng một Hash/List lớn**: càng dùng lâu, key càng lớn, lệnh đọc càng chậm.
+- **Quên SLOWLOG**: không biết lệnh nào đang chậm, không thể tối ưu đúng chỗ.
+- **Lệnh O(N) trong pipeline hay Lua script**: nếu script Lua chạy vòng lặp lớn, cũng chặn event loop vì Lua chạy nguyên atomic trên Redis.
+
+### Trả lời mẫu khi phỏng vấn
+"Redis đơn luồng nghĩa là chỉ một luồng thực thi lệnh, nên không có tranh chấp dữ liệu, không cần khóa, và cực nhanh với các lệnh O(1) như GET, SET. Nhưng đúng vì đơn luồng, một lệnh O(N) lớn sẽ chặn event loop và tất cả client khác phải chờ. KEYS * quét toàn bộ keyspace, HGETALL trên Hash chứa triệu trường, hay SMEMBERS trên Set lớn là các nguyên nhân kinh điển. Tôi xử lý bằng cách thay KEYS bằng SCAN để quét dần, thay HGETALL bằng HSCAN, và chia big key thành nhiều key nhỏ. Trong một dự án, giỏ hàng lưu dưới dạng Hash 2 triệu trường gây p99 từ 2ms lên 400ms; tôi tách thành nhiều Hash nhỏ và giới hạn số mục, latency quay lại dưới 10ms. Tôi cũng luôn bật SLOWLOG và theo dõi --bigkeys để phát hiện sớm."
+
+> Senior tip: trên production, hãy bật SLOWLOG (ví dụ slowlog-log-slower-than 1000) và định kỳ chạy redis-cli --bigkeys. Một big key mới được thêm vào có thể làm tăng latency toàn hệ thống mà không có thông báo lỗi rõ ràng, vì tất cả lệnh khác chỉ đơn giản là… chậm.`,
   follow: ['SCAN khác KEYS thế nào?', 'Làm sao phát hiện big key và hot key?'],
   tags: ['Redis', 'event-loop', 'big-key']
 }
@@ -17209,37 +17427,52 @@ redis-cli MEMORY USAGE u:1           # tăng rõ rệt
   topic: 'db',
   level: 'lead',
   q: 'Redis persistence: RDB vs AOF khác nhau thế nào, và eviction policy chọn ra sao trên production?',
-  a: `**Tóm tắt:** RDB là snapshot định kỳ (compact, khôi phục nhanh, có thể mất dữ liệu giữa snapshot). AOF ghi mỗi lệnh (durable hơn, file lớn, khôi phục chậm). Eviction policy quyết định key bị xoá khi đầy memory.
+  a: `**Tóm tắt:** RDB là snapshot định kỳ của toàn bộ dữ liệu, file nhỏ, khôi phục nhanh, nhưng có thể mất dữ liệu giữa hai lần snapshot. AOF ghi lại mỗi lệnh ghi vào tệp nhật ký, bền hơn, nhưng tệp lớn và khôi phục chậm hơn. Eviction policy quyết định Redis xoá key nào khi bộ nhớ đầy, và phải chọn theo mục đích: cache (allkeys-lru/lfu) hay store (noeviction).
 
-### Kiến thức cần biết trước
-- RDB: fork process, ghi snapshot binary.
-- AOF: append mỗi write; rewrite định kỳ.
-- fsync: appendfsync everysec mất tối đa 1s dữ liệu.
+### Cơ chế hoạt động
+**RDB (Redis Database Backup)**:
+- Redis fork một tiến trình con, tiến trình con ghi toàn bộ bộ nhớ thành tệp nhị phân (dump.rdb) bằng cơ chế copy-on-write: trang bộ nhớ chưa bị thay đổi được chia sẻ, trang bị ghi mới được sao chép.
+- Tiến trình chủ tiếp tục xử lý lệnh bình thường, không bị chặn lâu.
+- RDB có thể nén, kích thước nhỏ, phù hợp sao lưu và khôi phục nhanh.
 
-### Cơ chế từng bước
-RDB: BGSAVE fork child (copy-on-write), child ghi snapshot, parent tiếp tục.
+**AOF (Append Only File)**:
+- Mỗi lệnh ghi (SET, DEL, HSET…) được ghi vào bộ nhớ đệm AOF, rồi fsync vào tệp appendonly.aof.
+- Cấu hình appendfsync: always (mọi lệnh), everysec (mỗi giây, mất tối đa 1 giây dữ liệu), no (khởi động hệ thống quyết định).
+- Khi tệp AOF quá lớn, Redis làm rewrite: đọc trạng thái hiện tại và ghi lại chỉ các lệnh cần thiết, tệp nhỏ lại.
 
-AOF: mỗi write append buffer, fsync theo policy, rewrite compact.
+### So sánh RDB và AOF
+| Tiêu chí | RDB | AOF |
+|---|---|---|
+| Định dạng | Snapshot nhị phân | Nhật ký lệnh |
+| Kích thước tệp | Nhỏ | Lớn |
+| Khôi phục | Nhanh | Chậm (phải phát lại lệnh) |
+| Mất dữ liệu tối đa | Dữ liệu giữa hai snapshot | Tối đa 1 giây (everysec) |
+| Chi phí ghi | Fork tốn CPU, ghi batch | Ghi liên tục, fsync |
 
-Eviction: noeviction trả lỗi OOM; allkeys-lru xoá ít dùng nhất; volatile-lru chỉ key có TTL; allkeys-lfu least frequently used.
+Nhiều production dùng **cả hai**: RDB cho backup/sao chép nhanh, AOF cho durability gần real-time.
+
+### Eviction policy
+Khi maxmemory đạt giới hạn, Redis áp dụng policy:
+- **noeviction**: trả lỗi OOM cho lệnh ghi, lệnh đọc vẫn hoạt động. Dùng khi Redis là nơi lưu dữ liệu quan trọng (store), không chấp nhận mất dữ liệu.
+- **allkeys-lru**: xoá key ít dùng nhất trong toàn bộ keyspace. Dùng cho cache.
+- **allkeys-lfu**: xoá key ít được truy cập nhất (dựa trên tần suất). Dùng cho cache có phân bố truy cập không đều.
+- **volatile-lru**: chỉ xoá among các key có thiết lập TTL. Dùng khi có cả key vĩnh viễn và key tạm.
+- **volatile-ttl**: xoá key sắp hết hạn trước.
 
 ### Ví dụ đời thực
-Cache session 50GB RAM, TTL 30 phút. Dùng allkeys-lru + AOF everysec: cache miss chấp nhận, durability đủ.
+Một hệ thống dùng Redis làm cache session với 50 GB RAM, TTL 30 phút. Team cấu hình allkeys-lru + AOF everysec. Khi lưu lượng tăng, bộ nhớ đầy, Redis tự xoá session cũ (ít dùng nhất) để chừa chỗ cho session mới. Khách hàng bị đăng xuất sớm hơn dự kiến nhưng hệ thống vẫn hoạt động, không crash. Dữ liệu durability đủ cho việc khôi phục sau restart. Nếu team dùng noeviction, Redis sẽ trả lỗi OOM và ứng dụng không thể lưu session mới → ảnh hưởng trực tiếp khách hàng. Kết quả: allkeys-lru phù hợp với trường hợp cache, và AOF everysec đảm bảo dữ liệu không mất quá 1 giây khi sự cố.
 
-### Tự thử trên máy
-~~~bash
-redis-cli CONFIG SET maxmemory 100mb
-redis-cli CONFIG SET maxmemory-policy allkeys-lru
-redis-cli BGSAVE
-ls -lh /data/dump.rdb
-~~~
+### Pitfall production
+- **Dùng noeviction cho cache**: khi bộ nhớ đầy, mọi lệnh ghi thất bại, ứng dụng bị ảnh hưởng ngay.
+- **Dùng allkeys-lru cho store dữ liệu quan trọng**: Redis có thể xoá dữ liệu khách hàng để chừa chỗ cache mới → mất dữ liệu.
+- **AOF always (fsync mọi lệnh)**: an toàn nhất nhưng giảm heavily throughput ghi.
+- **Quên cấu hình maxmemory**: Redis dùng hết RAM hệ thống, OOM killer của Linux sẽ kill process.
+- **BGSAVE trên instance lớn**: fork tốn CPU, có thể gây latency spike trong vài giây khi tiến trình con sao chép trang bộ nhớ.
 
-### Tóm lại 3 ý
-1. RDB = snapshot, khôi phục nhanh.
-2. AOF = durable hơn, file lớn.
-3. Eviction policy phải khớp use case.
+### Trả lời mẫu khi phỏng vấn
+"RDB là snapshot định kỳ: Redis fork tiến trình con, ghi toàn bộ bộ nhớ thành tệp nhị phân, nhỏ và khôi phục nhanh, nhưng có thể mất dữ liệu giữa hai lần snapshot. AOF ghi lại mỗi lệnh ghi vào tệp nhật ký, bền hơn (mất tối đa 1 giây với everysec), nhưng tệp lớn và khôi phục chậm hơn. Tôi thường dùng cả hai: RDB cho sao lưu và sao chép nhanh, AOF cho durability gần real-time. Về eviction, nếu Redis là cache tôi dùng allkeys-lru hoặc allkeys-lfu để tự xoá key ít dùng khi bộ nhớ đầy; nếu là store dữ liệu quan trọng tôi dùng noeviction để không bao giờ mất dữ liệu, đồng thời thiết lập maxmemory hợp lý và theo dõi evicted_keys. Trong thực tế, tôi từng xử lý hệ thống cache session 50 GB dùng allkeys-lru + AOF everysec: khi bộ nhớ đầy, session cũ bị xoá nhưng hệ thống không crash, và dữ liệu khôi phục không mất quá 1 giây."
 
-> Senior tip: Cache dùng allkeys-lru/lfu; store dùng noeviction + AOF everysec; monitor evicted_keys.`,
+> Senior tip: hãy thiết lập maxmemory bằng 60–70% RAM máy để tránh OS swap, bật SLOWLOG để theo dõi lệnh ghi chậm, và chạy BGSAVE/AOF rewrite ngoài giờ cao điểm vì fork có thể gây spike latency ngắn.`,
   follow: ['RDB fork có thể gây latency spike thế nào?', 'Khi nào nên dùng Redis làm primary store?'],
   tags: ['Redis', 'RDB', 'AOF', 'eviction']
 },
@@ -17248,38 +17481,55 @@ ls -lh /data/dump.rdb
   topic: 'db',
   level: 'lead',
   q: 'Redis Cluster chia dữ liệu theo hash slot thế nào? Resharding và failover hoạt động ra sao?',
-  a: `**Tóm tắt:** Redis Cluster có 16384 hash slot. Mỗi key hash CRC16(key) mod 16384 → slot; slot gán cho node. Thêm/xoá node migrate slot. Master-slave + failover tự động.
+  a: `**Tóm tắt:** Redis Cluster chia dữ liệu thành 16.384 hash slot, mỗi key được gán vào một slot theo CRC16(key) modulo 16.384, và mỗi slot thuộc về một node master. Replica đồng bộ dữ liệu từ master. Khi thêm hoặc xóa node, các slot được di chuyển online (resharding). Nếu master chết, replica được trưng thăng làm master mới (failover), metadata mới được Gossip đến các node còn lại.
 
-### Kiến thức cần biết trước
-- Hash slot: phân vùng logical.
-- CRC16: hàm hash cho key.
-- Resharding: di chuyển slot online.
-- Gossip: node trao đổi metadata.
+### Cơ chế hoạt động
+1. **Hash slot**: 16.384 slot (từ 0 đến 16383) là đơn vị phân vùng dữ liệu.
+2. **Gán key vào slot**: CRC16(key) % 16384 cho số slot. Key cùng hash tag ({...}) rơi vào cùng slot.
+3. **Slot thuộc node**: mỗi slot được gán cho chính một node master; replica của master đó giữ bản sao.
+4. **Truy vấn**: client tính slot, gửi lệnh trực tiếp tới node sở hữu slot. Nếu client hỏi node sai, node trả lỗi MOVED với địa chỉ node đúng.
+5. **Resharding**: khi thêm/xoá node, các slot được di chuyển từ node này sang node khác mà không ngừng dịch vụ (migrate online).
+6. **Failover**: khi master không phản hồi, các master khác giám sát qua Gossip, cùng quyết định trưng thăng một replica làm master mới.
 
-### Cơ chế từng bước
-1. Client tính slot (hoặc server trả MOVED).
-2. Slot thuộc master; replica đồng bộ.
-3. Thêm node: rebalance migrate slot online (MIGRATE).
-4. Master chết: replica promote (failover), gossip thông báo.
+### Ví dụ resharding
+Một cluster 3 master (A, B, C), mỗi master giữ khoảng 5.461 slot. Thêm node D:
+- Di chuyển khoảng 1/4 slot từ A, B, C sang D (khoảng 4.096 slot).
+- Quá trình di chuyển từng nhóm key, client vẫn đọc/ghi được, có thể thấy chuyển hướng tạm thời.
+- Sau khi xong, mỗi node giữ khoảng 4.096 slot, tải được cân bằng.
 
-VÌ SAO hash slot: đơn giản, rebalance linh hoạt, 16384 slot đủ granularity.
+### Ví dụ failover
+Cluster 3 master mỗi master có 1 replica. Master A bị mất điện:
+- Replica A' không nhận heartbeat từ A.
+- Các master khác qua Gossip đồng ý A đã down.
+- A' được trưng thăng làm master mới, nhận các slot của A.
+- Client hỏi node cũ về slot của A nhận MOVED, chuyển tới A'.
+- Khi A trở lại, nó trở thành replica của A' (hoặc master mới tùy cấu hình).
+
+### Hash tag (tùy chọn)
+Nếu cần nhiều key nằm cùng slot để dùng lệnh multi-key (MGET, SORT, giao riêng), dùng hash tag: key user:{123}:profile và user:{123}:cart cùng có phần {123}, CRC16 chỉ tính phần trong nhọn nhọn, nên cùng slot. Không dùng hash tag nếu không cần, vì gây đột dữ liệu vào ít slot.
+
+### Ưu điểm và nhược điểm
+| Đặc điểm | Redis Cluster | Redis đơn (với Replica) |
+|---|---|---|
+| Dung lượng | Tính ngang hàng (thêm node là tăng RAM) | Giới hạn RAM một máy |
+| Throughput ghi | Tăng theo số master | Giữ nguyên một master |
+| Multi-key | Chỉ cùng slot (hoặc hash tag) | Không giới hạn |
+| Phức tạp | Cao (cài đặt, giám sát, resharding) | Đơn giản |
 
 ### Ví dụ đời thực
-Cluster 3 master thêm node thứ 4: migrate ~1/4 slot online, không downtime; client thấy MOVED redirect.
+Một hệ thống catalog sản phẩm dùng Redis Cluster 3 master, mỗi master 32 GB RAM, tổng khoảng 96 GB cho 200 triệu key. Ngày khai trương, lưu lượng tăng 5 lần, các node master dùng gần hết RAM. Team thêm 2 master mới và resharding di chuyển khoảng 40% slot sang các node mới trong 20 phút, không ngừng dịch vụ. Sau đó, mỗi node dùng khoảng 40 GB, latency ổn định dưới 5ms. Cùng tuần, một master bị lỗi phần cứng, replica được trưng thăng trong 5 giây, client nhận MOVED và kết nối lại, không có mất dữ liệu đáng kể vì replica đã đồng bộ.
 
-### Tự thử trên máy
-~~~bash
-redis-cli --cluster create 127.0.0.1:7000 127.0.0.1:7001 127.0.0.1:7002 --cluster-replicas 0
-redis-cli -p 7000 CLUSTER SLOTS
-redis-cli -p 7000 CLUSTER KEYSLOT mykey
-~~~
+### Pitfall production
+- **Lệnh multi-key trên các key khác nhau slot**: Redis Cluster trả lỗi CROSSSLOT, ứng dụng phải xử lý hoặc dùng hash tag.
+- **Transactions (MULTI/EXEC)**: chỉ hoạt động nếu tất cả key cùng slot.
+- **Pub/Sub**: được Gossip tới toàn bộ cluster, có thể gây nhiễu nếu nhiều kênh.
+- **Client library không hỗ trợ Cluster**: chỉ kết nối được một node, không theo MOVED redirect, ghi sai node.
+- **Quên cấu hình replica**: chỉ 1 master không replica → master chết là mất dữ liệu và dịch vụ ngừng.
 
-### Tóm lại 3 ý
-1. 16384 hash slot, key→slot qua CRC16.
-2. Resharding migrate slot online.
-3. Failover tự động qua replica + gossip.
+### Trả lời mẫu khi phỏng vấn
+"Redis Cluster chia dữ liệu thành 16.384 hash slot, mỗi key được gán vào slot bằng CRC16(key) modulo 16.384, và mỗi slot thuộc về một node master với replica đồng bộ. Client tính slot và gửi lệnh trực tiếp tới node sở hữu slot; nếu gửi sai node, server trả MOVED và client chuyển hướng. Khi thêm node, resharding di chuyển slot online mà không ngừng dịch vụ. Khi master chết, các node khác qua Gossip quyết định trưng thăng replica làm master mới (failover). Tôi dùng hash tag {...} để buộc nhiều key cùng slot khi cần lệnh multi-key, và tránh transaction cross-slot. Trong thực tế, tôi từng triển khai cluster 3 master cho 200 triệu key, thêm 2 node và resharding 40% slot trong 20 phút không ngừng dịch vụ, đồng thời failover master xảy ra trong 5 giây khi lỗi phần cứng."
 
-> Senior tip: Dùng hash tag user:{id}:cart để cùng slot cho multi-key; tránh cross-slot transaction.`,
+> Senior tip: hãy cấu hình ít nhất 1 replica cho mỗi master và theo dõi số slot trên mỗi node để phát hiện mất cân bằng sớm. Redis Cluster phù hợp khi dữ liệu lớn hơn RAM một máy, nhưng nếu ứng dụng cần nhiều lệnh multi-key trên các key không liên quan, hãy cân nhắc hash tag hoặc giữ dữ liệu đó trên Redis đơn.`,
   follow: ['Hash tag dùng khi nào?', 'Client library xử lý MOVED/ASK redirect thế nào?'],
   tags: ['Redis', 'Cluster', 'hash-slot', 'resharding']
 }
@@ -22030,7 +22280,7 @@ Sau migration:
 4. CI: 1 container PostgreSQL + 1 Kafka cho toàn bộ suite.
 Kết quả: Build CI **4 phút 30 giây** (giảm 62%), dev onboarding **0 phút cài DB**, flaky test **0** liên quan DB.
 
-### 10. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "@ServiceConnection (Boot 3.1+) là abstraction: bạn khai báo @Container @ServiceConnection PostgreSQLContainer, Spring tự set spring.datasource.url/username/password – không cần @DynamicPropertySource thủ công. Kết hợp .withReuse(true), container shared trong 1 JVM process. Để parallel an toàn: CI set forkCount=1 (1 process), JUnit parallel thread – container start 1 lần cho hàng trăm test class. Boot 3.2 thêm spring-boot-testcontainers + TestApplication + tc: URL scheme: dev chạy mvn spring-boot:run cũng dùng Testcontainers, không cài DB local, parity tuyệt đối. Pitfall: forkCount>1 làm container không shared cross-process, Ryuk dọn container khi crash, CI cần Docker daemon."
 
 > Senior tip: **Luôn dùng base class abstract cho shared container** – đừng để từng test class tự khai báo @Container. Viết cleanup data trong @AfterEach (truncate table) thay vì @DirtiesContext. Với Kafka, dùng @ServiceConnection KafkaContainer + EmbeddedKafka là thừa – Testcontainers KafkaContainer đủ mạnh, hỗ trợ transaction, compact topic,KRaft mode (Kafka 3.6+). Dev mode: commit TestApplication vào repo, dev mới clone -> run ngay, không đọc wiki cài đặt."
@@ -22237,7 +22487,7 @@ E-commerce API: controller có {{@PreAuthorize("hasAuthority('ORDER_READ')")}}, 
 CI: slice test parallel (forkCount=1, thread parallel), integration test sequential. Tổng suite 3 phút.
 Bug bị bắt: Dev thêm {{@PreAuthorize("hasRole('ADMIN')")}} cho endpoint admin nhưng quên {{ROLE_}} prefix trong authority mapping. Slice test {{@WithMockUser(roles="ADMIN")}} pass (Spring tự thêm {{ROLE_}}), nhưng real JWT từ Keycloak trả {{realm_access.roles=["admin"]}} (lowercase, không prefix) -> production 403. Integration test {{TestRestTemplate}} + real JWT **bắt được bug này**. Sửa: custom {{JwtAuthenticationConverter}} map {{realm_access.roles}} -> {{ROLE_ADMIN}}.
 
-### 10. Trả lời mẫu khi phỏng vấn
+### Trả lời mẫu khi phỏng vấn
 "Test Spring Security web layer: @WebMvcTest nạp slice MVC + Security, cho MockMvc. @WithMockUser tạo authentication giả (role -> ROLE_*, authority trực tiếp). Từ Security 6.1/Boot 3.1 có jwt() post-processor gắn JWT Authentication vào request MockMvc – token không ký thật, chỉ parse claim để test scope/authority. @PreAuthorize test bằng @WithMockUser(authorities=...) hoặc jwt(), nhớ @Import bean SpEL. So sánh 3 client: MockMvc (in-memory, nhanh, cho MVC, có jwt()), WebTestClient (cho WebFlux, có thể bind real server), TestRestTemplate (real HTTP, cho full stack integration test, verify real JWT/SSL/filter chain). Slice test dùng MockMvc (nhiều, nhanh), integration test dùng TestRestTemplate (ít, smoke). Pitfall: quên @Import SpEL bean, jwt() không verify signature, roles vs authorities nhầm lẫn."
 
 > Senior tip: **Chiến lược test bảo mật 3 tầng**: (1) Slice test @WebMvcTest + MockMvc + @WithMockUser/jwt() – bao phủ 90% logic @PreAuthorize, hasAuthority, runs < 1 min. (2) Integration test @SpringBootTest(RANDOM_PORT) + TestRestTemplate + **real JWT ký thật** – verify JWKS, key rotation, clock skew, custom converter, runs 2–3 min. (3) Contract test (Pact/Schemathesis) – verify OAuth2 introspection endpoint, token revocation. Đừng chỉ test (1) – production sẽ sập ở chỗ signature verification, JWKS caching, token expiry. Luôn có test (2) cho luồng security critical."
