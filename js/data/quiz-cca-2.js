@@ -1077,18 +1077,18 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
   topic: 'claude', level: 'senior',
   q: '[Claude Code Configuration] In a long Claude Code session, the model starts forgetting instructions given at the beginning. What should the team do?',
   options: [
-    'Keep repeating the same instructions in every message so the model cannot forget',
-    'Assume context is unlimited and continue without changes',
+    'Repeat the most important instructions at the start of every message so the model keeps seeing them throughout a long session',
+    'Assume the session context is unlimited, so instructions given early remain available no matter how long the conversation grows',
     'Save important decisions and conventions into project CLAUDE.md, or start a new session with a concise summary, instead of relying on memory',
-    'Put all past conversation into permission rules so it is always remembered'
+    'Save the whole past conversation into permission rules so the model is forced to remember every earlier instruction',
   ],
   answer: 2,
-  explain: `**Đúng: ghi quyết định quan trọng vào CLAUDE.md hoặc mở phiên mới với bản tóm tắt.** Ngữ cảnh của một phiên không phải vô hạn; khi quá dài, mô hình có thể quên hướng dẫn ban đầu. Lưu quy ước và quyết định kiến trúc vào {{CLAUDE.md}} (được nạp mỗi phiên) hoặc bắt đầu phiên mới với bản tóm tắt ngắn giúp tính nhất quán mà không dựa vào trí nhớ mô hình.
+  explain: `**Đúng: lưu quyết định và quy ước quan trọng vào CLAUDE.md của dự án, hoặc bắt đầu phiên mới với bản tóm tắt ngắn, thay vì dựa vào trí nhớ của mô hình.** Ngữ cảnh của một phiên không phải vô hạn; khi cuộc trò chuyện quá dài, phần đầu có thể bị lược bỏ và mô hình quên hướng dẫn ban đầu. CLAUDE.md được nạp lại mỗi phiên, nên các quy ước và quyết định thiết kế ở đó vẫn còn sẵn cho các phiên sau. Việc mở phiên mới với bản tóm tắt ngắn giúp giữ tính nhất quán mà không làm context phình to.
 
 ### Vì sao các lựa chọn khác sai
-- **Lặp lại mọi tin nhắn:** làm context dài hơn mà không giải quyết gốc rễ, và vẫn có thể bỏ sót hướng dẫn quan trọng.
-- **Giả định ngữ cảnh không giới hạn:** ngữ cảnh có kích thước giới hạn; khi vượt quá, đoạn đầu sẽ bị lược bỏ.
-- **Đưa cuộc trò chuyện vào permission rules:** permission kiểm soát hành động công cụ, không lưu lịch hội thoại.
+- **Lặp lại hướng dẫn quan trọng ở đầu mỗi tin nhắn:** làm context dài hơn mà không giải quyết gốc rễ; mô hình vẫn có thể bỏ sót đoạn quan trọng khi ngữ cảnh vượt quá giới hạn.
+- **Giả định ngữ cảnh không giới hạn:** ngữ cảnh có kích thước bị hạn chế; khi vượt mức cho phép, đoạn đầu sẽ bị lược bỏ, hướng dẫn ban đầu sẽ mất.
+- **Lưu toàn bộ cuộc trò chuyện vào permission rules:** permission rules dùng để kiểm soát hành động của công cụ, không dùng để lưu lịch hội thoại hay nhớ lại hướng dẫn cũ.
 
 > Thuật ngữ: ngữ cảnh (context) là phần nội dung mô hình đọc khi trả lời; nó bị giới hạn kích thước, nên hãy trích yếu vào tệp hướng dẫn thay vì nhớ tất cả trong cuộc trò chuyện.`
 },
@@ -1097,13 +1097,13 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
   topic: 'claude', level: 'lead',
   q: '[Claude Code Configuration] A post-edit hook that runs a formatter sometimes fails due to an environment issue. The team wants edits to keep flowing. Which handling is safer?',
   options: [
-    'Treat a hook error as success so edits are never blocked',
-    'Remove the hook entirely and rely on the model to remember formatting',
-    'Run the hook after every tool call so it eventually catches everything',
-    'Let the hook fail closed: surface the error, require the team to fix or explicitly bypass the hook, and do not silently skip the check'
+    'Treat a hook error as success so edits keep flowing and formatting checks never block the developer or skip validation',
+    'Remove the hook entirely and ask the model to remember formatting rules instead of enforcing them automatically',
+    'Run the hook after every tool call so that even unrelated actions are checked and nothing slips through, even on simple edits',
+    'Let the hook fail closed: surface the error, require the team to fix or explicitly bypass the hook, and do not silently skip the check',
   ],
   answer: 3,
-  explain: `**Đúng: khi hook lỗi thì giữ trạng thái hạn chế, không thụt lỡ.** Hook là tự động hóa gắn với sự kiện công cụ. Nếu bỏ qua lỗi hook một cách im lặng, kiểm định như định dạng hay quét bảo mật sẽ không bao giờ chạy thực sự và các vấn đề sẽ lọt qua. Gặp lỗi, hãy hiện thông báo, sửa môi trường hoặc chọn bỏ qua có ý thức thay vì giả thành công.
+  explain: `**Đúng: khi hook gặp lỗi thì giữ trạng thái hạn chế, không bỏ qua kiểm định im lặng.** Hook là tự động hóa gắn với sự kiện công cụ (ví dụ sau khi chỉnh sửa xong một tệp). Nếu lỗi hook được coi là thành công, định dạng và quét bảo mật sẽ không bao giờ chạy thực sự, các vấn đề sẽ lọt qua và chỉ được phát hiện muộn. Khi gặp lỗi, hãy hiện thông báo, yêu cầu đội ngũ sửa môi trường hoặc chọn bỏ qua có ý thức, chứ không thể giả thành công.
 
 ### Vì sao các lựa chọn khác sai
 - **Xem lỗi hook thành thành công:** che giấu việc kiểm định không chạy; lỗi sẽ được phát hiện muộn hơn.
@@ -1118,17 +1118,17 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
   q: '[Claude Code Configuration] Two developers use separate Claude Code sessions to edit the same source file at the same time. What is the main risk and the best way to handle it?',
   options: [
     'Both sessions may overwrite each other; serialize work, review diffs, and communicate before editing shared files',
-    'Claude Code automatically merges edits from both sessions, so no coordination is needed',
-    'Ask the second Claude session to ignore the first session changes automatically',
-    'Put the file into CLAUDE.local.md so only one developer can edit it'
+    'Claude Code merges edits from both sessions automatically, so developers do not need to coordinate before editing the same file',
+    'Ask the second session to automatically ignore changes made by the first session and overwrite them',
+    'Put the shared file into CLAUDE.local.md so Claude Code locks it and only one developer can edit at a time',
   ],
   answer: 0,
-  explain: `**Đúng: hai phiên có thể ghi đè lẫn nhau.** Mỗi phiên Claude Code có ngữ cảnh riêng và không khóa tệp cho phiên khác. Nếu hai người chỉnh sửa cùng tệp, bản lưu sau có thể làm mất chỉnh sửa trước. Cách an toàn là tuần tự hóa công việc, xem xét diff trước khi đồng bộ và giao tiếp trước khi sửa tệp chung.
+  explain: `**Đúng: hai phiên có thể ghi đè lẫn nhau.** Mỗi phiên Claude Code có ngữ cảnh riêng và không khóa tệp cho phiên khác. Khi hai người chỉnh sửa cùng một tệp, bản lưu sau có thể làm mất chỉnh sửa trước. Cách an toàn là tuần tự hóa công việc, xem xét diff trước khi đồng bộ và giao tiếp trước khi sửa tệp chung.
 
 ### Vì sao các lựa chọn khác sai
-- **Gộp tự động:** Claude Code không tự động hợp nhất chỉnh sửa từ nhiều phiên; người dùng phải tự xử lý xung đột.
-- **Bỏ qua phiên trước:** không có cơ chế tự động biết phiên khác đã đổi gì, nên có thể ghi đè không hay biết.
-- **CLAUDE.local.md:** đây là tệp hướng dẫn local, không phải cơ chế khóa tệp hay phân quyền chỉnh sửa.
+- **Claude Code hợp nhất chỉnh sửa tự động:** Claude Code không tự động hợp nhất chỉnh sửa từ nhiều phiên; người dùng phải tự xử lý xung đột.
+- **Yêu cầu phiên thứ hai bỏ qua phiên trước:** không có cơ chế tự động biết phiên khác đã đổi gì, nên có thể ghi đè mà không hay biết.
+- **Đưa tệp vào CLAUDE.local.md:** đây là tệp hướng dẫn local, không phải cơ chế khóa tệp hay phân quyền chỉnh sửa, nên không ngăn được hai phiên ghi đè.
 
 > Xem xét diff sau mỗi lần Claude Code sửa tệp được chia sẻ, và ưu tiên làm việc tuần tự trên cùng một tệp quan trọng.`
 },
@@ -1137,18 +1137,18 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
   topic: 'claude', level: 'lead',
   q: '[Claude Code Configuration] A team wants Claude Code to spend more analysis effort on complex architecture changes but less on simple formatting tasks. Which guideline fits best?',
   options: [
-    'Use maximum analysis effort for every task, simple or complex, so nothing is missed',
-    'Disable analysis entirely and let Claude reply immediately for all tasks',
+    'Use maximum analysis effort for every task, simple or complex, so nothing is missed even on routine formatting',
+    'Disable analysis entirely and let Claude reply immediately for all tasks to save time and cost, even for risky changes',
     'Match analysis effort to task complexity: deeper analysis for architecture and security decisions, lighter effort for routine formatting',
-    'Ask the model to promise it analyzed deeply before every answer'
+    'Ask the model to promise it analyzed deeply before every answer and treat that promise as proof of careful review',
   ],
   answer: 2,
-  explain: `**Đúng: căn chỉnh công sức phân tích với độ phức tạp của tác vụ.** Quyết định kiến trúc và bảo mật có chi phí sai lầm cao, nên dành thời gian phân tích nhiều hơn (xem xét phụ thuộc, kịch bản lỗi, phương án thay thế); công việc định dạng thường ngày không cần phân tích sâu. Cách này cân bằng chất lượng với thời gian và chi phí chạy mô hình.
+  explain: `**Đúng: căn chỉnh công sức phân tích theo độ phức tạp của tác vụ.** Quyết định kiến trúc và bảo mật có chi phí sai lầm cao, nên dành nhiều thời gian phân tích hơn (xem xét phụ thuộc, kịch bản lỗi, phương án thay thế). Công việc định dạng thường ngày không cần phân tích sâu. Cách này cân bằng chất lượng với thời gian và chi phí chạy mô hình.
 
 ### Vì sao các lựa chọn khác sai
-- **Tối đa phân tích mọi tác vụ:** tốn tài nguyên và làm chậm những việc đơn giản mà không mang lại lợi ích thực.
+- **Dùng mức phân tích tối đa cho mọi tác vụ:** tốn tài nguyên và làm chậm những việc đơn giản mà không mang lại lợi ích thực.
 - **Tắt hoàn toàn phân tích:** bỏ qua việc xem xét rủi ro đối với quyết định quan trọng.
-- **Hứa hẹn phân tích sâu:** lời cam kết của mô hình không phải bằng chứng việc nó đã xem xét kỹ đúng chủ đề nào.
+- **Yêu cầu mô hình hứa đã phân tích sâu:** lời cam kết của mô hình không phải bằng chứng rằng nó đã xem xét kỹ chủ đề nào.
 
 > Đánh giá mức độ phức tạp trước khi chọn cách dùng Claude Code: thiết kế hệ thống cần phân tích sâu, sửa lỗi chữ thì không cần.`
 },
@@ -1157,10 +1157,10 @@ Mở một tác vụ thực sự trong thư mục package, xem các file hướn
   topic: 'claude', level: 'mid',
   q: '[Claude Code Configuration] A developer wants Claude Code to use an API key by pasting it into CLAUDE.md so the model can read it. Which practice is safer?',
   options: [
-    'Paste the API key into CLAUDE.md because instruction files are only read by Claude Code',
-    'Put the key in settings.json because settings files are secret by default',
-    'Send the key in every user message so Claude does not need to store it',
-    'Store the key outside instruction files, for example in environment variables or a secret manager, and let the runtime supply it'
+    'Paste the API key into CLAUDE.md because instruction files are read only by Claude Code and not shared elsewhere',
+    'Put the key in settings.json because settings files are treated as secret by default and never committed',
+    'Send the key in every user message so Claude does not need to store it in any configuration file or instruction file',
+    'Store the key outside instruction files, for example in environment variables or a secret manager, and let the runtime supply it',
   ],
   answer: 3,
   explain: `**Đúng: không để bí mật trong tệp hướng dẫn.** {{CLAUDE.md}} là tệp văn bản có thể được commit, chia sẻ và đưa vào ngữ cảnh mô hình — không phải kho bí mật. API key nên nằm trong biến môi trường hoặc secret manager, và môi trường chạy sẽ cung cấp khóa khi cần, không qua tệp hướng dẫn.
