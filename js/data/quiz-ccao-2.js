@@ -77,18 +77,18 @@ Chia tổng theo tuần, agent và loại việc; bốc ngẫu nhiên trong từ
   topic: 'claude', level: 'senior',
   q: "[Output Evaluation] A team uses Claude to score two draft answers against a rubric. In testing, it almost always prefers the longer answer, even when the longer one only adds filler. What is the most appropriate response?",
   options: [
-    "Stop using model-based scoring, because a biased judge can never be trusted",
-    "Remove the rubric so the judge has more freedom to decide",
+    "Abandon model-based scoring entirely, since any biased judge is fundamentally untrustworthy",
+    "Throw away the rubric so the judge can decide however it feels like every single time",
     "Calibrate the judge with examples scored by people, and add an explicit conciseness or relevance criterion",
-    "Always choose the shorter answer, since the judge is known to prefer long ones"
+    "Always choose the shorter answer, since the judge is known to favor longer responses every single time",
   ],
   answer: 2,
   explain: `**Đúng: hiệu chỉnh (calibrate) người chấm bằng dữ liệu người thật, và đưa tiêu chí ngắn gọn/đúng trọng tâm vào rubric.** "LLM-as-judge" là dùng một mô hình để chấm output của mô hình khác: rẻ, nhanh, nhưng có thiên lệch (bias), ví dụ thiên vị câu dài, thiên vị văn phong giống mình, hoặc thiên vị câu trả lời xuất hiện trước. Cách sửa không phải bỏ đi mà là đo: đưa cho nó vài chục cặp đã có điểm người thật, xem nó lệch bao nhiêu, rồi chỉnh rubric cho đến khi khớp.
 
 ### Vì sao các lựa chọn khác sai
-- **Bỏ hẳn chấm bằng mô hình:** mất một công cụ rẻ và mở rộng được; vấn đề nằm ở hiệu chỉnh, không phải ở bản thân kỹ thuật.
-- **Bỏ rubric:** khi không có tiêu chí, mô hình càng dễ chọn theo cảm giác và theo độ dài; rubric chính là thứ neo lại.
-- **Cứ chọn câu ngắn hơn:** chỉ đổi một thiên lệch này thành một thiên lệch khác; có câu ngắn nhưng thiếu ý.
+- **Lựa chọn "Abandon model-based scoring entirely, since any biased judge is fundamentally untrustworthy":** bỏ hẳn công cụ rẻ và mở rộng được; vấn đề nằm ở hiệu chỉnh, không phải ở bản thân kỹ thuật.
+- **Lựa chọn "Throw away the rubric so the judge can decide however it feels like every single time":** khi không có rubric, mô hình càng dễ chọn theo cảm giác và theo độ dài; rubric chính là thứ neo lại.
+- **Lựa chọn "Always choose the shorter answer, since the judge is known to favor longer responses every single time":** chỉ đổi một thiên lệch này thành một thiên lệch khác; có câu ngắn nhưng thiếu ý.
 
 ### Cách làm
 Chọn khoảng 30 cặp có điểm người thật; đo mức đồng thuận; thêm tiêu chí rõ ràng (ví dụ "mỗi câu phải đóng góp thông tin mới"); chạy lại đến khi độ lệch giảm.
@@ -148,18 +148,18 @@ Chạy hai checklist riêng: (1) đối chiếu dữ kiện, (2) đối chiếu 
   topic: 'claude', level: 'mid',
   q: "[Output Evaluation] An operations analyst is not a programmer. Claude gives a spreadsheet formula for a discount, and the first result looks plausible. What is the most reliable way to check the formula before applying it to 4,000 rows?",
   options: [
-    "Apply it to all rows and see whether the totals look reasonable",
-    "Ask Claude whether the formula is correct",
+    "Apply the formula to all 4,000 rows and check whether the total looks right",
+    "Ask Claude to confirm whether its own formula is correct and trust the self-evaluation",
     "Test it on a copy with a few rows whose correct answer is known by hand, then compare",
-    "Check that the formula uses valid spreadsheet syntax"
+    "Verify that the formula uses syntactically valid spreadsheet functions and operators",
   ],
   answer: 2,
   explain: `**Đúng: kiểm thử bằng vài dòng có đáp án đã biết trước (known-answer test).** Bạn tự tính tay 3–4 dòng đơn giản, kể cả dòng biên (0%, 100%, số âm nếu có), rồi xem công thức có cho đúng kết quả không. Đây là cách kiểm tra logic mà không cần biết lập trình: bạn không cần đọc công thức, chỉ cần biết kết quả đúng. Nếu đúng ở các ca biên, khả năng cao công thức đúng cho cả 4,000 dòng.
 
 ### Vì sao các lựa chọn khác sai
-- **Áp dụng cho tất cả rồi xem tổng:** nếu sai, bạn đã sửa 4,000 dòng và có thể đã gửi kết quả sai; tổng "trông hợp lý" không chứng minh từng dòng đúng.
-- **Hỏi chính Claude:** cùng một nguồn tạo ra công thức cũng đánh giá công thức; nó có thể lặp lại lỗi một cách tự tin.
-- **Kiểm tra cú pháp:** cú pháp đúng chỉ nghĩa là công thức chạy được, không có nghĩa nó tính đúng logic (ví dụ trừ thiếu thuế).
+- **Lựa chọn "Apply the formula to all 4,000 rows and check whether the total looks right":** nếu sai, bạn đã sửa 4,000 dòng và có thể đã gửi kết quả sai; tổng "trông hợp lý" không chứng minh từng dòng đúng.
+- **Lựa chọn "Ask Claude to confirm whether its own formula is correct and trust the self-evaluation":** cùng một nguồn tạo ra công thức cũng đánh giá công thức; nó có thể lặp lại lỗi một cách tự tin.
+- **Lựa chọn "Verify that the formula uses syntactically valid spreadsheet functions and operators":** cú pháp đúng chỉ nghĩa là công thức chạy được, không có nghĩa nó tính đúng logic (ví dụ trừ thiếu thuế).
 
 ### Cách làm
 Nhân bản sheet; chọn 5 dòng đại diện; tính tay; dán công thức; so sánh; nếu lệch, yêu cầu Claude giải thích từng phần của công thức.
@@ -172,17 +172,17 @@ Nhân bản sheet; chọn 5 dòng đại diện; tính tay; dán công thức; s
   q: "[Output Evaluation] Claude summarizes a 20-page services contract for a project manager. The summary reads well, but the manager later notices it never mentions the termination-notice period. What does this reveal about how the summary was evaluated?",
   options: [
     "It was judged mainly on readability, when it also needed a coverage check against the contract's key clauses",
-    "Claude cannot summarize contracts accurately",
-    "Longer summaries are always safer",
-    "A summary is not expected to mention every important clause"
+    "The summary fails because Claude fundamentally cannot summarize legal contracts with accuracy",
+    "A longer summary would seem safer, but length does not guarantee completeness at all by itself",
+    "A summary is not expected to cover every important clause, so the omission is acceptable",
   ],
   answer: 0,
   explain: `**Đúng: thiếu bước kiểm tra độ phủ (coverage) — đối chiếu với danh sách điều khoản bắt buộc.** Đọc thấy hay chỉ kiểm tra văn phong; muốn biết bản tóm tắt có dùng được không, bạn phải có checklist các mục phải có: thời hạn thanh toán, điều khoản chấm dứt, giới hạn trách nhiệm, vi phạm, gia hạn. Với hợp đồng dịch vụ, thời hạn báo trước khi chấm dứt là mục dễ bị bỏ và hậu quả lớn.
 
 ### Vì sao các lựa chọn khác sai
-- **Kết luận Claude không tóm tắt được hợp đồng:** vấn đề nằm ở cách đánh giá, không phải ở khả năng; cùng prompt đó vẫn có thể tốt nếu có checklist.
-- **Bản dài hơn luôn an toàn hơn:** dài hơn có thể chứa nhiều thứ không liên quan; điều cần là đủ các mục bắt buộc, không phải nhiều chữ.
-- **Cho rằng bản tóm tắt không cần đủ mục:** nếu người đọc dùng bản tóm tắt để ra quyết định, thiếu mục quan trọng là lỗi thật.
+- **Lựa chọn "The summary fails because Claude fundamentally cannot...":** vấn đề nằm ở cách đánh giá, không phải ở khả năng; cùng prompt đó vẫn có thể tốt nếu có checklist.
+- **Lựa chọn "A longer summary would seem safer, but length does not guarantee completeness at all by itself":** dài hơn có thể chứa nhiều thứ không liên quan; điều cần là đủ các mục bắt buộc, không phải nhiều chữ.
+- **Lựa chọn "A summary is not expected to cover every important clause...":** nếu người đọc dùng bản tóm tắt để ra quyết định, thiếu mục quan trọng là lỗi thật.
 
 ### Cách làm
 Lập checklist 6–8 mục bắt buộc; đánh dấu có/không trong bản tóm tắt; mục nào thiếu thì yêu cầu bổ sung kèm số trang.
@@ -219,18 +219,18 @@ Cùng mở rubric; mỗi người đánh dấu câu làm bằng chứng; lập 5
   topic: 'claude', level: 'senior',
   q: "[Output Evaluation] Claude recommends changing a supplier's payment terms and supports it with two clear charts. The charts are easy to read, but the underlying numbers were typed in by the same person who asked the question. What should the evaluation focus on first?",
   options: [
-    "Whether the recommendation is easy to understand",
-    "Whether the tone is confident enough for the decision meeting",
-    "Whether the charts use the company colors",
-    "Whether the input data is accurate and complete, because the output cannot be better than its inputs"
+    "Whether the recommendation is presented in a clear and easy-to-understand format",
+    "Whether the tone sounds confident enough for the upcoming decision meeting and impresses leaders",
+    "Whether the charts use the official company color palette, fonts, and branding style",
+    "Whether the input data is accurate and complete, because the output cannot be better than its inputs",
   ],
   answer: 3,
   explain: `**Đúng: kiểm tra dữ liệu đầu vào trước khi đánh giá kết luận.** Nguyên tắc "garbage in, garbage out" (rác vào thì rác ra): nếu số liệu công nợ, thời hạn hay sản lượng bị nhập sai, mọi biểu đồ và khuyến nghị đều đẹp mà vô nghĩa. Với khuyến nghị ảnh hưởng tới tiền, bước đầu tiên là đối chiếu vài dòng dữ liệu với nguồn gốc (hóa đơn, hợp đồng) và kiểm tra xem có thiếu khoản nào không.
 
 ### Vì sao các lựa chọn khác sai
-- **Dễ hiểu là đủ:** dễ hiểu làm sai lệch lan nhanh hơn, vì người đọc tin ngay.
-- **Giọng tự tin:** tự tin không phải bằng chứng; đây là kiểu đánh giá theo cảm giác.
-- **Màu sắc biểu đồ:** thẩm mỹ không liên quan đến độ đúng của khuyến nghị.
+- **Lựa chọn "Whether the recommendation is presented in a clear and easy-to-understand format":** dễ hiểu làm sai lệch lan nhanh hơn, vì người đọc tin ngay.
+- **Lựa chọn "Whether the tone sounds confident enough for the upcoming decision meeting and impresses leaders":** tự tin không phải bằng chứng; đây là kiểu đánh giá theo cảm giác.
+- **Lựa chọn "Whether the charts use the official company color palette, fonts, and branding style":** thẩm mỹ không liên quan đến độ đúng của khuyến nghị.
 
 ### Cách làm
 Chọn ngẫu nhiên 5 dòng trong dữ liệu, đối chiếu với hóa đơn hoặc hợp đồng; hỏi rõ dữ liệu lấy từ đâu và ngày nào; sau đó mới đọc kết luận.
@@ -266,17 +266,17 @@ Tìm trong email, biên bản họp, thông cáo; nếu có, trích đúng nguy�
   q: "[Output Evaluation] A team changes the prompt for a recurring report. The new version looks better on the three examples they tried. What is the most useful check before rolling it out to 30 users?",
   options: [
     "Run the old and new prompts on a fixed set of past inputs and score both against the same rubric",
-    "Ask the users whether they like the new style",
-    "Roll it out, because three good examples are enough evidence",
-    "Wait two weeks and count complaints"
+    "Survey the 30 users to ask whether they prefer the new output style over the old one",
+    "Deploy immediately because three successful examples provide sufficient evidence for rollout",
+    "Wait two weeks after deployment, then count how many complaints arrive before deciding",
   ],
   answer: 0,
   explain: `**Đúng: so sánh trên một tập kiểm thử cố định (regression set) với cùng rubric.** Ba ví dụ bạn tự chọn là mẫu quá nhỏ và dễ trùng với trường hợp bạn đã tối ưu. Tập cố định gồm 15–20 đầu vào thật trong quá khứ, chấm bằng cùng tiêu chí, sẽ cho biết bản mới tốt hơn ở đâu và có làm hỏng trường hợp nào không (hồi quy — regression, tức phần vốn chạy tốt nay kém đi).
 
 ### Vì sao các lựa chọn khác sai
-- **Hỏi người dùng có thích không:** sở thích không đo được độ chính xác và độ phủ; hơn nữa họ chưa dùng bản mới trên việc thật.
-- **Triển khai ngay:** 3 ví dụ không đủ để kết luận; nếu bản mới kém ở ca biên, 30 người sẽ cùng gặp.
-- **Chờ hai tuần đếm khiếu nại:** khiếu nại chỉ ghi nhận việc đã hỏng; bạn mất hai tuần dữ liệu và niềm tin.
+- **Lựa chọn "Survey the 30 users to ask whether they prefer the new output style over the old one":** sở thích không đo được độ chính xác và độ phủ; hơn nữa họ chưa dùng bản mới trên việc thật.
+- **Lựa chọn "Deploy immediately because three successful examples provide sufficient evidence for rollout":** 3 ví dụ không đủ để kết luận; nếu bản mới kém ở ca biên, 30 người sẽ cùng gặp.
+- **Lựa chọn "Wait two weeks after deployment, then count how many complaints arrive before deciding":** khiếu nại chỉ ghi nhận việc đã hỏng; bạn mất hai tuần dữ liệu và niềm tin.
 
 ### Cách làm
 Chọn 15–20 ca đã có kết quả tốt; chạy song song hai prompt; chấm mù (không biết bản nào mới); so sánh điểm và các ca hồi quy.
@@ -288,18 +288,18 @@ Chọn 15–20 ca đã có kết quả tốt; chạy song song hai prompt; chấ
   topic: 'claude', level: 'mid',
   q: "[Output Evaluation] For a leadership deck, Claude produces two openings. One is generic: it cannot be wrong, but it says little. The other makes three specific claims that are useful but need checking. What is the best evaluation decision?",
   options: [
-    "Use the generic one, because an opening that cannot be wrong is the safest choice",
-    "Merge them and delete the specific claims to avoid risk",
+    "Choose the generic opening, since an opening that cannot be wrong is inherently the safest option",
+    "Combine both and remove the specific claims entirely to eliminate all potential risk",
     "Use the specific one after verifying its three claims, and keep the generic phrasing as a fallback",
-    "Use the specific one as is, because specific claims impress executives"
+    "Use the specific version unchanged, because specific claims always impress executives"
   ],
   answer: 2,
   explain: `**Đúng: giữ phần có giá trị (các câu cụ thể) nhưng chỉ sau khi kiểm chứng; phần chung chung để dành làm dự phòng.** Một mở đầu không thể sai thường cũng không nói gì, nên không giúp người nghe quyết định. Ba tuyên bố cụ thể mới là thứ tạo giá trị, nhưng chúng phải được đối chiếu với nguồn; nếu một tuyên bố sai, cả bài mất uy tín.
 
 ### Vì sao các lựa chọn khác sai
-- **Chọn bản chung chung vì an toàn:** an toàn giả tạo; bài trình bày không có thông tin thì không đạt mục đích.
-- **Bỏ hết tuyên bố cụ thể:** vứt đi phần giá trị nhất chỉ vì cần kiểm tra — kiểm tra là việc bình thường.
-- **Dùng nguyên bản vì nghe ấn tượng:** ấn tượng không thay thế được tính đúng; một sai sót trước lãnh đạo tốn kém hơn nhiều so với việc mở nguồn.
+- **Lựa chọn "Choose the generic opening, since an opening...":** an toàn giả tạo; bài trình bày không có thông tin thì không đạt mục đích.
+- **Lựa chọn "Combine both and remove the specific claims...":** vứt đi phần giá trị nhất chỉ vì cần kiểm tra — kiểm tra là việc bình thường.
+- **Lựa chọn "Use the specific version unchanged...":** ấn tượng không thay thế được tính đúng; một sai sót trước lãnh đạo tốn kém hơn nhiều so với việc mở nguồn.
 
 ### Cách làm
 Đánh dấu 3 tuyên bố; với mỗi cái, tìm nguồn hoặc bỏ; viết lại thành câu có dẫn nguồn; giữ bản chung làm phương án nếu không xác minh kịp.
@@ -336,18 +336,18 @@ Chốt 15–20 việc đại diện; mỗi tháng chạy lại; chấm cùng rub
   topic: 'claude', level: 'senior',
   q: "[Output Evaluation] Claude explains a refund policy accurately, but the user needed to know whether one specific purchase qualifies. The explanation is correct and still does not answer the question. How should the output be evaluated?",
   options: [
-    "Accept it, because accuracy is the only thing that matters",
+    "Accept it, since factual accuracy is the only criterion that truly matters for evaluation",
     "Accurate but not fit for purpose: relevance to the actual question is a separate dimension to check",
-    "Reject it as wrong",
-    "Ask for a longer explanation so it eventually covers the case"
+    "Reject the output entirely as incorrect because it fails to address the specific query",
+    "Request a longer explanation in the hope that it will eventually cover the specific case"
   ],
   answer: 1,
   explain: `**Đúng: đúng và đúng trọng tâm là hai tiêu chí khác nhau.** Output có thể chính xác về từng câu nhưng không giải quyết việc người dùng cần. Trong công việc, người dùng thường hỏi một tình huống cụ thể ("đơn này có được hoàn không?"), nên phải kiểm tra xem câu trả lời có áp dụng vào tình huống đó không, chứ không chỉ kiểm tra kiến thức chung.
 
 ### Vì sao các lựa chọn khác sai
-- **Chấp nhận vì đúng:** người dùng vẫn phải tự làm nốt phần khó; output không tiết kiệm thời gian.
-- **Bác bỏ vì sai:** nó không sai, chỉ lệch mục tiêu; gán nhãn sai làm mất dữ liệu đánh giá.
-- **Yêu cầu dài hơn:** thêm chữ không tạo ra sự liên quan; cần nói rõ tình huống và hỏi lại đúng câu.
+- **Lựa chọn "Accept it, since factual accuracy is the only criterion...":** người dùng vẫn phải tự làm nốt phần khó; output không tiết kiệm thời gian.
+- **Lựa chọn "Reject the output entirely as incorrect...":** nó không sai, chỉ lệch mục tiêu; gán nhãn sai làm mất dữ liệu đánh giá.
+- **Lựa chọn "Request a longer explanation in the hope that...":** thêm chữ không tạo ra sự liên quan; cần nói rõ tình huống và hỏi lại đúng câu.
 
 ### Cách làm
 Khi đánh giá, ghi hai dòng: "nội dung đúng?" và "trả lời đúng câu hỏi?". Nếu thiếu, yêu cầu Claude áp dụng vào dữ kiện cụ thể của người dùng.
@@ -359,10 +359,10 @@ Khi đánh giá, ghi hai dòng: "nội dung đúng?" và "trả lời đúng câ
   topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A team wants Claude to classify incoming support tickets and route them automatically, with no person checking each result. What is the most appropriate step before going fully live?",
   options: [
-    "Go fully live immediately, because classification is low-risk",
-    "Automate everything and fix mistakes when customers complain",
+    "Go fully live immediately, since ticket classification is low-risk and errors can be handled later",
+    "Automate every category right away and fix mistakes only after customers complain, lose trust, or leave",
     "Start with Claude's suggestion shown to the agent, then automate only categories that stay accurate over a measured period",
-    "Make agents retype every category by hand to stay in control"
+    "Make agents retype every category by hand to keep full human control over every final routing decision",
   ],
   answer: 2,
   explain: `**Đúng: chạy giai đoạn "human-in-the-loop" trước, đo độ chính xác theo từng nhóm, rồi mới tự động hoá nhóm đã ổn định.** Phân loại sai thường không làm mất dữ liệu nhưng làm khách hàng bị chuyển nhầm nhiều lần, rất khó chịu. Cách an toàn là để Claude đề xuất, người thật xác nhận (một cú nhấp), đồng thời ghi lại tỷ lệ đúng theo từng loại vé; sau vài tuần, nhóm nào đạt ngưỡng thì mới tự động.
@@ -383,9 +383,9 @@ Chọn 2–3 loại vé phổ biến; bật chế độ gợi ý; đo tỷ lệ 
   q: "[Workflow Integration] A finance team handles about 500 supplier invoices each night and wants Claude to extract totals and dates. Pasting each invoice into a chat is far too slow. What is the most suitable integration approach?",
   options: [
     "Call the Claude API from their existing batch job, with validation rules and a queue for items that need a person",
-    "Have each clerk open 500 chats in parallel",
-    "Put all 500 invoices in a single message and ask for one combined answer",
-    "Wait for a manual upload button to appear in the chat interface"
+    "Have each clerk open hundreds of parallel chats so every invoice gets its own separate conversation",
+    "Paste all 500 invoices into one message and ask for one combined answer covering every invoice",
+    "Wait until a manual upload button appears in the chat interface before taking any real action",
   ],
   answer: 0,
   explain: `**Đúng: gọi API từ quy trình xử lý hàng loạt có sẵn, kèm kiểm tra dữ liệu và hàng đợi cho ca cần người xem.** API (application programming interface) là cách chương trình của bạn gọi Claude trực tiếp thay vì qua giao diện chat, nên chạy được 500 lần mỗi đêm mà không cần ai bấm. "Batch" là xử lý theo lô. Vì dữ liệu tài chính không được sai, cần bước kiểm tra (tổng khớp với chứng từ, ngày hợp lệ) và hàng đợi (queue) chứa các hóa đơn không đọc được để người thật xử lý.
@@ -405,10 +405,10 @@ Chạy lô nhỏ 20 hóa đơn; đối chiếu kết quả với kiểm tra th�
   topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A consultant drafts a proposal with Claude, then a designer edits it in a shared document. Months later the team must show which parts came from Claude and who changed them. Which workflow detail makes that possible?",
   options: [
-    "Keeping the Claude chat open in a browser tab",
+    "Keeping the Claude chat tab open in the browser and hoping nobody closes or loses it by accident",
     "Saving the exact prompt, model, and Claude draft version next to the document, plus the document's edit history",
-    "Asking Claude to remember the draft for the next session",
-    "Naming the file 'final' so the version is clear"
+    "Asking Claude to remember this draft for the next session and reuse it whenever needed later",
+    "Naming the file 'final' so everyone knows which version is the latest and correct document",
   ],
   answer: 1,
   explain: `**Đúng: lưu lại prompt, model và bản nháp gốc cùng với lịch sử chỉnh sửa của tài liệu.** Đây là truy xuất nguồn gốc (provenance): biết nội dung nào do AI tạo, bằng prompt nào, model nào, và người nào sửa sau đó. Khi có khiếu nại hoặc kiểm toán, bạn cần chuỗi bằng chứng đó; nếu chỉ còn file cuối, không ai chứng minh được phần nào là của Claude.
@@ -453,10 +453,10 @@ Bước 1: yêu cầu bản tóm tắt theo checklist; người xác nhận. Bư
   topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A company is choosing how to connect Claude to its document store. Which question matters most for a legal team that handles client contracts?",
   options: [
-    "Does the interface have a dark mode?",
-    "Can we change the logo color in the workspace?",
-    "How many chats can one person create per day?",
-    "How is our data handled after each request: is it retained, used for training, and who can access it?"
+    "Does the interface have a dark mode, attractive colors, and nice fonts for users?",
+    "Can we change the logo color and overall branding inside the workspace easily and quickly?",
+    "How many chats can one person create per day before hitting any usage limit at all?",
+    "How is our data handled after each request: is it retained, used for training, and who can access it?",
   ],
   answer: 3,
   explain: `**Đúng: hỏi thẳng về vòng đời dữ liệu — lưu bao lâu, có dùng để huấn luyện không, ai truy cập được.** Với hợp đồng khách hàng, đây là câu hỏi quyết định có được phép dùng hay không, chứ không phải giao diện. Cần kiểm tra tài liệu chính thức của nhà cung cấp, điều khoản dịch vụ, và nếu cần thì làm việc với bộ phận pháp chế; câu trả lời phải bằng văn bản, không phải cảm nhận.
@@ -476,10 +476,10 @@ Lập danh sách câu hỏi: lưu trữ, huấn luyện, vị trí dữ liệu, 
   topic: 'claude', level: 'senior',
   q: "[Workflow Integration] An HR team sets up Claude to answer employee questions from the staff handbook. What should the workflow include for the case where Claude cannot find the answer?",
   options: [
-    "Let Claude answer from general knowledge so every employee gets a reply",
-    "Search again with different wording until something appears",
+    "Let Claude answer from general knowledge so that every employee gets a reply",
+    "Search again with different wording until some kind of useful answer appears",
     "Say it does not know, route the question to a named HR contact, and log the unanswered question",
-    "Close the chat automatically without a reply"
+    "Close the chat automatically without sending any reply at all to the employee",
   ],
   answer: 2,
   explain: `**Đúng: thừa nhận không biết, chuyển cho người phụ trách, và ghi lại câu hỏi chưa trả lời được.** Trong HR, trả lời sai về lương, nghỉ phép hay phúc lợi có thể dẫn tới quyết định sai của nhân viên và khiếu nại. Một câu trả lời thành thật "chưa có trong sổ tay" kèm đầu mối liên hệ là đủ; nhật ký câu hỏi còn giúp HR biết chính sách nào đang thiếu hoặc khó hiểu.
@@ -499,10 +499,10 @@ Cấu hình câu trả lời mặc định: "Chưa có trong sổ tay" + liên k
   topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A support team drafts replies with Claude and agents edit them before sending. Which measure best shows whether the drafts are reducing work rather than adding to it?",
   options: [
-    "The number of chats opened each week",
+    "The number of chats opened by agents each week and how long they last",
     "Time spent per ticket and how much of each draft agents keep unchanged",
-    "How many employees have tried the tool",
-    "The average length of the replies"
+    "How many employees have ever tried using the tool at least once",
+    "The average length of the replies sent to customers every week",
   ],
   answer: 1,
   explain: `**Đúng: đo thời gian xử lý mỗi ticket và tỷ lệ giữ lại của bản nháp.** Nếu bản nháp tốt, thời gian trên mỗi ticket giảm và người dùng giữ nhiều câu nguyên văn. Nếu bản nháp tệ, họ phải viết lại gần hết — lúc đó công cụ làm tăng việc chứ không giảm. Đây là thước đo kết quả (outcome), không phải thước đo hoạt động (activity).
@@ -572,8 +572,8 @@ Chọn việc có đầu ra kiểm tra được; luôn kèm bước đối chi�
   options: [
     "Let Claude fill the gap with plausible content so the report always ships on time",
     "Detect the missing input and send that week to a person, with a clear message about what failed",
-    "Send the prompt anyway and hope Claude notices the missing file",
-    "Remove the workflow completely"
+    "Send the prompt anyway and hope Claude notices on its own that the file is missing",
+    "Remove the workflow completely so that no weekly report is sent at all anymore",
   ],
   answer: 1,
   explain: `**Đúng: kiểm tra đầu vào trước, và nếu thiếu thì chuyển cho người kèm thông báo rõ.** Tự động hoá tốt phải xử lý được ngoại lệ: khi không có dữ liệu, hệ thống nên dừng lại và nói chính xác thiếu gì (tên file, ngày, bước nào), thay vì tạo ra nội dung nghe hợp lý nhưng không có thật. Cách này giữ được niềm tin vào quy trình.
@@ -593,10 +593,10 @@ Thêm bước kiểm tra file tồn tại và không rỗng; nếu lỗi, gửi 
   topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A manager must show whether a Claude-assisted reporting workflow is worth its cost. Which comparison is most credible?",
   options: [
-    "Ask the team whether they feel faster",
-    "Count how many prompts were written in the period",
-    "Compare this quarter's report length with last quarter's",
-    "Compare the same reporting task before and after, measuring hours, rework, and error rate"
+    "Ask the team whether they feel faster after using the new tool every day",
+    "Count how many prompts were written during the whole two-week evaluation period",
+    "Compare this quarter's report length with last quarter's report length in pages",
+    "Compare the same reporting task before and after, measuring hours, rework, and error rate",
   ],
   answer: 3,
   explain: `**Đúng: so sánh cùng một việc trước và sau, đo giờ làm, số lần phải sửa và tỷ lệ lỗi.** Đây là đo có nhóm đối chứng (baseline): cùng loại báo cáo, cùng người hoặc nhóm tương đương, cùng kỳ. "Cảm giác nhanh hơn" là chủ quan và dễ bị ảnh hưởng bởi hiệu ứng mới lạ; số giờ và số lần sửa là dữ liệu kiểm chứng được.
@@ -617,9 +617,9 @@ Chọn 4–6 báo cáo tương đương; ghi giờ trước/sau; đếm số vò
   q: "[Workflow Integration] A shared prompt for a weekly report is improved, but half the team keeps using the old version from their own notes. What is the best integration practice?",
   options: [
     "Keep the prompt in one shared, documented place and tell users to stop keeping local copies",
-    "Email the new prompt and assume everyone will switch",
-    "Maintain several versions so that nobody is blocked",
-    "Ask each person to rewrite the prompt in their own words"
+    "Email the new prompt to the team and assume everyone switches to using it",
+    "Maintain several versions at once so that nobody is ever blocked or delayed",
+    "Ask each person to rewrite the prompt however they like in their own words",
   ],
   answer: 0,
   explain: `**Đúng: một nguồn duy nhất (single source of truth) cho prompt, có ghi chú thay đổi, và hướng dẫn dùng bản đó.** Khi prompt nằm rải rác, mỗi người dùng một phiên bản, kết quả khác nhau và không ai biết vì sao. Một nơi chung (ví dụ Project hoặc trang tài liệu) giúp cập nhật một lần là cả nhóm có, và khi có sự cố thì truy được phiên bản nào đã dùng.
@@ -687,10 +687,10 @@ Tạo Project với một trang hướng dẫn, một file định dạng mẫu,
   topic: 'claude', level: 'senior',
   q: "[Workflow Integration] A team wants Claude to read files from a shared drive and also write summaries back into that drive. What should the review cover before write access is enabled?",
   options: [
-    "Only whether the feature is available on the current plan",
-    "Whether the drive is fast enough for the files",
-    "Whether the interface supports nested folders",
-    "Who can trigger writes, what gets written, and whether a person approves before anything changes"
+    "Only whether the feature is available on the current paid pricing plan at all",
+    "Whether the shared drive is fast enough for these large files and all folders",
+    "Whether the interface supports nested folders, subfolders, and shared team drives",
+    "Who can trigger writes, what gets written, and whether a person approves before anything changes",
   ],
   answer: 3,
   explain: `**Đúng: review quyền ghi — ai kích hoạt, ghi cái gì, và ai duyệt trước khi thay đổi.** Quyền đọc ít rủi ro hơn quyền ghi nhiều: ghi có thể tạo file sai, ghi đè bản gốc, hoặc đưa dữ liệu nhạy cảm vào nơi không phù hợp. Cần giới hạn phạm vi (chỉ thư mục dự án), quy tắc đặt tên file rõ ràng, và một bước người xác nhận nếu file được dùng cho việc quan trọng.
@@ -710,10 +710,10 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'senior',
   q: "[Responsible Use] A marketing team uses Claude to draft product descriptions that include health claims about a supplement. Which practice best reduces the risk of misleading customers?",
   options: [
-    "Publish Claude's draft unchanged because it sounds professional",
-    "Add a disclaimer that Claude wrote it and move on",
+    "Publish Claude's draft unchanged since it sounds professional enough already",
+    "Add a disclaimer saying Claude wrote it, then move on anyway without checking",
     "Have a qualified reviewer verify every health claim against approved sources before publishing",
-    "Ask Claude to make the claims stronger so they stand out"
+    "Ask Claude to make the claims stronger so they stand out more to every reader",
   ],
   answer: 2,
   explain: `**Đúng: người có chuyên môn kiểm chứng từng claim sức khoẻ trước khi đăng.** Claude có thể viết câu chữ trôi chảy nhưng không tự bảo đảm sự thật; claim sức khoẻ ảnh hưởng người dùng và pháp lý. Quy trình đúng là human-in-the-loop: AI soạn draft, người chịu trách nhiệm duyệt nội dung và đối chiếu nguồn đã phê duyệt.
@@ -728,18 +728,18 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'mid',
   q: "[Prompting Basics] A user wants Claude to summarize a 40-page contract into bullet points for a non-lawyer. Which prompt is most effective?",
   options: [
-    "Summarize this.",
-    "Read the contract and give me bullets.",
-    "Summarize this contract for a non-lawyer in 8-10 bullets; focus on obligations, deadlines, and penalties; skip boilerplate.",
-    "Make it short."
+    "Summarize this document however Claude likes, with no audience, length, or focus given whatsoever",
+    "Read the contract and give me bullets about anything that seems important, in any order you like",
+    "Summarize this contract for a non-lawyer: 8-10 bullets, focus on obligations, deadlines, penalties, skip boilerplate.",
+    "Make it short, and leave out anything that seems unimportant or optional, with no structure given",
   ],
   answer: 2,
   explain: `**Đúng: nêu rõ audience, format, phạm vi và độ dài.** Prompt tốt chỉ rõ: người đọc (non-lawyer), số lượng bullet, trọng tâm (obligations/deadlines/penalties) và những gì bỏ qua. Claude tuân theo ràng buộc rõ ràng hơn.
 
 ### Vì sao các lựa chọn khác sai
-- **"Summarize this."**: không có ràng buộc, kết quả khó kiểm soát.
-- **"Read the contract and give me bullets."**: chỉ thêm format, thiếu trọng tâm.
-- **"Make it short."**: mơ hồ, không nói ngắn bao nhiêu và giữ gì.`
+- **"Summarize this document however Claude likes, with no audience, length, or focus given at all":** không có ràng buộc, kết quả khó kiểm soát.
+- **"Read the contract and give me bullets about anything that seems important, in any order you like":** chỉ thêm format, thiếu trọng tâm.
+- **"Make it short, and leave out anything that seems unimportant or optional, with no structure given":** mơ hồ, không nói ngắn bao nhiêu và giữ gì.`
 }
 ,
 {
@@ -767,10 +767,10 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'senior',
   q: '[Product Selection] A content team needs to create long-form blog posts with consistent brand voice and wants to reuse research documents across multiple writing sessions. Which Claude interface is the best fit?',
   options: [
-    'Claude.ai free chat for each post',
-    'Claude Code in the terminal',
+    'Use Claude.ai free chat and start a new chat for each post',
+    'Use Claude Code in the terminal to write each post',
     'Projects with shared knowledge base and custom instructions',
-    'API with a custom-built writing application'
+    'Call the API from a custom-built writing application',
   ],
   answer: 2,
   explain: `**Đúng: Projects cung cấp knowledge base dùng chung và custom instructions để giữ giọng văn nhất quán.** Projects cho phép tải tài liệu tham chiếu một lần, đặt hướng dẫn cấp project (custom instructions) áp dụng cho mọi cuộc trò chuyện trong project, và chia sẻ với cả nhóm. Đây chính là tính năng thiết kế cho việc lặp lại có ngữ cảnh chung.
@@ -977,10 +977,10 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'senior',
   q: '[Product Selection] A financial analyst needs to build a monthly reporting workflow: pull data from CSV exports, compute metrics, generate narrative summaries, and output formatted slides. They want to run this end-to-end with minimal manual steps. Which product is the best fit?',
   options: [
-    'Claude.ai chat with CSV pasted each month',
-    'Projects with CSV uploaded and custom instructions',
+    'Paste the CSV into Claude.ai chat each month and ask for the report',
+    'Upload the CSV to Projects and set custom instructions for the report',
     'Claude Code with a script that reads CSV, calls tools, and writes slides',
-    'API with a scheduled job and custom slide generation code'
+    'Use the API on a schedule with custom slide generation code monthly',
   ],
   answer: 2,
   explain: `**Đúng: Claude Code có thể đọc file CSV cục bộ, tính toán (dùng Python/JS tool), sinh nội dung, và ghi file slide (PowerPoint/Markdown) — toàn bộ tự động trong một lệnh.** Analyst chỉ cần chạy {{claude-code "generate monthly report"}}; agent lo phần còn lại: đọc data, compute, viết narrative, xuất file.
@@ -994,10 +994,10 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'mid',
   q: '[Product Selection] A teacher wants to create a study assistant for students: upload the syllabus and readings, let students ask questions, and see which source each answer comes from. The teacher is not technical. Which product should they use?',
   options: [
-    'Build a RAG app with the API',
+    'Build a custom RAG application using the API for student questions',
     'Create a Project, upload materials, and share the project link with students',
-    'Use Claude Code with the syllabus in the repo',
-    'Give students API keys and a Python notebook'
+    'Store the syllabus and readings in a repo and use Claude Code with it',
+    'Give each student an API key plus a Python notebook they can use',
   ],
   answer: 1,
   explain: `**Đúng: Projects thiết kế chính cho use case này — upload tài liệu, chia sẻ project cho nhóm, câu trả lời kèm trích dẫn nguồn.** Teacher chỉ cần tạo project, tải syllabus/readings lên, mời học sinh (via link hoặc email), và học sinh hỏi trực tiếp trên giao diện web. Không cần code, không cần API key.
@@ -1011,10 +1011,10 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'mid',
   q: '[Product Selection] A security team needs to audit all Claude usage across the organization: who asked what, what data was sent, and what was returned. Which plan provides the necessary audit logs?',
   options: [
-    'Free tier',
-    'Pro plan',
-    'Team plan',
-    'Enterprise plan'
+    'Use the free tier',
+    'Buy the Pro plan',
+    'Buy the Team plan',
+    'Enterprise plan',
   ],
   answer: 3,
   explain: `**Đúng: Enterprise plan cung cấp audit logs chi tiết (ai, khi nào, prompt, response, dữ liệu up/download).** Đây là tính năng dành riêng cho tổ chức lớn có yêu cầu tuân thủ (compliance) và bảo mật: log đầy đủ để điều tra sự cố, chứng minh tuân thủ, và phát hiện rò rỉ dữ liệu. Team plan có admin console nhưng không có audit logs mức độ chi tiết như Enterprise.
@@ -1046,10 +1046,10 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'senior',
   q: '[Knowledge Config] A Project knowledge base contains 50 PDFs. A user asks a question that requires synthesizing information from three different documents. How does the knowledge base retrieval work by default?',
   options: [
-    'It reads all 50 PDFs in full and then answers',
+    'It reads every page of every one of the 50 PDFs in full before answering',
     'It searches for relevant chunks across all documents and includes top matches in context',
-    'It only searches the most recently uploaded document',
-    'It asks the user to specify which document to search'
+    'It only searches the newest document and ignores all other uploaded documents',
+    'It asks the user to say which document to search before replying at all',
   ],
   answer: 1,
   explain: `**Đúng: knowledge base dùng semantic search (tìm kiếm ngữ nghĩa) để lấy các đoạn (chunks) liên quan nhất từ tất cả tài liệu, rồi đưa vào context cho model.** Khi upload, tài liệu được chia nhỏ (chunk), vector hóa (embedding), và lưu trong vector store. Khi query, hệ thống tìm top-k chunks giống nhất về mặt ngữ nghĩa (không phụ thuộc từ khóa chính xác), ghép vào prompt làm ngữ cảnh. Điều này cho phép tổng hợp từ nhiều tài liệu khác nhau.
@@ -1099,17 +1099,17 @@ Chọn một thư mục riêng cho output; bật lịch sử phiên bản; quy �
   topic: 'claude', level: 'mid',
   q: '[Knowledge Config] A user wants Claude to answer questions based ONLY on the uploaded knowledge base, not its general training knowledge. Which custom instruction is most effective?',
   options: [
-    '"Be helpful and accurate"',
+    '"Be helpful and accurate, and say where each fact comes from, with no guessing"',
     '"Only use information from the knowledge base. If the answer is not there, say you do not know."',
-    '"Answer concisely"',
-    '"Cite your sources"'
+    '"Answer concisely and use only the uploaded documents, nothing else whatsoever"',
+    '"Cite your sources and say what each document claims about it, word for word"',
   ],
   answer: 1,
   explain: `**Đúng: instruction rõ ràng cấm dùng kiến thức ngoài và bắt buộc nói "không biết" khi KB thiếu thông tin.** Custom instructions áp dụng cho mọi tin nhắn trong project. Câu lệnh này thiết lập ranh giới chặt: model chỉ được dùng context từ KB (retrieved chunks), không được dùng parametric knowledge (kiến thức huấn luyện). Nếu KB không có, phải từ chối trả lời thay vì bịa.
 ### Vì sao các lựa chọn khác sai
-- **"Be helpful and accurate":** quá chung chung, không cấm dùng kiến thức ngoài.
-- **"Answer concisely":** chỉ kiểm soát độ dài, không kiểm soát nguồn kiến thức.
-- **"Cite your sources":** model có thể trích dẫn nguồn bịa (hallucinated citation) nếu không cấm dùng kiến thức ngoài.`
+- **"Be helpful and accurate, and say where each fact comes from, with no guessing":** quá chung chung, không cấm dùng kiến thức ngoài.
+- **"Answer concisely and use only the uploaded documents, nothing else whatsoever":** chỉ kiểm soát độ dài, không kiểm soát nguồn kiến thức.
+- **"Cite your sources and say what each document claims about it, word for word":** model có thể trích dẫn nguồn bịa (hallucinated citation) nếu không cấm dùng kiến thức ngoài.`
 },
 {
   id: 'qz-ccao-159',
