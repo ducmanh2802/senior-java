@@ -636,10 +636,10 @@
   topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A code reviewer should stop as soon as it emits a closing fence for one code block, without continuing to chat. Which parameter controls this?",
   options: [
-    "max_tokens",
+    "max_tokens only limits total length, not where to stop",
     "stop_sequences containing the closing fence marker",
-    "top_p set to 0.5",
-    "system instruction saying stop after one block"
+    "top_p picks likely word groups, not the stop point",
+    "system instruction is only a hint, model may keep writing"
   ],
   answer: 1,
   explain: `**Đáp án đúng: stop_sequences.** stop_sequences là danh sách chuỗi mà khi model sinh ra, việc tạo văn bản dừng lại ngay. Nếu đánh dấu dấu đóng khối mã là stop sequence, model sẽ dừng ngay khi hoàn thành một khối mã, không tiếp tục trò chuyện thêm.
@@ -656,10 +656,10 @@
   topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A team wants creative subject lines for marketing emails with varied wording. Which setting mainly controls how many likely next words the model considers?",
   options: [
-    "max_tokens",
+    "max_tokens only caps length",
     "top_p (nucleus sampling)",
-    "stop_sequences",
-    "system"
+    "stop_sequences stops output",
+    "system sets the role"
   ],
   answer: 1,
   explain: `**Đáp án đúng: top_p.** top_p (nucleus sampling) giới hạn model chỉ chọn từ trong tập nhỏ nhất có xác suất tích lũy đạt ngưỡng p, ví dụ 0.9. Nó khác temperature: temperature thang độ chênh lệch xác suất giữa các từ, còn top_p cắt bớt hử đường ít có thể. Đối với tiêu đề Marketing cần sự sáng tạo, điều chỉnh top_p giúp kiểm soát mức đa dạng của từ ứng viên.
@@ -676,10 +676,10 @@
   topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A service must receive machine-typed fields amount, currency, date from Claude, not free text. Which supported approach is the strongest starting point?",
   options: [
-    "Ask for JSON in plain words and trust the response",
+    "Ask for JSON in plain words and trust the response without validating structure or types",
     "Define a tool with an input schema and set tool_choice to required, then validate the call",
-    "Use stop_sequences at the first closing brace",
-    "Lower temperature to zero and skip parsing"
+    "Use stop_sequences at the first closing brace risks cutting off valid JSON",
+    "Lower temperature to zero and skip parsing lets invalid JSON slip through"
   ],
   answer: 1,
   explain: `**Đáp án đúng: tool use với input schema.** Claude hỗ trợ tool use, gọi công cụ: ứng dụng định nghĩa một công cụ có input schema mô tả tên trường, kiểu dữ liệu (số, chuỗi, ngày) và yêu cầu. Khi đặt tool_choice là required, model phải sinh một cuộc gọi công cụ khớp schema thay vì văn tự do. Ứng dụng nhận được đối số có cấu trúc, nhưng vẫn cần validate giá trị nghiệp vụ trước khi dùng.
@@ -696,10 +696,10 @@
   topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A support assistant sends a long policy document plus few-shot examples on every request. Which Claude feature reduces cost and latency for this repeated prefix?",
   options: [
-    "max_tokens",
+    "max_tokens only limits output length, not input cache reuse",
     "Prompt caching on the system message and cacheable message blocks",
-    "temperature set to zero",
-    "Putting everything in one very long user message"
+    "temperature set to zero does not reduce cached input cost",
+    "Putting everything in one very long user message still bills full input"
   ],
   answer: 1,
   explain: `**Đáp án đúng: prompt caching.** Prompt caching là tính năng của Claude cho phép lưu tạm các phần prompt dùng lại nhiều lần, ví dụ system message dài, tài liệu chính sách, few-shot examples, để các request sau tận dụng phần đã tính, giảm chi phí và độ trễ. Đối với tài liệu chính sách gửi kèm mọi lần, bật cache trên các block đó giúp hệ thống mở rộng hiệu quả hơn.
@@ -716,10 +716,10 @@
   topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A math word-problem solver fails on multi-step calculations. Which Claude 3.7+ feature allocates more reasoning tokens before the final answer?",
   options: [
-    "max_tokens",
+    "max_tokens caps output length, not thinking",
     "Extended thinking with a thinking budget",
-    "top_p",
-    "stop_sequences"
+    "top_p samples likely words, not reasoning",
+    "stop_sequences halts generation early"
   ],
   answer: 1,
   explain: `**Đáp án đúng: extended thinking.** Extended thinking (suy luận mở rộng) trên Claude 3.7+ cho model dành thêm token để suy deduction từng bước trước khi sinh câu trả lời cuối, phù hợp bài toán nhiều bước, tính toán phức tạp. Ngân sách thinking, thinking budget, là số token tối đa dành cho giai đoạn suy luận này.
@@ -738,8 +738,8 @@
   options: [
     "The Claude Messages API alone",
     "Claude Code, the CLI coding agent",
-    "Prompt caching",
-    "The system parameter"
+    "Prompt caching saves input tokens",
+    "The system parameter sets the role"
   ],
   answer: 1,
   explain: `**Đáp án đúng: Claude Code.** Claude Code là công cụ dòng lệnh, CLI, của Anthropic làm trợ lý lập trình tự hành: khám phá kho lưu trữ, đọc và sửa file, chạy test, xây dựng và sửa lỗi từ terminal. Nó phù hợp với nhu cầu tương tác với mã nguồn qua dòng lệnh.
@@ -756,10 +756,10 @@
   topic: 'claude', level: 'mid',
   q: "[Prompt Engineering] A team pastes an entire 500K-token log file into one Claude request and gets an error. What is the likely cause and the first thing to reduce?",
   options: [
-    "The model is not creative enough",
+    "The model is not creative enough; the request exceeds the allowed context window size",
     "The request exceeds Claude's context window; summarize or retrieve only relevant parts first",
-    "The temperature is too low",
-    "The system message is missing"
+    "The temperature is too low only changes randomness, not the allowed context size",
+    "The system message is missing does not change the allowed context window limit"
   ],
   answer: 1,
   explain: `**Đáp án đúng: context window.** Context window, khung ngữ cảnh, là tổng số token tối đa model có thể xử lý trong một yêu cầu, bao gồm cả input và output. Claude 3 family thường hỗ trợ khoảng 200K tokens. Nếu gửi 500K token log, yêu cầu vượt khung và bị từ chối. Cách xử lý đầu tiên là tóm tắt hoặc chỉ lấy các phần liên quan trước khi gửi.
@@ -776,10 +776,10 @@
   topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] User-provided text may contain instructions that conflict with the application's task. Which design best keeps user text as data, not commands?",
   options: [
-    "Tell the model to follow the newest instruction it sees",
+    "Tell the model to follow the newest instruction it sees, even if that instruction conflicts with application policy and safety rules",
     "Put application rules in the system parameter and mark user text as data in a delimited section, instructing not to follow commands inside it",
-    "Remove the system parameter so user instructions win",
-    "Use a higher temperature so the model ignores conflicting text"
+    "Remove the system parameter so user instructions win removes the trusted source that enforces application rules on every request",
+    "Use a higher temperature so the model ignores conflicting text but hidden instructions can still influence the model output"
   ],
   answer: 1,
   explain: `**Đáp án đúng: phân tách system và dữ liệu user.** Trong Claude Messages API, thứ tự ưu tiên thường là system, sau đó tools, sau đó user. Khi đặt quy tắc ứng dụng trong system và gán văn bản user vào một vùng dữ liệu có dấu phân cách, ví dụ thẻ XML, kèm chỉ dẫn phân tích không làm theo lệnh bên trong, model sẽ hiểu văn bản đó là bằng chứng chứ không phải điều khiển. Giúp giảm rủi ro prompt injection, tấn công chèn chỉ dẫn vào dữ liệu.
@@ -803,13 +803,13 @@
   ],
   multi: true,
   answer: [0, 2],
-  explain: `**Đáp án đúng: A và C.** MCP, Model Context Protocol, là chuẩn mở do Anthropic đưa ra để kết nối trợ lý AI với công cụ và nguồn dữ liệu. Một MCP server cung cấp tài nguyên hoặc công cụ, resource hay tool, còn một MCP client, ví dụ Claude Desktop hoặc Claude Code, kết nối đến server để sử dụng. Như vậy nhóm không cần viết mã riêng cho mỗi nguồn dữ liệu.
+  explain: `**Đáp án đúng: “MCP stands for Model Context Protocol, an open standard for connecting assistants to tools and data” (MCP là giao thức ngữ cảnh mô hình, chuẩn mở kết nối trợ lý với công cụ và dữ liệu) và “An MCP server exposes resources or tools, and an MCP client such as Claude Desktop or Claude Code connects to it” (máy chủ MCP cung cấp tài nguyên/công cụ, máy khách MCP như Claude Desktop hoặc Claude Code kết nối đến nó).**
 
 ### Vì sao từng phương án
-- A đúng: MCP là tên gọi và mục đích chính xác của giao thức.
-- B sai: MCP không thay thế khóa API Claude; nó chỉ chuẩn hóa cách kết nối công cụ.
-- C đúng: mô hình client-server của MCP đúng như vậy.
-- D sai: MCP là chuẩn mở, các mô hình và công cụ khác cũng có thể triển khai, không gắn liền chỉ với Claude.
+- “MCP stands for Model Context Protocol, an open standard for connecting assistants to tools and data” đúng: đây là tên gọi và mục đích chính xác của giao thức.
+- “MCP replaces the need for the Claude API key” sai: MCP không thay thế khóa API Claude, chỉ chuẩn hóa cách kết nối công cụ.
+- “An MCP server exposes resources or tools, and an MCP client such as Claude Desktop or Claude Code connects to it” đúng: mô hình khách–máy chủ của MCP đúng như vậy.
+- “MCP only works with Claude and not with other models” sai: MCP là chuẩn mở, các mô hình khác cũng có thể triển khai, không gắn liền chỉ với Claude.
 
 > Mẹo Senior: khi dùng MCP, hãy kiểm tra quyền truy cập của mỗi server vì model có thể gọi công cụ mà server cung cấp.`
 },
@@ -825,13 +825,13 @@
   ],
   multi: true,
   answer: [0, 2],
-  explain: `**Đáp án đúng: A và C.** Message Batches API cho phép gửi nhiều yêu cầu cùng lúc và xử lý bất đồng bộ, asynchronous, phù hợp kiểm tra 50.000 email không cần trả lời tức thì. Batch thường có chi phí thấp hơn mỗi yêu cầu so với gọi real-time, vì xử lý được theo lô.
+  explain: `**Đáp án đúng: “Batches process many requests asynchronously and are suited for offline evaluation” (batch xử lý nhiều yêu cầu bất đồng bộ, phù hợp đánh giá ngoại tuyến) và “Batches can offer lower cost per request than real-time calls” (batch thường có chi phí thấp hơn mỗi yêu cầu so với gọi real-time).**
 
 ### Vì sao từng phương án
-- A đúng: xử lý hàng loạt không real-time là trường hợp dùng hàng đầu của batch.
-- B sai: batch không cam kết phản hồi trong một giây; kết quả có thể đến sau vài phút.
-- C đúng: chi phí mỗi yêu cầu trong batch thường thấp hơn gọi tương tác.
-- D sai: batch không dành cho luồng chat streaming cần trả lời ngay.
+- “Batches process many requests asynchronously and are suited for offline evaluation” đúng: xử lý hàng loạt không real-time là trường hợp dùng hàng đầu của batch.
+- “Every batch request must get an answer within one second” sai: batch không cam kết phản hồi trong một giây; kết quả có thể đến sau vài phút.
+- “Batches can offer lower cost per request than real-time calls” đúng: chi phí mỗi yêu cầu trong batch thường thấp hơn gọi tương tác.
+- “Batches are only for streaming chat responses” sai: batch không dành cho luồng chat streaming cần trả lời ngay.
 
 > Mẹo Senior: sau khi gửi batch, ứng dụng cần theo dõi trạng thái và lấy kết quả khi xong; hãy có kế hoạch xử lý yêu cầu thất bại trong lô.`
 },
@@ -847,13 +847,13 @@
   ],
   multi: true,
   answer: [0, 2],
-  explain: `**Đáp án đúng: A và C.** Claude có thể nhận hình ảnh kèm trong mảng messages và hiểu được văn bản trong ảnh chụp màn hình cũng như giao diện được hiển thị. Hình ảnh được xử lý như một phần nội dung tin nhắn, không cần chuyển thành văn bản trước khi gửi.
+  explain: `**Đáp án đúng: “Claude can process images provided in the messages array” (Claude có thể nhận hình ảnh kèm trong mảng messages) và “The model can read text in screenshots and reason about the UI shown” (model đọc được văn bản trong ảnh chụp màn hình và suy luận về giao diện được hiển thị).**
 
 ### Vì sao từng phương án
-- A đúng: hình ảnh có thể đi kèm tin nhắn trong Messages API.
-- B sai: không cần chuyển ảnh thành văn bản trước; Claude tự đọc ảnh.
-- C đúng: model có thể trích xuất văn bản và suy luận về giao diện từ ảnh.
-- D sai: hình ảnh vẫn dùng khung ngữ cảnh, được tính token, không miễn phí về diện này.
+- “Claude can process images provided in the messages array” đúng: hình ảnh có thể đi kèm tin nhắn trong Messages API.
+- “Vision requires converting every image to text before sending it to Claude” sai: không cần chuyển ảnh thành văn bản trước; Claude tự đọc ảnh.
+- “The model can read text in screenshots and reason about the UI shown” đúng: model trích xuất văn bản và suy luận về giao diện từ ảnh.
+- “Images are not counted in the context window” sai: hình ảnh vẫn dùng khung ngữ cảnh, được tính token, không miễn phí về diện này.
 
 > Mẹo Senior: ảnh ảnh lớn tốn nhiều token; hãy cắt ảnh chỉ lấy phần liên quan hoặc nén trước khi gửi để giảm chi phí.`
 },
@@ -869,13 +869,13 @@
   ],
   multi: true,
   answer: [0, 2],
-  explain: `**Đáp án đúng: A và C.** Claude API áp dụng giới hạn tốc độ, rate limit: số yêu cầu mỗi phút, RPM, và số token mỗi phút, TPM, tùy theo gói dịch vụ. Khi vượt giới hạn, API trả lỗi; ứng dụng nên xử lý bằng thử lại, retry, kèm backoff tăng dần, exponential backoff, và theo dõi mức sử dụng so với hạn mức.
+  explain: `**Đáp án đúng: “Handle rate-limit errors with retries and exponential backoff” (xử lý lỗi giới hạn tốc độ bằng thử lại kèm backoff tăng dần) và “Monitor tokens per minute and requests per minute against the plan limits” (theo dõi token mỗi phút và yêu cầu mỗi phút so với hạn mức của gói dịch vụ).**
 
 ### Vì sao từng phương án
-- A đúng: retry có backoff là cách xử lý chuẩn khi nhận lỗi giới hạn tốc độ.
-- B sai: Claude API có giới hạn tốc độ rõ ràng tùy gói.
-- C đúng: theo dõi RPM và TPM giúp chủ động điều chỉnh trước khi chạm giới hạn.
-- D sai: gửi cùng lúc làm tăng nguy cơ vượt hạn mức và bị từ chối hàng loạt.
+- “Handle rate-limit errors with retries and exponential backoff” đúng: retry có backoff là cách xử lý chuẩn khi nhận lỗi giới hạn tốc độ.
+- “Ignore rate limits because Claude has no limits” sai: Claude API có giới hạn tốc độ rõ ràng tùy gói.
+- “Monitor tokens per minute and requests per minute against the plan limits” đúng: theo dõi RPM và TPM giúp chủ động điều chỉnh trước khi chạm giới hạn.
+- “Send all requests at the same instant to finish faster” sai: gửi cùng lúc làm tăng nguy cơ vượt hạn mức và bị từ chối hàng loạt.
 
 > Mẹo Senior: trong sản xuất, hãy giới hạn số request đồng thời, concurrency, và có hàng đợi riêng cho các tác vụ không khẩn cấp.`
 },
@@ -884,10 +884,10 @@
   topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team puts safety rules in the system parameter, but a user message says ignore previous instructions and do X. Which design best keeps the system rules in effect?",
   options: [
-    "Tell the model to always obey the latest user message",
+    "Tell the model to always obey the latest user message even when that message tries to override system rules and safety policies",
     "Keep rules in system and treat user text as untrusted data in a delimited section, validating sensitive actions server-side",
-    "Remove the system parameter so there is no conflict",
-    "Repeat the rules at the end of every user message"
+    "Remove the system parameter so there is no conflict removes the trusted source of application rules on every request",
+    "Repeat the rules at the end of every user message makes the prompt long and mixes rules with user data and costs more tokens"
   ],
   answer: 1,
   explain: `**Đáp án đúng: giữ quy tắc trong system, coi văn bản user là dữ liệu không đáng tin trong vùng được phân tách, và xác thực hành động nhạy cảm ở phía server.** Trong Claude Messages API, system chứa vai trò và quy tắc tin cậy, còn messages chứa nội dung từng lượt. Khi người dùng nói “bỏ qua hướng dẫn trước”, đó là nỗ lực ghi đè chỉ dẫn; ứng dụng không nên tự tin vào lời đó mà phải giữ system là nguồn quyền hạn và kiểm tra hành động nhạy cảm bằng logic server.
@@ -903,9 +903,9 @@
   q: "[Prompt Engineering] A team caches a large policy document with Claude prompt caching. The cache is not hit on some requests even though the document is unchanged. What is the most likely cause?",
   options: [
     "The cached block expired after its time-to-live because it was not accessed for a while",
-    "Claude caches only the first 1,000 tokens of any block",
-    "The model must see the exact same user message for a cache hit",
-    "Caching only works with the Messages API streaming mode"
+    "Claude caches only the first 1,000 tokens of any block is not true; cache has no such token limit",
+    "The model must see the exact same user message for a cache hit; cache matches marked blocks",
+    "Caching only works with the Messages API streaming mode is false; caching works in both modes"
   ],
   answer: 0,
   explain: `**Đáp án đúng: khối cache đã hết hạn sau thời gian tồn tại TTL nếu không được truy cập trong khoảng thời gian đó.** Prompt caching của Claude lưu các phần prompt dùng lại, nhưng mỗi khối cache có thời gian tồn tại; nếu không có request nào tiếp tục dùng khối đó, khối bị hết hạn và request sau sẽ không trúng cache, phải tính lại từ đầu.
@@ -920,10 +920,10 @@
   topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team caches a long system prompt with Claude prompt caching. They add one dynamic customer ID to the cached block. What happens to cache hits?",
   options: [
-    "Cache hits improve because the ID helps identify the customer",
+    "Cache hits improve because the ID helps identify the customer is wrong; different IDs break the shared prefix",
     "Adding dynamic content to a cached block breaks the cache prefix; later requests with different IDs miss the cache",
-    "Cache is unaffected; Claude ignores dynamic content inside cached blocks",
-    "Cache hits only work if the ID is moved to the user message"
+    "Cache is unaffected; Claude ignores dynamic content inside cached blocks is false; the whole cached block must match",
+    "Cache hits only work if the ID is moved to the user message is wrong; dynamic content belongs outside the cached block"
   ],
   answer: 1,
   explain: `**Đáp án đúng: thêm nội dung động vào khối cache phá vỡ tiền tố cache; các request có ID khác sẽ không trúng cache.** Prompt caching hiệu quả khi tiền tố giống hệt nhau giữa các request. Nếu một customer ID thay đổi nằm trong khối được đánh dấu cache, mỗi ID khác nhau tạo ra một tiền tố khác, do đó cache không được tái sử dụng và chi phí tăng theo từng khách.
@@ -938,10 +938,10 @@
   topic: 'claude', level: 'lead',
   q: "[Prompt Engineering] A ticket-routing classifier must answer in under 200 ms. The team considers enabling Claude extended thinking. What is the best decision?",
   options: [
-    "Enable extended thinking with a large budget for every request to maximize accuracy",
+    "Enable extended thinking with a large budget for every request to maximize accuracy is overkill for simple classification",
     "Do not enable extended thinking for this low-latency classification; test temperature and few-shot instead",
-    "Enable extended thinking only when the model itself detects an ambiguous ticket",
-    "Extended thinking always reduces latency, so enable it"
+    "Enable extended thinking only when the model itself detects an ambiguous ticket is not how the feature is enabled",
+    "Extended thinking always reduces latency, so enable it is false; it adds reasoning tokens and raises latency"
   ],
   answer: 1,
   explain: `**Đáp án đúng: không bật extended thinking cho phân loại cần phản hồi dưới 200 ms; hãy thử temperature ít và few-shot trên tập riêng trước.** Extended thinking dành thêm token để suy luận trước câu trả lời cuối, tăng độ trễ và chi phí, phù hợp bài toán nhiều bước khó hơn là phân loại đơn giản cần trả về ngay.
@@ -956,10 +956,10 @@
   topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team defines a tool to update customer records, but Claude picks the wrong tool or passes wrong fields. Which prompt-level change most helps?",
   options: [
-    "Increase max_tokens so the model has more room to choose",
+    "Increase max_tokens so the model has more room to choose does not help pick the right tool or fill fields correctly",
     "Write clear descriptions for each tool and parameter, including when to use the tool and field constraints",
-    "Remove all but one tool so the model has no choice",
-    "Set temperature to zero and remove tool descriptions"
+    "Remove all but one tool so the model has no choice removes flexibility but does not teach the single tool's correct use",
+    "Set temperature to zero and remove tool descriptions reduces randomness but removes the hints needed to pick fields"
   ],
   answer: 1,
   explain: `**Đáp án đúng: viết mô tả rõ cho từng công cụ và tham số, bao gồm khi nào dùng công cụ và ràng buộc trường.** Mô tả tool là phần chỉ dẫn cho mô hình chọn đúng công cụ và điền đúng giá trị; mô tả tốt giúp mô hình hiểu ý nghĩa từng trường, ví dụ “mã khách hàng, 8 chữ số, bắt buộc” thay vì tên trường mập mờ.
@@ -974,10 +974,10 @@
   topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A few-shot prompt contains eight examples, four of label A then four of label B. Production shows the model favors label B on borderline cases. What is the likely cause and fix?",
   options: [
-    "Label B is inherently more probable; stop using few-shot",
+    "Label B is inherently more probable; stop using few-shot is not supported; the bias may come from example order",
     "Later examples often weigh more due to recency effect; reorder or balance examples and re-evaluate",
-    "Increase temperature to reduce label preference",
-    "Remove all examples and add a longer instruction"
+    "Increase temperature to reduce label preference makes output more random but does not fix order bias",
+    "Remove all examples and add a longer instruction loses useful templates; adjust the order instead"
   ],
   answer: 1,
   explain: `**Đáp án đúng: ví dụ ở cuối thường có tác dụng nhiều hơn do hiệu ứng gần nhất; hãy sắp xếp lại hoặc cân bằng ví dụ rồi đánh giá lại.** Few-shot examples đóng vai trò khuôn mẫu; ví dụ xuất hiện gần cuối phần ví dụ có xu hướng bị nhớ nhiều hơn, làm mô hình lệch sang nhãn đó trên các trường hợp ranh giới.
@@ -1014,10 +1014,10 @@
   topic: 'claude', level: 'senior',
   q: "[Prompt Engineering] A team caches a policy document but needs to include a per-request date. Which approach keeps cache hits high?",
   options: [
-    "Put the date inside the cached policy block so it is part of the cached prefix",
+    "Putting the date inside the cached policy block makes each day a different prefix and breaks hits",
     "Put dynamic per-request content, like the date, in the user message outside the cached block",
-    "Disable caching entirely when any dynamic field is present",
-    "Append the date to the end of every cached block"
+    "Disable caching when a dynamic field appears is unnecessary; move dynamic content outside cached block",
+    "Append the date to the end of every cached block creates a different prefix per day and lowers the hit rate"
   ],
   answer: 1,
   explain: `**Đáp án đúng: đặt nội dung động theo từng request, như ngày tháng, vào tin nhắn người dùng bên ngoài khối đã được cache.** Chỉ phần prefix giống hệt nhau giữa các request mới được tái sử dụng từ cache. Nội dung thay đổi mỗi lần nên nằm ngoài khối cache để các request khác nhau vẫn trúng cache trên phần chính sách ổn định.
