@@ -15,6 +15,8 @@
       'bugs.all': 'Tất cả', 'bugs.solved': 'Đã sửa', 'bugs.unsolved': 'Chưa sửa',
       'bugs.count': '{n}/{total} bài', 'bugs.minutes': '{n} phút',
       'bugs.emptyFilter': 'Không có bài nào khớp bộ lọc.',
+      'bugs.howSummary': 'Cách làm',
+      'bugs.clearFilters': 'Xoá bộ lọc',
       'bugs.notFound': 'Không tìm thấy bài này.', 'bugs.back': '← Danh sách bug',
       'bugs.incident': 'Bối cảnh và sự cố', 'bugs.artifacts': 'Log, dump và số liệu',
       'bugs.code': 'Code dự án (sửa trực tiếp)', 'bugs.editorAria': 'Editor code Java',
@@ -40,6 +42,8 @@
       'bugs.all': 'All', 'bugs.solved': 'Fixed', 'bugs.unsolved': 'Not fixed',
       'bugs.count': '{n}/{total} bugs', 'bugs.minutes': '{n} min',
       'bugs.emptyFilter': 'No bug matches the filter.',
+      'bugs.howSummary': 'How to solve',
+      'bugs.clearFilters': 'Clear filters',
       'bugs.notFound': 'Bug not found.', 'bugs.back': '← All bugs',
       'bugs.incident': 'Context and incident', 'bugs.artifacts': 'Logs, dumps and numbers',
       'bugs.code': 'Project code (edit directly)', 'bugs.editorAria': 'Java code editor',
@@ -84,21 +88,29 @@
       '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + esc(t(key)) + '</a>').join('') + '</nav>';
   }
   let filter = 'all';
+  let bugsPage = 0;
 
   function listView(root) {
     const bugs = all();
     const shown = bugs.filter(b => filter === 'all' || (filter === 'solved' ? solved(b) : !solved(b)));
     const done = bugs.filter(solved).length;
+    const PAGE = 20;
+    const pageShown = shown.slice(0, (bugsPage + 1) * PAGE);
+    const more = shown.length - pageShown.length;
     root.innerHTML = viewTabsHtml('nav.debug', DEBUG_TABS, 'bugs') + `
       <div class="page-head"><h1>🐞 ${esc(t('bugs.title'))}</h1><p class="muted">${esc(t('bugs.subtitle'))}</p></div>
-      <div class="card bg-how"><p>${esc(t('bugs.how'))}</p>
+      <div class="card bg-how">
         <div class="progress" aria-label="${esc(t('bugs.count', { n: done, total: bugs.length }))}"><i class="ok" style="width:${bugs.length ? Math.round(done * 100 / bugs.length) : 0}%"></i></div>
-        <p class="muted small">${esc(t('bugs.solved'))}: ${done}/${bugs.length}</p></div>
+        <p class="muted small">${esc(t('bugs.solved'))}: ${done}/${bugs.length}</p>
+        <details class="bg-how-details" ${done === 0 ? 'open' : ''}><summary>${esc(t('bugs.howSummary'))}</summary><p>${esc(t('bugs.how'))}</p></details>
+      </div>
       <div class="chips bg-filter" role="group">
         ${['all', 'unsolved', 'solved'].map(f => `<button type="button" class="chip ${filter === f ? 'active' : ''}" data-filter="${f}">${esc(t('bugs.' + f))}</button>`).join('')}
         <span class="muted small">${esc(t('bugs.count', { n: shown.length, total: bugs.length }))}</span>
       </div>
-      ${shown.length ? `<div class="bg-grid">${shown.map(card).join('')}</div>` : `<div class="empty"><p>${esc(t('bugs.emptyFilter'))}</p></div>`}`;
+      ${pageShown.length
+        ? `<div class="bg-grid">${pageShown.map(card).join('')}</div>` + (more > 0 ? `<div class="bugs-more"><button type="button" class="btn" data-more>Xem thêm (còn ${more})</button></div>` : '')
+        : `<div class="empty"><p>${esc(t('bugs.emptyFilter'))}</p><p><button type="button" class="btn sm" data-clear>${esc(t('bugs.clearFilters'))}</button></p></div>`}`;
   }
 
   function card(b) {
@@ -174,7 +186,11 @@
         listView(root);
         const onList = e => {
           const f = e.target.closest('[data-filter]');
-          if (f) { filter = f.dataset.filter; listView(root); }
+          if (f) { filter = f.dataset.filter; bugsPage = 0; listView(root); return; }
+          const m = e.target.closest('[data-more]');
+          if (m) { bugsPage += 1; listView(root); return; }
+          const c = e.target.closest('[data-clear]');
+          if (c) { filter = 'all'; bugsPage = 0; listView(root); }
         };
         root.addEventListener('click', onList);
         return () => root.removeEventListener('click', onList);

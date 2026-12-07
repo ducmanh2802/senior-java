@@ -24,6 +24,14 @@
 .view-bugs .bg-rca-result { margin-top: 10px; }
 .view-bugs .bg-answer { margin-top: 14px; }
 
+/* ---------- bộ lọc + phân trang (T3377) ---------- */
+.view-bugs .bg-how-details { margin: 10px 0 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
+.view-bugs .bg-how-details summary { cursor: pointer; list-style: none; padding: 8px 14px; font-weight: 600; color: var(--text); }
+.view-bugs .bg-how-details summary::-webkit-details-marker { display: none; }
+.view-bugs .bg-how-details summary::after { content: '▾'; margin-left: auto; color: var(--muted); transition: transform .15s; }
+.view-bugs .bg-how-details:not([open]) summary::after { transform: rotate(-90deg); }
+.view-bugs .bugs-more { margin-top: 12px; text-align: center; }
+
 /* ---------- visual model answer (App.ui.answer) cho rootCause / fix ---------- */
 .view-bugs .ans { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .view-bugs .ans-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

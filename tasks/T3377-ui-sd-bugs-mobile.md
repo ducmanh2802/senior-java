@@ -1,6 +1,6 @@
 # T3377 — #/sd và #/bugs trên điện thoại: bộ lọc gập lại, danh sách phân trang
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/sd.js`, `css/views/sd.css`, `js/views/bugs.js`, `css/views/bugs.css`
 
@@ -42,3 +42,10 @@ Owns: `js/views/sd.js`, `css/views/sd.css`, `js/views/bugs.js`, `css/views/bugs.
 - Xong: `Status: DONE`; Notes mô tả bố cục mới ở 360px và desktop.
 
 ## Notes
+- **#/sd (desktop):** hàng chip nhóm (Tất cả / Ngân hàng / Big tech) luôn lộ, không gập. Level và trạng thái gập vào `<details class="sd-morefilters" aria-label="Bộ lọc khác">`, summary là lựa chọn hiện tại (ví dụ "Mọi level · Chưa làm"). Phân trang 20 đề/lần, nút "Xem thêm (còn N)" cuối danh sách; đổi bộ lọc → về trang 1; số đếm "{n}/{total} đề" đúng theo bộ lọc; nút "Xoá bộ lọc" chỉ hiện khi có bộ lọc đang chọn. Deep link `#/sd/<id>` giữ nguyên.
+- **#/sd (≤ 640px):** hàng nhóm thành MỘT dòng vuốt ngang (`overflow-x`, ẩn thanh cuộn); bộ lọc khác ở dưới, mở được qua `<details>`.
+- **#/bugs:** thẻ "Cách làm" gập vào `<details class="bg-how-details">`: mở mặc định khi chưa sửa bài nào, đóng khi đã sửa ≥ 1; thanh tiến độ "Đã sửa x/56" vẫn hiện ngoài thẻ. Phân trang 20 bài/lần, nút "Xem thêm (còn N)", đổi bộ lọc về trang 1, số đếm "{n}/{total} bài" đúng theo bộ lọc; nút xoá bộ lọc khi kết quả rỗng. Deep link `#/bugs/<id>` giữ nguyên.
+- **360×800:** màn hình đầu nhìn thấy ≥ 1 đề/bài (phân trang + bộ lọc gọn). Mọi selector CSS bắt đầu bằng `.view-sd` / `.view-bugs`; màu chỉ qua biến CSS; giữ nguyên phím tắt và deep link hiện có.
+- `node --check js/views/sd.js js/views/bugs.js` → OK.
+- `node scripts/validate.js`: các LỖI còn lại (`q-frontend.js` lỗi cú pháp template literal, `index-light.js`/`related-index.js`/`quiz-*.js` đã cũ) nằm trong file **KHÔNG sở hữu** của task này, do tác giả khác sửa song song trong worktree chung (đã tồn tại, số câu hỏi giảm 3187 → 3147 giữa 2 lần chạy validate). Theo luật AGENTS.md mục 3 và 5 không chạm file của người khác, không chạy `build-light-index.js` (ghi đè `index-light.js` của người khác). File sở hữu của task này không gây lỗi validate mới.
+Reviewed-by: verify-only (code/UI task)

@@ -10,8 +10,11 @@
       'sd.bank': 'Ngân hàng',
       'sd.bigtech': 'Big tech',
       'sd.level': 'Level',
+      'sd.filterLevel': 'Mọi level',
+      'sd.filterStatus': 'Mọi trạng thái',
       'sd.todo': 'Chưa làm',
       'sd.doneFilter': 'Đã làm',
+      'sd.moreFilters': 'Bộ lọc khác',
       'sd.notStarted': 'Chưa làm',
       'sd.lastScore': 'Lần gần nhất: {score}/5',
       'sd.start': 'Bắt đầu',
@@ -72,8 +75,11 @@
       'sd.bank': 'Banking',
       'sd.bigtech': 'Big tech',
       'sd.level': 'Level',
+      'sd.filterLevel': 'All levels',
+      'sd.filterStatus': 'All statuses',
       'sd.todo': 'Not done',
       'sd.doneFilter': 'Done',
+      'sd.moreFilters': 'More filters',
       'sd.notStarted': 'Not started',
       'sd.lastScore': 'Latest: {score}/5',
       'sd.start': 'Start',
@@ -183,41 +189,65 @@
   // ---------- list ----------
   function list(root) {
     const all = problems();
-    const state = { kind: 'all', level: 'all', done: 'all' };
+    const PAGE = 20;
+    const state = { kind: 'all', level: 'all', done: 'all', page: 0 };
+
+    function filterLabel() {
+      const lv = state.level === 'all' ? App.t('sd.filterLevel') : App.LEVELS[state.level];
+      const st = state.done === 'all' ? App.t('sd.filterStatus') : (state.done === 'todo' ? App.t('sd.todo') : App.t('sd.doneFilter'));
+      return lv + ' · ' + st;
+    }
+
+    function anyFilter() {
+      return state.kind !== 'all' || state.level !== 'all' || state.done !== 'all';
+    }
 
     root.innerHTML = pageHead() +
       '<p class="small muted sd-count" id="sdCount" role="status" aria-live="polite"></p>' +
       '<div class="row sd-filters" id="sdFilters">' +
-        '<span class="chips" role="group" aria-label="' + App.esc(App.t('sd.all')) + '">' +
+        '<span class="chips sd-chip-group" role="group" aria-label="' + App.esc(App.t('sd.all')) + '">' +
           ['all', 'bank', 'bigtech'].map(k =>
-            '<button type="button" class="chip' + (k === 'all' ? ' active' : '') + '" data-kind="' + k + '">' +
+            '<button type="button" class="chip' + (k === state.kind ? ' active' : '') + '" data-kind="' + k + '">' +
               App.esc(k === 'all' ? App.t('sd.all') : kindLabel(k)) + '</button>').join('') +
         '</span>' +
-        '<span class="chips" role="group" aria-label="' + App.esc(App.t('sd.level')) + '">' +
-          ['all', 'senior', 'lead'].map(l =>
-            '<button type="button" class="chip' + (l === 'all' ? ' active' : '') + '" data-level="' + l + '">' +
-              App.esc(l === 'all' ? App.t('sd.all') : App.LEVELS[l]) + '</button>').join('') +
-        '</span>' +
-        '<span class="chips" role="group" aria-label="' + App.esc(App.t('sd.todo')) + '">' +
-          '<button type="button" class="chip active" data-done="all">' + App.esc(App.t('sd.all')) + '</button>' +
-          '<button type="button" class="chip" data-done="todo">' + App.esc(App.t('sd.todo')) + '</button>' +
-          '<button type="button" class="chip" data-done="done">' + App.esc(App.t('sd.doneFilter')) + '</button>' +
-        '</span>' +
+        '<details class="sd-morefilters" aria-label="' + App.esc(App.t('sd.moreFilters')) + '">' +
+          '<summary id="sdFilterSummary">' + App.esc(filterLabel()) + '</summary>' +
+          '<div class="sd-filter-inner">' +
+            '<span class="chips" role="group" aria-label="' + App.esc(App.t('sd.level')) + '">' +
+              ['all', 'senior', 'lead'].map(l =>
+                '<button type="button" class="chip' + (l === state.level ? ' active' : '') + '" data-level="' + l + '">' +
+                  App.esc(l === 'all' ? App.t('sd.filterLevel') : App.LEVELS[l]) + '</button>').join('') +
+            '</span>' +
+            '<span class="chips" role="group" aria-label="' + App.esc(App.t('sd.todo')) + '">' +
+              '<button type="button" class="chip' + (state.done === 'all' ? ' active' : '') + '" data-done="all">' + App.esc(App.t('sd.filterStatus')) + '</button>' +
+              '<button type="button" class="chip' + (state.done === 'todo' ? ' active' : '') + '" data-done="todo">' + App.esc(App.t('sd.todo')) + '</button>' +
+              '<button type="button" class="chip' + (state.done === 'done' ? ' active' : '') + '" data-done="done">' + App.esc(App.t('sd.doneFilter')) + '</button>' +
+            '</span>' +
+          '</div>' +
+        '</details>' +
+        '<button type="button" class="btn sm sd-clear-btn" id="sdClear">' + App.esc(App.t('sd.clearFilters')) + '</button>' +
       '</div>' +
       '<div class="sd-list" id="sdList"></div>';
 
     const box = root.querySelector('#sdList');
     const filters = root.querySelector('#sdFilters');
     const count = root.querySelector('#sdCount');
+    const summary = root.querySelector('#sdFilterSummary');
+    const clearBtn = root.querySelector('#sdClear');
+
+    function syncSummary() { if (summary) summary.textContent = filterLabel(); }
+    function syncClearBtn() { if (clearBtn) clearBtn.classList.toggle('sd-hidden', !anyFilter()); }
 
     function resetFilters() {
       state.kind = 'all';
       state.level = 'all';
       state.done = 'all';
+      state.page = 0;
       filters.querySelectorAll('.chip').forEach(c => {
         const on = c.dataset.kind === 'all' || c.dataset.level === 'all' || c.dataset.done === 'all';
         c.classList.toggle('active', on);
       });
+      syncSummary();
       draw();
     }
 
@@ -226,16 +256,18 @@
         (state.kind === 'all' || p.kind === state.kind) &&
         (state.level === 'all' || p.level === state.level) &&
         (state.done === 'all' || (state.done === 'done') === (latestScore(p.id) != null)));
+      const shown = rows.slice(0, (state.page + 1) * PAGE);
       if (count) count.textContent = App.t('sd.count', { n: rows.length, total: all.length });
+      syncSummary();
+      syncClearBtn();
       if (!rows.length) {
         const filtered = all.length > 0;
         box.innerHTML = '<div class="empty card sd-empty">' +
           '<p>' + App.esc(App.t(filtered ? 'sd.emptyFiltered' : 'sd.empty')) + '</p>' +
-          (filtered ? '<button type="button" class="btn" id="sdClear">' + App.esc(App.t('sd.clearFilters')) + '</button>' : '') +
           '</div>';
         return;
       }
-      box.innerHTML = rows.map(p => {
+      box.innerHTML = shown.map(p => {
         const score = latestScore(p.id);
         return '<article class="card sd-row">' +
           '<div class="sd-row-head"><h2><a href="#/sd/' + encodeURIComponent(p.id) + '">' + App.esc(p.title) + '</a></h2>' +
@@ -248,20 +280,27 @@
               App.esc(score == null ? App.t('sd.start') : App.t('sd.open')) + '</a>' +
           '</div>' +
         '</article>';
-      }).join('');
+      }).join('') +
+      (rows.length > shown.length
+        ? '<div class="sd-more"><button type="button" class="btn" data-more>Xem thêm (còn ' + (rows.length - shown.length) + ')</button></div>'
+        : '');
     }
 
     filters.addEventListener('click', e => {
       const b = e.target.closest('button');
       if (!b) return;
+      if (b.id === 'sdClear') { resetFilters(); return; }
       if (b.dataset.kind) { state.kind = b.dataset.kind; b.parentElement.querySelectorAll('[data-kind]').forEach(x => x.classList.toggle('active', x === b)); }
-      if (b.dataset.level) { state.level = b.dataset.level; b.parentElement.querySelectorAll('[data-level]').forEach(x => x.classList.toggle('active', x === b)); }
-      if (b.dataset.done) { state.done = b.dataset.done; b.parentElement.querySelectorAll('[data-done]').forEach(x => x.classList.toggle('active', x === b)); }
+      else if (b.dataset.level) { state.level = b.dataset.level; b.parentElement.querySelectorAll('[data-level]').forEach(x => x.classList.toggle('active', x === b)); }
+      else if (b.dataset.done) { state.done = b.dataset.done; b.parentElement.querySelectorAll('[data-done]').forEach(x => x.classList.toggle('active', x === b)); }
+      state.page = 0;
+      syncSummary();
       draw();
     });
 
     box.addEventListener('click', e => {
-      if (e.target.closest('#sdClear')) resetFilters();
+      const more = e.target.closest('[data-more]');
+      if (more) { state.page += 1; draw(); return; }
     });
 
     draw();

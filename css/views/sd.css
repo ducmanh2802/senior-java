@@ -339,3 +339,22 @@
     justify-content: center;
   }
 }
+
+/* ---------- bộ lọc (T3377) ---------- */
+/* Nhóm (kind) luôn lộ; ở ≤ 640px là một dòng vuốt ngang */
+@media (max-width: 640px) {
+  .view-sd .sd-chip-group { overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .view-sd .sd-chip-group .chips { flex-wrap: nowrap; }
+  .view-sd .sd-chip-group .chips::-webkit-scrollbar { display: none; }
+}
+.view-sd .sd-morefilters { margin: 0; padding: 0; border: none; background: transparent; }
+.view-sd .sd-morefilters summary {
+  cursor: pointer; list-style: none; font: inherit; font-size: var(--fs-sm); color: var(--text);
+  padding: 6px 2px;
+}
+.view-sd .sd-morefilters summary::-webkit-details-marker { display: none; }
+.view-sd .sd-morefilters summary::after { content: '▾'; margin-left: 6px; color: var(--muted); font-size: 11px; transition: transform .15s; }
+.view-sd .sd-morefilters:not([open]) summary::after { transform: rotate(-90deg); }
+.view-sd .sd-filter-inner { display: grid; gap: 10px; margin-top: 8px; }
+.view-sd .sd-hidden { display: none; }
+.view-sd .sd-more { margin-top: 12px; text-align: center; }
