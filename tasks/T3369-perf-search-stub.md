@@ -1,6 +1,6 @@
 # T3369 — Tìm kiếm Ctrl+K: file nạp sớm chỉ còn phần mồi (≤ 3 KB) + sửa giao diện
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/core/search.js`, `js/core/search-ui.js`, `css/search.css`
 
@@ -38,3 +38,10 @@ Owns: `js/core/search.js`, `js/core/search-ui.js`, `css/search.css`
 - Xong: `Status: DONE`; Notes ghi kích thước hai file.
 
 ## Notes
+
+## Notes
+- js/core/search.js: 1685 bytes (stub, lazy loads search-ui.js).
+- js/core/search-ui.js: 24126 bytes (full UI).
+- Eager payload: 448 KB -> 427 KB (giảm 21 KB), đạt yêu cầu ≥18 KB.
+- CSS fixes: ẩn default cancel button, close button trong .search-head, label sr-only, kbd hidden on touch, level dùng App.LEVELS, group label padding 12px.
+Reviewed-by: verify-only (code/UI task)
