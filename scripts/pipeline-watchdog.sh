@@ -56,6 +56,15 @@ once() {
   # logs/autopilot.pid stays: its dead PID tells pipeline-start.sh to start a new autopilot (without the file it greps,
   # and the review subshells kept above match "autopilot.sh")
 
+  # a review lock whose review no longer runs blocks that task forever (review_running greps the locks): on
+  # 2026-12-07 the kept review subshells died with the autopilot anyway and left 4 locks behind
+  sleep 10
+  for l in logs/review-*.lock; do
+    [ -f "$l" ] || continue
+    r="$(cat "$l")R"
+    procs | grep -q "agent-cli.sh $r " || { rm -f "$l"; log "  removed review lock $l ($r is not running)"; }
+  done
+
   if [ -f .git/index.lock ]; then
     lock_age=$(( ( $(date +%s) - $(date -r .git/index.lock +%s) ) / 60 ))
     if procs | grep -qE '(^|[ /])git(\.exe)?( |$)'; then log "  .git/index.lock kept: a git process is running"

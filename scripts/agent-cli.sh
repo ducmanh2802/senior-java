@@ -22,7 +22,7 @@ bak="logs/backup/$id-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$bak"
 # registry of runs in progress (2026-12-07): the guard of a run that ends keeps the files of every OTHER run still in
 # progress (task or review), whatever the worker claims / review locks say at that moment. A guard reverted the
 # edits of a task running in parallel (T3363's dashboard.js, reverted by T3367's guard on 2026-12-07).
-mkdir -p logs/running; reg="logs/running/$id.$"; echo "$runner $(date +%s)" > "$reg"; trap 'rm -f "$reg"' EXIT
+mkdir -p logs/running; reg="logs/running/$id.$$"; echo "$runner $(date +%s)" > "$reg"; trap 'rm -f "$reg"' EXIT
 for f in $(grep -m1 '^Owns:' "$file" | grep -o '`[^`]*`' | tr -d '`'); do [ -f "$f" ] && cp "$f" "$bak/"; done
 # Guard (2026-11-08): free agents sometimes rewrite files they do not own (a translation task overwrote q-api.js,
 # q-kotlin.js and lessons-autotest.js with its English chunk). Snapshot js/css (not scripts: integrator edits them while agents run) before the run; afterwards
@@ -65,7 +65,7 @@ code=$?
 owned_by() { local t; for t in tasks/"$1"-*.md; do [ -f "$t" ] && grep -m1 '^Owns:' "$t" | grep -o '`[^`]*`' | tr -d '`'; done; }   # all files with this id: two tasks may share an id
 keep=" $(owned_by "$id" | tr '\n' ' ') $file "
 # runs in progress: registry entries younger than 6 h (an entry left by a run killed with -9 expires)
-running=$(find logs/running -type f -mmin -360 2>/dev/null | sed 's#.*/##; s#.[0-9]*$##')
+running=$(find logs/running -type f -mmin -360 2>/dev/null | sed 's#.*/##; s#\.[0-9$]*$##')   # <id>.<pid> → <id>
 for a in $(ls logs/claim 2>/dev/null) $(cat logs/review-*.lock 2>/dev/null | sed 's/$/R/') $running; do
   [ "$a" = "$id" ] || keep="$keep $(owned_by "$a" | tr '\n' ' ') "
 done
