@@ -1630,15 +1630,22 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   id: 'qz-ccdv-096',
   topic: 'claude',
   level: 'mid',
-  q: '[Prompt] You want Claude to answer concisely (under 50 words) for a FAQ bot. Which approach is most effective?',
+  q: '[Prompt] Bạn muốn Claude trả lời súc tích (dưới 50 từ) cho một chatbot FAQ. Cách tiếp cận nào hiệu quả nhất?',
   options: [
-    'Set max_tokens: 50 and hope it stops in time.',
-    'Add "Answer in 50 words or fewer" to the system prompt and use stop_sequences: ["."] to stop at the first sentence end.',
-    'Use temperature: 0 to force short answers.',
-    'Pre-fill the answer with "Answer:" and let Claude complete it.'
+    'Đặt max_tokens: 50 và hy vọng nó dừng kịp, tuy nhiên max_tokens chỉ cắt ngang token chứ không hiểu ngữ pháp để kết thúc câu.',
+    'Thêm "Trả lời trong 50 từ hoặc ít hơn" vào system prompt và dùng stop_sequences: ["."] để dừng ở cuối câu đầu tiên.',
+    'Đặt temperature: 0 để ép câu trả lời ngắn, tuy nhiên temperature chỉ kiểm soát độ ngẫu nhiên chứ không giới hạn số từ.',
+    'Dùng prefill "Trả lời:" để Claude hoàn thành, nhưng prefill không còn được hỗ trợ trên các model mới.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Chỉ dùng max_tokens cắt ngang có thể mất nghĩa; temperature không kiểm soát độ dài; prefill không hỗ trợ trên model mới. Cách hiệu quả: hướng dẫn rõ trong system prompt ("Answer in 50 words or fewer") kết hợp stop_sequences (ví dụ dừng ở dấu chấm) để cắt tự nhiên.`
+  explain: `**Đáp án đúng: "Thêm 'Trả lời trong 50 từ hoặc ít hơn' vào system prompt và dùng stop_sequences: ['.'] để dừng ở cuối câu đầu tiên."** Cách này kết hợp hướng dẫn rõ ràng trong system prompt với stop_sequences để dừng sinh tại ranh giới câu tự nhiên (dấu chấm). Chỉ dùng max_tokens cắt ngang có thể làm mất nghĩa giữa chừng (cắt giữa từ hoặc giữa ý); temperature chỉ điều khiển độ ngẫu nhiên chứ không giới hạn độ dài; prefill (gửi trước phần đầu câu trả lời của assistant) bị lỗi 400 trên model Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "Đặt max_tokens: 50 và hy vọng nó dừng kịp":** max_tokens chỉ là trần số token, không hiểu ngữ pháp — câu có thể bị cắt giữa từ hoặc giữa ý, tạo ra câu trả lời bị đứt quãng.
+- **Phương án "Đặt temperature: 0 để ép câu trả lời ngắn":** temperature gần 0 làm đầu ra xác định hơn (ít ngẫu nhiên), nhưng không giảm độ dài câu; câu vẫn có thể dài nếu nội dung yêu cầu giải thích chi tiết.
+- **Phương án "Dùng prefill 'Trả lời:' để Claude hoàn thành":** prefill không còn hoạt động trên model mới (Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2) và sẽ gây lỗi HTTP 400.
+
+> Mẹo senior: Với FAQ cần độ dài cố định, hãy dùng stop_sequences kèm few-shot example trong system prompt để Claude học pattern "câu ngắn, dừng ở chấm".`
 },
 {
   id: 'qz-ccdv-097',
@@ -1646,13 +1653,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'senior',
   q: '[Prompt] A developer puts the entire 200K-token context (system prompt + 50 previous turns + current document) in a single request without cache_control. What is the cost implication vs. using prompt caching on the shared prefix?',
   options: [
-    'Same cost; caching only affects latency.',
+    'Same cost; caching only affects latency, not the token pricing.',
     'Full input token price for the entire 200K tokens on every request, vs. cache_read_input_tokens for the shared prefix on subsequent turns.',
-    'Caching is more expensive because of cache_creation_input_tokens overhead.',
-    'No difference; the API automatically caches repeated content.'
+    'Caching is more expensive because of cache_creation_input_tokens overhead on the first request.',
+    'No difference; the API automatically caches repeated content without any configuration.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Không dùng cache_control: mỗi request tính phí input_tokens đầy đủ cho 200K token. Dùng prompt caching: request đầu tạo cache (cache_creation_input_tokens), các request sau đọc tiền tố chung với giá cache_read_input_tokens (rẻ hơn ~90%). Cache KHÔNG tự động — phải thiết kế tiền tố chung và gắn cache_control.`
+  explain: `**Đáp án đúng: "Full input token price for the entire 200K tokens on every request, vs. cache_read_input_tokens for the shared prefix on subsequent turns."** Không dùng cache_control: mỗi request tính phí input_tokens đầy đủ cho 200K token. Dùng prompt caching: request đầu tạo cache (cache_creation_input_tokens), các request sau đọc tiền tố chung với giá cache_read_input_tokens (rẻ hơn ~90%). Cache KHÔNG tự động — phải thiết kế tiền tố chung và gắn cache_control.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "Same cost; caching only affects latency":** Sai, caching giảm chi phí token đầu vào đáng kể (cache_read_input_tokens rẻ hơn input_tokens rất nhiều), không chỉ độ trễ.
+- **Phương án "Caching is more expensive because of cache_creation_input_tokens overhead":** Sai, cache_creation_input_tokens chỉ tính một lần ở request đầu; các request sau tiết kiệm lớn nhờ cache_read_input_tokens.
+- **Phương án "No difference; the API automatically caches repeated content":** Sai, prompt caching không tự động — cần thiết kế tiền tố dùng chung và gắn cache_control rõ ràng.
+
+> Mẹo senior: Với context lớn dùng lại, hãy chia nhỏ: phần cố định (system prompt, tài liệu) gắn cache_control, phần thay đổi (câu hỏi) để cuối.`
 },
 {
   id: 'qz-ccdv-098',
@@ -1704,13 +1718,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] You define a tool "search_orders" with input_schema requiring "customer_id" (string) and optional "date_range" (object). A user asks "Show my recent orders." Claude calls the tool with only customer_id. Is this valid?',
   options: [
-    'No, all schema properties must be provided.',
+    'No, all schema properties must be provided in every tool call.',
     'Yes, only required fields must be present; optional fields can be omitted.',
-    'No, optional fields must be explicitly set to null.',
-    'Yes, but only if tool_choice is set to "auto".'
+    'No, optional fields must be explicitly set to null to be valid.',
+    'Yes, but only if tool_choice is set to "auto" instead of "any".'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** JSON Schema trong tool definition: chỉ các trường trong mảng "required" là bắt buộc. Các trường khác (không trong required) là tùy chọn — có thể bỏ qua hoàn toàn, không cần set null. tool_choice không ảnh hưởng đến validation schema.`
+  explain: `**Đáp án đúng: "Yes, only required fields must be present; optional fields can be omitted."** JSON Schema trong tool definition: chỉ các trường trong mảng "required" là bắt buộc. Các trường khác (không trong required) là tùy chọn — có thể bỏ qua hoàn toàn, không cần set null. tool_choice không ảnh hưởng đến validation schema.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "No, all schema properties must be provided":** Sai, JSON Schema phân biệt rõ required vs optional; optional fields không bắt buộc phải có.
+- **Phương án "No, optional fields must be explicitly set to null":** Sai, bỏ qua trường tùy chọn khác với set null; không cần set null trừ khi schema yêu cầu.
+- **Phương án "Yes, but only if tool_choice is auto":** Sai, validation schema hoạt động độc lập với tool_choice; auto/any/required/tool đều dùng cùng schema.
+
+> Mẹo senior: Luôn khai báo rõ ràng mảng "required" trong input_schema; chỉ đặt field thực sự bắt buộc vào required để giảm lỗi malformed arguments.`
 },
 {
   id: 'qz-ccdv-102',
@@ -1733,13 +1754,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] Your agent uses a client-side tool that calls an external payment API. The API returns HTTP 500. What should your agent loop do?',
   options: [
-    'Retry the tool call immediately in a tight loop.',
+    'Retry the tool call immediately in a tight loop until it succeeds.',
     'Send tool_result with is_error: true and the error details, letting Claude decide recovery.',
-    'Stop the agent and show the 500 error to the user.',
-    'Omit the tool_result and continue with a new user message.'
+    'Stop the agent and show the 500 error to the user without attempting recovery.',
+    'Omit the tool_result and continue with a new user message as if nothing happened.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Khi tool thất bại, gửi tool_result có is_error: true và chi tiết lỗi. Claude nhận biết lỗi qua is_error và có thể: thử lại với tham số sửa, gọi tool khác, hoặc hỏi người dùng. Retry ngay lập tức có thể làm tràn rate limit API bên ngoài; dừng hẳn mất tự phục hồi; bỏ qua tool_result làm Claude mất ngữ cảnh.`
+  explain: `**Đáp án đúng: "Send tool_result with is_error: true and the error details, letting Claude decide recovery."** Khi tool thất bại, gửi tool_result có is_error: true và chi tiết lỗi. Claude nhận biết lỗi qua is_error và có thể: thử lại với tham số sửa, gọi tool khác, hoặc hỏi người dùng. Retry ngay lập tức có thể làm tràn rate limit API bên ngoài; dừng hẳn mất tự phục hồi; bỏ qua tool_result làm Claude mất ngữ cảnh.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "Retry the tool call immediately in a tight loop":** Có thể làm tràn rate limit của API bên ngoài và không giúp phục hồi nếu lỗi là hệ thống (500).
+- **Phương án "Stop the agent and show the 500 error to the user":** Mất khả năng tự phục hồi; Claude có thể sửa tham số và thử lại thành công.
+- **Phương án "Omit the tool_result and continue with a new user message":** Làm Claude mất ngữ cảnh về kết quả cuộc gọi công cụ, vòng lặp sẽ treo chờ kết quả.
+
+> Mẹo senior: is_error: true là cách chuẩn để báo cho Claude biết công cụ thất bại; kèm mã trạng thái và thông điệp ngắn gọn giúp Claude đưa ra quyết định phục hồi phù hợp.`
 },
 {
   id: 'qz-ccdv-104',
@@ -1761,13 +1789,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] You want to encourage Claude to use tools more aggressively for a coding agent. Which approach helps?',
   options: [
-    'Set temperature to 1.5.',
+    'Set temperature to 1.5 to make tool selection more creative.',
     'Add detailed tool descriptions, clear names, typed input_schema, and only truly required fields in required.',
-    'Disable all tools and rely on text output.',
-    'Use tool_choice: {"type": "none"} for the first turn.'
+    'Disable all tools and rely on text output so Claude cannot call any tool.',
+    'Use tool_choice: {"type": "none"} for the first turn to prevent early tool calls.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Mô tả công cụ rõ ràng, cụ thể (name ngắn gọn, description ý nghĩa, input_schema có kiểu dữ liệu, chỉ required field thực sự bắt buộc) giúp Claude hiểu đúng lúc nào và cách dùng từng tool. Temperature cao làm tăng ngẫu nhiên, không làm tăng việc dùng tool; tắt tool thì không dùng được; tool_choice none cấm dùng tool.`
+  explain: `**Đáp án đúng: "Add detailed tool descriptions, clear names, typed input_schema, and only truly required fields in required."** Mô tả công cụ rõ ràng, cụ thể (name ngắn gọn, description ý nghĩa, input_schema có kiểu dữ liệu, chỉ required field thực sự bắt buộc) giúp Claude hiểu đúng lúc nào và cách dùng từng tool. Temperature cao làm tăng ngẫu nhiên, không làm tăng việc dùng tool; tắt tool thì không dùng được; tool_choice none cấm dùng tool.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "Set temperature to 1.5":** Làm đầu ra ngẫu nhiên hơn, không khiến Claude ưu tiên gọi công cụ; có thể làm tăng lỗi malformed arguments.
+- **Phương án "Disable all tools and rely on text output":** Claude không còn công cụ nào để gọi, hoàn toàn trái yêu cầu.
+- **Phương án "Use tool_choice none for the first turn":** Cấm gọi công cụ ngay từ lượt đầu, agent không thể thực hiện tác vụ cần tool.
+
+> Mẹo senior: Mô tả công cụ nên nêu rõ mục đích, đầu vào mong đợi và ví dụ thực tế; đây là yếu tố quan trọng nhất khiến Claude chọn đúng công cụ.`
 },
 {
   id: 'qz-ccdv-106',
@@ -1806,11 +1841,18 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   options: [
     'The schema must be a valid JSON Schema Draft 2020-12, and the model will always output valid JSON matching it.',
     'You must disable streaming; structured output only works with non-streaming responses.',
-    'The schema can be any JSON object; Claude will infer the structure.',
-    'Structured output replaces the need for tool definitions.'
+    'The schema can be any JSON object; Claude will infer the structure and fill missing fields automatically.',
+    'Structured output replaces the need for tool definitions and removes the need for a tool-calling loop.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** output_config.format: "json_schema" yêu cầu schema tuân thủ JSON Schema Draft 2020-12. Khi bật, Claude đảm bảo đầu ra là JSON hợp lệ khớp schema (nếu không sẽ lỗi hoặc retry nội bộ). Structured output hoạt động cả với streaming (trả về các delta JSON). Schema không thể tùy ý — phải chuẩn JSON Schema. Structured output dùng cho đầu ra cuối cùng, không thay thế tool definitions (dùng cho gọi công cụ).`
+  explain: `**Đáp án đúng: "The schema must be a valid JSON Schema Draft 2020-12, and the model will always output valid JSON matching it."** output_config.format: "json_schema" yêu cầu schema tuân thủ JSON Schema Draft 2020-12. Khi bật, Claude đảm bảo đầu ra là JSON hợp lệ khớp schema (nếu không sẽ lỗi hoặc retry nội bộ). Structured output hoạt động cả với streaming (trả về các delta JSON). Schema không thể tùy ý — phải chuẩn JSON Schema. Structured output dùng cho đầu ra cuối cùng, không thay thế tool definitions (dùng cho gọi công cụ).
+
+### Vì sao các phương án còn lại sai
+- **Phương án "You must disable streaming":** Sai, structured output hoạt động cả với streaming, không nhất thiết phải tắt.
+- **Phương án "The schema can be any JSON object":** Sai, schema phải chuẩn JSON Schema Draft 2020-12, không phải tự ý suy luận.
+- **Phương án "Structured output replaces the need for tool definitions":** Sai, structured output chỉ định dạng đáp án cuối, không thay thế định nghĩa công cụ dùng để gọi tool.
+
+> Mẹo senior: Dùng structured output khi cần đáp án có cấu trúc chắc chắn (ví dụ trích xuất hóa đơn), nhưng giữ tool definitions cho các bước gọi công cụ trung gian.`
 },
 {
   id: 'qz-ccdv-109',
@@ -1833,13 +1875,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] An orchestrator delegates a task to a sub-agent by sending a brief. What is a best practice for the brief?',
   options: [
-    'Keep it extremely short; the sub-agent has full context.',
+    'Keep it extremely short; the sub-agent has full context from the orchestrator and history.',
     'Include the specific file paths, error messages, and the exact change needed — treat it like a ticket.',
-    'Omit the brief and let the sub-agent figure it out from the conversation history.',
-    'Send the entire conversation history as the brief.'
+    'Omit the brief and let the sub-agent figure it out from the full conversation history.',
+    'Send the entire conversation history as the brief so the sub-agent sees everything.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Brief cho sub-agent nên đầy đủ, cụ thể (file path, lỗi, thay đổi mong đợi) như một ticket rõ ràng. Sub-agent không tự động có toàn bộ ngữ cảnh (context window riêng, tách biệt); brief quá ngắn gây mơ hồ; không gửi brief thì sub-agent không biết nhiệm vụ; gửi toàn bộ lịch sử lãng phí token và làm nhiễu.`
+  explain: `**Đáp án đúng: "Include the specific file paths, error messages, and the exact change needed — treat it like a ticket."** Brief cho sub-agent nên đầy đủ, cụ thể (file path, lỗi, thay đổi mong đợi) như một ticket rõ ràng. Sub-agent không tự động có toàn bộ ngữ cảnh (context window riêng, tách biệt); brief quá ngắn gây mơ hồ; không gửi brief thì sub-agent không biết nhiệm vụ; gửi toàn bộ lịch sử lãng phí token và làm nhiễu.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "Keep it extremely short":** Sub-agent không có toàn bộ ngữ cảnh, brief ngắn gây mơ hồ nhiệm vụ.
+- **Phương án "Omit the brief and let the sub-agent figure it out":** Sub-agent không biết nhiệm vụ nếu không có brief rõ ràng.
+- **Phương án "Send the entire conversation history as the brief":** Lãng phí token, làm nhiễu đầu vào, và không phải cách dùng brief đúng đắn.
+
+> Mẹo senior: Viết brief cho sub-agent như viết ticket cho đồng nghiệp — đủ thông tin để họ thực hiện mà không cần hỏi lại.`
 },
 {
   id: 'qz-ccdv-111',
@@ -1847,13 +1896,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Security] Where should you store the Anthropic API key in a production web application?',
   options: [
-    'In the frontend JavaScript bundle for easy access.',
+    'In the frontend JavaScript bundle for easy access from the browser.',
     'In environment variables on the backend server, never exposed to the client.',
-    'In a public GitHub repository for team collaboration.',
-    'In localStorage of the user\'s browser.'
+    'In a public GitHub repository for team collaboration and sharing.',
+    'In localStorage of the user\'s browser for quick retrieval.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** API key phải lưu trong biến môi trường (environment variables) trên backend server, không bao giờ đưa vào frontend, bundle JS, localStorage, hay repo công khai. Frontend gọi API của riêng bạn (backend), backend mới dùng API key gọi Anthropic. Việc lộ key cho phép kẻ tấn công dùng hạn mức (quota) của bạn và truy cập dữ liệu.`
+  explain: `**Đáp án đúng: "In environment variables on the backend server, never exposed to the client."** API key phải lưu trong biến môi trường (environment variables) trên backend server, không bao giờ đưa vào frontend, bundle JS, localStorage, hay repo công khai. Frontend gọi API của riêng bạn (backend), backend mới dùng API key gọi Anthropic. Việc lộ key cho phép kẻ tấn công dùng hạn mức (quota) của bạn và truy cập dữ liệu.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "In the frontend JavaScript bundle":** Mọi người có thể inspect network tab hoặc source code để thấy key và dùng trộm (cháy hạn mức, tốn tiền).
+- **Phương án "In a public GitHub repository":** Key công khai sẽ bị thu thập ngay lập tức bởi bot quét secret, dẫn đến lạm dụng quota và rò rỉ dữ liệu.
+- **Phương án "In localStorage of the user's browser":** localStorage dễ bị truy xuất qua XSS hoặc devtools; key không bao giờ nên đến trình duyệt người dùng.
+
+> Mẹo senior: Luôn dùng backend làm proxy; frontend không bao giờ thấy API key Anthropic.`
 },
 {
   id: 'qz-ccdv-112',
@@ -1878,11 +1934,18 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   options: [
     'Send it directly; Anthropic does not train on API data by default.',
     'Strip or pseudonymize PII (emails, names, IDs) unless strictly needed for the task.',
-    'Encrypt the data with your own key before sending.',
-    'Compress the data to reduce token usage.'
+    'Encrypt the data with your own key before sending to protect privacy.',
+    'Compress the data to reduce token usage and save costs.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Nguyên tắc tối thiểu (data minimization): chỉ gửi dữ liệu thực sự cần thiết cho task. Loại bỏ hoặc giấu danh tính (pseudonymize) PII như email, tên, ID trừ khi task bắt buộc (ví dụ trích xuất hóa đơn cần tên khách). Anthropic không train trên dữ liệu API mặc định, nhưng dữ liệu vẫn được xử lý trên server của họ — giảm thiểu rủi ro bằng cách không gửi PII không cần thiết. Mã hóa tự làm không giúp vì API cần đọc plaintext. Nén không giảm token (tokenizer hoạt động trên text).`
+  explain: `**Đáp án đúng: "Strip or pseudonymize PII (emails, names, IDs) unless strictly needed for the task."** Nguyên tắc tối thiểu (data minimization): chỉ gửi dữ liệu thực sự cần thiết cho task. Loại bỏ hoặc giấu danh tính (pseudonymize) PII như email, tên, ID trừ khi task bắt buộc (ví dụ trích xuất hóa đơn cần tên khách). Anthropic không train trên dữ liệu API mặc định, nhưng dữ liệu vẫn được xử lý trên server của họ — giảm thiểu rủi ro bằng cách không gửi PII không cần thiết. Mã hóa tự làm không giúp vì API cần đọc plaintext. Nén không giảm token (tokenizer hoạt động trên text).
+
+### Vì sao các phương án còn lại sai
+- **Phương án "Send it directly; Anthropic does not train on API data":** Dù không train, dữ liệu vẫn được xử lý trên server Anthropic — gửi PII không cần thiết là rủi ro tuân thủ và bảo mật.
+- **Phương án "Encrypt the data with your own key":** API cần plaintext để xử lý; mã hóa phía client không giúp vì server không thể giải mã.
+- **Phương án "Compress the data to reduce token usage":** Tokenizer chạy trên text gốc; nén (gzip, base64) không giảm số token, thậm chí có thể tăng token.
+
+> Mẹo senior: Trước khi gọi API, hãy chạy bước redact PII — thay email thành [EMAIL], tên thành [NAME], ID thành [ID] — chỉ giữ lại khi task bắt buộc.`
 },
 {
   id: 'qz-ccdv-114',
@@ -1934,13 +1997,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Security] Your multi-tenant SaaS uses a single Anthropic API key. To enforce per-tenant rate limits, what should you do?',
   options: [
-    'Rely on Anthropic\'s built-in per-tenant rate limiting.',
+    'Rely on Anthropic\'s built-in per-tenant rate limiting which is automatic.',
     'Implement your own rate limiter per tenant before calling the Anthropic API, and use metadata.user_id for attribution.',
-    'Create a separate Anthropic API key per tenant.',
-    'Use the organization ID field in the request.'
+    'Create a separate Anthropic API key per tenant to isolate quota.',
+    'Use the organization ID field in the request to separate tenants.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Anthropic rate limit tính theo API key/organization, không tự động tách theo tenant của bạn. Bạn phải tự implement rate limiter ở lớp ứng dụng (per tenant), và dùng metadata: {user_id: "tenant_123"} trong request để Anthropic ghi nhận sử dụng cho attribution/analytics. Tạo key riêng cho từng tenant khó quản lý và tốn chi phí. Không có trường organization ID trong request Messages API.`
+  explain: `**Đáp án đúng: "Implement your own rate limiter per tenant before calling the Anthropic API, and use metadata.user_id for attribution."** Anthropic rate limit tính theo API key/organization, không tự động tách theo tenant của bạn. Bạn phải tự implement rate limiter ở lớp ứng dụng (per tenant), và dùng metadata: {user_id: "tenant_123"} trong request để Anthropic ghi nhận sử dụng cho attribution/analytics. Tạo key riêng cho từng tenant khó quản lý và tốn chi phí. Không có trường organization ID trong request Messages API.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "Rely on Anthropic's built-in per-tenant rate limiting":** Sai, Anthropic không có khái niệm tenant của bạn; rate limit chỉ tính theo API key.
+- **Phương án "Create a separate Anthropic API key per tenant":** Khó quản lý khi số tenant lớn, tốn chi phí admin, và vẫn cần rate limiter riêng nếu tenant dùng chung key.
+- **Phương án "Use the organization ID field in the request":** Sai, Messages API không có trường organization_id trong body request.
+
+> Mẹo senior: Dùng metadata.user_id để gắn thẻ request; Anthropic dùng thông tin này cho phát hiện lạm dụng và thống kê, giúp bạn tra soát tenant nào tiêu nhiều.`
 },
 {
   id: 'qz-ccdv-118',
@@ -1963,13 +2033,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'senior',
   q: '[Security] A user uploads a document containing credit card numbers. You send it to Claude for summarization. What is the compliance risk?',
   options: [
-    'No risk; Anthropic does not store API data.',
-    'Credit card data (PCI DSS) is sent to Anthropic servers, potentially violating data residency and compliance requirements unless you have a BAA/DPAddendum and tokenize the data first.',
+    'No risk; Anthropic does not store API data by default.',
+    'Credit card data (PCI DSS) is sent to Anthropic servers, potentially violating data residency and compliance requirements unless you have a BAA/DPA in place and tokenize the data first.',
     'Only the summary is sent to Anthropic; the document stays on your server.',
-    'The risk is minimal because the API uses TLS encryption.'
+    'The risk is minimal because the API uses TLS encryption for transit.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Dữ liệu thẻ tín dụng (PCI DSS) gửi lên Anthropic = dữ liệu nhạy cảm rời khỏi hạ tầng bạn. Cần: (1) Tokenize/mask số thẻ trước khi gửi (chỉ gửi bản đã làm mờ). (2) Kiểm tra BAA (Business Associate Agreement) / Data Processing Addendum với Anthropic nếu xử lý PII/PCI/HIPAA. (3) Data residency: server Anthropic có thể ở region khác. TLS chỉ bảo vệ truyền tải, không giải quyết compliance lưu trữ/xử lý.`
+  explain: `**Đáp án đúng: "Credit card data (PCI DSS) is sent to Anthropic servers, potentially violating data residency and compliance requirements unless you have a BAA/DPA in place and tokenize the data first."** Dữ liệu thẻ tín dụng (PCI DSS) gửi lên Anthropic = dữ liệu nhạy cảm rời khỏi hạ tầng bạn. Cần: (1) Tokenize/mask số thẻ trước khi gửi (chỉ gửi bản đã làm mờ). (2) Kiểm tra BAA (Business Associate Agreement) / Data Processing Addendum với Anthropic nếu xử lý PII/PCI/HIPAA. (3) Data residency: server Anthropic có thể ở region khác. TLS chỉ bảo vệ truyền tải, không giải quyết compliance lưu trữ/xử lý.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "No risk; Anthropic does not store API data":** Dù không lưu trữ, dữ liệu vẫn được xử lý trên hạ tầng Anthropic — vẫn rơi vào phạm vi PCI DSS và yêu cầu DPA/BAA.
+- **Phương án "Only the summary is sent; the document stays on your server":** Sai, để tóm tắt bạn phải gửi toàn bộ tài liệu (hoặc phần lớn) lên API.
+- **Phương án "The risk is minimal because the API uses TLS encryption":** TLS chỉ bảo vệ trên đường truyền; compliance PCI DSS/HIPAA yêu cầu kiểm soát lưu trữ, xử lý, data residency, DPA/BAA — TLS không đủ.
+
+> Mẹo senior: Luôn tokenize/mask PII/PCI trước khi gửi lên LLM; nếu bắt buộc phải gửi dữ liệu gốc, hãy ký DPA/BAA với nhà cung cấp và kiểm tra data residency.`
 },
 {
   id: 'qz-ccdv-120',
@@ -2007,27 +2084,41 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Claude Code] You want to prevent Claude Code from executing any shell command without explicit approval. How do you configure this?',
   options: [
-    'Use the --no-shell flag.',
-    'Use --unsafe-disable-hooks.',
-    'Configure PreToolUse hooks in CLAUDE.md or .claudecodes.',
-    'Disable all tools.'
+    'Use the --no-shell flag when starting Claude Code.',
+    'Use --unsafe-disable-hooks to disable all safety checks.',
+    'Configure PreToolUse hooks in CLAUDE.md or .claude to deny shell commands without approval.',
+    'Disable all tools so Claude Code cannot run anything.'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: phương án 3.** Bạn có thể cấu hình các "PreToolUse hooks" trong CLAUDE.md để yêu cầu xác nhận người dùng trước khi Claude Code chạy một lệnh shell hoặc thực hiện một tác vụ nhạy cảm, giúp tăng tính an toàn.`
+  explain: `**Đáp án đúng: "Configure PreToolUse hooks in CLAUDE.md or .claude to deny shell commands without approval."** Bạn có thể cấu hình các "PreToolUse hooks" trong CLAUDE.md để yêu cầu xác nhận người dùng trước khi Claude Code chạy một lệnh shell hoặc thực hiện một tác vụ nhạy cảm, giúp tăng tính an toàn. --no-shell flag không tồn tại; --unsafe-disable-hooks tắt bảo vệ; tắt tất cả tool làm mất tính năng.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "Use the --no-shell flag":** Không có flag này trong Claude Code.
+- **Phương án "Use --unsafe-disable-hooks":** Flag này tắt hooks (bảo vệ), ngược lại với mục tiêu yêu cầu xác nhận.
+- **Phương án "Disable all tools":** Làm mất hoàn toàn khả năng chạy lệnh, đọc file, sửa code — agent không còn hữu dụng.
+
+> Mẹo senior: PreToolUse hook cho phép kiểm tra command trước khi chạy; có thể whitelist lệnh an toàn (ls, cat) và yêu cầu confirm cho lệnh nguy hiểm (rm, curl, sudo).`
 },
 {
   id: 'qz-ccdv-123',
   topic: 'claude',
   level: 'mid',
-  q: '[Claude Code] What is the primary purpose of the .claudecodes directory?',
+  q: '[Claude Code] What is the primary purpose of the .claude directory?',
   options: [
-    'To store temporary session logs.',
+    'To store temporary session logs and cache files.',
     'To store persistent configurations, hooks, and context files for Claude Code.',
-    'To store IDE plugins.',
-    'To cache model weights.'
+    'To store IDE plugins and extensions for VS Code integration.',
+    'To cache model weights for faster inference.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** .claudecodes là thư mục nơi bạn lưu trữ cấu hình bền vững, các hook tùy chỉnh (như PreToolUse), và các file context hỗ trợ Claude Code hoạt động hiệu quả hơn trong dự án.`
+  explain: `**Đáp án đúng: "To store persistent configurations, hooks, and context files for Claude Code."** .claude là thư mục nơi bạn lưu trữ cấu hình bền vững, các hook tùy chỉnh (như PreToolUse, PostToolUse), và các file context hỗ trợ Claude Code hoạt động hiệu quả hơn trong dự án. Không dùng cho session logs, IDE plugins, hay model weights.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "To store temporary session logs":** Session logs thường lưu ở nơi khác; .claude là cho cấu hình bền vững.
+- **Phương án "To store IDE plugins":** IDE plugins cài đặt riêng qua marketplace, không nằm trong .claude.
+- **Phương án "To cache model weights":** Model weights chạy trên server Anthropic, không cache cục bộ.
+
+> Mẹo senior: Commit .claude vào repo để team chia sẻ cấu hình hooks, prompt, và conventions chung.`
 },
 {
   id: 'qz-ccdv-124',
@@ -2035,13 +2126,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Claude Code] When should you use a subagent instead of letting the main Claude Code agent handle a task?',
   options: [
-    'For every small task.',
+    'For every small task to keep the main agent free.',
     'For complex, isolated tasks that require intense focus (e.g., a large refactoring) to avoid context pollution.',
-    'Never, the main agent should do everything.',
-    'When the network is slow.'
+    'Never, the main agent should do everything to keep context unified.',
+    'When the network is slow to reduce latency.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Subagent nên được dùng cho các task phức tạp, cần tập trung cao độ (như refactor lớn) để tách biệt context, tránh làm main agent bị quá tải hoặc nhiễu ngữ cảnh. Main agent nên quản lý điều phối, không nên làm mọi việc chi tiết.`
+  explain: `**Đáp án đúng: "For complex, isolated tasks that require intense focus (e.g., a large refactoring) to avoid context pollution."** Subagent nên được dùng cho các task phức tạp, cần tập trung cao độ (như refactor lớn) để tách biệt context, tránh làm main agent bị quá tải hoặc nhiễu ngữ cảnh. Main agent nên quản lý điều phối, không nên làm mọi việc chi tiết. Dùng subagent cho mọi task nhỏ là lãng phí; network chậm không liên quan.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "For every small task":** Subagent có overhead (khởi tạo context riêng), dùng cho task nhỏ là thừa và làm chậm.
+- **Phương án "Never, the main agent should do everything":** Main agent làm tất cả sẽ bị context pollution (nhiễu ngữ cảnh) khi task phức tạp, giảm chất lượng.
+- **Phương án "When the network is slow":** Subagent chạy cùng tiến trình, không giải quyết độ trễ mạng.
+
+> Mẹo senior: Dùng subagent như "đồng nghiệp chuyên biệt" — giao task lớn, rõ ràng (refactor module, viết test suite), main agent chỉ review kết quả.`
 },
 {
   id: 'qz-ccdv-125',
@@ -2064,12 +2162,19 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   q: '[Claude Code] What is the effect of running "claude -p" with --output-format json?',
   options: [
     'It produces a JSON file instead of standard output.',
-    'It forces Claude to explain its thought process in JSON.',
+    'It forces Claude to explain its thought process in JSON format.',
     'It structures the output for machine-readable CI/CD pipelines.',
-    'It deletes all existing files.'
+    'It deletes all existing files in the working directory.'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: phương án 3.** Chạy Claude Code với --output-format json giúp cấu trúc đầu ra để các hệ thống khác (như CI/CD) có thể parse dễ dàng, thay vì văn bản tự do.`
+  explain: `**Đáp án đúng: "It structures the output for machine-readable CI/CD pipelines."** Chạy Claude Code với --output-format json giúp cấu trúc đầu ra (JSON) để các hệ thống khác (như CI/CD, script automation) có thể parse dễ dàng, thay vì văn bản tự do khó xử lý. -p là print mode (không tương tác). Không tạo file JSON riêng, không ép suy luận JSON, và không xóa file.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "It produces a JSON file instead of standard output":** Output vẫn ra stdout (standard output), chỉ định dạng là JSON; không tự tạo file.
+- **Phương án "It forces Claude to explain its thought process in JSON":** --output-format chỉ định dạng output cuối, không thay đổi cách model suy luận.
+- **Phương án "It deletes all existing files":** Hoàn toàn sai; flag này chỉ thay đổi format output, không tác động filesystem.
+
+> Mẹo senior: Dùng --output-format json trong CI/CD để parse kết quả tự động, ví dụ: kiểm tra test pass/fail, extract summary metrics.`
 },
 {
   id: 'qz-ccdv-127',
@@ -2077,13 +2182,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Claude Code] You want to limit Claude Code to read-only access on a specific directory. Is this possible?',
   options: [
-    'No, it always needs full access.',
+    'No, it always needs full read-write access to function.',
     'Yes, by configuring PreToolUse hooks to deny write operations on that path.',
     'Yes, by passing the --read-only flag to the start command.',
-    'Yes, but only by setting filesystem permissions to 444.'
+    'Yes, but only by setting filesystem permissions to 444 on the host.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Bạn có thể cấu hình PreToolUse hook trong CLAUDE.md để kiểm tra các lệnh ghi (write) trên một đường dẫn cụ thể và từ chối chúng, đảm bảo Claude chỉ được đọc (read-only) thư mục đó.`
+  explain: `**Đáp án đúng: "Yes, by configuring PreToolUse hooks to deny write operations on that path."** Bạn có thể cấu hình PreToolUse hook trong CLAUDE.md để kiểm tra các lệnh ghi (write) trên một đường dẫn cụ thể và từ chối chúng, đảm bảo Claude chỉ được đọc (read-only) thư mục đó. --read-only flag không tồn tại; quyền filesystem 444 hoạt động ở mức OS nhưng hook linh hoạt hơn.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "No, it always needs full read-write access":** Sai, hook cho phép kiểm soát chi tiết từng thao tác.
+- **Phương án "Yes, by passing the --read-only flag":** Sai, không có flag này trong CLI.
+- **Phương án "Yes, but only by setting filesystem permissions to 444":** Sai, hook cấp ứng dụng linh hoạt hơn (có thể cho phép write ở folder con, deny ở folder cha, v.v.).
+
+> Mẹo senior: PreToolUse hook cho phép logic phức tạp: deny write trên /config, allow write trên /src, log mọi read/write để audit.`
 },
 {
   id: 'qz-ccdv-128',
@@ -2091,13 +2203,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Claude Code] How does Claude Code treat files in .gitignore?',
   options: [
-    'It always reads them to understand the project better.',
+    'It always reads them to understand the project better, ignoring .gitignore rules.',
     'It respects them by default and does not index/read these files.',
-    'It ignores them only if explicitly configured in CLAUDE.md.',
-    'It is unaware of .gitignore.'
+    'It ignores them only if explicitly configured in CLAUDE.md to do so.',
+    'It is unaware of .gitignore and treats all files equally.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Claude Code tôn trọng file .gitignore của dự án, mặc định không index hoặc đọc các file bị ignore để tránh nhiễu và bảo mật.`
+  explain: `**Đáp án đúng: "It respects them by default and does not index/read these files."** Claude Code tôn trọng file .gitignore của dự án, mặc định không index hoặc đọc các file bị ignore để tránh nhiễu và bảo mật. Không cần cấu hình thêm trong CLAUDE.md; đây là hành vi mặc định. Không đọc chúng để "hiểu dự án tốt hơn" — file ignore thường là build artifacts, secrets, dependencies.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "It always reads them to understand the project better":** Sai, .gitignore tồn tại để loại trừ file không liên quan; đọc chúng gây nhiễu và rủi ro rò rỉ secret.
+- **Phương án "It ignores them only if explicitly configured in CLAUDE.md":** Sai, hành vi tôn trọng .gitignore là mặc định, không cần config.
+- **Phương án "It is unaware of .gitignore":** Sai, Claude Code nhận biết và tuân thủ .gitignore.
+
+> Mẹo senior: Nếu cần Claude đọc file bị ignore (ví dụ .env.example), hãy bỏ ignore tạm thời hoặc copy nội dung vào file khác.`
 },
 {
   id: 'qz-ccdv-129',
@@ -2105,13 +2224,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Claude Code] Can Claude Code run inside a Docker container?',
   options: [
-    'No, it must run on the host OS.',
+    'No, it must run on the host OS directly without containerization.',
     'Yes, it can run inside a containerized environment, which is recommended for added security.',
-    'Only if you have an enterprise license.',
-    'No, it requires GPU access on the host.'
+    'Only if you have an enterprise license with container support.',
+    'No, it requires GPU access on the host for model inference.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Claude Code có thể và nên chạy trong môi trường container (Docker) để tăng tính bảo mật (cô lập file hệ thống, giới hạn mạng).`
+  explain: `**Đáp án đúng: "Yes, it can run inside a containerized environment, which is recommended for added security."** Claude Code có thể và nên chạy trong môi trường container (Docker) để tăng tính bảo mật (cô lập file hệ thống, giới hạn mạng, tránh tác động host). Không cần enterprise license; model inference chạy trên server Anthropic, không cần GPU cục bộ.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "No, it must run on the host OS":** Sai, container hóa là pattern khuyến nghị cho bảo mật.
+- **Phương án "Only if you have an enterprise license":** Sai, bản tiêu chuẩn cũng chạy được trong Docker.
+- **Phương án "No, it requires GPU access":** Sai, model chạy trên cloud; Claude Code chỉ là client CLI.
+
+> Mẹo senior: Chạy trong container với --read-only filesystem, drop capabilities, và network=none (hoặc proxy) để cô lập tối đa.`
 },
 {
   id: 'qz-ccdv-130',
@@ -2119,13 +2245,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Claude Code] What happens when Claude Code encounters a merge conflict during a file edit?',
   options: [
-    'It crashes and stops.',
-    'It automatically forces the edit.',
+    'It crashes and stops the entire session immediately.',
+    'It automatically forces the edit, overwriting the conflict markers.',
     'It pauses and asks the user to manually resolve the conflict.',
-    'It creates a new branch.'
+    'It creates a new branch and continues on that branch.'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: phương án 3.** Khi gặp xung đột ghi file, Claude Code an toàn sẽ dừng lại và nhờ người dùng can thiệp để tránh ghi đè sai code, thay vì tự ý force hoặc crash.`
+  explain: `**Đáp án đúng: "It pauses and asks the user to manually resolve the conflict."** Khi gặp xung đột ghi file (merge conflict), Claude Code an toàn sẽ dừng lại và nhờ người dùng can thiệp để tránh ghi đè sai code, thay vì tự ý force hoặc crash. Tự động force có thể mất code; tạo branch mới không giải quyết xung đột nội dung; crash làm mất tiến độ.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "It crashes and stops":** Sai, Claude Code xử lý lỗi gracefully, không crash khi thấy conflict markers.
+- **Phương án "It automatically forces the edit":** Sai, force edit khi có conflict là nguy hiểm, có thể xóa code quan trọng.
+- **Phương án "It creates a new branch":** Sai, branch mới không giải quyết xung đột trong file; vẫn cần resolve thủ công.
+
+> Mẹo senior: Trước khi cho Claude Code edit file có thể conflict, hãy commit/stash thay đổi local hoặc resolve conflict trước.`
 },
 {
   id: 'qz-ccdv-131',
@@ -2133,13 +2266,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Eval] What is the primary purpose of a held-out test set in LLM evaluation?',
   options: [
-    'To speed up the evaluation process.',
+    'To speed up the evaluation process by using fewer test cases.',
     'To evaluate the model on data it has NOT seen during prompt tuning, preventing overfitting.',
-    'To allow the LLM to learn new patterns.',
-    'To minimize token usage.'
+    'To allow the LLM to learn new patterns during the evaluation phase.',
+    'To minimize token usage during testing to save costs.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Tập test held-out (test ẩn) là dữ liệu chưa từng được dùng để tinh chỉnh prompt, đảm bảo đánh giá khách quan khả năng tổng quát của model, tránh tình trạng mô hình "học vẹt" (overfitting) tập dữ liệu cũ.`
+  explain: `**Đáp án đúng: "To evaluate the model on data it has NOT seen during prompt tuning, preventing overfitting."** Tập test held-out (test ẩn) là dữ liệu chưa từng được dùng để tinh chỉnh prompt, đảm bảo đánh giá khách quan khả năng tổng quát của model, tránh tình trạng mô hình "học vẹt" (overfitting) tập dữ liệu cũ. Tăng tốc độ, cho model học, hay tiết kiệm token không phải mục đích.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "To speed up the evaluation process":** Sai, held-out set không làm nhanh quá trình; nó đảm bảo tính khách quan.
+- **Phương án "To allow the LLM to learn new patterns":** Sai, evaluation không phải training; model không học trong lúc evaluate.
+- **Phương án "To minimize token usage":** Sai, held-out set có thể lớn; mục đích là đo lường tổng quát, không phải tiết kiệm token.
+
+> Mẹo senior: Luôn tách held-out set ngay từ đầu; không bao giờ dùng nó để tinh chỉnh prompt — chỉ dùng cho final evaluation.`
 },
 {
   id: 'qz-ccdv-132',
@@ -2147,13 +2287,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Eval] When using an "LLM-as-a-judge" for evaluation, what is a crucial step to ensure reliability?',
   options: [
-    'Use the cheapest model available.',
+    'Use the cheapest model available as the judge to reduce costs.',
     'Calibrate the judge by comparing its scores with human scores on a subset of data.',
-    'Run the judge only once.',
-    'Give the judge a 100-page system prompt.'
+    'Run the judge only once per test case to avoid inconsistency.',
+    'Give the judge a 100-page system prompt for maximum context.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Judge LLM có thể có xu hướng (bias). Cần calibrate bằng cách so sánh điểm của nó với điểm do người (human) chấm trên một tập mẫu để tin cậy vào độ chính xác của judge trước khi scale.`
+  explain: `**Đáp án đúng: "Calibrate the judge by comparing its scores with human scores on a subset of data."** Judge LLM có thể có xu hướng (bias) như thiên vị vị trí, độ dài, hoặc phong cách. Cần calibrate bằng cách so sánh điểm của nó với điểm do người (human) chấm trên một tập mẫu để tin cậy vào độ chính xác của judge trước khi scale. Dùng model rẻ làm judge thường kém chính xác; chạy một lần không đo được consistency; prompt quá dài làm judge nhầm lẫn.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "Use the cheapest model available":** Model rẻ thường kém khả năng reasoning, đánh giá không chính xác.
+- **Phương án "Run the judge only once":** Judge cũng non-deterministic; chạy một lần không biết variance.
+- **Phương án "Give the judge a 100-page system prompt":** Prompt quá dài làm judge mất tập trung, tăng hallucination.
+
+> Mẹo senior: Calibration set nên có ít nhất 50-100 mẫu đa dạng; đo correlation (Spearman/Pearson) giữa judge score và human score; chỉ deploy judge khi correlation > 0.8.`
 },
 {
   id: 'qz-ccdv-133',
@@ -2161,13 +2308,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Eval] What makes an evaluation metric for an agent "robust"?',
   options: [
-    'It produces different results every time.',
+    'It produces different results every time to show variance.',
     'It measures task completion precisely and is consistent across multiple runs.',
-    'It measures only latency.',
-    'It ignores errors.'
+    'It measures only latency and ignores correctness.',
+    'It ignores errors and only counts successful completions.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Metric mạnh mẽ (robust) là metric đo lường sự hoàn thành tác vụ một cách nhất quán (consistency), không thay đổi ngẫu nhiên giữa các lần chạy, và phản ánh đúng thực tế thành công.`
+  explain: `**Đáp án đúng: "It measures task completion precisely and is consistent across multiple runs."** Metric mạnh mẽ (robust) là metric đo lường sự hoàn thành tác vụ một cách nhất quán (consistency), không thay đổi ngẫu nhiên giữa các lần chạy, và phản ánh đúng thực tế thành công. Metric cho kết quả khác nhau mỗi lần là ngẫu nhiên (noisy), không đáng tin. Chỉ đo latency bỏ qua chất lượng; bỏ qua lỗi che giấu vấn đề thực.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "It produces different results every time":** Đó là metric ngẫu nhiên (noisy), không phải robust.
+- **Phương án "It measures only latency":** Nhanh mà sai thì vô nghĩa; latency là cost metric, không phải quality metric.
+- **Phương án "It ignores errors":** Bỏ qua lỗi che giấu vấn đề; robust metric phải bắt được failure modes.
+
+> Mẹo senior: Robust metric = task success rate + confidence interval (bootstrap) + error categorization.`
 },
 {
   id: 'qz-ccdv-134',
@@ -2175,13 +2329,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Eval] Why should you run agent evaluation tests multiple times?',
   options: [
-    'To increase the cost of evaluation.',
+    'To increase the cost of evaluation and use more budget.',
     'Agents are non-deterministic (use sampling), so running multiple times measures success probability and consistency.',
-    'It does not change the result.',
-    'It only tests the network speed.'
+    'It does not change the result since agents are deterministic.',
+    'It only tests the network speed and latency.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Agent sử dụng các model lấy mẫu (sampling) nên không deterministic. Chạy thử nghiệm nhiều lần giúp đo xác suất thành công thực tế (ví dụ: thành công trong 8/10 lần thay vì 1/1) và độ ổn định.`
+  explain: `**Đáp án đúng: "Agents are non-deterministic (use sampling), so running multiple times measures success probability and consistency."** Agent sử dụng các model lấy mẫu (sampling) nên không deterministic. Chạy thử nghiệm nhiều lần giúp đo xác suất thành công thực tế (ví dụ: thành công trong 8/10 lần thay vì 1/1) và độ ổn định. Tăng chi phí không phải mục đích; agent không deterministic; network speed không phải metric chính.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "To increase the cost of evaluation":** Chi phí là hệ quả, không phải mục đích; mục đích là đo xác suất thành công.
+- **Phương án "It does not change the result since agents are deterministic":** Sai, agent dùng sampling (temperature, top_p) nên non-deterministic.
+- **Phương án "It only tests the network speed":** Sai, multiple runs đo task success rate, không phải network latency.
+
+> Mẹo senior: Chạy ít nhất 10-20 lần mỗi test case; báo cáo mean ± std-dev hoặc confidence interval 95% cho success rate.`
 },
 {
   id: 'qz-ccdv-135',
@@ -2189,13 +2350,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Eval] When defining success criteria for an agent task, what is NOT a recommended practice?',
   options: [
-    'Define criteria before starting prompt optimization.',
+    'Define criteria before starting prompt optimization to avoid moving goalposts.',
     'Focus on outcome (e.g., "tests pass") rather than just process.',
     'Make the criteria dependent on exactly one specific tool call sequence.',
-    'Include cost and latency constraints.'
+    'Include cost and latency constraints as part of success definition.'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: phương án 3.** Tiêu chí thành công nên dựa vào KẾT QUẢ (task đạt mục tiêu, test pass), không nên cứng nhắc phụ thuộc vào một chuỗi gọi tool cụ thể (process). Agent có thể tìm ra cách giải quyết khác vẫn đúng, miễn là kết quả cuối cùng đạt yêu cầu.`
+  explain: `**Đáp án đúng: "Make the criteria dependent on exactly one specific tool call sequence."** Tiêu chí thành công nên dựa vào KẾT QUẢ (task đạt mục tiêu, test pass), không nên cứng nhắc phụ thuộc vào một chuỗi gọi tool cụ thể (process). Agent có thể tìm ra cách giải quyết khác vẫn đúng, miễn là kết quả cuối cùng đạt yêu cầu. Định nghĩa trước khi tối ưu, tập trung outcome, và bao gồm cost/latency đều là practices tốt.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "Define criteria before starting prompt optimization":** Đây là practice tốt (tránh moving goalposts).
+- **Phương án "Focus on outcome rather than just process":** Đây là practice tốt (agent có thể tìm cách khác đạt kết quả).
+- **Phương án "Include cost and latency constraints":** Đây là practice tốt (production cần hiệu quả).
+
+> Mẹo senior: Success criteria = outcome checks (assertions) + cost ceiling + latency budget; không hardcode tool sequence.`
 },
 {
   id: 'qz-ccdv-136',
@@ -2203,13 +2371,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Eval] What is the danger of overfitting your agent to the test set?',
   options: [
-    'The agent will become too fast.',
+    'The agent will become too fast and skip necessary steps.',
     'The agent works perfectly on tests but fails on unseen real-world tasks.',
-    'The agent will use less token.',
-    'The agent will become too expensive.'
+    'The agent will use less token because it memorizes answers.',
+    'The agent will become too expensive to run in production.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Overfitting làm agent "học thuộc" tập test, dẫn đến điểm cao trên test nhưng thất bại thảm hại khi gặp tác vụ thực tế chưa từng thấy — mất tính tổng quát.`
+  explain: `**Đáp án đúng: "The agent works perfectly on tests but fails on unseen real-world tasks."** Overfitting làm agent "học thuộc" tập test, dẫn đến điểm cao trên test nhưng thất bại thảm hại khi gặp tác vụ thực tế chưa từng thấy — mất tính tổng quát (generalization). Không làm agent nhanh hơn, tiết kiệm token, hay đắt hơn; vấn đề cốt lõi là mất khả năng generalize.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "The agent will become too fast":** Overfitting không liên quan đến tốc độ; agent có thể vẫn chậm nhưng sai trên data mới.
+- **Phương án "The agent will use less token":** Memoization không giảm token; agent vẫn phải sinh output cho task mới.
+- **Phương án "The agent will become too expensive":** Chi phí không tăng do overfitting; rủi ro là chất lượng trên data mới.
+
+> Mẹo senior: Luôn giữ held-out set riêng; nếu test score cao nhưng held-out score thấp → overfitting; cần đơn giản hóa prompt, thêm diversity vào training data.`
 },
 {
   id: 'qz-ccdv-137',
