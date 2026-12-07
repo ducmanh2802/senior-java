@@ -155,3 +155,12 @@
   .view-learn .ln-practice-list a { grid-template-columns: auto 1fr; }
   .view-learn .ln-practice-list a .muted { grid-column: 2; }
 }
+
+@media (max-width: 640px) {
+  .view-learn .ln-track-chips {
+    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+  }
+  .view-learn .ln-track-chips::-webkit-scrollbar { display: none; }
+  .view-learn .ln-track-chips .chip { flex: none; white-space: nowrap; }
+  .view-learn .ln-more { margin-top: 12px; text-align: center; }
+}

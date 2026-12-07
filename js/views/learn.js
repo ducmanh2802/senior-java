@@ -184,7 +184,7 @@
     const words = fold(q).split(/\s+/).filter(Boolean);
     return all.filter(l => (track === 'all' || l.track === track) && words.every(w => hay(l).indexOf(w) >= 0));
   }
-  const TS = { q: '', track: 'all' };   // kept between visits of #/learn
+  const TS = { q: '', track: 'all', trackLimit: 2 };   // kept between visits of #/learn
 
   // ---------- table of contents ----------
   function trackSections(list) {
@@ -246,9 +246,11 @@
       timer = setTimeout(() => { TS.q = input.value; paint(); }, 150);
     };
     const onClick = e => {
+      if (e.target.closest('[data-more-tracks]')) { TS.trackLimit += 2; paint(); return; }
       const chip = e.target.closest('[data-ln-track]');
       if (!chip) return;
       TS.track = chip.dataset.lnTrack;
+      TS.trackLimit = 2;
       root.querySelectorAll('[data-ln-track]').forEach(c => { const on = c === chip; c.classList.toggle('active', on); c.setAttribute('aria-pressed', String(on)); });
       paint();
     };

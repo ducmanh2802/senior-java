@@ -194,7 +194,7 @@
   const LEVEL_CLS = { mid: '', senior: 'accent', lead: 'info' };
 
   // Giữ bộ lọc khi mở bài rồi quay lại danh sách.
-  const state = { cat: 'all', level: 'all', status: 'all' };
+  const state = { cat: 'all', level: 'all', status: 'all', page: 0 };
   // Delegation listener dùng lại giữa các lần render danh sách.
   let listHandler = null;
 
@@ -249,16 +249,18 @@
   function handleListClick(e) {
     const root = e.currentTarget;
     if (e.target.closest('[data-clear]')) {
-      state.cat = 'all'; state.level = 'all'; state.status = 'all';
+      state.cat = 'all'; state.level = 'all'; state.status = 'all'; state.page = 0;
       renderList(root);
       return;
     }
+    if (e.target.closest('[data-more]')) { state.page += 1; renderList(root); return; }
     const chip = e.target.closest('.chip');
     if (!chip) return;
     if (chip.dataset.cat) state.cat = chip.dataset.cat;
     else if (chip.dataset.level) state.level = chip.dataset.level;
     else if (chip.dataset.status) state.status = chip.dataset.status;
     else return;
+    state.page = 0;
     renderList(root);
   }
 
@@ -283,13 +285,16 @@
       return () => {};
     }
 
-    const cards = list.map(l => {
+    const PAGE = 30;
+    const shown = list.slice(0, (state.page + 1) * PAGE);
+    const cards = shown.map(l => {
       return '<a class="card lab-card" href="#/labs/' + App.esc(l.id) + '">' +
         '<div class="lab-card-top">' + catBadge(l) + levelBadge(l) + '</div>' +
         '<h3>' + App.esc(l.title) + '</h3>' +
         '<div class="row lab-card-foot">' + statusBadge(l) + dueBadge(l) + '</div>' +
         '</a>';
     }).join('');
+    const more = list.length - shown.length;
 
     root.innerHTML = viewTabsHtml('nav.debug', DEBUG_TABS, 'labs') +
       '<div class="page-head">' +
@@ -299,11 +304,14 @@
       '</div>' +
       '<div class="card lab-filters">' +
         chipRow(App.t('labs.filterCategory'), CAT_FILTERS, state.cat, 'cat') +
-        chipRow(App.t('labs.filterLevel'), LEVEL_FILTERS, state.level, 'level') +
-        chipRow(App.t('labs.filterStatus'), STATUS_FILTERS, state.status, 'status') +
+        '<details class="lab-morefilters"><summary>Bộ lọc khác</summary>' +
+          chipRow(App.t('labs.filterLevel'), LEVEL_FILTERS, state.level, 'level') +
+          chipRow(App.t('labs.filterStatus'), STATUS_FILTERS, state.status, 'status') +
+        '</details>' +
       '</div>' +
       (list.length
-        ? '<div class="grid lab-grid">' + cards + '</div>'
+        ? '<div class="grid lab-grid">' + cards + '</div>' +
+          (more > 0 ? '<div class="lab-more"><button type="button" class="btn" data-more>Xem thêm (còn ' + more + ')</button></div>' : '')
         : '<div class="empty"><h2>' + App.t('labs.emptyFilterTitle') + '</h2>' +
             '<p>' + App.t('labs.emptyFilterHint') + '</p>' +
             '<p><button type="button" class="btn sm" data-clear>' + App.t('labs.clearFilterBtn') + '</button></p></div>');

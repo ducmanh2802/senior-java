@@ -167,3 +167,14 @@
 .view-labs .lab-theory { margin: 14px 0 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
 .view-labs .lab-theory-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
 .view-labs .lab-theory-list a { display: block; padding: 6px 4px; min-height: 36px; overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .view-labs .lab-filters > .lab-chiprow:first-child .chips {
+    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+  }
+  .view-labs .lab-filters > .lab-chiprow:first-child .chips::-webkit-scrollbar { display: none; }
+  .view-labs .lab-filters > .lab-chiprow:first-child .chip { flex: none; white-space: nowrap; }
+  .view-labs .lab-morefilters { margin-top: 8px; }
+  .view-labs .lab-morefilters > summary { cursor: pointer; padding: 6px 0; }
+  .view-labs .lab-more { margin-top: 12px; text-align: center; }
+}

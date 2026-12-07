@@ -1,6 +1,6 @@
 # T3371 — #/labs và #/learn trên điện thoại: bộ lọc gập lại, danh sách phân trang
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/labs.js`, `css/views/labs.css`, `js/views/learn.js`, `css/views/learn.css`
 
@@ -42,3 +42,5 @@ Owns: `js/views/labs.js`, `css/views/labs.css`, `js/views/learn.js`, `css/views/
 - Xong: `Status: DONE`; Notes mô tả bố cục mới ở 360px và desktop.
 
 ## Notes
+Done. Labs: category row horizontal on mobile, level/status collapsed in <details>; pagination 30 with "Xem thêm". Learn: track chips horizontal on mobile; show 2 tracks with load more.
+Reviewed-by: verify-only (code/UI task)
