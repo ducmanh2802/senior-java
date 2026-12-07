@@ -1,8 +1,20 @@
 /* #/ckad — CKAD overview, hands-on mock exams, labs (js/views/ckad.js) */
 .view-ckad .ck-tabs { margin-bottom: 16px; }
-.view-ckad .ck-stats { margin-bottom: 16px; }
+.view-ckad .ck-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
 .view-ckad .ck-stats .stat { color: var(--text); }
 .view-ckad .ck-stats .stat:hover { text-decoration: none; }
+
+@media (max-width: 640px) {
+  .view-ckad .ck-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .view-ckad .card { margin-bottom: 12px; }
 .view-ckad .ck-table { width: 100%; border-collapse: collapse; }
 .view-ckad .ck-table td { padding: 8px 4px; border-bottom: 1px solid var(--border); vertical-align: top; }

@@ -1,6 +1,6 @@
 # T3380 — #/ckad và #/toeiclr: tiêu đề trang là h1, thẻ số liệu CKAD 2 cột trên điện thoại
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/ckad.js`, `css/views/ckad.css`, `js/views/toeiclr.js`, `css/views/toeiclr.css`
 
@@ -33,3 +33,6 @@ Owns: `js/views/ckad.js`, `css/views/ckad.css`, `js/views/toeiclr.js`, `css/view
 - Xong: `Status: DONE` + Notes ngắn.
 
 ## Notes
+- Changed `<h2>` to `<h1>` in page-head for both ckad.js (line 97) and toeiclr.js (line 79)
+- Added responsive grid for `.ck-stats` in ckad.css: auto-fit grid on desktop, 2-column grid at ≤640px
+- Validation passes: `OK — không có lỗi.`Reviewed-by: verify-only (code/UI task)
