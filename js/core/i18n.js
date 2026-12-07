@@ -49,6 +49,8 @@
     document.documentElement.lang = lang;
     const btn = document.getElementById('langToggle');
     if (btn) btn.textContent = lang === 'vi' ? 'EN' : 'VI';
+    // phone menu sheet: the button names the other language, in that language
+    document.querySelectorAll('[data-lang-toggle]').forEach(b => { b.lang = lang === 'vi' ? 'en' : 'vi'; });
   }
 
   // ---------- content translation ----------
@@ -132,14 +134,19 @@
     vi: {
       'nav.main': 'Điều hướng chính', 'nav.dashboard': 'Tổng quan', 'nav.roadmap': '📅 Kế hoạch 26 tuần', 'nav.news': '📰 Tin tức mỗi sáng', 'nav.jobs': '💼 Việc làm',
       'nav.study': 'Học', 'nav.path': '🗺️ Lộ trình học', 'nav.learn': '📖 Bài học', 'nav.bank': '📚 Ngân hàng câu hỏi',
-      'nav.flash': '🃏 Ôn tập hôm nay', 'nav.quiz': '✅ Trắc nghiệm', 'nav.exam': '📝 Thi thử', 'nav.aws': '☁️ AWS Pro (SAP + DOP)', 'nav.practice': 'Luyện',
+      'nav.review': '🔁 Ôn tập hôm nay', 'navd.review': 'Mọi câu, bài đến hạn ôn hôm nay ở một chỗ (lặp lại ngắt quãng)',
+      'nav.flash': '🃏 Flashcard', 'nav.quiz': '✅ Trắc nghiệm', 'nav.exam': '📝 Thi thử', 'nav.aws': '☁️ AWS Pro (SAP + DOP)', 'nav.practice': 'Luyện',
       'nav.algo': '🧠 Thuật toán', 'nav.freelance': '🚀 Freelance AI-agent', 'nav.upwork': '💼 Freelance & Upwork', 'nav.labs': '🔧 Debug lab', 'nav.bugs': '🐞 Sửa bug thật', 'nav.sd': '🏗️ System Design', 'nav.projects': '🛠️ Pet project', 'nav.sdlc': '🔄 Mô phỏng SDLC',
       'nav.speak': '🗣️ Luyện nói tiếng Anh', 'nav.interview': '🎙️ Phỏng vấn với AI', 'nav.toeic': '🎤 TOEIC Speaking & Writing', 'navd.toeic': 'Luyện 11 câu Speaking và 8 câu Writing theo đúng format, AI chấm', 'nav.certGroup': 'Chứng chỉ', 'nav.ckad': '🚢 CKAD Kubernetes', 'navd.ckad': 'Đề thực hành trên terminal, lab 12 module, trắc nghiệm', 'nav.toeiclr': '🎧 TOEIC Listening & Reading', 'navd.toeiclr': 'Đề 200 câu có audio, luyện từng part, tips 4 kỹ năng',
       'nav.pricing': '💎 Bảng giá & Pro', 'navd.pricing': 'Gói Pro, gói phỏng vấn AI, thanh toán VietQR',
       'nav.career': '🧭 STAR, CV, nhật ký', 'nav.mock': '🎤 Phỏng vấn thử', 'nav.companies': '🏢 Theo công ty',
       'nav.account': 'Tài khoản', 'nav.settings': 'Cài đặt AI', 'nav.theme': 'Đổi giao diện sáng/tối',
-      'nav.interviewGroup': 'Phỏng vấn', 'nav.careerGroup': 'Sự nghiệp', 'navd.path': 'Lộ trình chặng từ nền tảng tới Senior + kế hoạch 26 tuần', 'navd.roadmap': 'Lịch học theo tuần + nhật ký mỗi ngày', 'navd.learn': 'Bài giảng có ví dụ + bài tập Java tự chấm', 'navd.bank': 'Câu hỏi phỏng vấn kèm đáp án mẫu chi tiết', 'navd.flash': 'Ôn nhanh các câu đến hạn (lặp lại ngắt quãng)',       'navd.aws': 'Ôn chứng chỉ AWS SAP-C02 và DOP-C02', 'navd.freelance': 'Lộ trình 3 tháng: Claude Code, Stripe Connect, Next.js, tiếng Anh', 'navd.upwork': 'Cẩm nang Upwork + cách xử lý case khó: tranh chấp, hoàn tiền, lừa đảo', 'navd.quiz': 'Câu nhiều lựa chọn, giải thích từng phương án', 'navd.exam': 'Đề thi bấm giờ chấm theo từng mảng, gồm CKAD và AWS Pro', 'navd.algo': 'Đề, gợi ý từng bước, chạy và chấm code Java', 'navd.labs': 'Tìm nguyên nhân sự cố từ thread dump, GC log, EXPLAIN thật', 'navd.bugs': 'Code dự án thật đang lỗi: tái hiện, sửa, chạy test, giải thích', 'navd.sd': 'Thiết kế hệ thống từng bước, có đáp án tham khảo', 'navd.sdlc': 'Đi trọn một tính năng: yêu cầu → thiết kế → code → deploy → sửa lỗi', 'navd.projects': 'Ý tưởng dự án cá nhân để đưa vào CV', 'navd.mock': 'Tự bấm giờ, phỏng vấn giọng nói với AI, luyện nói tiếng Anh', 'navd.interview': 'AI đóng vai interviewer, hỏi đáp bằng giọng nói', 'navd.speak': 'Trả lời câu hỏi phỏng vấn bằng tiếng Anh, AI chấm', 'navd.companies': 'Bộ câu hỏi theo từng công ty tuyển dụng', 'navd.jobs': 'Tin tuyển dụng Java mỗi sáng, việc đang ứng tuyển, bản tin ngành', 'navd.career': 'Câu chuyện STAR, AI review CV, ghi lại các vòng phỏng vấn', 'navd.news': 'Bản tin Backend/DevOps/Cloud chọn lọc mỗi ngày',
+      'nav.interviewGroup': 'Phỏng vấn', 'nav.careerGroup': 'Sự nghiệp', 'navd.path': 'Lộ trình chặng từ nền tảng tới Senior + kế hoạch 26 tuần', 'navd.roadmap': 'Lịch học theo tuần + nhật ký mỗi ngày', 'navd.learn': 'Bài giảng có ví dụ + bài tập Java tự chấm', 'navd.bank': 'Câu hỏi phỏng vấn kèm đáp án mẫu chi tiết', 'navd.flash': 'Lật thẻ ôn nhanh theo chủ đề, tự chấm Đã thuộc / Cần ôn',       'navd.aws': 'Ôn chứng chỉ AWS SAP-C02 và DOP-C02', 'navd.freelance': 'Lộ trình 3 tháng: Claude Code, Stripe Connect, Next.js, tiếng Anh', 'navd.upwork': 'Cẩm nang Upwork + cách xử lý case khó: tranh chấp, hoàn tiền, lừa đảo', 'navd.quiz': 'Câu nhiều lựa chọn, giải thích từng phương án', 'navd.exam': 'Đề thi bấm giờ chấm theo từng mảng, gồm CKAD và AWS Pro', 'navd.algo': 'Đề, gợi ý từng bước, chạy và chấm code Java', 'navd.labs': 'Tìm nguyên nhân sự cố từ thread dump, GC log, EXPLAIN thật', 'navd.bugs': 'Code dự án thật đang lỗi: tái hiện, sửa, chạy test, giải thích', 'navd.sd': 'Thiết kế hệ thống từng bước, có đáp án tham khảo', 'navd.sdlc': 'Đi trọn một tính năng: yêu cầu → thiết kế → code → deploy → sửa lỗi', 'navd.projects': 'Ý tưởng dự án cá nhân để đưa vào CV', 'navd.mock': 'Tự bấm giờ, phỏng vấn giọng nói với AI, luyện nói tiếng Anh', 'navd.interview': 'AI đóng vai interviewer, hỏi đáp bằng giọng nói', 'navd.speak': 'Trả lời câu hỏi phỏng vấn bằng tiếng Anh, AI chấm', 'navd.companies': 'Bộ câu hỏi theo từng công ty tuyển dụng', 'navd.jobs': 'Tin tuyển dụng Java mỗi sáng, việc đang ứng tuyển, bản tin ngành', 'navd.career': 'Câu chuyện STAR, AI review CV, ghi lại các vòng phỏng vấn', 'navd.news': 'Bản tin Backend/DevOps/Cloud chọn lọc mỗi ngày',
       'nav.lang': 'Switch to English',
+      // search button + phone chrome (tab bar, menu sheet)
+      'nav.search': 'Tìm kiếm (Ctrl+K)', 'nav.tabbar': 'Điều hướng nhanh', 'nav.menuTitle': 'Menu', 'nav.menuClose': 'Đóng menu',
+      'nav.langName': 'English', 'nav.themeShort': 'Sáng / tối',
+      'tab.home': 'Tổng quan', 'tab.review': 'Ôn tập', 'tab.study': 'Học', 'tab.practice': 'Luyện', 'tab.menu': 'Menu',
       'nav.assess': '🎯 Kiểm tra năng lực', 'navd.assess': 'Test 20 phút → chọn công ty → lộ trình học riêng',
       'assess.card.title': '🎯 Kiểm tra năng lực đầu vào', 'assess.card.text': 'Test 20 phút để biết bạn đang ở đâu, rồi nhận lộ trình học theo tuần cho công ty bạn nhắm tới.',
       'assess.card.cta': 'Làm bài test', 'assess.card.plan': '🗺️ Lộ trình của bạn: tuần {n}/{total}', 'assess.card.planText': '{company} · {done}/{items} bài học tuần này đã xong',
@@ -158,14 +165,18 @@
     en: {
       'nav.main': 'Main navigation', 'nav.dashboard': 'Dashboard', 'nav.roadmap': '📅 26-week plan', 'nav.news': '📰 Morning news', 'nav.jobs': '💼 Jobs',
       'nav.study': 'Learn', 'nav.path': '🗺️ Learning path', 'nav.learn': '📖 Lessons', 'nav.bank': '📚 Question bank',
-      'nav.flash': '🃏 Review today', 'nav.quiz': '✅ Quiz', 'nav.exam': '📝 Mock exams', 'nav.aws': '☁️ AWS Pro (SAP + DOP)', 'nav.practice': 'Practice',
+      'nav.review': '🔁 Review today', 'navd.review': 'Everything due for review today, in one place (spaced repetition)',
+      'nav.flash': '🃏 Flashcards', 'nav.quiz': '✅ Quiz', 'nav.exam': '📝 Mock exams', 'nav.aws': '☁️ AWS Pro (SAP + DOP)', 'nav.practice': 'Practice',
       'nav.algo': '🧠 Algorithms', 'nav.freelance': '🚀 Freelance AI-agent', 'nav.upwork': '💼 Freelance & Upwork', 'nav.labs': '🔧 Debug lab', 'nav.bugs': '🐞 Fix real bugs', 'nav.sd': '🏗️ System design', 'nav.projects': '🛠️ Pet projects', 'nav.sdlc': '🔄 SDLC simulation',
       'nav.speak': '🗣️ English speaking', 'nav.interview': '🎙️ AI interview', 'nav.toeic': '🎤 TOEIC Speaking & Writing', 'navd.toeic': 'Practise the 11 Speaking and 8 Writing tasks in the real format, AI-graded', 'nav.certGroup': 'Certifications', 'nav.ckad': '🚢 CKAD Kubernetes', 'navd.ckad': 'Hands-on terminal mock exams, 12 lab modules, quiz', 'nav.toeiclr': '🎧 TOEIC Listening & Reading', 'navd.toeiclr': '200-question tests with audio, part practice, tips for 4 skills',
       'nav.pricing': '💎 Pricing & Pro', 'navd.pricing': 'Pro plans, AI interview packs, VietQR payment',
       'nav.career': '🧭 STAR, CV & log', 'nav.mock': '🎤 Mock interview', 'nav.companies': '🏢 By company',
       'nav.account': 'Account', 'nav.settings': 'AI settings', 'nav.theme': 'Toggle light/dark theme',
-      'nav.interviewGroup': 'Interview', 'nav.careerGroup': 'Career', 'navd.path': 'Stage-by-stage path from basics to Senior + 26-week plan', 'navd.roadmap': 'Weekly schedule + daily study log', 'navd.learn': 'Lessons with examples + self-graded Java exercises', 'navd.bank': 'Interview questions with detailed model answers', 'navd.flash': 'Quick spaced-repetition review of due cards',       'navd.aws': 'Prep for AWS SAP-C02 and DOP-C02', 'navd.freelance': '3-month plan: Claude Code, Stripe Connect, Next.js, English', 'navd.upwork': 'Upwork handbook + hard cases: disputes, refunds, scams', 'navd.quiz': 'Multiple choice, every option explained', 'navd.exam': 'Timed exams scored by domain, incl. CKAD and AWS Pro', 'navd.algo': 'Problems, step-by-step hints, run and grade Java', 'navd.labs': 'Find root causes in real thread dumps, GC logs, EXPLAIN', 'navd.bugs': 'Buggy project code: reproduce, fix, run tests, explain', 'navd.sd': 'Design systems step by step, with reference answers', 'navd.sdlc': 'Ship one feature end to end: requirement → bugfix', 'navd.projects': 'Side-project ideas for your CV', 'navd.mock': 'Self-timed, AI voice interview, English speaking practice', 'navd.interview': 'AI plays the interviewer, voice conversation', 'navd.speak': 'Answer interview questions in English, AI-graded', 'navd.companies': 'Question sets by hiring company', 'navd.jobs': 'Daily Java job digest, your applications, industry news', 'navd.career': 'STAR stories, AI CV review, interview round log', 'navd.news': 'Curated daily Backend/DevOps/Cloud digest',
+      'nav.interviewGroup': 'Interview', 'nav.careerGroup': 'Career', 'navd.path': 'Stage-by-stage path from basics to Senior + 26-week plan', 'navd.roadmap': 'Weekly schedule + daily study log', 'navd.learn': 'Lessons with examples + self-graded Java exercises', 'navd.bank': 'Interview questions with detailed model answers', 'navd.flash': 'Flip cards by topic, mark them Known / Review',       'navd.aws': 'Prep for AWS SAP-C02 and DOP-C02', 'navd.freelance': '3-month plan: Claude Code, Stripe Connect, Next.js, English', 'navd.upwork': 'Upwork handbook + hard cases: disputes, refunds, scams', 'navd.quiz': 'Multiple choice, every option explained', 'navd.exam': 'Timed exams scored by domain, incl. CKAD and AWS Pro', 'navd.algo': 'Problems, step-by-step hints, run and grade Java', 'navd.labs': 'Find root causes in real thread dumps, GC logs, EXPLAIN', 'navd.bugs': 'Buggy project code: reproduce, fix, run tests, explain', 'navd.sd': 'Design systems step by step, with reference answers', 'navd.sdlc': 'Ship one feature end to end: requirement → bugfix', 'navd.projects': 'Side-project ideas for your CV', 'navd.mock': 'Self-timed, AI voice interview, English speaking practice', 'navd.interview': 'AI plays the interviewer, voice conversation', 'navd.speak': 'Answer interview questions in English, AI-graded', 'navd.companies': 'Question sets by hiring company', 'navd.jobs': 'Daily Java job digest, your applications, industry news', 'navd.career': 'STAR stories, AI CV review, interview round log', 'navd.news': 'Curated daily Backend/DevOps/Cloud digest',
       'nav.lang': 'Chuyển sang tiếng Việt',
+      'nav.search': 'Search (Ctrl+K)', 'nav.tabbar': 'Quick navigation', 'nav.menuTitle': 'Menu', 'nav.menuClose': 'Close menu',
+      'nav.langName': 'Tiếng Việt', 'nav.themeShort': 'Light / dark',
+      'tab.home': 'Home', 'tab.review': 'Review', 'tab.study': 'Learn', 'tab.practice': 'Practice', 'tab.menu': 'Menu',
       'nav.assess': '🎯 Skill assessment', 'navd.assess': '20-minute test → pick a company → your own study plan',
       'assess.card.title': '🎯 Placement skill assessment', 'assess.card.text': 'A 20-minute test shows where you stand, then you get a week-by-week plan for the company you target.',
       'assess.card.cta': 'Take the test', 'assess.card.plan': '🗺️ Your plan: week {n}/{total}', 'assess.card.planText': '{company} · {done}/{items} lessons done this week',
@@ -348,8 +359,10 @@
   function init() {
     applyStatic();
     if (lang === 'en') setLang('en');           // saved choice: load translations, then re-render
-    const btn = document.getElementById('langToggle');
-    if (btn) btn.addEventListener('click', () => setLang(lang === 'vi' ? 'en' : 'vi'));
+    // top-bar EN/VI button + the one in the phone menu sheet
+    document.addEventListener('click', e => {
+      if (e.target.closest && e.target.closest('#langToggle, [data-lang-toggle]')) setLang(lang === 'vi' ? 'en' : 'vi');
+    });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

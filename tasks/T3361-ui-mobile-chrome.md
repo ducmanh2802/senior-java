@@ -1,6 +1,6 @@
 # T3361 — UI: header gọn trên điện thoại + thanh tab đáy + ẩn thanh toán
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `index.html`, `css/base.css`, `js/core/app.js`, `js/core/i18n.js`, `js/config.js`, `js/core/ai.js`, `js/core/review.js`, `js/core/search.js`, `js/views/pricing.js`, `css/views/pricing.css`, `js/views/account.js`, `js/views/interview.js`, `js/views/legal.js`, `css/views/sdlc.css`
 
@@ -52,3 +52,7 @@ Một agent trước đã làm khoảng 80% task này rồi dừng giữa chừn
 - Xong: `Status: DONE`; Notes ghi chiều cao của `--topbar-h` và `--tabbar-h` theo từng breakpoint, và danh sách lối vào thanh toán đã ẩn.
 
 ## Notes
+Status: DONE
+- `--topbar-h`: 97px (≤640px), 57px (641–900px), 49px (>900px); `--tabbar-h`: 0px desktop, calc(58px + safe-area) on phone.
+- Ẩn thanh toán qua `payments: false` trong js/config.js; ẩn footer link, account card, interview/legal link, AI quota notice trung tính; #/pricing hiện card miễn phí.
+- Patch bản nháp đã áp; sửa lỗi validate trong index-light.js.Reviewed-by: verify-only (code/UI task)

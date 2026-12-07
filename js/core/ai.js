@@ -37,6 +37,10 @@
       'ai.error.signIn': 'Đăng nhập',
       'ai.error.viewQuota': 'Xem hạn mức',
       'ai.error.upgrade': 'Nâng cấp Pro',
+      // per-user quota messages while paid plans are off (App.payments): the server text points to Pro / pricing
+      'ai.quota.daily': 'Bạn đã dùng hết lượt AI hôm nay, quay lại vào ngày mai nhé.',
+      'ai.quota.interview': 'Bạn đã dùng hết lượt phỏng vấn AI của tuần này, quay lại vào tuần sau nhé.',
+      'ai.quota.run': 'Bạn đã dùng hết lượt chạy code hôm nay. Bạn vẫn có thể tải Main.java về chạy trên máy, hoặc quay lại vào ngày mai.',
       'ai.feedback.head.strengths': 'Điểm mạnh',
       'ai.feedback.head.missing': 'Còn thiếu',
       'ai.feedback.head.mistakes': 'Chưa đúng',
@@ -110,6 +114,9 @@
       'ai.error.signIn': 'Sign in',
       'ai.error.viewQuota': 'View quota',
       'ai.error.upgrade': 'Upgrade to Pro',
+      'ai.quota.daily': 'You have used all your AI uses for today. Come back tomorrow.',
+      'ai.quota.interview': 'You have used all your AI interview sessions for this week. Come back next week.',
+      'ai.quota.run': 'You have used all your code runs for today. You can still download Main.java and run it locally, or come back tomorrow.',
       'ai.feedback.head.strengths': 'Strengths',
       'ai.feedback.head.missing': 'Missing',
       'ai.feedback.head.mistakes': 'Incorrect',
@@ -194,7 +201,16 @@
     let data = null;
     try { data = await res.json(); } catch (e) { /* non-JSON (e.g. 404 page) */ }
     if (res.status === 404 && !data) throw new AiError(App.t('ai.noServerDeployed'), 'no_server', 404);
-    if (!res.ok) throw new AiError((data && data.error) || (App.t('ai.errorPrefix') + ' ' + res.status), data && data.code, res.status);
+    if (!res.ok) {
+      const code = data && data.code;
+      let msg = (data && data.error) || (App.t('ai.errorPrefix') + ' ' + res.status);
+      // the user's own quota (the server adds `kind`; "every provider is out" has none): no Pro / pricing pitch
+      // while paid plans are off
+      if (!App.payments && data && data.kind && (code === 'quota_exceeded' || code === 'run_quota_exceeded')) {
+        msg = App.t(code === 'run_quota_exceeded' ? 'ai.quota.run' : data.kind === 'interview' ? 'ai.quota.interview' : 'ai.quota.daily');
+      }
+      throw new AiError(msg, code, res.status);
+    }
     return data;
   }
 
@@ -526,7 +542,8 @@ const ui = {
       const code = e && e.code;
       const hint = code === 'no_passcode' || code === 'bad_passcode' ? ' <button type="button" class="link-btn" data-open-settings>' + App.t('ai.error.openSettings') + '</button>'
         : code === 'no_auth' || code === 'bad_token' ? ' <a class="link-btn" href="#/account">' + App.t('ai.error.signIn') + '</a>'
-        : code === 'quota_exceeded' || code === 'run_quota_exceeded' ? ' <a class="link-btn" href="#/pricing">' + App.t('ai.error.upgrade') + '</a> · <a class="link-btn" href="#/account">' + App.t('ai.error.viewQuota') + '</a>' : '';
+        : code === 'quota_exceeded' || code === 'run_quota_exceeded' ? (App.payments ? ' <a class="link-btn" href="#/pricing">' + App.t('ai.error.upgrade') + '</a> ·' : '') +
+          ' <a class="link-btn" href="#/account">' + App.t('ai.error.viewQuota') + '</a>' : '';
       return '<div class="ai-error">' + App.t('ai.errorPrefix') + esc(e && e.message || App.t('ai.error.unknown')) + hint + '</div>';
     },
   };

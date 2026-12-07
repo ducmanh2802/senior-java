@@ -2,7 +2,7 @@
 <html lang="vi" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Senior Java Prep</title>
   <meta name="description" content="Ôn luyện phỏng vấn Senior Java: ngân hàng câu hỏi, flashcard, trắc nghiệm và phỏng vấn thử.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -22,14 +22,17 @@
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="#/">
-        <span class="brand-mark">J</span>
+        <span class="brand-mark" aria-hidden="true">J</span>
         <span class="brand-text">Senior Java <b>Prep</b></span>
       </a>
+      <!-- phones (≤ 640px): the current page name, filled by app.js (the #secbar strip is hidden there) -->
+      <span class="topbar-title" id="topbarTitle" hidden></span>
+      <!-- on phones this <nav> is hidden in the bar and moved into the #navSheet bottom sheet while it is open (app.js) -->
       <nav class="nav" aria-label="Điều hướng chính" data-i18n-aria="nav.main">
         <a href="#/" data-route="dashboard"><span class="nav-home-i" aria-hidden="true">🏠</span><span class="nav-home-t" data-i18n="nav.dashboard">Tổng quan</span></a>
         <!-- merged menu families (T3328): .nav-item = main link + .nav-sub chips to the sibling routes. Every sub-link keeps
              data-route + a hidden <small> description, so app.js still marks it .active/aria-current and fills #secbar. -->
-        <details class="nav-group">
+        <details class="nav-group" data-sec="study">
           <summary data-i18n="nav.study">Học</summary>
           <div class="nav-menu">
             <a href="#/assess" data-route="assess"><span data-i18n="nav.assess">🎯 Kiểm tra năng lực</span><small data-i18n="navd.assess">Test 20 phút → chọn công ty → lộ trình học riêng</small></a>
@@ -39,10 +42,13 @@
             </div>
             <a href="#/learn" data-route="learn"><span data-i18n="nav.learn">📖 Bài học</span><small data-i18n="navd.learn">Bài giảng có ví dụ + bài tập Java tự chấm</small></a>
             <a href="#/bank" data-route="bank"><span data-i18n="nav.bank">📚 Ngân hàng câu hỏi</span><small data-i18n="navd.bank">Câu hỏi phỏng vấn kèm đáp án mẫu chi tiết</small></a>
-            <a href="#/flash" data-route="flash"><span data-i18n="nav.flash">🃏 Ôn tập hôm nay</span><small data-i18n="navd.flash">Ôn nhanh các câu đến hạn (lặp lại ngắt quãng)</small></a>
+            <!-- the count pill [data-badge="review"] is filled and shown by js/core/review.js; it stays OUTSIDE the
+                 data-i18n spans (i18n replaces their text) -->
+            <a href="#/review" data-route="review"><span data-i18n="nav.review">🔁 Ôn tập hôm nay</span><small data-i18n="navd.review">Mọi câu, bài đến hạn ôn hôm nay ở một chỗ (lặp lại ngắt quãng)</small><span class="nav-badge" data-badge="review" hidden></span></a>
+            <a href="#/flash" data-route="flash"><span data-i18n="nav.flash">🃏 Flashcard</span><small data-i18n="navd.flash">Lật thẻ ôn nhanh theo chủ đề, tự chấm Đã thuộc / Cần ôn</small></a>
           </div>
         </details>
-        <details class="nav-group">
+        <details class="nav-group" data-sec="practice">
           <summary data-i18n="nav.practice">Luyện</summary>
           <div class="nav-menu">
             <a href="#/quiz" data-route="quiz"><span data-i18n="nav.quiz">✅ Trắc nghiệm</span><small data-i18n="navd.quiz">Câu nhiều lựa chọn, giải thích từng phương án</small></a>
@@ -58,7 +64,7 @@
             </div>
           </div>
         </details>
-        <details class="nav-group">
+        <details class="nav-group" data-sec="cert">
           <summary data-i18n="nav.certGroup">Chứng chỉ</summary>
           <div class="nav-menu">
             <div class="nav-item">
@@ -71,7 +77,7 @@
             </div>
           </div>
         </details>
-        <details class="nav-group">
+        <details class="nav-group" data-sec="interview">
           <summary data-i18n="nav.interviewGroup">Phỏng vấn</summary>
           <div class="nav-menu">
             <div class="nav-item">
@@ -81,7 +87,7 @@
             <a href="#/companies" data-route="companies"><span data-i18n="nav.companies">🏢 Theo công ty</span><small data-i18n="navd.companies">Bộ câu hỏi theo từng công ty tuyển dụng</small></a>
           </div>
         </details>
-        <details class="nav-group">
+        <details class="nav-group" data-sec="career">
           <summary data-i18n="nav.careerGroup">Sự nghiệp</summary>
           <div class="nav-menu">
             <div class="nav-item">
@@ -97,12 +103,38 @@
           </div>
         </details>
       </nav>
+      <!-- search: js/core/search.js binds [data-open-search] clicks and Ctrl+K -->
+      <button type="button" class="icon-btn" data-open-search title="Tìm kiếm (Ctrl+K)" aria-label="Tìm kiếm (Ctrl+K)" data-i18n-title="nav.search" data-i18n-aria="nav.search">🔍</button>
       <a class="icon-btn account-btn" href="#/account" data-route="account" title="Tài khoản" aria-label="Tài khoản" data-i18n-title="nav.account" data-i18n-aria="nav.account">👤</a>
-      <button class="icon-btn" data-open-settings title="Cài đặt AI" aria-label="Cài đặt AI" data-i18n-title="nav.settings" data-i18n-aria="nav.settings">⚙️</button>
-      <button class="icon-btn" id="langToggle" title="Switch to English" aria-label="Switch to English" data-i18n-title="nav.lang" data-i18n-aria="nav.lang">EN</button>
-      <button class="icon-btn" id="themeToggle" title="Đổi giao diện sáng/tối" aria-label="Đổi giao diện" data-i18n-title="nav.theme" data-i18n-aria="nav.theme">◐</button>
+      <button type="button" class="icon-btn" data-open-settings title="Cài đặt AI" aria-label="Cài đặt AI" data-i18n-title="nav.settings" data-i18n-aria="nav.settings">⚙️</button>
+      <button type="button" class="icon-btn" id="langToggle" title="Switch to English" aria-label="Switch to English" data-i18n-title="nav.lang" data-i18n-aria="nav.lang">EN</button>
+      <button type="button" class="icon-btn" id="themeToggle" title="Đổi giao diện sáng/tối" aria-label="Đổi giao diện" data-i18n-title="nav.theme" data-i18n-aria="nav.theme">◐</button>
     </div>
   </header>
+
+  <!-- phones (≤ 640px): fixed bottom tab bar (css/base.css .tabbar, hidden on wider screens). Học / Luyện / Menu open
+       the #navSheet bottom sheet: one nav group, or every group + language / theme / AI settings. -->
+  <nav class="tabbar" aria-label="Điều hướng nhanh" data-i18n-aria="nav.tabbar">
+    <a class="tab" href="#/" data-route="dashboard"><span class="tab-i" aria-hidden="true">🏠</span><span class="tab-t" data-i18n="tab.home">Tổng quan</span></a>
+    <a class="tab" href="#/review" data-route="review"><span class="tab-i" aria-hidden="true">🔁</span><span class="tab-t" data-i18n="tab.review">Ôn tập</span><span class="nav-badge" data-badge="review" hidden></span></a>
+    <button type="button" class="tab" data-sheet="study" aria-haspopup="dialog" aria-expanded="false" aria-controls="navSheet"><span class="tab-i" aria-hidden="true">📖</span><span class="tab-t" data-i18n="tab.study">Học</span></button>
+    <button type="button" class="tab" data-sheet="practice" aria-haspopup="dialog" aria-expanded="false" aria-controls="navSheet"><span class="tab-i" aria-hidden="true">💪</span><span class="tab-t" data-i18n="tab.practice">Luyện</span></button>
+    <button type="button" class="tab" data-sheet="all" aria-haspopup="dialog" aria-expanded="false" aria-controls="navSheet"><span class="tab-i" aria-hidden="true">☰</span><span class="tab-t" data-i18n="tab.menu">Menu</span></button>
+  </nav>
+  <dialog class="nav-sheet" id="navSheet" aria-labelledby="navSheetTitle">
+    <div class="nav-sheet-inner">
+      <div class="nav-sheet-head">
+        <h2 class="nav-sheet-title" id="navSheetTitle">Menu</h2>
+        <button type="button" class="icon-btn" data-sheet-close title="Đóng menu" aria-label="Đóng menu" data-i18n-title="nav.menuClose" data-i18n-aria="nav.menuClose">✕</button>
+      </div>
+      <div class="nav-sheet-body"></div>
+      <div class="nav-sheet-tools">
+        <button type="button" class="btn" data-lang-toggle lang="en" aria-label="Switch to English" data-i18n-aria="nav.lang"><span aria-hidden="true">🌐</span> <span data-i18n="nav.langName">English</span></button>
+        <button type="button" class="btn" data-theme-toggle><span aria-hidden="true">◐</span> <span data-i18n="nav.themeShort">Sáng / tối</span></button>
+        <button type="button" class="btn" data-open-settings><span aria-hidden="true">⚙️</span> <span data-i18n="nav.settings">Cài đặt AI</span></button>
+      </div>
+    </div>
+  </dialog>
 
   <nav id="secbar" class="secbar container" aria-label="Breadcrumb" hidden></nav>
   <main id="main" class="container"></main>
@@ -112,7 +144,7 @@
     <button class="link-btn" id="exportBtn" data-i18n="footer.export">Xuất tiến độ</button> ·
     <button class="link-btn" id="importBtn" data-i18n="footer.import">Nhập tiến độ</button> ·
     <button class="link-btn danger" id="resetBtn" data-i18n="footer.reset">Xoá tiến độ</button> ·
-    <a href="#/legal/privacy" data-i18n="footer.privacy">Quyền riêng tư</a> · <a href="#/legal/terms" data-i18n="footer.terms">Điều khoản</a> · <a href="#/legal/about" data-i18n="footer.about">Giới thiệu</a> · <a href="#/pricing" data-route="pricing" data-i18n="footer.pricing">💎 Bảng giá &amp; Pro</a>
+    <a href="#/legal/privacy" data-i18n="footer.privacy">Quyền riêng tư</a> · <a href="#/legal/terms" data-i18n="footer.terms">Điều khoản</a> · <a href="#/legal/about" data-i18n="footer.about">Giới thiệu</a><span data-payments hidden> · <a href="#/pricing" data-route="pricing" data-i18n="footer.pricing">💎 Bảng giá &amp; Pro</a></span>
     <input type="file" id="importFile" accept="application/json" hidden>
   </footer>
 
@@ -137,6 +169,8 @@
   <script src="js/core/news.js"></script>
   <script src="js/core/related.js"></script>
   <script src="js/core/answer.js"></script>
+  <script src="js/core/review.js"></script>
+  <script src="js/core/search.js"></script>
   <!-- admin-only nav links ([data-admin-only], e.g. #/invest): shown only when profiles.role = 'admin'. UI gate only:
        the route re-checks the role itself, and the data files stay public on the static site (docs/INVEST.md). -->
   <script>

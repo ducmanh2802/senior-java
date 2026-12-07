@@ -20,6 +20,8 @@
     aiFlags: [],
   });
   const DAY = 86400000;
+  // paid plans (payOS): the one switch is APP_CONFIG.payments in js/config.js; off = no pricing entry point anywhere
+  const PAYMENTS = !!(window.APP_CONFIG && window.APP_CONFIG.payments === true);
 
   const LEVELS = { mid: 'Middle', senior: 'Senior', lead: 'Lead / Architect' };
   const STATUS = {
@@ -632,7 +634,7 @@
     const keepY = hash === renderedHash ? (window.scrollY || 0) : 0;   // re-render (language, sync, view refresh)
     renderedHash = null;
     if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
-    document.querySelectorAll('.nav a').forEach(a => {
+    document.querySelectorAll('.nav a, .tabbar a').forEach(a => {
       const on = a.dataset.route === name;
       a.classList.toggle('active', on);
       if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
@@ -646,6 +648,11 @@
     const show = () => {
       if (!hasView(name)) { renderLoadError(root, name); return; }   // view script failed (offline, blocked)
       renderView(views[name], root, parts, keepY);
+      // a page outside the menu (account, legal…): its own title in the phone top bar
+      if (name !== 'dashboard' && !document.querySelector('.nav a[data-route="' + name + '"]')) {
+        const own = document.title.replace(/\s*·\s*Senior Java Prep$/, '');
+        topTitle(own === 'Senior Java Prep' ? '' : own);
+      }
       renderedHash = hash;
       setNotice(!hasData(known));          // some data file failed: the view renders with what it has
       prefetchAll();
@@ -692,9 +699,17 @@
   const SECTION = { study: ['learn', '📖'], practice: ['practice', '💪'], interviewGroup: ['interview', '🎤'], careerGroup: ['career', '💼'], certGroup: ['practice', '🏅'] };
   function updateSection(name) {
     const link = document.querySelector('.nav a[data-route="' + name + '"]');
-    const sum = link && link.closest('.nav-group') && link.closest('.nav-group').querySelector('summary');
+    const group = link && link.closest('.nav-group');
+    const sum = group && group.querySelector('summary');
     const sec = sum && SECTION[(sum.dataset.i18n || '').replace('nav.', '')];
     document.body.dataset.group = sec ? sec[0] : 'home';
+    // phones: the page name goes into the slim top bar (#secbar is hidden there), and the tab bar lights the tab of
+    // the section: a route with its own tab (Tổng quan, Ôn tập) wins, Học / Luyện have tabs, other groups sit in Menu
+    const label = link && link.querySelector('span');
+    topTitle(name === 'dashboard' || !label ? '' : label.textContent);
+    const ownTab = !!document.querySelector('.tabbar a[data-route="' + name + '"]');
+    const tab = ownTab || !group ? '' : /^(study|practice)$/.test(group.dataset.sec) ? group.dataset.sec : 'all';
+    document.querySelectorAll('.tabbar [data-sheet]').forEach(b => b.classList.toggle('active', b.dataset.sheet === tab));
     const bar = document.getElementById('secbar');
     if (!bar) return;
     if (!sec) { bar.hidden = true; bar.innerHTML = ''; return; }
@@ -703,6 +718,12 @@
       '<span class="secbar-sep" aria-hidden="true">›</span><span class="secbar-page">' + esc(page ? page.textContent : '') + '</span>' +
       (desc && desc.textContent ? '<span class="secbar-desc">' + esc(desc.textContent) + '</span>' : '') + '</div>';
     bar.hidden = false;
+  }
+  function topTitle(text) {
+    const el = document.getElementById('topbarTitle');
+    if (!el) return;
+    el.textContent = text || '';
+    el.hidden = !text;
   }
 
   function renderView(view, root, parts, keepY) {
@@ -724,10 +745,69 @@
     document.documentElement.setAttribute('data-theme', data.theme || 'dark'); // default: dark
   }
 
+  // ---------- phone chrome: the Học / Luyện / Menu tabs open #navSheet, a modal bottom sheet ----------
+  // The real <nav class="nav"> moves into the sheet while it is open (one source of truth for links, .active, badges
+  // and i18n) and back into the top bar when it closes. data-mode 'study' | 'practice' shows that group only; 'all'
+  // shows every group (the one holding the current page open) + language / theme / AI settings. The native modal
+  // <dialog> gives the focus trap, Esc and the inert page; focus goes back to the tab that opened it.
+  function initSheet() {
+    const sheet = document.getElementById('navSheet');
+    const nav = document.querySelector('.topbar .nav');
+    if (!sheet || !nav || typeof sheet.showModal !== 'function') return;
+    const body = sheet.querySelector('.nav-sheet-body');
+    const home = { parent: nav.parentNode, next: nav.nextSibling };
+    const tabs = () => document.querySelectorAll('.tabbar [data-sheet]');
+    let opener = null;
+    const setTitle = () => {
+      const sum = nav.querySelector('.nav-group[data-sec="' + sheet.dataset.mode + '"] > summary');
+      document.getElementById('navSheetTitle').textContent = sum ? sum.textContent.trim() : App.t('nav.menuTitle');
+    };
+    function open(mode, btn) {
+      if (sheet.open && sheet.dataset.mode === mode) { sheet.close(); return; }
+      sheet.dataset.mode = mode;
+      if (nav.parentNode !== body) body.appendChild(nav);
+      const active = nav.querySelector('.nav-menu a.active');
+      const group = mode === 'all' ? active && active.closest('.nav-group') : nav.querySelector('.nav-group[data-sec="' + mode + '"]');
+      nav.querySelectorAll('.nav-group').forEach(d => { d.open = d === group; });
+      setTitle();
+      opener = btn;
+      tabs().forEach(b => b.setAttribute('aria-expanded', String(b === btn)));
+      if (!sheet.open) sheet.showModal();
+      const first = mode === 'all' ? active || nav.querySelector('summary') : group && (group.querySelector('a.active') || group.querySelector('a'));
+      if (first) first.focus();
+    }
+    sheet.addEventListener('close', () => {
+      home.parent.insertBefore(nav, home.next && home.next.parentNode === home.parent ? home.next : null);
+      nav.querySelectorAll('.nav-group[open]').forEach(d => { d.open = false; });
+      tabs().forEach(b => b.setAttribute('aria-expanded', 'false'));
+      const back = opener;
+      opener = null;
+      if (back && back.getClientRects().length) back.focus();
+    });
+    sheet.addEventListener('click', e => {
+      // a click on the ::backdrop targets the <dialog> itself (the panel content fills it, padding 0)
+      if (e.target === sheet || e.target.closest('[data-sheet-close]')) sheet.close();
+      else if (e.target.closest('[data-open-settings]')) sheet.close();           // ai.js then opens its dialog
+      else if (e.target.closest('a[href]')) setTimeout(() => { if (sheet.open) sheet.close(); });   // after the link ran
+    });
+    document.addEventListener('click', e => {
+      const b = e.target.closest && e.target.closest('.tabbar [data-sheet]');
+      if (b) open(b.dataset.sheet, b);
+    });
+    window.addEventListener('hashchange', () => { if (sheet.open) sheet.close(); });
+    window.addEventListener('langchange', () => { if (sheet.open) setTitle(); });
+    const phone = window.matchMedia ? window.matchMedia('(max-width: 640px)') : null;
+    if (phone && phone.addEventListener) phone.addEventListener('change', () => { if (!phone.matches && sheet.open) sheet.close(); });
+  }
+
   function initChrome() {
-    // nav dropdowns: one open at a time, close on outside click / Escape
+    // nav dropdowns: one open at a time, close on outside click / Escape (inside the phone sheet groups are an
+    // accordion: clicks there never close the shown group)
     const groups = () => document.querySelectorAll('.nav-group[open]');
-    document.addEventListener('click', e => groups().forEach(d => { if (!d.contains(e.target)) d.removeAttribute('open'); }));
+    document.addEventListener('click', e => {
+      if (e.target.closest && e.target.closest('#navSheet')) return;
+      groups().forEach(d => { if (!d.contains(e.target)) d.removeAttribute('open'); });
+    });
     document.addEventListener('keydown', e => { if (e.key === 'Escape') groups().forEach(d => d.removeAttribute('open')); });
     document.querySelectorAll('.nav-group').forEach(d => d.addEventListener('toggle', () => {
       if (d.open) groups().forEach(o => { if (o !== d) o.removeAttribute('open'); });
@@ -736,11 +816,14 @@
     document.addEventListener('click', e => {
       if (e.target && e.target.closest && e.target.closest('[data-route-retry]')) { e.preventDefault(); route(); }
     });
+    initSheet();
+    // paid-plan entry points in the static markup (footer link): shown only when payments are on
+    document.querySelectorAll('[data-payments]').forEach(el => { el.hidden = !PAYMENTS; });
     applyTheme();
-    const btn = document.getElementById('themeToggle');
-    if (btn) btn.addEventListener('click', () => {
-      const dark = (data.theme || 'dark') === 'dark';
-      data.theme = dark ? 'light' : 'dark';
+    // theme: the top-bar button and the one in the phone menu sheet
+    document.addEventListener('click', e => {
+      if (!(e.target.closest && e.target.closest('#themeToggle, [data-theme-toggle]'))) return;
+      data.theme = (data.theme || 'dark') === 'dark' ? 'light' : 'dark';
       store.save(); applyTheme();
     });
     const exp = document.getElementById('exportBtn');
@@ -778,6 +861,7 @@
   }
 
   window.App = {
+    payments: PAYMENTS,
     LEVELS, STATUS, store, esc, md, highlight, shuffle, onKey, fmtDate,
     questions, quiz, algos, lessons, topics, dueItems, itemHref, kindOf, related, lite, lightIndex, dayKey, startOfDay, DAY, topic, filterQuestions, stats,
     registerView, navigate, route, need, hasData, needTopics, hasTopics, loadView, loadAllData,
