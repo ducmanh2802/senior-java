@@ -2887,5 +2887,251 @@ Tôi tách hai loại token trên SPA tài chính: access token ngắn hạn 15 
   tags: ['react', 'security', 'jwt', 'csrf', 'session', 'spring-boot', 'jd-2026-12'],
   follow: ['cookie HttpOnly vs localStorage', 'refresh token xoay', 'CSRF double-submit'],
 },
+{
+  id: 'frontend-038',
+  topic: 'frontend',
+  level: 'senior',
+  q: 'Form lớn chia thành nhiều component con (thông tin cá nhân, địa chỉ, thẻ thanh toán), state của form nên đặt ở đâu: Pinia store, props/emit từ component cha, hay ref trong mỗi component con?',
+  a: `**Tóm tắt:** State của form lớn nên giữ ở component cha gần nhất, truyền dữ liệu xuống component con bằng props, và component con báo sự kiện ngược lại bằng emit; Pinia chỉ dùng khi form cần lưu nháp qua nhiều trang hoặc dữ liệu dùng chung ở nhiều nơi. Đặt toàn bộ form vào Pinia store toàn cục dễ gây rác dữ liệu, khó reset khi hủy form, và làm component render lại nhiều hơn cần thiết.
+
+### Tại sao component cha là nơi state hợp lý nhất
+1. Một form lớn là một nghiệp vụ duy nhất, trạng thái của nó không cần sống ngoài form (khác giỏ hàng hoặc thông tin người dùng đăng nhập).
+2. Props đưa dữ liệu một chiều (component cha → component con), emit đưa sự kiện ngược lại (component con → component cha), nên component cha luôn là nguồn sự thật duy nhất và không có hai component sửa cùng một trường.
+3. Component con chỉ hiển thị và gọi emit, nên dễ tái sử dụng và dễ kiểm thử.
+4. Khi người dùng nhấn Hủy hoặc rời trang, state ở component cha bị hủy cùng component, không còn rác trong bộ nhớ.
+
+### Luồng dữ liệu giữa component cha và con
+~~~seq
+title: Nhập liệu ở component con, cha giữ state
+actors: Người dùng | Con | Cha
+Người dùng -> Con: chỉnh input
+Con -> Cha: emit giá trị mới
+Cha -> Cha: cập nhật state form
+Cha -> Con: trả giá trị mới qua props
+~~~
+
+### Ví dụ code component con (Composition API)
+~~~text
+const props = defineProps({
+  value: String,   // nhận từ cha, chỉ đọc
+  fieldName: String
+});
+const emit = defineEmits(['update']);
+
+function handleChange(event) {
+  // KHÔNG sửa props trực tiếp; emit sự kiện lên cha để cập nhật state
+  emit('update', props.fieldName, event.target.value);
+}
+~~~
+
+Component cha gom tất cả sự kiện emit vào một hàm cập nhật state ref/reactive, sau đó truyền giá trị mới về cho từng component con qua props.
+
+### Khi nào dùng Pinia thay vì props/emit
+| Tình huống | Nên dùng | Lý do |
+|---|---|---|
+| Form sống trong một trang, nhiều component con | props/emit từ cha | state ngắn hạn, không rác, dễ theo dõi |
+| Form chia nhiều trang, cần lưu nháp khi F5 | Pinia + sessionStorage | state sống lâu hơn một component |
+| Dữ liệu form dùng ở nhiều trang không liên quan | Pinia | props/emit không đi qua được nhiều component không cùng cây |
+| Chỉ một component nhập liệu | ref cục bộ | không cần chia sẻ state |
+
+### Lỗi hay gặp
+- Đưa toàn bộ form vào Pinia store: sau khi đăng xuất hoặc hủy form, state cũ vẫn còn, nên người dùng mở form lần sau thấy dữ liệu cũ.
+- Component con sửa props trực tiếp: Vue báo cảnh báo, component cha không biết dữ liệu đã đổi, giao diện bị động lạn.
+- Truyền props qua năm sáu cấp component trung gian (prop drilling): component trung gian không cần dữ liệu nhưng phải khai báo và truyền tiếp, rất khó bảo trì.
+- Dùng ref trong mỗi component con mà không có nơi tổng hợp: validate toàn form và gửi API rất khó.
+
+### Ví dụ đời thực
+Form đặt hàng hàng hóa có sáu mươi trường chia thành bốn thành phần (thông tin người nhận, địa chỉ, danh sách sản phẩm, thanh toán). Ban đầu team để toàn bộ sáu mươi trường trong Pinia store. Kết quả: mỗi lần người dùng nhập một chữ, store thay đổi, tất cả bốn thành phần render lại, cảm giác gõ chữ bị giật khoảng một trăm hai mươi mili-giây mỗi phím. Sau khi chuyển state về component cha, dùng props/emit giữa cha và bốn thành phần, mỗi thành phần chỉ render lại khi trường của nó đổi, thời gian phản hồi giảm xuống dưới hai mươi mili-giây. Pinia chỉ được lưu bản nháp form trong sessionStorage để người dùng không mất dữ liệu khi refresh trang.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi đặt state của form lớn ở component cha gần nhất, truyền xuống component con bằng props và con báo thay đổi ngược lại bằng emit, nên cha luôn là nguồn sự thật duy nhất, không có hai thành phần sửa cùng một trường. Component con chỉ hiển thị và gọi emit, nên dễ tái sử dụng và kiểm thử. Khi người dùng nhấn Hủy hoặc rời trang, state bị hủy cùng component, không còn rác trong bộ nhớ. Chỉ dùng Pinia khi form cần lưu nháp qua nhiều trang hoặc dữ liệu dùng chung ở nhiều nơi, ví dụ giỏ hàng hay thông tin người dùng. Với form sáu mươi trường chia thành bốn thành phần, chuyển từ Pinia sang props/emit làm thời gian phản hồi mỗi lần nhập giảm từ khoảng một trăm hai mươi mili-giây xuống dưới hai mươi mili-giây. Nếu form chỉ có một component, tôi dùng ref cục bộ, không tạo store thừa.
+
+> Senior tip: Trước khi đưa state vào Pinia, hãy hỏi: state này có cần sống sau khi form đóng hay dùng ở nhiều trang không? Hai câu trả lời "không" thì để trong component cha, dùng props/emit.
+`,
+  tags: ['vue3', 'pinia', 'props', 'emit', 'state-management', 'colocation'],
+  follow: ['prop drilling là gì và khắc phục như thế nào', 'Pinia store nên reset ra sao khi logout', 'composable dùng chung cho form quản lý thế nào'],
+},
+{
+  id: 'frontend-039',
+  topic: 'frontend',
+  level: 'senior',
+  q: 'Bảng hiển thị 10.000 dòng, mỗi dòng cao khác nhau (mô tả dài ngắn khác nhau), virtual scroll như thế nào không bị sai vị trí cuộn, và khi dữ liệu cập nhật liên tục thì giữ được vị trí cuộn và lựa chọn ra sao?',
+  a: `**Tóm tắt:** Virtual scroll chỉ render các dòng nằm trong khung nhìn, dùng một khung ảo cao bằng tổng chiều cao tất cả dòng và dịch phần nội dung theo vị trí cuộn. Với dòng cao không đồng nhất, cần đo chiều cao thực của từng dòng theo id và lưu lại; khi dữ liệu cập nhật, chỉ thay đổi dòng tương ứng theo id, giữ nguyên scrollTop, và lưu lựa chọn theo id dòng chứ không phải chỉ số, để màn hình không bị nhảy.
+
+### Cơ chế virtual scroll, từng bước
+1. Tạo một khung ngoài có chiều cao cố định (ví dụ 500px) và một phần nội dung bên trong cao bằng tổng chiều cao tất cả các dòng (10.000 dòng × khoảng 48px = 480.000px).
+2. Khi người dùng cuộn, tính chỉ số dòng bắt đầu = scrollTop chia chiều cao trung bình một dòng.
+3. Render đoạn dòng từ chỉ số bắt đầu đến chỉ số bắt đầu plus số dòng hiển thị trên màn hình, plus hai dòng đệm trên và dưới.
+4. Dịch phần nội dung lên bằng chỉ số bắt đầu nhân chiều cao trung bình, nên người dùng thấy đoạn dòng đúng vị trí cuộn.
+5. Khi cuộn tiếp, tính lại chỉ số bắt đầu và render lại đoạn dòng khác, DOM vẫn chỉ có khoảng hai mươi hai dòng thay vì 10.000 dòng.
+
+### Vì sao dòng cao không đồng nhất cần đo thật
+Nếu mỗi dòng được coi cao bằng nhau (48px) nhưng một dòng thực tế cao 200px vì mô tả dài, sau khi cuộn đến dòng đó, vị trí cuộn sẽ bị lệch dần, và lúc cuối bảng vị trí cuộn không khớp với nội dung. Cách khắc phục: khi mỗi dòng render xong, đo chiều cao thực qua thuộc tính offsetHeight, lưu vào map theo id dòng, và tính tổng chiều cao bằng tổng các chiều cao thực thay vì nhân số dòng với số cố định. Khi chưa có dữ liệu chiều cao thực, dùng chiều cao ước tính đã chỉnh (ví dụ 48px) và cập nhật sau khi đã đo.
+
+### Giữ vị trí cuộn và lựa chọn khi dữ liệu cập nhật
+- Lưu scrollTop vào biến. Khi dữ liệu mới về, cập nhật các dòng theo id, không thay thế toàn bộ mảng (thay thế toàn bộ mảng sẽ tạo DOM mới, mất vị trí cuộn).
+- Lưu lựa chọn (selection) trong một Set chứa id dòng, không lưu chỉ số. Nếu lưu chỉ số, xóa dòng ở giữa sẽ dịch chuyển chỉ số của các dòng sau, người dùng chọn nhảy chính.
+- Chỉ cập nhật scrollTop nếu người dùng không đang cuộn ở vùng đó, tránh bị chập chững khi dữ liệu cập nhật liên tục (ví dụ giá cổ phiếu cập nhật mỗi 5 giây).
+
+### Ví dụ code
+~~~text
+<div class="viewport" :style="{ height: viewportHeight + 'px' }" @scroll="onScroll">
+  <div class="content" :style="{ transform: 'translateY(' + startIndex * avgRowHeight + 'px)' }">
+    <div v-for="row in visibleRows" :key="row.id" @click="select(row.id)">
+      {{ row.name }} - {{ row.description }}
+    </div>
+  </div>
+</div>
+~~~
+
+~~~java
+public class VirtualWindow {
+  public static int[] visibleRange(int scrollTop, int avgRowHeight, int totalRows, int screenRows) {
+    int start = Math.max(0, scrollTop / avgRowHeight);
+    int end = Math.min(totalRows, start + screenRows + 2);
+    return new int[] { start, end };
+  }
+
+  public static long totalHeight(Map<Integer, Integer> heightById, Set<Integer> ids) {
+    long total = 0;
+    for (int id : ids) total += heightById.getOrDefault(id, 48);
+    return total;
+  }
+}
+~~~
+
+### Bảng trade-off
+| Tính năng | Dùng khi | Không dùng khi |
+|---|---|---|
+| Virtual scroll chiều cao cố định | 10.000 dòng, mỗi dòng cao bằng nhau | Đang tải dữ liệu từ server, cần hiển thị toàn bộ trang |
+| Virtual scroll chiều cao không đồng nhất | Dòng mô tả dài, thông báo lỗi dài | Chưa có chiều cao thực, cần cập nhật tần suất cao |
+| Phân trang server-side | Dữ liệu ở CSDL, tổng số lớn | Muốn cuộn liên tục không chia trang |
+| Lưu lựa chọn theo id | Xóa dòng ở giữa, sắp xếp lại | Cần chọn theo vị trí hiển thị |
+
+### Lỗi hay gặp
+- Dùng key là chỉ số trong v-for: xóa dòng ở giữa làm Vue tái sử dụng DOM, nội dung người dùng đang gõ bị đổ sang dòng khác (xem chi tiết câu frontend-031).
+- Tính toán tổng chiều cao bằng số dòng nhân chiều cao cố định khi dòng cao không đồng nhất: vị trí cuộn lệch dần theo thứ tự cuộn.
+- Thay thế toàn bộ mảng dữ liệu mỗi lần nhận dữ liệu cập nhật: tạo DOM mới, mất vị trí cuộn và trang nhảy màn hình.
+- Lưu lựa chọn theo chỉ số: xóa hoặc sắp xếp dòng thì chỉ số lệch, người dùng chọn nhảy chính.
+- Quên dòng đệm (buffer) hai dòng trên dưới: cuộn đến cuối màn hình sẽ thay hết dữ liệu lúc cùng, hình ảnh nhấp nháy.
+
+### Ví dụ đời thực
+Bảng báo cáo giao dịch 10.000 dòng, mỗi dòng cao từ 32 đến 200 pixel. Ban đầu render hết: trình duyệt treo khoảng 3 giây. Dùng virtual scroll chỉ render hai mươi hai dòng: render dưới 50 mili-giây. Dữ liệu cập nhật mỗi 5 giây (giá cổ phiếu): cập nhật theo id dòng, giữ nguyên scrollTop, màn hình không nhảy. Lưu lựa chọn theo id trong Set: xóa dòng ở giữa 200 dòng đã chọn, lựa chọn vẫn đúng dòng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng virtual scroll cho bảng 10.000 dòng: chỉ render các dòng nằm trong khung nhìn, dùng khung ảo cao bằng tổng chiều cao tất cả dòng và dịch nội dung theo vị trí cuộn. Với dòng cao không đồng nhất, tôi đo chiều cao thực của từng dòng qua offsetHeight, lưu vào map theo id và tính tổng chiều cao từ map, không lấy số dòng nhân số cố định. Khi dữ liệu cập nhật, tôi cập nhật từng dòng theo id, không thay thế toàn bộ mảng, giữ nguyên scrollTop, và lưu lựa chọn trong Set theo id dòng chứ không phải theo chỉ số, nên xóa dòng ở giữa không làm màn hình nhảy. Nếu dữ liệu cập nhật liên tục (ví dụ giá cổ phiếu mỗi giây), tôi chỉ cập nhật phần hiển thị khi người dùng không đang cuộn ở vùng đó, tránh bị nhảy màn hình. Với 10.000 dòng báo cáo giao dịch, render giảm từ 3 giây xuống dưới 50 mili-giây, và cuộn mượt khi dữ liệu cập nhật liên tục.
+
+> Senior tip: Luôn dùng :key là id nghiệp vụ của dòng (không phải chỉ số) trong virtual scroll, và lưu lựa chọn theo id. Nếu chiều cao dòng thay đổi sau khi render, hãy đo lại và điều chỉnh tổng chiều cao khung ảo, không để vị trí cuộn bị lệch dần theo thời gian.
+`,
+  tags: ['vue3', 'virtual-scroll', 'table', 'performance', 'scroll-position'],
+  follow: ['virtual scroll với chiều cao dòng không đồng nhất làm sao', 'lưu lựa chọn theo id không phải chỉ số', 'phân trang server-side vs virtual scroll khi nào dùng cái nào'],
+},
+{
+  id: 'frontend-040',
+  topic: 'frontend',
+  level: 'lead',
+  q: 'Form đăng ký phức tạp có kiểm tra chéo các trường (mật khẩu và nhập lại mật khẩu), kiểm tra trùng email bất đồng bộ trước khi gửi, và server trả lỗi theo từng trường bằng Bean Validation. Bạn thiết kế validate như thế nào và xử lý lỗi server đúng trường khi form đã thay đổi giữa lúc chờ phản hồi?',
+  a: `**Tóm tắt:** Validate client theo ba tầng: kiểm tra ngay khi rời ô (bắt buộc, định dạng), kiểm tra chéo các trường (mật khẩu và nhập lại phải khớp), kiểm tra trùng email/username bất đồng bộ với debounce 400 mili-giây trước khi gửi. Chỉ gửi form khi toàn bộ hợp lệ. Server dùng Jakarta Bean Validation (@Valid, @NotBlank, @Email, @Size và @AssertTrue cho kiểm tra chéo) trả HTTP 400 kèm map lỗi từng trường. Client nhận lỗi, ánh xạ theo tên trường và hiển thị dưới ô tương ứng; nếu người dùng đã sửa form trong khi chờ phản hồi, bỏ qua kết quả cũ hoặc chỉ áp dụng lỗi cho trường chưa đổi.
+
+### Ba tầng validate client, từng bước
+1. Validate ngay khi blur: trường bắt buộc không trống, email đúng định dạng, mật khẩu tối thiểu tám ký tự. Hiển thị lỗi ngay dưới ô nhập, người dùng sửa được ngay mà không cần bấm Gửi.
+2. Validate chéo các trường: hàm so sánh mật khẩu và nhập lại mật khẩu, chỉ chạy khi một trong hai trường đổi. Lỗi gán cho trường nhập lại mật khẩu, hiển thị "Mật khẩu và nhập lại mật khẩu không khớp".
+3. Validate trùng email bất đồng bộ: sau khi người dùng ngừng gõ email 400 mili-giây, gọi API kiểm tra email đã tồn tại chưa. Dùng debounce để tránh gửi nhiều request khi người dùng gõ liên tục, và đánh dấu phiên request để bỏ qua kết quả cũ nếu người dùng đổi email lại trước khi phản hồi về.
+
+### Ví dụ code server (Spring Boot, Bean Validation)
+~~~java
+public class RegisterDto {
+  @NotBlank(message = "Email is required")
+  @Email(message = "Invalid email format")
+  private String email;
+
+  @NotBlank(message = "Password is required")
+  @Size(min = 8, message = "Password must be at least 8 characters")
+  private String password;
+
+  @NotBlank(message = "Please confirm password")
+  private String confirmPassword;
+
+  @AssertTrue(message = "Password and confirm password do not match")
+  public boolean isPasswordMatch() {
+    return password != null && password.equals(confirmPassword);
+  }
+}
+
+@RestController
+public class RegisterController {
+  @PostMapping("/register")
+  public ResponseEntity<?> register(@Valid @RequestBody RegisterDto dto, BindingResult result) {
+    if (result.hasErrors()) {
+      Map<String, String> errors = result.getFieldErrors().stream().collect(
+        Collectors.toMap(fe -> fe.getField(), fe -> fe.getDefaultMessage(), (a, b) -> a));
+      return ResponseEntity.badRequest().body(errors);
+    }
+    return ResponseEntity.status(201).build();
+  }
+}
+~~~
+
+### Ví dụ code client (debounce kiểm tra trùng và gửi với seq)
+~~~text
+let seq = 0;
+let emailCheckSeq = 0;
+const errors = {}; // { fieldName: errorMessage }
+
+function checkEmailDuplicate(email) {
+  const my = ++emailCheckSeq;
+  setTimeout(async function () {
+    if (my !== emailCheckSeq) return; // newer request exists
+    const exists = await api.checkEmail(email);
+    if (my !== emailCheckSeq) return;
+    errors.email = exists ? 'Email already in use' : null;
+    updateErrorDisplay();
+  }, 400);
+}
+
+async function submit() {
+  if (!validateAll()) return; // includes cross-field password check
+  const my = ++seq;
+  try {
+    const res = await api.post('/register', formData);
+    if (my !== seq) return; // form changed while waiting, ignore
+    notify('Registration successful');
+  } catch (err) {
+    if (my !== seq) return;
+    if (err.response && err.response.status === 400) {
+      Object.assign(errors, err.response.data); // { email: '...', password: '...' }
+    }
+    updateErrorDisplay();
+  }
+}
+~~~
+
+### Bảng trade-off validate
+| Cách | Ưu điểm | Nhược điểm | Dùng khi |
+|---|---|---|---|
+| Validate ngay khi blur | Nhận báo lỗi ngay, sửa ngay | Hết nếu chỉ validate từng trường | Form lớn, người dùng cần sử dụng ngay |
+| Validate chéo các trường | Bắt lỗi logic như nhập lại mật khẩu | Chỉ chạy khi một trong các trường liên quan đổi | Mật khẩu, nhập lại mật khẩu, ngày bắt đầu kết thúc |
+| Kiểm tra trùng email bất đồng bộ | Bắt trùng trước khi gửi | Cần debounce, cần hủy yêu cầu cũ | Email, tên đăng nhập, số chứng minh nhân dân |
+| Validate server Bean Validation | Không thể bỏ qua, xác định cuối | Phải chờ mạng, lỗi trả sau bấm Gửi | Luôn cần, ngôn ngữ lập trình khác cũng gọi cùng API |
+
+### Lỗi hay gặp
+- Chỉ validate client: attacker gọi API trực tiếp bằng Postman, dữ liệu rác vào CSDL.
+- Kiểm tra trùng email không co debounce: người dùng gõ chuỗi email 20 ký tự sinh 20 request, tác động server.
+- Map lỗi server theo tên trường nhưng client đã đổi tên trường: lỗi hiển thị sai ô, hoặc không hiển thị.
+- Bỏ qua kết quả cũ khi form đã thay đổi: người dùng sửa email sau khi bấm gửi, lỗi cũ về hiển thị thông báo sai cho email mới.
+- Trả lời chung chung "Có lỗi xảy ra": người dùng không biết sửa ô nào.
+- Xoá form khi lỗi server: người dùng phải nhập lại thông tin toàn bộ.
+
+### Ví dụ đời thực
+Form đăng ký tài khoản 20 trường, 15.000 đăng ký mỗi ngày. Kiểm tra trùng email không debounce: khoảng 900 request mỗi phút tại giờ cao điểm. Thêm debounce 400 mili-giây: giảm còn 200 request mỗi phút. Server trả lỗi theo từng trường bằng Bean Validation: tỷ lệ khách hàng liên hệ hỗ trợ do sai trường giảm 70%. Người dùng sửa email giữa lúc gửi, dùng seq bỏ qua kết quả cũ, không hiển thị lỗi cũ cho email mới.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi validate client theo ba tầng: kiểm tra ngay khi rời ô (bắt buộc, định dạng), kiểm tra chéo mật khẩu và nhập lại mật khẩu, và kiểm tra trùng email bất đồng bộ với debounce 400 mili-giây, chỉ gửi khi toàn bộ hợp lệ. Server dùng Jakarta Bean Validation (@Valid, @NotBlank, @Email, @Size, @AssertTrue) với BindingResult, sai trả HTTP 400 kèm map lỗi từng trường, client hiển thị dưới ô tương ứng. Nếu người dùng sửa form trong khi chờ phản hồi, tôi dùng biến seq để bỏ qua kết quả cũ, không hiển thị lỗi cũ cho trường mới. Tôi cũng không xoá form khi có lỗi server, người dùng không phải nhập lại từ đầu, và chỉ đánh dấu phiên mới khi nhấn Gửi, không đánh dấu ở mỗi phím bấm. Với 15.000 đăng ký mỗi ngày, debounce 400 mili-giây giảm yêu cầu kiểm tra trùng email từ 900 xuống 200 mỗi phút, và lỗi theo từng trường giảm 70% lượt liên hệ hỗ trợ do sai trường.
+
+> Senior tip: Kiểm tra chéo và kiểm tra trùng email chỉ hỗ trợ trải nghiệm người dùng, không thay thế validation server. Bean Validation phải chạy ở mọi entry point (controller, service) và trả lỗi theo từng trường, client chỉ hiển thị, không tự quyết định dữ liệu hợp lệ hay không.
+`,
+  tags: ['form', 'validation', 'spring-boot', 'bean-validation', 'cross-field', 'async-validation'],
+  follow: ['Bean Validation @AssertTrue kiểm tra chéo các trường như thế nào', 'debounce kiểm tra trùng email trước khi gửi', 'xử lý lỗi server map theo tên trường'],
+},
 );
 
