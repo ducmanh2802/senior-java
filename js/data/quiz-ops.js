@@ -1837,17 +1837,17 @@ Continuous Integration là phần trước đó: mọi người merge vào nhán
   q: 'histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le)) — ý nghĩa?',
   options: [
     'p99 latency trong 5 phút gần nhất',
-    'Tỷ lệ request lỗi',
-    'Số request mỗi giây',
-    'Max latency'
+    'Tỷ lệ request lỗi theo 5xx/tổng',
+    'Số request trung bình mỗi giây',
+    'Thời gian chậm nhất (max latency)'
   ],
   answer: 0,
   explain: `**Tóm tắt:** histogram_quantile tính phân vị từ bucket. 0.99 = p99. Kết hợp rate → p99 latency gần đây.
 
 ### Vì sao các phương án còn lại sai
-- Tỷ lệ lỗi cần counter errors/total.
-- RPS cần rate(requests_total).
-- Max latency không từ histogram (cần gauge hoặc max over time).
+- 'Tỷ lệ request lỗi theo 5xx/tổng' là error rate, cần counter errors/total, không phải phân vị latency.
+- 'Số request trung bình mỗi giây' là RPS, cần rate(requests_total).
+- 'Thời gian chậm nhất (max latency)' không lấy từ histogram (cần gauge hoặc max over time).
 
 > Senior tip: đảm bảo bucket boundaries phù hợp (vd .005,.01,.025,.05,.1,.25,.5,1,2.5,5,10).`
 },
@@ -1856,17 +1856,17 @@ Continuous Integration là phần trước đó: mọi người merge vào nhán
   q: 'GitHub Actions cache: actions/cache với key {{hashFiles("package-lock.json")}}. Khi lock file đổi, cache miss. Mục đích?',
   options: [
     'Đảm bảo cache dependency đúng phiên bản lock file',
-    'Tăng tốc build mọi trường hợp',
-    'Cache code source',
-    'Bắt buộc restore cache'
+    'Tăng tốc build mọi trường hợp, kể khi đổi dependency',
+    'Cache toàn bộ source code trong repository',
+    'Bắt buộc restore cache từ lần build trước'
   ],
   answer: 0,
   explain: `**Tóm tắt:** key dựa trên lock file → cache hit chỉ khi dependency không đổi; khi đổi, rebuild và cache mới. Tránh dùng dependency cũ.
 
 ### Vì sao các phương án còn lại sai
-- Không tăng tốc mọi trường hợp (miss khi đổi).
-- Không cache source code (chỉ node_modules).
-- restore-keys fallback có thể dùng cache cũ nhưng không bắt buộc.
+- 'Tăng tốc build mọi trường hợp, kể khi đổi dependency': sai, cache miss khi lock file đổi nên không tăng tốc mọi trường hợp.
+- 'Cache toàn bộ source code trong repository': sai, actions/cache chỉ cache dependency (node_modules), không phải source code.
+- 'Bắt buộc restore cache từ lần build trước': sai, restore-keys chỉ là fallback tùy chọn, không bắt buộc.
 
 > Senior tip: dùng restore-keys để fallback partial, nhưng verify integrity.`
 },
@@ -1874,10 +1874,10 @@ Continuous Integration là phần trước đó: mọi người merge vào nhán
   id: 'qz-devops-041', topic: 'devops', level: 'lead',
   q: 'Flyway migration khi rolling update: app v2 cần schema mới, app v1 đang chạy. Chiến lược an toàn?',
   options: [
-    'Migration backward-compatible (add column nullable) trước, deploy app, rồi cleanup cột cũ sau',
-    'Chạy migration DROP COLUMN ngay khi deploy v2',
-    'Stop toàn bộ app rồi migrate',
-    'Migrate trong app startup'
+    'Migration backward-compatible (thêm cột nullable) trước, deploy app, rồi dọn cột cũ sau',
+    'Chạy migration DROP COLUMN ngay khi deploy v2 để giảm dung lượng, bất chấp app v1 vẫn đang chạy',
+    'Stop toàn bộ app rồi migrate để đảm bảo schema khớp mà không lo trùng bản ghi trong lúc cập nhật',
+    'Migrate trong app startup khi container khởi động để schema luôn mới nhất trước khi nhận request'
   ],
   answer: 0,
   explain: `**Tóm tắt:** Expand-contract: thêm cột nullable trước, deploy app mới đọc/ghi cột mới nhưng vẫn tương thích v1, sau đó drop cột cũ. Tránh downtime và lỗi v1.
@@ -1894,9 +1894,9 @@ Continuous Integration là phần trước đó: mọi người merge vào nhán
   q: 'Helm values: override bằng --set và -f values-prod.yaml. Thứ tự ưu tiên?',
   options: [
     '--set cao hơn -f; giá trị sau cùng ghi đè',
-    '-f luôn cao hơn --set',
-    'Values mặc định chart cao nhất',
-    'Không thể override'
+    '-f luôn cao hơn --set; giá trị sau cùng ghi đè',
+    'Values mặc định của chart cao nhất',
+    'Không thể override giá trị trong values'
   ],
   answer: 0,
   explain: `**Tóm tắt:** Helm merge theo thứ tự: chart defaults → -f files (theo thứ tự) → --set. Giá trị sau cùng ghi đè. --set thường đặt sau cùng → cao nhất.
@@ -1913,9 +1913,9 @@ Continuous Integration là phần trước đó: mọi người merge vào nhán
   q: 'Terraform state lock: error "Error acquiring the state lock". Nguyên nhân?',
   options: [
     'Một process Terraform khác đang chạy hoặc lock cũ chưa giải phóng',
-    'State file bị corrupt',
-    'Provider version mismatch',
-    'Backend chưa init'
+    'State file bị hỏng/corrupt nên Terraform không đọc được trạng thái',
+    'Provider version mismatch: phiên bản provider không khớp với state',
+    'Backend chưa init: Terraform chưa kết nối được với nơi lưu state'
   ],
   answer: 0,
   explain: `**Tóm tắt:** State lock (DynamoDB) ngăn apply đồng thời. Lock tồn tại khi process khác đang chạy hoặc crash để lại lock.
@@ -1955,9 +1955,9 @@ Continuous Integration là phần trước đó: mọi người merge vào nhán
   q: 'Readiness probe fail → ?',
   options: [
     'Pod bị loại khỏi endpoints của Service (không nhận traffic), không restart',
-    'Container restart',
-    'Pod bị xóa',
-    'Node bị drain'
+    'Container restart liên tục khi readiness fail (không phải OOM)',
+    'Pod bị xóa khỏi cluster do readiness fail liên tục không khôi phục',
+    'Node bị drain và tất cả Pod trên node đó bị thoát ngay lập tức'
   ],
   answer: 0,
   explain: `**Tóm tắt:** Readiness fail → Pod removed from Service endpoints, không restart. Dùng để gate traffic khi startup hoặc dependency down.
@@ -1974,9 +1974,9 @@ Continuous Integration là phần trước đó: mọi người merge vào nhán
   q: 'Kubernetes Deployment strategy Recreate vs RollingUpdate?',
   options: [
     'Recreate: kill all old then create new (downtime); RollingUpdate: gradual replace',
-    'Recreate nhanh hơn luôn',
-    'RollingUpdate không hỗ trợ rollback',
-    'Recreate dùng cho stateless'
+    'Recreate nhanh hơn nhưng gây downtime vì tắt toàn bộ Pod cũ trước khi Pod mới Ready',
+    'RollingUpdate không hỗ trợ rollback, khi lỗi phải quay lại bản cũ bằng tay',
+    'Recreate dùng cho stateless, không dùng cho stateful hoặc volume RWO.'
   ],
   answer: 0,
   explain: `**Tóm tắt:** Recreate terminate all old Pods rồi tạo mới → downtime, dùng khi không thể chạy hai version song song. RollingUpdate thay dần → zero downtime.
@@ -2032,9 +2032,9 @@ Continuous Integration là phần trước đó: mọi người merge vào nhán
   q: 'Kubernetes HPA scale dựa trên metric nào mặc định?',
   options: [
     'CPU utilization (request-based)',
-    'Memory only',
-    'Custom metrics bắt buộc',
-    'Network throughput'
+    'Memory utilization (dựa trên limit)',
+    'Custom metrics phải cấu hình thêm',
+    'Network throughput của Pod'
   ],
   answer: 0,
   explain: `**Tóm tắt:** HPA mặc định dùng CPU utilization so với request (target average). Có thể thêm memory và custom metrics.
@@ -2051,9 +2051,9 @@ Continuous Integration là phần trước đó: mọi người merge vào nhán
   q: 'Terraform plan cho thấy resource sẽ bị destroy và recreate. Nguyên nhân thường gặp?',
   options: [
     'Thay đổi thuộc tính immutable (force new resource)',
-    'Thay đổi tag',
-    'Thay đổi description',
-    'Thay đổi count'
+    'Thay đổi tag (label) thường update in-place',
+    'Thay đổi description thường update in-place',
+    'Thay đổi count có thể add hoặc bớ instance'
   ],
   answer: 0,
   explain: `**Tóm tắt:** Một số thuộc tính immutable (vd AMI id, subnet) khi đổi → Terraform destroy+create. Cần xem plan carefully, có thể dùng lifecycle ignore_changes.
@@ -2146,10 +2146,10 @@ spec:
   id: 'qz-devops-053', topic: 'devops', level: 'mid',
   q: "File {{/var/app/config.yml}} có permission hiển thị là {{-rw-r-----}} (owner {{app}}, group {{app}}). User {{deploy}} (không thuộc group {{app}}, không phải root) chạy lệnh đọc file này. Kết quả là gì?",
   options: [
-    "Đọc được vì mọi user đều đọc được file có chữ {{r}}",
-    "Đọc được nếu {{deploy}} biết đường dẫn tuyệt đối",
-    "Bị từ chối (Permission denied) vì {{deploy}} không phải owner và không thuộc group {{app}}, nên rơi vào quyền \"others\" là {{---}}",
-    "Bị từ chối chỉ khi file nằm trong {{/root}}"
+    "Đọc được vì mọi user đều đọc được file có chữ {{r}}; chỉ cần biết đường dẫn file",
+    "Đọc được nếu {{deploy}} biết đường dẫn tuyệt đối, có quyền đọc file và thư mục cha",
+    "Bị từ chối (Permission denied) vì {{deploy}} rơi vào others và others không có quyền đọc ({{---}})",
+    "Bị từ chối chỉ khi file nằm trong {{/root}} hoặc user không thuộc group owner, mặc dù biết đường dẫn"
   ],
   answer: 2,
   explain: `**Tóm tắt:** Linux (hệ điều hành) kiểm tra quyền theo 3 lớp: **owner** (chủ sở hữu), **group** (nhóm), **others** (người khác). {{deploy}} rơi vào others và others không có quyền đọc ({{---}}) nên bị Permission denied.
@@ -2180,10 +2180,10 @@ Giống ổ khóa nhà: chủ nhà có chìa (owner), người trong gia đình 
   id: 'qz-devops-054', topic: 'devops', level: 'mid',
   q: "Script deploy có dòng đầu {{#!/bin/bash}} và {{set -euo pipefail}}. Lệnh {{grep \"pattern\" missing.log | wc -l}} chạy trong khi {{missing.log}} không tồn tại. Với cấu hình này, script sẽ xử lý thế nào (bash mặc định, grep không tìm thấy file)?",
   options: [
-    "Script bỏ qua lỗi và tiếp tục, vì {{wc -l}} vẫn chạy thành công",
-    "Script dừng ngay: {{-e}} (thoát khi lệnh lỗi) kết hợp {{pipefail}} (pipe lỗi nếu bất kỳ lệnh nào trong pipe lỗi) nên lỗi từ {{grep}} làm toàn bộ pipeline thất bại",
-    "Script chỉ dừng nếu thêm {{set -x}}",
-    "Script treo chờ file xuất hiện"
+    "Script bỏ qua lỗi và tiếp tục, vì {{wc -l}} vẫn chạy thành công khi không có {{pipefail}}",
+    "Script dừng ngay: {{-e}} kết hợp {{pipefail}} nên lỗi từ {{grep}} làm toàn bộ pipeline thất bại",
+    "Script chỉ dừng nếu thêm {{set -x}} (thực ra {{-x}} chỉ in lệnh debug, không ảnh hưởng errexit)",
+    "Script treo chờ file xuất hiện (thực ra shell không tự chờ, cần vòng lặp kiểm tra file)"
   ],
   answer: 1,
   explain: `**Tóm tắt:** {{set -e}} làm script thoát khi một lệnh trả về mã lỗi khác 0; {{pipefail}} làm pipeline trả lỗi nếu **bất kỳ** lệnh nào trong pipe lỗi (không chỉ lệnh cuối). {{grep}} lỗi vì file không tồn tại nên pipeline lỗi và script dừng.
@@ -2240,10 +2240,10 @@ Ansible:    [playbook] -> SSH  -> cài Java, cấu hình app trên EC2
   id: 'qz-devops-056', topic: 'devops', level: 'lead',
   q: "Service thanh toán xử lý giao dịch không idempotent (chạy lặp có thể trừ tiền hai lần). Team muốn phát hành bản mới với rủi ro thấp và có thể chuyển traffic dần. Chiến lược deploy (phát hành) nào phù hợp nhất?",
   options: [
-    "Recreate: tắt hết bản cũ rồi bật bản mới, nhanh và đơn giản",
+    "Recreate: tắt hết bản cũ rồi bật bản mới, nhanh và đơn giản nhưng gây downtime cao, rủi ro cao",
     "Canary (chim mỏ than): chuyển một phần nhỏ traffic sang bản mới, theo dõi lỗi/metric, rồi tăng dần nếu ổn",
-    "Đẩy thẳng 100% traffic sang bản mới lúc nửa đêm để ít người dùng",
-    "Chỉ test trên máy developer là đủ, không cần chiến lược deploy"
+    "Đẩy thẳng 100% traffic sang bản mới lúc nửa đêm để ít người dùng nhưng rủi ro toàn hệ thống",
+    "Chỉ test trên máy developer là đủ, không cần chiến lược deploy vì local đã ổn định và staging"
   ],
   answer: 1,
   explain: `**Tóm tắt:** Canary phát hành bản mới cho một tỉ lệ nhỏ người dùng trước (ví dụ 5%), quan sát metric/lỗi/log, rồi tăng dần hoặc rollback. Với hệ thống nhạy cảm như thanh toán, cách này giảm blast radius (phạm vi ảnh hưởng).
@@ -2340,10 +2340,10 @@ spec:
   id: 'qz-aws-023', topic: 'aws', level: 'senior',
   q: "Bạn muốn {{api.example.com}} trỏ tới một Application Load Balancer (ALB - bộ cân bằng tải lớp ứng dụng) trên AWS. Dùng loại bản ghi Route 53 (dịch vụ DNS của AWS) nào là phù hợp nhất?",
   options: [
-    "Bản ghi CNAME trỏ thẳng tới DNS name của ALB tại zone apex ({{example.com}})",
-    "Bản ghi A thường trỏ tới IP tĩnh của ALB",
-    "Bản ghi MX để định tuyến HTTP tới ALB",
-    "Bản ghi Alias kiểu A (hoặc AAAA) trỏ tới ALB; Alias là tính năng Route 53 cho phép trỏ tên miền tới tài nguyên AWS mà không cần IP cố định"
+    "Bản ghi CNAME trỏ thẳng tới DNS name của ALB tại zone apex ({{example.com}}), không ổn định",
+    "Bản ghi A thường trỏ tới IP tĩnh của ALB nhưng IP ALB có thể thay đổi bất cứ lúc nào",
+    "Bản ghi MX dùng để định tuyến email, không phải route HTTP traffic tới ALB",
+    "Bản ghi Alias kiểu A/AAAA trỏ tới ALB; Route 53 tự theo dõi IP ALB, dùng được ở zone apex"
   ],
   answer: 3,
   explain: `**Tóm tắt:** Dùng **Alias record** (kiểu A/AAAA) trỏ tới ALB. ALB không có IP tĩnh cố định và DNS name có thể thay đổi phía sau; Alias cho Route 53 tự theo dõi tài nguyên AWS đích, và có thể dùng ở zone apex.
@@ -2404,8 +2404,8 @@ Route 53 tự resolve sang IP ALB hiện tại
   id: 'qz-aws-025', topic: 'aws', level: 'senior',
   q: "Bạn cần sao chép object (file) từ bucket S3 (lưu trữ đối tượng) ở region A sang bucket ở region B để dự phòng. Điều kiện/bước nào là bắt buộc để S3 Replication hoạt động?",
   options: [
-    "Chỉ cần hai bucket cùng tên là replication tự chạy",
-    "Bật Versioning (lưu nhiều phiên bản object) trên cả bucket nguồn và bucket đích, và cấu hình Replication rule cùng IAM role có quyền đọc/ghi phù hợp",
+    "Chỉ cần hai bucket cùng tên là replication tự chạy (không cần rule hay IAM role)",
+    "Bật Versioning ở cả hai bucket và cấu hình Replication rule với IAM role có quyền đọc/ghi",
     "Tắt mã hóa (encryption) trên cả hai bucket vì replication không hỗ trợ object mã hóa",
     "Replication chỉ sao chép các object được upload trước khi bật rule, không cần cấu hình thêm"
   ],
@@ -2469,10 +2469,10 @@ On-prem --đường riêng-----> DX location --> AWS  (Direct Connect)
   id: 'qz-aws-027', topic: 'aws', level: 'senior',
   q: "Doanh nghiệp có 12 VPC (mạng ảo riêng) và một mạng on-premises. Hiện các VPC kết nối chằng chịt bằng VPC Peering (kết nối trực tiếp từng cặp VPC). Độ phức tạp tăng nhanh. Dịch vụ AWS nào giúp đơn giản hóa mô hình kết nối hub-and-spoke (trung tâm - vệ tinh)?",
   options: [
-    "NAT Gateway: giúp subnet private ra Internet, không dùng để kết nối nhiều VPC với nhau",
-    "Internet Gateway: cổng ra/vào Internet cho VPC",
+    "NAT Gateway: giúp subnet private ra Internet, không dùng để kết nối nhiều VPC với nhau hay on-prem",
+    "Internet Gateway: cổng ra/vào Internet cho VPC, không kết nối các VPC với nhau (chỉ ra Internet)",
     "AWS Transit Gateway: bộ định tuyến trung tâm để kết nối nhiều VPC và mạng on-premises theo mô hình hub-and-spoke",
-    "S3 Gateway Endpoint: kết nối riêng từ VPC tới S3, không định tuyến giữa các VPC"
+    "S3 Gateway Endpoint: kết nối riêng từ VPC tới S3, không định tuyến giữa các VPC hay on-prem (chỉ kết nối S3)"
   ],
   answer: 2,
   explain: `**Tóm tắt:** **Transit Gateway (TGW)** hoạt động như hub trung tâm: các VPC và kết nối on-premises (VPN/DX) attach vào TGW. Thay vì N*(N-1)/2 đường peering, bạn quản lý route tập trung.
@@ -2609,9 +2609,9 @@ Xử lý lỗi       -> để message hiện lại (hoặc gửi DLQ sau maxRece
   q: "App Java khởi động 90s (Spring Boot). Readiness probe initialDelaySeconds=10, periodSeconds=5, failureThreshold=3. Kết quả?",
   options: [
     'Pod không Ready trong lúc khởi động, trở lại Ready khi app đã listen; nếu có liveness probe tương tự thì bị kill/restart',
-    'Pod Ready ngay sau 10s',
-    'Probe tự chờ đến khi app ready',
-    'Liveness kill pod sau 90s'
+    'Pod Ready ngay sau 10s ngay cả khi ứng dụng chưa khởi động xong và chưa listen cổng app (app chưa listen)',
+    'Probe tự chờ đến khi app ready (Kubernetes không chờ ứng dụng khởi động, cần startupProbe; readiness không tự chờ)',
+    'Liveness kill pod sau 90s nếu readiness fail liên tục (thực ra readiness không restart, liveness khác readiness)'
   ],
   answer: 0,
   explain: `**Tóm tắt:** Readiness probe bắt đầu sau 10s, fail liên tục → pod bị gỡ khỏi endpoints trong lúc khởi động, trở lại Ready khi app đã listen. Readiness fail **không** restart pod; chỉ liveness fail mới restart. Nếu liveness probe cũng có initialDelaySeconds=10 thì pod sẽ bị kill/restart.
@@ -2642,9 +2642,9 @@ Xử lý lỗi       -> để message hiện lại (hoặc gửi DLQ sau maxRece
   q: "Khi drain node, PodDisruptionBudget minAvailable=2 với 3 replicas. Kết quả drain?",
   options: [
     'Chỉ evict 1 pod, drain bị block cho đến khi có node khác',
-    'Evict tất cả 3 pod',
-    'Drain thành công ngay',
-    'PDB bị ignore'
+    'Evict tất cả 3 pod (vi phạm PDB minAvailable=2)',
+    'Drain thành công ngay (không chờ PDB cho phép)',
+    'PDB bị ignore trừ khi dùng --force khi drain (cần --force)'
   ],
   answer: 0,
   explain: `**Tóm tắt:** PDB minAvailable=2 → không được evict nếu số available < 2. Với 3 replicas chỉ có thể evict 1 pod, drain chờ pod được reschedule elsewhere.
@@ -2661,9 +2661,9 @@ Xử lý lỗi       -> để message hiện lại (hoặc gửi DLQ sau maxRece
   q: "PVC Pending với storageClassName không tồn tại và không có default StorageClass. Nguyên nhân?",
   options: [
     'Không có StorageClass phù hợp / WaitForFirstConsumer',
-    'Node không đủ CPU',
-    'Image pull fail',
-    'RBAC thiếu quyền'
+    'Node không đủ CPU (làm pod Pending, không phải PVC)',
+    'Image pull fail (gây ErrImagePull, không PVC Pending)',
+    'RBAC thiếu quyền (gây Forbidden, không PVC Pending)'
   ],
   answer: 0,
   explain: `**Tóm tắt:** PVC Pending thường do không có StorageClass matching hoặc WaitForFirstConsumer chờ pod schedule. Kiểm tra kubectl get sc, kubectl describe pvc.
@@ -2698,9 +2698,9 @@ Xử lý lỗi       -> để message hiện lại (hoặc gửi DLQ sau maxRece
   q: "Pod bị OOMKilled. Nguyên nhân và phân biệt với CPU throttling?",
   options: [
     'Vượt memory limit → kernel kill; CPU vượt limit chỉ throttling, không kill',
-    'Vượt CPU limit → kill',
-    'OOMKilled do GC pause',
-    'CPU throttling cũng kill pod'
+    'Vượt CPU limit → kill (thực ra chỉ throttling, không kill; CPU bị giới hạn)',
+    'OOMKilled do GC pause (GC pause không trực tiếp gây OOM; GC pause hiếm khi OOM)',
+    'CPU throttling cũng kill pod (thực ra CPU chỉ bị throttle, không kill)'
   ],
   answer: 0,
   explain: `**Tóm tắt:** Memory là hard limit: vượt → OOMKilled. CPU là soft limit (throttling), không kill pod. Set requests/limits hợp lý, monitor usage.
@@ -2717,9 +2717,9 @@ Xử lý lỗi       -> để message hiện lại (hoặc gửi DLQ sau maxRece
   q: "Patroni failover: primary down. JDBC URL dùng targetServerType=primary với nhiều host. Client sẽ làm gì?",
   options: [
     'Thử từng host, kết nối host là primary mới sau failover',
-    'Luôn kết nối host đầu tiên',
-    'Fail ngay nếu host đầu tiên down',
-    'Cần restart app'
+    'Luôn kết nối host đầu tiên (driver không iterate danh sách)',
+    'Fail ngay nếu host đầu tiên down (không có retry/reconnect)',
+    'Cần restart app (thực ra connection pool có thể reconnect)'
   ],
   answer: 0,
   explain: `**Tóm tắt:** PostgreSQL JDBC multi-host với targetServerType=primary sẽ iterate hosts, chọn host đang là primary (sau Patroni promote). Không cần restart app nếu retry/reconnect.
@@ -2734,14 +2734,14 @@ Xử lý lỗi       -> để message hiện lại (hoặc gửi DLQ sau maxRece
 {
   id: 'qz-devops-068', topic: 'devops', level: 'mid',
   q: "Quorum trong cluster N node. Số node lẻ tối thiểu để chịu được f failure?",
-  options: ['2f+1', 'f+1', '2f', 'f'],
+  options: ['2f+1', '2f+2', '3f+1', '2f-1'],
   answer: 0,
   explain: `**Tóm tắt:** Quorum cần majority: N ≥ 2f+1 để chịu f failure (vd 3 node chịu 1 fail, 5 node chịu 2).
 
 ### Vì sao các phương án còn lại sai
-- f+1 không đủ majority trong nhiều trường hợp.
-- 2f thiếu 1.
-- f quá ít.
+- '2f+2' sai: quorum là majority, không phải 2f+2.
+- '3f+1' sai: quá bảo thủ, không phải công thức majority.
+- 'f+2' sai: quá ít, không đủ majority khi f lớn.
 
 > Senior tip: luôn dùng số node lẻ cho etcd/consul/ZK; witness node cho 2-site; tránh split-brain.`
 },
@@ -2750,9 +2750,9 @@ Xử lý lỗi       -> để message hiện lại (hoặc gửi DLQ sau maxRece
   q: "Redis Sentinel: client kết nối sentinel. Khi master failover, client làm sao tìm master mới?",
   options: [
     'Sentinel thông báo master mới; client subscribe + query sentinel',
-    'Client tự scan tất cả node',
-    'Cần restart client',
-    'Slave tự promote và client biết qua DNS'
+    'Client tự scan tất cả node để tìm master mới (không phải cách làm)',
+    'Cần restart client sau failover (thực ra client tự cập nhật)',
+    'Slave tự promote và client biết qua DNS (DNS không phải cơ chế chính)'
   ],
   answer: 0,
   explain: `**Tóm tắt:** Sentinel giám sát, bầu master mới và thông báo qua pub/sub + command SENTINEL get-master-addr-by-name. Client hỗ trợ Sentinel (Jedis/Lettuce) tự cập nhật.
@@ -2783,9 +2783,9 @@ Xử lý lỗi       -> để message hiện lại (hoặc gửi DLQ sau maxRece
   q: "Galera cluster: node B commit transaction nhưng certification fail. Kết quả?",
   options: [
     'Transaction rollback trên node B, cluster tiếp tục',
-    'Toàn cluster rollback',
-    'Node B bị kick khỏi cluster',
-    'Transaction vẫn commit trên node B'
+    'Toàn cluster rollback (thực ra chỉ node B rollback)',
+    'Node B bị kick khỏi cluster (chỉ transaction rollback)',
+    'Transaction vẫn commit trên node B (thực ra rollback)'
   ],
   answer: 0,
   explain: `**Tóm tắt:** Galera certification-based replication: nếu conflict (certification fail), transaction bị rollback trên node thực thi; cluster không bị ảnh hưởng. Ứng dụng cần retry.
@@ -2820,9 +2820,9 @@ Xử lý lỗi       -> để message hiện lại (hoặc gửi DLQ sau maxRece
   q: "RPO và RTO khác nhau thế nào?",
   options: [
     'RPO = mất bao nhiêu dữ liệu chấp nhận được; RTO = thời gian khôi phục chấp nhận được',
-    'RPO = thời gian khôi phục; RTO = mất dữ liệu',
-    'Cả hai đều là thời gian khôi phục',
-    'Cả hai đều là mất dữ liệu'
+    'RPO = thời gian khôi phục; RTO = mất dữ liệu (đảo ngược hai định nghĩa)',
+    'Cả hai đều là thời gian khôi phục, không phân biệt mất dữ liệu (sai định nghĩa)',
+    'Cả hai đều là mất dữ liệu, không liên quan thời gian khôi phục (sai định nghĩa)'
   ],
   answer: 0,
   explain: `**Tóm tắt:** RPO (Recovery Point Objective) là lượng dữ liệu có thể mất; RTO (Recovery Time Objective) là thời gian hệ thống phải khôi phục. Thiết kế backup/DR theo cả hai.
@@ -2837,10 +2837,10 @@ Xử lý lỗi       -> để message hiện lại (hoặc gửi DLQ sau maxRece
   id: 'qz-security-023', topic: 'security', level: 'senior',
   q: 'API cập nhật hồ sơ nhận JSON rồi bind trực tiếp vào JPA entity. Một người dùng gửi thêm trường {{isAdmin: true}} và sau đó có quyền quản trị. Cách sửa gốc rễ nào phù hợp nhất?',
   options: [
-    'Ẩn trường isAdmin khỏi giao diện và kiểm tra nó bằng JavaScript trước khi gửi',
-    'Nhận một DTO chỉ chứa các trường người dùng được phép sửa, ánh xạ rõ ràng sang entity và chỉ đổi quyền qua luồng quản trị có kiểm tra riêng',
-    'Đổi tên trường isAdmin thành adminFlag để người dùng khó đoán',
-    'Mã hoá JSON ở client trước khi gửi để server biết request là hợp lệ'
+    'Ẩn trường isAdmin khỏi giao diện và kiểm tra nó bằng JavaScript trước khi gửi (bị bỏ qua qua API trực tiếp)',
+    'Nhận DTO chỉ chứa trường được phép sửa, ánh xạ rõ ràng sang entity, chỉ đổi quyền qua luồng quản trị riêng',
+    'Đổi tên trường isAdmin thành adminFlag để người dùng khó đoán (client vẫn có thể thử nhiều tên trường)',
+    'Mã hoá JSON ở client trước khi gửi để server biết request là hợp lệ (mã hoá không thay thế phân quyền)'
   ],
   answer: 1,
   explain: `**Tóm tắt:** đây là lỗi **mass assignment**: server tự động gán cả thuộc tính nhạy cảm từ request vào entity. Nhận DTO có allowlist trường được phép sửa và cập nhật quyền bằng luồng riêng ở server.
