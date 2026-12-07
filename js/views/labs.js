@@ -198,7 +198,8 @@
   // Delegation listener dùng lại giữa các lần render danh sách.
   let listHandler = null;
 
-  function labs() { return window.LABS || []; }
+  function labs() { return window.LABS || []; }          // full objects (detail page, category file đã nạp qua route)
+  function liteLabs() { return App.lite('labs'); }      // light objects {id, category, title, level} (danh sách)
   function labById(id) { return labs().find(l => l.id === id) || null; }
   function catOf(l) { return CATS[l.category] || { label: l.category || 'Khác', icon: '•' }; }
 
@@ -224,7 +225,7 @@
   }
 
   function filtered() {
-    return labs().filter(l => {
+    return liteLabs().filter(l => {
       if (state.cat !== 'all' && l.category !== state.cat) return false;
       if (state.level !== 'all' && l.level !== state.level) return false;
       const s = App.store.getStatus(l.id);
@@ -269,7 +270,7 @@
   }
 
   function renderList(root) {
-    const all = labs();
+    const all = liteLabs();
     const list = filtered();
 
     if (!all.length) {
@@ -283,14 +284,9 @@
     }
 
     const cards = list.map(l => {
-      const artN = (l.artifacts || []).length;
-      const qN = (l.questions || []).length;
-      const tags = (l.tags || []).join(', ');
       return '<a class="card lab-card" href="#/labs/' + App.esc(l.id) + '">' +
         '<div class="lab-card-top">' + catBadge(l) + levelBadge(l) + '</div>' +
         '<h3>' + App.esc(l.title) + '</h3>' +
-        '<p class="small muted lab-card-sub">' + App.t('labs.artifactCount', {n: artN}) + ' · ' + App.t('labs.questionsCount', {n: qN}) +
-          (tags ? ' · ' + App.esc(tags) : '') + '</p>' +
         '<div class="row lab-card-foot">' + statusBadge(l) + dueBadge(l) + '</div>' +
         '</a>';
     }).join('');
@@ -365,7 +361,7 @@
       return () => {};
     }
 
-    const all = labs();
+    const all = labs().filter(x => x.category === lab.category);
     const idx = all.findIndex(x => x.id === lab.id);
     const prev = idx > 0 ? all[idx - 1] : null;
     const next = idx >= 0 && idx < all.length - 1 ? all[idx + 1] : null;

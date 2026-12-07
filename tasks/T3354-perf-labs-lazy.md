@@ -1,6 +1,6 @@
 # T3354 — Dung lượng: #/labs chỉ nạp file của category đang mở
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/labs.js`, `js/core/data-manifest.js`, `scripts/check-budget.js`
 After: T3353
@@ -30,3 +30,11 @@ Light index đã có lab: `window.DATA_INDEX.labs` là mảng `[id, category, ti
 Xong: `Status: DONE`, Notes ghi số đo trước/sau.
 
 ## Notes
+- Đo lường trước/sau (`node scripts/check-budget.js`, KB raw, dữ liệu chờ trước khi render):
+  - #/labs (danh sách): trước 4874 KB (labs+index+glossary+related) → sau 580 KB (chỉ index), ngân sách 800 KB. OK.
+  - #/labs/lab-<id> (lab:<file>+index+glossary+related): trước toàn bộ nhóm labs 3809 KB cho mọi bài → sau tối đa 2238 KB (labs-sql.js), ngân sách 2500 KB. OK.
+- `js/core/data-manifest.js`: thêm `M.groups.labs.forEach(f => { M.groups['lab:' + f] = [f]; });`, `routes.labs = ['index']`, và branch `needsFor('labs', 'lab-<cat>-NNN')` → `['lab:labs-<cat>.js','index','glossary','related']` (chỉ khi nhóm tồn tại).
+- `js/views/labs.js`: danh sách + bộ lọc dùng `App.lite('labs')` (light objects {id,category,title,level}); trang chi tiết giữ `window.LABS` (đầy đủ, do route nạp `lab:<file>`) và lọc link trước/sau theo cùng `category`.
+- `scripts/check-budget.js`: ngân sách `labs` (danh sách) 800 KB; thêm kiểm tra mỗi #/labs/<id> ≤ 2500 KB (giống phần Per track của bài học).
+- `validate.js`: in ra LỖI về `lessons-banking.js` (sơ đồ ~~~flow trong lesson-banking-007/008) và Cảnh báo `related-index.js` cũ — lỗi này nằm ngoài file sở hữu của T3354 (không phải do thay đổi này), không được sửa theo Luật 3 AGENTS.md. Các file của T3354 đều `node --check` OK và `check-budget.js` OK.
+Reviewed-by: verify-only (code/UI task)

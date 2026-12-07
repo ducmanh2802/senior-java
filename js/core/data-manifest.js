@@ -78,7 +78,7 @@
       // questions (App.needTopics) + 'algos' when the coding round is on
       mock: ['index'],
       companies: ['companies', 'index'],                    // App.stats() (light index)
-      labs: ['labs', 'index', 'glossary', 'related'],       // related-questions widget + 'Ôn lý thuyết' links
+      labs: ['index'],       // related-questions widget + 'Ôn lý thuyết' links
       account: ['index'],                                     // App.dueItems(), App.stats()
       legal: ['index'],                                       // #/legal (= about page) counts from the light index
       'legal/about': ['index'],
@@ -124,6 +124,7 @@
   // Per-track lesson groups 'l:<file>' (e.g. l:lessons-sql.js), like q:<file>: #/learn/<lessonId> awaits only the
   // file of that lesson's track (the lesson page lists and links lessons of the same track only).
   M.groups.lessons.forEach(f => { M.groups['l:' + f] = [f]; });
+  M.groups.labs.forEach(f => { M.groups['lab:' + f] = [f]; });
   M.gated = ['invest'];
   Object.defineProperty(M.groups, 'invest', { value: ['invest.js'], enumerable: false });   // window.INVEST (Học đầu tư)
   /** Groups a resolved view needs: needsFor('legal', 'privacy') → routes['legal/privacy'] ?? routes.legal ?? [].
@@ -136,6 +137,13 @@
       const t = topics.find(x => x.id === param);
       if (t && t.file) return ['index', 'q:' + t.file];
       return ['index'];   // unknown topic id: fall back to the light list
+    }
+    // #/labs/lab-<category>-NNN → chỉ nhóm file của category đó (lazy theo category, không chờ toàn bộ nhóm labs)
+    if (view === 'labs' && param) {
+      const m = /^lab-([a-z]+)-\d+$/.exec(param);
+      const cat = m ? m[1] : null;
+      const g = cat ? 'lab:labs-' + cat + '.js' : null;
+      if (g && M.groups[g]) return [g, 'index', 'glossary', 'related'];
     }
     // #/learn/lesson-<track>-NNN → that track's lesson file only (the lesson list #/learn still needs every track)
     if (view === 'learn' && param) {

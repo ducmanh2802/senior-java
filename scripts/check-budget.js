@@ -27,7 +27,7 @@ const BUDGET_EAGER = 400 * 1024;    // views lazy since 2026-11-04 (was 1000 KB 
 // learn 14 MB, labs 5 MB, bugs/sd 3 MB, bank topic 4 MB, dashboard 1500 KB.
 const BUDGET_ROUTE_DATA = { quiz: 800 * 1024, exam: 800 * 1024, algo: 2048 * 1024, speak: 800 * 1024, news: 0,
   'legal/privacy': 0, 'legal/terms': 0, roadmap: 800 * 1024, account: 800 * 1024, bank: 800 * 1024,
-  learn: 1024 * 1024, labs: 5120 * 1024, bugs: 3072 * 1024, sd: 3072 * 1024,
+  learn: 1024 * 1024, labs: 800 * 1024, bugs: 3072 * 1024, sd: 3072 * 1024,
   // 2026-12-02 (T3329, docs/AUDIT.md #12): these routes no longer await the whole bank. legal/about counts from the
   // light index (was 29.6 MB), mock/interview/jobs-prep load q:<file> groups of the chosen topics after the user acts
   // (were 23.1 / 22.4 / 22.5 MB), projects reads lesson titles from the index (was 11.9 MB). ~50% headroom.
@@ -117,6 +117,18 @@ let maxTrack = 0, maxTrackName = '';
 });
 console.log('\nPer track: #/learn/<lessonId> (l:<file> + index + glossary + related):');
 console.log('  ' + 'max track'.padEnd(16) + kb(maxTrack) + ' (budget 3 MB)  (' + maxTrackName + ')');
+// #/labs/lab-<category>-NNN: lab:<file> + index + glossary + related (T3354)
+const LAB_BUDGET = 2500 * 1024;
+let maxLabFile = 0, maxLabFileName = '';
+(M.groups.labs || []).forEach(function (f) {
+  const gs = M.needsFor('labs', 'lab-' + f.replace(/^labs-|\.js$/g, '') + '-001');
+  const n = gs.reduce(function (s, g) { return s + (groupBytes[g] || 0); }, 0);
+  if (n > maxLabFile) { maxLabFile = n; maxLabFileName = f; }
+  if (gs[0] !== 'lab:' + f) problems.push('needsFor(labs, lab of ' + f + ') does not use lab:' + f);
+  if (n > LAB_BUDGET) problems.push('#/labs/lab-<' + f + '>: ' + kb(n).trim() + ' > budget ' + kb(LAB_BUDGET));
+});
+console.log('\nPer lab category: #/labs/lab-<id> (lab:<file> + index + glossary + related):');
+console.log('  ' + 'max lab file'.padEnd(16) + kb(maxLabFile) + ' (budget' + kb(LAB_BUDGET) + ')  (' + maxLabFileName + ')');
 console.log('\nPer route: total incl. eager shell + the view itself:');
 for (const [r, b] of Object.entries(BUDGET_ROUTE_TOTAL)) {
   const n = eager + (viewBytes[r] || 0) + (M.routes[r] || []).reduce((s, g) => s + (groupBytes[g] || 0), 0);
