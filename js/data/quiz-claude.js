@@ -1568,18 +1568,18 @@ Cách sửa: chọn một tầng retry. Hoặc giữ retry của SDK (cấu hìn
   level: 'senior',
   q: '[Applications] Route trích xuất đã dùng structured outputs (output_config.format với json_schema) nhưng khoảng 1% response vẫn không parse được. Các response lỗi đều có stop_reason là max_tokens. Cách xử lý đúng?',
   options: [
-    'Structured outputs không ổn định; quay lại dặn "trả về JSON" trong prompt',
-    'Đổi additionalProperties thành true để schema dễ thoả hơn',
+    'Structured outputs không ổn định; quay lại dặn "trả về JSON" trong prompt vì schema không bao giờ hoạt động tin cậy',
+    'Đổi additionalProperties thành true để schema dễ thoả hơn và tránh việc JSON bị cắt giữa chừng',
     'Output bị cắt khi chạm max_tokens (schema không ngăn được việc này); kiểm tra stop_reason trước khi parse, tăng max_tokens hoặc giảm độ dài yêu cầu',
-    'Retry y nguyên request cho tới khi parse được'
+    'Retry y nguyên request cho tới khi parse được vì lỗi parse chỉ là sự cố nhất thời ngẫu nhiên'
   ],
   answer: 2,
   explain: `**Đúng: đây là cắt cụt do max_tokens.** Structured outputs ràng buộc **hình dạng** của những gì model sinh ra, nhưng nếu chạm trần {{max_tokens}} thì việc sinh dừng giữa chừng và JSON thiếu ngoặc đóng. Luôn kiểm tra {{stop_reason}} trước khi parse: {{max_tokens}} thì không parse, tăng trần (stream nếu lớn), rút gọn field dài, hoặc giảm số mục cần trích mỗi request. Đừng quên thinking cũng tiêu tốn max_tokens.
 
 ### Vì sao các phương án khác sai
-- **Quay lại dặn trong prompt:** còn kém tin cậy hơn và không chữa được cắt cụt.
-- **additionalProperties true:** nới schema không liên quan đến việc output bị cắt.
-- **Retry y nguyên:** cùng trần max_tokens thì thường bị cắt ở gần cùng chỗ; tốn tiền vô ích.`
+- **Phương án "Structured outputs không ổn định...":** Structured outputs là cơ chế bắt buộc schema phía server, rất ổn định; lỗi chỉ do output bị cắt, không phải do schema.
+- **Phương án "Đổi additionalProperties thành true...":** additionalProperties chỉ kiểm tra field thừa, không liên quan đến việc output bị cắt do chạm trần token.
+- **Phương án "Retry y nguyên request...":** Cùng trần max_tokens thì thường bị cắt ở gần cùng chỗ; retry không thay đổi gì mà chỉ tốn tiền.`
 },
 {
   id: 'qz-claude-083',
@@ -1587,18 +1587,18 @@ Cách sửa: chọn một tầng retry. Hoặc giữ retry của SDK (cấu hìn
   level: 'senior',
   q: '[Applications] Dashboard chi phí tính tiền input bằng usage.input_tokens × giá input. Sau khi bật prompt caching, con số trên dashboard thấp hơn nhiều so với hoá đơn. Lỗi nằm ở đâu?',
   options: [
-    'Hoá đơn sai vì input_tokens đã bao gồm token đọc từ cache',
-    'Phải cộng thêm thinking tokens như một loại phí riêng ngoài output',
-    'Chỉ cần tính output_tokens vì input được cache miễn phí',
+    'Hoá đơn sai vì input_tokens đã bao gồm token đọc từ cache nên không cần cộng thêm chi phí cache',
+    'Phải cộng thêm thinking tokens như một loại phí riêng ngoài output tokens trong bảng giá',
+    'Chỉ cần tính output_tokens vì input được cache miễn phí hoàn toàn không tốn chi phí',
     'Với caching, input_tokens chỉ là phần không cache; phải cộng cache_creation_input_tokens (giá ghi) và cache_read_input_tokens (giá đọc), cùng output_tokens'
   ],
   answer: 3,
   explain: `**Đúng: input được chia ba phần.** Khi dùng caching, usage tách input thành {{input_tokens}} (phần sau breakpoint cuối, giá thường), {{cache_creation_input_tokens}} (ghi cache, khoảng 1.25x hoặc 2x tuỳ TTL) và {{cache_read_input_tokens}} (đọc cache, khoảng 0.1x). Cả ba đều tính vào context window và đều có giá. Công thức đúng: tổng từng phần × giá tương ứng, cộng {{output_tokens}} × giá output.
 
 ### Vì sao các phương án khác sai
-- **input_tokens đã gồm cache:** ngược lại, input_tokens không gồm hai phần cache.
-- **Thinking là phí riêng:** thinking tokens được tính **như output tokens**, đã nằm trong output_tokens.
-- **Cache miễn phí:** cache read rẻ nhưng không miễn phí, còn cache write đắt hơn input thường.`
+- **Phương án "Hoá đơn sai vì input_tokens đã bao gồm token đọc từ cache...":** Ngược lại, input_tokens **không** gồm hai phần cache; cache creation và cache read được tách riêng.
+- **Phương án "Phải cộng thêm thinking tokens...":** Thinking tokens được tính **như output tokens**, đã nằm trong output_tokens, không phải phí riêng.
+- **Phương án "Chỉ cần tính output_tokens...":** Cache read rẻ nhưng không miễn phí, còn cache write đắt hơn input thường khoảng 25–100%.`
 },
 {
   id: 'qz-claude-084',
@@ -1607,17 +1607,17 @@ Cách sửa: chọn một tầng retry. Hoặc giữ retry của SDK (cấu hìn
   q: '[Model Selection] Route tóm tắt ticket đang chạy Opus 5.5 ở effort high, chất lượng tốt nhưng chi phí cao. Bạn có bộ eval 200 case. Bước tối ưu hợp lý nhất?',
   options: [
     'Chạy eval ở effort thấp hơn (medium, low) trên Opus 5.5 và so với Sonnet 5.5; chọn cấu hình rẻ nhất vẫn đạt ngưỡng chất lượng',
-    'Gửi thinking type disabled để bỏ hẳn chi phí suy nghĩ',
-    'Chuyển ngay sang Haiku 5.5 vì đó là model rẻ nhất',
-    'Đặt budget_tokens 1024 để giới hạn token suy nghĩ'
+    'Gửi thinking type disabled để bỏ hẳn chi phí suy nghĩ vì tóm tắt không cần reasoning phức tạp',
+    'Chuyển ngay sang Haiku 5.5 vì đó là model rẻ nhất, không cần chạy eval thêm',
+    'Đặt budget_tokens 1024 để giới hạn token suy nghĩ và kiểm soát chi phí output'
   ],
   answer: 0,
   explain: `**Đúng: effort sweep + so model bằng eval.** {{output_config.effort}} là đòn bẩy chi phí đầu tiên trong cùng một model: effort thấp hơn thì ít token suy nghĩ hơn, nhanh và rẻ hơn. Tóm tắt thường không cần effort cao. Chạy eval ở vài mức effort và vài model, so chất lượng, độ trễ và **chi phí mỗi tác vụ hoàn thành**, rồi chọn phương án rẻ nhất đạt ngưỡng.
 
 ### Vì sao các phương án khác sai
-- **thinking disabled:** Opus 5.5 không tắt được thinking; gửi disabled trả 400.
-- **Chuyển ngay sang Haiku:** có thể đúng, nhưng phải chứng minh bằng eval; nhảy thẳng không đo dễ làm giảm chất lượng.
-- **budget_tokens:** đã bị bỏ trên các model 5.x (400). Thay bằng effort, và dùng max_tokens làm trần cứng.`
+- **Phương án "Gửi thinking type disabled...":** Opus 5.5 không tắt được thinking; gửi disabled trả 400. Thinking là adaptive, điều khiển bằng effort.
+- **Phương án "Chuyển ngay sang Haiku...":** Có thể đúng, nhưng phải chứng minh bằng eval; nhảy thẳng không đo dễ làm giảm chất lượng.
+- **Phương án "Đặt budget_tokens...":** budget_tokens đã bị bỏ trên các model 5.x (400). Thay bằng effort, và dùng max_tokens làm trần cứng.`
 },
 {
   id: 'qz-claude-085',
@@ -1625,18 +1625,18 @@ Cách sửa: chọn một tầng retry. Hoặc giữ retry của SDK (cấu hìn
   level: 'senior',
   q: '[Model Selection] Sau khi đổi một route từ model cũ (mặc định effort high) sang Opus 5.5 mà không đặt effort, team thấy câu trả lời cho các bài phân tích khó kém sâu hơn trước. Nguyên nhân khả dĩ nhất và cách xử lý?',
   options: [
-    'Opus 5.5 kém hơn model cũ; nên quay lại model cũ',
+    'Opus 5.5 kém hơn model cũ; nên quay lại model cũ để đảm bảo chất lượng phân tích',
     'Opus 5.5 mặc định effort medium; đặt output_config.effort tường minh theo từng route và chạy lại effort sweep trên eval',
-    'Thêm temperature 1 để model sáng tạo hơn',
-    'Tăng max_tokens, vì max_tokens lớn tự động làm model suy nghĩ sâu hơn'
+    'Thêm temperature 1 để model sáng tạo hơn và bù đắp sự thiếu hụt độ sâu suy nghĩ',
+    'Tăng max_tokens, vì max_tokens lớn tự động làm model suy nghĩ sâu hơn và chi tiết hơn'
   ],
   answer: 1,
   explain: `**Đúng: khác biệt effort mặc định.** Opus 5.5 mặc định effort {{medium}}, trong khi nhiều model khác mặc định {{high}}. Không đặt effort tường minh thì khi đổi model, độ sâu suy nghĩ thay đổi "ngầm". Cùng tên mức effort nhưng các model được hiệu chỉnh khác nhau, nên mỗi lần đổi model cần chạy lại effort sweep và chốt effort theo route.
 
 ### Vì sao các phương án khác sai
-- **Quay lại model cũ:** kết luận vội; chưa loại trừ khác biệt cấu hình.
-- **temperature 1:** với API version mới, gửi temperature bị 400; temperature cũng không điều khiển độ sâu suy nghĩ.
-- **Tăng max_tokens:** chỉ nâng trần output, không làm model suy nghĩ nhiều hơn; độ sâu do effort và độ khó câu hỏi quyết định.`
+- **Phương án "Opus 5.5 kém hơn model cũ...":** Kết luận vội; chưa loại trừ khác biệt cấu hình effort giữa các model.
+- **Phương án "Thêm temperature 1...":** Với API version mới, gửi temperature bị 400; temperature cũng không điều khiển độ sâu suy nghĩ.
+- **Phương án "Tăng max_tokens...":** Chỉ nâng trần output, không làm model suy nghĩ nhiều hơn; độ sâu do effort và độ khó câu hỏi quyết định.`
 },
 {
   id: 'qz-claude-086',
@@ -1644,10 +1644,10 @@ Cách sửa: chọn một tầng retry. Hoặc giữ retry của SDK (cấu hìn
   level: 'senior',
   q: '[Model Selection] Pipeline trích xuất dùng tool_choice {"type": "tool", "name": "record_invoice"} chạy ổn trên Haiku 5.5. Khi chuyển route này sang Sonnet 5.5 để tăng chất lượng, mọi request trả 400. Giải thích và cách sửa?',
   options: [
-    'Sonnet 5.5 cần beta header riêng để dùng tool',
-    'Tên tool phải đổi theo quy ước mới của Sonnet 5.5',
+    'Sonnet 5.5 cần beta header riêng để dùng tool use; thiếu header là nguyên nhân lỗi 400',
+    'Tên tool phải đổi theo quy ước mới của Sonnet 5.5; tool name cũ không tương thích',
     'Haiku 5.5 vẫn chấp nhận forced tool use (lời gọi ép bỏ qua thinking), còn Sonnet 5.5 trả 400 với tool_choice any/tool; chuyển sang structured outputs hoặc auto + strict: true',
-    'Sonnet 5.5 không hỗ trợ tool use'
+    'Sonnet 5.5 không hỗ trợ tool use; chỉ Haiku 5.5 mới có khả năng gọi tool'
   ],
   answer: 2,
   explain: `**Đúng: khác biệt hỗ trợ forced tool use giữa các model.** Theo docs, Opus 5.5, Sonnet 5.5, Fable 5.2 (và Mythos 5.1) trả **400** với {{tool_choice}} {{any}} hoặc {{tool}}. Một số model khác như Haiku 5.5 vẫn chấp nhận, nhưng lời gọi ép **bỏ qua thinking** (response bắt đầu ngay bằng tool_use). Cách sửa cho Sonnet 5.5:
@@ -1655,10 +1655,9 @@ Cách sửa: chọn một tầng retry. Hoặc giữ retry của SDK (cấu hìn
 - Cần model hành động qua tool: {{tool_choice}} {{auto}}, {{strict: true}} trên tool, và hướng dẫn rõ trong prompt.
 
 ### Vì sao các phương án khác sai
-- **Beta header / đổi tên tool:** không liên quan; tool use là tính năng chuẩn.
-- **Không hỗ trợ tool:** Sonnet 5.5 hỗ trợ tool use đầy đủ, chỉ không cho ép gọi.
-
-> Lưu cấu hình khả năng theo từng model (capabilities) thay vì hard-code tool_choice trong thư viện dùng chung.`
+- **Phương án "Sonnet 5.5 cần beta header...":** Tool use là tính năng chuẩn, không cần beta header; lỗi do forced tool use không được hỗ trợ.
+- **Phương án "Tên tool phải đổi...":** Tên tool không liên quan; tool use hoạt động bình thường, chỉ không cho ép gọi.
+- **Phương án "Sonnet 5.5 không hỗ trợ tool...":** Sai, Sonnet 5.5 hỗ trợ tool use đầy đủ, chỉ không cho ép gọi bằng tool_choice any/tool.`
 },
 {
   id: 'qz-claude-087',
@@ -1666,18 +1665,18 @@ Cách sửa: chọn một tầng retry. Hoặc giữ retry của SDK (cấu hìn
   level: 'senior',
   q: '[Model Selection] Code cũ gửi thinking: {type: "enabled", budget_tokens: 8000} để khống chế chi phí suy nghĩ. Trên Sonnet 5.5 request bị 400. Cách thay thế đúng mà vẫn có trần chi phí?',
   options: [
-    'Giảm budget_tokens xuống 1024',
-    'Chuyển budget_tokens vào trong output_config',
-    'Dùng stop_sequences để cắt phần suy nghĩ',
+    'Giảm budget_tokens xuống 1024 để nằm trong giới hạn cho phép của model mới',
+    'Chuyển budget_tokens vào trong output_config dưới tên trường mới',
+    'Dùng stop_sequences để cắt phần suy nghĩ khi đã đủ dài',
     'Bỏ budget_tokens; dùng thinking adaptive (hoặc mặc định) kèm output_config.effort để chỉnh độ sâu, và max_tokens làm trần cứng vì thinking tính trong max_tokens'
   ],
   answer: 3,
   explain: `**Đúng: effort + max_tokens.** Từ Claude 4.7 trở đi (gồm các model 5.x), đặt {{budget_tokens}} trả lỗi 400. Thinking trên các model này là adaptive: model tự quyết suy nghĩ bao nhiêu, bạn điều chỉnh bằng {{output_config.effort}}. Để có trần cứng, dùng {{max_tokens}}: thinking tokens là một phần của max_tokens và được tính như output.
 
 ### Vì sao các phương án khác sai
-- **Giảm budget_tokens:** vẫn là tham số bị từ chối, giá trị nhỏ hay lớn đều 400.
-- **Đưa vào output_config:** không có field như vậy; bịa tham số chỉ dẫn tới lỗi validation.
-- **stop_sequences:** áp dụng cho text sinh ra, không phải cơ chế giới hạn suy nghĩ.`
+- **Phương án "Giảm budget_tokens...":** Vẫn là tham số bị từ chối, giá trị nhỏ hay lớn đều 400.
+- **Phương án "Đưa vào output_config...":** Không có field như vậy; bịa tham số chỉ dẫn tới lỗi validation.
+- **Phương án "Dùng stop_sequences...":** Áp dụng cho text sinh ra, không phải cơ chế giới hạn suy nghĩ.`
 },
 {
   id: 'qz-claude-088',
@@ -1709,18 +1708,18 @@ Cách sửa: chọn một tầng retry. Hoặc giữ retry của SDK (cấu hìn
   level: 'lead',
   q: '[Model Selection] Một kỹ sư đề xuất "cascade": mọi request gọi Haiku 5.5 trước, nếu chất lượng kém thì gọi lại Opus 5.5. Rủi ro nào cần đưa ra trước khi chấp nhận?',
   options: [
-    'Không có rủi ro vì Haiku và Opus dùng chung prompt cache',
+    'Không có rủi ro vì Haiku và Opus dùng chung prompt cache nên chi phí không tăng',
     'Mỗi lần escalate tốn thêm một lượt gọi và tăng độ trễ; cache tách theo model nên prefix phải ghi lại ở model thứ hai; cần đo chi phí trên mỗi tác vụ hoàn thành so với một model ở effort thấp',
-    'Cascade luôn rẻ hơn dùng một model, nên chỉ cần triển khai',
-    'API tự động escalate sang Opus nếu bật fallbacks, không cần tự làm'
+    'Cascade luôn rẻ hơn dùng một model, nên chỉ cần triển khai mà không cần eval',
+    'API tự động escalate sang Opus nếu bật fallbacks, không cần tự làm cascade'
   ],
   answer: 1,
   explain: `**Đúng: cascade có chi phí ẩn.** Với request phải escalate, bạn trả tiền **hai lần** (Haiku rồi Opus), độ trễ cộng dồn, và cần một bước "đánh giá chất lượng" đáng tin (chính nó cũng tốn tiền hoặc dễ sai). Prompt cache tách riêng theo model, nên phần prefix dài phải ghi cache ở cả hai model. Nhiều khi một model ở effort thấp hơn lại rẻ và nhanh hơn cascade. Quyết định bằng số liệu: chi phí và độ trễ trên mỗi tác vụ hoàn thành.
 
 ### Vì sao các phương án khác sai
-- **Dùng chung cache:** sai, mỗi model một cache.
-- **Luôn rẻ hơn:** chỉ đúng khi tỉ lệ escalate thấp và bước đánh giá rẻ; phải đo.
-- **fallbacks tự escalate:** fallback phía server xử lý **refusal**, không phải "chất lượng kém".`
+- **Phương án "Không có rủi ro vì dùng chung cache...":** Sai, mỗi model một cache riêng; prefix dài phải ghi lại ở cả hai.
+- **Phương án "Cascade luôn rẻ hơn...":** Chỉ đúng khi tỉ lệ escalate thấp và bước đánh giá rẻ; phải đo thực tế.
+- **Phương án "API tự động escalate...":** Fallback phía server xử lý **refusal**, không phải "chất lượng kém".`
 },
 {
   id: 'qz-claude-090',
@@ -1728,18 +1727,18 @@ Cách sửa: chọn một tầng retry. Hoặc giữ retry của SDK (cấu hìn
   level: 'lead',
   q: '[Model Selection] Harness agent cũ chạy trên Sonnet 4.6 dựa vào việc model "tự biết" còn bao nhiêu token context. Sau khi chuyển sang Sonnet 5.5, agent không còn tự lưu tiến độ khi gần đầy context. Giải thích nào đúng?',
   options: [
-    'Phải bật beta header context-awareness trên Sonnet 5.5',
-    'Tự chèn thẻ token budget giống API vào system prompt là đủ để khôi phục tính năng',
+    'Phải bật beta header context-awareness trên Sonnet 5.5 để khôi phục tính năng tự theo dõi context',
+    'Tự chèn thẻ token budget giống API vào system prompt là đủ để khôi phục tính năng này',
     'Sonnet 5.5 (cùng Opus 5.5, Haiku 5.5, Fable 5.2) không nhận các thẻ ngân sách token do API tự chèn; cho model ngân sách tường minh bằng task budgets (beta) và để harness tự theo dõi usage',
-    'Context awareness chỉ bị tắt khi effort là low'
+    'Context awareness chỉ bị tắt khi effort là low; đặt effort high sẽ tự động bật lại'
   ],
   answer: 2,
   explain: `**Đúng: các model mới không có context awareness tự động.** Sonnet 4.6, Sonnet 5 (và một số model khác) có **context awareness**: API tự chèn tổng ngân sách và cập nhật số token còn lại sau mỗi lần gọi tool. Opus 4.7 trở đi, Sonnet 5.5, Haiku 5.5, Fable 5.2 **không** nhận các thẻ này. Trên các model đó, dùng **task budgets** (beta) để cho model biết ngân sách, còn harness tự đếm {{usage}} và chủ động lưu trạng thái, compaction hoặc mở context mới.
 
 ### Vì sao các phương án khác sai
-- **Beta header context-awareness:** không có header như vậy; tính năng phụ thuộc model.
-- **Tự chèn thẻ giống API:** các thẻ đó do API chèn, docs nói bạn không tự gửi chúng; tự bắt chước không có đảm bảo gì.
-- **Liên quan effort:** effort không bật/tắt context awareness.`
+- **Phương án "Phải bật beta header context-awareness...":** Không có header như vậy; tính năng phụ thuộc model, không phải cấu hình.
+- **Phương án "Tự chèn thẻ giống API...":** Các thẻ đó do API chèn, docs nói bạn không tự gửi chúng; tự bắt chước không có đảm bảo gì.
+- **Phương án "Context awareness chỉ bị tắt khi effort low...":** Effort không bật/tắt context awareness; đây là đặc điểm cố định của model.`
 },
 {
   id: 'qz-claude-091',
