@@ -30,6 +30,22 @@ Với salt riêng, "123456" của hai người cho hai hash khác nhau nên:
 Salt **không** làm mật khẩu yếu trở nên mạnh hơn; nó chỉ chặn việc tính trước (precompute) và việc tấn công hàng loạt. Việc chống đoán từng mật khẩu vẫn nằm ở chỗ làm mỗi lần thử **chậm**.
 
 ### PBKDF2: tăng giá của một lần thử
+
+~~~flow
+title: Quy trình băm mật khẩu với salt + PBKDF2
+pw[Mật khẩu nhập]
+salt[Salt ngẫu nhiên 16 byte]
+concat[password + salt]
+pbkdf2[PBKDF2WithHmacSHA256 iterations]
+out[Hash 32 byte]
+store[Lưu: pbkdf2$iters$salt$hash]
+pw -> concat
+salt -> concat
+concat -> pbkdf2
+pbkdf2 -> out
+out -> store
+salt -> store
+~~~
 PBKDF2 (Password-Based Key Derivation Function 2, RFC 2898) lặp lại HMAC nhiều lần trên mật khẩu và salt, còn gọi là key stretching:
 
 ~~~java
@@ -67,6 +83,24 @@ return MessageDigest.isEqual(expected, actual);   // KHÔNG dùng expected.equal
 ~~~
 
 Lưu ý nhỏ: thời gian chạy của {{isEqual}} chỉ phụ thuộc độ dài **tham số thứ nhất**, nên hãy đặt giá trị bạn giữ (hash đã lưu) làm tham số thứ nhất. Hai mảng khác độ dài thì luôn trả false, và hash ở đây luôn dài 32 byte nên độ dài cũng không lộ thông tin gì.
+
+### Verify: đọc lại hash và so sánh không rò rỉ thời gian
+
+~~~flow
+title: Quy trình verify mật khẩu
+input[Mật khẩu nhập]
+stored[Chuỗi đã lưu]
+parse[Tách: algo, iters, salt, hash]
+pbkdf2[PBKDF2(password, salt, iters)]
+compare[MessageDigest.isEqual]
+result[True / False]
+input -> pbkdf2
+stored -> parse
+parse -> pbkdf2
+parse -> compare
+pbkdf2 -> compare
+compare -> result
+~~~
 
 ### Định dạng lưu trữ và con đường nâng cấp
 Một format phổ biến là {{pbkdf2$600000$saltHex$hashHex}}: lưu **cả thuật toán và số vòng** cùng hash. Khi verify, phải tính lại bằng đúng số vòng **đọc từ chuỗi đã lưu** (không phải hằng số hiện tại), nếu không thì hash cũ tạo với 310.000 vòng sẽ không bao giờ khớp sau khi bạn nâng lên 600.000. Khi người dùng đăng nhập thành công (lúc này bạn đang có mật khẩu gốc trong tay), so số vòng đã lưu với giá trị hiện tại: nếu thấp hơn thì **hash lại và ghi đè**. Đó là cách nâng cấp chi phí hash cho toàn hệ thống mà không bắt người dùng đổi mật khẩu ({{DelegatingPasswordEncoder.upgradeEncoding}} của Spring làm đúng việc này).
@@ -332,6 +366,26 @@ Bẫy thứ tư là parse hỏng ném exception: một bản ghi lỗi trong DB 
   body: `### Cấu trúc: header.payload.signature
 JWT là ba chuỗi Base64URL nối bằng dấu chấm. Base64URL khác Base64 thường ở chỗ dùng {{-}} và {{_}} thay cho {{+}} và {{/}}, và **bỏ padding** {{=}}, để token nằm gọn trong URL, header HTTP hay cookie mà không phải escape. Base64URL **không phải mã hoá**: ai cũng decode và đọc được claim; toàn bộ bí mật nằm ở chữ ký.
 
+~~~flow
+title: Tạo JWT HS256
+header[Header JSON: alg=HS256, typ=JWT]
+payload[Payload JSON: sub, exp, ...]
+b64h[Base64URL encode header]
+b64p[Base64URL encode payload]
+signin[headerB64.payloadB64]
+hmac[HMAC-SHA256(secret, signingInput)]
+b64s[Base64URL encode signature]
+token[headerB64.payloadB64.signatureB64]
+header -> b64h
+payload -> b64p
+b64h -> signin
+b64p -> signin
+signin -> hmac
+hmac -> b64s
+signin -> token
+b64s -> token
+~~~
+
 ~~~java
 String headerB64 = Base64.getUrlEncoder().withoutPadding()
         .encodeToString(headerJson.getBytes(StandardCharsets.UTF_8));
@@ -351,6 +405,29 @@ byte[] signature = mac.doFinal(signingInput.getBytes(StandardCharsets.UTF_8));
 ~~~
 
 Bên verify tính lại HMAC trên đúng {{header.payload}} rồi so với chữ ký nhận được bằng {{MessageDigest.isEqual}}. Quy trình đầy đủ, đúng thứ tự:
+
+~~~flow
+title: Verify JWT HS256
+token[Token nhận được]
+split[Tách 3 phần bằng dấu chấm]
+algcheck{Header alg = HS256?}
+hmac[HMAC-SHA256(secret, header.payload)]
+compare[MessageDigest.isEqual]
+expcheck{now < exp?}
+claims[Kiểm tra iss, aud, nbf]
+ok[Hợp lệ]
+reject[Từ chối]
+token -> split
+split -> algcheck
+algcheck --> reject: khác
+algcheck -> hmac
+hmac -> compare
+compare --> reject: sai
+compare -> expcheck
+expcheck --> reject: hết hạn
+expcheck -> claims
+claims -> ok
+~~~
 
 0. Thuật toán do **cấu hình của bên verify** quyết định (ở đây cố định HS256), không đọc từ header để chọn.
 1. Tách token thành đúng 3 phần với 2 dấu chấm; khác là rác, reject ngay.
@@ -1183,6 +1260,35 @@ Bài tập mô phỏng chính phần "store + resolve" đó bằng Java thuần,
 
 ### resolve: thứ tự kiểm tra và mã lỗi
 {{resolve(request, nowMs)}} chạy cho mỗi request, theo thứ tự:
+
+~~~flow
+title: Session resolve flow
+req[Request(sid, csrf)]
+sidcheck{Sid tồn tại?}
+expcheck{Hết hạn?}
+del[Delete session]
+tenantcheck{Tenant bị khoá?}
+csrfcheck{CSRF khớp?}
+anoncheck{securityContext null?}
+renew[Gia hạn expiry]
+ok[Trả phiên]
+err401[401]
+err403[403]
+err401anon[401 ANON]
+req -> sidcheck
+sidcheck --> err401: không
+sidcheck -> expcheck
+expcheck --> del: có
+del -> err401
+expcheck --> tenantcheck: chưa
+tenantcheck --> err401: có
+tenantcheck --> csrfcheck: không
+csrfcheck --> err403: sai
+csrfcheck --> anoncheck: đúng
+anoncheck --> err401anon: null
+anoncheck --> renew: không null
+renew -> ok
+~~~
 
 | Bước | Điều kiện | Kết quả |
 |---|---|---|
@@ -2064,6 +2170,26 @@ Nguyên lý trong một câu: **bước lộ thì gửi hash, bước kín thì 
 - {{code_challenge}} = BASE64URL(**không padding**) của SHA-256 tính trên byte ASCII của verifier.
 - Challenge đi trong request {{/authorize}} (kênh rò rỉ): attacker thấy challenge cũng vô ích, vì SHA-256 một chiều — không suy ngược verifier được.
 - Verifier đi trong **POST body** của {{/token}} qua TLS: không vào URL, không vào history, không vào log proxy, không vào Referer. Attacker có code trong tay vẫn thiếu mảnh cuối.
+
+~~~flow
+title: PKCE verifier / challenge sinh và dùng
+rand[SecureRandom 32 byte]
+verifier[Base64URL(verifierBytes) → 43 ký tự]
+sha256[SHA-256(verifier)]
+challenge[Base64URL(SHA-256) → code_challenge]
+auth[/authorize?code_challenge]
+token[/token POST: code_verifier]
+verify{SHA-256(verifier) == challenge?}
+grant[Access token]
+rand -> verifier
+verifier -> sha256
+sha256 -> challenge
+challenge -> auth
+verifier -> token
+token -> verify
+verify --> grant: khớp
+verify --> reject: sai
+~~~
 
 Test vector chính thức trong Phụ lục B của RFC 7636 — hãy tự tính lại một lần để tin:
 
@@ -3038,9 +3164,29 @@ try (PreparedStatement ps = connection.prepareStatement(sql)) {
 
 Trên đường dây, thứ tự thay đổi hẳn:
 
+~~~flow
+title: PreparedStatement parameter binding flow
+concat[Client: nối chuỗi SQL + giá trị]
+parse1[DB parse: giá trị bị parse làm cú pháp]
+exec1[DB chạy: lệnh đã bị đổi]
+
+bind[Client: SQL có placeholder ?]
+parse2[DB parse: xác định vị trí ?]
+plan[DB lập execution plan]
+bindval[Client: bind giá trị $1, $2...]
+exec2[DB chạy: giá trị chỉ vào ô dữ liệu]
+
+concat -> parse1
+parse1 -> exec1
+bind -> parse2
+parse2 -> plan
+plan -> bindval
+bindval -> exec2
+~~~
+
 ~~~text
 Nối chuỗi   : [ SELECT ... WHERE username = 'tran' OR '1'='1' AND ... ]  --> DB parse --> chạy
-                                                     (giá trị bị parse làm cú pháp)
+                                                      (giá trị bị parse làm cú pháp)
 
 Bind param  : [ SELECT ... WHERE username = ? AND password_hash = ? ]   --> DB parse + plan
               (sau đó) [ $1 = "tran' OR '1'='1", $2 = "abc123" ]         --> chỉ nhét vào ô dữ liệu
@@ -5119,6 +5265,28 @@ Lỗ hổng IDOR nằm ở khâu **Authorization**. Đăng nhập xong (AuthN) v
 ### Mô hình phân quyền tại Service Layer
 Dùng một {{AccessPolicy}} làm trung tâm, tất cả các Service cần kiểm tra đều gọi qua Policy này trước khi thực hiện logic. Điều này giúp dễ dàng audit và update quy tắc phân quyền sau này, đồng thời tránh lặp code.
 
+~~~flow
+title: IDOR authorization check at Service Layer
+req[Request từ client]
+svc[Service Layer]
+policy[AccessPolicy.canRead]
+db[Repository: findById]
+ownercheck{user.id == account.userId?}
+admincheck{user.isAdmin?}
+allow[Trả tài nguyên]
+deny404[404 NotFound]
+deny403[403 AccessDenied]
+req -> svc
+svc -> db
+db --> deny404: null
+db -> policy
+policy -> ownercheck
+ownercheck --> allow: true
+ownercheck -> admincheck
+admincheck --> allow: true
+admincheck --> deny403: false
+~~~
+
 ### Bẫy thường gặp
 - **Chỉ kiểm tra ở Controller**: Nếu một Service được gọi từ job chạy ngầm hay một Controller khác, logic kiểm tra bị bỏ qua. Hãy đưa logic kiểm tra quyền vào Service Layer hoặc dùng các annotation như {{@PreAuthorize}} của Spring Security.
 - **Dùng ID từ client**: Kiểm tra quyền nhưng dùng ID đối tượng do client gửi lên mà không lấy thông tin người dùng từ context (Session/JWT). Attacker luôn có thể gửi ID của người khác trong body hoặc header.
@@ -5383,6 +5551,22 @@ Lưu plaintext: nếu DB bị lộ, attacker có ngay mật khẩu. Dùng MD5/SH
 ### PBKDF2
 PBKDF2 (Password-Based Key Derivation Function 2) lặp hash nhiều lần để làm chậm. JDK cung cấp qua SecretKeyFactory với thuật toán "PBKDF2WithHmacSHA256". Salt là chuỗi ngẫu nhiên cho mỗi user, lưu kèm hash.
 
+~~~flow
+title: PBKDF2 hash/verify
+pw[Mật khẩu nhập]
+salt[Salt 16 byte]
+spec[PBEKeySpec(pw, salt, iter, keyLen)]
+factory[SecretKeyFactory PBKDF2]
+hash[Hash 32 byte]
+store[Lưu salt:hash]
+pw -> spec
+salt -> spec
+spec -> factory
+factory -> hash
+hash -> store
+salt -> store
+~~~
+
 ~~~java
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
@@ -5398,6 +5582,24 @@ byte[] hash = f.generateSecret(spec).getEncoded();
 
 ### So sánh hằng thời gian
 So sánh bằng String.equals() trả về false ngay khi gặp ký tự khác → attacker đo thời gian để đoán hash. MessageDigest.isEqual so sánh toàn bộ byte trong thời gian cố định.
+
+~~~flow
+title: Verify PBKDF2 hash
+stored[Chuỗi lưu: salt:hash]
+parse[Tách salt và expectedHash]
+spec[PBEKeySpec(pw, salt, iter, keyLen)]
+factory[SecretKeyFactory PBKDF2]
+computed[computedHash]
+compare[MessageDigest.isEqual]
+result[True / False]
+stored -> parse
+parse -> spec
+spec -> factory
+factory -> computed
+parse -> compare
+computed -> compare
+compare -> result
+~~~
 
 ~~~java
 MessageDigest.isEqual(storedHash, computedHash);
