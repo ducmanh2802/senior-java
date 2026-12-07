@@ -23,6 +23,7 @@
       // GENERATED cross-links question ↔ lesson ↔ lab/bug/project (scripts/build-related-index.js), window.RELATED.
       // Awaited by learn/labs/bugs; #/bank loads it lazily when an answer is opened (keeps the bank route light).
       related: ['related-index.js'],
+      search: ['search-index.js'],
       questions: ['q-java.js', 'q-kotlin.js', 'q-concurrency-jvm.js', 'q-spring-data.js', 'q-sql.js', 'q-api.js',
         'q-security.js', 'q-microservices.js', 'q-system-design.js', 'q-scenario.js', 'q-banking.js', 'q-aws.js', 'q-ai.js',
         'q-claude.js', 'q-primer.js', 'q-devops.js', 'q-soft.js', 'q-english.js', 'q-autotest.js', 'q-remote.js', 'q-frontend.js', 'q-osnet.js'],

@@ -708,6 +708,14 @@ for (const g of sandbox.window.GLOSSARY || []) {
   }
 }
 
+// ---- generated search index (js/data/search-index.js): stale = warning only ----
+{
+  const SI = require('./build-search-index.js');
+  if (SI.current() !== SI.build(sandbox.window)) {
+    warns.push(`${SI.OUT_NAME}: đã cũ so với dữ liệu. Chạy: ${SI.CMD}`);
+  }
+}
+
 // ---- summary ----
 const Q = sandbox.window.QUESTIONS || [], Z = sandbox.window.QUIZ || [];
 console.log('Questions per topic:');

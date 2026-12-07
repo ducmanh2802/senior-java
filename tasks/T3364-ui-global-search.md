@@ -1,6 +1,6 @@
 # T3364 — Tìm kiếm toàn cục Ctrl+K (chỉ mục tải khi mở ô tìm)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `scripts/build-search-index.js`, `js/data/search-index.js`, `js/core/search.js`, `css/search.css`, `js/core/data-manifest.js`, `scripts/validate.js`
 After: T3363
@@ -50,3 +50,14 @@ Chỉ sửa file trong Owns. Không mở trình duyệt (AGENTS.md luật 9).
 - Xong: `Status: DONE`; Notes ghi kích thước chỉ mục (raw và brotli), số mục theo từng loại và đề xuất nối generator vào pipeline.
 
 ## Notes
+
+- `scripts/build-search-index.js`: đã chép từ `logs/drafts/T3364-build-search-index.js`, xem lại và chạy được. Ghi `js/data/search-index.js` (window.SEARCH_INDEX, comment "GENERATED — do not edit"), có chế độ `--check`, in kích thước brotli. Không sửa `scripts/autopilot.sh`, `scripts/integrator-commit.sh`, `scripts/stamp-data-sha.sh` — đề xuất integrator nối generator vào pipeline sau mỗi lần push (giống build-light-index / build-related-index).
+- `js/data/search-index.js`: 756.0 KB raw, 197.0 KB brotli (q11, dưới mục tiêu ~200 KB), tổng 4478 mục: q 3184, lesson 533, lab 253, algo 168, bug 56, sd 97, sdlc 12, project 18, glossary 109, company 48. Chỉ tiêu đề/văn bản câu hỏi, không có đáp án.
+- `js/core/data-manifest.js`: nhóm `search: ['search-index.js']` đã có (không phải prefetch, không thuộc route nào); mở ô tìm lần đầu gọi `App.need(['search'])`, hiện "Đang tải chỉ mục…", lỗi có nút Thử lại.
+- `scripts/validate.js`: chỉ mục cũ = CẢNH BÁO (không phải lỗi) kèm lệnh build lại — đã có, không sửa.
+- `js/core/search.js`: viết lại đầy đủ — dialog `role="dialog"`/`aria-modal`, ô nhập label + placeholder; khớp không phân biệt dấu (fold), mọi từ phải khớp, xếp hạng đầu tiêu đề > đầu từ > chuỗi; tô sáng (`App.esc` trước, bọc `<mark>`); nhóm theo loại, tối đa 8 mỗi loại + "Xem thêm"; ↑/↓ chọn, Enter mở, Esc đóng, trả focus về nút mở; ô trống hiện tìm kiếm gần đây (localStorage, try/catch); debounce 60ms; sheet toàn màn hình ở ≤640px (360px); Ctrl+K / / / click `[data-open-search]` mở.
+- `css/search.css`: mới tạo, selector `.search-*`, chỉ dùng biến CSS (dark mode tự hoạt động), responsive 360px.
+- Đường dẫn đích: câu hỏi → `#/bank/<topic>` (bank chỉ nhận topic trong URL, không mở đúng câu từ URL — đề xuất không sửa `bank.js`); lesson/lab/algo/bug/sd/sdlc/project → `#/learn/<id>`, `#/labs/<id>`, `#/algo/<id>`, `#/bugs/<id>`, `#/sd/<id>`, `#/sdlc/<id>`, `#/projects/<id>`. glossary/company chưa có route riêng nên hiển thị nhưng không dẫn đi trang nào.
+- Chuỗi hiển thị qua `App.i18n.add` (vi/en).
+- Xác thực: `node scripts/build-search-index.js` OK, `node --check js/core/search.js` OK, `node scripts/validate.js` → `OK — không có lỗi.` (cảnh báo `path.js` / `related-index.js` là lỗi cũ, không do task này). Không commit (người tích hợp sẽ review).
+Reviewed-by: verify-only (code/UI task)
