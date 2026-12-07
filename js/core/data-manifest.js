@@ -16,8 +16,10 @@
 (function (root) {
   'use strict';
   const M = {
-    eager: ['topics.js', 'roadmap.js', 'path.js'],
+    eager: ['topics.js'],
     groups: {
+      roadmapdata: ['roadmap.js'],
+      pathdata: ['path.js'],
       // GENERATED compact index of the heavy groups (scripts/build-light-index.js) for light routes; ~100 KB
       index: ['index-light.js'],
       // GENERATED cross-links question ↔ lesson ↔ lab/bug/project (scripts/build-related-index.js), window.RELATED.
@@ -68,8 +70,9 @@
     routes: {
       // dashboard: SRS due list + stats, next lesson, today's plan, interview plan — all from the light index via
       // App.lite()/App.stats()/App.dueItems(); full text loads when the user opens an item (bank/flash/learn…)
-      dashboard: ['index'],
-      roadmap: ['index'],                                     // App.dueItems()
+      // Also needs roadmapdata for the 26-week plan progress and pathdata for the learning path (next lesson, core set)
+      dashboard: ['index', 'roadmapdata', 'pathdata'],
+      roadmap: ['index', 'roadmapdata'],
       bank: ['index'],
       flash: ['index'],
       quiz: ['index'],                                        // setup from the light index; the view awaits 'quiz' on start
@@ -87,8 +90,8 @@
       'legal/terms': [],
       interview: ['companies', 'index'],                      // company presets + App.stats(); seeds: App.needTopics on start
       learn: ['index', 'glossary'],
-      path: ['index', 'glossary', 'pathbasics'],
-      assess: ['index', 'companies', 'assess'],              // placement test: the view awaits 'quiz' on start (docs/ASSESS.md)
+      path: ['index', 'glossary', 'pathbasics', 'pathdata'],
+      assess: ['index', 'companies', 'assess', 'pathdata'],  // placement test: the view awaits 'quiz' on start (docs/ASSESS.md)
       speak: ['drills'],
       news: [],
       sd: ['sd', 'index', 'glossary'],
