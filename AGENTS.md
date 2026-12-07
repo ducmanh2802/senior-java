@@ -254,6 +254,9 @@ Hiện file này là **contract**: các hàm đã có đủ nhưng báo "chưa c
 Mọi hàm async có thể ném lỗi, nên luôn bọc `try/catch` và hiển thị lỗi thân thiện.
 
 ### Debug lab: `window.LABS` (`js/data/labs-<category>.js`)
+
+Category `sql` được tách làm hai file: `lab-sql-001..042` nằm trong `labs-sql.js`, `lab-sql-043` trở đi nằm trong `labs-sql-2.js`. Lab sql mới thêm vào `labs-sql-2.js`. Bảng tách là `labSplit` trong `js/core/data-manifest.js`; validator báo lỗi nếu một lab nằm sai file.
+
 Mỗi bài cho người học dữ liệu thật (dump, log, plan…). Người học tìm nguyên nhân gốc và đề xuất cách sửa, AI chấm theo rubric.
 
 ```js

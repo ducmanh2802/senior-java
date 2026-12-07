@@ -44,7 +44,7 @@
       exams: ['exams.js'],                                    // exam registry (#/exam)
       algos: ['algo.js'],
       companies: ['companies.js'],
-      labs: ['labs-thread.js', 'labs-gc.js', 'labs-sql.js', 'labs-incident.js'],
+      labs: ['labs-thread.js', 'labs-gc.js', 'labs-sql.js', 'labs-sql-2.js', 'labs-incident.js'],
       lessons: ['lessons-collections.js', 'lessons-core.js', 'lessons-modern.js', 'lessons-concurrency.js',
         'lessons-spring.js', 'lessons-jpa.js', 'lessons-design.js', 'lessons-microservices.js', 'lessons-db.js',
         'lessons-jvm.js', 'lessons-sql.js', 'lessons-security.js', 'lessons-testing.js', 'lessons-api.js',
@@ -131,6 +131,24 @@
   // file of that lesson's track (the lesson page lists and links lessons of the same track only).
   M.groups.lessons.forEach(f => { M.groups['l:' + f] = [f]; });
   M.groups.labs.forEach(f => { M.groups['lab:' + f] = [f]; });
+  // A lab category whose file grew too big is split by id: [[first NNN, file], …] ascending. #/labs/<id> loads only the
+  // file of that id (2026-12-07: labs-sql.js was 1172 KB, #/labs/lab-sql-* 2238 KB of a 2500 KB budget).
+  // New labs of a split category go to its LAST file (scripts/mk-backlog.js); scripts/validate.js checks every lab sits
+  // in labFile(id). Split again by adding [NNN, 'labs-<cat>-3.js'] here and moving those labs.
+  M.labSplit = { sql: [[1, 'labs-sql.js'], [43, 'labs-sql-2.js']] };
+  /** File of a lab id: labFile('lab-sql-050') → 'labs-sql-2.js', labFile('lab-gc-003') → 'labs-gc.js', bad id → null. */
+  M.labFile = function (id) {
+    const m = /^lab-([a-z]+)-(\d+)$/.exec(id || '');
+    if (!m) return null;
+    let f = 'labs-' + m[1] + '.js';
+    (M.labSplit[m[1]] || []).forEach(p => { if (+m[2] >= p[0]) f = p[1]; });
+    return f;
+  };
+  /** File new labs of a category go to: the last file of its split, else labs-<cat>.js. */
+  M.labNewFile = function (cat) {
+    const parts = M.labSplit[cat];
+    return parts ? parts[parts.length - 1][1] : 'labs-' + cat + '.js';
+  };
   M.gated = ['invest'];
   Object.defineProperty(M.groups, 'invest', { value: ['invest.js'], enumerable: false });   // window.INVEST (Học đầu tư)
   /** Groups a resolved view needs: needsFor('legal', 'privacy') → routes['legal/privacy'] ?? routes.legal ?? [].
@@ -144,11 +162,10 @@
       if (t && t.file) return ['index', 'q:' + t.file];
       return ['index'];   // unknown topic id: fall back to the light list
     }
-    // #/labs/lab-<category>-NNN → chỉ nhóm file của category đó (lazy theo category, không chờ toàn bộ nhóm labs)
+    // #/labs/lab-<category>-NNN → only the file holding that lab (labFile: per category, or per id range of a split one)
     if (view === 'labs' && param) {
-      const m = /^lab-([a-z]+)-\d+$/.exec(param);
-      const cat = m ? m[1] : null;
-      const g = cat ? 'lab:labs-' + cat + '.js' : null;
+      const f = M.labFile(param);
+      const g = f ? 'lab:' + f : null;
       if (g && M.groups[g]) return [g, 'index', 'glossary', 'related'];
     }
     // #/learn/lesson-<track>-NNN → that track's lesson file only (the lesson list #/learn still needs every track)

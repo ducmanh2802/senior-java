@@ -123,7 +123,10 @@ console.log('  ' + 'max track'.padEnd(16) + kb(maxTrack) + ' (budget 3 MB)  (' +
 const LAB_BUDGET = 2500 * 1024;
 let maxLabFile = 0, maxLabFileName = '';
 (M.groups.labs || []).forEach(function (f) {
-  const gs = M.needsFor('labs', 'lab-' + f.replace(/^labs-|\.js$/g, '') + '-001');
+  // representative lab id of the file: first NNN of its range in M.labSplit (labs-sql-2.js → lab-sql-043), else 001
+  const cat = f.replace(/^labs-|(-\d+)?\.js$/g, '');
+  const part = ((M.labSplit || {})[cat] || []).find(p => p[1] === f);
+  const gs = M.needsFor('labs', 'lab-' + cat + '-' + String(part ? part[0] : 1).padStart(3, '0'));
   const n = gs.reduce(function (s, g) { return s + (groupBytes[g] || 0); }, 0);
   if (n > maxLabFile) { maxLabFile = n; maxLabFileName = f; }
   if (gs[0] !== 'lab:' + f) problems.push('needsFor(labs, lab of ' + f + ') does not use lab:' + f);

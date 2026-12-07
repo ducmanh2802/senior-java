@@ -227,6 +227,9 @@ for (const z of sandbox.window.LABS || []) {
   if (!/^lab-(thread|gc|sql|incident)-\d{3}$/.test(z.id || '') || seenLab.has(z.id)) err(f, `lab id thiếu/trùng/sai dạng lab-<category>-NNN: ${id}`);
   seenLab.add(z.id);
   if (!LAB_CATS.has(z.category) || !String(z.id).startsWith('lab-' + z.category + '-')) err(f, `${id}: category phải khớp id (thread|gc|sql|incident)`);
+  // a split category (MANIFEST.labSplit) keeps each id range in its own file: #/labs/<id> loads only labFile(id)
+  const wantFile = MANIFEST.labFile ? MANIFEST.labFile(z.id) : null;
+  if (wantFile && z.__file && path.basename(z.__file) !== wantFile) err(f, `${id}: lab này phải nằm trong js/data/${wantFile} (xem labSplit trong js/core/data-manifest.js), không phải ${path.basename(z.__file)}`);
   if (!LEVELS.has(z.level)) err(f, `${id}: level phải là mid|senior|lead`);
   ['title', 'scenario', 'answer'].forEach(k => { if (!z[k] || typeof z[k] !== 'string') err(f, `${id}: thiếu ${k}`); });
   if (!Array.isArray(z.artifacts) || !z.artifacts.length) err(f, `${id}: cần ≥ 1 artifact`);

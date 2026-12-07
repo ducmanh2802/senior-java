@@ -369,7 +369,8 @@
       return () => {};
     }
 
-    const all = labs().filter(x => x.category === lab.category);
+    // prev/next from the light index: a split category (labs-sql.js + labs-sql-2.js) has only one file loaded here
+    const all = (liteLabs().length ? liteLabs() : labs()).filter(x => x.category === lab.category);
     const idx = all.findIndex(x => x.id === lab.id);
     const prev = idx > 0 ? all[idx - 1] : null;
     const next = idx >= 0 && idx < all.length - 1 ? all[idx + 1] : null;

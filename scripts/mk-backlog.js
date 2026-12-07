@@ -13,6 +13,9 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+// new labs of a split category (data-manifest labSplit, e.g. sql) go to its last file
+const MANIFEST = require(path.join(__dirname, '..', 'js', 'core', 'data-manifest.js'));
+const LAB_NEW_FILE = cat => (MANIFEST.labNewFile ? MANIFEST.labNewFile(cat) : 'labs-' + cat + '.js');
 
 const ROOT = path.join(__dirname, '..');
 const TASKS = path.join(ROOT, 'tasks');
@@ -218,7 +221,7 @@ Nội dung: ${t.desc}.${again}
 Mỗi bài theo AGENTS.md mục 12: goals, body ≥ 2500 ký tự (kết bằng "### Liên hệ phỏng vấn"), 1–2 bài tập **Java thuần** tự chấm (chỉ JDK chuẩn, Java 17, không class public ngoài Main), tests ≥ 3 case deterministic, reference pass 100%, starter biên dịch được và không pass hết; 2–4 câu check; related là id câu hỏi có thật.`;
     extra = ' `node scripts/test-lessons.js` (reference pass hết, starter biên dịch được và không pass hết).';
   } else if (t.kind === 'lab') {
-    file = `labs-${t.category}.js`; slug = 'auto-labs-' + t.category;
+    file = LAB_NEW_FILE(t.category); slug = 'auto-labs-' + t.category;
     title = `2 debug lab (${t.category}) vào ${file}`;
     body = `Đọc AGENTS.md mục 10 (Debug lab) và HẾT các lab trong \`js/data/${file}\` để không trùng tình huống. id \`lab-${t.category}-NNN\` nối tiếp số lớn nhất. Thêm **2 lab** level senior:
 
@@ -263,7 +266,7 @@ ${ACCEPT(file, extra)}
 // one task per file — so every generated task can start at once instead of queueing behind an After: chain.
 const SKIP_BUSY = process.env.SKIP_BUSY === '1';
 const fileOf = t => 'js/data/' + (t.kind === 'q' ? QFILE[t.topic] : t.kind === 'quiz' ? (QUIZ_FILE[t.topic] || 'quiz-gaps.js')
-  : t.kind === 'lesson' ? t.file : t.kind === 'lab' ? `labs-${t.category}.js` : t.kind === 'sd' ? 'sd-problems.js' : 'bugs.js');
+  : t.kind === 'lesson' ? t.file : t.kind === 'lab' ? LAB_NEW_FILE(t.category) : t.kind === 'sd' ? 'sd-problems.js' : 'bugs.js');
 const busy = new Set();
 if (SKIP_BUSY) {
   for (const f of files) {
