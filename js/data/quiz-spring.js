@@ -1178,35 +1178,35 @@ NOT EXISTS không bị NULL ảnh hưởng, và PostgreSQL/MySQL thường tối
   topic: 'db', level: 'mid',
   q: 'Bạn chuyển bảng {{events}} (PostgreSQL) sang declarative partitioning theo RANGE trên {{created_at}} (mỗi tháng một partition). Phát biểu nào đúng?',
   options: [
-    'Mọi query đều nhanh hơn vì dữ liệu đã được chia nhỏ',
-    'Có thể giữ PRIMARY KEY (id) như cũ trên bảng cha mà không cần đổi gì',
-    'Primary key hoặc unique constraint trên bảng partitioned phải chứa cột partition key, ví dụ PRIMARY KEY (id, created_at); và query không lọc theo created_at sẽ phải quét mọi partition',
-    'Partitioning tự động phân tán dữ liệu ra nhiều server'
+    'Mọi query đều nhanh hơn nhờ dữ liệu đã được chia nhỏ tự động',
+    'Có thể giữ PRIMARY KEY (id) nguyên vẹn trên bảng cha mà không đổi',
+    'Primary key hoặc unique constraint phải chứa cột partition key; query thiếu partition key sẽ quét tất cả partition',
+    'Declarative partitioning tự động phân tán dữ liệu ra nhiều database server'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: PK/unique phải chứa partition key; query không lọc partition key sẽ quét mọi partition.**
+  explain: `**Đáp án đúng: Primary key/unique phải chứa partition key; query thiếu partition key quét hết partition.**
 
 ### Vì sao đúng
-PostgreSQL không có index toàn cục cho bảng partitioned, mỗi partition có index riêng. Để đảm bảo uniqueness chỉ bằng index cục bộ, constraint phải chứa partition key (khi đó hai dòng trùng key chắc chắn rơi cùng partition). Nên {{PRIMARY KEY (id)}} sẽ bị từ chối, phải là {{(id, created_at)}}.
+PostgreSQL không có global index cho bảng partitioned, mỗi partition có index riêng. Để đảm bảo uniqueness chỉ bằng index cục bộ, constraint phải chứa partition key (hai dòng trùng key chắc chắn rơi cùng partition). {{PRIMARY KEY (id)}} bị từ chối, phải là {{(id, created_at)}}.
 
-Partition pruning chỉ hoạt động khi WHERE có điều kiện trên {{created_at}}. Query {{WHERE user_id = ?}} không có created_at phải quét index của **từng** partition (36 partition là 36 lần index scan).
+Partition pruning chỉ chạy khi WHERE có điều kiện trên {{created_at}}. Query {{WHERE user_id = ?}} thiếu created_at phải quét index **từng** partition (36 partition = 36 index scan).
 
 ### Vì sao các phương án còn lại sai
 - **Mọi query đều nhanh hơn**: chỉ query có pruning mới hưởng lợi; query không lọc partition key có thể chậm hơn bảng thường.
-- **Giữ PK (id)**: bị PostgreSQL từ chối như giải thích trên.
-- **Phân tán ra nhiều server**: partitioning nằm trong một instance; phân tán là sharding (Citus, tầng ứng dụng).
+- **Giữ PK (id) nguyên vẹn**: bị PostgreSQL từ chối vì unique constraint phải chứa partition key.
+- **Tự động phân tán ra nhiều server**: partitioning nằm trong một instance; phân tán đa server là sharding (Citus, application layer).
 
-> Senior tip: lợi ích lớn nhất của partition theo thời gian thường là **vòng đời dữ liệu**: xoá dữ liệu cũ bằng {{DETACH PARTITION}} rồi {{DROP TABLE}} trong vài ms, thay cho DELETE hàng trăm triệu dòng sinh bloat. Dùng pg_partman hoặc job tạo trước partition cho các tháng tới, nếu không INSERT sẽ lỗi khi không có partition phù hợp (hoặc rơi hết vào DEFAULT partition).`
+> Senior tip: lợi ích lớn nhất partition theo thời gian là **vòng đời dữ liệu**: xoá dữ liệu cũ bằng {{DETACH PARTITION}} rồi {{DROP TABLE}} trong vài ms, thay cho DELETE hàng trăm triệu dòng sinh bloat. Dùng pg_partman hoặc job tạo trước partition cho các tháng tới, nếu không INSERT sẽ lỗi khi không có partition phù hợp (hoặc rơi hết vào DEFAULT partition).`
 },
 {
   id: 'qz-db-019',
   topic: 'db', level: 'senior',
   q: 'Bảng {{documents}} 20 triệu dòng, cột {{is_deleted boolean}}, 99,5% dòng là false. Query hay chạy: {{SELECT ... WHERE is_deleted = true AND deleted_at < now() - interval \'30 days\'}} (job dọn rác). Index nào hợp lý nhất?',
   options: [
-    'B-tree trên is_deleted, vì cột nằm trong WHERE thì nên có index',
-    'Không cần index vì cột boolean không thể đánh index',
-    'Hash index trên is_deleted',
-    'Partial index: CREATE INDEX ON documents (deleted_at) WHERE is_deleted = true'
+    'B-tree trên is_deleted vì cột nằm trong mệnh đề WHERE',
+    'Không cần index vì cột boolean không hỗ trợ đánh index',
+    'Hash index trên cột is_deleted cho tra cứu giá trị bằng',
+    'Partial index chỉ chứa các dòng is_deleted = true kèm deleted_at'
   ],
   answer: 3,
   explain: `**Đáp án đúng: partial index chỉ chứa các dòng is_deleted = true.**
@@ -1226,21 +1226,21 @@ Partial index chỉ lưu các dòng thoả điều kiện WHERE của nó: kho�
   topic: 'db', level: 'senior',
   q: 'Bảng {{posts}} có index B-tree tăng dần trên {{created_at}}. Query {{SELECT * FROM posts ORDER BY created_at DESC LIMIT 20}} có dùng index để tránh sort không?',
   options: [
-    'Có: B-tree có thể quét ngược (Index Scan Backward), lấy 20 dòng mới nhất mà không cần sort',
-    'Không, phải tạo thêm index created_at DESC',
-    'Không, ORDER BY ... DESC luôn buộc DB sort toàn bảng',
-    'Chỉ dùng được nếu bảng có ít hơn 1 triệu dòng'
+    'Có: B-tree cho phép quét ngược (Index Scan Backward) lấy 20 dòng mới nhất',
+    'Không, bắt buộc tạo thêm index created_at DESC mới dùng được',
+    'Không, ORDER BY DESC luôn ép DB sort toàn bộ bảng trước khi limit',
+    'Chỉ dùng được khi bảng có dưới 1 triệu dòng, lớn hơn thì sort'
   ],
   answer: 0,
   explain: `**Đáp án đúng: có, B-tree quét ngược được.**
 
 ### Vì sao đúng
-Các trang lá của B-tree liên kết hai chiều, nên DB có thể đi từ cuối index về đầu. Với một cột, index ASC phục vụ cả ORDER BY ASC lẫn DESC. EXPLAIN của PostgreSQL hiện {{Index Scan Backward using idx_posts_created_at}}, đọc đúng 20 entry rồi dừng (nhờ LIMIT), không có node Sort. InnoDB (MySQL 8) cũng đọc ngược được index.
+Các trang lá của B-tree liên kết hai chiều, nên DB có thể đi từ cuối index về đầu. Với một cột, index ASC phục vụ cả ORDER BY ASC lẫn DESC. EXPLAIN của PostgreSQL hiện Index Scan Backward using idx_posts_created_at, đọc đúng 20 entry rồi dừng (nhờ LIMIT), không có node Sort. InnoDB (MySQL 8) cũng đọc ngược được index.
 
 ### Vì sao các phương án còn lại sai
-- **Phải tạo index DESC**: chỉ cần khi ORDER BY **nhiều cột với hướng trộn lẫn**, ví dụ {{ORDER BY category ASC, created_at DESC}}; index (category, created_at) quét ngược sẽ cho category DESC nên không khớp, lúc đó mới cần index {{(category, created_at DESC)}}.
-- **DESC luôn sort**: sai như đã giải thích.
-- **Giới hạn 1 triệu dòng**: không có giới hạn như vậy; ngược lại, bảng càng lớn thì lợi ích của việc tránh sort càng rõ.
+- **Bắt buộc index DESC**: chỉ cần khi ORDER BY **nhiều cột với hướng trộn lẫn**, ví dụ {{ORDER BY category ASC, created_at DESC}}; index (category, created_at) quét ngược sẽ cho category DESC nên không khớp, lúc đó mới cần index {{(category, created_at DESC)}}.
+- **DESC luôn sort**: sai như đã giải thích, B-tree đọc ngược được.
+- **Giới hạn 1 triệu dòng**: không có ngưỡng như vậy; ngược lại, bảng càng lớn thì lợi ích tránh sort càng rõ.
 
 > Senior tip: khi query có thêm điều kiện lọc, ví dụ {{WHERE author_id = ? ORDER BY created_at DESC LIMIT 20}}, index đúng là {{(author_id, created_at)}}: cột so sánh bằng đứng trước, cột sắp xếp đứng sau. Thiếu cột author_id, planner có thể quét ngược cả index created_at và lọc dần, rất chậm với tác giả ít bài.`
 },
@@ -1299,10 +1299,10 @@ Idempotent nghĩa là gửi một request **nhiều lần** có cùng **hiệu �
   topic: 'api', level: 'senior',
   q: 'API public có giới hạn 100 request/phút cho mỗi API key. Một client vượt giới hạn. Response nào đúng chuẩn và hữu ích nhất cho client?',
   options: [
-    '403 Forbidden với message "quota exceeded"',
-    '503 Service Unavailable để client biết server đang quá tải',
-    '429 Too Many Requests kèm header Retry-After cho biết sau bao lâu thử lại',
-    '400 Bad Request vì client gửi quá nhiều'
+    '403 Forbidden kèm thông báo "quota exceeded" cho client',
+    '503 Service Unavailable báo server quá tải tạm thời',
+    '429 Too Many Requests kèm header Retry-After chỉ thời điểm thử lại',
+    '400 Bad Request vì client gửi vượt quá hạn mức cho phép'
   ],
   answer: 2,
   explain: `**Đáp án đúng: 429 Too Many Requests kèm Retry-After.**
@@ -1327,10 +1327,10 @@ RateLimit-Policy / RateLimit: (draft IETF, nhiều API dùng X-RateLimit-Remaini
   topic: 'api', level: 'senior',
   q: 'Feed {{GET /notifications?page=3&size=20}} sắp xếp mới nhất trước. Trong lúc người dùng cuộn, có thông báo mới liên tục chèn vào đầu danh sách. Người dùng thấy thông báo bị lặp lại giữa các trang. Thiết kế nào giải quyết tận gốc?',
   options: [
-    'Tăng size lên 100 để giảm số lần gọi',
-    'Cache toàn bộ danh sách ở client ngay lần đầu',
-    'Dùng page bắt đầu từ 0 thay vì 1',
-    'Cursor (keyset) pagination: response trả nextCursor mã hoá vị trí phần tử cuối (created_at, id); trang sau lấy các phần tử "cũ hơn" cursor đó'
+    'Tăng size lên 100 để giảm tần suất gọi API xuống thấp',
+    'Cache toàn bộ danh sách tại client ngay từ lần đầu tiên',
+    'Đổi page số bắt đầu từ 0 thay vì 1 để khớp index',
+    'Cursor (keyset) pagination: nextCursor mã hoá vị trí phần tử cuối trang'
   ],
   answer: 3,
   explain: `**Đáp án đúng: cursor (keyset) pagination.**
@@ -1390,10 +1390,10 @@ Quy tắc dễ nhớ (Postel): **request chỉ được nới lỏng, response c
   topic: 'api', level: 'senior',
   q: '{{POST /orders}} tạo đơn hàng thành công, server sinh id {{981}}. Response nào đúng ngữ nghĩa HTTP nhất?',
   options: [
-    '201 Created, header Location: /orders/981, body là representation của đơn vừa tạo (tuỳ chọn)',
-    '200 OK với body {"success": true}',
-    '202 Accepted với Location: /orders/981',
-    '204 No Content kèm id trong header X-Order-Id'
+    '201 Created kèm header Location: /orders/981 và body đơn vừa tạo',
+    '200 OK trả về body {"success": true} mà thiếu Location',
+    '202 Accepted kèm Location dù đơn hàng đã tạo xong hoàn toàn',
+    '204 No Content dùng header tự đặt X-Order-Id thay vì Location'
   ],
   answer: 0,
   explain: `**Đáp án đúng: 201 Created kèm Location.**
@@ -1409,7 +1409,7 @@ return ResponseEntity.created(uri).body(OrderDto.from(order));
 ### Vì sao các phương án còn lại sai
 - **200 + success: true**: client vẫn chạy được nhưng mất thông tin "đã tạo mới" và vị trí resource; trường success lặp lại điều status code đã nói.
 - **202 Accepted**: dành cho việc **chưa** xử lý xong (bất đồng bộ); ở đây đơn đã tạo xong.
-- **204 + header tự chế**: 204 nghĩa là không có nội dung, dùng header riêng để truyền id là phát minh lại thứ Location đã chuẩn hoá.
+- **204 + header tự đặt**: 204 nghĩa là không có nội dung, dùng header riêng để truyền id là phát minh lại thứ Location đã chuẩn hoá.
 
 > Senior tip: nếu tạo đơn xong nhưng việc xử lý tiếp (thanh toán, kho) chạy bất đồng bộ, vẫn trả 201 cho resource "order" với {{status: PENDING}}, rồi client theo dõi trạng thái. Đừng lẫn "resource đã tạo" với "quy trình nghiệp vụ đã xong".`
 },
@@ -1418,10 +1418,10 @@ return ResponseEntity.created(uri).body(OrderDto.from(order));
   topic: 'api', level: 'senior',
   q: 'Endpoint {{GET /me/profile}} trả dữ liệu cá nhân. Bạn muốn: browser được giữ bản sao nhưng **mỗi lần dùng phải hỏi lại server** (có thể nhận 304 nếu chưa đổi), và CDN/proxy dùng chung không được lưu. Header nào phù hợp nhất?',
   options: [
-    'Cache-Control: no-store',
-    'Cache-Control: private, no-cache (kèm ETag)',
-    'Cache-Control: public, max-age=0',
-    'Pragma: no-cache'
+    'Cache-Control: no-store cấm lưu mọi nơi mỗi lần tải đầy đủ',
+    'Cache-Control: private, no-cache kèm ETag để revalidate',
+    'Cache-Control: public, max-age=0 cho phép CDN lưu bản sao',
+    'Pragma: no-cache header cũ chỉ dùng trong request HTTP/1.0'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Cache-Control: private, no-cache kèm ETag.**
@@ -1442,10 +1442,10 @@ return ResponseEntity.created(uri).body(OrderDto.from(order));
   topic: 'api', level: 'lead',
   q: 'Endpoint {{POST /api/v1/payments}} chuyển vĩnh viễn sang {{/api/v2/payments}}. Bạn muốn client cũ được chuyển hướng tự động mà **giữ nguyên method POST và body**. Dùng mã nào?',
   options: [
-    '301 Moved Permanently',
-    '302 Found',
-    '308 Permanent Redirect',
-    '303 See Other'
+    '301 Moved Permanently (thường đổi POST thành GET khi chuyển hướng)',
+    '302 Found (tạm thời, cũng thường đổi POST thành GET khi chuyển)',
+    '308 Permanent Redirect (vĩnh viễn, bắt buộc giữ method và body)',
+    '303 See Other (luôn chuyển sang GET, dùng cho Post/Redirect/Get)'
   ],
   answer: 2,
   explain: `**Đáp án đúng: 308 Permanent Redirect.**
@@ -1473,10 +1473,10 @@ return ResponseEntity.created(uri).body(OrderDto.from(order));
   topic: 'api', level: 'senior',
   q: 'Team thống nhất trả lỗi theo RFC 9457 (Problem Details for HTTP APIs). Phát biểu nào đúng?',
   options: [
-    'Các trường type, title, status, detail, instance đều bắt buộc',
-    'Không được thêm trường nào ngoài 5 trường chuẩn',
-    'Content-Type phải là application/json như các response khác',
-    'type là URI định danh loại lỗi (mặc định "about:blank") và là thứ client nên dựa vào để xử lý; có thể thêm extension member như errors, balance; Content-Type là application/problem+json'
+    'Các trường type, title, status, detail, instance đều bắt buộc phải có',
+    'Không được thêm trường nào ngoài 5 trường chuẩn của RFC',
+    'Content-Type bắt buộc là application/json như response thường',
+    'type là URI định danh loại lỗi (mặc định about:blank); cho phép extension; media type application/problem+json'
   ],
   answer: 3,
   explain: `**Đáp án đúng: type là định danh chính (mặc định about:blank), cho phép extension, media type application/problem+json.**
@@ -1508,10 +1508,10 @@ RFC 9457 (thay RFC 7807):
   topic: 'api', level: 'lead',
   q: 'Bạn thiết kế giao tiếp giữa 2 service nội bộ (đều Java): khoảng 20.000 lời gọi/giây, cần latency thấp, hợp đồng kiểu chặt, và có một luồng server đẩy cập nhật giá liên tục. API public cho đối tác và web frontend vẫn giữ REST. Lựa chọn nào hợp lý nhất cho phần nội bộ?',
   options: [
-    'gRPC trên HTTP/2 với Protocol Buffers: binary nhỏ gọn, sinh code từ file .proto, hỗ trợ server streaming',
-    'SOAP vì có WSDL định nghĩa hợp đồng chặt',
-    'REST/JSON qua HTTP/1.1 với polling mỗi giây cho luồng cập nhật giá',
-    'GraphQL vì client có thể chọn trường cần lấy'
+    'gRPC trên HTTP/2 với Protobuf: binary nhỏ, sinh code từ .proto, hỗ trợ server streaming',
+    'SOAP với WSDL định nghĩa hợp đồng chặt nhưng XML nặng và không có streaming',
+    'REST/JSON qua HTTP/1.1 dùng polling giây cho luồng cập nhật giá liên tục',
+    'GraphQL cho client tự chọn trường nhưng tốn chi phí parse/resolve cao'
   ],
   answer: 0,
   explain: `**Đáp án đúng: gRPC (HTTP/2 + Protobuf).**
@@ -1533,10 +1533,10 @@ RFC 9457 (thay RFC 7807):
   topic: 'api', level: 'lead',
   q: 'Bạn cung cấp webhook gửi sự kiện thanh toán tới server của đối tác. Đối tác cần xác minh request đúng là do bạn gửi, chưa bị sửa, và không bị gửi lại (replay) bởi kẻ tấn công. Thiết kế nào đúng?',
   options: [
-    'Chỉ cần dùng HTTPS là đủ cả ba yêu cầu',
-    'Ký HMAC-SHA256 trên timestamp + raw body bằng secret riêng cho từng đối tác, gửi trong header; phía nhận tính lại, so sánh constant-time và từ chối nếu timestamp lệch quá vài phút',
-    'Whitelist IP nguồn của bạn ở phía đối tác',
-    'Đặt API key cố định trong query string của URL webhook'
+    'Chỉ dùng HTTPS là đủ để bảo vệ cả ba yêu cầu trên',
+    'Ký HMAC-SHA256 trên timestamp + raw body, so sánh constant-time, kiểm tra timestamp lệch',
+    'Whitelist IP nguồn của bạn tại phía đối tác để chặn request giả',
+    'Đặt API key cố định trong query string URL webhook cho dễ xác thực'
   ],
   answer: 1,
   explain: `**Đáp án đúng: chữ ký HMAC trên timestamp + raw body, so sánh constant-time, kiểm tra timestamp.**
@@ -12745,7 +12745,7 @@ Trước Boot 4, spring-boot-starter-web kéo theo nhiều thứ có thể khôn
 Các thuộc tính bắt đầu bằng spring.jackson.* vẫn được Spring Boot 4 đọc và đưa vào ObjectMapper thông qua builder mặc định. Việc nâng Jackson lên phiên bản 3 không thay đổi cơ chế này, nên ngày giờ sẽ ra JSON dưới dạng chuỗi (ví dụ 2026-12-03T14:07:00) thay vì số milliseconds, cho cả Spring MVC và WebFlux.
 
 ### Vì sao đúng
-Spring Boot đọc spring.jackson.* và áp dụng vào Jackson2ObjectMapperBuilder (hoặc builder tương đương trong Boot 4) để cấu hình ObjectMapper do auto-configuration tạo ra. Thuộc tính write-dates-as-timestamps=false được ánh xạ sang SerializationFeature.WRITE_DATES_AS_TIMESTAMPS. Kết quả ngày giờ xuất ra chuỗi ISO-8601 thay vì timestamp số.
+Spring Boot đọc spring.jackson.* và áp dụng vào {{Jackson2ObjectMapperBuilder}} (hoặc builder tương đương trong Boot 4) để cấu hình ObjectMapper do auto-configuration tạo ra. Thuộc tính write-dates-as-timestamps=false được ánh xạ sang {{SerializationFeature.WRITE_DATES_AS_TIMESTAMPS}}. Kết quả ngày giờ xuất ra chuỗi ISO-8601 thay vì timestamp số.
 
 ### Vì sao các phương án còn lại sai
 - **Bỏ spring.jackson.***: sai, các thuộc tính này vẫn được hỗ trợ đầy đủ trong Boot 4.
@@ -12769,14 +12769,14 @@ Spring Boot đọc spring.jackson.* và áp dụng vào Jackson2ObjectMapperBuil
   explain: `**Đáp án đúng: @ConcurrencyLimit(n) giới hạn số lần gọi đồng thời trên một bean instance, và bạn phải bật nó bằng @EnableResilientMethods trên class @Configuration mới có hiệu lực.**
 
 ### Tóm tắt
-Spring Framework 7 giới thiệu tính năng "concurrency throttling" để bảo vệ tài nguyên bị truy cập bởi quá nhiều luồng cùng lúc — điều quan trọng với Virtual Threads vì thường không giới hạn kích thước pool luồng. Để dùng, ghi @ConcurrencyLimit(10) lên method (hoặc lên class để áp tất cả method trong class) và thêm @EnableResilientMethods vào class @Configuration để Spring tạo AOP interceptor can thiệp vào gọi method.
+Spring Framework 7 giới thiệu tính năng "concurrency throttling" để bảo vệ tài nguyên bị truy cập bởi quá nhiều luồng cùng lúc — điều quan trọng với Virtual Threads vì thường không giới hạn kích thước pool luồng. Để dùng, ghi {{@ConcurrencyLimit(10)}} lên method (hoặc lên class để áp tất cả method trong class) và thêm {{@EnableResilientMethods}} vào class {{@Configuration}} để Spring tạo AOP interceptor can thiệp vào gọi method.
 
 ### Vì sao đúng
 Nếu 10 luồng đang chạy method thì luồng thứ 11 sẽ bị hạn chế (chờ), tránh làm quá tải tài nguyên mục tiêu. @EnableResilientMethods là điều kiện cần để Spring bật interceptor và @ConcurrencyLimit mới có tác dụng thực.
 
 ### Vì sao các phương án còn lại sai
-- **Không cần @EnableResilientMethods**: sai, annotation chỉ là đánh dấu; nếu không bật resilient methods thì Spring không tạo interceptor và @ConcurrencyLimit không làm gì.
-- **Giới hạn toàn cluster**: sai, @ConcurrencyLimit vận hành trong một JVM/bean instance, không chia sẻ giới hạn giữa các pod. Muốn giới hạn toàn cluster cần hệ thống riêng (ví dụ distributed rate limiter).
+- **Không cần {{@EnableResilientMethods}}**: sai, annotation chỉ là đánh dấu; nếu không bật resilient methods thì Spring không tạo interceptor và {{@ConcurrencyLimit}} không làm gì.
+- **Giới hạn toàn cluster**: sai, {{@ConcurrencyLimit}} vận hành trong một JVM/bean instance, không chia sẻ giới hạn giữa các pod. Muốn giới hạn toàn cluster cần hệ thống riêng (ví dụ distributed rate limiter).
 - **Chỉ Virtual Threads**: sai, hoạt động với cả luồng plataform thông thường và Virtual Threads.
 
 > Senior tip: @ConcurrencyLimit(1) hiệu quả như khóa trên bean instance, hữu ích cho method không an toàn khi chạy đồng thời (ví dụ viết tệp duy nhất). Giới hạn quá thấp sẽ làm request chờ và tăng latency, hãy theo dõi số luồng đang chờ trước khi cắt sâu.`
@@ -12797,18 +12797,18 @@ Nếu 10 luồng đang chạy method thì luồng thứ 11 sẽ bị hạn chế
   explain: `**Đáp án đúng: @Retryable mới của Spring Framework 7 mặc định retry mọi exception, tối đa 3 lần thử lại sau lần thất bại đầu với khoảng 1 giây; và maxAttempts chỉ đếm số lần thử lại (không tính lần gọi đầu), khác với Spring Retry cũ.**
 
 ### Tóm tắt
-Theo tài liệu Spring Framework 7, một method @Retryable mặc định sẽ được retry cho bất kỳ exception nào, tối đa 3 lần THỬ LẠI sau lần thất bại đầu, mỗi lần cách 1 giây. Ngoài ra, Spring Framework ghi rõ maxAttempts chỉ áp dụng cho các lần retry thực tế, không tính invoke đầu tiên; Spring Retry (dự án riêng) thì maxAttempts tính cả invoke đầu.
+Theo tài liệu Spring Framework 7, một method {{@Retryable}} mặc định sẽ được retry cho bất kỳ exception nào, tối đa 3 lần THỬ LẠI sau lần thất bại đầu, mỗi lần cách 1 giây. Ngoài ra, Spring Framework ghi rõ {{maxAttempts}} chỉ áp dụng cho các lần retry thực tế, không tính invoke đầu tiên; Spring Retry (dự án riêng) thì {{maxAttempts}} tính cả invoke đầu.
 
 ### Vì sao đúng
 - Đúng thứ nhất: đúng theo tài liệu, mặc định retry mọi exception, tối đa 3 lần thử lại sau lần thất bại đầu, cách nhau 1 giây.
-- Đúng thứ hai: @Retryable(maxAttempts = 5) trong Spring Framework 7 = 1 invoke đầu + tối đa 5 retry = tới 6 lần gọi; trong khi Spring Retry maxAttempts = 5 = tổng cộng 5 lần gọi. Đây là điểm khác biệt quan trọng khi đọc tài liệu hay code cũ.
+- Đúng thứ hai: {{@Retryable(maxAttempts = 5)}} trong Spring Framework 7 = 1 invoke đầu + tối đa 5 retry = tới 6 lần gọi; trong khi Spring Retry {{maxAttempts = 5}} = tổng cộng 5 lần gọi. Đây là điểm khác biệt quan trọng khi đọc tài liệu hay code cũ.
 
 ### Vì sao các phương án còn lại sai
-- **maxAttempts = 5 tổng cộng 5 lần**: đúng cho Spring Retry cũ, sai cho Spring Framework 7 (tại sao đã giải thích trên).
-- **Chỉ trên method**: sai, @Retryable cũng có thể khai báo trên lớp (type-level) để áp dụng cho tất cả method được gọi qua proxy trong hệ phân cấp class đó.
+- **{{maxAttempts = 5}} tổng cộng 5 lần**: đúng cho Spring Retry cũ, sai cho Spring Framework 7 (tại sao đã giải thích trên).
+- **Chỉ trên method**: sai, {{@Retryable}} cũng có thể khai báo trên lớp (type-level) để áp dụng cho tất cả method được gọi qua proxy trong hệ phân cấp class đó.
 
 ### Lưu ý khi dùng
-Bạn cần @EnableResilientMethods trên class @Configuration để Spring bật interceptor và @Retryable mới có tác dụng. Ngoài ra @Retryable cũng hỗ trợ method reactive (trả về Mono/Flux) bằng cách trang bị lại pipeline của Reactor.
+Bạn cần {{@EnableResilientMethods}} trên class {{@Configuration}} để Spring bật interceptor và {{@Retryable}} mới có tác dụng. Ngoài ra {{@Retryable}} cũng hỗ trợ method reactive (trả về Mono/Flux) bằng cách trang bị lại pipeline của Reactor.
 
 > Senior tip: maxAttempts có ý nghĩa khác nhau giữa Spring Retry và Spring Framework 7 — khi đọc code cũ hoặc tài liệu, hãy xác nhận rõ từng phiên bản để không tính nhầm số lần gọi, đặc biệt quan trọng với gọi API bên ngoài có giới hạn tần suất.`
 },
@@ -12827,17 +12827,17 @@ Bạn cần @EnableResilientMethods trên class @Configuration để Spring bậ
   explain: `**Đáp án đúng: request được xử lý bởi method này, vì "1.1+" là phiên bản cơ sở (baseline) hỗ trợ 1.1 và các phiên bản sau (1.2, 1.3…).**
 
 ### Tóm tắt
-Trong API versioning của Spring Framework 7, một method có thể khai báo phiên bản cố định (ví dụ "1.1") hoặc phiên bản cơ sở (baseline) như "1.1+"; baseline berarti method đó hỗ trợ phiên bản khai báo và tất cả phiên bản sau, nên header 1.2 vẫn khớp method version "1.1+".
+Trong API versioning của Spring Framework 7, một method có thể khai báo phiên bản cố định (ví dụ "1.1") hoặc phiên bản cơ sở (baseline) như "1.1+"; baseline có nghĩa method đó hỗ trợ phiên bản khai báo và tất cả phiên bản sau, nên header 1.2 vẫn khớp method version "1.1+".
 
 ### Vì sao đúng
-Spring Framework 7 phân tích phiên bản theo semantic version (major.minor.patch, minor mặc định 0 nếu không có). Trong mapping, version có thể là bản cố định hoặc bản cơ sở ("1.1+"): bản cơ sở hữu ích khi thay đổi được áp dụng dần dần cho một số endpoint, không cần tạo thêm method cho endpoint chưa thay đổi. Với supported versions là 1.1 và 1.2, method version "1.1+" sẽ xử lý cả hai, vì 1.2 ≥ 1.1 và nằm trong phạm vi baseline. Spring cũng có thể gửi header phản hồi (Deprecation, Sunset, Link theo RFC 9745, RFC 8594) nếu bạn cấu hình bộ xử lý đánh dấu cũ.
+Spring Framework 7 phân tích phiên bản theo semantic version (major.minor.patch, minor mặc định 0 nếu không có). Trong mapping, version có thể là bản cố định hoặc bản cơ sở ({{"1.1+"}}): bản cơ sở hữu ích khi thay đổi được áp dụng dần dần cho một số endpoint, không cần tạo thêm method cho endpoint chưa thay đổi. Với supported versions là 1.1 và 1.2, method version {{"1.1+"}} sẽ xử lý cả hai, vì 1.2 ≥ 1.1 và nằm trong phạm vi baseline. Spring cũng có thể gửi header phản hồi ({{Deprecation}}, {{Sunset}}, {{Link}} theo RFC 9745, RFC 8594) nếu bạn cấu hình bộ xử lý đánh dấu cũ.
 
 ### Vì sao các phương án còn lại sai
-- **Chỉ hỗ trợ đúng 1.1**: đó là hành vi của phiên bản cố định ("1.1" không dấu +), không phải baseline "1.1+".
+- **Chỉ hỗ trợ đúng 1.1**: đó là hành vi của phiên bản cố định ({{"1.1"}} không dấu +), không phải baseline {{"1.1+"}}.
 - **Gửi cùng lúc 1.1 và 1.2**: header API-Version chỉ mang một giá trị cho một request.
 - **Phải viết method riêng**: chính là vấn đề mà baseline version muốn giải quyết — giảm trùng lặp method khi endpoint chưa thay đổi.
 
-> Senior tip: phiên bản trong đường dẫn (path) thì phải khai báo như một biến URI (ví dụ "/api/{version}"); phiên bản trong header/tham số/query/media type không cần khai báo thêm trong mapping.`
+> Senior tip: phiên bản trong đường dẫn (path) thì phải khai báo như một biến URI (ví dụ ~~~text "/api/{version}" ~~~); phiên bản trong header/tham số/query/media type không cần khai báo thêm trong mapping.`
 },
 {
   id: 'qz-spring-979',
@@ -12855,15 +12855,15 @@ Spring Framework 7 phân tích phiên bản theo semantic version (major.minor.p
   explain: `**Đáp án đúng: Spring Framework 7 giới thiệu HTTP Service Registry (@ImportHttpServices) để khai báo nhóm các HTTP service, tự động tạo và đăng ký proxy bean, và các proxy có thể truy cập qua bean HttpServiceProxyRegistry, giúp không cần viết @Bean factory cho từng interface.**
 
 ### Tóm tắt
-Spring Framework 7 thêm một lớp registry phía trên HttpServiceProxyFactory. Bạn khai báo các HTTP service bởi nhóm (group) bằng @ImportHttpServices(group = "...", types = {...}) hoặc basePackages; Spring tự sinh proxy bean cho từng interface và đăng ký vào ứng dụng. Các proxy này có thể truy cập qua bean HttpServiceProxyRegistry.
+Spring Framework 7 thêm một lớp registry phía trên {{HttpServiceProxyFactory}}. Bạn khai báo các HTTP service bởi nhóm (group) bằng ~~~text @ImportHttpServices(group = "...", types = {...}) ~~~ hoặc basePackages; Spring tự sinh proxy bean cho từng interface và đăng ký vào ứng dụng. Các proxy này có thể truy cập qua bean {{HttpServiceProxyRegistry}}.
 
 ### Vì sao đúng
-- Đúng thứ nhất: @ImportHttpServices cho phép khai báo nhiều HTTP service cùng lúc, grouped theo cấu hình HTTP client chung (ví dụ cùng base-url); Spring tự tạo và đăng ký proxy bean, bạn không cần viết @Bean factory cho từng interface.
-- Đúng thứ hai: sau khi đăng ký, bạn có thể lấy tất cả proxy client qua bean HttpServiceProxyRegistry, thuận tiện quản lý nhiều client. Mỗi nhóm mặc định dùng RestClient, có thể chuyển sang WebClient qua thuộc tính clientType. Spring Boot 4 còn áp dụng cấu hình client theo nhóm qua thuộc tính như spring.http.serviceclient.<ten-nhom>.base-url.
+- Đúng thứ nhất: {{@ImportHttpServices}} cho phép khai báo nhiều HTTP service cùng lúc, grouped theo cấu hình HTTP client chung (ví dụ cùng base-url); Spring tự tạo và đăng ký proxy bean, bạn không cần viết {{@Bean}} factory cho từng interface.
+- Đúng thứ hai: sau khi đăng ký, bạn có thể lấy tất cả proxy client qua bean {{HttpServiceProxyRegistry}}, thuận tiện quản lý nhiều client. Mỗi nhóm mặc định dùng {{RestClient}}, có thể chuyển sang {{WebClient}} qua thuộc tính clientType. Spring Boot 4 còn áp dụng cấu hình client theo nhóm qua thuộc tính như {{spring.http.serviceclient.<ten-nhom>.base-url}}.
 
 ### Vì sao các phương án còn lại sai
-- **Viết @Bean factory cho từng interface**: đó là cách làm cũ, rườm rà khi có nhiều interface; registry mới ra để khắc phục.
-- **Chỉ RestTemplate**: sai, HTTP service client đã hỗ trợ RestClient, RestTemplate và WebClient từ Spring Framework 6, và Boot 4 giữ nguyên.
+- **Viết {{@Bean}} factory cho từng interface**: đó là cách làm cũ, rườm rà khi có nhiều interface; registry mới ra để khắc phục.
+- **Chỉ {{RestTemplate}}**: sai, HTTP service client đã hỗ trợ {{RestClient}}, {{RestTemplate}} và {{WebClient}} từ Spring Framework 6, và Boot 4 giữ nguyên.
 
 ### Cách khai báo
 ~~~java
@@ -12872,9 +12872,9 @@ Spring Framework 7 thêm một lớp registry phía trên HttpServiceProxyFactor
 @Configuration
 public class ClientConfig { }
 ~~~
-Sau đó inject MilestoneService trực tiếp vào controller/service mà không cần viết @Bean factory.
+Sau đó inject MilestoneService trực tiếp vào controller/service mà không cần viết {{@Bean}} factory.
 
-> Senior tip: nếu bạn gọi nhiều REST API bên ngoài, hãy nhóm chúng theo chung cấu hình (base-url, timeout) và dùng @ImportHttpServices để Spring quản lý vòng đời proxy, tránh viết lặp code tạo HttpServiceProxyFactory.`
+> Senior tip: nếu bạn gọi nhiều REST API bên ngoài, hãy nhóm chúng theo chung cấu hình (base-url, timeout) và dùng {{@ImportHttpServices}} để Spring quản lý vòng đời proxy, tránh viết lặp code tạo {{HttpServiceProxyFactory}}.`
 },
 {
   id: 'qz-spring-980',
@@ -12895,8 +12895,8 @@ Sau đó inject MilestoneService trực tiếp vào controller/service mà khôn
 @Nullable đánh dấu phần tử có thể là null, @NonNull đánh dấu không thể null, @NullMarked gói dấu tất cả kiểu trong gói là non-null theo mặc định (chỉ những gì gắn @Nullable mới có thể null). Đây là annotation type-use, gắn trực tiếp lên kiểu (ví dụ List<@Nullable String>), giúp công cụ phân tích và IDE hiểu rõ. Spring Framework 7 đánh dấu các annotation cũ của org.springframework.lang là deprecated.
 
 ### Vì sao đúng
-- Đúng thứ nhất: @Nullable, @NonNull, @NullMarked của org.jspecify.annotations dùng để biểu diễn rõ ràng nullable hay không nullable của một kiểu dữ liệu.
-- Đúng thứ hai: Spring Blog xác nhận "former Spring nullability annotations in the org.springframework.lang package are now deprecated in favor of JSpecify ones." Vì vậy org.springframework.lang.Nullable, @NonNull… vẫn có thể dùng để tương thích ngược nhưng không nên dùng trong code mới.
+- Đúng thứ nhất: {{@Nullable}}, {{@NonNull}}, {{@NullMarked}} của {{org.jspecify.annotations}} dùng để biểu diễn rõ ràng nullable hay không nullable của một kiểu dữ liệu.
+- Đúng thứ hai: Spring Blog xác nhận "former Spring nullability annotations in the org.springframework.lang package are now deprecated in favor of JSpecify ones." Vì vậy {{org.springframework.lang.Nullable}}, {{@NonNull}}… vẫn có thể dùng để tương thích ngược nhưng không nên dùng trong code mới.
 
 ### Vì sao các phương án còn lại sai
 - **Chỉ hiệu lực khi chạy**: sai, JSpecify là annotation trong mã nguồn, công cụ (IDE, NullAway, trình kiểm tra null tại biên dịch) đọc để phát hiện rủi ro NullPointerException sớm; thời gian chạy Java không nhìn thấy annotation type-use trừ khi có reflective processing riêng.
@@ -13020,7 +13020,7 @@ public class ClientConfig { }
 Spring Framework 7 phân tích phiên bản theo semantic version (major.minor.patch). Trong mapping, version có thể là bản cố định ("1.1") hoặc baseline ("1.1+"): baseline hữu ích khi thay đổi áp dụng dần cho một số endpoint, không cần tạo thêm method cho endpoint chưa thay đổi.
 
 ### Vì sao đúng
-- Đúng thứ nhất: "1.1+" berarti method đó hỗ trợ phiên bản 1.1 và mọi phiên bản sau (1.2, 1.3...).
+- Đúng thứ nhất: "1.1+" có nghĩa method đó hỗ trợ phiên bản 1.1 và mọi phiên bản sau (1.2, 1.3...).
 - Đúng thứ ba: Spring so sánh semantic version; 1.2 ≥ 1.1 và nằm trong phạm vi baseline, nên khớp.
 
 ### Vì sao các phương án còn lại sai
