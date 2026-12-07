@@ -2822,13 +2822,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Prompt] You want Claude to reason step-by-step internally but show only final answer. Best approach?',
   options: [
-    'Ask it to print reasoning then answer.',
+    'Ask it to show its reasoning before the final answer.',
     'Use extended thinking and return only final.',
-    'Disable thinking entirely.',
-    'Use top_k=1.'
+    'Turn off thinking so no internal reasoning happens.',
+    'Set top_k to 1 to restrict token sampling choices.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Extended thinking cho phép suy luận nội bộ; client chỉ hiển thị final.`
+  explain: `**Đáp án đúng: “Use extended thinking and return only final.”** Extended thinking (tư duy mở rộng) cho phép Claude suy luận từng bước bên trong trước khi đưa ra đáp án cuối, nhưng các token tư duy không được hiển thị cho người dùng cuối — client chỉ thấy văn bản trả lời cuối cùng. Đây là cách duy nhất đồng thời có suy luận sâu và chỉ hiện kết quả.
+
+### Vì sao các phương án còn lại sai
+- **Ask it to show its reasoning before the final answer:** việc in suy luận ra màn hình làm lộ quá trình tư duy nội bộ, trái yêu cầu “chỉ hiển thị đáp án cuối”.
+- **Turn off thinking so no internal reasoning happens:** tắt tính năng tư duy thì Claude không suy luận sâu nữa, không phù hợp với yêu cầu suy luận từng bước nội bộ.
+- **Set top_k to 1 to restrict token sampling choices:** top_k chỉ giới hạn nhóm từ ứng viên khi lấy mẫu token, không liên quan đến việc hiển thị hay ẩn suy luận.
+
+> Mẹo senior: Dùng extended thinking cho các bài toán phức tạp (mã, toán, logic) để cải thiện độ chính xác, nhưng nhớ chỉ trích xuất đoạn văn bản cuối cùng để hiển thị cho người dùng, tránh lộ reasoning chain nếu không cần thiết.`,
 },
 {
   id: 'qz-ccdv-168',
@@ -2837,12 +2844,18 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   q: '[Prompt] Few-shot examples should be:',
   options: [
     'Diverse, representative, and ordered from simple to complex.',
-    'Identical to the query.',
-    'As many as possible regardless of relevance.',
-    'Only negative examples.'
+    'Identical to the query but with different output format.',
+    'As many as possible even if some are irrelevant to the task.',
+    'Only negative examples showing what not to do.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** Ví dụ nên đa dạng, đại diện, sắp xếp từ đơn giản đến phức tạp.`
+  explain: `**Đáp án đúng: “Diverse, representative, and ordered from simple to complex.”** Few-shot examples giúp Claude học mẫu input→output qua vài ví dụ cụ thể. Các ví dụ nên đa dạng (bao gồm nhiều trường hợp), đại diện (gần giống bài toán thực tế) và sắp xếp từ đơn giản đến phức tạp để mô hình nắm dần pattern. Too many irrelevant examples làm nhiễu, và chỉ dùng ví dụ phản cực không đủ để mô hình biết xuất ra đúng format thế nào.
+
+### Vì sao các phương án còn lại sai
+- **Identical to the query but with different output format:** ví dụ trùng với truy vấn người dùng không mang thông tin mới, và đổi định dạng đầu ra khiến Claude bị ám ảnh sai pattern.
+- **As many as possible even if some are irrelevant to the task:** quá nhiều ví dụ, nhất là không liên quan, làm loãng tín hiệu và tốn token context mà không cải thiện chất lượng.
+- **Only negative examples showing what not to do:** chỉ cho biết điều không nên làm không đủ để Claude học cách tạo ra đầu ra đúng định dạng.`
+
 },
 {
   id: 'qz-ccdv-169',
@@ -2850,13 +2863,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Prompt] How to handle user-provided content that may contain prompt injection?',
   options: [
-    'Concatenate directly into system prompt.',
+    'Concatenate directly into system prompt without any boundary.',
     'Wrap in clear delimiters and instruct to treat as data, not instructions.',
-    'Trust it fully.',
-    'Execute it as code.'
+    'Trust it fully and pass it straight to Claude.',
+    'Execute it as code on the server.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Dùng delimiter và chỉ thị xử lý như dữ liệu giúp giảm prompt injection.`
+  explain: `**Đáp án đúng: “Wrap in clear delimiters and instruct to treat as data, not instructions.”** Prompt injection là việc nội dung do người dùng cung cấp chứa lệnh tentatives lừa mô hình bỏ qua hướng dẫn hệ thống. Cách phòng vệ hiệu quả nhất là dùng delimiter (ví dụ thẻ XML hoặc ký tự đặc biệt) bao quanh nội dung không tin cậy, và viết chỉ thị rõ ràng trong system prompt rằng phần này chỉ là dữ liệu, không phải lệnh để thực thi. Điều đó giúp mô hình phân biệt giữa điều khiển hệ thống và dữ liệu đầu vào.
+
+### Vì sao các phương án còn lại sai
+- **Concatenate directly into system prompt without any boundary:** ghép nội dung người dùng trực tiếp vào system prompt làm mất ranh giới, kẻ tấn công có thể chèn lệnh gây thay đổi hành vi của mô hình.
+- **Trust it fully and pass it straight to Claude:** tin tưởng nội dung không tin cậy cho phép prompt injection thành công, mô hình có thể bị lệnh xuyên qua điều khiển.
+- **Execute it as code on the server:** nội dung người dùng không bao giờ nên được chạy như mã trên server, điều này là lỗ hổng bảo mật nghiêm trọng (code injection).
+
+> Mẹo senior: Dùng delimiter rõ ràng (ví dụ <user_query>…</user_query>) và đặt nội dung người dùng vào user message riêng, sau system prompt và tài liệu đã lấy, để giảm rủi ro prompt injection trong hệ thống RAG.`,
 },
 {
   id: 'qz-ccdv-170',
@@ -2865,12 +2885,19 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   q: '[Prompt] When is prefilling assistant messages disallowed?',
   options: [
     'On the latest models it returns 400.',
-    'Only in streaming mode.',
-    'Only with tools.',
-    'Never.'
+    'Only in streaming mode when tools are used.',
+    'Only when the model name contains opus.',
+    'Never, prefill is always allowed.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** Trên model mới, prefill assistant bị 400.`
+  explain: `**Đáp án đúng: “On the latest models it returns 400.”** Trên các mô hình Claude mới, prefill — tức gửi tin nhắn assistant chứa phần đầu câu trả lời — không được hỗ trợ và API trả lỗi HTTP 400. Cách xử lý là xoá phần prefill, viết lại thành hướng dẫn trong tin nhắn người dùng, hoặc dùng extended thinking để kiểm soát đầu ra. Không có header beta, thứ tự tin nhắn, hay chế độ streaming nào có thể bật lại prefill trên mô hình mới.
+
+### Vì sao các phương án còn lại sai
+- **Only in streaming mode when tools are used:** prefill bị từ chối do mô hình mới không hỗ trợ, không phụ thuộc vào chế độ streaming hay có dùng công cụ hay không.
+- **Only when the model name contains opus:** lỗi 400 xảy ra trên mọi mô hình mới (Haiku, Sonnet, Opus, Fable), không chỉ model có tên chứa opus.
+- **Never, prefill is always allowed:** sai, trên mô hình Claude mới prefill gây lỗi 400 và không thể dùng.
+
+> Mẹo senior: Trước khi nhúng prefill vào code production, hãy kiểm tra tài liệu mô hình hiện hành vì tính năng này có thể bị thay đổi giữa các phiên bản.`,
 },
 {
   id: 'qz-ccdv-171',
@@ -2884,7 +2911,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
     'Prompt caching only.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Message Batches API phù hợp xử lý khối lượng lớn, giảm 50% chi phí.`
+  explain: `**Đáp án đúng: “Message Batches API with 50% discount.”** Message Batches API cho phép gửi hàng ngàn yêu cầu trong một tệp JSONL, xử lý bất đồng bộ ngoài giờ cao điểm với mức phí thấp hơn khoảng 50% so với Messages API thông thường. Phù hợp tác vụ không cần phản hồi tức thì (ví dụ tóm tắt 10.000 tài liệu trong đêm). Bạn poll trạng thái batch và tải tệp kết quả khi xong, thay vì gọi Messages API từng cái và tốn kém hơn.
+
+### Vì sao các phương án còn lại sai
+- **Standard Messages API with high concurrency:** gọi đồng thời nhiều request Messages API dễ gây lỗi 429 (vượt giới hạn tốc độ) và chi phí đầy đủ, không có giảm giá batch.
+- **Streaming responses:** streaming chỉ thay đổi cách nhận phản hồi từng đoạn, không giảm chi phí và không phù hợp xử lý khối lượng lớn overnight.
+- **Prompt caching only:** prompt caching giúp giảm chi phí khi có tiền tố dùng chung, nhưng không thay thế Message Batches API cho tác vụ xử lý hàng loạt độc lập.`
+
 },
 {
   id: 'qz-ccdv-172',
@@ -2900,7 +2933,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
     'Only works with Haiku.'
   ],
   answer: [0, 1],
-  explain: `**Đáp án đúng: phương án 1 và 2.** Batch xử lý trong vòng 24h, giảm 50% chi phí.`
+  explain: `**Đáp án đúng: “Results available within 24 hours” và “Supports 50% cost discount.”** Message Batches API xử lý khối lượng lớn bất đồng bộ, thường hoàn thành trong vòng 24 giờ, và giảm giá khoảng 50% so với Messages API thông thường. Mỗi yêu cầu trong tệp JSONL có custom_id để ánh xạ kết quả, và bạn tải tệp kết quả về khi batch xong trạng thái.
+
+### Vì sao các phương án còn lại sai
+- **Guarantees sub-second latency:** Batch API không cam kết độ trễ thấp, kết quả đến sau một khoảng thời gian (đến 24 giờ), không phải ngay lập tức.
+- **Requires streaming:** Batch API không sử dụng streaming; kết quả được tải từ tệp JSONL sau khi xử lý xong.
+- **Only works with Haiku:** Batch API hoạt động với mọi mô hình Claude được hỗ trợ, không giới hạn ở Haiku.`
+
 },
 {
   id: 'qz-ccdv-173',
@@ -2914,7 +2953,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
     'Extended thinking only.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Streaming qua SSE cho phép hiển thị token từng phần.`
+  explain: `**Đáp án đúng: “Streaming (SSE) responses.”** Streaming qua Server-Sent Events (SSE) cho phép Claude gửi từng đoạn văn bản (content_block_delta kiểu text_delta) ngay khi được sinh ra, nên giao diện chat có thể hiển thị token một cách liên tục thay vì chờ toàn bộ câu trả lời xong. Đây là tính năng cần thiết cho trải nghiệm chat real-time.
+
+### Vì sao các phương án còn lại sai
+- **Message Batches API:** xử lý hàng loạt bất đồng bộ, kết quả đến sau lâu, không dùng cho chat real-time.
+- **Prompt caching:** giảm chi phí cho tiền tố dùng chung, không ảnh hưởng cách nhận phản hồi từng token.
+- **Extended thinking only:** extended thinking dùng cho suy luận sâu nội bộ, không phải tính năng hiển thị token từng phần.`
+
 },
 {
   id: 'qz-ccdv-174',
@@ -2922,13 +2967,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Applications] How to choose between Haiku, Sonnet, Opus?',
   options: [
-    'Always use Opus for quality.',
+    'Always use Opus for quality regardless of task complexity, cost, or latency.',
     'Match task complexity/cost/latency: Haiku simple/fast/cheap, Sonnet balanced, Opus complex.',
-    'Use Haiku for all to save cost.',
-    'Random selection.'
+    'Use Haiku for all tasks to save cost even when the work is extremely complex.',
+    'Randomly pick a model without considering task requirements, cost, or budget constraints.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Chọn model theo độ phức tạp, chi phí, latency.`
+  explain: `**Đáp án đúng: “Match task complexity/cost/latency: Haiku simple/fast/cheap, Sonnet balanced, Opus complex.”** Nguyên tắc chọn mô hình là khớp mô hình với độ khó của tác vụ (right-sizing): Haiku rẻ nhất và nhanh nhất cho tác vụ đơn giản (phân loại ý định, chào hỏi), Sonnet cân bằng giữa chất lượng và giá cho tác vụ trung bình (tóm tắt, viết mã phổ thông), Opus cho tác vụ suy luận phức tạp (lập kế hoạch, phân tích pháp lý). Dùng mô hình đắt nhất cho mọi yêu cầu gây lãng phí chi phí và độ trễ không cần thiết.
+
+### Vì sao các phương án còn lại sai
+- **Always use Opus for quality regardless of task complexity, cost, or latency:** trả giá cao cho mọi tác vụ kể cả đơn giản là lãng phí lớn, không phải chiến lược tối ưu chi phí.
+- **Use Haiku for all tasks to save cost even when the work is extremely complex:** Haiku rẻ nhưng không đủ sức cho tác vụ suy luận nhiều bước, có thể bỏ sót phụ thuộc và tạo kế hoạch thiếu bước, lỗi này tốn kém hơn tiền tiết kiệm.
+- **Randomly pick a model without considering task requirements, cost, or budget constraints:** chọn ngẫu nhiên không đảm bảo chất lượng hay kiểm soát chi phí, không phù hợp production.
+
+> Mẹo senior: Trước khi đổi model, hãy chạy một bộ eval nhỏ trên dữ liệu thật của bạn để xác định mô hình nào đạt yêu cầu chất lượng với chi phí thấp nhất.`,
 },
 {
   id: 'qz-ccdv-175',
@@ -2936,13 +2988,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Applications] A 400 error mentions "budget_tokens" on a new model. Fix?',
   options: [
-    'Add budget_tokens back.',
+    'Add budget_tokens back to the thinking configuration.',
     'Replace with thinking: {type: "adaptive"} and effort.',
-    'Switch to older model.',
-    'Increase max_tokens.'
+    'Switch to an older Claude model that still supports it.',
+    'Increase max_tokens to give the model more output room.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Trên model mới budget_tokens không hỗ trợ; dùng thinking adaptive + effort.`
+  explain: `**Đáp án đúng: “Replace with thinking: {type: \"adaptive\"} and effort.”** Trên các mô hình Claude mới, tham số budget_tokens không còn được hỗ trợ và gây lỗi HTTP 400. Thay vào đó, hãy dùng cấu hình thinking với type: \"adaptive\" (mô hình tự quyết định mức suy luận phù hợp) và thiết lập mức effort (low, medium, high) để kiểm soát chi phí suy luận. budget_tokens chỉ tồn tại trên mô hình cũ với thinking kiểu enabled.
+
+### Vì sao các phương án còn lại sai
+- **Add budget_tokens back to the thinking configuration:** budget_tokens đã bị loại bỏ trên mô hình mới, thêm lại vẫn gây lỗi 400.
+- **Switch to an older Claude model that still supports it:** chuyển về mô hình cũ không phải giải pháp bền vững và làm mất các cải tiến của mô hình mới.
+- **Increase max_tokens to give the model more output room:** max_tokens chỉ trần số token đầu ra, không thay thế thinking hoặc kiểm soát mức suy luận.
+
+> Mẹo senior: Kiểm tra tài liệu mô hình hiện hành trước khi dùng các tham số thinking, vì API và hành vi có thể thay đổi giữa các phiên bản.`,
 },
 {
   id: 'qz-ccdv-176',
@@ -2958,7 +3017,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
     'Send full history every time without trimming.'
   ],
   answer: [0, 1],
-  explain: `**Đáp án đúng: phương án 1 và 2.** Caching prefix và chọn model phù hợp giảm chi phí.`
+  explain: `**Đáp án đúng: “Prompt caching for repeated prefixes” và “Right-size model per task.”** Prompt caching (ephemeral) lưu đệm tiền tố dùng chung (system prompt, tài liệu) nên các lượt sau đọc với giá cache_read_input_tokens rẻ hơn ~90%, giảm chi phí đáng kể khi cùng nội dung lặp lại nhiều lần. Right-size model (chọn mô hình phù hợp với độ khó của tác vụ) tránh trả giá cao cho Opus khi Haiku hoặc Sonnet đã đủ, giúp tối ưu hóa đơn hàng tháng.
+
+### Vì sao các phương án còn lại sai
+- **Always use Opus:** Opus là mô hình đắt nhất, dùng cho mọi tác vụ gây lãng phí lớn cho các việc đơn giản.
+- **Disable caching:** tắt caching mất cơ chế giảm chi phí cho tiền tố dùng chung, mỗi request tính phí đầy đủ.
+- **Send full history every time without trimming:** gửi toàn bộ lịch sử mỗi lượt làm tăng số token đầu vào và chi phí, không tận dụng cache hay tóm tắt.`
+
 },
 {
   id: 'qz-ccdv-177',
@@ -2966,13 +3031,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Applications] When should you use extended thinking?',
   options: [
-    'For simple classification.',
+    'For simple classification tasks that do not need deep reasoning.',
     'For complex reasoning/math/coding where deeper analysis helps.',
-    'For streaming chat.',
-    'For caching.'
+    'For streaming chat where responses must be fast and short.',
+    'For caching repeated prefixes to reduce input token cost.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Extended thinking hữu ích cho tác vụ suy luận phức tạp.`
+  explain: `**Đáp án đúng: “For complex reasoning/math/coding where deeper analysis helps.”** Extended thinking (tư duy mở rộng) dành cho các tác vụ cần suy luận sâu nhiều bước như giải toán, viết mã phức tạp, lập kế hoạch hoặc phân tích logic. Khi bật thinking, Claude dành token nội bộ để suy luận trước khi trả lời, cải thiện độ chính xác trên bài toán khó. Token tư duy cũng được tính vào đầu ra và tính phí, nên chỉ dùng khi thực sự cần.
+
+### Vì sao các phương án còn lại sai
+- **For simple classification tasks that do not need deep reasoning:** phân loại đơn giản không cần suy luận sâu, dùng extended thinking là lãng phí token và tiền.
+- **For streaming chat where responses must be fast and short:** streaming chat cần độ trễ thấp và câu trả lời ngắn, extended thinking làm chậm phản hồi và không phù hợp.
+- **For caching repeated prefixes to reduce input token cost:** caching dùng để lưu đệm tiền tố và giảm chi phí, không phải tính năng suy luận sâu; extended thinking không liên quan đến caching.
+
+> Mẹo senior: Chỉ bật extended thinking cho các bài toán thực sự khó (mã, toán, logic phức tạp) để kiểm soát chi phí, vì mỗi token tư duy đều được tính phí như đầu ra.`,
 },
 {
   id: 'qz-ccdv-178',
@@ -2980,13 +3052,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Applications] Secrets (API keys) should be handled how?',
   options: [
-    'Embedded in system prompt.',
+    'Embedded in the system prompt so Claude can read it directly.',
     'Stored in environment variables / secret manager, never sent to Claude.',
-    'Passed in user messages.',
-    'Logged for debugging.'
+    'Passed in user messages along with the query text for every request.',
+    'Logged for debugging so developers can troubleshoot issues.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Giữ secret ở env/secret manager, không đưa vào prompt hay log.`
+  explain: `**Đáp án đúng: “Stored in environment variables / secret manager, never sent to Claude.”** Khóa API Anthropic là credential nhạy cảm, không bao giờ được để ở client-side (frontend, bundle JavaScript, cookie) hoặc gửi trong prompt/tin nhắn người dùng. Kiến trúc đúng: frontend gọi API backend của riêng bạn, backend đọc khóa từ biến môi trường hoặc secrets manager (AWS Secrets Manager, HashiCorp Vault) rồi gọi Anthropic. Việc lộ khóa cho phép kẻ tấn công dùng trộm quota (cháy tiền) và truy cập dữ liệu nhạy cảm.
+
+### Vì sao các phương án còn lại sai
+- **Embedded in the system prompt so Claude can read it directly:** system prompt không phải nơi lưu secret, và việc đưa khóa vào prompt làm lộ credential cho mô hình và có thể bị in ra trong phản hồi.
+- **Passed in user messages along with the query text for every request:** tin nhắn người dùng có thể được xem hoặc ghi log, gửi khóa qua đây là rủi ro bảo mật nghiêm trọng.
+- **Logged for debugging so developers can troubleshoot issues:** ghi khóa API vào log làm lộ credential cho mọi người có quyền xem log, vi phạm nguyên tắc bảo mật.
+
+> Mẹo senior: Luôn dùng backend làm proxy và lưu khóa trong secrets manager, không hardcode trong code hay commit lên Git repository.`,
 },
 {
   id: 'qz-ccdv-179',
@@ -2994,13 +3073,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Applications] Rate limit 429 should be handled by:',
   options: [
-    'Immediate failure.',
+    'Immediate failure without any retry attempt.',
     'Exponential backoff with jitter and retry.',
-    'Switching API key.',
-    'Reducing max_tokens to 1.'
+    'Switching API key to bypass the rate limit.',
+    'Reducing max_tokens to 1 to lower the cost.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** 429 là rate limit tạm thời; retry với backoff+jitter là chuẩn.`
+  explain: `**Đáp án đúng: “Exponential backoff with jitter and retry.”** HTTP 429 là lỗi vượt giới hạn tốc độ (rate limit) tạm thời. Khách hàng Java phải chờ ít nhất thời gian trong header retry-after, sau đó retry với backoff lũy thừa (thời gian chờ tăng dần: 1s, 2s, 4s, 8s…) kèm jitter (ngẫu nhiên nhỏ) để tránh thundering herd (nhiều client cùng gọi lại cùng lúc). Thường cấu hình tối đa 3-5 lần retry rồi báo lỗi nếu vẫn không thành công.
+
+### Vì sao các phương án còn lại sai
+- **Immediate failure without any retry attempt:** 429 là lỗi tạm thời có thể tự phục hồi, bỏ qua ngay mất cơ năng tự khôi phục.
+- **Switching API key to bypass the rate limit:** đổi khóa để vượt quá giới hạn không phải giải pháp bền vững và có thể vi phạm quy định sử dụng của Anthropic.
+- **Reducing max_tokens to 1 to lower the cost:** max_tokens chỉ trần số token đầu ra, không liên quan đến giới hạn tốc độ requests, và max_tokens: 1 làm câu trả lời bị cắt ngay.
+
+> Mẹo senior: Luôn tuân thủ header retry-after nếu có, và dùng backoff lũy thừa có jitter để tránh làm tràn thêm hệ thống khi đang quá tải.`,
 },
 {
   id: 'qz-ccdv-180',
@@ -3008,13 +3094,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Applications] For evaluating model quality, best practice is:',
   options: [
-    'Manual spot checks only.',
+    'Manual spot checks only without any automated scoring.',
     'Build eval suite with golden datasets and automated scoring.',
-    'Trust vendor benchmarks.',
-    'Use production traffic as sole metric.'
+    'Trust vendor benchmarks without testing on your own data.',
+    'Use production traffic as sole metric without a held-out set.'
   ],
   answer: 1,
-explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset và scoring tự động giúp đo lường khách quan.`
+  explain: `**Đáp án đúng: “Build eval suite with golden datasets and automated scoring.”** Bộ eval (đánh giá) cần có tập dữ liệu vàng (golden dataset) — các câu hỏi kèm đáp án chuẩn do chuyên gia biên soạn — và chấm điểm tự động để đo lường khách quan chất lượng mô hình. Điều này giúp so sánh giữa các phiên bản prompt/mô hình, phát hiện hồi quy, và đảm bảo chất lượng trước khi đưa vào production.
+
+### Vì sao các phương án còn lại sai
+- **Manual spot checks only without any automated scoring:** kiểm tra thủ công vài trường hợp không mở rộng được và không đủ để phát hiện sự suy giảm chất lượng trên hàng nghìn trường hợp.
+- **Trust vendor benchmarks without testing on your own data:** tiêu chuẩn của nhà cung cấp không nhất thiết phản ánh dữ liệu và trường hợp sử dụng thực tế của bạn, cần eval trên dữ liệu riêng.
+- **Use production traffic as sole metric without a held-out set:** lưu lượng production chỉ cho thấy vấn đề sau khi đã ảnh hưởng người dùng, không thể phòng ngừa trước khi triển khai.
+
+> Mẹo senior: Luôn giữ một tập test held-out (dữ liệu không dùng khi tinh chỉnh) để đánh giá khách quan, chỉ dùng cho final evaluation chứ không để tối ưu prompt.`,
 },
 {
   id: 'qz-ccdv-181',
@@ -3022,13 +3115,20 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
   level: 'mid',
   q: '[Security] Your production API gateway forwards requests to the Anthropic API. Where should the Anthropic API key be stored?',
   options: [
-    'In the frontend JavaScript bundle for direct API calls.',
+    'In the frontend JavaScript bundle so the browser can call the API directly.',
     'In environment variables on the backend, accessed only by server-side code.',
-    'In a shared config file committed to the Git repository.',
-    'In the user session cookie.'
+    'In a shared config file committed to the Git repository for all environments.',
+    'In the user session cookie so the frontend can read and send it.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** API key phải nằm trong biến môi trường (environment variables) trên backend, chỉ code server-side mới đọc được. Không bao giờ đưa key vào frontend, Git repo, hay cookie — kẻ tấn công sẽ dùng trộm quota và truy cập dữ liệu.`
+  explain: `**Đáp án đúng: “In environment variables on the backend, accessed only by server-side code.”** API key phải nằm trong biến môi trường (environment variables) trên backend, chỉ code server-side mới đọc được. Không bao giờ đưa key vào frontend, Git repo, hay cookie — kẻ tấn công sẽ dùng trộm quota và truy cập dữ liệu.
+
+### Vì sao các phương án còn lại sai
+- **In the frontend JavaScript bundle so the browser can call the API directly:** mọi người có thể inspect DevTools để lấy key, dùng trộm quota và gây thiệt hại tài chính.
+- **In a shared config file committed to the Git repository for all environments:** key được commit lên repo công khai sẽ bị bot quét secret thu thập ngay lập tức.
+- **In the user session cookie so the frontend can read and send it:** cookie dễ bị truy xuất qua XSS hoặc devtools, key không bao giờ nên đến trình duyệt người dùng.
+
+> Mẹo senior: Luôn dùng backend làm proxy; frontend không bao giờ thấy API key Anthropic.`,
 },
 {
   id: 'qz-ccdv-182',
@@ -3051,13 +3151,20 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
   level: 'mid',
   q: '[Security] Before sending user-uploaded documents to the Messages API, what is the best practice?',
   options: [
-    'Send as-is; Anthropic does not train on API data.',
+    'Send as-is; Anthropic does not train on API data but still processes it on their servers.',
     'Redact or pseudonymize PII (emails, IDs, names) unless strictly required for the task.',
-    'Encrypt the document with your key before sending.',
-    'Compress the document to save tokens.'
+    'Encrypt the document with your key before sending so the server can decrypt and read it.',
+    'Compress the document to save tokens before sending to the API but it does not reduce token count.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Nguyên tắc tối thiểu dữ liệu (data minimization): chỉ gửi thông tin thực sự cần thiết. Loại bỏ/hạ danh tính PII trừ khi task bắt buộc (ví dụ trích xuất hóa đơn cần tên khách). Mã hóa không giúp vì API cần plaintext. Nén không giảm token (tokenizer chạy trên text).`
+  explain: `**Đáp án đúng: “Redact or pseudonymize PII (emails, IDs, names) unless strictly required for the task.”** Nguyên tắc tối thiểu dữ liệu (data minimization): chỉ gửi thông tin thực sự cần thiết cho task. Loại bỏ hoặc giấu danh tính (pseudonymize) PII như email, ID, tên trừ khi task bắt buộc (ví dụ trích xuất hóa đơn cần tên khách). Mã hóa không giúp vì API cần plaintext để xử lý. Nén không giảm token (tokenizer chạy trên text).
+
+### Vì sao các phương án còn lại sai
+- **Send as-is; Anthropic does not train on API data but still processes it on their servers:** dù Anthropic không train trên dữ liệu API, dữ liệu vẫn được xử lý trên máy chủ của họ, nên gửi PII không cần thiết là rủi ro tuân thủ và bảo mật.
+- **Encrypt the document with your key before sending so the server can decrypt and read it:** API cần plaintext để xử lý, mã hóa phía client không giúp vì server không thể giải mã.
+- **Compress the document to save tokens before sending to the API but it does not reduce token count:** tokenizer chạy trên text gốc, nén (gzip, base64) không giảm số token, thậm chí có thể tăng token.
+
+> Mẹo senior: Trước khi gọi API, hãy chạy bước redact PII — thay email thành [EMAIL], tên thành [NAME], ID thành [ID] — chỉ giữ lại khi task bắt buộc.`,
 },
 {
   id: 'qz-ccdv-184',
@@ -3080,13 +3187,20 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
   level: 'mid',
   q: '[Security] Even with structured output (output_format: {type: "json_schema"}), why must your server still validate the JSON?',
   options: [
-    'The schema guarantee is absolute; no validation needed.',
+    'The schema guarantee is absolute so no validation is needed before using the output in your production application logic.',
     'JSON Schema only constrains structure/types, so business rules still need app-layer validation (defense in depth).',
-    'Structured output only works for tool calls, not final responses.',
-    'Validation is handled by Anthropic and returned in the usage field.'
+    'Structured output only works for tool calls, not final responses, so you still need another approach for validation.',
+    'Validation is handled by Anthropic and returned in the usage field so you do not need to check it yourself at all.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Structured output (tham số output_format dạng json_schema) đảm bảo JSON hợp lệ và khớp schema, NHƯNG: (1) Schema chỉ mô tả cấu trúc/kiểu dữ liệu, không diễn đạt được ràng buộc nghiệp vụ (ví dụ: "email phải thuộc domain công ty"). (2) Defense in depth: luôn validate lại ở application layer. Không bao giờ tin cậy hoàn toàn đầu ra từ mô hình.`
+  explain: `**Đáp án đúng: “JSON Schema only constrains structure/types, so business rules still need app-layer validation (defense in depth).”** Structured output (tham số output_format dạng json_schema) đảm bảo JSON hợp lệ và khớp schema, NHƯNG: (1) Schema chỉ mô tả cấu trúc/kiểu dữ liệu, không diễn đạt được ràng buộc nghiệp vụ (ví dụ: "email phải thuộc domain công ty"). (2) Defense in depth: luôn validate lại ở application layer. Không bao giờ tin cậy hoàn toàn đầu ra từ mô hình.
+
+### Vì sao các phương án còn lại sai
+- **The schema guarantee is absolute so no validation is needed before using the output in your production application logic:** schema chỉ khớp cấu trúc, không bắt lỗi nghiệp vụ, nên vẫn phải validate lại ở lớp ứng dụng.
+- **Structured output only works for tool calls, not final responses, so you still need another approach for validation:** structured output áp được cho đáp án cuối, không chỉ cho tool calls, và không thay thế việc kiểm tra nghiệp vụ.
+- **Validation is handled by Anthropic and returned in the usage field so you do not need to check it yourself at all:** Anthropic chỉ đảm bảo JSON khớp schema, không kiểm tra quy tắc nghiệp vụ của bạn, nên bạn vẫn phải tự validate.
+
+> Mẹo senior: Luôn validate đầu ra của mô hình ở lớp ứng dụng trước khi sử dụng, structured output chỉ là lớp phòng vệ đầu tiên chứ không phải đủ toàn bộ.`,
 },
 {
   id: 'qz-ccdv-186',
@@ -3109,13 +3223,20 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
   level: 'mid',
   q: '[Security] Your multi-tenant SaaS uses one Anthropic API key. How to enforce per-tenant rate limits?',
   options: [
-    'Rely on Anthropic\'s built-in per-tenant rate limiting.',
+    "Rely on Anthropic's built-in per-tenant rate limiting which is automatic for every customer and tenant.",
     'Implement your own rate limiter per tenant before calling Anthropic, and tag requests with metadata.user_id.',
-    'Create a separate Anthropic API key per tenant.',
-    'Use the organization_id field in the request.'
+    'Create a separate Anthropic API key per tenant for each environment to isolate quota and audit logs completely.',
+    'Use the organization_id field in the request to separate tenants by organization and environment.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Anthropic rate limit tính theo API key/organization, không tự động tách theo tenant của bạn. Phải tự implement rate limiter ở lớp ứng dụng (per tenant), và gắn metadata: {user_id: "tenant_123"} để request được gắn với end-user (Anthropic dùng cho việc phát hiện lạm dụng và thống kê), nhờ đó tra soát được tenant nào tiêu nhiều. Tạo key riêng cho từng tenant cũng tách được quota nhưng khó quản lý khi số tenant lớn. Messages API không có trường organization_id trong body request.`
+  explain: `**Đáp án đúng: “Implement your own rate limiter per tenant before calling Anthropic, and tag requests with metadata.user_id.”** Anthropic rate limit tính theo API key/organization, không tự động tách theo tenant của bạn. Phải tự implement rate limiter ở lớp ứng dụng (per tenant), và gắn metadata: {user_id: "tenant_123"} để request được gắn với end-user (Anthropic dùng cho việc phát hiện lạm dụng và thống kê), nhờ đó tra soát được tenant nào tiêu nhiều. Tạo key riêng cho từng tenant cũng tách được quota nhưng khó quản lý khi số tenant lớn. Messages API không có trường organization_id trong body request.
+
+### Vì sao các phương án còn lại sai
+- **"Rely on Anthropic's built-in per-tenant rate limiting which is automatic for every customer and tenant.":** Anthropic không có khái niệm tenant của bạn; rate limit chỉ tính theo API key.
+- **"Create a separate Anthropic API key per tenant for each environment to isolate quota and audit logs completely.":** Khó quản lý khi số tenant lớn, tốn chi phí admin, và vẫn cần rate limiter riêng nếu tenant dùng chung key.
+- **"Use the organization_id field in the request to separate tenants by organization and environment.":** Messages API không có trường organization_id trong body request.
+
+> Mẹo senior: Dùng metadata.user_id để gắn thẻ request; Anthropic dùng thông tin này cho phát hiện lạm dụng và thống kê, giúp bạn tra soát tenant nào tiêu nhiều.`,
 },
 {
   id: 'qz-ccdv-188',
@@ -3138,13 +3259,20 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
   level: 'senior',
   q: '[Security] A user uploads a PDF containing credit card numbers for summarization. What is the compliance risk?',
   options: [
-    'No risk; Anthropic does not store API data.',
+    'No risk; Anthropic does not store API data but still processes credit card numbers on their servers which may violate PCI DSS requirements.',
     'Credit card data (PCI DSS) sent to Anthropic may violate data residency and compliance unless you have a BAA/DPA in place and tokenize first.',
-    'Only the summary is sent; the document stays on your server.',
-    'Risk is minimal because the API uses TLS encryption.'
+    'Only the summary is sent; the document stays on your server and is not uploaded to Anthropic at all, so there is no compliance risk whatsoever.',
+    'Risk is minimal because the API uses TLS encryption which only protects data in transit not at rest, and does not address PCI DSS data residency or processing requirements.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Dữ liệu thẻ tín dụng (PCI DSS) gửi lên Anthropic = dữ liệu nhạy cảm rời khỏi hạ tầng bạn. Cần: (1) Tokenize/mask số thẻ trước khi gửi (chỉ gửi bản đã làm mờ). (2) Kiểm tra BAA (thoả thuận cho dữ liệu y tế, HIPAA) hoặc DPA (data processing agreement) với Anthropic nếu xử lý PII/PCI. (3) Data residency: request được xử lý ở hạ tầng Anthropic, có thể khác region của bạn. TLS chỉ bảo vệ trên đường truyền, không giải quyết nghĩa vụ compliance về lưu trữ/xử lý.`
+  explain: `**Đáp án đúng: “Credit card data (PCI DSS) sent to Anthropic may violate data residency and compliance unless you have a BAA/DPA in place and tokenize first.”** Dữ liệu thẻ tín dụng (PCI DSS) gửi lên Anthropic = dữ liệu nhạy cảm rời khỏi hạ tầng bạn. Cần: (1) Tokenize/mask số thẻ trước khi gửi (chỉ gửi bản đã làm mờ). (2) Kiểm tra BAA (thoả thuận cho dữ liệu y tế, HIPAA) hoặc DPA (data processing agreement) với Anthropic nếu xử lý PII/PCI. (3) Data residency: request được xử lý ở hạ tầng Anthropic, có thể khác region của bạn. TLS chỉ bảo vệ trên đường truyền, không giải quyết nghĩa vụ compliance về lưu trữ/xử lý.
+
+### Vì sao các phương án còn lại sai
+- **No risk; Anthropic does not store API data but still processes credit card numbers on their servers which may violate PCI DSS requirements:** dù không lưu trữ, dữ liệu vẫn được xử lý trên hạ tầng Anthropic, vẫn rơi vào phạm vi PCI DSS và yêu cầu DPA/BAA.
+- **Only the summary is sent; the document stays on your server and is not uploaded to Anthropic at all, so there is no compliance risk whatsoever:** để tóm tắt bạn phải gửi toàn bộ tài liệu (hoặc phần lớn) lên API, không chỉ tóm tắt.
+- **Risk is minimal because the API uses TLS encryption which only protects data in transit not at rest, and does not address PCI DSS data residency or processing requirements:** TLS chỉ bảo vệ trên đường truyền; compliance PCI DSS/HIPAA yêu cầu kiểm soát lưu trữ, xử lý, data residency, DPA/BAA — TLS không đủ.
+
+> Mẹo senior: Luôn tokenize/mask PII/PCI trước khi gửi lên LLM; nếu bắt buộc phải gửi dữ liệu gốc, hãy ký DPA/BAA với nhà cung cấp và kiểm tra data residency.`,
 },
 {
   id: 'qz-ccdv-190',
@@ -3167,13 +3295,20 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
   level: 'mid',
   q: '[Eval] What is the primary purpose of a held-out test set in agent evaluation?',
   options: [
-    'To speed up evaluation by using fewer test cases.',
+    'To speed up evaluation by using fewer test cases and less compute resources overall.',
     'To evaluate on data the agent has NOT seen during prompt tuning, preventing overfitting.',
-    'To allow the LLM to learn new patterns during evaluation.',
-    'To minimize token usage during testing.'
+    'To allow the LLM to learn new patterns during evaluation and improve over time through repeated testing.',
+    'To minimize token usage during testing by running fewer evaluation cases and reusing results.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Tập test held-out (ẩn) là dữ liệu chưa từng dùng để tinh chỉnh prompt, đảm bảo đánh giá khách quan khả năng tổng quát, tránh mô hình "học vẹt" (overfitting) tập dữ liệu cũ.`
+  explain: `**Đáp án đúng: “To evaluate on data the agent has NOT seen during prompt tuning, preventing overfitting.”** Tập test held-out (ẩn) là dữ liệu chưa từng được dùng để tinh chỉnh prompt, đảm bảo đánh giá khách quan khả năng tổng quát của mô hình, tránh tình trạng mô hình "học vẹt" (overfitting) trên tập dữ liệu cũ. Tăng tốc độ, cho mô hình học trong lúc đánh giá, hay tiết kiệm token không phải mục đích.
+
+### Vì sao các phương án còn lại sai
+- **To speed up evaluation by using fewer test cases and less compute resources overall:** held-out set không làm nhanh quá trình đánh giá, mục đích là đảm bảo tính khách quan.
+- **To allow the LLM to learn new patterns during evaluation and improve over time through repeated testing:** đánh giá không phải huấn luyện, mô hình không học trong quá trình được đánh giá.
+- **To minimize token usage during testing by running fewer evaluation cases and reusing results:** held-out set có thể lớn; mục đích là đo lường khả năng tổng quát, không phải tiết kiệm token.
+
+> Mẹo senior: Luôn tách held-out set ngay từ đầu; không bao giờ dùng nó để tinh chỉnh prompt — chỉ dùng cho final evaluation.`,
 },
 {
   id: 'qz-ccdv-192',
@@ -3181,13 +3316,20 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
   level: 'mid',
   q: '[Eval] When using "LLM-as-a-judge" for evaluation, what is crucial for reliability?',
   options: [
-    'Use the cheapest model available as the judge.',
+    'Use the cheapest model available as the judge to reduce evaluation costs significantly.',
     'Calibrate the judge by comparing its scores with human scores on a subset of data.',
-    'Run the judge only once per test case.',
-    'Give the judge a 100-page system prompt.'
+    'Run the judge only once per test case to save time and money but miss inconsistencies.',
+    'Give the judge a 100-page system prompt to cover all possible edge cases and scenarios.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Judge LLM có thể có bias. Cần calibrate bằng cách so sánh điểm của nó với điểm do người chấm trên tập mẫu, để tin cậy độ chính xác trước khi scale.`
+  explain: `**Đáp án đúng: “Calibrate the judge by comparing its scores with human scores on a subset of data.”** Judge LLM có thể có sự thiên vị (bias) như thiên vị vị trí, độ dài, hoặc phong cách. Cần hiệu chỉnh (calibrate) judge bằng cách so sánh điểm của nó với điểm do con người chấm trên một tập mẫu để tin cậy vào độ chính xác của judge trước khi triển khai quy mô. Chỉ dùng model rẻ làm judge thường kém chính xác, chạy một lần không đo được độ nhất quán, và prompt quá dài làm judge bị phân tâm.
+
+### Vì sao các phương án còn lại sai
+- **Use the cheapest model available as the judge to reduce evaluation costs significantly:** model rẻ thường kém khả năng suy luận, đánh giá không chính xác và có thể dẫn đến kết quả sai.
+- **Run the judge only once per test case to save time and money but miss inconsistencies:** judge cũng dùng sampling nên không deterministic, chạy một lần không biết mức độ thay đổi giữa các lần chạy.
+- **Give the judge a 100-page system prompt to cover all possible edge cases and scenarios:** prompt quá dài làm judge mất tập trung và dễ bịa đặt, giảm độ tin cậy của đánh giá.
+
+> Mẹo senior: Bộ calibration nên có ít nhất 50-100 mẫu đa dạng; đo tương quan (Spearman/Pearson) giữa điểm judge và điểm người; chỉ triển khai judge khi tương quan > 0.8.`,
 },
 {
   id: 'qz-ccdv-193',
@@ -3210,13 +3352,20 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
   level: 'mid',
   q: '[Eval] Why should you run agent evaluation tests multiple times?',
   options: [
-    'To increase evaluation cost.',
+    'To increase evaluation cost by using more budget and compute resources without improving result quality.',
     'Agents are non-deterministic (use sampling); multiple runs measure success probability and consistency.',
-    'It does not change the result.',
-    'It only tests network speed.'
+    'It does not change the result since agents are deterministic and always give the same answer every time.',
+    'It only tests network speed and does not measure agent quality or correctness at all, so it is useless for evaluation.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Agent dùng model lấy mẫu (sampling) nên không deterministic. Chạy nhiều lần giúp đo xác suất thành công thực tế (ví dụ: thành công 8/10 lần thay vì 1/1) và độ ổn định.`
+  explain: `**Đáp án đúng: “Agents are non-deterministic (use sampling); multiple runs measure success probability and consistency.”** Agent sử dụng mô hình lấy mẫu (sampling) nên không deterministic. Chạy thử nghiệm nhiều lần giúp đo xác suất thành công thực tế (ví dụ: thành công trong 8/10 lần thay vì 1/1) và độ ổn định. Tăng chi phí không phải mục đích; agent không phải deterministic; tốc độ mạng không phải là metric chính.
+
+### Vì sao các phương án còn lại sai
+- **To increase evaluation cost by using more budget and compute resources without improving result quality:** chi phí là hệ quả, không phải mục đích; mục đích là đo xác suất thành công thực tế.
+- **It does not change the result since agents are deterministic and always give the same answer every time:** agent dùng sampling (temperature, top_p) nên non-deterministic, kết quả có thể khác nhau giữa các lần chạy.
+- **It only tests network speed and does not measure agent quality or correctness at all, so it is useless for evaluation:** chạy nhiều lần đo task success rate, không phải network latency.
+
+> Mẹo senior: Chạy ít nhất 10-20 lần mỗi test case; báo cáo mean ± std-dev hoặc confidence interval 95% cho success rate.`,
 },
 {
   id: 'qz-ccdv-195',
@@ -3238,13 +3387,20 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
   level: 'mid',
   q: '[Eval] What is the danger of overfitting your agent to the test set?',
   options: [
-    'The agent will become too fast.',
+    'The agent will become too fast and skip necessary processing steps.',
     'The agent works perfectly on tests but fails on unseen real-world tasks.',
-    'The agent will use fewer tokens.',
-    'The agent will become too expensive.'
+    'The agent will use fewer tokens because it memorizes the answers.',
+    'The agent will become too expensive to run in production every day.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Overfitting làm agent "học thuộc" tập test, dẫn đến điểm cao trên test nhưng thất bại khi gặp tác vụ thực tế chưa từng thấy — mất tính tổng quát.`
+  explain: `**Đáp án đúng: “The agent works perfectly on tests but fails on unseen real-world tasks.”** Overfitting làm agent "học thuộc" tập test, dẫn đến điểm cao trên test nhưng thất bại thảm hại khi gặp tác vụ thực tế chưa từng thấy — mất khả năng tổng quát (generalization). Vấn đề cốt lõi không phải tốc độ, dùng ít token, hay đắt chi phí, mà là mất khả năng generalize trên dữ liệu mới.
+
+### Vì sao các phương án còn lại sai
+- **The agent will become too fast and skip necessary processing steps:** overfitting không liên quan đến tốc độ; agent có thể vẫn chậm nhưng sai trên dữ liệu mới.
+- **The agent will use fewer tokens because it memorizes the answers:** ghi nhớ đáp án không giảm số token; agent vẫn phải sinh output cho tác vụ mới.
+- **The agent will become too expensive to run in production every day:** chi phí không tăng do overfitting; rủi ro là chất lượng kém trên dữ liệu chưa từng thấy.
+
+> Mẹo senior: Luôn giữ một tập test held-out riêng; nếu điểm test cao nhưng điểm held-out thấp → overfitting; cần đơn giản hóa prompt, thêm nhiều dạng dữ liệu vào tập huấn luyện.`,
 },
 {
   id: 'qz-ccdv-197',
@@ -3252,13 +3408,20 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
   level: 'mid',
   q: '[Eval] For an agent extracting invoice data, what should evaluation measure?',
   options: [
-    'Only the final JSON output.',
+    'Only the final JSON output without checking tool usage or cost.',
     'Final JSON correctness, tool usage accuracy, and total token cost.',
-    'Only total token cost.',
-    'Only time taken.'
+    'Only total token cost without caring about quality or correctness.',
+    'Only time taken ignoring quality, accuracy, and business value.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Đánh giá cần toàn diện: (1) JSON output (có khớp schema, dữ liệu đúng không). (2) Tool usage (có gọi đúng tool, truyền đúng tham số không). (3) Chi phí (token) và độ trễ.`
+  explain: `**Đáp án đúng: “Final JSON correctness, tool usage accuracy, and total token cost.”** Đánh giá cần toàn diện: (1) JSON output (có khớp schema, dữ liệu đúng không). (2) Tool usage (có gọi đúng tool, truyền đúng tham số không). (3) Chi phí (token) và độ trễ. Chỉ xem JSON cuối cùng bỏ qua rủi ro agent gọi tool sai mà may mắn ra đúng kết quả.
+
+### Vì sao các phương án còn lại sai
+- **Only the final JSON output without checking tool usage or cost:** chỉ xem JSON cuối cùng bỏ qua rủi ro agent gọi tool sai mà may mắn ra đúng kết quả, không đáng tin cậy trên dữ liệu mới.
+- **Only total token cost without caring about quality or correctness:** chỉ xem chi phí bỏ qua chất lượng chính xác; agent nhanh và rẻ mà sai dữ liệu thì vô nghĩa.
+- **Only time taken ignoring quality, accuracy, and business value:** chỉ xem thời gian bỏ qua chất lượng và chính xác, agent nhanh mà trả lời sai thì không có giá trị.
+
+> Mẹo senior: Success criteria = outcome checks (assertions) + cost ceiling + latency budget; không hardcode tool sequence.`,
 },
 {
   id: 'qz-ccdv-198',
@@ -3266,13 +3429,20 @@ explain: `**Đáp án đúng: phương án 2.** Eval suite với golden dataset 
   level: 'mid',
   q: '[Eval] What is a "ground truth" for evaluating a RAG agent?',
   options: [
-    'A random guess.',
+    'A random guess without any basis or reference data to compare against and validate the result.',
     'A gold standard answer manually curated by an expert to compare against the agent\'s response.',
-    'The model\'s previous answer.',
-    'The user\'s query.'
+    'The model\'s previous answer from an earlier turn in the same conversation is not a reliable reference.',
+    'The user\'s query submitted by the end user as input to the RAG system is not the answer and should not be used as ground truth for evaluation.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Ground truth là câu trả lời "vàng" (gold standard) do chuyên gia biên soạn, dùng để chấm điểm câu trả lời thực tế của model/agent, đảm bảo sự chính xác.`
+  explain: `**Đáp án đúng: “A gold standard answer manually curated by an expert to compare against the agent\'s response.”** Ground truth là câu trả lời "vàng" (gold standard) do chuyên gia biên soạn cẩn thận: mỗi mẫu có câu hỏi, ngữ cảnh, và câu trả lời đúng kỳ vọng. Nó dùng để chấm điểm tự động (hoặc thủ công) câu trả lời thực tế của agent, đo lường độ chính xác, độ đầy đủ và sự trung thực. Câu trả lời trước của model có thể sai — không thể tự chấm chính mình.
+
+### Vì sao các phương án còn lại sai
+- **A random guess without any basis or reference data to compare against and validate the result:** câu đoán ngẫu nhiên không có cơ sở, không thể dùng làm chuẩn để so sánh.
+- **The model\'s previous answer from an earlier turn in the same conversation is not a reliable reference:** câu trả lời trước của model có thể sai, không thể dùng làm đáp án chuẩn.
+- **The user\'s query submitted by the end user as input to the RAG system is not the answer and should not be used as ground truth for evaluation:** câu truy vấn của người dùng chỉ là đầu vào, không phải đáp án chuẩn.
+
+> Mẹo senior: Ground truth nên do chuyên gia domain viết tay, kèm ngữ cảnh và đáp án mong đợi, dùng để chấm điểm agent theo độ chính xác và độ đầy đủ.`,
 },
 {
   id: 'qz-ccdv-199',
