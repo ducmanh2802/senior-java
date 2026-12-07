@@ -1,16 +1,65 @@
 /* Styles for view "mock" — owner: task T11. Scope every rule under .view-mock */
 
-/* ---------- setup ---------- */
-.view-mock .mock-setup { max-width: 900px; }
+/* ---------- setup: preset + count up front, "Tuỳ chọn nâng cao" folded, sticky start bar (same pattern as quiz) ---------- */
+.view-mock .mock-setup { max-width: 900px; display: grid; gap: 16px; }
+.view-mock .mock-main { display: grid; gap: 16px; }
 .view-mock .mock-setup .card h3 { margin-bottom: .6em; }
+.view-mock .mock-field { min-width: 0; }
+.view-mock .mock-label { margin: 0 0 8px; font-size: var(--fs-sm); font-weight: 600; color: var(--muted); }
+.view-mock .mock-setup .chip { white-space: normal; text-align: left; }
 .view-mock .mock-row { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
 .view-mock .mock-row h4 { margin: 0 0 .5em; font-size: .9rem; color: var(--muted); font-weight: 600; }
 .view-mock .mock-check { display: flex; align-items: center; gap: 8px; margin-top: 16px; cursor: pointer; }
 .view-mock .mock-check input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
-.view-mock .mock-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.view-mock .mock-adv { border-top: 1px solid var(--border); margin-top: -4px; }
+.view-mock .mock-adv > summary {
+  position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px;
+  min-height: 44px; padding: 12px 28px 4px 0; cursor: pointer; list-style: none;
+}
+.view-mock .mock-adv > summary::-webkit-details-marker { display: none; }
+.view-mock .mock-adv > summary::after {
+  content: '▾'; position: absolute; right: 6px; top: 12px; color: var(--muted);
+  transform: rotate(-90deg); transition: transform .15s;
+}
+.view-mock .mock-adv[open] > summary::after { transform: none; }
+.view-mock .mock-adv > summary:hover .mock-adv-title { color: var(--accent); }
+.view-mock .mock-adv > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+.view-mock .mock-adv-title { font-weight: 600; }
+.view-mock .mock-adv-sum { min-width: 0; max-width: 100%; color: var(--muted); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.view-mock .mock-adv-body { display: grid; gap: 16px; padding: 12px 0 2px; }
+.view-mock .mock-adv-body .mock-check, .view-mock .mock-coding .mock-check { margin-top: 0; }
+.view-mock .mock-coding { display: grid; gap: 12px; }
+.view-mock .mock-coding > .mock-label { margin: 0; }
+
+/* the bar says what "Bắt đầu" will run; it rests on the bottom tab bar (--tabbar-h is 0 on desktop) */
+.view-mock .mock-actions {
+  position: sticky; bottom: var(--tabbar-h, 0px); z-index: 6;
+  display: flex; align-items: center; gap: 12px; padding: 12px 16px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg);
+}
+.view-mock .mock-actions-info { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.view-mock .mock-actions-sum { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.35; }
+.view-mock .mock-actions-sub { font-size: var(--fs-sm); color: var(--muted); }
+.view-mock .mock-start-btn { flex: none; padding: 11px 22px; font-size: 1rem; }
+.view-mock .mock-start-btn kbd { background: transparent; color: inherit; border-color: color-mix(in srgb, currentColor 45%, transparent); }
+@media (hover: none) { .view-mock .mock-start-btn kbd { display: none; } }
 @media (max-width: 640px) {
-  .view-mock .mock-actions { position: sticky; bottom: 0; z-index: 4; background: var(--surface); padding: 10px 0; box-shadow: 0 -2px 6px var(--shadow); }
-  .view-mock .mock-setup { padding-bottom: 96px; }
+  .view-mock .mock-setup { gap: 14px; }
+  /* preset quick picks: one swipeable line (fading edge) instead of 3–4 wrapped rows */
+  .view-mock .mock-xrow {
+    flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+    margin: -4px -16px; padding: 4px 16px; scroll-padding-inline: 16px;
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 28px), transparent);
+  }
+  .view-mock .mock-xrow::-webkit-scrollbar { display: none; }
+  .view-mock .mock-xrow > .chip { flex: none; white-space: nowrap; }
+  .view-mock .mock-actions { margin: 0 -16px; padding: 10px 16px; border-width: 1px 0 0; border-radius: 0; }
+  .view-mock .mock-start-btn kbd { display: none; }
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .view-mock .mock-setup .chip, .view-mock .mock-start-btn { min-height: 44px; }
+}
 .view-mock .mock-avail { color: var(--muted); font-size: .9rem; }
 .view-mock .mock-warn { color: var(--warn); margin: 4px 0 0; }
 

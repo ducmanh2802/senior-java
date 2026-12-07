@@ -6,6 +6,7 @@
   App.i18n.add({
     vi: {
       'dash.title': 'Tổng quan',
+      'dash.reviewAll': 'Ôn tập hôm nay: {n} mục đến hạn',
       'dash.morning': 'Chào buổi sáng', 'dash.afternoon': 'Chào buổi chiều', 'dash.evening': 'Chào buổi tối',
       'dash.daysLeft': 'Còn {n} ngày tới buổi phỏng vấn',
       'dash.daysLeftAt': 'Còn {n} ngày tới buổi phỏng vấn {company}',
@@ -147,6 +148,7 @@
     },
     en: {
       'dash.title': 'Home',
+      'dash.reviewAll': 'Review today: {n} due',
       'dash.morning': 'Good morning', 'dash.afternoon': 'Good afternoon', 'dash.evening': 'Good evening',
       'dash.daysLeft': '{n} days until your interview',
       'dash.daysLeftAt': '{n} days until your {company} interview',
@@ -853,6 +855,11 @@
   let quotePick = Math.random();
 
   function srcName(s) { return tr('src.' + s); }
+  // compact link under today's tasks to the whole due queue (#/review: questions, algos, lessons, labs, bugs)
+  function reviewLine() {
+    const n = App.review ? App.review.count() : 0;
+    return n ? '<p class="db-today-more small"><a href="#/review">🔁 ' + App.esc(tr('reviewAll', { n })) + ' →</a></p>' : '';
+  }
 
   function todayHtml(pomo, menuOpen) {
     const src = currentSource();
@@ -926,6 +933,7 @@
       list +
       (rows.length && !open.length && !d.week ? '<p class="db-celebrate">' + tr('missionDone') + '</p>' : '') +
       (d.more ? '<p class="db-today-more small"><a href="' + App.esc(d.more.href) + '">' + App.esc(d.more.label) + ' →</a></p>' : '') +
+      reviewLine() +
       core +
       '<div class="db-today-foot">' +
         '<span class="db-src small"><span class="db-dim-i">' + tr('srcLabel') + ':</span> <b>' + App.esc(srcName(src)) + '</b> · ' +
@@ -980,7 +988,7 @@
     const today = App.store.day() || {};
     let week = 0;
     for (let i = 0; i < 7; i++) week += (App.store.day(App.dayKey(Date.now() - i * DAY)) || {}).minutes || 0;
-    const due = dueItems().length;
+    const due = App.review ? App.review.count() : dueItems().length;   // every kind due (#/review), not just questions + algos
     const readiness = pct(st.known, st.total);
     let tier = 0;
     TIERS.forEach((v, i) => { if (readiness >= v) tier = i; });
@@ -991,7 +999,7 @@
       cell('🔥', String(streak), streak ? tr('streak') : tr('streakZero'), '') +
       cell('✅', st.known + '<small>/' + st.total + '</small>', tr('known'),
         tr('tier' + tier) + (today.known ? ' · <em class="db-up">' + tr('knownToday', { n: today.known }) + '</em>' : '')) +
-      cell('🔁', String(due), tr('stDue'), '', due ? '#/flash/due' : '') +
+      cell('🔁', String(due), tr('stDue'), '', '#/review') +
       cell('⏱️', String(week), tr('stWeek'), tr('stToday', { n: today.minutes || 0, g: GOAL_MIN })) +
     '</section>';
   }

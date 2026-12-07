@@ -622,7 +622,7 @@ body::after {   /* the trail: dots climbing from the bottom-left to the summit *
 .ans-toc-ico { flex: none; line-height: 1; }
 .ans-toc-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* jumps to a section (chips, a view's own outline links) stop below the sticky bars: --ans-line is set by answer.js */
-.ans[data-toc] > .ans-sec, .ans[data-toc] > .ans-sec > summary h4 { scroll-margin-top: var(--ans-line, calc(var(--topbar-h, 0px) + 56px)); }
+.ans[data-ans-has-toc] > .ans-sec, .ans[data-ans-has-toc] > .ans-sec > summary h4 { scroll-margin-top: var(--ans-line, calc(var(--topbar-h, 0px) + 56px)); }
 /* 🎯 summary + sample answer (+ Senior tip) only; step mode ignores it, since it walks through every part */
 .ans.is-focus:not(.is-step) > :is(.ans-sec:not([data-ans-sample]), .ans-intro, .ans-toc) { display: none; }
 .ans-focus-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }

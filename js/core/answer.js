@@ -129,7 +129,8 @@
     const sample = secs.length >= 2 && heads.some(h => h.sample);   // 🎯 needs something else to hide
     const focus = sample && focusOn();
     return '<div class="ans' + (focus ? ' is-focus' : '') + '" data-ans data-lang="' + lang + '" data-n="' + secs.length + '"' +
-        (toc ? ' data-toc' : '') + (sample ? ' data-sample' : '') + '>' +
+      // NOT data-toc: bank.js already handles clicks on [data-toc] (its own outline links) and stops them
+        (toc ? ' data-ans-has-toc' : '') + (sample ? ' data-sample' : '') + '>' +
       '<div class="ans-bar">' +
         '<button type="button" class="btn sm" data-ans-mode>' + App.esc(t('step')) + '</button>' +
         (sample ? '<button type="button" class="btn sm ans-focus-btn" data-ans-focus aria-pressed="' + focus + '" title="' + App.esc(t('focusHint')) + '">' + App.esc(t('focus')) + '</button>' : '') +
@@ -196,7 +197,7 @@
   function scan() {
     scanTimer = 0;
     sweep();
-    const list = document.querySelectorAll('.ans[data-toc]');
+    const list = document.querySelectorAll('.ans[data-ans-has-toc]');
     for (let i = 0; i < list.length; i++) {
       const w = list[i];
       if (states.has(w) || waiting.has(w)) continue;

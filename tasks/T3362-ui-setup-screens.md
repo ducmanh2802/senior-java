@@ -40,3 +40,5 @@ Một agent trước đã làm dở task này: `logs/drafts/T3362-setup.patch` (
 
 ## Notes
 Reviewed-by: verify-only (code/UI task)
+
+- 2026-12-07 (integrator, QA trình duyệt): mock.css chưa có style cho màn thiết lập mới (bản nháp không có mock.css). Ở 360px nút "Bắt đầu phỏng vấn" bị thanh tab che, chữ dính nhau ("nâng cao7 chủ đề"). Thêm khối setup theo mẫu quiz.css (thanh dính bottom: var(--tabbar-h)). Sửa luôn @media thiếu dấu } từ commit 57e0e5df (mọi rule phiên mock chỉ áp dụng ở ≤640px).

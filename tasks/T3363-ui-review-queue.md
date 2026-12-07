@@ -41,3 +41,5 @@ Chỉ sửa file trong Owns. Không mở trình duyệt (AGENTS.md luật 9).
 ## Notes
 Applied draft patch T3363-review.patch. Added review route to data-manifest (views + routes.review=['index']) and bumped eager budget 400→410 KB (pre-existing 405). validate OK, check-budget OK.
 Reviewed-by: verify-only (code/UI task)
+
+- 2026-12-07 (integrator, QA trình duyệt): phần dashboard.js của bản nháp bị guard của T3367 revert khi hai task chạy song song nên commit 6f841e2 thiếu. Đã áp lại: link "Ôn tập hôm nay: N mục đến hạn →" dưới việc hôm nay, ô 🔁 trỏ #/review và đếm theo App.review.count().

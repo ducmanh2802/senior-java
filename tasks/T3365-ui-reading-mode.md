@@ -46,3 +46,5 @@ Một agent trước đã làm gần xong (unit check đã qua, chưa test giao 
 - Ngưỡng TOC: ≥ 4 mục ### hoặc ≥ 3000 ký tự.
 - Chế độ "📖 Học từng bước" và "🎯 Chỉ xem Tóm tắt + Trả lời mẫu" loại trừ nhau: bật step mode thì tắt focus mode (và ngược lại); focus mode chỉ tác dụng khi không ở step mode.
 Reviewed-by: verify-only (code/UI task)
+
+- 2026-12-07 (integrator, QA trình duyệt): trong #/bank mọi nút của đáp án (chip mục lục, 🎯, Học từng bước, Thu gọn) không chạy: khung .ans mang thuộc tính data-toc, mà bank.js đã có handler cho [data-toc] gọi preventDefault + stopPropagation. Đổi thành data-ans-has-toc (answer.js, base.css). bank.js bỏ khối "Mục lục" cũ khi App.ui.answer có (trùng với chip mục lục).

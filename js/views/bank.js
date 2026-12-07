@@ -342,7 +342,9 @@
       '&labels=content';
     const items = tocItems(q.a);
     let toc = '';
-    if (items.length > 1) {
+    // App.ui.answer draws its own sticky chip table of contents for long answers (js/core/answer.js): this list only
+    // remains as the fallback when that renderer is missing
+    if (items.length > 1 && !App.ui.answer) {
       const links = items.map((t, i) => '<a href="#' + esc(secId(q.id, i)) + '" data-toc="' + esc(q.id) + '" data-idx="' + i + '">' + esc(t) + '</a>').join('');
       toc = '<nav class="bank-toc" aria-label="Mục lục đáp án"><div class="bank-toc-title">Mục lục</div><div class="bank-toc-list">' + links + '</div></nav>';
     }
