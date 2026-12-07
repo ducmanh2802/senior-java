@@ -1896,14 +1896,14 @@ Hàng đợi bền bỉ (durable queues) + xác nhận (acks) + thư tử chết
 - "Gửi kết quả qua email (không phải tích hợp hệ thống, không tin cậy tự động)": sai vì không phải tích hợp hệ thống.
 
 > Mẹo phỏng vấn: để kết quả AI đến hệ thống khác tin cậy, hãy dùng hàng đợi tin nhắn bền bỉ với xác nhận và thư tử chết chứ không gọi HTTP một chiều.` },
-{ id: 'qz-ccap-333', topic: 'claude', level: 'mid', q: '[Governance & Risk] What is the most important consideration when using Claude to process personal data under GDPR?', options: ['Performance only', 'Lawful basis, data minimization, and user rights (access/deletion)', 'Model size', 'Cost'], answer: 1, explain: `**Tóm tắt:** Lawful basis, data minimization, user rights.
+{ id: 'qz-ccap-333', topic: 'claude', level: 'mid', q: '[Governance & Risk] What is the most important consideration when using Claude to process personal data under GDPR?', options: ['Performance only (không liên quan đến tuân thủ GDPR, chỉ đo hiệu năng không phải pháp lý)', 'Lawful basis, data minimization, and user rights (access/deletion)', 'Model size (không liên quan đến bảo vệ dữ liệu cá nhân, chỉ là khả năng mô hình)', 'Cost (chi phí không phải tiêu chí pháp lý GDPR)'], answer: 1, explain: `**Tóm tắt:** Lawful basis, data minimization, user rights.
  
 ### Vì sao đáp án đúng
  **GDPR** requires lawful basis, minimization, and rights like access/deletion. Technical controls must support these.
  
 ### Vì sao các phương án sai
  - **Performance/size/cost:** not compliance.` },
-{ id: 'qz-ccap-334', topic: 'claude', level: 'mid', q: '[Enterprise Integration] Which approach best manages rate limits across multiple services calling Claude?', options: ['Each service calls independently', 'Centralized rate limiter / token bucket with shared quota', ' Retry on 429 without backoff', ' Increase concurrency blindly'], answer: 1, explain: `**Tóm tắt:** Centralized rate limiter / token bucket with shared quota.
+{ id: 'qz-ccap-334', topic: 'claude', level: 'mid', q: '[Enterprise Integration] Which approach best manages rate limits across multiple services calling Claude?', options: ['Each service calls independently (không phối hợp quota, dễ gây 429 và không công bằng giữa các service)', 'Centralized rate limiter / token bucket with shared quota', ' Retry on 429 without backoff (thử lại ngay gây tải thêm và có thể bị chặn lâu hơn)', ' Increase concurrency blindly (tăng tải không kiểm soát, làm tình trạng rate limit tệ hơn)'], answer: 1, explain: `**Tóm tắt:** Centralized rate limiter / token bucket with shared quota.
  
 ### Vì sao đáp án đúng
  **Centralized limiter** coordinates quota across services, prevents collective overrun.
@@ -1912,7 +1912,7 @@ Hàng đợi bền bỉ (durable queues) + xác nhận (acks) + thư tử chết
  - **Independent:** overrun.
  - **Retry no backoff:** amplifies.
  - **Blind concurrency:** 429s.` },
-{ id: 'qz-ccap-335', topic: 'claude', level: 'lead', q: '[Governance & Risk] Which control best reduces risk of data exfiltration via Claude outputs?', options: ['Allow model to output any data', 'Output filtering/redaction of PII and sensitive data before returning to user', ' Log all outputs', ' Disable logging'], answer: 1, explain: `**Tóm tắt:** Output filtering/redaction of PII and sensitive data.
+{ id: 'qz-ccap-335', topic: 'claude', level: 'lead', q: '[Governance & Risk] Which control best reduces risk of data exfiltration via Claude outputs?', options: ['Allow model to output any data (không kiểm soát, có thể lộ PII và dữ liệu nhạy cảm ra ngoài)', 'Output filtering/redaction of PII and sensitive data before returning to user', ' Log all outputs (chỉ ghi nhật ký không ngăn rò rỉ, vẫn để dữ liệu nhạy cảm đi qua)', ' Disable logging (không phải biện pháp ngăn rò rỉ, chỉ tắt theo dõi)'], answer: 1, explain: `**Tóm tắt:** Output filtering/redaction of PII and sensitive data.
  
 ### Vì sao đáp án đúng
  **Output redaction** prevents sensitive data from reaching unauthorized users even if in context.
@@ -1921,7 +1921,7 @@ Hàng đợi bền bỉ (durable queues) + xác nhận (acks) + thư tử chết
  - **Allow any:** leak risk.
  - **Logging alone:** not prevention.
  - **Disable logging:** loses audit.` },
-{ id: 'qz-ccap-336', topic: 'claude', level: 'mid', q: '[Enterprise Integration] For a RAG pipeline using Claude, what is the most important quality control on retrieved context?', options: ['Retrieve as many docs as possible', 'Relevance ranking and filtering to avoid injecting noise/irrelevant info', ' Random retrieval', ' No deduplication'], answer: 1, explain: `**Tóm tắt:** Relevance ranking and filtering.
+{ id: 'qz-ccap-336', topic: 'claude', level: 'mid', q: '[Enterprise Integration] For a RAG pipeline using Claude, what is the most important quality control on retrieved context?', options: ['Retrieve as many docs as possible (đưa quá nhiều ngữ cảnh nhiễu, làm giảm độ chính xác truy xuất)', 'Relevance ranking and filtering to avoid injecting noise/irrelevant info', ' Random retrieval (không đảm bảo liên quan, chất lượng câu trả lời kém)', ' No deduplication (trùng lặp tài liệu, lãng phí context window và gây nhiễu)'], answer: 1, explain: `**Tóm tắt:** Relevance ranking and filtering.
  
 ### Vì sao đáp án đúng
  **Relevance control** prevents context pollution and hallucination from irrelevant docs.
@@ -1930,7 +1930,7 @@ Hàng đợi bền bỉ (durable queues) + xác nhận (acks) + thư tử chết
  - **Max docs:** noise.
  - **Random:** irrelevant.
  - **No dedup:** duplicates.` },
-{ id: 'qz-ccap-337', topic: 'claude', level: 'lead', q: '[Governance & Risk] Which is the best way to ensure model updates do not break production behavior?', options: ['Auto-upgrade to latest model immediately', 'Pin model version, run regression tests on golden set, then canary deploy', ' Never update', ' Manual spot check only'], answer: 1, explain: `**Tóm tắt:** Pin version, regression tests on golden set, canary deploy.
+{ id: 'qz-ccap-337', topic: 'claude', level: 'lead', q: '[Governance & Risk] Which is the best way to ensure model updates do not break production behavior?', options: ['Auto-upgrade to latest model immediately (có thể phá vỡ hành vi production do thay đổi model)', 'Pin model version, run regression tests on golden set, then canary deploy', ' Never update (bỏ lỡ cải tiến và vá lỗi, không bền vững)', ' Manual spot check only (mẫu nhỏ, không đại diện, không bắt được regression)'], answer: 1, explain: `**Tóm tắt:** Pin version, regression tests on golden set, canary deploy.
  
 ### Vì sao đáp án đúng
  **Pinning + regression + canary** detects regressions before full rollout.
@@ -1948,7 +1948,7 @@ Hàng đợi bền bỉ (durable queues) + xác nhận (acks) + thư tử chết
  - **Giant prompt:** ambiguity.
  - **Vague:** unpredictable.
  - **No examples:** less guidance.` },
-{ id: 'qz-ccap-339', topic: 'claude', level: 'senior', q: '[Governance & Risk] Which control best addresses bias in training data for a Claude-based system?', options: [' Ignore bias', ' Data auditing, representative sampling, and ongoing fairness monitoring', ' Use only majority class data', ' Increase model size'], answer: 1, explain: `**Tóm tắt:** Data auditing, representative sampling, ongoing fairness monitoring.
+{ id: 'qz-ccap-339', topic: 'claude', level: 'senior', q: '[Governance & Risk] Which control best addresses bias in training data for a Claude-based system?', options: [' Ignore bias (bỏ qua bias làm hệ thống phân biệt đối xử và vi phạm công bằng)', ' Data auditing, representative sampling, and ongoing fairness monitoring', ' Use only majority class data (làm mất đại diện các nhóm thiểu số, tăng bias)', ' Increase model size (mô hình lớn hơn không tự động loại bỏ bias trong dữ liệu)'], answer: 1, explain: `**Tóm tắt:** Data auditing, representative sampling, ongoing fairness monitoring.
  
 ### Vì sao đáp án đúng
  **Data governance** ensures representative data and continuous fairness checks.
