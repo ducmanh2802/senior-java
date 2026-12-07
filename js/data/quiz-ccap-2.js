@@ -1556,24 +1556,28 @@ Trước khi ra mắt, cần một cách đo chất lượng khách quan. Bộ v
 ### Vì sao các phương án sai
  - **Publish model weights:** không applicable (Claude weights không public), và không giúp transparency cho quyết định cụ thể.
  - **Hide logic:** opposite of transparency, vi phạm responsible AI principles.` },
-{ id: 'qz-ccap-300', topic: 'claude', level: 'senior', q: '[Governance & Risk] A company uses Claude for employee performance reviews. The system prompt says "be fair and unbiased." An audit reveals the system consistently rates women lower than men for similar achievements. What is the root cause?', options: ['The model is inherently sexist and cannot be fixed', 'System prompt instructions are soft constraints; without measurable fairness metrics, bias testing, and calibrated evaluation rubrics, the model reproduces societal biases in training data', 'The temperature was set too high', 'The prompt was too short'], answer: 1, explain: `**Tóm tắt:** System prompt là soft constraint; không có fairness metrics, bias testing, và calibrated rubrics thì model reproduce societal biases.
- 
+{ id: 'qz-ccap-300', topic: 'claude', level: 'senior', q: '[Quản trị & Rủi ro] Một công ty dùng Claude để đánh giá hiệu suất nhân viên. Lời nhắc hệ thống (system prompt) nói "đánh giá công bằng, không kỳ thị." Kiểm tra phát hiện hệ thống liên tục đánh giá phụ nữ thấp hơn nam với thành tựu tương tự. Nguyên nhân gốc (root cause) là gì?', options: ['Mô hình ngôn ngữ bản chất kỳ thị phụ nữ nên không thể khắc phục được bằng công nghệ hiện có, chỉ cần đổi lời nhắc là xong', 'Lời nhắc hệ thống chỉ là gợi ý mềm (soft constraint); thiếu số liệu công bằng và kiểm tra Bias thì mô hình tái lập Bias xã hội', 'Nhiệt độ (temperature) quá cao làm đầu ra ngẫu nhiên hơn, nhưng không tạo ra Bias đánh giá giữa nam và nữ', 'Lời nhắc hệ thống quá ngắn nên thiếu hướng dẫn đánh giá hiệu suất, nhưng độ dài câu không phải nguyên nhân Bias'], answer: 1, explain: `**Tóm tắt:** Lời nhắc hệ thống (system prompt) chỉ là gợi ý mềm; nếu thiếu số liệu công bằng, kiểm tra Bias và thang chấm hiệu chuẩn thì Claude tái lập Bias xã hội có sẵn trong dữ liệu huấn luyện, không phải do mô hình bản chất kỳ thị.
+
 ### Vì sao đáp án đúng
- **"Be fair" trong prompt** chỉ là lời nhắc mềm (soft constraint). Model học từ training data chứa societal biases. Không có **measurable fairness metrics** (đo lường), **bias testing** (test đối phó), và **calibrated rubrics** (thang chấm hiệu chuẩn) thì không thể detect hay mitigate bias. Root cause là thiếu governance framework, không phải model bản chất.
- 
-### Vì sao các phương án sai
- - **Model inherently sexist:** không constructive, bỏ qua việc có thể mitigate bằng engineering.
- - **Temperature too high:** temperature ảnh hưởng randomness, không phải bias hệ thống.
- - **Prompt too short:** độ dài prompt không liên quan đến bias.` },
-{ id: 'qz-ccap-301', topic: 'claude', level: 'senior', q: '[Governance & Risk] A multinational corporation uses Claude through a single Anthropic API key shared across 20 business units. Legal discovers this violates data processing agreements that require per-unit data isolation. What is the correct remediation?', options: ['Continue using the shared key but add unit names to prompts', 'Issue separate API keys per business unit, enforce per-unit data routing at the gateway, and update data processing agreements', 'Disable Claude for all units', 'Use one key but encrypt prompts per unit'], answer: 1, explain: `**Tóm tắt:** API key riêng per unit, gateway enforce per-unit routing, cập nhật DPA.
- 
+Lời nhắc hệ thống (system prompt) là hướng dẫn hàng đầu cho mô hình, nhưng "đánh giá công bằng" chỉ là ràng buộc mềm (soft constraint) — một yêu cầu đề xuất, không phải lệnh cưỡng chế. Claude học từ dữ liệu huấn luyện chứa Bias xã hội (ví dụ đánh giá phụ nữ thấp hơn nam trong tình huống tương tự). Khi không có số liệu đo tính công bằng (fairness metrics), kiểm tra Bias (bias testing) và thang chấm hiệu chuẩn (calibrated rubrics), đội không phát hiện và không khắc phục sai lệch. Root cause là thiếu khung quản trị (governance framework), không phải mô hình bản chất kỳ thị.
+
+### Vì sao từng phương án sai
+- "Mô hình ngôn ngữ bản chất kỳ thị phụ nữ nên không thể khắc phục được bằng công nghệ hiện có, chỉ cần đổi lời nhắc là xong": sai vì mô hình không bản chất kỳ thị; sai lệch đến từ dữ liệu huấn luyện và có thể giảm bằng kiểm tra, thang chấm và can thiệp kỹ thuật.
+- "Nhiệt độ (temperature) quá cao làm đầu ra ngẫu nhiên hơn, nhưng không tạo ra Bias đánh giá giữa nam và nữ": sai vì nhiệt độ chỉ điều khiển độ ngẫu nhiên của đầu ra, không tạo ra Bias hệ thống giữa các nhóm giới.
+- "Lời nhắc hệ thống quá ngắn nên thiếu hướng dẫn đánh giá hiệu suất, nhưng độ dài câu không phải nguyên nhân Bias": sai vì vấn đề cốt lõi không phải độ dài lời nhắc, mà là thiếu số liệu công bằng, kiểm tra Bias và thang chấm hiệu chuẩn để phát hiện và xử lý Bias.
+
+> Mẹo phỏng vấn: khi phát hiện AI đánh giá sai lệch theo nhóm, hãy tạm dừng hệ thống, kiểm tra Bias với dữ liệu phản đối (counterfactual) và yêu cầu con người đánh giá lại cho đến khi có bản sửa đã xác nhận.` },
+{ id: 'qz-ccap-301', topic: 'claude', level: 'senior', q: '[Quản trị & Rủi ro] Một tập đoàn đa quốc gia dùng Claude qua một khóa API Anthropic dùng chung cho 20 đơn vị nghiệp vụ. Pháp luật phát hiện điều này vi phạm thỏa thuận xử lý dữ liệu yêu cầu cô lập dữ liệu theo từng đơn vị. Cách khắc phục đúng là gì?', options: ['Tiếp tục dùng khóa chung nhưng thêm tên đơn vị vào lời nhắc (lời nhắc không phải ranh giới bảo mật, dữ liệu vẫn dùng chung ở nhà cung cấp)', 'Cấp khóa API riêng cho từng đơn vị, định tuyến dữ liệu tại gateway và cập nhật thỏa thuận xử lý dữ liệu', 'Tắt Claude cho tất cả đơn vị nghiệp vụ, mất toàn bộ giá trị kinh doanh', 'Dùng một khóa nhưng mã hóa lời nhắc theo từng đơn vị (mã hóa không thay đổi quan hệ xử lý dữ liệu)'], answer: 1, explain: `**Tóm tắt:** Cấp khóa API riêng cho từng đơn vị, định tuyến dữ liệu theo đơn vị tại cổng (gateway) và cập nhật thỏa thuận xử lý dữ liệu (DPA) để khắc phục vi phạm và ngăn chặn lại sau này.
+
 ### Vì sao đáp án đúng
- **Separate API keys** tạo accountability boundary: unit nào dùng key nào, quota nào, audit log nào. **Gateway routing** enforce data isolation: unit A data không bao giờ đi qua key của unit B. **Updated DPAs** phản ánh kiến trúc mới. Ba bước này remediate violation và prevent recurrence.
- 
-### Vì sao các phương án sai
- - **Shared key + unit names in prompt:** prompt không phải security boundary; data vẫn shared ở provider level.
- - **Disable all:** overkill, mất business value.
- - **Encrypt prompts:** provider vẫn nhận data, encryption không thay đổi data processing relationship.` },
+Khóa API riêng tạo ranh giới về trách nhiệm: biết đơn vị nào dùng khóa nào, quota nào, nhật ký review nào. Định tuyến dữ liệu theo đơn vị tại gateway đảm bảo dữ liệu của đơn vị A không bao giờ đi qua khóa của đơn vị B. Cập nhật DPA phản ánh kiến trúc mới. Ba bước này khắc phục vi phạm và ngăn ngừa việc lặp lại.
+
+### Vì sao từng phương án sai
+- "Tiếp tục dùng khóa chung nhưng thêm tên đơn vị vào lời nhắc (lời nhắc không phải ranh giới bảo mật, dữ liệu vẫn dùng chung ở nhà cung cấp)": sai vì lời nhắc không phải ranh giới bảo mật; dữ liệu vẫn được xử lý chung ở cấp nhà cung cấp.
+- "Tắt Claude cho tất cả đơn vị nghiệp vụ, mất toàn bộ giá trị kinh doanh": sai vì biện pháp quá dramatic, mất đi giá trị kinh doanh mà không cần thiết.
+- "Dùng một khóa nhưng mã hóa lời nhắc theo từng đơn vị (mã hóa không thay đổi quan hệ xử lý dữ liệu)": sai vì nhà cung cấp vẫn nhận dữ liệu, mã hóa không thay đổi quan hệ xử lý dữ liệu theo thỏa thuận.
+
+> Mẹo phỏng vấn: dữ liệu riêng rành ranh giới do khóa và kiến trúc định tuyến tạo ra, không phải do tên trong lời nhắc hay mã hóa.` },
 { id: 'qz-ccap-302', topic: 'claude', level: 'lead', multi: true, q: '[Governance & Risk] A company deploys a Claude-powered chatbot for customer service. Which two incident response preparations are essential? (Choose 2)', options: ['A runbook with: provider status check, health check commands, failover procedure, and error code dashboard', 'A plan to blame the vendor immediately', 'No preparation needed because AI never fails', 'Delete all logs when an incident occurs', 'A communication and escalation plan: named on-call owners, severity levels, and pre-written customer status messages'], answer: [0, 4], explain: `**Tóm tắt:** Runbook có provider status check, health check, failover procedure, error code dashboard; và kế hoạch liên lạc/escalation có người trực, mức độ nghiêm trọng, mẫu thông báo khách hàng.
  
 ### Vì sao đáp án đúng
@@ -1583,15 +1587,17 @@ Trước khi ra mắt, cần một cách đo chất lượng khách quan. Bộ v
  - **Blame vendor:** không giải quyết incident, làm mất relationship.
  - **No prep:** AI systems fail (rate limits, model errors, provider outages).
  - **Delete logs:** phá hủy evidence, vi phạm compliance, không thể root cause.` },
-{ id: 'qz-ccap-303', topic: 'claude', level: 'lead', q: '[Governance & Risk] A financial services firm uses Claude for fraud detection. The model flags a transaction as fraudulent. The customer disputes. Which governance artifact is most important for resolving the dispute?', options: ['The model confidence score only', 'A complete decision trace: input features, model version, prompt version, reasoning, and the specific rules that triggered the flag', 'A verbal explanation from the data scientist', 'The raw model output without context'], answer: 1, explain: `**Tóm tắt:** Complete decision trace: input features, model version, prompt version, reasoning, specific triggered rules.
- 
+{ id: 'qz-ccap-303', topic: 'claude', level: 'lead', q: '[Quản trị & Rủi ro] Một công ty tài chính dùng Claude để phát hiện giao dịch gian lận. Mô hình đánh dấu một giao dịch là gian lận. Khách hàng kháng cáo. Bản ghi quản trị (governance artifact) quan trọng nhất để giải quyết kháng cáo là gì?', options: ['Chỉ điểm số tin cậy (confidence score) của mô hình, nhưng không nói tại sao giao dịch bị đánh dấu', 'Dấu vết quyết định: đặc trưng đầu vào, phiên bản mô hình, lời nhắc, lý do và quy tắc kích hoạt', 'Giải thích bằng lời của nhà khoa học dữ liệu, không thể kiểm chứng hay tái lập sau này', 'Đầu ra thô của mô hình không có ngữ cảnh, thiếu đặc trưng đầu vào và lý do'], answer: 1, explain: `**Tóm tắt:** Dấu vết quyết định (decision trace) — đặc trưng đầu vào, phiên bản mô hình, phiên bản lời nhắc, lý do và quy tắc kích hoạt — là bằng chứng quan trọng nhất để giải quyết kháng cáo và thỏa mãn nhà quản lý.
+
 ### Vì sao đáp án đúng
- **Decision traceability** là yêu cầu cốt lõi của responsible AI governance (EU AI Act, SR 11-7, Model Risk Management). Cần: input features (gì trigger), model version (phiên bản nào), prompt version (hướng dẫn nào), reasoning (tại sao), specific rules (rule nào). Trace này cho phép reproduce, audit, và explain cho customer/regulator.
- 
-### Vì sao các phương án sai
- - **Confidence score only:** không giải thích tại sao, không actionable.
- - **Verbal explanation:** không reproducible, không auditable, phụ thuộc memory.
- - **Raw output without context:** thiếu input features và reasoning, không thể verify.` },
+Dấu vết quyết định là yêu cầu cốt lõi của quản trị AI có trách nhiệm (ví dụ EU AI Act, SR 11-7, quản lý rủi ro mô hình). Nó chứa: đặc trưng đầu vào (gì kích hoạt cờ đánh dấu), phiên bản mô hình (phiên bản nào chạy), phiên bản lời nhắc (hướng dẫn nào áp dụng), lý do (tại sao đánh dấu) và quy tắc cụ thể (rule nào kích hoạt). Với dấu vết này, đội có thể tái lập, kiểm tra và giải thích cho khách hàng cũng như nhà quản lý tại sao giao dịch bị cấm.
+
+### Vì sao từng phương án sai
+- "Chỉ điểm số tin cậy (confidence score) của mô hình, nhưng không nói tại sao giao dịch bị đánh dấu": sai vì điểm số không giải thích lý do và không thể xử lý để khắc phục.
+- "Giải thích bằng lời của nhà khoa học dữ liệu, không thể kiểm chứng hay tái lập sau này": sai vì lời nói bằng miệng không thể tái lập, không thể kiểm tra và phụ thuộc vào trí nhớ cá nhân.
+- "Đầu ra thô của mô hình không có ngữ cảnh, thiếu đặc trưng đầu vào và lý do": sai vì chỉ có đầu ra mà không có đầu vào và lý do thì không thể xác minh quyết định đúng hay sai.
+
+> Mẹo phỏng vấn: khi khách hàng hoặc nhà quản lý kháng cáo quyết định của AI, hãy xuất dấu vết quyết định đầy đủ thay vì chỉ cho điểm số tin cậy hay lời giải thích bằng miệng.` },
 { id: 'qz-ccap-304', topic: 'claude', level: 'lead', multi: true, q: '[Governance & Risk] An AI system processes sensitive personal data. Which two data protection measures are required by GDPR and similar regulations? (Choose 2)', options: ['Data minimization: only send fields necessary for the task', 'Purpose limitation: declare and enforce specific purposes for each processing activity', 'Send all data to the model for better accuracy', 'Store prompts and outputs indefinitely for future training'], answer: [0, 1], explain: `**Tóm tắt:** Data minimization (chỉ gửi field cần thiết) và Purpose limitation (khai báo và enforce mục đích cụ thể).
  
 ### Vì sao đáp án đúng
@@ -1600,24 +1606,28 @@ Trước khi ra mắt, cần một cách đo chất lượng khách quan. Bộ v
 ### Vì sao các phương án sai
  - **Send all data:** vi phạm data minimization.
  - **Store indefinitely:** vi phạm storage limitation, và training purpose cần consent riêng.` },
-{ id: 'qz-ccap-305', topic: 'claude', level: 'senior', q: '[Governance & Risk] A company uses Claude to screen job applications. The system prompt says "evaluate fairly." An audit finds the system rejects candidates with non-Western names at 3x the rate. What immediate action should governance require?', options: ['Deploy a fix immediately without testing', 'Suspend the automated screening, conduct a bias audit with counterfactual testing, and require human review for all decisions until validated fix is deployed', 'Change the prompt to "be very very fair"', 'Ignore the audit because the model is from a reputable vendor'], answer: 1, explain: `**Tóm tắt:** Suspend automated screening, bias audit với counterfactual testing, human review cho tất cả quyết định cho đến khi fix được validate.
- 
+{ id: 'qz-ccap-305', topic: 'claude', level: 'senior', q: '[Quản trị & Rủi ro] Một công ty dùng Claude để lọc đơn xin việc. Lời nhắc hệ thống nói "đánh giá công bằng." Kiểm tra phát hiện hệ thống từ chối ứng viên có tên không phải phương Tây ở mức gấp 3 lần. Hành động ngay lập tức mà quản trị nên yêu cầu là gì?', options: ['Triển khai bản sửa ngay lập tức mà không kiểm tra (có thể làm hệ thống tệ hơn hoặc tạo ra Bias mới khác)', 'Tạm dừng lọc tự động, kiểm tra Bias bằng kiểm tra phản đối, yêu cầu con người đánh giá lại cho đến khi sửa xác nhận', 'Thay lời nhắc bằng "đánh giá rất rất công bằng" (vẫn là gợi ý mềm, không khắc phục nguyên nhân gốc Bias)', 'Bỏ qua kiểm tra vì mô hình đến từ nhà cung cấp uy tín (vi phạm trách nhiệm quản trị, gây rủi ro pháp lý nghiêm)'], answer: 1, explain: `**Tóm tắt:** Tạm dừng lọc tự động, kiểm tra Bias bằng kiểm tra phản đối (counterfactual testing) và yêu cầu con người đánh giá lại tất cả quyết định cho đến khi bản sửa được xác nhận.
+
 ### Vì sao đáp án đúng
- **Suspend (tạm dừng)** automated system khi phát hiện harm — precautionary principle. **Bias audit** với **counterfactual testing** (đổi tên Western/non-Western, giữ achievements giống nhau) xác định causal impact. **Human review** cho mọi quyết định trong lúc remediate. Chỉ deploy fix sau khi **validated** trên hold-out test set.
- 
-### Vì sao các phương án sai
- - **Deploy fix without testing:** có thể làm tệ hơn hoặc tạo bias mới.
- - **Change prompt:** "very very fair" vẫn là soft constraint, không fix root cause.
- - **Ignore audit:** vi phạm governance duty, legal risk.` },
-{ id: 'qz-ccap-306', topic: 'claude', level: 'senior', q: '[Governance & Risk] A healthcare provider uses Claude through Amazon Bedrock. They need to ensure HIPAA compliance. Which configuration is essential?', options: ['Use the public Anthropic API endpoint', 'Enable HIPAA-eligible Bedrock configuration, sign BAA with AWS, use VPC endpoints, and enable encryption at rest and in transit', 'Rely on the model to not output PHI', 'Disable all logging'], answer: 1, explain: `**Tóm tắt:** HIPAA-eligible Bedrock config, BAA với AWS, VPC endpoints, encryption at rest và in transit.
- 
+Khi phát hiện hệ thống gây hại (từ chối ứng viên tên không phải phương Tây gấp 3 lần), nguyên tắc dự phòng (precautionary principle) yêu cầu tạm dừng hệ thống tự động ngay. Kiểm tra phản đối hoán đổi tên (tên phương Tây / không phải phương Tây) nhưng giữ thành tựu tương tự để xác định tác động nhân quả. Con người đánh giá lại mọi quyết định trong lúc khắc phục. Chỉ triển khai bản sửa sau khi đã xác nhận trên tập kiểm tra riêng (hold-out test set).
+
+### Vì sao từng phương án sai
+- "Triển khai bản sửa ngay lập tức mà không kiểm tra (có thể làm hệ thống tệ hơn hoặc tạo ra Bias mới khác)": sai vì bản sửa chưa kiểm tra có thể làm gia tăng Bias hoặc tạo Bias mới.
+- "Thay lời nhắc bằng "đánh giá rất rất công bằng" (vẫn là gợi ý mềm, không khắc phục nguyên nhân gốc Bias)": sai vì "rất rất công bằng" vẫn là soft constraint, không khắc phục nguyên nhân gốc (root cause).
+- "Bỏ qua kiểm tra vì mô hình đến từ nhà cung cấp uy tín (vi phạm trách nhiệm quản trị, gây rủi ro pháp lý nghiêm)": sai vì bỏ qua kiểm tra vi phạm nhiệm vụ quản trị và tạo rủi ro pháp lý.
+
+> Mẹo phỏng vấn: khi AI tuyển dụng bị sai lệch theo tên, hãy tạm dừng, kiểm tra phản đối và để con người đánh giá lại cho đến khi bản sửa được xác nhận.` },
+{ id: 'qz-ccap-306', topic: 'claude', level: 'senior', q: '[Quản trị & Rủi ro] Một đơn vị y tế dùng Claude qua Amazon Bedrock. Họ cần đảm bảo tuân thủ HIPAA. Cấu hình thiết yếu là gì?', options: ['Dùng điểm kết nối công khai của Anthropic (không có BAA cho HIPAA trừ khi có thỏa thuận doanh nghiệp riêng)', 'Kích hoạt cấu hình Bedrock đủ điều kiện HIPAA, ký BAA với AWS, dùng điểm kết nối VPC và mã hóa hai chiều', 'Tin vào mô hình không xuất ra PHI (mô hình có thể xuất ra PHI nếu đầu vào chứa PHI, không phải kiểm soát)', 'Tắt tất cả nhật ký (mất dấu vết kiểm tra, vi phạm yêu cầu kiểm tra của HIPAA)'], answer: 1, explain: `**Tóm tắt:** Kích hoạt cấu hình Bedrock đủ điều kiện HIPAA, ký BAA với AWS, dùng điểm kết nối VPC và bật mã hóa khi lưu trữ và khi truyền tải.
+
 ### Vì sao đáp án đúng
- **HIPAA compliance** yêu cầu: (1) **HIPAA-eligible service** (Bedrock configured for HIPAA), (2) **BAA (Business Associate Agreement)** ký với AWS, (3) **VPC endpoints** cho traffic không đi public internet, (4) **Encryption** at rest (KMS) và in transit (TLS 1.2+). Không có BAA thì không có HIPAA compliance dù service có eligible.
- 
-### Vì sao các phương án sai
- - **Public Anthropic API:** không có BAA với Anthropic cho HIPAA (trừ enterprise agreement riêng).
- - **Rely on model:** model có thể output PHI nếu input có PHI; không phải control.
- - **Disable logging:** mất audit trail, vi phạm HIPAA audit requirements.` },
+HIPAA (luật bảo mật thông tin y tế tại Mỹ) yêu cầu: (1) dịch vụ đủ điều kiện HIPAA (Bedrock được cấu hình cho HIPAA), (2) ký BAA (Business Associate Agreement — thỏa thuận liên doanh nghiệp) với AWS, (3) điểm kết nối VPC để lưu lượng không đi qua internet công khai, (4) mã hóa khi lưu trữ (at rest, dùng KMS) và khi truyền tải (in transit, dùng TLS 1.2+). Không có BAA thì không có tuân thủ HIPAA dù dịch vụ đã đủ điều kiện.
+
+### Vì sao từng phương án sai
+- "Dùng điểm kết nối công khai của Anthropic (không có BAA cho HIPAA trừ khi có thỏa thuận doanh nghiệp riêng)": sai vì không có BAA với Anthropic cho HIPAA (trừ khi có thỏa thuận doanh nghiệp riêng).
+- "Tin vào mô hình không xuất ra PHI (mô hình có thể xuất ra PHI nếu đầu vào chứa PHI, không phải kiểm soát)": sai vì mô hình có thể xuất ra PHI nếu đầu vào chứa PHI; đây không phải là biện pháp kiểm soát.
+- "Tắt tất cả nhật ký (mất dấu vết kiểm tra, vi phạm yêu cầu kiểm tra của HIPAA)": sai vì mất dấu vết kiểm tra (audit trail), vi phạm yêu cầu kiểm tra của HIPAA.
+
+> Mẹo phỏng vấn: dữ liệu y tế với AI cần dịch vụ đủ điều kiện, ký BAA, mạng riêng và mã hóa cả hai chiều; thiếu một trong bốn là không tuân thủ HIPAA.` },
 { id: 'qz-ccap-307', topic: 'claude', level: 'lead', multi: true, q: '[Governance & Risk] A company wants to implement responsible AI governance for their Claude deployment. Which two foundational elements should they establish first? (Choose 2)', options: ['An AI ethics committee with cross-functional representation and decision authority', 'A model inventory cataloging all Claude use cases, risk levels, and owners', 'A policy to use the largest model for everything', 'A ban on all AI usage'], answer: [0, 1], explain: `**Tóm tắt:** AI ethics committee cross-functional có thẩm quyền, và model inventory catalog tất cả use cases.
  
 ### Vì sao đáp án đúng
@@ -1626,24 +1636,28 @@ Trước khi ra mắt, cần một cách đo chất lượng khách quan. Bộ v
 ### Vì sao các phương án sai
  - **Largest model for everything:** không phải governance, là technical decision sai.
  - **Ban all AI:** không realistic, không giải quyết business needs.` },
-{ id: 'qz-ccap-308', topic: 'claude', level: 'senior', q: '[Governance & Risk] An e-commerce platform uses Claude for automated content moderation. A user posts content that the model incorrectly flags as violating policy. The user appeals. What governance process must exist?', options: ['No appeal process needed; the model is always right', 'A human review appeal process with SLA, documented criteria, and the ability to overturn model decisions with feedback loop to improve the model', 'Ask the model to review its own decision', 'Delete the user account to avoid future issues'], answer: 1, explain: `**Tóm tắt:** Human review appeal process với SLA, documented criteria, overturn capability, và feedback loop.
- 
+{ id: 'qz-ccap-308', topic: 'claude', level: 'senior', q: '[Quản trị & Rủi ro] Một nền tảng thương mại điện tử dùng Claude để kiểm duyệt nội dung tự động. Một người dùng đăng nội dung mà mô hình sai đánh dấu là vi phạm chính sách. Người dùng kháng cáo. Quy trình quản trị phải tồn tại là gì?', options: ['Không cần quy trình kháng cáo; mô hình luôn đúng (vi phạm quyền người dùng và quản trị nền tảng, không có trách nhiệm vì mô hình không phải thẩm phán cuối cùng)', 'Quy trình kháng cáo do con người đánh giá với SLA, tiêu chí đã ghi nhận, khả năng hủy quyết định và vòng phản hồi cải thiện mô hình', 'Hỏi mô hình xem lại quyết định của nó (mâu thuẫn lợi ích, mô hình không thể tự sửa chính xác lắm bởi nó là nguồn gốc của sai lầm)', 'Xoá tài khoản người dùng để tránh vấn đề sau này (biện pháp quá dramatic, trốn tránh trách nhiệm của nền tảng thay vì xử lý root cause)'], answer: 1, explain: `**Tóm tắt:** Quy trình kháng cáo (appeal process) do con người đánh giá với SLA (thời gian cam kết xử lý), tiêu chí đã ghi nhận, khả năng hủy quyết định của mô hình và vòng phản hồi để cải thiện mô hình.
+
 ### Vì sao đáp án đúng
- **Appeal process** là yêu cầu của responsible AI (EU AI Act, platform governance). Cần: **Human reviewer** (không phải model tự review), **SLA** (ví dụ 24h), **documented criteria** (policy rõ ràng), **overturn authority** (human có thể overturn model), **feedback loop** (appeal outcome feed vào eval set để cải thiện model). Không có appeal process = không accountability.
- 
-### Vì sao các phương án sai
- - **No appeal:** vi phạm user rights và platform governance.
- - **Model review own decision:** conflict of interest, model không thể self-correct reliably.
- - **Delete account:** disproportionate, tránh responsibility.` },
-{ id: 'qz-ccap-309', topic: 'claude', level: 'senior', q: '[Governance & Risk] A company uses Claude for automated contract review. Legal wants to ensure the system does not miss critical clauses. Which validation approach is most rigorous?', options: ['Trust the model because it passed the bar exam', 'Build a golden test set of contracts with known critical clauses, measure recall on clause detection, and require minimum recall threshold before deployment', 'Ask a lawyer to spot-check 10 contracts', 'Compare with a different model output'], answer: 1, explain: `**Tóm tắt:** Golden test set với known critical clauses, đo recall, require minimum recall threshold.
- 
+Quy trình kháng cáo là yêu cầu của quản trị AI có trách nhiệm (ví dụ EU AI Act, quản trị nền tảng). Cần: người đánh giá là con người (không phải mô hình tự xem lại), SLA (ví dụ 24 giờ), tiêu chí đã ghi nhận (chính sách rõ ràng), quyền hủy quyết định của mô hình (con người có thể đổi quyết định) và vòng phản hồi (kết quả kháng cáo gửi vào tập đánh giá để cải thiện mô hình). Không có quy trình kháng cáo = không có trách nhiệm theo hướng người dùng.
+
+### Vì sao từng phương án sai
+- "Không cần quy trình kháng cáo; mô hình luôn đúng (vi phạm quyền người dùng và quản trị nền tảng, không có trách nhiệm)": sai vì vi phạm quyền người dùng và quản trị nền tảng.
+- "Hỏi mô hình xem lại quyết định của nó (mâu thuẫn lợi ích, mô hình không thể tự sửa chính xác lắm)": sai vì mâu thuẫn lợi ích, mô hình không thể tự sửa chính xác lắm.
+- "Xoá tài khoản người dùng để tránh vấn đề sau này (biện pháp quá dramatic, trốn tránh trách nhiệm của nền tảng)": sai vì biện pháp quá dramatic, trốn tránh trách nhiệm.
+
+> Mẹo phỏng vấn: khi mô hình kiểm duyệt sai và người dùng kháng cáo, hãy để con người xem lại có quyền hủy quyết định, và dùng kết quả kháng cáo để cải thiện mô hình.` },
+{ id: 'qz-ccap-309', topic: 'claude', level: 'senior', q: '[Quản trị & Rủi ro] Một công ty dùng Claude để xem xét hợp đồng tự động. Pháp lý muốn đảm bảo hệ thống không bỏ lỡ các điều khoản quan trọng. Cách xác thực khắt khe nhất là gì?', options: ['Tin vào mô hình vì đã qua thi barrister (bar exam) (quá thi không biểu thị hiệu suất xem xét hợp đồng trong lĩnh vực cụ thể vì qua thi không đồng nghĩa với kiến thức chuyên ngành)', 'Xây dựng tập kiểm tra vàng các hợp đồng có điều khoản quan trọng đã biết, đo recall, yêu cầu ngưỡng recall tối thiểu trước khi triển khai', 'Yêu cầu luật sư kiểm tra khi cần 10 hợp đồng (mẫu số quá nhỏ, không đại diện, không thể tái lập kết quả không thể đánh giá hiệu suất tổng thể)', 'So sánh với đầu ra của một mô hình khác (không có ground truth, không biết đáp án nào đúng hoặc sai)'], answer: 1, explain: `**Tóm tắt:** Xây dựng tập kiểm tra vàng (golden test set) các hợp đồng có các điều khoản quan trọng đã biết, đo tỷ lệ phát hiện (recall) và yêu cầu ngưỡng recall tối thiểu trước khi triển khai.
+
 ### Vì sao đáp án đúng
- **Golden test set** là bộ hợp đồng có ground truth: critical clauses đã được legal gán nhãn. **Recall (tỷ lệ phát hiện)** đo: trong số critical clauses thực sự có, model tìm được bao nhiêu %. **Minimum recall threshold** (ví dụ 95%) là gate: không deploy nếu recall < threshold. Đây là validation định lượng, measurable, auditable.
- 
-### Vì sao các phương án sai
- - **Trust model passed bar:** bar exam ≠ contract review performance trên domain cụ thể.
- - **Lawyer spot-check 10:** sample size quá nhỏ, không representative, không reproducible.
- - **Compare different model:** không có ground truth, không biết cái nào đúng.` },
+Tập kiểm tra vàng là bộ hợp đồng có ground truth: các điều khoản quan trọng đã được pháp lý gán nhãn. Tỷ lệ phát hiện (recall) đo: trong số các điều khoản quan trọng thực sự có, mô hình tìm được bao nhiêu phần trăm. Ngưỡng recall tối thiểu (ví dụ 95%) là cấm gửi (gate): không triển khai nếu recall dưới ngưỡng. Đây là xác thực định lượng, có thể đo và kiểm tra.
+
+### Vì sao từng phương án sai
+- "Tin vào mô hình vì đã qua thi barrister (bar exam) (quá thi không biểu thị hiệu suất xem xét hợp đồng trong lĩnh vực cụ thể)": sai vì qua thi barrister không biểu thị hiệu suất xem xét hợp đồng trong lĩnh vực cụ thể.
+- "Yêu cầu luật sư kiểm tra khi cần 10 hợp đồng (mẫu số quá nhỏ, không đại diện, không thể tái lập kết quả)": sai vì mẫu số quá nhỏ, không đại diện và không thể tái lập.
+- "So sánh với đầu ra của một mô hình khác (không có ground truth, không biết đáp án nào đúng hoặc sai)": sai vì không có ground truth, không biết cái nào đúng.
+
+> Mẹo phỏng vấn: khi cần đảm bảo mô hình không bỏ lỡ điều khoản quan trọng, hãy xây dựng tập kiểm tra vàng có ground truth và đo recall trước khi triển khai.` },
 { id: 'qz-ccap-310', topic: 'claude', level: 'lead', multi: true, q: '[Governance & Risk] A financial regulator requires explainability for AI-driven credit decisions. Which two technical measures best satisfy this requirement? (Choose 2)', options: ['Feature importance attribution (SHAP/LIME) for each decision, showing which input factors drove the outcome', 'Natural language rationale generated by the model explaining its reasoning, validated against ground truth', 'The model confidence score', 'The model version number alone'], answer: [0, 1], explain: `**Tóm tắt:** Feature importance attribution (SHAP/LIME) và natural language rationale validated against ground truth.
  
 ### Vì sao đáp án đúng
@@ -1652,24 +1666,28 @@ Trước khi ra mắt, cần một cách đo chất lượng khách quan. Bộ v
 ### Vì sao các phương án sai
  - **Confidence score:** chỉ nói model tự tin bao nhiêu, không giải thích tại sao.
  - **Model version alone:** không giải thích quyết định cụ thể.` },
-{ id: 'qz-ccap-311', topic: 'claude', level: 'mid', q: '[Enterprise Integration] A company wants to integrate Claude into an existing Java Spring Boot service that already uses a message broker. Which pattern best decouples the LLM call from request handling?', options: ['Call Claude synchronously inside the HTTP handler', 'Publish a task message to the broker, let a worker consume and call Claude, then publish result back', 'Store the prompt in the database and poll from the client', 'Embed Claude in the frontend'], answer: 1, explain: `**Tóm tắt:** Publish task message, worker consumes and calls Claude, publish result back.
- 
+{ id: 'qz-ccap-311', topic: 'claude', level: 'mid', q: '[Tích hợp doanh nghiệp] Một công ty muốn tích hợp Claude vào dịch vụ Java Spring Boot hiện đã sử dụng bộ truyền thông (message broker). Mô hình nào tách lệnh gọi LLM khỏi xử lý yêu cầu nhất?', options: ['Gọi Claude đồng bộ bên trong xử lý yêu cầu HTTP (chặn luồng, gây timeout, mở rộng kém)', 'Xuất tin nhắn nhiệm vụ lên broker, worker tiêu thụ và gọi Claude, sau đó xuất kết quả ngược lại', 'Lưu lời nhắc vào cơ sở dữ liệu và khách hàng tra cứu (poll) (ràng buộc chặt chẽ, hiệu quả kém)', 'Nhúng Claude vào giao diện người dùng (frontend) (lộ khóa API, không kiểm soát được)'], answer: 1, explain: `**Tóm tắt:** Xuất tin nhắn nhiệm vụ lên broker, người tiêu dùng (worker) tiêu thụ và gọi Claude, sau đó xuất kết quả ngược lại.
+
 ### Vì sao đáp án đúng
- **Asynchronous messaging** decouples producer (HTTP handler) from consumer (LLM worker): handler chỉ enqueue và trả 202, worker scale độc lập, retry/dead-letter xử lý lỗi. Latency của Claude không block client.
- 
-### Vì sao các phương án sai
- - **Sync trong handler:** block thread, timeout, poor scalability.
- - **DB poll client:** coupling, inefficient.
- - **Frontend embed:** expose API key, no control.` },
-{ id: 'qz-ccap-312', topic: 'claude', level: 'mid', q: '[Enterprise Integration] When integrating Claude with an ERP system via REST, what is the most robust approach for handling partial failures during a multi-step workflow?', options: ['Retry the whole workflow from scratch each time', 'Use idempotent operations with unique request IDs and compensating actions', 'Ignore failures and log them', 'Increase timeout to 5 minutes'], answer: 1, explain: `**Tóm tắt:** Idempotent operations với unique request IDs và compensating actions.
- 
+Trình nhắn tin bất đồng bộ (asynchronous messaging) tách tạo ra (HTTP handler) khỏi người tiêu dùng (LLM worker): handler chỉ đưa tin nhắn vào hàng đợi và trả 202, worker mở rộng độc lập, thử lại/hàng đợi tin nhắn không thể gửi xử lý lỗi. Độ trễ của Claude không chặn khách hàng.
+
+### Vì sao từng phương án sai
+- "Gọi Claude đồng bộ bên trong xử lý yêu cầu HTTP (chặn luồng, gây timeout, mở rộng kém)": sai vì chặn luồng (thread), gây timeout và khả năng mở rộng kém.
+- "Lưu lời nhắc vào cơ sở dữ liệu và khách hàng tra cứu (poll) (ràng buộc chặt chẽ, hiệu quả kém)": sai vì ràng buộc chặt chẽ và hiệu quả kém.
+- "Nhúng Claude vào giao diện người dùng (frontend) (lộ khóa API, không kiểm soát được)": sai vì lộ khóa API và không kiểm soát được.
+
+> Mẹo phỏng vấn: khi gọi LLM chậm, hãy đẩy việc sang worker qua hàng đợi thay vì để khách hàng chờ trực tiếp.` },
+{ id: 'qz-ccap-312', topic: 'claude', level: 'mid', q: '[Tích hợp doanh nghiệp] Khi tích hợp Claude với hệ thống lập kế hoạch doanh nghiệp (ERP) qua REST, cách mạnh mẽ nhất để xử lý thất bại một phần trong quy trình nhiều bước là gì?', options: ['Thử lại toàn bộ quy trình từ đầu mỗi lần (tạo ra tác dụng phụ trùng lặp như gọi lại API ERP nhiều lần)', 'Dùng thao tác idempotent với mã yêu cầu duy nhất và hành động bù đắp (compensating actions)', 'Bỏ qua thất bại và chỉ ghi nhật ký (gây mất tích quán và không nhất quán dữ liệu khiến dữ liệu ERP bị hư hỏng)', 'Tăng thời gian chờ (timeout) lên 5 phút (không khắc phục nguyên nhân gốc chỉ làm chậm hơn mà không sửa lỗi)'], answer: 1, explain: `**Tóm tắt:** Dùng thao tác idempotent với mã yêu cầu duy nhất và hành động bù đắp (compensating actions).
+
 ### Vì sao đáp án đúng
- **Idempotency** (request ID) cho phép retry an toàn; **compensating actions** (saga pattern) undo các bước đã thành công khi một bước fail, giữ consistency.
- 
-### Vì sao các phương án sai
- - **Retry whole:** duplicate side effects.
- - **Ignore:** data inconsistency.
- - **Increase timeout:** không giải quyết root cause.` },
+Tính idempotent (idempotency) với mã yêu cầu duy nhất (request ID) cho phép thử lại an toàn; hành động bù đắp (mẫu saga) hoàn tác các bước đã thành công khi một bước thất bại, giữ tính nhất quán dữ liệu.
+
+### Vì sao từng phương án sai
+- "Thử lại toàn bộ quy trình từ đầu mỗi lần (tạo ra tác dụng phụ trùng lặp)": sai vì tạo ra tác dụng phụ trùng lặp.
+- "Bỏ qua thất bại và chỉ ghi nhật ký (gây mất tích quán và không nhất quán dữ liệu)": sai vì gây mất tích quán dữ liệu.
+- "Tăng thời gian chờ (timeout) lên 5 phút (không khắc phục nguyên nhân gốc)": sai vì không khắc phục nguyên nhân gốc.
+
+> Mẹo phỏng vấn: "thử lại an toàn" = "thử lại cộng mã idempotent"; thiếu một trong hai là nguyên nhân trùng lặp kinh điển.` },
 { id: 'qz-ccap-313', topic: 'claude', level: 'mid', multi: true, q: '[Enterprise Integration] Which two are best practices for securing API keys when calling Claude from a backend service? (Choose 2)', options: ['Store keys in a secret manager (AWS Secrets Manager/Vault) and rotate regularly', 'Inject keys via environment variables at runtime, never commit to repo', 'Hardcode keys in source for simplicity', 'Log full request payloads including auth headers for debugging'], answer: [0, 1], explain: `**Tóm tắt:** Secret manager + rotation, env vars at runtime, never commit.
  
 ### Vì sao đáp án đúng
@@ -1678,42 +1696,50 @@ Trước khi ra mắt, cần một cách đo chất lượng khách quan. Bộ v
 ### Vì sao các phương án sai
  - **Hardcode:** leak risk.
  - **Log auth headers:** credential exposure.` },
-{ id: 'qz-ccap-314', topic: 'claude', level: 'senior', q: '[Governance & Risk] A bank must demonstrate that its Claude-based loan assistant does not discriminate. Which evidence is most persuasive to auditors?', options: ['A statement from the vendor that the model is fair', 'A documented bias evaluation on representative loan applicant data with disaggregated metrics by protected class', 'User satisfaction surveys', 'Model accuracy overall'], answer: 1, explain: `**Tóm tắt:** Documented bias evaluation trên representative data với disaggregated metrics by protected class.
- 
+{ id: 'qz-ccap-314', topic: 'claude', level: 'senior', q: '[Quản trị & Rủi ro] Một ngân hàng phải chứng minh trợ lý vay dựa trên Claude không phân biệt đối xử. Bằng chứng thuyết phục nhất cho nhà kiểm toán là gì?', options: ['Một lời cam kết từ nhà cung cấp rằng mô hình công bằng (không thể kiểm chứng, không phải bằng chứng của bên lợi ích trực tiếp)', 'Một đánh giá Bias đã ghi tài liệu trên dữ liệu đơn vay đại diện với số liệu phân tách theo từng lớp được bảo vệ', 'Khảo sát độ hài lòng của người dùng (chủ quan, không phải bằng chứng định lượng không thể dùng làm bằng chứng cho kiểm toán)', 'Độ chính xác tổng thể của mô hình (che giấu sự chênh lệch giữa các nhóm như tỷ lệ sai phân biệt giới tính)'], answer: 1, explain: `**Tóm tắt:** Một đánh giá Bias đã ghi tài liệu trên dữ liệu đơn vay đại diện với số liệu phân tách theo từng lớp được bảo vệ (disaggregated metrics).
+
 ### Vì sao đáp án đúng
- **Disaggregated metrics** (accuracy/FPR/FNR theo từng protected class) là evidence định lượng, auditable, reproducible. Vendor statement không đủ.
- 
-### Vì sao các phương án sai
- - **Vendor statement:** không kiểm chứng được.
- - **Surveys:** subjective.
- - **Overall accuracy:** che giấu disparity giữa nhóm.` },
-{ id: 'qz-ccap-315', topic: 'claude', level: 'senior', q: '[Governance & Risk] Which control best prevents prompt injection from external documents fed to Claude?', options: ['Trust the model to ignore malicious instructions', 'Separate untrusted content with clear delimiters and instruct model to treat it as data only', 'Block all external documents', 'Use a longer system prompt'], answer: 1, explain: `**Tóm tắt:** Delimiters + instruct model to treat untrusted content as data only.
- 
+Số liệu phân tách (disaggregated metrics) — ví dụ độ chính xác, tỷ lệ báo sai (FPR/FNR) theo từng lớp được bảo vệ (giới tính, dân tộc…) — là bằng chứng định lượng, có thể kiểm tra và tái lập. Lời cam kết của nhà cung cấp không thể kiểm chứng.
+
+### Vì sao từng phương án sai
+- "Một lời cam kết từ nhà cung cấp rằng mô hình công bằng (không thể kiểm chứng, không phải bằng chứng)": sai vì không thể kiểm chứng được.
+- "Khảo sát độ hài lòng của người dùng (chủ quan, không phải bằng chứng định lượng)": sai vì chủ quan.
+- "Độ chính xác tổng thể của mô hình (che giấu sự chênh lệch giữa các nhóm nhạy cảm)": sai vì che giấu sự chênh lệch giữa các nhóm.
+
+> Mẹo phỏng vấn: để chứng minh không phân biệt đối xử, hãy đưa ra số liệu phân tách theo từng nhóm nhạy cảm trên dữ liệu đại diện, không chỉ số chính xác tổng thể hay lời cam kết của nhà cung cấp.` },
+{ id: 'qz-ccap-315', topic: 'claude', level: 'senior', q: '[Quản trị & Rủi ro] Biện pháp kiểm soát tốt nhất để ngăn chặn prompt injection từ tài nguyên bên ngoài đưa vào Claude là gì?', options: ['Tin vào mô hình bỏ qua các chỉ thị độc hại (không đủ để ngăn chặn injection từ tài nguyên bên ngoài)', 'Tách nội dung không tin cậy bằng delimiters rõ ràng và hướng dẫn mô hình coi nó là dữ liệu chỉ', 'Chặn tất cả tài nguyên bên ngoài (không khả thi khi làm RAG cần truy xuất tài liệu)', 'Dùng lời nhắc hệ thống dài hơn (không phải biện pháp kiểm soát injection)'], answer: 1, explain: `**Tóm tắt:** Tách nội dung không tin cậy bằng delimiters rõ ràng và hướng dẫn mô hình coi nó là dữ liệu chỉ.
+
 ### Vì sao đáp án đúng
- **Structural separation** (delimiters) + explicit instruction reduce (not eliminate) injection risk. Defense in depth.
- 
-### Vì sao các phương án sai
- - **Trust model:** insufficient.
- - **Block all:** impractical.
- - **Longer prompt:** not a control.` },
-{ id: 'qz-ccap-316', topic: 'claude', level: 'lead', q: '[Enterprise Integration] For high-volume Claude usage, which caching strategy reduces cost while preserving correctness for deterministic tasks?', options: ['Cache by exact prompt hash with TTL and invalidate on model/version change', 'Cache random subset of responses', 'Never cache LLM output', 'Cache by user ID only'], answer: 0, explain: `**Tóm tắt:** Cache by exact prompt hash with TTL, invalidate on model/version change.
- 
+Phân cách cấu trúc (delimiters) + hướng dẫn rõ ràng giảm (không loại hẳn) rủi ro injection. Đây là phòng vệ lớp sâu (defense in depth).
+
+### Vì sao từng phương án sai
+- "Tin vào mô hình bỏ qua các chỉ thị độc hại (không đủ để ngăn chặn injection từ tài nguyên bên ngoài)": sai vì không đủ.
+- "Chặn tất cả tài nguyên bên ngoài (không khả thi khi làm RAG cần truy xuất tài liệu)": sai vì không khả thi.
+- "Dùng lời nhắc hệ thống dài hơn (không phải biện pháp kiểm soát injection)": sai vì không phải là biện pháp kiểm soát.
+
+> Mẹo phỏng vấn: trong RAG, luôn coi dữ liệu được truy xuất là không tin cậy, dùng delimiters phân cách và ưu tiên hướng dẫn hệ thống để ngăn chặn prompt injection.` },
+{ id: 'qz-ccap-316', topic: 'claude', level: 'lead', q: '[Tích hợp doanh nghiệp] Với việc dùng Claude lượng lớn, chiến lược lưu vào bộ nhớ đệm (cache) nào giảm chi phí nhưng vẫn giữ kết quả chính xác cho các tác vụ định số (deterministic)?', options: ['Lưu cache theo mã băm (hash) của lời nhắc chính xác với TTL và hủy bỏ khi thay đổi mô hình/phiên bản', 'Lưu cache một phần ngẫu nhiên các câu trả lời (không chính xác, không đảm bảo tính nhất quán)', 'Không bao giờ lưu cache đầu ra của LLM (tốn kém, không giảm chi phí sử dụng)', 'Lưu cache theo mã người dùng (user ID) chỉ (trùng lắp giữa các lời nhắc khác nhau của cùng người dùng)'], answer: 0, explain: `**Tóm tắt:** Lưu cache theo mã băm (hash) của lời nhắc chính xác với TTL và hủy bỏ khi thay đổi mô hình/phiên bản.
+
 ### Vì sao đáp án đúng
- **Prompt-hash cache** đảm bảo same input → same output; TTL + invalidation on model change tránh stale.
- 
-### Vì sao các phương án sai
- - **Random subset:** incorrect.
- - **Never cache:** costly.
- - **By user ID:** collisions across prompts.` },
-{ id: 'qz-ccap-317', topic: 'claude', level: 'mid', q: '[Governance & Risk] What is the primary purpose of a model card in enterprise AI governance?', options: ['Marketing material for the model', 'Document intended use, limitations, evaluation results, and risks for stakeholders', 'API reference only', 'Pricing sheet'], answer: 1, explain: `**Tóm tắt:** Document intended use, limitations, eval results, risks.
- 
+Lưu cache theo mã băm lời nhắc đảm bảo cùng đầu vào → cùng đầu ra; TTL + hủy bỏ khi thay đổi mô hình tránh dữ liệu cũ (stale).
+
+### Vì sao từng phương án sai
+- "Lưu cache một phần ngẫu nhiên các câu trả lời (không chính xác, không đảm bảo tính nhất quán)": sai vì không chính xác.
+- "Không bao giờ lưu cache đầu ra của LLM (tốn kém, không giảm chi phí sử dụng)": sai vì tốn kém.
+- "Lưu cache theo mã người dùng (user ID) chỉ (trùng lắp giữa các lời nhắc khác nhau của cùng người dùng)": sai vì trùng lắp (collisions) giữa các lời nhắc khác nhau.
+
+> Mẹo phỏng vấn: cache LLM chỉ có ích khi cùng đầu vào luôn cho cùng đầu ra, và phải hủy cache khi đổi mô hình hoặc phiên bản lời nhắc.` },
+{ id: 'qz-ccap-317', topic: 'claude', level: 'mid', q: '[Quản trị & Rủi ro] Mục đích chính của thẻ mô hình (model card) trong quản trị AI doanh nghiệp là gì?', options: ['Tiếp thị cho mô hình (không phải quản trị AI, không giúp kiểm tra)', 'Ghi tài liệu cách dùng dự định, hạn chế, kết quả đánh giá và rủi ro', 'Tham chiếu API chỉ (chỉ là tài liệu kỹ thuật, không phải quản trị)', 'Bảng giá (không liên quan đến quản trị AI)'], answer: 1, explain: `**Tóm tắt:** Ghi tài liệu cách dùng dự định, hạn chế, kết quả đánh giá và rủi ro cho các bên liên quan.
+
 ### Vì sao đáp án đúng
- **Model card** là transparency artifact: intended use, out-of-scope, metrics, bias, risks. Supports audit and informed deployment.
- 
-### Vì sao các phương án sai
- - **Marketing:** not governance.
- - **API ref:** technical only.
- - **Pricing:** unrelated.` },
+Thẻ mô hình (model card) là minh bạch artifacts: cách dùng dự định, phạm vi ngoài khung, chỉ số đánh giá, Bias, rủi ro. Hỗ trợ kiểm tra và triển khai có thông tin.
+
+### Vì sao từng phương án sai
+- "Tiếp thị cho mô hình (không phải quản trị AI, không giúp kiểm tra)": sai vì không phải quản trị.
+- "Tham chiếu API chỉ (chỉ là tài liệu kỹ thuật, không phải quản trị)": sai vì chỉ kỹ thuật.
+- "Bảng giá (không liên quan đến quản trị AI)": sai vì không liên quan.
+
+> Mẹo phỏng vấn: thẻ mô hình giúp các bên liên quan biết hệ thống AI dùng để làm gì, không dùng để làm gì và rủi ro nào cần theo dõi.` },
 { id: 'qz-ccap-318', topic: 'claude', level: 'lead', multi: true, q: '[Enterprise Integration] Which two observability signals are most important for LLM integrations in production? (Choose 2)', options: ['Latency and token usage per request', 'End-to-end trace linking request to model call and downstream actions', 'CPU temperature', 'Number of developers'], answer: [0, 1], explain: `**Tóm tắt:** Latency/token usage và end-to-end trace.
  
 ### Vì sao đáp án đúng
@@ -1722,50 +1748,61 @@ Trước khi ra mắt, cần một cách đo chất lượng khách quan. Bộ v
 ### Vì sao các phương án sai
  - **CPU temp:** infra not LLM-specific.
  - **Dev count:** irrelevant.` },
-{ id: 'qz-ccap-319', topic: 'claude', level: 'senior', q: '[Governance & Risk] A company wants human oversight for high-stakes Claude decisions. Which design best balances automation and oversight?', options: ['Fully automated with post-hoc review monthly', 'Human-in-the-loop approval for decisions above risk threshold, with audit log', ' Human reviews every trivial request', ' No logging'], answer: 1, explain: `**Tóm tắt:** Human-in-the-loop approval cho decisions above risk threshold + audit log.
- 
+{ id: 'qz-ccap-319', topic: 'claude', level: 'senior', q: '[Quản trị & Rủi ro] Một công ty muốn sự giám sát của con người cho các quyết định cao rủi ro của Claude. Thiết kế nào cân bằng tốt nhất giữa tự động hóa và giám sát?', options: ['Tự động hoàn toàn với đánh giá sau sự cố hàng tháng (quá muộn để khắc phục, sai lầm đã xảy ra sau khi tổn hại đã xảy ra)', 'Phê duyệt của con người cho các quyết định vượt ngưỡng rủi ro, kèm nhật ký kiểm tra (audit log)', 'Con người xem lại mọi yêu cầu nhỏ nhặt (lãng phí nguồn lực, không hiệu quả kể cả yêu cầu rủi ro thấp)', 'Không ghi nhật ký (không có trách nhiệm, không thể truy vết sự cố hoặc kiểm tra sau này)'], answer: 1, explain: `**Tóm tắt:** Phê duyệt của con người (human-in-the-loop) cho các quyết định vượt ngưỡng rủi ro, kèm nhật ký kiểm tra (audit log).
+
 ### Vì sao đáp án đúng
- **Risk-based HITL**: chỉ human review high-risk, audit log đảm bảo traceability. Cân bằng efficiency và safety.
- 
-### Vì sao các phương án sai
- - **Monthly post-hoc:** too late.
- - **Review all trivial:** wasteful.
- - **No logging:** no accountability.` },
-{ id: 'qz-ccap-320', topic: 'claude', level: 'mid', q: '[Enterprise Integration] When Claude returns structured JSON, what is the safest parsing strategy?', options: ['Regex parse the whole response', 'Use tool use / structured output with schema validation', 'Split by newline', 'Trust model to always output valid JSON'], answer: 1, explain: `**Tóm tắt:** Tool use / structured output + schema validation.
- 
+Giám sát dựa trên rủi ro (risk-based HITL): chỉ con người xem lại quyết định cao rủi ro, nhật ký kiểm tra đảm bảo khả năng truy vết. Cân bằng giữa hiệu quả và an toàn.
+
+### Vì sao từng phương án sai
+- "Tự động hoàn toàn với đánh giá sau sự cố hàng tháng (quá muộn để khắc phục, sai lầm đã xảy ra)": sai vì quá muộn.
+- "Con người xem lại mọi yêu cầu nhỏ nhặt (lãng phí nguồn lực, không hiệu quả)": sai vì lãng phí.
+- "Không ghi nhật ký (không có trách nhiệm, không thể truy vết sự cố)": sai vì không có trách nhiệm.
+
+> Mẹo phỏng vấn: HITL thường đặt ở khâu duyệt cuối cho hành động không thể hoàn tác (thanh toán, gửi email hàng loạt).` },
+{ id: 'qz-ccap-320', topic: 'claude', level: 'mid', q: '[Tích hợp doanh nghiệp] Khi Claude trả về JSON có cấu trúc, chiến lược phân tích (parsing) an toàn nhất là gì?', options: ['Phân tích bằng biểu thức chính quy (regex) toàn bộ phản hồi (dễ vỡ)', 'Dùng tool use / structured output với xác thực schema', 'Tách theo dòng mới (newline) (dễ hỏng)', 'Tin vào mô hình luôn xuất ra JSON hợp lệ (không an toàn)'], answer: 1, explain: `**Tóm tắt:** Dùng tool use / structured output với xác thực schema (schema validation).
+
 ### Vì sao đáp án đúng
- **Structured output** enforces schema; **validation** catches violations. Robust against formatting drift.
- 
-### Vì sao các phương án sai
- - **Regex:** brittle.
- - **Split newline:** fragile.
- - **Trust model:** unsafe.` },
-{ id: 'qz-ccap-321', topic: 'claude', level: 'lead', q: '[Governance & Risk] Which metric best tracks hallucination risk over time in production?', options: ['Token count', 'Groundedness: fraction of claims verifiable against source documents', 'Response length', 'User clicks'], answer: 1, explain: `**Tóm tắt:** Groundedness: fraction of claims verifiable against source documents.
- 
+Structured output buộc giữ schema; xác thực schema phát hiện vi phạm. Mạnh mẽ trước sự thay đổi định dạng (formatting drift).
+
+### Vì sao từng phương án sai
+- "Phân tích bằng biểu thức chính quy (regex) toàn bộ phản hồi (dễ vỡ)": sai vì dễ vỡ (brittle).
+- "Tách theo dòng mới (newline) (dễ hỏng)": sai vì dễ hỏng (fragile).
+- "Tin vào mô hình luôn xuất ra JSON hợp lệ (không an toàn)": sai vì không an toàn.
+
+> Mẹo phỏng vấn: khi model phải trả JSON cho dịch vụ khác đọc, đừng dựa vào "hy vọng đúng format", hãy dùng structured output/tool use.` },
+{ id: 'qz-ccap-321', topic: 'claude', level: 'lead', q: '[Quản trị & Rủi ro] Chỉ số nào theo dõi tốt nhất rủi ro ảo ảnh (hallucination) theo thời gian trong sản xuất?', options: ['Số token (token count) (không đo mức độ chính xác, chỉ đo số lượng văn bản)', 'Độ căn cứ (groundedness: tỷ lệ tuyên bố xác thực được với tài nguyên nguồn)', 'Độ dài phản hồi (không đo mức độ chính xác, chỉ đo độ dài văn bản)', 'Lượt nhấp chuột (user clicks) (tương tác của người dùng, không phải độ chính xác)'], answer: 1, explain: `**Tóm tắt:** Độ căn cứ (groundedness: tỷ lệ các tuyên bố có thể xác thực với tài nguyên nguồn).
+
 ### Vì sao đáp án đúng
- **Groundedness** đo factual alignment với sources, trực tiếp proxy hallucination.
- 
-### Vì sao các phương án sai
- - **Token count/length:** not correctness.
- - **Clicks:** engagement not accuracy.` },
-{ id: 'qz-ccap-322', topic: 'claude', level: 'mid', q: '[Enterprise Integration] For multi-tenant SaaS using Claude, how should prompts be isolated per tenant?', options: ['Shared prompt template with tenant ID in user message', 'Per-tenant system prompts and separate API keys/budgets, with no cross-tenant data in context', 'Global prompt for all tenants', 'Tenant data in shared context window'], answer: 1, explain: `**Tóm tắt:** Per-tenant system prompts + separate keys/budgets, no cross-tenant data.
- 
+Độ căn cứ đo sự phù hợp với sự thật (factual alignment) với nguồn, là chỉ số đại diện trực tiếp cho rủi ro ảo ảnh.
+
+### Vì sao từng phương án sai
+- "Số token (token count) (không đo mức độ chính xác, chỉ đo số lượng văn bản)": sai vì không phải mức độ chính xác.
+- "Độ dài phản hồi (không đo mức độ chính xác, chỉ đo độ dài văn bản)": sai vì không phải mức độ chính xác.
+- "Lượt nhấp chuột (user clicks) (tương tác của người dùng, không phải độ chính xác)": sai vì tương tác (engagement) không phải độ chính xác.
+
+> Mẹo phỏng vấn: theo dõi độ căn cứ theo thời gian để phát hiện ảo ảnh sớm, chứ không chỉ nhìn số token hay độ dài câu trả lời.` },
+{ id: 'qz-ccap-322', topic: 'claude', level: 'mid', q: '[Tích hợp doanh nghiệp] Với SaaS đa khách hàng (multi-tenant) dùng Claude, cách nào để tách biệt lời nhắc theo từng khách hàng?', options: ['Mẫu lời nhắc dùng chung với mã khách hàng (tenant ID) trong tin nhắn của người dùng (nguy cơ rò rỉ dữ liệu vì tenant ID có thể bị giả mạo)', 'Lời nhắc hệ thống riêng theo từng khách hàng, khóa API/ngân sách riêng, không có dữ liệu chéo khách hàng trong ngữ cảnh (context)', 'Lời nhắc toàn cầu cho tất cả khách hàng (không có cô lập giữa các khách hàng khiến dữ liệu trộn lẫn giữa khách hàng)', 'Dữ liệu khách hàng trong ngữ cảnh dùng chung (shared context window) (lộ dữ liệu chéo khách hàng trong cùng một phiên làm việc)'], answer: 1, explain: `**Tóm tắt:** Lời nhắc hệ thống riêng theo từng khách hàng và khóa API/ngân sách riêng, không có dữ liệu chéo khách hàng trong ngữ cảnh (context).
+
 ### Vì sao đáp án đúng
- **Isolation** prevents data leakage and enables per-tenant cost control and customization.
- 
-### Vì sao các phương án sai
- - **Shared template:** leakage risk.
- - **Global:** no isolation.
- - **Shared context:** cross-tenant exposure.` },
-{ id: 'qz-ccap-323', topic: 'claude', level: 'mid', q: '[Governance & Risk] What is the key difference between anonymization and pseudonymization for data sent to Claude?', options: ['No difference', 'Anonymization irreversibly removes identifiers; pseudonymization replaces with reversible tokens', 'Pseudonymization is always better', 'Anonymization requires consent'], answer: 1, explain: `**Tóm tắt:** Anonymization irreversibly removes identifiers; pseudonymization replaces with reversible tokens.
- 
+Cô lập (isolation) ngăn chặn rò rỉ dữ liệu và cho phép kiểm soát chi phí và tuỳ chỉnh theo từng khách hàng.
+
+### Vì sao từng phương án sai
+- "Mẫu lời nhắc dùng chung với mã khách hàng (tenant ID) trong tin nhắn của người dùng (nguy cơ rò rỉ dữ liệu)": sai vì nguy cơ rò rỉ.
+- "Lời nhắc toàn cầu cho tất cả khách hàng (không có cô lập giữa các khách hàng)": sai vì không có cô lập.
+- "Dữ liệu khách hàng trong ngữ cảnh dùng chung (shared context window) (lộ dữ liệu chéo khách hàng)": sai vì lộ dữ liệu chéo khách hàng.
+
+> Mẹo phỏng vấn: với SaaS đa khách hàng, hãy cô lập từng khách hàng bằng khóa, ngữ cảnh và ngân sách riêng chứ không tin vào mô hình để giữ dữ liệu cách biệt.` },
+{ id: 'qz-ccap-323', topic: 'claude', level: 'mid', q: '[Quản trị & Rủi ro] Sự khác biệt chính giữa làm ẩn danh (anonymization) và giả danh (pseudonymization) cho dữ liệu gửi đến Claude là gì?', options: ['Không có khác biệt (sai, hai khái niệm này khác nhau về cơ chế và quy pháp)', 'Làm ẩn danh không thể quay ngược lại; giả danh thay thế bằng mã có thể quay ngược lại', 'Giả danh luôn tốt hơn (sai, tùy vào tình huống sử dụng và quy định)', 'Làm ẩn danh cần sự đồng ý (consent) (không định nghĩa sự khác biệt giữa hai khái niệm)'], answer: 1, explain: `**Tóm tắt:** Làm ẩn danh không thể quay ngược lại (loại bỏ mã nhận dạng vĩnh viễn); giả danh thay thế bằng mã có thể quay ngược lại.
+
 ### Vì sao đáp án đúng
- **Anonymization** không thể re-identify; **pseudonymization** cho phép re-identification với key. Privacy regimes treat them differently.
- 
-### Vì sao các phương án sai
- - **No difference:** wrong.
- - **Pseudo always better:** depends.
- - **Consent:** not defining difference.` },
+Làm ẩn danh (anonymization) không thể tái định danh (re-identify); giả danh (pseudonymization) cho phép tái định danh với mã khóa. Các chế độ quyền riêng tư xem xét chúng khác nhau.
+
+### Vì sao từng phương án sai
+- "Không có khác biệt (sai, hai khái niệm này khác nhau về cơ chế và quy pháp)": sai vì sai.
+- "Giả danh luôn tốt hơn (sai, tùy vào tình huống sử dụng và quy định)": sai vì tùy vào tình huống.
+- "Làm ẩn danh cần sự đồng ý (consent) (không định nghĩa sự khác biệt giữa hai khái niệm)": sai vì không định nghĩa sự khác biệt.
+
+> Mẹo phỏng vấn: dữ liệu làm ẩn danh không thể quay ngược lại nên rủi ro riêng tư thấp hơn dữ liệu giả danh khi gửi đến AI.` },
 { id: 'qz-ccap-324', topic: 'claude', level: 'lead', multi: true, q: '[Enterprise Integration] Which two are essential for a robust retry policy when calling Claude? (Choose 2)', options: ['Exponential backoff with jitter', 'Idempotency keys to avoid duplicate side effects', 'Immediate infinite retries', ' Ignoring 429 rate limits'], answer: [0, 1], explain: `**Tóm tắt:** Exponential backoff with jitter + idempotency keys.
  
 ### Vì sao đáp án đúng
@@ -1774,49 +1811,61 @@ Trước khi ra mắt, cần một cách đo chất lượng khách quan. Bộ v
 ### Vì sao các phương án sai
  - **Infinite immediate:** overload.
  - **Ignore 429:** violates rate limits.` },
-{ id: 'qz-ccap-325', topic: 'claude', level: 'lead', q: '[Governance & Risk] A company deploys Claude for customer support. Which KPI best measures safety incidents?', options: ['Total conversations', 'Rate of harmful/unsafe responses flagged by moderation or users', 'Average response time', 'Token cost'], answer: 1, explain: `**Tóm tắt:** Rate of harmful/unsafe responses flagged by moderation or users.
- 
+{ id: 'qz-ccap-325', topic: 'claude', level: 'lead', q: '[Quản trị & Rủi ro] Một công ty triển khai Claude cho hỗ trợ khách hàng. Chỉ số hiệu quả chính (KPI) nào đo lường sự cố an toàn (safety incidents) nhất?', options: ['Tổng số cuộc trò chuyện (total conversations) (đo khối lượng, không phải đo lường an toàn không cho biết tỷ lệ phản hồi có hại)', 'Tỷ lệ phản hồi không an toàn/hazardous được censor hoặc người dùng báo (rate of harmful/unsafe responses flagged)', 'Thời gian phản hồi trung bình (average response time) (đo hiệu năng, không phải an toàn không liên quan đến mức độ tổn hại)', 'Chi phí token (token cost) (đo hiệu năng tài chính, không phải an toàn không phản ánh mức độ nguy hiểm của phản hồi)'], answer: 1, explain: `**Tóm tắt:** Tỷ lệ phản hồi không an toàn/hazardous được censor hoặc người dùng báo.
+
 ### Vì sao đáp án đúng
- **Safety incident rate** directly measures harm, not volume or cost.
- 
-### Vì sao các phương án sai
- - **Conversations:** volume.
- - **Latency/cost:** performance, not safety.` },
-{ id: 'qz-ccap-326', topic: 'claude', level: 'mid', q: '[Enterprise Integration] How should long documents be handled when they exceed Claude context window?', options: ['Truncate silently', 'Chunk with overlap, summarize hierarchically, or use retrieval (RAG)', 'Send as one giant message and hope', 'Compress by removing vowels'], answer: 1, explain: `**Tóm tắt:** Chunk with overlap, hierarchical summarization, or RAG.
- 
+Tỷ lệ sự cố an toàn (safety incident rate) trực tiếp đo lường tổn hại, chứ không phải khối lượng hay chi phí.
+
+### Vì sao từng phương án sai
+- "Tổng số cuộc trò chuyện (total conversations) (đo khối lượng, không phải đo lường an toàn)": sai vì đo khối lượng.
+- "Thời gian phản hồi trung bình (average response time) (đo hiệu năng, không phải an toàn)": sai vì đo hiệu năng, không phải an toàn.
+- "Chi phí token (token cost) (đo hiệu năng tài chính, không phải an toàn)": sai vì đo hiệu năng, không phải an toàn.
+
+> Mẹo phỏng vấn: KPI an toàn phải đo tỷ lệ phản hồi có hại, không phải số cuộc trò chuyện hay chi phí.` },
+{ id: 'qz-ccap-326', topic: 'claude', level: 'mid', q: '[Tích hợp doanh nghiệp] Nên xử lý tài liệu dài thế nào khi chúng vượt quá cửa sổ ngữ cảnh (context window) của Claude?', options: ['Cắt ngắn lặng lẽ (truncate silently) (mất thông tin quan trọng trong tài liệu)', 'Chia đoạn có chồng chéo (chunk with overlap), tóm tắt phân cấp hoặc dùng truy xuất (RAG)', 'Gửi như một tin nhắn khổng lồ và hy vọng (thất bại khi vượt quá giới hạn)', 'Nén bằng cách xóa các nguyên âm (vowels) (vô lý, làm hỏng nội dung tài liệu)'], answer: 1, explain: `**Tóm tắt:** Chia thành từng đoạn có chồng chéo (chunk with overlap), tóm tắt phân cấp (hierarchical summarization) hoặc dùng truy xuất (RAG).
+
 ### Vì sao đáp án đúng
- **Chunking+overlap** preserves context; **hierarchical summary** and **RAG** scale to large corpora without losing relevance.
- 
-### Vì sao các phương án sai
- - **Truncate:** lose info.
- - **Hope:** failure.
- - **Remove vowels:** nonsense.` },
-{ id: 'qz-ccap-327', topic: 'claude', level: 'lead', q: '[Governance & Risk] Which is the best practice for versioning prompts in production?', options: ['Keep prompts in code comments', 'Store prompts in version control with change history and rollback', 'Edit prompts directly in production DB', 'No versioning needed'], answer: 1, explain: `**Tóm tắt:** Store prompts in version control with change history and rollback.
- 
+Chia đoạn có chồng chéo (chunking with overlap) giữ ngữ cảnh; tóm tắt phân cấp và truy xuất (RAG) mở rộng cho kho tài liệu lớn mà không mất sự liên quan.
+
+### Vì sao từng phương án sai
+- "Cắt ngắn lặng lẽ (truncate silently) (mất thông tin quan trọng trong tài liệu)": sai vì mất thông tin.
+- "Gửi như một tin nhắn khổng lồ và hy vọng (thất bại khi vượt quá giới hạn)": sai vì thất bại.
+- "Nén bằng cách xóa các nguyên âm (vowels) (vô lý, làm hỏng nội dung tài liệu)": sai vì vô lý.
+
+> Mẹo phỏng vấn: khi tài liệu dài hơn cửa sổ ngữ cảnh, hãy chia đoạn có chồng chéo, tóm tắt phân cấp hoặc dùng RAG chứ không cắt ngắn lặng lẽ.` },
+{ id: 'qz-ccap-327', topic: 'claude', level: 'lead', q: '[Quản trị & Rủi ro] Cách hay nhất để quản lý phiên bản (versioning) lời nhắc trong sản xuất là gì?', options: ['Giữ lời nhắc trong bình chú thích code (code comments) (không thể triển khai tự động không có lịch sử thay đổi và không thể quay lại)', 'Lưu lời nhắc trong hệ thống quản lý phiên bản (version control) với lịch sử thay đổi và hoàn tác (rollback)', 'Chỉnh sửa lời nhắc trực tiếp trong cơ sở dữ liệu sản xuất (prod DB) (rủi ro, không kiểm tra thay đổi ngay lập tức không thể theo dõi)', 'Không cần quản lý phiên bản (không có trách nhiệm, không thể quay lại khi có sai sót trong lời nhắc)'], answer: 1, explain: `**Tóm tắt:** Lưu lời nhắc trong hệ thống quản lý phiên bản (version control) với lịch sử thay đổi và khả năng hoàn tác (rollback).
+
 ### Vì sao đáp án đúng
- **Version control** enables audit, rollback, and reproducibility of behavior changes.
- 
-### Vì sao các phương án sai
- - **Comments:** not deployable.
- - **Prod DB edit:** risky, unaudited.
- - **No versioning:** no accountability.` },
-{ id: 'qz-ccap-328', topic: 'claude', level: 'mid', q: '[Enterprise Integration] When using Claude for code generation, what is the most important safety control before executing generated code?', options: ['Run immediately in production', 'Sandbox execution with restricted permissions and human review', 'Trust the model because it is smart', ' Only check syntax'], answer: 1, explain: `**Tóm tắt:** Sandbox execution with restricted permissions and human review.
- 
+Hệ thống quản lý phiên bản (version control) cho phép kiểm tra, hoàn tác và tái lập lại các thay đổi hành vi.
+
+### Vì sao từng phương án sai
+- "Giữ lời nhắc trong bình chú thích code (code comments) (không thể triển khai tự động)": sai vì không thể triển khai (not deployable).
+- "Chỉnh sửa lời nhắc trực tiếp trong cơ sở dữ liệu sản xuất (prod DB) (rủi ro, không kiểm tra)": sai vì rủi ro, không được kiểm tra (unaudited).
+- "Không cần quản lý phiên bản (không có trách nhiệm, không thể quay lại)": sai vì không có trách nhiệm (no accountability).
+
+> Mẹo phỏng vấn: lời nhắc cần quản lý phiên bản như mã nguồn để biết chính xác bản nào đã chạy và có thể quay lại khi cần.` },
+{ id: 'qz-ccap-328', topic: 'claude', level: 'mid', q: '[Tích hợp doanh nghiệp] Khi dùng Claude để tạo mã (code generation), biện pháp kiểm soát an toàn quan trọng nhất trước khi thực thi mã đã tạo là gì?', options: ['Chạy ngay trong sản xuất (production) (nguy hiểm, có thể làm hỏng hệ thống)', 'Thực thi trong hộ cát (sandbox) với quyền hạn bị hạn chế và xem xét của con người', 'Tin vào mô hình vì thông minh (không an toàn, mô hình có thể tạo mã độc)', 'Chỉ kiểm tra cú pháp (syntax) (bỏ sót lỗ hổng bảo mật và vấn đề logic)'], answer: 1, explain: `**Tóm tắt:** Thực thi trong hộ cát (sandbox) với quyền hạn bị hạn chế và xem xét của con người (human review).
+
 ### Vì sao đáp án đúng
- **Sandbox** limits blast radius; **human review** catches logic/security issues.
- 
-### Vì sao các phương án sai
- - **Run prod:** dangerous.
- - **Trust:** unsafe.
- - **Syntax only:** misses vulnerabilities.` },
-{ id: 'qz-ccap-329', topic: 'claude', level: 'senior', q: '[Governance & Risk] A regulator asks for evidence that the AI system can be audited. Which artifact is most directly useful?', options: ['Marketing brochure', 'Immutable audit logs of inputs, outputs, model version, and decisions', 'User manual', 'Source code alone'], answer: 1, explain: `**Tóm tắt:** Immutable audit logs of inputs, outputs, model version, decisions.
- 
+Hộ cát (sandbox) giới hạn thiệt hại (blast radius); xem xét của con người phát hiện vấn đề logic và bảo mật.
+
+### Vì sao từng phương án sai
+- "Chạy ngay trong sản xuất (production) (nguy hiểm, có thể làm hỏng hệ thống)": sai vì nguy hiểm.
+- "Tin vào mô hình vì thông minh (không an toàn, mô hình có thể tạo mã độc)": sai vì không an toàn.
+- "Chỉ kiểm tra cú pháp (syntax) (bỏ sót lỗ hổng bảo mật và vấn đề logic)": sai vì bỏ sót lỗ hổng bảo mật.
+
+> Mẹo phỏng vấn: mã do AI tạo phải chạy trong sandbox với quyền hạn thấp và được con người xem xét trước khi đưa vào sản xuất.` },
+{ id: 'qz-ccap-329', topic: 'claude', level: 'senior', q: '[Quản trị & Rủi ro] Một cơ quan quản lý yêu cầu bằng chứng hệ thống AI có thể kiểm tra (auditable). Bản ghi nào hữu ích nhất trực tiếp?', options: ['Tờ rào tiếp thị (marketing brochure) (không phải bằng chứng, không thể kiểm tra của nhà cung cấp AI)', 'Nhật ký kiểm tra không thể thay đổi (immutable audit logs) của đầu vào, đầu ra, phiên bản mô hình, quyết định', 'Sử dụng hướng dẫn (user manual) (không phải bằng chứng cho nhà quản lý không ghi lại hành vi chạy thực tế)', 'Chỉ mã nguồn (source code alone) (không có bằng chứng khi chạy hệ thống không cho thấy đầu vào và đầu ra thực tế)'], answer: 1, explain: `**Tóm tắt:** Nhật ký kiểm tra không thể thay đổi (immutable audit logs) của đầu vào, đầu ra, phiên bản mô hình và quyết định.
+
 ### Vì sao đáp án đúng
- **Immutable audit logs** provide reproducible evidence trail for regulators.
- 
-### Vì sao các phương án sai
- - **Brochure/manual:** not evidence.
- - **Source alone:** no runtime evidence.` },
+Nhật ký kiểm tra không thể thay đổi (immutable audit logs) cung cấp dấu vết bằng chứng có thể tái lập cho nhà quản lý.
+
+### Vì sao từng phương án sai
+- "Tờ rào tiếp thị (marketing brochure) (không phải bằng chứng, không thể kiểm tra)": sai vì không phải bằng chứng.
+- "Sử dụng hướng dẫn (user manual) (không phải bằng chứng cho nhà quản lý)": sai vì không phải bằng chứng.
+- "Chỉ mã nguồn (source code alone) (không có bằng chứng khi chạy hệ thống)": sai vì không có bằng chứng khi chạy (runtime evidence).
+
+> Mẹo phỏng vấn: nhà quản lý cần nhật ký không thể giả chỉnh của đầu vào, đầu ra, phiên bản mô hình và quyết định, chứ không chỉ mã nguồn hay sách hướng dẫn.` },
 { id: 'qz-ccap-330', topic: 'claude', level: 'senior', multi: true, q: '[Enterprise Integration] Which two are key for graceful degradation when Claude is unavailable? (Choose 2)', options: ['Fallback to cached or rule-based responses', 'Circuit breaker to stop cascading failures', ' Crash the service', ' Infinite retry'], answer: [0, 1], explain: `**Tóm tắt:** Fallback to cached/rule-based + circuit breaker.
  
 ### Vì sao đáp án đúng
@@ -1825,24 +1874,28 @@ Trước khi ra mắt, cần một cách đo chất lượng khách quan. Bộ v
 ### Vì sao các phương án sai
  - **Crash:** poor UX.
  - **Infinite retry:** overload.` },
-{ id: 'qz-ccap-331', topic: 'claude', level: 'senior', q: '[Governance & Risk] Which principle best guides data minimization when sending context to Claude?', options: ['Send all available user data for best results', 'Send only the minimum necessary data for the task', ' Anonymize after sending', ' Encrypt but send everything'], answer: 1, explain: `**Tóm tắt:** Send only minimum necessary data.
- 
+{ id: 'qz-ccap-331', topic: 'claude', level: 'senior', q: '[Quản trị & Rủi ro] Nguyên tắc nào hướng dẫn giảm thiểu dữ liệu (data minimization) khi gửi ngữ cảnh đến Claude?', options: ['Gửi tất cả dữ liệu người dùng có sẵn để có kết quả tốt nhất (phơi bày không cần thiết bao gồm cả dữ liệu nhạy cảm không liên quan)', 'Gửi chỉ dữ liệu tối thiểu cần thiết cho nhiệm vụ (send only the minimum necessary data for the task)', 'Làm ẩn danh sau khi gửi (anonymize after sending) (quá muộn, dữ liệu đã đi rồi không thể hoàn tác việc gửi)', 'Mã hóa nhưng gửi tất cả (encrypt but send everything) (vẫn phơi bày quá nhiều với dữ liệu không cần thiết cho nhiệm vụ)'], answer: 1, explain: `**Tóm tắt:** Gửi chỉ dữ liệu tối thiểu cần thiết cho nhiệm vụ (send only the minimum necessary data for the task).
+
 ### Vì sao đáp án đúng
- **Data minimization** reduces privacy risk and cost; only include what task requires.
- 
-### Vì sao các phương án sai
- - **All data:** unnecessary exposure.
- - **Anonymize after:** too late.
- - **Encrypt all:** still excessive.` },
-{ id: 'qz-ccap-332', topic: 'claude', level: 'mid', q: '[Enterprise Integration] For event-driven integration, what is the best way to ensure Claude processing results reach downstream systems reliably?', options: ['Fire-and-forget HTTP calls', 'Use durable message queues with acknowledgements and dead-letter queues', ' Poll database', ' Email results'], answer: 1, explain: `**Tóm tắt:** Durable message queues with acks and DLQ.
- 
+Giảm thiểu dữ liệu (data minimization) giảm rủi ro riêng tư và chi phí; chỉ đưa vào những thứ nhiệm vụ thực sự yêu cầu.
+
+### Vì sao từng phương án sai
+- "Gửi tất cả dữ liệu người dùng có sẵn để có kết quả tốt nhất (phơi bày không cần thiết)": sai vì phơi bày không cần thiết.
+- "Làm ẩn danh sau khi gửi (anonymize after sending) (quá muộn, dữ liệu đã đi rồi)": sai vì quá muộn.
+- "Mã hóa nhưng gửi tất cả (encrypt but send everything) (vẫn phơi bày quá nhiều)": sai vì vẫn phơi bày quá nhiều.
+
+> Mẹo phỏng vấn: khi gửi ngữ cảnh đến AI, hãy gửi ít nhất có thể — chỉ những trường thực sự cần cho nhiệm vụ.` },
+{ id: 'qz-ccap-332', topic: 'claude', level: 'mid', q: '[Tích hợp doanh nghiệp] Với tích hợp dựa trên sự kiện (event-driven), cách tốt nhất để đảm bảo kết quả xử lý của Claude đạt tới hệ thống dưới lưu thả (downstream) một cách tin cậy là gì?', options: ['Gọi HTTP bỏ qua phản hồi (fire-and-forget) (nguy cơ mất tin nhắn khi mạng lỗi không có cơ chế thử lại khi lỗi)', 'Dùng hàng đợi tin nhắn bền bỉ (durable message queues) với xác nhận (acks) và thư tử chết (dead-letter queues)', 'Tra cứu cơ sở dữ liệu (poll database) (kém hiệu quả, tốn tài nguyên polling liên tục gây tải cho hệ thống)', 'Gửi kết quả qua email (không phải tích hợp hệ thống, không tin cậy tự động không thể kiểm tra phân phối tự động)'], answer: 1, explain: `**Tóm tắt:** Dùng hàng đợi tin nhắn bền bỉ (durable message queues) với xác nhận (acks) và hàng đợi thư tử chết (dead-letter queues).
+
 ### Vì sao đáp án đúng
- **Durable queues + acks + DLQ** guarantee delivery and handle failures.
- 
-### Vì sao các phương án sai
- - **Fire-forget:** loss risk.
- - **Poll DB:** inefficient.
- - **Email:** not system integration.` },
+Hàng đợi bền bỉ (durable queues) + xác nhận (acks) + thư tử chết (DLQ) đảm bảo giao hàng và xử lý sự cố.
+
+### Vì sao từng phương án sai
+- "Gọi HTTP bỏ qua phản hồi (fire-and-forget) (nguy cơ mất tin nhắn khi mạng lỗi)": sai vì nguy cơ mất tin nhắn.
+- "Tra cứu cơ sở dữ liệu (poll database) (kém hiệu quả, tốn tài nguyên polling)": sai vì kém hiệu quả.
+- "Gửi kết quả qua email (không phải tích hợp hệ thống, không tin cậy tự động)": sai vì không phải tích hợp hệ thống.
+
+> Mẹo phỏng vấn: để kết quả AI đến hệ thống khác tin cậy, hãy dùng hàng đợi tin nhắn bền bỉ với xác nhận và thư tử chết chứ không gọi HTTP một chiều.` },
 { id: 'qz-ccap-333', topic: 'claude', level: 'mid', q: '[Governance & Risk] What is the most important consideration when using Claude to process personal data under GDPR?', options: ['Performance only', 'Lawful basis, data minimization, and user rights (access/deletion)', 'Model size', 'Cost'], answer: 1, explain: `**Tóm tắt:** Lawful basis, data minimization, user rights.
  
 ### Vì sao đáp án đúng
