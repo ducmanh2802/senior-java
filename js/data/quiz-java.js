@@ -1765,10 +1765,10 @@ Một class chỉ được unload khi **ClassLoader** đã load nó không còn 
 ~~~
 Nhận định nào đúng nhất?`,
   options: [
-    `Young GC quá thường xuyên; tăng kích thước young gen là đủ`,
-    `Full GC là bình thường với G1 và sẽ tự hết sau khi warm-up`,
+    `Young GC bị kích hoạt quá thường xuyên, nên duy nhất cần làm là tăng kích thước vùng young generation và không cần tra cứu nguyên nhân sâu xa`,
+    `Full GC coi là hiện tượng bình thường của G1, chỉ cần để JVM warm-up xong thì sẽ tự biến mất mà không cần can thiệp`,
     `Live set gần chạm max heap: mỗi lần GC chỉ thu hồi rất ít và dẫn tới Full GC gần 3 giây; nghi memory leak hoặc heap quá nhỏ, cần histogram/heap dump`,
-    `Pause 45 ms là quá dài, nên chuyển sang Serial GC`
+    `Pause 45 ms của young GC bị coi là quá dài, nên tốt nhất là chuyển sang Serial GC vì pause Serial ngắn hơn`
   ],
   answer: 2,
   explain: `**Đáp án đúng: live set gần chạm max heap.**
