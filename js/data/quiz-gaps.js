@@ -1393,10 +1393,10 @@ fun message(r: PaymentResult): String = when (r) {
 }
 ~~~`,
   options: [
-    'Biên dịch được; khi gặp Pending, when trả về null',
+    'Biên dịch được, nhưng khi chạy đến Pending thì when không khớp nhánh nào nên trả về null',
     'Lỗi biên dịch tại when: biểu thức when phải exhaustive, cần thêm nhánh cho Pending (hoặc else)',
-    'Biên dịch được nhưng ném NoWhenBranchMatchedException khi gặp Pending',
-    'Lỗi biên dịch vì object không được implement sealed interface'
+    'Biên dịch được nhưng ném NoWhenBranchMatchedException khi chương trình chạy đến nhánh Pending',
+    'Lỗi biên dịch vì Kotlin không cho phép object implement sealed interface, chỉ data class mới được'
   ],
   answer: 1,
   explain: `**Đáp án đúng: lỗi biên dịch, when không còn exhaustive.**
@@ -1558,10 +1558,10 @@ val job = scope.launch(Dispatchers.Default) {
   topic: 'banking', level: 'mid',
   q: 'Người dùng bấm "Chuyển 1 triệu" trên app, service trừ tiền ở core banking rồi mới publish event Kafka, nhưng service bị crash giữa chừng. Hậu quả nào xảy ra và cách xử lý đúng là gì?',
   options: [
-    'Không có hậu quả vì Kafka tự replay event sau khi service khởi động lại',
+    'Không có hậu quả vì Kafka tự replay event sau khi service khởi động lại, nhưng event này chưa từng được publish vào topic nên replay không thể khôi phục sự kiện đã mất',
     'Tiền đã bị trừ nhưng event không được publish, downstream không biết giao dịch; cần outbox pattern: ghi event vào cùng transaction DB rồi relay sang Kafka',
-    'Core banking tự rollback nếu service không gửi ACK trong 30 giây',
-    'Chỉ cần tăng timeout của Kafka producer lên 60 giây'
+    'Core banking tự rollback nếu service không gửi ACK trong 30 giây, nhưng core banking không biết ý định của service khác và không thể rollback giao dịch đã commit',
+    'Chỉ cần tăng timeout của Kafka producer lên 60 giây, nhưng chỉ trễ thêm thời gian trước khi publish fail và không giải quyết được sự cố crash giữa chừng khi event chưa publish'
   ],
   answer: 1,
   explain: `**Đáp án đúng: transactional outbox pattern.**
@@ -1613,10 +1613,10 @@ Ví dụ: A chuyển 2 triệu cho B (dòng 1: A -2tr, dòng 2: B +2tr). Sau đ�
   topic: 'banking', level: 'senior',
   q: 'Cut-off và ngày làm việc trong ngân hàng có ý nghĩa gì cho xử lý batch?',
   options: [
-    'Cut-off là thời điểm đóng cửa chi nhánh, không liên quan batch',
+    'Cut-off là thời điểm đóng cửa chi nhánh, nhưng nó cũng là mốc kỹ thuật quyết định batch EOD xử lý giao dịch nào, không chỉ đơn thuần đóng cửa',
     'Sau cut-off, giao dịch được tính vào ngày làm việc tiếp theo; batch EOD chỉ xử lý giao dịch của ngày làm việc hiện tại',
-    'Cut-off chỉ áp dụng cho thẻ tín dụng',
-    'Ngày làm việc là ngày dương lịch, không tính ngày lễ'
+    'Cut-off chỉ áp dụng cho thẻ tín dụng, nhưng thực tế cut-off áp dụng cho mọi loại giao dịch và mỗi loại có thể có cut-off khác nhau',
+    'Ngày làm việc là ngày dương lịch, không tính ngày lễ, nhưng ngày làm việc thực tế loại bỏ cuối tuần và ngày lễ quốc gia, khác ngày dương lịch'
   ],
   answer: 1,
   explain: `**Đáp án đúng: cut-off quyết định ngày ghi số (value date) và batch EOD chỉ tổng kết ngày làm việc hiện tại.**
@@ -1638,10 +1638,10 @@ Ví dụ: cut-off 15h30. Khách chuyển tiền lúc 15h29 → value date = hôm
   topic: 'banking', level: 'senior',
   q: 'Callback từ ngân hàng đối tác gửi về hai lần với cùng mã giao dịch (idempotency key). Service nên xử lý thế nào?',
   options: [
-    'Xử lý cả hai, vì hai lần có thể khác số tiền',
+    'Xử lý cả hai callback, vì cho rằng hai lần có thể khác số tiền',
     'Kiểm tra idempotency key đã tồn tại thì trả kết quả cũ, không xử lý lại',
-    'Từ chối lần thứ hai với HTTP 409',
-    'Ghi log và bỏ qua không trả response'
+    'Từ chối lần thứ hai với HTTP 409, nhưng đối tác sẽ retry và giao dịch treo',
+    'Ghi log và bỏ qua không trả response, nhưng đối tác không biết kết quả và sẽ retry'
   ],
   answer: 1,
   explain: `**Đáp án đúng: kiểm tra idempotency key đã tồn tại → trả kết quả cũ, không xử lý lại.**
@@ -1720,10 +1720,10 @@ Ví dụ: {{new BigDecimal("0.1").add(new BigDecimal("0.2"))}} → {{0.3}} chín
   topic: 'banking', level: 'senior',
   q: 'Trong log ứng dụng, để tuân thủ bảo mật PCI-DSS, số thẻ PAN nên được xử lý thế nào?',
   options: [
-    'Log đầy đủ PAN để debug dễ hơn',
+    'Log đầy đủ PAN để debug, nhưng PAN không được lưu dạng plain text',
     'Che (mask) PAN, chỉ giữ 6 số đầu và 4 số cuối, không log CVV',
-    'Mã hóa PAN bằng Base64',
-    'Băm PAN bằng MD5'
+    'Mã hóa PAN bằng Base64, nhưng Base64 chỉ là encoding, có thể decode',
+    'Băm PAN bằng MD5, nhưng MD5 không an toàn và không thể khôi phục số thẻ'
   ],
   answer: 1,
   explain: `**Đáp án đúng: che (mask) PAN, chỉ giữ 6 số đầu và 4 số cuối, không log CVV.**
@@ -1749,10 +1749,10 @@ Ví dụ: log đúng là "Giao dịch thẻ **** **** **** 3456 thành công", k
   topic: 'banking', level: 'senior',
   q: 'Maker-checker (4 mắt) trong nghiệp vụ ngân hàng yêu cầu điều gì?',
   options: [
-    'Một người làm và tự duyệt',
+    'Một người làm và tự duyệt, nhưng mất kiểm soát và dễ gian lẫn vì một người làm cả hai',
     'Người tạo giao dịch (maker) và người duyệt (checker) phải là hai người khác nhau',
-    'Checker chỉ cần xem log, không cần duyệt trước khi thực hiện',
-    'Áp dụng chỉ cho giao dịch lớn hơn 1 tỷ'
+    'Checker chỉ cần xem log, không cần duyệt trước khi thực hiện giao dịch',
+    'Áp dụng chỉ cho giao dịch lớn hơn 1 tỷ, nhưng thực tế áp dụng cho tất cả giao dịch nhạy cảm'
   ],
   answer: 1,
   explain: `**Đáp án đúng: người tạo giao dịch (maker) và người duyệt (checker) phải là hai người khác nhau.**
@@ -1777,10 +1777,10 @@ Nguyên lý: nếu một người làm cả hai, thì người đó có thể gi
   topic: 'banking', level: 'senior',
   q: 'Khi tiền bị trừ nhưng app báo lỗi (timeout), hệ thống nên làm gì để đảm bảo nhất quán?',
   options: [
-    'Tự động hoàn tiền ngay lập tức',
+    'Tự động hoàn tiền ngay lập tức, nhưng nếu giao dịch đã thành công thì hoàn tiền sẽ bị trừ và hoàn lại',
     'Trả về trạng thái PENDING và cho phép truy vấn trạng thái giao dịch bằng idempotency key',
-    'Yêu cầu khách bấm lại, hệ thống sẽ trừ lại',
-    'Xóa giao dịch trong DB'
+    'Yêu cầu khách bấm lại, hệ thống sẽ trừ lại, nhưng có thể trừ tiền hai lần',
+    'Xóa giao dịch trong DB, nhưng mất audit trail và không thể đối chiếu sau này'
   ],
   answer: 1,
   explain: `**Đáp án đúng: đặt trạng thái PENDING và cung cấp API truy vấn trạng thái giao dịch theo idempotency key.**
@@ -1831,10 +1831,10 @@ Cách đúng:
   topic: 'banking', level: 'senior',
   q: 'Idempotency key được lưu trong DB có ràng buộc duy nhất (unique constraint). Khi hai request cùng key đến song song (không có race condition prevention), điều gì xảy ra và cách xử lý đúng là gì?',
   options: [
-    'Lỗi unique constraint bị throw, request thứ hai bị từ chối với exception',
+    'Lỗi unique constraint bị throw, request thứ hai bị từ chối với exception, nhưng tiền đã bị trừ hai lần trước khi throw',
     'Cả hai request đều kiểm tra key chưa tồn tại (đều thấy chưa), cả hai đều xử lý → trừ tiền hai lần (race condition)',
-    'Hai request được hàng đợi (queue) tự động xử lý lần lượt, không cần code phòng thủ',
-    'Database tự động lock và chỉ cho một request đi qua, request kia chờ'
+    'Hai request được hàng đợi tự động xử lý lần lượt, không cần code phòng thủ, nhưng nếu không có external queue hai request vẫn song song',
+    'Database tự động lock và chỉ cho một request đi qua, request kia chờ, nhưng SELECT WHERE không lock dòng nếu không dùng FOR UPDATE'
   ],
   answer: 1,
   explain: `**Đáp án đúng: race condition — cả hai đều thấy key chưa tồn tại, cả hai đều xử lý.**
@@ -1859,10 +1859,10 @@ Unique constraint chỉ đảm bảo **khi đã insert xong** thì không thể 
   topic: 'banking', level: 'senior',
   q: 'Trong đối soát, dòng lệch do timing (có ở core, chưa ở đối tác) nên xử lý thế nào?',
   options: [
-    'Báo lỗi ngay và rollback',
+    'Báo lỗi ngay và rollback, nhưng core đã commit và tiền đã trừ, không thể rollback',
     'Đưa vào hàng đợi unmatched, chờ đối tác gửi sau, tự động match khi xuất hiện',
-    'Xóa dòng trong core',
-    'Yêu cầu khách liên hệ ngân hàng'
+    'Xóa dòng trong core, nhưng mất audit trail và không thể đối chiếu sau này',
+    'Yêu cầu khách liên hệ ngân hàng, nhưng khách không có thông tin kỹ thuật'
   ],
   answer: 1,
   explain: `**Đáp án đúng: hàng đợi unmatched (unmatched queue).**
@@ -1888,10 +1888,10 @@ Dòng lệch do timing (giao dịch có ở core nhưng chưa có ở đối tá
   topic: 'behavioral', level: 'senior',
   q: 'Lead kỹ thuật muốn áp dụng mẫu thiết kế phức tạp (ví dụ event sourcing) cho tính năng nội bộ nhỏ, nhưng bạn lo rủi ro vận hành quá cao so với nhu cầu. Cách phản hồi tốt nhất là gì?',
   options: [
-    'Đồng ý ngay để không làm lead khó xử, sau đó tự triển khai cách đơn giản hơn mà không nói với ai.',
-    'Phản đối trực tiếp tại họp và nói mẫu thiết kế này quá phức tạp, không nên dùng cho tính năng nhỏ.',
+    'Đồng ý ngay để không làm lead khó xử, sau đó tự triển khai cách đơn giản hơn mà không nói với ai, nhưng điều này làm mất niềm tin và lead không có cơ hội sửa định hướng sai nếu mẫu thiết kế thực sự không phù hợp',
+    'Phản đối trực tiếp tại họp và nói mẫu thiết kế này quá phức tạp, không nên dùng cho tính năng nhỏ, nhưng phán xét và tấn công người đưa ra ý tưởng thay vì bàn vấn đề, gây đối đầu không cần thiết và làm hỏng khí hậu họp',
     'Ghi nhận quan điểm của lead, rồi nêu lo ngại cụ thể (tính năng nhỏ, team chưa có kinh nghiệm event sourcing, vận hành phức tạp hơn). Đề xuất làm spike 2 ngày để so sánh với cách hiện tại, và để lead quyết định cuối cùng.',
-    'Bỏ qua và làm theo cách của mình, vì bạn là senior hơn lead về kinh nghiệm.'
+    'Bỏ qua và làm theo cách của mình, vì bạn là senior hơn lead về kinh nghiệm, nhưng đây là thử thống trị bằng vị trí senior, bỏ qua quy trình ra quyết định của team, và làm hỏng quan hệ làm việc đồng nghiệp'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Ghi nhận quan điểm của lead, rồi nêu lo ngại cụ thể (tính năng nhỏ, team chưa có kinh nghiệm event sourcing, vận hành phức tạp hơn). Đề xuất làm spike 2 ngày để so sánh với cách hiện tại, và để lead quyết định cuối cùng.**
@@ -1911,10 +1911,10 @@ Phản hồi này làm theo ba bước bất đồng lịch sự: ghi nhận qua
   topic: 'behavioral', level: 'mid',
   q: 'Quản lý yêu cầu hoàn thành tính năng mới trong 3 tuần, nhưng bạn ước lượng cần ít nhất 6 tuần vì hệ thống bên thứ ba chưa có tài liệu tích hợp. Cách xử lý tốt nhất là gì?',
   options: [
-    'Nhận việc và làm thêm giờ cả tuần để cố gắng kịp 3 tuần, không báo gì trước khi đến hạn.',
-    'Từ chối trực tiếp: "3 tuần là không thể, tôi cần 6 tuần", và không làm gì cho đến khi quản lý đồng ý.',
+    'Nhận việc và làm thêm giờ cả tuần để cố gắng kịp 3 tuần, không báo gì trước khi đến hạn, nhưng làm thêm giờ không bền vững, chất lượng dễ giảm, và che giấu vấn đề capacity với quản lý',
+    'Từ chối trực tiếp: "3 tuần là không thể, tôi cần 6 tuần", và không làm gì cho đến khi quản lý đồng ý, nhưng từ chối trực tiếp không đưa ra giải pháp hay trade-off, khiến quản lý không có dữ liệu để quyết định',
     'Báo sớm cho quản lý ước lượng 6 tuần kèm nguyên nhân, đưa ra 2 lựa chọn: lùi deadline, hoặc cắt phạm vi (tích hợp đơn giản trước, nâng cấp sau). Quản lý chọn lùi 1 tuần và cắt phạm vi, tính năng lên đúng hạn mới.',
-    'Làm theo 3 tuần và hy vọng hệ thống bên thứ ba sẽ có tài liệu kịp thời.'
+    'Làm theo 3 tuần và hy vọng hệ thống bên thứ ba sẽ có tài liệu kịp thời, nhưng hy vọng là không phải chiến thuật, và nếu tài liệu không có kịp thì tính năng sẽ trễ hoặc lỗi'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Báo sớm cho quản lý ước lượng 6 tuần kèm nguyên nhân, đưa ra 2 lựa chọn: lùi deadline, hoặc cắt phạm vi (tích hợp đơn giản trước, nâng cấp sau). Quản lý chọn lùi 1 tuần và cắt phạm vi, tính năng lên đúng hạn mới.**
@@ -1934,10 +1934,10 @@ Câu trả lời này thể hiện cách xử lý trưởng thành khi deadline 
   topic: 'behavioral', level: 'senior',
   q: 'Bạn vô tình áp dụng thay đổi cấu hình cache sai gây quá tải cơ sở dữ liệu và gián đoạn dịch vụ khoảng 15 phút trong giờ cao điểm. Cách trả lời tốt nhất khi interviewer hỏi về sự cố này là gì?',
   options: [
-    'Lỗi do hệ thống cache cũ không ổn định, không phải lỗi của bạn, nên không cần kiểm tra lại.',
+    'Lỗi do hệ thống cache cũ không ổn định, không phải lỗi của bạn, nên không cần kiểm tra lại, nhưng đây là phủ nhận trách nhiệm và đổ lỗi cho hệ thống, tín hiệu xấu khi sự cố do bạn gây ra',
     'Bạn nhận lỗi: đã thay đổi TTL cache không kiểm tra trên môi trường staging, gây quá tải DB. Khôi phục cấu hình ngay, cùng on-call giám sát DB, rồi viết postmortem và thêm bước review cấu hình trước khi áp dụng production.',
-    'Báo cho manager là sự cố do hạ tầng, và nghỉ hẹn trước khi vấn đề được xử lý xong.',
-    'Bạn luôn kiểm tra kỹ trước khi deploy nên sự cố này không thể do bạn gây ra.'
+    'Báo cho manager là sự cố do hạ tầng, và nghỉ hẹn trước khi vấn đề được xử lý xong, nhưng đây là bỏ cuộc trước khi xử lý xong, không chuyên nghiệp và làm đồng nghiệp phải gánh thêm',
+    'Bạn luôn kiểm tra kỹ trước khi deploy nên sự cố này không thể do bạn gây ra, nhưng đây là giả định thiếu thực tế vì mọi kỹ sư làm production đủ lâu đều từng gây sự cố, khẳng định ngược lại khiến interviewer nghi ngờ sự trung thực'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Bạn nhận lỗi: đã thay đổi TTL cache không kiểm tra trên môi trường staging, gây quá tải DB. Khôi phục cấu hình ngay, cùng on-call giám sát DB, rồi viết postmortem và thêm bước review cấu hình trước khi áp dụng production.**
@@ -1957,10 +1957,10 @@ Câu trả lời này thể hiện ownership rõ ràng ("tôi nhận lỗi"), ch
   topic: 'behavioral', level: 'senior',
   q: 'Một đồng nghiệp trong team liên tục không hoàn thành phần việc được giao, ảnh hưởng đến tiến độ của toàn bộ sprint. Cách xử lý tốt nhất là gì?',
   options: [
-    'Nhận hết công việc của họ và tự làm để sprint không bị trễ, không nói gì với ai.',
+    'Nhận hết công việc của họ và tự làm để sprint không bị trễ, không nói gì với ai, nhưng đây là hero mode, đồng nghiệp không tiến bộ, và bạn trở thành nút thắt cổ chai, che giấu vấn đề capacity',
     'Hẹn hò 1-1 để hiểu nguyên nhân (ví dụ quá tải, chưa hiểu yêu cầu, vấn đề cá nhân), cung cấp hỗ trợ hoặc chia nhỏ công việc, đặt mong đợi rõ ràng; nếu vẫn không cải thiện thì trình bày minh bạch với lead.',
-    'Báo ngay với lead rằng đồng nghiệp này không làm việc và đề xuất chuyển họ ra khỏi team.',
-    'Bỏ qua, vì công việc của bạn đã xong đúng hạn và không phải vấn đề của bạn.'
+    'Báo ngay với lead rằng đồng nghiệp này không làm việc và đề xuất chuyển họ ra khỏi team, nhưng bỏ qua mọi nỗ lực hỗ trợ, gán nhãn "không làm việc" khi chưa tìm nguyên nhân, thể hiện thiếu sự đồng cảm',
+    'Bỏ qua, vì công việc của bạn đã xong đúng hạn và không phải vấn đề của bạn, nhưng bỏ qua ảnh hưởng đến kết quả chung, và với vị trí Senior, interviewer muốn thấy bạn chịu trách nhiệm cho kết quả của team'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Hẹn hò 1-1 để hiểu nguyên nhân (ví dụ quá tải, chưa hiểu yêu cầu, vấn đề cá nhân), cung cấp hỗ trợ hoặc chia nhỏ công việc, đặt mong đợi rõ ràng; nếu vẫn không cải thiện thì trình bày minh bạch với lead.**
@@ -1980,10 +1980,10 @@ Cách xử lý này ưu tiên hiểu trước khi hành động: hẹn 1-1 để
   topic: 'behavioral', level: 'senior',
   q: 'Manager giao nhiệm vụ "tối ưu hóa hệ thống báo cáo" mà không chỉ ra mục tiêu cụ thể, chỉ số nào cần cải thiện hay deadline. Cách phản hồi tốt nhất là gì?',
   options: [
-    'Bắt đầu viết code tối hoá ngay theo ý mình để thể hiện chủ động, không cần hỏi thêm.',
-    'Nói rằng nhiệm vụ quá mơ hồ, bạn không thể làm vì không có yêu cầu rõ ràng.',
+    'Bắt đầu viết code tối ưu ngay theo ý mình để thể hiện chủ động, không cần hỏi thêm, nhưng xây dựng theo ý mình mà không làm rõ có thể làm sai hướng, lãng phí công sức, và phải làm lại từ đầu, làm tổn thất thời gian',
+    'Nói rằng nhiệm vụ quá mơ hồ, bạn không thể làm vì không có yêu cầu rõ ràng, nhưng từ chối không đưa ra giải pháp, gây ấn tượng thiếu chủ động và không biết cách giải quyết sự mơ hồ, không phải tư duy Senior',
     'Hỏi các câu làm rõ: mục tiêu là giảm thời gian tạo báo cáo hay giảm tải DB? Hiện tại mất bao lâu, mục tiêu là bao lâu? Ai là người sử dụng báo cáo? Sau đó viết một bản tóm tắt phạm vi và xác nhận với manager trước khi bắt đầu.',
-    'Giao lại cho một thành viên khác vì họ dường nào sẽ biết yêu cầu hơn.'
+    'Giao lại cho một thành viên khác vì họ dường nào sẽ biết yêu cầu hơn, nhưng giao lại cho người khác không giải quyết vấn đề mơ hồ, chỉ đẩy gánh nặng cho đồng nghiệp khác, và không phải là giải pháp đúng cho vấn đề'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Hỏi các câu làm rõ: mục tiêu là giảm thời gian tạo báo cáo hay giảm tải DB? Hiện tại mất bao lâu, mục tiêu là bao lâu? Ai là người sử dụng báo cáo? Sau đó viết một bản tóm tắt phạm vi và xác nhận với manager trước khi bắt đầu.**
@@ -2026,10 +2026,10 @@ Cả hai đều phản hồi chuyên nghiệp và đưa ra giải pháp thay th�
   topic: 'english', level: 'senior',
   q: 'You realize you will not finish a task by the agreed deadline. Which message is best to send to your manager?',
   options: [
-    'I will not finish on time.',
+    'I will not finish on time. I cannot deliver the task by the agreed deadline because I underestimated the complexity, started too late, and I do not yet have a revised completion date or a concrete recovery plan to share with you.',
     "I'm flagging a risk: the third-party API integration is taking longer than expected. I expect to finish by Thursday instead of Wednesday. I can either deliver a simpler version by Wednesday or the full version by Thursday — which do you prefer?",
-    'Sorry, I am late. The other team did not give me the documentation.',
-    'I think the deadline was unrealistic from the start.'
+    'Sorry, I am late. The other team did not give me the documentation, so I am blocked. I do not have a new completion date yet, and I have not followed up with them again or proposed any alternative approach.',
+    'I think the deadline was unrealistic from the start, but I did not raise this concern earlier when I still could. Now I am late and I have no revised completion date, no recovery plan, and no alternative proposal for how to deliver value to the team.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: I'm flagging a risk: the third-party API integration is taking longer than expected. I expect to finish by Thursday instead of Wednesday. I can either deliver a simpler version by Wednesday or the full version by Thursday — which do you prefer?**
@@ -2049,10 +2049,10 @@ Câu trả lời này báo sớm (flagging a risk), nêu nguyên nhân cụ th�
   topic: 'english', level: 'senior',
   q: 'You did not hear the interviewer clearly because of a bad connection. Which response is most natural and polite?',
   options: [
-    'What? Say that again.',
-    'I did not understand. Your English is unclear.',
+    'What? Say that again. I did not catch what you said because the line was bad.',
+    'I did not understand. Your English is unclear, so please slow down.',
     "Sorry, I think the connection cut out. Could you repeat the last part, please?",
-    'I will answer anyway, even though I did not hear the question.'
+    'I will answer anyway even though I did not hear the question, but this may answer wrong.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Sorry, I think the connection cut out. Could you repeat the last part, please?**
@@ -2095,10 +2095,10 @@ Khi tóm tắt sự cố cho stakeholder không kỹ thuật, nên tập trung v
   topic: 'english', level: 'mid',
   q: 'Interviewer asks "What is your greatest weakness?". Which answer is honest and professional?',
   options: [
-    'I do not have any weaknesses.',
-    'I work too hard and care too much about my code.',
+    'I do not have any weaknesses at all. I believe I am already perfect in every area of my work and there is nothing I need to improve or learn further. Everyone else has weaknesses but I am already excellent at everything I do, so I do not need to work on anything, training, or feedback.',
+    'I work too hard and care too much about my code. I stay late every night, I never take breaks, and I always say yes to every task because I want to be the best. My manager says I should slow down but I cannot stop working because I care too much about quality.',
     "I used to hesitate to speak up in meetings when I disagreed with a senior colleague. I have been working on this by preparing my points in advance and using phrases like 'I see your point, and I have a concern…'. Last month I raised a risk about the database change that saved us from downtime.",
-    'I am not good at English, so I cannot communicate well.'
+    'I am not good at English, so I cannot communicate well with my team or clients. I struggle to understand meetings, I cannot write emails clearly, and I am worried this will affect my work. I do not think I can improve because English is too hard for me.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: I used to hesitate to speak up in meetings when I disagreed with a senior colleague. I have been working on this by preparing my points in advance and using phrases like 'I see your point, and I have a concern…'. Last month I raised a risk about the database change that saved us from downtime.**
@@ -2118,10 +2118,10 @@ Câu trả lời này trung thực về một điểm yếu thực sự (ngần 
   topic: 'banking', level: 'senior',
   q: 'Trong hệ thống thanh toán, ledger (sổ cái) là gì và tại sao ledger thường được thiết kế chỉ cho phép thêm bản ghi (append-only), không cho sửa hay xóa?',
   options: [
-    'Ledger là bảng lưu số dư tài khoản và được thiết kế append-only để tiết kiệm dung lượng lưu trữ',
+    'Ledger là bảng lưu số dư tài khoản và được thiết kế append-only để giữ vết kiểm toán, không phải để tiết kiệm dung lượng lưu trữ',
     'Ledger là sổ ghi lại mọi bút toán thay đổi số dư; append-only để giữ vết kiểm toán đầy đủ, tránh mất lịch sử và dễ đối soát khi có tranh chấp',
-    'Ledger là bảng log của cơ sở dữ liệu, append-only vì cơ sở dữ liệu không hỗ trợ UPDATE trên bảng tài chính',
-    'Ledger chỉ dùng cho ngân hàng trung ương, append-only để tuân thủ chuẩn ISO 8583'
+    'Ledger là bảng log của cơ sở dữ liệu, append-only vì cơ sở dữ liệu không cho phép UPDATE, nhưng ledger là khái niệm nghiệp vụ không phải log kỹ thuật',
+    'Ledger chỉ dùng cho ngân hàng trung ương, append-only để tuân thủ chuẩn ISO 8583, nhưng ledger dùng trong mọi hệ thống tài chính không chỉ ngân hàng trung ương'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Ledger là sổ ghi lại mọi bút toán thay đổi số dư; append-only để giữ vết kiểm toán đầy đủ, tránh mất lịch sử và dễ đối soát khi có tranh chấp.**
@@ -2177,10 +2177,10 @@ Ledger ghi lại **mọi thay đổi** của số dư dưới dạng các bút t
   topic: 'banking', level: 'senior',
   q: 'Khi tích hợp thanh toán với đối tác (payment gateway, ví điện tử), vì sao cần dùng idempotency key cho API tạo giao dịch?',
   options: [
-    'Để tăng tốc độ xử lý bằng cách cache kết quả và không gọi xuống core banking',
+    'Để tăng tốc độ xử lý bằng cách cache kết quả và không gọi xuống core banking, nhưng idempotency key mục đích chính là đúng nghiệp vụ không trùng giao dịch',
     'Để khi client hoặc mạng retry cùng một yêu cầu, hệ thống chỉ xử lý một lần và trả lại kết quả cũ, tránh trừ tiền hoặc ghi nhận trùng',
-    'Để mã hóa dữ liệu giao dịch nhằm bảo mật khi truyền qua mạng',
-    'Để đối tác biết giao dịch thuộc loại nào (chuyển tiền, nạp tiền, rút tiền)'
+    'Để mã hóa dữ liệu giao dịch nhằm bảo mật khi truyền qua mạng, nhưng mã hóa là nhiệm vụ của TLS/HTTPS không liên quan idempotency key',
+    'Để đối tác biết giao dịch thuộc loại nào chuyển tiền nạp tiền rút tiền, nhưng loại giao dịch được xác định bằng trường nghiệp vụ không phải idempotency key'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Để khi client hoặc mạng retry cùng một yêu cầu, hệ thống chỉ xử lý một lần và trả lại kết quả cũ, tránh trừ tiền hoặc ghi nhận trùng.**
@@ -2239,10 +2239,10 @@ Nhờ đó retry an toàn, không gây trùng tiền.
   topic: 'banking', level: 'senior',
   q: 'ISO 8583 là gì trong bối cảnh thanh toán thẻ, và backend Java thường tương tác với nó như thế nào?',
   options: [
-    'ISO 8583 là chuẩn mã hóa dữ liệu thẻ, backend dùng nó để mã hóa số thẻ trước khi lưu vào cơ sở dữ liệu',
+    'ISO 8583 là chuẩn mã hóa dữ liệu thẻ, backend dùng nó để mã hóa số thẻ trước khi lưu vào cơ sở dữ liệu, nhưng mã hóa thẻ nhạy cảm liên quan đến chuẩn PCI DSS, tokenization và AES/RSA, còn ISO 8583 là định dạng thông điệp trao đổi giao dịch thẻ',
     'ISO 8583 là chuẩn định dạng thông điệp trao đổi giao dịch thẻ (ví dụ yêu cầu/đáp ứng ủy quyền) giữa thiết bị/POS, switch và ngân hàng; backend thường dùng thư viện để đóng gói và giải mã các trường (field) theo bitmap',
-    'ISO 8583 là giao thức truyền file sao kê hằng ngày giữa các ngân hàng, thay thế cho SFTP',
-    'ISO 8583 là chuẩn REST API cho thanh toán di động do ngân hàng trung ương ban hành'
+    'ISO 8583 là giao thức truyền file sao kê hằng ngày giữa các ngân hàng, thay thế cho SFTP, nhưng ISO 8583 là thông điệp giao dịch thời gian thực hoặc gần thời gian thực, không phải định dạng file sao kê, sao kê thường dùng CSV hay XML',
+    'ISO 8583 là chuẩn REST API cho thanh toán di động do ngân hàng trung ương ban hành, nhưng ISO 8583 không phải REST API, không dành riêng cho thanh toán di động, và vẫn phổ biến trong hạ tầng thẻ truyền thống'
   ],
   answer: 1,
   explain: `**Đáp án đúng: ISO 8583 là chuẩn định dạng thông điệp trao đổi giao dịch thẻ (ví dụ yêu cầu/đáp ứng ủy quyền) giữa thiết bị/POS, switch và ngân hàng; backend thường dùng thư viện để đóng gói và giải mã các trường (field) theo bitmap.**
@@ -2269,10 +2269,10 @@ Backend Java tích hợp với hệ thống thẻ thường dùng thư viện (v
   topic: 'banking', level: 'mid',
   q: 'ISO 20022 thường được nhắc đến như chuẩn thay thế/dần bổ sung cho các định dạng cũ trong chuyển tiền liên ngân hàng. Điểm khác biệt chính ở mức khái niệm là gì?',
   options: [
-    'ISO 20022 chỉ dùng cho tiền mã hóa (crypto), còn chuyển tiền ngân hàng vẫn dùng ISO 8583',
+    'ISO 20022 chỉ dùng cho tiền mã hóa crypto, còn chuyển tiền ngân hàng vẫn dùng ISO 8583, nhưng ISO 20022 được dùng rộng rãi trong chuyển tiền và thanh toán ngân hàng hiện đại',
     'ISO 20022 dùng thông điệp có cấu trúc phong phú (thường XML, có ngữ nghĩa rõ ràng) giúp mang nhiều thông tin hơn; ISO 8583 là định dạng trường/bitmap gọn, truyền thống cho giao dịch thẻ',
-    'ISO 20022 là phiên bản nén của ISO 8583 để truyền nhanh hơn trên mạng chậm',
-    'ISO 20022 chỉ định nghĩa cách mã hóa, không định nghĩa nội dung thông điệp'
+    'ISO 20022 là phiên bản nén của ISO 8583 để truyền nhanh hơn trên mạng chậm, nhưng ISO 20022 không phải bản nén của ISO 8583 và thông điệp thường lớn hơn vì mang nhiều thông tin',
+    'ISO 20022 chỉ định nghĩa cách mã hóa, không định nghĩa nội dung thông điệp, nhưng ISO 20022 định nghĩa cả mô hình dữ liệu và nội dung thông điệp, không chỉ mã hóa đường truyền'
   ],
   answer: 1,
   explain: `**Đáp án đúng: ISO 20022 dùng thông điệp có cấu trúc phong phú (thường XML, có ngữ nghĩa rõ ràng) giúp mang nhiều thông tin hơn; ISO 8583 là định dạng trường/bitmap gọn, truyền thống cho giao dịch thẻ.**
@@ -2329,10 +2329,10 @@ Ngược lại, ISO 8583 là chuẩn truyền thống cho giao dịch thẻ, dù
   topic: 'banking', level: 'senior',
   q: 'Khi một giao dịch chuyển tiền bị nghi ngờ thành công ở core banking nhưng phía đối tác không nhận được phản hồi (timeout), cách xử lý an toàn nhất là gì?',
   options: [
-    'Tự động gửi lại yêu cầu chuyển tiền ngay lập tức với một mã giao dịch mới để đảm bảo đối tác nhận được',
+    'Tự động gửi lại yêu cầu chuyển tiền ngay lập tức với một mã giao dịch mới để đảm bảo đối tác nhận được, nhưng gửi lại với mã mới có nguy cơ tạo giao dịch thứ hai',
     'Tra soát trạng thái giao dịch bằng mã tham chiếu gốc (inquiry/reversal flow theo quy tắc đối tác) trước khi quyết định gửi lại hay đảo ngược',
-    'Giả định giao dịch đã thất bại và hoàn tiền cho khách ngay lập tức',
-    'Bỏ qua vì timeout thường có nghĩa là giao dịch đã thành công'
+    'Giả định giao dịch đã thất bại và hoàn tiền cho khách ngay lập tức, nhưng giả định thất bại và hoàn tiền ngay có thể gây sai lệch và rủi ro mất tiền',
+    'Bỏ qua vì timeout thường có nghĩa là giao dịch đã thành công, nhưng giả định thành công cũng nguy hiểm và không được đoán trạng thái khi timeout'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Tra soát trạng thái giao dịch bằng mã tham chiếu gốc (inquiry/reversal flow theo quy tắc đối tác) trước khi quyết định gửi lại hay đảo ngược.**
@@ -2386,10 +2386,10 @@ Timeout tạo ra trạng thái "không xác định" (unknown state). Hành đ�
   topic: 'banking', level: 'mid',
   q: 'Trong đối soát, bạn thấy một giao dịch có ở file của ngân hàng đối tác nhưng không có trong core banking. Trạng thái hợp lý ban đầu và hướng xử lý đúng là gì?',
   options: [
-    'Đánh dấu matched vì đối tác đã thu tiền thành công',
+    'Đánh dấu matched vì đối tác đã thu tiền thành công, nhưng chưa có trong core thì không thể coi là matched vì matched yêu cầu tìm được cặp tương ứng',
     'Đánh dấu unmatched (lệch phía core), giữ trong hàng chờ điều tra: kiểm tra log tiếp nhận, độ trễ xử lý, và chỉ tạo bút toán bổ sung khi có bằng chứng nghiệp vụ rõ ràng',
-    'Tự động tạo giao dịch thành công trong core banking để khớp số liệu ngay',
-    'Xóa dòng này khỏi báo cáo vì core banking là nguồn sự thật duy nhất'
+    'Tự động tạo giao dịch thành công trong core banking để khớp số liệu ngay, nhưng tự động tạo giao dịch để cho khớp là rất nguy hiểm và có thể ghi nhận trùng',
+    'Xóa dòng này khỏi báo cáo vì core banking là nguồn sự thật duy nhất, nhưng xóa khỏi báo cáo làm mất khả năng phát hiện thất thoát và sai sót'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Đánh dấu unmatched (lệch phía core), giữ trong hàng chờ điều tra: kiểm tra log tiếp nhận, độ trễ xử lý, và chỉ tạo bút toán bổ sung khi có bằng chứng nghiệp vụ rõ ràng.**
@@ -2445,10 +2445,10 @@ Khi giao dịch xuất hiện ở đối tác nhưng chưa có trong core, khôn
   topic: 'banking', level: 'lead',
   q: 'Một dịch vụ thanh toán cần phát sự kiện "giao dịch thành công" cho nhiều hệ thống khác (thông báo, kế toán, phân tích). Nếu cập nhật DB thành công nhưng gửi sự kiện thất bại, cách thiết kế nào đáng tin cậy hơn?',
   options: [
-    'Gửi sự kiện trước, nếu gửi thành công mới cập nhật DB',
-    'Cập nhật DB và gửi sự kiện trong hai bước độc lập không có cơ chế bù trừ vì lỗi hiếm khi xảy ra',
+    'Gửi sự kiện trước, nếu gửi thành công mới cập nhật DB, nhưng gửi sự kiện trước rồi mới cập nhật DB có thể gây sự kiện đã phát nhưng DB rollback',
+    'Cập nhật DB và gửi sự kiện trong hai bước độc lập không có cơ chế bù trừ vì lỗi hiếm khi xảy ra, nhưng bỏ qua cơ chế bù trừ vì hiếm là rủi ro lớn trong tài chính',
     'Dùng transactional outbox: ghi dữ liệu nghiệp vụ và bản ghi sự kiện trong cùng transaction DB, sau đó một tiến trình relay đọc outbox và publish sự kiện',
-    'Chỉ dựa vào log ứng dụng, hệ thống khác tự đọc log để biết giao dịch thành công'
+    'Chỉ dựa vào log ứng dụng, hệ thống khác tự đọc log để biết giao dịch thành công, nhưng đọc log ứng dụng không đáng tin cậy và không phù hợp làm nguồn sự kiện chính thức'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Dùng transactional outbox: ghi dữ liệu nghiệp vụ và bản ghi sự kiện trong cùng transaction DB, sau đó một tiến trình relay đọc outbox và publish sự kiện.**
@@ -2473,10 +2473,10 @@ Vấn đề cốt lõi là **không có transaction chung** giữa DB và messag
   topic: 'banking', level: 'senior',
   q: 'Trong ledger ghi sổ kép, điều kiện nào phải đúng trước khi commit một giao dịch hợp lệ?',
   options: [
-    'Tổng số bút toán trong giao dịch phải là số chẵn',
+    'Tổng số bút toán trong giao dịch phải là số chẵn, nhưng điều kiện cốt lõi là tổng giá trị cân bằng',
     'Tổng giá trị ghi nợ (debit) phải bằng tổng giá trị ghi có (credit) của cùng giao dịch',
-    'Mỗi bút toán phải có số tiền lớn hơn 0 và nhỏ hơn hạn mức ngày',
-    'Chỉ cần một bút toán ghi có vào tài khoản đích là đủ'
+    'Mỗi bút toán phải có số tiền lớn hơn 0, nhưng đây là quy tắc nghiệp vụ không phải định nghĩa sổ kép',
+    'Chỉ cần một bút toán ghi có vào tài khoản đích là đủ, nhưng chỉ ghi một bên vi phạm sổ kép'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Tổng giá trị ghi nợ (debit) phải bằng tổng giá trị ghi có (credit) của cùng giao dịch.**
