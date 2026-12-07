@@ -256,6 +256,11 @@
   const quotaError = () => '<div class="ai-error">' + esc(App.t('interview.quotaExceeded')) +
     ' <a class="link-btn" href="#/pricing">' + esc(App.t('interview.quotaPricing')) + '</a> · <a class="link-btn" href="#/account">' + esc(App.t('interview.quotaAccount')) + '</a></div>';
   const INTENT = { question: 'interview.intent.question', follow_up: 'interview.intent.follow_up', clarify: 'interview.intent.clarify', hint: 'interview.intent.hint', wrap_up: 'interview.intent.wrap_up' };
+  const INTERVIEW_TABS = [['mock', 'nav.mock'], ['interview', 'nav.interview'], ['speak', 'nav.speak']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + App.esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + App.esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
   const SIGNAL = { strong_no: 'bad', no: 'bad', lean_no: 'warn', lean_yes: 'warn', yes: 'ok', strong_yes: 'ok' };
 
   const load = () => { try { return JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { return null; } };
@@ -395,7 +400,7 @@
         const needLogin = App.auth.enabled && !App.auth.user && !App.ai.getPasscode();
         let jd = ''; let jdResult = null;
         try { jd = localStorage.getItem(JD_KEY) || ''; jdResult = JSON.parse(localStorage.getItem(JD_RESULT_KEY) || 'null'); } catch (e) { /* storage unavailable */ }
-        root.innerHTML = `
+        root.innerHTML = viewTabsHtml('nav.interviewGroup', INTERVIEW_TABS, 'interview') + `
           <div class="page-head"><h1>${App.t('interview.title')}</h1>
             <p class="muted">${App.t('interview.subtitle')}</p></div>
           ${resumableAny ? `<div class="card iv-resume"><b>${App.t('interview.resume')}</b> (${App.t('interview.resumeMeta', { n: prev.transcript.filter(t => t.role === 'candidate').length, date: esc(App.fmtDate(prev.startedAt)) })}).
@@ -498,7 +503,7 @@
       // ---------- session ----------
       function session() {
         const c = s.config;
-        root.innerHTML = `
+        root.innerHTML = viewTabsHtml('nav.interviewGroup', INTERVIEW_TABS, 'interview') + `
           <div class="iv-bar card">
             <div><b>${esc(App.LEVELS[c.level])} · ${c.lang === 'en' ? 'English' : 'Tiếng Việt'}</b><div class="muted small iv-focus">${esc(c.focus)}</div></div>
             <div class="iv-timer" aria-live="off">00:00</div>
@@ -699,7 +704,7 @@ saveSession(s);
         const model = r.model || s.model;
         const weak = (r.by_question || []).filter(q => (Number(q.score) || 0) <= 3);
         const flagged = flaggedCount();
-        root.innerHTML = `
+        root.innerHTML = viewTabsHtml('nav.interviewGroup', INTERVIEW_TABS, 'interview') + `
           <div class="page-head"><h1>${App.t('interview.resultTitle')}</h1><p class="muted">${minutes} ${App.t('interview.minutesUnit')} · ${esc(s.config.focus)}</p></div>
           <div class="card iv-verdict">
             <div class="row iv-verdict-row"><div class="iv-score-circle" style="--iv-score:${Math.max(0, Math.min(100, (Number(r.overall_score) || 0) / 5 * 100))}"><span>${esc(String(r.overall_score))}</span><small>/5</small></div><span class="badge ${sigCls} iv-hire">${esc(App.t('interview.sig.' + (r.hire_signal || 'lean_no')))}</span>${model ? ' <span class="chip">' + App.t('interview.modelChip') + ': ' + esc(model) + '</span>' : ''}</div>
