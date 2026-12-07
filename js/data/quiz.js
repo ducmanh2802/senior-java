@@ -9020,7 +9020,7 @@ Bảng so sánh nhanh:
 
 ### Vì sao các phương án còn lại sai
 - **QoS 2 cho cả ba**: đúng về an toàn nhưng sai về chi phí. Với 2.000 cảm biến × 10 giá trị/giây, QoS 2 làm gấp đôi round-trip, tăng độ trễ và buộc broker giữ state cho từng packet id; không giải quyết vấn đề gì thêm cho dữ liệu telemetry vốn đã chấp nhận mất điểm.
-- **Phương án (a) QoS 2, (b) QoS 0**: đảo ngược hoàn toàn mức quan trọng. Telemetry không cần exactly-once, còn lệnh bơm cao áp dùng QoS 0 thì có thể mất lệnh dừng — nguy hiểm về an toàn.
+- **Phương án gán QoS 2 cho telemetry và QoS 0 cho lệnh**: đảo ngược hoàn toàn mức quan trọng. Telemetry không cần exactly-once, còn lệnh bơm cao áp dùng QoS 0 thì có thể mất lệnh dừng — nguy hiểm về an toàn.
 - **QoS 1 cho cả ba**: lệnh gửi trùng có thể đảo trạng thái hai lần. QoS 1 không bảo vệ được lệnh không idempotent.
 
 ### Ví dụ đời thực

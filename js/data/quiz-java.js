@@ -9108,7 +9108,7 @@ Nguyên nhân Time-to-Safepoint (TTSP) ~890ms là gì?`,
 > Senior tip: bật JFR default 30-60 phút khi sự cố, phân tích offline bằng JMC; không bật liên tục profile.`
 },
 {
-  id: 'qz-core-055', topic: 'core', level: 'senior', q: 'Đoạn code sau in ra gì?\n~~~java\npublic class Main {\n  public static void main(String[] args) {\n    Integer a = 100, b = 100;\n    Integer c = 200, d = 200;\n    System.out.println(a == b);\n    System.out.println(c == d);\n  }\n}\n~~~\n(Chọn 1)', options: ['true, true', 'true, false', 'false, true', 'false, false'], answer: 1, explain: `**Tóm tắt:** Integer cache mặc định từ -128 đến 127, nên a==b true (cùng cached object); 200 ngoài cache, mỗi autobox tạo object mới, c==d false.
+  id: 'qz-core-055', topic: 'core', level: 'senior', q: 'Đoạn code sau in ra gì?\n~~~java\npublic class Main {\n  public static void main(String[] args) {\n    Integer a = 100, b = 100;\n    Integer c = 200, d = 200;\n    System.out.println(a == b);\n    System.out.println(c == d);\n  }\n}\n~~~', options: ['true, true', 'true, false', 'false, true', 'false, false'], answer: 1, explain: `**Tóm tắt:** Integer cache mặc định từ -128 đến 127, nên a==b true (cùng cached object); 200 ngoài cache, mỗi autobox tạo object mới, c==d false.
 
 ### Vì sao các phương án còn lại sai
 - true,true: sai vì 200 không cache (trừ khi -XX:AutoBoxCacheMax).

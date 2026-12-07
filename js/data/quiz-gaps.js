@@ -5309,7 +5309,7 @@ Senior không làm "theo lệnh" mù quáng, cũng không từ chối cứng nh�
 - **Từ chối thẳng không giải pháp**: không hợp tác, manager không có dữ liệu để quyết định.
 - **Làm sai rồi để TODO**: TODO trong codebase thường không bao giờ được làm. Dữ liệu bẩn đã sinh ra thì sửa sau tốn gấp nhiều lần.
  
-> Senior tip: luôn có "option B" sẵn sàng khi push back. Người chỉ nói "không" không có giá trị; người nói "không vì X, nên làm Y" mới là partner của business.`
+> Senior tip: luôn có "phương án dự phòng" sẵn sàng khi push back. Người chỉ nói "không" không có giá trị; người nói "không vì X, nên làm Y" mới là partner của business.`
 }
 ,
 {
@@ -5457,7 +5457,7 @@ Pragmatic = cân bằng quality và speed. Không có "hoàn hảo" trong 2 tu�
 ### Vì sao các phương án khác sai
 - **Bỏ qua test hoàn toàn**: technical bankruptcy. Bug production sẽ tốn nhiều thời gian hơn viết test critical path. Không có safety net -> không dám refactor -> code càng xấu.
 - **Refactor toàn bộ trước**: waterfall trong sprint. Không giao giá trị nào cho tới cuối, rủi ro trễ deadline cao.
-- **Yêu cầu extend deadline**: business đã nói không. Yêu cầu lại mà không có phương án B là không chuyên nghiệp.
+- **Yêu cầu extend deadline**: business đã nói không. Yêu cầu lại mà không có phương án dự phòng là không chuyên nghiệp.
  
 > Senior tip: "perfect is the enemy of good". Critical path test + MVP + explicit tech debt ticket = ba cái cốt pragmatic. Đừng để debt thành "technical bankruptcy" (không ai hiểu code, không dám sửa).`
 }
