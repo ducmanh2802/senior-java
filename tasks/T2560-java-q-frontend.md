@@ -1,6 +1,6 @@
 # T2560 — 4 câu hỏi Senior Java (frontend) vào q-frontend.js
 
-Status: REOPENED
+Status: CANCELLED
 Agent: kilo
 Owns: `js/data/q-frontend.js`
 After: T2555
@@ -36,3 +36,5 @@ Kiểm tra:
 - node scripts/qtool.js append đã xác thực object-by-object, chỉ ids mới được thêm.
 
 Chú ý: `node scripts/build-light-index.js` và `node scripts/validate.js` toàn diện KHÔNG in OK do lỗi cú pháp đã có sẵn (trước khi task này bắt đầu) trong js/data/q-microservices.js (Unexpected identifier) và js/data/quiz.js (Unexpected token), files không thuộc sở hữu task này nên không được sửa theo quy tắc 3 AGENTS.md. Do build-light-index crash khi nạp tất cả file dữ liệu, js/data/index-light.js vẫn chưa chứa frontend-034..037 nên validate báo "index-light đã cũ"; cần integrator sửa hai file trên rồi chạy lại build-light-index + validate.
+
+- 2026-12-07 (integrator): CANCELLED — nội dung đã có trong HEAD (frontend-035..037), không cần làm lại. Status REOPENED làm autopilot không hiểu và chặn task khác cùng file.

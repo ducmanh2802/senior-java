@@ -1,6 +1,6 @@
 # T2559 — 2 debug lab (incident) vào labs-incident.js
 
-Status: REOPENED
+Status: CANCELLED
 Agent: kilo
 Owns: `js/data/labs-incident.js`
 After: T2549
@@ -25,3 +25,5 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 Đã thêm lab-incident-054 và lab-incident-055. node --check OK.
+
+- 2026-12-07 (integrator): CANCELLED — nội dung đã có trong HEAD (lab-incident-054..057), không cần làm lại. Status REOPENED làm autopilot không hiểu và chặn task khác cùng file.
