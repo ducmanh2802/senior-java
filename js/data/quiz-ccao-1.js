@@ -1178,9 +1178,9 @@ Chia thành 2–4 lượt trong cùng một chat, mỗi lượt yêu cầu một
   q: '[Prompting Basics] A user had a long chat about a hiring plan yesterday. Today, in a new chat, Claude remembers none of it. Why?',
   options: [
     'Each chat is separate, so earlier context is not carried over unless it is provided again',
-    'Claude deletes its memory every hour',
-    'The user typed in the wrong language',
-    'Claude only remembers on weekdays'
+    'Claude deletes its memory every hour to keep storage clean',
+    'The user typed in the wrong language, so context was lost',
+    'Claude only remembers conversations on weekdays'
   ],
   answer: 0,
   explain: `**Đúng: mỗi cuộc trò chuyện là một ngữ cảnh riêng; nội dung của chat hôm qua không tự động sang chat hôm nay.** "Context" là toàn bộ thông tin Claude nhìn thấy trong một cuộc trò chuyện. Khi bạn mở chat mới, Claude không có quyền truy cập vào các chat khác. Muốn làm việc tiếp, bạn cần cung cấp lại phần bối cảnh cần thiết, hoặc dùng một nơi lưu tài liệu dùng chung (ví dụ Project) để không phải dán lại mỗi lần.
