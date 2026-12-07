@@ -2176,31 +2176,33 @@ Streaming event sequence: (1) message_start (metadata: id, model, role) — **ch
 ### Vì sao các phương án sai
 - **Giảm scope**: alignment không tự động giảm scope.
 - **Tăng cost**: alignment giảm cost bằng cách tránh rework và miscommunication.` },
-{ id: 'qz-ccap-365', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] Tại sao cần định nghĩa "success metrics" SỚM trong Lifecycle Management?', options: ['Vì Anthropic yêu cầu', 'Để có objective evaluation và stakeholder consensus trên value từ ngày đầu', 'Để limit developer workload', 'Để project nhanh hơn'], answer: 1, explain: `**Tóm tắt:** Sớm định nghĩa metrics → objective evaluation, stakeholder consensus, baseline cho improvement.
+{ id: 'qz-ccap-365', topic: 'claude', level: 'mid', q: '[Stakeholder & Lifecycle] Tại sao cần định nghĩa "success metrics" SỚM trong Lifecycle Management?', options: ['Vì Anthropic bắt buộc theo hợp đồng dịch vụ', 'Để có objective evaluation và stakeholder consensus trên value từ ngày đầu', 'Để giới hạn khối lượng công việc của developer mỗi sprint', 'Để rút ngắn thời gian dự án tổng thể'], answer: 1, explain: `**Tóm tắt:** Sớm định nghĩa metrics tạo baseline, cho phép objective evaluation, stakeholder consensus, và metrics-driven iteration.
 
 ### Vì sao đáp án đúng
-**Early metrics definition** cho phép: (1) **Baseline**: đo current state trước khi deploy (manual process cost, error rate, time); (2) **Objective evaluation**: so sánh before/after bằng cùng metrics, không bị subjective; (3) **Stakeholder consensus**: agreement trên "what good looks like" tránh dispute sau launch; (4) **Continuous improvement**: metrics-driven iteration (eval-driven development). Không có metrics → "better" là ý kiến cá nhân, không đo được ROI.
+**Early metrics definition** cho phép: (1) **Baseline**: đo current state trước khi deploy (manual process cost, error rate, time); (2) **Objective evaluation**: so sánh before/after bằng cùng metrics, không bị subjective; (3) **Stakeholder consensus**: agreement trên "what good looks like" tránh dispute sau launch; (4) **Continuous improvement**: metrics-driven iteration (eval-driven development). Không có metrics thì "better" là ý kiến cá nhân, không đo được ROI.
 
 ### Vì sao các phương án sai
-- **Anthropic requirement**: không có yêu cầu này.
-- **Limit dev work / faster**: metrics definition tốn effort ban đầu, nhưng tiết kiệm lớn sau.` },
-{ id: 'qz-ccap-366', topic: 'claude', level: 'senior', q: '[Stakeholder & Lifecycle] Khi Anthropic release model update, stakeholders nên làm gì?', options: ['Bỏ qua', 'Đánh giá impact trên hệ thống hiện tại (chạy eval suite, so sánh quality/cost/latency) rồi quyết định upgrade/canary/hold', 'Upgrade ngay không test', 'Downgrade về model cũ'], answer: 1, explain: `**Tóm tắt:** Eval impact trước, quyết định dựa trên evidence, canary deploy.
+- **Vì Anthropic bắt buộc theo hợp đồng dịch vụ**: sai vì Anthropic không có yêu cầu hợp đồng ép buộc định nghĩa metrics sớm; đây là thực hành quản trị nội bộ.
+- **Để giới hạn khối lượng công việc của developer mỗi sprint**: sai vì metrics definition không nhằm giới hạn workload; nó giúp đo lường kết quả chứ không hạn chế đầu vào.
+- **Để rút ngắn thời gian dự án tổng thể**: sai vì định nghĩa metrics ban đầu tốn effort, nhưng trả lại giá trị lớn sau bằng cách tránh rework và misalignment; mục đích không phải để rút ngắn lịch trình.` },
+{ id: 'qz-ccap-366', topic: 'claude', level: 'senior', q: '[Stakeholder & Lifecycle] Khi Anthropic release model update, stakeholders nên làm gì?', options: ['Bỏ qua cập nhật và tiếp tục dùng model cũ mãi mãi', 'Đánh giá impact trên hệ thống hiện tại (chạy eval suite, so sánh quality/cost/latency) rồi quyết định upgrade/canary/hold', 'Upgrade ngay lập tức cho toàn bộ traffic mà không chạy test', 'Downgrade về model cũ hơn để tránh thay đổi'], answer: 1, explain: `**Tóm tắt:** Eval impact trước, quyết định dựa trên evidence, canary deploy.
 
 ### Vì sao đáp án đúng
 **Model update governance**: (1) **Pin version** trong gateway (không auto-upgrade); (2) **Chạy eval suite** (golden set) trên model mới so sánh với model hiện tại: quality (accuracy, format compliance), cost (token usage), latency; (3) **Red-team** thử edge cases mới; (4) **Quyết định**: nếu better/equivalent → canary rollout (5% → 25% → 100%) với monitoring; nếu regression → hold, report Anthropic, tìm workaround; (5) **Document** decision trong ADR. Auto-upgrade = risk regression silently.
 
 ### Vì sao các phương án sai
-- **Bỏ qua**: model cũ có thể deprecate, security patch missed.
-- **Upgrade ngay**: regression risk ảnh hưởng toàn bộ users.
-- **Downgrade**: không cần thiết nếu model mới better; model cũ sắp deprecate.` },
-{ id: 'qz-ccap-367', topic: 'claude', level: 'senior', q: '[Operational Enablement] AI support feature cần reliability target đo được. Practice nào định nghĩa SLO đúng?', options: ['Hứa feature không bao giờ fail', 'Định nghĩa SLO: "99% câu trả lời < 5s VÀ 95% rated correct", track error budget burn rate', 'Chỉ đo số server running', 'Chỉ đo API call count'], answer: 1, explain: `**Tóm tắt:** SLO composite (latency + quality) + error budget burn rate alerting.
+- **Bỏ qua cập nhật và tiếp tục dùng model cũ mãi mãi**: sai vì model cũ có thể deprecate, security patch bị bỏ lỡ, và bỏ lỡ cải tiến chất lượng/chi phí.
+- **Upgrade ngay lập tức cho toàn bộ traffic mà không chạy test**: sai vì regression risk ảnh hưởng toàn bộ users cùng lúc; không có lưới an toàn.
+- **Downgrade về model cũ hơn để tránh thay đổi**: sai vì không cần thiết nếu model mới better/equivalent; model cũ sắp deprecate và thiếu security patch.` },
+{ id: 'qz-ccap-367', topic: 'claude', level: 'senior', q: '[Operational Enablement] AI support feature cần reliability target đo được. Practice nào định nghĩa SLO đúng?', options: ['Hứa feature không bao giờ fail dưới bất kỳ tình huống nào', 'Định nghĩa SLO: "99% câu trả lời < 5s VÀ 95% rated correct", track error budget burn rate', 'Chỉ theo dõi số server đang chạy', 'Chỉ theo dõi tổng số API call'], answer: 1, explain: `**Tóm tắt:** SLO composite (latency + quality) + error budget burn rate alerting.
 
 ### Vì sao đáp án đúng
 **SLO cho LLM system** phải composite: (1) **Latency SLO**: "99% requests < 5s end-to-end"; (2) **Quality SLO**: "95% answers rated correct (golden set eval + user feedback)"; (3) **Error budget**: 100% - SLO = budget cho phép fail (1% latency, 5% quality). **Burn rate alerting**: nếu error budget burn quá nhanh (ví dụ 1h burn 50% budget tháng) → alert on-call. Điều này phát hiện degradation **trước khi** SLO violated. "Never fail" không realistic cho probabilistic system. Server count / API calls không đo user-facing quality.
 
 ### Vì sao các phương án sai
-- **Never fail**: không achievable, mất credibility khi incident xảy ra.
-- **Server count / API calls**: infra metrics, không phải service-level objectives.` },
+- **Hứa feature không bao giờ fail dưới bất kỳ tình huống nào**: sai vì không achievable cho probabilistic system, mất credibility khi incident xảy ra.
+- **Chỉ theo dõi số server đang chạy**: sai vì infra metrics, không phải service-level objectives; server sống không nói gì về chất lượng câu trả lời.
+- **Chỉ theo dõi tổng số API call**: sai vì volume metric không đo quality hay latency trải nghiệm người dùng.` },
 { id: 'qz-ccap-368', topic: 'claude', level: 'senior', multi: true, q: '[Operational Enablement] Sau routine prompt update, quality drop lặng lẽ 2 tuần mới bị user report. Hai practice nào đã bắt được sớm hơn? (Choose 2)', options: ['Automated golden eval set chạy định kỳ (6h/lần) với alert khi quality < threshold', 'Dashboard request count lớn hơn', 'System prompt dài hơn với nhiều warning', 'Weekly meeting đọc customer complaint'], answer: [0, 3], explain: `**Tóm tắt:** Golden eval tự động phát hiện trong giờ, họp tuần bắt lỗi từ người dùng sớm hơn chờ 2 tuần.
 
 ### Vì sao đáp án đúng
@@ -2209,33 +2211,33 @@ Streaming event sequence: (1) message_start (metadata: id, model, role) — **ch
 ### Vì sao các phương án sai
 - **Request count dashboard**: chỉ đo volume, không đo correctness, không phát hiện quality drop.
 - **Longer prompt**: không phải monitoring, có thể làm tệ hơn.` },
-{ id: 'qz-ccap-369', topic: 'claude', level: 'lead', q: '[Operational Enablement] Dự báo chi phí Claude quarter tới: usage tăng 20%/tháng, plan migrate một phần sang model rẻ hơn. Cách forecast đáng tin nhất?', options: ['Nhân hóa đơn tháng trước x 1.2', 'Model từ token usage per feature × traffic growth × model mix change, so với provider quota', 'Hỏi từng team tự estimate', 'Giả định flat'], answer: 1, explain: `**Tóm tắt:** Bottom-up: token/feature × traffic growth × model mix, đối chiếu quota.
+{ id: 'qz-ccap-369', topic: 'claude', level: 'lead', q: '[Operational Enablement] Dự báo chi phí Claude quarter tới: usage tăng 20%/tháng, plan migrate một phần sang model rẻ hơn. Cách forecast đáng tin nhất?', options: ['Nhân đơn giản hóa đơn tháng trước với 1.2', 'Model từ token usage per feature × traffic growth × model mix change, so với provider quota', 'Hỏi từng team tự estimate mà không có dữ liệu thực tế', 'Giả định usage giữ nguyên không tăng trưởng'], answer: 1, explain: `**Tóm tắt:** Bottom-up: token/feature × traffic growth × model mix, đối chiếu quota.
 
 ### Vì sao đáp án đúng
 **Reliable cost forecast** = bottom-up từ usage data: (1) **Token usage per feature** (từ gateway logs: input/output tokens per feature per day); (2) **Traffic growth forecast** (từ business plan: +20%/tháng); (3) **Model mix change** (plan: route 30% simple FAQ từ Sonnet → Haiku, save 80% cost on volume đó); (4) **Calculate**: Σ(feature_tokens × growth × new_model_price); (5) **Compare với quota** (token-per-minute limit) → xin tăng quota sớm nếu cần. Linear extrapolation (×1.2) bỏ qua model mix shift và feature-level variance.
 
 ### Vì sao các phương án sai
-- **Linear ×1.2**: bỏ qua model mix optimization, feature growth disparity.
-- **Team estimate**: subjective, biased, không grounded in data.
-- **Flat**: contradicts known 20% growth.` },
-{ id: 'qz-ccap-370', topic: 'claude', level: 'lead', q: '[Operational Enablement] Rollout model mới cho high-traffic feature. Strategy an toàn nhất?', options: ['Switch 100% ngay', 'Canary: 5% traffic → model mới, so sánh eval + live metrics vs control, ramp up hoặc rollback', 'Chờ 1 năm', 'Random model per request'], answer: 1, explain: `**Tóm tắt:** Canary release với control group comparison, gradual ramp, rollback trigger.
+- **Nhân đơn giản hóa đơn tháng trước với 1.2**: sai vì bỏ qua model mix optimization, feature growth disparity; linear extrapolation không capture non-linear effects.
+- **Hỏi từng team tự estimate mà không có dữ liệu thực tế**: sai vì subjective, biased, không grounded in data; team thường over/under-estimate dựa trên cảm tính.
+- **Giả định usage giữ nguyên không tăng trưởng**: sai vì contradicts known 20% growth; sẽ under-forecast đáng kể.` },
+{ id: 'qz-ccap-370', topic: 'claude', level: 'lead', q: '[Operational Enablement] Rollout model mới cho high-traffic feature. Strategy an toàn nhất?', options: ['Switch 100% traffic ngay lập tức sang model mới', 'Canary: 5% traffic → model mới, so sánh eval + live metrics vs control, ramp up hoặc rollback', 'Chờ một năm mới cân nhắc nâng cấp', 'Chọn ngẫu nhiên model cho mỗi request'], answer: 1, explain: `**Tóm tắt:** Canary release với control group comparison, gradual ramp, rollback trigger.
 
 ### Vì sao đáp án đúng
 **Safe model rollout**: (1) **Pin versions** ở gateway; (2) **Canary**: route 5% traffic sang model mới (feature flag), 95% giữ model cũ (control); (3) **Compare**: golden set eval scores + live metrics (latency, error rate, user satisfaction, cost) giữa canary vs control; (4) **Decision gates**: nếu canary metrics ≥ control (non-inferior) → ramp 25% → 50% → 100%; nếu worse → **instant rollback** (feature flag off); (5) **Monitoring**: real-time dashboard canary vs control. Model mới KHÔNG mặc nhiên better — behavior drift phổ biến.
 
 ### Vì sao các phương án sai
-- **100% switch**: blast radius toàn bộ users nếu regression.
-- **Wait 1 year**: bỏ lỡ improvement, model cũ deprecate.
-- **Random per request**: không so sánh được, inconsistent UX, không controllable.` },
-{ id: 'qz-ccap-371', topic: 'claude', level: 'senior', q: '[Operational Enablement] Model update gây wrong refund answers, 200 customers affected. Practice nào dẫn đến organizational learning tốt nhất?', options: ['Kỷ luật engineer last changed prompt', 'Blameless postmortem: cover model change + missing eval coverage → add regression tests + change-review gate', 'Xóa incident ticket', 'Thêm warning sentence vào prompt'], answer: 1, explain: `**Tóm tắt:** Blameless postmortem → root cause (model change, missing eval) → regression tests + change-review gate.
+- **Switch 100% traffic ngay lập tức sang model mới**: sai vì blast radius toàn bộ users nếu regression; không có lưới an toàn.
+- **Chờ một năm mới cân nhắc nâng cấp**: sai vì bỏ lỡ improvement, model cũ deprecate, security patch bị bỏ lỡ.
+- **Chọn ngẫu nhiên model cho mỗi request**: sai vì không so sánh được, inconsistent UX, không controllable; không thể measure impact.` },
+{ id: 'qz-ccap-371', topic: 'claude', level: 'senior', q: '[Operational Enablement] Model update gây wrong refund answers, 200 customers affected. Practice nào dẫn đến organizational learning tốt nhất?', options: ['Kỷ luật engineer last changed prompt mà không tìm hiểu root cause', 'Blameless postmortem: cover model change + missing eval coverage → add regression tests + change-review gate', 'Xóa incident ticket và làm như không có chuyện gì xảy ra', 'Thêm warning sentence vào prompt và hy vọng không tái diễn'], answer: 1, explain: `**Tóm tắt:** Blameless postmortem → root cause (model change, missing eval) → regression tests + change-review gate.
 
 ### Vì sao đáp án đúng
 **Organizational learning từ incident**: (1) **Blameless postmortem** (không đổ lỗi cá nhân) → team dám nói thật; (2) **Root cause**: provider model update + **thiếu eval coverage cho refund flow** + **không có change-review gate** cho prompt/model changes; (3) **Action items**: thêm 30 refund test cases vào golden set, **bắt buộc eval pass trước khi đổi model/prompt**, **change-review gate** (PR required reviewers, eval CI gate); (4) **Verify**: chạy lại incident scenario trên new eval → pass. Chuyển incident thành **test + process improvement** là dấu hiệu org mature.
 
 ### Vì sao các phương án sai
-- **Kỷ luật engineer**: fear culture, hide incidents, không fix systemic gap.
-- **Xóa ticket**: mất learning opportunity, repeat incident.
-- **Warning sentence**: soft constraint, không prevent regression, không measurable.` },
+- **Kỷ luật engineer last changed prompt mà không tìm hiểu root cause**: sai vì fear culture, hide incidents, không fix systemic gap; engineer không phải root cause.
+- **Xóa incident ticket và làm như không có chuyện gì xảy ra**: sai vì mất learning opportunity, repeat incident; không có record để improve.
+- **Thêm warning sentence vào prompt và hy vọng không tái diễn**: sai vì soft constraint, không prevent regression, không measurable; prompt warning không thay thế eval gating.` },
 { id: 'qz-ccap-372', topic: 'claude', level: 'senior', multi: true, q: '[Operational Enablement] Exec muốn monthly view ROI của Claude investment. Hai metric nào trả lời tốt nhất? (Choose 2)', options: ['Cost per successful task và adoption rate', 'Task success rate và user satisfaction over time', 'Lines of code in integration', 'Số API keys in use'], answer: [0, 1], explain: `**Tóm tắt:** Cost per successful task + adoption (efficiency); Task success rate + satisfaction (value).
 
 ### Vì sao đáp án đúng
@@ -2243,15 +2245,15 @@ Streaming event sequence: (1) message_start (metadata: id, model, role) — **ch
 
 ### Vì sao các phương án sai
 - **LOC / API keys**: implementation detail, không phản ánh business outcome.` },
-{ id: 'qz-ccap-373', topic: 'claude', level: 'senior', q: '[Enterprise Integration] Financial services: 50k loan apps/tháng, 30 pages/doc, zero data leakage between applicants, full audit trail. Architecture nào đúng?', options: ['Single batch job, shared prompt', 'Per-application isolated request + PII redaction pre-LLM + immutable audit logs (input hash, model version, output, decision)', 'Single large context window multi-app', 'Public endpoint no encryption'], answer: 1, explain: `**Tóm tắt:** Request-level isolation + PII redaction pre-LLM + immutable audit logs.
+{ id: 'qz-ccap-373', topic: 'claude', level: 'senior', q: '[Enterprise Integration] Financial services: 50k loan apps/tháng, 30 pages/doc, zero data leakage between applicants, full audit trail. Architecture nào đúng?', options: ['Single batch job, shared prompt cho tất cả applications', 'Per-application isolated request + PII redaction pre-LLM + immutable audit logs (input hash, model version, output, decision)', 'Single large context window multi-app gộp nhiều đơn', 'Public endpoint no encryption'], answer: 1, explain: `**Tóm tắt:** Request-level isolation + PII redaction pre-LLM + immutable audit logs.
 
 ### Vì sao đáp án đúng
 Ba lớp bảo vệ đồng thời: (1) **Request-level isolation**: mỗi application một request API riêng (custom_id = application_id), **không bao giờ** gộp multiple applications vào một context — ngăn cross-app data leakage ở prompt level. (2) **PII redaction at preprocessing**: trước khi gửi LLM, chạy PII detection/redaction (SSN, income, address) → thay bằng token [PII_SSN]; chỉ gửi data cần thiết cho extraction. (3) **Immutable audit logs**: mỗi request ghi log append-only: application_id, timestamp, input_hash (SHA-256), model_version, prompt_version, output, decision, reviewer_id. Logs stored WORM (S3 Object Lock / CloudTrail). Ba lớp này cover: isolation (request), data protection (payload), traceability (logging).
 
 ### Vì sao các phương án sai
-- **Shared batch/prompt**: cross-contamination risk, audit không tách được per-app.
-- **Single large context**: vượt 1M token, isolation không thể thực hiện, audit lộn xộn.
-- **Public no encryption**: violation financial data security.` },
+- **Single batch job, shared prompt cho tất cả applications**: sai vì cross-contamination risk, audit không tách được per-app; data leakage giữa các đơn vay.
+- **Single large context window multi-app gộp nhiều đơn**: sai vì vượt 1M token, isolation không thể thực hiện, audit lộn xộn.
+- **Public endpoint no encryption**: sai vì violation financial data security; dữ liệu nhạy cảm truyền trên public internet.` },
 { id: 'qz-ccap-374', topic: 'claude', level: 'senior', multi: true, q: '[Enterprise Integration] SaaS route tickets: FAQs → Haiku 5.5, complex tech → Sonnet 5.5. Router dùng lightweight classifier. Hai metric monitor routing effectiveness? (Choose 2)', options: ['Classification accuracy trên held-out golden set', 'Cost per resolved ticket by model tier', 'Total API calls/day', 'Avg response length'], answer: [0, 1], explain: `**Tóm tắt:** Classification accuracy + cost per resolved ticket by model tier.
 
 ### Vì sao đáp án đúng
@@ -2260,15 +2262,15 @@ Ba lớp bảo vệ đồng thời: (1) **Request-level isolation**: mỗi appli
 ### Vì sao các phương án sai
 - **Total API calls**: volume only.
 - **Avg response length**: không correlated với routing correctness.` },
-{ id: 'qz-ccap-375', topic: 'claude', level: 'senior', q: '[Enterprise Integration] E-commerce: 100k SKU product descriptions overnight. Sync design timeout + rate limit. Giải pháp phù hợp?', options: ['Tăng timeout 2h', 'Message Batches API: async, 24h SLA, 50% discount, phù hợp bulk overnight', 'Single massive prompt', 'Manual từ laptop'], answer: 1, explain: `**Tóm tắt:** Message Batches API cho bulk async processing, 24h SLA, 50% cost saving.
+{ id: 'qz-ccap-375', topic: 'claude', level: 'senior', q: '[Enterprise Integration] E-commerce: 100k SKU product descriptions overnight. Sync design timeout + rate limit. Giải pháp phù hợp?', options: ['Tăng timeout lên 2 giờ cho synchronous calls', 'Message Batches API: async, 24h SLA, 50% discount, phù hợp bulk overnight', 'Single massive prompt gộp tất cả SKU', 'Manual từ laptop developer'], answer: 1, explain: `**Tóm tắt:** Message Batches API cho bulk async processing, 24h SLA, 50% cost saving.
 
 ### Vì sao đáp án đúng
 **Message Batches API** thiết kế cho workload này: (1) Submit batch JSONL (100k requests) → status in_progress; (2) Anthropic process async, **SLA 24h** (kết quả ready khi xong hoặc sau 24h); (3) **50% discount** trên input/output tokens; (4) Results download via results endpoint; (5) Không cần maintain 100k concurrent connections, không hit rate limit. Sync + timeout 2h: proxy/load balancer cut, rate limit không nới. Single prompt: vượt context, unparseable. Manual: no SLA, no audit, operational risk.
 
 ### Vì sao các phương án sai
-- **Timeout 2h**: sync vẫn hit rate limit, proxy cutoff.
-- **Single prompt**: context window exceeded, output unparseable.
-- **Manual**: no SLA, no audit, not repeatable.` },
+- **Tăng timeout lên 2 giờ cho synchronous calls**: sai vì sync vẫn hit rate limit, proxy cutoff; không giải quyết rate limit.
+- **Single massive prompt gộp tất cả SKU**: sai vì context window exceeded, output unparseable; không thể parse 100k descriptions trong một response.
+- **Manual từ laptop developer**: sai vì no SLA, no audit, not repeatable; operational risk cao, không scale.` },
 { id: 'qz-ccap-376', topic: 'claude', level: 'senior', multi: true, q: '[Enterprise Integration] Healthcare trên Bedrock eu-central-1. Cần chứng minh cho auditor: patient data không rời EU. Bằng chứng nào thuyết phục nhất? (Choose 2)', options: ['Bedrock service terms confirm EU data residency', 'VPC flow logs showing no egress to non-EU regions', 'Screenshot AWS console region selector', 'Promise in system prompt'], answer: [0, 1], explain: `**Tóm tắt:** Bedrock terms + VPC flow logs + DPA = audit evidence ba lớp.
 
 ### Vì sao đáp án đúng
@@ -2285,24 +2287,24 @@ Ba lớp bảo vệ đồng thời: (1) **Request-level isolation**: mỗi appli
 ### Vì sao các phương án sai
 - **Shared global**: noisy neighbor problem.
 - **Disable**: DDoS magnet.` },
-{ id: 'qz-ccap-378', topic: 'claude', level: 'senior', q: '[Enterprise Integration] CI/CD integration: Claude review PR, đôi khi hallucinate fake security vuln. Guardrail nào giảm false positive trực tiếp nhất?', options: ['Thêm warning text vào system prompt', 'Require citations từ actual code diff cho mọi finding, CHẠY static analysis (Semgrep/CodeQL) song song cross-check, CHỈ report finding có CẢ HAI confirm', 'Tăng temperature', 'Xóa feature'], answer: 1, explain: `**Tóm tắt:** Grounding (citations từ diff) + deterministic static analysis cross-check report intersection.
+{ id: 'qz-ccap-378', topic: 'claude', level: 'senior', q: '[Enterprise Integration] CI/CD integration: Claude review PR, đôi khi hallucinate fake security vuln. Guardrail nào giảm false positive trực tiếp nhất?', options: ['Thêm warning text vào system prompt', 'Require citations từ actual code diff cho mọi finding, CHẠY static analysis (Semgrep/CodeQL) song song cross-check, CHỈ report finding có CẢ HAI confirm', 'Tăng temperature để model sáng tạo hơn', 'Xóa feature code review'], answer: 1, explain: `**Tóm tắt:** Grounding (citations từ diff) + deterministic static analysis cross-check report intersection.
 
 ### Vì sao đáp án đúng
 **Hallucination elimination cho code review**: (1) **Claude finding structure**: {file, line, issue_type, severity, citation: "exact code snippet from diff", reasoning, cwe_id} — **citation bắt buộc** từ diff thực tế. (2) **Static analysis** (Semgrep rules, CodeQL) chạy deterministic trên cùng diff, tìm known vuln patterns. (3) **Intersection logic**: **CHỈ report** finding khi **CẢ HAI** đều flag (Claude citation valid + static analysis match). Finding chỉ có Claude → low confidence queue cho human review. Finding chỉ có static analysis → auto-report (high precision). Cách này: recall từ Claude (business logic, architectural issues), precision từ static analysis (zero hallucination).
 
 ### Vì sao các phương án sai
-- **Warning text**: soft constraint, không eliminate hallucination.
-- **Tăng temperature**: tăng hallucination.
-- **Xóa feature**: mất automation value.` },
-{ id: 'qz-ccap-379', topic: 'claude', level: 'senior', q: '[Enterprise Integration] Global bank trên Vertex AI: us-central1, europe-west1, asia-southeast1. Cần single control plane cho model routing, quota, audit logging. Pattern nào phù hợp?', options: ['3 gateway độc lập', 'Global API gateway với regional backends, centralized config, unified observability', 'Single gateway us-central1 cho all traffic', 'Manual spreadsheet per region'], answer: 1, explain: `**Tóm tắt:** Global gateway + regional backends + centralized config + unified observability.
+- **Thêm warning text vào system prompt**: sai vì soft constraint, không eliminate hallucination; model vẫn hallucinate CVE không tồn tại.
+- **Tăng temperature để model sáng tạo hơn**: sai vì tăng hallucination, không giảm; temperature cao làm output ngẫu nhiên hơn.
+- **Xóa feature code review**: sai vì mất automation value; không phải giải pháp, chỉ tránh vấn đề.` },
+{ id: 'qz-ccap-379', topic: 'claude', level: 'senior', q: '[Enterprise Integration] Global bank trên Vertex AI: us-central1, europe-west1, asia-southeast1. Cần single control plane cho model routing, quota, audit logging. Pattern nào phù hợp?', options: ['3 gateway độc lập không có coordination', 'Global API gateway với regional backends, centralized config, unified observability', 'Single gateway us-central1 cho all traffic', 'Manual spreadsheet per region'], answer: 1, explain: `**Tóm tắt:** Global gateway + regional backends + centralized config + unified observability.
 
 ### Vì sao đáp án đúng
 **Multi-region control plane pattern**: (1) **Global API Gateway** (single entry point): routing logic, auth, rate limiting, request/response transformation; (2) **Regional Backends** (Vertex AI endpoints per region): compute gần data cho low latency + data residency; (3) **Centralized Config** (Config Management / Feature Flags): model versions, quotas, routing rules — thay đổi một nơi apply all regions; (4) **Unified Observability**: single dashboard (latency, error, cost, token usage) aggregated across regions với region breakdown. Independent gateways: config drift, fragmented observability. Single us-central1: high latency EU/Asia, residency violation. Spreadsheet: not real-time, error-prone.
 
 ### Vì sao các phương án sai
-- **Independent gateways**: config drift, no single pane of glass.
-- **Single us-central1**: latency + residency violation.
-- **Spreadsheet**: manual, not scalable.` },
+- **3 gateway độc lập không có coordination**: sai vì config drift, no single pane of glass; observability phân mảnh, khó manage.
+- **Single gateway us-central1 cho all traffic**: sai vì high latency EU/Asia, residency violation; dữ liệu EU/Asia phải đi về US.
+- **Manual spreadsheet per region**: sai vì manual, not scalable, error-prone; không real-time, không automate được.` },
 { id: 'qz-ccap-380', topic: 'claude', level: 'senior', q: '[Enterprise Integration] Insurance claims processing: fraud indicators trigger human review. Design choice nào đảm bảo fraud signals không bị miss?', options: ['Claude tự quyết escalate', 'Deterministic pre-filter (rules engine) chạy TRƯỚC Claude detect known fraud patterns → 100% catch known patterns, BẮT BUỘC human review cho flagged claims', 'Fraud rules chỉ trong system prompt', 'Disable human review'], answer: 1, explain: `**Tóm tắt:** Deterministic pre-filter trước Claude + mandatory human review = defense in depth.
 
 ### Vì sao đáp án đúng
