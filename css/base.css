@@ -561,7 +561,7 @@ body::after {   /* the trail: dots climbing from the bottom-left to the summit *
 }
 
 /* ---------- visual model answer: App.ui.answer (js/core/answer.js) ---------- */
-.ans { display: flex; flex-direction: column; gap: 10px; }
+.ans { --ans-measure: 72ch; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .ans-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ans-summary { padding: 12px 14px; border: 1px solid var(--accent); border-left-width: 4px; border-radius: var(--radius-sm); background: var(--accent-soft); }
 .ans-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
@@ -574,7 +574,7 @@ body::after {   /* the trail: dots climbing from the bottom-left to the summit *
 .ans-sec > summary h4 { margin: 0; font-size: 1rem; color: var(--text); }
 .ans-sec > summary .ans-read { margin-left: 4px; }
 .ans-ico { font-size: 1.1rem; line-height: 1; }
-.ans-body { padding: 0 14px 10px; }
+.ans-body { padding: 0 16px 12px; }
 .ans-body > :last-child { margin-bottom: 0; }
 .ans-k-how { border-left-color: var(--info); }
 .ans-k-ex, .ans-k-flow { border-left-color: var(--accent-2); }
@@ -586,6 +586,50 @@ body::after {   /* the trail: dots climbing from the bottom-left to the summit *
 .ans-recall { margin: 0; padding: 10px 14px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px dashed var(--accent); font-weight: 600; }
 .ans.is-step .ans-sec { box-shadow: var(--shadow); }
 @media (max-width: 480px) { .ans-body { padding: 0 10px 8px; } .ans-sec > summary { padding: 8px 10px; } }
+/* comfortable reading: prose stops near 72ch and gets more leading; code blocks, tables and diagrams keep the full
+   width and scroll sideways inside their own box */
+.ans .md { line-height: 1.65; }
+.ans .md > :is(p, ul, ol, blockquote, h4, h5), .ans-summary .ans-say-text { max-width: var(--ans-measure); }
+.ans .md :is(table, .diagram) { line-height: 1.45; }
+.ans .md li { margin: .3em 0; }
+.ans-tip > blockquote { margin: 0; }   /* the final "> Senior tip:", pulled out of the last section */
+/* sticky mini table of contents (long answers): one row of chips under the top bar, or under a view's own sticky bar
+   (--ans-toc-top, set by answer.js); only the row scrolls sideways, never the page */
+.ans-toc {
+  position: sticky; top: max(var(--topbar-h, 0px), var(--ans-toc-top, 0px)); z-index: 3; min-width: 0;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.ans-toc.is-inner { top: var(--ans-toc-top, 0px); }     /* inside a scrolling panel (dialog, drawer) */
+.ans-toc.is-static { position: relative; top: auto; }  /* no room for one more sticky bar */
+.ans-toc-list {
+  position: relative; display: flex; gap: 6px; min-width: 0; padding: 6px 4px; overflow-x: auto;
+  overscroll-behavior-x: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+}
+.ans-toc-list::-webkit-scrollbar { display: none; }
+/* fade the side(s) that still hide chips (masks use alpha only, so the theme does not matter) */
+.ans-toc[data-more="r"] > .ans-toc-list { -webkit-mask: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
+.ans-toc[data-more="l"] > .ans-toc-list { -webkit-mask: linear-gradient(to left, #000 calc(100% - 36px), transparent); mask: linear-gradient(to left, #000 calc(100% - 36px), transparent); }
+.ans-toc[data-more="lr"] > .ans-toc-list { -webkit-mask: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent); mask: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent); }
+.ans-toc-chip {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 15rem; min-height: 32px; padding: 4px 11px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--muted);
+  font: inherit; font-size: var(--fs-sm); font-weight: 500; line-height: 1.3; white-space: nowrap; cursor: pointer;
+  transition: color .15s, background .15s, border-color .15s;
+}
+.ans-toc-chip:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.ans-toc-chip:focus-visible { outline-offset: 0; }   /* the row clips anything further out */
+.ans-toc-chip[aria-current="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.ans-toc-ico { flex: none; line-height: 1; }
+.ans-toc-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* jumps to a section (chips, a view's own outline links) stop below the sticky bars: --ans-line is set by answer.js */
+.ans[data-toc] > .ans-sec, .ans[data-toc] > .ans-sec > summary h4 { scroll-margin-top: var(--ans-line, calc(var(--topbar-h, 0px) + 56px)); }
+/* 🎯 summary + sample answer (+ Senior tip) only; step mode ignores it, since it walks through every part */
+.ans.is-focus:not(.is-step) > :is(.ans-sec:not([data-ans-sample]), .ans-intro, .ans-toc) { display: none; }
+.ans-focus-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.ans-bar .btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+@media (max-width: 480px) { .ans-toc-chip { max-width: 11.5rem; } }
+@media (pointer: coarse) { .ans-toc-chip { min-height: var(--tap); } .ans-toc-list { padding-block: 4px; } }
+@media print { .ans-bar, .ans-toc { display: none; } }
 
 /* ---------- touch screens: >= 40px tap targets, no iOS zoom-on-focus ---------- */
 @media (pointer: coarse) {

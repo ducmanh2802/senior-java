@@ -1,6 +1,6 @@
 # T3365 — Chế độ đọc cho đáp án dài: mục lục dính + chỉ xem Tóm tắt và Trả lời mẫu
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/core/answer.js`, `css/base.css`
 After: T3361
@@ -41,3 +41,8 @@ Một agent trước đã làm gần xong (unit check đã qua, chưa test giao 
 - Xong: `Status: DONE`; Notes ghi ngưỡng đã chọn và cách chạy cùng chế độ học từng bước.
 
 ## Notes
+
+- Áp dụng bản nháp `logs/drafts/T3365-reader.patch` (answer.js + css/base.css). validate OK.
+- Ngưỡng TOC: ≥ 4 mục ### hoặc ≥ 3000 ký tự.
+- Chế độ "📖 Học từng bước" và "🎯 Chỉ xem Tóm tắt + Trả lời mẫu" loại trừ nhau: bật step mode thì tắt focus mode (và ngược lại); focus mode chỉ tác dụng khi không ở step mode.
+Reviewed-by: verify-only (code/UI task)
