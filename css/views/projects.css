@@ -8,6 +8,14 @@
 .view-projects .pr-card-head h2 { margin: 0; font-size: 1.15rem; }
 .view-projects .pr-card .chips, .view-projects .pr-skills { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
 .view-projects .pr-card .md { margin: 12px 0; }
+.view-projects .pr-card-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  line-clamp: 3;
+  overflow: hidden;
+}
+.view-projects .pr-more { margin-top: 14px; text-align: center; }
 .view-projects .pr-milestones, .view-projects .pr-challenges { margin-top: 24px; }
 .view-projects .pr-milestones > h2, .view-projects .pr-challenges > h2 { margin-bottom: 10px; }
 .view-projects .pr-milestone { margin: 12px 0; }

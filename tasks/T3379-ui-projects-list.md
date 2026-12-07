@@ -1,6 +1,6 @@
 # T3379 — #/projects: bỏ nhãn lọc bị lặp, card danh sách gọn lại, phân trang
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/projects.js`, `css/views/projects.css`
 After: T3335
@@ -39,3 +39,8 @@ After: T3335
 - Xong: `Status: DONE`; Notes mô tả bố cục mới ở 360px và desktop.
 
 ## Notes
+- Bỏ dòng "Lọc theo kỹ năng" thừa cạnh tiêu đề, giữ label for select.
+- Card: mô tả clamp 3 dòng, tối đa 6 chip kỹ năng + "+N".
+- Phân trang 12 dự án, nút "Xem thêm (còn N)", đổi filter reset về trang đầu; filter lưu localStorage.
+- CSS `.pr-card-desc` line-clamp; `.pr-more` căn giữa.
+Reviewed-by: verify-only (code/UI task)

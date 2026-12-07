@@ -102,30 +102,57 @@
   const progress = p => p.milestones.reduce((n, _, i) => n + (App.store.getStatus(p.id + '#m' + i) === 'known' ? 1 : 0), 0);
   const pct = p => Math.round(progress(p) / p.milestones.length * 100);
 
+  const state = { skill: '', page: 0 };
+  try { const s = localStorage.getItem('sjp.projects.skill'); if (s !== null) state.skill = s; } catch (e) { /* */ }
+
   function list(root) {
     const all = window.PROJECTS || [];
     const skills = [...new Set(all.flatMap(p => p.skills))].sort();
+    let filtered = all;
+    if (state.skill) filtered = all.filter(p => p.skills.includes(state.skill));
+    const PAGE = 12;
+    const shown = filtered.slice(0, (state.page + 1) * PAGE);
+    const more = filtered.length - shown.length;
+    const skillOptions = skills.map(s => `<option value="${esc(s)}"${s === state.skill ? ' selected' : ''}>${esc(s)}</option>`).join('');
     root.innerHTML = viewTabsHtml('nav.project', PROJECTS_TABS, 'projects') +
-      `<div class="page-head"><h1>${App.t('projects.title')}</h1><p class="muted">${App.t('projects.filterBySkill')}</p></div>
+      `<div class="page-head"><h1>${App.t('projects.title')}</h1></div>
       <label class="pr-filter-label" for="projectSkill">${App.t('projects.filterBySkill')}</label>
-      <select class="select pr-filter" id="projectSkill"><option value="">${App.t('projects.allSkills')}</option>${skills.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}</select>
-      <div class="pr-grid">${all.map(p => card(p)).join('')}</div>`;
+      <select class="select pr-filter" id="projectSkill"><option value="">${App.t('projects.allSkills')}</option>${skillOptions}</select>
+      <div class="pr-grid">${shown.map(p => card(p)).join('')}</div>` +
+      (more > 0 ? `<div class="pr-more"><button type="button" class="btn" data-more>${App.t('projects.showMore') || 'Xem thêm (còn ' + more + ')'}</button></div>` : '');
+    // fix button text with count
+    const btn = root.querySelector('[data-more]');
+    if (btn) btn.textContent = 'Xem thêm (còn ' + more + ')';
     const onChange = e => {
       if (!e.target.matches('#projectSkill')) return;
-      root.querySelectorAll('.pr-card').forEach(c => { c.hidden = !!e.target.value && !c.dataset.skills.split('|').includes(e.target.value); });
+      state.skill = e.target.value;
+      state.page = 0;
+      try { localStorage.setItem('sjp.projects.skill', state.skill); } catch (er) { /* */ }
+      list(root);
+    };
+    const onClick = e => {
+      if (!e.target.closest('[data-more]')) return;
+      state.page += 1;
+      list(root);
     };
     root.addEventListener('change', onChange);
-    return () => root.removeEventListener('change', onChange);
+    root.addEventListener('click', onClick);
+    return () => { root.removeEventListener('change', onChange); root.removeEventListener('click', onClick); };
   }
 
   function card(p) {
     const n = progress(p), percent = pct(p);
-    return `<article class="card pr-card" data-skills="${esc(p.skills.join('|'))}">
+    const skills = p.skills || [];
+    const shownSkills = skills.slice(0, 6);
+    const extra = skills.length - shownSkills.length;
+    const chipsHtml = shownSkills.map(s => `<span class="chip">${esc(s)}</span>`).join('') +
+      (extra > 0 ? `<span class="chip">+${extra}</span>` : '');
+    return `<article class="card pr-card" data-skills="${esc(skills.join('|'))}">
       <div class="pr-card-head"><h2><a href="#/projects/${esc(p.id)}">${esc(p.title)}</a></h2><span class="badge">${esc(App.LEVELS[p.level] || p.level)}</span></div>
       <p class="muted">${p.weeks} ${App.t('projects.weeks')} · ${n}/${p.milestones.length} ${App.t('projects.milestones')} · ${percent}${App.t('projects.percent')}</p>
       <div class="progress" aria-label="${App.t('projects.percent')} ${percent}"><i style="width:${percent}%"></i></div>
-      <div class="chips">${p.skills.map(s => `<span class="chip">${esc(s)}</span>`).join('')}</div>
-      <p class="md">${App.md(p.pitch)}</p><a class="btn sm" href="#/projects/${esc(p.id)}">${App.t('projects.pitch')}</a>
+      <div class="chips">${chipsHtml}</div>
+      <p class="md pr-card-desc">${App.md(p.pitch)}</p><a class="btn sm" href="#/projects/${esc(p.id)}">${App.t('projects.pitch')}</a>
     </article>`;
   }
 
