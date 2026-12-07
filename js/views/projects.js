@@ -1,6 +1,12 @@
 (function () {
   'use strict';
 
+  const PROJECTS_TABS = [['projects', 'nav.projects'], ['sdlc', 'nav.sdlc']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + App.esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + App.esc(App.t(key)) + '</a>').join('') + '</nav>';
+  }
+
   App.i18n.add({
     vi: {
       'projects.title': 'Pet project',
@@ -99,7 +105,8 @@
   function list(root) {
     const all = window.PROJECTS || [];
     const skills = [...new Set(all.flatMap(p => p.skills))].sort();
-    root.innerHTML = `<div class="page-head"><h1>${App.t('projects.title')}</h1><p class="muted">${App.t('projects.filterBySkill')}</p></div>
+    root.innerHTML = viewTabsHtml('nav.project', PROJECTS_TABS, 'projects') +
+      `<div class="page-head"><h1>${App.t('projects.title')}</h1><p class="muted">${App.t('projects.filterBySkill')}</p></div>
       <label class="pr-filter-label" for="projectSkill">${App.t('projects.filterBySkill')}</label>
       <select class="select pr-filter" id="projectSkill"><option value="">${App.t('projects.allSkills')}</option>${skills.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}</select>
       <div class="pr-grid">${all.map(p => card(p)).join('')}</div>`;
@@ -152,7 +159,8 @@
       ['readme', 'projects.tocReadme'],
       ['interview', 'projects.tocInterview'],
     ].filter(Boolean);
-    root.innerHTML = `<a class="link-btn" href="#/projects">${App.t('projects.backToList')}</a>
+    root.innerHTML = viewTabsHtml('nav.project', PROJECTS_TABS, 'projects') +
+      `<a class="link-btn" href="#/projects">${App.t('projects.backToList')}</a>
       <div class="page-head"><h1>${esc(p.title)}</h1><div class="row pr-meta"><span class="badge">${esc(App.LEVELS[p.level] || p.level)}</span><span class="badge">${p.weeks} ${App.t('projects.weeks')}</span><span class="badge" data-progress-label>${percent}${App.t('projects.percent')} ${App.t('projects.completionCriteria')}</span></div></div>
       <div class="chips pr-skills">${p.skills.map(s => `<span class="chip">${esc(s)}</span>`).join('')}</div>
       <nav class="pr-toc"><span class="muted">${App.t('projects.toc')}</span>${toc.map(([sec, key]) => `<a href="#pr-${sec}" data-scroll="${sec}">${App.t(key)}</a>`).join('')}</nav>
@@ -240,7 +248,8 @@
       const id = params && params[0];
       if (!id) return list(root);
       const p = (window.PROJECTS || []).find(x => x.id === id);
-      if (!p) { root.innerHTML = '<div class="empty"><h2>' + App.t('projects.notFound') + '</h2><p><a href="#/projects">' + App.t('projects.backToProjects') + '</a></p></div>'; return () => {}; }
+      if (!p) { root.innerHTML = viewTabsHtml('nav.project', PROJECTS_TABS, 'projects') +
+        '<div class="empty"><h2>' + App.t('projects.notFound') + '</h2><p><a href="#/projects">' + App.t('projects.backToProjects') + '</a></p></div>'; return () => {}; }
       return detail(root, p);
     },
   });
