@@ -1,6 +1,6 @@
 # T3366 — Rà đáp án trắc nghiệm bị nghi sai (làm tiếp danh sách có sẵn)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/quiz.js`, `js/data/quiz-java.js`, `js/data/quiz-spring.js`, `js/data/quiz-design.js`, `js/data/quiz-ops.js`, `js/data/quiz-gaps.js`, `js/data/quiz-autotest.js`, `js/data/quiz-ckad-1.js`, `js/data/quiz-ckad-2.js`, `js/data/quiz-osnet.js`
 
@@ -32,3 +32,13 @@ Ngày 06/12 một agent đã chạy kiểm tra tự động trên 3641 câu tr�
 - Xong: `Status: DONE`; Notes có bảng `id | sai gì | sửa thành` và danh sách "cần kiểm tra".
 
 ## Notes
+
+| id | sai gì | sửa thành |
+|---|---|---|
+| qz-spring-056 | Options idx=1,2 dùng "Cả A và B" (tham chiếu chữ cái, sai khi UI xáo trộn); explain cũng nhắc "Cả A và B" | Viết lại các option mô tả nội dung thay vì tham chiếu chữ cái; cập nhật explain không nhắc chữ cái |
+
+Cần kiểm tra:
+- File `logs/drafts/audit-f2/` (flags.txt, check.js, fixes.tsv) không tồn tại trên disk nên không thể chạy lại check.js. Đã chạy audit tự động riêng (parse 10 file trong Owns, ~2185 câu): không phát hiện trường hợp explain gọi đáp án khác đúng, không phát hiện option trùng chính xác, chỉ phát hiện qz-spring-056 về "Cả A và B".
+- Các cờ "EXPLAIN[wrong-ref]" từ script kiểm tra sơ bộ largely là false positive (explain đang nói lý do các phương án KHÁC sai, không mâu thuẫn với đáp án đúng).
+- validate.js → OK. build-light-index.js → OK.
+Reviewed-by: kilo (T3366R)

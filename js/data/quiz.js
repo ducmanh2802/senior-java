@@ -6664,20 +6664,20 @@ Spring tạo proxy bao quanh bean, và mọi advice như {{TransactionIntercepto
   topic: 'spring', level: 'senior',
   q: 'Trong method A (REQUIRES_NEW) được gọi từ method B (REQUIRED), nếu method A ném exception, điều gì xảy ra?',
   options: [
-    'Chỉ A rollback, B vẫn commit thành công (nếu catch exception của A)',
-    'Cả A và B đều bị rollback',
-    'Cả A và B đều commit vì exception không làm transaction rollback tự động',
-    'B rollback, A commit'
+    'Chỉ transaction của A rollback, transaction của B vẫn commit thành công (nếu B catch exception của A)',
+    'Cả hai transaction đều bị rollback',
+    'Cả hai transaction đều commit vì exception không gây rollback tự động',
+    'Transaction của B rollback, transaction của A commit'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Chỉ A rollback, B vẫn commit thành công (nếu catch exception của A).**
+  explain: `**Đáp án đúng: Chỉ transaction của A rollback, transaction của B vẫn commit thành công (nếu B catch exception của A).**
 
 ### Vì sao đúng
 Vì {{REQUIRES_NEW}} tạo transaction riêng biệt (tách biệt hoàn toàn về tài nguyên và lifecycle). Exception ném ra từ A chỉ ảnh hưởng tới transaction của A. Nếu B catch được exception đó, transaction của B vẫn tiếp tục chạy và commit bình thường.
 
 ### Vì sao các phương án còn lại sai
-- **Cả A và B đều rollback**: nếu exception lan truyền ra B (không catch), B cũng sẽ bị rollback theo, nhưng là do exception của B, không phải do A ép rollback.
-- **B rollback, A commit**: không bao giờ xảy ra, vì B là transaction cha, nếu B rollback thì A cũng phải hoàn tất xong rồi (A độc lập).
+- **Cả hai transaction đều bị rollback**: nếu exception lan truyền ra B (không catch), B cũng sẽ bị rollback theo, nhưng là do exception của B, không phải do A ép rollback.
+- **Transaction của B rollback, transaction của A commit**: không bao giờ xảy ra, vì B là transaction cha, nếu B rollback thì A cũng phải hoàn tất xong rồi (A độc lập).
 
 > Senior tip: đây là kỹ thuật duy nhất để làm audit log hoặc "đảm bảo gửi email" — gói logic đó vào method {{REQUIRES_NEW}} và catch exception bên ngoài.`
 },
