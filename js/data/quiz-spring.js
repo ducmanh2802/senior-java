@@ -2427,29 +2427,29 @@ B-tree index được sắp xếp theo thứ tự (customer_id, created_at).
 {
   id: 'qz-db-026',
   topic: 'db', level: 'senior',
-  q: `Bảng {{orders}} có index {{CREATE INDEX ON orders (status)}} (status có nhiều giá trị NULL). Query:
+  q: `Bảng {{orders}} có index {{CREATE INDEX ON orders (status)}} (cột status có nhiều giá trị NULL). Query:
 ~~~sql
 SELECT * FROM orders WHERE status IS NULL;
 ~~~
 PostgreSQL xử lý thế nào?`,
   options: [
     'Không dùng index được vì B-tree không lưu giá trị NULL',
-    'Có thể dùng Index Scan vì PostgreSQL B-tree lưu cả mục NULL, điều này khác Oracle',
-    'Phải dùng expression index {{CREATE INDEX ON orders (status IS NULL)}}',
-    'Chỉ dùng index được khi cột có NOT NULL'
+    'Có thể dùng Index Scan vì PostgreSQL B-tree lưu cả mục NULL, điều này khác với Oracle',
+    'Phải dùng expression index {{CREATE INDEX ON orders (status IS NULL)}} mới truy vấn được',
+    'Chỉ dùng index được khi cột có ràng buộc NOT NULL'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: PostgreSQL B-tree lưu mục NULL, nên WHERE status IS NULL có thể dùng Index Scan.**
+  explain: `**Đáp án đúng: Có thể dùng Index Scan vì PostgreSQL B-tree lưu cả mục NULL, điều này khác với Oracle.**
 
 ### Vì sao đúng
-Không giống Oracle, PostgreSQL B-tree index chứa các mục NULL. Do đó {{IS NULL}} và {{IS NOT NULL}} đều có thể sử dụng index; ORDER BY cột cũng có thể tránh Sort nhờ thứ tự trong index. Mặc định NULL xếp sau cùng trong ASC (trước cùng trong DESC), nên {{ORDER BY status ASC NULLS FIRST}} sẽ không khớp thứ tự index và phải thêm node Sort (có thể tạo index {{status ASC NULLS FIRST}} để khớp).
+PostgreSQL B-tree index chứa cả các mục NULL (khác với Oracle). Do đó mệnh đề {{IS NULL}} và {{IS NOT NULL}} đều có thể sử dụng index; mệnh đề {{ORDER BY}} trên cột đó cũng có thể tránh node Sort nhờ thứ tự đã có trong index. Mặc định NULL xếp sau cùng trong ASC (trước cùng trong DESC), nên {{ORDER BY status ASC NULLS FIRST}} sẽ không khớp thứ tự index và buộc planner thêm node Sort (có thể tạo index {{status ASC NULLS FIRST}} để khớp).
 
 ### Vì sao các phương án còn lại sai
-- **B-tree không lưu NULL**: đúng với Oracle, sai với PostgreSQL.
-- **Phải dùng expression index**: không bắt buộc; expression index chỉ cần khi bạn bọc cột trong hàm (ví dụ lower(status)).
-- **Chỉ khi NOT NULL**: không bắt buộc; index lưu NULL bình thường.
+- **Không dùng index được vì B-tree không lưu giá trị NULL**: Điều này đúng với Oracle, nhưng sai với PostgreSQL. PostgreSQL lưu NULL trong B-tree index như một giá trị bình thường.
+- **Phải dùng expression index {{CREATE INDEX ON orders (status IS NULL)}} mới truy vấn được**: Không bắt buộc. Expression index chỉ cần thiết khi bạn bọc cột trong hàm (ví dụ {{lower(status)}}). Với {{IS NULL}}, index thông thường đã hoạt động.
+- **Chỉ dùng index được khi cột có ràng buộc NOT NULL**: Không bắt buộc. Index lưu NULL bình thường, ràng buộc NOT NULL không ảnh hưởng đến khả năng dùng index cho {{IS NULL}}.
 
-> Senior tip: nếu cột có rất ít NULL và query hay tìm NULL, partial index {{WHERE status IS NULL}} sẽ nhỏ gọn hơn index đầy đủ. Lưu ý vị trí NULL trong ORDER BY phải khớp với định nghĩa index để tránh Sort.`
+> Senior tip: nếu cột có rất ít NULL và query thường tìm NULL, partial index {{WHERE status IS NULL}} sẽ nhỏ gọn hơn index đầy đủ. Lưu ý vị trí NULL trong ORDER BY phải khớp với định nghĩa index để tránh node Sort.`
 },
 {
   id: 'qz-db-027',
@@ -2457,12 +2457,12 @@ Không giống Oracle, PostgreSQL B-tree index chứa các mục NULL. Do đó {
   q: 'Query join bảng {{orders}} (10 triệu dòng) và {{order_items}} (50 triệu dòng) trên cột {{order_id}}, không có index phù hợp trên order_items. PostgreSQL có thể chọn cách nào và điều gì làm chậm nó?',
   options: [
     'Hash join: xây bảng băm từ bảng nhỏ hơn, quét bảng lớn hơn để tra băm; nếu bảng băm vượt quá {{work_mem}}, PostgreSQL ghi spill ra disk và truy vấn chậm rõ',
-    'Nested loop luôn được chọn vì hai bảng đều lớn',
-    'Merge join yêu cầu cả hai bảng đã có index trên cột join, nếu không PostgreSQL báo lỗi',
-    'PostgreSQL chỉ có nested loop, không hỗ trợ hash join'
+    'Nested loop join: duyệt từng hàng của bảng ngoài, tìm trong bảng trong bằng index; hiệu quả khi bảng ngoài nhỏ và bảng trong có index trên cột join',
+    'Merge join: yêu cầu cả hai đầu vào đã được sắp xếp theo cột join (có thể thêm node Sort nếu chưa có index)',
+    'PostgreSQL chỉ hỗ trợ nested loop, không có hash join hay merge join'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: hash join, và work_mem quá nhỏ gây spill ra disk làm chậm.**
+  explain: `**Đáp án đúng: Hash join, và work_mem quá nhỏ gây spill ra disk làm chậm.**
 
 ### Vì sao đúng
 PostgreSQL có ba thuật toán join:
@@ -2473,9 +2473,9 @@ PostgreSQL có ba thuật toán join:
 Planner chọn dựa trên thống kê (ANALYZE), chi phí ước tính và work_mem. Hash join spill ra disk là "ngã ngừ" hiệu năng phổ biến trên join bảng lớn.
 
 ### Vì sao các phương án còn lại sai
-- **Nested loop luôn được chọn**: sai, nested loop dễ chậm trên hai bảng lớn nếu không có index.
-- **Merge join yêu cầu index**: sai, yêu cầu dữ liệu đã sắp xếp, có thể sắp xếp tạm, không báo lỗi.
-- **Chỉ có nested loop**: sai, PostgreSQL hỗ trợ cả ba thuật toán trên.
+- **Nested loop join: duyệt từng hàng của bảng ngoài...**: Sai trong ngữ cảnh này. Nested loop dễ chậm trên hai bảng lớn nếu không có index phù hợp; planner sẽ không chọn nó khi cả hai bảng đều lớn và không có index.
+- **Merge join: yêu cầu cả hai đầu vào đã được sắp xếp...**: Sai vì merge join yêu cầu dữ liệu đã sắp xếp, nhưng có thể sắp xếp tạm thời, không báo lỗi.
+- **PostgreSQL chỉ hỗ trợ nested loop...**: Sai, PostgreSQL hỗ trợ cả ba thuật toán trên.
 
 > Senior tip: khi join bảng lớn mà chậm, xem EXPLAIN (ANALYZE, BUFFERS) xem planner chọn join nào và có node Sort hay không; cần thiết thì tăng work_mem cho session hoặc thêm index phù hợp cho nested loop.`
 },
@@ -2490,19 +2490,19 @@ PostgreSQL có thể dùng index để tránh Sort không?`,
   options: [
     'Có, B-tree quét ngược/lui đều được nên vị trí NULL không quan trọng',
     'Không: index ASC mặc định trả các giá trị NULL sau cùng (NULLS LAST), conflict với NULLS FIRST, nên PostgreSQL thêm node Sort',
-    'Có, nhưng chỉ khi cột declared NOT NULL',
+    'Có, nhưng chỉ khi cột được khai báo NOT NULL',
     'Phải tạo index {{created_at DESC}} mới dùng được'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: không khớp vị trí NULL nên PostgreSQL phải thêm node Sort.**
+  explain: `**Đáp án đúng: Không, index ASC mặc định trả các giá trị NULL sau cùng (NULLS LAST), conflict với NULLS FIRST, nên PostgreSQL thêm node Sort.**
 
 ### Vì sao đúng
 Quy ước mặc định của PostgreSQL: index ASC quét về phía trước trả hàng NULL sau cùng (NULLS LAST); index ASC quét ngược (DESC) trả NULL trước cùng. Query yêu cầu {{NULLS FIRST}} nhưng index ASC mặc định là {{NULLS LAST}}, thứ tự không khớp, nên planner không dùng index để sắp xếp và thêm node Sort. Cách khắc phục: tạo index khớp đúng, ví dụ {{CREATE INDEX ON orders (created_at ASC NULLS FIRST)}}. Luôn kiểm tra bằng EXPLAIN xem có node Sort hay không.
 
 ### Vì sao các phương án còn lại sai
-- **Quét ngược/lui đều được**: sai, vị trí NULL trong kết quả sắp xếp phải khớp với index.
-- **Chỉ khi NOT NULL**: NOT NULL giúp nhưng planner không tự giả sử cột không NULL trừ khi có ràng buộc.
-- **Phải tạo DESC**: không đủ; vấn đề là vị trí NULL, không phải hướng ASC/DESC đơn thuần.
+- **Có, B-tree quét ngược/lui đều được nên vị trí NULL không quan trọng**: Sai, vị trí NULL trong kết quả sắp xếp phải khớp với thứ tự lưu trong index. Planner không thể dùng index ASC mặc định cho {{NULLS FIRST}}.
+- **Có, nhưng chỉ khi cột được khai báo NOT NULL**: NOT NULL giúp nhưng planner không tự giả sử cột không NULL trừ khi có ràng buộc CHECK hoặc NOT NULL rõ ràng.
+- **Phải tạo index {{created_at DESC}} mới dùng được**: Không đủ; vấn đề là vị trí NULL, không phải hướng ASC/DESC đơn thuần. Index DESC mặc định trả NULL FIRST (khi quét ngược), nhưng query cần ASC NULLS FIRST.
 
 > Senior tip: khi dùng ORDER BY ... NULLS FIRST/LAST, hãy xem EXPLAIN. Nếu thấy Sort chỉ do vị trí NULL, tạo index với định dạng NULLS tương ứng.`
 },
@@ -2523,7 +2523,7 @@ Mệnh đề {{Filter}} có tác dụng gì?`,
     'Chỉ được hiển thị khi dùng Index Only Scan'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Filter lọc hàng đã lấy từ heap, không giảm số trang index phải quét.**
+  explain: `**Đáp án đúng: Lọc các hàng đã lấy từ heap; nó không làm giảm số trang index phải quét.**
 
 ### Vì sao đúng
 - **Index Cond**: điều kiện được dùng bên trong quét index để thu hẹp các mục index cần thăm (ở đây chỉ quét mục status = 'NEW').
@@ -2532,9 +2532,9 @@ Mệnh đề {{Filter}} có tác dụng gì?`,
 Cách cải thiện: chỉ số composite (status, created_at) hoặc INCLUDE (created_at) để điều kiện created_at cũng thu hẹp quét index, hoặc dùng Index Only Scan nếu mọi cột cần nằm trong index và visibility map đã cập nhật.
 
 ### Vì sao các phương án còn lại sai
-- **Gộp phạm vi index**: không phải vai trò của Filter.
-- **Thay thế Index Cond**: hai mệnh đề cùng tồn tại, mỗi một vai trò khác nhau.
-- **Chỉ hiển thị với Index Only Scan**: Filter xuất hiện trên Index Scan thông thường lẫn Index Only Scan.
+- **Gộp nhiều phạm vi index thành một quét liên tục**: Không phải vai trò của Filter. Việc gộp phạm vi index do planner quyết định dựa trên điều kiện truy vấn.
+- **Thay thế Index Cond khi index không đủ chọn lọc**: Hai mệnh đề cùng tồn tại, mỗi một vai trò khác nhau. Index Cond thu hẹp index, Filter lọc heap.
+- **Chỉ được hiển thị khi dùng Index Only Scan**: Filter xuất hiện trên Index Scan thông thường lẫn Index Only Scan.
 
 > Senior tip: đọc EXPLAIN (ANALYZE, BUFFERS): Shared Hit là đọc từ bộ nhớ đệm, Shared Read là đọc từ disk. Nếu Filter loại bỏ phần lớn hàng sau Index Cond, hãy xem xét chỉ số phù hợp hơn thay vì hy vọng index hiện tại cứu được truy vấn.`
 },
@@ -2587,65 +2587,83 @@ Mặc định của {{ @OneToMany }} là LAZY để tránh tải toàn bộ dữ
 {
   id: 'qz-jpa-903',
   topic: 'jpa', level: 'mid',
-  q: `Nguyên nhân chính gây ra vấn đề N+1 trong JPA là gì?`,
+  q: 'Nguyên nhân chính gây ra vấn đề N+1 trong JPA là gì?',
   options: [
-    'Sử dụng @Id không đúng',
-    'Tải một entity sau đó truy cập quan hệ LAZY trong một vòng lặp',
-    'Sử dụng quá nhiều @Transactional',
-    'Flush mode không hợp lý'
+    'Sử dụng @Id không đúng kiểu dữ liệu',
+    'Tải một danh sách entity sau đó truy cập quan hệ LAZY trong vòng lặp',
+    'Sử dụng quá nhiều @Transactional gây deadlock',
+    'Flush mode không hợp lý dẫn đến stale data'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: tải một entity sau đó truy cập quan hệ LAZY trong vòng lặp.**
+  explain: `**Đáp án đúng: Tải một danh sách entity sau đó truy cập quan hệ LAZY trong vòng lặp.**
 
 ### Vì sao đúng
-Khi tải một danh sách entity, nếu sau đó lặp qua danh sách và truy cập quan hệ LAZY, JPA sẽ phát sinh thêm 1 câu lệnh SQL cho mỗi entity trong danh sách (N câu cho N entity + 1 câu đầu).
+Khi tải một danh sách entity (ví dụ: {{findAll()}} trả về 100 Order), nếu sau đó lặp qua danh sách và truy cập quan hệ LAZY (ví dụ: {{order.getItems()}}), JPA sẽ phát sinh thêm 1 câu lệnh SQL cho mỗi entity trong danh sách (N câu cho N entity + 1 câu đầu để load danh sách). Tổng cộng N+1 câu SQL.
 
 ### Vì sao các phương án còn lại sai
-- Các phương án khác không liên quan trực tiếp tới cơ chế của N+1.
+- **Sử dụng @Id không đúng kiểu dữ liệu**: @Id sai kiểu gây lỗi mapping hoặc exception khi persist, không liên quan đến cơ chế N+1.
+- **Sử dụng quá nhiều @Transactional gây deadlock**: Quá nhiều transaction có thể gây contention/deadlock, nhưng không phải nguyên nhân của N+1.
+- **Flush mode không hợp lý dẫn đến stale data**: Flush mode ảnh hưởng đến thời điểm ghi DB và tính nhất quán đọc, không tạo ra câu SQL lặp lại như N+1.
 
-> Senior tip: cẩn thận với code kiểu {{orders.stream().map(o -> o.getItems().size())}}. Đây là bẫy N+1 kinh điển.`
+> Senior tip: cẩn thận với code kiểu {{orders.stream().map(o -> o.getItems().size())}}. Đây là bẫy N+1 kinh điển. Luôn kiểm tra số câu lệnh SQL trong test integration.`
 },
 {
   id: 'qz-jpa-904',
   topic: 'jpa', level: 'mid',
-  q: `Ưu điểm chính của việc sử dụng {{ @EntityGraph }} so với Fetch Join là gì?`,
+  q: 'Ưu điểm chính của việc sử dụng {{ @EntityGraph }} so với Fetch Join trong JPQL là gì?',
   options: [
-    'Nhanh hơn Fetch Join',
-    'Có thể định nghĩa linh hoạt trên repository method mà không sửa query',
-    'EntityGraph chỉ dùng được cho @ManyToOne',
-    'Giảm kích thước file jar'
+    'Thực thi nhanh hơn Fetch Join vì tối ưu hóa SQL sinh ra',
+    'Có thể định nghĩa linh hoạt trên repository method mà không cần sửa query JPQL',
+    'EntityGraph chỉ dùng được cho quan hệ @ManyToOne',
+    'Giảm kích thước file jar ứng dụng'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: có thể định nghĩa linh hoạt trên repository method mà không cần sửa query.**
+  explain: `**Đáp án đúng: Có thể định nghĩa linh hoạt trên repository method mà không cần sửa query JPQL.**
 
 ### Vì sao đúng
-{{ @EntityGraph }} cho phép tùy chỉnh đồ thị tải (fetch plan) trực tiếp trên repository method mà không cần thay đổi câu lệnh JPQL (như 'join fetch').
+{{ @EntityGraph }} cho phép tùy chỉnh đồ thị tải (fetch plan) trực tiếp trên phương thức repository thông qua annotation, mà không cần thay đổi câu lệnh JPQL (như thêm 'join fetch'). Điều này giúp tách biệt logic truy vấn và chiến lược tải dữ liệu, cho phép cùng một query dùng fetch plan khác nhau cho các use-case khác nhau.
+
+Ví dụ dùng {{ @EntityGraph }} trên repository method:
+~~~java
+@EntityGraph(attributePaths = {"items", "shipments"})
+List<Order> findByCustomerId(Long customerId);
+
+@EntityGraph(type = EntityGraphType.LOAD, attributePaths = {"items"})
+List<Order> findRecentOrders();
+~~~
 
 ### Vì sao các phương án còn lại sai
-- Các phương án khác không mô tả đúng tính năng hoặc không có cơ sở.
+- **Thực thi nhanh hơn Fetch Join vì tối ưu hóa SQL sinh ra**: Sai. EntityGraph và Fetch Join sinh ra SQL tương tự (join). Hiệu năng ngang nhau, không có tối ưu ma thuật nào.
+- **EntityGraph chỉ dùng được cho quan hệ @ManyToOne**: Sai. EntityGraph hỗ trợ mọi loại quan hệ: @OneToOne, @ManyToOne, @OneToMany, @ManyToMany.
+- **Giảm kích thước file jar ứng dụng**: Sai. EntityGraph là tính năng runtime của JPA/Hibernate, không ảnh hưởng đến kích thước artifact build.
 
-> Senior tip: {{ @EntityGraph }} rất mạnh khi cần fetch các quan hệ khác nhau cho cùng một truy vấn trong các use-case khác nhau.`
+> Senior tip: {{ @EntityGraph }} rất mạnh khi cần fetch các quan hệ khác nhau cho cùng một truy vấn trong các use-case khác nhau. Kết hợp với {{ @NamedEntityGraph }} để định nghĩa tập trung.`
 },
 {
   id: 'qz-jpa-905',
   topic: 'jpa', level: 'senior',
-  q: `Việc đặt {{ @Transactional(readOnly = true) }} mang lại lợi ích gì?`,
+  q: 'Việc đặt {{ @Transactional(readOnly = true) }} mang lại lợi ích gì?',
   options: [
-    'Chỉ có tác dụng với Oracle DB',
-    'Không có tác dụng gì',
-    'Tối ưu hóa hiệu năng, ví dụ như bỏ qua check dirty state',
-    'Tự động khóa bảng (table lock)'
+    'Chỉ có tác dụng với Oracle Database, không hiệu lực với PostgreSQL/MySQL',
+    'Không có tác dụng gì, chỉ là annotation trang trí',
+    'Tối ưu hóa hiệu năng, ví dụ như bỏ qua dirty checking (kiểm tra trạng thái thay đổi)',
+    'Tự động khóa bảng (table lock) cho toàn bộ transaction'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: tối ưu hóa hiệu năng, ví dụ như bỏ qua check dirty state.**
+  explain: `**Đáp án đúng: Tối ưu hóa hiệu năng, ví dụ như bỏ qua dirty checking (kiểm tra trạng thái thay đổi).**
 
 ### Vì sao đúng
-{{ readOnly = true }} báo cho Hibernate biết không cần theo dõi các thay đổi (dirty checking) trên các entity trong session đó, giúp tiết kiệm bộ nhớ và giảm tải CPU.
+{{ readOnly = true }} báo cho Hibernate biết transaction này chỉ đọc dữ liệu, không ghi. Hibernate do đó:
+1. Bỏ qua dirty checking: không tạo snapshot trạng thái ban đầu của entity, không duyệt qua tất cả managed entity khi flush để so sánh thay đổi.
+2. Giảm bộ nhớ heap: không lưu trữ bản sao (snapshot) cho mỗi entity load.
+3. Giảm CPU: quy trình flush/commit nhẹ hơn đáng kể khi đọc hàng nghìn entity.
 
 ### Vì sao các phương án còn lại sai
-- **Tự động khóa bảng**: không đúng.
+- **Chỉ có tác dụng với Oracle Database...**: Sai. {{readOnly = true}} là tính năng của JPA/Hibernate, hoạt động trên mọi DB hỗ trợ (PostgreSQL, MySQL, SQL Server, Oracle...).
+- **Không có tác dụng gì, chỉ là annotation trang trí**: Sai. Nó thực sự thay đổi hành vi Hibernate (bỏ qua dirty checking, không flush).
+- **Tự động khóa bảng (table lock)...**: Sai. readOnly không tạo lock DB. Nó chỉ ảnh hưởng đến hành vi persistence context, không phải lock cấp database.
 
-> Senior tip: luôn đặt {{ readOnly = true }} cho các method chỉ đọc. Nó không làm query nhanh hơn, nhưng làm quá trình commit/flush nhẹ hơn đáng kể.`
+> Senior tip: luôn đặt {{ readOnly = true }} cho các method chỉ đọc (service query, controller GET). Nó không làm query nhanh hơn, nhưng làm quá trình commit/flush nhẹ hơn đáng kể khi load nhiều entity.`
 },
 {
   id: 'qz-jpa-906',
@@ -2696,7 +2714,7 @@ Khi tải một danh sách entity, nếu sau đó lặp qua danh sách và truy 
 {
   id: 'qz-jpa-908',
   topic: 'jpa', level: 'senior',
-  q: `Khi optimistic locking thất bại, JPA sẽ ném ra ngoại lệ nào?`,
+  q: 'Khi optimistic locking thất bại, JPA sẽ ném ra ngoại lệ nào?',
   options: [
     'OptimisticLockException',
     'SQLException',
@@ -2707,33 +2725,37 @@ Khi tải một danh sách entity, nếu sau đó lặp qua danh sách và truy 
   explain: `**Đáp án đúng: OptimisticLockException.**
 
 ### Vì sao đúng
-Khi một entity đã được cập nhật bởi một transaction khác, JPA phát hiện version không khớp và ném ra {{ OptimisticLockException }}.
+Khi một entity đã được cập nhật bởi một transaction khác, JPA phát hiện version không khớp và ném ra {{ OptimisticLockException }}. Đây là ngoại lệ chuẩn của JPA (jakarta.persistence.OptimisticLockException) được throw khi version check thất bại tại flush/commit.
 
 ### Vì sao các phương án còn lại sai
-- Các phương án khác không đúng hoặc quá tổng quát.
+- **SQLException**: Là ngoại lệ cấp JDBC, quá rộng chung. JPA bọc SQLException thành các exception cụ thể hơn.
+- **NullPointerException**: Là lỗi lập trình (null reference), không liên quan đến cơ chế locking.
+- **DataAccessException**: Là exception gốc của Spring DAO hierarchy, quá chung chung. Spring bọc OptimisticLockException thành {{ ObjectOptimisticLockingFailureException }} (con của DataAccessException), nhưng JPA gốc ném OptimisticLockException.
 
 > Senior tip: trong Spring, ngoại lệ này thường được bọc lại thành ObjectOptimisticLockingFailureException. Hãy bắt lỗi này để xử lý retry hoặc thông báo cho người dùng.`
 },
 {
   id: 'qz-jpa-909',
   topic: 'jpa', level: 'mid',
-  q: `FlushModeType.AUTO trong JPA có nghĩa là gì?`,
+  q: 'FlushModeType.AUTO trong JPA có nghĩa là gì?',
   options: [
-    'Flush sau mỗi câu lệnh SQL',
-    'Flush trước khi query nếu cần đảm bảo tính nhất quán',
-    'Không bao giờ tự động flush',
-    'Chỉ flush khi gọi em.flush()'
+    'Flush tự động sau mỗi câu lệnh SQL được thực thi',
+    'Flush trước khi thực thi truy vấn nếu cần đảm bảo tính nhất quán dữ liệu',
+    'Không bao giờ tự động flush, chỉ flush khi gọi em.flush() tường minh',
+    'Chỉ flush khi transaction kết thúc (commit)'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: flush trước khi query nếu cần đảm bảo tính nhất quán.**
+  explain: `**Đáp án đúng: Flush trước khi thực thi truy vấn nếu cần đảm bảo tính nhất quán dữ liệu.**
 
 ### Vì sao đúng
-{{ FlushModeType.AUTO }} đảm bảo dữ liệu trong persistence context được đẩy xuống DB trước khi thực thi query, nếu query đó có thể bị ảnh hưởng bởi dữ liệu chưa được flush.
+{{ FlushModeType.AUTO }} (mặc định) đảm bảo dữ liệu trong persistence context được đẩy xuống DB trước khi thực thi query, **nếu query đó có thể bị ảnh hưởng bởi dữ liệu chưa được flush**. Hibernate phân tích query: nếu query đọc entity/table mà có entity dirty trong context, nó sẽ flush trước để query nhìn thấy dữ liệu mới nhất.
 
 ### Vì sao các phương án còn lại sai
-- Các phương án khác không mô tả đúng FlushModeType.AUTO.
+- **Flush tự động sau mỗi câu lệnh SQL được thực thi**: Sai. AUTO không flush sau mỗi SQL; nó flush **trước** query khi cần thiết, không phải sau mọi statement.
+- **Không bao giờ tự động flush, chỉ flush khi gọi em.flush() tường minh**: Đó là hành vi của {{ FlushModeType.COMMIT }}, không phải AUTO.
+- **Chỉ flush khi transaction kết thúc (commit)**: Cũng là hành vi của {{ FlushModeType.COMMIT }}.
 
-> Senior tip: hiểu rõ FlushMode giúp tránh việc query ra dữ liệu cũ (stale data) ngay sau khi vừa update entity.`
+> Senior tip: hiểu rõ FlushMode giúp tránh việc query ra dữ liệu cũ (stale data) ngay sau khi vừa update entity. Với AUTO, bạn an tâm sửa entity rồi query ngay lập tức.`
 },
 {
   id: 'qz-jpa-910',
@@ -2768,18 +2790,18 @@ Khi một entity đã được cập nhật bởi một transaction khác, JPA p
     'Có, Hibernate tự động flush trước mỗi query trong mọi flush mode',
     'Không, vì COMMIT chỉ flush khi commit, không flush tự động trước query',
     'Hibernate ném exception vì dùng commit mode với query',
-    'Chỉ thấy nếu query là native SQL'
+    'Chỉ thấy giá trị mới nếu query là native SQL'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: không thấy. FlushModeType.COMMIT chỉ flush khi commit, không tự động flush trước query.**
+  explain: `**Đáp án đúng: Không, vì COMMIT chỉ flush khi commit, không flush tự động trước query.**
 
 ### Vì sao đúng
 Flush mode quyết định thời điểm Hibernate đẩy các thay đổi trong persistence context xuống DB. Với {{ AUTO }} (mặc định), Hibernate flush trước query nếu query có thể bị ảnh hưởng bởi dữ liệu chưa flush. Với {{ COMMIT }}, Hibernate chờ đến khi commit mới flush, nên query chạy ngay sau khi setter chưa thấy thay đổi mới ở DB (thay đổi chỉ còn trong persistence context của transaction đó).
 
 ### Vì sao các phương án còn lại sai
-- **Tự động flush trước mỗi query trong mọi mode**: sai, chỉ đúng với {{ AUTO }}.
-- **Ném exception**: commit mode hoàn toàn hợp lệ, không ném exception.
-- **Chỉ native SQL mới thấy**: sai, native SQL cũng đọc từ DB, chưa flush thì vẫn thấy dữ liệu cũ.
+- **Có, Hibernate tự động flush trước mỗi query trong mọi flush mode**: Sai. Chỉ đúng với {{ AUTO }}. Với {{ COMMIT }}, Hibernate không flush trước query.
+- **Hibernate ném exception vì dùng commit mode với query**: Sai. {{ FlushModeType.COMMIT }} là chế độ hợp lệ, không gây exception khi chạy query.
+- **Chỉ thấy giá trị mới nếu query là native SQL**: Sai. Native SQL cũng đọc trực tiếp từ DB, chưa flush thì vẫn thấy dữ liệu cũ trong DB.
 
 > Senior tip: dùng {{ COMMIT }} khi muốn kiểm soát chặt lúc ghi, nhưng nhớ là query sau khi sửa chưa commit vẫn đọc dữ liệu cũ ở DB. Muốn query nhìn thấy dữ liệu vừa sửa, hãy gọi {{ em.flush() }} tường minh hoặc dùng {{ AUTO }}.`
 },
@@ -2795,15 +2817,15 @@ Flush mode quyết định thời điểm Hibernate đẩy các thay đổi tron
     'Tự động load dữ liệu từ DB mà không cần transaction'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: trả về proxy, lỗi xảy ra ở lần đầu truy cập dữ liệu lazy.**
+  explain: `**Đáp án đúng: Trả về proxy, ném {{ LazyInitializationException }} khi lần đầu truy cập getItems.**
 
 ### Vì sao đúng
 {{ getReference }} không truy vấn DB ngay; nó trả về proxy (lớp con runtime của {{ Order }}) và chỉ nạp dữ liệu khi bạn gọi getter lần đầu. Nếu session/persistence context đã đóng (transaction kết thúc), lần truy cập đầu tiên không thể chạy SQL nữa → ném {{ LazyInitializationException }}. Lỗi không xảy ra ở dòng {{ getReference }}.
 
 ### Vì sao các phương án còn lại sai
-- **Lỗi ngay tại getReference**: sai, getReference không truy cập DB.
-- **Trả về null**: getReference luôn trả về proxy không null (nếu id hợp lệ theo kiểu khai báo).
-- **Tự động load**: session đã đóng, không còn EntityManager để chạy SQL.
+- **Ném lỗi ngay tại getReference**: Sai. {{ getReference }} không truy cập DB, chỉ tạo proxy.
+- **Trả về null vì transaction đã kết thúc**: Sai. {{ getReference }} luôn trả về proxy không null (nếu id hợp lệ theo kiểu khai báo), không trả về null.
+- **Tự động load dữ liệu từ DB mà không cần transaction**: Sai. Session đã đóng, không còn EntityManager để chạy SQL nạp dữ liệu lazy.
 
 > Senior tip: cần dữ liệu quan hệ sau khi transaction kết thúc thì hãy nạp trong transaction ({{ JOIN FETCH }}, {{ @EntityGraph }}, hoặc {{ Hibernate.initialize() }}), đừng để controller/view truy cập proxy ngoài session.`
 },
@@ -2819,15 +2841,15 @@ Flush mode quyết định thời điểm Hibernate đẩy các thay đổi tron
     'Tích Cartesian: số dòng kết quả nhân lên, dữ liệu thừa, làm chậm phân trang'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: tích Cartesian, dữ liệu thừa.**
+  explain: `**Đáp án đúng: Tích Cartesian: số dòng kết quả nhân lên, dữ liệu thừa, làm chậm phân trang.**
 
 ### Vì sao đúng
 Join fetch một collection to-many nhân số dòng theo kích thước collection đó. Join fetch hai collection cùng lúc nhân thêm lần nữa (mỗi item kết hợp với mỗi shipment). Kết quả: số dòng trả về bằng items nhân shipments, chứa nhiều dữ liệu trùng lặp, tiêu tốn mạng và bộ nhớ; nếu kèm phân trang, LIMIT áp trên dòng đã bị nhân nên lấy thiếu order.
 
 ### Vì sao các phương án còn lại sai
-- **1 câu SQL hiệu quả nhất**: câu SQL chỉ có 1, nhưng kết quả bị nhân dòng, không phải "hiệu quả nhất".
-- **Chia thành 2 câu SQL**: Hibernate không tự động chia join fetch collection thành nhiều câu.
-- **Lỗi SQL**: JPQL hoàn toàn hợp lệ, chỉ bị kém hiệu quả.
+- **Chạy 1 câu SQL, hiệu quả nhất vì load hết trong một lần**: Sai. Câu SQL chỉ có 1, nhưng kết quả bị nhân dòng (Cartesian product), không phải "hiệu quả nhất".
+- **Hibernate tự động chia thành 2 câu SQL cho 2 collection**: Sai. Hibernate không tự động chia join fetch collection thành nhiều câu SQL.
+- **Lỗi SQL ngay khi biên dịch JPQL**: Sai. JPQL hoàn toàn hợp lệ, chỉ bị kém hiệu quả do Cartesian product.
 
 > Senior tip: chỉ join fetch tối đa 1 collection to-many. Collection thứ hai hãy dùng {{ @BatchSize }} hoặc truy vấn riêng, tránh tích Cartesian.`
 },
@@ -10537,7 +10559,7 @@ Scope request tạo bean mới cho mỗi request HTTP, proxy giữ reference the
 ### Vì sao các phương án còn lại sai
 - **Override**: sai.
 - **Thứ tự không quan trọng**: sai, bean definition order matters.
-- **Exclude**: đúng nhưng không chọn? Actually exclude true. We choose 2 only. Could include 4? But multi choose 2. Let's make option 4 false? Change option 4 to "Auto-config chạy trước user config" (sai). Good.
+- **Exclude property**: đúng cơ chế (spring.autoconfigure.exclude) nhưng câu hỏi chỉ chọn 2 đáp án chính về @ConditionalOnMissingBean, nên không đưa vào đáp án.
 
 > Senior tip: customize via Customizer thay vì replace bean.`
 },
