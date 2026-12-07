@@ -220,7 +220,7 @@
       <div class="page-head"><h1>${App.t('learn.title')}</h1>
         <p class="muted">${App.t('learn.subtitle')} ${done}/${all.length} ${App.t('learn.subtitleDone')}</p></div>
       ${next ? `<div class="card ln-next"><div><span class="muted small">${App.t('learn.continueLabel')}</span><div><b>${esc(next.title)}</b></div>
-        <span class="muted small">${esc(App.topic(next.track).name)} · ${App.t('learn.minutesUnit', {n: next.minutes})} · ${App.t('learn.exercisesUnit', {n: (next.exercises || []).length})}</span></div>
+        <span class="muted small">${esc(App.topic(next.track).name)} · ${App.t('learn.minutesUnit', {n: next.minutes})} · ${App.t('learn.exercisesUnit', {n: exCount(next)})}</span></div>
         <a class="btn primary" href="#/learn/${esc(next.id)}">${App.t('learn.continueBtn')}</a></div>` : '<div class="card ln-next"><b>🎉 ' + App.t('learn.doneAll') + '</b></div>'}
       <div class="card ln-search">
         <div class="ln-search-row">
