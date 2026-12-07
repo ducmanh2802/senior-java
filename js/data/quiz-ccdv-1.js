@@ -2392,13 +2392,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Eval] For an agent tasked with extracting invoice data, what should be part of the evaluation?',
   options: [
-    'Only the final JSON output.',
-    'Final JSON correctness, tool usage accuracy, and total token cost.',
-    'Only the total token cost.',
-    'Only the time taken.'
+    'Chỉ đầu ra JSON cuối cùng, bỏ qua cách agent đạt được kết quả.',
+    'Độ chính xác JSON, độ chính xác gọi tool, và tổng chi phí token.',
+    'Chỉ tổng chi phí token mà không quan tâm kết quả hay quá trình.',
+    'Chỉ thời gian thực hiện mà bỏ qua chất lượng và chi phí.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Đánh giá cần toàn diện: (1) JSON output (có khớp schema, dữ liệu đúng không). (2) Tool usage (có gọi đúng tool, truyền đúng tham số không). (3) Chi phí (token) và độ trễ.`
+  explain: `**Đáp án đúng: "Độ chính xác JSON, độ chính xác gọi tool, và tổng chi phí token."** Đánh giá agent trích xuất hóa đơn phải bao gồm ba khía cạnh: (1) JSON output có khớp schema và dữ liệu trích xuất đúng không; (2) tool usage có gọi đúng tool, truyền đúng tham số, xử lý lỗi đúng không; (3) chi phí token và độ trễ có trong ngân sách cho phép không. Chỉ xem JSON cuối cùng bỏ qua rủi ro agent gọi tool sai mà may mắn ra đúng kết quả. Chỉ xem chi phí hay thời gian bỏ qua chất lượng chính xác — agent nhanh và rẻ mà sai dữ liệu thì vô nghĩa.`
 },
 {
   id: 'qz-ccdv-138',
@@ -2406,13 +2406,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Eval] You have a RAG agent. What is a "ground truth" for evaluation?',
   options: [
-    'A random guess.',
-    'A gold standard answer manually curated by an expert to compare the agent\'s response.',
-    'The model\'s previous answer.',
-    'The user\'s query.'
+    'Một câu đoán ngẫu nhiên không có cơ sở.',
+    'Câu trả lời "vàng" do chuyên gia biên soạn thủ công để so sánh với phản hồi của agent.',
+    'Câu trả lời trước đó của model được dùng làm chuẩn.',
+    'Câu truy vấn của người dùng được coi là đáp án chuẩn.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Ground truth là câu trả lời "vàng" (gold standard) do chuyên gia biên soạn, dùng để chấm điểm câu trả lời thực tế của model/agent, đảm bảo sự chính xác.`
+  explain: `**Đáp án đúng: "Câu trả lời 'vàng' do chuyên gia biên soạn thủ công để so sánh với phản hồi của agent."** Ground truth là bộ dữ liệu tham chiếu (gold standard) được chuyên gia xây dựng cẩn thận: mỗi mẫu có câu hỏi, ngữ cảnh, và câu trả lời đúng kỳ vọng. Nó dùng để chấm điểm tự động (hoặc thủ công) câu trả lời thực tế của RAG agent, đo lường độ chính xác, độ đầy đủ và sự trung thực. Câu đoán ngẫu nhiên không có giá trị tham chiếu. Câu trả lời trước của model có thể sai — không thể tự chấm chính mình. Câu truy vấn của user chỉ là đầu vào, không phải đáp án.`
 },
 {
   id: 'qz-ccdv-139',
@@ -2420,13 +2420,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Eval] Why should you measure tool accuracy in an agent evaluation?',
   options: [
-    'Tools are always 100% accurate.',
-    'If tool calls are wrong (wrong tool, wrong args), the task likely fails despite the final answer being "correct".',
-    'It doesn\'t affect the task outcome.',
-    'It is too hard to measure.'
+    'Tool luôn cho kết quả chính xác 100%.',
+    'Sai tool hoặc sai tham số làm task thất bại dù đáp án cuối trông "đúng" nhờ may mắn.',
+    'Độ chính xác tool không ảnh hưởng đến kết quả task.',
+    'Đo tool accuracy quá khó, không đáng làm.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Sai tool hoặc sai tham số là nguồn lỗi chính của agent. Dù câu trả lời cuối cùng có vẻ "đúng" (may mắn), nếu quy trình tool sai, agent vẫn chưa đáng tin cậy. Cần chấm điểm từng bước tool call để sửa gốc vấn đề.`
+  explain: `**Đáp án đúng: "Sai tool hoặc sai tham số làm task thất bại dù đáp án cuối trông 'đúng' nhờ may mắn."** Sai công cụ hoặc sai tham số là nguyên nhân lỗi chính của agent. Dù câu trả lời cuối cùng có vẻ "đúng" (may mắn), nếu quy trình gọi tool sai, agent vẫn chưa đáng tin cậy và sẽ thất bại trên dữ liệu mới. Cần chấm điểm từng bước tool call để phát hiện và sửa gốc vấn đề. Khẳng định "tool luôn đúng 100%" sai thực tế. "Không ảnh hưởng task" trái ngược với bản chất agent dùng tool để thực hiện task. "Quá khó đo" là cớ — tool accuracy đo được bằng cách so sánh tool_use thực tế với tool_use kỳ vọng.`
 },
 {
   id: 'qz-ccdv-140',
@@ -2434,13 +2434,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Eval] What is the role of an automated evaluation harness?',
   options: [
-    'To perform evaluation manually.',
-    'To run the agent on test cases repeatedly, track results, and report metrics automatically.',
-    'To force the agent to only use one tool.',
-    'To replace the LLM with a rule-based system.'
+    'Thực hiện đánh giá thủ công từng case một.',
+    'Chạy agent trên hàng trăm case test, ghi log, tính metric tự động (tỉ lệ thành công, chi phí, sai số).',
+    'Buộc agent chỉ được dùng một tool duy nhất.',
+    'Thay thế LLM bằng hệ thống dựa trên quy tắc cứng.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Harness đánh giá tự động là bộ công cụ thực hiện chạy agent trên hàng trăm case test, tự động ghi log kết quả, tính toán metric (tỉ lệ thành công, chi phí, sai số), giúp lặp nhanh hơn so với đánh giá bằng tay.`
+  explain: `**Đáp án đúng: "Chạy agent trên hàng trăm case test, ghi log, tính metric tự động (tỉ lệ thành công, chi phí, sai số)."** Evaluation harness là khung công cụ tự động hóa quy trình đánh giá: nạp tập test, chạy agent lặp lại nhiều lần, thu thập kết quả (tool calls, output, token, latency), tính toán các chỉ số (success rate, cost per task, tool accuracy, p95 latency), và xuất báo cáo. Điều này cho phép lặp nhanh, so sánh phiên bản prompt/model, và phát hiện hồi quy. Đánh giá thủ công không mở rộng được cho hàng nghìn case. Buộc dùng một tool hay thay LLM bằng rule-based đều không phải vai trò của harness.`
 },
 {
   id: 'qz-ccdv-141',
@@ -2448,13 +2448,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'senior',
   q: '[Applications] Your Java app sends 500 Messages API requests per minute. How to handle burst without 429?',
   options: [
-    'Send all at once and retry failed ones.',
-    'Use a bulkhead pattern with a rate-limited queue, implement backoff, and use Batch API for non-latency-sensitive requests.',
-    'Disable all rate limit checks.',
-    'Increase the timeout to 10 minutes.'
+    'Gửi tất cả cùng lúc, những cái lỗi thì retry sau.',
+    'Dùng bulkhead pattern với hàng đợi giới hạn tốc độ, backoff lũy thừa, và Batch API cho request không nhạy cảm độ trễ.',
+    'Tắt toàn bộ kiểm tra rate limit phía client.',
+    'Tăng timeout lên 10 phút để tránh lỗi 429.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Bulkhead (cách ly) + hàng đợi có giới hạn tốc độ (rate-limited queue) giúp dàn trải lưu lượng. Với request không cần latency tức thì (như tóm tắt hàng loạt), Batch API là giải pháp tốt nhất. Retry và backoff cần thiết cho lỗi đột biến.`
+  explain: `**Đáp án đúng: "Dùng bulkhead pattern với hàng đợi giới hạn tốc độ, backoff lũy thừa, và Batch API cho request không nhạy cảm độ trễ."** Bulkhead (cách ly) kết hợp hàng đợi rate-limited giúp dàn trải 500 request/phút thành luồng đều, tránh bùng nổ khiến server trả 429. Backoff lũy thừa + jitter xử lý các đợt quá tải tạm thời. Với tác vụ batch (tóm tắt hàng loạt, phân loại) không cần phản hồi tức thì, Message Batches API giảm 50% chi phí và không gây áp lực rate limit real-time. Gửi tất cả cùng lúc rồi retry làm tràn server và tăng độ trễ. Tắt rate limit kiểm tra phía client mất khả năng tự bảo vệ. Tăng timeout không giải quyết nguyên nhân 429 (quá nhiều request/giây).`
 },
 {
   id: 'qz-ccdv-142',
@@ -2462,13 +2462,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'senior',
   q: '[Applications] A Java service uses Resilience4j. How to properly retry Claude API calls?',
   options: [
-    'Retry every exception indefinitely.',
-    'Retry only transient errors (429, 529, 500, 503) with exponential backoff and jitter, excluding 400/401/403.',
-    'Retry all exceptions, including 400 Bad Request.',
-    'Use a retry loop without any delay.'
+    'Retry mọi ngoại lệ vô hạn mà không phân loại.',
+    'Chỉ retry lỗi tạm thời (429, 529, 500, 503) với backoff lũy thừa + jitter, loại trừ 400/401/403.',
+    'Retry tất cả ngoại lệ, kể cả 400 Bad Request.',
+    'Dùng vòng lặp retry không có độ trễ nào.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Chỉ retry lỗi tạm thời (transient): 429 (rate limit), 529 (overloaded), 500/503 (server lỗi). Không retry lỗi vĩnh viễn (400 Bad Request, 401/403 quyền) vì gọi lại vẫn lỗi. Luôn dùng backoff lũy thừa + jitter để giảm tải server.`
+  explain: `**Đáp án đúng: "Chỉ retry lỗi tạm thời (429, 529, 500, 503) với backoff lũy thừa + jitter, loại trừ 400/401/403."** Chỉ các lỗi transient (tạm thời) mới đáng retry: 429 (rate limit), 529 (overloaded), 500/503 (lỗi server). Các lỗi vĩnh viễn như 400 Bad Request (sai cú pháp request), 401/403 (sai key/quyền) gọi lại y hệt vẫn lỗi — retry chỉ lãng phí tài nguyên. Resilience4j cấu hình {{retryExceptions}} cho các mã HTTP transient, {{waitDuration}} theo exponential backoff kèm jitter. Retry vô hạn không phân loại làm tràn log và tốn quota. Retry 400 không bao giờ thành công. Retry không delay gây thundering herd.`
 },
 {
   id: 'qz-ccdv-143',
@@ -2491,13 +2491,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Applications] A chat route has 50K tokens in the system prompt. Every turn repeats this. What is the most efficient caching strategy?',
   options: [
-    'Remove the system prompt.',
-    'Place it at the beginning, gắn cache_control: {type: "ephemeral"}, and reuse it.',
-    'Set temperature: 0.',
-    'Use a smaller model.'
+    'Xoá system prompt để tiết kiệm token.',
+    'Đặt system prompt ở đầu, gắn cache_control: {type: "ephemeral"}, và tái sử dụng.',
+    'Đặt temperature: 0 để giảm chi phí.',
+    'Chuyển sang model nhỏ hơn để rẻ hơn.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Prompt caching: với 50K token dùng lại, đặt nó ở đầu request, gắn cache_control kiểu ephemeral, giúp các lượt sau đọc từ cache giá rẻ thay vì tốn phí đầu vào đầy đủ cho 50K token mỗi lần.`
+  explain: `**Đáp án đúng: "Đặt system prompt ở đầu, gắn cache_control: {type: 'ephemeral'}, và tái sử dụng."** Prompt caching (ephemeral) hoạt động trên tiền tố (prefix) của request. Với 50K token system prompt lặp lại mỗi lượt, đặt nó ở vị trí đầu tiên và gắn cache_control kiểu ephemeral: request đầu tạo cache (cache_creation_input_tokens), các request sau đọc từ cache với giá cache_read_input_tokens rẻ hơn ~90%. Xoá system prompt mất ngữ cảnh cần thiết. Temperature không ảnh hưởng chi phí input token. Chuyển model nhỏ có thể giảm chất lượng trả lời mà không giải quyết được chi phí lặp lại 50K token.`
 },
 {
   id: 'qz-ccdv-145',
@@ -2505,13 +2505,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Applications] What is a primary risk of handling Claude API keys in a client-side (frontend) application?',
   options: [
-    'It is faster.',
-    'It exposes your API key to anyone inspecting the network traffic; use a secure backend server instead.',
-    'It uses less bandwidth.',
-    'It enables more features.'
+    'Nó làm ứng dụng chạy nhanh hơn.',
+    'Nó phơi bày API key cho bất kỳ ai xem tab Network; hãy dùng backend bảo mật làm proxy.',
+    'Nó sử dụng ít băng thông hơn.',
+    'Nó cho phép nhiều tính năng hơn.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** KHÔNG BAO GIỜ để API key Anthropic ở client-side. Mọi người có thể inspect network tab để thấy key và dùng trộm (cháy hạn mức, tốn tiền). Luôn dùng backend làm proxy bảo mật.`
+  explain: `**Đáp án đúng: "Nó phơi bày API key cho bất kỳ ai xem tab Network; hãy dùng backend bảo mật làm proxy."** KHÔNG BAO GIỜ để API key Anthropic ở client-side (trình duyệt). Mọi người có thể mở DevTools → tab Network, xem header Authorization hoặc body request để lấy key, sau đó dùng trộm quota (cháy tiền, chậm dịch vụ) hoặc truy cập dữ liệu nhạy cảm. Kiến trúc đúng: frontend gọi API của riêng bạn (backend), backend mới dùng API key Anthropic gọi lên server. "Nhanh hơn", "ít băng thông", "nhiều tính năng" đều không đúng và không bù đắp được rủi ro bảo mật nghiêm trọng.`
 },
 {
   id: 'qz-ccdv-146',
@@ -2519,13 +2519,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Applications] Your Java backend parses "stop_reason" in the response. What does "max_tokens" mean?',
   options: [
-    'The request was a success.',
-    'The model stopped generating because it reached the limit set in max_tokens.',
-    'The model found a stop sequence.',
-    'The model encountered a refusal.'
+    'Request thành công và hoàn tất bình thường.',
+    'Model dừng sinh vì đã chạm giới hạn max_tokens được đặt trong request.',
+    'Model gặp chuỗi dừng (stop_sequence) được cấu hình.',
+    'Model từ chối trả lời do vi phạm chính sách an toàn.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** stop_reason là "max_tokens" nghĩa là model đã sinh đủ số token giới hạn bởi tham số max_tokens. Nội dung bị cắt (incomplete), cần tăng giới hạn nếu muốn câu trả lời đầy đủ.`
+  explain: `**Đáp án đúng: "Model dừng sinh vì đã chạm giới hạn max_tokens được đặt trong request."** stop_reason = "max_tokens" có nghĩa là model đã sinh đủ số token tối đa cho phép bởi tham số max_tokens. Lúc này nội dung phản hồi bị cắt ngang (incomplete), thường kết thúc giữa chừng một từ hoặc một câu. Cần tăng max_tokens nếu muốn câu trả lời đầy đủ. "Request thành công" là HTTP 200, không phải stop_reason. "Gặp stop_sequence" cho stop_reason = "stop_sequence". "Từ chối" cho stop_reason = "refusal".`
 },
 {
   id: 'qz-ccdv-147',
@@ -2533,13 +2533,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Applications] What is the consequence of sending Claude an invalid JSON schema in input_schema?',
   options: [
-    'Claude ignores the schema and treats the tool as text-based.',
-    'The API returns HTTP 400 Bad Request with details about the schema error.',
-    'Claude hallucinates the schema format.',
-    'The API processes the request but skips tool validation.'
+    'Claude bỏ qua schema và coi tool như dựa trên văn bản tự do.',
+    'API trả về HTTP 400 Bad Request kèm chi tiết lỗi schema ngay lập tức.',
+    'Claude tự hallucinate định dạng schema và tiếp tục xử lý.',
+    'API xử lý request như bình thường nhưng bỏ qua validation tool.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Nếu schema JSON không hợp lệ, API trả lỗi 400 ngay lập tức, không xử lý tiếp. Cần kiểm tra schema kỹ bằng các thư viện JSON Schema trước khi gửi.`
+  explain: `**Đáp án đúng: "API trả về HTTP 400 Bad Request kèm chi tiết lỗi schema ngay lập tức."** input_schema phải tuân thủ JSON Schema Draft 2020-12. Nếu schema không hợp lệ (thiếu required, kiểu sai, cấu trúc vỡ), Messages API từ chối request ngay tại thời điểm validate, trả HTTP 400 với thông báo lỗi chỉ ra vị trí và nguyên nhân. Request không được chuyển cho model xử lý. "Bỏ qua schema" sai — API bắt buộc schema hợp lệ. "Hallucinate schema" không xảy ra; model không thấy request bị lỗi. "Bỏ qua validation" trái ngược với mục đích bảo vệ kiểu dữ liệu. Cách phòng tránh: dùng thư viện JSON Schema validator (ví dụ networknt/json-schema-validator trong Java) kiểm tra schema trước khi gửi.`
 },
 {
   id: 'qz-ccdv-148',
@@ -2576,13 +2576,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Applications] How do you handle a temporary 500 Internal Server Error from the Claude API?',
   options: [
-    'Stop the application immediately.',
-    'Assume the Anthropic API is permanently broken.',
-    'Retry the request using a backoff strategy (exponential backoff with jitter).',
-    'Switch to a model with a smaller context window.'
+    'Dừng ứng dụng ngay lập tức để tránh lỗi lan rộng.',
+    'Giả định Anthropic API hỏng vĩnh viễn và chuyển sang nhà cung cấp khác.',
+    'Retry request với chiến lược backoff lũy thừa có jitter (exponential backoff with jitter).',
+    'Chuyển sang model có context window nhỏ hơn để tránh lỗi.'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: phương án 3.** 500 lỗi tạm thời phía server Anthropic. Cần retry với backoff lũy thừa + jitter để phục hồi tự động, không dừng ứng dụng hay đổi model.`
+  explain: `**Đáp án đúng: "Retry request với chiến lược backoff lũy thừa có jitter (exponential backoff with jitter)."** HTTP 500 là lỗi tạm thời phía server Anthropic (internal server error), không phải do request của bạn sai. Cách xử lý chuẩn: catch exception, đợi thời gian backoff (ví dụ 1s, 2s, 4s, 8s...), thêm jitter ngẫu nhiên nhỏ (±10-20%) để tránh thundering herd, rồi retry. Thường cấu hình max 3-5 lần retry. Dừng ứng dụng mất tính năng cho lỗi có thể tự phục hồi. "API hỏng vĩnh viễn" là suy luận sai — 500 thường tự hồi phục trong giây/phút. Chuyển model nhỏ không giải quyết lỗi server-side.`
 },
 {
   id: 'qz-ccdv-151',
@@ -2590,13 +2590,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] A legal team wants Claude to draft contracts using a template from their internal wiki. Which approach best gives Claude secure, on-demand access to that wiki content?',
   options: [
-    'Paste the entire wiki into the system prompt every request.',
-    'Implement a tool that queries the wiki API and returns relevant sections when Claude requests them.',
-    'Give Claude the wiki database credentials and let it run SQL directly.',
-    'Store the wiki URL in the user message and ask Claude to browse it.'
+    'Nhét toàn bộ wiki vào system prompt mỗi request.',
+    'Viết tool gọi API wiki, trả về đoạn liên quan khi Claude yêu cầu.',
+    'Cho Claude thông tin đăng nhập database wiki để tự chạy SQL.',
+    'Đặt URL wiki vào user message và nhờ Claude tự browse.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Tool use cho phép Claude chủ động gọi API wiki khi cần, chỉ lấy phần liên quan. Phương án 1 tốn token và dễ stale. Phương án 3 rủi ro bảo mật. Phương án 4 Claude không tự browse web.`
+  explain: `**Đáp án đúng: "Viết tool gọi API wiki, trả về đoạn liên quan khi Claude yêu cầu."** Tool use cho phép Claude chủ động gọi API wiki khi cần, chỉ lấy phần liên quan (retrieval) thay vì nạp toàn bộ. Cách này: (1) an toàn — Claude không thấy credential database; (2) tiết kiệm token — chỉ đưa vào context đoạn cần thiết; (3) dữ liệu luôn mới — lấy real-time từ wiki. Nhét wiki vào system prompt tốn token lớn, dễ bị stale (cũ), và phá vỡ cache nếu thay đổi. Cho credential database vi phạm least privilege, rủi ro SQL injection. "Claude tự browse" không được hỗ trợ — Claude không tự fetch URL.`
 },
 {
   id: 'qz-ccdv-152',
@@ -2620,13 +2620,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] Your tool returns an error JSON. How should you feed it back to Claude?',
   options: [
-    'Drop the tool_result and retry automatically.',
-    'Send a tool_result with is_error true and a clear error message.',
-    'Throw an exception in the client and stop the conversation.',
-    'Append the error to the system prompt.'
+    'Bỏ qua tool_result và tự động retry ngay lập tức.',
+    'Gửi tool_result với is_error: true và thông điệp lỗi rõ ràng.',
+    'Ném exception ở client và dừng cuộc hội thoại.',
+    'Gắn lỗi vào system prompt để Claude biết.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Gửi tool_result với is_error=true và mô tả lỗi để Claude tự điều chỉnh hoặc báo người dùng. Các phương án khác làm mất ngữ cảnh hoặc dừng luồng.`
+  explain: `**Đáp án đúng: "Gửi tool_result với is_error: true và thông điệp lỗi rõ ràng."** Khi tool thất bại, contract của agent loop yêu cầu gửi tool_result kèm is_error=true và mô tả lỗi (mã trạng thái, chi tiết). Claude nhận biết lỗi qua cờ này và quyết định: thử lại với tham số sửa, gọi tool khác, hoặc hỏi người dùng. "Bỏ qua tool_result" làm mất ngữ cảnh, vòng lặp treo chờ kết quả. "Ném exception dừng hội thoại" mất khả năng tự phục hồi. "Gắn vào system prompt" làm nhiễu ngữ cảnh và không phải cách chuẩn — system prompt dùng cho hướng dẫn hành vi, không phải truyền dữ liệu runtime.`
 },
 {
   id: 'qz-ccdv-154',
@@ -2634,13 +2634,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] When should you prefer parallel tool calls over sequential ones?',
   options: [
-    'When tool calls are independent and have no data dependency.',
-    'Always, to minimize latency.',
-    'When results of one call are needed as input to another.',
-    'Never, to keep ordering deterministic.'
+    'Khi các lời gọi tool độc lập, không phụ thuộc dữ liệu lẫn nhau.',
+    'Luôn dùng song song để giảm độ trễ tối đa.',
+    'Khi kết quả tool sau cần dùng kết quả tool trước làm đầu vào.',
+    'Không bao giờ dùng song song để giữ thứ tự deterministic.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** Chỉ gọi song song khi các lời gọi độc lập. Nếu phụ thuộc dữ liệu phải gọi tuần tự. Luôn song song có thể gây lỗi race.`
+  explain: `**Đáp án đúng: "Khi các lời gọi tool độc lập, không phụ thuộc dữ liệu lẫn nhau."** Parallel tool calls (gọi nhiều tool cùng một lượt) chỉ an toàn và hiệu quả khi các tool không chia sẻ trạng thái và kết quả tool A không làm đầu vào cho tool B. Ví dụ: tra cứu đơn hàng, kiểm tra tồn kho, và lấy thông tin khách hàng có thể chạy song song. Nếu tool B cần output của tool A (ví dụ: lấy order_id từ tool A để query tool B), bắt buộc tuần tự. "Luôn song song" gây race condition và lỗi logic khi có phụ thuộc dữ liệu. "Không bao giờ song song" bỏ lỡ cơ hội giảm độ trễ cho workload độc lập.`
 },
 {
   id: 'qz-ccdv-155',
@@ -2648,13 +2648,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] You define a tool with an enum parameter. Claude sometimes sends values outside the enum. Best fix?',
   options: [
-    'Remove the enum and accept any string.',
-    'Keep enum and add clear description; also validate client-side and return is_error.',
-    'Switch to a larger model only.',
-    'Disable the tool.'
+    'Xoá enum, chấp nhận bất kỳ chuỗi nào để tránh lỗi.',
+    'Giữ enum, thêm mô tả rõ ràng; validate phía client và trả is_error khi giá trị ngoài danh sách.',
+    'Chỉ dùng model lớn hơn để Claude hiểu enum tốt hơn.',
+    'Vô hiệu hóa tool vì enum gây khó khăn.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Kết hợp mô tả rõ ràng với validate phía client và trả is_error để Claude tự sửa. Các phương án khác hoặc mất ràng buộc hoặc không giải quyết gốc.`
+  explain: `**Đáp án đúng: "Giữ enum, thêm mô tả rõ ràng; validate phía client và trả is_error khi giá trị ngoài danh sách."** Enum trong input_schema là ràng buộc cứng — Claude nên chỉ gửi giá trị trong danh sách. Khi vẫn gửi sai, giải pháp nhiều lớp: (1) description ngắn gọn liệt kê các giá trị hợp lệ và ý nghĩa; (2) validate phía client (server của bạn) ngay khi nhận tool_use — nếu giá trị ngoài enum, trả tool_result với is_error: true kèm thông báo "Giá trị X không nằm trong enum cho phép: [A, B, C]". Claude nhận lỗi và tự sửa. Xoá enum mất ràng buộc kiểu dữ liệu. Chỉ đổi model lớn không giải quyết gốc. Vô hiệu hóa tool mất chức năng.`
 },
 {
   id: 'qz-ccdv-156',
@@ -2678,13 +2678,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] A tool needs to stream partial results. What is the recommended pattern?',
   options: [
-    'Send multiple tool_result blocks in one user message.',
-    'Use a single tool_result with final aggregated content.',
-    'Put partial results in system prompt.',
-    'Poll Claude repeatedly.'
+    'Gửi nhiều tool_result block trong một user message cho cùng một tool_use.',
+    'Dùng một tool_result duy nhất với nội dung tổng hợp cuối cùng.',
+    'Đặt kết quả từng phần vào system prompt.',
+    'Poll Claude liên tục để lấy kết quả dần.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Mỗi tool_use tương ứng một tool_result cuối cùng với nội dung tổng hợp. Nhiều tool_result cho cùng một tool_use không được hỗ trợ.`
+  explain: `**Đáp án đúng: "Dùng một tool_result duy nhất với nội dung tổng hợp cuối cùng."** Mỗi tool_use chỉ tương ứng một tool_result. Tool do bạn triển khai (client-side) nên tự xử lý streaming nội bộ: nếu tool chạy lâu và sinh kết quả dần, hãy tích lũy trong bộ nhớ, khi hoàn tất mới gửi một tool_result chứa toàn bộ dữ liệu. "Nhiều tool_result cho cùng tool_use" không được hỗ trợ — API chỉ chấp nhận một tool_result per tool_use_id. "Đặt vào system prompt" sai ngữ cảnh — system prompt là hướng dẫn tĩnh. "Poll Claude" vô nghĩa — tool do bạn chạy, không phải Claude chạy.`
 },
 {
   id: 'qz-ccdv-158',
@@ -2692,13 +2692,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] How to prevent Claude from calling a tool you no longer want available?',
   options: [
-    'Remove the tool from the tools array in the request.',
-    'Set tool_choice to "any" but ignore results.',
-    'Add "do not use" in system prompt only.',
-    'Return empty results forever.'
+    'Xoá tool khỏi mảng tools trong request.',
+    'Đặt tool_choice: "any" nhưng bỏ qua kết quả.',
+    'Chỉ thêm "đừng dùng" vào system prompt.',
+    'Luôn trả tool_result rỗng cho tool đó.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** Bỏ tool khỏi mảng tools là cách chắc chắn. Chỉ dùng prompt không đáng tin; any vẫn ép gọi.`
+  explain: `**Đáp án đúng: "Xoá tool khỏi mảng tools trong request."** Cách chắc chắn và duy nhất để Claude không thể gọi tool là không khai báo tool đó trong mảng tools của request. Nếu tool không có trong danh sách, Claude không biết nó tồn tại và không thể sinh tool_use cho nó. "tool_choice: any" ngược lại — nó bắt Claude phải gọi tool. "Chỉ nhắc trong system prompt" không đáng tin — Claude có thể bỏ qua hướng dẫn mềm. "Trả tool_result rỗng" vẫn cho phép Claude gọi tool và tốn token vô ích. Lưu ý: xoá tool khỏi request không xoá định nghĩa tool ở phía server của bạn; chỉ cần không đưa vào request lần sau.`
 },
 {
   id: 'qz-ccdv-159',
@@ -2706,13 +2706,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] tool_choice "any" forces Claude to call at least one tool. When is this useful?',
   options: [
-    'When you need structured output guaranteed from a tool.',
-    'When you want free-form text answers.',
-    'When disabling tools.',
-    'When caching prompts.'
+    'Khi cần ép Claude trả về structured output qua tool.',
+    'Khi muốn câu trả lời văn bản tự do không có cấu trúc.',
+    'Khi muốn vô hiệu hóa hoàn toàn việc gọi tool.',
+    'Khi bật prompt caching cho system prompt.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** tool_choice "any" hữu ích để ép Claude trả về structured output qua tool. Các phương án khác không liên quan.`
+  explain: `**Đáp án đúng: "Khi cần ép Claude trả về structured output qua tool."** tool_choice: {"type": "any"} yêu cầu Claude phải gọi ít nhất một tool (có thể gọi nhiều). Pattern phổ biến: định nghĩa tool với input_schema mô tả JSON output mong muốn, đặt tool_choice: "any", thì Claude buộc phải gọi tool đó và trả về arguments khớp schema — đây là cách lấy structured output có cấu trúc từ Claude. "Văn bản tự do" dùng tool_choice: "none" hoặc "auto". "Vô hiệu hóa tool" dùng "none". "Prompt caching" không liên quan đến tool_choice.`
 },
 {
   id: 'qz-ccdv-160',
@@ -2720,13 +2720,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] Which field in tool definition is mandatory?',
   options: [
-    'name and input_schema',
-    'description only',
-    'examples array',
-    'version string'
+    'name và input_schema là bắt buộc.',
+    'Chỉ description thôi.',
+    'Mảng examples là bắt buộc.',
+    'Chuỗi version là bắt buộc.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** Tool definition bắt buộc name và input_schema. description khuyến nghị. examples/version không bắt buộc.`
+  explain: `**Đáp án đúng: "name và input_schema là bắt buộc."** Tool definition trong Messages API bắt buộc có hai trường: name (tên công cụ, string) và input_schema (đối tượng JSON Schema Draft 2020-12 mô tả tham số). description là khuyến nghị mạnh (giúp Claude chọn đúng tool) nhưng không bắt buộc. examples array và version string không tồn tại trong spec tool definition. Thiếu name hoặc input_schema sẽ gây HTTP 400 ngay khi gửi request.`
 },
 {
   id: 'qz-ccdv-161',
@@ -2734,13 +2734,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Prompt] You need Claude to output only JSON without extra prose. Best technique?',
   options: [
-    'Ask nicely in user message.',
-    'Use a tool with input_schema describing the JSON and tool_choice forced.',
-    'Set temperature to 1.',
-    'Add "no markdown" to system prompt only.'
+    'Nhờ bằng lời trong user message và hy vọng model tuân thủ.',
+    'Dùng tool có input_schema mô tả JSON và ép tool_choice bắt buộc gọi tool đó.',
+    'Đặt temperature: 1 để model sáng tạo hơn.',
+    'Chỉ thêm "không dùng markdown" vào system prompt.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Ép qua tool với schema là cách đáng tin nhất để nhận JSON có cấu trúc. Prompt-only không đảm bảo.`
+  explain: `**Đáp án đúng: "Dùng tool có input_schema mô tả JSON và ép tool_choice bắt buộc gọi tool đó."** Cách đáng tin cậy nhất để nhận JSON thuần túy (không có markdown, không có chữ dẫn nhập) là: định nghĩa tool với input_schema là JSON Schema của output mong muốn, đặt tool_choice: {"type": "tool", "name": "ten_tool"} để ép Claude gọi chính xác tool đó. Arguments của tool_use sẽ là JSON hợp lệ khớp schema. "Nhờ bằng lời" không đảm bảo — model thường bọc trong khối code json hoặc thêm lời giải thích. Temperature cao làm ngẫu nhiên hơn, không giúp cấu trúc. "Không dùng markdown" trong system prompt chỉ là gợi ý mềm, model vẫn có thể vi phạm.`
 },
 {
   id: 'qz-ccdv-162',
@@ -2749,14 +2749,14 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   multi: true,
   q: '[Prompt] Which TWO are recommended for reducing hallucination in factual Q&A? (Choose 2)',
   options: [
-    'Provide source documents in context and ask to cite.',
-    'Instruct Claude to say "I don\'t know" when unsure.',
-    'Increase temperature to 1.',
-    'Remove all constraints.',
-    'Use a smaller context window.'
+    'Cung cấp tài liệu nguồn trong context và yêu cầu trích dẫn (citations).',
+    'Hướng dẫn Claude nói "Tôi không biết" khi không chắc chắn.',
+    'Tăng temperature lên 1 để model sáng tạo hơn.',
+    'Xoá tất cả ràng buộc để model tự do.',
+    'Dùng context window nhỏ hơn.'
   ],
   answer: [0, 1],
-  explain: `**Đáp án đúng: phương án 1 và 2.** Cung cấp nguồn và cho phép từ chối khi không chắc giảm hallucination. Tăng temperature hoặc bỏ ràng buộc làm tăng hallucination.`
+  explain: `**Đáp án đúng: "Cung cấp tài liệu nguồn trong context và yêu cầu trích dẫn (citations)" và "Hướng dẫn Claude nói 'Tôi không biết' khi không chắc chắn".** Giảm hallucination cần hai trụ cột: (1) Grounding — đưa dữ liệu thật (tài liệu, knowledge base) vào context, bật citations để mỗi khẳng định gắn với đoạn nguồn kiểm tra được. (2) Escape hatch — cho phép model từ chối trả lời khi thiếu thông tin ("Tôi không tìm thấy thông tin này trong tài liệu cung cấp") thay vì bịa đặt. Tăng temperature làm ngẫu nhiên hơn, tăng hallucination. Xoá ràng buộc bỏ lối thoát an toàn. Context window nhỏ cắt bớt ngữ cảnh, làm model thiếu thông tin và dễ hallucinate hơn.`
 },
 {
   id: 'qz-ccdv-163',
@@ -2764,10 +2764,10 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Prompt] On new models, budget_tokens is removed. What replaces it?',
   options: [
-    'thinking: {type: "adaptive"} plus effort level.',
-    'temperature and top_p tuning.',
-    'Prefilling assistant messages.',
-    'max_tokens only.'
+    'thinking: {type: "adaptive"} kèm mức effort (low/medium/high).',
+    'Điều chỉnh temperature và top_p thay thế.',
+    'Dùng prefill assistant message để kiểm soát độ dài suy luận.',
+    'Chỉ dùng max_tokens để giới hạn.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: phương án 1.** Trên model mới dùng thinking adaptive và effort. temperature/top_p/top_k và prefill bị 400.`
@@ -2778,13 +2778,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Prompt] How to make Claude follow a strict output format across turns reliably?',
   options: [
-    'Repeat format instructions in every user message.',
-    'Put format spec in system prompt and use examples.',
-    'Rely on model memory.',
-    'Use random seeds.'
+    'Lặp lại hướng dẫn format trong mọi user message.',
+    'Đặt spec format và ví dụ (few-shot) trong system prompt.',
+    'Dựa vào bộ nhớ model để nhớ format.',
+    'Dùng random seed để cố định output.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** System prompt + few-shot examples ổn định nhất. Lặp lại trong user message dễ drift.`
+  explain: `**Đáp án đúng: "Đặt spec format và ví dụ (few-shot) trong system prompt."** System prompt là nơi chứa hướng dẫn ổn định, được gửi mỗi request và có thể cache. Đặt spec định dạng (ví dụ: "Trả lời: 1 dòng verdict, 3 bullet reasons, 1 dòng Next step") kèm một ví dụ hoàn chỉnh (few-shot) giúp model học pattern và bám sát qua nhiều lượt. "Lặp trong user message" làm loãng ngữ cảnh, dễ drift (trôi format) theo thời gian. "Dựa vào bộ nhớ" không đáng tin — model không có state giữa các request. "Random seed" không tồn tại trong API và không kiểm soát format.`
 },
 {
   id: 'qz-ccdv-165',
@@ -2792,13 +2792,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Prompt] Prompt caching saves cost when?',
   options: [
-    'When prefix of messages is identical and marked cache_control.',
-    'When responses are short.',
-    'When using high temperature.',
-    'When model changes.'
+    'Khi tiền tố (prefix) của messages giống nhau và được đánh dấu cache_control.',
+    'Khi câu trả lời ngắn.',
+    'Khi dùng temperature cao.',
+    'Khi thay đổi model.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** Prompt caching dựa trên tiền tố giống nhau được đánh dấu cache_control. Response ngắn hay temperature không liên quan.`
+  explain: `**Đáp án đúng: "Khi tiền tố (prefix) của messages giống nhau và được đánh dấu cache_control."** Prompt caching (ephemeral) chỉ hoạt động khi: (1) phần đầu request (system prompt, documents, few-shot examples) giữ nguyên nội dung byte-by-byte qua nhiều request; (2) phần đó được gắn cache_control: {type: "ephemeral"}. Request đầu trả cache_creation_input_tokens, các request sau đọc cache với giá cache_read_input_tokens rẻ hơn ~90%. Độ dài response, temperature, hay model thay đổi không tạo ra cache hit — chỉ tiền tố ổn định mới được cache.`
 },
 {
   id: 'qz-ccdv-166',
@@ -2807,14 +2807,14 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   multi: true,
   q: '[Prompt] Which TWO are true about system prompt best practices? (Choose 2)',
   options: [
-    'Keep role and constraints concise and specific.',
-    'Put dynamic user data in system prompt for caching.',
-    'Use few-shot examples for desired style.',
-    'Make system prompt as long as possible.',
-    'Avoid any instructions.'
+    'Giữ role và constraints súc tích, cụ thể.',
+    'Đặt dữ liệu động của user vào system prompt để cache.',
+    'Dùng few-shot examples cho style mong muốn.',
+    'Làm system prompt dài càng tốt.',
+    'Tránh mọi hướng dẫn.'
   ],
   answer: [0, 2],
-  explain: `**Đáp án đúng: phương án 1 và 3.** System prompt nên rõ ràng, có ví dụ. Động dữ liệu người dùng không nên đặt trong system prompt.`
+  explain: `**Đáp án đúng: "Giữ role và constraints súc tích, cụ thể" và "Dùng few-shot examples cho style mong muốn".** System prompt hiệu quả nhất khi: (1) định nghĩa role (ví dụ: "Bạn là chuyên gia pháp lý") và các constraint cứng (ví dụ: "Không bịa đặt điều khoản, chỉ dùng hợp đồng cung cấp") ngắn gọn, rõ ràng. (2) kèm few-shot examples (1-3 ví dụ input→output) minh họa style, format, tone mong muốn — model học pattern từ ví dụ tốt hơn hướng dẫn trừu tượng. "Đặt dữ liệu động vào system prompt" phá cache — mỗi user khác nhau làm prefix thay đổi, cache liên tục bị tạo mới. "Dài càng tốt" tốn token, làm loãng hướng dẫn quan trọng. "Tránh hướng dẫn" để model tự do gây hành vi không kiểm soát.`
 },
 {
   id: 'qz-ccdv-167',
