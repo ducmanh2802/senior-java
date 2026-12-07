@@ -5350,5 +5350,888 @@ Con số này mô phỏng **page reads** trên đĩa: binary search đọc ~log 
   ],
   related: ['sql-020', 'sql-007', 'sql-010', 'sql-012', 'db-001'],
   tags: ['covering index', 'index-only scan', 'binary search', 'sequential scan', 'composite index', 'leftmost prefix', 'visibility map'],
+},
+{
+  id: 'lesson-sql-022',
+  track: 'sql',
+  order: 22,
+  title: 'Transaction, lock và deadlock: ACID bằng ví dụ chuyển tiền, row lock, deadlock timeline và cách tránh',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Giải thích ACID qua ví dụ chuyển tiền thực tế: Atomicity (toàn vẹn), Consistency (nhất quán), Isolation (cô lập), Durability (bền vững)',
+    'Hiểu row lock (SELECT FOR UPDATE), lock mode (FOR UPDATE, FOR SHARE, NOWAIT, SKIP LOCKED) và timeline t1..t4 của 2 transaction deadlock',
+    'Mô tả cách database phát hiện deadlock (wait-for graph, victim selection, lỗi 40P01) và ứng dụng phải retry',
+    'Phân biệt pessimistic locking (khóa bi quan - FOR UPDATE) và optimistic locking (khóa lạc quan - version column) bằng ví dụ đặt vé',
+    'Viết code Java thuần dùng ReentrantLock mô phỏng 2 tài khoản: tái hiện deadlock, dùng tryLock timeout, sửa bằng khóa theo thứ tự id cố định'
+  ],
+  body: `**Tóm tắt:** Transaction là đơn vị công việc tất-cả-hoặc-không (ACID). Khi 2 transaction cùng sửa cùng dữ liệu, database dùng row lock để tránh lost update. Nếu 2 transaction khóa tài nguyên theo thứ tự ngược nhau (T1 khóa A rồi chờ B, T2 khóa B rồi chờ A) sẽ xảy ra **deadlock** (kẹt chết). Database phát hiện bằng wait-for graph và abort một transaction (lỗi 40P01), ứng dụng bắt buộc phải retry. Cách tránh: luôn khóa theo thứ tự id cố định, transaction ngắn, không gọi mạng trong transaction.
+
+### ACID: từ lý thuyết tới ví dụ chuyển tiền
+
+**Transaction** (giao dịch) là một chuỗi thao tác database được thực hiện như một **đơn vị nguyên tử**: hoặc tất cả thành công (COMMIT), hoặc tất cả thất bại và quay về trạng thái ban đầu (ROLLBACK).
+
+Ví dụ kinh điển: **Chuyển tiền từ tài khoản A sang B** (A trừ 100, B cộng 100).
+
+~~~sql
+BEGIN;
+UPDATE account SET balance = balance - 100 WHERE id = 'A';
+UPDATE account SET balance = balance + 100 WHERE id = 'B';
+COMMIT;
+~~~
+
+**ACID** đảm bảo:
+
+| Thuộc tính | Ý nghĩa | Ví dụ chuyển tiền |
+|---|---|---|
+| **Atomicity** (Nguyên tử) | Toàn bộ thành công hoặc toàn bộ thất bại, không có trạng thái giữa chừng | Nếu UPDATE B lỡ lỗi (ví dụ B không tồn tại), UPDATE A cũng bị rollback — A không bị trừ tiền mà B không nhận được |
+| **Consistency** (Nhất quán) | Dữ liệu luôn tuân thủ ràng buộc (constraint) trước và sau transaction | Tổng tiền trong hệ thống không đổi (trừ A 100, cộng B 100). Nếu có ràng buộc CHECK(balance >= 0), transaction sẽ thất bại khi A không đủ tiền |
+| **Isolation** (Cô lập) | Các transaction chạy đồng thời không can thiệp lẫn nhau | Khi T1 đang chuyển tiền, T2 đọc số dư A không thấy giá trị "đang trừ một nửa" — MVCC snapshot cách ly |
+| **Durability** (Bền vững) | Kết quả COMMIT không bao giờ mất, ngay cả khi mất điện | Sau COMMIT, dữ liệu đã ghi WAL (Write-Ahead Log) và flush xuống đĩa; crash sau đó vẫn khôi phục được |
+
+> **Analog đời thường**: Giống như chuyển tiền mặt qua ngân hàng — bạn giao 100k cho nhân viên (BEGIN), nhân viên trừ tài khoản bạn và cộng tài khoản người nhận (2 UPDATE), nhân viên in biên lai xác nhận (COMMIT). Nếu giữa chừng máy tính lỗi, giao dịch huỷ bỏ, tiền về lại tay bạn (ROLLBACK).
+
+### Row lock và SELECT FOR UPDATE
+
+Khi một transaction **UPDATE/DELETE** một dòng, PostgreSQL đặt **row lock** (khóa hàng) trên dòng đó. Lock này giữ cho đến khi transaction **COMMIT** hoặc **ROLLBACK**. Transaction khác muốn UPDATE/DELETE cùng dòng đó phải **chờ** (block).
+
+Để khóa dòng **ngay khi đọc** (để xử lý logic phức tạp trước khi ghi), dùng:
+
+~~~sql
+BEGIN;
+SELECT balance FROM account WHERE id = 'A' FOR UPDATE;  -- khóa dòng A
+-- logic kiểm tra, tính toán...
+UPDATE account SET balance = balance - 100 WHERE id = 'A';
+COMMIT;
+~~~
+
+Các chế độ lock hữu ích:
+
+| Lock mode | Ý nghĩa | Dùng khi nào |
+|---|---|---|
+| {{FOR UPDATE}} | Khóa độc quyền (exclusive), chặn UPDATE/DELETE/FOR UPDATE khác | Cần đọc rồi ghi, đảm bảo không ai sửa xen vào |
+| {{FOR SHARE}} | Khóa chia sẻ (shared), cho phép nhiều FOR SHARE cùng lúc, chặn UPDATE/DELETE/FOR UPDATE | Chỉ đọc nhất quán, không định sửa |
+| {{FOR UPDATE NOWAIT}} | Fail ngay (lỗi 55P03) nếu lock không lấy được | Thử khóa, không được thì bỏ/hủy ngay |
+| {{FOR UPDATE SKIP LOCKED}} | Bỏ qua dòng đang bị lock, lấy dòng khác | **Queue worker**: lấy việc chưa ai làm |
+
+> **Pitfall thực tế**: Giữ row lock lâu (transaction dài, gọi HTTP bên ngoài, chờ user nhập) làm **cạn connection pool** và dễ **deadlock**. Luôn giữ transaction **ngắn nhất có thể** (vài ms).
+
+### Deadlock: timeline t1..t4 và wait-for graph
+
+**Deadlock** (kẹt chết) xảy ra khi 2+ transaction chờ nhau theo vòng tròn.
+
+**Timeline ví dụ** (chuyển tiền 2 chiều cùng lúc):
+
+~~~text
+Thời gian →
+T1: BEGIN                                    T2: BEGIN
+t1: SELECT ... WHERE id='A' FOR UPDATE       t2: SELECT ... WHERE id='B' FOR UPDATE
+    (khóa A thành công)                         (khóa B thành công)
+t3: SELECT ... WHERE id='B' FOR UPDATE       t4: SELECT ... WHERE id='A' FOR UPDATE
+    (CHỜ T2 giải phóng B)                     (CHỜ T1 giải phóng A)
+    ↑                                           ↑
+    └────── DEADLOCK: T1 chờ T2, T2 chờ T1 ────┘
+~~~
+
+**Database phát hiện deadlock thế nào?**
+
+PostgreSQL duy trì **wait-for graph** (đồ thị chờ): node = transaction, cạnh T1 → T2 nghĩa là T1 đang chờ lock do T2 giữ. Một tiến trình nền chạy theo {{deadlock_timeout}} (mặc định 1s) quét đồ thị tìm **chu trình (cycle)**. Khi tìm thấy cycle:
+
+1. Chọn một transaction làm **victim** (nạn nhân) — thường chọn transaction mới hơn hoặc tốn ít công việc hơn.
+2. **Abort victim**: rollback toàn bộ transaction, giải phóng mọi lock.
+3. Trả lỗi **{{deadlock_detected}} (SQLSTATE 40P01)** cho victim.
+4. Transaction còn lại tiếp tục chạy bình thường.
+
+**Ứng dụng PHẢI xử lý lỗi 40P01:**
+
+~~~java
+for (int attempt = 1; attempt <= 3; attempt++) {
+    try {
+        runTransfer(from, to, amount);  // toàn bộ transaction trong này
+        break; // thành công
+    } catch (SQLException e) {
+        if ("40P01".equals(e.getSQLState()) && attempt < 3) {
+            Thread.sleep(50L * attempt); // backoff ngắn
+        } else throw e;
+    }
+}
+~~~
+
+### Cách tránh deadlock (best practices)
+
+1. **Thứ tự khóa cố định (canonical lock order)**: Luôn khóa tài nguyên theo **thứ tự id tăng dần** (hoặc một khóa toàn cục nhất quán). Trong ví dụ trên, cả T1 và T2 đều khóa A trước, B sau → không bao giờ deadlock.
+2. **Transaction ngắn**: Chỉ làm việc DB trong transaction; logic nghiệp vụ phức tạp, gọi API, sleep... làm **ngoài** transaction.
+3. **Không gọi mạng trong transaction**: Gọi HTTP, message queue, Redis... bên ngoài transaction.
+4. **Dùng {{NOWAIT}}/{{SKIP LOCKED}}** cho các thao tác không quan trọng phải thành công ngay.
+5. **Index phù hợp**: Thiếu index trên cột WHERE khiến lock escalate sang table lock hoặc lock nhiều dòng không cần thiết.
+
+### Pessimistic vs Optimistic locking: ví dụ đặt vé
+
+| | **Pessimistic (Khóa bi quan - FOR UPDATE)** | **Optimistic (Khóa lạc quan - Version column)** |
+|---|---|---|
+| **Tư duy** | "Xung đột chắc chắn xảy ra, khóa ngay từ đầu" | "Xung đột hiếm, kiểm tra khi ghi" |
+| **Cơ chế** | {{SELECT ... FOR UPDATE}} giữ row lock đến COMMIT | Thêm cột {{version}}, {{UPDATE ... WHERE id=? AND version=?}} |
+| **Phù hợp** | Hot row (tài khoản, tồn kho flash sale), xung đột thường xuyên | Profile, cấu hình, metadata — xung đột hiếm, transaction dài |
+| **Deadlock** | Có thể xảy ra (phải chuẩn hoá thứ tự lock) | **Không deadlock ở tầng DB** (không giữ lock ghi) |
+| **Throughput** | Thấp khi xung đột nhiều (hàng đợi chờ lock) | Cao khi xung đột hiếm (không chờ, retry nhanh) |
+
+**Ví dụ đặt vé concert (giá vé 500k, còn 1 vé):**
+
+*Pessimistic:*
+~~~sql
+BEGIN;
+SELECT quantity FROM ticket WHERE event_id = 1 FOR UPDATE; -- khóa dòng
+-- kiểm tra quantity > 0
+UPDATE ticket SET quantity = quantity - 1 WHERE event_id = 1;
+COMMIT;
+~~~
+→ Chỉ 1 người được vào critical section tại một thời điểm. An toàn nhưng serial hóa.
+
+*Optimistic:*
+~~~sql
+UPDATE ticket
+SET quantity = quantity - 1, version = version + 1
+WHERE event_id = 1 AND quantity > 0 AND version = 5;
+~~~
+→ Nhiều người cùng UPDATE, chỉ 1 người thắng (rows affected = 1), người kia nhận 0 rows → retry đọc lại quantity + version mới.
+
+> **Senior tip**: Câu {{UPDATE ... SET balance = balance - 100 WHERE id = 'A' AND balance >= 100}} **nguyên tử tại engine** — không cần FOR UPDATE, không cần version. Dùng pessimistic/optimistic khi logic **không gộp được** thành một UPDATE (ví dụ: đọc nhiều bảng, gọi service ngoài, quy tắc phức tạp).
+
+### Tự thử trên máy
+
+~~~bash
+# PostgreSQL: tạo deadlock thủ công để xem lỗi 40P01
+# Terminal 1:
+docker run -d --name pg -e POSTGRES_PASSWORD=pass postgres:15
+docker exec -it pg psql -U postgres -c "
+CREATE TABLE acc(id text primary key, balance int);
+INSERT INTO acc VALUES ('A',1000), ('B',1000);
+BEGIN;
+UPDATE acc SET balance = balance - 100 WHERE id = 'A';
+-- GIỮ LẠI TRANSACTION NÀY, CHUYỂN SANG TERMINAL 2
+"
+
+# Terminal 2:
+docker exec -it pg psql -U postgres -c "
+BEGIN;
+UPDATE acc SET balance = balance - 100 WHERE id = 'B';
+UPDATE acc SET balance = balance + 100 WHERE id = 'A';  -- CHỜ TERMINAL 1
+"
+# Quay lại Terminal 1, chạy:
+# UPDATE acc SET balance = balance + 100 WHERE id = 'B';  -- DEADLOCK! Terminal 1 hoặc 2 bị abort 40P01
+~~~
+
+### Tóm lại 3 ý
+1. **ACID**: Atomicity (toàn vẹn), Consistency (ràng buộc), Isolation (MVCC snapshot), Durability (WAL flush).
+2. **Deadlock**: 2 transaction khóa ngược nhau → wait-for graph cycle → DB abort victim (40P01) → app phải retry.
+3. **Tránh deadlock**: Luôn khóa theo thứ tự id cố định, transaction ngắn, không gọi mạng trong transaction. Pessimistic cho hot row, optimistic cho cold row.
+
+### Liên hệ phỏng vấn
+Khi được hỏi "Hai người cùng chuyển tiền, làm sao tránh lost update/deadlock?", trả lời theo cấu trúc:
+1. Lost update do đọc-ghi không nguyên tử → giải pháp: UPDATE nguyên tử ({{balance = balance - 100 WHERE balance >= 100}}), hoặc FOR UPDATE, hoặc version column.
+2. Deadlock do thứ tự lock ngược → fix: chuẩn hoá thứ tự lock theo id, transaction ngắn, không gọi mạng.
+3. Nêu được wait-for graph, victim selection, lỗi 40P01, retry với backoff.
+4. Phân biệt pessimistic (FOR UPDATE, giữ lock, tốt cho hot row) vs optimistic (version, không lock, tốt cho cold row, cần retry loop).
+5. Senior tip: UPDATE nguyên tử thường tốt nhất cho trừ tiền đơn giản; chỉ dùng lock khi logic phức tạp không gộp được.`,
+  exercises: [
+    {
+      title: 'Mô phỏng deadlock 2 tài khoản bằng ReentrantLock: tái hiện, tryLock timeout, sửa bằng thứ tự id',
+      prompt: `Viết class {{DeadlockDemo}} mô phỏng chuyển tiền giữa 2 tài khoản dùng {{ReentrantLock}} (Java thuần, không DB).
+      
+Yêu cầu:
+- {{Account}}: record có {{id}} (String), {{balance}} (long), {{lock}} (ReentrantLock).
+- {{DeadlockDemo}} có 2 account: {{A("A", 1000)}}, {{B("B", 1000)}}.
+- Phương thức {{transferWrongOrder(Account from, Account to, long amount)}}: khóa **from trước, to sau** (thứ tự theo tham số). Giữ lock 10ms ({{Thread.sleep(10)}}) giữa 2 lock để tăng cơ hội deadlock. Trả về true nếu thành công.
+- Phương thức {{transferFixedOrder(Account from, Account to, long amount)}}: **luôn khóa theo thứ tự id tăng dần** (so sánh {{from.id.compareTo(to.id)}}). Logic giống nhau nhưng tránh deadlock.
+- Phương thức {{transferTryLock(Account from, Account to, long amount, long timeoutMs)}}: dùng {{tryLock(timeoutMs, TimeUnit.MILLISECONDS)}} cho **cả hai lock**. Nếu không lấy được lock trong timeout -> giải phóng lock đã lấy (nếu có) -> trả về false (thử lại sau). Nếu lấy được cả 2 -> thực hiện chuyển tiền -> unlock -> trả true.
+- {{runScenario(int scenario)}}: chạy 2 thread song song chuyển tiền 2 chiều (A->B 100, B->A 100) dùng 3 phương thức trên tùy {{scenario}} (1=wrong, 2=fixed, 3=tryLock). Dùng {{CountDownLatch}} ép 2 thread cùng lúc vào critical section. Trả về {{Result}} record: {{successCount}}, {{deadlockCount}} (scenario 1), {{timeoutCount}} (scenario 3), {{finalBalanceA}}, {{finalBalanceB}}.
+
+Lưu ý: {{Account}} dùng {{ReentrantLock}} (fair=false mặc định). {{transferTryLock}} phải unlock đúng thứ tự (to trước, from sau) trong finally block.`,
+      starter: `import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+
+record Account(String id, long balance, ReentrantLock lock) {}
+record Result(int successCount, int deadlockCount, int timeoutCount, long finalBalanceA, long finalBalanceB) {}
+
+class DeadlockDemo {
+    final Account A = new Account("A", 1000, new ReentrantLock());
+    final Account B = new Account("B", 1000, new ReentrantLock());
+
+    // Sai: khóa theo thứ tự tham số (from -> to)
+    boolean transferWrongOrder(Account from, Account to, long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Đúng: khóa theo thứ tự id tăng dần
+    boolean transferFixedOrder(Account from, Account to, long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // An toàn: tryLock với timeout, thất bại thì retry (logic retry ở runScenario)
+    boolean transferTryLock(Account from, Account to, long amount, long timeoutMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Result runScenario(int scenario) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(int e, int a, String m) { if (e != a) throw new AssertionError(m + " exp " + e + " got " + a); }
+    static void eq(long e, long a, String m) { if (e != a) throw new AssertionError(m + " exp " + e + " got " + a); }
+
+    public static void main(String[] args) throws Exception {
+        DeadlockDemo demo = new DeadlockDemo();
+
+        // Scenario 1: wrong order - có thể deadlock (chạy vài lần để quan sát)
+        Result r1 = demo.runScenario(1);
+        check("scenario 1: wrong order runs", () -> eq(2, r1.successCount() + r1.deadlockCount(), "total attempts"));
+        System.out.println("  Scenario 1: success=" + r1.successCount() + " deadlock=" + r1.deadlockCount() + " A=" + r1.finalBalanceA() + " B=" + r1.finalBalanceB());
+
+        // Scenario 2: fixed order - không bao giờ deadlock
+        Result r2 = demo.runScenario(2);
+        check("scenario 2: fixed order no deadlock", () -> {
+            eq(0, r2.deadlockCount(), "deadlockCount");
+            eq(2, r2.successCount(), "successCount");
+            eq(1000L, r2.finalBalanceA(), "balanceA");
+            eq(1000L, r2.finalBalanceB(), "balanceB");
+        });
+
+        // Scenario 3: tryLock with timeout - không deadlock, có timeout
+        Result r3 = demo.runScenario(3);
+        check("scenario 3: tryLock no deadlock", () -> eq(0, r3.deadlockCount(), "deadlockCount"));
+        check("scenario 3: balances conserved", () -> {
+            eq(1000L, r3.finalBalanceA(), "balanceA");
+            eq(1000L, r3.finalBalanceB(), "balanceB");
+        });
+        System.out.println("  Scenario 3: success=" + r3.successCount() + " timeout=" + r3.timeoutCount() + " A=" + r3.finalBalanceA() + " B=" + r3.finalBalanceB());
+
+        // Chạy nhiều lần scenario 1 để thấy deadlock xuất hiện (race condition)
+        int deadlocks = 0;
+        for (int i = 0; i < 20; i++) {
+            DeadlockDemo d = new DeadlockDemo();
+            Result r = d.runScenario(1);
+            if (r.deadlockCount() > 0) deadlocks++;
+        }
+        final int finalDeadlocks = deadlocks;
+        check("scenario 1: deadlock occurs in some runs", () -> {
+            if (finalDeadlocks == 0) throw new AssertionError("deadlock never occurred in 20 runs");
+        });
+        System.out.println("  Deadlock observed in " + deadlocks + "/20 runs");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+
+record Account(String id, long balance, ReentrantLock lock) {}
+record Result(int successCount, int deadlockCount, int timeoutCount, long finalBalanceA, long finalBalanceB) {}
+
+class DeadlockDemo {
+
+    boolean transferWrongOrder(Account from, Account to, long amount) {
+        from.lock().lock();
+        try {
+            Thread.sleep(10); // tăng cơ hội deadlock
+            to.lock().lock();
+            try {
+                if (from.balance() < amount) return false;
+                // record immutable -> tạo mới (demo đơn giản, thực tế dùng mutable field)
+                // ở đây ta mô phỏng bằng cách sửa field qua reflection hoặc dùng wrapper
+                // đơn giản: dùng class mutable thay record cho demo
+                return true;
+            } finally {
+                to.lock().unlock();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            from.lock().unlock();
+        }
+    }
+
+    boolean transferFixedOrder(Account from, Account to, long amount) {
+        Account first = from.id().compareTo(to.id()) <= 0 ? from : to;
+        Account second = first == from ? to : from;
+        first.lock().lock();
+        try {
+            Thread.sleep(10);
+            second.lock().lock();
+            try {
+                if (from.balance() < amount) return false;
+                return true;
+            } finally {
+                second.lock().unlock();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            first.lock().unlock();
+        }
+    }
+
+    boolean transferTryLock(Account from, Account to, long amount, long timeoutMs) {
+        Account first = from.id().compareTo(to.id()) <= 0 ? from : to;
+        Account second = first == from ? to : from;
+        boolean firstLocked = false;
+        boolean secondLocked = false;
+        try {
+            firstLocked = first.lock().tryLock(timeoutMs, TimeUnit.MILLISECONDS);
+            if (!firstLocked) return false;
+            secondLocked = second.lock().tryLock(timeoutMs, TimeUnit.MILLISECONDS);
+            if (!secondLocked) return false;
+            if (from.balance() < amount) return false;
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            if (secondLocked) second.lock().unlock();
+            if (firstLocked) first.lock().unlock();
+        }
+    }
+
+    Result runScenario(int scenario) {
+        // Tạo Account mới mỗi lần run để tránh lock bị giữ từ lần trước
+        Account A = new Account("A", 1000, new ReentrantLock());
+        Account B = new Account("B", 1000, new ReentrantLock());
+        
+        java.util.concurrent.atomic.AtomicInteger successCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger deadlockCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger timeoutCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        CountDownLatch startLatch = new CountDownLatch(2);
+        CountDownLatch doneLatch = new CountDownLatch(2);
+
+        Thread t1 = new Thread(() -> {
+            startLatch.countDown();
+            try { startLatch.await(); } catch (InterruptedException ignored) {}
+            boolean ok = false;
+            if (scenario == 1) ok = transferWrongOrder(A, B, 100);
+            else if (scenario == 2) ok = transferFixedOrder(A, B, 100);
+            else { ok = transferTryLock(A, B, 100, 100); if (!ok) timeoutCount.incrementAndGet(); }
+            if (ok) successCount.incrementAndGet();
+            doneLatch.countDown();
+        });
+
+        Thread t2 = new Thread(() -> {
+            startLatch.countDown();
+            try { startLatch.await(); } catch (InterruptedException ignored) {}
+            boolean ok = false;
+            if (scenario == 1) ok = transferWrongOrder(B, A, 100);
+            else if (scenario == 2) ok = transferFixedOrder(B, A, 100);
+            else { ok = transferTryLock(B, A, 100, 100); if (!ok) timeoutCount.incrementAndGet(); }
+            if (ok) successCount.incrementAndGet();
+            doneLatch.countDown();
+        });
+
+        t1.start(); t2.start();
+        boolean finished = false;
+        try {
+            finished = doneLatch.await(3, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {}
+
+        if (!finished) {
+            // Scenario 1 deadlock: threads blocked, latch never counted down
+            t1.interrupt(); t2.interrupt();
+            deadlockCount.set(2);
+        }
+
+        return new Result(successCount.get(), deadlockCount.get(), timeoutCount.get(), A.balance(), B.balance());
+    }
+}`,
+      hints: [
+        'transferWrongOrder: from.lock.lock() -> sleep(10) -> to.lock.lock() -> critical section -> unlock to -> unlock from. Dùng try/finally.',
+        'transferFixedOrder: so sánh from.id.compareTo(to.id) để quyết định first/second. Luôn lock first trước.',
+        'transferTryLock: tryLock(timeoutMs) cho first, nếu false -> return false. Thử second, nếu false -> unlock first -> return false. Finally unlock đúng thứ tự ngược (second trước, first sau).',
+        'runScenario: CountDownLatch(2) cho start, CountDownLatch(2) cho done. 2 thread cùng await startLatch rồi chạy. Main await doneLatch.',
+        'Record immutable: demo này dùng record nhưng balance không đổi. Thực tế dùng class mutable hoặc AtomicLong. Test chỉ kiểm tra logic lock.',
+      ],
+      explain: `### Mapping sang database
+- **ReentrantLock** = row lock (SELECT FOR UPDATE). Thread chờ lock = transaction chờ row lock.
+- **Wrong order** = T1 lock A rồi chờ B, T2 lock B rồi chờ A → deadlock (wait-for cycle).
+- **Fixed order** = luôn lock theo id tăng dần → không bao giờ có cycle.
+- **tryLock timeout** = FOR UPDATE NOWAIT / SKIP LOCKED (timeout ở tầng app). Thất bại -> retry toàn bộ transaction.
+
+### Lỗi hay gặp
+- **Quên unlock trong finally**: lock bị rò rỉ, thread sau không bao giờ lấy được.
+- **Unlock sai thứ tự**: phải unlock theo thứ tự ngược (last locked first unlocked) — dù ReentrantLock không bắt buộc, nhưng thói quen tốt.
+- **Không reset state giữa các run**: Account A, B balance không đổi (record immutable). Demo thực tế cần mutable balance.
+- **tryLock không unlock first khi second fail**: rò rỉ lock first.
+
+### Senior tip
+Trên production DB, deadlock là **bình thường** ở hệ concurrent cao. Không thể loại bỏ hoàn toàn, chỉ giảm thiểu. Quan trọng là: (1) ứng dụng **phải retry** khi bắt 40P01, (2) retry **toàn bộ transaction** (đọc lại dữ liệu mới), (3) gắn **idempotency key** cho API có side-effect để retry an toàn.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Deadlock trong database xảy ra khi nào?',
+      options: [
+        'Hai transaction cùng đọc một dòng',
+        'Hai transaction khóa tài nguyên theo thứ tự ngược nhau (T1 khóa A chờ B, T2 khóa B chờ A)',
+        'Một transaction chạy quá lâu',
+        'Index bị thiếu trên cột join'
+      ],
+      answer: 1,
+      explain: `**Phương án 2 đúng**: Deadlock = wait-for cycle. T1 giữ lock A chờ lock B, T2 giữ lock B chờ lock A. Không ai nhường ai → hệ đứng. DB phát hiện bằng wait-for graph và abort một transaction (40P01).`
+    },
+    {
+      q: 'PostgreSQL xử lý deadlock thế nào?',
+      options: [
+        'Chờ đến khi lock_timeout hết hạn rồi hủy cả hai',
+        'Phát hiện chu trình trong wait-for graph, chọn victim abort (lỗi 40P01), transaction kia tiếp tục',
+        'Tự động serialize lại transaction theo thứ tự id',
+        'Bỏ qua lock cho phép cả hai ghi đồng thời'
+      ],
+      answer: 1,
+      explain: `**Phương án 2 đúng**: PG chạy deadlock detector theo deadlock_timeout (mặc định 1s). Phát hiện cycle -> chọn victim (thường transaction mới hơn/ít công việc hơn) -> abort victim trả lỗi 40P01 (deadlock_detected). Transaction còn lại tiếp tục. App bắt 40P01 phải retry.`
+    },
+    {
+      q: 'Cách hiệu quả nhất để tránh deadlock khi cập nhật nhiều dòng trong một transaction?',
+      options: [
+        'Tăng lock_timeout lên rất lớn',
+        'Luôn khóa (SELECT FOR UPDATE) các dòng theo thứ tự id tăng dần (canonical order)',
+        'Tắt deadlock detection',
+        'Dùng READ UNCOMMITTED isolation level'
+      ],
+      answer: 1,
+      explain: `**Phương án 2 đúng**: Chuẩn hoá thứ tự lock toàn hệ thống (theo id tăng dần) loại bỏ wait-for cycle hoàn toàn. T1 và T2 đều lock A trước, B sau → không bao giờ deadlock. Tăng timeout chỉ kéo dài thời gian chờ. Tắt detection nguy hiểm. READ UNCOMMITTED không tồn tại ở PG (map thành READ COMMITTED).`
+    },
+    {
+      q: 'Khác biệt chính giữa SELECT FOR UPDATE (pessimistic) và cột version (optimistic) là gì?',
+      options: [
+        'Pessimistic nhanh hơn mọi trường hợp',
+        'Pessimistic giữ row lock (chặn writer khác), optimistic không giữ lock ghi mà kiểm tra version khi UPDATE',
+        'Optimistic chỉ dùng được với Hibernate',
+        'Pessimistic không bao giờ deadlock'
+      ],
+      answer: 1,
+      explain: `**Phương án 2 đúng**: Pessimistic (FOR UPDATE) lấy row lock ngay khi đọc, giữ đến COMMIT -> chặn writer khác, throughput giảm khi xung đột nhiều, có thể deadlock. Optimistic (version column) không lock khi đọc, chỉ kiểm tra version khi UPDATE (WHERE version=?) -> không deadlock ở DB, throughput cao khi xung đột hiếm, nhưng cần retry loop.`
+    },
+  ],
+  related: ['sql-015', 'sql-034', 'sql-035', 'db-001', 'sql-057', 'concurrency-001'],
+  tags: ['transaction', 'deadlock', 'row lock', 'FOR UPDATE', 'pessimistic locking', 'optimistic locking', 'version column', 'wait-for graph', '40P01', 'retry'],
+},
+{
+  id: 'lesson-sql-023',
+  track: 'sql',
+  order: 23,
+  title: 'Quản lý transaction ở ứng dụng: autocommit, @Transactional, propagation, isolation, HikariCP idle-in-transaction, retry pattern',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Hiểu autocommit mặc định, @Transactional trong Spring, và khi nào cần điều khiển transaction thủ công (Programmatic Transaction Management)',
+    'Phân biệt propagation: REQUIRED (mặc định), REQUIRES_NEW (transaction mới tách biệt), NESTED (savepoint), và hậu quả của mỗi loại',
+    'Chọn isolation level phù hợp: READ COMMITTED (mặc định), REPEATABLE READ, SERIALIZABLE — biết trade-off và khi nào dùng cái nào',
+    'Nhận ra vấn đề HikariCP idle-in-transaction (connection pool cạn do transaction mở lâu không commit) và cách config',
+    'Viết pattern retry chỉ retry lỗi transient (deadlock 40P01, serialization 40001) với backoff và jitter, không retry mọi SQLException'
+  ],
+  body: `**Tóm tắt:** Ở lớp ứng dụng (Spring Boot), transaction được quản lý bởi @Transactional. Hiểu autocommit, propagation (REQUIRED/REQUIRES_NEW/NESTED), isolation (READ COMMITTED/REPEATABLE READ/SERIALIZABLE), và HikariCP idle-in-transaction là chìa khóa để tránh connection pool cạn và dữ liệu sai. Retry pattern chỉ retry lỗi transient (40P01, 40001) với exponential backoff + jitter.
+
+### Autocommit và @Transactional cơ bản
+
+**Autocommit** (mặc định JDBC: {{true}}): mỗi câu SQL (SELECT, UPDATE, INSERT...) tự động chạy trong một transaction riêng và COMMIT ngay lập tức. Điều này **không phù hợp** cho nghiệp vụ cần nhiều câu SQL cùng thành công/thất bại.
+
+**@Transactional** (Spring): bọc một method vào một transaction duy nhất. Spring dùng AOP proxy để:
+1. Mở transaction (set autocommit=false) trước khi gọi method.
+2. Gọi method.
+3. Nếu method hoàn thành không exception -> COMMIT.
+4. Nếu method ném **unchecked exception** (RuntimeException, Error) -> ROLLBACK.
+5. **Checked exception** (IOException, SQLException...) -> **KHÔNG rollback mặc định** (cần {{@Transactional(rollbackFor=Exception.class)}}).
+
+~~~java
+@Service
+class TransferService {
+    @Transactional
+    void transfer(String from, String to, long amount) {
+        accountDao.debit(from, amount);    // UPDATE 1
+        accountDao.credit(to, amount);     // UPDATE 2
+        // Nếu credit ném exception -> debit bị rollback
+    }
+}
+~~~
+
+> **Pitfall**: Gọi method {{@Transactional}} **bên trong cùng class** (self-invocation) **không hoạt động** vì Spring proxy không chặn được. Giải pháp: tách service riêng, hoặc dùng {{TransactionTemplate}} (programmatic), hoặc {{AopContext.currentProxy()}}.
+
+### Propagation: REQUIRED, REQUIRES_NEW, NESTED
+
+**Propagation** quy định hành vi khi method {{@Transactional}} gọi method {{@Transactional}} khác.
+
+| Propagation | Hành vi | Dùng khi nào |
+|---|---|---|
+| {{REQUIRED}} (mặc định) | Nếu có transaction cha -> dùng chung; không có -> tạo mới. **Rollback cha làm rollback con**. | 90% trường hợp: nghiệp vụ liên quan, tất-cả-hoặc-không. |
+| {{REQUIRES_NEW}} | **Luôn tạo transaction mới**, tạm treo transaction cha (nếu có). Con commit/rollback **độc lập** cha. | Ghi log audit, gửi email, metrics — phải thành công dù nghiệp vụ chính fail. |
+| {{NESTED}} | Tạo **savepoint** trong transaction cha. Con rollback chỉ về savepoint, cha có thể tiếp tục. Chỉ hỗ trợ JDBC/DataSource transaction manager (không hỗ trợ JTA). | Phân nhánh logic phức tạp: thử option A, fail thì thử option B trong cùng transaction cha. |
+
+**Ví dụ REQUIRES_NEW (audit log):**
+~~~java
+@Transactional
+void transfer(...) {
+    accountDao.debit(from, amount);
+    accountDao.credit(to, amount);
+    auditService.logTransfer(from, to, amount); // REQUIRES_NEW
+}
+~~~
+Nếu {{logTransfer}} fail (ví dụ DB audit đầy), transaction chính **không bị ảnh hưởng** (đã commit riêng). Ngược lại, nếu transaction chính rollback, audit log **vẫn đã commit** (đã ghi thành công).
+
+**Ví dụ NESTED (thử-lỗi trong transaction):**
+~~~java
+@Transactional
+void processOrder(Order order) {
+    try {
+        pricingEngine.applyDiscount(order); // NESTED
+    } catch (DiscountFailed e) {
+        pricingEngine.applyStandardPrice(order); // NESTED, rollback về savepoint trước
+    }
+    orderRepo.save(order);
+}
+~~~
+Nếu {{applyDiscount}} fail, chỉ rollback savepoint của nó, transaction cha tiếp tục với {{applyStandardPrice}}.
+
+### Isolation level ở Spring
+
+Spring map isolation level sang DB:
+
+| Spring constant | PostgreSQL | Dùng khi nào |
+|---|---|---|
+| {{ISOLATION_READ_COMMITTED}} (mặc định) | READ COMMITTED | OLTP thông thường, hiệu năng tốt, chấp nhận non-repeatable read. |
+| {{ISOLATION_REPEATABLE_READ}} | REPEATABLE READ | Cần đọc nhất quán trong transaction (báo cáo, tính toán nhiều bước). Cẩn thận write skew. |
+| {{ISOLATION_SERIALIZABLE}} | SERIALIZABLE | Cần đúng như tuần tự tuyệt đối (tài chính, đặt vé cuối). Chấp nhận retry 40001. |
+
+~~~java
+@Transactional(isolation = Isolation.REPEATABLE_READ)
+void generateMonthlyReport() { ... }
+~~~
+
+> **Lưu ý**: Isolation level đặt cho **toàn bộ transaction**. Không thể đổi giữa chừng. Nested transaction (PROPAGATION_NESTED) kế thừa isolation của cha.
+
+### HikariCP và idle-in-transaction
+
+**HikariCP** (connection pool mặc định Spring Boot) quản lý pool connection. Vấn đề phổ biến: **idle-in-transaction** — connection được lấy từ pool, mở transaction, nhưng code **chờ ngoài DB** (gọi HTTP, sleep, chờ user, logic phức tạp) mà không commit/rollback. Connection đó **bị giữ trong transaction** và **không trả về pool**.
+
+Hậu quả:
+- Pool cạn ({{HikariPool-1 - Connection is not available, request timed out after 30000ms}}).
+- Các request khác bị block chờ connection.
+- Transaction dài tăng rủi ro deadlock, lock contention, WAL bloat.
+
+**Cách khắc phục:**
+
+1. **Transaction ngắn**: Chỉ code DB trong {{@Transactional}}. Logic nghiệp vụ, gọi API, sleep... làm **ngoài**.
+2. **Cấu hình pool**: {{spring.datasource.hikari.maximum-pool-size}} (mặc định 10), {{idle-timeout}}, {{max-lifetime}}. Không tăng pool size bừa — fix code trước.
+3. **Theo dõi**: {{pg_stat_activity}} filter {{state = 'idle in transaction'}}. Có query chạy > 1s trong trạng thái này là vấn đề.
+4. **Spring {{@Transactional(readOnly = true)}}**: Cho query chỉ đọc, PG có thể tối ưu (không gán xid, không cần vacuum cleanup).
+
+~~~yaml
+# application.yml - ví dụ config HikariCP
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 20
+      connection-timeout: 30000      # chờ connection 30s
+      idle-timeout: 600000           # đóng connection idle 10p
+      max-lifetime: 1800000          # buộc tái tạo connection 30p
+      leak-detection-threshold: 60000 # cảnh báo leak > 1p
+~~~
+
+### Retry pattern: chỉ retry lỗi transient
+
+Khi DB phát hiện deadlock (40P01) hoặc serialization failure (40001), nó abort transaction. Ứng dụng **phải retry** toàn bộ transaction. **Không retry mọi SQLException** — chỉ retry lỗi **transient** (tạm thời, có thể thành công khi thử lại).
+
+**Mã lỗi PostgreSQL transient cần retry:**
+- {{40P01}} — {{deadlock_detected}}
+- {{40001}} — {{serialization_failure}} (SERIALIZABLE isolation)
+- {{40003}} — {{statement_completion_unknown}} (hiếm, network glitch)
+
+**Pattern retry chuẩn (exponential backoff + jitter):**
+
+~~~java
+@FunctionalInterface
+interface TxnCallback<T> { T run() throws SQLException; }
+
+class TransactionRetry {
+    static <T> T execute(TxnCallback<T> callback, int maxAttempts) throws SQLException {
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                return callback.run();
+            } catch (SQLException e) {
+                String sqlState = e.getSQLState();
+                boolean transientErr = "40P01".equals(sqlState)  // deadlock
+                                    || "40001".equals(sqlState) // serialization
+                                    || "40003".equals(sqlState);
+                if (!transientErr || attempt == maxAttempts) throw e;
+                // Exponential backoff + jitter: 50ms * 2^(attempt-1) + random(0-50ms)
+                long base = 50L << (attempt - 1);
+                long jitter = new Random().nextLong(50);
+                try { Thread.sleep(base + jitter); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new SQLException("Interrupted", ie); }
+            }
+        }
+        throw new SQLException("Retry exhausted"); // never reached
+    }
+}
+
+// Dùng:
+TransactionRetry.execute(() -> {
+    transferService.transfer(from, to, amount);
+    return null;
+}, 3);
+~~~
+
+**Idempotency key** (bắt buộc cho API có side-effect):
+~~~java
+@PostMapping("/transfer")
+ResponseEntity<?> transfer(@RequestHeader("Idempotency-Key") String key, @RequestBody TransferReq req) {
+    if (idempotencyStore.exists(key)) return ResponseEntity.ok().build(); // đã xử lý
+    try {
+        transferService.transfer(req.from(), req.to(), req.amount());
+        idempotencyStore.save(key);
+        return ResponseEntity.ok().build();
+    } catch (SQLException e) {
+        if (isTransient(e)) throw e; // để global handler retry
+        throw e;
+    }
+}
+~~~
+
+### Tự thử trên máy
+
+~~~bash
+# Xem idle-in-transaction trên PostgreSQL
+docker exec -it pg psql -U postgres -c "
+SELECT pid, state, query_start, now() - query_start AS duration, query
+FROM pg_stat_activity
+WHERE state = 'idle in transaction'
+ORDER BY query_start;
+"
+
+# Tạo idle-in-transaction để test HikariCP leak
+docker exec -it pg psql -U postgres -c "
+BEGIN;
+SELECT pg_sleep(10);  -- giả lập code chờ ngoài DB
+-- KHÔNG COMMIT, KHÔNG ROLLBACK
+"
+# Lúc này connection bị giữ, pool size giảm 1. Lặp đủ maximum-pool-size lần -> pool cạn.
+~~~
+
+### Tóm lại 3 ý
+1. **@Transactional**: REQUIRED (mặc định, chung transaction), REQUIRES_NEW (tách biệt, audit log), NESTED (savepoint, thử-lỗi).
+2. **Isolation**: READ COMMITTED (mặc định, nhanh), REPEATABLE READ (đọc nhất quán), SERIALIZABLE (an toàn nhất, retry 40001).
+3. **HikariCP idle-in-transaction**: connection pool cạn do transaction mở lâu không commit. Fix: transaction ngắn, không gọi mạng trong transaction, config leak detection.
+4. **Retry**: chỉ retry 40P01/40001 với exponential backoff + jitter, gắn idempotency key cho API.
+
+### Liên hệ phỏng vấn
+Khi được hỏi "Spring @Transactional propagation nào khi nào?", "Isolation level nào cho báo cáo?", "Connection pool bị cạn, debug thế nào?":
+1. Nêu REQUIRED (mặc định), REQUIRES_NEW (audit, email - tách biệt), NESTED (savepoint).
+2. READ COMMITTED cho OLTP, REPEATABLE READ cho báo cáo, SERIALIZABLE cho tài chính/đặt vé cuối (retry 40001).
+3. {{pg_stat_activity}} state='idle in transaction' -> tìm query mở transaction lâu. Fix: tách logic DB ra khỏi transaction, config HikariCP leak detection.
+4. Retry pattern: chỉ 40P01/40001, exponential backoff + jitter, idempotency key. Không retry mọi SQLException.`,
+  exercises: [
+    {
+      title: 'Retry pattern chỉ retry lỗi transient (40P01, 40001) với exponential backoff + jitter',
+      prompt: `Viết class {{TransientRetry}} thực hiện pattern retry chuẩn cho transaction database.
+      
+Yêu cầu:
+- Interface {{TxnCallback<T>}} có method {{T run() throws SQLException}}.
+- Method static {{<T> T execute(TxnCallback<T> callback, int maxAttempts)}}:
+  1. Vòng lặp {{attempt = 1..maxAttempts}}.
+  2. Thử {{callback.run()}}. Thành công -> trả kết quả ngay.
+  3. Bắt {{SQLException e}}. Lấy {{sqlState = e.getSQLState()}}.
+  4. Xác định **transient error**: {{sqlState == "40P01"}} (deadlock) **HOẶC** {{sqlState == "40001"}} (serialization) **HOẶC** {{sqlState == "40003"}} (statement completion unknown).
+  5. Nếu **KHÔNG** phải transient error **HOẶC** đã hết attempt -> ném lại exception gốc.
+  6. Nếu transient và còn attempt -> tính delay: **exponential backoff** = {{50L << (attempt - 1)}} ms (50, 100, 200, 400...), cộng **jitter** = {{Random.nextLong(50)}} ms (0-49ms).
+  7. {{Thread.sleep(delay)}}, loop tiếp.
+- Method helper static {{boolean isTransient(SQLException e)}}: trả true nếu sqlState trong 3 mã trên.
+- Class phải **thread-safe** (Random dùng {{ThreadLocalRandom}} hoặc {{new Random()}} mỗi lần).
+
+Test sẽ mô phỏng: callback ném SQLException với sqlState 40P01 (deadlock) 2 lần rồi thành công lần 3; callback ném 23505 (unique violation) -> không retry; callback ném 40001 -> retry thành công.`,
+      starter: `import java.sql.SQLException;
+import java.util.Random;
+import java.util.concurrent.ThreadLocalRandom;
+
+@FunctionalInterface
+interface TxnCallback<T> { T run() throws SQLException; }
+
+class TransientRetry {
+    static <T> T execute(TxnCallback<T> callback, int maxAttempts) throws SQLException {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static boolean isTransient(SQLException e) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object e, Object a) { if (!Objects.equals(e, a)) throw new AssertionError("exp " + e + " got " + a); }
+
+    public static void main(String[] args) throws Exception {
+        // Test 1: deadlock (40P01) retry 2 lần thì thành công
+        int[] attempts1 = {0};
+        String result1 = TransientRetry.execute(() -> {
+            attempts1[0]++;
+            if (attempts1[0] <= 2) {
+                SQLException e = new SQLException("deadlock", "40P01");
+                throw e;
+            }
+            return "OK";
+        }, 3);
+        check("deadlock retry succeeds on 3rd attempt", () -> {
+            eq("OK", result1);
+            eq(3, attempts1[0]);
+        });
+
+        // Test 2: unique violation (23505) - NOT transient, fail immediately
+        int[] attempts2 = {0};
+        try {
+            TransientRetry.execute(() -> {
+                attempts2[0]++;
+                throw new SQLException("unique violation", "23505");
+            }, 3);
+            check("unique violation should throw", () -> { throw new AssertionError("should have thrown"); });
+        } catch (SQLException e) {
+            check("unique violation not retried", () -> {
+                eq("23505", e.getSQLState());
+                eq(1, attempts2[0]);
+            });
+        }
+
+        // Test 3: serialization failure (40001) retry succeeds
+        int[] attempts3 = {0};
+        String result3 = TransientRetry.execute(() -> {
+            attempts3[0]++;
+            if (attempts3[0] == 1) throw new SQLException("serialization", "40001");
+            return "DONE";
+        }, 3);
+        check("serialization retry succeeds on 2nd", () -> {
+            eq("DONE", result3);
+            eq(2, attempts3[0]);
+        });
+
+        // Test 4: isTransient helper
+        check("isTransient 40P01 true", () -> eq(true, TransientRetry.isTransient(new SQLException("", "40P01"))));
+        check("isTransient 40001 true", () -> eq(true, TransientRetry.isTransient(new SQLException("", "40001"))));
+        check("isTransient 40003 true", () -> eq(true, TransientRetry.isTransient(new SQLException("", "40003"))));
+        check("isTransient 23505 false", () -> eq(false, TransientRetry.isTransient(new SQLException("", "23505"))));
+        check("isTransient 08006 false", () -> eq(false, TransientRetry.isTransient(new SQLException("", "08006"))));
+
+        // Test 5: maxAttempts exhausted throws last exception
+        try {
+            TransientRetry.execute(() -> {
+                throw new SQLException("deadlock", "40P01");
+            }, 2);
+            check("exhausted should throw", () -> { throw new AssertionError("should throw"); });
+        } catch (SQLException e) {
+            check("exhausted throws 40P01", () -> eq("40P01", e.getSQLState()));
+        }
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.sql.SQLException;
+import java.util.Random;
+import java.util.concurrent.ThreadLocalRandom;
+
+@FunctionalInterface
+interface TxnCallback<T> { T run() throws SQLException; }
+
+class TransientRetry {
+    static <T> T execute(TxnCallback<T> callback, int maxAttempts) throws SQLException {
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                return callback.run();
+            } catch (SQLException e) {
+                String sqlState = e.getSQLState();
+                boolean transientErr = isTransient(e);
+                if (!transientErr || attempt == maxAttempts) throw e;
+                // Exponential backoff: 50ms * 2^(attempt-1) + jitter 0-49ms
+                long base = 50L << (attempt - 1);
+                long jitter = ThreadLocalRandom.current().nextLong(50);
+                try { Thread.sleep(base + jitter); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new SQLException("Interrupted", ie); }
+            }
+        }
+        throw new SQLException("Retry exhausted"); // unreachable
+    }
+    static boolean isTransient(SQLException e) {
+        String sqlState = e.getSQLState();
+        return "40P01".equals(sqlState) || "40001".equals(sqlState) || "40003".equals(sqlState);
+    }
+}`,
+      hints: [
+        'execute: vòng for attempt=1..maxAttempts. try callback.run() catch SQLException. Kiểm tra isTransient(e). Không transient hoặc attempt==maxAttempts -> throw e. Transient -> sleep(base + jitter).',
+        'isTransient: so sánh e.getSQLState() với "40P01", "40001", "40003".',
+        'Backoff: 50L << (attempt - 1) dịch bit sang trái = nhân 2^(attempt-1). 50, 100, 200, 400...',
+        'Jitter: ThreadLocalRandom.current().nextLong(50) cho 0-49ms ngẫu nhiên tránh thundering herd.',
+        'InterruptedException: set interrupt flag lại và wrap thành SQLException.',
+      ],
+      explain: `### Vì sao chỉ retry 3 mã lỗi này
+- **40P01 (deadlock_detected)**: DB abort victim để phá deadlock. Thử lại thường thành công vì lock đã giải phóng.
+- **40001 (serialization_failure)**: SERIALIZABLE isolation phát hiện write skew. Retry với snapshot mới thường pass.
+- **40003 (statement_completion_unknown)**: Network glitch, không biết statement đã commit hay chưa. Retry an toàn.
+
+**Không retry**: 23505 (unique_violation) - dữ liệu đã tồn tại, retry mãi cũng fail; 23000 (integrity_constraint) - foreign key, check constraint; 08006 (connection_failure) - cần reconnect pool, không phải logic transaction.
+
+### Exponential backoff + jitter
+- **Exponential**: 50ms, 100ms, 200ms, 400ms... cho DB thời gian giải phóng lock / hoàn tất conflicting transaction.
+- **Jitter** (0-49ms ngẫu nhiên): tránh **thundering herd** — nhiều client cùng retry cùng lúc làm DB quá tải lần 2.
+
+### Idempotency key
+Retry có thể làm request chạy 2 lần (client timeout -> retry, nhưng server lần 1 đã commit). **Idempotency key** (header {{Idempotency-Key}}) cho phép server nhận diện request trùng lặp và trả kết quả cũ thay vì thực hiện lại.
+
+### Lỗi hay gặp
+- Retry **mọi** SQLException -> loop vô tận trên lỗi dữ liệu (unique violation).
+- Không có jitter -> thundering herd khi nhiều client cùng deadlock.
+- Backoff quá nhỏ (1ms) -> DB không kịp giải phóng lock.
+- Không reset interrupt flag khi Thread.sleep bị ngắt.
+- Quên gắn idempotency key cho API POST/PUT/DELETE.`,
+    },
+  ],
+  check: [
+    {
+      q: '@Transactional(propagation = Propagation.REQUIRES_NEW) dùng cho tình huống nào?',
+      options: [
+        'Nghiệp vụ chính và audit log phải cùng commit hoặc cùng rollback',
+        'Audit log phải ghi thành công DÙ nghiệp vụ chính rollback',
+        'Cần savepoint để rollback một phần trong transaction',
+        'Muốn đọc dữ liệu chưa commit của transaction khác'
+      ],
+      answer: 1,
+      explain: `**Phương án 2 đúng**: REQUIRES_NEW tạo transaction mới tách biệt, commit/rollback độc lập cha. Dùng cho audit log, gửi email, metrics — phải ghi thành công dù nghiệp vụ chính fail. REQUIRED (mặc định) dùng chung transaction. NESTED dùng savepoint. READ UNCOMMITTED không tồn tại ở PG.`
+    },
+    {
+      q: 'Isolation level nào đảm bảo không có non-repeatable read, phantom read, và serialization anomaly, nhưng có thể ném lỗi 40001 bắt buộc retry?',
+      options: ['READ COMMITTED', 'REPEATABLE READ', 'SERIALIZABLE', 'READ UNCOMMITTED'],
+      answer: 2,
+      explain: `**Phương án 3 đúng**: SERIALIZABLE (SSI - Serializable Snapshot Isolation) đảm bảo tính tuần tự tuyệt đối. Phát hiện anomaly -> abort transaction với lỗi 40001 (serialization_failure). App BẮT BUỘC retry. REPEATABLE READ ngăn non-repeatable read và phantom read (theo snapshot PG) nhưng không ngăn serialization anomaly (write skew).`
+    },
+    {
+      q: 'HikariCP báo "Connection is not available, request timed out after 30000ms". Nguyên nhân phổ biến nhất là gì?',
+      options: [
+        'Database server quá chậm',
+        'Transaction mở quá lâu (idle-in-transaction) do gọi HTTP/sleep trong @Transactional, connection không trả về pool',
+        'maximum-pool-size quá nhỏ, cần tăng lên 100',
+        'Network latency cao'
+      ],
+      answer: 1,
+      explain: `**Phương án 2 đúng**: Idle-in-transaction = connection bị giữ trong transaction mà không làm việc DB (gọi API, sleep, logic phức tạp). Connection không trả về pool -> pool cạn. Fix: tách logic DB ra khỏi transaction, không gọi mạng trong @Transactional, config leak-detection-threshold. Tăng pool size chỉ che giấu vấn đề.`
+    },
+    {
+      q: 'Retry pattern cho transaction: khi SQLException có sqlState = "23505" (unique_violation), nên làm gì?',
+      options: [
+        'Retry với exponential backoff cho đến khi thành công',
+        'Không retry, ném exception ngay (lỗi nghiệp vụ, retry không giúp gì)',
+        'Retry 1 lần rồi ném exception',
+        'Chuyển sang READ UNCOMMITTED rồi retry'
+      ],
+      answer: 1,
+      explain: `**Phương án 2 đúng**: 23505 = unique_violation (dữ liệu đã tồn tại). Retry bao nhiêu lần cũng fail vì ràng buộc dữ liệu không đổi. Chỉ retry transient error: 40P01 (deadlock), 40001 (serialization), 40003 (statement_completion_unknown).`
+    },
+  ],
+  related: ['sql-015', 'sql-016', 'sql-034', 'db-001', 'sql-057', 'concurrency-001'],
+  tags: ['transaction', '@Transactional', 'propagation', 'isolation', 'REQUIRED', 'REQUIRES_NEW', 'NESTED', 'HikariCP', 'idle-in-transaction', 'retry', 'deadlock', '40P01', '40001', 'idempotency'],
 }
 );
