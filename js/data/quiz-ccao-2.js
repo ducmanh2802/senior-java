@@ -2831,10 +2831,10 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
   topic: "claude", level: "mid",
   q: "[Prompting Basics] You want Claude to provide feedback on your draft. What will likely get the best feedback?",
   options: [
-    "Just say 'Review this.'",
+    "Just say 'Review this.' with no draft or criteria attached.",
     "Provide the draft, the context of who the audience is, and a specific checklist or rubric for the review.",
-    "Ask it to tell you if the draft is 'good'.",
-    "Hope it finds all errors automatically without guidance."
+    "Ask it to tell you if the draft is 'good' without any criteria.",
+    "Hope it finds all errors automatically without any guidance."
   ],
   answer: 1,
   explain: `**Đúng: cung cấp bản nháp, ngữ cảnh đối tượng đọc và rubric/checklist cụ thể.** Review hiệu quả cần căn cứ vào mục tiêu (ngữ cảnh) và thước đo (rubric). Checklist giúp Claude không bỏ sót các điểm quan trọng bạn cần kiểm tra.`
@@ -2845,9 +2845,9 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
   q: "[Prompting Basics] You want to use Claude for a repeating task, but it keeps forgetting the formatting rules. What is the most effective solution?",
   options: [
     "Resend the rules every time in the prompt, or create a 'Project' with custom instructions that include these rules.",
-    "Complain to Claude about its memory.",
-    "Type the rules in all caps.",
-    "Accept that formatting will never be perfect."
+    "Complain to Claude about its memory and hope it remembers next time.",
+    "Type the rules in all caps and repeat them at the end of the prompt.",
+    "Accept that formatting will never be perfect and stop trying to fix it."
   ],
   answer: 0,
   explain: `**Đúng: gửi lại quy tắc trong prompt hoặc tạo một 'Project' với hướng dẫn tuỳ chỉnh (custom instructions).** Project giúp lưu hướng dẫn cốt lõi xuyên suốt nhiều phiên trò chuyện, bảo đảm các quy tắc được áp dụng nhất quán.`
@@ -2857,10 +2857,10 @@ Prompt mẫu: "Đây là các dữ kiện. Tôi muốn kết quả là một k�
   topic: "claude", level: "mid",
   q: "[Prompting Basics] Claude gives a response that is grammatically correct but factually hallucinated. How should you adjust your prompt?",
   options: [
-    "Ask it to be 'more creative'.",
+    "Ask it to be 'more creative' and hope that fixes the factual errors.",
     "Add instructions to 'verify each fact against the provided source' and 'if you are unsure, state you do not know'.",
-    "Use a more complex prompt structure.",
-    "Ignore it, as hallucination is inevitable."
+    "Use a more complex prompt structure without adding any grounding rules.",
+    "Ignore it, assuming hallucination is inevitable and cannot be reduced."
   ],
   answer: 1,
   explain: `**Đúng: thêm yêu cầu 'xác minh từng dữ kiện dựa trên nguồn cung cấp' và 'nếu không chắc chắn, hãy nói không biết'.** Đây là kỹ thuật grounding (neo câu trả lời vào tài liệu được cung cấp) kết hợp với quy tắc xử lý khoảng trống kiến thức (uncertainty management).`
