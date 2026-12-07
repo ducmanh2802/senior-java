@@ -1,0 +1,63 @@
+/* View "review" (#/review): today's spaced-repetition queue. Tokens only (css/base.css), every selector under .view-review. */
+.view-review .btn { min-height: 44px; }
+.view-review .card + .card { margin-top: 16px; }
+/* jump links scroll a section under the sticky header, not behind it */
+.view-review .rv-sec { scroll-margin-top: calc(var(--topbar-h) + 12px); }
+
+/* ---------- summary ---------- */
+.view-review .rv-sum-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
+.view-review .rv-total { margin: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; font-weight: 600; font-size: var(--fs-lg); }
+.view-review .rv-total-n { font-size: clamp(2.4rem, 9vw, 3.2rem); font-weight: 800; line-height: 1; color: var(--accent); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.view-review .rv-split { margin: 6px 0 14px; }
+.view-review .rv-kinds .chip { min-height: 44px; }
+.view-review .rv-kinds .chip b { font-variant-numeric: tabular-nums; }
+.view-review .rv-forecast { margin: 12px 0 0; }
+
+/* ---------- sections ---------- */
+.view-review .rv-sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.view-review .rv-sec-head h2 { margin: 0; font-size: var(--fs-lg); display: flex; align-items: center; gap: 8px; }
+.view-review .rv-sec-head h2:focus:not(:focus-visible) { outline: none; }
+.view-review .rv-hint { margin: 6px 0 12px; max-width: var(--measure); }
+.view-review .rv-hint .btn { margin-left: 6px; }
+.view-review .rv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.view-review .rv-row {
+  display: grid; grid-template-columns: 32px minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px;
+  min-height: 56px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--text); transition: background .15s, border-color .15s;
+}
+.view-review .rv-row:hover { text-decoration: none; }
+.view-review .rv-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (hover: hover) {
+  .view-review .rv-row:hover { background: var(--surface-2); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+}
+.view-review .rv-ico { font-size: 1.3rem; line-height: 1; text-align: center; }
+.view-review .rv-main { min-width: 0; display: grid; gap: 2px; }
+.view-review .rv-title {
+  font-weight: 600; line-height: 1.4; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
+.view-review .rv-title.rv-pending { color: var(--muted); font-weight: 500; font-style: italic; }
+.view-review .rv-meta { color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.view-review .rv-meta:empty { display: none; }
+.view-review .rv-late { justify-self: end; }
+.view-review .rv-go { color: var(--muted); font-size: 1.3rem; line-height: 1; }
+.view-review .rv-more { margin-top: 10px; }
+
+/* ---------- empty state ---------- */
+.view-review .rv-empty { text-align: center; padding: 32px 20px; }
+.view-review .rv-empty-ico { font-size: 2.6rem; line-height: 1; margin-bottom: 10px; }
+.view-review .rv-empty h2 { margin-bottom: 8px; }
+.view-review .rv-empty p { max-width: 60ch; margin: 0 auto 18px; }
+.view-review .rv-next { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+
+/* ---------- phones: badge under the title, full-width actions ---------- */
+@media (max-width: 560px) {
+  .view-review .rv-cta, .view-review .rv-cta .btn { width: 100%; }
+  .view-review .rv-row { grid-template-columns: 28px minmax(0, 1fr) auto; padding: 10px; gap: 6px 10px; }
+  .view-review .rv-ico { grid-column: 1; grid-row: 1 / span 2; align-self: start; padding-top: 2px; }
+  .view-review .rv-main { grid-column: 2; grid-row: 1; }
+  .view-review .rv-late { grid-column: 2; grid-row: 2; justify-self: start; }
+  .view-review .rv-go { grid-column: 3; grid-row: 1 / span 2; }
+  .view-review .rv-more, .view-review .rv-next .btn { width: 100%; }
+  .view-review .rv-next { flex-direction: column; }
+}

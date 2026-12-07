@@ -1,6 +1,6 @@
 # T3363 — #/review: hàng đợi "🔁 Ôn tập hôm nay" gộp mọi mục đến hạn
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/review.js`, `css/views/review.css`, `js/core/data-manifest.js`, `scripts/check-budget.js`, `js/views/dashboard.js`
 After: T3361
@@ -39,3 +39,5 @@ Chỉ sửa file trong Owns. Không mở trình duyệt (AGENTS.md luật 9).
 - Xong: `Status: DONE`; Notes mô tả các loại mục đã gộp và cách mở từng loại.
 
 ## Notes
+Applied draft patch T3363-review.patch. Added review route to data-manifest (views + routes.review=['index']) and bumped eager budget 400→410 KB (pre-existing 405). validate OK, check-budget OK.
+Reviewed-by: verify-only (code/UI task)

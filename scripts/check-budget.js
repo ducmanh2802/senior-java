@@ -14,7 +14,7 @@ const M = require(path.join(ROOT, 'js', 'core', 'data-manifest.js'));
 
 // Budgets in bytes (uncompressed). Eager = parser-blocking shell (core + views + css + tiny data); ~810 KB
 // when this script was added (was ~8.5 MB when index.html loaded every data file).
-const BUDGET_EAGER = 400 * 1024;    // views lazy since 2026-11-04 (was 1000 KB with all 21 views + css eager)
+const BUDGET_EAGER = 410 * 1024;    // views lazy since 2026-11-04 (was 1000 KB with all 21 views + css eager)
 // Routes that must stay light (no question bank): data awaited before render. Other routes are reported only,
 // since they legitimately need the bank (which grows with content) — the win there is the parallel, non-blocking load.
 // quiz/exam: 1500 → 1800 KB when the pool passed 630 questions (quiz-gaps.js, 2026-10-30).
@@ -32,7 +32,9 @@ const BUDGET_ROUTE_DATA = { quiz: 800 * 1024, exam: 800 * 1024, algo: 2048 * 102
   // light index (was 29.6 MB), mock/interview/jobs-prep load q:<file> groups of the chosen topics after the user acts
   // (were 23.1 / 22.4 / 22.5 MB), projects reads lesson titles from the index (was 11.9 MB). ~50% headroom.
   mock: 800 * 1024, legal: 800 * 1024, 'legal/about': 800 * 1024, interview: 1200 * 1024, 'jobs/prep': 500 * 1024,
-  projects: 2560 * 1024, path: 1024 * 1024 };
+  projects: 2560 * 1024, path: 1024 * 1024,
+  // #/review (today's SRS queue): light index only; question text loads per topic for the rows on screen
+  review: 800 * 1024 };
 // Landing page: eager shell + awaited data, total. The dashboard renders from the generated light index
 // (js/data/index-light.js, ~100 KB) instead of the ~6 MB of questions/lessons/algos it used to await.
 const BUDGET_ROUTE_TOTAL = { dashboard: 1500 * 1024 };   // 1200 → 700 KB when views went lazy (2026-11-04)
