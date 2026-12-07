@@ -635,6 +635,21 @@ Hai giao dịch cùng ngày nhận cùng số dư lũy kế 300 theo mặc đị
 ### DB tính window function thế nào
 Trong plan PostgreSQL, bạn sẽ thấy node {{WindowAgg}} nằm trên một node {{Sort}} (sắp theo PARTITION BY rồi ORDER BY), hoặc trên một {{Index Scan}} nếu đã có index đúng thứ tự đó. Sau khi có thứ tự, WindowAgg chỉ cần **duyệt một lần**, giữ một ít trạng thái (số thứ tự hiện tại, tổng hiện tại) và reset khi sang nhóm mới. Chi phí chính là bước sort O(n log n); index {{(customer_id, created_at)}} loại bỏ được bước này.
 
+Sơ đồ dưới đây tóm tắt luồng thực thi window function trong DB: sắp xếp theo phân vùng và thứ tự, rồi WindowAgg duyệt một lần, reset trạng thái khi sang nhóm mới:
+
+~~~flow
+title: Cách DB tính window function (WindowAgg)
+dir: TB
+input[Dữ liệu đầu vào] -> sort[Sort theo (PARTITION BY, ORDER BY)]
+sort -> win[WindowAgg: duyệt 1 lần, giữ trạng thái]
+win -> part{Sang nhóm mới?}
+part -> reset[Reset số thứ tự / tổng về 0]: có
+part -> keep[Giữ trạng thái, cộng dồn]: không
+keep -> out[Gán giá trị vào dòng đầu vào]
+reset -> out
+out -> result[1 dòng ra / 1 dòng vào, giữ thứ tự]
+~~~
+
 Bài tập bên dưới làm đúng như vậy bằng Java: sắp xếp, rồi duyệt một lần.
 
 > Pitfall thực tế: tự tính running total trong Java bằng cách, với mỗi dòng, duyệt lại từ đầu danh sách và cộng các dòng trước nó. Đó là O(n²): 10.000 dòng mất vài chục mili giây, 500.000 dòng mất vài phút. Cách đúng là sắp xếp một lần rồi cộng dồn: O(n log n) cho sort, O(n) cho phần cộng.
@@ -1120,6 +1135,20 @@ Chạy hai pha, chỉ dùng cho **equi-join** (so bằng {{=}}):
 2. **Probe**: đọc bên lớn, băm khóa rồi tra bảng băm để tìm dòng khớp.
 
 Tổng ~**O(n + m)**: đọc mỗi bên một lần. Bộ nhớ cần cỡ bên build; PostgreSQL giới hạn bởi {{work_mem}}. Tràn bộ nhớ thì chia batch ghi tạm đĩa (chậm). DB chọn hash join khi hai bên đều lớn và join bằng {{=}}.
+
+Sơ đồ dưới đây minh họa hai pha của hash join và điều kiện bảng băm vừa RAM:
+
+~~~flow
+title: Hash join: build rồi probe
+dir: TB
+build[Build: đọc bảng nhỏ, băm theo khoá join]
+probe[Probe: đọc bảng lớn, tra bảng băm O(1)]
+fit{Bảng băm vừa RAM?}
+fit -> ok[O(n + m): đọc mỗi bên một lần]: có
+fit -> spill[Chia batch, ghi tạm ra đĩa]: không
+ok -> result[Kết quả join: giống nested loop/merge]
+spill -> result
+~~~
 
 ### Merge join
 Nếu **cả hai bên đã sắp xếp** theo khóa join (nhờ index hoặc nhờ sort), dùng hai con trỏ đi song song như pha merge của merge sort: khóa bên nào nhỏ hơn thì tiến con trỏ bên đó. ~**O(n + m)** nếu đã có thứ tự, cộng O(n log n) nếu phải sort. Cần join bằng {{=}}. Ít phổ biến hơn hash join trên dữ liệu không có sẵn thứ tự, nhưng rất tốt khi index đã cho thứ tự.
@@ -1664,6 +1693,18 @@ PostgreSQL hỗ trợ {{INCLUDE}} để thêm "cột payload" vào index mà kh�
 - **Kiểu dữ liệu/ép kiểu không khớp**: so sánh khác kiểu có thể gây cast ngầm, làm index khó dùng.
 - **Bảng nhỏ**: đọc thẳng vài trang còn rẻ hơn đi index rồi fetch heap.
 - **Write-heavy**: mỗi index thêm chi phí cho {{INSERT/UPDATE/DELETE}} (phải cập nhật cấu trúc index). Quá nhiều index làm ghi chậm và tốn dung lượng.
+
+Sơ đồ dưới đây tóm quy trình DB quyết định dùng index scan hay seq scan:
+
+~~~flow
+title: Quy trình chọn index scan hay seq scan
+dir: TB
+query[Câu SQL có WHERE] -> small{Bảng nhỏ?}
+small -> seq[Seq Scan: đọc thẳng, rất rẻ]: có
+small -> sel{Selectivity cao?}: không
+sel -> idx[Index Scan: tìm theo index]: có
+sel -> seq2[Seq Scan: tránh đọc ngẫu nhiên nhiều]: không
+~~~
 
 ### B-tree và các loại index khác (PostgreSQL 15)
 - **B-tree**: mặc định, tốt cho {{=}}, {{<}}, {{>}}, range, {{ORDER BY}}, nhiều pattern chung.
@@ -2999,7 +3040,7 @@ FROM bank_txn
 ORDER BY account_id, tx_date, tx_id;
 ~~~
 
-Ví dụ: tài khoản có các giao dịch 100, 120, 1500, 130 thì delta của giao dịch 1500 so với 120 là 1380 và bị gắn cờ {{ANOMALY}} (gấp nhiều lần giao dịch trước) — đây là tín hiệu cần rà soát.
+Ví dụ: tài khoản có các giao dịch 100, 120, 1500, 130 thì delta của giao dịch 1500 so với 120 là 1380 và bị gắn cờ {{ANOMALY}} (gấp nhiều lần giao dịch trước) — đây là tín hiệu cần rà soát.\nSơ đồ dưới đây minh họa luồng tính số dư lũy kế và phát hiện giao dịch bất thường cho mỗi tài khoản:\n~~~flow\ntitle: Báo cáo giao dịch: số dư lũy kế và phát hiện bất thường\ndir: TB\ntxn[Giao dịch bank_txn] -> part[PARTITION BY account_id]\npart -> sort[ORDER BY tx_date, tx_id]\nsort -> bal[SUM(...) OVER ... ROWS: số dư lũy kế]\nbal -> lag[LAG(amount): so với giao dịch trước]\nlag -> flag{Delta quá lớn?}\nflag -> anomaly[Gắn cờ ANOMALY]: có\nflag -> ok[Gắn OK]: không\nanomaly -> out[Mỗi dòng giữ nguyên, thêm cột]\nok -> out\n~~~\n
 
 ### So sánh với GROUP BY
 {{GROUP BY}} **gộp** nhiều dòng thành một dòng đại diện cho mỗi nhóm. Window function **không gộp**, giữ nguyên từng dòng.
@@ -3711,7 +3752,7 @@ while (true) {
 - {{ref.get()}} ~ {{SELECT balance, version FROM wallet WHERE id = ?}}
 - Tính {{next}} ~ ứng dụng tính balance mới, version + 1
 - {{compareAndSet}} ~ {{UPDATE ... SET balance = ?, version = ? WHERE id = ? AND version = ?}}
-- Thất bại retry ~ ứng dụng bắt OptimisticLockException, đọc lại, retry
+- Thất bại retry ~ ứng dụng bắt OptimisticLockException, đọc lại, retry\nSơ đồ dưới đây mô tả vòng lặp CAS (compare-and-swap) chuẩn của optimistic locking:\n~~~flow\ntitle: Optimistic locking: vòng lặp CAS\ndir: TB\nstart[Bắt đầu rút tiền] -> get[Đọc state (balance, version)]\nget -> enough{Balance đủ?}\nenough -> fail[Trả false: hết tiền, không retry]: không\nenough -> cas[compareAndSet(cur, next)]\ncas -> ok[Trả true, version tăng]: có\ncas -> retry[Thất bại: đọc lại state mới]: không\nretry -> cas\nok -> end[Kết thúc]\nfail -> end\n~~~\n
 
 ### Test deterministic: vì sao cần CountDownLatch
 Nếu chỉ {{thread.start()}} rồi {{join()}}, các thread có thể chạy lần lượt (thread 1 xong rồi thread 2 mới bắt đầu) — **không phát hiện race**. {{CountDownLatch}} ép tất cả thread **"cắm đầu" ở rào chắn** rồi cùng một lúc phóng đi, tối đa hoá cơ hội CAS thất bại và retry — test **xác định (deterministic)** phát hiện bug nếu logic sai.
@@ -4575,7 +4616,7 @@ Mỗi cột trong {{pg_stats}} có các trường quan trọng:
 - Phân bố dữ liệu **thay đổi mạnh** (ví dụ cột status trước đây đều 'NEW', giờ 90% là 'DONE').
 - **Autovacuum** chưa kịp chạy (ngưỡng mặc định 20% thay đổi + 50 dòng).
 
-Khi statistics sai, planner ước lượng **rows** sai → chọn sai plan (ví dụ chọn Nested Loop thay vì Hash Join). Bước đầu khi query bỗng chậm: **{{EXPLAIN (ANALYZE, BUFFERS)}} so {{rows}} ước lượng với {{actual rows}}** — lệch > 10 lần là manh mối lớn.
+Khi statistics sai, planner ước lượng **rows** sai → chọn sai plan (ví dụ chọn Nested Loop thay vì Hash Join). Bước đầu khi query bỗng chậm: **{{EXPLAIN (ANALYZE, BUFFERS)}} so {{rows}} ước lượng với {{actual rows}}** — lệch > 10 lần là manh mối lớn.\nSơ đồ dưới đây tóm tắt quy trình planner chọn kế hoạch từ chi phí và thống kê:\n~~~flow\ntitle: Planner chọn kế hoạch qua chi phí và thống kê\ndir: TB\nsql[Câu SQL + tham số] -> stats[Thống kê pg_stats: MCV, histogram]\nstats -> cost[Ước lượng cost cho các kế hoạch]\ncost -> plan[Chọn kế hoạch có total cost thấp nhất]\nplan -> check{EXPLAIN ANALYZE: rows vs actual?}\ncheck -> analyze{Lệch hơn 10 lần?}: có\nanalyze -> anah[Chạy ANALYZE cập nhật thống kê]: có\nanalyze -> ok[Kế hoạch ổn định]: không\nanah -> ok\n~~~\n
 
 > Pitfall thực tế: {{ANALYZE}} lấy mẫu ngẫu nhiên (default 100–300 trang). Với bảng cực lớn, mẫu có thể bỏ sót giá trị hiếm (MCV) hoặc histogram không khớp. Có thể tăng {{default_statistics_target}} (mặc định 100) lên 500–1000 cho cột quan trọng: {{ALTER TABLE t ALTER COLUMN c SET STATISTICS 1000;}} rồi {{ANALYZE}}.
 
@@ -5021,7 +5062,7 @@ Cột trong {{INCLUDE}} **không tham gia sắp xếp** (không ảnh hưởng t
 - Query chạy cực nhiều (hot path), latency quan trọng (API thanh toán, feed).
 - {{SELECT}} chỉ lấy vài cột, nhưng {{WHERE}}/{{ORDER BY}} dùng nhiều cột khác.
 - Bảng lớn, random I/O đọc heap là nút thắt.
-- Trade-off: index lớn hơn (chứa thêm payload), ghi chậm hơn ({{INSERT}}/{{UPDATE}} phải cập nhật thêm cột payload), dung lượng đĩa tăng.
+- Trade-off: index lớn hơn (chứa thêm payload), ghi chậm hơn ({{INSERT}}/{{UPDATE}} phải cập nhật thêm cột payload), dung lượng đĩa tăng.\nSơ đồ dưới đây so sánh index-only scan (tất cả cột cần nằm trong index) với index scan thông thường (phải đọc heap):\n~~~flow\ntitle: Covering index cho phép index-only scan\ndir: TB\nquery[Truy vấn cần cột status, total] -> idx{Tất cả cột cần nằm trong index?}\nidx -> ionly[Index-only scan: chỉ từ index]: có\nidx -> heap[Index scan + fetch heap]: không\nionly -> fast[Nhanh, ít I/O ngẫu nhiên]\nheap -> slow[Chậm hơn do đọc heap]\n~~~\n
 
 ### Mô phỏng trong Java: Page, Sequential vs Binary Search
 Trên đĩa, dữ liệu nằm trong page 8 KB. Mô phỏng: một "page" chứa **50 record** (đơn giản hóa). Mảng {{data}} đã sắp xếp theo khóa.
