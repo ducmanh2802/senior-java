@@ -1,6 +1,8 @@
 # T3362 — UI: màn thiết lập quiz/mock/algo vừa một màn hình + gộp pattern thuật toán
 
-Status: TODO
+Status: DONE
+
+Notes: Applied draft patch T3362-setup.patch. node --check and validate OK.
 Agent: kilo
 Owns: `js/views/quiz.js`, `css/views/quiz.css`, `js/views/mock.js`, `css/views/mock.css`, `js/views/algo.js`, `css/views/algo.css`
 
@@ -37,3 +39,4 @@ Một agent trước đã làm dở task này: `logs/drafts/T3362-setup.patch` (
 - Xong: `Status: DONE`; Notes ghi bảng ánh xạ pattern (gốc → nhóm, số bài mỗi nhóm) và các thay đổi trên từng màn.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)

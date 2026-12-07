@@ -71,6 +71,14 @@
       'algo.followUpTitle': 'Câu hỏi follow-up',
       'algo.shortcutsTitle': 'Phím tắt:',
       'algo.shortcutHint': '<kbd>H</kbd> Gợi ý  <kbd>S</kbd> Lời giải  <kbd>Ctrl+Enter</kbd> Chạy test',
+      'algo.advTitle': 'Tuỳ chọn nâng cao',
+      'algo.resultText': '<strong>{n}</strong> bài khớp',
+      'algo.clearFilters': 'Xoá bộ lọc',
+      'algo.randomShort': 'Bài ngẫu nhiên',
+      'algo.listKeys': 'Phím tắt: <kbd>/</kbd> tìm kiếm · <kbd>R</kbd> bài ngẫu nhiên',
+      'algo.solvedOf': '{n}/{total} bài đã giải',
+      'algo.patOther': 'Khác',
+      'algo.patDesign': 'Thiết kế & thực tế',
     },
     en: {
       'algo.title': 'Algorithm Practice',
@@ -140,6 +148,14 @@
       'algo.followUpTitle': 'Follow-up questions',
       'algo.shortcutsTitle': 'Shortcuts:',
       'algo.shortcutHint': '<kbd>H</kbd> Hint  <kbd>S</kbd> Solution  <kbd>Ctrl+Enter</kbd> Run tests',
+      'algo.advTitle': 'Advanced options',
+      'algo.resultText': '<strong>{n}</strong> matching',
+      'algo.clearFilters': 'Clear filters',
+      'algo.randomShort': 'Random problem',
+      'algo.listKeys': 'Shortcuts: <kbd>/</kbd> search · <kbd>R</kbd> random problem',
+      'algo.solvedOf': '{n}/{total} solved',
+      'algo.patOther': 'Other',
+      'algo.patDesign': 'Design & Practical',
     },
   });
 
@@ -148,50 +164,125 @@
     medium: { label: 'Medium', cls: 'warn' },
     hard: { label: 'Hard', cls: 'bad' },
   };
+  // Status filters: labels are read at render time so a language switch (App.route re-render) updates them.
   const FILTERS = [
-    { id: 'all', label: App.t('algo.filterAll') },
-    { id: 'unseen', label: App.t('algo.filterUnseen') },
-    { id: 'known', label: App.t('algo.filterKnown') },
-    { id: 'review', label: App.t('algo.filterReview') },
-    { id: 'unknown', label: App.t('algo.filterUnknown') },
-    { id: 'due', label: App.t('algo.filterDue') },
+    { id: 'all', key: 'algo.filterAll' },
+    { id: 'unseen', key: 'algo.filterUnseen' },
+    { id: 'known', key: 'algo.filterKnown' },
+    { id: 'review', key: 'algo.filterReview' },
+    { id: 'unknown', key: 'algo.filterUnknown' },
+    { id: 'due', key: 'algo.filterDue' },
   ];
   const GOALS = [15, 25, 45];
   const DEFAULT_CODE = 'class Solution {\n    \n}';
   const runCache = {};
 
+  // ------------------------------------------------------------------ canonical patterns
+  // js/data/algo.js has ~60 free-text `pattern` strings (case/wording variants, combos like "Heap / Hash Map").
+  // The list filter groups them into canonical patterns (NeetCode-style roadmap order); the problem itself keeps
+  // showing its raw pattern text. `raw` = the strings used today (exact match, case-insensitive); anything new
+  // falls back to PATTERN_KEYWORDS.
+  const PATTERNS = [
+    { id: 'arrays', label: 'Arrays & Hashing', raw: ['Hash Map', 'Hash Set', 'Hash Map / String', 'Prefix Sum',
+      'Prefix Sum / Hash Map', 'Array / Prefix Product', 'Array Scan', 'String / Simulation', 'Sorting'] },
+    { id: 'two-pointers', label: 'Two Pointers', raw: ['Two Pointers'] },
+    { id: 'sliding-window', label: 'Sliding Window', raw: ['Sliding Window', 'Sliding Window / Deque'] },
+    { id: 'stack', label: 'Stack', raw: ['Stack', 'Stacks', 'Stack / Dynamic Programming'] },
+    { id: 'binary-search', label: 'Binary Search', raw: ['Binary Search', 'Binary Search on Answer'] },
+    { id: 'linked-list', label: 'Linked List', raw: ['Linked List'] },
+    { id: 'tree', label: 'Tree & Trie', raw: ['Tree', 'Tree / Inorder + Stack', 'Tree / Recursion', 'Tries'] },
+    { id: 'heap', label: 'Heap / Top K', raw: ['Heap', 'Heaps', 'Top K Elements', 'Heap / Hash Map', 'Heap / Quickselect',
+      'Heap / Intervals', 'Heap / Sweep Line'] },
+    { id: 'intervals', label: 'Intervals', raw: ['Intervals', 'Merge Intervals'] },
+    { id: 'greedy', label: 'Greedy', raw: ['Greedy', 'Simulation / Greedy'] },
+    { id: 'backtracking', label: 'Backtracking', raw: ['Backtracking'] },
+    { id: 'graph', label: 'Graph', raw: ['Graph', 'Graphs (DFS/BFS)', 'Graph (DFS/BFS)', 'Graph / BFS', 'Graph / DFS',
+      'BFS / Graph', 'BFS / DFS', 'Graph / Multi-source BFS', 'Graph / Minimum Spanning Tree', 'Graph / Topological Sort',
+      'Topological Sort', 'Topological Sort (Leaf Peeling)', 'Union Find'] },
+    { id: 'dp', label: 'Dynamic Programming', raw: ['Dynamic Programming', '0/1 Knapsack (DP)', 'Fibonacci Numbers (DP)',
+      'Dynamic Programming / Binary Search', 'Dynamic Programming / Prefix'] },
+    { id: 'math', label: 'Math & Bit', raw: ['Math + Geometry', 'Bit Manipulation'] },
+    { id: 'design', labelKey: 'algo.patDesign', raw: ['Practical', 'Load Balancing', 'Rate Limiting', 'Order Book',
+      'Design / Hash Map', 'Hash Map / Design'] },
+    { id: 'other', labelKey: 'algo.patOther', raw: [] },
+  ];
+  // Fallback for pattern strings not listed above. Checked in this order on each " / " part of the raw text and the
+  // first part that matches wins ("Heap / Intervals" is a heap problem); specific rules come before broad ones
+  // ("Topological Sort" before "sort", "Minimum Spanning Tree" before "tree").
+  const PATTERN_KEYWORDS = [
+    ['design', /design|practical|rate.?limit|load.?balanc|order.?book|\blru\b|\blfu\b|cache|consistent.?hash|concurren|thread/],
+    ['dp', /dynamic|\bdp\b|knapsack|fibonacci|memoi|kadane|subsequence/],
+    ['graph', /graph|topolog|union.?find|disjoint|dijkstra|bellman|spanning|\bmst\b|\bbfs\b|\bdfs\b|flood|island|shortest.?path/],
+    ['tree', /tree|trie|\bbst\b|inorder|preorder|postorder|fenwick/],
+    ['heap', /heap|priority|top.?k|\bkth\b|quickselect|k.?way/],
+    ['intervals', /interval|sweep|meeting/],
+    ['sliding-window', /window|deque|monotonic.?queue/],
+    ['two-pointers', /pointer|fast.?(and|&)?.?slow/],
+    ['binary-search', /binary.?search|bisect|search.?on.?answer/],
+    ['linked-list', /linked/],
+    ['stack', /stack|parenthes|bracket/],
+    ['backtracking', /backtrack|permutation|subset|combination|queens/],
+    ['greedy', /greedy/],
+    ['math', /math|geometry|matrix|prime|sieve|\bbits?\b|xor/],
+    ['arrays', /hash|map|set|prefix|array|string|sort|count|frequen|anagram|scan|simulat/],
+  ];
+  const RAW_TO_PATTERN = {};
+  PATTERNS.forEach(p => p.raw.forEach(r => { RAW_TO_PATTERN[r.toLowerCase()] = p.id; }));
+  const patternCache = {};
+
+  /** Canonical pattern id ('arrays', 'graph', …, 'other') for a raw `pattern` string of js/data/algo.js. */
+  function canonicalPattern(raw) {
+    const s = String(raw || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!s) return 'other';
+    if (patternCache[s]) return patternCache[s];
+    let id = RAW_TO_PATTERN[s];
+    if (!id) {
+      const parts = s.split('/');
+      for (let i = 0; i < parts.length && !id; i++) {
+        const rule = PATTERN_KEYWORDS.find(r => r[1].test(parts[i]));
+        if (rule) id = rule[0];
+      }
+    }
+    return (patternCache[s] = id || 'other');
+  }
+  function patternLabel(id) {
+    const p = PATTERNS.find(x => x.id === id);
+    return p ? (p.labelKey ? App.t(p.labelKey) : p.label) : id;
+  }
+
   // Bộ lọc giữ nguyên giữa các lần render (mở bài chi tiết rồi quay lại danh sách).
-  const state = { q: '', diff: 'all', pattern: 'all', status: 'all' };
+  // pattern = canonical id (PATTERNS) or 'all'; advOpen = the "Tuỳ chọn nâng cao" <details> (null = by viewport).
+  const state = { q: '', diff: 'all', pattern: 'all', status: 'all', advOpen: null };
   let listClickHandler = null;
 
   function draftKey(id) { return 'sjp.algo.' + id; }
   function loadDraft(id) { try { return localStorage.getItem(draftKey(id)) || ''; } catch (e) { return ''; } }
   function saveDraft(id, code) { try { localStorage.setItem(draftKey(id), code); } catch (e) { /* private mode */ } }
 
-  function patterns() {
-    const seen = [];
-    App.algos().forEach(a => { if (a.pattern && seen.indexOf(a.pattern) < 0) seen.push(a.pattern); });
-    return seen.sort();
-  }
-
-  function filtered() {
-    const term = state.q.trim().toLowerCase();
-    return App.algos().filter(a => {
-      if (state.diff !== 'all' && a.difficulty !== state.diff) return false;
-      if (state.pattern !== 'all' && a.pattern !== state.pattern) return false;
+  /** One filter test; `skip` leaves one dimension out (facet counts on the chips of that dimension). */
+  function matches(a, skip) {
+    if (skip !== 'diff' && state.diff !== 'all' && a.difficulty !== state.diff) return false;
+    if (skip !== 'pattern' && state.pattern !== 'all' && canonicalPattern(a.pattern) !== state.pattern) return false;
+    if (skip !== 'status' && state.status !== 'all') {
       const s = App.store.getStatus(a.id);
       if (state.status === 'unseen' && s) return false;
       if (state.status === 'known' && s !== 'known') return false;
       if (state.status === 'review' && s !== 'review') return false;
       if (state.status === 'unknown' && s !== 'unknown') return false;
       if (state.status === 'due' && !App.store.isDue(a.id)) return false;
-      if (term) {
-        const hay = (a.title + ' ' + a.pattern + ' ' + a.id + ' ' + (a.tags || []).join(' ')).toLowerCase();
-        if (hay.indexOf(term) < 0) return false;
-      }
-      return true;
-    });
+    }
+    const term = state.q.trim().toLowerCase();
+    if (term) {
+      const hay = (a.title + ' ' + a.pattern + ' ' + patternLabel(canonicalPattern(a.pattern)) + ' ' + a.id + ' ' +
+        (a.tags || []).join(' ')).toLowerCase();
+      if (hay.indexOf(term) < 0) return false;
+    }
+    return true;
   }
+
+  function filtered() { return App.algos().filter(a => matches(a)); }
+
+  function filtersActive() { return !!(state.q.trim() || state.diff !== 'all' || state.pattern !== 'all' || state.status !== 'all'); }
 
   function diffBadge(a) {
     const d = DIFF[a.difficulty] || { label: a.difficulty || '', cls: '' };
@@ -208,31 +299,65 @@
     return App.store.isDue(a.id) ? '<span class="badge accent">' + App.t('algo.filterDue') + '</span>' : '';
   }
 
-  function chipRow(label, items, current, attr) {
+  /** A labelled chip row; items {id, label, n}: n = facet count (0 → dimmed, still clickable). */
+  function chipRow(label, items, current, attr, cls) {
+    const lid = 'algoL-' + attr;
     const chips = items.map(it =>
-      '<button type="button" class="chip' + (it.id === current ? ' active' : '') + '" data-' + attr + '="' + App.esc(it.id) + '" aria-pressed="' + (it.id === current) + '">' +
-      App.esc(it.label) + '</button>').join('');
-    return '<div class="algo-chiprow"><span class="algo-chiplabel">' + App.esc(label) + '</span><div class="chips">' + chips + '</div></div>';
+      '<button type="button" class="chip' + (it.id === current ? ' active' : '') + (it.n === 0 && it.id !== current ? ' is-empty' : '') +
+      '" data-' + attr + '="' + App.esc(it.id) + '" aria-pressed="' + (it.id === current) + '">' +
+      App.esc(it.label) + (it.n != null ? ' <span class="badge">' + it.n + '</span>' : '') + '</button>').join('');
+    return '<div class="algo-chiprow' + (cls ? ' ' + cls : '') + '"><span class="algo-chiplabel" id="' + lid + '">' + App.esc(label) + '</span>' +
+      '<div class="chips" role="group" aria-labelledby="' + lid + '" data-xscroll="' + attr + '">' + chips + '</div></div>';
+  }
+
+  function randomProblem() {
+    const list = filtered();
+    const pool = list.filter(a => App.store.getStatus(a.id) !== 'known');
+    const src = pool.length ? pool : list;
+    if (!src.length) return;
+    const pick = src[Math.floor(Math.random() * src.length)];
+    App.navigate('#/algo/' + pick.id);
+  }
+
+  /** Re-render the list keeping keyboard focus and the horizontal scroll of chip rows (innerHTML replaces nodes). */
+  function rerender(root) {
+    const a = document.activeElement;
+    let sel = null;
+    if (a && root.contains(a) && a.tagName !== 'INPUT') {
+      let kb = true;
+      try { kb = a.matches(':focus-visible'); } catch (e) { /* old browser: always restore */ }
+      if (kb) {
+        if (a.id) sel = '#' + a.id;
+        else for (const at of a.attributes) {
+          if (/^data-(diff|pattern|status)$/.test(at.name)) { sel = '[' + at.name + '="' + String(at.value).replace(/["\\]/g, '\\$&') + '"]'; break; }
+        }
+      }
+    }
+    const xs = {};
+    root.querySelectorAll('[data-xscroll]').forEach(el => { xs[el.dataset.xscroll] = el.scrollLeft; });
+    renderList(root);
+    root.querySelectorAll('[data-xscroll]').forEach(el => { if (xs[el.dataset.xscroll]) el.scrollLeft = xs[el.dataset.xscroll]; });
+    if (sel) { const el = root.querySelector(sel); if (el) el.focus({ preventScroll: true }); }
   }
 
   // Delegation để không gắn listener mỗi lần render lại danh sách.
   function handleListClick(e) {
     const root = e.currentTarget;
     const chip = e.target.closest('.chip');
-    if (chip) {
+    if (chip && root.contains(chip)) {
       if (chip.dataset.diff) state.diff = chip.dataset.diff;
       else if (chip.dataset.pattern) state.pattern = chip.dataset.pattern;
       else if (chip.dataset.status) state.status = chip.dataset.status;
-      renderList(root);
+      else return;
+      rerender(root);
       return;
     }
-    if (e.target.closest('#algoRandom')) {
-      const list = filtered();
-      const pool = list.filter(a => App.store.getStatus(a.id) !== 'known');
-      const src = pool.length ? pool : list;
-      if (!src.length) return;
-      const pick = src[Math.floor(Math.random() * src.length)];
-      App.navigate('#/algo/' + pick.id);
+    if (e.target.closest('#algoRandom')) { randomProblem(); return; }
+    if (e.target.closest('#algoClear')) {
+      Object.assign(state, { q: '', diff: 'all', pattern: 'all', status: 'all' });
+      renderList(root);
+      const s = root.querySelector('#algoSearch');
+      if (s) s.focus({ preventScroll: true });
     }
   }
 
@@ -249,9 +374,24 @@
       return () => {};
     }
 
-    const diffItems = [{ id: 'all', label: 'Mọi độ khó' }].concat(
-      ['easy', 'medium', 'hard'].map(d => ({ id: d, label: (DIFF[d] || {}).label || d })));
-    const patItems = [{ id: 'all', label: 'Mọi pattern' }].concat(patterns().map(p => ({ id: p, label: p })));
+    // facet counts: each dimension counts the problems that pass every OTHER active filter
+    const count = (skip, test) => all.filter(a => matches(a, skip) && test(a)).length;
+    const diffItems = [{ id: 'all', label: App.t('algo.filterAll'), n: count('diff', () => true) }].concat(
+      ['easy', 'medium', 'hard'].map(d => ({ id: d, label: (DIFF[d] || {}).label || d, n: count('diff', a => a.difficulty === d) })));
+    const patCounts = {};
+    all.forEach(a => { if (matches(a, 'pattern')) { const id = canonicalPattern(a.pattern); patCounts[id] = (patCounts[id] || 0) + 1; } });
+    const patTotal = Object.keys(patCounts).reduce((s, k) => s + patCounts[k], 0);
+    const usedPatterns = {};
+    all.forEach(a => { usedPatterns[canonicalPattern(a.pattern)] = true; });
+    const patItems = [{ id: 'all', label: App.t('algo.filterAll'), n: patTotal }].concat(
+      PATTERNS.filter(p => usedPatterns[p.id]).map(p => ({ id: p.id, label: patternLabel(p.id), n: patCounts[p.id] || 0 })));
+    const statusItems = FILTERS.map(f => ({ id: f.id, label: App.t(f.key) }));
+    if (state.advOpen === null) state.advOpen = !(window.matchMedia && window.matchMedia('(max-width: 640px)').matches);
+    const diffLabel = state.diff === 'all' ? App.t('algo.filterAllDiff') : ((DIFF[state.diff] || {}).label || state.diff);
+    const statusLabel = state.status === 'all' ? App.t('algo.filterAllStatus') : App.t((FILTERS.find(f => f.id === state.status) || FILTERS[0]).key);
+    const advSum = diffLabel + ' · ' + statusLabel;
+    const resultBits = [state.pattern !== 'all' ? patternLabel(state.pattern) : '', state.diff !== 'all' ? diffLabel : '',
+      state.status !== 'all' ? statusLabel : ''].filter(Boolean);
 
     const rows = list.map(a => {
       const s = App.store.getStatus(a.id);
@@ -265,34 +405,55 @@
     }).join('');
 
     root.innerHTML =
-      '<div class="page-head">' +
+      '<div class="page-head algo-list-head">' +
         '<div><h1>' + App.t('algo.title') + '</h1>' +
-        '<p>' + App.t('algo.solvedText', {n: solved}) + ' · ' + App.t('algo.matchedText', {n: list.length}) + '</p></div>' +
-        '<div class="row"><button type="button" class="btn primary" id="algoRandom">' + App.t('algo.randomBtn') + '</button>' +
-        '<a class="btn" href="#/algo">' + App.t('algo.viewAllBtn') + '</a></div>' +
+        '<p>' + App.t('algo.solvedOf', {n: solved, total: all.length}) + '</p></div>' +
       '</div>' +
       '<div class="progress algo-progress" role="progressbar" aria-label="' + App.t('algo.progressAria') + '" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100">' +
         '<i class="accent" style="width:' + pct + '%"></i></div>' +
       '<div class="card algo-filters">' +
-        '<div class="row"><input class="input algo-search" id="algoSearch" type="search" placeholder="' + App.t('algo.searchPlaceholder') + '" value="' + App.esc(state.q) + '" aria-label="' + App.t('algo.searchAria') + '"></div>' +
-        chipRow(App.t('algo.searchLabel'), diffItems, state.diff, 'diff') +
-        chipRow(App.t('algo.patternLabel'), patItems, state.pattern, 'pattern') +
-        chipRow(App.t('algo.statusLabel'), FILTERS, state.status, 'status') +
+        '<div class="algo-search-wrap"><input class="input algo-search" id="algoSearch" type="search" placeholder="' + App.t('algo.searchPlaceholder') + '" value="' + App.esc(state.q) + '" aria-label="' + App.t('algo.searchAria') + '" aria-keyshortcuts="/">' +
+          '<kbd class="algo-search-kbd" aria-hidden="true">/</kbd></div>' +
+        chipRow(App.t('algo.patternLabel'), patItems, state.pattern, 'pattern', 'algo-patterns') +
+        '<details class="algo-adv"' + (state.advOpen ? ' open' : '') + '>' +
+          '<summary><span class="algo-adv-title">' + App.t('algo.advTitle') + '</span><span class="algo-adv-sum">' + App.esc(advSum) + '</span></summary>' +
+          '<div class="algo-adv-body">' +
+            chipRow(App.t('algo.searchLabel'), diffItems, state.diff, 'diff') +
+            chipRow(App.t('algo.statusLabel'), statusItems, state.status, 'status') +
+          '</div>' +
+        '</details>' +
+      '</div>' +
+      '<div class="algo-resultbar">' +
+        '<p class="algo-result" role="status">' + App.t('algo.resultText', {n: list.length}) +
+          (resultBits.length ? ' <span class="muted">· ' + App.esc(resultBits.join(' · ')) + '</span>' : '') + '</p>' +
+        (filtersActive() ? '<button type="button" class="btn sm" id="algoClear">' + App.t('algo.clearFilters') + '</button>' : '') +
+        '<button type="button" class="btn primary sm" id="algoRandom" aria-keyshortcuts="R"' + (list.length ? '' : ' disabled') + '>🎲 ' + App.t('algo.randomShort') +
+          ' <kbd aria-hidden="true">R</kbd></button>' +
       '</div>' +
       (list.length
         ? '<div class="card algo-list" role="list">' + rows + '</div>'
-        : '<div class="empty"><h2>' + App.t('algo.emptyFilterTitle') + '</h2><p>' + App.t('algo.emptyFilterHint') + '</p></div>');
+        : '<div class="empty"><h2>' + App.t('algo.emptyFilterTitle') + '</h2><p>' + App.t('algo.emptyFilterHint') + '</p></div>') +
+      '<p class="small muted algo-list-keys">' + App.t('algo.listKeys') + '</p>';
 
     // ---- events
     const search = root.querySelector('#algoSearch');
     search.addEventListener('input', e => {
       state.q = e.target.value;
       const pos = e.target.selectionStart;
-      renderList(root);
+      rerender(root);
       const again = root.querySelector('#algoSearch');
       again.focus();
       try { again.setSelectionRange(pos, pos); } catch (err) { /* ignore */ }
     });
+    const adv = root.querySelector('.algo-adv');
+    adv.addEventListener('toggle', () => { state.advOpen = adv.open; });
+    // first paint: bring the active pattern chip into view in the one-line (scrolling) row on phones
+    const row = root.querySelector('.algo-patterns .chips');
+    const act = row && row.querySelector('.chip.active');
+    if (row && act && row.scrollWidth > row.clientWidth) {
+      const r = row.getBoundingClientRect(), c = act.getBoundingClientRect();
+      if (c.right > r.right) row.scrollLeft += c.left - r.left - 24;
+    }
 
     // Delegation: chỉ một listener cho cả view, tránh nhân bản khi render lại.
     if (listClickHandler) root.removeEventListener('click', listClickHandler);
@@ -633,7 +794,18 @@
     get title() { return App.t('algo.title'); },
     render(root, params) {
       if (params && params.length) return renderDetail(root, params[0]);
-      return renderList(root);
+      const off = renderList(root);
+      // list shortcuts: "/" focuses the search (same key as #/bank), "R" opens a random problem of the current filter
+      const offKey = App.onKey(e => {
+        if (document.querySelector('dialog[open]')) return;
+        if (e.key === '/') {
+          const s = root.querySelector('#algoSearch');
+          if (s) { e.preventDefault(); s.focus(); s.select(); }
+        } else if (e.key === 'r' || e.key === 'R') {
+          if (root.querySelector('#algoRandom:not([disabled])')) { e.preventDefault(); randomProblem(); }
+        }
+      });
+      return () => { if (off) off(); offKey(); };
     },
   });
 })();

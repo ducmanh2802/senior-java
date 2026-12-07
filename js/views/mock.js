@@ -15,16 +15,29 @@
     vi: { 'mock.loadingData': 'Đang tải câu hỏi…', 'mock.loadFailed': 'Không tải được dữ liệu câu hỏi. Kiểm tra mạng rồi bấm Bắt đầu lại.' },
     en: { 'mock.loadingData': 'Loading questions…', 'mock.loadFailed': 'Could not load the questions. Check your connection, then press Start again.' },
   });
+  App.i18n.add({
+    vi: {
+      'mock.advTitle': 'Tuỳ chọn nâng cao', 'mock.allTopics': 'Tất cả chủ đề', 'mock.nTopics': '{n} chủ đề', 'mock.anyLevel': 'Mọi độ khó',
+      'mock.sumQ': '{n} câu', 'mock.sumCoding': '{n} bài coding', 'mock.perQ': '{n}′/câu', 'mock.perAlgo': '{n}′/bài coding',
+      'mock.availQ': '{n} câu khả dụng', 'mock.availA': '{n} bài khả dụng', 'mock.codingOnly': 'Chỉ vòng coding',
+    },
+    en: {
+      'mock.advTitle': 'Advanced options', 'mock.allTopics': 'All topics', 'mock.nTopics': '{n} topics', 'mock.anyLevel': 'Any level',
+      'mock.sumQ': '{n} questions', 'mock.sumCoding': '{n} coding', 'mock.perQ': '{n}′/question', 'mock.perAlgo': '{n}′/coding problem',
+      'mock.availQ': '{n} available', 'mock.availA': '{n} problems available', 'mock.codingOnly': 'Coding round only',
+    },
+  });
 
   const PRESETS = [
-    { id: 'java', label: 'Java Backend Senior', topics: ['core', 'collections', 'concurrency', 'jvm', 'spring', 'jpa', 'db'], coding: false },
-    { id: 'micro', label: 'Microservices & System Design', topics: ['microservices', 'design', 'architecture'], coding: false },
-    { id: 'cloud', label: 'Cloud & AI', topics: ['aws', 'ai'], coding: false },
-    { id: 'english', label: 'English Interview', topics: ['english'], english: true, coding: false },
-    { id: 'scenario', label: 'Tình huống thực tế', topics: ['scenario', 'db', 'design'], coding: false },
-    { id: 'coding', label: 'Coding round', topics: [], codingOnly: true, coding: true, codingCount: 3 },
-    { id: 'full', label: 'Full loop', topics: null, coding: true, codingCount: 1 }
+    { id: 'java', icon: '☕', label: 'Java Backend Senior', topics: ['core', 'collections', 'concurrency', 'jvm', 'spring', 'jpa', 'db'], coding: false },
+    { id: 'micro', icon: '🧱', label: 'Microservices & System Design', topics: ['microservices', 'design', 'architecture'], coding: false },
+    { id: 'cloud', icon: '☁️', label: 'Cloud & AI', topics: ['aws', 'ai'], coding: false },
+    { id: 'english', icon: '🇬🇧', label: 'English Interview', topics: ['english'], english: true, coding: false },
+    { id: 'scenario', icon: '🔥', label: 'Tình huống thực tế', topics: ['scenario', 'db', 'design'], coding: false },
+    { id: 'coding', icon: '💻', label: 'Coding round', topics: [], codingOnly: true, coding: true, codingCount: 3 },
+    { id: 'full', icon: '🔁', label: 'Full loop', topics: null, coding: true, codingCount: 1 }
   ];
+  const DIFF_LABEL = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
   const COUNTS = [5, 8, 10, 15];
   const MINUTES = [2, 3, 5];
   const CODING_COUNTS = [1, 2, 3];
@@ -190,7 +203,8 @@
     keyCleanup: null,
     beforeUnload: null,
     rec: null,      // phiên ghi âm đang chạy: { handle, btn, ta, base, box, id, fuIdx, label }
-    lastFocus: null
+    lastFocus: null,
+    advOpen: false  // <details> "Tuỳ chọn nâng cao": nhớ trong phiên vì màn thiết lập render lại mỗi lần bấm chip
   };
 
   function t() { return S.cfg.english ? EN : VI; }
@@ -237,53 +251,123 @@
   function availableAlgos() { return matchAlgos(S.cfg.codingDiff); }
 
   // ---------- setup screen ----------
-  function chip(label, active, attrs) {
-    return '<button type="button" class="chip' + (active ? ' active' : '') + '" ' + attrs + '>' + App.esc(label) + '</button>';
+  // Layout: preset + count up front, everything else in "Tuỳ chọn nâng cao" (<details>, summary = current choice),
+  // then a sticky bar (summary line + Bắt đầu) above the bottom tab bar. Enter starts when focus is not on a control.
+  function chip(label, active, attrs, extra) {
+    return '<button type="button" class="chip' + (active ? ' active' : '') + '" ' + attrs + ' aria-pressed="' + !!active + '">' +
+      App.esc(label) + (extra || '') + '</button>';
   }
+  /** Labelled chip group; xrow = key of a swipeable one-line row on phones (its scroll survives re-renders). */
+  function field(id, label, chipsHtml, xrow) {
+    return '<div class="mock-field"><p class="mock-label" id="' + id + '">' + App.esc(label) + '</p>' +
+      '<div class="chips' + (xrow ? ' mock-xrow" data-xscroll="' + xrow : '') + '" role="group" aria-labelledby="' + id + '">' + chipsHtml + '</div></div>';
+  }
+  function sameSet(a, b) { return a.length === b.length && a.every(x => b.indexOf(x) !== -1); }
+  /** A preset chip stays highlighted only while the topics still are that preset's topics. */
+  function presetMatches(p) {
+    if (p.codingOnly) return S.cfg.codingOnly;
+    return !S.cfg.codingOnly && sameSet(S.cfg.topics, p.topics === null ? App.topics().map(x => x.id) : p.topics);
+  }
+  function topicSummary() {
+    if (S.cfg.codingOnly) return App.t('mock.codingOnly');
+    const n = S.cfg.topics.length;
+    if (!n || n >= App.topics().length) return App.t('mock.allTopics');
+    if (n === 1) return (App.topic(S.cfg.topics[0]) || {}).name || S.cfg.topics[0];
+    return App.t('mock.nTopics', { n: n });
+  }
+  function levelText() { return S.cfg.level === 'all' ? App.t('mock.anyLevel') : (App.LEVELS[S.cfg.level] || S.cfg.level); }
 
   function renderSetup(root) {
     startGen++;
-    const L = t();
-    const allTopics = App.topics();
     const availQ = S.cfg.codingOnly ? [] : availableQuestions();
     const availA = S.cfg.coding ? availableAlgos() : [];
     const total = availQ.length + availA.length;
+    const nQ = Math.min(S.cfg.count, availQ.length);
+    const nA = Math.min(S.cfg.codingCount, availA.length);
+    const qCount = {};
+    matchQuestions(null, S.cfg.level).forEach(q => { qCount[q.topic] = (qCount[q.topic] || 0) + 1; });
 
-    const presetChips = PRESETS.map(p => chip(p.id === 'scenario' ? App.t('mock.presetScenario') : p.label, S.cfg.preset === p.id, 'data-preset="' + p.id + '"')).join('');
-    const topicChips = allTopics.map(tp => chip(tp.icon + ' ' + tp.name, S.cfg.topics.indexOf(tp.id) !== -1, 'data-topic="' + tp.id + '"')).join('');
+    const presetChips = PRESETS.map(p => chip(p.icon + ' ' + (p.id === 'scenario' ? App.t('mock.presetScenario') : p.label),
+      S.cfg.preset === p.id && presetMatches(p), 'data-preset="' + p.id + '"')).join('');
+    const topicChips = App.topics().map(tp => chip(tp.icon + ' ' + tp.name, !S.cfg.codingOnly && S.cfg.topics.indexOf(tp.id) !== -1,
+      'data-topic="' + tp.id + '"', ' <span class="badge">' + (qCount[tp.id] || 0) + '</span>')).join('');
     const levelChips = [['all', App.t('mock.all')], ['mid', App.LEVELS.mid], ['senior', App.LEVELS.senior], ['lead', App.LEVELS.lead]]
       .map(p => chip(p[1], S.cfg.level === p[0], 'data-level="' + p[0] + '"')).join('');
     const countChips = COUNTS.map(n => chip(String(n), S.cfg.count === n, 'data-count="' + n + '"')).join('');
     const minChips = MINUTES.map(n => chip(n + '′', S.cfg.minutes === n, 'data-minutes="' + n + '"')).join('');
     const ccChips = CODING_COUNTS.map(n => chip(String(n), S.cfg.codingCount === n, 'data-ccount="' + n + '"')).join('');
-    const diffChips = DIFFS.map(d => chip(d, S.cfg.codingDiff === d, 'data-cdiff="' + d + '"')).join('');
+    const diffChips = DIFFS.map(d => chip(DIFF_LABEL[d] || d, S.cfg.codingDiff === d, 'data-cdiff="' + d + '"')).join('');
+    const codingFields = field('mockCcountL', App.t('mock.codingCount'), ccChips) + field('mockCdiffL', App.t('mock.codingDiff'), diffChips);
+
+    // one-line summaries: the bar says what "Bắt đầu" will run, the <details> summary what is folded inside it
+    const barMain = (S.cfg.codingOnly
+      ? [App.t('mock.sumCoding', { n: nA }), DIFF_LABEL[S.cfg.codingDiff]]
+      : [App.t('mock.sumQ', { n: nQ }), topicSummary(), S.cfg.level === 'all' ? '' : levelText(), S.cfg.coding && nA ? '+ ' + App.t('mock.sumCoding', { n: nA }) : '']
+    ).filter(Boolean).join(' · ');
+    const barSub = total
+      ? (S.cfg.codingOnly ? App.t('mock.perAlgo', { n: CODING_MINUTES }) + ' · ' + App.t('mock.availA', { n: availA.length })
+        : App.t('mock.perQ', { n: S.cfg.minutes }) + ' · ' + App.t('mock.availQ', { n: availQ.length }))
+      : '';
+    const advSum = [topicSummary(), S.cfg.codingOnly ? '' : levelText(), S.cfg.codingOnly ? '' : App.t('mock.perQ', { n: S.cfg.minutes }),
+      S.cfg.coding && !S.cfg.codingOnly ? '+ ' + App.t('mock.sumCoding', { n: S.cfg.codingCount }) + ' ' + (DIFF_LABEL[S.cfg.codingDiff] || '') : ''
+    ].filter(Boolean).join(' · ');
 
     root.innerHTML = viewTabsHtml('nav.mock', IV_TABS, 'mock') +
-      '<div class="page-head"><div><h1>' + App.esc(App.t('mock.setup')) + '</h1><p>' + App.esc(App.t('mock.subtitle')) + '</p></div></div>' +
-      '<div class="mock-setup stack">' +
-        '<section class="card"><h3>' + App.esc(App.t('mock.preset')) + '</h3><div class="chips">' + presetChips + '</div></section>' +
-
-        '<section class="card"><h3>' + App.esc(App.t('mock.topics')) + '</h3><div class="chips">' + topicChips + '</div>' +
-          '<div class="mock-row"><h4>' + App.esc(App.t('mock.level')) + '</h4><div class="chips">' + levelChips + '</div></div>' +
-          '<div class="mock-row"><h4>' + App.esc(App.t('mock.count')) + '</h4><div class="chips">' + countChips + '</div></div>' +
-          '<div class="mock-row"><h4>' + App.esc(App.t('mock.minutes')) + '</h4><div class="chips">' + minChips + '</div></div>' +
-          '<label class="mock-check"><input type="checkbox" id="mockUnseen"' + (S.cfg.preferUnseen ? ' checked' : '') + '> ' + App.esc(App.t('mock.preferUnseen')) + '</label>' +
-        '</section>' +
-
-        '<section class="card"><h3>' + App.esc(App.t('mock.codingRound')) + '</h3>' +
-          '<label class="mock-check"><input type="checkbox" id="mockCoding"' + (S.cfg.coding ? ' checked' : '') + '> ' + App.esc(App.t('mock.addCoding')) + '</label>' +
-          '<div class="mock-row"><h4>' + App.esc(App.t('mock.codingCount')) + '</h4><div class="chips">' + ccChips + '</div></div>' +
-          '<div class="mock-row"><h4>' + App.esc(App.t('mock.codingDiff')) + '</h4><div class="chips">' + diffChips + '</div></div>' +
+      '<div class="page-head mock-page-head"><div><h1>' + App.esc(App.t('mock.setup')) + '</h1><p>' + App.esc(App.t('mock.subtitle')) + '</p></div></div>' +
+      '<div class="mock-setup">' +
+        '<section class="card mock-main" aria-label="' + App.esc(App.t('mock.setup')) + '">' +
+          field('mockPresetL', App.t('mock.preset'), presetChips, 'preset') +
+          (S.cfg.codingOnly ? codingFields : field('mockCountL', App.t('mock.count'), countChips)) +
+          '<details class="mock-adv"' + (S.advOpen ? ' open' : '') + '>' +
+            '<summary><span class="mock-adv-title">' + App.esc(App.t('mock.advTitle')) + '</span>' +
+              '<span class="mock-adv-sum">' + App.esc(advSum) + '</span></summary>' +
+            '<div class="mock-adv-body">' +
+              field('mockTopicsL', App.t('mock.topics'), topicChips) +
+              (S.cfg.codingOnly ? '' : field('mockLevelL', App.t('mock.level'), levelChips) +
+                field('mockMinutesL', App.t('mock.minutes'), minChips) +
+                '<label class="mock-check"><input type="checkbox" id="mockUnseen"' + (S.cfg.preferUnseen ? ' checked' : '') + '> ' + App.esc(App.t('mock.preferUnseen')) + '</label>') +
+              '<div class="mock-coding">' +
+                '<p class="mock-label">' + App.esc(App.t('mock.codingRound')) + '</p>' +
+                '<label class="mock-check"><input type="checkbox" id="mockCoding"' + (S.cfg.coding ? ' checked' : '') + '> ' + App.esc(App.t('mock.addCoding')) + '</label>' +
+                (S.cfg.coding && !S.cfg.codingOnly ? codingFields : '') +
+              '</div>' +
+            '</div>' +
+          '</details>' +
         '</section>' +
 
         '<div class="mock-actions">' +
-          '<button type="button" class="btn primary lg" id="mockStart"' + (total ? '' : ' disabled') + '>' + App.esc(App.t('mock.start')) + '</button>' +
-          '<span class="mock-avail">' + total + ' ' + App.esc(App.t('mock.available')) + '</span>' +
+          '<div class="mock-actions-info">' +
+            '<strong class="mock-actions-sum">' + App.esc(barMain) + '</strong>' +
+            '<span class="mock-actions-sub" id="mockSub"' + (total ? '>' + App.esc(barSub) : ' role="status">' + App.esc(App.t('mock.noMatch'))) + '</span>' +
+          '</div>' +
+          '<button type="button" class="btn primary mock-start-btn" id="mockStart" aria-keyshortcuts="Enter"' + (total ? '' : ' disabled') + '>' +
+            App.esc(App.t('mock.start')) + ' <kbd aria-hidden="true">Enter</kbd></button>' +
         '</div>' +
-        (total ? '' : '<p class="mock-warn">' + App.esc(App.t('mock.noMatch')) + '</p>') +
       '</div>';
 
     bindSetup(root);
+  }
+
+  /** Re-render the setup keeping keyboard focus (only when it came from the keyboard: after a mouse click focus is
+   *  left on <body>, so Enter starts) and the horizontal scroll of the swipeable preset row. */
+  function rerenderSetup(root) {
+    const a = document.activeElement;
+    let sel = null;
+    if (a && root.contains(a)) {
+      let kb = true;
+      try { kb = a.matches(':focus-visible'); } catch (e) { /* old browser: always restore */ }
+      if (kb) {
+        if (a.id) sel = '#' + a.id;
+        else for (const at of a.attributes) {
+          if (/^data-(preset|topic|level|count|minutes|ccount|cdiff)$/.test(at.name)) { sel = '[' + at.name + '="' + String(at.value).replace(/["\\]/g, '\\$&') + '"]'; break; }
+        }
+      }
+    }
+    const xs = {};
+    root.querySelectorAll('[data-xscroll]').forEach(el => { xs[el.dataset.xscroll] = el.scrollLeft; });
+    renderSetup(root);
+    root.querySelectorAll('[data-xscroll]').forEach(el => { if (xs[el.dataset.xscroll]) el.scrollLeft = xs[el.dataset.xscroll]; });
+    if (sel) { const el = root.querySelector(sel); if (el) el.focus({ preventScroll: true }); }
   }
 
   function bindSetup(root) {
@@ -296,6 +380,7 @@
         if (b.dataset.preset !== undefined) applyPreset(b.dataset.preset);
         else if (b.dataset.topic !== undefined) {
           const id = b.dataset.topic;
+          if (S.cfg.codingOnly) S.cfg.topics = [];   // topics were cleared by the coding preset: start a fresh pick
           const i = S.cfg.topics.indexOf(id);
           if (i === -1) S.cfg.topics.push(id); else S.cfg.topics.splice(i, 1);
           // Chọn topic thủ công => thoát chế độ "chỉ coding" để câu hỏi xuất hiện.
@@ -306,13 +391,15 @@
         else if (b.dataset.minutes !== undefined) S.cfg.minutes = +b.dataset.minutes;
         else if (b.dataset.ccount !== undefined) S.cfg.codingCount = +b.dataset.ccount;
         else if (b.dataset.cdiff !== undefined) S.cfg.codingDiff = b.dataset.cdiff;
-        renderSetup(root);
+        rerenderSetup(root);
       });
     }
+    const adv = root.querySelector('.mock-adv');
+    if (adv) adv.addEventListener('toggle', () => { S.advOpen = adv.open; });
     const un = root.querySelector('#mockUnseen');
-    if (un) un.addEventListener('change', () => { S.cfg.preferUnseen = un.checked; renderSetup(root); });
+    if (un) un.addEventListener('change', () => { S.cfg.preferUnseen = un.checked; rerenderSetup(root); });
     const cd = root.querySelector('#mockCoding');
-    if (cd) cd.addEventListener('change', () => { S.cfg.coding = cd.checked; renderSetup(root); });
+    if (cd) cd.addEventListener('change', () => { S.cfg.coding = cd.checked; rerenderSetup(root); });
     const st = root.querySelector('#mockStart');
     if (st) st.addEventListener('click', () => startSession(root));
   }
@@ -323,7 +410,6 @@
     S.cfg.preset = id;
     if (p.codingOnly) {
       S.cfg.topics = [];
-      S.cfg.coding = true;
       S.cfg.codingOnly = true;
       S.cfg.english = false;
     } else {
@@ -331,6 +417,8 @@
       S.cfg.english = !!p.english;
       S.cfg.codingOnly = false;
     }
+    // the preset decides the coding round ("Full loop" = questions + 1 coding problem; the others: none)
+    S.cfg.coding = !!p.coding;
     if (p.codingCount) S.cfg.codingCount = p.codingCount;
   }
 
@@ -364,23 +452,24 @@
 
   /** Pick on light objects, load only the files those items live in, then start with the full objects. */
   function startSession(root) {
+    const st = root.querySelector('#mockStart');
+    if (st && st.disabled) return;   // loading already (double click / Enter) or nothing to start
     const picked = buildItems();
     if (!picked.length) { renderSetup(root); return; }
     const topics = [...new Set(picked.filter(x => x.kind === 'q').map(x => x.data.topic))];
     const groups = picked.some(x => x.kind === 'algo') ? ['algos'] : [];
     const gen = ++startGen;
-    const st = root.querySelector('#mockStart');
-    if (st) { st.disabled = true; st.textContent = App.t('mock.loadingData'); }
+    if (st) { st.disabled = true; st.setAttribute('aria-busy', 'true'); st.textContent = App.t('mock.loadingData'); }
     Promise.all([App.needTopics(topics), App.need(groups)]).then(() => {
       if (gen !== startGen || S.phase !== 'setup') return;
       const byId = new Map();
       App.questions().forEach(q => byId.set(q.id, q));
       App.algos().forEach(a => byId.set(a.id, a));
       const items = picked.map(x => byId.has(x.data.id) ? { kind: x.kind, data: byId.get(x.data.id) } : null).filter(Boolean);
-      if (items.length < picked.length) {   // a data file failed to load: stay on setup and say so
+      if (items.length < picked.length) {   // a data file failed to load: stay on setup and say so (in the bar)
         renderSetup(root);
-        const w = root.querySelector('.mock-actions');
-        if (w) w.insertAdjacentHTML('afterend', '<p class="mock-warn" role="alert">' + App.esc(App.t('mock.loadFailed')) + '</p>');
+        const sub = root.querySelector('#mockSub');
+        if (sub) { sub.textContent = App.t('mock.loadFailed'); sub.classList.add('mock-warn'); sub.setAttribute('role', 'alert'); }
         return;
       }
       beginSession(root, items);
@@ -1014,7 +1103,7 @@
     const L = t();
     const fbLang = S.cfg.english ? 'en' : 'vi';
     const avgV = sum.avg;
-    const verdict = avgV >= 4 ? L.verdictGood : avgV >= 3 ? L.verdictOk : L.verdictWeak;
+    const verdict = App.t(avgV >= 4 ? 'mock.verdictGood' : avgV >= 3 ? 'mock.verdictOk' : 'mock.verdictWeak');
     const verdictCls = avgV >= 4 ? 'ok' : avgV >= 3 ? 'warn' : 'bad';
     const rows = sum.res.map(r => {
       const d = r.kind === 'algo'
@@ -1143,11 +1232,20 @@
         }
       };
       window.addEventListener('beforeunload', onBeforeUnload);
+      // setup: Enter = "Bắt đầu phỏng vấn" unless focus is on a control (chip, checkbox, link, summary keep their own
+      // Enter); App.onKey already skips text fields. The session keys (1–5, S) live in bindSession.
+      const offSetupKey = App.onKey(e => {
+        if (S.phase !== 'setup' || e.key !== 'Enter' || e.isComposing || document.querySelector('dialog[open]')) return;
+        if (e.target && e.target.closest && e.target.closest('button, a[href], summary, label, [role="button"]')) return;
+        const st = root.querySelector('#mockStart');
+        if (st && !st.disabled) { e.preventDefault(); startSession(root); }
+      });
 
       return () => {
         startGen++;
         stopTimer();
         stopRecording();
+        offSetupKey();
         if (S.keyCleanup) { S.keyCleanup(); S.keyCleanup = null; }
         window.removeEventListener('beforeunload', onBeforeUnload);
       };
