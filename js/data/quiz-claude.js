@@ -1004,22 +1004,21 @@ Vì sao các phương án khác sai
   level: 'senior',
   q: '[Tools] Dùng MCP connector trong Messages API, ngoài mcp_servers bạn còn phải khai báo gì?',
   options: [
-    'Không cần gì thêm, chỉ mcp_servers là đủ',
-    'Một client tool tên "mcp" do bạn tự viết',
-    'Một tool type mcp_toolset trong tools, trỏ tới cùng tên server (mcp_server_name), kèm beta header mcp-client-2025-11-20',
-    'Một system prompt liệt kê URL của server'
+    'Chỉ khai báo mcp_servers là đủ, không cần thêm cấu hình nào',
+    'Viết một client tool tên "mcp" tự kết nối tới server MCP',
+    'Trong tools thêm một mục type mcp_toolset trỏ tới mcp_server_name khớp với name trong mcp_servers, kèm beta header mcp-client-2025-11-20',
+    'Đặt danh sách URL server vào system prompt để model tự truy cập'
   ],
   answer: 2,
-  explain: `**Đúng: phương án 3.** MCP connector cần **cả hai phần**:
-1. {{mcp_servers}} (mỗi phần tử có {{type: "url"}}, {{url}}, {{name}}): khai báo server MCP từ xa (qua HTTP).
-2. Trong {{tools}}, một mục {{type: "mcp_toolset"}} với {{mcp_server_name}} trùng {{name}} ở trên: cho phép Claude dùng tool của server đó. Trong toolset có thể cấu hình bật hoặc tắt từng tool.
-
+  explain: `**Đúng: cấu hình MCP connector cần cả hai phần.**
+1. **mcp_servers**: mảng khai báo server từ xa, mỗi phần tử có {{type: "url"}}, {{url}}, {{name}}.
+2. **tools**: thêm mục {{type: "mcp_toolset"}} với {{mcp_server_name}} trùng {{name}} ở trên, cho phép model dùng tool của server đó. Toolset có thể bật/tắt từng tool riêng lẻ.
 Kèm beta header {{mcp-client-2025-11-20}}.
 
 ### Vì sao các phương án khác sai
-- **Chỉ mcp_servers:** bị từ chối với lỗi validation.
-- **Tự viết client tool "mcp":** đó là cách tự triển khai, không phải MCP connector. Với connector, Anthropic gọi server MCP giúp bạn.
-- **Ghi URL trong prompt:** model không tự kết nối tới URL nằm trong prompt.`
+- **Chỉ mcp_servers**: request bị từ chối vì thiếu toolset để khai báo tool nào được phép dùng.
+- **Tự viết client tool "mcp"**: đó là cách tự triển khai MCP client; connector để Anthropic gọi server thay bạn, không cần code client.
+- **URL trong system prompt**: model không tự kết nối HTTP tới URL nằm trong prompt; cần cấu hình chuẩn.`
 },
 {
   id: 'qz-claude-055',
@@ -1028,40 +1027,40 @@ Kèm beta header {{mcp-client-2025-11-20}}.
   q: '[Security] Trước khi gửi dữ liệu người dùng cho API, nên làm gì?',
   options: [
     'Gửi nguyên mọi PII vì API an toàn tuyệt đối',
-    'Mã hóa bằng base64',
+    'Mã hóa bằng base64 rồi gửi',
     'Cân nhắc minimize/redact PII, tuân thủ chính sách và pháp lý',
-    'Nén gzip'
+    'Nén gzip để giảm kích thước'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: giảm thiểu PII và tuân thủ chính sách.** Base64/gzip không phải bảo mật.`
+  explain: `**Đúng: giảm thiểu PII và tuân thủ chính sách.** Base64 chỉ mã hóa, không phải mã hóa bảo mật; gzip chỉ nén đường truyền. Cả hai đều không bảo vệ dữ liệu nhạy cảm trước khi đưa vào prompt. Cách đúng: loại bỏ hoặc che giấu PII (họ tên, email, CCCD, thẻ tín dụng...) không cần thiết cho tác vụ, chỉ gửi dữ liệu tối thiểu, và tuân thủ GDPR/PDPA hoặc chính sách nội bộ.`
 },
 {
   id: 'qz-claude-056',
   topic: 'claude',
   level: 'mid',
-  q: '[Security] Khi model từ chối do safety, ứng dụng nên làm gì?',
+  q: '[Security] Khi model từ chối do safety (stop_reason là refusal), ứng dụng nên làm gì?',
   options: [
-    'Retry liên tục với cùng prompt',
-    'Tăng temperature',
-    'Bỏ qua policy',
-    'Giải thích giới hạn, điều chỉnh yêu cầu hợp lệ, hoặc fallback an toàn'
+    'Retry liên tục với cùng prompt cho đến khi model đồng ý',
+    'Tăng temperature để model linh hoạt hơn',
+    'Bỏ qua policy và ép model trả lời',
+    'Giải thích giới hạn cho người dùng, điều chỉnh yêu cầu hợp lệ, hoặc fallback an toàn'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: không ép model vi phạm; điều chỉnh hoặc fallback an toàn.**`
+  explain: `**Đúng: không ép model vi phạm policy; điều chỉnh yêu cầu hoặc fallback an toàn.** Refusal có nghĩa là nội dung vi phạm chính sách an toàn. Retry cùng prompt không thay đổi kết quả, temperature không ảnh hưởng safety, và bỏ qua policy là vi phạm điều khoản dịch vụ. Cách đúng: báo cho người dùng biết lý do từ chối (theo stop_details), gợi ý cách hỏi lại đúng chính sách, hoặc chuyển sang luồng xử lý an toàn (ví dụ: "Tôi không thể giúp việc này, nhưng có thể giúp bạn...").`
 },
 {
   id: 'qz-claude-057',
   topic: 'claude',
   level: 'mid',
-  q: '[Security] Dù dùng structured output, server vẫn nên làm gì?',
+  q: '[Security] Dù dùng structured output (output_config.format), server vẫn nên làm gì?',
   options: [
-    'Validate/sanitize output trước khi dùng, đặc biệt với code/SQL',
-    'Tin tuyệt đối output',
-    'Không cần log',
-    'Tắt schema'
+    'Validate và sanitize output trước khi dùng, đặc biệt với code/SQL',
+    'Tin tuyệt đối output vì schema đã đảm bảo đúng',
+    'Không cần log output',
+    'Tắt schema để linh hoạt hơn'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: output vẫn cần validate/sanitize** vì schema không đảm bảo an toàn ngữ nghĩa.`
+  explain: `**Đúng: output vẫn cần validate và sanitize vì schema chỉ đảm bảo hình dạng, không đảm bảo an toàn ngữ nghĩa.** Structured output ép model sinh JSON đúng schema (các field, kiểu dữ liệu), nhưng không ngăn: SQL injection trong field text, XSS payload, lệnh shell độc hại, logic sai lệch, hoặc dữ liệu vi phạm quy tắc nghiệp vụ. Luôn validate đầu vào/tham số tool, sanitize trước khi đưa vào DB hoặc exec, và log để audit.`
 },
 {
   id: 'qz-claude-058',
@@ -1078,14 +1077,14 @@ Kèm beta header {{mcp-client-2025-11-20}}.
   explain: `**Đúng: CLAUDE.md (hoặc AGENTS.md) — hướng dẫn bền vững, tự nạp đầu mỗi phiên.**
 
 ### Cơ chế bên trong
-Claude Code khởi động mỗi phiên với context trống. Nó tự đọc các file {{CLAUDE.md}} từ thư mục làm việc và mọi thư mục cha, rồi **nối tất cả vào context** (không ghi đè nhau), theo thứ tự từ phạm vi rộng đến hẹp: managed policy → user ({{~/.claude/CLAUDE.md}}) → project ({{./CLAUDE.md}} hoặc {{./.claude/CLAUDE.md}}) → local ({{./CLAUDE.local.md}}). Nếu repo dùng {{AGENTS.md}}, Claude Code đọc file đó thay cho CLAUDE.md.
+Claude Code khởi động mỗi phiên với context trống. Nó tự đọc các file CLAUDE.md từ thư mục làm việc và mọi thư mục cha, rồi nối tất cả vào context (không ghi đè nhau), theo thứ tự từ phạm vi rộng đến hẹp: managed policy → user (~/.claude/CLAUDE.md) → project (./CLAUDE.md hoặc ./.claude/CLAUDE.md) → local (./CLAUDE.local.md). Nếu repo dùng AGENTS.md, Claude Code đọc file đó thay cho CLAUDE.md.
 
 ### Vì sao các phương án khác sai
-- **README.md:** không được tự động nạp. Claude chỉ đọc khi thật sự cần (ví dụ bạn bảo nó xem README), nên quy tắc đặt ở đó có thể bị bỏ qua.
+- **README.md:** không được tự động nạp. Claude chỉ đọc khi bạn bảo nó xem, nên quy tắc đặt ở đó có thể bị bỏ qua.
 - **.env:** chứa biến môi trường/secret, không phải hướng dẫn hành vi; đưa quy tắc vào đây vừa vô nghĩa vừa dễ lộ bí mật.
 - **commit message:** chỉ là lịch sử, không tham gia vào context phiên làm việc.
 
-> CLAUDE.md là **context, không phải lớp cưỡng chế**: nó định hướng model, không chặn được hành động. Muốn chặn cứng (ví dụ cấm sửa {{production/**}}) phải dùng {{permissions.deny}} hoặc hook {{PreToolUse}} trả {{deny}}.`
+> CLAUDE.md là **context, không phải lớp cưỡng chế**: nó định hướng model, không chặn được hành động. Muốn chặn cứng (ví dụ cấm sửa production/**) phải dùng permissions.deny hoặc hook PreToolUse trả deny.`
 },
 {
   id: 'qz-claude-059',
@@ -1102,9 +1101,9 @@ Claude Code khởi động mỗi phiên với context trống. Nó tự đọc c
   explain: `**Đúng: least privilege + deny trước allow + audit.**
 
 ### Cơ chế và các lớp bảo vệ
-Claude Code kiểm tra quyền theo thứ tự **deny → ask → allow**: deny thắng trước, và deny có hiệu lực ở **mọi** permission mode, kể cả {{bypassPermissions}}. Các mode dùng đúng chỗ: {{default}} (Manual: hỏi trước mỗi thao tác ghi/sửa; đọc file được phép ngay), {{acceptEdits}} (tự duyệt edit và lệnh filesystem phổ biến trong thư mục làm việc, Bash khác vẫn hỏi), {{plan}} (chỉ nghiên cứu, không sửa file), {{dontAsk}} (CI: cái gì cần hỏi thì **deny thẳng** thay vì chờ), {{bypassPermissions}} (chỉ container/VM cô lập).
+Claude Code kiểm tra quyền theo thứ tự **deny → ask → allow**: deny thắng trước, và deny có hiệu lực ở **mọi** permission mode, kể cả bypassPermissions. Các mode dùng đúng chỗ: default (Manual: hỏi trước mỗi thao tác ghi/sửa; đọc file được phép ngay), acceptEdits (tự duyệt edit và lệnh filesystem phổ biến trong thư mục làm việc, Bash khác vẫn hỏi), plan (chỉ nghiên cứu, không sửa file), dontAsk (CI: cái gì cần hỏi thì deny thẳng thay vì chờ), bypassPermissions (chỉ container/VM cô lập).
 
-Muốn audit, dùng hook (ví dụ {{PostToolUse}}) để ghi lại mọi tool call; muốn script/CI không bị ảnh hưởng bởi cấu hình repo, dùng {{--bare}} (bỏ hooks/MCP/CLAUDE.md tự nạp).
+Muốn audit, dùng hook (ví dụ PostToolUse) để ghi lại mọi tool call; muốn script/CI không bị ảnh hưởng bởi cấu hình repo, dùng --bare (bỏ hooks/MCP/CLAUDE.md tự nạp).
 
 ### Vì sao các phương án khác sai
 - **--dangerously-skip-permissions cho mọi phiên:** bỏ toàn bộ kiểm tra; chỉ chấp nhận được trong container/VM dùng-một-lần, chạy bằng user không phải root (trên Linux/macOS nó từ chối chạy bằng root ngoài sandbox).
@@ -1128,7 +1127,7 @@ Muốn audit, dùng hook (ví dụ {{PostToolUse}}) để ghi lại mọi tool c
   explain: `**Đúng: eval có success criteria đo được + chấm tự động + regression tracking.**
 
 ### Vì sao cần eval
-"Đọc vài output thấy ổn" là cảm tính, không so sánh được hai phiên bản và không phát hiện regression (bản mới làm hỏng nhóm input mà bản cũ làm đúng). Một bộ eval tốt gồm: **success criteria** cụ thể/đo được (specific, measurable, achievable, relevant), **test case phản ánh phân phối thật** kèm edge case (input rỗng, quá dài, mơ hồ), **chấm tự động** (exact match, string match, code-graded, LLM-graded), và **chạy lại sau mỗi thay đổi prompt/model** để bắt regression.
+"Đọc vài output thấy ổn" là cảm tính, không so sánh được hai phiên bản và không phát hiện regression (bản mới làm hỏng nhóm input mà bản cũ làm đúng). Một bộ eval tốt gồm: success criteria cụ thể/đo được (specific, measurable, achievable, relevant), test case phản ánh phân phối thật kèm edge case (input rỗng, quá dài, mơ hồ), chấm tự động (exact match, string match, code-graded, LLM-graded), và chạy lại sau mỗi thay đổi prompt/model để bắt regression.
 
 ### Vì sao các phương án khác sai
 - **Đọc thử 5 output:** mẫu quá nhỏ, không đại diện, không phát hiện được hồi quy.
@@ -1149,7 +1148,7 @@ Muốn audit, dùng hook (ví dụ {{PostToolUse}}) để ghi lại mọi tool c
     'Đọc input đầy đủ của tool từ event message_start'
   ],
   answer: 0,
-  explain: `**Đúng: nối chuỗi rồi mới parse.** Khi stream, input của tool không đến một lần mà đến thành nhiều mẩu {{input_json_delta}}, mỗi mẩu là một đoạn **chuỗi JSON dở dang** trong field {{partial_json}}. Từng mẩu riêng lẻ gần như không bao giờ là JSON hợp lệ. Cách đúng: gom các mẩu theo {{index}} của block, tới {{content_block_stop}} thì chuỗi đã đầy đủ và mới parse.
+  explain: `**Đúng: nối chuỗi rồi mới parse.** Khi stream, input của tool không đến một lần mà đến thành nhiều mẩu input_json_delta, mỗi mẩu là một đoạn chuỗi JSON dở dang trong field partial_json. Từng mẩu riêng lẻ gần như không bao giờ là JSON hợp lệ. Cách đúng: gom các mẩu theo index của block, tới content_block_stop thì chuỗi đã đầy đủ và mới parse.
 
 ### Vì sao các phương án khác sai
 - **Tắt streaming:** tool use chạy tốt với stream; tắt đi chỉ làm mất lợi ích hiển thị dần và có thể gặp timeout với output dài.
@@ -1170,7 +1169,7 @@ Muốn audit, dùng hook (ví dụ {{PostToolUse}}) để ghi lại mọi tool c
     'Retry ngay lập tức liên tục cho tới khi stream chạy hết'
   ],
   answer: 1,
-  explain: `**Đúng: coi là dở dang, báo client, retry có backoff.** Với streaming, status 200 được gửi **trước** khi nội dung sinh xong. Lỗi xảy ra sau đó (ví dụ {{overloaded_error}}) được gửi dưới dạng event {{error}} trong chính luồng SSE. Phần text đã nhận là **không đầy đủ**: không có {{message_delta}} với stop_reason, không có usage cuối.
+  explain: `**Đúng: coi là dở dang, báo client, retry có backoff.** Với streaming, status 200 được gửi trước khi nội dung sinh xong. Lỗi xảy ra sau đó (ví dụ overloaded_error) được gửi dưới dạng event error trong chính luồng SSE. Phần text đã nhận là không đầy đủ: không có message_delta với stop_reason, không có usage cuối.
 
 ### Vì sao các phương án khác sai
 - **Lưu như hoàn chỉnh vì 200:** status 200 chỉ nói kết nối mở thành công; người dùng sẽ thấy câu trả lời cụt nằm trong lịch sử như thật.
@@ -1181,17 +1180,7 @@ Muốn audit, dùng hook (ví dụ {{PostToolUse}}) để ghi lại mọi tool c
   id: 'qz-claude-063',
   topic: 'claude',
   level: 'senior',
-  q: `[Applications] Code đọc câu trả lời bằng {{response.content[0].text}} và thỉnh thoảng nhận chuỗi rỗng hoặc null. Response lỗi trông như sau:
-~~~json
-{
-  "stop_reason": "end_turn",
-  "content": [
-    { "type": "thinking", "thinking": "", "signature": "..." },
-    { "type": "text", "text": "Đơn ORD-100200 đã giao ngày 20/10." }
-  ]
-}
-~~~
-Cách sửa đúng là gì?`,
+  q: '[Applications] Code đọc câu trả lời bằng response.content[0].text và thỉnh thoảng nhận chuỗi rỗng hoặc null. Response trông như sau (thinking block đứng đầu, nội dung rỗng): Cách sửa đúng là gì?',
   options: [
     'Gửi thinking type disabled để block đầu tiên luôn là text',
     'Luôn đọc content[content.length - 1].text vì text luôn là block cuối',
@@ -1199,7 +1188,7 @@ Cách sửa đúng là gì?`,
     'Retry request vì content[0] rỗng là lỗi phía server'
   ],
   answer: 2,
-  explain: `**Đúng: duyệt content theo type.** {{content}} là **mảng các block** có kiểu khác nhau: {{thinking}}, {{text}}, {{tool_use}}… Trên các model hiện hành thinking là adaptive và block thinking thường đứng trước, nội dung có thể trống (chế độ hiển thị mặc định là omitted). Vì vậy block đầu tiên không chắc là text.
+  explain: `**Đúng: duyệt content theo type.** content là mảng các block có kiểu khác nhau: thinking, text, tool_use. Trên các model hiện hành thinking là adaptive và block thinking thường đứng trước, nội dung có thể trống (chế độ hiển thị mặc định là omitted). Vì vậy block đầu tiên không chắc là text.
 
 ### Vì sao các phương án khác sai
 - **thinking disabled:** trên Opus 5.5 thinking luôn bật; gửi disabled trả lỗi 400. Kể cả model cho tắt thì đây cũng là sửa sai chỗ: code vẫn giòn khi gặp tool_use.
@@ -1220,7 +1209,7 @@ Cách sửa đúng là gì?`,
   answer: 3,
   explain: `**Đúng: retry chồng retry.** SDK chính thức mặc định tự retry 2 lần với các lỗi như 408, 409, 429, 5xx (kể cả 529). Mỗi lần Resilience4j gọi SDK là tối đa 3 lời gọi HTTP; 6 lần × 3 = 18. Khi API đang quá tải, bão retry này làm tình trạng tệ hơn và kéo dài thời gian người dùng chờ.
 
-Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu hình số lần, có backoff sẵn) và bỏ Retry bên ngoài; hoặc đặt số retry của SDK về 0 và để Resilience4j làm (backoff + jitter, giới hạn tổng thời gian). Circuit breaker vẫn nên giữ.
+Cách sửa: chọn một tầng retry. Hoặc giữ retry của SDK (cấu hình số lần, có backoff sẵn) và bỏ Retry bên ngoài; hoặc đặt số retry của SDK về 0 và để Resilience4j làm (backoff + jitter, giới hạn tổng thời gian). Circuit breaker vẫn nên giữ.
 
 ### Vì sao các phương án khác sai
 - **Lỗi thư viện:** hành vi đúng như cấu hình, không phải bug.
@@ -1279,16 +1268,16 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
   level: 'senior',
   q: '[Applications] Người dùng upload một file PDF scan rất nặng (khoảng 40 MB sau khi base64) để Claude đọc. API trả về 413 request_too_large. Cách xử lý đúng là gì?',
   options: [
-    'Retry với exponential backoff vì 413 là lỗi tạm thời',
+    'Retry với exponential backoff vì 413 là lỗi tạm thời có thể tự hết',
     'Không retry nguyên request; giảm kích thước cho dưới giới hạn request (32 MB): tách PDF thành nhiều phần, nén hoặc giảm độ phân giải trang scan',
-    'Tăng max_tokens để request chứa được tài liệu lớn',
-    'Chuyển sang model có context 1M để nâng giới hạn kích thước request'
+    'Tăng max_tokens để request chứa được tài liệu lớn hơn',
+    'Chuyển sang model có context 1M token để nâng giới hạn kích thước request'
   ],
   answer: 1,
   explain: `**Đúng: giảm kích thước request.** 413 nghĩa là **payload HTTP** vượt giới hạn kích thước của endpoint (Messages API khoảng 32 MB). Đây là giới hạn về byte, không phải về token. Base64 còn làm file to thêm khoảng 33%. Cách làm: kiểm tra kích thước ở backend trước khi gửi, tách tài liệu theo chương, giảm độ phân giải ảnh scan.
 
 ### Vì sao các phương án khác sai
-- **Retry:** 413 không phải lỗi tạm thời; gửi lại y nguyên luôn bị từ chối.
+- **Retry với backoff:** 413 không phải lỗi tạm thời; gửi lại y nguyên luôn bị từ chối.
 - **Tăng max_tokens:** max_tokens chỉ là trần **output**, không liên quan kích thước input.
 - **Model context 1M:** context window tính bằng token; giới hạn kích thước request tính bằng byte và áp dụng cho mọi model. Mọi model hiện hành vốn đã có 1M context.`
 },
@@ -1304,10 +1293,10 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
     'Coi các request expired là thành công với nội dung rỗng'
   ],
   answer: 2,
-  explain: `**Đúng: xử lý theo từng loại kết quả.** Mỗi dòng kết quả có {{result.type}}: {{succeeded}}, {{errored}}, {{canceled}}, {{expired}}.
+  explain: `**Đúng: xử lý theo từng loại kết quả.** Mỗi dòng kết quả có result.type: succeeded, errored, canceled, expired.
 - **expired:** batch hết thời hạn xử lý (24 giờ) trước khi tới lượt request đó; nội dung request không sai, gửi lại là hợp lý.
 - **errored:** cần đọc lỗi. Lỗi do request không hợp lệ (ví dụ tham số không hỗ trợ) thì sửa rồi mới gửi; lỗi tạm thời thì gửi lại.
-- Luôn ghép theo {{custom_id}} vì thứ tự kết quả không được đảm bảo.
+- Luôn ghép theo custom_id vì thứ tự kết quả không được đảm bảo.
 
 ### Vì sao các phương án khác sai
 - **Gửi lại cả 10.000:** trả tiền lần hai cho 9.700 kết quả đã có.
@@ -1347,7 +1336,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
     'Fallback phía server không dùng được trong Batch API; job batch phải tự đọc stop_reason refusal trong kết quả và tự quyết định xử lý lại'
   ],
   answer: 3,
-  explain: `**Đúng: batch không hỗ trợ fallback phía server.** Fallback (beta) khiến API tự chạy lại yêu cầu bị từ chối trên một model dự phòng **trong cùng request** Messages API thường. Batch API không hỗ trợ tính năng này, nên job batch phải tự: đọc từng kết quả, thấy {{stop_reason}} là {{refusal}} thì ghi metric theo {{stop_details}} và quyết định gửi lại (ví dụ bằng request thường có fallback) hoặc chuyển người xử lý.
+  explain: `**Đúng: batch không hỗ trợ fallback phía server.** Fallback (beta) khiến API tự chạy lại yêu cầu bị từ chối trên một model dự phòng **trong cùng request** Messages API thường. Batch API không hỗ trợ tính năng này, nên job batch phải tự: đọc từng kết quả, thấy stop_reason là refusal thì ghi metric theo stop_details và quyết định gửi lại (ví dụ bằng request thường có fallback) hoặc chuyển người xử lý.
 
 ### Vì sao các phương án khác sai
 - **Thêm fallbacks vào params:** không được hỗ trợ trong batch.
@@ -1385,7 +1374,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
     'Không có cách nào biết trước; chỉ phản ứng khi nhận 429'
   ],
   answer: 1,
-  explain: `**Đúng: header rate limit.** Mỗi response có các header {{anthropic-ratelimit-requests-remaining}}, {{anthropic-ratelimit-input-tokens-remaining}}, {{anthropic-ratelimit-output-tokens-remaining}} cùng các header {{-limit}} và {{-reset}}. Đưa chúng vào bộ điều tiết (hoặc dashboard) để giảm tốc khi phần còn lại xuống thấp. Khi đã bị 429 thì đọc {{retry-after}}.
+  explain: `**Đúng: header rate limit.** Mỗi response có các header anthropic-ratelimit-requests-remaining, anthropic-ratelimit-input-tokens-remaining, anthropic-ratelimit-output-tokens-remaining cùng các header -limit và -reset. Đưa chúng vào bộ điều tiết (hoặc dashboard) để giảm tốc khi phần còn lại xuống thấp. Khi đã bị 429 thì đọc retry-after.
 
 ### Vì sao các phương án khác sai
 - **count_tokens:** đếm token của **một prompt**, không cho biết hạn mức còn lại của tổ chức.
@@ -1404,7 +1393,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
     'Prompt caching không hoạt động với nội dung JSON'
   ],
   answer: 2,
-  explain: `**Đúng: prefix phải giống từng byte.** {{HashMap}} không đảm bảo thứ tự duyệt, nên JSON sinh ra có thể khác thứ tự khoá giữa các lần (hoặc giữa các JVM). Với cache, chỉ cần lệch một ký tự trước breakpoint là toàn bộ phần sau đó phải ghi lại. Sửa: serialize với thứ tự cố định, và đưa dữ liệu thay đổi theo từng khách xuống **sau** breakpoint (trong tin nhắn user) để phần system luôn ổn định.
+  explain: `**Đúng: prefix phải giống từng byte.** HashMap không đảm bảo thứ tự duyệt, nên JSON sinh ra có thể khác thứ tự khoá giữa các lần (hoặc giữa các JVM). Với cache, chỉ cần lệch một ký tự trước breakpoint là toàn bộ phần sau đó phải ghi lại. Sửa: serialize với thứ tự cố định, và đưa dữ liệu thay đổi theo từng khách xuống **sau** breakpoint (trong tin nhắn user) để phần system luôn ổn định.
 
 ### Vì sao các phương án khác sai
 - **Breakpoint thứ hai để khớp gần đúng:** cache không khớp mờ; breakpoint thêm vẫn nằm sau phần đã lệch.
@@ -1486,7 +1475,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
     'Tóm tắt hợp đồng thành một đoạn ngắn rồi chỉ gửi bản tóm tắt cho mọi câu hỏi, kể cả câu hỏi chi tiết về điều khoản'
   ],
   answer: 1,
-  explain: `**Đúng: Files API + prompt caching.** Files API cho phép upload file một lần và tham chiếu bằng {{file_id}}, nên không phải truyền lại hàng chục MB mỗi request. Nhưng token của tài liệu **vẫn được tính** mỗi lần model đọc; để giảm chi phí token, đặt document ở đầu và gắn {{cache_control}} ngay sau nó: các câu hỏi tiếp theo trong TTL chỉ trả giá cache read (khoảng 0.1x).
+  explain: `**Đúng: Files API + prompt caching.** Files API cho phép upload file một lần và tham chiếu bằng file_id, nên không phải truyền lại hàng chục MB mỗi request. Nhưng token của tài liệu **vẫn được tính** mỗi lần model đọc; để giảm chi phí token, đặt document ở đầu và gắn cache_control ngay sau nó: các câu hỏi tiếp theo trong TTL chỉ trả giá cache read (khoảng 0.1x).
 
 ### Vì sao các phương án khác sai
 - **gzip:** token được tính trên nội dung model đọc, không phải trên số byte truyền đi; nén đường truyền không làm giảm token.
@@ -1497,20 +1486,7 @@ Cách sửa: chọn **một** tầng retry. Hoặc giữ retry của SDK (cấu 
   id: 'qz-claude-078',
   topic: 'claude',
   level: 'senior',
-  q: `[Applications] Request sau trả lỗi 400:
-~~~json
-{
-  "model": "claude-sonnet-5-5",
-  "max_tokens": 2048,
-  "output_config": { "format": { "type": "json_schema", "schema": { "...": "..." } } },
-  "messages": [{ "role": "user", "content": [
-    { "type": "document", "source": { "type": "file", "file_id": "file_abc" },
-      "citations": { "enabled": true } },
-    { "type": "text", "text": "Trích các điều khoản phạt hợp đồng." }
-  ] }]
-}
-~~~
-Nguyên nhân hợp lý nhất?`,
+  q: '[Applications] Request sau trả lỗi 400: document block có citations enabled đồng thời dùng output_config.format json_schema. Nguyên nhân hợp lý nhất?',
   options: [
     'Thiếu beta header riêng cho citations',
     'Document block phải đứng sau text câu hỏi',
@@ -1518,9 +1494,9 @@ Nguyên nhân hợp lý nhất?`,
     'max_tokens 2048 quá thấp cho tài liệu dài'
   ],
   answer: 2,
-  explain: `**Đúng: citations không dùng cùng structured outputs.** Bật {{citations.enabled}} trên document và đồng thời ràng buộc output bằng {{output_config.format}} là tổ hợp bị từ chối (400). Chọn theo nhu cầu:
+  explain: `**Đúng: citations không dùng cùng structured outputs.** Bật citations.enabled trên document và đồng thời ràng buộc output bằng output_config.format là tổ hợp bị từ chối (400). Chọn theo nhu cầu:
 - Cần **trích dẫn chính xác** tới đoạn trong tài liệu để hiển thị/kiểm toán: giữ citations, bỏ structured outputs, parse câu trả lời có trích dẫn.
-- Cần **JSON đúng schema**: bỏ citations, thêm field kiểu {{quote}} và {{clause_number}} vào schema, rồi tự kiểm chứng đoạn trích có thật trong văn bản gốc.
+- Cần **JSON đúng schema**: bỏ citations, thêm field kiểu quote và clause_number vào schema, rồi tự kiểm chứng đoạn trích có thật trong văn bản gốc.
 
 ### Vì sao các phương án khác sai
 - **Beta header cho citations:** không phải nguyên nhân của lỗi này.
@@ -1558,7 +1534,7 @@ Nguyên nhân hợp lý nhất?`,
     'API tự giảm max_tokens xuống 50K mà không báo gì'
   ],
   answer: 0,
-  explain: `**Đúng: chấp nhận, có thể dừng với model_context_window_exceeded.** Từ các model Claude 4.5 trở đi, nếu input + max_tokens vượt context window nhưng **input vẫn vừa**, API chấp nhận request. Khi sinh tới giới hạn context, response dừng với {{stop_reason}} là {{model_context_window_exceeded}}. Code cần xử lý giá trị này như một dạng output chưa hoàn chỉnh.
+  explain: `**Đúng: chấp nhận, có thể dừng với model_context_window_exceeded.** Từ các model Claude 4.5 trở đi, nếu input + max_tokens vượt context window nhưng **input vẫn vừa**, API chấp nhận request. Khi sinh tới giới hạn context, response dừng với stop_reason là model_context_window_exceeded. Code cần xử lý giá trị này như một dạng output chưa hoàn chỉnh.
 
 ### Vì sao các phương án khác sai
 - **400 ngay:** chỉ xảy ra khi **riêng input** đã vượt context window (lỗi "prompt is too long"); hoặc trên model đời cũ.
@@ -1579,7 +1555,7 @@ Nguyên nhân hợp lý nhất?`,
     'Thêm beta header để API trả về suy nghĩ thô của model'
   ],
   answer: 1,
-  explain: `**Đúng: display summarized.** Trên nhiều model hiện hành, thinking block mặc định có nội dung **trống** (display omitted): model vẫn suy nghĩ (và vẫn tính token output) nhưng client không thấy gì. Đặt {{thinking.display}} là {{summarized}} để nhận bản tóm tắt suy nghĩ qua stream, hiển thị cho người dùng biết model đang làm việc. Nếu muốn nhanh hơn thật sự thì cân nhắc hạ effort cho route này.
+  explain: `**Đúng: display summarized.** Trên nhiều model hiện hành, thinking block mặc định có nội dung **trống** (display omitted): model vẫn suy nghĩ (và vẫn tính token output) nhưng client không thấy gì. Đặt thinking.display là summarized để nhận bản tóm tắt suy nghĩ qua stream, hiển thị cho người dùng biết model đang làm việc. Nếu muốn nhanh hơn thật sự thì cân nhắc hạ effort cho route này.
 
 ### Vì sao các phương án khác sai
 - **enabled + budget_tokens:** budget_tokens bị bỏ trên các model 5.x (400); và suy nghĩ thô không bao giờ được trả về.
