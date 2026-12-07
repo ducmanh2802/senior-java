@@ -271,9 +271,10 @@
     return L ? (App.t ? App.t('search.kind.' + kind) : L.vi) : kind;
   }
 
+  // inner markup only: openDialog() creates the .search-wrap root (role=dialog) itself. A second .search-wrap in here
+  // would stay at opacity 0 (search.css shows only .search-wrap.open) and hide the whole box.
   function buildDialogHtml() {
-    return '<div class="search-wrap" role="dialog" aria-modal="true" aria-label="' + escHtml(t('title')) + '">' +
-      '<button type="button" class="search-close" data-act="close" aria-label="' + escHtml(t('close')) + '">✕</button>' +
+    return '<button type="button" class="search-close" data-act="close" aria-label="' + escHtml(t('close')) + '">✕</button>' +
       '<div class="search-pane">' +
       '<div class="search-head">' +
       '<h2 class="search-title">' + escHtml(t('title')) + '</h2>' +
@@ -287,7 +288,6 @@
       '</div>' +
       '<div class="search-recent" aria-label="' + escHtml(t('recent')) + '"></div>' +
       '<div class="search-results" role="listbox" aria-label="Kết quả tìm kiếm"></div>' +
-      '</div>' +
       '</div>';
   }
 
@@ -299,6 +299,7 @@
       root.className = 'search-wrap';
       root.setAttribute('role', 'dialog');
       root.setAttribute('aria-modal', 'true');
+      root.setAttribute('aria-label', t('title'));
       root.innerHTML = buildDialogHtml();
       document.body.appendChild(root);
       inputEl = root.querySelector('#search-input');
@@ -311,6 +312,7 @@
     root.classList.add('open');
     root.classList.remove('closing');
     root.setAttribute('aria-hidden', 'false');
+    inputEl.focus();   // also while the index loads: what the user types is searched once it is ready
     if (indexFailed) { renderError(); return; }
     if (!indexReady) {
       renderLoading();

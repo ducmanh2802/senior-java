@@ -61,3 +61,5 @@ Chỉ sửa file trong Owns. Không mở trình duyệt (AGENTS.md luật 9).
 - Chuỗi hiển thị qua `App.i18n.add` (vi/en).
 - Xác thực: `node scripts/build-search-index.js` OK, `node --check js/core/search.js` OK, `node scripts/validate.js` → `OK — không có lỗi.` (cảnh báo `path.js` / `related-index.js` là lỗi cũ, không do task này). Không commit (người tích hợp sẽ review).
 Reviewed-by: verify-only (code/UI task)
+
+- 2026-12-07 (integrator, QA trình duyệt): hộp tìm kiếm KHÔNG hiện (chỉ thấy nền mờ) vì buildDialogHtml() bọc thêm một .search-wrap bên trong root .search-wrap, mà search.css để .search-wrap opacity 0 khi không có .open. Đã bỏ lớp bọc thừa. Lần mở đầu (chỉ mục đang tải) ô nhập không được focus nên chữ gõ bị mất: giờ focus ngay khi mở.
