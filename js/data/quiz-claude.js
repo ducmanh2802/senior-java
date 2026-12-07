@@ -535,24 +535,18 @@ Each result has a result.type of succeeded, errored, canceled, or expired. You m
   level: 'senior',
   q: '[Model Selection] Giá cache read (đọc từ prompt cache) so với giá input thường như thế nào?',
   options: [
-    'Rẻ hơn nhiều: khoảng 0.1x giá input; một số model có giá riêng (ví dụ Opus 5.5: $0.20/MTok so với $4/MTok input)',
-    'Bằng 1.25x giá input',
-    'Bằng giá input, cache chỉ giúp giảm độ trễ',
-    'Gấp 2 lần giá input'
+    'Rẻ hơn nhiều: khoảng 0.1x giá input; một số model có giá riêng (ví dụ Opus cache read $0.20/MTok so với input $4/MTok)',
+    'Bằng 1.25x giá input, đó là chi phí ghi cache lần đầu (cache write) với TTL 5 phút, không phải giá đọc cache',
+    'Bằng giá input thường, cache chỉ giúp giảm độ trễ phản hồi chứ không giảm chi phí token, sai vì cache giảm cả hai',
+    'Gấp 2 lần giá input vì phải đọc thêm từ bộ nhớ cache nhanh, không có mức giá nào như vậy trong bảng giá'
   ],
   answer: 0,
-  explain: `**Đúng: phương án 1.** Prompt caching có 2 loại chi phí:
-- **Cache write** (lần đầu ghi prefix vào cache): **đắt hơn** input thường, khoảng 1.25x với TTL 5 phút, cao hơn nữa với TTL 1 giờ.
-- **Cache read** (các lần sau dùng lại prefix): **rẻ hơn rất nhiều**, thường khoảng 0.1x. Một số model có giá riêng: Opus 5.5 và Sonnet 5.5 đọc cache với giá $0.20/MTok (tương ứng 0.05x và 0.1x giá input), Fable 5.2 là $0.25/MTok.
+  explain: `**Đúng: cache read rẻ hơn rất nhiều so với input thường.** Prompt caching có hai loại chi phí: cache write (ghi prefix lần đầu) đắt hơn input thường khoảng 1.25x với TTL 5 phút; cache read (dùng lại prefix) rẻ hơn rất nhiều, thường khoảng 0.1x. Một số model có giá riêng: Opus đọc cache $0.20/MTok (tương ứng 0.05x giá input $4/MTok), Sonnet đọc cache $0.20/MTok (0.1x giá input $2/MTok). Cache chỉ có lợi khi prefix được dùng lại nhiều lần trong thời gian TTL. Kiểm tra cache có hoạt động không: xem usage.cache_read_input_tokens. Nếu luôn bằng 0 dù prefix giống nhau thì có thứ gì đó làm prefix thay đổi, ví dụ timestamp trong system prompt.
 
-Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần** trong thời gian TTL.
-
-### Vì sao các phương án khác sai
-- **1.25x:** đó là giá **write**, không phải read.
-- **Bằng giá input:** sai. Cache giảm cả chi phí lẫn độ trễ.
-- **Gấp 2:** không có mức giá nào như vậy.
-
-> Kiểm tra cache có hoạt động không: xem {{usage.cache_read_input_tokens}}. Nếu luôn bằng 0 dù prefix giống nhau thì có thứ gì đó làm prefix thay đổi, ví dụ timestamp trong system prompt.`
+Vì sao các phương án khác sai
+- Phương án về chi phí ghi cache lần đầu: đó là giá cache write (ghi prefix lần đầu), không phải cache read (đọc lại).
+- Phương án về bằng giá input thường: sai, cache giảm cả chi phí token lẫn độ trễ.
+- Phương án về gấp 2 lần giá input: không có mức giá nào như vậy trong bảng giá caching; cache read luôn rẻ hơn input thường.`
 },
 {
   id: 'qz-claude-030',
@@ -560,13 +554,18 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
   level: 'lead',
   q: '[Model Selection] Để tối ưu chi phí/chất lượng, chiến lược routing nào hợp lý?',
   options: [
-    'Luôn dùng model lớn nhất cho mọi request',
+    'Luôn dùng model lớn nhất cho mọi request để đảm bảo chất lượng cao nhất, lãng phí chi phí',
     'Dùng model nhỏ/rẻ cho tác vụ đơn giản, escalate lên model lớn khi eval cho thấy cần',
-    'Chỉ dùng Haiku vì rẻ nhất',
-    'Chọn model theo tên người dùng'
+    'Chỉ dùng Haiku vì rẻ nhất và đủ cho mọi tác vụ trong production, bỏ qua tác vụ cần reasoning sâu',
+    'Chọn model theo tên người dùng hoặc theo thời gian trong ngày, không phản ánh độ khó request'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: routing theo độ khó**, bắt đầu model nhỏ và escalate khi eval cho thấy cần.`
+  explain: `**Đúng: routing theo độ khó**, bắt đầu từ model nhỏ/rẻ và escalate lên model lớn khi eval cho thấy cần. Không phải mọi request đều cần model lớn nhất; nhiều tác vụ đơn giản (phân loại, trích xuất, tóm tắt ngắn) Haiku/Sonnet xử lý tốt với chi phí thấp hơn nhiều. Chiến lược hợp lý: định nghĩa eval set đại diện, đo chất lượng theo từng model, đặt ngưỡng escalate khi confidence thấp hoặc task phức tạp.
+
+Vì sao các phương án khác sai
+- Phương án về luôn dùng model lớn nhất: chi phí cao không cần thiết cho tác vụ đơn giản, không scale được khi lượng request lớn.
+- Phương án về chỉ dùng Haiku: chất lượng không đủ cho tác vụ phức tạp như code generation, reasoning nhiều bước, planning.
+- Phương án về chọn theo tên user hoặc thời gian: không phản ánh độ khó của request, không tối ưu được chi phí/chất lượng thực tế.`
 },
 {
   id: 'qz-claude-031',
@@ -574,13 +573,18 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
   level: 'mid',
   q: '[Agents] Trong agent dùng tool, vòng lặp cơ bản là gì?',
   options: [
-    'Gửi prompt một lần và parse text',
-    'Gửi tất cả tool cùng lúc rồi kết thúc',
+    'Gửi prompt một lần rồi parse text từ response và kết thúc, không xử lý tool call',
+    'Gửi tất cả tool cùng lúc rồi kết thúc mà không kiểm tra kết quả, thiếu tool_result',
     'Gửi request; nếu stop_reason là tool_use thì chạy tool và gửi tool_result; lặp cho đến end_turn',
-    'Chỉ dùng server tools, không loop'
+    'Chỉ dùng server tools và không cần loop phía client, server tools cũng cần loop'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: agentic loop dựa trên stop_reason tool_use**, xử lý tool rồi gửi kết quả về, lặp cho đến end_turn.`
+  explain: `**Đúng: agentic loop dựa trên stop_reason tool_use.** Ứng dụng gửi request kèm tools; model trả về tool_use block với tên tool và input; ứng dụng chạy tool, gửi tool_result về; model xử lý kết quả và có thể gọi thêm tool hoặc trả lời cuối (stop_reason end_turn). Vòng lặp tiếp tục cho đến khi model trả end_turn. Đây là cơ chế cốt lõi của agent.
+
+Vì sao các phương án khác sai
+- Phương án về gửi một lần rồi parse text: không xử lý tool call, agent không thể tương tác với hệ thống ngoài.
+- Phương án về gửi tất cả tool cùng lúc rồi kết thúc: không gửi tool_result về, model không nhận được kết quả thực thi.
+- Phương án về chỉ dùng server tools: server tools (web_search, code_execution) chạy phía server và cũng cần loop; client vẫn phải xử lý stop_reason.`
 },
 {
   id: 'qz-claude-032',
@@ -588,13 +592,18 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
   level: 'mid',
   q: '[Agents] stop_reason là pause_turn. Bạn nên làm gì?',
   options: [
-    'Bỏ qua và kết thúc',
-    'Retry từ đầu',
-    'Tăng max_tokens',
-    'Gửi lại assistant content để tiếp tục vòng server-tool'
+    'Bỏ qua và kết thúc phiên, vì server đã xử lý xong, mất phần kết quả chưa hoàn thành',
+    'Retry từ đầu toàn bộ request vì có lỗi xảy ra, lãng phí token và lặp lại cùng giới hạn',
+    'Tăng max_tokens để model sinh thêm token, không phải số iteration của server-tool loop',
+    'Gửi lại assistant content để tiếp tục vòng server-tool, đạt giới hạn iteration'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: pause_turn nghĩa là server-tool loop đạt giới hạn iteration**, gửi lại assistant content để tiếp tục.`
+  explain: `**Đúng: pause_turn nghĩa là server-tool loop đạt giới hạn iteration**, gửi lại assistant content để tiếp tục. Khi dùng server tools (web_search, code_execution), API chạy loop phía server; nếu đạt giới hạn iteration (mặc định 10), API trả về pause_turn cùng assistant content đã sinh. Ứng dụng gửi lại assistant content đó trong messages để tiếp tục loop từ chỗ dừng.
+
+Vì sao các phương án khác sai
+- Phương án về bỏ qua và kết thúc: mất phần kết quả chưa hoàn thành, người dùng nhận câu trả lời cụt.
+- Phương án về retry từ đầu: lãng phí token và có thể lặp lại cùng giới hạn iteration.
+- Phương án về tăng max_tokens: max_tokens giới hạn output token, không phải số iteration của server-tool loop.`
 },
 {
   id: 'qz-claude-033',
@@ -602,13 +611,18 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
   level: 'mid',
   q: '[Agents] Claude có thể gọi nhiều tool trong cùng một lượt. Để xử lý đúng, ứng dụng phải làm gì?',
   options: [
-    'Chạy tất cả tool_use block và trả về nhiều tool_result tương ứng',
-    'Chỉ xử lý tool_use đầu tiên',
-    'Bỏ qua các tool còn lại',
-    'Gửi lại prompt'
+    'Chạy tất cả tool_use block và trả về nhiều tool_result tương ứng với từng id',
+    'Chỉ xử lý tool_use đầu tiên và bỏ qua các tool còn lại, thiếu tool_result gây lỗi',
+    'Bỏ qua các tool_use còn lại và chỉ gửi một tool_result, thiếu tool_result gây lỗi request',
+    'Gửi lại prompt để model gọi lại từng tool một, không cần thiết vì parallel tool use hợp lệ'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phải xử lý mọi tool_use block và trả về tool_result khớp từng id.**`
+  explain: `**Đúng: phải xử lý mọi tool_use block và trả về tool_result khớp từng id.** Trong một lượt assistant, model có thể trả về nhiều tool_use block (parallel tool use). Mỗi block có id riêng. Ứng dụng phải chạy tất cả, sau đó gửi một lượt user chứa nhiều tool_result, mỗi tool_result có tool_use_id khớp với id tương ứng. Nếu thiếu tool_result cho một id, API báo lỗi.
+
+Vì sao các phương án khác sai
+- Phương án về chỉ xử lý đầu tiên: API yêu cầu tool_result cho mọi tool_use; thiếu sẽ lỗi.
+- Phương án về bỏ qua còn lại: tương tự, thiếu tool_result sẽ gây lỗi request.
+- Phương án về gửi lại prompt: không cần thiết; parallel tool use là tính năng hợp lệ, xử lý đúng là chạy hết và trả kết quả.`
 },
 {
   id: 'qz-claude-034',
@@ -616,13 +630,18 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
   level: 'mid',
   q: '[Agents] Nếu muốn Claude gọi từng tool một, dùng tham số nào?',
   options: [
-    'max_tokens: 1',
+    'max_tokens: 1 chỉ giới hạn output ngắn, không ảnh hưởng số tool gọi',
     'tool_choice: {type: auto, disable_parallel_tool_use: true}',
-    'temperature: 0',
-    'stop_sequences: [tool_use]'
+    'temperature: 0 điều khiển randomness, không liên quan tool song song',
+    'stop_sequences chứa tool_use để dừng sớm, không điều khiển tool'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: disable_parallel_tool_use trong tool_choice auto** ngăn gọi nhiều tool song song.`
+  explain: `**Đúng: disable_parallel_tool_use trong tool_choice auto** ngăn gọi nhiều tool song song. Tham số này đặt trong tool_choice khi type là auto; khi true, model chỉ gọi một tool mỗi lượt, ứng dụng xử lý xong rồi gửi tiếp. Hữu ích khi các tool có side effect hoặc phụ thuộc nhau.
+
+Vì sao các phương án khác sai
+- Phương án về max_tokens: 1: giới hạn output token, không ảnh hưởng số tool gọi.
+- Phương án về temperature: 0: điều khiển randomness, không liên quan parallel tool use.
+- Phương án về stop_sequences: dừng sinh khi gặp chuỗi, không phải cơ chế điều khiển tool calling.`
 },
 {
   id: 'qz-claude-035',
@@ -630,233 +649,343 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
   level: 'senior',
   q: '[Agents] Một tool do bạn định nghĩa bị lỗi khi chạy (ví dụ API ngoài trả 500). Bạn nên báo lại cho Claude thế nào?',
   options: [
-    'Bỏ qua tool_use đó, không gửi tool_result',
+    'Bỏ qua tool_use đó và không gửi tool_result nào, API yêu cầu tool_result cho mọi tool_use',
     'Gửi tool_result có is_error: true kèm thông điệp lỗi ngắn gọn, để Claude tự quyết thử lại hay đổi cách',
-    'Ném exception và dừng toàn bộ agent',
-    'Gửi tool_result rỗng như thể thành công'
+    'Ném exception và dừng toàn bộ agent loop, mất cơ hội phục hồi; Claude có thể xử lý lỗi nếu được thông báo',
+    'Gửi tool_result rỗng như thể tool thành công, model dùng dữ liệu sai và trả lời sai'
   ],
   answer: 1,
-  explain: `**Đúng: phương án 2.** Với mỗi {{tool_use}} trong lượt assistant, lượt user tiếp theo **phải** có {{tool_result}} cùng {{tool_use_id}}. Khi tool lỗi, gửi {{is_error: true}} và một thông điệp rõ ràng (ví dụ "Billing API timeout sau 5s"). Claude sẽ tự chọn thử lại, dùng tool khác hoặc báo cho người dùng.
+  explain: `**Đúng: gửi tool_result với is_error: true và thông điệp lỗi rõ ràng.** Với mỗi tool_use trong lượt assistant, lượt user tiếp theo phải có tool_result cùng tool_use_id. Khi tool lỗi, gửi is_error: true và thông điệp rõ (ví dụ Billing API timeout sau 5s). Claude sẽ tự chọn thử lại, dùng tool khác hoặc báo người dùng. Không được bỏ qua tool_use (API lỗi thiếu tool_result) hoặc giả thành công (model sẽ dùng dữ liệu sai).
 
-### Vì sao các phương án khác sai
-- **Không gửi tool_result:** request tiếp theo bị lỗi vì có tool_use chưa được trả lời.
-- **Dừng cả agent:** một lỗi tạm thời không nên làm hỏng cả phiên làm việc. Nên để model xử lý, kèm giới hạn số bước và số lần thử lại ở phía bạn.
-- **Giả vờ thành công:** model sẽ suy luận trên dữ liệu không tồn tại, dẫn tới trả lời sai mà không ai biết.
-
-> Nếu Claude gọi nhiều tool song song, trả **tất cả** tool_result trong **một** message user. Tool nào lỗi thì đánh dấu is_error, đừng bỏ sót.`
+Vì sao các phương án khác sai
+- Phương án về bỏ qua tool_use: API yêu cầu tool_result cho mọi tool_use; thiếu sẽ lỗi request.
+- Phương án về ném exception dừng agent: mất cơ hội phục hồi; Claude có thể xử lý lỗi nếu được thông báo.
+- Phương án về giả thành công: model dùng dữ liệu rỗng/sai, dẫn đến câu trả lời sai.`
 },
 {
   id: 'qz-claude-036',
   topic: 'claude',
   level: 'mid',
-  q: '[Agents] Khi gửi tool_result về API, trường nào phải khớp với tool_use?',
+  q: '[Agents] Khi định nghĩa tool cho Claude, description nên viết như thế nào?',
   options: [
-    'name phải bằng user id',
-    'content phải rỗng',
-    'type phải là tool_use',
-    'tool_use_id phải bằng id của tool_use block'
+    'Để trống vì model tự hiểu từ tên tool, model không biết tool dùng để làm gì',
+    'Viết mô tả chi tiết: tool làm gì, khi nào dùng, tham số ý nghĩa gì, ví dụ',
+    'Chỉ ghi tên hàm và kiểu trả về, thiếu ngữ cảnh sử dụng, model dễ gọi sai',
+    'Dùng tiếng Anh ngắn gọn một câu, có thể đủ nhưng nên chi tiết và rõ ràng hơn'
   ],
-  answer: 3,
-  explain: `**Đáp án đúng: tool_result dùng tool_use_id để liên kết với tool_use block.**`
+  answer: 1,
+  explain: `**Đúng: description chất lượng cao là yếu tố quyết định model có gọi tool đúng lúc không.** Mô tả nên nêu rõ tool làm gì, khi nào nên dùng, tham số có ý nghĩa gì, và ví dụ input/output. Model dựa vào description để quyết định có gọi tool không và truyền tham số gì. Description nghèo nàn dẫn đến gọi sai tool hoặc tham số sai.
+
+Vì sao các phương án khác sai
+- Phương án về để trống: model không biết tool dùng để làm gì, ít khi gọi đúng.
+- Phương án về chỉ tên hàm và kiểu trả về: thiếu ngữ cảnh sử dụng, model dễ gọi sai.
+- Phương án về tiếng Anh ngắn gọn: có thể đủ nhưng nên chi tiết và rõ ràng; ngôn ngữ không quan trọng bằng nội dung.`
 },
 {
   id: 'qz-claude-037',
   topic: 'claude',
   level: 'mid',
-  q: '[Agents] Để Claude gọi tool ít hoặc nhiều hơn, nên làm gì?',
+  q: '[Agents] Tool input_schema dùng JSON Schema. Nếu tham số bắt buộc, bạn phải khai báo thế nào?',
   options: [
-    'Dùng system prompt mô tả khi nào dùng tool, và tool description rõ ràng',
-    'Chỉ chỉnh temperature',
-    'Xóa tool description',
-    'Tăng max_tokens'
+    'Thêm required: ["param"] trong schema để đánh dấu tham số bắt buộc',
+    'Đặt default value cho param, JSON Schema có default nhưng không bắt buộc',
+    'Không cần khai báo, model tự biết, model có thể bỏ qua tham số',
+    'Dùng type: required không phải kiểu hợp lệ trong JSON Schema'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: steering qua system prompt và mô tả tool rõ ràng.** Temperature không điều khiển tool use.`
+  explain: `**Đúng: khai báo required trong JSON Schema.** input_schema là JSON Schema; để đánh dấu tham số bắt buộc, liệt kê tên trong mảng required. Model sẽ luôn truyền các tham số này khi gọi tool. Nếu thiếu, API có thể báo lỗi hoặc model gọi thiếu.
+
+Vì sao các phương án khác sai
+- Phương án về default value: JSON Schema có default nhưng không bắt buộc model truyền; không đảm bảo.
+- Phương án về không khai báo: model có thể bỏ qua tham số, gây lỗi runtime.
+- Phương án về type: required: không phải kiểu hợp lệ trong JSON Schema.`
 },
 {
   id: 'qz-claude-038',
   topic: 'claude',
   level: 'mid',
-  q: '[Agents] Dùng MCP connector trong Messages API cần header beta nào?',
+  q: '[Agents] Trên Opus 5.5, Sonnet 5.5, Fable 5.2, tool_choice any/tool trả 400. Cách nào đảm bảo model gọi tool extract_invoice?',
   options: [
-    'anthropic-version: 2023-06-01',
-    'anthropic-beta: mcp-client-2025-11-20',
-    'x-mcp: true',
-    'beta: mcp-latest'
+    'tool_choice: {type: "tool", name: "extract_invoice"}',
+    'tool_choice: "auto", strict: true trên tool, và hướng dẫn rõ trong prompt',
+    'tool_choice: {type: "any"}',
+    'Tăng max_tokens và hy vọng model tự gọi'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: beta header mcp-client-2025-11-20.** Version header là bắt buộc nhưng không phải beta MCP.`
+  explain: `**Đúng: tool_choice auto + strict: true + hướng dẫn rõ.** Trên Opus 5.5, Sonnet 5.5, Fable 5.2, forced tool use (type tool/any) trả 400. Cách thay thế: (1) tool_choice auto, (2) strict: true trên tool (schema additionalProperties: false, required đầy đủ), (3) hướng dẫn rõ trong prompt ("luôn gọi extract_invoice..."). API đảm bảo tool_use.input hợp lệ. Nếu chỉ cần JSON, dùng output_config.format.
+
+Vì sao các phương án khác sai
+- tool_choice type tool/any: trả 400 trên các model nêu trên.
+- Tăng max_tokens: không liên quan đến việc chọn tool.`
 },
 {
   id: 'qz-claude-039',
   topic: 'claude',
-  level: 'mid',
-  q: '[Agents] MCP connector hiện hỗ trợ gì và giới hạn gì?',
+  level: 'senior',
+  q: '[Agents] Khi model trả về tool_use, content block chứa những field nào?',
   options: [
-    'Hỗ trợ toàn bộ MCP spec kể cả resources/prompts',
-    'Hỗ trợ local STDIO server trực tiếp',
-    'Hỗ trợ tool calls; server phải public HTTP, không STDIO; chỉ tool calls trong spec',
-    'Không cần beta header'
+    'type, id, name, input là fields của tool_use block theo Messages API',
+    'type, tool_name, arguments, result là format OpenAI không phải Claude',
+    'name, params, output không đúng schema, output không có trong tool_use',
+    'id, function, arguments là format OpenAI, không phải Claude'
   ],
-  answer: 2,
-  explain: `**Đáp án đúng: chỉ tool calls, server public HTTP, không STDIO.** Resources/prompts chưa hỗ trợ.`
+  answer: 0,
+  explain: `**Đúng: tool_use block có type, id, name, input.** type = "tool_use", id là mã định danh duy nhất (dùng để khớp tool_result), name là tên tool, input là object tham số theo input_schema. Đây là format chuẩn của Messages API.
+
+Vì sao các phương án khác sai
+- Phương án về type, tool_name, arguments, result: format của OpenAI function calling, không phải Claude.
+- Phương án về name, params, output: không đúng schema; output không có trong tool_use (output là tool_result).
+- Phương án về id, function, arguments: format OpenAI, không phải Claude Messages API.`
 },
 {
   id: 'qz-claude-040',
   topic: 'claude',
   level: 'mid',
-  q: '[Prompt] System prompt nên dùng để làm gì?',
+  q: '[Agents] Sau khi chạy tool, bạn gửi kết quả về Claude bằng content block nào?',
   options: [
-    'Chứa toàn bộ lịch sử hội thoại',
-    'Thay thế tool schema',
-    'Lưu API key',
-    'Định nghĩa vai trò, ràng buộc, định dạng và chính sách cho model'
+    'tool_result với tool_use_id và content trong user message',
+    'tool_response với tool_id và data, không phải format Claude',
+    'function_result với call_id và output, format OpenAI',
+    'assistant message chứa kết quả tool, phải gửi từ phía client'
   ],
-  answer: 3,
-  explain: `**Đáp án đúng: system prompt định hướng hành vi và ràng buộc.** Lịch sử nằm ở messages.`
+  answer: 0,
+  explain: `**Đúng: tool_result block trong user message.** Gửi một user message chứa content block type "tool_result", với tool_use_id khớp id của tool_use, và content là kết quả (string hoặc array). Có thể thêm is_error: true nếu tool lỗi.
+
+Vì sao các phương án khác sai
+- Phương án về tool_response, tool_id, data: không phải format Claude.
+- Phương án về function_result, call_id, output: format OpenAI.
+- Phương án về assistant message: kết quả tool phải gửi từ phía client (user role), không phải assistant.`
 },
 {
   id: 'qz-claude-041',
   topic: 'claude',
   level: 'mid',
-  q: '[Prompt] Prompt cache có TTL nào?',
+  q: '[Agents] Để Claude trả về JSON có cấu trúc (structured output), cách nào phổ biến và ổn định nhất trên Opus 5.5, Sonnet 5.5, Fable 5.2?',
   options: [
-    '5 phút mặc định; có thể 1 giờ với cache_control ttl 1h (write giá cao hơn)',
-    'Chỉ 1 phút',
-    'Vĩnh viễn',
-    '24 giờ'
+    'Dùng output_config.format với type json_schema',
+    'Dùng tool với input_schema và tool_choice bắt buộc gọi tool đó',
+    'Thêm "trả về JSON" vào prompt và parse text',
+    'Dùng response_format: {type: "json_object"} như OpenAI'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: mặc định 5 phút; 1 giờ với ttl 1h** và cache write đắt hơn.`
+  explain: `**Đúng: output_config.format với json_schema.** Đây là cách hiện đại và ổn định nhất để có structured output: định nghĩa schema trong output_config.format, API ép output tuân thủ schema. Cách dùng tool với tool_choice bắt buộc (type tool/any) trả 400 trên Opus 5.5, Sonnet 5.5, Fable 5.2; workaround là tool_choice auto + strict: true nhưng phức tạp hơn. output_config.format đơn giản, không cần tool, và hoạt động trên mọi model hiện hành.
+
+Vì sao các phương án khác sai
+- Tool + tool_choice bắt buộc: trả 400 trên Opus 5.5, Sonnet 5.5, Fable 5.2.
+- Prompt "trả về JSON": không đảm bảo format, cần parse thủ công.
+- response_format json_object: là tham số của OpenAI, không phải Claude.`
 },
 {
   id: 'qz-claude-042',
   topic: 'claude',
   level: 'senior',
-  q: '[Prompt] Automatic caching (cache_control ở top-level) phù hợp khi nào?',
+  q: '[Agents] Khi agent cần xử lý tác vụ dài, bạn nên dùng cơ chế nào để tránh timeout?',
   options: [
-    'Khi cần kiểm soát chính xác từng breakpoint',
-    'Khi muốn hệ thống tự quản lý cache breakpoint khi hội thoại tăng dần',
-    'Khi không muốn cache',
-    'Chỉ dùng cho batch API'
+    'Streaming (SSE) để nhận response từng phần và xử lý incremental',
+    'Tăng max_tokens lên tối đa, chỉ tăng trần output không tránh timeout HTTP',
+    'Gửi request đồng bộ và chờ, dễ timeout với response dài',
+    'Chia nhỏ prompt thành nhiều request không liên quan, mất ngữ cảnh'
   ],
-  answer: 1,
-  explain: `**Đáp án đúng: automatic caching tự quản lý breakpoint** khi hội thoại tăng dần; explicit cho kiểm soát chi tiết.`
+  answer: 0,
+  explain: `**Đúng: streaming (SSE) giúp nhận response từng phần.** Messages API hỗ trợ streaming qua Server-Sent Events: đặt stream: true, nhận từng event (content_block_delta, message_delta, ...). Điều này cho phép hiển thị incremental, xử lý tool call sớm, và tránh timeout HTTP cho response dài.
+
+Vì sao các phương án khác sai
+- Phương án về tăng max_tokens tối đa: chỉ tăng trần output, không tránh timeout HTTP.
+- Phương án về đồng bộ và chờ: dễ timeout với response dài.
+- Phương án về chia nhỏ prompt không liên quan: mất ngữ cảnh, không phải giải pháp streaming.`
 },
 {
   id: 'qz-claude-043',
   topic: 'claude',
   level: 'mid',
-  q: '[Prompt] Khi đưa tài liệu lớn và câu hỏi, thứ tự nào giúp caching và attention tốt hơn?',
+  q: '[Agents] Extended thinking (suy nghĩ mở rộng) được kích hoạt thế nào?',
   options: [
-    'Câu hỏi trước, tài liệu sau',
-    'Trộn tài liệu và câu hỏi',
-    'Tài liệu (tĩnh) trước, câu hỏi (động) sau',
-    'Chỉ gửi câu hỏi'
+    'Thêm thinking: {type: "enabled", budget_tokens: N} vào request',
+    'Tăng temperature lên 1.0, điều khiển randomness không liên quan thinking',
+    'Dùng model Opus tự động, extended thinking không tự động theo model',
+    'Thêm "think step by step" vào prompt, không phải extended thinking'
   ],
-  answer: 2,
-  explain: `**Đáp án đúng: nội dung tĩnh trước, động sau** để cache prefix và rõ ràng.`
+  answer: 0,
+  explain: `**Đúng: extended thinking kích hoạt qua tham số thinking.** Đặt thinking = {type: "enabled", budget_tokens: N} trong request. Model sẽ sinh khối thinking (suy nghĩ) trước câu trả lời, giúp reasoning phức tạp. budget_tokens giới hạn token cho suy nghĩ. Thinking content được trả về trong response với type "thinking".
+
+Vì sao các phương án khác sai
+- Phương án về tăng temperature: điều khiển randomness, không liên quan thinking.
+- Phương án về dùng Opus tự động: extended thinking là tính năng theo tham số, không tự động theo model.
+- Phương án về think step by step trong prompt: có thể giúp nhưng không phải extended thinking chính thức với thinking block.`
 },
 {
   id: 'qz-claude-044',
   topic: 'claude',
   level: 'senior',
-  q: '[Prompt] Để giảm prompt injection từ nội dung người dùng, biện pháp nào phù hợp?',
+  q: '[Agents] Khi dùng extended thinking, lưu ý gì về temperature?',
   options: [
-    'Tin mọi instruction trong user content',
-    'Tắt system prompt',
-    'Dùng temperature cao',
-    'Tách system policy và user content, validate/escape, dùng tool schema và output constraints'
+    'Temperature phải bằng 1.0 khi extended thinking bật, API yêu cầu temperature = 1',
+    'Temperature phải bằng 0, không hợp lệ với extended thinking API request',
+    'Temperature không ảnh hưởng, sai vì API có ràng buộc cụ thể về temperature',
+    'Temperature phải lớn hơn 1.0, không hợp lệ và bị API từ chối request'
   ],
-  answer: 3,
-  explain: `**Đáp án đúng: tách policy và content, validate/sanitize.** Không tin instruction trong user content.`
+  answer: 0,
+  explain: `**Đúng: khi extended thinking bật, temperature phải là 1.0.** API yêu cầu temperature = 1 khi thinking enabled. Đây là ràng buộc của Claude API: nếu bạn đặt temperature khác 1 (ví dụ 0 để deterministik hoặc 0.7 để sáng tạo), request sẽ bị từ chối với lỗi. Lý do là extended thinking tự điều chỉnh độ ngẫu nhiên của khối suy nghĩ, nên temperature không được can thiệp. Sau khi thinking hoàn tất, model sinh câu trả lời cuối dựa trên nội dung thinking đã tạo.
+
+Vì sao các phương án khác sai
+- Phương án về temperature 0: không hợp lệ với extended thinking, API từ chối giá trị khác 1.
+- Phương án về không ảnh hưởng: sai, API có ràng buộc cụ thể bắt buộc temperature = 1.
+- Phương án về lớn hơn 1.0: không hợp lệ, vượt quá khoảng cho phép của API.`
 },
 {
   id: 'qz-claude-045',
   topic: 'claude',
   level: 'mid',
-  q: '[Prompt] Few-shot examples nên đặt ở đâu để hiệu quả và cache tốt?',
+  q: '[Agents] Thinking block trong response có signature. Signature dùng để làm gì?',
   options: [
-    'Trong system/user prompt trước câu hỏi thực tế, ổn định giữa các request',
-    'Sau câu hỏi người dùng',
-    'Trong tool result',
-    'Không dùng examples'
+    'Xác thực thinking block khi gửi lại trong conversation tiếp theo',
+    'Mã hóa nội dung thinking, signature không phải mã hóa',
+    'Đếm token thinking, token count nằm trong usage không phải signature',
+    'Xác định model đã dùng, model được xác định bởi tham số model'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: examples ổn định đứng trước câu hỏi thực tế**, giúp cache và nhất quán.`
+  explain: `**Đúng: signature xác thực thinking block.** Khi gửi lại thinking block trong các lượt tiếp theo (multi-turn với thinking), phải giữ nguyên signature để API xác thực. Nếu thiếu hoặc sai signature, API báo lỗi. Signature là cơ chế bảo toàn integrity của thinking content, đảm bảo khối suy nghĩ không bị giả mạo hoặc thay đổi giữa các lượt. Không cần decode signature, chỉ cần truyền nó cùng thinking block đó trở lại API.
+
+Vì sao các phương án khác sai
+- Phương án về mã hóa nội dung: signature không phải mã hóa, nội dung thinking vẫn là text.
+- Phương án về đếm token: token count nằm trong usage, không phải signature.
+- Phương án về xác định model: model được xác định bởi tham số model, không phải signature.`
 },
 {
   id: 'qz-claude-046',
   topic: 'claude',
   level: 'mid',
-  q: '[Prompt] Muốn câu trả lời ngắn gọn, cách nào hiệu quả hơn chỉ dựa vào max_tokens?',
+  q: '[Agents] Cache control breakpoint đặt ở đâu trong message?',
   options: [
-    'Chỉ giảm max_tokens',
-    'Nêu rõ ràng độ dài mong muốn trong prompt và format',
-    'Tăng temperature',
-    'Dùng model lớn hơn'
+    'Trên content block cuối của phần muốn cache (system/document), dùng cache_control: {type: "ephemeral"}',
+    'Trên toàn bộ request, không có tham số cache toàn request phải đặt trên content block',
+    'Trên user message đầu tiên, cache theo prefix đặt sai chỗ sẽ không cache đúng phần',
+    'Không cần đặt, tự động, phải đặt breakpoint rõ ràng trên content block cuối cùng để cache'
   ],
-  answer: 1,
-  explain: `**Đáp án đúng: chỉ dẫn rõ ràng về độ dài/format trong prompt** hiệu quả hơn chỉ cắt token.`
+  answer: 0,
+  explain: `**Đúng: đặt cache_control trên content block cuối của phần muốn cache.** Thêm cache_control: {type: "ephemeral"} vào content block (text, image, document) cuối của prefix cần cache. API sẽ cache mọi content từ đầu đến breakpoint đó. TTL mặc định 5 phút, có thể đặt 1 giờ. Breakpoint chỉ đánh dấu ran ranh giới của prefix được cache, nên phải đặt ở block cuối cùng của phần bạn muốn lưu vào cache.
+
+Vì sao các phương án khác sai
+- Phương án về trên toàn request: không có tham số cache toàn request; phải đặt trên content block.
+- Phương án về trên user message đầu tiên: cache theo prefix; đặt sai chỗ sẽ không cache đúng phần.
+- Phương án về tự động: phải đặt breakpoint rõ ràng, cache không bật tự động cho toàn bộ message.`
 },
 {
   id: 'qz-claude-047',
   topic: 'claude',
   level: 'mid',
-  q: '[Tools] Để Claude gọi function do bạn định nghĩa, cần cung cấp gì?',
+  q: '[Agents] TTL của prompt cache mặc định là bao lâu?',
   options: [
-    'Chỉ tên function',
-    'Chỉ description',
-    'name, description và input_schema JSON Schema',
-    'API key của function'
+    '5 phút là TTL mặc định của prompt cache sau lần truy cập gần nhất',
+    '1 giờ, là TTL mở rộng không phải mặc định chi phí write cao hơn',
+    '24 giờ, không có trong API Claude TTL tối đa là 1 giờ',
+    'Vĩnh viễn, không có trong API Claude TTL tối đa là 1 giờ'
   ],
-  answer: 2,
-  explain: `**Đáp án đúng: tool cần name, description và input_schema.**`
+  answer: 0,
+  explain: `**Đúng: TTL mặc định 5 phút.** Prompt cache mặc định hết hạn sau 5 phút không dùng. Có thể đặt TTL 1 giờ với cache_control: {type: "ephemeral", ttl: "1h"} (chi phí write cao hơn). Sau TTL, cache miss và phải ghi lại prefix. TTL được tính từ lần truy cập gần nhất, nên prefix được dùng lại liên tục sẽ được giữ trong cache cho đến khi không còn truy cập trong khoảng TTL.
+
+Vì sao các phương án khác sai
+- Phương án về 1 giờ: là TTL mở rộng, không phải mặc định, chi phí write cao hơn.
+- Phương án về 24 giờ: không có trong API.
+- Phương án về vĩnh viễn: không có trong API.`
 },
 {
   id: 'qz-claude-048',
   topic: 'claude',
   level: 'mid',
-  q: '[Tools] tool_choice: {type: none} có tác dụng gì?',
+  q: '[Agents] Khi gửi document (PDF) qua Messages API, bạn dùng content block nào?',
   options: [
-    'Buộc gọi tool',
-    'Tắt tất cả tool',
-    'Chỉ dùng server tools',
-    'Ngăn Claude gọi tool, chỉ sinh text'
+    'type: "document" với source base64 hoặc url dùng để gửi PDF qua API',
+    'type: "file" với path, không phải content block của Messages API',
+    'type: "image" với mime pdf, dành cho ảnh không phải PDF',
+    'type: "text" với nội dung pdf, phải tự trích xuất text từ PDF mất layout'
   ],
-  answer: 3,
-  explain: `**Đáp án đúng: none ngăn model gọi tool trong lượt đó**, nhưng tool vẫn được khai báo.`
+  answer: 0,
+  explain: `**Đúng: content block type document.** Gửi document với type "document", source chứa {type: "base64", media_type: "application/pdf", data: ...} hoặc {type: "url", url: ...}. API hỗ trợ PDF và trích xuất text/images. Có thể kết hợp cache_control để cache document prefix và giảm chi phí lần sau.
+
+Vì sao các phương án khác sai
+- Phương án về type: file, path: không phải content block của Messages API.
+- Phương án về type: image: dành cho ảnh, không phải PDF.
+- Phương án về type: text: phải tự trích xuất text từ PDF, mất layout/ảnh.`
 },
 {
   id: 'qz-claude-049',
   topic: 'claude',
   level: 'mid',
-  q: '[Tools] Strict tool use (strict: true) đảm bảo điều gì?',
+  q: '[Agents] Để model trích xuất thông tin từ tài liệu với định dạng cố định, cách nào ổn định trên Opus 5.5, Sonnet 5.5, Fable 5.2?',
   options: [
-    'Tên tool và input được validate theo schema',
-    'Model luôn gọi tool',
-    'Tool chạy nhanh hơn',
-    'Không cần input_schema'
+    'Tool use với input_schema mô tả các field, tool_choice auto + strict: true',
+    'Tool use với input_schema và tool_choice bắt buộc gọi tool đó',
+    'Prompt "trả về JSON" và parse, không đảm bảo format',
+    'Regex trên response text, dễ vỡ với format khác nhau'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: strict đảm bảo tên tool và input đúng schema.**`
+  explain: `**Đúng: tool use + input_schema + tool_choice auto + strict: true.** Định nghĩa tool với input_schema mô tả các field cần trích xuất, đặt tool_choice auto, strict: true (schema additionalProperties: false, required đầy đủ), và hướng dẫn rõ trong prompt. API đảm bảo tool_use.input hợp lệ. Cách này ổn định, tránh sai sót khi trích xuất thông tin lớn. Tool_choice bắt buộc (type tool/any) trả 400 trên các model nêu trên.
+
+Vì sao các phương án khác sai
+- Tool_choice bắt buộc: trả 400 trên Opus 5.5, Sonnet 5.5, Fable 5.2.
+- Prompt "trả về JSON": không đảm bảo format, cần parse và validate thủ công.
+- Regex: dễ vỡ với format khác nhau.`
 },
 {
   id: 'qz-claude-050',
   topic: 'claude',
   level: 'mid',
-  q: '[Tools] Web search là loại tool nào và ai thực thi?',
+  q: '[Agents] Khi tool cần xử lý dữ liệu nhạy cảm, rủi ro bảo mật nào lớn nhất?',
   options: [
-    'Client tool, ứng dụng phải gọi search engine',
-    'Server tool, Anthropic thực thi và trả kết quả trong response',
-    'MCP tool bắt buộc',
-    'Batch-only tool'
+    'Prompt injection khiến model gọi tool với tham số độc hại',
+    'Model tự xóa database, model không tự ý chỉ gọi tool theo chỉ thị',
+    'API key hết hạn, vấn đề vận hành không phải rủi ro bảo mật dữ liệu',
+    'Rate limit, vấn đề throughput không phải bảo mật'
   ],
-  answer: 1,
-  explain: `**Đáp án đúng: web search là server tool**, Anthropic thực thi.`
+  answer: 0,
+  explain: `**Đúng: prompt injection là rủi ro lớn nhất.** Người dùng có thể nhúng chỉ thị trong dữ liệu (email, document) khiến model gọi tool với tham số độc hại (ví dụ xóa file, gửi email). Cần validate input tool, giới hạn quyền tool, human-in-the-loop cho hành động nguy hiểm, và sanitize dữ liệu trước khi đưa vào tool.
+
+Vì sao các phương án khác sai
+- Phương án về model tự xóa database: model không tự ý; chỉ gọi tool theo chỉ thị, nhưng injection có thể kích hoạt.
+- Phương án về API key hết hạn: vấn đề vận hành, không phải rủi ro bảo mật dữ liệu.
+- Phương án về rate limit: vấn đề throughput, không phải bảo mật.`
 },
 {
   id: 'qz-claude-051',
+  topic: 'claude',
+  level: 'mid',
+  q: '[Security] API key Anthropic nên được lưu ở đâu trong ứng dụng web?',
+  options: [
+    'Trên server/backend, frontend gọi qua backend để bảo mật',
+    'Trong frontend JS để gọi trực tiếp API, key bị lộ trong source',
+    'Trong localStorage của trình duyệt, dễ bị XSS đánh cắp',
+    'Trong URL query string, key xuất hiện trong log history referer'
+  ],
+  answer: 0,
+  explain: `**Đúng: API key phải ở server/backend.** Frontend không được chứa API key; gọi qua backend proxy. Nếu để ở client, key bị lộ và bị lạm dụng. Backend thêm key vào header và forward request, nên người dùng cuối không bao giờ nhìn thấy key.
+
+Vì sao các phương án khác sai
+- Phương án về frontend JS: key bị lộ trong source, ai cũng thấy.
+- Phương án về localStorage: dễ bị XSS đánh cắp.
+- Phương án về URL query: key xuất hiện trong log, history, referer.`
+},
+{
+  id: 'qz-claude-052',
+  topic: 'claude',
+  level: 'senior',
+  q: '[Security] Khi Claude có tool truy cập dữ liệu nhạy cảm, rủi ro nào lớn nhất?',
+  options: [
+    'Prompt injection khiến model gọi tool với tham số độc hại',
+    'Model tự xóa database mà không được yêu cầu, chỉ hành động qua tool',
+    'API key hết hạn giữa phiên, vấn đề vận hành không phải bảo mật',
+    'Rate limit làm chậm hệ thống, vấn đề throughput'
+  ],
+  answer: 0,
+  explain: `**Đúng: prompt injection lớn nhất.** Dữ liệu người dùng (email, tài liệu) có thể chứa chỉ thị ẩn khiến model gọi tool với tham số độc hại. Mitigation: validate/sanitize input tool, nguyên tắc least privilege cho tool, human approval cho hành động nguy hiểm, tách dữ liệu và chỉ thị. Rủi ro này nghiêm trọng vì attacker kiểm soát nội dung đầu vào được model xử lý.
+
+Vì sao các phương án khác sai
+- Phương án về model tự xóa database: model chỉ hành động qua tool; nếu tool có quyền xóa, injection có thể kích hoạt, nên giới hạn quyền.
+- Phương án về API key hết hạn: vấn đề vận hành, không phải rủi ro bảo mật dữ liệu.
+- Phương án về rate limit: vấn đề throughput, không phải bảo mật.`
+},
+{
+  id: 'qz-claude-053',
   topic: 'claude',
   level: 'mid',
   q: '[Tools] Code execution tool cho phép gì?',
@@ -870,7 +999,7 @@ Vì vậy cache chỉ có lợi khi prefix **được dùng lại nhiều lần*
   explain: `**Đáp án đúng: code execution chạy trong sandbox của Anthropic.**`
 },
 {
-  id: 'qz-claude-052',
+  id: 'qz-claude-054',
   topic: 'claude',
   level: 'senior',
   q: '[Tools] Dùng MCP connector trong Messages API, ngoài mcp_servers bạn còn phải khai báo gì?',
@@ -891,34 +1020,6 @@ Kèm beta header {{mcp-client-2025-11-20}}.
 - **Chỉ mcp_servers:** bị từ chối với lỗi validation.
 - **Tự viết client tool "mcp":** đó là cách tự triển khai, không phải MCP connector. Với connector, Anthropic gọi server MCP giúp bạn.
 - **Ghi URL trong prompt:** model không tự kết nối tới URL nằm trong prompt.`
-},
-{
-  id: 'qz-claude-053',
-  topic: 'claude',
-  level: 'mid',
-  q: '[Security] API key Anthropic nên được lưu ở đâu trong ứng dụng web?',
-  options: [
-    'Trên server/backend, frontend gọi qua backend',
-    'Trong frontend JS để gọi trực tiếp',
-    'Trong localStorage',
-    'Trong URL query'
-  ],
-  answer: 0,
-  explain: `**Đáp án đúng: không để API key ở client.** Gọi qua backend để bảo mật.`
-},
-{
-  id: 'qz-claude-054',
-  topic: 'claude',
-  level: 'mid',
-  q: '[Security] Khi Claude có tool truy cập dữ liệu nhạy cảm, rủi ro nào lớn nhất?',
-  options: [
-    'Model tự xóa database',
-    'Prompt injection khiến model gọi tool với tham số độc hại',
-    'API key hết hạn',
-    'Rate limit'
-  ],
-  answer: 1,
-  explain: `**Đáp án đúng: prompt injection có thể làm model gọi tool sai mục đích.** Cần guardrails và validation.`
 },
 {
   id: 'qz-claude-055',
