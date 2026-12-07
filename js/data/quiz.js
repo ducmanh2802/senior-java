@@ -1199,10 +1199,10 @@ Ngoài ra còn có: Spring Security 6 bỏ {{WebSecurityConfigurerAdapter}}, c�
   topic: 'spring', level: 'mid',
   q: 'Với Spring Boot 3, cách chuẩn để trả lỗi cho client REST API là gì?',
   options: [
-    'Trả về ResponseEntity với body tự do trong từng controller, không cần xử lý tập trung',
+    'Trả về ResponseEntity với body tự do trong từng controller, dễ dẫn tới payload không nhất quán và sót exception ngoài dự kiến',
     'Dùng @RestControllerAdvice với @ExceptionHandler và trả về ProblemDetail theo RFC 9457 để client có cấu trúc lỗi thống nhất',
-    'Bắt mọi exception ở tầng filter rồi trả về trang lỗi HTML',
-    'Dùng @ControllerAdvice chỉ để ghi log, còn phản hồi trả về theo mã lỗi HTTP đơn giản'
+    'Bắt mọi exception ở tầng filter rồi trả HTML, sai kiến trúc vì filter mất ngữ cảnh handler và API cần JSON',
+    'Dùng @ControllerAdvice chỉ để ghi log, mất lợi ích xử lý tập trung, client phải tự đoán lỗi từ mã HTTP'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Dùng @RestControllerAdvice với @ExceptionHandler và trả về ProblemDetail theo RFC 9457 để client có cấu trúc lỗi thống nhất.**
@@ -1241,9 +1241,9 @@ class ApiExceptionHandler {
   topic: 'jpa', level: 'senior',
   q: 'Một endpoint trả về danh sách {{Order}} kèm {{order.getItems()}}. Log Hibernate cho thấy 1 câu lấy order rồi N câu lấy items. Nguyên nhân và cách xử lý nào đúng?',
   options: [
-    'Lỗi do transaction kéo dài quá lâu, chỉ cần rút ngắn thời gian transaction là xong',
-    'Do thiếu @Transactional nên Hibernate không gom được câu query',
-    'Do thiếu index trên cột khoá ngoại, chỉ cần tạo thêm index là đủ',
+    'Lỗi do transaction kéo dài quá lâu, rút ngắn transaction không giảm số câu query mà còn giữ connection lâu hơn',
+    'Thiếu @Transactional không đổi số câu query; session đóng gây LazyInitializationException chứ không phải N+1',
+    'Thiếu index chỉ làm chậm một câu query, không thay đổi số lượng câu query; N+1 là vấn đề độc lập tồn tại song song',
     'Đây là hiện tượng N+1 select: collection lazy được tải theo từng entity, nên cần join fetch, EntityGraph hoặc @BatchSize'
   ],
   answer: 3,
@@ -1281,9 +1281,9 @@ Trong test, hãy assert số câu query để chống tái phát N+1 về sau.
   q: 'Trong Spring Boot, {{spring.jpa.open-in-view}} mặc định là {{true}}. Hệ quả là gì?',
   options: [
     'Session được giữ mở suốt request nên hiếm gặp LazyInitializationException, đổi lại connection bị giữ lâu và có thể phát sinh truy vấn ngoài transaction',
-    'Session bị đóng ngay sau khi repository method trả về nên mọi quan hệ lazy đều ném LazyInitializationException',
-    'Tắt OSIV là bắt buộc vì Spring Boot không hỗ trợ lazy loading trong controller',
-    'OSIV chỉ ảnh hưởng tới transaction, không ảnh hưởng tới vòng đời session'
+    'Đóng session ngay sau repository method là hành vi khi TẮT OSIV — đúng là lý do phải dùng join fetch khi tắt OSIV',
+    'Hiểu sai: Spring hỗ trợ lazy tốt trong controller, chỉ cần chủ động tải dữ liệu trong tầng service bằng join fetch',
+    'OSIV ảnh hưởng trực tiếp vòng đời session và thời gian giữ connection, không chỉ transaction'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Session được giữ mở suốt request nên hiếm gặp LazyInitializationException, đổi lại connection bị giữ lâu và có thể phát sinh truy vấn ngoài transaction.**
@@ -1314,10 +1314,10 @@ Sau đó ở tầng service, tải sẵn dữ liệu cần dùng bằng {{join f
   topic: 'jpa', level: 'lead',
   q: 'Vì sao {{@GeneratedValue(strategy = GenerationType.IDENTITY)}} làm mất khả năng batching khi insert nhiều entity?',
   options: [
-    'Vì mỗi lần insert Hibernate phải chạy thêm một câu SELECT để lấy id',
-    'Vì database sinh id bằng trigger nên Hibernate không biết trước giá trị id',
+    'Câu SELECT lấy id là hành vi generator cũ SELECT max(id) — đã bị loại bỏ, không phải cơ chế IDENTITY',
+    'Trigger sinh id thì Hibernate càng không lấy được id; đây không phải cơ chế IDENTITY dùng auto-increment',
     'Vì Hibernate cần biết id ngay khi persist() nên phải chạy INSERT ngay lập tức để lấy generated key, không thể hoãn tới lúc flush để gom batch',
-    'Vì hibernate.jdbc.batch_size chỉ áp dụng cho câu UPDATE và DELETE, không bao giờ áp dụng cho INSERT'
+    'batch_size áp dụng cho cả INSERT; với SEQUENCE, INSERT được batch rất tốt kèm order_inserts=true'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Vì Hibernate cần biết id ngay khi persist() nên phải chạy INSERT ngay lập tức để lấy generated key, không thể hoãn tới lúc flush để gom batch.**
@@ -1351,10 +1351,10 @@ spring.jpa.properties.hibernate.order_inserts=true
   topic: 'jpa', level: 'senior',
   q: 'Hai request cùng sửa một entity có {{@Version}}. Request thứ hai sẽ nhận được kết quả gì?',
   options: [
-    'Request thứ hai ghi đè dữ liệu của request thứ nhất vì Hibernate cập nhật toàn bộ field',
+    'Ghi đè dữ liệu là last write wins — hành vi không mong muốn mà @Version sinh ra để chống lại',
     'Hibernate ném OptimisticLockException (thường được bọc thành ObjectOptimisticLockingFailureException) vì version không khớp',
-    'Không có gì xảy ra vì Hibernate dùng timestamp thay cho version để phát hiện xung đột',
-    'Hibernate tự động tạo bản ghi mới và gộp hai thay đổi lại với nhau'
+    'Timestamp không phải mặc định của Hibernate, và có vẻ trùng lặp nên kém ổn định hơn counter version',
+    'Tự tạo bản ghi mới và gộp là hành vi audit/versioning tự viết, không phải của @Version'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Hibernate ném OptimisticLockException (thường được bọc thành ObjectOptimisticLockingFailureException) vì version không khớp.**
@@ -1387,10 +1387,10 @@ public void updateStock(Long id, int qty) {
   topic: 'jpa', level: 'senior',
   q: 'Bạn chạy bulk update dạng {{@Modifying @Query}} để đổi status của hàng loạt đơn hàng. Vấn đề nào có thể xảy ra?',
   options: [
-    'Bulk update bắt buộc phải dùng native SQL nên không dùng được cú pháp HQL của Hibernate',
-    'Bulk update không tương thích với @Transactional và sẽ bị bỏ qua',
+    'Bulk update dùng JPQL/HQL hoàn toàn bình thường; native SQL không bắt buộc',
+    'Bulk update CẦN nằm trong transaction để có tính nguyên tử; không bị bỏ qua',
     'Bulk update bỏ qua persistence context, nên entity đã load trong cùng session vẫn giữ giá trị cũ và có thể ghi đè ngược lại dữ liệu đã sửa',
-    'Bulk update khoá toàn bảng nên không thể chạy đồng thời với các truy vấn khác'
+    'Khoá toàn bảng chỉ xảy ra khi update không WHERE với index; không phải đặc tính bulk update trong Hibernate'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Bulk update bỏ qua persistence context, nên entity đã load trong cùng session vẫn giữ giá trị cũ và có thể ghi đè ngược lại dữ liệu đã sửa.**
@@ -1423,9 +1423,9 @@ int bulkUpdateStatus(@Param("ids") List<Long> ids, @Param("status") OrderStatus 
   topic: 'jpa', level: 'senior',
   q: 'Dùng Lombok {{@Data}} trên một JPA entity gây ra rủi ro gì?',
   options: [
-    'Lombok @Data sinh setter cho mọi field nên vẫn hoạt động bình thường',
-    'Lombok @Data biến entity thành final nên không thể dùng với JPA',
-    'Không có rủi ro nào vì equals và hashCode của entity luôn do framework quản lý',
+    'Biên dịch được nhưng hành vi là nguồn bug: equals/hashCode gọi lazy loading, thay đổi hashCode, StackOverflow khi quan hệ hai chiều',
+    '@Data không thêm final cho field hay class; entity vẫn dùng được nhưng equals/hashCode sai ngữ nghĩa',
+    'JPA định nghĩa identity bằng id cho persistence, nhưng equals/hashCode của Java dùng khi đưa vào collection là chuyện riêng',
     'Lombok @Data sinh equals và hashCode dựa trên toàn bộ field, bao gồm cả field quan hệ; với lazy loading và entity thay đổi sau khi load, việc dùng entity làm key của Map hoặc đưa vào HashSet có thể sinh lỗi'
   ],
   answer: 3,
@@ -1480,9 +1480,9 @@ Vì vậy câu lọc chỉ bằng {{created_at}} không tận dụng được in
   topic: 'db', level: 'senior',
   q: 'Ở mức isolation {{READ COMMITTED}}, hiện tượng nào vẫn có thể xảy ra?',
   options: [
-    'Dirty read: đọc được dữ liệu chưa commit của transaction khác',
-    'Chỉ xảy ra khi bảng đó không có index phù hợp',
-    'Không hiện tượng nào xảy ra được vì READ COMMITTED dùng MVCC nên luôn nhất quán',
+    'Dirty read: READ COMMITTED đã chặn đọc dữ liệu chưa commit; đây không phải hiện tượng vẫn xảy ra',
+    'Non-repeatable read hoàn toàn không liên quan đến index; là vấn đề isolation level chứ không phải index',
+    'MVCC giải quyết đọc không bị chặn, không phải dữ liệu nhất quán giữa hai lần đọc; non-repeatable read vẫn xảy ra',
     'Non-repeatable read: đọc cùng một hàng hai lần trong cùng transaction thấy hai giá trị khác nhau'
   ],
   answer: 3,
@@ -1521,10 +1521,10 @@ Bảng tóm tắt:
       Rows Removed by Filter: 999000
 ~~~`,
   options: [
-    'Query đã tối ưu tốt vì dòng đầu tiên được trả về chỉ sau 0.051 ms',
+    '0.051 ms chỉ là startup time; node mất 412 ms và đọc thừa gần 1 triệu dòng do filter kém chọn lọc',
     'Bộ lọc đã loại bỏ gần 1 triệu dòng, nên index hiện tại không hiệu quả và nên cân nhắc index khác hoặc viết lại điều kiện lọc',
-    'Bảng quá nhỏ nên không cần index',
-    'Kế hoạch thực thi bị lỗi, cần chạy lại câu lệnh với chỉ thị ANALYZE'
+    '1 triệu dòng bị loại bỏ cho thấy bảng lớn; index kém chọn lọc mới là vấn đề',
+    'Đây đã là EXPLAIN ANALYZE (chạy thật, có số liệu actual); ước lượng rows=1102 vs thực tế 1000 rất sát, không có lỗi'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Bộ lọc đã loại bỏ gần 1 triệu dòng, nên index hiện tại không hiệu quả và nên cân nhắc index khác hoặc viết lại điều kiện lọc.**
@@ -1555,9 +1555,9 @@ Hướng xử lý: đưa cột lọc vào index theo đúng thứ tự, ví dụ
   q: 'Bảng có 50 triệu dòng. Phân trang bằng {{LIMIT 20 OFFSET 1000000}} thì các trang sau càng chậm. Nguyên nhân và cách sửa đúng là gì?',
   options: [
     'Offset lớn khiến database phải đọc rồi vứt bỏ hàng triệu dòng; nên chuyển sang keyset pagination với điều kiện id lớn hơn giá trị cuối cùng',
-    'LIMIT 20 đã quá lớn, nên giảm xuống còn 10 dòng để giảm tải cho database',
-    'Cần thêm index trên cột id và index duy nhất cho cột này',
-    'Đây là lỗi của PostgreSQL, hãy chuyển toàn bộ hệ thống sang dùng MySQL'
+    'Đổi 20 thành 10 không giải quyết chi phí offset; vẫn phải bỏ qua 1 triệu dòng',
+    'Index khoá chính gần như luôn tồn tại; vấn đề là số dòng phải đọc, không phải tốc độ tìm mỗi dòng',
+    'Hành vi offset là chuẩn của mọi hệ quản trị quan hệ; chuyển DB không giải quyết được'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Offset lớn khiến database phải đọc rồi vứt bỏ hàng triệu dòng; nên chuyển sang keyset pagination với điều kiện id lớn hơn giá trị cuối cùng.**
@@ -1636,9 +1636,9 @@ spring:
   q: 'Hai transaction cùng cập nhật hai bảng A và B nhưng theo thứ tự khác nhau, gây deadlock. Biện pháp nào là tốt nhất?',
   options: [
     'Thống nhất thứ tự khoá trong toàn bộ codebase (luôn khoá A trước B) và đặt timeout ngắn cho lock',
-    'Tăng transaction timeout và retry nhiều lần hơn',
-    'Bỏ bớt index để giảm khả năng phát sinh xung đột khoá',
-    'Dùng mức isolation READ UNCOMMITTED để không phải chờ khoá'
+    'Tăng timeout và retry không xử lý nguyên nhân; chỉ làm sự cố kéo dài hơn và tăng tải database',
+    'Deadlock là vấn đề thứ tự khoá giữa các giao dịch, hoàn toàn không liên quan đến cấu trúc index',
+    'Đọc dữ liệu bẩn không chấp nhận được nghiệp vụ tài chính; PostgreSQL coi READ UNCOMMITTED như READ COMMITTED'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Thống nhất thứ tự khoá trong toàn bộ codebase (luôn khoá A trước B) và đặt timeout ngắn cho lock.**
@@ -1672,9 +1672,9 @@ public void transfer(Long from, Long to, BigDecimal amount) {
   topic: 'microservices', level: 'senior',
   q: 'Ứng dụng ghi bảng đơn hàng rồi publish event lên Kafka. Vì sao đây là dual-write problem và cách xử lý nào đúng?',
   options: [
-    'Không phải vấn đề gì vì Kafka và database đều là hệ thống phân tán nên lỗi sẽ tự đồng bộ',
-    'Publish event trước, rồi mới ghi database để tránh ghi rác',
-    'Dùng XA transaction giữa database và Kafka để hai thao tác trở thành một',
+    'Không có cơ chế nào tự đồng bộ giữa hai hệ thống độc lập; dual-write vẫn rơi vào hai kịch bản mất dữ liệu',
+    'Chỉ đổi hướng vấn đề; vẫn có kịch bản event được xử lý trước khi dữ liệu tồn tại trong database',
+    'Kafka không hỗ trợ XA/2PC với resource bên ngoài; 2PC đắt, coordinator thành điểm nghẽn, giảm tính khả dụng',
     'Ghi database và publish event là hai thao tác độc lập nên có thể một thành công, thất bại kia; cách đúng là transactional outbox: ghi event vào bảng outbox trong cùng transaction rồi có publisher đọc và gửi đi'
   ],
   answer: 3,
@@ -1709,10 +1709,10 @@ public Order createOrder(OrderRequest req) {
   topic: 'microservices', level: 'mid',
   q: 'Client gọi API thanh toán nhưng mạng lag nên tự retry, kết quả hệ thống trừ tiền hai lần. Cách xử lý chuẩn là gì?',
   options: [
-    'Yêu cầu client không được retry trong bất kỳ trường hợp nào',
+    'Retry là hành vi đúng với mạng không tin cậy; server phải chịu trách nhiệm idempotent, không cấm client retry',
     'Dùng idempotency key do client sinh, lưu kết quả xử lý theo key và trả lại kết quả cũ khi gặp key đã tồn tại, kèm ràng buộc unique trong database',
-    'Khoá endpoint thanh toán bằng synchronized để chỉ một request được xử lý tại một thời điểm',
-    'Tăng timeout của client lên 60 giây để tránh phải retry'
+    'Synchronized chỉ bảo vệ trong một JVM; nhiều instance vẫn chạy song song, cách sai cho vấn đề phân tán',
+    'Tăng timeout chỉ giảm xác suất timeout, không loại bỏ nguyên nhân; timeout dài làm trải nghiệm người dùng tệ hơn'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Dùng idempotency key do client sinh, lưu kết quả xử lý theo key và trả lại kết quả cũ khi gặp key đã tồn tại, kèm ràng buộc unique trong database.**
@@ -1750,9 +1750,9 @@ CREATE TABLE payment_request (
   q: 'Circuit breaker đang ở trạng thái OPEN sau nhiều lời gọi thất bại. Hành vi mặc định của Resilience4j là gì?',
   options: [
     'Mọi lời gọi tới service lỗi bị từ chối ngay lập tức (fail fast) mà không gọi xuống, cho tới khi hết thời gian chờ rồi chuyển sang HALF_OPEN',
-    'Lời gọi vẫn được chuyển xuống nhưng với timeout ngắn hơn bình thường',
-    'Circuit breaker tự đặt lại sau 30 giây và mọi lời gọi đều được cho qua trở lại',
-    'Circuit breaker chuyển sang CLOSED ngay khi gặp một lời gọi thất bại'
+    'Đó là hành vi của TimeLimiter, không phải circuit breaker; breaker từ chối ngay không gọi xuống',
+    'Breaker không tự cho lời gọi qua khi OPEN; chuyển HALF_OPEN chỉ thử vài lời gọi, lỗi thì mở lại',
+    'Từ OPEN breaker chỉ có thể sang HALF_OPEN; lỗi trong HALF_OPEN đẩy nó quay lại OPEN chứ không về CLOSED'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Mọi lời gọi tới service lỗi bị từ chối ngay lập tức (fail fast) mà không gọi xuống, cho tới khi hết thời gian chờ rồi chuyển sang HALF_OPEN.**
@@ -1790,10 +1790,10 @@ resilience4j:
   topic: 'microservices', level: 'senior',
   q: 'Với Apache Kafka, thứ tự message được đảm bảo ở phạm vi nào?',
   options: [
-    'Trong toàn bộ topic, không phân biệt partition',
+    'Kafka không đảm bảo thứ tự toàn topic; muốn thứ tự toàn cục phải dùng partition duy nhất, mất parallelism',
     'Trong từng partition; các consumer thuộc cùng một group đọc các partition khác nhau nên muốn tăng parallelism thì phải tăng số partition',
-    'Trong từng consumer group, bất kể topic nào',
-    'Chỉ khi bật cờ enable.idempotence của producer'
+    'Không có khái niệm thứ tự ở cấp group; thứ tự chỉ được đảm bảo bên trong một partition',
+    'enable.idempotence đảm bảo producer không tạo trùng và giữ thứ tự theo partition, không phải điều kiện thứ tự của Kafka'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Trong từng partition; các consumer thuộc cùng một group đọc các partition khác nhau nên muốn tăng parallelism thì phải tăng số partition.**
@@ -1819,10 +1819,10 @@ Hệ quả trực tiếp: **số consumer đồng thời không được vượt
   topic: 'microservices', level: 'mid',
   q: 'Bạn cần đổi response của API từ {{status}} dạng string sang một object có nhiều trường. Cách an toàn nhất là gì?',
   options: [
-    'Đổi ngay cấu trúc response rồi thông báo tới các consumer qua email',
-    'Tạo endpoint mới /v2 và bỏ ngay endpoint cũ',
+    'Consumer là chương trình, không phải con người; không ai đọc email trước khi deploy — sai hoàn toàn',
+    'Tạo breaking change — client cũ hỏng ngay; tốn công vận hành hai phiên bản song song',
     'Giai đoạn 1 thêm field mới và giữ field cũ; giai đoạn 2 chuyển consumer sang field mới; giai đoạn 3 mới xoá field cũ khi không còn consumer nào dùng',
-    'Chỉ cần để field cũ nullable và để client tự xử lý'
+    'Nullability là chi tiết nhỏ; client cũ mong đợi string sẽ parse sai khi gặp object — lỗi khó truy vết ở client'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Giai đoạn 1 thêm field mới và giữ field cũ; giai đoạn 2 chuyển consumer sang field mới; giai đoạn 3 mới xoá field cũ khi không còn consumer nào dùng.**
@@ -1849,9 +1849,9 @@ Cùng nguyên tắc nhưng khó hơn: event đã publish ra thì không sửa đ
   topic: 'microservices', level: 'senior',
   q: 'Downstream B bị chậm dần, kéo theo service A cạn thread chậm. Cơ chế nào giúp cô lập tài nguyên giữa các downstream?',
   options: [
-    'Tăng maximumPoolSize của thread pool chung để có nhiều thread hơn',
-    'Thêm retry kèm backoff cho mọi lời gọi tới downstream B',
-    'Tắt circuit breaker để không chặn lời gọi nào cả',
+    'Tăng pool chung làm tài nguyên mỏng hơn; thread vẫn bị chiếm khi B chậm, chỉ có nhiều thread hơn để cháy hết',
+    'Retry khi downstream chậm làm tình trạng tệ hơn: nhiều lời gọi hơn, giữ connection lâu, tạo retry storm',
+    'Tắt breaker mất cơ chế bảo vệ duy nhất đang hoạt động đúng; sai hoàn toàn',
     'Dùng bulkhead: thread pool hoặc semaphore riêng cho mỗi downstream kèm timeout ngắn, để lời gọi chậm không chiếm hết tài nguyên chung'
   ],
   answer: 3,
@@ -1887,9 +1887,9 @@ public CompletableFuture<Response> callB(Request req) {
   q: 'Cần giới hạn 100 request/phút cho mỗi người dùng ở API gateway. Token bucket và sliding window khác nhau thế nào?',
   options: [
     'Token bucket cho phép burst tối đa bằng số token tích luỹ, còn sliding window giới hạn cứng theo từng khoảnh thời gian; token bucket dễ triển khai phân tán hơn với một script Lua nguyên tử trên Redis',
-    'Token bucket chính xác hơn sliding window trong mọi trường hợp nên luôn nên chọn token bucket',
-    'Sliding window không cần lưu trạng thái trên server nên phù hợp hơn cho hệ thống phân tán',
-    'Hai cách cho kết quả giống hệt nhau, chỉ khác ở cách ghi các header RateLimit'
+    'Chính xác hơn là sliding window; bucket đầy 100 token + nạp 100 token/phút cho phép gần 200 request/cửa sổ',
+    'Cả hai cách đều cần lưu trạng thái (token count hoặc timestamp) để quyết định có cho qua hay không',
+    'Khác nhau rõ rệt về hành vi burst; header RateLimit-Remaining cũng tính khác nhau'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Token bucket cho phép burst tối đa bằng số token tích luỹ, còn sliding window giới hạn cứng theo từng khoảnh thời gian; token bucket dễ triển khai phân tán hơn với một script Lua nguyên tử trên Redis.**
@@ -1959,10 +1959,10 @@ Với hầu hết sản phẩm URL shortener, **302 là lựa chọn mặc đị
   topic: 'design', level: 'senior',
   q: 'Nhiều request cùng đọc một cache key nóng đúng lúc key hết hạn, gây "cache stampede" và dồn tải lên database. Cách xử lý nào tốt nhất?',
   options: [
-    'Tăng TTL lên rất lớn để cache không bao giờ hết hạn',
+    'Đánh đổi độ tươi dữ liệu (stale data) và vẫn không giải quyết key bị xoá do invalidate; sớm muộn vẫn gặp stampede',
     'Dùng khoá phân tán khi cache miss để chỉ một request thực sự gọi database, các request khác chờ rồi đọc cache; kết hợp TTL jitter và làm mới cache trước thời điểm hết hạn',
-    'Xoá cache thay vì đọc cache khi phát hiện miss',
-    'Thêm retry không giới hạn cho các request bị miss'
+    'Miss nghĩa là không có gì để xoá; hành vi này làm tệ hơn thay vì giải quyết vấn đề',
+    'Retry không giới hạn biến tình huống thành thảm họa: mỗi request retry nhiều lần càng dồn tải lúc DB yếu'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Dùng khoá phân tán khi cache miss để chỉ một request thực sự gọi database, các request khác chờ rồi đọc cache; kết hợp TTL jitter và làm mới cache trước thời điểm hết hạn.**
@@ -2011,10 +2011,10 @@ public String get(String key) {
   topic: 'design', level: 'senior',
   q: 'Flash sale: 1.000 sản phẩm, 100.000 request trong 1 giây, mỗi người chỉ được mua 1. Cách nào vừa bảo đảm không bán vượt số lượng hàng, vừa từ chối nhanh phần lớn request khi đã hết hàng?',
   options: [
-    'Cho mọi request vào hàng đợi Redis rồi xử lý tuần tự sau, đảm bảo không ai bị bỏ sót',
+    'Hàng đợi đúng tồn kho nhưng không từ chối nhanh: 99.000 người không có hàng vẫn chờ, hàng đợi phình to',
     'Dùng cơ chế giới hạn tồn kho nguyên tử (ví dụ script Lua giảm số lượng còn lại nếu còn hàng, kèm ràng buộc unique theo người dùng ở tầng database) để chỉ request thực sự có hàng mới đi tiếp',
-    'Dùng load balancer round-robin và hy vọng request được phân bố đều',
-    'Kiểm tra tồn kho ngay ở tầng UI rồi trả lỗi khi hết hàng'
+    'Race condition nằm ở tầng dữ liệu, không ở việc phân bố request; round-robin không giải quyết gì',
+    'Client có thể bỏ qua UI hoặc gửi song song; kiểm tra client không bao giờ là cơ chế đảm bảo'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Dùng cơ chế giới hạn tồn kho nguyên tử (ví dụ script Lua giảm số lượng còn lại nếu còn hàng, kèm ràng buộc unique theo người dùng ở tầng database) để chỉ request thực sự có hàng mới đi tiếp.**
@@ -2040,10 +2040,10 @@ Tầng Redis (script Lua) chịu trách nhiệm "còn hàng không": script th�
   topic: 'design', level: 'senior',
   q: 'Trong hệ thống chat realtime, làm sao bảo đảm tin nhắn đúng thứ tự và không gửi trùng khi client mất mạng rồi gửi lại?',
   options: [
-    'Dựa vào thời gian client gửi lên để sắp xếp tin nhắn',
-    'Để client tự sắp xếp lại danh sách tin nhắn theo thứ tự nhận được',
+    'Đồng hồ client lệch, người dùng có thể sửa giờ máy; thời gian client không dùng được để đảm bảo thứ tự',
+    'Client chỉ thấy gì đã nhận; mất gói tin thì thứ tự sai và không biết còn thiếu gì — không tự sắp xếp được',
     'Server gán sequence number tăng dần theo thời điểm nhận, client giữ lastSeenSeq để kéo phần tin nhắn còn thiếu, và gửi kèm messageId để server khử trùng lặp',
-    'Chỉ cần server gắn timestamp vào mỗi tin nhắn là đủ để bảo đảm thứ tự và không trùng'
+    'Timestamp chỉ cho biết thời điểm, không đảm bảo quan hệ thứ tự khi nhiều tin nhắn cùng mili giây, và không giải quyết gửi trùng'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Server gán sequence number tăng dần theo thời điểm nhận, client giữ lastSeenSeq để kéo phần tin nhắn còn thiếu, và gửi kèm messageId để server khử trùng lặp.**
@@ -2069,9 +2069,9 @@ Cần hai cơ chế độc lập:
   topic: 'design', level: 'senior',
   q: 'Notification service gửi hàng triệu email và SMS cho người dùng. Làm sao tránh gửi trùng khi consumer retry?',
   options: [
-    'Tăng số worker xử lý để gửi nhanh hơn',
-    'Không cần xử lý gì vì người dùng chấp nhận nhận thông báo trùng',
-    'Rút ngắn timeout của API gửi email để hệ thống không bị nghẽn',
+    'Tăng worker chỉ gửi nhanh hơn, không giải quyết at-least-once; tăng rủi ro trùng do xử lý song song cùng khoá',
+    'Thông báo giao dịch (OTP, xác nhận thanh toán) gửi trùng gây hoang mang, có thể là vấn đề bảo mật',
+    'Timeout ngắn khiến lỗi tăng, retry tăng, gửi trùng tăng — đi ngược hướng giải quyết',
     'Dùng idempotency key theo người dùng, template và mã nghiệp vụ, lưu lại bản ghi đã gửi để bỏ qua lần gửi lặp'
   ],
   answer: 3,
@@ -2102,9 +2102,9 @@ Một tầng bảo vệ nữa: dùng **idempotency key/token của nhà cung c�
   q: 'Bạn muốn loại bỏ chuỗi if-else chọn loại phí vận chuyển bằng Strategy pattern trong Spring. Cách triển khai nào đúng?',
   options: [
     'Mỗi implementation là một @Component với tên bean là khoá tra cứu, rồi inject Map<String, ShippingStrategy> để Spring tự gom các bean theo tên',
-    'Dùng if-else trong một factory class đơn giản là đủ, không cần tới pattern',
-    'Dùng switch expression trên enum loại phí vận chuyển',
-    'Dùng reflection để dò tìm implementation phù hợp theo tên class lúc runtime'
+    'If-else trong factory làm việc nhưng thêm loại phí mới phải sửa factory — vi phạm OCP, tạo chỗ nóng dễ xung đột merge',
+    'Switch gọn hơn if-else nhưng vẫn phải sửa khi thêm case, không mở rộng được từ module khác',
+    'Reflection giòn, khó bảo trì, tạo phụ thuộc ẩn, mất type safety — không phù hợp production'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Mỗi implementation là một @Component với tên bean là khoá tra cứu, rồi inject Map<String, ShippingStrategy> để Spring tự gom các bean theo tên.**
@@ -2198,10 +2198,10 @@ public interface OrderDeleter {
   topic: 'architecture', level: 'lead',
   q: 'Trong kiến trúc hexagonal (ports and adapters) áp dụng cho một ứng dụng Spring Boot, cách tổ chức package nào hợp lý nhất?',
   options: [
-    'Một package application chứa toàn bộ controller, service, repository và entity để truy cập nhanh',
+    'Một package chứa tất cả là package theo tầng kỹ thuật bị gộp — trộn lẫn, phụ thuộc chằng chịt, vi phạm hướng phụ thuộc hexagonal',
     'Package domain chứa model và quy tắc nghiệp vụ; package application chứa use case và các port (interface inbound/outbound); package adapter chứa controller, consumer (gọi port inbound) và repository implementation (hiện thực port outbound); mọi phụ thuộc hướng vào trong',
-    'Tổ chức theo tầng kỹ thuật controller, service, dao, dto; Spring quản lý phụ thuộc nên không cần tạo interface',
-    'Tổ chức theo từng team, mỗi team một module độc lập và không cần quy ước chung'
+    'Hiểu sai vai trò Spring: Spring quản lý cách tạo/inject bean, hexagonal quy định hướng phụ thuộc — hai khái niệm bổ trợ nhau',
+    'Tổ chức theo team là tổ chức đội ngũ, không phải mô hình kiến trúc; thiếu quy ước chung khiến module không tương thích'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Package domain chứa model và quy tắc nghiệp vụ; package application chứa use case và các port (interface inbound/outbound); package adapter chứa controller, consumer (gọi port inbound) và repository implementation (hiện thực port outbound); mọi phụ thuộc hướng vào trong.**
@@ -2232,10 +2232,10 @@ Nhờ vậy bạn có thể thay JPA bằng jOOQ, hay đổi REST sang gRPC mà 
   topic: 'architecture', level: 'senior',
   q: 'Trong DDD, entity, value object và aggregate khác nhau như thế nào?',
   options: [
-    'Entity chỉ chứa dữ liệu còn toàn bộ logic nghiệp vụ nằm ở service, còn aggregate là tập hợp các entity trong cùng một bảng database',
-    'Aggregate chính là transaction boundary của database nên mỗi bảng là một aggregate',
+    'Mô tả nhầm sang anemic model và lẫn khái niệm DDD với thiết kế schema; aggregate do nghiệp vụ quyết định chứ không phải số bảng',
+    'Ranh giới aggregate do nghiệp vụ quyết định, không phải do số bảng; một aggregate có thể trải qua nhiều bảng',
     'Entity có định danh và vòng đời, value object chỉ mô tả giá trị và bất biến, aggregate là ranh giới nhất quán chứa entity gốc cùng các entity con',
-    'Entity và value object chỉ là hai cách gọi khác nhau cho cùng một khái niệm'
+    'Entity và value object khác nhau ở định danh và tính bất biến — đây là điểm cốt lõi của DDD, không phải hai tên cho cùng một khái niệm'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Entity có định danh và vòng đời, value object chỉ mô tả giá trị và bất biến, aggregate là ranh giới nhất quán chứa entity gốc cùng các entity con.**
