@@ -3769,9 +3769,9 @@ resources:
   q: 'Ứng dụng Java chạy trong private subnet của VPC cần tải object lớn từ Amazon S3 và ghi log vào DynamoDB. Hiện traffic đi qua NAT Gateway và hoá đơn data processing tăng cao. Giải pháp nào giảm chi phí và giữ traffic trong mạng AWS mà ít phải đổi code nhất?',
   options: [
     'Tạo S3 Gateway VPC Endpoint và DynamoDB Gateway VPC Endpoint, thêm route tương ứng vào route table của private subnet để traffic tới S3/DynamoDB không đi qua NAT',
-    'Thay NAT Gateway bằng Internet Gateway và gán public IP cho mọi instance trong private subnet',
-    'Tạo Interface VPC Endpoint (PrivateLink) cho cả S3 và DynamoDB vì đây là loại endpoint duy nhất hỗ trợ hai dịch vụ này',
-    'Bật S3 Transfer Acceleration để dữ liệu đi qua mạng edge của AWS thay vì NAT'
+    'Thay NAT Gateway bằng Internet Gateway và gán public IP cho mọi instance trong private subnet để instance gọi S3/DynamoDB trực tiếp qua Internet',
+    'Tạo Interface VPC Endpoint (PrivateLink) cho cả S3 và DynamoDB vì đây là loại endpoint duy nhất hỗ trợ hai dịch vụ này và có ENI trong subnet',
+    'Bật S3 Transfer Acceleration để dữ liệu đi qua mạng edge của AWS thay vì NAT, còn DynamoDB vẫn đi qua NAT để giảm chi phí'
   ],
   answer: 0,
   explain: `**Tóm tắt:** **VPC Endpoint** (điểm cuối VPC - kết nối riêng từ VPC tới dịch vụ AWS) cho phép tài nguyên trong VPC truy cập dịch vụ AWS mà không cần đi ra Internet. Với S3 và DynamoDB, **Gateway VPC Endpoint** là loại endpoint gắn vào route table (bảng định tuyến), không có phí theo giờ hay theo GB dữ liệu xử lý, nên thường rẻ hơn nhiều so với đi qua **NAT Gateway** (dịch vụ cho subnet private truy cập Internet đi ra, tính phí theo giờ và theo GB).
