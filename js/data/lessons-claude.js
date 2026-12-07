@@ -1032,10 +1032,15 @@ Một **agent** ở đây là chương trình ghép model ngôn ngữ với các
 
 Luồng trạng thái cơ bản:
 
-~~~text
-user → model → assistant(tool_use A, tool_use B)
-                    ↓ backend chạy A và B
-user(tool_result A, tool_result B) → model → assistant(end_turn)
+~~~flow
+title: Luồng trạng thái agent loop
+dir: TB
+user[Gửi prompt] -> model[Gọi model, gửi toàn bộ lịch sử]
+model -> assistant{Trả về tool_use?}
+assistant -> run[Backend chạy tool]: có
+assistant -> end[Trả lời người dùng]: không
+run -> result[Gửi tool_result trong một message user]
+result -> model
 ~~~
 
 API Messages không lưu lịch sử giữa request. Mỗi lần gọi model, ứng dụng gửi lại transcript (toàn bộ các message trước đó). Vì vậy sau response có tool call, phải nối **toàn bộ message assistant nguyên trạng** trước; sau đó tạo đúng một message role {{user}} chứa các kết quả. Mỗi kết quả dùng {{tool_use_id}} khớp với {{id}} của lời gọi. Đây là quan hệ giống mã vận đơn và kiện hàng: nội dung có thể giống nhau, nhưng nhầm mã thì không biết kết quả thuộc yêu cầu nào.
@@ -1366,6 +1371,20 @@ return orderService.status(id); // gọi service chỉ sau validation và author
 ~~~
 
 Trong ứng dụng Spring, có thể bind JSON vào DTO rồi dùng Jakarta Bean Validation cho ràng buộc như {{@NotBlank}}/{{@Pattern}}. Dù dùng thư viện nào, luôn phân biệt lỗi parse/schema, lỗi quyền và lỗi nghiệp vụ; không trả stack trace hay câu SQL cho model.
+
+Ba lớp bảo vệ chạy theo thứ tự này:
+
+~~~flow
+title: Ba lớp bảo vệ trước khi gọi service
+dir: TB
+input[Input từ model] -> schema{Kiểu, required, enum OK?}
+schema -> auth{Quyền user OK?}: có
+schema -> reject1[Từ chối, báo lỗi schema]: không
+auth -> biz{Nghiệp vụ hợp lệ?}: có
+auth -> reject2[Từ chối, không đủ quyền]: không
+biz -> service[Gọi service Java]: có
+biz -> reject3[Từ chối, hành động không hợp lệ]: không
+~~~
 
 ### Pitfall khi đưa vào production
 - Chỉ mô tả "tìm đơn hàng" mà không nói mã đơn khác mã khách; model có thể truyền nhầm định danh.
@@ -1901,16 +1920,14 @@ Với Messages API, khi WAIT agent dừng vòng lặp (không gửi tool_result)
 ### Idempotency key
 Idempotency key là mã nhận dạng duy nhất của một yêu cầu nghiệp vụ (ví dụ mã đơn hàng, mã chuyển khoản). Server lưu key đã xử lý; yêu cầu cùng key lần nữa → trả kết quả cũ, không thực hiện lại. Điều này rất quan trọng khi agent retry sau lỗi mạng: không biết lần trước đã thành công hay chưa, gửi lại cùng key đảm bảo không tạo giao dịch trùng.
 
-~~~text
-agent                            server
-   |                             |
-   |-- transfer(key=TX-100, 5tr) -->|
-   |                             |-- lưu key TX-100, trừ tiền
-   |<-- thành công ----------------|
-   |                             |
-   |-- transfer(key=TX-100, 5tr) -->|  retry sau lỗi mạng
-   |                             |-- key TX-100 đã tồn tại → trả kết quả cũ
-    |<-- thành công (không trừ lại) --|
+~~~flow
+title: Idempotency key tránh giao dịch trùng khi retry
+dir: TB
+req[Yeu cau chuyen tien + key TX-100] -> seen{Key TX-100 da duoc dung?}
+seen -> deny[DENY, tra ket qua cu]: co
+seen -> run[Luu key, chay thanh toan]: khong
+run -> resp[Tra thanh cong, luu ket qua theo key]
+retry[Lai cung key TX-100 sau loi mang] -> seen
 ~~~
 
 Gate xác nhận là một cây quyết định chạy **trước** mỗi tool: chỉ đọc hoặc trong allowlist thì chạy ngay, có side effect chưa xác nhận thì dừng hỏi người dùng, còn idempotency key đã dùng thì từ chối.
@@ -2477,7 +2494,24 @@ Ví dụ định nghĩa tool:
     "required": ["order_id"],
     "additionalProperties": false
   }
-}
+  }
+~~~
+
+Tuần tự từ tên tool đến khi chạy handler:
+
+~~~flow
+title: Tuần tự thiết kế và chạy tool MCP
+dir: TB
+ten[Đặt tên domain-hành động] -> moTa[Viết mô tả 4 câu]
+moTa -> schema[JSON Schema: required, type, enum]
+schema -> validate[Server validate đầu vào]
+validate -> auth{Kiểm tra quyền}: OK
+auth -> biz{Nghiệp vụ hợp lệ?}: OK
+auth -> loi[Từ chối, báo lỗi an toàn]: không
+biz -> chay[Chạy handler, trả kết quả]: OK
+biz -> loi: không
+chay -> idempotent{Lưu idempotency key, tránh trùng}
+idempotent -> loi
 ~~~
 
 ### Ba lớp bảo vệ ở server
@@ -2786,6 +2820,18 @@ Ví dụ settings an toàn:
 }
 ~~~
 
+Quyet dinh cho mot lenh shell co the ve nhu sau: deny luon uu tien allow, con lai hoi nguoi dung.
+
+~~~flow
+title: Quyet dinh allow/deny cho lenh shell
+dir: TB
+lenh[Lenh shell] -> deny{Co deny pattern khop?}: co
+deny -> ketqua[DENY, chuc lenh]: co
+lenh -> allow{Co allow pattern khop?}: co
+allow -> ketqua: co
+allow -> ask[ASK, hoi nguoi dung]: khong
+~~~
+
 ### Nguyên tắc thiết kế
 
 1. Mặc định deny các lệnh phá hủy và tải code từ mạng rồi chạy.
@@ -3034,6 +3080,22 @@ Hai khái niệm cần nắm trước khi đọc code: **token** là mảnh nh�
 5. **message_delta** — chứa {{stop_reason}} (end_turn, max_tokens, tool_use, stop_sequence, pause_turn, refusal) và {{usage}} (output_tokens). Nếu stop_reason là max_tokens, câu trả lời bị cắt giữa chừng; KHÔNG coi là end_turn.
 6. **message_stop** — kết thúc stream. Không có data quan trọng.
   
+Trat tu su kien co the tom tat duoi dang sau: client gui yeu cau, server gui cac event theo thu tu, roi client ghep lai cau tra loi.
+
+~~~flow
+title: Trat tu cac event SSE cua Messages API
+dir: TB
+client[Client gui yeu cau] -> start[Server: message_start]
+start -> block{Co content block?}: co
+block -> startb[content_block_start]
+startb -> delta[content_block_delta: noi text hoac JSON]
+delta -> stopb[content_block_stop: block hoan chinh]
+stopb -> block
+block -> delta2[message_delta: stop_reason + usage]: khong
+delta2 -> stop[message_stop: ket thuc stream]
+stop -> out[Client hien ket qua nguoi dung]
+~~~
+
 ### Ví dụ luồng hoàn chỉnh (text đơn giản)
 ~~~text
 event: message_start
@@ -3572,7 +3634,21 @@ Không retry vô hạn. Chiến lược:
 - Backoff: exponential + jitter (ví dụ 500ms, 1s, 2s...)
 - Ghi log: raw response, lỗi validate, schema dùng
 - Không ném exception làm sập pipeline; trả kết quả lỗi có cấu trúc để tầng trên quyết định
- 
+
+Quy trinh validate va retry co the ve nhu sau: parse JSON, validate schema, hop le thi dung; sai thi retry co gioi han, het luot thi tra loi loi co cau truc khong sap.
+
+~~~flow
+title: Validate JSON co cau truc va retry co gioi han
+dir: TB
+start[Nhan JSON tu model] -> parse{Parse JSON OK?}: khong
+parse -> retry{Lan thu < maxRetries?}: co
+retry -> wait[Backoff + jitter, thu lai] -> parse
+retry -> fail[Tra loi loi co cau truc, khong sap]: khong
+parse -> valid{Validate schema OK?}: khong
+valid -> retry
+valid -> use[Dung du lieu, tra ket qua]: co
+~~~
+
 ### Không chạy tool_use khi stop_reason = max_tokens
 Khi streaming, stop_reason trong message_delta báo lý do dừng:
 - end_turn: model tự dừng, output hoàn chỉnh → an toàn để parse tool_use
@@ -4080,6 +4156,16 @@ Response trả về {{usage}} với bốn con số:
 
 Tổng input thực tế = cả ba trường input cộng lại. Lần gọi đầu thường là "ghi" (đắt hơn 25%), các lần sau trong TTL là "đọc" (rẻ 90%). Vì vậy cache chỉ có lời khi prefix được **dùng lại ít nhất vài lần** trong TTL. Nếu dashboard cho thấy {{cache_read_input_tokens}} luôn bằng 0: kiểm tra prefix có thay đổi mỗi request không, có đủ độ dài tối thiểu không, và khoảng cách giữa các request có vượt TTL không.
 
+~~~flow
+title: Cache write vs cache read trong prompt caching
+dir: TB
+req[Yeu cau Messages] -> match{Prefix khop cache?}: khong
+match -> write[Ghi cache, 1.25x]: khong
+match -> read[Doc cache, 0.1x]: co
+write -> usage[Doc usage: cache_creation_input_tokens]
+read -> usage
+~~~
+
 ### TTL: 5 phút vs 1 giờ
 TTL (Time To Live) quyết định cache tồn tại bao lâu nếu không được truy cập. Mặc định là **5 phút** (ephemeral). Mỗi lần cache hit (đọc), TTL được làm mới lại 5 phút. Nếu cần cache lâu hơn cho các workload ít truy cập (ví dụ tài liệu pháp lý hàng ngày), có thể đặt {{"type": "ephemeral", "ttl": "1h"}}:
 ~~~json
@@ -4531,6 +4617,19 @@ Agent rất giỏi viết code "trông có vẻ đúng" nhưng hay bỏ sót edg
 
 Quy trình: (1) bạn viết test đỏ (fail) mô tả hành vi mong muốn; (2) agent implement; (3) chạy test; (4) nếu đỏ, agent sửa; (5) bạn review diff và review chính test.
 
+Quy trinh test-first co the ve nhu sau: viet test fail, agent implement, chay test; do thi agent sua va chay lai, xanh thi review diff va test.
+
+~~~flow
+title: Test-first: viet test, agent implement, chay lai den xanh
+dir: TB
+start[Viet test fail] -> impl[Agent implement]
+impl -> run[Chay test]
+run -> pass{Test xanh?}: khong
+pass -> fix[Agent sua loi] -> run
+pass -> review[Review diff va test]: co
+review -> done[Hop ket thuc dat]
+~~~
+
 ### JUnit là gì
 {{JUnit 5}} là thư viện test phổ biến nhất của Java. Bạn đánh dấu method bằng {{@Test}}, khẳng định bằng {{assertEquals}}/{{assertThrows}}. Spring Boot Starter Test đã có sẵn JUnit 5, AssertJ, Mockito. Mỗi {{@Test}} là một test case, báo PASS/FAIL.
 
@@ -4618,6 +4717,20 @@ Agent học từ rất nhiều code mẫu, nên nó hay lặp lại các "mẫu"
 5. **Logging/PII**: có log số thẻ, mật khẩu, token, email không.
 6. **Test có thật không**: test có assert giá trị thật, hay chỉ assertNotNull.
 7. **Secret**: có hardcode key trong code không.
+
+Cac buoc trong checklist co sap xep thanh cay quyet dinh sau: neu bat duoc mot mau rui ro thi bao van de, nguoc lai diff duoc xet la sach.
+
+~~~flow
+title: Cay quyet dinh review diff theo checklist
+dir: TB
+diff[Doc diff] -> eager{Co FetchType.EAGER?}: co
+eager -> issue1[Bao van de: eager-fetch]: co
+eager -> loop{Co for va repository.find?}: khong
+loop -> issue2[Bao van de: query-in-loop]: co
+loop -> secret{Co password=?}: khong
+secret -> issue3[Bao van de: hardcoded-secret]: co
+secret -> clean[Diff sach, khong van de]: khong
+~~~
 
 ### Lỗi hay gặp cụ thể
 - {{catch}} rỗng nuốt lỗi, log rồi bỏ qua. Ví dụ một khối try/catch không xử lý gì:
@@ -4785,6 +4898,26 @@ Stripe có chế độ test với {{sk_test_}}: thẻ {{4242 4242 4242 4242}} lu
 
 ### Webhook chữ ký
 Sau khi charge, Stripe gửi {{webhook}} (HTTP callback) báo kết quả. Bạn phải {{verify chữ ký}} bằng {{Webhook.constructEvent(payload, sigHeader, endpointSecret)}} để chắc chắn webhook thật sự từ Stripe. Lưu {{event.id}} với UNIQUE constraint để xử lý retry (Stripe gửi lại cùng event) và sai thứ tự (dùng trạng thái để bỏ qua event cũ).
+
+Quyen an toan cho code thanh toan co the ve nhu sau: deploy staging, charge test mode voi Idempotency-Key, nhan webhook, verify chu ky, luu event.id duy thi khong xu ly lai.
+
+~~~flow
+title: Guardrails cho code thanh toan (Stripe)
+dir: TB
+start[Yeu cau charge] -> stage{Qua staging va test mode?}: khong
+stage -> deploy[Deploy staging, chay test mode]: khong
+deploy -> stage
+stage -> key[Sinh Idempotency-Key theo orderId]: co
+key -> charge[Goi Stripe ke header key]
+charge -> webhook[Nhan webhook Stripe]
+webhook -> sig{Verify chu ky?}
+sig -> reject[Tuc tuc webhook gia]: khong
+sig -> event{event.id da luu?}: co
+event -> skip[Bo qua, khong xu ly lai]: co
+event -> luu[Luu event.id UNIQUE, cap nhat don hang]: khong
+luu -> done[Thanh toan hoan tat]
+skip -> done
+~~~
 
 ### Bug review bắt được
 Agent quên idempotency: client retry → hai lần charge. Review diff theo checklist (bài 17) bắt được vì thiếu Idempotency-Key. Đây là lý do payment luôn cần human review.
