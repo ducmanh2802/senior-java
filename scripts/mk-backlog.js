@@ -41,7 +41,7 @@ const QUIZ_FILE = {
   spring: 'quiz-spring.js', jpa: 'quiz-spring.js', db: 'quiz-spring.js', sql: 'quiz-spring.js', testing: 'quiz-spring.js', api: 'quiz-spring.js', security: 'quiz-spring.js',
   design: 'quiz-design.js', architecture: 'quiz-design.js', microservices: 'quiz-design.js', scenario: 'quiz-design.js', banking: 'quiz-design.js',
   devops: 'quiz-ops.js', aws: 'quiz-ops.js', ai: 'quiz-ops.js',
-  frontend: 'quiz-gaps.js', behavioral: 'quiz-gaps.js', autotest: 'quiz-autotest.js',
+  frontend: 'quiz-gaps.js', behavioral: 'quiz-gaps.js', autotest: 'quiz-autotest.js', osnet: 'quiz-osnet.js',
 };
 
 // kind: q (questions) | quiz | lesson | lab | bug
@@ -100,6 +100,13 @@ const THEMES = [
   { kind: 'quiz', topic: 'api', desc: 'REST status code đúng tình huống (409 vs 422 vs 400, 202 cho tác vụ dài), idempotency PUT/POST/PATCH, ETag + If-Match, phân trang cursor, ProblemDetail, HTTP caching header, gRPC vs REST' },
   { kind: 'lab', category: 'incident', desc: '(1) **Consumer Kafka lag tăng do rebalance liên tục**: log "consumer poll timeout has expired" / rời group vì xử lý 500 bản ghi mất 6 phút > max.poll.interval.ms 300000; sửa max.poll.records, xử lý nhanh hơn, cooperative rebalancing. (2) **Redis hết bộ nhớ làm cache lỗi**: log "OOM command not allowed when used memory > \'maxmemory\'", key không có TTL; sửa TTL, maxmemory-policy allkeys-lru, giám sát' },
   { kind: 'q', topic: 'jpa', n: 3, desc: 'batch insert 1 triệu bản ghi với Hibernate 6 (hibernate.jdbc.batch_size, IDENTITY làm tắt batch insert, SEQUENCE + pooled optimizer, clear persistence context), projection DTO vs entity cho màn hình danh sách, second-level cache: khi nào nên/không nên' },
+  // 2026-12-07 audit: osnet was the thinnest topic (30 questions, 20 quiz, 3 lessons); remote had no quiz
+  { kind: 'q', topic: 'osnet', n: 3, desc: 'TCP cho dev backend Java: bắt tay 3 bước, SYN backlog/accept queue (somaxconn) khi traffic tăng đột biến; TIME_WAIT và cạn ephemeral port khi gọi HTTP không có connection pool; keep-alive/idle timeout lệch nhau giữa client, load balancer và server gây "connection reset"' },
+  { kind: 'q', topic: 'osnet', n: 3, desc: 'TLS 1.3 và mTLS giữa các service (handshake, session resumption, chi phí CPU, chứng chỉ hết hạn gây sự cố); HTTP/1.1 vs HTTP/2 vs HTTP/3 (head-of-line blocking, multiplexing, gRPC); DNS: TTL, cache của JVM (networkaddress.cache.ttl) và sự cố khi RDS/ELB đổi IP' },
+  { kind: 'q', topic: 'osnet', n: 3, desc: 'Linux cho dev backend: file descriptor/ulimit và lỗi Too many open files; page cache vs heap (vì sao container bị OOMKilled khi heap còn trống); CPU throttling của cgroups (Kubernetes limits) làm p99 tăng; load average vs CPU usage; epoll và mô hình event loop của Netty' },
+  { kind: 'quiz', topic: 'osnet', desc: 'TCP (handshake, TIME_WAIT, keep-alive, Nagle/TCP_NODELAY), TLS 1.3, HTTP/2 vs HTTP/3, DNS TTL và cache trong JVM, Linux cho backend (file descriptor, page cache, OOM killer, cgroups throttling, epoll, load average)' },
+  { kind: 'lesson', track: 'osnet', file: 'lessons-osnet.js', desc: '(1) TCP và connection pool nhìn từ Java: bài tập mô phỏng pool kết nối có giới hạn, timeout khi mượn và trả kết nối hỏng (Java thuần, không cần socket thật); (2) I/O multiplexing: bài tập mô phỏng một event loop phục vụ nhiều kết nối không chặn bằng hàng đợi sự kiện, so sánh với thread-per-connection' },
+  { kind: 'quiz', topic: 'remote', desc: 'làm remote cho công ty nước ngoài: giao tiếp bất đồng bộ, viết design doc/RFC, báo cáo tiến độ bằng văn bản, làm việc lệch múi giờ, on-call, ước lượng và báo trễ, hợp đồng contractor theo giờ vs trọn gói' },
   { kind: 'sd', desc: '(1) **Hệ thống tích điểm loyalty cho chuỗi bán lẻ 3.000 cửa hàng**: cộng/trừ điểm, hết hạn điểm theo lô, đổi quà, chống gian lận, báo cáo. (2) **Hệ thống thu hộ / thanh toán hoá đơn (điện, nước, học phí)**: tra cứu hoá đơn từ nhà cung cấp, gạch nợ, đối soát cuối ngày, xử lý timeout khi đối tác chậm' },
   { kind: 'lesson', track: 'db', file: 'lessons-db.js', desc: '(1) Isolation level và các hiện tượng (dirty read, non-repeatable read, phantom, lost update) — bài tập mô phỏng 2 transaction trên bảng giả để thấy lost update và cách sửa bằng khoá/compare-and-set; (2) Index B-tree hoạt động thế nào — bài tập tìm kiếm khoảng trên mảng đã sắp xếp và so sánh số bước với quét toàn bộ' },
   { kind: 'quiz', topic: 'sql', desc: 'JOIN và NULL, GROUP BY + HAVING, window function, EXISTS vs IN vs JOIN, index composite và thứ tự cột, đọc EXPLAIN (Seq Scan/Index Scan/Bitmap), NOT IN với NULL, UPSERT ON CONFLICT' },
