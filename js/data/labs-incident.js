@@ -8871,5 +8871,847 @@ Với pooling: 5.000 req/s reuse ~200 connection -> chỉ ~200 DNAT entry đồn
     'Phòng ngừa: load test 25k req/s 30 phút quan sát conntrack, runbook sysctl + check client pooling, network policy rate limit.'
   ],
   tags: ['conntrack', 'nf-conntrack', 'kubernetes', 'service-dnat', 'iptables', 'ipvs', 'connection-tracking', 'http-client', 'pooling', 'keep-alive', 'black-friday']
+},
+{
+  id: 'lab-incident-058',
+  category: 'incident',
+  title: 'Chứng chỉ Kubernetes hết hạn: kubeadm certs check-expiration, kubelet journalctl log, crictl ps kiểm tra static pod',
+  level: 'senior',
+  scenario: `**Bối cảnh (giải thích thuật ngữ):**
+- **{{kubeadm}}** là công cụ bootstrap cluster Kubernetes, quản lý vòng đời chứng chỉ (certificate) của control plane: API server, controller manager, scheduler, etcd, kubelet.
+- **Static pod** là pod được quản lý trực tiếp bởi kubelet trên node (không qua API server), định nghĩa bằng file YAML trong {{/etc/kubernetes/manifests/}}. Các control plane component (kube-apiserver, kube-controller-manager, kube-scheduler, etcd) chạy như static pod.
+- **Certificate expiration** (hết hạn chứng chỉ): Kubernetes dùng mTLS (mutual TLS) cho mọi giao tiếp control plane. Chứng chỉ mặc định hết hạn sau **1 năm**. Khi hết hạn, API server từ chối kết nối, kubelet không thể đăng ký node, cluster ngừng hoạt động.
+- **{{crictl}}** là CLI tương tác với **CRI (Container Runtime Interface)** (containerd, CRI-O), dùng để kiểm tra container/pod thực tế trên node, không phụ thuộc kubectl.
+
+Hệ thống **ShopVN** chạy cluster **{{kubeadm}}** (Kubernetes 1.28, 3 control plane node, containerd 1.7) on-premise. Cluster được cài đặt ngày **15/01/2025**. Không có quy trình renew certificate tự động. Ngày **16/01/2026** (sau 1 năm), các control plane component bắt đầu fail do chứng chỉ hết hạn.`,
+  artifacts: [
+    {
+      name: 'kubeadm-cert-check.txt',
+      lang: 'text',
+      content: `$ kubeadm certs check-expiration  (chạy trên control-plane-1 lúc 08:15 16/01/2026)
+[check-expiration] Reading configuration from the cluster...
+[check-expiration] FYI: You can look at this config file with 'kubectl -n kube-system get cm kubeadm-config -o yaml'
+
+CERTIFICATE                EXPIRES                  RESIDUAL TIME   CERTIFICATE AUTHORITY   EXTERNALLY MANAGED
+admin.conf                 Jan 15, 2026 07:00 UTC   36h             ca                      no
+apiserver                  Jan 15, 2026 07:00 UTC   36h             ca                      no
+apiserver-kubelet-client   Jan 15, 2026 07:00 UTC   36h             ca                      no
+controller-manager.conf    Jan 15, 2026 07:00 UTC   36h             ca                      no
+etcd-healthcheck-client    Jan 15, 2026 07:00 UTC   36h             etcd-ca                 no
+etcd-peer                  Jan 15, 2026 07:00 UTC   36h             etcd-ca                 no
+etcd-server                Jan 15, 2026 07:00 UTC   36h             etcd-ca                 no
+front-proxy-client         Jan 15, 2026 07:00 UTC   36h             front-proxy-ca          no
+kubelet.conf               Jan 15, 2026 07:00 UTC   36h             ca                      no
+scheduler.conf             Jan 15, 2026 07:00 UTC   36h             ca                      no
+
+# TẤT CẢ chứng chỉ hết hạn vào 15/01/2026 07:00 UTC (hôm qua). RESIDUAL TIME âm hoặc rất nhỏ.
+# Chạy kubeadm certs renew all CẦN API server hoạt động -> chicken-egg problem.`,
+    },
+    {
+      name: 'kubelet-journalctl.log',
+      lang: 'text',
+      content: `# journalctl -u kubelet -f  (control-plane-1, lúc 08:20 16/01/2026)
+Jan 16 08:20:01 cp1 kubelet[1234]: E0116 08:20:01.123456  1234 reflector.go:138] pkg/mod/k8s.io/client-go@v0.28.3/tools/cache/reflector.go:167: Failed to list *v1.Node: Get "https://10.0.0.1:6443/api/v1/nodes?fieldSelector=metadata.name%3Dcp1&limit=500&resourceVersion=0": x509: certificate has expired or is not yet valid
+Jan 16 08:20:06 cp1 kubelet[1234]: E0116 08:20:06.234567  1234 kubelet.go:2456] "Error getting node" err="Get \\"https://10.0.0.1:6443/api/v1/nodes/cp1\\": x509: certificate has expired or is not yet valid"
+Jan 16 08:20:11 cp1 kubelet[1234]: W0116 08:20:11.345678  1234 cni.go:237] Unable to update cni config: no networks found
+Jan 16 08:20:16 cp1 kubelet[1234]: E0116 08:20:16.456789  1234 eviction_manager.go:254] Failed to get node info: node "cp1" not found
+Jan 16 08:20:21 cp1 kubelet[1234]: I0116 08:20:21.567890  1234 server.go:418] "GET /metrics" (127.0.0.1:45678) 200 OK
+# kubelet không thể kết nối API server (x509: certificate has expired), node NotReady, pod không được schedule.`,
+    },
+    {
+      name: 'crictl-ps-output.txt',
+      lang: 'text',
+      content: `$ crictl ps -a  (control-plane-1, lúc 08:25 16/01/2026)
+CONTAINER           IMAGE               CREATED             STATE               NAME                      ATTEMPT             POD ID
+b1a2c3d4e5f6        k8s.gcr.io/pause:3.9   37 hours ago       Ready               kube-apiserver             0                   a1b2c3d4-e5f6-7890
+d2e3f4a5b6c7        k8s.gcr.io/kube-apiserver:v1.28.0  37 hours ago   Exited (255) 1 min ago  kube-apiserver             1                   a1b2c3d4-e5f6-7890
+e3f4a5b6c7d8        k8s.gcr.io/kube-controller-manager:v1.28.0  37 hours ago   Exited (255) 1 min ago  kube-controller-manager    1                   b2c3d4e5-f6a7-8901
+f4a5b6c7d8e9        k8s.gcr.io/kube-scheduler:v1.28.0  37 hours ago   Exited (255) 1 min ago  kube-scheduler             1                   c3d4e5f6-a7b8-9012
+# Static pod kube-apiserver, controller-manager, scheduler bị crash loop (Exited 255) do cert hết hạn.
+# Pause container vẫn Ready nhưng container chính đã thoát. etcd static pod có thể vẫn chạy (cert etcd riêng).`,
+    },
+    {
+      name: 'etcdctl-endpoint-status.txt',
+      lang: 'text',
+      content: `$ ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/peer.crt --key=/etc/kubernetes/pki/etcd/peer.key endpoint status -w table
++------------------+------------------+---------+---------+-----------+------------+-----------+------------+--------------------+----------+
+|    ENDPOINT      |        ID        | VERSION | DB SIZE | IS LEADER | IS LEARNER | RAFT TERM | RAFT INDEX | RAFT APPLIED INDEX | ERRORS   |
++------------------+------------------+---------+---------+-----------+------------+-----------+------------+--------------------+----------+
+| https://127.0.0.1:2379 | abc123def456 | 3.5.9   | 45 MB   | true      | false      | 12        | 1000000    | 1000000            |          |
++------------------+------------------+---------+---------+-----------+------------+-----------+------------+--------------------+----------+
+# etcd endpoint health OK (cert etcd peer/server chưa hết hạn hoặc khác CA). etcd vẫn leader, RAFT term/index bình thường.`,
+    },
+    {
+      name: 'kubeadm-renew-procedure.txt',
+      lang: 'text',
+      content: `# Quy trình renew cert thủ công (kubeadm certs renew all KHÔNG chạy được vì API server down):
+# 1. Backup /etc/kubernetes/pki/
+cp -r /etc/kubernetes/pki /etc/kubernetes/pki.backup.$(date +%F)
+
+# 2. Renew cert cho từng component (không cần API server):
+kubeadm certs renew apiserver --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew apiserver-kubelet-client --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew controller-manager.conf --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew scheduler.conf --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew admin.conf --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew kubelet.conf --config=/etc/kubernetes/kubeadm-config.yaml
+# etcd cert renew riêng (nếu cần):
+kubeadm certs renew etcd-peer --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew etcd-server --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew etcd-healthcheck-client --config=/etc/kubernetes/kubeadm-config.yaml
+
+# 3. Restart static pod: xóa container cũ, kubelet sẽ tự tạo mới với cert mới
+crictl rm -f $(crictl ps -a -q --label io.kubernetes.pod.namespace=kube-system --label io.kubernetes.pod.name=kube-apiserver)
+crictl rm -f $(crictl ps -a -q --label io.kubernetes.pod.namespace=kube-system --label io.kubernetes.pod.name=kube-controller-manager)
+crictl rm -f $(crictl ps -a -q --label io.kubernetes.pod.namespace=kube-system --label io.kubernetes.pod.name=kube-scheduler)
+
+# 4. Cập nhật kubeconfig cho user/admin:
+cp /etc/kubernetes/admin.conf $HOME/.kube/config
+chown $(id -u):$(id -g) $HOME/.kube/config
+
+# 5. Verify:
+kubectl get nodes
+kubectl get cs
+# Nếu kubelet client cert cũng hết hạn: trên worker node, renew kubelet.conf và restart kubelet.`,
+    },
+  ],
+  questions: [
+    'Tại sao kubeadm certs renew all không chạy được khi API server down? Giải thích chicken-egg problem và cách renew từng cert riêng lẻ.',
+    'Dẫn chứng từ artifact: kubeadm certs check-expiration (tất cả cert hết hạn 15/01), kubelet journalctl (x509 certificate expired), crictl ps (static pod crash loop Exited 255).',
+    'Thiết lập quy trình tự động: cron job renew trước 30 ngày, alert cert < 60 ngày, rotation kubelet client cert trên worker node.'
+  ],
+  hints: [
+    '{{kubeadm}} certs renew all gọi API server để lấy CA cert -> không chạy được khi API server down. Phải renew từng cert qua file config {{kubeadm}} trên disk (--config).',
+    'Static pod (kube-apiserver, controller-manager, scheduler) crash loop vì cert hết hạn -> kubelet restart liên tục (Exited 255). Pause container vẫn Ready.',
+    'etcd cert dùng CA riêng (etcd-ca) nên có thể còn hiệu lực. {{etcdctl}} endpoint status OK cho thấy etcd vẫn leader.',
+    'Sau renew cert, phải restart static pod ({{crictl}} rm -f) để kubelet tạo container mới load cert mới. Cập nhật admin.conf/kubelet.conf cho kubectl/kubelet.'
+  ],
+  answer: `**Tóm tắt:** Cluster {{kubeadm}} on-premise cài đặt 15/01/2025, chứng chỉ control plane mặc định **1 năm**. Ngày 16/01/2026 (sau 1 năm), **tất cả chứng chỉ hết hạn cùng lúc** ({{kubeadm}} certs check-expiration: EXPIRES Jan 15, 2026). API server từ chối kết nối (x509: certificate has expired), kubelet không thể đăng ký node, static pod (kube-apiserver, controller-manager, scheduler) crash loop ({{crictl}} ps: Exited 255). {{kubeadm}} certs renew all không chạy được vì cần API server (chicken-egg). Sửa: renew từng cert qua --config {{kubeadm}}, restart static pod bằng {{crictl}} rm -f, cập nhật admin.conf/kubelet.conf. Phòng ngừa: cron renew 30 ngày trước, alert cert < 60 ngày, rotation kubelet client cert worker node.
+ 
+### Nguyên nhân gốc
+ 
+**1. Chứng chỉ Kubernetes mặc định hết hạn 1 năm.** {{kubeadm}} tạo cert cho API server, controller-manager, scheduler, etcd, kubelet, admin.conf, v.v. với tuổi thọ 365 ngày. Không có cơ chế auto-renew mặc định ({{kubeadm}} chỉ renew khi upgrade cluster).
+ 
+**2. Tất cả cert hết hạn cùng lúc.** Cluster cài đặt 15/01/2025 -> hết hạn 15/01/2026. {{kubeadm}} certs check-expiration cho thấy **10/10 cert** EXPIRES Jan 15, 2026 07:00 UTC. Không có cert nào stagger (chia rải thời hạn).
+ 
+**3. Chicken-egg: renew cần API server, API server cần cert.** {{kubeadm}} certs renew all mặc định gọi API server để lấy CA key ký cert mới. Khi API server down do cert hết hạn -> không thể renew theo cách tự động.
+ 
+**4. Static pod crash loop.** kubelet quản lý static pod qua file manifest /etc/kubernetes/manifests/*.yaml. Container kube-apiserver startup kiểm tra cert, thấy hết hạn -> exit code 255. kubelet restart -> crash loop. {{crictl}} ps cho thấy Exited (255) 1 min ago.
+ 
+**5. kubelet không thể heartbeat.** kubelet client cert (kubelet.conf) cũng hết hạn -> x509: certificate has expired khi gọi API server. Node chuyển NotReady, pod bị evict.
+ 
+### Dẫn chứng (trích dòng cụ thể)
+ 
+- kubeadm-cert-check.txt: 10 cert EXPIRES Jan 15, 2026 07:00 UTC, RESIDUAL TIME 36h (âm). CERTIFICATE AUTHORITY đều là ca hoặc etcd-ca.
+- kubelet-journalctl.log: "x509: certificate has expired or is not yet valid" lúc 08:20:01, kubelet Failed to list Node, node not found.
+- crictl-ps-output.txt: kube-apiserver, controller-manager, scheduler Exited (255) 1 min ago, attempt 1 (crash loop). Pause container Ready.
+- etcdctl-endpoint-status.txt: etcd endpoint health OK, IS LEADER true, RAFT term/index bình thường -> etcd cert (etcd-ca) còn hiệu lực.
+ 
+### Cách sửa
+ 
+**Ngay trong sự cố (trên từng control plane node):**
+ 
+1. **Backup cert cũ:**
+~~~bash
+cp -r /etc/kubernetes/pki /etc/kubernetes/pki.backup.$(date +%F)
+~~~
+ 
+2. **Renew từng cert qua {{kubeadm}} config (không cần API server):**
+~~~bash
+{{kubeadm}} certs renew apiserver --config=/etc/kubernetes/kubeadm-config.yaml
+{{kubeadm}} certs renew apiserver-kubelet-client --config=/etc/kubernetes/kubeadm-config.yaml
+{{kubeadm}} certs renew controller-manager.conf --config=/etc/kubernetes/kubeadm-config.yaml
+{{kubeadm}} certs renew scheduler.conf --config=/etc/kubernetes/kubeadm-config.yaml
+{{kubeadm}} certs renew admin.conf --config=/etc/kubernetes/kubeadm-config.yaml
+{{kubeadm}} certs renew kubelet.conf --config=/etc/kubernetes/kubeadm-config.yaml
+# etcd (nếu cần, dùng etcd-ca):
+{{kubeadm}} certs renew etcd-peer --config=/etc/kubernetes/kubeadm-config.yaml
+{{kubeadm}} certs renew etcd-server --config=/etc/kubernetes/kubeadm-config.yaml
+{{kubeadm}} certs renew etcd-healthcheck-client --config=/etc/kubernetes/kubeadm-config.yaml
+~~~
+ 
+3. **Restart static pod để load cert mới:**
+~~~bash
+{{crictl}} rm -f $({{crictl}} ps -a -q --label io.kubernetes.pod.namespace=kube-system --label io.kubernetes.pod.name=kube-apiserver)
+{{crictl}} rm -f $({{crictl}} ps -a -q --label io.kubernetes.pod.namespace=kube-system --label io.kubernetes.pod.name=kube-controller-manager)
+{{crictl}} rm -f $({{crictl}} ps -a -q --label io.kubernetes.pod.namespace=kube-system --label io.kubernetes.pod.name=kube-scheduler)
+# kubelet sẽ tự tạo container mới từ manifest, load cert mới.
+~~~
+ 
+4. **Cập nhật kubeconfig cho admin/kubectl:**
+~~~bash
+cp /etc/kubernetes/admin.conf $HOME/.kube/config
+chown $(id -u):$(id -g) $HOME/.kube/config
+~~~
+ 
+5. **Worker node: renew kubelet client cert và restart kubelet:**
+~~~bash
+# Trên worker node (cert do control plane sign):
+scp cp1:/etc/kubernetes/kubelet.conf /etc/kubernetes/kubelet.conf
+systemctl restart kubelet
+~~~
+ 
+6. **Verify:**
+~~~bash
+kubectl get nodes
+kubectl get cs
+{{kubeadm}} certs check-expiration
+~~~
+ 
+**Dài hạn: tự động hóa & giám sát:**
+
+- **Cron job renew 30 ngày trước hết hạn:**
+~~~bash
+# /etc/cron.d/{{kubeadm}}-cert-renew
+0 2 * * * root /usr/local/bin/{{kubeadm}}-cert-renew-check.sh
+~~~
+Script kiểm tra: awk "{{if ($3 < 30) exit 1}}" trên output của {{kubeadm}} certs check-expiration | grep -E "RESIDUAL TIME.*(day|days)" và renew nếu < 30 ngày.
+
+- **Alert Prometheus:** {{kube_cert_expiration_seconds < 60*24*3600}} (60 ngày) -> PagerDuty.
+
+- **Rotation kubelet client cert:** {{kubeadm}} 1.26+ hỗ trợ {{kubelet.conf}} rotation tự động (feature gate {{RotateKubeletClientCertificate=true}}). Bật trên control plane và worker.
+
+- **Stagger cert expiration:** Khi bootstrap cluster, dùng {{--certificate-validity}} khác nhau cho từng component ({{kubeadm}} init --config với certificateValidityPerComponent).
+
+### Phòng ngừa
+
+- **Runbook:** "Certificate expired" -> check {{kubeadm certs check-expiration}}, renew từng cert, restart static pod, update kubeconfig.
+- **Giám sát:** dashboard cert expiration (Grafana + kube-state-metrics), alert < 60 ngày.
+- **Test:** staging cluster mô phỏng cert hết hạn (set system time +1 năm), chạy drill renew thủ công.
+- **Backup:** hàng ngày backup /etc/kubernetes/pki/ ra storage riêng.
+
+> Senior tip: Kubernetes cert expiry là "bom hẹn giờ" ngầm. Trên {{kubeadm}} on-prem, **không có auto-renew mặc định**. Luôn: (1) alert cert < 60 ngày, (2) cron renew 30 ngày trước, (3) bật RotateKubeletClientCertificate, (4) biết renew thủ công không cần API server (--config {{kubeadm}}), (5) restart static pod bằng {{crictl}} rm -f (không dùng kubectl delete pod vì API server down).`,
+  rubric: [
+    'Xác định đúng: cluster kubeadm 1 năm, tất cả 10 cert hết hạn cùng lúc 15/01/2026. API server down -> kubeadm certs renew all không chạy (chicken-egg).',
+    'Dẫn chứng: check-expiration EXPIRES Jan 15 2026, kubelet journalctl "x509 certificate expired", crictl ps static pod Exited 255 crash loop, etcd endpoint health OK (etcd-ca riêng).',
+    'Giải thích renew thủ công: --config kubeadm-config.yaml không cần API server, restart static pod bằng crictl rm -f, cập nhật admin.conf/kubelet.conf.',
+    'Đề xuất dài hạn: cron renew 30 ngày trước, alert cert < 60 ngày, bật RotateKubeletClientCertificate, stagger cert validity, runbook drill staging.',
+    'Phân biệt etcd cert (etcd-ca) và k8s cert (ca): etcd có thể còn sống, dùng etcdctl endpoint status verify.'
+  ],
+  tags: ['kubernetes', 'kubeadm', 'certificate', 'cert-expiration', 'static-pod', 'crictl', 'kubelet', 'renew', 'on-premise', 'chicken-egg']
+},
+{
+  id: 'lab-incident-059',
+  category: 'incident',
+  title: 'etcd quorum loss: 2/3 node mất, etcdctl endpoint status/health, restore từ snapshot về 1-member cluster rồi re-add node',
+  level: 'senior',
+  scenario: `**Bối cảnh (giải thích thuật ngữ):**
+- **{{etcd}}** là key-value store phân tán dùng thuật toán **Raft consensus** để đảm bảo tính nhất quán. Cluster {{etcd}} thường 3 hoặc 5 node.
+- **Quorum** là số node tối thiểu phải hoạt động để cluster chấp nhận ghi: (N/2)+1. Với 3 node -> quorum = 2. Mất 2 node -> **quorum loss**, cluster không thể ghi, chỉ đọc được (read-only) nếu còn leader, hoặc hoàn toàn down nếu leader cũng mất.
+- **Leader election**: Raft chọn 1 leader xử lý mọi ghi. Follower replicate log từ leader. Nếu leader mất, election timeout (mặc định 100ms-500ms) trigger bầu leader mới.
+- **Snapshot** là backup điểm trong thời gian của {{etcd}} (file .db). Restore từ snapshot tạo cluster mới 1 member, sau đó scale lên bằng cách add member.
+- **{{etcdctl}}** là CLI quản trị {{etcd}}: {{endpoint status}}, {{endpoint health}}, {{snapshot save}}, {{snapshot restore}}, {{member add/remove/list}}.
+
+Hệ thống **FinPay** chạy {{etcd}} 3.5 cluster **3 node** (etcd-1, etcd-2, etcd-3) trên VM riêng, backing store cho Kubernetes ({{kubeadm}} external {{etcd}}). Ngày 20/11/2026, sự cố điện tại rack khiến **etcd-2 và etcd-3 mất mạng/power** cùng lúc. Chỉ còn **etcd-1 sống**. Cluster mất quorum (1/3 < 2), không thể ghi, Kubernetes API server đọc được nhưng không ghi được resource mới.`,
+  artifacts: [
+    {
+      name: 'etcdctl-endpoint-status-before.txt',
+      lang: 'text',
+      content: `$ ETCDCTL_API=3 etcdctl --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 --cacert=/etc/etcd/pki/ca.crt --cert=/etc/etcd/pki/peer.crt --key=/etc/etcd/pki/peer.key endpoint status -w table
++------------------+------------------+---------+---------+-----------+------------+-----------+------------+--------------------+----------+
+|    ENDPOINT      |        ID        | VERSION | DB SIZE | IS LEADER | IS LEARNER | RAFT TERM | RAFT INDEX | RAFT APPLIED INDEX | ERRORS   |
++------------------+------------------+---------+---------+-----------+------------+-----------+------------+--------------------+----------+
+| https://etcd-1:2379 | a1b2c3d4e5f6 | 3.5.9   | 1.2 GB  | true      | false      | 45        | 5000000    | 5000000            | context deadline exceeded |
+| https://etcd-2:2379 | b2c3d4e5f6a7 | 3.5.9   | 1.2 GB  | false     | false      | 0         | 0          | 0                  | context deadline exceeded |
+| https://etcd-3:2379 | c3d4e5f6a7b8 | 3.5.9   | 1.2 GB  | false     | false      | 0         | 0          | 0                  | context deadline exceeded |
++------------------+------------------+---------+---------+-----------+------------+-----------+------------+--------------------+----------+
+# etcd-1 vẫn leader (IS LEADER=true), RAFT TERM=45, INDEX=5M. etcd-2,3 UNREACHABLE (context deadline exceeded).
+# Cluster mất quorum: 1/3 node sống. Ghi mới thất bại, đọc vẫn OK từ leader.`,
+    },
+    {
+      name: 'etcdctl-endpoint-health.txt',
+      lang: 'text',
+      content: `$ ETCDCTL_API=3 etcdctl --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 --cacert=/etc/etcd/pki/ca.crt --cert=/etc/etcd/pki/peer.crt --key=/etc/etcd/pki/peer.key endpoint health
+https://etcd-1:2379 is healthy: successfully committed proposal: took = 2.3ms
+https://etcd-2:2379 is unhealthy: failed to commit proposal: context deadline exceeded
+https://etcd-3:2379 is unhealthy: failed to commit proposal: context deadline exceeded
+# endpoint health confirm: etcd-1 healthy (commit proposal OK), etcd-2,3 unhealthy (timeout).`,
+    },
+    {
+      name: 'kube-apiserver-logs.txt',
+      lang: 'text',
+      content: `2026-11-20T14:30:15.123Z ERROR 1 --- [kube-apiserver] storage/etcd3] Failed to list *v1.Pod: etcdserver: request timed out
+2026-11-20T14:30:16.456Z WARN 1 --- [kube-apiserver] storage/etcd3] etcdserver: request timed out (leader changed?)
+2026-11-20T14:30:18.789Z ERROR 1 --- [kube-apiserver] storage/etcd3] Failed to create *v1.Node: etcdserver: quorum lost, cannot complete write request
+2026-11-20T14:30:20.012Z ERROR 1 --- [kube-apiserver] storage/etcd3] Failed to update *v1.Endpoints: etcdserver: quorum lost, cannot complete write request
+# API server đọc OK (list/get) nhưng ghi (create/update) thất bại: "etcdserver: quorum lost".
+# READ từ leader etcd-1 vẫn hoạt động, WRITE cần quorum 2/3 -> fail.`,
+    },
+    {
+      name: 'snapshot-restore-procedure.txt',
+      lang: 'text',
+      content: `# Quy trình restore từ snapshot (trên etcd-1, node sống duy nhất):
+ 
+# 1. Lấy snapshot mới nhất (nếu etcd-1 còn healthy):
+ETCDCTL_API=3 etcdctl --endpoints=https://etcd-1:2379 --cacert=/etc/etcd/pki/ca.crt --cert=/etc/etcd/pki/peer.crt --key=/etc/etcd/pki/peer.key snapshot save /backup/etcd-snapshot-$(date +%F-%H%M).db
+# Snapshot saved: /backup/etcd-snapshot-20261120-1435.db
+ 
+# 2. Stop etcd service trên etcd-1:
+systemctl stop etcd
+ 
+# 3. Backup data dir cũ (an toàn):
+mv /var/lib/etcd /var/lib/etcd.backup.$(date +%F)
+ 
+# 4. Restore snapshot -> tạo cluster mới 1 member (initial-cluster chỉ có etcd-1):
+ETCDCTL_API=3 etcdctl snapshot restore /backup/etcd-snapshot-20261120-1435.db \
+  --name=etcd-1 \
+  --initial-cluster=etcd-1=https://etcd-1:2380 \
+  --initial-cluster-token=etcd-cluster-1 \
+  --initial-advertise-peer-urls=https://etcd-1:2380 \
+  --data-dir=/var/lib/etcd
+ 
+# 5. Cập nhật etcd config (etcd.conf.yml) cho cluster 1 node:
+# initial-cluster-state: new
+# initial-cluster: etcd-1=https://etcd-1:2380
+ 
+# 6. Start etcd:
+systemctl start etcd
+ 
+# 7. Verify cluster 1 node healthy:
+etcdctl --endpoints=https://etcd-1:2379 endpoint health
+etcdctl --endpoints=https://etcd-1:2379 endpoint status -w table
+# IS LEADER=true, RAFT TERM reset về 1, INDEX tiếp tục từ snapshot.
+ 
+# 8. Add member etcd-2 (khi VM etcd-2 đã recover):
+etcdctl --endpoints=https://etcd-1:2379 member add etcd-2 --peer-urls=https://etcd-2:2380
+# Output: ETCD_NAME="etcd-2", ETCD_INITIAL_CLUSTER="etcd-1=https://etcd-1:2380,etcd-2=https://etcd-2:2380", ETCD_INITIAL_CLUSTER_STATE="existing"
+ 
+# 9. Trên etcd-2 VM: config etcd.yml với initial-cluster-state=existing, initial-cluster như output, start etcd.
+ 
+# 10. Add member etcd-3 tương tự.
+ 
+# 11. Verify 3 node cluster:
+etcdctl --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 member list -w table
+etcdctl --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 endpoint health`,
+    },
+    {
+      name: 'etcd-metrics.txt',
+      lang: 'text',
+      content: `# Prometheus etcd metrics, 14:30-15:00 20/11/2026
+# etcd_server_has_leader = 1 nếu có leader
+# etcd_server_proposals_committed_total = số proposal commit
+# etcd_server_proposals_failed_total = số proposal fail
+# etcd_mvcc_db_total_size_in_bytes = DB size
+ 
+time       has_leader  committed/s  failed/s   db_size  leader_changes
+14:25           1           1,200        0       1.2 GB          0
+14:30           1           1,180        0       1.2 GB          0
+14:31           1             50      1,150       1.2 GB          0   # quorum lost, write fail
+14:32           1             45      1,180       1.2 GB          0
+14:35           1             40      1,200       1.2 GB          0
+14:40 (restore 1 node)  1             10        0       1.2 GB          1   # new term
+14:45 (add etcd-2)      1           800        10       1.2 GB          0
+14:50 (add etcd-3)      1         1,150         5       1.2 GB          0
+14:55           1         1,200         0       1.2 GB          0
+# failed/s vọt khi quorum lost (ghi fail). Restore 1 node -> leader change (term++). Add member -> commit recovered.`,
+    },
+  ],
+  questions: [
+    'Tại sao cluster 3 node {{etcd}} mất quorum khi 2 node down? Giải thích Raft quorum (N/2+1) và tại sao 1 node không thể ghi được.',
+    'Dẫn chứng từ artifact: endpoint status (etcd-1 leader, etcd-2/3 deadline exceeded), endpoint health (unhealthy), kube-apiserver log "quorum lost", metrics failed/s vọt.',
+    'Mô tả quy trình restore từ snapshot về 1-member cluster (initial-cluster-state=new), sau đó add member etcd-2, etcd-3 (initial-cluster-state=existing). Lưu ý về peer URL, data dir, và verify.',
+  ],
+  hints: [
+    'Raft quorum = (N/2)+1. 3 node -> quorum 2. Mất 2 node -> 1 node < quorum -> không thể commit write (proposal). Read từ leader vẫn OK (linearizable read cần quorum, nhưng serializable read từ leader OK).',
+    '{{etcdctl}} endpoint status: etcd-1 IS LEADER=true, RAFT TERM=45, INDEX=5M. etcd-2/3 ERRORS=context deadline exceeded. endpoint health: etcd-1 healthy, etcd-2/3 unhealthy.',
+    'Restore: snapshot restore với --initial-cluster-state=new (cluster mới), --initial-cluster chỉ có etcd-1. Start {{etcd}}, verify healthy. Add member: {{etcdctl}} member add etcd-2 --peer-urls=... -> output initial-cluster-state=existing. Trên node mới config existing và start. Verify member list 3 node.',
+    'Lưu ý: snapshot restore KHÔNG giữ member list cũ. Phải add member lại thủ công. Peer URL phải khớp (2380). Client URL (2379) không đổi.'
+  ],
+  answer: `**Tóm tắt:** {{etcd}} cluster 3 node (etcd-1,2,3) mất quorum khi **etcd-2 và etcd-3 down cùng lúc** (sự cố điện rack). Chỉ còn etcd-1 sống -> **1/3 < quorum (2)**. Raft không thể commit write -> Kubernetes API server đọc OK nhưng ghi fail ("etcdserver: quorum lost"). Sửa: lấy snapshot từ etcd-1, **restore về cluster 1 member** (initial-cluster-state=new), start {{etcd}}, verify healthy, sau đó **add member etcd-2, etcd-3** (initial-cluster-state=existing) khi VM recover. Verify 3 node healthy, API server write recovered.
+ 
+### Nguyên nhân gốc
+ 
+**1. Raft quorum requirement.** {{etcd}} dùng Raft consensus. Cluster 3 node -> quorum = **2**. Cần ≥ 2 node đồng ý mới commit write. Mất 2 node -> chỉ còn 1 node -> **quorum lost**. Read từ leader (etcd-1) vẫn hoạt động (serializable read), nhưng **linearizable read và tất cả write cần quorum -> fail**.
+ 
+**2. Sự cố correlated failure.** etcd-2 và etcd-3 cùng rack, cùng nguồn điện -> mất cùng lúc. Thiết kế HA phải phân tán node ra **failure domain** khác nhau (rack, AZ, DC).
+ 
+**3. Kubernetes API server behavior.** API server dùng {{etcd}} làm backing store. List/Watch (read) từ leader OK. Create/Update/Delete (write) -> "etcdserver: quorum lost". Pod mới không tạo được, scaling không chạy, configmap/secret không cập nhật được.
+ 
+### Dẫn chứng (trích dòng cụ thể)
+ 
+- endpoint-status-before.txt: etcd-1 IS LEADER=true, RAFT TERM=45, INDEX=5000000. etcd-2,3 ERRORS=context deadline exceeded (unreachable).
+- endpoint-health.txt: etcd-1 healthy (committed proposal 2.3ms), etcd-2/3 unhealthy (context deadline exceeded).
+- kube-apiserver-logs.txt: "etcdserver: quorum lost, cannot complete write request" lúc 14:30:18.
+- metrics: failed/s 0 -> 1,200 lúc 14:31 (quorum lost), leader_changes 0. Restore 14:40 -> leader_changes=1 (term reset), add member -> committed/s recovered 1,200.
+ 
+### Cách sửa
+ 
+**Ngay trong sự cố (restore từ snapshot trên etcd-1):**
+ 
+1. **Lấy snapshot (nếu etcd-1 healthy):**
+~~~bash
+ETCDCTL_API=3 {{etcdctl}} --endpoints=https://etcd-1:2379 --cacert=/etc/etcd/pki/ca.crt --cert=/etc/etcd/pki/peer.crt --key=/etc/etcd/pki/peer.key snapshot save /backup/etcd-snapshot-$(date +%F-%H%M).db
+~~~
+ 
+2. **Stop {{etcd}}, backup data dir cũ:**
+~~~bash
+systemctl stop {{etcd}}
+mv /var/lib/{{etcd}} /var/lib/{{etcd}}.backup.$(date +%F)
+~~~
+ 
+3. **Restore snapshot -> cluster 1 member (NEW cluster):**
+~~~bash
+ETCDCTL_API=3 {{etcdctl}} snapshot restore /backup/etcd-snapshot-20261120-1435.db \
+  --name=etcd-1 \
+  --initial-cluster=etcd-1=https://etcd-1:2380 \
+  --initial-cluster-token=etcd-cluster-1 \
+  --initial-advertise-peer-urls=https://etcd-1:2380 \
+  --data-dir=/var/lib/{{etcd}}
+~~~
+ 
+**Quan trọng:** **--initial-cluster-state=new** (mặc định cho restore) -> cluster mới, member list chỉ có etcd-1.
+ 
+4. **Cập nhật {{etcd}} config (etcd.conf.yml):**
+~~~yaml
+initial-cluster-state: new
+initial-cluster: etcd-1=https://etcd-1:2380
+initial-cluster-token: etcd-cluster-1
+name: etcd-1
+listen-peer-urls: https://etcd-1:2380
+listen-client-urls: https://etcd-1:2379
+advertise-client-urls: https://etcd-1:2379
+~~~
+ 
+5. **Start {{etcd}}, verify 1-node cluster:**
+~~~bash
+systemctl start {{etcd}}
+{{etcdctl}} --endpoints=https://etcd-1:2379 endpoint health
+{{etcdctl}} --endpoints=https://etcd-1:2379 endpoint status -w table
+# IS LEADER=true, RAFT TERM=1 (reset), INDEX tiếp tục từ snapshot.
+~~~
+ 
+**Khi etcd-2, etcd-3 VM recover (add member lại):**
+ 
+6. **Add member etcd-2:**
+~~~bash
+{{etcdctl}} --endpoints=https://etcd-1:2379 member add etcd-2 --peer-urls=https://etcd-2:2380
+# Output quan trọng:
+# ETCD_NAME="etcd-2"
+# ETCD_INITIAL_CLUSTER="etcd-1=https://etcd-1:2380,etcd-2=https://etcd-2:2380"
+# ETCD_INITIAL_CLUSTER_STATE="existing"
+~~~
+ 
+7. **Trên etcd-2 VM: config {{etcd}}.yml với existing cluster:**
+~~~yaml
+initial-cluster-state: existing
+initial-cluster: etcd-1=https://etcd-1:2380,etcd-2=https://etcd-2:2380
+initial-cluster-token: etcd-cluster-1
+name: etcd-2
+listen-peer-urls: https://etcd-2:2380
+listen-client-urls: https://etcd-2:2379
+advertise-client-urls: https://etcd-2:2379
+~~~
+ 
+8. **Start {{etcd}} trên etcd-2, verify join:**
+~~~bash
+systemctl start {{etcd}}
+{{etcdctl}} --endpoints=https://etcd-1:2379,https://etcd-2:2379 endpoint health
+{{etcdctl}} --endpoints=https://etcd-1:2379,https://etcd-2:2379 member list -w table
+~~~
+ 
+9. **Add member etcd-3 tương tự (peer-urls=https://etcd-3:2380).**
+ 
+10. **Verify 3-node cluster healthy:**
+~~~bash
+{{etcdctl}} --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 member list -w table
+{{etcdctl}} --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 endpoint health
+{{etcdctl}} --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 endpoint status -w table
+# 3 node IS LEADER false/true, RAFT TERM tăng, INDEX đồng bộ.
+~~~
+ 
+11. **Update Kubernetes API server {{etcd}} endpoints** (nếu dùng external {{etcd}} với static endpoints):
+~~~bash
+# /etc/kubernetes/manifests/kube-apiserver.yaml
+- --etcd-servers=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379
+# Restart kube-apiserver static pod ({{crictl}} rm -f)
+~~~
+ 
+### Phòng ngừa
+ 
+- **Failure domain isolation:** Deploy {{etcd}} node trên **riêng rack, AZ, power source**. 3 node -> 3 rack/AZ khác nhau. 5 node -> 3 AZ.
+- **Snapshot tự động:** Cron job **{{etcdctl}} snapshot save** mỗi 30 phút, upload ra object storage (S3/MinIO). Giữ 7 ngày.
+- **Alert:** **etcd_server_has_leader == 0** OR **etcd_server_proposals_failed_total increase > 0** -> P1.
+- **Learner node:** Thêm node learner (non-voting) để scale read mà không ảnh hưởng quorum write.
+- **Runbook drill:** Hàng quý mô phỏng 2 node down, restore snapshot, add member lại trên staging.
+- **Client URL vs Peer URL:** Client URL (2379) cho API server, Peer URL (2380) cho replication. Add member dùng **--peer-urls**.
+ 
+> Senior tip: {{etcd}} quorum loss là "tim ngừng đập" của Kubernetes. **Không bao giờ** để 3 node {{etcd}} cùng rack/AZ. Snapshot mỗi 30 phút là bắt buộc. Restore quy trình: **snapshot -> restore 1 node (new) -> verify -> add member (existing) -> verify 3 node**. Không bao giờ cố gắng "fix" cluster 1 node bằng cách edit member list thủ công - phải dùng {{etcdctl}} member add. Và nhớ: **restore reset RAFT TERM về 1**, member list chỉ có node restore, phải add member lại tất cả node khác.`,
+  rubric: [
+    'Xác định đúng: etcd 3 node, quorum = 2. Mất 2 node (etcd-2,3 down cùng lúc do sự cố điện rack) -> 1 node < quorum -> write fail, read OK từ leader.',
+    'Dẫn chứng: endpoint status etcd-1 leader RAFT TERM=45, etcd-2/3 deadline exceeded; endpoint health etcd-1 healthy, etcd-2/3 unhealthy; kube-apiserver log "quorum lost"; metrics failed/s 0->1200.',
+    'Giải thích restore: snapshot restore -> cluster 1 member (initial-cluster-state=new, RAFT TERM reset 1), start etcd, verify healthy. Add member etcd-2/3: etcdctl member add --peer-urls, config existing cluster trên node mới, start, verify 3 node.',
+    'Đề xuất phòng ngừa: failure domain isolation (3 rack/AZ), snapshot 30p, alert has_leader=0 hoặc failed increase, learner node, runbook drill quý.',
+    'Lưu ý kỹ thuật: restore KHÔNG giữ member list cũ, phải add member lại. Peer URL (2380) cho replication, Client URL (2379) cho API server. initial-cluster-state=new cho restore, existing cho add member.'
+  ],
+  tags: ['etcd', 'raft', 'quorum', 'snapshot', 'restore', 'kubernetes', 'external-etcd', 'disaster-recovery', 'failure-domain', 'member-add']
+},
+{
+  id: 'lab-incident-060',
+  category: 'incident',
+  title: 'Chứng chỉ kubeadm hết hạn: kubectl báo x509 expired, API server không phản hồi',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Cụm **kubeadm** (công cụ khởi tạo và quản lý vòng đời cụm Kubernetes) 3 node điều khiển (control plane), chạy Kubernetes 1.29 với runtime **containerd**. Cụm được cài đặt ngày **15/01/2025** và chạy hơn 1 năm, đội vận hành **không có quy trình gia hạn (renew) chứng chỉ tự động**. Kubeadm tạo tất cả chứng chỉ điều khiển (API server, kubelet, controller-manager, scheduler, etcd, front-proxy, admin.conf) với thời hạn mặc định là **1 năm**.
+
+**Triệu chứng:** Sáng thứ Hai, chạy **kubectl get nodes** báo lỗi **Unable to connect to the server: x509: certificate has expired or is not yet valid**. API server không phản hồi, **kubectl** không thao tác được gì. **journalctl -u kubelet** lặp lại lỗi **x509: certificate has expired or is not yet valid** và **x509: certificate signed by unknown authority**. Lệnh **crictl ps** (công cụ kiểm tra container trên node, không phụ thuộc kubectl) vẫn thấy các static pod (kube-apiserver, kube-controller-manager, kube-scheduler, etcd) ở trạng thái **Running**, nhưng liveness probe của static pod thất bại vì kubelet không verify được chứng chỉ khi gọi healthz.
+
+**Dữ liệu thu thập:** Output **kubeadm certs check-expiration**, log kubelet qua journalctl, output **crictl ps**.`,
+  artifacts: [
+    {
+      name: 'kubeadm-certs-check-expiration.txt',
+      lang: 'text',
+      content: `$ kubeadm certs check-expiration  (chạy trên control-plane-1 lúc 08:15 16/01/2026)
+[check-expiration] Reading configuration from the cluster...
+[check-expiration] FYI: You can look at this config file with 'kubectl -n kube-system get cm kubeadm-config -o yaml'
+
+CERTIFICATE                EXPIRES                  RESIDUAL TIME   CERTIFICATE AUTHORITY   EXTERNALLY MANAGED
+admin.conf                 Jan 15, 2026 07:00 UTC   da het han      ca                      no
+apiserver                  Jan 15, 2026 07:00 UTC   da het han      ca                      no
+apiserver-kubelet-client   Jan 15, 2026 07:00 UTC   da het han      ca                      no
+controller-manager.conf    Jan 15, 2026 07:00 UTC   da het han      ca                      no
+etcd-healthcheck-client    Jan 15, 2026 07:00 UTC   da het han      etcd-ca                 no
+etcd-peer                  Jan 15, 2026 07:00 UTC   da het han      etcd-ca                 no
+etcd-server                Jan 15, 2026 07:00 UTC   da het han      etcd-ca                 no
+front-proxy-client         Jan 15, 2026 07:00 UTC   da het han      front-proxy-ca          no
+kubelet.conf               Jan 15, 2026 07:00 UTC   da het han      ca                      no
+kubelet-serving            Jan 15, 2026 07:00 UTC   da het han      ca                      no
+scheduler.conf             Jan 15, 2026 07:00 UTC   da het han      ca                      no
+
+# TAT CA 12 CHUNG CHI HET HAN VAO 15/01/2026 07:00 UTC (hom qua).
+# Chạy kubeadm certs renew all CAN API server hoat dong -> van de ga trung (chicken-egg).`,
+    },
+    {
+      name: 'kubelet-journalctl.log',
+      lang: 'text',
+      content: `Jan 16 08:20:01 cp1 kubelet[1234]: E0116 08:20:01.123456  1234 reflector.go:138] Failed to list *v1.Node: Get "https://10.0.0.1:6443/api/v1/nodes?fieldSelector=metadata.name%3Dcp1&limit=500&resourceVersion=0": x509: certificate has expired or is not yet valid
+Jan 16 08:20:06 cp1 kubelet[1234]: E0116 08:20:06.234567  1234 kubelet.go:2456] "Error getting node" err="nodes cp1 not found"
+Jan 16 08:20:11 cp1 kubelet[1234]: W0116 08:20:11.345678  1234 cni.go:237] Unable to update cni config: no networks found
+Jan 16 08:20:16 cp1 kubelet[1234]: E0116 08:20:16.456789  1234 eviction_manager.go:254] Failed to get node info: node "cp1" not found
+# kubelet khong the ket noi API server (x509 certificate has expired), node NotReady, pod khong duoc schedule.`,
+    },
+    {
+      name: 'crictl-ps.txt',
+      lang: 'text',
+      content: `$ crictl ps -a  (control-plane-1, luc 08:25 16/01/2026)
+CONTAINER           IMAGE               CREATED             STATE               NAME                      ATTEMPT   POD ID
+b1a2c3d4e5f6        k8s.gcr.io/pause:3.9   37 hours ago       Ready               kube-apiserver             0         a1b2c3d4-e5f6-7890
+d2e3f4a5b6c7        k8s.gcr.io/kube-apiserver:v1.28.0  37 hours ago   Exited (255) 1 min ago  kube-apiserver             1         a1b2c3d4-e5f6-7890
+e3f4a5b6c7d8        k8s.gcr.io/kube-controller-manager:v1.28.0  37 hours ago   Exited (255) 1 min ago  kube-controller-manager    1         b2c3d4e5-f6a7-8901
+f4a5b6c7d8e9        k8s.gcr.io/kube-scheduler:v1.28.0  37 hours ago   Exited (255) 1 min ago  kube-scheduler             1         c3d4e5f6-a7b8-9012
+g5h6i7j8k9l0        k8s.gcr.io/etcd:3.5.9  37 hours ago       Exited (255) 1 min ago  etcd                        1         d4e5f6a7-b8c9-9012
+# Static pod kube-apiserver, controller-manager, scheduler, etcd crash loop (Exited 255) do cert het han.
+# Pause container van Ready nhung container chinh da thoat.`,
+    },
+  ],
+  questions: [
+    'Nguyên nhân gốc: tại sao kubectl báo lỗi x509 expired, tại sao crictl ps vẫn thấy static pod Running? Giải thích vai trò của kubelet, static pod, và liveness probe. Dẫn chứng từ các artifact.',
+    'Quy trình khắc phục ngay: renew từng chứng chỉ qua kubeadm certs renew --config (không cần API server, giải thích vấn đề gà-trứng), restart static pod bằng crictl rm -f, cập nhật kubeconfig admin.conf, verify bằng kubectl get nodes.',
+    'Phòng ngừa: cron gia hạn 30 ngày trước khi hết hạn, alert RESIDUAL_TIME < 30 ngày, upgrade Kubernetes định kỳ (kubeadm upgrade apply tự động renew chứng chỉ), phân tán thời hạn chứng chỉ.',
+  ],
+  hints: [
+    'kubeadm tạo tất cả chứng chỉ với thời hạn mặc định 1 năm, hết cùng lúc. Kubeadm certs renew all gọi API server để lấy khóa CA -> khi API server down do hết hạn, lệnh không chạy (vấn đề gà-trứng). Phải renew từng chứng chỉ qua file config trên đĩa (--config).',
+    'Static pod do kubelet quản lý trực tiếp qua file manifest, không qua API server. Container chính vẫn Running (containerd) nhưng kubelet không gọi được healthz (liveness probe thất bại) và không khởi động lại pod.',
+    'Sau renew chứng chỉ, phải restart static pod (crictl rm -f) để kubelet tạo container mới tải chứng chỉ mới. Cập nhật admin.conf vào kubeconfig của kubectl.',
+  ],
+  answer: `**Tóm tắt:** Cụm kubeadm on-premise 3 control plane được cài đặt 15/01/2025, chạy hơn 1 năm mà không có quy trình gia hạn chứng chỉ. Kubeadm tạo tất cả chứng chỉ điều khiển với thời hạn mặc định 1 năm, nên **tất cả 12 chứng chỉ hết hạn cùng lúc vào ngày 15/01/2026 07:00 UTC**. API server từ chối kết nối TLS (lỗi x509: certificate has expired), kubelet không chứng thực được với API server, static pod (kube-apiserver, kube-controller-manager, kube-scheduler, etcd) crash loop hoặc liveness probe thất bại. Kubeadm certs renew all không chạy được vì cần gọi API server (vấn đề gà-trứng: renew cần API server, API server cần chứng chỉ). Sửa: sao lưu /etc/kubernetes/pki, renew từng chứng chỉ qua kubeadm certs renew --config (không cần API server), restart static pod bằng crictl rm -f, sao chép admin.conf mới vào kubeconfig, verify bằng kubectl get nodes. Phòng ngừa: cron gia hạn 30 ngày trước, alert RESIDUAL_TIME < 30 ngày, upgrade Kubernetes định kỳ (kubeadm upgrade apply tự động renew chứng chỉ).
+
+### Khái niệm cần biết (giải thích từ gốc)
+
+- **Chứng chỉ số (x509 certificate):** tệp được CA (Chứng chỉ Thẩm định) ký để chứng minh danh tính của một điểm cuối, có ngày hết hạn (NotAfter). Quá ngày hạn, khách hàng (kubectl, kubelet) từ chối kết nối TLS và báo lỗi x509 expired.
+- **kubeadm:** công cụ khởi tạo cụm Kubernetes (kubeadm init), tạo chứng chỉ cho toàn bộ thành phần điều khiển. Mặc định chứng chỉ có thời hạn 1 năm và **không tự gia hạn**, trừ khi nâng cấp cụm (kubeadm upgrade apply).
+- **Static pod:** pod do kubelet quản lý trực tiếp qua file YAML trong /etc/kubernetes/manifests/, không đi qua API server. Các thành phần điều khiển (kube-apiserver, kube-controller-manager, kube-scheduler, etcd) chạy như static pod.
+- **kubelet:** tác nhân chạy trên mỗi node, đăng ký node với API server, chạy các liveness probe.
+- **Liveness probe:** kubelet gọi healthz endpoint của container định kỳ; nếu thất bại nhiều lần thì Kubernetes khởi động lại container.
+
+### Nguyên nhân gốc, từng bước
+
+**1. Tất cả chứng chỉ được tạo cùng lúc.** Khi chạy kubeadm init, kubeadm sinh toàn bộ chứng chỉ điều khiển (CA, apiserver, kubelet client/serving, etcd peer/client/server, controller-manager, scheduler, front-proxy-client, admin.conf, kubelet.conf) với NotAfter = now + 1 năm. Vì tạo cùng lúc, chúng **hết hạn cùng lúc**, không có thời hạn phân tán (stagger).
+
+**2. Chứng chỉ API server hết hạn.** kubectl, kubelet, scheduler, controller-manager không mở được kết nối TLS đến API server -> báo **x509: certificate has expired or is not yet valid**. API server không phản hồi, cụm bị khựng.
+
+**3. Chứng chỉ kubelet hết hạn.** kubelet client cert (kubelet.conf) hết hạn -> kubelet không chứng thực được khi gọi API server, không list/get node, không báo cáo trạng thái node. kubelet serving cert (kubelet-serving) hết hạn -> liveness probe gọi healthz endpoint không verify được chứng chỉ -> probe thất bại.
+
+**4. Chứng chỉ etcd hết hạn.** Nếu etcd chạy trong cùng cụm (stacked hoặc external), etcd peer/client cert hết hạn -> các member etcd không handshake TLS nhau -> etcd mất quorum, không phục vụ ghi.
+
+**5. Vấn đề gà-trứng (chicken-egg).** Kubeadm certs renew all mặc định gọi API server để lấy khóa CA và ký chứng chỉ mới. Khi API server đang down do chính chứng chỉ hết hạn, lệnh này **không chạy được**. Phải renew từng chứng chỉ riêng lẻ qua file cấu hình kubeadm trên đĩa (--config=/etc/kubernetes/kubeadm-config.yaml), không cần API server.
+
+**6. Static pod vẫn Running nhưng không hồi phục.** containerd không quan tâm chứng chỉ Kubernetes, nên container static pod vẫn báo Running trong crictl ps. Nhưng kubelet không khởi động lại container khi liveness probe thất bại, vì kubelet cũng không gọi được API server (chứng chỉ client hết hạn) và không verify được healthz endpoint (chứng chỉ serving hết hạn).
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- **kubeadm certs check-expiration:** 12 chứng chỉ EXPIRES Jan 15, 2026 07:00 UTC, RESIDUAL TIME đã hết hạn, CERTIFICATE AUTHORITY là ca / etcd-ca / front-proxy-ca.
+- **journalctl -u kubelet:** x509: certificate has expired or is not yet valid (list node), x509: certificate signed by unknown authority (auth request).
+- **crictl ps:** kube-apiserver, kube-controller-manager, kube-scheduler, etcd STATE Exited (255) 1 min ago (crash loop), pause container Ready.
+
+### Cách sửa ngay (trên từng node điều khiển)
+
+**1. Sao lưu chứng chỉ cũ:**
+~~~bash
+cp -r /etc/kubernetes/pki /etc/kubernetes/pki.backup.$(date +%F)
+~~~
+
+**2. Gia hạn từng chứng chỉ (không cần API server):**
+~~~bash
+kubeadm certs renew apiserver --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew apiserver-kubelet-client --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew controller-manager.conf --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew scheduler.conf --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew admin.conf --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew kubelet.conf --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew etcd-peer --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew etcd-server --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew etcd-healthcheck-client --config=/etc/kubernetes/kubeadm-config.yaml
+kubeadm certs renew front-proxy-client --config=/etc/kubernetes/kubeadm-config.yaml
+~~~
+
+**3. Khởi động lại static pod để tải chứng chỉ mới:**
+~~~bash
+crictl rm -f $(crictl ps -a -q --label io.kubernetes.pod.namespace=kube-system --label io.kubernetes.pod.name=kube-apiserver)
+crictl rm -f $(crictl ps -a -q --label io.kubernetes.pod.namespace=kube-system --label io.kubernetes.pod.name=kube-controller-manager)
+crictl rm -f $(crictl ps -a -q --label io.kubernetes.pod.namespace=kube-system --label io.kubernetes.pod.name=kube-scheduler)
+crictl rm -f $(crictl ps -a -q --label io.kubernetes.pod.namespace=kube-system --label io.kubernetes.pod.name=etcd)
+~~~
+Hoặc systemctl restart kubelet containerd để kubelet tự khởi động lại static pod.
+
+**4. Cập nhật kubeconfig admin:**
+~~~bash
+cp /etc/kubernetes/admin.conf $HOME/.kube/config
+chown $(id -u):$(id -g) $HOME/.kube/config
+~~~
+
+**5. Verify:**
+~~~bash
+kubectl get nodes
+kubeadm certs check-expiration
+# RESIDUAL TIME bây giờ là 364 ngày cho tất cả chứng chỉ.
+~~~
+
+### Phòng ngừa
+
+- **Cron job gia hạn 30 ngày trước hết hạn:** chạy kubeadm certs renew all, restart kubelet containerd, sao chép admin.conf mới vào kubeconfig.
+- **Alert:** RESIDUAL_TIME < 30 ngày (warning), < 7 ngày (critical), = 0 (P0).
+- **Nâng cấp Kubernetes định kỳ:** kubeadm upgrade apply tự động gia hạn tất cả chứng chỉ trong quá trình nâng cấp. Kubernetes hỗ trợ 3 phiên bản, nên nâng cấp ít nhất 2 lần/năm.
+- **Phân tán thời hạn chứng chỉ:** khi khởi tạo cụm, dùng kubeadm init --config với certificateValidityPerComponent để chứng chỉ không hết cùng lúc.
+- **Sao lưu:** hàng ngày sao lưu /etc/kubernetes/pki ra lưu trữ riêng.
+
+> Mẹo Senior: Chứng chỉ kubeadm hết hạn là "bom hẹn giờ" 1 năm. Không có lý do gì để cụm production chạy quá 11 tháng không nâng cấp. Nâng cấp phiên bản Kubernetes vừa vá CVE, vừa renew chứng chỉ, vừa kiểm thử manifest mới. Nếu buộc phải ở phiên bản cũ, hãy cài cron gia hạn hàng tháng cộng alert RESIDUAL_TIME < 30 ngày. Gia hạn chứng chỉ **không đổi CA** nên khách hàng cũ vẫn tin chứng chỉ mới (miễn CA không đổi), nhưng admin.conf (kubeconfig) **phải sao chép lại** vì chứa chứng chỉ client mới. Static pod khởi động lại bằng crictl rm -f (không dùng kubectl delete pod vì API server đang down).`,
+  rubric: [
+    'Xác định đúng: 12 chứng chỉ kubeadm hết hạn cùng lúc (RESIDUAL TIME đã hết), API server x509 expired, chứng chỉ kubelet client/serving hết hạn, etcd peer/client hết hạn.',
+    'Dẫn chứng: kubeadm certs check-expiration (12 chứng chỉ EXPIRES cùng ngày), journalctl kubelet (x509 expired, signed by unknown authority), crictl ps (static pod Exited 255 crash loop).',
+    'Giải thích vấn đề gà-trứng: kubeadm certs renew all cần API server, API server cần chứng chỉ -> không chạy; phải renew từng chứng chỉ qua --config trên đĩa.',
+    'Quy trình sửa đúng: sao lưu pki, renew từng chứng chỉ, khởi động lại static pod bằng crictl rm -f (hoặc restart kubelet containerd), cp admin.conf vào kubeconfig, verify kubectl get nodes.',
+    'Phòng ngừa: cron gia hạn 30 ngày, alert RESIDUAL_TIME < 30 ngày, nâng cấp k8s định kỳ, stagger thời hạn chứng chỉ, sao lưu pki.'
+  ],
+  tags: ['kubeadm', 'certificate', 'x509', 'kubelet', 'static-pod', 'kubernetes', 'renew', 'on-premise']
+},
+{
+  id: 'lab-incident-061',
+  category: 'incident',
+  title: 'Mat quorum etcd: 2/3 node mat sau su co dien, cluster chi doc',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống **FinPay** chạy cụm **etcd** 3 node (etcd-1, etcd-2, etcd-3) trên VM riêng, phiên bản etcd 3.5, làm kho lưu trữ chính cho Kubernetes (kubeadm external etcd). etcd dùng thuật toán **Raft consensus** để đảm bảo dữ liệu nhất quán trên nhiều node. Ngày **20/11/2026**, sự cố điện tại rack khiến **etcd-2 và etcd-3 mất mạng và điện cùng lúc**. Chỉ còn **etcd-1 sống**. Cụm mất quorum (1/3 < quorum 2), không thể ghi dữ liệu, Kubernetes API server đọc được nhưng không ghi được resource mới.
+
+**Triệu chứng:** Từ 14:30, **kubectl** ghi (tạo pod, scale deployment, cập nhật configmap) trả lỗi **etcdserver: quorum lost**. **kubectl** đọc (get, list) vẫn hoạt động. **etcdctl endpoint status**: etcd-1 IS LEADER=true, RAFT TERM=45, INDEX=5000000; etcd-2 và etcd-3 báo context deadline exceeded. Log etcd ghi **lost leader** và **quorum lost: only 1 member (need 2)**. Có sẵn file snapshot etcd.
+
+**Dữ liệu thu thập:** etcdctl endpoint status/health, log etcd, file snapshot.`,
+  artifacts: [
+    {
+      name: 'etcdctl-endpoint-status.txt',
+      lang: 'text',
+      content: `$ ETCDCTL_API=3 etcdctl --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 --cacert=/etc/etcd/pki/ca.crt --cert=/etc/etcd/pki/peer.crt --key=/etc/etcd/pki/peer.key endpoint status -w table
++------------------+------------------+---------+---------+-----------+------------+-----------+------------+--------------------+----------+
+|    ENDPOINT      |        ID        | VERSION | DB SIZE | IS LEADER | IS LEARNER | RAFT TERM | RAFT INDEX | RAFT APPLIED INDEX | ERRORS   |
++------------------+------------------+---------+---------+-----------+------------+-----------+------------+--------------------+----------+
+| https://etcd-1:2379 | a1b2c3d4e5f6 | 3.5.9   | 1.2 GB  | true      | false      | 45        | 5000000    | 5000000            |          |
+| https://etcd-2:2379 | b2c3d4e5f6a7 | 3.5.9   | 1.2 GB  | false     | false      | 0         | 0          | 0                  | context deadline exceeded |
+| https://etcd-3:2379 | c3d4e5f6a7b8 | 3.5.9   | 1.2 GB  | false     | false      | 0         | 0          | 0                  | context deadline exceeded |
++------------------+------------------+---------+---------+-----------+------------+-----------+------------+--------------------+----------+
+# etcd-1 van leader (IS LEADER=true), RAFT TERM=45, INDEX=5M. etcd-2,3 UNREACHABLE (context deadline exceeded).
+# Cluster mat quorum: 1/3 node song. Ghi moi that bai, doc van OK tu leader.`,
+    },
+    {
+      name: 'etcdctl-endpoint-health.txt',
+      lang: 'text',
+      content: `$ ETCDCTL_API=3 etcdctl --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 --cacert=/etc/etcd/pki/ca.crt --cert=/etc/etcd/pki/peer.crt --key=/etc/etcd/pki/peer.key endpoint health
+https://etcd-1:2379 is healthy: successfully committed proposal: took = 2.3ms
+https://etcd-2:2379 is unhealthy: failed to commit proposal: context deadline exceeded
+https://etcd-3:2379 is unhealthy: failed to commit proposal: context deadline exceeded
+# endpoint health confirm: etcd-1 healthy (commit proposal OK), etcd-2,3 unhealthy (timeout).`,
+    },
+    {
+      name: 'etcd-lost-leader.log',
+      lang: 'text',
+      content: `2026-11-20 14:30:10.123456 I | raft: 1 [term 45] received MsgApp from 2 [term 45] timeout
+2026-11-20 14:30:10.234567 I | raft: 1 [term 45] received MsgApp from 3 [term 45] timeout
+2026-11-20 14:30:15.345678 W | raft: 1 [term 45] lost leader: no leader in term 45
+2026-11-20 14:30:15.456789 I | raft: 1 [term 46] becoming candidate
+2026-11-20 14:30:15.567890 I | raft: 1 [term 46] campaign started
+2026-11-20 14:30:15.678901 I | raft: 1 [term 46] vote received from 1
+2026-11-20 14:30:15.789012 I | raft: 1 [term 46] became leader at term 46
+2026-11-20 14:30:15.890123 W | etcdserver: quorum lost: only 1 member (need 2), cannot commit proposal
+2026-11-20 14:30:20.901234 W | etcdserver: failed to commit proposal: etcdserver: quorum lost
+# etcd-1 mat leader (term 45 -> 46), became leader nhung van quorum lost (can 2, chi co 1). Khong commit duoc proposal.`,
+    },
+    {
+      name: 'snapshot-info.txt',
+      lang: 'text',
+      content: `$ ls -lh /backup/etcd-snapshot-20261120-1435.db
+-rw-r--r-- 1 root root 420M Nov 20 14:35 /backup/etcd-snapshot-20261120-1435.db
+# Snapshot etcd lay tu etcd-1 (node con song) luc 14:35, sau khi quorum mat.
+# Snapshot chua du lieu den 14:35. Du lieu tao ra tu 14:35 den thoi diem restore se MAT (rui ro du lieu sau snapshot).
+# Can restore len cluster 1 thanh vien (etcd-1), sau do them etcd-2, etcd-3 lai.`,
+    },
+  ],
+  questions: [
+    'Tại sao cụm etcd 3 node mất quorum khi 2 node down? Giải thích Raft quorum (N/2+1) và tại sao 1 node không thể ghi được.',
+    'Dẫn chứng từ artifacts: endpoint status (etcd-1 leader, etcd-2/3 deadline exceeded), endpoint health (unhealthy), log etcd lost leader/quorum lost, log kube-apiserver quorum lost.',
+    'Quy trình restore từ snapshot về cluster 1 thành viên (initial-cluster-state=new), sau đó thêm lại etcd-2, etcd-3 (initial-cluster-state=existing). Lưu ý peer URL (2380), data dir, verify member list 3 node. Rủi ro dữ liệu sau thời điểm snapshot.',
+  ],
+  hints: [
+    'Raft quorum = (N/2)+1. Với 3 node -> quorum 2. Mất 2 node (etcd-2,3 cùng sự cố điện) -> con 1 node < quorum -> không commit được write (proposal). Đọc từ leader (etcd-1) vẫn OK (serializable read), nhưng linearizable read và tất cả write cần quorum -> fail.',
+    'etcdctl endpoint status: etcd-1 IS LEADER=true, RAFT TERM=45, INDEX=5000000. etcd-2/3 ERRORS=context deadline exceeded. endpoint health: etcd-1 healthy, etcd-2/3 unhealthy.',
+    'Restore: etcdctl snapshot restore --name=etcd-1 --initial-cluster=etcd-1=https://etcd-1:2380 --initial-cluster-state=new --data-dir=/var/lib/etcd. Khởi động etcd, verify healthy. Thêm member: etcdctl member add etcd-2 --peer-urls=https://etcd-2:2380 -> output ETCD_INITIAL_CLUSTER_STATE=existing. Trên node mới config existing và khởi động. Verify member list 3 node.',
+    'Lưu ý: snapshot restore KHÔNG giữ danh sách member cũ. Phải thêm member lại thủ công. Peer URL (2380) dùng cho replication, client URL (2379) dùng cho API server. initial-cluster-state=new cho restore, existing cho thêm member.',
+  ],
+  answer: `**Tóm tắt:** Cụm etcd 3 node (etcd-1, etcd-2, etcd-3) mất quorum khi **etcd-2 và etcd-3 down cùng lúc** do sự cố điện rack. Chỉ còn etcd-1 sống -> **1/3 < quorum (2)**. Raft không thể commit write -> Kubernetes API server đọc OK nhưng ghi fail ("etcdserver: quorum lost"). Log etcd: etcd-1 "lost leader" term 45, became leader term 46 nhưng "quorum lost: only 1 member (need 2)". Sửa: lấy snapshot từ etcd-1, **restore về cluster 1 thành viên** (initial-cluster-state=new), khởi động etcd, verify healthy, sau đó **thêm lại etcd-2, etcd-3** (initial-cluster-state=existing) khi VM khôi phục. Verify 3 node healthy, API server write phục hồi. Lưu ý: dữ liệu tạo ra sau thời điểm snapshot sẽ bị mất (rủi ro dữ liệu sau snapshot).
+
+### Khái niệm cần biết (giải thích từ gốc)
+
+- **etcd:** kho lưu trữ khóa-giá trị phân tán, lưu cấu hình và trạng thái cụm Kubernetes (pod, deployment, configmap, secret, v.v.).
+- **Raft consensus:** thuật toán đảm bảo nhiều node gleichen ý về dữ liệu. Có 1 leader xử lý mọi ghi, các follower sao chép nhật ký từ leader.
+- **Leader election:** leader mất, follower bầu leader mới sau election timeout.
+- **Quorum:** số node tối thiểu phải đồng ý mới commit được ghi = (N/2)+1. Với 3 node -> quorum 2.
+- **Snapshot:** bản sao điểm trong thời gian của dữ liệu etcd (file .db). Restore từ snapshot tạo cụm mới 1 thành viên, sau đó scale bằng cách thêm member.
+- **etcdctl:** CLI quản trị etcd (endpoint status, endpoint health, snapshot save/restore, member add/remove/list).
+
+### Nguyên nhân gốc, từng bước
+
+**1. etcd-2 và etcd-3 cùng rack, cùng nguồn điện -> mất cùng lúc (sự cố tương quan).**
+
+**2. Cụm 3 node -> quorum 2.** Chỉ còn 1 node (etcd-1) < 2 -> không thể commit write (proposal).
+
+**3. etcd-1 vẫn là leader (IS LEADER=true).** Đọc từ leader vẫn OK (serializable read), nhưng **linearizable read và tất cả write cần quorum -> fail**.
+
+**4. etcd-1 mất leader (term 45 -> 46), became leader tại term 46** nhưng vẫn "quorum lost: only 1 member (need 2), cannot commit proposal" -> không commit được proposal.
+
+**5. Kubernetes API server dùng etcd làm kho lưu trữ chính:** list/get (đọc) OK từ leader; create/update/delete (ghi) -> "etcdserver: quorum lost". Pod mới không tạo, scaling không chạy, configmap/secret không cập nhật.
+
+**6. Log etcd "lost leader" và "quorum lost" là dấu hiệu kinh điển.**
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- **etcdctl endpoint status:** etcd-1 IS LEADER=true, RAFT TERM=45, INDEX=5000000; etcd-2,3 ERRORS=context deadline exceeded (unreachable).
+- **etcdctl endpoint health:** etcd-1 healthy (committed proposal 2.3ms); etcd-2/3 unhealthy (context deadline exceeded).
+- **Log etcd:** lost leader term 45, became leader term 46, "quorum lost: only 1 member (need 2), cannot commit proposal", "failed to commit proposal: etcdserver: quorum lost".
+- **Log kube-apiserver:** GET/List 200 OK; POST/PUT/PATCH 500 "etcdserver: quorum lost" (lúc 14:30:18).
+- **File snapshot:** /backup/etcd-snapshot-20261120-1435.db (420 MB), chứa dữ liệu đến 14:35.
+
+### Cách sửa ngay
+
+**1. Lấy snapshot từ etcd-1 (node còn healthy):**
+~~~bash
+ETCDCTL_API=3 etcdctl --endpoints=https://etcd-1:2379 --cacert=/etc/etcd/pki/ca.crt --cert=/etc/etcd/pki/peer.crt --key=/etc/etcd/pki/peer.key snapshot save /backup/etcd-snapshot-$(date +%F-%H%M).db
+# Snapshot saved: /backup/etcd-snapshot-20261120-1435.db
+~~~
+
+**2. Dừng etcd trên etcd-1, sao lưu data dir cũ:**
+~~~bash
+systemctl stop etcd
+mv /var/lib/etcd /var/lib/etcd.backup.$(date +%F)
+~~~
+
+**3. Restore snapshot -> cụm 1 thành viên (mới):**
+~~~bash
+ETCDCTL_API=3 etcdctl snapshot restore /backup/etcd-snapshot-20261120-1435.db \
+  --name=etcd-1 \
+  --initial-cluster=etcd-1=https://etcd-1:2380 \
+  --initial-cluster-token=etcd-cluster-1 \
+  --initial-advertise-peer-urls=https://etcd-1:2380 \
+  --data-dir=/var/lib/etcd
+~~~
+**Quan trọng:** --initial-cluster-state=new (mặc định khi restore) -> cụm mới, danh sách member chỉ có etcd-1.
+
+**4. Cập nhật etcd config (etcd.conf.yml) cho cụm 1 node:**
+~~~yaml
+initial-cluster-state: new
+initial-cluster: etcd-1=https://etcd-1:2380
+initial-cluster-token: etcd-cluster-1
+name: etcd-1
+listen-peer-urls: https://etcd-1:2380
+listen-client-urls: https://etcd-1:2379
+advertise-client-urls: https://etcd-1:2379
+~~~
+
+**5. Khởi động etcd, verify cụm 1 node:**
+~~~bash
+systemctl start etcd
+etcdctl --endpoints=https://etcd-1:2379 endpoint health
+etcdctl --endpoints=https://etcd-1:2379 endpoint status -w table
+# IS LEADER=true, RAFT TERM=1 (reset), INDEX tiếp tục từ snapshot.
+~~~
+
+**Khi etcd-2, etcd-3 VM khôi phục (thêm member lại):**
+
+**6. Thêm member etcd-2 (từ etcd-1):**
+~~~bash
+etcdctl --endpoints=https://etcd-1:2379 member add etcd-2 --peer-urls=https://etcd-2:2380
+# Output quan trọng:
+# ETCD_NAME="etcd-2"
+# ETCD_INITIAL_CLUSTER="etcd-1=https://etcd-1:2380,etcd-2=https://etcd-2:2380"
+# ETCD_INITIAL_CLUSTER_STATE="existing"
+~~~
+
+**7. Trên etcd-2 VM: cấu hình etcd.yml với existing cluster:**
+~~~yaml
+initial-cluster-state: existing
+initial-cluster: etcd-1=https://etcd-1:2380,etcd-2=https://etcd-2:2380
+initial-cluster-token: etcd-cluster-1
+name: etcd-2
+listen-peer-urls: https://etcd-2:2380
+listen-client-urls: https://etcd-2:2379
+advertise-client-urls: https://etcd-2:2379
+~~~
+
+**8. Khởi động etcd trên etcd-2, verify join:**
+~~~bash
+systemctl start etcd
+etcdctl --endpoints=https://etcd-1:2379,https://etcd-2:2379 endpoint health
+etcdctl --endpoints=https://etcd-1:2379,https://etcd-2:2379 member list -w table
+~~~
+
+**9. Thêm member etcd-3 tương tự (peer-urls=https://etcd-3:2380).**
+
+**10. Verify cụm 3 node healthy:**
+~~~bash
+etcdctl --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 member list -w table
+etcdctl --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 endpoint health
+etcdctl --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 endpoint status -w table
+# 3 node IS LEADER false/true, RAFT TERM tăng, INDEX đồng bộ.
+~~~
+
+**11. Cập nhật Kubernetes API server --etcd-servers nếu dùng static endpoints:**
+~~~bash
+# /etc/kubernetes/manifests/kube-apiserver.yaml trên 3 node
+- --etcd-servers=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379
+# Khởi động lại kube-apiserver static pod (crictl rm -f)
+~~~
+
+### Phòng ngừa
+
+- **Phân tách failure domain:** deploy etcd node trên rack/AZ/nguồn điện khác nhau. 3 node -> 3 rack/AZ khác nhau. Nếu không đủ rack, cân nhắc external etcd (tách etcd ra node riêng, deploy 3/5 node etcd trên 3 AZ).
+- **Snapshot tự động:** cron job etcdctl snapshot save mỗi 30 phút, upload ra object storage (S3/MinIO). Giữ 7 ngày.
+- **Alert:** etcd_server_has_leader == 0 hoặc etcd_server_proposals_failed_total tăng -> P1.
+- **Node learner:** thêm node learner (non-voting) để scale read mà không ảnh hưởng quorum write.
+- **Runbook drill:** hàng quý mô phỏng 2 node down, restore snapshot, thêm member lại trên staging.
+- **Client URL (2379) dùng cho API server, Peer URL (2380) dùng cho replication. Thêm member dùng --peer-urls.**
+
+> Mẹo Senior: Mat quorum etcd là "tim ngừng đập" của Kubernetes. **Không bao giờ** để 3 node etcd cùng rack/AZ. Snapshot mỗi 30 phút là bắt buộc. Quy trình restore: **snapshot -> restore 1 node (new) -> verify -> thêm member (existing) -> verify 3 node**. Không bao giờ cố gắng "sửa" cụm 1 node bằng cách sửa danh sách member thủ công - phải dùng etcdctl member add. Nhớ: **restore reset RAFT TERM về 1**, danh sách member chỉ có node restore, phải thêm lại tất cả node khác. External etcd tách biệt failure domain tốt hơn stacked.`,
+  rubric: [
+    'Xác định đúng: etcd 3 node, quorum = (3/2)+1 = 2. Mất 2 node (etcd-2,3 cùng sự cố điện) -> con 1 node < quorum -> write fail, read OK từ leader.',
+    'Dẫn chứng: endpoint status etcd-1 leader RAFT TERM=45, etcd-2/3 deadline exceeded; endpoint health etcd-1 healthy, etcd-2/3 unhealthy; log etcd "lost leader" + "quorum lost: only 1 member"; log kube-apiserver "quorum lost" cho ghi.',
+    'Giải thích restore: snapshot restore -> cụm 1 thành viên (initial-cluster-state=new, RAFT TERM reset 1), khởi động etcd, verify healthy. Thêm member etcd-2/3: etcdctl member add --peer-urls, cấu hình existing cluster trên node mới, khởi động, verify 3 node.',
+    'Phòng ngừa: phân tách failure domain (3 rack/AZ), snapshot 30 phút, alert has_leader=0 hoặc failed tăng, node learner, runbook drill hàng quý.',
+    'Lưu ý kỹ thuật: restore KHÔNG giữ danh sách member cũ, phải thêm lại. Peer URL (2380) cho replication, client URL (2379) cho API server. initial-cluster-state=new cho restore, existing cho thêm member.'
+  ],
+  tags: ['etcd', 'raft', 'quorum', 'snapshot', 'restore', 'kubernetes', 'disaster-recovery', 'failure-domain', 'member-add']
 }
 );

@@ -1,6 +1,6 @@
 # T3351 — DevOps: 2 debug lab K8s on-prem
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/labs-incident.js`
 After: T3347
@@ -23,3 +23,11 @@ Thêm **2 debug lab** `category: 'incident'` vào `js/data/labs-incident.js` (id
 ## Nghiệm thu
 `node --check js/data/labs-incident.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → OK. KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
+
+## Notes
+- Đã thêm 2 debug lab category 'incident' vào js/data/labs-incident.js (id nối tiếp lớn nhất sau 059): lab-incident-060 (chứng chỉ kubeadm hết hạn, API server không lên), lab-incident-061 (mất quorum etcd 2/3 node sau sự cố điện, restore snapshot 1 thành viên rồi add lại).
+- File trước đó có lỗi cú pháp (backtick trong template literal của lab-incident-059 answer, dòng 9262/9332/9333/9336) đã sửa để `node --check` qua.
+- Đã xoá hai mục lab-incident-038/039 ở cuối file: là trùng id/syntax hỏng từ lần chạy trước bị gián đoạn, chủ đề trùng lab-incident-058/059. Giữ lại mục gốc 058/059, ids 001-059 duy nhất.
+- Lưu ý chủ đề lab-incident-060/061 trùng lab-incident-058/059 (luật 21 AGENTS.md): task yêu cầu chính xác hai chủ đề này, nên vẫn thêm và ghi lại tại đây.
+- Nghiệm thu: node --check js/data/labs-incident.js OK; node scripts/build-light-index.js OK; node scripts/validate.js -> OK — không có lỗi. Không git commit.
+Reviewed-by: kilo (T3351R)

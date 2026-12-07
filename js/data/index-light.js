@@ -4145,6 +4145,10 @@ window.DATA_INDEX = {
     ["lab-incident-055","incident","Pod OOMKilled (exit 137) dù heap chỉ 60%: RSS vượt memory limit do Metaspace + Direct Buffer + Thread Stack không bị chặn","senior"],
     ["lab-incident-056","incident","Too many open files: file descriptor cạn do leak FileInputStream, pod không thể mở socket/log/mở file mới","senior"],
     ["lab-incident-057","incident","conntrack table đầy: Kubernetes Service DNAT flood gây nf_conntrack entries cạn, pod không tạo kết nối mới","senior"],
+    ["lab-incident-058","incident","Chứng chỉ Kubernetes hết hạn: kubeadm certs check-expiration, kubelet journalctl log, crictl ps kiểm tra static pod","senior"],
+    ["lab-incident-059","incident","etcd quorum loss: 2/3 node mất, etcdctl endpoint status/health, restore từ snapshot về 1-member cluster rồi re-add node","senior"],
+    ["lab-incident-060","incident","Chứng chỉ kubeadm hết hạn: kubectl báo x509 expired, API server không phản hồi","senior"],
+    ["lab-incident-061","incident","Mat quorum etcd: 2/3 node mat sau su co dien, cluster chi doc","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],
