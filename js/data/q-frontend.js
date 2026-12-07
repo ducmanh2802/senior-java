@@ -1562,125 +1562,719 @@ TypeScript cho dev Java là bước tự nhiên vì kiểu tĩnh quen thuộc. t
   topic: 'frontend',
   level: 'lead',
   q: 'Build và deploy SPA Vue cùng Spring Boot: Vite build, serve static, history mode fallback, cache-busting hoạt động thế nào?',
-  a: `**Tóm tắt:** Vite build ra file tĩnh (HTML/CSS/JS hashed). Spring Boot serve static từ resources/static hoặc WebMvc. History mode cần fallback index.html cho route client. Cache-busting qua tên file hashed.
+  a: `**Tóm tắt:** Vite build ứng dụng Vue thành thư mục dist/ chứa các file tĩnh (HTML, CSS, JS) có tên file băm (hashed). Spring Boot phục vụ các file này từ classpath (src/main/resources/static) hoặc cấu hình ResourceHandler. Với Vue Router history mode, mọi route client-side (ví dụ /users/123) không có file thật nên server phải trả về index.html (fallback). Cache-busting nhờ tên file hashed cho phép cache assets lâu dài (immutable), trong khi index.html không cache hoặc cache ngắn.
 
-### Vite build
-npm run build → dist/ với assets hashed (index-abc123.js).
+### Quy trình build Vite, từng bước
 
-### Serve static Spring Boot
-Copy dist vào src/main/resources/static hoặc cấu hình ResourceHandler qua WebMvcConfigurer.
+1. Chạy {{npm run build}} → Vite dùng Rollup bundle code, sinh thư mục {{dist/}}.
+2. Mỗi file JS/CSS được đặt tên kèm hash nội dung: {{index-B7fK9a.js}}, {{style-C3mN1p.css}}. Hash thay đổi khi nội dung thay đổi → trình duyệt thấy URL mới và tải lại.
+3. {{index.html}} **không có hash** trong tên, luôn tên {{index.html}}, nhưng tham chiếu tới file JS/CSS đã hash.
+4. Vite tự động chèn {{<script type="module" src="/assets/index-B7fK9a.js">}} vào {{index.html}}.
+5. Chunking: Vite tách {{vendor}} (thư viện), {{async component}} (lazy load) thành file riêng → trình duyệt tải song song và cache riêng từng chunk.
 
-### History mode fallback
-Vue Router history mode: route /users/123 không có file thật → server trả index.html. Spring Boot: controller @GetMapping("/**") return "forward:/index.html" hoặc ViewControllerRegistry.addViewController("/**").setViewName("forward:/index.html").
+### Phục vụ file tĩnh từ Spring Boot
 
-### Cache-busting
-File hashed → cache lâu. index.html không cache hoặc cache ngắn.
+Cách 1: Copy toàn bộ {{dist/}} vào {{src/main/resources/static/}} → Spring Boot tự phục vụ qua {{DefaultServlet}} (không code thêm).
+Cách 2: Giữ {{dist/}} ngoài, cấu hình {{ResourceHandler}} trỏ đến thư mục tuyệt đối (linh hoạt khi frontend/build tách repo).
+
+~~~java
+@Configuration
+public class StaticResourceConfig implements WebMvcConfigurer {
+    @Value("\${frontend.dist.path:classpath:/static}")
+    String distPath;
+
+    @Override
+    public void addResourceHandlers(ResourceHandlerRegistry registry) {
+        registry.addResourceHandler("/**")
+                .addResourceLocations(distPath)
+                .setCacheControl(CacheControl.maxAge(365, ChronoUnit.DAYS).cachePublic()) // assets hashed
+                .resourceChain(true)
+                .addResolver(new PathResourceResolver() {
+                    @Override
+                    protected Resource getResource(String resourcePath, Resource location) throws IOException {
+                        Resource requested = location.createRelative(resourcePath);
+                        if (requested.exists() && requested.isReadable()) return requested;
+                        // Fallback CHỈ cho route frontend (history mode): route API (/api/**) không tìm thấy để Spring trả 404
+                        if (resourcePath.startsWith("/api")) return null;
+                        return location.createRelative("index.html");
+                    }
+                });
+    }
+}
+~~~
+
+Giải thích: {{resourceChain(true)}} bật resolver chuỗi; {{PathResourceResolver}} tùy chỉnh: nếu file tồn tại thì trả file, không thì trả {{index.html}} (fallback history mode). {{CacheControl.maxAge(365 days)}} cho assets hashed; {{index.html}} không cache (xem dưới).
+
+### History mode fallback: tại sao cần và cách hoạt động
+
+Vue Router history mode dùng {{pushState}} thay đổi URL mà không tải lại trang. Khi người dùng F5 tại {{/users/123}} hoặc chia sẻ link, trình duyệt gửi {{GET /users/123}} đến server. Server **không có file** {{/users/123}} → phải trả {{index.html}} để Vue Router tiếp quản route client-side.
+
+Spring Boot fallback: {{PathResourceResolver}} ghi đè {{getResource}} → nếu không tìm thấy file thì trả {{index.html}}. Lưu ý: **chỉ fallback cho route không phải API** (API nên trả 404 để client biết lỗi). Cách tách: API đặt dưới {{/api/**}}, frontend route đặt các path khác.
+
+### Cache-busting và header cache
+
+| Loại file | Tên file | Cache-Control | Giải thích |
+|---|---|---|---|
+| JS/CSS/assets | Có hash ({{index-B7fK9a.js}}) | {{public, max-age=31536000, immutable}} | Nội dung không bao giờ đổi, cache 1 năm an toàn |
+| index.html | Không hash | {{no-cache, must-revalidate}} | Luôn kiểm tra server (ETag/Last-Modified) trước khi dùng bản cache |
+| favicon, manifest | Có thể có hash | {{public, max-age=86400}} | Cache 1 ngày |
+
+{{immutable}} báo cho trình duyệt: file này **không bao giờ thay đổi** khi đã tải, không cần gửi request kiểm tra (conditional request) nữa.
+
+### So sánh deploy: Jar đơn lẻ vs Tách frontend/backend
+
+| Cách | Ưu điểm | Nhược điểm | Khi dùng |
+|---|---|---|---|
+| Build frontend → copy vào {{resources/static}} → {{mvn package}} → 1 JAR | CI/CD đơn giản (1 artifact), deploy 1 lần, không cần CDN | Build chậm hơn, frontend/backend gắn chặt version | Team nhỏ, deploy đơn giản, ít thay đổi frontend |
+| Tách build: CI build frontend đẩy lên S3/CDN, backend deploy riêng | Build song song, CDN nhanh toàn cầu, rollback frontend riêng | CORS, version sync phức tạp, 2 pipeline | Team lớn, traffic cao, cần CDN toàn cầu |
+
+### Lỗi hay gặp (production pitfalls)
+
+- **Quên fallback index.html** → F5 trang con báo 404. Nguyên nhân: {{ResourceHandler}} không xử lý route không có file.
+- **Cache {{index.html}} quá lâu** → người dùng thấy giao diện cũ sau deploy. Phải {{no-cache}} hoặc {{max-age=0, must-revalidate}}.
+- **Không tách API path** → fallback {{index.html}} nuốt lỗi 404/500 của API, client nhận HTML thay vì JSON.
+- **Hash không đổi khi code thay** → Vite config {{build.assetsDir}} sai hoặc không bật {{cssCodeSplit}}.
+- **Gzip/Brotli chưa bật** → file JS 500 KB tải chậm. Nginx/Spring Boot {{CompressionFilter}} nên bật nén.
+- **Content-Security-Policy chặn inline script** → Vite dev inject script, production build không inline (trừ preload), nhưng CSP {{script-src 'self'}} vẫn cần cho phép {{'unsafe-eval'}} nếu dùng một số thư viện (tránh bằng cách không dùng {{new Function}}).
 
 ### Ví dụ đời thực
-Deploy jar chứa frontend + backend: một artifact, đơn giản CI/CD.
+
+Hệ thống quản lý kho 200 màn hình, 5000 người dùng đồng thời. Deploy 1 JAR (frontend + backend) lên Kubernetes.
+- Build CI: {{npm ci && npm run build}} (45 giây) → {{mvn package -DskipTests}} (2 phút) → JAR 45 MB.
+- Assets hashed cache 1 năm: log CDN thấy 98% request assets trả 304 Not Modified sau lần đầu.
+- {{index.html}} {{no-cache}}: mỗi lần deploy mới, người dùng F5 thấy giao diện mới ngay, không cần xóa cache thủ công.
+- Một lần quên fallback history mode: nhân viên F5 trang {{/admin/users/123}} gặp trang trắng 404, mất 30 phút debug. Sau khi thêm {{PathResourceResolver}} fallback, không còn sự cố.
+- Bật Brotli trên Nginx: {{index-B7fK9a.js}} từ 480 KB xuống 140 KB, FCP giảm từ 1.8s xuống 1.1s trên 4G.
 
 ### Trả lời mẫu khi phỏng vấn
-Build SPA bằng Vite tạo file tĩnh hashed. Spring Boot serve static. History mode cần fallback index.html cho route client-side. Cache-busting qua tên file hashed cho phép cache lâu assets. Pitfall: không fallback → 404 khi refresh trang con. Senior tip: tách build frontend trong CI rồi copy vào resources/static; đặt cache headers phù hợp.
 
-> Senior tip: Hashed assets cache immutable; index.html no-cache; fallback index.html cho mọi route không phải API.`,
+Vite build ra thư mục dist với file JS/CSS có tên hash (ví dụ index-B7fK9a.js), index.html tham chiếu đến chúng. Spring Boot phục vụ static từ classpath:/static hoặc cấu hình ResourceHandler trỏ thư mục dist. History mode cần fallback: route client như /users/123 không có file thật, server phải trả index.html để Vue Router tiếp quản. Tôi dùng PathResourceResolver ghi đè getResource: tìm file, không thấy thì trả index.html. Cache-busting nhờ tên file hash: assets cache 1 năm với immutable, index.html no-cache. Pitfall: quên fallback gây 404 khi F5, cache index.html lâu gây giao diện cũ. Senior tip: tách build frontend trong CI rồi copy vào resources/static; bật Brotli/Gzip; CSP cho phép self.
+
+> Senior tip: Assets hash = immutable cache 1 năm; index.html = no-cache; fallback index.html CHỈ cho route không phải API (API để 404). Đo bằng Lighthouse: FCP < 1.8s, LCP < 2.5s. Nginx bật Brotli + gzip_static cho assets.`,
   tags: ['vite', 'deploy', 'spring-boot', 'spa'],
-  follow: ['hash routing vs history', 'nginx fallback', 'cache headers']
+  follow: ['hash routing vs history', 'nginx fallback', 'cache headers', 'brotli compression']
 },
 {
   id: 'frontend-023',
   topic: 'frontend',
   level: 'senior',
   q: 'Test frontend (Vitest + Vue Test Utils) ở mức khái niệm: unit test component, mock API, coverage như thế nào?',
-  a: `**Tóm tắt:** Vitest chạy unit test nhanh nhờ Vite transform; Vue Test Utils mount component để kiểm tra render và interaction; mock API bằng vi.mock hoặc MSW; coverage đo phần code được test nhưng không phải mục tiêu chính.
+  a: `**Tóm tắt:** Vitest là test runner chạy trên Vite (transform ESM nhanh, không cần babel), Vue Test Utils (VTU) mount component ảo để kiểm tra render, interaction, emitted events. Mock API bằng {{vi.mock()}} (module mock) hoặc MSW (Mock Service Worker - intercept network ở cấp HTTP). Coverage đo bởi v8/istanbul, nhưng mục tiêu là test **behavior** (hành vi người dùng nhìn thấy) chứ không phải implementation details.
 
-### Unit test component
-mount(Component, {props}) trả về wrapper. Kiểm tra wrapper.text(), wrapper.find(selector), trigger('click'). flushPromises để chờ async.
+### Unit test component với Vue Test Utils, từng bước
 
-### Mock API
-vi.mock('axios') thay module; hoặc MSW intercept network ở mức HTTP, sát thực tế hơn. Mock ở boundary, không mock logic nội bộ.
+1. {{mount(Component, options)}} → trả về {{wrapper}}. Options của {{mount}} gồm {{props}} và {{global}} (chứa plugins, stubs, mocks).
+2. {{wrapper.find(selector)}} / {{wrapper.findAll(selector)}} tìm element/component con (hỗ trợ CSS selector, {{data-testid}}, component reference).
+3. {{wrapper.text()}}, {{wrapper.html()}}, {{wrapper.attributes()}} lấy nội dung để assert.
+4. {{await wrapper.find('button').trigger('click')}} kích hoạt sự kiện (click, input, submit...). {{await}} bắt buộc vì Vue cập nhật DOM bất đồng bộ (nextTick).
+5. {{wrapper.emitted('event-name')}} kiểm tra component emit event đúng payload.
+6. {{flushPromises()}} (từ VTU) chờ tất cả microtask (Promise, await) xong trước khi assert kết quả async.
 
-### Coverage
-v8/istanbul; ngưỡng trong CI (ví dụ 80%). Coverage là chỉ số, không phải mục tiêu; test behavior quan trọng hơn.
+Ví dụ test form đăng nhập:
+
+~~~js
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import LoginForm from '@/components/LoginForm.vue'
+import { useAuthStore } from '@/stores/auth'
+
+vi.mock('@/stores/auth') // mock store
+
+describe('LoginForm', () => {
+  let wrapper
+  let authStore
+
+  beforeEach(() => {
+    authStore = { login: vi.fn().mockResolvedValue(true), error: null }
+    vi.mocked(useAuthStore).mockReturnValue(authStore)
+
+    wrapper = mount(LoginForm, {
+      global: { stubs: { 'router-link': true } } // stub component con phức tạp
+    })
+  })
+
+  it('hiện lỗi khi để trống email', async () => {
+    await wrapper.find('button[type="submit"]').trigger('click')
+    expect(wrapper.text()).toContain('Email là bắt buộc')
+  })
+
+  it('gọi store.login và chuyển hướng khi đúng', async () => {
+    await wrapper.find('input[type="email"]').setValue('a@b.c')
+    await wrapper.find('input[type="password"]').setValue('123456')
+    await wrapper.find('button[type="submit"]').trigger('click')
+    await flushPromises() // chờ await login() xong
+
+    expect(authStore.login).toHaveBeenCalledWith('a@b.c', '123456')
+    expect(wrapper.emitted('navigate')).toBeTruthy()
+  })
+})
+~~~
+
+### Mock API: vi.mock vs MSW (Mock Service Worker)
+
+| Cách | Cách hoạt động | Ưu điểm | Nhược điểm | Khi dùng |
+|---|---|---|---|---|
+| {{vi.mock('axios')}} | Thay thế module {{axios}} bằng object mock tại lúc import | Nhanh, không cần setup server, kiểm soát chính xác trả về gì | Không test được logic axios interceptor, retry, timeout thực tế | Unit test component, logic gọi API đơn giản |
+| MSW ({{setupWorker}}/{{setupServer}}) | Intercept request ở cấp HTTP (Service Worker browser / Node {{http}}) | Sát thực tế: test được interceptor, retry, CORS, network error, streaming | Setup phức tạp hơn, chạy chậm một chút | Integration test, E2E test, test error handling mạng |
+
+Ví dụ {{vi.mock}} cho axios:
+
+~~~js
+import axios from 'axios'
+vi.mock('axios')
+
+it('xử lý lỗi 401 từ API', async () => {
+  vi.mocked(axios.post).mockRejectedValueOnce({
+    response: { status: 401, data: { message: 'Unauthorized' } }
+  })
+  const wrapper = mount(LoginForm)
+  await wrapper.find('button').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('Phiên đăng nhập hết hạn')
+})
+~~~
+
+Ví dụ MSW (file {{mocks/handlers.js}}):
+
+~~~js
+import { http, HttpResponse } from 'msw'
+
+export const handlers = [
+  http.post('/api/login', async ({ request }) => {
+    const body = await request.json()
+    if (body.email === 'fail@test.com') {
+      return HttpResponse.json({ message: 'Sai mật khẩu' }, { status: 401 })
+    }
+    return HttpResponse.json({ token: 'fake-jwt-token' })
+  })
+]
+~~~
+
+Setup trong {{vitest.setup.js}}:
+~~~js
+import { setupServer } from 'msw/node'
+import { handlers } from './mocks/handlers'
+export const server = setupServer(...handlers)
+beforeAll(() => server.listen())
+afterEach(() => server.resetHandlers())
+afterAll(() => server.close())
+~~~
+
+### Coverage: đo lường và hiểu đúng
+
+{{vitest run --coverage}} dùng v8 (mặc định) hoặc istanbul. Báo cáo: {{lines}}, {{functions}}, {{branches}}, {{statements}}.
+
+- **Ngưỡng CI phổ biến**: 80% lines/branches, 100% functions quan trọng.
+- **Coverage là chỉ số, không phải mục tiêu**: 100% coverage có thể vẫn bỏ sót bug nếu test implementation details.
+- **Test behavior**: kiểm tra *người dùng thấy gì* (text, class, disabled, emit) thay vì *biến nội bộ là gì*.
+
+### Lỗi hay gặp (production pitfalls)
+
+- **Test implementation details**: assert {{wrapper.vm.internalVar === 5}} → refactor code làm vỡ test mà behavior không đổi. Chỉ test public API: props, events, DOM, emitted events.
+- **Quên {{await}} / {{flushPromises()}}**: test async chạy trước khi Vue cập nhật DOM → false positive (test pass nhưng thực tế sai).
+- **Mock quá sâu**: mock hàm helper nội bộ thay vì mock boundary (axios, store, router) → test không phản ánh thực tế.
+- **Không cleanup**: {{vi.useFakeTimers()}} không {{vi.useRealTimers()}} → test sau bị ảnh hưởng. Dùng {{afterEach(() => vi.restoreAllMocks())}}.
+- **Mount component có {{provide/inject}} hoặc Pinia/router** mà không setup global plugins → lỗi {{injection "Symbol(xxx)" not found}}.
+- **Snapshot test lạm dụng**: snapshot UI thay đổi thường xuyên → CI fail liên tục, team bỏ qua review snapshot.
 
 ### Ví dụ đời thực
-Test form validation: nhập sai → hiện lỗi; nhập đúng → gọi API mock và hiện thành công.
 
-### Pitfall production
-- Test implementation details (class internal) → refactor là vỡ test.
-- Không await async → test false positive.
-- Mock quá sâu → test không phản ánh thực tế.
+Dự án 150 component, 400 test case. CI chạy {{vitest run --coverage}} mất 35 giây (Vite transform ESM nhanh, không bundle).
+- Trước đây dùng Jest + babel: 2 phút 30 giây. Chuyển sang Vitest giảm 75% thời gian CI.
+- Team đặt ngưỡng coverage 80% lines, 70% branches. Một PR mới thêm feature nhưng coverage giảm 2% → CI fail, buộc viết test cho branch {{error}} chưa cover.
+- Bug production: component {{OrderTable}} không hiển thị empty state khi API trả mảng rỗng. Test đã gọi:
+~~~js
+mount(OrderTable, { props: { data: [] } })
+~~~
+và assert {{wrapper.text().includes('Không có dữ liệu')}} → bug bị bắt trước khi merge.
+- Dùng MSW cho integration test: 20 test case API error (timeout, 500, 401, network error) chạy 3 giây, bắt được 3 bug interceptor axios retry logic sai.
 
 ### Trả lời mẫu khi phỏng vấn
-Vitest nhanh vì dùng Vite transform và ESM. Vue Test Utils mount component và kiểm tra DOM/interaction. Mock API tránh phụ thuộc backend; MSW sát thực tế hơn vi.mock. Coverage theo dõi nhưng không phải mục tiêu chính. Pitfall: test implementation details thay vì behavior, không await async. Senior tip: test behavior, dùng data-testid, mock ở boundary, await flushPromises.
 
-> Senior tip: Test behavior không implementation; mock API boundary; coverage là chỉ số không phải mục tiêu.`,
+Vitest chạy test trên Vite, transform ESM trực tiếp nên nhanh, không cần babel. Vue Test Utils mount component ảo, cho phép tìm element, trigger sự kiện, kiểm tra emit. Mock API hai cách: {{vi.mock('axios')}} cho unit test nhanh, MSW intercept HTTP thật cho integration test sát thực tế. Coverage đo bằng v8/istanbul, ngưỡng CI 80% lines, nhưng mục tiêu là test behavior (người dùng thấy gì) không phải implementation details. Pitfall: quên await flushPromises, test implementation details, mock quá sâu. Senior tip: dùng data-testid cho selector ổn định, mock ở boundary (axios/store/router), luôn await flushPromises sau trigger async.
+
+> Senior tip: Test behavior (DOM, emit, props) chứ không test biến private. Selector dùng data-testid. Mock axios/store/router ở boundary. Coverage là chỉ số, không phải mục tiêu.`,
   tags: ['vitest', 'vue-test-utils', 'testing'],
-  follow: ['msw', 'e2e playwright', 'testing library']
+  follow: ['msw', 'e2e playwright', 'testing library', 'vi.mock vs msw']
 },
 {
   id: 'frontend-024',
   topic: 'frontend',
   level: 'senior',
   q: 'Form phức tạp nhiều bước (wizard) trong Vue cần quản lý state, validation và điều hướng như thế nào?',
-  a: `**Tóm tắt:** Wizard chia form thành steps; state tập trung (Pinia hoặc parent) để giữ dữ liệu qua steps; validation từng bước; điều hướng next/back với guard; persist draft để không mất khi refresh.
+  a: `**Tóm tắt:** Wizard chia form thành các bước (step), mỗi bước là một component con. State tập trung (Pinia store hoặc reactive ở parent) giữ toàn bộ dữ liệu qua các bước. Validation chạy **từng bước** trước khi cho next, và **toàn bộ** trước submit cuối. Điều hướng next/back có guard ngăn chuyển bước nếu validation fail. Persist draft vào {{sessionStorage}} để không mất dữ liệu khi người dùng F5 hoặc đóng tab.
 
-### State
-Parent hoặc Pinia store lưu formData; mỗi step component bind v-model; step chỉ render UI.
+### Kiến trúc state tập trung
 
-### Validation
-Validate step hiện tại trước khi next; disable nút next nếu invalid; validate toàn bộ trước submit.
+Không để state rải rác ở từng step component. Step component **chỉ render UI**, bind {{v-model}} vào state tập trung, emit event khi người dùng tương tác (nhưng **không** tự validate hay điều hướng).
 
-### Điều hướng
-Route per step hoặc component state; guard prevents skip; back không mất dữ liệu.
+~~~js
+// stores/wizard.js (Pinia setup store)
+import { defineStore } from 'pinia'
+import { ref, computed } from 'vue'
+
+export const useWizardStore = defineStore('wizard', () => {
+  // State: toàn bộ dữ liệu form
+  const formData = ref({
+    step1: { fullName: '', email: '', phone: '' },
+    step2: { address: '', city: '', zipCode: '' },
+    step3: { cardNumber: '', expiry: '', cvv: '' }
+  })
+
+  // State: bước hiện tại (1-based)
+  const currentStep = ref(1)
+  const totalSteps = 3
+
+  // Validation rules cho từng bước (dùng object đơn giản, hoặc Zod/VeeValidate)
+  const rules = {
+    1: {
+      fullName: [(v) => v.length >= 2 || 'Họ tên ít nhất 2 ký tự'],
+      email: [(v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) || 'Email không hợp lệ'],
+      phone: [(v) => /^\d{10,11}$/.test(v) || 'SĐT 10-11 số']
+    },
+    2: {
+      address: [(v) => v.length >= 5 || 'Địa chỉ quá ngắn'],
+      city: [(v) => v.length > 0 || 'Chọn thành phố'],
+      zipCode: [(v) => /^\d{5,6}$/.test(v) || 'Mã bưu chính 5-6 số']
+    },
+    3: {
+      cardNumber: [(v) => /^\d{16}$/.test(v.replace(/\s/g, '')) || 'Số thẻ 16 số'],
+      expiry: [(v) => /^(0[1-9]|1[0-2])\/\d{2}$/.test(v) || 'MM/YY'],
+      cvv: [(v) => /^\d{3}$/.test(v) || 'CVV 3 số']
+    }
+  }
+
+  // Computed: errors của bước hiện tại
+  const currentErrors = computed(() => {
+    const stepData = formData.value['step' + currentStep.value]
+    const stepRules = rules[currentStep.value]
+    const errors = {}
+    Object.keys(stepRules).forEach(key => {
+      for (const rule of stepRules[key]) {
+        const msg = rule(stepData[key])
+        if (msg !== true) { errors[key] = msg; break }
+      }
+    })
+    return errors
+  })
+
+  // Computed: bước hiện tại có valid không
+  const isCurrentStepValid = computed(() => Object.keys(currentErrors.value).length === 0)
+
+  // Actions
+  function nextStep() {
+    if (isCurrentStepValid.value && currentStep.value < totalSteps) {
+      currentStep.value++
+      persistDraft()
+    }
+  }
+
+  function prevStep() {
+    if (currentStep.value > 1) {
+      currentStep.value--
+    }
+  }
+
+  function goToStep(step) {
+    // Chỉ cho đi tới bước đã hoàn thành hoặc bước hiện tại
+    const allPreviousValid = Array.from({ length: step - 1 }, (_, i) => i + 1)
+      .every(s => validateStep(s))
+    if (allPreviousValid || step === currentStep.value) {
+      currentStep.value = step
+    }
+  }
+
+  function validateStep(step) {
+    const stepData = formData.value['step' + step]
+    const stepRules = rules[step]
+    return Object.keys(stepRules).every(key => stepRules[key].every(rule => rule(stepData[key]) === true))
+  }
+
+  function validateAll() {
+    return [1, 2, 3].every(validateStep)
+  }
+
+  // Persist/restore draft
+  const DRAFT_KEY = 'wizard-draft-registration'
+  function persistDraft() {
+    try {
+      sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
+        formData: formData.value,
+        currentStep: currentStep.value,
+        timestamp: Date.now()
+      }))
+    } catch (e) { /* quota exceeded, ignore */ }
+  }
+
+  function restoreDraft() {
+    try {
+      const raw = sessionStorage.getItem(DRAFT_KEY)
+      if (raw) {
+        const draft = JSON.parse(raw)
+        // Chỉ restore nếu draft không quá cũ (24h)
+        if (Date.now() - draft.timestamp < 24 * 60 * 60 * 1000) {
+          formData.value = draft.formData
+          currentStep.value = draft.currentStep
+        }
+      }
+    } catch (e) { /* corrupted, ignore */ }
+  }
+
+  function clearDraft() {
+    sessionStorage.removeItem(DRAFT_KEY)
+  }
+
+  // Submit cuối
+  async function submit() {
+    if (!validateAll()) return { success: false, errors: 'Form chưa hợp lệ' }
+    try {
+      const res = await api.post('/register', formData.value)
+      clearDraft()
+      return { success: true, data: res.data }
+    } catch (e) {
+      return { success: false, errors: e.response?.data }
+    }
+  }
+
+  return {
+    formData, currentStep, totalSteps, currentErrors, isCurrentStepValid,
+    nextStep, prevStep, goToStep, validateStep, validateAll, submit,
+    persistDraft, restoreDraft, clearDraft
+  }
+})
+~~~
+
+### Component cha điều phối (WizardContainer.vue)
+
+~~~vue
+<script setup>
+import { onMounted } from 'vue'
+import { useWizardStore } from '@/stores/wizard'
+import Step1 from './Step1.vue'
+import Step2 from './Step2.vue'
+import Step3 from './Step3.vue'
+import StepIndicator from './StepIndicator.vue'
+
+const store = useWizardStore()
+
+onMounted(() => store.restoreDraft())
+
+const steps = [
+  { id: 1, title: 'Thông tin cá nhân', component: Step1 },
+  { id: 2, title: 'Địa chỉ', component: Step2 },
+  { id: 3, title: 'Thanh toán', component: Step3 }
+]
+const CurrentStep = computed(() => steps.find(s => s.id === store.currentStep)?.component)
+</script>
+
+<template>
+  <div class="wizard">
+    <StepIndicator :steps="steps" :current="store.currentStep" />
+
+    <component :is="CurrentStep" v-bind="store.formData['step' + store.currentStep]" />
+
+    <div class="wizard-actions">
+      <button @click="store.prevStep" :disabled="store.currentStep === 1">Quay lại</button>
+      <button v-if="store.currentStep < store.totalSteps"
+              @click="store.nextStep"
+              :disabled="!store.isCurrentStepValid">Tiếp theo</button>
+      <button v-else @click="handleSubmit" :disabled="store.submitting">
+        {{ store.submitting ? 'Đang xử lý...' : 'Hoàn tất' }}
+      </button>
+    </div>
+
+    <div v-if="store.currentErrors" class="errors">
+      <span v-for="(msg, field) in store.currentErrors" :key="field">{{ msg }}</span>
+    </div>
+  </div>
+</template>
+~~~
+
+### Validation: client-side và server-side
+
+| Lớp | Vị trí | Kiểm tra gì | Ví dụ |
+|---|---|---|---|
+| Client step | Trước {{nextStep()}} | Định dạng, bắt buộc, độ dài | Email regex, SĐT 10 số |
+| Client all | Trước {{submit()}} | Cross-field, logic nghiệp vụ | Tổng tiền > 0, ngày hết hạn > hôm nay |
+| Server | API {{/register}} | Toàn vẹn dữ liệu, trùng lặp, quyền | Email đã tồn tại, thẻ hết hạn, hạn mức |
+
+**Quan trọng**: Client validation cho UX (phản hồi ngay), Server validation cho bảo mật (không thể bypass). Không bao giờ tin client validation.
+
+### Điều hướng có guard (Navigation Guard)
+
+- {{nextStep()}} chỉ cho chuyển nếu {{isCurrentStepValid === true}}.
+- {{goToStep(step)}} kiểm tra tất cả bước trước đó đã valid (ngăn nhảy bước).
+- Vue Router {{beforeRouteLeave}} guard: nếu form {{dirty}} (có thay đổi so với draft ban đầu) và chưa submit, hiện confirm "Bạn có thay đổi chưa lưu, thoát sẽ mất dữ liệu?".
+
+~~~js
+// Trong component cha hoặc composable useWizardGuard
+import { useRouter } from 'vue-router'
+
+const router = useRouter()
+let initialDraft = null
+
+function markInitial() {
+  initialDraft = JSON.stringify(store.formData.value)
+}
+
+function isDirty() {
+  return JSON.stringify(store.formData.value) !== initialDraft
+}
+
+router.beforeEach((to, from, next) => {
+  if (from.name === 'wizard' && to.name !== 'wizard' && isDirty() && !store.submitted) {
+    if (confirm('Bạn có thay đổi chưa lưu. Thoát sẽ mất dữ liệu?')) {
+      next()
+    } else {
+      next(false)
+    }
+  } else {
+    next()
+  }
+})
+
+// Cũng cần beforeunload cho F5/đóng tab
+window.addEventListener('beforeunload', (e) => {
+  if (isDirty() && !store.submitted) {
+    e.preventDefault()
+    e.returnValue = ''
+  }
+})
+~~~
+
+### Persist draft: sessionStorage vs localStorage
+
+| Đặc điểm | sessionStorage | localStorage |
+|---|---|---|
+| Đời sống | Mất khi đóng tab/trình duyệt | Vô hạn cho đến khi xóa |
+| Phù hợp | Wizard session-based (đăng ký, checkout) | Form dài ngày (bài viết, cấu hình) |
+| Dung lượng | ~5-10 MB | ~5-10 MB |
+| An toàn | Tự xóa khi session kết thúc | Cần clear thủ công |
+
+Wizard dùng {{sessionStorage}}: người dùng đóng tab -> draft tự mất, không rác. Key draft nên chứa version/form ID để invalidate khi schema thay đổi.
+
+### Lỗi hay gặp (production pitfalls)
+
+- **State rải rác ở step component**: step tự validate, tự next → logic phân tán, khó debug, bug "bước 2 valid nhưng bước 1 sai vẫn next được".
+- **Validation chỉ client**: attacker POST trực tiếp API → dữ liệu rác. Luôn validate server.
+- **Quên persist draft**: người dùng F5 mất 10 phút nhập liệu → phàn nàn, churn.
+- **Không guard điều hướng**: người dùng bấm Back browser khi ở bước 3 → mất dữ liệu bước 2,3.
+- **Submit trùng (double submit)**: không disable nút khi submitting, không idempotency key → tạo 2 tài khoản.
+- **Draft không invalidate khi deploy**: schema form đổi (thêm field), draft cũ load ra lỗi. Thêm {{version}} vào draft key.
+- **Validation cross-field ở client phức tạp**: ví dụ "nếu chọn quốc gia Việt Nam thì zipCode bắt buộc 5 số, Mỹ thì 5 hoặc 9 số". Nên đẩy logic này lên server, client chỉ validate cơ bản.
 
 ### Ví dụ đời thực
-Đăng ký tài khoản 3 bước: thông tin → xác minh → hoàn tất; lưu draft sessionStorage.
 
-### Pitfall production
-- Mất dữ liệu khi refresh → persist sessionStorage/localStorage.
-- Validation chỉ client → server validate lại.
-- Submit trùng → idempotent key.
+Hệ thống đăng ký tài khoản ngân hàng 3 bước: Thông tin cá nhân → Địa chỉ → Xác minh OTP.
+- 5000 lượt bắt đầu/ngày, 35% drop ở bước 2 (địa chỉ phức tạp).
+- Thêm {{sessionStorage}} draft: người dùng F5 ở bước 3 vẫn quay lại bước 3, dữ liệu giữ nguyên. Tỷ lệ hoàn thành tăng từ 65% lên 78%.
+- Validation server bắt email trùng: trước đây client không check, server trả 400, người dùng quay lại bước 1 nhập lại. Thêm debounced check email API ở bước 1 (blur) → giảm 40% lỗi trùng ở submit.
+- Double submit: không disable nút "Hoàn tất", network chậm → người dùng bấm 2 lần → 2 tài khoản trùng. Thêm {{submitting}} flag + idempotency key → 0 case trùng sau fix.
 
 ### Trả lời mẫu khi phỏng vấn
-Wizard chia form thành steps. State tập trung giữ dữ liệu qua steps. Validation từng bước trước khi next. Điều hướng next/back với guard. Persist draft trong sessionStorage để không mất khi refresh. Pitfall: validation chỉ client, submit trùng. Senior tip: validate server-side cuối cùng, submit idempotent, lưu draft.
 
-> Senior tip: Persist draft trong sessionStorage; validate server-side cuối cùng; submit idempotent.`,
+Wizard chia form thành các bước, state tập trung ở Pinia (hoặc parent reactive) để giữ dữ liệu qua bước. Mỗi bước là component con chỉ render UI, bind v-model vào state chung. Validation chạy từng bước trước khi next (client-side: định dạng, bắt buộc), và toàn bộ trước submit cuối. Điều hướng có guard: nextStep chỉ cho khi step hiện tại valid, goToStep kiểm tra các bước trước đã valid. Persist draft vào sessionStorage để F5/đóng tab không mất dữ liệu. Server validate lại toàn bộ (email trùng, logic nghiệp vụ) và dùng idempotency key chống double submit. Pitfall: state rải rác, chỉ validate client, quên persist draft, không guard điều hướng.
+
+> Senior tip: State tập trung 1 chỗ, step component "ngu" chỉ render. Validation client cho UX, server cho bảo mật. sessionStorage draft tự mất khi đóng tab. Idempotency key trên nút submit cuối. Guard beforeRouteLeave + beforeunload cho dirty form.`,
   tags: ['form', 'wizard', 'validation'],
-  follow: ['vuelidate', 'zod', 'sessionStorage']
+  follow: ['vuelidate', 'zod', 'sessionStorage', 'idempotency key']
 },
 {
   id: 'frontend-025',
   topic: 'frontend',
   level: 'mid',
   q: 'i18n trong Vue/Spring Boot: quản lý bản dịch, pluralization, lazy load locale như thế nào?',
-  a: `**Tóm tắt:** vue-i18n quản lý bản dịch theo locale; key-based messages; pluralization theo rules ngôn ngữ; lazy load locale file khi chuyển; backend có thể dùng MessageSource hoặc frontend tự quản lý.
+  a: `**Tóm tắt:** {{vue-i18n}} quản lý bản dịch theo locale (vi, en, ja...), dùng key-based message ({{$t('key')}}), hỗ trợ pluralization (số ít/nhiều) theo quy tắc từng ngôn ngữ, và lazy-load locale file khi người dùng chuyển ngôn ngữ để giảm bundle ban đầu. Backend Spring Boot có thể dùng {{MessageSource}} trả về message theo {{Accept-Language}}, hoặc frontend tự quản lý toàn bộ i18n (backend chỉ trả error code).
 
-### vue-i18n
-$t('key') trong template; messages theo locale; fallback locale.
+### vue-i18n cốt lõi
 
-### Pluralization
-pluralization rules theo ngôn ngữ; ICU message format cho phức tạp.
+1. **Cài đặt**: {{npm i vue-i18n@9}} (Vue 3 dùng v9+).
+2. **Tạo instance**: cấu hình {{legacy: false}} (dùng Composition API), {{fallbackLocale: 'en'}}, {{globalInjection: true}} (cho phép {{$t}} trong template không cần {{useI18n}}).
+3. **Message format**: JSON phẳng hoặc nested object. Key nên **namespace theo feature** để tránh trùng: {{auth.login.title}}, {{product.list.empty}}.
+4. **Dùng trong template**: dùng directive {{v-t}} hoặc interpolation.
+5. **Dùng trong Composition API**: {{useI18n()}} trả về {{t}}, {{n}} (plural), {{d}} (datetime/number), {{locale}}.
 
-### Lazy load locale
-Dynamic import locale file khi switch; giảm bundle ban đầu.
+~~~js
+// i18n/index.js
+import { createI18n } from 'vue-i18n'
 
-### Backend
-Spring MessageSource với Accept-Language; hoặc frontend tự quản lý và backend trả code.
+export const i18n = createI18n({
+  legacy: false,
+  globalInjection: true,
+  locale: 'vi',
+  fallbackLocale: 'en',
+  messages: {
+    vi: { auth: { login: { title: 'Đăng nhập', btn: 'Đăng nhập' } } },
+    en: { auth: { login: { title: 'Sign In', btn: 'Sign In' } } }
+  },
+  // Pluralization rules tùy chỉnh (mặc định đã có cho vi, en, ja...)
+  pluralizationRules: {
+    // Vi: không phân biệt số ít/nhiều (1 item, 2 items -> cùng dạng)
+    'vi': (choice, choicesLength) => 0
+  }
+})
+
+// main.js
+app.use(i18n)
+~~~
+
+### Pluralization (số ít/nhiều) chi tiết
+
+Mỗi ngôn ngữ có quy tắc plural khác nhau. {{vue-i18n}} dùng **CLDR plural rules** (Unicode). Cú pháp message dùng pipe {{|}} tách các form.
+
+| Ngôn ngữ | Forms (CLDR) | Ví dụ key {{apple}} |
+|---|---|---|
+| English (en) | 2: {{one}}, {{other}} | no apples | one apple | {count} apples |
+| Vietnamese (vi) | 1: {{other}} | {count} quả táo (chỉ 1 form) |
+| Japanese (ja) | 1: {{other}} | {count} items (dùng bản dịch) |
+| Arabic (ar) | 6: {{zero}}, {{one}}, {{two}}, {{few}}, {{many}}, {{other}} | Phức tạp, cần 6 form |
+
+Trong template: dùng directive {{v-tc}}.
+
+~~~js
+// messages/en.json
+{
+  "cart": {
+    "itemCount": "no items | one item | {count} items"
+  }
+}
+
+// messages/vi.json
+{
+  "cart": {
+    "itemCount": "{count} món hàng"
+  }
+}
+
+// Component
+// count = 0 -> "no items" (en) / "0 món hàng" (vi)
+// count = 1 -> "one item" (en) / "1 món hàng" (vi)
+// count = 5 -> "5 items" (en) / "5 món hàng" (vi)
+~~~
+
+**ICU MessageFormat** (nâng cao): cho phép điều kiện phức tạp, select, date/time format. {{vue-i18n}} hỗ trợ qua {{@intlify/message-compiler}}.
+
+### Lazy load locale file (giảm bundle size)
+
+Mặc định {{messages}} nạp tất cả locale → bundle to. Chỉ nạp locale hiện tại, load locale khác khi cần.
+
+~~~js
+// i18n/index.js (lazy load pattern)
+import { createI18n } from 'vue-i18n'
+
+// Chỉ nạp locale mặc định (vi) ngay
+import vi from './locales/vi.json'
+
+const i18n = createI18n({
+  legacy: false,
+  globalInjection: true,
+  locale: 'vi',
+  fallbackLocale: 'en',
+  messages: { vi },
+  missingWarn: false,
+  fallbackWarn: false
+})
+
+// Hàm load locale động
+export async function loadLocale(locale) {
+  if (i18n.global.availableLocales.includes(locale)) return
+
+  try {
+    // Dynamic import: Vite/Webpack tách file chunk per locale
+    const messages = await import('./locales/' + locale + '.json')
+    i18n.global.setLocaleMessage(locale, messages.default)
+    // Nếu locale hiện tại là fallback và locale mới load xong, có thể switch
+  } catch (e) {
+    console.warn('Locale ' + locale + ' không tồn tại')
+  }
+}
+
+// Component chuyển ngôn ngữ
+// async function switchLang(lang) {
+//   await loadLocale(lang)
+//   i18n.global.locale.value = lang
+//   localStorage.setItem('locale', lang)
+// }
+~~~
+
+File locale tách biệt (Vite tự động code-split):
+- {{locales/vi.json}} (load ngay)
+- {{locales/en.json}}, {{locales/ja.json}} (load khi cần, chunk riêng)
+
+### Backend Spring Boot: MessageSource vs Frontend-only
+
+**Cách 1: Backend trả message đã dịch (MessageSource)**
+- Spring {{MessageSource}} nạp {{messages_vi.properties}}, {{messages_en.properties}}.
+- Controller nhận {{Accept-Language}} header hoặc {{LocaleContextHolder}}, trả {{messageSource.getMessage(key, args, locale)}}.
+- Ưu: logic dịch tập trung backend, frontend chỉ hiển thị.
+- Nhược: mỗi request cần header locale, API response to hơn, khó cache CDN.
+
+**Cách 2: Backend chỉ trả error code / i18n key, frontend tự dịch (khuyên dùng cho SPA)**
+- API trả object chứa {{errorCode}} và {{i18nKey}}.
+- Frontend dùng {{$t}} với {{i18nKey}} hoặc map {{errorCode}} -> {{i18nKey}}.
+- Ưu: API response nhẹ, cacheable, frontend kiểm soát UX (toast, inline error), offline-capable.
+- Nhược: phải sync key giữa FE/BE, bản dịch FE có thể lệch BE.
+
+~~~java
+// Spring Boot: trả error code thay vì message đã dịch
+@PostMapping("/register")
+ResponseEntity<?> register(@Valid @RequestBody RegisterDto dto) {
+  if (userRepo.existsByEmail(dto.email())) {
+    return ResponseEntity
+      .status(HttpStatus.CONFLICT)
+      .body(new ErrorResponse("AUTH.EMAIL_EXISTS", "auth.errors.emailExists"));
+  }
+  // ...
+}
+
+record ErrorResponse(String errorCode, String i18nKey) {}
+~~~
+
+### Cấu trúc thư mục khuyến nghị
+
+~~~text
+src/
+├── i18n/
+│   ├── index.js              # createI18n, loadLocale()
+│   └── locales/
+│       ├── vi.json           # load ngay
+│       ├── en.json           # lazy load
+│       ├── ja.json           # lazy load
+│       └── index.js          # export all (optional)
+├── components/
+│   └── LanguageSwitcher.vue  # dùng loadLocale()
+~~~
+
+### Lỗi hay gặp (production pitfalls)
+
+- **Hardcode text trong component**: thẻ heading nội dung cố định thay vì {{$t('auth.login.title')}} → không thể dịch.
+- **Key không namespace**: {{title}} trùng ở 10 chỗ → sửa 1 chỗ bị ảnh hưởng 9 chỗ khác. Dùng {{feature.component.key}}.
+- **Thiếu fallbackLocale**: key thiếu ở locale hiện tại → hiển thị raw key ({{auth.login.title}}) thay vì fallback sang tiếng Anh.
+- **Pluralization sai**: copy message EN sang VI nhưng giữ pipe {{|}} → VI hiển thị "no items | one item | 5 items". VI chỉ cần 1 form.
+- **Lazy load locale nhưng quên await**: chuyển ngôn ngữ rồi {{$t}} chạy trước khi message load xong → hiện key raw.
+- **Không sync key FE/BE**: BE thêm error code mới, FE thiếu key -> hiển thị key raw cho người dùng. CI cần check key coverage.
+- **Date/Number format không locale-aware**: {{new Date().toLocaleDateString()}} dùng locale trình duyệt, không dùng {{i18n.global.locale}}. Dùng {{$d(date, 'short')}} của vue-i18n.
 
 ### Ví dụ đời thực
-App hỗ trợ vi/en: chuyển ngôn ngữ không reload trang; locale file lazy load.
 
-### Pitfall production
-- Hardcode text trong component.
-- Key không namespace → trùng.
-- Không fallback → missing key hiện raw key.
+Ứng dụng bán hàng đa quốc gia (Việt Nam, Mỹ, Nhật), 200k user/ngày.
+- Bundle locale: {{vi.json}} (45 KB), {{en.json}} (42 KB), {{ja.json}} (38 KB). Chỉ load {{vi}} mặc định → bundle chính giảm 80 KB.
+- Chuyển ngôn ngữ: user bật Settings -> chọn English -> {{loadLocale('en')}} dynamic import (chunk 42 KB) -> 300ms trên 4G -> giao diện đổi ngôn ngữ ngay, không reload trang.
+- Pluralization: giỏ hàng hiển thị "5 món hàng" (VI), "5 items" (EN), "5 items" (JA). Không cần logic {{if count === 1}} trong component.
+- Backend chỉ trả {{i18nKey}}: API {{/checkout}} trả object chứa {{errorCode}} và {{i18nKey}}. Frontend toast:
+~~~js
+$t('checkout.errors.insufficientFunds', { amount: 50000 })
+// → "Số dư không đủ, thiếu 50,000đ"
+~~~
+- CI check: script scan tất cả {{$t('...')}} trong source, đối chiếu với {{vi.json}}, {{en.json}} -> báo key thiếu. Một lần deploy thiếu key {{ja}} cho feature mới -> user Nhật thấy raw key -> rollback 15 phút. Sau khi thêm CI check, 0 incident.
 
 ### Trả lời mẫu khi phỏng vấn
-vue-i18n quản lý bản dịch theo locale. Key-based. Pluralization theo rules ngôn ngữ. Lazy load locale file khi chuyển. Backend có thể dùng MessageSource. Pitfall: hardcode text trong component, key không namespace. Senior tip: namespace theo feature, fallback locale, lazy load locale file.
 
-> Senior tip: Namespace theo feature; fallback locale; lazy load locale file.`,
+vue-i18n quản lý bản dịch theo locale, dùng key-based message {{$t('key')}} với namespace theo feature tránh trùng. Pluralization theo quy tắc CLDR: tiếng Anh 2 form (one/other), tiếng Việt 1 form (other), tiếng Ả Rập 6 form. Message dùng pipe {{|}}: no items | one item | {count} items. Lazy load locale bằng dynamic import: chỉ nạp locale mặc định, load locale khác khi user chuyển ngôn ngữ, Vite tách chunk. Backend Spring Boot nên chỉ trả error code/i18nKey, frontend tự dịch cho UX tốt và API cacheable. Pitfall: hardcode text, key không namespace, thiếu fallbackLocale, plural sai, quên await lazy load. CI cần check key coverage.
+
+> Senior tip: Namespace key: {{feature.component.key}}. FallbackLocale luôn 'en'. Plural VI chỉ 1 form. Backend trả i18nKey, FE tự dịch. Lazy load locale chunk. CI check key coverage giữa source và JSON.`,
   tags: ['i18n', 'vue-i18n', 'localization'],
-  follow: ['ICU message format', 'Spring MessageSource', 'locale detection']
+  follow: ['ICU message format', 'Spring MessageSource', 'locale detection', 'vue-i18n pluralization']
 },
 {
   id: 'frontend-026',
