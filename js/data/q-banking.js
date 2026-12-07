@@ -2389,6 +2389,21 @@ LimitService --> App: thanh cong hoac tu choi "vuot han muc ngay"
 - Reserve khi gửi nhưng quên trả lại khi {{FAILED/TIMEOUT}} xác nhận thất bại -> hạn mức bị "kẹt".
 - Chọn Redis nhưng không có đối soát về DB và không định nghĩa hành vi khi Redis lỗi -> mất tiền hoặc chặn oan không kiểm soát.
 
+### Ví dụ đời thực
+
+**Triệu chứng:** Một ngân hàng số vừa tung sale "chuyển tiền miễn phí", traffic chuyển khoản tăng 10x trong 2 giờ. Hệ thống bắt đầu trả lỗi "vượt hạn mức ngày" cho nhiều khách dù thực tế họ chưa dùng tới hạn. Log cho thấy bảng {{daily_limit_usage}} có các dòng {{used_amount}} vượt {{limit_amount}} (ví dụ limit 500 triệu, used 520 triệu). Đội dev tra soát và thấy 47 khách bị từ chối oan trong khi số dư thực tế vẫn đủ.
+
+**Điều tra:** Code reserve hạn mức dùng cách "đọc used -> so sánh -> UPDATE cộng thêm" tách riêng (check-then-act), không atomic. Khi hàng trăm request cùng lúc đọc cùng giá trị {{used}}, tất cả thấy còn đủ và cùng UPDATE cộng tiền, dẫn đến vượt hạn. Bảng không có ràng buộc CHECK ở mức DB, nên vượt hạn vẫn commit thành công. Ngoài ra, retry từ mobile không có idempotency key khiến một giao dịch bị trừ hạn mức nhiều lần khi client gửi lại.
+
+**Nguyên nhân gốc:** Thiếu atomic check-and-reserve ở cấp DB; thiếu idempotency end-to-end; thiếu ràng buộc CHECK {{used_amount + reserved_amount <= limit_amount}} trong schema.
+
+**Cách xử lý:** (1) Chuyển sang atomic UPDATE có điều kiện {{WHERE used + :amount <= limit}} như phần Cách 1. (2) Thêm unique constraint trên {{idempotency_key}} ở bảng giao dịch, mobile sinh UUID và giữ nguyên cho mọi retry. (3) Thêm ràng buộc CHECK ở schema để DB chặn vượt hạn ngay cả khi code sai. (4) Viết script bù trừ: các giao dịch vượt hạn do race condition được hoàn tiền và trả lại hạn mức.
+
+**Kết quả đo được:** Sau fix, test tải 5.000 request/giây cùng một khách (limit 10 triệu, amount 1 triệu) — 10 giao dịch đầu thành công, 4.990 giao dịch sau bị từ chối đúng "vượt hạn mức", không có giao dịch nào vượt hạn thực tế. Khiếu nại "bị khóa oan" giảm từ 47 xuống 0 trong ngày.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Hạn mức theo ngày yêu cầu tổng giao dịch không vượt ngưỡng, và thách thức lớn nhất là concurrency: nhiều request đồng thời cùng đọc 'đã dùng' và cùng thấy 'còn đủ', dẫn đến vượt hạn. Giải pháp cốt lõi là **atomic check-and-reserve**: dùng một câu UPDATE có điều kiện {{WHERE used + amount <= limit}} để DB đảm bảo nguyên tử, trả về số dòng bị ảnh hưởng (1 thành công, 0 vượt hạn). Đi kèm đó là idempotency key do client sinh, lưu trong DB với unique constraint để retry không trừ hạn mức lần hai, và ràng buộc CHECK ở schema làm lớp chắn cuối. Với traffic cực cao mới cân nhắc Redis Lua, nhưng bắt đầu từ DB atomic update vì đơn giản, nhất quán mạnh và tranh chấp chỉ ở mức mỗi khách. Thực tế em từng fix case sale 10x traffic khiến 47 khách bị khóa oan do check-then-act tách rời — chuyển sang atomic UPDATE + idempotency key khắc phục triệt để."
 > Senior tip: Với bài toán này, câu trả lời lead cần cân bằng *đúng nghiệp vụ* và *khả năng mở rộng*: bắt đầu từ atomic update trong DB (đúng, đơn giản, đủ cho đa số trường hợp vì tranh chấp theo từng khách), chỉ đưa Redis/Lua khi có số liệu chứng minh nút thắt. Nhấn mạnh 3 bất biến: (1) quyết định chấp nhận và trừ hạn mức phải nguyên tử, (2) mọi bước có idempotency key, (3) mọi trạng thái trung gian (PENDING/reserved) đều có đường ra (commit hoặc release). Hỏi ngược interviewer: hạn mức tính theo ngày nghiệp vụ hay ngày lịch, có loại hạn mức nào cộng dồn (tổng + theo kênh) không — vì nó quyết định mô hình dữ liệu.
   `,
   follow: [
@@ -3167,11 +3182,19 @@ Moi thay doi luu: nguoi thuc hien, thoi gian, hanh dong (TAO/THAY_DOI/DUYET), lo
 - Cho bo phan vien IT sua truc tiep du lieu trong DB, khong qua duyet -> khong co nguoi tra chiu, nguy ro gian lan.
 - Audit log thieu truoc/sau -> khong biet xem chinh sua gi.
 - Ghi de ban ghi cu thay vi tao ban ghi moi -> so duoc nhap thanh thang cu khong phuc hoi duoc.
-### Vi du doi thuc
-Mot ngan hang quan ly 2 trieu so tiet kiem. Quy 1/2023 lai ky 12 thang 7.5%/nam. Quy 3, thi truong giam, ngan hang giam bieu lau xuong 4.2%. 15.000 khach goi khieu nai "lai bi giam giua chuan". Dieu tra thay bang deposit_rate chi co mot dong cho moi ki han, khong co cot effective_from/effective_to. Cap nhat lai moi ghi de lai cu, job tinh lai hang ngay dung lai 4.2% cho ca so mo dau nam 2023. Nguyen nhan khong phien ban lai suat theo ngay. Cach xu ly: chay script bo dam chenh lech lai cho 15.000 so (tinh lai theo 7.5% tu ngay mo den hom nay), them cot rate_version voi effective_from/effective_to, job accrual va tat toan join theo dieu kieu ngay. Ket qua: khong con khieu nai lai sai, kiem toan chap nhan bao cao lai theo phien ban dung.
-### Tra loi muon khi pham van
-"Em luu tham chieu du lieu (lai suat, phi, cut-off) theo phien ban: moi ban ghi co effective_from va effective_to, va trang thai duyet. Job tinh lai hang ngay chi ap dung ban ghi co ngay tinh nam trong khoang [effective_from, effective_to), nen so cu van duoc tinh theo lai suat ky luc mo so, khong bi anh huong bieu lau moi. Moi thay doi phai qua yeu cau maker-checker, luu audit trail append-only (ai, luc nao, truoc/sau, IP, ket qua), khong sua/xoa ban ghi cu. Thuc te: mot ngan hang giam lai suat thang 9 nhung bi ghi de, 15.000 khach khieu nai; sau khi bo dam va them phien ban, khong con khieu nai nao."
 
+
+### Ví dụ đời thực
+
+Một ngân hàng quản lý 2 triệu sổ tiết kiệm. Quý 1/2023 lãi kỳ 12 tháng là 7,5%/năm. Quý 3, thị trường giảm, ngân hàng hạ biểu lãu xuống 4,2%. 15.000 khách gửi khiếu nại "lãi bị giảm giữa chừng". Điều tra thấy bảng {{deposit_rate}} chỉ có một dòng cho mỗi kỳ hạn, không có cột {{effective_from}}/{{effective_to}}. Cập nhật lãi mới ghi đè lãi cũ, job tính lãi hàng ngày dùng lãi 4,2% cho cả sổ mở đầu năm 2023. Nguyên nhân: không phiên bản lãi suất theo ngày.
+
+Cách xử lý: (1) Chạy script bù đắp chênh lệch lãi cho 15.000 sổ (tính lãi theo 7,5% từ ngày mở đến hôm nay). (2) Thêm cột {{rate_version}} kèm {{effective_from}}, {{effective_to}}, job accrual và tất cả join theo điều kiện ngày. (3) Bắt buộc quy trình maker-checker cho mọi thay đổi lãi suất/phí. (4) Audit trail append-only ghi ai, lúc nào, giá trị trước/sau, IP, kết quả duyệt.
+
+Kết quả: không còn khiếu nại lãi sai, kiểm toán chấp nhận báo cáo lãi theo phiên bản đúng. Chi phí bù đắp ~1,2 tỷ VND, nhưng tránh được rủi ro pháp lý và mất uy tín.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Lãi suất, phí, cut-off thay đổi theo thời gian nên không được lưu một giá trị duy nhất rồi ghi đè — sổ cũ phải tính theo lãi suất ngày mở. Tôi lưu phiên bản: mỗi bản ghi có {{effective_from}}, {{effective_to}}, job tính lãi hàng ngày chỉ áp dụng bản ghi có ngày tính nằm trong khoảng [{{effective_from}}, {{effective_to}}). Sổ mở đầu năm vẫn được tính theo 7,5% dù hôm nay lãi đã là 4,2%. Mọi thay đổi phải qua yêu cầu maker-checker, audit trail append-only ghi đầy đủ ai, lúc nào, trước/sau, IP, không ai (kể cả admin DB) được sửa xóa. Thực tế: một ngân hàng giảm lãi tháng 9 mà ghi đè, 15.000 khách khiếu nại; sau khi bổ sung phiên bản và bù đắp, không còn khiếu nại nào."
 > Senior tip: Cau tro cho lead la tach ba luc: lai suat theo hop dich (khong doi, luu theo ngay mo), bieu lau thi truong (thay doi), chinh sach lam tro/phi (cau hinh). Khoi dong pham van bang cau "toi se luu phien ban va khoa cong thuc theo ngay" — trong ngan hang thuc su, nhung dieu nay duoc xay dung sau cac su co khieu nai lai.
 
   `,
