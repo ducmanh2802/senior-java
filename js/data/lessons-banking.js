@@ -56,6 +56,23 @@ BigDecimal fee = amt.multiply(pct).divide(new BigDecimal("100"), 0, RoundingMode
 // 617
 ~~~
 
+### Luồng xử lý tiền: từ input đến lưu sổ
+~~~flow
+title: Xử lý tiền an toàn: nhập → tính → làm tròn → ghi sổ
+dir: TB
+in[Input số tiền] -> parse[Parse từ chuỗi]
+parse -> isDec{Có phần thập phân?}
+isDec -> bd[BigDecimal từ chuỗi]: có
+isDec -> lg[long giá trị nguyên]: không
+bd -> calc[Tính toán (phí, chia tiền...)]
+lg -> calc
+calc -> scale{Scale > 2?}
+scale -> round[setScale(2, HALF_UP)]: có
+scale -> store[Ghi sổ]: không
+round -> store
+store --> out[Số dư / Kết quả]
+~~~
+
 ### Liên hệ phỏng vấn
 **Câu hỏi 1:** "Tại sao không dùng double để tính tiền? Khi nào dùng long, khi nào dùng BigDecimal?"
 
@@ -213,6 +230,25 @@ Service -> DB: load internal txns of day
 Service -> Partner: fetch partner file
 Service -> Service: match by txnId
 Service --> App: report mismatches
+~~~
+
+### Luồng phân loại dòng lệch
+~~~flow
+title: Phân loại giao dịch khi đối soát
+dir: TB
+start[Bắt đầu so khớp] -> load[Load internal + partner]
+load -> pair{Ghép cặp theo txnId}
+pair -> both{Có ở cả hai bên?}
+both -> amt{Số tiền trùng?}
+amt -> matched[MATCHED]: có
+amt -> amountMis[AMOUNT_MISMATCH]: không
+both -> mine{Có ở internal?}
+mine -> missPartner[MISSING_AT_PARTNER]: có
+mine -> missInternal[MISSING_INTERNAL]: không
+matched --> report[Báo cáo]
+amountMis --> report
+missPartner --> report
+missInternal --> report
 ~~~
 
 ### Bài tập
@@ -388,6 +424,29 @@ LimitChecker -> Clock: get current time (zone VN)
 LimitChecker -> LimitChecker: velocity in 5 min?
 LimitChecker -> LimitChecker: daily total + amount?
 LimitChecker --> App: ALLOW / REQUIRE_STRONG_AUTH / REJECT_*
+~~~
+
+### Quy trình kiểm tra hạn mức (flowchart)
+~~~flow
+title: Quy trình kiem tra mot giao dich
+dir: TB
+start[Nhan giao dich amount] -> day[Lay ngay theo ZoneId VN]
+day -> reset{Doi ngay so voi lan truoc?}
+reset -> newDay[Reset dailyTotal, xoa velocity]: co
+reset -> vel: khong
+newDay -> vel[Kiem tra velocity 5 phut]
+vel -> velLimit{Vuot velocityMax?}
+velLimit -> rejVel[REJECT_VELOCITY]: co
+velLimit -> daily[Kiem tra dailyLimit]: khong
+daily -> dailyLimit{Vuot han muc ngay?}
+dailyLimit -> rejDaily[REJECT_DAILY_LIMIT]: co
+dailyLimit -> strong{amount >= strongAuthThreshold?}
+strong -> reqAuth[REQUIRE_STRONG_AUTH]: co
+strong -> allow[ALLOW, cong dailyTotal, ghi velocity]: khong
+reqAuth --> done[Tra ket qua]
+allow --> done
+rejVel --> done
+rejDaily --> done
 ~~~
 
 ### Bài tập
@@ -579,6 +638,26 @@ LoanSchedule -> BigDecimal: compute PMT
 LoanSchedule --> App: list of (principal, interest, balance)
 ~~~
 
+### Luồng tính từng kỳ trả nợ
+~~~flow
+title: Tinh lich tra no annuity (du no giam dan)
+dir: TB
+start[Input: principal, annualRate%, months] -> r[Lai thang r = annual/12/100]
+r -> zero{Lai = 0%?}
+zero -> pmtZero[PMT = principal / months]: co
+zero -> pmtAnn[PMT = P * r / (1 - (1+r)^-n)]: khong
+pmtZero -> loop[Vong lap tung ky]
+pmtAnn -> loop
+loop -> i{Lai = balance * r}
+i -> principal[Goc = PMT - lai (ky cuoi: goc = balance)]
+principal -> balance[Balance = balance - goc]
+balance -> last{Ky cuoi?}
+last -> adj[Dieu chinh: balance = 0]: co
+last -> loop: khong
+adj --> done[Tra List<Installment>]
+done --> out[Ket qua: goc, lai, du no moi ky]
+~~~
+
 ### Bài tập
 LoanSchedule.build(principal, annualRatePercent, months) trả List<Installment> với fields principal, interest, balance (BigDecimal). Kỳ cuối điều chỉnh balance về 0.
 
@@ -757,6 +836,27 @@ Ví dụ đời thường: hai người cho nhau vay tiền mà chỉ một ngư
 | T1 | CA/minh (khách) | | 100.000 |
 | T1 | SYS/fee (nội bộ) | | 1.100 |
 | **Tổng** | | **101.100** | **101.100** |
+
+### Luồng ghi sổ kế toán kép
+~~~flow
+title: Ghi một giao dịch cân bằng (post)
+dir: TB
+start[Nhận txId + danh sách Entry] -> checkId{txId đã tồn tại?}
+checkId -> reject1[No-op, trả false]: có
+checkId -> validate[Validate: ≥2 entry, amount>0]: không
+validate -> sum[Cộng tổng Nợ và tổng Có]
+sum -> balance{Tổng Nợ = Tổng Có?}
+balance -> reject2[Ném IllegalArgumentException]: không
+balance -> delta[Tính delta từng tài khoản (Có - Nợ)]: có
+delta -> checkCA{Tài khoản CA/ nào bị âm?}
+checkCA -> reject3[Ném IllegalStateException]: có
+checkCA -> apply[Áp dụng delta vào balances]: không
+apply -> log[Ghi vào txLog (append-only)]
+log --> done[Trả true]
+reject1 --> done
+reject2 --> done
+reject3 --> done
+~~~
 
 Tổng Nợ bằng tổng Có — đó là **giao dịch cân bằng (balanced transaction)**. Nếu một trong hai cột lệch nhau 1 đồng thì hoặc code tính sai, hoặc ai đó bớt tiền: hệ thống phải **từ chối ghi** ngay tại chỗ, ném {{IllegalArgumentException}}, chứ không "ghi tạm rồi đối soát sau".
 
@@ -1440,6 +1540,27 @@ HoldLedger -> HoldLedger: so du con 8.800.000, dong H1, nha 1.000.000
 HoldLedger --> App: SMS khach san da chot 3.000.000
 ~~~
 
+### Vòng đời một khoản giữ tiền (hold)
+~~~flow
+title: Vong doi hold: authorise -> capture/release/expire
+dir: TB
+start[authorise] -> checkHold{holdId da ton tai?}
+checkHold -> noop1[No-op]: co
+checkHold -> checkAvail{Kha dung du?}: khong
+checkAvail -> reject[IllegalStateException]: khong
+checkAvail -> open[Mo hold]: co
+open --> active[HOLD MO]
+active -> cap{capture?}
+cap -> settle[Tru tien, dong hold, nha chenh]: co
+cap -> rel{release?}
+rel -> close[Dong hold, kha dung tang]: co
+rel -> exp{Het han?}
+exp -> autoRel[Tu dong release]: co
+settle --> done[Ket thuc]
+close --> done
+autoRel --> done
+~~~
+
 ### Lỗi hay gặp trên production
 
 1. **Chỉ hiển thị một con số** (thường là số dư sổ cái) ⇒ khách tiêu phần tiền đã hứa với khách sạn; giao dịch thứ hai bị từ chối dù app vừa báo "đủ tiền".
@@ -1795,6 +1916,25 @@ Bảng chọn nhanh:
 | Khoá theo tài khoản | có | có | không | hạt khoá mịn, vẫn đúng khi một tài khoản nóng |
 | CAS {{AtomicLong}} | có | có | không | độ trễ thấp khi ít xung đột |
 | Redis Lua / UPDATE có điều kiện | có | có | **có** | thêm chi phí mạng, phải chống mất dữ liệu Redis |
+
+### So sánh các chiến lược khoá (flowchart)
+~~~flow
+title: Chon chien luoc khoa han muc theo kien truc he thong
+dir: TB
+start[Can bao ve han muc ngay] -> single{JVM don?}
+single -> syncThis[synchronized(this)]: don gian
+single -> fine{Account hot?}
+fine -> perAcc[Khoa theo tai khoan (Bucket)]: co
+fine -> cas[CAS AtomicLong]: khong, can low latency
+perAcc --> check[Kiem tra: computeIfAbsent Bucket 1 lan]
+cas --> loop[Vong lap CAS: compareAndSet]
+check --> done[Dung da luong]
+loop --> done
+single -> multi{Nhieu instance (K8s)?}
+multi -> redis[Redis Lua / DB UPDATE co dieukien]: co
+redis --> doneMulti[Dung da instance]
+done --> doneMulti
+~~~
 
 > Lưu ý: {{ConcurrentHashMap}} **không** làm cho chuỗi "đọc – sửa – ghi" của bạn thành nguyên tử. Nó chỉ đảm bảo từng phép {{get}}/{{put}}/{{computeIfAbsent}} an toàn. Rất nhiều dev hiểu nhầm điều này và tưởng hệ đếm của mình đã thread-safe.
 
