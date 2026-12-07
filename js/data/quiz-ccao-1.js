@@ -2142,109 +2142,109 @@ Giữ một tệp ghi chú brief (mục tiêu, quyết định, thuật ngữ) v
 ### Cách làm
 Chuẩn bị sẵn 4 thông tin: thời hạn, số người, phạm vi, ràng buộc. Thêm câu "State your assumptions" để bản nháp minh bạch.
 
-> Mẹo thực tế: một dòng "nếu thiếu thông tin, hãy giả định và ghi rõ giả định" thường biến 5 lượt hỏi đáp thành 1 lượt.`
+> Mẹo thực tế: một dòng "nếu thiếu thông tin, hãy giả định và ghi rõ giả định" thường biến 5 lượt hỏi đáp thành 1 lượt.`,
 },
 {
   id: 'qz-ccao-093',
   topic: 'claude', level: 'mid',
   q: '[Troubleshooting] Claude is writing a detailed onboarding checklist for a new hire, but the response stops mid-sentence before the list is complete. What is the most practical next step?',
   options: [
-    'Conclude that the request broke Claude and start over from scratch',
-    'Ask Claude to make the answer shorter by deleting all detail',
-    'Wait a day and hope the same chat resumes by itself',
-    'Ask Claude to continue from where it stopped, or request the checklist in numbered sections across a few messages'
+    'Decide the request broke Claude and restart the whole checklist from scratch, discarding what was already written',
+    'Ask Claude to shorten the answer by deleting all details, including the essential checklist items you need',
+    'Wait a full day hoping the same chat will continue by itself without sending any new message',
+    'Ask Claude to continue from where it stopped, or split the checklist into numbered sections across a few messages'
   ],
   answer: 3,
-  explain: `**Đúng: yêu cầu Claude viết tiếp từ chỗ dừng, hoặc chia danh sách thành các phần đánh số qua vài tin nhắn.** Mỗi lần trả lời có giới hạn độ dài đầu ra (max output tokens – số đơn vị văn bản tối đa mô hình được tạo trong một lượt). Với danh sách dài hoặc giải thích chi tiết, phản hồi có thể chạm mức trần và dừng giữa câu. Đó là giới hạn kỹ thuật, không phải lỗi nội dung. Cách xử lý chuẩn là yêu cầu "viết tiếp từ chỗ dừng", hoặc chủ động chia nhỏ: "phần 1 gồm mục 1–10, phần 2 gồm mục 11–20".
+  explain: `**Đúng: yêu cầu Claude viết tiếp từ chỗ dừng, hoặc chia danh sách thành các phần đánh số qua vài tin nhắn.** Mỗi lần trả lời có giới hạn độ dài đầu ra (max output tokens – số đơn vị văn bản tối đa mô hình tạo trong một lượt). Với danh sách dài hoặc giải thích chi tiết, phản hồi có thể chạm mức trần và dừng giữa câu. Đây là giới hạn kỹ thuật, không phải lỗi nội dung. Cách xử lý chuẩn là nói "viết tiếp từ chỗ dừng", hoặc chủ động chia nhỏ: "phần 1 gồm mục 1–10, phần 2 gồm mục 11–20".
 
-### Vì sao các lựa chọn khác sai
-- **Cho rằng Claude hỏng và làm lại từ đầu:** mất phần đã viết đúng; nguyên nhân chỉ là giới hạn độ dài.
-- **Yêu cầu ngắn hơn bằng cách bỏ hết chi tiết:** làm mất giá trị của checklist bạn cần.
-- **Chờ chat tự chạy tiếp:** không có cơ chế tự tiếp tục; phải có yêu cầu mới.
+### Vì sao các phương án khác sai
+- **Xét yêu cầu làm hỏng Claude và làm lại toàn bộ checklist từ đầu:** mất phần đã viết đúng; nguyên nhân chỉ là giới hạn độ dài, không phải lỗi nội dung.
+- **Yêu cầu Claude trả lời ngắn hơn bằng cách xoá mọi chi tiết, ngay cả những mục bạn cần:** làm mất giá trị của checklist bạn đang xây.
+- **Chờ một ngày trọn và hy vọng cùng một cuộc chat sẽ tự chạy tiếp mà không cần tin nhắn mới:** không có cơ chế tự tiếp tục; phải có yêu cầu mới.
 
 ### Cách làm
 Với tài liệu dài, chia theo mục và yêu cầu từng phần; lưu kết quả từng phần để ghép lại.
 
-> Mẹo thực tế: nếu câu trả lời hay bị cắt, hãy yêu cầu cấu trúc rõ (phần 1, phần 2) ngay từ đầu thay vì để Claude tự dàn trải.`
+> Mẹo thực tế: nếu câu trả lời hay bị cắt, hãy yêu cầu cấu trúc rõ (phần 1, phần 2) ngay từ đầu thay vì để Claude tự dàn trải.`,
 },
 {
   id: 'qz-ccao-094',
   topic: 'claude', level: 'senior',
   q: '[Troubleshooting] A compliance analyst asks Claude to help draft an internal policy about handling customer complaints. Claude declines the request. The task is legitimate and lawful. What is the most appropriate way to proceed?',
   options: [
-    'Rephrase the request repeatedly to slip past safety rules until it answers',
-    'Give up, because a refusal always means the task is impossible',
+    'Yêu cầu Claude lặp lại yêu cầu nhiều lần để cố vượt qua quy tắc an toàn cho đến khi nhận câu trả lời',
+    'Bỏ cuộc vì cho rằng một lần từ chối nghĩa là nhiệm vụ này hoàn toàn không thể thực hiện trong bất kỳ điều kiện nào',
     'Explain the legitimate business purpose and constraints, and ask for a compliant way to complete the task',
-    'Ask Claude to pretend the request comes from someone else'
+    'Yêu cầu Claude giả vờ yêu cầu đến từ một người khác, hy vọng thay đổi danh tính sẽ giúp câu hỏi được chấp nhận'
   ],
   answer: 2,
-  explain: `**Đúng: giải thích mục đích kinh doanh hợp pháp, ràng buộc cụ thể, và đề nghị một cách làm tuân thủ để hoàn thành việc.** Claude có thể từ chối (refusal) khi yêu cầu mơ hồ, thiếu ngữ cảnh, hoặc chạm vào vùng nhạy cảm. Với một việc hợp pháp như soạn chính sách xử lý khiếu nại nội bộ, việc bổ sung ngữ cảnh – ai dùng tài liệu, mục đích, phạm vi, những gì cần tránh – thường giúp Claude hiểu đúng và hỗ trợ. Nếu vẫn bị từ chối, hãy hỏi cách tiếp cận tuân thủ; không nên tìm cách lách.
+  explain: `**Đúng: giải thích mục đích kinh doanh hợp pháp, ràng buộc cụ thể, và đề nghị cách làm tuân thủ để hoàn thành việc.** Claude có thể từ chối khi yêu cầu mơ hồ, thiếu ngữ cảnh, hoặc chạm vào vùng nhạy cảm. Với việc hợp pháp như soạn chính sách xử lý khiếu nại nội bộ, bổ sung ngữ cảnh – ai dùng tài liệu, mục đích, phạm vi, những gì cần tránh – thường giúp Claude hiểu đúng và hỗ trợ. Nếu vẫn bị từ chối, hãy hỏi cách tiếp cận tuân thủ; không nên tìm cách lách.
 
-### Vì sao các lựa chọn khác sai
-- **Diễn đạt lại nhiều lần để lách quy tắc an toàn:** đó là hành vi vượt rào (jailbreak), vi phạm chính sách sử dụng và không đáng tin.
-- **Bỏ cuộc vì cho rằng từ chối nghĩa là việc bất khả thi:** một lần từ chối thường do thiếu ngữ cảnh, không phải phán quyết cuối cùng.
-- **Bảo Claude giả vờ yêu cầu đến từ người khác:** thay đổi danh tính không giải quyết vấn đề nội dung và có thể tiếp tục bị từ chối.
+### Vì sao các phương án khác sai
+- **Diễn đạt lại yêu cầu nhiều lần trong mong vượt qua quy tắc an toàn cho đến khi Claude trả lời:** đây là hành vi vượt rào (jailbreak), vi phạm chính sách sử dụng và không đáng tin.
+- **Bỏ cuộc vì cho rằng một lần từ chối nghĩa là nhiệm vụ này hoàn toàn không thể thực hiện trong bất kỳ điều kiện nào:** một lần từ chối thường do thiếu ngữ cảnh, không phải phán quyết cuối cùng.
+- **Yêu cầu Claude giả vờ yêu cầu đến từ một người khác, hy vọng thay đổi danh tính sẽ giúp câu hỏi được chấp nhận:** thay đổi danh tính không giải quyết vấn đề nội dung và có thể tiếp tục bị từ chối.
 
 ### Cách làm
 Viết rõ: mục đích, đối tượng, khung pháp lý, phần nào cần tránh. Yêu cầu "nếu không thể, hãy đề xuất cách làm tuân thủ".
 
-> Mẹo thực tế: ngữ cảnh hợp pháp và ràng buộc rõ ràng giúp giảm phần lớn từ chối không cần thiết.`
+> Mẹo thực tế: ngữ cảnh hợp pháp và ràng buộc rõ ràng giúp giảm phần lớn từ chối không cần thiết.`,
 },
 {
   id: 'qz-ccao-095',
   topic: 'claude', level: 'mid',
   q: '[Troubleshooting] A sales rep asks Claude about a regulation that changed last month, and Claude answers with outdated details. What is the most likely explanation and the right fix?',
   options: [
-    'Claude has a knowledge cutoff and does not automatically know very recent changes, so provide current sources or use web search when available',
-    'Claude secretly stores every regulation and is choosing to lie',
-    'The only fix is to type the question in all caps',
-    'Outdated answers prove the account is broken and must be recreated'
+    'Claude has a knowledge cutoff and does not automatically know very recent changes, so provide current sources or use web search',
+    'Claude deliberately pretends to know the latest regulation changes but actually only knows what was in its training data',
+    'The only way to make Claude update outdated regulation details is to type the entire question in all caps, forcing it to re-read and correct itself',
+    'Outdated answers mean the model’s knowledge is frozen at its training cutoff, not that your account itself is broken'
   ],
   answer: 0,
   explain: `**Đúng: Claude có "knowledge cutoff" – mốc thời gian dữ liệu huấn luyện kết thúc – nên không tự biết thay đổi rất mới; hãy cung cấp nguồn hiện hành hoặc dùng tìm kiếm web khi tính năng này có sẵn.** Mô hình học từ dữ liệu đến một thời điểm, giống một cuốn sách in xong rồi không tự cập nhật. Quy định mới trong tháng thường nằm ngoài mốc đó, nên câu trả lời vẫn trôi chảy nhưng dựa trên bản cũ. Cách sửa: dán văn bản quy định mới, yêu cầu trả lời chỉ dựa trên tài liệu đó, hoặc bật tìm kiếm web để lấy thông tin hiện hành.
 
-### Vì sao các lựa chọn khác sai
-- **Cho rằng Claude cố tình nói dối:** không phải ý định; đây là giới hạn dữ liệu huấn luyện.
-- **Chỉ cần viết hoa câu hỏi:** không thêm thông tin mới, không thay đổi mốc dữ liệu.
-- **Cho rằng tài khoản hỏng và phải tạo lại:** không liên quan; mọi tài khoản cùng model đều có cùng mốc.
+### Vì sao các phương án khác sai
+- **Cho rằng Claude cố tình nói dối:** không phải ý định; đây là giới hạn dữ liệu huấn luyện, không phải sự gian lận.
+- **Chỉ cần viết hoa câu hỏi:** không thêm thông tin mới, không thay đổi mốc dữ liệu, và không giúp Claude biết quy định sau tháng trước.
+- **Cho rằng câu trả lời cũ chứng minh tài khoản hỏng và phải tạo lại:** không liên quan; mọi tài khoản cùng model đều có cùng mốc dữ liệu huấn luyện.
 
 ### Cách làm
 Với chủ đề thay đổi nhanh (luật, giá, API), luôn đưa nguồn chính thức vào ngữ cảnh và kiểm tra lại trước khi dùng.
 
-> Mẹo thực tế: hỏi "thông tin này có sau mốc dữ liệu của model không?" giúp bạn nhớ bước kiểm chứng.`
+> Mẹo thực tế: hỏi "thông tin này có sau mốc dữ liệu của model không?" giúp bạn nhớ bước kiểm chứng.`,
 },
 {
   id: 'qz-ccao-096',
   topic: 'claude', level: 'senior',
   q: '[Troubleshooting] A user gets one incorrect answer from Claude and tells the team "Claude is down". What is the most reasonable response?',
   options: [
-    'Agree: one wrong answer proves a service outage',
-    'Tell everyone to stop using Claude for a week',
-    'Treat it as a single quality issue: retry with clearer context, verify the fact, and check the service status page only if problems repeat',
-    'Publish the incorrect answer as evidence that AI cannot be trusted'
+    'Agree that one incorrect answer means a service outage and immediately halt all Claude-related tasks across the team',
+    'Advise the team to stop using Claude for a week, revert to manual processes, and discontinue any AI-dependent projects',
+    'Treat it as a single quality issue: retry with clearer context, verify the fact, and check status only if problems repeat',
+    'Publish the incorrect answer as public proof AI is unreliable and send a screenshot to leadership for further discussion'
   ],
   answer: 2,
   explain: `**Đúng: coi đó là một vấn đề chất lượng đơn lẻ – thử lại với ngữ cảnh rõ hơn, kiểm chứng dữ kiện, và chỉ kiểm tra trang trạng thái dịch vụ khi lỗi lặp lại trên nhiều người.** Phần lớn câu trả lời sai đến từ đề bài mơ hồ, dữ liệu đầu vào sai, hoặc nội dung cần kiểm chứng, không phải dịch vụ ngừng hoạt động. Một lỗi đơn lẻ không đủ để kết luận "Claude down". Nếu nhiều người cùng gặp lỗi hệ thống (không đăng nhập được, lỗi máy chủ), lúc đó mới kiểm tra status page của nhà cung cấp.
 
-### Vì sao các lựa chọn khác sai
-- **Đồng ý rằng một câu sai chứng minh dịch vụ sập:** kết luận sai logic; cần bằng chứng rộng hơn.
-- **Bảo cả nhóm dừng dùng một tuần:** phản ứng quá mức, ảnh hưởng công việc mà không giải quyết gì.
-- **Công bố câu trả lời sai làm bằng chứng AI vô dụng:** tuyệt đối hoá từ một mẫu nhỏ, và có thể lan truyền thông tin sai.
+### Vì sao các phương án khác sai
+- **Đồng ý rằng một câu sai chứng minh dịch vụ đang sập và bảo mọi người dừng mọi công việc liên quan ngay lập tức:** kết luận sai logic; cần bằng chứng rộng hơn từ nhiều trường hợp.
+- **Bảo cả nhóm dừng dùng Claude trong một tuần, chuyển ngang làm theo cách thủ công và hủy các dự án phụ thuộc AI:** phản ứng quá mức, ảnh hưởng công việc mà không giải quyết lỗi thực.
+- **Công bố câu trả lời sai làm bằng chứng công khai rằng AI không thể tin cậy và chia sẻ ảnh chụp màn hình cho lãnh đạo:** tuyệt đối hoá từ một mẫu nhỏ, và có thể lan truyền thông tin sai.
 
 ### Cách làm
 Ghi lại đề bài và ngữ cảnh khi gặp lỗi, thử lại với brief rõ hơn; nếu lỗi vẫn lặp, kiểm tra status page và báo cáo theo quy trình.
 
-> Mẹo thực tế: phân biệt "output sai" với "dịch vụ lỗi" giúp chẩn đoán đúng chỗ và tránh hoảng loạn không cần thiết.`
+> Mẹo thực tế: phân biệt "output sai" với "dịch vụ lỗi" giúp chẩn đoán đúng chỗ và tránh hoảng loạn không cần thiết.`,
 },
 {
   id: 'qz-ccao-097',
   topic: 'claude', level: 'mid',
   q: '[Troubleshooting] An analyst uploads a very large PDF to Claude and the upload fails or the file is not processed. What is the most sensible first step?',
   options: [
-    'Keep re-uploading the same file until it works',
+    'Continue re-uploading the same oversized PDF repeatedly, hoping the system will eventually accept it',
     'Reduce the file to the relevant pages, split it into smaller parts, or paste the key text instead',
-    'Convert the PDF to a plain-text file with only the pages that matter, or copy the key text into the chat',
-    'Assume PDFs are not supported at all and give up'
+    'Convert the PDF to plain text that includes only the essential pages, or copy the key text directly into the chat',
+    'Assume PDFs are completely unsupported and therefore abandon any attempt to upload or process them'
   ],
   answer: 1,
   explain: `**Đúng: thu gọn tệp còn các trang liên quan, chia nhỏ thành nhiều phần, hoặc chuyển sang định dạng nhẹ hơn và dán phần văn bản quan trọng.** Dịch vụ có giới hạn về dung lượng và loại tệp; giới hạn có thể thay đổi theo thời điểm nên đừng dựa vào một con số cố định. Khi tệp quá lớn hoặc quá phức tạp, quá trình tải lên hoặc trích xuất nội dung có thể thất bại. Xử lý thực tế là giảm kích thước: chỉ giữ chương cần hỏi, tách thành các tệp nhỏ, hoặc copy phần văn bản chính vào chat.
@@ -2264,56 +2264,56 @@ Kiểm tra loại và dung lượng tệp; thử tách theo chương; nếu vẫ
   topic: 'claude', level: 'senior',
   q: '[Troubleshooting] A team member has account-level custom instructions that say "always answer briefly", while the shared Project instructions ask for detailed, long reports. Claude replies inconsistently. What is the best fix?',
   options: [
-    'Add even more contradictory instructions so Claude has more options',
-    'Change the model every day to see which one obeys',
-    'Ignore the problem; inconsistent behaviour is normal and cannot be improved',
+    'Add even more contradictory instructions that create multiple conflicting interpretations, giving Claude extra choices that lead to inconsistent answers',
+    'Change the AI model every day hoping to discover one that can satisfy both conflicting instruction sets at the same time',
+    'Treat the inconsistency as inevitable and do nothing, assuming Claude will always behave unpredictably across all chats',
     'Make the guidance consistent: keep one clear source of truth for tone and length, remove the contradiction, and re-test in a fresh chat'
   ],
   answer: 3,
   explain: `**Đúng: làm cho hướng dẫn nhất quán – chọn một nguồn chuẩn duy nhất cho tông giọng và độ dài, bỏ mâu thuẫn, rồi thử lại trong chat mới.** Hướng dẫn có thể đến từ nhiều tầng: custom instructions của tài khoản, instructions của Project, và yêu cầu trong từng tin nhắn. Khi các tầng nói ngược nhau ("luôn ngắn gọn" và "luôn chi tiết dài"), Claude phải chọn một cách hiểu, nên kết quả dao động giữa các lần. Cách sửa là hợp nhất quy tắc, không phải thêm chỉ dẫn mới chồng chéo.
 
-### Vì sao các lựa chọn khác sai
-- **Thêm càng nhiều chỉ dẫn mâu thuẫn:** làm tăng xung đột, kết quả càng khó đoán.
-- **Đổi model mỗi ngày:** không giải quyết mâu thuẫn nguồn hướng dẫn; chỉ thêm biến số.
-- **Coi dao động là bình thường không thể cải thiện:** sai; phần lớn dao động do đầu vào không nhất quán.
+### Vì sao các phương án khác sai
+- **Thêm càng nhiều chỉ dẫn mâu thuẫn để Claude có nhiều lựa chọn:** làm tăng xung đột, kết quả càng khó đoán trước.
+- **Đổi model AI mỗi ngày để xem cái nào chịu lệnh cả hai:** không giải quyết mâu thuẫn nguồn hướng dẫn; chỉ thêm biến số mới.
+- **Bỏ qua vấn đề vì cho rằng hành vi không nhất quán là bình thường và không thể cải thiện trong bất kỳ cuộc chat nào:** sai; phần lớn dao động do đầu vào không nhất quán.
 
 ### Cách làm
 Liệt kê mọi nơi có hướng dẫn, gộp về một chỗ, viết rõ quy tắc ưu tiên nếu cần. Kiểm thử lại bằng cùng một yêu cầu mẫu.
 
-> Mẹo thực tế: một nguồn hướng dẫn rõ ràng luôn tốt hơn ba nguồn đá nhau.`
+> Mẹo thực tế: một nguồn hướng dẫn rõ ràng luôn tốt hơn ba nguồn đá nhau.`,
 },
 {
   id: 'qz-ccao-099',
   topic: 'claude', level: 'senior',
   q: '[Troubleshooting] A user hits their Claude usage limit almost every morning while re-pasting the same long documents into new chats. What is the most appropriate response?',
   options: [
-    'Reuse the documents through a Project instead of re-pasting them, and review whether the current plan matches actual usage',
-    'Create many free accounts to get around the limit',
-    'Conclude that Claude is broken and stop using it',
-    'Send the documents by email to Claude so they do not count'
+    'Reuse documents through a Project instead of re-pasting them, and check whether the current plan matches actual usage',
+    'Create multiple free accounts to bypass the usage limit and keep pasting the same documents into each new account',
+    'Assume Claude is broken and stop all usage completely because the daily usage limit comes back every morning',
+    'Send the documents by email to Claude so they are excluded from the daily usage count and avoid the restriction'
   ],
   answer: 0,
   explain: `**Đúng: dùng Project để tái sử dụng tài liệu thay vì dán lại mỗi lần, và xem lại xem gói hiện tại có phù hợp nhu cầu thực tế không.** Giới hạn sử dụng (usage limit) gắn với gói tài khoản và thường được đặt lại theo chu kỳ; dán lại tài liệu dài mỗi ngày tiêu tốn hạn mức vô ích. Đưa tài liệu nền vào Project giúp mọi chat trong Project dùng chung một nguồn, giảm lượng nội dung phải gửi lặp lại. Nếu nhu cầu thực sự lớn và đều đặn, nâng gói là hướng đúng.
 
-### Vì sao các lựa chọn khác sai
-- **Tạo nhiều tài khoản miễn phí để lách hạn mức:** vi phạm điều khoản sử dụng và khó quản lý dữ liệu.
-- **Cho rằng Claude hỏng rồi bỏ dùng:** nhầm giới hạn gói với lỗi hệ thống.
-- **Gửi tài liệu qua email cho Claude:** không phải cơ chế đưa ngữ cảnh vào chat, cũng không giúp tránh hạn mức.
+### Vì sao các phương án khác sai
+- **Tạo nhiều tài khoản miễn phí để lách hạn mức và tiếp tục dán tài liệu vào từng tài khoản mới:** vi phạm điều khoản sử dụng và khó quản lý dữ liệu.
+- **Kết luận Claude hỏng và dừng dùng hoàn toàn vì hạn mức xuất hiện mỗi sáng:** nhầm giới hạn gói với lỗi hệ thống.
+- **Gửi tài liệu qua email cho Claude để không đếm vào hạn mức hàng ngày và vượt qua hạn chế:** không phải cơ chế đưa ngữ cảnh vào chat, cũng không giúp tránh hạn mức.
 
 ### Cách làm
 Kiểm tra gói và chu kỳ đặt lại; gom tài liệu nền vào Project; chỉ gửi phần thực sự cần cho từng câu hỏi.
 
-> Mẹo thực tế: hạn mức bị đốt chủ yếu bởi nội dung lặp lại; chuẩn hoá đầu vào là cách tiết kiệm rẻ nhất.`
+> Mẹo thực tế: hạn mức bị đốt chủ yếu bởi nội dung lặp lại; chuẩn hoá đầu vào là cách tiết kiệm rẻ nhất.`,
 },
 {
   id: 'qz-ccao-100',
   topic: 'claude', level: 'mid',
   q: '[Troubleshooting] A user pastes a 200-page document and a complex question into one chat. Answers take a long time and sometimes drift. What is the most effective change?',
   options: [
-    'Paste the document twice so Claude has a backup copy',
-    'Ask Claude to answer faster',
+    'Submit the same document twice so Claude processes identical input twice, creating redundant work that slows response and wastes compute resources',
+    'Ask Claude to answer faster by reducing context or simplifying the task, even though the requirement does not allow it',
     'Trim the input to the sections that matter, split the task into smaller steps, and consider a faster model for simpler parts',
-    'Change the chat language to speed it up'
+    'Change the chat language to a different one, believing it will make processing faster, though it does not affect context size or model speed'
   ],
   answer: 2,
   explain: `**Đúng: cắt ngữ cảnh còn những phần liên quan, chia việc thành bước nhỏ, và cân nhắc model nhanh hơn cho phần đơn giản.** Thời gian phản hồi tăng theo kích thước đầu vào và độ phức tạp của việc, giống việc đọc 200 trang rồi trả lời một câu hỏi khó luôn lâu hơn đọc 2 trang. Ngữ cảnh quá lớn còn làm loãng trọng tâm, khiến câu trả lời "trôi". Cắt gọn và chia bước vừa tăng tốc vừa tăng độ chính xác; với việc đơn giản, model nhẹ và nhanh thường đủ tốt.
@@ -2333,10 +2333,10 @@ Xác định đúng chương/mục cần hỏi; chia thành các câu hỏi nh�
   topic: 'claude', level: 'senior',
   q: '[Troubleshooting] While investigating a support case, an agent shares a Claude chat using the share link feature. Later they realize the chat contains a customer contract and internal notes. What should they do?',
   options: [
-    'Nothing; a shared chat is visible only to the person who created it',
+    'State that a shared chat is visible to anyone with the link, not just the creator, and may be seen by others',
     'Stop sharing the chat, treat the content as potentially exposed, and follow the incident and data-handling policy',
-    'Ask Claude to forget the contract so the shared link becomes safe',
-    'Post the link in a public forum to get feedback on the contract'
+    'Ask Claude to erase the contract from its memory so the shared link no longer contains any sensitive information',
+    'Publish the link in a public forum seeking feedback on the contract and exposing the sensitive content'
   ],
   answer: 1,
   explain: `**Đúng: dừng chia sẻ chat, coi nội dung là đã có thể bị lộ, và làm theo quy trình xử lý sự cố dữ liệu.** Tính năng chia sẻ chat tạo một liên kết mà bất kỳ ai có liên kết đều có thể mở; nó không giới hạn cho riêng người tạo. Khi trong chat có hợp đồng khách và ghi chú nội bộ, việc chia sẻ có thể vi phạm cam kết bảo mật. Bước đúng là thu hồi chia sẻ, báo theo quy trình, và rà lại xem ai đã nhận liên kết.
