@@ -944,7 +944,7 @@ Chuẩn tích hợp: credential, retry, log, metrics, versioning prompt. Phần 
     'Up to 90%'
   ],
   answer: 3,
-  explain: `**Đúng: prompt caching có thể giảm chi phí đáng kể, thường khoảng 90% cho cache read khi prefix giống hệt.** Chi tiết phụ thuộc vào model: Opus 5.5 và Sonnet 5.5 cache read khoảng 0.1x giá input, nghĩa là chi phí giảm tới 90%. Cache write (lần đầu ghi) lại đắt hơn. Việc tái sử dụng prefix là chìa khóa để đạt được tiết kiệm lớn.`,
+  explain: `**Đúng: prompt caching có thể giảm chi phí đáng kể, thường khoảng 90% cho cache read khi prefix giống hệt.** Chi tiết phụ thuộc vào model: cache read thường được giá giảm sâu so với tính toán lại input chuẩn (khoảng 90% rẻ hơn đối với một số model), còn cache write (lần đầu ghi) lại đắt hơn. Việc tái sử dụng prefix là chìa khóa để đạt được tiết kiệm lớn.`,
 },
 // qz-ccap-103: [Governance & Risk], answer 1
 {
@@ -2430,10 +2430,10 @@ Nếu mỗi call mất khoảng 4 giây và chạy tuần tự thì tổng ~12 g
   topic: 'claude', level: 'lead',
   q: '[Enterprise Integration] A platform team wants to send 5 percent of production traffic to a new model version while keeping 95 percent on the current one, and roll back instantly if the error rate rises. Where is the safest place to implement this split?',
   options: [
-    'In the client application code of every product team',
+    'In the client application code of every product team, where each team edits its own routing and releases on its own schedule',
     'At the shared gateway using weighted routing or a feature flag with instant rollback',
-    'By editing the system prompt',
-    'By redeploying the model weights'
+    'By editing the system prompt and hoping the model routes traffic itself',
+    'By redeploying the model weights to a new version and swapping the endpoint'
   ],
   answer: 1,
   explain: `**Tóm tắt:** Chia lưu lượng tại gateway (weighted routing / feature flag) để điều chỉnh và rollback tức thì ở một nơi.
