@@ -19,7 +19,9 @@ for attempt in 1 2 3 4 5; do
   git read-tree "$head" || exit 1
   for f in "$@"; do
     case $f in
-      *=*) git update-index --add --cacheinfo "100644,$(git hash-object -w -- "${f#*=}"),${f%%=*}" || exit 1 ;;
+      # keep the mode HEAD has (100755 for scripts/*.sh run directly); a new file gets 100644
+      *=*) mode=$(git ls-files -s -- "${f%%=*}" | cut -d' ' -f1); mode=${mode:-100644}
+           git update-index --add --cacheinfo "$mode,$(git hash-object -w -- "${f#*=}"),${f%%=*}" || exit 1 ;;
       *) if [ -e "$f" ]; then git add -f -- "$f" || exit 1; else git rm -q --cached --ignore-unmatch -- "$f"; fi ;;
     esac
   done

@@ -13,6 +13,9 @@ cd "$(dirname "$0")/.."
 EVERY=${EVERY:-600}
 REVIEWER=${REVIEWER:-codex}
 log() { echo "[$(date +%T)] autopilot: $*"; }
+# heartbeat for scripts/watchdog.sh (2026-12-07: autopilot hung 5 h without a log line): every round, before every
+# verify and before a push. A beat older than WATCH_MIN minutes = hung: the watchdog stops this process and restarts it.
+beat() { date +%s > logs/autopilot.beat; }
 
 owns()  { grep -m1 '^Owns:' "$1" | grep -o '`[^`]*`' | tr -d '`'; }
 # DIRTY_SET = files with changes, filled once per round by refresh_dirty (one git status instead of one per file:
@@ -106,6 +109,7 @@ stage_light_index() {
 }
 
 commit_task() {   # $1 = task file, $2 = task id
+  beat
   local r="tasks/${2}R-review.md" files
   files="$(owns "$1") $1 $([ -f "$r" ] && echo "$r")"
   git reset -q
@@ -128,7 +132,9 @@ Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>" && touch l
 }
 
 log "started (every ${EVERY}s, reviewer ${REVIEWER})"
+echo $$ > logs/autopilot.pid   # watchdog.sh and pipeline-start.sh find THIS process (review subshells show the same command line)
 while true; do
+  beat
   scan_open
   refresh_dirty
   for f in tasks/T*.md; do
@@ -193,6 +199,7 @@ while true; do
   done
   # Vercel Hobby allows ~100 deployments a day and every push deploys: push batched commits at most every $PUSH_EVERY s
   if [ -f logs/push-pending ] && ! fresh logs/last-push "$PUSH_EVERY"; then
+    beat
     # pin DATA_SHA to HEAD first: the deploy serves js/data + js/i18n from jsDelivr at that commit
     scripts/stamp-data-sha.sh && git push -q origin HEAD:content HEAD:main && { rm -f logs/push-pending; touch logs/last-push; log "pushed $(git log --oneline -1 | cut -c1-7) (batched)"; (scripts/warm-cdn.sh >> logs-runner.txt 2>&1 &); }
   fi

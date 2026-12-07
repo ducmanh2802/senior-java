@@ -19,6 +19,10 @@ prompt="$prompt NGƯỜI ĐỌC (áp dụng cho mọi nội dung câu hỏi/bài
 prompt="$prompt LUẬT SHELL TRÊN WINDOWS: KHÔNG BAO GIỜ gọi trực tiếp một file .js như lệnh (Windows sẽ mở bằng WScript và treo) — luôn dùng 'node <file>'; để đọc/tìm trong file dùng công cụ đọc file hoặc 'grep -n "pattern" file' với pattern đặt trong dấu nháy; trong PowerShell dấu ; là tách lệnh nên phải đặt trong nháy."
 # back up the files this task owns: a dying free model can leave them half-written or garbled
 bak="logs/backup/$id-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$bak"
+# registry of runs in progress (2026-12-07): the guard of a run that ends keeps the files of every OTHER run still in
+# progress (task or review), whatever the worker claims / review locks say at that moment. A guard reverted the
+# edits of a task running in parallel (T3363's dashboard.js, reverted by T3367's guard on 2026-12-07).
+mkdir -p logs/running; reg="logs/running/$id.$"; echo "$runner $(date +%s)" > "$reg"; trap 'rm -f "$reg"' EXIT
 for f in $(grep -m1 '^Owns:' "$file" | grep -o '`[^`]*`' | tr -d '`'); do [ -f "$f" ] && cp "$f" "$bak/"; done
 # Guard (2026-11-08): free agents sometimes rewrite files they do not own (a translation task overwrote q-api.js,
 # q-kotlin.js and lessons-autotest.js with its English chunk). Snapshot js/css (not scripts: integrator edits them while agents run) before the run; afterwards
@@ -60,14 +64,18 @@ esac
 code=$?
 owned_by() { local t; for t in tasks/"$1"-*.md; do [ -f "$t" ] && grep -m1 '^Owns:' "$t" | grep -o '`[^`]*`' | tr -d '`'; done; }   # all files with this id: two tasks may share an id
 keep=" $(owned_by "$id" | tr '\n' ' ') $file "
-for a in $(ls logs/claim 2>/dev/null) $(cat logs/review-*.lock 2>/dev/null | sed 's/$/R/'); do
+# runs in progress: registry entries younger than 6 h (an entry left by a run killed with -9 expires)
+running=$(find logs/running -type f -mmin -360 2>/dev/null | sed 's#.*/##; s#.[0-9]*$##')
+for a in $(ls logs/claim 2>/dev/null) $(cat logs/review-*.lock 2>/dev/null | sed 's/$/R/') $running; do
   [ "$a" = "$id" ] || keep="$keep $(owned_by "$a" | tr '\n' ' ') "
 done
 # also keep work of tasks that finished (DONE) but are not committed yet: no claim any more, still waiting for review
 committed=" $(git grep -l '^Status: DONE$' HEAD -- tasks/ 2>/dev/null | sed 's#^HEAD:##' | tr '
 ' ' ') "
 for t in $(git status --porcelain -- tasks/ | awk '{print $NF}'); do
-  [ -n "$(find "$t" -mmin -360 2>/dev/null)" ] || continue   # legacy dirty task files are ignored
+  # legacy dirty task files (older than 3 days) are ignored. Was 6 h: a task DONE since the day before, waiting for its
+  # commit, lost its reviewer's fixes to the guard of another run (labs-incident.js, T3351, 2026-12-07)
+  [ -n "$(find "$t" -mmin -4320 2>/dev/null)" ] || continue
   case "$t" in *R-review.md) continue ;; esac
   grep -q '^Status: DONE$' "$t" 2>/dev/null || continue
   case "$committed" in *" $t "*) continue ;; esac
@@ -78,7 +86,9 @@ for f in $(md5sum -c --quiet "$bak/before.md5" 2>/dev/null | sed -n 's/: FAILED.
   case "$keep" in *" $f "*) continue ;; esac
   # integrator committed this file while the agent ran (working tree == HEAD): keep it, do not roll back
   git diff --quiet HEAD -- "$f" 2>/dev/null && continue
-  tar xf "$bak/snap.tar" "$f" && echo "[$(date +%T)] guard $id: reverted unowned edit to $f"
+  tar xf "$bak/snap.tar" "$f" && echo "[$(date +%T)] guard $id: reverted unowned edit to $f" &&
+    echo "[$(date '+%F %T')] $id reverted $f; claims: $(ls logs/claim 2>/dev/null | tr '
+' ' ')running: $(echo $running) keep:$keep" >> logs/guard-debug.log
 done
 rm -f "$bak/snap.tar"
 # agents often write "Status: DONE — notes…"; autopilot needs the bare line

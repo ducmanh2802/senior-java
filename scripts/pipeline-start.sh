@@ -8,7 +8,15 @@ KILO=${KILO:-4}; QODER=${QODER:-1}
 # workers that died left claims behind: free them first (doctor treats every claim as stale when no worker runs)
 if ! ps -ef | grep -q '[w]orker.sh'; then node scripts/pipeline-doctor.js --fix --quiet; fi
 
-if ! ps -ef | grep -q '[a]utopilot.sh'; then
+# autopilot alive = the PID in logs/autopilot.pid runs autopilot.sh. Review subshells left running by a killed autopilot
+# (scripts/pipeline-watchdog.sh keeps them) show the same command line, so grep alone would see a live autopilot.
+# No PID file = an autopilot started before 2026-12-07: fall back to grep.
+autopilot_alive() {
+  local p; p=$(cat logs/autopilot.pid 2>/dev/null)
+  if [ -n "$p" ]; then ps -ef | awk -v p="$p" '$2 == p' | grep -q 'autopilot.sh'; return; fi
+  ps -ef | grep -q '[a]utopilot.sh'
+}
+if ! autopilot_alive; then
   REVIEWER=${REVIEWER:-kilo} EVERY=${EVERY:-120} PARALLEL=${PARALLEL:-4} nohup scripts/autopilot.sh >> logs-runner.txt 2>&1 &
   echo "started autopilot"
 fi
@@ -18,6 +26,13 @@ if ! ps -ef | grep -q '[s]tash-guard.sh'; then
   nohup bash scripts/stash-guard.sh --loop >> logs/stash-guard.log 2>&1 &
   echo $! > logs/stash-guard.pid
   echo "started stash-guard"
+fi
+
+# restarts autopilot when its heartbeat (logs/autopilot.beat) is older than 60 min (see scripts/pipeline-watchdog.sh)
+if ! ps -ef | grep -q '[p]ipeline-watchdog.sh'; then
+  nohup bash scripts/pipeline-watchdog.sh --loop >> logs/pipeline-watchdog.log 2>&1 &
+  echo $! > logs/pipeline-watchdog.pid
+  echo "started pipeline-watchdog"
 fi
 
 if ps -ef | grep -q '[w]orker.sh'; then
