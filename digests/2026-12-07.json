@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-07",
+  "editor": "claude",
+  "intro": "Chủ nhật nên tin mới ít và nhiều feed RSS không truy cập được, hôm nay chỉ có 5 bài chưa đăng: Docker nói về lộ trình post-quantum, ba tin AWS (Aurora MySQL cluster groups, SES Global Shared Delivery, hai tính năng mới của Ops Agent). Mọi chi tiết lấy từ bài gốc của nhà cung cấp.",
+  "items": [
+    {
+      "title_vi": "Docker chuyển sang post-quantum: hybrid key exchange đã bật ở đâu, còn thiếu gì",
+      "title": "Docker and the move to post-quantum cryptography",
+      "url": "https://www.docker.com/blog/docker-and-the-move-to-post-quantum-cryptography/",
+      "source": "Docker Blog",
+      "category": "devops",
+      "summary": "Sau khuyến nghị ngày 2/12 của NSA về việc tăng tốc chuyển sang post-quantum, Docker cho biết đã bật hybrid key exchange X25519MLKEM768 (chống kiểu tấn công thu thập ngay, giải mã sau) cho Docker Hub web, đăng nhập, registry dhi.io và các bản tải Desktop/Engine khi client hỗ trợ. Docker Hardened Images trên Debian 13 hoặc Alpine 3.22+ với OpenSSL 3.5+ dùng mặc định; image pull từ docker.io chưa có, dự kiến đầu 2027. Chữ ký image và package là đợt chuyển đổi riêng.",
+      "why": "Service Java đóng gói bằng Docker phụ thuộc vào TLS stack trong base image và JDK. Biết image nào có OpenSSL 3.5+ và khi nào chữ ký đổi khoá giúp bạn lên kế hoạch rebuild image và cập nhật bước verify trong CI.",
+      "interview_q": "{{harvest now, decrypt later}} là gì và hybrid key exchange giải quyết thế nào? Bạn sẽ chuẩn bị hạ tầng container của công ty cho post-quantum ra sao?",
+      "related": ["security-001", "devops-001"],
+      "tags": ["docker", "post-quantum", "tls"]
+    },
+    {
+      "title_vi": "Aurora MySQL cluster groups (preview): gom nhiều cluster sau một routing endpoint",
+      "title": "Announcing database cluster groups for Amazon Aurora MySQL (Preview)",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/announcing-database-cluster-groups-amazon-aurora-mysql-preview/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "Cluster groups cho phép quản lý nhiều cluster Aurora MySQL như một nhóm nhưng mỗi cluster vẫn độc lập. Có một routing endpoint serverless đẩy query tới cluster giữ dữ liệu, hỗ trợ định tuyến theo schema, hash, modulo, prefix hoặc hàm trên cột. Nhóm có thể nâng cấp minor version, bảo trì, sao lưu đồng bộ và di chuyển bảng hoặc database giữa các cluster khi nguồn vẫn phục vụ. Chỉ cho Aurora MySQL 8.4, đang preview ở 9 region, không tính phí thêm trong preview.",
+      "why": "Đây là một cách sharding do nền tảng quản lý, liên quan trực tiếp tới câu hỏi mở rộng ghi khi một cluster không đủ. Dev Java cần hiểu giới hạn: query chéo shard, transaction phân tán và chọn khoá phân mảnh vẫn là bài toán của ứng dụng.",
+      "interview_q": "Database của bạn chạm trần ghi trên một cluster: so sánh sharding ở tầng ứng dụng với routing do nền tảng quản lý, và khi nào chọn cái nào?",
+      "related": ["aws-001", "sql-001"],
+      "tags": ["aurora", "sharding", "mysql"]
+    },
+    {
+      "title_vi": "Amazon SES Global Shared Delivery: dùng IP chung đã warm-up ở region khác",
+      "title": "Amazon SES introduces Global Shared Delivery for improved deliverability across AWS Regions",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-ses-global-shared-delivery/",
+      "source": "AWS What's New",
+      "category": "cloud",
+      "summary": "SES có thể dùng IP chung đã có lịch sử gửi tốt ở region khác nếu giúp tăng khả năng vào inbox, thay vì chỉ IP chung của region gửi. Email vẫn được nhận, xử lý và ghi log tại region bạn gửi. Tính năng bật mặc định cho tài khoản bắt đầu dùng SES ở một region từ 19/11/2026; khách hiện tại bật trong console hoặc bằng một lệnh API, hoặc cấu hình theo configuration set. Không tính thêm phí, có ở mọi region thương mại có SES.",
+      "why": "Service Java gửi email giao dịch (OTP, hoá đơn) qua SES sẽ ảnh hưởng bởi danh tiếng IP. Biết tính năng này giúp chẩn đoán email vào spam và lưu ý dữ liệu vẫn xử lý ở region gốc khi trả lời câu hỏi tuân thủ.",
+      "interview_q": "Email OTP của hệ thống thường vào spam: bạn sẽ điều tra deliverability thế nào (SPF, DKIM, DMARC, danh tiếng IP) và thiết kế gửi email bất đồng bộ ra sao?",
+      "related": ["aws-002"],
+      "tags": ["ses", "email", "aws"]
+    },
+    {
+      "title_vi": "AWS Ops Agent: directed mitigation plans dẫn từ root cause tới khắc phục",
+      "title": "AWS Ops Agent adds directed mitigation plans to speed up incident response",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-directed-mitigation-plans/",
+      "source": "AWS What's New",
+      "category": "devops",
+      "summary": "AWS Ops Agent (tên cũ AWS DevOps Agent) giờ hướng dẫn thực thi kế hoạch giảm thiểu sự cố sau khi tìm ra nguyên nhân. Bạn định nghĩa những hành động agent được phép làm và duyệt từng hành động trước khi chạy. Agent kiểm tra hành động an toàn trước khi thực hiện, hiển thị từng bước và xác nhận sự cố đã được xử lý sau đó. Trang không ghi rõ preview hay GA, và dẫn tới tài liệu cho danh sách region hỗ trợ.",
+      "why": "Mô hình người duyệt từng bước (human in the loop) với danh sách hành động được phép là cách thực tế để đưa AI vào on-call. On-call Java nên có runbook rõ ràng để agent hoặc người cùng thực hiện.",
+      "interview_q": "Bạn sẽ thiết kế runbook và quyền hạn thế nào để một công cụ tự động có thể rollback hoặc scale khi có sự cố mà vẫn an toàn?",
+      "related": ["devops-002"],
+      "tags": ["incident-response", "ops-agent", "aws"]
+    },
+    {
+      "title_vi": "AWS Ops Agent constellations: điều phối điều tra sự cố giữa nhiều team",
+      "title": "AWS Ops Agent adds constellations for cross-team incident response",
+      "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-constellations/",
+      "source": "AWS What's New",
+      "category": "devops",
+      "summary": "Constellations giúp điều tra sự cố nhiều team: agent học quan hệ giữa các Agent Space của từng team, một Agent Space chính đóng vai incident commander và gọi các Agent Space thành viên điều tra tài nguyên mà team đó sở hữu. Kết quả chia sẻ theo thời gian thực để các team có chung ngữ cảnh, mỗi team tự quản lý skill, memory và quyền của agent mình. Mục tiêu là giảm leo thang lặp lại và mất ngữ cảnh khi bàn giao.",
+      "why": "Sự cố ở kiến trúc microservices thường xuyên liên quan nhiều team sở hữu. Dev Java senior cần hiểu vai trò incident commander và cách chia sẻ ngữ cảnh khi điều tra xuyên service.",
+      "interview_q": "Một sự cố trải qua bốn service của bốn team khác nhau: bạn tổ chức điều tra và giao tiếp thế nào để giảm thời gian khôi phục (MTTR)?",
+      "related": ["devops-003"],
+      "tags": ["incident-response", "microservices", "aws"]
+    }
+  ]
+}
