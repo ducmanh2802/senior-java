@@ -137,13 +137,14 @@ while true; do
   beat
   scan_open
   refresh_dirty
-  for f in tasks/T*.md; do
-    id=$(basename "$f" | cut -d- -f1)
+  # DONE task files only (one grep), committed ones skipped in memory BEFORE any fork: 4200+ task files with ~8 forks
+  # each made one round take 25+ min on Cygwin (2026-12-07), and a round without a commit wrote no heartbeat
+  for f in $(grep -l '^Status: DONE$' tasks/T*.md); do
+    [ -n "${COMMITTED[$f]:-}" ] && continue
+    id=${f##*/}; id=${id%%-*}
     case "$id" in *R) continue ;; esac
     # ONLY_RE='-en-' limits autopilot to matching task files (e.g. while Claude edits files owned by old DONE tasks)
     [ -n "${ONLY_RE:-}" ] && ! [[ "$f" =~ $ONLY_RE ]] && continue
-    grep -q '^Status: DONE$' "$f" || continue
-    [ -n "${COMMITTED[$f]:-}" ] && continue
     grep -q '^Verify-failed:' "$f" && continue
     if ! dirty "$f" && ! dirty_live "$f"; then
       # DONE but its owned files hold nothing new (work already in HEAD, e.g. redone task): commit just the task file,
