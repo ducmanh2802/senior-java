@@ -5,6 +5,12 @@
 cd "$(dirname "$0")/.." || exit 1
 KILO=${KILO:-4}; QODER=${QODER:-1}
 
+# every check below reads ps. Under Cygwin fork pressure ps prints (almost) nothing: everything would look dead and be
+# started a second time, which adds to the pressure (2026-12-07 fork storm). This shell itself must be listed.
+if ! ps -ef 2>/dev/null | awk -v p="$$" '$2 == p' | grep -q .; then
+  echo "ps does not list this shell (fork pressure?): not starting anything, try again later"; exit 1
+fi
+
 # workers that died left claims behind: free them first (doctor treats every claim as stale when no worker runs)
 if ! ps -ef | grep -q '[w]orker.sh'; then node scripts/pipeline-doctor.js --fix --quiet; fi
 
