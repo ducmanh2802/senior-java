@@ -1,6 +1,6 @@
 # T3407 — 4 câu nền tảng mức mid (microservices) vào q-microservices.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-microservices.js`
 
@@ -40,3 +40,13 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+
+Đã thêm 4 câu hỏi `level: 'mid'`, topic `microservices`, id nối tiếp max id (`microservices-157`):
+- `microservices-158`: Circuit breaker / Resilience4j (closed/open/half-open, fallback, retry+bulkhead, đặt ở client)
+- `microservices-159`: Idempotency key (đặt đơn/thanh toán, idempotent consumer, outbox cùng transaction)
+- `microservices-160`: Database per service (anti-pattern shared database, API đồng bộ vs event bất đồng bộ)
+- `microservices-161`: Readiness/Liveness/Startup probe (K8s, crash loop, tách readiness khỏi liveness)
+
+Các đề xuất chủ đề trong task (HTTP timeout, API gateway mobile, service discovery, eventual consistency) đã có câu mid tương ứng (microservices-154/155/156/157) nên chọn 4 chủ đề mới chưa có.
+
+Validate.js: không báo lỗi nào cho 4 câu mới. `node --check` và `build-light-index.js` bị lỗi do lỗi có sẵn trong file KHÁC (q-concurrency-jvm.js backtick, path.js/bugs.js/lessons-*.js related id) — không phải do file này, không được sửa file của người khác (AGENTS.md mục 3). index-light.js cần rebuild nhưng bị chặn bởi lỗi file khác.
