@@ -10400,10 +10400,10 @@ String a = opt.orElse(getDefault());
 String b = opt.orElseGet(() -> getDefault());
 ~~~`,
   options: [
-    `In "LOAD" 2 lần`,
+    `In "LOAD" 2 lần vì cả orElse và orElseGet đều gọi getDefault()`,
     `In "LOAD" 1 lần (chỉ orElse gọi getDefault ngay cả khi opt có giá trị)`,
-    `In "LOAD" 0 lần`,
-    `Ném NoSuchElementException vì opt không rỗng`
+    `In "LOAD" 0 lần vì opt có giá trị nên không cần mặc định`,
+    `Ném NoSuchElementException vì orElseGet không chạy khi opt rỗng`
   ],
   answer: 1,
   explain: `**Tóm tắt:** {{orElse(value)}} nhận một **giá trị đã tính sẵn** nên luôn được tính (eager) dù Optional có giá trị; {{orElseGet(supplier)}} nhận một hàm, chỉ gọi khi Optional **rỗng** (lazy). Ở đây {{getDefault()}} bị gọi 1 lần bởi {{orElse}}, còn lambda của {{orElseGet}} không chạy vì {{opt}} có giá trị.
@@ -10411,9 +10411,9 @@ String b = opt.orElseGet(() -> getDefault());
 - {{opt.orElse(getDefault())}}: Java phải tính {{getDefault()}} trước khi truyền vào → in {{LOAD}} 1 lần.
 - {{opt.orElseGet(() -> getDefault())}}: lambda chỉ được thực thi nếu cần giá trị mặc định; {{opt}} đang là {{Optional.of("An")}} nên không gọi.
 ### Vì sao các phương án sai
-- **A** {{2 lần}}: nhầm {{orElseGet}} là eager; thực ra nó lazy.
-- **C** {{0 lần}}: nhầm {{orElse}} là lazy; thực ra đối số của {{orElse}} luôn được tính.
-- **D**: {{orElse}}/{{orElseGet}} không ném {{NoSuchElementException}} (chỉ {{get()}} trên Optional rỗng mới ném).
+- Phương án 'In "LOAD" 2 lần': nhầm {{orElseGet}} là eager; thực ra nó lazy và không chạy khi {{opt}} có giá trị.
+- Phương án 'In "LOAD" 0 lần': nhầm {{orElse}} là lazy; thực ra đối số của {{orElse}} luôn được tính trước khi gọi.
+- Phương án 'Ném NoSuchElementException': {{orElse}}/{{orElseGet}} không ném {{NoSuchElementException}} (chỉ {{get()}} trên Optional rỗng mới ném).
 ### Ví dụ cụ thể
 ~~~java
 // NẶNG: getDefault() gọi DB mất 200ms — nhưng vẫn chạy dù opt có sẵn!
