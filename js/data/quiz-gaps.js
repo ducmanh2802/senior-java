@@ -4760,33 +4760,33 @@ Mentorship tốt = đặt mục tiêu + feedback + cơ hội thực hành. Mid-l
   topic: 'behavioral', level: 'mid',
   q: 'Bạn phát hiện một đồng nghiệp đang làm việc quá sức (overtime liên tục) và chất lượng code giảm. Cách xử lý tốt nhất là gì?',
   options: [
-    'Khen ngợi sự chăm chỉ và để họ tiếp tục.',
-    'Báo với quản lý rằng đồng nghiệp không đủ năng lực.',
+    'Khen ngợi sự chăm chỉ, để họ tiếp tục vì cho rằng overtime là tận tâm, không can thiệp vào công việc của họ.',
+    'Báo ngay với quản lý rằng đồng nghiệp này không đủ năng lực, nên loại khỏi dự án ngay để tránh ảnh hưởng cả team.',
     'Nói chuyện riêng với đồng nghiệp về workload, đề xuất điều chỉnh scope hoặc hỗ trợ, và nếu cần thì escalate với lead về capacity.',
-    'Giao thêm task để họ "rèn luyện".'
+    'Giao thêm task mới để họ rèn luyện chịu áp lực cao, cho qua giai đoạn bị quá tải, càng đẩy họ vào burnout nặng hơn.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Nói chuyện riêng với đồng nghiệp về workload, đề xuất điều chỉnh scope hoặc hỗ trợ, và nếu cần thì escalate với lead về capacity.**
-
+ 
 ### Vì sao đúng
-Burnout là vấn đề hệ thống, không phải cá nhân. Senior xử lý bằng cách nói chuyện riêng (private), tìm hiểu nguyên nhân (workload, scope, kỹ năng), đề xuất điều chỉnh và hỗ trợ. Nếu vượt thẩm quyền thì escalate về capacity với lead. Cách này bảo vệ cả đồng nghiệp và chất lượng dự án.
-
+ Burnout (kiệt sức do làm việc quá tải) là vấn đề của hệ thống, không phải lỗi của một cá nhân. Kỹ năng của Senior là xử lý bằng cách nói chuyện riêng để tìm hiểu nguyên nhân (workload quá lớn, scope không rõ, hoặc thiếu kỹ năng), sau đó đề xuất điều chỉnh scope, chia nhỏ công việc, hoặc hỗ trợ trực tiếp. Nếu vấn đề vượt quá thẩm quyền của bản thân, mới escalate (báo cáo) về capacity cho lead. Cách này đồng thời bảo vệ đồng nghiệp và giữ chất lượng dự án.
+ 
 ### Vì sao các phương án khác sai
-- **Khen ngợi sự chăm chỉ và để họ tiếp tục**: overtime không phải thành tích; khen ngợi burnout là khuyến khích tự hủy hoại. Chất lượng giảm sẽ gây sự cố.
-- **Báo với quản lý rằng đồng nghiệp không đủ năng lực**: quy kết sai nguyên nhân (capacity thay vì ability) và làm hỏng danh tiếng đồng nghiệp. Đây là hành vi không chuyên nghiệp.
-- **Giao thêm task để họ "rèn luyện"**: thêm workload khi đang quá tải là đẩy họ vào burnout nặng hơn. Không phải "rèn luyện".
-
-> Senior tip: overtime liên tục là tín hiệu capacity planning sai, không phải tinh thần làm việc cao. Senior phát hiện sớm và điều chỉnh trước khi sự cố xảy ra.`
+ - **Khen ngợi sự chăm chỉ, để họ tiếp tục vì cho rằng overtime là tận tâm**: overtime liên tục không phải thành tích cần khen thưởng. Khen thưởng burnout khuyến khích tự hủy hoại, và chất lượng code giảm sẽ dễ gây sự cố production sau này.
+ - **Báo ngay với quản lý rằng đồng nghiệp này không đủ năng lực, nên loại khỏi dự án ngay**: quy kết sai nguyên nhân. Vấn đề là capacity (lượng công việc) chứ không phải ability (khả năng). Báo như vậy làm hỏng danh tính đồng nghiệp và không chuyên nghiệp.
+ - **Giao thêm task mới để họ rèn luyện chịu áp lực cao**: khi một người đã quá tải, thêm công việc là đẩy họ vào burnout nặng hơn, không phải là rèn luyện. Điều này làm giảm chất lượng làm việc và chất lượng code.
+ 
+ > Senior tip: overtime liên tục là tín hiệu capacity planning sai, không phải tinh thần làm việc cao. Senior phát hiện sớm và điều chỉnh trước khi sự cố xảy ra.`
 },
 {
   id: 'qz-behavioral-036',
   topic: 'behavioral', level: 'senior',
   q: 'Bạn cần thuyết phục team áp dụng một công nghệ mới (ví dụ: virtual threads) vào dự án. Cách tiếp cận tốt nhất là gì?',
   options: [
-    'Ép team áp dụng vì bạn tin công nghệ đó tốt hơn.',
+    'Bỏ qua lo ngại của team, công bố áp dụng ngay và ép mọi người đồng ý vì công nghệ tốt hơn theo cảm nhận cá nhân.',
     'Viết ADR (Architecture Decision Record) với bối cảnh, phương án, trade-off, và pilot nhỏ để đo lường.',
-    'Tự ý áp dụng vào production mà không thông báo.',
-    'Chờ đến khi mọi người tự đề xuất.'
+    'Áp dụng công nghệ mới trực tiếp vào production, không thông báo team và không qua quy trình review.',
+    'Giữ nguyên stack cũ và chờ team tự đề xuất hoặc yêu cầu công nghệ mới, tránh can thiệp vào quyết định của người khác.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Viết ADR (Architecture Decision Record) với bối cảnh, phương án, trade-off, và pilot nhỏ để đo lường.**
@@ -4795,9 +4795,9 @@ Burnout là vấn đề hệ thống, không phải cá nhân. Senior xử lý b
 Thuyết phục team về công nghệ mới cần evidence và structured decision. ADR ghi lại bối cảnh, các phương án, trade-off và quyết định. Pilot nhỏ với đo lường (benchmark, error rate) cung cấp evidence thực tế. Cách này tôn trọng team và giảm rủi ro áp dụng sai.
 
 ### Vì sao các phương án khác sai
-- **Ép team áp dụng vì bạn tin công nghệ đó tốt hơn**: áp đặt không có evidence làm team phản kháng và dễ áp dụng sai. Tin tưởng cá nhân không phải lý do đủ.
-- **Tự ý áp dụng vào production mà không thông báo**: bypass quy trình, gây rủi ro và mất niềm tin. Nếu có sự cố, bạn phải chịu toàn bộ trách nhiệm.
-- **Chờ đến khi mọi người tự đề xuất**: không chủ động, và công nghệ tốt có thể bị bỏ lỡ. Senior phải dẫn dắt, không chỉ chờ.
+- Phương án 'Bỏ qua lo ngại của team, công bố áp dụng ngay và ép mọi người đồng ý vì công nghệ tốt hơn theo cảm nhận cá nhân.': áp đặt không có evidence làm team phản kháng, và cảm nhận cá nhân không phải lý do đủ để thay đổi stack.
+- Phương án 'Áp dụng công nghệ mới trực tiếp vào production, không thông báo team và không qua quy trình review.': bypass quy trình, gây rủi ro và mất niềm tin. Nếu có sự cố, bạn phải chịu toàn bộ trách nhiệm.
+- Phương án 'Giữ nguyên stack cũ và chờ team tự đề xuất hoặc yêu cầu công nghệ mới, tránh can thiệp vào quyết định của người khác.': không chủ động, công nghệ tốt có thể bị bỏ lỡ. Senior phải dẫn dắt, không chỉ chờ.
 
 > Senior tip: ADR + pilot là công thức thuyết phục tốt nhất. Khi có số liệu đo được, tranh luận ý kiến trở thành quyết định dựa trên bằng chứng.`
 },
@@ -4806,10 +4806,10 @@ Thuyết phục team về công nghệ mới cần evidence và structured decis
   topic: 'behavioral', level: 'mid',
   q: 'Bạn nhận được feedback tiêu cực trong performance review. Cách xử lý tốt nhất là gì?',
   options: [
-    'Phủ nhận và giải thích rằng reviewer sai.',
-    'Im lặng và không thay đổi gì.',
+    'Phủ nhận toàn bộ phản hồi và giải thích chi tiết tại sao reviewer sai, để bảo vệ phẩm giá công việc của mình.',
+    'Im lặng, không phản hồi và tiếp tục làm theo cách cũ, hy vọng lần sau review sẽ không nhắc lại vấn đề.',
     'Cảm ơn, làm rõ các điểm cụ thể, đặt kế hoạch cải thiện với mốc đo lường, và theo dõi tiến độ.',
-    'Đe dọa rời công ty.'
+    'Đe dọa rời công ty nếu reviewer không điều chỉnh đánh giá, để ép buộc nhận lại điểm số cao hơn.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Cảm ơn, làm rõ các điểm cụ thể, đặt kế hoạch cải thiện với mốc đo lường, và theo dõi tiến độ.**
@@ -4818,9 +4818,9 @@ Thuyết phục team về công nghệ mới cần evidence và structured decis
 Feedback tiêu cực là cơ hội phát triển. Senior xử lý bằng cách cảm ơn (show maturity), làm rõ các điểm cụ thể (để không hiểu sai), đặt kế hoạch cải thiện với mốc đo lường (để progress rõ ràng), và theo dõi tiến độ. Cách này biến feedback thành hành động, không phải cảm xúc.
 
 ### Vì sao các phương án khác sai
-- **Phủ nhận và giải thích rằng reviewer sai**: phòng thủ làm bạn bỏ lỡ cơ hội học hỏi. Ngay cả khi reviewer sai một phần, phủ nhận toàn bộ là phản ứng không chuyên nghiệp.
-- **Im lặng và không thay đổi gì**: bỏ lỡ cơ hội phát triển và có thể lặp lại cùng một vấn đề trong review sau.
-- **Đe dọa rời công ty**: phản ứng thái quá và không chuyên nghiệp. Nếu bạn không đồng ý với review, hãy thảo luận calmly, không đe dọa.
+- Phương án 'Phủ nhận toàn bộ phản hồi và giải thích chi tiết tại sao reviewer sai, để bảo vệ phẩm giá công việc của mình.': phòng thủ làm bạn bỏ lỡ cơ hội học hỏi. Ngay cả khi reviewer sai một phần, phủ nhận toàn bộ là phản ứng không chuyên nghiệp.
+- Phương án 'Im lặng, không phản hồi và tiếp tục làm theo cách cũ, hy vọng lần sau review sẽ không nhắc lại vấn đề.': bỏ lỡ cơ hội phát triển và có thể lặp lại cùng một vấn đề trong review sau.
+- Phương án 'Đe dọa rời công ty nếu reviewer không điều chỉnh đánh giá, để ép buộc nhận lại điểm số cao hơn.': phản ứng thái quá và không chuyên nghiệp. Nếu bạn không đồng ý với review, hãy thảo luận calmly, không đe dọa.
 
 > Senior tip: feedback tiêu cực mà bạn xử lý tốt thường là bước ngoặt trong sự nghiệp. Người biết nhận feedback và cải thiện nhanh thường được tin tưởng giao việc lớn hơn.`
 },
@@ -4829,10 +4829,10 @@ Feedback tiêu cực là cơ hội phát triển. Senior xử lý bằng cách c
   topic: 'behavioral', level: 'mid',
   q: 'Bạn được yêu cầu ước lượng thời gian cho một tính năng lớn chưa rõ phạm vi. Cách xử lý tốt nhất là gì?',
   options: [
-    'Đưa ra một con số chắc chắn để không bị coi là do dự.',
-    'Từ chối ước lượng vì không đủ thông tin.',
+    'Đưa ra một con số duy nhất, cam kết giao đúng hạn để không bị coi là do dự hoặc kém quyết đoán.',
+    'Từ chối đưa bất kỳ con số nào cho đến khi đầy đủ thông tin, vì ước lượng thiếu dữ liệu là sai lệch.',
     'Đưa ra phạm vi ước lượng (range) với giả định rõ ràng, và đề xuất spike (nghiên cứu) để giảm uncertainty.',
-    'Ước lượng theo thời gian của người khác đã làm tương tự.'
+    'Áp dụng trực tiếp thời gian người khác đã làm tính năng tương tự, bỏ qua khác biệt về team và yêu cầu.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Đưa ra phạm vi ước lượng (range) với giả định rõ ràng, và đề xuất spike (nghiên cứu) để giảm uncertainty.**
@@ -4841,9 +4841,9 @@ Feedback tiêu cực là cơ hội phát triển. Senior xử lý bằng cách c
 Ước lượng cho tính năng chưa rõ phạm vi không thể là một con số chắc chắn. Senior đưa ra phạm vi (range) kèm giả định rõ ràng (scope, dependency), và đề xuất spike (time-boxed research) để giảm uncertainty. Cách này minh bạch và giúp stakeholder ra quyết định với thông tin đúng.
 
 ### Vì sao các phương án khác sai
-- **Đưa ra một con số chắc chắn để không bị coi là do dự**: con số chắc chắn cho công việc chưa rõ phạm vi là sai lệch. Khi trễ, bạn mất niềm tin; và bạn đang hứa điều không thể giữ.
-- **Từ chối ước lượng vì không đủ thông tin**: từ chối thẳng không đưa ra giải pháp. Stakeholder vẫn cần thông tin để planning; nên đưa range kèm giả định.
-- **Ước lượng theo thời gian của người khác đã làm tương tự**: context khác nhau (team, codebase, requirement), nên thời gian không trực tiếp áp dụng. Dễ sai lệch lớn.
+- Phương án 'Đưa ra một con số duy nhất, cam kết giao đúng hạn để không bị coi là do dự hoặc kém quyết đoán.': con số chắc chắn cho công việc chưa rõ phạm vi là sai lệch. Khi trễ, bạn mất niềm tin; và bạn đang hứa điều không thể giữ.
+- Phương án 'Từ chối đưa bất kỳ con số nào cho đến khi đầy đủ thông tin, vì ước lượng thiếu dữ liệu là sai lệch.': từ chối thẳng không đưa ra giải pháp. Stakeholder vẫn cần thông tin để planning; nên đưa range kèm giả định.
+- Phương án 'Áp dụng trực tiếp thời gian người khác đã làm tính năng tương tự, bỏ qua khác biệt về team và yêu cầu.': context khác nhau (team, codebase, requirement), nên thời gian không trực tiếp áp dụng. Dễ sai lệch lớn.
 
 > Senior tip: công thức ước lượng: "Nếu scope là X, thì 2-4 tuần; nếu scope là Y, thì 4-8 tuần. Để chắc hơn, tôi cần 2 ngày spike." Stakeholder respect honesty hơn false precision.`
 },
@@ -4852,10 +4852,10 @@ Feedback tiêu cực là cơ hội phát triển. Senior xử lý bằng cách c
   topic: 'behavioral', level: 'senior',
   q: 'Bạn nhận ra một quyết định kiến trúc trước đây của bạn đang gây vấn đề. Cách xử lý tốt nhất là gì?',
   options: [
-    'Giấu và sửa âm thầm để không ai biết bạn sai.',
-    'Đổ lỗi cho requirement hoặc công nghệ.',
+    'Giấu kín vấn đề và sửa âm thầm trong giờ rảnh để không ai biết bạn từng quyết định sai.',
+    'Đổ lỗi cho requirement thay đổi hoặc công nghệ cũ, vì đó mới là nguyên nhân của vấn đề.',
     'Chủ động nêu vấn đề, đề xuất giải pháp (refactor, migration), và cùng team quyết định timing.',
-    'Để nguyên vì "đã làm rồi, sửa tốn kém".'
+    'Để nguyên thiết kế cũ với lý do "đã làm rồi, sửa tốn kém", bỏ qua rủi ro để lại cho các sprint sau.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Chủ động nêu vấn đề, đề xuất giải pháp (refactor, migration), và cùng team quyết định timing.**
@@ -4864,9 +4864,9 @@ Feedback tiêu cực là cơ hội phát triển. Senior xử lý bằng cách c
 Senior sở hữu quyết định của mình, kể cả khi sai. Khi nhận ra quyết định trước đây gây vấn đề, cách tốt là chủ động nêu vấn đề, đề xuất giải pháp (refactor hoặc migration), và cùng team quyết định timing (khi nào sửa, có worth không). Cách này giữ niềm tin và cải thiện hệ thống liên tục.
 
 ### Vì sao các phương án khác sai
-- **Giấu và sửa âm thầm để không ai biết bạn sai**: che giấu sai lầm làm team không học được và làm bạn phải ôm bí mật. Nếu phát hiện sau, mất niềm tin nặng hơn.
-- **Đổ lỗi cho requirement hoặc công nghệ**: không sở hữu quyết định của mình. Requirement và công nghệ là input, quyết định là của bạn.
-- **Để nguyên vì "đã làm rồi, sửa tốn kém"**: sunk cost fallacy. Nếu vấn đề đang gây pain, không sửa sẽ tốn kém hơn theo thời gian. Cần đánh giá trade-off thực sự.
+- Phương án 'Giấu kín vấn đề và sửa âm thầm trong giờ rảnh để không ai biết bạn từng quyết định sai.': che giấu sai lầm làm team không học được và làm bạn phải ôm bí mật. Nếu phát hiện sau, mất niềm tin nặng hơn.
+- Phương án 'Đổ lỗi cho requirement thay đổi hoặc công nghệ cũ, vì đó mới là nguyên nhân của vấn đề.': không sở hữu quyết định của mình. Requirement và công nghệ là input, quyết định là của bạn.
+- Phương án 'Để nguyên thiết kế cũ với lý do "đã làm rồi, sửa tốn kém", bỏ qua rủi ro để lại cho các sprint sau.': sunk cost fallacy. Nếu vấn đề đang gây pain, không sửa sẽ tốn kém hơn theo thời gian. Cần đánh giá trade-off thực sự.
 
 > Senior tip: "I was wrong, here's what I learned, here's the plan" là câu nói xây dựng niềm tin mạnh nhất. Người dám nhận sai và sửa mới được tin giao việc lớn.`
 },
@@ -4927,9 +4927,9 @@ const fullName = computed({
 Template: {{fullName}}. Người dùng sửa ô input ({{v-model="fullName"}}) thành "An Bình". Điều gì xảy ra?`,
   options: [
     'Chạy setter: tách chuỗi rồi cập nhật firstName và lastName; template hiển thị theo giá trị mới',
-    'computed là read-only nên Vue cảnh báo và không cho ghi vào fullName',
-    'Chỉ getter chạy lại, hai ref firstName/lastName giữ nguyên',
-    'Ném lỗi vì computed không được dùng với v-model'
+    'Vue coi computed là read-only nên cảnh báo và từ chối ghi vào fullName, giá trị không đổi dù v-model',
+    'Chỉ getter chạy lại, hai ref firstName và lastName giữ nguyên giá trị ban đầu, template không đổi',
+    'Vue ném lỗi runtime vì computed không được dùng trực tiếp với v-model hai chiều trong template'
   ],
   answer: 0,
   explain: `**Đáp án đúng: chạy setter, tách chuỗi và cập nhật hai ref nguồn.**
@@ -5000,10 +5000,10 @@ onMounted(() => { fetchData() })
 ~~~
 Khi render HTML trên server, {{onMounted}} có chạy không?`,
   options: [
-    'Có, chạy trên server trong lúc render HTML',
+    'Có, chạy trên server trong lúc render HTML và hydration',
     'Có, chạy hai lần: một lần trên server, một lần trên client',
     'Không; SSR chỉ chạy setup và onServerPrefetch, còn onMounted chỉ chạy trên client sau khi hydrate',
-    'Không, SSR thay onMounted bằng onBeforeMount'
+    'Không, SSR thay onMounted bằng onBeforeMount nên không chạy trên server'
   ],
   answer: 2,
   explain: `**Đáp án đúng: onMounted không chạy trên server; chỉ chạy trên client sau hydrate.**
@@ -5065,7 +5065,7 @@ Dev quen SPA (chỉ client) thường để mọi fetch trong {{onMounted}}; khi
   options: [
     'Trình duyệt luôn hỏi lại preflight mỗi request nên header mới có hiệu lực ngay',
     'max-age chỉ áp dụng cho GET, các method khác không cache preflight',
-    'Preflight không bao giờ được trình duyệt cache',
+    'Preflight không bao giờ được trình duyệt cache trong bất kỳ trường hợp nào',
     'Trình duyệt tái dùng preflight đã cache (theo max-age) với header cũ; request mới bị chặn tới khi hết hạn cache, nên phải giảm max-age hoặc đổi giá trị'
   ],
   answer: 3,
@@ -5094,9 +5094,9 @@ Nếu bạn thêm header cho phép mới trên server nhưng giữ {{max-age: 60
   q: `SPA Vue (history mode) deploy cùng Spring Boot, cấu hình fallback {{/** -> index.html}}. Người dùng đang giữ index.html cũ (cache) trỏ tới {{/assets/app.abc123.js}}, nhưng file đó đã bị xoá ở bản deploy mới. Server trả gì và hậu quả là gì?`,
   options: [
     'Trả index.html (HTML, 200) cho request .js; trình duyệt báo lỗi parse JS / sai kiểu MIME, che giấu nguyên nhân thật là chunk cũ; nên chỉ fallback cho navigation (Accept: text/html), còn asset thiếu trả 404',
-    'Trả 404 chuẩn, trình duyệt tự tải lại index.html mới',
+    'Trả 404 chuẩn cho mọi request, trình duyệt tự tải lại index.html mới',
     'Trình duyệt tự bỏ qua file thiếu và chạy tiếp bình thường',
-    'Cần cache index.html 1 năm để tránh lỗi'
+    'Cần cache index.html 1 năm để tránh lỗi chunk cũ'
   ],
   answer: 0,
   explain: `**Đáp án đúng: catch-all trả index.html cho cả file .js, gây lỗi parse; nên giới hạn fallback cho navigation.**
@@ -5172,9 +5172,9 @@ watch(keyword, (v, old, onCleanup) => {
 Vì sao dùng {{onCleanup}} ở đây?`,
   options: [
     'watch không hỗ trợ cleanup, buộc phải clearTimeout ở bên ngoài callback',
-    'cleanup chỉ chạy khi component unmount',
+    'cleanup chỉ chạy khi component unmount nên không giúp debounce',
     'onCleanup đăng ký hàm dọn, chạy trước mỗi lần callback kế tiếp và khi stop; nhờ đó huỷ timer cũ khi keyword đổi nhanh (kiểu debounce), tránh nhiều request chồng nhau',
-    'return một hàm từ callback watch sẽ tự động cleanup'
+    'return một hàm từ callback watch sẽ tự động cleanup timer cũ'
   ],
   answer: 2,
   explain: `**Đáp án đúng: onCleanup chạy trước lần callback kế tiếp và khi stop, giúp huỷ timer cũ (debounce).**
@@ -5203,10 +5203,10 @@ Nếu dùng {{flush: 'post'}} hoặc {{deep: true}} thì thứ tự vẫn giữ:
   topic: 'frontend', level: 'senior',
   q: `Spring Security 6, bạn cần cấu hình CORS cho phép **mọi origin** VÀ **gửi cookie** (allowCredentials = true). Cách nào đúng?`,
   options: [
-    'config.setAllowedOrigins(List.of("*")) cùng setAllowCredentials(true) chạy tốt',
-    'setAllowedOrigins("*") + allowCredentials true bị Spring ném IllegalArgumentException khi xử lý yêu cầu CORS đầu tiên có credentials; dùng setAllowedOriginPatterns("*") để server echo origin cụ thể kèm Allow-Credentials: true',
-    'Phải tắt allowCredentials mới dùng được wildcard',
-    'Chỉ cần setAllowedMethods("*") là đủ, không cần cấu hình origin'
+    'config.setAllowedOrigins(List.of(\"*\")) cùng setAllowCredentials(true) chạy tốt',
+    'setAllowedOrigins(\"*\") + allowCredentials true bị Spring ném IllegalArgumentException khi xử lý yêu cầu CORS đầu tiên có credentials; dùng setAllowedOriginPatterns(\"*\") để server echo origin cụ thể kèm Allow-Credentials: true',
+    'Phải tắt allowCredentials mới dùng được wildcard origin',
+    'Chỉ cần setAllowedMethods(\"*\") là đủ, không cần cấu hình origin'
   ],
   answer: 1,
   explain: `**Đáp án đúng: dùng setAllowedOriginPatterns("*") khi allowCredentials = true.**
@@ -5240,10 +5240,10 @@ Echo mọi origin kèm cookie nghĩa là **bất kỳ website nào** cũng có t
   topic: 'behavioral', level: 'mid',
   q: 'Bạn phát hiện một lỗ hổng bảo mật nghiêm trọng (ví dụ: SQL injection trong một API cũ) đang chạy trên production. Cách xử lý tốt nhất là gì?',
   options: [
-    'Sửa ngay trong code và deploy lén, không báo cho ai vì sợ gây hoang mang.',
+    'Sửa ngay trong code và deploy lén lên production, không báo cho ai để tránh hoang mang, rồi xử lý hậu quả sau nếu cần, và không ghi vào log sự cố.',
     'Báo ngay cho lead và security team, đánh giá mức độ (CVSS), triển khai hotfix trong vòng giờ, và lên kế hoạch vá triệt để + rotation secret nếu cần.',
-    'Chờ sprint planning tuần sau để đưa vào backlog xử lý.',
-    'Gửi email cho toàn công ty cảnh báo lỗ hổng để mọi người biết.'
+    'Ghi vào backlog và chờ sprint planning tuần sau để sắp xếp xử lý, không gây gián đoạn công việc hiện tại, và đánh giá lại trong quý sau.',
+    'Gửi email toàn công ty công khai chi tiết lỗ hổng để mọi người biết, đồng thời khuyến khích từng phòng tự xử lý theo cách mình.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Báo ngay cho lead và security team, đánh giá mức độ (CVSS), triển khai hotfix trong vòng giờ, và lên kế hoạch vá triệt để + rotation secret nếu cần.**
@@ -5252,9 +5252,9 @@ Echo mọi origin kèm cookie nghĩa là **bất kỳ website nào** cũng có t
 Lỗ hổng bảo mật trên production là sự cố ưu tiên cao nhất (P0). Quy trình chuẩn: (1) Báo ngay cho người có thẩm quyền (lead, security team) — không giấu, không lan tin. (2) Đánh giá mức độ nghiêm trọng bằng CVSS để quyết định SLA vá. (3) Triển khai hotfix nhanh nhất có thể (rollback, WAF rule, hoặc patch code) để giảm cửa sổ tấn công. (4) Sau khi ổn định, làm root cause analysis, vá triệt để, và rotation secret/credential nếu có rủi ro bị lộ. (5) Viết security incident report và cải thiện quy trình (SAST/DAST, code review checklist). Cách này bảo vệ người dùng và tuân thủ quy định.
  
 ### Vì sao các phương án khác sai
-- **Sửa ngay và deploy lén**: bypass quy trình review, deploy lén có thể gây lỗi mới, và không có ai biết để hỗ trợ nếu sự cố. Cũng vi phạm nguyên tắc minh bạch bảo mật.
-- **Chờ sprint planning**: cửa sổ tấn công mở ra quá lâu. Security incident không đợi sprint.
-- **Gửi email toàn công ty**: lan tin không kiểm soát, có thể làm kẻ xấu biết và khai thác trước khi vá. Chỉ báo cho nhóm cần biết (need-to-know).
+- Phương án 'Sửa ngay trong code và deploy lén lên production, không báo cho ai để tránh hoang mang, rồi xử lý hậu quả sau nếu cần, và không ghi vào log sự cố.': bypass quy trình review, deploy lén có thể gây lỗi mới, và không có ai biết để hỗ trợ nếu sự cố. Cũng vi phạm nguyên tắc minh bạch bảo mật.
+- Phương án 'Ghi vào backlog và chờ sprint planning tuần sau để sắp xếp xử lý, không gây gián đoạn công việc hiện tại, và đánh giá lại trong quý sau.': cửa sổ tấn công mở ra quá lâu. Security incident không đợi sprint.
+- Phương án 'Gửi email toàn công ty công khai chi tiết lỗ hổng để mọi người biết, đồng thời khuyến khích từng phòng tự xử lý theo cách mình.': lan tin không kiểm soát, có thể làm kẻ xấu biết và khai thác trước khi vá. Chỉ báo cho nhóm cần biết (need-to-know).
  
 > Senior tip: chuẩn bị sẵn runbook security incident: ai được báo, cách đánh giá CVSS, cách rollback/hotfix, cách rotation secret. Mô phỏng (tabletop exercise) hàng quý để team nhớ quy trình khi thật sự xảy ra.`
 }
@@ -5290,10 +5290,10 @@ Technical debt không thể trả một lần xong (waterfall) cũng không th�
   topic: 'behavioral', level: 'mid',
   q: 'Manager yêu cầu bạn implement một tính năng theo cách bạn cho là sai về mặt kỹ thuật (ví dụ: bỏ qua validation để nhanh, hoặc hardcode logic business vào frontend). Cách phản hồi tốt nhất là gì?',
   options: [
-    'Làm theo yêu cầu vì manager quyết định, nếu sai thì trách nhiệm thuộc về họ.',
-    'Từ chối thẳng: "Cách này sai, tôi không làm" và không đưa ra giải pháp khác.',
+    'Làm theo yêu cầu của manager vì người quyết định là họ, nên nếu kỹ thuật sai rồi trách nhiệm thuộc về manager, không phải team phát triển, và dev không cần lo lắng sau này.',
+    'Từ chối thẳng: "Cách này sai, tôi không làm" và không đề xuất giải pháp thay thế, để manager biết team không chấp nhận làm sai, và không thảo luận thêm về cách tiếp cận.',
     'Nêu rủi ro cụ thể (ví dụ: bỏ validation -> dữ liệu bẩn -> mất 2 tuần dọn dữ liệu), đề xuất cách làm đúng với effort tương đương hoặc ít hơn, và xin manager quyết định dựa trên trade-off.',
-    'Làm theo cách của manager nhưng để comment TODO trong code để sau này sửa.'
+    'Làm theo cách của manager, nhưng để comment TODO đánh dấu chỗ cần sửa sau này, hy vọng team sẽ hoàn thành khi có thời gian, và commit nhớ xử lý sau nếu có.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Nêu rủi ro cụ thể (ví dụ: bỏ validation -> dữ liệu bẩn -> mất 2 tuần dọn dữ liệu), đề xuất cách làm đúng với effort tương đương hoặc ít hơn, và xin manager quyết định dựa trên trade-off.**
@@ -5302,9 +5302,9 @@ Technical debt không thể trả một lần xong (waterfall) cũng không th�
 Senior không làm "theo lệnh" mù quáng, cũng không từ chối cứng nhắc. Cách chuyên nghiệp: (1) **Nêu rủi ro có số liệu**: "bỏ validation frontend -> 5% request bị dữ liệu bẩn -> team mất 2 tuần/tháng dọn data". (2) **Đề xuất thay thế**: cách làm đúng tốn effort như thế nào, có nhanh hơn không. (3) **Đưa quyết định cho manager**: "Nếu ưu tiên tốc độ tuyệt đối, mình làm cách A (rủi ro X); nếu ưu tiên bền vững, mình làm cách B (effort Y). Anh/chị chọn nhé?". Manager ra quyết định dựa trên trade-off minh bạch, bạn đã làm trách nhiệm kỹ thuật.
  
 ### Vì sao các phương án khác sai
-- **Làm theo yêu cầu, đổ trách nhiệm**: "trách nhiệm thuộc về manager" là trốn trách nhiệm kỹ thuật. Nếu sự cố xảy ra, người dùng và team chịu hại, không phải lời biện minh.
-- **Từ chối thẳng không giải pháp**: không hợp tác, manager không có dữ liệu để quyết định.
-- **Làm sai rồi để TODO**: TODO trong codebase thường không bao giờ được làm. Dữ liệu bẩn đã sinh ra thì sửa sau tốn gấp nhiều lần.
+- Phương án 'Làm theo yêu cầu của manager vì người quyết định là họ, nên nếu kỹ thuật sai rồi trách nhiệm thuộc về manager, không phải team phát triển, và dev không cần lo lắng sau này.': "trách nhiệm thuộc về manager" là trốn trách nhiệm kỹ thuật. Nếu sự cố xảy ra, người dùng và team chịu hại, không phải lời biện minh.
+- Phương án 'Từ chối thẳng: "Cách này sai, tôi không làm" và không đề xuất giải pháp thay thế, để manager biết team không chấp nhận làm sai, và không thảo luận thêm về cách tiếp cận.': không hợp tác, manager không có dữ liệu để quyết định.
+- Phương án 'Làm theo cách của manager, nhưng để comment TODO đánh dấu chỗ cần sửa sau này, hy vọng team sẽ hoàn thành khi có thời gian, và commit nhớ xử lý sau nếu có.': TODO trong codebase thường không bao giờ được làm. Dữ liệu bẩn đã sinh ra thì sửa sau tốn gấp nhiều lần.
  
 > Senior tip: luôn có "phương án dự phòng" sẵn sàng khi push back. Người chỉ nói "không" không có giá trị; người nói "không vì X, nên làm Y" mới là partner của business.`
 }
@@ -5340,10 +5340,10 @@ Vấn đề readability là kỹ năng có thể dạy, không phải năng lự
   topic: 'behavioral', level: 'lead',
   q: 'Hệ thống phụ thuộc một API bên thứ ba (third-party). Đợt trước API này thay đổi breaking change không thông báo, gây sự cố production. Bây giờ team phải tích hợp version mới. Cách giảm rủi ro tốt nhất là gì?',
   options: [
-    'Tích hợp version mới ngay lập tức trên production để kịp deadline.',
+    'Tích hợp version API mới ngay lập tức trên production để kịp deadline, vì đối tác đã cam kết chạy ổn và không ảnh hưởng khách hàng, không cần test lại.',
     'Viết adapter pattern (anti-corruption layer) cách ly code nội bộ với API bên ngoài, test kỹ contract trên staging, có feature flag để rollback ngay, và theo dõi SLA/error rate của đối tác.',
-    'Yêu cầu đối tác cam kết không bao giờ breaking change nữa mới tích hợp.',
-    'Viết wrapper gọi API cũ và mới song song, so sánh kết quả, nếu khác thì log và dùng kết quả cũ.'
+    'Yêu cầu đối tác ký cam kết công khai không bao giờ có breaking change nữa, và chờ câu trả lời trước khi bắt đầu tích hợp, không làm gì trước đó, không thể bắt buộc đối tác.',
+    'Viết wrapper gọi API cũ và mới song song, so sánh kết quả từng request, log sai lệch và tự động dùng kết quả cũ khi khác nhau, không can thiệp vào luồng chính.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Viết adapter pattern (anti-corruption layer) cách ly code nội bộ với API bên ngoài, test kỹ contract trên staging, có feature flag để rollback ngay, và theo dõi SLA/error rate của đối tác.**
@@ -5352,9 +5352,9 @@ Vấn đề readability là kỹ năng có thể dạy, không phải năng lự
 Đối tác bên ngoài không thể kiểm soát. Senior thiết kế để **cách ly (decouple)** thay vì hy vọng đối tác tốt hơn: (1) **Anti-corruption layer / Adapter**: dịch model của đối tác sang model nội bộ. Đối tác đổi -> chỉ sửa adapter, code nghiệp vụ không đụng. (2) **Contract test**: test tự động verify request/response format của đối tác (Pact, hoặc test thủ công trên staging) trước khi deploy. (3) **Feature flag**: bật/tắt tích hợp mới ngay lập tức nếu có lỗi, không cần deploy lại. (4) **Observability**: monitor latency, error rate, SLA của đối tác để phát hiện sớm khi họ có vấn đề.
  
 ### Vì sao các phương án khác sai
-- **Tích hợp ngay production**: deployment rủi ro cao, không có safety net.
-- **Yêu cầu cam kết không breaking change**: không thực tế; contract có thể đổi do nghiệp vụ đối tác. Phải tự bảo vệ mình.
-- **Gọi song song so sánh**: phức tạp, tốn resource gấp đôi, và chỉ phát hiện chứ không ngăn chặn. Adapter + contract test + feature flag là cách bền vững.
+- Phương án 'Tích hợp version API mới ngay lập tức trên production để kịp deadline, vì đối tác đã cam kết chạy ổn và không ảnh hưởng khách hàng, không cần test lại.': deployment rủi ro cao, không có safety net.
+- Phương án 'Yêu cầu đối tác ký cam kết công khai không bao giờ có breaking change nữa, và chờ câu trả lời trước khi bắt đầu tích hợp, không làm gì trước đó, không thể bắt buộc đối tác.': không thực tế; contract có thể đổi do nghiệp vụ đối tác. Phải tự bảo vệ mình.
+- Phương án 'Viết wrapper gọi API cũ và mới song song, so sánh kết quả từng request, log sai lệch và tự động dùng kết quả cũ khi khác nhau, không can thiệp vào luồng chính.': phức tạp, tốn resource gấp đôi, và chỉ phát hiện chứ không ngăn chặn. Adapter + contract test + feature flag là cách bền vững.
  
 > Senior tip: coi mọi dependency bên ngoài là "unreliable". Thiết kế hệ thống sao cho thay đổi của họ chỉ đụng vào một lớp mỏng (adapter), có test contract trong CI, và có kill switch (feature flag).`
 }
@@ -5390,10 +5390,10 @@ Quyết định kiến trúc dưới uncertainty: (1) **Structured decision matr
   topic: 'behavioral', level: 'senior',
   q: 'Công ty quyết định rewrite hệ thống legacy (10 năm tuổi) sang microservices. Bạn là tech lead của team maintain legacy và build mới song song. Cách quản lý rủi ro tốt nhất là gì?',
   options: [
-    'Dừng mọi feature trên legacy, toàn team tập trung rewrite để nhanh xong.',
+    'Dừng mọi feature mới trên legacy, kéo toàn team về rewrite để hệ thống mới hoàn thiện nhanh nhất có thể và thay thế legacy ngay khi xong, và ngừng bảo trì hệ thống cũ.',
     'Chạy song song: legacy giữ feature + bugfix quan trọng, team mới build microservices. Dùng strangler fig pattern: route dần traffic sang service mới theo domain, có fallback về legacy.',
-    'Rewrite từng module một cách "big bang": tắt legacy module A, bật service A mới, nếu lỗi thì rollback toàn bộ.',
-    'Outsource rewrite cho vendor ngoài, team nội bộ chỉ maintain legacy.'
+    'Rewrite từng module theo kiểu big bang: tắt legacy module A, bật service A mới, nếu lỗi thì rollback toàn bộ hệ thống để an toàn, không retry từng phần.',
+    'Gói gọn toàn bộ dự án rewrite cho vendor ngoài, trong khi team nội bộ chỉ tiếp tục bảo trì và xử lý lỗi hệ thống legacy, không tham gia thiết kế mới.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Chạy song song: legacy giữ feature + bugfix quan trọng, team mới build microservices. Dùng strangler fig pattern: route dần traffic sang service mới theo domain, có fallback về legacy.**
@@ -5402,9 +5402,9 @@ Quyết định kiến trúc dưới uncertainty: (1) **Structured decision matr
 Rewrite lớn (10 năm legacy) rủi ro cực cao nếu big bang. **Strangler Fig pattern** là chuẩn mực: (1) Legacy tiếp tục chạy, serve traffic thật. (2) Xác định **bounded context** (domain) nhỏ nhất có thể tách. (3) Build service mới cho context đó, deploy song song. (4) Dùng API gateway / proxy route % traffic sang service mới (canary), monitor error/latency. (5) Có **fallback** tức thì về legacy nếu service mới lỗi. (6) Tăng dần traffic, khi ổn định -> tắt code legacy tương ứng. Lặp lại cho domain tiếp theo. Cách này: không ngừng business, giảm rủi ro từng bước, có rollback ngay.
  
 ### Vì sao các phương án khác sai
-- **Dừng feature legacy**: business chết đứng. Legacy vẫn sinh tiền, không thể dừng.
-- **Big bang từng module**: tắt module A -> bật service A mới. Nếu service mới lỗi, rollback toàn bộ module A (không có fallback granular). Rủi ro cao, downtime dài.
-- **Outsource rewrite**: vendor không hiểu domain phức tạp 10 năm. Knowledge transfer thất bại thường gặp. Team nội bộ phải own kiến trúc.
+- Phương án 'Dừng mọi feature mới trên legacy, kéo toàn team về rewrite để hệ thống mới hoàn thiện nhanh nhất có thể và thay thế legacy ngay khi xong, và ngừng bảo trì hệ thống cũ.': business chết đứng. Legacy vẫn sinh tiền, không thể dừng.
+- Phương án 'Rewrite từng module theo kiểu big bang: tắt legacy module A, bật service A mới, nếu lỗi thì rollback toàn bộ hệ thống để an toàn, không retry từng phần.': tắt module A -> bật service A mới. Nếu service mới lỗi, rollback toàn bộ module A (không có fallback granular). Rủi ro cao, downtime dài.
+- Phương án 'Gói gọn toàn bộ dự án rewrite cho vendor ngoài, trong khi team nội bộ chỉ tiếp tục bảo trì và xử lý lỗi hệ thống legacy, không tham gia thiết kế mới.': vendor không hiểu domain phức tạp 10 năm. Knowledge transfer thất bại thường gặp. Team nội bộ phải own kiến trúc.
  
 > Senior tip: "don't rewrite, refactor incrementally". Strangler fig + feature flag + observability là bộ ba bắt buộc. Đừng bao giờ có thời điểm "chuyển hết một lúc".`
 }
@@ -5414,10 +5414,10 @@ Rewrite lớn (10 năm legacy) rủi ro cực cao nếu big bang. **Strangler Fi
   topic: 'behavioral', level: 'senior',
   q: 'Một stakeholder cấp cao (VP/CTO) yêu cầu thêm một tính năng "nhỏ" vào sprint đang chạy, nhưng team đã cam kết scope. Tính năng này thực tế phức tạp và đụng core module. Cách phản hồi tốt nhất là gì?',
   options: [
-    'Nhận ngay vì là VP/CTO, sau đó làm thêm giờ để kịp.',
-    'Từ chối: "Sprint scope đã cam kết, không thể thay đổi".',
+    'Nhận ngay yêu cầu vì đến từ cấp cao (VP/CTO), sau đó làm thêm giờ, cắt giảm phần kiểm tra và chất lượng code để kịp hạn sprint, không báo trước team, hy vọng không phát hiện lỗi nào trong sprint này, nếu có.',
+    'Từ chối cứng nhắc: "Sprint scope đã cam kết, không thể thay đổi", không thảo luận chi phí, không đưa ra giải pháp thay thế, và để cấp cao thấy bạn cản trở công việc kinh doanh, và không đóng góp ý kiến cách khác.',
     'Cảm ơn và ghi nhận yêu cầu. Nêu chi phí thực: module core đụng, rủi ro regression, effort ước lượng 2 tuần. Đề xuất: (1) hoãn sang sprint sau, hoặc (2) swap một việc khác ra khỏi sprint này, hoặc (3) làm MVP đơn giản không đụng core. Xin VP/CTO chọn.',
-    'Làm lén ngoài giờ, không cho team biết để không ảnh hưởng morale.'
+    'Làm lén tính năng ngoài giờ làm việc, không cho team biết để không ảnh hưởng tinh thần team, không ghi vào hệ thống theo dõi tiến độ, và xử lý toàn bộ lỗi sau này một mình, không báo ai, và tự xử lý mọi hậu quả.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Cảm ơn và ghi nhận yêu cầu. Nêu chi phí thực: module core đụng, rủi ro regression, effort ước lượng 2 tuần. Đề xuất: (1) hoãn sang sprint sau, hoặc (2) swap một việc khác ra khỏi sprint này, hoặc (3) làm MVP đơn giản không đụng core. Xin VP/CTO chọn.**
@@ -5426,9 +5426,9 @@ Rewrite lớn (10 năm legacy) rủi ro cực cao nếu big bang. **Strangler Fi
 "VP/CTO yêu cầu" không nghĩa là "bắt buộc làm ngay". Senior xử lý bằng cách **minh bạch chi phí và đưa lựa chọn**: (1) Ghi nhận yêu cầu (show respect). (2) Nêu effort và rủi ro thực (module core, regression risk, 2 tuần) — không nói suông "khó". (3) Đưa **3 lựa chọn có trade-off**: hoãn, swap, hoặc MVP. VP/CTO quyết định dựa trên business priority. Sprint scope là cam kết của team; thêm việc thì phải bớt việc hoặc hoãn. Cách này bảo vệ team, giữ niềm tin, và vẫn hỗ trợ business.
  
 ### Vì sao các phương án khác sai
-- **Nhận ngay, làm thêm giờ**: hero mode. Che giấu capacity, làm burnout team, quality giảm, và VP/CTO không biết chi phí thật -> tiếp tục yêu cầu "nhỏ" lần sau.
-- **Từ chối cứng "sprint scope đã cam kết"**: đúng nguyên tắc nhưng thiếu hợp tác. Không đưa giải pháp thay thế, VP/CTO thấy bạn cản trở.
-- **Làm lén ngoài giờ**: gian dối, che giấu workload, nếu lỗi thì không ai biết context. Tệ nhất trong các lựa chọn.
+- Phương án 'Nhận ngay yêu cầu vì đến từ cấp cao (VP/CTO), sau đó làm thêm giờ, cắt giảm phần kiểm tra và chất lượng code để kịp hạn sprint, không báo trước team, hy vọng không phát hiện lỗi nào trong sprint này, nếu có.': hero mode. Che giấu capacity, làm burnout team, quality giảm, và VP/CTO không biết chi phí thật -> tiếp tục yêu cầu "nhỏ" lần sau.
+- Phương án 'Từ chối cứng nhắc: "Sprint scope đã cam kết, không thể thay đổi", không thảo luận chi phí, không đưa ra giải pháp thay thế, và để cấp cao thấy bạn cản trở công việc kinh doanh, và không đóng góp ý kiến cách khác.': đúng nguyên tắc nhưng thiếu hợp tác. Không đưa giải pháp thay thế, VP/CTO thấy bạn cản trở.
+- Phương án 'Làm lén tính năng ngoài giờ làm việc, không cho team biết để không ảnh hưởng tinh thần team, không ghi vào hệ thống theo dõi tiến độ, và xử lý toàn bộ lỗi sau này một mình, không báo ai, và tự xử lý mọi hậu quả.': gian dối, che giấu workload, nếu lỗi thì không ai biết context. Tệ nhất trong các lựa chọn.
  
 > Senior tip: công thức push back lên cấp cao: "Cảm ơn anh/chị. Đây là chi phí thực (effort, risk). Đây là 3 lựa chọn. Anh/chị ưu tiên cái nào?" — biến từ "người cản trở" thành "người cung cấp lựa chọn có dữ liệu".`
 }
@@ -5446,15 +5446,15 @@ Rewrite lớn (10 năm legacy) rủi ro cực cao nếu big bang. **Strangler Fi
     'Yêu cầu business extend deadline 1 tuần để viết test đầy đủ.'
   ],
   answer: [1, 3],
-  explain: `**Đáp án đúng: (1) Viết test cho critical path (happy path + 1-2 edge case quan trọng) trước khi code feature, dùng test làm safety net cho refactor nhỏ. (3) Đề xuất với business: giao MVP core trước (1 tuần), phần mở rộng sau (1 tuần), và cam kết tech debt ticket với owner rõ ràng sau release.**
+  explain: `**Đáp án đúng: Phương án "Viết test cho critical path (happy path + 1-2 edge case quan trọng) trước khi code feature, dùng test làm safety net cho refactor nhỏ." và phương án "Đề xuất với business: giao MVP core trước (1 tuần), phần mở rộng sau (1 tuần), và cam kết tech debt ticket với owner rõ ràng sau release."**
  
 ### Vì sao đúng
 Pragmatic = cân bằng quality và speed. Không có "hoàn hảo" trong 2 tuần. Cách senior: (1) **Test critical path trước**: không viết test toàn bộ (tốn thời gian), chỉ test luồng quan trọng nhất (payment, checkout, core logic). Test này làm safety net cho việc sửa code nhanh sau này. (2) **MVP + tech debt ticket**: chia nhỏ delivery (MVP core 1 tuần, mở rộng 1 tuần) để business có giá trị sớm. Cam kết tech debt ticket (có owner, deadline, priority) để debt không bị quên. Business thấy cam kết rõ ràng thường đồng ý.
  
 ### Vì sao các phương án khác sai
-- **Bỏ qua test hoàn toàn**: technical bankruptcy. Bug production sẽ tốn nhiều thời gian hơn viết test critical path. Không có safety net -> không dám refactor -> code càng xấu.
-- **Refactor toàn bộ trước**: waterfall trong sprint. Không giao giá trị nào cho tới cuối, rủi ro trễ deadline cao.
-- **Yêu cầu extend deadline**: business đã nói không. Yêu cầu lại mà không có phương án dự phòng là không chuyên nghiệp.
+- Phương án 'Bỏ qua test và clean code hoàn toàn, chỉ code chạy được để kịp deadline.': technical bankruptcy. Bug production sẽ tốn nhiều thời gian hơn viết test critical path. Không có safety net -> không dám refactor -> code càng xấu.
+- Phương án 'Refactor toàn bộ module trước khi viết feature mới để code sạch.': waterfall trong sprint. Không giao giá trị nào cho tới cuối, rủi ro trễ deadline cao.
+- Phương án 'Yêu cầu business extend deadline 1 tuần để viết test đầy đủ.': business đã nói không. Yêu cầu lại mà không có phương án dự phòng là không chuyên nghiệp.
  
 > Senior tip: "perfect is the enemy of good". Critical path test + MVP + explicit tech debt ticket = ba cái cốt pragmatic. Đừng để debt thành "technical bankruptcy" (không ai hiểu code, không dám sửa).`
 }
@@ -5464,10 +5464,10 @@ Pragmatic = cân bằng quality và speed. Không có "hoàn hảo" trong 2 tu�
   topic: 'behavioral', level: 'mid',
   q: 'Bạn là người duy nhất hiểu sâu một module quan trọng (single point of failure / bus factor = 1). Sếp yêu cầu bạn chia sẻ kiến thức. Cách làm hiệu quả nhất là gì?',
   options: [
-    'Viết tài liệu 50 trang chi tiết mọi thứ và gửi cho team đọc.',
-    'Chỉ khi ai hỏi mới trả lời, không chủ động chia sẻ.',
+    'Viết tài liệu 50 trang chi tiết mọi thứ về module, gửi toàn bộ email cho team đọc và coi như việc chia sẻ kiến thức đã hoàn thành, không cần trao đổi trực tiếp, không hỏi lại team.',
+    'Chỉ trả lời khi thành viên team tự hỏi, không chủ động chia sẻ kiến thức, coi module là quyền riêng của bản thân, và từ chối hỗ trợ khi bận, vì cho rằng đó là công việc của bản thân.',
     'Tổ chức 2-3 buổi knowledge sharing ngắn (30-45 phút) tập trung vào: kiến trúc tổng quan, luồng dữ liệu quan trọng, cách debug/common issues, và pair programming với 1-2 người để họ tự sửa một bug thật dưới sự hướng dẫn.',
-    'Yêu cầu team đọc toàn bộ code module trong 1 tuần rồi hỏi bạn.'
+    'Yêu cầu toàn bộ team đọc hết code module trong 1 tuần, sau đó xếp lịch họ đến hỏi bạn từng chi tiết cần làm rõ, bạn giải thích kèm theo, và không dùng slide hay tài liệu hỗ trợ.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Tổ chức 2-3 buổi knowledge sharing ngắn (30-45 phút) tập trung vào: kiến trúc tổng quan, luồng dữ liệu quan trọng, cách debug/common issues, và pair programming với 1-2 người để họ tự sửa một bug thật dưới sự hướng dẫn.**
@@ -5476,9 +5476,9 @@ Pragmatic = cân bằng quality và speed. Không có "hoàn hảo" trong 2 tu�
 Bus factor = 1 là rủi ro lớn. Chia sẻ kiến thức hiệu quả cần **tương tác**, không chỉ tài liệu: (1) **Buổi sharing ngắn, tập trung**: 30-45 phút, mỗi buổi một chủ đề (kiến trúc, data flow, debug tips). Ngắn để team hấp thu, không bị choáng. (2) **Pair programming trên task thật**: không có cách nào học nhanh bằng việc làm. Chọn 1-2 người, cùng sửa một bug thật hoặc thêm feature nhỏ. Bạn hướng dẫn "tại sao sửa chỗ này", "cách tìm root cause". Họ học cả context lẫn quy trình. (3) **Tài liệu làm phụ**: ghi chú quan trọng (architecture decision, config, runbook) để tra cứu, không phải thay thế sharing.
  
 ### Vì sao các phương án khác sai
-- **Viết tài liệu 50 trang**: tài liệu dài không ai đọc hết, nhanh lỗi thời, và không truyền được "tacit knowledge" (kinh nghiệm ngầm).
-- **Chỉ khi hỏi mới trả lời**: passive. Team không biết họ thiếu kiến thức gì để hỏi.
-- **Yêu cầu đọc toàn bộ code 1 tuần**: code review không có context = mất thời gian, dễ hiểu sai, và nản chí.
+- Phương án 'Viết tài liệu 50 trang chi tiết mọi thứ về module, gửi toàn bộ email cho team đọc và coi như việc chia sẻ kiến thức đã hoàn thành, không cần trao đổi trực tiếp, không hỏi lại team.': tài liệu dài không ai đọc hết, nhanh lỗi thời, và không truyền được "tacit knowledge" (kinh nghiệm ngầm).
+- Phương án 'Chỉ trả lời khi thành viên team tự hỏi, không chủ động chia sẻ kiến thức, coi module là quyền riêng của bản thân, và từ chối hỗ trợ khi bận, vì cho rằng đó là công việc của bản thân.': passive. Team không biết họ thiếu kiến thức gì để hỏi.
+- Phương án 'Yêu cầu toàn bộ team đọc hết code module trong 1 tuần, sau đó xếp lịch họ đến hỏi bạn từng chi tiết cần làm rõ, bạn giải thích kèm theo, và không dùng slide hay tài liệu hỗ trợ.': code review không có context = mất thời gian, dễ hiểu sai, và nản chí.
  
 > Senior tip: mục tiêu bus factor ≥ 3. Đánh giá: "nếu tôi nghỉ hôm nay, ai có thể on-call module này trong 1 giờ?". Nếu không ai -> ưu tiên knowledge sharing ngay.`
 },
@@ -5563,7 +5563,7 @@ Là cách chuẩn khi tác vụ phụ phụ thuộc vào nhiều nguồn và c�
   options: [
     'Vue chỉ cập nhật props, component cũ giữ nguyên state form (nội dung input, lỗi validation cũ còn hiện)',
     'Component cũ bị unmount (gỡ bỏ) hoàn toàn và component mới mount từ đầu: state form (input, focus, validation) bị reset sạch',
-    'Vue cảnh báo trùng key và không render khách hàng 2',
+    'Vue cảnh báo trùng key và từ chối render khách hàng 2',
     'key chỉ dùng cho danh sách v-for, không dùng được trên component đơn lẻ'
   ],
   answer: 1,
@@ -5588,7 +5588,7 @@ Người dùng xem form khách hàng A (điền nửa form), chuyển sang khác
 
   q: 'Trang danh sách người dùng, người dùng nhấn nhanh vào khách hàng A sau đó ngay sang khách hàng B. {{onMounted}} của mỗi trang gọi fetch hồ sơ. Request A chậm (2 giây), request B nhanh (0,5 giây). Kết quả B về trước, sau đó A về chậm và ghi đè trạng thái. Người dùng thấy gì?',
   options: [
-    'Hiển thị đúng hồ sơ B mãi mãi',
+    'Hiển thị đúng hồ sơ B mãi mãi, không bị ảnh hưởng',
     'Hồ sơ bị lật ngược: trang khách hàng B hiển thị dữ liệu của khách hàng A (lỗi stale data / race condition)',
     'Vue tự hủy request A khi người dùng rời khỏi trang',
     'Server từ chối request A vì giới hạn 1 request mỗi client cùng lúc'
@@ -5627,7 +5627,7 @@ và {{controller.abort()}} trong {{onUnmounted}} (xem câu về lifecycle/fetch 
   options: [
     'Không có rủi ro: server nhận token mới, xử lý thanh toán đúng một lần',
     'Tiền bị trừ **hai lần**: lần đầu đã trừ tiền nhưng phản hồi bị mất, retry tạo giao dịch mới vì {{POST}} không idempotent',
-    '{{POST /pay}} tự động trở nên idempotent nhờ axios',
+    '{{POST /pay}} tự động trở nên idempotent nhờ axios retry',
     'Interceptor refresh không áp dụng cho method POST'
   ],
   answer: 1,
@@ -5658,7 +5658,7 @@ Idempotent = gọi nhiều lần với cùng tham số cho kết quả giống g
   options: [
     'Trình duyệt chỉ exposes (hiển thị) các header phản hồi an toàn (safelisted) cross-origin; header {{X-Access-Token}} phải được khai báo trong {{Access-Control-Expose-Headers}} ở server mới đọc được',
     'Axios không hỗ trợ đọc header phản hồi cho request cross-origin',
-    'Tên header phải viết hoa {{X-ACCESS-TOKEN}} mới đọc được',
+    'Tên header phải viết hoa {{X-ACCESS-TOKEN}} mới đọc được từ response',
     'Spring Boot không gửi header phản hồi cho request có credential'
   ],
   answer: 0,
@@ -5782,7 +5782,7 @@ Cách sửa: tab đang refresh phát tin qua {{BroadcastChannel}} (hoặc sự k
     'Callback watch chạy 5 lần (mỗi lần gán một thuộc tính) → gọi API lưu 5 lần',
     'Vue gộp các thay đổi cùng lúc thành **một** callback (vào lượt kế tiếp), nhưng deep duyệt toàn bộ object để thu thập dependency → object lớn thì tốn CPU/memory',
     'Deep watch chỉ coi đổi khi toàn bộ object thay thành giá trị hoàn toàn khác',
-    'Phải dùng {{shallow: true}} mới theo dõi được thuộc tính lồng nhau'
+    'Phải dùng {{shallow: true}} mới theo dõi được thuộc tính lồng nhau trong watch'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Callback chạy một lần, nhưng deep watch object lớn tốn hiệu năng khi thu thập dependency.**
@@ -5809,9 +5809,9 @@ Tuy nhiên, {{deep: true}} làm Vue **duyệt qua từng thuộc tính lồng nh
 ~~~`,
   options: [
     'Vue cho sửa prop trực tiếp, component cha tự cập nhật theo',
-    'Vue in cảnh báo "Set operation on key ... failed: target is readonly" (đối tượng props bị đóng băng ở chế độ development), giá trị không đổi; phải phát {{emit("update:count", giá trị mới)}} để cha đổi',
+    'Vue in cảnh báo \"Set operation on key ... failed: target is readonly\" (đối tượng props bị đóng băng ở chế độ development), giá trị không đổi; phải phát {{emit(\"update:count\", giá trị mới)}} để cha đổi',
     'Ném TypeError ngay khi mount vì prop không được dùng với v-model',
-    'v-model trên prop tự động tạo một ref cục bộ tách khỏi prop'
+    'v-model trên prop tự động tạo một ref cục bộ tách khỏi prop và không emit'
   ],
   answer: 1,
   explain: `**Đáp án đúng: props là readonly, gán trực tiếp bị chặn; phải emit update:count.**
@@ -5869,9 +5869,9 @@ Nếu cần giá trị dẫn xuất **ghi được** (ví dụ v-model), dùng c
   q: `Bạn cần truyền một thuộc tính {{id}} của một reactive object {{user}} vào một composable {{useUser(user.id)}}. Viết sai khiến composable giữ giá trị {{id}} tại thời điểm gọi và không cập nhật khi {{user.id}} đổi. Cách nào **đúng** để giữ liên kết reactive?`,
   options: [
     'Truyền thẳng {{user.id}} (giá trị nguyên thuỷ) là đủ, composable tự theo dõi',
-    'Dùng {{toRef(user, "id")}} (hoặc {{() => user.id}}) để truyền một ref vẫn trỏ tới thuộc tính gốc, thay đổi user.id sẽ phản ánh vào ref',
+    'Dùng {{toRef(user, \"id\")}} (hoặc {{() => user.id}}) để truyền một ref vẫn trỏ tới thuộc tính gốc, thay đổi user.id sẽ phản ánh vào ref',
     'Bọc {{ref(user.id)}} rồi truyền vào, ref sẽ tự đồng bộ với user',
-    'Dùng {{reactive(user.id)}} để tạo liên kết hai chiều'
+    'Dùng {{reactive(user.id)}} để tạo liên kết hai chiều với user'
   ],
   answer: 1,
   explain: `**Đáp án đúng: dùng toRef (hoặc getter) để giữ liên kết reactive với thuộc tính gốc.**
