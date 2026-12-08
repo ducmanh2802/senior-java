@@ -1,6 +1,6 @@
 # T3408 — 4 câu nền tảng mức mid (aws) vào q-aws.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-aws.js`
 
@@ -40,3 +40,7 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+Đã thêm 4 câu mid aws vào js/data/q-aws.js, id nối tiếp từ aws-122: aws-123 (RDS quản lý vs PostgreSQL tự cài trên EC2), aws-124 (ACM + SSL/TLS, HTTPS vào ALB), aws-125 (CloudTrail + AWS Config kiểm toán), aws-126 (CloudFront CDN tăng tốc file tĩnh). Mỗi câu có section đúng AGENTS.md mục 6 (Tóm tắt, Hiểu nhanh, Cơ chế từng bước có sơ đồ flow/text, code Java ≤20 dòng, Lỗi người mới, Ví dụ đời thực, Trả lời mẫu, > Senior tip dẫn sang khái niệm senior), follow 2–3 câu, tags, refs. Không backtick, không `${` trong template literal.
+node --check js/data/q-aws.js → OK. validate.js báo 0 lỗi cho q-aws.js / topic aws (awsCount 122→126).
+Cảnh báo: build-light-index.js và validate.js không đạt "OK — không có lỗi" do lỗi cú pháp tại CURRENT FILE q-concurrency-jvm.js, q-microservices.js, q-system-design.js, q-sql.js (của agent khác, tôi không sở hữu theo AGENTS.md mục 3 nên không được sửa). index-light.js cũ do build-light-index bị chặn bởi q-concurrency-jvm.js lỗi.
+Reviewed-by: kilo (T3408R)

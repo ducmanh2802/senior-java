@@ -8716,5 +8716,208 @@ Với hệ thống thanh toán, tôi chọn active-passive thay vì active-activ
     'Pilot light vs warm standby: trade-off chi phí và RTO ra sao?'
   ],
   tags: ['multi-region', 'active-passive', 'Aurora Global Database', 'RPO', 'RTO', 'failback', 'idempotency', 'fencing', 'thanh toán']
+},
+{
+  id: 'aws-123',
+  topic: 'aws',
+  level: 'mid',
+  q: 'Hệ thống Java mới cần cơ sở dữ liệu PostgreSQL. Bạn chọn RDS PostgreSQL quản lý hay cài PostgreSQL tự tay trên EC2? So sánh chi phí thật, công sức vận hành và khi nào chọn cái nào?',
+  a: `**Tóm tắt:** RDS PostgreSQL là dịch vụ quản lý của AWS: AWS lo provision, sao lưu tự động, vá hệ điều hành, failover Multi-AZ và giám sát; bạn chỉ trả tiền instance và storage. Cài PostgreSQL tự tay trên EC2 **rẻ hơn về chi phí instance** (PostgreSQL không có phí license) nhưng bạn tự cài đặt, tự sao lưu, tự vá lỗi và tự thiết lập tính sẵn sàng — tốn nhiều công sức và dễ bỏ sót bảo mật. Dùng RDS cho hầu hết production Java; chỉ cài trên EC2 khi cần extension đặc biệt mà RDS không hỗ trợ.
+
+### Hiểu nhanh
+RDS giống thuê một phiên viên quản trị cơ sở dữ liệu: bạn chỉ nói muốn PostgreSQL phiên bản nào, phiên viên lo cài đặt, sao lưu hằng ngày, vá lỗi và gọi người thay khi máy hỏng. Cài PostgreSQL trên EC2 giống tự mua máy, cài hệ điều hành, cài PostgreSQL, tự viết script sao lưu và tự dậy giữa đêm khi cơ sở dữ liệu hỏng — rẻ tiền thuê nhân viên nhưng bạn phải làm hết mọi việc. Nếu bản sao lưu bạn viết quên chạy một tuần, khi máy hỏng bạn mất dữ liệu cả tuần: đó là rủi ro của tự quản lý.
+
+### Cơ chế từng bước
+1. **RDS**: tạo instance qua Console/CLI, chọn engine PostgreSQL, instance class, storage, bật Multi-AZ (khuyên dùng production). AWS cung cấp endpoint, ứng dụng Java kết nối qua JDBC. RDS tự sao lưu hàng ngày (point-in-time recovery), tự vá hệ điều hành trong cửa sổ bảo trì, và tự failover sang standby khi AZ hỏng.
+2. **EC2 tự cài**: launch EC2, cài JDK, cài PostgreSQL bằng yum/apt, cấu hình {{pg_hba.conf}} và {{postgresql.conf}}, tự viết cron {{pg_dump}} sao lưu lên S3, tự thiết lập replication/failover nếu cần HA, tự vá OS và PostgreSQL CVE.
+3. **Kết nối Java**: dùng cùng JDBC {{jdbc:postgresql://host:port/db}}; với RDS host là endpoint AWS, với EC2 host là IP/DNS của instance. Mật khẩu nên lấy từ Secrets Manager qua IAM role, không hard-code.
+
+**Thuật ngữ:** RDS (dịch vụ quản lý cơ sở dữ liệu quan hệ của AWS), Multi-AZ (bản standby đồng bộ ở AZ khác, tự failover), point-in-time recovery (khôi phục về bất kỳ thời điểm trong khoảng giữ sao lưu), read replica (bản sao chỉ đọc, chia tải đọc), EC2 (máy chủ ảo tự quản lý), {{pg_dump}} (công cụ sao lưu PostgreSQL ra file SQL), JDBC (API Java kết nối cơ sở dữ liệu), IAM role (danh tính cấp credential tạm thời).
+
+~~~java
+// Cùng code JDBC, chỉ khác host (RDS endpoint hay EC2 DNS/IP)
+String url = "jdbc:postgresql://mydb.xxx.ap-southeast-1.rds.amazonaws.com:5432/bank";
+// với EC2 self-hosted: url = "jdbc:postgresql://ec2-xxx.ap-southeast-1.compute.amazonaws.com:5432/bank";
+var ds = new HikariDataSource(); ds.setJdbcUrl(url); ds.setUsername("app"); ds.setPassword(secret);
+~~~
+
+### Lỗi người mới hay mắc
+- **Cài PostgreSQL trên EC2 nhưng quên bảo mật {{pg_hba.conf}} (cho phép 0.0.0.0/0).** Triệu chứng: cơ sở dữ liệu bị quét và tấn công từ Internet ngay lập tức. Cách tránh: đặt EC2 trong private subnet, Security Group chỉ cho phép ứng dụng kết nối cổng 5432.
+- **Quên sao lưu PostgreSQL trên EC2.** Triệu chứng: instance hỏng, mất toàn bộ dữ liệu vì không có script sao lưu gần nhất. Cách tránh: dùng RDS có sao lưu tự động, hoặc viết cron {{pg_dump}} lên S3 và kiểm tra restore định kỳ.
+- **Thử scale PostgreSQL trên EC2 bằng cách tăng instance size mỗi khi tải cao.** Triệu chứng: phải dừng máy, resize, khởi động lại, downtime vài phút. Cách tránh: RDS scale **storage** không downtime; đổi instance class (compute) vẫn cần reboot, nhưng RDS Multi-AZ failover giúp giảm downtime so với tự quản lý.
+
+### Ví dụ đời thực
+Một startup cài PostgreSQL trên EC2 t3.medium để "tiết tiền RDS". Sau 3 tháng, instance hỏng vào thứ ba tối, team không có script sao lưu gần nhất (cron backup mới chạy tối hôm trước), mất 6 giờ dịch vụ và 4 giờ khôi phục giao dịch. Chi phí: EC2 khoảng 35 USD/tháng nhưng mất 10 giờ công và uy tín khách. Chuyển sang RDS PostgreSQL Multi-AZ db.t3.medium khoảng 85 USD/tháng: sao lưu tự động, failover dưới 2 phút, không còn mất dữ liệu hơn 1 giờ. Tiền tiết trên EC2 không bù mất thời gian vận hành và rủi ro mất dữ liệu.
+
+### Trả lời mẫu khi phỏng vấn
+RDS PostgreSQL là dịch vụ quản lý: AWS lo provision, sao lưu tự động, vá hệ điều hành, failover Multi-AZ và giám sát; tôi chỉ trả tiền instance và storage. Cài PostgreSQL tự tay trên EC2 **rẻ hơn về chi phí instance** (PostgreSQL không có phí license) nhưng tôi phải tự cài, tự sao lưu {{pg_dump}}, tự vá OS và CVE, tự thiết lập HA — tốn nhiều thời gian và dễ bỏ sót bảo mật. Với ứng dụng Java production, tôi chọn RDS, chỉ cài trên EC2 khi cần extension đặc biệt mà RDS không hỗ trợ. Kết nối JDBC giống nhau, chỉ khác host. Kinh nghiệm: tiền tiết trên EC2 thường không bù mất thời gian vận hành và rủi ro mất dữ liệu khi instance hỏng mà không có sao lưu. Liên hệ cấp cao hơn: tôi cũng nhắc đến RDS Multi-AZ failover và cấu hình HikariCP để ứng dụng ghi tiếp ngay sau failover — chủ đề tôi sẽ học sâu sau.
+`,
+  follow: [
+    'RDS Multi-AZ và Read Replica khác nhau thế nào, và khi nào dùng cái nào?',
+    'Sao lưu PostgreSQL trên EC2 nên làm thế nào và kiểm tra restore bao lâu một lần?',
+    'Aurora khác RDS PostgreSQL thông thường ở điểm nào, và khi nào nên chọn Aurora?'
+  ],
+  tags: ['AWS', 'RDS', 'PostgreSQL', 'EC2', 'managed database', 'backup', 'mid'],
+  refs: [
+    { type: 'doc', title: 'Amazon RDS for PostgreSQL', url: 'https://aws.amazon.com/rds/postgresql/' }
+  ]
+},
+{
+  id: 'aws-124',
+  topic: 'aws',
+  level: 'mid',
+  q: 'Ứng dụng Spring Boot chạy sau ALB cần HTTPS cho domain api.shop.vn. Bạn dùng AWS Certificate Manager (ACM) như thế nào để cấp, gia hạn tự động và gán chứng chỉ vào ALB, và tại sao không tự sinh chứng chỉ tự ký?',
+  a: `**Tóm tắt:** AWS Certificate Manager (ACM) cung cấp chứng chỉ SSL/TLS miễn phí, tự gia hạn (renew) và gán trực tiếp vào ALB hoặc CloudFront, nên ứng dụng không cần lưu file chứng chỉ/khóa riêng và không lo chứng chỉ hết hạn làm trang web báo không bảo mật. Chứng chỉ tự ký khiến trình duyệt cảnh báo "kết nối không riêng tư" và khách tin cậy ít hơn; chứng chỉ mua từ bên ngoài thì phải tự quản lý gia hạn và upload khóa riêng, dễ nhầm lẫn và rò rỉ khóa.
+
+### Hiểu nhanh
+ACM giống một cơ quan cấp chứng chỉ số miễn phí, giàu và uy tín: bạn đến xin chứng chỉ cho domain, cơ quan xác minh bạn là chủ domain, rồi cấp chứng chỉ có giá trị mười ba tháng và tự gia hạn khi hết hạn — bạn không cần làm gì. Chứng chỉ tự ký giống bạn tự in giấy xác nhận "tôi là chủ domain" mà không có cơ quan uy tín bất kỳ công nhận: trình duyệt không tin, hiện cảnh báo đỏ và khách rời bỏ.
+
+### Cơ chế từng bước
+1. **Yêu cầu chứng chỉ**: trong ACM, yêu cầu chứng chỉ cho api.shop.vn (và *.shop.vn nếu cần wildcard), chọn loại công khai (public) vì ứng dụng trên Internet.
+2. **Xác minh sở hữu domain**: ACM gửi email đến địa chỉ đăng ký domain hoặc tạo bản ghi DNS CNAME (ví dụ _abc123.api.shop.vn) để bạn thêm vào DNS (Route 53 hoặc nhà cung cấp domain), chứng minh bạn quản lý domain.
+3. **Phát hành**: sau khi xác minh, ACM phát hành chứng chỉ, quản lý khóa riêng (private key) trong AWS, bạn không thấy và không cần lưu file khóa.
+4. **Gán vào ALB**: trong ALB, tạo listener cổng 443 HTTPS, chọn chứng chỉ ACM đã phát hành. ALB dùng chứng chỉ này để làm TLS termination (giải mã TLS) trước khi gửi request về Spring Boot qua HTTP.
+5. **Tự gia hạn**: ACM tự gia hạn chứng chỉ trước khi hết hạn (thường 60 ngày trước) miễn phí, bạn không cần can thiệp. ALB tự dùng chứng chỉ mới, không downtime.
+
+**Thuật ngữ:** ACM (AWS Certificate Manager, cấp và quản lý chứng chỉ SSL/TLS), SSL/TLS (mã hóa kết nối giữa trình duyệt và server), HTTPS (HTTP chạy trên TLS), TLS termination (giải mã TLS ở ALB trước khi gửi về ứng dụng), chứng chỉ tự ký (self-signed certificate, không có cơ quan cấp chứng chỉ công nhận), wild card (chứng chỉ cho *.shop.vn bao gồm mọi subdomain), listener (quy tắc ALB lắng nghe cổng và điều kiện).
+
+~~~text
+Khách (trình duyệt) --HTTPS 443--> ALB (chứng chỉ ACM, TLS termination)
+                                     |
+                                     | HTTP (trong VPC, không mã hóa nữa vì đã trong mạng riêng)
+                                     v
+                                 Spring Boot (port 8080)
+~~~
+
+### Lỗi người mới hay mắc
+- **Dùng chứng chỉ tự ký cho ứng dụng công khai.** Triệu chứng: trình duyệt hiện "kết nối không riêng tư", khách phải bấm "tiếp tục không an toàn", tỷ lệ bỏ hàng tăng. Cách tránh: dùng ACM phát hành chứng chỉ công khai miễn phí, trình duyệt tin cậy.
+- **Quên xác minh sở hữu domain.** Triệu chứng: chứng chỉ ở trạng thái "Pending validation" mãi, ALB không thể gán, ứng dụng vẫn chạy HTTP không HTTPS. Cách tránh: sau khi yêu cầu ACM, ngay lập tức thêm bản ghi DNS xác minh và kiểm tra trạng thái thành "Issued".
+- **Lưu file chứng chỉ và khóa riêng vào image Docker hay biến môi trường.** Triệu chứng: image bị push lên registry, khóa riêng rò rỉ, kẻ tấn công tạo giả trang web của bạn. Cách tránh: dùng ACM quản lý khóa riêng, không lưu file khóa vào code hay image.
+
+### Ví dụ đời thực
+Một cửa hàng online chạy Spring Boot sau ALB, domain api.shop.vn. Ban đầu dev tự sinh chứng chỉ tự ký để "vừa chạy được". Triệu chứng: khách truy cập trang thanh toán, trình duyệt báo "kết nối không riêng tư", tỷ lệ hoàn đơn giảm 40% vì khách không tin. Sửa: yêu cầu chứng chỉ ACM cho api.shop.vn, xác minh qua DNS CNAME, gán vào ALB listener 443. Chi phí chứng chỉ: 0 USD (ACM miễn phí). Sau khi chuyển HTTPS, tỷ lệ hoàn đơn trở lại bình thường, và ACM tự gia hạn chứng chỉ mỗi 60 ngày, họ không còn lo hết hạn chứng chỉ vào lúc 2 giờ sáng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng AWS Certificate Manager (ACM) để cấp chứng chỉ SSL/TLS công khai miễn phí cho domain api.shop.vn, xác minh sở hữu qua DNS CNAME, rồi gán chứng chỉ vào ALB listener cổng 443. ALB thực hiện TLS termination, giải mã TLS trước khi gửi request về Spring Boot qua HTTP trong mạng riêng. ACM tự gia hạn chứng chỉ trước khi hết hạn, miễn phí, không downtime. Tôi không dùng chứng chỉ tự ký vì trình duyệt không tin và khách sẽ thấy cảnh báo bảo mật; tôi cũng không lưu file khóa riêng vào image hoặc biến môi trường để tránh rò rỉ khóa. Liên hệ cấp cao hơn: tôi cũng nhắc đến TLS inspection của AWS Network Firewall và private DNS của VPC endpoint — chủ đề tôi sẽ học sâu sau.
+`,
+  follow: [
+    'ACM công khai và ACM riêng khác nhau thế nào, và khi nào dùng cái nào?',
+    'Chứng chỉ ACM hết hạn thì ALB có downtime không, và ACM gia hạn như thế nào?',
+    'TLS termination ở ALB có nghĩa là traffic từ ALB đến Spring Boot không mã hóa, điều đó an toàn không?'
+  ],
+  tags: ['AWS', 'ACM', 'SSL', 'TLS', 'HTTPS', 'ALB', 'certificate', 'mid'],
+  refs: [
+    { type: 'doc', title: 'AWS Certificate Manager', url: 'https://aws.amazon.com/acm/' }
+  ]
+},
+{
+  id: 'aws-125',
+  topic: 'aws',
+  level: 'mid',
+  q: 'Công ty muốn biết ai đã xóa một bucket S3 hay thay đổi Security Group vào lúc nào, và muốn đảm bảo mọi bucket S3 có mã hoá. Bạn dùng AWS CloudTrail và AWS Config như thế nào để trả lời hai câu hỏi đó?',
+  a: `**Tóm tắt:** AWS CloudTrail ghi lại lời gọi API (ai, khi nào, từ đâu, làm gì) để trả lời "ai xóa bucket S3 hay thay đổi Security Group vào lúc nào"; AWS Config ghi lại cấu hình tài nguyên theo thời gian và đánh giá quy tắc (ví dụ **restricted-common-ports** cho Security Group, custom rule cho cổng 5432) để trả lời "tài nguyên này có tuân thủ quy tắc bảo mật không và từ khi nào vi phạm". Hai dịch vụ cùng dùng để kiểm toán và tuân thủ, nhưng CloudTrail tập trung sự kiện API còn Config tập trung trạng thái cấu hình.
+
+### Hiểu nhanh
+CloudTrail giống cuốn sổ nhật ký của bảo vệ: mỗi lần ai vào phòng máy chủ (gọi API), bảo vệ ghi ra sổ "ai, khi nào, làm gì". Nếu hôm sau một tủ sách (bucket S3) bị mất, bạn mở sổ nhật ký xem ai vào phòng vào lúc đó. AWS Config giống một người chụp ảnh toàn bộ văn phòng mỗi giờ: bạn xem ảnh để biết cửa sổ có khoá không (Security Group có mở cổng nhạy cảm không), và nếu quy tắc là "mọi cửa sổ phải khoá" mà cửa nào mở, người này đánh dấu vi phạm.
+
+### Cơ chế từng bước
+1. **CloudTrail**: bật trong khu vực AWS, CloudTrail ghi nhận mọi lời gọi API (CreateBucket, DeleteBucket, AuthorizeSecurityGroupIngress…) vào **bucket S3 của bạn**, kèm theo user (IAM user/role), thời gian, địa chỉ IP, khu vực. Bạn tìm kiếm qua CloudTrail Event History hoặc Athena để biết "ai gọi DeleteBucket vào lúc nào".
+2. **AWS Config**: ghi lại cấu hình tài nguyên (configuration item) mỗi khi thay đổi, lưu lịch sử cấu hình. Bạn gắn quy tắc Config (managed rule, ví dụ **restricted-common-ports** hoặc custom rule cho cổng 5432) để đánh giá Security Group; quy tắc trả về COMPLIANT hoặc NON_COMPLIANT và thời điểm vi phạm.
+3. **Kết hợp**: CloudTrail nói bạn "ai xóa bucket", Config nói bạn "Security Group này có mở cổng nhạy cảm không từ khi nào". Cùng nhau tạo khung kiểm toán đầy đủ cho bảo mật và tuân thủ.
+
+**Thuật ngữ:** CloudTrail (dịch vụ ghi log gọi API AWS), event (một lời gọi API được ghi), trail (khuôn khổ gửi log CloudTrail lên S3/CloudWatch Logs), AWS Config (dịch vụ ghi cấu hình tài nguyên và đánh giá quy tắc), configuration item (bản ghi cấu hình của một tài nguyên tại một thời điểm), managed rule (quy tắc có sẵn của Config, ví dụ restricted-common-ports), custom rule (quy tắc tự viết, ví dụ kiểm tra cổng 5432), compliance (đáp ứng quy tắc), non-compliant (vi phạm quy tắc).
+
+~~~text
+Người dùng --gọi API DeleteBucket--> CloudTrail (ghi: admin, 14:05, xóa bucket 'logs')
+                                                    |
+                                                    v
+                                            Bucket S3 của bạn (lưu log CloudTrail)
+                                                    |
+                                                    v
+                                    Bạn tìm kiếm: "ai xóa bucket logs vào 14:05?"
+~~~
+
+~~~text
+AWS Config --ghi cấu hình--> Security Group (mở cổng 5432 cho 0.0.0.0/0)
+                                                    |
+                                                    v
+                                            Quy tắc Config: restricted-common-ports / custom rule cổng 5432
+                                                    |
+                                                    v
+                                            Kết quả: NON_COMPLIANT (vi phạm)
+~~~
+
+### Lỗi người mới hay mắc
+- **Chỉ bật CloudTrail ở một khu vực.** Triệu chứng: sự kiện ở khu vực khác (ví dụ us-east-1) không được ghi, bạn không thấy attacker tạo resource ở khu vực đó. Cách tránh: bật CloudTrail cho tất cả khu vực (all regions) và cho organization nếu có nhiều account.
+- **Tạo quy tắc Config nhưng không xử lý kết quả NON_COMPLIANT.** Triệu chứng: Config đánh dấu nhiều Security Group mở cổng nhạy cảm, nhưng không ai xử lý, quy tắc chỉ để trông. Cách tránh: kết hợp Config với AWS Systems Manager hoặc Lambda tự sửa (remediation), hoặc ít nhất báo cáo hàng tuần cho team bảo mật.
+- **Ngưỡng giữ log CloudTrail quá ngắn.** Triệu chứng: cần tra cứu sự kiện 3 tháng trước nhưng log chỉ giữ 90 ngày. Cách tránh: đặt thời gian giữ log phù hợp với yêu cầu kiểm toán (ví dụ 1 năm) và gửi log lên S3 để lưu lâu.
+
+### Ví dụ đời thực
+Một công ty FinTech bị hành chính hỏi "ai đã thay đổi Security Group của database cho phép cổng 5432 từ 0.0.0.0/0 vào lúc nào?". Ban đầu không ai biết. Sau đó bật CloudTrail, tìm sự kiện AuthorizeSecurityGroupIngress, thấy một IAM user của một công ty đối tác đã thêm quy tắc vào lúc 14:20 hôm qua. Đồng thời AWS Config quy tắc **restricted-common-ports / custom rule cổng 5432** đánh dấu Security Group này NON_COMPLIANT vì mở cổng 5432 cho 0.0.0.0/0. Xử lý: thu hồi quy tắc, nói chuyện với đối tác, và đặt cảnh báo CloudWatch khi Config phát hiện Security Group mở cổng nhạy cảm. Thời gian trả lời câu hỏi giảm từ "không biết" xuống dưới 10 phút.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng AWS CloudTrail để ghi lại mọi lời gọi API (ai, khi nào, từ đâu, làm gì), trả lời câu hỏi "ai xóa bucket S3 hay thay đổi Security Group vào lúc nào"; và dùng AWS Config để ghi cấu hình tài nguyên theo thời gian và đánh giá quy tắc (ví dụ **restricted-common-ports** cho Security Group, custom rule cho cổng 5432), trả lời câu hỏi "tài nguyên này có tuân thủ quy tắc bảo mật không và từ khi nào vi phạm". CloudTrail tập trung sự kiện API, Config tập trung trạng thái cấu hình; hai dịch vụ cùng tạo khung kiểm toán đầy đủ. Tôi bật CloudTrail cho tất cả khu vực và gửi log lên S3 lưu lâu, gắn quy tắc Config quan trọng và xử lý kết quả NON_COMPLIANT chứ không để chỉ để trông. Liên hệ cấp cao hơn: tôi cũng nhắc đến GuardDuty phát hiện trộm dữ liệu và CloudTrail trong điều tra sự cố bảo mật — chủ đề tôi sẽ học sâu sau.
+`,
+  follow: [
+    'CloudTrail và AWS Config khác nhau ở điểm nào, và khi nào dùng cái nào?',
+    'Làm sao xử lý tự động khi AWS Config đánh dấu tài nguyên NON_COMPLIANT?',
+    'CloudTrail log nên giữ bao lâu để đáp ứng yêu cầu kiểm toán ngân hàng?'
+  ],
+  tags: ['AWS', 'CloudTrail', 'AWS Config', 'audit', 'compliance', 'security', 'mid'],
+  refs: [
+    { type: 'doc', title: 'AWS CloudTrail', url: 'https://aws.amazon.com/cloudtrail/' },
+    { type: 'doc', title: 'AWS Config', url: 'https://aws.amazon.com/config/' }
+  ]
+},
+{
+  id: 'aws-126',
+  topic: 'aws',
+  level: 'mid',
+  q: 'Ứng dụng Spring Boot chạy ở region ap-southeast-1 nhưng khách hàng ở nhiều khu vực truyền cảm thấy tải hình ảnh và file tĩnh chậm. Bạn dùng Amazon CloudFront như thế nào để tăng tốc và giảm tải cho ALB, và khi nào CloudFront không giúp ích?',
+  a: `**Tóm tắt:** Amazon CloudFront là mạng phân phối nội dung (CDN) của AWS: sao chép nội dung tĩnh (hình ảnh, CSS, JS, file) vào nhiều điểm hiện diện (edge location) gần khách, nên khách tải từ edge gần nhất thay vì đi xa về region gốc. CloudFront cũng giảm tải ALB (ít request đến origin hơn) và giảm chi phí data transfer ra Internet. CloudFront không giúp ích với nội dung động thay đổi liên tục (API, trang cá nhân hóa) vì mỗi request vẫn phải đi về origin.
+
+### Hiểu nhanh
+CloudFront giống một hệ thống chi nhánh của thư viện: sách phổ biến (hình ảnh, CSS, JS) được sao chép sang mọi chi nhánh gần nhà độc giả, nên độc giả mượn tại chi nhánh gần nhất chứ không phải đi về thư viện trung tâm (origin) xa xôi. Nhưng nếu sách là hồ sơ cá nhân được cập nhật mỗi phút (API cá nhân hóa), mỗi chi nhánh vẫn phải gọi thư viện trung tâm, thì CloudFront không giảm tải được.
+
+### Cơ chế từng bước
+1. **Tạo distribution**: trong CloudFront, tạo distribution, chọn origin là ALB (hoặc S3 bucket) chứa nội dung gốc, tên miền phân phối là d1234.cloudfront.net.
+2. **Cache behavior**: quy định đường dẫn nào được lưu cache (ví dụ /images/*, /css/*, /js/* lưu cache; /api/* không lưu cache, đi thẳng về origin). Thời gian lưu cache (TTL) tuỳ chỉnh, mặc định 24 giờ.
+3. **Khách truy cập**: khách truy cập d1234.cloudfront.net/images/logo.png. CloudFront kiểm tra edge gần nhất; nếu có bản sao trong thời gian TTL, trả về ngay (cache hit). Nếu không có hoặc hết hạn, CloudFront lấy từ origin, lưu vào edge và trả về khách (cache miss).
+4. **Giảm tải origin**: ít request đi về ALB hơn, ALB chịu ít tải hơn, chi phí data transfer từ origin ra Internet giảm.
+5. **Xóa cache khi cần (invalidation)**: nếu file tĩnh thay đổi trước hết hạn TTL, bạn tạo invalidation để CloudFront xóa bản sao cũ ở mọi edge.
+
+**Thuật ngữ:** CloudFront (mạng phân phối nội dung/CDN của AWS), edge location (điểm hiện diện của CloudFront gần khách), origin (nơi chứa nội dung gốc, ví dụ ALB hoặc S3), cache hit (khách nhận nội dung từ edge, không gọi origin), cache miss (edge không có, phải gọi origin), TTL (thời gian lưu cache), distribution (khuôn khổ CloudFront), invalidation (xóa bản sao cache trước hết hạn TTL), **Origin Access Control (OAC)** (kiểm soát truy cập origin S3), **custom header** (header bí mật CloudFront thêm, ALB kiểm tra để xác thực request từ CloudFront), **AWS Managed Prefix List** (danh sách CIDR của CloudFront do AWS quản lý, dùng trong Security Group).
+
+~~~text
+Khách ở Việt Nam --yêu cầu hình ảnh--> Edge location Singapore (cache hit, trả ngay)
+                                                      |
+                                                      | (nếu miss) lấy từ origin
+                                                      v
+                                                ALB ap-southeast-1 (origin)
+                                                |
+                                                v
+                                          Spring Boot
+~~~
+
+### Lỗi người mới hay mắc
+- **Đưa API động vào cache CloudFront.** Triệu chứng: khách A xem trang cá nhân hóa, CloudFront lưu và trả cho khách B (xem thông tin của khách A) — rò rỉ dữ liệu. Cách tránh: không cache đường dẫn /api/* và trang có cookie/phiên làm việc, chỉ cache nội dung tĩnh công khai.
+- **Quên invalidation khi cập nhật file tĩnh.** Triệu chứng: dev cập nhật logo.png nhưng khách vẫn thấy logo cũ trong 24 giờ (TTL mặc định). Cách tránh: tạo invalidation cho đường dẫn đã thay đổi, hoặc dùng tên file chứa phiên bản (ví dụ logo-v2.png).
+- **Cho CloudFront truy cập origin không bảo mật.** Triệu chứng: ai có tên miền CloudFront cũng có thể gọi origin ALB trực tiếp, bỏ qua WAF/rate limit. Cách tránh: dùng **Origin Access Control (OAC)** cho S3 origin; cho ALB origin, dùng **custom header** (CloudFront thêm header bí mật, ALB rule kiểm tra header đó) hoặc **AWS Managed Prefix List** cho CloudFront IP ranges trong Security Group ALB.
+
+### Ví dụ đời thực
+Một trang tin tức chạy Spring Boot ở ap-southeast-1, khách ở Hà Nội và Hồ Chí Minh tải hình ảnh bài viết. Ban đầu mọi request hình ảnh đi về ALB region, tải 2-3 giây và ALB CPU cao vào giờ cao điểm. Sau đó thêm CloudFront distribution trước ALB, cache /images/* với TTL 1 giờ. Kết quả: 85% request hình ảnh là cache hit từ edge Singapore, tải xuống dưới 500 ms, request đến ALB giảm 80%, chi phí data transfer từ ALB ra Internet giảm khoảng 60%. Lần cần cập nhật hình ảnh mới, dev tạo invalidation cho đường dẫn đó, khách thấy hình mới ngay.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng Amazon CloudFront (CDN của AWS) để sao chép nội dung tĩnh (hình ảnh, CSS, JS) vào nhiều edge location gần khách, nên khách tải từ edge gần nhất thay vì đi xa về region ap-southeast-1. Tôi tạo distribution trước ALB, thiết lập cache behavior để chỉ cache nội dung tĩnh công khai (/images/*, /css/*, /js/*), không cache API và trang cá nhân hóa. CloudFront giảm tải ALB (ít request đến origin), giảm chi phí data transfer ra Internet và tăng tốc tải trang. Nếu file tĩnh thay đổi trước hết hạn TTL, tôi tạo invalidation. Tôi không dùng CloudFront cho nội dung động thay đổi liên tục vì mỗi request vẫn phải về origin. Liên hệ cấp cao hơn: tôi cũng nhắc đến CloudFront cùng AWS WAF để chặn bot và DDoS ở edge — chủ đề tôi sẽ học sâu sau.
+`,
+  follow: [
+    'CloudFront cache hit và cache miss khác nhau thế nào, và TTL ảnh hưởng thế nào?',
+    'Tại sao không nên cache API hoặc trang có cookie vào CloudFront?',
+    'Invalidation là gì, và có cách nào tránh invalidation thường xuyên không?'
+  ],
+  tags: ['AWS', 'CloudFront', 'CDN', 'cache', 'ALB', 'edge location', 'mid'],
+  refs: [
+    { type: 'doc', title: 'Amazon CloudFront', url: 'https://aws.amazon.com/cloudfront/' }
+  ]
 }
 );
