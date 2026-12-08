@@ -7184,7 +7184,7 @@ window.DATA_INDEX = {
     ["qz-frontend-104","frontend","lead"],
     ["qz-frontend-105","frontend","senior"],
     ["qz-frontend-106","frontend","lead"],
-    ["qz-frontend-107","frontend","senior"],
+    ["qz-frontend-107","frontend","lead"],
     ["qz-frontend-108","frontend","senior"],
     ["qz-frontend-109","frontend","senior"],
     ["qz-frontend-110","frontend","lead"],

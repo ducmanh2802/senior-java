@@ -5903,9 +5903,9 @@ Mẫu này rất hợp khi tách logic ra composable mà vẫn muốn tham số 
   q: `SPA Vue (history mode) deploy cùng Spring Boot. Bạn thêm một controller fallback với @GetMapping nhận mọi path **không chứa dấu chấm** (pattern kiểu path: một đoạn không có dấu chấm) và trả về "forward:/index.html" để fix lỗi 404 khi refresh route sâu. Sau khi thêm, mọi request tới {{/api/orders}} không tồn tại cũng bị trả về index.html (HTML, 200) thay vì JSON 404. Vì sao và sửa thế nào?`,
   options: [
     'Pattern {{[^\\\\.]*}} loại trừ mọi path có dấu chấm nên {{/api/orders}} (không dấu chấm) khớp fallback; cần giới hạn fallback cho path không phải /api/**, hoặc dùng PathResourceResolver chỉ trả index.html khi request là navigation (Accept: text/html)',
-    '{{forward}} không hoạt động với @GetMapping, phải dùng redirect',
-    'Spring Boot không cho forward tới static resource, phải trả chuỗi HTML trực tiếp',
-    'Cần thêm {{.html}} vào pattern để loại trừ /api'
+    'Cách dùng {{forward:/index.html}} trong @GetMapping không được hỗ trợ bởi Spring MVC nên bắt buộc phải dùng redirect (HTTP 302) để trỏ về index.html, vì forward chỉ hoạt động với ViewResolver truyền thống và không áp dụng cho static resource trong classpath',
+    'Spring Boot không cho phép forward tới static resource nằm trong classpath nên buộc phải đọc file và trả chuỗi HTML trực tiếp trong controller, điều này dẫn đến mất status code và không tận dụng được static resource handling của Spring',
+    'Pattern {{[^\\\\.]*}} cần bổ sung {{.html}} vào biểu thức chính quy để có thể loại trừ được các endpoint /api, vì hiện tại pattern này khớp tất cả path không chứa dấu chấm bao gồm cả /api/orders và không phân biệt được asset với API'
   ],
   answer: 0,
   explain: `**Đáp án đúng: pattern không có dấu chấm vẫn khớp /api/orders; phải loại trừ /api/** hoặc chỉ fallback cho navigation.**
@@ -5917,10 +5917,14 @@ Cách sửa:
 - Dùng resource handler riêng cho SPA với {{PathResourceResolver}} chỉ trả index.html khi request là navigation (header {{Accept: text/html}}), còn {{/api/**}} để controller @RestController xử lý và trả 404 JSON.
 - Hoặc đặt fallback ở mức filter/forward có kiểm tra tiền tố {{/api/}}, {{/actuator/}} thì bỏ qua.
 
-### Vì sao các phương án khác sai
-- **forward không hoạt động**: {{forward:/index.html}} là cách chuẩn của Spring MVC để hiển thị view tĩnh.
-- **phải trả HTML trực tiếp**: không cần; forward giữ được status và reuse static handling.
-- **thêm .html vào pattern**: {{[^\\\\.]*}} đã loại path có dấu chấm; thêm .html không giải quyết /api.
+### Vì sao phương án "forward không hoạt động" sai
+{{forward:/index.html}} là cách chuẩn của Spring MVC để hiển thị view tĩnh, hoàn toàn hoạt động với @GetMapping.
+
+### Vì sao phương án "phải trả HTML trực tiếp" sai
+Không cần đọc file thủ công; forward giữ được status code và tái sử dụng cơ chế static handling của Spring.
+
+### Vì sao phương án "thêm .html vào pattern" sai
+{{[^\\\\.]*}} đã loại trừ path có dấu chấm; thêm {{.html}} không giải quyết được vấn đề /api không có dấu chấm.
 
 ### Liên hệ
 Đây chính là lý do câu "vì sao phải exclude /api/** khỏi fallback" quan trọng: nếu không, lỗi backend (404/500 JSON) bị "ngụy trang" thành HTML 200, frontend parse ra lỗi khó hiểu.
@@ -5929,38 +5933,30 @@ Cách sửa:
 },
 {
   id: 'qz-frontend-107',
-  topic: 'frontend', level: 'senior',
+  topic: 'frontend', level: 'lead',
   multi: true,
-
-  q: `Một trang SPA gọi nhiều API độc lập khi mount: {{/api/user}}, {{/api/orders}}, {{/api/config}}. Bạn muốn song song hoá và chỉ xử lý khi **tất cả** thành công. Hai phát biểu nào **đúng**? (Chọn 2)`,
+  q: 'SPA Vue history mode + Spring Boot static serving. Sau khi refresh route {{/orders/123}} nhận 404, bạn thêm handler fallback trả {{index.html}}. Khi test lại, {{/actuator/health}} trả HTML thay vì JSON, {{/favicon.ico}} cũng bị forward. Hai phát biểu nào **đúng** về nguyên nhân và sửa? (Chọn 2)',
   options: [
-    'Dùng {{Promise.all([p1, p2, p3])}}: chạy song song, resolve khi tất cả xong; nếu một cái reject thì cả cụm reject ngay',
-    'Dùng {{Promise.allSettled}}: luôn chờ tất cả kết thúc rồi trả mảng {status, value/reason}, kể cả khi có cái lỗi',
-    'Dùng {{await}} tuần tự từng request trong vòng for để đảm bảo thứ tự',
-    'Promise.all chạy tuần tự từng request rồi mới sang cái kế tiếp'
+    'Fallback catch-all ({{/**}}) khớp mọi path nên chặn actuator/static trước khi controller static handler xử lý; cần ưu tiên mapping /api/**, /actuator/**, static resources trước fallback.',
+    'Spring Boot không hỗ trợ actuator khi dùng fallback, phải tắt actuator hoặc chuyển actuator sang port riêng.',
+    'Vấn đề là favicon.ico không có đuôi .html nên fallback không phân biệt được; thêm đuôi .ico vào pattern fallback.',
+    'Chỉ cần thêm @ExceptionHandler trả JSON cho 404 thì actuator và favicon sẽ hoạt động lại bình thường.',
+    'Cấu hình {{PathResourceResolver}} chỉ trả index.html cho request navigation (Accept: text/html) là cách chuẩn thay vì controller fallback catch-all.'
   ],
-  answer: [0, 1],
-  explain: `**Đáp án đúng: Promise.all (song song, fail-fast) và Promise.allSettled (chờ tất cả, biết từng kết quả).**
+  answer: [0, 4],
+  explain: `**Đáp án đúng: (1) Fallback /** catch-all khớp mọi path nên chặn actuator/static trước static handler; phải ưu tiên /api/**, /actuator/**, static trước. (2) PathResourceResolver cho navigation là cách chuẩn thay vì controller catch-all.**
 
 ### Vì sao đúng
-- **Promise.all**: nhận mảng promise, khởi tạo tất cả **cùng lúc** (chạy song song). Khi mọi promise resolve, nó resolve với mảng kết quả theo đúng thứ tự đầu vào. Chỉ cần **một** promise reject, cả {{Promise.all}} reject ngay với lý do đó (fail-fast) — các request khác vẫn chạy nhưng kết quả bị bỏ.
-- **Promise.allSettled**: cũng chạy song song nhưng **không** fail-fast; nó chờ **mọi** promise kết thúc rồi trả mảng kết quả, mỗi phần tử có {{status}} là fulfilled hoặc rejected kèm {{value}} hoặc {{reason}}. Dùng khi muốn biết từng cái thành/bại (ví dụ hiển thị từng phần, cái nào lỗi thì báo riêng).
+- Khi dùng {{/** → forward:/index.html}} làm fallback, mapping này khớp mọi path. Request tới {{/actuator/health}} hoặc {{/favicon.ico}} bị forward về index.html trước khi actuator handler hoặc static resource handler kịp chạy.
+- Thứ tự ưu tiên đúng: (1) /api/** → @RestController, (2) /actuator/**, (3) static resources ({{/assets/**}}, {{/favicon.ico}}), (4) fallback /** cho SPA route còn lại (đặt order thấp nhất {{Ordered.LOWEST_PRECEDENCE}}).
+- Cách hiện đại hơn: dùng {{WebMvcConfigurer}} thêm {{PathResourceResolver}} chỉ trả index.html khi request là navigation (header {{Accept: text/html}}). Request API (Accept: application/json) sẽ không khớp, qua handler tiếp theo, actuator/static trả đúng.
 
 ### Vì sao các phương án khác sai
-- **await tuần tự trong for**: chạy **nối tiếp**, tổng thời gian bằng tổng các request — chậm hơn nhiều so với song song.
-- **Promise.all tuần tự**: sai bản chất; Promise.all khởi tạo song song.
+- **Spring Boot không hỗ trợ actuator khi có fallback**: sai; actuator vẫn hoạt động nếu mapping ưu tiên hơn fallback.
+- **favicon.ico thiếu .html**: sai; fallback /** khớp mọi path, không quan tâm đuôi.
+- **@ExceptionHandler 404 sửa được**: sai; forward index.html xảy ra **trước** khi DispatcherServlet ném 404, nên ExceptionHandler không bao giờ chạy.
 
-### Ví dụ
-~~~js
-const [user, orders, config] = await Promise.all([
-  api.getUser(), api.getOrders(), api.getConfig()
-]) // ~max(thời gian từng cái), không phải tổng
-~~~
-
-### Lưu ý
-Dù song song, mỗi request vẫn nên có timeout riêng; nếu không, một request treo làm cả cụm treo. Với axios có thể dùng {{AbortController}} để huỷ cả cụm khi component unmount.
-
-> Senior tip: mặc định gọi các API độc lập bằng Promise.all để giảm thời gian chờ; chỉ dùng allSettled khi nghiệp vụ yêu cầu xử lý từng kết quả độc lập.`
+> Senior tip: test sau config: curl -H "Accept: application/json" /actuator/health phải trả JSON 200; curl /favicon.ico phải trả ảnh, không phải HTML.`
 },
 {
   id: 'qz-frontend-108',
@@ -5968,13 +5964,13 @@ Dù song song, mỗi request vẫn nên có timeout riêng; nếu không, một 
 
   q: `Một component Vue 3 dùng {{v-for}} render danh sách, mỗi item có một component con giữ state nội bộ (ví dụ ô input đang gõ dở). Bạn đổi {{:key}} từ {{item.id}} sang {{index}} (vị trí). Khi người dùng xoá một item ở giữa danh sách, điều gì dễ xảy ra?`,
   options: [
-    'Không khác gì: key nào cũng cho kết quả giống nhau',
-    'Vue tái sử dụng component con theo vị trí nên state (nội dung input, focus) của item bị "lệch" sang item khác; dùng id ổn định để Vue di chuyển đúng component',
-    'Vue ném lỗi duplicate key ngay khi xoá',
-    'Đổi sang index làm danh sách render nhanh hơn mà không mất state'
+    'Không có khác biệt: key nào cũng cho kết quả giống nhau khi danh sách không đổi thứ tự và không có state nội bộ, nên index hay id đều như nhau',
+    'Vue tái sử dụng component con theo vị trí nên state (nội dung input, focus) của item bị "lệch" sang item khác; dùng id ổn định để Vue di chuyển đúng component và giữ state đi theo đúng item',
+    'Vue ném lỗi duplicate key ngay khi xoá một item ở giữa danh sách vì index bị trùng lặp sau khi các phần tử dịch lên',
+    'Đổi sang index làm danh sách render nhanh hơn và không mất state nội bộ vì Vue tối ưu theo vị trí'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: key theo index khiến state bị lệch; nên dùng id ổn định.**
+  explain: `**Đáp án đúng: Vue tái sử dụng component con theo vị trí nên state (nội dung input, focus) của item bị "lệch" sang item khác; dùng id ổn định để Vue di chuyển đúng component.**
 
 ### Vì sao đúng
 {{key}} là "danh tính" để Vue quyết định tái sử dụng (reuse) hay tạo mới phần tử khi danh sách đổi. Khi key là {{index}}, phần tử ở vị trí 0 luôn có key 0, vị trí 1 luôn key 1... Xoá item ở giữa làm mọi item phía sau **dịch lên một vị trí**, nhưng key theo index không đổi theo item — Vue tưởng đó là cùng phần tử cũ và **giữ lại state cũ** (input đang gõ, focus, component con). Kết quả: nội dung input "nhảy" sang item khác.
@@ -5982,9 +5978,9 @@ Dù song song, mỗi request vẫn nên có timeout riêng; nếu không, một 
 Khi key là {{item.id}} (ổn định theo bản ghi), Vue thấy đúng item nào bị xoá và di chuyển/loại bỏ đúng component, state đi theo đúng item.
 
 ### Vì sao các phương án khác sai
-- **key nào cũng như nhau**: chỉ đúng khi danh sách không đổi thứ tự và không có state nội bộ; có state thì khác hẳn.
-- **duplicate key**: index luôn khác nhau nên không trùng; id mới có thể trùng nếu dữ liệu hỏng.
-- **index nhanh hơn**: không có cải thiện tốc độ; còn gây bug state.
+- **Không có khác biệt**: chỉ đúng khi danh sách không đổi thứ tự và không có state nội bộ; có state thì khác hẳn.
+- **Ném lỗi duplicate key**: index luôn khác nhau nên không trùng; id mới có thể trùng nếu dữ liệu hỏng.
+- **Index nhanh hơn**: không có cải thiện tốc độ; còn gây bug state.
 
 ### Khi nào index chấp nhận được
 Danh sách **tĩnh**, không thêm/xoá/sắp xếp, item không có state nội bộ. Ngoài ra thì luôn ưu tiên id.
@@ -5997,13 +5993,13 @@ Danh sách **tĩnh**, không thêm/xoá/sắp xếp, item không có state nội
 
   q: `Frontend ({{https://app.example.com}}) gọi Spring Boot ({{https://api.example.com}}). CORS đã cấu hình đúng {{allowedOrigins}}, {{allowCredentials(true)}}, nhưng khi gửi request có cookie, trình duyệt vẫn chặn với lỗi "credentials mode is 'include' ... Access-Control-Allow-Origin header has a value 'https://app.example.com' ... but the request's redirect mode ...". Đâu là nguyên nhân khả dĩ nhất?`,
   options: [
-    'Thiếu {{Access-Control-Allow-Credentials: true}} ở response, hoặc server trả về một origin khác (ví dụ qua reverse proxy) khiến header không khớp chính xác origin của request',
-    'Cookie quá lớn nên trình duyệt chặn',
-    'Thiếu {{Content-Type: application/json}} ở request',
-    'Spring Security không hỗ trợ cookie cross-origin'
+    'Thiếu {{Access-Control-Allow-Credentials: true}} ở response, hoặc server trả về một origin khác (ví dụ qua reverse proxy) khiến header không khớp chính xác origin của request và trình duyệt từ chối cookie',
+    'Cookie quá lớn nên trình duyệt chặn; kích thước cookie vượt giới hạn 4KB gây lỗi CORS vì trình duyệt không gửi cookie vượt ngưỡng và coi như credentials mode thất bại',
+    'Thiếu {{Content-Type: application/json}} ở request khiến trình duyệt từ chối gửi cookie vì request không thuộc danh sách đơn giản và không có preflight phù hợp',
+    'Spring Security không hỗ trợ cookie cross-origin; cấu hình CORS không áp dụng cho Spring Security filter chain và bị chặn trước khi tới controller'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: thiếu Allow-Credentials, hoặc Allow-Origin không khớp chính xác origin (thường do reverse proxy).**
+  explain: `**Đáp án đúng: Thiếu {{Access-Control-Allow-Credentials: true}} ở response, hoặc server trả về một origin khác (ví dụ qua reverse proxy) khiến header không khớp chính xác origin của request.**
 
 ### Vì sao đúng
 Khi request có credentials (cookie), trình duyệt yêu cầu **đồng thời**:
@@ -6031,11 +6027,11 @@ Dùng tab Network xem OPTIONS và request thật: kiểm tra {{Access-Control-Al
   options: [
     'File asset có hash trong tên ({{app.abc123.js}}) nên đặt {{Cache-Control: public, max-age=31536000, immutable}} là hợp lý vì nội dung đổi thì tên đổi',
     '{{index.html}} nên {{Cache-Control: no-cache}} (hoặc max-age=0, must-revalidate) để trình duyệt luôn kiểm tra bản mới, tránh trỏ tới chunk cũ đã bị xoá',
-    'Cho {{index.html}} cache 1 năm để giảm tải server',
-    'Asset có hash thì không cần cache header, trình duyệt tự biết'
+    'Cho {{index.html}} cache 1 năm để giảm tải server vì HTML cũng tĩnh như asset',
+    'Asset có hash thì không cần cache header, trình duyệt tự biết khi nào cần tải lại'
   ],
   answer: [0, 1],
-  explain: `**Đáp án đúng: asset có hash cache dài immutable; index.html no-cache.**
+  explain: `**Đáp án đúng: (1) File asset có hash nên đặt Cache-Control public, max-age=31536000, immutable. (2) index.html nên Cache-Control no-cache để trình duyệt luôn kiểm tra bản mới.**
 
 ### Vì sao đúng
 - **Asset có hash** ({{app.abc123.js}}): nội dung thay đổi thì tên file đổi, nên có thể cache **vĩnh viễn** an toàn. {{immutable}} nói trình duyệt không cần revalidate ngay cả khi reload; {{max-age=31536000}} (1 năm) giảm tải băng thông.
@@ -6056,13 +6052,13 @@ Dùng tab Network xem OPTIONS và request thật: kiểm tra {{Access-Control-Al
 
   q: `Một component con nhận prop {{items}} (mảng) từ cha và **gán lại** {{props.items = []}} khi người dùng bấm "Xoá tất cả". Ngoài cảnh báo readonly, hậu quả **nghiêm trọng hơn** về mặt kiến trúc là gì?`,
   options: [
-    'Không có hậu quả gì, Vue cho phép',
-    'Component con đang tự thay đổi dữ liệu mà nó không sở hữu, phá vỡ luồng một chiều và khiến state bị chia sẻ ngoài tầm kiểm soát; đúng ra phải {{emit("clear")}} để cha (chủ sở hữu) cập nhật',
-    'Làm mảng bị đóng băng vĩnh viễn, không sửa được nữa',
-    'Khiến component cha bị unmount ngay lập tức'
+    'Không có hậu quả gì, Vue cho phép gán lại props mà không báo lỗi và component cha sẽ tự đồng bộ lại state sau đó',
+    'Component con đang tự thay đổi dữ liệu mà nó không sở hữu, phá vỡ luồng một chiều và khiến state bị chia sẻ ngoài tầm kiểm soát; đúng ra phải {{emit("clear")}} để cha (chủ sở hữu) cập nhật và giữ quyền sở hữu dữ liệu',
+    'Làm mảng bị đóng băng vĩnh viễn, không sửa được nữa do readonly protection và template sẽ không re-render',
+    'Khiến component cha bị unmount ngay lập tức khi con gán lại props vì Vue phát hiện vi phạm quy tắc một chiều'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: con tự sửa dữ liệu không sở hữu, phá luồng một chiều; phải emit để cha cập nhật.**
+  explain: `**Đáp án đúng: Component con đang tự thay đổi dữ liệu mà nó không sở hữu, phá vỡ luồng một chiều và khiến state bị chia sẻ ngoài tầm kiểm soát; đúng ra phải {{emit("clear")}} để cha (chủ sở hữu) cập nhật.**
 
 ### Vì sao đúng
 Trong Vue, **cha là chủ sở hữu** của dữ liệu truyền qua props; con chỉ đọc. Khi con tự gán {{props.items = []}}, nó vượt quyền sở hữu: về kỹ thuật (ở dev) bị readonly chặn, nhưng vấn đề gốc là **thiết kế**. Luồng một chiều tồn tại để bất kỳ ai đọc code cũng biết: muốn dữ liệu đổi, đi qua cha. Khi con tự ý sửa (hoặc mutate object/array nhận từ props), nhiều component cùng chia sẻ một mảng có thể sửa lẫn nhau, gây bug "ai đổi mà không rõ".
@@ -6073,7 +6069,7 @@ Cách đúng: con phát {{emit("clear")}}, cha bắt và tự cập nhật state
 ~~~
 
 ### Vì sao các phương án khác sai
-- **Không hậu quả**: sai, readonly đã chặn, và còn vi phạm kiến trúc.
+- **Không có hậu quả**: sai, readonly đã chặn, và còn vi phạm kiến trúc.
 - **Đóng băng vĩnh viễn**: readonly chỉ chặn ở dev, không "đóng băng" dữ liệu gốc.
 - **Cha bị unmount**: không liên quan.
 
@@ -6090,11 +6086,11 @@ Cách đúng: con phát {{emit("clear")}}, cha bắt và tự cập nhật state
   options: [
     'onMounted chạy khi component async được tạo và chèn vào DOM thật; với Suspense, điều này xảy ra sau khi async setup resolve, đúng lúc component thật thay thế fallback',
     'onMounted chạy ngay khi Suspense bắt đầu, trước cả khi async setup xong',
-    'onMounted không bao giờ chạy trong component async',
+    'onMounted không bao giờ chạy trong component async vì async component không có lifecycle',
     'onMounted chạy hai lần: một lần cho fallback, một lần cho component thật'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: onMounted chạy khi component async thật được chèn vào DOM, tức sau khi async setup resolve và thay thế fallback.**
+  explain: `**Đáp án đúng: onMounted chạy khi component async được tạo và chèn vào DOM thật; với Suspense, điều này xảy ra sau khi async setup resolve, đúng lúc component thật thay thế fallback.**
 
 ### Vì sao đúng
 {{onMounted}} luôn chạy **sau khi component được chèn vào DOM thật** (lúc đó mới đo được kích thước, focus...). Với {{<Suspense>}}, component async có {{async setup}}: Suspense chờ promise trong setup resolve xong mới render component thật. Trong lúc chờ, nó hiển thị {{#fallback}}. Khi setup resolve, component thật được tạo và mount → {{onMounted}} chạy đúng thời điểm fallback biến mất và DOM thật xuất hiện. Đây là lý do đo DOM trong onMounted của component async là chính xác.
@@ -6114,10 +6110,10 @@ Nếu cần chạy việc **trước** khi hiển thị (nạp dữ liệu để
   topic: 'frontend', level: 'mid',
   q: 'Component Vue 3 dùng {{reactive}} cho trạng thái form. Sau khi gọi API lấy dữ liệu, bạn gán lại toàn bộ object: {{form = response.data}}. Template hiển thị không thay đổi. Nguyên nhân chính là gì?',
   options: [
-    'response.data không phải reactive nên gán vào bị bỏ qua.',
-    'reactive không theo dõi việc gán lại biến, chỉ theo dõi mutate thuộc tính trên proxy gốc; template vẫn theo dõi proxy cũ.',
-    'reactive chỉ hoạt động với mảng, không dùng được với object form.',
-    'Phải dùng ref thay vì reactive để gán lại object được.'
+    'response.data không phải reactive nên gán vào bị bỏ qua, template không nhận được dữ liệu mới và sẽ không re-render',
+    'reactive không theo dõi việc gán lại biến, chỉ theo dõi mutate thuộc tính trên proxy gốc; template vẫn theo dõi proxy cũ nên không cập nhật',
+    'reactive chỉ hoạt động với mảng, không dùng được với object form nên form không cập nhật sau khi gán lại',
+    'Phải dùng ref thay vì reactive để gán lại object được; reactive không cho phép gán lại toàn bộ object và sẽ bị bỏ qua'
   ],
   answer: 1,
   explain: `**Đáp án đúng: reactive không theo dõi việc gán lại biến, chỉ theo dõi mutate thuộc tính trên proxy gốc; template vẫn theo dõi proxy cũ.**
@@ -6141,10 +6137,10 @@ bạn gán biến {{form}} trỏ đến object **mới**, không phải mutate o
   topic: 'frontend', level: 'mid',
   q: 'Bạn cần hiển thị tên user sau khi gọi API lấy theo id (async). Bạn viết {{computed(() => fetchUserName(id.value))}} nhưng tên không hiển thị và console không báo lỗi. Vì sao computed không dùng được cho async và cách làm đúng là gì?',
   options: [
-    'computed hỗ trợ async nếu trả về Promise.resolve().',
-    'Phải thêm async trước computed getter.',
-    'computed chỉ chạy đồng bộ, getter phải trả ngay giá trị; dùng watch id.value, gọi fetch, gán ref riêng để hiển thị.',
-    'computed không được gọi fetch, chỉ dùng với dữ liệu đã có.'
+    'computed hỗ trợ async nếu trả về Promise.resolve() để unwrap tự động và Vue sẽ đợi Promise resolve trước khi render',
+    'Phải thêm async trước computed getter để nó hoạt động như async function và await fetch bên trong',
+    'computed chỉ chạy đồng bộ, getter phải trả ngay giá trị; dùng watch id.value, gọi fetch, gán ref riêng để hiển thị và cập nhật template',
+    'computed không được gọi fetch, chỉ dùng với dữ liệu đã có sẵn trong state và không thể truy cập API'
   ],
   answer: 2,
   explain: `**Đáp án đúng: computed chỉ chạy đồng bộ, getter phải trả ngay giá trị; dùng watch id.value, gọi fetch, gán ref riêng để hiển thị.**
@@ -6172,10 +6168,10 @@ Template hiển thị {{userName}}.
   topic: 'frontend', level: 'senior',
   q: 'Danh sách sản phẩm render bằng {{v-for}}. Bạn dùng {{:key="Math.random()"}} để mỗi phần tử có key duy nhất. Mỗi lần state cha thay đổi (list re-render), điều gì xảy ra và tại sao điều này ảnh hưởng hiệu năng?',
   options: [
-    'Vue chỉ render lại phần tử đầu tiên, key random không ảnh hưởng.',
-    'Math.random() giúp Vue theo dõi tốt hơn, render nhanh hơn.',
-    'Key random không được phép, Vue báo lỗi biên dịch.',
-    'Vue tạo lại toàn bộ danh sách mỗi render vì key thay đổi, mất trạng thái input/form trong mỗi item và chậm.'
+    'Vue chỉ render lại phần tử đầu tiên, key random không ảnh hưởng đến các item còn lại và state được giữ nguyên',
+    'Math.random() giúp Vue theo dõi tốt hơn, render nhanh hơn so với key ổn định vì key luôn duy nhất',
+    'Key random không được phép, Vue báo lỗi biên dịch khi phát hiện key thay đổi liên tục trong v-for',
+    'Vue tạo lại toàn bộ danh sách mỗi render vì key thay đổi, mất trạng thái input/form trong mỗi item và chậm do mount/unmount toàn bộ'
   ],
   answer: 3,
   explain: `**Đáp án đúng: Vue tạo lại toàn bộ danh sách mỗi render vì key thay đổi, mất trạng thái input/form trong mỗi item và chậm.**
@@ -6195,10 +6191,10 @@ Key phải **ổn định giữa các lần render** để Vue diff biết phầ
   topic: 'frontend', level: 'senior',
   q: 'Component cha {{Parent}} render component con {{Child}}. Cả hai đều đăng ký {{onMounted}} để thao tác DOM. Khi mount lần đầu, hook nào chạy trước?',
   options: [
-    'onMounted của con chạy trước cha (Vue mount từ dưới lên: con xong rồi cha mới xong).',
-    'onMounted của cha chạy trước con.',
-    'Cả hai chạy cùng lúc, thứ tự không xác định.',
-    'Chỉ cha chạy, con không chạy vì con là child component.'
+    'onMounted của con chạy trước cha (Vue mount từ dưới lên: con xong rồi cha mới xong) và DOM của con đã sẵn sàng khi cha mount',
+    'onMounted của cha chạy trước con vì cha khởi tạo con và mount cha trước rồi mới mount con',
+    'Cả hai chạy cùng lúc, thứ tự không xác định do bất đồng bộ và lifecycle hook chạy song song',
+    'Chỉ cha chạy, con không chạy vì con là child component và không có lifecycle riêng'
   ],
   answer: 0,
   explain: `**Đáp án đúng: onMounted của con chạy trước cha (Vue mount từ dưới lên: con xong rồi cha mới xong).**
@@ -6219,10 +6215,10 @@ Do đó trong {{onMounted}} của cha, các ref trỏ vào phần tử DOM của
   topic: 'frontend', level: 'senior',
   q: 'Axios response interceptor tự refresh access token và **retry mọi request bị 401**, bao gồm cả {{POST /orders}} đặt hàng. Vì sao việc retry tự động request ghi dữ liệu là nguy hiểm và cách xử lý đúng là gì?',
   options: [
-    'Retry mọi request vì refresh thành công thì request cũ chắc chắn thành công lần sau.',
-    'Chỉ retry idempotent (GET, HEAD, PUT/DELETE idempotent); với POST không an toàn (đơn trùng), báo lỗi cho người dùng chọn thử lại.',
-    'POST an toàn retry vì server tự chặn đơn trùng.',
-    'Không retry gì cả, reload trang khi 401.'
+    'Retry mọi request vì refresh thành công thì request cũ chắc chắn thành công lần sau và không có rủi ro trùng lặp',
+    'Chỉ retry idempotent (GET, HEAD, PUT/DELETE idempotent); với POST không an toàn (đơn trùng), báo lỗi cho người dùng chọn thử lại sau khi xác thực lại',
+    'POST an toàn retry vì server tự chặn đơn trùng bằng idempotency key nên không lo tạo đơn hai lần',
+    'Không retry gì cả, reload trang khi 401 để người dùng đăng nhập lại từ đầu và tránh trùng lặp'
   ],
   answer: 1,
   explain: `**Đáp án đúng: chỉ retry idempotent (GET, HEAD, PUT/DELETE idempotent); với POST không an toàn (đơn trùng), báo lỗi cho người dùng chọn thử lại.**
@@ -6243,10 +6239,10 @@ Cách đúng: interceptor kiểm tra method, chỉ auto-retry GET/idempotent; v�
   topic: 'frontend', level: 'mid',
   q: 'Vue (localhost:5173) gửi request cross-origin đến Spring Boot với header tùy chỉnh {{X-Request-ID}}. Preflight OPTIONS nhận 200 nhưng request thật bị trình duyệt chặn. Nguyên nhân có thể là gì?',
   options: [
-    'Spring Boot không hỗ trợ header tùy chỉnh, phải dùng header chuẩn.',
-    'Preflight chỉ cần Access-Control-Allow-Origin, không cần Allow-Headers.',
-    'Phản hồi preflight thiếu Access-Control-Allow-Headers chứa X-Request-ID (và Authorization, Content-Type nếu dùng), nên trình duyệt chặn request thật.',
-    'Phải gửi cookie credentials mới gửi được header tùy chỉnh.'
+    'Spring Boot không hỗ trợ header tùy chỉnh, phải dùng header chuẩn thay vì X-Request-ID và không thể gửi header ngoài danh sách',
+    'Preflight chỉ cần Access-Control-Allow-Origin, không cần Allow-Headers vì header tùy chỉnh được phép mặc định khi preflight trả 200',
+    'Phản hồi preflight thiếu Access-Control-Allow-Headers chứa X-Request-ID (và Authorization, Content-Type nếu dùng), nên trình duyệt chặn request thật dù preflight trả 200',
+    'Phải gửi cookie credentials mới gửi được header tùy chỉnh vì credentials mode cho phép mọi header tùy chỉnh'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Phản hồi preflight thiếu Access-Control-Allow-Headers chứa X-Request-ID (và Authorization, Content-Type nếu dùng), nên trình duyệt chặn request thật.**
@@ -6270,7 +6266,7 @@ Preflight OPTIONS cho phép trình duyệt biết server chấp nhận những h
     'Xoá fallback, dùng hash mode (#/).',
     'Thêm @ExceptionHandler trả JSON cho 404.',
     'Tắt actuator và favicon.',
-    'Ưu tiên mapping /api/**, /actuator/**, static resources (/assets/**, /favicon.ico) trước fallback /** cho route SPA còn lại.'
+    'Ưu tiên mapping /api/**, /actuator/**, static resources (/assets/**, /favicon.ico) trước fallback /** cho route SPA còn lại để chúng trả đúng JSON và file.'
   ],
   answer: 3,
   explain: `**Đáp án đúng: Ưu tiên mapping /api/**, /actuator/**, static resources (/assets/**, /favicon.ico) trước fallback /** cho route SPA còn lại.**
@@ -6369,9 +6365,9 @@ Khi client gửi {{credentials: 'include'}} (cookie):
   q: 'Bạn được yêu cầu tham gia phỏng vấn một ứng viên vị trí Java mid làm cùng trong team. Đây là lần đầu bạn tham gia ở phía interviewer. Cách chuẩn bị và phỏng vấn hiệu quả nhất là gì?',
   options: [
     'Chuẩn bị sẵn 3–4 câu hỏi có cấu trúc (kinh nghiệm thực tế, giải quyết sự cố, làm việc nhóm), ghi chép câu trả lời, và cùng các interviewer khác so sánh sau phỏng vấn.',
-    'Đặt câu hỏi theo cảm hứng, ứng viên trả lời như thế nào thì đánh giá theo cảm nhận.',
-    'Để ứng viên tự giới thiệu, sau đó bạn giới thiệu công ty và công nghệ dùng cho cả buổi phỏng vấn.',
-    'Chỉ hỏi câu tricky về thuật toán vì đó là cách đánh giá khả năng code chính xác nhất.'
+    'Đặt câu hỏi theo cảm hứng, ứng viên trả lời như thế nào thì đánh giá theo cảm nhận và không cần ghi chép chi tiết',
+    'Để ứng viên tự giới thiệu, sau đó bạn giới thiệu công ty và công nghệ dùng cho cả buổi phỏng vấn thay vì hỏi về năng lực',
+    'Chỉ hỏi câu tricky về thuật toán vì đó là cách đánh giá khả năng code chính xác nhất và bỏ qua kỹ năng khác'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Chuẩn bị sẵn 3–4 câu hỏi có cấu trúc...**
@@ -6391,10 +6387,10 @@ Phỏng vấn có cấu trúc nghĩa là mọi ứng viên được hỏi cùng 
   topic: 'behavioral', level: 'senior',
   q: 'Bạn review pull request của lead kỹ thuật và thấy đoạn code có thể gây lỗi khi tải tăng đột biến (ví dụ: load toàn bộ bảng vào bộ nhớ). Cách phản hồi tốt nhất là gì?',
   options: [
-    'Không bình luận gì vì lead có cấp cao hơn, để tránh bị coi là khiêu khích.',
-    'Sửa lại đoạn code của lead trực tiếp trên pull request và merge để nhanh.',
+    'Không bình luận gì vì lead có cấp cao hơn, để tránh bị coi là khiêu khích và giữ quan hệ tốt với người quản lý',
+    'Sửa lại đoạn code của lead trực tiếp trên pull request và merge để nhanh, không cần chờ lead đồng ý',
     'Ghi nhận công đoạn lead đã làm, nêu lo ngại kèm lý do kỹ thuật và số liệu nếu có, gợi ý cách thay thế, rồi để lead quyết định cuối cùng.',
-    'Bình luận ngay rằng đoạn code này sai và yêu cầu làm lại ngay.'
+    'Bình luận ngay rằng đoạn code này sai và yêu cầu làm lại ngay để tránh rủi ro sản xuất'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Ghi nhận công đoạn lead đã làm, nêu lo ngại kèm lý do kỹ thuật và số liệu nếu có, gợi ý cách thay thế, rồi để lead quyết định cuối cùng.**
@@ -6437,9 +6433,9 @@ Module legacy không có test có nghĩa là bất kỳ thay đổi nào cũng l
   topic: 'behavioral', level: 'senior',
   q: 'Khách báo lỗi nghiêm trọng trên production và bạn cần hotfix ngay, nhưng team chưa có môi trường staging giống production. Cách xử lý an toàn nhất là gì?',
   options: [
-    'Sửa code trên máy local rồi push trực tiếp lên nhánh production để kịp giờ.',
-    'Yêu cầu khách chờ tới tuần sau khi team đã dựng staging xong.',
-    'Sửa trực tiếp trên server production qua terminal để nhanh nhất.',
+    'Sửa code trên máy local rồi push trực tiếp lên nhánh production để kịp giờ và không mất thời gian staging',
+    'Yêu cầu khách chờ tới tuần sau khi team đã dựng staging xong để kiểm tra an toàn trước khi deploy',
+    'Sửa trực tiếp trên server production qua terminal để nhanh nhất và không cần qua quy trình review',
     'Tạo nhánh hotfix, viết test tái hiện lỗi, kiểm tra kỹ trên local và qua bản build gần production nhất có thể, chuẩn bị kế hoạch rollback, rồi deploy và theo dõi sát sau đó.'
   ],
   answer: 3,
@@ -6461,9 +6457,9 @@ Hotfix vẫn phải tuân thủ quy trình cơ bản, chỉ cần rút ngắn: (
   q: 'Lần đầu bạn phụ trách on-call và vào lúc 23h nhận alert dịch vụ trả chậm. Bạn không chắc đây là sự cố thực hay chỉ là tremor nhẹ. Cách xử lý tốt nhất là gì?',
   options: [
     'Xác nhận alert ngay, kiểm tra dashboard và log cơ bản, nếu xác định là sự cố thì giảm thiểu ngay (ví dụ: tắt tính năng bị lỗi hoặc restart service) và gọi người có kinh nghiệm / lead hỗ trợ, đồng thời ghi lại timeline sự việc.',
-    'Bỏ qua alert, chờ sáng hôm sau mới hỏi đồng nghiệp.',
-    'Restart tất cả các service hy vọng khỏi lỗi.',
-    'Gửi email cho cả team vào sáng hôm sau.'
+    'Bỏ qua alert, chờ sáng hôm sau mới hỏi đồng nghiệp và hy vọng alert tự hết',
+    'Restart tất cả các service hy vọng khỏi lỗi mà không cần kiểm tra dashboard hay log trước',
+    'Gửi email cho cả team vào sáng hôm sau để báo cáo sự cố và chờ phản hồi'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Xác nhận alert ngay, kiểm tra dashboard và log cơ bản, nếu xác định là sự cố thì giảm thiểu ngay...**
@@ -6506,10 +6502,10 @@ Lỗi trên máy khách nhưng không tái hiện trên máy phát triển thư�
   topic: 'behavioral', level: 'mid',
   q: 'Bạn ước lượng tính năng X cần 3 tuần. Product manager ghi con số đó vào lộ trình và cam kết với khách là xong đúng 3 tuần. Bạn cho rằng đây là rủi ro. Cách phản hồi tốt nhất là gì?',
   options: [
-    'Đồng ý cam kết 3 tuần vì bạn đã ước lượng, rồi làm thêm giờ để kịp.',
-    'Báo cho khách trực tiếp rằng manager cam kết sai.',
+    'Đồng ý cam kết 3 tuần vì bạn đã ước lượng, rồi làm thêm giờ để kịp và hy vọng không có rủi ro',
+    'Báo cho khách trực tiếp rằng manager cam kết sai và làm mất niềm tin của khách với team',
     'Nói rõ đây là ước lượng (estimate) không phải cam kết (commitment), liệt kê các giả định và rủi ro (ví dụ: API đối tác chưa rõ, cần test hiệu năng), và đề xuất thêm buffer hoặc cắt phạm vi.',
-    'Làm im lặng để không làm manager khó xử.'
+    'Làm im lặng để không làm manager khó xử và hy vọng tính năng xong đúng hạn'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Nói rõ đây là ước lượng (estimate) không phải cam kết (commitment), liệt kê các giả định và rủi ro (ví dụ: API đối tác chưa rõ, cần test hiệu năng), và đề xuất thêm buffer hoặc cắt phạm vi.**
@@ -6529,9 +6525,9 @@ Lỗi trên máy khách nhưng không tái hiện trên máy phát triển thư�
   topic: 'behavioral', level: 'mid',
   q: 'Trong code review, đồng nghiệp nhiều lần nói code của bạn khó hiểu, đặt tên mơ hồ. Cách xử lý tốt nhất là gì?',
   options: [
-    'Xóa bình luận của đồng nghiệp và merge code của mình.',
-    'Bảo rằng code chạy đúng là quan trọng nhất, tên biến không ảnh hưởng.',
-    'Yêu cầu lead đánh giá lại toàn bộ code cũ của bạn.',
+    'Xóa bình luận của đồng nghiệp và merge code của mình mà không phản hồi',
+    'Bảo rằng code chạy đúng là quan trọng nhất, tên biến không ảnh hưởng và không cần sửa',
+    'Yêu cầu lead đánh giá lại toàn bộ code cũ của bạn để giải quyết tranh cãi',
     'Cảm ơn phản hồi, yêu cầu ví dụ cụ thể chỗ nào khó hiểu, học convention đặt tên / tách method, và áp dụng vào pull request sau.'
   ],
   answer: 3,
@@ -6575,10 +6571,10 @@ Mật khẩu ghi log dạng plain text là sự cố bảo mật (data exposure)
   topic: 'behavioral', level: 'mid',
   q: 'Bạn mới tham gia dự án và không hiểu rõ quy trình kinh doanh (ví dụ: quy trình duyệt đơn hàng), nhưng sợ hỏi thì có vẻ không am hiểu. Cách làm tốt nhất là gì?',
   options: [
-    'Dự đoán quy trình từ code cũ và xây dựng theo cách mình nghĩ.',
+    'Dự đoán quy trình từ code cũ và xây dựng theo cách mình nghĩ mà không xác nhận với người am hiểu domain',
     'Lập danh sách câu hỏi, hẹn giờ 30–45 phút với analyst, lead hoặc người dùng nghiệp vụ, ghi lại câu trả lời, rồi gửi bản tóm tắt ngắn để xác nhận lại.',
-    'Hỏi liên tục trong khi làm việc để không bỏ sót gì, làm gián đoạn đồng nghiệp nhiều lần.',
-    'Làm theo cách mình hiểu và hy vọng đúng, sửa sau nếu có người chỉ ra.'
+    'Hỏi liên tục trong khi làm việc để không bỏ sót gì, làm gián đoạn đồng nghiệp nhiều lần và không nhóm câu hỏi',
+    'Làm theo cách mình hiểu và hy vọng đúng, sửa sau nếu có người chỉ ra và không cần xác nhận'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Lập danh sách câu hỏi, hẹn giờ 30–45 phút với analyst, lead hoặc người dùng nghiệp vụ, ghi lại câu trả lời, rồi gửi bản tóm tắt ngắn để xác nhận lại.**
