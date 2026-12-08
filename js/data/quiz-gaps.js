@@ -3888,35 +3888,32 @@ onUnmounted(stop) // dọn dẹp gọn
   topic: 'frontend', level: 'lead',
   q: `SPA Vue 3 + Spring Boot: production build ra {{index.html}} và assets. Nginx reverse proxy trước Spring Boot. Cấu hình Nginx **tốt nhất** cho SPA fallback + API proxy + static cache?`,
   options: [
-    'location / { try_files $uri $uri/ /index.html; } location /api { proxy_pass http://spring:8080; }',
+    'location / { try_files $uri $uri/ /index.html; } location /api { proxy_pass http://spring:8080; } location /assets { expires 1y; add_header Cache-Control "public, immutable"; } location = /index.html { add_header Cache-Control "no-cache, must-revalidate"; }',
     'location / { try_files $uri $uri/ @fallback; } location @fallback { rewrite ^ /index.html last; } location /api { proxy_pass http://spring:8080; } location /assets { expires 1y; add_header Cache-Control "public, immutable"; }',
-    'location / { proxy_pass http://spring:8080; } (Spring Boot lo fallback + static).',
-    'location / { root /var/www; try_files $uri /index.html; } location /api { proxy_pass http://spring:8080; }'
+    'location / { proxy_pass http://spring:8080; } location /assets { expires 1y; add_header Cache-Control "public, immutable"; } (Spring Boot tự phục vụ static và fallback SPA route, không dùng Nginx cache).',
+    'location / { root /var/www; try_files $uri /index.html; } location /api { proxy_pass http://spring:8080; } location /assets { expires 1y; add_header Cache-Control "public, immutable"; } location = /index.html { add_header Cache-Control "no-cache"; }'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Nginx phục vụ static assets (cache 1y immutable), proxy /api về Spring, fallback /index.html cho SPA route.**
 
 ### Tách trách nhiệm (Best Practice)
 1. **Nginx serve static assets**: nhanh hơn, offload Spring Boot, cache header tối ưu.
-   - Code block bên dưới
 2. **Nginx proxy /api**: Spring Boot chỉ lo API.
-   - Code block bên dưới
 3. **Nginx SPA fallback**: route không khớp asset/api → {{index.html}}.
-   - Code block bên dưới
 
 ### Cấu hình Nginx hoàn chỉnh
 ~~~nginx
 server {
   listen 80;
   root /var/www/html;  # build output (index.html + assets/)
-  
+
   # 1. Static assets - cache 1 năm immutable
   location /assets/ {
     expires 1y;
     add_header Cache-Control "public, immutable";
     try_files $uri =404;
   }
-  
+
   # 2. API proxy to Spring Boot
   location /api/ {
     proxy_pass http://spring:8080;
@@ -3924,7 +3921,7 @@ server {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
   }
-  
+
   # 3. SPA fallback (history mode)
   location / {
     try_files $uri $uri/ @fallback;
@@ -3932,7 +3929,7 @@ server {
   location @fallback {
     rewrite ^ /index.html last;
   }
-  
+
   # 4. index.html - no cache
   location = /index.html {
     add_header Cache-Control "no-cache, must-revalidate";
@@ -3940,10 +3937,10 @@ server {
 }
 ~~~
 
-### Vì sao các phương án còn lại sai
-- **try_files $uri $uri/ /index.html**: hoạt động nhưng không tách cache header cho assets/index.html; rewrite @fallback sạch hơn.
-- **Proxy tất cả về Spring**: Spring phải serve static + fallback + API → chậm, phức tạp, cache header khó tinh chỉnh.
-- **root /var/www try_files $uri /index.html**: thiếu proxy /api, thiếu cache header assets.
+### Vì sao các phương án khác sai
+- **try_files $uri $uri/ /index.html (không có @fallback, có cache assets)**: hoạt động cho phần lớn route SPA nhưng thiếu vị trí rõ ràng cho index.html (không có location = /index.html no-cache) và không tách biệt fallback thành khối riêng, khó bảo trì hơn.
+- **Proxy tất cả về Spring (bao gồm static/assets)**: Spring Boot phải vừa serve static vừa xử lý fallback SPA và API → chậm, phức tạp, cache header cho asset khó tinh chỉnh, offload không được cho Nginx.
+- **root /var/www + try_files $uri /index.html (không @fallback)**: dùng thử file trực tiếp là index.html cho mọi đường dẫn không khớp, thiếu khối @fallback rõ ràng; không có proxy /api trong bản gốc nên API sẽ bị cố lấy thành file static.
 
 > Senior tip: luôn serve static bằng Nginx/CDN. Spring Boot chỉ chạy API. Fallback ở Nginx tránh round-trip Spring cho route SPA.`
 },
@@ -3952,10 +3949,10 @@ server {
   topic: 'behavioral', level: 'senior',
   q: 'Ba người khác nhau cùng giao cho bạn ba việc "gấp" trong cùng một buổi sáng: một hotfix production, một yêu cầu gấp từ khách hàng lớn, và một báo cáo cần cho cuộc họp chiều. Bạn chưa kịp làm gì. Cách xử lý tốt nhất là gì?',
   options: [
-    'Làm việc của khách hàng lớn trước vì khách hàng luôn đúng, hai việc kia để sau.',
+    'Làm việc của khách hàng lớn trước vì khách hàng luôn đúng, hai việc kia để sau, hy vọng hotfix production có thể đợi mà không gây ảnh hưởng lớn cho hệ thống.',
     'Hỏi nhanh từng người: việc nào đang chặn doanh thu hoặc gây mất dữ liệu, việc nào có deadline cứng; dựa vào tác động và deadline để xếp thứ tự, rồi báo lại cho những việc không kịp làm ngay.',
-    'Làm cả ba cùng lúc bằng cách mở nhiều cửa sổ và chuyển qua lại cho nhanh.',
-    'Chọn việc dễ nhất làm trước để có cảm giác hoàn thành, rồi mới tới việc khó.'
+    'Làm cả ba cùng lúc bằng cách mở nhiều cửa sổ và chuyển qua lại cho nhanh, hy vọng mọi việc đều xong đúng hạn mà không bỏ sót bất cứ thứ gì, dù chất lượng từng việc dễ sa giảm do chuyển ngữ cảnh liên tục.',
+    'Chọn việc dễ nhất làm trước để có cảm giác hoàn thành, rồi mới tới việc khó, dù công việc quan trọng có thể bị trễ hơn dự kiến, khiến việc có tác động lớn bị dồn cuối cùng.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Hỏi nhanh từng người: việc nào đang chặn doanh thu hoặc gây mất dữ liệu, việc nào có deadline cứng; dựa vào tác động và deadline để xếp thứ tự, rồi báo lại cho những việc không kịp làm ngay.**
@@ -3975,10 +3972,10 @@ Khi nhiều việc cùng "gấp", từ "gấp" không phải là tiêu chí xế
   topic: 'behavioral', level: 'mid',
   q: 'Một reviewer để lại bình luận code review rất khó chịu: "Đoạn này viết cẩu thả, ai cho merge cũng được à?". Bạn thấy bị xúc phạm. Cách phản hồi tốt nhất là gì?',
   options: [
-    'Trả lời lại gay gắt để bảo vệ mình và chỉ ra lỗi của reviewer.',
-    'Im lặng, merge luôn cho xong để tránh cãi nhau.',
+    'Trả lời lại gay gắt để bảo vệ mình và chỉ ra lỗi của reviewer, khẳng định đoạn code của mình viết đúng rồi, không lắng nghe ý kiến đóng góp.',
+    'Im lặng, merge luôn cho xong để tránh cãi nhau, dù đoạn code vẫn còn vấn đề chưa được xử lý và có thể gây lỗi sau này.',
     'Tách cảm xúc khỏi nội dung: hỏi lại cụ thể chỗ nào chưa ổn (đúng/sai, thiếu test, hiệu năng), cảm ơn góp ý, sửa phần hợp lý và giải thích ngắn phần bạn cho là có lý do.',
-    'Báo cáo reviewer với lead vì đã dùng lời lẽ thiếu tôn trọng.'
+    'Báo cáo reviewer với lead vì đã dùng lời lẽ thiếu tôn trọng, ngay sau phản hồi đầu tiên mà không trao đổi trực tiếp trước, leo thang quá sớm.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Tách cảm xúc khỏi nội dung: hỏi lại cụ thể chỗ nào chưa ổn (đúng/sai, thiếu test, hiệu năng), cảm ơn góp ý, sửa phần hợp lý và giải thích ngắn phần bạn cho là có lý do.**
@@ -4021,9 +4018,9 @@ Onboard tốt = giảm ma sát + đặt kỳ vọng. Chuẩn bị sẵn môi tr�
   topic: 'behavioral', level: 'senior',
   q: 'Bạn phát hiện một lỗi mình vừa deploy có thể gây sai số liệu trong báo cáo, nhưng hiện chưa ai phàn nàn, và sửa ngay thì phải thông báo cho cả team. Cách xử lý tốt nhất là gì?',
   options: [
-    'Âm thầm sửa và deploy lại, không nói gì vì chưa ai biết, tránh làm mọi người lo.',
-    'Chờ xem có ai báo lỗi không, nếu vài ngày không sao thì thôi.',
-    'Nói rằng dữ liệu đầu vào sai để không bị quy trách nhiệm.',
+    'Âm thầm sửa và deploy lại, không nói gì vì chưa ai biết, tránh làm mọi người lo lắng và hy vọng lỗi không bị phát hiện và không ảnh hưởng báo cáo.',
+    'Chờ xem có ai báo lỗi không, nếu vài ngày không sao thì thôi, không chủ động khắc phục sớm và để sai số liệu lan rộng.',
+    'Nói rằng dữ liệu đầu vào sai để không bị quy trách nhiệm, đẩy lỗi sang nguồn dữ liệu thay vì nhận sai của bản thân, không chủ động sửa.',
     'Chủ động báo ngay cho team và lead về khả năng sai số liệu, mức ảnh hưởng và phương án sửa; minh bạch để team quyết định có cần thông báo khách hàng không.'
   ],
   answer: 3,
@@ -4044,10 +4041,10 @@ Onboard tốt = giảm ma sát + đặt kỳ vọng. Chuẩn bị sẵn môi tr�
   topic: 'behavioral', level: 'mid',
   q: 'Giữa sprint, một stakeholder xin thêm một tính năng "nhỏ, chỉ mất 5 phút" nhưng thực tế phải đụng vào nhiều module. Cách xử lý tốt nhất là gì?',
   options: [
-    'Nhận làm ngay vì "nhỏ", cố nhét vào sprint hiện tại.',
+    'Nhận làm ngay vì "nhỏ", cố nhét vào sprint hiện tại, không hỏi rõ phạm vi thực tế ảnh hưởng bao nhiêu module và có thể gây trễ sprint.',
     'Cảm ơn và ghi nhận yêu cầu, giải thích chi phí thực (các module bị ảnh hưởng, rủi ro trễ), rồi đề xuất đưa vào sprint sau hoặc đổi lấy một việc khác ra khỏi sprint.',
-    'Từ chối thẳng vì đã hết phạm vi sprint, không bàn thêm.',
-    'Làm lén ngoài giờ để không ảnh hưởng sprint.'
+    'Từ chối thẳng vì đã hết phạm vi sprint, không bàn thêm và không đưa ra giải pháp thay thế cho stakeholder, gây cảm giác không hợp tác.',
+    'Làm lén ngoài giờ để không ảnh hưởng sprint, che giấu khối lượng công việc thật khỏi team và quản lý, dẫn đến đánh giá sai capacity.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Cảm ơn và ghi nhận yêu cầu, giải thích chi phí thực (các module bị ảnh hưởng, rủi ro trễ), rồi đề xuất đưa vào sprint sau hoặc đổi lấy một việc khác ra khỏi sprint.**
@@ -4090,10 +4087,10 @@ Trong sự cố, mục tiêu số một là **giảm thời gian người dùng 
   topic: 'behavioral', level: 'mid',
   q: 'Bạn review code của một đồng nghiệp và thấy nhiều vấn đề. Cách viết bình luận review tốt nhất là gì?',
   options: [
-    'Viết "Code này tệ, làm lại đi" cho nhanh và dứt khoát.',
-    'Không bình luận gì, tự sửa hết rồi merge để khỏi mất thời gian.',
+    'Viết "Code này tệ, làm lại đi" cho nhanh và dứt khoát, không nêu lý do kỹ thuật hay gợi ý sửa, làm tác giả không biết cần sửa chỗ nào.',
+    'Không bình luận gì, tự sửa hết rồi merge để khỏi mất thời gian, khiến tác giả không học được gì từ review và bạn trở thành nút thắt cổ chai.',
     'Nêu vấn đề kèm lý do và gợi ý cụ thể (ví dụ chỗ này dễ NullPointer, nên dùng Optional hoặc kiểm tra null), phân loại "chặn merge" và "nên cải thiện", giữ giọng tôn trọng.',
-    'Thu hồi quyền merge của đồng nghiệp đó.'
+    'Thu hồi quyền merge của đồng nghiệp đó, hình phạt không tương xứng và vượt thẩm quyền cho một PR, làm mất niềm tin trong team.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Nêu vấn đề kèm lý do và gợi ý cụ thể (ví dụ chỗ này dễ NullPointer, nên dùng Optional hoặc kiểm tra null), phân loại "chặn merge" và "nên cải thiện", giữ giọng tôn trọng.**
@@ -4137,9 +4134,9 @@ Deadline là cam kết, và khi biết sẽ trễ thì **báo sớm** là bắt 
   q: 'Bạn phát hiện một lỗi trong code của đồng nghiệp đã lên production, do một giả định sai của họ. Cách xử lý tốt nhất là gì?',
   options: [
     'Trao đổi riêng với đồng nghiệp trước, chỉ ra giả định sai và cách sửa; nếu cần thì cùng viết postmortem tập trung vào quy trình, không quy tội cá nhân.',
-    'Nói to trong group chat để mọi người biết ai gây lỗi.',
-    'Âm thầm sửa, không cho đồng nghiệp biết để tránh họ xấu hổ.',
-    'Để nguyên, chờ chính đồng nghiệp đó tự phát hiện.'
+    'Nói to trong group chat để mọi người biết ai gây lỗi, bêu tên công khai trước cả team, phá hoại an toàn tâm lý.',
+    'Âm thầm sửa, không cho đồng nghiệp biết để tránh họ xấu hổ, đồng nghiệp không học được từ lỗi và có thể lặp lại sau này.',
+    'Để nguyên, chờ chính đồng nghiệp đó tự phát hiện, mặc dù lỗi đang ảnh hưởng người dùng trên production và tiếp tục gây thiệt hại.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Trao đổi riêng với đồng nghiệp trước, chỉ ra giả định sai và cách sửa; nếu cần thì cùng viết postmortem tập trung vào quy trình, không quy tội cá nhân.**
@@ -4159,9 +4156,9 @@ Khi lỗi là của người khác, senior xử lý theo nguyên tắc "blameles
   topic: 'behavioral', level: 'mid',
   q: '4 giờ chiều thứ Sáu, một quản lý (không phải kỹ thuật) yêu cầu deploy gấp một thay đổi lớn lên production "để kịp cuối tuần", bỏ qua quy trình test. Cách phản hồi tốt nhất là gì?',
   options: [
-    'Deploy ngay vì quản lý đã yêu cầu, trách nhiệm thuộc về họ.',
-    'Từ chối thẳng và nói quy trình là bất di bất dịch.',
-    'Deploy một nửa rồi xem sao.',
+    'Deploy ngay vì quản lý đã yêu cầu, trách nhiệm thuộc về họ, không tính đến rủi ro sự cố cuối tuần khi thiếu người trực và thay đổi lớn chưa được kiểm thử kỹ, hậu quả do cả team chịu.',
+    'Từ chối thẳng và nói quy trình là bất di bất dịch, không đề xuất phương án an toàn hơn hay thương lượng với quản lý về thời điểm triển khai, trông như cản trở.',
+    'Deploy một nửa rồi xem sao, chấp nhận trạng thái không nhất quán trên production khi chỉ thực hiện một phần thay đổi lớn mà không có kế hoạch rollback rõ ràng.',
     'Nêu rủi ro cụ thể (deploy cuối tuần thiếu người trực, thay đổi lớn chưa test dễ gây sự cố kéo dài), đề xuất phương án an toàn hơn: deploy sáng thứ Hai, hoặc nếu bắt buộc thì có người trực và kế hoạch rollback.'
   ],
   answer: 3,
@@ -4206,10 +4203,10 @@ Khi lỗi là của người khác, senior xử lý theo nguyên tắc "blameles
   topic: 'frontend', level: 'mid',
   q: 'Khi nào dùng {{computed}} thay vì {{watch}} trong Vue 3?',
   options: [
-    'Khi cần chạy side-effect (gọi API) khi dữ liệu đổi',
+    'Khi cần chạy side-effect (gọi API) khi dữ liệu đổi, computed là nơi phù hợp nhất.',
     'Khi cần giá trị dẫn xuất từ state và tự cache khi dependency không đổi',
-    'Khi cần debounce input người dùng',
-    'Khi cần theo dõi deep mutation của object'
+    'Khi cần debounce input người dùng, computed tự động làm giảm tần suất gọi.',
+    'Khi cần theo dõi deep mutation của object, computed không thể theo dõi kiểu đó.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Khi cần giá trị dẫn xuất từ state và tự cache khi dependency không đổi**
@@ -4229,10 +4226,10 @@ Khi lỗi là của người khác, senior xử lý theo nguyên tắc "blameles
   topic: 'frontend', level: 'senior',
   q: 'Trong {{v-for}}, vì sao không nên dùng index làm {{:key}} khi danh sách có thêm/xóa ở giữa?',
   options: [
-    'Vì Vue không cho phép index làm key',
-    'Vì key trùng nhau gây lỗi compile',
+    'Vì Vue không cho phép index làm key, sẽ gây lỗi biên dịch ngay lập tức.',
+    'Vì key trùng nhau gây lỗi compile, Vue không nhận diện được từng phần tử.',
     'Vì tái sử dụng component sai, state nội bộ bị lệch (input focus, animation)',
-    'Vì hiệu năng giảm do always re-render'
+    'Vì hiệu năng giảm do always re-render, toàn bộ danh sách vẽ lại mỗi lần.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Vì tái sử dụng component sai, state nội bộ bị lệch (input focus, animation)**
@@ -4278,9 +4275,9 @@ onMounted chạy sau khi DOM đã sẵn sàng (truy cập ref DOM được). onU
   q: 'Axios interceptor xử lý refresh token đúng nên làm thế nào khi nhận 401?',
   options: [
     'Gọi refresh rồi retry request gốc, dùng queue để tránh gọi refresh nhiều lần',
-    'Refresh mỗi request để đảm bảo token mới',
-    'Logout ngay khi gặp 401',
-    'Bỏ qua 401 và trả cache'
+    'Refresh mỗi request để đảm bảo token mới, gây refresh storm khi nhiều request cùng hết hạn.',
+    'Logout ngay khi gặp 401, khiến người dùng bị thoát phiên bất ngờ dù chỉ token hết hạn.',
+    'Bỏ qua 401 và trả cache, người dùng nhận dữ liệu cũ hoặc không xác thực.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Gọi refresh rồi retry request gốc, dùng queue để tránh gọi refresh nhiều lần**
@@ -4300,10 +4297,10 @@ Khi nhiều request đồng thời hết hạn, chỉ một request nên gọi r
   topic: 'frontend', level: 'senior',
   q: 'CORS preflight OPTIONS request bị Spring Security chặn 401. Nguyên nhân và fix?',
   options: [
-    'Preflight không gửi cookie nên Spring Security reject; disable CORS',
+    'Preflight không gửi cookie nên Spring Security reject; disable CORS để bỏ qua vấn đề và giảm bảo mật.',
     'Spring Security bảo vệ endpoint OPTIONS; cần permitAll cho OPTIONS và cấu hình CorsFilter trước SecurityFilterChain',
-    'Trình duyệt không gửi preflight',
-    'Dùng proxy frontend là cách duy nhất'
+    'Trình duyệt không gửi preflight, nên Spring Security không kiểm tra CORS và bỏ qua cấu hình CORS đã đặt.',
+    'Dùng proxy frontend là cách duy nhất, cấu hình CORS đúng trên server là không đủ và phải bảo trì hai hệ thống.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Spring Security bảo vệ endpoint OPTIONS; cần permitAll cho OPTIONS và cấu hình CorsFilter trước SecurityFilterChain**
@@ -4324,9 +4321,9 @@ Preflight OPTIONS không có credential/Authorization, nhưng Spring Security v�
   q: 'Deploy SPA (Vue/React) cùng Spring Boot: route client-side như /users/123 refresh bị 404. Fix đúng?',
   options: [
     'Thêm controller trả index.html cho mọi path không phải API/static',
-    'Đổi tất cả route thành hash mode',
-    'Cấu hình Spring Boot serve static only',
-    'Tắt client-side routing'
+    'Đổi tất cả route thành hash mode, URL xấu và kém thân thiện SEO.',
+    'Cấu hình Spring Boot serve static only, không xử lý fallback route.',
+    'Tắt client-side routing, mất đi lợi thế của SPA và URL sạch.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Thêm controller trả index.html cho mọi path không phải API/static**
@@ -4346,10 +4343,10 @@ SPA client-side routing: server phải trả index.html cho các path không ph�
   topic: 'frontend', level: 'mid',
   q: 'Vue 3: {{ref}} vs {{reactive}} — khi nào dùng reactive?',
   options: [
-    'Khi lưu primitive value',
+    'Khi lưu primitive value, reactive là lựa chọn đúng nhất.',
     'Khi lưu object/array cần theo dõi deep mutation',
-    'Khi cần unwrap trong template',
-    'Khi cần replace toàn bộ object bằng gán mới'
+    'Khi cần unwrap trong template, chỉ ref được unwrap.',
+    'Khi cần replace object bằng gán mới, reactive giữ reactivity.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Khi lưu object/array cần theo dõi deep mutation**
@@ -4394,10 +4391,10 @@ Refresh token nên lưu HttpOnly Secure cookie để tránh XSS; và phải có 
   topic: 'frontend', level: 'senior',
   q: 'SPA fallback với Spring Boot: vì sao không nên forward mọi path including /api/** về index.html?',
   options: [
-    'Vì index.html không chứa API data',
+    'Vì index.html không chứa API data, nên không thể forward yêu cầu API về nó và frontend nhận HTML thay vì JSON.',
     'Vì API 404 nên trả JSON error, không HTML; forward sẽ làm frontend parse HTML thành JSON lỗi',
-    'Vì Spring Security chặn',
-    'Vì static resource không load'
+    'Vì Spring Security chặn request API khi forward về HTML, làm sai luồng CORS.',
+    'Vì static resource không load, nhưng không phải lý do chính của lỗi fallback API.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Vì API 404 nên trả JSON error, không HTML; forward sẽ làm frontend parse HTML thành JSON lỗi**
@@ -4418,10 +4415,10 @@ Nếu API endpoint không tồn tại hoặc lỗi, response phải là JSON (c�
   topic: 'frontend', level: 'mid',
   q: `Trong Vue 3, bạn có state {{user}} là object {name, age}. Khi nào dùng {{ref}} thay vì {{reactive}}?`,
   options: [
-    'Luôn dùng reactive cho object, ref chỉ cho primitive',
+    'Luôn dùng reactive cho object, ref chỉ cho primitive và không thể chứa object lồng nhau.',
     'Dùng ref nếu cần gán lại toàn bộ object (user = newUser); dùng reactive nếu chỉ mutate thuộc tính',
-    'ref và reactive giống hệt nhau, chọn tuỳ ý',
-    'reactive không theo dõi nested object'
+    'ref và reactive giống hệt nhau, chọn tu ý không có sự khác biệt nào về cơ chế.',
+    'reactive không theo dõi nested object, chỉ theo dõi thuộc tính trên cùng và bỏ qua con.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Dùng ref nếu cần gán lại toàn bộ object; dùng reactive nếu chỉ mutate thuộc tính**
@@ -4464,10 +4461,10 @@ computed cache kết quả, chỉ recompute khi deps thay đổi; phù hợp der
   topic: 'frontend', level: 'senior',
   q: `v-for render list users. Vì sao key nên là user.id thay vì index?`,
   options: [
-    'Index nhanh hơn',
+    'Index nhanh hơn nên không ảnh hưởng đến hiệu năng render.',
     'Dùng index gây reuse sai component state khi insert/delete giữa list',
-    'Vue yêu cầu id',
-    'id giúp sort'
+    'Vue yêu cầu id làm key, không cho phép dùng index làm định danh.',
+    'id giúp sort danh sách theo thứ tự mong muốn của developer.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: index gây reuse sai component state khi insert/delete**
@@ -4510,10 +4507,10 @@ onMounted chạy sau DOM render, an toàn fetch. onUnmounted cleanup subscriptio
   topic: 'frontend', level: 'senior',
   q: `Axios interceptor refresh token: 401 response → refresh → retry original request. Pitfall chính?`,
   options: [
-    'Refresh token hết hạn',
+    'Refresh token hết hạn, nên client không thể lấy token mới khi nhận 401.',
     'Nhiều request đồng thời cùng refresh → race condition, cần queue',
-    'CORS',
-    'Token không lưu'
+    'CORS chặn request refresh token do không cấu hình header phù hợp.',
+    'Token không lưu, nên không có gì để refresh khi nhận 401.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: nhiều request đồng thời cùng refresh → race**
@@ -4556,10 +4553,10 @@ Spring Security chặn OPTIONS → 403 preflight fail. Cần permitAll OPTIONS v
   topic: 'frontend', level: 'mid',
   q: `SPA (Vue) deploy cùng Spring Boot: route /users/123 refresh 404. Sửa thế nào?`,
   options: [
-    'Thêm @GetMapping("/users/{id}") trả index.html',
+    'Thêm @GetMapping("/users/{id}") trả index.html cho từng route client-side.',
     'Cấu hình fallback: non-API, non-static paths forward index.html',
-    'Dùng hash router',
-    'Tăng server timeout'
+    'Dùng hash router để tránh lỗi 404 khi refresh trang.',
+    'Tăng server timeout để trang load lâu hơn và không bị 404.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: fallback non-API/non-static → index.html**
@@ -4580,9 +4577,9 @@ SPA client-side routing; server phải trả index.html cho unknown routes (tr�
   q: `Vue 3 watch vs watchEffect: khác biệt chính?`,
   options: [
     'watchEffect tự track deps, chạy ngay; watch cần chỉ định source',
-    'watchEffect không cleanup',
-    'watch chạy ngay mặc định',
-    'watchEffect chỉ chạy 1 lần'
+    'watchEffect không có cơ chế cleanup, không thể hủy tác vụ cũ.',
+    'watch chạy ngay mặc định mà không cần thiết lập immediate.',
+    'watchEffect chỉ chạy một lần và không theo dõi thay đổi sau đó.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: watchEffect auto-track deps + immediate; watch explicit source**
@@ -4602,10 +4599,10 @@ watchEffect tự động theo dõi reactive deps trong callback và chạy ngay.
   topic: 'frontend', level: 'mid',
   q: `ref vs reactive: truy cập trong template khác nhau thế nào?`,
   options: [
-    'ref cần .value trong template',
-    'reactive cần .value',
+    'ref cần .value trong template để hiển thị giá trị.',
+    'reactive cần .value trong template để truy cập thuộc tính.',
     'Cả hai không cần .value trong template (auto unwrap)',
-    'Cả hai cần .value'
+    'Cả hai cần .value trong template như trong script.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: template auto-unwrap cả ref và reactive**
@@ -4625,10 +4622,10 @@ Trong template, ref top-level auto unwrap; reactive property truy cập trực t
   topic: 'frontend', level: 'senior',
   q: `SPA fallback: vì sao phải exclude /api/** khỏi fallback?`,
   options: [
-    'Vì index.html không chứa API data',
+    'Vì index.html không chứa API data, nên không thể forward về nó.',
     'Vì API 404 nên trả JSON error, không HTML; forward sẽ làm frontend parse HTML thành JSON lỗi',
-    'Vì Spring Security chặn',
-    'Vì static resource không load'
+    'Vì Spring Security chặn request API khi forward về HTML.',
+    'Vì static resource không load, nhưng không phải lý do chính.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: API 404 trả JSON, forward HTML gây parse lỗi**
@@ -4648,10 +4645,10 @@ Nếu API endpoint không tồn tại/lỗi, response phải JSON. Forward index
   topic: 'behavioral', level: 'mid',
   q: 'Bạn được giao một task mới trong sprint, nhưng nhận ra nó sẽ đụng vào code bạn không hiểu rõ và đồng nghiệp phụ trách module đó đang bận. Cách xử lý tốt nhất là gì?',
   options: [
-    'Tự mò và sửa code của người khác để không làm phiền đồng nghiệp.',
-    'Yêu cầu đồng nghiệp dừng việc đang làm để giải thích ngay.',
+    'Tự mò và sửa code của người khác để không làm phiền đồng nghiệp, nhưng dễ phá vỡ invariant ẩn trong module.',
+    'Yêu cầu đồng nghiệp dừng việc đang làm để giải thích ngay, làm gián đoạn công việc của người khác và giảm tập trung của họ.',
     'Ghi rõ các giả định và câu hỏi, đưa ra PR nhỏ với test, và hẹn đồng nghiệp review khi rảnh; meanwhile làm phần không phụ thuộc.',
-    'Trì hoãn task cho tới khi đồng nghiệp rảnh hoàn toàn.'
+    'Trì hoãn task cho tới khi đồng nghiệp rảnh hoàn toàn, làm mất thời gian sprint và thường không cần thiết.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Ghi rõ các giả định và câu hỏi, đưa ra PR nhỏ với test, và hẹn đồng nghiệp review khi rảnh; meanwhile làm phần không phụ thuộc.**
@@ -4694,10 +4691,10 @@ Một buổi trình bày tốt phải trả lời "tại sao mọi người nên
   topic: 'behavioral', level: 'senior',
   q: 'Trong một cuộc họp, bạn không đồng ý với quyết định kiến trúc của lead. Cách xử lý tốt nhất là gì?',
   options: [
-    'Im lặng trong họp rồi phàn nàn sau với đồng nghiệp.',
-    'Challenging gay gắt trong họp để chứng minh bạn đúng.',
+    'Im lặng trong họp rồi phàn nàn sau với đồng nghiệp, không giải quyết vấn đề và tạo tâm lý tiêu cực.',
+    'Challenging gay gắt trong họp để chứng minh bạn đúng, biến cuộc họp thành cuộc chiến cá nhân và làm hỏng khí hậu.',
     'Đặt câu hỏi làm rõ lý do và rủi ro, nêu quan điểm kèm evidence, rồi chấp nhận quyết định của lead nếu họ vẫn giữ quan điểm.',
-    'Bỏ họp và viết email phản đối sau.'
+    'Bỏ họp và viết email phản đối sau, thiếu chuyên nghiệp và dễ bị hiểu sai ngữ cảnh, không giải quyết ngay.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Đặt câu hỏi làm rõ lý do và rủi ro, nêu quan điểm kèm evidence, rồi chấp nhận quyết định của lead nếu họ vẫn giữ quan điểm.**
@@ -4717,10 +4714,10 @@ Disagree and commit: senior có quyền và trách nhiệm nêu quan điểm kè
   topic: 'behavioral', level: 'senior',
   q: 'Bạn đang phỏng vấn và được hỏi "Bạn xử lý thất bại thế nào?". Câu trả lời tốt nhất nên chứa yếu tố nào?',
   options: [
-    'Nói rằng bạn chưa bao giờ thất bại lớn.',
+    'Nói rằng bạn chưa bao giờ thất bại lớn, thiếu tự nhận thức và không ai tin.',
     'Kể một thất bại thật, nguyên nhân, bài học, và cách bạn thay đổi để không lặp lại.',
-    'Đổ lỗi cho đồng nghiệp hoặc công cụ.',
-    'Kể một thất bại nhỏ không quan trọng để tránh bị đánh giá.'
+    'Đổ lỗi cho đồng nghiệp hoặc công cụ, cho thấy bạn không sở hữu sai lầm của bản thân.',
+    'Kể một thất bại nhỏ không quan trọng để tránh bị đánh giá, câu trả lời sáo rỗng.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Kể một thất bại thật, nguyên nhân, bài học, và cách bạn thay đổi để không lặp lại.**
