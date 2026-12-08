@@ -12668,19 +12668,19 @@ map.compute(k, (key, v) -> v == null ? 1 : v + 1);
     'Virtual threads luôn nhanh hơn platform thread trong mọi loại tải'
   ],
   answer: [1, 2],
-  explain: `**Đáp án đúng: (B) không giúp CPU-bound; (C) dùng per-task, không pool.**
+  explain: `**Đáp án đúng: "Không nên dùng virtual threads cho bài toán CPU-bound..." và "Nên tạo một virtual thread riêng cho mỗi task...".**
 
 ### Virtual thread là gì
 - Virtual thread (JEP 444) là thread "mỏng" do JVM quản lý, không gắn cứng 1-1 với OS thread. Khi nó gặp thao tác chặn (I/O, sleep), JVM **tháo (unmount)** nó khỏi carrier thread để thread khác chạy → hàng nghìn virtual thread song song mà không tốn tài nguyên OS.
 - Vì rẻ, khuyến nghị chính thức là **mỗi task một virtual thread**, không tái dùng qua pool (khác hẳn platform thread).
 
-### Tại sao (B) và (C) đúng
-- **(B)**: CPU-bound đã dùng hết lõi; virtual thread chỉ tối ưu **thời gian chờ (blocking)**, không tạo thêm lõi → không tăng throughput tính toán.
-- **(C)**: pooling virtual thread là phản tác dụng (mất lợi thế chi phí thấp, dễ lỗi state bẩn); hãy để mỗi request một virtual thread.
+### Tại sao hai phương án trên đúng
+- **CPU-bound không được cải thiện**: CPU-bound đã dùng hết lõi; virtual thread chỉ tối ưu **thời gian chờ (blocking)**, không tạo thêm lõi → không tăng throughput tính toán.
+- **Per-task, không pooling**: pooling virtual thread là phản tác dụng (mất lợi thế chi phí thấp, dễ lỗi state bẩn); hãy để mỗi request một virtual thread.
 
 ### Tại sao các phương án sai
-- **A) pool virtual thread**: sai, đi ngược khuyến nghị per-task.
-- **D) luôn nhanh hơn**: sai, CPU-bound không nhanh hơn; lợi ích nằm ở khả năng mở rộng khi có nhiều blocking.
+- **"Không nên tạo pool cố định..."**: sai, đi ngược khuyến nghị per-task — virtual thread rẻ nên không cần pool.
+- **"Virtual threads không luôn nhanh hơn..."**: sai về ý nghĩa, mặc dù câu nói đúng sự thật nhưng không phải khuyến nghị thiết kế; lợi ích chính nằm ở khả năng mở rộng khi có nhiều blocking I/O.
 
 > Senior tip: virtual thread hợp với I/O-bound (gọi DB, HTTP, Kafka); với CPU-bound vẫn dùng platform thread pool sized theo số lõi.`
 },
@@ -12697,10 +12697,10 @@ map.compute(k, (key, v) -> v == null ? 1 : v + 1);
   explain: `**Đáp án đúng: LongAdder.**
 
 ### Vì sao LongAdder nhanh nhất khi tranh chấp cao
-- {{volatile long}} + {{++}}: {{++}} không atomic → **mất số** (sai kết quả), loại đầu tiên.
-- {{AtomicLong}}: dùng CAS (compare-and-set). Khi 200 thread cùng ghi một ô, CAS thất bại liên tục phải **retry** → tốn CPU, throughput giảm mạnh (hiện tượng "CAS contention").
-- {{synchronized}}: **serialize** mọi lần tăng → chỉ một thread vào tại một thời điểm, nghẽn cổ chai.
-- {{LongAdder}}: chia bộ đếm thành nhiều **cell** (mảng), mỗi thread ghi vào cell riêng (theo hash) → giảm tranh chấp; khi cần đọc {{sum()}} mới gộp. Ghi song song gần như không đụng nhau → nhanh nhất khi contention cao.
+- **volatile long + counter++**: phép {{++}} không atomic → **mất số** (sai kết quả), loại đầu tiên.
+- **AtomicLong**: dùng CAS (compare-and-set). Khi 200 thread cùng ghi một ô, CAS thất bại liên tục phải **retry** → tốn CPU, throughput giảm mạnh (hiện tượng "CAS contention").
+- **synchronized block**: **serialize** mọi lần tăng → chỉ một thread vào tại một thời điểm, nghẽn cổ chai.
+- **LongAdder**: chia bộ đếm thành nhiều **cell** (mảng), mỗi thread ghi vào cell riêng (theo hash) → giảm tranh chấp; khi cần đọc {{sum()}} mới gộp. Ghi song song gần như không đụng nhau → nhanh nhất khi contention cao.
 
 ### Khi nào chọn cái nào
 - Contention thấp: {{AtomicLong}} gọn và đủ.
@@ -12708,9 +12708,9 @@ map.compute(k, (key, v) -> v == null ? 1 : v + 1);
 - Cần đọc giá trị chính xác liên tục: cân nhắc, vì {{sum()}} chỉ là ảnh chụp nhất thời.
 
 ### Tại sao các phương án sai
-- **A**: sai kết quả (không atomic).
-- **B**: đúng nhưng chậm hơn LongAdder khi tranh chấp cao.
-- **C**: đúng nhưng serialize, chậm nhất trong nhóm đúng.
+- **volatile long + counter++**: sai kết quả (không atomic).
+- **AtomicLong**: đúng về mặt logic nhưng chậm hơn LongAdder khi tranh chấp cao do CAS retry.
+- **synchronized block**: đúng về mặt logic nhưng serialize hoàn toàn, chậm nhất trong nhóm đúng.
 
 > Senior tip: LongAdder cho metric/counter tần suất cao (số request, số event); chỉ cần con số tổng cuối, không cần đọc realtime từng khoảnh khắc.`
 },
@@ -12724,16 +12724,16 @@ map.compute(k, (key, v) -> v == null ? 1 : v + 1);
     'Khi chỉ cần đảm bảo visibility của một giá trị đơn được ghi một lần'
   ],
   answer: [0, 2],
-  explain: `**Đáp án đúng: (A) count++ và (C) check-then-act.**
+  explain: `**Đáp án đúng: "Khi tăng bộ đếm bằng count++..." và "Khi cần kiểm tra-rồi-hành-động...".**
 
 ### volatile làm được gì và không làm được gì
 - volatile đảm bảo **visibility** (mọi thread thấy giá trị mới nhất) và **ordering** (happens-before), nhưng **không đảm bảo atomicity** cho các thao tác gồm nhiều bước.
-- **(A) {{count++}}**: là 3 bước đọc–cộng–ghi; hai thread có thể đọc cùng giá trị → mất số. Cần {{AtomicInteger}} hoặc {{synchronized}}.
-- **(C) check-then-act**: ví dụ {{if (!map.containsKey(k)) map.put(k, v);}} — giữa "kiểm tra" và "hành động" thread khác chen vào → sai. Cần {{computeIfAbsent}}/lock.
+- **count++**: là 3 bước đọc–cộng–ghi; hai thread có thể đọc cùng giá trị → mất số. Cần {{AtomicInteger}} hoặc {{synchronized}}.
+- **check-then-act**: ví dụ {{if (!map.containsKey(k)) map.put(k, v);}} — giữa "kiểm tra" và "hành động" thread khác chèn vào → sai. Cần {{computeIfAbsent}}/lock.
 
-### Tại sao các phương án sai (chọn nhầm)
-- **(B) cờ dừng {{volatile boolean running}}**: đây chính là **trường hợp volatile ĐỦ** — một cờ boolean, ghi/đọc đơn giản, chỉ cần visibility. Không cần lock.
-- **(D) visibility một giá trị ghi một lần**: cũng là việc volatile làm tốt → không cần thêm.
+### Tại sao các phương án sai (volatile ĐỦ trong hai trường hợp này)
+- **cờ dừng volatile boolean running**: đây chính là **trường hợp volatile ĐỦ** — một cờ boolean, ghi/đọc đơn giản, chỉ cần visibility. Không cần lock.
+- **visibility một giá trị ghi một lần**: cũng là việc volatile làm tốt → không cần thêm.
 
 > Senior tip: quy tắc nhanh — volatile cho "một giá trị, một người ghi, nhiều người đọc" (flag); cần atomic khi có "đọc rồi mới ghi" hoặc nhiều biến phải nhất quán cùng nhau.`
 },
@@ -12741,10 +12741,10 @@ map.compute(k, (key, v) -> v == null ? 1 : v + 1);
   id: 'qz-concurrency-105', topic: 'concurrency', level: 'mid',
   q: 'Bạn gọi nhiều {{CompletableFuture.supplyAsync(() -> blockingIoCall())}} mà KHÔNG truyền executor. Rủi ro chính là gì?',
   options: [
-    'Mọi call chạy tuần tự trên main thread',
+    'Mọi call chạy tuần tự trên main thread thay vì song song, khiến throughput giảm mạnh',
     'Chúng chạy trên ForkJoinPool.commonPool dùng chung; các call blocking làm cạn kiệt pool, ảnh hưởng cả tác vụ khác (parallel stream...)',
     'Ném RejectedExecutionException',
-    'Tự động tạo một thread mới cho mỗi call'
+    'Tự động tạo một thread mới cho mỗi call thay vì dùng pool, gây tràn bộ nhớ'
   ],
   answer: 1,
   explain: `**Đáp án đúng: dùng chung ForkJoinPool.commonPool → blocking làm cạn kiệt pool.**
@@ -12758,9 +12758,9 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 ~~~
 
 ### Tại sao các phương án sai
-- **A) tuần tự trên main**: sai, supplyAsync luôn chạy async trên pool, không phải main.
-- **C) RejectedExecutionException**: commonPool không từ chối kiểu này.
-- **D) thread mới mỗi call**: sai, dùng pool chung chứ không tạo thread mới.
+- **Mọi call chạy tuần tự trên main thread**: sai, supplyAsync luôn chạy async trên pool, không phải main thread.
+- **Ném RejectedExecutionException**: commonPool không từ chối task kiểu này; nó chỉ làm chậm do worker bị chiếm dụng.
+- **Tự động tạo thread mới mỗi call**: sai, dùng pool chung chứ không tạo thread mới.
 
 > Senior tip: không bao giờ chạy blocking I/O trên commonPool; tạo executor riêng (có hàng đợi giới hạn, đặt tên thread) và truyền vào các hàm *Async. Đây là lỗi production rất phổ biến khi dùng CompletableFuture.`
 },
