@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-08",
+  "editor": "claude",
+  "intro": "Hôm nay có ba bài AWS đáng đọc cho dev Java làm backend: cách thay vòng lặp consumer Kafka tự viết bằng MSK + Lambda (kèm các bẫy lặng lẽ), khuyến nghị tắt parallel query tự động trên Aurora PostgreSQL, và case Meltwater chuyển Elasticsearch sang Graviton4. Ngoài ra là bản tin Spring tuần này với Spring AI 2.1 Session API và báo cáo Datadog về việc Java 21 vượt Java 17.",
+  "items": [
+    {
+      "title_vi": "Thay vòng lặp consumer Kafka tự viết bằng Amazon MSK + Lambda: cái gì chuyển đi, cái gì vẫn của bạn",
+      "title": "Retire your Kafka consumer loop with Amazon MSK and AWS Lambda",
+      "url": "https://aws.amazon.com/blogs/architecture/retire-your-kafka-consumer-loop-with-amazon-msk-and-aws-lambda/",
+      "source": "AWS Architecture Blog",
+      "category": "cloud",
+      "summary": "Bài đề xuất mô hình mỗi topic một event source mapping, một Lambda và một read model DynamoDB, thay cho poll loop, bảng inbox, sweeper và job retry tự viết. Tác giả đo trên cluster thật và chỉ ra ba bẫy: filter criteria chỉ khớp với **value** của message chứ không khớp Kafka header (sai thì im lặng, không lỗi); chỉ đích S3 mới giữ nguyên record lỗi, SQS chỉ có metadata; retry chỉ phát lại từ offset lỗi thấp nhất đến hết batch. Idempotency, thứ tự và lag alarm vẫn do bạn đảm nhiệm.",
+      "why": "Nhiều team Java vẫn tự viết consumer Kafka với bảng claim bằng {{SELECT ... FOR UPDATE SKIP LOCKED}}. Bài cho thấy phần nào có thể giao cho dịch vụ managed và phần nào (idempotency, ordering) không bao giờ chuyển đi được, rất hợp để bàn trade-off khi thiết kế event pipeline.",
+      "interview_q": "Bạn có consumer Kafka tự viết gồm poll loop, bảng inbox và job sweeper. Bạn sẽ chuyển sang Lambda event source mapping thế nào, xử lý poison record và retry ra sao, và những trách nhiệm nào vẫn phải tự giữ?",
+      "related": ["microservices-009", "microservices-020", "microservices-006", "aws-028"],
+      "tags": ["kafka", "lambda", "msk"]
+    },
+    {
+      "title_vi": "Parallel query trên Aurora/RDS PostgreSQL: vì sao nên tắt tự động với OLTP",
+      "title": "Parallel query in Amazon Aurora PostgreSQL and Amazon RDS for PostgreSQL, Part 2: Challenges, monitoring, and best practices",
+      "url": "https://aws.amazon.com/blogs/database/parallel-query-in-amazon-aurora-postgresql-and-amazon-rds-for-postgresql-part-2-challenges-monitoring-and-best-practices/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Planner có thể tự chuyển cùng một query từ index scan nhanh sang parallel sequential scan khi index bloat, thống kê cũ, tham số đổi hoặc prepared statement chuyển sang generic plan. Mỗi worker là một backend process đầy đủ nên CPU bị nhân lên và dễ gây sập dây chuyền khi tải cao. AWS khuyến nghị đặt {{max_parallel_workers_per_gather = 0}} cho OLTP rồi bật chọn lọc cho truy vấn phân tích; Aurora PostgreSQL 18 trở lên đã để mặc định là 0.",
+      "why": "Dev Java chạy Spring Boot + Hibernate trên PostgreSQL thường gặp trường hợp query chạy tốt khi test nhưng chậm đột ngột trên production. Hiểu việc plan có thể đổi theo tham số và prepared statement giúp bạn chẩn đoán đúng thay vì chỉ nhìn EXPLAIN với giá trị thử.",
+      "interview_q": "Một query API bình thường tốn vài ms nhưng thỉnh thoảng làm CPU Aurora PostgreSQL tăng vọt, và EXPLAIN ANALYZE của bạn lại không thấy gì bất thường. Bạn điều tra thế nào và vai trò của generic plan, parallel worker là gì?",
+      "related": ["aws-004", "db-037"],
+      "tags": ["postgresql", "aurora", "performance"]
+    },
+    {
+      "title_vi": "Meltwater chuyển tầng warm của Elasticsearch sang Graviton4: nhanh gấp đôi, ít node hơn",
+      "title": "How Meltwater boosted Elasticsearch performance with AWS Graviton4",
+      "url": "https://aws.amazon.com/blogs/architecture/how-meltwater-boosted-elasticsearch-performance-with-aws-graviton4/",
+      "source": "AWS Architecture Blog",
+      "category": "cloud",
+      "summary": "Meltwater chạy cluster Elasticsearch tự quản hơn 300 node. Tầng warm từ 204 node I3en được thay bằng khoảng 180 node I8ge (Graviton4), chia nhiều giai đoạn từ tháng 1 đến 3/2026, không phải đổi code ứng dụng. Bài ghi nhận median search dưới 1 giây dưới tải đỉnh (I3en khó giữ dưới 5 giây) và hơn 100% QPS mỗi node so với I3en. Tầng vector chuyển từ 35 node M7gd sang 30 node I8g, giảm 33% chi phí. Kết quả là số liệu của chính Meltwater.",
+      "why": "Graviton là đòn bẩy giảm chi phí đáng kể cho hệ thống Java trên AWS, và bài đưa ra quy trình di chuyển cụ thể: benchmark trước, giữ capacity, đổi node theo đợt vào cuối tuần, kiểm tra tải rồi mới tiếp tục.",
+      "interview_q": "Bạn cần chuyển một cluster tìm kiếm đang chạy x86 sang Graviton mà không downtime. Bạn lên kế hoạch benchmark, di chuyển theo đợt và rollback thế nào, và cần kiểm tra gì trên ứng dụng Java?",
+      "related": ["aws-045"],
+      "tags": ["graviton", "elasticsearch", "cost"]
+    },
+    {
+      "title_vi": "This Week in Spring 8/12: Spring AI 2.1 có Session API, Java 21 vượt Java 17 theo Datadog",
+      "title": "This Week in Spring - December 8th, 2026",
+      "url": "https://spring.io/blog/2026/12/08/this-week-in-spring-december-8th-2026",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring AI 2.1 thêm Session API: session là một event log chỉ-thêm, ứng dụng giữ toàn bộ lịch sử còn model chỉ thấy một phép chiếu, hỗ trợ compaction, recall và workflow human-in-the-loop sống sót qua restart. Stream Source 0.8.0 là thư viện streaming kiểu pull tương thích virtual thread (1.0 dự kiến tháng 5/2027). Bản tin cũng trích báo cáo State of Java 2026 của Datadog: Java 21 đã vượt Java 17 và nhiều service vẫn dùng GC mặc định.",
+      "why": "Cho biết hướng đi của Spring AI (agent, session) và xu hướng nâng cấp LTS ngoài thực tế. Nếu service còn ở Java 17 hoặc dùng GC mặc định mà chưa đo, đây là lý do để xem lại.",
+      "interview_q": "Công ty bạn đang chạy Java 17 và GC mặc định. Bạn thuyết phục team nâng lên Java 21 thế nào, đo đạc gì trước và sau, và cân nhắc gì khi chọn G1, ZGC?",
+      "related": ["jvm-015"],
+      "tags": ["spring-ai", "java21", "jvm"]
+    },
+    {
+      "title_vi": "Amazon DocumentDB 8.x: New Query Planner, nén zstd và Graviton4",
+      "title": "How Amazon DocumentDB 8.x delivers superior price-performance",
+      "url": "https://aws.amazon.com/blogs/database/how-amazon-documentdb-8-x-delivers-superior-price-performance/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "AWS nêu DocumentDB 8.x có New Query Planner (NQP V3) nhanh hơn tới 10x với find/update dùng index và tới 7x với aggregation pipeline; nén theo từ điển bằng zstd cho thấy giảm lưu trữ 64% trong thử nghiệm (350 GB xuống 125 GB) nhưng throughput ghi thấp hơn (85 so với 142 MB/s của LZ4) và CPU cao hơn. Trên r8g, throughput tăng 70–84% so với 5.0 trên r6g. Đây là số liệu benchmark do AWS công bố.",
+      "why": "Nếu service Java của bạn dùng MongoDB/DocumentDB, bài cho thấy trade-off cụ thể giữa dung lượng, CPU và throughput ghi khi chọn nén, và việc nâng phiên bản có thể giảm chi phí.",
+      "interview_q": "Khi chọn thuật toán nén cho kho document (LZ4 so với zstd), bạn đánh đổi gì giữa dung lượng, CPU và throughput ghi, và bạn sẽ benchmark với dữ liệu nào?",
+      "related": ["aws-045"],
+      "tags": ["documentdb", "mongodb", "compression"]
+    },
+    {
+      "title_vi": "IBM tự động hoá quản trị IAM access key: tuân thủ từ 49,3% lên 100% trong 26 ngày",
+      "title": "How IBM automated IAM access key governance at enterprise scale",
+      "url": "https://aws.amazon.com/blogs/architecture/how-ibm-automated-iam-access-key-governance-at-enterprise-scale/",
+      "source": "AWS Architecture Blog",
+      "category": "cloud",
+      "summary": "IBM xử lý lượng lớn access key dài hạn trên hơn 200 tài khoản AWS bằng vòng đời gồm bốn lớp: phát hiện liên tục, thông báo tăng dần, thực thi theo chính sách và giao diện AI để tự tra cứu. Mức tuân thủ đi từ 49,3% lên 100% trong 26 ngày, hơn 50% key vi phạm được xử lý tự nguyện trước khi bắt đầu cưỡng chế. Bài lưu ý xoay key tự động có thể làm hỏng workload không rõ chủ sở hữu, và Secrets Manager rotation là đích cuối cho key phải giữ.",
+      "why": "Ứng dụng Java hay còn hard-code access key. Bài cho quy trình thực tế để dọn nợ này an toàn, cùng các tín hiệu có sẵn như Security Hub IAM.3 và AWS Config rule access-keys-rotated.",
+      "interview_q": "Công ty có hàng trăm IAM access key cũ không rõ ai dùng. Bạn xử lý thế nào để giảm rủi ro mà không làm hỏng service, và đích cuối (role, Pod Identity, Secrets Manager) là gì?",
+      "related": ["aws-004", "aws-042"],
+      "tags": ["iam", "security"]
+    }
+  ]
+}
