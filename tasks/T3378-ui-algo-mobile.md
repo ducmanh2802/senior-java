@@ -1,6 +1,7 @@
 # T3378 — #/algo trên điện thoại: chip pattern một dòng vuốt ngang, danh sách phân trang
 
 Status: TODO
+Notes: Mobile (≤640px): pattern chip row horizontal scroll with active chip scrolled into view; difficulty/status filters in <details> "Bộ lọc khác" with summary; pagination 30 with "Xem thêm (còn N)"; search/filter resets page. Desktop keeps layout plus pagination.
 Agent: kilo
 Owns: `js/views/algo.js`, `css/views/algo.css`
 
@@ -38,3 +39,9 @@ Owns: `js/views/algo.js`, `css/views/algo.css`
 - Xong: `Status: DONE`; Notes mô tả bố cục mới ở 360px và desktop.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
+- Integrator 08/12: verify fail cũ do labs-gc.js (đã sửa ở T3386); gỡ Verify-failed để autopilot verify lại.
+- Integrator 08/12 22:40: verify lại vẫn FAIL vì lỗi THẬT của task này: `Smoke: [#/algo @360px] horizontal overflow 2062px` (trang rộng 2062px ở màn 360px).
+  Gần như chắc do hàng chip pattern "vuốt ngang": hàng chip rộng ~2000px nhưng phần tử cha không giới hạn bề ngang, nên cả trang bị kéo rộng.
+  Sửa: phần tử cuộn ngang cần `overflow-x: auto; max-width: 100%;` và MỌI cha là flex/grid item phải có `min-width: 0` (mặc định `min-width: auto` làm item giãn theo nội dung).
+  KHÔNG chạy smoke/trình duyệt (AGENTS.md luật 9): rà CSS/HTML để mọi phần tử ≤ 100% bề ngang ở 360px; autopilot sẽ chạy smoke khi verify. Giữ nguyên các thay đổi khác đã làm.
