@@ -51,11 +51,14 @@ không lấy từ đoạn trích của trang tìm kiếm.
    nếu có trong tin gốc. `prep`: cần ôn gì cụ thể; `topics`: id có trong `js/data/topics.js`.
 
 ## (C) Job freelance tham khảo (docs/JOBS-DIGEST.md mục 5)
-9. Tìm 3–6 job freelance/contract còn mở trên Freelancer.com, PeoplePerHour, Remote OK (tin contract)…: khoảng một nửa
-   **Java backend**, một nửa **AI agent / tích hợp LLM** (Claude/OpenAI API, RAG, MCP, Stripe Connect, Next.js — khớp lộ trình
-   `#/freelance` của người học),
-   theo mục 5. Mở trang tin gốc của từng job; không mở được thì bỏ. Ghi `"type": "freelance"`, ngân sách đúng như tin.
-   Bỏ tin có dấu hiệu lừa đảo. Không tìm được job nào hợp lệ thì bỏ phần này (ghi lý do trong báo cáo).
+9. Chạy `node scripts/freelance-candidates.js 7` để lấy ứng viên (`logs/freelance-candidates.json`, mảng ở key
+   `candidates`; mỗi mục có `bucket` java/ai, `title`, `url`, `budget`, `posted`, `skills`, `description` lấy từ API
+   chính thức của sàn). Chọn 3–6 job: khoảng một nửa **Java backend** (`bucket: java`), một nửa **AI agent / tích hợp LLM**
+   (`bucket: ai`: Claude/OpenAI API, RAG, MCP, Stripe Connect, Next.js — khớp lộ trình `#/freelance` của người học).
+   Bỏ job lạc đề (dạy học, làm video, SEO…), mô tả mơ hồ, có dấu hiệu lừa đảo (mục 5). `description` từ API là nội dung tin
+   gốc nên dùng được để tóm tắt kể cả khi trang HTML không mở được; `url` vẫn là link tin gốc. Có thể tìm thêm bằng web
+   search theo mục 5, nhưng job ngoài file ứng viên thì phải mở được trang gốc. Ghi `"type": "freelance"`, `salary` đúng
+   như `budget`. Không còn job nào hợp lệ thì bỏ phần này (ghi lý do trong báo cáo).
 10. Viết `intro` 1–2 câu về thị trường hôm nay (nhắc cả freelance nếu có). Lưu tin (B) và (C) chung một file
     `jobs/YYYY-MM-DD.json`, chạy `node scripts/publish-digest.js jobs/YYYY-MM-DD.json --dry` đến khi `✔ … hợp lệ`.
     Chỉ bỏ cả file việc làm nếu sau đủ 10 truy vấn vẫn < 3 tin hợp lệ; ghi rõ truy vấn và lý do trong báo cáo.

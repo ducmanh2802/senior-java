@@ -94,7 +94,10 @@ mức giá, yêu cầu và loại dự án mà khách nước ngoài đang thuê
 "Loại việc". Quy tắc Hà Nội (mục 2, bước 0) **chỉ áp dụng cho tin toàn thời gian**; tin freelance không tính vào tỉ lệ đó.
 
 **Nguồn** (đã thử 12/2026: mở được không cần đăng nhập):
-- `freelancer.com/jobs/java/`, `peopleperhour.com/freelance-java-jobs`, `remoteok.com/remote-java-jobs` (chỉ lấy tin ghi contract/freelance);
+- **Chính:** `node scripts/freelance-candidates.js 7` gọi API công khai của Freelancer.com và Remote OK (không cào HTML),
+  ghi `logs/freelance-candidates.json` với mô tả đầy đủ từ sàn. Model nhỏ hay không mở nổi trang HTML nặng (~850 KB) của
+  Freelancer.com, nên dùng `description` trong file này để tóm tắt. Remote OK yêu cầu ghi nguồn và link về tin gốc.
+- Duyệt thêm: `freelancer.com/jobs/java/`, `peopleperhour.com/freelance-java-jobs`, `remoteok.com/remote-java-jobs` (chỉ lấy tin ghi contract/freelance);
 - tìm thêm: `java spring boot freelance contract remote`, `site:freelancer.com/projects java spring`,
   `site:peopleperhour.com java spring boot`, `java backend contract remote 3 months`, `ai agent developer freelance claude api`,
   `site:freelancer.com/projects ai agent llm`, `rag chatbot developer contract remote`.
