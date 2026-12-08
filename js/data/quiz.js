@@ -5495,12 +5495,11 @@ Phản ứng **phòng thủ**: câu chuyện thực chất là ứng viên bác 
 ~~~sql
 SELECT id, amount FROM orders WHERE status = 'PAID' AND amount > 1000000 ORDER BY created_at DESC;
 ~~~
-Bạn đang cân nhắc tạo {{CREATE INDEX ix_orders_status ON orders(status)}}. Vì sao đây thường là lựa chọn tệ, và làm thế nào tốt hơn?`,
-  options: [
-    'Nên tạo index (amount, status) để lọc amount trước rồi mới đến status',
-    'Index trên status luôn tệ vì PostgreSQL không hỗ trợ index trên cột enum-like; phải đổi status sang kiểu số',
-    'Vấn đề là thiếu thống kê; chỉ cần ANALYZE orders là index status trở nên chọn lọc hơn',
-    'Index một cột trên status không chọn lọc (60% dòng trùng giá trị) nên planner vẫn phải đọc rất nhiều heap page; nên dùng partial index + cột sắp xếp, ví dụ (created_at DESC) WHERE status = \'PAID\' hoặc index (status, created_at DESC)'
+Bạn đang cân nhắc tạo {{CREATE INDEX ix_orders_status ON orders(status)}}. Vì sao đây thường là lựa chọn tệ, và làm thế nào tốt hơn?`,  options: [
+    'Nên tạo index (amount, status) để lọc amount trước rồi mới đến status; tuy nhiên cột đầu là điều kiện khoảng (>) nên status không còn là tiền tố liên tục, và ORDER BY created_at vẫn phải sort riêng — cách này thường kém hiệu quả hơn so với partial index đúng tập cần lọc.',
+    'Index trên status không luôn tệ: PostgreSQL hỗ trợ B-tree trên mọi kiểu có so sánh được, kể cả trường dạng enum-like; việc đổi sang kiểu số không bắt buộc và không giải quyết gốc rễ là độ chọn lọc thấp của cột status khi 60% dòng có cùng giá trị.',
+    'Vấn đề không phải thiếu thống kê: ANALYZE chỉ cập nhật ước lượng planner, nhưng độ chọn lọc thật của status vẫn là 60% — index một cột vẫn chỉ loại được 40% dòng, planner vẫn thường chọn Seq Scan vì đọc tuần tự tận dụng prefetch tốt hơn nhảy vào hàng triệu heap page.',
+    'Index một cột trên status không chọn lọc (60% dòng trùng giá trị) nên planner vẫn phải đọc rất nhiều heap page; nên dùng partial index + cột sắp xếp, ví dụ (created_at DESC) WHERE status = \'PAID\' hoặc index (status, created_at DESC)',
   ],
   answer: 3,
   explain: `**Đáp án đúng: partial index (hoặc index tổ hợp có cột sắp xếp) thay cho index một cột trên status.**
@@ -5519,9 +5518,9 @@ CREATE INDEX ix_orders_paid_created
 - Còn {{amount > 1000000}}? Nếu amount cũng lọc mạnh, cân nhắc {{CREATE INDEX ... ON orders (created_at DESC) WHERE status = 'PAID'}} kèm điều kiện amount trong index, hoặc index {{ (status, created_at DESC) }} nếu cần truy vấn cả các status khác.
 
 ### Vì sao các phương án khác sai
-- **PostgreSQL không hỗ trợ index cột enum-like**: sai sự thật; B-tree index mọi kiểu có so sánh được.
-- **Thiếu thống kê**: {{ANALYZE}} không làm thay đổi độ chọn lọc thật của dữ liệu; 60% vẫn là 60%.
-- **Index (amount, status)**: thứ tự cột sai. Cột đầu tiên ({{amount}}) là điều kiện **khoảng** ({{>}}), sau đó status không còn là prefix liên tục; hơn nữa ORDER BY created_at vẫn phải sort.
+- **Phương án tạo index (amount, status) trước**: sai vì cột đầu tiên ({{amount}}) là điều kiện **khoảng** ({{>}}), sau đó status không còn là prefix liên tục của index ghép; hơn nữa ORDER BY created_at vẫn phải sort riêng, nên cách này thường kém hiệu quả hơn partial index đúng tập dữ liệu cần lọc.
+- **Phương án khẳng định index status không tệ**: sai sự thật; B-tree index mọi kiểu có so sánh được, nhưng vấn đề ở đây không phải kiểu dữ liệu — mà là độ chọn lọc thấp (60% dòng trùng giá trị), khiến planner bỏ qua index một cột.
+- **Phương án đổ lỗi cho thiếu thống kê**: {{ANALYZE}} chỉ cập nhật ước lượng planner, không làm thay đổi độ chọn lọc thật của dữ liệu; 60% vẫn là 60%, nên chỉ chạy ANALYZE không đủ để khắc phục vấn đề index kém chọn lọc.
 
 > Senior tip: đừng tạo index theo cảm giác "cột này hay dùng để lọc". Hãy nhìn EXPLAIN (ANALYZE, BUFFERS): nếu thấy {{Rows Removed by Filter}} rất lớn, index hiện tại không chọn lọc; nếu thấy {{Sort Method: external merge Disk}}, thiếu index cho ORDER BY. Partial index là công cụ mạnh cho cột có phân bố lệch.`
 },
@@ -5536,12 +5535,11 @@ HashAggregate  (cost=1050.00..1052.00 rows=200 width=12) (actual time=3100.2..31
         Filter: (status = 'PAID')
         Rows Removed by Filter: 800000
 ~~~
-Planner **ước lượng** 200 nhóm ({{rows=200}} ở HashAggregate) nhưng chạy thật ra 250.000 nhóm ({{actual rows=250000}} ở HashAggregate). Vấn đề này ảnh hưởng gì và nên xử lý ra sao?`,
-  options: [
-    'Sai ở số nhóm chỉ ảnh hưởng ORDER BY, không ảnh hưởng hiệu năng aggregate',
-    'Cần tạo index trên status để Seq Scan biến thành Index Scan, lúc đó ước lượng mới đúng',
-    'Sai ở số nhóm khiến planner chọn sai chiến lược (ví dụ chọn HashAggregate thay vì GroupAggregate sắp xếp, hoặc ngược lại) và cấp phát hash table sai kích thước, có thể tràn ra đĩa; chạy ANALYZE để cập nhật thống kê phân bố customer_id, cân nhắc tăng statistics target cho cột',
-    'Không ảnh hưởng vì HashAggregate dùng hash table, không cần bộ nhớ theo số nhóm; chỉ cần tăng work_mem'
+Planner **ước lượng** 200 nhóm ({{rows=200}} ở HashAggregate) nhưng chạy thật ra 250.000 nhóm ({{actual rows=250000}} ở HashAggregate). Vấn đề này ảnh hưởng gì và nên xử lý ra sao?`,  options: [
+    'Sai ở số nhóm không chỉ ảnh hưởng ORDER BY (câu này không có ORDER BY); nó khiến planner chọn sai thuật toán aggregate (HashAggregate vs GroupAggregate) và cấp phát hash table sai kích thước, có thể tràn ra đĩa khi nhóm thực tế nhiều hơn ước lượng.',
+    'Tạo index trên status chỉ đổi cách đọc bảng (Seq Scan thành Index Scan), không sửa được ước lượng số nhóm; hơn nữa status 60% thường không được chọn index. Planner vẫn dùng n_distinct cũ của customer_id, nên cần ANALYZE để cập nhật thống kê phân bố.',
+    'Sai ở số nhóm khiến planner chọn sai chiến lược (ví dụ chọn HashAggregate thay vì GroupAggregate sắp xếp, hoặc ngược lại) và cấp phát hash table sai kích thước, có thể tràn ra đĩa; chạy ANALYZE để cập nhật thống kê phân bố customer_id, cân nhắc tăng statistics target cho cột.',
+    'HashAggregate ĐẦU CÓ cần bộ nhớ theo số nhóm: hash table phải chứa một ô cho mỗi nhóm. Ước lượng 200 nhưng thực tế 250.000 nhóm → cấp ít work_mem → spill ra đĩa, làm chậm toàn câu query. Chỉ tăng work_mem không sửa gốc rễ là thống kê sai, nên cần chạy ANALYZE trước.',
   ],
   answer: 2,
   explain: `**Đáp án đúng: ước lượng số nhóm sai làm planner chọn sai thuật toán aggregate và cấp phát hash table không đúng.**
@@ -5558,9 +5556,9 @@ ANALYZE orders;
 Với tương quan giữa nhiều cột, {{CREATE STATISTICS st ON customer_id, status FROM orders;}} rồi ANALYZE.
 
 ### Vì sao các phương án khác sai
-- **HashAggregate không cần bộ nhớ theo nhóm**: sai; hash table phải chứa toàn bộ nhóm, bộ nhớ tỉ lệ với số nhóm.
-- **Chỉ ảnh hưởng ORDER BY**: không có ORDER BY trong plan này; vấn đề là chiến lược aggregate.
-- **Index trên status**: chỉ đổi cách đọc bảng (Seq → Index Scan), không sửa ước lượng số nhóm; hơn nữa status 60% thì index thường không được chọn.
+- **Phương án khẳng định chỉ ảnh hưởng ORDER BY**: không có ORDER BY trong plan này; vấn đề là chiến lược aggregate (HashAggregate vs GroupAggregate), không phải sắp xếp đầu ra.
+- **Phương án đề xuất tạo index trên status**: chỉ đổi cách đọc bảng (Seq Scan thành Index Scan), không sửa ước lượng số nhóm; hơn nữa status 60% thì index thường không được chọn, và vấn đề nằm ở ước lượng n_distinct của customer_id chứ không phải cách đọc bảng.
+- **Phương án nói HashAggregate không cần bộ nhớ theo nhóm**: sai; hash table phải chứa toàn bộ nhóm, bộ nhớ tỉ lệ với số nhóm, nên ước lượng sai dẫn đến cấp phát không đủ.
 
 > Senior tip: dấu hiệu planner ước lượng sai là so {{rows=}} ước lượng với {{actual rows}} ở từng node, đặc biệt các node có vòng lặp (loops > 1 thì actual rows là trung bình mỗi vòng). Với cột phân bố lệch, luôn kiểm tra {{pg_stats}} (n_distinct, most_common_vals) trước khi kết luận "thiếu index".`
 },
@@ -5608,12 +5606,11 @@ Nếu T1 **rollback**, T2 tiếp tục trên giá trị gốc 1000 → 1050. Hà
 ~~~sql
 SELECT * FROM events WHERE created_at >= '2024-06-01' ORDER BY type;
 ~~~
-Giải thích đúng là gì?`,
-  options: [
-    'Dùng tốt: index sắp theo (type, created_at) nên lọc created_at rồi ORDER BY type đều nhanh',
-    'Không hiệu quả: cột đầu của index là type nhưng không có điều kiện trên type, nên created_at nằm rải rác; planner thường Seq Scan hoặc quét toàn index. Cần index (created_at, type) hoặc (created_at) cho truy vấn này',
-    'Dùng hiệu quả nếu thêm ANALYZE, vì lúc đó planner mới biết thứ tự cột',
-    'PostgreSQL tự động đảo thứ tự cột trong index khi cần'
+Giải thích đúng là gì?`,  options: [
+    'Dùng tốt: index sắp theo (type, created_at) nên lọc created_at rồi ORDER BY type đều nhanh — SAI vì cột đầu là type mà không có điều kiện type = ..., created_at nằm rải rác, planner thường Seq Scan hoặc quét toàn index; index ghép chỉ hiệu quả khi điều kiện lọc khớp tiền tố trái.',
+    'Không hiệu quả: cột đầu của index là type nhưng không có điều kiện trên type, nên created_at nằm rải rác; planner thường Seq Scan hoặc quét toàn index. Cần index (created_at, type).',
+    'Dùng hiệu quả nếu thêm ANALYZE: SAI vì ANALYZE chỉ cập nhật thống kê, không đổi cấu trúc index hay thứ tự cột; leftmost prefix vẫn không thỏa mãn khi thiếu điều kiện trên cột đầu, nên chỉ chạy ANALYZE không làm query dùng được index này.',
+    'PostgreSQL tự động đảo thứ tự cột trong index khi cần: SAI hoàn toàn; thứ tự cột là cố định lúc CREATE INDEX, planner không bao giờ đảo ngược nó, dù truy vấn có cần cột sau trước.',
   ],
   answer: 1,
   explain: `**Đáp án đúng: index (type, created_at) không phù hợp với truy vấn này.**
@@ -5631,9 +5628,9 @@ CREATE INDEX ix_events_created ON events (created_at);
 Nguyên tắc leftmost prefix: muốn dùng index ghép cho một điều kiện, điều kiện đó phải là **tiền tố** của index (cột đầu, hoặc đầu + liên tiếp).
 
 ### Vì sao các phương án khác sai
-- **"Dùng tốt"**: nhầm rằng mọi cột trong index đều dùng được độc lập; chỉ tiền tố trái mới hiệu quả cho lọc.
-- **ANALYZE**: thống kê không đổi cấu trúc index.
-- **PostgreSQL tự đảo cột**: không có cơ chế đó; thứ tự cột là cố định lúc tạo.
+- **Phương án khẳng định dùng tốt**: nhầm rằng mọi cột trong index đều dùng được độc lập; chỉ tiền tố trái mới hiệu quả cho lọc, và cột đầu type không có điều kiện bằng nên created_at nằm rải rác trên toàn index.
+- **Phương án đề xuất chạy ANALYZE**: thống kê không đổi cấu trúc index hay thứ tự cột, nên chỉ chạy ANALYZE không tạo ra khả năng dùng index (type, created_at) cho truy vấn này.
+- **Phương án khẳng định PostgreSQL tự đảo cột**: không có cơ chế đó; thứ tự cột là cố định lúc tạo index, planner không bao giờ đảo ngược thứ tự đó dù truy vấn cần ngược lại.
 
 > Senior tip: khi đọc EXPLAIN, thấy "Index Scan using ix_..." nhưng {{Rows Removed by Filter}} lớn, hoặc thấy Seq Scan kèm Sort, hãy nghĩ ngay tới "đúng tiền tố trái chưa" và "ORDER BY có khớp index không". Với ORDER BY, index phải khớp cả thứ tự cột lẫn chiều (ASC/DESC) để tránh sort.`
 },
@@ -5705,12 +5702,11 @@ Sai cú pháp/logic — {{WHERE}} lọc **từng dòng** trước khi gom nhóm 
 ~~~sql
 SELECT id FROM users WHERE email = 'an@example.com';
 ~~~
-Hai request đăng ký đồng thời cùng email xuất hiện. Vì sao vẫn có thể tạo được **hai** tài khoản trùng email dù đã có câu kiểm tra này trong code?`,
-  options: [
-    'Vì SELECT không bao giờ thấy dữ liệu do transaction khác vừa chèn',
-    'Vì câu kiểm tra và câu INSERT là hai hành động riêng, không nằm trong cùng một giao thức nguyên tử; cả hai request cùng SELECT thấy "chưa có" rồi cùng INSERT. Chỉ ràng buộc UNIQUE trong DB mới chặn được tuyệt đối',
-    'Vì cần SET TRANSACTION ISOLATION LEVEL SERIALIZABLE thì SELECT mới thấy dữ liệu mới',
-    'Vì email không phải primary key nên không thể chống trùng'
+Hai request đăng ký đồng thời cùng email xuất hiện. Vì sao vẫn có thể tạo được **hai** tài khoản trùng email dù đã có câu kiểm tra này trong code?`,  options: [
+    'Vì SELECT không bao giờ thấy dữ liệu do transaction khác vừa chèn — SAI: ở READ COMMITTED, SELECT sau khi INSERT commit sẽ thấy dữ liệu mới; vấn đề là cả hai cùng SELECT trước khi ai commit. SELECT không thấy dữ liệu chưa commit là đặc tính của mức isolation, không phải biện pháp chống trùng.',
+    'Vì câu kiểm tra và câu INSERT là hai hành động riêng, không nằm trong cùng một giao thức nguyên tử; cả hai request cùng SELECT thấy "chưa có" rồi cùng INSERT. Chỉ ràng buộc UNIQUE trong DB mới chặn được tuyệt đối, bất kể ứng dụng có bao nhiêu instance.',
+    'Vì cần SET TRANSACTION ISOLATION LEVEL SERIALIZABLE thì SELECT mới thấy dữ liệu mới — SAI: SERIALIZABLE chỉ làm ném serialization error khi xung đột, không cho SELECT thấy uncommitted data; vẫn cần UNIQUE để đảm bảo toàn vẹn dữ liệu.',
+    'Vì email không phải primary key nên không thể chống trùng — SAI: UNIQUE constraint hoạt động trên mọi cột, không cần là primary key; đây là cách chuẩn để đảm bảo duy nhất, và kiểm tra ở ứng dụng không thể thay thế ràng buộc DB.',
   ],
   answer: 1,
   explain: `**Đáp án đúng: race condition giữa check và insert — cần UNIQUE constraint trong DB.**
@@ -5734,9 +5730,9 @@ ALTER TABLE users ADD CONSTRAINT ux_users_email UNIQUE (email);
 3. SERIALIZABLE cũng phát hiện, nhưng vẫn cần retry và không thay thế được UNIQUE về mặt toàn vẹn.
 
 ### Vì sao các phương án khác sai
-- **SELECT không thấy dữ liệu chưa commit**: đúng ở READ COMMITTED, nhưng đó chính là nguyên nhân — không phải biện pháp chống trùng.
-- **SERIALIZABLE làm SELECT thấy dữ liệu mới**: không đảm bảo; vấn đề là tính nguyên tử của check+insert, và SERIALIZABLE sẽ báo lỗi serialization chứ không "cho thấy dữ liệu mới" trong cùng snapshot.
-- **Email không phải primary key**: UNIQUE constraint hoạt động trên mọi cột, không cần là primary key.
+- **Phương án khẳng định SELECT không thấy dữ liệu chưa commit**: đúng ở READ COMMITTED, nhưng đó chính là nguyên nhân của race condition — không phải biện pháp chống trùng.
+- **Phương án khẳng định SERIALIZABLE làm SELECT thấy dữ liệu mới**: không đảm bảo; vấn đề là tính nguyên tử của check+insert, và SERIALIZABLE sẽ báo lỗi serialization chứ không "cho thấy dữ liệu mới" trong cùng snapshot.
+- **Phương án khẳng định email không phải primary key nên không thể chống trùng**: UNIQUE constraint hoạt động trên mọi cột, không cần là primary key; đây là cách chuẩn để đảm bảo duy nhất.
 
 > Senior tip: mọi "kiểm tra rồi ghi" trên dữ liệu chia sẻ đều là race nếu không có ràng buộc DB hoặc khoá. Trong hệ phân tán, UNIQUE trong DB là tuyến phòng thủ cuối cùng đáng tin cậy nhất; kiểm tra ở tầng ứng dụng chỉ là tối ưu để báo lỗi đẹp.`
 },
@@ -5781,12 +5777,11 @@ Sort  (actual time=5200.1..5210.3 rows=1000 loops=1)
   Sort Method: external merge  Disk: 45632kB
   ->  Seq Scan on posts  (actual rows=1000000 loops=1)
 ~~~
-Người dùng phàn nàn truy vấn chậm. Chẩn đoán và cách xử lý đúng là gì?`,
-  options: [
-    'Thiếu work_mem; tăng work_mem là đủ vì sort đã gần xong',
-    'Do có ORDER BY nên không thể tối ưu; chấp nhận chậm',
-    'Thiếu index trên created_at; tạo index (created_at) để PostgreSQL đọc theo thứ tự, tránh sort toàn bộ 1 triệu dòng ra đĩa',
-    'Do Seq Scan; chỉ cần ANALYZE là planner chuyển sang index'
+Người dùng phàn nàn truy vấn chậm. Chẩn đoán và cách xử lý đúng là gì?`,  options: [
+    'Chỉ cần tăng work_mem — SAI: work_mem chỉ giúp sort vừa RAM, sort 1 triệu dòng vẫn tốn CPU/I/O; index trên created_at loại bỏ hoàn toàn bước sort.',
+    'ORDER BY không thể tối ưu — SAI: index trên cột ORDER BY cho phép PostgreSQL đọc theo thứ tự sẵn, loại bỏ bước Sort hoàn toàn.',
+    'Thiếu index trên created_at; tạo index (created_at) để PostgreSQL đọc theo thứ tự, tránh sort toàn bộ 1 triệu dòng ra đĩa.',
+    'Chỉ cần chạy ANALYZE — SAI: ANALYZE chỉ cập nhật thống kê, không tạo index; thiếu index thì planner không thể dùng Index Scan.',
   ],
   answer: 2,
   explain: `**Đáp án đúng: thiếu index cho ORDER BY, gây sort 1 triệu dòng tràn ra đĩa.**
@@ -5805,9 +5800,9 @@ CREATE INDEX ix_posts_status_created ON posts (status, created_at);
 Khi có index, PostgreSQL đọc theo đúng thứ tự created_at (Index Scan), trả về ngay từ đầu, không cần sort; với {{LIMIT}} nhỏ thì chỉ đọc vài dòng đầu (top-N heapsort cũng chỉ cần đọc N dòng). Tăng work_mem giúp sort vừa RAM nhưng **không loại bỏ** việc phải sort 1 triệu dòng — chỉ giảm chi phí chứ không giải quyết gốc rễ.
 
 ### Vì sao các phương án khác sai
-- **Chỉ tăng work_mem**: sort vẫn phải xử lý toàn bộ dữ liệu; chỉ hết tràn đĩa, không nhanh bằng đọc theo thứ tự.
-- **ANALYZE**: thống kê không tạo ra index.
-- **ORDER BY không tối ưu được**: sai; index có thể cung cấp dữ liệu đã sắp xếp.
+- **Phương án chỉ tăng work_mem**: sort vẫn phải xử lý toàn bộ dữ liệu; chỉ hết tràn đĩa, không nhanh bằng đọc theo thứ tự.
+- **Phương án khẳng định ORDER BY không thể tối ưu**: sai; index có thể cung cấp dữ liệu đã sắp xếp, loại bỏ bước Sort hoàn toàn.
+- **Phương án khẳng định chỉ cần ANALYZE**: thống kê không tạo ra index; thiếu index thì planner không thể dùng Index Scan dù có chạy ANALYZE bao nhiêu lần.
 
 > Senior tip: nhìn "Sort Method" là biết ngay vấn đề bộ nhớ sort. Nếu bạn buộc phải sort lớn (GROUP BY, DISTINCT), tăng work_mem theo phiên (SET LOCAL work_mem) có thể giúp; nhưng với ORDER BY thuần trên cột, index thường là lời giải đúng. Kết hợp EXPLAIN (ANALYZE, BUFFERS) để thấy số block đọc.`
 },
@@ -5824,12 +5819,11 @@ T1: UPDATE accounts SET balance = balance + 50 WHERE id = 1;   -- 1 dòng, chưa
 T2: BEGIN;
 T2: UPDATE accounts SET balance = balance + 50 WHERE id = 1;   -- ??
 ~~~
-T2 đang chờ. Điều gì xảy ra tiếp theo nếu T1 **commit** trước?`,
-  options: [
-    'T2 bị lỗi ngay "deadlock detected" vì hai giao dịch cùng sửa một dòng',
-    'T2 tiếp tục, cập nhật trên giá trị mới (100+50=150 rồi +50=200); kết quả cuối balance = 200',
-    'T2 tiếp tục nhưng ghi đè mất thay đổi của T1, kết quả cuối balance = 200',
-    'T2 bị hủy vì vi phạm unique'
+T2 đang chờ. Điều gì xảy ra tiếp theo nếu T1 **commit** trước?`,  options: [
+    'T2 bị lỗi deadlock vì cùng sửa một dòng — sai, deadlock cần vòng chờ hai chiều, ở đây chỉ T2 chờ T1 một chiều.',
+    'T2 tiếp tục, cập nhật trên giá trị mới (100+50=150 rồi +50=200); kết quả cuối balance = 200.',
+    'T2 tiếp tục nhưng ghi đè mất thay đổi của T1 — sai, phép cộng tương đối áp dụng trên bản mới nhất.',
+    'T2 bị hủy vì vi phạm unique — sai, id=1 là primary key, UPDATE không thay đổi khóa.',
   ],
   answer: 1,
   explain: `**Đáp án đúng: T2 chờ T1, sau khi T1 commit thì T2 cập nhật trên bản ghi mới nhất → 200.**
@@ -5841,9 +5835,9 @@ PostgreSQL dùng **row-level lock** cho UPDATE/DELETE. Khi T1 sửa dòng id=1, 
 - Đây là điểm khác biệt quan trọng: T2 **không** mất thay đổi của T1 (không có lost update) vì nó làm việc trên giá trị đã cập nhật.
 
 ### Vì sao không phải các đáp án khác
-- **Deadlock**: deadlock cần **vòng chờ** (T1 chờ T2 và T2 chờ T1). Ở đây chỉ T2 chờ T1, một chiều → không deadlock, chỉ là chờ bình thường.
-- **Ghi đè mất thay đổi**: sai; vì UPDATE của T2 áp dụng trên bản ghi mới nhất sau khi T1 commit, phép cộng là tương đối ({{balance = balance + 50}}), không phải gán giá trị tuyệt đối nên không mất.
-- **Vi phạm unique**: không liên quan, id=1 là khoá chính, không có ràng buộc bị vi phạm.
+- **Phương án khẳng định T2 bị lỗi deadlock**: sai, deadlock cần vòng chờ hai chiều (T1 chờ T2 và T2 chờ T1). Ở đây chỉ T2 chờ T1 một chiều, nên chỉ là chờ bình thường, không deadlock.
+- **Phương án khẳng định T2 ghi đè mất thay đổi của T1**: sai, vì UPDATE của T2 áp dụng trên bản ghi mới nhất sau khi T1 commit, phép cộng là tương đối ({{balance = balance + 50}}), không phải gán giá trị tuyệt đối nên không mất dữ liệu.
+- **Phương án khẳng định T2 bị hủy vì vi phạm unique**: không liên quan, id=1 là khoá chính, không có ràng buộc unique bị vi phạm; UPDATE không thay đổi khóa.
 
 ### Nếu T1 **rollback**
 T2 tiếp tục trên giá trị gốc 100 → 150. Tương tự, UPDATE luôn đọc bản mới nhất sau khi hết chờ.
@@ -5857,12 +5851,11 @@ T2 tiếp tục trên giá trị gốc 100 → 150. Tương tự, UPDATE luôn �
 ~~~sql
 SELECT count(*) FROM orders WHERE status = 'PAID' AND created_at >= '2024-01-01';
 ~~~
-Trước đây status 'PAID' chiếm 40% (2 triệu dòng); sau chiến dịch marketing, giờ chiếm 70% (3,5 triệu). Giả sử câu này đang dùng index một cột trên {{status}} ({{CREATE INDEX ON orders(status)}}). Câu truy vấn đột nhiên chậm hơn rõ rệt dù dữ liệu chỉ tăng nhẹ. Vì sao?`,
-  options: [
-    'Vì PostgreSQL không cập nhật thống kê khi dữ liệu thay đổi; chạy ANALYZE sẽ tự khắc nhanh lại như cũ',
-    'Vì bảng quá lớn; cần partition theo created_at ngay lập tức',
-    'Vì count(*) luôn chậm; nên thay bằng count(1) cho nhanh',
-    'Vì index trên status trở nên kém chọn lọc: planner chuyển sang Seq Scan (hoặc quét phần lớn index), đọc nhiều hơn trước; nên cân nhắc partial index hoặc index tổ hợp theo created_at, hoặc dùng index (created_at) khi status không còn chọn lọc'
+Trước đây status 'PAID' chiếm 40% (2 triệu dòng); sau chiến dịch marketing, giờ chiếm 70% (3,5 triệu). Giả sử câu này đang dùng index một cột trên {{status}} ({{CREATE INDEX ON orders(status)}}). Câu truy vấn đột nhiên chậm hơn rõ rệt dù dữ liệu chỉ tăng nhẹ. Vì sao?`,  options: [
+    'Vì PostgreSQL không cập nhật thống kê khi dữ liệu thay đổi; chạy ANALYZE sẽ tự khắc nhanh lại như cũ — sai, ANALYZE giúp planner chọn đúng dựa trên phân bố mới, nhưng status 70% kém chọn lọc thì Seq Scan có thể vẫn là lựa chọn đúng.',
+    'Vì bảng quá lớn; cần partition theo created_at ngay lập tức — sai, partition là giải pháp lớn, không phải nguyên nhân tức immediate; partition giúp prune theo ngày nhưng không sửa gốc "status kém chọn lọc".',
+    'Vì count(*) luôn chậm; nên thay bằng count(1) cho nhanh — sai, hai cách tương đương về hiệu năng trong PostgreSQL, khác biệt không đáng kể và không phải nguyên nhân chậm đột ngột nên không cần đổi.',
+    'Vì index trên status trở nên kém chọn lọc: planner chuyển sang Seq Scan (hoặc quét phần lớn index), đọc nhiều hơn trước; nên cân nhắc partial index hoặc index tổ hợp theo created_at, hoặc dùng index (created_at) khi status không còn chọn lọc.',
   ],
   answer: 3,
   explain: `**Đáp án đúng: độ chọn lọc của status giảm, khiến index trên status mất tác dụng.**
@@ -5876,9 +5869,9 @@ Trước: status='PAID' còn 40% → planner có thể dùng index trên status 
 - Đừng kỳ vọng ANALYZE làm query nhanh lại "như cũ" — thống kê chỉ giúp planner chọn đúng, nhưng độ chọn lọc thật của status đã giảm.
 
 ### Vì sao các phương án khác sai
-- **ANALYZE làm nhanh lại**: thống kê cập nhật giúp planner chọn đúng dựa trên phân bố mới, nhưng không thay đổi việc status kém chọn lọc; Seq Scan có thể vẫn là lựa chọn đúng.
-- **Partition theo created_at**: là giải pháp lớn, không phải nguyên nhân tức thời; partition giúp prune theo ngày nhưng không sửa gốc "status kém chọn lọc".
-- **count(1) nhanh hơn count(*)**: hai cách tương đương về hiệu năng trong PostgreSQL; khác biệt không đáng kể.
+- **Phương án khẳng định chạy ANALYZE sẽ khắc phục**: thống kê cập nhật giúp planner chọn đúng dựa trên phân bố mới, nhưng không thay đổi việc status kém chọn lọc; Seq Scan có thể vẫn là lựa chọn đúng.
+- **Phương án đề xuất partition theo created_at ngay lập tức**: là giải pháp lớn, không phải nguyên nhân tức immediate; partition giúp prune theo ngày nhưng không sửa gốc "status kém chọn lọc".
+- **Phương án khẳng định count(1) nhanh hơn count(*)**: hai cách tương đương về hiệu năng trong PostgreSQL; khác biệt không đáng kể, không phải nguyên nhân chậm đột ngột.
 
 > Senior tip: khi một index "đột nhiên" không còn được dùng, hãy kiểm tra phân bố cột ({{pg_stats}}: n_distinct, most_common_vals, histogram_bounds) và so sánh với trước. Độ chọn lọc giảm theo thời gian/dữ liệu là nguyên nhân phổ biến; giải pháp là index theo cột có độ phân biệt cao hoặc partial index đúng tập đang cần.`
 },
@@ -5913,12 +5906,11 @@ Không viết hàm lên cột đã index trong điều kiện lọc. Nếu cần
 {
   id: 'qz-microservices-021',
   topic: 'microservices', level: 'senior',
-  q: 'Resilience4j: circuit breaker của lệnh gọi {{payment}} đang OPEN với {{wait-duration-in-open-state: 60s}}. Ngay sau khi hết 60 giây, một loạt request tới payment được xử lý thế nào?',
-  options: [
-    'Mọi request bị từ chối thêm 60 giây nữa, hết chu kỳ mới thử lại từ đầu',
-    'Circuit breaker đóng ngay, mọi request đi thẳng tới payment, request lỗi đầu tiên lại mở breaker',
-    'Circuit breaker chuyển HALF_OPEN, chỉ cho một số request thử (mặc định 10) đi qua; đủ số request thành công thì đóng, còn request lỗi hoặc timeout thì mở lại và chờ thêm 60 giây',
-    'Circuit breaker tự xoá cấu hình và trả request về trạng thái ban đầu'
+  q: 'Resilience4j: circuit breaker của lệnh gọi {{payment}} đang OPEN với {{wait-duration-in-open-state: 60s}}. Ngay sau khi hết 60 giây, một loạt request tới payment được xử lý thế nào?',  options: [
+    'Mọi request bị từ chối thêm 60 giây nữa — sai: hết waitDurationInOpenState là chuyển HALF_OPEN, không lặp lại OPEN vô hạn; nếu không thử thì không bao giờ biết downstream đã hồi phục.',
+    'Circuit breaker đóng ngay, mọi request đi thẳng tới payment, lỗi đầu tiên mở lại — sai: khi đóng, breaker dùng ngưỡng tỉ lệ lỗi trong cửa sổ chứ không phải một lỗi đơn lẻ; bỏ qua bước thăm dò HALF_OPEN.',
+    'Circuit breaker chuyển HALF_OPEN, chỉ cho một số request thử (mặc định 10) đi qua; đủ số request thành công thì đóng, còn request lỗi hoặc timeout thì mở lại và chờ thêm 60 giây.',
+    'Circuit breaker tự xoá cấu hình và trả request về trạng thái ban đầu — sai: circuit breaker không xoá cấu hình, chỉ đổi trạng thái giữa CLOSED/OPEN/HALF_OPEN theo logic có định.',
   ],
   answer: 2,
   explain: `**Đáp án đúng: chuyển HALF_OPEN, chỉ cho một số request thử đi qua, thành công thì đóng, lỗi thì mở lại.**
@@ -5929,9 +5921,9 @@ Resilience4j dùng ba trạng thái. CLOSED cho request đi qua và đếm lỗi
 Chính cơ chế thăm dò có kiểm soát này giúp downstream đang hồi phục không bị một lượng lớn request thật đổ tới cùng lúc.
 
 ### Vì sao các phương án còn lại sai
-- **Đóng ngay, request lỗi đầu tiên mở lại**: khi đóng, breaker dùng ngưỡng tỉ lệ lỗi trong cửa sổ (ví dụ 50% trên 100 request) chứ không phải một lỗi đơn lẻ; và đóng ngay bỏ qua bước thăm dò.
-- **Từ chối thêm 60 giây nữa**: sai hẳn — hết {{waitDurationInOpenState}} là chuyển HALF_OPEN, không lặp lại OPEN vô hạn; nếu không thử thì không bao giờ biết downstream đã hồi phục.
-- **Tự xoá cấu hình**: circuit breaker không xoá cấu hình, chỉ đổi trạng thái.
+- **Phương án khẳng định đóng ngay, lỗi đầu tiên mở lại**: khi đóng, breaker dùng ngưỡng tỉ lệ lỗi trong cửa sổ (ví dụ 50% trên 100 request) chứ không phải một lỗi đơn lẻ; và đóng ngay bỏ qua bước thăm dò HALF_OPEN.
+- **Phương án khẳng định từ chối thêm 60 giây nữa**: sai, hết {{waitDurationInOpenState}} là chuyển HALF_OPEN, không lặp lại OPEN vô hạn; nếu không thử thì không bao giờ biết downstream đã hồi phục.
+- **Phương án khẳng định tự xoá cấu hình**: circuit breaker không xoá cấu hình, chỉ đổi trạng thái giữa CLOSED/OPEN/HALF_OPEN.
 
 ### Cấu hình liên quan
 ~~~yaml
@@ -5951,12 +5943,11 @@ resilience4j:
 {
   id: 'qz-microservices-022',
   topic: 'microservices', level: 'senior',
-  q: 'Đặt hàng 3 bước: trừ tiền (payment) — giữ vé (ticketing) — gửi email. Mỗi bước ở một service riêng, bước trước đã commit. Khi gửi email thất bại, cách xử lý nào đúng?',
-  options: [
-    'Chạy compensation cho các bước đã thành công: hoàn tiền và nhả vé; compensation phải idempotent và có retry vì lời gọi có thể bị lặp hoặc timeout',
-    'Rollback toàn bộ bằng XA/2PC để cả ba bước cùng bị huỷ',
-    'Bỏ qua lỗi email, xem như đơn hàng đã hoàn tất vì email không quan trọng',
-    'Xoá thẳng bản ghi đơn hàng trong database của ticketing service'
+  q: 'Đặt hàng 3 bước: trừ tiền (payment) — giữ vé (ticketing) — gửi email. Mỗi bước ở một service riêng, bước trước đã commit. Khi gửi email thất bại, cách xử lý nào đúng?',  options: [
+    'Chạy compensation cho các bước đã thành công: hoàn tiền và nhả vé; compensation phải idempotent và có retry vì lời gọi có thể bị lặp hoặc timeout.',
+    'Rollback toàn bộ bằng XA/2PC để cả ba bước cùng bị huỷ — sai: saga tồn tại vì 2PC không phù hợp microservice, khoá tài nguyên khi chờ và coordinator là điểm chết.',
+    'Bỏ qua lỗi email, xem như đơn hàng đã hoàn tất — sai: nếu email bắt buộc thì bỏ qua là sai; nếu không quan trọng, email phải là bước best-effort riêng, không kéo cả saga đổ.',
+    'Xoá thẳng bản ghi đơn hàng trong database của ticketing service — sai: phá vỡ quyền sở hữu dữ liệu của service khác và bỏ qua logic nghiệp vụ, dữ liệu sẽ mâu thuẫn.',
   ],
   answer: 0,
   explain: `**Đáp án đúng: chạy compensation cho các bước đã thành công; compensation phải idempotent và có retry.**
@@ -5967,9 +5958,9 @@ Saga là chuỗi **local transaction**: mỗi bước commit độc lập ở se
 - **Có retry và lưu trạng thái bền**: nếu orchestrator crash giữa chừng, nó phải biết đang ở bước nào để tiếp tục (state machine STARTED → PAID → TICKETED → COMPENSATING → CANCELLED).
 
 ### Vì sao các phương án còn lại sai
-- **XA/2PC**: saga tồn tại chính vì 2PC không phù hợp giữa microservice — khoá tài nguyên trong lúc chờ, coordinator là điểm chết, nhiều hệ không hỗ trợ XA; các bước đã commit không còn gì để 2PC rollback.
-- **Bỏ qua lỗi email**: nếu nghiệp vụ coi email là bắt buộc thì bỏ qua là sai; nếu thật sự không quan trọng, phải thiết kế email như một bước **best-effort** riêng (retry nền, outbox) chứ không để nó kéo cả saga đổ.
-- **Xoá thẳng bản ghi**: phá vỡ quyền sở hữu dữ liệu của service khác và bỏ qua logic nghiệp vụ (hoàn tiền, nhả vé) — dữ liệu sẽ mâu thuẫn.
+- **Phương án khẳng định rollback toàn bộ bằng XA/2PC**: saga tồn tại vì 2PC không phù hợp microservice — khoá tài nguyên khi chờ, coordinator là điểm chết, nhiều hệ không hỗ trợ XA; các bước đã commit không còn gì để 2PC rollback.
+- **Phương án khẳng định bỏ qua lỗi email**: nếu nghiệp vụ coi email là bắt buộc thì bỏ qua là sai; nếu thật sự không quan trọng, phải thiết kế email như một bước **best-effort** riêng (retry nền, outbox) chứ không để nó kéo cả saga đổ.
+- **Phương án khẳng định xoá thẳng bản ghi đơn hàng**: phá vỡ quyền sở hữu dữ liệu của service khác và bỏ qua logic nghiệp vụ (hoàn tiền, nhả vé) — dữ liệu sẽ mâu thuẫn.
 
 ### Thứ tự bước
 ~~~text
@@ -6009,12 +6000,11 @@ Saga là chuỗi **local transaction**: mỗi bước commit độc lập ở se
 {
   id: 'qz-microservices-024',
   topic: 'microservices', level: 'senior',
-  q: 'Saga đặt vé: bước giữ chỗ (reserveSeat) đã commit, bước thanh toán thất bại. Cơ chế bù trừ nào đúng?',
-  options: [
-    'Dùng {{DELETE FROM seats WHERE id = seatId}} để xoá chỗ đã giữ',
-    'Gọi lại {{reserveSeat}} với cùng seatId để "reset" trạng thái',
-    'Chạy {{releaseSeat(seatId)}} để nhả chỗ; đây là hành động nghiệp vụ bù trừ, không phải rollback DB',
-    'Không làm gì, hệ thống sẽ tự nhả chỗ sau 24 giờ giữ'
+  q: 'Saga đặt vé: bước giữ chỗ (reserveSeat) đã commit, bước thanh toán thất bại. Cơ chế bù trừ nào đúng?',  options: [
+    'Dùng DELETE FROM seats để xoá chỗ đã giữ — sai: phải dùng API releaseSeat, không xoá trực tiếp DB.',
+    'Gọi lại reserveSeat để reset trạng thái — sai: nó tạo giữ chỗ mới thay vì reset, có thể tạo thêm reservation.',
+    'Chạy releaseSeat(seatId) để nhả chỗ; đây là hành động nghiệp vụ bù trừ, không phải rollback DB.',
+    'Không làm gì, chờ 24 giờ tự nhả chỗ — sai: trong 24 giờ chỗ bị khoá oan, khách khác không mua được.',
   ],
   answer: 2,
   explain: `**Đáp án đúng: gọi {{releaseSeat}} — hành động bù trừ, không phải rollback DB.**
@@ -6023,9 +6013,9 @@ Saga là chuỗi **local transaction**: mỗi bước commit độc lập ở se
 Bước {{reserveSeat}} đã commit (chỗ bị đánh dấu "đang giữ" cho khách A). Thanh toán thất bại, ta cần đưa hệ thống về trạng thái như chưa giữ — nhưng **không thể rollback DB** vì transaction đó đã kết thúc. Cách đúng là gọi hành động nghiệp vụ ngược: {{releaseSeat}} đánh dấu chỗ về "trống". Đây là **compensating action**, có thể kèm ghi log "seat released do payment failed" để đối soát.
 
 ### Vì sao các phương án còn lại sai
-- **DELETE thẳng vào DB**: phá vỡ quyền sở hữu dữ liệu (service khác quản lý chỗ ngồi); có thể xung đột với logic nghiệp vụ (vé đã in, đối soát, báo cáo). Nếu cần, service ghế phải cung cấp API {{releaseSeat}} chứ không cho xoá vật lý.
-- **Gọi lại {{reserveSeat}}**: gọi cùng một API tạo giữ chỗ không "reset" được gì; nó có thể tạo thêm một reservation mới hoặc lỗi vì chỗ đã bị giữ. Đây không phải bù trừ, mà là lặp lại chính hành động cần bù.
-- **Không làm gì, chờ 24 giờ**: trong 24 giờ, chỗ bị khoá oan, khách khác không mua được; và nếu không có job tự nhả thì chỗ treo vĩnh viễn.
+- **Phương án dùng DELETE thẳng vào DB**: phá vỡ quyền sở hữu dữ liệu (service khác quản lý chỗ ngồi); có thể xung đột với logic nghiệp vụ (vé đã in, đối soát, báo cáo). Nếu cần, service ghế phải cung cấp API {{releaseSeat}} chứ không cho xoá vật lý.
+- **Phương án gọi lại {{reserveSeat}}**: gọi cùng một API tạo giữ chỗ không "reset" được gì; nó có thể tạo thêm một reservation mới hoặc lỗi vì chỗ đã bị giữ. Đây không phải bù trừ, mà là lặp lại chính hành động cần bù.
+- **Phương án không làm gì, chờ 24 giờ**: trong 24 giờ, chỗ bị khoá oan, khách khác không mua được; và nếu không có job tự nhả thì chỗ treo vĩnh viễn.
 
 ### Compensating vs rollback
 ~~~text
@@ -6040,12 +6030,11 @@ compensation:   gọi service ngược, undo bằng nghiệp vụ (saga)
 {
   id: 'qz-microservices-025',
   topic: 'microservices', level: 'senior',
-  q: 'Outbox publisher (mảng 001 đã giới thiệu): sau khi service commit giao dịch nghiệp vụ + ghi event vào bảng {{outbox}}, publisher đọc và gửi lên Kafka. Vì sao consumer vẫn cần idempotent?',
-  options: [
-    'Vì Kafka đảm bảo exactly-once nên consumer không cần làm gì',
-    'Vì publisher gửi theo cơ chế at-least-once: nếu gửi xong mà chưa kịp đánh dấu đã publish rồi crash, lần sau sẽ gửi lại — consumer có thể nhận trùng và phải bỏ qua theo {{eventId}}',
-    'Vì database có thể rollback sau khi publisher đã gửi',
-    'Vì outbox chỉ là bảng tạm, không cần quan tâm trùng lặp'
+  q: 'Outbox publisher (mảng 001 đã giới thiệu): sau khi service commit giao dịch nghiệp vụ + ghi event vào bảng {{outbox}}, publisher đọc và gửi lên Kafka. Vì sao consumer vẫn cần idempotent?',  options: [
+    'Vì Kafka đảm bảo exactly-once nên consumer không cần làm gì — sai: exactly-once của Kafka chỉ đúng trong nội bộ pipeline Kafka; khi có tác dụng phụ ra ngoài (ghi DB, gọi API), vẫn phải idempotent.',
+    'Vì publisher gửi theo cơ chế at-least-once: nếu gửi xong mà chưa kịp đánh dấu đã publish rồi crash, lần sau sẽ gửi lại — consumer có thể nhận trùng và phải bỏ qua theo eventId.',
+    'Vì database có thể rollback sau khi publisher đã gửi — SAI: nếu dùng outbox đúng, event chỉ được gửi sau khi transaction commit — không có chuyện "đã gửi rồi rollback".',
+    'Vì outbox chỉ là bảng tạm, không cần quan tâm trùng lặp — SAI: bảng outbox là nguồn sự thật tạm thời cho việc gửi; phải dọn sau khi publish, nhưng nó vẫn cần đúng đắn, không thể bỏ qua trùng lặp.',
   ],
   answer: 1,
   explain: `**Đáp án đúng: publisher gửi at-least-once, nên consumer có thể nhận trùng và phải idempotent theo {{eventId}}.**
@@ -6077,12 +6066,11 @@ processedRepo.save(event.getId());   // cùng transaction với doBusiness
 {
   id: 'qz-microservices-026',
   topic: 'microservices', level: 'senior',
-  q: 'Consumer nhận message {{OrderPlaced}} của cùng một {{orderId}} hai lần (do producer gửi lại). Cách xử lý đúng để tránh xử lý trùng?',
-  options: [
-    'Dựa vào thứ tự Kafka để không bao giờ nhận trùng',
-    'Đặt {{enable.idempotence=true}} phía producer để consumer không nhận trùng',
-    'Tăng số partition để mỗi message chỉ tới một consumer',
-    'Dùng bảng {{processed_events(event_id PK)}}: kiểm tra event_id đã tồn tại thì bỏ qua, xử lý và ghi event_id trong cùng transaction'
+  q: 'Consumer nhận message {{OrderPlaced}} của cùng một {{orderId}} hai lần (do producer gửi lại). Cách xử lý đúng để tránh xử lý trùng?',  options: [
+    'Dựa vào thứ tự Kafka để không bao giờ nhận trùng — sai: Kafka đảm bảo thứ tự trong partition, không đảm bảo không trùng; producer retry có thể tạo message trùng.',
+    'Đặt enable.idempotence=true phía producer để consumer không nhận trùng — sai: chỉ ngăn producer tạo duplicate do retry của chính nó, không ngăn consumer nhận lại message đã commit.',
+    'Tăng số partition để mỗi message chỉ tới một consumer — SAI: chỉ thay đổi mức song song, không liên quan gì tới trùng lặp message.',
+    'Dùng bảng processed_events(event_id PK): kiểm tra event_id đã tồn tại thì bỏ qua, xử lý và ghi event_id trong cùng transaction.',
   ],
   answer: 3,
   explain: `**Đáp án đúng: dùng bảng {{processed_events}} với khoá {{event_id}}, kiểm tra trước và ghi trong cùng transaction với xử lý nghiệp vụ.**
@@ -6110,12 +6098,11 @@ CREATE TABLE processed_events (
 {
   id: 'qz-microservices-027',
   topic: 'microservices', level: 'senior',
-  q: 'Client gọi API {{/orders}} với header {{Idempotency-Key}}. Lần đầu server xử lý mất 3 giây nhưng client timeout sau 1 giây rồi retry cùng key. Server phải làm gì?',
-  options: [
-    'Xử lý lại request vì client đã timeout, coi như chưa từng xử lý',
-    'Chuyển sang xử lý bất đồng bộ và trả 202 cho mọi request trùng key',
-    'Trả về lỗi 409 Conflict cho request trùng key',
-    'Lưu kết quả theo key trong transaction; nếu key đã tồn tại và đang xử lý thì trả 409/đang xử lý, nếu đã xong thì trả lại đúng kết quả cũ (kèm HTTP status gốc) thay vì xử lý lần hai'
+  q: 'Client gọi API {{/orders}} với header {{Idempotency-Key}}. Lần đầu server xử lý mất 3 giây nhưng client timeout sau 1 giây rồi retry cùng key. Server phải làm gì?',  options: [
+    'Xử lý lại request vì client đã timeout, coi như chưa từng xử lý — sai: đây chính là nguyên nhân trừ tiền hai lần — timeout không có nghĩa là server chưa xử lý.',
+    'Chuyển sang xử lý bất đồng bộ và trả 202 cho mọi request trùng key — sai: nếu request đầu đã xong mà trả 202 "đang xử lý" là sai thông tin; chỉ nên 202 khi thật sự đang xử lý.',
+    'Trả về lỗi 409 Conflict cho request trùng key — sai: 409 nói chung là "xung đột"; với key đã hoàn tất, phải trả lại kết quả cũ (200/201) chứ không phải lỗi.',
+    'Lưu kết quả theo key trong transaction; nếu key đã tồn tại và đang xử lý thì trả 409/đang xử lý, nếu đã xong thì trả lại đúng kết quả cũ (kèm HTTP status gốc) thay vì xử lý lần hai.',
   ],
   answer: 3,
   explain: `**Đáp án đúng: lưu kết quả theo key; nếu đang xử lý thì báo đang xử lý, nếu đã xong thì trả lại kết quả cũ — không xử lý lần hai.**
@@ -6182,12 +6169,11 @@ thực tế:        hay dùng orchestration cho luồng nghiệp vụ lõi,
 {
   id: 'qz-microservices-029',
   topic: 'microservices', level: 'senior',
-  q: 'Hệ thống dùng choreography: {{OrderService}} phát {{OrderPlaced}}, {{InventoryService}} nghe và phát {{StockReserved}}, {{PaymentService}} nghe {{StockReserved}} để trừ tiền. Sự cố: khách đặt 100 đơn nhưng chỉ 60 đơn bị trừ tiền. Khả năng cao nhất?',
-  options: [
-    'Kafka không đảm bảo thứ tự nên một số sự kiện bị mất',
-    'Một số consumer bị rebalance/timeout giữa chừng, hoặc lỗi xử lý khiến message không được xử lý và offset không commit — cần idempotent consumer + DLQ và theo dõi lag để không mất sự kiện',
-    'Saga orchestration sẽ tự sửa được lỗi này',
-    'Cần chuyển sang 2PC để đảm bảo trừ tiền đủ 100 đơn'
+  q: 'Hệ thống dùng choreography: {{OrderService}} phát {{OrderPlaced}}, {{InventoryService}} nghe và phát {{StockReserved}}, {{PaymentService}} nghe {{StockReserved}} để trừ tiền. Sự cố: khách đặt 100 đơn nhưng chỉ 60 đơn bị trừ tiền. Khả năng cao nhất?',  options: [
+    'Kafka không đảm bảo thứ tự nên một số sự kiện bị mất — SAI: Kafka đảm bảo thứ tự trong partition; mất message ở đây không phải do ordering. Cần kiểm tra cấu hình enable.auto.commit và xử lý exception.',
+    'Một số consumer bị rebalance/timeout giữa chừng, hoặc lỗi xử lý khiến message không được xử lý và offset không commit — cần idempotent consumer + DLQ và theo dõi lag để không mất sự kiện.',
+    'Saga orchestration sẽ tự sửa được lỗi này — SAI: orchestration chỉ thay đổi cách điều phối, không tự khắc phục việc consumer bỏ message; vẫn cần idempotent + DLQ.',
+    'Cần chuyển sang 2PC để đảm bảo trừ tiền đủ 100 đơn — SAI: 2PC không giải quyết mất message ở tầng consumer, và không phù hợp microservice (khoá tài nguyên, coordinator điểm chết).',
   ],
   answer: 1,
   explain: `**Đáp án đúng: một số consumer rebalance/timeout hoặc lỗi xử lý khiến message không được xử lý và offset không commit — cần idempotent consumer + DLQ + theo dõi lag.**
@@ -6216,12 +6202,11 @@ kafka-consumer-groups.sh --bootstrap-server ... --describe --group payment
 {
   id: 'qz-microservices-030',
   topic: 'microservices', level: 'senior',
-  q: 'Service A gọi service B với read timeout 30s; B gọi C với read timeout 20s và 3 lần retry. Vì sao chuỗi timeout lồng nhau này nguy hiểm khi C chậm?',
-  options: [
-    'Vì tổng thời gian chờ (30s ở A, trong khi B có thể mất 3 x 20s = 60s) khiến request treo rất lâu, giữ thread/connection ở mọi tầng, dễ gây cascading failure và cạn pool',
-    'Vì timeout chỉ có tác dụng với HTTP, không áp dụng cho gRPC',
-    'Vì retry làm giảm tải cho C',
-    'Vì timeout lồng nhau giúp phát hiện lỗi nhanh hơn'
+  q: 'Service A gọi service B với read timeout 30s; B gọi C với read timeout 20s và 3 lần retry. Vì sao chuỗi timeout lồng nhau này nguy hiểm khi C chậm?',  options: [
+    'Vì tổng thời gian chờ (30s ở A, trong khi B có thể mất 3 x 20s = 60s) khiến request treo rất lâu, giữ thread/connection ở mọi tầng, dễ gây cascading failure và cạn pool.',
+    'Vì timeout chỉ có tác dụng với HTTP, không áp dụng cho gRPC — SAI: timeout áp dụng cho mọi lời gọi mạng (HTTP, gRPC, DB, message).',
+    'Vì retry làm giảm tải cho C — SAI: ngược lại, retry làm TĂNG tải khi downstream đang yếu; chỉ nên retry cho lỗi tức thời (reset, 503), kèm backoff + jitter + budget.',
+    'Vì timeout lồng nhau giúp phát hiện lỗi nhanh hơn — SAI: nếu cấu hình lỏng lẻo thì ngược lại — làm chậm phát hiện và giữ tài nguyên lâu hơn.',
   ],
   answer: 0,
   explain: `**Đáp án đúng: tổng thời gian chờ vượt timeout cấp trên, request treo lâu, giữ thread và connection ở mọi tầng → cạn pool và cascading failure.**
@@ -6248,12 +6233,11 @@ quy tắc: timeout dưới <= timeout trên - chi phí retry/backoff
 {
   id: 'qz-microservices-031',
   topic: 'microservices', level: 'senior',
-  q: 'Chọn sync (HTTP/gRPC) hay async (Kafka) cho giao tiếp giữa các service? Tình huống nào nên ưu tiên async?',
-  options: [
-    'Luôn dùng async để triệt tiêu mọi coupling',
-    'Ưu tiên async khi tác vụ không cần kết quả ngay, có thể xử lý sau, cần tách rời theo thời gian và chịu được độ trễ; sync khi cần câu trả lời tức thì trong luồng người dùng',
-    'Ưu tiên sync khi hệ thống có nhiều service để dễ debug hơn',
-    'Async luôn nhanh hơn sync trong mọi trường hợp'
+  q: 'Chọn sync (HTTP/gRPC) hay async (Kafka) cho giao tiếp giữa các service? Tình huống nào nên ưu tiên async?',  options: [
+    'Luôn dùng async để triệt tiêu mọi coupling — SAI: async không xoá coupling, chỉ đổi kiểu coupling (từ "chờ kết quả" sang "phụ thuộc vào schema event và thứ tự"); nhiều nghiệp vụ cần kết quả ngay.',
+    'Ưu tiên async khi tác vụ không cần kết quả ngay, có thể xử lý sau, cần tách rời theo thời gian và chịu được độ trễ; sync khi cần câu trả lời tức thì trong luồng người dùng.',
+    'Ưu tiên sync khi hệ thống có nhiều service để dễ debug hơn — SAI: ngược lại — sync tạo chuỗi phụ thuộc, một service chậm làm cả chuỗi chậm; async tách rời nhưng khó lần theo luồng nếu không có trace.',
+    'Async luôn nhanh hơn sync trong mọi trường hợp — SAI: async nhanh hơn ở chỗ caller không chờ, nhưng tổng thời gian xử lý có thể lâu hơn; có thêm chi phí broker, serialization, monitoring lag.',
   ],
   answer: 1,
   explain: `**Đáp án đúng: async khi không cần kết quả ngay và chịu được độ trễ; sync khi cần câu trả lời tức thì trong luồng người dùng.**
@@ -6279,12 +6263,11 @@ nhiều bước, cần compensation        -> saga (thường async + orchestrat
 {
   id: 'qz-microservices-032',
   topic: 'microservices', level: 'senior',
-  q: 'Service {{Order}} có bảng {{orders}} 200 triệu dòng, nhiều instance cùng chạy. Cần cập nhật {{status}} của một đơn thỏi điểm, tránh hai instance ghi đè lẫn nhau. Cách đúng?',
-  options: [
-    'Dùng {{SELECT ... FOR UPDATE}} rồi UPDATE trong cùng transaction để khoá đúng một hàng',
-    'Dùng UPDATE ... WHERE id = ? AND status = :expected (optimistic locking / so sánh trạng thái) và kiểm tra số hàng bị ảnh hưởng',
-    'Dùng @Transactional với đọc rồi ghi mà không kiểm tra gì',
-    'Dùng synchronized trên service để chỉ một thread xử lý'
+  q: 'Service {{Order}} có bảng {{orders}} 200 triệu dòng, nhiều instance cùng chạy. Cần cập nhật {{status}} của một đơn thỏi điểm, tránh hai instance ghi đè lẫn nhau. Cách đúng?',  options: [
+    'Dùng SELECT ... FOR UPDATE rồi UPDATE — SAI: đúng nhưng nặng hơn, giữ khoá hàng tới hết transaction, dễ nghẽn và deadlock khi tranh chấp.',
+    'Dùng UPDATE ... WHERE id = ? AND status = :expected (optimistic locking / so sánh trạng thái) và kiểm tra số hàng bị ảnh hưởng.',
+    'Dùng @Transactional đọc rồi ghi mà không kiểm tra — SAI: có "lost update", hai instance cùng đọc PENDING cùng ghi PAID.',
+    'Dùng synchronized trên service để chỉ một thread xử lý — SAI: chỉ bảo vệ trong một JVM. Nhiều instance là nhiều JVM, synchronized không liên quan gì.',
   ],
   answer: 1,
   explain: `**Đáp án đúng: UPDATE có điều kiện trên giá trị cũ (optimistic locking) và kiểm tra số hàng bị ảnh hưởng.**
@@ -6338,12 +6321,11 @@ ZGC (Z Garbage Collector) xuất hiện từ JDK 15 và ổn định cho product
 {
   id: 'qz-jvm-047',
   topic: 'jvm', level: 'senior',
-  q: 'Java 17 bật unified logging bằng {{-Xlog:gc*:file=gc.log}}. Một dòng GC log có dạng sau. Trường nào cho biết thời gian ứng dụng đã bị ngừng để thực hiện GC này? [12.345s][info][gc] GC(7) Pause Young (Normal) (G1 Evacuation Pause) 320M->110M(2G) 45.678ms',
-  options: [
-    '12.345s là thời gian ứng dụng bị ngừng vì GC',
-    '45.678ms là thời gian GC thực thi (pause), tính từ khi bắt đầu đến khi xong',
-    '320M->110M(2G) là số ms GC đã ngừng ứng dụng',
-    'GC(7) là thời gian ngừng ứng dụng, đơn위는 miligiây'
+  q: 'Java 17 bật unified logging bằng {{-Xlog:gc*:file=gc.log}}. Một dòng GC log có dạng sau. Trường nào cho biết thời gian ứng dụng đã bị ngừng để thực hiện GC này? [12.345s][info][gc] GC(7) Pause Young (Normal) (G1 Evacuation Pause) 320M->110M(2G) 45.678ms',  options: [
+    '12.345s là thời gian ngừng — SAI: là mốc khởi động JVM, không phải thời gian ngừng GC.',
+    '45.678ms là thời gian GC thực thi (pause), tính từ khi bắt đầu đến khi xong.',
+    '320M->110M(2G) là ms ngừng — SAI: là kích thước heap (MB), không phải thời gian ngừng.',
+    'GC(7) là thời gian ngừng, đơn vị ms — SAI: là số thứ tự sự kiện GC, không phải thời gian ngừng.',
   ],
   answer: 1,
   explain: `**Đáp án đúng: 45.678ms là thời gian GC thực thi (pause).**
@@ -6366,12 +6348,11 @@ Cú pháp unified logging trong JDK 9 trở lên có dạng [<thoi gian>][<muc l
 {
   id: 'qz-jvm-048',
   topic: 'jvm', level: 'senior',
-  q: 'Ứng dụng Spring Boot 3 Java 17 triển khai lại nhiều lần trên cùng một container (hot redeploy không khởi động lại container). Sau vài lần triển khai, gặp lỗi sau. Lỗi này liên quan đến vùng nhớ nào của JVM? {{java.lang.OutOfMemoryError: Metaspace}}',
-  options: [
-    'Java heap — đối tượng nghiệp vụ đã đầy heap, cần tăng {{-Xmx}}.',
-    'Direct memory — bộ nhớ trực tiếp của {{ByteBuffer.allocateDirect}} đã vượt quá giới hạn.',
+  q: 'Ứng dụng Spring Boot 3 Java 17 triển khai lại nhiều lần trên cùng một container (hot redeploy không khởi động lại container). Sau vài lần triển khai, gặp lỗi sau. Lỗi này liên quan đến vùng nhớ nào của JVM? {{java.lang.OutOfMemoryError: Metaspace}}',  options: [
+    'Java heap — đối tượng nghiệp vụ đã đầy heap, cần tăng -Xmx — SAI: lỗi heap sẽ báo "Java heap space", do đối tượng nghiệp vụ, không phải metadata lớp.',
+    'Direct memory — bộ nhớ trực tiếp của ByteBuffer.allocateDirect đã vượt quá giới hạn — SAI: lỗi direct memory là "Direct buffer memory", do allocateDirect dùng quá nhiều.',
     'Metaspace — vùng native memory lưu metadata của lớp (class metadata), thường đầy khi nạp nhiều lớp hoặc triển khai nhiều lần không gom classloader cũ.',
-    'Stack — từng luồng đã dùng hết stack, cần giảm số luồng hoặc tăng {{-Xss}}.'
+    'Stack — từng luồng đã dùng hết stack, cần giảm số luồng hoặc tăng -Xss — SAI: lỗi stack là StackOverflowError, do đệ quy quá sâu.',
   ],
   answer: 2,
   explain: `**Đáp án đúng: Metaspace.**
@@ -6389,12 +6370,11 @@ Từ Java 8, JVM dùng Metaspace (thay cho PermGen) để lưu metadata của l�
 {
   id: 'qz-jvm-049',
   topic: 'jvm', level: 'mid',
-  q: 'Chạy Java 17 trong container có giới hạn memory 2 GiB. Mặc định, Java 17 dùng {{MaxRAMPercentage}} bao nhiêu phần trăm giới hạn container làm {{-Xmx}}, và điều gì cần lưu ý?',
-  options: [
-    '100% của 2 GiB, vì Java 17 tự nhận giới hạn container và dùng hết.',
-    '50%, vì các phiên bản Java mới đều dùng nửa giới hạn container làm heap mặc định.',
-    '25% (khoảng 512 MiB); mặc định này an toàn vì JVM tự dành sẵn chỗ cho metaspace, stack và direct memory.',
-    '25% (khoảng 512 MiB); mặc định chỉ tính heap, nên phải tự trừ đi chỗ cho metaspace, stack, code cache và direct memory để tránh container bị OOMKill.'
+  q: 'Chạy Java 17 trong container có giới hạn memory 2 GiB. Mặc định, Java 17 dùng {{MaxRAMPercentage}} bao nhiêu phần trăm giới hạn container làm {{-Xmx}}, và điều gì cần lưu ý?',  options: [
+    '100% của 2 GiB, vì Java 17 tự nhận giới hạn container và dùng hết — SAI: tổng bộ nhớ JVM sẽ vượt giới hạn và container bị OOMKill, không phải lỗi Java heap.',
+    '50%, vì các phiên bản Java mới đều dùng nửa giới hạn container làm heap mặc định — SAI: mặc định là 25%, không phải 50%.',
+    '25% (khoảng 512 MiB); mặc định an toàn vì JVM tự dành chỗ cho metaspace, stack — SAI: JVM KHÔNG tự trừ ra chỗ; người cấu hình phải tự tính.',
+    '25% (khoảng 512 MiB); mặc định chỉ tính heap, nên phải tự trừ đi chỗ cho metaspace, stack, code cache và direct memory để tránh container bị OOMKill.',
   ],
   answer: 3,
   explain: `**Đáp án đúng: 25% (khoảng 512 MiB); mặc định chỉ tính heap.**
@@ -6412,12 +6392,11 @@ Java 17 nhận biết giới hạn memory của container (cgroups) và tính {{
 {
   id: 'qz-jvm-050',
   topic: 'jvm', level: 'mid',
-  q: 'Ứng dụng Java 17 vừa khởi động, thời gian phản hồi của API chậm hơn hẳn sau 10–15 phút chạy ổn định. Nguyên nhân chính là gì?',
-  options: [
+  q: 'Ứng dụng Java 17 vừa khởi động, thời gian phản hồi của API chậm hơn hẳn sau 10–15 phút chạy ổn định. Nguyên nhân chính là gì?',  options: [
     'JIT compiler cần thời gian warm-up: mã bytecode được chạy theo định dạng chưa tối ưu, sau khi đủ lần gọi mới được biên dịch tối ưu.',
-    'Garbage Collector đang chạy liên tục từ lúc khởi động.',
-    'Heap chưa đủ lớn nên JVM phải resize heap liên tục.',
-    'Class metadata bị nạp lại mỗi lần request đầu tiên.'
+    'Garbage Collector đang chạy liên tục từ lúc khởi động — SAI: GC chạy khi cần, không liên tục, và không phải nguyên nhân chậm liên tục 10–15 phút.',
+    'Heap chưa đủ lớn nên JVM phải resize heap liên tục — SAI: heap resize chỉ xảy ra vài lần khi khởi động, không kéo dài 10–15 phút.',
+    'Class metadata bị nạp lại mỗi lần request đầu tiên — SAI: lớp chỉ được nạp một lần, sau đó dùng lại, không nạp lại mỗi request.',
   ],
   answer: 0,
   explain: `**Đáp án đúng: JIT compiler cần thời gian warm-up.**
@@ -6435,12 +6414,11 @@ Mã Java trước khi chạy được dịch thành bytecode. Trong JVM, bytecod
 {
   id: 'qz-jvm-051',
   topic: 'jvm', level: 'senior',
-  q: 'Ứng dụng bị OutOfMemoryError: Java heap space. Bạn lấy heap dump (.hprof) và mở bằng Eclipse MAT. Chỉ số nào cho biết nếu xóa đối tượng này sẽ giải phóng bao nhiêu bộ nhớ, bao gồm cả các đối tượng nó giữ các tham chiếu tới?',
-  options: [
-    'Shallow heap — kích thước riêng của đối tượng, không tính các đối tượng được tham chiếu.',
+  q: 'Ứng dụng bị OutOfMemoryError: Java heap space. Bạn lấy heap dump (.hprof) và mở bằng Eclipse MAT. Chỉ số nào cho biết nếu xóa đối tượng này sẽ giải phóng bao nhiêu bộ nhớ, bao gồm cả các đối tượng nó giữ các tham chiếu tới?',  options: [
+    'Shallow heap — kích thước riêng của đối tượng, không tính các đối tượng được tham chiếu — SAI: chỉ là kích thước đối tượng duy nhất, không cho biết tổng thiệt hại nếu xóa nó.',
     'Retained heap — tổng bộ nhớ sẽ được giải phóng nếu đối tượng này bị garbage collection, bao gồm các đối tượng chỉ được giữ bởi nó.',
-    'Dominator tree chỉ hiển thị shallow heap, không dùng để tìm nguyên nhân rò rỉ.',
-    'Heap dump không thể phân tích được, chỉ dùng thread dump.'
+    'Dominator tree chỉ hiển thị shallow heap, không dùng để tìm nguyên nhân rò rỉ — SAI: dominator tree dùng để khẳng định retained heap, công cụ chính tìm rò rỉ.',
+    'Heap dump không thể phân tích, chỉ dùng thread dump — SAI: heap dump là tài liệu phân tích rò rỉ bộ nhớ, thread dump dùng để phân tích luồng treo.',
   ],
   answer: 1,
   explain: `**Đáp án đúng: Retained heap.**
@@ -6488,12 +6466,11 @@ Dominator tree sắp xếp theo mối quan hệ giữ tham chiếu, giúp nhìn 
 {
   id: 'qz-jvm-053',
   topic: 'jvm', level: 'senior',
-  q: 'Về ZGC trên Java 17, phát biểu nào là đúng?',
-  options: [
-    'ZGC ngừng toàn bộ ứng dụng trong vài giây mỗi lần GC, giống Serial GC.',
-    'ZGC chỉ hỗ trợ heap nhỏ dưới 256 MB.',
+  q: 'Về ZGC trên Java 17, phát biểu nào là đúng?',  options: [
+    'ZGC ngừng toàn bộ ứng dụng trong vài giây mỗi lần GC, giống Serial GC — SAI: đó là Serial GC, ZGC pause thường dưới 10 ms.',
+    'ZGC chỉ hỗ trợ heap nhỏ dưới 256 MB — SAI: ZGC hỗ trợ heap rất lớn, từ MB tới TB.',
     'ZGC thực hiện hầu hết công việc GC song song với ứng dụng, pause thường dưới 10 ms.',
-    'ZGC không thể dùng trong production Java 17, chỉ dùng thử.'
+    'ZGC không thể dùng production Java 17, chỉ dùng thử — SAI: ZGC ổn định, dùng được production Java 17.',
   ],
   answer: 2,
   explain: `**Đáp án đúng: ZGC thực hiện hầu hết công việc GC song song với ứng dụng, pause thường dưới 10 ms.**
@@ -6535,12 +6512,11 @@ ZGC là bộ GC concurrent: phần lớn công việc (đánh dấu, di chuyển
 {
   id: 'qz-jvm-055',
   topic: 'jvm', level: 'mid',
-  q: 'Container có giới hạn 4 GiB. Java 17 mặc định dùng MaxRAMPercentage 25% làm -Xmx. Nếu bạn không đổi MaxRAMPercentage, -Xmx mặc định sẽ là bao nhiêu, và điều gì cần lưu ý?',
-  options: [
-    '4 GiB, vì Java 17 tự dùng hết giới hạn container.',
-    '2 GiB (50%), vì Java mới mặc định dùng nửa giới hạn container.',
-    '1 GiB, và này là heap duy nhất JVM dùng, không cần dè dapp thêm gì.',
-    '1 GiB (25% × 4 GiB) cho heap, còn lại là chỗ cho metaspace, stack, code cache và direct memory; nếu ứng dụng cần heap lớn hơn thì phải tăng MaxRAMPercentage hoặc đặt -Xmx thủ công nhưng không được vượt quá khả năng của container.'
+  q: 'Container có giới hạn 4 GiB. Java 17 mặc định dùng MaxRAMPercentage 25% làm -Xmx. Nếu bạn không đổi MaxRAMPercentage, -Xmx mặc định sẽ là bao nhiêu, và điều gì cần lưu ý?',  options: [
+    '4 GiB, vì Java 17 tự dùng hết giới hạn container — SAI: dùng hết giới hạn container chắc chắn làm container hết bộ nhớ và bị OOMKill, còn heap chỉ là một phần tổng bộ nhớ JVM.',
+    '2 GiB (50%), vì Java mới mặc định dùng nửa giới hạn container — SAI: mặc định là 25%, không phải 50%; dùng 50% có thể làm total bộ nhớ vượt giới hạn container.',
+    '1 GiB, và này là heap duy nhất JVM dùng, không cần dè dặt thêm gì — SAI: JVM cần thêm bộ nhớ ngoài heap (metaspace, stack, code cache, direct memory), không thể coi 1 GiB là tất cả bộ nhớ của container.',
+    '1 GiB (25% × 4 GiB) cho heap, còn lại là chỗ cho metaspace, stack, code cache và direct memory; nếu ứng dụng cần heap lớn hơn thì phải tăng MaxRAMPercentage hoặc đặt -Xmx thủ công nhưng không được vượt quá khả năng của container.',
   ],
   answer: 3,
   explain: `**Đáp án đúng: 1 GiB (25% × 4 GiB) cho heap, cần lưu tâm bộ nhớ ngoài heap.**
@@ -6558,12 +6534,11 @@ Java 17 tính {{-Xmx}} mặc định bằng {{MaxRAMPercentage}} lần giới h�
 {
   id: 'qz-jvm-056',
   topic: 'jvm', level: 'senior',
-  q: 'Khi nào nên lấy heap dump (.hprof) để phân tích rò rỉ bộ nhớ?',
-  options: [
+  q: 'Khi nào nên lấy heap dump (.hprof) để phân tích rò rỉ bộ nhớ?',  options: [
     'Khi gặp OutOfMemoryError: Java heap space, hoặc khi nghi ngờ rò rỉ bộ nhớ sau khi theo dõi heap tăng không ngừng.',
-    'Chỉ khi ứng dụng khởi động xong 10 phút, bất kể có lỗi hay không.',
-    'Mỗi ngày nửa đêm lấy một lần, dù ứng dụng chạy bình thường.',
-    'Không bao giờ, vì heap dump làm ứng dụng dừng hoàn toàn và không thể phục hồi.'
+    'Chỉ khi khởi động xong 10 phút, bất kể có lỗi hay không — SAI: heap dump lấy theo sự kiện lỗi/nghi ngờ rò rỉ, không theo giờ cố định.',
+    'Mỗi ngày nửa đêm lấy một lần, dù chạy bình thường — SAI: tạo heap dump tốn thời gian và dung lượng, không cần lấy định kỳ khi không có lỗi.',
+    'Không bao giờ, vì heap dump dừng ứng dụng — SAI: heap dump là công cụ chính phân tích rò rỉ bộ nhớ, chỉ ngừng ngắn ngủi, không làm hỏng ứng dụng.',
   ],
   answer: 0,
   explain: `**Đáp án đúng: Khi gặp OutOfMemoryError: Java heap space, hoặc nghi ngờ rò rỉ bộ nhớ.**
