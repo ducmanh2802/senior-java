@@ -6763,10 +6763,10 @@ Cú pháp #{param} sinh placeholder ? và bind qua PreparedStatement, nên drive
   topic: 'security', level: 'senior',
   q: 'Endpoint DELETE /admin/users/{id} chỉ yêu cầu user đã đăng nhập (authenticated) mà không kiểm tra role. Một user thường đăng nhập vẫn gọi được API này và xoá user khác. Lỗi này thuộc loại nào và cách sửa cốt lõi?',
   options: [
-    'Lỗi CSRF; sửa bằng CSRF token',
-    'Lỗi SQL injection; sửa bằng PreparedStatement',
+    'Lỗi CSRF; sửa bằng cách thêm CSRF token vào header request',
+    'Lỗi SQL injection; sửa bằng cách dùng PreparedStatement cho mọi câu lệnh',
     'Broken Function Level Authorization (thiếu kiểm tra quyền theo vai trò); sửa bằng {{@PreAuthorize("hasRole(ADMIN)")}} hoặc kiểm tra role ở server',
-    'Lỗi IDOR do dùng UUID; sửa bằng đổi sang Long'
+    'Lỗi IDOR do dùng UUID; sửa bằng cách đổi khóa chính sang kiểu Long tự tăng'
   ],
   answer: 2,
   explain: `**Đáp án đúng: thiếu kiểm tra vai trò (function-level authorization); sửa bằng @PreAuthorize hasRole.**
@@ -6784,9 +6784,9 @@ public void deleteUser(@PathVariable Long id) { /* ... */ }
 Ngoài ra có thể dùng {{authorizeHttpRequests}} với {{requestMatchers("/admin/**").hasRole("ADMIN")}}. Không dựa vào việc ẩn nút trên UI.
 
 ### Vì sao các phương án còn lại sai
-- **CSRF**: đây là user hợp lệ chủ động gọi, không phải giả mạo request cross-site.
-- **SQL injection**: không liên quan tới câu SQL.
-- **IDOR do UUID**: đây là lỗi phân quyền theo vai trò (ngang dọc), không phải truy cập object theo ID; đổi Long/UUID không sửa được.
+- **Phương án "Lỗi CSRF; sửa bằng CSRF token"**: đây là user hợp lệ chủ động gọi, không phải giả mạo request cross-site từ trang khác.
+- **Phương án "Lỗi SQL injection; sửa bằng PreparedStatement"**: không liên quan tới câu lệnh SQL, đây là lỗi phân quyền.
+- **Phương án "Lỗi IDOR do dùng UUID; sửa bằng đổi sang Long"**: đây là lỗi phân quyền theo vai trò (ngang dọc), không phải truy cập trái phép object theo ID; đổi kiểu khóa không giải quyết được.
 
 > Senior tip: khi phỏng vấn hãy tách bạch authentication vs authorization. Bật {{@EnableMethodSecurity}} và phủ @PreAuthorize cho mọi endpoint admin; viết test: user thường gọi /admin phải nhận 403.`
 },
@@ -6807,9 +6807,9 @@ Ngoài ra có thể dùng {{authorizeHttpRequests}} với {{requestMatchers("/ad
 SameSite=Lax khiến cookie không được gửi trong các request POST/PUT/DELETE cross-site, nên chặn phần lớn CSRF. Nhưng vẫn còn khe hở: (1) cookie vẫn gửi trong điều hướng GET top-level, nên endpoint GET gây side-effect vẫn có thể bị lợi dụng; (2) "same-site" khác "same-origin", một subdomain bị chiếm (ví dụ evil.congty.com) vẫn tính là same-site và gửi được cookie; (3) trình duyệt cũ không hỗ trợ SameSite. Vì vậy chuẩn mực vẫn là **CSRF token** (synchronizer token) kết hợp SameSite để phòng thủ nhiều lớp.
 
 ### Vì sao các phương án còn lại sai
-- **Loại bỏ hoàn toàn**: không, còn khe hở GET và same-site subdomain.
-- **Không liên quan**: sai, SameSite là một lớp phòng CSRF.
-- **Strict gửi mọi request**: ngược lại, Strict gửi **ít** cookie nhất (chỉ same-site), và còn làm hỏng luồng đăng nhập khi user bấm link từ site khác.
+- **Phương án "SameSite=Lax loại bỏ hoàn toàn CSRF"**: không, còn khe hở GET và same-site subdomain.
+- **Phương án "SameSite chỉ ảnh hưởng cookie, không liên quan CSRF"**: sai, SameSite là một lớp phòng CSRF.
+- **Phương án "SameSite=Strict gửi mọi request nên an toàn hơn"**: ngược lại, Strict gửi **ít** cookie nhất (chỉ same-site), và còn làm hỏng luồng đăng nhập khi user bấm link từ site khác.
 
 > Senior tip: phòng thủ theo lớp: CSRF token + SameSite + kiểm tra Origin/Referer cho request state-changing. Đừng trông cậy một biện pháp duy nhất.`
 },
@@ -6841,8 +6841,8 @@ CORS (Cross-Origin Resource Sharing) là cơ chế **của trình duyệt**: nó
   topic: 'security', level: 'mid',
   q: 'Authorization Server không kiểm tra {{redirect_uri}} client gửi lên khớp CHÍNH XÁC với giá trị đã đăng ký (chỉ kiểm tra theo prefix). Kẻ tấn công lợi dụng điều này để redirect code về server của hắn. Rủi ro và cách sửa đúng là gì?',
   options: [
-    'Không rủi ro vì code đã được mã hoá',
-    'Rủi ro thấp, chỉ cần bật HTTPS là đủ',
+    'Không rủi ro vì code đã được mã hoá, attacker không thể đọc được',
+    'Rủi ro thấp, chỉ cần bật HTTPS là đủ để bảo vệ toàn bộ luồng',
     'Chỉ ảnh hưởng refresh token, không ảnh hưởng authorization code',
     'Authorization code bị lộ cho attacker để đổi lấy token; sửa bằng so khớp redirect_uri CHÍNH XÁC (exact match) đã đăng ký'
   ],
@@ -6853,9 +6853,9 @@ CORS (Cross-Origin Resource Sharing) là cơ chế **của trình duyệt**: nó
 {{redirect_uri}} là nơi authorization server trả {{code}}. Nếu chỉ kiểm tra prefix hoặc không kiểm tra, kẻ tấn công trỏ redirect về domain hắn kiểm soát (ví dụ prefix {{https://app.example.com}} nhưng host thật là {{https://app.example.com.evil.com}}), nhận được code qua callback rồi đổi lấy token. Phòng đúng: **đăng ký trước** danh sách redirect_uri và **so khớp tuyệt đối** (scheme + host + port + path) với từng request; không cho wildcard, không so theo prefix.
 
 ### Vì sao các phương án còn lại sai
-- **Không rủi ro vì mã hoá**: code không được mã hoá, nó là bearer (ai giữ cũng dùng được).
-- **Chỉ cần HTTPS**: HTTPS chống nghe lén nhưng không chống việc redirect sai địa chỉ.
-- **Chỉ refresh token**: cả authorization code lẫn access token đều có thể lộ.
+- **Phương án "Không rủi ro vì mã hoá"**: code không được mã hoá, nó là bearer (ai giữ cũng dùng được).
+- **Phương án "Chỉ cần HTTPS"**: HTTPS chống nghe lén nhưng không chống việc redirect sai địa chỉ.
+- **Phương án "Chỉ refresh token"**: cả authorization code lẫn access token đều có thể lộ.
 
 > Senior tip: redirect_uri exact match là yêu cầu bắt buộc của OAuth2 (RFC 6749). Test bằng cách gửi redirect_uri lạ (khác path, khác host, hoặc thêm ký tự @) phải bị từ chối.`
 },
@@ -7058,7 +7058,7 @@ Client gửi {{sort=gia}} → được phép. Gửi {{sort=ngay_tao}} (cột kh�
 Nghĩ "viết Criteria API bằng Java thì tự động an toàn hoàn toàn, không cần kiểm tra input". Criteria tránh injection nhưng không tránh lỗi tên cột không hợp lệ, và không thay thế việc whitelist business (ví dụ không cho client sắp xếp theo cột {{luong}} nhạy cảm).
 
 ### Trả lời mẫu khi phỏng vấn
-"Criteria API tạo Path từ metamodel nên không bị SQL injection qua tên cột, nhưng tên cột không hợp lệ ném IllegalArgumentException. Tôi vẫn whitelist các cột cho phép từ client trước khi gọi root.get, và không bao giờ nối chuỗi từ request vào native query ORDER BY."
+"Criteria API tạo Path từ metamodel nên không bị SQL injection qua tên cột, nhưng tên cột không hợp lệ ném IllegalArgumentException. Tôi vẫn whitelist các cột cho phép từ client trước khi gọi root.get, và không bao giờ nối chuỗi nhận input trực tiếp từ request vào native query ORDER BY."
 
 > Senior tip: quy tắc an toàn — WHERE luôn dùng parameter binding (#{param} trong MyBatis, ? trong JDBC/JPA), ORDER BY hoặc tên bảng chỉ dùng giá trị đã whitelist từ enum hoặc mã cố định ở server. Review code thấy nối chuỗi nhận input trực tiếp từ request vào câu SQL là báo động đỏ.`
 },
@@ -7219,7 +7219,7 @@ PostgreSQL thực hiện Repeatable Read bằng MVCC snapshot: mọi statement t
 
 > Senior tip: Repeatable Read trong PostgreSQL mạnh hơn chuẩn SQL (không cho phantom read); cần phát hiện xung đột ghi thì dùng {{SERIALIZABLE}}.`
   },
-  {
+{
   id: 'qz-db-932',
   topic: 'db', level: 'mid',
   q: `Câu nào mô tả đúng về MVCC trong PostgreSQL?`,
@@ -7236,12 +7236,12 @@ PostgreSQL thực hiện Repeatable Read bằng MVCC snapshot: mọi statement t
 PostgreSQL lưu mỗi thay đổi thành một tuple mới với {{xmin}} (transaction tạo) và {{xmax}} (transaction xóa/cập nhật). Transaction đọc chọn tuple phù hợp snapshot của mình, nên reader không bị writer chặn và writer không bị reader chặn.
 
 ### Vì sao các phương án còn lại sai
-- **Khóa toàn bảng**: đó là pessimistic locking truyền thống, không phải MVCC.
-- **Chỉ Serializable**: MVCC áp dụng ở mọi isolation level.
-- **Tự xóa ngay**: dòng cũ được VACUUM dọn sau, không ngay lập tức.
+- **Phương án "MVCC khóa toàn bộ bảng"**: đó là pessimistic locking truyền thống, không phải MVCC.
+- **Phương án "MVCC chỉ hoạt động với Serializable"**: MVCC áp dụng ở mọi isolation level.
+- **Phương án "MVCC tự xóa ngay"**: dòng cũ được VACUUM dọn sau, không ngay lập tức.
 
 > Senior tip: MVCC làm PostgreSQL đọc nhanh nhưng tạo dead tuple cần VACUUM; theo dõi {{pg_stat_user_tables.n_dead_tup}}.`
-  },
+},
   {
   id: 'qz-db-933',
   topic: 'db', level: 'senior',
@@ -7267,7 +7267,7 @@ GIN (Generalized Inverted Index) tối ưu cho dữ liệu composite chứa nhi�
 
 > Senior tip: GIN chậm khi ghi; cân nhắc {{fastupdate}} và theo dõi kích thước index.`
   },
-  {
+{
   id: 'qz-db-934',
   topic: 'db', level: 'mid',
   q: `BRIN index trong PostgreSQL phù hợp nhất cho loại dữ liệu nào?`,
@@ -7284,13 +7284,13 @@ GIN (Generalized Inverted Index) tối ưu cho dữ liệu composite chứa nhi�
 BRIN (Block Range Index) lưu min/max cho từng block range (mặc định 128 trang). Nếu dữ liệu được insert theo thứ tự (ví dụ timestamp tăng dần), BRIN rất nhỏ và cho phép loại bỏ nhanh các block không chứa giá trị cần.
 
 ### Vì sao các phương án còn lại sai
-- **Bảng nhỏ/random access**: B-tree tốt hơn.
-- **Cardinality cao phân tán**: BRIN không hiệu quả vì min/max range quá rộng.
-- **JSONB**: dùng GIN.
+- **Phương án "Bảng nhỏ/random access"**: B-tree tốt hơn.
+- **Phương án "Cardinality cao phân tán"**: BRIN không hiệu quả vì min/max range quá rộng.
+- **Phương án "JSONB"**: dùng GIN.
 
 > Senior tip: BRIN nhỏ hơn B-tree rất nhiều; kiểm tra {{pg_stat_user_indexes}} để xem index có được dùng.`
-  },
-  {
+},
+{
   id: 'qz-db-935',
   topic: 'db', level: 'mid',
   q: `Partial index trong PostgreSQL là gì và khi nào dùng?`,
@@ -7307,13 +7307,13 @@ BRIN (Block Range Index) lưu min/max cho từng block range (mặc định 128 
 Partial index: {{CREATE INDEX ... WHERE status = 'pending'}}. Chỉ index các dòng thỏa điều kiện, nên index nhỏ hơn, ghi nhanh hơn, và truy vấn lọc theo điều kiện đó dùng index hiệu quả.
 
 ### Vì sao các phương án còn lại sai
-- **Chỉ một phần cột**: đó là covering index / expression index, không phải partial.
-- **Song song nhiều cột**: đó là composite index.
-- **Tự xóa**: không có cơ chế này.
+- **Phương án "Chỉ một phần cột"**: đó là covering index / expression index, không phải partial.
+- **Phương án "Song song nhiều cột"**: đó là composite index.
+- **Phương án "Tự xóa"**: không có cơ chế này.
 
 > Senior tip: Partial index kết hợp covering (INCLUDE) cho query hot path; kiểm tra planner có dùng index với điều kiện khớp.`
-  },
-  {
+},
+{
   id: 'qz-db-936',
   topic: 'db', level: 'mid',
   q: `Covering index trong PostgreSQL (INCLUDE) giúp gì?`,
@@ -7330,13 +7330,13 @@ Partial index: {{CREATE INDEX ... WHERE status = 'pending'}}. Chỉ index các d
 {{CREATE INDEX ... ON t(col) INCLUDE (col2, col3)}} lưu thêm col2, col3 trong index. Nếu query chỉ cần các cột này và visibility map cho biết tất cả tuple visible, PostgreSQL thực hiện index-only scan, tránh random I/O vào heap.
 
 ### Vì sao các phương án còn lại sai
-- **Tự update**: index luôn được update khi ghi, không liên quan INCLUDE.
-- **Kích thước 0**: INCLUDE tăng kích thước index.
-- **Thay PK**: covering index không thay primary key.
+- **Phương án "Tự update"**: index luôn được update khi ghi, không liên quan INCLUDE.
+- **Phương án "Kích thước 0"**: INCLUDE tăng kích thước index.
+- **Phương án "Thay PK"**: covering index không thay primary key.
 
 > Senior tip: Index-only scan cần visibility map được vacuum; bảng churn cao có thể fallback heap scan.`
-  },
-  {
+},
+{
   id: 'qz-db-937',
   topic: 'db', level: 'senior',
   q: `Khi nào dùng advisory lock thay vì row-level lock trong PostgreSQL?`,
@@ -7353,13 +7353,13 @@ Partial index: {{CREATE INDEX ... WHERE status = 'pending'}}. Chỉ index các d
 Advisory lock ({{pg_advisory_lock}}) là lock do ứng dụng tự quản lý trên một số nguyên/bigint, không gắn với dòng nào. Phù hợp distributed lock, job scheduler đảm bảo chỉ một instance chạy, migration lock, tránh duplicate processing. Row-level lock ({{SELECT FOR UPDATE}}) gắn với dòng cụ thể.
 
 ### Vì sao các phương án còn lại sai
-- **Khóa dòng theo PK**: dùng SELECT FOR UPDATE.
-- **Khóa toàn bảng**: dùng LOCK TABLE.
-- **Tăng tốc SELECT**: advisory lock không tăng tốc đọc.
+- **Phương án "Khóa dòng theo PK"**: dùng SELECT FOR UPDATE.
+- **Phương án "Khóa toàn bảng"**: dùng LOCK TABLE.
+- **Phương án "Tăng tốc SELECT"**: advisory lock không tăng tốc đọc.
 
 > Senior tip: Advisory lock transaction-level ({{pg_advisory_xact_lock}}) tự giải phóng khi commit/rollback, an toàn hơn session-level.`
-  },
-  {
+},
+{
   id: 'qz-db-938',
   topic: 'db', level: 'senior',
   q: `PostgreSQL row-level lock: SELECT ... FOR UPDATE và FOR SHARE khác nhau thế nào?`,
@@ -7376,13 +7376,13 @@ Advisory lock ({{pg_advisory_lock}}) là lock do ứng dụng tự quản lý tr
 {{SELECT ... FOR UPDATE}} lấy exclusive row lock: transaction khác không thể UPDATE/DELETE dòng đó (phải chờ). {{SELECT ... FOR SHARE}} lấy shared row lock: nhiều transaction có thể SHARE cùng lúc, nhưng UPDATE/DELETE phải chờ.
 
 ### Vì sao các phương án còn lại sai
-- **FOR UPDATE cho phép reader**: reader thường không bị chặn (MVCC), nhưng writer bị chặn.
-- **Khóa toàn bảng**: đó là LOCK TABLE.
-- **FOR SHARE nhanh hơn**: cả hai đều ghi WAL và có chi phí.
+- **Phương án "FOR UPDATE cho phép reader"**: reader thường không bị chặn (MVCC), nhưng writer bị chặn.
+- **Phương án "Khóa toàn bảng"**: đó là LOCK TABLE.
+- **Phương án "FOR SHARE nhanh hơn"**: cả hai đều ghi WAL và có chi phí.
 
 > Senior tip: Dùng {{FOR UPDATE SKIP LOCKED}} cho queue pattern để worker không chờ nhau.`
-  },
-  {
+},
+{
   id: 'qz-db-939',
   topic: 'db', level: 'mid',
   q: `Connection pool sizing: theo công thức phổ biến, maximumPoolSize nên đặt khoảng bao nhiêu?`,
@@ -7399,13 +7399,13 @@ Advisory lock ({{pg_advisory_lock}}) là lock do ứng dụng tự quản lý tr
 Công thức HikariCP/PostgreSQL: connections = ((core_count * 2) + effective_spindle_count). DB xử lý I/O và CPU; quá nhiều connection gây context switching và lock contention, giảm throughput.
 
 ### Vì sao các phương án còn lại sai
-- **Bằng số thread**: thread nhiều nhưng DB không xử lý song song được; gây contention.
-- **Càng lớn càng tốt**: tăng latency và có thể làm DB quá tải.
-- **Bằng max_connections**: dành toàn bộ connection cho một app, không còn cho admin/monitoring.
+- **Phương án "Bằng số thread"**: thread nhiều nhưng DB không xử lý song song được; gây contention.
+- **Phương án "Càng lớn càng tốt"**: tăng latency và có thể làm DB quá tải.
+- **Phương án "Bằng max_connections"**: dành toàn bộ connection cho một app, không còn cho admin/monitoring.
 
 > Senior tip: Theo dõi {{hikaricp_connections_pending}} và {{pg_stat_activity}}; nếu pending > 0 mới tăng pool.`
-  },
-  {
+},
+{
   id: 'qz-db-940',
   topic: 'db', level: 'mid',
   q: `VACUUM trong PostgreSQL làm gì và autovacuum khi nào chạy?`,
@@ -7422,12 +7422,12 @@ Công thức HikariCP/PostgreSQL: connections = ((core_count * 2) + effective_sp
 MVCC tạo dead tuple khi UPDATE/DELETE. VACUUM dọn dead tuple, đánh dấu không gian trống để tái sử dụng và cập nhật visibility map (hỗ trợ index-only scan). Autovacuum tự chạy khi dead tuple vượt {{autovacuum_vacuum_scale_factor * n_live_tup + autovacuum_vacuum_threshold}}. VACUUM không giải phóng disk về OS trừ khi VACUUM FULL.
 
 ### Vì sao các phương án còn lại sai
-- **Xóa toàn bộ dữ liệu cũ**: VACUUM không xóa dữ liệu còn sống.
-- **Chỉ thủ công**: autovacuum mặc định bật.
-- **Rebuild index**: đó là REINDEX, không phải VACUUM.
+- **Phương án "Xóa toàn bộ dữ liệu cũ"**: VACUUM không xóa dữ liệu còn sống.
+- **Phương án "Chỉ thủ công"**: autovacuum mặc định bật.
+- **Phương án "Rebuild index"**: đó là REINDEX, không phải VACUUM.
 
 > Senior tip: Bảng churn cao cần tune autovacuum (scale_factor thấp, cost_limit cao); theo dõi {{last_autovacuum}} và {{n_dead_tup}}.`
-  },
+},
 
   {
     id: 'qz-jpa-921',
@@ -7477,77 +7477,77 @@ Lazy proxy/collection chỉ load được khi Session còn mở và entity còn 
 > Senior tip: giải pháp: fetch join/@EntityGraph, {{ spring.jpa.open-in-view=false }} + DTO projection, hoặc {{ @Transactional }} bao trọn luồng truy cập.`
   },
 
-  {
-    id: 'qz-jpa-923',
-    topic: 'jpa', level: 'senior',
-    q: `Bạn cần load {{ Order }} kèm {{ items }} (OneToMany) cho 100 đơn hàng. Cách nào tránh N+1 và vẫn an toàn paging?`,
-    options: [
-      'Fetch join {{ items }} + {{ Pageable }} trên query',
-      '@EntityGraph(attributePaths = "items") + Pageable',
-      'Fetch join gây duplicate row và không an toàn paging; dùng @EntityGraph hoặc batch size',
-      'Set {{ hibernate.default_batch_fetch_size }} = 1 không ảnh hưởng'
-    ],
-    answer: 2,
-    explain: `**Đáp án đúng: fetch join duplicate row và không an toàn paging; dùng @EntityGraph hoặc batch size.**
+{
+  id: 'qz-jpa-923',
+  topic: 'jpa', level: 'senior',
+  q: `Bạn cần load {{ Order }} kèm {{ items }} (OneToMany) cho 100 đơn hàng. Cách nào tránh N+1 và vẫn an toàn paging?`,
+  options: [
+    'Fetch join {{ items }} + {{ Pageable }} trên query',
+    '@EntityGraph(attributePaths = "items") + Pageable',
+    'Fetch join gây duplicate row và không an toàn paging; dùng @EntityGraph hoặc batch size',
+    'Set {{ hibernate.default_batch_fetch_size }} = 1 không ảnh hưởng'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: fetch join duplicate row và không an toàn paging; dùng @EntityGraph hoặc batch size.**
 
 ### Vì sao đúng
 Fetch join trên collection tạo cartesian product, Hibernate không thể phân trang ở DB (in-memory pagination) và duplicate entity. @EntityGraph hoặc {{ @BatchSize }}/default_batch_fetch_size sinh thêm query theo batch, an toàn với Pageable.
 
 ### Vì sao các phương án còn lại sai
-- **Fetch join + Pageable**: Hibernate cảnh báo firstResult/maxResults trên collection fetch join.
-- **@EntityGraph + Pageable**: @EntityGraph trên collection cũng có thể gây in-memory pagination tương tự; batch size an toàn hơn.
-- **batch size = 1**: vẫn N+1, không giải quyết.
+- **Phương án "Fetch join + Pageable"**: Hibernate cảnh báo firstResult/maxResults trên collection fetch join.
+- **Phương án "@EntityGraph + Pageable"**: @EntityGraph trên collection cũng có thể gây in-memory pagination tương tự; batch size an toàn hơn.
+- **Phương án "batch size = 1"**: vẫn N+1, không giải quyết.
 
 > Senior tip: với collection lớn, ưu tiên {{ @BatchSize(size=50) }} hoặc {{ default_batch_fetch_size=50 }}; với cần toàn bộ, fetch join nhưng không paging.`
-  },
+},
 
-  {
-    id: 'qz-jpa-924',
-    topic: 'jpa', level: 'mid',
-    q: `Khác biệt giữa {{ orphanRemoval = true }} và {{ cascade = CascadeType.REMOVE }} là gì?`,
-    options: [
-      'orphanRemoval xóa con khi bị gỡ khỏi collection; CascadeType.REMOVE xóa con khi parent bị xóa',
-      'Hai cái giống hệt nhau',
-      'orphanRemoval chỉ áp cho @OneToOne',
-      'CascadeType.REMOVE xóa con khi bị gỡ khỏi collection; orphanRemoval xóa khi parent bị xóa'
-    ],
-    answer: 0,
-    explain: `**Đáp án đúng: orphanRemoval xóa con khi bị gỡ khỏi collection; CascadeType.REMOVE xóa con khi parent bị xóa.**
+{
+  id: 'qz-jpa-924',
+  topic: 'jpa', level: 'mid',
+  q: `Khác biệt giữa {{ orphanRemoval = true }} và {{ cascade = CascadeType.REMOVE }} là gì?`,
+  options: [
+    'orphanRemoval xóa con khi bị gỡ khỏi collection; CascadeType.REMOVE xóa con khi parent bị xóa',
+    'Hai cái giống hệt nhau',
+    'orphanRemoval chỉ áp cho @OneToOne',
+    'CascadeType.REMOVE xóa con khi bị gỡ khỏi collection; orphanRemoval xóa khi parent bị xóa'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: orphanRemoval xóa con khi bị gỡ khỏi collection; CascadeType.REMOVE xóa con khi parent bị xóa.**
 
 ### Vì sao đúng
 orphanRemoval=true: khi entity con bị remove khỏi collection của parent ({{ parent.getItems().remove(child) }}), Hibernate sinh DELETE cho con. CascadeType.REMOVE: khi parent bị delete, con bị delete theo (cascade delete).
 
 ### Vì sao các phương án còn lại sai
-- **Giống hệt**: khác nhau về trigger.
-- **orphanRemoval chỉ OneToOne**: áp dụng cả OneToMany.
-- **Đảo ngược**: sai nghĩa.
+- **Phương án "Giống hệt"**: khác nhau về trigger.
+- **Phương án "orphanRemoval chỉ OneToOne"**: áp dụng cả OneToMany.
+- **Phương án "Đảo ngược"**: sai nghĩa.
 
 > Senior tip: dùng orphanRemoval cho collection con thuộc parent (order items); CascadeType.REMOVE cho quan hệ dependent. Cẩn thận với soft delete và audit.`
-  },
+},
 
-  {
-    id: 'qz-jpa-925',
-    topic: 'jpa', level: 'senior',
-    q: `Khi hai transaction cùng update cùng row, Hibernate dùng {{ @Version }} để làm gì?`,
-    options: [
-      'Khóa row ở DB bằng SELECT ... FOR UPDATE',
-      'Kiểm tra version ở WHERE của UPDATE; nếu version cũ thì throw OptimisticLockException',
-      'Tự retry transaction khi conflict',
-      'Version chỉ dùng cho logging'
-    ],
-    answer: 1,
-    explain: `**Đáp án đúng: kiểm tra version ở WHERE của UPDATE; nếu version cũ thì throw OptimisticLockException.**
+{
+  id: 'qz-jpa-925',
+  topic: 'jpa', level: 'senior',
+  q: `Khi hai transaction cùng update cùng row, Hibernate dùng {{ @Version }} để làm gì?`,
+  options: [
+    'Khóa row ở DB bằng SELECT ... FOR UPDATE',
+    'Kiểm tra version ở WHERE của UPDATE; nếu version cũ thì throw OptimisticLockException',
+    'Tự retry transaction khi conflict',
+    'Version chỉ dùng cho logging'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: kiểm tra version ở WHERE của UPDATE; nếu version cũ thì throw OptimisticLockException.**
 
 ### Vì sao đúng
 Hibernate sinh {{ UPDATE ... WHERE id=? AND version=? }}. Nếu row đã bị transaction khác update (version tăng), affected rows = 0 → throw OptimisticLockException. Không khóa DB, cho phép concurrency cao.
 
 ### Vì sao các phương án còn lại sai
-- **SELECT FOR UPDATE**: đó là pessimistic lock, không phải @Version.
-- **Tự retry**: Hibernate không retry; ứng dụng phải retry.
-- **Chỉ logging**: version là cơ chế kiểm soát đồng thời.
+- **Phương án "SELECT FOR UPDATE"**: đó là pessimistic lock, không phải @Version.
+- **Phương án "Tự retry"**: Hibernate không retry; ứng dụng phải retry.
+- **Phương án "Chỉ logging"**: version là cơ chế kiểm soát đồng thời.
 
 > Senior tip: optimistic lock phù hợp read-heavy; conflict hiếm. Retry ở service layer với idempotency; pessimistic lock cho write-heavy/conflict cao.`
-  },
+},
 
   {
     id: 'qz-jpa-926',
@@ -7573,29 +7573,29 @@ id generated chỉ có sau persist; dùng id làm equals/hashCode khiến entity
 > Senior tip: implement equals/hashCode dựa trên business key; nếu không có, dùng pattern: {{ if (id == null) return this == o; }}.`
   },
 
-  {
-    id: 'qz-jpa-927',
-    topic: 'jpa', level: 'mid',
-    q: `FlushMode.COMMIT khác FlushMode.AUTO ở điểm nào?`,
-    options: [
-      'COMMIT chỉ flush khi commit; AUTO flush trước query nếu cần',
-      'AUTO không bao giờ flush',
-      'COMMIT flush trước mọi query',
-      'Hai mode giống nhau'
-    ],
-    answer: 0,
-    explain: `**Đáp án đúng: COMMIT chỉ flush khi commit; AUTO flush trước query nếu cần.**
+{
+  id: 'qz-jpa-927',
+  topic: 'jpa', level: 'mid',
+  q: `FlushMode.COMMIT khác FlushMode.AUTO ở điểm nào?`,
+  options: [
+    'COMMIT chỉ flush khi commit; AUTO flush trước query nếu cần',
+    'AUTO không bao giờ flush',
+    'COMMIT flush trước mọi query',
+    'Hai mode giống nhau'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: COMMIT chỉ flush khi commit; AUTO flush trước query nếu cần.**
 
 ### Vì sao đúng
 AUTO: trước mỗi query, Hibernate flush các thay đổi pending nếu query có thể đọc chúng. COMMIT: chỉ flush tại commit, không flush trước query → query có thể thấy dữ liệu cũ (stale) trong cùng transaction.
 
 ### Vì sao các phương án còn lại sai
-- **AUTO không flush**: sai, AUTO flush khi cần.
-- **COMMIT flush trước query**: sai, đó là AUTO.
-- **Giống nhau**: khác nhau rõ ràng.
+- **Phương án "AUTO không flush"**: sai, AUTO flush khi cần.
+- **Phương án "COMMIT flush trước query"**: sai, đó là AUTO.
+- **Phương án "Giống nhau"**: khác nhau rõ ràng.
 
 > Senior tip: dùng AUTO mặc định; COMMIT khi batch insert lớn và query chỉ đọc dữ liệu trước đó, giảm flush overhead. Cẩn thận stale read.`
-  },
+},
 
   {
     id: 'qz-jpa-928',
@@ -7645,29 +7645,29 @@ merge() copy state từ detached entity vào một managed entity (load từ DB 
 > Senior tip: sau merge, dùng instance trả về, không dùng instance cũ; trong @Transactional thường không cần merge vì entity đã managed.`
   },
 
-  {
-    id: 'qz-jpa-930',
-    topic: 'jpa', level: 'mid',
-    q: `Bạn muốn bulk update 10.000 row. Cách nào hiệu quả và lưu ý gì?`,
-    options: [
-      'Load 10.000 entity rồi save từng cái',
-      'Dùng @Modifying + @Query UPDATE; nhớ clear persistence context hoặc detach',
-      '@Modifying không cần flush/clear; Hibernate tự đồng bộ',
-      'Bulk update tự động trigger lifecycle callback @PreUpdate'
-    ],
-    answer: 1,
-    explain: `**Đáp án đúng: dùng @Modifying + @Query UPDATE; nhớ clear persistence context hoặc detach.**
+{
+  id: 'qz-jpa-930',
+  topic: 'jpa', level: 'mid',
+  q: `Bạn muốn bulk update 10.000 row. Cách nào hiệu quả và lưu ý gì?`,
+  options: [
+    'Load 10.000 entity rồi save từng cái',
+    'Dùng @Modifying + @Query UPDATE; nhớ clear persistence context hoặc detach',
+    '@Modifying không cần flush/clear; Hibernate tự đồng bộ',
+    'Bulk update tự động trigger lifecycle callback @PreUpdate'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: dùng @Modifying + @Query UPDATE; nhớ clear persistence context hoặc detach.**
 
 ### Vì sao đúng
 Bulk update sinh một câu UPDATE duy nhất ở DB, không load entity. Nhưng persistence context có thể giữ stale snapshot; cần {{ entityManager.clear() }} hoặc {{ @Modifying(clearAutomatically=true) }} để tránh dữ liệu cũ.
 
 ### Vì sao các phương án còn lại sai
-- **Load rồi save từng cái**: N+1 UPDATE, chậm và tốn memory.
-- **Không cần clear**: persistence context stale → dirty overwrite sau đó.
-- **Tự trigger @PreUpdate**: bulk update bypass lifecycle callback và dirty checking.
+- **Phương án "Load rồi save từng cái"**: N+1 UPDATE, chậm và tốn memory.
+- **Phương án "Không cần clear"**: persistence context stale → dirty overwrite sau đó.
+- **Phương án "Tự trigger @PreUpdate"**: bulk update bypass lifecycle callback và dirty checking.
 
 > Senior tip: bulk update là công cụ mạnh cho batch; cân nhắc event/outbox nếu cần side effect; đo thời gian và lock.`
-  },
+},
 
   {
     id: 'qz-sql-057',
@@ -7755,18 +7755,18 @@ FROM players;
 > Senior tip: trong phỏng vấn, "lấy top N mỗi nhóm" là kinh điển: dùng ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) rồi lọc rn <= N ở CTE ngoài (không lọc trực tiếp trong WHERE cùng cấp được).`
   },
 
-  {
-    id: 'qz-sql-059',
-    topic: 'sql', level: 'senior',
-    q: `Cần tìm các user CÓ ít nhất một order. Bảng {{users}} 5 triệu dòng, {{orders}} 50 triệu dòng, cột {{orders.user_id}} đã có index. Điều kiện nào hiệu quả và an toàn với NULL nhất?`,
-    options: [
-      'WHERE u.id IN (SELECT user_id FROM orders) — luôn là cách nhanh nhất',
-      'WHERE EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id) — dừng ngay khi thấy dòng đầu tiên, không bị NULL làm hỏng',
-      'JOIN orders rồi SELECT DISTINCT u.* — luôn tối ưu nhất',
-      'WHERE u.id NOT IN (SELECT user_id FROM orders)'
-    ],
-    answer: 1,
-    explain: `**Đáp án đúng: EXISTS — dừng ngay khi thấy dòng đầu tiên, không bị NULL làm hỏng.**
+{
+  id: 'qz-sql-059',
+  topic: 'sql', level: 'senior',
+  q: `Cần tìm các user CÓ ít nhất một order. Bảng {{users}} 5 triệu dòng, {{orders}} 50 triệu dòng, cột {{orders.user_id}} đã có index. Điều kiện nào hiệu quả và an toàn với NULL nhất?`,
+  options: [
+    'WHERE u.id IN (SELECT user_id FROM orders) — luôn là cách nhanh nhất',
+    'WHERE EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id) — dừng ngay khi thấy dòng đầu tiên, không bị NULL làm hỏng',
+    'JOIN orders rồi SELECT DISTINCT u.* — luôn tối ưu nhất',
+    'WHERE u.id NOT IN (SELECT user_id FROM orders)'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: EXISTS — dừng ngay khi thấy dòng đầu tiên, không bị NULL làm hỏng.**
 
 ### Vì sao đúng
 EXISTS chạy **correlated subquery** (truy vấn con gắn với từng dòng ngoài): với mỗi user, nó kiểm tra "có tồn tại order nào của user này không". Ngay khi tìm thấy **một** dòng khớp, EXISTS trả true và **dừng**, không quét hết. Bản chất EXISTS chỉ quan tâm "có/không", nên:
@@ -7774,9 +7774,9 @@ EXISTS chạy **correlated subquery** (truy vấn con gắn với từng dòng n
 - Không bị ảnh hưởng bởi NULL trong danh sách (khác với NOT IN).
 
 ### Vì sao các phương án còn lại sai
-- **IN (SELECT ...)**: về kết quả thường đúng, nhưng IN phải so với **toàn bộ** tập giá trị con (thực tế planner có thể tối ưu thành semi-join, nhưng EXISTS an toàn và rõ ý định hơn). Câu "luôn nhanh nhất" là khẳng định quá chắc.
-- **JOIN + DISTINCT**: nếu một user có nhiều order, JOIN sẽ **nhân đôi** dòng user; phải DISTINCT để gộp lại → tốn thêm bước sắp xếp/gộp. Không tối ưu cho câu chỉ cần "có/không".
-- **NOT IN**: đây là câu tìm user **chưa** có order, ngược yêu cầu; hơn nữa NOT IN rất dễ sai khi có NULL (xem câu qz-sql-060).
+- **Phương án "IN (SELECT ...)"**: về kết quả thường đúng, nhưng IN phải so với **toàn bộ** tập giá trị con (thực tế planner có thể tối ưu thành semi-join, nhưng EXISTS an toàn và rõ ý định hơn). Câu "luôn nhanh nhất" là khẳng định quá chắc.
+- **Phương án "JOIN + DISTINCT"**: nếu một user có nhiều order, JOIN sẽ **nhân đôi** dòng user; phải DISTINCT để gộp lại → tốn thêm bước sắp xếp/gộp. Không tối ưu cho câu chỉ cần "có/không".
+- **Phương án "NOT IN"**: đây là câu tìm user **chưa** có order, ngược yêu cầu; hơn nữa NOT IN rất dễ sai khi có NULL (xem câu qz-sql-060).
 
 ### Ví dụ
 ~~~sql
@@ -7788,7 +7788,7 @@ WHERE EXISTS (
 ~~~
 
 > Senior tip: EXISTS vs IN vs JOIN thường cho cùng kết quả và planner hiện đại tự tối ưu; nhưng EXISTS thắng rõ khi chỉ cần kiểm tra tồn tại và khi dữ liệu con có thể chứa NULL. Khi cần lấy thêm cột từ bảng con thì mới JOIN.`
-  },
+},
 
   {
     id: 'qz-sql-060',
