@@ -6916,10 +6916,10 @@ Prompt 1000 ký tự tiếng Việt xấp xỉ 250-400 token. Nếu giá 0.5 USD
 { id: 'qz-ai-070', topic: 'ai', level: 'mid',
   q: 'Kho tri thức chỉ khoảng 5.000 chunk vector 384 chiều. Nên dùng chỉ mục loại nào?',
   options: [
-    'HNSW với efSearch lớn nhất có thể',
-    'IVF với 100 clusters',
+    'HNSW với efSearch lớn nhất có thể, vì đồ thị phân cấp cho recall cao và độ trễ thấp ngay cả khi corpus nhỏ, nên luôn là lựa chọn an toàn nhất',
+    'IVF với 100 clusters, chia vector thành cụm để chỉ quét một phần, giảm độ trễ và vẫn giữ recall đủ tốt cho 5.000 chunk',
     'Flat (brute-force, quét toàn bộ) vì bộ dữ liệu nhỏ, tìm chính xác 100%, không mất recall do xấp xỉ, và đơn giản hơn HNSW',
-    'LSH vì nhanh nhất'
+    'LSH vì nhanh nhất, băm vector thành các bucket để lookup O(1), phù hợp mọi quy mô dữ liệu và tiết kiệm bộ nhớ'
   ],
   answer: 2,
   explain: `**Tóm tắt:** Với bộ dữ liệu nhỏ (5.000 vector), flat/brute-force quét toàn bộ là lựa chọn tốt: tìm chính xác 100%, không mất recall do xấp xỉ, và đơn giản hơn HNSW.
