@@ -24165,5 +24165,145 @@ Một API đơn hàng có slice test 50 case bằng {{@WebMvcTest}} + {{@WithMoc
     { type: 'doc', title: 'Spring Boot Testing Web', url: 'https://docs.spring.io/spring-boot/reference/testing.html#testing.web' },
     { type: 'doc', title: 'Spring Security Testing with MockMvc', url: 'https://docs.spring.io/spring-security/reference/servlet/testings/mockmvc.html' }
   ]
+},
+{
+  id: 'spring-146',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Bạn viết một Spring Boot starter nội bộ dùng chung cho 20 service (MVC, WebFlux, batch). Auto-configuration của starter phải tự tắt khi bean đã có sẵn và không làm hỏng context của service. Bạn thiết kế thế nào?',
+  a: `**Tóm tắt:** Đặt metadata trong {{META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}}, dùng {{@AutoConfiguration}} + {{@ConditionalOnClass}}, {{@ConditionalOnMissingBean}}, {{@ConditionalOnProperty}}; tách MVC/WebFlux bằng {{@ConditionalOnWebApplication}}; cho phép override qua property và bean tuỳ biến.
+
+### Cơ chế auto-configuration
+1. Boot quét file {{AutoConfiguration.imports}} trên classpath.
+2. Mỗi lớp auto-config được xử lý theo thứ tự {{@AutoConfigureBefore/After}} và {{@AutoConfigureOrder}}.
+3. {{@ConditionalOnClass}} đảm bảo chỉ load khi dependency có mặt (ví dụ {{spring-webmvc}}).
+4. {{@ConditionalOnMissingBean}} cho phép service override bean mặc định.
+5. {{@ConditionalOnProperty}} bật/tắt theo property.
+
+### Code ngắn
+~~~java
+@AutoConfiguration
+@ConditionalOnClass(name = "org.springframework.web.servlet.DispatcherServlet")
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+@ConditionalOnProperty(prefix = "platform.http", name = "enabled", havingValue = "true", matchIfMissing = true)
+public class PlatformHttpAutoConfiguration {
+  @Bean
+  @ConditionalOnMissingBean
+  public FilterRegistrationBean<RequestIdFilter> requestIdFilter() {
+    FilterRegistrationBean<RequestIdFilter> reg =
+      new FilterRegistrationBean<>(new RequestIdFilter());
+    reg.addUrlPatterns("/*");
+    return reg;
+  }
+}
+~~~
+
+### Khi nào dùng / không dùng
+- Dùng cho cross-cutting concern (logging, tracing, security filter).
+- Không auto-config business logic; để service tự khai báo.
+
+### Pitfall production
+- {{@ConditionalOnMissingBean}} mặc định xét type (bất kể name): bean cùng type đã có sẽ làm bỏ qua auto-config; dùng name khi muốn xét theo tên. Sai condition → bean trùng hoặc không nạp.
+- Thứ tự auto-config sai gây bean chưa sẵn sàng.
+- WebFlux vs MVC: dùng {{@ConditionalOnWebApplication(type=ConditionalOnWebApplication.Type.REACTIVE)}} để tránh load servlet class.
+
+### Ví dụ đời thực
+20 service chia sẻ starter observability. Một service có custom {{Tracer}} bean → auto-config tracing tắt. Deploy 20 service, không conflict. Giảm 30% boilerplate config.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế starter với metadata AutoConfiguration.imports, dùng @AutoConfiguration và các @Conditional để chỉ load khi dependency và bean chưa có. Tách MVC/WebFlux bằng @ConditionalOnWebApplication. Cho phép override qua @ConditionalOnMissingBean và property. Test bằng @SpringBootTest với các profile khác nhau để verify auto-config bật/tắt đúng. Đây là pattern platform team thường dùng để giảm boilerplate và đảm bảo consistency.
+
+> Senior tip: Luôn viết test auto-config với @ImportAutoConfiguration và verify bean không tồn tại khi condition false; tránh "magic" khó debug.`,
+  follow: ['@ConditionalOnMissingBean hoạt động ra sao khi có nhiều bean cùng type?', 'Làm sao debug auto-config không được apply?'],
+  tags: ['auto-config', 'starter', 'conditional']
+},
+{
+  id: 'spring-147',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Bạn dùng @ConfigurationProperties bind config phức tạp (nested object, List<Map>, duration). Validation bằng @Validated + JSR-380. Làm sao đảm bảo config sai fail fast khi boot, và relaxed binding hoạt động thế nào?',
+  a: `**Tóm tắt:** {{@ConfigurationProperties}} bind từ Environment theo relaxed binding (kebab-case, camelCase, UPPER_SNAKE). {{@Validated}} trigger JSR-380 khi bean được tạo; lỗi validation ném {{BindException}} và fail startup. Dùng immutable record; Boot 3.x tự constructor-bind record, không cần {{@ConstructorBinding}}.
+
+### Cơ chế bind
+1. Binder đọc property source theo thứ tự precedence.
+2. Relaxed binding: {{server.port}}, {{SERVER_PORT}}, {{serverPort}} đều map vào {{port}}.
+3. Nested object: prefix + field path.
+4. List/Map: index hoặc key trong YAML.
+5. {{@Validated}} chạy validator trên bean sau bind; fail → context refresh fail.
+
+### Code ngắn
+~~~java
+@ConfigurationProperties(prefix = "platform.http")
+@Validated
+public record HttpProps(
+  @NotNull @Min(1) int port,
+  @NotNull Duration timeout,
+  List<String> allowedOrigins
+) {}
+~~~
+
+### Khi nào dùng / không dùng
+- Dùng cho config có cấu trúc, cần validate.
+- Không dùng cho secret; dùng secret manager + property encryption.
+
+### Pitfall production
+- Relaxed binding có thể bind sai field nếu tên tương tự.
+- Validation chạy khi bean {{@ConfigurationProperties}} khởi tạo; giá trị default cũng được validate, không bỏ qua.
+- Record Boot 3.x tự constructor-bind (Boot 2.2–3.0 cần {{@ConstructorBinding}}); thiếu thì bean không nạp.
+
+### Ví dụ đời thực
+Service boot với {{platform.http.port=0}} → validation fail, app không start, alert firing. Tránh runtime 500.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng @ConfigurationProperties với record immutable và @Validated. Relaxed binding giúp linh hoạt naming. Validation fail fast khi boot, đảm bảo config đúng trước khi chạy. Với nested config, dùng constructor binding và test bằng @ConfigurationPropertiesTest. Đây là cách platform config an toàn và dễ maintain.
+
+> Senior tip: Luôn test config với @SpringBootTest + @TestPropertySource để verify bind và validation; không relying on default values silently.`,
+  follow: ['Relaxed binding có thể gây nhầm lẫn field nào?', 'Immutable record binding khác setter binding ra sao?'],
+  tags: ['configuration-properties', 'validation', 'bind']
+},
+{
+  id: 'spring-148',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Bạn thiết kế observability platform cho 20 service Spring Boot 3: đặt tên metric và tag với Micrometer/Prometheus sao cho tránh high cardinality, đồng thời vẫn đủ chi tiết để debug. Nguyên tắc nào?',
+  a: `**Tóm tắt:** Tuân thủ naming convention của Micrometer (snake_case, base unit), tag chỉ dùng giá trị hữu hạn và thấp cardinality (method, status class, service). Không dùng user id, request id, full URL làm tag. Dùng exemplars/trace id để drill-down. Aggregate metrics ở Prometheus, drill-down qua trace.
+
+### Cơ chế high cardinality
+- Mỗi tag combination tạo một time series mới.
+- Prometheus lưu mỗi series; cardinality cao → memory/OOM, query chậm.
+- Micrometer tự động aggregate tag values; nếu tag có giá trị vô hạn, series bùng nổ.
+
+### Nguyên tắc đặt tên
+- Metric name: {{http.server.requests}}, {{jvm.memory.used}}.
+- Tag: {{method}}, {{uri}} (template, không full path), {{status}} (class 2xx/4xx/5xx), {{outcome}}.
+- Không tag: {{user.id}}, {{request.id}}, {{full.url}}, {{email}}.
+
+### Code ngắn
+~~~java
+Timer.builder("order.process")
+  .tag("outcome", success ? "success" : "error")
+  .tag("region", region) // region hữu hạn
+  .register(registry)
+  .record(duration.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+~~~
+
+### Khi nào dùng / không dùng
+- Dùng tag cho dimension hữu hạn và có ý nghĩa business.
+- Không dùng tag cho dimension vô hạn; dùng exemplar/trace.
+
+### Pitfall production
+- {{uri}} full path với id → high cardinality; dùng template.
+- Tag {{status}} full code (200, 201) → nhiều series; dùng class.
+- Exemplar/trace id giúp drill-down; chỉ áp dụng khi Micrometer và Prometheus được cấu hình hỗ trợ.
+
+### Ví dụ đời thực
+Platform 20 service, metric {{http.server.requests}} với tag {{uri}} template. Cardinality giảm 100x. Debug request cụ thể qua trace id trong log/exemplar.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi đặt tên metric theo convention Micrometer, tag chỉ dùng giá trị hữu hạn và thấp cardinality. Không dùng user id hay request id làm tag. Dùng exemplars để drill-down. Aggregate ở Prometheus, debug qua trace. Đây là cách tránh OOM và vẫn đủ chi tiết.
+
+> Senior tip: Review cardinality bằng {{prometheus_tsdb_head_series}} và alert khi tăng đột biến; audit tag trước khi deploy metric mới.`,
+  follow: ['Exemplar trong Prometheus là gì và dùng thế nào?', 'Làm sao audit cardinality trước khi deploy?'],
+  tags: ['micrometer', 'prometheus', 'cardinality', 'observability']
 }
 );
