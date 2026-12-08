@@ -8975,12 +8975,12 @@ Proxy-based AOP mặc định không intercept private method. AspectJ (compile/
   id: 'qz-spring-945',
   topic: 'spring', level: 'mid',
   q: 'REQUIRES_NEW được dùng khi nào?',
-  options: [
-    'Luôn luôn thay thế REQUIRED',
-    'Khi cần transaction độc lập commit/rollback riêng',
-    'Để tăng performance',
-    'Để đọc dữ liệu only'
-  ],
+   options: [
+     'Luôn thay thế REQUIRED vì hiệu năng tốt hơn và transaction mới luôn nhanh hơn',
+     'Khi cần transaction độc lập commit/rollback riêng (ví dụ audit log lưu dù business rollback)',
+     'Để tăng performance và giảm tài nguyên sử dụng bằng cách tách transaction',
+     'Để đọc dữ liệu only mà không cần mở transaction mới'
+   ],
   answer: 1,
   explain: `**Đáp án đúng: transaction độc lập.**
 
@@ -8988,9 +8988,9 @@ Proxy-based AOP mặc định không intercept private method. AspectJ (compile/
 REQUIRES_NEW suspend transaction hiện tại và tạo transaction mới; commit/rollback độc lập. Hữu ích cho audit log phải lưu dù business transaction rollback.
 
 ### Vì sao các phương án còn lại sai
-- **Thay thế REQUIRED**: sai, khác ngữ nghĩa.
-- **Performance**: overhead lớn hơn.
-- **Read only**: dùng readOnly.
+- **Luôn luôn thay thế REQUIRED vì hiệu năng tốt hơn**: sai, REQUIRES_NEW khác ngữ nghĩa với REQUIRED (suspend vs join), không phải thay thế duy nhất.
+- **Để tăng performance và giảm tài nguyên sử dụng**: sai, tạo transaction mới có overhead lớn hơn, không phải để tăng performance.
+- **Để đọc dữ liệu only mà không cần transaction**: sai, đọc chỉ nên dùng readOnly, không phải REQUIRES_NEW.
 
 > Senior tip: audit/notification nên REQUIRES_NEW để không bị rollback theo business.`
 },
@@ -8998,12 +8998,12 @@ REQUIRES_NEW suspend transaction hiện tại và tạo transaction mới; commi
   id: 'qz-spring-946',
   topic: 'spring', level: 'mid',
   q: 'Checked exception mặc định có rollback transaction không?',
-  options: [
-    'Có',
-    'Không, chỉ rollback unchecked (RuntimeException/Error)',
-    'Tùy DB',
-    'Chỉ rollback nếu @Rollback'
-  ],
+   options: [
+     'Có, mọi checked exception đều rollback mặc định',
+     'Không, chỉ rollback unchecked (RuntimeException/Error) trừ khi khai báo rollbackFor',
+     'Tùy theo database và driver đang dùng',
+     'Chỉ rollback nếu annotation @Rollback được đặt'
+   ],
   answer: 1,
   explain: `**Đáp án đúng: không, chỉ unchecked.**
 
@@ -9044,12 +9044,12 @@ Scope prototype tạo instance mới mỗi lần request bean từ container.
   id: 'qz-spring-948',
   topic: 'spring', level: 'mid',
   q: '@Async method trả về void: exception được xử lý thế nào?',
-  options: [
-    'Tự propagate cho caller',
-    'Mất nếu không có AsyncUncaughtExceptionHandler',
-    'Luôn log error',
-    'Rollback transaction'
-  ],
+   options: [
+     'Tự propagate cho caller như method đồng bộ',
+     'Mất nếu không có AsyncUncaughtExceptionHandler đăng ký',
+     'Luôn log error tự động qua logger mặc định',
+     'Rollback transaction đang chạy của caller'
+   ],
   answer: 1,
   explain: `**Đáp án đúng: mất nếu không handler.**
 
@@ -9067,12 +9067,12 @@ Scope prototype tạo instance mới mỗi lần request bean từ container.
   id: 'qz-spring-949',
   topic: 'spring', level: 'mid',
   q: '@ConditionalOnMissingBean dùng để làm gì trong auto-configuration?',
-  options: [
-    'Bắt buộc bean phải tồn tại',
-    'Chỉ tạo bean nếu user chưa định nghĩa',
-    'Tạo bean theo profile',
-    'Tạo bean khi property true'
-  ],
+   options: [
+     'Bắt buộc bean phải tồn tại trước khi tạo',
+     'Chỉ tạo bean nếu user chưa định nghĩa bean cùng type',
+     'Tạo bean theo profile đang active',
+     'Tạo bean khi property cấu hình là true'
+   ],
   answer: 1,
   explain: `**Đáp án đúng: chỉ tạo nếu user chưa định nghĩa.**
 
@@ -9090,12 +9090,12 @@ Scope prototype tạo instance mới mỗi lần request bean từ container.
   id: 'qz-spring-950',
   topic: 'spring', level: 'mid',
   q: 'Spring profile active qua property nào?',
-  options: [
-    'spring.profiles.active',
-    'spring.profile.name',
-    'spring.env.active',
-    'app.profile'
-  ],
+   options: [
+     'spring.profiles.active',
+     'spring.profile.name (không phải property chuẩn)',
+     'spring.env.active (không tồn tại)',
+     'app.profile (custom, không chuẩn Spring)'
+   ],
   answer: 0,
   explain: `**Đáp án đúng: spring.profiles.active.**
 
@@ -9113,12 +9113,12 @@ Property chuẩn Spring Boot: spring.profiles.active=dev,prod.
   id: 'qz-spring-951',
   topic: 'spring', level: 'mid',
   q: 'Bảo vệ Actuator endpoints nên làm thế nào?',
-  options: [
-    'Mở hết cho tiện debug',
-    'Chỉ expose cần thiết và bảo vệ bằng security',
-    'Dùng port mặc định 8080',
-    'Tắt management entirely'
-  ],
+   options: [
+     'Mở hết endpoint cho tiện debug và giám sát',
+     'Chỉ expose endpoint cần thiết và bảo vệ bằng Spring Security',
+     'Dùng port mặc định 8080 cho management',
+     'Tắt management hoàn toàn để an toàn tuyệt đối'
+   ],
   answer: 1,
   explain: `**Đáp án đúng: expose cần thiết + security.**
 
@@ -9128,7 +9128,7 @@ Actuator có endpoint nhạy cảm (env, beans, threaddump). Chỉ expose cần 
 ### Vì sao các phương án còn lại sai
 - **Mở hết**: rò rỉ thông tin.
 - **Port mặc định**: nên tách port management.
-- **Tắt entirely**: mất observability.
+- **Tắt hoàn toàn**: mất observability.
 
 > Senior tip: management.server.port + security filter chain riêng.`
 },
