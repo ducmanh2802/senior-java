@@ -11004,5 +11004,499 @@ Dai han:
     'De xuan sua: bo intern() chuoi unbounded, chi intern() tu dien nho co dinh, dung Caffeine co maximumSize/TTL neu can; giai thich tang heap khong phai goc.'
     ],
     tags: ['string-intern', 'stringtable', 'memory-leak', 'gc-root', 'heap', 'full-gc', 'jdk17', 'jcmd', 'mat', 'heap-dump']
+  },
+  {
+    id: 'lab-gc-056',
+    category: 'gc',
+    title: 'Parallel GC heap 24 GB: Full GC Ergonomics 6.2s do compact STW, không phải CFS throttle',
+    level: 'senior',
+    scenario: `**Bối cảnh:** App **báo cáo cuối ngày** (Spring Boot 3.3, JDK 17.0.11, **Parallel GC**) chạy trên Kubernetes pod: **request CPU 8, limit CPU 16**, memory limit 32Gi. Heap: {{-Xms24g -Xmx24g -XX:+UseParallelGC -XX:ParallelGCThreads=8 -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}. Job batch đọc CSV 1 triệu dòng, tính toán, ghi PostgreSQL. Chạy 02:00-06:00 sáng.
+
+**Thuật ngữ giải thích:**
+- **CPU CFS quota:** Kubernetes dùng cgroups CFS quota giới hạn CPU. Limit 16 core = 1600000 µs/100000 µs period. Pod dùng quá quota sẽ bị **throttle** (ngủ ép).
+- **ParallelGCThreads:** Số thread GC song song. Mặc định = CPU count (trên host 32 core → ~23 thread). Ở pod limit 16 core, đặt 8 thread qua flag.
+- **Pause Full (Ergonomics):** Full GC do JVM tự kích hoạt để compact heap. Parallel GC làm Full GC **stop-the-world (STW)**: quét toàn bộ old gen, di chuyển object, cập nhật reference. Pause ≈ (live data size) / (throughput mỗi thread × số thread).
+
+**Triệu chứng:** Từ **02:30-05:00 ngày 20/12/2026**, batch job chạy. p99 ghi DB tăng từ 300 ms lên **6-7 giây**. GC log ghi **Pause Full (Ergonomics)** nhiều lần, mỗi lần **5.8-6.5 giây**. Heap used lúc đó chỉ ~15 GB / 24 GB (62%). Young GC bình thường ~80-120 ms. Metric container_cpu_cfs_throttled_periods_total tăng vọt **giữa các đợt GC** (khi app thread chạy). Dev nghi "memory leak" và đề xuất tăng heap 32 GB.
+
+**Dữ liệu thu thập:** GC log JDK 17, cgroups CPU throttle metric, GC cause stats, heap usage trend.`,
+    artifacts: [
+      {
+        name: 'gc-report-batch-cpu.log',
+        lang: 'text',
+        content: `[2026-12-20T02:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+7 (release)
+[2026-12-20T02:00:00.012+0700][0.012s][info][gc,init] CPUs: 32 total, 32 available
+[2026-12-20T02:00:00.012+0700][0.012s][info][gc,init] Memory: 32768M
+[2026-12-20T02:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 24576M
+[2026-12-20T02:00:00.012+0700][0.012s][info][gc,init] Heap Initial Capacity: 24576M
+[2026-12-20T02:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 24576M
+[2026-12-20T02:00:00.012+0700][0.012s][info][gc,init] ParallelGCThreads: 8
+[2026-12-20T02:00:00.012+0700][0.012s][info][gc,init] UseAdaptiveSizePolicy: true
+... (young GC đều đặn mỗi ~3-4s, eden ~7GB, survivor ~600MB, old ~9GB, pause 80-120ms) ...
+[2026-12-20T02:45:12.440+0700][2712.440s][info][gc] GC(245) Pause Young (Normal) 14200M->15500M(24576M) 112.301ms
+[2026-12-20T02:45:12.440+0700][2712.440s][info][gc,heap] GC(245) Eden: 7168M->0(7168M) Survivors: 600M->600M Old: 9200M->9800M
+[2026-12-20T02:46:30.102+0700][2790.102s][info][gc] GC(246) Pause Full (Ergonomics) 15500M->14200M(24576M) 6214.902ms
+[2026-12-20T02:46:30.102+0700][2790.102s][info][gc,heap] GC(246) Eden: 0->0(7168M) Survivors: 600M->600M Old: 9800M->14200M
+[2026-12-20T02:46:30.102+0700][2790.102s][info][gc,cpu] GC(246) User=48.2s Sys=1.1s Real=6.21s
+[2026-12-20T02:48:10.220+0700][2890.220s][info][gc] GC(247) Pause Young (Normal) 16800M->15800M(24576M) 105.418ms
+[2026-12-20T02:49:45.440+0700][2985.440s][info][gc] GC(248) Pause Full (Ergonomics) 15800M->14500M(24576M) 5892.307ms
+[2026-12-20T02:49:45.440+0700][2985.440s][info][gc,cpu] GC(248) User=45.8s Sys=1.0s Real=5.89s
+[2026-12-20T03:15:20.102+0700][4520.102s][info][gc] GC(249) Pause Full (Ergonomics) 16200M->14800M(24576M) 6512.447ms
+[2026-12-20T03:15:20.102+0700][4520.102s][info][gc,cpu] GC(249) User=50.1s Sys=1.2s Real=6.51s
+... (từ 02:45 đến 05:00 có 7 lần Pause Full 5.8-6.5s) ...
+[2026-12-20T05:10:00.001+0700][11400.001s][info][gc] GC(256) Pause Young (Normal) 14200M->2100M(24576M) 98.301ms`
+      },
+      {
+        name: 'cpu-throttle-metrics.txt',
+        lang: 'text',
+        content: `# Prometheus container_cpu_cfs_throttled_periods_total (pod report-batch-7d8f6c-x4k2p)
+# Mẫu 30s, tổng cộng từ 02:45-05:00
+time                    throttled_periods  throttled_time_seconds
+2026-12-20T02:45:00Z    0                  0
+2026-12-20T02:45:30Z    12                 4.8
+2026-12-20T02:46:00Z    28                 11.2
+2026-12-20T02:46:30Z    35                 14.0
+2026-12-20T02:47:00Z    31                 12.4
+2026-12-20T02:47:30Z    0                  0
+2026-12-20T02:48:00Z    0                  0
+2026-12-20T02:48:30Z    0                  0
+2026-12-20T02:49:00Z    0                  0
+2026-12-20T02:49:30Z    25                 10.0
+2026-12-20T02:50:00Z    33                 13.2
+2026-12-20T02:50:30Z    30                 12.0
+2026-12-20T02:51:00Z    0                  0
+... (throttle xuất hiện **giữa các đợt Full GC**, khi app thread chạy song song; lúc Full GC STW thì chỉ GC thread chạy, không throttle) ...
+
+# cgroups v1: cpu.cfs_quota_us = 1600000, cpu.cfs_period_us = 100000
+# 8 GC threads × 100% CPU = 800% = 8 cores. Pod limit 16 cores.
+# **Quan trọng:** Full GC là STW — app thread bị dừng, chỉ 8 GC thread chạy → dùng 8/16 core, KHÔNG bị throttle.
+# Throttle 11-14s/30s ở metric do app thread chạy **giữa các đợt GC** (allocation rate cao, batch writer) tranh CPU.
+# GC(246) {{User=48.2s Sys=1.1s Real=6.21s}}: User/Real = 7.76x (gần 8x lý tưởng) → GC thread **gần như không bị throttle**. Pause 6.2s do bản chất Parallel GC compact 24 GB heap.`
+      },
+      {
+        name: 'BatchReportJob.java',
+        lang: 'text',
+        content: `package vn.report.batch;
+
+import org.springframework.batch.core.Job;
+import org.springframework.batch.core.Step;
+import org.springframework.batch.item.database.JdbcBatchItemWriter;
+import org.springframework.batch.item.file.FlatFileItemReader;
+import org.springframework.batch.item.file.mapping.BeanWrapperFieldSetMapper;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+@Configuration
+public class BatchReportJob {
+
+    @Bean
+    public Job dailyReportJob(JobBuilderFactory jobs, StepBuilderFactory steps, JdbcTemplate jdbc) {
+        return jobs.get("dailyReportJob")
+                .start(reportStep(steps, jdbc))
+                .build();
+    }
+
+    private Step reportStep(StepBuilderFactory steps, JdbcTemplate jdbc) {
+        return steps.get("reportStep")
+                .<CsvRecord, ReportRow>chunk(5000)
+                .reader(csvReader())
+                .processor(record -> {
+                    // Tính toán phức tạp, tạo nhiều object tạm
+                    return computeHeavy(record);
+                })
+                .writer(batchWriter(jdbc))
+                .build();
+    }
+
+    // CSV 1 triệu dòng, mỗi dòng tạo ~2KB object tạm → ~2 GB allocation/job
+    // Allocation rate ~500 MB/s khi chạy full speed
+}
+`
+      }
+    ],
+    questions: [
+      'Tại sao Pause Full (Ergonomics) dài 6.2s khi heap chỉ dùng 62%? Trích dòng GC log.',
+      'GC log cho thấy User=48.2s, Real=6.21s (ratio 7.76x gần 8x lý thuyết). Điều này chứng minh gì về việc GC thread có bị CFS throttle không?',
+      'Chứng minh đây KHÔNG phải memory leak. Tăng heap hay tăng CPU limit có phải lời giải gốc không?',
+      'Sửa ngắn hạn (JVM flags, K8s config) và dài hạn (đổi GC, thiết kế batch).'
+    ],
+    hints: [
+      'GC log: Pause Full (Ergonomics) 15500M->14200M(24576M) 6214ms, User=48.2s Real=6.21s. User/Real = 7.76x ≈ 8x lý tưởng → GC thread **không bị throttle** đáng kể. Pause 6.2s do Parallel GC compact STW 24 GB heap.',
+      'CPU metric: throttled_periods 28-35/30s, throttled_time 11-14s/30s xuất hiện **giữa các đợt GC** (khi app thread chạy), không lúc Full GC (STW).',
+      'Heap 15/24 GB, sau Full GC vẫn 14 GB → không leak, chỉ compact heap. Tăng heap 32GB làm Full GC dài hơn (quét nhiều hơn). Tăng CPU limit 32 core không sửa gốc rễ (Parallel GC trên heap lớn vẫn Full GC STW).',
+      'ParallelGCThreads=8 với limit 16 core: lúc Full GC STW chỉ 8 GC thread chạy (app thread đã dừng), dùng 8/16 core, KHÔNG tranh CPU. Throttle metric do app thread giữa các đợt GC.'
+    ],
+    answer: `**Tóm tắt:** App batch dùng **Parallel GC heap 24 GB** chạy trong **K8s pod CPU limit 16 core**. ParallelGCThreads=8. Khi Full GC (Ergonomics) chạy, **Full GC là STW — app thread bị dừng, chỉ 8 GC thread chạy**. User=48.2s, Real=6.21s, ratio 7.76x ≈ 8x lý tưởng → **GC thread gần như không bị CFS throttle**. Pause 6.2s do bản chất Parallel GC phải compact toàn bộ old gen 15 GB live data với 8 thread (không concurrent). CPU throttle metric (11-14s/30s) xuất hiện **giữa các đợt GC** do app thread allocation rate cao, không do GC thread. Heap dùng 62%, không leak. Sửa gốc: chuyển **G1GC/ZGC** (concurrent compact, tránh Full GC STW dài), hoặc tách batch job ra pod riêng.
+
+### Nguyên nhân gốc
+
+1. **Container CPU limit và CFS quota:** Pod K8s limit 16 core = cgroups cpu.cfs_quota_us=1600000, period=100000. Mọi thread trong pod cộng lại không được dùng quá 16 core × 100ms = 1600ms CPU mỗi 100ms period. Vượt quota → thread bị **throttle** (ngủ ép).
+
+2. **Full GC Parallel là STW:** Khi Full GC chạy, **tất cả app thread dừng tại safepoint**. Chỉ 8 GC thread chạy song song để quét, compact heap 24 GB. 8 thread trên limit 16 core = 50% usage → **KHÔNG bị throttle**.
+
+3. **Real time ≈ User/thread_count:** GC(246) {{User=48.2s Sys=1.1s Real=6.21s}}. Lý thuyết 8 thread: Real = User/8 = 6.0s. Thực tế 6.21s → ratio 7.76x, gần như lý tưởng. **Chứng minh GC thread không bị throttle**. Pause 6.2s là thời gian thực của việc compact 15 GB live data bằng 8 thread.
+
+4. **CPU throttle metric phản ánh app thread:** throttled_periods 35/30s, throttled_time 14s/30s xuất hiện ở cửa sổ **giữa các đợt Full GC** (02:47:30-02:49:00 metric = 0 throttle). Lúc này app thread (reader, processor, writer) chạy allocation rate cao ~500 MB/s, dùng ~8 core, cộng với các thread khác chạm quota 16 core. Full GC STW **tạm** giải phóng CPU nên throttle biến mất.
+
+5. **Full GC (Ergonomics) trên heap lớn:** Parallel GC không compact concurrent. Heap 24 GB, old gen ~15 GB live. Full GC phải quét toàn bộ old gen, di chuyển object, cập nhật reference. 8 thread compact 15 GB ≈ 6s STW pause. p99 API 6-7s do STW pause.
+
+6. **Không phải memory leak:** Heap sau Full GC 14.2/24 GB, young GC ổn định, heap used dao động 14-16 GB không tăng theo thời gian. Full GC xuất hiện định kỳ do Ergonomics quyết định compact, không phải OOM.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| GC log | {{Pause Full (Ergonomics) 15500M->14200M(24576M) 6214.902ms}} | Full GC Ergonomics, pause 6.2s, heap chỉ thu hồi 1.3 GB (compact) |
+| GC log | {{User=48.2s Sys=1.1s Real=6.21s}} | User/Real = 7.76x ≈ 8x lý tưởng → GC thread **không bị throttle** |
+| CPU metric | {{throttled_periods 35, throttled_time_seconds 14.0}} lúc 02:46:30 | Throttle do **app thread giữa các đợt GC**, không do GC thread |
+| CPU metric | {{throttled_periods 0}} lúc 02:47:30-02:49:00 | Full GC STW chạy → app thread dừng → không throttle |
+| Heap trend | 15.5 GB -> 14.2 GB -> 15.8 GB -> 14.5 GB | Heap dao động quanh 15 GB, không tăng dần → không leak |
+
+### Cách sửa
+
+**Ngắn hạn (deploy hôm nay, giảm rủi ro):**
+
+1. **Giảm ParallelGCThreads xuống 4-6:** Giảm thread GC, để headroom cho app thread giữa các đợt GC.
+~~~bash
+-XX:ParallelGCThreads=6
+~~~
+Với 6 thread GC + app threads < 16 core, giảm throttle giữa các đợt GC. Pause Full có thể tăng nhẹ (User time chia cho 6) nhưng ổn định hơn.
+
+2. **Tắt AdaptiveSizePolicy, cố định heap ratio:** Giảm Ergonomics trigger Full GC.
+~~~bash
+-XX:-UseAdaptiveSizePolicy -XX:NewRatio=2 -XX:SurvivorRatio=8
+~~~
+
+3. **Tăng CPU limit pod (workaround):** Tăng limit 24-32 core cho headroom app thread. Tốn chi phí, không sửa gốc rễ.
+
+**Dài hạn (sửa gốc, loại bỏ pause dài):**
+
+1. **Chuyển sang G1GC (khuyên dùng):** G1 compact tăng dần (mixed GC), không Full GC stop-the-world compact toàn bộ heap.
+~~~bash
+-XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Xms24g -Xmx24g
+~~~
+Pause mục tiêu 200ms, không phụ thuộc heap size. G1 dùng concurrent marking, mixed GC STW ngắn.
+
+2. **Chuyển sang ZGC (JDK 17+ ổn định):** Pause < 10ms, compact concurrent, không STW compact.
+~~~bash
+-XX:+UseZGC -Xms24g -Xmx24g -XX:ConcGCThreads=4
+~~~
+ConcGCThreads=4 để giảm CPU GC thread. ZGC phù hợp heap lớn, latency nhạy cảm.
+
+3. **Tách batch job ra pod riêng:** Pod batch dùng **G1/ZGC + CPU limit 32 core**, pod API dùng G1 + CPU limit 8 core. Tách biệt latency-sensitive và throughput-oriented.
+
+### Phòng ngừa
+
+- Alert khi **container_cpu_cfs_throttled_periods_total tăng vọt giữa các đợt GC** kèm **GC pause > 1s**.
+- Theo dõi **GC CPU time / Real time ratio**: nếu Real > User/ParallelGCThreads × 1.2 → GC thread đang bị throttle (hiếm với Parallel GC STW).
+- K8s: đặt **request = limit** (Guaranteed QoS) cho workload GC-heavy, hoặc dùng **CPU manager static policy** pin GC threads.
+- **Quy tắc:** Không dùng Parallel GC trên heap > 8 GB trong container có CPU limit khi cần latency thấp. Heap lớn + latency nhạy cảm → G1/ZGC.
+- Trước khi deploy batch job heap lớn: chạy load test đo GC pause thực tế với cùng CPU limit.
+
+> Senior tip: Parallel GC Full GC STW trên heap lớn (>8 GB) là nguyên nhân pause dài, **không phải CFS throttle GC thread**. Khi Full GC chạy (STW), app thread dừng, GC thread dùng CPU tự do. Throttle metric cao giữa các đợt GC do app thread allocation rate cao. Giải pháp bền: **G1/ZGC tránh Full GC STW**, tách workload, hoặc bỏ CPU limit cho batch job. Luôn đối chiếu GC log (User/Real ratio) với cfs_throttled metric để phân biệt throttle GC thread vs app thread.`,
+    rubric: [
+      'Giải thích đúng cơ chế: Full GC Parallel là STW — app thread dừng, 8 GC thread chạy trên limit 16 core → KHÔNG bị throttle. Pause 6.2s do compact 15 GB live data bằng 8 thread, không phải CFS throttle.',
+      'Dẫn chứng GC log: Pause Full (Ergonomics) 6.2s, User=48.2s Real=6.21s (ratio 7.76x ≈ 8x lý tưởng) → GC thread không bị throttle; heap 15.5->14.2 GB chỉ compact.',
+      'Dẫn chứng CPU metric: throttled_periods 35/30s, throttled_time 14s/30s xuất hiện **giữa các đợt GC** (app thread chạy), lúc Full GC STW thì throttle = 0.',
+      'Chứng minh không leak: heap dao động 14-16 GB, không tăng theo thời gian, Full GC định kỳ do Ergonomics.',
+      'Đề xuất có chiều sâu: giảm ParallelGCThreads/tắt AdaptiveSizePolicy (ngắn hạn), chuyển G1/ZGC tránh Full GC STW (dài hạn), tách pod batch; giải thích tăng heap/CPU limit chỉ workaround.'
+    ],
+    tags: ['parallel-gc', 'full-gc', 'ergonomics', 'cfs-throttle', 'kubernetes', 'cpu-limit', 'container', 'jdk17', 'g1gc', 'zgc', 'maxgcpausemillis', 'heap-24gb', 'parallelgcthreads']
+  },
+  {
+    id: 'lab-gc-057',
+    category: 'gc',
+    title: 'Structured JSON logging (Logstash encoder) cấp phát ~80 MB/s: ObjectMapper tạo JsonGenerator mỗi dòng log',
+    level: 'senior',
+    scenario: `**Bối cảnh:** App **thanh toán** (Spring Boot 3.3, JDK 17.0.11, G1, -Xms4g -Xmx4g) dùng **Logback + logstash-logback-encoder 7.4** ghi log JSON vào stdout (Fluent Bit thu thập). Log level mặc định INFO. Mỗi request thanh toán ghi 3-5 dòng log INFO có trường: traceId, userId, amount, currency, status, latencyMs, metadata (object phức tạp). JVM: {{-Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}.
+
+**Thuật ngữ giải thích:**
+- **logstash-logback-encoder:** Encoder Logback chuyển LogEvent thành JSON. Dùng **Jackson ObjectMapper** nội bộ. Mỗi lần ghi log, encoder tạo **JsonGenerator** mới, serialize toàn bộ trường (gọi toString/getter trên object), write vào ByteArrayOutputStream.
+- **Structured arguments:** SLF4J 2.x hỗ trợ 'log.info("user={}, amount={}", user, amount)' — nhưng encoder JSON vẫn serialize argument thành JSON string, không dùng placeholder tối ưu như text log.
+- **Allocation rate:** Mỗi dòng log JSON ~500-800 byte output, nhưng tạo JsonGenerator, ByteArrayOutputStream, StringBuilder nội bộ, char[] buffer → ~10 KB allocation/dòng. 2000 req/s × 4 dòng × 10 KB = **80 MB/s allocation chỉ cho logging**.
+
+**Triệu chứng:** Từ **10:00-12:00 ngày 15/01/2027**, traffic tăng 2000 req/s. Young GC xảy ra **mỗi 200 ms**, pause 40-60 ms, GC CPU 25%. p99 API tăng từ 120 ms lên 350 ms. Heap dùng ổn định ~2.8 GB / 4 GB. JFR allocation top: **JsonGenerator, ByteArrayOutputStream, char[], StringBuilder** từ thread http-nio-8080-exec-XX. Dev nghĩ "memory leak" do metadata object, đề xuất tăng heap 8 GB.
+
+**Dữ liệu thu thập:** GC log JDK 17, JFR allocation profiling, logback encoder config, sample log line.`,
+    artifacts: [
+      {
+        name: 'gc-payment-json.log',
+        lang: 'text',
+        content: `[2027-01-15T10:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+7 (release)
+[2027-01-15T10:00:00.012+0700][0.012s][info][gc,init] CPUs: 4 total, 4 available
+[2027-01-15T10:00:00.012+0700][0.012s][info][gc,init] Memory: 4096M
+[2027-01-15T10:00:00.012+0700][0.012s][info][gc,init] Heap Region Size: 2M
+[2027-01-15T10:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 4G
+[2027-01-15T10:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 4G
+[2027-01-15T10:00:00.012+0700][0.012s][info][gc,init] Parallel Workers: 4
+[2027-01-15T10:00:00.012+0700][0.012s][info][gc,init] Concurrent Workers: 1
+[2027-01-15T10:00:00.012+0700][0.012s][info][gc,init] Concurrent Refinement Workers: 4
+... (young GC bình thường lúc traffic thấp) ...
+[2027-01-15T10:15:00.000+0700][900.000s][info][gc] GC(180) Pause Young (Normal) (G1 Evacuation Pause) 2850M->420M(4096M) 0.042s
+[2027-01-15T10:15:00.200+0700][900.200s][info][gc] GC(181) Pause Young (Normal) (G1 Evacuation Pause) 2880M->430M(4096M) 0.048s
+[2027-01-15T10:15:00.400+0700][900.400s][info][gc] GC(182) Pause Young (Normal) (G1 Evacuation Pause) 2900M->415M(4096M) 0.051s
+[2027-01-15T10:15:00.600+0700][900.600s][info][gc] GC(183) Pause Young (Normal) (G1 Evacuation Pause) 2870M->425M(4096M) 0.045s
+[2027-01-15T10:15:00.800+0700][900.800s][info][gc] GC(184) Pause Young (Normal) (G1 Evacuation Pause) 2890M->435M(4096M) 0.053s
+[2027-01-15T10:15:01.000+0700][901.000s][info][gc] GC(185) Pause Young (Normal) (G1 Evacuation Pause) 2860M->418M(4096M) 0.049s
+... (Young GC mỗi 200 ms đều đặn, pause 40-60 ms, heap sau GC chỉ 420-435 MB / 4 GB) ...
+[2027-01-15T11:30:00.000+0700][6300.000s][info][gc] GC(4500) Pause Young (Normal) (G1 Evacuation Pause) 2920M->440M(4096M) 0.055s`
+      },
+      {
+        name: 'jfr-allocation-json.txt',
+        lang: 'text',
+        content: `$ jcmd 1 JFR.start duration=2m filename=/tmp/payment.jfr settings=profile
+$ jfr print --events jdk.ObjectAllocationSample /tmp/payment.jfr | head -80
+
+jdk.ObjectAllocationSample {
+  startTime = 10:15:12.412
+  objectClass = com.fasterxml.jackson.core.json.JsonGeneratorImpl
+  weight = 2.4 KB
+  eventThread = "http-nio-8080-exec-12"
+  stackTrace = [
+    com.fasterxml.jackson.core.json.JsonGeneratorImpl.<init>(OutputStream, JsonFactory, int) line: 189
+    com.fasterxml.jackson.core.json.UTF8JsonGenerator.<init>(OutputStream, JsonFactory, int) line: 123
+    com.fasterxml.jackson.core.json.JsonFactory._createJsonGenerator(OutputStream) line: 987
+    net.logstash.logback.encoder.LogstashEncoder.createGenerator(OutputStream) line: 456
+    net.logstash.logback.encoder.LogstashEncoder.encode(LogEvent) line: 312
+    ch.qos.logback.core.OutputStreamAppender.writeBytes(byte[]) line: 234
+    ch.qos.logback.core.OutputStreamAppender.subAppend(LogEvent) line: 221
+  ]
+}
+
+jdk.ObjectAllocationSample {
+  startTime = 10:15:12.413
+  objectClass = java.io.ByteArrayOutputStream
+  weight = 1.2 KB
+  eventThread = "http-nio-8080-exec-12"
+  stackTrace = [
+    java.io.ByteArrayOutputStream.<init>(int) line: 78
+    net.logstash.logback.encoder.LogstashEncoder.encode(LogEvent) line: 298
+    ...
+  ]
+}
+
+jdk.ObjectAllocationSample {
+  startTime = 10:15:12.414
+  objectClass = char[]
+  weight = 4.8 KB
+  eventThread = "http-nio-8080-exec-12"
+  stackTrace = [
+    java.lang.StringBuilder.<init>(int) line: 102
+    java.lang.StringBuilder.ensureCapacity(int) line: 156
+    com.fasterxml.jackson.core.json.JsonGeneratorImpl.writeString(String) line: 456
+    net.logstash.logback.encoder.LogstashEncoder.writeCustomFields(JsonGenerator, Map) line: 512
+  ]
+}
+
+jdk.ObjectAllocationSample {
+  startTime = 10:15:12.415
+  objectClass = java.lang.StringBuilder
+  weight = 1.6 KB
+  eventThread = "http-nio-8080-exec-12"
+  stackTrace = [
+    java.lang.StringBuilder.<init>(int) line: 102
+    com.fasterxml.jackson.core.util.TextBuffer.getTextBuffer() line: 189
+    com.fasterxml.jackson.core.json.JsonGeneratorImpl._writeString(String) line: 389
+  ]
+}
+
+# Tổng hợp allocation rate lúc 10:15 (2000 req/s, 4 dòng log/req):
+# JsonGenerator: 2.4 KB × 8000/s = 19.2 MB/s
+# ByteArrayOutputStream: 1.2 KB × 8000/s = 9.6 MB/s
+# char[] + StringBuilder: ~6.4 KB × 8000/s = 51.2 MB/s
+# TỔNG ≈ 80 MB/s allocation chỉ cho JSON logging
+# Eden 2 GB (G1 region 2M × ~1000) → fill trong ~25s, nhưng allocation burst làm GC chạy mỗi 200ms`
+      },
+      {
+        name: 'logback-spring.xml',
+        lang: 'text',
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+            <includeMdcKeyName>traceId</includeMdcKeyName>
+            <includeMdcKeyName>userId</includeMdcKeyName>
+            <customFields>{"service":"payment","env":"prod"}</customFields>
+            <fieldNames>
+                <timestamp>@timestamp</timestamp>
+                <level>level</level>
+                <logger>logger</logger>
+                <message>message</message>
+                <thread>thread</thread>
+                <version>version</version>
+            </fieldNames>
+        </encoder>
+    </appender>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE" />
+    </root>
+
+    <logger name="vn.payment" level="DEBUG" />
+</configuration>
+`
+      },
+      {
+        name: 'PaymentService.java',
+        lang: 'text',
+        content: `package vn.payment.service;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.springframework.stereotype.Service;
+import vn.payment.model.PaymentRequest;
+import vn.payment.model.PaymentResult;
+
+@Service
+public class PaymentService {
+
+    private static final Logger log = LoggerFactory.getLogger(PaymentService.class);
+
+    public PaymentResult process(PaymentRequest request) {
+        String traceId = MDC.get("traceId");
+        long start = System.currentTimeMillis();
+
+        // Logic xử lý thanh toán...
+
+        PaymentResult result = gateway.charge(request);
+
+        long latency = System.currentTimeMillis() - start;
+
+        // MỖI REQUEST GHI 4 DÒNG LOG INFO JSON
+        log.info("Payment initiated traceId={} userId={} amount={} currency={}", traceId, request.getUserId(), request.getAmount(), request.getCurrency());
+        log.info("Gateway request traceId={} gateway={} amount={}", traceId, "VISA", request.getAmount());
+        log.info("Gateway response traceId={} status={} authCode={} latencyMs={}", traceId, result.getStatus(), result.getAuthCode(), latency);
+        log.info("Payment completed traceId={} userId={} finalStatus={} metadata={}", traceId, request.getUserId(), result.getStatus(), buildMetadata(request, result));
+
+        return result;
+    }
+
+    private Object buildMetadata(PaymentRequest req, PaymentResult res) {
+        // Trả về object phức tạp, Jackson serialize toàn bộ field
+        return Map.of(
+            "amount", req.getAmount(),
+            "currency", req.getCurrency(),
+            "cardBrand", res.getCardBrand(),
+            "riskScore", res.getRiskScore(),
+            "deviceInfo", req.getDeviceInfo(),  // object lớn, nhiều field
+            "geoIp", req.getGeoIp()
+        );
+    }
+}
+`
+      }
+    ],
+    questions: [
+      'Tại sao Young GC chạy mỗi 200 ms dù heap sau GC chỉ 430 MB / 4 GB? Trích GC log và JFR allocation top.',
+      'Từ JFR, object nào cấp phát nhiều nhất (JsonGenerator, ByteArrayOutputStream, char[], StringBuilder)? Mỗi dòng log JSON cấp phát bao nhiêu KB?',
+      'Log level INFO nhưng vẫn cấp phát JsonGenerator cho mỗi dòng — tại sao? Structured argument {} có giúp giảm allocation với JSON encoder không?',
+      'Sửa ngắn hạn (config encoder, sampling) và dài hạn (async logging, thay encoder, structured logging thay đổi).'
+    ],
+    hints: [
+      'GC log: Young GC mỗi 200 ms (0.000, 0.200, 0.400, 0.600, 0.800, 1.000s), pause 40-60 ms, heap sau GC 420-440 MB / 4 GB → Eden fill cực nhanh do allocation rate cao, không phải heap leak.',
+      'JFR: JsonGeneratorImpl 2.4 KB, ByteArrayOutputStream 1.2 KB, char[] 4.8 KB, StringBuilder 1.6 KB MỖI DÒNG LOG. Stack trace qua LogstashEncoder.createGenerator → encode → writeBytes.',
+      'LogstashEncoder tạo JsonGenerator mới cho MỖI LogEvent, serialize argument thành JSON string. Placeholder {} của SLF4J chỉ tối ưu cho text log (MessageFormatter), encoder JSON VẪN serialize object → allocation không giảm.',
+      'buildMetadata() trả về Map object phức tạp → Jackson serialize toàn bộ field → allocation thêm. Mỗi request 4 dòng × ~10 KB = 40 KB allocation. 2000 req/s = 80 MB/s.'
+    ],
+    answer: `**Tóm tắt:** App dùng **Logback + logstash-logback-encoder** ghi log JSON. Mỗi dòng log INFO tạo **JsonGenerator, ByteArrayOutputStream, char[], StringBuilder** mới để serialize argument thành JSON. 2000 req/s × 4 dòng × ~10 KB = **80 MB/s allocation chỉ cho logging** → Eden 2 GB fill trong ~25s nhưng burst làm Young GC mỗi 200 ms, pause 40-60 ms, GC CPU 25%. Heap sau GC chỉ 430 MB → không leak. Structured argument {} **không giúp** vì encoder JSON vẫn serialize object. Sửa: **async appender + discard threshold**, **giảm log fields**, **thay encoder nhẹ (Logback JSON encoder native)**, hoặc **structured logging với Lazy evaluation**.
+
+### Nguyên nhân gốc
+
+1. **LogstashEncoder tạo JsonGenerator mỗi LogEvent:** net.logstash.logback.encoder.LogstashEncoder.encode() tạo JsonGeneratorImpl mới, ByteArrayOutputStream mới, serialize tất cả field (timestamp, level, logger, message, MDC, customFields, argument) thành JSON. Không cache, không reuse.
+
+2. **Placeholder {} không tối ưu cho JSON encoder:** SLF4J placeholder {} chỉ hoạt động với **text log** (MessageFormatter.arrayFormat). Khi dùng JSON encoder, LogEvent chứa argument object nguyên vẹn. Encoder **phải serialize argument** thành JSON string → tạo JsonGenerator, StringBuilder, char[] buffer. Không có lazy evaluation.
+
+3. **Object phức tạp trong argument:** buildMetadata() trả về Map với deviceInfo, geoIp object lớn. Jackson serialize toàn bộ field → allocation thêm char[] buffer cho mỗi string field.
+
+4. **Allocation rate:** Mỗi dòng log ~10 KB allocation (JsonGenerator 2.4 KB + BAOS 1.2 KB + char[] 4.8 KB + StringBuilder 1.6 KB). 2000 req/s × 4 dòng = 8000 log/s × 10 KB = **80 MB/s**. Eden G1 region 2M × ~1000 = 2 GB → fill trong 25s lý thuyết, nhưng allocation burst (request đồng thời) làm Eden fill mỗi 200ms → Young GC.
+
+5. **Heap sau GC thấp (430 MB) chứng minh không leak:** Object log chết ngay sau khi ghi (không escape thread), Young GC thu hồi 100%. Vấn đề là **tần suất GC cao do allocation rate**, không phải live set lớn.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| GC log | {{Pause Young (Normal) 2850M->420M(4096M) 0.042s}} | Young GC mỗi 200 ms, heap sau GC chỉ 420 MB / 4 GB |
+| GC log | {{GC(180) 900.000s, GC(181) 900.200s, GC(182) 900.400s}} | GC mỗi 0.2s chính xác |
+| JFR | {{JsonGeneratorImpl 2.4 KB, stack: LogstashEncoder.createGenerator}} | Mỗi dòng log tạo JsonGenerator mới |
+| JFR | {{ByteArrayOutputStream 1.2 KB, stack: LogstashEncoder.encode}} | Buffer output mỗi dòng log |
+| JFR | {{char[] 4.8 KB, stack: JsonGeneratorImpl.writeString}} | String buffer serialize field |
+| JFR | {{StringBuilder 1.6 KB, stack: TextBuffer.getTextBuffer}} | Internal buffer Jackson |
+| Code | ~~~java log.info("Payment completed ... metadata={}", buildMetadata(...)) ~~~ | Argument object phức tạp, Jackson serialize toàn bộ |
+
+### Cách sửa
+
+**Ngắn hạn (deploy hôm nay, giảm allocation):**
+
+1. **Bật AsyncAppender với discard threshold:** Chuyển ghi log ra thread riêng, drop log khi queue đầy (tránh block app thread).
+~~~xml
+<appender name="ASYNC_JSON" class="ch.qos.logback.classic.AsyncAppender">
+    <queueSize>8192</queueSize>
+    <discardingThreshold>20</discardingThreshold>  <!-- drop 20% khi queue 80% full -->
+    <neverBlock>true</neverBlock>
+    <appender-ref ref="CONSOLE" />
+</appender>
+<root level="INFO">
+    <appender-ref ref="ASYNC_JSON" />
+</root>
+~~~
+Giảm GC pressure trên app thread, nhưng **không giảm tổng allocation** (vẫn alloc trong logging thread).
+
+2. **Giảm log fields / tắt customFields / MDC không cần thiết:** Mỗi field = thêm allocation cho key + value JSON.
+~~~xml
+<encoder class="net.logstash.logback.encoder.LogstashEncoder">
+    <includeMdcKeyName>traceId</includeMdcKeyName>
+    <!-- XÓA userId, customFields nếu không bắt buộc -->
+</encoder>
+~~~
+
+3. **Sample logging:** Chỉ log 1/10 request khi traffic cao (dùng TurboFilter hoặc custom filter).
+
+**Dài hạn (sửa gốc, loại bỏ allocation logging):**
+
+1. **Thay LogstashEncoder bằng Logback JSON encoder nhẹ (native):** Logback 1.4+ có 'ch.qos.logback.core.encoder.LayoutWrappingEncoder' với 'ch.qos.logback.contrib.json.classic.JsonLayout' — allocation thấp hơn, tái sử dụng buffer.
+~~~xml
+<encoder class="ch.qos.logback.core.encoder.LayoutWrappingEncoder">
+    <layout class="ch.qos.logback.contrib.json.classic.JsonLayout">
+        <jsonFormatter class="ch.qos.logback.contrib.jackson.JacksonJsonFormatter">
+            <objectMapper class="com.fasterxml.jackson.databind.ObjectMapper"/>
+        </jsonFormatter>
+        <appendLineSeparator>true</appendLineSeparator>
+    </layout>
+</encoder>
+~~~
+
+2. **Structured logging với Lazy evaluation (SLF4J 2.0 + Logback 1.4+):** Dùng 'log.info(() -> "Payment " + traceId)' hoặc 'log.info("Payment {}", () -> expensiveObject)' — lambda **chỉ evaluate khi log level cho phép**. Nhưng JSON encoder vẫn cần serialize → cần encoder hỗ trợ lazy.
+
+3. **Async logging với buffer pooling (khuyên dùng nhất):** Dùng 'Logback AsyncAppender + custom encoder pool' hoặc chuyển sang 'Log4j2 Async Logger + Garbage-Free layout' (log4j2 2.17+ có 'JsonTemplateLayout' không alloc object khi log level disabled, và reuse buffer).
+
+4. **Tách access log / audit log:** Log thanh toán (audit) ghi ra file/kinesis riêng, không qua JSON encoder stdout. Giữ stdout chỉ cho error/warn.
+
+5. **Structured logging với key-value thay vì object phức tạp:** Thay 'log.info("... metadata={}", buildMetadata())' → log từng field riêng hoặc flatten.
+~~~java
+log.info("Payment completed traceId={} userId={} status={} amount={} currency={} riskScore={}",
+    traceId, userId, status, amount, currency, riskScore);
+// Tránh serialize Map object lớn
+~~~
+
+### Phòng ngừa
+
+- Alert khi **Young GC interval < 500 ms** và **heap after GC < 20% heap size** → allocation rate cao.
+- Theo dõi **JFR allocation top** định kỳ: nếu JsonGenerator/ByteArrayOutputStream/top-char[] là top → logging allocation issue.
+- Code review: **cấm log object phức tạp (Map, List, custom object) trực tiếp** ở level INFO/DEBUG. Chỉ log primitive/string.
+- Benchmark logging: 'jmh' đo allocation rate mỗi 1000 log line với encoder khác nhau.
+- Load test: chạy 2x traffic dự kiến, quan sát GC frequency và p99 latency.
+
+> Senior tip: JSON logging là "kẻ giết allocation lặng lẽ" — mỗi dòng log tạo JsonGenerator, ByteArrayOutputStream, char[], StringBuilder. Placeholder {} **không giúp** với JSON encoder vì encoder vẫn phải serialize argument. Quy tắc: **stdout JSON chỉ cho ERROR/WARN**, INFO/DEBUG dùng text log hoặc async file appender. Nếu bắt buộc JSON INFO: dùng Log4j2 JsonTemplateLayout (garbage-free, buffer pooling) hoặc Logback native JsonLayout + AsyncAppender pool. Luôn đo allocation rate logging bằng JFR trước khi deploy production.`,
+    rubric: [
+      'Giải thích đúng cơ chế: LogstashEncoder tạo JsonGenerator/ByteArrayOutputStream/char[] mới mỗi LogEvent, placeholder {} không tối ưu cho JSON encoder.',
+      'Dẫn chứng GC log: Young GC mỗi 200 ms, pause 40-60 ms, heap sau GC 420-440 MB / 4 GB → allocation rate cao, không leak.',
+      'Dẫn chứng JFR: JsonGenerator 2.4 KB, ByteArrayOutputStream 1.2 KB, char[] 4.8 KB, StringBuilder 1.6 KB mỗi dòng log; stack trace qua LogstashEncoder.',
+      'Chứng minh không leak: heap sau GC thấp, object log chết ngay, Young GC thu hồi 100%.',
+      'Đề xuất có chiều sâu: AsyncAppender discard (ngắn hạn), giảm field, thay encoder nhẹ/garbage-free, structured logging flatten, tách audit log (dài hạn); giải thích placeholder {} không giảm allocation JSON.'
+    ],
+    tags: ['logging', 'json', 'logstash-encoder', 'allocation-rate', 'young-gc', 'jfr', 'logback', 'async-appender', 'garbage-free', 'slf4j', 'jdk17', 'jackson', 'jsongenerator']
   }
 )
