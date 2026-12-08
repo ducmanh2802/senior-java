@@ -1,6 +1,6 @@
 # T3400 — 4 câu nền tảng mức mid (concurrency) vào q-concurrency-jvm.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-concurrency-jvm.js`
 
@@ -40,3 +40,5 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+4 câu mid đã có sẵn (concurrency-111..114) từ lần chạy trước; node --check OK. build-light-index fail do lỗi cú pháp tại q-system-design.js (không thuộc sở hữu).
+Reviewed-by: kilo (T3400R)

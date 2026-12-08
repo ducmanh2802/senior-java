@@ -16391,5 +16391,306 @@ GC root là các reference gốc: local variable trong stack đang chạy, stati
   follow: ['WeakReference giúp gì trong cache?', 'ThreadLocal leak trong thread pool xảy ra thế nào?', 'Cách lấy heap dump không làm downtime?']
 }
 ,
+{
+  id: 'concurrency-111',
+  topic: 'concurrency',
+  level: 'mid',
+  q: 'Process và thread khác nhau thế nào, và vì sao xử lý mỗi request bằng {{new Thread()}} là sai, thread pool giải quyết vấn đề đó như thế nào?',
+  a: `**Tóm tắt:** Process là một chương trình đang chạy, có riêng vùng bộ nhớ của mình; thread là luồng thực thi nhỏ nhất bên trong một process, các thread cùng process chia sẻ bộ nhớ. Tạo một {{new Thread()}} cho mỗi request phải khởi tạo luồng mới từ đầu: tốn RAM, tốn thời gian, và khi nhiều request cùng đến server dễ quá tải. Thread pool giữ một nhóm thread đã sẵn sàng và tái dùng chúng cho nhiều request, nên xử lý nhanh và ổn định hơn. (Mở rộng về ThreadPoolExecutor xem câu senior concurrency-003.)
+
+### Hiểu nhanh
+Hình ảnh đời thường: Process giống một nhà hàng: mỗi nhà hàng có bếp, bàn ăn, tủ lạnh riêng, không chạm vào nhà hàng bên cạnh. Thread giống một bếp sĩ làm việc trong nhà hàng: nhiều bếp sĩ trong cùng một nhà hàng dùng chung tủ lạnh và bếp (bộ nhớ chia sẻ). Nếu mỗi khách gọi món thì nhà hàng tuyển một bếp sĩ mới, làm xong rồi sa thải — tốn thời gian tuyển, lương, và khách chờ lâu. Thread pool giống việc nhà hàng giữ một đội bếp sĩ sẵn sàng, mỗi bếp sĩ làm nhiều đơn hàng tiếp theo nhau. Một câu nói rõ chỗ so sánh này không còn đúng: "Thread nhẹ hơn process nên có thể tạo không giới hạn" — sai, vì mỗi thread vẫn tiêu tốn RAM, và tạo quá nhiều thread khiến hệ thống chậm hơn do phải chuyển bối cảnh liên tục, không phải càng nhiều thread càng nhanh.
+
+### Cơ chế từng bước
+
+Thuật ngữ (giải nghĩa ngay lần đầu xuất hiện):
+- **Process (tiến trình)**: một chương trình đang chạy, có riêng vùng bộ nhớ (RAM), các process khác không đọc được bộ nhớ của nó.
+- **Thread (luồng)**: luồng thực thi nhỏ nhất bên trong process, các thread cùng process dùng chung bộ nhớ, nên trao đổi dữ liệu nhanh nhưng dễ bị xung đột.
+- **Context switch (chuyển bối cảnh)**: CPU ngưng luồng này, lưu trạng thái, tải luồng khác để chạy; mỗi lần chuyển tốn thời gian.
+- **Thread pool (nhóm thread)**: một nhóm thread đã được khởi tạo sẵn, tái dùng cho nhiều công việc thay vì tạo mới mỗi lần.
+- **ExecutorService**: giao diện của Java để tạo và quản lý thread pool.
+
+Hoạt động từng bước:
+1. Khách gửi một request đến server.
+2. Nếu không dùng thread pool, server gọi {{new Thread(task).start()}}: JVM xin hệ điều hành tạo thread mới, cấp RAM cho stack (mỗi thread vài megabyte), thread chạy xong task thì bị huỷ.
+3. Nếu dùng thread pool, server gửi task vào pool, pool lấy một thread đã sẵn sàng chạy, task xong thread về pool chờ task mới thay vì bị huỷ.
+4. Thread pool giới hạn số thread tối đa, nên request quá nhiều được xếp hàng hoặc từ chối có kiểm soát thay vì làm server chết RAM.
+
+Sơ đồ luồng xử lý bằng thread pool:
+
+~~~seq
+title: Request xử lý bằng thread pool
+actors: Khách | ThreadPool | Worker
+Khách -> ThreadPool: gửi request
+ThreadPool -> Worker: giao task
+Worker --> ThreadPool: kết quả
+ThreadPool -> Khách: trả lời
+~~~
+
+Code mẫu (Java, có comment cho dòng quan trọng):
+
+~~~java
+// SAI: tạo thread mới cho mỗi request
+for (Request req : requests) {
+    new Thread(() -> process(req)).start();  // thread mới mỗi lần, tốn RAM, không tái dùng
+}
+
+// ĐÚNG: dùng thread pool
+ExecutorService pool = Executors.newFixedThreadPool(10); // 10 thread đã sẵn sàng
+for (Request req : requests) {
+    pool.submit(() -> process(req)); // tái dùng thread, không tạo mới
+}
+pool.shutdown();                       // tắt pool khi không dùng nữa
+~~~
+
+### Lỗi người mới hay mắc
+
+Lỗi 1: Tạo thread mới cho mỗi request.
+- Triệu chứng: dưới tải cao, server phản hồi chậm, RAM tăng đều, có thể hết bộ nhớ (OOM).
+- Vì sao: mỗi thread tốn vài MB stack, tạo và huỷ liên tục tốn CPU.
+- Sửa: dùng thread pool, tái dùng thread cho nhiều task.
+
+Lỗi 2: Giữ thread pool chạy mãi không tắt.
+- Triệu chứng: hàm main đã chạy xong nhưng JVM vẫn không thoát, process treo.
+- Vì sao: thread không phải loại daemon giữ JVM sống.
+- Sửa: gọi {{pool.shutdown()}} khi không dùng pool nữa.
+
+Lỗi 3: Đặt số thread pool quá lớn.
+- Triệu chứng: nhiều thread cùng chạy, CPU đốt thời gian chuyển bối cảnh, tốc độ không tăng theo.
+- Vì sao: máy chỉ có N lõi CPU, thread quá nhiều không tăng sức xử lý thực tế.
+- Sửa: số thread khoảng bằng số lõi CPU (bài tính toán nặng) hoặc điều chỉnh theo tính chất I/O (xem câu senior concurrency-003).
+
+### Ví dụ đời thực
+
+Một trang web bán vé máy bay xử lý mỗi yêu cầu đặt vé bằng cách tạo {{new Thread()}}. Lúc khuyến mãi, 1.000 khách đồng thời truy cập → 1.000 thread × khoảng 1 MB stack ≈ 1 GB chỉ dành cho stack, cộng bộ nhớ heap → JVM hết bộ nhớ hoặc thời gian phản hồi (p99) nhảy từ 50 ms lên 5 giây. Sau khi chuyển sang thread pool 32 thread với hàng chờ 200: 1.000 yêu cầu, 32 chạy song song, 200 xếp hàng, 768 yêu cầu bị từ chối nhanh (trả 503) thay vì để chờ mãi. Bộ nhớ RSS ổn định khoảng 600 MB, p99 giữ dưới 200 ms.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Process là chương trình đang chạy, mỗi process có vùng bộ nhớ riêng; thread là luồng chạy bên trong process, các thread cùng process dùng chung bộ nhớ. Với mỗi request, new Thread() tạo luồng mới từ đầu: tốn RAM, tốn thời gian khởi tạo, và khi có nhiều request cùng lúc server dễ hết bộ nhớ hoặc phản hồi chậm. Thread pool giữ một nhóm thread đã sẵn sàng và tái dùng chúng cho nhiều request, nên xử lý nhanh và ổn định hơn; khi task xong, thread về pool chờ task mới thay vì bị huỷ. Pool cũng giới hạn số thread tối đa để không làm server quá tải. Trong thực tế production, tôi không dùng Executors.newFixedThreadPool mà tự xây ThreadPoolExecutor với hàng chờ có giới hạn, vì fixed pool có hàng chờ vô hạn dễ gây OOM khi có burst (xem câu senior về ThreadPoolExecutor)."
+
+> Senior tip: Để nâng câu này lên mức senior, hãy nói rõ: thread pool không chỉ là "tái dùng thread" — chọn hàng chờ có giới hạn (bounded queue), chính sách từ chối (rejection policy) và số thread phù hợp là chìa khóa. Bài tính toán nặng: số thread bằng số lõi CPU; bài chờ I/O: số thread lớn hơn. Xem câu senior concurrency-003 (ThreadPoolExecutor: thứ tự tạo thread, chính sách từ chối, kích thước pool) và concurrency-004 (vì sao không dùng Executors.newFixedThreadPool trên production).`,
+  follow: [
+    'Process và thread có chia sẻ bộ nhớ như nhau không?',
+    'Thread pool giới hạn số thread tối đa như thế nào?',
+    'ThreadPoolExecutor xử lý submit theo thứ tự nào, và chính sách từ chối là gì?'
+  ],
+  tags: ['process', 'thread', 'thread pool', 'ExecutorService', 'core']
+},
+{
+  id: 'concurrency-112',
+  topic: 'concurrency',
+  level: 'mid',
+  q: '{{synchronized}} là gì, tại sao cần nó khi nhiều thread cùng đổi một biến, và đặc điểm nào của từ khóa này cần lưu ý?',
+  a: `**Tóm tắt:** {{synchronized}} là từ khóa Java để đảm bảo chỉ một thread chạy một đoạn code tại một thời điểm, bằng cách dùng khoá (monitor) gắn với mỗi object. Khi nhiều thread cùng đổi một biến mà không đồng bộ, kết quả sẽ sai (đã gọi là race condition). {{synchronized}} có đặc điểm reentrant: thread đang giữ khoá có thể vào lại đoạn được bảo vệ bởi cùng một khoá mà không bị chặn mình.
+
+### Hiểu nhanh
+Hình ảnh đời thường: Một văn phòng chỉ có một chiếc máy in. Nếu hai nhân viên cùng in, tài liệu sẽ lộn xộn; nên văn phòng đặt một chiếc chìa khoá đeo trên máy in, ai muốn in phải cầm chìa, in xong trả chìa cho người khác. {{synchronized}} giống chiếc chìa khoá đó: chỉ một thread cầm chìa (giữ monitor) được vào đoạn code, các thread khác phải chờ. Một câu nói rõ chỗ so sánh này không còn đúng: "synchronized làm code chạy nhanh hơn" — sai, synchronized làm chậm hơn một chút vì phải quản lý khoá, nhưng kết quả đúng, đó là điều quan trọng.
+
+### Cơ chế từng bước
+
+Thuật ngữ (giải nghĩa ngay lần đầu xuất hiện):
+- **Race condition (tranh chấp dữ liệu)**: hai thread truy cập cùng biến, ít nhất một bên ghi, và không có quy tắc thứ tự giữa chúng → kết quả phụ thuộc vào may rủi.
+- **Monitor (khoá)**: mỗi object trong Java gắn một khoá nội bộ; {{synchronized}} dùng khoá này.
+- **Khu vực quan trọng**: đoạn code chỉ được một thread chạy tại một thời điểm.
+- **Reentrant (có thể vào lại)**: thread đang giữ khoá được phép vào lại đoạn bảo vệ bởi cùng khoá.
+- **Intrinsic lock (khoá nội tại)**: khoá tự động đi kèm mỗi object, không cần tạo thủ công.
+
+Hoạt động của {{synchronized}} từng bước:
+1. Thread A đến đoạn {{synchronized}}, thử cầm khoá của object.
+2. Nếu khoá còn trống, A giữ khoá, vào đoạn code.
+3. Nếu khoá đang bị thread B giữ, A vào trạng thái chờ (BLOCKED), CPU chuyển sang làm việc khác.
+4. B chạy xong đoạn code, thoát ra, nhả khoá; A được đánh thức, cầm khoá và chạy.
+5. Nếu A lại vào đoạn {{synchronized}} trên cùng object (ví dụ method gọi method), A không bị chặn mình (reentrant).
+
+Sơ đồ:
+
+~~~flow
+title: synchronized bảo vệ khu vực quan trọng
+dir: TB
+A[Thread A đến synchronized] -> B{Khoá còn trống?}
+B -> C: không
+B -> D: có
+C -> E[Thread A chờ BLOCKED]
+D -> F[Thread A vào khu vực quan trọng]
+F -> G[Thread A nhả khoá khi xong]
+~~~
+
+Code mẫu (Java, có comment cho dòng quan trọng):
+
+~~~java
+// SAI: nhiều thread cùng tăng biến, không đồng bộ
+class Counter {
+    int count = 0;
+    void increment() { count++; }  // count++ không an toàn khi nhiều thread gọi
+}
+
+// ĐÚNG: dùng synchronized để chỉ một thread chạy tại một thời điểm
+class SafeCounter {
+    private int count = 0;
+    public synchronized void increment() {  // tự động dùng khoá của đối tượng này
+        count++;                            // dòng quan trọng: chỉ một thread chạy lúc này
+    }
+    public synchronized int get() {
+        return count;
+    }
+}
+~~~
+
+### Lỗi người mới hay mắc
+
+Lỗi 1: Quên thêm {{synchronized}} cho đoạn thay đổi dữ liệu chung.
+- Triệu chứng: biến đếm bị sai số, kết quả mỗi lần chạy khác nhau.
+- Vì sao: hai thread đọc giá trị cũ, cùng cộng 1, ghi lại → mất một phép cộng.
+- Sửa: đặt {{synchronized}} trên method hoặc khối bảo vệ dữ liệu chung.
+
+Lỗi 2: Dùng {{synchronized}} trên hai object khác nhau cho cùng dữ liệu.
+- Triệu chứng: dữ liệu vẫn bị ghi đè lẫn nhau, không có hiệu ứng bảo vệ.
+- Vì sao: mỗi object có một monitor riêng; hai thread cầm khoá hai object khác nhau thì không chặn nhau.
+- Sửa: tất cả thread phải dùng {{synchronized}} trên cùng một object (ví dụ một object khoá riêng).
+
+Lỗi 3: Đặt đoạn {{synchronized}} quá dài (gọi DB, in file trong khoá).
+- Triệu chứng: các thread khác chờ lâu, hiệu năng giảm rõ rệt.
+- Vì sao: khoá được giữ lâu, ít thread chạy song song.
+- Sửa: giữ đoạn {{synchronized}} ngắn, chỉ bao đoạn cần truy cập dữ liệu chung.
+
+### Ví dụ đời thực
+
+Một chương trình ghi log vào một tệp dùng chung từ nhiều thread. Hai thread cùng gọi ghi lần lượt: thread A đọc dòng cuối là "100", thread B cũng đọc "100", cả hai ghi "101" → bỏ qua một dòng, tệp log thiếu bản ghi. Sau khi thêm {{synchronized}} quanh đoạn đọc-ghi, mỗi lần ghi là một hành động nguyên tại: 10.000 dòng log được ghi đúng toàn bộ, không còn bỏ sót. Thời gian thêm khoảng 5 ms cho 10.000 dòng (chi phí khoá nhỏ so với an toàn dữ liệu).
+
+### Trả lời mẫu khi phỏng vấn
+
+"synchronized là từ khóa Java để chỉ một thread chạy một đoạn code tại một thời điểm, dùng khoá (monitor) gắn với mỗi object. Khi nhiều thread cùng đổi một biến mà không đồng bộ, kết quả sai do race condition: hai thread đọc giá trị cũ, cùng cộng, ghi lại và mất một phép cộng. synchronized đảm bảo chỉ một thread vào khu vực quan trọng, các thread khác chờ. Từ khóa này là reentrant: thread đang giữ khoá có thể vào lại đoạn bảo vệ bởi cùng khoá mà không tự chặn mình. Lưu ý synchronized chi phí nhỏ (chuyển bối cảnh, quản lý khoá) nên chỉ dùng cho đoạn ngắn cần truy cập dữ liệu chung; đoạn dài (I/O, DB) không nên để trong khoá. Xem câu senior concurrency-002 để so sánh synchronized với ReentrantLock, ReadWriteLock, StampedLock."
+
+> Senior tip: synchronized là lựa chọn mặc định vì cú pháp gọn, không thể quên nhả khoá, và JVM tối ưu khi không tranh chấp. Khi cần thời gian chờ (tryLock với timeout), chờ mà bị ngắt, nhiều biến điều kiện (Condition), hoặc cho đọc áp đảo, hãy xem xét ReentrantLock, ReadWriteLock hoặc StampedLock — xem câu senior concurrency-002. Tránh để I/O hay gọi DB trong khối synchronized, đó là nguyên nhân phổ biến của hiệu năng kém và deadlock.`,
+  follow: [
+    'Hai thread gọi synchronized trên hai object khác nhau có chặn nhau không?',
+    'synchronized có reentrant nghĩa là gì và hữu ích ở đâu?',
+    'synchronized khác ReentrantLock ở điểm nào, khi nào dùng cái nào?'
+  ],
+  tags: ['synchronized', 'monitor', 'race condition', 'reentrant', 'core']
+},
+{
+  id: 'concurrency-113',
+  topic: 'concurrency',
+  level: 'mid',
+  q: '{{CompletableFuture}} dùng để làm gì, và khi nào dùng {{thenApply}}, {{thenCompose}}, {{exceptionally}}? Callback chạy trên thread nào?',
+  a: `**Tóm tắt:** {{CompletableFuture}} đại diện cho kết quả của một tác vụ sẽ hoàn thành trong tương lai, nối các bước xử lý mà không cần chờ ngất ngủ. {{thenApply}} biến đổi giá trị (map), {{thenCompose}} dùng khi bước tiếp theo tự trả về một {{CompletableFuture}} (flatMap), {{exceptionally}} cung cấp giá trị dự phòng khi tác vụ lỗi. Callback không-async chạy trên thread vừa hoàn thành bước trước; hàm *Async không executor chạy trên pool dùng chung (ForkJoinPool.commonPool), nên tác vụ block (I/O, JDBC) phải truyền executor riêng.
+
+### Hiểu nhanh
+Bạn mua vé máy bay qua điện thoại: nhân viên nói "để tôi kiểm tra, gọi lại bạn". Bạn không đứng chờ điện thoại (không block), đi làm việc khác; khi gọi lại, bạn tiếp tục bước tiếp theo (nhận vé, thanh toán). {{CompletableFuture}} giống vở hẹn: nhận vở ngay, tác vụ chạy bên sau. {{thenApply}} giống "khi có vé thì in vé"; {{thenCompose}} giống "khi có vé thì gọi khách sạn đặt phòng — bước đặt phòng cũng trả lại vở hẹn mới"; {{exceptionally}} giống "nếu hết vé thì đặt vé ngày mai". "CompletableFuture chạy song song miễn phí" — sai: cần thread để chạy, dùng pool dùng chung cho tác vụ block làm chậm toàn bộ ứng dụng.
+
+### Cơ chế từng bước
+- **CompletableFuture (CF)**: đối tượng đại diện cho kết quả chưa có của tác vụ bất đồng bộ, nối bước xử lý.
+- **Callback**: hàm được gọi khi bước trước hoàn thành.
+- **Executor**: thành phần quyết định tác vụ chạy trên thread nào.
+- **ForkJoinPool.commonPool**: pool thread dùng chung toàn JVM, mặc định bằng số lõi CPU trừ 1.
+- **Blocking**: tác vụ dừng chờ (I/O, JDBC), không làm việc khác trong khoảng chờ.
+
+1. Gọi {{CompletableFuture.supplyAsync(() -> ...)}} bắt đầu tác vụ trên một thread.
+2. Tác vụ xong, kết quả truyền vào bước tiếp theo (callback).
+3. {{thenApply(fn)}}: nhận giá trị, trả về giá trị mới (map), không tạo CF lồng.
+4. {{thenCompose(fn)}}: nhận giá trị, bước fn tự trả về CF, JDK gộp thành một CF duy nhất (không lồng CF trong CF).
+5. {{exceptionally(fn)}}: chỉ chạy khi tác vụ trước lỗi, trả về giá trị dự phòng.
+6. Gọi {{join()}} hoặc {{get()}} ở tier ngoài cùng để lấy kết quả (chỉ gọi ở cuối, không rải rác giữa chuỗi).
+
+~~~seq
+title: Chuỗi CompletableFuture
+actors: MainThread | ForkJoinPool | Callback
+MainThread -> ForkJoinPool: supplyAsync(fn)
+ForkJoinPool -> Callback: chạy thenApply
+Callback --> MainThread: kết quả
+~~~
+
+~~~java
+CompletableFuture<Integer> f = CompletableFuture.supplyAsync(() -> 10);
+f = f.thenApply(v -> v * 2);                 // map: 10 -> 20, không tạo CF lồng
+f = f.thenCompose(v -> CompletableFuture.supplyAsync(() -> v + 5)); // bước sau trả CF
+f = f.exceptionally(e -> -1);                // fallback khi có lỗi
+Integer result = f.join();                   // chờ kết quả, chỉ gọi ở tier biên
+~~~
+
+### Lỗi người mới hay mắc
+1. Dùng {{thenApply}} khi bước tiếp theo trả về {{CompletableFuture}}. Triệu chứng: có kiểu {{CompletableFuture<CompletableFuture<Integer>>}}, phải join hai lần, dễ sai. Vì sao: thenApply chỉ biến đổi giá trị, không "gỡ" lớp CF bên trong. Sửa: dùng {{thenCompose}}.
+2. Gọi {{supplyAsync}} không truyền executor cho tác vụ block (JDBC, HTTP). Triệu chứng: ứng dụng chậm, thread dump thấy worker commonPool chờ socket. Vì sao: hàm *Async không executor chạy trên commonPool dùng chung, một tác vụ block chiếm worker và làm chậm các tính năng khác. Sửa: truyền executor riêng (ThreadPoolExecutor) cho tác vụ block, hoặc dùng virtual thread (Java 21).
+3. Quên xử lý lỗi hoặc gọi {{join()}} rải rác giữa chuỗi. Triệu chứng: lỗi bị im lặng (không ai log), hoặc mất lợi ích bất đồng bộ, có thể deadlock. Vì sao: CF không xử lý lỗi thì lỗi nằm im cho đến khi có người join/get; join giữa chuỗi khiến thread chờ suông. Sửa: dùng {{exceptionally}} hoặc {{handle}} tại biên, chỉ {{join()}} ở tầng cuối cùng.
+
+### Ví dụ đời thực
+Trang web tra cứu vé máy bay gọi 3 dịch vụ: kiểm tra giá (120 ms), kiểm tra ghế (80 ms), tính phí ship (300 ms). Gọi tuần tự mất 500 ms. Dùng {{CompletableFuture.supplyAsync}} cho 3 cuộc gọi cùng lúc rồi gom kết quả: tổng thời gian bằng cuộc gọi chậm nhất (300 ms), throughput tăng khoảng 1,7 lần. Dùng sai {{thenApply(r -> fetchAsync(r.id))}} nhận được CF lồng trong CF, code dịch được nhưng chạy sai; sửa bằng {{thenCompose}}. Gọi API ngoài trong thenApply không truyền executor khiến callback chạy trên commonPool, dưới tải 2.000 request/giây p99 nhảy từ 350 ms lên 2,8 giây; sửa bằng truyền executor riêng cho I/O.
+
+### Trả lời mẫu khi phỏng vấn
+"CompletableFuture đại diện cho kết quả chưa có của một tác vụ bất đồng bộ, nối các bước xử lý mà không cần chờ ngất ngủ. thenApply biến đổi giá trị (map), thenCompose dùng khi bước tiếp theo tự trả về CompletableFuture (flatMap) để tránh lồng future trong future, và exceptionally cung cấp giá trị dự phòng khi tác vụ lỗi. Callback không-async chạy trên thread vừa hoàn thành bước trước; các hàm *Async không truyền executor chạy trên commonPool, pool dùng chung toàn JVM, nên tác vụ block (I/O, JDBC) phải truyền executor riêng. Tôi chỉ gọi join/get ở tier ngoài cùng, không gọi rải rác giữa chuỗi. Xem câu senior concurrency-005 (allOf, xử lý lỗi và executor)."
+
+> Senior tip: Quy ước tôi áp dụng: callback then* chỉ được non-blocking; mọi I/O đi qua supplyAsync(fn, ioExecutor) riêng; join/get chỉ ở tier cuối (controller, batch-finish). Tránh "CF hell" và deadlock tự tạo trên commonPool. Xem câu senior concurrency-005 để đi sâu hơn.`,
+  follow: [
+    'thenApply và thenApplyAsync khác nhau ở điểm nào?',
+    'thenCompose dùng khi nào thay vì thenApply?',
+    'Callback CompletableFuture chạy trên thread nào, và commonPool là gì?'
+  ],
+  tags: ['CompletableFuture', 'callback', 'ForkJoinPool', 'commonPool', 'core']
+},
+{
+  id: 'concurrency-114',
+  topic: 'concurrency',
+  level: 'mid',
+  q: 'Tại sao ExecutorService nếu không tắt thì JVM không thoát, và cách tắt đúng là gì (shutdown, shutdownNow, awaitTermination)?',
+  a: `**Tóm tắt:** ExecutorService giữ các thread worker sống cho đến khi được tắt; không gọi shutdown thì JVM không thoát ngay cả khi hàm main đã xong (thread non-daemon giữ process sống). Cách tắt đúng là hai pha: gọi {{shutdown()}} để không nhận task mới, chờ task xong bằng {{awaitTermination()}}; hết giờ thì gọi {{shutdownNow()}} để interrupt worker và lấy lại task chưa chạy. Tổng thời gian chờ phải nhỏ hơn thời gian hệ điều hành cho phép process tắt (ví dụ 30 giây trên Kubernetes).
+
+### Hiểu nhanh
+Đóng một nhà hàng. {{shutdown()}} giống treo bảng "ngừng nhận khách mới": khách đang ăn và món đã gọi vẫn được phục vụ xong. {{shutdownNow()}} giống bật đèn báo "đóng cửa ngay": huỷ món chưa nấu, nhắc khách đang ăn đứng dậy (interrupt), nhưng ai cố ngồi ăn tiếp vẫn ngồi. {{awaitTermination()}} là quản lý đứng ở cửa chờ khách cuối cùng ra, tối đa bao lâu. "shutdownNow() dừng ngay mọi task" — sai: chỉ gửi yêu cầu interrupt; task phải tự kiểm tra cờ interrupt và dừng, task không hợp tác vẫn chạy tiếp.
+
+### Cơ chế từng bước
+- **ExecutorService**: giao diện Java quản lý nhóm thread, có shutdown, shutdownNow, awaitTermination.
+- **Thread non-daemon**: thread giữ JVM sống; JVM chỉ thoát khi không còn thread non-daemon nào.
+- **Graceful shutdown**: ngừng nhận việc mới, làm nốt công việc đang dở trong thời gian cho phép, rồi thoát.
+- **Interrupt**: cơ chế hợp tác, chỉ bật một cờ thông báo thread cần dừng, thread tự quyết định dừng khi nào.
+- **awaitTermination**: chờ pool hoàn tất mọi task hoặc hết thời gian, trả về true/false.
+
+1. Gọi {{pool.shutdown()}}: ngừng nhận task mới, task trong hàng chờ vẫn được chạy.
+2. Gọi {{pool.awaitTermination(30, TimeUnit.SECONDS)}}: chờ tối đa 30 giây cho mọi task xong.
+3. Trả về false (hết giờ): gọi {{pool.shutdownNow()}}, interrupt các worker, lấy lại task chưa chạy.
+4. Thread chờ bị interrupt: gọi shutdownNow và khôi phục cờ interrupt.
+
+~~~seq
+title: Tắt ExecutorService đúng cách
+actors: Main | Executor | Worker
+Main -> Executor: shutdown()
+Executor -> Worker: không nhận task mới
+Main -> Executor: awaitTermination()
+Worker --> Main: task xong
+~~~
+
+~~~java
+ExecutorService pool = Executors.newFixedThreadPool(4);
+pool.submit(() -> process());
+pool.shutdown();                                       // 1. không nhận task mới
+try {
+    if (!pool.awaitTermination(30, TimeUnit.SECONDS)) { // 2. chờ task xong
+        pool.shutdownNow();                            // 3. hết kiên nhẫn: interrupt
+    }
+} catch (InterruptedException e) {                     // thread chờ bị interrupt
+    pool.shutdownNow();
+    Thread.currentThread().interrupt();                // khôi phục cờ
+}
+~~~
+
+### Lỗi người mới hay mắc
+1. Không gọi {{shutdown()}} sau khi dùng pool. Triệu chứng: main chạy xong nhưng process không thoát, JVM treo mãi. Vì sao: thread worker non-daemon giữ JVM sống. Sửa: luôn gọi {{pool.shutdown()}}.
+2. Gọi {{shutdown()}} rồi lập tức thoát, không gọi {{awaitTermination()}}. Triệu chứng: process thoát khi task còn dở, dữ liệu ghi một nửa hoặc bị mất. Vì sao: shutdown không chờ. Sửa: gọi {{awaitTermination()}} có thời gian chờ trước khi thoát.
+3. Bắt {{InterruptedException}} rồi chỉ log, không khôi phục cờ. Triệu chứng: shutdownNow() "không ăn", process không dừng được khi hết giờ chờ. Vì sao: ném InterruptedException xoá cờ interrupt; nếu không khôi phục, tầng trên không biết thread cần dừng. Sửa: sau khi bắt, gọi {{Thread.currentThread().interrupt()}} rồi thoát.
+
+### Ví dụ đời thực
+Công cụ dòng lệnh Java đọc file lớn, ghi kết quả bằng thread pool 4 thread. Ban đầu không gọi shutdown, main chạy xong nhưng process vẫn treo vì 4 thread worker non-daemon giữ JVM sống; người dùng phải bấm Ctrl+C hoặc đóng terminal fuerza. Thêm pool.shutdown() + awaitTermination(30s): process thoát ngay sau khi xong việc. Trên Kubernetes: pod nhận SIGTERM, Spring đóng context, executor.shutdown() + awaitTermination(20s); quá giờ gọi shutdownNow() rồi thoát trước khi kubelet gửi SIGKILL ở giây thứ 30. Tổng thời gian chờ (20s + 5s) phải nhỏ hơn grace period 30 giây, nếu không pod bị giết giữa chừng, dữ liệu có thể bị mất.
+
+### Trả lời mẫu khi phỏng vấn
+"ExecutorService giữ các thread worker sống cho đến khi tắt; không gọi shutdown thì JVM không thoát vì thread non-daemon giữ process sống. Cách tắt đúng là hai pha: shutdown() ngừng nhận task mới nhưng vẫn chạy task trong queue, sau đó awaitTermination() chờ task xong có thời gian; hết giờ thì shutdownNow() interrupt worker và trả lại task chưa chạy. shutdownNow không dừng ngay lập tức — chỉ gửi interrupt, task phải tự kiểm tra cờ và dừng. Thread chờ bị InterruptedException: tôi khôi phục cờ interrupt rồi thoát. Tổng thời gian chờ phải nhỏ hơn thời gian hệ điều hành cho phép process tắt (ví dụ 30 giây trên Kubernetes). Xem câu senior concurrency-016 (interrupt, ScheduledExecutorService, graceful shutdown trên Kubernetes)."
+
+> Senior tip: Tôi luôn áp quy trình hai pha: shutdown, awaitTermination có timeout, hết giờ thì shutdownNow, tổng thời gian chờ phải nhỏ hơn terminationGracePeriodSeconds của pod (mặc định 30 giây) để tránh SIGKILL giữa chừng. Bẫy phổ biến: ScheduledExecutorService, một lần chạy ném exception thì mọi lần chạy sau bị huỷ âm thầm, exception nằm trong ScheduledFuture và không ai log — mọi job định kỳ phải có try/catch bao ngoài, log và metric. Xem câu senior concurrency-016 để đi sâu về interrupt và graceful shutdown.`,
+  follow: [
+    'shutdown() và shutdownNow() khác nhau ở điểm nào?',
+    'Tại sao không gọi shutdown() thì JVM không thoát?',
+    'Quy trình tắt executor hai pha là gì, và tổng thời gian chờ phải nhỏ hơn bao nhiêu?'
+  ],
+  tags: ['shutdown', 'shutdownNow', 'awaitTermination', 'ExecutorService', 'core']
+},
 );
 
