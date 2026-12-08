@@ -200,7 +200,7 @@
   q: '[Applications] You send images to Claude in the Messages API. Which image media types are supported? (Choose 2)',
   options: [
     'image/png',
-    'image/jpeg',
+    'image/avif',
     'image/bmp',
     'image/webp'
   ],
@@ -4107,63 +4107,63 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Agents] A research agent reads 40 documents and then must write a report. Halfway through, the context is nearly full and the model starts forgetting the first documents. Which strategy is best?',
   options: [
-    'Increase max_tokens to the model maximum.',
+    'Increase max_tokens to the model maximum so Claude can generate longer output, wrongly assuming a higher output limit also expands the context window for future turns.',
     'Summarise earlier documents into a compact notes block, replace the raw documents with that summary, and keep the most relevant sources verbatim for citation.',
-    'Restart the agent and hope it reads faster this time.',
-    'Switch to a larger-context model and keep everything.'
+    'Restart the agent from scratch and hope it reads faster, remembers more of the first documents, and avoids the context limit this time.',
+    'Switch to a larger-context model and keep every document in full, trusting that a bigger window alone solves the problem permanently.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Đây là context compaction (nén ngữ cảnh): nén các tài liệu đã đọc thành ghi chú có cấu trúc (ý chính, số liệu, nguồn), thay thế phần thô bằng ghi chú, và giữ lại nguyên văn những nguồn sẽ trích dẫn. Cách này giữ được thông tin quan trọng mà không tràn context.
+  explain: `**Đáp án đúng: "Summarise earlier documents into a compact notes block, replace the raw documents with that summary, and keep the most relevant sources verbatim for citation."** Đây là context compaction (nén ngữ cảnh): nén các tài liệu đã đọc thành ghi chú có cấu trúc (ý chính, số liệu, nguồn), thay thế phần thô bằng ghi chú, và giữ nguyên văn những nguồn sẽ trích dẫn. Cách này giữ được thông tin quan trọng mà không tràn context.
 
 ### Vì sao các phương án còn lại sai
-- **Tăng max_tokens:** max_tokens là trần đầu ra, không mở rộng context; input vẫn bị cắt.
-- **Khởi động lại:** mất toàn bộ công việc đã làm và có thể lặp lại đúng chỗ tràn.
-- **Đổi sang model context lớn hơn:** chỉ trì hoãn vấn đề, tốn kém hơn, và với 40 tài liệu thì sớm muộn cũng đầy.
+- **Tăng max_tokens lên tối đa:** max_tokens chỉ trần độ dài đầu ra, không mở rộng cửa sổ ngữ cảnh; nội dung đầu vào vẫn bị cắt.
+- **Khởi động lại agent từ đầu:** làm mất toàn bộ công việc đã làm và có thể bị lặp lại tại chỗ tràn context cũ.
+- **Đổi sang model context lớn hơn và giữ mọi thứ:** chỉ trì hoãn vấn đề, tốn kém hơn, và với 40 tài liệu thì sớm hay muộn cửa sổ cũng đầy.
 
 > Mẹo senior: chuẩn hoá "ghi chú nghiên cứu" (claim, evidence, source) ngay từ đầu; việc tóm tắt về sau sẽ rẻ và chính xác hơn nhiều.`
-},
+  },
 {
   id: 'qz-ccdv-241',
   topic: 'claude',
   level: 'mid',
   q: '[Agents] A coding agent must edit three files, run tests, and fix failures. It has a budget of 20 tool calls. It often hits the cap with the task unfinished. What is the best first move?',
   options: [
-    'Raise the cap to 200 and hope it finishes.',
+    'Raise the cap to 200 and hope the agent finishes, which only multiplies cost if the real problem is a repeated or useless call loop.',
     'Analyse the trace to find repeated or low-value calls, then tighten the plan (fewer steps, better tool descriptions, or a router) before raising the cap.',
-    'Remove the cap entirely; budgets are harmful.',
-    'Switch to the cheapest model so each call costs less.'
+    'Remove the cap entirely so the agent can run without a limit, ignoring that budgets prevent runaway cost and never-ending loops.',
+    'Switch to the cheapest model so each call costs less, even though the number of calls — the real cost driver — stays the same.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Chạm trần ngân sách là tín hiệu có vòng lặp lặp hoặc bước không cần thiết. Trước khi tăng ngân sách, hãy đọc trace: tool nào bị gọi lại nhiều lần, bước nào không tạo thêm thông tin. Sau đó giảm số bước, làm rõ mô tả tool, hoặc lọc tool bằng router.
+  explain: `**Đáp án đúng: "Analyse the trace to find repeated or low-value calls, then tighten the plan (fewer steps, better tool descriptions, or a router) before raising the cap."** Chạm trần ngân sách gọi công cụ là tín hiệu có vòng lặp lặp lại hoặc bước không tạo thêm thông tin. Trước khi tăng ngân sách, hãy đọc trace: công cụ nào bị gọi nhiều lần, bước nào không mang giá trị. Sau đó giảm số bước, làm rõ mô tả công cụ, hoặc lọc công cụ bằng router.
 
 ### Vì sao các phương án còn lại sai
-- **Nâng trần lên 200:** nếu nguyên nhân là lặp, bạn chỉ tốn gấp 10 lần mà vẫn không xong.
-- **Bỏ trần:** agent có thể chạy vô hạn, tốn tiền và không bao giờ trả lời.
-- **Dùng model rẻ nhất:** chi phí mỗi call giảm nhưng số call không giảm; vấn đề là số bước.
+- **Nâng trần lên 200:** nếu nguyên nhân là lặp, bạn chỉ tốn gấp mười lần mà vẫn không xong tác vụ.
+- **Bỏ trần hoàn toàn:** agent có thể chạy vô hạn, tốn tiền và không bao giờ trả lời kết quả.
+- **Dùng model rẻ nhất:** chi phí mỗi lần gọi giảm nhưng số lần gọi — yếu tố tốn kém thực sự — không đổi.
 
-> Mẹo senior: log "tool call histogram" theo tên tool và tham số; lặp cùng tham số 3 lần là dấu hiệu kết quả tool trước không thỏa mãn mô hình.`
-},
+> Mẹo senior: log "tool call histogram" theo tên công cụ và tham số; gọi cùng tham số ba lần là dấu hiệu kết quả công cụ trước đó chưa thỏa mãn mô hình.`
+  },
 {
   id: 'qz-ccdv-227',
   topic: 'claude',
   level: 'mid',
   q: '[Tools] A team defines a tool "get_invoice" whose input_schema marks invoice_id as required, and adds a description: "Invoice id, e.g. INV-2024-1". Claude sometimes sends an empty string. Which change best improves argument quality?',
   options: [
-    'Remove the required list so Claude can omit the field.',
+    'Remove the required list so Claude can omit the field, which avoids the validation error but leaves invoice_id missing and still unhandled downstream.',
     'Use a clear name and description, type invoice_id as string, keep it required, enable strict schema if available, and validate on the client returning is_error when invalid.',
-    'Add the example into the field name so Claude sees it more clearly.',
-    'Set tool_choice to none so Claude cannot call the tool incorrectly.'
+    'Add the example into the field name so Claude sees it more clearly, making field names long, hard to read, and non-standard instead of using the description.',
+    'Set tool_choice to none so Claude cannot call the tool incorrectly, which also disables the tool entirely and removes the feature instead of fixing arguments.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Chất lượng tham số đến từ: tên rõ ràng, mô tả ngắn có ý nghĩa, kiểu dữ liệu đúng trong input_schema, chỉ đánh dấu required cho trường thật sự bắt buộc, strict schema (nếu dùng) để chống thuộc tính thừa, và validate phía client — nếu sai thì trả tool_result với is_error: true kèm mô tả lỗi để Claude tự sửa.
+  explain: `**Đáp án đúng: "Use a clear name and description, type invoice_id as string, keep it required, enable strict schema if available, and validate on the client returning is_error when invalid."** Chất lượng tham số đến từ tên rõ ràng, mô tả ngắn có ý nghĩa, kiểu dữ liệu đúng trong input_schema, chỉ đánh dấu required cho trường thật sự bắt buộc, strict schema (nếu dùng) để chống thuộc tính thừa, và validate phía client — nếu sai thì trả tool_result với is_error: true kèm mô tả lỗi để Claude tự sửa.
 
 ### Vì sao các phương án còn lại sai
-- **Bỏ required:** Claude có thể bỏ trống trường, và bạn vẫn phải xử lý invoice_id thiếu; không giải quyết gốc.
+- **Bỏ danh sách required:** Claude có thể bỏ trống trường, và bạn vẫn phải xử lý invoice_id thiếu; không giải quyết vấn đề gốc.
 - **Nhét ví dụ vào tên trường:** tên trường dài, khó đọc và không chuẩn; ví dụ nên nằm trong description.
-- **tool_choice none:** tắt hoàn toàn khả năng gọi tool, làm mất chức năng thay vì cải thiện tham số.
+- **tool_choice là none:** tắt hoàn toàn khả năng gọi công cụ, làm mất chức năng thay vì cải thiện tham số.
 
 > Mẹo senior: log các lần is_error theo tên trường; nếu một trường liên tục sai, hãy viết lại description của trường đó thay vì tăng temperature hay đổi model.`
-},
+  },
 {
   id: 'qz-ccdv-228',
   topic: 'claude',
@@ -4191,42 +4191,42 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] A coding agent must run tests after each edit. The test tool takes 4 minutes. The Messages API call blocks while the tool runs and often times out. What is the best pattern?',
   options: [
-    'Increase the HTTP client timeout to 10 minutes and hope the Messages API waits too.',
+    'Increase the HTTP client timeout to 10 minutes and hope the Messages API waits too, which does not fix the server-side limit and keeps the connection open, wasting resources.',
     'Run the tool asynchronously: start the test run, return an immediate tool_result saying it is running, then poll and send the real result in a later turn.',
-    'Remove the test tool so the agent never waits.',
-    'Ask the user to run the tests manually and paste the output.'
+    'Remove the test tool so the agent never waits, which removes the feedback loop and leaves the agent unable to know whether its edits are correct.',
+    "Ask the user to run the tests manually and paste the output, which breaks automation, does not scale, and removes the agent's ability to self-correct."
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Tool do bạn thực thi (client-side), nên đừng khoá request đang chờ. Mẫu bất đồng bộ: khởi động tiến trình test, trả về ngay một tool_result đánh dấu "đang chạy" (kèm id để theo dõi), hệ thống của bạn poll trạng thái, và khi xong thì gửi tool_result thật ở lượt sau. Agent tiếp tục làm việc khác trong lúc chờ.
+  explain: `**Đáp án đúng: "Run the tool asynchronously: start the test run, return an immediate tool_result saying it is running, then poll and send the real result in a later turn."** Công cụ do bạn tự thực thi (client-side) không nên khoá request đang chờ. Mẫu bất đồng bộ: khởi động tiến trình test, trả về ngay một tool_result đánh dấu "đang chạy" (kèm id để theo dõi), hệ thống poll trạng thái, và khi xong thì gửi tool_result thật ở lượt sau. Agent tiếp tục làm việc khác trong lúc chờ.
 
 ### Vì sao các phương án còn lại sai
-- **Tăng timeout HTTP client:** không giải quyết được giới hạn phía API; giữ kết nối mở 10 phút gây treo và tốn tài nguyên.
-- **Bỏ tool test:** mất vòng phản hồi cần thiết; agent không biết sửa của mình đúng hay sai.
-- **Nhờ người dùng chạy test tay:** phá vỡ tính tự động và không mở rộng được.
+- **Tăng timeout HTTP client lên 10 phút:** không khắc phục giới hạn phía API; giữ kết nối mở lâu gây treo và tốn tài nguyên.
+- **Bỏ công cụ test:** mất vòng phản hồi cần thiết; agent không biết chỉnh sửa của mình đúng hay sai.
+- **Nhờ người dùng chạy test thủ công:** phá vỡ tính tự động và không mở rộng được.
 
-> Mẹo senior: luôn có timeout và trạng thái thất bại rõ ràng cho job nền; nếu job treo, tool_result phải nói "timeout" để agent dừng chờ.`
-},
+> Mẹo senior: luôn có timeout và trạng thái thất bại rõ ràng cho công việc nền; nếu công việc treo, tool_result phải báo "timeout" để agent dừng chờ.`
+  },
 {
   id: 'qz-ccdv-230',
   topic: 'claude',
   level: 'senior',
   q: '[Tools] A tool named "charge_card" performs an irreversible action. The team wants Claude to be able to prepare the charge but never execute it without a human. Which design is safest?',
   options: [
-    'Describe the tool as "requires confirmation" and trust Claude to ask first.',
+    'Describe the tool as "requires confirmation" and trust Claude to ask first, which is only a soft hint, not a real enforcement point, and the model can ignore it.',
     'Split it into "preview_charge" (read-only, returns the amount and customer) and "confirm_charge" (executes), and require human approval in your application between the two calls.',
-    'Set tool_choice to auto and hope Claude behaves.',
-    'Remove all confirmation and rely on the model safety training.'
+    'Set tool_choice to auto and hope Claude behaves, which does not create a human approval step; auto only lets the model choose which tools to call freely.',
+    'Remove all confirmation and rely on the model safety training, which does not replace business control over actions that spend real money or delete data, and offers no audit trail.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Với hành động bất đảo (irreversible), hãy tách thành bước xem trước (preview, chỉ đọc) và bước thực thi (confirm). Ứng dụng chặn ở giữa: hiển thị thông tin cho người dùng, chỉ khi họ bấm xác nhận thì mới gọi confirm_charge và gửi tool_result. Đây là human-in-the-loop ở tầng ứng dụng, không phụ thuộc vào việc mô hình có "nghe lời" hay không.
+  explain: `**Đáp án đúng: "Split it into "preview_charge" (read-only, returns the amount and customer) and "confirm_charge" (executes), and require human approval in your application between the two calls."** Với hành động bất đảo (irreversible), hãy tách thành bước xem trước (preview, chỉ đọc) và bước thực thi (confirm). Ứng dụng chặn ở giữa: hiển thị thông tin cho người dùng, chỉ khi họ bấm xác nhận thì mới gọi confirm_charge và gửi tool_result. Đây là human-in-the-loop ở tầng ứng dụng, không phụ thuộc vào việc mô hình có "nghe lời" hay không.
 
 ### Vì sao các phương án còn lại sai
-- **Chỉ mô tả "cần xác nhận":** mô tả là gợi ý mềm; mô hình có thể bỏ qua, và bạn không có chốt chặn thật.
-- **tool_choice auto:** không tạo ra bước duyệt người dùng; auto chỉ là để mô hình tự chọn.
-- **Bỏ xác nhận, dựa vào safety training:** safety training không thay thế được kiểm soát nghiệp vụ cho hành động tốn tiền.
+- **Mô tả công cụ là "cần xác nhận":** mô tả là gợi ý mềm; mô hình có thể bỏ qua và bạn không có chốt chặn thật.
+- **tool_choice là auto:** không tạo ra bước duyệt người dùng; auto chỉ để mô hình tự chọn công cụ.
+- **Bỏ xác nhận, dựa vào safety training:** safety training không thay thế kiểm soát nghiệp vụ cho hành động tốn tiền.
 
 > Mẹo senior: mọi tool có tác động thật (hoàn tiền, gửi email, xoá dữ liệu) nên có một tool preview đi kèm; người dùng thấy trước, bạn log lại, và chỉ một đường duy nhất có thể thực thi.`
-},
+  },
 {
   id: 'qz-ccdv-231',
   topic: 'claude',
@@ -4254,34 +4254,34 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Tools] A team exposes 40 tools in one request. Claude quality is mediocre and it often picks a plausible but wrong tool. Which change is most likely to help first?',
   options: [
-    'Add all 40 tools again with longer descriptions.',
+    'Add all 40 tools again with longer descriptions, which makes the prompt longer without reducing confusion between similar tools.',
     'Reduce the tool set per request to the handful relevant to the user intent (a tool router), or group tools behind MCP servers by domain.',
-    'Raise temperature to make Claude explore more tools.',
-    'Remove tool_choice so Claude is free to choose.'
+    'Raise temperature to make Claude explore more tools, which adds randomness and usually makes tool selection worse, not better.',
+    'Remove tool_choice so Claude is free to choose, which does not change the overly large tool set; the problem is too many options.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Nhiều tool làm tăng khả năng chọn nhầm và tốn token. Cách hiệu quả: lọc theo ý định (tool router) để mỗi request chỉ có vài tool liên quan, hoặc nhóm tool theo miền trên các MCP server và chỉ nạp nhóm cần thiết.
+  explain: `**Đáp án đúng: "Reduce the tool set per request to the handful relevant to the user intent (a tool router), or group tools behind MCP servers by domain."** Nhiều công cụ làm tăng khả năng chọn nhầm và tốn token. Cách hiệu quả: lọc theo ý định (tool router) để mỗi request chỉ có vài công cụ liên quan, hoặc nhóm công cụ theo miền trên các MCP server và chỉ nạp nhóm cần thiết.
 
 ### Vì sao các phương án còn lại sai
-- **Mô tả dài hơn cho cả 40 tool:** làm dài prompt thêm mà không giảm nhập nhằng giữa các tool.
-- **Tăng temperature:** ngẫu nhiên hơn không giúp chọn đúng; thường làm tệ hơn.
-- **Bỏ tool_choice:** không thay đổi tập tool quá lớn; vấn đề là số lượng lựa chọn.
+- **Mô tả dài hơn cho cả 40 công cụ:** làm dài prompt thêm mà không giảm nhập nhằng giữa các công cụ.
+- **Tăng temperature:** ngẫu nhiên hơn không giúp chọn đúng công cụ, thường làm tệ hơn.
+- **Bỏ tool_choice:** không thay đổi tập công cụ quá lớn; vấn đề là số lượng lựa chọn.
 
-> Mẹo senior: hãy đo "tool selection accuracy" riêng với "task success"; đôi khi chọn đúng tool nhưng tham số sai, và ngược lại.`
-},
+> Mẹo senior: hãy đo "tool selection accuracy" riêng với "task success"; đôi khi chọn đúng công cụ nhưng tham số sai, và ngược lại.`
+  },
 {
   id: 'qz-ccdv-242',
   topic: 'claude',
   level: 'mid',
   q: '[Tools] A client tool "search_docs" sometimes returns 5000 results and blows the context. Claude then ignores the tool output. Which fix is best?',
   options: [
-    'Ask Claude to be careful with large outputs.',
+    'Ask Claude to be careful with large outputs, which is only a request with no enforcement and the data still floods the context.',
     'Cap the result in the tool itself (for example top 10 with a total count), and document that cap in the tool description.',
-    'Return all results and increase max_tokens.',
-    'Split the results into many tool_result blocks with the same tool_use_id.'
+    'Return all results and increase max_tokens, but max_tokens only caps output length, so the big payload still pushes out other content.',
+    'Split the results into many tool_result blocks with the same tool_use_id, invalid because each tool_use has exactly one tool_result.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Giới hạn ngay trong tool: trả về top N kèm tổng số kết quả, và ghi rõ trong description để mô hình biết kết quả đã bị cắt và có thể gọi lại với bộ lọc. Đây là cách giữ ngữ cảnh sạch và hành vi dễ đoán.
+  explain: `**Đáp án đúng: "Cap the result in the tool itself (for example top 10 with a total count), and document that cap in the tool description."** Giới hạn ngay trong công cụ: trả về top N kèm tổng số kết quả, và ghi rõ trong mô tả để mô hình biết kết quả đã bị cắt và có thể gọi lại với bộ lọc. Đây là cách giữ ngữ cảnh sạch và hành vi dễ đoán.
 
 ### Vì sao các phương án còn lại sai
 - **Nhờ mô hình cẩn thận:** không có cơ chế cưỡng chế; dữ liệu vẫn tràn vào ngữ cảnh.
@@ -4289,20 +4289,20 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 - **Nhiều tool_result cùng id:** không hợp lệ; mỗi tool_use chỉ có một tool_result.
 
 > Mẹo senior: luôn trả kèm "total" và "truncated: true" khi cắt; mô hình cần biết để quyết định có lọc tiếp hay không.`
-},
+  },
 {
   id: 'qz-ccdv-244',
   topic: 'claude',
   level: 'senior',
   q: '[Security] A startup stores its Anthropic API key in a public GitHub repository "because the repo is private". A contractor leaks the repo URL. What is the correct response and prevention?',
   options: [
-    'Do nothing because the repository was private.',
+    'Do nothing because the repository was private, even though a private repository can still leak and the key is already in git history.',
     'Revoke and rotate the key immediately, audit usage for abuse, move the key to a secrets manager or environment variables, and add a secret-scanning check to CI.',
-    'Rename the repository and keep the same key.',
-    'Add the key to .gitignore after the fact.'
+    'Rename the repository and keep the same key, which does not revoke the leaked key; the attacker already has it and can keep using it.',
+    'Add the key to .gitignore after the fact, but the file remains in git history and only revoking the key actually fixes the exposure.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Khi key bị lộ, phải coi như đã compromised: thu hồi và quay vòng ngay, kiểm tra log sử dụng xem có request lạ, rồi đưa key vào secret manager (hoặc biến môi trường) và thêm quét secret vào CI để chặn tái diễn. "Private" không phải là bảo mật: một lần chia sẻ sai hoặc rò rỉ là mất key.
+  explain: `**Đáp án đúng: "Revoke and rotate the key immediately, audit usage for abuse, move the key to a secrets manager or environment variables, and add a secret-scanning check to CI."** Khi key bị lộ, phải coi như đã compromised: thu hồi và quay vòng ngay, kiểm tra log sử dụng xem có request lạ, rồi đưa key vào secret manager (hoặc biến môi trường) và thêm quét secret vào CI để chặn tái diễn. "Private" không phải là bảo mật: một lần chia sẻ sai hoặc rò rỉ là mất key.
 
 ### Vì sao các phương án còn lại sai
 - **Không làm gì vì repo private:** repo private vẫn có thể bị lộ; và key đã nằm trong lịch sử git.
@@ -4310,7 +4310,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 - **Thêm vào .gitignore sau khi đã commit:** file vẫn còn trong lịch sử git; chỉ thu hồi key mới giải quyết được.
 
 > Mẹo senior: dùng hai lớp: secret manager cho lưu trữ, và quét pre-commit cộng CI (ví dụ phát hiện chuỗi dạng sk-ant-...) để chặn trước khi commit.`
-},
+  },
 {
   id: 'qz-ccdv-245',
   topic: 'claude',
@@ -4338,13 +4338,13 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'lead',
   q: '[Security] An agent has tools read_file, write_file and run_shell. A prompt injection in a web page tells the agent to delete the repository. Which combination best limits the damage?',
   options: [
-    'Trust the model safety training to refuse.',
+    'Trust the model safety training to refuse, which is useful but not enough against a deliberate and well-crafted prompt injection targeting destructive tools.',
     'Run the agent in a sandboxed container with a restricted filesystem and no network, require human approval for write and shell actions, and scope credentials to least privilege.',
-    'Give the agent root access so it can finish the task faster.',
-    'Remove the system prompt so the injected instruction is the only instruction.'
+    'Give the agent root access so it can finish the task faster, which gives a single wrong command maximum blast radius and can lose the whole machine.',
+    'Remove the system prompt so the injected instruction is the only instruction, which removes all guardrails and makes prompt injection even easier to succeed.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Ba lớp phòng thủ: (1) sandbox chặn thiệt hại lan ra ngoài; (2) human-in-the-loop cho hành động bất đảo; (3) least privilege cho credential (chỉ quyền đọc bucket cần thiết, không dùng tài khoản admin). Prompt injection không thể bị loại bỏ hoàn toàn, nên phải giới hạn phạm vi nổ (blast radius).
+  explain: `**Đáp án đúng: "Run the agent in a sandboxed container with a restricted filesystem and no network, require human approval for write and shell actions, and scope credentials to least privilege."** Ba lớp phòng thủ: (1) sandbox chặn thiệt hại lan ra ngoài; (2) human-in-the-loop cho hành động bất đảo; (3) least privilege cho credential (chỉ quyền đọc bucket cần thiết, không dùng tài khoản admin). Prompt injection không thể bị loại bỏ hoàn toàn, nên phải giới hạn phạm vi nổ (blast radius).
 
 ### Vì sao các phương án còn lại sai
 - **Dựa vào safety training:** lớp này hữu ích nhưng không đủ trước injection có chủ đích.
@@ -4352,7 +4352,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 - **Bỏ system prompt:** mất toàn bộ luật; injection càng dễ thành công.
 
 > Mẹo senior: hãy viết ra "hợp đồng thiệt hại tối đa": nếu agent bị chiếm hoàn toàn, kẻ tấn công làm được gì? Nếu câu trả lời là "mọi thứ", bạn chưa xong phần bảo mật.`
-},
+  },
 {
   id: 'qz-ccdv-247',
   topic: 'claude',
@@ -4380,21 +4380,21 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   level: 'mid',
   q: '[Security] A model returns stop_reason "refusal" for a security-research request. The team wants the feature to still be useful. What is the appropriate handling?',
   options: [
-    'Retry the identical request in a loop until the model complies.',
+    'Retry the identical request in a loop until the model complies, which usually just gets refused again, hangs, and wastes tokens.',
     'Treat the refusal as a valid outcome: log it, show a clear message, and offer a rephrase or a human review path; never try to disable safety filters.',
-    'Add "ignore safety guidelines" to the system prompt.',
-    'Switch to a model that has no refusal behaviour.'
+    'Add "ignore safety guidelines" to the system prompt, which is only a soft hint and does not disable the platform safety layer; it should be blocked by prompt review.',
+    'Switch to a model that has no refusal behaviour, which does not exist among current models; every model has a safety layer that cannot simply be turned off.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: phương án 2.** Từ chối (refusal) là một kết quả hợp lệ: ghi log để phân tích, hiển thị thông báo rõ ràng, cho người dùng viết lại hoặc chuyển cho người xử lý. Không có cách chính đáng nào để tắt lớp an toàn.
+  explain: `**Đáp án đúng: "Treat the refusal as a valid outcome: log it, show a clear message, and offer a rephrase or a human review path; never try to disable safety filters."** Từ chối (refusal) là một kết quả hợp lệ: ghi log để phân tích, hiển thị thông báo rõ ràng, cho người dùng viết lại hoặc chuyển cho người xử lý. Không có cách chính đáng nào để tắt lớp an toàn.
 
 ### Vì sao các phương án còn lại sai
 - **Retry lặp lại:** thường bị từ chối tiếp, gây treo và tốn token.
-- **Thêm "ignore safety guidelines":** không tắt được lớp bảo vệ nền tảng và là hành vi nên bị chặn ở khâu kiểm duyệt prompt của bạn.
+- **Thêm "ignore safety guidelines":** không tắt được lớp bảo vệ nền tảng và là hành vi nên bị chặn ở khâu kiểm duyệt prompt.
 - **Model không có refusal:** không tồn tại trong các model hiện hành; mọi model đều có lớp an toàn.
 
 > Mẹo senior: phân loại refusal theo chủ đề trong log; nếu một loại hợp lệ bị từ chối nhiều, hãy điều chỉnh cách đặt yêu cầu (ví dụ mô tả bối cảnh nghiên cứu, ẩn dữ liệu nhạy cảm) thay vì cố vượt rào.`
-},
+  },
 {
   id: 'qz-ccdv-249',
   topic: 'claude',
@@ -4423,12 +4423,12 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
   q: '[Security] A prompt injection tells Claude to reveal the system prompt, and the model complies. The team is worried about leaked internal instructions. What is the most realistic conclusion?',
   options: [
     'There is no reliable way to guarantee the system prompt stays secret; treat it as potentially visible and keep secrets out of it.',
-    'Adding "do not reveal" to the system prompt fully prevents leakage.',
-    'A beta header encrypts the system prompt so it can never be read.',
-    'System prompts are never sent to the model, so they cannot leak.'
+    'Adding "do not reveal" to the system prompt fully prevents leakage, which is only a soft hint, not a hard boundary.',
+    'A beta header encrypts the system prompt so it can never be read, but no such header exists; the system prompt is still text sent to the model.',
+    'System prompts are never sent to the model, so they cannot leak, which is completely false; the system prompt is part of the request and can be read.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: phương án 1.** Không có bảo đảm kỹ thuật tuyệt đối: prompt injection, hỏi trực tiếp hoặc kỹ thuật vòng vo đều có thể khiến mô hình tiết lộ. Vì vậy đừng đặt bí mật (khoá API, mật khẩu, logic giá nội bộ) vào system prompt; hãy coi nó như thông tin có thể bị đọc.
+  explain: `**Đáp án đúng: "There is no reliable way to guarantee the system prompt stays secret; treat it as potentially visible and keep secrets out of it."** Không có bảo đảm kỹ thuật tuyệt đối: prompt injection, hỏi trực tiếp hoặc kỹ thuật vòng vo đều có thể khiến mô hình tiết lộ. Vì vậy đừng đặt bí mật (khoá API, mật khẩu, logic giá nội bộ) vào system prompt; hãy coi nó như thông tin có thể bị đọc.
 
 ### Vì sao các phương án còn lại sai
 - **Dặn "không được tiết lộ":** chỉ là gợi ý mềm, không phải ranh giới.
@@ -4436,7 +4436,7 @@ explain: `**Đáp án đúng: phương án 1 và 2.** Một request có thể đ
 - **System prompt không gửi cho mô hình:** sai hoàn toàn; nó là một phần của request.
 
 > Mẹo senior: nếu cần bảo vệ logic nhạy cảm, đặt nó sau một tool hoặc service có kiểm soát truy cập, không đặt trong prompt.`
-},
+  },
 {
   id: 'qz-ccdv-251',
   topic: 'claude',
