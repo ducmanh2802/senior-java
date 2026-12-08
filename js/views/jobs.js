@@ -417,6 +417,7 @@
   function renderToday() {
     const d = digestState && !digestState.loading && !digestState.error && digestState.data && digestState.data.digest;
     root.innerHTML =
+      viewTabsHtml('nav.jobs', JOBS_TABS, 'jobs') +
       '<div class="page-head"><div><h1>💼 ' + esc(tr('viewTitle')) + '</h1>' +
         '<p class="muted">' + esc(tr('subtitle')) + '</p></div>' +
         (d ? datePicker(digestState.data.dates, d.date) : '') + '</div>' +
@@ -457,6 +458,13 @@
 
   function field(label, control) {
     return '<label class="jb-field"><span>' + esc(label) + '</span>' + control + '</label>';
+  }
+
+  /** Thanh tab chung của gia đình "Việc làm" (T3339, .view-tabs trong base.css): cùng family với news. */
+  const JOBS_TABS = [['jobs', 'nav.jobs'], ['news', 'nav.news']];
+  function viewTabsHtml(ariaKey, tabs, cur) {
+    return '<nav class="view-tabs" aria-label="' + esc(App.t(ariaKey)) + '">' + tabs.map(([r, key]) =>
+      '<a href="#/' + r + '"' + (r === cur ? ' class="active" aria-current="page"' : '') + '>' + esc(App.t(key)) + '</a>').join('') + '</nav>';
   }
 
   function tabsHtml() {
@@ -581,6 +589,7 @@
         return da.localeCompare(db) || (b.updatedAt || 0) - (a.updatedAt || 0);
       });
     root.innerHTML =
+      viewTabsHtml('nav.jobs', JOBS_TABS, 'jobs') +
       '<div class="page-head"><div><h1>🔎 ' + esc(tr('mineTab')) + '</h1><p class="muted">' + esc(tr('mineSubtitle')) + '</p></div></div>' +
       tabsHtml() +
       formHtml() +
@@ -935,6 +944,7 @@
       ((j.jd || '').trim().length >= 200 ? '<button type="button" class="btn primary" data-act="analyse-prep" data-id="' + esc(j.id) + '">' + esc(tr('prepSuggestAnalyse')) + '</button>' : '') + '</div>' : '';
 
     root.innerHTML =
+      viewTabsHtml('nav.jobs', JOBS_TABS, 'jobs') +
       '<div class="page-head jb-prep-head"><div><a class="link-btn" href="#/jobs/mine">' + esc(tr('prepBack')) + '</a>' +
         '<h1>🎯 ' + esc(tr('prepPageTitle')) + '</h1>' +
         '<p class="muted">' + esc(j.title || '') + (j.company ? ' — ' + esc(j.company) : '') + '</p></div></div>' +
