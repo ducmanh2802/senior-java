@@ -6589,4 +6589,242 @@ Một senior không phải biết tất cả, mà là người biết cách tìm
 
 > Senior tip: gửi bản tóm tắt nghiệp vụ sau buổi trao đổi là cách tốt nhất để cả bạn và người khác đều có ghi chép tham khảo, đồng thời phát hiện sớm sự hiểu sai khác nhau.`
 }
+,
+{
+  id: 'qz-behavioral-060',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn được giao 3 việc cùng lúc: bug production chặn thanh toán, demo ngày mai, review PR. Ưu tiên thế nào?',
+  options: [
+    'Review PR trước vì dễ',
+    'Xử lý bug production ngay, hoãn demo nếu cần, review PR sau',
+    'Demo trước, để bug chạy thêm',
+    'Chia thời gian đều'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Xử lý bug production ngay, hoãn demo nếu cần, review PR sau.**
+
+### Vì sao đúng
+Senior ưu tiên theo tác động business: bug chặn thanh toán = doanh thu mất, xử lý ngay; demo có thể dời; review không khẩn cấp.
+
+### Vì sao các phương án khác sai
+- **Review PR trước**: ưu tiên việc dễ.
+- **Demo trước**: để hệ thống lỗi kéo dài.
+- **Chia đều**: multitasking làm chậm.
+
+> Senior tip: hỏi "việc nào chậm 1 giờ thiệt hại lớn nhất?" rồi communicate.`
+}
+
+,
+{
+  id: 'qz-behavioral-061',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn phát hiện bug production do chính mình gây ra 2 tuần trước. Xử lý thế nào?',
+  options: [
+    'Giữ im lặng',
+    'Báo cáo ngay với lead, mô tả nguyên nhân và kế hoạch sửa, chuẩn bị rollback',
+    'Tự sửa production không thông báo',
+    'Đổ lỗi cho thay đổi khác'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Báo cáo ngay với lead, mô tả nguyên nhân và kế hoạch sửa, chuẩn bị rollback.**
+
+### Vì sao đúng
+Minh bạch xây dựng niềm tin; senior chịu trách nhiệm và báo sớm.
+
+### Vì sao các phương án khác sai
+- **Giữ im lặng**: nếu phát hiện sau mất uy tín.
+- **Tự sửa production**: bỏ qua review, có thể gây thêm lỗi.
+- **Đổ lỗi**: phá hoại văn hoá team.
+
+> Senior tip: mọi người đều gây bug; khác biệt là tốc độ phát hiện và cách xử lý.`
+},
+{
+  id: 'qz-behavioral-062',
+  topic: 'behavioral', level: 'mid',
+  q: 'Nhận code review khó chịu "code này tệ quá". Phản ứng thế nào?',
+  options: [
+    'Tranh luận gay gắt',
+    'Bỏ qua và merge',
+    'Hỏi cụ thể muốn cải thiện gì, sửa phần hợp lý, cảm ơn',
+    'Báo HR'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Hỏi cụ thể muốn cải thiện gì, sửa phần hợp lý, cảm ơn.**
+
+### Vì sao đúng
+Tách cảm xúc khỏi nội dung, giữ quan hệ chuyên nghiệp.
+
+### Vì sao các phương án khác sai
+- **Tranh luận gay gắt**: leo thang xung đột.
+- **Bỏ qua và merge**: bỏ lỡ cải thiện.
+- **Báo HR**: quá mức.
+
+> Senior tip: code review là về code, không phải về bạn.`
+},
+{
+  id: 'qz-behavioral-063',
+  topic: 'behavioral', level: 'senior',
+  q: 'Deadline không khả thi từ trên xuống. Làm gì?',
+  options: [
+    'Nói yes và overtime liên tục',
+    'Im lặng hy vọng kịp',
+    'Đưa dữ liệu scope/velocity/rủi ro; đề xuất giảm scope hoặc dời deadline',
+    'Từ chối thẳng không giải thích'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Đưa dữ liệu scope/velocity/rủi ro; đề xuất giảm scope hoặc dời deadline.**
+
+### Vì sao đúng
+Senior dùng dữ liệu để đàm phán, đưa lựa chọn.
+
+### Vì sao các phương án khác sai
+- **Nói yes + overtime**: burnout.
+- **Im lặng**: thất bại muộn.
+- **Từ chối thẳng**: không chuyên nghiệp.
+
+> Senior tip: "Không" không dữ liệu là phàn nàn; "Không, nhưng đây là lựa chọn" là leadership.`
+},
+{
+  id: 'qz-behavioral-064',
+  topic: 'behavioral', level: 'mid',
+  q: 'Onboard người mới. Cách hiệu quả nhất?',
+  options: [
+    'Giao task lớn ngay',
+    'Tài liệu, pairing, task nhỏ có guide, feedback thường xuyên',
+    'Để tự đọc code 2 tuần',
+    'Giao task không liên quan'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Tài liệu, pairing, task nhỏ có guide, feedback thường xuyên.**
+
+### Vì sao đúng
+Onboarding có cấu trúc giúp productive nhanh.
+
+### Vì sao các phương án khác sai
+- **Task lớn ngay**: overwhelm.
+- **Tự đọc 2 tuần**: chậm.
+- **Task không liên quan**: không giúp hiểu hệ thống.
+
+> Senior tip: onboarding tốt là đầu tư.`
+},
+{
+  id: 'qz-behavioral-065',
+  topic: 'behavioral', level: 'lead',
+  multi: true,
+  q: 'Xung đột ưu tiên giữa hai stakeholder (Chọn 2).',
+  options: [
+    'Chọn stakeholder quyền lực hơn',
+    'Làm cả hai half-hearted',
+    'Tổ chức buổi trao đổi làm rõ mục tiêu và trade-off, quyết định có dữ liệu',
+    'Tài liệu hoá quyết định và người chịu trách nhiệm',
+    'Bỏ qua cả hai'
+  ],
+  answer: [2,3],
+  explain: `**Đáp án đúng: Tổ chức buổi trao đổi làm rõ mục tiêu và trade-off; và Tài liệu hoá quyết định và người chịu trách nhiệm.**
+
+### Vì sao đúng
+Senior/lead giải quyết bằng dữ liệu và minh bạch.
+
+### Vì sao các phương án khác sai
+- **Chọn quyền lực hơn**: bỏ qua giá trị.
+- **Half-hearted**: không đạt chất lượng.
+- **Bỏ qua**: không giải quyết.
+
+> Senior tip: decision log giúp team nhớ lý do.`
+},
+{
+  id: 'qz-behavioral-066',
+  topic: 'behavioral', level: 'senior',
+  q: 'Không đồng ý với quyết định kiến trúc của tech lead. Xử lý thế nào?',
+  options: [
+    'Công khai phản đối trong meeting',
+    'Im lặng không thực hiện đầy đủ',
+    'Trao đổi riêng, trình bày dữ liệu và rủi ro; nếu vẫn quyết định thì commit và thực hiện tốt',
+    'Tự làm theo cách mình'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Trao đổi riêng, trình bày dữ liệu và rủi ro; nếu vẫn quyết định thì commit và thực hiện tốt.**
+
+### Vì sao đúng
+Disagree and commit: tranh luận private, sau quyết định đồng lòng thực hiện.
+
+### Vì sao các phương án khác sai
+- **Công khai phản đối**: phá hoại authority.
+- **Im lặng không thực hiện**: sabotage.
+- **Tự làm theo cách mình**: không respect quyết định team.
+
+> Senior tip: disagree and commit là kỹ năng leadership.`
+},
+{
+  id: 'qz-behavioral-067',
+  topic: 'behavioral', level: 'mid',
+  q: 'Làm sai ước lượng, sẽ trễ deadline. Khi nào báo?',
+  options: [
+    'Chờ sát deadline mới báo',
+    'Báo ngay khi nhận ra, kèm kế hoạch mitigation',
+    'Báo sau khi xong',
+    'Không báo, làm overtime'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Báo ngay khi nhận ra, kèm kế hoạch mitigation.**
+
+### Vì sao đúng
+Báo sớm cho stakeholder thời gian điều chỉnh.
+
+### Vì sao các phương án khác sai
+- **Chờ sát deadline**: không còn thời gian xử lý.
+- **Báo sau**: mất cơ hội điều chỉnh.
+- **Overtime**: không bền vững.
+
+> Senior tip: bad news should travel fast.`
+},
+{
+  id: 'qz-behavioral-068',
+  topic: 'behavioral', level: 'senior',
+  q: 'Đồng nghiệp junior mắc lỗi lặp lại. Giúp thế nào?',
+  options: [
+    'Làm thay họ',
+    'Phê bình công khai',
+    'Pair programming, giải thích lý do, task tăng dần độ khó, feedback tích cực',
+    'Báo manager ngay'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Pair programming, giải thích lý do, task tăng dần độ khó, feedback tích cực.**
+
+### Vì sao đúng
+Coaching xây dựng năng lực lâu dài.
+
+### Vì sao các phương án khác sai
+- **Làm thay**: không giúp học.
+- **Phê bình công khai**: demotivate.
+- **Báo manager ngay**: bỏ qua cơ hội coaching.
+
+> Senior tip: invest in people, not just code.`
+},
+{
+  id: 'qz-behavioral-069',
+  topic: 'behavioral', level: 'lead',
+  multi: true,
+  q: 'Dẫn dắt team qua high-pressure release (Chọn 2).',
+  options: [
+    'Tăng scope',
+    'Giảm scope về MVP, bảo vệ team khỏi interruption',
+    'Giao tiếp thường xuyên với stakeholder về status và rủi ro',
+    'Bắt team overtime không nghỉ',
+    'Bỏ testing'
+  ],
+  answer: [1,2],
+  explain: `**Đáp án đúng: Giảm scope về MVP, bảo vệ team khỏi interruption; và Giao tiếp thường xuyên với stakeholder về status và rủi ro.**
+
+### Vì sao đúng
+Lead bảo vệ team và quản lý expectation.
+
+### Vì sao các phương án khác sai
+- **Tăng scope**: tệ hơn.
+- **Overtime không nghỉ**: burnout.
+- **Bỏ testing**: rủi ro production.
+
+> Senior tip: protect the team, manage expectations.`
+}
+
 );
