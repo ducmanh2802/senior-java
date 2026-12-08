@@ -433,5 +433,235 @@ Tổng 3–6 giây nếu các bước 1–3 timeout/retry (attempts=3, timeout=5
 **Tại sao các đáp án sai:**
 - **C (SAI):** K8s **BẮT BUỘC TẮT SWAP** trên Node ({{swapoff -a}}). Swap làm GC không xác định, phá vỡ QoS guarantee. K8s 1.22+ từ chối start kubelet nếu swap bật.
 - **D (SAI):** **Cả Minor và Major GC** đều bị ảnh hưởng. Young Gen cũng có thể bị swap out nếu OS under memory pressure. Không có GC nào "an toàn" với Swap.`
+  },
+  {
+    id: 'qz-osnet-021',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Public API bị SYN flood: hàng nghìn SYN/giây từ IP giả, server chấp nhận kết nối nửa chừng (SYN_RECV) cho đến khi backlog đầy, service sập. Kernel Linux có cơ chế gì tự động bật để bảo vệ?',
+    options: [
+      'SYN cookies: server không cấp bộ nhớ cho SYN_RECV, mã hóa trạng thái vào ISN của SYN-ACK, chỉ phân bổ resource khi nhận ACK hợp lệ',
+      'TCP Fast Open: cho phép data trong SYN, giảm 1 RTT nhưng không chống flood',
+      'net.ipv4.tcp_max_syn_backlog: tăng hàng chờ SYN_RECV lên 65535 để chứa hết flood',
+      'net.ipv4.tcp_synack_retries: giảm số lần retry SYN-ACK để giải phóng slot nhanh hơn'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **SYN cookies** là cơ chế kernel (bật qua {{net.ipv4.tcp_syncookies=1}}) tự kích hoạt khi hàng chờ SYN_RECV ({{tcp_max_syn_backlog}}) đầy. Thay vì lưu state tốn RAM cho mỗi nửa kết nối, server tính **ISN (Initial Sequence Number)** của SYN-ACK như một **cookie** chứa: timestamp, MSS, window scale, hash của 4-tuple. Chỉ khi client trả ACK đúng (verify cookie) kernel mới tạo socket đầy đủ. Không tốn memory per SYN_RECV -> chống flood hiệu quả.
+
+**Tại sao các đáp án sai:**
+- **B:** TCP Fast Open (TFO) mục đích **giảm latency** (data trong SYN), không phải chống flood. TFO thậm chí làm tăng bề mặt tấn công nếu không cẩn thận.
+- **C:** Tăng {{tcp_max_syn_backlog}} chỉ dời ngưỡng đầy, attacker vẫn có thể gửi nhiều hơn. Không giải quyết gốc: cấp phát memory cho mỗi SYN_RECV.
+- **D:** Giảm {{tcp_synack_retries}} (mặc định 5) chỉ làm timeout nhanh hơn, không ngăn chặn việc flood lấp đầy backlog trong cửa sổ retry.`
+  },
+  {
+    id: 'qz-osnet-022',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Server Java (Tomcat) chủ động đóng kết nối HTTP keep-alive sau 20s idle (server-side close). Burst traffic khiến server ném "Address already in use" khi restart, dù {{SO_REUSEADDR}} đã bật. Vì sao và giải pháp?',
+    options: [
+      'Client chủ động đóng trước -> client bị TIME_WAIT, không liên quan server restart',
+      'Server chủ động đóng -> **server** rơi vào TIME_WAIT. {{SO_REUSEADDR}} cho phép bind lại port trong TIME_WAIT, NHƯNG chỉ an toàn khi **không** còn kết nối ESTABLISHED cũ. Burst traffic để lại nhiều ESTABLISHED -> bind fail. Cần {{SO_REUSEPORT}} (Linux 3.9+) để nhiều socket chia sẻ port',
+      'TIME_WAIT chỉ xảy ra ở phía chủ động đóng. Server dùng {{SO_LINGER}} với l_onoff=1, l_linger=0 để gửi RST thay FIN, bỏ qua TIME_WAIT',
+      'Tomcat {{acceptCount}} quá nhỏ khiến backlog đầy, client retry tạo storm kết nối'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** Khi **server** chủ động đóng (Tomcat idle timeout), **server** mới rơi vào **TIME_WAIT** (khác với câu 001 nơi client đóng). {{SO_REUSEADDR}} cho phép {{bind()}} port đang TIME_WAIT, **NHƯNG** kernel kiểm tra: chỉ cho phép nếu **không có socket nào ở trạng thái ESTABLISHED** trên port đó. Burst traffic để lại hàng nghìn ESTABLISHED -> {{bind()}} vẫn fail "Address already in use".
+
+**Giải pháp:** {{SO_REUSEPORT}} (Linux 3.9+, {{socket option SO_REUSEPORT}}). Cho phép **nhiều socket listen cùng port**, kernel phân phối connection qua hash 4-tuple. Restart: process mới tạo socket {{SO_REUSEPORT}}, bind OK ngay, kernel chuyển traffic sang process mới dần. Tomcat 9+ hỗ trợ qua {{reusePort}} attribute.
+
+**Tại sao các đáp án sai:**
+- **A:** Sai phía bị TIME_WAIT. Server đóng chủ động -> server TIME_WAIT.
+- **C:** {{SO_LINGER}} l_linger=0 (hard close/RST) **được khuyên không dùng** cho HTTP: client thấy connection reset, body bị cắt, idempotent retry cũng nguy hiểm. Chỉ dùng cho dữ liệu không quan trọng.
+- **D:** acceptCount/backlog liên quan connection refused, không phải bind fail khi restart.`
+  },
+  {
+    id: 'qz-osnet-023',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'TLS 1.3 0-RTT cho phép gửi data ngay ClientHello (dùng PSK từ session trước). Rủi ro và cách giảm thiểu? (Chọn 2)',
+    options: [
+      'Replay attack: attacker bắt gói 0-RTT, phát lại -> server xử lý trùng request (ví dụ charge tiền 2 lần). Chỉ dùng 0-RTT cho request **idempotent** (GET, PUT cập nhật toàn bộ)',
+      '0-RTT data được mã hóa bằng key derive từ PSK, attacker không giải mã được -> an toàn tuyệt đối',
+      'Server có thể từ chối 0-RTT (gửi {{HelloRetryRequest}} hoặc không ack early data) nếu nhận thấy replay hoặc policy cấm',
+      'Client phải gửi {{early_data}} extension trong ClientHello; server bật {{SSL_SESSION_CACHE_MODE}} để hỗ trợ'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: A, C**
+
+**A:** **Replay attack** là rủi ro lớn nhất 0-RTT. Data 0-RTT **không có forward secrecy** (dùng PSK cũ). Attacker sniff gói 0-RTT -> replay -> server có thể xử lý lại. RFC 8446 §8: **CHỈ dùng 0-RTT cho request idempotent** (GET, HEAD, PUT idempotent). POST, PATCH, DELETE **KHÔNG** được dùng 0-RTT.
+
+**C:** Server có quyền **từ chối 0-RTT** (không ack early data) hoặc yêu cầu full handshake qua {{HelloRetryRequest}}. Spring Boot: {{server.ssl.enabled-protocols=TLSv1.3}} + custom {{SSLParameters}} set {{setUseClientMode(false)}} / {{setWantClientAuth}}; hoặc dùng {{SSLEngine}} kiểm tra {{getHandshakeSession().getPacketBuffer()}}.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** 0-RTT data **CÓ THỂ** bị replay. Mã hóa không ngăn replay; nó chỉ đảm bảo confidentiality/integrity. Forward secrecy **không có** cho 0-RTT.
+- **D (SAI chi tiết):** {{early_data}} extension là của **client** (đúng), nhưng {{SSL_SESSION_CACHE_MODE}} là khái niệm OpenSSL/Java JSSE session cache, không phải cấu hình bật 0-RTT. Server bật 0-RTT qua {{SSLParameters.setAllowEarlyData(true)}} (Java 13+) hoặc config TLS 1.3 ticket.`
+  },
+  {
+    id: 'qz-osnet-024',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Mobile app dùng gRPC (HTTP/2) qua WiFi, chuyển sang 4G mid-call. Kết nối đứt vì IP client đổi. HTTP/3 (QUIC) giải quyết thế nào?',
+    options: [
+      'QUIC dùng **Connection ID (CID)** 64-bit (hoặc dài hơn) thay vì 4-tuple IP:port. Khi IP/port đổi, client/server dùng CID nhận diện connection, không cần handshake lại',
+      'QUIC chạy trên UDP, UDP không có connection state nên IP đổi không ảnh hưởng',
+      'HTTP/3 dùng TLS 1.3 session resumption (PSK) handshake 0-RTT ngay khi IP đổi',
+      'HTTP/3 multiplexing stream riêng cho từng network interface'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **Connection ID (CID)** là innovation cốt lõi của QUIC. TCP/HTTP/2 nhận diện connection bằng **4-tuple (srcIP, srcPort, dstIP, dstPort)**. Đổi network -> IP/port đổi -> 4-tuple đổi -> connection đứt.
+
+QUIC: **Connection ID** (do endpoint sinh, thường 8-20 byte) gắn trong **mỗi packet header**. Endpoint dùng CID để lookup connection state. Khi client đổi WiFi->4G, IP/port thay đổi, nhưng **CID giữ nguyên** -> server nhận packet mới, tra CID thấy connection cũ -> tiếp tục xử lý stream, **không handshake lại**. Migration hoàn tất trong 1 RTT (path validation).
+
+**Tại sao các đáp án sai:**
+- **B:** UDP không có state **kernel**, nhưng **QUIC user-space** vẫn có connection state. Nếu không có CID, QUIC cũng sẽ đứt khi 4-tuple đổi.
+- **C:** 0-RTT resumption nhanh hơn full handshake, nhưng vẫn cần 1 RTT (ClientHello + data) và **chỉ dùng cho data idempotent**. CID migration **không cần handshake**, data in-flight tiếp tục.
+- **D:** Multiplexing stream là feature HTTP/2/3 chung, không liên quan network migration.`
+  },
+  {
+    id: 'qz-osnet-025',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Service Java resolve hostname {{payment.service.consul}} trả NXDOMAIN (service chưa đăng ký). Vài phút sau service lên, nhưng app vẫn ném UnknownHostException. {{networkaddress.cache.ttl=30}} đã đặt. Nguyên nhân?',
+    options: [
+      'JVM cache **negative DNS** (NXDOMAIN) riêng biệt qua {{networkaddress.cache.negative.ttl}}, mặc định 10s (có SecurityManager) hoặc vĩnh viễn (không SecurityManager). Cần đặt {{networkaddress.cache.negative.ttl=30}}',
+      'Consul DNS TTL quá cao, JVM tôn trọng TTL từ server',
+      'Java InetAddress cache chỉ áp dụng cho A record, không áp dụng cho SRV record Consul dùng',
+      'Pod /etc/resolv.conf {{ndots:5}} khiến resolve chậm, không phải cache'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** JVM có **2 cache DNS riêng biệt**:
+- **Positive cache** (IP tìm thấy): {{networkaddress.cache.ttl}} (mặc định -1 vĩnh viễn nếu không SecurityManager).
+- **Negative cache** (NXDOMAIN/timeout): {{networkaddress.cache.negative.ttl}} (mặc định **10 giây** nếu có SecurityManager, **vĩnh viễn (-1)** nếu **không** SecurityManager -- giống positive).
+
+Câu hỏi: {{networkaddress.cache.ttl=30}} đã đặt -> positive cache 30s. Nhưng **negative cache** vẫn mặc định (10s hoặc vĩnh viễn). Nếu resolve lúc service down -> NXDOMAIN bị cache -> service lên sau đó app vẫn fail cho đến negative TTL hết.
+
+**Sửa:** Đặt **cả hai**: {{networkaddress.cache.ttl=30}} và {{networkaddress.cache.negative.ttl=30}} (hoặc 0 để tắt negative cache).
+
+**Tại sao các đáp án sai:**
+- **B:** JVM **không** tôn trọng TTL từ DNS response cho negative cache (NXDOMAIN thường không có TTL hữu ích). Negative TTL do JVM tự quản.
+- **C:** InetAddress cache áp dụng cho **tất cả** lookup (A, AAAA, SRV... qua {{InetAddress.getAllByName}}).
+- **D:** {{ndots}} gây chậm lần resolve đầu, không gây cache sai sau khi đã resolve xong.`
+  },
+  {
+    id: 'qz-osnet-026',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'epoll edge-triggered (ET) vs level-triggered (LT). Thundering herd khi nhiều thread wait trên cùng listen socket. (Chọn 2)',
+    options: [
+      'LT: kernel báo event **khi buffer CÒN data**. Thread đọc một phần, buffer vẫn có data -> kernel báo lại ngay -> busy loop nếu không đọc hết. ET: chỉ báo **khi trạng thái THAY ĐỔI** (rỗng->có data), phải đọc hết (EAGAIN) mới được báo lần sau',
+      'Thundering herd: nhiều worker thread block ở {{epoll_wait}} trên cùng listen socket. Kernel đánh thức **TẤT CẢ** thread khi có connection mới -> context storm. Linux 4.5+ {{EPOLLEXCLUSIVE}} đánh thức **CHỈ 1** thread',
+      'ET hiệu quả hơn LT cho mọi trường hợp, nên luôn dùng ET',
+      '{{EPOLLONESHOT}} tự động disable event sau khi báo, thread phải {{epoll_ctl(EPOLL_CTL_MOD)}} bật lại. Dùng cho load balancing thủ công, không liên quan thundering herd'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng: A, B**
+
+**A:** **LT (mặc định)**: "báo khi có data". Nếu đọc không hết -> kernel báo lại ngay lập tức -> có thể busy loop. **ET**: "báo khi chuyển từ rỗng sang có data". Phải đọc trong loop cho đến {{EAGAIN}} ({{read()}} trả -1, errno=EAGAIN) mới chắc chắn buffer rỗng -> kernel mới báo lần sau khi có data mới. ET phức tạp hơn nhưng ít syscall hơn khi traffic cao.
+
+**B:** **Thundering herd** trên listen socket: nhiều thread {{epoll_wait}} -> kernel wake all -> chỉ 1 thread {{accept()}} thành công, các thread còn lại wake lên rồi sleep lại -> lãng phí CPU. **{{EPOLLEXCLUSIVE}}** (Linux 4.5+): flag cho {{epoll_ctl}} add listen socket -> kernel **chỉ wake 1 thread** ngẫu nhiên. Netty/Jetty/Tomcat NIO dùng flag này.
+
+**Tại sao các đáp án sai:**
+- **C (SAI):** ET **không** luôn tốt hơn. ET dễ bug (quên đọc hết -> miss event), khó debug. LT an toàn hơn, đủ nhanh cho hầu hết app. Netty mặc định LT.
+- **D (SAI phân loại):** {{EPOLLONESHOT}} **LIÊN QUAN** thundering herd: dùng cho **worker socket** (đã accept) để đảm bảo chỉ 1 thread xử lý 1 connection tại một thời điểm. Câu nói "không liên quan" là sai.`
+  },
+  {
+    id: 'qz-osnet-027',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'cgroups v2: {{memory.high}} vs {{memory.max}}. Service Java {{-Xmx4G}} chạy trong container {{memory.max=5G}}. Dưới memory pressure, app bị throttle (CPU drop) nhưng KHÔNG bị OOMKilled. Tại sao?',
+    options: [
+      '{{memory.max}} là hard limit (OOMKilled), {{memory.high}} là soft limit (throttle/reclaim). Container có set {{memory.high=4.5G}} < {{memory.max}}. Khi usage > high, kernel reclaim page cache/throttle allocation -> app chậm mà không chết',
+      'JVM GC tự dọn dẹp khi gần limit, tránh OOM',
+      '{{memory.max=5G}} chỉ limit RSS, Java Heap (Xmx=4G) + Metaspace + Thread + Direct Buffer = 4.8G < 5G -> an toàn',
+      'Kernel OOM killer tắt trong cgroups v2'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** cgroups v2 có **2 ngưỡng memory**:
+- **memory.max** (trước v1: memory.limit_in_bytes): **hard limit**. Vượt -> **OOMKilled** (SIGKILL).
+- **memory.high** (mới v2): **soft limit**. Vượt -> kernel **throttle** (chậm allocation, reclaim page cache, swap nếu bật) -> process chạy chậm (CPU drop do page fault/reclaim) nhưng **KHÔNG bị kill**.
+
+Câu hỏi: {{memory.high=4.5G}} < {{memory.max=5G}}. App dùng ~4.8G (Heap 4G + native) -> vượt **high** -> kernel reclaim/throttle -> latency tăng, CPU drop. Chưa chạm **max** -> không OOMKill.
+
+**Best practice:** Set {{memory.high}} = 80-90% {{memory.max}}. Dùng {{memory.high}} làm "cảnh báo sớm", {{memory.max}} làm "an toàn cuối".
+
+**Tại sao các đáp án sai:**
+- **B:** GC không biết cgroups limit. JVM 8u191+ có {{-XX:+UseContainerSupport}} đọc cgroups limit set Xmx tự động, nhưng GC **không** chủ động dọn khi gần high.
+- **C:** {{memory.max}} limit **tổng memory cgroup** (RSS + page cache + kernel stack...), không chỉ RSS. 4.8G > 4.5G (high) -> throttle.
+- **D:** OOM killer **vẫn hoạt động** ở max.`
+  },
+  {
+    id: 'qz-osnet-028',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'Kafka/Netty dùng zero-copy ({{sendfile}}, {{FileChannel.transferTo}}) để đẩy data từ page cache ra network card. Điều nào ĐÚNG? (Chọn 2)',
+    options: [
+      '{{sendfile}} (Linux) copy data **page cache -> socket buffer** trong kernel space, **không copy qua user space**. Giảm 2 lần copy (disk->kernel->user->kernel->NIC) còn 1 lần (disk->kernel->NIC). Cần file descriptor hỗ trợ mmap (regular file, không pipe/socket)',
+      '{{FileChannel.transferTo}} trong Java luôn dùng sendfile syscall, không fallback',
+      'Zero-copy **bỏ qua page cache**, đọc thẳng từ đĩa qua DMA -> NIC',
+      'Kafka {{log.flush.interval.messages}} kiểm soát flush page cache xuống đĩa. Đặt lớn (vd 10000) tận dụng page cache làm buffer, throughput cao, nhưng crash mất data chưa flush'
+    ],
+    answer: [0, 3],
+    explain: `**Đáp án đúng: A, D**
+
+**A:** **Zero-copy** = tránh copy qua user space. Traditional: {{read()}} (disk->kernel->user) + {{write()}} (user->kernel->NIC) = **4 copy, 2 context switch**. {{sendfile}}: kernel **page cache -> socket buffer** (DMA) -> NIC = **2 copy (disk->page cache, page cache->NIC), 0 user copy, 1 context switch**. Yêu cầu: **source fd phải là regular file** (hỗ trợ mmap), destination fd là socket. Pipe/socket không dùng được sendfile (dùng {{splice}}).
+
+**D:** Kafka config {{log.flush.interval.messages}} (mặc định 10000) = số message trước khi **fsync** (flush page cache -> disk). Lớn hơn -> tận dụng page cache làm write buffer -> throughput cao, latency thấp. **Trade-off**: crash/power loss -> data trong page cache chưa flush **mất**. Production thường dùng replication factor 3 + {{min.insync.replicas=2}} để bù, chấp nhận flush interval lớn.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** {{FileChannel.transferTo}} **thử** sendfile, nhưng **fallback** sang read/write loop nếu: file không hỗ trợ mmap, offset/size lớn, hoặc OS không hỗ trợ. Không "luôn dùng".
+- **C (SAI):** Zero-copy **VẪN DÙNG PAGE CACHE**. Data từ đĩa trước được load vào page cache (read-ahead hoặc đọc trước). sendfile lấy từ page cache. Không "bỏ qua page cache".`
+  },
+  {
+    id: 'qz-osnet-029',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Container Java {{-Xmx2G}} limit CPU=2 core, memory=4G. Host 32 core. {{top}} trong container thấy load average 15.0, CPU usage 200%. Giải thích?',
+    options: [
+      'Load average trong container **đọc từ host** (/proc/loadavg), không namespace. Host 32 core, load 15 = bình thường. CPU 200% = 2 core full (container thấy 2 core)',
+      'cgroups CPU limit sai, container dùng 15 core thật',
+      'Java {{-XX:ActiveProcessorCount}} mặc định đọc host core (32), tạo 32 GC thread -> load 15',
+      'Container thấy load average của cgroup (cpu.stat), 15 nghĩa là 15 thread runnable trong cgroup'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **Load average (/proc/loadavg) không được namespace** trong container (trừ khi dùng {{lxcfs}} hoặc cgroup v2 {{cpu.pressure}}). Container đọc **host load average**. Host 32 core, load 15 = **15 runnable task trung bình** trên 32 core -> **bình thường** (load < core count).
+
+**CPU usage 200%**: Trong container, {{top}}/{{htop}} hiển thị %CPU theo **container CPU quota**. Limit=2 core = 200% max. Container dùng đủ quota -> hiển thị 200%.
+
+**Bẫy:** Dev thấy load 15 trong container 2-core -> hoảng "quá tải". Thực tế load 15 là của **host 32-core**. Container chỉ bị throttle nếu quota hết (xem câu 019).
+
+**Senior tip:** Để monitor đúng trong container: dùng **cgroup v2 PSI (Pressure Stall Information)** {{/proc/pressure/cpu}} (some/full avg10/avg60/avg300) -- nó **namespace-aware**, phản ánh thực tế cgroup bị stall. Hoặc {{cat /sys/fs/cgroup/cpu.stat}} xem {{throttled_time}}.
+
+**Tại sao các đáp án sai:**
+- **B:** cgroups quota enforce cứng, container không thể dùng > 2 core.
+- **C:** {{-XX:ActiveProcessorCount}} mặc định **đọc cgroups limit** (từ JDK 10, {{UseContainerSupport}}), không đọc host core. Nếu container limit 2 core -> ActiveProcessorCount=2.
+- **D:** Load average không phải từ cpu.stat. cpu.stat có {{throttled_time}}, {{nr_periods}}... không có load avg.`
+  },
+  {
+    id: 'qz-osnet-030',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Service A (Java, HttpClient pool keep-alive 60s) gọi Service B (Nginx proxy_read_timeout 30s). Request thỉnh thoảng fail "Connection reset by peer" hoặc "Broken pipe". Nguyên nhân và sửa?',
+    options: [
+      'Nginx {{proxy_read_timeout}} chỉ áp dụng cho **upstream response** (đọc từ backend), không đóng client connection. Vấn đề là **Nginx {{keepalive_timeout}} (mặc định 75s) > HttpClient pool (60s)** -> client đóng trước, Nginx vẫn giữ -> request sau client dùng socket "chết"',
+      'HttpClient pool keep-alive (60s) > Nginx {{keepalive_timeout}} (mặc định 75s? sai, Nginx default keepalive_timeout 75s). Thực ra: **Nginx {{keepalive_timeout}} mặc định 75s, NHƯNG {{proxy_read_timeout}} 30s đóng connection nếu upstream không trả data trong 30s**. Request lâu > 30s -> Nginx đóng -> client pool còn giữ socket -> fail',
+      'TCP keepalive (OS) mặc định 2h không can thiệp. Cần bật {{TCP_NODELAY}}',
+      'Service B không hỗ trợ HTTP/1.1 keep-alive, chỉ HTTP/1.0'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** **Nginx có 2 timeout dễ nhầm lẫn:**
+- **{{keepalive_timeout}} (mặc định 75s)**: giữ connection **rảnh** (idle) giữa client <-> Nginx.
+- **{{proxy_read_timeout}} (mặc định 60s, câu hỏi đặt 30s)**: timeout **đọc response từ upstream** (Nginx -> Service B backend). Nếu upstream không gửi byte nào trong 30s -> Nginx **đóng connection client** (gửi FIN/RST).
+
+Câu hỏi: Request xử lý > 30s (slow query, external call) -> Nginx proxy_read_timeout hết -> Nginx đóng connection client. HttpClient pool **vẫn nghĩ socket sống** (pool keep-alive 60s > 30s) -> request sau lấy socket "chết" -> {{Connection reset}} / {{Broken pipe}}.
+
+**Sửa:** Nguyên tắc **pool keep-alive < TẤT CẢ idle timeout phía sau**. Đặt HttpClient pool **< 30s** (vd 20-25s). Hoặc tăng Nginx {{proxy_read_timeout}} >= pool keep-alive (nhưng tăng timeout upstream có rủi ro resource exhaustion).
+
+**Tại sao các đáp án sai:**
+- **A (SAI logic):** {{proxy_read_timeout}} **CÓ** đóng client connection khi upstream im lặng. {{keepalive_timeout}} 75s > 60s đúng, nhưng không phải nguyên nhân case "request lâu > 30s".
+- **C:** TCP keepalive 2h quá lâu so với mọi application timeout.
+- **D:** Nginx hỗ trợ HTTP/1.1 keep-alive mặc định.`
   }
 );
