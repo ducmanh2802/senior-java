@@ -8448,5 +8448,273 @@ Tôi coi cam kết là một danh mục cần quản lý như tài chính, khôn
     'Bạn dựng dashboard coverage/utilization thế nào và cảnh báo ngưỡng nào?'
   ],
   tags: ['cost', 'Savings Plans', 'Reserved Instances', 'coverage', 'utilization', 'FinOps', 'laddering', 'lead']
+},
+{
+  id: 'aws-120',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Hệ thống có 12 service Spring Boot đang chạy trên ECS Fargate, traffic tăng gấp 5 và team 6 người không có SRE Kubernetes. Quyết định giữa tối ưu Fargate, tách workload spiky sang Lambda, hay migrate sang EKS, và khi nào Fargate đạt giới hạn phải chuyển EKS?',
+  a: `**Tóm tắt:** Với team 6 người không có SRE Kubernetes, mặc định là ECS Fargate cho API Spring Boot chạy 24/7: container luôn ấm, không cold start, AWS vá OS, không quản cluster. Chi phí lớn nhất là thời gian con người, không phải hóa đơn AWS. Chỉ tách workload spiky hoặc ngắn sang Lambda, và chỉ migrate sang EKS khi có nhu cầu thật (nhiều team dùng chung, operator, service mesh) hoặc khi Fargate chạm giới hạn quota (ví dụ 1000 task mỗi region, một ENI cho mỗi task trong subnet).
+
+### Hiểu nhanh
+Hãy tưởng tượng team mở quán ăn giao món ăn (API Spring Boot). ECS Fargate giống thuê bếp hiện đại sẵn có: bạn mang món ăn (Docker image) tới, bếp tự hoạt động, không cần sửa chảo nồi. EKS giống tự xây nhà bếp theo tiêu chuẩn quốc tế (Kubernetes): mạnh cho chuỗi quán lớn, nhưng cần nhân viên chuyên giữ nhà bếp, nếu không máy hỏng là đội mình sửa. Lambda giống gọi đầu bếp đến nhà chỉ khi có đơn hàng: không đơn thì không tiền, nhưng mỗi lần đầu bếp đến phải chuẩn bị bếp từ đầu (cold start), và đầu bếp chỉ nấu một món một lúc (một môi trường xử lý một request).
+
+### Thuật ngữ
+- ECS Fargate task: một bản chạy container trên máy AWS quản lý, bạn khai báo CPU, memory, image; không sở hữu hay phải vá OS.
+- Task definition: bản khai báo task (image, CPU, memory, biến môi trường, IAM task role).
+- Control plane EKS: bộ não Kubernetes (API server, lập lịch, lưu trạng thái), AWS quản, phí khoảng 73 USD/tháng mỗi cluster.
+- Cold start: lần gọi đầu Lambda phải tạo môi trường mới, nạp JVM, khởi động Spring context, thường vài giây với Java.
+- Concurrency Lambda: số môi trường xử lý request cùng lúc, mặc định khoảng 1000 mỗi region.
+- Connection pool HikariCP: mỗi môi trường giữ sẵn một tập kết nối tới database; nhiều môi trường cùng mở dễ làm cạn max_connections.
+- Capacity provider: strategi chọn loại instance (On-Demand hoặc Spot) cho task Fargate.
+- ENI: card mạng ảo gắn vào mỗi task Fargate, chiếm một IP trong subnet.
+
+### Cơ chế: cùng một API, ba cách chạy
+1. Đóng gói: Fargate và EKS nhận Docker image từ ECR; Lambda nhận JAR/zip hoặc container image.
+2. Nơi chạy: Fargate chạy trên máy AWS quản lý (bạn không nhìn thấy máy); EKS chạy pod trên node (máy EC2 của bạn hoặc Fargate node); Lambda chạy trong microVM ngắn hạn tạo khi có sự kiện.
+3. Nhận traffic: Fargate/EKS đứng sau ALB và lắng nghe cổng liên tục; Lambda chỉ chạy khi có sự kiện từ API Gateway, ALB, SQS. Lý do Lambda không tốn tiền khi không có request.
+4. Scale: Fargate/EKS cần vài chục giây đến vài phút để bật thêm task và JVM khởi tạo; Lambda tạo môi trường mới trong vài giây nhưng mỗi môi trường chỉ xử lý một request một thời điểm.
+5. Tính tiền: Fargate/EKS tính theo thời gian task chạy dù không có request; Lambda tính theo request thời gian bộ nhớ. Tải thấp hoặc thất thường thì Lambda rẻ, tải cao và ổn định thì container thường rẻ hơn.
+
+### Ước lượng chi phí hàng tháng (tham khảo, kiểm tra AWS Pricing Calculator trước khi chốt)
+Giả sử API Spring Boot, traffic 800 request/giây đều cả ngày, mỗi request 200 ms, một task 0,5 vCPU/1 GB xử lý khoảng 100 request/giây:
+- ECS Fargate: 8-10 task (0,5 vCPU/1 GB) chạy 24/7 + ALB + CloudWatch Logs khoảng 400-600 USD/tháng compute, cộng ALB khoảng 20-30 USD.
+- EKS: control plane khoảng 73 USD/tháng + node group (ví dụ 3 node m6i.large) khoảng 250-350 USD/tháng + add-on (ingress, metrics server) + công sức người vận hành (nâng cấp cluster, sửa add-on, ingress) thường là khoản lớn nhất.
+- Lambda: 2 tỷ request 0,2 giây 1 GB = 400 triệu GB-giây khoảng 6000 USD/tháng chỉ compute Lambda, cộng API Gateway, và phải dùng RDS Proxy để pool connection vì 800 request đồng thời có thể tạo 800 kết nối tới RDS.
+
+Ở traffic ổn định cao, Lambda thành đắt nhất và khó vận hành nhất; Fargate là điểm cân bằng; EKS đắt nhất khi không có nhu cầu thực sự về Kubernetes.
+
+### Giới hạn của Fargate phải biết
+- Default Fargate On-Demand: khoảng 6 vCPU chạy đồng bộ mỗi region (tùy tài khoản, có thể xin tăng), cộng tốc độ burst/sustained launch rate; tasks per service mặc định 5.000.
+- Mỗi task Fargate dùng một ENI, chiếm một IP trong subnet; subnet nhỏ có thể hết IP khi scale.
+- Mỗi task mở kết nối riêng tới database; scale từ 2 lên 20 task có thể làm cạn max_connections nếu pool không được giới hạn.
+
+### Khi chọn cái nào
+1. API Spring Boot chạy 24/7, traffic ổn định, team không có SRE: ECS Fargate là mặc định.
+2. Công ty đã có nền tảng Kubernetes, nhiều team, cần operator/service mesh: EKS, chỉ khi có người trực cluster.
+3. Tác vụ ngắn (webhook, xử lý ảnh, cron nhỏ) hoặc tải rất thất thường: Lambda. Với Java, bật SnapStart, đo Init Duration trước khi quyết định.
+4. Không bao giờ chọn EKS chỉ vì công ty lớn đều dùng Kubernetes: chi phí ẩn của Kubernetes là con người, không phải hóa đơn AWS.
+
+### Quyết định migrate khỏi Fargate sang EKS
+Chỉ migrate khi một trong các điều kiện sau đúng:
+- Cần nhiều team dùng chung cluster, chuẩn hóa deploy bằng Helm/Kustomize, hoặc cần operator/service mesh (Istio, Linkerd).
+- Cần tính năng chỉ EKS có (ví dụ workload tên trạng thái phức tạp, scheduling tuỳ chỉnh cao).
+- Có người trực platform/Kubernetes để vận hành cluster, nâng cấp, vá CVE.
+- Fargate chạm quota task hoặc IP subnet mà không thể mở rộng.
+
+Migration không downtime: chạy EKS song song với Fargate, dùng ALB weights hoặc Route 53 để chuyển phần traffic dần, monitor error rate và latency ở mỗi bước, có quy trình rollback về Fargate nếu gặp sự cố.
+
+### Lỗi hay gặp
+- Đặt memory task Fargate quá cao theo cảm tính. Triệu chứng: trả tiền vô ích. Cách tránh: theo dõi memory utilization thực tế vài tuần, để heap khoảng 75% memory của task.
+- Quên rằng mỗi task Fargate mới mở thêm kết nối tới RDS. Triệu chứng: scale task từ 2 lên 20 làm cạn max_connections, database từ chối kết nối. Cách tránh: HikariCP pool nhỏ (5-10), dùng RDS Proxy, hoặc hạn chế desired count theo khả năng của database.
+- Kéo Docker image và đẩy log qua NAT Gateway. Triệu chứng: hóa đơn NAT Gateway tăng vọt mỗi lần deploy. Cách tránh: VPC endpoint cho ECR, CloudWatch Logs, Secrets Manager.
+- Chọn EKS mà team 6 người không có người trực K8s. Triệu chứng: nửa thời gian đội dành cho nâng cấp cluster, sửa add-on. Cách tránh: Fargate trước, EKS sau khi có nhu cầu thật.
+
+### Trả lời mẫu khi phỏng vấn
+Với team 6 người không có SRE, tôi chọn ECS Fargate làm mặc định cho API Spring Boot chạy 24/7: không quản node, chi phí compute dự đoán được (task 0,5-1 vCPU chạy liên tục), deploy qua pipeline đơn giản. EKS đắt hơn nhiều: ngoài control plane khoảng 73 USD/tháng và node, đội phải bỏ công sức nâng cấp cluster, sửa ingress, add-on khoản lớn nhất là con người, không phải hóa đơn AWS. Lambda rẻ khi tải thấp thất thường, nhưng ở traffic 800 request/giây ổn định, compute Lambda có thể lên hàng nghìn USD/tháng, thêm vào mỗi môi trường Lambda chỉ xử lý một request nên connection pool tới RDS dễ bùng nổ, phải dùng RDS Proxy. Tôi chỉ chọn Lambda cho webhook, xử lý file, cron nhỏ, và luôn đo Init Duration. Kinh nghiệm: không bao giờ chọn EKS chỉ vì xu hướng; hãy tính cả hóa đơn AWS lẫn công sức đội trước khi quyết định.
+
+### Ví dụ đời thực
+Một startup 6 người vận hành API đặt hàng Spring Boot trên EKS với 3 node m6i.large, không có SRE chuyên trách. Triệu chứng: sau 3 tháng, hóa đơn AWS khoảng 1200 USD/tháng và đội dành 40% thời gian nâng cấp cluster (1.28 1.29 1.30), sửa Ingress-NGINX, metrics-server lỗi; phát triển tính năng mới bị chậm vì mỗi deploy cần viết YAML Kubernetes. Điều tra qua Cost Explorer: EKS control plane + node khoảng 400 USD/tháng, phần lớn chi phí ẩn là công sức phát triển. Nguyên gốc: chọn EKS theo xu hướng công ty lớn dùng K8s mà không có nhu cầu CRD operator service mesh và không có người trực platform. Xử lý: đóng gói 6 service thành Docker image, chạy trên ECS Fargate (task 0,5 vCPU/1 GB, 2-4 task theo traffic), ALB trước từng service, health check readiness, deploy qua GitHub Actions + AWS CLI. Kết quả: hóa đơn compute giảm xuống khoảng 450-600 USD/tháng, deploy từ mấy giờ xuống 15 phút, đội không còn phải nâng cấp cluster, và chỉ dùng Lambda cho webhook thanh toán (tải thất thường, ít request).
+
+> Senior tip: chi phí ẩn lớn nhất của EKS không phải control plane 73 USD/tháng, mà là thời gian của các bạn phát triển bị kéo ra để sửa cluster. Với team dưới 20 người, hãy để Fargate chạy API thông thường, giữ EKS cho khi thật sự cần Kubernetes.`,
+  follow: [
+    'Vì sao Lambda có thể đắt hơn Fargate ở traffic ổn định cao?',
+    'Khi scale Fargate task, connection pool tới RDS nên đặt bao nhiêu?',
+    'EKS mới đáng chọn ở điều kiện nào cho một team nhỏ?'
+  ],
+  tags: ['ECS', 'Fargate', 'EKS', 'Lambda', 'chi phí', 'vận hành']
+},
+{
+  id: 'aws-121',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Thiết kế bảng giao dịch thanh toán DynamoDB chống hot partition và mất dữ liệu: chọn partition key, sort key, GSI, write sharding cho merchant lớn, idempotency key, TransactWriteItems chuyển tiền nguyên tử, và khi nào tách merchant lớn sang bảng riêng?',
+  a: `**Tóm tắt:** DynamoDB băm partition key để quyết định giao dịch nằm ở phân vùng nào, mỗi phân vùng trần khoảng 1000 WCU ghi mỗi giây. Merchant lớn ghi hàng ngàn giao dịch/giây vào cùng partition key gây hot partition và bị throttle dù bảng còn sức. Thiết kế phải chọn partition key theo truy vấn chính, dùng sort key để lấy lịch sử theo thời gian, thêm shard suffix cho merchant lớn, dùng idempotency key và TransactWriteItems để chuyển tiền nguyên tử giữa hai tài khoản, và tách merchant lớn sang bảng riêng khi đọc scatter-gather trở nên quá tốn kém.
+
+### Hiểu nhanh
+DynamoDB giống một bưu điện có hàng nghìn ô thư. Partition key giống mã bưu chính: máy tự băm mã đó để quyết định thư vào ô nào. Nếu ai cũng gửi thư đến cùng một mã (ví dụ một merchant lớn trong flash sale), một ô bị nghẽn trong khi các ô khác trống: đó là hot partition. Sort key giống sắp xếp thư trong cùng một ô theo giờ, nên lấy giao dịch của tài khoản 42 trong tháng 5 rất nhanh. GSI giống cuốn danh bạ thứ hai sắp xếp theo tiêu chí khác (mã merchant, mã giao dịch), được sao chép sau mỗi lần có thư mới, nên đôi khi chậm một nhịp.
+
+### Thuật ngữ
+- Partition key (khóa phân vùng): thuộc tính DynamoDB băm (hash) để chọn phân vùng lưu trữ; cùng giá trị luôn lưu cùng một phân vùng.
+- Sort key (khóa sắp xếp): sắp xếp các item trong cùng một partition key, cho phép truy vấn theo khoảng và lấy nhiều item một lần.
+- WCU/RCU: 1 WCU ghi một item tối đa 1 KB mỗi giây; 1 RCU đọc một item tối đa 4 KB mỗi giây (strongly consistent).
+- Partition (phân vùng): đơn vị lưu trữ và throughput bên trong DynamoDB, khoảng 10 GB, 3000 RCU và 1000 WCU.
+- Hot partition (phân vùng nóng): một phân vùng nhận quá nhiều request so với các phân vùng khác, vượt 1000 WCU ghi, bị throttle dù bảng còn sức.
+- Adaptive capacity: DynamoDB tự dồn sức cho phân vùng nóng, nhưng không cứu được một partition key đơn lẻ nhận toàn bộ lưu lượng.
+- Write sharding: thêm hậu tố ngẫu nhiên (0-9) vào partition key khi ghi để trải tải ra nhiều phân vùng.
+- Scatter-gather: đọc bằng cách gọi truy vấn trên mọi shard rồi gộp kết quả ở ứng dụng.
+- GSI (Global Secondary Index): chỉ mục phụ có partition key riêng, cập nhật bất đồng bộ, có throughput riêng.
+- Idempotency key (khóa idempotency): mã duy nhất do client sinh, dùng để không xử lý yêu cầu lặp hai lần.
+- Condition expression (biểu thức điều kiện): điều kiện DynamoDB phải thỏa mãn mới thực hiện ghi, ví dụ attribute_not_exists(idempotencyKey).
+- TransactWriteItems: ghi nhiều item nguyên tử trong một giao dịch (thành công hết hoặc thất bại hết), dùng để chuyển tiền giữa hai tài khoản.
+- Optimistic locking (khóa lạc quan): dùng thuộc tính version để phát hiện khi hai client cùng cập nhật một item, tránh ghi đè mất dữ liệu.
+- TTL (Time To Live): thuộc tính timestamp trên item, DynamoDB xóa tự động item hết hạn, không tính WCU.
+
+### Thiết kế khóa chính và truy vấn
+| Truy vấn phổ biến | Partition key | Sort key | Ghi chú |
+|---|---|---|---|
+| Lấy lịch sử giao dịch của một tài khoản | accountId | createdAt#transactionId | Truy vấn chính, chọn cái này |
+| Lấy giao dịch của một merchant trong ngày | merchantId | createdAt#transactionId | Dùng GSI1, merchant lớn cần shard |
+| Tra cứu một giao dịch chính xác | transactionId | | Dùng GSI2 partition key = transactionId |
+
+Cách làm thực tế: partition key chính = accountId, sort key = createdAt#transactionId. Các item cùng accountId lưu cùng một phân vùng và sắp xếp theo thời gian, truy vấn khoảng rất nhanh. Khi cần tra theo merchant, tạo GSI1 có partition key = merchantId, sort key = createdAt#transactionId. Khi cần tra theo giao dịch, tạo GSI2 có partition key = transactionId.
+
+Tôi không dùng transactionId làm partition key chính vì transactionId ngẫu nhiên (UUID) phân tán tốt nhưng không gom nhóm được mọi truy vấn lấy lịch sử giao dịch của merchant sẽ phải quét toàn bảng (Scan), rất chậm và tốn RCU.
+
+### Xử lý hot partition merchant lớn
+Nếu một merchant lớn flash sale ghi 5000 giao dịch/giây vào partition key merchantId, cùng một phân vùng chạm 1000 WCU và bị throttle. Hai cách:
+1. Write sharding trên partition key của bảng: thêm hậu tố 0-9 vào merchantId khi ghi (merchantId#0 đến merchantId#9), đọc phải gọi 10 Query trên các shard (scatter-gather) và gộp kết quả. Giảm ghi mỗi phân vùng 10 lần, đổi lại đọc phức tạp hơn và tốn 10 lần RCU.
+2. Tách merchant lớn sang bảng riêng: tạo bảng transactions_merchant_<id> với partition key = createdAt, sort key = transactionId. Đọc không cần scatter-gather, nhưng phải quản lý nhiều bảng.
+
+Quyết định: nếu ghi chiếm ưu thế (flash sale) thì write sharding; nếu đọc dashboard doanh số merchant lớn thường xuyên thì tách sang bảng riêng hoặc dùng cache (DAX/ElastiCache), không nên scatter-gather 10 Query mỗi lần đọc.
+
+### Chuyển tiền nguyên tử với TransactWriteItems
+Chuyển tiền từ tài khoản A sang B phải thành công hết hoặc thất bại hết: trừ tiền A, cộng tiền B, ghi hai bản ghi giao dịch. Dùng TransactWriteItems để ba thao tác chạy trong một giao dịch DynamoDB, không có tình trạng chỉ trừ một bên.
+
+### Mã Java: ghi giao dịch có idempotency và TransactWriteItems chuyển tiền (≤ 30 dòng)
+~~~java
+var item = Map.of(
+    "pk", AttributeValue.fromS("ACCOUNT#" + accountId),
+    "sk", AttributeValue.fromS("TXN#" + createdAt + "#" + transactionId),
+    "accountId", AttributeValue.fromS(accountId),
+    "transactionId", AttributeValue.fromS(transactionId),
+    "amount", AttributeValue.fromN(String.valueOf(amount)),
+    "status", AttributeValue.fromS("PENDING"),
+    "createdAt", AttributeValue.fromS(createdAt)
+);
+var put = PutItemRequest.builder()
+    .tableName("transactions")
+    .item(item)
+    .conditionExpression("attribute_not_exists(transactionId)")
+    .build();
+
+var transfer = TransactWriteItems.builder()
+    .transactItems(
+        TransactWriteItem.builder()
+            .update(Update.builder()
+                .tableName("accounts")
+                .key(Map.of("pk", AttributeValue.fromS("ACCOUNT#" + sourceAccount)))
+                .updateExpression("SET balance = balance - :amt")
+                .expressionAttributeValues(Map.of(":amt", AttributeValue.fromN(String.valueOf(amount))))
+                .conditionExpression("balance >= :amt")
+                .build())
+            .build(),
+        TransactWriteItem.builder()
+            .update(Update.builder()
+                .tableName("accounts")
+                .key(Map.of("pk", AttributeValue.fromS("ACCOUNT#" + destAccount)))
+                .updateExpression("SET balance = balance + :amt")
+                .expressionAttributeValues(Map.of(":amt", AttributeValue.fromN(String.valueOf(amount))))
+                .build())
+            .build(),
+        TransactWriteItem.builder()
+            .put(Put.builder()
+                .tableName("transactions")
+                .item(item)
+                .conditionExpression("attribute_not_exists(transactionId)")
+                .build())
+            .build()
+    )
+    .build();
+ddb.transactWriteItems(transfer);
+~~~
+
+### Ví dụ đời thực
+Một ví điện tử tổ chức flash sale, merchant A ghi 5000 giao dịch/giây vào pk = MERCHANT#A. Triệu chứng: một phân vùng chạm 1000 WCU, API thanh toán báo ProvisionedThroughputExceededException, merchant khác bị ảnh hưởng dù bảng tổng thể còn sức. Đội xem CloudWatch Contributor Insights: một phân vùng 100% consumed capacity, các phân vùng khác gần không dùng. Nguyên gốc: partition key chỉ có một giá trị (merchant A), tất cả ghi cùng một phân vùng hot partition. Xử lý: shard pk bảng = MERCHANT#A#0-9 khi ghi, đọc scatter-gather qua 10 Query, thêm GSI2 partition key = transactionId, bật on-demand cho đợt flash sale. Kết quả: WCU trải đều khoảng 500 mỗi shard, throttle biến mất, và khi đọc dashboard doanh số merchant A thì dùng cache thay vì scatter-gather 10 Query mỗi lần. Một merchant khác bị throttling khi nhiều phòng ban cùng cập nhật tài khoản chung; đổi sang TransactWriteItems với version attribute, mất giao dịch về 0.
+
+### Trả lời mẫu khi phỏng vấn
+DynamoDB băm partition key để quyết định giao dịch nằm ở phân vùng nào, mỗi phân vùng trần khoảng 1000 WCU ghi mỗi giây. Với bảng thanh toán, tôi chọn partition key theo truy vấn chính là lấy lịch sử của một tài khoản, nên pk = accountId, sk = createdAt#transactionId để truy vấn khoảng và sắp xếp theo thời gian; tôi tạo GSI1 theo merchantId và GSI2 theo transactionId cho các truy vấn khác. Tôi không dùng transactionId làm partition key chính vì nó ngẫu nhiên, phân tán tốt nhưng không gom nhóm mọi truy vấn theo merchant sẽ phải quét bảng. Khi merchant lớn flash sale gây hot partition, tôi dùng write sharding: thêm hậu tố 0-9 vào merchantId khi ghi và đọc scatter-gather qua 10 Query; nhưng đọc dashboard thường xuyên thì scatter-gather tốn RCU, lúc đó tách merchant lớn sang bảng riêng hoặc dùng cache. Chuyển tiền giữa hai tài khoản tôi dùng TransactWriteItems để ba thao tác (trừ nguồn, cộng đích, ghi giao dịch) chạy nguyên tử, và dùng idempotency key với condition_expression attribute_not_exists(transactionId) để không xử lý yêu cầu lặp hai lần. Kinh nghiệm: thiết kế DynamoDB bắt đầu bằng danh sách truy vấn chính kèm tần suất, không bắt đầu bằng ERD.`,
+  follow: [
+    'Vì sao shard suffix làm đọc phức tạp hơn, và khi nào chấp nhận được?',
+    'TransactWriteItems khác ghi riêng lẻ ra sao, và giới hạn là gì?',
+    'Khi nào nên tách merchant lớn sang bảng riêng thay vì write sharding?'
+  ],
+  tags: ['DynamoDB', 'partition key', 'sort key', 'hot partition', 'write sharding', 'TransactWriteItems', 'idempotency', 'thanh toán']
+},
+{
+  id: 'aws-122',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Hệ thống thanh toán active-passive hai vùng (vùng chính ghi, vùng phụ standby): thiết kế idempotency key, fencing, reconciliation, RPO/RTO và chi phí vùng phụ ra sao?',
+  a: `**Tóm tắt:** Active-passive hai vùng: chỉ vùng chính ghi thanh toán, vùng phụ Aurora Global Database standby (lag thường dưới 1 giây RPO gần 0). Giao dịch đang xử lý khi vùng mất có thể bị mất hoặc client gửi lại; idempotency key do client sinh + condition_expression attribute_not_exists(idempotencyKey) để không trừ tiền hai lần. Fencing đảm bảo vùng phụ chỉ ghi sau khi xác nhận vùng chính đã chết. RTO khoảng 10 phút (promote DB, scale compute, chuyển Route 53). Chi phí vùng phụ +30-50% (Aurora storage, instance standby, data transfer liên vùng, ECS task chờ, Route 53 ARC).
+
+### Hiểu nhanh
+Cửa hàng thanh toán có hai chi nhánh: chi nhánh chính mở làm, chi nhánh phụ giữ standby (nhân viên đã danh, máy tính sang sẵn) chỉ mở khi chi nhánh chính hết điện. Giao dịch đang triển khai giống một hóa đơn đang in khi mất điện: có thể bị mất hóa đơn, khách có thể thanh toán lại. Idempotency key là mã hóa đơn duy nhất, để in lại không bị in hai hóa đơn. Failback là về chi nhánh chính khi nó sửa xong, phải kiểm tra xong mới mở lại.
+
+### Thuật ngữ
+- Active-passive: một vùng chính phục vụ request, vùng phụ giữ bản sao và nhận traffic chỉ khi vùng chính hỏng.
+- Warm standby: bản thu nhỏ của hệ thống chạy liên tục ở vùng phụ, scale lên khi cần.
+- RPO (Recovery Point Objective): dữ liệu tối đa chấp nhận mất, đo bằng thời gian. RPO 5 giây = mất tối đa 5 giây giao dịch cuối.
+- RTO (Recovery Time Objective): thời gian tối đa để dịch vụ chạy lại. RTO 10 phút.
+- Aurora Global Database: sao chép storage từ vùng chính sang vùng phụ, lag thường dưới 1 giây, vùng phụ có thể promotion thành primary.
+- Promote / switchover / failover: promotion = nâng cluster phụ thành primary khi chính đã chết (mất ít dữ liệu cuối); switchover = chuyển có kế hoạch, không mất dữ liệu.
+- Fencing: xác nhận vùng chính đã chết trước khi cho vùng phụ ghi, tránh hai vùng cùng ghi thanh toán.
+- Idempotency key (khóa idempotency): mã yêu cầu duy nhất, hệ thống chỉ xử lý một lần duy nhất.
+- Route 53 ARC: dịch vụ điều khiển chuyển hướng traffic giữa các region khi failover, có health check và routing control an toàn.
+- Reconciliation (đối soát): kiểm tra số dư và giao dịch giữa hai vùng để phát hiện sai lệch.
+
+### Cơ chế failover từng bước
+1. Phát hiện: CloudWatch alarm và Route 53 health check thấy vùng chính lỗi liên tục (3 lần liên tiếp, mỗi lần 30 giây). Không chuyển ngay để tránh failover do lỗi thoáng qua.
+2. Quyết định: người trực xác nhận theo runbook, thanh toán cần người có thẩm quyền đồng ý vì failover có chi phí cao.
+3. Promote: nâng cluster vùng phụ thành primary (một lệnh, vài phút); nếu chính còn sống thì switchover (không mất dữ liệu); nếu đã chết thì failover, mất phần giao dịch chưa kịp sao chép, thường khoảng 1 giây (RPO thực tế).
+4. Scale ứng dụng: tăng ECS vùng phụ từ 2 lên 20 task. Phần này mất vài phút do khởi động task và JVM/Spring context.
+5. Chuyển traffic: Route 53 đổi bản ghi API sang vùng phụ; khách nhận được sau khi hết DNS TTL (ví dụ 60 giây).
+6. Kiểm tra và thông báo, sau đó lập kế hoạch failback có kiểm soát khi vùng chính khôi phục.
+
+### Giao dịch đang triển khai và idempotency
+Khi vùng chính hỏng, request đang xử lý có thể bị mất (khách không biết kết quả) hoặc client gửi lại (retry). Với idempotency key (mã duy nhất của khách), vùng phụ kiểm tra đã xử lý chưa: nếu đã, trả kết quả cũ; nếu chưa, ghi với điều kiện attribute_not_exists(idempotencyKey) để không ghi hai lần. Fencing đảm bảo vùng phụ chỉ ghi sau khi xác nhận vùng chính đã chết, tránh hai vùng cùng ghi thanh toán dữ liệu trôi lệch, trừ tiền hai lần.
+
+### Mã Java: kiểm tra idempotency trước khi ghi (≤ 30 dòng)
+~~~java
+var key = "IDEMP#" + request.getIdempotencyKey();
+var get = GetItemRequest.builder().tableName("payments")
+    .key(Map.of("pk", AttributeValue.fromS(key))).build();
+if (ddb.getItem(get).item() != null) {
+    return layKetQuaCu(key);
+}
+var put = PutItemRequest.builder().tableName("payments")
+    .item(Map.of("pk", AttributeValue.fromS(key), "sk", AttributeValue.fromS(request.getSk()),
+        "amount", AttributeValue.fromN(String.valueOf(request.getAmount()))))
+    .conditionExpression("attribute_not_exists(pk)")
+    .build();
+ddb.putItem(put);
+~~~
+
+### RPO và RTO cụ thể
+- RPO: dưới 5 giây (Aurora Global Database lag thường dưới 1 giây), chấp nhận được cho thanh toán. Không dùng RDS cross-region read replica cho thanh toán vì lag vài giây đến phút và promote thủ công.
+- RTO: khoảng 10 phút (promote scale DNS TTL 60 giây). Giữ warm standby 24 task và TTL thấp trước sự cố để rút RTO.
+- Hai con số này do business ký, kỹ thuật chỉ nói chi phí để đạt.
+
+### Chi phí vùng phụ (tham khảo, ap-southeast-1 + ap-southeast-3)
+| Hạng mục | Một region | Active-passive | Chênh |
+|---|---|---|---|
+| Aurora primary + 1 read replica | 700 USD | 700 USD | 0 |
+| Aurora Global Database (secondary storage + I/O) | 0 | 250-350 USD | +300 |
+| Compute ECS vùng phụ (1-2 task warm standby) | 430 USD | 500 USD | +70 |
+| Route 53 ARC + health check | 0 | 30-50 USD | +40 |
+| Data transfer cross-region (replication) | 0 | 50-100 USD | +75 |
+| Tổng | 1130 USD | 1630 USD | +500 USD (~45%) |
+
+Con số thay đổi theo lưu lượng ghi, kích thước Aurora, số AZ. Nguyên tắc: active-passive thường tốn thêm 30-50% so với một region, rẻ hơn active-active.
+
+### Lỗi hay gặp
+- Failback tự động: vùng chính sửa xong đã nhận giao dịch, về chính ngay không kiểm tra dữ liệu trôi lệch. Cách tránh: failback có kiểm soát, xác nhận dữ liệu, chuyển ngược theo lịch trình.
+- Quên idempotency key: khách gửi lại do mạng chậm, hệ thống xử lý hai lần và trừ tiền hai lần. Cách tránh: sinh idempotency key ở client, kiểm tra trước khi ghi, dùng condition_expression.
+- DNS TTL dài: vùng phụ đã sẵn sàng nhưng khách vẫn gọi vùng chính thêm hàng chục phút. Cách tránh: đặt TTL thấp (30-60 giây) cho bản ghi failover.
+- Chưa diễn thực failover: RTO trên giấy không có giá trị. Cách tránh: diễn thực định kỳ, bấm giờ, ghi lại RPO/RTO thực.
+
+### Ví dụ đời thực
+Một cổng thanh toán xử lý 2000 giao dịch/giây, dữ liệu Aurora ap-southeast-1. Cơ quan quản lý yêu cầu RPO dưới 1 phút, RTO dưới 15 phút. Đội dựng Aurora Global Database sang ap-southeast-3, ECS vùng phụ 2 task warm standby, Route 53 ARC TTL 60 giây, tất cả bằng IaC. Họ diễn thực failover: kill primary, promote secondary, scale, chuyển Route 53 mất 7 phút 40 giây, RPO đo được 0,8 giây. Chi phí tăng khoảng 480 USD/tháng (~40%). Ba tháng sau, sự cố mạng thật ở vùng chính: failover trong 7 phút, không mất giao dịch nào quá 1 giây. Failback tuần tự: kiểm tra dữ liệu vùng chính đã đồng bộ, nâng database thành primary lại, scale vùng phụ xuống, trả Route 53 vào giờ thấp điểm. Không có giao dịch bị trùng hay mất trong quá trình failback.
+
+### Trả lời mẫu khi phỏng vấn
+Với hệ thống thanh toán, tôi chọn active-passive thay vì active-active vì thanh toán cần nhất quán mạnh và giao dịch không được ghi hai lần, còn active-active buộc tôi giải quyết xung đột đa vùng quá phức tạp và dễ sai. Tôi dùng Aurora Global Database: primary ap-southeast-1, secondary ap-southeast-3, lag thường dưới 1 giây nên RPO dưới 5 giây, chấp nhận được cho tiền. RTO tôi đặt dưới 10 phút: hạ tầng vùng phụ dựng sẵn bằng IaC, 24 task warm standby, khi sự cố chỉ cần promote secondary thành primary, scale compute và chuyển Route 53 ARC (TTL 60 giây). Chi phí vùng phụ tăng khoảng 30-50% so với một vùng, chi tiết: Aurora Global Database +250-350 USD, compute standby +70 USD, ARC +30-50 USD, data transfer +50-100 USD. Giao dịch đang triển khai xử lý bằng idempotency key (client sinh, kiểm tra trước khi ghi, condition_expression) và vùng phụ chỉ ghi sau khi xác nhận vùng chính đã chết (fencing), tránh trừ tiền hai lần. Failback làm có kiểm soát, không tự động, và tôi diễn thực failover mỗi quý để biết RPO/RTO thực, không chỉ con số trên giấy.
+
+> Senior tip: với thanh toán, RTO thực sự quan trọng nhất không phải thời gian promote database trên console, mà là thời gian từ sự cố đến lúc giao dịch mới được ghi thành công ở vùng phụ hãy bấm giờ và đưa vào runbook. Luôn theo dõi Aurora Global Database replication lag bằng CloudWatch: nếu lag tăng, RPO đang bị đe dọa mà chưa ai biết. Và failback phải có kiểm soát, không bao giờ tự động.`,
+  follow: [
+    'Vì sao không failback tự động ngay khi vùng chính sống lại?',
+    'Idempotency key cross-region thiết kế ra sao để không trừ tiền hai lần?',
+    'Pilot light vs warm standby: trade-off chi phí và RTO ra sao?'
+  ],
+  tags: ['multi-region', 'active-passive', 'Aurora Global Database', 'RPO', 'RTO', 'failback', 'idempotency', 'fencing', 'thanh toán']
 }
 );
