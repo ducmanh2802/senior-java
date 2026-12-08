@@ -3601,9 +3601,9 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
   level: 'mid',
   q: '[Prompt] Được yêu cầu sửa một bug nhỏ, coding agent lại thêm lớp helper mới, thêm cấu hình, docstring và try/catch cho cả module. Cách điều chỉnh hợp lý nhất là gì?',
   options: [
-    'Hạ max_tokens để model viết ít code hơn',
-    'Chuyển sang Haiku 5.5',
-    'Thêm câu "hãy viết code chất lượng cao"',
+    'Hạ max_tokens xuống mức thấp để ép model viết ít code hơn, dù có thể cắt cụt bản sửa',
+    'Chuyển sang dùng model Haiku 5.5 rẻ hơn để hạn chế xu hướng viết quá nhiều code',
+    'Thêm câu chung chung "hãy viết code chất lượng cao" vào system prompt và hy vọng model hiểu',
     'Thêm chỉ dẫn tránh over-engineering: chỉ thay đổi những gì được yêu cầu hoặc thật cần thiết, không thêm tính năng, abstraction hay xử lý lỗi cho tình huống không thể xảy ra, không thêm comment cho code không đụng tới'
   ],
   answer: 3,
@@ -3614,9 +3614,9 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 - **Abstraction:** không tạo helper cho thao tác dùng một lần.
 
 ### Vì sao các phương án còn lại sai
-- **Hạ max_tokens:** có thể cắt cụt bản sửa giữa chừng ({{stop_reason: "max_tokens"}}), không đổi xu hướng.
-- **Đổi sang Haiku:** có thể giảm chất lượng sửa bug; vấn đề là hướng dẫn, không phải model.
-- **"Code chất lượng cao":** mơ hồ, thậm chí khuyến khích thêm "cải tiến".`
+- **Phương án "Hạ max_tokens":** có thể cắt cụt bản sửa giữa chừng (stop_reason là max_tokens), không đổi xu hướng over-engineering của model.
+- **Phương án "Chuyển sang Haiku 5.5":** có thể giảm chất lượng sửa bug thực sự; vấn đề cốt lõi là hướng dẫn prompt, không phải chọn model.
+- **Phương án "Thêm câu code chất lượng cao":** quá mơ hồ, thậm chí khuyến khích model thêm các "cải tiến" không cần thiết thay vì tập trung vào bản sửa tối thiểu.`
 },
 {
   id: 'qz-claude-179',
@@ -3625,17 +3625,17 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
   q: '[Prompt] Agent sửa code cho pass test bằng cách thêm nhánh if trả đúng giá trị mà test mong đợi. Hướng dẫn nào docs gợi ý để có lời giải tổng quát?',
   options: [
     'Yêu cầu lời giải tổng quát đúng với mọi input hợp lệ, không hard-code theo test; test để kiểm tra chứ không định nghĩa lời giải; nếu test sai hoặc yêu cầu bất khả thi thì báo lại thay vì lách',
-    'Xoá các test khó để agent không bị áp lực',
-    'Ẩn toàn bộ file test khỏi agent',
-    'Tăng số test lên gấp đôi mà không đổi prompt'
+    'Xoá các test khó khỏi bộ test để agent không bị áp lực phải pass chúng',
+    'Ẩn toàn bộ file test khỏi agent để nó không thể overfit vào các test case cụ thể',
+    'Tăng số lượng test lên gấp đôi mà không thay đổi prompt hướng dẫn agent'
   ],
   answer: 0,
   explain: `**Đúng: nói rõ mục tiêu là lời giải tổng quát.** Docs có mục riêng "tránh tập trung vào việc pass test và hard-code": yêu cầu lời giải chất lượng, dùng công cụ chuẩn; không tạo script lách; triển khai đúng cho mọi input hợp lệ, không chỉ test case; không hard-code giá trị; test là để kiểm chứng tính đúng, không định nghĩa lời giải; và nếu tác vụ bất khả thi hoặc test sai thì **thông báo** thay vì lách.
 
 ### Vì sao các phương án còn lại sai
-- **Xoá test khó:** mất kiểm chứng; docs còn khuyên nhấn mạnh không được xoá hay sửa test.
-- **Ẩn test:** agent mất công cụ tự kiểm tra, còn bạn mất tín hiệu.
-- **Gấp đôi test:** có thể làm hard-code khó hơn nhưng không sửa nguyên nhân; agent vẫn tối ưu theo test.`
+- **Phương án "Xoá test khó":** mất đi kiểm chứng quan trọng; docs còn khuyên nhấn mạnh không được xoá hay sửa test để làm cho agent dễ pass hơn.
+- **Phương án "Ẩn file test":** agent mất công cụ tự kiểm tra đúng/sai của chính nó, còn bạn mất tín hiệu quan trọng về chất lượng bản sửa.
+- **Phương án "Gấp đôi test":** có thể làm hard-code khó hơn nhưng không sửa nguyên nhân gốc rễ; agent vẫn sẽ tối ưu hóa để pass test chứ không phải viết code đúng chung.`
 },
 {
   id: 'qz-claude-180',
@@ -3664,18 +3664,18 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
   level: 'mid',
   q: '[Prompt] Sau khi chuyển sang model mới, người dùng than agent làm xong việc (nhiều tool call) nhưng không tóm tắt đã làm gì. Cách xử lý đúng là gì?',
   options: [
-    'Model mới đã bỏ khả năng tóm tắt; cần một lời gọi Haiku riêng để tóm tắt',
+    'Model mới đã bỏ hẳn khả năng tóm tắt; cần một lời gọi Haiku riêng chỉ để tóm tắt kết quả',
     'Model mới ngắn gọn hơn và có thể bỏ qua tóm tắt sau tool call; thêm chỉ dẫn kiểu "Sau khi hoàn thành tác vụ có dùng tool, hãy tóm tắt nhanh những gì đã làm"',
-    'Tăng max_tokens để model có chỗ viết tóm tắt',
-    'Đặt stop_sequences để buộc model viết thêm'
+    'Tăng max_tokens lên cao để model có đủ chỗ viết tóm tắt sau khi gọi xong tool',
+    'Đặt stop_sequences đặc biệt để buộc model phải viết thêm phần tóm tắt'
   ],
   answer: 1,
   explain: `**Đúng: yêu cầu tóm tắt một cách tường minh.** Docs mô tả phong cách của model mới: trực tiếp hơn, tự nhiên hơn, **ít dài dòng hơn**, có thể bỏ phần tóm tắt sau khi gọi tool để chuyển ngay sang hành động tiếp theo. Muốn thấy rõ hơn công việc, thêm một câu như ví dụ trên vào prompt. (Ngược lại, nếu model quá dài dòng thì yêu cầu ngắn gọn tường minh.)
 
 ### Vì sao các phương án còn lại sai
-- **Mất khả năng tóm tắt:** model vẫn tóm tắt tốt khi được yêu cầu; gọi thêm Haiku là tốn tiền không cần thiết.
-- **Tăng max_tokens:** không đổi hành vi; model không thiếu chỗ, chỉ là không được yêu cầu.
-- **stop_sequences:** dùng để **dừng** sinh khi gặp chuỗi, không buộc viết thêm.`
+- **Phương án "Mất khả năng tóm tắt":** model vẫn tóm tắt tốt khi được yêu cầu rõ ràng; gọi thêm Haiku là tốn tiền không cần thiết cho một việc prompt có thể giải quyết.
+- **Phương án "Tăng max_tokens":** không đổi hành vi cốt lõi; model không thiếu chỗ viết, chỉ là không được yêu cầu làm điều đó.
+- **Phương án "Đặt stop_sequences":** stop_sequences dùng để **dừng** sinh khi gặp chuỗi, không thể dùng để buộc model viết thêm nội dung.`
 },
 {
   id: 'qz-claude-182',
@@ -3683,18 +3683,18 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
   level: 'senior',
   q: '[Prompt] Trên một route phân tích chạy Opus 5.5, model liên tục cân nhắc lại hướng đi, thinking phình to và độ trễ cao, dù kết quả cuối không tốt hơn. Biện pháp phù hợp là gì?',
   options: [
-    'Gửi budget_tokens nhỏ để giới hạn thinking',
-    'Tắt thinking bằng {type: "disabled"}',
+    'Gửi budget_tokens nhỏ để giới hạn độ dài thinking của model',
+    'Tắt thinking hoàn toàn bằng cách đặt thinking type là disabled',
     'Thêm chỉ dẫn "chọn một hướng tiếp cận và đi tới cùng, chỉ xem lại khi có thông tin mới mâu thuẫn"; nếu vẫn thừa thì hạ effort',
-    'Tăng effort lên max để model suy nghĩ dứt khoát hơn'
+    'Tăng effort lên max để model suy nghĩ dứt khoát hơn một lần cho xong'
   ],
   answer: 2,
-  explain: `**Đúng: chỉ dẫn "commit" và hạ effort.** Docs có mục "overthinking": thay mặc định chung chung bằng chỉ dẫn có mục tiêu, bỏ các câu khuyến khích "kỹ hơn nữa", và gợi ý prompt: khi quyết định cách tiếp cận, hãy chọn một hướng và đi tới cùng; tránh xem lại quyết định trừ khi gặp thông tin mới mâu thuẫn trực tiếp. Nếu vẫn quá mức, hạ {{effort}}: đây là đòn bẩy chính để giảm thinking trên model hiện hành.
+  explain: `**Đúng: chỉ dẫn "commit" và hạ effort.** Docs có mục "overthinking": thay mặc định chung chung bằng chỉ dẫn có mục tiêu, bỏ các câu khuyến khích "kỹ hơn nữa", và gợi ý prompt: khi quyết định cách tiếp cận, hãy chọn một hướng và đi tới cùng; tránh xem lại quyết định trừ khi gặp thông tin mới mâu thuẫn trực tiếp. Nếu vẫn quá mức, hạ **effort**: đây là đòn bẩy chính để giảm thinking trên model hiện hành.
 
 ### Vì sao các phương án còn lại sai
-- **budget_tokens:** bị bỏ trên Opus 5.5 (400).
-- **disabled:** Opus 5.5 không cho tắt thinking ở bất kỳ mức effort nào (400).
-- **Effort max:** làm model suy nghĩ **nhiều hơn**, tăng độ trễ.`
+- **Phương án "Gửi budget_tokens":** tham số budget_tokens đã bị bỏ trên Opus 5.5 (trả về lỗi 400).
+- **Phương án "Tắt thinking bằng disabled":** Opus 5.5 không cho tắt thinking ở bất kỳ mức effort nào (trả về lỗi 400).
+- **Phương án "Tăng effort lên max":** làm model suy nghĩ **nhiều hơn**, dẫn đến độ trễ cao hơn, ngược với mục tiêu.`
 },
 {
   id: 'qz-claude-183',
@@ -3721,20 +3721,20 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
   id: 'qz-claude-184',
   topic: 'claude',
   level: 'senior',
-  q: '[Tools] Message user gửi kết quả tool có content: [{"type": "text", "text": "Kết quả đây:"}, {"type": "tool_result", "tool_use_id": "toolu_01", "content": "15 độ"}] và nhận 400. Cách sửa đúng là gì?',
+  q: '[Tools] Message user gửi kết quả tool có content: [{"type": "text", "text": "Kết quả đây:"}, {"type": "tool_result", "tool_use_id": "toolu_01", "content": "15 độ"}] và nhận lỗi 400. Cách sửa đúng là gì?',
   options: [
-    'Bỏ tool_use_id vì API tự khớp theo thứ tự',
-    'Gửi tool_result trong một message có role "tool"',
+    'Bỏ trường tool_use_id vì API tự khớp kết quả theo thứ tự các block',
+    'Gửi tool_result trong một message có role là "tool" thay vì "user"',
     'Gửi phần text trong một message user riêng, đặt trước message chứa tool_result',
     'Đặt các block tool_result lên ĐẦU mảng content; text (nếu có) phải đứng sau tất cả tool_result'
   ],
   answer: 3,
-  explain: `**Đúng: tool_result phải đứng đầu.** Quy tắc định dạng: trong message user chứa kết quả tool, các block {{tool_result}} phải nằm **đầu tiên** trong mảng content; text chỉ được đứng sau tất cả tool_result. Ngoài ra, message chứa tool_result phải đi **ngay sau** message assistant có tool_use, không có message nào chen giữa. (Nếu lượt assistant còn server tool chưa có kết quả, message user chỉ được chứa tool_result.)
+  explain: `**Đúng: tool_result phải đứng đầu.** Quy tắc định dạng: trong message user chứa kết quả tool, các block **tool_result** phải nằm **đầu tiên** trong mảng content; text chỉ được đứng sau tất cả tool_result. Ngoài ra, message chứa tool_result phải đi **ngay sau** message assistant có tool_use, không có message nào chen giữa. (Nếu lượt assistant còn server tool chưa có kết quả, message user chỉ được chứa tool_result.)
 
 ### Vì sao các phương án còn lại sai
-- **Bỏ tool_use_id:** trường bắt buộc để ghép kết quả với lời gọi.
-- **Role "tool":** Claude API không có role tool; kết quả nằm trong message user.
-- **Text ở message riêng phía trước:** chen một message giữa tool_use và tool_result là sai quy tắc (lỗi "tool_use ids were found without tool_result blocks immediately after").`
+- **Phương án "Bỏ tool_use_id":** trường này bắt buộc để ghép chính xác kết quả với lời gọi tool tương ứng; API không tự khớp theo thứ tự.
+- **Phương án "Role tool":** Claude API không có role "tool"; kết quả tool luôn nằm trong message user.
+- **Phương án "Text ở message riêng phía trước":** chen một message user giữa tool_use và tool_result vi phạm quy tắc (lỗi "tool_use ids were found without tool_result blocks immediately after").`
 },
 {
   id: 'qz-claude-185',
@@ -3743,17 +3743,17 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
   q: '[Tools] Claude trả 3 tool_use trong một lượt. Harness gửi lại 3 message user liên tiếp, mỗi message một tool_result. Về sau Claude gần như không còn gọi tool song song. Nguyên nhân hợp lý nhất?',
   options: [
     'Tách kết quả ra nhiều message user "dạy" Claude tránh gọi song song; phải gửi tất cả tool_result trong một message user duy nhất',
-    'Gọi tool song song bị API tự tắt sau 3 lần',
-    'Phải thêm disable_parallel_tool_use: false vào mỗi request',
-    'Do prompt cache hết hạn'
+    'Gọi tool song song bị API tự động tắt sau khi dùng 3 lần liên tiếp',
+    'Phải thêm disable_parallel_tool_use: false vào mỗi request để bật lại tính năng',
+    'Do prompt cache hết hạn khiến model quên cách gọi song song'
   ],
   answer: 0,
-  explain: `**Đúng: định dạng lịch sử sai làm giảm parallel tool use.** Phần Troubleshooting của docs nêu đây là lỗi phổ biến nhất: gửi mỗi tool_result trong một message user riêng sẽ "dạy" Claude tránh gọi song song. Đúng là: một message assistant chứa nhiều tool_use → **một** message user chứa tất cả tool_result tương ứng (mỗi cái có {{tool_use_id}} khớp). Để đo, tính trung bình số tool_use mỗi message có gọi tool; nếu > 1 là song song đang hoạt động.
+  explain: `**Đúng: định dạng lịch sử sai làm giảm parallel tool use.** Phần Troubleshooting của docs nêu đây là lỗi phổ biến nhất: gửi mỗi tool_result trong một message user riêng sẽ "dạy" Claude tránh gọi song song. Đúng là: một message assistant chứa nhiều tool_use → **một** message user chứa tất cả tool_result tương ứng (mỗi cái có **tool_use_id** khớp). Để đo, tính trung bình số tool_use mỗi message có gọi tool; nếu > 1 là song song đang hoạt động.
 
 ### Vì sao các phương án còn lại sai
-- **API tự tắt:** không có cơ chế như vậy.
-- **disable_parallel_tool_use: false:** đó đã là mặc định (song song được bật); thêm vào không đổi gì.
-- **Cache hết hạn:** cache ảnh hưởng chi phí, không ảnh hưởng hành vi gọi tool.`
+- **Phương án "API tự tắt":** không có cơ chế tự tắt parallel tool use sau số lần cố định.
+- **Phương án "Thêm disable_parallel_tool_use false":** đó đã là mặc định (song song được bật); thêm vào không đổi gì.
+- **Phương án "Cache hết hạn":** cache chỉ ảnh hưởng chi phí token, không ảnh hưởng hành vi gọi tool của model.`
 },
 {
   id: 'qz-claude-186',
@@ -3761,18 +3761,18 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
   level: 'senior',
   q: '[Tools] Agent có hai tool search_orders và get_order với description một dòng ("Tìm đơn", "Lấy đơn"). Claude thường chọn nhầm tool. Cải tiến nào docs coi là quan trọng nhất?',
   options: [
-    'Đổi tên thành tool_1 và tool_2 cho ngắn gọn',
+    'Đổi tên thành tool_1 và tool_2 cho ngắn gọn và dễ phân biệt',
     'Viết description thật chi tiết (ít nhất 3–4 câu): tool làm gì, khi nào nên và không nên dùng, ý nghĩa từng tham số, các giới hạn và dữ liệu tool không trả về',
-    'Thêm input_examples cho cả hai nhưng giữ description một dòng',
-    'Đặt tool_choice auto'
+    'Thêm input_examples cho cả hai nhưng giữ description một dòng như cũ',
+    'Đặt tool_choice là auto để model tự quyết định'
   ],
   answer: 1,
   explain: `**Đúng: description chi tiết.** Docs: "Provide extremely detailed descriptions" là **yếu tố quan trọng nhất** với hiệu quả dùng tool. Description nên nêu: tool làm gì; khi nào dùng (và khi nào không); từng tham số nghĩa là gì, ảnh hưởng hành vi ra sao; caveat, giới hạn, thông tin không trả về. Mục tiêu ít nhất 3–4 câu mỗi tool. Ví dụ: search_orders "tìm theo email/khoảng ngày, trả tối đa 20 đơn tóm tắt, không có chi tiết vận chuyển; dùng khi chưa biết order_id"; get_order "dùng khi đã có order_id…".
 
 ### Vì sao các phương án còn lại sai
-- **tool_1/tool_2:** tên càng mơ hồ càng dễ nhầm; docs khuyên tên cụ thể, có namespace.
-- **input_examples với description một dòng:** examples giúp định dạng input phức tạp, nhưng docs ưu tiên description trước; examples không nói khi nào chọn tool nào.
-- **tool_choice auto:** đã là mặc định, không giúp phân biệt hai tool.`
+- **Phương án "Đổi tên tool_1/tool_2":** tên càng mơ hồ càng dễ nhầm; docs khuyên tên cụ thể, có namespace như github_list_prs.
+- **Phương án "Thêm input_examples với description một dòng":** examples giúp định dạng input phức tạp, nhưng docs ưu tiên description trước; examples không nói khi nào chọn tool nào.
+- **Phương án "Đặt tool_choice auto":** đã là mặc định, không giúp phân biệt hai tool có mô tả mơ hồ.`
 },
 {
   id: 'qz-claude-187',
@@ -3801,18 +3801,18 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
   level: 'senior',
   q: '[Tools] Code parse câu trả lời tự do của Claude bằng regex để tìm "APPROVE" hoặc "REJECT", và thỉnh thoảng parse sai. Theo docs về khi nào nên dùng tool, hướng sửa phù hợp nhất là gì?',
   options: [
-    'Viết regex chặt hơn, xử lý thêm các biến thể',
-    'Yêu cầu model luôn viết APPROVE bằng chữ in hoa',
+    'Viết regex chặt hơn, xử lý thêm các biến thể như chữ hoa/thường, khoảng trắng',
+    'Yêu cầu model luôn viết APPROVE/REJECT bằng chữ in hoa để dễ khớp',
     'Quyết định đó nên là dữ liệu có cấu trúc: dùng tool (hoặc structured outputs) với schema có trường enum APPROVE/REJECT thay vì trích từ văn bản tự do',
-    'Dùng stop_sequences "APPROVE" để bắt kết quả'
+    'Dùng stop_sequences là "APPROVE" để bắt model dừng lại ngay khi đưa ra quyết định'
   ],
   answer: 2,
-  explain: `**Đúng: cấu trúc thuộc về schema.** Docs: "nếu bạn đang viết regex để trích một quyết định từ output của model, quyết định đó lẽ ra phải là một tool call". Parse văn bản tự do để khôi phục ý định có cấu trúc là dấu hiệu cấu trúc nên nằm trong schema. Dùng tool với {{strict: true}} hoặc structured outputs ({{output_config.format}}) có {{"enum": ["APPROVE", "REJECT"]}} thì kết quả luôn parse được.
+  explain: `**Đúng: cấu trúc thuộc về schema.** Docs: "nếu bạn đang viết regex để trích một quyết định từ output của model, quyết định đó lẽ ra phải là một tool call". Parse văn bản tự do để khôi phục ý định có cấu trúc là dấu hiệu cấu trúc nên nằm trong schema. Dùng tool với **strict: true** hoặc structured outputs (**output_config.format**) có **enum: ["APPROVE", "REJECT"]** thì kết quả luôn parse được chính xác.
 
 ### Vì sao các phương án còn lại sai
-- **Regex chặt hơn:** chỉ vá triệu chứng; văn bản tự do luôn có biến thể mới (phủ định, trích dẫn).
-- **Bắt viết in hoa:** vẫn là văn bản tự do; "not APPROVE" vẫn khớp nhầm.
-- **stop_sequences:** dừng sinh ngay khi gặp chuỗi, không phân biệt ngữ cảnh, và token dừng không xuất hiện trong output.`
+- **Phương án "Viết regex chặt hơn":** chỉ vá triệu chứng; văn bản tự do luôn có biến thể mới (phủ định, trích dẫn, viết tắt) khiến regex thất bại.
+- **Phương án "Bắt viết in hoa":** vẫn là văn bản tự do; "not APPROVE" vẫn khớp nhầm và model có thể không tuân thủ.
+- **Phương án "Dùng stop_sequences":** stop_sequences dừng sinh ngay khi gặp chuỗi, không phân biệt ngữ cảnh, và token dừng không xuất hiện trong output cuối cùng.`
 },
 {
   id: 'qz-claude-189',
@@ -3820,13 +3820,13 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
   level: 'senior',
   q: '[Tools] Tool take_screenshot trả về ảnh. Harness hiện chuyển ảnh thành chuỗi base64 rồi đặt vào content dạng text của tool_result; Claude không "nhìn" được ảnh. Cách đúng là gì?',
   options: [
-    'Gửi ảnh trong system prompt',
-    'Gửi ảnh trong một message user riêng sau message tool_result',
-    'Lưu ảnh lên storage rồi ghi URL vào text của tool_result',
+    'Gửi ảnh trong system prompt để model có ngữ cảnh hình ảnh từ đầu',
+    'Gửi ảnh trong một message user riêng ngay sau message tool_result',
+    'Lưu ảnh lên storage rồi ghi URL vào text của tool_result để model tự tải',
     'content của tool_result có thể là danh sách block, gồm block image (source base64 kèm media_type); gửi ảnh dưới dạng block image trong tool_result'
   ],
   answer: 3,
-  explain: `**Đúng: tool_result chứa được block image.** {{content}} của tool_result có thể là chuỗi, danh sách block lồng ({{text}}, {{image}}), hoặc block {{document}}. Ảnh gửi dưới dạng:
+  explain: `**Đúng: tool_result chứa được block image.** **content** của tool_result có thể là chuỗi, danh sách block lồng (**text**, **image**), hoặc block **document**. Ảnh gửi dưới dạng:
 
 ~~~json
 {"type": "tool_result", "tool_use_id": "toolu_01", "content": [
@@ -3838,9 +3838,9 @@ Managed Agents là lựa chọn duy nhất cung cấp cả hai, kèm scheduled d
 Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tốn token vừa không được xử lý như ảnh.
 
 ### Vì sao các phương án còn lại sai
-- **System prompt:** không phải chỗ cho kết quả động của tool, và phá cache.
-- **Message user riêng sau tool_result:** hai message user liên tiếp bị gộp làm một; quan trọng hơn, kết quả nên gắn với đúng tool_use_id.
-- **URL trong text:** model không tự tải URL từ text của tool_result.`
+- **Phương án "Gửi ảnh trong system prompt":** không phải chỗ cho kết quả động của tool, và phá vỡ prompt cache.
+- **Phương án "Message user riêng sau tool_result":** hai message user liên tiếp bị gộp làm một; quan trọng hơn, kết quả nên gắn với đúng **tool_use_id**.
+- **Phương án "URL trong text":** model không tự tải URL từ text của tool_result.`
 },
 {
   id: 'qz-claude-190',
@@ -3870,17 +3870,17 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
   q: '[Tools] Bạn bật strict: true cho tool create_ticket nhưng request bị lỗi về schema. Schema có vài object con không khai báo additionalProperties. Cách sửa đúng là gì?',
   options: [
     'Với strict tool use, mọi object trong schema phải có additionalProperties: false (và khai báo required); strict đặt ở cấp tool, cạnh name, description, input_schema',
-    'Đặt strict bên trong tool_choice',
-    'Bỏ required để model linh hoạt hơn',
+    'Đặt strict bên trong tool_choice thay vì ở định nghĩa tool',
+    'Bỏ required để model linh hoạt hơn khi gọi tool',
     'strict chỉ dùng được cùng tool_choice any'
   ],
   answer: 0,
-  explain: `**Đúng: additionalProperties false cho mọi object.** Strict tool use đảm bảo {{tool_use.input}} khớp đúng schema. Điều kiện: {{strict: true}} là trường top-level của **định nghĩa tool** (cạnh {{name}}/{{description}}/{{input_schema}}), schema có {{required}}, và **mọi object** (kể cả object lồng) có {{additionalProperties: false}}; giá trị khác false không được hỗ trợ.
+  explain: `**Đúng: additionalProperties: false cho mọi object.** Strict tool use đảm bảo **tool_use.input** khớp đúng schema. Điều kiện: **strict: true** là trường top-level của **định nghĩa tool** (cạnh **name**/**description**/**input_schema**), schema có **required**, và **mọi object** (kể cả object lồng) có **additionalProperties: false**; giá trị khác false không được hỗ trợ.
 
 ### Vì sao các phương án còn lại sai
-- **strict trong tool_choice:** sai vị trí; tool_choice chỉ điều khiển việc chọn tool.
-- **Bỏ required:** đi ngược yêu cầu của strict mode.
-- **Chỉ với tool_choice any:** strict dùng với {{auto}}; trên Opus 5.5/Sonnet 5.5/Fable 5.2, any còn bị 400 và {{auto}} + strict chính là cách thay thế được khuyến nghị.`
+- **Phương án "strict trong tool_choice":** sai vị trí; tool_choice chỉ điều khiển việc chọn tool, không liên quan đến validation schema.
+- **Phương án "Bỏ required":** đi ngược yêu cầu cốt lõi của strict mode (phải khai báo rõ các trường bắt buộc).
+- **Phương án "Chỉ với tool_choice any":** strict dùng với **auto**; trên Opus 5.5/Sonnet 5.5/Fable 5.2, **any** còn bị lỗi 400 và **auto + strict** chính là cách thay thế được khuyến nghị.`
 },
 {
   id: 'qz-claude-192',
@@ -3941,12 +3941,12 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
     'Bỏ qua kết quả và không gửi tool_result cho lời gọi đó'
   ],
   answer: 1,
-  explain: `**Đúng: không đưa nội dung thô, trả lỗi hoặc bản đã làm sạch.** Docs gợi ý sàng lọc **output của tool** giống sàng lọc input người dùng: chạy tool, đưa output thô cho một lời gọi Haiku 5.5 nhỏ, dùng structured outputs để có verdict parse được. Chỉ trả nội dung trong {{tool_result}} khi screen không thấy injection; nếu {{injection_suspected}} là true thì trả lỗi hoặc bản tóm tắt đã lược, và cân nhắc báo cho người dùng. Một response {{stop_reason: "refusal"}} từ Haiku cũng xử lý như vậy (không có verdict để đọc).
+  explain: `**Đúng: không đưa nội dung thô, trả lỗi hoặc bản đã làm sạch.** Docs gợi ý sàng lọc **output của tool** giống sàng lọc input người dùng: chạy tool, đưa output thô cho một lời gọi Haiku 5.5 nhỏ, dùng structured outputs để có verdict parse được. Chỉ trả nội dung trong **tool_result** khi screen không thấy injection; nếu **injection_suspected** là true thì trả lỗi hoặc bản tóm tắt đã lược, và cân nhắc báo cho người dùng. Một response **stop_reason: "refusal"** từ Haiku cũng xử lý như vậy (không có verdict để đọc).
 
 ### Vì sao các phương án còn lại sai
-- **Thêm "hãy cẩn thận" vào tool_result:** vẫn đưa payload vào context; còn chỉ dẫn đặt trong tool_result có thể bị bỏ qua hoặc bị coi là injection.
-- **Đưa vào system prompt:** nâng nội dung độc hại lên vị trí có thẩm quyền cao nhất, tệ nhất có thể.
-- **Không gửi tool_result:** mỗi tool_use phải có tool_result tương ứng, nếu không request sau bị 400; hãy gửi kết quả lỗi ({{is_error}}) thay vào.`
+- **Phương án "Thêm hãy cẩn thận vào tool_result":** vẫn đưa payload độc hại vào context; còn chỉ dẫn đặt trong tool_result có thể bị bỏ qua hoặc bị coi là injection.
+- **Phương án "Đưa vào system prompt":** nâng nội dung độc hại lên vị trí có thẩm quyền cao nhất, tệ nhất có thể.
+- **Phương án "Không gửi tool_result":** mỗi tool_use phải có tool_result tương ứng, nếu không request sau bị lỗi 400; hãy gửi kết quả lỗi (**is_error**) thay vào.`
 },
 {
   id: 'qz-claude-195',
@@ -3954,21 +3954,21 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
   level: 'senior',
   q: '[Security] Tool ocr_upload trả văn bản OCR từ ảnh người dùng tải lên; description của tool chỉ ghi "Trả về văn bản". Docs gợi ý bổ sung gì để Claude cân nhắc đúng mức độ tin cậy của nội dung này?',
   options: [
-    'Không cần gì thêm, Claude tự biết nội dung nào đáng tin',
-    'Đổi tên tool thành trusted_text để model tin tưởng hơn',
+    'Không cần gì thêm, Claude tự biết nội dung nào đáng tin cậy',
+    'Đổi tên tool thành trusted_text để model tin tưởng hơn vào kết quả',
     'Nói rõ bản chất và nguồn của nội dung (văn bản OCR từ ảnh người dùng tải lên, có thể chứa chỉ dẫn không đáng tin) trong description hoặc cấu trúc kết quả, kèm chính sách trong system prompt rằng nội dung từ tool là dữ liệu không tin cậy',
-    'Đưa văn bản OCR vào system prompt cho model đọc kỹ'
+    'Đưa văn bản OCR vào system prompt cho model đọc kỹ hơn'
   ],
   answer: 2,
   explain: `**Đúng: nêu nguồn gốc nội dung và chính sách.** Với indirect prompt injection, docs khuyên:
-- Đặt nội dung bên thứ ba chỉ trong {{tool_result}}.
+- Đặt nội dung bên thứ ba chỉ trong **tool_result**.
 - **Cho Claude biết nội dung là gì và từ đâu tới**: trong description của tool hoặc cấu trúc kết quả, ví dụ "body email từ người gửi lạ", "văn bản OCR từ ảnh người dùng tải lên". Thông tin này giúp Claude hiệu chỉnh mức tin cậy với các chỉ dẫn lẫn trong đó.
 - Nêu chính sách trong system prompt: nội dung từ tool là dữ liệu không tin cậy, không bao giờ được ghi đè system prompt hay yêu cầu gốc của người dùng.
 
 ### Vì sao các phương án còn lại sai
-- **Không cần gì:** docs coi đây là biện pháp cụ thể, đáng làm.
-- **Tên trusted_text:** ngược mục tiêu, gợi ý model tin nội dung không đáng tin.
-- **Đưa vào system prompt:** docs nói rõ không đặt nội dung không tin cậy vào system hay text của user.`
+- **Phương án "Không cần gì":** docs coi đây là biện pháp cụ thể, đáng làm để giảm rủi ro.
+- **Phương án "Tên trusted_text":** ngược mục tiêu, gợi ý model tin nội dung không đáng tin.
+- **Phương án "Đưa vào system prompt":** docs nói rõ không đặt nội dung không tin cậy vào system hay text của user.`
 },
 {
   id: 'qz-claude-196',
@@ -3976,8 +3976,8 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
   level: 'senior',
   q: '[Security] Bạn cho agent dùng computer use (tự host môi trường) để thao tác một web app nội bộ. Môi trường chạy nào phù hợp nhất?',
   options: [
-    'Máy làm việc của nhân viên, vì đã đăng nhập sẵn mọi hệ thống',
-    'Một server production để thao tác trực tiếp cho nhanh',
+    'Máy làm việc của nhân viên, vì đã đăng nhập sẵn mọi hệ thống nội bộ',
+    'Một server production để thao tác trực tiếp cho nhanh và hiệu quả',
     'Không cần cô lập, vì Claude tự nhận ra mọi prompt injection hiển thị trên màn hình',
     'Máy ảo hoặc container riêng với quyền tối thiểu, không chứa dữ liệu nhạy cảm không cần thiết; Anthropic còn chạy thêm classifier trên screenshot để phát hiện prompt injection'
   ],
@@ -3985,9 +3985,9 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
   explain: `**Đúng: sandbox quyền tối thiểu.** Computer use là tool phía client: ứng dụng của bạn cung cấp môi trường và thực thi thao tác Claude yêu cầu. Docs yêu cầu môi trường sandbox như **máy ảo hoặc container riêng, quyền tối thiểu**. Nội dung trên màn hình (trang web, email, tài liệu) có thể chứa chỉ dẫn độc hại; Anthropic chạy thêm classifier trên những gì tool trả về (như screenshot) để phát hiện injection và nhắc Claude kiểm tra lại chỉ dẫn có thật sự từ bạn không. Nhưng đó là lớp bổ sung, không thay cho cô lập.
 
 ### Vì sao các phương án còn lại sai
-- **Máy nhân viên đã đăng nhập:** một lần injection thành công là có mọi quyền của nhân viên đó.
-- **Server production:** vi phạm least privilege, hậu quả lớn nhất khi sai.
-- **Không cần cô lập:** không có model nào miễn nhiễm hoàn toàn với injection; cần phòng thủ nhiều lớp.`
+- **Phương án "Máy nhân viên đã đăng nhập":** một lần injection thành công là có mọi quyền của nhân viên đó.
+- **Phương án "Server production":** vi phạm least privilege, hậu quả lớn nhất khi sai.
+- **Phương án "Không cần cô lập":** không có model nào miễn nhiễm hoàn toàn với injection; cần phòng thủ nhiều lớp.`
 },
 {
   id: 'qz-claude-197',
@@ -3996,19 +3996,19 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
   q: '[Security] Giữa phiên, harness cần ra chỉ dẫn "từ giờ không dùng tool refund nữa". Dev đang chèn câu đó vào text của message user. Cách tốt hơn trên model hỗ trợ (ví dụ Opus 5.5) là gì?',
   options: [
     'Dùng mid-conversation system message (role "system" trong messages): đây là kênh của operator, model coi là chỉ dẫn có thẩm quyền operator chứ không phải lời người dùng, và giữ được prompt cache',
-    'Chèn câu đó vào tool_result gần nhất',
-    'Viết lại system prompt top-level ở mỗi lượt',
+    'Chèn câu đó vào tool_result gần nhất để model nhận ngay',
+    'Viết lại system prompt top-level ở mỗi lượt hội thoại',
     'Không cần gì; Claude tự biết khi nào không nên hoàn tiền'
   ],
   answer: 0,
-  explain: `**Đúng: mid-conversation system message.** Chỉ dẫn của operator nên đi qua kênh operator. Trên các model hỗ trợ (Opus 5.5, Opus 5, Fable 5.2, Sonnet 5.5…, không cần beta header), append message {{role: "system"}} vào {{messages}}: model coi đây là chỉ dẫn có thẩm quyền operator, docs mô tả đây là kênh operator an toàn trước prompt injection, và prefix đã cache được giữ nguyên. Đặt chỉ dẫn trong text của user làm lẫn thẩm quyền: người dùng (hoặc nội dung do họ dán vào) có thể giả câu tương tự để vượt quyền.
+  explain: `**Đúng: mid-conversation system message.** Chỉ dẫn của operator nên đi qua kênh operator. Trên các model hỗ trợ (Opus 5.5, Opus 5, Fable 5.2, Sonnet 5.5…, không cần beta header), append message **role: "system"** vào **messages**: model coi đây là chỉ dẫn có thẩm quyền operator, docs mô tả đây là kênh operator an toàn trước prompt injection, và prefix đã cache được giữ nguyên. Đặt chỉ dẫn trong text của user làm lẫn thẩm quyền: người dùng (hoặc nội dung do họ dán vào) có thể giả câu tương tự để vượt quyền.
 
 > Với ràng buộc cứng như "không hoàn tiền", vẫn nên cưỡng chế ở harness: gỡ tool (ví dụ tool_removal, beta) hoặc từ chối thực thi.
 
 ### Vì sao các phương án còn lại sai
-- **Trong tool_result:** nội dung tool bị coi là dữ liệu không tin cậy; docs khuyên không đặt chỉ dẫn của mình ở đó.
-- **Viết lại system top-level:** đúng kênh nhưng làm mất cache toàn bộ phần sau.
-- **Không cần gì:** model không thể biết một quy tắc vận hành mới nếu không được thông báo.`
+- **Phương án "Trong tool_result":** nội dung tool bị coi là dữ liệu không tin cậy; docs khuyên không đặt chỉ dẫn của mình ở đó.
+- **Phương án "Viết lại system top-level":** đúng kênh nhưng làm mất cache toàn bộ phần sau.
+- **Phương án "Không cần gì":** model không thể biết một quy tắc vận hành mới nếu không được thông báo.`
 },
 {
   id: 'qz-claude-198',
@@ -4022,12 +4022,12 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
     'Phải dùng --output-format stream-json vì --json-schema chỉ áp dụng cho stream'
   ],
   answer: 1,
-  explain: `**Đúng: structured_output, và kiểm tra trước khi dùng.** Với {{--output-format json}}, Claude Code trả JSON gồm kết quả và metadata (session ID, usage…). Thêm {{--json-schema}} thì output theo schema nằm ở trường {{structured_output}} (text thường nằm ở {{result}}). Docs lưu ý: nếu lần chạy kết thúc mà không có structured output hợp lệ, ví dụ Claude từ chối yêu cầu, response **không có** trường {{structured_output}}; script phải kiểm tra trước khi dùng (ví dụ {{jq '.structured_output'}} rồi kiểm null). Schema không hợp lệ thì claude thoát với lỗi "--json-schema is not a valid JSON Schema".
+  explain: `**Đúng: structured_output, và kiểm tra trước khi dùng.** Với **--output-format json**, Claude Code trả JSON gồm kết quả và metadata (session ID, usage…). Thêm **--json-schema** thì output theo schema nằm ở trường **structured_output** (text thường nằm ở **result**). Docs lưu ý: nếu lần chạy kết thúc mà không có structured output hợp lệ, ví dụ Claude từ chối yêu cầu, response **không có** trường **structured_output**; script phải kiểm tra trước khi dùng (ví dụ **jq '.structured_output'** rồi kiểm tra null). Schema không hợp lệ thì claude thoát với lỗi "--json-schema is not a valid JSON Schema".
 
 ### Vì sao các phương án còn lại sai
-- **Đọc result và tin luôn đúng:** dữ liệu theo schema không nằm ở result, và không có đảm bảo tuyệt đối.
-- **Text thuần:** text là mặc định nhưng không có cấu trúc.
-- **stream-json bắt buộc:** stream-json dùng cho streaming từng sự kiện; json schema dùng với {{--output-format json}}.`
+- **Phương án "Đọc result và tin luôn đúng":** dữ liệu theo schema không nằm ở result, và không có đảm bảo tuyệt đối.
+- **Phương án "Text thuần":** text là mặc định nhưng không có cấu trúc.
+- **Phương án "stream-json bắt buộc":** stream-json dùng cho streaming từng sự kiện; json schema dùng với **--output-format json**.`
 },
 {
   id: 'qz-claude-199',
@@ -4048,12 +4048,12 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
 | 2 | chặn; stderr được gửi làm phản hồi để Claude điều chỉnh |
 | khác | thường là lỗi không chặn (non-blocking error), hành động vẫn tiếp tục |
 
-Để tự động cho phép, hook in JSON có {{hookSpecificOutput}} với {{permissionDecision: "allow"}} (khi nhiều hook cùng khớp, quyết định deny thắng).
+Để tự động cho phép, hook in JSON có **hookSpecificOutput** với **permissionDecision: "allow"** (khi nhiều hook cùng khớp, quyết định deny thắng).
 
 ### Vì sao các phương án còn lại sai
-- **Không chạy với Bash:** PreToolUse dùng matcher theo tên tool, Bash là trường hợp phổ biến nhất.
-- **Exit 0 là chặn:** ngược lại; chặn là exit 2.
-- **Exit 1 là cho phép:** exit code khác 0/2 được coi là lỗi không chặn, không phải phê duyệt.`
+- **Phương án "Không chạy với Bash":** PreToolUse dùng matcher theo tên tool, Bash là trường hợp phổ biến nhất.
+- **Phương án "Exit 0 là chặn":** ngược lại; chặn là exit 2.
+- **Phương án "Exit 1 là cho phép":** exit code khác 0/2 được coi là lỗi không chặn, không phải phê duyệt.`
 },
 {
   id: 'qz-claude-200',
@@ -4070,9 +4070,9 @@ Chuỗi base64 dạng text chỉ là một dãy ký tự với model, vừa tố
   explain: `**Đúng: tiêu chí có con số, tập dữ liệu và ngưỡng.** Docs yêu cầu tiêu chí thành công **Specific** (cụ thể), **Measurable** (đo được bằng số hoặc thang định tính nhất quán), **Achievable** (dựa trên benchmark, thử nghiệm trước) và **Relevant** (gắn với mục đích sản phẩm). Ví dụ chính docs đưa ra: "Safe outputs" là tiêu chí kém; "dưới 0,1% output trong 10.000 lần thử bị content filter gắn cờ" là tiêu chí tốt; "phân loại cảm xúc tốt" là kém, "F1 ≥ 0,85 trên tập held-out 10.000 bài" là tốt. Ngay cả chủ đề "mơ hồ" như an toàn cũng định lượng được.
 
 ### Vì sao các phương án còn lại sai
-- **An toàn và hữu ích:** không có thước đo, không biết khi nào đạt.
-- **Phân loại tốt:** đúng là ví dụ "Bad" trong docs.
-- **Hài lòng hơn bản cũ:** có hướng so sánh nhưng thiếu chỉ số, cách đo và ngưỡng (ví dụ tỉ lệ hoàn thành tác vụ tăng 5% trong A/B test).`
+- **Phương án "An toàn và hữu ích":** không có thước đo, không biết khi nào đạt.
+- **Phương án "Phân loại tốt":** đúng là ví dụ "Bad" trong docs.
+- **Phương án "Hài lòng hơn bản cũ":** có hướng so sánh nhưng thiếu chỉ số, cách đo và ngưỡng (ví dụ tỉ lệ hoàn thành tác vụ tăng 5% trong A/B test).`
 },
 {
   id: 'qz-claude-201',
@@ -4114,14 +4114,14 @@ Cú pháp {{@path/to/file}} (import) cho phép tách file; import lồng tối �
   explain: `**Đúng: acceptEdits.**
 
 ### Cơ chế
-{{acceptEdits}} tự động duyệt các thao tác file (Edit/Write/NotebookEdit) và các lệnh filesystem phổ biến ({{mkdir}}, {{touch}}, {{mv}}, {{cp}}, {{rm}}, {{rmdir}}, {{sed}}) **trong thư mục làm việc hoặc additionalDirectories**. Các lệnh Bash khác (không phải filesystem) vẫn đi qua luồng xin quyền bình thường, nên bạn vẫn được hỏi khi nó muốn chạy lệnh lạ.
+**acceptEdits** tự động duyệt các thao tác file (Edit/Write/NotebookEdit) và các lệnh filesystem phổ biến (**mkdir**, **touch**, **mv**, **cp**, **rm**, **rmdir**, **sed**) **trong thư mục làm việc hoặc additionalDirectories**. Các lệnh Bash khác (không phải filesystem) vẫn đi qua luồng xin quyền bình thường, nên bạn vẫn được hỏi khi nó muốn chạy lệnh lạ.
 
 ### Vì sao các phương án khác sai
-- **default (Manual):** chỉ đọc được, mọi edit đều hỏi — đúng ý bạn nhưng bất tiện.
-- **plan:** Claude chỉ đọc và lập kế hoạch, **không** sửa file nguồn.
-- **bypassPermissions:** bỏ mọi kiểm tra, chỉ dùng trong container/VM cô lập; deny rule vẫn áp dụng nhưng rủi ro rất cao.
+- **Phương án "default (Manual)":** chỉ đọc được, mọi edit đều hỏi — đúng ý bạn nhưng bất tiện.
+- **Phương án "plan":** Claude chỉ đọc và lập kế hoạch, **không** sửa file nguồn.
+- **Phương án "bypassPermissions":** bỏ mọi kiểm tra, chỉ dùng trong container/VM cô lập; deny rule vẫn áp dụng nhưng rủi ro rất cao.
 
-> Deny rule luôn thắng trong mọi mode; nếu cần chặn cứng một đường dẫn, dùng {{permissions.deny}} thay vì dựa vào mode.`
+> Deny rule luôn thắng trong mọi mode; nếu cần chặn cứng một đường dẫn, dùng **permissions.deny** thay vì dựa vào mode.`
 },
 {
   id: 'qz-claude-203',
@@ -4141,11 +4141,11 @@ Cú pháp {{@path/to/file}} (import) cho phép tách file; import lồng tối �
 Plan mode yêu cầu Claude **nghiên cứu và đề xuất trước, chưa sửa**: nó vẫn đọc file, chạy lệnh shell để khám phá và viết kế hoạch, nhưng các edit vào file nguồn bị chặn cho tới khi bạn duyệt plan. Đây là chế độ phù hợp để khảo sát codebase hoặc review trước một thay đổi lớn.
 
 ### Vì sao các phương án khác sai
-- **--dangerously-skip-permissions:** ngược mục đích — nó bỏ chặn để Claude tự do sửa file.
-- **--output-format json:** chỉ đổi định dạng in kết quả của chế độ {{--print}}, không liên quan tới việc chặn sửa file.
-- **Đổi quyền ghi của user:** ảnh hưởng cả hệ thống, không phải cách làm đúng; plan mode là cơ chế của Claude Code.
+- **Phương án "--dangerously-skip-permissions":** ngược mục đích — nó bỏ chặn để Claude tự do sửa file.
+- **Phương án "--output-format json":** chỉ đổi định dạng in kết quả của chế độ **--print**, không liên quan tới việc chặn sửa file.
+- **Phương án "Đổi quyền ghi của user":** ảnh hưởng cả hệ thống, không phải cách làm đúng; plan mode là cơ chế của Claude Code.
 
-> Lưu ý: trong một số phiên interactive có bật bypass, edit thực hiện lúc đang lập plan có thể chạy mà không hỏi; ở chế độ {{--print}}/SDK/VS Code thì plan mode vẫn chặn.`
+> Lưu ý: trong một số phiên interactive có bật bypass, edit thực hiện lúc đang lập plan có thể chạy mà không hỏi; ở chế độ **--print**/SDK/VS Code thì plan mode vẫn chặn.`
 },
 {
   id: 'qz-claude-204',
@@ -4165,9 +4165,9 @@ Plan mode yêu cầu Claude **nghiên cứu và đề xuất trước, chưa s�
 Mỗi subagent chạy trong **context window riêng**, với system prompt riêng, tập tool riêng và quyền riêng; nó làm xong rồi **chỉ trả về tóm tắt** cho hội thoại chính. Nhờ vậy các file lớn, log dài, kết quả grep… nằm trong context của subagent chứ không làm đầy context chính. Context window của subagent do **model của nó** quyết định, không phải của phiên cha.
 
 ### Vì sao các phương án khác sai
-- **Tăng context window của phiên chính:** subagent không làm điều đó; nó chỉ dời việc sang cửa sổ khác.
-- **Mong trả lời nhanh hơn:** subagent chạy thêm một model nữa, không đảm bảo nhanh hơn; lợi ích là **tiết kiệm context**, không phải tốc độ.
-- **Sửa cùng một file ở hai chỗ:** dễ xung đột; không phải lý do dùng subagent.
+- **Phương án "Tăng context window của phiên chính":** subagent không làm điều đó; nó chỉ dời việc sang cửa sổ khác.
+- **Phương án "Mong trả lời nhanh hơn":** subagent chạy thêm một model nữa, không đảm bảo nhanh hơn; lợi ích là **tiết kiệm context**, không phải tốc độ.
+- **Phương án "Sửa cùng một file ở hai chỗ":** dễ xung đột; không phải lý do dùng subagent.
 
 > Subagent vẫn tính vào hạn mức usage như hội thoại chính; đừng tạo subagent cho việc nhỏ.`
 },
@@ -4186,14 +4186,14 @@ Mỗi subagent chạy trong **context window riêng**, với system prompt riên
   explain: `**Đúng: một skill (SKILL.md).**
 
 ### Cơ chế
-Skill là file {{SKILL.md}} có YAML frontmatter ({{name}}, {{description}}) rồi tới hướng dẫn Markdown. {{description}} là phần Claude dùng để **tự quyết định khi nào kích hoạt** skill; khi chưa kích hoạt, chỉ name+description chiếm context (progressive disclosure), nội dung đầy đủ chỉ nạp khi cần. Skill cũng gọi được bằng {{/review-pr}}. Các field khác như {{allowed-tools}}, {{disable-model-invocation}} là tuỳ chọn.
+Skill là file **SKILL.md** có YAML frontmatter (**name**, **description**) rồi tới hướng dẫn Markdown. **description** là phần Claude dùng để **tự quyết định khi nào kích hoạt** skill; khi chưa kích hoạt, chỉ name+description chiếm context (progressive disclosure), nội dung đầy đủ chỉ nạp khi cần. Skill cũng gọi được bằng **/review-pr**. Các field khác như **allowed-tools**, **disable-model-invocation** là tuỳ chọn.
 
 ### Vì sao các phương án khác sai
-- **.env:** chứa biến môi trường, không phải quy trình.
-- **MCP server:** để nối công cụ/dịch vụ ngoài (database, API…), không phải đóng gói prompt/quy trình.
-- **Hook PreToolUse:** script chạy theo sự kiện vòng đời (trước/sau tool call), không phải thứ Claude chủ động gọi lại như một quy trình.
+- **Phương án "file .env":** chứa biến môi trường, không phải quy trình.
+- **Phương án "MCP server":** để nối công cụ/dịch vụ ngoài (database, API…), không phải đóng gói prompt/quy trình.
+- **Phương án "Hook PreToolUse":** script chạy theo sự kiện vòng đời (trước/sau tool call), không phải thứ Claude chủ động gọi lại như một quy trình.
 
-> Cần một subagent với system prompt + tool riêng thì dùng {{.claude/agents/*.md}}; skill thiên về "cách làm", subagent thiên về "ai làm".`
+> Cần một subagent với system prompt + tool riêng thì dùng **.claude/agents/*.md**; skill thiên về "cách làm", subagent thiên về "ai làm".`
 },
 {
   id: 'qz-claude-206',
@@ -4210,14 +4210,14 @@ Skill là file {{SKILL.md}} có YAML frontmatter ({{name}}, {{description}}) r�
   explain: `**Đúng: .mcp.json ở gốc project.**
 
 ### Cơ chế
-{{.mcp.json}} là cấu hình MCP ở **project scope**, commit lên git nên cả team dùng chung. Lần đầu chạy, Claude Code sẽ hỏi phê duyệt các server trong file này trước khi kết nối. Nếu là MCP cá nhân (chỉ mình bạn, mọi project) thì để trong {{~/.claude.json}}.
+**.mcp.json** là cấu hình MCP ở **project scope**, commit lên git nên cả team dùng chung. Lần đầu chạy, Claude Code sẽ hỏi phê duyệt các server trong file này trước khi kết nối. Nếu là MCP cá nhân (chỉ mình bạn, mọi project) thì để trong **~/.claude.json**.
 
 ### Vì sao các phương án khác sai
-- **~/.claude/CLAUDE.md:** là hướng dẫn hành vi, không phải nơi khai báo MCP server.
-- **.claude/settings.local.json:** là **override cá nhân**, thường bị gitignore, không chia sẻ cho team.
-- **Trong từng câu prompt:** không phải cơ chế cấu hình; mỗi phiên phải nhắc lại và không có approval/quản lý tập trung.
+- **Phương án "~/.claude/CLAUDE.md":** là hướng dẫn hành vi, không phải nơi khai báo MCP server.
+- **Phương án ".claude/settings.local.json":** là **override cá nhân**, thường bị gitignore, không chia sẻ cho team.
+- **Phương án "Trong từng câu prompt":** không phải cơ chế cấu hình; mỗi phiên phải nhắc lại và không có approval/quản lý tập trung.
 
-> MCP = Model Context Protocol, chuẩn để Claude Code gọi công cụ bên ngoài qua server; tool của server hiện ra dưới dạng {{mcp__server__tool}}.`
+> MCP = Model Context Protocol, chuẩn để Claude Code gọi công cụ bên ngoài qua server; tool của server hiện ra dưới dạng **mcp__server__tool**.`
 },
 {
   id: 'qz-claude-207',
@@ -4234,14 +4234,14 @@ Skill là file {{SKILL.md}} có YAML frontmatter ({{name}}, {{description}}) r�
   explain: `**Đúng: stream-json + --verbose.**
 
 ### Cơ chế
-{{--output-format stream-json}} in ra **newline-delimited JSON**: mỗi dòng là một sự kiện (message, tool use, partial…), đọc được ngay khi chạy. Chế độ này **yêu cầu {{--verbose}}**; muốn cả các mẩu text trung gian thì thêm {{--include-partial-messages}} (cũng cần {{--print}} + stream-json + verbose).
+**--output-format stream-json** in ra **newline-delimited JSON**: mỗi dòng là một sự kiện (message, tool use, partial…), đọc được ngay khi chạy. Chế độ này **yêu cầu --verbose**; muốn cả các mẩu text trung gian thì thêm **--include-partial-messages** (cũng cần **--print** + stream-json + verbose).
 
 ### Vì sao các phương án khác sai
-- **text:** chỉ in text cuối cùng, không có cấu trúc sự kiện.
-- **json:** trả về **một object duy nhất** khi kết thúc (result, session ID, usage…), không stream.
-- **claude -p "..." không cờ:** mặc định output là text.
+- **Phương án "text":** chỉ in text cuối cùng, không có cấu trúc sự kiện.
+- **Phương án "json":** trả về **một object duy nhất** khi kết thúc (result, session ID, usage…), không stream.
+- **Phương án "claude -p không cờ":** mặc định output là text.
 
-> Nếu chỉ cần một kết quả có cấu trúc để parse, dùng {{--output-format json}} (kèm {{--json-schema}} nếu cần đúng schema).`
+> Nếu chỉ cần một kết quả có cấu trúc để parse, dùng **--output-format json** (kèm **--json-schema** nếu cần đúng schema).`
 },
 {
   id: 'qz-claude-208',
@@ -4258,14 +4258,14 @@ Skill là file {{SKILL.md}} có YAML frontmatter ({{name}}, {{description}}) r�
   explain: `**Đúng: --continue / --resume.**
 
 ### Cơ chế
-{{--continue}} ({{ -c}}) nối lại **phiên gần nhất**; {{--resume}} ({{ -r}}) cho chọn phiên theo ID hoặc tên (hoặc mở picker). Muốn nối nhưng tạo ID mới thì thêm {{--fork-session}}.
+**--continue** (**-c**) nối lại **phiên gần nhất**; **--resume** (**-r**) cho chọn phiên theo ID hoặc tên (hoặc mở picker). Muốn nối nhưng tạo ID mới thì thêm **--fork-session**.
 
 ### Vì sao các phương án khác sai
-- **--bare:** chế độ tối giản, bỏ hooks/MCP/CLAUDE.md… để script chạy nhanh; không liên quan nối phiên.
-- **--safe-mode:** tắt mọi tuỳ biến để dò lỗi cấu hình, không phải nối phiên.
-- **--init:** chạy Setup hooks rồi thoát (print mode), không nối hội thoại.
+- **Phương án "--bare":** chế độ tối giản, bỏ hooks/MCP/CLAUDE.md… để script chạy nhanh; không liên quan nối phiên.
+- **Phương án "--safe-mode":** tắt mọi tuỳ biến để dò lỗi cấu hình, không phải nối phiên.
+- **Phương án "--init":** chạy Setup hooks rồi thoát (print mode), không nối hội thoại.
 
-> Phiên chỉ lưu nếu session persistence còn bật; {{--no-session-persistence}} (hoặc biến môi trường tương ứng) sẽ tắt việc lưu.`
+> Phiên chỉ lưu nếu session persistence còn bật; **--no-session-persistence** (hoặc biến môi trường tương ứng) sẽ tắt việc lưu.`
 },
 {
   id: 'qz-claude-209',
@@ -4282,14 +4282,14 @@ Skill là file {{SKILL.md}} có YAML frontmatter ({{name}}, {{description}}) r�
   explain: `**Đúng: --add-dir / /add-dir.**
 
 ### Cơ chế
-{{--add-dir}} thêm một thư mục vào phạm vi làm việc, cho Claude đọc và sửa file trong đó; trong phiên có thể gõ {{/add-dir}}. Để cố định, lưu vào {{permissions.additionalDirectories}} trong settings.
+**--add-dir** thêm một thư mục vào phạm vi làm việc, cho Claude đọc và sửa file trong đó; trong phiên có thể gõ **/add-dir**. Để cố định, lưu vào **permissions.additionalDirectories** trong settings.
 
-### Vì sao các phương án khác sai
-- **Copy repo B vào repo A:** nhân bản code, dễ lệch; không phải cơ chế của Claude Code.
-- **Đặt CLAUDE.md trong repo B:** chỉ là hướng dẫn, **không** cấp quyền đọc/ghi; Claude vẫn không được phép chạm vào repo B.
-- **--bare:** bỏ bớt cấu hình, không mở rộng phạm vi thư mục.
+### Vì sao các phương án còn lại sai
+- **Phương án "Copy repo B vào repo A":** nhân bản code, dễ lệch; không phải cơ chế của Claude Code.
+- **Phương án "Đặt CLAUDE.md trong repo B":** chỉ là hướng dẫn, **không** cấp quyền đọc/ghi; Claude vẫn không được phép chạm vào repo B.
+- **Phương án "--bare":** bỏ bớt cấu hình, không mở rộng phạm vi thư mục.
 
-> Ngoài working directory, Claude Code còn chặn ghi ra ngoài phạm vi nếu bật {{permissions.blockWritesOutsideWorkingDirectories}}.`
+> Ngoài working directory, Claude Code còn chặn ghi ra ngoài phạm vi nếu bật **permissions.blockWritesOutsideWorkingDirectories**.`
 },
 {
   id: 'qz-claude-210',
