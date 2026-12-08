@@ -5877,5 +5877,245 @@ kubectl patch hpa shopapi -p '{"spec":{"maxReplicas":15}}'
   ],
   tags: ['postgresql','max-connections','hikari','kubernetes','hpa','pgbouncer','connection-pool','connection-storm','cascade-failure','transaction-pooling'],
 },
+  {
+  id: 'lab-sql-086',
+  category: 'sql',
+  title: 'ALTER TABLE giờ cao điểm: AccessExclusiveLock treo API, hàng trăm query xếp hàng',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống **ShopAPI** (Spring Boot 3.3, HikariCP) trên PostgreSQL 15.4. Lúc 14:00 traffic cao điểm. DBA chạy migration: {{ALTER TABLE orders ADD COLUMN discount_code VARCHAR(32)}} (không NOT NULL, không default). Migration này cần **AccessExclusiveLock** trên bảng orders. PG phải đợi mọi transaction đang chạy xong mới cấp lock. Nhưng có traffic liên tục -> migration chờ. Khi migration đang chờ lock, **mọi query mới trên orders cũng xếp hàng sau migration** (vì lock queue FIFO) -> lock convoy. App thấy connection timeout, API 500. pg_locks cho thấy AccessExclusiveLock granted=false, và hàng trăm AccessShareLock/RowExclusiveLock đang chờ. Sửa: lock_timeout, migration an toàn (cột nullable, CREATE INDEX CONCURRENTLY, expand/contract pattern).`,
+  artifacts: [
+    {
+      name: 'pg_locks-snapshot.txt',
+      lang: 'text',
+      content: `-- SELECT pid, mode, granted, waitstart FROM pg_locks WHERE relation = 'orders'::regclass ORDER BY granted, waitstart;
+ pid   |           mode            | granted |           waitstart
+-------+---------------------------+---------+-------------------------------
+  1234 | AccessExclusiveLock       | f       | 2026-11-10 14:02:05.123+07
+  5678 | AccessShareLock           | t       |
+  5679 | AccessShareLock           | t       |
+  ... (200 AccessShareLock granted trước migration)
+  9001 | RowExclusiveLock          | f       | 2026-11-10 14:02:06.456+07
+  9002 | RowExclusiveLock          | f       | 2026-11-10 14:02:06.457+07
+  ... (300 RowExclusiveLock chờ sau migration)
+-- Migration pid 1234 đang chờ AccessExclusiveLock (granted=false).
+-- 200 connection đã có AccessShareLock (granted=true) đang chạy query dài.
+-- 300 connection mới bị block sau migration (FIFO lock queue) -> lock convoy.
+-- pg_stat_activity: migration query 'ALTER TABLE orders ADD COLUMN discount_code VARCHAR(32)' state=active, wait_event_type=Lock.
+`,
+    },
+    {
+      name: 'app-hikari.log',
+      lang: 'text',
+      content: `2026-11-10 14:02:10.112 ERROR [http-nio-8080-exec-42] c.s.OrderController : GET /api/v1/orders/123 -> 500 in 30012 ms
+java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30000ms.
+2026-11-10 14:02:10.113 ERROR [http-nio-8080-exec-43] c.s.OrderController : POST /api/v1/orders -> 500 in 30011 ms
+java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30000ms.
+-- connectionTimeout=30000ms. Khi lock convoy, query orders treo vô thời hạn -> HikariCP không có connection trả về -> timeout.
+-- Circuit breaker mở cho endpoint orders -> toàn bộ shop die.
+`,
+    },
+  ],
+  questions: [
+    'Giải thích lock convoy: vì sao migration chờ lock làm cho query mới cũng bị block, dù migration chưa giữ lock?',
+    'Tính toán: 200 connection granted AccessShareLock, 300 connection chờ. Nếu mỗi connection giữ lock 1s, migration phải chờ bao lâu? Nếu traffic liên tục, migration có bao giờ chạy được không?',
+    'Đề xuất migration an toàn: lock_timeout, statement_timeout, cột nullable, CREATE INDEX CONCURRENTLY, expand/contract pattern. Viết lại migration để không lock convoy.',
+  ],
+  hints: [
+    'PostgreSQL lock queue FIFO: khi migration yêu cầu AccessExclusiveLock (mạnh nhất), nó đứng sau các lock đang granted. Nhưng các lock mới yêu cầu yếu hơn cũng xếp sau migration -> migration block tất cả lock mới. Đây là lock convoy.',
+    'Migration chờ 200 connection × 1s = 200s nếu traffic dừng. Nhưng traffic liên tục -> connection mới liên tục granted AccessShareLock -> migration chờ mãi (starvation). Lock_timeout nhỏ (ví dụ 2s) làm migration tự hủy thay vì treo.',
+    'Migration an toàn: (1) SET lock_timeout = 2s; (2) ALTER TABLE ADD COLUMN nullable (không default -> không rewrite table, lock ngắn); (3) CREATE INDEX CONCURRENTLY (không block write); (4) Backfill data theo batch; (5) ALTER COLUMN SET NOT NULL (validate constraint); (6) Drop column cũ ở migration sau.',
+  ],
+  answer: `**Tóm tắt:** Migration {{ALTER TABLE orders ADD COLUMN}} cần **AccessExclusiveLock** (lock mạnh nhất, block mọi truy cập). PG lock queue là FIFO: migration đứng sau transaction đang chạy, và các query mới cũng xếp sau migration -> **lock convoy**: migration chưa giữ lock nhưng đã block toàn bộ traffic mới. Sửa: {{lock_timeout}} nhỏ (2-5s) để migration tự hủy nếu không lấy được lock; cột nullable không default (không rewrite table); {{CREATE INDEX CONCURRENTLY}}; expand/contract pattern; chạy migration giờ thấp điểm hoặc với retry/backoff.
+
+### Kiến thức nền: PostgreSQL lock và lock convoy
+PostgreSQL dùng **MVCC** + **lock** để đồng bộ. Lock có nhiều mức: AccessShareLock (SELECT), RowExclusiveLock (INSERT/UPDATE/DELETE), AccessExclusiveLock (DDL: ALTER, DROP, TRUNCATE). **AccessExclusiveLock** xung đột với mọi lock khác -> cần chờ tất cả transaction đang chạy xong. Lock queue là **FIFO** theo thời điểm yêu cầu. Khi một lock mạnh (AccessExclusive) đang chờ, các lock yếu hơn đến sau **cũng phải chờ** lock mạnh đó (để tránh starvation lock mạnh). Kết quả: migration chưa giữ lock nhưng đã block traffic mới -> **lock convoy** (đám đông chờ cùng lúc).
+
+Ví dụ đời thường: Cửa ra vào (bảng orders) cho phép nhiều người đi qua (AccessShareLock). Một người muốn đóng cửa sửa chữa (AccessExclusiveLock) phải đợi người đang đi qua xong, và đứng trước cửa. Người đến sau cũng phải đứng sau người sửa cửa -> dù sửa cửa chưa bắt đầu, cửa đã bị tắc. Đây là lock convoy.
+
+### Nguyên nhân gốc, từng bước
+1. 14:00 traffic cao. DBA chạy migration ALTER TABLE orders ADD COLUMN discount_code VARCHAR(32).
+2. Migration yêu cầu AccessExclusiveLock. PG thấy 200 transaction đang giữ AccessShareLock -> migration wait.
+3. Traffic mới tiếp tục gửi SELECT/INSERT orders -> yêu cầu AccessShareLock/RowExclusiveLock -> xếp sau migration (FIFO).
+4. Migration chờ 200 transaction × thời gian query (1s) = 200s. Nhưng traffic liên tục -> transaction mới liên tục granted trước migration? Không, vì migration đang chờ, transaction mới xếp sau migration -> **không có transaction mới được granted** -> migration chờ mãi (starvation) cho đến khi traffic giảm.
+5. App: query orders treo vô thời hạn -> HikariCP connection timeout 30s -> 500. Circuit breaker mở -> shop die.
+
+### Dẫn chứng
+- Artifact 1: pg_locks cho thấy AccessExclusiveLock pid 1234 granted=false, waitstart 14:02:05. 200 AccessShareLock granted=true. 300 RowExclusiveLock granted=false, waitstart sau migration.
+- Artifact 2: App HikariCP timeout 30s, OrderController 500.
+
+### Cách sửa ngắn hạn (trong ngày)
+1. **Dừng migration** (kill pid 1234): {{SELECT pg_cancel_backend(1234);}} hoặc {{pg_terminate_backend(1234);}}. Lock queue giải phóng -> traffic khôi phục.
+2. **Đặt lock_timeout** cho session migration: {{SET lock_timeout = '2s';}} -> migration tự hủy nếu không lấy được lock trong 2s, thay vì treo vô thời hạn.
+3. **Chạy migration giờ thấp điểm** (02:00-04:00) hoặc dùng retry/backoff: thử mỗi 30s, tối đa 10 lần.
+4. **statement_timeout** cho app: {{SET statement_timeout = '5s';}} để query treo tự hủy, tránh connection leak.
+
+### Cách sửa dài hạn (migration an toàn)
+1. **Cột nullable, không default**: {{ALTER TABLE orders ADD COLUMN discount_code VARCHAR(32);}} (nullable) -> PG không rewrite table -> lock AccessExclusive chỉ vài ms. Nếu có default NOT NULL -> PG rewrite toàn bộ table -> lock lâu.
+2. **CREATE INDEX CONCURRENTLY**: tạo index không block write. {{CREATE INDEX CONCURRENTLY idx_orders_discount ON orders(discount_code);}}. Lưu ý: không chạy trong transaction block.
+3. **Expand/contract pattern** (zero-downtime):
+   - Migration 1 (expand): ADD COLUMN nullable.
+   - Deploy app v1: ghi cả column cũ và mới (dual write).
+   - Backfill data theo batch: {{UPDATE orders SET discount_code = ... WHERE id BETWEEN x AND y;}} (mỗi batch 1000 rows, commit).
+   - Migration 2: ADD NOT NULL constraint (VALIDATE).
+   - Deploy app v2: chỉ ghi column mới.
+   - Migration 3 (contract): DROP COLUMN cũ.
+4. **Công cụ**: Flyway/Liquibase với lock_timeout, pg_repack (PostgreSQL) cho thay đổi lớn.
+
+### Lỗi hay gặp
+- Chạy migration trong giờ cao điểm không lock_timeout -> lock convoy -> toàn bộ app die.
+- ADD COLUMN với default NOT NULL trên bảng lớn -> PG rewrite table -> lock AccessExclusive lâu.
+- CREATE INDEX (không CONCURRENTLY) -> block write.
+- Không backfill theo batch -> lock table lâu, replication lag.
+- Giả sử migration "nhanh" vì bảng nhỏ ở dev, nhưng production bảng 100M rows -> lock lâu.
+
+### Trả lời mẫu khi phỏng vấn
+"Migration ALTER TABLE orders ADD COLUMN cần AccessExclusiveLock. PG lock queue FIFO: migration đứng sau transaction đang chạy, và query mới cũng xếp sau migration -> lock convoy: migration chưa giữ lock nhưng block toàn bộ traffic. 200 connection granted AccessShareLock đang chạy query 1s -> migration chờ 200s, traffic liên tục -> starvation -> app connection timeout 30s -> 500. Sửa: lock_timeout 2s cho migration; cột nullable không default (không rewrite table); CREATE INDEX CONCURRENTLY; expand/contract pattern; chạy giờ thấp điểm. Công cụ: Flyway với lock_timeout, pg_repack cho thay đổi lớn."
+
+> Senior tip: **Lock convoy là "sát thủ thầm lặng" của migration production.** Migration không cần giữ lock lâu mới gây outage — chỉ cần **đứng trong queue** là đã block traffic mới. Luôn đặt {{lock_timeout}} (2-5s) cho DDL; nếu không lấy được lock trong timeout, hủy và retry sau. Quy tắc vàng: **DDL trên bảng hot phải hoàn thành trong < 1 giây** (cột nullable không default, index CONCURRENTLY). Mọi thay đổi lớn dùng expand/contract + backfill theo batch. Và luôn test migration trên bản copy production (pg_dump + restore) để đo thời gian lock thực tế.`,
+  rubric: [
+    'Giải thích đúng lock convoy: migration chờ AccessExclusiveLock, lock queue FIFO làm query mới cũng bị block dù migration chưa giữ lock',
+    'Tính toán đúng: 200 connection × 1s = 200s chờ; traffic liên tục -> starvation; lock_timeout nhỏ giúp migration tự hủy',
+    'Đề xuất đúng: lock_timeout, statement_timeout, cột nullable không default, CREATE INDEX CONCURRENTLY, expand/contract, backfill theo batch, giờ thấp điểm',
+    'Có artifact pg_locks với lock mode/granted/waitstart và app HikariCP timeout',
+    'Có lưu ý CREATE INDEX CONCURRENTLY không trong transaction, và công cụ Flyway/pg_repack',
+  ],
+  tags: ['postgresql','lock','access-exclusive-lock','lock-convoy','migration','lock-timeout','create-index-concurrently','expand-contract','ddl'],
+},
+
+  {
+  id: 'lab-sql-087',
+  category: 'sql',
+  title: 'Query chậm do OR giữa 2 cột: Seq Scan dù có 2 index, sửa UNION ALL',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống **ShopAPI** có bảng users (id, email, phone, status). Có 2 index: idx_users_email (email), idx_users_phone (phone). Query tìm user theo email hoặc phone: {{SELECT * FROM users WHERE email = $1 OR phone = $2}}. Planner chọn **Seq Scan** với Filter (email = $1 OR phone = $2) dù có 2 index. Bảng 5M rows -> query 800ms. EXPLAIN ANALYZE cho thấy Seq Scan, Rows Removed by Filter ~4.99M. Sửa: UNION ALL (2 index scan) hoặc để planner dùng BitmapOr, đo lại. So sánh thời gian và trade-off.`,
+  artifacts: [
+    {
+      name: 'explain-before.txt',
+      lang: 'text',
+      content: `EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM users WHERE email = 'a@x.com' OR phone = '0900000001';
+                                                          QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on users  (cost=0.00..180234.56 rows=1 width=128) (actual time=812.345..812.347 rows=1 loops=1)
+   Filter: ((email = 'a@x.com'::text) OR (phone = '0900000001'::text))
+   Rows Removed by Filter: 4999999
+   Buffers: shared hit=12000 read=98000
+ Planning Time: 0.123 ms
+ Execution Time: 812.456 ms
+-- Bảng 5M rows. Seq Scan đọc toàn bộ bảng -> 812ms.
+-- Có 2 index: idx_users_email, idx_users_phone. Nhưng planner không dùng vì OR giữa 2 cột khác nhau -> không thể dùng 1 index duy nhất.
+-- Rows Removed by Filter: 4.999M -> gần như toàn bộ bảng bị lọc bỏ.
+`,
+    },
+    {
+      name: 'explain-union-all.txt',
+      lang: 'text',
+      content: `EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM users WHERE email = 'a@x.com'
+UNION ALL
+SELECT * FROM users WHERE phone = '0900000001' AND email IS DISTINCT FROM 'a@x.com';
+                                                          QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------
+ Append  (cost=0.43..16.89 rows=2 width=128) (actual time=0.045..0.052 rows=1 loops=1)
+   ->  Index Scan using idx_users_email on users  (cost=0.43..8.45 rows=1 width=128) (actual time=0.023..0.023 rows=1 loops=1)
+         Index Cond: (email = 'a@x.com'::text)
+   ->  Index Scan using idx_users_phone on users  (cost=0.43..8.44 rows=1 width=128) (actual time=0.029..0.029 rows=0 loops=1)
+         Index Cond: (phone = '0900000001'::text)
+         Filter: (email IS DISTINCT FROM 'a@x.com'::text)
+ Buffers: shared hit=8
+ Planning Time: 0.234 ms
+ Execution Time: 0.053 ms
+-- UNION ALL: 2 index scan -> 0.053ms (nhanh 15000x).
+-- Điều kiện email IS DISTINCT FROM ở branch 2 để tránh duplicate nếu cùng 1 row khớp cả 2.
+`,
+    },
+    {
+      name: 'explain-bitmapor.txt',
+      lang: 'text',
+      content: `-- Alternative: planner có thể dùng BitmapOr nếu enable_bitmapscan=on (mặc định on).
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM users WHERE email = 'a@x.com' OR phone = '0900000001';
+                                                          QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------
+ Bitmap Heap Scan on users  (cost=8.88..16.90 rows=2 width=128) (actual time=0.067..0.068 rows=1 loops=1)
+   Recheck Cond: ((email = 'a@x.com'::text) OR (phone = '0900000001'::text))
+   Heap Blocks: exact=1
+   ->  BitmapOr  (cost=8.88..8.88 rows=2 width=0) (actual time=0.060..0.060 rows=2 loops=1)
+         ->  Bitmap Index Scan on idx_users_email  (cost=0.00..4.44 rows=1 width=0) (actual time=0.028..0.028 rows=1 loops=1)
+               Index Cond: (email = 'a@x.com'::text)
+         ->  Bitmap Index Scan on idx_users_phone  (cost=0.00..4.44 rows=1 width=0) (actual time=0.032..0.032 rows=1 loops=1)
+               Index Cond: (phone = '0900000001'::text)
+ Buffers: shared hit=6
+ Planning Time: 0.156 ms
+ Execution Time: 0.069 ms
+-- Planner tự chọn BitmapOr khi statistics tốt và cost ước tính thấp.
+-- Nếu không tự chọn, có thể SET enable_seqscan=off để ép (chỉ để test, không production).
+`,
+    },
+  ],
+  questions: [
+    'Vì sao planner chọn Seq Scan dù có 2 index? Giải thích OR giữa 2 cột khác nhau và giới hạn của B-tree index.',
+    'So sánh 3 plan: Seq Scan 812ms vs UNION ALL 0.053ms vs BitmapOr 0.069ms. Khi nào planner tự chọn BitmapOr, khi nào phải viết UNION ALL?',
+    'Đo lại: EXPLAIN ANALYZE trước/sau, buffers, rows. Trade-off: UNION ALL vs BitmapOr (duplicate handling, plan stability, maintainability).',
+  ],
+  hints: [
+    'B-tree index chỉ tối ưu cho điều kiện trên một cột (hoặc composite index theo thứ tự). OR giữa 2 cột khác nhau không thể dùng 1 index duy nhất -> planner fallback Seq Scan nếu ước tính selectivity thấp hoặc statistics chưa cập nhật.',
+    'BitmapOr: planner tự gộp 2 Bitmap Index Scan thành BitmapOr rồi Bitmap Heap Scan. Thường tự chọn khi statistics tốt và cost ước tính thấp. Nếu không, viết UNION ALL để ép dùng index.',
+    'UNION ALL branch 2 cần điều kiện loại trừ duplicate: AND email IS DISTINCT FROM $1 (hoặc AND (email <> $1 OR email IS NULL)) để tránh trả cùng 1 row 2 lần khi email và phone khớp cùng user.',
+  ],
+  answer: `**Tóm tắt:** Query {{WHERE email = $1 OR phone = $2}} không dùng được 1 B-tree index duy nhất (vì OR giữa 2 cột khác nhau). Planner fallback **Seq Scan** trên 5M rows -> 812ms. Sửa: (1) viết lại thành **UNION ALL** của 2 index scan (0.053ms, nhanh 15000x) với điều kiện loại trừ duplicate; hoặc (2) để planner tự chọn **BitmapOr** (0.069ms) bằng statistics tốt. Luôn đo lại bằng EXPLAIN (ANALYZE, BUFFERS).
+
+### Kiến thức nền: B-tree index, OR, và BitmapOr
+**B-tree index** tối ưu cho điều kiện trên **một cột** (hoặc composite index theo thứ tự cột). Khi query có OR giữa 2 cột khác nhau (email OR phone), không có 1 index duy nhất thỏa cả 2 điều kiện -> planner phải chọn: (a) Seq Scan đọc toàn bộ bảng, hoặc (b) BitmapOr: scan 2 index riêng, gộp bitmap, rồi đọc heap. PostgreSQL có thể tự chọn BitmapOr nếu statistics tốt. Nếu không, phải viết UNION ALL để ép dùng index.
+
+Ví dụ đời thường: Danh bạ điện thoại có 2 cuốn: một theo tên (email), một theo số (phone). Tìm "người tên A hoặc số B" -> không thể tra 1 cuốn alone; hoặc tra cả 2 cuốn rồi gộp (BitmapOr), hoặc tra từng cuốn rồi hợp (UNION ALL). Nếu cuốn quá lớn, tra toàn bộ (Seq Scan) có thể "rẻ" hơn theo ước tính planner.
+
+### Nguyên nhân gốc, từng bước
+1. Bảng users 5M rows. Index idx_users_email, idx_users_phone tồn tại.
+2. Query WHERE email = $1 OR phone = $2. Planner đánh giá: dùng index email -> chỉ lọc email, phải scan thêm phone (không có index phone trong điều kiện AND) -> không đủ. Dùng index phone tương tự. BitmapOr -> cost ước tính cao hơn Seq Scan (do random I/O) -> chọn Seq Scan.
+3. Seq Scan đọc 5M rows, filter 4.999M -> 812ms, buffers 98000 read.
+4. Root cause: OR giữa 2 cột khác nhau + statistics/cost model favor Seq Scan.
+
+### Dẫn chứng
+- Artifact 1: EXPLAIN Seq Scan, Filter (email OR phone), Rows Removed by Filter 4999999, Execution Time 812.456 ms.
+- Artifact 2: UNION ALL 2 index scan, Execution Time 0.053 ms.
+- Artifact 3: BitmapOr, Execution Time 0.069 ms.
+
+### Cách sửa
+1. **UNION ALL** (ổn định, ép dùng index):
+~~~sql
+SELECT * FROM users WHERE email = $1
+UNION ALL
+SELECT * FROM users WHERE phone = $2 AND email IS DISTINCT FROM $1;
+~~~
+   Branch 2 có điều kiện email IS DISTINCT FROM $1 để tránh duplicate khi cùng 1 row khớp cả 2.
+2. **BitmapOr** (để planner tự chọn): ANALYZE users; cập nhật statistics. Nếu không tự chọn, test với SET enable_seqscan=off (chỉ debug). Production không nên ép.
+3. **Composite index** không giúp OR (vì thứ tự cột cố định). Có thể tạo index trên (email, phone) nhưng chỉ tối ưu AND, không OR.
+4. **Full-text / trigram** nếu tìm kiếm tự do: pg_trgm GIN index cho email/phone LIKE.
+5. **Đo lại**: EXPLAIN (ANALYZE, BUFFERS) trước/sau; so sánh Execution Time, Buffers, Rows Removed.
+
+### Trade-off
+- UNION ALL: plan ổn định, luôn dùng index, nhưng code dài hơn, phải xử lý duplicate.
+- BitmapOr: code ngắn, planner tự quyết, nhưng plan có thể thay đổi theo statistics/data distribution; cần ANALYZE định kỳ.
+- Seq Scan: đôi khi nhanh hơn nếu bảng nhỏ hoặc selectivity cao (trả về nhiều rows). Không phải lúc nào cũng xấu.
+
+### Lỗi hay gặp
+- Giả sử "có index là nhanh" — planner không dùng index nếu cost ước tính cao.
+- Viết UNION (không ALL) -> sort + dedup -> chậm. Dùng UNION ALL + điều kiện loại trừ duplicate.
+- Quên ANALYZE sau khi thêm index/data lớn -> statistics cũ -> plan sai.
+- SET enable_seqscan=off trong production -> plan ép index có thể chậm hơn Seq Scan cho query trả về nhiều rows.
+
+### Trả lời mẫu khi phỏng vấn
+"Query WHERE email = $1 OR phone = $2 không dùng được 1 B-tree index vì OR giữa 2 cột khác nhau. Planner chọn Seq Scan trên 5M rows -> 812ms. Sửa: UNION ALL của 2 index scan (0.053ms) với điều kiện email IS DISTINCT FROM ở branch 2 để tránh duplicate; hoặc để planner tự chọn BitmapOr (0.069ms) bằng ANALYZE. Đo lại bằng EXPLAIN (ANALYZE, BUFFERS). Trade-off: UNION ALL ổn định nhưng code dài; BitmapOr ngắn nhưng phụ thuộc statistics."
+
+> Senior tip: **OR giữa 2 cột khác nhau là "kẻ thù" của B-tree index.** PostgreSQL không thể dùng 1 index cho OR cross-column. 2 giải pháp: (1) viết lại UNION ALL (ổn định, ép index, phải xử lý duplicate); (2) để planner tự chọn BitmapOr (cần statistics tốt). Luôn đo bằng EXPLAIN (ANALYZE, BUFFERS) — đừng đoán. Và nhớ: **Seq Scan không phải lúc nào cũng xấu** — với bảng nhỏ hoặc query trả về nhiều rows, Seq Scan có thể nhanh hơn index scan (random I/O). Quyết định dựa trên số liệu, không phải "có index = nhanh".`,
+  rubric: [
+    'Giải thích đúng: OR giữa 2 cột khác nhau không dùng được 1 B-tree index -> planner fallback Seq Scan',
+    'So sánh đúng 3 plan: Seq Scan 812ms vs UNION ALL 0.053ms vs BitmapOr 0.069ms, với buffers và rows',
+    'UNION ALL có điều kiện loại trừ duplicate (email IS DISTINCT FROM) để tránh trả cùng 1 row 2 lần',
+    'BitmapOr: planner tự chọn khi statistics tốt; SET enable_seqscan=off chỉ debug',
+    'Có trade-off UNION ALL vs BitmapOr vs Seq Scan, và lưu ý ANALYZE định kỳ',
+  ],
+  tags: ['postgresql','query-plan','explain','or-condition','index','bitmapor','union-all','seq-scan','btree'],
+},
+
 );
 
