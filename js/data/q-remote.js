@@ -83,6 +83,7 @@ Quick question: are you on Spring Data JPA or plain Hibernate?
 "Tôi hiểu rằng với người chưa có review trên Upwork, khách hàng sẽ chọn người ít rủi ro nhất cho đúng vấn đề họ cần giải quyết, chứ không phải người giỏi nhất. Vì vậy, thay vì chạy theo giá thấp, tôi tập trung làm profile thật hẹp: dùng title nói rõ tôi giúp giải quyết vấn đề gì, viết overview mở đầu bằng giá trị tôi mang lại, và đính kèm 2–3 dự án có bằng chứng số liệu cụ thể. Với mỗi proposal, tôi chỉ mất vài phút đọc kỹ job post, tìm đúng điểm đau của khách, mở đầu bằng câu nhắc vấn đề đó, đề xuất 2–3 bước ngắn gọn để xử lý, và hỏi một câu làm rõ để mở cuộc trò chuyện. Tôi cũng theo dõi proposal trong bảng đơn giản để rút kinh nghiệm sau mỗi 20–30 lần gửi. Quan trọng nhất là tôi chỉ chọn job nhỏ, phạm vi rõ ràng để có cơ hội giao hàng thành công và nhận review đầu tiên — từ đó mới có thể tăng giá một cách có căn cứ sau này."
 
 > Senior tip: theo dõi proposal bằng một bảng đơn giản (job, ngày gửi, Connects, có phản hồi không, lý do). Sau 20–30 proposal, mẫu số liệu sẽ cho biết loại job và kiểu mở đầu nào hiệu quả. Phí, giá Connects và chính sách của Upwork thay đổi theo thời gian, nên luôn kiểm tra trang trợ giúp chính thức trước khi tính giá.`,
+
   follow: [
     'Bạn đặt giá giờ (hourly rate) khởi điểm thế nào khi chưa có review, và khi nào thì tăng?',
     'Khách nhắn: "Let us continue on Telegram, I will pay you via crypto". Bạn trả lời thế nào?',
@@ -6753,5 +6754,241 @@ public class PaymentController {
     'Làm thế nào thiết kế runbook on-call để một thành viên khác có thể thay bạn trực khi bạn không thể, mà không phải hỏi bạn mỗi bước?'
   ],
   tags: ['remote', 'on-call', 'incident', 'production', 'postmortem', 'lead', 'communication'],
+},
+{
+  id: 'remote-070',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài. Một API của bên thứ ba (cổng thanh toán, xác thực, SMS) mà hệ thống phụ thuộc đột ngột gián đoạn, trả lỗi 502/504 liên tục trong ca trực của bạn. Bạn xử lý thế nào để hệ thống của mình không sập theo, giữ trải nghiệm người dùng, và thông báo khách hàng/đội ngũ như thế nào?',
+  a: `**Tóm tắt:** Khi API bên thứ ba (third-party API — dịch vụ do công ty khác cung cấp) gián đoạn, hệ thống của bạn có thể bị kéo theo sập nếu gọi đồng bộ và chờ phản hồi vô thời hạn. Cách xử lý đúng là **giảm mức suy giảm khéo léo (graceful degradation)**: hệ thống vẫn chạy, tính năng phụ thuộc vendor bị tắt tạm hoặc xếp hàng đợi, người dùng thấy thông báo rõ ràng, và bạn thông báo khách hàng/đội ngũ kịp thời.
+
+### 1. Vì sao hệ thống của bạn bị sập theo vendor
+- **Gọi đồng bộ**: luồng chờ phản hồi vendor trước khi tiếp tục. Vendor không trả lời → luồng treo, request dồn lại, hết thread pool, toàn bộ API trả 503.
+- **Không có timeout**: không đặt thời gian chờ tối đa → request treo hàng phút.
+- **Không có kế hoạch dự phòng**: không cách nào tiếp tục khi vendor lỗi.
+
+Thuật ngữ (giải thích lần đầu): **Timeout** — thời gian tối đa chờ phản hồi trước khi coi thất bại; **Thread pool** — nhóm luồng xử lý request, hết luồng thì request mới bị từ chối; **Graceful degradation** — giảm chức năng không quan trọng để giữ chức năng cốt yếu chạy.
+
+### 2. Xử lý ngay khi xảy ra (6 bước)
+~~~text
+Bước 1 — Xác nhận sự cố: Nhận alert từ công cụ giám sát (lỗi gọi vendor tăng, p95 cao). Xác nhận (ack) alert.
+Bước 2 — Đánh giá ảnh hưởng: Tính năng nào dùng vendor? Người dùng bị ảnh hưởng phần nào? Mức P1/P2/P3.
+Bước 3 — Giới hạn thiệt hại ngay: Bật tính năng tắt qua feature flag, hoặc trả lỗi thân thiện thay vì để request treo.
+Bước 4 — Thêm timeout ngắn: Gọi vendor chờ 2–3 giây, quá thời gian coi là thất bại ngay, không chờ.
+Bước 5 — Thông báo khách hàng/đội ngũ: Tin nhắn ngắn kèm ETA, tính năng bị ảnh hưởng, thời gian cập nhật tiếp theo.
+Bước 6 — Theo dõi vendor và khôi phục: Khi vendor quay lại, bật lại tính năng dần, giám sát lỗi về bình thường.
+~~~
+
+### 3. Ví dụ mã Java: gọi vendor có timeout và fallback
+~~~java
+public PaymentResponse pay(PaymentRequest req) {
+    try {
+        return paymentClient.charge(req, Duration.ofSeconds(3));
+    } catch (ResourceAccessException ex) {
+        log.warn("Payment vendor unreachable, queuing for retry", ex);
+        return enqueueForLater(req); // lưu vào hàng đợi xử lý sau
+    } catch (HttpStatusCodeException ex) {
+        return PaymentResponse.failed("Cổng thanh toán tạm thời gặp sự cố, vui lòng thử lại sau.");
+    }
+}
+~~~
+{{enqueueForLater}} lưu yêu cầu vào cơ sở dữ liệu/hàng đợi để xử lý lại khi vendor khôi phục, thay vì để user bị khóa hoàn toàn.
+
+### 4. Table: xử lý theo loại lỗi vendor
+| Loại lỗi vendor | Hành động của bạn | Thông báo người dùng |
+|---|---|---|
+| Timeout (không phản hồi) | Fallback ngắn, lưu hàng đợi xử lý sau | "Hệ thống đang bận, sẽ xử lý lại sau." |
+| Lỗi 5xx từ vendor | Tắt tính năng qua feature flag, theo dõi | "Dịch vụ thanh toán tạm thời không khả dụng." |
+| Lỗi 4xx (sai dữ liệu gửi) | Kiểm tra lại request của bạn, không coi là lỗi vendor | "Vui lòng kiểm tra lại thông tin thanh toán." |
+| Vendor khôi phục | Bật lại tính năng, xử lý hàng đợi đã lưu | Không cần thông báo thêm nếu không ảnh hưởng user. |
+
+### 5. Pitfall production
+- Không đặt timeout → request treo hàng phút, kéo sập cả hệ thống của bạn.
+- Ném lỗi vendor nguyên bản ra ngoài API → client nhận stack trace/internal error, rò rỉ thông tin nội bộ.
+- Không lưu yêu cầu thất bại → khi vendor khôi phục, những đơn hàng bị mất, mất doanh thu và niềm tin khách.
+- Thông báo chậm hoặc không có ETA → khách hàng gọi quặp, đội ngũ phân tâm điều tra thay vì khôi phục.
+- Quên bật lại tính năng khi vendor khôi phục → tính năng còn bị tắt dù vendor đã sửa xong.
+
+### Ví dụ đời thực
+**Tình huống:** Bạn làm remote cho công ty thương mại điện tử tại Mỹ, trực theo giờ Việt Nam. Lúc 2:30 sáng, alert báo lỗi gọi cổng thanh toán Stripe tăng, 20% yêu cầu thanh toán thất bại.
+
+**Triệu chứng:** Khách hàng đặt hàng gặp trang lỗi, không thanh toán được. Hệ thống gọi Stripe đồng bộ không có timeout, các luồng treo, sau đó toàn bộ API trả 503.
+
+**Điều tra:** Bạn xác nhận: (1) Stripe bị sự cố phía họ (trang trạng thái Stripe báo degraded). (2) Mã gọi Stripe không có timeout, thread pool đầy. (3) Không có feature flag để tắt thanh toán thẻ, toàn bộ checkout bị ảnh hưởng.
+
+**Nguyên nhân gốc:** Gọi vendor đồng bộ không timeout, không có graceful degradation, không có cách tắt tính năng nhanh khi vendor lỗi.
+
+**Cách xử lý:**
+1. Thêm timeout 3 giây cho gọi Stripe, lỗi thì trả thông báo thân thiện và lưu vào hàng đợi xử lý sau.
+2. Tắt tính năng thanh toán thẻ qua feature flag, chuyển sang phương thức khác nếu có.
+3. Gửi thông báo kèm ETA cho team và đăng lên trang trạng thái hệ thống nếu có.
+4. Theo dõi trang trạng thái Stripe, khi họ khôi phục thì bật lại feature flag và xử lý hàng đợi đã lưu.
+
+**Kết quả đo được:** Hệ thống của bạn không sập theo Stripe, phần còn lại của website vẫn hoạt động. 20% thanh toán bị gián đoạn tạm thời, sau khi Stripe khôi phục (khoảng 45 phút), hàng đợi được xử lý và doanh thu không bị mất hẳn. Khách hàng nhận thông báo kèm ETA, không gọi quặp thêm.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi API bên thứ ba (ví dụ cổng thanh toán) gián đoạn trong ca trực của tôi, tôi không để hệ thống của mình sập theo. Tôi xác nhận sự cố, đánh giá ảnh hưởng, rồi ngay lập tức giới hạn thiệt hại: đặt timeout ngắn cho gọi vendor, bật feature flag để tắt tính năng phụ thuộc vendor, và trả thông báo thân thiện thay vì để request treo. Yêu cầu thất bại được lưu vào hàng đợi để xử lý lại khi vendor khôi phục. Tôi cũng thông báo kèm ETA cho đội ngũ và khách hàng, theo dõi trạng thái của vendor, và bật lại tính năng khi họ khôi phục. Mục tiêu là giữ chức năng cốt yếu chạy, giảm thiểu ảnh hưởng kinh doanh, và duy trì niềm tin khách hàng."
+
+> Senior tip: Luôn đặt timeout cho mọi chiamata bên thứ ba, và có một cách tắt tính năng nhanh (feature flag) khi vendor lỗi. Đừng để sự cố của người khác trở thành sự cố của bạn. Lưu lại yêu cầu thất bại để xử lý sau — đó là cách bảo vệ doanh thu và trải nghiệm khách hàng khi dịch vụ bên ngoài khôi phục.
+`,
+
+  follow: [
+    'Vendor khôi phục nhưng trả dữ liệu sai định dạng (ví dụ trường mới bị bỏ) — bạn xử lý ra sao mà không làm hỏng hệ thống của mình?',
+    'Bạn muốn thiết kế monitoring để phát hiện vendor gián đoạn sớm trước khi khách hàng khổn — theo dõi metric nào và đặt alert ngưỡng bao nhiêu?',
+    'Hợp đồng với vendor có cam kết mức dịch vụ (SLA) không, và bạn theo dõi xem họ có vi phạm SLA hay không để đòi bồi thường hoặc đổi nhà cung cấp?'
+  ],
+  tags: ['remote', 'third-party', 'vendor', 'graceful-degradation', 'timeout', 'fallback', 'incident', 'senior'],
+},
+{
+  id: 'remote-071',
+  topic: 'remote',
+  level: 'lead',
+  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài, sắp kết thúc hợp đồng (hoặc chuyển dự án). Bạn phải chuyển giao kiến thức (knowledge handover) về hệ thống đã xây/maintain cho team khách hàng hoặc dev kế nhiệm, để họ vận hành tự stand và không bị kéo lại hỗ trợ sau khi bạn nghỉ việc. Bạn làm gì, giao gì, và bảo vệ quyền lợi bản thân như thế nào?',
+  a: `**Tóm tắt:** Knowledge handover (chuyển giao kiến thức) là quá trình truyền toàn bộ thông tin cần thiết để người khác vận hành hệ thống thay bạn: kiến trúc, code, quy trình, quyền truy cập, tài liệu. Mục tiêu là triệt thoái "bus factor" (rủi ro chỉ có một người biết hết hệ thống), khách/kế nhiệm vận hành tự stand, và bạn không bị kéo lại sửa lỗi miễn phí sau khi rời dự án.
+
+### 1. Vì sao handover quan trọng (đặc biệt làm remote)
+- **Bus factor**: nếu chỉ bạn duy nhất biết hệ thống, khách không dám cho bạn nghỉ và bạn bị giữ lại vô thời hạn.
+- Làm remote, giao tiếp chủ yếu bằng văn bản, nên nếu không ghi rõ, kiến thức biến mất cùng bạn.
+- Sau khi nghỉ, khách có quyền yêu cầu bạn hỗ trợ lại — nếu không có biên giới rõ ràng, bạn sẽ làm thêm miễn phí.
+
+### 2. Checklist điều cần giao (gom vào 1 thư mục/wiki)
+| Nội dung | Ví dụ cụ thể |
+|---|---|
+| Kiến trúc & thành phần | Sơ đồ thành phần, luồng dữ liệu, công nghệ (Spring Boot, PostgreSQL, Kafka) |
+| ADR (quyết định kiến trúc) | Tại sao chọn PostgreSQL, tại sao tách service, lý do dùng thư viện X |
+| Code & cấu trúc repo | Cách build, chạy test, cấu hình môi trường, bản deploy |
+| Cơ sở dữ liệu | Schema, migration, index quan trọng, thủ tục lưu trữ |
+| Quyền truy cập & mật khẩu | AWS, DB, GitHub, CI/CD (giao qua password manager, không gửi qua Slack) |
+| Runbook | Cách khôi phục khi lỗi, ai gọi khi sự cố, liên kết housekeeping |
+| CI/CD & deploy | Pipeline, cách rollback, biến môi trường |
+| Môi trường | Local, staging, production — cách truy cập và dữ liệu mẫu |
+
+### 3. Cách chuyển giao hiệu quả (không chỉ gửi file)
+- Viết tài liệu ngắn, có mục lục, cập nhật đến ngày nghỉ.
+- Ghi hình meeting (Loom) đi qua code và hệ thống, kèm transcript nếu có.
+- Làm pair session 1–2 buổi với dev kế nhiệm, để họ tự chạy build/deploy.
+- Trả lời câu hỏi trong 1–2 tuần sau nghỉ (hạn chế, có thời gian chốt), rồi chính thức kết thúc hỗ trợ.
+
+### 4. Bảo vệ quyền lợi bản thân
+- Kết thúc hợp đồng bằng văn bản: ngày nghỉ, phạm vi handover, đã giao xong những gì.
+- Không làm thêm miễn phí sau khi nghỉ: nếu cần hỗ trợ, ký hợp đồng mới hoặc thanh toán theo giờ.
+- Không giao mật khẩu cá nhân của bạn; dùng tài khoản chung/password manager, rồi hồi quyền truy cập của bạn sau khi nghỉ.
+- Lưu bằng chứng handover (email xác nhận đã nhận tài liệu) để tránh khách khẳng định bạn "không giao gì".
+
+### 5. Pitfall production
+- Chỉ gửi source code mà không có tài liệu → kế nhiệm không hiểu, bạn bị gọi lại liên tục.
+- Gửi mật khẩu qua Slack/Email → rò rỉ, vi phạm bảo mật.
+- Không có ngày chốt hỗ trợ → khách kéo bạn làm hỗ trợ miễn phí vô thời hạn.
+- Không hồi quyền truy cập của bạn sau khi nghỉ → rủi ro bảo mật, bạn có thể bị trách nếu có sự cố.
+
+### Ví dụ đời thực
+**Tình huống:** Bạn làm remote cho một startup tại Mỹ 8 tháng, xây hệ thống đặt lịch (Spring Boot + PostgreSQL). Sắp kết thúc hợp đồng, khách muốn bạn giao lại để dev nội bộ của họ tiếp nhận.
+
+**Triệu chứng:** Nếu chỉ ném repo GitHub và nói "đây là code", dev nội bộ sẽ không biết chạy thế nào, cấu hình DB như thế nào, và sẽ nhắn bạn mỗi lần gặp lỗi.
+
+**Điều tra:** Bạn liệt kê: build bằng Maven, chạy:
+~~~bash
+mvn spring-boot:run
+~~~
+DB PostgreSQL trên AWS RDS, migration qua Flyway, quyền truy cập AWS/ GitHub trong 1Password team, deploy qua GitHub Actions.
+
+**Nguyên nhân gốc:** Chưa có tài liệu vận hành, kiến thức tập trung ở bạn, chưa chốt ngày nghỉ.
+
+**Cách xử lý:**
+1. Viết HANDOVER.md: kiến trúc, cách build/chạy, DB, quyền truy cập (qua 1Password), runbook khôi phục.
+2. Ghi hình 20 phút đi qua code, gửi link khách.
+3. Làm 1 buổi pair session với dev nội bộ, để họ tự deploy staging.
+4. Ký email xác nhận: "Handover đã hoàn thành vào [ngày], tôi sẽ không hỗ trợ miễn phí sau [ngày]".
+5. Hồi quyền truy cập AWS/GitHub của mình vào ngày nghỉ.
+
+**Kết quả đo được:** Dev nội bộ vận hành được hệ thống sau 1 tuần, không gọi bạn thêm sau ngày nghỉ. Bạn thoát hợp đồng một cách văn hóa, giữ mối quan hệ tốt để khách giới thiệu lại sau này.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi sắp kết thúc hợp đồng remote, tôi không chỉ ném source code rồi nghỉ việc. Tôi viết tài liệu handover ngắn (kiến trúc, cách build/chạy, cơ sở dữ liệu, quyền truy cập, runbook khôi phục), ghi hình đi qua hệ thống, và làm một buổi pair session với người kế nhiệm để họ tự build và deploy. Tôi cũng chốt bằng văn bản ngày nghỉ, phạm vi đã giao, và làm rõ không hỗ trợ miễn phí sau khi rời dự án — nếu cần hỗ trợ thêm thì ký hợp đồng mới. Cuối cùng tôi hồi quyền truy cập của mình vào ngày nghỉ. Cách này giúp khách vận hành tự stand, tôi không bị kéo lại làm thêm, và vẫn duy trì mối quan hệ tốt để được giới thiệu dự án sau này."
+
+> Senior tip: Handover không phải chỉ là gửi file code. Handover tốt = người kế nhiệm tự vận hành được mà không gọi bạn, và bạn thoát dự án trong quan hệ tốt, có bằng chứng đã giao xong. Luôn chốt ngày nghỉ và biên giới hỗ trợ bằng văn bản.
+`,
+  follow: [
+    'Khách yêu cầu bạn hỗ trợ miễn phí thêm 2 tuần sau khi nghỉ vì "kế nhiệm vẫn chưa nắm được". Bạn trả lời thế nào?',
+    'Bạn cần giao hệ thống nhưng chưa có thời gian viết tài liệu chi tiết — bạn ưu tiên giao cái gì trước?',
+    'Sau khi nghỉ, khách phát hiện lỗi do code bạn viết và yêu cầu bạn sửa miễn phí. Bạn xử lý thế nào theo hợp đồng đã ký?'
+  ],
+  tags: ['remote', 'handover', 'knowledge-transfer', 'contract', 'lead', 'documentation'],
+},
+{
+  id: 'remote-072',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài, vừa nhận dự án mới nhưng code là legacy (đã viết bởi team khác, ít tài liệu, ít test, bạn không phải người viết). Bạn tiếp cận hiểu và thay đổi code này một cách an toàn như thế nào, và giới thiệu cải tiến dần dần mà không làm hỏng hệ thống đang chạy?',
+  a: `**Tóm tắt:** Legacy code (mã di truyền — code cũ đã có, ít test, ít tài liệu, bạn không phải người viết) là tình huống phổ biến khi vào dự án remote mới. Nguyên tắc cốt yếu: **không viết lại từ đầu, mà hiểu rồi cải tiến dần (improve incrementally)**, dựa trên test và quan sát, tránh "big bang rewrite". Mục tiêu là giữ hệ thống chạy ổn định, rồi dần tái cấu trúc những phần nguy hiểm.
+
+### 1. Vì sao legacy code dễ gây rủi ro
+- Không có test → bạn không biết sửa chỗ này có làm hỏng chỗ kia không.
+- Ít tài liệu → bạn phải mò dựa vào code, dễ hiểu sai ý đồ ban đầu.
+- Bạn không phải người viết → không biết tại sao quyết định cũ được đưa ra, dễ xóa đi logic quan trọng (ví dụ xử lý trường hợp biên giới (edge case — trường hợp hiếm nhưng quan trọng)).
+
+Thuật ngữ (giải thích lần đầu): **Characterization test** (test đặc tả hành vi) — test ghi lại việc code Hiện tại đang làm gì (kết quả đầu vào/đầu ra thực tế), dùng làm "lưới an toàn" trước khi thay đổi; khác test đơn vị thường (kiểm tra code đúng theo mô hình mới).
+
+### 2. Bước 1: Quan sát và chạy hệ thống trước khi sửa
+- Build và chạy dự án local, thành công là bước đầu tiên (nếu không build được, sửa cái này trước).
+- Chạy hệ thống, xem log, gọi API thật, hiểu luồng dữ liệu chính (ví dụ: đơn hàng → thanh toán → tồn kho).
+- Vẽ sơ đồ thành phần từ code (class gọi class nào, DB bảng nào) để nắm ranh giới.
+- Ghi lại những gì bạn hiểu vào một file WIKI ngắn, cập nhật dần — đây cũng là tài liệu cho dev sau bạn.
+
+### 3. Bước 2: Viết test đặc tả hành vi TRƯỚC khi đổi
+- Chọn 1 luồng quan trọng (ví dụ tính phí đơn hàng), viết test gọi hàm thật và khẳng định kết quả đầu ra hiện tại.
+- Test này không phán xét code đúng hay sai, chỉ ghi lại "code đang làm gì". Nếu sau khi bạn refactor, kết quả đầu ra không đổi → test vẫn xanh → bạn không làm hỏng hành vi.
+- Chỉ khi test xanh và ghi lại hành vi, bạn mới được phép refactor.
+
+### 4. Bước 3: Thay đổi nhỏ, xác định ranh giới
+- Sửa một chunk nhỏ mỗi lần (một method, một class), chạy test, commit.
+- Dùng **Strangler Fig** nhẹ: xây thành phần mới song song, định tuyến một phần traffic (traffic — lưu lượng yêu cầu) sang mới, dần tắt thành phần cũ — không big bang rewrite.
+- Tránh sửa nhiều file cùng một lần commit; mỗi commit chỉ làm một việc, có message rõ.
+
+### 5. Table: khi nào sửa, khi nào để nguyên
+| Tình huống | Sửa | Để nguyên |
+|---|---|---|
+| Lỗi gây ảnh hưởng khách, có test bảo vệ | Sửa nhỏ, test lại | — |
+| Code xấu nhưng chạy ổn định, không ai đụng | — | Để nguyên, không tốn rủi ro |
+| Cần thêm tính năng vào module này | Tách ranh giới, viết test, thêm phần mới | Gộp vào module cũ làm to hơn |
+| Module chạy lỗi liên tục, không ai hiểu | Xem xét Strangler Fig thay thế dần | Ghi cảnh báo, không đụng nếu không bắt buộc |
+
+### 6. Pitfall production
+- Viết lại từ đầu (rewrite) module lớn trong 1 sprint → dễ bỏ sót logic biên, hệ thống sập, bạn bị chỉ trách.
+- Sửa code mà không có test → bạn không biết mình vừa làm hỏng gì.
+- Commit một lần nhiều thay đổi lớn → khó rollback khi lỗi.
+- Xóa comment hoặc code "vô dụng" mà không hiểu → có thể xóa logic xử lý trường hợp hiếm nhưng quan trọng.
+
+### Ví dụ đời thực
+**Tình huống:** Bạn vào dự án remote mới, hệ thống xử lý đơn hàng là legacy Java 8, ít test, team cũ đã rời dự án. Khách yêu cầu thêm tính năng áp mã giảm giá vào module tính phí.
+
+**Triệu chứng:** Nếu bạn mò vào sửa trực tiếp module tính phí, có thể làm sai công thức tính phí cũ, khiến hàng chục đơn hàng bị tính sai tiền.
+
+**Điều tra:** Bạn build chạy local, viết characterization test cho hàm tính phí hiện tại (với 5 đơn hàng mẫu, ghi lại kết quả thật), mới sau đó thêm logic mã giảm giá.
+
+**Nguyên nhân gốc:** Không có test, không có tài liệu, bạn không phải người viết code tính phí cũ.
+
+**Cách xử lý:**
+1. Chạy hệ thống local, xem log, vẽ luồng tính phí.
+2. Viết test ghi lại kết quả tính phí của 5 đơn hàng mẫu.
+3. Thêm logic mã giảm giá vào một class MỚI, gọi từ module tính phí qua ranh giới rõ ràng.
+4. Chạy test xanh, commit một change duy nhất.
+
+**Kết quả đo được:** Tính năng mã giảm giá được thêm vào mà không làm sai kết quả 5 đơn hàng mẫu. Module tính phí cũ vẫn chạy y hệt. Khách tin tưởng, bạn không gây incident trong tuần đầu.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi vào dự án remote mới với code legacy, tôi không viết lại từ đầu. Tôi đầu tiên build và chạy hệ thống local, xem log để hiểu luồng chính, rồi viết characterization test ghi lại hành vi hiện tại của những luồng quan trọng — đây là lưới an toàn trước khi thay đổi. Tôi chỉ sửa một chunk nhỏ mỗi lần, chạy test, commit riêng, và dùng cách tiếp cận Strangler Fig nhẹ (thành phần mới song song, định tuyến dần trafic (traffic)) thay vì big bang rewrite. Code xấu nhưng chạy ổn định và không ai đụng thì tôi để nguyên, không tốn rủi ro. Mục tiêu là giữ hệ thống ổn định, rồi dần tái cấu trúc phần nguy hiểm."
+
+> Senior tip: Legacy code không phải là code "xấu" cần ném đi ngay — nó là code đã chạy và tạo giá trị. Công việc của bạn là hiểu nó, bảo vệ hành vi đang chạy bằng test, rồi cải tiến dần. Đừng bao giờ nói "code này xấu, tôi viết lại toàn bộ" trong tuần đầu vào dự án.
+`,
+  follow: [
+    'Khách yêu cầu bạn thêm tính năng lớn vào module legacy mà không có thời gian viết test. Bạn đàm phán thế nào?',
+    'Bạn phát hiện một đoạn code legacy xử lý một trường hợp hiếm nhưng quan trọng, và team muốn xóa vì "xấu". Bạn xử lý thế nào?',
+    'Làm sao thuyết phục khách đầu tư thời gian viết characterization test thay vì đi thẳng vào viết tính năng mới?'
+  ],
+  tags: ['remote', 'legacy-code', 'refactoring', 'characterization-test', 'senior'],
 }
 );
