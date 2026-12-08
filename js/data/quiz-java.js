@@ -8512,12 +8512,12 @@ Vòng {{while}} sau khi tỉnh dậy sẽ kiểm tra lại {{queue.isEmpty()}}; 
   id: 'qz-concurrency-079', topic: 'concurrency', level: 'senior',
   q: `Bạn nộp một task gọi API đối tác qua socket, đọc dữ liệu bằng {{InputStream.read()}} cổ điển (không bắt {{InterruptedException}}), vào một {{ExecutorService}}, rồi gọi {{future.cancel(true)}} khi task đang bị chặn trong {{read()}}. Điều gì xảy ra?`,
   options: [
-    `{{cancel(true)}} luôn giải phóng thread ngay lập tức và tự đóng socket`,
-    `{{cancel(true)}} chỉ đặt cờ, không gửi interrupt, nên task vẫn chạy đến hết`,
-    `{{read()}} ném {{InterruptedException}} nên task dừng ngay`,
-    `{{cancel(true)}} gửi interrupt tới worker thread, nhưng {{read()}} chặn I/O cổ điển không phản hồi interrupt (không ném {{InterruptedException}}), nên thread vẫn kẹt cho tới khi {{read()}} trả về; muốn dừng chắc chắn phải đóng socket hoặc đặt timeout đọc`
+    `{{cancel(true)}} gửi interrupt tới worker thread, nhưng {{read()}} chặn I/O cổ điển không phản hồi interrupt (không ném {{InterruptedException}}), nên thread vẫn kẹt cho tới khi {{read()}} trả về; muốn dừng chắc chắn phải đóng socket hoặc đặt timeout đọc`,
+    `{{cancel(true)}} luôn giải phóng thread ngay lập tức và tự đóng socket, nên không cần timeout hay đóng thủ công`,
+    `{{cancel(true)}} chỉ đặt cờ, không gửi interrupt, nên task vẫn chạy đến hết regardless of interrupt`,
+    `{{read()}} ném {{InterruptedException}} nên task dừng ngay khi {{cancel(true)}} được gọi`
   ],
-  answer: 3,
+  answer: 0,
   explain: `**Tóm tắt:** {{future.cancel(true)}} gửi **interrupt** tới thread đang chạy task. Interrupt chỉ có tác dụng tại các điểm chặn "thân thiện interrupt" ({{Thread.sleep}}, {{wait}}, {{BlockingQueue.take}}…). {{InputStream.read()}} trên socket cổ điển **không** phản hồi interrupt, nên thread vẫn kẹt; phải đóng socket (đặt {{SO_TIMEOUT}}/{{socket.setSoTimeout}}) hoặc dùng cơ chế hủy của thư viện HTTP.
 
 ### Vì sao đúng
