@@ -15227,6 +15227,372 @@ Một ngân hàng số mở app eKYC. Ngày 50.000 hồ sơ, 30% phải duyệt 
     'Luật yêu cầu xóa dữ liệu sinh trắc sau 6 tháng nhưng audit giữ 10 năm: bạn tách dữ liệu ra sao cho đúng luật?'
   ],
   related: ['design-065', 'design-063']
-}
+},
+{
+  id: 'sd-096',
+  title: 'Hệ thống tích điểm loyalty chuỗi bán lẻ 3.000 cửa hàng',
+  kind: 'enterprise',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống tích điểm (loyalty points) cho một chuỗi bán lẻ 3.000 cửa hàng (siêu thị và tiện lợi). Khách hàng mua hàng ở bất kỳ cửa hàng nào trong chuỗi được cộng điểm theo số tiền chi tiêu, sau đó dùng điểm đổi quà trong catalog hoặc giảm trực tiếp tại quầy thanh toán. Mỗi lô điểm có ngày hết hạn riêng (hết hạn theo lô, FEFO). Cần chống gian lận (nhân viên tạo đơn ảo để cộng điểm, đổi quà rồi bán lại) và báo cáo số điểm đã phát/đã dùng theo từng cửa hàng và khu vực. Quy mô: 10 triệu thành viên, 500.000 giao dịch/ngày, cao điểm 5.000 giao dịch/giây. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: cộng điểm khi mua hàng theo % giá trị đơn, đổi quà catalog hoặc giảm trực tiếp quầy, hết hạn điểm theo lô (mỗi lô có ngày hết hạn), catalog quà có tồn kho, báo cáo điểm phát/đã dùng/hết hạn theo cửa hàng và khu vực, chống gian lận nhân viên. Non-functional: earn/redeem dưới 200 ms, báo cáo gần thời gian thực, audit 5 năm. Hỏi rõ: earn rate cố định hay theo loại hàng? Có thể kết hợp điểm với tiền mặt không? Thông báo trước khi hết hạn bao lâu? Out-of-scope: cơ chế chiến dịch marketing, xử lý thanh toán.` },
+    { name: 'Estimation', minutes: 5, guide: `500.000 giao dịch/ngày ≈ 5,8 giao dịch/giây trung bình, cao điểm 5.000/giây. Mỗi giao dịch tạo 1 lô điểm, ghi 1 dòng member + 1 dòng point_lot. Lô điểm/ngày 500.000. Lưu trữ nhật ký giao dịch 5 năm: 500.000 x 200 byte x 365 x 5 ≈ 180 GB. Báo cáo cửa hàng/ngày: 3.000 x 365 x 5 năm ≈ 5,5 triệu dòng. Kết luận: ghi giao dịch là hot path cần nhanh và đúng; báo cáo tính toán ngầm tăng dần, không quét nhật ký hàng triệu dòng khi xem.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /loyalty/earn {memberId, storeId, staffId, txnId, amount, category} -> {lotId, soDuMoi}, POST /loyalty/redeem {memberId, giftId or giamGiaPoints} -> {redemptionId, soDuMoi}, GET /loyalty/balance/{memberId} (chi tiết từng lô), GET /loyalty/reports?storeId=&from=&to=. Bảng: member (id, total_points, tier, status), point_lot (id, member_id, points, source_txn, store_id, expires_at, status ACTIVE/USED/EXPIRED), gift_catalog (id, name, points_cost, stock, status), redemption (id, member_id, gift_id, points_used, status), txn_log (id, store_id, staff_id, member_id, amount_minor, points_earned, type, created_at).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: POS cửa hàng -> Loyalty Service -> DB (member, point_lot, gift_catalog, redemption, txn_log) + hàng đợi sự kiện -> Anti-fraud (velocity staff), Expiry job (batch đêm), Báo cáo (tổng hợp tăng dần). Giải thích: điểm lưu theo từng lô không chỉ tổng để hết hạn đúng FEFO; đổi quà trừ từ lô sớm hết hạn trước; hết hạn chạy batch đêm không làm chậm hot path ban ngày.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Cộng điểm nguyên atom: kiểm tra txnId duy nhất (tránh cộng hai lần khi POS gửi lại do mạng chập), tính điểm = floor(amount * earn_rate(category)), trong transaction ngắn tạo point_lot ACTIVE và cộng member.total_points. (2) Đổi quà theo FEFO: lấy các lô ACTIVE sắp xếp expires_at tăng dần, trừ từ từng lô cho đủ điểm, tất cả trong một transaction, không trừ một phần nếu điểm không đủ. (3) Hết hạn batch: mỗi đêm 02:00 chọn point_lot status ACTIVE và expires_at = hôm nay, đánh dấu EXPIRED, trừ khỏi total_points nếu chính sách quy định, quét index (member_id, expires_at, status). (4) Chống gian lận: mỗi sự kiện earn/redeem vào hàng đợi phân tích, quy tắc cảnh báo velocity điểm theo staff/ngày, đổi quà cao giá bất thường, nghi ngờ đánh dấu xem xét thay vì chặn ngay. (5) Báo cáo: bảng tổng hợp points_aggregate (store_id, date, earned, redeemed, expired) cập nhật tăng dần, truy vấn O(1) mỗi ô. (6) Sự cố: POS gửi lại earn, hot member khóa DB, stock quà race condition, việc hết hạn không chạy.` }
+  ],
+  rubric: [
+    'Làm rõ yêu cầu và con số scale, chốt out-of-scope',
+    'Cộng điểm nguyên atom theo txnId duy nhất, không cộng hai lần',
+    'Điểm lưu theo từng lô point_lot (không chỉ tổng) để hết hạn đúng FEFO',
+    'Đổi quà theo FEFO (lô sớm hết hạn dùng trước), không trừ một phần',
+    'Hết hạn batch mỗi đêm, quét index, không làm chậm hot path',
+    'Chống gian lận tập trung nhân viên (velocity, đơn ảo, đổi quà bán lại), nghi ngờ xem xét',
+    'Báo cáo bảng tổng hợp tăng dần theo cửa hàng/khu vực, không quét nhật ký',
+    'Transaction ngắn, conditional cập nhật, không trừ một phần khi điểm không đủ',
+    'Giám sát độ trễ earn/redeem, tỷ lệ thành công, số lot hết hạn'
+  ],
+  reference: `**Tóm tắt:** Loyalty đơn thương hiệu (3.000 cửa hàng) xoay quanh ba việc: cộng điểm khi mua, đổi quà/giảm giá khi dùng, hết hạn điểm theo lô. Khác với loyalty liên minh (đa thương hiệu cần quy đổi điểm cross-brand), bài này tập trung một brand nên điểm không chuyển giữa brand, nhưng cần theo dõi từng lô điểm để hết hạn đúng FEFO. Ba trụ cột: (1) cộng điểm nguyên atom mỗi giao dịch POS, ghi từng lô với ngày hết hạn; (2) đổi quà dùng FEFO (lô hết hạn sớm nhất dùng trước) tránh điểm bị hủy lãng; (3) hết hạn batch mỗi đêm và báo cáo theo cửa hàng/khu vực. Chống gian lận tập trung hành vi nhân viên (tạo đơn ảo, đổi quà bán lại).
 
+### Giải thích thuật ngữ (đọc trước)
+- **Điểm loyalty:** điểm thưởng khách nhận khi mua hàng, sau này dùng đổi quà hoặc giảm tiền. Giống như tiền thuê trong một cửa hàng chỉ.
+- **Lô điểm (point lot):** mỗi lần cộng điểm tạo một lô lưu số điểm và ngày hết hạn. Khi dùng, hệ thống trừ theo lô sớm hết hạn trước.
+- **FEFO (First Expire First Out):** dùng điểm của lô sớm hết hạn trước, tương tự FIFO trong kho nhưng theo ngày hết hạn.
+- **Hết hạn batch (batch expiry):** mỗi đêm chạy một việc định kỳ để đánh dấu các lô đạt ngày hết hạn là EXPIRED, không còn dùng được.
+- **POS (point of sale):** máy thanh toán ở quầy cửa hàng, ghi mỗi giao dịch mua hàng.
+
+### Yêu cầu và quy mô
+- 3.000 cửa hàng, 10 triệu thành viên, 500.000 giao dịch/ngày, cao điểm 5.000 giao dịch/giây.
+- Cộng điểm theo % giá trị đơn (ví dụ 1% = 10 điểm mỗi 1.000 đồng), đổi quà catalog hoặc giảm trực tiếp quầy.
+- Mỗi lô điểm có ngày hết hạn; hết hạn theo lô, FEFO.
+- Báo cáo số điểm phát/đã dùng/hết hạn theo cửa hàng và khu vực.
+- Chống gian lận nhân viên (đơn ảo, đổi quà bán lại), audit 5 năm.
+
+### Ước lượng
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Giao dịch trung bình | 500.000 / 86.400 | ~5,8 giao dịch/giây |
+| Giao dịch cao điểm | cho trước | 5.000 giao dịch/giây |
+| Lô điểm tạo/ngày | 500.000 (1 lô/giao dịch) | 500.000 lô/ngày |
+| Lưu trữ nhật ký giao dịch | 500.000 x 200 byte x 365 x 5 năm | ~180 GB |
+| Báo cáo cửa hàng/ngày | 3.000 x 365 x 5 năm | ~5,5 triệu dòng |
+
+Kết luận: ghi giao dịch là hot path cần ghi nhanh và đúng; báo cáo tính toán ngầm tăng dần.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE member (
+  id        BIGINT PRIMARY KEY,
+  total_points BIGINT NOT NULL DEFAULT 0,
+  tier      VARCHAR(20) NOT NULL,
+  status    VARCHAR(20) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE point_lot (
+  id           BIGSERIAL PRIMARY KEY,
+  member_id    BIGINT NOT NULL,
+  points       BIGINT NOT NULL CHECK (points > 0),
+  source_txn   VARCHAR(64) NOT NULL,
+  store_id     BIGINT NOT NULL,
+  expires_at   DATE NOT NULL,
+  status       VARCHAR(20) NOT NULL DEFAULT 'ACTIVE', -- ACTIVE, USED, EXPIRED
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE gift_catalog (
+  id        BIGINT PRIMARY KEY,
+  name      VARCHAR(200) NOT NULL,
+  points_cost BIGINT NOT NULL CHECK (points_cost > 0),
+  stock     INT NOT NULL DEFAULT 0,
+  status    VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
+);
+CREATE TABLE redemption (
+  id          BIGSERIAL PRIMARY KEY,
+  member_id   BIGINT NOT NULL,
+  gift_id     BIGINT,
+  points_used BIGINT NOT NULL,
+  status      VARCHAR(20) NOT NULL DEFAULT 'PENDING', -- PENDING, COMPLETED, CANCELLED
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE txn_log (
+  id          BIGSERIAL PRIMARY KEY,
+  store_id    BIGINT NOT NULL,
+  staff_id    BIGINT NOT NULL,
+  member_id   BIGINT NOT NULL,
+  amount_minor BIGINT NOT NULL,
+  points_earned BIGINT NOT NULL,
+  type        VARCHAR(20) NOT NULL, -- EARN, REDEEM
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+~~~
+- point_lot theo dõi từng lô điểm, không chỉ lưu tổng điểm ở member, để hết hạn đúng lô.
+- member.total_points là tổng nhanh để hiển thị, cập nhật cùng transaction khi tạo/lưu lot.
+
+### Cộng điểm (earn) nguyên atom
+Khi khách thanh toán tại quầy, POS gửi POST /loyalty/earn {memberId, storeId, staffId, txnId, amount, category}. Loyalty service:
+1. Kiểm tra txnId chưa xử lý (tránh cộng hai lần khi POS gửi lại do mạng chập).
+2. Tính points_earned = floor(amount * earn_rate(category)).
+3. Trong một transaction: tạo point_lot ACTIVE với expires_at, cộng member.total_points, ghi txn_log.
+4. Trả về lotId và số dư mới.
+Vì mỗi giao dịch ghi ít dòng, transaction ngắn không bị khóa lâu.
+
+### Đổi quà/giảm giá (redeem) theo FEFO
+Khách chọn quà hoặc giảm X điểm. Hệ thống:
+1. Lấy các point_lot ACTIVE của member, sắp xếp theo expires_at tăng dần (sớm hết hạn trước).
+2. Trừ điểm từ từng lot cho đủ số điểm yêu cầu, đánh dấu lot hết điểm thành USED.
+3. Cập nhật member.total_points, tạo redemption COMPLETED, giảm stock gift_catalog nếu đổi quà vật lý.
+4. Tất cả trong một transaction; nếu điểm không đủ, hoàn toàn hủy (không trừ một phần).
+Ví dụ: khách cần 500 điểm, có lot A 300 điểm hết hạn ngày 10, lot B 400 điểm hết hạn ngày 20. Hệ thống trừ hết A (300) rồi 200 từ B, còn B 200 điểm.
+
+### Hết hạn điểm theo lô (batch expiry)
+Mỗi đêm 02:00 chạy việc định kỳ:
+- Chọn point_lot WHERE status = 'ACTIVE' AND expires_at = hôm nay.
+- Đánh dấu status = 'EXPIRED', trừ số điểm hết hạn khỏi member.total_points (hoặc giữ total và chỉ không cho dùng, tùy chính sách; đây ghi rõ vào nhật ký).
+Việc này chạy batch quét index (member_id, expires_at, status), không làm chậm hot path giao dịch ban ngày.
+
+### Chống gian lận
+- Nhân viên tạo đơn ảo: phát hiện txn có amount bất thường, cùng staff tạo nhiều txn nhỏ trong ngắn hạn, hoặc txn không có mã hàng hóa thật.
+- Đổi quà bán lại: thành viên đổi quà cao giá ngay sau khi Cộng điểm lớn, hoặc cùng địa chỉ giao hàng đổi nhiều lần.
+- Giải pháp: mỗi sự kiện earn/redeem gửi vào hàng đợi phân tích, quy tắc cảnh báo (velocity điểm theo staff/ngày, đổi quà cao giá theo thành viên/ngày). Nghi ngờ đánh dấu thành viên cần xem xét thay vì chặn ngay, tránh ảnh hưởng khách tốt.
+
+### Báo cáo theo cửa hàng/khu vực
+- Bảng tổng hợp points_aggregate (store_id, date, points_earned, points_redeemed, points_expired) cập nhật tăng dần khi có earn/redeem/expiry.
+- Báo cáo khu vực tổng hợp theo store_id thuộc khu vực.
+- Truy vấn báo cáo chỉ đọc bảng tổng hợp O(1) mỗi ô, không quét hàng triệu txn_log.
+
+### Kiến trúc
+~~~text
+POS cửa hàng -> Loyalty Service -> DB (member, point_lot, gift_catalog, redemption, txn_log)
+                                                    |
+                                                    v
+                                              hàng đợi sự kiện (earn/redeem/expiry)
+                                                    |
+                                          +---------+---------+---------+
+                                          |         |         |         |
+                                    Anti-fraud  Expiry job  Báo cáo
+                                          (velocity)  (batch)   (tổng hợp)
+~~~
+
+~~~seq
+title: Cộng điểm và đổi quà loyalty
+actors: Khách | POS | Loyalty Service | DB | Hàng đợi | Anti-fraud
+Khách -> POS: thanh toán, nhập số thành viên
+POS -> Loyalty Service: POST /earn (txnId, amount)
+Loyalty Service -> DB: tạo point_lot + cập nhật member (transaction)
+DB --> Loyalty Service: OK
+Loyalty Service --> POS: trả số điểm mới
+Loyalty Service -> Hàng đợi: sự kiện earn
+Hàng đợi --> Anti-fraud: kiểm tra velocity staff/đơn ảo
+~~~
+
+### Sự cố hay gặp
+| Sự cố | Nguyên nhân | Cách xử lý |
+|---|---|---|
+| POS gửi lại earn do mạng chập | Cộng điểm hai lần | Kiểm tra txnId duy nhất, bỏ qua trùng |
+| Hot member đổi quà liên tục | Tranh chấp khóa DB | Transaction ngắn, conditional cập nhật theo member_id |
+| Quà hết stock nhưng đã trừ điểm | Race condition stock | Conditional cập nhật stock >= qty, hoàn điểm nếu thất bại |
+| Lô hết hạn không chạy | Việc định kỳ lỗi | Giám sát việc batch, chạy lại thủ công, alert |
+| Nhân viên tạo đơn ảo | Gian lận nội bộ | Cảnh báo velocity, xem xét trước khi cho đổi quà lớn |
+
+### Giám sát
+- Tỷ lệ earn/redeem thành công, độ trễ p99, số lot hết hạn/ngày, số điểm gian lận nghi ngờ, chênh lệch báo cáo, stock quà hết.
+
+### Ví dụ đời thực
+Chuỗi siêu thị 3.000 cửa, trước đây lưu chỉ tổng điểm mỗi khách và hết hạn tất cả điểm cùng ngày cuối tháng. Vấn đề: khách tích lũy điểm từ năm ngoái hết hạn cùng lúc gây phàn nàn. Sau redesign: mỗi lô điểm có ngày hết hạn riêng, đổi quà dùng FEFO, hết hạn batch mỗi đêm. Kết quả: khách sử dụng điểm trước khi hết hạn tăng, phàn nàn về hết hạn giảm 80%, và báo cáo theo cửa hàng chính xác giúp phát hiện một cửa hàng có staff tạo đơn ảo (velocity điểm bất thường).
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế loyalty đơn thương hiệu quanh ba trụ: cộng điểm nguyên atom mỗi giao dịch POS ghi từng lot với ngày hết hạn, đổi quà dùng FEFO để ưu tiên lot sớm hết hạn, và hết hạn batch mỗi đêm. Dữ liệu lưu point_lot thay vì chỉ tổng điểm để hết hạn đúng lot. Báo cáo dùng bảng tổng hợp tăng dần theo cửa hàng/ngày, không quét nhật ký giao dịch. Chống gian lận phát hiện velocity điểm theo staff và đổi quà bất thường, nghi ngờ đánh dấu xem xét thay vì chặn ngay. Tôi giám sát độ trễ earn/redeem, tỷ lệ thành công, số lot hết hạn và chênh lệch báo cáo."
+
+> Senior tip: Điểm loyalty là "tiền ảo" của khách, sai một chữ số là khiếu nại ngay. Hãy coi mỗi giao dịch earn/redeem như giao dịch tài chính: transaction ngắn, conditional cập nhật, không trừ một phần, và luôn có nhật ký đầy đủ để truy vết. Và đừng lưu chỉ một con số tổng điểm — nếu không theo từng lot, bạn không thể hết hạn đúng FEFO và sẽ mất độ tin cậy với khách.
+`,
+  followups: [
+    'Nếu khách muốn quy đổi điểm giữa hai cửa hàng khác nhau trong cùng chuỗi (ví dụ đổi quà ở cửa hàng A bằng điểm earn ở cửa hàng B): bạn thiết kế ra sao?',
+    'Một khuyến mãi "gấp đôi điểm" trong tháng giảm giá: earn rate thay đổi tạm thời, bạn áp dụng cho giao dịch nào và hết hạn ra sao?',
+    'Khách đổi quà cao giá ngay sau khi nhận điểm lớn, nghi ngờ đánh lừa: bạn xem xét và xử lý ra sao mà không oan khách tốt?',
+    'Hết hạn batch lỗi khiến 1 triệu điểm hết hạn sai: bạn khôi phục và bù đắp cho khách ra sao?',
+    '3.000 cửa hàng mở rộng sang 10.000 cửa hàng: sharding và báo cáo theo khu vực thay đổi ra sao?'
+  ],
+  related: ['design-005', 'sd-044']
+},
+{
+  id: 'sd-097',
+  title: 'Hệ thống thu hộ thanh toán hoá đơn (điện, nước, học phí)',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống thu hộ thanh toán hoá đơn công (điện, nước, học phí) cho một công ty fintech. Khách hàng tra cứu hoá đơn từ nhà cung cấp (công ty điện, nước, trường học), chọn thanh toán từ ví hoặc tài khoản ngân hàng (không dùng thẻ tín dụng), hệ thống gạch nợ và thông báo kết quả. Mỗi nhà cung cấp hoá đơn có API khác nhau và đôi khi chậm hoặc timeout. Cần đối soát cuối ngày với sao kê của mỗi nhà cung cấp. Quy mô: 200 nhà cung cấp, 5 triệu khách hàng, 300.000 thanh toán/ngày, cao điểm 3.000 thanh toán/giây, SLA tra cứu dưới 2 giây, thanh toán xác nhận dưới 5 giây. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: tra cứu hoá đơn từ nhà cung cấp (mã khách/mã hoá đơn -> số tiền, ngày đến hạn), thanh toán từ ví/tài khoản ngân hàng, gạch nợ, xác nhận kết quả, đối soát cuối ngày với mỗi nhà cung cấp, xử lý nhà cung cấp chậm/timeout. Non-functional: tra cứu SLA dưới 2 giây, thanh toán xác nhận dưới 5 giây, tiền chính xác tuyệt đối, audit 7 năm. Hỏi rõ: nhà cung cấp API sync hay async, có gọi lại (webhook) không, chính sách hoàn tiền, thanh toán một phần có không. Out-of-scope: BNPL/trả góp, nạp tiền ví, scoring tín dụng.` },
+    { name: 'Estimation', minutes: 5, guide: `300.000 thanh toán/ngày ≈ 3,5 thanh toán/giây trung bình, cao điểm 3.000/giây. Tra cứu thường gấp 2 lần thanh toán (khách tra cứu rồi mới quyết định) ≈ 7.000 tra cứu/giây cao điểm. Mỗi thanh toán: 1 tra cứu + 1 gạch nợ + 1 thông báo nhà cung cấp. Lưu trữ nhật ký thanh toán 7 năm: 300.000 x 300 byte x 365 x 7 ≈ 230 GB. Sao kê nhà cung cấp/ngày: 200 x 10.000 dòng = 2 triệu dòng/ngày. Kết luận: tra cứu và thanh toán là hot path cần phản hồi nhanh; đối soát chạy batch đêm không ảnh hưởng khách hàng.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /bills/inquiry {provider, customerRef} -> {billId, amount, dueDate}, POST /bills/pay {billId, customerId, amount, paymentMethod} -> {paymentId, status}, GET /bills/payments/{id}. Bảng: provider (id, name, api_type, status), bill_inquiry (id, provider_id, customer_ref, bill_id, amount_minor, due_date, status PENDING/OK/FAILED/TIMEOUT, correlation_id UNIQUE, requested_at, responded_at), payment (id, bill_inquiry_id, customer_id, amount_minor, status PENDING/SUCCESS/FAILED/REFUNDED, provider_txn_id, paid_at), wallet (customer_id PRIMARY KEY, balance_minor, version), reconciliation (id, provider_id, recon_date, our_total, provider_total, diff_minor, status OPEN/RESOLVED, UNIQUE provider_id, recon_date).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Khách hàng app -> Payment Service -> Provider Adapter (từng nhà cung cấp) -> Nhà cung cấp + DB (bill_inquiry, payment, wallet) + hàng đợi sự kiện -> Kiểm tra lại tra cứu chậm / Đối soát cuối ngày / Thông báo kết quả khách. Giải thích: tra cứu không chặn khách (nếu nhà cung cấp chậm thì đánh "đang xử lý" và thông báo sau), gạch nợ trong transaction duy nhất, đối soát batch đêm không ảnh hưởng hot path.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Tra cứu không chặn: tạo bill_inquiry PENDING với correlation_id duy nhất, gọi API nhà cung cấp với timeout (ví dụ 1,5 giây). Nếu trả kịp: cập nhật OK, trả khách ngay. Nếu chậm/timeout: đánh TIMEOUT, trả khách "đang xử lý hoá đơn, sẽ thông báo kết quả", đặt việc kiểm tra lại (poll hoặc chờ webhook nhà cung cấp) sau vài phút. (2) Gạch nợ: kiểm tra bill_inquiry OK và số tiền khớp, trong transaction duy nhất conditional cập nhật wallet SET balance_minor = balance_minor - amount WHERE customer_id = ? AND version = ? AND balance_minor >= amount; affected = 0 nghĩa là hết tiền hoặc version cũ, hủy thanh toán. Tạo payment PENDING, sau xác nhận với nhà cung cấp cập nhật SUCCESS/FAILED. (3) Đối soát cuối ngày: tải sao kê mỗi nhà cung cấp (API hoặc file CSV hàng ngày), so với bảng payment theo bill_id + amount + ngày, phân loại thiếu/thừa/lệch tiền, ghi reconciliation OPEN, nhóm vận hành xử lý thủ công, không tự động sửa chênh lệch. (4) Adapter từng nhà cung cấp chuẩn hóa request/response khác nhau. (5) Sự cố: nhà cung cấp chậm (timeout, không chặn khách), ví hết tiền (conditional thất bại), hai yêu cầu cùng lúc (conditional version, chỉ một thành công), thanh toán thành công nhưng nhà cung cấp không nhận (retry thông báo, không tạo giao dịch mới).` }
+  ],
+  rubric: [
+    'Làm rõ yêu cầu và con số scale, chốt out-of-scope',
+    'Tra cứu hoá đơn không chặn khách: correlation_id, timeout ngắn, đánh "đang xử lý" nếu nhà cung cấp chậm',
+    'Gạch nợ trong transaction duy nhất, conditional cập nhật balance >= amount, không trừ hai lần',
+    'Mỗi nhà cung cấp một adapter chuẩn hóa API khác nhau',
+    'Đối soát cuối ngày so sánh bản ghi ta với sao kê mỗi nhà cung cấp, chênh lệch xử lý thủ công',
+    'Không tự động sửa chênh lệch đối soát để giữ bằng chứng',
+    'Giám sát tỷ lệ tra cứu TIMEOUT, độ trễ thanh toán, số reconciliation chênh lệch, tỷ lệ thanh toán thành công'
+  ],
+  reference: `**Tóm tắt:** Thu hộ thanh toán hoá đơn công (điện, nước, học phí) xoay quanh ba việc: tra cứu hoá đơn từ nhà cung cấp, gạch nợ tiền khách và xác nhận thanh toán, đối soát cuối ngày với sao kê mỗi nhà cung cấp. Khác với BNPL trả góp (chia 3-12 kỳ), bài này thanh toán ngay toàn bộ số tiền, không chia kỳ. Bất kỳ nhà cung cấp nào cũng có API khác nhau và đôi khi chậm/timeout, nên tra cứu không được chặn khách hàng. Ba trụ cột: (1) tra cứu hoá đơn với mã liên hệ (correlation id), nếu nhà cung cấp chậm thì đánh "đang xử lý" và thông báo sau, không để khách đợi vô thời hạn; (2) gạch nợ ví/tài khoản trong transaction duy nhất, trừ đúng số tiền và không trừ hai lần; (3) đối soát cuối ngày so sánh bản ghi của ta với sao kê nhà cung cấp, chênh lệch gửi xử lý thủ công.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Thu hộ:** thanh toán hoá đơn thay khách hàng, nhà thu hộ nhận tiền từ khách rồi chuyển cho nhà cung cấp hoá đơn (công ty điện, nước, trường học).
+- **Tra cứu hoá đơn:** gọi API nhà cung cấp bằng mã khách hàng (mã số khách, mã hoá đơn) để biết số tiền cần nộp và ngày đến hạn.
+- **Mã liên hệ (correlation id):** mã duy nhất gắn vào mỗi yêu cầu tra cứu/thanh toán, dùng để khớp lại phản hồi từ nhà cung cấp khi họ trả lời chậm hoặc gọi lại (webhook).
+- **Gạch nợ:** trừ tiền từ ví hoặc tài khoản ngân hàng của khách khi thanh toán thành công.
+- **Đối soát (reconciliation):** so sánh sổ của ta với sao kê nhà cung cấp để tìm giao dịch thiếu, thừa hoặc lệch số tiền.
+- **API nhà cung cấp:** mỗi công ty điện/nước/trường có cách gọi khác nhau (REST, SOAP, file CSV hàng ngày), adapter chuẩn hóa về một mẫu.
+
+### Yêu cầu và quy mô
+- 200 nhà cung cấp hoá đơn, 5 triệu khách hàng, 300.000 thanh toán/ngày, cao điểm 3.000 thanh toán/giây.
+- Tra cứu SLA dưới 2 giây, thanh toán xác nhận dưới 5 giây.
+- Thanh toán ngay toàn bộ số tiền (không chia kỳ), tiền chính xác tuyệt đối, audit 7 năm.
+- Xử lý nhà cung cấp chậm/timeout mà không chặn khách hàng.
+- Đối soát cuối ngày với mỗi nhà cung cấp.
+
+### Ước lượng
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Thanh toán trung bình | 300.000 / 86.400 | ~3,5 thanh toán/giây |
+| Thanh toán cao điểm | cho trước | 3.000 thanh toán/giây |
+| Tra cứu (không đều chuyển thanh toán) | giả định gấp 2 thanh toán | ~7.000 tra cứu/giây cao điểm |
+| Nhật ký thanh toán/7 năm | 300.000 x 300 byte x 365 x 7 | ~230 GB |
+| Sao kê nhà cung cấp/ngày | 200 x 10.000 dòng | 2 triệu dòng/ngày |
+
+Kết luận: tra cứu và thanh toán là hot path cần phản hồi nhanh; đối soát chạy batch đêm không ảnh hưởng khách hàng.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE provider (
+  id        BIGINT PRIMARY KEY,
+  name      VARCHAR(100) NOT NULL,
+  api_type  VARCHAR(20) NOT NULL, -- REST, SOAP, FILE
+  status    VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
+);
+CREATE TABLE bill_inquiry (
+  id             BIGSERIAL PRIMARY KEY,
+  provider_id    BIGINT NOT NULL,
+  customer_ref   VARCHAR(64) NOT NULL,
+  bill_id        VARCHAR(64),
+  amount_minor   BIGINT NOT NULL CHECK (amount_minor > 0),
+  due_date       DATE,
+  status         VARCHAR(20) NOT NULL DEFAULT 'PENDING', -- PENDING, OK, FAILED, TIMEOUT
+  correlation_id VARCHAR(64) NOT NULL UNIQUE,
+  requested_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  responded_at   TIMESTAMPTZ
+);
+CREATE TABLE payment (
+  id              BIGSERIAL PRIMARY KEY,
+  bill_inquiry_id BIGINT NOT NULL,
+  customer_id     BIGINT NOT NULL,
+  amount_minor    BIGINT NOT NULL CHECK (amount_minor > 0),
+  status          VARCHAR(20) NOT NULL DEFAULT 'PENDING', -- PENDING, SUCCESS, FAILED, REFUNDED
+  provider_txn_id VARCHAR(64),
+  paid_at         TIMESTAMPTZ
+);
+CREATE TABLE wallet (
+  customer_id BIGINT PRIMARY KEY,
+  balance_minor BIGINT NOT NULL DEFAULT 0,
+  version     BIGINT NOT NULL DEFAULT 0
+);
+CREATE TABLE reconciliation (
+  id           BIGSERIAL PRIMARY KEY,
+  provider_id  BIGINT NOT NULL,
+  recon_date   DATE NOT NULL,
+  our_total    BIGINT NOT NULL,
+  provider_total BIGINT NOT NULL,
+  diff_minor   BIGINT NOT NULL,
+  status       VARCHAR(20) NOT NULL DEFAULT 'OPEN', -- OPEN, RESOLVED
+  UNIQUE (provider_id, recon_date)
+);
+~~~
+- correlation_id duy nhất để khớp yêu cầu tra cứu với phản hồi nhà cung cấp, tránh xử lý nhầm khi nhà cung cấp gọi lại.
+- wallet.version dùng conditional cập nhật (WHERE version = ...) để không trừ hai lần khi nhiều yêu cầu cùng lúc.
+
+### Tra cứu hoá đơn (không chặn khách)
+Khách nhập mã số khách/hóa đơn. Payment service:
+1. Chọn provider adapter theo loại hoá đơn (điện/nước/học phí).
+2. Tạo bill_inquiry PENDING với correlation_id duy nhất, gọi API nhà cung cấp với timeout (ví dụ 1,5 giây).
+3. Nếu nhà cung cấp trả kịp: cập nhật bill_inquiry OK với số tiền/ngày đến hạn, trả khách ngay.
+4. Nếu nhà cung cấp chậm/timeout: đánh dấu bill_inquiry TIMEOUT, trả khách "đang xử lý hoá đơn, sẽ thông báo kết quả", và đặt việc kiểm tra lại (poll hoặc chờ webhook từ nhà cung cấp) sau vài phút.
+Không để khách hàng nhìn màn hình trắng chờ nhà cung cấp phản hồi.
+
+### Gạch nợ thanh toán
+Khi khách xác nhận thanh toán:
+1. Kiểm tra bill_inquiry status OK và số tiền khớp.
+2. Trong một transaction: conditional cập nhật wallet SET balance_minor = balance_minor - amount WHERE customer_id = ? AND version = ? AND balance_minor >= amount. Nếu affected = 0 (hết tiền hoặc versionChanged), hủy thanh toán.
+3. Tạo payment PENDING, sau khi xác nhận với nhà cung cấp (hoặc theo chính sách) cập nhật SUCCESS/FAILED và paid_at.
+4. Nếu thanh toán thành công nhưng thông báo nhà cung cấp thất bại, dùng việc retry để đồng bộ trạng thái, không tạo giao dịch mới.
+
+Mỗi khách hàng chỉ có một ví, nên transaction trên wallet ngắn, không bị khóa lâu.
+
+### Đối soát cuối ngày
+Mỗi đêm chạy đối soát với mỗi nhà cung cấp:
+1. Tải sao kê nhà cung cấp (API hoặc file CSV hàng ngày).
+2. So sánh với bảng payment của ta theo bill_id + amount + ngày.
+3. Phân loại chênh lệch: ta có mà nhà cung cấp không (khách hủy sau khi thanh toán?), nhà cung cấp có mà ta không (thanh toán không ghi nhận), lệch số tiền.
+4. Ghi vào reconciliation với diff_minor, trạng thái OPEN, nhắc nhóm vận hành xử lý thủ công. Không tự động khắc sửa chênh lệch để không làm mất bằng chứng.
+
+### Kiến trúc
+~~~text
+Khách hàng app -> Payment Service -> Provider Adapter (từng nhà cung cấp) -> Nhà cung cấp
+                                                    |
+                                                    v
+                                              DB (bill_inquiry, payment, wallet)
+                                                    |
+                                              hàng đợi sự kiện
+                                                    |
+                                          +---------+---------+---------+
+                                          |         |         |         |
+                                    Kiểm tra lại   Đối soát    Thông báo
+                                    tra cứu chậm   cuối ngày    kết quả khách
+~~~
+
+~~~seq
+title: Tra cứu và thanh toán hoá đơn
+actors: Khách | Payment Service | Provider Adapter | Nhà cung cấp | Ví/tài khoản
+Khách -> Payment Service: tra cứu hoá đơn (mã khách)
+Payment Service -> Provider Adapter: gọi API tra cứu + correlation_id
+Provider Adapter -> Nhà cung cấp: yêu cầu hoá đơn
+Nhà cung cấp --> Provider Adapter: số tiền + ngày đến hạn (hoặc timeout)
+Provider Adapter --> Payment Service: OK / TIMEOUT
+Payment Service --> Khách: kết quả tra cứu hoặc đang xử lý
+Khách -> Payment Service: xác nhận thanh toán
+Payment Service -> Ví/tài khoản: trừ tiền (transaction)
+Ví/tài khoản --> Payment Service: OK
+Payment Service --> Khách: xác nhận thanh toán
+~~~
+
+### Sự cố hay gặp
+| Sự cố | Nguyên nhân | Cách xử lý |
+|---|---|---|
+| Nhà cung cấp API chậm/timeout | Hệ thống nhà cung cấp quá tải | Đánh tra cứu TIMEOUT, trả khách "đang xử lý", kiểm tra lại sau, không chặn |
+| Khách thanh toán nhưng ví hết tiền | Số dư không đủ | Conditional cập nhật wallet thất bại, hủy thanh toán, thông báo khách |
+| Hai yêu cầu thanh toán cùng lúc | Race condition wallet | Conditional cập nhật WHERE version và balance >= amount, chỉ một yêu cầu thành công |
+| Thanh toán thành công nhưng nhà cung cấp không nhận | Mạng gián đoạn giữa ta và nhà cung cấp | Retry thông báo, đồng bộ trạng thái, không tạo giao dịch mới |
+| Đối soát phát hiện chênh lệch | Thiếu/thừa/lệch tiền | Ghi reconciliation OPEN, nhóm vận hành xử lý thủ công, không tự sửa |
+
+### Giám sát
+- Tỷ lệ tra cứu thành công, độ trễ tra cứu p99, số tra cứu TIMEOUT, tỷ lệ thanh toán thành công, số giao dịch reconciliation chênh lệch, độ trễ đối soát, số dư ví bất thường.
+
+### Ví dụ đời thực
+Công ty thu hộ điện nước 200 nhà cung cấp, trước đây gọi tra cứu đồng bộ và chờ nhà cung cấp trả lời. Nhà cung cấp điện có sự cố, tra cứu treo 10 giây, khách bỏ đơn, p99 tra cứu vọt lên 12 giây. Sau redesign: tra cứu timeout 1,5 giây, trả khách "đang xử lý" và kiểm tra lại bất đồng bộ; p99 về dưới 2 giây. Cuối ngày đối soát phát hiện 312 hoá đơn nhà cung cấp ghi nhận mà ta chưa có (gọi lại mất), nhóm xử lý thủ công và không mất tiền khách.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế thu hộ hoá đơn quanh ba trụ: tra cứu hoá đơn qua adapter từng nhà cung cấp với correlation_id và timeout ngắn, nếu chậm thì đánh 'đang xử lý' và thông báo sau thay vì để khách đợi; gạch nợ ví trong transaction duy nhất với conditional cập nhật balance >= amount, không trừ hai lần; và đối soát cuối ngày so sánh bản ghi ta với sao kê mỗi nhà cung cấp, chênh lệch gửi xử lý thủ công. Tôi không để nhà cung cấp chậm chặn khách hàng, và không tự động sửa chênh lệch đối soát để giữ bằng chứng. Tôi giám sát tỷ lệ tra cứu TIMEOUT, độ trễ thanh toán, số reconciliation chênh lệch và tỷ lệ thanh toán thành công."
+
+> Senior tip: Tra cứu hoá đơn là phần dễ bị nhà cung cấp làm chậm hệ thống của ta. Luôn đặt timeout và phản hồi khách ngay (thành công hoặc "đang xử lý"), đừng để gọi nhà cung cấp đồng bộ treo toàn bộ luồng thanh toán. Và đối soát cuối ngày không phải báo cáo hậu kỳ — đó là cơ chế bắt chênh lệch tiền sớm, trước khi khách khiếu nại.
+`,
+  followups: [
+    'Nếu nhà cung cấp chỉ gửi file CSV hàng ngày và đôi khi đến trễ: bạn thiết kế SLA đối soát và cảnh báo ra sao?',
+    'Khách tra cứu hoá đơn rồi hủy đơn trước khi thanh toán: bạn xử lý bill_inquiry PENDING còn dở ra sao?',
+    'Hai khách thanh toán cùng một hoá đơn (mã khách trùng) cùng lúc: bạn ngăn chặn ra sao?',
+    'Nhà cung cấp đổi định dạng API độtاجئ: adapter chuẩn hóa và quarantine dữ liệu sai chạy ra sao?',
+    'Đối soát phát hiện chênh lệch lớn (tiền mất): quy trình điều tra và khôi phục mà không tự sửa mù là gì?'
+  ],
+  related: ['design-005', 'sd-046']
+}
 ];
+
