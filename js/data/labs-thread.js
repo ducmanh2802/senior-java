@@ -10359,5 +10359,142 @@ Hoặc đơn giản hơn, throw exception ra ngoài để loop kết thúc:
     'Phòng ngừa: code review cấm nuốt exception, static analysis, metric pod termination, test shutdown graceful, chaos inject interrupt.'
   ],
   tags: ['interruptedexception', 'interrupt-flag', 'shutdown', 'graceful-shutdown', 'executor', 'thread-pool', 'k8s', 'sigkill', 'data-loss']
+},
+{
+  id: 'lab-thread-053',
+  category: 'thread',
+  title: 'parallelStream cho I/O lam nghen ForkJoinPool.commonPool',
+  level: 'senior',
+  scenario: `**Boi canh:** Service PayVN Notify dung parallelStream de gui email/SMS. Tu 10:12 ngay 23/10/2026 API cham dan, p99 tu 120ms len 4.8s roi timeout. CPU pod chi ~35%, DB/Redis ranh. Restart pod thi het, nhung moi khi co batch lon (>500 don) su co tai dien. Log chi thay thread ForkJoinPool.commonPool-worker-* dang goi SMTP/HTTP.`,
+  artifacts: [
+    {
+      name: 'jstack-notify.txt',
+      lang: 'text',
+      content: `2026-10-23 10:15:02
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"ForkJoinPool.commonPool-worker-1" #41 [24101] prio=5 os_prio=0 cpu=8842.11ms elapsed=312.40s tid=0x00007f3d10388000 nid=24101 runnable
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/NioSocketImpl.java:280)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.4/Socket.java:1099)
+        at com.sun.mail.smtp.SMTPTransport.issueCommand(SMTPTransport.java:2321)
+        at vn.pay.notify.EmailSender.send(EmailSender.java:47)
+        at vn.pay.notify.NotifyService.lambda$sendAll$0(NotifyService.java:63)
+
+"http-nio-8080-exec-12" #73 [29425] prio=5 os_prio=0 cpu=4021.55ms elapsed=312.40s tid=0x00007f3d10392000 nid=29425 waiting on condition
+   java.lang.Thread.State: WAITING (parking)
+        at java.util.concurrent.ForkJoinPool.managedBlock(ForkJoinPool.java:3725)
+        at java.util.stream.ForEachOps$ForEachTask.compute(ForEachOps.java:290)
+        at vn.pay.notify.NotifyService.sendAll(NotifyService.java:62)
+        at vn.pay.payment.PaymentController.confirm(PaymentController.java:61)
+`
+    }
+  ],
+  questions: [
+    'Vì sao dùng parallelStream cho I/O làm nghẽn cả service? Chỉ ra thread nào bị park và vì sao commonPool không phục hồi được.',
+    'Tại sao CPU chỉ 35% mà request vẫn timeout? Giải thích cơ chế ForkJoinPool.commonPool và cách nó bị ăn cắp bởi I/O blocking.',
+    'Thiết kế lại luồng gửi thông báo để không dùng commonPool cho I/O. Nêu cách xử lý retry và backpressure.'
+  ],
+  hints: [
+    'Đọc stack: http-nio-8080-exec-12 đang WAITING (parking) tại ForkJoinPool.managedBlock. CommonPool worker lại đang ở Net.poll (SMTP/HTTP I/O).',
+    'ForkJoinPool.commonPool mặc định có parallelism = số core - 1. Khi worker bị block I/O, pool cạn và các stream parallel khác bị park.',
+    'parallelStream suited cho CPU-bound; I/O-bound nên dùng executor riêng có queue + timeout + circuit breaker.'
+  ],
+  answer: `**Tóm tắt:** parallelStream dùng chung ForkJoinPool.commonPool (mặc định parallelism = số core - 1). Khi các worker của commonPool bị block trong I/O (SMTP/HTTP), pool cạn và cả request thread bị park ở managedBlock, làm API thanh toán treo dù CPU thấp. Sửa gốc là không dùng commonPool cho I/O, dùng executor riêng với timeout và backpressure.
+
+### Nguyên nhân gốc
+NotifyService.sendAll gọi list.parallelStream().forEach(this::send). Stream parallel chạy trên commonPool. Mỗi send gọi SMTP/HTTP đồng bộ và block worker trong 30s. CommonPool chỉ có 1-2 worker, nên bị cạn nhanh; request thread gọi managedBlock để chờ task hoàn thành cũng bị park.
+
+### Dẫn chứng
+- Dump: ForkJoinPool.commonPool-worker-1/2 RUNNABLE tại Net.poll, EmailSender.send/SmsSender.send (I/O blocking).
+- http-nio-8080-exec-12 WAITING (parking) tại ForkJoinPool.managedBlock, ForEachOps$ForEachTask.compute, NotifyService.sendAll.
+- CPU 35% vì worker đang chờ I/O, không chạy CPU.
+
+### Cách sửa
+Ngắn hạn: đổi parallelStream thành stream (sequential) hoặc executor riêng với pool size nhỏ + timeout. Dài hạn: outbox + worker async, retry idempotent, circuit breaker, bulkhead, timeout ở HTTP client.
+
+### Phòng ngừa
+- Cấm parallelStream cho I/O trong code review.
+- Alert khi commonPool saturation / task queue tăng.
+- Test với I/O chậm để thấy park.
+
+> Senior tip: commonPool là tài nguyên dùng chung của cả JVM. Một I/O blocking ở đó có thể làm chậm cả app. Luôn tách executor cho I/O.`,
+  rubric: [
+    'Chỉ ra commonPool bị block I/O và request thread park ở managedBlock.',
+    'Giải thích vì sao CPU thấp nhưng request timeout.',
+    'Đề xuất executor riêng/outbox + timeout + circuit breaker.',
+    'Nêu phòng ngừa: cấm parallelStream cho I/O, alert saturation.'
+  ],
+  tags: ['parallelstream', 'forkjoinpool', 'commonpool', 'io-blocking', 'backpressure']
+},
+{
+  id: 'lab-thread-054',
+  category: 'thread',
+  title: 'Deadlock khi chuyển tiền 2 chiều (ReentrantLock, lock theo id)',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service PayVN Transfer xử lý chuyển tiền giữa hai ví. Code cũ dùng synchronized theo thứ tự tham số gây deadlock (đã có lab-thread-001). Team refactor sang ReentrantLock với tryLock(timeout) để tránh deadlock, nhưng vẫn giữ khoá theo thứ tự tham số và không xử lý timeout đúng cách.
+
+**Triệu chứng:** Từ 09:00 ngày 24/10/2026, khi có batch đối soát hai chiều (A->B và B->A) cùng lúc, một số lệnh treo đến hết timeout 30s rồi fail với LockAcquisitionException; số khác thành công. Không có deadlock JVM, nhưng throughput giảm 60% và retry storm. CPU thấp, DB rảnh.`,
+  artifacts: [
+    {
+      name: 'jstack-transfer-reentrant.txt',
+      lang: 'text',
+      content: `2026-10-24 09:05:11
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"transfer-worker-3" #41 [24101] prio=5 os_prio=0 cpu=120.44ms elapsed=30.02s tid=0x00007f3d10388000 nid=24101 waiting on condition
+   java.lang.Thread.State: TIMED_WAITING (parking)
+        at java.util.concurrent.locks.ReentrantLock$Sync.tryLock(ReentrantLock.java:187)
+        at vn.pay.transfer.TransferService.transfer(TransferService.java:52)
+        - locked <0x000000076ab2d0a0> (a java.util.concurrent.locks.ReentrantLock)
+        - waiting to lock <0x000000076ab2d8f8> (a java.util.concurrent.locks.ReentrantLock)
+
+"transfer-worker-7" #45 [24105] prio=5 os_prio=0 cpu=118.90ms elapsed=30.01s tid=0x00007f3d1038c000 nid=24105 waiting on condition
+   java.lang.Thread.State: TIMED_WAITING (parking)
+        at java.util.concurrent.locks.ReentrantLock$Sync.tryLock(ReentrantLock.java:187)
+        at vn.pay.transfer.TransferService.transfer(TransferService.java:52)
+        - locked <0x000000076ab2d8f8> (a java.util.concurrent.locks.ReentrantLock)
+        - waiting to lock <0x000000076ab2d0a0> (a java.util.concurrent.locks.ReentrantLock)
+`
+    }
+  ],
+  questions: [
+    'Vì sao refactor sang ReentrantLock + tryLock vẫn treo/fail khi batch hai chiều? Chỉ ra thread nào giữ lock nào và vì sao không có Java-level deadlock.',
+    'Tại sao throughput giảm 60% và retry storm? Giải thích cơ chế tryLock timeout và cách nó không giải quyết root cause.',
+    'Thiết kế lại để khoá theo thứ tự id và xử lý timeout đúng cách. Nêu cách xử lý giao dịch PENDING.'
+  ],
+  hints: [
+    'Đọc stack: transfer-worker-3 giữ lock W1002, chờ W2077; transfer-worker-7 giữ W2077, chờ W1002; tryLock park tối đa 30s rồi fail.',
+    'tryLock với timeout chỉ biến deadlock thành timeout/fail, không loại bỏ chu trình chờ. Root cause vẫn là thứ tự khoá phụ thuộc tham số.',
+    'Sắp xếp id trước khi lock: first = min(fromId,toId), second = max(...). Khi fail tryLock, unlock theo đúng thứ tự đã lock và retry với backoff hoặc trả lỗi rõ ràng.'
+  ],
+  answer: `**Tóm tắt:** ReentrantLock + tryLock(timeout) chỉ biến deadlock thành timeout/fail, không giải quyết root cause. Khi batch hai chiều chạy đồng thời, mỗi thread giữ một lock và chờ lock còn lại tối đa 30s rồi ném LockAcquisitionException; không có Java-level deadlock vì tryLock có timeout. Sửa gốc vẫn là khoá theo thứ tự id, plus xử lý timeout/retry đúng cách.
+
+### Nguyên nhân gốc
+TransferService.transfer khoá theo thứ tự tham số. Với A->B và B->A cùng lúc, mỗi thread giữ lock đầu và chờ lock thứ hai; tryLock park tối đa 30s rồi fail. Không có deadlock JVM, nhưng hiệu năng sụt và retry storm.
+
+### Dẫn chứng
+- Dump: transfer-worker-3 TIMED_WAITING tại ReentrantLock$Sync.tryLock, locked W1002, waiting W2077.
+- transfer-worker-7 locked W2077, waiting W1002.
+- Log: tryLock timeout 30000ms, LockAcquisitionException.
+- Không có Found one Java-level deadlock vì timeout break chu trình.
+
+### Cách sửa
+Ngắn hạn: giảm timeout xuống 2-5s, retry với backoff + idempotency. Dài hạn: khoá theo thứ tự id: first = min(fromId,toId), second = max(...). Kèm xử lý giao dịch PENDING: outbox + worker, idempotency key, dead-letter.
+
+### Phòng ngừa
+- Alert LockAcquisitionException rate và tryLock timeout.
+- Test tải hai chiều trên cùng cặp ví.
+- Code review: mọi chỗ lock hai object phải lock theo thứ tự id.
+
+> Senior tip: tryLock không chữa deadlock, chỉ chuyển nó thành lỗi có kiểm soát. Root cause vẫn là thứ tự khoá phụ thuộc nghiệp vụ. Luôn lock theo id và xử lý timeout/retry rõ ràng.`,
+  rubric: [
+    'Chỉ ra tryLock timeout thay cho deadlock, trích dump locked/waiting và log LockAcquisitionException.',
+    'Giải thích vì sao throughput giảm và retry storm.',
+    'Đề xuất lock theo thứ tự id + timeout/retry/idempotency + xử lý PENDING.',
+    'Nêu phòng ngừa: alert, test hai chiều, code review.'
+  ],
+  tags: ['reentrantlock', 'trylock', 'lock-ordering', 'timeout', 'retry', 'deadlock']
 }
 );

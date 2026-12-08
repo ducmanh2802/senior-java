@@ -3995,6 +3995,8 @@ window.DATA_INDEX = {
     ["lab-thread-050","thread","Bulkhead Semaphore không release trong finally khi provider timeout → permit rò rỉ, sau vài giờ acquire() chờ mãi, request treo dù downstream khỏe","senior"],
     ["lab-thread-051","thread","ThreadLocal không remove trong executor: context rò rỉ giữa request, heap tăng dần gây OOM","senior"],
     ["lab-thread-052","thread","InterruptedException bị nuốt: interrupt flag không được khôi phục, shutdown pod treo mãi, mất dữ liệu","senior"],
+    ["lab-thread-053","thread","parallelStream cho I/O lam nghen ForkJoinPool.commonPool","senior"],
+    ["lab-thread-054","thread","Deadlock khi chuyển tiền 2 chiều (ReentrantLock, lock theo id)","senior"],
     ["lab-gc-001","gc","Export đối soát cuối ngày: humongous allocation đẩy G1 vào Full GC","senior"],
     ["lab-gc-002","gc","Heap của ví tăng đều mỗi ngày: hai lần class histogram lộ listener không được gỡ","senior"],
     ["lab-gc-003","gc","OutOfMemoryError: Metaspace sau khi thêm rule khuyến mãi bằng Groovy","senior"],
