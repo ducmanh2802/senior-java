@@ -1721,5 +1721,257 @@ Nếu thấy các số này lớn và tăng liên tục trong lúc app chậm, c
       'Sự khác biệt giữa Minor GC và Major GC khi xảy ra hiện tượng Swap?'
     ],
     tags: ['Swap', 'Garbage Collection', 'Performance', 'Linux', 'vmstat', 'STW']
+  },
+  {
+    id: 'osnet-031',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Service Java gọi API downstream, p99 latency bình thường 50 ms nhưng thỉnh thoảng nhảy lên 2-3 giây, trong khi CPU và RAM server bình thường. Mạng bị mất gói khoảng 1%. Hãy giải thích TCP phát hiện mất gói ra sao (triple duplicate ACK, fast retransmit, RTO), tại sao congestion window phản ứng khác nhau tùy cách phát hiện, và bạn chẩn đoán và xử lý như thế nào?',
+    a: `**Tóm tắt:** TCP phát hiện mất gói bằng **triple duplicate ACK** (3 ACK trùng) → **fast retransmit**, hoặc **RTO** (timeout) khi không còn ACK nào về. Hai cơ chế này tác động khác nhau đến **congestion window (cwnd)**: fast retransmit chỉ **giảm cwnd một nửa** và vào **fast recovery** (tăng tuyến tính); RTO mới **co cwnd về 1 MSS** và vào **slow start** (tăng mũ). Mất gói 1% làm p99 nhảy vọt vì RTO lâu (mặc định ~1s, gấp đôi mỗi lần) và slow start chậm hồi phục throughput.
+
+### Hiểu nhanh
+Gửi hàng kho rời bằng nhiều thùng: bên nhận ký nhận mỗi thùng. Nếu thùng 5 bị mất, bên nhận vẫn ký "đã nhận tới 4" cho thùng 6,7,8 → sau 3 ký nhận trùng, bên gửi biết thùng 5 mất và gửi lại ngay (fast retransmit), cwnd chỉ giảm một nửa. Nhưng nếu **cả thùng 5 lẫn ACK của thùng 6,7,8 đều mất** (hoặc cửa sổ nhỏ), bên gửi không nhận ACK nào → đợi RTO (~1s đầu, gấp đôi) → coi như tắc nghẽn nặng, co cwnd về 1 thùng, bắt đầu lại từ từ (slow start) → latency nhảy 2-3 giây.
+
+### Thuật ngữ
+- **ACK (Acknowledgment)**: gói tin phản hồi xác nhận đã nhận dữ liệu đến một số thứ tự.
+- **Sequence number**: số thứ tự của mỗi gói, giúp bên nhận biết thứ tự và phát hiện gói nào bị thiếu.
+- **Duplicate ACK**: ACK xác nhận lại cùng số thứ tự cũ, vì nhận được gói có số thứ tự cao hơn gói đang thiếu.
+- **Triple duplicate ACK**: ba duplicate ACK liên tiếp; TCP coi đó là dấu hiệu mất gói đơn lẻ và gửi lại ngay (**fast retransmit**).
+- **Fast retransmit**: gửi lại gói bị mất khi nhận 3 dup ACK, **không đợi RTO**. cwnd giảm 1/2, vào **fast recovery**.
+- **RTO (Retransmission Timeout)**: thời gian chờ trước khi xác định gói đã mất vì **không có ACK nào về**. cwnd co về 1 MSS, vào **slow start**.
+- **Congestion window (cwnd)**: số byte TCP cho phép đang nằm "trên đường" nhưng chưa được ACK.
+- **MSS (Maximum Segment Size)**: kích thước dữ liệu lớn nhất trong một gói TCP (~1460 byte Ethernet).
+- **Fast recovery**: sau fast retransmit, cwnd = cwnd/2 + 3 MSS, sau đó tăng **tuyến tính** (1 MSS/RTT).
+- **Slow start**: sau RTO, cwnd = 1 MSS, tăng **mũ** (x2 mỗi RTT) cho tới ssthresh.
+
+### Cơ chế phát hiện và gửi lại
+~~~text
+MSS = 1460 byte. Client gửi 4 gói: seq 1000, 2460, 3920, 5380.
+Gói seq 2460 bị mất.
+
+Server nhận seq 1000 -> ACK 2460
+Server nhận seq 3920 -> ACK 2460 (dup #1)
+Server nhận seq 5380 -> ACK 2460 (dup #2)
+Client nhận dup ACK #3 -> fast retransmit gói 2460
+-> cwnd = cwnd/2, ssthresh = cwnd/2, vào fast recovery
+
+Nếu không có ACK nào về (mất gói + mất ACK, hoặc cwnd nhỏ):
+Client đợi RTO (lần đầu ~1 giây, sau đó gấp đôi: 2s, 4s, 8s...)
+-> gửi lại, cwnd = 1 MSS, ssthresh = cwnd/2, vào slow start
+~~~
+
+### Tại sao 1% mất gói làm p99 nhảy 2-3 giây
+RTT 50 ms, cwnd 10 MSS (~14.6 KB). Mất gói đơn lẻ → fast retransmit: 1 RTT trễ (~50 ms), cwnd giảm còn 5 MSS, hồi phục nhanh. Nhưng **mất gói burst hoặc cửa sổ nhỏ** khiến không đủ 3 dup ACK → rơi vào RTO. RTO đầu ~1s, gấp đôi mỗi lần; slow start từ 1 MSS cần ~log2(10) ≈ 4 RTT để về cwnd cũ. Request lớn (nhiều segment) bị treo trong lúc chờ RTO + slow start → p99 nhảy vọt.
+
+### Chẩn đoán
+- {{ss -i}} trên server/client: cột **retrans** tăng liên tục = đang mất gói.
+- {{tcpdump -n -i any host <ip> and tcp port <port>}}: cùng sequence number xuất hiện 2 lần = retransmission.
+- {{netstat -s}} / {{ss -s}}: xem chỉ số retransmitted segments.
+- Java không đọc trực tiếp RTO/cwnd; thấy latency nhảy → điều tra mạng.
+
+### Mã Java: chỉ retry thao tác idempotent
+~~~java
+public class SafeRetry {
+    public String callGet(String url, int maxAttempts) {
+        int attempt = 0;
+        while (true) {
+            attempt++;
+            try {
+                return httpClient.get(url).body(); // GET idempotent, retry an toàn
+            } catch (IOException e) {
+                if (attempt >= maxAttempts) throw e;
+                try { Thread.sleep(200 * attempt); } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+    }
+}
+~~~
+15 dòng. Chỉ retry GET (idempotent); không retry POST/PUT/thanh toán để tránh xử lý trùng.
+
+### Bảng so sánh cách xử lý mất gói
+| Cách | Khi nào dùng | Lưu ý |
+|---|---|---|
+| Sửa đường vật lý (switch, cáp, WiFi, MTU) | Luôn ưu tiên đầu | Mất gói là triệu chứng đường truyền, không phải lỗi app |
+| Tăng RTO | Hạn chế, chỉ tạm thời | Chỉ che dấu, latency vẫn cao khi mất gói |
+| Retry idempotent ở client | GET và thao tác không thay đổi trạng thái | Không retry POST/PUT/thanh toán |
+| Giảm payload, gộp request | API gọi nhiều lần nhỏ | Ít gói đi = ít cơ hội bị mất gói |
+
+### Lỗi hay gặp trong production
+- **Lầm luận**: tăng timeout ứng dụng để "chữa" mất gói — chỉ làm request treo lâu, cạn thread pool.
+- **Retry không phân biệt**: retry POST thanh toán khi mất gói → trừ tiền hai lần.
+- **Đo sai**: CPU/RAM bình thường → kết luận mạng OK; mất gói 1% không làm CPU tăng.
+
+### Ví dụ đời thực
+Service gọi API đối tác, p99 50 ms. Cross-AZ bị mất gói 1%: p99 nhảy 2,5s, CPU/RAM bình thường. {{tcpdump}} thấy sequence number lặp; {{ss -i}} cột retrans tăng nhanh. Đổi cáp switch lỗi → mất gói 0, p99 về 50 ms. Thêm retry 1 lần cho GET idempotent → p99 ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi p99 nhảy 2-3s mà CPU/RAM OK, tôi nghi mất gói. TCP phát hiện mất gói bằng 3 dup ACK (fast retransmit, cwnd giảm 1/2, fast recovery) hoặc RTO khi không có ACK (cwnd=1 MSS, slow start). Mất gói 1% khiến nhiều request rơi vào RTO (~1s đầu, gấp đôi), slow start hồi phục chậm → latency nhảy. Tôi chẩn đoán bằng ss -i cột retrans và tcpdump. Sửa gốc là xử lý mạng; app chỉ retry GET idempotent, không retry POST."
+
+> Senior tip: RTO Linux mặc định **1 giây** (TCP_TIMEOUT_INIT), **không phải 200 ms**; min RTO là 200 ms (TCP_RTO_MIN). Exponential backoff: 1s, 2s, 4s, 8s... Lần 3 mất gói chờ 4-8s. SACK (Selective ACK) cho phép ACK từng block không liên tục, giúp fast retransmit nhiều gói trong một cửa sổ.
+`,
+    follow: [
+      'Vì sao TCP gấp đôi RTO mỗi lần gửi lại thất bại (exponential backoff), và điều này ảnh hưởng p99 như thế nào?',
+      'SACK (Selective ACK) giúp gì khi nhiều gói bị mất trong cùng một cửa sổ?'
+    ],
+    tags: ['TCP', 'packet loss', 'retransmission', 'fast retransmit', 'RTO', 'congestion window', 'latency']
+  },
+  {
+    id: 'osnet-032',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Service Java gọi API đối tác, log ném lần lượt "Connection refused", "Connection timed out" và "No route to host". Ba lỗi này khác nhau thế nào, lỗi nào do firewall chặn, nào do server bị down, và bạn tra cứu theo thứ tự nào?',
+    a: `**Tóm tắt:** **Connection refused** (ECONNREFUSED) là TCP nhận gói RST → không có process nào đang nghe ở cổng đích (server tắt, sai port, hoặc máy chỉ lắng nghe trên 127.0.0.1). **Connection timed out** (ETIMEDOUT) là gửi SYN đi không nhận phản hồi nào → host chết, IP sai, hoặc firewall drop tất cả (blackhole). **No route to host** (EHOSTUNREACH) là bảng định tuyến của máy khách không biết đường đi đến mạng đích. Ba lỗi xảy ra ngay khi connect, trước khi gửi request.
+
+### Hiểu nhanh
+Gọi điện thoại cho một số: "Connection refused" giống máy trả lời ngay "số này không có ai" hoặc tiếng bận (máy tắt/cổng đóng). "Connection timed out" giống gọi điện mà không bao giờ có tiếng chuông, giữ lâu một lúc rồi từ bỏ. "No route to host" giống bạn không biết đường đến quận của người bạn, thậm chí không ra được khỏi nhà.
+
+### Thuật ngữ
+- **ECONNREFUSED**: lỗi hệ điều hành khi peer trả gói RST vì không có socket nào đang LISTEN ở cổng đó.
+- **ETIMEDOUT**: lỗi khi không nhận được phản hồi trong khoảng thời gian chờ kết nối (connect timeout).
+- **EHOSTUNREACH**: lỗi định tuyến: máy không tìm thấy đường đi đến host đích trong bảng định tuyến.
+- **RST**: gói TCP cắt kết nối ngay lập tức (không đóng duyên dáng như FIN).
+- **SYN**: gói đầu tiên của TCP 3-way handshake, yêu cầu kết nối.
+- **Blackhole**: firewall/router drop gói tin mà không phản hồi gì (không gửi RST, không gửi ICMP unreachable).
+- **ConnectException / SocketTimeoutException / NoRouteToHostException**: ánh xạ Java của ba mã lỗi hệ điều hành trên.
+- **Bảng định tuyến (routing table)**: danh sách quy định kernel dùng để quyết định gói tin đến IP nào sẽ được gửi qua card mạng nào hoặc gateway nào.
+
+### Bảng phân biệt ba lỗi
+| Mã lỗi Java | Mã lỗi OS | Xảy ra sau khi | Nguyên nhân phổ biến | Thực tế |
+|---|---|---|---|---|
+| ConnectException: Connection refused | ECONNREFUSED | Ngay lập tức (nhận RST) | Không có process nghe cổng; sai port; server chỉ bind localhost; firewall trả RST | nc -vz host port bị từ chối ngay |
+| SocketTimeoutException: connect timed out | ETIMEDOUT | Sau connect timeout (mặc định hệ thống) | Host chết; IP sai; firewall drop (blackhole); mạng giữa đứt | nc treo sau vài giây rồi timeout |
+| NoRouteToHostException | EHOSTUNREACH | Ngay hoặc rất nhanh | Bảng định tuyến không có đường đến mạng đích; sai subnet; gateway chưa cấu hình | ip route get IP không có đường |
+
+### Mã Java: bắt từng loại lỗi
+~~~java
+public void call(String host, int port) {
+    try (Socket socket = new Socket()) {
+        socket.connect(new InetSocketAddress(host, port), 3000); // connect timeout 3 giây
+        // ... sử dụng socket ...
+    } catch (java.net.ConnectException e) {
+        // Connection refused: cổng bị đóng, sai port, hoặc dịch vụ chưa chạy
+        log.error("Cổng không nghe: {}", e.getMessage());
+    } catch (java.net.SocketTimeoutException e) {
+        // Connect timed out: SYN không được trả lời (host chết hoặc firewall drop)
+        log.error("Kết nối bị treo: {}", e.getMessage());
+    } catch (java.net.NoRouteToHostException e) {
+        // No route to host: không có đường đi trong bảng định tuyến
+        log.error("Không có đường đi: {}", e.getMessage());
+    } catch (IOException e) {
+        log.error("Lỗi IO khác: {}", e.getMessage());
+    }
+}
+~~~
+25 dòng. Dùng try-with-resources để socket được đóng ngay sau khi dùng.
+
+### Thứ tự tra cứu khi sự cố
+1. **Từ client chạy {{nc -vz host port}}** (hoặc {{telnet host port}}): bị từ chối ngay → ECONNREFUSED; treo vài giây rồi timeout → ETIMEDOUT.
+2. **Trên máy đích kiểm tra {{ss -lntp | grep <cổng>}}**: xem process nào đang LISTEN ở cổng, và địa chỉ bind là 0.0.0.0 hay chỉ 127.0.0.1 (chỉ kết nối từ localhost).
+3. **{{ping host}}**: có trả lời không. Lưu ý ICMP có thể bị firewall chặn, nên không ping cũng không chứng minh máy chết.
+4. **{{traceroute host}} / {{mtr host}}**: gói bị chết ở hop nào → thiết bị giữa (firewall, router) đang drop.
+5. **Kiểm tra tường lửa**: iptables/nftables trên host, Security Group và NACL trên AWS, Network Policy trên Kubernetes.
+6. **Xác nhận cổng và hostname**: dịch vụ thực sự lắng nghe cổng 8080 không phải 8081; DNS giải quyết đúng IP.
+
+### Lỗi hay gặp trong production
+- **Đoán sai từ ping**: ping không trả lời không nghĩa là máy chết — nhiều firewall chặn ICMP. Phải connect đúng cổng ứng dụng.
+- **Nhầm "timeout" và "refused"**: connection refused có thể do firewall gửi RST thay vì drop; không vội kết luận "máy chết".
+- **Quên địa chỉ bind**: Spring Boot/Tomcat có thể bind 0.0.0.0, nhưng image container hoặc cấu hình server.address=127.0.0.1 làm kết nối từ container khác bị refused.
+- **Connect timeout mặc định hệ thống rất dài** (khoảng 1-2 phút): API bị treo lâu trước khi failover. Luôn đặt connect timeout rõ ràng (ví dụ 1-3 giây).
+
+### Ví dụ đời thực
+Service gọi API đối tác mới tích hợp: 5% cuộc gọi báo {{java.net.ConnectException: Connection refused}}. {{nc -vz api-partner.com 443}} từ client bị từ chối ngay. Kiểm tra đối tác: dịch vụ đang lắng nghe nhưng Virtual Host chỉ cấu hình domain api-partner-v2.com, nhóm gọi sai domain cũ. Sửa domain → lỗi biến mất. Trường hợp khác: p95 gọi tới RDS qua VPN treo 20 giây rồi {{SocketTimeoutException}}: {{traceroute}} cho thấy gói bị drop ở firewall site-to-site vì đối tác chưa thêm CIDR VPC của chúng vào whitelist. Thêm rule → kết nối ngay. Lỗi "No route to host" xảy ra khi lập trình viên nhập sai IP subnet trong môi trường test.
+
+### Trả lời mẫu khi phỏng vấn
+"Ba lỗi này chỉ ra kết nối không được thiết lập, nhưng nguyên nhân khác nhau. Connection refused nghĩa là TCP nhận RST, không có process nghe ở cổng đó — sai port, dịch vụ chưa chạy, hoặc chỉ bind localhost. Connection timed out nghĩa là gửi SYN không được trả lời — máy chết, IP sai, hoặc firewall drop silently. No route to host nghĩa là bảng định tuyến không biết đường đến mạng đích. Tôi tra cứu từ client bằng nc/telnet: từ chối ngay là refused, treo rồi timeout là ETIMEDOUT. Sau đó kiểm tra ss -lntp trên máy đích, traceroute giữa hai bên và các quy tắc firewall. Quan trọng: không dùng ping để chứng minh máy chết vì ICMP dễ bị chặn."
+
+> Senior tip: TCP connect timeout mặc định của hệ điều hành có thể lên đến 1-2 phút (dựa trên tcp_syn_retries). Cho API đồng bộ, hãy đặt connect timeout rõ ràng ở client (java.net.Socket.connect có tham số timeout, hoặc cấu hình HttpClient/WebClient) trong khoảng 1-3 giây để fail nhanh và chuyển sang endpoint dự phòng, chứ không để toàn bộ thread pool treo chờ SYN.
+`,
+    follow: [
+      'Tại sao ping không trả lời không chứng minh server chết, và bạn kiểm tra gì thay vì ping?',
+      'ECONNREFUSED có thể do firewall chứ không phải server down — bạn phân biệt ra sao?',
+      'Khi nào connect timeout mặc định của hệ thống lại gây vấn đề nghiêm trọng cho API?'
+    ],
+    tags: ['TCP', 'ECONNREFUSED', 'ETIMEDOUT', 'EHOSTUNREACH', 'connect troubleshooting', 'firewall', 'nc', 'traceroute']
+  },
+  {
+    id: 'osnet-033',
+    topic: 'osnet',
+    level: 'lead',
+    q: 'Khởi động lại service Java (Spring Boot/Tomcat) sau khi deploy báo "java.net.BindException: Address already in use: bind", dù service cũ đã dừng. Hãy giải thích TIME_WAIT ở phía server, tại sao cổng bị "kẹt" vài phút, SO_REUSEADDR và SO_REUSEPORT khác nhau thế nào, và cách triển khai khởi động lại không downtime.',
+    a: `**Tóm tắt:** Khi server chủ động đóng kết nối, socket ở phía server vào trạng thái **TIME_WAIT** (~60 giây trên Linux, hằng số TCP_TIMEWAIT_LEN) để chờ các gói trễ. Các socket này giữ cổng cục bộ (ví dụ 8080), nên instance mới bind lại cùng cổng bị {{java.net.BindException: Address already in use}} trong thời gian đó. **SO_REUSEADDR** cho phép bind lại cổng đang TIME_WAIT (nếu không còn kết nối ESTABLISHED); **SO_REUSEPORT** (Linux 3.9+) cho phép nhiều socket bind cùng cổng/IP và kernel phân phối kết nối. Khởi động không downtime dùng **rolling update** (instance mới sẵn sàng trước, cũ dừng sau) kết hợp readiness probe.
+
+### Hiểu nhanh
+Cổng 8080 giống một quầy thu ngân. Service cũ đóng quầy xong đi về, nhưng quầy vẫn "giữ chờ" ~60 giây (TIME_WAIT) để nếu có khách đi muộn (gói trễ) thì vẫn nhận diện được. Service mới đến đặt quầy cùng số 8080 → quầy vẫn đang trong thời gian giữ chờ → không được đặt. SO_REUSEADDR giống phép tên: service mới được đặt quầy ngay cả khi quầy cũ vẫn trong thời gian giữ chờ (nhưng chỉ khi không còn khách nào đang giao dịch). SO_REUSEPORT giống mở nhiều quầy cùng số, nhân viên chia đều khách tới.
+
+### Thuật ngữ
+- **TIME_WAIT**: trạng thái socket ở bên chủ động đóng, giữ khoảng **60 giây** trên Linux (hằng số TCP_TIMEWAIT_LEN) sau khi đóng kết nối.
+- **MSL (Maximum Segment Lifetime)**: RFC 793 định nghĩa 120 giây; Linux không tuân thủ chặt, dùng 60 giây (TCP_TIMEWAIT_LEN) làm thời gian TIME_WAIT thực tế, khác với {{tcp_fin_timeout}} (điều khiển FIN_WAIT_2).
+- **SO_REUSEADDR**: tùy chọn socket cho phép bind lại cổng đang TIME_WAIT (hoặc đã đóng), nếu không còn kết nối ESTABLISHED nào giữ cổng.
+- **SO_REUSEPORT**: tùy chọn Linux (kernel 3.9+) cho phép nhiều socket bind cùng một cổng/IP; kernel phân phối các kết nối mới giữa các socket (theo băm 4-tuple).
+- **EADDRINUSE / Address already in use**: lỗi bind khi cổng đang bị một socket khác giữ.
+- **Rolling update**: triển khai instance/pod mới, kiểm tra sức khỏe, rồi mới dừng instance cũ → không ngừng dịch vụ.
+- **Readiness probe**: kiểm tra Kubernetes dùng để biết pod đã sẵn sàng nhận lưu lượng hay chưa.
+
+### Tại sao "Address already in use" sau khi restart
+~~~text
+Service cũ listen port 8080, có 50 kết nối đã đóng (server chủ động đóng socket của client)
+-> 50 socket ở trạng thái TIME_WAIT, giữ cổng cục bộ 8080 trong khoảng 60 giây
+Service mới khởi động -> bind("0.0.0.0:8080")
+-> Kernel từ chối: cổng 8080 đang có socket ở trạng thái TIME_WAIT
+-> java.net.BindException: Address already in use: bind
+~~~
+Lưu ý: socket TIME_WAIT chỉ chặn bind khi không có SO_REUSEADDR. Nếu còn kết nối ESTABLISHED chưa đóng (ví dụ client stream dài), SO_REUSEADDR cũng không giúp — phải đợi các stream đó đóng.
+
+### SO_REUSEADDR và SO_REUSEPORT
+| Tính năng | Ý nghĩa | Hạn chế | Java |
+|---|---|---|---|
+| SO_REUSEADDR | Bind lại cổng đang TIME_WAIT hoặc đã đóng | Không cho hai socket ESTABLISHED cùng cổng; không chia đều lưu lượng | ServerSocket.setReuseAddress(true) |
+| SO_REUSEPORT (Linux) | Nhiều socket cùng cổng, kernel chia kết nối | Chỉ Linux 3.9+; cần CAP_NET_BIND_SERVICE trên một số phân phối | Không có API trực tiếp trong JDK chuẩn |
+
+Trong {{java.net.ServerSocket}} chỉ có SO_REUSEADDR qua {{ServerSocket.setReuseAddress(true)}} (phải gọi **trước** {{bind()}}). Từ Java 9, NIO {{ServerSocketChannel}} hỗ trợ {{StandardSocketOptions.SO_REUSEPORT}}.
+
+### Mã Java: bật SO_REUSEADDR trước khi bind
+~~~java
+ServerSocket server = new ServerSocket();
+server.setReuseAddress(true); // Phải gọi trước bind
+server.bind(new InetSocketAddress(8080));
+while (true) {
+    try (Socket client = server.accept()) {
+        // Xử lý kết nối ở đây
+    }
+}
+~~~
+15 dòng.
+
+### Cách triển khai khởi động lại không downtime
+1. **Rolling update**: instance/pod mới được tạo và pass readiness probe trước.
+2. **Readiness probe**: chỉ gửi lưu lượng khi mới đã bind thành công và sẵn sàng (ví dụ Spring Boot Actuator /actuator/health).
+3. **Dừng cũ sau**: instance cũ dừng sau khi mới đã nhận lưu lượng (không đặt terminationGracePeriodSeconds quá ngắn).
+4. **Kiểm tra lại**: {{kubectl rollout status}} và {{ss -lntp | grep 8080}} trên node xem cổng đã chuyển sang process mới chưa.
+5. Nếu không dùng SO_REUSEADDR: chờ khoảng 60 giây (tcp_fin_timeout) sau khi cũ dừng thì cổng tự giải phóng.
+
+### Lỗi hay gặp trong production
+- **Lầm tưởng**: cổng bị "kẹt" mãi mãi sau restart — không, TIME_WAIT ~60 giây, sau đó tự giải phóng.
+- **Sai thứ tự**: gọi {{setReuseAddress}} sau khi {{bind}} thì không có tác dụng (phải gọi trước bind).
+- **Quên kết nối còn ESTABLISHED**: SO_REUSEADDR không cho bind nếu còn kết nối đang truyền dữ liệu ở cổng đó; phải đợi các stream dài đóng.
+- **Nhầm SO_REUSEADDR với SO_REUSEPORT**: SO_REUSEADDR không chia đều lưu lượng giữa nhiều instance.
+
+### Ví dụ đời thực
+Triển khai Spring Boot trên EC2, cổng 8080. Sau deploy, instance mới báo {{java.net.BindException: Address already in use}} và toàn bộ instance bị down. Kiểm tra {{ss -tan | grep 8080}} thấy 12 socket TIME_WAIT dùng cổng 8080 (service cũ vừa dừng). Nguyên nhân: service không bật SO_REUSEADDR. Sửa: gọi serverSocket.setReuseAddress(true) trước khi bind (hoặc xác nhận cấu hình Tomcat theo phiên bản Spring Boot bạn dùng), redeploy → instance mới bind thành công ngay sau khi cũ dừng. Thời gian ngừng dịch vụ từ 2-3 phút xuống dưới 10 giây nhờ rolling update. Số liệu: 50 deploy/tháng, mỗi deploy lúc trước mất khoảng 150 giây vì chờ cổng giải phóng; sau khi sửa, deploy dưới 20 giây, không còn sự cố "cổng kẹt".
+
+### Trả lời mẫu khi phỏng vấn
+"Khi restart service báo Address already in use dù service cũ đã dừng, nguyên nhân thường là socket TIME_WAIT giữ cổng trong khoảng 60 giây (tcp_fin_timeout mặc định) sau khi server đóng kết nối. TIME_WAIT giúp bên chủ động đóng chờ các gói trễ không làm hỏng kết nối mới. Mỗi socket TIME_WAIT giữ cục bộ cổng, nên instance mới bind lại cùng cổng bị từ chối. Sửa: gọi ServerSocket.setReuseAddress(true) trước khi bind để phép bind lại cổng đang TIME_WAIT (không còn kết nối ESTABLISHED). Dùng SO_REUSEPORT (Linux 3.9+) nếu muốn nhiều socket cùng cổng và chia đều lưu lượng. Triển khai không downtime bằng rolling update kèm readiness probe: mới sẵn sàng trước, cũ dừng sau. Nếu không dùng SO_REUSEADDR, chờ khoảng 60 giây sau khi cũ dừng thì cổng tự giải phóng."
+
+> Senior tip: TIME_WAIT chỉ kéo dài trên **bên chủ động đóng kết nối**. Nếu service Java của bạn là bên đóng nhiều kết nối client (ví dụ gọi API khác và tự đóng socket), các socket TIME_WAIT giữ cổng **nguồn** (ephemeral port) chứ không phải cổng 8080 — đó là trường hợp khác (cạn ephemeral port, xem câu hỏi osnet-002). Đừng thấy TIME_WAIT là tự động restart lại được.
+`,
+    follow: [
+      'Tại sao TCP TIME_WAIT dài 60 giây (tcp_fin_timeout) chứ không ít hơn, và 10.000 socket TIME_WAIT tốn bao nhiêu RAM?',
+      'SO_REUSEADDR có cho phép hai service khác nhau bind cùng cổng 8080 trên một máy không?',
+      'Mỗi socket TIME_WAIT tốn bao nhiêu bộ nhớ, và con số đó quan trọng khi nào?'
+    ],
+    tags: ['TCP', 'TIME_WAIT', 'BindException', 'SO_REUSEADDR', 'SO_REUSEPORT', 'rolling update', 'Address already in use']
   }
 );
