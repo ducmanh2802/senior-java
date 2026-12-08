@@ -51,7 +51,9 @@ không lấy từ đoạn trích của trang tìm kiếm.
    nếu có trong tin gốc. `prep`: cần ôn gì cụ thể; `topics`: id có trong `js/data/topics.js`.
 
 ## (C) Job freelance tham khảo (docs/JOBS-DIGEST.md mục 5)
-9. Tìm 3–6 job freelance/contract Java backend còn mở trên Freelancer.com, PeoplePerHour, Remote OK (tin contract)…
+9. Tìm 3–6 job freelance/contract còn mở trên Freelancer.com, PeoplePerHour, Remote OK (tin contract)…: khoảng một nửa
+   **Java backend**, một nửa **AI agent / tích hợp LLM** (Claude/OpenAI API, RAG, MCP, Stripe Connect, Next.js — khớp lộ trình
+   `#/freelance` của người học),
    theo mục 5. Mở trang tin gốc của từng job; không mở được thì bỏ. Ghi `"type": "freelance"`, ngân sách đúng như tin.
    Bỏ tin có dấu hiệu lừa đảo. Không tìm được job nào hợp lệ thì bỏ phần này (ghi lý do trong báo cáo).
 10. Viết `intro` 1–2 câu về thị trường hôm nay (nhắc cả freelance nếu có). Lưu tin (B) và (C) chung một file

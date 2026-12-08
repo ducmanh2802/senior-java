@@ -88,14 +88,16 @@ Chưa chạy SQL thì API trả `setup: 'missing_table'` và trang `#/jobs` ch�
 
 ## 5. Job freelance (tham khảo)
 
-Từ 2026-12-08, mỗi bản tin thêm **3–6 job freelance / contract** Java backend (`"type": "freelance"`), để người học tham khảo
+Từ 2026-12-08, mỗi bản tin thêm **3–6 job freelance / contract** (`"type": "freelance"`): khoảng một nửa Java backend, một nửa
+**AI agent / tích hợp LLM** (Claude/OpenAI API, RAG, MCP, Stripe Connect, Next.js: khớp lộ trình `#/freelance` và cẩm nang `#/upwork`), để người học tham khảo
 mức giá, yêu cầu và loại dự án mà khách nước ngoài đang thuê. Trang `#/jobs` gắn nhãn 💼 Freelance và có bộ lọc
 "Loại việc". Quy tắc Hà Nội (mục 2, bước 0) **chỉ áp dụng cho tin toàn thời gian**; tin freelance không tính vào tỉ lệ đó.
 
 **Nguồn** (đã thử 12/2026: mở được không cần đăng nhập):
 - `freelancer.com/jobs/java/`, `peopleperhour.com/freelance-java-jobs`, `remoteok.com/remote-java-jobs` (chỉ lấy tin ghi contract/freelance);
 - tìm thêm: `java spring boot freelance contract remote`, `site:freelancer.com/projects java spring`,
-  `site:peopleperhour.com java spring boot`, `java backend contract remote 3 months`.
+  `site:peopleperhour.com java spring boot`, `java backend contract remote 3 months`, `ai agent developer freelance claude api`,
+  `site:freelancer.com/projects ai agent llm`, `rag chatbot developer contract remote`.
 - **Upwork, We Work Remotely, vLance trả 403 với công cụ fetch**: chỉ dùng nếu bạn thật sự mở được trang tin; không mở được thì bỏ,
   không đăng lại từ đoạn trích của trang tìm kiếm.
 
