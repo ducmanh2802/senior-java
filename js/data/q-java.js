@@ -16518,5 +16518,125 @@ Một app hiển thị thời gian giao dịch, test E2E so sánh chuỗi "10:30
     { type: 'doc', title: 'Java 21 API: java.time.format.DateTimeFormatter', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/format/DateTimeFormatter.html' }
   ]
 },
-);
 
+{
+  id: 'core-107',
+  topic: 'core',
+  level: 'senior',
+  q: 'G1 String Deduplication là gì, khác {{String.intern()}} thế nào, và khi nào bật {{-XX:+UseStringDeduplication}}?',
+  a: `**Tóm tắt:** G1 String Deduplication tự động phát hiện các {{String}} có nội dung giống nhau trong heap và cho chúng dùng chung backing array sau GC, không cần gọi {{intern()}} thủ công. Khác intern ở chỗ intern thay đổi identity ({{==}}) và dùng StringTable global; dedup chỉ chia sẻ mảng nội dung, giữ nguyên object identity.
+
+### 1. Vì sao cần dedup?
+
+Trong ứng dụng web Java, rất nhiều {{String}} trùng nội dung: tên cột DB, key JSON, mã lỗi, tên city. Mỗi object {{String}} có header + field + reference tới byte[]; nếu 1 triệu object cùng nội dung, lãng phí hàng chục MB heap và tăng áp lực GC.
+
+### 2. Cách G1 dedup hoạt động
+
+1. Chỉ áp dụng cho G1 GC.
+2. Sau young GC, G1 quét các {{String}} sống sót và tính hash của nội dung.
+3. Nếu hash trùng với một {{String}} đã có trong dedup table, G1 so sánh byte-by-byte; nếu bằng thì trỏ value của object mới vào cùng byte[] của object cũ.
+4. Object identity ({{==}}) không thay đổi, khác {{intern()}}.
+
+Bật: {{-XX:+UseStringDeduplication}}. Tuỳ chọn: {{-XX:StringDeduplicationAgeThreshold=3}} (mặc định 3): chỉ dedup object sống sót qua N lần GC.
+
+### 3. So sánh với intern()
+
+| Tiêu chí | String.intern() | G1 String Deduplication |
+|---|---|---|
+| Identity | Thay đổi (cùng object global) | Giữ nguyên |
+| Phạm vi | Tất cả String | Chỉ String còn sống sau GC |
+| Chi phí | O(n) lookup StringTable | Chỉ chạy trong GC |
+| Khả dụng | Mọi GC | Chỉ G1 |
+
+### 4. Khi nào bật?
+
+Heap lớn (hơn 4-8 GB), nhiều String trùng nội dung, GC pause cao. Không bật nếu heap nhỏ.
+
+### 5. Pitfall production
+
+Dedup không giúp {{==}} so sánh String, vẫn phải dùng {{equals()}}. Monitoring qua JFR event jdk.StringDeduplicationStatistics.
+
+### Ví dụ đời thực
+
+Service parse hóa đơn: 50k request/giờ. Heap 6 GB, G1 pause 200 ms. Bật dedup: sau 1 tuần, JFR báo tiết kiệm 1.2 GB, pause giảm còn 120 ms.
+
+### Trả lời mẫu khi phỏng vấn
+
+G1 String Deduplication là tính năng của G1 GC tự động gộp backing array của các String có nội dung giống nhau sau garbage collection, mà không thay đổi identity của object. Khác với String.intern(), intern đưa String vào StringTable global và thay đổi identity nên == trả true, còn dedup chỉ chia sẻ mảng byte nội dung và giữ nguyên object. Dedup chỉ hoạt động với G1, bật bằng -XX:+UseStringDeduplication, và có threshold tuổi mặc định 3 lần GC. Nên bật khi heap lớn và nhiều String trùng nội dung. Monitoring qua JFR event jdk.StringDeduplicationStatistics. Quan trọng: dedup không làm == so sánh String đúng, vẫn phải dùng equals.
+
+> Senior tip: Nếu bạn thấy StringTable quá lớn vì intern() tràn, dedup không phải giải pháp, hãy rà soát code intern() và cân nhắc flyweight pattern cho key thường dùng.
+`,
+  follow: [
+    'String.intern() lưu ở đâu trong JDK 8+ (Metaspace vs heap)?',
+    'Compact Strings (JEP 254) tiết kiệm bao nhiêu bộ nhớ cho ký tự Latin-1?',
+    'Làm sao dùng JFR để đo hiệu quả dedup trong production?'
+  ],
+  tags: ['string', 'g1', 'deduplication', 'gc', 'memory', 'senior']
+}
+
+,
+{
+  id: 'core-108',
+  topic: 'core',
+  level: 'senior',
+  q: 'Xử lý exception ở tầng service: khi nào wrap exception, vì sao phải giữ cause?',
+  a: `**Tóm tắt:** Ở tầng service, wrap exception để chuyển từ exception kỹ thuật sang exception domain giúp controller không phụ thuộc infra. Luôn giữ cause qua constructor để không mất stack trace gốc.
+
+### 1. Vì sao wrap?
+
+Controller/API layer không nên biết về SQLException hay IOException. Wrap sang exception domain cho phép mapping HTTP status tập trung và logging có ngữ cảnh.
+
+### 2. Giữ cause
+
+Khi wrap, phải truyền cause vào constructor. Nếu bỏ cause, stack trace gốc biến mất.
+
+### 3. Checked vs unchecked
+
+Spring @Transactional mặc định rollback cho RuntimeException và Error, không rollback cho checked Exception trừ khi khai báo rollbackFor.
+
+### Ví dụ đời thực
+
+Service thanh toán: gateway timeout. Wrap sang PaymentGatewayTimeoutException với cause. Controller map sang 504.
+
+### Trả lời mẫu khi phỏng vấn
+
+Ở tầng service, wrap exception giúp tách biệt infra và domain. Khi wrap phải luôn truyền cause. Spring @Transactional mặc định chỉ rollback RuntimeException, nên nhiều team dùng unchecked cho domain error.
+
+> Senior tip: Luôn log exception gốc ở boundary một lần, không log ở mỗi tầng.
+`,
+  follow: ['Exception translation trong DAO pattern hoạt động thế nào?', 'Spring @ControllerAdvice map exception ra sao?'],
+  tags: ['exception', 'wrap', 'cause', 'senior']
+},
+{
+  id: 'core-109',
+  topic: 'core',
+  level: 'lead',
+  q: '(Lead) Wildcard trong generics: PECS và thiết kế API collection thật.',
+  a: `**Tóm tắt:** PECS: nếu collection là Producer (chỉ đọc) dùng ? extends T; nếu Consumer (chỉ nhận vào) dùng ? super T. Tham số đầu vào linh hoạt dùng wildcard, kiểu trả về cụ thể dùng T.
+
+### 1. Vì sao cần wildcard?
+
+Java generics invariant: List<Integer> không phải subtype của List<Number>. Wildcard giải quyết.
+
+### 2. PECS
+
+Producer Extends: ? extends T. Consumer Super: ? super T. Ví dụ Collections.copy.
+
+### 3. Thiết kế API
+
+Tham số đầu vào dùng wildcard, kiểu trả về dùng T. Tránh wildcard trong field internal.
+
+### Ví dụ đời thực
+
+API event bus: publish(List<? extends DomainEvent> events) chấp nhận List<OrderCreated>.
+
+### Trả lời mẫu khi phỏng vấn
+
+PECS là nguyên tắc chọn wildcard. Java generics invariant nên List<Integer> không phải subtype của List<Number>. Wildcard giải quyết. Khi thiết kế API: tham số đầu vào dùng wildcard, kiểu trả về dùng T.
+
+> Senior tip: Nếu API chỉ đọc, prefer Stream<? extends T> thay vì List wildcard.
+`,
+  follow: ['Vì sao List<Integer> không phải subtype của List<Number>?', 'Wildcard capture helper pattern là gì?'],
+  tags: ['generics', 'wildcard', 'PECS', 'lead']
+}
+);
