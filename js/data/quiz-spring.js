@@ -10335,10 +10335,10 @@ class ApiErrorHandler {
   topic: 'spring', level: 'senior',
   q: 'Method {{Foo.bar()}} có {{@Transactional}} và bên trong gọi {{this.baz()}} (cũng {{@Transactional}}). {{baz}} ném {{RuntimeException}}. Kết quả?',
   options: [
-    'Transaction rollback vì baz có @Transactional',
+    'Transaction rollback vì method baz cũng có @Transactional và ném RuntimeException',
     'Transaction không rollback vì self-invocation không qua proxy, @Transactional của baz bị bỏ qua',
-    'Spring ném proxy exception',
-    'baz chạy trong transaction riêng REQUIRES_NEW'
+    'Spring ném proxy exception do self-invocation không đi qua proxy',
+    'Method baz tự động chạy trong transaction riêng REQUIRES_NEW và rollback độc lập'
   ],
   answer: 1,
   explain: `**Đáp án đúng: self-invocation không qua proxy nên @Transactional của baz bị bỏ qua, và transaction của bar rollback do RuntimeException lan truyền.**
@@ -10347,12 +10347,13 @@ class ApiErrorHandler {
 Spring AOP proxy chỉ kích hoạt khi gọi **qua bean** (từ bean khác). Gọi {{this.baz()}} là gọi trực tiếp object gốc, proxy không can thiệp, nên {{@Transactional}} trên {{baz}} không có tác dụng. Tuy nhiên {{RuntimeException}} lan truyền ra ngoài {{bar()}}, proxy của {{bar}} thấy exception và rollback transaction của {{bar}}.
 
 ### Vì sao các phương án còn lại sai
-- **Rollback vì baz @Transactional**: baz không được proxy nên annotation vô nghĩa.
-- **Proxy exception**: không có.
-- **REQUIRES_NEW**: không tự động; phải khai báo.
+- **Rollback vì baz có @Transactional**: baz không được proxy nên annotation vô nghĩa; rollback thực ra do exception lan truyền ra bar.
+- **Proxy exception**: Spring không ném proxy exception, chỉ bỏ qua annotation.
+- **REQUIRES_NEW tự động**: không tự động; phải khai báo propagation = REQUIRES_NEW.
 
 > Senior tip: self-invocation là bẫy kinh điển. Nếu cần transaction riêng, inject chính bean đó ({{@Lazy}}) hoặc tách sang bean khác.`
 },
+
 {
   id: 'qz-spring-954',
   topic: 'spring', level: 'lead',
@@ -10383,10 +10384,10 @@ Spring AOP (JDK proxy hoặc CGLIB) chỉ intercept method có thể override (p
   topic: 'spring', level: 'mid',
   q: 'Bean scope prototype được inject vào singleton. Phát biểu nào đúng?',
   options: [
-    'Mỗi lần singleton gọi method dùng prototype, một instance mới được tạo',
+    'Mỗi lần singleton gọi method dùng prototype, một instance mới được tạo ra',
     'Prototype chỉ được tạo một lần khi singleton khởi tạo, sau đó tái sử dụng',
-    'Spring báo lỗi circular dependency',
-    'Prototype tự động là thread-safe'
+    'Spring báo lỗi circular dependency khi inject prototype vào singleton',
+    'Prototype tự động là thread-safe vì mỗi thread có instance riêng'
   ],
   answer: 1,
   explain: `**Đáp án đúng: prototype chỉ được tạo một lần khi singleton khởi tạo, sau đó tái sử dụng.**
@@ -10396,20 +10397,21 @@ Dependency injection xảy ra tại thời điểm tạo bean singleton. Prototy
 
 ### Vì sao các phương án còn lại sai
 - **Mỗi lần dùng tạo mới**: chỉ khi dùng ObjectFactory/Provider hoặc @Lookup.
-- **Circular dependency**: không liên quan.
+- **Circular dependency**: không liên quan đến scope.
 - **Thread-safe tự động**: prototype không thread-safe tự động; tuỳ implementation.
 
 > Senior tip: nếu cần instance mới mỗi lần, inject ObjectProvider<PrototypeBean> và gọi getObject().`
 },
+
 {
   id: 'qz-spring-956',
   topic: 'spring', level: 'mid',
   q: 'Auto-configuration class dùng @ConditionalOnMissingBean(MyService.class). Khi nào auto-config bị skip?',
   options: [
     'Khi context đã có bean MyService do user hoặc config khác định nghĩa',
-    'Khi property spring.autoconfigure.exclude chứa class',
-    'Chỉ khi running on Kubernetes',
-    'Khi profile test active'
+    'Khi property spring.autoconfigure.exclude chứa class auto-config',
+    'Khi ứng dụng chạy trên Kubernetes cluster',
+    'Khi profile test active và disable auto-config'
   ],
   answer: 0,
   explain: `**Đáp án đúng: khi context đã có bean MyService.**
@@ -10423,6 +10425,7 @@ Dependency injection xảy ra tại thời điểm tạo bean singleton. Prototy
 
 > Senior tip: thứ tự bean definition quan trọng; auto-config thường evaluate sau user config.`
 },
+
 {
   id: 'qz-spring-957',
   topic: 'spring', level: 'senior',
@@ -10452,10 +10455,10 @@ Relaxed binding map SPRING_PROFILES_ACTIVE -> spring.profiles.active. File appli
   topic: 'spring', level: 'mid',
   q: 'Bảo vệ Actuator: endpoint /actuator/env chứa secret. Cách nào đúng?',
   options: [
-    'Expose env qua web và dựa vào network policy',
+    'Expose env qua web và dựa vào network policy để bảo vệ',
     'Không expose env qua web; nếu cần thì bảo vệ bằng Spring Security và chỉ cho role ADMIN',
-    'Đặt management.server.port khác và mở ra internet',
-    'Dùng @Profile("prod") để disable'
+    'Đặt management.server.port khác và mở endpoint ra internet',
+    'Dùng @Profile("prod") để disable endpoint env'
   ],
   answer: 1,
   explain: `**Đáp án đúng: không expose env; nếu cần thì bảo vệ bằng Security role.**
@@ -10464,21 +10467,22 @@ Relaxed binding map SPRING_PROFILES_ACTIVE -> spring.profiles.active. File appli
 Principle of least privilege: env chứa property source và có thể lộ secret. Chỉ expose health/prometheus; env chỉ khi cần debug và phải authz.
 
 ### Vì sao các phương án còn lại sai
-- **Expose env + network policy**: rủi ro cao.
+- **Expose env + network policy**: rủi ro cao, secret vẫn lộ qua endpoint.
 - **Port khác mở internet**: không an toàn.
 - **@Profile disable**: không phải cơ chế bảo vệ endpoint.
 
 > Senior tip: dùng separate management port và firewall.`
 },
+
 {
   id: 'qz-spring-959',
   topic: 'spring', level: 'mid',
   q: 'REQUIRES_NEW propagation: điều gì đúng?',
   options: [
-    'Tham gia transaction hiện tại nếu có',
+    'Tham gia transaction hiện tại nếu có, không tạo mới',
     'Luôn tạo transaction mới, suspend transaction hiện tại',
     'Không tạo transaction, chạy non-transactional',
-    'Chỉ dùng cho read-only'
+    'Chỉ dùng cho read-only query'
   ],
   answer: 1,
   explain: `**Đáp án đúng: luôn tạo transaction mới, suspend transaction hiện tại.**
@@ -10489,10 +10493,11 @@ REQUIRES_NEW yêu cầu transaction mới vật lý; nếu có transaction hiệ
 ### Vì sao các phương án còn lại sai
 - **Tham gia**: đó là REQUIRED.
 - **Non-transactional**: đó là NOT_SUPPORTED/SUPPORTS.
-- **Chỉ read-only**: không.
+- **Chỉ read-only**: không, propagation không giới hạn read-only.
 
 > Senior tip: chú ý giữ 2 connection cùng lúc; pool nhỏ có thể deadlock.`
 },
+
 {
   id: 'qz-spring-960',
   topic: 'spring', level: 'mid',
@@ -11249,37 +11254,39 @@ REQUIRES_NEW tạo transaction độc lập.
   id: 'qz-spring-966',
   topic: 'spring', level: 'mid',
   q: 'Prototype scope?',
-  options: ['Mỗi lần mới instance', 'Singleton', 'Chỉ getBean mới', '@Lazy quyết định'],
+  options: ['Mỗi lần getBean tạo instance mới', 'Singleton mặc định', 'Chỉ tạo mới khi gọi getBean thủ công', '@Lazy quyết định có tạo mới hay không'],
   answer: 0,
-  explain: `**Đáp án đúng: mỗi lần mới instance.**
+  explain: `**Đáp án đúng: mỗi lần getBean tạo instance mới.**
 
 ### Vì sao đúng
-Prototype tạo instance mỗi request.
+Prototype scope tạo instance mỗi request từ container, kể cả inject vào singleton qua ObjectFactory/Provider.
 
 ### Vì sao các phương án còn lại sai
-- **Singleton**: default khác.
-- **Chỉ getBean**: inject cũng mới.
+- **Singleton mặc định**: default scope là singleton, không phải prototype.
+- **Chỉ getBean mới**: inject cũng tạo mới khi resolve.
 - **@Lazy**: không quyết định scope.
 
-> Senior tip: dùng ObjectFactory/Provider.`
+> Senior tip: dùng ObjectFactory/Provider để lấy instance mới đúng lúc.`
 },
+
 {
   id: 'qz-spring-967',
   topic: 'spring', level: 'mid',
   q: '@Async điều kiện?',
-  options: ['public + qua proxy', 'private', 'static', 'Không cần proxy'],
+  options: ['Method public và gọi qua proxy với @EnableAsync', 'Method private vẫn được proxy', 'Method static vẫn được proxy', 'Không cần proxy vẫn chạy async'],
   answer: 0,
-  explain: `**Đáp án đúng: public + qua proxy.**
+  explain: `**Đáp án đúng: method public và gọi qua proxy với @EnableAsync.**
 
 ### Vì sao đúng
-@Async dựa AOP proxy.
+@Async dựa AOP proxy và cần @EnableAsync; chỉ method public qua bean mới được intercept.
 
 ### Vì sao các phương án còn lại sai
-- **private/static**: không intercept.
-- **Không cần proxy**: sai.
+- **private/static**: không intercept được.
+- **Không cần proxy**: sai, cần proxy.
 
-> Senior tip: enable @EnableAsync.`
+> Senior tip: enable @EnableAsync và đảm bảo gọi qua bean.`
 },
+
 {
   id: 'qz-spring-968',
   topic: 'spring', level: 'lead',
