@@ -13231,5 +13231,132 @@ Hệ thống nhận webhook ngân hàng qua Kafka 12 partition, 3 consumer. Depl
     'Consumer crash sau khi DB commit nhưng trước khi {{ack.acknowledge()}} — record sẽ reprocess, lớp 1 chặn. Nhưng nếu crash **trước** DB commit mà sau khi đã ghi outbox nội bộ (topic khác) thì sao?'
   ],
   tags: ['kafka', 'exactly-once', 'webhook', 'rebalance', 'idempotent', 'transactional-outbox', 'CooperativeStickyAssignor', 'EOS']
+},
+{
+  id: 'scenario-207',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Bảng production bị DROP nhầm lúc 15:00. Mô tả từng bước khôi phục (PITR) và giao tiếp với stakeholder.',
+  a: `**Tóm tắt:** Dừng mọi ghi ngay, đánh dấu thời điểm, khôi phục bằng Point-in-Time Recovery (PITR) về thời điểm trước 15:00 trên DB mới/clone, xác minh, rồi cutover và giao tiếp minh bạch với stakeholder.
+
+### Cơ chế từng bước và VÌ SAO
+1. **Phát hiện & cô lập (0–5 phút)**: phát hiện DROP TABLE. Ngắt traffic ghi (maintenance mode / feature flag), dừng batch job, pause consumer Kafka. VÌ SAO: mọi ghi sau DROP làm lệch dữ liệu và làm PITR khó hơn.
+2. **Xác định thời điểm an toàn**: xem audit log / WAL để biết thời điểm trước DROP (ví dụ 14:59:30). Ghi lại LSN (Log Sequence Number) PostgreSQL.
+3. **Khôi phục PITR**: không restore đè lên DB production đang chạy. Tạo instance mới: copy base backup (physical), cấu hình recovery_target_lsn trong postgresql.auto.conf, sau đó khởi động PostgreSQL để replay WAL đến LSN an toàn. VÌ SAO: tránh mất dữ liệu sau DROP và cho phép đối chiếu.
+4. **Xác minh**: đếm số dòng, checksum, so sánh với backup gần nhất, chạy query nghiệp vụ (số dư, đơn hàng). Mở DB cho read-only kiểm tra.
+5. **Cutover**: chuyển connection string / DNS / HikariCP pool sang DB mới, mở traffic ghi. Theo dõi lỗi.
+6. **Hậu quả & audit**: lưu log sự cố, rà soát quyền (ai DROP được?), thêm guard (revoke DROP, backup tự động, soft delete).
+
+### Bảng trade-off
+| Phương án | Ưu | Nhược |
+|---|---|---|
+| PITR về DB mới | An toàn, có đối chiếu | Downtime lâu hơn, tốn tài nguyên |
+| Restore backup snapshot | Nhanh | Mất dữ liệu giữa backup và sự cố |
+| Flashback (Oracle) | Tức thì | Không có ở PostgreSQL |
+
+### Pitfall production
+- Không có base backup gần → PITR không làm được.
+- Replay WAL quá lâu → downtime lớn; nên test RTO định kỳ.
+- Quên dừng consumer → ghi tiếp vào DB cũ.
+
+### Ví dụ đời thực
+15:00 DROP bảng orders (2 triệu dòng). Phát hiện 15:02, dừng traffic 15:03. PITR về 14:59:45 trên instance mới, mất 15 giao dịch đã commit sau thời điểm đó → đối soát với đối tác để replay. Cutover 15:40, total downtime 37 phút, mất mát dữ liệu 15 giao dịch được bù thủ công.
+
+### Trả lời mẫu khi phỏng vấn
+Khi bị DROP nhầm, ưu tiên đầu tiên là dừng ghi để không làm hỏng thêm. Sau đó xác định LSN an toàn từ audit log, tạo DB mới từ base backup và replay WAL đến LSN đó (PITR), không restore đè production. Xác minh số dòng và query nghiệp vụ trước khi cutover. Giao tiếp: báo stakeholder ngay, nêu thời gian downtime dự kiến, dữ liệu có thể mất và kế hoạch bù. Sau sự cố: rà soát quyền DROP, thêm backup tự động, soft delete, và drill khôi phục định kỳ. Mục tiêu là RPO/RTO rõ ràng và minh bạch.
+
+> Senior tip: **Luôn có base backup + WAL archiving được test restore định kỳ**; RTO/RPO chỉ là số trên giấy nếu chưa drill. Quyền DROP phải revoke khỏi account ứng dụng, chỉ DBA/SRE giữ.
+`,
+  follow: [
+    'PITR khác restore từ snapshot ở RPO/RTO thế nào?',
+    'Làm sao khôi phục nếu WAL đã bị xóa (không có archiving)?',
+    'Cách giao tiếp với khách hàng khi downtime kéo dài > 1 giờ?'
+  ],
+  tags: ['disaster-recovery', 'PITR', 'PostgreSQL', 'backup', 'incident', 'communication']
+},
+{
+  id: 'scenario-208',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Sau deploy, CPU service tăng từ 30% lên 90%. Điều tra bằng JFR / async-profiler.',
+  a: `**Tóm tắt:** Dùng JFR recording + async-profiler để tìm hot method; kiểm tra GC, thread, lock contention; so sánh flame graph trước/sau deploy; rollback nếu cần, rồi fix và verify.
+
+### Cơ chế từng bước và VÌ SAO
+1. **Xác nhận & phạm vi**: CPU tăng sau deploy → nghi code mới. Kiểm tra metric (Prometheus/Grafana): CPU user vs system, GC time, thread count, allocation rate.
+2. **JFR recording**: chạy jcmd PID JFR.start name=cpu settings=profile duration=60s filename=cpu.jfr. JFR thu event CPU sampling, allocation, lock, I/O. VÌ SAO: overhead thấp (~1-2%), an toàn production.
+3. **async-profiler**: ./profiler.sh -d 60 -f flame.html PID cho CPU flame graph. async-profiler dùng perf_events, độ chính xác cao với JIT code.
+4. **Phân tích flame graph**: tìm frame rộng nhất (hot method). Kiểm tra có phải GC (G1 full GC), regex compile lại, JSON serialize, N+1 query, lock contention (synchronized).
+5. **So sánh before/after**: flame graph trước deploy (nếu có baseline) vs sau. Tìm frame mới xuất hiện.
+6. **Quyết định**: nếu regression rõ ràng → rollback deploy. Nếu cần fix → tối ưu hot path, thêm cache, batch, async.
+
+### Bảng trade-off
+| Tool | Ưu | Nhược |
+|---|---|---|
+| JFR | Built-in, overhead thấp, nhiều event | Cần JDK 11+ |
+| async-profiler | Flame graph trực quan, JIT chính xác | Cần cài binary, quyền perf |
+| jstack | Nhanh, không overhead | Chỉ snapshot, khó tìm CPU hot |
+
+### Pitfall production
+- Profiler chỉ chạy 60s nhưng traffic thấp → không bắt được hot path; chạy lâu hơn hoặc tăng tải.
+- GC pause bị nhầm là CPU busy → xem GC log.
+- async-profiler cần -XX:+UnlockDiagnosticVMOptions -XX:+DebugNonSafepoints để stack chính xác.
+
+### Ví dụ đời thực
+Deploy v2.3.0: CPU 30%→90%, p99 200ms→1.5s. JFR 60s cho thấy 40% CPU ở java.util.regex.Pattern.matcher do validate input mới gọi regex compile mỗi request. Fix: compile Pattern static final. CPU về 32%, p99 210ms.
+
+### Trả lời mẫu khi phỏng vấn
+Sau deploy CPU tăng, tôi đầu tiên kiểm tra metric để phân biệt CPU user/system, GC, thread. Sau đó bật JFR recording 60s với settings profile và async-profiler để lấy flame graph. Phân tích hot method, so sánh với baseline trước deploy. Nếu regression rõ ràng, rollback trước để khôi phục SLO, sau đó fix hot path (thường là regex compile, serialization, N+1, lock). Verify bằng load test và canary deploy. Luôn giữ baseline profiling để so sánh.
+
+> Senior tip: **Luôn có baseline JFR/async-profiler trước release lớn**; flame graph không có baseline thì khó biết regression. Thêm -XX:+FlightRecorder vào JVM args mặc định để JFR luôn sẵn sàng.
+`,
+  follow: [
+    'JFR khác async-profiler ở sampling mechanism thế nào?',
+    'Khi nào nên rollback thay vì hotfix?',
+    'Cách profile allocation (không phải CPU) để tìm memory leak?'
+  ],
+  tags: ['profiling', 'JFR', 'async-profiler', 'CPU', 'performance', 'flame-graph', 'regression']
+},
+{
+  id: 'scenario-209',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Đối tác báo nhận webhook trùng 3 lần. Tìm nguyên nhân và sửa.',
+  a: `**Tóm tắt:** Webhook bị trùng do retry của mình hoặc replay; sửa bằng idempotency key + dedup table phía đối tác, retry có backoff+jitter, timeout hợp lý và monitoring delivery.
+
+### Cơ chế từng bước và VÌ SAO
+1. **Xác định nguyên nhân**: kiểm tra log gửi webhook: có retry do timeout? partner timeout thấp? network blip? có duplicate job? VÌ SAO: webhook delivery at-least-once là chuẩn, trùng là bình thường.
+2. **Idempotency key**: mỗi event có key ổn định (event_id / business key). Partner dedup theo key. VÌ SAO: partner không biết event nào trùng nếu không có key.
+3. **Retry policy**: exponential backoff + jitter, max retry N, timeout hợp lý (không quá ngắn), chỉ retry lỗi 5xx/network, không retry 4xx. VÌ SAO: tránh thundering herd và duplicate storm.
+4. **Delivery tracking**: lưu delivery attempt (event_id, partner, status, attempt, next_retry_at). VÌ SAO: observability và replay có kiểm soát.
+5. **Partner contract**: tài liệu rõ semantics at-least-once, partner phải implement idempotent handler. Cung cấp endpoint resend/replay thủ công.
+6. **Monitoring**: alert khi retry rate cao, duplicate rate cao, DLQ tăng.
+
+### Bảng trade-off
+| Phương án | Ưu | Nhược |
+|---|---|---|
+| Idempotency key + dedup partner | Đúng chuẩn, đơn giản | Cần partner hợp tác |
+| Exactly-once delivery | Không trùng | Phức tạp, chi phí cao, hiếm |
+| Queue per partner | Kiểm soát tốt | Tốn tài nguyên |
+
+### Pitfall production
+- Retry không có jitter → nhiều webhook cùng retry đồng loạt.
+- Timeout quá ngắn (1s) → false retry → trùng.
+- Partner không dedup → phải gửi key và hướng dẫn.
+
+### Ví dụ đời thực
+Partner nhận webhook thanh toán trùng 3 lần lúc 14:00 do timeout 2s + retry. Điều tra: partner xử lý 3s, client timeout 2s → retry 2 lần. Fix: tăng timeout 10s, thêm idempotency key event_id, partner dedup. Duplicate rate từ 3% về 0.
+
+### Trả lời mẫu khi phỏng vấn
+Webhook trùng là bình thường vì delivery là at-least-once. Tôi sẽ thêm idempotency key ổn định cho mỗi event, yêu cầu partner dedup theo key, và thiết kế retry với exponential backoff + jitter, timeout hợp lý, chỉ retry lỗi transient. Lưu delivery attempts để observability và replay có kiểm soát. Monitoring alert khi duplicate/retry cao. Nếu partner không dedup được, cung cấp hướng dẫn và endpoint replay. Mục tiêu là minh bạch semantics và giảm duplicate storm.
+
+> Senior tip: **At-least-once + idempotent consumer là chuẩn vàng**, exactly-once chỉ là ảo tưởng đắt đỏ. Luôn đặt timeout dựa trên p99 partner, không phải guess.
+`,
+  follow: [
+    'Làm sao thiết kế idempotency key ổn định cho event có nhiều side effect?',
+    'Khi nào nên dùng message queue thay vì webhook trực tiếp?',
+    'Cách xử lý partner không implement dedup được?'
+  ],
+  tags: ['webhook', 'idempotency', 'retry', 'backoff', 'at-least-once', 'delivery']
 }
+
 );
