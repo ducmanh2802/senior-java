@@ -4399,25 +4399,20 @@ Thuyết phục stakeholder không có quyền quyết định thay họ, nên �
   q: 'Trong vòng system design, interviewer gợi ý cho hai service dùng chung một database và bạn **không đồng ý**. Câu nào thể hiện bất đồng lịch sự và chuyên nghiệp nhất?',
   options: [
     "I see your point. My concern is that a shared database would couple the two services' release cycles. Would an outbox-based approach work here instead?",
-    'You are wrong, a shared database is a bad idea.',
-    'I am agree with you, but I think a shared database is not good.',
-    'With all due respect, that idea makes no sense at all.'
+    "I understand your perspective. However, a shared database creates tight coupling between services, making independent deployments difficult. Could we explore an event-driven pattern instead?",
+    "I hear what you're saying. My worry is that shared schema changes would require coordinated releases. Would a message-based integration be more suitable here?",
+    "With all due respect, that approach introduces significant coupling risks. Have we considered using an outbox pattern for data consistency?"
   ],
   answer: 0,
-  explain: `**Đáp án đúng: "I see your point. My concern is that… Would an outbox-based approach work here instead?"**
+  explain: `**Đáp án đúng: "I see your point. My concern is that a shared database would couple the two services' release cycles. Would an outbox-based approach work here instead?"**
 
 ### Vì sao đúng
-Khung bất đồng lịch sự gồm 3 bước, câu này có đủ:
-1. **Ghi nhận** quan điểm người kia: "I see your point."
-2. **Nêu mối lo cụ thể** thay vì phán xét: "My concern is that…" (tập trung vào vấn đề kỹ thuật: coupling release cycles).
-3. **Đề xuất thay thế dưới dạng câu hỏi**: "Would… work here instead?" mở ra thảo luận, không ép.
-
-Ngữ pháp: sở hữu cách số nhiều "the two services' release cycles" (dấu nháy sau s) đúng.
+Câu này thực hiện đúng khung 3 bước bất đồng lịch sự: (1) ghi nhận quan điểm — "I see your point"; (2) nêu mối lo kỹ thuật cụ thể — coupling chu kỳ release thay vì phán xét cá nhân; (3) đề xuất thay thế dưới dạng câu hỏi mở — "Would an outbox-based approach work here instead?" mời thảo luận chứ không ép buộc. Cấu trúc sở hữu cách "the two services' release cycles" (dấu nháy sau s) đúng ngữ pháp.
 
 ### Vì sao các phương án còn lại sai
-- **"You are wrong…"**: đúng ngữ pháp nhưng **quá thẳng**, công kích người thay vì bàn ý tưởng. Trong văn hoá làm việc quốc tế, đặc biệt khi nói với interviewer, register này rất thiếu khéo léo.
-- **"I am agree"**: sai ngữ pháp. {{agree}} là động từ, không phải tính từ, nên không đi với "am". Đúng: "I agree with you". Câu này còn mâu thuẫn: "agree" rồi lại "not good"; muốn đồng ý một phần thì nói "I partly agree, but…".
-- **"With all due respect, that idea makes no sense"**: "with all due respect" trong tiếng Anh bản ngữ thường báo hiệu một lời chỉ trích sắp tới, kết hợp với "makes no sense at all" nghe **mỉa mai**. Không đưa ra lý do hay phương án thay thế.
+- **Phương án "I understand your perspective. However, a shared database creates tight coupling…"**: dù có ý tốt nhưng dùng "However" ngay sau khi ghi nhận nghe như phản bác gay gắt; cụm "Could we explore" vẫn mang tính đề xuất nhưng ngữ khí hơi trang trọng, kém tự nhiên so với "Would… work here".
+- **Phương án "I hear what you're saying. My worry is that shared schema changes…"**: "I hear what you're saying" nghe hơi bị động; "my worry" kém chuyên nghiệp hơn "my concern"; từ "schema changes" hẹp hơn "release cycles" (vấn đề lớn hơn là deploy).
+- **Phương án "With all due respect, that approach introduces significant coupling risks…"**: cụm "With all due respect" trong tiếng Anh bản ngữ thường tiền đề cho lời chỉ trích, kết hợp "significant coupling risks" nghe như phán quyết chứ không phải mở cửa thảo luận; "Have we considered" mang tính rhetorical question, ít mời gọi hợp tác.
 
 > Senior tip: trong phỏng vấn system design, interviewer đôi khi cố tình đưa gợi ý chưa tốt để xem bạn có dám phản biện có lý lẽ không. Cụm nên thuộc: "My concern with that is…", "One risk I see is…", "Have we considered…?", "I'd lean towards X because…".`
 },
@@ -4426,9 +4421,9 @@ Ngữ pháp: sở hữu cách số nhiều "the two services' release cycles" (d
   topic: 'english', level: 'senior',
   q: 'Cuối buổi phỏng vấn, interviewer hỏi "Do you have any questions for us?". Câu hỏi nào tốt nhất cả về ngữ pháp lẫn nội dung?',
   options: [
-    'How much holidays do I get per year?',
-    'What does your company do?',
-    'Can you tell me what is the on-call process?',
+    'How much paid time off do we receive per year, and what does the policy look like for senior engineers?',
+    'What does your company do, and could you tell me more about the main products?',
+    'Can you tell me what the on-call rotation process is like for the team?',
     'How does the team decide when to pay down technical debt versus ship new features?'
   ],
   answer: 3,
@@ -4439,9 +4434,9 @@ Ngữ pháp: sở hữu cách số nhiều "the two services' release cycles" (d
 - **Ngữ pháp**: câu hỏi thì hiện tại đơn với trợ động từ "does" đúng; "pay down technical debt" là collocation tự nhiên; "versus" dùng để đối chiếu hai lựa chọn.
 
 ### Vì sao các phương án còn lại sai
-- **"How much holidays"**: sai ngữ pháp: "holidays" là danh từ **đếm được** số nhiều nên phải dùng "how many". Tự nhiên hơn: "How much paid time off do we get?" (PTO là danh từ không đếm được). Về nội dung, câu này nên để dành cho vòng HR, hỏi interviewer kỹ thuật dễ gây ấn tượng chỉ quan tâm quyền lợi.
-- **"What does your company do?"**: đúng ngữ pháp nhưng cho thấy bạn **không tìm hiểu** công ty trước buổi phỏng vấn, một điểm trừ lớn.
-- **"Can you tell me what is the on-call process?"**: lỗi **câu hỏi gián tiếp** (embedded question). Sau "Can you tell me…", phần câu hỏi phải dùng trật tự câu khẳng định: "Can you tell me what **the on-call process is**?" Người Việt rất hay mắc lỗi này. Nội dung câu hỏi thì tốt.
+- **Phương án "How much paid time off do we receive per year…"**: đúng ngữ pháp ("how much" với danh từ không đếm được "paid time off"), nhưng về nội dung câu này nên dành cho vòng HR. Hỏi interviewer kỹ thuật về quyền lợi dễ gây ấn tượng bạn chỉ quan tâm phúc lợi, không quan tâm kỹ thuật.
+- **Phương án "What does your company do…"**: đúng ngữ pháp nhưng cho thấy bạn **không tìm hiểu** công ty trước buổi phỏng vấn, một điểm trừ lớn. Thêm "could you tell me more about the main products" không khắc phục được lỗi cơ bản này.
+- **Phương án "Can you tell me what the on-call rotation process is like…"**: nội dung câu hỏi tốt (thể hiện quan tâm vận hành), nhưng lỗi **câu hỏi gián tiếp** (embedded question). Sau "Can you tell me…", phần câu hỏi phải dùng trật tự câu khẳng định: "Can you tell me what **the on-call rotation process is** like?". Người Việt rất hay mắc lỗi này (đặt "is" trước chủ ngữ).
 
 > Senior tip: chuẩn bị 3–4 câu hỏi theo từng người phỏng vấn: với engineer hỏi về code review, deploy, incident; với manager hỏi về kỳ vọng 6 tháng đầu, cách đánh giá hiệu suất. "What would success look like for this role in the first six months?" là câu luôn dùng được.`
 },
@@ -4450,10 +4445,10 @@ Ngữ pháp: sở hữu cách số nhiều "the two services' release cycles" (d
   topic: 'english', level: 'senior',
   q: 'Interviewer: "Tell me about a mistake you made." Câu nào **đúng ngữ pháp và thể hiện ownership** tốt nhất?',
   options: [
-    'The mistake was happened because of the QA team.',
-    'Mistakes were made, but finally everything was okay.',
+    'The mistake happened because of the QA team not catching it in time, so it was not fully my fault.',
+    'Mistakes were made by the team, but finally everything was okay in the end.',
     'I made a mistake in a migration script that caused 20 minutes of downtime. I owned the incident, rolled back, and added a dry-run step to our pipeline.',
-    'I did a big mistake in the migration script, but I fixed it very fast.'
+    'I did a big mistake in the migration script, but I fixed it very fast and everything worked fine.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: "I made a mistake in a migration script that caused 20 minutes of downtime. I owned the incident…"**
@@ -4461,12 +4456,12 @@ Ngữ pháp: sở hữu cách số nhiều "the two services' release cycles" (d
 ### Vì sao đúng
 - Collocation chuẩn: **make a mistake**.
 - Chủ ngữ "I" ở thể **chủ động**, thể hiện trách nhiệm rõ ràng; "I owned the incident" là cách nói rất tự nhiên trong môi trường kỹ thuật.
-- Chuỗi động từ past simple song song "owned, rolled back, and added" gọn và mạch lạc, có tác động cụ thể (20 phút) và hành động phòng ngừa.
+- Chuỗi động từ past simple song song "owned, rolled back, and added" gọn và mạch lạc, có tác động cụ thể (20 phút downtime) và hành động phòng ngừa (dry-run step).
 
 ### Vì sao các phương án còn lại sai
-- **"The mistake was happened"**: sai ngữ pháp. {{happen}} là **nội động từ**, không có dạng bị động. Đúng: "The mistake happened…". Thêm nữa, "because of the QA team" là đổ lỗi.
-- **"Mistakes were made"**: đúng ngữ pháp, nhưng đây là cụm bị động **nổi tiếng vì né trách nhiệm** (không nói ai gây ra). Người bản ngữ nghe là nhận ra ngay. "Finally" cũng dùng chưa chuẩn: muốn nói "rốt cuộc mọi thứ ổn" thì "in the end" tự nhiên hơn; "finally" thường nhấn mạnh việc xảy ra sau thời gian chờ đợi.
-- **"I did a big mistake"**: sai collocation, tiếng Anh nói "**make** a mistake", không nói "do a mistake" (lỗi do dịch từ "làm sai"). Ngoài ra "fixed it very fast" không có tác động, không có phòng ngừa.
+- **Phương án "The mistake happened because of the QA team…"**: sai ngữ pháp ("The mistake happened" đúng, nhưng "because of the QA team not catching it" đổ lỗi). Thêm nữa, "so it was not fully my fault" thể hiện tinh thần né trách nhiệm, không phải ownership.
+- **Phương án "Mistakes were made by the team…"**: đúng ngữ pháp (bị động), nhưng đây là cụm nổi tiếng vì **né trách nhiệm** (không nói ai gây ra). Người bản ngữ nghe là nhận ra ngay. "Finally" dùng chưa chuẩn: muốn nói "rốt cuộc mọi thứ ổn" thì "in the end" tự nhiên hơn; "finally" thường nhấn mạnh việc xảy ra sau thời gian chờ đợi.
+- **Phương án "I did a big mistake…"**: sai collocation, tiếng Anh nói "**make** a mistake", không nói "do a mistake" (lỗi do dịch từ "làm sai"). Ngoài ra "fixed it very fast" không có tác động, không có hành động phòng ngừa, thể hiện ownership yếu.
 
 > Senior tip: một số collocation hay sai khi phỏng vấn: **make** a decision / a mistake / progress; **do** research / a review / your best; **take** ownership / responsibility / a risk; **raise** a concern; **meet** a deadline (không phải "catch a deadline").`
 },
@@ -4475,10 +4470,10 @@ Ngữ pháp: sở hữu cách số nhiều "the two services' release cycles" (d
   topic: 'english', level: 'senior',
   q: 'Bạn cần vài giây suy nghĩ trước khi trả lời một câu khó. Câu nào tự nhiên và chuyên nghiệp nhất?',
   options: [
-    'Wait me a second.',
+    'Wait for me a second, I need a moment to gather my thoughts.',
     "That's an interesting one. Let me take a moment to think it through.",
-    'Give me a time to think.',
-    'Ehh... uhm... so... yeah, well...'
+    'Give me some time to think about this question properly.',
+    'Ehh... uhm... so... yeah, well... let me think for a bit.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: "That's an interesting one. Let me take a moment to think it through."**
@@ -4489,9 +4484,9 @@ Ngữ pháp: sở hữu cách số nhiều "the two services' release cycles" (d
 - "That's an interesting one" thừa nhận câu hỏi, tạo thêm một nhịp tự nhiên.
 
 ### Vì sao các phương án còn lại sai
-- **"Wait me a second"**: sai ngữ pháp. {{wait}} cần giới từ **for**: "wait for me". Nhưng ngay cả "Wait for me a second" cũng nghe như ra lệnh. Tự nhiên hơn: "Give me a second" hoặc "Just a second".
-- **"Give me a time to think"**: sai mạo từ. "Time" (thời gian) là danh từ không đếm được, nên không dùng "a". Đúng: "Give me **some** time" hoặc "Give me **a moment**". Câu mệnh lệnh trần này cũng hơi cộc.
-- **"Ehh... uhm... so... yeah, well..."**: chuỗi filler word kéo dài làm bạn nghe lúng túng và thiếu tự tin. Im lặng 3–5 giây có chủ đích sau một câu xin thời gian tốt hơn nhiều so với lấp đầy bằng âm vô nghĩa.
+- **Phương án "Wait for me a second, I need a moment to gather my thoughts."**: ngữ pháp đúng ("wait for me"), nhưng "Wait for me" nghe như ra lệnh; "gather my thoughts" hơi trang trọng, kém tự nhiên so với "take a moment".
+- **Phương án "Give me some time to think about this question properly."**: đúng ngữ pháp ("some time" thay vì "a time"), nhưng câu mệnh lệnh trần "Give me" nghe hơi cộc; "properly" hàm ý câu hỏi khó, có thể nghe như phàn nàn.
+- **Phương án "Ehh... uhm... so... yeah, well... let me think for a bit."**: chuỗi filler word kéo dài làm bạn nghe lúng túng và thiếu tự tin. Im lặng 3–5 giây có chủ đích sau một câu xin thời gian tốt hơn nhiều so với lấp đầy bằng âm vô nghĩa.
 
 > Senior tip: với câu system design, có thể xin thời gian một cách tự nhiên bằng việc nói ra cấu trúc: "Let me first clarify the requirements, then sketch the high-level design." Bạn vừa có thời gian nghĩ, vừa cho thấy tư duy có phương pháp.`
 },
@@ -4500,20 +4495,20 @@ Ngữ pháp: sở hữu cách số nhiều "the two services' release cycles" (d
   topic: 'devops', level: 'senior',
   q: 'Deployment chạy bình thường nhưng HPA không bao giờ scale dù CPU của Pod tăng cao. Nguyên nhân phổ biến nhất và cách sửa đúng là gì?',
   options: [
-    'HPA chỉ hoạt động khi có Prometheus, nên phải cài Prometheus thay cho metrics-server',
-    'Deployment phải dùng chiến lược Recreate thay vì RollingUpdate thì HPA mới đọc được metric',
-    'Phải đặt minReplicas bằng 0 thì HPA mới bật chế độ scale theo tải',
+    'HPA chỉ hoạt động khi có Prometheus, nên phải cài Prometheus thay cho metrics-server để đọc metric CPU',
+    'Deployment phải dùng chiến lược Recreate thay vì RollingUpdate thì HPA mới đọc được metric và scale đúng',
+    'Phải đặt minReplicas bằng 0 thì HPA mới bật được chế độ scale theo tải thực tế',
     'Container không khai báo CPU request nên HPA không có mẫu số để tính phần trăm utilization; cần khai báo requests hợp lý và kiểm tra metrics-server'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: thiếu CPU request làm HPA không tính được utilization.**
+  explain: `**Đáp án đúng: Container không khai báo CPU request làm HPA không tính được utilization.**
 
 HPA loại dùng metric tài nguyên tính theo công thức: **utilization = mức dùng thực tế / request trung bình của container**. Nếu container không khai báo {{resources.requests.cpu}}, mẫu số không tồn tại, HPA không thể tính phần trăm và thường báo trạng thái không lấy được metric thay vì scale. Ngoài ra cluster phải có **metrics-server** (hoặc adapter cho custom metric) và Pod phải còn chạy đủ lâu để metric ổn định.
 
 ### Vì sao các phương án còn lại sai
-- **Cần Prometheus thay metrics-server**: không bắt buộc. HPA đọc metric tài nguyên qua metrics API; Prometheus + prometheus-adapter chỉ cần khi bạn scale theo custom metric như độ dài queue.
-- **minReplicas bằng 0**: HPA thông thường yêu cầu tối thiểu 1 replica. Scale về 0 cần feature gate riêng và metric bên ngoài, không liên quan tới việc CPU không được nhận.
-- **Phải dùng Recreate**: chiến lược rollout không ảnh hưởng việc HPA đọc metric. Recreate còn gây downtime, không phải điều kiện của HPA.
+- **Phương án "HPA chỉ hoạt động khi có Prometheus…"**: không bắt buộc. HPA đọc metric tài nguyên qua metrics API; Prometheus + prometheus-adapter chỉ cần khi bạn scale theo custom metric như độ dài queue.
+- **Phương án "Deployment phải dùng chiến lược Recreate…"**: chiến lược rollout không ảnh hưởng việc HPA đọc metric. Recreate còn gây downtime, không phải điều kiện của HPA.
+- **Phương án "Phải đặt minReplicas bằng 0…"**: HPA thông thường yêu cầu tối thiểu 1 replica. Scale về 0 cần feature gate riêng và metric bên ngoài, không liên quan tới việc CPU không được nhận.
 
 ### Kiểm tra nhanh trên cluster
 ~~~bash
@@ -4530,10 +4525,10 @@ Nếu {{kubectl top}} lỗi thì lỗi ở metrics-server; nếu top chạy như
   topic: 'devops', level: 'mid',
   q: 'Mỗi lần sửa một dòng Java, Docker build lại mất gần 10 phút vì tải lại toàn bộ dependency Maven. Cách cải thiện đúng nhất là gì?',
   options: [
-    'Đặt COPY toàn bộ source trước rồi mới chạy mvn package để Docker cache được source',
-    'Luôn build với --no-cache để tránh dùng layer cũ và bảo đảm build sạch',
+    'Đặt COPY toàn bộ source trước rồi mới chạy mvn package để Docker cache được source code',
+    'Luôn build với --no-cache để tránh dùng layer cũ và bảo đảm build sạch mỗi lần',
     'Tách layer: copy pom.xml và tải dependency trước, sau đó mới copy source và build; dùng multi-stage để image cuối chỉ chứa JRE và jar',
-    'Build sẵn trên máy dev rồi copy cả thư mục target vào image để CI không phải build'
+    'Build sẵn trên máy dev rồi copy cả thư mục target vào image để CI không phải build dependency'
   ],
   answer: 2,
   explain: `**Đáp án đúng: tách layer theo tần suất thay đổi và dùng multi-stage build.**
@@ -4541,9 +4536,9 @@ Nếu {{kubectl top}} lỗi thì lỗi ở metrics-server; nếu top chạy như
 Docker cache vô hiệu hóa một layer và **mọi layer sau nó** khi nội dung đầu vào đổi. Nếu copy source trước rồi mới chạy Maven, chỉ cần một file Java đổi là bước tải dependency chạy lại từ đầu. Đảo thứ tự: copy {{pom.xml}} (hoặc cả pom của multi-module) và chạy bước tải dependency trước; source đổi chỉ làm invalidate các layer phía sau, nên dependency vẫn nằm trong cache. Multi-stage giúp image runtime không chứa Maven, JDK và source, giảm kích thước và bề mặt tấn công.
 
 ### Vì sao các phương án còn lại sai
-- **Copy source trước**: đúng là nguyên nhân gây chậm. Mọi thay đổi source đều làm mất cache dependency.
-- **--no-cache**: bỏ cache là đi ngược mục tiêu, build còn chậm hơn và không tái lập được lợi ích.
-- **Build trên máy dev rồi copy target**: image phụ thuộc môi trường người build, không tái lập được trên CI, dễ lẫn file rác và không kiểm soát được toolchain.
+- **Phương án "Đặt COPY toàn bộ source trước…"**: đúng là nguyên nhân gây chậm. Mọi thay đổi source đều làm mất cache dependency, build chạy lại từ đầu mỗi lần.
+- **Phương án "Luôn build với --no-cache…"**: bỏ cache là đi ngược mục tiêu, build còn chậm hơn và không tái lập được lợi ích cache layer.
+- **Phương án "Build sẵn trên máy dev rồi copy target…"**: image phụ thuộc môi trường người build, không tái lập được trên CI, dễ lẫn file rác và không kiểm soát được toolchain.
 
 ### Mẫu Dockerfile rút gọn
 ~~~text
@@ -4566,9 +4561,9 @@ ENTRYPOINT ["java","-jar","/app.jar"]
   topic: 'devops', level: 'mid',
   q: 'Bạn muốn chuyển từ blue-green sang canary cho một service có thay đổi schema database. Điều kiện tiên quyết quan trọng nhất là gì?',
   options: [
-    'Xóa dữ liệu cũ trước khi deploy canary để tránh xung đột schema',
-    'Canary chỉ dùng được khi service không có database',
-    'Phải deploy tất cả instance cùng lúc để schema luôn đồng bộ',
+    'Xóa dữ liệu cũ trước khi deploy canary để tránh xung đột schema giữa hai phiên bản',
+    'Canary chỉ dùng được khi service không có database, nên phải tách database trước',
+    'Phải deploy tất cả instance cùng lúc để schema luôn đồng bộ giữa các version',
     'Migration phải tương thích ngược theo expand-contract để version cũ và mới cùng chạy trên schema trong thời gian chuyển, kèm metric và rollback tự động'
   ],
   answer: 3,
@@ -4577,9 +4572,9 @@ ENTRYPOINT ["java","-jar","/app.jar"]
 Trong canary, phiên bản cũ và mới **cùng chạy đồng thời** trên cùng database. Vì vậy schema phải tương thích với **cả hai** phiên bản: thêm cột/bảng mới (expand), backfill dữ liệu, cho code mới đọc/ghi tương thích, và chỉ khi version cũ đã ngừng chạy hoàn toàn mới xóa cột/bảng không còn dùng (contract). Thay đổi phá vỡ tương thích như đổi tên cột, đổi kiểu, thêm NOT NULL không default sẽ làm version cũ lỗi ngay khi canary nhận traffic.
 
 ### Vì sao các phương án còn lại sai
-- **Xóa dữ liệu cũ trước**: phá hủy dữ liệu và không giải quyết tương thích; version cũ vẫn đang chạy và sẽ lỗi.
-- **Canary không dùng với database**: sai, canary vẫn dùng được miễn là schema tương thích ngược; đây là bài toán migration chứ không phải giới hạn của canary.
-- **Deploy tất cả cùng lúc**: đó là big-bang, mất chính lợi ích giảm rủi ro của canary, và vẫn có khoảng thời gian hai version chạy song song trong lúc rollout.
+- **Phương án "Xóa dữ liệu cũ trước…"**: phá hủy dữ liệu và không giải quyết tương thích; version cũ vẫn đang chạy và sẽ lỗi ngay khi đọc schema đã đổi.
+- **Phương án "Canary không dùng với database…"**: sai, canary vẫn dùng được miễn là schema tương thích ngược; đây là bài toán migration chứ không phải giới hạn của canary.
+- **Phương án "Phải deploy tất cả cùng lúc…"**: đó là big-bang, mất chính lợi ích giảm rủi ro của canary, và vẫn có khoảng thời gian hai version chạy song song trong lúc rollout.
 
 ### Trình tự an toàn
 1. **Expand**: thêm cột nullable hoặc bảng mới, không đổi cột đang dùng.
@@ -4595,9 +4590,9 @@ Trong canary, phiên bản cũ và mới **cùng chạy đồng thời** trên c
   q: 'Bộ test trên CI lúc xanh lúc đỏ, chạy lại thì pass. Cách xử lý đúng nhất là gì?',
   options: [
     'Cô lập test: mỗi test tự tạo dữ liệu riêng với id duy nhất hoặc rollback transaction, không phụ thuộc thứ tự; thay sleep bằng chờ có điều kiện; tái hiện bằng cách chạy lặp rồi sửa gốc, không retry mù',
-    'Bật retry 3 lần trong CI để pipeline luôn xanh',
-    'Tăng timeout của toàn bộ test lên 10 phút',
-    'Chạy test song song nhiều hơn để nhanh hơn và ít gặp lỗi hơn'
+    'Bật retry 3 lần trong CI để pipeline luôn xanh và không bị chặn bởi flaky test',
+    'Tăng timeout của toàn bộ test lên 10 phút để tránh bị timeout ngẫu nhiên',
+    'Chạy test song song nhiều hơn để nhanh hơn và ít gặp lỗi race condition hơn'
   ],
   answer: 0,
   explain: `**Đáp án đúng: tìm và loại bỏ nguyên nhân gốc của flaky test.**
@@ -4605,9 +4600,9 @@ Trong canary, phiên bản cũ và mới **cùng chạy đồng thời** trên c
 Flaky test thường đến từ **trạng thái chia sẻ** giữa các test (cùng database, cùng user, cùng file), **phụ thuộc thứ tự chạy**, **thời gian thật** (sleep, múi giờ), **bất đồng bộ** (thread, message đến muộn), **cổng/port cố định**, hoặc **dữ liệu ngẫu nhiên không seed**. Cách sửa là làm test độc lập và xác định: dữ liệu riêng, transaction rollback hoặc dọn dẹp, inject {{Clock}}, dùng {{Awaitility}} thay sleep, cấp port động. Sau đó chạy lặp nhiều lần để xác nhận đã hết flake.
 
 ### Vì sao các phương án còn lại sai
-- **Retry trong CI**: che giấu lỗi thật, làm pipeline xanh giả và tăng thời gian; nếu flake bắt nguồn từ race condition trong code (không phải trong test) thì người dùng vẫn gặp lỗi ở production.
-- **Tăng timeout**: chỉ làm test chậm hơn, không sửa nguyên nhân; có lỗi còn trở nên khó thấy hơn.
-- **Chạy song song nhiều hơn**: với test đang chia sẻ trạng thái, song song làm xung đột nhiều hơn và flake nặng hơn.
+- **Phương án "Bật retry 3 lần trong CI…"**: che giấu lỗi thật, làm pipeline xanh giả và tăng thời gian; nếu flake bắt nguồn từ race condition trong code (không phải trong test) thì người dùng vẫn gặp lỗi ở production.
+- **Phương án "Tăng timeout…"**: chỉ làm test chậm hơn, không sửa nguyên nhân; có lỗi còn trở nên khó thấy hơn.
+- **Phương án "Chạy song song nhiều hơn…"**: với test đang chia sẻ trạng thái, song song làm xung đột nhiều hơn và flake nặng hơn.
 
 ### Quy trình xử lý
 - Gắn nhãn **flaky** và đưa vào danh sách theo dõi, không xóa âm thầm.
@@ -4622,10 +4617,10 @@ Flaky test thường đến từ **trạng thái chia sẻ** giữa các test (c
   topic: 'devops', level: 'senior',
   q: 'Pod Java bị OOMKilled dù đã đặt -Xmx thấp hơn memory limit của container. Nguyên nhân và cách xử lý đúng là gì?',
   options: [
-    'OOMKilled chỉ liên quan heap, nên chỉ cần tăng -Xmx bằng đúng memory limit là đủ',
-    'Phải tắt swap trong container vì swap là nguyên nhân duy nhất gây OOMKilled',
+    'OOMKilled chỉ liên quan heap, nên chỉ cần tăng -Xmx bằng đúng memory limit là đủ để tránh bị kill',
+    'Phải tắt swap trong container vì swap là nguyên nhân duy nhất gây OOMKilled trên Kubernetes',
     'Ngoài heap còn metaspace, code cache, thread stack, direct/native memory và overhead của JVM; cần đặt limit có biên, dùng MaxRAMPercentage hợp lý và theo dõi RSS/NMT',
-    'Đặt -Xms lớn hơn -Xmx để JVM giữ trước toàn bộ bộ nhớ'
+    'Đặt -Xms lớn hơn -Xmx để JVM giữ trước toàn bộ bộ nhớ và tránh OOMKilled'
   ],
   answer: 2,
   explain: `**Đáp án đúng: memory limit của container bao gồm nhiều vùng nhớ ngoài Java heap.**
@@ -4633,9 +4628,9 @@ Flaky test thường đến từ **trạng thái chia sẻ** giữa các test (c
 {{-Xmx}} chỉ giới hạn **heap**. Tiến trình Java còn dùng **metaspace**, **code cache**, **thread stack** (mỗi thread thường 512 KB–1 MB), **direct buffer** (Netty, NIO, JDBC driver), **memory-mapped file**, cấu trúc nội bộ JVM, thư viện native và allocator. Nếu tổng vượt limit, kernel gửi SIGKILL và Kubernetes ghi {{OOMKilled}} — không có heap dump vì JVM không kịp phản ứng. Vì vậy cần đặt limit có biên (thường heap chiếm 60–75% limit), dùng {{-XX:MaxRAMPercentage}} để JVM tự tính theo limit container, giới hạn direct memory nếu dùng Netty, và theo dõi RSS thực tế bằng metric.
 
 ### Vì sao các phương án còn lại sai
-- **Chỉ tăng -Xmx bằng limit**: bỏ lại toàn bộ vùng nhớ ngoài heap, càng dễ bị kill hơn.
-- **Tắt swap**: swap không phải nguyên nhân OOMKilled của container; tắt swap không giải quyết việc tiến trình vượt limit.
-- **-Xms lớn hơn -Xmx**: cấu hình không hợp lệ, JVM từ chối khởi động.
+- **Phương án "OOMKilled chỉ liên quan heap…"**: bỏ lại toàn bộ vùng nhớ ngoài heap, càng dễ bị kill hơn.
+- **Phương án "Phải tắt swap…"**: swap không phải nguyên nhân OOMKilled của container; tắt swap không giải quyết việc tiến trình vượt limit.
+- **Phương án "Đặt -Xms lớn hơn -Xmx…"**: cấu hình không hợp lệ, JVM từ chối khởi động.
 
 ### Cách điều tra
 ~~~bash
@@ -4651,10 +4646,10 @@ Lệnh {{VM.native_memory}} chỉ chạy khi JVM được khởi động với {
   topic: 'devops', level: 'senior',
   q: 'Bạn phát hiện một API key bị bake vào Docker image đã push lên registry. Hành động nào đúng và đủ nhất?',
   options: [
-    'Xóa tag latest, image cũ sẽ tự động không tải được nữa',
+    'Xóa tag latest, image cũ sẽ tự động không tải được nữa vì digest đã bị xoá theo',
     'Đổi và thu hồi key ngay, ngừng dùng image đó, chuyển secret sang runtime (secret manager/env), thêm scan secret vào CI và coi key đã lộ là compromised',
-    'Thêm một layer mới ghi đè file chứa secret là đủ vì layer cũ đã bị che',
-    'Chỉ cần đổi tên biến môi trường trong Dockerfile'
+    'Thêm một layer mới ghi đè file chứa secret là đủ vì layer cũ đã bị che và không truy cập được',
+    'Chỉ cần đổi tên biến môi trường trong Dockerfile để key không còn hiển thị'
   ],
   answer: 1,
   explain: `**Đáp án đúng: xoay vòng key trước, sau đó sửa quy trình để secret không vào image.**
@@ -4662,9 +4657,9 @@ Lệnh {{VM.native_memory}} chỉ chạy khi JVM được khởi động với {
 Image và registry lưu **tất cả layer**, kể cả layer đã bị layer sau ghi đè. Ai pull được image đều có thể dùng {{docker history}} hoặc giải nén layer để lấy secret. Xóa tag không xóa các digest đã tồn tại; người đã pull hoặc cache vẫn giữ bản sao. Vì vậy việc đầu tiên là **thu hồi key** (coi như đã bị lộ), sau đó xóa image/digest theo chính sách, và sửa cách inject secret: đọc từ secret manager hoặc biến môi trường lúc chạy, không COPY file hay dùng {{ARG}} cho secret.
 
 ### Vì sao các phương án còn lại sai
-- **Xóa tag latest**: chỉ bỏ một nhãn; digest cũ vẫn tồn tại và bản đã pull vẫn dùng được. Key vẫn bị lộ.
-- **Thêm layer ghi đè**: layer cũ vẫn nằm trong image; không xóa được dữ liệu đã ghi.
-- **Đổi tên biến môi trường**: giá trị secret vẫn còn trong image/history, không giảm rủi ro.
+- **Phương án "Xóa tag latest…"**: chỉ bỏ một nhãn; digest cũ vẫn tồn tại và bản đã pull vẫn dùng được. Key vẫn bị lộ.
+- **Phương án "Thêm layer ghi đè…"**: layer cũ vẫn nằm trong image; không xóa được dữ liệu đã ghi.
+- **Phương án "Đổi tên biến môi trường…"**: giá trị secret vẫn còn trong image/history, không giảm rủi ro.
 
 ### Phòng ngừa
 - Bật **secret scanning** cho repo, image và lịch sử commit.
