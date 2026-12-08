@@ -4975,10 +4975,10 @@ Scoped proxy dựa vào ThreadLocal. Nếu gọi {{ctx.getUserId()}} từ thread
   topic: 'spring', level: 'senior',
   q: `Bean {{ReportData}} có {{@Scope("prototype")}} và method {{@PreDestroy public void close()}}. Bean này được inject vào singleton {{ReportService}} và dùng trong nhiều request. Khi ứng dụng tắt, {{close()}} có được gọi không?`,
   options: [
-    'Có, Spring gọi @PreDestroy cho mọi bean, kể cả prototype',
+    'Có, Spring gọi @PreDestroy cho mọi bean đã tạo, kể cả instance prototype khi request kết thúc và không cần quản lý lại.',
     'Không: Spring không giữ tham chiếu tới các instance prototype đã tạo, nên không gọi destroy callback cho chúng; phải tự đóng resource',
-    'Có, nhưng chỉ khi instance prototype được inject vào một singleton',
-    'Có, nếu đặt thêm @Bean(destroyMethod = "close")'
+    'Không: inject vào singleton không làm container theo dõi vòng đời prototype; singleton chỉ nắm một instance, phần còn lại không có callback hủy.',
+    'Không: @Bean(destroyMethod) chỉ áp dụng cho bean container quản lý (singleton), không làm prototype có callback hủy.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: không được gọi.**
@@ -5022,9 +5022,9 @@ public class BarAutoConfiguration {
 ~~~
 {{BarAutoConfiguration}} được Spring xử lý **trước** {{FooAutoConfiguration}}. Ứng dụng khởi động thế nào?`,
   options: [
-    'Bình thường: Spring tự sắp thứ tự theo tên class',
-    'Foo được tạo ngay vì có @ConditionalOnMissingBean',
-    'Bar nhận foo = null và tiếp tục',
+    'Bình thường: Spring tự sắp thứ tự theo tên class, không theo quan hệ phụ thuộc.',
+    'Foo được tạo ngay vì @ConditionalOnMissingBean kiểm tra bean đã tồn tại chưa trước khi tạo.',
+    'Bar nhận foo = null vì container không báo lỗi thiếu bean khi xử lý Bar trước Foo.',
     'Ném UnsatisfiedDependencyException vì lúc tạo Bar, bean Foo chưa được đăng ký'
   ],
   answer: 3,
@@ -5084,10 +5084,10 @@ public class AppConfig {
 }
 ~~~`,
   options: [
-    'Vì Spring ưu tiên bean có tên bắt đầu bằng "app"',
-    'Vì @ConditionalOnMissingBean được đánh giá trước mọi cấu hình của người dùng',
+    'Vì Spring ưu tiên bean có tên bắt đầu bằng "app", nên appCache được chọn thay bean mặc định của auto-config.',
+    'Vì @ConditionalOnMissingBean được đánh giá trước mọi cấu hình của người dùng, nên auto-config tạo bean trước.',
     'Vì auto-configuration được xử lý sau cấu hình của người dùng; khi điều kiện được đánh giá, bean của ứng dụng đã tồn tại',
-    'Vì @ConditionalOnMissingBean chỉ xét các @Bean trong cùng class cấu hình'
+    'Vì @ConditionalOnMissingBean chỉ xét các @Bean được khai báo trong cùng class cấu hình, không quét toàn bộ context.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: auto-configuration được xử lý sau cấu hình người dùng, nên điều kiện "thiếu bean" đã không còn đúng khi auto-config được xét.**
@@ -5169,9 +5169,9 @@ Còn, nhưng **không** cho auto-configuration. Nó vẫn được dùng cho cá
   q: `Ứng dụng Boot 2.7 có {{spring.redis.host: 10.0.0.5}} trong application.yml. Sau khi nâng lên Boot 3.2, ứng dụng vẫn khởi động nhưng lại kết nối {{localhost:6379}} và fail. Vì sao?`,
   options: [
     'Boot 3 đổi prefix thành {{spring.data.redis.*}}; {{spring.redis.*}} không còn được bind nên bị bỏ qua im lặng, giá trị mặc định là localhost',
-    'Boot 3 bỏ hoàn toàn Redis, phải tự viết cấu hình',
-    'Thuộc tính phải viết {{redis.host}} (không có prefix) mới đọc được',
-    'Thuộc tính chỉ đọc được từ file .properties, không đọc từ .yml'
+    'Boot 3 bỏ hoàn toàn Redis, nên bạn phải tự viết cấu hình kết nối và không còn dùng spring-boot-starter-data-redis để quản lý.',
+    'Thuộc tính phải viết {{redis.host}} (không có prefix) mới đọc được, và Spring sẽ báo lỗi thuộc tính không biết khi khởi động.',
+    'Thuộc tính chỉ đọc được từ file .properties, không đọc từ .yml, nên ứng dụng sẽ bỏ qua giá trị đó và dùng mặc định localhost:6379.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: prefix đã đổi thành spring.data.redis.*, property cũ bị bỏ qua.**
@@ -5209,10 +5209,10 @@ public class OrderService {
 }
 ~~~`,
   options: [
-    'Bơm MeterRegistry rồi dùng Counter.builder("order.created").tag("status","success").register(registry).increment(); với thời gian dùng Timer.builder("pricing.quote").register(registry).record(() -> pricing.quote()) (hoặc @Timed nếu đã đăng ký TimedAspect)',
-    'Dùng System.currentTimeMillis() rồi log ra file, sau đó viết script tính trung bình',
-    'Chỉ cần annotation @Counted của Spring Boot là có metric, không cần MeterRegistry',
-    'Metric chỉ được ghi nhận khi bạn mở endpoint metrics trên HTTP; nếu không mở thì không có gì được đo'
+    'Dùng MeterRegistry: Counter.builder("order.created").tag("status","success").register(registry).increment() để đếm đơn, và Timer.builder("pricing.quote").register(registry).record(() -> pricing.quote()) để đo thời gian.',
+    'Dùng System.currentTimeMillis() rồi log ra file, sau đó viết script tính trung bình — nhưng không có histogram, percentile, tag, hay dashboard, và rất khó so sánh qua thời gian, không tạo được biểu đồ nào.',
+    'Chỉ cần annotation @Counted của Spring Boot là có metric, không cần MeterRegistry — nhưng @Counted của Micrometer vẫn cần aspect và registry để hoạt động (nếu không, annotation bị bỏ qua im lặng).',
+    'Metric chỉ được ghi nhận khi bạn mở endpoint metrics trên HTTP; nếu không mở thì không có gì được đo, vì việc expose endpoint chỉ quyết định xem qua HTTP hay không, không ảnh hưởng việc Micrometer đã ghi metric hay chưa.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: dùng MeterRegistry với Counter và Timer (hoặc @Timed).**
@@ -5251,10 +5251,10 @@ Hoặc annotation {{@Timed("pricing.quote")}} trên method — nhưng cần có 
   topic: 'spring', level: 'senior',
   q: `Bạn muốn Prometheus (hệ thống giám sát theo mô hình **pull**, cứ 15 giây gọi một endpoint để lấy metric) thu thập số liệu từ ứng dụng Spring Boot 3. Cấu hình nào đúng?`,
   options: [
-    'Mặc định Boot 3 đã expose /actuator/prometheus, chỉ cần thêm spring-boot-starter-actuator',
-    'Chỉ cần khai báo management.endpoints.web.exposure.include=prometheus, không cần thêm dependency nào',
+    'Mặc định Boot 3 đã expose /actuator/prometheus, chỉ cần thêm spring-boot-starter-actuator — nhưng thực tế endpoint prometheus không có sẵn trong Boot 3 mà cần registry riêng.',
+    'Chỉ cần khai báo management.endpoints.web.exposure.include=prometheus, không cần thêm dependency nào — nhưng thiếu registry thì không có bean và endpoint.',
     'Thêm dependency micrometer-registry-prometheus (bản Boot 3) và khai báo management.endpoints.web.exposure.include=prometheus; endpoint trả về metric ở định dạng text',
-    'Viết một @RestController tự đọc MeterRegistry rồi trả JSON'
+    'Viết một @RestController tự đọc MeterRegistry rồi trả JSON — nhưng Prometheus cần text format, và Micrometer đã làm sẵn, tự viết dễ sai và tốn công bảo trì.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: cần registry Prometheus + expose endpoint prometheus.**
@@ -5356,9 +5356,9 @@ app:
 Điều gì xảy ra khi bind?`,
   options: [
     'maxEntries nhận 100 (relaxed binding: max-entries → maxEntries); unknown-thing bị bỏ qua vì ignoreUnknownFields mặc định true',
-    'Bind thất bại vì tên field là maxEntries còn YAML là max-entries',
-    'Bind thất bại vì có property lạ unknown-thing',
-    'maxEntries = null vì record không hỗ trợ relaxed binding'
+    'Bind thất bại vì tên field là maxEntries còn YAML là max-entries, Spring không tự đổi kiểu tên field giữa hai ngữ cảnh.',
+    'Bind thất bại vì có property lạ unknown-thing và Spring chạy ignoreUnknownFields = false trong môi trường production này.',
+    'maxEntries = null vì record không hỗ trợ relaxed binding, và Spring cũng không ánh xạ tên kebab-case sang camelCase.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: maxEntries = 100; unknown-thing bị bỏ qua.**
@@ -5388,10 +5388,10 @@ Lưu ý thêm: {{ignoreInvalidFields}} mặc định **false**, nghĩa là nếu
   topic: 'spring', level: 'senior',
   q: `Ứng dụng Spring Boot 3.2 cần gọi một API nội bộ bằng HTTP GET và đọc JSON. Cách nào đúng với {{RestClient}} (Spring Framework 6.1+)?`,
   options: [
-    'RestClient là annotation để khai báo client interface, dùng giống @FeignClient',
-    'RestClient chỉ hỗ trợ bất đồng bộ (async), bắt buộc trả về CompletableFuture',
-    'RestClient không có builder riêng, phải cấu hình qua RestTemplateBuilder',
-    'Dùng RestClient.create(baseUrl) hoặc RestClient.builder()...build(), rồi chain .get().uri("/orders/{id}", id).retrieve().body(Order.class): đồng bộ, fluent, có message converter và xử lý lỗi qua onStatus'
+    'RestClient là annotation để khai báo client interface, dùng giống @FeignClient — nhưng RestClient là class bạn khởi tạo và gọi bằng code, hoặc dùng @HttpExchange (Spring 6) nếu muốn khai báo interface.',
+    'RestClient chỉ hỗ trợ bất đồng bộ (async), bắt buộc trả về CompletableFuture — nhưng thực ra RestClient là đồng bộ, chỉ WebClient mới là reactive hiện nay, WebClient dùng cho non-blocking.',
+    'RestClient không có builder riêng, phải cấu hình qua RestTemplateBuilder — nhưng RestClient có builder riêng và không phụ thuộc RestTemplateBuilder để cấu hình của Spring.',
+    'Dùng RestClient.create(baseUrl) hoặc RestClient.builder().build(), rồi chain .get().uri("/orders/{id}", id).retrieve().body(Order.class): đồng bộ, fluent, có message converter và xử lý lỗi qua onStatus.'
   ],
   answer: 3,
   explain: `**Đáp án đúng: RestClient là client HTTP đồng bộ, API fluent, tạo bằng builder/factory.**
@@ -5520,10 +5520,10 @@ Chọn công cụ test theo client bạn dùng.
   topic: 'spring', level: 'senior',
   q: `Bạn đặt {{spring.mvc.problemdetails.enabled=true}} trong Spring Boot 3. Client gửi request body thiếu trường {{email}} (DTO có {{@NotBlank}}), trong khi controller dùng {{@Valid @RequestBody}}. Response trả về là gì?`,
   options: [
-    'JSON kiểu Boot 2: {timestamp, status, error, message, path}, vì validation không thuộc error handling mặc định',
-    'ProblemDetail có sẵn mảng errors liệt kê từng field và message vi phạm',
-    'application/problem+json với type "about:blank", title "Bad Request", status 400, detail "Invalid request content." — không chứa danh sách lỗi field; muốn có phải override handleMethodArgumentNotValid và setProperty("errors", ...)',
-    'HTTP 200 kèm ProblemDetail trong body'
+    'JSON kiểu Boot 2: {timestamp, status, error, message, path}, vì validation không thuộc error handling mặc định — nhưng Boot 3 đã đổi định dạng lỗi mặc định sang ProblemDetail.',
+    'ProblemDetail có sẵn mảng errors liệt kê từng field và message vi phạm — nhưng mặc định không có; bạn phải tự bổ sung danh sách lỗi field vào response.',
+    'ProblemDetail status 400, detail "Invalid request content.", không chứa danh sách lỗi field; muốn có thì override handleMethodArgumentNotValid và setProperty("errors", ...).',
+    'HTTP 200 kèm ProblemDetail trong body, nghĩa là validation thành công và server vẫn nhận request dù thiếu trường bắt buộc và không báo lỗi 400.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: ProblemDetail với status 400 và detail chung, không kèm lỗi từng field theo mặc định.**
@@ -5582,10 +5582,10 @@ Nó kiểm tra xem bạn có thực sự bật và đọc response, hay chỉ ng
   topic: 'spring', level: 'senior',
   q: `Ứng dụng chạy trên Kubernetes, mật khẩu DB được mount từ Secret thành các file dưới {{/etc/app/secrets/}} (mỗi file một secret, ví dụ file {{db-password}}). Bạn muốn nạp các file này thành property mà không nhúng vào image. Cách đúng trong Spring Boot 3?`,
   options: [
-    'spring.config.import=optional:configtree:/etc/app/secrets/ — mỗi file thành một property, tên file là key, nội dung là value',
-    'spring.config.import=file:/etc/app/secrets/ — chỉ nạp được file .properties/.yml',
-    'Dùng @Value đọc key db-password là đủ, không cần khai báo nguồn cấu hình',
-    'Đọc file bằng Files.readAllLines trong @PostConstruct rồi System.setProperty'
+    'spring.config.import=optional:configtree:/etc/app/secrets/ — mỗi file thành một property, tên file là key, nội dung là value của file đó.',
+    'spring.config.import=file:/etc/app/secrets/ — chỉ nạp được file .properties/.yml, còn file không có phần mở rộng (như secret K8s) thì không nhận định dạng.',
+    'Dùng @Value đọc key db-password là đủ, không cần khai báo nguồn cấu hình — nhưng nếu không khai báo nguồn, app sẽ fail "Could not resolve placeholder".',
+    'Đọc file bằng Files.readAllLines trong @PostConstruct rồi System.setProperty — làm được nhưng thủ công, dễ sai, không nhất quán với cơ chế cấu hình của Boot.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: spring.config.import với configtree:.**
@@ -5679,10 +5679,10 @@ Nếu {{UserRequest}} có field {{Address address}}, chỉ khi field đó có {{
   topic: 'spring', level: 'senior',
   q: `Bạn muốn tắt auto-configuration của Redis trong ứng dụng Spring Boot 3 (vẫn giữ dependency để dùng RedisTemplate ở nơi khác). Cách nào đúng?`,
   options: [
-    'spring.autoconfigure.exclude=org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration',
-    'Xóa @SpringBootApplication khỏi class chính',
-    'Đặt spring.main.allow-bean-definition-overriding=true',
-    'Đặt management.endpoints.web.exposure.exclude=redis'
+    'spring.autoconfigure.exclude=org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration (khai báo trong application.yml)',
+    'Xóa @SpringBootApplication khỏi class chính — nhưng bạn sẽ mất component scan và auto-configuration, ứng dụng gần như không chạy.',
+    'Đặt spring.main.allow-bean-definition-overriding=true — chỉ cho bean sau ghi đè bean trước, không dùng để tắt auto-config.',
+    'Đặt management.endpoints.web.exposure.exclude=redis — nhưng chỉ ảnh hưởng endpoint Actuator, không ảnh hưởng việc tạo bean Redis.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: spring.autoconfigure.exclude.**
@@ -5898,9 +5898,9 @@ Khi {{matches(rawPassword, storedHash)}}, encoder đọc strength từ hash (12)
 Request {{GET /api/orders}} với token trên bị từ chối (403). Nguyên nhân là gì?`,
   options: [
     'JWT parser mặc định không map claim "scope" thành authority; cần cấu hình JwtAuthenticationConverter',
-    'Token thiếu claim "authorities" nên Spring không có authority nào để so khớp',
-    'hasAuthority yêu cầu exact match "read" chứ không phải "SCOPE_read"',
-    'GET /api/orders cần SCOPE_write vì là truy xuất dữ liệu quan trọng'
+    'Token thiếu claim "authorities" nên Spring không có authority nào để so khớp — nhưng JWT thường dùng "scope".',
+    'hasAuthority yêu cầu exact match "read" chứ không phải "SCOPE_read" — nhưng tiền tố SCOPE_ là quy ước của Spring.',
+    'GET /api/orders cần SCOPE_write vì là truy xuất dữ liệu quan trọng — nhưng GET dùng scope read, write chỉ cho POST.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: JWT parser mặc định không map claim "scope" thành authority; cần JwtAuthenticationConverter.**
