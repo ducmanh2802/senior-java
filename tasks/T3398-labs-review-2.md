@@ -1,6 +1,6 @@
 # T3398 — 2 lab code review: đăng nhập JWT cho mobile, xuất báo cáo CSV cho kế toán
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/labs-review.js`
 After: T3397
@@ -33,3 +33,6 @@ Mỗi lab theo AGENTS.md mục 10, category `review`: người học đóng vai 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm và danh sách vấn đề đã cài.
 
 ## Notes
+
+Đã thêm lab-review-004 (Đăng nhập + JWT cho app mobile) và lab-review-005 (Xuất báo cáo giao dịch CSV cho kế toán) vào js/data/labs-review.js. node --check OK. validate.js còn cảnh báo index-light.js cũ và path-22 không liên quan đến file này (do các agent khác).
+Reviewed-by: kilo (T3398R)

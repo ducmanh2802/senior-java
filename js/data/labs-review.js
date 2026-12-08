@@ -574,4 +574,434 @@ public class Order {
   ],
   tags: ['code-review', 'flyway', 'migration', 'postgresql', 'zero-downtime', 'expand-migrate-contract', 'concurrent-index', 'backfill', 'replica-lag', 'wal', 'rolling-deploy', 'partial-index', 'pull-request'],
 },
+  {
+  id: 'lab-review-004',
+  category: 'review',
+  title: 'PR "Đăng nhập + JWT cho app mobile"',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team Auth của một công ty fintech (Spring Boot 3.3, Spring Security 6, Java 21, PostgreSQL 15, 3 pod sau load balancer). Một dev mid mở PR thêm chức năng đăng nhập cho app mobile: nhận email/mật khẩu, trả về JWT access token và refresh token, lưu trên thiết bị mobile. CI xanh (unit test pass). Tech lead nhờ bạn review trước khi merge vào nhánh release hôm nay; mobile app có khoảng 50.000 lượt kích hoạt hàng tháng.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (bảo mật, sai xử lý credentials) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-3001.md', lang: 'text', content: `PR #3001  feat(auth): add login + JWT for mobile app
+Author: nam.pham   Reviewers: you, lead.anh   Base: release/2027.01
+
+## What
+- POST /api/v1/auth/login {email, password} trả về {accessToken, refreshToken, expiresIn}
+- JwtTokenProvider: tạo/kiểm tra JWT HS256
+- AuthController: xác thực, so sánh mật khẩu đã hash MD5
+- SecurityConfig: CORS, permitAll cho các endpoint đăng nhập
+
+## Why
+Mobile app cần đăng nhập, lưu JWT thiết bị, gọi API cần token.
+
+## Notes
+- Spring Security 6, Java 21, Spring Boot 3.3
+- CI xanh: unit test login thành công + sai mật khẩu
+- Mobile lưu access token và refresh token ở SharedPreferences` },
+    { name: 'AuthController.java', lang: 'java', content: `@RestController
+@RequestMapping("/api/v1/auth")
+public class AuthController {
+
+    private final UserRepository users;
+    private final JwtTokenProvider jwtProvider;
+
+    public AuthController(UserRepository users, JwtTokenProvider jwtProvider) {
+        this.users = users;
+        this.jwtProvider = jwtProvider;
+    }
+
+    @PostMapping("/login")                                      // line 14
+    public LoginResponse login(@RequestBody LoginRequest req) { // line 15
+        User user = users.findByEmail(req.email())              // line 16
+                .orElseThrow(() -> new BadCredentialsException("Email không tồn tại")); // line 17
+
+        if (!user.getPasswordHash().equals(hashMD5(req.password()))) {  // line 18
+            log.warn("Đăng nhập SAI MẬT KHẨU: email={} password={}", req.email(), req.password()); // line 19
+            throw new BadCredentialsException("Sai mật khẩu");           // line 20
+        }
+
+        String accessToken = jwtProvider.generateAccessToken(user.getEmail()); // line 22
+        String refreshToken = jwtProvider.generateRefreshToken(user.getEmail()); // line 23
+
+        return new LoginResponse(accessToken, refreshToken, 30 * 24 * 60 * 60); // line 25
+    }
+
+    public record LoginRequest(String email, String password) {}
+    public record LoginResponse(String accessToken, String refreshToken, long expiresIn) {}
+}` },
+    { name: 'JwtTokenProvider.java', lang: 'java', content: `@Component
+public class JwtTokenProvider {
+
+    private final String secret = "my-secret-key-123";           // line 6
+    private final long accessTokenExpiration = 30L * 24 * 60 * 60 * 1000; // line 7
+    private final long refreshTokenExpiration = 30L * 24 * 60 * 60 * 1000; // line 8
+
+    public String generateAccessToken(String email) {            // line 10
+        return Jwts.builder()
+                .subject(email)
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + accessTokenExpiration))
+                .signWith(Keys.hmacShaKeyFor(secret.getBytes())) // line 15
+                .compact();
+    }
+
+    public String generateRefreshToken(String email) {           // line 17
+        return Jwts.builder()
+                .subject(email)
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + refreshTokenExpiration))
+                .signWith(Keys.hmacShaKeyFor(secret.getBytes())) // line 22
+                .compact();
+    }
+
+    public boolean validateToken(String token) {                 // line 24
+        try {
+            Jwts.parser().verifyWith(Keys.hmacShaKeyFor(secret.getBytes())).build().parseSignedClaims(token);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+}` },
+    { name: 'SecurityConfig.java', lang: 'java', content: `@Configuration
+@EnableWebSecurity
+public class SecurityConfig {
+
+    @Bean
+    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception { // line 7
+        http
+            .csrf(csrf -> csrf.disable())
+            .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .authorizeHttpRequests(auth -> auth
+                .requestMatchers("/api/v1/auth/login").permitAll()
+                .anyRequest().authenticated()
+            )
+            .cors(cors -> cors.configurationSource(corsConfigurationSource()); // line 16
+
+        return http.build();
+    }
+
+    @Bean
+    public CorsConfigurationSource corsConfigurationSource() { // line 20
+        CorsConfiguration config = new CorsConfiguration();
+        config.setAllowedOrigins(List.of("*"));                  // line 22
+        config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
+        config.setAllowedHeaders(List.of("*"));
+        config.setAllowCredentials(true);                        // line 25
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/**", config);
+        return source;
+    }
+}` },
+    { name: 'application.yml', lang: 'yaml', content: `app:
+  jwt:
+    secret: "my-secret-key-123"                                   # line 3
+    access-token-expiration: 2592000000                           # line 4 (30 ngay)
+    refresh-token-expiration: 2592000000                          # line 5 (30 ngay)
+
+logging:
+  level:
+    com.example.auth: DEBUG                                       # line 9` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại phần đăng nhập + JWT cho đúng (BCrypt, mật khẩu trong log, thời gian sống token, CORS, thông báo lỗi, giới hạn lần nhập sai) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro: mật khẩu trong log -> secret JWT yếu/nhạt -> MD5 không salt -> thông báo lỗi phân biệt (dò tài khoản) -> hết hạn token / CORS.',
+    'BCrypt có salt tự động và chạy chậm để chống brute force; MD5 không salt là rainbow table. equals() so chuỗi hash có thể bị timing attack nếu không dùng MessageDigest.isEqual.',
+    'CORS allowCredentials(true) với allowedOrigins("*") bị trình duyệt từ chối hoặc lỗi lần đầu; access token 30 ngày nếu bị mất là nguy hiểm; refresh token không xoay vòng không thu hồi được thì token bị mất là sử dụng được mãi.',
+  ],
+  answer: `**Tóm tắt:** PR có 3 blocker bảo mật: secret HS256 ngắn hard-code trong application.yml, hash MD5 không salt so bằng equals, và log in mật khẩu khi đăng nhập sai. Có 4 major: access token sống 30 ngày, refresh token không xoay vòng/không thu hồi được, CORS * kèm allowCredentials(true), thông báo lỗi phân biệt "email không tồn tại" vs "sai mật khẩu" (dò tài khoản). Có 1 minor: không giới hạn lần đăng nhập sai. Không approve; đề xuất bản sửa và test cụ thể.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | AuthController 17-18 | Mật khẩu được hash MD5 không salt, so bằng equals | Rainbow table tìm mật khẩu từ hash; equals() có thể bị timing attack; mật khẩu yếu bị crack ngay |
+| Blocker | JwtTokenProvider 6-8 | Secret HS256 ngắn hard-code trong application.yml/code | Attacker brute force secret; tất cả JWT được giải mã |
+| Blocker | AuthController 19 | Log in mật khẩu khi đăng nhập sai | Mật khẩu ghi vào log file / ELK / Splunk; nhân viên đọc log lấy mật khẩu |
+| Major | JwtTokenProvider 7 | Access token sống 30 ngày | Nếu token bị mất, attacker sử dụng được trong 30 ngày |
+| Major | JwtTokenProvider 8 | Refresh token không xoay vòng, không thu hồi được | Token bị mất thì sử dụng được mãi |
+| Major | SecurityConfig 22-25 | CORS allowedOrigins("*") kèm allowCredentials(true) | Nguy cơ leakage credential đến trang kết thúc |
+| Major | AuthController 16-20 | Thông báo lỗi phân biệt "email không tồn tại" vs "sai mật khẩu" | Attacker dò tài khoản có tồn tại hay không |
+| Minor | AuthController | Không giới hạn lần đăng nhập sai | Brute force / credential stuffing |
+
+### Bản sửa đề xuất
+
+~~~java
+@Component
+public class JwtTokenProvider {
+
+    private final SecretKey secretKey;
+    private final long accessTokenExpiration;
+    private final long refreshTokenExpiration;
+
+    public JwtTokenProvider(@Value("\${app.jwt.secret}") String secret,
+                            @Value("\${app.jwt.access-token-expiration}") long accessExp,
+                            @Value("\${app.jwt.refresh-token-expiration}") long refreshExp) {
+        this.secretKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        this.accessTokenExpiration = accessExp;
+        this.refreshTokenExpiration = refreshExp;
+    }
+
+    public String generateAccessToken(String email) {
+        return Jwts.builder()
+                .subject(email)
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + accessTokenExpiration))
+                .signWith(secretKey)
+                .compact();
+    }
+
+    public String generateRefreshToken(String email) {
+        return Jwts.builder()
+                .subject(email)
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + refreshTokenExpiration))
+                .signWith(secretKey)
+                .compact();
+    }
+}
+~~~
+
+- Mật khẩu: dùng BCrypt có salt tự động, chạy chậm chống brute force. So sánh bằng BCrypt.checkpw() (chống timing attack).
+- Không log mật khẩu: xóa password khỏi log.warn; chỉ log email và "sai mật khẩu".
+- Thông báo lỗi nhất quán: luôn trả "Email hoặc mật khẩu không chính xác" (không phân biệt).
+- CORS: chỉ phép origin cụ thể (https://app.mobile.example.com), allowCredentials(true) chỉ với origin được tin cậy.
+- Access token: giảm còn 15 phút. Refresh token: 7 ngày, xoay vòng mỗi lần refresh, có blacklist để thu hồi.
+- Giới hạn lần đăng nhập sai: Spring Security rate limit (Bucket4j / Redis), khóa tạm 15 phút sau 5 lần sai.
+
+### Test cần thêm trước khi approve
+
+- Unit test: mật khẩu sai -> trả 401 thông báo nhất quán, không log mật khẩu.
+- Unit test: secret đọc từ application.yml, không hard-code; key ít nhất 256 bit.
+- Integration test: JWT hết hạn sau 15 phút (access), 7 ngày (refresh); token bị sửa một ký tự thì validate trả false.
+- Test refresh token rotation: refresh token mới chỉ được dùng 1 lần, token cũ bị blacklist.
+- Test CORS: request từ origin không được phép + credentials -> bị chặn.
+- Test rate limit: 6 lần đăng nhập sai liên tục -> khóa tạm, lần thứ 7 bị chặn.
+
+### Cách viết comment review
+
+- Blocker: "Mật khẩu hash MD5 không salt và so bằng equals — attacker dùng rainbow table tìm mật khẩu, và equals() có thể bị timing attack. Đề xuất: BCrypt + BCrypt.checkpw()."
+- Blocker: "Secret JWT hard-code và ngắn — tất cả token được giải mã nếu attacker lấy secret. Đề xuất: đọc từ env/vault, ít nhất 256 bit."
+- Blocker: "Log in mật khẩu khi đăng nhập sai — mật khẩu lưu vào log file. Xóa password khỏi log, chỉ log 'sai mật khẩu'."
+- Major: "Access token 30 ngày quá dài nếu bị mất. Giảm còn 15 phút, refresh token xoay vòng + blacklist."
+- Major: "CORS * + allowCredentials(true) — nguy cơ credential leakage. Chỉ phép origin cụ thể."
+
+> Senior tip: Đăng nhập + JWT là vây đen của hệ thống. 4 quy tắc chém: 1) Mật khẩu lưu hash có salt (BCrypt/Argon2), KHÔNG log mật khẩu. 2) Secret JWT ít nhất 256 bit, lưu trữ env/vault, không hard-code. 3) Access token hạn thời gian ngắn (15 phút), refresh token xoay vòng và có blacklist. 4) Thông báo lỗi nhất quán để không dò tài khoản. Một lần, mình thiết lập JWT secret "abc123" với hết hạn 30 ngày cho một app nhận hàng, attacker giải mã secret và tạo token thành viên trong 10 phút — mất 3 trăm đơn hàng đơn hàng. Từ đó, quy tắc "secret ngắn, lưu env, token hạn ngắn" thành luật vàng của team.`,
+  rubric: [
+    'Chỉ ra secret HS256 ngắn hard-code trong application.yml/code -> JWT dễ giải mã',
+    'Chỉ ra hash MD5 không salt + so bằng equals -> rainbow table, timing attack',
+    'Chỉ ra log in mật khẩu khi đăng nhập sai -> lộ credentials trong log',
+    'Chỉ ra access token sống 30 ngày quá dài -> nếu lộ thì sử dụng được lâu',
+    'Chỉ ra refresh token không xoay vòng/không thu hồi được -> token bị mất thì dùng mãi',
+    'Chỉ ra CORS allowedOrigins("*") + allowCredentials(true) -> lỗ hổng CORS / credential leakage',
+    'Chỉ ra thông báo lỗi phân biệt "email không tồn tại" vs "sai mật khẩu" -> dò tài khoản (user enumeration)',
+    'Đề xuất bản sửa: BCrypt, secret từ env >=256 bit, token hạn ngắn + refresh rotation, CORS origin cụ thể, thông báo lỗi nhất quán, rate limit',
+    'Đề xuất test: unit/integration cho login, JWT hết hạn, refresh rotation, CORS, rate limit',
+  ],
+  tags: ['code-review', 'jwt', 'spring-security', 'bcrypt', 'md5', 'cors', 'rate-limiting', 'user-enumeration', 'token-rotation', 'logging-security', 'pull-request'],
+},
+  {
+  id: 'lab-review-005',
+  category: 'review',
+  title: 'PR "Xuất báo cáo giao dịch CSV cho kế toán"',
+  level: 'lead',
+  scenario: `Bạn là Lead trong team Finance của một công ty chứng khoán (Java 21, Spring Boot 3.3, PostgreSQL 15, 4 pod). Một dev senior mở PR thêm tính năng xuất báo cáo giao dịch CSV cho phòng kế toán: gọi API, nạp dữ liệu, ghi file CSV, trả về tải xuống. CI xanh (unit test với 100 dòng). Tech lead nhờ bạn review trước khi merge vào nhánh release hôm nay; bảng transactions khoảng 3 triệu dòng, kế toán chi nhánh chỉ được xem dữ liệu chi nhánh mình.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (sai tiền, bảo mật, hiệu năng) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-4102.md', lang: 'text', content: `PR #4102  feat(report): add CSV transaction export for accounting
+Author: lan.tran   Reviewers: you, lead.hoang   Base: release/2027.01
+
+## What
+- GET /api/v1/reports/transactions?fromDate&toDate&branchId -> file CSV tải xuống
+- ReportService.findAll(): nạp toàn bộ giao dịch, ghi CSV, trả file
+- static SimpleDateFormat để format ngày
+- @Async trên generateReport(), dùng executor mặc định của Spring
+
+## Why
+Kế toán cần xuất báo cáo giao dịch hàng tháng để đối soát.
+
+## Notes
+- Java 21, Spring Boot 3.3, PostgreSQL 15
+- Bảng transactions khoảng 3 triệu dòng
+- CI xanh: unit test với 100 dòng
+- Kế toán chi nhánh chỉ xem dữ liệu chi nhánh mình` },
+    { name: 'ReportService.java', lang: 'java', content: `@Service
+public class ReportService {
+
+    private final TransactionRepository transactions;
+    private static final SimpleDateFormat DATE_FMT = new SimpleDateFormat("dd/MM/yyyy"); // line 7
+
+    @Async                                                    // line 9
+    public CompletableFuture<ReportFile> generateReport(String fromDate, String toDate, String branchId) { // line 10
+        List<Transaction> all = transactions.findAll();       // line 11
+        List<String> rows = new ArrayList<>();
+        rows.add("ngay,ma_giao_dich,so_tien,loai,ghi_chu");
+        for (Transaction t : all) {                           // line 14
+            rows.add(DATE_FMT.format(t.getCreatedAt()) + ","   // line 15
+                    + t.getTransactionCode() + ","
+                    + t.getAmount() + ","                      // line 17
+                    + t.getType() + ","
+                    + escape(t.getNote()));                    // line 19
+        }
+        String csv = String.join(System.lineSeparator(), rows);
+        byte[] bytes = csv.getBytes(StandardCharsets.UTF_8);
+        Path temp = Files.write(Files.createTempFile("report-", ".csv"), bytes); // line 24
+        return CompletableFuture.completedFuture(new ReportFile(temp.toFile())); // line 25
+        // file tạm không bao giờ xóa
+    }
+
+    private String escape(String note) {
+        return note; // chưa thực hiện escape CSV injection
+    }
+}` },
+    { name: 'Transaction.java', lang: 'java', content: `public class Transaction {
+    private Long id;
+    private String transactionCode;
+    private Double amount;            // line 5 - double cho tiền
+    private String type;
+    private String note;              // có thể bắt đầu bằng =, +, -, @ (CSV injection)
+    private LocalDateTime createdAt;
+    private String branchId;
+    // getters
+}` },
+    { name: 'ReportController.java', lang: 'java', content: `@RestController
+@RequestMapping("/api/v1/reports")
+public class ReportController {
+
+    private final ReportService reportService;
+
+    public ReportController(ReportService reportService) {
+        this.reportService = reportService;
+    }
+
+    @GetMapping("/transactions")    // line 10
+    public CompletableFuture<ReportFile> export(
+            @RequestParam String fromDate,
+            @RequestParam String toDate,
+            @RequestParam(required = false) String branchId) { // line 14
+        // KHÔNG có @PreAuthorize, không kiểm tra branchId
+        return reportService.generateReport(fromDate, toDate, branchId); // line 17
+    }
+}` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại xuất báo cáo CSV cho đúng (streaming, DateTimeFormatter, escape CSV, @Async executor riêng, phân quyền chi nhánh, xóa file tạm, tiền được format bằng BigDecimal) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro: hết hết bộ nhớ (findAll 3 triệu dòng) -> CSV injection -> không phân quyền -> SimpleDateFormat chung -> @Async block pool -> file tạm không xóa -> double tiền.',
+    'Streaming với fetch size / keyset pagination không nạp hết vào heap. DateTimeFormatter thread-safe không cần synchronization. CSV injection: ô bắt đầu bằng = + - @ cần escape đưa dấu ngoặc.',
+    '@Async mặc định dùng Spring common pool, block tất cả task async khác. Phân quyền: kế toán chi nhánh chỉ được xem dữ liệu của chi nhánh mình (branchId từ security context, không lấy từ request param).',
+  ],
+  answer: `**Tóm tắt:** PR co 3 blocker: findAll() nap 3 trieu dong vao heap (OOM, sai du lieu), CSV injection (o bat dau bang =, +, -, @), khong phan quyen (ke toan chi nhanh tai du lieu toan cong ty). Co 3 major: static SimpleDateFormat khong thread-safe, @Async khong cau hinh executor rieng (block common pool), file tam khong xoa (dia day). Co 1 minor: so tien format bang double (sai tien). Khong approve; de xuat ban sua va test cu the.
+
+### Cac van de theo muc do
+
+| Muc | Dong | Van de | Hau qua |
+|---|---|---|---|
+| Blocker | ReportService 11 | findAll() nap 3 trieu dong vao heap | OutOfMemoryError khi bao cao lon, may chu bi gay het, tat ca pod dong |
+| Blocker | ReportService 19 / Transaction 5 | CSV injection (o bat dau bang =, +, -, @, chua escape) | Nguoi dung nhap note "=CMD|' /C calc'!A0" vao ghi chu; khi mo CSV bang Excel, lenh duoc chay trinh may chu |
+| Blocker | ReportController 14 / ReportService 10 | Khong phan quyen (khong @PreAuthorize, khong kiem tra branchId) | Ke toan chi nhanh A tai duoc du lieu toan cong ty, voi lieu nhan vien cua chi nhanh B |
+| Major | ReportService 7 | static SimpleDateFormat dung chung giua thread | SimpleDateFormat khong thread-safe; ngay thang ket qua sai ngau nhien khi nhieu user xuat cung luc |
+| Major | ReportService 9 | @Async khong cau hinh executor rieng | Dung Spring common pool; task xuat bao cao dam block tat ca task async khac |
+| Major | ReportService 24 | File tam khong xoa sau khi gui | Dia o day thoi gian dai, may chu khong khoi dong duoc |
+| Minor | Transaction 5 | So tien format bang double | Sai tien (0.1 + 0.2 != 0.3); ke toan doi soat khong khop |
+
+### Ban sua de xuat
+
+~~~java
+@Service
+public class ReportService {
+
+    private final TransactionRepository transactions;
+    private final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+
+    @Async("reportExecutor")
+    public CompletableFuture<ReportFile> generateReport(String fromDate, String toDate, String branchId, String currentUserBranchId) {
+        if (!currentUserBranchId.equals(branchId) && !isAdmin(currentUserBranchId)) {
+            throw new AccessDeniedException("Khong duoc xem du lieu chi nhanh khac");
+        }
+
+        Stream<Transaction> stream = transactions.streamByDateRange(fromDate, toDate, branchId, 5000);
+
+        Path tempFile = Files.createTempFile("report-", ".csv");
+        try (stream;
+             PrintWriter writer = new PrintWriter(new FileWriter(tempFile.toFile()))) {
+            writer.println("ngay,ma_giao_dich,so_tien,loai,ghi_chu");
+            stream.forEach(t -> writer.println(formatRow(t)));
+        }
+
+        tempFile.toFile().deleteOnExit();
+        return CompletableFuture.completedFuture(new ReportFile(tempFile.toFile()));
+    }
+
+    private String formatRow(Transaction t) {
+        char dq = '"';
+        return t.getCreatedAt().format(DATE_FMT) + ","
+                + escapeCsv(t.getTransactionCode(), dq) + ","
+                + t.getAmount().setScale(2, RoundingMode.HALF_UP) + ","
+                + escapeCsv(t.getType(), dq) + ","
+                + escapeCsv(t.getNote(), dq);
+    }
+
+    private String escapeCsv(String value, char dq) {
+        if (value == null) return "";
+        char first = value.charAt(0);
+        if (first == '=' || first == '+' || first == '-' || first == '@') {
+            return dq + value.replace(String.valueOf(dq), String.valueOf(dq) + String.valueOf(dq)) + dq;
+        }
+        return dq + value.replace(String.valueOf(dq), String.valueOf(dq) + String.valueOf(dq)) + dq;
+    }
+}
+~~~
+
+- @Async executor rieng: @EnableAsync + bean ThreadPoolTaskExecutor ten "reportExecutor" (core 4, max 8, queue 100), khong block common pool.
+- Tien: dung BigDecimal, khong Double. Format setScale(2, RoundingMode.HALF_UP).
+- Phan quyen: branchId lay tu security context (hien tai user), KHONG lay tu request param. @PreAuthorize("hasRole('ACCOUNTANT')") + kiem tra branchId.
+- File tam: xoa luon sau khi gui hoac dung deleteOnExit() / try-with-resources.
+- Streaming: fetchSize(5000) + keyset pagination (order by id, where id > lastId), khong findAll().
+
+### Test can them truoc khi approve
+
+- Test OOM: mock repository tra 3 trieu dong, verify khong OutOfMemoryError (dung Stream + fetch size).
+- Test CSV injection: note = "=CMD|' /C calc'!A0", verify xuat duoc ngoac don ""=CMD..."".
+- Test phan quyen: user chi nhanh A goi branchId = B, verify tra 403 AccessDenied.
+- Test concurrency: 10 luong cung xuat bao cao, verify ngay thang khong bi sai.
+- Test @Async: verify chay tren executor "reportExecutor", khong block common pool.
+- Test file tam: verify file bi xoa sau khi xuat xong.
+- Test tien: amount = 10.005, verify format = 10.01 (BigDecimal HALF_UP, khong double).
+
+### Cach viet comment review
+
+- Blocker: "findAll() nap 3 trieu dong vao heap — OOM va may chu gay het. De xuat: Stream + fetchSize(5000) hoac keyset pagination."
+- Blocker: "CSV injection, o ghi chu bat dau bang = + - @ chua escape — Excel chay lenh khi mo file. De xuat: ngoac don cac o bat dau ki tu dac biet."
+- Blocker: "Khong phan quyen — ke toan chi nhanh tai du lieu toan cong ty. De xuat: branchId tu security context, kiem tra @PreAuthorize."
+- Major: "static SimpleDateFormat khong thread-safe — ngay thang sai ngau nhien. De xuat: DateTimeFormatter."
+- Major: "@Async khong cau hinh executor rieng — block common pool. De xuat: @Async("reportExecutor") + ThreadPoolTaskExecutor rieng."
+
+> Senior tip: Xuat bao cao ke toan la vay dem "sai tien" cua he thong. 4 quyen Then: 1) KHONG bao gio findAll() voi bang lon — luon streaming / pagination. 2) Tien luu BigDecimal, KHONG double / float. 3) CSV injection la thuc te: o bat dau bang = + - @ phai duoc escape hoac ngoac don. 4) Phan quyen kiem tra o service layer, khong chi o controller. Mot lan nhap nhap, minh thiet lap may chu bi day het o dia vi file bao cao CSV khong duoc xoa sau 2 nam chay — tu do, luon xoa file tam ngay sau khi su dung.`,
+  rubric: [
+    'Chi ra findAll() nap 3 trieu dong vao heap -> OOM / may chu gay het',
+    'Chi ra CSV injection (o bat dau bang = + - @) -> Excel chay lenh nguy hiem',
+    'Chi ra khong phan quyen -> ke toan chi nhanh tai du lieu toan cong ty',
+    'Chi ra static SimpleDateFormat khong thread-safe -> ngay thang sai ngau nhien',
+    'Chi ra @Async khong cau hinh executor rieng -> block common pool',
+    'Chi ra file tam khong xoa -> dia o day thoi gian dai',
+    'Chi ra double cho tien -> sai tien / loi doi soat ke toan',
+    'De xuat ban sua: streaming/fetch size, DateTimeFormatter, escape CSV, @Async executor rieng, phan quyen branchId, xoa file tam, BigDecimal',
+    'De xuat test: OOM voi 3 trieu dong, CSV injection, phan quyen 403, concurrency ngay thang, @Async executor, file tam xoa, tien BigDecimal',
+  ],
+  tags: ['code-review', 'csv', 'streaming', 'bigdecimal', 'simpledateformat', 'async', 'authorization', 'csv-injection', 'ooms', 'temp-file', 'pull-request'],
+},
 );

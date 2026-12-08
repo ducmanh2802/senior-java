@@ -4192,6 +4192,8 @@ window.DATA_INDEX = {
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
     ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],
+    ["lab-review-004","review","PR \"Đăng nhập + JWT cho app mobile\"","senior"],
+    ["lab-review-005","review","PR \"Xuất báo cáo giao dịch CSV cho kế toán\"","lead"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],
