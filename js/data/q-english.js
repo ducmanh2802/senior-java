@@ -16348,5 +16348,248 @@ Fintech 2024: Release payment link feature thứ 6 trước Black Friday (deadli
   ],
   tags: ['security', 'leadership', 'risk', 'mvs', 'deadline', 'compliance', 'lead'],
   lang: 'en'
+},
+{
+  id: 'english-299',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'A junior engineer asks you: "Why is ConcurrentHashMap safe but HashMap is not, and when would I still pick HashMap?" Explain the internal mechanism, the trade-offs, and a production pitfall.',
+  a: `**Tóm tắt:** HashMap is single-threaded and fast; ConcurrentHashMap shards locks so many threads can read/write concurrently without corrupting buckets. Pick HashMap when only one thread touches it (or it is read-only after build); pick ConcurrentHashMap for shared mutable state.
+
+### Cơ chế bên trong HashMap
+- Bucket array of {{Node<K,V>}}; hash = {{(h = key.hashCode()) ^ (h >>> 16)}} to spread high bits.
+- Put: index = hash & (n-1); walk linked list, replace if key equals, else append; if length >= 8 and table >= 64, treeify to red-black tree (Java 8+).
+- Resize doubles capacity and rehashes all entries; during resize a single thread is required.
+
+### Vì sao HashMap không thread-safe
+- Two threads put concurrently can lose an update, create a cycle in the linked list (pre-Java 8 infinite loop on get), or see a half-resized table.
+- Even read-only concurrent access during a resize can observe null or stale data.
+
+### Cơ chế ConcurrentHashMap
+- Java 8+: no segment locks; uses CAS on the bucket head for the first node, then {{synchronized}} on the first node of that bucket for updates.
+- Reads are lock-free (volatile reads of {{val}} and {{next}}), so readers never block writers.
+- Size is estimated with a {{CounterCell}} array (LongAdder-like) to avoid a single hot counter.
+- Null keys/values are forbidden to keep "absent" distinguishable from "present with null".
+
+### Bảng trade-off
+| | HashMap | ConcurrentHashMap |
+|---|---|---|
+| Single-thread throughput | cao nhất | hơi thấp hơn (volatile/CAS) |
+| Multi-thread correctness | không | có |
+| Null key/value | cho phép 1 null key | không cho phép |
+| Iteration consistency | fail-fast | weakly consistent (no ConcurrentModificationException) |
+| Memory | thấp | hơi cao (volatile fields) |
+
+### Khi nào dùng cái nào
+- HashMap: local variables, method-scoped maps, read-only maps built once ({{Map.of}}, {{Map.copyOf}}), single-threaded caches.
+- ConcurrentHashMap: shared caches, counters, registries, session maps, any mutable state shared across request threads.
+
+### Pitfall production
+- {{size()}} is an estimate; do not use it for exact accounting (use {{AtomicLong}} separately).
+- Iteration may see some but not all concurrent updates; do not assume a snapshot.
+- {{computeIfAbsent}} holds the bucket lock while running the mapping function — never call a slow/remote operation inside it (deadlock risk with nested maps).
+
+### Ví dụ đời thực
+Service cache of user profiles keyed by userId shared across 200 request threads. Started with HashMap + {{synchronized}} on the whole map; under load, lock contention pushed p99 from 12 ms to 340 ms. Switched to ConcurrentHashMap with per-bucket locking; p99 dropped to 18 ms and CPU dropped 30%. One bug remained: {{computeIfAbsent}} called a DB lookup, holding the bucket lock and serializing all requests for the same bucket — fixed by moving the DB call outside and using {{putIfAbsent}}.
+
+### Trả lời mẫu khi phỏng vấn
+ConcurrentHashMap is thread-safe because it locks at the bucket level, not the whole map. In Java 8 and later it uses a CAS operation to install the first node of a bucket, then synchronizes on that first node for updates, while reads stay lock-free through volatile fields. That gives many threads concurrent access to different buckets with almost no contention, and iteration is weakly consistent instead of throwing ConcurrentModificationException. HashMap is still the right choice for single-threaded or read-only-after-build data because it avoids volatile and CAS overhead and allows one null key. The production mistake I see most often is calling a slow operation inside computeIfAbsent, which holds the bucket lock and serializes traffic for every key hashing to that bucket. I also warn that size is only an estimate and iteration may miss in-flight updates, so never use it for exact accounting. Choose by ownership: one thread or immutable data means HashMap; shared mutable state means ConcurrentHashMap.
+
+> Senior tip: If you need an exact count under concurrency, do not trust {{map.size()}}; keep a separate {{AtomicLong}} incremented on every successful put/remove. This is a classic interview follow-up.
+`,
+  follow: [
+    'How would you detect a deadlock caused by nested ConcurrentHashMap.computeIfAbsent calls?',
+    'What is the difference between ConcurrentHashMap and Collections.synchronizedMap in terms of iteration?',
+    'How does ConcurrentHashMap handle resizing without locking the whole table?',
+  ],
+  tags: ['java', 'concurrency', 'hashmap', 'concurrent-hash-map', 'english'],
+},
+{
+  id: 'english-300',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'A non-technical CEO asks in the elevator: "In 90 seconds, what does our system do and why does it sometimes go down?" Answer naturally in English, then explain the vocabulary and common mistakes Vietnamese speakers make.',
+  a: `**Tóm tắt:** Lead with the business outcome in one sentence, then one sentence on how, then one on the main risk and mitigation. Avoid jargon; define any term you must use.
+
+### Khung trả lời 90 giây (3 câu)
+1. **What we do (15s):** "We move money safely and quickly for our customers: when a customer taps pay, we check the balance, move the funds, and confirm in under two seconds."
+2. **How (30s):** "Behind that, several small services cooperate: one checks identity, one holds balances, one talks to the bank. They communicate through a message queue so a slow bank does not freeze the app."
+3. **Risk + mitigation (45s):** "Most outages come from one service being slow, not broken. We use timeouts, retries with backoff, and a circuit breaker that stops calling a sick service so the rest keeps working. We also keep a backup copy of balances so we can recover."
+
+### Từ vựng quan trọng (định nghĩa lần đầu)
+- **Throughput**: số giao dịch xử lý mỗi giây (transactions per second).
+- **Latency / p99**: thời gian phản hồi; p99 = 99% request nhanh hơn con số này.
+- **Circuit breaker**: "cầu dao" tự ngắt khi service downstream sick, tránh kéo cả hệ thống xuống.
+- **Backoff**: chờ lâu dần giữa các lần retry, tránh dồn tải.
+- **Idempotent**: cùng một request chạy nhiều lần cho cùng kết quả (an toàn khi retry).
+
+### Lỗi người Việt hay mắc (và cách sửa)
+- Dịch chữ "service" thành "dịch vụ" gây mơ hồ; giữ "service" hoặc nói "một phần nhỏ của hệ thống".
+- Nói "database down" mà không giải thích tác động; luôn gắn với "khách hàng không thanh toán được".
+- Dùng "we are using microservice" (số ít) → "we use a microservices architecture".
+- Quá nhiều từ viết tắt không giải thích (Kafka, Redis, K8s) → định nghĩa 1 câu hoặc bỏ.
+- Kết thúc không có "what we are doing about it" → luôn thêm mitigation.
+
+### Bảng so sánh phong cách
+| Phong cách | Vấn đề |
+|---|---|
+| Quá kỹ thuật | CEO mất hứng, không hiểu rủi ro |
+| Quá mơ hồ | không chứng minh được năng lực |
+| Cân bằng (khuyến nghị) | outcome → how → risk → mitigation |
+
+### Ví dụ đời thực
+Trong một buổi review với CEO fintech, team giải thích "we use Kafka and Kubernetes" trong 5 phút; CEO vẫn hỏi "vậy khách hàng có bị ảnh hưởng không?". Sau khi đổi sang khung 3 câu, buổi review còn 2 phút và CEO tự hỏi về SLA. Số liệu: SLA 99.95% được giữ, MTTR giảm từ 45 phút xuống 12 phút nhờ runbook rõ ràng.
+
+### Trả lời mẫu khi phỏng vấn
+Our system moves money safely and quickly: when a customer taps pay, we check the balance, move the funds, and confirm in under two seconds. Behind that, several small services cooperate — one checks identity, one holds balances, one talks to the bank — and they communicate through a message queue so a slow bank never freezes the app. Most outages come from one service being slow rather than broken, so we use timeouts, retries with backoff, and a circuit breaker that stops calling a sick service so the rest keeps working; we also keep a backup copy of balances so we can recover. I avoid jargon with executives and define any term I must use, and I always end with what we are doing about the risk, because that is what they actually want to hear.
+
+> Senior tip: Practice the 90-second version out loud; if you cannot say it without notes, you do not yet understand your own system well enough to lead it.
+`,
+  follow: [
+    'How would you adjust this explanation for a regulator or auditor?',
+    'What metrics would you put on a one-page executive dashboard?',
+    'How do you explain a recent outage to a non-technical stakeholder without losing trust?',
+  ],
+  tags: ['english', 'communication', 'architecture', 'executive', 'senior'],
+},
+{
+  id: 'english-301',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'A deployment breaks production, but this time the root cause is a misconfigured feature flag that enabled an untested code path for 5% of users. Walk through detection, mitigation, and the process change you would propose.',
+  a: `**Tóm tắt:** Detect via error-rate and latency SLO breach segmented by flag cohort; mitigate by killing the flag (seconds) not rolling back code; then add flag lifecycle, owner, expiry, and progressive rollout with automatic rollback.
+
+### Cơ chế feature flag
+- Flag service returns boolean/variant per user; SDK caches with TTL (thường 30–60s) and polls or streams updates.
+- Code path selection happens at runtime:
+~~~java
+if (flags.isEnabled("new-checkout", user)) {
+    // new path
+} else {
+    // old path
 }
+~~~
+- Because both paths ship in the same binary, a flag flip is not a deploy; rollback is a config change, not a redeploy.
+
+### Detection
+- Alert on SLO: error rate > 1% for 5 min, p99 > 500 ms, or business metric drop (conversion).
+- Segment dashboards by {{flag_cohort}} so the 5% bucket is visible; without segmentation the aggregate looks fine.
+- Tracing: tag spans with flag values; a trace shows exactly which branch ran.
+
+### Mitigation (thứ tự)
+1. Kill the flag (set to false) — effect within SDK TTL (≤ 60s). No redeploy.
+2. If flag service is down, use a kill switch in config or restart pods with env override.
+3. Communicate: status page + internal channel; do not blame the deployer.
+4. Post-incident: keep the flag off until fix; add a test for the untested path.
+
+### Bảng so sánh rollback options
+| Option | Thời gian | Rủi ro |
+|---|---|---|
+| Kill flag | giây–phút | thấp |
+| Rollback deploy | phút–giờ | có thể mất fix khác |
+| Hotfix deploy | giờ | rủi ro mới |
+| Disable at load balancer | phút | ảnh hưởng toàn bộ |
+
+### Process change đề xuất
+- Every flag has an owner, purpose, expiry date; expired flags must be removed in the next sprint.
+- Progressive rollout: 1% → 5% → 25% → 100% with automatic rollback if SLO breaches.
+- Flag changes require the same review as code for high-risk flags; audit log of who flipped what and when.
+- Tests must cover both branches; CI fails if a flag has no test for the on path.
+- Observability: every flag value is a metric dimension and a trace attribute.
+
+### Pitfall production
+- Flag SDK cache TTL means "kill" is not instant; design for up to 60s of bleed.
+- Nested flags create combinatorial explosion (2^n paths) — limit to one level.
+- Stale flags become dead code; schedule cleanup or they rot.
+
+### Ví dụ đời thực
+Feature flag "new-pricing" enabled for 5% of users; the new path called a service endpoint that returned 500 for a subset of currencies. Error rate for the cohort hit 8% while aggregate stayed at 0.4%. On-call killed the flag in 40 seconds; cohort errors stopped within 90s (SDK TTL). Total affected users ≈ 12,000; no data loss because the failed requests were idempotent retries. Post-incident: added cohort segmentation to the SLO dashboard and a 7-day expiry on all new flags.
+
+### Trả lời mẫu khi phỏng vấn
+I treat a feature flag incident differently from a bad deploy: the binary is fine, only the configuration is wrong, so I never roll back code first. Detection comes from SLO alerts segmented by flag cohort, because a 5% blast radius hides in aggregate metrics; tracing tagged with flag values confirms which branch ran. Mitigation is to kill the flag, which takes effect within the SDK cache TTL of roughly sixty seconds, while communicating on the status page. After stabilization I keep the flag off, reproduce the untested path in staging, and add coverage for both branches. For process, every flag needs an owner, purpose, and expiry date, progressive rollout with automatic rollback on SLO breach, and audit logging of flips. The key lesson is that flags are code that ships without review unless you force the same discipline as a deploy.
+
+> Senior tip: A flag with no expiry date is a liability; I add a CI check that fails the build if any flag is older than 90 days without an explicit extension ticket.
+`,
+  follow: [
+    'How would you design automatic rollback based on SLOs for a feature flag?',
+    'What is the difference between a feature flag and a kill switch?',
+    'How do you test all combinations when flags can be nested?',
+  ],
+  tags: ['english', 'incident', 'feature-flag', 'observability', 'senior'],
+},
+{
+  id: 'english-302',
+  topic: 'english',
+  level: 'lead',
+  lang: 'en',
+  q: 'Tell me about a time you improved tail latency (p99/p999) of a production system. Structure the answer as a STAR story with concrete numbers, then explain the vocabulary and common mistakes Vietnamese speakers make.',
+  a: `**Tóm tắt:** STAR with measurable before/after: Situation (symptom + numbers), Task (owner + constraint), Action (diagnosis steps + fix), Result (p99, cost, error rate). Always name what you measured and how.
+
+### Khung STAR
+- **S (Situation):** "Checkout p99 was 1.8s against an SLO of 500ms; p999 was 4.2s; error rate 0.3% from timeouts."
+- **T (Task):** "I owned the checkout service; constraint: no schema change this quarter, must ship within 3 weeks."
+- **A (Action):** profile → find hot path → fix → verify with load test → canary.
+- **R (Result):** "p99 1.8s → 320ms; p999 4.2s → 900ms; errors 0.3% → 0.02%; cost flat."
+
+### Từ vựng quan trọng
+- **Tail latency**: phần chậm nhất (p99/p999), không phải trung bình.
+- **Head-of-line blocking**: một request chậm chặn queue phía sau.
+- **Thundering herd**: nhiều client cùng retry cùng lúc.
+- **Canary**: rollout nhỏ để kiểm chứng trước khi full.
+- **Regression**: làm chậm hơn sau khi "tối ưu".
+
+### Cơ chế chẩn đoán (từng bước)
+1. Xác nhận metric: p99 theo endpoint, theo region, theo tenant.
+2. Phân tách: network vs app vs DB vs downstream.
+3. Profiling: CPU flame graph (async-profiler), allocation (JFR), lock contention (jstack).
+4. Tracing: tìm span chiếm thời gian lớn nhất trong trace chậm nhất.
+5. Giả thuyết → thí nghiệm nhỏ → đo lại.
+
+### Các nguyên nhân tail latency phổ biến
+- GC pause (G1/ZGC tuning, allocation rate).
+- Lock contention (synchronized hot path).
+- DB: N+1 queries, missing index, lock wait.
+- Downstream: timeout quá dài, retry storm.
+- Cold cache / cache stampede.
+- Thread pool exhaustion → queueing.
+
+### Bảng before/after mẫu
+| Metric | Before | After | Cách đo |
+|---|---|---|---|
+| p50 | 80ms | 75ms | load test 2x peak |
+| p99 | 1800ms | 320ms | same |
+| p999 | 4200ms | 900ms | same |
+| Error rate | 0.3% | 0.02% | prod 7 ngày |
+| Cost | baseline | +0% | billing |
+
+### Lỗi người Việt hay mắc
+- Nói "I optimized the code" mà không có số liệu → luôn kèm before/after và phương pháp đo.
+- Trộn p50 và p99 → tách rõ, giải thích tail là gì.
+- Nói "we used Redis" như silver bullet → giải thích cache invalidation và cold start.
+- Quên đề cập rủi ro/regression → nói rõ đã chạy load test và canary.
+- Dùng "improve performance" chung chung → dùng "reduced p99 from X to Y".
+
+### Pitfall production
+- Tối ưu sai chỗ: profile trước, không đoán.
+- Micro-benchmark không đại diện production (JIT warmup, data size).
+- Fix một tail nhưng tạo tail mới ở nơi khác (whack-a-mole) → đo end-to-end.
+
+### Ví dụ đời thực
+Checkout service p99 1.8s do N+1 query trong OrderService: mỗi order gọi DB để lấy line items. Fix: fetch join + batch size 50, thêm index trên order_id. Load test 2x peak: p99 320ms, p999 900ms. Canary 5% trong 24h không regression; full rollout. Cost DB CPU giảm 40% vì ít round-trip.
+
+### Trả lời mẫu khi phỏng vấn
+In my last role, checkout p99 was 1.8 seconds against a 500 millisecond SLO, and p999 was 4.2 seconds with a 0.3 percent timeout error rate. I owned the checkout service and had a three-week deadline with no schema changes allowed. I started by segmenting metrics by endpoint and region, then took a CPU flame graph and a JFR allocation profile, which pointed to an N+1 query in OrderService where each order triggered a separate database call for line items. I replaced it with a fetch join and a batch size of fifty, added an index on order_id, and verified with a load test at twice peak traffic before a twenty-four-hour canary at five percent. The result: p99 dropped from 1.8 seconds to 320 milliseconds, p999 from 4.2 to 900 milliseconds, errors from 0.3 to 0.02 percent, and database CPU fell 40 percent with no added cost. The lesson I carry forward is to always profile before guessing and to measure end-to-end, because fixing one tail often creates another.
+
+> Senior tip: Always report p99 and p999 together with the load level and duration of the test; a number without that context is not evidence.
+`,
+  follow: [
+    'How would you distinguish a GC pause from lock contention in a flame graph?',
+    'What is the difference between p99 of latency and p99 of throughput?',
+    'How do you prevent a performance fix from becoming a regression in production?',
+  ],
+  tags: ['english', 'performance', 'tail-latency', 'star', 'lead'],
+},
 );
