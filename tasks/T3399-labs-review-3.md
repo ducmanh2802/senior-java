@@ -1,6 +1,6 @@
 # T3399 — 2 lab code review: Dockerfile + Kubernetes deployment, API đặt vé flash sale
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/labs-review.js`
 After: T3398
@@ -33,3 +33,4 @@ Mỗi lab theo AGENTS.md mục 10, category `review`: người học đóng vai 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm và danh sách vấn đề đã cài.
 
 ## Notes
+Reviewed-by: kilo (T3399R)

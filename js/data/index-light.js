@@ -4207,6 +4207,8 @@ window.DATA_INDEX = {
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],
     ["lab-review-004","review","PR \"Đăng nhập + JWT cho app mobile\"","senior"],
     ["lab-review-005","review","PR \"Xuất báo cáo giao dịch CSV cho kế toán\"","lead"],
+    ["lab-review-006","review","PR \"Dockerfile + Kubernetes manifest cho order-service\"","senior"],
+    ["lab-review-007","review","PR \"API dat ve flash sale gioi han 1.000 ve\"","lead"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],

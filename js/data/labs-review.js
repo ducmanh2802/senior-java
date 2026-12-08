@@ -1004,4 +1004,799 @@ public class ReportService {
   ],
   tags: ['code-review', 'csv', 'streaming', 'bigdecimal', 'simpledateformat', 'async', 'authorization', 'csv-injection', 'ooms', 'temp-file', 'pull-request'],
 },
+{
+  id: 'lab-review-006',
+  category: 'review',
+  title: 'PR "Dockerfile + Kubernetes manifest cho order-service"',
+  level: 'senior',
+  scenario: `Ban la Senior trong team **Platform** cua mot he thong dat hang tren mang (Spring Boot 3.3, Java 21, PostgreSQL 15, Kubernetes 1.28, 4 pod order-service sau Ingress NGINX). Mot dev mid mo PR them Dockerfile va Kubernetes manifest (Deployment, Service, ConfigMap, Secret) cho order-service moi. CI xanh (build image, unit test pass, Trivy scan khong co CRITICAL). Tech lead nhi ban review truoc khi merge vao nhanh release hom nay; order-service xu ly don hang truc tiep lien quan den tien, downtime khong duoc phep.`,
+  artifacts: [
+    { name: 'PR-5012.md', lang: 'text', content: `PR #5012  feat(infra): add Dockerfile + K8s manifests for order-service
+Author: huy.nguyen   Reviewers: you, lead.tran   Base: release/2026.12
+
+## What
+- Dockerfile: multi-stage build, copy jar, run java -jar
+- deployment.yaml: Deployment + Service + ConfigMap + Secret
+- application.yml: cau hinh Spring Boot cho K8s
+
+## Why
+order-service moi tach ra tu monolith de scale doc lap. Expected peak ~150 orders/s.
+
+## Notes
+- CI: build Docker image (linux/amd64), unit test pass, Trivy scan ok
+- Helm chart se duoc them sau (PR rieng)
+- Hien dang chay tren namespace staging 1 replica` },
+    { name: 'Dockerfile', lang: 'text', content: `# syntax=docker/dockerfile:1.4
+FROM eclipse-temurin:21-jdk-alpine AS builder
+WORKDIR /app
+COPY .mvn/ .mvn/
+COPY mvnw pom.xml ./
+RUN ./mvnw dependency:go-offline -B
+
+COPY src ./src
+RUN ./mvnw package -DskipTests -B
+
+FROM eclipse-temurin:21-jre-alpine
+WORKDIR /app
+RUN addgroup -g 1000 spring && adduser -u 1000 -G spring -s /bin/sh -D spring
+# TODO: chuyen sang non-root user
+USER root                                    // line 16
+
+COPY --from=builder /app/target/order-service-*.jar app.jar
+
+ENV JAVA_OPTS="-Xmx4g -Xms4g"                // line 20
+
+EXPOSE 8080
+ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar app.jar"]  // line 23
+` },
+    { name: 'deployment.yaml', lang: 'yaml', content: `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service
+  namespace: production
+spec:
+  replicas: 1                                // line 8
+  selector:
+    matchLabels:
+      app: order-service
+  template:
+    metadata:
+      labels:
+        app: order-service
+    spec:
+      containers:
+      - name: order-service
+        image: registry.example.com/order-service:latest  // line 18
+        ports:
+        - containerPort: 8080
+        envFrom:
+        - configMapRef:
+            name: order-service-config
+        - secretRef:
+            name: order-service-secrets
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"                      // line 30
+            cpu: "1000m"
+        livenessProbe:
+          httpGet:
+            path: /actuator/health/liveness
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /actuator/health/readiness
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          failureThreshold: 3
+        startupProbe:
+          httpGet:
+            path: /actuator/health/liveness
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          failureThreshold: 30
+` },
+    { name: 'application.yml', lang: 'yaml', content: `server:
+  port: 8080
+  shutdown: immediate                          // line 4
+
+spring:
+  datasource:
+    url: jdbc:postgresql://postgres:5432/orders
+    username: \${DB_USER}
+    password: \${DB_PASSWORD}                   // line 10
+    hikari:
+      maximum-pool-size: 20
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true                          // line 20
+      group:
+        liveness:
+          include: db                         // line 23
+        readiness:
+          include: db,db-primary              // line 25
+` },
+    { name: 'order-service-config.yaml', lang: 'yaml', content: `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-service-config
+  namespace: production
+data:
+  APPLICATION_YML: |
+    server:
+      port: 8080
+      shutdown: immediate
+    spring:
+      datasource:
+        url: jdbc:postgresql://postgres:5432/orders
+        username: "orders_user"
+        password: "SuperSecretPassword123"     // line 16
+      jpa:
+        hibernate:
+          ddl-auto: validate
+    management:
+      endpoints:
+        web:
+          exposure:
+            include: health,info,metrics
+      endpoint:
+        health:
+          probes:
+            enabled: true
+      group:
+        liveness:
+          include: db
+        readiness:
+          include: db
+` },
+    { name: 'order-service-secrets.yaml', lang: 'yaml', content: `apiVersion: v1
+kind: Secret
+metadata:
+  name: order-service-secrets
+  namespace: production
+type: Opaque
+stringData:
+  DB_USER: "orders_user"
+  DB_PASSWORD: "SuperSecretPassword123"        // line 10
+` },
+  ],
+  questions: [
+    'Liet ke cac van de ban se comment tren PR, xep theo muc do (blocker / major / minor). Moi van de: dong code, vi sao sai, hau qua tren production.',
+    'Viet lai Dockerfile + deployment.yaml + application.yml cho dung (non-root user, image tag co dinh, JVM tunning MaxRAMPercentage, probe khong goi DB, co readiness/startup probe dung, graceful shutdown + preStop, mat khau DB chi o Secret, replicas > 1, PodDisruptionBudget) va giai thich lua chon.',
+    'Ban yeu cau them test / kiem tra nao truoc khi approve? Ban se viet comment review cho tac gia the nao?',
+  ],
+  hints: [
+    'Doc theo thu tu rui ro: security (root, secret o ConfigMap) -> OOMKilled (Xmx4g > limit 2Gi) -> availability (replicas=1, tag latest, probe goi DB, khong graceful shutdown) -> operability. Spring Boot 3.x co management.endpoint.health.probes.enabled va cac group liveness/readiness rieng biet.',
+    'Chay root trong container: nguy co container escape. Image tag latest: khong the rollback, khong biet dang chay phien ban nao. -Xmx4g trong container limit 2Gi -> OOMKilled luon; phai dung -XX:MaxRAMPercentage=75.0. Liveness probe goi endpoint co kiem tra DB (include: db): DB cham -> restart tat ca pod -> cascade failure. StartupProbe goi /actuator/health/liveness (include db): DB ch lam startup fail lien tuc, pod khong the ready; readinessProbe goi /actuator/health/readiness (db) la chuan. Khong co preStop + shutdown=graceful -> request dang xu bi cat. Mat khau DB o ConfigMap (plain text) vi pham security. replicas: 1 -> khong HA.',
+    'JVM: -XX:MaxRAMPercentage=75.0 tu dong tinh heap dua tren container memory limit. Probe: liveness chi kiem tra process song (khong goi DB), readiness kiem tra DB. preStop sleep 10s + shutdown=graceful de drain request. PodDisruptionBudget minAvailable: 50% cho rolling update an toan.',
+  ],
+  answer: `**Tom tat:** PR co 4 blocker: chay USER root (container escape), -Xmx4g vuot container limit 2Gi (OOMKilled), liveness probe goi DB (DB cham -> restart ca fleet), mat khau DB luu o ConfigMap plain text. Co 3 major: image tag latest (khong rollback duoc), replicas: 1 (khong HA), khong co graceful shutdown + preStop (request bi cat khi deploy). Co 2 minor: startupProbe goi liveness endpoint co kiem tra DB (DB ch lam startup fail lien tuc), khong co PodDisruptionBudget. Khong approve; de xuat ban sua day du.
+ 
+### Cac van de theo muc do
+ 
+| Muc | Dong | Van de | Hau qua |
+|---|---|---|---|
+| Blocker | Dockerfile 16 | USER root (comment TODO chuyen non-root nhung chua lam) | Container escape neu co CVE kernel; attacker lay duoc host root |
+| Blocker | Dockerfile 20 / deployment.yaml 30 | JAVA_OPTS -Xmx4g -Xms4g ma container memory limit 2Gi | Heap 4Gi > limit 2Gi -> **OOMKilled** ngay khi khoi dong hoac duoi tai |
+| Blocker | application.yml 23 | liveness probe group include: db (goi health check DB) | DB cham / chay migration -> liveness fail -> K8s restart pod -> **restart dây chuyền ca fleet**, cascade failure |
+| Blocker | order-service-config.yaml 16 | Mat khau DB luu o ConfigMap plain text | Ai co quyen kubectl get cm -n production deu doc duoc mat khau DB |
+| Major | deployment.yaml 18 | Image tag **latest** | Khong biet dang chay phien ban nao, khong the rollback (latest luon tro den moi nhat), supply chain attack |
+| Major | deployment.yaml 8 | replicas: 1 | **Khong HA**: pod bi loi / node drain -> service downtime, khong phu hop voi order-service lien quan tien |
+| Major | application.yml 4 / deployment.yaml | server.shutdown=immediate, khong co preStop hook | Deploy moi: pod bi kill ngay, request dang xu ly bi cat (connection reset), don hang mat/tien sai |
+| Minor | deployment.yaml 24-33 | startupProbe goi /actuator/health/liveness (include db): DB ch lam startup fail lien tuc, pod khong the ready; readinessProbe goi /actuator/health/readiness (db,db-primary) la chuan | Startup chi nen kiem tra process (livenessState), readiness kiem tra DB; tach biet giu su co DB khong treo startup lien tuc |
+| Minor | deployment.yaml | Thieu PodDisruptionBudget | Rolling update / node maintenance co the kill het pod cung luc -> downtime |
+ 
+### Ban sua de xuat
+ 
+**Dockerfile (multi-stage, non-root, MaxRAMPercentage):**
+ 
+~~~text
+# syntax=docker/dockerfile:1.4
+FROM eclipse-temurin:21-jdk-alpine AS builder
+WORKDIR /app
+COPY .mvn/ .mvn/
+COPY mvnw pom.xml ./
+RUN ./mvnw dependency:go-offline -B
+ 
+COPY src ./src
+RUN ./mvnw package -DskipTests -B
+ 
+FROM eclipse-temurin:21-jre-alpine
+WORKDIR /app
+RUN addgroup -g 1000 spring && adduser -u 1000 -G spring -s /bin/sh -D spring
+USER 1000:1000                                   # non-root user
+ 
+COPY --from=builder /app/target/order-service-*.jar app.jar
+ 
+# Dung MaxRAMPercentage de JVM tu tinh heap dua tren container limit
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0 -Djava.security.egd=file:/dev/./urandom"
+ 
+EXPOSE 8080
+ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar app.jar"]
+~~~
+ 
+**deployment.yaml (tag co dinh, replicas > 1, probe dung, preStop, graceful shutdown, PDB):**
+ 
+~~~yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service
+  namespace: production
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: order-service
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: order-service
+    spec:
+      terminationGracePeriodSeconds: 30          # cho preStop + graceful shutdown
+      containers:
+      - name: order-service
+        image: registry.example.com/order-service:v1.2.3   # tag co dinh (semver)
+        ports:
+        - containerPort: 8080
+        envFrom:
+        - configMapRef:
+            name: order-service-config
+        - secretRef:
+            name: order-service-secrets
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "1000m"
+        livenessProbe:
+          httpGet:
+            path: /actuator/health/liveness
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /actuator/health/readiness
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          failureThreshold: 3
+        startupProbe:
+          httpGet:
+            path: /actuator/health/liveness
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          failureThreshold: 30
+        lifecycle:
+          preStop:
+            exec:
+              command: ["sh", "-c", "sleep 10"]  # cho Ingress cap nhat endpoint, drain request
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: order-service-pdb
+  namespace: production
+spec:
+  minAvailable: 50%
+  selector:
+    matchLabels:
+      app: order-service
+~~~
+ 
+**application.yml (shutdown=graceful, probe group khac biet):**
+ 
+~~~yaml
+server:
+  port: 8080
+  shutdown: graceful                            # quan trong: drain request truoc khi dung
+ 
+spring:
+  datasource:
+    url: jdbc:postgresql://postgres:5432/orders
+    username: \${DB_USER}
+    password: \${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 20
+ 
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState               # chi kiem tra process song, KHONG goi DB
+        readiness:
+          include: db,db-primary               # kiem tra DB de biet san sang phuc vu
+~~~
+ 
+**ConfigMap (KHONG co mat khau, chi chua cau hinh khong nhay cam):**
+ 
+~~~yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-service-config
+  namespace: production
+data:
+  APPLICATION_YML: |
+    server:
+      port: 8080
+      shutdown: graceful
+    spring:
+      datasource:
+        url: jdbc:postgresql://postgres:5432/orders
+        username: "orders_user"
+        # password lay tu Secret
+      jpa:
+        hibernate:
+          ddl-auto: validate
+    management:
+      endpoints:
+        web:
+          exposure:
+            include: health,info,metrics
+      endpoint:
+        health:
+          probes:
+            enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: db
+~~~
+ 
+**Secret (chi chua mat khau, KHONG luu o ConfigMap):**
+ 
+~~~yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: order-service-secrets
+  namespace: production
+type: Opaque
+stringData:
+  DB_USER: "orders_user"
+  DB_PASSWORD: "SuperSecretPassword123"
+~~~
+ 
+- **JVM tuning**: {{-XX:MaxRAMPercentage=75.0}} tu dong dat heap = 75% container memory limit (2Gi -> ~1.5Gi heap), con lai cho Metaspace, Code Cache, thread stack, off-heap. {{-XX:InitialRAMPercentage=50.0}} de khoi dong nhanh hon. Khong bao gio hard-code -Xmx/-Xms trong K8s.
+- **Probe**: {{management.endpoint.health.probes.enabled=true}} bat probes. Liveness group {{include: livenessState}} (chi kiem tra process, khong goi DB). Readiness group {{include: db}} (kiem tra DB). Startup probe dung liveness endpoint de cho phep khoi dong lau hon.
+- **Graceful shutdown**: {{server.shutdown=graceful}} + {{terminationGracePeriodSeconds: 30}} + {{preStop: sleep 10}}. Quy trinh: SIGTERM -> preStop sleep 10s (Ingress cap nhat, khong gui request moi) -> Spring Boot graceful shutdown (ngung nhan request moi, cho request dang xu ly hoan thanh toi da 20s) -> SIGKILL.
+- **Image tag**: Luon dung semver co dinh (v1.2.3), khong bao gio {{latest}}. CI/CD gan tag tu Git tag.
+- **Replicas**: Toi thieu 3 cho HA, RollingUpdate maxUnavailable=0 (luon co pod san sang).
+- **PodDisruptionBudget**: {{minAvailable: 50%}} dam bao rolling update / node maintenance khong kill het pod.
+ 
+### Test can them truoc khi approve
+ 
+- **Build & scan**: Docker build -> Trivy scan khong CRITICAL/HIGH -> chay container local kiem tra {{ps aux}} la user 1000, khong phai root.
+- **OOM test**: Dat container memory limit 2Gi, chay load test 150 orders/s 10 phut -> verify khong OOMKilled, heap usage ~1.5Gi (MaxRAMPercentage hoat dong).
+- **Probe test**: Mock DB cham (sleep 5s) -> verify liveness KHONG fail (chi ping), readiness fail (K8s khong gui traffic), startup fail neu qua 150s.
+- **Graceful shutdown test**: Deploy canary, goi API don hang, rolling update -> verify 0 request bi cat (connection reset), tat ca tra 200/201.
+- **Rollback test**: Deploy tag v1.2.4 loi, rollback ve v1.2.3 bang {{kubectl rollout undo}} -> verify service binh thuong trong < 30s.
+- **Security test**: {{kubectl get cm order-service-config -n production -o yaml}} -> khong co password. {{kubectl get secret order-service-secrets -n production -o yaml}} -> co password (base64 encoded).
+- **PDB test**: {{kubectl drain node-x --ignore-daemonsets --delete-emptydir-data}} -> verify it nhat 2/3 pod van chay.
+ 
+### Cach viet comment review
+ 
+- Blocker: "Dockerfile USER root -> container escape risk. **Bat buoc** chuyen sang {{USER 1000:1000}} (non-root user da tao o build stage)."
+- Blocker: "JAVA_OPTS -Xmx4g ma container limit 2Gi -> OOMKilled luon. Dung {{-XX:MaxRAMPercentage=75.0}} de JVM tu tinh heap dua tren limit."
+- Blocker: "Liveness probe group include: db -> DB cham lam restart ca fleet. Liveness chi kiem tra process song ({{include: livenessState}}), readiness moi kiem tra DB."
+- Blocker: "Mat khau DB o ConfigMap plain text -> ai co get cm deu doc duoc. **Bat buoc** chuyen sang Secret, ConfigMap chi chua cau hinh khong nhay cam."
+- Major: "Image tag latest -> khong rollback duoc, supply chain risk. Dung semver tag (v1.2.3) tu CI/CD."
+- Major: "replicas: 1 -> khong HA. Toi thieu 3, RollingUpdate maxUnavailable=0."
+- Major: "server.shutdown=immediate + khong preStop -> request dang xu bi cat. Dung shutdown=graceful + terminationGracePeriodSeconds=30 + preStop sleep 10s."
+- Minor: "startupProbe goi liveness endpoint co kiem tra DB (DB ch lam startup fail lien tuc). Startup chi kiem tra process (livenessState), readiness kiem tra DB (db)."
+- Minor: "Thieu PodDisruptionBudget. Them PDB minAvailable=50% cho rolling update an toan."
+ 
+> Senior tip: **K8s cho Java Spring Boot** - 5 dieu luat sat: 1) **Luon chay non-root** (USER 1000:1000), readOnlyRootFilesystem=true neu co the. 2) **JVM heap tu container limit** ({{-XX:MaxRAMPercentage=75.0}}), KHONG hard-code -Xmx. 3) **Liveness khac Readiness**: liveness = process song (livenessState), readiness = san sang phuc vu (DB, cache). 4) **Graceful shutdown bat buoc** cho service co state/request: shutdown=graceful + preStop sleep + terminationGracePeriodSeconds. 5) **Secret rieng biet ConfigMap**, image tag semver, replicas >= 3 + PDB. Mot lan minh quan ly cluster, dev dat -Xmx4g trong limit 2Gi, deployment tag latest, replicas=1 -> sau deploy ca fleet OOMKilled, rollback khong duoc vi latest da cap nhat, downtime 45 phut, mat 2000 don hang. Tu do, checklist tren thanh "bat buoc" cho moi PR infra.`,
+  rubric: [
+    'Chi ra chay USER root trong container -> container escape risk',
+    'Chi ra -Xmx4g vuot container memory limit 2Gi -> OOMKilled, de xuat -XX:MaxRAMPercentage=75.0',
+    'Chi ra liveness probe goi DB (include: db) -> DB cham restart ca fleet, de xuat liveness=ping, readiness=db',
+    'Chi ra mat khau DB luu o ConfigMap plain text -> vi pham security, bat buoc chuyen sang Secret',
+    'Chi ra image tag latest -> khong rollback duoc, de xuat semver tag co dinh',
+    'Chi ra replicas: 1 khong HA + khong graceful shutdown/preStop -> request bi cat, de xuat replicas>=3 + shutdown=graceful + preStop',
+    'Chi ra startupProbe kiem tra DB qua liveness (DB ch lam startup fail lien tuc) + thieu PodDisruptionBudget',
+    'De xuat ban sua day du: Dockerfile, deployment.yaml (PDB), application.yml, ConfigMap, Secret',
+    'De xuat test: OOM test, probe test, graceful shutdown test, rollback test, security test, PDB test',
+  ],
+  tags: ['code-review', 'dockerfile', 'kubernetes', 'spring-boot', 'jvm-tuning', 'maxrampercentage', 'liveness-probe', 'readiness-probe', 'graceful-shutdown', 'configmap', 'secret', 'poddisruptionbudget', 'non-root', 'image-tag', 'pull-request'],
+},
+{
+  id: 'lab-review-007',
+  category: 'review',
+  title: 'PR "API dat ve flash sale gioi han 1.000 ve"',
+  level: 'lead',
+  scenario: `Ban la Lead trong team **Ticketing** cua mot he thong ban ve su kien (Spring Boot 3.3, Java 21, PostgreSQL 15, Redis 7, 4 pod sau load balancer). Mot dev senior mo PR them API dat ve flash sale: 1.000 ve, moi user chi duoc dat 1 ve, het ve thi tra sold out. CI xanh (unit test pass). Tech lead nhi ban review truoc khi merge vao nhanh release hom nay; flash sale diem cao ~5.000 request/giay, sai so luong ve la sai tien truc tiep.`,
+  artifacts: [
+    { name: 'PR-6045.md', lang: 'text', content: `PR #6045  feat(ticket): add flash sale ticket booking API (1000 tickets limit)
+Author: khoa.le   Reviewers: you, lead.pham   Base: release/2026.12
+
+## What
+- POST /api/v1/tickets/flash-sale/book {eventId, userId}
+- TicketService.bookFlashSale(): check remaining > 0, decrement, save Ticket, publish event
+- Optimistic lock @Version de xu ly dong thoi
+- Redis cache so ve con lai
+
+## Why
+Flash sale su kien lon: 1.000 ve, expected 5.000 req/s tai thoi diem mo ban.
+
+## Notes
+- CI: unit test Mockito cover happy path + sold out + concurrent (mock Redis)
+- Load test local 1.000 req/s ok
+- Event publish len Kafka topic "ticket.booked"
+- Chua co unique constraint tren DB (userId, eventId)` },
+    { name: 'TicketController.java', lang: 'java', content: `@RestController
+@RequestMapping("/api/v1/tickets")
+public class TicketController {
+ 
+    private final TicketService ticketService;
+ 
+    public TicketController(TicketService ticketService) {
+        this.ticketService = ticketService;
+    }
+ 
+    @PostMapping("/flash-sale/book")                    // line 13
+    public TicketResult bookFlashSale(@RequestBody BookRequest req) { // line 14
+        return ticketService.bookFlashSale(req.eventId(), req.userId()); // line 15
+    }
+ 
+    public record BookRequest(Long eventId, Long userId) {}
+    public record TicketResult(Long ticketId, String status) {}
+}
+` },
+    { name: 'TicketService.java', lang: 'java', content: `@Service
+@RequiredArgsConstructor
+public class TicketService {
+ 
+    private final TicketRepository tickets;
+    private final EventRepository events;
+    private final RedisTemplate<String, String> redis;
+    private final KafkaTemplate<String, String> kafka;
+ 
+    @Transactional                                    // line 11
+    public TicketResult bookFlashSale(Long eventId, Long userId) {    // line 12
+        // Kiem tra cache Redis truoc
+        String key = "flash:sale:" + eventId + ":remaining";
+        String remainingStr = redis.opsForValue().get(key);            // line 16
+        int remaining = (remainingStr != null) ? Integer.parseInt(remainingStr) : 0; // line 17
+ 
+        if (remaining <= 0) {                                          // line 19
+            // Fallback ve DB neu cache miss/het
+            Event event = events.findById(eventId).orElseThrow();      // line 21
+            remaining = event.getRemainingTickets();                   // line 22
+            if (remaining <= 0) {
+                return new TicketResult(null, "SOLD_OUT");
+            }
+        }
+ 
+        // Giam so ve trong cache
+        redis.opsForValue().decrement(key);                            // line 28
+ 
+        // Luu ve vao DB
+        Ticket ticket = new Ticket(eventId, userId);
+        tickets.save(ticket);                                          // line 32
+ 
+        // Cap nhat so ve con lai trong DB (Event entity)
+        Event event = events.findById(eventId).orElseThrow();          // line 35
+        event.setRemainingTickets(event.getRemainingTickets() - 1);    // line 36
+        events.save(event);                                            // line 37
+ 
+        // Publish event "dat ve thanh cong" TRUOC KHI commit
+        kafka.send("ticket.booked", eventId.toString(),                // line 40
+                "{\"ticketId\":" + ticket.getId() + ",\"userId\":" + userId + "}"); // line 41
+ 
+        return new TicketResult(ticket.getId(), "BOOKED");
+    }
+ 
+    @Transactional(readOnly = true)                                    // line 46
+    public int getRemainingTickets(Long eventId) {                     // line 47
+        String key = "flash:sale:" + eventId + ":remaining";
+        String val = redis.opsForValue().get(key);
+        if (val != null) return Integer.parseInt(val);
+        Event event = events.findById(eventId).orElseThrow();
+        return event.getRemainingTickets();
+    }
+}
+ 
+@Entity
+public class Event {
+    @Id private Long id;
+    private String name;
+    private int totalTickets;
+    private int remainingTickets;   // no @Version
+    // getters/setters
+}
+ 
+@Entity
+public class Ticket {
+    @Id @GeneratedValue private Long id;
+    private Long eventId;
+    private Long userId;
+    private LocalDateTime bookedAt;
+    @Version private Long version;   // optimistic lock
+    // getters/setters
+}
+` },
+    { name: 'TicketServiceTest.java', lang: 'java', content: `@SpringBootTest
+class TicketServiceTest {
+ 
+    @Autowired TicketService service;
+    @MockBean TicketRepository tickets;
+    @MockBean EventRepository events;
+    @MockBean RedisTemplate<String, String> redis;
+    @MockBean KafkaTemplate<String, String> kafka;
+ 
+    @Test
+    void bookFlashSale_happyPath() {
+        when(events.findById(1L)).thenReturn(Optional.of(new Event(1L, "Concert", 1000, 1000)));
+        when(tickets.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(redis.opsForValue().get(anyString())).thenReturn("1000");
+        when(redis.opsForValue().decrement(anyString())).thenReturn(999L);
+ 
+        TicketResult result = service.bookFlashSale(1L, 100L);
+ 
+        assertThat(result.status()).isEqualTo("BOOKED");
+        verify(tickets).save(any());
+        verify(events).save(any());
+        verify(kafka).send(anyString(), anyString(), anyString());
+    }
+ 
+    @Test
+    void bookFlashSale_soldOut() {
+        when(redis.opsForValue().get(anyString())).thenReturn("0");
+        when(events.findById(1L)).thenReturn(Optional.of(new Event(1L, "Concert", 1000, 0)));
+ 
+        TicketResult result = service.bookFlashSale(1L, 100L);
+ 
+        assertThat(result.status()).isEqualTo("SOLD_OUT");
+        verify(tickets, never()).save(any());
+    }
+}
+` },
+  ],
+  questions: [
+    'Liet ke cac van de ban se comment tren PR, xep theo muc do (blocker / major / minor). Moi van de: dong code, vi sao sai, hau qua tren production.',
+    'Viet lai TicketService.bookFlashSale() cho dung (atomic DB update, pessimistic lock hoac Redis Lua script, idempotency/unique constraint, publish event SAU commit, retry optimistic lock) va giai thich lua chon.',
+    'Ban yeu cau them test / kiem tra nao truoc khi approve? Ban se viet comment review cho tac gia the nao?',
+  ],
+  hints: [
+    'Doc theo thu tu rui ro: sai so luong ve (check-then-act, synchronized chi hieu luc 1 pod) -> transaction van de (publish event truoc commit) -> optimistic lock bat exception ma khong retry -> mot user dat nhieu ve (khong unique constraint). 4 pod: synchronized khong chong race giua pod. @Version bat OptimisticLockException nhung code tra ve 500 khong retry. Kafka send truoc commit -> event duoc publish nhung transaction rollback -> inconsistency.',
+    'Giai phap chinh xac: 1) Atomic DB: \`UPDATE events SET remaining_tickets = remaining_tickets - 1 WHERE id = ? AND remaining_tickets > 0\` tra ve row count (0 = het ve). 2) Pessimistic lock: `SELECT ... FOR UPDATE` tren Event. 3) Redis Lua script (atomic DECR + check). 4) Unique constraint (userId, eventId) tren bang Ticket. 5) @TransactionalEventListener(phase = AFTER_COMMIT) de publish event. 6) Retry template voi backoff cho OptimisticLockException.',
+    'So sanh: Atomic DB update don gian, khong lock, hieu cao (1 round-trip). Pessimistic lock seq scan + lock row, cham hon. Redis Lua script rat nhanh nhung can cap nhat DB async (eventual consistency). Unique constraint la rung chuoi cuoi cung. Ket hop: Redis Lua de filter nhanh + atomic DB update de dam bao chinh xac + unique constraint de nguoc lai.',
+  ],
+  answer: `**Tom tat:** PR co 4 blocker: check-then-act tren Redis/DB (race condition qua 4 pod: over-selling, mat ve), synchronized chi hieu luc trong 1 pod (4 pod van race neu dung), publish Kafka event TRUOC commit (rollback -> inconsistency), khong co unique constraint (userId, eventId) -> mot user dat duoc nhieu ve. Co 2 major: OptimisticLockException bat duoc nhung tra ve 500 khong retry, Event entity thieu @Version (lost update tren remainingTickets). Co 1 minor: test Mockito khong bat duoc loi concurrency/transaction thuc te. Khong approve; de xuat ban sua va test integration.
+ 
+### Cac van de theo muc do
+ 
+| Muc | Dong | Van de | Hau qua |
+|---|---|---|---|
+| Blocker | Service 16-19, 28 | Check-then-act: doc Redis remaining, kiem tra > 0, sau do decrement | **Race condition**: 5.000 req/s doc cung gia tri 1000, deu giam -> over-selling (ban qua 1.000 ve) hoac mat ve |
+| Blocker | Service 11-12 | @Transactional tren bookFlashSale nhung logic check-then-act ngoai DB | Transaction khong bao gom check Redis -> khong the rollback neu loi sau decrement |
+| Blocker | Service 46 | @Transactional(readOnly = true) tren getRemainingTickets **nhung method nay khong duoc goi de ghi** (ok), tuy nhung **bookFlashSale khong co readOnly** -> van de nho hon. Van de that: **bookFlashSale co @Transactional nhung goi kafka.send TRONG transaction** | Kafka send truoc commit -> event duoc publish, sau do transaction rollback (vi loi DB) -> **inconsistency: he thong khac nhan event da dat ve ma DB khong co ve** |
+| Blocker | Service 40-41 | kafka.send() TRONG @Transactional (truoc commit) | Publish event truoc commit -> neu rollback sau do, event da bay di -> **du lieu khong dong bo giua he thong** |
+| Blocker | PR Notes / Ticket entity | Khong co **unique constraint (userId, eventId)** tren bang Ticket | Mot user goi API nhieu lan (hoac retry) -> luu nhieu Ticket cung eventId/userId -> **dat duoc nhieu ve** |
+| Major | Ticket entity | Event entity **thieu @Version** tren remainingTickets | Cap nhat remainingTickets bang {{event.setRemainingTickets(...) + save()}} -> lost update khi dong thoi (check-then-act tren DB fallback) |
+| Major | Service 35-37 / Exception handling | @Version tren Ticket bat OptimisticLockException nhung **khong co retry logic** | Race condition tren Ticket -> ném OptimisticLockException -> tra ve 500 cho user -> **user that bai ma ve con lai van co** |
+| Minor | Test | Unit test Mockito mock Redis/DB/Kafka -> **khong bat duoc loi concurrency, transaction, race condition thuc te** | CI xanh nhung production sai so luong ve |
+ 
+### Ban sua de xuat
+ 
+**Phuong an 1: Atomic DB update (khuyen nghi cho chinh xac cao, don gian):**
+ 
+~~~java
+@Service
+@RequiredArgsConstructor
+public class TicketService {
+ 
+    private final JdbcTemplate jdbc;
+    private final TicketRepository tickets;
+    private final KafkaTemplate<String, String> kafka;
+    private final RedisTemplate<String, String> redis;
+    private final ApplicationEventPublisher eventPublisher;
+
+    @Transactional
+    public TicketResult bookFlashSale(Long eventId, Long userId) {
+        // 1. Atomic DB update: chi giam neu remaining_tickets > 0, tra ve so dong bi anh huong
+        int updated = jdbc.update(
+            "UPDATE events SET remaining_tickets = remaining_tickets - 1 " +
+            "WHERE id = ? AND remaining_tickets > 0",
+            eventId
+        );
+        if (updated == 0) {
+            return new TicketResult(null, "SOLD_OUT");
+        }
+
+        // 2. Luu Ticket (unique constraint (user_id, event_id) se chong duplicate)
+        Ticket ticket = new Ticket(eventId, userId);
+        try {
+            tickets.saveAndFlush(ticket);   // flush de bat unique constraint violation ngay
+        } catch (DataIntegrityViolationException e) {
+            // User da dat ve -> rollback transaction, remaining_tickets da giam -> can compensate
+            // De phong: kiem tra truoc khi save (SELECT 1 FROM tickets WHERE user_id=? AND event_id=? FOR UPDATE)
+            throw new DuplicateBookingException("User da dat ve cho su kien nay");
+        }
+
+        // 3. Gui event sau commit (neu transaction rollback, Kafka khong duoc gui)
+        eventPublisher.publishEvent(new TicketBookedEvent(ticket));
+
+        // 4. Cap nhat Redis cache (async, eventual consistency OK)
+        String key = "flash:sale:" + eventId + ":remaining";
+        redis.opsForValue().decrement(key);
+
+        return new TicketResult(ticket.getId(), "BOOKED");
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void publishBookingEvent(TicketBookedEvent event) {
+        Ticket ticket = event.getTicket();
+        kafka.send("ticket.booked", ticket.getEventId().toString(),
+                "{\"ticketId\":" + ticket.getId() + ",\"userId\":" + ticket.getUserId() + "}");
+    }
+
+    public static class TicketBookedEvent extends ApplicationEvent {
+        private final Ticket ticket;
+
+        public TicketBookedEvent(Ticket ticket) {
+            super(ticket);
+            this.ticket = ticket;
+        }
+
+        public Ticket getTicket() {
+            return ticket;
+        }
+    }
+}
+~~~
+ 
+**Phuong an 2: Redis Lua script (toc do cao) + DB async reconcile:**
+ 
+~~~java
+// Lua script: DECR neu remaining > 0, tra ve remaining moi (hoac -1 neu het)
+private static final String LUA_BOOK = """
+    local key = KEYS[1]
+    local remaining = tonumber(redis.call('GET', key) or '0')
+    if remaining <= 0 then return -1 end
+    local newVal = redis.call('DECR', key)
+    return newVal
+    """;
+ 
+@Transactional
+public TicketResult bookFlashSale(Long eventId, Long userId) {
+    String key = "flash:sale:" + eventId + ":remaining";
+    Long remaining = redis.execute(new DefaultRedisScript<>(LUA_BOOK, Long.class), List.of(key));
+ 
+    if (remaining == -1) {
+        return new TicketResult(null, "SOLD_OUT");
+    }
+ 
+    // Luu Ticket (unique constraint chong duplicate)
+    Ticket ticket = new Ticket(eventId, userId);
+    try {
+        tickets.saveAndFlush(ticket);
+    } catch (DataIntegrityViolationException e) {
+        // Compensate: increment lai Redis (best effort)
+        redis.opsForValue().increment(key);
+        throw new DuplicateBookingException("User da dat ve");
+    }
+ 
+    return new TicketResult(ticket.getId(), "BOOKED");
+}
+ 
+// Worker rieng (Scheduler @Scheduled moi 30s) dong bo Redis -> DB:
+// UPDATE events SET remaining_tickets = ? WHERE id = ? (lay tu Redis)
+~~~
+ 
+**Phuong an 3: Pessimistic lock (SELECT ... FOR UPDATE) - dung khi can logic phuc tap trong transaction:**
+ 
+~~~java
+@Transactional
+public TicketResult bookFlashSale(Long eventId, Long userId) {
+    // Khoa dong Event de check + giam remaining
+    Event event = events.findByIdForUpdate(eventId).orElseThrow(); // SELECT ... FOR UPDATE
+    if (event.getRemainingTickets() <= 0) {
+        return new TicketResult(null, "SOLD_OUT");
+    }
+    event.setRemainingTickets(event.getRemainingTickets() - 1);
+    events.save(event);
+ 
+    // Unique constraint chong duplicate user
+    Ticket ticket = new Ticket(eventId, userId);
+    tickets.saveAndFlush(ticket);
+ 
+    return new TicketResult(ticket.getId(), "BOOKED");
+}
+ 
+// Event entity can @Version de JPA khoa toi uu (optimistic) hoac FOR UPDATE (pessimistic)
+@Entity
+public class Event {
+    @Id private Long id;
+    private String name;
+    private int totalTickets;
+    private int remainingTickets;
+    @Version private Long version;   // BAT BUOC cho optimistic lock
+    // getters/setters
+}
+ 
+@Repository
+public interface EventRepository extends JpaRepository<Event, Long> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT e FROM Event e WHERE e.id = :id")
+    Optional<Event> findByIdForUpdate(@Param("id") Long id);
+}
+~~~
+ 
+**Cau hinh chung bat buoc:**
+- **Unique constraint**: {{ALTER TABLE tickets ADD CONSTRAINT uk_ticket_user_event UNIQUE (user_id, event_id);}}
+- **Event @Version**: Bat buoc cho optimistic lock JPA.
+- **Publish event SAU commit**: Dung {{@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)}} hoac **Outbox pattern** (luu event vao bang outbox trong cung transaction, worker doc outbox -> publish Kafka).
+- **Retry OptimisticLockException**: Dung {{RetryTemplate}} voi {{ExponentialBackOffPolicy}} (max 3 lan, initialInterval=50ms) cho cac van de optimistic lock.
+- **Idempotency key**: Client gui header {{Idempotency-Key}} (userId:eventId:requestId), server luu va kiem tra truoc khi xu ly.
+ 
+### Test can them truoc khi approve
+ 
+- **Integration test Testcontainers PostgreSQL + Redis + Kafka (Testcontainers Kafka)**: 500 thread goi cung luc bookFlashSale(1L, userId) -> verify tong so ve BOOKED = 1000, khong over-selling, khong user nao dat duoc > 1 ve.
+- **Test unique constraint**: Goi 2 lan cung userId/eventId -> lan 2 tra DuplicateBookingException, tong ve = 1.
+- **Test sold out**: Goi 1.001 lan -> 1.000 BOOKED, 1 SOLD_OUT.
+- **Test event publish sau commit**: Mock Kafka, verify kafka.send CHI goi sau khi transaction commit (su dung TransactionSynchronizationManager hoac verify AFTER_COMMIT listener).
+- **Test OptimisticLockException retry**: Mock repository nem OptimisticLockException 2 lan sau do thanh cong -> verify retry 3 lan tra ve BOOKED.
+- **Test Redis Lua script atomic**: Chay 5.000 req/s vao Redis Lua -> verify DECR atomic, khong over-decrement.
+- **Load test k6/JMeter**: 5.000 req/s sustained 30s -> verify p99 < 200ms, 0 error, so ve chinh xac 1000.
+- **Chaos test**: Kill DB giua chua commit -> verify event KHONG duoc publish (AFTER_COMMIT).
+ 
+### Cach viet comment review
+ 
+- Blocker: "check-then-act tren Redis (doc remaining, kiem tra, decrement) -> race condition 5.000 req/s over-selling. **Bat buoc** dung atomic operation: DB {{UPDATE ... WHERE remaining > 0}} tra row count, HOAC Redis Lua script DECR+check atomic."
+- Blocker: "kafka.send() TRONG @Transactional truoc commit -> event publish nhung rollback sau do -> inconsistency. Di chuyen publish sang {{@TransactionalEventListener(phase = AFTER_COMMIT)}} hoac Outbox pattern."
+- Blocker: "Khong co unique constraint (userId, eventId) tren bang Ticket -> mot user dat nhieu ve. **Them unique constraint** la rung chuoi cuoi cung."
+- Blocker: "synchronized chi hieu luc 1 pod, 4 pod van race. Xoa synchronized, dung atomic DB / Redis Lua."
+- Blocker: "@Transactional(readOnly=true) tren getRemainingTickets OK, nhung bookFlashSale goi kafka.send trong transaction -> vi pham transaction boundary."
+- Major: "Event entity thieu @Version -> lost update tren remainingTickets. Them @Version."
+- Major: "OptimisticLockException bat duoc nhung khong retry -> user nhan 500. Them RetryTemplate (max 3, backoff 50ms) cho optimistic lock."
+- Minor: "Unit test Mockito khong bat duoc loi concurrency. Yeu cau integration test Testcontainers + k6 load test."
+ 
+> Senior tip: **Flash sale / limited inventory** - 4 chot chuot: 1) **Atomic operation la vua**: {{UPDATE ... SET remaining = remaining - 1 WHERE remaining > 0}} (DB) hoac Redis Lua {{DECR + check}} - KHONG BAO GIO check-then-act. 2) **Unique constraint la rung chuoi cuoi cung** tren (userId, eventId) - DB luon chinh xac. 3) **Publish event SAU commit** (AFTER_COMMIT listener / Outbox) - khong bao gio publish trong transaction. 4) **Retry voi backoff** cho OptimisticLockException / Deadlock. Minh tung xu ly su co flash sale 10.000 ve, dev dung check-then-act Redis + synchronized -> over-selling 2.300 ve, phan tien hoan tra mat 2 tuan. Tu do, quy tac "atomic DB update + unique constraint + after-commit event" thanh tieu chuan bat buoc cho moi PR ticketing.`,
+  rubric: [
+    'Chi ra check-then-act tren Redis/DB -> race condition over-selling, de xuat atomic DB update hoac Redis Lua script',
+    'Chi ra synchronized chi hieu luc 1 pod (4 pod race) -> xoa synchronized, dung atomic operation',
+    'Chi ra @Transactional(readOnly=true) khong phai van de chinh, nhung bookFlashSale goi kafka.send TRONG transaction -> publish truoc commit -> inconsistency, de xuat AFTER_COMMIT listener / Outbox',
+    'Chi ra khong co unique constraint (userId, eventId) -> mot user dat nhieu ve, bat buoc them unique constraint',
+    'Chi ra Event thieu @Version -> lost update remainingTickets, them @Version',
+    'Chi ra OptimisticLockException khong retry -> user nhan 500, de xuat RetryTemplate voi backoff',
+    'De xuat ban sua: atomic DB update (phuong an 1) + unique constraint + AFTER_COMMIT event + @Version + retry',
+    'De xuat test: integration test 500 thread, unique constraint test, sold out test, event publish test, retry test, load test 5k req/s',
+  ],
+  tags: ['code-review', 'flash-sale', 'concurrency', 'atomic-update', 'redis-lua', 'optimistic-lock', 'pessimistic-lock', 'unique-constraint', 'transactional-event-listener', 'outbox-pattern', 'kafka', 'idempotency', 'retry', 'pull-request'],
+},
 );
