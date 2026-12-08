@@ -4332,6 +4332,10 @@ window.DATA_INDEX = {
     {"id":"sd-095","title":"Hệ thống eKYC mở tài khoản online: CCCD + selfie, chip NFC, hàng đợi duyệt thủ công, lưu ảnh an toàn"},
     {"id":"sd-096","title":"Hệ thống tích điểm loyalty chuỗi bán lẻ 3.000 cửa hàng"},
     {"id":"sd-097","title":"Hệ thống thu hộ thanh toán hoá đơn (điện, nước, học phí)"},
+    {"id":"sd-098","title":"Đặt phòng khách sạn nhiều kênh (website + OTA): chống overbooking, giữ phòng tạm, đồng bộ tồn phòng, huỷ và hoàn tiền"},
+    {"id":"sd-099","title":"Quản lý kho và giao hàng chặng cuối: tồn kho nhiều kho, giữ hàng khi đặt, phân tuyến shipper, theo dõi trạng thái đơn realtime"},
+    {"id":"sd-100","title":"Hệ thống bán vé sự kiện / flash sale: khóa ghế, chống robot, hàng đợi đợi, thanh toán quá hạn"},
+    {"id":"sd-101","title":"Hệ thống ví điện tử / chuyển tiền P2P: ledger, chống chi tiêu hai lần, idempotency, đối soát"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},

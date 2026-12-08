@@ -13970,7 +13970,7 @@ Sàn TMĐT 20k shipper. **Trước**: App online-only, crash khi mất mạng ->
 `,  
   followups: [
     'Nếu shipper dùng iOS (không có fused location provider như Android), bạn triển khai adaptive location thế nào?',
-    'Model ETA cold start cho shipper mới (0 history): feature `shipper_avg_speed_ratio` xử lý ra sao?',
+    'Model ETA cold start cho shipper mới (0 history): feature {{shipper_avg_speed_ratio}} xử lý ra sao?',
     'Một khu vực mới mở (chưa có historical probe data): ETA fallback và cold start model thế nào?',
     'Shipper xe điện: pin xe, trạm sạc, range anxiety -> routing và stacking thay đổi thế nào?',
     'Navigation offline tiles 500MB: cập nhật bản đồ khi có đường mới mà không ép shipper tải lại toàn bộ?'
@@ -15593,6 +15593,525 @@ Công ty thu hộ điện nước 200 nhà cung cấp, trước đây gọi tra 
     'Đối soát phát hiện chênh lệch lớn (tiền mất): quy trình điều tra và khôi phục mà không tự sửa mù là gì?'
   ],
   related: ['design-005', 'sd-046']
+},
+{
+  id: 'sd-098',
+  title: 'Đặt phòng khách sạn nhiều kênh (website + OTA): chống overbooking, giữ phòng tạm, đồng bộ tồn phòng, huỷ và hoàn tiền',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống đặt phòng khách sạn cho một chuỗi 500 khách sạn: khách đặt qua website trực tiếp, app di động, và các OTA (Online Travel Agency — Booking.com, Agoda, Expedia…). Mỗi khách sạn có 200 phòng, 10 loại phòng, tổng 100.000 phòng. Quy mô: 50.000 đặt phòng/ngày, cao điểm 500 đặt phòng/giây. Yêu cầu: **không overbooking** (bán vượt số phòng thực tế), **giữ phòng tạm** 15 phút khi khách đang điền thông tin thanh toán, **đồng bộ tồn phòng hai chiều** với OTA (tồn phòng thay đổi phải đẩy ra OTA trong 30 giây; OTA cập nhật booking phải kéo về trong 10 giây), hỗ trợ **huỷ phòng miễn phí** theo chính sách (trước 14h ngày check-in) và **hoàn tiền tự động**. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ: loại phòng, giá linh hoạt (dynamic pricing), chính sách huỷ (miễn phí/trừ phí), thanh toán (thẻ, ví, trả tại khách sạn), loyal program. Non-functional: không overbooking (consistency mạnh ở mức phòng), p99 tra cứu phòng < 300 ms, p99 đặt phòng < 2 giây, đồng bộ OTA < 30 giây, availability 99,95%. Hỏi: OTA hỗ trợ webhook hay chỉ pull, rate limit OTA, có overbooking cho phép không (overbooking có chủ đích 1-2 phòng để bù no-show). Out-of-scope: revenue management, housekeeping, POS nhà hàng.` },
+    { name: 'Estimation', minutes: 5, guide: `100.000 phòng x 10 loại = 1 triệu bản ghi inventory/ngày (mỗi ngày một record phòng-loại-phòng). 50.000 đặt phòng/ngày, peak 500/s. Tra cứu: khách xem 10 khách sạn/lần -> 5.000 QPS. Lưu trữ inventory 3 năm: 1M x 300 byte x 1.095 ~ 330 GB. Đồng bộ OTA: 20 OTA x 100 khách sạn/OTA x 200 phòng = 400.000 kết nối, mỗi kết nối push/pull 30 giây. Kết luận: inventory là hot data, phải ở RAM/Redis; booking là luồng ghi cần consistency.` },
+    { name: 'API & data model', minutes: 5, guide: `API: GET /hotels/{id}/availability?checkin&checkout&room_type -> {room_type, count, price, hold_token}, POST /bookings {hotel_id, room_type, checkin, checkout, guest_info, hold_token, idempotency_key} -> {booking_id, status, expires_at}, POST /bookings/{id}/cancel, POST /ota/webhook/{ota_id} (OTA gọi). Bảng: hotel_room_type(hotel_id, room_type_id, total_count), inventory(hotel_id, room_type_id, date, available_count, sold_count, version), booking(id, hotel_id, room_type_id, checkin, checkout, guest_id, status, hold_token, idempotency_key, source, created_at), ota_mapping(ota_id, hotel_id, room_type_id, ota_room_code), ota_sync_log(id, ota_id, hotel_id, room_type_id, date, direction, payload, status).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> API Gateway -> Availability Service (Redis cache inventory) -> Booking Service (DB transaction inventory + booking) -> OTA Sync Service (outbox -> Kafka -> OTA adapters). Webhook OTA -> OTA Webhook Receiver -> Booking Service. Giải thích: tra cứu đọc Redis, đặt phòng ghi DB + Redis atomic, OTA sync qua outbox pattern. Tách đọc (cache) và ghi (DB + cache invalidation).` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Giữ phòng tạm: hold_token JWT ký HMAC, TTL 15 phút, kiểm tra hold_token khi tạo booking, atomic decrement available_count + increment hold_count. (2) Chống overbooking: inventory version (optimistic locking) + conditional UPDATE available_count > 0. (3) Đồng bộ OTA hai chiều: outbox cho push tồn phòng; webhook receiver idempotent cho pull booking OTA. (4) Huỷ và hoàn tiền: state machine booking, refund tự động nếu huỷ trong chính sách, compensation transaction inventory. (5) Race condition: cùng phòng, cùng ngày, hai nguồn (web + OTA) -> version check + unique constraint.` }
+  ],
+  rubric: [
+    'Phân biệt rõ luồng đọc (cache Redis) và ghi (DB transaction + cache sync)',
+    'Giữ phòng tạm: hold_token có chữ ký, TTL, atomic decrement available + increment hold',
+    'Chống overbooking: optimistic locking (version) + conditional UPDATE available_count > 0',
+    'Đồng bộ OTA push: outbox pattern, idempotent, retry backoff, rate limit theo OTA',
+    'Đồng bộ OTA pull: webhook receiver idempotent theo ota_booking_id, mapping room code',
+    'Huỷ phòng: state machine, refund tự động theo chính sách, compensation inventory',
+    'Race condition web vs OTA: version check + unique (idempotency_key, source)',
+    'Giám sát: overbooking count (target 0), OTA sync lag, hold expiry rate, refund rate, availability cache hit'
+  ],
+  reference: `**Tóm tắt:** Hệ thống đặt phòng khách sạn nhiều kênh là bài toán **consistency ở mức phòng** kết hợp **đồng bộ phân tán với OTA**. Ba trụ cột: (1) inventory trong Redis để tra cứu < 300 ms, ghi DB transactional với optimistic locking để không overbooking; (2) hold_token JWT 15 phút cho phép khách điền thanh toán không lo mất phòng; (3) OTA sync hai chiều qua outbox (push tồn phòng) và webhook idempotent (pull booking), mapping room code giữa hệ thống và OTA.
+
+### 1. Yêu cầu và quy mô
+- 500 khách sạn, 200 phòng/khách sạn, 10 loại phòng, tổng 100.000 phòng.
+- 3 kênh: website, app, OTA (Booking, Agoda, Expedia…).
+- 50.000 đặt phòng/ngày, peak 500/s.
+- Không overbooking: available_count không bao giờ âm.
+- Giữ phòng tạm 15 phút khi khách đang thanh toán.
+- Đồng bộ OTA: push tồn phòng < 30 giây, pull booking OTA < 10 giây.
+- Huỷ miễn phí trước 14h check-in, hoàn tiền tự động.
+
+### 2. Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Inventory record/ngày | 100.000 phòng x 10 loại x 1 ngày | 1.000.000 |
+| Tra cứu QPS peak | 500 đặt/s x 10 khách sạn/lượt | 5.000 QPS |
+| Đặt phòng peak | cho trước | 500 TPS |
+| Lưu trữ 3 năm | 1M x 300 byte x 1.095 | ~330 GB |
+| OTA connections | 20 OTA x 100 khách sạn x 200 phòng | 400.000 |
+
+Kết luận: inventory là hot data (đọc nhiều, ghi vừa), phải ở Redis; booking là luồng ghi cần consistency mạnh, dùng DB transaction + cache invalidation.
+
+### 3. Mô hình dữ liệu
+~~~sql
+CREATE TABLE hotel_room_type (
+  hotel_id      BIGINT NOT NULL,
+  room_type_id  BIGINT NOT NULL,
+  total_count   INT NOT NULL,
+  PRIMARY KEY (hotel_id, room_type_id)
+);
+
+CREATE TABLE inventory (
+  hotel_id         BIGINT NOT NULL,
+  room_type_id     BIGINT NOT NULL,
+  stay_date        DATE NOT NULL,
+  available_count  INT NOT NULL DEFAULT 0,
+  hold_count       INT NOT NULL DEFAULT 0,
+  sold_count       INT NOT NULL DEFAULT 0,
+  version          BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (hotel_id, room_type_id, stay_date)
+);
+
+CREATE TABLE booking (
+  id                UUID PRIMARY KEY,
+  hotel_id          BIGINT NOT NULL,
+  room_type_id      BIGINT NOT NULL,
+  checkin_date      DATE NOT NULL,
+  checkout_date     DATE NOT NULL,
+  guest_id          BIGINT NOT NULL,
+  status            VARCHAR(20) NOT NULL, -- HOLD, CONFIRMED, CANCELLED, COMPLETED, NO_SHOW
+  hold_token        VARCHAR(256),         -- JWTsigned, TTL 15p
+  idempotency_key   VARCHAR(64) NOT NULL,
+  source            VARCHAR(20) NOT NULL, -- WEB, APP, OTA_BOOKING, OTA_AGODA...
+  ota_booking_id    VARCHAR(64),          -- mapping cho OTA
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (idempotency_key, source)
+);
+
+CREATE TABLE ota_mapping (
+  ota_id           VARCHAR(20) NOT NULL,
+  hotel_id         BIGINT NOT NULL,
+  room_type_id     BIGINT NOT NULL,
+  ota_room_code    VARCHAR(64) NOT NULL,
+  PRIMARY KEY (ota_id, hotel_id, room_type_id)
+);
+
+CREATE TABLE ota_sync_log (
+  id              BIGSERIAL PRIMARY KEY,
+  ota_id          VARCHAR(20) NOT NULL,
+  hotel_id        BIGINT NOT NULL,
+  room_type_id    BIGINT NOT NULL,
+  stay_date       DATE NOT NULL,
+  direction       VARCHAR(10) NOT NULL, -- PUSH (ta -> OTA), PULL (OTA -> ta)
+  payload         JSONB NOT NULL,
+  status          VARCHAR(20) NOT NULL, -- PENDING, SUCCESS, FAILED
+  attempt         INT NOT NULL DEFAULT 0,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+~~~
+
+### 4. Giữ phòng tạm (Hold 15 phút)
+Khi khách chọn phòng và bấm "Thanh toán":
+1. Availability Service sinh {{hold_token}} = JWT({hotel_id, room_type_id, checkin, checkout, exp: now+15m}, ký HMAC).
+2. Client mang {{hold_token}} sang trang thanh toán.
+3. Khi tạo booking: verify {{hold_token}} (chữ ký, exp, khớp hotel/room/date) -> atomic UPDATE inventory:
+~~~sql
+UPDATE inventory
+SET available_count = available_count - 1,
+    hold_count      = hold_count + 1,
+    version         = version + 1
+WHERE hotel_id = ? AND room_type_id = ? AND stay_date BETWEEN ? AND ?
+  AND available_count > 0
+  AND version = ?;  -- optimistic locking
+~~~
+- Nếu UPDATE thành công (affected = số ngày lưu trú) -> tạo booking status=HOLD, lưu hold_token.
+- Nếu affected = 0 -> phòng đã hết hoặc version stale -> trả lỗi, khách phải tra cứu lại.
+- Hold TTL 15 phút: job nền quét booking status=HOLD quá hạn -> compensation: available_count +1, hold_count -1, booking=CANCELLED.
+
+### 5. Chống Overbooking (Trái tim của bài)
+**Không bao giờ cho available_count < 0**. Hai lớp bảo vệ:
+1. **Optimistic locking**: {{version}} tăng mỗi lần UPDATE. Hai request cùng đọc version=5, request trước UPDATE version=6 thành công, request sau WHERE version=5 thất bại (affected=0) -> retry đọc lại.
+2. **Conditional UPDATE**: {{WHERE available_count > 0}}. Ngay cả khi version khớp, nếu phòng đã hết (available_count=0) thì UPDATE không làm gì.
+
+Với booking nhiều ngày (checkin=1/1, checkout=1/4 = 3 đêm): UPDATE phải thành công **cho tất cả các ngày** hoặc thất bại toàn bộ. Dùng transaction:
+~~~sql
+BEGIN;
+-- kiểm tra tất cả ngày trước
+SELECT hotel_id, room_type_id, stay_date, available_count, version
+FROM inventory
+WHERE hotel_id = ? AND room_type_id = ? AND stay_date BETWEEN ? AND ?-1
+FOR UPDATE;  -- khoá hàng theo thứ tự stay_date tăng dần tránh deadlock
+
+-- nếu mọi ngày available_count > 0 thì UPDATE từng ngày
+UPDATE inventory SET available_count = available_count - 1, hold_count = hold_count + 1, version = version + 1
+WHERE hotel_id = ? AND room_type_id = ? AND stay_date = ? AND available_count > 0 AND version = ?;
+COMMIT;
+~~~
+{{FOR UPDATE}} khoá hàng theo thứ tự {{stay_date}} tăng dần để tránh deadlock khi hai booking cùng lúc ngược chiều ngày.
+
+### 6. Đồng bộ OTA Hai Chiều
+
+#### Push tồn phòng (Ta -> OTA)
+Mỗi khi inventory thay đổi (booking mới, huỷ, hold expiry), ghi outbox:
+~~~sql
+INSERT INTO outbox (aggregate_id, type, payload)
+VALUES (gen_random_uuid(), 'INVENTORY_CHANGED', '{"hotel_id":123,"room_type_id":1,"stay_date":"2026-01-15","available_count":5}');
+~~~
+OTA Sync Service đọc outbox, dịch sang format OTA (mapping qua {{ota_mapping}}), gọi API OTA (rate limit theo OTA, ví dụ Booking.com 10 req/s). Thất bại -> retry exponential backoff, ghi {{ota_sync_log}}.
+
+#### Pull booking OTA (OTA -> Ta)
+OTA gửi webhook khi có booking mới/huỷ:
+~~~text
+POST /ota/webhook/booking_com {ota_booking_id, hotel_id, ota_room_code, checkin, checkout, guest_info, action: CREATE|CANCEL}
+~~~
+Webhook Receiver:
+1. Xác thực chữ ký HMAC OTA.
+2. Idempotent: {{UNIQUE (ota_booking_id, ota_id)}} hoặc kiểm tra {{ota_sync_log}} đã xử lý.
+3. Map {{ota_room_code}} -> {{room_type_id}} qua {{ota_mapping}}.
+4. Tạo/huỷ booking trong DB transaction (inventory + booking), {{source = 'OTA_BOOKING_COM'}}, {{idempotency_key = ota_booking_id}}.
+5. Trả 200 OK nhanh, xử lý nặng async.
+
+### 7. Huỷ Phòng và Hoàn Tiền
+State machine booking:
+~~~text
+HOLD -(thanh toán thành công)-> CONFIRMED -(check-in)-> COMPLETED
+  |                               |
+  +-(hết hạn 15p)-> CANCELLED     +-(huỷ trong chính sách)-> CANCELLED -> REFUNDED
+                                  +-(huỷ ngoài chính sách)-> CANCELLED -> REFUNDED_PARTIAL
+                                  +-(no-show)-> NO_SHOW
+~~~
+Huỷ trong chính sách (trước 14h ngày check-in): compensation transaction:
+~~~sql
+BEGIN;
+UPDATE inventory SET available_count = available_count + 1, hold_count = hold_count - 1, version = version + 1
+WHERE hotel_id = ? AND room_type_id = ? AND stay_date BETWEEN ? AND ?-1 AND version = ?;
+UPDATE booking SET status = 'CANCELLED', refund_status = 'FULL', updated_at = now() WHERE id = ?;
+COMMIT;
+~~~
+Hoàn tiền tự động qua payment gateway (idempotent theo {{booking_id}}).
+
+### 8. Race Condition Web vs OTA
+Cùng một phòng, cùng ngày, khách web và khách OTA đặt cùng lúc:
+- Web: hold_token -> UPDATE inventory version=5->6.
+- OTA webhook: UPDATE inventory version=5->6 (version stale) -> affected=0 -> retry -> version=6, available_count=0 -> thất bại.
+- Unique constraint {{idempotency_key, source}} ngăn booking trùng nếu OTA retry webhook.
+
+### 9. Giám sát
+- Overbooking count (target 0, alert > 0 ngay lập tức).
+- OTA sync lag: PUSH latency p99 < 30s, PULL webhook processing p99 < 10s.
+- Hold expiry rate: tỷ lệ booking HOLD hết hạn không thanh toán.
+- Refund rate theo kênh và lý do.
+- Availability cache hit rate.
+
+### Ví dụ đời thực
+Chuỗi 300 khách sạn tại Việt Nam tích hợp Booking.com, Agoda. Trước đây dùng file CSV đồng bộ hàng ngày -> overbooking 5-10 phòng/ngày, khách đến mà không có phòng. Sau redesign: inventory Redis + DB optimistic locking, hold_token 15 phút, OTA sync realtime qua outbox/webhook. Kết quả: overbooking = 0 trong 6 tháng, OTA sync lag p99 8 giây, hold expiry rate 12% (khách xem giá rồi bỏ), refund tự động 95% hoàn tiền trong 24h.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tách đọc và ghi. Tra cứu phòng đọc Redis cache inventory (< 300 ms). Đặt phòng ghi DB transaction: SELECT FOR UPDATE khoá inventory theo stay_date tăng dần, conditional UPDATE available_count > 0 + optimistic locking version -> không overbooking. Giữ phòng 15 phút bằng hold_token JWT: atomic decrement available + increment hold, job nền compensation khi hết hạn. OTA sync hai chiều: push tồn phòng qua outbox -> Kafka -> OTA adapter (rate limit, retry); pull booking OTA qua webhook idempotent, map room code, tạo booking trong cùng transaction. Huỷ phòng: state machine, compensation inventory, refund tự động. Race web vs OTA giải quyết bằng version check + unique idempotency_key."
+
+> Senior tip: **mapping room code giữa hệ thống và OTA** là nỗi đau lớn nhất. Booking.com gọi "Deluxe King", Agoda gọi "Superior King", hệ thống ta gọi "DLX_KING". Phải có bảng {{ota_mapping}} bản đồ từng OTA, từng khách sạn, từng loại phòng, và test end-to-end với sandbox OTA trước khi go-live. Một mapping sai khiến OTA bán phòng không tồn tại hoặc không bán được phòng đang trống.
+
+### Follow-ups
+- 'OTA không hỗ trợ webhook, chỉ cho pull API mỗi 5 phút: bạn thiết kế pull scheduler và chống trùng thế nào?'
+- 'Khách sạn muốn overbooking có chủ đích 2 phòng/loại để bù no-show: bạn thêm logic này ở đâu và kiểm soát ra sao?'
+- 'Giá động (dynamic pricing) thay đổi mỗi giờ: inventory cache Redis invalidate và sync OTA thế nào để không lag giá?'
+- 'Một OTA bị down 2 giờ: booking tích lũy xử lý như thế nào khi OTA hồi phục, và không overbooking?'
+
+`,
+  followups: [
+    'OTA không hỗ trợ webhook, chỉ cho pull API mỗi 5 phút: bạn thiết kế pull scheduler và chống trùng thế nào?',
+    'Khách sạn muốn overbooking có chủ đích 2 phòng/loại để bù no-show: bạn thêm logic này ở đâu và kiểm soát ra sao?',
+    'Giá động (dynamic pricing) thay đổi mỗi giờ: inventory cache Redis invalidate và sync OTA thế nào để không lag giá?',
+    'Một OTA bị down 2 giờ: booking tích lũy xử lý như thế nào khi OTA hồi phục, và không overbooking?'
+  ],
+  related: ['design-004', 'design-016', 'sd-011']
+},
+{
+  id: 'sd-099',
+  title: 'Quản lý kho và giao hàng chặng cuối: tồn kho nhiều kho, giữ hàng khi đặt, phân tuyến shipper, theo dõi trạng thái đơn realtime',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống quản lý kho và giao hàng chặng cuối (last-mile delivery) cho một sàn thương mại điện tử: 50 kho (warehouse) phân tán toàn quốc, 5.000 shipper, 200.000 đơn hàng/ngày, cao điểm 2.000 đơn/giây. Yêu cầu: **tồn kho realtime nhiều kho**, **giữ hàng (reserve)** 10 phút khi khách đặt, **phân tuyến shipper tối ưu** (kho gần nhất, tải shipper, ETA), **theo dõi trạng thái đơn realtime** (đang gói, shipper đi lấy, đang giao, hoàn thành/không giao được), **huỷ đơn tự động hoàn kho**. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ: loại kho (trung tâm, khu vực, dark store), loại hàng (bình thường, lạnh, dễ vỡ), SLA giao (1h, 2h, ngày hôm nay), shipper nhân viên vs hợp đồng, COD thu tiền, trả hàng/đổi hàng. Non-functional: tồn kho chính xác (không oversell), reserve 10 phút atomic, phân tuyến < 500 ms, tracking realtime < 2 giây độ trễ, availability 99,95%. Hỏi: có cross-dock không, split đơn (một đơn lấy từ nhiều kho), backorder. Out-of-scope: procurement, demand forecasting, WMS chi tiết (vị trí kệ).` },
+    { name: 'Estimation', minutes: 5, guide: `50 kho x 50.000 SKU = 2.5M bản ghi inventory. 200.000 đơn/ngày x 3 món/đơn = 600.000 order line/ngày. Peak 2.000 đơn/s = 6.000 line/s. Reserve: 2.000 đơn/s x 3 line = 6.000 reserve/s. Phân tuyến: 2.000 đơn/s, mỗi đơn tính khoảng cách 5 kho gần nhất -> 10.000 distance calc/s. Theo dõi: 5.000 shipper x cập nhật vị trí 5 giây/lần = 1.000 update/s. Kết luận: inventory là hot data (Redis), order line là luồng ghi chính (DB), phân tuyến tính toán nhẹ có thể cache, tracking dùng WebSocket/Server-Sent Events.` },
+    { name: 'API & data model', minutes: 5, guide: `API: GET /products/{id}/availability?lat&lng -> {warehouse_id, available, eta}, POST /orders {items[], shipping_address, idempotency_key} -> {order_id, status, reserve_expires_at}, POST /orders/{id}/cancel, GET /orders/{id}/tracking. Shipper: POST /driver/location {lat, lng, heading, ts}. Bảng: warehouse(id, lat, lng, service_radius_km, capacity), inventory(warehouse_id, sku_id, available_qty, reserved_qty, version), order(id, customer_id, warehouse_id, status, reserve_expires_at, idempotency_key), order_line(id, order_id, sku_id, qty, warehouse_id), shipment(id, order_id, driver_id, status, pickup_warehouse, dropoff_lat, dropoff_lng, eta, created_at), driver_location(driver_id, lat, lng, heading, ts, status).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> Order Service (reserve inventory atomic) -> Routing Service (chọn kho, gán shipper) -> Shipment Service (WebSocket tracking) -> Driver App. Inventory Service: Redis cache available_qty, DB transaction reserve. Routing Service: thuật toán greedy + constraint (kho trong radius, shipper available, ETA). Tracking: driver gửi vị trí 5s/lần -> Redis GEO -> WebSocket push client. Huỷ đơn: compensation inventory + shipment CANCELLED.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Reserve hàng atomic: conditional UPDATE available_qty >= qty, version check. (2) Phân tuyến: scoring kho (khoảng cách, available, workload), scoring shipper (khoảng cách đến kho, tải hiện tại, rating), gán tối ưu. (3) Split đơn: một đơn chia nhiều kho khi không kho nào đủ全线, tạo sub-shipment. (4) Tracking realtime: driver location -> Redis GEO/H3 -> WebSocket broadcast client. (5) Huỷ đơn: state machine, compensation reserve, shipper đã đi lấy thì chờ shipper xác nhận huỷ. (6) COD: thu tiền, đối soát shipper.` }
+  ],
+  rubric: [
+    'Tồn kho realtime: Redis cache available_qty, DB transaction reserve (conditional UPDATE + version)',
+    'Giữ hàng 10 phút: reserve_expires_at, job compensation khi hết hạn',
+    'Phân tuyến shipper: scoring kho (khoảng cách, available, workload) + scoring shipper (khoảng cách, tải, rating), gán tối ưu',
+    'Split đơn: khi không kho nào đủ全线, chia order_line theo kho, tạo sub-shipment',
+    'Tracking realtime: driver location 5s/lần -> Redis GEO/H3 -> WebSocket/SSE push client',
+    'Huỷ đơn: state machine order/shipment, compensation reserve, xử lý shipper đã đi lấy',
+    'COD: thu tiền, đối soát shipper hàng ngày',
+    'Giám sát: oversell count (target 0), reserve expiry rate, routing latency p99, tracking lag, driver utilization, COD reconciliation diff'
+  ],
+  reference: `**Tóm tắt:** Hệ thống kho và giao hàng chặng cuối là bài toán **reserve atomic nhiều kho**, **phân tuyến tối ưu**, và **tracking realtime**. Ba trụ cột: (1) inventory trong Redis để đọc realtime, ghi DB transactional với conditional UPDATE + optimistic locking để reserve không oversell; (2) routing service ch kho + shipper bằng scoring đa tiêu chí, hỗ trợ split đơn khi cần; (3) tracking dùng driver location 5s/lần -> Redis GEO/H3 -> WebSocket/SSE push client, độ trễ < 2 giây.
+
+### 1. Yêu cầu và quy mô
+- 50 kho phân tán, 5.000 SKU/kho, 5.000 shipper.
+- 200.000 đơn/ngày, peak 2.000 đơn/giây (6.000 order line/giây).
+- Reserve hàng 10 phút atomic khi khách đặt.
+- Phân tuyến shipper: kho gần nhất, tải shipper, ETA tối ưu.
+- Tracking trạng thái đơn realtime: Đang gói -> Shipper đi lấy -> Đang giao -> Hoàn thành/Thất bại.
+- Huỷ đơn tự động hoàn kho (compensation reserve).
+
+### 2. Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Inventory records | 50 kho x 50.000 SKU | 2.5M |
+| Đơn/ngày | cho trước | 200.000 |
+| Order line/ngày | 200k x 3 món | 600.000 |
+| Reserve peak | 2.000 đơn/s x 3 line | 6.000 reserve/s |
+| Phân tuyến peak | 2.000 đơn/s x 5 kho candidate | 10.000 scoring/s |
+| Driver location update | 5.000 shipper / 5s | 1.000 update/s |
+| Tracking push | 200k đơn đang giao x 5 client/đơn | 1M connection tiềm năng |
+
+Kết luận: inventory hot data -> Redis; order/shipment -> DB; routing tính toán nhẹ; tracking -> WebSocket/SSE + Redis GEO.
+
+### 3. Mô hình dữ liệu
+~~~sql
+CREATE TABLE warehouse (
+  id                BIGINT PRIMARY KEY,
+  name              VARCHAR(100) NOT NULL,
+  lat               DOUBLE PRECISION NOT NULL,
+  lng               DOUBLE PRECISION NOT NULL,
+  service_radius_km DOUBLE PRECISION NOT NULL,
+  capacity_cbm      INT NOT NULL,
+  status            VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
+);
+
+CREATE TABLE inventory (
+  warehouse_id     BIGINT NOT NULL,
+  sku_id           BIGINT NOT NULL,
+  available_qty    INT NOT NULL DEFAULT 0,
+  reserved_qty     INT NOT NULL DEFAULT 0,
+  version          BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (warehouse_id, sku_id)
+);
+
+CREATE TABLE "order" (
+  id                 UUID PRIMARY KEY,
+  customer_id        BIGINT NOT NULL,
+  warehouse_id       BIGINT,           -- NULL nếu split đơn
+  status             VARCHAR(20) NOT NULL, -- RESERVED, CONFIRMED, PICKING, PACKED, ASSIGNED, PICKED_UP, IN_TRANSIT, DELIVERED, FAILED, CANCELLED, REFUNDED
+  reserve_expires_at TIMESTAMPTZ,
+  idempotency_key    VARCHAR(64) NOT NULL UNIQUE,
+  shipping_address   JSONB NOT NULL,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE order_line (
+  id           BIGSERIAL PRIMARY KEY,
+  order_id     UUID NOT NULL,
+  sku_id       BIGINT NOT NULL,
+  qty          INT NOT NULL CHECK (qty > 0),
+  warehouse_id BIGINT NOT NULL,     -- từng line có thể kho khác (split)
+  status       VARCHAR(20) NOT NULL DEFAULT 'RESERVED'
+);
+
+CREATE TABLE shipment (
+  id               UUID PRIMARY KEY,
+  order_id         UUID NOT NULL,
+  driver_id        BIGINT,
+  status           VARCHAR(20) NOT NULL, -- PENDING, ASSIGNED, DRIVER_EN_ROUTE_TO_WAREHOUSE, PICKED_UP, IN_TRANSIT, DELIVERED, FAILED, CANCELLED
+  pickup_warehouse BIGINT NOT NULL,
+  dropoff_lat      DOUBLE PRECISION NOT NULL,
+  dropoff_lng      DOUBLE PRECISION NOT NULL,
+  eta              TIMESTAMPTZ,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE driver_location (
+  driver_id   BIGINT PRIMARY KEY,
+  lat         DOUBLE PRECISION NOT NULL,
+  lng         DOUBLE PRECISION NOT NULL,
+  heading     DOUBLE PRECISION,
+  ts          TIMESTAMPTZ NOT NULL,
+  status      VARCHAR(20) NOT NULL, -- ONLINE, OFFLINE, ON_TRIP, ON_BREAK
+  version     BIGINT NOT NULL DEFAULT 0
+);
+~~~
+
+### 4. Reserve Hàng Atomic (10 phút)
+Khi khách đặt hàng, Order Service reserve cho từng {{order_line}}:
+~~~sql
+BEGIN;
+-- Khoá theo warehouse_id, sku_id tăng dần tránh deadlock khi một đơn có nhiều line ở nhiều kho
+SELECT warehouse_id, sku_id, available_qty, version
+FROM inventory
+WHERE (warehouse_id, sku_id) IN (?,?), (?,?)...
+ORDER BY warehouse_id, sku_id
+FOR UPDATE;
+
+-- Kiểm tra từng line: available_qty >= qty
+-- Nếu tất cả đủ -> UPDATE inventory
+UPDATE inventory
+SET available_qty = available_qty - ?,
+    reserved_qty  = reserved_qty + ?,
+    version       = version + 1
+WHERE warehouse_id = ? AND sku_id = ? AND available_qty >= ? AND version = ?;
+
+-- Tạo order + order_line status=RESERVED, reserve_expires_at = now() + 10 phút
+COMMIT;
+~~~
+- Nếu UPDATE bất kỳ line nào thất bại (affected=0): ROLLBACK toàn bộ, trả lỗi "hết hàng".
+- {{reserve_expires_at}}: job nền quét order status=RESERVED quá hạn -> compensation: {{available_qty + qty}}, {{reserved_qty - qty}}, order=CANCELLED.
+
+### 5. Phân Tuyến Shipper (Routing)
+Khi order chuyển CONFIRMED (khách thanh toán xong hoặc COD), Routing Service gán shipment:
+
+**Bước 1: Chọn kho cho từng order_line** (đã reserve -> warehouse_id đã xác định từ order_line).
+
+**Bước 2: Gán shipper cho shipment** (mỗi shipment = một kho + một địa chỉ giao):
+- Lấy danh sách shipper {{ONLINE}} trong bán kính 5km từ kho.
+- Tính điểm (score) cho từng shipper:
+  ~~~text
+  score = w1 * (1 / distance_driver_to_warehouse) + w2 * (1 - current_load / max_load) + w3 * rating
+  ~~~
+  - {{distance_driver_to_warehouse}}: tính bằng H3/geohash hoặc Haversine.
+  - {{current_load}}: số shipment đang IN_TRANSIT + ASSIGNED của shipper.
+  - {{rating}}: đánh giá lịch sử (4.5-5.0).
+- Chọn shipper score cao nhất. Nếu không có shipper -> shipment=PENDING, job nền tìm lại mỗi 30 giây.
+
+**Bước 3: Tạo shipment, push notification shipper app.**
+
+### 6. Split Đơn (Một Đơn - Nhiều Kho)
+Khi reserve: nếu một SKU không đủ tại một kho, tìm kho khác có hàng:
+- Order line chia: line 1 (qty=2, warehouse=A), line 2 (qty=1, warehouse=B).
+- Tạo 2 shipment riêng biệt (sub-shipment), cùng {{order_id}}, khác {{shipment_id}}.
+- Client thấy một đơn nhưng 2 gói hàng, tracking riêng từng shipment.
+
+### 7. Tracking Realtime
+Driver app gửi vị trí 5 giây/lần qua gRPC/WebSocket:
+~~~text
+Driver App --gRPC stream 5s--> [Location Gateway] -> Redis GEO/H3 (driver_id -> lat/lng)
+                                                  |
+                                                  v
+                                          [Tracking Service]
+                                                  |
+                                                  v
+                                    WebSocket/SSE -> Client App (khách hàng)
+~~~
+- Redis GEO: {{GEOADD drivers:online {lng} {lat} {driver_id}}}, TTL 15s (3x interval).
+- H3 index: {{driver_h3 = geoToH3(lat, lng, 9)}} -> group driver theo ô H3 để query nhanh shipper gần kho.
+- WebSocket connection: client subscribe {{order:{order_id}}} hoặc {{shipment:{shipment_id}}}.
+- Server push: {{shipment_id, status, driver_lat, driver_lng, eta, timestamp}}.
+- Độ trễ end-to-end: driver GPS -> gateway -> Redis -> WebSocket -> client < 2 giây.
+
+### 8. Huỷ Đơn và Compensation
+State machine order/shipment:
+~~~text
+Order: RESERVED -(thanh toán)-> CONFIRMED -(routing)-> ASSIGNED -> PICKED_UP -> IN_TRANSIT -> DELIVERED
+  |                               |              |            |            |
+  +-(hết hạn 10p)-> CANCELLED     +-(huỷ)-> CANCELLED    +-(huỷ)-> CANCELLED
+                            |       (compensation)    (shipper confirm) (compensation)
+
+Shipment: PENDING -> ASSIGNED -> DRIVER_EN_ROUTE_TO_WAREHOUSE -> PICKED_UP -> IN_TRANSIT -> DELIVERED
+              |           |                    |                |              |
+              +-(huỷ)-----+-(shipper reject)---+-(driver huỷ)---+-(khách huỷ)---+
+                    (compensation reserve)        (re-routing)    (compensation)
+~~~
+Huỷ khi RESERVED (chưa thanh toán, hết hạn 10 phút): compensation inventory ngay.
+Huỷ khi CONFIRMED/ASSIGNED: nếu shipment chưa PICKED_UP -> compensation inventory + shipment CANCELLED, tìm shipper mới.
+Huỷ khi PICKED_UP/IN_TRANSIT: yêu cầu shipper xác nhận huỷ, compensation khi hàng về kho.
+
+### 9. COD (Thanh toán khi nhận hàng)
+- Shipment có {{cod_amount}} (tiền thu hộ).
+- Driver thu tiền khi DELIVERED -> cập nhật shipment {{cod_collected}} = true, {{collected_at}}.
+- Đối soát hàng ngày: so sánh {{shipment.cod_amount}} với báo cáo driver, chênh lệch -> alert.
+
+### 10. Giám sát
+- Oversell count: {{SELECT COUNT(*) FROM inventory WHERE available_qty < 0}} (target 0, alert ngay).
+- Reserve expiry rate: tỷ lệ order RESERVED hết hạn 10 phút.
+- Routing latency p99: từ CONFIRMED đến ASSIGNED < 500 ms.
+- Tracking lag: driver GPS timestamp đến client nhận < 2 giây p99.
+- Driver utilization: ON_TRIP / ONLINE ratio.
+- COD reconciliation diff: chênh lệch thu hộ vs báo cáo driver.
+
+### Ví dụ đời thực
+Sàn TMĐT 50 kho tại Việt Nam, trước đây reserve hàng trong DB không version -> oversell 50-100 SKU/ngày ngày sale. Phân tuyến gán shipper random -> driver chạy vòng, ETA sai 30-50%. Sau redesign: inventory Redis + DB conditional UPDATE + version, routing scoring đa tiêu chí, tracking WebSocket realtime. Kết quả: oversell = 0, routing latency p99 320ms, ETA accuracy 0.92, tracking lag p99 1.2s, driver earning tăng 22% do ít chạy vòng.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế 3 trụ cột: reserve atomic, routing tối ưu, tracking realtime. Reserve: inventory Redis cache đọc realtime, ghi DB transaction SELECT FOR UPDATE khoá theo warehouse+sku tăng dần, conditional UPDATE available_qty >= qty + version check -> không oversell, reserve_expires_at 10 phút job compensation. Routing: sau CONFIRMED, scoring shipper = w1/độ gần kho + w2/(1-tải) + w3*rating, gán score cao nhất, không có shipper thì PENDING retry 30s. Split đơn: reserve chia line theo kho có hàng, tạo sub-shipment riêng. Tracking: driver GPS 5s -> Redis GEO/H3 -> WebSocket push client < 2s. Huỷ: state machine, compensation reserve theo trạng thái shipment. COD: driver thu tiền, đối soát hàng ngày. Giám sát oversell=0, routing p99<500ms, tracking lag<2s."
+
+> Senior tip: **H3 hexagonal grid** cho tracking và routing tốt hơn geohash: khoảng cách tâm đến 6 ô kề đều nhau, ring search tự nhiên (kRing), phù hợp tìm shipper trong bán kính. Và **split đơn** là trường hợp hay bị bỏ quên: một đơn 3 món, kho A có 2 món, kho B có 1 món -> phải chia 2 shipment, gán 2 shipper, tracking 2 gói riêng. Interviewer thường hỏi "một đơn lấy từ nhiều kho thì sao?" — nếu trả lời "chờ kho A đủ全线" thì sai, vì làm chậm SLA giao hàng.
+
+### Follow-ups
+- 'Shipper offline giữa chặng (mất GPS 2 phút): tracking hiển thị thế nào và routing xử lý shipment đang IN_TRANSIT ra sao?'
+- 'Khách huỷ đơn khi shipment đã PICKED_UP: hàng đang trên xe, bạn hoàn kho và compensation thế nào?'
+- 'Một khu vực bất ngờ bùng nổ đơn (flash sale cục bộ): kho cục bộ hết hàng, kho xa phải hỗ trợ -> routing và ETA thay đổi thế nào?'
+- 'COD thu tiền giả/shipper tự ý lấy tiền: đối soát và phát hiện gian lận như thế nào?'
+
+`,
+  followups: [
+    'Shipper offline giữa chặng (mất GPS 2 phút): tracking hiển thị thế nào và routing xử lý shipment đang IN_TRANSIT ra sao?',
+    'Khách huỷ đơn khi shipment đã PICKED_UP: hàng đang trên xe, bạn hoàn kho và compensation thế nào?',
+    'Một khu vực bất ngờ bùng nổ đơn (flash sale cục bộ): kho cục bộ hết hàng, kho xa phải hỗ trợ -> routing và ETA thay đổi thế nào?',
+    'COD thu tiền giả/shipper tự ý lấy tiền: đối soát và phát hiện gian lận như thế nào?'
+  ],
+  related: ['design-010', 'design-044', 'sd-038']
+},
+{
+  id: 'sd-100',
+  title: 'Hệ thống bán vé sự kiện / flash sale: khóa ghế, chống robot, hàng đợi đợi, thanh toán quá hạn',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn thiết kế **nền tảng bán vé sự kiện** (kịch concert, thể thao) hỗ trợ **flash sale**: hàng nghìn vé được bán cùng lúc trong vài phút, peak 10.000 lượt vào/giây. Yêu cầu: (1) **khóa ghế tạm** khi khách chọn, TTL 10 phút, không oversell ghế; (2) **chống robot** (bot dồn vào ngay khi mở bán); (3) **hàng đợi đợi** khi vượt sức chứa, frontend hiển thị vị trí hàng đợi; (4) **thanh toán quá hạn** tự động hủy và giải phóng ghế; (5) giao dịch tiền chính xác, không bị trừ hai lần. Quy mô: 500.000 vé/sự kiện, peak 10.000 lượt/giây, 50 sự kiện chạy cùng lúc. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: xem bản đồ ghế, chọn ghế (khóa tạm), thanh toán, xuất vé, huỷ tự động khi quá hạn, chống robot, hàng đợi đợi. Non-functional: không oversell ghế, khóa ghế < 200 ms, thanh toán < 3 giây, hàng đợi đợi hiển thị vị trí, availability 99,9% trong giờ flash sale. Hỏi: có phân loại ghế (VIP, thường) không, giá động không, có bán vé nhóm (nhiều ghế cùng lúc) không. Out-of-scope: marketing, độ trung thành khách hàng.` },
+    { name: 'Estimation', minutes: 5, guide: `500.000 vé/sự kiện, mỗi vé 1 ghế. Peak 10.000 lượt/giây, mỗi lượt chọn 1-2 ghế -> 15.000 khóa ghế/giây. Hàng đợi đợi: 10.000 lượt/giây vào hàng đợi, mỗi lượt ở lại trung bình 2 phút -> 1.200.000 lượt trong hàng đợi đồng thời. Giao dịch thanh toán: giả sử 30% lượt chọn ghế thanh toán -> 3.000 giao dịch/giây. Kết luận: khóa ghế là hot path cần atomic, hàng đợi đợi cần thứ tự và vị trí, thanh toán cần idempotent.` },
+    { name: 'API & data model', minutes: 5, guide: `API: GET /events/{id}/seats -> bản đồ ghế, POST /seats/hold {event_id, seat_ids[], hold_token} -> {hold_id, expires_at}, POST /orders {hold_id, payment_method, idempotency_key} -> {order_id, status}, POST /orders/{id}/cancel. Bảng: event(id, name, start_at, status), seat(event_id, seat_id, section, price, status AVAILABLE/HELD/SOLD), seat_hold(id, event_id, seat_ids[], hold_token, expires_at, status), order(id, hold_id, customer_id, amount, status PENDING/PAID/CANCELLED, idempotency_key UNIQUE), queue_entry(id, event_id, position, token, entered_at, status).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> API Gateway -> Seat Service (Redis atomic lock seat) -> Order Service (DB transaction) -> Payment Service. Anti-bot: WAF + CAPTCHA trước khi vào hàng đợi đợi. Hàng đợi đợi: token bucket + sorted set theo thời gian vào. Giải thích: khóa ghế ở Redis (nhanh), order ở DB (consistency), thanh toán qua payment gateway có idempotency key.` },
+    { name: 'Deep dive', minutes: 20, guide: `Đào sâu: (1) Khóa ghế atomic: Redis SETNX hoặc Lua kiểm tra seat status=AVAILABLE rồi HELD, TTL 10 phút. Một ghế chỉ được hold bởi 1 token tại một thời điểm. (2) Chống robot: WAF chặn request quá nhanh, CAPTCHA (reCAPTCHA/hCaptcha) trước khi cho vào hàng đợi đợi, rate limit theo IP và thiết bị. (3) Hàng đợi đợi: sorted set theo timestamp vào, mỗi entrada có position, frontend polling /queue/position?token= để biết vị trí. Khi đến lượt, cho vào trang chọn ghế. (4) Thanh toán quá hạn: job quét seat_hold expires_at < now, status=HELD -> giải phóng ghế (status=AVAILABLE), order=CANCELLED. (5) Idempotency: order idempotency_key ngăn double charge khi client retry. (6) Failure modes: Redis sập (fallback DB nhưng chậm), payment gateway timeout (không tạo đơn mới, kiểm tra trạng thái), robot vượt WAF (CAPTCHA khó hơn).` }
+  ],
+  rubric: [
+    'Không oversell ghế: atomic lock tại Redis, một ghế một token tại một thời điểm',
+    'Khóa ghế TTL: seat_hold expires_at, job giải phóng khi quá hạn',
+    'Chống robot: WAF, CAPTCHA, rate limit theo IP/thiết bị trước hàng đợi đợi',
+    'Hàng đợi đợi: sorted set theo thời gian vào, vị trí hiển thị cho frontend',
+    'Thanh toán idempotent: idempotency_key ngăn trừ hai tiền khi retry',
+    'Giao dịch tiền chính xác: DB transaction, không tạo đơn khi payment thất bại',
+    'Failure modes: Redis sập, payment timeout, robot vượt WAF',
+    'Giám sát: oversell (target 0), hold success rate, queue wait time, payment success rate'
+  ],
+  reference: `**Tóm tắt:** Bán vé flash sale là bài toán **khóa tài nguyên trong thời gian ngắn** kết hợp **chống robot** và **hàng đợi đợi**. Ba trụ cột: (1) **khóa ghế atomic** bằng Redis SETNX/Lua, một ghế chỉ được hold bởi một token, TTL 10 phút rồi giải phóng; (2) **chống robot + hàng đợi đợi**: WAF và CAPTCHA lọc robot, sorted set theo thời gian vào cho vị trí hàng đợi; (3) **thanh toán idempotent**: idempotency_key ngăn double charge, DB transaction đảm bảo đơn chỉ tạo khi thanh toán thành công.`,
+
+  followups: [
+    'Một sự kiện có 50.000 lượt vào hàng đợi nhưng chỉ 5.000 vé: bạn cập nhật vị trí hàng đợi cho frontend như thế nào mà không quá tải?',
+    'Khách chọn ghế rồi để trang mở lâu không thanh toán: ghế bị khóa 10 phút, bạn giảm TTL cho sự kiện hot hay không?',
+    'Robot vượt qua CAPTCHA và tạo nghìn seat_hold giả: bạn phát hiện và chặn theo đúng thế nào?',
+    'Payment gateway timeout sau khi khách đã nhập thẻ: bạn không biết giao dịch thành công hay không, xử lý ra sao?',
+    'Bán vé nhóm (một khách chọn 10 ghế cùng lúc): khóa atomic toàn bộ 10 ghế hay từng ghế một, tránh deadlock ra sao?'
+  ],
+  related: ['design-001', 'design-016']
+},
+{
+  id: 'sd-101',
+  title: 'Hệ thống ví điện tử / chuyển tiền P2P: ledger, chống chi tiêu hai lần, idempotency, đối soát',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn thiết kế **hệ thống ví điện tử** cho người dùng cuối: nạp tiền từ tài khoản ngân hàng, **chuyển tiền P2P** giữa các ví, thanh toán cho merchant, rút tiền về ngân hàng. Yêu cầu: (1) **ledger chốt tiền chính xác**, mỗi giao dịch ghi bút toán đôi, không chi tiêu hai lần; (2) **idempotency key** từ client để không tạo giao dịch trùng khi retry; (3) **đối soát cuối ngày** với báo cáo ngân hàng và báo cáo nội bộ; (4) hỗ trợ **giao dịch ngân hàng chậm/timeout**, không khóa tài khoản lâu; (5) lịch sử giao dịch xem lại được 5 năm. Quy mô: 5 triệu ví, 200.000 giao dịch/ngày, peak 3.000 giao dịch/giây. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: nạp tiền, chuyển P2P, thanh toán merchant, rút tiền, xem lịch sử, đối soát cuối ngày. Non-functional: tiền chính xác tuyệt đối, không chi tiêu hai lần, idempotency, giao dịch < 2 giây, availability 99,95%, audit 5 năm. Hỏi: giao dịch internacional không, phí giao dịch bao nhiêu, có hạn mức ngày không. Out-of-scope: cho vay, thẻ tín dụng, đầu tư.` },
+    { name: 'Estimation', minutes: 5, guide: `200.000 giao dịch/ngày ~ 2,3 giao dịch/giây, peak x13 ~ 3.000 giao dịch/giây. Mỗi giao dịch tạo 2 bút toán ledger (debit + credit) ~ 200 byte -> 1,2 MB/ngày ledger thô, 5 năm ~ 2,2 GB. Ví: 5 triệu x 200 byte ~ 1 GB. Lịch sử giao dịch 5 năm: 200.000 x 300 byte x 365 x 5 ~ 110 GB. Kết luận: ledger là hot path ghi nhiều, cần partition và index đúng; lưu trữ nhỏ so với quy mô.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /wallet/deposit {wallet_id, amount, idempotency_key}, POST /wallet/transfer {from_wallet, to_wallet, amount, idempotency_key}, POST /wallet/pay {wallet_id, merchant_id, amount, idempotency_key}, POST /wallet/withdraw {wallet_id, amount, bank_account, idempotency_key}, GET /wallet/balance/{id}, GET /wallet/history/{id}. Bảng: wallet(id, customer_id, balance_minor, version, status), ledger_entry(id, txn_id, wallet_id, direction D/C, amount_minor, balance_after, created_at), transaction(id, txn_id, type, from_wallet, to_wallet, amount_minor, status PENDING/SUCCESS/FAILED, idempotency_key UNIQUE, created_at), reconciliation(id, date, our_total, bank_total, diff_minor, status OPEN/RESOLVED).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> API Gateway -> Wallet Service -> Ledger DB (primary, append-only) + Outbox -> Kafka -> Reconciliation worker, Notification service. Giải thích: ledger append-only, không sửa bút toán cũ; transaction ghi ledger + outbox cùng transaction; reconciliation batch đêm không ảnh hưởng hot path.` },
+    { name: 'Deep dive', minutes: 20, guide: `Đào sâu: (1) Ledger append-only: mỗi giao dịch ghi 2 dòng (debit + credit) cùng txn_id, số dư là tổng hợp; sửa sai bằng bút toán đảo, không UPDATE. (2) Chống chi tiêu hai lần: transaction conditional cập nhật wallet SET balance_minor = balance_minor - amount WHERE wallet_id = ? AND version = ? AND balance_minor >= amount; affected = 0 nghĩa là hết tiền hoặc version cũ, hủy giao dịch. (3) Idempotency: transaction.idempotency_key UNIQUE, client sinh key, retry với cùng key không tạo giao dịch mới. (4) Giao dịch ngân hàng chậm: nạp/rút dùng outbox + worker retry, không giữ connection mở lâu, trạng thái PENDING cho đến khi xác nhận. (5) Đối soát cuối ngày: tải báo cáo ngân hàng, so với tổng ledger theo ngày, chênh lệch ghi reconciliation OPEN, nhóm xử lý thủ công, không tự động sửa. (6) Failure modes: hai giao dịch cùng ví cùng lúc (conditional version), ledger DB sập (read replica), reconciliation chênh lệch lớn (điều tra thủ công).` }
+  ],
+  rubric: [
+    'Ledger append-only double-entry: mỗi giao dịch 2 dòng cùng txn_id, số dư tổng hợp, sửa bằng bút toán đảo',
+    'Chống chi tiêu hai lần: conditional cập nhật balance >= amount + version, affected=0 hủy giao dịch',
+    'Idempotency key từ client: idempotency_key UNIQUE, retry cùng key không tạo giao dịch mới',
+    'Giao dịch < 2 giây: transaction ngắn, không chờ ngân hàng đồng bộ trong transaction',
+    'Nạp/rút tiền chậm/timeout: outbox + worker retry, trạng thái PENDING, không khóa ví lâu',
+    'Đối soát cuối ngày: so sánh ledger với báo cáo ngân hàng, chênh lệch OPEN xử lý thủ công, không tự sửa',
+    'Failure modes: hai giao dịch cùng ví, ledger sập, reconciliation chênh lệch',
+    'Giám sát: tỷ lệ giao dịch thành công, số dư âm (target 0), idempotency retry, chênh lệch đối soát'
+  ],
+  reference: `**Tóm tắt:** Ví điện tử là bài toán **tiền phải chính xác tuyệt đối**: ledger append-only double-entry, conditional cập nhật số dư để không chi tiêu hai lần, idempotency key ngăn giao dịch trùng, và đối soát cuối ngày với ngân hàng. Ba trụ cột: (1) **ledger chính xác**: append-only, 2 bút toán/giao dịch, sửa bằng bút toán đảo; (2) **idempotency + conditional update**: idempotency_key UNIQUE, conditional SET balance >= amount + version; (3) **đối soát cuối ngày**: so sánh ledger với báo cáo ngân hàng, chênh lệch xử lý thủ công. Nạp/rút qua outbox để không chờ ngân hàng đồng bộ.`,
+
+  followups: [
+    'Hai người cùng chuyển tiền từ cùng một ví cùng lúc: bạn ngăn chi tiêu hai lần ra sao mà không khóa ví lâu?',
+    'Client retry giao dịch chuyển tiền vì timeout: idempotency_key xử lý và trải nghiệm khách ra sao?',
+    'Đối soát cuối ngày phát hiện tiền mismatch lớn (tiền mất): quy trình điều tra và khôi phục không tự sửa mù là gì?',
+    'Nạp tiền từ ngân hàng chậm hơn 30 giây: trạng thái PENDING, thông báo khách, worker kiểm tra lại như thế nào?',
+    '5 triệu ví, số dư chỉ đọc nhiều hơn ghi: bạn dùng read replica và cache số dư ra sao mà không bị lệch?'
+  ],
+  related: ['design-005', 'sd-094', 'sd-097']
 }
 ];
 
