@@ -7,7 +7,7 @@
       'jobs.viewTitle': 'Việc làm',
       'jobs.todayTab': 'Việc làm hôm nay',
       'jobs.mineTab': 'Việc tôi theo dõi',
-      'jobs.subtitle': 'Tin tuyển dụng Java backend đang mở ở Việt Nam, kèm danh sách việc bạn đang ứng tuyển.',
+      'jobs.subtitle': 'Tin tuyển dụng Java backend đang mở ở Việt Nam và job freelance / remote để tham khảo, kèm danh sách việc bạn đang ứng tuyển.',
       'jobs.mineSubtitle': 'Theo dõi từng vòng ứng tuyển, dán JD vào để AI chỉ ra cần ôn gì.',
       'jobs.navAria': 'Chuyển giữa hai tab việc làm',
       'jobs.loading': 'Đang tải việc làm…',
@@ -22,6 +22,10 @@
       'jobs.latest': 'mới nhất',
       'jobs.levelLabel': 'Cấp bậc',
       'jobs.placeLabel': 'Địa điểm',
+      'jobs.typeLabel': 'Loại việc',
+      'jobs.typeAll': 'Tất cả',
+      'jobs.typeJob': 'Toàn thời gian',
+      'jobs.typeFreelance': 'Freelance',
       'jobs.locAll': 'Tất cả',
       'jobs.locHanoi': 'Hà Nội',
       'jobs.locHcm': 'HCM',
@@ -118,7 +122,7 @@
       'jobs.viewTitle': 'Jobs',
       'jobs.todayTab': "Today's jobs",
       'jobs.mineTab': 'Jobs I follow',
-      'jobs.subtitle': 'Open Java backend jobs in Vietnam, plus the list of roles you are applying to.',
+      'jobs.subtitle': 'Open Java backend jobs in Vietnam plus freelance / remote gigs for reference, and the list of roles you are applying to.',
       'jobs.mineSubtitle': 'Track each application, paste a JD and AI tells you what to revise.',
       'jobs.navAria': 'Switch between job tabs',
       'jobs.loading': 'Loading jobs…',
@@ -133,6 +137,10 @@
       'jobs.latest': 'latest',
       'jobs.levelLabel': 'Level',
       'jobs.placeLabel': 'Location',
+      'jobs.typeLabel': 'Job type',
+      'jobs.typeAll': 'All',
+      'jobs.typeJob': 'Full-time',
+      'jobs.typeFreelance': 'Freelance',
       'jobs.locAll': 'All',
       'jobs.locHanoi': 'Hanoi',
       'jobs.locHcm': 'HCMC',
@@ -245,6 +253,7 @@
     { id: 'hcm', key: 'locHcm', re: /ho chi minh|hcmc|\bhcm\b|sai gon/ },
     { id: 'remote', key: 'locRemote', re: /remote|wfh|work from home|toan quoc|anywhere/ },
   ];
+  const isFreelance = it => !!it && it.type === 'freelance';
   const placeMatches = (loc, id) => {
     if (!id || id === 'all') return true;
     const p = PLACES.find(x => x.id === id);
@@ -277,6 +286,7 @@
   let digestReq = 0;
   let fLevel = '';
   let fPlace = 'all';
+  let fType = '';   // '' | 'job' | 'freelance' (item.type, docs/JOBS-DIGEST.md)
   let fTerm = '';
   let mineFilter = '';
   let draft = null;           // { mode: 'add'|'edit', item: {...}, jd }
@@ -316,6 +326,7 @@
     return digestItems().filter(it => {
       if (fLevel && norm(it.level) !== norm(fLevel)) return false;
       if (!placeMatches(it.location, fPlace)) return false;
+      if (fType && (fType === 'freelance') !== isFreelance(it)) return false;
       if (term) {
         const hay = norm([it.title, it.company, (it.skills || []).join(' ')].join(' '));
         if (hay.indexOf(term) < 0) return false;
@@ -363,6 +374,7 @@
           (watched ? '✓ ' + esc(tr('watched')) : '＋ ' + esc(tr('watch'))) + '</button>' +
       '</header>' +
       '<div class="chips jb-meta">' +
+        (isFreelance(it) ? '<span class="badge warn">💼 ' + esc(tr('typeFreelance')) + '</span>' : '') +
         (it.level ? '<span class="badge accent">' + esc(levelLabel(it.level)) + '</span>' : '') +
         (it.location ? '<span class="badge">📍 ' + esc(it.location) + '</span>' : '') +
         (it.salary ? '<span class="badge ok">💰 ' + esc(it.salary) + '</span>' : '') +
@@ -398,12 +410,16 @@
     const levelOpts = [{ id: '', label: tr('locAll') }].concat(
       LEVELS.filter(l => items.some(it => norm(it.level) === norm(l)))
         .map(l => ({ id: l, label: levelLabel(l) })));
+    // job type chips only when the digest mixes full-time and freelance items
+    const typeRow = items.some(isFreelance) && items.some(it => !isFreelance(it))
+      ? chipRow('jtype', [{ id: '', label: tr('typeAll') }, { id: 'job', label: tr('typeJob') }, { id: 'freelance', label: tr('typeFreelance') }], fType, tr('typeLabel'))
+      : '';
     const shown = filteredItems();
     return '<div class="md jb-intro">' + App.md(d.intro || '') + '</div>' +
       '<p class="small muted jb-count">' + esc(fmtDateStr(d.date)) + ' · ' + esc(tr('count', { n: items.length })) +
         (d.published_at ? ' · ' + esc(tr('published', { time: new Date(d.published_at).toLocaleString(locale(), { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) })) : '') + '</p>' +
       '<div class="jb-toolbar card">' +
-        '<div class="jb-tool-row">' + chipRow('level', levelOpts, fLevel, tr('levelLabel')) + chipRow('place', PLACES.map(p => ({ id: p.id, label: tr(p.key) })), fPlace, tr('placeLabel')) + '</div>' +
+        '<div class="jb-tool-row">' + chipRow('level', levelOpts, fLevel, tr('levelLabel')) + chipRow('place', PLACES.map(p => ({ id: p.id, label: tr(p.key) })), fPlace, tr('placeLabel')) + typeRow + '</div>' +
         '<div class="jb-tool-row">' +
           '<input type="search" class="input jb-search" placeholder="' + esc(tr('searchPlaceholder')) + '" value="' + esc(fTerm) + '" aria-label="' + esc(tr('searchPlaceholder')) + '">' +
           '<kbd>/</kbd>' +
@@ -980,6 +996,8 @@
     if (level) { fLevel = level.dataset.level; reRenderKeepFocus(); return; }
     const place = t.closest('[data-place]');
     if (place) { fPlace = place.dataset.place || 'all'; reRenderKeepFocus(); return; }
+    const jt = t.closest('[data-jtype]');
+    if (jt) { fType = jt.dataset.jtype || ''; reRenderKeepFocus(); return; }
     const st = t.closest('[data-status]');
     if (st) { mineFilter = st.dataset.status || ''; render(); return; }
 

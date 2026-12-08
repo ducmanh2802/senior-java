@@ -8,7 +8,7 @@
  * The key is never printed. Workflow + editorial rules: docs/NEWS-DIGEST.md.
  *
  * Job digest (docs/JOBS-DIGEST.md): a file under jobs/ (or --kind=jobs) goes to table public.job_digest with job items:
- *   { title, company, url (https, the original posting), source, location, level: junior|mid|senior|lead, salary?, posted?: 'YYYY-MM-DD',
+ *   { type?: job|freelance, title, company, url (https, the original posting), source, location, level: junior|mid|senior|lead, salary?, posted?: 'YYYY-MM-DD',
  *     skills: ['Java', …], summary, prep, topics?: ['spring', …] (topic ids), tags? }
  * File schema:
  *   { date: 'YYYY-MM-DD', intro: 'markup', editor?: 'name',
@@ -27,7 +27,7 @@ const dry = args.includes('--dry');
 const opt = (name, def) => { const a = args.find(x => x.startsWith('--' + name + '=')); return a ? Number(a.split('=')[1]) : def; };
 const KIND = args.includes('--kind=jobs') || /(^|[\\/])jobs[\\/][^\\/]+\.json$/.test(file || '') ? 'jobs' : 'news';
 const TABLE = KIND === 'jobs' ? 'job_digest' : 'news_digest';
-const MIN = opt('min', KIND === 'jobs' ? 3 : 5), MAX = opt('max', KIND === 'jobs' ? 12 : 10);
+const MIN = opt('min', KIND === 'jobs' ? 3 : 5), MAX = opt('max', KIND === 'jobs' ? 18 : 10);
 
 if (!file) {
   console.error('Cách dùng: node scripts/publish-digest.js <file.json> [--dry] [--min=N] [--max=N]');
@@ -37,8 +37,9 @@ if (!file) {
 const CATEGORIES = require(path.join(ROOT, 'api', '_feeds.js')).CATEGORIES;
 const LIMITS = { intro: 800, title_vi: 160, title: 300, source: 80, summary: 600, why: 500, interview_q: 300, tag: 30 };
 const TOP_KEYS = new Set(['date', 'intro', 'items', 'editor']);
-const JOB_KEYS = new Set(['title', 'company', 'url', 'source', 'location', 'level', 'salary', 'posted', 'skills', 'summary', 'prep', 'topics', 'tags']);
+const JOB_KEYS = new Set(['type', 'title', 'company', 'url', 'source', 'location', 'level', 'salary', 'posted', 'skills', 'summary', 'prep', 'topics', 'tags']);
 const JOB_LEVELS = ['junior', 'mid', 'senior', 'lead'];
+const JOB_TYPES = ['job', 'freelance'];   // type? (default job): freelance = gig/contract on Upwork, Freelancer…, docs/JOBS-DIGEST.md §5
 const ITEM_KEYS = new Set(['title_vi', 'title', 'url', 'source', 'category', 'summary', 'why', 'interview_q', 'related', 'tags']);
 const VI = /[ăâđêôơưàáạảãằắặẳẵầấậẩẫèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ]/i;
 const HTML = /<\/?[a-z][a-z0-9-]*(\s[^<>]*)?\/?>|<!--|&lt;|&#\d+;/i;
@@ -68,6 +69,7 @@ function topicIds() {
 
 function validateJob(it, w, topics) {
   for (const k of Object.keys(it)) if (!JOB_KEYS.has(k)) err(w, `field lạ "${k}"`);
+  if (it.type != null && !JOB_TYPES.includes(it.type)) err(w + '.type', 'phải là một trong: ' + JOB_TYPES.join(', '));
   text(w + '.title', it.title, 160);
   text(w + '.company', it.company, 120);
   text(w + '.source', it.source, 80);
@@ -109,6 +111,11 @@ function validate(d, bank, topics) {
   text('intro', d.intro, LIMITS.intro, { vi: true });
   if (d.editor != null) text('editor', d.editor, 60);
 
+  if (KIND === 'jobs' && Array.isArray(d.items)) {
+    const free = d.items.filter(it => it && it.type === 'freelance').length;
+    if (d.items.length - free > 12) err('items', `tối đa 12 tin toàn thời gian, đang có ${d.items.length - free}`);
+    if (free > 6) err('items', `tối đa 6 tin freelance, đang có ${free}`);
+  }
   if (!Array.isArray(d.items)) { err('items', 'phải là mảng'); return; }
   if (d.items.length < MIN || d.items.length > MAX) err('items', `cần ${MIN}–${MAX} tin, đang có ${d.items.length}`);
   const urls = new Set();
