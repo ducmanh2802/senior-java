@@ -93,6 +93,15 @@
       'jobs.shortcut': 'Phím tắt: 1 / 2 chuyển tab · n thêm việc · / tìm kiếm',
       'jobs.followedFrom': 'Lưu từ bản tin',
       'jobs.followedManual': 'Tự nhập',
+      'jobs.followedImport': 'Từ {src}',
+      'jobs.importTitle': 'Thêm việc từ link',
+      'jobs.importIntro': 'Link này thêm {n} việc ({src}) vào danh sách “Việc tôi theo dõi”. Việc đã có trong danh sách được bỏ qua.',
+      'jobs.importAdd': 'Thêm {n} việc',
+      'jobs.importCancel': 'Huỷ',
+      'jobs.importInvalid': 'Link import không hợp lệ hoặc đã bị cắt mất một phần.',
+      'jobs.importDup': 'đã có',
+      'jobs.importAs': 'Lưu vào tài khoản {email} (tự đồng bộ).',
+      'jobs.importLocal': 'Bạn chưa đăng nhập: việc chỉ lưu trên trình duyệt này. Đăng nhập trước nếu muốn lưu vào tài khoản.',
       'jobs.notesCol': 'Ghi chú',
       'jobs.prepPageTitle': 'Ôn cho việc này',
       'jobs.prepNotFound': 'Không tìm thấy việc đã lưu.',
@@ -208,6 +217,15 @@
       'jobs.shortcut': 'Shortcuts: 1 / 2 switch tab · n add job · / search',
       'jobs.followedFrom': 'Saved from digest',
       'jobs.followedManual': 'Added manually',
+      'jobs.followedImport': 'From {src}',
+      'jobs.importTitle': 'Add jobs from a link',
+      'jobs.importIntro': 'This link adds {n} jobs ({src}) to “Jobs I follow”. Jobs already in your list are skipped.',
+      'jobs.importAdd': 'Add {n} jobs',
+      'jobs.importCancel': 'Cancel',
+      'jobs.importInvalid': 'This import link is invalid or was cut off.',
+      'jobs.importDup': 'already saved',
+      'jobs.importAs': 'Saved to the account {email} (synced automatically).',
+      'jobs.importLocal': 'You are not signed in: jobs are kept in this browser only. Sign in first to save them to your account.',
       'jobs.notesCol': 'Notes',
       'jobs.prepPageTitle': 'Revise for this job',
       'jobs.prepNotFound': 'Saved job not found.',
@@ -295,6 +313,7 @@
   let pendingAdd = false;     // "n" pressed on tab 1: open the form once tab 2 renders
   let statsReady = false;
   let keyCleanup = null;
+  let importDraft = null;     // { src, items } | 'invalid' while #/jobs/import/<data> is open
 
   function fmtDateStr(s, opts) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
@@ -570,6 +589,7 @@
         (j.deadline ? '<span class="badge ' + (overdue ? 'bad' : soon ? 'warn' : '') + '">🗓 ' + esc(j.deadline) +
           (overdue ? ' · ' + esc(tr('overdue')) : soon ? ' · ' + esc(tr('dueIn', { n: left })) : '') + '</span>' : '') +
         (j.from === 'digest' ? '<span class="badge">' + esc(tr('followedFrom')) + '</span>' : '') +
+        (j.from === 'import' ? '<span class="badge">' + esc(tr('followedImport', { src: j.source || 'link' })) + '</span>' : '') +
       '</div>' +
       (j.notes ? '<div class="jb-notes"><span class="small muted">' + esc(tr('notesCol')) + ':</span> ' + esc(j.notes) + '</div>' : '') +
       '<div class="jb-actions row">' +
@@ -643,9 +663,77 @@
   let prepJobId = null;
   const prepTried = {};   // topic ids joined → 'loading' | true (App.needTopics already ran once)
 
+  // ---------------- import link: #/jobs/import/<base64url(JSON)> ----------------
+  // Payload { v: 1, src: 'Upwork', jobs: [{ title, company, url, location?, level?, salary?, notes? }] } (≤ 30 jobs).
+  // Made outside the app (e.g. a personal Upwork match list) and opened by the user: the jobs land in THEIR
+  // "Jobs I follow" list only (local store, synced to their own account), never in the public digest.
+  function decodeImport(s) {
+    try {
+      const b64 = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+      const bin = atob(b64 + '='.repeat((4 - b64.length % 4) % 4));
+      const d = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))));
+      if (!d || d.v !== 1 || !Array.isArray(d.jobs)) return 'invalid';
+      const src = String(d.src || 'link').slice(0, 40);
+      const items = d.jobs.slice(0, 30).map(j => ({
+        title: String((j && j.title) || '').slice(0, 200),
+        company: String((j && j.company) || '').slice(0, 120),
+        url: safeUrl(j && j.url),
+        location: String((j && j.location) || '').slice(0, 120),
+        level: LEVELS.indexOf(j && j.level) >= 0 ? j.level : '',
+        salary: String((j && j.salary) || '').slice(0, 80),
+        notes: String((j && j.notes) || '').slice(0, 1000),
+      })).filter(j => j.title && j.url);
+      return items.length ? { src, items } : 'invalid';
+    } catch (e) { return 'invalid'; }
+  }
+
+  function renderImport() {
+    const head = '<div class="page-head"><div><h1>📥 ' + esc(tr('importTitle')) + '</h1></div></div>';
+    if (importDraft === 'invalid') {
+      root.innerHTML = head + '<div class="card"><p>' + esc(tr('importInvalid')) + '</p>' +
+        '<button type="button" class="btn" data-act="import-cancel">' + esc(tr('importCancel')) + '</button></div>';
+      return;
+    }
+    const { src, items } = importDraft;
+    const fresh = items.filter(j => !isWatched(j.url));
+    const user = App.auth && App.auth.enabled && App.auth.user;
+    root.innerHTML = head +
+      '<div class="card">' +
+        '<p>' + esc(tr('importIntro', { n: items.length, src })) + '</p>' +
+        '<p class="small muted">' + esc(user ? tr('importAs', { email: user.email || user.name || '' }) : tr('importLocal')) + '</p>' +
+        '<ul class="jb-import-list">' + items.map(j =>
+          '<li><a href="' + esc(j.url) + '" target="_blank" rel="noopener noreferrer">' + esc(j.title) + '</a>' +
+            (j.salary ? ' <span class="badge ok">💰 ' + esc(j.salary) + '</span>' : '') +
+            (isWatched(j.url) ? ' <span class="badge">' + esc(tr('importDup')) + '</span>' : '') +
+            (j.notes ? '<div class="small muted">' + esc(j.notes) + '</div>' : '') + '</li>').join('') +
+        '</ul>' +
+        '<div class="row">' +
+          '<button type="button" class="btn primary" data-act="import-ok"' + (fresh.length ? '' : ' disabled') + '>' +
+            esc(tr('importAdd', { n: fresh.length })) + '</button>' +
+          '<button type="button" class="btn" data-act="import-cancel">' + esc(tr('importCancel')) + '</button>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function doImport() {
+    if (!importDraft || importDraft === 'invalid') return;
+    const now = Date.now();
+    importDraft.items.filter(j => !isWatched(j.url)).forEach((j, i) => {
+      jobsList().push({
+        id: uid(), updatedAt: now + i,
+        title: j.title, company: j.company, url: j.url, location: j.location, level: j.level, salary: j.salary,
+        deadline: '', status: 'watch', from: 'import', source: importDraft.src, notes: j.notes, jd: '', topics: [],
+      });
+    });
+    persist();
+    importDraft = null;
+    App.navigate('#/jobs/mine');
+  }
+
   function render() {
     if (!root) return;
-    if (prepJobId) renderPrep(prepJobId);
+    if (importDraft) renderImport();
+    else if (prepJobId) renderPrep(prepJobId);
     else if (tab === 'mine') renderMine();
     else renderToday();
   }
@@ -1005,6 +1093,8 @@
     if (!act) return;
     switch (act.dataset.act) {
       case 'watch': addFromDigest(act.dataset.url || ''); break;
+      case 'import-ok': doImport(); break;
+      case 'import-cancel': importDraft = null; App.navigate('#/jobs/mine'); break;
       case 'prep-digest': prepFromDigest(act.dataset.url || ''); break;
       case 'prep': App.navigate('#/jobs/prep/' + (act.dataset.id || '')); break;
       case 'add': openAdd(); break;
@@ -1107,7 +1197,8 @@
       root = rootEl;
       alive = true;
       prepJobId = (params && params[0] === 'prep' && params[1]) ? params[1] : null;
-      tab = params && params[0] === 'mine' ? 'mine' : 'today';
+      importDraft = (params && params[0] === 'import') ? decodeImport(params.slice(1).join('/')) : null;
+      tab = (params && params[0] === 'mine') || importDraft ? 'mine' : 'today';
       draft = null;
       aiBusyId = '';
       aiErr = null;
