@@ -1,6 +1,6 @@
 # T3404 — 4 câu nền tảng mức mid (jpa) vào q-spring-data.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-spring-data.js`
 After: T3393
@@ -41,3 +41,4 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+Added jpa-112, jpa-113, jpa-114, jpa-115 (all mid). node --check OK. build-light-index blocked by pre-existing syntax error in js/data/q-system-design.js (backticks inside template literal), unrelated to this task.
